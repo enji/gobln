@@ -67,6 +67,7 @@ pub enum DocItemKind {
   Enum,
   Effect,
   EffectAlias,
+  Const,
 }
 
 impl DocItemKind {
@@ -77,6 +78,7 @@ impl DocItemKind {
       Self::Type => "type",
       Self::Enum => "enum",
       Self::Effect | Self::EffectAlias => "effect",
+      Self::Const => "let",
     }
   }
 }
@@ -341,6 +343,15 @@ pub fn extract_stdlib(root: &str, files: &[SourceFile]) -> Result<Stdlib, Vec<Di
           doc: a.doc.clone(),
           members: Vec::new(),
           span: a.span,
+          prelude: false,
+        }),
+        Item::Const(c) => Some(DocItem {
+          kind: DocItemKind::Const,
+          name: c.name.clone(),
+          signature: format!("{}: {}", c.name, render_type_expr(&c.ty)),
+          doc: c.doc.clone(),
+          members: Vec::new(),
+          span: c.span,
           prelude: false,
         }),
         Item::Use(_) | Item::Extern(_) | Item::Test(_) => None,

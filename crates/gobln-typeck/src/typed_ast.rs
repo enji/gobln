@@ -226,6 +226,27 @@ pub enum IntrinsicOp {
   BitSetRemove,
   BitSetContains,
   BitSetLen,
+
+  // Math & Bit Intrinsics (`std.math`)
+  MathMulModU64,
+  BitPopcount,
+  BitLeadingZeros,
+  BitTrailingZeros,
+  MathSqrt,
+  MathCbrt,
+  MathHypot,
+  MathFloor,
+  MathCeil,
+  MathRound,
+  MathAbs,
+  MathLn,
+  MathLog2,
+  MathLog10,
+  MathExp,
+  MathSin,
+  MathCos,
+  MathTan,
+  MathAtan2,
 }
 
 #[derive(Debug, Clone)]

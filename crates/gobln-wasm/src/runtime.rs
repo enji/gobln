@@ -1,5 +1,7 @@
 use wasm_encoder::{BlockType, CodeSection, Function, FunctionSection, Instruction, MemArg, TypeSection, ValType};
 
+use crate::math_rt;
+
 pub const GLOBAL_HEAP_PTR: u32 = 0;
 pub const GLOBAL_FREE_LIST: u32 = 1;
 pub const GLOBAL_STACK_PTR: u32 = 2;
@@ -61,8 +63,20 @@ pub const RT_SLICE_TO_VEC: u32 = 51;
 pub const RT_VEC_SWAP: u32 = 52;
 pub const RT_VEC_APPEND: u32 = 53;
 pub const RT_VEC_TRUNCATE: u32 = 54;
+pub const RT_MUL_MOD_U64: u32 = 55;
+pub const RT_F64_ROUND: u32 = 56;
+pub const RT_F64_HYPOT: u32 = 57;
+pub const RT_F64_CBRT: u32 = 58;
+pub const RT_F64_EXP: u32 = 59;
+pub const RT_F64_LN: u32 = 60;
+pub const RT_F64_LOG2: u32 = 61;
+pub const RT_F64_LOG10: u32 = 62;
+pub const RT_F64_SIN: u32 = 63;
+pub const RT_F64_COS: u32 = 64;
+pub const RT_F64_TAN: u32 = 65;
+pub const RT_F64_ATAN2: u32 = 66;
 
-pub const USER_FUNC_BASE: u32 = 55;
+pub const USER_FUNC_BASE: u32 = 67;
 
 /// Readable names for every internal Wasm runtime function (`RT_ALLOC..USER_FUNC_BASE`),
 /// emitted into the WebAssembly `name` custom section.
@@ -121,13 +135,25 @@ pub const RUNTIME_FUNC_NAMES: &[&str] = &[
   "__rt_vec_swap",
   "__rt_vec_append",
   "__rt_vec_truncate",
+  "__rt_mul_mod_u64",
+  "__rt_f64_round",
+  "__rt_f64_hypot",
+  "__rt_f64_cbrt",
+  "__rt_f64_exp",
+  "__rt_f64_ln",
+  "__rt_f64_log2",
+  "__rt_f64_log10",
+  "__rt_f64_sin",
+  "__rt_f64_cos",
+  "__rt_f64_tan",
+  "__rt_f64_atan2",
 ];
-pub const TYPE_START: u32 = 55;
-pub const TYPE_THUNK_1: u32 = 56;
-pub const TYPE_THUNK_2: u32 = 57;
-pub const TYPE_THUNK_3: u32 = 58;
-pub const TYPE_THUNK_4: u32 = 59;
-pub const USER_TYPE_BASE: u32 = 60;
+pub const TYPE_START: u32 = 67;
+pub const TYPE_THUNK_1: u32 = 68;
+pub const TYPE_THUNK_2: u32 = 69;
+pub const TYPE_THUNK_3: u32 = 70;
+pub const TYPE_THUNK_4: u32 = 71;
+pub const USER_TYPE_BASE: u32 = 72;
 
 pub fn ma(offset: u32, align: u32) -> MemArg {
   MemArg {
@@ -248,15 +274,39 @@ pub fn emit_runtime_types(types: &mut TypeSection) {
   types.ty().function([ValType::I32, ValType::I32, ValType::I32], [ValType::I32]);
   // 54: RT_VEC_TRUNCATE (i32, i32) -> i32
   types.ty().function([ValType::I32, ValType::I32], [ValType::I32]);
-  // 55: TYPE_START () -> ()
-  types.ty().function([], []);
-  // 49: TYPE_THUNK_1 (i64) -> i64
-  types.ty().function([ValType::I64], [ValType::I64]);
-  // 50: TYPE_THUNK_2 (i64, i64) -> i64
-  types.ty().function([ValType::I64, ValType::I64], [ValType::I64]);
-  // 51: TYPE_THUNK_3 (i64, i64, i64) -> i64
+  // 55: RT_MUL_MOD_U64 (i64, i64, i64) -> i64
   types.ty().function([ValType::I64, ValType::I64, ValType::I64], [ValType::I64]);
-  // 52: TYPE_THUNK_4 (i64, i64, i64, i64) -> i64
+  // 56: RT_F64_ROUND (f64) -> f64
+  types.ty().function([ValType::F64], [ValType::F64]);
+  // 57: RT_F64_HYPOT (f64, f64) -> f64
+  types.ty().function([ValType::F64, ValType::F64], [ValType::F64]);
+  // 58: RT_F64_CBRT (f64) -> f64
+  types.ty().function([ValType::F64], [ValType::F64]);
+  // 59: RT_F64_EXP (f64) -> f64
+  types.ty().function([ValType::F64], [ValType::F64]);
+  // 60: RT_F64_LN (f64) -> f64
+  types.ty().function([ValType::F64], [ValType::F64]);
+  // 61: RT_F64_LOG2 (f64) -> f64
+  types.ty().function([ValType::F64], [ValType::F64]);
+  // 62: RT_F64_LOG10 (f64) -> f64
+  types.ty().function([ValType::F64], [ValType::F64]);
+  // 63: RT_F64_SIN (f64) -> f64
+  types.ty().function([ValType::F64], [ValType::F64]);
+  // 64: RT_F64_COS (f64) -> f64
+  types.ty().function([ValType::F64], [ValType::F64]);
+  // 65: RT_F64_TAN (f64) -> f64
+  types.ty().function([ValType::F64], [ValType::F64]);
+  // 66: RT_F64_ATAN2 (f64, f64) -> f64
+  types.ty().function([ValType::F64, ValType::F64], [ValType::F64]);
+  // 67: TYPE_START () -> ()
+  types.ty().function([], []);
+  // 68: TYPE_THUNK_1 (i64) -> i64
+  types.ty().function([ValType::I64], [ValType::I64]);
+  // 69: TYPE_THUNK_2 (i64, i64) -> i64
+  types.ty().function([ValType::I64, ValType::I64], [ValType::I64]);
+  // 70: TYPE_THUNK_3 (i64, i64, i64) -> i64
+  types.ty().function([ValType::I64, ValType::I64, ValType::I64], [ValType::I64]);
+  // 71: TYPE_THUNK_4 (i64, i64, i64, i64) -> i64
   types.ty().function([ValType::I64, ValType::I64, ValType::I64, ValType::I64], [ValType::I64]);
 }
 
@@ -321,6 +371,18 @@ pub fn emit_runtime_bodies(codes: &mut CodeSection, off: u32) {
   codes.function(&fn_vec_swap(off));
   codes.function(&fn_vec_append(off));
   codes.function(&fn_vec_truncate(off));
+  codes.function(&math_rt::fn_mul_mod_u64());
+  codes.function(&math_rt::fn_f64_round());
+  codes.function(&math_rt::fn_f64_hypot());
+  codes.function(&math_rt::fn_f64_cbrt());
+  codes.function(&math_rt::fn_f64_exp());
+  codes.function(&math_rt::fn_f64_ln());
+  codes.function(&math_rt::fn_f64_log2(off));
+  codes.function(&math_rt::fn_f64_log10(off));
+  codes.function(&math_rt::fn_f64_sin());
+  codes.function(&math_rt::fn_f64_cos());
+  codes.function(&math_rt::fn_f64_tan(off));
+  codes.function(&math_rt::fn_f64_atan2());
 }
 
 fn fn_get_global(g: u32) -> Function {

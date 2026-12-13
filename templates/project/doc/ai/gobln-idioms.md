@@ -355,3 +355,28 @@ fn main() with(Console) {
   Console.println("go={go_cnt} u={len(merged)} i={len(common)} d={len(only_s1)} top={top_val} bit={next_bit}");
 }
 ```
+
+## 12. `std.math`: Integer/Modular Math, Bit Intrinsics, and `f64` Functions
+
+Import opt-in `std.math` selectively (`use std.math.{...};`) or as `use std.math;` (for `Math.*`). Bit intrinsics dispatch statically across `u32`, `u64`, and `usize`, `mod_pow` uses overflow-free 128-bit modular multiplication, and `f64` math has identical behavior across `--target wasi` and `--target native`:
+
+```gobln
+use std.math.{
+  PI, gcd, mod_inv, mod_pow, isqrt, binomial,
+  popcount, next_power_of_two, hypot, round, sin
+};
+
+fn main() with(Console) {
+  let g = gcd(48u64, 18u64);
+  let inv = mod_inv(3u64, 11u64) |> get_or(0u64);
+  let pw = mod_pow(2u64, 10u64, 1000u64);
+  let rt = isqrt(18446744073709551615u64);
+  let c = binomial(10u64, 3u64);
+  let bits = popcount(0b101101u32);
+  let cap = 17usize |> next_power_of_two();
+  let h = hypot(3.0, 4.0);
+  let r = round(-2.5);
+  let s = sin(PI / 2.0);
+  Console.println("g={g} inv={inv} pw={pw} rt={rt} c={c} bits={bits} cap={cap} h={h} r={r} s={s}");
+}
+```

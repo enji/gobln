@@ -2,8 +2,9 @@ use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
 
 use gobln_ir::{
-  EnumId, FuncId, HostOp, IrBinOp, IrFunction, IrInst, IrModule, IrType, IrUnOp, LocalId, OPTION_TAG_NONE, OPTION_TAG_SOME,
-  RESULT_TAG_ERR, RESULT_TAG_OK, RcKind, SourceLocId, StructId, Terminator,
+  EnumId, FuncId, HostOp, IrBinOp, IrBitUnaryOp, IrFunction, IrInst, IrMathF64BinaryOp, IrMathF64UnaryOp, IrModule,
+  IrType, IrUnOp, LocalId, OPTION_TAG_NONE, OPTION_TAG_SOME, RESULT_TAG_ERR, RESULT_TAG_OK, RcKind, SourceLocId,
+  StructId, Terminator,
 };
 use wasm_encoder::{
   BlockType, CodeSection, ConstExpr, DataSection, ElementSection, Elements, EntityType, ExportKind, ExportSection, Function,
@@ -13,14 +14,15 @@ use wasm_encoder::{
 
 use crate::runtime::{
   FUNC_IDX_PROC_EXIT, GLOBAL_STACK_PTR, RT_ALLOC, RT_BITSET_CONTAINS, RT_BITSET_MUTATE, RT_BITSET_NEW, RT_DEQUE_ENSURE_UNIQUE,
-  RT_DEQUE_NEW, RT_DEQUE_PUSH64, RT_FREE, RT_GET_ALLOC_COUNT, RT_GET_LIVE_ALLOCS, RT_GRID_NEW, RT_GRID_SET, RT_HASH_KEY,
-  RT_HEAP_POP_INPLACE, RT_HEAP_PUSH, RT_MAP_FIND_SLOT, RT_MAP_INSERT, RT_MAP_KEYS_OR_VALS, RT_MAP_NEW, RT_MAP_REMOVE,
-  RT_MEMCPY, RT_RC_DEC, RT_SLICE_FROM_SLICE, RT_SLICE_FROM_VEC, RT_SLICE_TO_VEC, RT_SMAP_BSEARCH, RT_SMAP_INSERT, RT_SMAP_NEW,
-  RT_STACK_ALLOC, RT_STR_APPEND, RT_STR_CMP, RT_STR_CONCAT, RT_STR_DATA_PTR, RT_STR_DECODE_CHAR, RT_STR_EQ, RT_STR_FROM_F64,
-  RT_STR_FROM_I64, RT_STR_JOIN, RT_STR_LINES, RT_STR_PUSH_CHAR, RT_STR_TRY_PARSE_I64, RT_STR_WITH_CAP, RT_VEC_DROP_ELEMS,
-  RT_VEC_APPEND, RT_VEC_ENSURE_UNIQUE, RT_VEC_NEW, RT_VEC_PUSH64, RT_VEC_REVERSE, RT_VEC_SET64,
-  RT_VEC_SWAP, RT_VEC_TRUNCATE, RUNTIME_FUNC_NAMES, TYPE_START, TYPE_THUNK_1,
-  TYPE_THUNK_2, TYPE_THUNK_3, TYPE_THUNK_4, USER_FUNC_BASE, USER_TYPE_BASE, emit_runtime_bodies, emit_runtime_func_decls,
+  RT_DEQUE_NEW, RT_DEQUE_PUSH64, RT_F64_ATAN2, RT_F64_CBRT, RT_F64_COS, RT_F64_EXP, RT_F64_HYPOT, RT_F64_LN, RT_F64_LOG10,
+  RT_F64_LOG2, RT_F64_ROUND, RT_F64_SIN, RT_F64_TAN, RT_FREE, RT_GET_ALLOC_COUNT, RT_GET_LIVE_ALLOCS, RT_GRID_NEW,
+  RT_GRID_SET, RT_HASH_KEY, RT_HEAP_POP_INPLACE, RT_HEAP_PUSH, RT_MAP_FIND_SLOT, RT_MAP_INSERT, RT_MAP_KEYS_OR_VALS,
+  RT_MAP_NEW, RT_MAP_REMOVE, RT_MEMCPY, RT_MUL_MOD_U64, RT_RC_DEC, RT_SLICE_FROM_SLICE, RT_SLICE_FROM_VEC, RT_SLICE_TO_VEC,
+  RT_SMAP_BSEARCH, RT_SMAP_INSERT, RT_SMAP_NEW, RT_STACK_ALLOC, RT_STR_APPEND, RT_STR_CMP, RT_STR_CONCAT, RT_STR_DATA_PTR,
+  RT_STR_DECODE_CHAR, RT_STR_EQ, RT_STR_FROM_F64, RT_STR_FROM_I64, RT_STR_JOIN, RT_STR_LINES, RT_STR_PUSH_CHAR,
+  RT_STR_TRY_PARSE_I64, RT_STR_WITH_CAP, RT_VEC_APPEND, RT_VEC_DROP_ELEMS, RT_VEC_ENSURE_UNIQUE, RT_VEC_NEW, RT_VEC_PUSH64,
+  RT_VEC_REVERSE, RT_VEC_SET64, RT_VEC_SWAP, RT_VEC_TRUNCATE, RUNTIME_FUNC_NAMES, TYPE_START, TYPE_THUNK_1, TYPE_THUNK_2,
+  TYPE_THUNK_3, TYPE_THUNK_4, USER_FUNC_BASE, USER_TYPE_BASE, emit_runtime_bodies, emit_runtime_func_decls,
   emit_runtime_types, ma,
 };
 
@@ -266,6 +268,9 @@ impl<'a> WasmEmitter<'a> {
               ..
             } => {
               record_trap("integer overflow in neg", loc);
+            }
+            IrInst::MulModU64 { .. } => {
+              record_trap("division by zero", loc);
             }
             IrInst::InlineArrayGetDyn { .. }
             | IrInst::InlineArraySet { .. }
@@ -1765,6 +1770,128 @@ impl<'a> WasmEmitter<'a> {
           }
           _ => {
             f.instruction(&Instruction::Unreachable);
+          }
+        }
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::MulModU64 { dst, a, b, modulus } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        let al = get(*a).expect("mul_mod_u64 a");
+        let bl = get(*b).expect("mul_mod_u64 b");
+        let ml = get(*modulus).expect("mul_mod_u64 m");
+        f.instruction(&Instruction::LocalGet(ml));
+        f.instruction(&Instruction::I64Eqz);
+        f.instruction(&Instruction::If(BlockType::Empty));
+        self.emit_trap_call(f, "division by zero", loc);
+        f.instruction(&Instruction::End);
+        f.instruction(&Instruction::LocalGet(al));
+        f.instruction(&Instruction::LocalGet(bl));
+        f.instruction(&Instruction::LocalGet(ml));
+        f.instruction(&Instruction::Call(self.rt(RT_MUL_MOD_U64)));
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::BitUnary {
+        dst,
+        op,
+        operand_ty,
+        src,
+      } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        let s = get(*src).expect("bit unary operand");
+        f.instruction(&Instruction::LocalGet(s));
+        let is_32 = matches!(operand_ty, IrType::U32 | IrType::I32);
+        match (op, is_32) {
+          (IrBitUnaryOp::Popcount, true) => {
+            f.instruction(&Instruction::I32Popcnt);
+          }
+          (IrBitUnaryOp::Popcount, false) => {
+            f.instruction(&Instruction::I64Popcnt);
+            f.instruction(&Instruction::I32WrapI64);
+          }
+          (IrBitUnaryOp::LeadingZeros, true) => {
+            f.instruction(&Instruction::I32Clz);
+          }
+          (IrBitUnaryOp::LeadingZeros, false) => {
+            f.instruction(&Instruction::I64Clz);
+            f.instruction(&Instruction::I32WrapI64);
+          }
+          (IrBitUnaryOp::TrailingZeros, true) => {
+            f.instruction(&Instruction::I32Ctz);
+          }
+          (IrBitUnaryOp::TrailingZeros, false) => {
+            f.instruction(&Instruction::I64Ctz);
+            f.instruction(&Instruction::I32WrapI64);
+          }
+        }
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::MathF64Unary { dst, op, src } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        let s = get(*src).expect("math f64 unary operand");
+        f.instruction(&Instruction::LocalGet(s));
+        match op {
+          IrMathF64UnaryOp::Sqrt => {
+            f.instruction(&Instruction::F64Sqrt);
+          }
+          IrMathF64UnaryOp::Floor => {
+            f.instruction(&Instruction::F64Floor);
+          }
+          IrMathF64UnaryOp::Ceil => {
+            f.instruction(&Instruction::F64Ceil);
+          }
+          IrMathF64UnaryOp::Abs => {
+            f.instruction(&Instruction::F64Abs);
+          }
+          IrMathF64UnaryOp::Round => {
+            f.instruction(&Instruction::Call(self.rt(RT_F64_ROUND)));
+          }
+          IrMathF64UnaryOp::Cbrt => {
+            f.instruction(&Instruction::Call(self.rt(RT_F64_CBRT)));
+          }
+          IrMathF64UnaryOp::Ln => {
+            f.instruction(&Instruction::Call(self.rt(RT_F64_LN)));
+          }
+          IrMathF64UnaryOp::Log2 => {
+            f.instruction(&Instruction::Call(self.rt(RT_F64_LOG2)));
+          }
+          IrMathF64UnaryOp::Log10 => {
+            f.instruction(&Instruction::Call(self.rt(RT_F64_LOG10)));
+          }
+          IrMathF64UnaryOp::Exp => {
+            f.instruction(&Instruction::Call(self.rt(RT_F64_EXP)));
+          }
+          IrMathF64UnaryOp::Sin => {
+            f.instruction(&Instruction::Call(self.rt(RT_F64_SIN)));
+          }
+          IrMathF64UnaryOp::Cos => {
+            f.instruction(&Instruction::Call(self.rt(RT_F64_COS)));
+          }
+          IrMathF64UnaryOp::Tan => {
+            f.instruction(&Instruction::Call(self.rt(RT_F64_TAN)));
+          }
+        }
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::MathF64Binary { dst, op, lhs, rhs } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        let l = get(*lhs).expect("math f64 binary lhs");
+        let r = get(*rhs).expect("math f64 binary rhs");
+        f.instruction(&Instruction::LocalGet(l));
+        f.instruction(&Instruction::LocalGet(r));
+        match op {
+          IrMathF64BinaryOp::Hypot => {
+            f.instruction(&Instruction::Call(self.rt(RT_F64_HYPOT)));
+          }
+          IrMathF64BinaryOp::Atan2 => {
+            f.instruction(&Instruction::Call(self.rt(RT_F64_ATAN2)));
           }
         }
         f.instruction(&Instruction::LocalSet(d));

@@ -1,7 +1,7 @@
 use crate::ast::{
-  BinaryOp, Block, ConvKind, EffectAliasDecl, EffectDecl, EffectRef, EnumDecl, Expr, ExprKind, ExternBlock, FieldDecl, FnDecl,
-  FnSig, GenericParam, HandleArm, InterpPart, Item, Lambda, MatchArm, Param, Pattern, PatternKind, PrimType, Program, Stmt,
-  TestDecl, TraitBound, TypeDecl, TypeExpr, TypeExprKind, UnaryOp, UseDecl, UseKind, VariantDecl, VariantField,
+  BinaryOp, Block, ConstDecl, ConvKind, EffectAliasDecl, EffectDecl, EffectRef, EnumDecl, Expr, ExprKind, ExternBlock,
+  FieldDecl, FnDecl, FnSig, GenericParam, HandleArm, InterpPart, Item, Lambda, MatchArm, Param, Pattern, PatternKind, PrimType,
+  Program, Stmt, TestDecl, TraitBound, TypeDecl, TypeExpr, TypeExprKind, UnaryOp, UseDecl, UseKind, VariantDecl, VariantField,
 };
 use crate::diagnostic::{
   Diagnostic, E0101_UNEXPECTED_TOKEN, E0103_INVALID_LITERAL, E0107_CHAINED_COMPARISON, E0109_FORBIDDEN_CONSTRUCT,
@@ -403,6 +403,7 @@ impl<'a> Parser<'a> {
       TokenKind::Type => self.parse_type_decl(doc, is_pub).map(Item::Type),
       TokenKind::Enum => self.parse_enum_decl(doc, is_pub).map(Item::Enum),
       TokenKind::Effect => self.parse_effect_or_alias_decl(doc),
+      TokenKind::Let => self.parse_const_decl(doc, is_pub).map(Item::Const),
       TokenKind::Extern if !is_pub => self.parse_extern_block().map(Item::Extern),
       TokenKind::Test if !is_pub => self.parse_test_decl().map(Item::Test),
       _ => {
@@ -423,6 +424,42 @@ impl<'a> Parser<'a> {
         Err(())
       }
     }
+  }
+
+  fn parse_const_decl(&mut self, doc: Option<String>, is_pub: bool) -> Result<ConstDecl, ()> {
+    let start = self.expect(&TokenKind::Let)?.span;
+    let cur = self.current().clone();
+    let name = match cur.kind {
+      TokenKind::UpperIdent(n) | TokenKind::LowerIdent(n) => {
+        self.advance();
+        n
+      }
+      _ => {
+        let diag = self
+          .error(
+            E0101_UNEXPECTED_TOKEN,
+            format!("expected constant identifier after `let`, found {}", cur.kind.description()),
+            cur.span,
+          )
+          .with_expected("identifier (e.g. `PI`)")
+          .with_actual(cur.kind.description());
+        self.diagnostics.push(diag);
+        return Err(());
+      }
+    };
+    self.expect(&TokenKind::Colon)?;
+    let ty = self.parse_type_expr()?;
+    self.expect(&TokenKind::Eq)?;
+    let value = self.parse_expr()?;
+    let end = self.expect(&TokenKind::Semi)?.span;
+    Ok(ConstDecl {
+      doc,
+      is_pub,
+      name,
+      ty,
+      value,
+      span: start.merge(end),
+    })
   }
 
   /// Parses `builtin fn name[T](params) -> R with(E);` (bodyless compiler/runtime stub).
@@ -2399,6 +2436,14 @@ impl<'a> Parser<'a> {
             ));
           self.diagnostics.push(diag);
           Err(())
+        } else if name
+          .bytes()
+          .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+        {
+          Ok(Expr {
+            kind: ExprKind::Var(name),
+            span: cur.span,
+          })
         } else {
           let diag = self
             .error(

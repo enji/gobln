@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use gobln_syntax::ast::{
-  BinaryOp, Block, ConvKind, EffectAliasDecl, EnumDecl, Expr, ExprKind, FnDecl, InterpPart, Item, Lambda, Pattern,
+  BinaryOp, Block, ConstDecl, ConvKind, EffectAliasDecl, EnumDecl, Expr, ExprKind, FnDecl, InterpPart, Item, Lambda, Pattern,
   PatternKind, PrimType, Program, Stmt, TestDecl, TypeDecl, TypeExpr, TypeExprKind, UnaryOp, UseKind,
 };
 use gobln_syntax::diagnostic::{
@@ -62,6 +62,12 @@ pub(crate) struct TypeChecker<'a> {
   pub(crate) module_all_generic_fns: HashMap<String, HashMap<String, Vec<FnDecl>>>,
   /// Module-qualified public function lookup: `(mod_path_or_short, fn_name) -> Vec<FnId>`.
   pub(crate) qualified_module_fns: HashMap<(String, String), Vec<FnId>>,
+  /// Lexical/imported top-level constants (`pub let PI: f64 = ...;`).
+  pub(crate) module_consts: HashMap<String, TypedExpr>,
+  /// Per-module top-level constants visible inside that module's own function bodies.
+  pub(crate) module_all_consts: HashMap<String, HashMap<String, TypedExpr>>,
+  /// Qualified public constants: `(ModuleOrAlias, const_name) -> TypedExpr` (e.g. `Math.PI`, `math.PI`).
+  pub(crate) qualified_consts: HashMap<(String, String), TypedExpr>,
   /// Module path currently being type-checked (`None` for the root file being compiled).
   pub(crate) current_checking_module: Option<String>,
   /// Unqualified enum variants brought into scope by selective imports (e.g. `Class` -> `("Attr", "Class")`).
@@ -151,6 +157,9 @@ impl<'a> TypeChecker<'a> {
       module_pub_generic_fns: HashMap::new(),
       module_all_generic_fns: HashMap::new(),
       qualified_module_fns: HashMap::new(),
+      module_consts: HashMap::new(),
+      module_all_consts: HashMap::new(),
+      qualified_consts: HashMap::new(),
       current_checking_module: None,
       imported_enum_variants: HashMap::new(),
       html_imported: HashSet::new(),
@@ -316,14 +325,15 @@ impl<'a> TypeChecker<'a> {
 
   /// Resolves `use std.*` declarations against the embedded stdlib bundled via `include_str!`,
   /// as well as local project modules (e.g. `use math.vec3.{Vec3, scale, add};` or `use math.vec3.Vec3;`).
-  /// Returns `(stdlib_items, local_module_fns)` where each local module fn entry is `(mod_path, fn_decl, explicitly_imported)`.
-  fn resolve_imports(&mut self, program: &Program) -> (Vec<Item>, Vec<(String, FnDecl, bool)>) {
+  /// Returns `(stdlib_items, local_module_fns, imported_consts)`.
+  fn resolve_imports(&mut self, program: &Program) -> (Vec<Item>, Vec<(String, FnDecl, bool)>, Vec<(String, ConstDecl, bool)>) {
     let mut loaded_std_modules = HashSet::new();
     let mut loaded_local_files: HashMap<std::path::PathBuf, (String, Vec<Item>)> = HashMap::new();
     let mut loaded_local_order: Vec<std::path::PathBuf> = Vec::new();
     let mut selected_local_names: HashMap<std::path::PathBuf, Option<HashSet<String>>> = HashMap::new();
     let mut std_items = Vec::new();
     let mut local_module_fns: Vec<(String, FnDecl, bool)> = Vec::new();
+    let mut imported_consts: Vec<(String, ConstDecl, bool)> = Vec::new();
 
     for item in &program.items {
       let Item::Use(u) = item else {
@@ -399,25 +409,40 @@ impl<'a> TypeChecker<'a> {
                 }
               }
             }
-            if loaded_std_modules.insert(std_mod.path)
-              && let Ok(parsed) = parse_stdlib_source(std_mod.file_name, std_mod.source)
-            {
-              let sel: HashSet<&str> = items.iter().map(String::as_str).collect();
-              for it in parsed.items {
-                match it {
-                  Item::Type(t) => {
-                    self.type_defining_module.insert(t.name.clone(), std_mod.path.to_string());
-                    std_items.push(Item::Type(t));
+            let sel: HashSet<&str> = items.iter().map(String::as_str).collect();
+            if loaded_std_modules.insert(std_mod.path) {
+              if let Ok(parsed) = parse_stdlib_source(std_mod.file_name, std_mod.source) {
+                for it in parsed.items {
+                  match it {
+                    Item::Type(t) => {
+                      self.type_defining_module.insert(t.name.clone(), std_mod.path.to_string());
+                      std_items.push(Item::Type(t));
+                    }
+                    Item::Enum(e) => {
+                      self.type_defining_module.insert(e.name.clone(), std_mod.path.to_string());
+                      std_items.push(Item::Enum(e));
+                    }
+                    Item::Fn(f) if f.is_pub || f.name.starts_with('_') => {
+                      let selected = sel.contains(f.name.as_str());
+                      local_module_fns.push((std_mod.path.to_string(), f, selected));
+                    }
+                    Item::Const(c) => {
+                      let selected = sel.contains(c.name.as_str());
+                      imported_consts.push((std_mod.path.to_string(), c, selected));
+                    }
+                    other => std_items.push(other),
                   }
-                  Item::Enum(e) => {
-                    self.type_defining_module.insert(e.name.clone(), std_mod.path.to_string());
-                    std_items.push(Item::Enum(e));
-                  }
-                  Item::Fn(f) if f.is_pub || f.name.starts_with('_') => {
-                    let selected = sel.contains(f.name.as_str());
-                    local_module_fns.push((std_mod.path.to_string(), f, selected));
-                  }
-                  other => std_items.push(other),
+                }
+              }
+            } else {
+              for (mp, f, selected) in &mut local_module_fns {
+                if mp == std_mod.path && sel.contains(f.name.as_str()) {
+                  *selected = true;
+                }
+              }
+              for (mp, c, selected) in &mut imported_consts {
+                if mp == std_mod.path && sel.contains(c.name.as_str()) {
+                  *selected = true;
                 }
               }
             }
@@ -457,24 +482,39 @@ impl<'a> TypeChecker<'a> {
               if let Some(al) = alias {
                 self.type_aliases.insert(al.clone(), target.clone());
               }
-              if loaded_std_modules.insert(std_mod.path)
-                && let Ok(parsed) = parse_stdlib_source(std_mod.file_name, std_mod.source)
-              {
-                for it in parsed.items {
-                  match it {
-                    Item::Type(t) => {
-                      self.type_defining_module.insert(t.name.clone(), std_mod.path.to_string());
-                      std_items.push(Item::Type(t));
+              if loaded_std_modules.insert(std_mod.path) {
+                if let Ok(parsed) = parse_stdlib_source(std_mod.file_name, std_mod.source) {
+                  for it in parsed.items {
+                    match it {
+                      Item::Type(t) => {
+                        self.type_defining_module.insert(t.name.clone(), std_mod.path.to_string());
+                        std_items.push(Item::Type(t));
+                      }
+                      Item::Enum(e) => {
+                        self.type_defining_module.insert(e.name.clone(), std_mod.path.to_string());
+                        std_items.push(Item::Enum(e));
+                      }
+                      Item::Fn(f) if f.is_pub || f.name.starts_with('_') => {
+                        let selected = f.name == *target;
+                        local_module_fns.push((std_mod.path.to_string(), f, selected));
+                      }
+                      Item::Const(c) => {
+                        let selected = c.name == *target;
+                        imported_consts.push((std_mod.path.to_string(), c, selected));
+                      }
+                      other => std_items.push(other),
                     }
-                    Item::Enum(e) => {
-                      self.type_defining_module.insert(e.name.clone(), std_mod.path.to_string());
-                      std_items.push(Item::Enum(e));
-                    }
-                    Item::Fn(f) if f.is_pub || f.name.starts_with('_') => {
-                      let selected = f.name == *target;
-                      local_module_fns.push((std_mod.path.to_string(), f, selected));
-                    }
-                    other => std_items.push(other),
+                  }
+                }
+              } else {
+                for (mp, f, selected) in &mut local_module_fns {
+                  if mp == std_mod.path && f.name == *target {
+                    *selected = true;
+                  }
+                }
+                for (mp, c, selected) in &mut imported_consts {
+                  if mp == std_mod.path && c.name == *target {
+                    *selected = true;
                   }
                 }
               }
@@ -511,6 +551,9 @@ impl<'a> TypeChecker<'a> {
                     }
                     Item::Fn(f) if f.is_pub || f.name.starts_with('_') => {
                       local_module_fns.push((std_mod.path.to_string(), f, false));
+                    }
+                    Item::Const(c) => {
+                      imported_consts.push((std_mod.path.to_string(), c, false));
                     }
                     other => std_items.push(other),
                   }
@@ -653,13 +696,17 @@ impl<'a> TypeChecker<'a> {
               let explicitly_imported = sel_opt.is_none_or(|s| s.contains(&f.name));
               local_module_fns.push((mod_path.clone(), f, explicitly_imported));
             }
+            Item::Const(c) => {
+              let explicitly_imported = sel_opt.is_none_or(|s| s.contains(&c.name));
+              imported_consts.push((mod_path.clone(), c, explicitly_imported));
+            }
             _ => {}
           }
         }
       }
     }
 
-    (std_items, local_module_fns)
+    (std_items, local_module_fns, imported_consts)
   }
 
   fn find_local_module_file(&self, segments: &[String]) -> Option<std::path::PathBuf> {
@@ -697,7 +744,7 @@ impl<'a> TypeChecker<'a> {
 
   fn check(&mut self, program: &Program) -> TypedProgram {
     self.register_builtin_traits();
-    let (std_items, local_module_fns) = self.resolve_imports(program);
+    let (std_items, local_module_fns, imported_consts) = self.resolve_imports(program);
 
     // Pass 1a: Register all nominal type and enum names (stdlib/imported first, then user).
     for item in &std_items {
@@ -793,6 +840,7 @@ impl<'a> TypeChecker<'a> {
         }
         Item::Effect(_)
         | Item::EffectAlias(_)
+        | Item::Const(_)
         | Item::Extern(_)
         | Item::Test(_)
         | Item::Use(_)
@@ -940,6 +988,7 @@ impl<'a> TypeChecker<'a> {
         | Item::Enum(_)
         | Item::Effect(_)
         | Item::EffectAlias(_)
+        | Item::Const(_)
         | Item::Use(_)
         | Item::BuiltinFn(_)
         | Item::Test(_) => {}
@@ -988,6 +1037,46 @@ impl<'a> TypeChecker<'a> {
         && let Some(id) = self.register_fn_sig(sf, true)
       {
         std_fns_to_check.push((sf.clone(), id));
+      }
+    }
+
+    // Register top-level module constants (imported modules and root file) before checking bodies.
+    for (mod_path, c, explicitly_imported) in &imported_consts {
+      let c_ty = self.resolve_type_expr(&c.ty);
+      let typed_val = self.check_expr(&c.value, Some(&c_ty));
+      self.expect_ty_match(&c_ty, &typed_val.ty, typed_val.span, &format!("constant `{}`", c.name));
+      self
+        .module_all_consts
+        .entry(mod_path.clone())
+        .or_default()
+        .insert(c.name.clone(), typed_val.clone());
+      if *explicitly_imported {
+        self.module_consts.insert(c.name.clone(), typed_val.clone());
+      }
+      if c.is_pub {
+        self
+          .qualified_consts
+          .insert((mod_path.clone(), c.name.clone()), typed_val.clone());
+        if let Some(short) = mod_path.rsplit('.').next()
+          && short != mod_path
+        {
+          self
+            .qualified_consts
+            .insert((short.to_string(), c.name.clone()), typed_val.clone());
+        }
+        if mod_path == "std.math" {
+          self
+            .qualified_consts
+            .insert(("Math".to_string(), c.name.clone()), typed_val);
+        }
+      }
+    }
+    for item in &program.items {
+      if let Item::Const(c) = item {
+        let c_ty = self.resolve_type_expr(&c.ty);
+        let typed_val = self.check_expr(&c.value, Some(&c_ty));
+        self.expect_ty_match(&c_ty, &typed_val.ty, typed_val.span, &format!("constant `{}`", c.name));
+        self.module_consts.insert(c.name.clone(), typed_val);
       }
     }
 
@@ -1298,6 +1387,13 @@ impl<'a> TypeChecker<'a> {
         self
           .qualified_module_fns
           .entry((short.to_string(), f.name.clone()))
+          .or_default()
+          .push(id);
+      }
+      if mod_path == "std.math" {
+        self
+          .qualified_module_fns
+          .entry(("Math".to_string(), f.name.clone()))
           .or_default()
           .push(id);
       }
@@ -2017,6 +2113,16 @@ impl<'a> TypeChecker<'a> {
             ty,
             span,
           }
+        } else if let Some(ref cur_mod) = self.current_checking_module
+          && let Some(c_expr) = self.module_all_consts.get(cur_mod).and_then(|m| m.get(name))
+        {
+          let mut out = c_expr.clone();
+          out.span = span;
+          out
+        } else if let Some(c_expr) = self.module_consts.get(name) {
+          let mut out = c_expr.clone();
+          out.span = span;
+          out
         } else if let Some(fids) = self.fn_overloads.get(name)
           && let Some(&fn_id) = fids.first()
         {
@@ -2430,7 +2536,17 @@ impl<'a> TypeChecker<'a> {
         variant_name,
         args,
         arg_labels,
-      } => self.check_enum_ctor_expr(enum_name, variant_name, args, arg_labels, expected, span),
+      } => {
+        if args.is_empty() {
+          let canon = self.resolve_alias(enum_name).to_string();
+          if let Some(c_expr) = self.qualified_consts.get(&(canon, variant_name.clone())) {
+            let mut out = c_expr.clone();
+            out.span = span;
+            return out;
+          }
+        }
+        self.check_enum_ctor_expr(enum_name, variant_name, args, arg_labels, expected, span)
+      }
       ExprKind::TypeCtor {
         type_name,
         type_args,
@@ -2586,6 +2702,18 @@ impl<'a> TypeChecker<'a> {
         arg_labels,
       } => self.check_call(callee, type_args, args, arg_labels, expected, span),
       ExprKind::FieldAccess { base, field } => {
+        if let Some(dotted) = extract_dotted_path(expr)
+          && let Some((head, _)) = dotted.split_once('.')
+          && self.lookup_var(head).is_none()
+          && let Some((mod_part, const_name)) = dotted.rsplit_once('.')
+          && let Some(c_expr) = self
+            .qualified_consts
+            .get(&(mod_part.to_string(), const_name.to_string()))
+        {
+          let mut out = c_expr.clone();
+          out.span = span;
+          return out;
+        }
         let typed_base = self.check_expr(base, None);
         match &typed_base.ty {
           Ty::Struct(type_id) => {
@@ -5823,6 +5951,111 @@ impl<'a> TypeChecker<'a> {
     }
   }
 
+  #[inline(never)]
+  fn try_check_math_intrinsic(&mut self, name: &str, args: &[Expr], span: Span) -> Option<TypedExpr> {
+    if !name.starts_with("Math.__") {
+      return None;
+    }
+    match name {
+      "Math.__mul_mod_u64" => {
+        if !self.check_arity(name, args, 3, span) {
+          return Some(self.err_expr(span));
+        }
+        let a = self.check_expr(&args[0], Some(&Ty::U64));
+        let b = self.check_expr(&args[1], Some(&Ty::U64));
+        let m = self.check_expr(&args[2], Some(&Ty::U64));
+        self.expect_ty_match(&Ty::U64, &a.ty, a.span, "`Math.__mul_mod_u64` a");
+        self.expect_ty_match(&Ty::U64, &b.ty, b.span, "`Math.__mul_mod_u64` b");
+        self.expect_ty_match(&Ty::U64, &m.ty, m.span, "`Math.__mul_mod_u64` modulus");
+        Some(TypedExpr {
+          kind: TypedExprKind::IntrinsicCall {
+            op: IntrinsicOp::MathMulModU64,
+            args: vec![a, b, m],
+          },
+          ty: Ty::U64,
+          span,
+        })
+      }
+      "Math.__popcount_u32" | "Math.__popcount_u64" | "Math.__popcount_usize"
+      | "Math.__leading_zeros_u32" | "Math.__leading_zeros_u64" | "Math.__leading_zeros_usize"
+      | "Math.__trailing_zeros_u32" | "Math.__trailing_zeros_u64" | "Math.__trailing_zeros_usize" => {
+        if !self.check_arity(name, args, 1, span) {
+          return Some(self.err_expr(span));
+        }
+        let exp_ty = if name.ends_with("_u32") {
+          Ty::U32
+        } else if name.ends_with("_u64") {
+          Ty::U64
+        } else {
+          Ty::Usize
+        };
+        let op = if name.contains("popcount") {
+          IntrinsicOp::BitPopcount
+        } else if name.contains("leading_zeros") {
+          IntrinsicOp::BitLeadingZeros
+        } else {
+          IntrinsicOp::BitTrailingZeros
+        };
+        let x = self.check_expr(&args[0], Some(&exp_ty));
+        self.expect_ty_match(&exp_ty, &x.ty, x.span, name);
+        Some(TypedExpr {
+          kind: TypedExprKind::IntrinsicCall { op, args: vec![x] },
+          ty: Ty::U32,
+          span,
+        })
+      }
+      "Math.__sqrt" | "Math.__cbrt" | "Math.__floor" | "Math.__ceil" | "Math.__round" | "Math.__abs"
+      | "Math.__ln" | "Math.__log2" | "Math.__log10" | "Math.__exp" | "Math.__sin" | "Math.__cos"
+      | "Math.__tan" => {
+        if !self.check_arity(name, args, 1, span) {
+          return Some(self.err_expr(span));
+        }
+        let x = self.check_expr(&args[0], Some(&Ty::F64));
+        self.expect_ty_match(&Ty::F64, &x.ty, x.span, name);
+        let op = match name {
+          "Math.__sqrt" => IntrinsicOp::MathSqrt,
+          "Math.__cbrt" => IntrinsicOp::MathCbrt,
+          "Math.__floor" => IntrinsicOp::MathFloor,
+          "Math.__ceil" => IntrinsicOp::MathCeil,
+          "Math.__round" => IntrinsicOp::MathRound,
+          "Math.__abs" => IntrinsicOp::MathAbs,
+          "Math.__ln" => IntrinsicOp::MathLn,
+          "Math.__log2" => IntrinsicOp::MathLog2,
+          "Math.__log10" => IntrinsicOp::MathLog10,
+          "Math.__exp" => IntrinsicOp::MathExp,
+          "Math.__sin" => IntrinsicOp::MathSin,
+          "Math.__cos" => IntrinsicOp::MathCos,
+          _ => IntrinsicOp::MathTan,
+        };
+        Some(TypedExpr {
+          kind: TypedExprKind::IntrinsicCall { op, args: vec![x] },
+          ty: Ty::F64,
+          span,
+        })
+      }
+      "Math.__hypot" | "Math.__atan2" => {
+        if !self.check_arity(name, args, 2, span) {
+          return Some(self.err_expr(span));
+        }
+        let a = self.check_expr(&args[0], Some(&Ty::F64));
+        let b = self.check_expr(&args[1], Some(&Ty::F64));
+        self.expect_ty_match(&Ty::F64, &a.ty, a.span, name);
+        self.expect_ty_match(&Ty::F64, &b.ty, b.span, name);
+        let op = if name == "Math.__hypot" {
+          IntrinsicOp::MathHypot
+        } else {
+          IntrinsicOp::MathAtan2
+        };
+        Some(TypedExpr {
+          kind: TypedExprKind::IntrinsicCall { op, args: vec![a, b] },
+          ty: Ty::F64,
+          span,
+        })
+      }
+      _ => None,
+    }
+  }
+
   fn try_check_intrinsic(
     &mut self,
     name: &str,
@@ -5831,6 +6064,9 @@ impl<'a> TypeChecker<'a> {
     expected: Option<&Ty>,
     span: Span,
   ) -> Option<TypedExpr> {
+    if let Some(res) = self.try_check_math_intrinsic(name, args, span) {
+      return Some(res);
+    }
     let err = |this: &mut Self, msg: String| {
       this.diagnostics.push(this.diag(E0202_TYPE_MISMATCH, msg, span));
       TypedExpr {

@@ -16,6 +16,7 @@ pub enum Item {
   Enum(EnumDecl),
   Effect(EffectDecl),
   EffectAlias(EffectAliasDecl),
+  Const(ConstDecl),
   Extern(ExternBlock),
   Test(TestDecl),
 }
@@ -66,6 +67,16 @@ pub struct EffectAliasDecl {
   pub doc: Option<String>,
   pub name: String,
   pub members: Vec<EffectRef>,
+  pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ConstDecl {
+  pub doc: Option<String>,
+  pub is_pub: bool,
+  pub name: String,
+  pub ty: TypeExpr,
+  pub value: Expr,
   pub span: Span,
 }
 

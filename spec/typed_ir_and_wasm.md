@@ -160,3 +160,12 @@ target = "wasi" # "wasi" | "web" | "native"
 ### 6.4 Borrow Inference, SROA, and LLVM Attributes
 - **Borrow inference (`gobln-ir/src/borrow.rs`):** Interprocedural escape analysis marks non-escaping, non-returned heap RC parameters as `Ownership::Borrowed`, eliminating caller `RcInc` and callee `RcDec`.
 - **SROA / scalarization and LLVM attributes:** Promotes non-escaping local `StructNew` / `EnumNew` and `InlineArray[T, N]` values to entry-block stack `alloca`s (`rc = -1`) so LLVM `O2` SROA / Mem2Reg eliminates `@gob_alloc` heap allocations, while annotating `@gob_alloc` with `noalias` and borrowed parameters with `readonly`.
+
+### 6.5 Math & Bit-Intrinsic Lowering (`std.math`, WASI & Native Parity)
+- **Bit intrinsics (`IrInst::BitUnary`):** First-argument static dispatch across `u32`, `u64`, and `usize` lowers directly to hardware instructions (`i32/i64.{popcnt,clz,ctz}` on Wasm; `@llvm.{ctpop,ctlz,cttz}` with `is_zero_poison = false` on LLVM). `IrType::Usize` lowers uniformly to 64-bit `i64` on both targets, so `leading_zeros(0usize) == 64u32` and `trailing_zeros(0usize) == 64u32`.
+- **128-bit modular multiplication (`IrInst::MulModU64`):** Backs `mod_pow` and `mod_inv` so `u64` products up to `u64::MAX` never overflow before modulo reduction. Lowers to `zext i64 -> i128` + `mul`/`urem`/`trunc` on LLVM and an overflow-free binary Russian-peasant helper (`RT_MUL_MOD_U64`) on Wasm; traps if `modulus == 0`.
+- **IEEE 754 `f64` primitives (`IrInst::MathF64Unary` / `IrInst::MathF64Binary`):**
+  - `sqrt`, `floor`, `ceil`, and `abs` lower to hardware `f64.{sqrt,floor,ceil,abs}` on Wasm and `@llvm.{sqrt,floor,ceil,fabs}.f64` on LLVM.
+  - `round` implements IEEE 754 **half-away-from-zero** (`round(2.5) == 3.0`, `round(-2.5) == -3.0`) via `@llvm.round.f64` on native and `RT_F64_ROUND` on Wasm (explicitly NOT Wasm `f64.nearest`, which rounds half-to-even).
+  - `cbrt`, `hypot`, `exp`, `ln`, `log2`, `log10`, `sin`, `cos`, `tan`, and `atan2` lower to pure-Wasm IEEE 754 runtime helpers (`crates/gobln-wasm/src/math_rt.rs`) on Wasm and `gob_math_*` (`libm`) runtime wrappers on native, ensuring deterministic cross-target parity.
+- **Deterministic overflow & domain traps:** Checked arithmetic and `requires` contracts trap identically on WASI and native for `abs_i64(i64::MIN)`, `factorial(n)` (`n >= 21`), `next_power_of_two` above half-max (`> 2^31` for `u32`, `> 2^63` for `u64`/`usize`), `lcm` / `pow_u64` / `binomial` `u64` overflow, and `mod_inv` / `mod_pow` with modulus `0`.

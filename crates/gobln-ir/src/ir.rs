@@ -273,6 +273,36 @@ pub enum IrBinOp {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IrBitUnaryOp {
+  Popcount,
+  LeadingZeros,
+  TrailingZeros,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IrMathF64UnaryOp {
+  Sqrt,
+  Cbrt,
+  Floor,
+  Ceil,
+  Round,
+  Abs,
+  Ln,
+  Log2,
+  Log10,
+  Exp,
+  Sin,
+  Cos,
+  Tan,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IrMathF64BinaryOp {
+  Hypot,
+  Atan2,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IrUnOp {
   Neg,
   Not,
@@ -950,6 +980,35 @@ pub enum IrInst {
   BitSetLen {
     dst: LocalId,
     bs: LocalId,
+  },
+
+  // ===== Math & Bit Intrinsics (`std.math`) =====
+  /// Widened 128-bit modular multiplication `((a as u128) * (b as u128)) % (modulus as u128)` as `u64`.
+  MulModU64 {
+    dst: LocalId,
+    a: LocalId,
+    b: LocalId,
+    modulus: LocalId,
+  },
+  /// Hardware bit-count / zero-count intrinsics (`popcount`, `leading_zeros`, `trailing_zeros`) returning `u32`.
+  BitUnary {
+    dst: LocalId,
+    op: IrBitUnaryOp,
+    operand_ty: IrType,
+    src: LocalId,
+  },
+  /// Hardware / libm unary `f64 -> f64` math primitives (`sqrt`, `cbrt`, `floor`, `ceil`, `round`, `abs`, `ln`, `log2`, `log10`, `exp`, `sin`, `cos`, `tan`).
+  MathF64Unary {
+    dst: LocalId,
+    op: IrMathF64UnaryOp,
+    src: LocalId,
+  },
+  /// Hardware / libm binary `(f64, f64) -> f64` math primitives (`hypot`, `atan2`).
+  MathF64Binary {
+    dst: LocalId,
+    op: IrMathF64BinaryOp,
+    lhs: LocalId,
+    rhs: LocalId,
   },
 
   // ===== Perceus / FBIP Precise Reference Counting =====

@@ -92,6 +92,7 @@ use net.http.Client as HttpClient;     // Alias
 - **Implicit Standard Prelude (`stdlib/prelude.gob`):** Automatically available in every `.gob` file without an explicit `use` statement:
   - **Types & variants:** `Option` (`Some`, `None`), `Result` (`Ok`, `Err`), `Step` (`Continue`, `Stop`), `Ordering` (`Ordering.Less`, `Ordering.Equal`, `Ordering.Greater`), `Vec` (`std.vec`), `Slice` (`std.slice`), `String`, `Map` (`std.collections`), `Set` (`std.collections`), `RangeFrom`. Unqualified `Some`/`None`/`Ok`/`Err`/`Continue`/`Stop` work in both expressions and `match` patterns (qualified forms remain valid; lowercase typo patterns `some`/`none`/`ok`/`err`/`continue`/`stop` in `match` arms are compile errors).
   - **Standard collections (`std.collections`, `stdlib/collections.gob`):** Re-exports `Map` (`Map.new`, `Map.len`, `Map.insert`, `Map.get`, `Map.contains`, `Map.remove`, `Map.keys`, `Map.values`, `Map.update`) and `Set` (`Set.new`, `Set.len`, `Set.insert`, `Set.contains`, `Set.remove`, `Set.to_vec`, `Set.union`, `Set.intersection`, `Set.difference`) in Prelude, and exposes `PriorityQueue[T]` (`new`, `len`, `push`, `pop`, `peek`), `BitSet` (`new`, `ones`, `len`, `get`, `set`, `clear`, `toggle`, `count_ones`, `count_zeros`, `next_set_bit`, `next_clear_bit`, `and`, `or`, `xor`), `Deque`, `SortedMap`, `Heap`, `Arena`, `Id`, `Grid`, and `NonEmpty` via `use std.collections.{...};`.
+  - **Opt-in standard math (`std.math`, `stdlib/math.gob`):** Imported via `use std.math.{...};` or `use std.math;` (qualified `Math.*`). Provides constants (`PI`, `TAU`, `E`), integer/modular math (`abs_i64`, `gcd`, `lcm`, `extended_gcd`, `mod_inv`, `mod_pow`, `pow_u64`, `isqrt`, `icbrt`, `binomial`, `factorial`), bit intrinsics overloaded via first-argument static dispatch across `u32`/`u64`/`usize` (`popcount`, `leading_zeros`, `trailing_zeros`, `next_power_of_two`), and portable `f64` math (`sqrt`, `cbrt`, `hypot`, `lerp`, `to_radians`, `to_degrees`, `floor`, `ceil`, `round`, `abs`, `ln`, `log2`, `log10`, `exp`, `sin`, `cos`, `tan`, `atan2`).
   - **Built-in `Vec` & `Slice` module operations (`std.vec` / `std.slice`):** `Vec.new`, `Vec.with_capacity`, `Vec.repeat`, `Vec.from_array`, `Vec.len`, `Vec.get`, `Vec.push`, `Vec.set`, `Vec.pop`, `Vec.update`, `Vec.swap`, `Vec.append`, `Vec.reverse`, `Vec.sort_by_key`, `Vec.dedup`, `Vec.binary_search`, `Vec.permutations`, `Vec.combinations`, `Vec.next_permutation`, `Vec.slice`; and `Slice.len`, `Slice.is_empty`, `Slice.get`, `Slice.slice`, `Slice.to_vec`.
   - **Closed built-in traits:** `Eq`, `Ord` (`Ord.cmp`, `Ord.max`, `Ord.min`), `Hash`, `Show`, `Numeric` (plus derive-only `Discriminant` on `enum` and `CRepr` on `type`).
   - **Error, formatting, length, arithmetic & traversal/collection primitives (type-directed static dispatch):** `Failed`, `Error`, `get_or`, `get_or_else`, `and_then` (statically dispatched for `Option[T]` and `Result[T, E]`; `unwrap_or` / `unwrap_or_else` are removed), `to_string` (dispatched for `Show` types), `len`, `is_empty`, `saturating_sub`, `collect`, `each`, `eachb`, `fold`, `foldb`, `scan`, `scanb`, `converge`, `event_loop`, `map`, `filter`, `filter_map`, `flat_map`, `flatten`, `step_by`, `chain`, `zip`, `zip_with_index` (yields `(T, usize)`; `enumerate` is removed), `windows`, `chunks`, `take`, `take_while`, `drop`, `drop_while`, `skip_while`, `rev`, `sum`, `product`, `max`, `min`, `count`, `any`, `all`, `find`, `find_map`, `position`, `nth`.
@@ -151,8 +152,11 @@ Zero-argument functions conceptually have argument type `()`, but syntax is cano
 program         = [ shebang ] { use_decl } { item } EOF ;
 shebang         = '#!' { any_char_except_lf } ( '\n' | EOF ) ;
 
-item            = [ doc_comments ] ( fn_decl | builtin_fn_decl | type_decl | enum_decl | effect_decl )
+item            = [ doc_comments ] ( fn_decl | builtin_fn_decl | const_decl | type_decl | enum_decl | effect_decl )
                 | test_decl ;
+
+(* Module constant declaration *)
+const_decl      = [ 'pub' ] 'let' pascal_ident ':' type_expr '=' expr ';' ;
 
 (* Built-in unit test *)
 test_decl       = 'test' string_lit block_expr ;

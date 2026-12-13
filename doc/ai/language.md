@@ -52,9 +52,10 @@ Concise reference for writing valid `.gob` code.
   - Bindings use `let x = expr;` exclusively (`mut`, `var`, `const`, variable reassignment `x = expr;`, and compound assignments are forbidden). Same-scope `let` shadowing is permitted.
   - Only single-line `// ...` comments are allowed (`/* ... */` block comments are forbidden). Doc comments `/// ...` are allowed only immediately before top-level declarations with no blank lines in between.
 - `use` statements MUST appear at the top of the file before any declaration. Wildcard imports (`use mod.*;`) are forbidden.
-  - Qualified: `use std.collections.Deque;`
-  - Selective: `use std.error.catch;`
+  - Qualified: `use std.collections.Deque;` / `use std.math;` (exposes `Math.*` and `Math.PI`)
+  - Selective: `use std.error.catch;` / `use std.math.{gcd, mod_pow, popcount, PI, sqrt};`
   - Aliased: `use std.collections.Map as Dict;`
+  - Opt-in `std.math` provides constants (`PI`, `TAU`, `E`), exact integer/modular math (`abs_i64`, `gcd`, `lcm`, `extended_gcd`, `mod_inv`, `mod_pow`, `pow_u64`, `isqrt`, `icbrt`, `binomial`, `factorial`), bit intrinsics overloaded across `u32`/`u64`/`usize` (`popcount`, `leading_zeros`, `trailing_zeros`, `next_power_of_two`), and portable `f64` math (`sqrt`, `cbrt`, `hypot`, `lerp`, `to_radians`, `to_degrees`, `floor`, `ceil`, `round` half-away-from-zero, `abs`, `ln`, `log2`, `log10`, `exp`, `sin`, `cos`, `tan`, `atan2`).
 - Functions returning `()` omit `-> ()`. Zero-arg functions are `fn f()` and called `f()`.
 - Entrypoint & exit codes: `fn main()` or `fn main() with(...)` (no parameters, Unit return). Normal return exits with `0`; unhandled `with(Failed[E])` prints to `stderr` and exits with `1`; `System.exit(code: i32)` exits immediately with `code`.
 - Lambdas: `|x| x + 1`, `|acc, x| { let y = x * 2; acc + y }`, `|(a, b), _| a + b`, `|| 42`.

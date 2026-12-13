@@ -10,9 +10,9 @@ use gobln_typeck::{
 use crate::borrow::infer_borrows;
 use crate::dce::eliminate_dead_code;
 use crate::ir::{
-  ArrayLayoutId, BasicBlock, BlockId, DictId, EnumId, EnumLayout, FuncId, HostOp, InlineArrayLayout, IrBinOp, IrExternFn,
-  IrFunction, IrInst, IrModule, IrTest, IrType, IrUnOp, LocalId, Ownership, RcKind, SourceLoc, SourceLocId, StringId, StructId,
-  StructLayout, Terminator, TraitDict,
+  ArrayLayoutId, BasicBlock, BlockId, DictId, EnumId, EnumLayout, FuncId, HostOp, InlineArrayLayout, IrBinOp, IrBitUnaryOp,
+  IrExternFn, IrFunction, IrInst, IrMathF64BinaryOp, IrMathF64UnaryOp, IrModule, IrTest, IrType, IrUnOp, LocalId, Ownership,
+  RcKind, SourceLoc, SourceLocId, StringId, StructId, StructLayout, Terminator, TraitDict,
 };
 use crate::layout::{align_up, build_enum_layout, build_struct_layout};
 use crate::rc::insert_reference_counting;
@@ -5786,6 +5786,78 @@ impl<'m> FnBuilder<'m> {
         let bs = self.lower_expr(&args[0]).expect("bitset");
         let dst = self.new_local(IrType::Usize);
         self.emit(IrInst::BitSetLen { dst, bs });
+        Some(dst)
+      }
+
+      // ===== Math & Bit Intrinsics (`std.math`) =====
+      IntrinsicOp::MathMulModU64 => {
+        let a = self.lower_expr(&args[0]).expect("a");
+        let b = self.lower_expr(&args[1]).expect("b");
+        let modulus = self.lower_expr(&args[2]).expect("modulus");
+        let dst = self.new_local(IrType::U64);
+        self.emit(IrInst::MulModU64 { dst, a, b, modulus });
+        Some(dst)
+      }
+      IntrinsicOp::BitPopcount | IntrinsicOp::BitLeadingZeros | IntrinsicOp::BitTrailingZeros => {
+        let src = self.lower_expr(&args[0]).expect("bit arg");
+        let operand_ty = self.module.lower_ty(&args[0].ty);
+        let bop = match op {
+          IntrinsicOp::BitPopcount => IrBitUnaryOp::Popcount,
+          IntrinsicOp::BitLeadingZeros => IrBitUnaryOp::LeadingZeros,
+          _ => IrBitUnaryOp::TrailingZeros,
+        };
+        let dst = self.new_local(IrType::U32);
+        self.emit(IrInst::BitUnary {
+          dst,
+          op: bop,
+          operand_ty,
+          src,
+        });
+        Some(dst)
+      }
+      IntrinsicOp::MathSqrt
+      | IntrinsicOp::MathCbrt
+      | IntrinsicOp::MathFloor
+      | IntrinsicOp::MathCeil
+      | IntrinsicOp::MathRound
+      | IntrinsicOp::MathAbs
+      | IntrinsicOp::MathLn
+      | IntrinsicOp::MathLog2
+      | IntrinsicOp::MathLog10
+      | IntrinsicOp::MathExp
+      | IntrinsicOp::MathSin
+      | IntrinsicOp::MathCos
+      | IntrinsicOp::MathTan => {
+        let src = self.lower_expr(&args[0]).expect("f64 arg");
+        let mop = match op {
+          IntrinsicOp::MathSqrt => IrMathF64UnaryOp::Sqrt,
+          IntrinsicOp::MathCbrt => IrMathF64UnaryOp::Cbrt,
+          IntrinsicOp::MathFloor => IrMathF64UnaryOp::Floor,
+          IntrinsicOp::MathCeil => IrMathF64UnaryOp::Ceil,
+          IntrinsicOp::MathRound => IrMathF64UnaryOp::Round,
+          IntrinsicOp::MathAbs => IrMathF64UnaryOp::Abs,
+          IntrinsicOp::MathLn => IrMathF64UnaryOp::Ln,
+          IntrinsicOp::MathLog2 => IrMathF64UnaryOp::Log2,
+          IntrinsicOp::MathLog10 => IrMathF64UnaryOp::Log10,
+          IntrinsicOp::MathExp => IrMathF64UnaryOp::Exp,
+          IntrinsicOp::MathSin => IrMathF64UnaryOp::Sin,
+          IntrinsicOp::MathCos => IrMathF64UnaryOp::Cos,
+          _ => IrMathF64UnaryOp::Tan,
+        };
+        let dst = self.new_local(IrType::F64);
+        self.emit(IrInst::MathF64Unary { dst, op: mop, src });
+        Some(dst)
+      }
+      IntrinsicOp::MathHypot | IntrinsicOp::MathAtan2 => {
+        let lhs = self.lower_expr(&args[0]).expect("lhs");
+        let rhs = self.lower_expr(&args[1]).expect("rhs");
+        let mop = if op == IntrinsicOp::MathHypot {
+          IrMathF64BinaryOp::Hypot
+        } else {
+          IrMathF64BinaryOp::Atan2
+        };
+        let dst = self.new_local(IrType::F64);
+        self.emit(IrInst::MathF64Binary { dst, op: mop, lhs, rhs });
         Some(dst)
       }
     }

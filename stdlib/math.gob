@@ -1,0 +1,729 @@
+//! Integer, modular, bit-intrinsic, and IEEE 754 `f64` math (`std.math`).
+//!
+//! Opt-in standard library module providing exact integer/modular arithmetic,
+//! hardware-accelerated bit intrinsics overloaded across `u32`, `u64`, and `usize`,
+//! and portable `f64` math constants and functions with identical behavior on
+//! `--target wasi` and `--target native`.
+//!
+//! Import specific items via `use std.math.{gcd, mod_pow, popcount, PI, sqrt};`
+//! or import the module via `use std.math;` and call `Math.gcd(...)`, `Math.PI`, etc.
+
+/// Archimedes' constant $\pi \approx 3.141592653589793$.
+pub let PI: f64 = 3.14159265358979323846;
+
+/// The full circle constant $\tau = 2\pi \approx 6.283185307179586$.
+pub let TAU: f64 = 6.28318530717958647692;
+
+/// Euler's number $e \approx 2.718281828459045$.
+pub let E: f64 = 2.71828182845904523536;
+
+/// Returns the absolute value of `x`.
+///
+/// # Complexity
+/// `O(1)`.
+///
+/// # Traps
+/// Traps at runtime if `x == i64::MIN` (`-9223372036854775808`), whose negation overflows `i64`.
+///
+/// # Examples
+/// ```gobln
+/// use std.math.abs_i64;
+/// assert_eq(abs_i64(-42), 42);
+/// assert_eq(abs_i64(0), 0);
+/// ```
+pub fn abs_i64(x: i64) -> i64
+  requires x != (-9223372036854775807 - 1)
+{
+  if x < 0 {
+    0 - x
+  } else {
+    x
+  }
+}
+
+/// Computes the greatest common divisor of `a` and `b` via Euclid's algorithm.
+///
+/// Returns `0u64` when both `a` and `b` are `0u64`.
+///
+/// # Complexity
+/// `O(log(min(a, b)))`.
+///
+/// # Examples
+/// ```gobln
+/// use std.math.gcd;
+/// assert_eq(gcd(48u64, 18u64), 6u64);
+/// assert_eq(gcd(0u64, 0u64), 0u64);
+/// ```
+pub fn gcd(a: u64, b: u64) -> u64 {
+  let (g, _) = (0..128) |> foldb((a, b), |(x, y), _| {
+    if y == 0u64 {
+      Stop((x, y))
+    } else {
+      Continue((y, x % y))
+    }
+  });
+  g
+}
+
+/// Computes the least common multiple of `a` and `b`.
+///
+/// Returns `0u64` if either `a == 0u64` or `b == 0u64`.
+///
+/// # Complexity
+/// `O(log(min(a, b)))`.
+///
+/// # Traps
+/// Traps at runtime if the result overflows `u64`.
+///
+/// # Examples
+/// ```gobln
+/// use std.math.lcm;
+/// assert_eq(lcm(12u64, 18u64), 36u64);
+/// assert_eq(lcm(0u64, 7u64), 0u64);
+/// ```
+pub fn lcm(a: u64, b: u64) -> u64 {
+  if a == 0u64 || b == 0u64 {
+    0u64
+  } else {
+    (a / gcd(a, b)) * b
+  }
+}
+
+/// Computes `(g, x, y)` with `g == gcd(|a|, |b|) >= 0` and `a * x + b * y == g`.
+///
+/// # Complexity
+/// `O(log(min(|a|, |b|)))`.
+///
+/// # Examples
+/// ```gobln
+/// use std.math.extended_gcd;
+/// let (g, x, y) = extended_gcd(240, 46);
+/// assert_eq(g, 2);
+/// assert_eq(240 * x + 46 * y, g);
+/// ```
+pub fn extended_gcd(a: i64, b: i64) -> (i64, i64, i64) {
+  let (r, _, x, _, y, _) = (0..128) |> foldb((a, b, 1, 0, 0, 1), |(old_r, cur_r, old_s, cur_s, old_t, cur_t), _| {
+    if cur_r == 0 {
+      Stop((old_r, cur_r, old_s, cur_s, old_t, cur_t))
+    } else {
+      let q = old_r / cur_r;
+      let next_r = old_r - q * cur_r;
+      let next_s = old_s - q * cur_s;
+      let next_t = old_t - q * cur_t;
+      Continue((cur_r, next_r, cur_s, next_s, cur_t, next_t))
+    }
+  });
+  if r < 0 {
+    (0 - r, 0 - x, 0 - y)
+  } else {
+    (r, x, y)
+  }
+}
+
+/// Computes the modular multiplicative inverse of `a` modulo `m`.
+///
+/// Returns `Some(0u64)` when `m == 1u64`, `None` when `gcd(a % m, m) != 1u64`, and
+/// `Some(inv)` with `0 <= inv < m` and `(a * inv) % m == 1u64` otherwise.
+///
+/// # Complexity
+/// `O(log m)`.
+///
+/// # Traps
+/// Traps at runtime if `m == 0u64`.
+///
+/// # Examples
+/// ```gobln
+/// use std.math.mod_inv;
+/// assert_eq(mod_inv(3u64, 11u64), Some(4u64));
+/// assert_eq(mod_inv(6u64, 9u64), None);
+/// ```
+pub fn mod_inv(a: u64, m: u64) -> Option[u64]
+  requires m > 0u64
+{
+  if m == 1u64 {
+    Option.Some(0u64)
+  } else {
+    let (r, _, t, _) = (0..128) |> foldb((m, a % m, 0u64, 1u64), |(old_r, cur_r, old_t, cur_t), _| {
+      if cur_r == 0u64 {
+        Stop((old_r, cur_r, old_t, cur_t))
+      } else {
+        let q = old_r / cur_r;
+        let next_r = old_r % cur_r;
+        let qt = Math.__mul_mod_u64(q, cur_t, m);
+        let next_t = if old_t >= qt {
+          old_t - qt
+        } else {
+          m - (qt - old_t)
+        };
+        Continue((cur_r, next_r, cur_t, next_t))
+      }
+    });
+    if r == 1u64 {
+      Option.Some(t % m)
+    } else {
+      Option.None
+    }
+  }
+}
+
+/// Computes `(base ^ exp) % modulus` via 128-bit overflow-free multiplication.
+///
+/// Returns `0u64` when `modulus == 1u64` and `1u64` when `exp == 0u64 && modulus > 1u64`.
+///
+/// # Complexity
+/// `O(log exp)`.
+///
+/// # Traps
+/// Traps at runtime if `modulus == 0u64`.
+///
+/// # Examples
+/// ```gobln
+/// use std.math.mod_pow;
+/// assert_eq(mod_pow(2u64, 10u64, 1000u64), 24u64);
+/// assert_eq(mod_pow(0u64, 0u64, 1u64), 0u64);
+/// ```
+pub fn mod_pow(base: u64, exp: u64, modulus: u64) -> u64
+  requires modulus > 0u64
+{
+  if modulus == 1u64 {
+    0u64
+  } else {
+    let (res, _, _) = (0..65) |> foldb((1u64, base % modulus, exp), |(acc, b, e), _| {
+      if e == 0u64 {
+        Stop((acc, b, e))
+      } else {
+        let acc2 = if (e & 1u64) == 1u64 {
+          Math.__mul_mod_u64(acc, b, modulus)
+        } else {
+          acc
+        };
+        let e2 = e >> 1u64;
+        if e2 == 0u64 {
+          Stop((acc2, b, 0u64))
+        } else {
+          Continue((acc2, Math.__mul_mod_u64(b, b, modulus), e2))
+        }
+      }
+    });
+    res
+  }
+}
+
+/// Raises `base` to the power `exp` via exponentiation by squaring.
+///
+/// Returns `1u64` when `exp == 0u32`.
+///
+/// # Complexity
+/// `O(log exp)`.
+///
+/// # Traps
+/// Traps at runtime if the result overflows `u64`.
+///
+/// # Examples
+/// ```gobln
+/// use std.math.pow_u64;
+/// assert_eq(pow_u64(3u64, 5u32), 243u64);
+/// assert_eq(pow_u64(0u64, 0u32), 1u64);
+/// ```
+pub fn pow_u64(base: u64, exp: u32) -> u64 {
+  let (res, _, _) = (0..33) |> foldb((1u64, base, exp), |(acc, b, e), _| {
+    if e == 0u32 {
+      Stop((acc, b, e))
+    } else {
+      let acc2 = if (e & 1u32) == 1u32 {
+        acc * b
+      } else {
+        acc
+      };
+      let e2 = e >> 1u32;
+      if e2 == 0u32 {
+        Stop((acc2, b, 0u32))
+      } else {
+        Continue((acc2, b * b, e2))
+      }
+    }
+  });
+  res
+}
+
+/// Returns the exact integer floor square root $\lfloor \sqrt{n} \rfloor$.
+///
+/// Exact across the entire `u64` range (`0..=u64::MAX`), avoiding `f64` rounding above $2^{53}$.
+///
+/// # Complexity
+/// `O(1)` (fixed 32-step restoring bit algorithm).
+///
+/// # Examples
+/// ```gobln
+/// use std.math.isqrt;
+/// assert_eq(isqrt(16u64), 4u64);
+/// assert_eq(isqrt(15u64), 3u64);
+/// ```
+pub fn isqrt(n: u64) -> u64 {
+  let (root, _) = (0u64..32u64) |> fold((0u64, 0u64), |(r, rem), i| {
+    let shift = (31u64 - i) * 2u64;
+    let rem2 = (rem << 2u64) | ((n >> shift) & 3u64);
+    let cand = (r << 2u64) | 1u64;
+    if rem2 >= cand {
+      ((r << 1u64) | 1u64, rem2 - cand)
+    } else {
+      (r << 1u64, rem2)
+    }
+  });
+  root
+}
+
+/// Returns the exact integer floor cube root $\lfloor \sqrt[3]{n} \rfloor$.
+///
+/// Exact across the entire `u64` range (`0..=2642245`).
+///
+/// # Complexity
+/// `O(1)` (fixed 22-step restoring bit algorithm).
+///
+/// # Examples
+/// ```gobln
+/// use std.math.icbrt;
+/// assert_eq(icbrt(27u64), 3u64);
+/// assert_eq(icbrt(26u64), 2u64);
+/// ```
+pub fn icbrt(n: u64) -> u64 {
+  let (root, _) = (0u64..22u64) |> fold((0u64, 0u64), |(r, rem), i| {
+    let shift = (21u64 - i) * 3u64;
+    let bits = if shift >= 64u64 {
+      0u64
+    } else {
+      (n >> shift) & 7u64
+    };
+    let rem2 = (rem << 3u64) | bits;
+    let y = r << 1u64;
+    let cand = 3u64 * y * (y + 1u64) + 1u64;
+    if rem2 >= cand {
+      (y | 1u64, rem2 - cand)
+    } else {
+      (y, rem2)
+    }
+  });
+  root
+}
+
+/// Computes the binomial coefficient $\binom{n}{k}$.
+///
+/// Returns `0u64` when `k > n`, and `1u64` when `k == 0u64 || k == n`.
+///
+/// # Complexity
+/// `O(min(k, n - k) * log n)`.
+///
+/// # Traps
+/// Traps at runtime if the result overflows `u64`.
+///
+/// # Examples
+/// ```gobln
+/// use std.math.binomial;
+/// assert_eq(binomial(10u64, 3u64), 120u64);
+/// assert_eq(binomial(5u64, 7u64), 0u64);
+/// ```
+pub fn binomial(n: u64, k: u64) -> u64 {
+  if k > n {
+    0u64
+  } else {
+    let k2 = if k > n - k {
+      n - k
+    } else {
+      k
+    };
+    if k2 == 0u64 {
+      1u64
+    } else {
+      (1u64..=k2) |> fold(1u64, |acc, i| {
+        let num = n - k2 + i;
+        let g = gcd(acc, i);
+        let d = i / g;
+        (acc / g) * (num / d)
+      })
+    }
+  }
+}
+
+/// Computes the factorial $n!$ for `u64`.
+///
+/// # Complexity
+/// `O(n)`.
+///
+/// # Traps
+/// Traps at runtime on `u64` overflow (`n >= 21u64`).
+///
+/// # Examples
+/// ```gobln
+/// use std.math.factorial;
+/// assert_eq(factorial(5u64), 120u64);
+/// assert_eq(factorial(0u64), 1u64);
+/// ```
+pub fn factorial(n: u64) -> u64 {
+  if n <= 1u64 {
+    1u64
+  } else {
+    (2u64..=n) |> fold(1u64, |acc, i| acc * i)
+  }
+}
+
+/// Returns the number of `1` bits in `x` (`u32`).
+///
+/// # Complexity
+/// `O(1)` (hardware `i32.popcnt` / `llvm.ctpop.i32`).
+///
+/// # Examples
+/// ```gobln
+/// use std.math.popcount;
+/// assert_eq(popcount(0b101101u32), 4u32);
+/// ```
+pub fn popcount(x: u32) -> u32 {
+  Math.__popcount_u32(x)
+}
+
+/// Returns the number of `1` bits in `x` (`u64`).
+///
+/// # Complexity
+/// `O(1)` (hardware `i64.popcnt` / `llvm.ctpop.i64`).
+pub fn popcount(x: u64) -> u32 {
+  Math.__popcount_u64(x)
+}
+
+/// Returns the number of `1` bits in `x` (`usize`).
+///
+/// # Complexity
+/// `O(1)` (hardware `popcnt` / `llvm.ctpop`).
+pub fn popcount(x: usize) -> u32 {
+  Math.__popcount_usize(x)
+}
+
+/// Returns the number of leading `0` bits in `x` (`u32`; `32u32` for `0u32`).
+///
+/// # Complexity
+/// `O(1)` (hardware `i32.clz` / `llvm.ctlz.i32`).
+///
+/// # Examples
+/// ```gobln
+/// use std.math.leading_zeros;
+/// assert_eq(leading_zeros(0u32), 32u32);
+/// assert_eq(leading_zeros(1u32), 31u32);
+/// ```
+pub fn leading_zeros(x: u32) -> u32 {
+  Math.__leading_zeros_u32(x)
+}
+
+/// Returns the number of leading `0` bits in `x` (`u64`; `64u32` for `0u64`).
+///
+/// # Complexity
+/// `O(1)` (hardware `i64.clz` / `llvm.ctlz.i64`).
+pub fn leading_zeros(x: u64) -> u32 {
+  Math.__leading_zeros_u64(x)
+}
+
+/// Returns the number of leading `0` bits in `x` (`usize`; `64u32` for `0usize`).
+///
+/// # Complexity
+/// `O(1)` (hardware `clz` / `llvm.ctlz`).
+pub fn leading_zeros(x: usize) -> u32 {
+  Math.__leading_zeros_usize(x)
+}
+
+/// Returns the number of trailing `0` bits in `x` (`u32`; `32u32` for `0u32`).
+///
+/// # Complexity
+/// `O(1)` (hardware `i32.ctz` / `llvm.cttz.i32`).
+///
+/// # Examples
+/// ```gobln
+/// use std.math.trailing_zeros;
+/// assert_eq(trailing_zeros(0u32), 32u32);
+/// assert_eq(trailing_zeros(16u32), 4u32);
+/// ```
+pub fn trailing_zeros(x: u32) -> u32 {
+  Math.__trailing_zeros_u32(x)
+}
+
+/// Returns the number of trailing `0` bits in `x` (`u64`; `64u32` for `0u64`).
+///
+/// # Complexity
+/// `O(1)` (hardware `i64.ctz` / `llvm.cttz.i64`).
+pub fn trailing_zeros(x: u64) -> u32 {
+  Math.__trailing_zeros_u64(x)
+}
+
+/// Returns the number of trailing `0` bits in `x` (`usize`; `64u32` for `0usize`).
+///
+/// # Complexity
+/// `O(1)` (hardware `ctz` / `llvm.cttz`).
+pub fn trailing_zeros(x: usize) -> u32 {
+  Math.__trailing_zeros_usize(x)
+}
+
+/// Returns the smallest power of two greater than or equal to `x` (`u32`).
+///
+/// Returns `1u32` when `x <= 1u32`.
+///
+/// # Complexity
+/// `O(1)`.
+///
+/// # Traps
+/// Traps at runtime if `x > 2147483648u32` ($2^{31}$).
+///
+/// # Examples
+/// ```gobln
+/// use std.math.next_power_of_two;
+/// assert_eq(next_power_of_two(0u32), 1u32);
+/// assert_eq(next_power_of_two(5u32), 8u32);
+/// ```
+pub fn next_power_of_two(x: u32) -> u32
+  requires x <= 2147483648u32
+{
+  if x <= 1u32 {
+    1u32
+  } else {
+    1u32 << (32u32 - Math.__leading_zeros_u32(x - 1u32))
+  }
+}
+
+/// Returns the smallest power of two greater than or equal to `x` (`u64`).
+///
+/// Returns `1u64` when `x <= 1u64`.
+///
+/// # Complexity
+/// `O(1)`.
+///
+/// # Traps
+/// Traps at runtime if `x > 9223372036854775808u64` ($2^{63}$).
+pub fn next_power_of_two(x: u64) -> u64
+  requires x <= 9223372036854775808u64
+{
+  if x <= 1u64 {
+    1u64
+  } else {
+    1u64 << (64u64 - (Math.__leading_zeros_u64(x - 1u64) as u64))
+  }
+}
+
+/// Returns the smallest power of two greater than or equal to `x` (`usize`).
+///
+/// Returns `1usize` when `x <= 1usize`.
+///
+/// # Complexity
+/// `O(1)`.
+///
+/// # Traps
+/// Traps at runtime if `x > 9223372036854775808usize` ($2^{63}$).
+pub fn next_power_of_two(x: usize) -> usize
+  requires x <= 9223372036854775808usize
+{
+  if x <= 1usize {
+    1usize
+  } else {
+    1usize << (64usize - (Math.__leading_zeros_usize(x - 1usize) as usize))
+  }
+}
+
+/// Returns the square root of `x`.
+///
+/// # Complexity
+/// `O(1)` (hardware `f64.sqrt` / `llvm.sqrt.f64`).
+///
+/// # Examples
+/// ```gobln
+/// use std.math.sqrt;
+/// assert_eq(sqrt(9.0), 3.0);
+/// ```
+pub fn sqrt(x: f64) -> f64 {
+  Math.__sqrt(x)
+}
+
+/// Returns the real cube root of `x` (preserving the sign of negative inputs).
+///
+/// # Complexity
+/// `O(1)`.
+///
+/// # Examples
+/// ```gobln
+/// use std.math.cbrt;
+/// assert_eq(cbrt(-27.0), -3.0);
+/// ```
+pub fn cbrt(x: f64) -> f64 {
+  Math.__cbrt(x)
+}
+
+/// Computes $\sqrt{x^2 + y^2}$ without intermediate overflow or underflow.
+///
+/// # Complexity
+/// `O(1)`.
+///
+/// # Examples
+/// ```gobln
+/// use std.math.hypot;
+/// assert_eq(hypot(3.0, 4.0), 5.0);
+/// ```
+pub fn hypot(x: f64, y: f64) -> f64 {
+  Math.__hypot(x, y)
+}
+
+/// Linearly interpolates between `a` and `b` by factor `t`.
+///
+/// Returns exact `a` at `t == 0.0` and exact `b` at `t == 1.0`.
+///
+/// # Complexity
+/// `O(1)`.
+///
+/// # Examples
+/// ```gobln
+/// use std.math.lerp;
+/// assert_eq(lerp(10.0, 20.0, 0.25), 12.5);
+/// ```
+pub fn lerp(a: f64, b: f64, t: f64) -> f64 {
+  if t == 0.0 {
+    a
+  } else if t == 1.0 {
+    b
+  } else {
+    a + (b - a) * t
+  }
+}
+
+/// Converts an angle from degrees to radians.
+///
+/// # Complexity
+/// `O(1)`.
+pub fn to_radians(deg: f64) -> f64 {
+  deg * (PI / 180.0)
+}
+
+/// Converts an angle from radians to degrees.
+///
+/// # Complexity
+/// `O(1)`.
+pub fn to_degrees(rad: f64) -> f64 {
+  rad * (180.0 / PI)
+}
+
+/// Returns the largest integer value less than or equal to `x`.
+///
+/// # Complexity
+/// `O(1)` (hardware `f64.floor` / `llvm.floor.f64`).
+///
+/// # Examples
+/// ```gobln
+/// use std.math.floor;
+/// assert_eq(floor(2.7), 2.0);
+/// assert_eq(floor(-2.1), -3.0);
+/// ```
+pub fn floor(x: f64) -> f64 {
+  Math.__floor(x)
+}
+
+/// Returns the smallest integer value greater than or equal to `x`.
+///
+/// # Complexity
+/// `O(1)` (hardware `f64.ceil` / `llvm.ceil.f64`).
+///
+/// # Examples
+/// ```gobln
+/// use std.math.ceil;
+/// assert_eq(ceil(2.1), 3.0);
+/// assert_eq(ceil(-2.7), -2.0);
+/// ```
+pub fn ceil(x: f64) -> f64 {
+  Math.__ceil(x)
+}
+
+/// Rounds `x` to the nearest integer, rounding halfway cases away from zero.
+///
+/// Unlike Wasm's `f64.nearest` (round-half-to-even), `round(2.5) == 3.0` and
+/// `round(-2.5) == -3.0` on both `--target wasi` and `--target native`.
+///
+/// # Complexity
+/// `O(1)`.
+///
+/// # Examples
+/// ```gobln
+/// use std.math.round;
+/// assert_eq(round(2.5), 3.0);
+/// assert_eq(round(-2.5), -3.0);
+/// ```
+pub fn round(x: f64) -> f64 {
+  Math.__round(x)
+}
+
+/// Returns the absolute value of `x` (`f64`).
+///
+/// # Complexity
+/// `O(1)` (hardware `f64.abs` / `llvm.fabs.f64`).
+///
+/// # Examples
+/// ```gobln
+/// use std.math.abs;
+/// assert_eq(abs(-3.5), 3.5);
+/// ```
+pub fn abs(x: f64) -> f64 {
+  Math.__abs(x)
+}
+
+/// Returns the natural logarithm $\ln(x)$.
+///
+/// # Complexity
+/// `O(1)`.
+pub fn ln(x: f64) -> f64 {
+  Math.__ln(x)
+}
+
+/// Returns the base-2 logarithm $\log_2(x)$.
+///
+/// # Complexity
+/// `O(1)`.
+pub fn log2(x: f64) -> f64 {
+  Math.__log2(x)
+}
+
+/// Returns the base-10 logarithm $\log_{10}(x)$.
+///
+/// # Complexity
+/// `O(1)`.
+pub fn log10(x: f64) -> f64 {
+  Math.__log10(x)
+}
+
+/// Returns the exponential $e^x$.
+///
+/// # Complexity
+/// `O(1)`.
+pub fn exp(x: f64) -> f64 {
+  Math.__exp(x)
+}
+
+/// Returns the sine $\sin(x)$ for `x` in radians.
+///
+/// # Complexity
+/// `O(1)`.
+pub fn sin(x: f64) -> f64 {
+  Math.__sin(x)
+}
+
+/// Returns the cosine $\cos(x)$ for `x` in radians.
+///
+/// # Complexity
+/// `O(1)`.
+pub fn cos(x: f64) -> f64 {
+  Math.__cos(x)
+}
+
+/// Returns the tangent $\tan(x)$ for `x` in radians.
+///
+/// # Complexity
+/// `O(1)`.
+pub fn tan(x: f64) -> f64 {
+  Math.__tan(x)
+}
+
+/// Returns the four-quadrant arctangent of `y` and `x` in $[-\pi, \pi]$.
+///
+/// # Complexity
+/// `O(1)`.
+pub fn atan2(y: f64, x: f64) -> f64 {
+  Math.__atan2(y, x)
+}

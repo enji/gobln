@@ -2,8 +2,9 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
 use gobln_ir::{
-  EnumId, FuncId, HostOp, IrBinOp, IrFunction, IrInst, IrModule, IrType, IrUnOp, LocalId, OPTION_TAG_NONE, OPTION_TAG_SOME,
-  Ownership, RESULT_TAG_ERR, RESULT_TAG_OK, RcKind, StructId, Terminator,
+  EnumId, FuncId, HostOp, IrBinOp, IrBitUnaryOp, IrFunction, IrInst, IrMathF64BinaryOp, IrMathF64UnaryOp, IrModule,
+  IrType, IrUnOp, LocalId, OPTION_TAG_NONE, OPTION_TAG_SOME, Ownership, RESULT_TAG_ERR, RESULT_TAG_OK, RcKind,
+  StructId, Terminator,
 };
 
 use crate::layout::{NATIVE_HDR_SIZE, NativeLayouts, is_ptr_ty, llvm_mem_ty, llvm_ty, native_size};
@@ -322,6 +323,27 @@ declare i32 @llvm.usub.sat.i32(i32, i32)
 declare i64 @llvm.usub.sat.i64(i64, i64)
 declare i32 @llvm.ssub.sat.i32(i32, i32)
 declare i64 @llvm.ssub.sat.i64(i64, i64)
+declare double @gob_math_cbrt(double)
+declare double @gob_math_hypot(double, double)
+declare double @gob_math_ln(double)
+declare double @gob_math_log2(double)
+declare double @gob_math_log10(double)
+declare double @gob_math_exp(double)
+declare double @gob_math_sin(double)
+declare double @gob_math_cos(double)
+declare double @gob_math_tan(double)
+declare double @gob_math_atan2(double, double)
+declare i32 @llvm.ctpop.i32(i32)
+declare i64 @llvm.ctpop.i64(i64)
+declare i32 @llvm.ctlz.i32(i32, i1 immarg)
+declare i64 @llvm.ctlz.i64(i64, i1 immarg)
+declare i32 @llvm.cttz.i32(i32, i1 immarg)
+declare i64 @llvm.cttz.i64(i64, i1 immarg)
+declare double @llvm.sqrt.f64(double)
+declare double @llvm.floor.f64(double)
+declare double @llvm.ceil.f64(double)
+declare double @llvm.round.f64(double)
+declare double @llvm.fabs.f64(double)
 
 "#,
     );
@@ -1049,6 +1071,93 @@ declare i64 @llvm.ssub.sat.i64(i64, i64)
             let _ = writeln!(self.out, "  {t} = xor {lt} {v}, -1");
           }
         }
+        self.store_local(ir_fn, *dst, &t);
+      }
+      IrInst::MulModU64 { dst, a, b, modulus } => {
+        let av = self.load_local(ir_fn, *a);
+        let bv = self.load_local(ir_fn, *b);
+        let mv = self.load_local(ir_fn, *modulus);
+        let is_zero = self.tmp();
+        let trap_lbl = self.label("mulmod_trap");
+        let ok_lbl = self.label("mulmod_ok");
+        let _ = writeln!(self.out, "  {is_zero} = icmp eq i64 {mv}, 0");
+        let _ = writeln!(self.out, "  br i1 {is_zero}, label %{trap_lbl}, label %{ok_lbl}");
+        let _ = writeln!(self.out, "{trap_lbl}:");
+        self.out.push_str("  call void @llvm.trap()\n  unreachable\n");
+        let _ = writeln!(self.out, "{ok_lbl}:");
+        let a128 = self.tmp();
+        let b128 = self.tmp();
+        let m128 = self.tmp();
+        let prod = self.tmp();
+        let rem = self.tmp();
+        let res = self.tmp();
+        let _ = writeln!(self.out, "  {a128} = zext i64 {av} to i128");
+        let _ = writeln!(self.out, "  {b128} = zext i64 {bv} to i128");
+        let _ = writeln!(self.out, "  {m128} = zext i64 {mv} to i128");
+        let _ = writeln!(self.out, "  {prod} = mul i128 {a128}, {b128}");
+        let _ = writeln!(self.out, "  {rem} = urem i128 {prod}, {m128}");
+        let _ = writeln!(self.out, "  {res} = trunc i128 {rem} to i64");
+        self.store_local(ir_fn, *dst, &res);
+      }
+      IrInst::BitUnary {
+        dst,
+        op,
+        operand_ty,
+        src,
+      } => {
+        let v = self.load_local(ir_fn, *src);
+        let is_32 = matches!(operand_ty, IrType::U32 | IrType::I32);
+        let lt = if is_32 { "i32" } else { "i64" };
+        let raw = self.tmp();
+        match op {
+          IrBitUnaryOp::Popcount => {
+            let _ = writeln!(self.out, "  {raw} = call {lt} @llvm.ctpop.{lt}({lt} {v})");
+          }
+          IrBitUnaryOp::LeadingZeros => {
+            let _ = writeln!(self.out, "  {raw} = call {lt} @llvm.ctlz.{lt}({lt} {v}, i1 false)");
+          }
+          IrBitUnaryOp::TrailingZeros => {
+            let _ = writeln!(self.out, "  {raw} = call {lt} @llvm.cttz.{lt}({lt} {v}, i1 false)");
+          }
+        }
+        if is_32 {
+          self.store_local(ir_fn, *dst, &raw);
+        } else {
+          let tr = self.tmp();
+          let _ = writeln!(self.out, "  {tr} = trunc i64 {raw} to i32");
+          self.store_local(ir_fn, *dst, &tr);
+        }
+      }
+      IrInst::MathF64Unary { dst, op, src } => {
+        let v = self.load_local(ir_fn, *src);
+        let t = self.tmp();
+        let callee = match op {
+          IrMathF64UnaryOp::Sqrt => "@llvm.sqrt.f64",
+          IrMathF64UnaryOp::Cbrt => "@gob_math_cbrt",
+          IrMathF64UnaryOp::Floor => "@llvm.floor.f64",
+          IrMathF64UnaryOp::Ceil => "@llvm.ceil.f64",
+          IrMathF64UnaryOp::Round => "@llvm.round.f64",
+          IrMathF64UnaryOp::Abs => "@llvm.fabs.f64",
+          IrMathF64UnaryOp::Ln => "@gob_math_ln",
+          IrMathF64UnaryOp::Log2 => "@gob_math_log2",
+          IrMathF64UnaryOp::Log10 => "@gob_math_log10",
+          IrMathF64UnaryOp::Exp => "@gob_math_exp",
+          IrMathF64UnaryOp::Sin => "@gob_math_sin",
+          IrMathF64UnaryOp::Cos => "@gob_math_cos",
+          IrMathF64UnaryOp::Tan => "@gob_math_tan",
+        };
+        let _ = writeln!(self.out, "  {t} = call double {callee}(double {v})");
+        self.store_local(ir_fn, *dst, &t);
+      }
+      IrInst::MathF64Binary { dst, op, lhs, rhs } => {
+        let l = self.load_local(ir_fn, *lhs);
+        let r = self.load_local(ir_fn, *rhs);
+        let t = self.tmp();
+        let callee = match op {
+          IrMathF64BinaryOp::Hypot => "@gob_math_hypot",
+          IrMathF64BinaryOp::Atan2 => "@gob_math_atan2",
+        };
+        let _ = writeln!(self.out, "  {t} = call double {callee}(double {l}, double {r})");
         self.store_local(ir_fn, *dst, &t);
       }
       IrInst::StructNew { dst, struct_id, fields } => {

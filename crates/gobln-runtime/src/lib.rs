@@ -2068,3 +2068,57 @@ pub extern "C" fn gob_ffi_manage(raw_ptr: *mut u8, free_fn: usize) -> *mut u8 {
 pub extern "C" fn gob_ffi_managed_raw(managed: *const u8) -> *mut u8 {
   if managed.is_null() { ptr::null_mut() } else { unsafe { *(managed.add(16) as *const *mut u8) } }
 }
+
+// ============================================================================
+// Floating-Point Math Helpers (`std.math`)
+// ============================================================================
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_math_cbrt(x: f64) -> f64 {
+  x.cbrt()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_math_hypot(x: f64, y: f64) -> f64 {
+  x.hypot(y)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_math_ln(x: f64) -> f64 {
+  x.ln()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_math_log2(x: f64) -> f64 {
+  x.log2()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_math_log10(x: f64) -> f64 {
+  x.log10()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_math_exp(x: f64) -> f64 {
+  x.exp()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_math_sin(x: f64) -> f64 {
+  x.sin()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_math_cos(x: f64) -> f64 {
+  x.cos()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_math_tan(x: f64) -> f64 {
+  x.tan()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_math_atan2(y: f64, x: f64) -> f64 {
+  y.atan2(x)
+}

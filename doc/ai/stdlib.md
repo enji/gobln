@@ -217,6 +217,63 @@ Bounded collection traversals, fusible pipeline transformers, and loop primitive
 - `fn range_sum(start: i64, end: i64) -> i64` — Sums the half-open integer range `start..end`.
 - `fn range_sum_inclusive(start: i64, end: i64) -> i64` — Sums the inclusive integer range `start..=end`.
 
+## `std.math`
+
+Integer, modular, bit-intrinsic, and IEEE 754 `f64` math (`std.math`).
+
+Opt-in standard library module providing exact integer/modular arithmetic,
+hardware-accelerated bit intrinsics overloaded across `u32`, `u64`, and `usize`,
+and portable `f64` math constants and functions with identical behavior on
+`--target wasi` and `--target native`.
+
+Import specific items via `use std.math.{gcd, mod_pow, popcount, PI, sqrt};`
+or import the module via `use std.math;` and call `Math.gcd(...)`, `Math.PI`, etc.
+
+- `let PI: f64` — Archimedes' constant $\pi \approx 3.141592653589793$.
+- `let TAU: f64` — The full circle constant $\tau = 2\pi \approx 6.283185307179586$.
+- `let E: f64` — Euler's number $e \approx 2.718281828459045$.
+- `fn abs_i64(x: i64) -> i64` — Returns the absolute value of `x`.
+- `fn gcd(a: u64, b: u64) -> u64` — Computes the greatest common divisor of `a` and `b` via Euclid's algorithm.
+- `fn lcm(a: u64, b: u64) -> u64` — Computes the least common multiple of `a` and `b`.
+- `fn extended_gcd(a: i64, b: i64) -> (i64, i64, i64)` — Computes `(g, x, y)` with `g == gcd(|a|, |b|) >= 0` and `a * x + b * y == g`.
+- `fn mod_inv(a: u64, m: u64) -> Option[u64]` — Computes the modular multiplicative inverse of `a` modulo `m`.
+- `fn mod_pow(base: u64, exp: u64, modulus: u64) -> u64` — Computes `(base ^ exp) % modulus` via 128-bit overflow-free multiplication.
+- `fn pow_u64(base: u64, exp: u32) -> u64` — Raises `base` to the power `exp` via exponentiation by squaring.
+- `fn isqrt(n: u64) -> u64` — Returns the exact integer floor square root $\lfloor \sqrt{n} \rfloor$.
+- `fn icbrt(n: u64) -> u64` — Returns the exact integer floor cube root $\lfloor \sqrt[3]{n} \rfloor$.
+- `fn binomial(n: u64, k: u64) -> u64` — Computes the binomial coefficient $\binom{n}{k}$.
+- `fn factorial(n: u64) -> u64` — Computes the factorial $n!$ for `u64`.
+- `fn popcount(x: u32) -> u32` — Returns the number of `1` bits in `x` (`u32`).
+- `fn popcount(x: u64) -> u32` — Returns the number of `1` bits in `x` (`u64`).
+- `fn popcount(x: usize) -> u32` — Returns the number of `1` bits in `x` (`usize`).
+- `fn leading_zeros(x: u32) -> u32` — Returns the number of leading `0` bits in `x` (`u32`; `32u32` for `0u32`).
+- `fn leading_zeros(x: u64) -> u32` — Returns the number of leading `0` bits in `x` (`u64`; `64u32` for `0u64`).
+- `fn leading_zeros(x: usize) -> u32` — Returns the number of leading `0` bits in `x` (`usize`; `64u32` for `0usize`).
+- `fn trailing_zeros(x: u32) -> u32` — Returns the number of trailing `0` bits in `x` (`u32`; `32u32` for `0u32`).
+- `fn trailing_zeros(x: u64) -> u32` — Returns the number of trailing `0` bits in `x` (`u64`; `64u32` for `0u64`).
+- `fn trailing_zeros(x: usize) -> u32` — Returns the number of trailing `0` bits in `x` (`usize`; `64u32` for `0usize`).
+- `fn next_power_of_two(x: u32) -> u32` — Returns the smallest power of two greater than or equal to `x` (`u32`).
+- `fn next_power_of_two(x: u64) -> u64` — Returns the smallest power of two greater than or equal to `x` (`u64`).
+- `fn next_power_of_two(x: usize) -> usize` — Returns the smallest power of two greater than or equal to `x` (`usize`).
+- `fn sqrt(x: f64) -> f64` — Returns the square root of `x`.
+- `fn cbrt(x: f64) -> f64` — Returns the real cube root of `x` (preserving the sign of negative inputs).
+- `fn hypot(x: f64, y: f64) -> f64` — Computes $\sqrt{x^2 + y^2}$ without intermediate overflow or underflow.
+- `fn lerp(a: f64, b: f64, t: f64) -> f64` — Linearly interpolates between `a` and `b` by factor `t`.
+- `fn to_radians(deg: f64) -> f64` — Converts an angle from degrees to radians.
+- `fn to_degrees(rad: f64) -> f64` — Converts an angle from radians to degrees.
+- `fn floor(x: f64) -> f64` — Returns the largest integer value less than or equal to `x`.
+- `fn ceil(x: f64) -> f64` — Returns the smallest integer value greater than or equal to `x`.
+- `fn round(x: f64) -> f64` — Rounds `x` to the nearest integer, rounding halfway cases away from zero.
+- `fn abs(x: f64) -> f64` — Returns the absolute value of `x` (`f64`).
+- `fn ln(x: f64) -> f64` — Returns the natural logarithm $\ln(x)$.
+- `fn log2(x: f64) -> f64` — Returns the base-2 logarithm $\log_2(x)$.
+- `fn log10(x: f64) -> f64` — Returns the base-10 logarithm $\log_{10}(x)$.
+- `fn exp(x: f64) -> f64` — Returns the exponential $e^x$.
+- `fn sin(x: f64) -> f64` — Returns the sine $\sin(x)$ for `x` in radians.
+- `fn cos(x: f64) -> f64` — Returns the cosine $\cos(x)$ for `x` in radians.
+- `fn tan(x: f64) -> f64` — Returns the tangent $\tan(x)$ for `x` in radians.
+- `fn atan2(y: f64, x: f64) -> f64` — Returns the four-quadrant arctangent of `y` and `x` in $[-\pi, \pi]$.
+
 ## `std.shell`
 
 Direct-style subprocess execution without implicit shell string interpolation.

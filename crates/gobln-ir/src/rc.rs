@@ -424,6 +424,10 @@ pub(crate) fn inst_def(inst: &IrInst) -> Option<LocalId> {
     | IrInst::BitSetRemove { dst, .. }
     | IrInst::BitSetContains { dst, .. }
     | IrInst::BitSetLen { dst, .. }
+    | IrInst::MulModU64 { dst, .. }
+    | IrInst::BitUnary { dst, .. }
+    | IrInst::MathF64Unary { dst, .. }
+    | IrInst::MathF64Binary { dst, .. }
     | IrInst::RcIsUnique { dst, .. }
     | IrInst::EffectDictNew { dst, .. }
     | IrInst::FfiStrToCStr { dst, .. }
@@ -578,6 +582,9 @@ fn inst_borrowed_uses(inst: &IrInst, callee_borrows: &[Vec<bool>]) -> Vec<LocalI
     IrInst::BitSetInsert { bit, .. } | IrInst::BitSetRemove { bit, .. } => vec![*bit],
     IrInst::BitSetContains { bs, bit, .. } => vec![*bs, *bit],
     IrInst::BitSetLen { bs, .. } => vec![*bs],
+    IrInst::MulModU64 { a, b, modulus, .. } => vec![*a, *b, *modulus],
+    IrInst::BitUnary { src, .. } | IrInst::MathF64Unary { src, .. } => vec![*src],
+    IrInst::MathF64Binary { lhs, rhs, .. } => vec![*lhs, *rhs],
     IrInst::RcInc { ptr } | IrInst::RcDec { ptr, .. } | IrInst::RcIsUnique { ptr, .. } => vec![*ptr],
     IrInst::EffectCall { dict, .. } => vec![*dict],
     IrInst::HostCall { args, .. } | IrInst::ExternCall { args, .. } => args.clone(),
