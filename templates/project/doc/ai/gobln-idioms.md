@@ -125,7 +125,7 @@ fn max_adjacent_product(input: String, width: usize) -> u64 {
   |> windows(width)
   |> map(|win| win |> product())
   |> max()
-  |> Option.unwrap_or(0)
+  |> get_or(0)
 }
 
 fn slice_weighted_sum(xs: Vec[i64]) -> i64 {

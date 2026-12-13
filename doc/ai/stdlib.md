@@ -7,7 +7,7 @@
 ## Prelude
 
 - `std.async`: `Async`
-- `std.error`: `Error`
+- `std.error`: `Error`, `get_or`, `get_or_else`
 - `std.io`: `Clock`, `Console`, `DirEntry`, `Fs`, `Io`, `IoError`, `file_name`, `path`
 - `std.iter`: `all`, `any`, `collect`, `converge`, `count`, `drop`, `drop_while`, `each`, `eachb`, `event_loop`, `filter`, `filter_map`, `find`, `fold`, `foldb`, `is_empty`, `len`, `map`, `max`, `min`, `product`, `rev`, `saturating_sub`, `scan`, `scanb`, `skip_while`, `sum`, `take`, `take_while`, `windows`, `zip_with_index`
 - `std.shell`: `Shell`
@@ -39,6 +39,8 @@ Deterministic, GC-free FBIP collection types (`Map`, `Set`, `Deque`, `Grid`, ...
 Structured error values and zero-cost `Failed[E]` / `Result[T, E]` interop.
 
 - `type Error = (message: String, cause: Option[String]) derive(Eq, Show)` *(prelude)* — Standard structured error type used when unifying `Failed[E]` via `context`.
+- `fn get_or[C, T](x: C, default: T) -> T` *(prelude)* — Extracts `Option[T]` / `Result[T, E]` or returns `default`.
+- `fn get_or_else[C, F, T](x: C, fallback: F) -> T` *(prelude)* — Extracts `Option[T]` / `Result[T, E]` or lazily evaluates `fallback`.
 - `fn error_new(message: String) -> Error` — Constructs a plain `Error` with no underlying cause.
 - `fn error_with_cause(message: String, cause: String) -> Error` — Constructs an `Error` with a formatted underlying cause string.
 

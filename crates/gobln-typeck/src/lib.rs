@@ -894,4 +894,74 @@ mod tests {
     let errs = check_program("bad_win.gob", bad_win, &ast).expect_err("windows on Range must fail");
     assert!(errs.iter().any(|e| e.error_code == "E0208_INVALID_OPERATION"), "got {errs:?}");
   }
+
+  #[test]
+  fn typechecks_get_or_get_or_else_hints_effects_and_zip_with_index_range_from() {
+    // 1. Removed `unwrap_or` / `unwrap_or_else` emit helpful `get_or` / `get_or_else` hints.
+    for (bad, expected_hint) in [
+      ("fn bad(o: Option[i64]) -> i64 { Option.unwrap_or(o, 0) }", "get_or"),
+      ("fn bad(r: Result[i64, String]) -> i64 { Result.unwrap_or(r, 0) }", "get_or"),
+      ("fn bad(o: Option[i64]) -> i64 { unwrap_or(o, 0) }", "get_or"),
+      ("fn bad(o: Option[i64]) -> i64 { Option.unwrap_or_else(o, || 0) }", "get_or_else"),
+      ("fn bad(o: Option[i64]) -> i64 { unwrap_or_else(o, || 0) }", "get_or_else"),
+    ] {
+      let ast = parse_source("bad_unwrap.gob", bad).expect("parse ok");
+      let errs = check_program("bad_unwrap.gob", bad, &ast).expect_err(&format!("must reject: {bad}"));
+      assert!(
+        errs.iter().any(|e| {
+          e.error_code == "E0203_UNDEFINED_SYMBOL"
+            && e.hint.as_deref().is_some_and(|h| h.contains(expected_hint))
+        }),
+        "expected {expected_hint} hint for `{bad}`, got {errs:?}"
+      );
+    }
+
+    // 2. Unqualified `get_or` / `get_or_else` reject non-Option/Result receivers.
+    let bad_recv = "fn bad(x: i64) -> i64 { get_or(x, 0) }";
+    let ast = parse_source("bad_recv.gob", bad_recv).expect("parse ok");
+    let errs = check_program("bad_recv.gob", bad_recv, &ast).expect_err("get_or on i64 must fail");
+    assert!(errs.iter().any(|e| e.error_code == "E0202_TYPE_MISMATCH"), "got {errs:?}");
+
+    // 3. `get_or_else` propagates effects from its fallback closure (unhandled Console -> E0201).
+    let unhandled_eff = r#"
+      fn pure_bad(o: Option[i64]) -> i64 {
+        o |> get_or_else(|| {
+          Console.println("missing");
+          0
+        })
+      }
+    "#;
+    let ast = parse_source("unhandled_eff.gob", unhandled_eff).expect("parse ok");
+    let errs = check_program("unhandled_eff.gob", unhandled_eff, &ast).expect_err("unhandled Console must fail");
+    assert!(
+      errs.iter().any(|e| e.error_code == "E0201_EFFECT_MISMATCH"),
+      "expected E0201_EFFECT_MISMATCH, got {errs:?}"
+    );
+
+    // 4. `zip_with_index` preserves `RangeFrom[(T, usize)]`:
+    //    - unbounded `0.. |> zip_with_index() |> collect()` is rejected with E0208_INVALID_OPERATION
+    //    - bounded `0.. |> zip_with_index() |> take(5)` typechecks and yields `(i64, usize)`
+    let bad_unbounded = "fn bad() { let _ = 0.. |> zip_with_index() |> collect(); }";
+    let ast = parse_source("unbounded_zwi.gob", bad_unbounded).expect("parse ok");
+    let errs = check_program("unbounded_zwi.gob", bad_unbounded, &ast).expect_err("unbounded zip_with_index collect must fail");
+    assert!(errs.iter().any(|e| e.error_code == "E0208_INVALID_OPERATION"), "got {errs:?}");
+
+    let good_zwi = r#"
+      fn good() -> Vec[(i64, usize)] {
+        10.. |> zip_with_index() |> take(5)
+      }
+      fn bad_idx_type() -> i64 {
+        let pairs = 10.. |> zip_with_index() |> take(2);
+        let (_, idx) = pairs[0];
+        let _ok: usize = idx;
+        idx
+      }
+    "#;
+    let ast = parse_source("good_zwi.gob", good_zwi).expect("parse ok");
+    let errs = check_program("good_zwi.gob", good_zwi, &ast).expect_err("returning usize as i64 must fail");
+    assert!(
+      errs.iter().any(|e| e.error_code == "E0202_TYPE_MISMATCH"),
+      "index of zip_with_index must be strict usize, got {errs:?}"
+    );
+  }
 }

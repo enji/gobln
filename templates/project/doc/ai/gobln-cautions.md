@@ -50,6 +50,7 @@ This document lists common syntax traps, forbidden constructs, and code-generati
   - Always qualify `Console` (`Console.println(msg)`, never bare `println(msg)`).
   - Call `Shell.run(program, args)` with two arguments (`Shell.run("sh", ["-c", cmd])`); single-string `Shell.run` and `Shell.exec` do not exist.
   - Use `zip_with_index(xs)` (yielding `(T, usize)`), not `enumerate`.
+  - Use `get_or` / `get_or_else` (or `Option.get_or` / `Result.get_or` / `Option.get_or_else` / `Result.get_or_else`), not `unwrap_or` / `unwrap_or_else`.
   - Use range literals `a..b` / `a..=b` / `a..`, not `range(a, b)`.
   - There is no `StringBuilder`; build strings with `String.with_capacity`, `String.append`, `String.push_char`, and `String.join`.
 - **Numeric types, conversions, and floats:**

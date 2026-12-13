@@ -67,6 +67,7 @@ Concise reference for writing valid `.gob` code.
   - `let text = path |> Fs.read_to_string()?;`
   - Multiple error types compose as `with(Failed[E1], Failed[E2])`.
   - `opt?` on `Option[T]` is a compile error; write `Option.ok_or(opt, err)?` or `opt |> Option.ok_or(err)?`.
+  - Fallback extraction for `Option[T]` and `Result[T, E]` uses `get_or(x, default)` / `get_or_else(x, fallback)` (or qualified `Option.get_or` / `Option.get_or_else` / `Result.get_or` / `Result.get_or_else`); `get_or_else` takes `|| expr` for `Option[T]` and `|e| expr` for `Result[T, E]` and evaluates the fallback lazily only on `None` / `Err(e)`.
 - Handle effects with `handle`:
   - `handle { expr } { Failed[IoError].raise(e) -> fallback }`
 

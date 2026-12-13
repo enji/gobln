@@ -1,0 +1,156 @@
+# Gobln Language Specification: Type System, Collections, Traits, Algebraic Effects, and Full-Stack Web (`type_and_effect_system.md`)
+
+This document defines **Gobln**'s unified tuple data model, bidirectional type inference (tuples, arrays, and `Option` auto-lifting), explicit conversion primitives, standard collection hierarchy, traits, algebraic effects (`with(...)`), full-stack web features (HTML DSL and RPC), and totality checking.
+
+---
+
+## 1. Unified Tuple Data Model and Bidirectional Type Inference
+
+All values in Gobln follow **immutable value semantics**. Source-level Gobln has no tracing GC, explicit references (`&T`, `&mut T`), user-facing smart pointers (`Box`, `Rc`, `Arc`, `RefCell`), or `null`. (Internal reference counting or copy-on-write may be used by the compiler/runtime for FBIP.)
+
+### 1.1 Records (`type`) with Default Fields and Nominal Separation
+```gobln
+type Point = (x: i64, y: i64) derive(Eq, Ord, Show);
+type OptSpec = (short: Option[char] = Option.None, help: String = "");
+```
+- `Point` and an aliased or structurally identical `(x: i64, y: i64)` are distinct nominal types; implicit conversion between them is forbidden.
+- Trailing fields with default expressions may be omitted when constructing a tuple literal, filling in the declared default expressions.
+
+### 1.2 Bidirectional Type Inference Rules
+Type-name constructors such as `Point(32, 32)` do not exist. Four bidirectional inference and type-specification rules reduce boilerplate:
+
+1. **Anonymous tuple literal -> nominal `type`:**
+   An anonymous tuple `(32, 32)` converts to a nominal `type` only when the expected type is determined by context (e.g., `let p: Point = (32, 32);`, function argument, return type, `enum` payload, or default field value).
+2. **Array literals `[1, 2, 3]` -> `Array[T, N]` / `Vec[T]` / `FromIter` and empty literal `[]` unification:**
+   - A non-empty array literal with no expected type defaults to an inline fixed-length array `Array[T, N]` (zero heap allocation).
+   - When the expected type is `Vec[T]` or a container implementing `FromIter[C, T]`, it constructs `Vec[T]` (or `C`) according to context.
+   - An empty literal `[]` with an unresolved expected type is not rejected immediately; it starts as `Vec[?T]` with a fresh type variable `?T` and unifies across all arguments in `fold` / `foldb` / `scan` / `scanb`, pipelines, and polymorphic calls (including initial values and closure bodies). Only if `?T` remains unresolved after full type-checking and zonking does the compiler report `E0202_TYPE_MISMATCH`, suggesting `let xs: Vec[T] = [];` or `Vec.new[T]()`.
+3. **Explicit type arguments and empty collection construction (`func[T](...)` / `Vec.new[T]()`):**
+   - Both free functions and qualified functions allow explicit type arguments `[T1, T2, ...]` immediately before the argument list (e.g., `id[i64](42)`, `Vec.new[i64]()`, `Deque.new[u64]()`, `Map.new[String, i64]()`). Empty type argument lists `f[]()` are syntax errors; wrong type-argument counts trigger `E0206_ARITY_MISMATCH`.
+   - `Vec.new[T]()` and an empty literal `[]` inferred as `Vec[T]` lower to the same empty-`Vec` operation in Typed IR.
+4. **Auto-lifting into non-nested `Option[T]`:**
+   When the expected type is `Option[T]` and `T` itself is not `Option[...]`, a value `v` of type `T` automatically lifts to `Option.Some(v)` (e.g., `let x: Option[i64] = 42;`). Nested `Option[Option[T]]` does not auto-lift to avoid ambiguity.
+
+### 1.3 Tuple-Unified `enum`
+```gobln
+enum Command derive(Eq, Show) {
+  Quit,
+  Move(x: i64, y: i64),
+  Echo(String),
+}
+```
+- C-style enums and sum types share a single `enum` syntax using parenthesized tuple variants (brace-delimited variants and numeric `as` casts are forbidden; use `derive(Discriminant)` when integer discriminants are needed).
+- Enums whose variants all have zero payloads lower to plain integer tags without heap allocation.
+
+### 1.4 Numeric Types, Bitwise Operations, and Explicit Conversion Primitives
+- **Built-in integer types:** Signed `i32`, `i64` and unsigned `u8`, `u16`, `u32`, `u64`, `usize` (with optional suffixes such as `0u8`, `10u32`, `42usize`). Unsuffixed integer literals default to `i64`, unify with `usize` / `u*` / `i32` when expected by context, and fail at compile time if out of range.
+- **Indexing and lengths (`usize`):** Array/collection indexing `xs[i]`, `len(xs)`, `is_empty(xs)`, `zip_with_index`, `windows`, `count`, `take`, and `drop` use `usize` for indices and lengths. ASCII byte literals `b'...'` have strict type `u8`.
+- **Checked arithmetic, bitwise operators, and saturating subtraction:**
+  - Implicit numeric conversions are forbidden; binary arithmetic and bitwise operators require identical operand types.
+  - Unary `-` on unsigned types is a compile error; signed and unsigned `+`, `-`, `*`, and integer `sum` / `product` trap on overflow/underflow. `saturating_sub(a, b)` is provided in the prelude for saturating subtraction.
+  - Bitwise `&`, `|`, `^`, `<<`, `>>`, and unary `~` apply to integer types only (logical `!` remains `bool`-only). Right shift `>>` performs an arithmetic shift for signed integers and a logical shift for unsigned integers, with shift counts masked by bit width (`rhs & (W - 1)`).
+- **Explicit conversion primitives (`as` casts in expressions are forbidden):**
+  - Expression-level `x as T` casts are forbidden (`E0109_FORBIDDEN_CONSTRUCT`). All conversions use explicit typed primitives:
+  - `convert[Target](expr)`: Zero-cost reinterpretation between types with identical underlying tuple field types (e.g., `convert[Velocity](point)`, `convert[(i64, i64)](point)`).
+  - `widen[T](expr)`: Lossless numeric widening (e.g., `i32 -> i64`, `f32 -> f64`, `i32 -> f64`), returning `T` directly.
+  - `narrow[T](expr)`: Checked numeric narrowing (e.g., `i64 -> i32`, `i64 -> u64`, `u64 -> i64`, `f64 -> i64`, `f64 -> i32`, `f64 -> f32`, `f32 -> i32`), returning `Option[T]` (`None` on out-of-range or `NaN`).
+
+---
+
+## 2. Standard Collection Hierarchy
+
+| Category | Types | Layout, Complexity & Role |
+| :--- | :--- | :--- |
+| **Stack / inline value types** | `type` tuples, `Array[T, N]` | Zero heap allocation, SIMD-friendly, static bounds check elision where proven |
+| **Heap contiguous / views (FBIP)** | `Vec[T]`, `Slice[T]`, `String`, `Deque[T]` | Contiguous buffers; in-place update when `rc == 1`. `Slice[T]` is an RC-backed immutable view `(rc_header, backing_vec, data_ptr, len)` sharing `Vec` storage and triggering CoW on original `Vec` mutation. `String` is UTF-8 with lazy fused `String.bytes` and `String.chars` sources |
+| **Deterministic flat hash (FBIP)** | `Map[K, V]`, `Set[T]` | Fixed-seed flat hash / IndexMap layout; `O(1)` lookup with deterministic contiguous iteration |
+| **Ordered collections (FBIP)** | `SortedMap[K, V]`, `Heap[T]` | `O(log N)` ordered lookup and priority queue |
+| **Domain wrappers** | `Arena[T]` + `Id[T]` | Typed index arena for graphs and cyclic structures without GC |
+| | `Grid[T]` | Rectangular 2D flat grid |
+| | `NonEmpty[T]` | Non-empty sequence guarantee |
+| | `BitSet` | Dense bitset for integer sets and sieves |
+
+**Disallowed Rust/pointer concepts in source types:** `Box`, `Rc`, `Arc`, `Cell`, `RefCell`, `Mutex`, `&[T]`, `&str`, `Cow`, `LinkedList`, randomized-seed `HashMap`, and raw pointers.
+
+---
+
+## 3. Traits and Coherence Rules
+
+Higher-Kinded Types (HKT) and generic `Monad` type classes are disallowed. Traits fall into two groups:
+
+1. **Element-constraint traits (orthogonal, derivable):**
+   `Eq`, `Hash`, `Ord`, `Show`, `Discriminant`, `Parse`
+2. **Container-level traits (coarse-grained, non-HKT):**
+   `Iterable[C, Item]`, `FromIter[C, Item]`
+- Built-in collections (`Array[T, N]`, `Vec[T]`, `Map[K, V]`, `Set[T]`, etc.) lower directly to compiler-generated flat loops.
+- User-defined containers lower via dictionary passing (function-pointer tuples).
+
+**Coherence rules:** Strict orphan rule (either the trait or the target type must be defined in the current package) and no overlapping implementations (at most one implementation globally).
+
+---
+
+## 4. Algebraic Effects (`with(...)`) and Full-Stack Web
+
+### 4.1 Effect Declarations, `handle`, `Failed[E]`, and FFI Isolation
+```gobln
+effect Logger {
+  fn log(msg: String);
+}
+
+fn load_user(id: u64) -> User with(Database, Failed[DbError]) { ... }
+```
+- Pure functions omit `with(...)` completely; an empty `with()` is a syntax error (`E0110_EMPTY_EFFECT_CLAUSE`).
+- Every effect required by a callee must be satisfied by the caller's `with(...)` clause or an enclosing `handle` (`E0210_UNHANDLED_EFFECT`).
+- Standard effects include `Console`, `Fs`, `Shell`, `System`, `Net`, `Clock`, `Rand`, `Database`, `Html`, `Failed[E]`, `State[S]`, `Async`, `Diverge`, and `Ffi`.
+- **Effect composition (effect aliases):**
+  - Top-level aliases (optionally `pub`) such as `pub effect Io = Console + Fs;` or `effect AppIo = Fs + Clock;` compose multiple effects with `+`.
+  - The typechecker recursively flattens aliases into primitive effect sets, rejecting cycles and undefined effects, and checks subset inclusion (`E_callee` subset of `E_caller`). Aliases are erased before IR lowering so `with(Io)` and `with(Console, Fs)` interoperate seamlessly.
+- **Entry point (`main`) and exit codes:**
+  - `main` takes no parameters and returns unit (`fn main()` or `fn main() with(...)`); returning a non-unit type from `main` is `E0202_TYPE_MISMATCH`.
+  - Normal completion exits with code `0`; unhandled `Failed[E]` prints the error to `stderr` and exits with code `1`; `System.exit(code: i32)` exits immediately with `code` identically across `--target wasi` and `--target native`.
+- **`handle` continuations:** `handle expr { Effect.op(args) -> resume(val), ... }` restricts `resume` to single-shot / tail-resumptive use (or 0-shot abort for `Failed[E]`). Multi-shot `resume`, non-tail `resume`, or escaping `resume` triggers `E0211_INVALID_CONTINUATION`.
+- **`Failed[E]`, postfix `?`, and `std.error`:**
+  - `Failed.raise(err)` lowers without exceptions or dynamic boxing to `Result`-style propagation in IR.
+  - Postfix `?` (`expr?`, e.g., `path |> Fs.read_to_string()?` or `Fs.read_to_string(path)? |> String.lines()`) promotes `Result[T, E]` into `T with(Failed[E])` (equivalent to `Result.or_fail(expr)`); multiple distinct error types compose into `with(Failed[E1], Failed[E2])`. Applying `?` directly to `Option[T]` is rejected; use `Option.ok_or(opt, err)?`.
+  - `std.error` provides `type Error = (message: String, cause: Option[String]) derive(Eq, Show);`, `context("message", || { ... })` (lifting `Failed[E]` with `E: Show` into `Failed[Error]`), `Result.or_fail(res)`, `Option.ok_or(opt, err)` (`Option[T]` -> `Result[T, E]`), `catch(|| { expr })` (`T with(Failed[E])` -> `Result[T, E]`), and fallback extractors:
+    - Qualified: `Option.get_or[T](opt: Option[T], default: T) -> T`, `Option.get_or_else[T](opt: Option[T], fallback: fn() -> T) -> T`, `Result.get_or[T, E](res: Result[T, E], default: T) -> T`, `Result.get_or_else[T, E](res: Result[T, E], fallback: fn(E) -> T) -> T`.
+    - Unqualified prelude dispatch: `get_or(x, default)` and `get_or_else(x, fallback)` resolve statically by the first argument's type (`Option[T]` vs `Result[T, E]`) in both direct and pipelined calls (`opt |> get_or(0)`, `res |> get_or_else(|e| ...)`). `get_or_else` evaluates its fallback closure lazily only on `None` / `Err(e)` and propagates any effects performed inside the closure (`unwrap_or` / `unwrap_or_else` are removed).
+- **FFI effect isolation (`extern "C"` / `derive(CRepr)`):**
+  - Functions in `extern "C" { fn ...; }` implicitly require `with(Ffi)` and allow only C-compatible primitives or `derive(CRepr)` record types in signatures (`E0214_INVALID_FFI`).
+- **Standard Prelude:** Symbols exported in `stdlib/prelude.gob` are available without `use` in all `.gob` files, including core types/variants (`Option`, `Result`, `Step`, `Vec`, `Slice`, `String`, `Map`, `Set`, `RangeFrom`), core traits (`Eq`, `Ord`, `Hash`, `Show`, `Len`, `Iterable`, `FromIter`, `Numeric`), traversal/error helpers, and `Console` / `Fs` / `IoError` / `DirEntry` / `Io` (`pub effect Io = Console + Fs;`).
+- **Direct-style async I/O, `std.shell`, `std.system`, and `std.async`:**
+  - There is no `.await` syntax; `Console`, `Fs`, `Clock`, `Shell`, and `System` are called in direct style.
+  - `std.shell` provides `type CmdOutput = (code: i32, stdout: String, stderr: String) derive(Eq, Show);` and a single operation `Shell.run(program: String, args: Vec[String]) -> CmdOutput`.
+  - `std.system` provides `System.exit(code: i32)` and `System.args() -> Vec[String]`.
+  - `std.async` provides structured concurrency primitives (`Async.all`, `Async.race`, `Async.timeout`, `Async.offload`).
+
+### 4.2 Macro-Free Full-Stack Web (Dioxus-Style)
+- **HTML DSL:** Written in standard `.gob` using lambda DSLs, `with(Html)`, and default-valued attribute tuples rather than `.gobx`/JSX or macros:
+  ```gobln
+  fn card(title: String) with(Html) {
+    div((class: "card"), || {
+      h2((), || text(title))
+    })
+  }
+  ```
+- **Target-transparent RPC:** Server functions are declared as `effect` interfaces and bound via `handle` per target (`--target wasi` / `--target native` for server execution; `--target web` for browser `fetch` RPC).
+
+---
+
+## 5. Totality (Termination) Checking and Design by Contract
+
+- Unbounded loop constructs (`while`, `for`, `loop`, `break`, `continue`, `goto`) do not exist.
+- Collection iteration uses bounded/short-circuiting traversals (`collect`, `each`, `fold`, `scan`, `eachb`, `foldb`, `scanb`, `take`, `take_while`, `drop`, `drop_while`, `skip_while`, `find`, `any`, `all`, `windows`, `rev`, etc.).
+- **Static safety for `RangeFrom[T]` (`0..`):**
+  - Short-circuiting consumers (`eachb`, `foldb`, `scanb`, `find`, `any`, `all`) may consume `RangeFrom[T]` directly.
+  - Full-traversal or reversing operations (`each`, `fold`, `scan`, `collect`, `rev`, `sum`, `product`, `max`, `min`, `count`) reject unbounded `RangeFrom[T]` (`E0208_INVALID_OPERATION`) unless bounded first via `take` or `take_while`.
+  - Pipeline transforms (`map`, `filter`, `filter_map`, `zip_with_index`, `drop`, `drop_while`, `skip_while`) preserve `RangeFrom[...]` when given `RangeFrom[...]`, while `take` and `take_while` produce finite `Vec[...]`.
+- **Recursion totality:** Recursive functions without `with(Diverge)` are allowed (`E0212_NON_STRUCTURAL_RECURSION` otherwise) only when termination is statically proven via:
+  1. **Structural recursion:** Direct or mutual recursion on strict subterms destructured by `match` (verified across all call cycles).
+  2. **Guarded integer decrease (direct self-recursion):** Under path-sensitive guard analysis (`if`/`else` with `==`, `!=`, `>`, `>=`, `<`, `<=`, `&&`, `||`, `!`, and shadowing), a single parameter `p_i` strictly decreases consistently across all self-recursive calls along a well-founded measure via:
+     - Constant division `p_i / C` (`C >= 2`, guarded by `p_i != 0`),
+     - Constant right shift `p_i >> K` (`1 <= K < bit_width`, guarded by `p_i != 0` for unsigned or `p_i > 0` for signed),
+     - Constant subtraction `p_i - C` (`C >= 1`, guarded by `p_i >= C` for unsigned or `p_i > 0` for signed), or
+     - Euclidean remainder `pure_expr % p_i` (guarded by `p_i != 0`, with terminating `pure_expr`).
+- Iterative convergence uses `converge(init, max_steps, |s| ...)`, and long-lived loops use `event_loop(init, |s| ...)` with `with(Diverge)`.
+- `requires <bool>` and `ensures <bool>` (where `result` refers to the return value in postconditions) allow only pure `bool` expressions (`E0213_INVALID_CONTRACT` otherwise) and lower to contract checks in IR.

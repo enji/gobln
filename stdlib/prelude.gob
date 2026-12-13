@@ -1,7 +1,7 @@
 //! Symbols automatically brought into scope for every Gobln module without `use`.
 
 use std.async.Async;
-use std.error.Error;
+use std.error.{Error, get_or, get_or_else};
 use std.io.{Clock, Console, DirEntry, Fs, Io, IoError, file_name, path};
 use std.iter.{
   all,

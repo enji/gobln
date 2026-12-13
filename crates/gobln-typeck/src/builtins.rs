@@ -71,6 +71,9 @@ pub const BUILTIN_FNS: &[BuiltinFnSpec] = &[
   // Bounded fixpoint & explicit divergence.
   spec("std.iter", "converge", "converge[S](init: S, max_steps: i64, f: fn(S) -> Step[S]) -> Option[S]"),
   spec("std.iter", "event_loop", "event_loop[S](init: S, f: fn(S) -> Step[S]) -> S with(Diverge)"),
+  // Option / Result fallback extraction (prelude static dispatch).
+  spec("std.error", "get_or", "get_or[C, T](x: C, default: T) -> T"),
+  spec("std.error", "get_or_else", "get_or_else[C, F, T](x: C, fallback: F) -> T"),
   // Test assertions.
   spec("std.testing", "assert", "assert(cond: bool)"),
   spec("std.testing", "assert_eq", "assert_eq[T: Eq + Show](actual: T, expected: T)"),

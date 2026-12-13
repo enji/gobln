@@ -1,0 +1,8841 @@
+use std::collections::HashMap;
+
+use gobln_syntax::ast::{BinaryOp, UnaryOp};
+use gobln_syntax::{LineIndex, Span};
+use gobln_typeck::{
+  IntrinsicOp, TraitImpl, Ty, TypedBlock, TypedContract, TypedEffectHandler, TypedExpr, TypedExprKind, TypedFn,
+  TypedInterpPart, TypedLambda, TypedPattern, TypedPatternKind, TypedProgram, TypedStmt, TypedTraversal,
+};
+
+use crate::borrow::infer_borrows;
+use crate::dce::eliminate_dead_code;
+use crate::ir::{
+  ArrayLayoutId, BasicBlock, BlockId, DictId, EnumId, EnumLayout, FuncId, HostOp, InlineArrayLayout, IrBinOp, IrExternFn,
+  IrFunction, IrInst, IrModule, IrTest, IrType, IrUnOp, LocalId, Ownership, RcKind, SourceLoc, SourceLocId, StringId, StructId,
+  StructLayout, Terminator, TraitDict,
+};
+use crate::layout::{align_up, build_enum_layout, build_struct_layout};
+use crate::rc::insert_reference_counting;
+
+pub const OPTION_TAG_NONE: u32 = 0;
+pub const OPTION_TAG_SOME: u32 = 1;
+
+pub const RESULT_TAG_OK: u32 = 0;
+pub const RESULT_TAG_ERR: u32 = 1;
+
+pub const STEP_TAG_CONTINUE: u32 = 0;
+pub const STEP_TAG_STOP: u32 = 1;
+
+/// Full `Typed AST -> Typed IR` pipeline for `gob build` / `gob run`:
+/// 1. Lower expressions, collections, trait dicts, and fused single-pass loops
+/// 2. Insert Perceus/FBIP reference counting (`RcInc`/`RcDec`) via last-use analysis
+/// 3. Run Reachability DCE strictly from `main` (eliminating all `test` blocks and unused stdlib/traits)
+pub fn lower_program(program: &TypedProgram) -> IrModule {
+  let mut ir = lower_program_raw(program);
+  infer_borrows(&mut ir);
+  insert_reference_counting(&mut ir);
+  eliminate_dead_code(&mut ir, false);
+  ir
+}
+
+/// Full `Typed AST -> Typed IR` pipeline for `gob test`:
+/// Keeps all `test "..." { ... }` roots and prunes everything unreachable from tests / `main`.
+pub fn lower_program_for_tests(program: &TypedProgram) -> IrModule {
+  let mut ir = lower_program_raw(program);
+  infer_borrows(&mut ir);
+  insert_reference_counting(&mut ir);
+  eliminate_dead_code(&mut ir, true);
+  ir
+}
+
+/// Lowers `TypedProgram` to raw `IrModule` before RC and DCE passes (useful for IR inspection/testing).
+pub fn lower_program_raw(program: &TypedProgram) -> IrModule {
+  let mut lowerer = ModuleLowerer::new(program);
+  lowerer.lower(program)
+}
+
+#[derive(Debug, Clone)]
+struct FnEffectMeta {
+  /// Sorted, deduplicated non-Failed/non-Diverge/non-Ffi effect names requiring implicit `EffectDictPtr` params.
+  dict_effects: Vec<String>,
+  /// Concrete `Failed[E]` error types (deduplicated).
+  failed_err_tys: Vec<Ty>,
+  /// When `!failed_err_tys.is_empty()`, the interned `Ok/Err0/Err1...` return enum.
+  fail_enum: Option<(EnumId, IrType)>,
+}
+
+struct ModuleLowerer {
+  source_file: String,
+  line_index: LineIndex,
+  source_locs: Vec<SourceLoc>,
+  source_loc_intern: HashMap<SourceLoc, SourceLocId>,
+  structs: Vec<StructLayout>,
+  enums: Vec<EnumLayout>,
+  enum_unit_only: Vec<bool>,
+  inline_arrays: Vec<InlineArrayLayout>,
+  inline_array_intern: HashMap<(IrType, u32), ArrayLayoutId>,
+  tuple_structs: HashMap<Vec<IrType>, StructId>,
+  option_enums: HashMap<IrType, EnumId>,
+  result_enums: HashMap<(IrType, IrType), EnumId>,
+  fail_enums: HashMap<(IrType, Vec<IrType>), EnumId>,
+  step_enums: HashMap<IrType, EnumId>,
+  strings: Vec<String>,
+  string_intern: HashMap<String, StringId>,
+  trait_impls: Vec<TraitImpl>,
+  fn_effect_metas: Vec<FnEffectMeta>,
+  extern_fns: Vec<IrExternFn>,
+  /// Synthesized functions (lifted effect handler arms, default host effect wrappers, `__gob_entry_main`).
+  extra_functions: Vec<IrFunction>,
+  next_extra_func_id: u32,
+  /// Cached default host handler op FuncIds keyed by effect name (`Console`, `Fs`, `Clock`, `Shell`, `System`, `Async`).
+  default_host_op_funcs: HashMap<String, Vec<FuncId>>,
+  cmd_output_sid: Option<StructId>,
+  io_error_sid: Option<StructId>,
+  dir_entry_sid: Option<StructId>,
+  /// Pure, contract-free, non-recursive user functions eligible for direct alpha-renamed inlining inside fused loops.
+  inlineable_fns: HashMap<gobln_typeck::FnId, TypedFn>,
+}
+
+impl ModuleLowerer {
+  fn new(program: &TypedProgram) -> Self {
+    let mut structs = Vec::with_capacity(program.structs.len());
+    let mut cmd_output_sid = None;
+    let mut io_error_sid = None;
+    let mut dir_entry_sid = None;
+    for s in &program.structs {
+      let sid = StructId(s.id.0 as u32);
+      match s.name.as_str() {
+        "CmdOutput" => cmd_output_sid = Some(sid),
+        "IoError" => io_error_sid = Some(sid),
+        "DirEntry" => dir_entry_sid = Some(sid),
+        _ => {}
+      }
+      structs.push(StructLayout {
+        id: sid,
+        name: s.name.clone(),
+        is_c_repr: s.is_c_repr,
+        total_size: 8,
+        fields: Vec::new(),
+      });
+    }
+    let mut enums = Vec::with_capacity(program.enums.len());
+    let mut enum_unit_only = Vec::with_capacity(program.enums.len());
+    for e in &program.enums {
+      let is_unit_only = e.variants.iter().all(|v| v.payloads.iter().all(|ty| matches!(ty, Ty::Unit)));
+      enum_unit_only.push(is_unit_only);
+      enums.push(EnumLayout {
+        id: EnumId(e.id.0 as u32),
+        name: e.name.clone(),
+        is_unit_only,
+        variants: Vec::new(),
+      });
+    }
+    Self {
+      source_file: program.file.clone(),
+      line_index: program.line_index.clone(),
+      source_locs: Vec::new(),
+      source_loc_intern: HashMap::new(),
+      structs,
+      enums,
+      enum_unit_only,
+      inline_arrays: Vec::new(),
+      inline_array_intern: HashMap::new(),
+      tuple_structs: HashMap::new(),
+      option_enums: HashMap::new(),
+      result_enums: HashMap::new(),
+      fail_enums: HashMap::new(),
+      step_enums: HashMap::new(),
+      strings: Vec::new(),
+      string_intern: HashMap::new(),
+      trait_impls: program.trait_impls.clone(),
+      fn_effect_metas: Vec::new(),
+      extern_fns: Vec::new(),
+      extra_functions: Vec::new(),
+      next_extra_func_id: program.functions.len() as u32,
+      default_host_op_funcs: HashMap::new(),
+      cmd_output_sid,
+      io_error_sid,
+      dir_entry_sid,
+      inlineable_fns: program
+        .functions
+        .iter()
+        .filter(|f| {
+          f.effects.is_empty()
+            && f.requires.is_empty()
+            && f.ensures.is_empty()
+            && !f.name.starts_with("__gob_test_")
+            && f.name != "main"
+        })
+        .map(|f| (f.id, f.clone()))
+        .collect(),
+    }
+  }
+
+  fn alloc_extra_func_id(&mut self) -> FuncId {
+    let id = FuncId(self.next_extra_func_id);
+    self.next_extra_func_id += 1;
+    id
+  }
+
+  fn extract_dict_effects(effects: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = effects
+      .iter()
+      .filter(|e| !e.starts_with("Failed[") && *e != "Diverge" && *e != "Ffi")
+      .cloned()
+      .collect();
+    out.sort();
+    out.dedup();
+    out
+  }
+
+  fn find_trait_method_fn(&self, trait_name: &str, target_ty: &Ty, method_name: &str) -> Option<FuncId> {
+    self
+      .trait_impls
+      .iter()
+      .find(|imp| imp.trait_name == trait_name && imp.target_ty == *target_ty)
+      .and_then(|imp| imp.methods.iter().find(|(m, _)| m == method_name))
+      .map(|(_, fid)| FuncId(fid.0 as u32))
+  }
+
+  fn lower_ty(&mut self, ty: &Ty) -> IrType {
+    match ty {
+      Ty::Unit | Ty::Error | Ty::Unknown | Ty::Var(_) => IrType::Unit,
+      Ty::I32 | Ty::Char => IrType::I32,
+      Ty::I64 | Ty::Id(_) => IrType::I64,
+      Ty::U8 => IrType::U8,
+      Ty::U16 => IrType::U16,
+      Ty::U32 => IrType::U32,
+      Ty::U64 => IrType::U64,
+      Ty::Usize => IrType::Usize,
+      Ty::F32 => IrType::F32,
+      Ty::F64 => IrType::F64,
+      Ty::Bool => IrType::Bool,
+      Ty::String => IrType::StringPtr,
+      Ty::Array(elem, len) => {
+        let e = self.lower_ty(elem);
+        let aid = self.intern_inline_array(e, *len as u32);
+        IrType::InlineArray(aid)
+      }
+      Ty::Vec(_) | Ty::Arena(_) | Ty::NonEmpty(_) => IrType::VecPtr,
+      Ty::Slice(_) => IrType::SlicePtr,
+      Ty::Deque(_) => IrType::DequePtr,
+      Ty::Map(_, _) | Ty::Set(_) => IrType::MapPtr,
+      Ty::SortedMap(_, _) => IrType::SortedMapPtr,
+      Ty::Heap(_) => IrType::HeapPtr,
+      Ty::Grid(_) => IrType::GridPtr,
+      Ty::BitSet => IrType::BitSetPtr,
+      Ty::Range(elem) => {
+        let e = self.lower_ty(elem);
+        let sid = self.intern_tuple_struct(&[e, e, IrType::Bool]);
+        IrType::StructPtr(sid)
+      }
+      Ty::RangeFrom(elem) => {
+        let e = self.lower_ty(elem);
+        let sid = self.intern_tuple_struct(&[e]);
+        IrType::StructPtr(sid)
+      }
+      Ty::Struct(id) => IrType::StructPtr(StructId(id.0 as u32)),
+      Ty::Enum(id) => {
+        let eid = EnumId(id.0 as u32);
+        if self.enum_unit_only[id.0] { IrType::EnumScalar(eid) } else { IrType::EnumPtr(eid) }
+      }
+      Ty::Option(inner) => {
+        let inner_ir = self.lower_ty(inner);
+        let eid = self.intern_option_enum(inner_ir);
+        if self.enum_unit_only[eid.0 as usize] { IrType::EnumScalar(eid) } else { IrType::EnumPtr(eid) }
+      }
+      Ty::Result(ok, err) => {
+        let ok_ir = self.lower_ty(ok);
+        let err_ir = self.lower_ty(err);
+        let eid = self.intern_result_enum(ok_ir, err_ir);
+        if self.enum_unit_only[eid.0 as usize] { IrType::EnumScalar(eid) } else { IrType::EnumPtr(eid) }
+      }
+      Ty::Step(inner) => {
+        let t_ir = self.lower_ty(inner);
+        let eid = self.intern_step_enum(t_ir);
+        if self.enum_unit_only[eid.0 as usize] { IrType::EnumScalar(eid) } else { IrType::EnumPtr(eid) }
+      }
+      Ty::Tuple(elems) => {
+        let ir_elems: Vec<IrType> = elems.iter().map(|t| self.lower_ty(t)).collect();
+        let sid = self.intern_tuple_struct(&ir_elems);
+        IrType::StructPtr(sid)
+      }
+      Ty::Fn { .. } => IrType::I32,
+      Ty::RawPtr => IrType::RawPtr,
+      Ty::OutBuf(_) => IrType::OutBufPtr,
+      Ty::ManagedPtr => IrType::ManagedPtr,
+      Ty::TypeParam(_) => IrType::I64,
+    }
+  }
+
+  fn intern_inline_array(&mut self, elem_ty: IrType, len: u32) -> ArrayLayoutId {
+    if let Some(&id) = self.inline_array_intern.get(&(elem_ty, len)) {
+      return id;
+    }
+    let id = ArrayLayoutId(self.inline_arrays.len() as u32);
+    let elem_size = elem_ty.storage_size();
+    let total_size = align_up(len.saturating_mul(elem_size).max(8), 8);
+    self.inline_arrays.push(InlineArrayLayout {
+      id,
+      elem_ty,
+      len,
+      elem_size,
+      total_size,
+    });
+    self.inline_array_intern.insert((elem_ty, len), id);
+    id
+  }
+
+  fn intern_tuple_struct(&mut self, elems: &[IrType]) -> StructId {
+    if let Some(&id) = self.tuple_structs.get(elems) {
+      return id;
+    }
+    let id = StructId(self.structs.len() as u32);
+    let fields = elems.iter().enumerate().map(|(i, &ty)| (format!("_{i}"), ty)).collect();
+    let layout = build_struct_layout(id, format!("__Tuple{}", id.0), fields);
+    self.structs.push(layout);
+    self.tuple_structs.insert(elems.to_vec(), id);
+    id
+  }
+
+  fn intern_option_enum(&mut self, inner: IrType) -> EnumId {
+    if let Some(&id) = self.option_enums.get(&inner) {
+      return id;
+    }
+    let id = EnumId(self.enums.len() as u32);
+    let layout = build_enum_layout(
+      id,
+      format!("__Option_{inner:?}"),
+      vec![
+        (OPTION_TAG_NONE, "None".to_string(), vec![]),
+        (OPTION_TAG_SOME, "Some".to_string(), vec![inner]),
+      ],
+    );
+    let is_unit_only = layout.is_unit_only;
+    self.enums.push(layout);
+    self.enum_unit_only.push(is_unit_only);
+    self.option_enums.insert(inner, id);
+    id
+  }
+
+  fn intern_result_enum(&mut self, ok: IrType, err: IrType) -> EnumId {
+    if let Some(&id) = self.result_enums.get(&(ok, err)) {
+      return id;
+    }
+    let id = EnumId(self.enums.len() as u32);
+    let ok_payloads = if ok == IrType::Unit { vec![] } else { vec![ok] };
+    let err_payloads = if err == IrType::Unit { vec![] } else { vec![err] };
+    let layout = build_enum_layout(
+      id,
+      format!("__Result_{ok:?}_{err:?}"),
+      vec![
+        (RESULT_TAG_OK, "Ok".to_string(), ok_payloads),
+        (RESULT_TAG_ERR, "Err".to_string(), err_payloads),
+      ],
+    );
+    let is_unit_only = layout.is_unit_only;
+    self.enums.push(layout);
+    self.enum_unit_only.push(is_unit_only);
+    self.result_enums.insert((ok, err), id);
+    id
+  }
+
+  fn intern_fail_enum(&mut self, ok: IrType, errs: &[IrType]) -> (EnumId, IrType) {
+    if errs.len() == 1 {
+      let id = self.intern_result_enum(ok, errs[0]);
+      let ty = if self.enum_unit_only[id.0 as usize] { IrType::EnumScalar(id) } else { IrType::EnumPtr(id) };
+      return (id, ty);
+    }
+    let key = (ok, errs.to_vec());
+    if let Some(&id) = self.fail_enums.get(&key) {
+      let ty = if self.enum_unit_only[id.0 as usize] { IrType::EnumScalar(id) } else { IrType::EnumPtr(id) };
+      return (id, ty);
+    }
+    let id = EnumId(self.enums.len() as u32);
+    let mut variants = Vec::with_capacity(1 + errs.len());
+    let ok_payloads = if ok == IrType::Unit { vec![] } else { vec![ok] };
+    variants.push((0u32, "Ok".to_string(), ok_payloads));
+    for (idx, &et) in errs.iter().enumerate() {
+      let ep = if et == IrType::Unit { vec![] } else { vec![et] };
+      variants.push(((idx + 1) as u32, format!("Err{idx}"), ep));
+    }
+    let layout = build_enum_layout(id, format!("__Fail_{id:?}"), variants);
+    let is_unit_only = layout.is_unit_only;
+    self.enums.push(layout);
+    self.enum_unit_only.push(is_unit_only);
+    self.fail_enums.insert(key, id);
+    let ty = if is_unit_only { IrType::EnumScalar(id) } else { IrType::EnumPtr(id) };
+    (id, ty)
+  }
+
+  fn intern_step_enum(&mut self, t: IrType) -> EnumId {
+    if let Some(&id) = self.step_enums.get(&t) {
+      return id;
+    }
+    let id = EnumId(self.enums.len() as u32);
+    let layout = build_enum_layout(
+      id,
+      format!("__Step_{t:?}"),
+      vec![
+        (STEP_TAG_CONTINUE, "Continue".to_string(), vec![t]),
+        (STEP_TAG_STOP, "Stop".to_string(), vec![t]),
+      ],
+    );
+    let is_unit_only = layout.is_unit_only;
+    self.enums.push(layout);
+    self.enum_unit_only.push(is_unit_only);
+    self.step_enums.insert(t, id);
+    id
+  }
+
+  fn intern_span(&mut self, span: Span) -> Option<SourceLocId> {
+    if self.source_file.is_empty() || (span.start == 0 && span.end == 0) {
+      return None;
+    }
+    let (line, col) = self.line_index.line_col(span.start);
+    let loc = SourceLoc {
+      file: self.source_file.clone(),
+      line: line as u32,
+      col: col as u32,
+    };
+    if let Some(&id) = self.source_loc_intern.get(&loc) {
+      return Some(id);
+    }
+    let id = SourceLocId(self.source_locs.len() as u32);
+    self.source_locs.push(loc.clone());
+    self.source_loc_intern.insert(loc, id);
+    Some(id)
+  }
+
+  fn intern_string(&mut self, s: &str) -> StringId {
+    if let Some(&id) = self.string_intern.get(s) {
+      return id;
+    }
+    let id = StringId(self.strings.len() as u32);
+    self.strings.push(s.to_string());
+    self.string_intern.insert(s.to_string(), id);
+    id
+  }
+
+  fn lower(&mut self, program: &TypedProgram) -> IrModule {
+    for s in &program.structs {
+      let id = StructId(s.id.0 as u32);
+      let fields = s.fields.iter().map(|(name, ty)| (name.clone(), self.lower_ty(ty))).collect();
+      let mut layout = build_struct_layout(id, s.name.clone(), fields);
+      layout.is_c_repr = s.is_c_repr;
+      self.structs[id.0 as usize] = layout;
+    }
+
+    for e in &program.enums {
+      let id = EnumId(e.id.0 as u32);
+      let variants = e
+        .variants
+        .iter()
+        .map(|v| {
+          let payload_tys = v.payloads.iter().map(|ty| self.lower_ty(ty)).collect();
+          (v.tag, v.name.clone(), payload_tys)
+        })
+        .collect();
+      self.enums[id.0 as usize] = build_enum_layout(id, e.name.clone(), variants);
+    }
+
+    // Lower `extern "C"` signatures.
+    self.extern_fns = program
+      .extern_fns
+      .iter()
+      .map(|ef| IrExternFn {
+        name: ef.name.clone(),
+        params: ef.params.iter().map(|(_, ty)| self.lower_ty(ty)).collect(),
+        ret_type: self.lower_ty(&ef.ret),
+      })
+      .collect();
+
+    // Precompute per-function effect & zero-cost `Failed[E]` return metadata so all call sites know callee ABI.
+    self.fn_effect_metas = program
+      .functions
+      .iter()
+      .map(|f| {
+        let is_test = f.name.starts_with("__gob_test_");
+        let dict_effects = if is_test { Vec::new() } else { Self::extract_dict_effects(&f.effects) };
+        let failed_err_tys = f.failed_err_tys.clone();
+        let fail_enum = if failed_err_tys.is_empty() {
+          None
+        } else {
+          let ok_ir = self.lower_ty(&f.ret_ty);
+          let err_irs: Vec<IrType> = failed_err_tys.iter().map(|t| self.lower_ty(t)).collect();
+          Some(self.intern_fail_enum(ok_ir, &err_irs))
+        };
+        FnEffectMeta {
+          dict_effects,
+          failed_err_tys,
+          fail_enum,
+        }
+      })
+      .collect();
+
+    let mut main_fn_id: Option<FuncId> = None;
+    let mut main_ret_ir: IrType = IrType::Unit;
+    let mut functions = Vec::with_capacity(program.functions.len());
+    for f in &program.functions {
+      if f.name == "main" {
+        main_fn_id = Some(FuncId(f.id.0 as u32));
+        main_ret_ir = self.lower_ty(&f.ret_ty);
+      }
+      let ir_fn = self.lower_fn(f);
+      functions.push(ir_fn);
+    }
+
+    // If `main` declares host effects or `Failed[...]`, wrap it in `__gob_entry_main()` so `_start`
+    // supplies default WASI/host dictionaries automatically.
+    let entry_func = if let Some(mid) = main_fn_id {
+      let meta = self.fn_effect_metas[mid.0 as usize].clone();
+      if meta.dict_effects.is_empty() && meta.fail_enum.is_none() {
+        Some(mid)
+      } else {
+        Some(self.synthesize_entry_wrapper(mid, main_ret_ir, &meta))
+      }
+    } else {
+      None
+    };
+
+    // Append synthesized helper functions (handler arms, default host wrappers, entry wrapper) sorted by FuncId.
+    let mut extras = std::mem::take(&mut self.extra_functions);
+    extras.sort_by_key(|f| f.id.0);
+    functions.extend(extras);
+
+    let dicts: Vec<TraitDict> = program
+      .trait_impls
+      .iter()
+      .map(|imp| TraitDict {
+        id: DictId(imp.id.0 as u32),
+        trait_name: imp.trait_name.clone(),
+        methods: imp.methods.iter().map(|(_, fid)| FuncId(fid.0 as u32)).collect(),
+      })
+      .collect();
+
+    let tests: Vec<IrTest> = program
+      .tests
+      .iter()
+      .map(|t| IrTest {
+        name: t.name.clone(),
+        func: FuncId(t.fn_id.0 as u32),
+      })
+      .collect();
+
+    IrModule {
+      module_name: (!self.source_file.is_empty()).then(|| self.source_file.clone()),
+      source_locs: self.source_locs.clone(),
+      structs: self.structs.clone(),
+      enums: self.enums.clone(),
+      inline_arrays: self.inline_arrays.clone(),
+      dicts,
+      extern_fns: self.extern_fns.clone(),
+      strings: self.strings.clone(),
+      functions,
+      entry_func,
+      tests,
+    }
+  }
+
+  /// Lazily synthesizes default WASI / host effect handler functions `(env_ptr: i32, args...) -> ret`
+  /// for standard host effects (`Console`, `Fs`, `Clock`, `Shell`, `System`, `Async`).
+  fn ensure_default_host_op_funcs(&mut self, eff_name: &str) -> Option<Vec<FuncId>> {
+    if let Some(cached) = self.default_host_op_funcs.get(eff_name) {
+      return Some(cached.clone());
+    }
+    let ops: Vec<FuncId> = match eff_name {
+      "Console" => vec![
+        self.make_host_op_fn(
+          "__gob_host_Console_print",
+          &[IrType::StringPtr],
+          IrType::Unit,
+          HostOp::ConsolePrint,
+          None,
+          None,
+        ),
+        self.make_host_op_fn(
+          "__gob_host_Console_println",
+          &[IrType::StringPtr],
+          IrType::Unit,
+          HostOp::ConsolePrintln,
+          None,
+          None,
+        ),
+        self.make_host_op_fn(
+          "__gob_host_Console_eprintln",
+          &[IrType::StringPtr],
+          IrType::Unit,
+          HostOp::ConsoleEprintln,
+          None,
+          None,
+        ),
+        self.make_host_op_fn(
+          "__gob_host_Console_read_line",
+          &[],
+          IrType::StringPtr,
+          HostOp::ConsoleReadLine,
+          None,
+          None,
+        ),
+      ],
+      "Fs" => {
+        let io_err_sid = self.io_error_sid.expect("IoError struct must exist when Fs effect is used");
+        let dir_ent_sid = self.dir_entry_sid.expect("DirEntry struct must exist when Fs effect is used");
+        vec![
+          self.make_fs_result_host_op_fn(
+            "__gob_host_Fs_read_to_string",
+            &[IrType::StringPtr],
+            IrType::StringPtr,
+            HostOp::FsReadToString,
+            io_err_sid,
+          ),
+          self.make_fs_result_host_op_fn(
+            "__gob_host_Fs_read",
+            &[IrType::StringPtr],
+            IrType::VecPtr,
+            HostOp::FsRead,
+            io_err_sid,
+          ),
+          self.make_fs_result_host_op_fn(
+            "__gob_host_Fs_write",
+            &[IrType::StringPtr, IrType::VecPtr],
+            IrType::Unit,
+            HostOp::FsWrite,
+            io_err_sid,
+          ),
+          self.make_fs_result_host_op_fn(
+            "__gob_host_Fs_write_string",
+            &[IrType::StringPtr, IrType::StringPtr],
+            IrType::Unit,
+            HostOp::FsWriteString,
+            io_err_sid,
+          ),
+          self.make_fs_result_host_op_fn(
+            "__gob_host_Fs_copy",
+            &[IrType::StringPtr, IrType::StringPtr],
+            IrType::U64,
+            HostOp::FsCopy,
+            io_err_sid,
+          ),
+          self.make_fs_result_host_op_fn(
+            "__gob_host_Fs_rename",
+            &[IrType::StringPtr, IrType::StringPtr],
+            IrType::Unit,
+            HostOp::FsRename,
+            io_err_sid,
+          ),
+          self.make_fs_result_host_op_fn(
+            "__gob_host_Fs_remove_file",
+            &[IrType::StringPtr],
+            IrType::Unit,
+            HostOp::FsRemoveFile,
+            io_err_sid,
+          ),
+          self.make_fs_result_host_op_fn(
+            "__gob_host_Fs_exists",
+            &[IrType::StringPtr],
+            IrType::Bool,
+            HostOp::FsExists,
+            io_err_sid,
+          ),
+          self.make_fs_result_host_op_fn(
+            "__gob_host_Fs_create_dir",
+            &[IrType::StringPtr],
+            IrType::Unit,
+            HostOp::FsCreateDir,
+            io_err_sid,
+          ),
+          self.make_fs_result_host_op_fn(
+            "__gob_host_Fs_create_dir_all",
+            &[IrType::StringPtr],
+            IrType::Unit,
+            HostOp::FsCreateDirAll,
+            io_err_sid,
+          ),
+          self.make_fs_result_host_op_fn(
+            "__gob_host_Fs_remove_dir",
+            &[IrType::StringPtr],
+            IrType::Unit,
+            HostOp::FsRemoveDir,
+            io_err_sid,
+          ),
+          self.make_fs_result_host_op_fn(
+            "__gob_host_Fs_remove_dir_all",
+            &[IrType::StringPtr],
+            IrType::Unit,
+            HostOp::FsRemoveDirAll,
+            io_err_sid,
+          ),
+          self.make_fs_read_dir_host_op_fn("__gob_host_Fs_read_dir", io_err_sid, dir_ent_sid),
+        ]
+      }
+      "Clock" => vec![
+        self.make_host_op_fn("__gob_host_Clock_now_ms", &[], IrType::I64, HostOp::ClockNowMs, None, None),
+        self.make_host_op_fn(
+          "__gob_host_Clock_monotonic_ns",
+          &[],
+          IrType::I64,
+          HostOp::ClockMonotonicNs,
+          None,
+          None,
+        ),
+        self.make_host_op_fn(
+          "__gob_host_Clock_sleep_ms",
+          &[IrType::I64],
+          IrType::Unit,
+          HostOp::ClockSleepMs,
+          None,
+          None,
+        ),
+      ],
+      "Shell" => {
+        let co_sid = self.cmd_output_sid.expect("CmdOutput struct must exist when Shell effect is used");
+        let co_ty = IrType::StructPtr(co_sid);
+        vec![self.make_host_op_fn(
+          "__gob_host_Shell_run",
+          &[IrType::StringPtr, IrType::VecPtr],
+          co_ty,
+          HostOp::ShellRun,
+          None,
+          Some(co_sid),
+        )]
+      }
+      "System" => vec![self.make_host_op_fn(
+        "__gob_host_System_exit",
+        &[IrType::I32],
+        IrType::Unit,
+        HostOp::SystemExit,
+        None,
+        None,
+      )],
+      "Async" => vec![self.make_host_op_fn(
+        "__gob_host_Async_yield_now",
+        &[],
+        IrType::Unit,
+        HostOp::AsyncYield,
+        None,
+        None,
+      )],
+      _ => return None,
+    };
+    self.default_host_op_funcs.insert(eff_name.to_string(), ops.clone());
+    Some(ops)
+  }
+
+  fn make_host_op_fn(
+    &mut self,
+    name: &str,
+    arg_tys: &[IrType],
+    ret_ty: IrType,
+    op: HostOp,
+    aux_enum_id: Option<EnumId>,
+    aux_struct_id: Option<StructId>,
+  ) -> FuncId {
+    let id = self.alloc_extra_func_id();
+    let mut locals = vec![IrType::I32]; // local 0 = ignored env_ptr
+    let mut params = vec![(LocalId(0), IrType::I32, Ownership::Borrowed)];
+    let mut call_args = Vec::with_capacity(arg_tys.len());
+    for &aty in arg_tys {
+      let lid = LocalId(locals.len() as u32);
+      locals.push(aty);
+      params.push((lid, aty, Ownership::Owned));
+      call_args.push(lid);
+    }
+    let dst = if ret_ty == IrType::Unit {
+      None
+    } else {
+      let lid = LocalId(locals.len() as u32);
+      locals.push(ret_ty);
+      Some(lid)
+    };
+    let insts = vec![IrInst::HostCall {
+      dst,
+      op,
+      args: call_args,
+      aux_enum_id,
+      aux_struct_id,
+    }];
+    self.extra_functions.push(IrFunction {
+      id,
+      name: name.to_string(),
+      params,
+      ret_type: ret_ty,
+      locals,
+      blocks: vec![BasicBlock {
+        id: BlockId(0),
+        insts,
+        inst_locs: Vec::new(),
+        term: Terminator::Return { value: dst },
+      }],
+    });
+    id
+  }
+
+  /// Synthesizes a host `Fs` operation wrapper that calls the raw `Result[Ok, String]` host op
+  /// and wraps `Err(msg)` into `IoError(msg)` so backends/runtimes never couple to `IoError` struct layout.
+  fn make_fs_result_host_op_fn(
+    &mut self,
+    name: &str,
+    arg_tys: &[IrType],
+    ok_ty: IrType,
+    op: HostOp,
+    io_err_sid: StructId,
+  ) -> FuncId {
+    let raw_eid = self.intern_result_enum(ok_ty, IrType::StringPtr);
+    let out_eid = self.intern_result_enum(ok_ty, IrType::StructPtr(io_err_sid));
+    let id = self.alloc_extra_func_id();
+
+    let mut locals = vec![IrType::I32]; // local 0 = ignored env_ptr
+    let mut params = vec![(LocalId(0), IrType::I32, Ownership::Borrowed)];
+    let mut call_args = Vec::with_capacity(arg_tys.len());
+    for &aty in arg_tys {
+      let lid = LocalId(locals.len() as u32);
+      locals.push(aty);
+      params.push((lid, aty, Ownership::Owned));
+      call_args.push(lid);
+    }
+    let mut alloc_local = |ty: IrType| {
+      let lid = LocalId(locals.len() as u32);
+      locals.push(ty);
+      lid
+    };
+
+    let raw_res = alloc_local(IrType::EnumPtr(raw_eid));
+    let tag = alloc_local(IrType::I32);
+    let zero = alloc_local(IrType::I32);
+    let is_ok = alloc_local(IrType::Bool);
+    let out_res = alloc_local(IrType::EnumPtr(out_eid));
+    let err_str = alloc_local(IrType::StringPtr);
+    let io_err = alloc_local(IrType::StructPtr(io_err_sid));
+
+    let bb0 = BasicBlock {
+      id: BlockId(0),
+      insts: vec![
+        IrInst::HostCall {
+          dst: Some(raw_res),
+          op,
+          args: call_args,
+          aux_enum_id: Some(raw_eid),
+          aux_struct_id: None,
+        },
+        IrInst::EnumTag {
+          dst: tag,
+          enum_id: raw_eid,
+          base: raw_res,
+        },
+        IrInst::ConstI32 {
+          dst: zero,
+          val: RESULT_TAG_OK as i32,
+        },
+        IrInst::BinOp {
+          dst: is_ok,
+          op: IrBinOp::Eq,
+          operand_ty: IrType::I32,
+          lhs: tag,
+          rhs: zero,
+        },
+      ],
+      inst_locs: Vec::new(),
+      term: Terminator::Branch {
+        cond: is_ok,
+        then_bb: BlockId(1),
+        else_bb: BlockId(2),
+      },
+    };
+
+    let mut bb1_insts = Vec::new();
+    if ok_ty == IrType::Unit {
+      bb1_insts.push(IrInst::EnumNew {
+        dst: out_res,
+        enum_id: out_eid,
+        tag: RESULT_TAG_OK,
+        payloads: Vec::new(),
+      });
+    } else {
+      let ok_val = alloc_local(ok_ty);
+      bb1_insts.push(IrInst::EnumPayloadGet {
+        dst: ok_val,
+        base: raw_res,
+        enum_id: raw_eid,
+        tag: RESULT_TAG_OK,
+        field_idx: 0,
+      });
+      bb1_insts.push(IrInst::EnumNew {
+        dst: out_res,
+        enum_id: out_eid,
+        tag: RESULT_TAG_OK,
+        payloads: vec![ok_val],
+      });
+    }
+    let bb1 = BasicBlock {
+      id: BlockId(1),
+      insts: bb1_insts,
+      inst_locs: Vec::new(),
+      term: Terminator::Return { value: Some(out_res) },
+    };
+
+    let bb2 = BasicBlock {
+      id: BlockId(2),
+      insts: vec![
+        IrInst::EnumPayloadGet {
+          dst: err_str,
+          base: raw_res,
+          enum_id: raw_eid,
+          tag: RESULT_TAG_ERR,
+          field_idx: 0,
+        },
+        IrInst::StructNew {
+          dst: io_err,
+          struct_id: io_err_sid,
+          fields: vec![err_str],
+        },
+        IrInst::EnumNew {
+          dst: out_res,
+          enum_id: out_eid,
+          tag: RESULT_TAG_ERR,
+          payloads: vec![io_err],
+        },
+      ],
+      inst_locs: Vec::new(),
+      term: Terminator::Return { value: Some(out_res) },
+    };
+
+    self.extra_functions.push(IrFunction {
+      id,
+      name: name.to_string(),
+      params,
+      ret_type: IrType::EnumPtr(out_eid),
+      locals,
+      blocks: vec![bb0, bb1, bb2],
+    });
+    id
+  }
+
+  /// Synthesizes `__gob_host_Fs_read_dir`: calls raw `HostOp::FsReadDir` returning `Result[Vec[String], String]`
+  /// (where `Ok` stores alternating `[path0, file_name0, path1, file_name1, ...]`), builds `Vec[DirEntry]`,
+  /// and wraps `Err(msg)` into `IoError(msg)`.
+  fn make_fs_read_dir_host_op_fn(&mut self, name: &str, io_err_sid: StructId, dir_ent_sid: StructId) -> FuncId {
+    let raw_eid = self.intern_result_enum(IrType::VecPtr, IrType::StringPtr);
+    let out_eid = self.intern_result_enum(IrType::VecPtr, IrType::StructPtr(io_err_sid));
+    let entry_ty = IrType::StructPtr(dir_ent_sid);
+    let id = self.alloc_extra_func_id();
+
+    let mut locals = vec![IrType::I32, IrType::StringPtr];
+    let params = vec![
+      (LocalId(0), IrType::I32, Ownership::Borrowed),
+      (LocalId(1), IrType::StringPtr, Ownership::Owned),
+    ];
+    let mut alloc_local = |ty: IrType| {
+      let lid = LocalId(locals.len() as u32);
+      locals.push(ty);
+      lid
+    };
+
+    let raw_res = alloc_local(IrType::EnumPtr(raw_eid));
+    let tag = alloc_local(IrType::I32);
+    let zero = alloc_local(IrType::I32);
+    let is_ok = alloc_local(IrType::Bool);
+    let flat_vec = alloc_local(IrType::VecPtr);
+    let flat_len = alloc_local(IrType::I64);
+    let out_vec = alloc_local(IrType::VecPtr);
+    let idx = alloc_local(IrType::I64);
+    let one = alloc_local(IrType::I64);
+    let two = alloc_local(IrType::I64);
+    let next_i = alloc_local(IrType::I64);
+    let cond = alloc_local(IrType::Bool);
+    let p_str = alloc_local(IrType::StringPtr);
+    let f_str = alloc_local(IrType::StringPtr);
+    let entry = alloc_local(entry_ty);
+    let out_res = alloc_local(IrType::EnumPtr(out_eid));
+    let err_str = alloc_local(IrType::StringPtr);
+    let io_err = alloc_local(IrType::StructPtr(io_err_sid));
+
+    let bb0 = BasicBlock {
+      id: BlockId(0),
+      insts: vec![
+        IrInst::HostCall {
+          dst: Some(raw_res),
+          op: HostOp::FsReadDir,
+          args: vec![LocalId(1)],
+          aux_enum_id: Some(raw_eid),
+          aux_struct_id: None,
+        },
+        IrInst::EnumTag {
+          dst: tag,
+          enum_id: raw_eid,
+          base: raw_res,
+        },
+        IrInst::ConstI32 {
+          dst: zero,
+          val: RESULT_TAG_OK as i32,
+        },
+        IrInst::BinOp {
+          dst: is_ok,
+          op: IrBinOp::Eq,
+          operand_ty: IrType::I32,
+          lhs: tag,
+          rhs: zero,
+        },
+      ],
+      inst_locs: Vec::new(),
+      term: Terminator::Branch {
+        cond: is_ok,
+        then_bb: BlockId(1),
+        else_bb: BlockId(5),
+      },
+    };
+
+    let bb1 = BasicBlock {
+      id: BlockId(1),
+      insts: vec![
+        IrInst::EnumPayloadGet {
+          dst: flat_vec,
+          base: raw_res,
+          enum_id: raw_eid,
+          tag: RESULT_TAG_OK,
+          field_idx: 0,
+        },
+        IrInst::VecLen {
+          dst: flat_len,
+          vec: flat_vec,
+        },
+        IrInst::VecNew {
+          dst: out_vec,
+          elem_ty: entry_ty,
+        },
+        IrInst::ConstI64 { dst: idx, val: 0 },
+        IrInst::ConstI64 { dst: one, val: 1 },
+        IrInst::ConstI64 { dst: two, val: 2 },
+      ],
+      inst_locs: Vec::new(),
+      term: Terminator::Jump { target: BlockId(2) },
+    };
+
+    let bb2 = BasicBlock {
+      id: BlockId(2),
+      insts: vec![
+        IrInst::BinOp {
+          dst: next_i,
+          op: IrBinOp::Add,
+          operand_ty: IrType::I64,
+          lhs: idx,
+          rhs: one,
+        },
+        IrInst::BinOp {
+          dst: cond,
+          op: IrBinOp::Lt,
+          operand_ty: IrType::I64,
+          lhs: next_i,
+          rhs: flat_len,
+        },
+      ],
+      inst_locs: Vec::new(),
+      term: Terminator::Branch {
+        cond,
+        then_bb: BlockId(3),
+        else_bb: BlockId(4),
+      },
+    };
+
+    let bb3 = BasicBlock {
+      id: BlockId(3),
+      insts: vec![
+        IrInst::VecGetRaw {
+          dst: p_str,
+          vec: flat_vec,
+          index: idx,
+          index_ty: IrType::I64,
+          elem_ty: IrType::StringPtr,
+        },
+        IrInst::VecGetRaw {
+          dst: f_str,
+          vec: flat_vec,
+          index: next_i,
+          index_ty: IrType::I64,
+          elem_ty: IrType::StringPtr,
+        },
+        IrInst::StructNew {
+          dst: entry,
+          struct_id: dir_ent_sid,
+          fields: vec![p_str, f_str],
+        },
+        IrInst::VecPush {
+          dst: out_vec,
+          vec: out_vec,
+          val: entry,
+          elem_ty: entry_ty,
+        },
+        IrInst::BinOp {
+          dst: idx,
+          op: IrBinOp::Add,
+          operand_ty: IrType::I64,
+          lhs: idx,
+          rhs: two,
+        },
+      ],
+      inst_locs: Vec::new(),
+      term: Terminator::Jump { target: BlockId(2) },
+    };
+
+    let bb4 = BasicBlock {
+      id: BlockId(4),
+      insts: vec![IrInst::EnumNew {
+        dst: out_res,
+        enum_id: out_eid,
+        tag: RESULT_TAG_OK,
+        payloads: vec![out_vec],
+      }],
+      inst_locs: Vec::new(),
+      term: Terminator::Return { value: Some(out_res) },
+    };
+
+    let bb5 = BasicBlock {
+      id: BlockId(5),
+      insts: vec![
+        IrInst::EnumPayloadGet {
+          dst: err_str,
+          base: raw_res,
+          enum_id: raw_eid,
+          tag: RESULT_TAG_ERR,
+          field_idx: 0,
+        },
+        IrInst::StructNew {
+          dst: io_err,
+          struct_id: io_err_sid,
+          fields: vec![err_str],
+        },
+        IrInst::EnumNew {
+          dst: out_res,
+          enum_id: out_eid,
+          tag: RESULT_TAG_ERR,
+          payloads: vec![io_err],
+        },
+      ],
+      inst_locs: Vec::new(),
+      term: Terminator::Return { value: Some(out_res) },
+    };
+
+    self.extra_functions.push(IrFunction {
+      id,
+      name: name.to_string(),
+      params,
+      ret_type: IrType::EnumPtr(out_eid),
+      locals,
+      blocks: vec![bb0, bb1, bb2, bb3, bb4, bb5],
+    });
+    id
+  }
+
+  fn synthesize_entry_wrapper(&mut self, main_id: FuncId, main_ok_ret: IrType, meta: &FnEffectMeta) -> FuncId {
+    let wrapper_id = self.alloc_extra_func_id();
+    let mut locals = Vec::new();
+    let mut insts = Vec::new();
+    let mut call_args = Vec::new();
+    for eff in &meta.dict_effects {
+      let op_funcs = self
+        .ensure_default_host_op_funcs(eff)
+        .unwrap_or_else(|| panic!("`main` declared unhandled non-host effect `{eff}`"));
+      let d_local = LocalId(locals.len() as u32);
+      locals.push(IrType::EffectDictPtr);
+      insts.push(IrInst::EffectDictNew {
+        dst: d_local,
+        env_ptr: None,
+        op_funcs,
+      });
+      call_args.push(d_local);
+    }
+
+    let mut blocks = Vec::new();
+    if let Some((fail_eid, fail_ir_ty)) = meta.fail_enum {
+      let raw = LocalId(locals.len() as u32);
+      locals.push(fail_ir_ty);
+      insts.push(IrInst::Call {
+        dst: Some(raw),
+        func: main_id,
+        args: call_args,
+      });
+      let tag = LocalId(locals.len() as u32);
+      locals.push(IrType::I32);
+      insts.push(IrInst::EnumTag {
+        dst: tag,
+        enum_id: fail_eid,
+        base: raw,
+      });
+
+      // Block 1: Ok return -> normal exit code 0.
+      let ok_bb = BlockId(1);
+      // Blocks 2..(2 + err_tys.len()): per-error stderr formatting + System.exit(1).
+      // Final block: fallback default error handler.
+      let mut cases = vec![(0i64, ok_bb)];
+      let mut err_blocks = Vec::new();
+      for (idx, err_ty) in meta.failed_err_tys.iter().enumerate() {
+        let err_tag = (idx + 1) as u32;
+        let ebb = BlockId((2 + idx) as u32);
+        cases.push((i64::from(err_tag), ebb));
+
+        let mut einst = Vec::new();
+        let err_ir_ty = self.lower_ty(err_ty);
+        let err_str = if *err_ty == Ty::String {
+          let s = LocalId(locals.len() as u32);
+          locals.push(IrType::StringPtr);
+          einst.push(IrInst::EnumPayloadGet {
+            dst: s,
+            base: raw,
+            enum_id: fail_eid,
+            tag: err_tag,
+            field_idx: 0,
+          });
+          s
+        } else if matches!(err_ty, Ty::I32 | Ty::I64 | Ty::U64 | Ty::F32 | Ty::F64 | Ty::Bool | Ty::Char) {
+          let v = LocalId(locals.len() as u32);
+          locals.push(err_ir_ty);
+          einst.push(IrInst::EnumPayloadGet {
+            dst: v,
+            base: raw,
+            enum_id: fail_eid,
+            tag: err_tag,
+            field_idx: 0,
+          });
+          let s = LocalId(locals.len() as u32);
+          locals.push(IrType::StringPtr);
+          einst.push(IrInst::ShowPrim {
+            dst: s,
+            val: v,
+            val_ty: err_ir_ty,
+            is_char: *err_ty == Ty::Char,
+          });
+          s
+        } else if let Some(show_fn) = self.find_trait_method_fn("Show", err_ty, "show") {
+          let v = LocalId(locals.len() as u32);
+          locals.push(err_ir_ty);
+          einst.push(IrInst::EnumPayloadGet {
+            dst: v,
+            base: raw,
+            enum_id: fail_eid,
+            tag: err_tag,
+            field_idx: 0,
+          });
+          let s = LocalId(locals.len() as u32);
+          locals.push(IrType::StringPtr);
+          einst.push(IrInst::Call {
+            dst: Some(s),
+            func: show_fn,
+            args: vec![v],
+          });
+          s
+        } else {
+          let sid = self.intern_string("error: unhandled `Failed` error");
+          let s = LocalId(locals.len() as u32);
+          locals.push(IrType::StringPtr);
+          einst.push(IrInst::ConstStr { dst: s, str_id: sid });
+          s
+        };
+
+        einst.push(IrInst::HostCall {
+          dst: None,
+          op: HostOp::ConsoleEprintln,
+          args: vec![err_str],
+          aux_enum_id: None,
+          aux_struct_id: None,
+        });
+        let exit_code = LocalId(locals.len() as u32);
+        locals.push(IrType::I32);
+        einst.push(IrInst::ConstI32 { dst: exit_code, val: 1 });
+        einst.push(IrInst::HostCall {
+          dst: None,
+          op: HostOp::SystemExit,
+          args: vec![exit_code],
+          aux_enum_id: None,
+          aux_struct_id: None,
+        });
+        err_blocks.push(BasicBlock {
+          id: ebb,
+          insts: einst,
+          inst_locs: Vec::new(),
+          term: Terminator::Return { value: None },
+        });
+      }
+
+      let default_bb = BlockId((2 + meta.failed_err_tys.len()) as u32);
+      blocks.push(BasicBlock {
+        id: BlockId(0),
+        insts,
+        inst_locs: Vec::new(),
+        term: Terminator::Switch {
+          scrutinee: tag,
+          scrutinee_ty: IrType::I32,
+          cases,
+          default: default_bb,
+        },
+      });
+      blocks.push(BasicBlock {
+        id: ok_bb,
+        insts: Vec::new(),
+        inst_locs: Vec::new(),
+        term: Terminator::Return { value: None },
+      });
+      blocks.extend(err_blocks);
+
+      let mut dinst = Vec::new();
+      let dsid = self.intern_string("error: unhandled `Failed` error");
+      let dstr = LocalId(locals.len() as u32);
+      locals.push(IrType::StringPtr);
+      dinst.push(IrInst::ConstStr { dst: dstr, str_id: dsid });
+      dinst.push(IrInst::HostCall {
+        dst: None,
+        op: HostOp::ConsoleEprintln,
+        args: vec![dstr],
+        aux_enum_id: None,
+        aux_struct_id: None,
+      });
+      let dcode = LocalId(locals.len() as u32);
+      locals.push(IrType::I32);
+      dinst.push(IrInst::ConstI32 { dst: dcode, val: 1 });
+      dinst.push(IrInst::HostCall {
+        dst: None,
+        op: HostOp::SystemExit,
+        args: vec![dcode],
+        aux_enum_id: None,
+        aux_struct_id: None,
+      });
+      blocks.push(BasicBlock {
+        id: default_bb,
+        insts: dinst,
+        inst_locs: Vec::new(),
+        term: Terminator::Return { value: None },
+      });
+    } else {
+      let dst = if main_ok_ret == IrType::Unit {
+        None
+      } else {
+        let l = LocalId(locals.len() as u32);
+        locals.push(main_ok_ret);
+        Some(l)
+      };
+      insts.push(IrInst::Call {
+        dst,
+        func: main_id,
+        args: call_args,
+      });
+      blocks.push(BasicBlock {
+        id: BlockId(0),
+        insts,
+        inst_locs: Vec::new(),
+        term: Terminator::Return { value: dst },
+      });
+    }
+
+    self.extra_functions.push(IrFunction {
+      id: wrapper_id,
+      name: "__gob_entry_main".to_string(),
+      params: Vec::new(),
+      ret_type: main_ok_ret,
+      locals,
+      blocks,
+    });
+    wrapper_id
+  }
+
+  /// Synthesizes a 0-arg thunk for an async task function whose effects are exclusively standard
+  /// host effects (no `Failed[...]` and no user-defined effects), enabling true multi-threaded
+  /// dispatch via `AsyncAllCall` / `AsyncRaceCall` / `AsyncOffloadCall`.
+  fn synthesize_host_task_thunk(&mut self, task_id: FuncId, task_ret: IrType, meta: &FnEffectMeta) -> Option<FuncId> {
+    if meta.fail_enum.is_some() {
+      return None;
+    }
+    if meta.dict_effects.is_empty() {
+      return Some(task_id);
+    }
+    let mut op_lists = Vec::with_capacity(meta.dict_effects.len());
+    for eff in &meta.dict_effects {
+      let ops = self.ensure_default_host_op_funcs(eff)?;
+      op_lists.push(ops);
+    }
+    let wrapper_id = self.alloc_extra_func_id();
+    let mut locals = Vec::new();
+    let mut insts = Vec::new();
+    let mut call_args = Vec::new();
+    for op_funcs in op_lists {
+      let d_local = LocalId(locals.len() as u32);
+      locals.push(IrType::EffectDictPtr);
+      insts.push(IrInst::EffectDictNew {
+        dst: d_local,
+        env_ptr: None,
+        op_funcs,
+      });
+      call_args.push(d_local);
+    }
+    let dst = if task_ret == IrType::Unit {
+      None
+    } else {
+      let l = LocalId(locals.len() as u32);
+      locals.push(task_ret);
+      Some(l)
+    };
+    insts.push(IrInst::Call {
+      dst,
+      func: task_id,
+      args: call_args,
+    });
+    self.extra_functions.push(IrFunction {
+      id: wrapper_id,
+      name: format!("__gob_async_thunk_{}", wrapper_id.0),
+      params: vec![],
+      ret_type: task_ret,
+      locals,
+      blocks: vec![BasicBlock {
+        id: BlockId(0),
+        insts,
+        inst_locs: Vec::new(),
+        term: Terminator::Return { value: dst },
+      }],
+    });
+    Some(wrapper_id)
+  }
+
+  fn lower_fn(&mut self, f: &TypedFn) -> IrFunction {
+    let ok_ret_type = self.lower_ty(&f.ret_ty);
+    let meta = self.fn_effect_metas[f.id.0].clone();
+    let ir_ret_type = meta.fail_enum.map(|(_, ty)| ty).unwrap_or(ok_ret_type);
+    let is_test = f.name.starts_with("__gob_test_");
+
+    let mut fb = FnBuilder {
+      module: self,
+      locals: Vec::new(),
+      blocks: Vec::new(),
+      cur_bb: BlockId(0),
+      scopes: vec![HashMap::new()],
+      scalar_structs: vec![HashMap::new()],
+      guard_skip_bb: None,
+      effect_dicts: HashMap::new(),
+      fail_frames: Vec::new(),
+      loop_vec_cleanups: Vec::new(),
+      allow_lazy_host_dicts: is_test,
+      cur_loc: None,
+    };
+
+    let entry_bb = fb.new_block();
+    fb.cur_bb = entry_bb;
+
+    let mut params = Vec::with_capacity(f.params.len() + meta.dict_effects.len());
+    for (pname, pty) in &f.params {
+      let ir_ty = fb.module.lower_ty(pty);
+      let local = fb.new_local(ir_ty);
+      fb.bind_var(pname.clone(), local);
+      params.push((local, ir_ty, Ownership::Owned));
+    }
+    for eff in &meta.dict_effects {
+      let local = fb.new_local(IrType::EffectDictPtr);
+      fb.effect_dicts.insert(eff.clone(), local);
+      params.push((local, IrType::EffectDictPtr, Ownership::Owned));
+    }
+
+    // 1. Precondition contract checks (`requires`).
+    fb.lower_contracts(&f.requires);
+
+    // 2. Push function-level `Failed[E]` early-return frame if applicable.
+    if let Some((fail_eid, _)) = meta.fail_enum {
+      let err_tags = meta.failed_err_tys.iter().enumerate().map(|(i, t)| (t.clone(), (i + 1) as u32)).collect();
+      fb.fail_frames.push(FailFrame::FnReturn {
+        ret_enum_id: fail_eid,
+        err_tags,
+        cleanup_depth: 0,
+      });
+    }
+
+    let body_val = fb.lower_block(&f.body);
+
+    // 3. Postcondition contract checks (`ensures`) on the normal return path (`result` bound to `body_val`).
+    if !f.ensures.is_empty() {
+      fb.push_scope();
+      if let Some(rv) = body_val {
+        fb.bind_var("result".to_string(), rv);
+      }
+      fb.lower_contracts(&f.ensures);
+      fb.pop_scope();
+    }
+
+    // 4. Return normal value (wrapped in `Ok` if function has `Failed[...]`).
+    if let Some((fail_eid, fail_ir_ty)) = meta.fail_enum {
+      let wrapped = fb.new_local(fail_ir_ty);
+      let payloads = if ok_ret_type == IrType::Unit {
+        Vec::new()
+      } else {
+        vec![body_val.unwrap_or_else(|| fb.new_local(ok_ret_type))]
+      };
+      fb.emit(IrInst::EnumNew {
+        dst: wrapped,
+        enum_id: fail_eid,
+        tag: RESULT_TAG_OK,
+        payloads,
+      });
+      fb.terminate(Terminator::Return { value: Some(wrapped) });
+    } else {
+      let ret_val = if ir_ret_type == IrType::Unit { None } else { body_val };
+      fb.terminate(Terminator::Return { value: ret_val });
+    }
+
+    IrFunction {
+      id: FuncId(f.id.0 as u32),
+      name: f.name.clone(),
+      params,
+      ret_type: ir_ret_type,
+      locals: fb.locals,
+      blocks: fb.blocks,
+    }
+  }
+}
+
+/// Fused intermediate stage in a single-pass traversal pipeline (zero intermediate Vec allocations).
+enum FusedStage<'a> {
+  Collect {
+    param: &'a str,
+    body: &'a TypedBlock,
+  },
+  Map {
+    param: &'a str,
+    body: &'a TypedBlock,
+  },
+  Filter {
+    param: &'a str,
+    pred: &'a TypedBlock,
+  },
+  FilterMap {
+    param: &'a str,
+    body: &'a TypedBlock,
+    opt_ty: Ty,
+  },
+  ZipWithIndex {
+    pair_sid: StructId,
+    elem_ty: IrType,
+  },
+  Scan {
+    init: &'a TypedExpr,
+    acc_param: &'a str,
+    elem_param: &'a str,
+    body: &'a TypedBlock,
+  },
+  TakeWhile {
+    param: &'a str,
+    pred: &'a TypedBlock,
+  },
+  SkipWhile {
+    param: &'a str,
+    pred: &'a TypedBlock,
+  },
+  Take {
+    count: &'a TypedExpr,
+  },
+  Drop {
+    count: &'a TypedExpr,
+  },
+}
+
+enum FusedSink<'a> {
+  ToVec {
+    elem_ir_ty: IrType,
+  },
+  Fold {
+    init: &'a TypedExpr,
+    acc_param: &'a str,
+    elem_param: &'a str,
+    body: &'a TypedBlock,
+  },
+  Sum {
+    elem_ir_ty: IrType,
+  },
+  Product {
+    elem_ir_ty: IrType,
+  },
+  Max {
+    best_param: &'a str,
+    cur_param: &'a str,
+    cmp_body: &'a TypedBlock,
+    elem_ir_ty: IrType,
+    opt_ty: &'a Ty,
+  },
+  Min {
+    best_param: &'a str,
+    cur_param: &'a str,
+    cmp_body: &'a TypedBlock,
+    elem_ir_ty: IrType,
+    opt_ty: &'a Ty,
+  },
+  Count,
+  Each {
+    elem_param: &'a str,
+    body: &'a TypedBlock,
+  },
+  Eachb {
+    elem_param: &'a str,
+    body: &'a TypedBlock,
+  },
+  Foldb {
+    init: &'a TypedExpr,
+    acc_param: &'a str,
+    elem_param: &'a str,
+    body: &'a TypedBlock,
+  },
+  Scanb {
+    init: &'a TypedExpr,
+    acc_param: &'a str,
+    elem_param: &'a str,
+    body: &'a TypedBlock,
+    elem_ir_ty: IrType,
+  },
+  Find {
+    elem_param: &'a str,
+    pred: &'a TypedBlock,
+    opt_ty: &'a Ty,
+  },
+  Any {
+    elem_param: &'a str,
+    pred: &'a TypedBlock,
+  },
+  All {
+    elem_param: &'a str,
+    pred: &'a TypedBlock,
+  },
+}
+
+enum FailFrame {
+  FnReturn {
+    ret_enum_id: EnumId,
+    err_tags: Vec<(Ty, u32)>,
+    cleanup_depth: usize,
+  },
+  HandleArm {
+    err_ty: Ty,
+    err_local: Option<LocalId>,
+    handler_bb: BlockId,
+    cleanup_depth: usize,
+  },
+  CatchToResult {
+    err_ty: Ty,
+    result_enum_id: EnumId,
+    result_local: LocalId,
+    join_bb: BlockId,
+    cleanup_depth: usize,
+  },
+  ContextBlock {
+    entries: Vec<(Ty, Option<LocalId>, BlockId)>,
+    cleanup_depth: usize,
+  },
+}
+
+enum FoldUntilAcc {
+  Unit,
+  Single(LocalId),
+  ScalarStruct { struct_id: StructId, fields: Vec<LocalId> },
+}
+
+struct FnBuilder<'m> {
+  module: &'m mut ModuleLowerer,
+  locals: Vec<IrType>,
+  blocks: Vec<BasicBlock>,
+  cur_bb: BlockId,
+  scopes: Vec<HashMap<String, LocalId>>,
+  /// Scalarized flat value-structs/tuples (all fields non-RC scalars) bound to variable names,
+  /// enabling zero-allocation destructuring and register-only accumulator updates in fused loops.
+  scalar_structs: Vec<HashMap<String, (StructId, Vec<LocalId>)>>,
+  /// Active target block for `guard cond;` inside a fused traversal loop body.
+  guard_skip_bb: Option<BlockId>,
+  /// Active effect handler dictionaries keyed by effect name (`Logger`, `Console`, etc.).
+  effect_dicts: HashMap<String, LocalId>,
+  /// Stack of active `Failed[E]` early-return / catch / context frames.
+  fail_frames: Vec<FailFrame>,
+  /// Stack of active fused-loop output `Vec` locals holding heap-RC elements that must be
+  /// element-dropped on early `Failed[E]` exit (`?` / `Failed.raise`) to prevent leaks.
+  loop_vec_cleanups: Vec<(LocalId, RcKind)>,
+  /// True inside `__gob_test_*` blocks so default host dicts are lazily materialized when needed.
+  allow_lazy_host_dicts: bool,
+  /// Source location of the currently lowering expression/statement for runtime panic diagnostics.
+  cur_loc: Option<SourceLocId>,
+}
+
+impl<'m> FnBuilder<'m> {
+  fn lower_contracts(&mut self, contracts: &[TypedContract]) {
+    for c in contracts {
+      let prev_loc = self.cur_loc;
+      if let Some(loc) = self.module.intern_span(c.span) {
+        self.cur_loc = Some(loc);
+      }
+      let cond_val = self.lower_expr(&c.cond).expect("contract condition");
+      let ok_bb = self.new_block();
+      let fail_bb = self.new_block();
+      self.terminate(Terminator::Branch {
+        cond: cond_val,
+        then_bb: ok_bb,
+        else_bb: fail_bb,
+      });
+      self.cur_bb = fail_bb;
+      let msg_id = self.module.intern_string(&c.message);
+      self.emit(IrInst::ContractTrap { msg: msg_id });
+      self.terminate_trap("contract violation");
+      self.cur_bb = ok_bb;
+      self.cur_loc = prev_loc;
+    }
+  }
+
+  fn get_effect_dict(&mut self, eff_name: &str) -> LocalId {
+    if let Some(&local) = self.effect_dicts.get(eff_name) {
+      return local;
+    }
+    if self.allow_lazy_host_dicts
+      && let Some(op_funcs) = self.module.ensure_default_host_op_funcs(eff_name)
+    {
+      let local = self.new_local(IrType::EffectDictPtr);
+      self.emit(IrInst::EffectDictNew {
+        dst: local,
+        env_ptr: None,
+        op_funcs,
+      });
+      self.effect_dicts.insert(eff_name.to_string(), local);
+      return local;
+    }
+    panic!("missing effect dictionary for `{eff_name}` during IR lowering");
+  }
+
+  /// Emits zero-cost early-return / jump for `Failed[err_ty]` and moves `cur_bb` to a fresh dead block.
+  fn emit_raise_failed(&mut self, err_ty: &Ty, err_val: Option<LocalId>) {
+    enum Action {
+      JumpWithErr {
+        err_local: Option<LocalId>,
+        target: BlockId,
+      },
+      CatchToResult {
+        result_enum_id: EnumId,
+        result_local: LocalId,
+        join_bb: BlockId,
+      },
+      ReturnErr {
+        ret_enum_id: EnumId,
+        tag: u32,
+      },
+    }
+
+    let mut action = None;
+    let mut target_cleanup_depth = self.loop_vec_cleanups.len();
+    for frame in self.fail_frames.iter().rev() {
+      match frame {
+        FailFrame::HandleArm {
+          err_ty: et,
+          err_local,
+          handler_bb,
+          cleanup_depth,
+        } if et == err_ty => {
+          target_cleanup_depth = *cleanup_depth;
+          action = Some(Action::JumpWithErr {
+            err_local: *err_local,
+            target: *handler_bb,
+          });
+          break;
+        }
+        FailFrame::CatchToResult {
+          err_ty: et,
+          result_enum_id,
+          result_local,
+          join_bb,
+          cleanup_depth,
+        } if et == err_ty => {
+          target_cleanup_depth = *cleanup_depth;
+          action = Some(Action::CatchToResult {
+            result_enum_id: *result_enum_id,
+            result_local: *result_local,
+            join_bb: *join_bb,
+          });
+          break;
+        }
+        FailFrame::ContextBlock { entries, cleanup_depth } => {
+          if let Some((_, err_local, handler_bb)) = entries.iter().find(|(et, _, _)| et == err_ty) {
+            target_cleanup_depth = *cleanup_depth;
+            action = Some(Action::JumpWithErr {
+              err_local: *err_local,
+              target: *handler_bb,
+            });
+            break;
+          }
+        }
+        FailFrame::FnReturn {
+          ret_enum_id,
+          err_tags,
+          cleanup_depth,
+        } => {
+          if let Some((_, tag)) = err_tags.iter().find(|(et, _)| et == err_ty) {
+            target_cleanup_depth = *cleanup_depth;
+            action = Some(Action::ReturnErr {
+              ret_enum_id: *ret_enum_id,
+              tag: *tag,
+            });
+            break;
+          }
+        }
+        _ => {}
+      }
+    }
+
+    // Drop heap-RC elements inside any fused-loop output Vecs nested inside the target `FailFrame`.
+    let to_drop: Vec<(LocalId, RcKind)> = self.loop_vec_cleanups[target_cleanup_depth..].iter().rev().copied().collect();
+    for (vec, elem_kind) in to_drop {
+      self.emit(IrInst::VecDropElems { vec, elem_kind });
+    }
+
+    match action {
+      Some(Action::JumpWithErr { err_local, target }) => {
+        if let (Some(dst), Some(src)) = (err_local, err_val) {
+          self.emit(IrInst::Copy { dst, src });
+        }
+        self.terminate(Terminator::Jump { target });
+      }
+      Some(Action::CatchToResult {
+        result_enum_id,
+        result_local,
+        join_bb,
+      }) => {
+        let payloads = err_val.into_iter().collect();
+        self.emit(IrInst::EnumNew {
+          dst: result_local,
+          enum_id: result_enum_id,
+          tag: RESULT_TAG_ERR,
+          payloads,
+        });
+        self.terminate(Terminator::Jump { target: join_bb });
+      }
+      Some(Action::ReturnErr { ret_enum_id, tag }) => {
+        let ret_ir_ty = if self.module.enum_unit_only[ret_enum_id.0 as usize] {
+          IrType::EnumScalar(ret_enum_id)
+        } else {
+          IrType::EnumPtr(ret_enum_id)
+        };
+        let wrapped = self.new_local(ret_ir_ty);
+        let payloads = err_val.into_iter().collect();
+        self.emit(IrInst::EnumNew {
+          dst: wrapped,
+          enum_id: ret_enum_id,
+          tag,
+          payloads,
+        });
+        self.terminate(Terminator::Return { value: Some(wrapped) });
+      }
+      None => {
+        self.terminate_trap("unhandled Failed effect");
+      }
+    }
+
+    let dead_bb = self.new_block();
+    self.cur_bb = dead_bb;
+  }
+
+  fn lower_call_with_effects(&mut self, callee_id: FuncId, mut arg_locals: Vec<LocalId>, ok_ir_ty: IrType) -> Option<LocalId> {
+    let meta = self.module.fn_effect_metas.get(callee_id.0 as usize).cloned();
+    if let Some(meta) = meta {
+      for eff in &meta.dict_effects {
+        let dict = self.get_effect_dict(eff);
+        arg_locals.push(dict);
+      }
+      if let Some((fail_eid, fail_ir_ty)) = meta.fail_enum {
+        let raw_ret = self.new_local(fail_ir_ty);
+        self.emit(IrInst::Call {
+          dst: Some(raw_ret),
+          func: callee_id,
+          args: arg_locals,
+        });
+        let tag = self.new_local(IrType::I32);
+        self.emit(IrInst::EnumTag {
+          dst: tag,
+          enum_id: fail_eid,
+          base: raw_ret,
+        });
+        let ok_bb = self.new_block();
+        let mut err_bbs = Vec::with_capacity(meta.failed_err_tys.len());
+        let mut cases = Vec::with_capacity(1 + meta.failed_err_tys.len());
+        cases.push((0i64, ok_bb));
+        for idx in 0..meta.failed_err_tys.len() {
+          let ebb = self.new_block();
+          err_bbs.push(ebb);
+          cases.push(((idx + 1) as i64, ebb));
+        }
+        let trap_bb = self.new_block();
+        self.terminate(Terminator::Switch {
+          scrutinee: tag,
+          scrutinee_ty: IrType::I32,
+          cases,
+          default: trap_bb,
+        });
+        self.cur_bb = trap_bb;
+        self.terminate_trap("invalid error tag");
+
+        for (idx, err_ty) in meta.failed_err_tys.iter().enumerate() {
+          self.cur_bb = err_bbs[idx];
+          let err_ir_ty = self.module.lower_ty(err_ty);
+          let err_val = if err_ir_ty == IrType::Unit {
+            None
+          } else {
+            let l = self.new_local(err_ir_ty);
+            self.emit(IrInst::EnumPayloadGet {
+              dst: l,
+              base: raw_ret,
+              enum_id: fail_eid,
+              tag: (idx + 1) as u32,
+              field_idx: 0,
+            });
+            Some(l)
+          };
+          self.emit_raise_failed(err_ty, err_val);
+        }
+
+        self.cur_bb = ok_bb;
+        if ok_ir_ty == IrType::Unit {
+          return None;
+        }
+        let ok_val = self.new_local(ok_ir_ty);
+        self.emit(IrInst::EnumPayloadGet {
+          dst: ok_val,
+          base: raw_ret,
+          enum_id: fail_eid,
+          tag: RESULT_TAG_OK,
+          field_idx: 0,
+        });
+        return Some(ok_val);
+      }
+    }
+
+    let dst = if ok_ir_ty == IrType::Unit { None } else { Some(self.new_local(ok_ir_ty)) };
+    self.emit(IrInst::Call {
+      dst,
+      func: callee_id,
+      args: arg_locals,
+    });
+    dst
+  }
+
+  fn synthesize_effect_handler_dict(&mut self, eh: &TypedEffectHandler) -> LocalId {
+    // Pack captured local variables and captured outer effect dicts into an env struct (if any).
+    let mut env_field_tys = Vec::new();
+    let mut env_field_vals = Vec::new();
+    let mut capture_indices: Vec<(String, usize, IrType)> = Vec::new();
+    let mut outer_eff_indices: Vec<(String, usize)> = Vec::new();
+
+    for (vname, vty) in &eh.captures {
+      let ir_ty = self.module.lower_ty(vty);
+      if ir_ty == IrType::Unit {
+        continue;
+      }
+      let local = self.lookup_var(vname);
+      let idx = env_field_tys.len();
+      env_field_tys.push(ir_ty);
+      env_field_vals.push(local);
+      capture_indices.push((vname.clone(), idx, ir_ty));
+    }
+    for eff_name in &eh.outer_effects {
+      if let Some(&dict_local) = self.effect_dicts.get(eff_name) {
+        let idx = env_field_tys.len();
+        env_field_tys.push(IrType::EffectDictPtr);
+        env_field_vals.push(dict_local);
+        outer_eff_indices.push((eff_name.clone(), idx));
+      }
+    }
+
+    let (env_sid, env_ptr) = if env_field_tys.is_empty() {
+      (None, None)
+    } else {
+      let sid = self.module.intern_tuple_struct(&env_field_tys);
+      let env_local = self.new_local(IrType::StructPtr(sid));
+      self.emit(IrInst::StructNew {
+        dst: env_local,
+        struct_id: sid,
+        fields: env_field_vals,
+      });
+      (Some(sid), Some(env_local))
+    };
+
+    // Synthesize one lifted top-level IR function per operation arm: `(env_ptr: I32, op_params...) -> op_ret`.
+    let mut op_funcs = Vec::with_capacity(eh.op_arms.len());
+    for arm in &eh.op_arms {
+      let handler_fid = self.module.alloc_extra_func_id();
+      let ret_ir = self.module.lower_ty(&arm.body.ty);
+      let mut hfb = FnBuilder {
+        module: self.module,
+        locals: Vec::new(),
+        blocks: Vec::new(),
+        cur_bb: BlockId(0),
+        scopes: vec![HashMap::new()],
+        scalar_structs: vec![HashMap::new()],
+        guard_skip_bb: None,
+        effect_dicts: HashMap::new(),
+        fail_frames: Vec::new(),
+        loop_vec_cleanups: Vec::new(),
+        allow_lazy_host_dicts: self.allow_lazy_host_dicts,
+        cur_loc: self.cur_loc,
+      };
+      let entry_bb = hfb.new_block();
+      hfb.cur_bb = entry_bb;
+
+      let env_param = hfb.new_local(IrType::I32);
+      let mut params = vec![(env_param, IrType::I32, Ownership::Borrowed)];
+      for (pname, pty) in &arm.params {
+        let ir_ty = hfb.module.lower_ty(pty);
+        let l = hfb.new_local(ir_ty);
+        hfb.bind_var(pname.clone(), l);
+        params.push((l, ir_ty, Ownership::Owned));
+      }
+
+      if let Some(sid) = env_sid {
+        for (vname, idx, fty) in &capture_indices {
+          let l = hfb.new_local(*fty);
+          hfb.emit(IrInst::StructGet {
+            dst: l,
+            base: env_param,
+            struct_id: sid,
+            field_idx: *idx,
+          });
+          hfb.bind_var(vname.clone(), l);
+        }
+        for (eff_name, idx) in &outer_eff_indices {
+          let l = hfb.new_local(IrType::EffectDictPtr);
+          hfb.emit(IrInst::StructGet {
+            dst: l,
+            base: env_param,
+            struct_id: sid,
+            field_idx: *idx,
+          });
+          hfb.effect_dicts.insert(eff_name.clone(), l);
+        }
+      }
+
+      let val = hfb.lower_expr(&arm.body);
+      let ret_val = if ret_ir == IrType::Unit { None } else { val };
+      hfb.terminate(Terminator::Return { value: ret_val });
+
+      let hfn = IrFunction {
+        id: handler_fid,
+        name: format!("__gob_handler_{}_{}_{}", eh.effect_name, arm.op_name, handler_fid.0),
+        params,
+        ret_type: ret_ir,
+        locals: hfb.locals,
+        blocks: hfb.blocks,
+      };
+      self.module.extra_functions.push(hfn);
+      op_funcs.push(handler_fid);
+    }
+
+    let dict_local = self.new_local(IrType::EffectDictPtr);
+    self.emit(IrInst::EffectDictNew {
+      dst: dict_local,
+      env_ptr,
+      op_funcs,
+    });
+    dict_local
+  }
+  fn new_local(&mut self, ty: IrType) -> LocalId {
+    let id = LocalId(self.locals.len() as u32);
+    self.locals.push(ty);
+    id
+  }
+
+  fn new_block(&mut self) -> BlockId {
+    let id = BlockId(self.blocks.len() as u32);
+    self.blocks.push(BasicBlock {
+      id,
+      insts: Vec::new(),
+      inst_locs: Vec::new(),
+      term: Terminator::Trap { reason: None, loc: None },
+    });
+    id
+  }
+
+  fn emit(&mut self, inst: IrInst) {
+    let bb = &mut self.blocks[self.cur_bb.0 as usize];
+    bb.insts.push(inst);
+    bb.inst_locs.push(self.cur_loc);
+  }
+
+  fn terminate(&mut self, term: Terminator) {
+    self.blocks[self.cur_bb.0 as usize].term = term;
+  }
+
+  fn terminate_trap(&mut self, reason: &str) {
+    self.terminate(Terminator::Trap {
+      reason: Some(reason.to_string()),
+      loc: self.cur_loc,
+    });
+  }
+
+  fn push_scope(&mut self) {
+    self.scopes.push(HashMap::new());
+    self.scalar_structs.push(HashMap::new());
+  }
+
+  fn pop_scope(&mut self) {
+    self.scopes.pop();
+    self.scalar_structs.pop();
+  }
+
+  fn bind_var(&mut self, name: String, local: LocalId) {
+    if name != "_" {
+      if let Some(ss) = self.scalar_structs.last_mut() {
+        ss.remove(&name);
+      }
+      if let Some(scope) = self.scopes.last_mut() {
+        scope.insert(name, local);
+      }
+    }
+  }
+
+  fn bind_scalar_struct(&mut self, name: String, struct_id: StructId, fields: Vec<LocalId>) {
+    if name != "_" {
+      if let Some(scope) = self.scopes.last_mut() {
+        scope.remove(&name);
+      }
+      if let Some(ss) = self.scalar_structs.last_mut() {
+        ss.insert(name, (struct_id, fields));
+      }
+    }
+  }
+
+  fn lookup_scalar_struct(&self, name: &str) -> Option<(StructId, Vec<LocalId>)> {
+    for (scope, ss) in self.scopes.iter().zip(self.scalar_structs.iter()).rev() {
+      if scope.contains_key(name) {
+        return None;
+      }
+      if let Some(entry) = ss.get(name) {
+        return Some(entry.clone());
+      }
+    }
+    None
+  }
+
+  fn lookup_var(&self, name: &str) -> LocalId {
+    for scope in self.scopes.iter().rev() {
+      if let Some(&local) = scope.get(name) {
+        return local;
+      }
+    }
+    panic!("unresolved variable `{name}` during IR lowering (typeck invariant violated)");
+  }
+
+  fn lower_stmt(&mut self, stmt: &TypedStmt) {
+    match stmt {
+      TypedStmt::Let { pattern, value, .. } => {
+        if let TypedExprKind::Var(vname) = &value.kind
+          && let Some((sid, fls)) = self.lookup_scalar_struct(vname)
+        {
+          match &pattern.kind {
+            TypedPatternKind::Tuple(sub_pats) | TypedPatternKind::NominalTuple { fields: sub_pats, .. }
+              if sub_pats.len() == fls.len() =>
+            {
+              for (sp, fl) in sub_pats.iter().zip(fls) {
+                let fty = self.locals[fl.0 as usize];
+                let copy = self.new_local(fty);
+                self.emit(IrInst::Copy { dst: copy, src: fl });
+                self.bind_irrefutable_pattern(sp, copy);
+              }
+              return;
+            }
+            TypedPatternKind::Var(name) => {
+              self.bind_scalar_struct(name.clone(), sid, fls);
+              return;
+            }
+            TypedPatternKind::Wildcard => return,
+            _ => {}
+          }
+        }
+        let val = self.lower_expr(value);
+        if let Some(val_local) = val {
+          self.bind_irrefutable_pattern(pattern, val_local);
+        }
+      }
+      TypedStmt::Guard { cond, .. } => {
+        let cond_val = self.lower_expr(cond).expect("guard cond is bool");
+        let skip_bb = self.guard_skip_bb.expect("guard only valid inside traversal loop");
+        let cont_bb = self.new_block();
+        self.terminate(Terminator::Branch {
+          cond: cond_val,
+          then_bb: cont_bb,
+          else_bb: skip_bb,
+        });
+        self.cur_bb = cont_bb;
+      }
+      TypedStmt::Expr { expr, .. } => {
+        let _ = self.lower_expr(expr);
+      }
+    }
+  }
+
+  fn lower_block(&mut self, block: &TypedBlock) -> Option<LocalId> {
+    self.push_scope();
+    for stmt in &block.stmts {
+      self.lower_stmt(stmt);
+    }
+    let result = block.tail.as_ref().and_then(|e| self.lower_expr(e));
+    self.pop_scope();
+    result
+  }
+
+  fn bind_irrefutable_pattern(&mut self, pat: &TypedPattern, val: LocalId) {
+    match &pat.kind {
+      TypedPatternKind::Wildcard | TypedPatternKind::Unit => {}
+      TypedPatternKind::Var(name) => {
+        self.bind_var(name.clone(), val);
+      }
+      TypedPatternKind::Tuple(sub_pats) => {
+        let ir_ty = self.module.lower_ty(&pat.ty);
+        let IrType::StructPtr(sid) = ir_ty else {
+          return;
+        };
+        for (idx, sp) in sub_pats.iter().enumerate() {
+          let elem_ty = self.module.lower_ty(&sp.ty);
+          if elem_ty != IrType::Unit {
+            let elem_local = self.new_local(elem_ty);
+            self.emit(IrInst::StructGet {
+              dst: elem_local,
+              base: val,
+              struct_id: sid,
+              field_idx: idx,
+            });
+            self.bind_irrefutable_pattern(sp, elem_local);
+          }
+        }
+      }
+      TypedPatternKind::NominalTuple { type_id, fields } => {
+        let sid = StructId(type_id.0 as u32);
+        for (idx, sp) in fields.iter().enumerate() {
+          let fty = self.module.lower_ty(&sp.ty);
+          if fty != IrType::Unit {
+            let field_local = self.new_local(fty);
+            self.emit(IrInst::StructGet {
+              dst: field_local,
+              base: val,
+              struct_id: sid,
+              field_idx: idx,
+            });
+            self.bind_irrefutable_pattern(sp, field_local);
+          }
+        }
+      }
+      _ => {}
+    }
+  }
+
+  fn emit_int_const(&mut self, ty: IrType, val: i64) -> LocalId {
+    let dst = self.new_local(ty);
+    match ty {
+      IrType::I32 => self.emit(IrInst::ConstI32 { dst, val: val as i32 }),
+      IrType::U8 => self.emit(IrInst::ConstU8 { dst, val: val as u8 }),
+      IrType::U16 => self.emit(IrInst::ConstU16 { dst, val: val as u16 }),
+      IrType::U32 => self.emit(IrInst::ConstU32 { dst, val: val as u32 }),
+      IrType::U64 => self.emit(IrInst::ConstU64 { dst, val: val as u64 }),
+      IrType::Usize => self.emit(IrInst::ConstUsize { dst, val: val as u64 }),
+      _ => self.emit(IrInst::ConstI64 { dst, val }),
+    }
+    dst
+  }
+
+  fn emit_checked_signed_add(&mut self, ty: IrType, dst: LocalId, lhs: LocalId, rhs: LocalId) {
+    let zero = self.emit_int_const(ty, 0);
+    let max_v = self.emit_int_const(ty, if ty == IrType::I32 { i32::MAX as i64 } else { i64::MAX });
+    let min_v = self.emit_int_const(ty, if ty == IrType::I32 { i32::MIN as i64 } else { i64::MIN });
+    let rhs_pos = self.new_local(IrType::Bool);
+    self.emit(IrInst::BinOp {
+      dst: rhs_pos,
+      op: IrBinOp::Gt,
+      operand_ty: ty,
+      lhs: rhs,
+      rhs: zero,
+    });
+    let pos_bb = self.new_block();
+    let non_pos_bb = self.new_block();
+    let neg_bb = self.new_block();
+    let trap_bb = self.new_block();
+    let ok_bb = self.new_block();
+    self.terminate(Terminator::Branch {
+      cond: rhs_pos,
+      then_bb: pos_bb,
+      else_bb: non_pos_bb,
+    });
+
+    self.cur_bb = pos_bb;
+    let lim_hi = self.new_local(ty);
+    self.emit(IrInst::BinOp {
+      dst: lim_hi,
+      op: IrBinOp::Sub,
+      operand_ty: ty,
+      lhs: max_v,
+      rhs,
+    });
+    let ov_hi = self.new_local(IrType::Bool);
+    self.emit(IrInst::BinOp {
+      dst: ov_hi,
+      op: IrBinOp::Gt,
+      operand_ty: ty,
+      lhs,
+      rhs: lim_hi,
+    });
+    self.terminate(Terminator::Branch {
+      cond: ov_hi,
+      then_bb: trap_bb,
+      else_bb: ok_bb,
+    });
+
+    self.cur_bb = non_pos_bb;
+    let rhs_neg = self.new_local(IrType::Bool);
+    self.emit(IrInst::BinOp {
+      dst: rhs_neg,
+      op: IrBinOp::Lt,
+      operand_ty: ty,
+      lhs: rhs,
+      rhs: zero,
+    });
+    self.terminate(Terminator::Branch {
+      cond: rhs_neg,
+      then_bb: neg_bb,
+      else_bb: ok_bb,
+    });
+
+    self.cur_bb = neg_bb;
+    let lim_lo = self.new_local(ty);
+    self.emit(IrInst::BinOp {
+      dst: lim_lo,
+      op: IrBinOp::Sub,
+      operand_ty: ty,
+      lhs: min_v,
+      rhs,
+    });
+    let ov_lo = self.new_local(IrType::Bool);
+    self.emit(IrInst::BinOp {
+      dst: ov_lo,
+      op: IrBinOp::Lt,
+      operand_ty: ty,
+      lhs,
+      rhs: lim_lo,
+    });
+    self.terminate(Terminator::Branch {
+      cond: ov_lo,
+      then_bb: trap_bb,
+      else_bb: ok_bb,
+    });
+
+    self.cur_bb = trap_bb;
+    self.terminate_trap("integer overflow in add");
+
+    self.cur_bb = ok_bb;
+    self.emit(IrInst::BinOp {
+      dst,
+      op: IrBinOp::Add,
+      operand_ty: ty,
+      lhs,
+      rhs,
+    });
+  }
+
+  fn emit_checked_signed_mul(&mut self, ty: IrType, dst: LocalId, lhs: LocalId, rhs: LocalId) {
+    let zero = self.emit_int_const(ty, 0);
+    let max_v = self.emit_int_const(ty, if ty == IrType::I32 { i32::MAX as i64 } else { i64::MAX });
+    let min_v = self.emit_int_const(ty, if ty == IrType::I32 { i32::MIN as i64 } else { i64::MIN });
+    let lhs_zero = self.new_local(IrType::Bool);
+    self.emit(IrInst::BinOp {
+      dst: lhs_zero,
+      op: IrBinOp::Eq,
+      operand_ty: ty,
+      lhs,
+      rhs: zero,
+    });
+    let check_rhs_zero_bb = self.new_block();
+    let non_zero_bb = self.new_block();
+    let lhs_pos_bb = self.new_block();
+    let lhs_neg_bb = self.new_block();
+    let pp_bb = self.new_block();
+    let pn_bb = self.new_block();
+    let np_bb = self.new_block();
+    let nn_bb = self.new_block();
+    let trap_bb = self.new_block();
+    let ok_bb = self.new_block();
+
+    self.terminate(Terminator::Branch {
+      cond: lhs_zero,
+      then_bb: ok_bb,
+      else_bb: check_rhs_zero_bb,
+    });
+
+    self.cur_bb = check_rhs_zero_bb;
+    let rhs_zero = self.new_local(IrType::Bool);
+    self.emit(IrInst::BinOp {
+      dst: rhs_zero,
+      op: IrBinOp::Eq,
+      operand_ty: ty,
+      lhs: rhs,
+      rhs: zero,
+    });
+    self.terminate(Terminator::Branch {
+      cond: rhs_zero,
+      then_bb: ok_bb,
+      else_bb: non_zero_bb,
+    });
+
+    self.cur_bb = non_zero_bb;
+    let lhs_pos = self.new_local(IrType::Bool);
+    self.emit(IrInst::BinOp {
+      dst: lhs_pos,
+      op: IrBinOp::Gt,
+      operand_ty: ty,
+      lhs,
+      rhs: zero,
+    });
+    self.terminate(Terminator::Branch {
+      cond: lhs_pos,
+      then_bb: lhs_pos_bb,
+      else_bb: lhs_neg_bb,
+    });
+
+    // lhs > 0
+    self.cur_bb = lhs_pos_bb;
+    let rhs_pos1 = self.new_local(IrType::Bool);
+    self.emit(IrInst::BinOp {
+      dst: rhs_pos1,
+      op: IrBinOp::Gt,
+      operand_ty: ty,
+      lhs: rhs,
+      rhs: zero,
+    });
+    self.terminate(Terminator::Branch {
+      cond: rhs_pos1,
+      then_bb: pp_bb,
+      else_bb: pn_bb,
+    });
+
+    // lhs > 0, rhs > 0: trap if lhs > MAX / rhs
+    self.cur_bb = pp_bb;
+    let lim_pp = self.new_local(ty);
+    self.emit(IrInst::BinOp {
+      dst: lim_pp,
+      op: IrBinOp::Div,
+      operand_ty: ty,
+      lhs: max_v,
+      rhs,
+    });
+    let ov_pp = self.new_local(IrType::Bool);
+    self.emit(IrInst::BinOp {
+      dst: ov_pp,
+      op: IrBinOp::Gt,
+      operand_ty: ty,
+      lhs,
+      rhs: lim_pp,
+    });
+    self.terminate(Terminator::Branch {
+      cond: ov_pp,
+      then_bb: trap_bb,
+      else_bb: ok_bb,
+    });
+
+    // lhs > 0, rhs < 0: trap if rhs < MIN / lhs
+    self.cur_bb = pn_bb;
+    let lim_pn = self.new_local(ty);
+    self.emit(IrInst::BinOp {
+      dst: lim_pn,
+      op: IrBinOp::Div,
+      operand_ty: ty,
+      lhs: min_v,
+      rhs: lhs,
+    });
+    let ov_pn = self.new_local(IrType::Bool);
+    self.emit(IrInst::BinOp {
+      dst: ov_pn,
+      op: IrBinOp::Lt,
+      operand_ty: ty,
+      lhs: rhs,
+      rhs: lim_pn,
+    });
+    self.terminate(Terminator::Branch {
+      cond: ov_pn,
+      then_bb: trap_bb,
+      else_bb: ok_bb,
+    });
+
+    // lhs < 0
+    self.cur_bb = lhs_neg_bb;
+    let rhs_pos2 = self.new_local(IrType::Bool);
+    self.emit(IrInst::BinOp {
+      dst: rhs_pos2,
+      op: IrBinOp::Gt,
+      operand_ty: ty,
+      lhs: rhs,
+      rhs: zero,
+    });
+    self.terminate(Terminator::Branch {
+      cond: rhs_pos2,
+      then_bb: np_bb,
+      else_bb: nn_bb,
+    });
+
+    // lhs < 0, rhs > 0: trap if lhs < MIN / rhs
+    self.cur_bb = np_bb;
+    let lim_np = self.new_local(ty);
+    self.emit(IrInst::BinOp {
+      dst: lim_np,
+      op: IrBinOp::Div,
+      operand_ty: ty,
+      lhs: min_v,
+      rhs,
+    });
+    let ov_np = self.new_local(IrType::Bool);
+    self.emit(IrInst::BinOp {
+      dst: ov_np,
+      op: IrBinOp::Lt,
+      operand_ty: ty,
+      lhs,
+      rhs: lim_np,
+    });
+    self.terminate(Terminator::Branch {
+      cond: ov_np,
+      then_bb: trap_bb,
+      else_bb: ok_bb,
+    });
+
+    // lhs < 0, rhs < 0: trap if lhs < MAX / rhs (safe since MAX > 0 and rhs <= -1)
+    self.cur_bb = nn_bb;
+    let lim_nn = self.new_local(ty);
+    self.emit(IrInst::BinOp {
+      dst: lim_nn,
+      op: IrBinOp::Div,
+      operand_ty: ty,
+      lhs: max_v,
+      rhs,
+    });
+    let ov_nn = self.new_local(IrType::Bool);
+    self.emit(IrInst::BinOp {
+      dst: ov_nn,
+      op: IrBinOp::Lt,
+      operand_ty: ty,
+      lhs,
+      rhs: lim_nn,
+    });
+    self.terminate(Terminator::Branch {
+      cond: ov_nn,
+      then_bb: trap_bb,
+      else_bb: ok_bb,
+    });
+
+    self.cur_bb = trap_bb;
+    self.terminate_trap("integer overflow in mul");
+
+    self.cur_bb = ok_bb;
+    self.emit(IrInst::BinOp {
+      dst,
+      op: IrBinOp::Mul,
+      operand_ty: ty,
+      lhs,
+      rhs,
+    });
+  }
+
+  fn lower_expr(&mut self, expr: &TypedExpr) -> Option<LocalId> {
+    let prev_loc = self.cur_loc;
+    if let Some(loc) = self.module.intern_span(expr.span) {
+      self.cur_loc = Some(loc);
+    }
+    let res = self.lower_expr_inner(expr);
+    self.cur_loc = prev_loc;
+    res
+  }
+
+  fn lower_expr_inner(&mut self, expr: &TypedExpr) -> Option<LocalId> {
+    let ir_ty = self.module.lower_ty(&expr.ty);
+    match &expr.kind {
+      TypedExprKind::UnitLit | TypedExprKind::Error => None,
+      TypedExprKind::IntLit(v) => Some(self.emit_int_const(ir_ty, *v)),
+      TypedExprKind::FloatLit(v) => {
+        let dst = self.new_local(ir_ty);
+        match ir_ty {
+          IrType::F32 => self.emit(IrInst::ConstF32 { dst, val: *v as f32 }),
+          _ => self.emit(IrInst::ConstF64 { dst, val: *v }),
+        }
+        Some(dst)
+      }
+      TypedExprKind::CharLit(c) => {
+        let dst = self.new_local(IrType::I32);
+        self.emit(IrInst::ConstI32 { dst, val: *c as i32 });
+        Some(dst)
+      }
+      TypedExprKind::BoolLit(v) => {
+        let dst = self.new_local(IrType::Bool);
+        self.emit(IrInst::ConstBool { dst, val: *v });
+        Some(dst)
+      }
+      TypedExprKind::StringLit(s) => {
+        let str_id = self.module.intern_string(s);
+        let dst = self.new_local(IrType::StringPtr);
+        self.emit(IrInst::ConstStr { dst, str_id });
+        Some(dst)
+      }
+      TypedExprKind::StringInterp { parts } => {
+        // Single-buffer FBIP string interpolation: allocate ONE capacity-hinted buffer and append in-place.
+        let est_cap: i64 = parts
+          .iter()
+          .map(|p| match p {
+            TypedInterpPart::Literal(s) => s.len() as i64,
+            TypedInterpPart::ShowExpr(_) => 16,
+          })
+          .sum::<i64>()
+          .max(16);
+        let cap_local = self.new_local(IrType::I64);
+        self.emit(IrInst::ConstI64 {
+          dst: cap_local,
+          val: est_cap,
+        });
+        let buf = self.new_local(IrType::StringPtr);
+        self.emit(IrInst::StringWithCapacity {
+          dst: buf,
+          cap: cap_local,
+        });
+        for part in parts {
+          match part {
+            TypedInterpPart::Literal(lit) => {
+              if lit.is_empty() {
+                continue;
+              }
+              let str_id = self.module.intern_string(lit);
+              let s_lit = self.new_local(IrType::StringPtr);
+              self.emit(IrInst::ConstStr { dst: s_lit, str_id });
+              self.emit(IrInst::StringAppend {
+                dst: buf,
+                base: buf,
+                suffix: s_lit,
+              });
+            }
+            TypedInterpPart::ShowExpr(se) => {
+              let s_val = self.lower_expr(se).expect("show expr string");
+              self.emit(IrInst::StringAppend {
+                dst: buf,
+                base: buf,
+                suffix: s_val,
+              });
+            }
+          }
+        }
+        Some(buf)
+      }
+      TypedExprKind::Var(name) => {
+        if ir_ty == IrType::Unit {
+          None
+        } else if let Some((sid, fields)) = self.lookup_scalar_struct(name) {
+          let dst = self.new_local(IrType::StructPtr(sid));
+          self.emit(IrInst::StructNew {
+            dst,
+            struct_id: sid,
+            fields,
+          });
+          Some(dst)
+        } else {
+          Some(self.lookup_var(name))
+        }
+      }
+      TypedExprKind::FnRef(fn_id) => {
+        let dst = self.new_local(IrType::I32);
+        self.emit(IrInst::ConstI32 {
+          dst,
+          val: fn_id.0 as i32,
+        });
+        Some(dst)
+      }
+      TypedExprKind::Tuple(elems) => {
+        let IrType::StructPtr(sid) = ir_ty else {
+          return None;
+        };
+        let mut field_locals = Vec::with_capacity(elems.len());
+        for e in elems {
+          let l = self.lower_expr(e).unwrap_or_else(|| self.new_local(IrType::Unit));
+          field_locals.push(l);
+        }
+        let dst = self.new_local(ir_ty);
+        self.emit(IrInst::StructNew {
+          dst,
+          struct_id: sid,
+          fields: field_locals,
+        });
+        Some(dst)
+      }
+      TypedExprKind::NominalTuple { type_id, fields } => {
+        let sid = StructId(type_id.0 as u32);
+        let mut field_locals = Vec::with_capacity(fields.len());
+        for fe in fields {
+          let l = self.lower_expr(fe).unwrap_or_else(|| self.new_local(IrType::Unit));
+          field_locals.push(l);
+        }
+        let dst = self.new_local(IrType::StructPtr(sid));
+        self.emit(IrInst::StructNew {
+          dst,
+          struct_id: sid,
+          fields: field_locals,
+        });
+        Some(dst)
+      }
+      TypedExprKind::ArrayLit { elems, is_vec } => {
+        let mut elem_locals = Vec::with_capacity(elems.len());
+        for e in elems {
+          let l = self.lower_expr(e).unwrap_or_else(|| self.new_local(IrType::Unit));
+          elem_locals.push(l);
+        }
+        if *is_vec {
+          let elem_ty = match &expr.ty {
+            Ty::Vec(et) => self.module.lower_ty(et),
+            _ => IrType::I64,
+          };
+          let dst = self.new_local(IrType::VecPtr);
+          if elem_locals.is_empty() {
+            self.emit(IrInst::VecNew { dst, elem_ty });
+          } else {
+            self.emit(IrInst::VecFromElems {
+              dst,
+              elem_ty,
+              elems: elem_locals,
+            });
+          }
+          Some(dst)
+        } else {
+          let IrType::InlineArray(layout_id) = ir_ty else {
+            unreachable!("non-vec ArrayLit has InlineArray IR type");
+          };
+          let dst = self.new_local(ir_ty);
+          self.emit(IrInst::InlineArrayNew {
+            dst,
+            layout_id,
+            elems: elem_locals,
+          });
+          Some(dst)
+        }
+      }
+      TypedExprKind::Index { base, index } => {
+        let base_local = self.lower_expr(base).expect("collection base");
+        let idx_ty = self.module.lower_ty(&index.ty);
+        let idx_local = self.lower_expr(index).expect("collection index");
+        if ir_ty == IrType::Unit {
+          return None;
+        }
+        let dst = self.new_local(ir_ty);
+        if matches!(base.ty, Ty::Slice(_)) {
+          self.emit(IrInst::SliceGetRaw {
+            dst,
+            slice: base_local,
+            index: idx_local,
+            index_ty: idx_ty,
+            elem_ty: ir_ty,
+          });
+        } else {
+          self.emit(IrInst::VecGetRaw {
+            dst,
+            vec: base_local,
+            index: idx_local,
+            index_ty: idx_ty,
+            elem_ty: ir_ty,
+          });
+        }
+        Some(dst)
+      }
+      TypedExprKind::Range { start, end, inclusive } => {
+        let IrType::StructPtr(sid) = ir_ty else {
+          return None;
+        };
+        let s = self.lower_expr(start).expect("range start");
+        let e = self.lower_expr(end).expect("range end");
+        let inc = self.new_local(IrType::Bool);
+        self.emit(IrInst::ConstBool {
+          dst: inc,
+          val: *inclusive,
+        });
+        let dst = self.new_local(ir_ty);
+        self.emit(IrInst::StructNew {
+          dst,
+          struct_id: sid,
+          fields: vec![s, e, inc],
+        });
+        Some(dst)
+      }
+      TypedExprKind::RangeFrom { start } => {
+        let IrType::StructPtr(sid) = ir_ty else {
+          return None;
+        };
+        let s = self.lower_expr(start).expect("range_from start");
+        let dst = self.new_local(ir_ty);
+        self.emit(IrInst::StructNew {
+          dst,
+          struct_id: sid,
+          fields: vec![s],
+        });
+        Some(dst)
+      }
+      TypedExprKind::EnumCtor { enum_id, tag, args } => {
+        let eid = EnumId(enum_id.0 as u32);
+        let mut payload_locals = Vec::with_capacity(args.len());
+        for a in args {
+          let l = self.lower_expr(a).unwrap_or_else(|| self.new_local(IrType::Unit));
+          payload_locals.push(l);
+        }
+        let dst = self.new_local(ir_ty);
+        self.emit(IrInst::EnumNew {
+          dst,
+          enum_id: eid,
+          tag: *tag,
+          payloads: payload_locals,
+        });
+        Some(dst)
+      }
+      TypedExprKind::OptionSome(inner) => {
+        let eid = match ir_ty {
+          IrType::EnumPtr(id) | IrType::EnumScalar(id) => id,
+          _ => unreachable!("Option lowers to EnumPtr or EnumScalar"),
+        };
+        let val = self.lower_expr(inner).unwrap_or_else(|| self.new_local(IrType::Unit));
+        let dst = self.new_local(ir_ty);
+        self.emit(IrInst::EnumNew {
+          dst,
+          enum_id: eid,
+          tag: OPTION_TAG_SOME,
+          payloads: vec![val],
+        });
+        Some(dst)
+      }
+      TypedExprKind::OptionNone => {
+        let eid = match ir_ty {
+          IrType::EnumPtr(id) | IrType::EnumScalar(id) => id,
+          _ => unreachable!("Option lowers to EnumPtr or EnumScalar"),
+        };
+        let dst = self.new_local(ir_ty);
+        self.emit(IrInst::EnumNew {
+          dst,
+          enum_id: eid,
+          tag: OPTION_TAG_NONE,
+          payloads: vec![],
+        });
+        Some(dst)
+      }
+      TypedExprKind::ResultOk(inner) => {
+        let eid = match ir_ty {
+          IrType::EnumPtr(id) | IrType::EnumScalar(id) => id,
+          _ => unreachable!("Result lowers to EnumPtr or EnumScalar"),
+        };
+        let inner_ty = self.module.lower_ty(&inner.ty);
+        let val = self.lower_expr(inner);
+        let payloads = if inner_ty == IrType::Unit {
+          vec![]
+        } else {
+          vec![val.unwrap_or_else(|| self.new_local(inner_ty))]
+        };
+        let dst = self.new_local(ir_ty);
+        self.emit(IrInst::EnumNew {
+          dst,
+          enum_id: eid,
+          tag: RESULT_TAG_OK,
+          payloads,
+        });
+        Some(dst)
+      }
+      TypedExprKind::ResultErr(inner) => {
+        let eid = match ir_ty {
+          IrType::EnumPtr(id) | IrType::EnumScalar(id) => id,
+          _ => unreachable!("Result lowers to EnumPtr or EnumScalar"),
+        };
+        let inner_ty = self.module.lower_ty(&inner.ty);
+        let val = self.lower_expr(inner);
+        let payloads = if inner_ty == IrType::Unit {
+          vec![]
+        } else {
+          vec![val.unwrap_or_else(|| self.new_local(inner_ty))]
+        };
+        let dst = self.new_local(ir_ty);
+        self.emit(IrInst::EnumNew {
+          dst,
+          enum_id: eid,
+          tag: RESULT_TAG_ERR,
+          payloads,
+        });
+        Some(dst)
+      }
+      TypedExprKind::ResultOrFail { res, ok_ty, err_ty } => {
+        let res_ir_ty = self.module.lower_ty(&res.ty);
+        let res_val = self.lower_expr(res).expect("Result.or_fail argument");
+        let eid = match res_ir_ty {
+          IrType::EnumPtr(id) | IrType::EnumScalar(id) => id,
+          _ => unreachable!("Result.or_fail scrutinee is Result enum"),
+        };
+        let tag = self.new_local(IrType::I32);
+        self.emit(IrInst::EnumTag {
+          dst: tag,
+          enum_id: eid,
+          base: res_val,
+        });
+        let zero = self.new_local(IrType::I32);
+        self.emit(IrInst::ConstI32 {
+          dst: zero,
+          val: RESULT_TAG_OK as i32,
+        });
+        let is_ok = self.new_local(IrType::Bool);
+        self.emit(IrInst::BinOp {
+          dst: is_ok,
+          op: IrBinOp::Eq,
+          operand_ty: IrType::I32,
+          lhs: tag,
+          rhs: zero,
+        });
+        let ok_bb = self.new_block();
+        let err_bb = self.new_block();
+        self.terminate(Terminator::Branch {
+          cond: is_ok,
+          then_bb: ok_bb,
+          else_bb: err_bb,
+        });
+
+        self.cur_bb = err_bb;
+        let err_ir = self.module.lower_ty(err_ty);
+        let err_local = if err_ir == IrType::Unit {
+          None
+        } else {
+          let l = self.new_local(err_ir);
+          self.emit(IrInst::EnumPayloadGet {
+            dst: l,
+            base: res_val,
+            enum_id: eid,
+            tag: RESULT_TAG_ERR,
+            field_idx: 0,
+          });
+          Some(l)
+        };
+        self.emit_raise_failed(err_ty, err_local);
+
+        self.cur_bb = ok_bb;
+        let ok_ir = self.module.lower_ty(ok_ty);
+        if ok_ir == IrType::Unit {
+          None
+        } else {
+          let l = self.new_local(ok_ir);
+          self.emit(IrInst::EnumPayloadGet {
+            dst: l,
+            base: res_val,
+            enum_id: eid,
+            tag: RESULT_TAG_OK,
+            field_idx: 0,
+          });
+          Some(l)
+        }
+      }
+      TypedExprKind::OptionOkOr { opt, err, ok_ty, err_ty } => {
+        let opt_ir_ty = self.module.lower_ty(&opt.ty);
+        let opt_val = self.lower_expr(opt).expect("Option.ok_or opt argument");
+        let err_val = self.lower_expr(err);
+        let opt_eid = match opt_ir_ty {
+          IrType::EnumPtr(id) | IrType::EnumScalar(id) => id,
+          _ => unreachable!("Option.ok_or scrutinee is Option enum"),
+        };
+        let ok_ir = self.module.lower_ty(ok_ty);
+        let err_ir = self.module.lower_ty(err_ty);
+        let res_eid = self.module.intern_result_enum(ok_ir, err_ir);
+        let res_ir_ty = if self.module.enum_unit_only[res_eid.0 as usize] {
+          IrType::EnumScalar(res_eid)
+        } else {
+          IrType::EnumPtr(res_eid)
+        };
+        let res_local = self.new_local(res_ir_ty);
+
+        let tag = self.new_local(IrType::I32);
+        self.emit(IrInst::EnumTag {
+          dst: tag,
+          enum_id: opt_eid,
+          base: opt_val,
+        });
+        let some_tag = self.new_local(IrType::I32);
+        self.emit(IrInst::ConstI32 {
+          dst: some_tag,
+          val: OPTION_TAG_SOME as i32,
+        });
+        let is_some = self.new_local(IrType::Bool);
+        self.emit(IrInst::BinOp {
+          dst: is_some,
+          op: IrBinOp::Eq,
+          operand_ty: IrType::I32,
+          lhs: tag,
+          rhs: some_tag,
+        });
+        let some_bb = self.new_block();
+        let none_bb = self.new_block();
+        let join_bb = self.new_block();
+        self.terminate(Terminator::Branch {
+          cond: is_some,
+          then_bb: some_bb,
+          else_bb: none_bb,
+        });
+
+        self.cur_bb = some_bb;
+        let ok_payloads = if ok_ir == IrType::Unit {
+          Vec::new()
+        } else {
+          let v = self.new_local(ok_ir);
+          self.emit(IrInst::EnumPayloadGet {
+            dst: v,
+            base: opt_val,
+            enum_id: opt_eid,
+            tag: OPTION_TAG_SOME,
+            field_idx: 0,
+          });
+          vec![v]
+        };
+        self.emit(IrInst::EnumNew {
+          dst: res_local,
+          enum_id: res_eid,
+          tag: RESULT_TAG_OK,
+          payloads: ok_payloads,
+        });
+        self.terminate(Terminator::Jump { target: join_bb });
+
+        self.cur_bb = none_bb;
+        let err_payloads = err_val.into_iter().collect();
+        self.emit(IrInst::EnumNew {
+          dst: res_local,
+          enum_id: res_eid,
+          tag: RESULT_TAG_ERR,
+          payloads: err_payloads,
+        });
+        self.terminate(Terminator::Jump { target: join_bb });
+
+        self.cur_bb = join_bb;
+        Some(res_local)
+      }
+      TypedExprKind::OptionGetOr { opt, default, inner_ty } => {
+        let opt_ir_ty = self.module.lower_ty(&opt.ty);
+        let opt_val = self.lower_expr(opt).expect("Option.get_or opt argument");
+        let default_val = self.lower_expr(default);
+        let opt_eid = match opt_ir_ty {
+          IrType::EnumPtr(id) | IrType::EnumScalar(id) => id,
+          _ => unreachable!("Option.get_or scrutinee is Option enum"),
+        };
+        let inner_ir = self.module.lower_ty(inner_ty);
+        let res_local = if inner_ir == IrType::Unit { None } else { Some(self.new_local(inner_ir)) };
+
+        let tag = self.new_local(IrType::I32);
+        self.emit(IrInst::EnumTag {
+          dst: tag,
+          enum_id: opt_eid,
+          base: opt_val,
+        });
+        let some_tag = self.new_local(IrType::I32);
+        self.emit(IrInst::ConstI32 {
+          dst: some_tag,
+          val: OPTION_TAG_SOME as i32,
+        });
+        let is_some = self.new_local(IrType::Bool);
+        self.emit(IrInst::BinOp {
+          dst: is_some,
+          op: IrBinOp::Eq,
+          operand_ty: IrType::I32,
+          lhs: tag,
+          rhs: some_tag,
+        });
+        let some_bb = self.new_block();
+        let none_bb = self.new_block();
+        let join_bb = self.new_block();
+        self.terminate(Terminator::Branch {
+          cond: is_some,
+          then_bb: some_bb,
+          else_bb: none_bb,
+        });
+
+        self.cur_bb = some_bb;
+        if let Some(res) = res_local {
+          self.emit(IrInst::EnumPayloadGet {
+            dst: res,
+            base: opt_val,
+            enum_id: opt_eid,
+            tag: OPTION_TAG_SOME,
+            field_idx: 0,
+          });
+        }
+        self.terminate(Terminator::Jump { target: join_bb });
+
+        self.cur_bb = none_bb;
+        if let (Some(res), Some(def)) = (res_local, default_val) {
+          self.emit(IrInst::Copy { dst: res, src: def });
+        }
+        self.terminate(Terminator::Jump { target: join_bb });
+
+        self.cur_bb = join_bb;
+        res_local
+      }
+      TypedExprKind::OptionGetOrElse { opt, fallback, inner_ty } => {
+        let opt_ir_ty = self.module.lower_ty(&opt.ty);
+        let opt_val = self.lower_expr(opt).expect("Option.get_or_else opt argument");
+        let opt_eid = match opt_ir_ty {
+          IrType::EnumPtr(id) | IrType::EnumScalar(id) => id,
+          _ => unreachable!("Option.get_or_else scrutinee is Option enum"),
+        };
+        let inner_ir = self.module.lower_ty(inner_ty);
+        let res_local = if inner_ir == IrType::Unit { None } else { Some(self.new_local(inner_ir)) };
+
+        let tag = self.new_local(IrType::I32);
+        self.emit(IrInst::EnumTag {
+          dst: tag,
+          enum_id: opt_eid,
+          base: opt_val,
+        });
+        let some_tag = self.new_local(IrType::I32);
+        self.emit(IrInst::ConstI32 {
+          dst: some_tag,
+          val: OPTION_TAG_SOME as i32,
+        });
+        let is_some = self.new_local(IrType::Bool);
+        self.emit(IrInst::BinOp {
+          dst: is_some,
+          op: IrBinOp::Eq,
+          operand_ty: IrType::I32,
+          lhs: tag,
+          rhs: some_tag,
+        });
+        let some_bb = self.new_block();
+        let none_bb = self.new_block();
+        let join_bb = self.new_block();
+        self.terminate(Terminator::Branch {
+          cond: is_some,
+          then_bb: some_bb,
+          else_bb: none_bb,
+        });
+
+        self.cur_bb = some_bb;
+        if let Some(res) = res_local {
+          self.emit(IrInst::EnumPayloadGet {
+            dst: res,
+            base: opt_val,
+            enum_id: opt_eid,
+            tag: OPTION_TAG_SOME,
+            field_idx: 0,
+          });
+        }
+        self.terminate(Terminator::Jump { target: join_bb });
+
+        // Lazily evaluate fallback ONLY in the `None` branch.
+        self.cur_bb = none_bb;
+        let fb_val = self.lower_block(&fallback.body);
+        if let (Some(res), Some(v)) = (res_local, fb_val) {
+          self.emit(IrInst::Copy { dst: res, src: v });
+        }
+        self.terminate(Terminator::Jump { target: join_bb });
+
+        self.cur_bb = join_bb;
+        res_local
+      }
+      TypedExprKind::ResultGetOr { res, default, ok_ty, .. } => {
+        let res_ir_ty = self.module.lower_ty(&res.ty);
+        let res_val = self.lower_expr(res).expect("Result.get_or res argument");
+        let default_val = self.lower_expr(default);
+        let res_eid = match res_ir_ty {
+          IrType::EnumPtr(id) | IrType::EnumScalar(id) => id,
+          _ => unreachable!("Result.get_or scrutinee is Result enum"),
+        };
+        let ok_ir = self.module.lower_ty(ok_ty);
+        let res_local = if ok_ir == IrType::Unit { None } else { Some(self.new_local(ok_ir)) };
+
+        let tag = self.new_local(IrType::I32);
+        self.emit(IrInst::EnumTag {
+          dst: tag,
+          enum_id: res_eid,
+          base: res_val,
+        });
+        let ok_tag = self.new_local(IrType::I32);
+        self.emit(IrInst::ConstI32 {
+          dst: ok_tag,
+          val: RESULT_TAG_OK as i32,
+        });
+        let is_ok = self.new_local(IrType::Bool);
+        self.emit(IrInst::BinOp {
+          dst: is_ok,
+          op: IrBinOp::Eq,
+          operand_ty: IrType::I32,
+          lhs: tag,
+          rhs: ok_tag,
+        });
+        let ok_bb = self.new_block();
+        let err_bb = self.new_block();
+        let join_bb = self.new_block();
+        self.terminate(Terminator::Branch {
+          cond: is_ok,
+          then_bb: ok_bb,
+          else_bb: err_bb,
+        });
+
+        self.cur_bb = ok_bb;
+        if let Some(dst) = res_local {
+          self.emit(IrInst::EnumPayloadGet {
+            dst,
+            base: res_val,
+            enum_id: res_eid,
+            tag: RESULT_TAG_OK,
+            field_idx: 0,
+          });
+        }
+        self.terminate(Terminator::Jump { target: join_bb });
+
+        self.cur_bb = err_bb;
+        if let (Some(dst), Some(def)) = (res_local, default_val) {
+          self.emit(IrInst::Copy { dst, src: def });
+        }
+        self.terminate(Terminator::Jump { target: join_bb });
+
+        self.cur_bb = join_bb;
+        res_local
+      }
+      TypedExprKind::ResultGetOrElse {
+        res,
+        fallback,
+        ok_ty,
+        err_ty,
+      } => {
+        let res_ir_ty = self.module.lower_ty(&res.ty);
+        let res_val = self.lower_expr(res).expect("Result.get_or_else res argument");
+        let res_eid = match res_ir_ty {
+          IrType::EnumPtr(id) | IrType::EnumScalar(id) => id,
+          _ => unreachable!("Result.get_or_else scrutinee is Result enum"),
+        };
+        let ok_ir = self.module.lower_ty(ok_ty);
+        let err_ir = self.module.lower_ty(err_ty);
+        let res_local = if ok_ir == IrType::Unit { None } else { Some(self.new_local(ok_ir)) };
+
+        let tag = self.new_local(IrType::I32);
+        self.emit(IrInst::EnumTag {
+          dst: tag,
+          enum_id: res_eid,
+          base: res_val,
+        });
+        let ok_tag = self.new_local(IrType::I32);
+        self.emit(IrInst::ConstI32 {
+          dst: ok_tag,
+          val: RESULT_TAG_OK as i32,
+        });
+        let is_ok = self.new_local(IrType::Bool);
+        self.emit(IrInst::BinOp {
+          dst: is_ok,
+          op: IrBinOp::Eq,
+          operand_ty: IrType::I32,
+          lhs: tag,
+          rhs: ok_tag,
+        });
+        let ok_bb = self.new_block();
+        let err_bb = self.new_block();
+        let join_bb = self.new_block();
+        self.terminate(Terminator::Branch {
+          cond: is_ok,
+          then_bb: ok_bb,
+          else_bb: err_bb,
+        });
+
+        self.cur_bb = ok_bb;
+        if let Some(dst) = res_local {
+          self.emit(IrInst::EnumPayloadGet {
+            dst,
+            base: res_val,
+            enum_id: res_eid,
+            tag: RESULT_TAG_OK,
+            field_idx: 0,
+          });
+        }
+        self.terminate(Terminator::Jump { target: join_bb });
+
+        // Lazily extract the `Err` payload and evaluate fallback ONLY in the `Err` branch.
+        self.cur_bb = err_bb;
+        self.push_scope();
+        if err_ir != IrType::Unit {
+          let err_local = self.new_local(err_ir);
+          self.emit(IrInst::EnumPayloadGet {
+            dst: err_local,
+            base: res_val,
+            enum_id: res_eid,
+            tag: RESULT_TAG_ERR,
+            field_idx: 0,
+          });
+          if let Some((pname, _)) = fallback.params.first()
+            && pname != "_"
+          {
+            self.bind_var(pname.clone(), err_local);
+          }
+        }
+        let fb_val = self.lower_block(&fallback.body);
+        self.pop_scope();
+        if let (Some(dst), Some(v)) = (res_local, fb_val) {
+          self.emit(IrInst::Copy { dst, src: v });
+        }
+        self.terminate(Terminator::Jump { target: join_bb });
+
+        self.cur_bb = join_bb;
+        res_local
+      }
+      TypedExprKind::FailedRaise { err, err_ty } => {
+        let err_val = self.lower_expr(err);
+        self.emit_raise_failed(err_ty, err_val);
+        None
+      }
+      TypedExprKind::EffectOpCall {
+        effect_name,
+        op_idx,
+        args,
+        ..
+      } => {
+        let dict = self.get_effect_dict(effect_name);
+        let mut arg_locals = Vec::with_capacity(args.len());
+        let mut arg_tys = Vec::with_capacity(args.len());
+        for a in args {
+          let aty = self.module.lower_ty(&a.ty);
+          if let Some(l) = self.lower_expr(a) {
+            arg_locals.push(l);
+            arg_tys.push(aty);
+          }
+        }
+        let dst = if ir_ty == IrType::Unit { None } else { Some(self.new_local(ir_ty)) };
+        self.emit(IrInst::EffectCall {
+          dst,
+          dict,
+          op_idx: *op_idx as u32,
+          args: arg_locals,
+          arg_tys,
+          ret_ty: ir_ty,
+        });
+        dst
+      }
+      TypedExprKind::Handle {
+        body,
+        effect_handlers,
+        failed_handlers,
+      } => {
+        let prev_dicts = self.effect_dicts.clone();
+        for eh in effect_handlers {
+          let dict_local = self.synthesize_effect_handler_dict(eh);
+          self.effect_dicts.insert(eh.effect_name.clone(), dict_local);
+        }
+
+        if failed_handlers.is_empty() {
+          let res = self.lower_expr(body);
+          self.effect_dicts = prev_dicts;
+          res
+        } else {
+          let join_bb = self.new_block();
+          let dst = if ir_ty == IrType::Unit { None } else { Some(self.new_local(ir_ty)) };
+          let mut handler_blocks = Vec::with_capacity(failed_handlers.len());
+          for fh in failed_handlers {
+            let hbb = self.new_block();
+            let err_ir = self.module.lower_ty(&fh.err_ty);
+            let err_local = if err_ir == IrType::Unit { None } else { Some(self.new_local(err_ir)) };
+            let cleanup_depth = self.loop_vec_cleanups.len();
+            self.fail_frames.push(FailFrame::HandleArm {
+              err_ty: fh.err_ty.clone(),
+              err_local,
+              handler_bb: hbb,
+              cleanup_depth,
+            });
+            handler_blocks.push((hbb, err_local));
+          }
+
+          let body_val = self.lower_expr(body);
+          if let (Some(d), Some(v)) = (dst, body_val) {
+            self.emit(IrInst::Copy { dst: d, src: v });
+          }
+          self.terminate(Terminator::Jump { target: join_bb });
+
+          for _ in 0..failed_handlers.len() {
+            self.fail_frames.pop();
+          }
+          self.effect_dicts = prev_dicts;
+
+          for (fh, (hbb, err_local)) in failed_handlers.iter().zip(handler_blocks) {
+            self.cur_bb = hbb;
+            self.push_scope();
+            if let Some(el) = err_local {
+              self.bind_var(fh.err_param.clone(), el);
+            }
+            let fb_val = self.lower_expr(&fh.body);
+            if let (Some(d), Some(v)) = (dst, fb_val) {
+              self.emit(IrInst::Copy { dst: d, src: v });
+            }
+            self.terminate(Terminator::Jump { target: join_bb });
+            self.pop_scope();
+          }
+
+          self.cur_bb = join_bb;
+          dst
+        }
+      }
+      TypedExprKind::ContextBlock {
+        message,
+        body,
+        error_struct_id,
+        captured_errs,
+      } => {
+        let msg_local = self.lower_expr(message).expect("context message");
+        let join_bb = self.new_block();
+        let dst = if ir_ty == IrType::Unit { None } else { Some(self.new_local(ir_ty)) };
+
+        let mut entries = Vec::with_capacity(captured_errs.len());
+        let mut handler_info = Vec::with_capacity(captured_errs.len());
+        for (ety, show_fn) in captured_errs {
+          let hbb = self.new_block();
+          let eir = self.module.lower_ty(ety);
+          let elocal = if eir == IrType::Unit { None } else { Some(self.new_local(eir)) };
+          entries.push((ety.clone(), elocal, hbb));
+          handler_info.push((hbb, elocal, FuncId(show_fn.0 as u32)));
+        }
+
+        let cleanup_depth = self.loop_vec_cleanups.len();
+        self.fail_frames.push(FailFrame::ContextBlock { entries, cleanup_depth });
+        let body_val = self.lower_block(body);
+        self.fail_frames.pop();
+
+        if let (Some(d), Some(v)) = (dst, body_val) {
+          self.emit(IrInst::Copy { dst: d, src: v });
+        }
+        self.terminate(Terminator::Jump { target: join_bb });
+
+        let opt_str_eid = self.module.intern_option_enum(IrType::StringPtr);
+        let opt_str_ty = IrType::EnumPtr(opt_str_eid);
+        let err_sid = StructId(error_struct_id.0 as u32);
+        let error_ty = Ty::Struct(*error_struct_id);
+
+        for (hbb, elocal, show_fid) in handler_info {
+          self.cur_bb = hbb;
+          let cause_str = self.new_local(IrType::StringPtr);
+          let call_args: Vec<LocalId> = elocal.into_iter().collect();
+          self.emit(IrInst::Call {
+            dst: Some(cause_str),
+            func: show_fid,
+            args: call_args,
+          });
+          let cause_opt = self.new_local(opt_str_ty);
+          self.emit(IrInst::EnumNew {
+            dst: cause_opt,
+            enum_id: opt_str_eid,
+            tag: OPTION_TAG_SOME,
+            payloads: vec![cause_str],
+          });
+          let err_obj = self.new_local(IrType::StructPtr(err_sid));
+          self.emit(IrInst::StructNew {
+            dst: err_obj,
+            struct_id: err_sid,
+            fields: vec![msg_local, cause_opt],
+          });
+          self.emit_raise_failed(&error_ty, Some(err_obj));
+        }
+
+        self.cur_bb = join_bb;
+        dst
+      }
+      TypedExprKind::CatchBlock { body, ok_ty, err_ty } => {
+        let ok_ir = self.module.lower_ty(ok_ty);
+        let err_ir = self.module.lower_ty(err_ty);
+        let res_eid = self.module.intern_result_enum(ok_ir, err_ir);
+        let res_ir_ty = if self.module.enum_unit_only[res_eid.0 as usize] {
+          IrType::EnumScalar(res_eid)
+        } else {
+          IrType::EnumPtr(res_eid)
+        };
+        let res_local = self.new_local(res_ir_ty);
+        let join_bb = self.new_block();
+
+        let cleanup_depth = self.loop_vec_cleanups.len();
+        self.fail_frames.push(FailFrame::CatchToResult {
+          err_ty: err_ty.clone(),
+          result_enum_id: res_eid,
+          result_local: res_local,
+          join_bb,
+          cleanup_depth,
+        });
+        let body_val = self.lower_block(body);
+        self.fail_frames.pop();
+
+        let ok_payloads = if ok_ir == IrType::Unit { vec![] } else { vec![body_val.unwrap_or_else(|| self.new_local(ok_ir))] };
+        self.emit(IrInst::EnumNew {
+          dst: res_local,
+          enum_id: res_eid,
+          tag: RESULT_TAG_OK,
+          payloads: ok_payloads,
+        });
+        self.terminate(Terminator::Jump { target: join_bb });
+
+        self.cur_bb = join_bb;
+        Some(res_local)
+      }
+      TypedExprKind::ExternCall { extern_id, args } => {
+        let mut arg_locals = Vec::with_capacity(args.len());
+        for a in args {
+          if let Some(l) = self.lower_expr(a) {
+            arg_locals.push(l);
+          }
+        }
+        let dst = if ir_ty == IrType::Unit { None } else { Some(self.new_local(ir_ty)) };
+        self.emit(IrInst::ExternCall {
+          dst,
+          extern_idx: extern_id.0 as u32,
+          args: arg_locals,
+        });
+        dst
+      }
+      TypedExprKind::AsyncAll {
+        task_a,
+        task_b,
+        ty_a,
+        ty_b,
+      } => {
+        let ir_a = self.module.lower_ty(ty_a);
+        let ir_b = self.module.lower_ty(ty_b);
+        let sid = match ir_ty {
+          IrType::StructPtr(id) => id,
+          _ => self.module.intern_tuple_struct(&[ir_a, ir_b]),
+        };
+        let meta_a = self.module.fn_effect_metas.get(task_a.0).cloned();
+        let meta_b = self.module.fn_effect_metas.get(task_b.0).cloned();
+        let thunk_a = meta_a
+          .as_ref()
+          .and_then(|m| self.module.synthesize_host_task_thunk(FuncId(task_a.0 as u32), ir_a, m));
+        let thunk_b = meta_b
+          .as_ref()
+          .and_then(|m| self.module.synthesize_host_task_thunk(FuncId(task_b.0 as u32), ir_b, m));
+        if let (Some(fa), Some(fb)) = (thunk_a, thunk_b) {
+          let dst = self.new_local(IrType::StructPtr(sid));
+          self.emit(IrInst::AsyncAllCall {
+            dst,
+            fn_a: fa,
+            fn_b: fb,
+            ty_a: ir_a,
+            ty_b: ir_b,
+            tuple_sid: sid,
+          });
+          Some(dst)
+        } else {
+          let async_dict = self.get_effect_dict("Async");
+          self.emit(IrInst::EffectCall {
+            dst: None,
+            dict: async_dict,
+            op_idx: 0,
+            args: vec![],
+            arg_tys: vec![],
+            ret_ty: IrType::Unit,
+          });
+          let val_a = self.lower_call_with_effects(FuncId(task_a.0 as u32), vec![], ir_a);
+          self.emit(IrInst::EffectCall {
+            dst: None,
+            dict: async_dict,
+            op_idx: 0,
+            args: vec![],
+            arg_tys: vec![],
+            ret_ty: IrType::Unit,
+          });
+          let val_b = self.lower_call_with_effects(FuncId(task_b.0 as u32), vec![], ir_b);
+          let mut fields = Vec::new();
+          if let Some(a) = val_a {
+            fields.push(a);
+          }
+          if let Some(b) = val_b {
+            fields.push(b);
+          }
+          let dst = self.new_local(IrType::StructPtr(sid));
+          self.emit(IrInst::StructNew {
+            dst,
+            struct_id: sid,
+            fields,
+          });
+          Some(dst)
+        }
+      }
+      TypedExprKind::AsyncRace { task_a, task_b } => {
+        let meta_a = self.module.fn_effect_metas.get(task_a.0).cloned();
+        let meta_b = self.module.fn_effect_metas.get(task_b.0).cloned();
+        let thunk_a = meta_a
+          .as_ref()
+          .and_then(|m| self.module.synthesize_host_task_thunk(FuncId(task_a.0 as u32), ir_ty, m));
+        let thunk_b = meta_b
+          .as_ref()
+          .and_then(|m| self.module.synthesize_host_task_thunk(FuncId(task_b.0 as u32), ir_ty, m));
+        if let (Some(fa), Some(fb)) = (thunk_a, thunk_b) {
+          let dst = if ir_ty == IrType::Unit { None } else { Some(self.new_local(ir_ty)) };
+          self.emit(IrInst::AsyncRaceCall {
+            dst,
+            fn_a: fa,
+            fn_b: fb,
+            ret_ty: ir_ty,
+          });
+          dst
+        } else {
+          let async_dict = self.get_effect_dict("Async");
+          self.emit(IrInst::EffectCall {
+            dst: None,
+            dict: async_dict,
+            op_idx: 0,
+            args: vec![],
+            arg_tys: vec![],
+            ret_ty: IrType::Unit,
+          });
+          self.lower_call_with_effects(FuncId(task_a.0 as u32), vec![], ir_ty)
+        }
+      }
+      TypedExprKind::AsyncTimeout { ms, body } => {
+        let ms_local = self.lower_expr(ms).expect("Async.timeout ms");
+        let opt_eid = match ir_ty {
+          IrType::EnumPtr(id) | IrType::EnumScalar(id) => id,
+          _ => unreachable!("Async.timeout returns Option"),
+        };
+        let zero = self.new_local(IrType::I64);
+        self.emit(IrInst::ConstI64 { dst: zero, val: 0 });
+        let non_pos = self.new_local(IrType::Bool);
+        self.emit(IrInst::BinOp {
+          dst: non_pos,
+          op: IrBinOp::Le,
+          operand_ty: IrType::I64,
+          lhs: ms_local,
+          rhs: zero,
+        });
+        let timed_out_bb = self.new_block();
+        let run_bb = self.new_block();
+        let join_bb = self.new_block();
+        let res_local = self.new_local(ir_ty);
+
+        self.terminate(Terminator::Branch {
+          cond: non_pos,
+          then_bb: timed_out_bb,
+          else_bb: run_bb,
+        });
+
+        self.cur_bb = run_bb;
+        let t0 = self.new_local(IrType::I64);
+        self.emit(IrInst::HostCall {
+          dst: Some(t0),
+          op: HostOp::ClockMonotonicNs,
+          args: vec![],
+          aux_enum_id: None,
+          aux_struct_id: None,
+        });
+        let async_dict = self.get_effect_dict("Async");
+        self.emit(IrInst::EffectCall {
+          dst: None,
+          dict: async_dict,
+          op_idx: 0,
+          args: vec![],
+          arg_tys: vec![],
+          ret_ty: IrType::Unit,
+        });
+        let body_val = self.lower_block(body);
+        let t1 = self.new_local(IrType::I64);
+        self.emit(IrInst::HostCall {
+          dst: Some(t1),
+          op: HostOp::ClockMonotonicNs,
+          args: vec![],
+          aux_enum_id: None,
+          aux_struct_id: None,
+        });
+        let diff_ns = self.new_local(IrType::I64);
+        self.emit(IrInst::BinOp {
+          dst: diff_ns,
+          op: IrBinOp::Sub,
+          operand_ty: IrType::I64,
+          lhs: t1,
+          rhs: t0,
+        });
+        let million = self.new_local(IrType::I64);
+        self.emit(IrInst::ConstI64 {
+          dst: million,
+          val: 1_000_000,
+        });
+        let elapsed_ms = self.new_local(IrType::I64);
+        self.emit(IrInst::BinOp {
+          dst: elapsed_ms,
+          op: IrBinOp::Div,
+          operand_ty: IrType::I64,
+          lhs: diff_ns,
+          rhs: million,
+        });
+        let exceeded = self.new_local(IrType::Bool);
+        self.emit(IrInst::BinOp {
+          dst: exceeded,
+          op: IrBinOp::Gt,
+          operand_ty: IrType::I64,
+          lhs: elapsed_ms,
+          rhs: ms_local,
+        });
+        let ok_bb = self.new_block();
+        self.terminate(Terminator::Branch {
+          cond: exceeded,
+          then_bb: timed_out_bb,
+          else_bb: ok_bb,
+        });
+
+        self.cur_bb = ok_bb;
+        let inner_ir = self.module.lower_ty(&body.ty);
+        let payloads = if inner_ir == IrType::Unit {
+          vec![]
+        } else {
+          vec![body_val.unwrap_or_else(|| self.new_local(inner_ir))]
+        };
+        self.emit(IrInst::EnumNew {
+          dst: res_local,
+          enum_id: opt_eid,
+          tag: OPTION_TAG_SOME,
+          payloads,
+        });
+        self.terminate(Terminator::Jump { target: join_bb });
+
+        self.cur_bb = timed_out_bb;
+        self.emit(IrInst::EnumNew {
+          dst: res_local,
+          enum_id: opt_eid,
+          tag: OPTION_TAG_NONE,
+          payloads: vec![],
+        });
+        self.terminate(Terminator::Jump { target: join_bb });
+
+        self.cur_bb = join_bb;
+        Some(res_local)
+      }
+      TypedExprKind::AsyncOffload { task_fn, body } => {
+        if let Some(fid) = task_fn {
+          let meta = self.module.fn_effect_metas.get(fid.0).cloned();
+          let thunk = meta.as_ref().and_then(|m| self.module.synthesize_host_task_thunk(FuncId(fid.0 as u32), ir_ty, m));
+          if let Some(tf) = thunk {
+            let dst = if ir_ty == IrType::Unit { None } else { Some(self.new_local(ir_ty)) };
+            self.emit(IrInst::AsyncOffloadCall {
+              dst,
+              body_fn: tf,
+              env_ptr: None,
+              ret_ty: ir_ty,
+            });
+            dst
+          } else {
+            self.lower_call_with_effects(FuncId(fid.0 as u32), vec![], ir_ty)
+          }
+        } else if let Some(b) = body {
+          let async_dict = self.get_effect_dict("Async");
+          self.emit(IrInst::EffectCall {
+            dst: None,
+            dict: async_dict,
+            op_idx: 0,
+            args: vec![],
+            arg_tys: vec![],
+            ret_ty: IrType::Unit,
+          });
+          self.lower_block(b)
+        } else {
+          None
+        }
+      }
+      TypedExprKind::FfiWithCStr { s, ptr_param, body } => {
+        let s_local = self.lower_expr(s).expect("Ffi.with_c_str string");
+        let cstr_ptr = self.new_local(IrType::RawPtr);
+        self.emit(IrInst::FfiStrToCStr {
+          dst: cstr_ptr,
+          s: s_local,
+        });
+        self.push_scope();
+        self.bind_var(ptr_param.clone(), cstr_ptr);
+        let res = self.lower_block(body);
+        self.pop_scope();
+        self.emit(IrInst::FfiFreeCStr { ptr: cstr_ptr });
+        res
+      }
+      TypedExprKind::FfiWithSlice {
+        vec,
+        ptr_param,
+        len_param,
+        body,
+        ..
+      } => {
+        let vec_local = self.lower_expr(vec).expect("Ffi.with_slice vec");
+        let data_ptr = self.new_local(IrType::RawPtr);
+        self.emit(IrInst::FfiVecDataPtr {
+          dst: data_ptr,
+          vec: vec_local,
+        });
+        let len_local = self.new_local(IrType::I64);
+        self.emit(IrInst::VecLen {
+          dst: len_local,
+          vec: vec_local,
+        });
+        self.push_scope();
+        self.bind_var(ptr_param.clone(), data_ptr);
+        self.bind_var(len_param.clone(), len_local);
+        let res = self.lower_block(body);
+        self.pop_scope();
+        res
+      }
+      TypedExprKind::FfiOutPtr { elem_ty } => {
+        let eir = self.module.lower_ty(elem_ty);
+        let dst = self.new_local(IrType::OutBufPtr);
+        self.emit(IrInst::FfiOutPtr { dst, elem_ty: eir });
+        Some(dst)
+      }
+      TypedExprKind::FfiReadOut { buf, elem_ty } => {
+        let buf_local = self.lower_expr(buf).expect("Ffi.read_out buf");
+        let eir = self.module.lower_ty(elem_ty);
+        let dst = self.new_local(eir);
+        self.emit(IrInst::FfiReadOut {
+          dst,
+          buf: buf_local,
+          elem_ty: eir,
+        });
+        Some(dst)
+      }
+      TypedExprKind::FfiManage { raw_ptr, free_extern_id } => {
+        let raw_local = self.lower_expr(raw_ptr).expect("Ffi.manage raw_ptr");
+        let dst = self.new_local(IrType::ManagedPtr);
+        self.emit(IrInst::FfiManage {
+          dst,
+          raw_ptr: raw_local,
+          free_extern_idx: free_extern_id.0 as u32,
+        });
+        Some(dst)
+      }
+      TypedExprKind::FfiManagedRaw { managed } => {
+        let m_local = self.lower_expr(managed).expect("Ffi.managed_raw");
+        let dst = self.new_local(IrType::RawPtr);
+        self.emit(IrInst::FfiManagedRaw { dst, managed: m_local });
+        Some(dst)
+      }
+      TypedExprKind::FfiPtrIsNull { ptr } => {
+        let p_local = self.lower_expr(ptr).expect("Ffi.ptr_is_null");
+        let dst = self.new_local(IrType::Bool);
+        self.emit(IrInst::FfiPtrIsNull { dst, ptr: p_local });
+        Some(dst)
+      }
+      TypedExprKind::StepContinue(inner) => {
+        let eid = match ir_ty {
+          IrType::EnumPtr(id) | IrType::EnumScalar(id) => id,
+          _ => unreachable!("Step lowers to EnumPtr or EnumScalar"),
+        };
+        let val = self.lower_expr(inner).unwrap_or_else(|| self.new_local(IrType::Unit));
+        let dst = self.new_local(ir_ty);
+        self.emit(IrInst::EnumNew {
+          dst,
+          enum_id: eid,
+          tag: STEP_TAG_CONTINUE,
+          payloads: vec![val],
+        });
+        Some(dst)
+      }
+      TypedExprKind::StepStop(inner) => {
+        let eid = match ir_ty {
+          IrType::EnumPtr(id) | IrType::EnumScalar(id) => id,
+          _ => unreachable!("Step lowers to EnumPtr or EnumScalar"),
+        };
+        let val = self.lower_expr(inner).unwrap_or_else(|| self.new_local(IrType::Unit));
+        let dst = self.new_local(ir_ty);
+        self.emit(IrInst::EnumNew {
+          dst,
+          enum_id: eid,
+          tag: STEP_TAG_STOP,
+          payloads: vec![val],
+        });
+        Some(dst)
+      }
+      TypedExprKind::Convert { expr: inner } => {
+        let src_ir_ty = self.module.lower_ty(&inner.ty);
+        let src_opt = self.lower_expr(inner);
+        match (src_ir_ty, ir_ty) {
+          (_, IrType::Unit) => None,
+          (IrType::Unit, IrType::StructPtr(dst_sid)) => {
+            let dst = self.new_local(ir_ty);
+            self.emit(IrInst::StructNew {
+              dst,
+              struct_id: dst_sid,
+              fields: vec![],
+            });
+            Some(dst)
+          }
+          (IrType::StructPtr(_), IrType::StructPtr(_)) => {
+            let src = src_opt.expect("struct ptr");
+            let dst = self.new_local(ir_ty);
+            self.emit(IrInst::Convert { dst, src });
+            Some(dst)
+          }
+          (IrType::StructPtr(src_sid), _) => {
+            let src = src_opt.expect("struct ptr");
+            let dst = self.new_local(ir_ty);
+            self.emit(IrInst::StructGet {
+              dst,
+              base: src,
+              struct_id: src_sid,
+              field_idx: 0,
+            });
+            Some(dst)
+          }
+          (_, IrType::StructPtr(dst_sid)) => {
+            let src = src_opt.expect("scalar src");
+            let dst = self.new_local(ir_ty);
+            self.emit(IrInst::StructNew {
+              dst,
+              struct_id: dst_sid,
+              fields: vec![src],
+            });
+            Some(dst)
+          }
+          _ => {
+            let src = src_opt.expect("convert src");
+            let dst = self.new_local(ir_ty);
+            self.emit(IrInst::Convert { dst, src });
+            Some(dst)
+          }
+        }
+      }
+      TypedExprKind::Widen { expr: inner } => {
+        let from_ty = self.module.lower_ty(&inner.ty);
+        let src = self.lower_expr(inner).expect("widen operand");
+        let dst = self.new_local(ir_ty);
+        self.emit(IrInst::Widen {
+          dst,
+          src,
+          from_ty,
+          to_ty: ir_ty,
+        });
+        Some(dst)
+      }
+      TypedExprKind::Narrow { expr: inner } => {
+        let from_ty = self.module.lower_ty(&inner.ty);
+        let Ty::Option(ref target_ty) = expr.ty else {
+          unreachable!("narrow always produces Option[T]");
+        };
+        let to_ty = self.module.lower_ty(target_ty);
+        let opt_eid = match ir_ty {
+          IrType::EnumPtr(id) | IrType::EnumScalar(id) => id,
+          _ => unreachable!("Option[T] lowers to enum"),
+        };
+        let src = self.lower_expr(inner).expect("narrow operand");
+        let dst = self.new_local(ir_ty);
+        self.lower_checked_narrow(src, from_ty, to_ty, opt_eid, dst);
+        Some(dst)
+      }
+      TypedExprKind::Cast {
+        expr: inner,
+        from_ty,
+        to_ty,
+      } => {
+        let f_ir = self.module.lower_ty(from_ty);
+        let t_ir = self.module.lower_ty(to_ty);
+        let src = self.lower_expr(inner).expect("cast operand");
+        if f_ir == t_ir {
+          return Some(src);
+        }
+        let dst = self.new_local(t_ir);
+        self.emit(IrInst::IntCast {
+          dst,
+          src,
+          from_ty: f_ir,
+          to_ty: t_ir,
+        });
+        Some(dst)
+      }
+      TypedExprKind::Unary { op, operand } => {
+        let op_ty = self.module.lower_ty(&operand.ty);
+        let src = self.lower_expr(operand).expect("unary operand has non-unit type");
+        let dst = self.new_local(ir_ty);
+        let ir_op = match op {
+          UnaryOp::Neg => IrUnOp::Neg,
+          UnaryOp::Not => IrUnOp::Not,
+          UnaryOp::BitNot => IrUnOp::BitNot,
+        };
+        self.emit(IrInst::UnOp {
+          dst,
+          op: ir_op,
+          operand_ty: op_ty,
+          operand: src,
+        });
+        Some(dst)
+      }
+      TypedExprKind::Binary { op, lhs, rhs } => match op {
+        BinaryOp::And => {
+          let dst = self.new_local(IrType::Bool);
+          let lhs_val = self.lower_expr(lhs).expect("bool lhs");
+          let rhs_bb = self.new_block();
+          let false_bb = self.new_block();
+          let join_bb = self.new_block();
+          self.terminate(Terminator::Branch {
+            cond: lhs_val,
+            then_bb: rhs_bb,
+            else_bb: false_bb,
+          });
+
+          self.cur_bb = rhs_bb;
+          let rhs_val = self.lower_expr(rhs).expect("bool rhs");
+          self.emit(IrInst::Copy { dst, src: rhs_val });
+          self.terminate(Terminator::Jump { target: join_bb });
+
+          self.cur_bb = false_bb;
+          self.emit(IrInst::ConstBool { dst, val: false });
+          self.terminate(Terminator::Jump { target: join_bb });
+
+          self.cur_bb = join_bb;
+          Some(dst)
+        }
+        BinaryOp::Or => {
+          let dst = self.new_local(IrType::Bool);
+          let lhs_val = self.lower_expr(lhs).expect("bool lhs");
+          let true_bb = self.new_block();
+          let rhs_bb = self.new_block();
+          let join_bb = self.new_block();
+          self.terminate(Terminator::Branch {
+            cond: lhs_val,
+            then_bb: true_bb,
+            else_bb: rhs_bb,
+          });
+
+          self.cur_bb = true_bb;
+          self.emit(IrInst::ConstBool { dst, val: true });
+          self.terminate(Terminator::Jump { target: join_bb });
+
+          self.cur_bb = rhs_bb;
+          let rhs_val = self.lower_expr(rhs).expect("bool rhs");
+          self.emit(IrInst::Copy { dst, src: rhs_val });
+          self.terminate(Terminator::Jump { target: join_bb });
+
+          self.cur_bb = join_bb;
+          Some(dst)
+        }
+        _ => {
+          let op_ty = self.module.lower_ty(&lhs.ty);
+          let l = self.lower_expr(lhs).expect("binary lhs");
+          let r = self.lower_expr(rhs).expect("binary rhs");
+          let dst = self.new_local(ir_ty);
+          let is_u = op_ty.is_unsigned_int();
+          let ir_op = match op {
+            BinaryOp::Add => IrBinOp::Add,
+            BinaryOp::Sub => IrBinOp::Sub,
+            BinaryOp::Mul => IrBinOp::Mul,
+            BinaryOp::Div => {
+              if is_u {
+                IrBinOp::Udiv
+              } else {
+                IrBinOp::Div
+              }
+            }
+            BinaryOp::Rem => {
+              if is_u {
+                IrBinOp::Urem
+              } else {
+                IrBinOp::Rem
+              }
+            }
+            BinaryOp::BitAnd => IrBinOp::BitAnd,
+            BinaryOp::BitXor => IrBinOp::BitXor,
+            BinaryOp::BitOr => IrBinOp::BitOr,
+            BinaryOp::Shl => IrBinOp::Shl,
+            BinaryOp::Shr => {
+              if is_u {
+                IrBinOp::Lshr
+              } else {
+                IrBinOp::Shr
+              }
+            }
+            BinaryOp::Eq => IrBinOp::Eq,
+            BinaryOp::Ne => IrBinOp::Ne,
+            BinaryOp::Lt => {
+              if is_u {
+                IrBinOp::Ult
+              } else {
+                IrBinOp::Lt
+              }
+            }
+            BinaryOp::Le => {
+              if is_u {
+                IrBinOp::Ule
+              } else {
+                IrBinOp::Le
+              }
+            }
+            BinaryOp::Gt => {
+              if is_u {
+                IrBinOp::Ugt
+              } else {
+                IrBinOp::Gt
+              }
+            }
+            BinaryOp::Ge => {
+              if is_u {
+                IrBinOp::Uge
+              } else {
+                IrBinOp::Ge
+              }
+            }
+            BinaryOp::And | BinaryOp::Or => unreachable!(),
+          };
+          self.emit(IrInst::BinOp {
+            dst,
+            op: ir_op,
+            operand_ty: op_ty,
+            lhs: l,
+            rhs: r,
+          });
+          Some(dst)
+        }
+      },
+      TypedExprKind::Call { func, args } => {
+        let mut arg_locals = Vec::with_capacity(args.len());
+        for a in args {
+          if let Some(l) = self.lower_expr(a) {
+            arg_locals.push(l);
+          }
+        }
+        self.lower_call_with_effects(FuncId(func.0 as u32), arg_locals, ir_ty)
+      }
+      TypedExprKind::TraitMethodCall {
+        impl_id,
+        method_idx,
+        args,
+        ..
+      } => {
+        let dict = self.new_local(IrType::DictPtr);
+        self.emit(IrInst::DictNew {
+          dst: dict,
+          dict_id: DictId(impl_id.0 as u32),
+        });
+        let mut arg_locals = Vec::with_capacity(args.len());
+        let mut arg_tys = Vec::with_capacity(args.len());
+        for a in args {
+          let aty = self.module.lower_ty(&a.ty);
+          if let Some(l) = self.lower_expr(a) {
+            arg_locals.push(l);
+            arg_tys.push(aty);
+          }
+        }
+        let dst = if ir_ty == IrType::Unit { None } else { Some(self.new_local(ir_ty)) };
+        self.emit(IrInst::DictCall {
+          dst,
+          dict,
+          method_idx: *method_idx,
+          args: arg_locals,
+          arg_tys,
+          ret_ty: ir_ty,
+        });
+        dst
+      }
+      TypedExprKind::IterableToVec { impl_id, source, .. } => {
+        let dict = self.new_local(IrType::DictPtr);
+        self.emit(IrInst::DictNew {
+          dst: dict,
+          dict_id: DictId(impl_id.0 as u32),
+        });
+        let src_ty = self.module.lower_ty(&source.ty);
+        let src_l = self.lower_expr(source).expect("iterable source");
+        let dst = self.new_local(IrType::VecPtr);
+        self.emit(IrInst::DictCall {
+          dst: Some(dst),
+          dict,
+          method_idx: 0,
+          args: vec![src_l],
+          arg_tys: vec![src_ty],
+          ret_ty: IrType::VecPtr,
+        });
+        Some(dst)
+      }
+      TypedExprKind::FromIterFromVec { impl_id, vec, .. } => {
+        let dict = self.new_local(IrType::DictPtr);
+        self.emit(IrInst::DictNew {
+          dst: dict,
+          dict_id: DictId(impl_id.0 as u32),
+        });
+        let vec_l = self.lower_expr(vec).expect("from_iter vec");
+        let dst = if ir_ty == IrType::Unit { None } else { Some(self.new_local(ir_ty)) };
+        self.emit(IrInst::DictCall {
+          dst,
+          dict,
+          method_idx: 0,
+          args: vec![vec_l],
+          arg_tys: vec![IrType::VecPtr],
+          ret_ty: ir_ty,
+        });
+        dst
+      }
+      TypedExprKind::IntrinsicCall { op, args } => self.lower_intrinsic(*op, args, &expr.ty, ir_ty),
+      TypedExprKind::Traversal(trav) => self.lower_traversal(expr, trav, &expr.ty, ir_ty),
+      TypedExprKind::FieldAccess {
+        base,
+        type_id,
+        field_idx,
+      } => {
+        if let TypedExprKind::Var(vname) = &base.kind
+          && let Some((_, fls)) = self.lookup_scalar_struct(vname)
+          && let Some(&fl) = fls.get(*field_idx)
+        {
+          if ir_ty == IrType::Unit {
+            return None;
+          }
+          let dst = self.new_local(ir_ty);
+          self.emit(IrInst::Copy { dst, src: fl });
+          return Some(dst);
+        }
+        let base_local = self.lower_expr(base).expect("struct base");
+        if ir_ty == IrType::Unit {
+          return None;
+        }
+        let dst = self.new_local(ir_ty);
+        self.emit(IrInst::StructGet {
+          dst,
+          base: base_local,
+          struct_id: StructId(type_id.0 as u32),
+          field_idx: *field_idx,
+        });
+        Some(dst)
+      }
+      TypedExprKind::TupleIndex { base, index } => {
+        if let TypedExprKind::Var(vname) = &base.kind
+          && let Some((_, fls)) = self.lookup_scalar_struct(vname)
+          && let Some(&fl) = fls.get(*index)
+        {
+          if ir_ty == IrType::Unit {
+            return None;
+          }
+          let dst = self.new_local(ir_ty);
+          self.emit(IrInst::Copy { dst, src: fl });
+          return Some(dst);
+        }
+        let base_ty = self.module.lower_ty(&base.ty);
+        let base_local = self.lower_expr(base).expect("tuple base");
+        if ir_ty == IrType::Unit {
+          return None;
+        }
+        let IrType::StructPtr(sid) = base_ty else {
+          return None;
+        };
+        let dst = self.new_local(ir_ty);
+        self.emit(IrInst::StructGet {
+          dst,
+          base: base_local,
+          struct_id: sid,
+          field_idx: *index,
+        });
+        Some(dst)
+      }
+      TypedExprKind::If {
+        cond,
+        then_branch,
+        else_branch,
+      } => {
+        let cond_val = self.lower_expr(cond).expect("if condition");
+        let then_bb = self.new_block();
+        let else_bb = self.new_block();
+        let join_bb = self.new_block();
+        let dst = if ir_ty == IrType::Unit { None } else { Some(self.new_local(ir_ty)) };
+
+        self.terminate(Terminator::Branch {
+          cond: cond_val,
+          then_bb,
+          else_bb,
+        });
+
+        self.cur_bb = then_bb;
+        if let (Some(d), Some(v)) = (dst, self.lower_block(then_branch)) {
+          self.emit(IrInst::Copy { dst: d, src: v });
+        }
+        self.terminate(Terminator::Jump { target: join_bb });
+
+        self.cur_bb = else_bb;
+        if let (Some(d), Some(v)) = (dst, self.lower_expr(else_branch)) {
+          self.emit(IrInst::Copy { dst: d, src: v });
+        }
+        self.terminate(Terminator::Jump { target: join_bb });
+
+        self.cur_bb = join_bb;
+        dst
+      }
+      TypedExprKind::Match { scrutinee, arms } => {
+        let scrut_ty = self.module.lower_ty(&scrutinee.ty);
+        let scrut_val = self.lower_expr(scrutinee);
+        let dst = if ir_ty == IrType::Unit { None } else { Some(self.new_local(ir_ty)) };
+        let join_bb = self.new_block();
+
+        for arm in arms {
+          let body_bb = self.new_block();
+          let next_arm_bb = self.new_block();
+
+          self.push_scope();
+          self.lower_pattern_test(&arm.pattern, scrut_val, scrut_ty, body_bb, next_arm_bb);
+
+          self.cur_bb = body_bb;
+          if let (Some(d), Some(v)) = (dst, self.lower_expr(&arm.body)) {
+            self.emit(IrInst::Copy { dst: d, src: v });
+          }
+          self.terminate(Terminator::Jump { target: join_bb });
+          self.pop_scope();
+
+          self.cur_bb = next_arm_bb;
+        }
+
+        self.terminate_trap("unreachable match branch");
+        self.cur_bb = join_bb;
+        dst
+      }
+      TypedExprKind::Block(b) => self.lower_block(b),
+    }
+  }
+
+  fn lower_intrinsic(&mut self, op: IntrinsicOp, args: &[TypedExpr], res_ty: &Ty, ir_ty: IrType) -> Option<LocalId> {
+    let extract_enum_id = |ty: IrType| match ty {
+      IrType::EnumPtr(id) | IrType::EnumScalar(id) => id,
+      _ => unreachable!("expected Option/Step enum IR type"),
+    };
+
+    match op {
+      // ===== Array[T, N] =====
+      IntrinsicOp::ArrayLen(n) => {
+        let _ = self.lower_expr(&args[0]);
+        let dst = self.new_local(IrType::Usize);
+        self.emit(IrInst::ConstUsize { dst, val: n as u64 });
+        Some(dst)
+      }
+      IntrinsicOp::ArrayGetConst(idx) => {
+        let base_ty = self.module.lower_ty(&args[0].ty);
+        let base = self.lower_expr(&args[0]).expect("array base");
+        let IrType::InlineArray(layout_id) = base_ty else {
+          unreachable!("ArrayGetConst base must be InlineArray");
+        };
+        let dst = self.new_local(ir_ty);
+        self.emit(IrInst::InlineArrayGetConst {
+          dst,
+          base,
+          layout_id,
+          idx: idx as u32,
+        });
+        Some(dst)
+      }
+      IntrinsicOp::ArrayGetDyn => {
+        let base_ty = self.module.lower_ty(&args[0].ty);
+        let base = self.lower_expr(&args[0]).expect("array base");
+        let idx_ty = self.module.lower_ty(&args[1].ty);
+        let idx = self.lower_expr(&args[1]).expect("array idx");
+        let IrType::InlineArray(layout_id) = base_ty else {
+          unreachable!("ArrayGetDyn base must be InlineArray");
+        };
+        let dst = self.new_local(ir_ty);
+        self.emit(IrInst::InlineArrayGetDyn {
+          dst,
+          base,
+          layout_id,
+          index: idx,
+          index_ty: idx_ty,
+        });
+        Some(dst)
+      }
+      IntrinsicOp::ArraySet => {
+        let base = self.lower_expr(&args[0]).expect("array base");
+        let idx_ty = self.module.lower_ty(&args[1].ty);
+        let idx = self.lower_expr(&args[1]).expect("array idx");
+        let val = self.lower_expr(&args[2]).expect("array val");
+        let IrType::InlineArray(layout_id) = ir_ty else {
+          unreachable!("ArraySet result is InlineArray");
+        };
+        let dst = self.new_local(ir_ty);
+        self.emit(IrInst::InlineArraySet {
+          dst,
+          base,
+          layout_id,
+          index: idx,
+          index_ty: idx_ty,
+          value: val,
+        });
+        Some(dst)
+      }
+      IntrinsicOp::ArrayFromVec(n) => {
+        let vec = self.lower_expr(&args[0]).expect("vec");
+        let elem_ir = match &args[0].ty {
+          Ty::Vec(t) => self.module.lower_ty(t),
+          _ => IrType::I64,
+        };
+        let layout_id = self.module.intern_inline_array(elem_ir, n as u32);
+        let opt_enum_id = extract_enum_id(ir_ty);
+        let dst = self.new_local(ir_ty);
+        self.emit(IrInst::InlineArrayFromVec {
+          dst,
+          vec,
+          layout_id,
+          opt_enum_id,
+        });
+        Some(dst)
+      }
+
+      // ===== Vec[T] =====
+      IntrinsicOp::VecNew | IntrinsicOp::ArenaNew => {
+        let elem_ty = match res_ty {
+          Ty::Vec(t) | Ty::Arena(t) => self.module.lower_ty(t),
+          _ => IrType::I64,
+        };
+        let dst = self.new_local(IrType::VecPtr);
+        self.emit(IrInst::VecNew { dst, elem_ty });
+        Some(dst)
+      }
+      IntrinsicOp::VecFromArray(_) => {
+        let arr_ty = self.module.lower_ty(&args[0].ty);
+        let arr = self.lower_expr(&args[0]).expect("arr");
+        let IrType::InlineArray(layout_id) = arr_ty else {
+          unreachable!("VecFromArray expects InlineArray");
+        };
+        let dst = self.new_local(IrType::VecPtr);
+        self.emit(IrInst::VecFromInlineArray { dst, arr, layout_id });
+        Some(dst)
+      }
+      IntrinsicOp::VecLen | IntrinsicOp::ArenaLen | IntrinsicOp::NonEmptyLen => {
+        let vec = self.lower_expr(&args[0]).expect("vec");
+        let dst = self.new_local(IrType::Usize);
+        self.emit(IrInst::VecLen { dst, vec });
+        Some(dst)
+      }
+      IntrinsicOp::VecGet | IntrinsicOp::NonEmptyGet => {
+        let vec = self.lower_expr(&args[0]).expect("vec");
+        let idx_ty = self.module.lower_ty(&args[1].ty);
+        let idx = self.lower_expr(&args[1]).expect("idx");
+        let elem_ty = match res_ty {
+          Ty::Option(t) => self.module.lower_ty(t),
+          _ => IrType::I64,
+        };
+        let opt_enum_id = extract_enum_id(ir_ty);
+        let dst = self.new_local(ir_ty);
+        self.emit(IrInst::VecGetOpt {
+          dst,
+          vec,
+          index: idx,
+          index_ty: idx_ty,
+          elem_ty,
+          opt_enum_id,
+        });
+        Some(dst)
+      }
+      IntrinsicOp::VecPush | IntrinsicOp::NonEmptyPush => {
+        let vec = self.lower_expr(&args[0]).expect("vec");
+        let elem_ty = self.module.lower_ty(&args[1].ty);
+        let val = self.lower_expr(&args[1]).expect("val");
+        let dst = self.new_local(IrType::VecPtr);
+        self.emit(IrInst::VecPush { dst, vec, val, elem_ty });
+        Some(dst)
+      }
+      IntrinsicOp::VecSet | IntrinsicOp::ArenaSet => {
+        let vec = self.lower_expr(&args[0]).expect("vec");
+        let idx_ty = self.module.lower_ty(&args[1].ty);
+        let idx = self.lower_expr(&args[1]).expect("idx");
+        let elem_ty = self.module.lower_ty(&args[2].ty);
+        let val = self.lower_expr(&args[2]).expect("val");
+        let dst = self.new_local(IrType::VecPtr);
+        self.emit(IrInst::VecSet {
+          dst,
+          vec,
+          index: idx,
+          index_ty: idx_ty,
+          val,
+          elem_ty,
+        });
+        Some(dst)
+      }
+      IntrinsicOp::VecPop => {
+        let vec = self.lower_expr(&args[0]).expect("vec");
+        let (elem_ty, opt_enum_id) = match res_ty {
+          Ty::Tuple(ts) => {
+            let opt_ir = self.module.lower_ty(&ts[1]);
+            let elem = match &ts[1] {
+              Ty::Option(e) => self.module.lower_ty(e),
+              _ => IrType::I64,
+            };
+            (elem, extract_enum_id(opt_ir))
+          }
+          _ => unreachable!("Vec.pop returns (Vec[T], Option[T])"),
+        };
+        let IrType::StructPtr(tuple_sid) = ir_ty else {
+          unreachable!("Vec.pop returns StructPtr tuple");
+        };
+        let dst = self.new_local(ir_ty);
+        self.emit(IrInst::VecPop {
+          dst,
+          vec,
+          elem_ty,
+          tuple_sid,
+          opt_enum_id,
+        });
+        Some(dst)
+      }
+
+      // ===== Slice[T] =====
+      IntrinsicOp::SliceFromVec => {
+        let vec = self.lower_expr(&args[0]).expect("Vec.slice vec");
+        let start = self.lower_expr(&args[1]).expect("Vec.slice start");
+        let end = self.lower_expr(&args[2]).expect("Vec.slice end");
+        let dst = self.new_local(IrType::SlicePtr);
+        self.emit(IrInst::SliceFromVec { dst, vec, start, end });
+        Some(dst)
+      }
+      IntrinsicOp::SliceFromSlice => {
+        let slice = self.lower_expr(&args[0]).expect("Slice.slice slice");
+        let start = self.lower_expr(&args[1]).expect("Slice.slice start");
+        let end = self.lower_expr(&args[2]).expect("Slice.slice end");
+        let dst = self.new_local(IrType::SlicePtr);
+        self.emit(IrInst::SliceFromSlice { dst, slice, start, end });
+        Some(dst)
+      }
+      IntrinsicOp::SliceLen => {
+        let slice = self.lower_expr(&args[0]).expect("Slice.len slice");
+        let dst = self.new_local(IrType::Usize);
+        self.emit(IrInst::SliceLen { dst, slice });
+        Some(dst)
+      }
+      IntrinsicOp::SliceGet => {
+        let slice = self.lower_expr(&args[0]).expect("Slice.get slice");
+        let index = self.lower_expr(&args[1]).expect("Slice.get index");
+        let index_ty = self.module.lower_ty(&args[1].ty);
+        let elem_ty = match &args[0].ty {
+          Ty::Slice(e) => self.module.lower_ty(e),
+          _ => IrType::I64,
+        };
+        let opt_enum_id = extract_enum_id(ir_ty);
+        let dst = self.new_local(ir_ty);
+        self.emit(IrInst::SliceGetOpt {
+          dst,
+          slice,
+          index,
+          index_ty,
+          elem_ty,
+          opt_enum_id,
+        });
+        Some(dst)
+      }
+      IntrinsicOp::SliceToVec => {
+        let slice = self.lower_expr(&args[0]).expect("Slice.to_vec slice");
+        let elem_ty = match &args[0].ty {
+          Ty::Slice(e) => self.module.lower_ty(e),
+          _ => IrType::I64,
+        };
+        let dst = self.new_local(IrType::VecPtr);
+        self.emit(IrInst::SliceToVec { dst, slice, elem_ty });
+        Some(dst)
+      }
+
+      // ===== Arena[T] + Id[T] =====
+      IntrinsicOp::ArenaAlloc => {
+        let arena = self.lower_expr(&args[0]).expect("arena");
+        let elem_ty = self.module.lower_ty(&args[1].ty);
+        let val = self.lower_expr(&args[1]).expect("val");
+        let id_local = self.new_local(IrType::I64);
+        self.emit(IrInst::VecLen {
+          dst: id_local,
+          vec: arena,
+        });
+        let new_arena = self.new_local(IrType::VecPtr);
+        self.emit(IrInst::VecPush {
+          dst: new_arena,
+          vec: arena,
+          val,
+          elem_ty,
+        });
+        let IrType::StructPtr(tuple_sid) = ir_ty else {
+          unreachable!("Arena.alloc returns tuple");
+        };
+        let dst = self.new_local(ir_ty);
+        self.emit(IrInst::StructNew {
+          dst,
+          struct_id: tuple_sid,
+          fields: vec![new_arena, id_local],
+        });
+        Some(dst)
+      }
+      IntrinsicOp::ArenaGet => {
+        let arena = self.lower_expr(&args[0]).expect("arena");
+        let id = self.lower_expr(&args[1]).expect("id");
+        let dst = self.new_local(ir_ty);
+        self.emit(IrInst::VecGetRaw {
+          dst,
+          vec: arena,
+          index: id,
+          index_ty: IrType::I64,
+          elem_ty: ir_ty,
+        });
+        Some(dst)
+      }
+
+      // ===== NonEmpty[T] =====
+      IntrinsicOp::NonEmptyNew => {
+        let elem_ty = self.module.lower_ty(&args[0].ty);
+        let head = self.lower_expr(&args[0]).expect("head");
+        let tail = self.lower_expr(&args[1]).expect("tail");
+        let out = self.new_local(IrType::VecPtr);
+        self.emit(IrInst::VecFromElems {
+          dst: out,
+          elem_ty,
+          elems: vec![head],
+        });
+        // Copy tail elements into `out` via loop
+        let len = self.new_local(IrType::I64);
+        self.emit(IrInst::VecLen { dst: len, vec: tail });
+        let idx = self.new_local(IrType::I64);
+        self.emit(IrInst::ConstI64 { dst: idx, val: 0 });
+        let cond_bb = self.new_block();
+        let body_bb = self.new_block();
+        let exit_bb = self.new_block();
+        self.terminate(Terminator::Jump { target: cond_bb });
+
+        self.cur_bb = cond_bb;
+        let cmp = self.new_local(IrType::Bool);
+        self.emit(IrInst::BinOp {
+          dst: cmp,
+          op: IrBinOp::Lt,
+          operand_ty: IrType::I64,
+          lhs: idx,
+          rhs: len,
+        });
+        self.terminate(Terminator::Branch {
+          cond: cmp,
+          then_bb: body_bb,
+          else_bb: exit_bb,
+        });
+
+        self.cur_bb = body_bb;
+        let el = self.new_local(elem_ty);
+        self.emit(IrInst::VecGetRaw {
+          dst: el,
+          vec: tail,
+          index: idx,
+          index_ty: IrType::I64,
+          elem_ty,
+        });
+        self.emit(IrInst::VecPush {
+          dst: out,
+          vec: out,
+          val: el,
+          elem_ty,
+        });
+        let one = self.new_local(IrType::I64);
+        self.emit(IrInst::ConstI64 { dst: one, val: 1 });
+        self.emit(IrInst::BinOp {
+          dst: idx,
+          op: IrBinOp::Add,
+          operand_ty: IrType::I64,
+          lhs: idx,
+          rhs: one,
+        });
+        self.terminate(Terminator::Jump { target: cond_bb });
+
+        self.cur_bb = exit_bb;
+        Some(out)
+      }
+      IntrinsicOp::NonEmptyFromVec => {
+        let vec = self.lower_expr(&args[0]).expect("vec");
+        let len = self.new_local(IrType::I64);
+        self.emit(IrInst::VecLen { dst: len, vec });
+        let zero = self.new_local(IrType::I64);
+        self.emit(IrInst::ConstI64 { dst: zero, val: 0 });
+        let non_empty = self.new_local(IrType::Bool);
+        self.emit(IrInst::BinOp {
+          dst: non_empty,
+          op: IrBinOp::Gt,
+          operand_ty: IrType::I64,
+          lhs: len,
+          rhs: zero,
+        });
+        let opt_eid = extract_enum_id(ir_ty);
+        let dst = self.new_local(ir_ty);
+        let some_bb = self.new_block();
+        let none_bb = self.new_block();
+        let join_bb = self.new_block();
+        self.terminate(Terminator::Branch {
+          cond: non_empty,
+          then_bb: some_bb,
+          else_bb: none_bb,
+        });
+        self.cur_bb = some_bb;
+        self.emit(IrInst::EnumNew {
+          dst,
+          enum_id: opt_eid,
+          tag: OPTION_TAG_SOME,
+          payloads: vec![vec],
+        });
+        self.terminate(Terminator::Jump { target: join_bb });
+        self.cur_bb = none_bb;
+        self.emit(IrInst::EnumNew {
+          dst,
+          enum_id: opt_eid,
+          tag: OPTION_TAG_NONE,
+          payloads: vec![],
+        });
+        self.terminate(Terminator::Jump { target: join_bb });
+        self.cur_bb = join_bb;
+        Some(dst)
+      }
+      IntrinsicOp::NonEmptyHead => {
+        let ne = self.lower_expr(&args[0]).expect("nonempty");
+        let zero = self.new_local(IrType::I64);
+        self.emit(IrInst::ConstI64 { dst: zero, val: 0 });
+        let dst = self.new_local(ir_ty);
+        self.emit(IrInst::VecGetRaw {
+          dst,
+          vec: ne,
+          index: zero,
+          index_ty: IrType::I64,
+          elem_ty: ir_ty,
+        });
+        Some(dst)
+      }
+
+      // ===== Deque[T] =====
+      IntrinsicOp::DequeNew => {
+        let elem_ty = match res_ty {
+          Ty::Deque(t) => self.module.lower_ty(t),
+          _ => IrType::I64,
+        };
+        let dst = self.new_local(IrType::DequePtr);
+        self.emit(IrInst::DequeNew { dst, elem_ty });
+        Some(dst)
+      }
+      IntrinsicOp::DequeLen => {
+        let deque = self.lower_expr(&args[0]).expect("deque");
+        let dst = self.new_local(IrType::Usize);
+        self.emit(IrInst::DequeLen { dst, deque });
+        Some(dst)
+      }
+      IntrinsicOp::DequePushBack | IntrinsicOp::DequePushFront => {
+        let deque = self.lower_expr(&args[0]).expect("deque");
+        let elem_ty = self.module.lower_ty(&args[1].ty);
+        let val = self.lower_expr(&args[1]).expect("val");
+        let dst = self.new_local(IrType::DequePtr);
+        self.emit(IrInst::DequePush {
+          dst,
+          deque,
+          val,
+          elem_ty,
+          front: op == IntrinsicOp::DequePushFront,
+        });
+        Some(dst)
+      }
+      IntrinsicOp::DequePopFront | IntrinsicOp::DequePopBack => {
+        let deque = self.lower_expr(&args[0]).expect("deque");
+        let (elem_ty, opt_enum_id) = match res_ty {
+          Ty::Tuple(ts) => {
+            let opt_ir = self.module.lower_ty(&ts[1]);
+            let elem = match &ts[1] {
+              Ty::Option(e) => self.module.lower_ty(e),
+              _ => IrType::I64,
+            };
+            (elem, extract_enum_id(opt_ir))
+          }
+          _ => unreachable!("Deque.pop returns tuple"),
+        };
+        let IrType::StructPtr(tuple_sid) = ir_ty else {
+          unreachable!("Deque.pop returns StructPtr");
+        };
+        let dst = self.new_local(ir_ty);
+        self.emit(IrInst::DequePop {
+          dst,
+          deque,
+          elem_ty,
+          front: op == IntrinsicOp::DequePopFront,
+          tuple_sid,
+          opt_enum_id,
+        });
+        Some(dst)
+      }
+      IntrinsicOp::DequeGet => {
+        let deque = self.lower_expr(&args[0]).expect("deque");
+        let index = self.lower_expr(&args[1]).expect("idx");
+        let elem_ty = match res_ty {
+          Ty::Option(t) => self.module.lower_ty(t),
+          _ => IrType::I64,
+        };
+        let opt_enum_id = extract_enum_id(ir_ty);
+        let dst = self.new_local(ir_ty);
+        self.emit(IrInst::DequeGetOpt {
+          dst,
+          deque,
+          index,
+          elem_ty,
+          opt_enum_id,
+        });
+        Some(dst)
+      }
+
+      // ===== String =====
+      IntrinsicOp::StringLen => {
+        let s = self.lower_expr(&args[0]).expect("string");
+        let dst = self.new_local(IrType::Usize);
+        self.emit(IrInst::StringLen { dst, s });
+        Some(dst)
+      }
+      IntrinsicOp::StringConcat => {
+        let a = self.lower_expr(&args[0]).expect("str a");
+        let b = self.lower_expr(&args[1]).expect("str b");
+        let dst = self.new_local(IrType::StringPtr);
+        self.emit(IrInst::StringConcat { dst, a, b });
+        Some(dst)
+      }
+      IntrinsicOp::StringEq => {
+        let a = self.lower_expr(&args[0]).expect("str a");
+        let b = self.lower_expr(&args[1]).expect("str b");
+        let dst = self.new_local(IrType::Bool);
+        self.emit(IrInst::StringEq { dst, a, b });
+        Some(dst)
+      }
+      IntrinsicOp::StringCmp => {
+        let a = self.lower_expr(&args[0]).expect("str a");
+        let b = self.lower_expr(&args[1]).expect("str b");
+        let dst = self.new_local(IrType::I64);
+        self.emit(IrInst::StringCmp { dst, a, b });
+        Some(dst)
+      }
+      IntrinsicOp::StringWithCapacity => {
+        let cap = self.lower_expr(&args[0]).expect("str cap");
+        let dst = self.new_local(IrType::StringPtr);
+        self.emit(IrInst::StringWithCapacity { dst, cap });
+        Some(dst)
+      }
+      IntrinsicOp::StringAppend => {
+        let base = self.lower_expr(&args[0]).expect("str base");
+        let suffix = self.lower_expr(&args[1]).expect("str suffix");
+        let dst = self.new_local(IrType::StringPtr);
+        self.emit(IrInst::StringAppend { dst, base, suffix });
+        Some(dst)
+      }
+      IntrinsicOp::StringPushChar => {
+        let base = self.lower_expr(&args[0]).expect("str base");
+        let ch = self.lower_expr(&args[1]).expect("str ch");
+        let dst = self.new_local(IrType::StringPtr);
+        self.emit(IrInst::StringPushChar { dst, base, ch });
+        Some(dst)
+      }
+      IntrinsicOp::StringJoin => {
+        let vec = self.lower_expr(&args[0]).expect("str join vec");
+        let sep = self.lower_expr(&args[1]).expect("str join sep");
+        let dst = self.new_local(IrType::StringPtr);
+        self.emit(IrInst::StringJoin { dst, vec, sep });
+        Some(dst)
+      }
+      IntrinsicOp::StringLines => {
+        let s = self.lower_expr(&args[0]).expect("str lines");
+        let dst = self.new_local(IrType::VecPtr);
+        self.emit(IrInst::StringLines { dst, s });
+        Some(dst)
+      }
+      IntrinsicOp::ShowI32
+      | IntrinsicOp::ShowI64
+      | IntrinsicOp::ShowU8
+      | IntrinsicOp::ShowU16
+      | IntrinsicOp::ShowU32
+      | IntrinsicOp::ShowU64
+      | IntrinsicOp::ShowUsize
+      | IntrinsicOp::ShowF32
+      | IntrinsicOp::ShowF64
+      | IntrinsicOp::ShowBool
+      | IntrinsicOp::ShowChar
+      | IntrinsicOp::ShowUnit => {
+        let val_ty = self.module.lower_ty(&args[0].ty);
+        let val = self.lower_expr(&args[0]).unwrap_or_else(|| {
+          let z = self.new_local(IrType::I32);
+          self.emit(IrInst::ConstI32 { dst: z, val: 0 });
+          z
+        });
+        let dst = self.new_local(IrType::StringPtr);
+        let is_char = op == IntrinsicOp::ShowChar;
+        self.emit(IrInst::ShowPrim {
+          dst,
+          val,
+          val_ty,
+          is_char,
+        });
+        Some(dst)
+      }
+      IntrinsicOp::HashI32
+      | IntrinsicOp::HashI64
+      | IntrinsicOp::HashU8
+      | IntrinsicOp::HashU16
+      | IntrinsicOp::HashU32
+      | IntrinsicOp::HashU64
+      | IntrinsicOp::HashUsize
+      | IntrinsicOp::HashBool
+      | IntrinsicOp::HashChar
+      | IntrinsicOp::HashString => {
+        let val_ty = self.module.lower_ty(&args[0].ty);
+        let val = self.lower_expr(&args[0]).expect("hash val");
+        let dst = self.new_local(IrType::U64);
+        self.emit(IrInst::HashPrim { dst, val, val_ty });
+        Some(dst)
+      }
+      IntrinsicOp::HashCombine => {
+        let h1 = self.lower_expr(&args[0]).expect("h1");
+        let h2 = self.lower_expr(&args[1]).expect("h2");
+        let dst = self.new_local(IrType::U64);
+        self.emit(IrInst::HashCombine { dst, h1, h2 });
+        Some(dst)
+      }
+      IntrinsicOp::FromStrI64
+      | IntrinsicOp::FromStrI32
+      | IntrinsicOp::FromStrU8
+      | IntrinsicOp::FromStrU16
+      | IntrinsicOp::FromStrU32
+      | IntrinsicOp::FromStrU64
+      | IntrinsicOp::FromStrUsize
+      | IntrinsicOp::FromStrBool => {
+        let s = self.lower_expr(&args[0]).expect("from_str s");
+        let target_ty = match op {
+          IntrinsicOp::FromStrI64 => IrType::I64,
+          IntrinsicOp::FromStrI32 => IrType::I32,
+          IntrinsicOp::FromStrU8 => IrType::U8,
+          IntrinsicOp::FromStrU16 => IrType::U16,
+          IntrinsicOp::FromStrU32 => IrType::U32,
+          IntrinsicOp::FromStrU64 => IrType::U64,
+          IntrinsicOp::FromStrUsize => IrType::Usize,
+          IntrinsicOp::FromStrBool => IrType::Bool,
+          _ => unreachable!(),
+        };
+        let opt_enum_id = extract_enum_id(ir_ty);
+        let dst = self.new_local(ir_ty);
+        self.emit(IrInst::FromStrPrim {
+          dst,
+          s,
+          target_ty,
+          opt_enum_id,
+        });
+        Some(dst)
+      }
+      IntrinsicOp::SaturatingSub => {
+        let op_ty = self.module.lower_ty(&args[0].ty);
+        let lhs = self.lower_expr(&args[0]).expect("saturating_sub lhs");
+        let rhs = self.lower_expr(&args[1]).expect("saturating_sub rhs");
+        let dst = self.new_local(op_ty);
+        self.emit(IrInst::SaturatingSub {
+          dst,
+          operand_ty: op_ty,
+          lhs,
+          rhs,
+        });
+        Some(dst)
+      }
+      IntrinsicOp::Assert => {
+        let cond = self.lower_expr(&args[0]).expect("assert cond");
+        self.emit(IrInst::Assert { cond });
+        None
+      }
+
+      // ===== Map[K, V] & Set[T] (Fixed-Seed Flat Hash / IndexMap) =====
+      IntrinsicOp::MapNew | IntrinsicOp::SetNew => {
+        let key_ty = match res_ty {
+          Ty::Map(k, _) | Ty::Set(k) => Some(k.as_ref()),
+          _ => None,
+        };
+        let key_is_str = matches!(key_ty, Some(Ty::String));
+        let (hash_fn, eq_fn) = match key_ty {
+          Some(k @ (Ty::Struct(_) | Ty::Enum(_))) => (
+            self.module.find_trait_method_fn("Hash", k, "hash"),
+            self.module.find_trait_method_fn("Eq", k, "eq"),
+          ),
+          _ => (None, None),
+        };
+        let dst = self.new_local(IrType::MapPtr);
+        self.emit(IrInst::MapNew {
+          dst,
+          key_is_str,
+          hash_fn,
+          eq_fn,
+        });
+        Some(dst)
+      }
+      IntrinsicOp::MapLen | IntrinsicOp::SetLen => {
+        let map = self.lower_expr(&args[0]).expect("map");
+        let dst = self.new_local(IrType::Usize);
+        self.emit(IrInst::MapLen { dst, map });
+        Some(dst)
+      }
+      IntrinsicOp::MapInsert => {
+        let map = self.lower_expr(&args[0]).expect("map");
+        let key_ty = self.module.lower_ty(&args[1].ty);
+        let key = self.lower_expr(&args[1]).expect("key");
+        let val_ty = self.module.lower_ty(&args[2].ty);
+        let val = self.lower_expr(&args[2]).unwrap_or_else(|| {
+          let z = self.new_local(IrType::I64);
+          self.emit(IrInst::ConstI64 { dst: z, val: 0 });
+          z
+        });
+        let dst = self.new_local(IrType::MapPtr);
+        self.emit(IrInst::MapInsert {
+          dst,
+          map,
+          key,
+          val,
+          key_ty,
+          val_ty,
+        });
+        Some(dst)
+      }
+      IntrinsicOp::SetInsert => {
+        let map = self.lower_expr(&args[0]).expect("set");
+        let key_ty = self.module.lower_ty(&args[1].ty);
+        let key = self.lower_expr(&args[1]).expect("elem");
+        let dummy_val = self.new_local(IrType::I64);
+        self.emit(IrInst::ConstI64 { dst: dummy_val, val: 1 });
+        let dst = self.new_local(IrType::MapPtr);
+        self.emit(IrInst::MapInsert {
+          dst,
+          map,
+          key,
+          val: dummy_val,
+          key_ty,
+          val_ty: IrType::I64,
+        });
+        Some(dst)
+      }
+      IntrinsicOp::MapGet => {
+        let map = self.lower_expr(&args[0]).expect("map");
+        let key_ty = self.module.lower_ty(&args[1].ty);
+        let key = self.lower_expr(&args[1]).expect("key");
+        let val_ty = match res_ty {
+          Ty::Option(v) => self.module.lower_ty(v),
+          _ => IrType::I64,
+        };
+        let opt_enum_id = extract_enum_id(ir_ty);
+        let dst = self.new_local(ir_ty);
+        self.emit(IrInst::MapGet {
+          dst,
+          map,
+          key,
+          key_ty,
+          val_ty,
+          opt_enum_id,
+        });
+        Some(dst)
+      }
+      IntrinsicOp::MapContains | IntrinsicOp::SetContains => {
+        let map = self.lower_expr(&args[0]).expect("map");
+        let key_ty = self.module.lower_ty(&args[1].ty);
+        let key = self.lower_expr(&args[1]).expect("key");
+        let dst = self.new_local(IrType::Bool);
+        self.emit(IrInst::MapContains { dst, map, key, key_ty });
+        Some(dst)
+      }
+      IntrinsicOp::MapRemove | IntrinsicOp::SetRemove => {
+        let map = self.lower_expr(&args[0]).expect("map");
+        let key_ty = self.module.lower_ty(&args[1].ty);
+        let key = self.lower_expr(&args[1]).expect("key");
+        let dst = self.new_local(IrType::MapPtr);
+        self.emit(IrInst::MapRemove { dst, map, key, key_ty });
+        Some(dst)
+      }
+      IntrinsicOp::MapKeys | IntrinsicOp::SetToVec => {
+        let map = self.lower_expr(&args[0]).expect("map");
+        let key_ty = match res_ty {
+          Ty::Vec(k) => self.module.lower_ty(k),
+          _ => IrType::I64,
+        };
+        let dst = self.new_local(IrType::VecPtr);
+        self.emit(IrInst::MapKeys { dst, map, key_ty });
+        Some(dst)
+      }
+      IntrinsicOp::MapValues => {
+        let map = self.lower_expr(&args[0]).expect("map");
+        let val_ty = match res_ty {
+          Ty::Vec(v) => self.module.lower_ty(v),
+          _ => IrType::I64,
+        };
+        let dst = self.new_local(IrType::VecPtr);
+        self.emit(IrInst::MapValues { dst, map, val_ty });
+        Some(dst)
+      }
+
+      // ===== SortedMap[K, V] =====
+      IntrinsicOp::SortedMapNew => {
+        let key_ty = match res_ty {
+          Ty::SortedMap(k, _) => Some(k.as_ref()),
+          _ => None,
+        };
+        let key_is_str = matches!(key_ty, Some(Ty::String));
+        let cmp_fn = match key_ty {
+          Some(k @ (Ty::Struct(_) | Ty::Enum(_))) => self.module.find_trait_method_fn("Ord", k, "cmp"),
+          _ => None,
+        };
+        let dst = self.new_local(IrType::SortedMapPtr);
+        self.emit(IrInst::SortedMapNew { dst, key_is_str, cmp_fn });
+        Some(dst)
+      }
+      IntrinsicOp::SortedMapLen => {
+        let map = self.lower_expr(&args[0]).expect("sorted map");
+        let dst = self.new_local(IrType::Usize);
+        self.emit(IrInst::SortedMapLen { dst, map });
+        Some(dst)
+      }
+      IntrinsicOp::SortedMapInsert => {
+        let map = self.lower_expr(&args[0]).expect("sorted map");
+        let key_ty = self.module.lower_ty(&args[1].ty);
+        let key = self.lower_expr(&args[1]).expect("key");
+        let val_ty = self.module.lower_ty(&args[2].ty);
+        let val = self.lower_expr(&args[2]).expect("val");
+        let dst = self.new_local(IrType::SortedMapPtr);
+        self.emit(IrInst::SortedMapInsert {
+          dst,
+          map,
+          key,
+          val,
+          key_ty,
+          val_ty,
+        });
+        Some(dst)
+      }
+      IntrinsicOp::SortedMapGet => {
+        let map = self.lower_expr(&args[0]).expect("sorted map");
+        let key_ty = self.module.lower_ty(&args[1].ty);
+        let key = self.lower_expr(&args[1]).expect("key");
+        let val_ty = match res_ty {
+          Ty::Option(v) => self.module.lower_ty(v),
+          _ => IrType::I64,
+        };
+        let opt_enum_id = extract_enum_id(ir_ty);
+        let dst = self.new_local(ir_ty);
+        self.emit(IrInst::SortedMapGet {
+          dst,
+          map,
+          key,
+          key_ty,
+          val_ty,
+          opt_enum_id,
+        });
+        Some(dst)
+      }
+      IntrinsicOp::SortedMapMinKey => {
+        let map = self.lower_expr(&args[0]).expect("sorted map");
+        let key_ty = match res_ty {
+          Ty::Option(k) => self.module.lower_ty(k),
+          _ => IrType::I64,
+        };
+        let opt_enum_id = extract_enum_id(ir_ty);
+        let dst = self.new_local(ir_ty);
+        self.emit(IrInst::SortedMapMinKey {
+          dst,
+          map,
+          key_ty,
+          opt_enum_id,
+        });
+        Some(dst)
+      }
+      IntrinsicOp::SortedMapKeys => {
+        let map = self.lower_expr(&args[0]).expect("sorted map");
+        let key_ty = match res_ty {
+          Ty::Vec(k) => self.module.lower_ty(k),
+          _ => IrType::I64,
+        };
+        let dst = self.new_local(IrType::VecPtr);
+        self.emit(IrInst::SortedMapKeys { dst, map, key_ty });
+        Some(dst)
+      }
+
+      // ===== Heap[T] =====
+      IntrinsicOp::HeapNew => {
+        let elem_ty = match res_ty {
+          Ty::Heap(t) => self.module.lower_ty(t),
+          _ => IrType::I64,
+        };
+        let dst = self.new_local(IrType::HeapPtr);
+        self.emit(IrInst::HeapNew { dst, elem_ty });
+        Some(dst)
+      }
+      IntrinsicOp::HeapLen => {
+        let heap = self.lower_expr(&args[0]).expect("heap");
+        let dst = self.new_local(IrType::Usize);
+        self.emit(IrInst::HeapLen { dst, heap });
+        Some(dst)
+      }
+      IntrinsicOp::HeapPush => {
+        let heap = self.lower_expr(&args[0]).expect("heap");
+        let elem_ty = self.module.lower_ty(&args[1].ty);
+        let val = self.lower_expr(&args[1]).expect("val");
+        let dst = self.new_local(IrType::HeapPtr);
+        self.emit(IrInst::HeapPush { dst, heap, val, elem_ty });
+        Some(dst)
+      }
+      IntrinsicOp::HeapPeek => {
+        let heap = self.lower_expr(&args[0]).expect("heap");
+        let elem_ty = match res_ty {
+          Ty::Option(t) => self.module.lower_ty(t),
+          _ => IrType::I64,
+        };
+        let opt_enum_id = extract_enum_id(ir_ty);
+        let dst = self.new_local(ir_ty);
+        self.emit(IrInst::HeapPeek {
+          dst,
+          heap,
+          elem_ty,
+          opt_enum_id,
+        });
+        Some(dst)
+      }
+      IntrinsicOp::HeapPop => {
+        let heap = self.lower_expr(&args[0]).expect("heap");
+        let (elem_ty, opt_enum_id) = match res_ty {
+          Ty::Tuple(ts) => {
+            let opt_ir = self.module.lower_ty(&ts[1]);
+            let elem = match &ts[1] {
+              Ty::Option(e) => self.module.lower_ty(e),
+              _ => IrType::I64,
+            };
+            (elem, extract_enum_id(opt_ir))
+          }
+          _ => unreachable!("Heap.pop returns tuple"),
+        };
+        let IrType::StructPtr(tuple_sid) = ir_ty else {
+          unreachable!("Heap.pop returns StructPtr");
+        };
+        let dst = self.new_local(ir_ty);
+        self.emit(IrInst::HeapPop {
+          dst,
+          heap,
+          elem_ty,
+          tuple_sid,
+          opt_enum_id,
+        });
+        Some(dst)
+      }
+
+      // ===== Grid[T] =====
+      IntrinsicOp::GridNew => {
+        let rows = self.lower_expr(&args[0]).expect("rows");
+        let cols = self.lower_expr(&args[1]).expect("cols");
+        let elem_ty = self.module.lower_ty(&args[2].ty);
+        let fill = self.lower_expr(&args[2]).expect("fill");
+        let dst = self.new_local(IrType::GridPtr);
+        self.emit(IrInst::GridNew {
+          dst,
+          rows,
+          cols,
+          fill,
+          elem_ty,
+        });
+        Some(dst)
+      }
+      IntrinsicOp::GridRows => {
+        let grid = self.lower_expr(&args[0]).expect("grid");
+        let dst = self.new_local(IrType::I64);
+        self.emit(IrInst::GridRows { dst, grid });
+        Some(dst)
+      }
+      IntrinsicOp::GridCols => {
+        let grid = self.lower_expr(&args[0]).expect("grid");
+        let dst = self.new_local(IrType::I64);
+        self.emit(IrInst::GridCols { dst, grid });
+        Some(dst)
+      }
+      IntrinsicOp::GridGet => {
+        let grid = self.lower_expr(&args[0]).expect("grid");
+        let r = self.lower_expr(&args[1]).expect("r");
+        let c = self.lower_expr(&args[2]).expect("c");
+        let elem_ty = match res_ty {
+          Ty::Option(t) => self.module.lower_ty(t),
+          _ => IrType::I64,
+        };
+        let opt_enum_id = extract_enum_id(ir_ty);
+        let dst = self.new_local(ir_ty);
+        self.emit(IrInst::GridGet {
+          dst,
+          grid,
+          r,
+          c,
+          elem_ty,
+          opt_enum_id,
+        });
+        Some(dst)
+      }
+      IntrinsicOp::GridSet => {
+        let grid = self.lower_expr(&args[0]).expect("grid");
+        let r = self.lower_expr(&args[1]).expect("r");
+        let c = self.lower_expr(&args[2]).expect("c");
+        let elem_ty = self.module.lower_ty(&args[3].ty);
+        let val = self.lower_expr(&args[3]).expect("val");
+        let dst = self.new_local(IrType::GridPtr);
+        self.emit(IrInst::GridSet {
+          dst,
+          grid,
+          r,
+          c,
+          val,
+          elem_ty,
+        });
+        Some(dst)
+      }
+
+      // ===== BitSet =====
+      IntrinsicOp::BitSetNew => {
+        let dst = self.new_local(IrType::BitSetPtr);
+        self.emit(IrInst::BitSetNew { dst });
+        Some(dst)
+      }
+      IntrinsicOp::BitSetInsert => {
+        let bs = self.lower_expr(&args[0]).expect("bitset");
+        let bit = self.lower_expr(&args[1]).expect("bit");
+        let dst = self.new_local(IrType::BitSetPtr);
+        self.emit(IrInst::BitSetInsert { dst, bs, bit });
+        Some(dst)
+      }
+      IntrinsicOp::BitSetRemove => {
+        let bs = self.lower_expr(&args[0]).expect("bitset");
+        let bit = self.lower_expr(&args[1]).expect("bit");
+        let dst = self.new_local(IrType::BitSetPtr);
+        self.emit(IrInst::BitSetRemove { dst, bs, bit });
+        Some(dst)
+      }
+      IntrinsicOp::BitSetContains => {
+        let bs = self.lower_expr(&args[0]).expect("bitset");
+        let bit = self.lower_expr(&args[1]).expect("bit");
+        let dst = self.new_local(IrType::Bool);
+        self.emit(IrInst::BitSetContains { dst, bs, bit });
+        Some(dst)
+      }
+      IntrinsicOp::BitSetLen => {
+        let bs = self.lower_expr(&args[0]).expect("bitset");
+        let dst = self.new_local(IrType::Usize);
+        self.emit(IrInst::BitSetLen { dst, bs });
+        Some(dst)
+      }
+    }
+  }
+
+  /// Lowers a traversal callback block with automatic fresh-`LocalId` alpha-renaming.
+  /// When the callback wraps a direct call to an eligible pure user function (e.g. `xs |> map(double)`),
+  /// inlines the function body directly into the fused loop without emitting a `Call`.
+  fn lower_fused_callback(&mut self, body: &TypedBlock, bindings: &[(&str, Option<LocalId>)]) -> Option<LocalId> {
+    if body.stmts.is_empty()
+      && let Some(tail) = &body.tail
+      && let TypedExprKind::Call { func, args } = &tail.kind
+      && let Some(target_fn) = self.module.inlineable_fns.remove(func)
+    {
+      self.push_scope();
+      for &(name, val) in bindings {
+        if let Some(v) = val {
+          self.bind_var(name.to_string(), v);
+        }
+      }
+      let arg_vals: Vec<Option<LocalId>> = args.iter().map(|a| self.lower_expr(a)).collect();
+      self.pop_scope();
+
+      self.push_scope();
+      for ((pname, _), aval) in target_fn.params.iter().zip(arg_vals) {
+        if let Some(v) = aval {
+          self.bind_var(pname.clone(), v);
+        }
+      }
+      let res = self.lower_block(&target_fn.body);
+      self.pop_scope();
+      self.module.inlineable_fns.insert(*func, target_fn);
+      return res;
+    }
+
+    self.push_scope();
+    for &(name, val) in bindings {
+      if let Some(v) = val {
+        self.bind_var(name.to_string(), v);
+      }
+    }
+    let res = self.lower_block(body);
+    self.pop_scope();
+    res
+  }
+
+  /// Initializes the accumulator for `fold_until`. When the accumulator is a flat value tuple/struct
+  /// whose fields are non-unit (including RC handles such as `(i64, Vec[i64])`), keeps the fields
+  /// directly in locals so the loop performs ZERO outer tuple heap allocations for state updates.
+  fn init_fold_until_acc(&mut self, init: &TypedExpr) -> FoldUntilAcc {
+    let acc_ir = self.module.lower_ty(&init.ty);
+    if acc_ir == IrType::Unit {
+      let _ = self.lower_expr(init);
+      return FoldUntilAcc::Unit;
+    }
+    if let IrType::StructPtr(sid) = acc_ir {
+      let field_tys: Vec<IrType> = self.module.structs[sid.0 as usize].fields.iter().map(|f| f.ty).collect();
+      if !field_tys.is_empty() && field_tys.iter().all(|t| *t != IrType::Unit) {
+        let mut fields = Vec::with_capacity(field_tys.len());
+        match &init.kind {
+          TypedExprKind::Tuple(elems) | TypedExprKind::NominalTuple { fields: elems, .. } if elems.len() == field_tys.len() => {
+            for (el, &fty) in elems.iter().zip(field_tys.iter()) {
+              let v = self.lower_expr(el).expect("scalar tuple init elem");
+              let dst = self.new_local(fty);
+              self.emit(IrInst::Copy { dst, src: v });
+              fields.push(dst);
+            }
+          }
+          _ => {
+            let base = self.lower_expr(init).expect("struct init");
+            for (idx, &fty) in field_tys.iter().enumerate() {
+              let dst = self.new_local(fty);
+              self.emit(IrInst::StructGet {
+                dst,
+                base,
+                struct_id: sid,
+                field_idx: idx,
+              });
+              fields.push(dst);
+            }
+          }
+        }
+        return FoldUntilAcc::ScalarStruct { struct_id: sid, fields };
+      }
+    }
+    let init_v = self.lower_expr(init);
+    let a = self.new_local(acc_ir);
+    if let Some(iv) = init_v {
+      self.emit(IrInst::Copy { dst: a, src: iv });
+    }
+    FoldUntilAcc::Single(a)
+  }
+
+  fn bind_fold_until_acc(&mut self, name: &str, acc: &FoldUntilAcc) {
+    match acc {
+      FoldUntilAcc::Unit => {}
+      FoldUntilAcc::Single(a) => self.bind_var(name.to_string(), *a),
+      FoldUntilAcc::ScalarStruct { struct_id, fields } => {
+        self.bind_scalar_struct(name.to_string(), *struct_id, fields.clone());
+      }
+    }
+  }
+
+  fn assign_fold_until_acc_expr(&mut self, acc: &FoldUntilAcc, val: &TypedExpr) {
+    match acc {
+      FoldUntilAcc::Unit => {
+        let _ = self.lower_expr(val);
+      }
+      FoldUntilAcc::Single(a) => {
+        if let Some(v) = self.lower_expr(val) {
+          self.emit(IrInst::Copy { dst: *a, src: v });
+        }
+      }
+      FoldUntilAcc::ScalarStruct { struct_id, fields } => match &val.kind {
+        TypedExprKind::Tuple(elems) | TypedExprKind::NominalTuple { fields: elems, .. } if elems.len() == fields.len() => {
+          // Evaluate all element expressions into temps BEFORE overwriting accumulator locals.
+          let mut temps = Vec::with_capacity(elems.len());
+          for (el, &fl) in elems.iter().zip(fields.iter()) {
+            let v = self.lower_expr(el).expect("scalar struct elem");
+            let fty = self.locals[fl.0 as usize];
+            let tmp = self.new_local(fty);
+            self.emit(IrInst::Copy { dst: tmp, src: v });
+            temps.push(tmp);
+          }
+          for (&fl, tmp) in fields.iter().zip(temps) {
+            self.emit(IrInst::Copy { dst: fl, src: tmp });
+          }
+        }
+        TypedExprKind::Var(vname) if self.lookup_scalar_struct(vname).is_some_and(|(sid, _)| sid == *struct_id) => {
+          let (_, src_fields) = self.lookup_scalar_struct(vname).unwrap();
+          let mut temps = Vec::with_capacity(src_fields.len());
+          for (&sfl, &dfl) in src_fields.iter().zip(fields.iter()) {
+            let fty = self.locals[dfl.0 as usize];
+            let tmp = self.new_local(fty);
+            self.emit(IrInst::Copy { dst: tmp, src: sfl });
+            temps.push(tmp);
+          }
+          for (&dfl, tmp) in fields.iter().zip(temps) {
+            self.emit(IrInst::Copy { dst: dfl, src: tmp });
+          }
+        }
+        _ => {
+          let base = self.lower_expr(val).expect("struct step payload");
+          let mut temps = Vec::with_capacity(fields.len());
+          for (idx, &fl) in fields.iter().enumerate() {
+            let fty = self.locals[fl.0 as usize];
+            let tmp = self.new_local(fty);
+            self.emit(IrInst::StructGet {
+              dst: tmp,
+              base,
+              struct_id: *struct_id,
+              field_idx: idx,
+            });
+            temps.push(tmp);
+          }
+          for (&fl, tmp) in fields.iter().zip(temps) {
+            self.emit(IrInst::Copy { dst: fl, src: tmp });
+          }
+        }
+      },
+    }
+  }
+
+  fn assign_fold_until_acc_local(&mut self, acc: &FoldUntilAcc, val: LocalId) {
+    match acc {
+      FoldUntilAcc::Unit => {}
+      FoldUntilAcc::Single(a) => self.emit(IrInst::Copy { dst: *a, src: val }),
+      FoldUntilAcc::ScalarStruct { struct_id, fields } => {
+        for (idx, &fl) in fields.iter().enumerate() {
+          let fty = self.locals[fl.0 as usize];
+          let tmp = self.new_local(fty);
+          self.emit(IrInst::StructGet {
+            dst: tmp,
+            base: val,
+            struct_id: *struct_id,
+            field_idx: idx,
+          });
+          self.emit(IrInst::Copy { dst: fl, src: tmp });
+        }
+      }
+    }
+  }
+
+  /// Lowers a `Step[Acc]`-producing block directly into accumulator updates and direct jumps
+  /// to `cont_bb` / `stop_bb`, eliminating all `Step` enum boxing inside fused `fold_until` loops.
+  fn lower_step_tail_block(&mut self, block: &TypedBlock, acc: &FoldUntilAcc, cont_bb: BlockId, stop_bb: BlockId) {
+    self.push_scope();
+    for stmt in &block.stmts {
+      self.lower_stmt(stmt);
+    }
+    if let Some(tail) = &block.tail {
+      self.lower_step_tail(tail, acc, cont_bb, stop_bb);
+    } else {
+      self.terminate(Terminator::Jump { target: cont_bb });
+    }
+    self.pop_scope();
+  }
+
+  fn lower_step_tail(&mut self, expr: &TypedExpr, acc: &FoldUntilAcc, cont_bb: BlockId, stop_bb: BlockId) {
+    match &expr.kind {
+      TypedExprKind::StepContinue(inner) => {
+        self.assign_fold_until_acc_expr(acc, inner);
+        self.terminate(Terminator::Jump { target: cont_bb });
+      }
+      TypedExprKind::StepStop(inner) => {
+        self.assign_fold_until_acc_expr(acc, inner);
+        self.terminate(Terminator::Jump { target: stop_bb });
+      }
+      TypedExprKind::Block(blk) => {
+        self.lower_step_tail_block(blk, acc, cont_bb, stop_bb);
+      }
+      TypedExprKind::If {
+        cond,
+        then_branch,
+        else_branch,
+      } => {
+        let cond_val = self.lower_expr(cond).expect("if cond");
+        let then_bb = self.new_block();
+        let else_bb = self.new_block();
+        self.terminate(Terminator::Branch {
+          cond: cond_val,
+          then_bb,
+          else_bb,
+        });
+        self.cur_bb = then_bb;
+        self.lower_step_tail_block(then_branch, acc, cont_bb, stop_bb);
+        self.cur_bb = else_bb;
+        self.lower_step_tail(else_branch, acc, cont_bb, stop_bb);
+      }
+      TypedExprKind::Match { scrutinee, arms } => {
+        let scr_ty = self.module.lower_ty(&scrutinee.ty);
+        let scr_val = self.lower_expr(scrutinee);
+        for arm in arms {
+          let arm_bb = self.new_block();
+          let next_arm_bb = self.new_block();
+          self.push_scope();
+          self.lower_pattern_test(&arm.pattern, scr_val, scr_ty, arm_bb, next_arm_bb);
+          self.cur_bb = arm_bb;
+          self.lower_step_tail(&arm.body, acc, cont_bb, stop_bb);
+          self.pop_scope();
+          self.cur_bb = next_arm_bb;
+        }
+        self.terminate_trap("unreachable match branch");
+      }
+      TypedExprKind::Call { func, args } => {
+        if let Some(target_fn) = self.module.inlineable_fns.remove(func) {
+          enum ArgVal {
+            Local(Option<LocalId>),
+            Scalar(StructId, Vec<LocalId>),
+          }
+          let arg_vals: Vec<ArgVal> = args
+            .iter()
+            .map(|a| {
+              if let TypedExprKind::Var(vname) = &a.kind
+                && let Some((sid, fls)) = self.lookup_scalar_struct(vname)
+              {
+                ArgVal::Scalar(sid, fls)
+              } else {
+                ArgVal::Local(self.lower_expr(a))
+              }
+            })
+            .collect();
+
+          self.push_scope();
+          for ((pname, _), aval) in target_fn.params.iter().zip(arg_vals) {
+            match aval {
+              ArgVal::Local(Some(v)) => self.bind_var(pname.clone(), v),
+              ArgVal::Local(None) => {}
+              ArgVal::Scalar(sid, fls) => self.bind_scalar_struct(pname.clone(), sid, fls),
+            }
+          }
+          self.lower_step_tail_block(&target_fn.body, acc, cont_bb, stop_bb);
+          self.pop_scope();
+          self.module.inlineable_fns.insert(*func, target_fn);
+          return;
+        }
+        self.lower_step_tail_fallback(expr, acc, cont_bb, stop_bb);
+      }
+      _ => {
+        self.lower_step_tail_fallback(expr, acc, cont_bb, stop_bb);
+      }
+    }
+  }
+
+  fn lower_step_tail_fallback(&mut self, expr: &TypedExpr, acc: &FoldUntilAcc, cont_bb: BlockId, stop_bb: BlockId) {
+    let step_val = self.lower_expr(expr).expect("fold_until returns Step");
+    let step_ir = self.module.lower_ty(&expr.ty);
+    let step_eid = match step_ir {
+      IrType::EnumPtr(id) | IrType::EnumScalar(id) => id,
+      _ => unreachable!("Step lowers to enum"),
+    };
+    let tag = self.new_local(IrType::I32);
+    self.emit(IrInst::EnumTag {
+      dst: tag,
+      enum_id: step_eid,
+      base: step_val,
+    });
+    let stop_tag = self.new_local(IrType::I32);
+    self.emit(IrInst::ConstI32 {
+      dst: stop_tag,
+      val: STEP_TAG_STOP as i32,
+    });
+    let is_stop = self.new_local(IrType::Bool);
+    self.emit(IrInst::BinOp {
+      dst: is_stop,
+      op: IrBinOp::Eq,
+      operand_ty: IrType::I32,
+      lhs: tag,
+      rhs: stop_tag,
+    });
+    let fb_stop_bb = self.new_block();
+    let fb_cont_bb = self.new_block();
+    self.terminate(Terminator::Branch {
+      cond: is_stop,
+      then_bb: fb_stop_bb,
+      else_bb: fb_cont_bb,
+    });
+
+    let payload_ir = match &expr.ty {
+      Ty::Step(inner) => self.module.lower_ty(inner),
+      _ => IrType::Unit,
+    };
+
+    self.cur_bb = fb_stop_bb;
+    if payload_ir != IrType::Unit {
+      let v = self.new_local(payload_ir);
+      self.emit(IrInst::EnumPayloadGet {
+        dst: v,
+        base: step_val,
+        enum_id: step_eid,
+        tag: STEP_TAG_STOP,
+        field_idx: 0,
+      });
+      self.assign_fold_until_acc_local(acc, v);
+    }
+    self.terminate(Terminator::Jump { target: stop_bb });
+
+    self.cur_bb = fb_cont_bb;
+    if payload_ir != IrType::Unit {
+      let v = self.new_local(payload_ir);
+      self.emit(IrInst::EnumPayloadGet {
+        dst: v,
+        base: step_val,
+        enum_id: step_eid,
+        tag: STEP_TAG_CONTINUE,
+        field_idx: 0,
+      });
+      self.assign_fold_until_acc_local(acc, v);
+    }
+    self.terminate(Terminator::Jump { target: cont_bb });
+  }
+
+  fn emit_clamp_non_neg_i64(&mut self, val: LocalId) -> LocalId {
+    let zero = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst: zero, val: 0 });
+    let is_neg = self.new_local(IrType::Bool);
+    self.emit(IrInst::BinOp {
+      dst: is_neg,
+      op: IrBinOp::Lt,
+      operand_ty: IrType::I64,
+      lhs: val,
+      rhs: zero,
+    });
+    let out = self.new_local(IrType::I64);
+    let neg_bb = self.new_block();
+    let pos_bb = self.new_block();
+    let done_bb = self.new_block();
+    self.terminate(Terminator::Branch {
+      cond: is_neg,
+      then_bb: neg_bb,
+      else_bb: pos_bb,
+    });
+    self.cur_bb = neg_bb;
+    self.emit(IrInst::Copy { dst: out, src: zero });
+    self.terminate(Terminator::Jump { target: done_bb });
+    self.cur_bb = pos_bb;
+    self.emit(IrInst::Copy { dst: out, src: val });
+    self.terminate(Terminator::Jump { target: done_bb });
+    self.cur_bb = done_bb;
+    out
+  }
+
+  fn emit_min_i64(&mut self, a: LocalId, b: LocalId) -> LocalId {
+    let a_lt_b = self.new_local(IrType::Bool);
+    self.emit(IrInst::BinOp {
+      dst: a_lt_b,
+      op: IrBinOp::Lt,
+      operand_ty: IrType::I64,
+      lhs: a,
+      rhs: b,
+    });
+    let out = self.new_local(IrType::I64);
+    let a_bb = self.new_block();
+    let b_bb = self.new_block();
+    let done_bb = self.new_block();
+    self.terminate(Terminator::Branch {
+      cond: a_lt_b,
+      then_bb: a_bb,
+      else_bb: b_bb,
+    });
+    self.cur_bb = a_bb;
+    self.emit(IrInst::Copy { dst: out, src: a });
+    self.terminate(Terminator::Jump { target: done_bb });
+    self.cur_bb = b_bb;
+    self.emit(IrInst::Copy { dst: out, src: b });
+    self.terminate(Terminator::Jump { target: done_bb });
+    self.cur_bb = done_bb;
+    out
+  }
+
+  fn emit_as_i64(&mut self, val: LocalId, ty: IrType) -> LocalId {
+    match ty {
+      IrType::I64 => val,
+      IrType::I32 => {
+        let out = self.new_local(IrType::I64);
+        self.emit(IrInst::Widen {
+          dst: out,
+          src: val,
+          from_ty: IrType::I32,
+          to_ty: IrType::I64,
+        });
+        out
+      }
+      IrType::U8 | IrType::U16 | IrType::U32 => {
+        let out = self.new_local(IrType::I64);
+        self.emit(IrInst::IntCast {
+          dst: out,
+          src: val,
+          from_ty: ty,
+          to_ty: IrType::I64,
+        });
+        out
+      }
+      IrType::U64 | IrType::Usize => {
+        let out = self.new_local(IrType::I64);
+        self.emit(IrInst::Convert { dst: out, src: val });
+        out
+      }
+      _ => val,
+    }
+  }
+
+  /// Single-Pass Pipeline Loop Fusion for all collection transformers (`map`, `filter`, `filter_map`,
+  /// `zip_with_index`, `collect`, `scan`, `take`, `take_while`, `drop`, `drop_while` / `skip_while`)
+  /// and terminal consumers (`fold`, `foldb`, `collect`, `each`, `eachb`, `scan`, `scanb`, `sum`, `count`, `find`, `any`, `all`)
+  /// plus bounded `converge` and `event_loop`.
+  fn lower_traversal(&mut self, expr: &TypedExpr, trav: &TypedTraversal, res_ty: &Ty, ir_ty: IrType) -> Option<LocalId> {
+    if let TypedTraversal::Converge { init, max_steps, body } = trav {
+      return self.lower_converge(init, max_steps, body, ir_ty);
+    }
+    if let TypedTraversal::EventLoop { init, body } = trav {
+      return self.lower_event_loop(init, body, ir_ty);
+    }
+    if matches!(trav, TypedTraversal::StringBytes { .. }) {
+      return self.emit_fused_loop(expr, &[], FusedSink::ToVec { elem_ir_ty: IrType::U8 }, ir_ty, false);
+    }
+    if matches!(trav, TypedTraversal::StringChars { .. }) {
+      return self.emit_fused_loop(expr, &[], FusedSink::ToVec { elem_ir_ty: IrType::I32 }, ir_ty, false);
+    }
+    if matches!(trav, TypedTraversal::Windows { .. }) {
+      return self.emit_fused_loop(
+        expr,
+        &[],
+        FusedSink::ToVec {
+          elem_ir_ty: IrType::SlicePtr,
+        },
+        ir_ty,
+        false,
+      );
+    }
+
+    if let TypedTraversal::Rev { source } = trav {
+      let elem_ir_ty = match res_ty {
+        Ty::Vec(t) => self.module.lower_ty(t),
+        _ => IrType::I64,
+      };
+      // Standalone `rev(vec)` (or `xs |> filter(p) |> rev()`) where the source is a `Vec[T]`
+      // lowers to FBIP `VecReverse`: reverses in-place when `rc == 1` (0 extra allocs), CoW when `rc > 1`.
+      if matches!(source.ty, Ty::Vec(_))
+        && !matches!(
+          &source.kind,
+          TypedExprKind::Traversal(
+            TypedTraversal::Rev { .. }
+              | TypedTraversal::CollectIdentity { .. }
+              | TypedTraversal::StringBytes { .. }
+              | TypedTraversal::Windows { .. }
+          )
+        )
+      {
+        let vec_local = self.lower_expr(source).expect("rev vec");
+        let dst = self.new_local(IrType::VecPtr);
+        self.emit(IrInst::VecReverse {
+          dst,
+          vec: vec_local,
+          elem_ty: elem_ir_ty,
+        });
+        return Some(dst);
+      }
+    }
+
+    let mut stages: Vec<FusedStage<'_>> = Vec::new();
+    let mut initial_reversed = false;
+    let (root_source, sink) = match trav {
+      TypedTraversal::Rev { source } => {
+        initial_reversed = true;
+        let elem_ir_ty = match res_ty {
+          Ty::Vec(t) => self.module.lower_ty(t),
+          _ => IrType::I64,
+        };
+        (source.as_ref(), FusedSink::ToVec { elem_ir_ty })
+      }
+      TypedTraversal::Collect { source, body } => {
+        let out_ty = match res_ty {
+          Ty::Vec(t) => (**t).clone(),
+          _ => body.body.ty.clone(),
+        };
+        stages.push(FusedStage::Collect {
+          param: &body.params[0].0,
+          body: &body.body,
+        });
+        let elem_ir_ty = self.module.lower_ty(&out_ty);
+        (source.as_ref(), FusedSink::ToVec { elem_ir_ty })
+      }
+      TypedTraversal::CollectIdentity { source } => {
+        let elem_ir_ty = match res_ty {
+          Ty::Vec(t) => self.module.lower_ty(t),
+          _ => IrType::I64,
+        };
+        (source.as_ref(), FusedSink::ToVec { elem_ir_ty })
+      }
+      TypedTraversal::Map { source, body } => {
+        let out_ty = match res_ty {
+          Ty::Vec(t) => (**t).clone(),
+          _ => body.body.ty.clone(),
+        };
+        stages.push(FusedStage::Map {
+          param: &body.params[0].0,
+          body: &body.body,
+        });
+        let elem_ir_ty = self.module.lower_ty(&out_ty);
+        (source.as_ref(), FusedSink::ToVec { elem_ir_ty })
+      }
+      TypedTraversal::Filter { source, pred } => {
+        stages.push(FusedStage::Filter {
+          param: &pred.params[0].0,
+          pred: &pred.body,
+        });
+        let elem_ir_ty = match res_ty {
+          Ty::Vec(t) => self.module.lower_ty(t),
+          _ => IrType::I64,
+        };
+        (source.as_ref(), FusedSink::ToVec { elem_ir_ty })
+      }
+      TypedTraversal::FilterMap { source, body } => {
+        stages.push(FusedStage::FilterMap {
+          param: &body.params[0].0,
+          body: &body.body,
+          opt_ty: body.body.ty.clone(),
+        });
+        let elem_ir_ty = match res_ty {
+          Ty::Vec(t) => self.module.lower_ty(t),
+          _ => IrType::I64,
+        };
+        (source.as_ref(), FusedSink::ToVec { elem_ir_ty })
+      }
+      TypedTraversal::ZipWithIndex { source } => {
+        let elem_ir_ty = match res_ty {
+          Ty::Vec(pair) | Ty::RangeFrom(pair) => self.module.lower_ty(pair),
+          _ => IrType::I64,
+        };
+        let (pair_sid, inner_ty) = match res_ty {
+          Ty::Vec(inner) | Ty::RangeFrom(inner) => match inner.as_ref() {
+            Ty::Tuple(ts) if ts.len() == 2 => {
+              let et = self.module.lower_ty(&ts[0]);
+              let sid = self.module.intern_tuple_struct(&[et, IrType::Usize]);
+              (sid, et)
+            }
+            _ => unreachable!("zip_with_index returns Vec[(T, usize)]"),
+          },
+          _ => unreachable!("zip_with_index returns Vec[(T, usize)]"),
+        };
+        stages.push(FusedStage::ZipWithIndex {
+          pair_sid,
+          elem_ty: inner_ty,
+        });
+        (source.as_ref(), FusedSink::ToVec { elem_ir_ty })
+      }
+      TypedTraversal::Scan { source, init, body } => {
+        let out_ty = match res_ty {
+          Ty::Vec(t) => (**t).clone(),
+          _ => init.ty.clone(),
+        };
+        stages.push(FusedStage::Scan {
+          init,
+          acc_param: &body.params[0].0,
+          elem_param: &body.params[1].0,
+          body: &body.body,
+        });
+        let elem_ir_ty = self.module.lower_ty(&out_ty);
+        (source.as_ref(), FusedSink::ToVec { elem_ir_ty })
+      }
+      TypedTraversal::Scanb { source, init, body } => {
+        let elem_ir_ty = match res_ty {
+          Ty::Vec(t) => self.module.lower_ty(t),
+          _ => self.module.lower_ty(&init.ty),
+        };
+        (
+          source.as_ref(),
+          FusedSink::Scanb {
+            init,
+            acc_param: &body.params[0].0,
+            elem_param: &body.params[1].0,
+            body: &body.body,
+            elem_ir_ty,
+          },
+        )
+      }
+      TypedTraversal::TakeWhile { source, pred } => {
+        stages.push(FusedStage::TakeWhile {
+          param: &pred.params[0].0,
+          pred: &pred.body,
+        });
+        let elem_ir_ty = match res_ty {
+          Ty::Vec(t) => self.module.lower_ty(t),
+          _ => IrType::I64,
+        };
+        (source.as_ref(), FusedSink::ToVec { elem_ir_ty })
+      }
+      TypedTraversal::SkipWhile { source, pred } => {
+        stages.push(FusedStage::SkipWhile {
+          param: &pred.params[0].0,
+          pred: &pred.body,
+        });
+        let elem_ir_ty = match res_ty {
+          Ty::Vec(t) => self.module.lower_ty(t),
+          _ => IrType::I64,
+        };
+        (source.as_ref(), FusedSink::ToVec { elem_ir_ty })
+      }
+      TypedTraversal::Take { source, count } => {
+        stages.push(FusedStage::Take { count });
+        let elem_ir_ty = match res_ty {
+          Ty::Vec(t) => self.module.lower_ty(t),
+          _ => IrType::I64,
+        };
+        (source.as_ref(), FusedSink::ToVec { elem_ir_ty })
+      }
+      TypedTraversal::Drop { source, count } => {
+        stages.push(FusedStage::Drop { count });
+        let elem_ir_ty = match res_ty {
+          Ty::Vec(t) => self.module.lower_ty(t),
+          _ => IrType::I64,
+        };
+        (source.as_ref(), FusedSink::ToVec { elem_ir_ty })
+      }
+      TypedTraversal::Fold { source, init, body } => (
+        source.as_ref(),
+        FusedSink::Fold {
+          init,
+          acc_param: &body.params[0].0,
+          elem_param: &body.params[1].0,
+          body: &body.body,
+        },
+      ),
+      TypedTraversal::Sum { source } => (source.as_ref(), FusedSink::Sum { elem_ir_ty: ir_ty }),
+      TypedTraversal::Product { source } => (source.as_ref(), FusedSink::Product { elem_ir_ty: ir_ty }),
+      TypedTraversal::Max { source, cmp } => {
+        let elem_ir_ty = match res_ty {
+          Ty::Option(t) => self.module.lower_ty(t),
+          _ => IrType::I64,
+        };
+        (
+          source.as_ref(),
+          FusedSink::Max {
+            best_param: &cmp.params[0].0,
+            cur_param: &cmp.params[1].0,
+            cmp_body: &cmp.body,
+            elem_ir_ty,
+            opt_ty: res_ty,
+          },
+        )
+      }
+      TypedTraversal::Min { source, cmp } => {
+        let elem_ir_ty = match res_ty {
+          Ty::Option(t) => self.module.lower_ty(t),
+          _ => IrType::I64,
+        };
+        (
+          source.as_ref(),
+          FusedSink::Min {
+            best_param: &cmp.params[0].0,
+            cur_param: &cmp.params[1].0,
+            cmp_body: &cmp.body,
+            elem_ir_ty,
+            opt_ty: res_ty,
+          },
+        )
+      }
+      TypedTraversal::Count { source } => (source.as_ref(), FusedSink::Count),
+      TypedTraversal::Each { source, body } => (
+        source.as_ref(),
+        FusedSink::Each {
+          elem_param: &body.params[0].0,
+          body: &body.body,
+        },
+      ),
+      TypedTraversal::Eachb { source, body } => (
+        source.as_ref(),
+        FusedSink::Eachb {
+          elem_param: &body.params[0].0,
+          body: &body.body,
+        },
+      ),
+      TypedTraversal::Foldb { source, init, body } => (
+        source.as_ref(),
+        FusedSink::Foldb {
+          init,
+          acc_param: &body.params[0].0,
+          elem_param: &body.params[1].0,
+          body: &body.body,
+        },
+      ),
+      TypedTraversal::Find { source, pred } => (
+        source.as_ref(),
+        FusedSink::Find {
+          elem_param: &pred.params[0].0,
+          pred: &pred.body,
+          opt_ty: res_ty,
+        },
+      ),
+      TypedTraversal::Any { source, pred } => (
+        source.as_ref(),
+        FusedSink::Any {
+          elem_param: &pred.params[0].0,
+          pred: &pred.body,
+        },
+      ),
+      TypedTraversal::All { source, pred } => (
+        source.as_ref(),
+        FusedSink::All {
+          elem_param: &pred.params[0].0,
+          pred: &pred.body,
+        },
+      ),
+      TypedTraversal::Converge { .. }
+      | TypedTraversal::EventLoop { .. }
+      | TypedTraversal::StringBytes { .. }
+      | TypedTraversal::StringChars { .. }
+      | TypedTraversal::Windows { .. } => unreachable!(),
+    };
+
+    // Unwrap upstream fusible traversal stages into a single-pass loop (ZERO intermediate Vecs!).
+    let mut cur_src = root_source;
+    let mut reversed = initial_reversed;
+    loop {
+      match &cur_src.kind {
+        TypedExprKind::Traversal(TypedTraversal::Rev { source }) => {
+          reversed = !reversed;
+          cur_src = source.as_ref();
+          // If `rev()` sits after a non-trivial upstream pipeline (e.g. `filter`, `map`, `take`),
+          // stop unwrapping here so the upstream pipeline materializes into a temp `Vec[T]`,
+          // and THIS loop consumes that `Vec[T]` in reverse (`reversed == true`).
+          if reversed
+            && matches!(&cur_src.kind, TypedExprKind::Traversal(_))
+            && !matches!(
+              &cur_src.kind,
+              TypedExprKind::Traversal(
+                TypedTraversal::Rev { .. }
+                  | TypedTraversal::CollectIdentity { .. }
+                  | TypedTraversal::StringBytes { .. }
+                  | TypedTraversal::Windows { .. }
+              )
+            )
+          {
+            break;
+          }
+        }
+        TypedExprKind::Traversal(TypedTraversal::Collect { source, body }) => {
+          stages.push(FusedStage::Collect {
+            param: &body.params[0].0,
+            body: &body.body,
+          });
+          cur_src = source.as_ref();
+        }
+        TypedExprKind::Traversal(TypedTraversal::CollectIdentity { source }) => {
+          cur_src = source.as_ref();
+        }
+        TypedExprKind::Traversal(TypedTraversal::Map { source, body }) => {
+          stages.push(FusedStage::Map {
+            param: &body.params[0].0,
+            body: &body.body,
+          });
+          cur_src = source.as_ref();
+        }
+        TypedExprKind::Traversal(TypedTraversal::Filter { source, pred }) => {
+          stages.push(FusedStage::Filter {
+            param: &pred.params[0].0,
+            pred: &pred.body,
+          });
+          cur_src = source.as_ref();
+        }
+        TypedExprKind::Traversal(TypedTraversal::FilterMap { source, body }) => {
+          stages.push(FusedStage::FilterMap {
+            param: &body.params[0].0,
+            body: &body.body,
+            opt_ty: body.body.ty.clone(),
+          });
+          cur_src = source.as_ref();
+        }
+        TypedExprKind::Traversal(TypedTraversal::ZipWithIndex { source }) => {
+          let (pair_sid, inner_ty) = match &cur_src.ty {
+            Ty::Vec(inner) | Ty::RangeFrom(inner) => match inner.as_ref() {
+              Ty::Tuple(ts) if ts.len() == 2 => {
+                let et = self.module.lower_ty(&ts[0]);
+                let sid = self.module.intern_tuple_struct(&[et, IrType::Usize]);
+                (sid, et)
+              }
+              _ => unreachable!("zip_with_index returns Vec[(T, usize)]"),
+            },
+            _ => unreachable!("zip_with_index returns Vec[(T, usize)]"),
+          };
+          stages.push(FusedStage::ZipWithIndex {
+            pair_sid,
+            elem_ty: inner_ty,
+          });
+          cur_src = source.as_ref();
+        }
+        TypedExprKind::Traversal(TypedTraversal::Scan { source, init, body }) => {
+          stages.push(FusedStage::Scan {
+            init,
+            acc_param: &body.params[0].0,
+            elem_param: &body.params[1].0,
+            body: &body.body,
+          });
+          cur_src = source.as_ref();
+        }
+        TypedExprKind::Traversal(TypedTraversal::TakeWhile { source, pred }) => {
+          stages.push(FusedStage::TakeWhile {
+            param: &pred.params[0].0,
+            pred: &pred.body,
+          });
+          cur_src = source.as_ref();
+        }
+        TypedExprKind::Traversal(TypedTraversal::SkipWhile { source, pred }) => {
+          stages.push(FusedStage::SkipWhile {
+            param: &pred.params[0].0,
+            pred: &pred.body,
+          });
+          cur_src = source.as_ref();
+        }
+        TypedExprKind::Traversal(TypedTraversal::Take { source, count }) => {
+          stages.push(FusedStage::Take { count });
+          cur_src = source.as_ref();
+        }
+        TypedExprKind::Traversal(TypedTraversal::Drop { source, count }) => {
+          stages.push(FusedStage::Drop { count });
+          cur_src = source.as_ref();
+        }
+        _ => break,
+      }
+    }
+    stages.reverse();
+
+    self.emit_fused_loop(cur_src, &stages, sink, ir_ty, reversed)
+  }
+
+  fn emit_fused_loop(
+    &mut self,
+    source: &TypedExpr,
+    stages: &[FusedStage<'_>],
+    sink: FusedSink<'_>,
+    res_ir_ty: IrType,
+    reversed: bool,
+  ) -> Option<LocalId> {
+    // 1. Evaluate source ONCE before the loop and record `known_src_len` when statically/cheaply known
+    //    (used for pre-sized `VecWithCapacity` allocation on `collect` pipelines).
+    enum SourceLoop {
+      Range {
+        elem_ty: IrType,
+        inclusive: bool,
+      },
+      RangeFrom {
+        elem_ty: IrType,
+      },
+      InlineArray {
+        base: LocalId,
+        layout_id: ArrayLayoutId,
+        elem_ty: IrType,
+      },
+      VecLike {
+        base: LocalId,
+        elem_ty: IrType,
+      },
+      Slice {
+        base: LocalId,
+        elem_ty: IrType,
+      },
+      Deque {
+        base: LocalId,
+        elem_ty: IrType,
+      },
+      MapOrSet {
+        base: LocalId,
+        key_ty: IrType,
+        val_ty: Option<IrType>,
+        pair_sid: Option<StructId>,
+      },
+      SortedMap {
+        base: LocalId,
+        key_ty: IrType,
+        val_ty: IrType,
+        pair_sid: StructId,
+      },
+      StringBytes {
+        base: LocalId,
+      },
+      StringChars {
+        base: LocalId,
+        step_local: LocalId,
+      },
+      Windows {
+        base: LocalId,
+        win_size: LocalId,
+        from_slice: bool,
+        stack_view: Option<LocalId>,
+      },
+    }
+
+    let (idx_local, start_local, idx_ty, bound_local, dyn_range_inc, src_loop, known_src_len) = match &source.kind {
+      TypedExprKind::Range { start, end, inclusive } => {
+        let ety = self.module.lower_ty(&start.ty);
+        let s = self.lower_expr(start).expect("range start");
+        let e = self.lower_expr(end).expect("range end");
+        let i = self.new_local(ety);
+        self.emit(IrInst::Copy { dst: i, src: s });
+        let s64 = self.emit_as_i64(s, ety);
+        let e64 = self.emit_as_i64(e, ety);
+        let diff = self.new_local(IrType::I64);
+        self.emit(IrInst::BinOp {
+          dst: diff,
+          op: IrBinOp::Sub,
+          operand_ty: IrType::I64,
+          lhs: e64,
+          rhs: s64,
+        });
+        let raw_len = if *inclusive {
+          let one = self.new_local(IrType::I64);
+          self.emit(IrInst::ConstI64 { dst: one, val: 1 });
+          let plus1 = self.new_local(IrType::I64);
+          self.emit(IrInst::BinOp {
+            dst: plus1,
+            op: IrBinOp::Add,
+            operand_ty: IrType::I64,
+            lhs: diff,
+            rhs: one,
+          });
+          plus1
+        } else {
+          diff
+        };
+        let len_clamped = self.emit_clamp_non_neg_i64(raw_len);
+        (
+          i,
+          s,
+          ety,
+          e,
+          None,
+          SourceLoop::Range {
+            elem_ty: ety,
+            inclusive: *inclusive,
+          },
+          Some(len_clamped),
+        )
+      }
+      TypedExprKind::RangeFrom { start } => {
+        let ety = self.module.lower_ty(&start.ty);
+        let s = self.lower_expr(start).expect("range_from start");
+        let i = self.new_local(ety);
+        self.emit(IrInst::Copy { dst: i, src: s });
+        (i, s, ety, i, None, SourceLoop::RangeFrom { elem_ty: ety }, None)
+      }
+      TypedExprKind::Traversal(TypedTraversal::StringBytes { source: str_expr }) => {
+        let base = self.lower_expr(str_expr).expect("String.bytes source");
+        let start_zero = self.new_local(IrType::I64);
+        self.emit(IrInst::ConstI64 { dst: start_zero, val: 0 });
+        let i = self.new_local(IrType::I64);
+        self.emit(IrInst::ConstI64 { dst: i, val: 0 });
+        let bound = self.new_local(IrType::I64);
+        self.emit(IrInst::StringLen { dst: bound, s: base });
+        (
+          i,
+          start_zero,
+          IrType::I64,
+          bound,
+          None,
+          SourceLoop::StringBytes { base },
+          Some(bound),
+        )
+      }
+      TypedExprKind::Traversal(TypedTraversal::StringChars { source: str_expr }) => {
+        let base = self.lower_expr(str_expr).expect("String.chars source");
+        let start_zero = self.new_local(IrType::I64);
+        self.emit(IrInst::ConstI64 { dst: start_zero, val: 0 });
+        let i = self.new_local(IrType::I64);
+        self.emit(IrInst::ConstI64 { dst: i, val: 0 });
+        let bound = self.new_local(IrType::I64);
+        self.emit(IrInst::StringLen { dst: bound, s: base });
+        let step_local = self.new_local(IrType::I64);
+        self.emit(IrInst::ConstI64 { dst: step_local, val: 1 });
+        (
+          i,
+          start_zero,
+          IrType::I64,
+          bound,
+          None,
+          SourceLoop::StringChars { base, step_local },
+          None,
+        )
+      }
+      TypedExprKind::Traversal(TypedTraversal::Windows {
+        source: win_src,
+        size: win_size_expr,
+      }) => {
+        let from_slice = matches!(win_src.ty, Ty::Slice(_));
+        let base = self.lower_expr(win_src).expect("windows source");
+        let raw_sz = self.lower_expr(win_size_expr).expect("windows size");
+        let sz_ty = self.module.lower_ty(&win_size_expr.ty);
+        let win_size = self.emit_as_i64(raw_sz, sz_ty);
+
+        // Trap at runtime when `size == 0` (matching Rust `slice::windows(0)` panic semantics).
+        let zero = self.new_local(IrType::I64);
+        self.emit(IrInst::ConstI64 { dst: zero, val: 0 });
+        let bad_sz = self.new_local(IrType::Bool);
+        self.emit(IrInst::BinOp {
+          dst: bad_sz,
+          op: IrBinOp::Le,
+          operand_ty: IrType::I64,
+          lhs: win_size,
+          rhs: zero,
+        });
+        let trap_bb = self.new_block();
+        let ok_sz_bb = self.new_block();
+        self.terminate(Terminator::Branch {
+          cond: bad_sz,
+          then_bb: trap_bb,
+          else_bb: ok_sz_bb,
+        });
+        self.cur_bb = trap_bb;
+        let win_loc = self.module.intern_span(source.span).or(self.cur_loc);
+        self.terminate(Terminator::Trap {
+          reason: Some("windows size must be non-zero".to_string()),
+          loc: win_loc,
+        });
+        self.cur_bb = ok_sz_bb;
+
+        // Compute `bound = if src_len < win_size { 0 } else { src_len - win_size + 1 }`.
+        let src_len = self.new_local(IrType::I64);
+        if from_slice {
+          self.emit(IrInst::SliceLen {
+            dst: src_len,
+            slice: base,
+          });
+        } else {
+          self.emit(IrInst::VecLen { dst: src_len, vec: base });
+        }
+        let bound = self.new_local(IrType::I64);
+        let too_short = self.new_local(IrType::Bool);
+        self.emit(IrInst::BinOp {
+          dst: too_short,
+          op: IrBinOp::Lt,
+          operand_ty: IrType::I64,
+          lhs: src_len,
+          rhs: win_size,
+        });
+        let short_bb = self.new_block();
+        let non_empty_bb = self.new_block();
+        let after_bound_bb = self.new_block();
+        self.terminate(Terminator::Branch {
+          cond: too_short,
+          then_bb: short_bb,
+          else_bb: non_empty_bb,
+        });
+        self.cur_bb = short_bb;
+        self.emit(IrInst::ConstI64 { dst: bound, val: 0 });
+        self.terminate(Terminator::Jump { target: after_bound_bb });
+        self.cur_bb = non_empty_bb;
+        let diff = self.new_local(IrType::I64);
+        self.emit(IrInst::BinOp {
+          dst: diff,
+          op: IrBinOp::Sub,
+          operand_ty: IrType::I64,
+          lhs: src_len,
+          rhs: win_size,
+        });
+        let one = self.new_local(IrType::I64);
+        self.emit(IrInst::ConstI64 { dst: one, val: 1 });
+        self.emit(IrInst::BinOp {
+          dst: bound,
+          op: IrBinOp::Add,
+          operand_ty: IrType::I64,
+          lhs: diff,
+          rhs: one,
+        });
+        self.terminate(Terminator::Jump { target: after_bound_bb });
+        self.cur_bb = after_bound_bb;
+
+        // Zero-allocation stack view when window Slice does not escape the loop iteration!
+        let stack_view = if windows_view_escapes(stages, &sink) {
+          None
+        } else {
+          let view = self.new_local(IrType::SlicePtr);
+          self.emit(IrInst::SliceViewAlloc { dst: view });
+          Some(view)
+        };
+
+        let start_zero = self.new_local(IrType::I64);
+        self.emit(IrInst::ConstI64 { dst: start_zero, val: 0 });
+        let i = self.new_local(IrType::I64);
+        self.emit(IrInst::ConstI64 { dst: i, val: 0 });
+        (
+          i,
+          start_zero,
+          IrType::I64,
+          bound,
+          None,
+          SourceLoop::Windows {
+            base,
+            win_size,
+            from_slice,
+            stack_view,
+          },
+          Some(bound),
+        )
+      }
+      _ => match &source.ty {
+        Ty::RangeFrom(elem) => {
+          let ety = self.module.lower_ty(elem);
+          let r_base = self.lower_expr(source).expect("range_from val");
+          let IrType::StructPtr(rsid) = self.module.lower_ty(&source.ty) else {
+            unreachable!();
+          };
+          let s = self.new_local(ety);
+          self.emit(IrInst::StructGet {
+            dst: s,
+            base: r_base,
+            struct_id: rsid,
+            field_idx: 0,
+          });
+          let i = self.new_local(ety);
+          self.emit(IrInst::Copy { dst: i, src: s });
+          (i, s, ety, i, None, SourceLoop::RangeFrom { elem_ty: ety }, None)
+        }
+        Ty::Range(elem) => {
+          let ety = self.module.lower_ty(elem);
+          let r_base = self.lower_expr(source).expect("range val");
+          let IrType::StructPtr(rsid) = self.module.lower_ty(&source.ty) else {
+            unreachable!();
+          };
+          let s = self.new_local(ety);
+          self.emit(IrInst::StructGet {
+            dst: s,
+            base: r_base,
+            struct_id: rsid,
+            field_idx: 0,
+          });
+          let e = self.new_local(ety);
+          self.emit(IrInst::StructGet {
+            dst: e,
+            base: r_base,
+            struct_id: rsid,
+            field_idx: 1,
+          });
+          let inc = self.new_local(IrType::Bool);
+          self.emit(IrInst::StructGet {
+            dst: inc,
+            base: r_base,
+            struct_id: rsid,
+            field_idx: 2,
+          });
+          let s64 = self.emit_as_i64(s, ety);
+          let e64 = self.emit_as_i64(e, ety);
+          let diff = self.new_local(IrType::I64);
+          self.emit(IrInst::BinOp {
+            dst: diff,
+            op: IrBinOp::Sub,
+            operand_ty: IrType::I64,
+            lhs: e64,
+            rhs: s64,
+          });
+          let len_inc = self.new_local(IrType::I64);
+          let one64 = self.new_local(IrType::I64);
+          self.emit(IrInst::ConstI64 { dst: one64, val: 1 });
+          let len_inc_bb = self.new_block();
+          let len_exc_bb = self.new_block();
+          let after_len_bb = self.new_block();
+          self.terminate(Terminator::Branch {
+            cond: inc,
+            then_bb: len_inc_bb,
+            else_bb: len_exc_bb,
+          });
+          self.cur_bb = len_inc_bb;
+          self.emit(IrInst::BinOp {
+            dst: len_inc,
+            op: IrBinOp::Add,
+            operand_ty: IrType::I64,
+            lhs: diff,
+            rhs: one64,
+          });
+          self.terminate(Terminator::Jump { target: after_len_bb });
+          self.cur_bb = len_exc_bb;
+          self.emit(IrInst::Copy { dst: len_inc, src: diff });
+          self.terminate(Terminator::Jump { target: after_len_bb });
+          self.cur_bb = after_len_bb;
+          let len_clamped = self.emit_clamp_non_neg_i64(len_inc);
+
+          let i = self.new_local(ety);
+          self.emit(IrInst::Copy { dst: i, src: s });
+          (
+            i,
+            s,
+            ety,
+            e,
+            Some(inc),
+            SourceLoop::Range {
+              elem_ty: ety,
+              inclusive: false,
+            },
+            Some(len_clamped),
+          )
+        }
+        Ty::Array(elem, len) => {
+          let ety = self.module.lower_ty(elem);
+          let layout_id = self.module.intern_inline_array(ety, *len as u32);
+          let base = self.lower_expr(source).expect("inline array");
+          let start_zero = self.new_local(IrType::I64);
+          self.emit(IrInst::ConstI64 { dst: start_zero, val: 0 });
+          let i = self.new_local(IrType::I64);
+          self.emit(IrInst::ConstI64 { dst: i, val: 0 });
+          let bound = self.new_local(IrType::I64);
+          self.emit(IrInst::ConstI64 {
+            dst: bound,
+            val: *len as i64,
+          });
+          (
+            i,
+            start_zero,
+            IrType::I64,
+            bound,
+            None,
+            SourceLoop::InlineArray {
+              base,
+              layout_id,
+              elem_ty: ety,
+            },
+            Some(bound),
+          )
+        }
+        Ty::Vec(elem) | Ty::NonEmpty(elem) => {
+          let ety = self.module.lower_ty(elem);
+          let base = self.lower_expr(source).expect("vec");
+          let start_zero = self.new_local(IrType::I64);
+          self.emit(IrInst::ConstI64 { dst: start_zero, val: 0 });
+          let i = self.new_local(IrType::I64);
+          self.emit(IrInst::ConstI64 { dst: i, val: 0 });
+          let bound = self.new_local(IrType::I64);
+          self.emit(IrInst::VecLen { dst: bound, vec: base });
+          (
+            i,
+            start_zero,
+            IrType::I64,
+            bound,
+            None,
+            SourceLoop::VecLike { base, elem_ty: ety },
+            Some(bound),
+          )
+        }
+        Ty::Slice(elem) => {
+          let ety = self.module.lower_ty(elem);
+          let base = self.lower_expr(source).expect("slice");
+          let start_zero = self.new_local(IrType::I64);
+          self.emit(IrInst::ConstI64 { dst: start_zero, val: 0 });
+          let i = self.new_local(IrType::I64);
+          self.emit(IrInst::ConstI64 { dst: i, val: 0 });
+          let bound = self.new_local(IrType::I64);
+          self.emit(IrInst::SliceLen { dst: bound, slice: base });
+          (
+            i,
+            start_zero,
+            IrType::I64,
+            bound,
+            None,
+            SourceLoop::Slice { base, elem_ty: ety },
+            Some(bound),
+          )
+        }
+        Ty::Deque(elem) => {
+          let ety = self.module.lower_ty(elem);
+          let base = self.lower_expr(source).expect("deque");
+          let start_zero = self.new_local(IrType::I64);
+          self.emit(IrInst::ConstI64 { dst: start_zero, val: 0 });
+          let i = self.new_local(IrType::I64);
+          self.emit(IrInst::ConstI64 { dst: i, val: 0 });
+          let bound = self.new_local(IrType::I64);
+          self.emit(IrInst::DequeLen { dst: bound, deque: base });
+          (
+            i,
+            start_zero,
+            IrType::I64,
+            bound,
+            None,
+            SourceLoop::Deque { base, elem_ty: ety },
+            None,
+          )
+        }
+        Ty::Set(elem) => {
+          let kty = self.module.lower_ty(elem);
+          let base = self.lower_expr(source).expect("set");
+          let start_zero = self.new_local(IrType::I64);
+          self.emit(IrInst::ConstI64 { dst: start_zero, val: 0 });
+          let i = self.new_local(IrType::I64);
+          self.emit(IrInst::ConstI64 { dst: i, val: 0 });
+          let bound = self.new_local(IrType::I64);
+          self.emit(IrInst::MapUsedEntries { dst: bound, map: base });
+          (
+            i,
+            start_zero,
+            IrType::I64,
+            bound,
+            None,
+            SourceLoop::MapOrSet {
+              base,
+              key_ty: kty,
+              val_ty: None,
+              pair_sid: None,
+            },
+            None,
+          )
+        }
+        Ty::Map(k, v) => {
+          let kty = self.module.lower_ty(k);
+          let vty = self.module.lower_ty(v);
+          let pair_sid = self.module.intern_tuple_struct(&[kty, vty]);
+          let base = self.lower_expr(source).expect("map");
+          let start_zero = self.new_local(IrType::I64);
+          self.emit(IrInst::ConstI64 { dst: start_zero, val: 0 });
+          let i = self.new_local(IrType::I64);
+          self.emit(IrInst::ConstI64 { dst: i, val: 0 });
+          let bound = self.new_local(IrType::I64);
+          self.emit(IrInst::MapUsedEntries { dst: bound, map: base });
+          (
+            i,
+            start_zero,
+            IrType::I64,
+            bound,
+            None,
+            SourceLoop::MapOrSet {
+              base,
+              key_ty: kty,
+              val_ty: Some(vty),
+              pair_sid: Some(pair_sid),
+            },
+            None,
+          )
+        }
+        Ty::SortedMap(k, v) => {
+          let kty = self.module.lower_ty(k);
+          let vty = self.module.lower_ty(v);
+          let pair_sid = self.module.intern_tuple_struct(&[kty, vty]);
+          let base = self.lower_expr(source).expect("sorted map");
+          let start_zero = self.new_local(IrType::I64);
+          self.emit(IrInst::ConstI64 { dst: start_zero, val: 0 });
+          let i = self.new_local(IrType::I64);
+          self.emit(IrInst::ConstI64 { dst: i, val: 0 });
+          let bound = self.new_local(IrType::I64);
+          self.emit(IrInst::SortedMapLen { dst: bound, map: base });
+          (
+            i,
+            start_zero,
+            IrType::I64,
+            bound,
+            None,
+            SourceLoop::SortedMap {
+              base,
+              key_ty: kty,
+              val_ty: vty,
+              pair_sid,
+            },
+            None,
+          )
+        }
+        other => panic!("non-iterable source `{other}` reached IR loop lowering"),
+      },
+    };
+
+    // 2. Initialize per-stage state locals before entering the loop.
+    enum StageState {
+      None,
+      ScanAcc(LocalId),
+      SkipFlag(LocalId),
+      TakeCounter(LocalId, LocalId), // (taken, limit)
+      DropRem(LocalId),              // remaining skips (`rem > 0`)
+      EnumIdx(LocalId),              // 0-based index counter
+    }
+    let mut stage_states = Vec::with_capacity(stages.len());
+    for st in stages {
+      match st {
+        FusedStage::Scan { init, .. } => {
+          let init_ty = self.module.lower_ty(&init.ty);
+          let init_v = self.lower_expr(init).expect("scan init");
+          let acc = self.new_local(init_ty);
+          self.emit(IrInst::Copy { dst: acc, src: init_v });
+          stage_states.push(StageState::ScanAcc(acc));
+        }
+        FusedStage::SkipWhile { .. } => {
+          let flag = self.new_local(IrType::Bool);
+          self.emit(IrInst::ConstBool { dst: flag, val: true });
+          stage_states.push(StageState::SkipFlag(flag));
+        }
+        FusedStage::Take { count } => {
+          let count_ty = self.module.lower_ty(&count.ty);
+          let raw_limit = self.lower_expr(count).expect("take count");
+          let raw_i64 = self.emit_as_i64(raw_limit, count_ty);
+          let limit = self.emit_clamp_non_neg_i64(raw_i64);
+          let cur = self.new_local(IrType::I64);
+          self.emit(IrInst::ConstI64 { dst: cur, val: 0 });
+          stage_states.push(StageState::TakeCounter(cur, limit));
+        }
+        FusedStage::Drop { count } => {
+          let count_ty = self.module.lower_ty(&count.ty);
+          let raw_drop = self.lower_expr(count).expect("drop count");
+          let raw_i64 = self.emit_as_i64(raw_drop, count_ty);
+          let rem = self.emit_clamp_non_neg_i64(raw_i64);
+          stage_states.push(StageState::DropRem(rem));
+        }
+        FusedStage::ZipWithIndex { .. } => {
+          let idx = self.new_local(IrType::Usize);
+          self.emit(IrInst::ConstUsize { dst: idx, val: 0 });
+          stage_states.push(StageState::EnumIdx(idx));
+        }
+        _ => stage_states.push(StageState::None),
+      }
+    }
+
+    // 3. Initialize sink state / result local before entering the loop.
+    //    For `ToVec`, pre-size output Vec with exact capacity whenever all stages preserve known length!
+    let mut fold_until_acc: Option<FoldUntilAcc> = None;
+    let mut ord_best_state: Option<(LocalId, Option<LocalId>)> = None;
+    let (sink_acc, sink_res) = match &sink {
+      FusedSink::ToVec { elem_ir_ty } => {
+        let out = self.new_local(IrType::VecPtr);
+        let exact_size_known = stages.iter().all(|s| {
+          matches!(
+            s,
+            FusedStage::Map { .. }
+              | FusedStage::ZipWithIndex { .. }
+              | FusedStage::Scan { .. }
+              | FusedStage::Take { .. }
+              | FusedStage::Drop { .. }
+          )
+        });
+        if exact_size_known && let Some(mut cap) = known_src_len {
+          for (st, state) in stages.iter().zip(stage_states.iter()) {
+            match (st, state) {
+              (FusedStage::Drop { .. }, StageState::DropRem(rem)) => {
+                let sub = self.new_local(IrType::I64);
+                self.emit(IrInst::BinOp {
+                  dst: sub,
+                  op: IrBinOp::Sub,
+                  operand_ty: IrType::I64,
+                  lhs: cap,
+                  rhs: *rem,
+                });
+                cap = self.emit_clamp_non_neg_i64(sub);
+              }
+              (FusedStage::Take { .. }, StageState::TakeCounter(_, limit)) => {
+                cap = self.emit_min_i64(cap, *limit);
+              }
+              _ => {}
+            }
+          }
+          self.emit(IrInst::VecWithCapacity {
+            dst: out,
+            elem_ty: *elem_ir_ty,
+            cap,
+          });
+        } else {
+          self.emit(IrInst::VecNew {
+            dst: out,
+            elem_ty: *elem_ir_ty,
+          });
+        }
+        (None, Some(out))
+      }
+      FusedSink::Fold { init, .. } => {
+        let acc_ty = self.module.lower_ty(&init.ty);
+        let init_v = self.lower_expr(init);
+        let acc = if acc_ty == IrType::Unit {
+          None
+        } else {
+          let a = self.new_local(acc_ty);
+          if let Some(iv) = init_v {
+            self.emit(IrInst::Copy { dst: a, src: iv });
+          }
+          Some(a)
+        };
+        (acc, acc)
+      }
+      FusedSink::Sum { elem_ir_ty } => {
+        let acc = match *elem_ir_ty {
+          IrType::F32 => {
+            let a = self.new_local(IrType::F32);
+            self.emit(IrInst::ConstF32 { dst: a, val: 0.0 });
+            a
+          }
+          IrType::F64 => {
+            let a = self.new_local(IrType::F64);
+            self.emit(IrInst::ConstF64 { dst: a, val: 0.0 });
+            a
+          }
+          other => self.emit_int_const(other, 0),
+        };
+        (Some(acc), Some(acc))
+      }
+      FusedSink::Product { elem_ir_ty } => {
+        let acc = match *elem_ir_ty {
+          IrType::F32 => {
+            let a = self.new_local(IrType::F32);
+            self.emit(IrInst::ConstF32 { dst: a, val: 1.0 });
+            a
+          }
+          IrType::F64 => {
+            let a = self.new_local(IrType::F64);
+            self.emit(IrInst::ConstF64 { dst: a, val: 1.0 });
+            a
+          }
+          other => self.emit_int_const(other, 1),
+        };
+        (Some(acc), Some(acc))
+      }
+      FusedSink::Max { elem_ir_ty, .. } | FusedSink::Min { elem_ir_ty, .. } => {
+        let has_best = self.new_local(IrType::Bool);
+        self.emit(IrInst::ConstBool {
+          dst: has_best,
+          val: false,
+        });
+        let best = if *elem_ir_ty == IrType::Unit { None } else { Some(self.new_local(*elem_ir_ty)) };
+        ord_best_state = Some((has_best, best));
+        (None, None)
+      }
+      FusedSink::Count => {
+        let acc = self.new_local(IrType::Usize);
+        self.emit(IrInst::ConstUsize { dst: acc, val: 0 });
+        (Some(acc), Some(acc))
+      }
+      FusedSink::Each { .. } | FusedSink::Eachb { .. } => (None, None),
+      FusedSink::Foldb { init, .. } => {
+        let acc = self.init_fold_until_acc(init);
+        fold_until_acc = Some(acc);
+        (None, None)
+      }
+      FusedSink::Scanb { init, elem_ir_ty, .. } => {
+        let acc_ty = self.module.lower_ty(&init.ty);
+        let init_v = self.lower_expr(init);
+        let acc = if acc_ty == IrType::Unit {
+          FoldUntilAcc::Unit
+        } else {
+          let a = self.new_local(acc_ty);
+          if let Some(iv) = init_v {
+            self.emit(IrInst::Copy { dst: a, src: iv });
+          }
+          FoldUntilAcc::Single(a)
+        };
+        fold_until_acc = Some(acc);
+        let out = self.new_local(IrType::VecPtr);
+        self.emit(IrInst::VecNew {
+          dst: out,
+          elem_ty: *elem_ir_ty,
+        });
+        (None, Some(out))
+      }
+      FusedSink::Find { opt_ty, .. } => {
+        let opt_ir = self.module.lower_ty(opt_ty);
+        let eid = match opt_ir {
+          IrType::EnumPtr(id) | IrType::EnumScalar(id) => id,
+          _ => unreachable!("find returns Option"),
+        };
+        let res = self.new_local(opt_ir);
+        self.emit(IrInst::EnumNew {
+          dst: res,
+          enum_id: eid,
+          tag: OPTION_TAG_NONE,
+          payloads: vec![],
+        });
+        (None, Some(res))
+      }
+      FusedSink::Any { .. } => {
+        let res = self.new_local(IrType::Bool);
+        self.emit(IrInst::ConstBool { dst: res, val: false });
+        (None, Some(res))
+      }
+      FusedSink::All { .. } => {
+        let res = self.new_local(IrType::Bool);
+        self.emit(IrInst::ConstBool { dst: res, val: true });
+        (None, Some(res))
+      }
+    };
+
+    let pushed_vec_cleanup = match (&sink, sink_res) {
+      (FusedSink::ToVec { elem_ir_ty } | FusedSink::Scanb { elem_ir_ty, .. }, Some(out_vec)) => {
+        if let Some(elem_kind) = elem_ir_ty.rc_kind() {
+          self.loop_vec_cleanups.push((out_vec, elem_kind));
+          true
+        } else {
+          false
+        }
+      }
+      _ => false,
+    };
+
+    // 4. Setup loop basic blocks.
+    let cond_bb = self.new_block();
+    let body_bb = self.new_block();
+    let next_bb = self.new_block();
+    let normal_end_bb = self.new_block();
+    let exit_bb = self.new_block();
+
+    self.terminate(Terminator::Jump { target: cond_bb });
+
+    // Loop entry / condition block
+    let lt_op = if idx_ty.is_unsigned_int() { IrBinOp::Ult } else { IrBinOp::Lt };
+    let le_op = if idx_ty.is_unsigned_int() { IrBinOp::Ule } else { IrBinOp::Le };
+    self.cur_bb = cond_bb;
+    if matches!(src_loop, SourceLoop::RangeFrom { .. }) {
+      self.terminate(Terminator::Jump { target: body_bb });
+    } else if reversed {
+      // Underflow-safe descending loop entry:
+      // Check non-emptiness BEFORE computing `end - 1` so empty ranges/collections
+      // (including unsigned `0u64..0u64` or `len == 0`) execute 0 iterations without underflow!
+      let rev_init_bb = self.new_block();
+      if let Some(inc_flag) = dyn_range_inc {
+        let dyn_inc_bb = self.new_block();
+        let dyn_exc_bb = self.new_block();
+        self.terminate(Terminator::Branch {
+          cond: inc_flag,
+          then_bb: dyn_inc_bb,
+          else_bb: dyn_exc_bb,
+        });
+        self.cur_bb = dyn_inc_bb;
+        let not_empty_inc = self.new_local(IrType::Bool);
+        self.emit(IrInst::BinOp {
+          dst: not_empty_inc,
+          op: le_op,
+          operand_ty: idx_ty,
+          lhs: start_local,
+          rhs: bound_local,
+        });
+        let set_inc_bb = self.new_block();
+        let empty_inc_bb = self.new_block();
+        self.terminate(Terminator::Branch {
+          cond: not_empty_inc,
+          then_bb: set_inc_bb,
+          else_bb: empty_inc_bb,
+        });
+        self.cur_bb = empty_inc_bb;
+        self.terminate(Terminator::Jump { target: normal_end_bb });
+        self.cur_bb = set_inc_bb;
+        self.emit(IrInst::Copy {
+          dst: idx_local,
+          src: bound_local,
+        });
+        self.terminate(Terminator::Jump { target: body_bb });
+
+        self.cur_bb = dyn_exc_bb;
+        let not_empty_exc = self.new_local(IrType::Bool);
+        self.emit(IrInst::BinOp {
+          dst: not_empty_exc,
+          op: lt_op,
+          operand_ty: idx_ty,
+          lhs: start_local,
+          rhs: bound_local,
+        });
+        let empty_exc_bb = self.new_block();
+        self.terminate(Terminator::Branch {
+          cond: not_empty_exc,
+          then_bb: rev_init_bb,
+          else_bb: empty_exc_bb,
+        });
+        self.cur_bb = empty_exc_bb;
+        self.terminate(Terminator::Jump { target: normal_end_bb });
+        self.cur_bb = rev_init_bb;
+        let one = self.emit_int_const(idx_ty, 1);
+        self.emit(IrInst::BinOp {
+          dst: idx_local,
+          op: IrBinOp::Sub,
+          operand_ty: idx_ty,
+          lhs: bound_local,
+          rhs: one,
+        });
+        self.terminate(Terminator::Jump { target: body_bb });
+      } else {
+        let is_inclusive = matches!(&src_loop, SourceLoop::Range { inclusive: true, .. });
+        let not_empty = self.new_local(IrType::Bool);
+        self.emit(IrInst::BinOp {
+          dst: not_empty,
+          op: if is_inclusive { le_op } else { lt_op },
+          operand_ty: idx_ty,
+          lhs: start_local,
+          rhs: bound_local,
+        });
+        let empty_exit_bb = self.new_block();
+        self.terminate(Terminator::Branch {
+          cond: not_empty,
+          then_bb: rev_init_bb,
+          else_bb: empty_exit_bb,
+        });
+        self.cur_bb = empty_exit_bb;
+        self.terminate(Terminator::Jump { target: normal_end_bb });
+        self.cur_bb = rev_init_bb;
+        if is_inclusive {
+          self.emit(IrInst::Copy {
+            dst: idx_local,
+            src: bound_local,
+          });
+        } else {
+          let one = self.emit_int_const(idx_ty, 1);
+          self.emit(IrInst::BinOp {
+            dst: idx_local,
+            op: IrBinOp::Sub,
+            operand_ty: idx_ty,
+            lhs: bound_local,
+            rhs: one,
+          });
+        }
+        self.terminate(Terminator::Jump { target: body_bb });
+      }
+    } else if let Some(inc_flag) = dyn_range_inc {
+      let dyn_inc_bb = self.new_block();
+      let dyn_exc_bb = self.new_block();
+      self.terminate(Terminator::Branch {
+        cond: inc_flag,
+        then_bb: dyn_inc_bb,
+        else_bb: dyn_exc_bb,
+      });
+      self.cur_bb = dyn_inc_bb;
+      let c_inc = self.new_local(IrType::Bool);
+      self.emit(IrInst::BinOp {
+        dst: c_inc,
+        op: le_op,
+        operand_ty: idx_ty,
+        lhs: idx_local,
+        rhs: bound_local,
+      });
+      self.terminate(Terminator::Branch {
+        cond: c_inc,
+        then_bb: body_bb,
+        else_bb: normal_end_bb,
+      });
+      self.cur_bb = dyn_exc_bb;
+      let c_exc = self.new_local(IrType::Bool);
+      self.emit(IrInst::BinOp {
+        dst: c_exc,
+        op: lt_op,
+        operand_ty: idx_ty,
+        lhs: idx_local,
+        rhs: bound_local,
+      });
+      self.terminate(Terminator::Branch {
+        cond: c_exc,
+        then_bb: body_bb,
+        else_bb: normal_end_bb,
+      });
+    } else {
+      let cmp_op = match &src_loop {
+        SourceLoop::Range { inclusive: true, .. } => le_op,
+        _ => lt_op,
+      };
+      let loop_cond = self.new_local(IrType::Bool);
+      self.emit(IrInst::BinOp {
+        dst: loop_cond,
+        op: cmp_op,
+        operand_ty: idx_ty,
+        lhs: idx_local,
+        rhs: bound_local,
+      });
+      self.terminate(Terminator::Branch {
+        cond: loop_cond,
+        then_bb: body_bb,
+        else_bb: normal_end_bb,
+      });
+    }
+
+    // Loop body: extract current element from source
+    self.cur_bb = body_bb;
+    let mut cur_elem: Option<LocalId> = match &src_loop {
+      SourceLoop::Range { elem_ty, .. } | SourceLoop::RangeFrom { elem_ty } => {
+        let el = self.new_local(*elem_ty);
+        self.emit(IrInst::Copy { dst: el, src: idx_local });
+        Some(el)
+      }
+      SourceLoop::InlineArray {
+        base,
+        layout_id,
+        elem_ty,
+      } => {
+        let el = self.new_local(*elem_ty);
+        self.emit(IrInst::InlineArrayGetDyn {
+          dst: el,
+          base: *base,
+          layout_id: *layout_id,
+          index: idx_local,
+          index_ty: IrType::I64,
+        });
+        Some(el)
+      }
+      SourceLoop::VecLike { base, elem_ty } => {
+        let el = self.new_local(*elem_ty);
+        self.emit(IrInst::VecGetRaw {
+          dst: el,
+          vec: *base,
+          index: idx_local,
+          index_ty: IrType::I64,
+          elem_ty: *elem_ty,
+        });
+        Some(el)
+      }
+      SourceLoop::Slice { base, elem_ty } => {
+        let el = self.new_local(*elem_ty);
+        self.emit(IrInst::SliceGetRaw {
+          dst: el,
+          slice: *base,
+          index: idx_local,
+          index_ty: IrType::I64,
+          elem_ty: *elem_ty,
+        });
+        Some(el)
+      }
+      SourceLoop::Deque { base, elem_ty } => {
+        let el = self.new_local(*elem_ty);
+        self.emit(IrInst::DequeGetRaw {
+          dst: el,
+          deque: *base,
+          index: idx_local,
+          elem_ty: *elem_ty,
+        });
+        Some(el)
+      }
+      SourceLoop::MapOrSet {
+        base,
+        key_ty,
+        val_ty,
+        pair_sid,
+      } => {
+        // Skip deleted tombstone slots while preserving deterministic insertion order!
+        let live = self.new_local(IrType::Bool);
+        self.emit(IrInst::MapEntryLive {
+          dst: live,
+          map: *base,
+          slot: idx_local,
+        });
+        let live_bb = self.new_block();
+        self.terminate(Terminator::Branch {
+          cond: live,
+          then_bb: live_bb,
+          else_bb: next_bb,
+        });
+        self.cur_bb = live_bb;
+        let k = self.new_local(*key_ty);
+        self.emit(IrInst::MapEntryKey {
+          dst: k,
+          map: *base,
+          slot: idx_local,
+          key_ty: *key_ty,
+        });
+        if let (Some(vty), Some(psid)) = (val_ty, pair_sid) {
+          let v = self.new_local(*vty);
+          self.emit(IrInst::MapEntryVal {
+            dst: v,
+            map: *base,
+            slot: idx_local,
+            val_ty: *vty,
+          });
+          let pair = self.new_local(IrType::StructPtr(*psid));
+          self.emit(IrInst::StructNew {
+            dst: pair,
+            struct_id: *psid,
+            fields: vec![k, v],
+          });
+          Some(pair)
+        } else {
+          Some(k)
+        }
+      }
+      SourceLoop::SortedMap {
+        base,
+        key_ty,
+        val_ty,
+        pair_sid,
+      } => {
+        let k = self.new_local(*key_ty);
+        self.emit(IrInst::SortedMapEntryKey {
+          dst: k,
+          map: *base,
+          idx: idx_local,
+          key_ty: *key_ty,
+        });
+        let v = self.new_local(*val_ty);
+        self.emit(IrInst::SortedMapEntryVal {
+          dst: v,
+          map: *base,
+          idx: idx_local,
+          val_ty: *val_ty,
+        });
+        let pair = self.new_local(IrType::StructPtr(*pair_sid));
+        self.emit(IrInst::StructNew {
+          dst: pair,
+          struct_id: *pair_sid,
+          fields: vec![k, v],
+        });
+        Some(pair)
+      }
+      SourceLoop::StringBytes { base } => {
+        let el = self.new_local(IrType::U8);
+        self.emit(IrInst::StringByteAt {
+          dst: el,
+          s: *base,
+          index: idx_local,
+        });
+        Some(el)
+      }
+      SourceLoop::StringChars { base, step_local } => {
+        let packed = self.new_local(IrType::I64);
+        self.emit(IrInst::StringDecodeChar {
+          dst: packed,
+          s: *base,
+          pos: idx_local,
+        });
+        let ch = self.new_local(IrType::I32);
+        self.emit(IrInst::IntCast {
+          dst: ch,
+          src: packed,
+          from_ty: IrType::I64,
+          to_ty: IrType::I32,
+        });
+        let sh32 = self.new_local(IrType::I64);
+        self.emit(IrInst::ConstI64 { dst: sh32, val: 32 });
+        self.emit(IrInst::BinOp {
+          dst: *step_local,
+          op: IrBinOp::Shr,
+          operand_ty: IrType::I64,
+          lhs: packed,
+          rhs: sh32,
+        });
+        Some(ch)
+      }
+      SourceLoop::Windows {
+        base,
+        win_size,
+        from_slice,
+        stack_view,
+      } => {
+        if let Some(view) = stack_view {
+          self.emit(IrInst::SliceViewSet {
+            view: *view,
+            src: *base,
+            start: idx_local,
+            len: *win_size,
+            from_slice: *from_slice,
+          });
+          Some(*view)
+        } else {
+          let end_idx = self.new_local(IrType::I64);
+          self.emit(IrInst::BinOp {
+            dst: end_idx,
+            op: IrBinOp::Add,
+            operand_ty: IrType::I64,
+            lhs: idx_local,
+            rhs: *win_size,
+          });
+          let sl = self.new_local(IrType::SlicePtr);
+          if *from_slice {
+            self.emit(IrInst::SliceFromSlice {
+              dst: sl,
+              slice: *base,
+              start: idx_local,
+              end: end_idx,
+            });
+          } else {
+            self.emit(IrInst::SliceFromVec {
+              dst: sl,
+              vec: *base,
+              start: idx_local,
+              end: end_idx,
+            });
+          }
+          Some(sl)
+        }
+      }
+    };
+
+    // 4. Execute each fused stage inline in the SAME loop (zero intermediate Vecs!).
+    let prev_guard_skip = self.guard_skip_bb;
+    self.guard_skip_bb = Some(next_bb);
+
+    for (stage, state) in stages.iter().zip(stage_states.iter()) {
+      match (stage, state) {
+        (FusedStage::Collect { param, body } | FusedStage::Map { param, body }, _) => {
+          cur_elem = self.lower_fused_callback(body, &[(param, cur_elem)]);
+        }
+        (FusedStage::Filter { param, pred }, _) => {
+          let keep = self.lower_fused_callback(pred, &[(param, cur_elem)]).expect("filter pred");
+          let cont_bb = self.new_block();
+          let skip_bb = self.new_block();
+          self.terminate(Terminator::Branch {
+            cond: keep,
+            then_bb: cont_bb,
+            else_bb: skip_bb,
+          });
+          self.cur_bb = skip_bb;
+          self.terminate(Terminator::Jump { target: next_bb });
+          self.cur_bb = cont_bb;
+        }
+        (FusedStage::FilterMap { param, body, opt_ty }, _) => {
+          let opt_val = self.lower_fused_callback(body, &[(param, cur_elem)]).expect("filter_map body returns Option");
+          let opt_ir = self.module.lower_ty(opt_ty);
+          let opt_eid = match opt_ir {
+            IrType::EnumPtr(id) | IrType::EnumScalar(id) => id,
+            _ => unreachable!("filter_map returns Option"),
+          };
+          let tag = self.new_local(IrType::I32);
+          self.emit(IrInst::EnumTag {
+            dst: tag,
+            enum_id: opt_eid,
+            base: opt_val,
+          });
+          let some_tag = self.new_local(IrType::I32);
+          self.emit(IrInst::ConstI32 {
+            dst: some_tag,
+            val: OPTION_TAG_SOME as i32,
+          });
+          let is_some = self.new_local(IrType::Bool);
+          self.emit(IrInst::BinOp {
+            dst: is_some,
+            op: IrBinOp::Eq,
+            operand_ty: IrType::I32,
+            lhs: tag,
+            rhs: some_tag,
+          });
+          let some_bb = self.new_block();
+          let none_bb = self.new_block();
+          self.terminate(Terminator::Branch {
+            cond: is_some,
+            then_bb: some_bb,
+            else_bb: none_bb,
+          });
+          self.cur_bb = none_bb;
+          self.terminate(Terminator::Jump { target: next_bb });
+          self.cur_bb = some_bb;
+          let inner_ir = match opt_ty {
+            Ty::Option(inner) => self.module.lower_ty(inner),
+            _ => IrType::I64,
+          };
+          if inner_ir == IrType::Unit {
+            cur_elem = None;
+          } else {
+            let unpacked = self.new_local(inner_ir);
+            self.emit(IrInst::EnumPayloadGet {
+              dst: unpacked,
+              base: opt_val,
+              enum_id: opt_eid,
+              tag: OPTION_TAG_SOME,
+              field_idx: 0,
+            });
+            cur_elem = Some(unpacked);
+          }
+        }
+        (FusedStage::ZipWithIndex { pair_sid, elem_ty }, StageState::EnumIdx(enum_idx)) => {
+          let mut fields = Vec::with_capacity(2);
+          if *elem_ty != IrType::Unit
+            && let Some(el) = cur_elem
+          {
+            fields.push(el);
+          }
+          fields.push(*enum_idx);
+          let pair = self.new_local(IrType::StructPtr(*pair_sid));
+          self.emit(IrInst::StructNew {
+            dst: pair,
+            struct_id: *pair_sid,
+            fields,
+          });
+          let one = self.new_local(IrType::Usize);
+          self.emit(IrInst::ConstUsize { dst: one, val: 1 });
+          self.emit(IrInst::BinOp {
+            dst: *enum_idx,
+            op: IrBinOp::Add,
+            operand_ty: IrType::Usize,
+            lhs: *enum_idx,
+            rhs: one,
+          });
+          cur_elem = Some(pair);
+        }
+        (
+          FusedStage::Scan {
+            acc_param,
+            elem_param,
+            body,
+            ..
+          },
+          StageState::ScanAcc(acc_local),
+        ) => {
+          let next_state = self.lower_fused_callback(body, &[(acc_param, Some(*acc_local)), (elem_param, cur_elem)]);
+          if let Some(ns) = next_state {
+            self.emit(IrInst::Copy {
+              dst: *acc_local,
+              src: ns,
+            });
+            cur_elem = Some(*acc_local);
+          } else {
+            cur_elem = None;
+          }
+        }
+        (FusedStage::TakeWhile { param, pred }, _) => {
+          let keep = self.lower_fused_callback(pred, &[(param, cur_elem)]).expect("take_while pred");
+          let cont_bb = self.new_block();
+          let stop_bb = self.new_block();
+          self.terminate(Terminator::Branch {
+            cond: keep,
+            then_bb: cont_bb,
+            else_bb: stop_bb,
+          });
+          self.cur_bb = stop_bb;
+          self.terminate(Terminator::Jump { target: exit_bb });
+          self.cur_bb = cont_bb;
+        }
+        (FusedStage::SkipWhile { param, pred }, StageState::SkipFlag(flag)) => {
+          let check_pred_bb = self.new_block();
+          let clear_flag_bb = self.new_block();
+          let cont_bb = self.new_block();
+          self.terminate(Terminator::Branch {
+            cond: *flag,
+            then_bb: check_pred_bb,
+            else_bb: cont_bb,
+          });
+          self.cur_bb = check_pred_bb;
+          let still_skip = self.lower_fused_callback(pred, &[(param, cur_elem)]).expect("drop_while pred");
+          self.terminate(Terminator::Branch {
+            cond: still_skip,
+            then_bb: next_bb,
+            else_bb: clear_flag_bb,
+          });
+          self.cur_bb = clear_flag_bb;
+          self.emit(IrInst::ConstBool { dst: *flag, val: false });
+          self.terminate(Terminator::Jump { target: cont_bb });
+          self.cur_bb = cont_bb;
+        }
+        (FusedStage::Take { .. }, StageState::TakeCounter(cur, limit)) => {
+          let has_room = self.new_local(IrType::Bool);
+          self.emit(IrInst::BinOp {
+            dst: has_room,
+            op: IrBinOp::Lt,
+            operand_ty: IrType::I64,
+            lhs: *cur,
+            rhs: *limit,
+          });
+          let cont_bb = self.new_block();
+          let stop_bb = self.new_block();
+          self.terminate(Terminator::Branch {
+            cond: has_room,
+            then_bb: cont_bb,
+            else_bb: stop_bb,
+          });
+          self.cur_bb = stop_bb;
+          self.terminate(Terminator::Jump { target: exit_bb });
+          self.cur_bb = cont_bb;
+          let one = self.new_local(IrType::I64);
+          self.emit(IrInst::ConstI64 { dst: one, val: 1 });
+          self.emit(IrInst::BinOp {
+            dst: *cur,
+            op: IrBinOp::Add,
+            operand_ty: IrType::I64,
+            lhs: *cur,
+            rhs: one,
+          });
+        }
+        (FusedStage::Drop { .. }, StageState::DropRem(rem)) => {
+          let zero = self.new_local(IrType::I64);
+          self.emit(IrInst::ConstI64 { dst: zero, val: 0 });
+          let should_drop = self.new_local(IrType::Bool);
+          self.emit(IrInst::BinOp {
+            dst: should_drop,
+            op: IrBinOp::Gt,
+            operand_ty: IrType::I64,
+            lhs: *rem,
+            rhs: zero,
+          });
+          let drop_bb = self.new_block();
+          let cont_bb = self.new_block();
+          self.terminate(Terminator::Branch {
+            cond: should_drop,
+            then_bb: drop_bb,
+            else_bb: cont_bb,
+          });
+          self.cur_bb = drop_bb;
+          let one = self.new_local(IrType::I64);
+          self.emit(IrInst::ConstI64 { dst: one, val: 1 });
+          self.emit(IrInst::BinOp {
+            dst: *rem,
+            op: IrBinOp::Sub,
+            operand_ty: IrType::I64,
+            lhs: *rem,
+            rhs: one,
+          });
+          self.terminate(Terminator::Jump { target: next_bb });
+          self.cur_bb = cont_bb;
+        }
+        _ => {}
+      }
+    }
+
+    // 5. Execute the fused sink on `cur_elem`.
+    match &sink {
+      FusedSink::ToVec { elem_ir_ty } => {
+        let out_vec = sink_res.expect("ToVec result local");
+        if let Some(el) = cur_elem {
+          self.emit(IrInst::VecPush {
+            dst: out_vec,
+            vec: out_vec,
+            val: el,
+            elem_ty: *elem_ir_ty,
+          });
+        }
+        self.terminate(Terminator::Jump { target: next_bb });
+      }
+      FusedSink::Fold {
+        acc_param,
+        elem_param,
+        body,
+        ..
+      } => {
+        let next_acc = self.lower_fused_callback(body, &[(acc_param, sink_acc), (elem_param, cur_elem)]);
+        if let (Some(a), Some(na)) = (sink_acc, next_acc) {
+          self.emit(IrInst::Copy { dst: a, src: na });
+        }
+        self.terminate(Terminator::Jump { target: next_bb });
+      }
+      FusedSink::Sum { elem_ir_ty } => {
+        let acc = sink_acc.expect("sum acc");
+        let el = cur_elem.expect("sum elem");
+        if matches!(*elem_ir_ty, IrType::I32 | IrType::I64) {
+          self.emit_checked_signed_add(*elem_ir_ty, acc, acc, el);
+        } else {
+          self.emit(IrInst::BinOp {
+            dst: acc,
+            op: IrBinOp::Add,
+            operand_ty: *elem_ir_ty,
+            lhs: acc,
+            rhs: el,
+          });
+        }
+        self.terminate(Terminator::Jump { target: next_bb });
+      }
+      FusedSink::Product { elem_ir_ty } => {
+        let acc = sink_acc.expect("product acc");
+        let el = cur_elem.expect("product elem");
+        if matches!(*elem_ir_ty, IrType::I32 | IrType::I64) {
+          self.emit_checked_signed_mul(*elem_ir_ty, acc, acc, el);
+        } else {
+          self.emit(IrInst::BinOp {
+            dst: acc,
+            op: IrBinOp::Mul,
+            operand_ty: *elem_ir_ty,
+            lhs: acc,
+            rhs: el,
+          });
+        }
+        self.terminate(Terminator::Jump { target: next_bb });
+      }
+      FusedSink::Max {
+        best_param,
+        cur_param,
+        cmp_body,
+        ..
+      }
+      | FusedSink::Min {
+        best_param,
+        cur_param,
+        cmp_body,
+        ..
+      } => {
+        let is_max = matches!(sink, FusedSink::Max { .. });
+        let (has_best, best_opt) = ord_best_state.expect("ord best state");
+        let first_bb = self.new_block();
+        let cmp_bb = self.new_block();
+        let update_bb = self.new_block();
+        let keep_bb = self.new_block();
+        self.terminate(Terminator::Branch {
+          cond: has_best,
+          then_bb: cmp_bb,
+          else_bb: first_bb,
+        });
+
+        self.cur_bb = first_bb;
+        self.emit(IrInst::ConstBool {
+          dst: has_best,
+          val: true,
+        });
+        if let (Some(b), Some(el)) = (best_opt, cur_elem) {
+          self.emit(IrInst::Copy { dst: b, src: el });
+        }
+        self.terminate(Terminator::Jump { target: next_bb });
+
+        self.cur_bb = cmp_bb;
+        let cmp_val = self
+          .lower_fused_callback(cmp_body, &[(best_param, best_opt), (cur_param, cur_elem)])
+          .expect("ord cmp returns i64");
+        let zero = self.new_local(IrType::I64);
+        self.emit(IrInst::ConstI64 { dst: zero, val: 0 });
+        let is_better = self.new_local(IrType::Bool);
+        self.emit(IrInst::BinOp {
+          dst: is_better,
+          op: if is_max { IrBinOp::Gt } else { IrBinOp::Lt },
+          operand_ty: IrType::I64,
+          lhs: cmp_val,
+          rhs: zero,
+        });
+        self.terminate(Terminator::Branch {
+          cond: is_better,
+          then_bb: update_bb,
+          else_bb: keep_bb,
+        });
+
+        self.cur_bb = update_bb;
+        if let (Some(b), Some(el)) = (best_opt, cur_elem) {
+          self.emit(IrInst::Copy { dst: b, src: el });
+        }
+        self.terminate(Terminator::Jump { target: next_bb });
+
+        self.cur_bb = keep_bb;
+        self.terminate(Terminator::Jump { target: next_bb });
+      }
+      FusedSink::Count => {
+        let acc = sink_acc.expect("count acc");
+        let one = self.new_local(IrType::Usize);
+        self.emit(IrInst::ConstUsize { dst: one, val: 1 });
+        self.emit(IrInst::BinOp {
+          dst: acc,
+          op: IrBinOp::Add,
+          operand_ty: IrType::Usize,
+          lhs: acc,
+          rhs: one,
+        });
+        self.terminate(Terminator::Jump { target: next_bb });
+      }
+      FusedSink::Each { elem_param, body } => {
+        let _ = self.lower_fused_callback(body, &[(elem_param, cur_elem)]);
+        self.terminate(Terminator::Jump { target: next_bb });
+      }
+      FusedSink::Eachb { elem_param, body } => {
+        self.push_scope();
+        if let Some(el) = cur_elem {
+          self.bind_var(elem_param.to_string(), el);
+        }
+        self.lower_step_tail_block(body, &FoldUntilAcc::Unit, next_bb, exit_bb);
+        self.pop_scope();
+      }
+      FusedSink::Foldb {
+        acc_param,
+        elem_param,
+        body,
+        ..
+      } => {
+        let acc = fold_until_acc.as_ref().expect("foldb acc");
+        self.push_scope();
+        self.bind_fold_until_acc(acc_param, acc);
+        if let Some(el) = cur_elem {
+          self.bind_var(elem_param.to_string(), el);
+        }
+        self.lower_step_tail_block(body, acc, next_bb, exit_bb);
+        self.pop_scope();
+      }
+      FusedSink::Scanb {
+        acc_param,
+        elem_param,
+        body,
+        elem_ir_ty,
+        ..
+      } => {
+        let acc = fold_until_acc.as_ref().expect("scanb acc");
+        let out = sink_res.expect("scanb out vec");
+        let push_cont_bb = self.new_block();
+        let push_stop_bb = self.new_block();
+        self.push_scope();
+        self.bind_fold_until_acc(acc_param, acc);
+        if let Some(el) = cur_elem {
+          self.bind_var(elem_param.to_string(), el);
+        }
+        self.lower_step_tail_block(body, acc, push_cont_bb, push_stop_bb);
+        self.pop_scope();
+
+        self.cur_bb = push_cont_bb;
+        let val_cont = match acc {
+          FoldUntilAcc::Single(a) => *a,
+          FoldUntilAcc::Unit => self.new_local(IrType::Unit),
+          FoldUntilAcc::ScalarStruct { .. } => unreachable!("scanb uses Single/Unit acc"),
+        };
+        self.emit(IrInst::VecPush {
+          dst: out,
+          vec: out,
+          val: val_cont,
+          elem_ty: *elem_ir_ty,
+        });
+        self.terminate(Terminator::Jump { target: next_bb });
+
+        self.cur_bb = push_stop_bb;
+        let val_stop = match acc {
+          FoldUntilAcc::Single(a) => *a,
+          FoldUntilAcc::Unit => self.new_local(IrType::Unit),
+          FoldUntilAcc::ScalarStruct { .. } => unreachable!("scanb uses Single/Unit acc"),
+        };
+        self.emit(IrInst::VecPush {
+          dst: out,
+          vec: out,
+          val: val_stop,
+          elem_ty: *elem_ir_ty,
+        });
+        self.terminate(Terminator::Jump { target: exit_bb });
+      }
+      FusedSink::Find {
+        elem_param,
+        pred,
+        opt_ty,
+      } => {
+        let matched = self.lower_fused_callback(pred, &[(elem_param, cur_elem)]).expect("find pred");
+        let found_bb = self.new_block();
+        self.terminate(Terminator::Branch {
+          cond: matched,
+          then_bb: found_bb,
+          else_bb: next_bb,
+        });
+        self.cur_bb = found_bb;
+        let opt_ir = self.module.lower_ty(opt_ty);
+        let eid = match opt_ir {
+          IrType::EnumPtr(id) | IrType::EnumScalar(id) => id,
+          _ => unreachable!("find returns Option"),
+        };
+        let res = sink_res.expect("find res");
+        let payload = cur_elem.unwrap_or_else(|| self.new_local(IrType::Unit));
+        self.emit(IrInst::EnumNew {
+          dst: res,
+          enum_id: eid,
+          tag: OPTION_TAG_SOME,
+          payloads: vec![payload],
+        });
+        self.terminate(Terminator::Jump { target: exit_bb });
+      }
+      FusedSink::Any { elem_param, pred } => {
+        let matched = self.lower_fused_callback(pred, &[(elem_param, cur_elem)]).expect("any pred");
+        let found_bb = self.new_block();
+        self.terminate(Terminator::Branch {
+          cond: matched,
+          then_bb: found_bb,
+          else_bb: next_bb,
+        });
+        self.cur_bb = found_bb;
+        let res = sink_res.expect("any res");
+        self.emit(IrInst::ConstBool { dst: res, val: true });
+        self.terminate(Terminator::Jump { target: exit_bb });
+      }
+      FusedSink::All { elem_param, pred } => {
+        let ok = self.lower_fused_callback(pred, &[(elem_param, cur_elem)]).expect("all pred");
+        let fail_bb = self.new_block();
+        self.terminate(Terminator::Branch {
+          cond: ok,
+          then_bb: next_bb,
+          else_bb: fail_bb,
+        });
+        self.cur_bb = fail_bb;
+        let res = sink_res.expect("all res");
+        self.emit(IrInst::ConstBool { dst: res, val: false });
+        self.terminate(Terminator::Jump { target: exit_bb });
+      }
+    }
+
+    self.guard_skip_bb = prev_guard_skip;
+    if pushed_vec_cleanup {
+      self.loop_vec_cleanups.pop();
+    }
+
+    // 6. Loop step block (`next_bb`)
+    self.cur_bb = next_bb;
+    if reversed {
+      // Stop BEFORE decrementing when `idx_local == start_local` so unsigned 0 / signed MIN never underflows.
+      let at_start = self.new_local(IrType::Bool);
+      self.emit(IrInst::BinOp {
+        dst: at_start,
+        op: IrBinOp::Eq,
+        operand_ty: idx_ty,
+        lhs: idx_local,
+        rhs: start_local,
+      });
+      let rev_done_bb = self.new_block();
+      let dec_bb = self.new_block();
+      self.terminate(Terminator::Branch {
+        cond: at_start,
+        then_bb: rev_done_bb,
+        else_bb: dec_bb,
+      });
+      self.cur_bb = rev_done_bb;
+      self.terminate(Terminator::Jump { target: normal_end_bb });
+      self.cur_bb = dec_bb;
+      let one = self.emit_int_const(idx_ty, 1);
+      self.emit(IrInst::BinOp {
+        dst: idx_local,
+        op: IrBinOp::Sub,
+        operand_ty: idx_ty,
+        lhs: idx_local,
+        rhs: one,
+      });
+      self.terminate(Terminator::Jump { target: body_bb });
+    } else if matches!(src_loop, SourceLoop::Range { inclusive: true, .. }) || dyn_range_inc.is_some() {
+      // Overflow-safe inclusive range step: stop BEFORE incrementing when `idx_local == bound_local`
+      // so `0u8..=255u8` or `0usize..=MAX` never overflows.
+      let at_end = self.new_local(IrType::Bool);
+      self.emit(IrInst::BinOp {
+        dst: at_end,
+        op: IrBinOp::Eq,
+        operand_ty: idx_ty,
+        lhs: idx_local,
+        rhs: bound_local,
+      });
+      let inc_bb = self.new_block();
+      self.terminate(Terminator::Branch {
+        cond: at_end,
+        then_bb: normal_end_bb,
+        else_bb: inc_bb,
+      });
+      self.cur_bb = inc_bb;
+      let one = self.emit_int_const(idx_ty, 1);
+      self.emit(IrInst::BinOp {
+        dst: idx_local,
+        op: IrBinOp::Add,
+        operand_ty: idx_ty,
+        lhs: idx_local,
+        rhs: one,
+      });
+      self.terminate(Terminator::Jump { target: cond_bb });
+    } else if let SourceLoop::StringChars { step_local, .. } = &src_loop {
+      self.emit(IrInst::BinOp {
+        dst: idx_local,
+        op: IrBinOp::Add,
+        operand_ty: IrType::I64,
+        lhs: idx_local,
+        rhs: *step_local,
+      });
+      self.terminate(Terminator::Jump { target: cond_bb });
+    } else {
+      let one = self.emit_int_const(idx_ty, 1);
+      self.emit(IrInst::BinOp {
+        dst: idx_local,
+        op: IrBinOp::Add,
+        operand_ty: idx_ty,
+        lhs: idx_local,
+        rhs: one,
+      });
+      self.terminate(Terminator::Jump { target: cond_bb });
+    }
+
+    // 7. Normal loop exhaustion block (`normal_end_bb -> exit_bb`)
+    self.cur_bb = normal_end_bb;
+    self.terminate(Terminator::Jump { target: exit_bb });
+
+    // Create a post-loop block with strictly higher BlockId than all loop blocks so LLVM's
+    // stack-promotion/SROA pass recognizes post-loop materializations as non-loop allocations.
+    let final_bb = self.new_block();
+    self.cur_bb = exit_bb;
+    self.terminate(Terminator::Jump { target: final_bb });
+    self.cur_bb = final_bb;
+
+    if let FusedSink::Max { opt_ty, .. } | FusedSink::Min { opt_ty, .. } = &sink
+      && let Some((has_best, best_opt)) = ord_best_state
+    {
+      let opt_ir = self.module.lower_ty(opt_ty);
+      let eid = match opt_ir {
+        IrType::EnumPtr(id) | IrType::EnumScalar(id) => id,
+        _ => unreachable!("max/min returns Option"),
+      };
+      let res = self.new_local(opt_ir);
+      let some_bb = self.new_block();
+      let none_bb = self.new_block();
+      let done_bb = self.new_block();
+      self.terminate(Terminator::Branch {
+        cond: has_best,
+        then_bb: some_bb,
+        else_bb: none_bb,
+      });
+
+      self.cur_bb = some_bb;
+      let payloads = best_opt.into_iter().collect();
+      self.emit(IrInst::EnumNew {
+        dst: res,
+        enum_id: eid,
+        tag: OPTION_TAG_SOME,
+        payloads,
+      });
+      self.terminate(Terminator::Jump { target: done_bb });
+
+      self.cur_bb = none_bb;
+      self.emit(IrInst::EnumNew {
+        dst: res,
+        enum_id: eid,
+        tag: OPTION_TAG_NONE,
+        payloads: vec![],
+      });
+      self.terminate(Terminator::Jump { target: done_bb });
+
+      self.cur_bb = done_bb;
+      return Some(res);
+    }
+
+    if matches!(sink, FusedSink::Foldb { .. })
+      && let Some(acc) = fold_until_acc
+    {
+      return match acc {
+        FoldUntilAcc::Unit => None,
+        FoldUntilAcc::Single(a) => Some(a),
+        FoldUntilAcc::ScalarStruct { struct_id, fields } => {
+          let res = self.new_local(IrType::StructPtr(struct_id));
+          self.emit(IrInst::StructNew {
+            dst: res,
+            struct_id,
+            fields,
+          });
+          Some(res)
+        }
+      };
+    }
+    if res_ir_ty == IrType::Unit { None } else { sink_res }
+  }
+
+  fn lower_converge(
+    &mut self,
+    init: &TypedExpr,
+    max_steps: &TypedExpr,
+    body: &TypedLambda,
+    opt_ir_ty: IrType,
+  ) -> Option<LocalId> {
+    let state_ty = self.module.lower_ty(&init.ty);
+    let init_val = self.lower_expr(init);
+    let state_local = if state_ty == IrType::Unit {
+      None
+    } else {
+      let s = self.new_local(state_ty);
+      if let Some(iv) = init_val {
+        self.emit(IrInst::Copy { dst: s, src: iv });
+      }
+      Some(s)
+    };
+    let limit = self.lower_expr(max_steps).expect("max_steps");
+    let step_idx = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst: step_idx, val: 0 });
+
+    let opt_eid = match opt_ir_ty {
+      IrType::EnumPtr(id) | IrType::EnumScalar(id) => id,
+      _ => unreachable!("converge returns Option"),
+    };
+    let res = self.new_local(opt_ir_ty);
+    self.emit(IrInst::EnumNew {
+      dst: res,
+      enum_id: opt_eid,
+      tag: OPTION_TAG_NONE,
+      payloads: vec![],
+    });
+
+    let cond_bb = self.new_block();
+    let body_bb = self.new_block();
+    let stop_bb = self.new_block();
+    let cont_bb = self.new_block();
+    let exit_bb = self.new_block();
+
+    self.terminate(Terminator::Jump { target: cond_bb });
+
+    self.cur_bb = cond_bb;
+    let cmp = self.new_local(IrType::Bool);
+    self.emit(IrInst::BinOp {
+      dst: cmp,
+      op: IrBinOp::Lt,
+      operand_ty: IrType::I64,
+      lhs: step_idx,
+      rhs: limit,
+    });
+    self.terminate(Terminator::Branch {
+      cond: cmp,
+      then_bb: body_bb,
+      else_bb: exit_bb,
+    });
+
+    self.cur_bb = body_bb;
+    self.push_scope();
+    if let Some(s) = state_local {
+      self.bind_var(body.params[0].0.clone(), s);
+    }
+    let step_val = self.lower_block(&body.body).expect("converge body returns Step");
+    self.pop_scope();
+
+    let step_ir = self.module.lower_ty(&body.body.ty);
+    let step_eid = match step_ir {
+      IrType::EnumPtr(id) | IrType::EnumScalar(id) => id,
+      _ => unreachable!("Step lowers to enum"),
+    };
+    let tag = self.new_local(IrType::I32);
+    self.emit(IrInst::EnumTag {
+      dst: tag,
+      enum_id: step_eid,
+      base: step_val,
+    });
+    let stop_tag = self.new_local(IrType::I32);
+    self.emit(IrInst::ConstI32 {
+      dst: stop_tag,
+      val: STEP_TAG_STOP as i32,
+    });
+    let is_stop = self.new_local(IrType::Bool);
+    self.emit(IrInst::BinOp {
+      dst: is_stop,
+      op: IrBinOp::Eq,
+      operand_ty: IrType::I32,
+      lhs: tag,
+      rhs: stop_tag,
+    });
+    self.terminate(Terminator::Branch {
+      cond: is_stop,
+      then_bb: stop_bb,
+      else_bb: cont_bb,
+    });
+
+    self.cur_bb = stop_bb;
+    let stop_payload_ty = match &body.body.ty {
+      Ty::Step(r) => self.module.lower_ty(r),
+      _ => IrType::I64,
+    };
+    let stop_val = self.new_local(stop_payload_ty);
+    if stop_payload_ty != IrType::Unit {
+      self.emit(IrInst::EnumPayloadGet {
+        dst: stop_val,
+        base: step_val,
+        enum_id: step_eid,
+        tag: STEP_TAG_STOP,
+        field_idx: 0,
+      });
+    }
+    self.emit(IrInst::EnumNew {
+      dst: res,
+      enum_id: opt_eid,
+      tag: OPTION_TAG_SOME,
+      payloads: vec![stop_val],
+    });
+    self.terminate(Terminator::Jump { target: exit_bb });
+
+    self.cur_bb = cont_bb;
+    if let Some(s) = state_local {
+      let next_s = self.new_local(state_ty);
+      self.emit(IrInst::EnumPayloadGet {
+        dst: next_s,
+        base: step_val,
+        enum_id: step_eid,
+        tag: STEP_TAG_CONTINUE,
+        field_idx: 0,
+      });
+      self.emit(IrInst::Copy { dst: s, src: next_s });
+    }
+    let one = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst: one, val: 1 });
+    self.emit(IrInst::BinOp {
+      dst: step_idx,
+      op: IrBinOp::Add,
+      operand_ty: IrType::I64,
+      lhs: step_idx,
+      rhs: one,
+    });
+    self.terminate(Terminator::Jump { target: cond_bb });
+
+    self.cur_bb = exit_bb;
+    Some(res)
+  }
+
+  fn lower_event_loop(&mut self, init: &TypedExpr, body: &TypedLambda, res_ir_ty: IrType) -> Option<LocalId> {
+    let state_ty = self.module.lower_ty(&init.ty);
+    let init_val = self.lower_expr(init);
+    let state_local = if state_ty == IrType::Unit {
+      None
+    } else {
+      let s = self.new_local(state_ty);
+      if let Some(iv) = init_val {
+        self.emit(IrInst::Copy { dst: s, src: iv });
+      }
+      Some(s)
+    };
+
+    let res = if res_ir_ty == IrType::Unit { None } else { Some(self.new_local(res_ir_ty)) };
+
+    let body_bb = self.new_block();
+    let stop_bb = self.new_block();
+    let cont_bb = self.new_block();
+    let exit_bb = self.new_block();
+
+    self.terminate(Terminator::Jump { target: body_bb });
+
+    self.cur_bb = body_bb;
+    self.push_scope();
+    if let Some(s) = state_local {
+      self.bind_var(body.params[0].0.clone(), s);
+    }
+    let step_val = self.lower_block(&body.body).expect("event_loop body returns Step");
+    self.pop_scope();
+
+    let step_ir = self.module.lower_ty(&body.body.ty);
+    let step_eid = match step_ir {
+      IrType::EnumPtr(id) | IrType::EnumScalar(id) => id,
+      _ => unreachable!("Step lowers to enum"),
+    };
+    let tag = self.new_local(IrType::I32);
+    self.emit(IrInst::EnumTag {
+      dst: tag,
+      enum_id: step_eid,
+      base: step_val,
+    });
+    let stop_tag = self.new_local(IrType::I32);
+    self.emit(IrInst::ConstI32 {
+      dst: stop_tag,
+      val: STEP_TAG_STOP as i32,
+    });
+    let is_stop = self.new_local(IrType::Bool);
+    self.emit(IrInst::BinOp {
+      dst: is_stop,
+      op: IrBinOp::Eq,
+      operand_ty: IrType::I32,
+      lhs: tag,
+      rhs: stop_tag,
+    });
+    self.terminate(Terminator::Branch {
+      cond: is_stop,
+      then_bb: stop_bb,
+      else_bb: cont_bb,
+    });
+
+    self.cur_bb = stop_bb;
+    if let Some(r_local) = res {
+      let stop_val = self.new_local(res_ir_ty);
+      self.emit(IrInst::EnumPayloadGet {
+        dst: stop_val,
+        base: step_val,
+        enum_id: step_eid,
+        tag: STEP_TAG_STOP,
+        field_idx: 0,
+      });
+      self.emit(IrInst::Copy {
+        dst: r_local,
+        src: stop_val,
+      });
+    }
+    self.terminate(Terminator::Jump { target: exit_bb });
+
+    self.cur_bb = cont_bb;
+    if let Some(s) = state_local {
+      let next_s = self.new_local(state_ty);
+      self.emit(IrInst::EnumPayloadGet {
+        dst: next_s,
+        base: step_val,
+        enum_id: step_eid,
+        tag: STEP_TAG_CONTINUE,
+        field_idx: 0,
+      });
+      self.emit(IrInst::Copy { dst: s, src: next_s });
+    }
+    self.terminate(Terminator::Jump { target: body_bb });
+
+    self.cur_bb = exit_bb;
+    res
+  }
+
+  fn lower_checked_narrow(&mut self, src: LocalId, from_ty: IrType, to_ty: IrType, opt_eid: EnumId, dst: LocalId) {
+    let some_bb = self.new_block();
+    let none_bb = self.new_block();
+    let join_bb = self.new_block();
+
+    match (from_ty, to_ty) {
+      (IrType::I64, IrType::I32) => {
+        let lo = self.new_local(IrType::I64);
+        self.emit(IrInst::ConstI64 {
+          dst: lo,
+          val: i32::MIN as i64,
+        });
+        let hi = self.new_local(IrType::I64);
+        self.emit(IrInst::ConstI64 {
+          dst: hi,
+          val: i32::MAX as i64,
+        });
+        self.emit_range_branch(src, IrType::I64, lo, IrBinOp::Ge, hi, IrBinOp::Le, some_bb, none_bb);
+      }
+      (IrType::I64, IrType::U64) => {
+        let zero = self.new_local(IrType::I64);
+        self.emit(IrInst::ConstI64 { dst: zero, val: 0 });
+        let cond = self.new_local(IrType::Bool);
+        self.emit(IrInst::BinOp {
+          dst: cond,
+          op: IrBinOp::Ge,
+          operand_ty: IrType::I64,
+          lhs: src,
+          rhs: zero,
+        });
+        self.terminate(Terminator::Branch {
+          cond,
+          then_bb: some_bb,
+          else_bb: none_bb,
+        });
+      }
+      (IrType::U64, IrType::I64) => {
+        let max = self.new_local(IrType::U64);
+        self.emit(IrInst::ConstU64 {
+          dst: max,
+          val: i64::MAX as u64,
+        });
+        let cond = self.new_local(IrType::Bool);
+        self.emit(IrInst::BinOp {
+          dst: cond,
+          op: IrBinOp::Ule,
+          operand_ty: IrType::U64,
+          lhs: src,
+          rhs: max,
+        });
+        self.terminate(Terminator::Branch {
+          cond,
+          then_bb: some_bb,
+          else_bb: none_bb,
+        });
+      }
+      (IrType::F64, IrType::I64) => {
+        let lo = self.new_local(IrType::F64);
+        self.emit(IrInst::ConstF64 {
+          dst: lo,
+          val: -9223372036854775808.0_f64,
+        });
+        let hi = self.new_local(IrType::F64);
+        self.emit(IrInst::ConstF64 {
+          dst: hi,
+          val: 9223372036854775808.0_f64,
+        });
+        self.emit_range_branch(src, IrType::F64, lo, IrBinOp::Ge, hi, IrBinOp::Lt, some_bb, none_bb);
+      }
+      (IrType::F64, IrType::I32) => {
+        let lo = self.new_local(IrType::F64);
+        self.emit(IrInst::ConstF64 {
+          dst: lo,
+          val: i32::MIN as f64,
+        });
+        let hi = self.new_local(IrType::F64);
+        self.emit(IrInst::ConstF64 {
+          dst: hi,
+          val: i32::MAX as f64,
+        });
+        self.emit_range_branch(src, IrType::F64, lo, IrBinOp::Ge, hi, IrBinOp::Le, some_bb, none_bb);
+      }
+      (IrType::F64, IrType::F32) => {
+        let lo = self.new_local(IrType::F64);
+        self.emit(IrInst::ConstF64 {
+          dst: lo,
+          val: -(f32::MAX as f64),
+        });
+        let hi = self.new_local(IrType::F64);
+        self.emit(IrInst::ConstF64 {
+          dst: hi,
+          val: f32::MAX as f64,
+        });
+        self.emit_range_branch(src, IrType::F64, lo, IrBinOp::Ge, hi, IrBinOp::Le, some_bb, none_bb);
+      }
+      (IrType::F32, IrType::I32) => {
+        let lo = self.new_local(IrType::F32);
+        self.emit(IrInst::ConstF32 {
+          dst: lo,
+          val: -2147483648.0_f32,
+        });
+        let hi = self.new_local(IrType::F32);
+        self.emit(IrInst::ConstF32 {
+          dst: hi,
+          val: 2147483648.0_f32,
+        });
+        self.emit_range_branch(src, IrType::F32, lo, IrBinOp::Ge, hi, IrBinOp::Lt, some_bb, none_bb);
+      }
+      _ => {
+        self.terminate(Terminator::Jump { target: none_bb });
+      }
+    }
+
+    self.cur_bb = some_bb;
+    let narrowed = self.new_local(to_ty);
+    self.emit(IrInst::NarrowCast {
+      dst: narrowed,
+      src,
+      from_ty,
+      to_ty,
+    });
+    self.emit(IrInst::EnumNew {
+      dst,
+      enum_id: opt_eid,
+      tag: OPTION_TAG_SOME,
+      payloads: vec![narrowed],
+    });
+    self.terminate(Terminator::Jump { target: join_bb });
+
+    self.cur_bb = none_bb;
+    self.emit(IrInst::EnumNew {
+      dst,
+      enum_id: opt_eid,
+      tag: OPTION_TAG_NONE,
+      payloads: vec![],
+    });
+    self.terminate(Terminator::Jump { target: join_bb });
+
+    self.cur_bb = join_bb;
+  }
+
+  #[allow(clippy::too_many_arguments)]
+  fn emit_range_branch(
+    &mut self,
+    src: LocalId,
+    ty: IrType,
+    lo: LocalId,
+    lo_op: IrBinOp,
+    hi: LocalId,
+    hi_op: IrBinOp,
+    on_ok: BlockId,
+    on_fail: BlockId,
+  ) {
+    let cond_lo = self.new_local(IrType::Bool);
+    self.emit(IrInst::BinOp {
+      dst: cond_lo,
+      op: lo_op,
+      operand_ty: ty,
+      lhs: src,
+      rhs: lo,
+    });
+    let hi_bb = self.new_block();
+    self.terminate(Terminator::Branch {
+      cond: cond_lo,
+      then_bb: hi_bb,
+      else_bb: on_fail,
+    });
+
+    self.cur_bb = hi_bb;
+    let cond_hi = self.new_local(IrType::Bool);
+    self.emit(IrInst::BinOp {
+      dst: cond_hi,
+      op: hi_op,
+      operand_ty: ty,
+      lhs: src,
+      rhs: hi,
+    });
+    self.terminate(Terminator::Branch {
+      cond: cond_hi,
+      then_bb: on_ok,
+      else_bb: on_fail,
+    });
+  }
+
+  fn lower_pattern_test(
+    &mut self,
+    pat: &TypedPattern,
+    val: Option<LocalId>,
+    val_ty: IrType,
+    on_match: BlockId,
+    on_fail: BlockId,
+  ) {
+    match &pat.kind {
+      TypedPatternKind::Wildcard | TypedPatternKind::Unit => {
+        self.terminate(Terminator::Jump { target: on_match });
+      }
+      TypedPatternKind::Var(name) => {
+        if let Some(v) = val {
+          self.bind_var(name.clone(), v);
+        }
+        self.terminate(Terminator::Jump { target: on_match });
+      }
+      TypedPatternKind::IntLit(n) => {
+        let v = val.expect("int scrutinee");
+        let lit = self.emit_int_const(val_ty, *n);
+        let cond = self.new_local(IrType::Bool);
+        self.emit(IrInst::BinOp {
+          dst: cond,
+          op: IrBinOp::Eq,
+          operand_ty: val_ty,
+          lhs: v,
+          rhs: lit,
+        });
+        self.terminate(Terminator::Branch {
+          cond,
+          then_bb: on_match,
+          else_bb: on_fail,
+        });
+      }
+      TypedPatternKind::BoolLit(b) => {
+        let v = val.expect("bool scrutinee");
+        let lit = self.new_local(IrType::Bool);
+        self.emit(IrInst::ConstBool { dst: lit, val: *b });
+        let cond = self.new_local(IrType::Bool);
+        self.emit(IrInst::BinOp {
+          dst: cond,
+          op: IrBinOp::Eq,
+          operand_ty: IrType::Bool,
+          lhs: v,
+          rhs: lit,
+        });
+        self.terminate(Terminator::Branch {
+          cond,
+          then_bb: on_match,
+          else_bb: on_fail,
+        });
+      }
+      TypedPatternKind::CharLit(c) => {
+        let v = val.expect("char scrutinee");
+        let lit = self.new_local(IrType::I32);
+        self.emit(IrInst::ConstI32 {
+          dst: lit,
+          val: *c as i32,
+        });
+        let cond = self.new_local(IrType::Bool);
+        self.emit(IrInst::BinOp {
+          dst: cond,
+          op: IrBinOp::Eq,
+          operand_ty: IrType::I32,
+          lhs: v,
+          rhs: lit,
+        });
+        self.terminate(Terminator::Branch {
+          cond,
+          then_bb: on_match,
+          else_bb: on_fail,
+        });
+      }
+      TypedPatternKind::StringLit(s) => {
+        let v = val.expect("string scrutinee");
+        let str_id = self.module.intern_string(s);
+        let lit = self.new_local(IrType::StringPtr);
+        self.emit(IrInst::ConstStr { dst: lit, str_id });
+        let cond = self.new_local(IrType::Bool);
+        self.emit(IrInst::StringEq { dst: cond, a: v, b: lit });
+        self.terminate(Terminator::Branch {
+          cond,
+          then_bb: on_match,
+          else_bb: on_fail,
+        });
+      }
+      TypedPatternKind::Tuple(sub_pats) => {
+        let v = val.expect("tuple scrutinee");
+        let IrType::StructPtr(sid) = val_ty else {
+          self.terminate(Terminator::Jump { target: on_fail });
+          return;
+        };
+        for (idx, sp) in sub_pats.iter().enumerate() {
+          let elem_ty = self.module.lower_ty(&sp.ty);
+          let elem_val = if elem_ty == IrType::Unit {
+            None
+          } else {
+            let l = self.new_local(elem_ty);
+            self.emit(IrInst::StructGet {
+              dst: l,
+              base: v,
+              struct_id: sid,
+              field_idx: idx,
+            });
+            Some(l)
+          };
+          let cont_bb = self.new_block();
+          self.lower_pattern_test(sp, elem_val, elem_ty, cont_bb, on_fail);
+          self.cur_bb = cont_bb;
+        }
+        self.terminate(Terminator::Jump { target: on_match });
+      }
+      TypedPatternKind::NominalTuple { type_id, fields } => {
+        let v = val.expect("nominal tuple scrutinee");
+        let sid = StructId(type_id.0 as u32);
+        for (idx, sp) in fields.iter().enumerate() {
+          let fty = self.module.lower_ty(&sp.ty);
+          let fval = if fty == IrType::Unit {
+            None
+          } else {
+            let l = self.new_local(fty);
+            self.emit(IrInst::StructGet {
+              dst: l,
+              base: v,
+              struct_id: sid,
+              field_idx: idx,
+            });
+            Some(l)
+          };
+          let cont_bb = self.new_block();
+          self.lower_pattern_test(sp, fval, fty, cont_bb, on_fail);
+          self.cur_bb = cont_bb;
+        }
+        self.terminate(Terminator::Jump { target: on_match });
+      }
+      TypedPatternKind::Enum { enum_id, tag, args } => {
+        let v = val.expect("enum scrutinee");
+        let eid = EnumId(enum_id.0 as u32);
+        self.lower_enum_pattern_test(v, eid, *tag, args, on_match, on_fail);
+      }
+      TypedPatternKind::OptionNone => {
+        let v = val.expect("option scrutinee");
+        let eid = match val_ty {
+          IrType::EnumPtr(id) | IrType::EnumScalar(id) => id,
+          _ => unreachable!("Option scrutinee is EnumPtr or EnumScalar"),
+        };
+        self.lower_enum_pattern_test(v, eid, OPTION_TAG_NONE, &[], on_match, on_fail);
+      }
+      TypedPatternKind::OptionSome(sub) => {
+        let v = val.expect("option scrutinee");
+        let eid = match val_ty {
+          IrType::EnumPtr(id) | IrType::EnumScalar(id) => id,
+          _ => unreachable!("Option scrutinee is EnumPtr or EnumScalar"),
+        };
+        self.lower_enum_pattern_test(v, eid, OPTION_TAG_SOME, std::slice::from_ref(sub), on_match, on_fail);
+      }
+      TypedPatternKind::ResultOk(sub) => {
+        let v = val.expect("result scrutinee");
+        let eid = match val_ty {
+          IrType::EnumPtr(id) | IrType::EnumScalar(id) => id,
+          _ => unreachable!("Result scrutinee is EnumPtr or EnumScalar"),
+        };
+        self.lower_enum_pattern_test(v, eid, RESULT_TAG_OK, std::slice::from_ref(sub), on_match, on_fail);
+      }
+      TypedPatternKind::ResultErr(sub) => {
+        let v = val.expect("result scrutinee");
+        let eid = match val_ty {
+          IrType::EnumPtr(id) | IrType::EnumScalar(id) => id,
+          _ => unreachable!("Result scrutinee is EnumPtr or EnumScalar"),
+        };
+        self.lower_enum_pattern_test(v, eid, RESULT_TAG_ERR, std::slice::from_ref(sub), on_match, on_fail);
+      }
+      TypedPatternKind::StepContinue(sub) => {
+        let v = val.expect("step scrutinee");
+        let eid = match val_ty {
+          IrType::EnumPtr(id) | IrType::EnumScalar(id) => id,
+          _ => unreachable!("Step scrutinee is EnumPtr or EnumScalar"),
+        };
+        self.lower_enum_pattern_test(v, eid, STEP_TAG_CONTINUE, std::slice::from_ref(sub), on_match, on_fail);
+      }
+      TypedPatternKind::StepStop(sub) => {
+        let v = val.expect("step scrutinee");
+        let eid = match val_ty {
+          IrType::EnumPtr(id) | IrType::EnumScalar(id) => id,
+          _ => unreachable!("Step scrutinee is EnumPtr or EnumScalar"),
+        };
+        self.lower_enum_pattern_test(v, eid, STEP_TAG_STOP, std::slice::from_ref(sub), on_match, on_fail);
+      }
+    }
+  }
+
+  fn lower_enum_pattern_test(
+    &mut self,
+    v: LocalId,
+    eid: EnumId,
+    tag: u32,
+    args: &[TypedPattern],
+    on_match: BlockId,
+    on_fail: BlockId,
+  ) {
+    let actual_tag = self.new_local(IrType::I32);
+    self.emit(IrInst::EnumTag {
+      dst: actual_tag,
+      enum_id: eid,
+      base: v,
+    });
+    let expected_tag = self.new_local(IrType::I32);
+    self.emit(IrInst::ConstI32 {
+      dst: expected_tag,
+      val: tag as i32,
+    });
+    let cond = self.new_local(IrType::Bool);
+    self.emit(IrInst::BinOp {
+      dst: cond,
+      op: IrBinOp::Eq,
+      operand_ty: IrType::I32,
+      lhs: actual_tag,
+      rhs: expected_tag,
+    });
+
+    let payload_bb = self.new_block();
+    self.terminate(Terminator::Branch {
+      cond,
+      then_bb: payload_bb,
+      else_bb: on_fail,
+    });
+
+    self.cur_bb = payload_bb;
+    for (idx, sp) in args.iter().enumerate() {
+      let pty = self.module.lower_ty(&sp.ty);
+      let pval = if pty == IrType::Unit {
+        None
+      } else {
+        let l = self.new_local(pty);
+        self.emit(IrInst::EnumPayloadGet {
+          dst: l,
+          base: v,
+          enum_id: eid,
+          tag,
+          field_idx: idx,
+        });
+        Some(l)
+      };
+      let cont_bb = self.new_block();
+      self.lower_pattern_test(sp, pval, pty, cont_bb, on_fail);
+      self.cur_bb = cont_bb;
+    }
+    self.terminate(Terminator::Jump { target: on_match });
+  }
+}
+
+/// Returns `true` if a `Slice[T]` yielded by `SourceLoop::Windows` may escape the current
+/// loop iteration (requiring heap allocation + RC) vs `false` when it is consumed strictly
+/// in-place within the iteration (allowing a single zero-allocation stack `SliceViewAlloc`).
+fn windows_view_escapes(stages: &[FusedStage<'_>], sink: &FusedSink<'_>) -> bool {
+  for st in stages {
+    match st {
+      FusedStage::Map { param, body } | FusedStage::Collect { param, body } | FusedStage::FilterMap { param, body, .. } => {
+        // After this stage, `cur_elem` is replaced by the stage output; only check if `param` escapes.
+        return block_escapes_var(body, param);
+      }
+      FusedStage::Filter { param, pred } | FusedStage::TakeWhile { param, pred } | FusedStage::SkipWhile { param, pred } => {
+        if block_escapes_var(pred, param) {
+          return true;
+        }
+        // `cur_elem` (still the window Slice) continues to the next stage/sink.
+      }
+      FusedStage::Take { .. } | FusedStage::Drop { .. } => {
+        // Passes `cur_elem` unchanged to the next stage/sink.
+      }
+      FusedStage::ZipWithIndex { .. } | FusedStage::Scan { .. } => {
+        return true;
+      }
+    }
+  }
+
+  match sink {
+    FusedSink::Count => false,
+    FusedSink::Any { elem_param, pred } | FusedSink::All { elem_param, pred } => block_escapes_var(pred, elem_param),
+    FusedSink::Each { elem_param, body } | FusedSink::Eachb { elem_param, body } => block_escapes_var(body, elem_param),
+    FusedSink::Fold { elem_param, body, .. }
+    | FusedSink::Foldb { elem_param, body, .. }
+    | FusedSink::Scanb { elem_param, body, .. } => block_escapes_var(body, elem_param),
+    FusedSink::ToVec { .. }
+    | FusedSink::Find { .. }
+    | FusedSink::Max { .. }
+    | FusedSink::Min { .. }
+    | FusedSink::Sum { .. }
+    | FusedSink::Product { .. } => true,
+  }
+}
+
+fn pattern_binds_var(pat: &TypedPattern, name: &str) -> bool {
+  match &pat.kind {
+    TypedPatternKind::Var(v) => v == name,
+    TypedPatternKind::Tuple(ps)
+    | TypedPatternKind::NominalTuple { fields: ps, .. }
+    | TypedPatternKind::Enum { args: ps, .. } => ps.iter().any(|p| pattern_binds_var(p, name)),
+    TypedPatternKind::OptionSome(p)
+    | TypedPatternKind::ResultOk(p)
+    | TypedPatternKind::ResultErr(p)
+    | TypedPatternKind::StepContinue(p)
+    | TypedPatternKind::StepStop(p) => pattern_binds_var(p, name),
+    _ => false,
+  }
+}
+
+fn block_escapes_var(block: &TypedBlock, name: &str) -> bool {
+  for stmt in &block.stmts {
+    match stmt {
+      TypedStmt::Let { pattern, value, .. } => {
+        if expr_escapes_var(value, name) {
+          return true;
+        }
+        if pattern_binds_var(pattern, name) {
+          return false; // shadowed for remainder of block
+        }
+      }
+      TypedStmt::Expr { expr: e, .. } | TypedStmt::Guard { cond: e, .. } => {
+        if expr_escapes_var(e, name) {
+          return true;
+        }
+      }
+    }
+  }
+  block.tail.as_deref().is_some_and(|t| expr_escapes_var(t, name))
+}
+
+fn lambda_escapes_var(lam: &TypedLambda, name: &str) -> bool {
+  if lam.params.iter().any(|(p, _)| p == name) {
+    return false;
+  }
+  block_escapes_var(&lam.body, name)
+}
+
+fn expr_escapes_var(expr: &TypedExpr, name: &str) -> bool {
+  match &expr.kind {
+    TypedExprKind::Var(v) => v == name,
+    TypedExprKind::IntLit(_)
+    | TypedExprKind::FloatLit(_)
+    | TypedExprKind::CharLit(_)
+    | TypedExprKind::BoolLit(_)
+    | TypedExprKind::StringLit(_)
+    | TypedExprKind::UnitLit
+    | TypedExprKind::OptionNone
+    | TypedExprKind::FnRef(_)
+    | TypedExprKind::AsyncAll { .. }
+    | TypedExprKind::AsyncRace { .. }
+    | TypedExprKind::FfiOutPtr { .. }
+    | TypedExprKind::Error => false,
+
+    // Read-only Slice/Vec indexing: `base` is only read, never escaped.
+    TypedExprKind::Index { base, index } => {
+      let base_esc = if matches!(&base.kind, TypedExprKind::Var(v) if v == name) {
+        false
+      } else {
+        expr_escapes_var(base, name)
+      };
+      base_esc || expr_escapes_var(index, name)
+    }
+
+    // Read-only Slice intrinsics (`len`, `get`, `to_vec`, `slice`): `args[0]` is read-only
+    // (note `SliceFromSlice` creates a new heap Slice retaining `backing_vec`, not aliasing stack view).
+    TypedExprKind::IntrinsicCall { op, args } => {
+      let skip_first = matches!(
+        op,
+        IntrinsicOp::SliceLen | IntrinsicOp::SliceGet | IntrinsicOp::SliceToVec | IntrinsicOp::SliceFromSlice
+      ) && matches!(args.first().map(|a| &a.kind), Some(TypedExprKind::Var(v)) if v == name);
+      let start_idx = usize::from(skip_first);
+      args[start_idx..].iter().any(|a| expr_escapes_var(a, name))
+    }
+
+    // Traversal primitives read elements from `source` synchronously within the current iteration.
+    TypedExprKind::Traversal(trav) => {
+      let src_esc = |s: &TypedExpr| {
+        if matches!(&s.kind, TypedExprKind::Var(v) if v == name) {
+          false
+        } else {
+          expr_escapes_var(s, name)
+        }
+      };
+      match trav {
+        TypedTraversal::CollectIdentity { source }
+        | TypedTraversal::ZipWithIndex { source }
+        | TypedTraversal::Rev { source }
+        | TypedTraversal::Sum { source }
+        | TypedTraversal::Product { source }
+        | TypedTraversal::Count { source }
+        | TypedTraversal::StringBytes { source }
+        | TypedTraversal::StringChars { source } => src_esc(source),
+        TypedTraversal::Collect { source, body }
+        | TypedTraversal::Map { source, body }
+        | TypedTraversal::FilterMap { source, body }
+        | TypedTraversal::Each { source, body }
+        | TypedTraversal::Eachb { source, body }
+        | TypedTraversal::Max { source, cmp: body }
+        | TypedTraversal::Min { source, cmp: body } => src_esc(source) || lambda_escapes_var(body, name),
+        TypedTraversal::Filter { source, pred }
+        | TypedTraversal::TakeWhile { source, pred }
+        | TypedTraversal::SkipWhile { source, pred }
+        | TypedTraversal::Find { source, pred }
+        | TypedTraversal::Any { source, pred }
+        | TypedTraversal::All { source, pred } => src_esc(source) || lambda_escapes_var(pred, name),
+        TypedTraversal::Fold { source, init, body }
+        | TypedTraversal::Foldb { source, init, body }
+        | TypedTraversal::Scan { source, init, body }
+        | TypedTraversal::Scanb { source, init, body } => {
+          src_esc(source) || expr_escapes_var(init, name) || lambda_escapes_var(body, name)
+        }
+        TypedTraversal::Take { source, count }
+        | TypedTraversal::Drop { source, count }
+        | TypedTraversal::Windows { source, size: count } => src_esc(source) || expr_escapes_var(count, name),
+        TypedTraversal::Converge { init, max_steps, body } => {
+          expr_escapes_var(init, name) || expr_escapes_var(max_steps, name) || lambda_escapes_var(body, name)
+        }
+        TypedTraversal::EventLoop { init, body } => expr_escapes_var(init, name) || lambda_escapes_var(body, name),
+      }
+    }
+
+    TypedExprKind::Binary { lhs, rhs, .. }
+    | TypedExprKind::Range {
+      start: lhs, end: rhs, ..
+    }
+    | TypedExprKind::OptionOkOr { opt: lhs, err: rhs, .. }
+    | TypedExprKind::OptionGetOr {
+      opt: lhs, default: rhs, ..
+    }
+    | TypedExprKind::ResultGetOr {
+      res: lhs, default: rhs, ..
+    } => expr_escapes_var(lhs, name) || expr_escapes_var(rhs, name),
+
+    TypedExprKind::OptionGetOrElse { opt: src, fallback, .. }
+    | TypedExprKind::ResultGetOrElse { res: src, fallback, .. } => {
+      expr_escapes_var(src, name) || lambda_escapes_var(fallback, name)
+    }
+
+    TypedExprKind::Unary { operand, .. }
+    | TypedExprKind::RangeFrom { start: operand }
+    | TypedExprKind::FieldAccess { base: operand, .. }
+    | TypedExprKind::TupleIndex { base: operand, .. }
+    | TypedExprKind::Convert { expr: operand }
+    | TypedExprKind::Widen { expr: operand }
+    | TypedExprKind::Narrow { expr: operand }
+    | TypedExprKind::Cast { expr: operand, .. }
+    | TypedExprKind::OptionSome(operand)
+    | TypedExprKind::ResultOk(operand)
+    | TypedExprKind::ResultErr(operand)
+    | TypedExprKind::ResultOrFail { res: operand, .. }
+    | TypedExprKind::StepContinue(operand)
+    | TypedExprKind::StepStop(operand)
+    | TypedExprKind::FailedRaise { err: operand, .. }
+    | TypedExprKind::IterableToVec { source: operand, .. }
+    | TypedExprKind::FromIterFromVec { vec: operand, .. }
+    | TypedExprKind::FfiReadOut { buf: operand, .. }
+    | TypedExprKind::FfiManage { raw_ptr: operand, .. }
+    | TypedExprKind::FfiManagedRaw { managed: operand }
+    | TypedExprKind::FfiPtrIsNull { ptr: operand } => expr_escapes_var(operand, name),
+
+    TypedExprKind::Block(b) => block_escapes_var(b, name),
+    TypedExprKind::If {
+      cond,
+      then_branch,
+      else_branch,
+    } => expr_escapes_var(cond, name) || block_escapes_var(then_branch, name) || expr_escapes_var(else_branch, name),
+    TypedExprKind::Match { scrutinee, arms } => {
+      expr_escapes_var(scrutinee, name)
+        || arms.iter().any(|a| !pattern_binds_var(&a.pattern, name) && expr_escapes_var(&a.body, name))
+    }
+    TypedExprKind::Tuple(es)
+    | TypedExprKind::NominalTuple { fields: es, .. }
+    | TypedExprKind::ArrayLit { elems: es, .. }
+    | TypedExprKind::EnumCtor { args: es, .. }
+    | TypedExprKind::Call { args: es, .. }
+    | TypedExprKind::TraitMethodCall { args: es, .. }
+    | TypedExprKind::EffectOpCall { args: es, .. }
+    | TypedExprKind::ExternCall { args: es, .. } => es.iter().any(|e| expr_escapes_var(e, name)),
+    TypedExprKind::StringInterp { parts } => parts.iter().any(|p| match p {
+      TypedInterpPart::ShowExpr(e) => expr_escapes_var(e, name),
+      TypedInterpPart::Literal(_) => false,
+    }),
+    TypedExprKind::Handle {
+      body,
+      effect_handlers,
+      failed_handlers,
+    } => {
+      expr_escapes_var(body, name)
+        || effect_handlers.iter().any(|eh| {
+          eh.op_arms
+            .iter()
+            .any(|a| !a.params.iter().any(|(p, _)| p == name) && expr_escapes_var(&a.body, name))
+        })
+        || failed_handlers.iter().any(|fh| fh.err_param != name && expr_escapes_var(&fh.body, name))
+    }
+    TypedExprKind::ContextBlock { message, body, .. } => expr_escapes_var(message, name) || block_escapes_var(body, name),
+    TypedExprKind::CatchBlock { body, .. } => block_escapes_var(body, name),
+    TypedExprKind::AsyncTimeout { ms, body } => expr_escapes_var(ms, name) || block_escapes_var(body, name),
+    TypedExprKind::AsyncOffload { body, .. } => body.as_ref().is_some_and(|b| block_escapes_var(b, name)),
+    TypedExprKind::FfiWithCStr { s, body, .. } | TypedExprKind::FfiWithSlice { vec: s, body, .. } => {
+      expr_escapes_var(s, name) || block_escapes_var(body, name)
+    }
+  }
+}

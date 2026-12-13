@@ -1376,6 +1376,10 @@ impl<'a> TypeChecker<'a> {
         } else {
           let hint = if name == "enumerate" {
             "did you mean 'zip_with_index'? (note: yields (item, index))".to_string()
+          } else if matches!(name.as_str(), "unwrap_or" | "Option.unwrap_or" | "Result.unwrap_or") {
+            "did you mean `get_or` (or `Option.get_or` / `Result.get_or`)?".to_string()
+          } else if matches!(name.as_str(), "unwrap_or_else" | "Option.unwrap_or_else" | "Result.unwrap_or_else") {
+            "did you mean `get_or_else` (or `Option.get_or_else` / `Result.get_or_else`)?".to_string()
           } else {
             self.collect_bindings_hint()
           };
@@ -2363,6 +2367,10 @@ impl<'a> TypeChecker<'a> {
       let mut d = self.diag(E0203_UNDEFINED_SYMBOL, format!("undefined function `{fn_name}`"), callee.span);
       if fn_name == "enumerate" {
         d = d.with_hint("did you mean 'zip_with_index'? (note: yields (item, index))");
+      } else if matches!(fn_name.as_str(), "unwrap_or" | "Option.unwrap_or" | "Result.unwrap_or") {
+        d = d.with_hint("did you mean `get_or` (or `Option.get_or` / `Result.get_or`)?");
+      } else if matches!(fn_name.as_str(), "unwrap_or_else" | "Option.unwrap_or_else" | "Result.unwrap_or_else") {
+        d = d.with_hint("did you mean `get_or_else` (or `Option.get_or_else` / `Result.get_or_else`)?");
       }
       self.diagnostics.push(d);
       TypedExpr {
@@ -2637,7 +2645,7 @@ impl<'a> TypeChecker<'a> {
   /// Resolves either a Rust-style lambda `|x| ...` or a named function reference `f`
   /// passed as the final argument (e.g. `xs |> map(|x| x * 2)` or `xs |> filter(is_even)`).
   #[allow(clippy::too_many_arguments)]
-  fn resolve_traversal_callback(
+  pub(crate) fn resolve_traversal_callback(
     &mut self,
     args: &[Expr],
     non_fn_arity: usize,

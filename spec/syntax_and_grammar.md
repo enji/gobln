@@ -1,0 +1,310 @@
+# Gobln Language Specification: Lexical Rules, Modules, Grammar, and Desugaring (`syntax_and_grammar.md`)
+
+This document defines the lexical structure, shebang handling, dot-unified path resolution, `use` import syntax, EBNF grammar, desugaring rules for pipelines, Rust-style lambdas, and `guard`, as well as machine-readable diagnostic codes for the AI-native functional programming language **Gobln** (source extension `.gob`, CLI toolchain `gob`).
+
+---
+
+## 1. Design Principles: Canonical Form and Strict Delimiter Roles
+
+Gobln's grammar enforces **a single valid syntactic representation** for every semantic construct to reduce token prediction entropy during AI generation and eliminate parsing ambiguity.
+
+1. **Shebang Support:** If byte offset 0 of a source file starts with `#!`, everything up to the first newline (or EOF) is ignored as a comment. This allows `.gob` files to be executed directly as scripts (e.g., `#!/usr/bin/env -S gob run`).
+2. **Strict Delimiter Roles:**
+  - `{ ... }` is restricted to **executable code blocks** (`fn` bodies, `test` bodies, block lambda bodies, `if`/`else`, `match`, `handle`). There are no off-side (indentation-sensitive) rules.
+  - `| ... |` introduces the parameter list of **Rust-style lambda expressions** (`|x| expr`, `|x, y| { ... }`, zero-arg `|| expr` / `|| { ... }`, typed `|x: i64| -> i64 { ... }`, tuple destructuring `|(acc, a, b), _| { ... }`). Legacy `{ x -> ... }` and trailing block syntax are forbidden (`E0109_FORBIDDEN_CONSTRUCT`). In binary operator position, `|` is bitwise OR, `||` is logical OR, and `|>` is pipeline (tokenized via maximal munch).
+  - `( ... )` is used for **tuple literals, tuple types, function parameter/argument lists, and metadata attributes (`derive(...)`, `with(...)`)**.
+  - `[ ... ]` is used for **generic type arguments (`Vec[T]`, `Array[T, N]`, `foo[T]()`)** and **array/collection literals (`[1, 2, 3]`)**.
+3. **Dot-Unified Path Resolution and Case Conventions (`::` Forbidden):**
+  - All qualified paths use `.` exclusively (`::` is forbidden: `E0109_FORBIDDEN_CONSTRUCT`).
+  - `PascalCase` identifiers: modules, types, `enum` variants, traits, effects (e.g., `Vec.push`, `Color.Red`, `Option.Some(v)`, `Fs.read`).
+  - `snake_case` identifiers: variables, functions, tuple fields (e.g., `point.x`).
+4. **Forbidden Constructs and Type Conversion Policy:**
+  - **Forbidden constructs:** macros, custom infix operators, implicit operator precedence changes, `::` path separators, `null`/`nil`, `as` casts in expressions (only `use ... as Alias` is allowed), `while`/`loop`/`for`/`break`/`continue`/`goto`, statement-level `return`, `do` notation, wildcard imports (`use mod.*;`), `impl Type { fn ... }` (OOP method syntax), `range(a, b)` calls, type-name constructors (`Point(1, 2)`), brace-delimited records/variants, empty `with()`, and compound assignment operators (`+=`, `-=`, `&=`, `|=`, `^=`, `<<=`, `>>=`, etc.).
+  - **Type conversions:** `x as T` in expressions is forbidden (`E0109_FORBIDDEN_CONSTRUCT`); use explicit conversion functions (`convert[T](x)`, `widen[T](x)`, `narrow[T](x)`) or `String.parse[T]` instead.
+
+---
+
+## 2. Lexical Grammar
+
+Source files (`.gob`) are UTF-8 encoded.
+
+### 2.1 Shebang, Whitespace, and Comment Rules
+- **Shebang:** `#!...\n` at byte offset 0 is ignored.
+- **Whitespace:** Space (`0x20`), Tab (`0x09`), LF (`0x0A`), CR (`0x0D`).
+- **Line comments (`//` only):** Only `// ...` line comments are allowed. Block comments `/* ... */` are forbidden (`E0109_FORBIDDEN_CONSTRUCT`).
+- **Doc comments (`///`):**
+  - Preserved as documentation metadata on an AST node only when written as contiguous lines **immediately preceding** (no blank line) a top-level declaration (`fn`, `builtin fn`, `type`, `enum`, `trait`, `effect`).
+  - Detached `///` comments (separated by a blank line, at EOF, before `use`/`impl`/`test`, or inside functions/blocks) are syntax errors (`E0112_MISPLACED_DOC_COMMENT`).
+
+### 2.2 Identifiers and Keywords
+```ebnf
+snake_ident  = ( 'a'..'z' | '_' ) { 'a'..'z' | '0'..'9' | '_' } ;
+pascal_ident = 'A'..'Z' { 'a'..'z' | 'A'..'Z' | '0'..'9' | '_' } ;
+```
+
+**Keywords:**
+```text
+fn      let     type    enum    trait   impl    for     effect
+with    handle  match   if      else    guard   derive  use
+as      test    requires ensures true   false   convert widen   narrow
+```
+- `as` is permitted **only** for import aliases (`use path.Item as Alias;`). `x as i32` in expressions triggers `E0109_FORBIDDEN_CONSTRUCT`.
+- `for` is permitted **only** in `impl Trait for Type { ... }`. Loop `for` triggers `E0109_FORBIDDEN_CONSTRUCT`.
+- `while`, `loop`, `break`, `continue`, `goto`, `null`, `nil`, `do`, `return`, `mut`, `var`, `const` are forbidden (`E0109_FORBIDDEN_CONSTRUCT`).
+- Reassigning an existing binding (`x = expr;`) is forbidden (`E0109_FORBIDDEN_CONSTRUCT`); only shadowing in the same scope (`let x = expr;`) is permitted.
+
+### 2.3 Literals, Strict Floats, Byte Literals, and Ranges
+- **Integer literals:** Decimal (`42`, `1_000`), hex (`0xFF`), binary (`0b1010`), with optional suffix `i32`, `i64` (default), `u8`, `u16`, `u32`, `u64`, `usize`. Unsuffixed literals default to `i64` and unify contextually with `usize` / `u*` / `i32` when expected, rejecting out-of-range values at compile time.
+- **Float literals (strict rule):**
+  - Require **at least one digit on both sides** of `.` (`0.0`, `0.5`, `1.25f32`, `1.0e-5`).
+  - `0.` and `.5` are syntax errors (`E0103_INVALID_LITERAL`) to avoid lexical ambiguity with range operator `..`.
+- **Range literals:**
+  - Half-open `[a, b)`: `a..b`
+  - Closed `[a, b]`: `a..=b`
+  - Unbounded `[a, ∞)`: `a..` (type `RangeFrom[T]`; used with short-circuiting consumers `eachb`/`foldb`/`scanb`/`find`/`any`/`all` or bounded via `take`/`take_while`)
+  - `range(a, b)` is forbidden (`E0109_FORBIDDEN_CONSTRUCT`). Open `(a, b)` range literals do not exist (tuple ambiguity).
+- **Character literals (`char`):** `'a'`, `'\n'`, `'\''` (Unicode scalar values).
+- **ASCII byte literals (`u8`):** `b'a'`, `b'\n'`, `b'\r'`, `b'\t'`, `b'\\'`, `b'\''`, `b'\0'`, `b'\xNN'` (ASCII `0x00`–`0x7F` only). Have strict type `u8`; non-ASCII characters inside `b'...'` are rejected at lex time (`E0103_INVALID_LITERAL`).
+- **Boolean literals (`bool`):** `true`, `false`.
+- **String literals, multiline strings, and interpolation (`String`):**
+  - **Single-line (`"..."`) / Raw single-line (`r"..."`):** Cannot span newlines (unterminated triggers `E0102_UNTERMINATED_STRING`). Standard strings support `{expr}` interpolation (desugaring to `Show.show(expr)`) and escapes (`\\`, `\"`, `\'`, `\n`, `\r`, `\t`, `\0`, `\{`, `\}`, `{{`, `}}`). `r"..."` performs no escaping or interpolation.
+  - **Multiline (`""" ... """`) / Raw multiline (`r""" ... """`):** Uses Swift / C# 11 style automatic dedentation:
+    - Strip one trailing newline immediately after opening `"""` (including whitespace-only remainder on that line up to `\n`/`\r\n`).
+    - Leading whitespace (spaces or tabs) before the closing `"""` on its line defines the baseline indentation (non-whitespace before closing `"""` on that line triggers `E0103_INVALID_LITERAL`).
+    - Strip the baseline indentation from each line (or leading literal segment on a line containing `{expr}`); mismatched space/tab or insufficient indentation on a non-empty line triggers `E0103_INVALID_LITERAL` (whitespace-only lines are treated as blank).
+    - Standard `""" ... """` allows unescaped `"` and `""`, supports line continuation via trailing `\`, `{expr}` interpolation (without dedenting evaluated `{expr}` output), and escape expansion after dedenting. Raw `r""" ... """` performs no escapes or interpolation.
+- **Typed holes:** `?` or `?snake_ident` (e.g., `?hole`).
+
+---
+
+## 3. Modules, Imports (`use`), and Standard Prelude
+
+```gobln
+use std.collections.Map;               // Qualified import (default) -> Map.get(...)
+use std.vec.{collect, fold};           // Explicit selective import for pipelines
+use net.http.Client as HttpClient;     // Alias
+// use std.vec.*;                      // Forbidden (E0109_FORBIDDEN_CONSTRUCT)
+```
+
+- Qualified import (`use a.b.Type;`) is the default.
+- **`use` placement:** Allowed only at the top of a file before any top-level declarations. Placing `use` after declarations or inside functions/blocks triggers `E0113_MISPLACED_USE`.
+- Explicit grouped imports (`use a.b.{f, g};`) are allowed for pipeline ergonomics.
+- Wildcard imports (`*`) are forbidden.
+- **Implicit Standard Prelude (`stdlib/prelude.gob`):** Automatically available in every `.gob` file without an explicit `use` statement:
+  - **Types & variants:** `Option` (`Some`, `None`), `Result` (`Ok`, `Err`), `Step` (`Continue`, `Stop`), `Vec`, `Slice`, `String`, `Map`, `Set`, `RangeFrom`. Unqualified `Some`/`None`/`Ok`/`Err`/`Continue`/`Stop` work in both expressions and `match` patterns (qualified forms remain valid; lowercase typo patterns `some`/`none`/`ok`/`err`/`continue`/`stop` in `match` arms are compile errors).
+  - **Traits:** `Eq`, `Ord` (`Ord.cmp`, `Ord.max`, `Ord.min`), `Hash`, `Show`, `Len`, `Iterable`, `FromIter`, `Numeric`.
+  - **Error, length, arithmetic & traversal/collection primitives:** `Failed`, `Error`, `get_or`, `get_or_else` (statically dispatched for `Option[T]` and `Result[T, E]`; `unwrap_or` / `unwrap_or_else` are removed), `len`, `is_empty`, `saturating_sub`, `collect`, `each`, `eachb`, `fold`, `foldb`, `scan`, `scanb`, `converge`, `event_loop`, `map`, `filter`, `filter_map`, `zip_with_index` (yields `(T, usize)`; `enumerate` is removed), `windows`, `take`, `take_while`, `drop`, `drop_while`, `skip_while`, `rev`, `sum`, `product`, `max`, `min`, `count`, `any`, `all`, `find`.
+  - **Qualified I/O effects, types & aliases:** `Console` (`Console.println`, `Console.print`, `Console.eprintln`, `Console.read_line`; unqualified `println` is NOT in prelude), `Fs` (Rust `std::fs`-aligned file & directory operations), `IoError`, `DirEntry` (`path`, `file_name`), and `Io` (`pub effect Io = Console + Fs;`).
+
+---
+
+## 4. Canonical Forms: Parameters, Entrypoint (`main`), and Unit Tests (`test`)
+
+### 4.1 Empty Parameter & Unit Return Canonicalization
+Zero-argument functions conceptually have argument type `()`, but syntax is canonicalized to remove ambiguity:
+
+| Construct | Canonical Form | Disallowed (`E0111_NON_CANONICAL_UNIT_PARAM`, etc.) |
+| :--- | :--- | :--- |
+| Function decl | `fn foo() -> T { ... }` / `fn bar() { ... }` | `fn foo(_: ()) -> T`, `fn bar() -> () { ... }` (`E0114_NON_CANONICAL_UNIT_RETURN`) |
+| Function call | `foo()` | `foo(())` (except passing `()` as a generic type argument `T = ()`) |
+| 0-arg lambda | `\|\| expr` / `\|\| { ... }` | `\|()\| expr` / `{ -> expr }` (`E0109`) |
+| Unit return decl | `fn log(msg: String) with(Console)` | `fn log(msg: String) -> () with(Console)` (`E0114_NON_CANONICAL_UNIT_RETURN`) |
+| Function type | `cb: fn(i64) -> ()` | `cb: fn(i64)` (`-> ()` is required in function types) |
+| Param destructuring | `fn dot((x1, y1): (f64, f64))` / `\|(acc, a, b), _\| { ... }` | `fn bad((x1: f64, y1: f64))` (`E0109`), `fn bad(Option.Some(x): Option[i64])` (`E0115_REFUTABLE_PARAM_PATTERN`) |
+
+- **Parameter tuple destructuring desugaring:** In top-level `fn` and `|params| body` lambdas, parameter positions accept only irrefutable patterns (identifiers, `_`, and tuple patterns including nested or 1-element `(x,)`), with type annotations written once outside the tuple pattern. The parser desugars them into a fresh parameter (`__param0`, etc.) plus a leading `let <pattern> = __param0;` in the body. Refutable patterns (`enum` variants, literals) trigger `E0115_REFUTABLE_PARAM_PATTERN`.
+
+### 4.2 Program Entrypoint (`main`) and Exit Codes
+- `main` MUST be `fn main()` or `fn main() with(...)` (no parameters, Unit return; `fn main() -> i64` is forbidden).
+- Normal return exits with code `0`; unhandled `with(Failed[E])` prints the error to `stderr` and exits with code `1`; `System.exit(code: i32)` (`std.system.System`) exits immediately with `code` (identical on `--target wasi` and `--target native`).
+
+### 4.3 In-File Unit Tests (`test`)
+- Top-level `test "description" { ... }` blocks can access private functions and types in the same file.
+- `test` blocks are always type-checked during normal builds (`gob build` / `gob run`), eliminated by Reachability DCE from production binaries, and executed by `gob test`.
+
+---
+
+## 5. Operator Precedence and Associativity
+
+| Precedence (High→Low) | Category | Operators | Associativity |
+| :---: | :--- | :--- | :--- |
+| 1 | Postfix | call `f(...)`, field/path `.x`, tuple index `.0`, index `a[i]`, try `expr?` | Left |
+| 2 | Unary prefix | `-` (forbidden on unsigned types), `!` (`bool` only), `~` (integer bitwise NOT) | Right |
+| 3 | Multiplicative | `*`, `/`, `%` | Left |
+| 4 | Additive | `+`, `-` | Left |
+| 5 | Shift | `<<`, `>>` (arithmetic for signed, logical for unsigned with `rhs & (W - 1)` masking) | Left |
+| 6 | Bitwise AND | `&` | Left |
+| 7 | Bitwise XOR | `^` | Left |
+| 8 | Bitwise OR | `\|` | Left |
+| 9 | Comparison | `==`, `!=`, `<`, `<=`, `>`, `>=` (e.g., `n & 1 == 0` parses as `(n & 1) == 0`) | **Non-associative** |
+| 10 | Logical AND | `&&` | Left |
+| 11 | Logical OR | `\|\|` | Left |
+| 12 | Range | `..`, `..=` (including postfix `a..`) | **Non-associative** |
+| 13 | Pipeline | `\|>` | Left |
+
+---
+
+## 6. Complete EBNF Grammar
+
+```ebnf
+program         = [ shebang ] { use_decl } { item } EOF ;
+shebang         = '#!' { any_char_except_lf } ( '\n' | EOF ) ;
+
+item            = [ doc_comments ] ( fn_decl | builtin_fn_decl | type_decl | enum_decl | trait_decl | effect_decl )
+                | impl_decl
+                | test_decl ;
+
+(* Built-in unit test *)
+test_decl       = 'test' string_lit block_expr ;
+
+(* Import *)
+use_decl        = 'use' path_segment { '.' path_segment }
+                  [ '.' '{' ident_list '}' | 'as' pascal_ident ] ';' ;
+path_segment    = snake_ident | pascal_ident ;
+ident_list      = path_segment { ',' path_segment } [ ',' ] ;
+
+(* Function declaration: omit `-> ()` for unit return (`-> ()` is E0114); omit with(...) if pure; empty with() is forbidden *)
+fn_decl         = 'fn' snake_ident [ generic_params ] '(' [ param_list ] ')'
+                  [ '->' non_unit_type_expr ]
+                  [ effect_clause ]
+                  { contract_clause }
+                  block_expr ;
+builtin_fn_decl = 'builtin' 'fn' snake_ident [ generic_params ] '(' [ param_list ] ')'
+                  [ '->' non_unit_type_expr ]
+                  [ effect_clause ]
+                  ';' ;
+fn_sig          = 'fn' snake_ident [ generic_params ] '(' [ param_list ] ')'
+                  [ '->' non_unit_type_expr ]
+                  [ effect_clause ] ;
+
+effect_clause   = 'with' '(' effect_ref { ',' effect_ref } [ ',' ] ')' ;
+effect_ref      = pascal_ident [ type_args ] ;
+contract_clause = ( 'requires' | 'ensures' ) expr ;
+
+(* Record = named product tuple with optional defaults *)
+type_decl       = 'type' pascal_ident [ generic_params ] '='
+                  '(' [ field_decl_list ] ')'
+                  [ derive_clause ] ';' ;
+field_decl_list = field_decl { ',' field_decl } [ ',' ] ;
+field_decl      = snake_ident ':' type_expr [ '=' expr ] ;
+derive_clause   = 'derive' '(' pascal_ident { ',' pascal_ident } [ ',' ] ')' ;
+
+(* Enum = sum type with tuple-style variants *)
+enum_decl       = 'enum' pascal_ident [ generic_params ] [ derive_clause ]
+                  '{' [ variant_list ] '}' ;
+variant_list    = variant_decl { ',' variant_decl } [ ',' ] ;
+variant_decl    = pascal_ident [ '(' [ variant_field_list ] ')' ] ;
+variant_field   = snake_ident ':' type_expr | type_expr ;
+
+(* Trait, impl, and effect / effect alias *)
+trait_decl      = 'trait' pascal_ident [ generic_params ] '{' { fn_sig ';' } '}' ;
+impl_decl       = 'impl' [ generic_params ] pascal_ident [ type_args ] 'for' type_expr '{' { fn_decl } '}' ;
+effect_decl     = [ 'pub' ] 'effect' pascal_ident [ generic_params ] '{' { fn_sig ';' } '}'
+                | [ 'pub' ] 'effect' pascal_ident '=' effect_ref '+' effect_ref { '+' effect_ref } ';' ;
+
+(* Type expressions *)
+type_expr       = '(' ')'
+                | '(' type_expr ',' type_expr { ',' type_expr } [ ',' ] ')'
+                | 'fn' '(' [ type_list ] ')' '->' type_expr [ effect_clause ]
+                | prim_type
+                | pascal_ident [ type_args ] ;
+prim_type       = 'i32' | 'i64' | 'u8' | 'u16' | 'u32' | 'u64' | 'usize'
+                | 'f32' | 'f64' | 'bool' | 'char' | 'String' ;
+type_args       = '[' type_arg { ',' type_arg } [ ',' ] ']' ;
+type_arg        = type_expr | int_lit ;       (* includes constant length N in Array[T, N] *)
+
+(* Blocks and statements *)
+block_expr      = '{' { stmt } [ expr ] '}' ;
+stmt            = let_stmt | guard_stmt | expr ';' ;
+let_stmt        = 'let' pattern [ ':' type_expr ] '=' expr ';' ;
+guard_stmt      = 'guard' expr ';' ;
+
+(* Expressions *)
+expr            = pipe_expr ;
+pipe_expr       = range_expr { '|>' range_expr } ;
+range_expr      = or_expr [ '..=' or_expr | '..' [ or_expr ] ] ;
+or_expr         = and_expr { '||' and_expr } ;
+and_expr        = cmp_expr { '&&' cmp_expr } ;
+cmp_expr        = bitor_expr [ ( '==' | '!=' | '<' | '<=' | '>' | '>=' ) bitor_expr ] ;
+bitor_expr      = bitxor_expr { '|' bitxor_expr } ;
+bitxor_expr     = bitand_expr { '^' bitand_expr } ;
+bitand_expr     = shift_expr { '&' shift_expr } ;
+shift_expr      = add_expr { ( '<<' | '>>' ) add_expr } ;
+add_expr        = mul_expr { ( '+' | '-' ) mul_expr } ;
+mul_expr        = unary_expr { ( '*' | '/' | '%' ) unary_expr } ;
+unary_expr      = ( '-' | '!' | '~' ) unary_expr | postfix_expr ;
+
+postfix_expr    = primary_expr { postfix_op } ;
+postfix_op      = [ type_args ] '(' [ arg_list ] ')'
+                | '.' snake_ident
+                | '.' int_lit
+                | '[' expr ']'
+                | '?' ;
+
+lambda_expr     = ( '||' | '|' [ lambda_param { ',' lambda_param } [ ',' ] ] '|' )
+                  [ '->' type_expr ]
+                  ( block_expr | expr ) ;
+lambda_param    = irrefutable_param_pattern [ ':' type_expr ] ;
+
+primary_expr    = int_lit | float_lit | char_lit | byte_lit | bool_lit | string_lit | hole_expr
+                | conv_expr
+                | lambda_expr
+                | '(' ')' | '(' expr ')' | '(' expr ',' [ arg_list ] ')'
+                | '[' [ arg_list ] ']'
+                | pascal_path_expr
+                | if_expr | match_expr | handle_expr | block_expr
+                | snake_ident ;
+
+conv_expr       = ( 'convert' | 'widen' | 'narrow' ) '[' type_expr ']' '(' expr ')' ;
+pascal_path_expr = pascal_ident { '.' pascal_ident } [ '.' snake_ident ] [ [ type_args ] '(' [ arg_list ] ')' ] ;
+
+if_expr         = 'if' expr block_expr 'else' ( if_expr | block_expr ) ;
+match_expr      = 'match' expr '{' [ match_arm { ',' match_arm } [ ',' ] ] '}' ;
+match_arm       = pattern '->' expr ;
+handle_expr     = 'handle' expr '{' [ handler_arm { ',' handler_arm } [ ',' ] ] '}' ;
+handler_arm     = pascal_ident [ type_args ] '.' snake_ident '(' [ ident_list ] ')' '->' expr ;
+
+(* Patterns *)
+pattern         = '_' | int_lit | '-' int_lit | char_lit | byte_lit | bool_lit | string_lit
+                | '(' ')' | '(' pattern ',' [ pattern_list ] ')'
+                | snake_ident
+                | pascal_ident [ '.' pascal_ident ] [ '(' [ pattern_list ] ')' ] ;
+```
+
+---
+
+## 7. Desugaring Rules
+
+### 7.1 Pipeline Operator `|>`
+Instead of OOP method syntax (`impl Type { fn ... }`), Gobln uses data-flow pipelines:
+- `x |> f(a, b)` → `f(x, a, b)`
+- `x |> f()` → `f(x)`
+- `x |> f` → `f(x)`
+- `x |> Mod.f(a)` → `Mod.f(x, a)`
+- `x |> filter(|y| y > 0) |> fold(0, |acc, y| acc + y)` → `fold(filter(x, |y| y > 0), 0, |acc, y| acc + y)`
+
+### 7.2 Rust-Style Lambdas, `guard`, and the 6 Iteration Functions
+- Lambdas are passed directly as arguments inside `(...)` (e.g., `collect(xs, |x| ...)`, `fold(xs, 0, |acc, x| acc + x)`, `transaction(|| { ... })`). Trailing blocks and `{ x -> ... }` are forbidden.
+- `guard cond; rest` is valid only inside permitted traversal lambdas (`collect`, `fold`, or `Option`-returning blocks):
+  - `collect`: `if cond { Option.Some(rest) } else { Option.None }`
+  - `fold`: `if cond { rest } else { acc }`
+- Iteration is standardized around 6 functions: full-traversal `each`, `fold`, `scan` and short-circuiting `eachb`, `foldb`, `scanb`:
+  - `each(xs, |x| ...)` / `eachb(xs, |x| Step.Continue(()) | Step.Stop(()))`
+  - `fold(xs, init, |acc, x| next_acc)` / `foldb(xs, init, |acc, x| Step.Continue(next) | Step.Stop(final))`
+  - `scan(xs, init, |state, x| next_state) -> Vec[State]` / `scanb(xs, init, |state, x| Step.Continue(next) | Step.Stop(last_state)) -> Vec[State]` (appends `last_state` on `Step.Stop(last_state)` before terminating)
+
+### 7.3 String Interpolation and FBIP String Construction
+- `"Prefix {a} mid {b}"` (with `\{` / `\}` escaping literal braces) requires `Show` on each interpolated expression and lowers to sequential appends into a single output `String` buffer to avoid intermediate `String` allocations.
+- There is no `StringBuilder`; `String.with_capacity(cap)`, `String.append(s, other)`, `String.push_char(s, ch)`, and `String.join(xs, sep)` build strings in `O(N)` via FBIP (`rc == 1` in-place growth).
+
+---
+
+## 8. Machine-Readable Diagnostics (`--error-format=json`)
+
+| Prefix | Domain | Examples |
+| :--- | :--- | :--- |
+| `E01xx` | Lexing & syntax | `E0101_UNEXPECTED_TOKEN`, `E0103_INVALID_LITERAL`, `E0106_INVALID_GUARD_CONTEXT`, `E0107_CHAINED_COMPARISON`, `E0109_FORBIDDEN_CONSTRUCT`, `E0110_EMPTY_EFFECT_CLAUSE`, `E0111_NON_CANONICAL_UNIT_PARAM`, `E0112_MISPLACED_DOC_COMMENT`, `E0113_MISPLACED_USE`, `E0114_NON_CANONICAL_UNIT_RETURN`, `E0115_REFUTABLE_PARAM_PATTERN` |
+| `E02xx` | Name resolution, types, conversions & effects | `E0201_EFFECT_MISMATCH`, `E0202_TYPE_MISMATCH`, `E0203_UNDEFINED_SYMBOL`, `E0204_DUPLICATE_DEFINITION`, `E0205_NON_EXHAUSTIVE_MATCH`, `E0206_ARITY_MISMATCH`, `E0207_INVALID_FIELD`, `E0208_INVALID_OPERATION`, `E0209_INVALID_CONVERSION` |
+| `E03xx` | Traits & coherence | `E0301_OVERLAPPING_IMPL`, `E0302_ORPHAN_IMPL`, `E0303_UNSATISFIED_TRAIT_BOUND` |
+| `E04xx` | Totality & contracts | `E0401_NON_TERMINATING_RECURSION`, `E0402_IMPURE_CONTRACT` |
+| `E05xx` | Typed holes | `E0501_TYPED_HOLE` (emits `expected` and in-scope matching `suggestions` in JSON) |
