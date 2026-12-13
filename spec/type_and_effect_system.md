@@ -113,7 +113,28 @@ Polymorphic prelude operations resolve statically in `gobln-typeck` from the con
 - **Traversals and collectors:** `collect`, `each`, `eachb`, `fold`, `foldb`, `scan`, `scanb`, `map`, `filter`, `filter_map`, `flat_map`, `flatten`, `step_by`, `chain`, `zip`, `zip_with_index`, `windows`, `chunks`, `take`, `take_while`, `drop`, `drop_while`, `skip_while`, `rev`, `sum`, `product`, `max`, `min`, `count`, `any`, `all`, `find`, `find_map`, `position`, and `nth` dispatch over built-in iterable sources (`Range`, `RangeInclusive`, `RangeFrom`, `Vec`, `Slice`, `Array`, `String.bytes`, `String.chars`, `Deque`, `Map`, `Set`, `SortedMap`, `Heap`, `Grid`, `NonEmpty`, `BitSet`) and materialize via `collect` into built-in target containers (`Vec[T]`, `Set[T]`, `Map[K, V]`, `Deque[T]`, `String`). `windows` and `chunks` dispatch statically over `Vec[T]` and `Slice[T]` (returning `Vec[Slice[T]]`). Calling a type-directed prelude operation on an unsupported receiver reports `E0208_INVALID_OPERATION` (or `E0202_TYPE_MISMATCH`) with the candidate built-in types.
 - **User & selectively imported function overloading (first-argument static dispatch):**
   - User-defined and selectively imported functions (e.g., `use math.vec3.{Vec3, scale, add}; use math.vec2.{Vec2, scale, add};`) may share a name in the same scope whenever their **first parameter types** have distinct type constructors/structures; overlapping first-parameter types are rejected with `E0204_DUPLICATE_DEFINITION`.
-  - At call/pipeline sites (`b |> scale(s) |> add(a)` -> `add(scale(b, s), a)`): if 1 candidate is in scope, standard bidirectional inference applies; if 2+ candidates are in scope, the checker infers `arg0` first and selects the unique candidate matching `arg0`'s type (lowering directly to `IrInst::Call` with zero runtime overhead, or reporting `E0202_TYPE_MISMATCH` listing available overloads / suggesting `Type.fn(...)` disambiguation).
+  - At call/pipeline sites (`b |> scale(s) |> add(a)` -> `add(scale(b, s), a)`): if 1 candidate is in scope, standard bidirectional inference applies; if 2+ candidates are in scope, the checker infers `arg0` first and selects the unique candidate matching `arg0`'s type (lowering directly to `IrInst::Call` with zero runtime overhead, or reporting `E0202_TYPE_MISMATCH` listing available overloads / suggesting `Mod.fn(...)` or `Type.fn(...)` disambiguation).
+
+### 3.3 Controlled First-Argument ADL (Argument-Dependent Lookup)
+
+When resolving an unqualified call `f(arg0, ...)` or desugared pipeline stage `arg0 |> f(...)`, `gobln-typeck` applies a four-rule **Controlled First-Argument ADL** algorithm that enables concise pipelines (`xs |> dedup() |> sort_by_key(|x| x) |> reverse()`, `s |> slice(1, 3) |> to_vec()`, `m |> get(k)`, `use math.vec3.Vec3; v |> scale(2.0) |> add(w)`) while preserving lexical predictability and zero-overhead static dispatch:
+
+1. **Lexical Scope & Prelude Precedence (Staged Fallback):**
+   - Search the current lexical scope first (local definitions, explicit `use` imports, and Prelude functions / type-directed prelude overloads).
+   - Prelude fused operations (`map`, `filter`, `fold`, `each`, `len`, `is_empty`, `rev`, `get_or`, `get_or_else`, `and_then`, `to_string`, `collect`, etc.) continue to take precedence whenever `arg0`'s type matches the Prelude operation.
+   - Only when **no** candidate in the lexical scope unifies with `arg0`'s inferred type does the checker fall back to Controlled First-Argument ADL.
+2. **Single-Module Target Lookup (`arg0`'s Defining Module):**
+   - Trigger ADL **only** when `arg0` has a concrete nominal type constructor:
+     - Built-in nominal types map to their defining stdlib module (`Vec[T]` -> `std.vec`, `Slice[T]` -> `std.slice`, `Map[K, V]` -> `std.map`, `Set[T]` -> `std.set`, `SortedMap[K, V]` -> `std.sorted_map`, `Deque[T]` -> `std.deque`, `Heap[T]` -> `std.heap`, `BitSet` -> `std.bitset`, `Grid[T]` -> `std.grid`, `NonEmpty[T]` -> `std.nonempty`, `Arena[T]` -> `std.collections`, `String` -> `std.string`, `Array[T, N]` -> `std.array`, `Option[T]`/`Result[T, E]` -> `std.error`), matching only receiver operations whose first parameter is that type (never constructors such as `new`, `repeat`, `with_capacity`, or `from_array`).
+     - User-defined nominal `type` records and `enum` sum types map to their declaring module (e.g., `math.vec3` for `math.vec3.Vec3`), even when only the type was imported or received as a parameter.
+   - Search **only** that single defining module's `pub fn` items named `f` whose first parameter unifies with `arg0`. Private `fn` helpers in `arg0`'s defining module are never exposed via ADL outside that module.
+3. **Strict Non-Triggers:**
+   - Do **not** trigger ADL when `arg0` is an uninstantiated type variable or an untyped empty list literal `[]` (use module-qualified `Vec.push([], 1)` or an explicit type annotation `let xs: Vec[T] = [];`).
+   - Do **not** trigger ADL on an unconstrained generic type parameter `T` (e.g., `fn helper[T](x: T)`); generic operations on `T` remain restricted to closed built-in traits (`Eq`, `Ord`, `Hash`, `Show`, `Numeric`). (Concrete outer nominal containers like `xs: Vec[T]` still trigger ADL on `std.vec` while enforcing any required closed trait bounds such as `T: Eq` for `dedup`.)
+   - Never inspect arguments beyond `arg0` (`arg1`, `arg2`, ...) for ADL.
+4. **Diagnostics & Zero-Overhead Lowering:**
+   - Multiple matching candidates report `E0202_TYPE_MISMATCH` suggesting explicit module/type qualification (`Mod.f(...)` / `Type.f(...)`). Missing or private targets report `E0203_UNDEFINED_SYMBOL` (or `E0202_TYPE_MISMATCH` with candidate signatures when `pub fn f` exists with a different first parameter).
+   - Resolved calls lower directly to the concrete `FnId` (`IrInst::Call`) or built-in fused/FBIP intrinsic with zero runtime overhead.
 
 ---
 

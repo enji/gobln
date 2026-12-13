@@ -4377,6 +4377,7 @@ impl<'a> TypeChecker<'a> {
   }
 }
 
+#[allow(dead_code)]
 pub(crate) fn substitute_ty(ty: &Ty, map: &std::collections::HashMap<String, Ty>) -> Ty {
   match ty {
     Ty::TypeParam(name) => map.get(name).cloned().unwrap_or_else(|| ty.clone()),

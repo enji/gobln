@@ -48,6 +48,20 @@ pub(crate) struct TypeChecker<'a> {
   pub(crate) fn_overloads: HashMap<String, Vec<FnId>>,
   /// Type-qualified disambiguation table: `(TypeName, fn_name) -> FnId` (e.g. `Vec3.scale`).
   pub(crate) qualified_type_fns: HashMap<(String, String), FnId>,
+  /// Maps base nominal type/enum name (e.g. `"Vec3"`, `"Pair"`) to its defining external module path (e.g. `"math.vec3"`).
+  pub(crate) type_defining_module: HashMap<String, String>,
+  /// Public non-generic functions per external user module: `mod_path -> fn_name -> Vec<FnId>`.
+  pub(crate) module_pub_fns: HashMap<String, HashMap<String, Vec<FnId>>>,
+  /// All (public + private) non-generic functions per external user module (visible while checking that module's own bodies).
+  pub(crate) module_all_fns: HashMap<String, HashMap<String, Vec<FnId>>>,
+  /// Public generic functions per external user module: `mod_path -> fn_name -> Vec<FnDecl>`.
+  pub(crate) module_pub_generic_fns: HashMap<String, HashMap<String, Vec<FnDecl>>>,
+  /// All generic functions per external user module.
+  pub(crate) module_all_generic_fns: HashMap<String, HashMap<String, Vec<FnDecl>>>,
+  /// Module-qualified public function lookup: `(mod_path_or_short, fn_name) -> Vec<FnId>`.
+  pub(crate) qualified_module_fns: HashMap<(String, String), Vec<FnId>>,
+  /// Module path currently being type-checked (`None` for the root file being compiled).
+  pub(crate) current_checking_module: Option<String>,
   /// Unqualified enum variants brought into scope by selective imports (e.g. `Class` -> `("Attr", "Class")`).
   pub(crate) imported_enum_variants: HashMap<String, (String, String)>,
   /// HTML DSL element builder functions imported from `std.html` (`div`, `h2`, `text`, ...).
@@ -129,6 +143,13 @@ impl<'a> TypeChecker<'a> {
       type_names: HashMap::new(),
       fn_overloads: HashMap::new(),
       qualified_type_fns: HashMap::new(),
+      type_defining_module: HashMap::new(),
+      module_pub_fns: HashMap::new(),
+      module_all_fns: HashMap::new(),
+      module_pub_generic_fns: HashMap::new(),
+      module_all_generic_fns: HashMap::new(),
+      qualified_module_fns: HashMap::new(),
+      current_checking_module: None,
       imported_enum_variants: HashMap::new(),
       html_imported: HashSet::new(),
       ordering_enum_id: None,
@@ -292,13 +313,15 @@ impl<'a> TypeChecker<'a> {
   }
 
   /// Resolves `use std.*` declarations against the embedded stdlib bundled via `include_str!`,
-  /// as well as local project modules (e.g. `use math.vec3.{Vec3, scale, add};`).
-  /// Returns `(stdlib_items, imported_local_fns)`.
-  fn resolve_imports(&mut self, program: &Program) -> (Vec<Item>, Vec<FnDecl>) {
+  /// as well as local project modules (e.g. `use math.vec3.{Vec3, scale, add};` or `use math.vec3.Vec3;`).
+  /// Returns `(stdlib_items, local_module_fns)` where each local module fn entry is `(mod_path, fn_decl, explicitly_imported)`.
+  fn resolve_imports(&mut self, program: &Program) -> (Vec<Item>, Vec<(String, FnDecl, bool)>) {
     let mut loaded_std_modules = HashSet::new();
-    let mut loaded_local_files: HashSet<std::path::PathBuf> = HashSet::new();
+    let mut loaded_local_files: HashMap<std::path::PathBuf, (String, Vec<Item>)> = HashMap::new();
+    let mut loaded_local_order: Vec<std::path::PathBuf> = Vec::new();
+    let mut selected_local_names: HashMap<std::path::PathBuf, Option<HashSet<String>>> = HashMap::new();
     let mut std_items = Vec::new();
-    let mut imported_local_fns = Vec::new();
+    let mut local_module_fns: Vec<(String, FnDecl, bool)> = Vec::new();
 
     for item in &program.items {
       let Item::Use(u) = item else {
@@ -322,53 +345,27 @@ impl<'a> TypeChecker<'a> {
           }
         };
         if let Some(mod_file) = self.find_local_module_file(mod_segments) {
-          let first_load = loaded_local_files.insert(mod_file.clone());
-          if let Ok(src) = std::fs::read_to_string(&mod_file)
+          let mod_path = mod_segments.join(".");
+          if !loaded_local_files.contains_key(&mod_file)
+            && let Ok(src) = std::fs::read_to_string(&mod_file)
             && let Ok(parsed) = gobln_syntax::parse_source(&mod_file.display().to_string(), &src)
           {
-            let mod_label = mod_segments.last().cloned().unwrap_or_default();
-            for it in parsed.items {
-              match it {
-                Item::Type(t) => {
-                  if first_load {
-                    std_items.push(Item::Type(t));
+            loaded_local_order.push(mod_file.clone());
+            loaded_local_files.insert(mod_file.clone(), (mod_path, parsed.items));
+          }
+          match selective_set {
+            None => {
+              selected_local_names.insert(mod_file, None);
+            }
+            Some(names) => {
+              selected_local_names
+                .entry(mod_file)
+                .and_modify(|slot| {
+                  if let Some(set) = slot {
+                    set.extend(names.iter().cloned());
                   }
-                }
-                Item::Enum(e) => {
-                  if first_load {
-                    if let Some(ref sel) = selective_set {
-                      for v in &e.variants {
-                        if sel.contains(&v.name) {
-                          self.imported_enum_variants.insert(v.name.clone(), (e.name.clone(), v.name.clone()));
-                        }
-                      }
-                    }
-                    std_items.push(Item::Enum(e));
-                  }
-                }
-                Item::Effect(e) => {
-                  if first_load {
-                    std_items.push(Item::Effect(e));
-                  }
-                }
-                Item::EffectAlias(ea) => {
-                  if first_load {
-                    std_items.push(Item::EffectAlias(ea));
-                  }
-                }
-                Item::Fn(f) => {
-                  let selected = selective_set.as_ref().is_none_or(|s| s.contains(&f.name));
-                  if selected {
-                    imported_local_fns.push(f);
-                  } else if first_load {
-                    // Keep non-selected helper functions from the local module as fallback
-                    // so imported functions can call module-private helpers.
-                    let _ = &mod_label;
-                    std_items.push(Item::Fn(f));
-                  }
-                }
-                _ => {}
-              }
+                })
+                .or_insert(Some(names));
             }
           }
         }
@@ -579,7 +576,40 @@ impl<'a> TypeChecker<'a> {
       }
     }
 
-    (std_items, imported_local_fns)
+    // Process each loaded local module once with its aggregated selective import set and module provenance.
+    for mod_file in loaded_local_order {
+      if let Some((mod_path, items)) = loaded_local_files.remove(&mod_file) {
+        let sel_opt = selected_local_names.get(&mod_file).and_then(|s| s.as_ref());
+        for it in items {
+          match it {
+            Item::Type(t) => {
+              self.type_defining_module.insert(t.name.clone(), mod_path.clone());
+              std_items.push(Item::Type(t));
+            }
+            Item::Enum(e) => {
+              self.type_defining_module.insert(e.name.clone(), mod_path.clone());
+              if let Some(sel) = sel_opt {
+                for v in &e.variants {
+                  if sel.contains(&v.name) {
+                    self.imported_enum_variants.insert(v.name.clone(), (e.name.clone(), v.name.clone()));
+                  }
+                }
+              }
+              std_items.push(Item::Enum(e));
+            }
+            Item::Effect(e) => std_items.push(Item::Effect(e)),
+            Item::EffectAlias(ea) => std_items.push(Item::EffectAlias(ea)),
+            Item::Fn(f) => {
+              let explicitly_imported = sel_opt.is_none_or(|s| s.contains(&f.name));
+              local_module_fns.push((mod_path.clone(), f, explicitly_imported));
+            }
+            _ => {}
+          }
+        }
+      }
+    }
+
+    (std_items, local_module_fns)
   }
 
   fn find_local_module_file(&self, segments: &[String]) -> Option<std::path::PathBuf> {
@@ -617,7 +647,7 @@ impl<'a> TypeChecker<'a> {
 
   fn check(&mut self, program: &Program) -> TypedProgram {
     self.register_builtin_traits();
-    let (std_items, imported_local_fns) = self.resolve_imports(program);
+    let (std_items, local_module_fns) = self.resolve_imports(program);
 
     // Pass 1a: Register all nominal type and enum names (stdlib/imported first, then user).
     for item in &std_items {
@@ -824,14 +854,14 @@ impl<'a> TypeChecker<'a> {
     self.resolve_all_effect_aliases();
 
     // Pass 1b-3: Register extern blocks and function signatures (including first-arg overloads).
-    let mut user_fns_to_check: Vec<(FnDecl, FnId)> = Vec::new();
+    let mut user_fns_to_check: Vec<(FnDecl, FnId, Option<String>)> = Vec::new();
     for item in &program.items {
       match item {
         Item::Extern(ext) => self.register_extern_block(ext),
         Item::Fn(f) => {
           if f.type_params.is_empty() {
             if let Some(id) = self.register_fn_sig(f, false) {
-              user_fns_to_check.push((f.clone(), id));
+              user_fns_to_check.push((f.clone(), id, None));
             }
           } else {
             if f.name == "main" {
@@ -865,13 +895,55 @@ impl<'a> TypeChecker<'a> {
         | Item::Test(_) => {}
       }
     }
-    for lf in &imported_local_fns {
-      if lf.type_params.is_empty() {
-        if let Some(id) = self.register_fn_sig(lf, false) {
-          user_fns_to_check.push((lf.clone(), id));
+    for (mod_path, lf, explicitly_imported) in &local_module_fns {
+      if *explicitly_imported {
+        if lf.type_params.is_empty() {
+          if let Some(id) = self.register_fn_sig(lf, false) {
+            self.record_module_fn_export(mod_path, lf, id);
+            user_fns_to_check.push((lf.clone(), id, Some(mod_path.clone())));
+          }
+        } else {
+          if !self.generic_fn_decls.contains_key(&lf.name) && !self.fn_overloads.contains_key(&lf.name) {
+            self.generic_fn_decls.insert(lf.name.clone(), lf.clone());
+          }
+          self
+            .module_all_generic_fns
+            .entry(mod_path.clone())
+            .or_default()
+            .entry(lf.name.clone())
+            .or_default()
+            .push(lf.clone());
+          if lf.is_pub {
+            self
+              .module_pub_generic_fns
+              .entry(mod_path.clone())
+              .or_default()
+              .entry(lf.name.clone())
+              .or_default()
+              .push(lf.clone());
+          }
         }
-      } else if !self.generic_fn_decls.contains_key(&lf.name) && !self.fn_overloads.contains_key(&lf.name) {
-        self.generic_fn_decls.insert(lf.name.clone(), lf.clone());
+      } else if lf.type_params.is_empty() {
+        if let Some(id) = self.register_module_fn_sig(mod_path, lf) {
+          user_fns_to_check.push((lf.clone(), id, Some(mod_path.clone())));
+        }
+      } else {
+        self
+          .module_all_generic_fns
+          .entry(mod_path.clone())
+          .or_default()
+          .entry(lf.name.clone())
+          .or_default()
+          .push(lf.clone());
+        if lf.is_pub {
+          self
+            .module_pub_generic_fns
+            .entry(mod_path.clone())
+            .or_default()
+            .entry(lf.name.clone())
+            .or_default()
+            .push(lf.clone());
+        }
       }
     }
 
@@ -931,9 +1003,12 @@ impl<'a> TypeChecker<'a> {
     // Pass 2: Type-check user function bodies, generic templates, imported & stdlib fns, and test blocks.
     let mut functions = Vec::new();
     let mut checked_ids = HashSet::new();
-    for (f, fn_id) in &user_fns_to_check {
+    for (f, fn_id, owner_mod) in &user_fns_to_check {
       if checked_ids.insert(*fn_id) {
+        let prev_mod = self.current_checking_module.clone();
+        self.current_checking_module = owner_mod.clone();
         let typed_fn = self.check_fn(*fn_id, f);
+        self.current_checking_module = prev_mod;
         functions.push(typed_fn);
       }
     }
@@ -1171,6 +1246,77 @@ impl<'a> TypeChecker<'a> {
       effects,
       span: f.span,
     });
+    self.ast_path.pop();
+    Some(id)
+  }
+
+  /// Records an already-registered `FnId` into its defining external module's export tables.
+  fn record_module_fn_export(&mut self, mod_path: &str, f: &FnDecl, id: FnId) {
+    self
+      .module_all_fns
+      .entry(mod_path.to_string())
+      .or_default()
+      .entry(f.name.clone())
+      .or_default()
+      .push(id);
+    if f.is_pub {
+      self
+        .module_pub_fns
+        .entry(mod_path.to_string())
+        .or_default()
+        .entry(f.name.clone())
+        .or_default()
+        .push(id);
+      self
+        .qualified_module_fns
+        .entry((mod_path.to_string(), f.name.clone()))
+        .or_default()
+        .push(id);
+      if let Some(short) = mod_path.rsplit('.').next()
+        && short != mod_path
+      {
+        self
+          .qualified_module_fns
+          .entry((short.to_string(), f.name.clone()))
+          .or_default()
+          .push(id);
+      }
+    }
+  }
+
+  /// Registers a non-explicitly-imported function from an external local module without adding it
+  /// to the caller's lexical scope. Only `pub fn` items are exposed for Controlled First-Argument ADL
+  /// and qualified calls; private helpers remain visible exclusively inside `mod_path`.
+  fn register_module_fn_sig(&mut self, mod_path: &str, f: &FnDecl) -> Option<FnId> {
+    self.ast_path.push(format!("fn:{mod_path}.{}", f.name));
+    let mut params = Vec::new();
+    for p in &f.params {
+      let ty = self.resolve_type_expr(&p.ty);
+      params.push((p.name.clone(), ty));
+    }
+    let ret = self.resolve_type_expr(&f.ret_type);
+    let effects = self.resolve_effect_list(&f.effects);
+    let id = FnId(self.fn_sigs.len());
+    let mangled_mod = mod_path.replace('.', "__");
+    let internal_name = format!("{mangled_mod}__{}__m{}", f.name, id.0);
+    if f.is_pub {
+      if let Some((_, Ty::Struct(sid))) = params.first() {
+        let tname = self.structs[sid.0].name.clone();
+        self.qualified_type_fns.entry((tname, f.name.clone())).or_insert(id);
+      } else if let Some((_, Ty::Enum(eid))) = params.first() {
+        let ename = self.enums[eid.0].name.clone();
+        self.qualified_type_fns.entry((ename, f.name.clone())).or_insert(id);
+      }
+    }
+    self.fn_sigs.push(FnSig {
+      id,
+      name: internal_name,
+      params,
+      ret,
+      effects,
+      span: f.span,
+    });
+    self.record_module_fn_export(mod_path, f, id);
     self.ast_path.pop();
     Some(id)
   }
@@ -2642,17 +2788,45 @@ impl<'a> TypeChecker<'a> {
           .with_hint("Named arguments are only allowed on nominal `type` record constructors and named-field `enum` variants."),
       );
     }
-    let ExprKind::Var(raw_name) = &callee.kind else {
-      self.diagnostics.push(self.diag(
-        E0208_INVALID_OPERATION,
-        "indirect function calls are not yet supported in Phase 2",
-        callee.span,
-      ));
-      return TypedExpr {
-        kind: TypedExprKind::Error,
-        ty: Ty::Error,
-        span,
-      };
+    let raw_name = match &callee.kind {
+      ExprKind::Var(n) => n.clone(),
+      ExprKind::FieldAccess { .. } => {
+        if let Some(dotted) = extract_dotted_path(callee)
+          && let Some((head, _)) = dotted.split_once('.')
+          && self.lookup_var(head).is_none()
+          && let Some((mod_part, func_part)) = dotted.rsplit_once('.')
+          && (self.qualified_module_fns.contains_key(&(mod_part.to_string(), func_part.to_string()))
+            || self
+              .module_pub_generic_fns
+              .get(mod_part)
+              .is_some_and(|m| m.contains_key(func_part)))
+        {
+          dotted
+        } else {
+          self.diagnostics.push(self.diag(
+            E0208_INVALID_OPERATION,
+            "indirect function calls are not yet supported in Phase 2",
+            callee.span,
+          ));
+          return TypedExpr {
+            kind: TypedExprKind::Error,
+            ty: Ty::Error,
+            span,
+          };
+        }
+      }
+      _ => {
+        self.diagnostics.push(self.diag(
+          E0208_INVALID_OPERATION,
+          "indirect function calls are not yet supported in Phase 2",
+          callee.span,
+        ));
+        return TypedExpr {
+          kind: TypedExprKind::Error,
+          ty: Ty::Error,
+          span,
+        };
+      }
     };
 
     // Resolve alias on `TypeAlias.method` -> `CanonicalType.method`
@@ -2660,7 +2834,7 @@ impl<'a> TypeChecker<'a> {
       let canon = self.resolve_alias(head);
       format!("{canon}.{tail}")
     } else {
-      raw_name.clone()
+      raw_name
     };
 
     // 0. Pipelined conversion primitives (`x |> bitcast[u64]()`, `id |> retag[Id[Admin]]()`, `x |> widen[i64]()`, `x |> narrow[i32]()`)
@@ -2718,107 +2892,167 @@ impl<'a> TypeChecker<'a> {
     }
 
     // 4. Generic user function instantiation (`fn foo[T: Eq + Show](...)`)
+    if let Some((mod_part, func_part)) = fn_name.rsplit_once('.')
+      && let Some(gdecls) = self
+        .module_pub_generic_fns
+        .get(mod_part)
+        .and_then(|m| m.get(func_part))
+        .cloned()
+      && gdecls.len() == 1
+    {
+      return self.check_generic_fn_call_in_module(&gdecls[0], Some(mod_part), type_args, args, expected, span);
+    }
+    if let Some(ref cur_mod) = self.current_checking_module.clone()
+      && !fn_name.contains('.')
+      && let Some(gdecls) = self
+        .module_all_generic_fns
+        .get(cur_mod)
+        .and_then(|m| m.get(&fn_name))
+        .cloned()
+      && gdecls.len() == 1
+    {
+      return self.check_generic_fn_call_in_module(&gdecls[0], Some(cur_mod), type_args, args, expected, span);
+    }
     if let Some(gdecl) = self.generic_fn_decls.get(&fn_name).cloned() {
+      // Rule 1 staged fallback: if a generic lexical fn has a concrete first param that does NOT
+      // unify with arg0, allow Controlled First-Argument ADL to resolve on arg0's defining module.
+      if !fn_name.contains('.') && !args.is_empty() && !gdecl.params.is_empty() {
+        let diag_snap = self.diagnostics.len();
+        let tv_snap = self.ty_vars.len();
+        let probe0 = self.check_expr(&args[0], None);
+        let arg0_ty = self.resolve_ty(&probe0.ty);
+        self.diagnostics.truncate(diag_snap);
+        self.ty_vars.truncate(tv_snap);
+        if arg0_ty != Ty::Error && !self.generic_first_param_matches(&gdecl, &arg0_ty)
+          && let AdlOutcome::Resolved(res) =
+            self.try_check_adl_call(&fn_name, type_args, args, expected, span, None)
+        {
+          return res;
+        }
+      }
       return self.check_generic_fn_call(&gdecl, type_args, args, expected, span);
     }
 
-    // 5. Regular / overloaded user & stdlib function call (including type-qualified `Type.fn(...)` disambiguation)
+    // 5. Regular / overloaded user & stdlib function call (including type/module-qualified disambiguation
+    //    and Controlled First-Argument ADL staged fallback).
     self.ast_path.push(format!("call:{fn_name}"));
-    let qualified_target = fn_name
-      .split_once('.')
-      .and_then(|(t, f)| self.qualified_type_fns.get(&(t.to_string(), f.to_string())).copied());
-    let candidates: Option<Vec<FnId>> = if let Some(fid) = qualified_target {
-      Some(vec![fid])
+    let qualified_target = fn_name.rsplit_once('.').and_then(|(prefix, f)| {
+      if let Some(fids) = self.qualified_module_fns.get(&(prefix.to_string(), f.to_string())) {
+        Some(fids.clone())
+      } else {
+        self.qualified_type_fns.get(&(prefix.to_string(), f.to_string())).map(|&fid| vec![fid])
+      }
+    });
+    let candidates: Option<Vec<FnId>> = if let Some(fids) = qualified_target {
+      Some(fids)
+    } else if let Some(ref cur_mod) = self.current_checking_module {
+      self
+        .module_all_fns
+        .get(cur_mod)
+        .and_then(|m| m.get(&fn_name))
+        .cloned()
+        .or_else(|| self.fn_overloads.get(&fn_name).cloned())
     } else {
       self.fn_overloads.get(&fn_name).cloned()
     };
 
     let res = if let Some(cands) = candidates {
-      if !type_args.is_empty() {
-        self.diagnostics.push(
-          self
-            .diag(
-              E0206_ARITY_MISMATCH,
-              format!(
-                "non-generic function `{fn_name}` expects 0 type arguments, found {}",
-                type_args.len()
-              ),
-              span,
-            )
-            .with_expected("0")
-            .with_actual(type_args.len().to_string()),
-        );
-      }
       if cands.len() == 1 {
         let fn_id = cands[0];
         let sig = self.fn_sigs[fn_id.0].clone();
-        if sig.params.is_empty() && args.len() == 1 && matches!(args[0].kind, ExprKind::UnitLit) {
-          self.diagnostics.push(
-            self
-              .diag(
-                E0111_NON_CANONICAL_UNIT_PARAM,
-                format!("zero-argument function `{fn_name}` must be called as `{fn_name}()`, not `{fn_name}(())`"),
-                span,
-              )
-              .with_expected(format!("`{fn_name}()`"))
-              .with_actual(format!("`{fn_name}(())`"))
-              .with_hint(format!("Remove the redundant `()` argument: `{fn_name}()`.")),
-          );
-        } else if args.len() != sig.params.len() {
-          self.diagnostics.push(
-            self
-              .diag(
-                E0206_ARITY_MISMATCH,
-                format!(
-                  "function `{fn_name}` expects {} argument(s), found {}",
-                  sig.params.len(),
-                  args.len()
-                ),
-                span,
-              )
-              .with_expected(sig.params.len().to_string())
-              .with_actual(args.len().to_string()),
-          );
-        }
-        for eff in &sig.effects {
-          self.require_effect_with_actual(eff, Some(&sig.effects), &fn_name, span);
-        }
-        let mut typed_args = Vec::new();
-        for (idx, arg) in args.iter().enumerate() {
-          let exp = sig.params.get(idx).map(|(_, t)| t);
-          let ta = self.check_expr(arg, exp);
-          if let Some(exp_ty) = exp {
-            self.expect_ty_match(exp_ty, &ta.ty, ta.span, &format!("argument {} of `{fn_name}`", idx + 1));
+        // Rule 1 staged fallback: if the single lexical candidate cannot unify with arg0,
+        // try Controlled First-Argument ADL before emitting a type/arity mismatch.
+        let adl_fallback = if !fn_name.contains('.') && !args.is_empty() {
+          if sig.params.is_empty() {
+            if !(args.len() == 1 && matches!(args[0].kind, ExprKind::UnitLit)) {
+              match self.try_check_adl_call(&fn_name, type_args, args, expected, span, None) {
+                AdlOutcome::Resolved(te) => Some(te),
+                _ => None,
+              }
+            } else {
+              None
+            }
+          } else {
+            let diag_snap = self.diagnostics.len();
+            let tv_snap = self.ty_vars.len();
+            let probe0 = self.check_expr(&args[0], Some(&sig.params[0].1));
+            let p0_resolved = self.resolve_ty(&probe0.ty);
+            let matches_lex = p0_resolved == Ty::Error || self.unify_tys(&sig.params[0].1, &p0_resolved).is_some();
+            self.diagnostics.truncate(diag_snap);
+            self.ty_vars.truncate(tv_snap);
+            if !matches_lex {
+              match self.try_check_adl_call(&fn_name, type_args, args, expected, span, None) {
+                AdlOutcome::Resolved(te) => Some(te),
+                _ => None,
+              }
+            } else {
+              None
+            }
           }
-          typed_args.push(ta);
-        }
-        TypedExpr {
-          kind: TypedExprKind::Call {
-            func: fn_id,
-            args: typed_args,
-          },
-          ty: sig.ret,
-          span,
+        } else {
+          None
+        };
+        if let Some(te) = adl_fallback {
+          te
+        } else {
+          self.check_single_fn_call(&fn_name, fn_id, type_args, args, span)
         }
       } else {
-        // Multi-candidate first-argument type-directed static dispatch.
-        self.check_overloaded_call(&fn_name, &cands, args, span)
+        // Multi-candidate first-argument type-directed static dispatch (with ADL fallback if none unify).
+        self.check_overloaded_call(&fn_name, &cands, type_args, args, expected, span)
+      }
+    } else if !fn_name.contains('.') && !args.is_empty() {
+      match self.try_check_adl_call(&fn_name, type_args, args, expected, span, None) {
+        AdlOutcome::Resolved(te) => te,
+        AdlOutcome::Blocked(hint) => {
+          let d = self
+            .diag(E0203_UNDEFINED_SYMBOL, format!("undefined function `{fn_name}`"), callee.span)
+            .with_hint(hint);
+          self.diagnostics.push(d);
+          self.err_expr(span)
+        }
+        AdlOutcome::PrivateInModule(def_mod) => {
+          let d = self
+            .diag(
+              E0203_UNDEFINED_SYMBOL,
+              format!("function `{fn_name}` in module `{def_mod}` is private"),
+              callee.span,
+            )
+            .with_hint(format!(
+              "Controlled First-Argument ADL only searches `pub fn` items in `{def_mod}`. Mark `{fn_name}` as `pub fn` to expose it."
+            ));
+          self.diagnostics.push(d);
+          self.err_expr(span)
+        }
+        AdlOutcome::NoFirstParamMatch {
+          module,
+          arg0_ty,
+          candidates,
+        } => {
+          let d = self
+            .diag(
+              E0202_TYPE_MISMATCH,
+              format!(
+                "no public function `{fn_name}` in module `{module}` matches first argument type `{}`",
+                self.ty_str(&arg0_ty)
+              ),
+              args[0].span,
+            )
+            .with_actual(self.ty_str(&arg0_ty))
+            .with_hint(format!(
+              "Available public `{fn_name}` candidates in `{module}`: {candidates}. Qualify explicitly with `{module}.{fn_name}(...)` if intended."
+            ));
+          self.diagnostics.push(d);
+          self.err_expr(span)
+        }
+        AdlOutcome::NotFound { module } => {
+          self.emit_undefined_fn_diag(&fn_name, callee.span, module.as_deref());
+          self.err_expr(span)
+        }
       }
     } else {
-      let mut d = self.diag(E0203_UNDEFINED_SYMBOL, format!("undefined function `{fn_name}`"), callee.span);
-      if fn_name == "enumerate" {
-        d = d.with_hint("did you mean 'zip_with_index'? (note: yields (item, index))");
-      } else if matches!(fn_name.as_str(), "unwrap_or" | "Option.unwrap_or" | "Result.unwrap_or") {
-        d = d.with_hint("did you mean `get_or` (or `Option.get_or` / `Result.get_or`)?");
-      } else if matches!(fn_name.as_str(), "unwrap_or_else" | "Option.unwrap_or_else" | "Result.unwrap_or_else") {
-        d = d.with_hint("did you mean `get_or_else` (or `Option.get_or_else` / `Result.get_or_else`)?");
-      }
-      self.diagnostics.push(d);
-      TypedExpr {
-        kind: TypedExprKind::Error,
-        ty: Ty::Error,
-        span,
-      }
+      self.emit_undefined_fn_diag(&fn_name, callee.span, None);
+      self.err_expr(span)
     };
     self.ast_path.pop();
     res
@@ -2878,6 +3112,18 @@ impl<'a> TypeChecker<'a> {
     gdecl: &FnDecl,
     type_args: &[TypeExpr],
     args: &[Expr],
+    expected: Option<&Ty>,
+    span: Span,
+  ) -> TypedExpr {
+    self.check_generic_fn_call_in_module(gdecl, None, type_args, args, expected, span)
+  }
+
+  fn check_generic_fn_call_in_module(
+    &mut self,
+    gdecl: &FnDecl,
+    owner_mod: Option<&str>,
+    type_args: &[TypeExpr],
+    args: &[Expr],
     _expected: Option<&Ty>,
     span: Span,
   ) -> TypedExpr {
@@ -2912,13 +3158,20 @@ impl<'a> TypeChecker<'a> {
     for (p, arg) in gdecl.params.iter().zip(args.iter()) {
       let prev_tp = self.current_type_params.clone();
       for gp in &gdecl.type_params {
+        self.current_type_params.insert(
+          gp.name.clone(),
+          subst.get(&gp.name).cloned().unwrap_or_else(|| Ty::TypeParam(gp.name.clone())),
+        );
+      }
+      let p_with_subst = self.resolve_type_expr(&p.ty);
+      for gp in &gdecl.type_params {
         self.current_type_params.insert(gp.name.clone(), Ty::TypeParam(gp.name.clone()));
       }
       let p_template = self.resolve_type_expr(&p.ty);
       self.current_type_params = prev_tp;
 
-      let exp_ty = self.resolve_ty(&crate::traits::substitute_ty(&p_template, &subst));
-      let exp_owned = if contains_type_param(&exp_ty) {
+      let exp_ty = self.resolve_ty(&p_with_subst);
+      let exp_owned = if self.ty_contains_type_param(&exp_ty) {
         match &exp_ty {
           Ty::Vec(_) => Some(Ty::Vec(Box::new(
             self.fresh_ty_var(arg.span, crate::infer::TyVarOrigin::EmptyArrayLit),
@@ -2930,7 +3183,8 @@ impl<'a> TypeChecker<'a> {
       };
       let ta = self.check_expr(arg, exp_owned.as_ref());
       let mut inferred_here = HashMap::new();
-      infer_type_params(&p_template, &self.resolve_ty(&ta.ty), &mut inferred_here);
+      let ta_resolved = self.resolve_ty(&ta.ty);
+      infer_type_params(&p_template, &ta_resolved, &self.structs, &self.enums, &mut inferred_here);
       for (k, v) in inferred_here {
         if let Some(prev) = subst.get(&k).cloned() {
           if let Some(u) = self.unify_tys(&prev, &v) {
@@ -2940,8 +3194,17 @@ impl<'a> TypeChecker<'a> {
           subst.insert(k, v);
         }
       }
-      let concrete_p = self.resolve_ty(&crate::traits::substitute_ty(&p_template, &subst));
-      if !contains_type_param(&concrete_p) {
+      let prev_tp2 = self.current_type_params.clone();
+      for gp in &gdecl.type_params {
+        self.current_type_params.insert(
+          gp.name.clone(),
+          subst.get(&gp.name).cloned().unwrap_or_else(|| Ty::TypeParam(gp.name.clone())),
+        );
+      }
+      let concrete_p = self.resolve_type_expr(&p.ty);
+      self.current_type_params = prev_tp2;
+      let concrete_p = self.resolve_ty(&concrete_p);
+      if !self.ty_contains_type_param(&concrete_p) {
         self.expect_ty_match(
           &concrete_p,
           &ta.ty,
@@ -2972,19 +3235,30 @@ impl<'a> TypeChecker<'a> {
     }
 
     // Instantiate (or reuse cached) monomorphic TypedFn with concrete types & trait dispatch.
-    let key = (gdecl.name.clone(), concrete_args.clone());
+    let key_name = match owner_mod {
+      Some(m) => format!("{m}::{}", gdecl.name),
+      None => gdecl.name.clone(),
+    };
+    let key = (key_name, concrete_args.clone());
     let fn_id = if let Some(&existing) = self.generic_instances.get(&key) {
       existing
     } else {
       let prev_tp = self.current_type_params.clone();
       let prev_bounds = self.current_type_param_bounds.clone();
+      let prev_mod = self.current_checking_module.clone();
       self.current_type_params = subst.clone();
       self.current_type_param_bounds.clear();
+      if let Some(m) = owner_mod {
+        self.current_checking_module = Some(m.to_string());
+      }
 
       let id = FnId(self.fn_sigs.len());
       let suffix: Vec<String> =
         concrete_args.iter().map(|t| self.ty_str(t).replace(['[', ']', ',', ' ', '(', ')'], "_")).collect();
-      let inst_name = format!("__inst_{}_{}", gdecl.name, suffix.join("_"));
+      let inst_name = match owner_mod {
+        Some(m) => format!("__inst_{}__{}_{}", m.replace('.', "__"), gdecl.name, suffix.join("_")),
+        None => format!("__inst_{}_{}", gdecl.name, suffix.join("_")),
+      };
       let params: Vec<(String, Ty)> = gdecl.params.iter().map(|p| (p.name.clone(), self.resolve_type_expr(&p.ty))).collect();
       let ret = self.resolve_type_expr(&gdecl.ret_type);
       let effects: Vec<String> = self.resolve_effect_list(&gdecl.effects);
@@ -3007,6 +3281,7 @@ impl<'a> TypeChecker<'a> {
 
       self.current_type_params = prev_tp;
       self.current_type_param_bounds = prev_bounds;
+      self.current_checking_module = prev_mod;
       id
     };
 
@@ -3449,6 +3724,55 @@ impl<'a> TypeChecker<'a> {
   }
 
   fn try_check_traversal(&mut self, name: &str, args: &[Expr], expected: Option<&Ty>, span: Span) -> Option<TypedExpr> {
+    // Rule 1 staged fallback: Prelude operations always take precedence for built-in types,
+    // but if `arg0` is a user-defined nominal `type`/`enum` unsupported by this prelude operation
+    // and a matching lexical or ADL function exists for `arg0`, let lexical/ADL resolve it.
+    if !args.is_empty()
+      && matches!(
+        name,
+        "len"
+          | "is_empty"
+          | "map"
+          | "filter"
+          | "filter_map"
+          | "flat_map"
+          | "flatten"
+          | "step_by"
+          | "chain"
+          | "zip"
+          | "zip_with_index"
+          | "windows"
+          | "chunks"
+          | "collect"
+          | "each"
+          | "eachb"
+          | "fold"
+          | "foldb"
+          | "scan"
+          | "scanb"
+          | "take"
+          | "take_while"
+          | "drop"
+          | "drop_while"
+          | "skip_while"
+          | "rev"
+          | "sum"
+          | "product"
+          | "max"
+          | "min"
+          | "count"
+          | "find"
+          | "find_map"
+          | "position"
+          | "nth"
+          | "any"
+          | "all"
+      )
+      && self.should_defer_prelude_to_user_or_adl(name, &args[0], matches!(name, "len" | "is_empty"))
+    {
+      return None;
+    }
+
     match name {
       "len" => {
         if !self.check_arity("len", args, 1, span) {
@@ -7230,7 +7554,7 @@ impl<'a> TypeChecker<'a> {
           {
             let probe = self.check_expr(arg, None);
             let actual_ty = self.resolve_ty(&probe.ty);
-            infer_type_params(ftemplate, &actual_ty, &mut inferred);
+            infer_type_params(ftemplate, &actual_ty, &self.structs, &self.enums, &mut inferred);
           }
         }
         let mut resolved_args = Vec::with_capacity(decl.type_params.len());
@@ -7694,7 +8018,487 @@ impl<'a> TypeChecker<'a> {
     }
   }
 
-  fn check_overloaded_call(&mut self, fn_name: &str, cands: &[FnId], args: &[Expr], span: Span) -> TypedExpr {
+  #[inline(never)]
+  fn check_single_fn_call(
+    &mut self,
+    fn_name: &str,
+    fn_id: FnId,
+    type_args: &[TypeExpr],
+    args: &[Expr],
+    span: Span,
+  ) -> TypedExpr {
+    if !type_args.is_empty() {
+      self.diagnostics.push(
+        self
+          .diag(
+            E0206_ARITY_MISMATCH,
+            format!(
+              "non-generic function `{fn_name}` expects 0 type arguments, found {}",
+              type_args.len()
+            ),
+            span,
+          )
+          .with_expected("0")
+          .with_actual(type_args.len().to_string()),
+      );
+    }
+    let sig = self.fn_sigs[fn_id.0].clone();
+    if sig.params.is_empty() && args.len() == 1 && matches!(args[0].kind, ExprKind::UnitLit) {
+      self.diagnostics.push(
+        self
+          .diag(
+            E0111_NON_CANONICAL_UNIT_PARAM,
+            format!("zero-argument function `{fn_name}` must be called as `{fn_name}()`, not `{fn_name}(())`"),
+            span,
+          )
+          .with_expected(format!("`{fn_name}()`"))
+          .with_actual(format!("`{fn_name}(())`"))
+          .with_hint(format!("Remove the redundant `()` argument: `{fn_name}()`.")),
+      );
+    } else if args.len() != sig.params.len() {
+      self.diagnostics.push(
+        self
+          .diag(
+            E0206_ARITY_MISMATCH,
+            format!(
+              "function `{fn_name}` expects {} argument(s), found {}",
+              sig.params.len(),
+              args.len()
+            ),
+            span,
+          )
+          .with_expected(sig.params.len().to_string())
+          .with_actual(args.len().to_string()),
+      );
+    }
+    for eff in &sig.effects {
+      self.require_effect_with_actual(eff, Some(&sig.effects), fn_name, span);
+    }
+    let mut typed_args = Vec::new();
+    for (idx, arg) in args.iter().enumerate() {
+      let exp = sig.params.get(idx).map(|(_, t)| t);
+      let ta = self.check_expr(arg, exp);
+      if let Some(exp_ty) = exp {
+        self.expect_ty_match(exp_ty, &ta.ty, ta.span, &format!("argument {} of `{fn_name}`", idx + 1));
+      }
+      typed_args.push(ta);
+    }
+    TypedExpr {
+      kind: TypedExprKind::Call {
+        func: fn_id,
+        args: typed_args,
+      },
+      ty: sig.ret,
+      span,
+    }
+  }
+
+  #[inline(never)]
+  fn emit_undefined_fn_diag(&mut self, fn_name: &str, span: Span, adl_module: Option<&str>) {
+    let mut d = self.diag(E0203_UNDEFINED_SYMBOL, format!("undefined function `{fn_name}`"), span);
+    if fn_name == "enumerate" {
+      d = d.with_hint("did you mean 'zip_with_index'? (note: yields (item, index))");
+    } else if matches!(fn_name, "unwrap_or" | "Option.unwrap_or" | "Result.unwrap_or") {
+      d = d.with_hint("did you mean `get_or` (or `Option.get_or` / `Result.get_or`)?");
+    } else if matches!(fn_name, "unwrap_or_else" | "Option.unwrap_or_else" | "Result.unwrap_or_else") {
+      d = d.with_hint("did you mean `get_or_else` (or `Option.get_or_else` / `Result.get_or_else`)?");
+    } else if let Some(m) = adl_module {
+      d = d.with_hint(format!(
+        "Not found in lexical scope or as a public first-argument operation in `{m}`."
+      ));
+    }
+    self.diagnostics.push(d);
+  }
+
+  /// Checks whether a generic function declaration's first parameter can unify with `arg0_ty`.
+  fn generic_first_param_matches(&mut self, gdecl: &FnDecl, arg0_ty: &Ty) -> bool {
+    let Some(first_param) = gdecl.params.first() else {
+      return false;
+    };
+    let prev_tp = self.current_type_params.clone();
+    for gp in &gdecl.type_params {
+      self.current_type_params.insert(gp.name.clone(), Ty::TypeParam(gp.name.clone()));
+    }
+    let p0_template = self.resolve_type_expr(&first_param.ty);
+    self.current_type_params = prev_tp;
+    if matches!(p0_template, Ty::TypeParam(_)) {
+      return true;
+    }
+    let mut subst = HashMap::new();
+    infer_type_params(&p0_template, arg0_ty, &self.structs, &self.enums, &mut subst);
+    let prev_tp2 = self.current_type_params.clone();
+    for gp in &gdecl.type_params {
+      self.current_type_params.insert(
+        gp.name.clone(),
+        subst.get(&gp.name).cloned().unwrap_or_else(|| Ty::TypeParam(gp.name.clone())),
+      );
+    }
+    let instantiated = self.resolve_type_expr(&first_param.ty);
+    self.current_type_params = prev_tp2;
+    !self.ty_contains_type_param(&instantiated) && self.resolve_ty(&instantiated) == self.resolve_ty(arg0_ty)
+  }
+
+  fn ty_contains_type_param(&self, ty: &Ty) -> bool {
+    if contains_type_param(ty) {
+      return true;
+    }
+    match ty {
+      Ty::Struct(sid) => self.structs[sid.0].fields.iter().any(|(_, ft)| self.ty_contains_type_param(ft)),
+      Ty::Enum(eid) => self.enums[eid.0]
+        .variants
+        .iter()
+        .any(|v| v.payloads.iter().any(|pt| self.ty_contains_type_param(pt))),
+      _ => false,
+    }
+  }
+
+  /// Returns `true` if a user-defined nominal `Struct`/`Enum` unsupported by a Prelude type-directed
+  /// operation (`len`, `is_empty`, `map`, `get_or`, etc.) has a matching lexical or ADL function.
+  #[inline(never)]
+  pub(crate) fn should_defer_prelude_to_user_or_adl(&mut self, name: &str, arg0: &Expr, is_len_op: bool) -> bool {
+    let diag_snap = self.diagnostics.len();
+    let tv_snap = self.ty_vars.len();
+    let probe = self.check_expr(arg0, None);
+    let arg0_ty = self.resolve_ty(&probe.ty);
+    self.diagnostics.truncate(diag_snap);
+    self.ty_vars.truncate(tv_snap);
+
+    if is_len_op {
+      if is_builtin_len_ty(&arg0_ty) {
+        return false;
+      }
+    } else if matches!(name, "get_or" | "get_or_else" | "and_then") {
+      if matches!(arg0_ty, Ty::Option(_) | Ty::Result(_, _) | Ty::Error | Ty::Var(_) | Ty::Unknown) {
+        return false;
+      }
+    } else if arg0_ty.iter_elem_ty().is_some()
+      || matches!(arg0_ty, Ty::Error | Ty::Var(_) | Ty::Unknown)
+    {
+      return false;
+    }
+    self.has_user_or_adl_fn_for(name, &arg0_ty)
+  }
+
+  fn has_user_or_adl_fn_for(&mut self, fn_name: &str, arg0_ty: &Ty) -> bool {
+    if !matches!(arg0_ty, Ty::Struct(_) | Ty::Enum(_)) {
+      return false;
+    }
+    if let Some(fids) = self.fn_overloads.get(fn_name)
+      && fids
+        .iter()
+        .any(|&fid| self.fn_sigs[fid.0].params.first().is_some_and(|(_, t)| t == arg0_ty))
+    {
+      return true;
+    }
+    if let Some(gdecl) = self.generic_fn_decls.get(fn_name).cloned()
+      && self.generic_first_param_matches(&gdecl, arg0_ty)
+    {
+      return true;
+    }
+    let base_name = match arg0_ty {
+      Ty::Struct(sid) => self.structs[sid.0].name.split('[').next().unwrap_or(""),
+      Ty::Enum(eid) => self.enums[eid.0].name.split('[').next().unwrap_or(""),
+      _ => return false,
+    };
+    let Some(def_mod) = self.type_defining_module.get(base_name).cloned() else {
+      return false;
+    };
+    if let Some(fids) = self.module_pub_fns.get(&def_mod).and_then(|m| m.get(fn_name))
+      && fids
+        .iter()
+        .any(|&fid| self.fn_sigs[fid.0].params.first().is_some_and(|(_, t)| t == arg0_ty))
+    {
+      return true;
+    }
+    if let Some(gdecls) = self
+      .module_pub_generic_fns
+      .get(&def_mod)
+      .and_then(|m| m.get(fn_name))
+      .cloned()
+      && gdecls.iter().any(|g| self.generic_first_param_matches(g, arg0_ty))
+    {
+      return true;
+    }
+    false
+  }
+
+  /// Controlled First-Argument Argument-Dependent Lookup (ADL):
+  /// - Only searches the single defining module of `arg0`'s concrete nominal type constructor.
+  /// - Enforces `pub fn` visibility in external user modules.
+  /// - Never triggers on untyped `[]`, uninstantiated type variables, or unconstrained generic `T`.
+  /// - Never inspects arguments beyond `arg0`.
+  #[inline(never)]
+  fn try_check_adl_call(
+    &mut self,
+    fn_name: &str,
+    type_args: &[TypeExpr],
+    args: &[Expr],
+    expected: Option<&Ty>,
+    span: Span,
+    prechecked_arg0: Option<&TypedExpr>,
+  ) -> AdlOutcome {
+    if fn_name.contains('.') || args.is_empty() {
+      return AdlOutcome::NotFound { module: None };
+    }
+
+    let diag_snap = self.diagnostics.len();
+    let tv_snap = self.ty_vars.len();
+    let probed_arg0: Option<TypedExpr> = if prechecked_arg0.is_some() {
+      None
+    } else {
+      Some(self.check_expr(&args[0], None))
+    };
+    let arg0_ref = prechecked_arg0.unwrap_or_else(|| probed_arg0.as_ref().unwrap());
+    let arg0_ty = self.resolve_ty(&arg0_ref.ty);
+
+    let rollback = |this: &mut Self, had_probe: bool| {
+      if had_probe {
+        this.diagnostics.truncate(diag_snap);
+        this.ty_vars.truncate(tv_snap);
+      }
+    };
+    let had_probe = probed_arg0.is_some();
+
+    if arg0_ty == Ty::Error {
+      return AdlOutcome::NotFound { module: None };
+    }
+
+    // Rule 3: Strict non-triggers (untyped `[]`, uninstantiated type variables, generic `T`).
+    let is_empty_array_lit = matches!(args[0].kind, ExprKind::ArrayLit(ref es) if es.is_empty());
+    let is_untyped_empty_vec_var = matches!(&arg0_ty, Ty::Vec(inner) if matches!(
+      self.resolve_head(inner),
+      Ty::Var(id) if matches!(
+        self.ty_vars.get(id as usize).map(|e| &e.origin),
+        Some(crate::infer::TyVarOrigin::EmptyArrayLit)
+      )
+    ));
+    if is_empty_array_lit || is_untyped_empty_vec_var {
+      rollback(self, had_probe);
+      return AdlOutcome::Blocked(format!(
+        "Controlled First-Argument ADL does not trigger on an untyped empty list literal `[]`; qualify the call (e.g. `Vec.{fn_name}([], ...)`) or add a type annotation (`let xs: Vec[T] = [];`)."
+      ));
+    }
+    if matches!(arg0_ty, Ty::Var(_) | Ty::Unknown) {
+      rollback(self, had_probe);
+      return AdlOutcome::Blocked(format!(
+        "Controlled First-Argument ADL requires a concrete nominal type for the first argument (not an uninstantiated type variable); add an explicit type annotation or qualify the call."
+      ));
+    }
+    if matches!(arg0_ty, Ty::TypeParam(_)) {
+      let tstr = self.ty_str(&arg0_ty);
+      rollback(self, had_probe);
+      return AdlOutcome::Blocked(format!(
+        "Controlled First-Argument ADL does not trigger on generic type parameter `{tstr}`; generic operations on `{tstr}` are restricted to closed built-in traits (`Eq`, `Ord`, `Hash`, `Show`, `Numeric`)."
+      ));
+    }
+
+    // Rule 2a: Built-in nominal type -> single stdlib defining module (`std.vec`, `std.slice`, `std.map`, ...).
+    if let Some((_std_mod, prefix)) = builtin_adl_target(&arg0_ty, fn_name) {
+      rollback(self, had_probe);
+      let qual = format!("{prefix}.{fn_name}");
+      if let Some(res) = self.try_check_intrinsic(&qual, type_args, args, expected, span) {
+        return AdlOutcome::Resolved(res);
+      }
+      if let Some(res) = self.try_check_phase4_call(&qual, type_args, args, expected, span) {
+        return AdlOutcome::Resolved(res);
+      }
+      return AdlOutcome::NotFound {
+        module: Some(_std_mod.to_string()),
+      };
+    }
+    if let Some(std_mod) = builtin_defining_module(&arg0_ty) {
+      rollback(self, had_probe);
+      return AdlOutcome::NotFound {
+        module: Some(std_mod.to_string()),
+      };
+    }
+
+    // Rule 2b: User-defined nominal `type` record or `enum` sum type -> its single declaring module.
+    let base_name = match &arg0_ty {
+      Ty::Struct(sid) => self.structs[sid.0].name.split('[').next().unwrap_or("").to_string(),
+      Ty::Enum(eid) => self.enums[eid.0].name.split('[').next().unwrap_or("").to_string(),
+      _ => {
+        rollback(self, had_probe);
+        return AdlOutcome::NotFound { module: None };
+      }
+    };
+    let Some(def_mod) = self.type_defining_module.get(&base_name).cloned() else {
+      rollback(self, had_probe);
+      return AdlOutcome::NotFound { module: None };
+    };
+
+    let pub_mono_all: Vec<FnId> = self
+      .module_pub_fns
+      .get(&def_mod)
+      .and_then(|m| m.get(fn_name))
+      .cloned()
+      .unwrap_or_default();
+    let pub_gen_all: Vec<FnDecl> = self
+      .module_pub_generic_fns
+      .get(&def_mod)
+      .and_then(|m| m.get(fn_name))
+      .cloned()
+      .unwrap_or_default();
+
+    let matched_mono: Vec<FnId> = pub_mono_all
+      .iter()
+      .copied()
+      .filter(|&fid| self.fn_sigs[fid.0].params.first().is_some_and(|(_, t)| *t == arg0_ty))
+      .collect();
+    let matched_gen: Vec<FnDecl> = pub_gen_all
+      .iter()
+      .filter(|g| self.generic_first_param_matches(g, &arg0_ty))
+      .cloned()
+      .collect();
+
+    let total = matched_mono.len() + matched_gen.len();
+    if total == 1 {
+      if matched_mono.len() == 1 {
+        let fn_id = matched_mono[0];
+        let sig = self.fn_sigs[fn_id.0].clone();
+        if !type_args.is_empty() {
+          self.diagnostics.push(
+            self
+              .diag(
+                E0206_ARITY_MISMATCH,
+                format!(
+                  "non-generic function `{def_mod}.{fn_name}` expects 0 type arguments, found {}",
+                  type_args.len()
+                ),
+                span,
+              )
+              .with_expected("0")
+              .with_actual(type_args.len().to_string()),
+          );
+        }
+        if args.len() != sig.params.len() {
+          self.diagnostics.push(
+            self
+              .diag(
+                E0206_ARITY_MISMATCH,
+                format!(
+                  "function `{def_mod}.{fn_name}` expects {} argument(s), found {}",
+                  sig.params.len(),
+                  args.len()
+                ),
+                span,
+              )
+              .with_expected(sig.params.len().to_string())
+              .with_actual(args.len().to_string()),
+          );
+        }
+        for eff in &sig.effects {
+          self.require_effect_with_actual(eff, Some(&sig.effects), &format!("{def_mod}.{fn_name}"), span);
+        }
+        let mut typed_args = Vec::with_capacity(args.len());
+        typed_args.push(probed_arg0.unwrap_or_else(|| prechecked_arg0.unwrap().clone()));
+        for (idx, arg) in args.iter().enumerate().skip(1) {
+          let exp = sig.params.get(idx).map(|(_, t)| t);
+          let ta = self.check_expr(arg, exp);
+          if let Some(exp_ty) = exp {
+            self.expect_ty_match(
+              exp_ty,
+              &ta.ty,
+              ta.span,
+              &format!("argument {} of `{def_mod}.{fn_name}`", idx + 1),
+            );
+          }
+          typed_args.push(ta);
+        }
+        return AdlOutcome::Resolved(TypedExpr {
+          kind: TypedExprKind::Call {
+            func: fn_id,
+            args: typed_args,
+          },
+          ty: sig.ret,
+          span,
+        });
+      } else {
+        rollback(self, had_probe);
+        let res = self.check_generic_fn_call_in_module(&matched_gen[0], Some(&def_mod), type_args, args, expected, span);
+        return AdlOutcome::Resolved(res);
+      }
+    }
+
+    if total > 1 {
+      let mut desc = Vec::new();
+      for &fid in &matched_mono {
+        let s = &self.fn_sigs[fid.0];
+        let ps: Vec<String> = s.params.iter().map(|(_, t)| self.ty_str(t)).collect();
+        desc.push(format!("{def_mod}.{fn_name}({}) -> {}", ps.join(", "), self.ty_str(&s.ret)));
+      }
+      for g in &matched_gen {
+        let ps: Vec<String> = g.params.iter().map(|p| p.ty.display_raw()).collect();
+        desc.push(format!(
+          "{def_mod}.{fn_name}[..]({}) -> {}",
+          ps.join(", "),
+          g.ret_type.display_raw()
+        ));
+      }
+      self.diagnostics.push(
+        self
+          .diag(
+            E0202_TYPE_MISMATCH,
+            format!(
+              "ambiguous ADL call to `{fn_name}` in module `{def_mod}` for first argument type `{}`",
+              self.ty_str(&arg0_ty)
+            ),
+            span,
+          )
+          .with_expected("a unique public function matching the first argument")
+          .with_actual(self.ty_str(&arg0_ty))
+          .with_hint(format!(
+            "Qualify the call explicitly (e.g. `{def_mod}.{fn_name}(...)` or `{base_name}.{fn_name}(...)`). Candidates: {}.",
+            desc.join(", ")
+          )),
+      );
+      return AdlOutcome::Resolved(self.err_expr(span));
+    }
+
+    // total == 0: produce precise diagnostic hint (other public overloads vs private fn vs not found).
+    rollback(self, had_probe);
+    if !pub_mono_all.is_empty() || !pub_gen_all.is_empty() {
+      let mut desc = Vec::new();
+      for &fid in &pub_mono_all {
+        let s = &self.fn_sigs[fid.0];
+        let ps: Vec<String> = s.params.iter().map(|(_, t)| self.ty_str(t)).collect();
+        desc.push(format!("({}) -> {}", ps.join(", "), self.ty_str(&s.ret)));
+      }
+      for g in &pub_gen_all {
+        let ps: Vec<String> = g.params.iter().map(|p| p.ty.display_raw()).collect();
+        desc.push(format!("[..]({}) -> {}", ps.join(", "), g.ret_type.display_raw()));
+      }
+      return AdlOutcome::NoFirstParamMatch {
+        module: def_mod,
+        arg0_ty,
+        candidates: desc.join(", "),
+      };
+    }
+    let has_private = self
+      .module_all_fns
+      .get(&def_mod)
+      .and_then(|m| m.get(fn_name))
+      .is_some_and(|v| !v.is_empty())
+      || self
+        .module_all_generic_fns
+        .get(&def_mod)
+        .and_then(|m| m.get(fn_name))
+        .is_some_and(|v| !v.is_empty());
+    if has_private {
+      return AdlOutcome::PrivateInModule(def_mod);
+    }
+    AdlOutcome::NotFound { module: Some(def_mod) }
+  }
+
+  fn check_overloaded_call(
+    &mut self,
+    fn_name: &str,
+    cands: &[FnId],
+    type_args: &[TypeExpr],
+    args: &[Expr],
+    expected: Option<&Ty>,
+    span: Span,
+  ) -> TypedExpr {
     let sig_summaries = |this: &Self, ids: &[FnId]| -> String {
       ids
         .iter()
@@ -7710,6 +8514,21 @@ impl<'a> TypeChecker<'a> {
     if args.is_empty() {
       let matched: Vec<FnId> = cands.iter().copied().filter(|&id| self.fn_sigs[id.0].params.is_empty()).collect();
       if matched.len() == 1 {
+        if !type_args.is_empty() {
+          self.diagnostics.push(
+            self
+              .diag(
+                E0206_ARITY_MISMATCH,
+                format!(
+                  "non-generic function `{fn_name}` expects 0 type arguments, found {}",
+                  type_args.len()
+                ),
+                span,
+              )
+              .with_expected("0")
+              .with_actual(type_args.len().to_string()),
+          );
+        }
         let fn_id = matched[0];
         let sig = self.fn_sigs[fn_id.0].clone();
         for eff in &sig.effects {
@@ -7756,6 +8575,13 @@ impl<'a> TypeChecker<'a> {
     }
 
     if matched.is_empty() {
+      // Rule 1 staged fallback: no lexical overload unified with `arg0`, so try Controlled First-Argument ADL.
+      if !fn_name.contains('.')
+        && let AdlOutcome::Resolved(te) =
+          self.try_check_adl_call(fn_name, type_args, args, expected, span, Some(&first_arg))
+      {
+        return te;
+      }
       let avail: Vec<String> = cands
         .iter()
         .map(|&id| {
@@ -7779,7 +8605,7 @@ impl<'a> TypeChecker<'a> {
           .with_expected(avail.join(" | "))
           .with_actual(self.ty_str(&arg0_ty))
           .with_hint(format!(
-            "Available overloads for `{fn_name}`: {}.",
+            "Available overloads for `{fn_name}`: {}. Qualify with `Mod.{fn_name}(...)` if calling a module function.",
             sig_summaries(self, cands)
           )),
       );
@@ -7800,11 +8626,27 @@ impl<'a> TypeChecker<'a> {
           .with_expected("a concrete first-argument type matching a unique overload")
           .with_actual(self.ty_str(&arg0_ty))
           .with_hint(format!(
-            "Add an explicit type annotation or qualify the call (e.g. `Type.{fn_name}(...)`). Candidates: {}.",
+            "Add an explicit type annotation or qualify the call (e.g. `Mod.{fn_name}(...)` or `Type.{fn_name}(...)`). Candidates: {}.",
             sig_summaries(self, &matched)
           )),
       );
       return self.err_expr(span);
+    }
+
+    if !type_args.is_empty() {
+      self.diagnostics.push(
+        self
+          .diag(
+            E0206_ARITY_MISMATCH,
+            format!(
+              "non-generic function `{fn_name}` expects 0 type arguments, found {}",
+              type_args.len()
+            ),
+            span,
+          )
+          .with_expected("0")
+          .with_actual(type_args.len().to_string()),
+      );
     }
 
     let fn_id = matched[0];
@@ -9246,13 +10088,41 @@ fn contains_type_param(ty: &Ty) -> bool {
   }
 }
 
-fn infer_type_params(template: &Ty, actual: &Ty, map: &mut HashMap<String, Ty>) {
+fn infer_type_params(
+  template: &Ty,
+  actual: &Ty,
+  structs: &[StructDef],
+  enums: &[EnumDef],
+  map: &mut HashMap<String, Ty>,
+) {
   if *actual == Ty::Error || *actual == Ty::Unknown {
     return;
   }
   match (template, actual) {
     (Ty::TypeParam(name), concrete) => {
       map.entry(name.clone()).or_insert_with(|| concrete.clone());
+    }
+    (Ty::Struct(s1), Ty::Struct(s2)) => {
+      let d1 = &structs[s1.0];
+      let d2 = &structs[s2.0];
+      if d1.name.split('[').next() == d2.name.split('[').next() && d1.fields.len() == d2.fields.len() {
+        for ((_, f1), (_, f2)) in d1.fields.iter().zip(d2.fields.iter()) {
+          infer_type_params(f1, f2, structs, enums, map);
+        }
+      }
+    }
+    (Ty::Enum(e1), Ty::Enum(e2)) => {
+      let d1 = &enums[e1.0];
+      let d2 = &enums[e2.0];
+      if d1.name.split('[').next() == d2.name.split('[').next() && d1.variants.len() == d2.variants.len() {
+        for (v1, v2) in d1.variants.iter().zip(d2.variants.iter()) {
+          if v1.payloads.len() == v2.payloads.len() {
+            for (p1, p2) in v1.payloads.iter().zip(v2.payloads.iter()) {
+              infer_type_params(p1, p2, structs, enums, map);
+            }
+          }
+        }
+      }
     }
     (Ty::Vec(t1), Ty::Vec(t2))
     | (Ty::Slice(t1), Ty::Slice(t2))
@@ -9266,15 +10136,17 @@ fn infer_type_params(template: &Ty, actual: &Ty, map: &mut HashMap<String, Ty>) 
     | (Ty::Range(t1), Ty::Range(t2))
     | (Ty::RangeFrom(t1), Ty::RangeFrom(t2))
     | (Ty::Option(t1), Ty::Option(t2))
-    | (Ty::Step(t1), Ty::Step(t2)) => infer_type_params(t1, t2, map),
-    (Ty::Array(t1, _), Ty::Array(t2, _)) => infer_type_params(t1, t2, map),
-    (Ty::Map(k1, v1), Ty::Map(k2, v2)) | (Ty::SortedMap(k1, v1), Ty::SortedMap(k2, v2)) => {
-      infer_type_params(k1, k2, map);
-      infer_type_params(v1, v2, map);
+    | (Ty::Step(t1), Ty::Step(t2)) => infer_type_params(t1, t2, structs, enums, map),
+    (Ty::Array(t1, _), Ty::Array(t2, _)) => infer_type_params(t1, t2, structs, enums, map),
+    (Ty::Map(k1, v1), Ty::Map(k2, v2))
+    | (Ty::SortedMap(k1, v1), Ty::SortedMap(k2, v2))
+    | (Ty::Result(k1, v1), Ty::Result(k2, v2)) => {
+      infer_type_params(k1, k2, structs, enums, map);
+      infer_type_params(v1, v2, structs, enums, map);
     }
     (Ty::Tuple(a), Ty::Tuple(b)) if a.len() == b.len() => {
       for (x, y) in a.iter().zip(b.iter()) {
-        infer_type_params(x, y, map);
+        infer_type_params(x, y, structs, enums, map);
       }
     }
     _ => {}
@@ -9321,5 +10193,122 @@ fn types_structurally_overlap(a: &Ty, b: &Ty) -> bool {
       xs.len() == ys.len() && xs.iter().zip(ys.iter()).all(|(x, y)| types_structurally_overlap(x, y))
     }
     _ => a == b,
+  }
+}
+
+enum AdlOutcome {
+  Resolved(TypedExpr),
+  Blocked(String),
+  PrivateInModule(String),
+  NoFirstParamMatch {
+    module: String,
+    arg0_ty: Ty,
+    candidates: String,
+  },
+  NotFound {
+    module: Option<String>,
+  },
+}
+
+fn extract_dotted_path(expr: &Expr) -> Option<String> {
+  match &expr.kind {
+    ExprKind::Var(name) => Some(name.clone()),
+    ExprKind::FieldAccess { base, field } => {
+      let prefix = extract_dotted_path(base)?;
+      Some(format!("{prefix}.{field}"))
+    }
+    _ => None,
+  }
+}
+
+fn is_builtin_len_ty(ty: &Ty) -> bool {
+  matches!(
+    ty,
+    Ty::Vec(_)
+      | Ty::Slice(_)
+      | Ty::String
+      | Ty::Array(_, _)
+      | Ty::Deque(_)
+      | Ty::Map(_, _)
+      | Ty::Set(_)
+      | Ty::SortedMap(_, _)
+      | Ty::Heap(_)
+      | Ty::Arena(_)
+      | Ty::Grid(_)
+      | Ty::NonEmpty(_)
+      | Ty::BitSet
+      | Ty::Error
+      | Ty::Var(_)
+      | Ty::Unknown
+  )
+}
+
+fn builtin_defining_module(ty: &Ty) -> Option<&'static str> {
+  match ty {
+    Ty::Vec(_) => Some("std.vec"),
+    Ty::Slice(_) => Some("std.slice"),
+    Ty::Map(_, _) => Some("std.map"),
+    Ty::Set(_) => Some("std.set"),
+    Ty::SortedMap(_, _) => Some("std.sorted_map"),
+    Ty::Deque(_) => Some("std.deque"),
+    Ty::Heap(_) => Some("std.heap"),
+    Ty::BitSet => Some("std.bitset"),
+    Ty::Grid(_) => Some("std.grid"),
+    Ty::NonEmpty(_) => Some("std.nonempty"),
+    Ty::Arena(_) => Some("std.collections"),
+    Ty::String => Some("std.string"),
+    Ty::Array(_, _) => Some("std.array"),
+    Ty::Option(_) | Ty::Result(_, _) => Some("std.error"),
+    _ => None,
+  }
+}
+
+/// Maps a concrete built-in nominal type to `(std_module_path, qualified_prefix)`
+/// when `fn_name` is an ADL-eligible receiver method whose first parameter has type `ty`.
+fn builtin_adl_target(ty: &Ty, fn_name: &str) -> Option<(&'static str, &'static str)> {
+  match ty {
+    Ty::Vec(_) => matches!(
+      fn_name,
+      "get"
+        | "push"
+        | "set"
+        | "pop"
+        | "slice"
+        | "update"
+        | "swap"
+        | "append"
+        | "reverse"
+        | "sort_by_key"
+        | "dedup"
+        | "binary_search"
+        | "permutations"
+        | "combinations"
+        | "next_permutation"
+    )
+    .then_some(("std.vec", "Vec")),
+    Ty::Slice(_) => matches!(fn_name, "get" | "slice" | "to_vec").then_some(("std.slice", "Slice")),
+    Ty::Map(_, _) => {
+      matches!(fn_name, "insert" | "get" | "contains" | "remove" | "keys" | "values").then_some(("std.map", "Map"))
+    }
+    Ty::Set(_) => matches!(fn_name, "insert" | "remove" | "contains" | "to_vec").then_some(("std.set", "Set")),
+    Ty::SortedMap(_, _) => {
+      matches!(fn_name, "insert" | "get" | "min_key" | "keys").then_some(("std.sorted_map", "SortedMap"))
+    }
+    Ty::Deque(_) => {
+      matches!(fn_name, "push_back" | "push_front" | "pop_front" | "pop_back" | "get").then_some(("std.deque", "Deque"))
+    }
+    Ty::Heap(_) => matches!(fn_name, "push" | "peek" | "pop").then_some(("std.heap", "Heap")),
+    Ty::BitSet => matches!(fn_name, "insert" | "remove" | "contains").then_some(("std.bitset", "BitSet")),
+    Ty::Grid(_) => matches!(fn_name, "rows" | "cols" | "get" | "set").then_some(("std.grid", "Grid")),
+    Ty::NonEmpty(_) => matches!(fn_name, "head" | "push" | "get").then_some(("std.nonempty", "NonEmpty")),
+    Ty::Arena(_) => matches!(fn_name, "alloc" | "get" | "set").then_some(("std.collections", "Arena")),
+    Ty::String => {
+      matches!(fn_name, "concat" | "eq" | "append" | "push_char" | "lines" | "bytes" | "chars")
+        .then_some(("std.string", "String"))
+    }
+    Ty::Array(_, _) => matches!(fn_name, "get" | "set").then_some(("std.array", "Array")),
+    Ty::Option(_) => (fn_name == "ok_or").then_some(("std.error", "Option")),
+    Ty::Result(_, _) => (fn_name == "or_fail").then_some(("std.error", "Result")),
+    _ => None,
   }
 }

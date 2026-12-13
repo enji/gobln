@@ -399,9 +399,9 @@ impl<'a> Parser<'a> {
     }
     let is_pub = self.eat(&TokenKind::Pub);
     match self.current().kind {
-      TokenKind::Fn => self.parse_fn_decl(doc).map(Item::Fn),
-      TokenKind::Type => self.parse_type_decl(doc).map(Item::Type),
-      TokenKind::Enum => self.parse_enum_decl(doc).map(Item::Enum),
+      TokenKind::Fn => self.parse_fn_decl(doc, is_pub).map(Item::Fn),
+      TokenKind::Type => self.parse_type_decl(doc, is_pub).map(Item::Type),
+      TokenKind::Enum => self.parse_enum_decl(doc, is_pub).map(Item::Enum),
       TokenKind::Effect => self.parse_effect_or_alias_decl(doc),
       TokenKind::Extern if !is_pub => self.parse_extern_block().map(Item::Extern),
       TokenKind::Test if !is_pub => self.parse_test_decl().map(Item::Test),
@@ -589,11 +589,11 @@ impl<'a> Parser<'a> {
     res
   }
 
-  fn parse_fn_decl(&mut self, doc: Option<String>) -> Result<FnDecl, ()> {
+  fn parse_fn_decl(&mut self, doc: Option<String>, is_pub: bool) -> Result<FnDecl, ()> {
     let start = self.expect(&TokenKind::Fn)?.span;
     let (name, _) = self.expect_lower_ident()?;
     self.ast_path.push(format!("fn:{name}"));
-    let result = self.parse_fn_decl_body(doc, name, start);
+    let result = self.parse_fn_decl_body(doc, is_pub, name, start);
     self.ast_path.pop();
     result
   }
@@ -652,7 +652,7 @@ impl<'a> Parser<'a> {
     }
   }
 
-  fn parse_fn_decl_body(&mut self, doc: Option<String>, name: String, start: Span) -> Result<FnDecl, ()> {
+  fn parse_fn_decl_body(&mut self, doc: Option<String>, is_pub: bool, name: String, start: Span) -> Result<FnDecl, ()> {
     let type_params = self.parse_generic_params()?;
     self.expect(&TokenKind::LParen)?;
     let mut params = Vec::new();
@@ -737,6 +737,7 @@ impl<'a> Parser<'a> {
     let span = start.merge(body.span);
     Ok(FnDecl {
       doc,
+      is_pub,
       name,
       type_params,
       params,
@@ -981,7 +982,7 @@ impl<'a> Parser<'a> {
   }
 
   /// Parses `type Name[T] = (field: Type [= default], ...) derive(...);`
-  fn parse_type_decl(&mut self, doc: Option<String>) -> Result<TypeDecl, ()> {
+  fn parse_type_decl(&mut self, doc: Option<String>, is_pub: bool) -> Result<TypeDecl, ()> {
     let start = self.expect(&TokenKind::Type)?.span;
     let (name, _) = self.expect_upper_ident()?;
     self.ast_path.push(format!("type:{name}"));
@@ -1025,6 +1026,7 @@ impl<'a> Parser<'a> {
       let end = self.expect(&TokenKind::Semi)?.span;
       Ok(TypeDecl {
         doc,
+        is_pub,
         name,
         type_params,
         derives,
@@ -1037,7 +1039,7 @@ impl<'a> Parser<'a> {
   }
 
   /// Parses `enum Name[T] derive(...) { Quit, Move(x: i64, y: i64), Echo(String), }`
-  fn parse_enum_decl(&mut self, doc: Option<String>) -> Result<EnumDecl, ()> {
+  fn parse_enum_decl(&mut self, doc: Option<String>, is_pub: bool) -> Result<EnumDecl, ()> {
     let start = self.expect(&TokenKind::Enum)?.span;
     let (name, _) = self.expect_upper_ident()?;
     self.ast_path.push(format!("enum:{name}"));
@@ -1100,6 +1102,7 @@ impl<'a> Parser<'a> {
       let end = self.expect(&TokenKind::RBrace)?.span;
       Ok(EnumDecl {
         doc,
+        is_pub,
         name,
         type_params,
         derives,

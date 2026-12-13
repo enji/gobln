@@ -295,3 +295,32 @@ fn main() with(Console) {
   Console.println("found={found} mid={slice_sum_i64(mid)} perms={len(perms)} combs={len(combs)} nxt={nxt_len}");
 }
 ```
+
+## 10. Controlled First-Argument ADL Pipelines (`Vec`, `Slice`, `Map`, `String`)
+
+Pipe unqualified operations directly on concrete nominal values (`xs |> dedup() |> sort_by_key(...) |> reverse()`, `s |> slice(1, 3) |> to_vec()`, `m |> get("k")`) without repeating module prefixes; Prelude fused ops (`len`, `map`, `filter`, `fold`, `rev`, `get_or`, `collect`) retain precedence, while untyped `[]` stays qualified (`Vec.push([], 1)` or `let xs: Vec[i64] = [];`):
+
+```gobln
+use std.collections.Map;
+
+fn main() with(Console) {
+  let raw: Vec[i64] = [3, 3, 1, 2, 2];
+  let cleaned = raw
+    |> dedup()
+    |> sort_by_key(|x| x)
+    |> reverse();
+
+  let sub_vec = cleaned
+    |> slice(0usize, 2usize)
+    |> slice(0usize, 1usize)
+    |> to_vec();
+
+  let scores: Map[String, i64] = Map.new()
+    |> insert("alice", 10)
+    |> insert("bob", 25);
+  let bob = scores |> get("bob") |> get_or(0);
+  let byte_cnt = "gobln" |> bytes() |> count();
+
+  Console.println("cleaned={cleaned} sub={sub_vec} bob={bob} bytes={byte_cnt}");
+}
+```

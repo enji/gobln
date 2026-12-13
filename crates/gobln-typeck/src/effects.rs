@@ -2396,6 +2396,13 @@ impl<'a> TypeChecker<'a> {
     expected: Option<&Ty>,
     span: Span,
   ) -> Option<TypedExpr> {
+    if matches!(fn_name, "get_or" | "get_or_else" | "and_then")
+      && !args.is_empty()
+      && self.should_defer_prelude_to_user_or_adl(fn_name, &args[0], false)
+    {
+      return None;
+    }
+
     if matches!(fn_name, "Option.and_then" | "Result.and_then" | "and_then") {
       return Some(self.check_and_then_dispatch(fn_name, type_args, args, expected, span));
     }
