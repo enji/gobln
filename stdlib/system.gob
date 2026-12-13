@@ -1,0 +1,7 @@
+//! Process lifecycle and exit code control effect.
+
+/// Process control effect.
+effect System {
+  /// Terminates the process immediately with the given exit code.
+  fn exit(code: i32);
+}

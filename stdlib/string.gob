@@ -1,0 +1,36 @@
+//! UTF-8 immutable FBIP strings (`rc == 1` mutates in-place in `O(N)`).
+
+// Intrinsic operations:
+//   len(s) / String.len(s)           -> usize (via prelude `Len` trait)
+//   String.concat(a, b)              -> String
+//   String.eq(a, b)                  -> bool
+//   String.with_capacity(cap: usize) -> String
+//   String.append(s, other)          -> String
+//   String.push_char(s, ch)          -> String
+//   String.join(xs, sep)             -> String
+//   String.lines(s)                  -> Vec[String]
+//   String.bytes(s)                  -> Vec[u8]    (lazy loop-fusion source)
+//   String.chars(s)                  -> Vec[char]  (lazy loop-fusion source)
+
+/// Returns `true` if `s` has zero UTF-8 bytes.
+fn string_is_empty(s: String) -> bool {
+  is_empty(s)
+}
+
+/// Joins a `Vec[String]` using FBIP in-place `String.append`.
+///
+/// # FBIP
+/// Reuses the accumulator string buffer in-place when uniquely owned (`rc == 1`).
+fn string_join(xs: Vec[String], sep: String) -> String {
+  let acc = String.with_capacity(32);
+  let res = fold(xs, (acc, true), |(buf, first), part| {
+    let buf2 = if first {
+      String.append(buf, part)
+    } else {
+      let buf1 = String.append(buf, sep);
+      String.append(buf1, part)
+    };
+    (buf2, false)
+  });
+  res.0
+}

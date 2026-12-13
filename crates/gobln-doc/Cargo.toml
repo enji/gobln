@@ -1,0 +1,8 @@
+[package]
+name = "gobln-doc"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+gobln-syntax.workspace = true
+gobln-typeck.workspace = true

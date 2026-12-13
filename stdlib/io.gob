@@ -1,0 +1,72 @@
+//! Direct-style I/O effects backed by WASI Preview 1 and native runtime bindings.
+
+/// Standard I/O error returned by `Fs` operations.
+pub type IoError = (message: String) derive(Eq, Show);
+
+/// Directory entry returned by `Fs.read_dir`.
+pub type DirEntry = (path: String, file_name: String) derive(Eq, Show);
+
+/// Returns the full path of a directory entry.
+pub fn path(entry: DirEntry) -> String {
+  entry.path
+}
+
+/// Returns the file name component of a directory entry.
+pub fn file_name(entry: DirEntry) -> String {
+  entry.file_name
+}
+
+/// Console standard output, error, and input effect.
+effect Console {
+  /// Writes `msg` to standard output without a trailing newline.
+  fn print(msg: String);
+  /// Writes `msg` to standard output followed by a newline.
+  fn println(msg: String);
+  /// Writes `msg` to standard error followed by a newline.
+  fn eprintln(msg: String);
+  /// Reads one line from standard input.
+  fn read_line() -> String;
+}
+
+/// File system access effect aligned with Rust `std::fs`.
+effect Fs {
+  /// Reads a UTF-8 file at `path` into a `String`.
+  fn read_to_string(path: String) -> Result[String, IoError];
+  /// Reads all raw bytes of the file at `path`.
+  fn read(path: String) -> Result[Vec[u8], IoError];
+  /// Writes raw bytes `contents` to `path`, creating or truncating the file.
+  fn write(path: String, contents: Vec[u8]) -> Result[(), IoError];
+  /// Writes UTF-8 string `contents` to `path`, creating or truncating the file.
+  fn write_string(path: String, contents: String) -> Result[(), IoError];
+  /// Copies a file from `from` to `to`, returning the number of bytes copied.
+  fn copy(from: String, to: String) -> Result[u64, IoError];
+  /// Renames or moves a file or directory from `from` to `to`.
+  fn rename(from: String, to: String) -> Result[(), IoError];
+  /// Removes the file at `path`.
+  fn remove_file(path: String) -> Result[(), IoError];
+  /// Returns whether a path exists on the file system.
+  fn exists(path: String) -> Result[bool, IoError];
+  /// Creates a single new directory at `path`.
+  fn create_dir(path: String) -> Result[(), IoError];
+  /// Recursively creates a directory and all missing parent components.
+  fn create_dir_all(path: String) -> Result[(), IoError];
+  /// Removes an empty directory at `path`.
+  fn remove_dir(path: String) -> Result[(), IoError];
+  /// Recursively removes a directory and all of its contents.
+  fn remove_dir_all(path: String) -> Result[(), IoError];
+  /// Lists all entries directly inside the directory at `path`.
+  fn read_dir(path: String) -> Result[Vec[DirEntry], IoError];
+}
+
+/// Wall-clock and monotonic timer effect.
+effect Clock {
+  /// Returns current Unix wall-clock time in milliseconds.
+  fn now_ms() -> i64;
+  /// Returns a monotonic timestamp in nanoseconds.
+  fn monotonic_ns() -> i64;
+  /// Sleeps the current task for `ms` milliseconds.
+  fn sleep_ms(ms: i64);
+}
+
+/// Standard composed I/O effect combining `Console` and `Fs`.
+pub effect Io = Console + Fs;

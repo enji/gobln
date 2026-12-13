@@ -1,0 +1,205 @@
+//! Declarative registry of public compiler builtins and default Prelude bindings.
+//!
+//! The typing rules for these builtins live in the intrinsic dispatcher (`checker.rs` /
+//! `traits.rs`). This module is the single compiler-side table that `stdlib/*.gob`
+//! `builtin fn` stubs must stay synchronized with (see `spec/docgen.md`, Section 2):
+//! `gob doc --check` and `cargo test` parse every stub and compare it against
+//! [`BUILTIN_FNS`] (generic count and bounds, parameter types, return type, effects).
+
+/// A public builtin function implemented by the compiler or runtime.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BuiltinFnSpec {
+  /// Canonical stdlib module path declaring the stub (e.g. `std.iter`).
+  pub module: &'static str,
+  /// Function name as written in user code.
+  pub name: &'static str,
+  /// Canonical Gobln signature, written exactly like the `builtin fn` stub without the
+  /// leading `builtin` keyword and trailing `;` (e.g. `len[C: Len](xs: C) -> usize`).
+  pub signature: &'static str,
+}
+
+const fn spec(module: &'static str, name: &'static str, signature: &'static str) -> BuiltinFnSpec {
+  BuiltinFnSpec { module, name, signature }
+}
+
+/// Every public free-function builtin known to `gobln-typeck`.
+///
+/// Qualified intrinsics (`Vec.push`, `String.concat`, `Failed.raise`, `Async.all`, `Ffi.*`, ...)
+/// and block-syntax forms (`context(...) { ... }`, `catch { ... }`) are not yet expressible as
+/// `builtin fn` stubs and are tracked as a planned rollout in `spec/docgen.md`.
+pub const BUILTIN_FNS: &[BuiltinFnSpec] = &[
+  // Length & arithmetic helpers.
+  spec("std.iter", "len", "len[C: Len](xs: C) -> usize"),
+  spec("std.iter", "is_empty", "is_empty[C: Len](xs: C) -> bool"),
+  spec("std.iter", "saturating_sub", "saturating_sub[T: Numeric](a: T, b: T) -> T"),
+  // Fusible transformers.
+  spec("std.iter", "map", "map[T, U, C: Iterable[T]](xs: C, f: fn(T) -> U) -> Vec[U]"),
+  spec("std.iter", "filter", "filter[T, C: Iterable[T]](xs: C, pred: fn(T) -> bool) -> Vec[T]"),
+  spec(
+    "std.iter",
+    "filter_map",
+    "filter_map[T, U, C: Iterable[T]](xs: C, f: fn(T) -> Option[U]) -> Vec[U]",
+  ),
+  spec("std.iter", "zip_with_index", "zip_with_index[T, C: Iterable[T]](xs: C) -> Vec[(T, usize)]"),
+  spec("std.iter", "windows", "windows[T, C: Iterable[T]](xs: C, size: usize) -> Vec[Slice[T]]"),
+  spec("std.iter", "take", "take[T, C: Iterable[T]](xs: C, n: usize) -> Vec[T]"),
+  spec("std.iter", "drop", "drop[T, C: Iterable[T]](xs: C, n: usize) -> Vec[T]"),
+  spec("std.iter", "take_while", "take_while[T, C: Iterable[T]](xs: C, pred: fn(T) -> bool) -> Vec[T]"),
+  spec("std.iter", "drop_while", "drop_while[T, C: Iterable[T]](xs: C, pred: fn(T) -> bool) -> Vec[T]"),
+  spec("std.iter", "skip_while", "skip_while[T, C: Iterable[T]](xs: C, pred: fn(T) -> bool) -> Vec[T]"),
+  spec("std.iter", "rev", "rev[T, C: Iterable[T]](xs: C) -> Vec[T]"),
+  // Bounded consumers.
+  spec("std.iter", "each", "each[T, C: Iterable[T]](xs: C, f: fn(T) -> ())"),
+  spec("std.iter", "eachb", "eachb[T, C: Iterable[T]](xs: C, f: fn(T) -> Step[()])"),
+  spec("std.iter", "fold", "fold[T, A, C: Iterable[T]](xs: C, init: A, f: fn(A, T) -> A) -> A"),
+  spec("std.iter", "foldb", "foldb[T, A, C: Iterable[T]](xs: C, init: A, f: fn(A, T) -> Step[A]) -> A"),
+  spec("std.iter", "scan", "scan[T, S, C: Iterable[T]](xs: C, init: S, f: fn(S, T) -> S) -> Vec[S]"),
+  spec(
+    "std.iter",
+    "scanb",
+    "scanb[T, S, C: Iterable[T]](xs: C, init: S, f: fn(S, T) -> Step[S]) -> Vec[S]",
+  ),
+  spec("std.iter", "collect", "collect[T, C: Iterable[T]](xs: C) -> Vec[T]"),
+  spec("std.iter", "sum", "sum[T: Numeric, C: Iterable[T]](xs: C) -> T"),
+  spec("std.iter", "product", "product[T: Numeric, C: Iterable[T]](xs: C) -> T"),
+  spec("std.iter", "max", "max[T: Ord, C: Iterable[T]](xs: C) -> Option[T]"),
+  spec("std.iter", "min", "min[T: Ord, C: Iterable[T]](xs: C) -> Option[T]"),
+  spec("std.iter", "count", "count[T, C: Iterable[T]](xs: C) -> usize"),
+  spec("std.iter", "find", "find[T, C: Iterable[T]](xs: C, pred: fn(T) -> bool) -> Option[T]"),
+  spec("std.iter", "any", "any[T, C: Iterable[T]](xs: C, pred: fn(T) -> bool) -> bool"),
+  spec("std.iter", "all", "all[T, C: Iterable[T]](xs: C, pred: fn(T) -> bool) -> bool"),
+  // Bounded fixpoint & explicit divergence.
+  spec("std.iter", "converge", "converge[S](init: S, max_steps: i64, f: fn(S) -> Step[S]) -> Option[S]"),
+  spec("std.iter", "event_loop", "event_loop[S](init: S, f: fn(S) -> Step[S]) -> S with(Diverge)"),
+  // Test assertions.
+  spec("std.testing", "assert", "assert(cond: bool)"),
+  spec("std.testing", "assert_eq", "assert_eq[T: Eq + Show](actual: T, expected: T)"),
+];
+
+/// Category of a default Prelude binding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PreludeKind {
+  /// Free function (`fn` or `builtin fn`).
+  Fn,
+  /// Nominal `type` / `enum`.
+  Type,
+  /// `effect` or effect alias.
+  Effect,
+}
+
+/// A symbol the compiler brings into scope for every module without a `use` declaration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PreludeSymbol {
+  pub module: &'static str,
+  pub name: &'static str,
+  pub kind: PreludeKind,
+}
+
+const fn prelude(module: &'static str, name: &'static str, kind: PreludeKind) -> PreludeSymbol {
+  PreludeSymbol { module, name, kind }
+}
+
+/// Default Prelude bindings declared under `stdlib/` (mirrors `TypeChecker::resolve_imports`
+/// plus the always-available builtins in [`BUILTIN_FNS`]). Compiler-intrinsic types with no
+/// stdlib declaration (`Option`, `Result`, `Vec`, `String`, ...) are not listed here.
+///
+/// `stdlib/prelude.gob` must list exactly these symbols.
+pub const PRELUDE_SYMBOLS: &[PreludeSymbol] = &[
+  prelude("std.error", "Error", PreludeKind::Type),
+  prelude("std.io", "IoError", PreludeKind::Type),
+  prelude("std.io", "DirEntry", PreludeKind::Type),
+  prelude("std.io", "path", PreludeKind::Fn),
+  prelude("std.io", "file_name", PreludeKind::Fn),
+  prelude("std.io", "Console", PreludeKind::Effect),
+  prelude("std.io", "Fs", PreludeKind::Effect),
+  prelude("std.io", "Clock", PreludeKind::Effect),
+  prelude("std.io", "Io", PreludeKind::Effect),
+  prelude("std.shell", "Shell", PreludeKind::Effect),
+  prelude("std.system", "System", PreludeKind::Effect),
+  prelude("std.async", "Async", PreludeKind::Effect),
+];
+
+/// Returns every Prelude symbol: [`PRELUDE_SYMBOLS`] plus all [`BUILTIN_FNS`] (free builtins are
+/// always in scope), sorted by `(module, name)` for deterministic comparison.
+pub fn prelude_symbols() -> Vec<PreludeSymbol> {
+  let mut all: Vec<PreludeSymbol> = PRELUDE_SYMBOLS.to_vec();
+  all.extend(BUILTIN_FNS.iter().map(|b| prelude(b.module, b.name, PreludeKind::Fn)));
+  all.sort_by(|a, b| (a.module, a.name).cmp(&(b.module, b.name)));
+  all
+}
+
+/// Looks up a registered builtin by name.
+pub fn find_builtin_fn(name: &str) -> Option<&'static BuiltinFnSpec> {
+  BUILTIN_FNS.iter().find(|b| b.name == name)
+}
+
+#[cfg(test)]
+mod tests {
+  use gobln_syntax::diagnostic::E0203_UNDEFINED_SYMBOL;
+  use gobln_syntax::parse_source;
+
+  use super::*;
+  use crate::check_program;
+
+  fn undefined_symbol_diags(src: &str) -> Vec<String> {
+    let ast = parse_source("probe.gob", src).unwrap_or_else(|e| panic!("probe must parse: {src}\n{e:?}"));
+    match check_program("probe.gob", src, &ast) {
+      Ok(_) => Vec::new(),
+      Err(diags) => diags
+        .into_iter()
+        .filter(|d| d.error_code == E0203_UNDEFINED_SYMBOL)
+        .map(|d| d.message)
+        .collect(),
+    }
+  }
+
+  #[test]
+  fn registry_names_are_unique_and_signatures_start_with_name() {
+    let mut seen = std::collections::HashSet::new();
+    for b in BUILTIN_FNS {
+      assert!(seen.insert(b.name), "duplicate builtin `{}` in BUILTIN_FNS", b.name);
+      assert!(
+        b.signature.starts_with(b.name)
+          && matches!(b.signature.as_bytes().get(b.name.len()), Some(b'[') | Some(b'(')),
+        "signature of `{}` must start with its name: `{}`",
+        b.name,
+        b.signature
+      );
+    }
+  }
+
+  #[test]
+  fn every_registered_builtin_is_dispatched_by_the_checker() {
+    // A zero-argument call to a dispatched builtin yields an arity/type error, never E0203.
+    for b in BUILTIN_FNS {
+      let src = format!("fn probe() with(Diverge) {{\n  let _x = {}();\n}}\n", b.name);
+      let undefined: Vec<_> = undefined_symbol_diags(&src)
+        .into_iter()
+        .filter(|m| m.contains(&format!("`{}`", b.name)))
+        .collect();
+      assert!(
+        undefined.is_empty(),
+        "builtin `{}` is registered in BUILTIN_FNS but not dispatched by gobln-typeck: {undefined:?}",
+        b.name
+      );
+    }
+  }
+
+  #[test]
+  fn every_prelude_symbol_resolves_without_use() {
+    for sym in PRELUDE_SYMBOLS {
+      let src = match sym.kind {
+        PreludeKind::Type => format!("fn probe(_x: {}) {{\n  ()\n}}\n", sym.name),
+        PreludeKind::Effect => format!("fn probe() with({}) {{\n  ()\n}}\n", sym.name),
+        PreludeKind::Fn => format!("fn probe(e: DirEntry) -> String {{\n  {}(e)\n}}\n", sym.name),
+      };
+      let undefined = undefined_symbol_diags(&src);
+      assert!(
+        undefined.is_empty(),
+        "prelude symbol `{}.{}` does not resolve without `use`: {undefined:?}",
+        sym.module,
+        sym.name
+      );
+    }
+  }
+}

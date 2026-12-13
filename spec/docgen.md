@@ -1,0 +1,94 @@
+# Stdlib Documentation & Sync Specification (`gob doc`)
+
+This specification defines the single-source-of-truth rules for documenting the Gobln standard library (`stdlib/**/*.gob`), defining the Prelude via `stdlib/prelude.gob`, keeping `builtin fn` stubs synchronized with `gobln-typeck`, and generating AI-facing and human-facing Markdown references.
+
+## 1. Source of Truth & Module Layout (`stdlib/**/*.gob`)
+
+### 1.1 Builtin Stubs (`builtin fn`)
+- Functions implemented in the compiler or Rust runtime are declared as bodyless stubs inside `stdlib/**/*.gob`:
+  ```gobln
+  builtin fn fold[T, A, C: Iterable[T]](xs: C, init: A, f: fn(A, T) -> A) -> A;
+  ```
+- **Restriction:** `builtin fn` is valid **only** when parsing files under `stdlib/`. Using `builtin fn` in user code is a compile error (`E0109_FORBIDDEN_CONSTRUCT`). `builtin` is contextual (only special when immediately followed by `fn` at item level), so it remains valid as a local identifier.
+- **Namespace mapping:** File paths under `stdlib/` (or `stdlib/std/`) determine canonical module paths (`stdlib/iter.gob` → `std.iter`, `stdlib/collections.gob` → `std.collections`).
+- **Visibility:** Every top-level declaration (`fn`, `builtin fn`, `type`, `enum`, `trait`, `effect`, effect alias) whose name does **not** start with `_` is public API and documented.
+
+### 1.2 Prelude via `stdlib/prelude.gob`
+- `stdlib/prelude.gob` (or `stdlib/std/prelude.gob`) declares the exact set of symbols automatically brought into scope for every Gobln module via `use std.*` re-exports.
+- `gob doc` reads `stdlib/prelude.gob` to mark **Prelude** items and generate the `## Prelude` index (no `@prelude` tag is needed in doc comments).
+
+### 1.3 Rustdoc-Style Comments
+- `//!` as a contiguous block at the top of a file documents the module (`Program.doc: Option[String]`).
+- `///` as contiguous lines immediately preceding a declaration (no blank lines in between) documents that item (`doc: Option[String]`).
+- Detached or misplaced `///` / `//!` comments (separated by a blank line, before `use`/`impl`/`test`, at EOF, inside function/`impl` blocks, or dangling inside `trait`/`effect`) are syntax errors (`E0112_MISPLACED_DOC_COMMENT`).
+- **First-line summary rule:** The first non-empty line of every `///` block must be a single concise sentence (at most 80 characters). It is reused directly as the inline summary in `doc/ai/stdlib.md`.
+- **Allowed Markdown headings:** Within `///` blocks (outside fenced code blocks), only the following level-1 headings are permitted (enforced by `gob doc --check`):
+  - `# Complexity`
+  - `# Traps`
+  - `# FBIP`
+  - `# Examples`
+  - `# Notes`
+
+### 1.4 Example Stub (`stdlib/iter.gob`)
+
+```gobln
+//! Bounded collection traversals, fusible pipeline transformers, and loop primitives.
+
+/// Returns the number of elements in `xs`.
+///
+/// # Complexity
+/// `O(1)`.
+builtin fn len[C: Len](xs: C) -> usize;
+
+/// Folds `xs` from left to right starting from `init`.
+///
+/// # Examples
+/// ```gobln
+/// let total = fold([1, 2, 3, 4], 0, |acc, x| acc + x);
+/// assert_eq(total, 10);
+/// ```
+builtin fn fold[T, A, C: Iterable[T]](xs: C, init: A, f: fn(A, T) -> A) -> A;
+```
+
+## 2. Typechecker Synchronization Check (Strategy B)
+
+Drift between `stdlib/**/*.gob` and `gobln-typeck` (`gobln_typeck::builtins::BUILTIN_FNS` and `PRELUDE_SYMBOLS`) is prevented by both `gob doc --check` and a bidirectional sync test in `cargo test` (`tests/e2e_docgen.rs`).
+
+### Verification Rules
+The checker parses all `stdlib/**/*.gob` files, collects every `builtin fn` signature, and compares them against `gobln-typeck`:
+
+1. **No undocumented builtins:** Every public free-function builtin registered in `gobln-typeck` must have a matching `builtin fn` declaration in its canonical `stdlib/` module.
+2. **No ghost stubs:** Every `builtin fn` in `stdlib/` must exist in `gobln-typeck` (unless listed in `gobln_doc::PLANNED_BUILTINS` during incremental rollout).
+3. **Exact signature match (alpha-equivalent on generic names):**
+   - Generic parameter count and trait bounds match.
+   - Parameter count and parameter types match.
+   - Return type and `with(...)` effect set match.
+4. **Prelude consistency:** Every symbol listed in `stdlib/prelude.gob` must resolve to an existing public declaration under `stdlib/` and match `gobln_typeck::prelude_symbols()`.
+
+> Note: Qualified intrinsic namespaces (`Vec.*`, `Slice.*`, `Array.*`, `String.*`, `Map.*`, `Set.*`, `Deque.*`, `Async.*`, `Ffi.*`, `Failed.*`) and block forms (`context`, `catch`) are not yet expressible as top-level `builtin fn` stubs and will be migrated incrementally in later tasks.
+
+## 3. Generated Outputs & CLI
+
+| Command | Output / Behavior |
+|---|---|
+| `gob doc` (default: `--format ai-md -o doc/ai/stdlib.md`) | Generates the compact AI reference (canonical signatures + 1st-line summaries; marks Prelude items from `stdlib/prelude.gob`). Synced to `templates/project/doc/ai/gobln-stdlib.md` via `rake docs:sync_templates`. |
+| `gob doc --format md -o docs/api/stdlib` | Generates full human-readable Markdown per module (`std.<mod>.md` + `index.md`, with full `///` Markdown bodies). |
+| `gob doc --test` | Extracts all ` ```gobln ` blocks from `///` comments, hoists `use` statements to top-level, wraps the body in `fn main() with(Io)`, and compiles + runs them on the WASI target. |
+| `gob doc --check` | Runs all quality, sync, doctest, and drift gates without modifying any files (exits `0` on success, non-zero on failure; supports `--error-format=json` and `--stdlib-dir <dir>`). |
+
+Generated signatures follow canonical Gobln form: `[]` generics, `.` paths, unit return `-> ()` omitted on declarations, and `with(...)` omitted when pure.
+
+## 4. CI Quality Gates & Diagnostics (`gob doc --check`)
+
+`gob doc --check` fails with structured diagnostics (human or `--error-format=json`) if any of the following occur:
+
+| Code | Gate |
+|---|---|
+| `E0112_MISPLACED_DOC_COMMENT` | Detached or misplaced `///` or `//!` doc comment. |
+| `E0601_MISSING_DOC_COMMENT` | Any public declaration in `stdlib/` lacks a `///` doc comment. |
+| `E0602_INVALID_DOC_SUMMARY` | Any `///` first-line summary is empty or exceeds 80 characters. |
+| `E0603_UNKNOWN_DOC_HEADING` | Any `///` block uses a heading outside the 5 allowed level-1 headings. |
+| `E0604_BUILTIN_STUB_MISMATCH` | Bidirectional sync check against `gobln_typeck::BUILTIN_FNS` fails (missing/ghost/duplicate stub, wrong module, or signature/effect mismatch). |
+| `E0605_PRELUDE_MISMATCH` | `stdlib/prelude.gob` is missing, has unresolved/duplicate symbols, or differs from `gobln_typeck::prelude_symbols()`. |
+| `E0606_STALE_GENERATED_DOC` | `doc/ai/stdlib.md` (or `docs/api/stdlib/*.md` when present or requested via `--format md`) differs from freshly generated output. |
+| `E0607_DOCTEST_FAILED` | Any ` ```gobln ` doctest fails to typecheck or fails at runtime. |

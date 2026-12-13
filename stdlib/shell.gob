@@ -1,0 +1,14 @@
+//! Direct-style subprocess execution without implicit shell string interpolation.
+
+/// Output returned by `Shell.run`.
+type CmdOutput = (
+  code: i32,
+  stdout: String,
+  stderr: String,
+) derive(Eq, Show);
+
+/// Subprocess execution effect.
+effect Shell {
+  /// Launches `program` with `args`, waits for exit, and returns its output.
+  fn run(program: String, args: Vec[String]) -> CmdOutput;
+}

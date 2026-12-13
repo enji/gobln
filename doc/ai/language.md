@@ -1,0 +1,121 @@
+# gobln Language Reference (AI Edition)
+
+Concise reference for writing valid `.gob` code.
+
+## 1. Primitive & Built-in Types
+
+- Signed integers: `i32`, `i64` (default unsuffixed integer literal; e.g., `42`, `1_000`, `0xFF`, `0b1010`, `7i32`).
+- Unsigned integers: `u8`, `u16`, `u32`, `u64`, `usize` (e.g., `0u8`, `10u32`, `42usize`). Unsuffixed literals unify contextually when an unsigned type is expected (e.g., `xs[0]`, `0..len(xs)`).
+- ASCII byte literals: `b'...'` (`0x00`–`0x7F`, plus escapes `b'\n'`, `b'\r'`, `b'\t'`, `b'\\'`, `b'\''`, `b'\0'`, `b'\xNN'`) strictly have type `u8`. Non-ASCII byte literals (e.g. `b'あ'`) are compile errors. Use `b - b'0'` on `u8` bytes (arithmetic on `char` like `'9' - '0'` is disallowed).
+- Floating-point: `f32`, `f64` (digits required on both sides of `.`: `0.0`, `0.5`, `1.25f32`).
+- Other primitives: `bool` (`true`, `false`), `char` (`'a'`, `'\n'`), `String`, `()` (unit).
+- Conversions (implicit conversions are forbidden):
+  - Primitive numeric casts use `as`: `(x as usize)`, `(n as i64)`.
+  - Lossless widening uses `widen[T](x)` (`i32 -> i64`, `f32 -> f64`, `i32 -> f64`), returning `T`.
+  - Checked narrowing uses `narrow[T](x)` (`i64 -> i32`, `f64 -> i64`, etc.), returning `Option[T]`.
+  - Zero-cost nominal/structural tuple reinterpretation between identical layouts uses `convert[Target](x)`.
+- Unsigned `+`, `-`, `*` and integer `sum` / `product` trap on overflow/underflow; use `saturating_sub(a, b)` for saturating subtraction. Unary `-` is forbidden on unsigned types.
+- Bitwise operators on integer types: `&`, `|`, `^`, `<<`, `>>` (arithmetic shift for signed, logical shift for unsigned), unary `~`. Bitwise binds tighter than comparisons (`n & 1 == 0` parses as `(n & 1) == 0`).
+
+## 2. Nominal Records, Tuples, Enums & Generics
+
+- Generics use `[]`: `Vec[T]`, `Slice[T]`, `Array[T, N]`, `Option[T]`, `Result[T, E]`, `Step[T]`, `Map[K, V]`, `Set[T]`, `Deque[T]`, `SortedMap[K, V]`, `Heap[T]`, `Grid[T]`, `NonEmpty[T]`, `BitSet`.
+- Cyclic or graph structures without GC use `Arena[T]` + typed index `Id[T]`.
+- `Slice[T]` is an immutable RC-backed view over a `Vec[T]` buffer (`Vec.slice(xs, start, end)`, `Slice.slice(s, start, end)`, `Slice.to_vec(s)`, `len(s)`, `s[i]`, and all traversal primitives). Mutating the original `Vec[T]` while a `Slice[T]` is live automatically triggers Copy-on-Write, leaving the slice unchanged.
+- **Nominal records (`type`):** Gobln has no `struct` keyword. Define records as named tuples with optional defaults, optional `derive(...)`, and mandatory trailing `;`:
+  - `type Point = (x: i64, y: i64) derive(Eq, Ord, Show);`
+  - Construct via expected type using positional tuple syntax (never `Point(1, 2)` or `(x: 1, y: 2)`): `let p: Point = (1, 2);`
+  - Single-element tuples require a trailing comma in bindings and expressions: `let err: ParseErr = ("missing",);`.
+  - **Single-arg variant shorthand:** When constructing a single-argument `enum` variant whose expected payload is a single-field nominal record, the inner tuple parentheses and trailing comma may be omitted: `Err("invalid")` desugars to `Err(("invalid",))`.
+- Sum types (`enum`) use tuple variants only (no `{ ... }` variants):
+  - `enum Shape { Circle(f64), Rect(w: f64, h: f64), Empty }`
+  - Match arms use `->` and must be exhaustive.
+- Bidirectional `[]` inference (canonical empty `Vec` syntax):
+  - Use bare `[]` whenever `Vec[T]` is inferred from context (return values, function arguments, record fields, and `fold` / `foldb` / `scan` / `scanb` accumulators).
+  - When a `let` binding requires an explicit element type, prefer `let xs: Vec[T] = [];` over `Vec.new[T]()`.
+  - Explicit type arguments are allowed on calls when needed: `Deque.new[usize]()`, `Map.new[String, i64]()`, or `Vec.new[T]()` only if an inline `[]` cannot be inferred without an awkward temporary binding.
+- Non-nested `Option[T]` automatically lifts `v: T` to `Some(v)` when `Option[T]` is expected.
+
+## 3. Bindings, Comments, Imports, Functions, Lambdas & Pipelines
+
+- **Immutable bindings & comments:**
+  - Bindings use `let x = expr;` exclusively (`mut`, `var`, `const`, variable reassignment `x = expr;`, and compound assignments are forbidden). Same-scope `let` shadowing is permitted.
+  - Only single-line `// ...` comments are allowed (`/* ... */` block comments are forbidden). Doc comments `/// ...` are allowed only immediately before top-level declarations with no blank lines in between.
+- `use` statements MUST appear at the top of the file before any declaration. Wildcard imports (`use mod.*;`) are forbidden.
+  - Qualified: `use std.collections.Deque;`
+  - Selective: `use std.error.catch;`
+  - Aliased: `use std.collections.Map as Dict;`
+- Functions returning `()` omit `-> ()`. Zero-arg functions are `fn f()` and called `f()`.
+- Entrypoint & exit codes: `fn main()` or `fn main() with(...)` (no parameters, Unit return). Normal return exits with `0`; unhandled `with(Failed[E])` prints to `stderr` and exits with `1`; `System.exit(code: i32)` exits immediately with `code`.
+- Lambdas: `|x| x + 1`, `|acc, x| { let y = x * 2; acc + y }`, `|(a, b), _| a + b`, `|| 42`.
+- Pipeline: `x |> f(a)` desugars to `f(x, a)`. `x |> f()?` desugars to `(x |> f())?`.
+- Parameter tuple destructuring (irrefutable patterns only): `fn dot((x1, y1): (i64, i64), (x2, y2): (i64, i64)) -> i64 { x1 * x2 + y1 * y2 }`.
+- In-file unit tests: Top-level `test "description" { ... }` blocks can access private functions/types in the same file, are type-checked during normal builds, are stripped from production binaries, and run under `gob test`.
+
+## 4. Algebraic Effects, Effect Aliases & Postfix `?`
+
+- Declare effects in parentheses: `fn load(p: String) -> String with(Fs, Failed[IoError])`.
+- Pure functions MUST omit `with(...)` (empty `with()` is a syntax error).
+- Compose reusable effect aliases with `+`:
+  - Prelude defines `pub effect Io = Console + Fs;`.
+  - User-defined: `effect AppEffects = Console + Failed[ParseErr];` (aliases flatten recursively into primitive sets; `with(Io)` and `with(Console, Fs)` are mutually interchangeable).
+- Standard I/O & process effects:
+  - `Console` operations are always qualified (`Console.println`, `Console.print`, `Console.eprintln`, `Console.read_line`; unqualified `println` is not in prelude).
+  - `Shell.run(program: String, args: Vec[String]) -> CmdOutput` returns `(code: i32, stdout: String, stderr: String)`.
+- Postfix `?` promotes `Result[T, E]` to `T with(Failed[E])` (same precedence as `()`, `.x`, `[i]`):
+  - `let lines = Fs.read_to_string(path)? |> String.lines();`
+  - `let text = path |> Fs.read_to_string()?;`
+  - Multiple error types compose as `with(Failed[E1], Failed[E2])`.
+  - `opt?` on `Option[T]` is a compile error; write `Option.ok_or(opt, err)?` or `opt |> Option.ok_or(err)?`.
+- Handle effects with `handle`:
+  - `handle { expr } { Failed[IoError].raise(e) -> fallback }`
+
+## 5. Strings & Multi-Line String Literals
+
+- Single-line `"..."`: no unescaped newlines; supports `{expr}` interpolation (`Show`) and escapes `\\`, `\"`, `\'`, `\n`, `\r`, `\t`, `\0`, `\{`, `\}`, `{{`, `}}`.
+- Single-line raw `r"..."`: no escapes, no interpolation, no newlines.
+- Multi-line `""" ... """` and raw `r""" ... """` (Swift / C# 11 rules):
+  - Opening newline (and optional spaces/tabs on the opening line) is stripped.
+  - Closing `"""` must be preceded only by leading whitespace, which sets the base indentation stripped from every non-empty literal line.
+  - Non-empty lines indented shallower than (or with mismatched spaces/tabs vs) closing `"""` are compile errors; whitespace-only lines become blank lines.
+  - In `""" ... """`, single `"` and `""` need no escaping (escape `\"` only right before closing quotes or for literal `\"\"\"`), trailing `\` suppresses a newline, escapes expand *after* dedenting, and `{expr}` values are never dedented.
+- String construction: There is no `StringBuilder`; use `String.with_capacity`, `String.append`, `String.push_char`, and `String.join` for $O(N)$ in-place FBIP growth.
+
+## 6. Ranges, Traversals, Contracts & Static Termination
+
+- Discrete ranges: `a..b` (half-open `[a, b)`), `a..=b` (closed `[a, b]`), `a..` (unbounded `RangeFrom[T]`).
+- Full scans (`each`, `fold`, `scan`, `collect`, `sum`, `product`, `max`, `min`, `count`, `rev`) require bounded inputs (reject `a..` unless bounded via `take` / `take_while`). `sum` and `product` trap on checked integer overflow; `max` and `min` return `Option[T]` (`None` on empty; use `Ord.max(a, b)` / `Ord.min(a, b)` for two values).
+- `guard cond;` may be used inside `collect` or `fold` lambdas to skip elements cleanly.
+- Lazy fused sources: `String.bytes(s)` (UTF-8 `u8` stream), `String.chars(s)` (UTF-8 `char` stream), `zip_with_index(xs)` (yields `(item, index: usize)`), and `windows(xs, size)` (sliding `Slice[T]` views over `Vec[T]` / `Slice[T]`, trapping if `size == 0` and yielding 0 windows if `len(xs) < size`).
+- Short-circuit traversals (`eachb`, `foldb`, `scanb`, `find`, `any`, `all`) accept `a..` directly and stop on `Stop(val)` (`Continue(next)` keeps iterating).
+- Iterative loops & contracts: Use `converge(init, max_steps, |s| ...)` for bounded convergence, `event_loop(init, |s| ...)` with `with(Diverge)` for long-lived loops, and `requires <bool>` / `ensures <bool>` for pure contracts.
+- Recursion without `with(Diverge)` is permitted for structural recursion on `match` subterms or guarded integer reduction on a single parameter (`n / C` with `C >= 2` under `n != 0`, `n >> K` under `n > 0` / unsigned `n != 0`, `n - C` under `n > 0`, `a % b` under `b != 0`).
+
+## 7. Complete Example
+
+```gobln
+type ParseErr = (msg: String) derive(Eq, Show);
+
+fn parse_pos(s: String) -> Result[i64, ParseErr] {
+  if s == "10" {
+    Ok(10)
+  } else {
+    Err(("invalid",))
+  }
+}
+
+fn summarize(x: i64, opt: Option[i64]) -> i64 with(Failed[ParseErr]) {
+  let base = parse_pos("10")?;
+  let miss: ParseErr = ("missing",);
+  let extra = opt |> Option.ok_or(miss)?;
+  base + extra + x
+}
+
+fn main() with(Io) {
+  let msg = """
+    Result summary:
+    value = {handle { summarize(5, Some(7)) } { Failed[ParseErr].raise(_) -> 0 }}
+    """;
+  Console.println(msg);
+}
+```

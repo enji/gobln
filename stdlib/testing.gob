@@ -1,0 +1,17 @@
+//! Built-in assertion primitives for `test "..." { ... }` blocks and `gob test`.
+
+/// Traps with a diagnostic if `cond` evaluates to `false`.
+builtin fn assert(cond: bool);
+
+/// Traps if `actual != expected`, printing both values via `Show`.
+///
+/// # Examples
+/// ```gobln
+/// assert_eq(2 + 2, 4);
+/// ```
+builtin fn assert_eq[T: Eq + Show](actual: T, expected: T);
+
+/// Helper returning `true` when two `i64` values are equal.
+fn testing_i64_eq(a: i64, b: i64) -> bool {
+  a == b
+}

@@ -1,0 +1,71 @@
+# Gobln Cautions and Syntax Guardrails
+
+> Scope: Writing user applications in the Gobln language (`.gob`).
+> Avoid importing Rust or object-oriented habits into Gobln code.
+
+This document lists common syntax traps, forbidden constructs, and code-generation pitfalls in Gobln.
+
+---
+
+## 1. Do Not Write Rust or OOP Habits
+
+- **Generics use `[]`, never `<>`:**
+  - Good: `Vec[i64]`, `Option[String]`, `Result[String, IoError]`, `Deque.new[i64]()`
+  - Bad: `Vec<i64>`, `Result<String, IoError>`, `Vec::new::<i64>()`
+- **Paths use `.`, never `::`:**
+  - Good: `Fs.read_to_string(path)`, `Option.Some(x)`, `Vec.push(xs, 1)`
+  - Bad: `Fs::read_to_string(path)`, `Option::Some(x)`, `Vec::push(xs, 1)`
+- **Match arms use `->`, never `=>`:**
+  - Good: `match opt { Some(v) -> v, None -> 0 }`
+  - Bad: `match opt { Some(v) => v, None => 0 }`
+- **No OOP method calls or `impl` blocks:** Call functions directly or pipe with `|>`. Do not write `obj.method(...)`, `self`, or `impl Type { ... }`.
+  - Good: `len(xs)`, `Vec.push(xs, x)`, `xs |> Vec.push(x)`
+  - Bad: `xs.len()`, `xs.push(x)`, `impl MyType { fn foo(self) {} }`
+- **Pass Rust-style lambdas inside `(...)`:** Do not write `{ x -> ... }` or trailing blocks outside parentheses.
+  - Good: `xs |> filter(|x| x > 0)`, `transaction(|| { ... })`
+  - Bad: `xs |> filter { x -> x > 0 }`, `transaction { ... }`
+- **No mutable bindings, loops, `return`, `null`, or pointer types:** `mut`, `var`, `const`, `for`, `while`, `loop`, `break`, `continue`, `goto`, `return`, `null`, `nil`, and compound assignments (`+=`, `-=`, `&=`, `|=`, etc.) are forbidden.
+  - Reassigning an existing binding (`x = expr;`) is illegal; shadow in the same scope with `let` when needed.
+  - Place the final expression at the end of a block instead of using `return`.
+  - Do not reach for `Box`, `Rc`, `Arc`, `RefCell`, or references; use `Arena[T]` + `Id[T]` for graphs or cyclic structures.
+  - Use bounded/breakable traversals (`each`, `eachb`, `fold`, `foldb`, `scan`, `scanb`, `map`, `filter`, `collect`) instead of loops.
+
+---
+
+## 2. Constructors, Declarations, Naming, and Literals
+
+- **Place `use` statements at the top of the file:** `use` inside functions/blocks or after declarations is a syntax error, and wildcard imports (`use mod.*;`) are forbidden.
+- **Canonical empty parameters, Unit returns, and `main`:**
+  - Omit `-> ()` on `fn`, `trait`, and `effect` declarations (`fn log(msg: String) with(Console)`), though function types (`cb: fn(i64) -> ()`) still require `-> ()`.
+  - Write zero-arg functions/calls/lambdas as `fn f()`, `f()`, and `|| expr` — never `fn f(_: ())`, `f(())`, or `|()| expr`.
+  - `main` must be `fn main()` or `fn main() with(...)` (no parameters, Unit return; `fn main() -> i64` is forbidden).
+- **Capitalize prelude constructors:** Use `Some(v)`, `None`, `Ok(v)`, `Err(e)`, `Continue(s)`, `Stop(r)`. Lowercase `some`, `none`, `ok`, `err`, `continue`, or `stop` in `match` arms is a compile error.
+- **No type-name constructors for nominal records (`type`):**
+  - Good: `type Point = (x: i64, y: i64);` then `let p: Point = (3, 4);`
+  - Bad: `Point(3, 4)` or `Point { x: 3, y: 4 }`
+- **Prefer `[]` for empty `Vec` literals:**
+  - Good: `let xs: Vec[i64] = [];` or context-inferred `[]` (e.g., `fold([], ...)`).
+  - Avoid `Vec.new[T]()` unless type inference cannot resolve `[]` cleanly.
+- **Use canonical standard library names and signatures:**
+  - Always qualify `Console` (`Console.println(msg)`, never bare `println(msg)`).
+  - Call `Shell.run(program, args)` with two arguments (`Shell.run("sh", ["-c", cmd])`); single-string `Shell.run` and `Shell.exec` do not exist.
+  - Use `zip_with_index(xs)` (yielding `(T, usize)`), not `enumerate`.
+  - Use range literals `a..b` / `a..=b` / `a..`, not `range(a, b)`.
+  - There is no `StringBuilder`; build strings with `String.with_capacity`, `String.append`, `String.push_char`, and `String.join`.
+- **Numeric types, conversions, and floats:**
+  - Indices and lengths use `usize`. Do not mix `usize` and `i64` (or other numeric types) without an explicit conversion (`widen[T](x)`, `narrow[T](x)`, `convert[T](x)`, or primitive numeric `as`; non-numeric `as` casts are forbidden).
+  - Float literals require digits on both sides of `.`: write `0.0` or `0.5`, never `0.` or `.5`.
+  - Byte literals `b'...'` have type `u8`. Avoid `char` arithmetic; iterate with `String.bytes` or `String.chars`.
+- **Comments and multi-line strings:**
+  - Use `//` only (`/* ... */` is forbidden). Place `///` doc comments directly above top-level `fn`, `type`, `enum`, `trait`, or `effect` with no blank line.
+  - In `""" ... """` / `r""" ... """`, the closing `"""` line may contain only leading whitespace, and every non-empty body line must be indented at least as deeply as the closing `"""`.
+
+---
+
+## 3. Effects, `?`, and Termination Traps
+
+- **Pure functions omit `with(...)`:** `with()` with no effects is a syntax error.
+- **Do not apply `?` directly to `Option[T]`:** Convert to `Result` first (for example `Option.ok_or(opt, err)?` or `opt |> Option.ok_or(err)?`).
+- **Do not run full scans on unbounded ranges (`0..`):** `each`, `fold`, `scan`, `collect`, `rev`, `sum`, `product`, `max`, `min`, and `count` reject `0..` unless bounded first with `take` or `take_while`; alternatively use short-circuiting combinators (`eachb`, `foldb`, `scanb`, `find`, `any`, `all`) with `Continue(...)` / `Stop(...)`.
+- **Pass a positive window size to `windows(xs, size)`:** Passing `0` traps at runtime.
+- **Mark non-structurally terminating loops/recursion with `with(Diverge)`:** Guarded reductions (`n / 2`, `n >> 1`, `n - 1`, `a % b`) and structural recursion can omit `with(Diverge)`.

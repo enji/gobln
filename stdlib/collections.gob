@@ -1,0 +1,29 @@
+//! Deterministic, GC-free FBIP collection types (`Map`, `Set`, `Deque`, `Grid`, ...).
+
+// Built-in collection types:
+//   Slice[T]         - RC-backed immutable view over a `Vec[T]` buffer (triggers CoW on Vec mutation)
+//   Map[K, V]        - Deterministic fixed-seed flat hash (IndexMap insertion-order layout)
+//   Set[T]           - Deterministic fixed-seed flat hash set
+//   Deque[T]         - Double-ended ring buffer
+//   SortedMap[K, V]  - O(log N) sorted contiguous key-value map
+//   Heap[T]          - O(log N) binary min-heap
+//   Arena[T] + Id[T] - Typed index arena for cyclic/graph structures without GC
+//   Grid[T]          - Rectangular 2D flat row-major array
+//   NonEmpty[T]      - Non-empty contiguous sequence
+//   BitSet           - Dense integer bitset
+
+/// Computes the cell count (`rows * cols`) of a rectangular `Grid`.
+///
+/// # Examples
+/// ```gobln
+/// use std.collections.grid_area;
+/// assert_eq(grid_area(3, 4), 12);
+/// ```
+fn grid_area(rows: i64, cols: i64) -> i64 {
+  rows * cols
+}
+
+/// Internal arithmetic helper retained for reachability DCE verification.
+fn unused_collections_helper(x: i64) -> i64 {
+  x * x + 1
+}

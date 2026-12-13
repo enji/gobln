@@ -1,0 +1,12 @@
+//! Fixed-size inline stack arrays (`Array[T, N]`, implements `Len`).
+
+// Intrinsic operations:
+//   len(arr) / Array.len(arr)     -> usize (compile-time constant N)
+//   Array.get(arr, idx: usize)    -> T     (static bounds check elision for const idx)
+//   Array.set(arr, idx: usize, v) -> Array[T, N]
+//   Array.from_vec[N](vec)        -> Option[Array[T, N]]
+
+/// Returns `true` when an array length `n` is zero.
+fn array_is_empty_len(n: usize) -> bool {
+  n == 0
+}

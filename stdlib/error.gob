@@ -1,0 +1,24 @@
+//! Structured error values and zero-cost `Failed[E]` / `Result[T, E]` interop.
+
+// Built-ins provided by the compiler:
+//   Failed.raise(err: E) -> T with(Failed[E])
+//   Result.Ok(v: T) / Result.Err(e: E)
+//   Result.or_fail(res: Result[T, E]) -> T with(Failed[E])
+//   Option.ok_or(opt: Option[T], err: E) -> Result[T, E]
+//   Option.unwrap_or(opt: Option[T], default: T) -> T
+//   expr? (postfix propagate for `Result[T, E]` -> `T with(Failed[E])`)
+//   context(message: String) { ... } -> T with(Failed[Error])
+//   catch { ... } -> Result[T, E]
+
+/// Standard structured error type used when unifying `Failed[E]` via `context`.
+type Error = (message: String, cause: Option[String]) derive(Eq, Show);
+
+/// Constructs a plain `Error` with no underlying cause.
+fn error_new(message: String) -> Error {
+  (message, Option.None)
+}
+
+/// Constructs an `Error` with a formatted underlying cause string.
+fn error_with_cause(message: String, cause: String) -> Error {
+  (message, Option.Some(cause))
+}

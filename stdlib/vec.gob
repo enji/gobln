@@ -1,0 +1,44 @@
+//! FBIP-managed contiguous array `Vec[T]`, immutable view `Slice[T]`, and helpers.
+
+// Intrinsic operations:
+//   Vec.new[T]() / Vec.new()                 -> Vec[T]        (prefer `[]` / `let xs: Vec[T] = [];`)
+//   len(v) / Vec.len(v)                      -> usize         (via prelude `Len` trait)
+//   Vec.get(v, idx: usize)                   -> Option[T]
+//   Vec.push(v, elem)                        -> Vec[T]        (FBIP in-place when rc == 1)
+//   Vec.set(v, idx: usize, elem)             -> Vec[T]        (FBIP in-place when rc == 1)
+//   Vec.pop(v)                               -> (Vec[T], Option[T])
+//   Vec.slice(v, start: usize, end: usize)   -> Slice[T]      (RC-backed view; triggers CoW on `v` mutation)
+//   Vec.from_array(arr)                      -> Vec[T]
+//   Slice.len(s) / len(s)                    -> usize
+//   Slice.get(s, idx: usize)                 -> Option[T]
+//   Slice.slice(s, start: usize, end: usize) -> Slice[T]
+//   Slice.to_vec(s)                          -> Vec[T]        (detached owned copy)
+
+/// Returns the sum of all `i64` elements in `xs`.
+///
+/// # Examples
+/// ```gobln
+/// use std.vec.vec_sum_i64;
+/// assert_eq(vec_sum_i64([1, 2, 3]), 6);
+/// ```
+fn vec_sum_i64(xs: Vec[i64]) -> i64 {
+  fold(xs, 0, |acc, x| acc + x)
+}
+
+/// Returns the product of all `i64` elements in `xs`.
+fn vec_product_i64(xs: Vec[i64]) -> i64 {
+  fold(xs, 1, |acc, x| acc * x)
+}
+
+/// Counts strictly positive (`> 0`) elements in `xs`.
+fn vec_count_positive(xs: Vec[i64]) -> i64 {
+  fold(xs, 0, |acc, x| {
+    guard x > 0;
+    acc + 1
+  })
+}
+
+/// Internal arithmetic helper retained for reachability DCE verification.
+fn unused_stdlib_helper(a: i64, b: i64) -> i64 {
+  a * 31 + b * 17
+}

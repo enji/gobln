@@ -1,0 +1,41 @@
+//! Symbols automatically brought into scope for every Gobln module without `use`.
+
+use std.async.Async;
+use std.error.Error;
+use std.io.{Clock, Console, DirEntry, Fs, Io, IoError, file_name, path};
+use std.iter.{
+  all,
+  any,
+  collect,
+  converge,
+  count,
+  drop,
+  drop_while,
+  each,
+  eachb,
+  event_loop,
+  filter,
+  filter_map,
+  find,
+  fold,
+  foldb,
+  is_empty,
+  len,
+  map,
+  max,
+  min,
+  product,
+  rev,
+  saturating_sub,
+  scan,
+  scanb,
+  skip_while,
+  sum,
+  take,
+  take_while,
+  windows,
+  zip_with_index,
+};
+use std.shell.Shell;
+use std.system.System;
+use std.testing.{assert, assert_eq};

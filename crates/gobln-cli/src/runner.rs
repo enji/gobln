@@ -1,0 +1,841 @@
+use std::io::Write as _;
+use std::path::Path;
+use std::process::Command;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::{fmt, fs};
+
+use gobln_ir::{lower_program, lower_program_for_tests};
+use gobln_syntax::{Diagnostic, parse_source};
+use gobln_typeck::check_program;
+use gobln_wasm::emit_wasm;
+use wasmtime::{Caller, Config, Engine, Linker, Module, Store, WasmBacktraceDetails};
+
+use crate::config::Target;
+
+static MONOTONIC_EPOCH: OnceLock<Instant> = OnceLock::new();
+
+#[derive(Debug, Clone)]
+pub struct TestCaseOutcome {
+  pub file: String,
+  pub name: String,
+  pub passed: bool,
+  pub error: Option<String>,
+}
+
+#[derive(Debug)]
+struct ProcExit(i32);
+
+impl fmt::Display for ProcExit {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    write!(f, "proc_exit({})", self.0)
+  }
+}
+
+impl std::error::Error for ProcExit {}
+
+#[derive(Default)]
+struct WasiState {
+  /// When `Some`, captures WASI fd_write output instead of writing directly to process stdout/stderr.
+  captured_stderr: Option<Vec<u8>>,
+  captured_stdout: Option<Vec<u8>>,
+}
+
+/// Deterministic 128-bit FNV-1a hash of `(target, source)` for fast `gob run` caching.
+pub fn source_cache_key(target: Target, source: &str) -> String {
+  const FNV_OFFSET: u128 = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d;
+  const FNV_PRIME: u128 = 0x0000_0000_0100_0000_0000_0000_0000_013b;
+  let mut hash = FNV_OFFSET;
+  for &b in target.as_str().as_bytes() {
+    hash ^= u128::from(b);
+    hash = hash.wrapping_mul(FNV_PRIME);
+  }
+  hash ^= 0xff;
+  hash = hash.wrapping_mul(FNV_PRIME);
+  for &b in source.as_bytes() {
+    hash ^= u128::from(b);
+    hash = hash.wrapping_mul(FNV_PRIME);
+  }
+  format!("{hash:032x}")
+}
+
+/// Compiles `.gob` source in-memory to `.wasm`, optionally using a source-hash disk cache.
+pub fn compile_cached(
+  file_name: &str,
+  source: &str,
+  target: Target,
+  cache_dir: Option<&Path>,
+) -> Result<Vec<u8>, Vec<Diagnostic>> {
+  let cache_file = cache_dir.map(|dir| dir.join(format!("{}.wasm", source_cache_key(target, source))));
+  if let Some(ref path) = cache_file
+    && let Ok(bytes) = fs::read(path)
+  {
+    return Ok(bytes);
+  }
+
+  let ast = parse_source(file_name, source)?;
+  let typed = check_program(file_name, source, &ast)?;
+  let ir = lower_program(&typed);
+  let wasm = emit_wasm(&ir);
+
+  if let Some(ref path) = cache_file {
+    if let Some(parent) = path.parent() {
+      let _ = fs::create_dir_all(parent);
+    }
+    let _ = fs::write(path, &wasm);
+  }
+  Ok(wasm)
+}
+
+fn read_guest_bytes(caller: &mut Caller<'_, WasiState>, ptr: i32, len: i32) -> Result<Vec<u8>, wasmtime::Error> {
+  let mem = caller
+    .get_export("memory")
+    .and_then(|e| e.into_memory())
+    .ok_or_else(|| wasmtime::Error::msg("missing guest `memory` export"))?;
+  let start = ptr as usize;
+  let end = start + (len.max(0) as usize);
+  let data = mem.data(&caller);
+  if end > data.len() {
+    return Err(wasmtime::Error::msg("guest pointer out of bounds"));
+  }
+  Ok(data[start..end].to_vec())
+}
+
+fn read_guest_gobln_string(data: &[u8], s_ptr: i32) -> Result<String, wasmtime::Error> {
+  let p = s_ptr as usize;
+  if p + 8 > data.len() {
+    return Err(wasmtime::Error::msg("string header out of bounds"));
+  }
+  let rc = i32::from_le_bytes(data[p..p + 4].try_into().unwrap());
+  let len = i32::from_le_bytes(data[p + 4..p + 8].try_into().unwrap()).max(0) as usize;
+  let data_ptr = if rc < 0 {
+    p + 8
+  } else {
+    if p + 16 > data.len() {
+      return Err(wasmtime::Error::msg("dynamic string header out of bounds"));
+    }
+    i32::from_le_bytes(data[p + 12..p + 16].try_into().unwrap()) as usize
+  };
+  if data_ptr + len > data.len() {
+    return Err(wasmtime::Error::msg("string bytes out of bounds"));
+  }
+  Ok(String::from_utf8_lossy(&data[data_ptr..data_ptr + len]).into_owned())
+}
+
+fn alloc_guest_string(caller: &mut Caller<'_, WasiState>, text: &str) -> Result<i32, wasmtime::Error> {
+  let alloc_fn = caller
+    .get_export("__gob_alloc")
+    .and_then(|e| e.into_func())
+    .ok_or_else(|| wasmtime::Error::msg("missing guest `__gob_alloc` export"))?
+    .typed::<i32, i32>(&caller)?;
+
+  let bytes = text.as_bytes();
+  let cap = bytes.len().max(1) as i32;
+  let hdr_ptr = alloc_fn.call(&mut *caller, 16)?;
+  let data_ptr = alloc_fn.call(&mut *caller, cap)?;
+
+  let mem = caller
+    .get_export("memory")
+    .and_then(|e| e.into_memory())
+    .ok_or_else(|| wasmtime::Error::msg("missing guest `memory` export"))?;
+  let mem_data = mem.data_mut(caller);
+  let hp = hdr_ptr as usize;
+  let dp = data_ptr as usize;
+  mem_data[hp..hp + 4].copy_from_slice(&1i32.to_le_bytes());
+  mem_data[hp + 4..hp + 8].copy_from_slice(&(bytes.len() as i32).to_le_bytes());
+  mem_data[hp + 8..hp + 12].copy_from_slice(&cap.to_le_bytes());
+  mem_data[hp + 12..hp + 16].copy_from_slice(&data_ptr.to_le_bytes());
+  mem_data[dp..dp + bytes.len()].copy_from_slice(bytes);
+  Ok(hdr_ptr)
+}
+
+fn write_guest_i32(caller: &mut Caller<'_, WasiState>, ptr: i32, val: i32) -> Result<(), wasmtime::Error> {
+  let mem = caller
+    .get_export("memory")
+    .and_then(|e| e.into_memory())
+    .ok_or_else(|| wasmtime::Error::msg("missing guest `memory` export"))?;
+  let p = ptr as usize;
+  let data = mem.data_mut(caller);
+  if p + 4 > data.len() {
+    return Err(wasmtime::Error::msg("write_guest_i32 out of bounds"));
+  }
+  data[p..p + 4].copy_from_slice(&val.to_le_bytes());
+  Ok(())
+}
+
+fn write_guest_u64(caller: &mut Caller<'_, WasiState>, ptr: i32, val: u64) -> Result<(), wasmtime::Error> {
+  let mem = caller
+    .get_export("memory")
+    .and_then(|e| e.into_memory())
+    .ok_or_else(|| wasmtime::Error::msg("missing guest `memory` export"))?;
+  let p = ptr as usize;
+  let data = mem.data_mut(caller);
+  if p + 8 > data.len() {
+    return Err(wasmtime::Error::msg("write_guest_u64 out of bounds"));
+  }
+  data[p..p + 8].copy_from_slice(&val.to_le_bytes());
+  Ok(())
+}
+
+fn alloc_guest_i32_vec(caller: &mut Caller<'_, WasiState>, elems: &[i32]) -> Result<i32, wasmtime::Error> {
+  let alloc_fn = caller
+    .get_export("__gob_alloc")
+    .and_then(|e| e.into_func())
+    .ok_or_else(|| wasmtime::Error::msg("missing guest `__gob_alloc` export"))?
+    .typed::<i32, i32>(&caller)?;
+
+  let cap = elems.len().max(1) as i32;
+  let hdr_ptr = alloc_fn.call(&mut *caller, 20)?;
+  let data_ptr = alloc_fn.call(&mut *caller, cap * 4)?;
+
+  let mem = caller
+    .get_export("memory")
+    .and_then(|e| e.into_memory())
+    .ok_or_else(|| wasmtime::Error::msg("missing guest `memory` export"))?;
+  let mem_data = mem.data_mut(caller);
+  let hp = hdr_ptr as usize;
+  let dp = data_ptr as usize;
+  mem_data[hp..hp + 4].copy_from_slice(&1i32.to_le_bytes());
+  mem_data[hp + 4..hp + 8].copy_from_slice(&(elems.len() as i32).to_le_bytes());
+  mem_data[hp + 8..hp + 12].copy_from_slice(&cap.to_le_bytes());
+  mem_data[hp + 12..hp + 16].copy_from_slice(&4i32.to_le_bytes());
+  mem_data[hp + 16..hp + 20].copy_from_slice(&data_ptr.to_le_bytes());
+  for (i, &val) in elems.iter().enumerate() {
+    let off = dp + i * 4;
+    mem_data[off..off + 4].copy_from_slice(&val.to_le_bytes());
+  }
+  Ok(hdr_ptr)
+}
+
+fn read_guest_u8_vec(caller: &mut Caller<'_, WasiState>, vec_ptr: i32) -> Result<Vec<u8>, wasmtime::Error> {
+  let mem = caller
+    .get_export("memory")
+    .and_then(|e| e.into_memory())
+    .ok_or_else(|| wasmtime::Error::msg("missing guest memory"))?;
+  let data = mem.data(&caller);
+  let vp = vec_ptr as usize;
+  if vp + 20 > data.len() {
+    return Err(wasmtime::Error::msg("fs_write vec header out of bounds"));
+  }
+  let len = i32::from_le_bytes(data[vp + 4..vp + 8].try_into().unwrap()).max(0) as usize;
+  let elem_size = i32::from_le_bytes(data[vp + 12..vp + 16].try_into().unwrap()).max(4) as usize;
+  let data_ptr = i32::from_le_bytes(data[vp + 16..vp + 20].try_into().unwrap()) as usize;
+  let mut out = Vec::with_capacity(len);
+  for i in 0..len {
+    let off = data_ptr + i * elem_size;
+    if off + 4 > data.len() {
+      return Err(wasmtime::Error::msg("fs_write vec elem out of bounds"));
+    }
+    let val = i32::from_le_bytes(data[off..off + 4].try_into().unwrap());
+    out.push((val & 0xFF) as u8);
+  }
+  Ok(out)
+}
+
+/// Registers WASI Preview 1 (`proc_exit`, `fd_write`, `clock_time_get`) and Gobln direct-style host bindings
+/// (`Console`, `Fs`, `Clock`, `Shell`, `Async`) on the given Wasmtime `Linker`.
+fn register_wasi_and_host_bindings(linker: &mut Linker<WasiState>) -> Result<(), String> {
+  linker
+    .func_wrap(
+      "wasi_snapshot_preview1",
+      "proc_exit",
+      |_caller: Caller<'_, WasiState>, code: i32| -> Result<(), wasmtime::Error> { Err(wasmtime::Error::new(ProcExit(code))) },
+    )
+    .map_err(|e| format!("failed to register proc_exit: {e}"))?;
+
+  linker
+    .func_wrap(
+      "wasi_snapshot_preview1",
+      "fd_write",
+      |mut caller: Caller<'_, WasiState>, fd: i32, iovs_ptr: i32, iovs_len: i32, nwritten_ptr: i32| -> Result<i32, wasmtime::Error> {
+        let mem = caller
+          .get_export("memory")
+          .and_then(|e| e.into_memory())
+          .ok_or_else(|| wasmtime::Error::msg("missing guest memory"))?;
+        let mut chunks: Vec<Vec<u8>> = Vec::with_capacity(iovs_len.max(0) as usize);
+        {
+          let data = mem.data(&caller);
+          for i in 0..iovs_len.max(0) as usize {
+            let off = iovs_ptr as usize + i * 8;
+            if off + 8 > data.len() {
+              return Err(wasmtime::Error::msg("fd_write iov out of bounds"));
+            }
+            let buf_ptr = u32::from_le_bytes(data[off..off + 4].try_into().unwrap()) as usize;
+            let buf_len = u32::from_le_bytes(data[off + 4..off + 8].try_into().unwrap()) as usize;
+            if buf_ptr + buf_len > data.len() {
+              return Err(wasmtime::Error::msg("fd_write buffer out of bounds"));
+            }
+            chunks.push(data[buf_ptr..buf_ptr + buf_len].to_vec());
+          }
+        }
+        let mut total = 0u32;
+        for chunk in chunks {
+          total = total.saturating_add(chunk.len() as u32);
+          if fd == 2 {
+            if let Some(buf) = caller.data_mut().captured_stderr.as_mut() {
+              buf.extend_from_slice(&chunk);
+            } else {
+              let mut err = std::io::stderr().lock();
+              let _ = err.write_all(&chunk);
+              let _ = err.flush();
+            }
+          } else if let Some(buf) = caller.data_mut().captured_stdout.as_mut() {
+            buf.extend_from_slice(&chunk);
+          } else {
+            let mut out = std::io::stdout().lock();
+            let _ = out.write_all(&chunk);
+            let _ = out.flush();
+          }
+        }
+        write_guest_i32(&mut caller, nwritten_ptr, total as i32)?;
+        Ok(0)
+      },
+    )
+    .map_err(|e| format!("failed to register fd_write: {e}"))?;
+
+  linker
+    .func_wrap(
+      "wasi_snapshot_preview1",
+      "clock_time_get",
+      |mut caller: Caller<'_, WasiState>, clock_id: i32, _precision: i64, time_ptr: i32| -> Result<i32, wasmtime::Error> {
+        let nanos: u64 = if clock_id == 0 {
+          SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos() as u64
+        } else {
+          let epoch = MONOTONIC_EPOCH.get_or_init(Instant::now);
+          epoch.elapsed().as_nanos() as u64
+        };
+        let mem = caller
+          .get_export("memory")
+          .and_then(|e| e.into_memory())
+          .ok_or_else(|| wasmtime::Error::msg("missing guest memory"))?;
+        let p = time_ptr as usize;
+        let data = mem.data_mut(&mut caller);
+        if p + 8 > data.len() {
+          return Err(wasmtime::Error::msg("clock_time_get out of bounds"));
+        }
+        data[p..p + 8].copy_from_slice(&nanos.to_le_bytes());
+        Ok(0)
+      },
+    )
+    .map_err(|e| format!("failed to register clock_time_get: {e}"))?;
+
+  linker
+    .func_wrap("gobln_host", "sleep_ms", |_caller: Caller<'_, WasiState>, ms: i64| {
+      if ms > 0 {
+        std::thread::sleep(Duration::from_millis(ms as u64));
+      }
+    })
+    .map_err(|e| format!("failed to register sleep_ms: {e}"))?;
+
+  linker
+    .func_wrap("gobln_host", "async_yield", |_caller: Caller<'_, WasiState>| {
+      std::thread::yield_now();
+    })
+    .map_err(|e| format!("failed to register async_yield: {e}"))?;
+
+  linker
+    .func_wrap(
+      "gobln_host",
+      "fs_read_to_string",
+      |mut caller: Caller<'_, WasiState>, path_ptr: i32, path_len: i32, out_slot: i32| -> Result<i32, wasmtime::Error> {
+        let bytes = read_guest_bytes(&mut caller, path_ptr, path_len)?;
+        let path = String::from_utf8_lossy(&bytes).into_owned();
+        match fs::read_to_string(&path) {
+          Ok(content) => {
+            let s_ptr = alloc_guest_string(&mut caller, &content)?;
+            write_guest_i32(&mut caller, out_slot, s_ptr)?;
+            Ok(0)
+          }
+          Err(err) => {
+            let e_ptr = alloc_guest_string(&mut caller, &err.to_string())?;
+            write_guest_i32(&mut caller, out_slot, e_ptr)?;
+            Ok(1)
+          }
+        }
+      },
+    )
+    .map_err(|e| format!("failed to register fs_read_to_string: {e}"))?;
+
+  linker
+    .func_wrap(
+      "gobln_host",
+      "fs_read",
+      |mut caller: Caller<'_, WasiState>, path_ptr: i32, path_len: i32, out_slot: i32| -> Result<i32, wasmtime::Error> {
+        let bytes = read_guest_bytes(&mut caller, path_ptr, path_len)?;
+        let path = String::from_utf8_lossy(&bytes).into_owned();
+        match fs::read(&path) {
+          Ok(content) => {
+            let elems: Vec<i32> = content.into_iter().map(i32::from).collect();
+            let v_ptr = alloc_guest_i32_vec(&mut caller, &elems)?;
+            write_guest_i32(&mut caller, out_slot, v_ptr)?;
+            Ok(0)
+          }
+          Err(err) => {
+            let e_ptr = alloc_guest_string(&mut caller, &err.to_string())?;
+            write_guest_i32(&mut caller, out_slot, e_ptr)?;
+            Ok(1)
+          }
+        }
+      },
+    )
+    .map_err(|e| format!("failed to register fs_read: {e}"))?;
+
+  linker
+    .func_wrap(
+      "gobln_host",
+      "fs_write",
+      |mut caller: Caller<'_, WasiState>,
+       path_ptr: i32,
+       path_len: i32,
+       vec_ptr: i32,
+       out_err_slot: i32|
+       -> Result<i32, wasmtime::Error> {
+        let path_bytes = read_guest_bytes(&mut caller, path_ptr, path_len)?;
+        let content_bytes = read_guest_u8_vec(&mut caller, vec_ptr)?;
+        let path = String::from_utf8_lossy(&path_bytes).into_owned();
+        match fs::write(&path, &content_bytes) {
+          Ok(()) => Ok(0),
+          Err(err) => {
+            let e_ptr = alloc_guest_string(&mut caller, &err.to_string())?;
+            write_guest_i32(&mut caller, out_err_slot, e_ptr)?;
+            Ok(1)
+          }
+        }
+      },
+    )
+    .map_err(|e| format!("failed to register fs_write: {e}"))?;
+
+  linker
+    .func_wrap(
+      "gobln_host",
+      "fs_write_string",
+      |mut caller: Caller<'_, WasiState>,
+       path_ptr: i32,
+       path_len: i32,
+       content_ptr: i32,
+       content_len: i32,
+       out_err_slot: i32|
+       -> Result<i32, wasmtime::Error> {
+        let path_bytes = read_guest_bytes(&mut caller, path_ptr, path_len)?;
+        let content_bytes = read_guest_bytes(&mut caller, content_ptr, content_len)?;
+        let path = String::from_utf8_lossy(&path_bytes).into_owned();
+        match fs::write(&path, &content_bytes) {
+          Ok(()) => Ok(0),
+          Err(err) => {
+            let e_ptr = alloc_guest_string(&mut caller, &err.to_string())?;
+            write_guest_i32(&mut caller, out_err_slot, e_ptr)?;
+            Ok(1)
+          }
+        }
+      },
+    )
+    .map_err(|e| format!("failed to register fs_write_string: {e}"))?;
+
+  linker
+    .func_wrap(
+      "gobln_host",
+      "fs_copy",
+      |mut caller: Caller<'_, WasiState>,
+       from_ptr: i32,
+       from_len: i32,
+       to_ptr: i32,
+       to_len: i32,
+       out_slot: i32|
+       -> Result<i32, wasmtime::Error> {
+        let from_bytes = read_guest_bytes(&mut caller, from_ptr, from_len)?;
+        let to_bytes = read_guest_bytes(&mut caller, to_ptr, to_len)?;
+        let from = String::from_utf8_lossy(&from_bytes).into_owned();
+        let to = String::from_utf8_lossy(&to_bytes).into_owned();
+        match fs::copy(&from, &to) {
+          Ok(n) => {
+            write_guest_u64(&mut caller, out_slot, n)?;
+            Ok(0)
+          }
+          Err(err) => {
+            let e_ptr = alloc_guest_string(&mut caller, &err.to_string())?;
+            write_guest_i32(&mut caller, out_slot, e_ptr)?;
+            Ok(1)
+          }
+        }
+      },
+    )
+    .map_err(|e| format!("failed to register fs_copy: {e}"))?;
+
+  linker
+    .func_wrap(
+      "gobln_host",
+      "fs_rename",
+      |mut caller: Caller<'_, WasiState>,
+       from_ptr: i32,
+       from_len: i32,
+       to_ptr: i32,
+       to_len: i32,
+       out_err_slot: i32|
+       -> Result<i32, wasmtime::Error> {
+        let from_bytes = read_guest_bytes(&mut caller, from_ptr, from_len)?;
+        let to_bytes = read_guest_bytes(&mut caller, to_ptr, to_len)?;
+        let from = String::from_utf8_lossy(&from_bytes).into_owned();
+        let to = String::from_utf8_lossy(&to_bytes).into_owned();
+        match fs::rename(&from, &to) {
+          Ok(()) => Ok(0),
+          Err(err) => {
+            let e_ptr = alloc_guest_string(&mut caller, &err.to_string())?;
+            write_guest_i32(&mut caller, out_err_slot, e_ptr)?;
+            Ok(1)
+          }
+        }
+      },
+    )
+    .map_err(|e| format!("failed to register fs_rename: {e}"))?;
+
+  linker
+    .func_wrap(
+      "gobln_host",
+      "fs_remove_file",
+      |mut caller: Caller<'_, WasiState>, path_ptr: i32, path_len: i32, out_err_slot: i32| -> Result<i32, wasmtime::Error> {
+        let bytes = read_guest_bytes(&mut caller, path_ptr, path_len)?;
+        let path = String::from_utf8_lossy(&bytes).into_owned();
+        match fs::remove_file(&path) {
+          Ok(()) => Ok(0),
+          Err(err) => {
+            let e_ptr = alloc_guest_string(&mut caller, &err.to_string())?;
+            write_guest_i32(&mut caller, out_err_slot, e_ptr)?;
+            Ok(1)
+          }
+        }
+      },
+    )
+    .map_err(|e| format!("failed to register fs_remove_file: {e}"))?;
+
+  linker
+    .func_wrap(
+      "gobln_host",
+      "fs_exists",
+      |mut caller: Caller<'_, WasiState>, path_ptr: i32, path_len: i32, out_slot: i32| -> Result<i32, wasmtime::Error> {
+        let bytes = read_guest_bytes(&mut caller, path_ptr, path_len)?;
+        let path = String::from_utf8_lossy(&bytes).into_owned();
+        match fs::exists(&path) {
+          Ok(b) => {
+            write_guest_i32(&mut caller, out_slot, i32::from(b))?;
+            Ok(0)
+          }
+          Err(err) => {
+            let e_ptr = alloc_guest_string(&mut caller, &err.to_string())?;
+            write_guest_i32(&mut caller, out_slot, e_ptr)?;
+            Ok(1)
+          }
+        }
+      },
+    )
+    .map_err(|e| format!("failed to register fs_exists: {e}"))?;
+
+  linker
+    .func_wrap(
+      "gobln_host",
+      "fs_create_dir",
+      |mut caller: Caller<'_, WasiState>, path_ptr: i32, path_len: i32, out_err_slot: i32| -> Result<i32, wasmtime::Error> {
+        let bytes = read_guest_bytes(&mut caller, path_ptr, path_len)?;
+        let path = String::from_utf8_lossy(&bytes).into_owned();
+        match fs::create_dir(&path) {
+          Ok(()) => Ok(0),
+          Err(err) => {
+            let e_ptr = alloc_guest_string(&mut caller, &err.to_string())?;
+            write_guest_i32(&mut caller, out_err_slot, e_ptr)?;
+            Ok(1)
+          }
+        }
+      },
+    )
+    .map_err(|e| format!("failed to register fs_create_dir: {e}"))?;
+
+  linker
+    .func_wrap(
+      "gobln_host",
+      "fs_create_dir_all",
+      |mut caller: Caller<'_, WasiState>, path_ptr: i32, path_len: i32, out_err_slot: i32| -> Result<i32, wasmtime::Error> {
+        let bytes = read_guest_bytes(&mut caller, path_ptr, path_len)?;
+        let path = String::from_utf8_lossy(&bytes).into_owned();
+        match fs::create_dir_all(&path) {
+          Ok(()) => Ok(0),
+          Err(err) => {
+            let e_ptr = alloc_guest_string(&mut caller, &err.to_string())?;
+            write_guest_i32(&mut caller, out_err_slot, e_ptr)?;
+            Ok(1)
+          }
+        }
+      },
+    )
+    .map_err(|e| format!("failed to register fs_create_dir_all: {e}"))?;
+
+  linker
+    .func_wrap(
+      "gobln_host",
+      "fs_remove_dir",
+      |mut caller: Caller<'_, WasiState>, path_ptr: i32, path_len: i32, out_err_slot: i32| -> Result<i32, wasmtime::Error> {
+        let bytes = read_guest_bytes(&mut caller, path_ptr, path_len)?;
+        let path = String::from_utf8_lossy(&bytes).into_owned();
+        match fs::remove_dir(&path) {
+          Ok(()) => Ok(0),
+          Err(err) => {
+            let e_ptr = alloc_guest_string(&mut caller, &err.to_string())?;
+            write_guest_i32(&mut caller, out_err_slot, e_ptr)?;
+            Ok(1)
+          }
+        }
+      },
+    )
+    .map_err(|e| format!("failed to register fs_remove_dir: {e}"))?;
+
+  linker
+    .func_wrap(
+      "gobln_host",
+      "fs_remove_dir_all",
+      |mut caller: Caller<'_, WasiState>, path_ptr: i32, path_len: i32, out_err_slot: i32| -> Result<i32, wasmtime::Error> {
+        let bytes = read_guest_bytes(&mut caller, path_ptr, path_len)?;
+        let path = String::from_utf8_lossy(&bytes).into_owned();
+        match fs::remove_dir_all(&path) {
+          Ok(()) => Ok(0),
+          Err(err) => {
+            let e_ptr = alloc_guest_string(&mut caller, &err.to_string())?;
+            write_guest_i32(&mut caller, out_err_slot, e_ptr)?;
+            Ok(1)
+          }
+        }
+      },
+    )
+    .map_err(|e| format!("failed to register fs_remove_dir_all: {e}"))?;
+
+  linker
+    .func_wrap(
+      "gobln_host",
+      "fs_read_dir",
+      |mut caller: Caller<'_, WasiState>, path_ptr: i32, path_len: i32, out_slot: i32| -> Result<i32, wasmtime::Error> {
+        let bytes = read_guest_bytes(&mut caller, path_ptr, path_len)?;
+        let path = String::from_utf8_lossy(&bytes).into_owned();
+        match fs::read_dir(&path) {
+          Ok(rd) => {
+            let mut entries: Vec<(String, String)> = Vec::new();
+            for item in rd {
+              match item {
+                Ok(ent) => {
+                  let full = ent.path().to_string_lossy().into_owned();
+                  let fname = ent.file_name().to_string_lossy().into_owned();
+                  entries.push((full, fname));
+                }
+                Err(err) => {
+                  let e_ptr = alloc_guest_string(&mut caller, &err.to_string())?;
+                  write_guest_i32(&mut caller, out_slot, e_ptr)?;
+                  return Ok(1);
+                }
+              }
+            }
+            entries.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+            let mut ptrs = Vec::with_capacity(entries.len() * 2);
+            for (full, fname) in entries {
+              ptrs.push(alloc_guest_string(&mut caller, &full)?);
+              ptrs.push(alloc_guest_string(&mut caller, &fname)?);
+            }
+            let v_ptr = alloc_guest_i32_vec(&mut caller, &ptrs)?;
+            write_guest_i32(&mut caller, out_slot, v_ptr)?;
+            Ok(0)
+          }
+          Err(err) => {
+            let e_ptr = alloc_guest_string(&mut caller, &err.to_string())?;
+            write_guest_i32(&mut caller, out_slot, e_ptr)?;
+            Ok(1)
+          }
+        }
+      },
+    )
+    .map_err(|e| format!("failed to register fs_read_dir: {e}"))?;
+
+  linker
+    .func_wrap(
+      "gobln_host",
+      "shell_run",
+      |mut caller: Caller<'_, WasiState>,
+       prog_ptr: i32,
+       prog_len: i32,
+       args_vec_ptr: i32,
+       out_slot: i32|
+       -> Result<(), wasmtime::Error> {
+        let prog_bytes = read_guest_bytes(&mut caller, prog_ptr, prog_len)?;
+        let prog = String::from_utf8_lossy(&prog_bytes).into_owned();
+        let args = {
+          let mem = caller
+            .get_export("memory")
+            .and_then(|e| e.into_memory())
+            .ok_or_else(|| wasmtime::Error::msg("missing guest memory"))?;
+          let data = mem.data(&caller);
+          let vp = args_vec_ptr as usize;
+          if vp + 20 > data.len() {
+            return Err(wasmtime::Error::msg("shell_run args vec header out of bounds"));
+          }
+          let len = i32::from_le_bytes(data[vp + 4..vp + 8].try_into().unwrap()).max(0) as usize;
+          let elem_size = i32::from_le_bytes(data[vp + 12..vp + 16].try_into().unwrap()).max(4) as usize;
+          let data_ptr = i32::from_le_bytes(data[vp + 16..vp + 20].try_into().unwrap()) as usize;
+          let mut out = Vec::with_capacity(len);
+          for i in 0..len {
+            let elem_off = data_ptr + i * elem_size;
+            if elem_off + 4 > data.len() {
+              return Err(wasmtime::Error::msg("shell_run args vec elem out of bounds"));
+            }
+            let s_ptr = i32::from_le_bytes(data[elem_off..elem_off + 4].try_into().unwrap());
+            out.push(read_guest_gobln_string(data, s_ptr)?);
+          }
+          out
+        };
+        let (code, stdout, stderr) = match Command::new(&prog).args(&args).output() {
+          Ok(out) => (
+            out.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+          ),
+          Err(err) => (-1, String::new(), err.to_string()),
+        };
+        let out_ptr = alloc_guest_string(&mut caller, &stdout)?;
+        let err_ptr = alloc_guest_string(&mut caller, &stderr)?;
+        write_guest_i32(&mut caller, out_slot, code)?;
+        write_guest_i32(&mut caller, out_slot + 4, out_ptr)?;
+        write_guest_i32(&mut caller, out_slot + 8, err_ptr)?;
+        Ok(())
+      },
+    )
+    .map_err(|e| format!("failed to register shell_run: {e}"))?;
+
+  linker
+    .func_wrap(
+      "gobln_host",
+      "console_read_line",
+      |mut caller: Caller<'_, WasiState>| -> Result<i32, wasmtime::Error> {
+        let mut line = String::new();
+        let _ = std::io::stdin().read_line(&mut line);
+        if line.ends_with('\n') {
+          line.pop();
+          if line.ends_with('\r') {
+            line.pop();
+          }
+        }
+        alloc_guest_string(&mut caller, &line)
+      },
+    )
+    .map_err(|e| format!("failed to register console_read_line: {e}"))?;
+
+  Ok(())
+}
+
+fn wasi_engine() -> Result<Engine, String> {
+  let mut config = Config::new();
+  config.wasm_backtrace_details(WasmBacktraceDetails::Enable);
+  Engine::new(&config).map_err(|e| format!("failed to create Wasmtime engine: {e}"))
+}
+
+/// Executes a WASI Preview 1 `.wasm` binary in-memory via `wasmtime` and returns its exit code.
+pub fn run_wasi_wasm(wasm_bytes: &[u8]) -> Result<i32, String> {
+  run_wasi_wasm_with_state(wasm_bytes, WasiState::default())
+}
+
+/// Executes a WASI `.wasm` binary while capturing guest stdout/stderr so doctests never pollute
+/// structured CLI output (such as `--error-format=json`).
+pub fn run_wasi_wasm_captured(wasm_bytes: &[u8]) -> Result<i32, String> {
+  let state = WasiState {
+    captured_stderr: Some(Vec::new()),
+    captured_stdout: Some(Vec::new()),
+  };
+  run_wasi_wasm_with_state(wasm_bytes, state)
+}
+
+fn run_wasi_wasm_with_state(wasm_bytes: &[u8], state: WasiState) -> Result<i32, String> {
+  let engine = wasi_engine()?;
+  let module = Module::new(&engine, wasm_bytes).map_err(|e| format!("failed to load Wasm module: {e}"))?;
+  let mut linker = Linker::new(&engine);
+  register_wasi_and_host_bindings(&mut linker)?;
+
+  let mut store = Store::new(&engine, state);
+  let instance = linker
+    .instantiate(&mut store, &module)
+    .map_err(|e| format!("failed to instantiate Wasm module: {e}"))?;
+  let start = instance
+    .get_typed_func::<(), ()>(&mut store, "_start")
+    .map_err(|e| format!("module is missing `_start` export: {e}"))?;
+
+  match start.call(&mut store, ()) {
+    Ok(()) => Ok(0),
+    Err(err) => match err.downcast_ref::<ProcExit>() {
+      Some(ProcExit(code)) => Ok(*code),
+      None => {
+        let stderr_note = store
+          .data()
+          .captured_stderr
+          .as_deref()
+          .map(|b| String::from_utf8_lossy(b).trim().to_string())
+          .filter(|t| !t.is_empty());
+        match stderr_note {
+          Some(msg) => Err(format!("{msg} ({err})")),
+          None => Err(format!("Wasm execution trapped: {err:?}")),
+        }
+      }
+    },
+  }
+}
+
+/// Compiles and executes all `test "..." { ... }` blocks in a `.gob` file in isolated Wasm instances.
+pub fn run_wasi_tests(file_name: &str, source: &str) -> Result<Vec<TestCaseOutcome>, Vec<Diagnostic>> {
+  let ast = parse_source(file_name, source)?;
+  let typed = check_program(file_name, source, &ast)?;
+  let ir = lower_program_for_tests(&typed);
+  if ir.tests.is_empty() {
+    return Ok(Vec::new());
+  }
+  let wasm_bytes = emit_wasm(&ir);
+
+  let engine = wasi_engine().expect("create Wasmtime engine");
+  let module = Module::new(&engine, &wasm_bytes).expect("generated Wasm module must load in wasmtime");
+  let mut linker = Linker::new(&engine);
+  register_wasi_and_host_bindings(&mut linker).expect("register WASI + host bindings");
+
+  let mut outcomes = Vec::with_capacity(ir.tests.len());
+  for (idx, test_meta) in ir.tests.iter().enumerate() {
+    let mut store = Store::new(&engine, WasiState::default());
+    let instance = match linker.instantiate(&mut store, &module) {
+      Ok(inst) => inst,
+      Err(e) => {
+        outcomes.push(TestCaseOutcome {
+          file: file_name.to_string(),
+          name: test_meta.name.clone(),
+          passed: false,
+          error: Some(format!("instantiation failed: {e}")),
+        });
+        continue;
+      }
+    };
+    let export_name = format!("__gob_test_{idx}");
+    let func = match instance.get_typed_func::<(), ()>(&mut store, &export_name) {
+      Ok(f) => f,
+      Err(e) => {
+        outcomes.push(TestCaseOutcome {
+          file: file_name.to_string(),
+          name: test_meta.name.clone(),
+          passed: false,
+          error: Some(format!("missing test export `{export_name}`: {e}")),
+        });
+        continue;
+      }
+    };
+    match func.call(&mut store, ()) {
+      Ok(()) => outcomes.push(TestCaseOutcome {
+        file: file_name.to_string(),
+        name: test_meta.name.clone(),
+        passed: true,
+        error: None,
+      }),
+      Err(err) => outcomes.push(TestCaseOutcome {
+        file: file_name.to_string(),
+        name: test_meta.name.clone(),
+        passed: false,
+        error: Some(format!("assertion failed / trapped: {err:?}")),
+      }),
+    }
+  }
+  Ok(outcomes)
+}
