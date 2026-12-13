@@ -24,7 +24,7 @@ mod tests {
   use gobln_syntax::diagnostic::{
     E0111_NON_CANONICAL_UNIT_PARAM, E0201_EFFECT_MISMATCH, E0202_TYPE_MISMATCH, E0205_NON_EXHAUSTIVE_MATCH,
     E0206_ARITY_MISMATCH, E0208_INVALID_OPERATION, E0209_INVALID_CONVERSION, E0211_INVALID_CONTINUATION,
-    E0212_NON_STRUCTURAL_RECURSION, E0213_INVALID_CONTRACT, E0214_INVALID_FFI, E0301_OVERLAPPING_IMPL, E0302_ORPHAN_IMPL,
+    E0212_NON_STRUCTURAL_RECURSION, E0213_INVALID_CONTRACT, E0214_INVALID_FFI,
     E0303_UNSATISFIED_TRAIT_BOUND, E0501_TYPED_HOLE,
   };
   use gobln_syntax::parse_source;
@@ -197,19 +197,16 @@ mod tests {
   }
 
   #[test]
-  fn checks_phase3_coherence_derives_holes_and_test_blocks() {
-    let orphan = "impl Show for i64 { fn show(x: i64) -> String { \"x\" } }";
-    let ast = parse_source("o.gob", orphan).unwrap();
-    let errs = check_program("o.gob", orphan, &ast).unwrap_err();
-    assert!(errs.iter().any(|e| e.error_code == E0302_ORPHAN_IMPL));
+  fn checks_phase3_closed_traits_derives_holes_and_test_blocks() {
+    let bad_bound = "fn f[T: Iterable](x: T) -> T { x }";
+    let ast = parse_source("bb.gob", bad_bound).unwrap();
+    let errs = check_program("bb.gob", bad_bound, &ast).unwrap_err();
+    assert!(errs.iter().any(|e| e.error_code == E0303_UNSATISFIED_TRAIT_BOUND));
 
-    let overlap = r#"
-      type P = (x: i64) derive(Show);
-      impl Show for P { fn show(p: P) -> String { "p" } }
-    "#;
-    let ast = parse_source("ov.gob", overlap).unwrap();
-    let errs = check_program("ov.gob", overlap, &ast).unwrap_err();
-    assert!(errs.iter().any(|e| e.error_code == E0301_OVERLAPPING_IMPL));
+    let derive_only_bound = "fn f[T: Discriminant](x: T) -> T { x }";
+    let ast = parse_source("dob.gob", derive_only_bound).unwrap();
+    let errs = check_program("dob.gob", derive_only_bound, &ast).unwrap_err();
+    assert!(errs.iter().any(|e| e.error_code == E0303_UNSATISFIED_TRAIT_BOUND));
 
     let bad_derive = r#"
       type NoEq = (x: i64);
@@ -581,20 +578,14 @@ mod tests {
   }
 
   #[test]
-  fn checks_unsigned_types_len_trait_and_prelude_variant_typo_errors() {
+  fn checks_unsigned_types_static_len_and_prelude_variant_typo_errors() {
     let ok_src = r#"
       use std.collections.{Deque, Map, Set};
 
       type RingBuf = (size: usize);
 
-      impl Len for RingBuf {
-        fn len(self) -> usize {
-          self.size
-        }
-      }
-
-      fn total_len[C: Len](a: C, b: C) -> usize {
-        len(a) + (b |> len())
+      fn ring_len(rb: RingBuf) -> usize {
+        rb.size
       }
 
       fn demo(xs: Vec[u8]) -> usize {
@@ -609,7 +600,7 @@ mod tests {
         let _first = xs[0];
         let _sum_idx = 0..len(xs) |> fold(0usize, |acc, i| acc + i);
         let rb: RingBuf = (7,);
-        let _tl = total_len(rb, rb);
+        let _tl = ring_len(rb) + (rb |> ring_len());
         let _emp = is_empty(xs);
         let opt: Option[usize] = Some(1);
         let v1 = match opt {
@@ -626,11 +617,17 @@ mod tests {
           Continue(x) -> x,
           Stop(x) -> x,
         };
-        v1 + v2 + v3 + len(rb)
+        v1 + v2 + v3 + ring_len(rb)
       }
     "#;
     let ast = parse_source("u_len_ok.gob", ok_src).expect("parse ok");
-    check_program("u_len_ok.gob", ok_src, &ast).expect("unsigned types, Len trait, and prelude variants must typecheck");
+    check_program("u_len_ok.gob", ok_src, &ast).expect("unsigned types, static len, and prelude variants must typecheck");
+
+    // Calling prelude `len` on an unsupported custom type reports E0208_INVALID_OPERATION.
+    let bad_len = "type RingBuf = (size: usize);\nfn f(rb: RingBuf) -> usize { len(rb) }";
+    let ast = parse_source("bad_len.gob", bad_len).expect("parse bad_len");
+    let errs = check_program("bad_len.gob", bad_len, &ast).expect_err("len(RingBuf) must fail");
+    assert!(errs.iter().any(|e| e.error_code == E0208_INVALID_OPERATION));
 
     // Implicit conversion / signed-unsigned mixing / unary neg on unsigned / non-usize index must error.
     let bad_type_cases = [

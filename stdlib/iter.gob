@@ -4,13 +4,13 @@
 ///
 /// # Complexity
 /// `O(1)`.
-builtin fn len[C: Len](xs: C) -> usize;
+builtin fn len[C](xs: C) -> usize;
 
 /// Returns `true` if `xs` contains zero elements.
 ///
 /// # Complexity
 /// `O(1)`.
-builtin fn is_empty[C: Len](xs: C) -> bool;
+builtin fn is_empty[C](xs: C) -> bool;
 
 /// Computes `a - b`, saturating at the numeric lower bound instead of trapping.
 builtin fn saturating_sub[T: Numeric](a: T, b: T) -> T;
@@ -22,7 +22,7 @@ builtin fn saturating_sub[T: Numeric](a: T, b: T) -> T;
 /// let total = [1, 2, 3] |> map(|x| x * 2) |> sum();
 /// assert_eq(total, 12);
 /// ```
-builtin fn map[T, U, C: Iterable[T]](xs: C, f: fn(T) -> U) -> Vec[U];
+builtin fn map[T, U, C](xs: C, f: fn(T) -> U) -> Vec[U];
 
 /// Keeps only elements of `xs` for which `pred` returns `true`.
 ///
@@ -31,40 +31,40 @@ builtin fn map[T, U, C: Iterable[T]](xs: C, f: fn(T) -> U) -> Vec[U];
 /// let total = [1, 2, 3, 4] |> filter(|x| x % 2 == 0) |> sum();
 /// assert_eq(total, 6);
 /// ```
-builtin fn filter[T, C: Iterable[T]](xs: C, pred: fn(T) -> bool) -> Vec[T];
+builtin fn filter[T, C](xs: C, pred: fn(T) -> bool) -> Vec[T];
 
 /// Maps each element to `Option[U]` and keeps only the `Some` values.
-builtin fn filter_map[T, U, C: Iterable[T]](xs: C, f: fn(T) -> Option[U]) -> Vec[U];
+builtin fn filter_map[T, U, C](xs: C, f: fn(T) -> Option[U]) -> Vec[U];
 
 /// Pairs every element of `xs` with its zero-based `usize` index.
-builtin fn zip_with_index[T, C: Iterable[T]](xs: C) -> Vec[(T, usize)];
+builtin fn zip_with_index[T, C](xs: C) -> Vec[(T, usize)];
 
 /// Produces contiguous overlapping slices of length `size` over `xs`.
-builtin fn windows[T, C: Iterable[T]](xs: C, size: usize) -> Vec[Slice[T]];
+builtin fn windows[T, C](xs: C, size: usize) -> Vec[Slice[T]];
 
 /// Takes at most the first `n` elements of `xs` (bounds unbounded `a..` ranges).
-builtin fn take[T, C: Iterable[T]](xs: C, n: usize) -> Vec[T];
+builtin fn take[T, C](xs: C, n: usize) -> Vec[T];
 
 /// Skips the first `n` elements of `xs` and yields the remainder.
-builtin fn drop[T, C: Iterable[T]](xs: C, n: usize) -> Vec[T];
+builtin fn drop[T, C](xs: C, n: usize) -> Vec[T];
 
 /// Yields elements from `xs` while `pred` holds, then stops immediately.
-builtin fn take_while[T, C: Iterable[T]](xs: C, pred: fn(T) -> bool) -> Vec[T];
+builtin fn take_while[T, C](xs: C, pred: fn(T) -> bool) -> Vec[T];
 
 /// Skips leading elements of `xs` while `pred` holds, then yields the rest.
-builtin fn drop_while[T, C: Iterable[T]](xs: C, pred: fn(T) -> bool) -> Vec[T];
+builtin fn drop_while[T, C](xs: C, pred: fn(T) -> bool) -> Vec[T];
 
 /// Alias for `drop_while`: skips leading elements while `pred` holds.
-builtin fn skip_while[T, C: Iterable[T]](xs: C, pred: fn(T) -> bool) -> Vec[T];
+builtin fn skip_while[T, C](xs: C, pred: fn(T) -> bool) -> Vec[T];
 
 /// Reverses a bounded iterable `xs` (rejects unbounded `RangeFrom`).
-builtin fn rev[T, C: Iterable[T]](xs: C) -> Vec[T];
+builtin fn rev[T, C](xs: C) -> Vec[T];
 
 /// Runs side-effecting callback `f` once for each element of `xs`.
-builtin fn each[T, C: Iterable[T]](xs: C, f: fn(T) -> ());
+builtin fn each[T, C](xs: C, f: fn(T) -> ());
 
 /// Runs callback `f` over `xs` with early termination via `Step.Stop(())`.
-builtin fn eachb[T, C: Iterable[T]](xs: C, f: fn(T) -> Step[()]);
+builtin fn eachb[T, C](xs: C, f: fn(T) -> Step[()]);
 
 /// Folds `xs` from left to right starting from `init`.
 ///
@@ -73,19 +73,22 @@ builtin fn eachb[T, C: Iterable[T]](xs: C, f: fn(T) -> Step[()]);
 /// let total = fold([1, 2, 3, 4], 0, |acc, x| acc + x);
 /// assert_eq(total, 10);
 /// ```
-builtin fn fold[T, A, C: Iterable[T]](xs: C, init: A, f: fn(A, T) -> A) -> A;
+builtin fn fold[T, A, C](xs: C, init: A, f: fn(A, T) -> A) -> A;
 
 /// Folds `xs` with early exit when `f` returns `Step.Stop(acc)`.
-builtin fn foldb[T, A, C: Iterable[T]](xs: C, init: A, f: fn(A, T) -> Step[A]) -> A;
+builtin fn foldb[T, A, C](xs: C, init: A, f: fn(A, T) -> Step[A]) -> A;
 
 /// Like `fold`, returning a `Vec` of every intermediate accumulator state.
-builtin fn scan[T, S, C: Iterable[T]](xs: C, init: S, f: fn(S, T) -> S) -> Vec[S];
+builtin fn scan[T, S, C](xs: C, init: S, f: fn(S, T) -> S) -> Vec[S];
 
 /// Like `scan`, terminating early when `f` returns `Step.Stop(state)`.
-builtin fn scanb[T, S, C: Iterable[T]](xs: C, init: S, f: fn(S, T) -> Step[S]) -> Vec[S];
+builtin fn scanb[T, S, C](xs: C, init: S, f: fn(S, T) -> Step[S]) -> Vec[S];
 
-/// Materializes an iterable pipeline into a `Vec[T]`.
-builtin fn collect[T, C: Iterable[T]](xs: C) -> Vec[T];
+/// Materializes an iterable pipeline into a target collection.
+///
+/// # Notes
+/// Infers target collection type from context (`Vec`, `Set`, `Map`, `Deque`, or `String`).
+builtin fn collect[T, C](xs: C) -> Vec[T];
 
 /// Sums all numeric elements of `xs` (`0` on empty; traps on integer overflow).
 ///
@@ -93,28 +96,28 @@ builtin fn collect[T, C: Iterable[T]](xs: C) -> Vec[T];
 /// ```gobln
 /// assert_eq(sum(1..=5), 15);
 /// ```
-builtin fn sum[T: Numeric, C: Iterable[T]](xs: C) -> T;
+builtin fn sum[T: Numeric, C](xs: C) -> T;
 
 /// Multiplies all numeric elements of `xs` (`1` on empty; traps on overflow).
-builtin fn product[T: Numeric, C: Iterable[T]](xs: C) -> T;
+builtin fn product[T: Numeric, C](xs: C) -> T;
 
 /// Returns the maximum element of `xs`, or `Option.None` if empty.
-builtin fn max[T: Ord, C: Iterable[T]](xs: C) -> Option[T];
+builtin fn max[T: Ord, C](xs: C) -> Option[T];
 
 /// Returns the minimum element of `xs`, or `Option.None` if empty.
-builtin fn min[T: Ord, C: Iterable[T]](xs: C) -> Option[T];
+builtin fn min[T: Ord, C](xs: C) -> Option[T];
 
 /// Counts the number of elements produced by `xs`.
-builtin fn count[T, C: Iterable[T]](xs: C) -> usize;
+builtin fn count[T, C](xs: C) -> usize;
 
 /// Returns the first element of `xs` matching `pred`, or `Option.None`.
-builtin fn find[T, C: Iterable[T]](xs: C, pred: fn(T) -> bool) -> Option[T];
+builtin fn find[T, C](xs: C, pred: fn(T) -> bool) -> Option[T];
 
 /// Returns `true` if any element of `xs` satisfies `pred` (short-circuits).
-builtin fn any[T, C: Iterable[T]](xs: C, pred: fn(T) -> bool) -> bool;
+builtin fn any[T, C](xs: C, pred: fn(T) -> bool) -> bool;
 
 /// Returns `true` if every element of `xs` satisfies `pred` (short-circuits).
-builtin fn all[T, C: Iterable[T]](xs: C, pred: fn(T) -> bool) -> bool;
+builtin fn all[T, C](xs: C, pred: fn(T) -> bool) -> bool;
 
 /// Iterates `f` from `init` for at most `max_steps` until `Step.Stop(s)`.
 builtin fn converge[S](init: S, max_steps: i64, f: fn(S) -> Step[S]) -> Option[S];

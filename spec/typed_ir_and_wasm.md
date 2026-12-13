@@ -1,18 +1,18 @@
 # Gobln Compiler Specification: Typed IR, FBIP Reference Counting, Loop Fusion, and Wasm / CLI (`typed_ir_and_wasm.md`)
 
-This document defines **Gobln**'s Typed IR instruction set, GC-free implicit unique ownership with Perceus/FBIP reference counting, single-pass loop fusion for bounded traversals, dictionary passing, WebAssembly memory layout, and unified target execution and hash caching in `gob build` / `gob run` / `gob test`.
+This document defines **Gobln**'s Typed IR instruction set, GC-free implicit unique ownership with Perceus/FBIP reference counting, single-pass loop fusion for bounded traversals, static trait/prelude dispatch and effect dictionaries, WebAssembly memory layout, and unified target execution and hash caching in `gob build` / `gob run` / `gob test`.
 
 ---
 
 ## 1. Pipeline Separation Principle
 
-Wasm and LLVM code generation must **never read from the AST directly**. Bidirectional inference/conversions (tuples, arrays, and `Option` auto-lifting), `bitcast` / `retag` / `widen` / `narrow`, loop fusion, dictionary passing, and FBIP reference-count insertion are all completed during `Typed AST -> Typed IR` lowering.
+Wasm and LLVM code generation must **never read from the AST directly**. Bidirectional inference/conversions (tuples, arrays, and `Option` auto-lifting), `bitcast` / `retag` / `widen` / `narrow`, closed built-in trait resolution (monomorphized generics + direct static derived calls), type-directed prelude dispatch, loop fusion, effect dictionary passing, and FBIP reference-count insertion are all completed during `Typed AST -> Typed IR` lowering.
 
 ```text
 Source (.gob)
   └─> [1. Lexer & Parser]      -> Raw AST (Byte Spans, Shebang-stripped, `.` paths)
-  └─> [2. Resolver & Typeck]   -> Typed AST (Bidirectional Inference, Traits, Effects, Totality, Contracts)
-  └─> [3. IR Lowering]         -> Typed IR (Flat CFG, Dict-passing, Fused Loops, FBIP RC, No-GC)
+  └─> [2. Resolver & Typeck]   -> Typed AST (Bidirectional Inference, Closed Traits, Static Dispatch, Effects, Totality, Contracts)
+  └─> [3. IR Lowering]         -> Typed IR (Flat CFG, Direct Calls / Effect Dicts, Fused Loops, FBIP RC, No-GC)
         ├─> [4a. Wasm Backend] -> .wasm binary (`wasm-encoder` + WASI / Web, No WasmGC) [PRIMARY]
         └─> [4b. LLVM Backend] -> Native binary (`inkwell`, Phase 5) [SECONDARY]
 ```
@@ -48,7 +48,7 @@ IrType ::=
   | EnumScalar(EnumId)                    // zero-payload enum (heap-free i32 tag)
   | ArrayPtr(Box<IrType>)                 // Array[T, N] / Vec[T] buffer (i32 ptr)
   | FnPtr { ... }                         // Wasm funcref table index (Phase 3)
-  | DictPtr(DictId)                       // trait / effect dictionary (Phase 3/4)
+  | DictPtr(DictId)                       // closed built-in trait / effect dictionary (concrete derived calls lower directly to `Call` with zero dictionary allocation)
 ```
 
 ### 3.2 Core Instructions (`IrInst`)
@@ -74,7 +74,7 @@ Rather than Rust-style `Iterator` traits or lazy adapter structs, standard funct
 | `map`, `filter`, `filter_map`, `zip_with_index` | Intermediate transform | Element mapping, predicate filtering, `Option` unwrapping filter, and 0-based `(T, usize)` indexing (`enumerate` is removed) |
 | `String.bytes` / `String.chars` / `windows(xs, size)` | Lazy source transform | Lazy UTF-8 byte/scalar iteration; overlapping sliding `Slice[T]` windows of length `size` over `Vec`/`Slice` (stack view reuse with zero intermediate allocation when non-escaping; traps if `size == 0`, yields 0 windows if `len < size`) |
 | `take`, `take_while`, `drop`, `drop_while` (`skip_while`), `rev` | Short-circuit, skip & reverse | Early exit to `bb_exit` at count limit, skip leading elements to `bb_next`, or reverse traversal (fuses directly after `Range`/`Vec`/`Slice`/`Array` sources into an underflow-safe descending zero-allocation single-pass loop; in-place reverse when `rc == 1` and CoW when shared for standalone `rev(vec)`; rejects unbounded `RangeFrom`) |
-| `collect(xs)` / `collect(xs, \|x\| ...)` | Materialize / map-collect | Materialization or `guard`-filtered mapping into target container (`Vec`/`FromIter`; rejects unbounded `RangeFrom`) |
+| `collect(xs)` / `collect(xs, \|x\| ...)` | Materialize / map-collect | Type-directed materialization or `guard`-filtered mapping into built-in target container (`Vec`, `Set`, `Map`, `Deque`, or `String` from `char`, fusing into a single-pass loop; rejects unbounded `RangeFrom`) |
 | `each(xs, \|x\| ...)` | Full effect consumer | Full traversal for side effects such as `Html`/`Console` (returns `()`; rejects unbounded `RangeFrom`) |
 | `fold(xs, init, \|acc, x\| ...)` | Full fold consumer | State reduction; keeps `acc` unchanged when `guard` is false (rejects unbounded `RangeFrom`) |
 | `scan(xs, init, \|state, x\| ...)` | Stateful scan | Prefix scan `fn(State, T) -> State` collecting each new state into `Vec[State]` (`VecWithCapacity` when input length is known; rejects unbounded `RangeFrom`) |

@@ -19,7 +19,7 @@ Gobln's grammar enforces **a single valid syntactic representation** for every s
   - `PascalCase` identifiers: modules, types, `enum` variants, traits, effects (e.g., `Vec.push`, `Color.Red`, `Option.Some(v)`, `Fs.read`).
   - `snake_case` identifiers: variables, functions, tuple fields (e.g., `point.x`).
 4. **Forbidden Constructs and Type Conversion Policy:**
-  - **Forbidden constructs:** macros, custom infix operators, implicit operator precedence changes, `::` path separators, `null`/`nil`, `as` casts in expressions (only `use ... as Alias` is allowed), `while`/`loop`/`for`/`break`/`continue`/`goto`, statement-level `return`, `do` notation, wildcard imports (`use mod.*;`), `impl Type { fn ... }` (OOP method syntax), `range(a, b)` calls, type-name constructors (`Point(1, 2)`), brace-delimited records/variants, empty `with()`, and compound assignment operators (`+=`, `-=`, `&=`, `|=`, `^=`, `<<=`, `>>=`, etc.).
+  - **Forbidden constructs:** macros, custom infix operators, implicit operator precedence changes, `::` path separators, `null`/`nil`, `as` casts in expressions (only `use ... as Alias` is allowed), `while`/`loop`/`for`/`break`/`continue`/`goto`, statement-level `return`, `do` notation, wildcard imports (`use mod.*;`), user-defined `trait` declarations and `impl` blocks (use `derive(...)` for built-in traits and module-qualified functions + `|>` pipelines instead), `range(a, b)` calls, type-name constructors (`Point(1, 2)`), brace-delimited records/variants, empty `with()`, and compound assignment operators (`+=`, `-=`, `&=`, `|=`, `^=`, `<<=`, `>>=`, etc.).
   - **Type conversions:** `x as T` in expressions is forbidden (`E0109_FORBIDDEN_CONSTRUCT`); use explicit conversion functions (`bitcast[T](x)`, `retag[T](x)`, `widen[T](x)`, `narrow[T](x)`) or `String.parse[T]` instead. Legacy `convert[T](x)` is removed (`E0109_FORBIDDEN_CONSTRUCT`).
 
 ---
@@ -33,8 +33,8 @@ Source files (`.gob`) are UTF-8 encoded.
 - **Whitespace:** Space (`0x20`), Tab (`0x09`), LF (`0x0A`), CR (`0x0D`).
 - **Line comments (`//` only):** Only `// ...` line comments are allowed. Block comments `/* ... */` are forbidden (`E0109_FORBIDDEN_CONSTRUCT`).
 - **Doc comments (`///`):**
-  - Preserved as documentation metadata on an AST node only when written as contiguous lines **immediately preceding** (no blank line) a top-level declaration (`fn`, `builtin fn`, `type`, `enum`, `trait`, `effect`).
-  - Detached `///` comments (separated by a blank line, at EOF, before `use`/`impl`/`test`, or inside functions/blocks) are syntax errors (`E0112_MISPLACED_DOC_COMMENT`).
+  - Preserved as documentation metadata on an AST node only when written as contiguous lines **immediately preceding** (no blank line) a top-level declaration (`fn`, `builtin fn`, `type`, `enum`, `effect`).
+  - Detached `///` comments (separated by a blank line, at EOF, before `use`/`test`, or inside functions/blocks) are syntax errors (`E0112_MISPLACED_DOC_COMMENT`).
 
 ### 2.2 Identifiers and Keywords
 ```ebnf
@@ -44,13 +44,12 @@ pascal_ident = 'A'..'Z' { 'a'..'z' | 'A'..'Z' | '0'..'9' | '_' } ;
 
 **Keywords:**
 ```text
-fn      let     type    enum    trait   impl    for     effect
-with    handle  match   if      else    guard   derive  use
-as      test    requires ensures true   false   bitcast retag   widen   narrow
+fn      let     type    enum    effect  with    handle  match
+if      else    guard   derive  use     as      test    requires
+ensures true    false   bitcast retag   widen   narrow
 ```
 - `as` is permitted **only** for import aliases (`use path.Item as Alias;`). `x as i32` in expressions triggers `E0109_FORBIDDEN_CONSTRUCT`.
-- `for` is permitted **only** in `impl Trait for Type { ... }`. Loop `for` triggers `E0109_FORBIDDEN_CONSTRUCT`.
-- `while`, `loop`, `break`, `continue`, `goto`, `null`, `nil`, `do`, `return`, `mut`, `var`, `const` are forbidden (`E0109_FORBIDDEN_CONSTRUCT`).
+- `trait`, `impl`, `for`, `while`, `loop`, `break`, `continue`, `goto`, `null`, `nil`, `do`, `return`, `mut`, `var`, `const` are unconditionally forbidden (`E0109_FORBIDDEN_CONSTRUCT`).
 - Reassigning an existing binding (`x = expr;`) is forbidden (`E0109_FORBIDDEN_CONSTRUCT`); only shadowing in the same scope (`let x = expr;`) is permitted.
 
 ### 2.3 Literals, Strict Floats, Byte Literals, and Ranges
@@ -92,8 +91,8 @@ use net.http.Client as HttpClient;     // Alias
 - Wildcard imports (`*`) are forbidden.
 - **Implicit Standard Prelude (`stdlib/prelude.gob`):** Automatically available in every `.gob` file without an explicit `use` statement:
   - **Types & variants:** `Option` (`Some`, `None`), `Result` (`Ok`, `Err`), `Step` (`Continue`, `Stop`), `Vec`, `Slice`, `String`, `Map`, `Set`, `RangeFrom`. Unqualified `Some`/`None`/`Ok`/`Err`/`Continue`/`Stop` work in both expressions and `match` patterns (qualified forms remain valid; lowercase typo patterns `some`/`none`/`ok`/`err`/`continue`/`stop` in `match` arms are compile errors).
-  - **Traits:** `Eq`, `Ord` (`Ord.cmp`, `Ord.max`, `Ord.min`), `Hash`, `Show`, `Len`, `Iterable`, `FromIter`, `Numeric`.
-  - **Error, length, arithmetic & traversal/collection primitives:** `Failed`, `Error`, `get_or`, `get_or_else` (statically dispatched for `Option[T]` and `Result[T, E]`; `unwrap_or` / `unwrap_or_else` are removed), `len`, `is_empty`, `saturating_sub`, `collect`, `each`, `eachb`, `fold`, `foldb`, `scan`, `scanb`, `converge`, `event_loop`, `map`, `filter`, `filter_map`, `zip_with_index` (yields `(T, usize)`; `enumerate` is removed), `windows`, `take`, `take_while`, `drop`, `drop_while`, `skip_while`, `rev`, `sum`, `product`, `max`, `min`, `count`, `any`, `all`, `find`.
+  - **Closed built-in traits:** `Eq`, `Ord` (`Ord.cmp`, `Ord.max`, `Ord.min`), `Hash`, `Show`, `Numeric` (plus derive-only `Discriminant` on `enum` and `CRepr` on `type`).
+  - **Error, formatting, length, arithmetic & traversal/collection primitives (type-directed static dispatch):** `Failed`, `Error`, `get_or`, `get_or_else`, `and_then` (statically dispatched for `Option[T]` and `Result[T, E]`; `unwrap_or` / `unwrap_or_else` are removed), `to_string` (dispatched for `Show` types), `len`, `is_empty`, `saturating_sub`, `collect`, `each`, `eachb`, `fold`, `foldb`, `scan`, `scanb`, `converge`, `event_loop`, `map`, `filter`, `filter_map`, `zip_with_index` (yields `(T, usize)`; `enumerate` is removed), `windows`, `take`, `take_while`, `drop`, `drop_while`, `skip_while`, `rev`, `sum`, `product`, `max`, `min`, `count`, `any`, `all`, `find`.
   - **Qualified I/O effects, types & aliases:** `Console` (`Console.println`, `Console.print`, `Console.eprintln`, `Console.read_line`; unqualified `println` is NOT in prelude), `Fs` (Rust `std::fs`-aligned file & directory operations), `IoError`, `DirEntry` (`path`, `file_name`), and `Io` (`pub effect Io = Console + Fs;`).
 
 ---
@@ -150,8 +149,7 @@ Zero-argument functions conceptually have argument type `()`, but syntax is cano
 program         = [ shebang ] { use_decl } { item } EOF ;
 shebang         = '#!' { any_char_except_lf } ( '\n' | EOF ) ;
 
-item            = [ doc_comments ] ( fn_decl | builtin_fn_decl | type_decl | enum_decl | trait_decl | effect_decl )
-                | impl_decl
+item            = [ doc_comments ] ( fn_decl | builtin_fn_decl | type_decl | enum_decl | effect_decl )
                 | test_decl ;
 
 (* Built-in unit test *)
@@ -196,9 +194,7 @@ variant_list    = variant_decl { ',' variant_decl } [ ',' ] ;
 variant_decl    = pascal_ident [ '(' [ variant_field_list ] ')' ] ;
 variant_field   = snake_ident ':' type_expr | type_expr ;
 
-(* Trait, impl, and effect / effect alias *)
-trait_decl      = 'trait' pascal_ident [ generic_params ] '{' { fn_sig ';' } '}' ;
-impl_decl       = 'impl' [ generic_params ] pascal_ident [ type_args ] 'for' type_expr '{' { fn_decl } '}' ;
+(* Effect and effect alias *)
 effect_decl     = [ 'pub' ] 'effect' pascal_ident [ generic_params ] '{' { fn_sig ';' } '}'
                 | [ 'pub' ] 'effect' pascal_ident '=' effect_ref '+' effect_ref { '+' effect_ref } ';' ;
 
@@ -305,6 +301,6 @@ Instead of OOP method syntax (`impl Type { fn ... }`), Gobln uses data-flow pipe
 | :--- | :--- | :--- |
 | `E01xx` | Lexing & syntax | `E0101_UNEXPECTED_TOKEN`, `E0103_INVALID_LITERAL`, `E0106_INVALID_GUARD_CONTEXT`, `E0107_CHAINED_COMPARISON`, `E0109_FORBIDDEN_CONSTRUCT`, `E0110_EMPTY_EFFECT_CLAUSE`, `E0111_NON_CANONICAL_UNIT_PARAM`, `E0112_MISPLACED_DOC_COMMENT`, `E0113_MISPLACED_USE`, `E0114_NON_CANONICAL_UNIT_RETURN`, `E0115_REFUTABLE_PARAM_PATTERN` |
 | `E02xx` | Name resolution, types, conversions & effects | `E0201_EFFECT_MISMATCH`, `E0202_TYPE_MISMATCH`, `E0203_UNDEFINED_SYMBOL`, `E0204_DUPLICATE_DEFINITION`, `E0205_NON_EXHAUSTIVE_MATCH`, `E0206_ARITY_MISMATCH`, `E0207_INVALID_FIELD`, `E0208_INVALID_OPERATION`, `E0209_INVALID_CONVERSION` |
-| `E03xx` | Traits & coherence | `E0301_OVERLAPPING_IMPL`, `E0302_ORPHAN_IMPL`, `E0303_UNSATISFIED_TRAIT_BOUND` |
+| `E03xx` | Built-in trait bounds | `E0303_UNSATISFIED_TRAIT_BOUND` |
 | `E04xx` | Totality & contracts | `E0401_NON_TERMINATING_RECURSION`, `E0402_IMPURE_CONTRACT` |
 | `E05xx` | Typed holes | `E0501_TYPED_HOLE` (emits `expected` and in-scope matching `suggestions` in JSON) |

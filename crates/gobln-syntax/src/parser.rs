@@ -1,8 +1,7 @@
 use crate::ast::{
   BinaryOp, Block, ConvKind, EffectAliasDecl, EffectDecl, EffectRef, EnumDecl, Expr, ExprKind, ExternBlock, FieldDecl, FnDecl,
-  FnSig, GenericParam, HandleArm, ImplDecl, InterpPart, Item, Lambda, MatchArm, Param, Pattern, PatternKind, PrimType, Program,
-  Stmt, TestDecl, TraitBound, TraitDecl, TypeDecl, TypeExpr, TypeExprKind, UnaryOp, UseDecl, UseKind, VariantDecl,
-  VariantField,
+  FnSig, GenericParam, HandleArm, InterpPart, Item, Lambda, MatchArm, Param, Pattern, PatternKind, PrimType, Program, Stmt,
+  TestDecl, TraitBound, TypeDecl, TypeExpr, TypeExprKind, UnaryOp, UseDecl, UseKind, VariantDecl, VariantField,
 };
 use crate::diagnostic::{
   Diagnostic, E0101_UNEXPECTED_TOKEN, E0103_INVALID_LITERAL, E0107_CHAINED_COMPARISON, E0109_FORBIDDEN_CONSTRUCT,
@@ -207,7 +206,7 @@ impl<'a> Parser<'a> {
               dspan,
             )
             .with_hint(
-              "Place `///` directly above `fn`, `builtin fn`, `type`, `enum`, `trait`, or `effect` with no blank lines, or use `//`.",
+              "Place `///` directly above `fn`, `builtin fn`, `type`, `enum`, or `effect` with no blank lines, or use `//`.",
             );
           self.diagnostics.push(diag);
         }
@@ -220,7 +219,7 @@ impl<'a> Parser<'a> {
         let valid_target = self.at_builtin_fn()
           || matches!(
             self.current().kind,
-            TokenKind::Pub | TokenKind::Fn | TokenKind::Type | TokenKind::Enum | TokenKind::Trait | TokenKind::Effect
+            TokenKind::Pub | TokenKind::Fn | TokenKind::Type | TokenKind::Enum | TokenKind::Effect
           );
         if next_line > last_line + 1 {
           let diag = self
@@ -240,7 +239,7 @@ impl<'a> Parser<'a> {
               dspan,
             )
             .with_hint(
-              "Doc comments `///` are only allowed directly above `fn`, `builtin fn`, `type`, `enum`, `trait`, or `effect`.",
+              "Doc comments `///` are only allowed directly above `fn`, `builtin fn`, `type`, `enum`, or `effect`.",
             );
           self.diagnostics.push(diag);
           None
@@ -385,8 +384,6 @@ impl<'a> Parser<'a> {
         | TokenKind::Fn
         | TokenKind::Type
         | TokenKind::Enum
-        | TokenKind::Trait
-        | TokenKind::Impl
         | TokenKind::Effect
         | TokenKind::Extern
         | TokenKind::Test
@@ -405,8 +402,6 @@ impl<'a> Parser<'a> {
       TokenKind::Fn => self.parse_fn_decl(doc).map(Item::Fn),
       TokenKind::Type => self.parse_type_decl(doc).map(Item::Type),
       TokenKind::Enum => self.parse_enum_decl(doc).map(Item::Enum),
-      TokenKind::Trait => self.parse_trait_decl(doc).map(Item::Trait),
-      TokenKind::Impl if !is_pub => self.parse_impl_decl().map(Item::Impl),
       TokenKind::Effect => self.parse_effect_or_alias_decl(doc),
       TokenKind::Extern if !is_pub => self.parse_extern_block().map(Item::Extern),
       TokenKind::Test if !is_pub => self.parse_test_decl().map(Item::Test),
@@ -416,12 +411,12 @@ impl<'a> Parser<'a> {
           .error(
             E0101_UNEXPECTED_TOKEN,
             format!(
-              "expected top-level item (`use`, `fn`, `type`, `enum`, `trait`, `impl`, `effect`, `extern`, or `test`), found {}",
+              "expected top-level item (`use`, `fn`, `type`, `enum`, `effect`, `extern`, or `test`), found {}",
               cur.kind.description()
             ),
             cur.span,
           )
-          .with_expected("`use`, `fn`, `type`, `enum`, `trait`, `impl`, `effect`, `extern`, or `test`")
+          .with_expected("`use`, `fn`, `type`, `enum`, `effect`, `extern`, or `test`")
           .with_actual(cur.kind.description());
         self.diagnostics.push(diag);
         self.advance();
@@ -829,98 +824,6 @@ impl<'a> Parser<'a> {
         span: rparen_span,
       })
     }
-  }
-
-  fn parse_trait_decl(&mut self, doc: Option<String>) -> Result<TraitDecl, ()> {
-    let start = self.expect(&TokenKind::Trait)?.span;
-    let (name, _) = self.expect_upper_ident()?;
-    self.ast_path.push(format!("trait:{name}"));
-    let res = (|| {
-      let type_params = self.parse_generic_params()?;
-      self.expect(&TokenKind::LBrace)?;
-      let mut methods = Vec::new();
-      while !self.at(&TokenKind::RBrace) && !self.at(&TokenKind::Eof) {
-        let mdoc = self.collect_member_doc_comments("trait");
-        if self.at(&TokenKind::RBrace) {
-          break;
-        }
-        methods.push(self.parse_fn_sig(mdoc)?);
-      }
-      let end = self.expect(&TokenKind::RBrace)?.span;
-      Ok(TraitDecl {
-        doc,
-        name,
-        type_params,
-        methods,
-        span: start.merge(end),
-      })
-    })();
-    self.ast_path.pop();
-    res
-  }
-
-  fn parse_impl_decl(&mut self) -> Result<ImplDecl, ()> {
-    let start = self.expect(&TokenKind::Impl)?.span;
-    self.ast_path.push("impl".to_string());
-    let res = (|| {
-      let type_params = self.parse_generic_params()?;
-      let (trait_name, trait_span) = self.expect_upper_ident()?;
-      let mut trait_args = Vec::new();
-      if self.eat(&TokenKind::LBracket) {
-        while !self.at(&TokenKind::RBracket) && !self.at(&TokenKind::Eof) {
-          trait_args.push(self.parse_type_expr()?);
-          if !self.eat(&TokenKind::Comma) {
-            break;
-          }
-        }
-        self.expect(&TokenKind::RBracket)?;
-      }
-      if !self.eat(&TokenKind::For) {
-        let cur = self.current().clone();
-        let diag = self
-          .error(
-            E0109_FORBIDDEN_CONSTRUCT,
-            format!("inherent `impl {trait_name} {{ ... }}` OOP method blocks are forbidden in gobln"),
-            trait_span.merge(cur.span),
-          )
-          .with_expected("`impl Trait for Type { ... }`")
-          .with_hint("Use top-level functions with pipeline `|>` for type operations, or `impl Trait for Type { ... }` for trait implementations.");
-        self.diagnostics.push(diag);
-        return Err(());
-      }
-      let target_type = self.parse_type_expr()?;
-      self.expect(&TokenKind::LBrace)?;
-      let mut methods = Vec::new();
-      while !self.at(&TokenKind::RBrace) && !self.at(&TokenKind::Eof) {
-        let (mdoc, dspan, _) = self.collect_doc_comments();
-        if let Some(ds) = dspan {
-          let diag = self
-            .error(
-              E0112_MISPLACED_DOC_COMMENT,
-              "doc comments `///` are not permitted inside `impl` blocks",
-              ds,
-            )
-            .with_hint("Document the `trait` declaration instead, or use `//` comments.");
-          self.diagnostics.push(diag);
-        }
-        let _ = mdoc;
-        if self.at(&TokenKind::RBrace) {
-          break;
-        }
-        methods.push(self.parse_fn_decl(None)?);
-      }
-      let end = self.expect(&TokenKind::RBrace)?.span;
-      Ok(ImplDecl {
-        type_params,
-        trait_name,
-        trait_args,
-        target_type,
-        methods,
-        span: start.merge(end),
-      })
-    })();
-    self.ast_path.pop();
-    res
   }
 
   fn parse_effect_or_alias_decl(&mut self, doc: Option<String>) -> Result<Item, ()> {
@@ -1383,18 +1286,6 @@ impl<'a> Parser<'a> {
             self.advance();
           }
           self.eat(&TokenKind::Semi);
-        }
-        TokenKind::For => {
-          let fspan = self.advance().span;
-          let diag = self
-            .error(
-              E0109_FORBIDDEN_CONSTRUCT,
-              "imperative `for` loops are forbidden in gobln",
-              fspan,
-            )
-            .with_hint("Use `collect`, `each`, `eachb`, `fold`, `foldb`, `scan`, or `scanb` instead (`for` is only valid in `impl Trait for Type`).");
-          self.diagnostics.push(diag);
-          return Err(());
         }
         TokenKind::Let => {
           let let_start = self.advance().span;
@@ -2225,18 +2116,6 @@ impl<'a> Parser<'a> {
           kind: ExprKind::StringInterp(parts),
           span: cur.span,
         })
-      }
-      TokenKind::For => {
-        self.advance();
-        let diag = self
-          .error(
-            E0109_FORBIDDEN_CONSTRUCT,
-            "imperative `for` loops are forbidden in gobln",
-            cur.span,
-          )
-          .with_hint("Use `collect`, `each`, `eachb`, `fold`, `foldb`, `scan`, or `scanb` instead.");
-        self.diagnostics.push(diag);
-        Err(())
       }
       TokenKind::Hole(name) => {
         self.advance();

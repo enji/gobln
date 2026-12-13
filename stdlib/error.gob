@@ -6,9 +6,11 @@
 //   Result.or_fail(res: Result[T, E]) -> T with(Failed[E])
 //   Result.get_or[T, E](res: Result[T, E], default: T) -> T
 //   Result.get_or_else[T, E](res: Result[T, E], fallback: fn(E) -> T) -> T
+//   Result.and_then[T, U, E](res: Result[T, E], f: fn(T) -> Result[U, E]) -> Result[U, E]
 //   Option.ok_or(opt: Option[T], err: E) -> Result[T, E]
 //   Option.get_or[T](opt: Option[T], default: T) -> T
 //   Option.get_or_else[T](opt: Option[T], fallback: fn() -> T) -> T
+//   Option.and_then[T, U](opt: Option[T], f: fn(T) -> Option[U]) -> Option[U]
 //   expr? (postfix propagate for `Result[T, E]` -> `T with(Failed[E])`)
 //   context(message: String, || { ... }) -> T with(Failed[Error])
 //   catch(|| { ... }) -> Result[T, E]
@@ -45,6 +47,22 @@ builtin fn get_or[C, T](x: C, default: T) -> T;
 /// assert_eq(err_s |> get_or_else(|e| len(e)), 4usize);
 /// ```
 builtin fn get_or_else[C, F, T](x: C, fallback: F) -> T;
+
+/// Chains a fallible or optional computation on `Option[T]` or `Result[T, E]`.
+///
+/// # Notes
+/// Dispatches statically to `Option.and_then(opt, |v| ...)` or `Result.and_then(res, |v| ...)`.
+/// Short-circuits without calling `f` on `None` or `Err(e)`.
+///
+/// # Examples
+/// ```gobln
+/// let doubled = Some(21) |> and_then(|x| Some(x * 2)) |> get_or(0);
+/// assert_eq(doubled, 42);
+/// let ok_r: Result[i64, String] = Ok(10);
+/// let chained = ok_r |> and_then(|x| Ok(x + 5)) |> get_or(0);
+/// assert_eq(chained, 15);
+/// ```
+builtin fn and_then[C, F, R](x: C, f: F) -> R;
 
 /// Constructs a plain `Error` with no underlying cause.
 fn error_new(message: String) -> Error {

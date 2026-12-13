@@ -366,6 +366,22 @@ impl<'a> TypeChecker<'a> {
         self.zonk_expr(res, reported);
         self.zonk_lambda(fallback, reported);
       }
+      TypedExprKind::OptionAndThen { opt, f, out_ty } => {
+        self.zonk_ty(out_ty, reported);
+        self.zonk_expr(opt, reported);
+        self.zonk_lambda(f, reported);
+      }
+      TypedExprKind::ResultAndThen {
+        res,
+        f,
+        out_ok_ty,
+        err_ty,
+      } => {
+        self.zonk_ty(out_ok_ty, reported);
+        self.zonk_ty(err_ty, reported);
+        self.zonk_expr(res, reported);
+        self.zonk_lambda(f, reported);
+      }
       TypedExprKind::FailedRaise { err: operand, err_ty } => {
         self.zonk_ty(err_ty, reported);
         self.zonk_expr(operand, reported);

@@ -2,7 +2,7 @@
 
 // Intrinsic operations:
 //   Vec.new[T]() / Vec.new()                 -> Vec[T]        (prefer `[]` / `let xs: Vec[T] = [];`)
-//   len(v) / Vec.len(v)                      -> usize         (via prelude `Len` trait)
+//   len(v) / Vec.len(v)                      -> usize         (type-directed prelude dispatch)
 //   Vec.get(v, idx: usize)                   -> Option[T]
 //   Vec.push(v, elem)                        -> Vec[T]        (FBIP in-place when rc == 1)
 //   Vec.set(v, idx: usize, elem)             -> Vec[T]        (FBIP in-place when rc == 1)

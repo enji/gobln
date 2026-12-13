@@ -5,13 +5,13 @@ This specification defines the single-source-of-truth rules for documenting the 
 ## 1. Source of Truth & Module Layout (`stdlib/**/*.gob`)
 
 ### 1.1 Builtin Stubs (`builtin fn`)
-- Functions implemented in the compiler or Rust runtime are declared as bodyless stubs inside `stdlib/**/*.gob`:
+- Functions implemented in the compiler or Rust runtime are declared as bodyless stubs inside `stdlib/**/*.gob` (type-directed prelude operations use unconstrained generic receiver parameters such as `C`, while closed built-in trait bounds use `Eq`, `Ord`, `Hash`, `Show`, `Numeric`):
   ```gobln
-  builtin fn fold[T, A, C: Iterable[T]](xs: C, init: A, f: fn(A, T) -> A) -> A;
+  builtin fn fold[T, A, C](xs: C, init: A, f: fn(A, T) -> A) -> A;
   ```
 - **Restriction:** `builtin fn` is valid **only** when parsing files under `stdlib/`. Using `builtin fn` in user code is a compile error (`E0109_FORBIDDEN_CONSTRUCT`). `builtin` is contextual (only special when immediately followed by `fn` at item level), so it remains valid as a local identifier.
 - **Namespace mapping:** File paths under `stdlib/` (or `stdlib/std/`) determine canonical module paths (`stdlib/iter.gob` → `std.iter`, `stdlib/collections.gob` → `std.collections`).
-- **Visibility:** Every top-level declaration (`fn`, `builtin fn`, `type`, `enum`, `trait`, `effect`, effect alias) whose name does **not** start with `_` is public API and documented.
+- **Visibility:** Every top-level declaration (`fn`, `builtin fn`, `type`, `enum`, `effect`, effect alias) whose name does **not** start with `_` is public API and documented. (User `trait` and `impl` declarations do not exist; `gob doc` documents the closed built-in traits `Eq`, `Ord`, `Hash`, `Show`, `Numeric` and derive-only markers `Discriminant`, `CRepr` in a dedicated `## Built-in Traits` section.)
 
 ### 1.2 Prelude via `stdlib/prelude.gob`
 - `stdlib/prelude.gob` (or `stdlib/std/prelude.gob`) declares the exact set of symbols automatically brought into scope for every Gobln module via `use std.*` re-exports.
@@ -20,7 +20,7 @@ This specification defines the single-source-of-truth rules for documenting the 
 ### 1.3 Rustdoc-Style Comments
 - `//!` as a contiguous block at the top of a file documents the module (`Program.doc: Option[String]`).
 - `///` as contiguous lines immediately preceding a declaration (no blank lines in between) documents that item (`doc: Option[String]`).
-- Detached or misplaced `///` / `//!` comments (separated by a blank line, before `use`/`impl`/`test`, at EOF, inside function/`impl` blocks, or dangling inside `trait`/`effect`) are syntax errors (`E0112_MISPLACED_DOC_COMMENT`).
+- Detached or misplaced `///` / `//!` comments (separated by a blank line, before `use`/`test`, at EOF, inside function blocks, or dangling inside `effect`) are syntax errors (`E0112_MISPLACED_DOC_COMMENT`).
 - **First-line summary rule:** The first non-empty line of every `///` block must be a single concise sentence (at most 80 characters). It is reused directly as the inline summary in `doc/ai/stdlib.md`.
 - **Allowed Markdown headings:** Within `///` blocks (outside fenced code blocks), only the following level-1 headings are permitted (enforced by `gob doc --check`):
   - `# Complexity`
@@ -38,7 +38,7 @@ This specification defines the single-source-of-truth rules for documenting the 
 ///
 /// # Complexity
 /// `O(1)`.
-builtin fn len[C: Len](xs: C) -> usize;
+builtin fn len[C](xs: C) -> usize;
 
 /// Folds `xs` from left to right starting from `init`.
 ///
@@ -47,7 +47,7 @@ builtin fn len[C: Len](xs: C) -> usize;
 /// let total = fold([1, 2, 3, 4], 0, |acc, x| acc + x);
 /// assert_eq(total, 10);
 /// ```
-builtin fn fold[T, A, C: Iterable[T]](xs: C, init: A, f: fn(A, T) -> A) -> A;
+builtin fn fold[T, A, C](xs: C, init: A, f: fn(A, T) -> A) -> A;
 ```
 
 ## 2. Typechecker Synchronization Check (Strategy B)
@@ -71,7 +71,7 @@ The checker parses all `stdlib/**/*.gob` files, collects every `builtin fn` sign
 
 | Command | Output / Behavior |
 |---|---|
-| `gob doc` (default: `--format ai-md -o doc/ai/stdlib.md`) | Generates the compact AI reference (canonical signatures + 1st-line summaries; marks Prelude items from `stdlib/prelude.gob`). Synced to `templates/project/doc/ai/gobln-stdlib.md` via `rake docs:sync_templates`. |
+| `gob doc` (default: `--format ai-md -o doc/ai/stdlib.md`) | Generates the compact AI reference (Prelude overview, `## Built-in Traits` summary, canonical signatures + 1st-line summaries; marks Prelude items from `stdlib/prelude.gob`). Synced to `templates/project/doc/ai/gobln-stdlib.md` via `rake docs:sync_templates`. |
 | `gob doc --format md -o docs/api/stdlib` | Generates full human-readable Markdown per module (`std.<mod>.md` + `index.md`, with full `///` Markdown bodies). |
 | `gob doc --test` | Extracts all ` ```gobln ` blocks from `///` comments, hoists `use` statements to top-level, wraps the body in `fn main() with(Io)`, and compiles + runs them on the WASI target. |
 | `gob doc --check` | Runs all quality, sync, doctest, and drift gates without modifying any files (exits `0` on success, non-zero on failure; supports `--error-format=json` and `--stdlib-dir <dir>`). |

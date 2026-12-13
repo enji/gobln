@@ -7,16 +7,28 @@
 ## Prelude
 
 - `std.async`: `Async`
-- `std.error`: `Error`, `get_or`, `get_or_else`
+- `std.error`: `Error`, `and_then`, `get_or`, `get_or_else`
 - `std.io`: `Clock`, `Console`, `DirEntry`, `Fs`, `Io`, `IoError`, `file_name`, `path`
 - `std.iter`: `all`, `any`, `collect`, `converge`, `count`, `drop`, `drop_while`, `each`, `eachb`, `event_loop`, `filter`, `filter_map`, `find`, `fold`, `foldb`, `is_empty`, `len`, `map`, `max`, `min`, `product`, `rev`, `saturating_sub`, `scan`, `scanb`, `skip_while`, `sum`, `take`, `take_while`, `windows`, `zip_with_index`
 - `std.shell`: `Shell`
+- `std.string`: `to_string`
 - `std.system`: `System`
 - `std.testing`: `assert`, `assert_eq`
 
+## Built-in Traits
+
+Gobln has a closed set of first-order built-in traits (no user `trait` or `impl` blocks; use `derive(...)` on `type`/`enum` and module-qualified functions + `|>` pipelines for custom operations):
+
+- `Eq` — total equality (`==`, `!=`, `Eq.eq`); derivable via `derive(Eq)`.
+- `Ord` — total ordering (`<`, `<=`, `>`, `>=`, `Ord.cmp`, `Ord.max`, `Ord.min`, requires `Eq`); derivable via `derive(Ord)`.
+- `Hash` — deterministic hashing for `Map[K, V]` / `Set[T]` keys (`Hash.hash`, requires `Eq`); derivable via `derive(Hash)`.
+- `Show` — string formatting via `to_string(x)` and string interpolation `"{x}"`; derivable via `derive(Show)`.
+- `Numeric` — built-in numeric primitives only (`i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `usize`, `f32`, `f64`).
+- Derive-only markers (not generic bounds): `derive(Discriminant)` on `enum`, `derive(CRepr)` on `type` records.
+
 ## `std.array`
 
-Fixed-size inline stack arrays (`Array[T, N]`, implements `Len`).
+Fixed-size inline stack arrays (`Array[T, N]`, supported by prelude `len` / `is_empty`).
 
 - `fn array_is_empty_len(n: usize) -> bool` — Returns `true` when an array length `n` is zero.
 
@@ -41,6 +53,7 @@ Structured error values and zero-cost `Failed[E]` / `Result[T, E]` interop.
 - `type Error = (message: String, cause: Option[String]) derive(Eq, Show)` *(prelude)* — Standard structured error type used when unifying `Failed[E]` via `context`.
 - `fn get_or[C, T](x: C, default: T) -> T` *(prelude)* — Extracts `Option[T]` / `Result[T, E]` or returns `default`.
 - `fn get_or_else[C, F, T](x: C, fallback: F) -> T` *(prelude)* — Extracts `Option[T]` / `Result[T, E]` or lazily evaluates `fallback`.
+- `fn and_then[C, F, R](x: C, f: F) -> R` *(prelude)* — Chains a fallible or optional computation on `Option[T]` or `Result[T, E]`.
 - `fn error_new(message: String) -> Error` — Constructs a plain `Error` with no underlying cause.
 - `fn error_with_cause(message: String, cause: String) -> Error` — Constructs an `Error` with a formatted underlying cause string.
 
@@ -87,35 +100,35 @@ Direct-style I/O effects backed by WASI Preview 1 and native runtime bindings.
 
 Bounded collection traversals, fusible pipeline transformers, and loop primitives.
 
-- `fn len[C: Len](xs: C) -> usize` *(prelude)* — Returns the number of elements in `xs`.
-- `fn is_empty[C: Len](xs: C) -> bool` *(prelude)* — Returns `true` if `xs` contains zero elements.
+- `fn len[C](xs: C) -> usize` *(prelude)* — Returns the number of elements in `xs`.
+- `fn is_empty[C](xs: C) -> bool` *(prelude)* — Returns `true` if `xs` contains zero elements.
 - `fn saturating_sub[T: Numeric](a: T, b: T) -> T` *(prelude)* — Computes `a - b`, saturating at the numeric lower bound instead of trapping.
-- `fn map[T, U, C: Iterable[T]](xs: C, f: fn(T) -> U) -> Vec[U]` *(prelude)* — Transforms every element of `xs` with `f` (fuses into a single-pass loop).
-- `fn filter[T, C: Iterable[T]](xs: C, pred: fn(T) -> bool) -> Vec[T]` *(prelude)* — Keeps only elements of `xs` for which `pred` returns `true`.
-- `fn filter_map[T, U, C: Iterable[T]](xs: C, f: fn(T) -> Option[U]) -> Vec[U]` *(prelude)* — Maps each element to `Option[U]` and keeps only the `Some` values.
-- `fn zip_with_index[T, C: Iterable[T]](xs: C) -> Vec[(T, usize)]` *(prelude)* — Pairs every element of `xs` with its zero-based `usize` index.
-- `fn windows[T, C: Iterable[T]](xs: C, size: usize) -> Vec[Slice[T]]` *(prelude)* — Produces contiguous overlapping slices of length `size` over `xs`.
-- `fn take[T, C: Iterable[T]](xs: C, n: usize) -> Vec[T]` *(prelude)* — Takes at most the first `n` elements of `xs` (bounds unbounded `a..` ranges).
-- `fn drop[T, C: Iterable[T]](xs: C, n: usize) -> Vec[T]` *(prelude)* — Skips the first `n` elements of `xs` and yields the remainder.
-- `fn take_while[T, C: Iterable[T]](xs: C, pred: fn(T) -> bool) -> Vec[T]` *(prelude)* — Yields elements from `xs` while `pred` holds, then stops immediately.
-- `fn drop_while[T, C: Iterable[T]](xs: C, pred: fn(T) -> bool) -> Vec[T]` *(prelude)* — Skips leading elements of `xs` while `pred` holds, then yields the rest.
-- `fn skip_while[T, C: Iterable[T]](xs: C, pred: fn(T) -> bool) -> Vec[T]` *(prelude)* — Alias for `drop_while`: skips leading elements while `pred` holds.
-- `fn rev[T, C: Iterable[T]](xs: C) -> Vec[T]` *(prelude)* — Reverses a bounded iterable `xs` (rejects unbounded `RangeFrom`).
-- `fn each[T, C: Iterable[T]](xs: C, f: fn(T) -> ())` *(prelude)* — Runs side-effecting callback `f` once for each element of `xs`.
-- `fn eachb[T, C: Iterable[T]](xs: C, f: fn(T) -> Step[()])` *(prelude)* — Runs callback `f` over `xs` with early termination via `Step.Stop(())`.
-- `fn fold[T, A, C: Iterable[T]](xs: C, init: A, f: fn(A, T) -> A) -> A` *(prelude)* — Folds `xs` from left to right starting from `init`.
-- `fn foldb[T, A, C: Iterable[T]](xs: C, init: A, f: fn(A, T) -> Step[A]) -> A` *(prelude)* — Folds `xs` with early exit when `f` returns `Step.Stop(acc)`.
-- `fn scan[T, S, C: Iterable[T]](xs: C, init: S, f: fn(S, T) -> S) -> Vec[S]` *(prelude)* — Like `fold`, returning a `Vec` of every intermediate accumulator state.
-- `fn scanb[T, S, C: Iterable[T]](xs: C, init: S, f: fn(S, T) -> Step[S]) -> Vec[S]` *(prelude)* — Like `scan`, terminating early when `f` returns `Step.Stop(state)`.
-- `fn collect[T, C: Iterable[T]](xs: C) -> Vec[T]` *(prelude)* — Materializes an iterable pipeline into a `Vec[T]`.
-- `fn sum[T: Numeric, C: Iterable[T]](xs: C) -> T` *(prelude)* — Sums all numeric elements of `xs` (`0` on empty; traps on integer overflow).
-- `fn product[T: Numeric, C: Iterable[T]](xs: C) -> T` *(prelude)* — Multiplies all numeric elements of `xs` (`1` on empty; traps on overflow).
-- `fn max[T: Ord, C: Iterable[T]](xs: C) -> Option[T]` *(prelude)* — Returns the maximum element of `xs`, or `Option.None` if empty.
-- `fn min[T: Ord, C: Iterable[T]](xs: C) -> Option[T]` *(prelude)* — Returns the minimum element of `xs`, or `Option.None` if empty.
-- `fn count[T, C: Iterable[T]](xs: C) -> usize` *(prelude)* — Counts the number of elements produced by `xs`.
-- `fn find[T, C: Iterable[T]](xs: C, pred: fn(T) -> bool) -> Option[T]` *(prelude)* — Returns the first element of `xs` matching `pred`, or `Option.None`.
-- `fn any[T, C: Iterable[T]](xs: C, pred: fn(T) -> bool) -> bool` *(prelude)* — Returns `true` if any element of `xs` satisfies `pred` (short-circuits).
-- `fn all[T, C: Iterable[T]](xs: C, pred: fn(T) -> bool) -> bool` *(prelude)* — Returns `true` if every element of `xs` satisfies `pred` (short-circuits).
+- `fn map[T, U, C](xs: C, f: fn(T) -> U) -> Vec[U]` *(prelude)* — Transforms every element of `xs` with `f` (fuses into a single-pass loop).
+- `fn filter[T, C](xs: C, pred: fn(T) -> bool) -> Vec[T]` *(prelude)* — Keeps only elements of `xs` for which `pred` returns `true`.
+- `fn filter_map[T, U, C](xs: C, f: fn(T) -> Option[U]) -> Vec[U]` *(prelude)* — Maps each element to `Option[U]` and keeps only the `Some` values.
+- `fn zip_with_index[T, C](xs: C) -> Vec[(T, usize)]` *(prelude)* — Pairs every element of `xs` with its zero-based `usize` index.
+- `fn windows[T, C](xs: C, size: usize) -> Vec[Slice[T]]` *(prelude)* — Produces contiguous overlapping slices of length `size` over `xs`.
+- `fn take[T, C](xs: C, n: usize) -> Vec[T]` *(prelude)* — Takes at most the first `n` elements of `xs` (bounds unbounded `a..` ranges).
+- `fn drop[T, C](xs: C, n: usize) -> Vec[T]` *(prelude)* — Skips the first `n` elements of `xs` and yields the remainder.
+- `fn take_while[T, C](xs: C, pred: fn(T) -> bool) -> Vec[T]` *(prelude)* — Yields elements from `xs` while `pred` holds, then stops immediately.
+- `fn drop_while[T, C](xs: C, pred: fn(T) -> bool) -> Vec[T]` *(prelude)* — Skips leading elements of `xs` while `pred` holds, then yields the rest.
+- `fn skip_while[T, C](xs: C, pred: fn(T) -> bool) -> Vec[T]` *(prelude)* — Alias for `drop_while`: skips leading elements while `pred` holds.
+- `fn rev[T, C](xs: C) -> Vec[T]` *(prelude)* — Reverses a bounded iterable `xs` (rejects unbounded `RangeFrom`).
+- `fn each[T, C](xs: C, f: fn(T) -> ())` *(prelude)* — Runs side-effecting callback `f` once for each element of `xs`.
+- `fn eachb[T, C](xs: C, f: fn(T) -> Step[()])` *(prelude)* — Runs callback `f` over `xs` with early termination via `Step.Stop(())`.
+- `fn fold[T, A, C](xs: C, init: A, f: fn(A, T) -> A) -> A` *(prelude)* — Folds `xs` from left to right starting from `init`.
+- `fn foldb[T, A, C](xs: C, init: A, f: fn(A, T) -> Step[A]) -> A` *(prelude)* — Folds `xs` with early exit when `f` returns `Step.Stop(acc)`.
+- `fn scan[T, S, C](xs: C, init: S, f: fn(S, T) -> S) -> Vec[S]` *(prelude)* — Like `fold`, returning a `Vec` of every intermediate accumulator state.
+- `fn scanb[T, S, C](xs: C, init: S, f: fn(S, T) -> Step[S]) -> Vec[S]` *(prelude)* — Like `scan`, terminating early when `f` returns `Step.Stop(state)`.
+- `fn collect[T, C](xs: C) -> Vec[T]` *(prelude)* — Materializes an iterable pipeline into a target collection.
+- `fn sum[T: Numeric, C](xs: C) -> T` *(prelude)* — Sums all numeric elements of `xs` (`0` on empty; traps on integer overflow).
+- `fn product[T: Numeric, C](xs: C) -> T` *(prelude)* — Multiplies all numeric elements of `xs` (`1` on empty; traps on overflow).
+- `fn max[T: Ord, C](xs: C) -> Option[T]` *(prelude)* — Returns the maximum element of `xs`, or `Option.None` if empty.
+- `fn min[T: Ord, C](xs: C) -> Option[T]` *(prelude)* — Returns the minimum element of `xs`, or `Option.None` if empty.
+- `fn count[T, C](xs: C) -> usize` *(prelude)* — Counts the number of elements produced by `xs`.
+- `fn find[T, C](xs: C, pred: fn(T) -> bool) -> Option[T]` *(prelude)* — Returns the first element of `xs` matching `pred`, or `Option.None`.
+- `fn any[T, C](xs: C, pred: fn(T) -> bool) -> bool` *(prelude)* — Returns `true` if any element of `xs` satisfies `pred` (short-circuits).
+- `fn all[T, C](xs: C, pred: fn(T) -> bool) -> bool` *(prelude)* — Returns `true` if every element of `xs` satisfies `pred` (short-circuits).
 - `fn converge[S](init: S, max_steps: i64, f: fn(S) -> Step[S]) -> Option[S]` *(prelude)* — Iterates `f` from `init` for at most `max_steps` until `Step.Stop(s)`.
 - `fn event_loop[S](init: S, f: fn(S) -> Step[S]) -> S with(Diverge)` *(prelude)* — Repeats `f` until `Step.Stop(s)`, requiring the `Diverge` effect.
 - `fn range_sum(start: i64, end: i64) -> i64` — Sums the half-open integer range `start..end`.
@@ -133,6 +146,7 @@ Direct-style subprocess execution without implicit shell string interpolation.
 
 UTF-8 immutable FBIP strings (`rc == 1` mutates in-place in `O(N)`).
 
+- `fn to_string[T: Show](x: T) -> String` *(prelude)* — Formats any value implementing built-in `Show` into a `String`.
 - `fn string_is_empty(s: String) -> bool` — Returns `true` if `s` has zero UTF-8 bytes.
 - `fn string_join(xs: Vec[String], sep: String) -> String` — Joins a `Vec[String]` using FBIP in-place `String.append`.
 

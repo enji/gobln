@@ -65,7 +65,6 @@ pub enum DocItemKind {
   BuiltinFn,
   Type,
   Enum,
-  Trait,
   Effect,
   EffectAlias,
 }
@@ -77,13 +76,12 @@ impl DocItemKind {
       Self::BuiltinFn => "builtin fn",
       Self::Type => "type",
       Self::Enum => "enum",
-      Self::Trait => "trait",
       Self::Effect | Self::EffectAlias => "effect",
     }
   }
 }
 
-/// An effect operation or trait method listed under its parent declaration.
+/// An effect operation listed under its parent declaration.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DocMember {
   pub name: String,
@@ -98,7 +96,7 @@ pub struct DocMember {
 pub struct DocItem {
   pub kind: DocItemKind,
   pub name: String,
-  /// Canonical declaration signature without the keyword (e.g. `len[C: Len](xs: C) -> usize`).
+  /// Canonical declaration signature without the keyword (e.g. `len[C](xs: C) -> usize`).
   pub signature: String,
   pub doc: Option<String>,
   pub members: Vec<DocMember>,
@@ -323,15 +321,6 @@ pub fn extract_stdlib(root: &str, files: &[SourceFile]) -> Result<Stdlib, Vec<Di
           span: e.span,
           prelude: false,
         }),
-        Item::Trait(t) => Some(DocItem {
-          kind: DocItemKind::Trait,
-          name: t.name.clone(),
-          signature: format!("{}{}", t.name, render_generics(&t.type_params)),
-          doc: t.doc.clone(),
-          members: t.methods.iter().map(member_of).collect(),
-          span: t.span,
-          prelude: false,
-        }),
         Item::Effect(e) => Some(DocItem {
           kind: DocItemKind::Effect,
           name: e.name.clone(),
@@ -354,7 +343,7 @@ pub fn extract_stdlib(root: &str, files: &[SourceFile]) -> Result<Stdlib, Vec<Di
           span: a.span,
           prelude: false,
         }),
-        Item::Use(_) | Item::Impl(_) | Item::Extern(_) | Item::Test(_) => None,
+        Item::Use(_) | Item::Extern(_) | Item::Test(_) => None,
       };
       if let Some(it) = extracted
         && is_public(&it.name)
@@ -758,7 +747,7 @@ fn good_fn(x: i64) -> i64 {{
       BuiltinFnSpec {
         module: "std.iter",
         name: "fold",
-        signature: "fold[T, A, C: Iterable[T]](xs: C, init: A, f: fn(A, T) -> A) -> A",
+        signature: "fold[T, A, C](xs: C, init: A, f: fn(A, T) -> A) -> A",
       },
       BuiltinFnSpec {
         module: "std.iter",
@@ -778,7 +767,7 @@ fn good_fn(x: i64) -> i64 {{
       r#"//! Iter.
 
 /// Folds left.
-builtin fn fold[Elem, Acc, Coll: Iterable[Elem]](xs: Coll, init: Acc, f: fn(Acc, Elem) -> Acc) -> Acc;
+builtin fn fold[Elem, Acc, Coll](xs: Coll, init: Acc, f: fn(Acc, Elem) -> Acc) -> Acc;
 
 /// Runs loop.
 builtin fn event_loop[State](init: State, f: fn(State) -> Step[State]) -> State with(Diverge);
@@ -795,7 +784,7 @@ builtin fn missing_one(x: i64) -> i64;
       r#"//! Iter.
 
 /// Wrong parameter type and arity.
-builtin fn fold[T, A, C: Iterable[T]](xs: C, init: A) -> A;
+builtin fn fold[T, A, C](xs: C, init: A) -> A;
 
 /// Missing Diverge effect.
 builtin fn event_loop[S](init: S, f: fn(S) -> Step[S]) -> S;

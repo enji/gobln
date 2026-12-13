@@ -707,8 +707,10 @@ impl<'a> TypeChecker<'a> {
       }
     }
 
-    // 2c. `Option.get_or`, `Option.get_or_else`, `Result.get_or`, `Result.get_or_else`,
-    //     and unqualified prelude `get_or` / `get_or_else` (cleanly isolated static dispatch).
+    // 2c. Type-directed static dispatch for `Option` / `Result` combinators:
+    //     `Option.get_or`, `Option.get_or_else`, `Option.and_then`,
+    //     `Result.get_or`, `Result.get_or_else`, `Result.and_then`,
+    //     and unqualified prelude `get_or`, `get_or_else`, `and_then`.
     if let Some(res) = self.try_check_get_or_dispatch(fn_name, type_args, args, expected, span) {
       return Some(res);
     }
@@ -2386,6 +2388,10 @@ impl<'a> TypeChecker<'a> {
     expected: Option<&Ty>,
     span: Span,
   ) -> Option<TypedExpr> {
+    if matches!(fn_name, "Option.and_then" | "Result.and_then" | "and_then") {
+      return Some(self.check_and_then_dispatch(fn_name, type_args, args, expected, span));
+    }
+
     let is_else = match fn_name {
       "Option.get_or" | "Result.get_or" | "get_or" => false,
       "Option.get_or_else" | "Result.get_or_else" | "get_or_else" => true,
@@ -2762,6 +2768,309 @@ impl<'a> TypeChecker<'a> {
         },
         ty: final_ok,
         span,
+      }
+    }
+  }
+
+  fn check_and_then_dispatch(
+    &mut self,
+    fn_name: &str,
+    type_args: &[TypeExpr],
+    args: &[Expr],
+    expected: Option<&Ty>,
+    span: Span,
+  ) -> TypedExpr {
+    if args.len() != 2 {
+      self.diagnostics.push(
+        self
+          .diag(
+            E0206_ARITY_MISMATCH,
+            format!("`{fn_name}` expects 2 arguments (container, callback), found {}", args.len()),
+            span,
+          )
+          .with_expected("2")
+          .with_actual(args.len().to_string()),
+      );
+      return TypedExpr {
+        kind: TypedExprKind::Error,
+        ty: Ty::Error,
+        span,
+      };
+    }
+    if !type_args.is_empty() && fn_name == "and_then" {
+      self.diagnostics.push(
+        self
+          .diag(
+            E0206_ARITY_MISMATCH,
+            "unqualified `and_then` infers types from its arguments".to_string(),
+            span,
+          )
+          .with_expected("0")
+          .with_actual(type_args.len().to_string()),
+      );
+    }
+
+    let mut typed_first = self.check_expr(&args[0], None);
+    let resolved_first = self.resolve_ty(&typed_first.ty);
+    match (fn_name, resolved_first) {
+      ("Option.and_then" | "and_then", Ty::Option(inner)) => {
+        self.finish_option_and_then(fn_name, &mut typed_first, *inner, args, expected, span)
+      }
+      ("Result.and_then" | "and_then", Ty::Result(ok, err)) => {
+        self.finish_result_and_then(fn_name, &mut typed_first, *ok, *err, args, expected, span)
+      }
+      (_, Ty::Error) => TypedExpr {
+        kind: TypedExprKind::Error,
+        ty: Ty::Error,
+        span,
+      },
+      ("Option.and_then", other) => {
+        self.diagnostics.push(
+          self
+            .diag(
+              E0202_TYPE_MISMATCH,
+              format!("`Option.and_then` expects `Option[T]` as first argument, found `{}`", self.ty_str(&other)),
+              typed_first.span,
+            )
+            .with_expected("Option[T]")
+            .with_actual(self.ty_str(&other)),
+        );
+        TypedExpr {
+          kind: TypedExprKind::Error,
+          ty: Ty::Error,
+          span,
+        }
+      }
+      ("Result.and_then", other) => {
+        self.diagnostics.push(
+          self
+            .diag(
+              E0202_TYPE_MISMATCH,
+              format!(
+                "`Result.and_then` expects `Result[T, E]` as first argument, found `{}`",
+                self.ty_str(&other)
+              ),
+              typed_first.span,
+            )
+            .with_expected("Result[T, E]")
+            .with_actual(self.ty_str(&other)),
+        );
+        TypedExpr {
+          kind: TypedExprKind::Error,
+          ty: Ty::Error,
+          span,
+        }
+      }
+      (_, other) => {
+        self.diagnostics.push(
+          self
+            .diag(
+              E0202_TYPE_MISMATCH,
+              format!(
+                "`and_then` expects `Option[T]` or `Result[T, E]` as first argument, found `{}`",
+                self.ty_str(&other)
+              ),
+              typed_first.span,
+            )
+            .with_expected("Option[T] or Result[T, E]")
+            .with_actual(self.ty_str(&other)),
+        );
+        TypedExpr {
+          kind: TypedExprKind::Error,
+          ty: Ty::Error,
+          span,
+        }
+      }
+    }
+  }
+
+  fn finish_option_and_then(
+    &mut self,
+    fn_name: &str,
+    typed_opt: &mut TypedExpr,
+    inner: Ty,
+    args: &[Expr],
+    expected: Option<&Ty>,
+    span: Span,
+  ) -> TypedExpr {
+    let mut inner_res = self.resolve_ty(&inner);
+    let exp_ret = expected.filter(|t| matches!(t, Ty::Option(_)));
+    let Some(mut f) = self.resolve_traversal_callback(args, 1, vec![inner_res.clone()], exp_ret, false, fn_name, span) else {
+      return TypedExpr {
+        kind: TypedExprKind::Error,
+        ty: Ty::Error,
+        span,
+      };
+    };
+    if inner_res == Ty::Unknown {
+      inner_res = f
+        .params
+        .first()
+        .map(|(_, t)| self.resolve_ty(t))
+        .filter(|t| !matches!(t, Ty::Unknown | Ty::Error))
+        .unwrap_or(Ty::Unit);
+      if let Some((_, pty)) = f.params.first_mut()
+        && *pty == Ty::Unknown
+      {
+        *pty = inner_res.clone();
+      }
+      typed_opt.ty = Ty::Option(Box::new(inner_res));
+    }
+    let body_ty = self.resolve_ty(&f.body.ty);
+    match body_ty {
+      Ty::Option(out_inner) => {
+        let mut out_ty = self.resolve_ty(&out_inner);
+        if out_ty == Ty::Unknown
+          && let Some(Ty::Option(exp_inner)) = expected
+        {
+          out_ty = self.resolve_ty(exp_inner);
+          f.body.ty = Ty::Option(Box::new(out_ty.clone()));
+          if let Some(tail) = f.body.tail.as_mut()
+            && matches!(tail.ty, Ty::Option(_))
+          {
+            tail.ty = Ty::Option(Box::new(out_ty.clone()));
+          }
+        }
+        TypedExpr {
+          kind: TypedExprKind::OptionAndThen {
+            opt: Box::new(typed_opt.clone()),
+            f: Box::new(f),
+            out_ty: out_ty.clone(),
+          },
+          ty: Ty::Option(Box::new(out_ty)),
+          span,
+        }
+      }
+      Ty::Error => TypedExpr {
+        kind: TypedExprKind::Error,
+        ty: Ty::Error,
+        span,
+      },
+      other => {
+        self.diagnostics.push(
+          self
+            .diag(
+              E0202_TYPE_MISMATCH,
+              format!("`{fn_name}` callback must return `Option[U]`, found `{}`", self.ty_str(&other)),
+              f.body.span,
+            )
+            .with_expected("Option[U]")
+            .with_actual(self.ty_str(&other)),
+        );
+        TypedExpr {
+          kind: TypedExprKind::Error,
+          ty: Ty::Error,
+          span,
+        }
+      }
+    }
+  }
+
+  fn finish_result_and_then(
+    &mut self,
+    fn_name: &str,
+    typed_res: &mut TypedExpr,
+    ok: Ty,
+    err: Ty,
+    args: &[Expr],
+    expected: Option<&Ty>,
+    span: Span,
+  ) -> TypedExpr {
+    let mut ok_res = self.resolve_ty(&ok);
+    let mut err_res = self.resolve_ty(&err);
+    let exp_ret = match expected {
+      Some(Ty::Result(eok, eerr)) => Some(Ty::Result(eok.clone(), eerr.clone())),
+      _ if err_res != Ty::Unknown && err_res != Ty::Error => {
+        Some(Ty::Result(Box::new(Ty::Unknown), Box::new(err_res.clone())))
+      }
+      _ => None,
+    };
+    let Some(mut f) =
+      self.resolve_traversal_callback(args, 1, vec![ok_res.clone()], exp_ret.as_ref(), false, fn_name, span)
+    else {
+      return TypedExpr {
+        kind: TypedExprKind::Error,
+        ty: Ty::Error,
+        span,
+      };
+    };
+    if ok_res == Ty::Unknown {
+      ok_res = f
+        .params
+        .first()
+        .map(|(_, t)| self.resolve_ty(t))
+        .filter(|t| !matches!(t, Ty::Unknown | Ty::Error))
+        .unwrap_or(Ty::Unit);
+      if let Some((_, pty)) = f.params.first_mut()
+        && *pty == Ty::Unknown
+      {
+        *pty = ok_res.clone();
+      }
+    }
+    let body_ty = self.resolve_ty(&f.body.ty);
+    match body_ty {
+      Ty::Result(out_ok, f_err) => {
+        let mut out_ok_ty = self.resolve_ty(&out_ok);
+        let f_err_res = self.resolve_ty(&f_err);
+        if err_res == Ty::Unknown && f_err_res != Ty::Unknown {
+          err_res = f_err_res.clone();
+        } else if err_res != Ty::Unknown && f_err_res != Ty::Unknown {
+          self.expect_ty_match(&err_res, &f_err_res, f.body.span, &format!("`{fn_name}` callback error type"));
+        }
+        if err_res == Ty::Unknown {
+          err_res = match expected {
+            Some(Ty::Result(_, eerr)) if !matches!(**eerr, Ty::Unknown | Ty::Error) => self.resolve_ty(eerr),
+            _ => Ty::Unit,
+          };
+        }
+        if out_ok_ty == Ty::Unknown
+          && let Some(Ty::Result(eok, _)) = expected
+        {
+          out_ok_ty = self.resolve_ty(eok);
+        }
+        typed_res.ty = Ty::Result(Box::new(ok_res), Box::new(err_res.clone()));
+        let full_out = Ty::Result(Box::new(out_ok_ty.clone()), Box::new(err_res.clone()));
+        f.body.ty = full_out.clone();
+        if let Some(tail) = f.body.tail.as_mut()
+          && matches!(tail.ty, Ty::Result(_, _))
+        {
+          tail.ty = full_out.clone();
+        }
+        TypedExpr {
+          kind: TypedExprKind::ResultAndThen {
+            res: Box::new(typed_res.clone()),
+            f: Box::new(f),
+            out_ok_ty,
+            err_ty: err_res,
+          },
+          ty: full_out,
+          span,
+        }
+      }
+      Ty::Error => TypedExpr {
+        kind: TypedExprKind::Error,
+        ty: Ty::Error,
+        span,
+      },
+      other => {
+        self.diagnostics.push(
+          self
+            .diag(
+              E0202_TYPE_MISMATCH,
+              format!(
+                "`{fn_name}` callback must return `Result[U, E]`, found `{}`",
+                self.ty_str(&other)
+              ),
+              f.body.span,
+            )
+            .with_expected("Result[U, E]")
+            .with_actual(self.ty_str(&other)),
+        );
+        TypedExpr {
+          kind: TypedExprKind::Error,
+          ty: Ty::Error,
+          span,
+        }
       }
     }
   }

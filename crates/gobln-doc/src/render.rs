@@ -67,7 +67,7 @@ pub(crate) fn render_bound_with(b: &TraitBound, subst: &Subst) -> String {
   }
 }
 
-/// Renders generic parameters (`[T: Eq + Show, C: Iterable[T]]`), or `""` when there are none.
+/// Renders generic parameters (`[T: Eq + Show, U]`), or `""` when there are none.
 pub fn render_generics(params: &[GenericParam]) -> String {
   if params.is_empty() {
     return String::new();
@@ -205,6 +205,15 @@ pub fn render_ai_markdown(stdlib: &Stdlib) -> String {
     out.push('\n');
   }
 
+  out.push_str("## Built-in Traits\n\n");
+  out.push_str("Gobln has a closed set of first-order built-in traits (no user `trait` or `impl` blocks; use `derive(...)` on `type`/`enum` and module-qualified functions + `|>` pipelines for custom operations):\n\n");
+  out.push_str("- `Eq` — total equality (`==`, `!=`, `Eq.eq`); derivable via `derive(Eq)`.\n");
+  out.push_str("- `Ord` — total ordering (`<`, `<=`, `>`, `>=`, `Ord.cmp`, `Ord.max`, `Ord.min`, requires `Eq`); derivable via `derive(Ord)`.\n");
+  out.push_str("- `Hash` — deterministic hashing for `Map[K, V]` / `Set[T]` keys (`Hash.hash`, requires `Eq`); derivable via `derive(Hash)`.\n");
+  out.push_str("- `Show` — string formatting via `to_string(x)` and string interpolation `\"{x}\"`; derivable via `derive(Show)`.\n");
+  out.push_str("- `Numeric` — built-in numeric primitives only (`i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `usize`, `f32`, `f64`).\n");
+  out.push_str("- Derive-only markers (not generic bounds): `derive(Discriminant)` on `enum`, `derive(CRepr)` on `type` records.\n\n");
+
   for m in &stdlib.modules {
     render_ai_module(m, &mut out);
   }
@@ -282,7 +291,7 @@ pub fn render_module_markdown(stdlib: &Stdlib) -> Vec<(String, String)> {
       let decl = match it.kind {
         DocItemKind::BuiltinFn => format!("builtin fn {};", it.signature),
         DocItemKind::Fn => format!("fn {}", it.signature),
-        DocItemKind::Trait | DocItemKind::Effect => {
+        DocItemKind::Effect => {
           let mut s = format!("{} {} {{\n", it.kind.keyword(), it.signature);
           for member in &it.members {
             s.push_str(&format!("  fn {};\n", member.signature));

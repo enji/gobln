@@ -18,9 +18,9 @@ This document lists common syntax traps, forbidden constructs, and code-generati
 - **Match arms use `->`, never `=>`:**
   - Good: `match opt { Some(v) -> v, None -> 0 }`
   - Bad: `match opt { Some(v) => v, None => 0 }`
-- **No OOP method calls or `impl` blocks:** Call functions directly or pipe with `|>`. Do not write `obj.method(...)`, `self`, or `impl Type { ... }`.
-  - Good: `len(xs)`, `Vec.push(xs, x)`, `xs |> Vec.push(x)`
-  - Bad: `xs.len()`, `xs.push(x)`, `impl MyType { fn foo(self) {} }`
+- **No custom `trait` declarations, `impl` blocks, or OOP method calls:** `trait`, `impl`, and `for` are forbidden (`E0109_FORBIDDEN_CONSTRUCT`). Use `derive(Eq, Ord, Hash, Show)` for closed built-in traits (`Eq`, `Ord`, `Hash`, `Show`, `Numeric`, plus derive-only `Discriminant` and `CRepr`), and call module-qualified functions directly or pipe with `|>`. Do not write `obj.method(...)`, `self`, `trait ...`, or `impl ...`.
+  - Good: `type Point = (x: i64, y: i64) derive(Eq, Show);`, `len(xs)`, `to_string(p)`, `xs |> Vec.push(x)`
+  - Bad: `xs.len()`, `xs.push(x)`, `trait Foo { ... }`, `impl Show for Point { ... }`, `impl MyType { fn foo(self) {} }`
 - **Pass Rust-style lambdas inside `(...)`:** Do not write `{ x -> ... }` or trailing blocks outside parentheses.
   - Good: `xs |> filter(|x| x > 0)`, `transaction(|| { ... })`
   - Bad: `xs |> filter { x -> x > 0 }`, `transaction { ... }`
@@ -36,7 +36,7 @@ This document lists common syntax traps, forbidden constructs, and code-generati
 
 - **Place `use` statements at the top of the file:** `use` inside functions/blocks or after declarations is a syntax error, and wildcard imports (`use mod.*;`) are forbidden.
 - **Canonical empty parameters, Unit returns, and `main`:**
-  - Omit `-> ()` on `fn`, `trait`, and `effect` declarations (`fn log(msg: String) with(Console)`), though function types (`cb: fn(i64) -> ()`) still require `-> ()`.
+  - Omit `-> ()` on `fn` and `effect` declarations (`fn log(msg: String) with(Console)`), though function types (`cb: fn(i64) -> ()`) still require `-> ()`.
   - Write zero-arg functions/calls/lambdas as `fn f()`, `f()`, and `|| expr` — never `fn f(_: ())`, `f(())`, or `|()| expr`.
   - `main` must be `fn main()` or `fn main() with(...)` (no parameters, Unit return; `fn main() -> i64` is forbidden).
 - **Capitalize prelude constructors:** Use `Some(v)`, `None`, `Ok(v)`, `Err(e)`, `Continue(s)`, `Stop(r)`. Lowercase `some`, `none`, `ok`, `err`, `continue`, or `stop` in `match` arms is a compile error.
@@ -50,7 +50,8 @@ This document lists common syntax traps, forbidden constructs, and code-generati
   - Always qualify `Console` (`Console.println(msg)`, never bare `println(msg)`).
   - Call `Shell.run(program, args)` with two arguments (`Shell.run("sh", ["-c", cmd])`); single-string `Shell.run` and `Shell.exec` do not exist.
   - Use `zip_with_index(xs)` (yielding `(T, usize)`), not `enumerate`.
-  - Use `get_or` / `get_or_else` (or `Option.get_or` / `Result.get_or` / `Option.get_or_else` / `Result.get_or_else`), not `unwrap_or` / `unwrap_or_else`.
+  - Use `get_or` / `get_or_else` / `and_then` (or `Option.*` / `Result.*`), not `unwrap_or` / `unwrap_or_else`.
+  - Use `to_string(x)` (or `"{x}"`) for any `Show` type, and `derive(Eq, Ord, Hash, Show)` on records/enums instead of writing `impl` blocks.
   - Use range literals `a..b` / `a..=b` / `a..`, not `range(a, b)`.
   - There is no `StringBuilder`; build strings with `String.with_capacity`, `String.append`, `String.push_char`, and `String.join`.
 - **Numeric types, conversions, and floats:**
@@ -59,7 +60,7 @@ This document lists common syntax traps, forbidden constructs, and code-generati
   - Float literals require digits on both sides of `.`: write `0.0` or `0.5`, never `0.` or `.5`.
   - Byte literals `b'...'` have type `u8`. Avoid `char` arithmetic; iterate with `String.bytes` or `String.chars`.
 - **Comments and multi-line strings:**
-  - Use `//` only (`/* ... */` is forbidden). Place `///` doc comments directly above top-level `fn`, `type`, `enum`, `trait`, or `effect` with no blank line.
+  - Use `//` only (`/* ... */` is forbidden). Place `///` doc comments directly above top-level `fn`, `type`, `enum`, or `effect` with no blank line.
   - In `""" ... """` / `r""" ... """`, the closing `"""` line may contain only leading whitespace, and every non-empty body line must be indented at least as deeply as the closing `"""`.
 
 ---

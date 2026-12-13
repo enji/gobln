@@ -1,4 +1,4 @@
-//! Fixed-size inline stack arrays (`Array[T, N]`, implements `Len`).
+//! Fixed-size inline stack arrays (`Array[T, N]`, supported by prelude `len` / `is_empty`).
 
 // Intrinsic operations:
 //   len(arr) / Array.len(arr)     -> usize (compile-time constant N)

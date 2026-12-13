@@ -435,6 +435,19 @@ pub enum TypedExprKind {
     ok_ty: Ty,
     err_ty: Ty,
   },
+  /// `Option.and_then(opt, |v| ...)` / `and_then(opt, |v| ...)` flat-maps `Option[T]` into `Option[U]` lazily.
+  OptionAndThen {
+    opt: Box<TypedExpr>,
+    f: Box<TypedLambda>,
+    out_ty: Ty,
+  },
+  /// `Result.and_then(res, |v| ...)` / `and_then(res, |v| ...)` flat-maps `Result[T, E]` into `Result[U, E]` lazily.
+  ResultAndThen {
+    res: Box<TypedExpr>,
+    f: Box<TypedLambda>,
+    out_ok_ty: Ty,
+    err_ty: Ty,
+  },
   /// `Failed.raise(err)` raises `Failed[E]` (lowered to zero-cost early return).
   FailedRaise {
     err: Box<TypedExpr>,

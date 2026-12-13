@@ -21,9 +21,9 @@ Type-name constructors such as `Point(32, 32)` do not exist. Four bidirectional 
 
 1. **Anonymous tuple literal -> nominal `type`:**
    An anonymous tuple `(32, 32)` converts to a nominal `type` only when the expected type is determined by context (e.g., `let p: Point = (32, 32);`, function argument, return type, `enum` payload, or default field value).
-2. **Array literals `[1, 2, 3]` -> `Array[T, N]` / `Vec[T]` / `FromIter` and empty literal `[]` unification:**
+2. **Array literals `[1, 2, 3]` -> `Array[T, N]` / `Vec[T]` and empty literal `[]` unification:**
    - A non-empty array literal with no expected type defaults to an inline fixed-length array `Array[T, N]` (zero heap allocation).
-   - When the expected type is `Vec[T]` or a container implementing `FromIter[C, T]`, it constructs `Vec[T]` (or `C`) according to context.
+   - When the expected type is `Vec[T]`, it constructs `Vec[T]` according to context. To build `Set[T]`, `Map[K, V]`, `Deque[T]`, or `String` from an iterable pipeline, use `|> collect()` with an expected type annotation.
    - An empty literal `[]` with an unresolved expected type is not rejected immediately; it starts as `Vec[?T]` with a fresh type variable `?T` and unifies across all arguments in `fold` / `foldb` / `scan` / `scanb`, pipelines, and polymorphic calls (including initial values and closure bodies). Only if `?T` remains unresolved after full type-checking and zonking does the compiler report `E0202_TYPE_MISMATCH`, suggesting `let xs: Vec[T] = [];` or `Vec.new[T]()`.
 3. **Explicit type arguments and empty collection construction (`func[T](...)` / `Vec.new[T]()`):**
    - Both free functions and qualified functions allow explicit type arguments `[T1, T2, ...]` immediately before the argument list (e.g., `id[i64](42)`, `Vec.new[i64]()`, `Deque.new[u64]()`, `Map.new[String, i64]()`). Empty type argument lists `f[]()` are syntax errors; wrong type-argument counts trigger `E0206_ARITY_MISMATCH`.
@@ -75,18 +75,34 @@ enum Command derive(Eq, Show) {
 
 ---
 
-## 3. Traits and Coherence Rules
+## 3. Closed Built-in Traits and Type-Directed Static Dispatch
 
-Higher-Kinded Types (HKT) and generic `Monad` type classes are disallowed. Traits fall into two groups:
+User-defined `trait` declarations and `impl` blocks do not exist (`E0109_FORBIDDEN_CONSTRUCT`), Higher-Kinded Types (HKT) and associated types are disallowed, and there is no `PartialEq` / `PartialOrd` split. Instead, Gobln provides a **closed, compiler-known set of first-order built-in traits** paired with **compile-time type-directed static dispatch**.
 
-1. **Element-constraint traits (orthogonal, derivable):**
-   `Eq`, `Hash`, `Ord`, `Show`, `Discriminant`, `Parse`
-2. **Container-level traits (coarse-grained, non-HKT):**
-   `Iterable[C, Item]`, `FromIter[C, Item]`
-- Built-in collections (`Array[T, N]`, `Vec[T]`, `Map[K, V]`, `Set[T]`, etc.) lower directly to compiler-generated flat loops.
-- User-defined containers lower via dictionary passing (function-pointer tuples).
+### 3.1 Closed Built-in Traits (`derive(...)` and Generic Bounds)
 
-**Coherence rules:** Strict orphan rule (either the trait or the target type must be defined in the current package) and no overlapping implementations (at most one implementation globally).
+| Trait | Associated Operations / Syntax | Supported Types |
+| :--- | :--- | :--- |
+| **`Eq`** | `==`, `!=`, `Eq.eq` (`(Self, Self) -> bool`) | Primitives (`i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `usize`, `f32`, `f64`, `bool`, `char`, `String`, `()`), tuples & built-in containers (`Option`, `Result`, `Step`, `Vec`, `Slice`, `Array`, `Set`, `Map`) when element types satisfy `Eq`, and `type`/`enum` with `derive(Eq)` |
+| **`Ord`** | `<`, `<=`, `>`, `>=`, `Ord.cmp`, `Ord.max`, `Ord.min`, `max`, `min` (requires `Eq`) | Ordered primitives, `Option`, tuples (lexicographic), and `type`/`enum` with `derive(Ord)` (variants by declaration order, fields lexicographically) |
+| **`Hash`** | Keys of `Map[K, V]` and `Set[T]`, `Hash.hash` (`(Self) -> u64`, requires `Eq`) | Hashable primitives (`f32`/`f64` normalize `-0.0` to `+0.0` and canonicalize `NaN`), `Option`, tuples, and `type`/`enum` with `derive(Hash)` |
+| **`Show`** | `to_string(x)`, `Show.show(x)`, and string interpolation `"{x}"` (`(Self) -> String`) | Primitives, tuples, built-in containers (`Option`, `Result`, `Step`, `Vec`, `Slice`, `Array`) when element types satisfy `Show`, and `type`/`enum` with `derive(Show)` |
+| **`Numeric`** | `+`, `-`, `*`, `/`, `sum`, `product`, `saturating_sub` | Built-in numeric primitives only (`i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `usize`, `f32`, `f64`) |
+
+- **Derive-only markers (not valid as generic trait bounds):**
+  - `derive(Discriminant)` on `enum` types (generates integer discriminant accessor without `as` casts).
+  - `derive(CRepr)` on `type` records (enables C ABI struct passing in `extern "C"`).
+- **Generic trait bounds:** Generic functions may bound type parameters only with closed built-in traits (e.g., `fn contains[T: Eq](xs: Vec[T], target: T) -> bool`, `fn join_show[T: Show](xs: Vec[T], sep: String) -> String`). Unknown traits, derive-only markers, or removed container traits (`Iterable`, `FromIter`, `Len`, `FromStr`) in generic bounds or unsatisfied bounds at call/use sites report `E0303_UNSATISFIED_TRAIT_BOUND`.
+- **No coherence errors:** Because users cannot write `impl` blocks, overlap/orphan coherence errors (`E0301` / `E0302`) do not exist; custom domain abstractions use module-qualified functions and `|>` pipelines.
+
+### 3.2 Type-Directed Static Dispatch
+
+Polymorphic prelude operations resolve statically in `gobln-typeck` from the concrete type of their primary argument (the piped receiver in `x |> f(...)`) with zero runtime dictionary allocation:
+
+- **Optional/fallible operations:** `get_or`, `get_or_else`, `and_then` dispatch statically between `Option[T]` and `Result[T, E]`.
+- **Collection lengths:** `len`, `is_empty` dispatch directly to built-in length intrinsics for `Vec[T]`, `Slice[T]`, `String`, `Array[T, N]`, `Deque[T]`, `Map[K, V]`, `Set[T]`, `SortedMap[K, V]`, `Heap[T]`, `Arena[T]`, `NonEmpty[T]`, `BitSet`, and `Grid[T]`.
+- **Formatting:** `to_string(x)` dispatches directly to the built-in or derived `Show` implementation of `x`.
+- **Traversals and collectors:** `collect`, `each`, `eachb`, `fold`, `foldb`, `scan`, `scanb`, `map`, `filter`, `filter_map`, `zip_with_index`, `windows`, `take`, `take_while`, `drop`, `drop_while`, `skip_while`, `rev`, `sum`, `product`, `max`, `min`, `count`, `any`, `all`, and `find` dispatch over built-in iterable sources (`Range`, `RangeInclusive`, `RangeFrom`, `Vec`, `Slice`, `Array`, `String.bytes`, `String.chars`, `Deque`, `Map`, `Set`, `SortedMap`, `Heap`, `Grid`, `NonEmpty`, `BitSet`) and materialize via `collect` into built-in target containers (`Vec[T]`, `Set[T]`, `Map[K, V]`, `Deque[T]`, `String`). Calling a type-directed prelude operation on an unsupported receiver reports `E0208_INVALID_OPERATION` (or `E0202_TYPE_MISMATCH`) with the candidate built-in types.
 
 ---
 
@@ -113,12 +129,12 @@ fn load_user(id: u64) -> User with(Database, Failed[DbError]) { ... }
 - **`Failed[E]`, postfix `?`, and `std.error`:**
   - `Failed.raise(err)` lowers without exceptions or dynamic boxing to `Result`-style propagation in IR.
   - Postfix `?` (`expr?`, e.g., `path |> Fs.read_to_string()?` or `Fs.read_to_string(path)? |> String.lines()`) promotes `Result[T, E]` into `T with(Failed[E])` (equivalent to `Result.or_fail(expr)`); multiple distinct error types compose into `with(Failed[E1], Failed[E2])`. Applying `?` directly to `Option[T]` is rejected; use `Option.ok_or(opt, err)?`.
-  - `std.error` provides `type Error = (message: String, cause: Option[String]) derive(Eq, Show);`, `context("message", || { ... })` (lifting `Failed[E]` with `E: Show` into `Failed[Error]`), `Result.or_fail(res)`, `Option.ok_or(opt, err)` (`Option[T]` -> `Result[T, E]`), `catch(|| { expr })` (`T with(Failed[E])` -> `Result[T, E]`), and fallback extractors:
-    - Qualified: `Option.get_or[T](opt: Option[T], default: T) -> T`, `Option.get_or_else[T](opt: Option[T], fallback: fn() -> T) -> T`, `Result.get_or[T, E](res: Result[T, E], default: T) -> T`, `Result.get_or_else[T, E](res: Result[T, E], fallback: fn(E) -> T) -> T`.
-    - Unqualified prelude dispatch: `get_or(x, default)` and `get_or_else(x, fallback)` resolve statically by the first argument's type (`Option[T]` vs `Result[T, E]`) in both direct and pipelined calls (`opt |> get_or(0)`, `res |> get_or_else(|e| ...)`). `get_or_else` evaluates its fallback closure lazily only on `None` / `Err(e)` and propagates any effects performed inside the closure (`unwrap_or` / `unwrap_or_else` are removed).
+  - `std.error` provides `type Error = (message: String, cause: Option[String]) derive(Eq, Show);`, `context("message", || { ... })` (lifting `Failed[E]` with `E: Show` into `Failed[Error]`), `Result.or_fail(res)`, `Option.ok_or(opt, err)` (`Option[T]` -> `Result[T, E]`), `catch(|| { expr })` (`T with(Failed[E])` -> `Result[T, E]`), and fallback/chaining helpers:
+    - Qualified: `Option.get_or[T](opt: Option[T], default: T) -> T`, `Option.get_or_else[T](opt: Option[T], fallback: fn() -> T) -> T`, `Option.and_then[T, U](opt: Option[T], f: fn(T) -> Option[U]) -> Option[U]`, `Result.get_or[T, E](res: Result[T, E], default: T) -> T`, `Result.get_or_else[T, E](res: Result[T, E], fallback: fn(E) -> T) -> T`, `Result.and_then[T, U, E](res: Result[T, E], f: fn(T) -> Result[U, E]) -> Result[U, E]`.
+    - Unqualified prelude dispatch: `get_or(x, default)`, `get_or_else(x, fallback)`, and `and_then(x, f)` resolve statically by the first argument's type (`Option[T]` vs `Result[T, E]`) in both direct and pipelined calls (`opt |> and_then(|v| ...) |> get_or(0)`, `res |> get_or_else(|e| ...)`). `get_or_else` evaluates its fallback closure lazily only on `None` / `Err(e)`, `and_then` evaluates `f` lazily only on `Some(v)` / `Ok(v)`, and both propagate any effects performed inside the closure (`unwrap_or` / `unwrap_or_else` are removed).
 - **FFI effect isolation (`extern "C"` / `derive(CRepr)`):**
   - Functions in `extern "C" { fn ...; }` implicitly require `with(Ffi)` and allow only C-compatible primitives or `derive(CRepr)` record types in signatures (`E0214_INVALID_FFI`).
-- **Standard Prelude:** Symbols exported in `stdlib/prelude.gob` are available without `use` in all `.gob` files, including core types/variants (`Option`, `Result`, `Step`, `Vec`, `Slice`, `String`, `Map`, `Set`, `RangeFrom`), core traits (`Eq`, `Ord`, `Hash`, `Show`, `Len`, `Iterable`, `FromIter`, `Numeric`), traversal/error helpers, and `Console` / `Fs` / `IoError` / `DirEntry` / `Io` (`pub effect Io = Console + Fs;`).
+- **Standard Prelude:** Symbols exported in `stdlib/prelude.gob` are available without `use` in all `.gob` files, including core types/variants (`Option`, `Result`, `Step`, `Vec`, `Slice`, `String`, `Map`, `Set`, `RangeFrom`), closed built-in traits (`Eq`, `Ord`, `Hash`, `Show`, `Numeric`), type-directed prelude operations (`get_or`, `get_or_else`, `and_then`, `to_string`, `len`, `is_empty`, traversals), and `Console` / `Fs` / `IoError` / `DirEntry` / `Io` (`pub effect Io = Console + Fs;`).
 - **Direct-style async I/O, `std.shell`, `std.system`, and `std.async`:**
   - There is no `.await` syntax; `Console`, `Fs`, `Clock`, `Shell`, and `System` are called in direct style.
   - `std.shell` provides `type CmdOutput = (code: i32, stdout: String, stderr: String) derive(Eq, Show);` and a single operation `Shell.run(program: String, args: Vec[String]) -> CmdOutput`.

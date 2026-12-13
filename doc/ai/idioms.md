@@ -167,3 +167,35 @@ fn main() with(Console) {
   Console.println("bits={bits} vx={v.dx} same={back == user_id}");
 }
 ```
+
+## 6. Closed Built-in Traits (`derive`), Generic Bounds, and Type-Directed Pipelines
+
+Gobln has no custom `trait` or `impl` blocks. Derive built-in traits (`Eq`, `Ord`, `Hash`, `Show`), bound generic functions by closed traits (`[T: Eq]`, `[T: Show]`), and compose domain functions with `|>`, `and_then`, `get_or`, `to_string`, and type-directed `collect`:
+
+```gobln
+use std.collections.{Map, Set};
+
+type Point = (x: i64, y: i64) derive(Eq, Ord, Hash, Show);
+
+fn contains[T: Eq](xs: Vec[T], target: T) -> bool {
+  xs |> any(|x| x == target)
+}
+
+fn format_all[T: Show](xs: Vec[T], sep: String) -> String {
+  xs |> map(|x| to_string(x)) |> String.join(sep)
+}
+
+fn parse_pos(n: i64) -> Option[i64] {
+  if n > 0 { Some(n) } else { None }
+}
+
+fn main() with(Console) {
+  let pts: Vec[Point] = [(1, 2), (3, 4)];
+  let has_target = contains(pts, (3, 4));
+  let uniq: Set[Point] = pts |> collect();
+  let labels: Map[Point, String] = pts |> map(|p| (p, to_string(p))) |> collect();
+  let v = parse_pos(5) |> and_then(|n| parse_pos(n * 2)) |> get_or(0);
+  let summary = format_all(pts, "; ");
+  Console.println("has={has_target} uniq={len(uniq)} map={len(labels)} v={v} pts={summary}");
+}
+```

@@ -534,9 +534,7 @@ impl<'a> TypeChecker<'a> {
             });
           }
         }
-        Item::Trait(_)
-        | Item::Impl(_)
-        | Item::Effect(_)
+        Item::Effect(_)
         | Item::EffectAlias(_)
         | Item::Extern(_)
         | Item::Test(_)
@@ -628,10 +626,9 @@ impl<'a> TypeChecker<'a> {
     // Pass 1b-2: Validate and flatten all effect aliases before checking function signatures.
     self.resolve_all_effect_aliases();
 
-    // Pass 1b-3: Register traits, extern blocks, and function signatures.
+    // Pass 1b-3: Register extern blocks and function signatures.
     for item in &program.items {
       match item {
-        Item::Trait(td) => self.register_user_trait(td),
         Item::Extern(ext) => self.register_extern_block(ext),
         Item::Fn(f) => {
           if f.type_params.is_empty() {
@@ -664,7 +661,6 @@ impl<'a> TypeChecker<'a> {
         | Item::Effect(_)
         | Item::EffectAlias(_)
         | Item::Use(_)
-        | Item::Impl(_)
         | Item::BuiltinFn(_)
         | Item::Test(_) => {}
       }
@@ -691,17 +687,9 @@ impl<'a> TypeChecker<'a> {
       }
     }
 
-    // Pass 1c: Register derive impls (for imported stdlib types and user types) and user `impl Trait for Type` blocks.
+    // Pass 1c: Register derive impls for imported stdlib types and user types.
     self.register_derive_impls_for_items(&std_items);
     self.register_derive_impls(program);
-    let mut user_impl_methods: Vec<(gobln_syntax::ast::ImplDecl, Vec<FnId>)> = Vec::new();
-    for item in &program.items {
-      if let Item::Impl(imp) = item
-        && let Some((_, method_ids)) = self.register_user_impl(imp)
-      {
-        user_impl_methods.push((imp.clone(), method_ids));
-      }
-    }
 
     // Pass 1d: Type-check default field expressions on `type` declarations and generate derive bodies.
     for item in &program.items {
@@ -728,7 +716,7 @@ impl<'a> TypeChecker<'a> {
     }
     self.generate_derive_bodies();
 
-    // Pass 2: Type-check user function bodies, generic templates, impl methods, stdlib fns, and test blocks.
+    // Pass 2: Type-check user function bodies, generic templates, stdlib fns, and test blocks.
     let mut functions = Vec::new();
     let mut checked_ids = HashSet::new();
     for item in &program.items {
@@ -744,18 +732,6 @@ impl<'a> TypeChecker<'a> {
           self.check_generic_fn_template(f);
         }
       }
-    }
-    for (imp, method_ids) in &user_impl_methods {
-      let prev_self = self.current_self_ty.clone();
-      let target_ty = self.resolve_type_expr(&imp.target_type);
-      self.current_self_ty = Some(target_ty);
-      for (m, &fn_id) in imp.methods.iter().zip(method_ids.iter()) {
-        if checked_ids.insert(fn_id) {
-          let typed_fn = self.check_fn(fn_id, m);
-          functions.push(typed_fn);
-        }
-      }
-      self.current_self_ty = prev_self;
     }
     for sf in &std_fns {
       if let Some(&fn_id) = self.fn_names.get(&sf.name)
@@ -857,7 +833,12 @@ impl<'a> TypeChecker<'a> {
     let prev_bounds = self.current_type_param_bounds.clone();
     for gp in &f.type_params {
       self.current_type_params.insert(gp.name.clone(), Ty::TypeParam(gp.name.clone()));
-      let bs: Vec<String> = gp.bounds.iter().map(|b| b.name.clone()).collect();
+      let mut bs = Vec::with_capacity(gp.bounds.len());
+      for b in &gp.bounds {
+        if self.validate_closed_trait_bound(&b.name, b.span) {
+          bs.push(b.name.clone());
+        }
+      }
       self.current_type_param_bounds.insert(gp.name.clone(), bs);
     }
     self.ast_path.push(format!("fn:{}", f.name));
@@ -1708,32 +1689,6 @@ impl<'a> TypeChecker<'a> {
               is_vec: false,
             },
             ty: Ty::Array(elem_ty.clone(), *expected_len),
-            span,
-          }
-        }
-        Some(target_ty) if self.find_from_iter_impl(target_ty).is_some() => {
-          let (impl_id, from_vec_fn, item_ty) = self.find_from_iter_impl(target_ty).unwrap();
-          let mut typed_elems = Vec::with_capacity(elems.len());
-          for e in elems {
-            let te = self.check_expr(e, Some(&item_ty));
-            self.expect_ty_match(&item_ty, &te.ty, te.span, "`FromIter` element");
-            typed_elems.push(te);
-          }
-          let vec_expr = TypedExpr {
-            kind: TypedExprKind::ArrayLit {
-              elems: typed_elems,
-              is_vec: true,
-            },
-            ty: Ty::Vec(Box::new(item_ty)),
-            span,
-          };
-          TypedExpr {
-            kind: TypedExprKind::FromIterFromVec {
-              impl_id,
-              func: from_vec_fn,
-              vec: Box::new(vec_expr),
-            },
-            ty: target_ty.clone(),
             span,
           }
         }
@@ -2705,8 +2660,17 @@ impl<'a> TypeChecker<'a> {
       self.current_type_params = prev_tp;
 
       let exp_ty = self.resolve_ty(&crate::traits::substitute_ty(&p_template, &subst));
-      let exp_opt = if contains_type_param(&exp_ty) { None } else { Some(&exp_ty) };
-      let ta = self.check_expr(arg, exp_opt);
+      let exp_owned = if contains_type_param(&exp_ty) {
+        match &exp_ty {
+          Ty::Vec(_) => Some(Ty::Vec(Box::new(
+            self.fresh_ty_var(arg.span, crate::infer::TyVarOrigin::EmptyArrayLit),
+          ))),
+          _ => None,
+        }
+      } else {
+        Some(exp_ty)
+      };
+      let ta = self.check_expr(arg, exp_owned.as_ref());
       let mut inferred_here = HashMap::new();
       infer_type_params(&p_template, &self.resolve_ty(&ta.ty), &mut inferred_here);
       for (k, v) in inferred_here {
@@ -2838,32 +2802,22 @@ impl<'a> TypeChecker<'a> {
     if let Some(elem_ty) = src.ty.iter_elem_ty() {
       return (src, elem_ty);
     }
-    // Custom user-defined `Iterable` implementation -> lowered via dictionary passing!
-    if let Some((impl_id, to_vec_fn, item_ty)) = self.find_iterable_impl(&src.ty) {
-      let span = src.span;
-      let wrapped = TypedExpr {
-        kind: TypedExprKind::IterableToVec {
-          impl_id,
-          func: to_vec_fn,
-          source: Box::new(src),
-        },
-        ty: Ty::Vec(Box::new(item_ty.clone())),
-        span,
-      };
-      return (wrapped, item_ty);
-    }
     self.diagnostics.push(
       self
         .diag(
-          E0303_UNSATISFIED_TRAIT_BOUND,
+          E0208_INVALID_OPERATION,
           format!(
-            "`{op_name}` cannot traverse type `{}` which does not implement `Iterable`",
+            "`{op_name}` cannot traverse unsupported type `{}`",
             self.ty_str(&src.ty)
           ),
           src.span,
         )
+        .with_expected(
+          "built-in iterable (`Range`, `RangeInclusive`, `RangeFrom`, `Vec`, `Slice`, `Array`, `Deque`, `Map`, `Set`, `SortedMap`, `Heap`, `Grid`, `NonEmpty`, `BitSet`, `String.bytes`, `String.chars`)",
+        )
+        .with_actual(self.ty_str(&src.ty))
         .with_hint(format!(
-          "Implement `impl Iterable[Item] for {} {{ fn to_vec(...) -> Vec[Item] {{ ... }} }}`.",
+          "Convert `{}` to a built-in collection (e.g. `Vec[T]`) using a helper function before calling `{op_name}`.",
           self.ty_str(&src.ty)
         )),
     );
@@ -2979,22 +2933,242 @@ impl<'a> TypeChecker<'a> {
     None
   }
 
-  fn wrap_from_iter_if_expected(&mut self, vec_expr: TypedExpr, out_ty: &Ty, expected: Option<&Ty>, span: Span) -> TypedExpr {
-    if let Some((target_ty, (impl_id, from_vec_fn, item_ty))) =
-      expected.and_then(|t| self.find_from_iter_impl(t).map(|fi| (t.clone(), fi)))
-    {
-      self.expect_ty_match(&item_ty, out_ty, span, "`FromIter` collected element");
-      TypedExpr {
-        kind: TypedExprKind::FromIterFromVec {
-          impl_id,
-          func: from_vec_fn,
-          vec: Box::new(vec_expr),
-        },
-        ty: target_ty,
-        span,
+  fn expected_collect_elem_ty(&self, expected: Option<&Ty>) -> Option<Ty> {
+    match expected.map(|t| self.resolve_ty(t)) {
+      Some(Ty::Vec(t) | Ty::Set(t) | Ty::Deque(t) | Ty::RangeFrom(t)) => Some(*t),
+      Some(Ty::Map(k, v)) => Some(Ty::Tuple(vec![*k, *v])),
+      Some(Ty::String) => Some(Ty::Char),
+      _ => None,
+    }
+  }
+
+  /// Type-directed static dispatch for collecting a traversal directly into a built-in
+  /// target container (`Vec[T]`, `Set[T]`, `Map[K, V]`, `Deque[T]`, or `String` from `char`).
+  /// Lowers via `TypedTraversal::Fold` so `gobln-ir` fuses it into a single-pass loop.
+  fn wrap_collected_for_expected(&mut self, vec_expr: TypedExpr, out_ty: &Ty, expected: Option<&Ty>, span: Span) -> TypedExpr {
+    let Some(target_ty) = expected.map(|t| self.resolve_ty(t)) else {
+      return vec_expr;
+    };
+    let acc_name = format!("__col_acc_{}", span.start);
+    let elem_name = format!("__col_el_{}", span.start);
+    match &target_ty {
+      Ty::Set(elem_ty) => {
+        self.expect_ty_match(elem_ty, out_ty, span, "`collect` into `Set` element");
+        self.require_trait(elem_ty, "Hash", span, "`collect` into `Set[T]`");
+        self.require_trait(elem_ty, "Eq", span, "`collect` into `Set[T]`");
+        let init = TypedExpr {
+          kind: TypedExprKind::IntrinsicCall {
+            op: IntrinsicOp::SetNew,
+            args: vec![],
+          },
+          ty: target_ty.clone(),
+          span,
+        };
+        let body_expr = TypedExpr {
+          kind: TypedExprKind::IntrinsicCall {
+            op: IntrinsicOp::SetInsert,
+            args: vec![
+              TypedExpr {
+                kind: TypedExprKind::Var(acc_name.clone()),
+                ty: target_ty.clone(),
+                span,
+              },
+              TypedExpr {
+                kind: TypedExprKind::Var(elem_name.clone()),
+                ty: (**elem_ty).clone(),
+                span,
+              },
+            ],
+          },
+          ty: target_ty.clone(),
+          span,
+        };
+        TypedExpr {
+          kind: TypedExprKind::Traversal(TypedTraversal::Fold {
+            source: Box::new(vec_expr),
+            init: Box::new(init),
+            body: TypedLambda {
+              params: vec![(acc_name, target_ty.clone()), (elem_name, (**elem_ty).clone())],
+              body: TypedBlock {
+                stmts: vec![],
+                tail: Some(Box::new(body_expr)),
+                ty: target_ty.clone(),
+                span,
+              },
+              span,
+            },
+          }),
+          ty: target_ty,
+          span,
+        }
       }
-    } else {
-      vec_expr
+      Ty::Map(k_ty, v_ty) => {
+        let pair_ty = Ty::Tuple(vec![(**k_ty).clone(), (**v_ty).clone()]);
+        self.expect_ty_match(&pair_ty, out_ty, span, "`collect` into `Map` entry `(K, V)`");
+        self.require_trait(k_ty, "Hash", span, "`collect` into `Map[K, V]` key");
+        self.require_trait(k_ty, "Eq", span, "`collect` into `Map[K, V]` key");
+        let init = TypedExpr {
+          kind: TypedExprKind::IntrinsicCall {
+            op: IntrinsicOp::MapNew,
+            args: vec![],
+          },
+          ty: target_ty.clone(),
+          span,
+        };
+        let pvar = TypedExpr {
+          kind: TypedExprKind::Var(elem_name.clone()),
+          ty: pair_ty.clone(),
+          span,
+        };
+        let body_expr = TypedExpr {
+          kind: TypedExprKind::IntrinsicCall {
+            op: IntrinsicOp::MapInsert,
+            args: vec![
+              TypedExpr {
+                kind: TypedExprKind::Var(acc_name.clone()),
+                ty: target_ty.clone(),
+                span,
+              },
+              TypedExpr {
+                kind: TypedExprKind::TupleIndex {
+                  base: Box::new(pvar.clone()),
+                  index: 0,
+                },
+                ty: (**k_ty).clone(),
+                span,
+              },
+              TypedExpr {
+                kind: TypedExprKind::TupleIndex {
+                  base: Box::new(pvar),
+                  index: 1,
+                },
+                ty: (**v_ty).clone(),
+                span,
+              },
+            ],
+          },
+          ty: target_ty.clone(),
+          span,
+        };
+        TypedExpr {
+          kind: TypedExprKind::Traversal(TypedTraversal::Fold {
+            source: Box::new(vec_expr),
+            init: Box::new(init),
+            body: TypedLambda {
+              params: vec![(acc_name, target_ty.clone()), (elem_name, pair_ty)],
+              body: TypedBlock {
+                stmts: vec![],
+                tail: Some(Box::new(body_expr)),
+                ty: target_ty.clone(),
+                span,
+              },
+              span,
+            },
+          }),
+          ty: target_ty,
+          span,
+        }
+      }
+      Ty::Deque(elem_ty) => {
+        self.expect_ty_match(elem_ty, out_ty, span, "`collect` into `Deque` element");
+        let init = TypedExpr {
+          kind: TypedExprKind::IntrinsicCall {
+            op: IntrinsicOp::DequeNew,
+            args: vec![],
+          },
+          ty: target_ty.clone(),
+          span,
+        };
+        let body_expr = TypedExpr {
+          kind: TypedExprKind::IntrinsicCall {
+            op: IntrinsicOp::DequePushBack,
+            args: vec![
+              TypedExpr {
+                kind: TypedExprKind::Var(acc_name.clone()),
+                ty: target_ty.clone(),
+                span,
+              },
+              TypedExpr {
+                kind: TypedExprKind::Var(elem_name.clone()),
+                ty: (**elem_ty).clone(),
+                span,
+              },
+            ],
+          },
+          ty: target_ty.clone(),
+          span,
+        };
+        TypedExpr {
+          kind: TypedExprKind::Traversal(TypedTraversal::Fold {
+            source: Box::new(vec_expr),
+            init: Box::new(init),
+            body: TypedLambda {
+              params: vec![(acc_name, target_ty.clone()), (elem_name, (**elem_ty).clone())],
+              body: TypedBlock {
+                stmts: vec![],
+                tail: Some(Box::new(body_expr)),
+                ty: target_ty.clone(),
+                span,
+              },
+              span,
+            },
+          }),
+          ty: target_ty,
+          span,
+        }
+      }
+      Ty::String if self.resolve_ty(out_ty) == Ty::Char => {
+        let init = TypedExpr {
+          kind: TypedExprKind::IntrinsicCall {
+            op: IntrinsicOp::StringWithCapacity,
+            args: vec![TypedExpr {
+              kind: TypedExprKind::IntLit(0),
+              ty: Ty::Usize,
+              span,
+            }],
+          },
+          ty: Ty::String,
+          span,
+        };
+        let body_expr = TypedExpr {
+          kind: TypedExprKind::IntrinsicCall {
+            op: IntrinsicOp::StringPushChar,
+            args: vec![
+              TypedExpr {
+                kind: TypedExprKind::Var(acc_name.clone()),
+                ty: Ty::String,
+                span,
+              },
+              TypedExpr {
+                kind: TypedExprKind::Var(elem_name.clone()),
+                ty: Ty::Char,
+                span,
+              },
+            ],
+          },
+          ty: Ty::String,
+          span,
+        };
+        TypedExpr {
+          kind: TypedExprKind::Traversal(TypedTraversal::Fold {
+            source: Box::new(vec_expr),
+            init: Box::new(init),
+            body: TypedLambda {
+              params: vec![(acc_name, Ty::String), (elem_name, Ty::Char)],
+              body: TypedBlock {
+                stmts: vec![],
+                tail: Some(Box::new(body_expr)),
+                ty: Ty::String,
+                span,
+              },
+              span,
+            },
+          }),
+          ty: Ty::String,
+          span,
+        }
+      }
+      _ => vec_expr,
     }
   }
 
@@ -3075,10 +3249,11 @@ impl<'a> TypeChecker<'a> {
       "collect" => {
         // 1-arg terminal materializer: `xs |> collect()` / `collect(xs)`
         if args.len() == 1 {
-          let pipe_exp = expected
-            .filter(|t| matches!(t, Ty::Vec(_)))
-            .filter(|_| matches!(args[0].kind, ExprKind::Pipe { .. } | ExprKind::Call { .. }));
-          let (source, elem_ty) = self.check_iterable_source_with_expected(&args[0], "collect", false, pipe_exp);
+          let pipe_exp_owned = self
+            .expected_collect_elem_ty(expected)
+            .filter(|_| matches!(args[0].kind, ExprKind::Pipe { .. } | ExprKind::Call { .. }))
+            .map(|el| Ty::Vec(Box::new(el)));
+          let (source, elem_ty) = self.check_iterable_source_with_expected(&args[0], "collect", false, pipe_exp_owned.as_ref());
           let vec_expr = TypedExpr {
             kind: TypedExprKind::Traversal(TypedTraversal::CollectIdentity {
               source: Box::new(source),
@@ -3086,7 +3261,7 @@ impl<'a> TypeChecker<'a> {
             ty: Ty::Vec(Box::new(elem_ty.clone())),
             span,
           };
-          return Some(self.wrap_from_iter_if_expected(vec_expr, &elem_ty, expected, span));
+          return Some(self.wrap_collected_for_expected(vec_expr, &elem_ty, expected, span));
         }
 
         if args.len() != 2 {
@@ -3101,13 +3276,8 @@ impl<'a> TypeChecker<'a> {
           return Some(self.err_expr(span));
         }
         let (source, elem_ty) = self.check_iterable_source(&args[0], "collect", false);
-        let exp_out = match expected {
-          Some(Ty::Vec(t)) => Some(t.as_ref()),
-          _ => None,
-        };
-        let custom_item_ty = expected.and_then(|t| self.find_from_iter_impl(t).map(|(_, _, it)| it));
-        let exp_elem = exp_out.or(custom_item_ty.as_ref());
-        let Some(body) = self.resolve_traversal_callback(args, 1, vec![elem_ty], exp_elem, true, "collect", span) else {
+        let exp_elem = self.expected_collect_elem_ty(expected);
+        let Some(body) = self.resolve_traversal_callback(args, 1, vec![elem_ty], exp_elem.as_ref(), true, "collect", span) else {
           return Some(self.err_expr(span));
         };
         let out_ty = body.body.ty.clone();
@@ -3119,7 +3289,7 @@ impl<'a> TypeChecker<'a> {
           ty: Ty::Vec(Box::new(out_ty.clone())),
           span,
         };
-        Some(self.wrap_from_iter_if_expected(collect_expr, &out_ty, expected, span))
+        Some(self.wrap_collected_for_expected(collect_expr, &out_ty, expected, span))
       }
       "map" => {
         if args.len() != 2 {
@@ -3132,11 +3302,8 @@ impl<'a> TypeChecker<'a> {
         }
         let (source, elem_ty) = self.check_iterable_source(&args[0], "map", true);
         let is_unbounded = matches!(source.ty, Ty::RangeFrom(_));
-        let exp_out = match expected {
-          Some(Ty::Vec(t) | Ty::RangeFrom(t)) => Some(t.as_ref()),
-          _ => None,
-        };
-        let Some(body) = self.resolve_traversal_callback(args, 1, vec![elem_ty], exp_out, false, "map", span) else {
+        let exp_out = self.expected_collect_elem_ty(expected);
+        let Some(body) = self.resolve_traversal_callback(args, 1, vec![elem_ty], exp_out.as_ref(), false, "map", span) else {
           return Some(self.err_expr(span));
         };
         let out_ty = body.body.ty.clone();
@@ -3156,7 +3323,7 @@ impl<'a> TypeChecker<'a> {
         if is_unbounded {
           Some(map_expr)
         } else {
-          Some(self.wrap_from_iter_if_expected(map_expr, &out_ty, expected, span))
+          Some(self.wrap_collected_for_expected(map_expr, &out_ty, expected, span))
         }
       }
       "filter" => {
@@ -3192,7 +3359,7 @@ impl<'a> TypeChecker<'a> {
         if is_unbounded {
           Some(filter_expr)
         } else {
-          Some(self.wrap_from_iter_if_expected(filter_expr, &elem_ty, expected, span))
+          Some(self.wrap_collected_for_expected(filter_expr, &elem_ty, expected, span))
         }
       }
       "filter_map" => {
@@ -3206,10 +3373,7 @@ impl<'a> TypeChecker<'a> {
         }
         let (source, elem_ty) = self.check_iterable_source(&args[0], "filter_map", true);
         let is_unbounded = matches!(source.ty, Ty::RangeFrom(_));
-        let exp_opt = match expected {
-          Some(Ty::Vec(t) | Ty::RangeFrom(t)) => Some(Ty::Option(t.clone())),
-          _ => None,
-        };
+        let exp_opt = self.expected_collect_elem_ty(expected).map(|t| Ty::Option(Box::new(t)));
         let Some(body) = self.resolve_traversal_callback(args, 1, vec![elem_ty], exp_opt.as_ref(), false, "filter_map", span)
         else {
           return Some(self.err_expr(span));
@@ -3250,7 +3414,7 @@ impl<'a> TypeChecker<'a> {
         if is_unbounded {
           Some(fm_expr)
         } else {
-          Some(self.wrap_from_iter_if_expected(fm_expr, &out_ty, expected, span))
+          Some(self.wrap_collected_for_expected(fm_expr, &out_ty, expected, span))
         }
       }
       "rev" => {
@@ -3282,30 +3446,19 @@ impl<'a> TypeChecker<'a> {
         }
         let (source, elem_ty) = if let Some(elem_ty) = src.ty.iter_elem_ty() {
           (src, elem_ty)
-        } else if let Some((impl_id, to_vec_fn, item_ty)) = self.find_iterable_impl(&src.ty) {
-          let src_span = src.span;
-          let wrapped = TypedExpr {
-            kind: TypedExprKind::IterableToVec {
-              impl_id,
-              func: to_vec_fn,
-              source: Box::new(src),
-            },
-            ty: Ty::Vec(Box::new(item_ty.clone())),
-            span: src_span,
-          };
-          (wrapped, item_ty)
         } else {
           self.diagnostics.push(
             self
               .diag(
-                E0303_UNSATISFIED_TRAIT_BOUND,
+                E0208_INVALID_OPERATION,
                 format!(
-                  "`rev` cannot reverse type `{}` which does not implement `Iterable`",
+                  "`rev` cannot reverse unsupported type `{}`",
                   self.ty_str(&src.ty)
                 ),
                 src.span,
               )
-              .with_expected("Vec[T], Range[T], Array[T, N], or Iterable"),
+              .with_expected("built-in bounded iterable (`Vec[T]`, `Slice[T]`, `Range[T]`, `Array[T, N]`, `Deque[T]`, etc.)")
+              .with_actual(self.ty_str(&src.ty)),
           );
           return Some(self.err_expr(span));
         };
@@ -3316,7 +3469,7 @@ impl<'a> TypeChecker<'a> {
           ty: Ty::Vec(Box::new(elem_ty.clone())),
           span,
         };
-        Some(self.wrap_from_iter_if_expected(rev_expr, &elem_ty, expected, span))
+        Some(self.wrap_collected_for_expected(rev_expr, &elem_ty, expected, span))
       }
       "zip_with_index" => {
         if args.len() != 1 {
@@ -3391,7 +3544,7 @@ impl<'a> TypeChecker<'a> {
           ty: Ty::Vec(Box::new(slice_ty.clone())),
           span,
         };
-        Some(self.wrap_from_iter_if_expected(win_expr, &slice_ty, expected, span))
+        Some(self.wrap_collected_for_expected(win_expr, &slice_ty, expected, span))
       }
       "sum" | "product" => {
         let is_product = name == "product";
@@ -3693,7 +3846,7 @@ impl<'a> TypeChecker<'a> {
           ty: Ty::Vec(Box::new(resolved_state.clone())),
           span,
         };
-        Some(self.wrap_from_iter_if_expected(scan_expr, &resolved_state, expected, span))
+        Some(self.wrap_collected_for_expected(scan_expr, &resolved_state, expected, span))
       }
       "scanb" => {
         if args.len() != 3 {
@@ -3747,7 +3900,7 @@ impl<'a> TypeChecker<'a> {
           ty: Ty::Vec(Box::new(out_state_ty.clone())),
           span,
         };
-        Some(self.wrap_from_iter_if_expected(scanb_expr, &out_state_ty, expected, span))
+        Some(self.wrap_collected_for_expected(scanb_expr, &out_state_ty, expected, span))
       }
       "take_while" | "drop_while" | "skip_while" => {
         if args.len() != 2 {
@@ -4715,7 +4868,7 @@ impl<'a> TypeChecker<'a> {
           ty: Ty::Vec(Box::new(Ty::U8)),
           span,
         };
-        Some(self.wrap_from_iter_if_expected(trav, &Ty::U8, expected, span))
+        Some(self.wrap_collected_for_expected(trav, &Ty::U8, expected, span))
       }
       "String.chars" => {
         if !self.check_arity(name, args, 1, span) {
@@ -4728,7 +4881,7 @@ impl<'a> TypeChecker<'a> {
           ty: Ty::Vec(Box::new(Ty::Char)),
           span,
         };
-        Some(self.wrap_from_iter_if_expected(trav, &Ty::Char, expected, span))
+        Some(self.wrap_collected_for_expected(trav, &Ty::Char, expected, span))
       }
 
       // ===== Map[K, V] (Deterministic Fixed-Seed Flat Hash / IndexMap) =====

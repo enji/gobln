@@ -1,7 +1,7 @@
 //! UTF-8 immutable FBIP strings (`rc == 1` mutates in-place in `O(N)`).
 
 // Intrinsic operations:
-//   len(s) / String.len(s)           -> usize (via prelude `Len` trait)
+//   len(s) / String.len(s)           -> usize (type-directed prelude dispatch)
 //   String.concat(a, b)              -> String
 //   String.eq(a, b)                  -> bool
 //   String.with_capacity(cap: usize) -> String
@@ -11,6 +11,15 @@
 //   String.lines(s)                  -> Vec[String]
 //   String.bytes(s)                  -> Vec[u8]    (lazy loop-fusion source)
 //   String.chars(s)                  -> Vec[char]  (lazy loop-fusion source)
+
+/// Formats any value implementing built-in `Show` into a `String`.
+///
+/// # Examples
+/// ```gobln
+/// assert_eq(to_string(42), "42");
+/// assert_eq(to_string(true), "true");
+/// ```
+builtin fn to_string[T: Show](x: T) -> String;
 
 /// Returns `true` if `s` has zero UTF-8 bytes.
 fn string_is_empty(s: String) -> bool {

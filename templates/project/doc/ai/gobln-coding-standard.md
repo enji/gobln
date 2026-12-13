@@ -10,7 +10,7 @@ Gobln follows **Canonical Form**—one canonical representation per concept. Fol
 
 | Forbidden (Do NOT write) | Canonical Gobln |
 |---|---|
-| `pub fn`, `pub type`, `pub trait` | No visibility keywords; use leading `_` convention for private helpers |
+| `pub fn`, `pub type`, `trait`, `impl` | No visibility keywords, `trait`, or `impl`; use `_` prefix for private helpers, `derive(Eq, Ord, Hash, Show)` for built-in traits, and `|>` pipelines |
 | `struct Foo { x: i64 }` | Named tuple alias: `type Foo = (x: i64);` |
 | `Vec<i64>`, `Result<T, E>` | `Vec[i64]`, `Result[T, E]` |
 | `Fs::read_to_string`, `Option::Some` | `Fs.read_to_string`, `Some` (or `Option.Some`) |
@@ -94,7 +94,7 @@ A function signature has up to four clauses after `fn <name>`: type parameters `
     Fs.read_to_string(path)
   }
   ```
-- **Multi-line brace rule:** Whenever a function signature spans multiple lines, place the opening `{` on its own line at the declaration's column (0 extra indent). For bodyless declarations (`trait` methods or `stdlib/` declarations), terminate the final clause line with `;`.
+- **Multi-line brace rule:** Whenever a function signature spans multiple lines, place the opening `{` on its own line at the declaration's column (0 extra indent). For bodyless declarations (`effect` operations or `stdlib/` `builtin fn` stubs), terminate the final clause line with `;`.
 - **Stage 1 (`with` clause first):** If moving only `with(...)` onto a 2-space indented line allows the rest of the signature to fit within 120 characters, break only before `with(...)`:
   ```gob
   fn load_config(path: String, fallback_path: String) -> Result[Config, ParseError]
@@ -111,7 +111,7 @@ A function signature has up to four clauses after `fn <name>`: type parameters `
 - **Stage 2 (Clause-per-line):** If the signature still exceeds 120 characters, keep `fn <name>` on the first line and place each present clause on its own 2-space indented line:
   ```gob
   fn transform
-    [T: Clone + Eq, U: Ord, E: Display]
+    [T: Eq + Show, U: Ord, E: Show]
     (xs: Vec[T], f: fn(T) -> Result[U, E])
     -> Result[Vec[U], E]
     with(Failed[E])
@@ -122,7 +122,7 @@ A function signature has up to four clauses after `fn <name>`: type parameters `
 - **Stage 3 (Expand overflowing clauses only):** If any individual clause in Stage 2 still exceeds 120 characters, expand **only** that clause's items to one per line (+2 spaces, total 4 spaces) with a trailing comma, placing its closing delimiter at the 2-space clause column:
   ```gob
   fn transform
-    [T: Clone + Eq, U: Ord, E: Display]
+    [T: Eq + Show, U: Ord, E: Show]
     (
       xs: Vec[T],
       f: fn(T) -> Result[U, E],
@@ -140,7 +140,7 @@ A function signature has up to four clauses after `fn <name>`: type parameters `
 
 ## 3. Naming & Visibility Conventions
 
-- **Types, Traits, Enums, Variants, Effects, Modules:** `PascalCase` (`BigInt`, `Sieve`, `IoError`, `Len`, `Fs`, `Io`).
+- **Types, Built-in Traits, Enums, Variants, Effects, Modules:** `PascalCase` (`BigInt`, `Sieve`, `IoError`, `Eq`, `Show`, `Fs`, `Io`).
 - **Functions, Local Variables, Parameters, Tuple Fields:** `snake_case` (`max_adjacent_product`, `sieve_size`).
 - **Visibility (Convention Only):** Gobln has no `pub` keyword. Prefix file-private helper functions with a single underscore (`_get_prime`, `_set_bit`). Note that `_` suppresses unused warnings for **local variables and parameters only**—it does not suppress dead-code warnings on top-level functions.
 - **Double underscore (`__`):** Strictly forbidden in user code (reserved for compiler/runtime symbols).

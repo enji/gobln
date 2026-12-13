@@ -120,22 +120,16 @@ mod tests {
   }
 
   #[test]
-  fn parses_phase3_traits_impls_doc_comments_interpolation_and_tests() {
+  fn parses_phase3_derives_doc_comments_interpolation_and_tests() {
     let src = r#"use std.testing.{assert, assert_eq};
 
 /// A 2D point.
 /// Supports ordering and hashing.
 type Point = (x: i64, y: i64) derive(Eq, Ord, Hash, Show);
 
-/// Custom describable trait.
-trait Describe {
-  fn describe(x: Self) -> String;
-}
-
-impl Describe for Point {
-  fn describe(p: Point) -> String {
-    "Point(\{literal\} x={p.x}, y={p.y})"
-  }
+/// Describes a point using string interpolation.
+fn describe(p: Point) -> String {
+  "Point(\{literal\} x={p.x}, y={p.y})"
 }
 
 /// Computes sum.
@@ -151,7 +145,7 @@ test "point sum and describe" {
 }
 "#;
     let prog = parse_source("p3.gob", src).expect("Phase 3 valid syntax must parse cleanly");
-    assert_eq!(prog.items.len(), 6);
+    assert_eq!(prog.items.len(), 5);
     if let ast::Item::Type(td) = &prog.items[1] {
       assert_eq!(td.doc.as_deref(), Some("A 2D point.\nSupports ordering and hashing."));
     } else {
@@ -169,6 +163,8 @@ test "point sum and describe" {
       ("/// floating doc\n\nfn main() -> i64 { 0 }", E0112_MISPLACED_DOC_COMMENT),
       ("fn main() -> i64 {\n  /// inside fn\n  0\n}", E0112_MISPLACED_DOC_COMMENT),
       ("/// trailing doc at eof", E0112_MISPLACED_DOC_COMMENT),
+      ("trait Foo { fn bar(x: Self) -> i64; }", E0109_FORBIDDEN_CONSTRUCT),
+      ("impl Show for i64 { fn show(x: i64) -> String { \"x\" } }", E0109_FORBIDDEN_CONSTRUCT),
       ("impl Point { fn foo(p: Point) -> i64 { p.x } }", E0109_FORBIDDEN_CONSTRUCT),
       ("fn main() -> i64 { for x in xs { x } }", E0109_FORBIDDEN_CONSTRUCT),
       ("fn log(msg: String) -> () { }", E0114_NON_CANONICAL_UNIT_RETURN),
@@ -180,7 +176,6 @@ test "point sum and describe" {
         "extern \"C\" { fn c_free(p: RawPtr) -> (); }",
         E0114_NON_CANONICAL_UNIT_RETURN,
       ),
-      ("trait Reset { fn reset(self: Self) -> (); }", E0114_NON_CANONICAL_UNIT_RETURN),
     ];
     for (bad, code) in bad_cases {
       let errs = parse_source("bad.gob", bad).expect_err(&format!("expected error for `{bad}`"));
@@ -366,18 +361,12 @@ fn run_demo() -> i64 with(KvStore, Failed[Error]) {
   }
 
   #[test]
-  fn parses_unsigned_types_suffixes_as_casts_and_pub_self_traits() {
+  fn parses_unsigned_types_suffixes_as_casts_and_pub_decls() {
     let src = r#"
-      pub type Buf = (n: usize);
+      pub type Buf = (n: usize) derive(Eq, Show);
 
-      pub trait Measurable {
-        fn size(self) -> usize;
-      }
-
-      impl Measurable for Buf {
-        fn size(self) -> usize {
-          self.n
-        }
+      pub fn buf_size(b: Buf) -> usize {
+        b.n
       }
 
       pub fn demo(a: u8, b: u16, c: u32, d: u64, e: usize) -> usize {
@@ -388,8 +377,8 @@ fn run_demo() -> i64 with(KvStore, Failed[Error]) {
         (a as usize) + (b as usize) + (c as usize) + (d as usize) + e
       }
     "#;
-    let prog = parse_source("unsigned_syntax.gob", src).expect("unsigned types, suffixes, as casts, and pub/self must parse");
-    assert_eq!(prog.items.len(), 4);
+    let prog = parse_source("unsigned_syntax.gob", src).expect("unsigned types, suffixes, as casts, and pub decls must parse");
+    assert_eq!(prog.items.len(), 3);
 
     for bad in [
       "fn f() -> u8 { 256u8 }",
@@ -655,12 +644,6 @@ enum Flag {
   Off,
 }
 
-/// A documented trait.
-trait Named {
-  /// Returns the display name.
-  fn name(self) -> String;
-}
-
 /// A documented effect.
 effect Log {
   /// Emits a log message.
@@ -673,7 +656,7 @@ effect LogAll = Log;
 
     let prog = parse_stdlib_source("stdlib/sample.gob", stdlib_src).expect("valid stdlib doc comments must parse");
     assert_eq!(prog.doc.as_deref(), Some("Module overview line 1.\nModule overview line 2."));
-    assert_eq!(prog.items.len(), 7);
+    assert_eq!(prog.items.len(), 6);
 
     let ast::Item::Fn(f) = &prog.items[0] else { panic!("expected Fn") };
     assert_eq!(f.doc.as_deref(), Some("A documented helper function."));
@@ -692,15 +675,11 @@ effect LogAll = Log;
     let ast::Item::Enum(e) = &prog.items[3] else { panic!("expected Enum") };
     assert_eq!(e.doc.as_deref(), Some("A documented sum type."));
 
-    let ast::Item::Trait(tr) = &prog.items[4] else { panic!("expected Trait") };
-    assert_eq!(tr.doc.as_deref(), Some("A documented trait."));
-    assert_eq!(tr.methods[0].doc.as_deref(), Some("Returns the display name."));
-
-    let ast::Item::Effect(ef) = &prog.items[5] else { panic!("expected Effect") };
+    let ast::Item::Effect(ef) = &prog.items[4] else { panic!("expected Effect") };
     assert_eq!(ef.doc.as_deref(), Some("A documented effect."));
     assert_eq!(ef.ops[0].doc.as_deref(), Some("Emits a log message."));
 
-    let ast::Item::EffectAlias(ea) = &prog.items[6] else { panic!("expected EffectAlias") };
+    let ast::Item::EffectAlias(ea) = &prog.items[5] else { panic!("expected EffectAlias") };
     assert_eq!(ea.doc.as_deref(), Some("A documented effect alias."));
 
     // `builtin fn` MUST be rejected in user code (`parse_source`), while `builtin` remains usable as an identifier.
@@ -724,16 +703,12 @@ effect LogAll = Log;
       "fn f() -> i64 { 1 }\n/// trailing\n",
       // `///` before `use`
       "/// bad\nuse std.io.Io;\nfn f() -> i64 { 1 }\n",
-      // `///` before `impl`
-      "/// bad\nimpl Eq for i64 { fn eq(a: i64, b: i64) -> bool { a == b } }\n",
       // `///` before `test`
       "/// bad\ntest \"t\" { assert(true); }\n",
       // `///` inside a function block
       "fn f() -> i64 {\n  /// inside\n  1\n}\n",
-      // `///` inside an `impl` block
-      "impl Eq for i64 {\n  /// inside impl\n  fn eq(a: i64, b: i64) -> bool { a == b }\n}\n",
-      // Blank line before trait method `fn`
-      "trait T {\n  /// detached\n\n  fn m(self) -> i64;\n}\n",
+      // Blank line before effect operation `fn`
+      "effect E {\n  /// detached\n\n  fn m() -> i64;\n}\n",
       // Floating `///` before `}` in effect
       "effect E {\n  fn op();\n  /// floating\n}\n",
       // `//!` after a declaration

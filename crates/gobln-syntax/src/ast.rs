@@ -14,8 +14,6 @@ pub enum Item {
   BuiltinFn(FnSig),
   Type(TypeDecl),
   Enum(EnumDecl),
-  Trait(TraitDecl),
-  Impl(ImplDecl),
   Effect(EffectDecl),
   EffectAlias(EffectAliasDecl),
   Extern(ExternBlock),
@@ -51,25 +49,6 @@ pub struct FnSig {
   pub params: Vec<Param>,
   pub ret_type: TypeExpr,
   pub effects: Vec<EffectRef>,
-  pub span: Span,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct TraitDecl {
-  pub doc: Option<String>,
-  pub name: String,
-  pub type_params: Vec<GenericParam>,
-  pub methods: Vec<FnSig>,
-  pub span: Span,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct ImplDecl {
-  pub type_params: Vec<GenericParam>,
-  pub trait_name: String,
-  pub trait_args: Vec<TypeExpr>,
-  pub target_type: TypeExpr,
-  pub methods: Vec<FnDecl>,
   pub span: Span,
 }
 

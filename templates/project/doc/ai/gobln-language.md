@@ -24,10 +24,14 @@ Concise reference for writing valid `.gob` code.
 - Cyclic or graph structures without GC use `Arena[T]` + typed index `Id[T]`.
 - `Slice[T]` is an immutable RC-backed view over a `Vec[T]` buffer (`Vec.slice(xs, start, end)`, `Slice.slice(s, start, end)`, `Slice.to_vec(s)`, `len(s)`, `s[i]`, and all traversal primitives). Mutating the original `Vec[T]` while a `Slice[T]` is live automatically triggers Copy-on-Write, leaving the slice unchanged.
 - **Nominal records (`type`):** Gobln has no `struct` keyword. Define records as named tuples with optional defaults, optional `derive(...)`, and mandatory trailing `;`:
-  - `type Point = (x: i64, y: i64) derive(Eq, Ord, Show);`
+  - `type Point = (x: i64, y: i64) derive(Eq, Ord, Hash, Show);`
   - Construct via expected type using positional tuple syntax (never `Point(1, 2)` or `(x: 1, y: 2)`): `let p: Point = (1, 2);`
   - Single-element tuples require a trailing comma in bindings and expressions: `let err: ParseErr = ("missing",);`.
   - **Single-arg variant shorthand:** When constructing a single-argument `enum` variant whose expected payload is a single-field nominal record, the inner tuple parentheses and trailing comma may be omitted: `Err("invalid")` desugars to `Err(("invalid",))`.
+- **Closed built-in traits & type-directed static dispatch (no `trait` or `impl`):**
+  - User-defined `trait` declarations and `impl` blocks do not exist (`E0109_FORBIDDEN_CONSTRUCT`).
+  - Only the closed built-in traits `Eq`, `Ord`, `Hash`, `Show`, and `Numeric` exist (plus derive-only markers `derive(Discriminant)` on `enum` and `derive(CRepr)` on `type`). Use `derive(Eq, Ord, Hash, Show)` on nominal `type`/`enum` definitions, bound generics with `[T: Eq + Show]`, and express custom domain operations via module-qualified functions and `|>` pipelines.
+  - Polymorphic prelude operations (`get_or`, `get_or_else`, `and_then`, `len`, `is_empty`, `to_string`, `collect`, and traversals) dispatch statically at compile time from argument/receiver types with zero runtime dictionary allocation.
 - Sum types (`enum`) use tuple variants only (no `{ ... }` variants):
   - `enum Shape { Circle(f64), Rect(w: f64, h: f64), Empty }`
   - Match arms use `->` and must be exhaustive.
@@ -68,13 +72,13 @@ Concise reference for writing valid `.gob` code.
   - `let text = path |> Fs.read_to_string()?;`
   - Multiple error types compose as `with(Failed[E1], Failed[E2])`.
   - `opt?` on `Option[T]` is a compile error; write `Option.ok_or(opt, err)?` or `opt |> Option.ok_or(err)?`.
-  - Fallback extraction for `Option[T]` and `Result[T, E]` uses `get_or(x, default)` / `get_or_else(x, fallback)` (or qualified `Option.get_or` / `Option.get_or_else` / `Result.get_or` / `Result.get_or_else`); `get_or_else` takes `|| expr` for `Option[T]` and `|e| expr` for `Result[T, E]` and evaluates the fallback lazily only on `None` / `Err(e)`.
+  - Fallback extraction and chaining for `Option[T]` and `Result[T, E]` use `get_or(x, default)`, `get_or_else(x, fallback)`, and `and_then(x, f)` (or qualified `Option.*` / `Result.*`); `get_or_else` takes `|| expr` for `Option[T]` and `|e| expr` for `Result[T, E]` and evaluates lazily only on `None` / `Err(e)`, while `and_then` evaluates `f` lazily only on `Some(v)` / `Ok(v)`.
 - Handle effects with `handle`:
   - `handle { expr } { Failed[IoError].raise(e) -> fallback }`
 
 ## 5. Strings & Multi-Line String Literals
 
-- Single-line `"..."`: no unescaped newlines; supports `{expr}` interpolation (`Show`) and escapes `\\`, `\"`, `\'`, `\n`, `\r`, `\t`, `\0`, `\{`, `\}`, `{{`, `}}`.
+- Single-line `"..."`: no unescaped newlines; supports `{expr}` interpolation (`Show`) and escapes `\\`, `\"`, `\'`, `\n`, `\r`, `\t`, `\0`, `\{`, `\}`, `{{`, `}}`. Use prelude `to_string(x)` to convert any `Show` value to `String`.
 - Single-line raw `r"..."`: no escapes, no interpolation, no newlines.
 - Multi-line `""" ... """` and raw `r""" ... """` (Swift / C# 11 rules):
   - Opening newline (and optional spaces/tabs on the opening line) is stripped.

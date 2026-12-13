@@ -78,7 +78,7 @@ pub const STD_MODULES: &[StdModule] = &[
     path: "std.iter",
     file_name: "stdlib/iter.gob",
     source: include_str!("../../../stdlib/iter.gob"),
-    exported_types: &["Step", "RangeFrom", "Iterable", "FromIter"],
+    exported_types: &["Step", "RangeFrom"],
     exported_builtins: &[
       "len",
       "is_empty",
@@ -120,7 +120,7 @@ pub const STD_MODULES: &[StdModule] = &[
     file_name: "stdlib/string.gob",
     source: include_str!("../../../stdlib/string.gob"),
     exported_types: &["String"],
-    exported_builtins: &["string_is_empty", "string_join"],
+    exported_builtins: &["to_string", "string_is_empty", "string_join"],
   },
   StdModule {
     path: "std.testing",
@@ -134,7 +134,7 @@ pub const STD_MODULES: &[StdModule] = &[
     file_name: "stdlib/error.gob",
     source: include_str!("../../../stdlib/error.gob"),
     exported_types: &["Error", "Option", "Result", "Failed"],
-    exported_builtins: &["get_or", "get_or_else", "context", "catch", "error_new", "error_with_cause"],
+    exported_builtins: &["get_or", "get_or_else", "and_then", "context", "catch", "error_new", "error_with_cause"],
   },
   StdModule {
     path: "std.io",

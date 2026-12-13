@@ -553,7 +553,9 @@ fn is_pure_terminating_expr(expr: &TypedExpr, meta: &FnAnalysisMeta<'_>) -> bool
       start: lhs, end: rhs, ..
     } => is_pure_terminating_expr(lhs, meta) && is_pure_terminating_expr(rhs, meta),
     TypedExprKind::OptionGetOrElse { opt: src, fallback, .. }
-    | TypedExprKind::ResultGetOrElse { res: src, fallback, .. } => {
+    | TypedExprKind::ResultGetOrElse { res: src, fallback, .. }
+    | TypedExprKind::OptionAndThen { opt: src, f: fallback, .. }
+    | TypedExprKind::ResultAndThen { res: src, f: fallback, .. } => {
       is_pure_terminating_expr(src, meta) && is_pure_terminating_block(&fallback.body, meta)
     }
     TypedExprKind::Tuple(es)
@@ -1105,7 +1107,9 @@ fn collect_calls_expr(expr: &TypedExpr, env: &PathEnv, meta: &FnAnalysisMeta<'_>
       collect_calls_expr(rhs, env, meta, out);
     }
     TypedExprKind::OptionGetOrElse { opt: src, fallback, .. }
-    | TypedExprKind::ResultGetOrElse { res: src, fallback, .. } => {
+    | TypedExprKind::ResultGetOrElse { res: src, fallback, .. }
+    | TypedExprKind::OptionAndThen { opt: src, f: fallback, .. }
+    | TypedExprKind::ResultAndThen { res: src, f: fallback, .. } => {
       collect_calls_expr(src, env, meta, out);
       let mut lenv = env.clone();
       for (pname, _) in &fallback.params {

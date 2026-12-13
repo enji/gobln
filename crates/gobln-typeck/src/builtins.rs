@@ -14,7 +14,7 @@ pub struct BuiltinFnSpec {
   /// Function name as written in user code.
   pub name: &'static str,
   /// Canonical Gobln signature, written exactly like the `builtin fn` stub without the
-  /// leading `builtin` keyword and trailing `;` (e.g. `len[C: Len](xs: C) -> usize`).
+  /// leading `builtin` keyword and trailing `;` (e.g. `len[C](xs: C) -> usize`).
   pub signature: &'static str,
 }
 
@@ -28,52 +28,55 @@ const fn spec(module: &'static str, name: &'static str, signature: &'static str)
 /// and block-syntax forms (`context(...) { ... }`, `catch { ... }`) are not yet expressible as
 /// `builtin fn` stubs and are tracked as a planned rollout in `spec/docgen.md`.
 pub const BUILTIN_FNS: &[BuiltinFnSpec] = &[
-  // Length & arithmetic helpers.
-  spec("std.iter", "len", "len[C: Len](xs: C) -> usize"),
-  spec("std.iter", "is_empty", "is_empty[C: Len](xs: C) -> bool"),
+  // Length & arithmetic helpers (type-directed static dispatch).
+  spec("std.iter", "len", "len[C](xs: C) -> usize"),
+  spec("std.iter", "is_empty", "is_empty[C](xs: C) -> bool"),
   spec("std.iter", "saturating_sub", "saturating_sub[T: Numeric](a: T, b: T) -> T"),
-  // Fusible transformers.
-  spec("std.iter", "map", "map[T, U, C: Iterable[T]](xs: C, f: fn(T) -> U) -> Vec[U]"),
-  spec("std.iter", "filter", "filter[T, C: Iterable[T]](xs: C, pred: fn(T) -> bool) -> Vec[T]"),
+  // Fusible transformers (type-directed static dispatch over built-in iterables).
+  spec("std.iter", "map", "map[T, U, C](xs: C, f: fn(T) -> U) -> Vec[U]"),
+  spec("std.iter", "filter", "filter[T, C](xs: C, pred: fn(T) -> bool) -> Vec[T]"),
   spec(
     "std.iter",
     "filter_map",
-    "filter_map[T, U, C: Iterable[T]](xs: C, f: fn(T) -> Option[U]) -> Vec[U]",
+    "filter_map[T, U, C](xs: C, f: fn(T) -> Option[U]) -> Vec[U]",
   ),
-  spec("std.iter", "zip_with_index", "zip_with_index[T, C: Iterable[T]](xs: C) -> Vec[(T, usize)]"),
-  spec("std.iter", "windows", "windows[T, C: Iterable[T]](xs: C, size: usize) -> Vec[Slice[T]]"),
-  spec("std.iter", "take", "take[T, C: Iterable[T]](xs: C, n: usize) -> Vec[T]"),
-  spec("std.iter", "drop", "drop[T, C: Iterable[T]](xs: C, n: usize) -> Vec[T]"),
-  spec("std.iter", "take_while", "take_while[T, C: Iterable[T]](xs: C, pred: fn(T) -> bool) -> Vec[T]"),
-  spec("std.iter", "drop_while", "drop_while[T, C: Iterable[T]](xs: C, pred: fn(T) -> bool) -> Vec[T]"),
-  spec("std.iter", "skip_while", "skip_while[T, C: Iterable[T]](xs: C, pred: fn(T) -> bool) -> Vec[T]"),
-  spec("std.iter", "rev", "rev[T, C: Iterable[T]](xs: C) -> Vec[T]"),
-  // Bounded consumers.
-  spec("std.iter", "each", "each[T, C: Iterable[T]](xs: C, f: fn(T) -> ())"),
-  spec("std.iter", "eachb", "eachb[T, C: Iterable[T]](xs: C, f: fn(T) -> Step[()])"),
-  spec("std.iter", "fold", "fold[T, A, C: Iterable[T]](xs: C, init: A, f: fn(A, T) -> A) -> A"),
-  spec("std.iter", "foldb", "foldb[T, A, C: Iterable[T]](xs: C, init: A, f: fn(A, T) -> Step[A]) -> A"),
-  spec("std.iter", "scan", "scan[T, S, C: Iterable[T]](xs: C, init: S, f: fn(S, T) -> S) -> Vec[S]"),
+  spec("std.iter", "zip_with_index", "zip_with_index[T, C](xs: C) -> Vec[(T, usize)]"),
+  spec("std.iter", "windows", "windows[T, C](xs: C, size: usize) -> Vec[Slice[T]]"),
+  spec("std.iter", "take", "take[T, C](xs: C, n: usize) -> Vec[T]"),
+  spec("std.iter", "drop", "drop[T, C](xs: C, n: usize) -> Vec[T]"),
+  spec("std.iter", "take_while", "take_while[T, C](xs: C, pred: fn(T) -> bool) -> Vec[T]"),
+  spec("std.iter", "drop_while", "drop_while[T, C](xs: C, pred: fn(T) -> bool) -> Vec[T]"),
+  spec("std.iter", "skip_while", "skip_while[T, C](xs: C, pred: fn(T) -> bool) -> Vec[T]"),
+  spec("std.iter", "rev", "rev[T, C](xs: C) -> Vec[T]"),
+  // Bounded consumers (type-directed static dispatch over built-in iterables).
+  spec("std.iter", "each", "each[T, C](xs: C, f: fn(T) -> ())"),
+  spec("std.iter", "eachb", "eachb[T, C](xs: C, f: fn(T) -> Step[()])"),
+  spec("std.iter", "fold", "fold[T, A, C](xs: C, init: A, f: fn(A, T) -> A) -> A"),
+  spec("std.iter", "foldb", "foldb[T, A, C](xs: C, init: A, f: fn(A, T) -> Step[A]) -> A"),
+  spec("std.iter", "scan", "scan[T, S, C](xs: C, init: S, f: fn(S, T) -> S) -> Vec[S]"),
   spec(
     "std.iter",
     "scanb",
-    "scanb[T, S, C: Iterable[T]](xs: C, init: S, f: fn(S, T) -> Step[S]) -> Vec[S]",
+    "scanb[T, S, C](xs: C, init: S, f: fn(S, T) -> Step[S]) -> Vec[S]",
   ),
-  spec("std.iter", "collect", "collect[T, C: Iterable[T]](xs: C) -> Vec[T]"),
-  spec("std.iter", "sum", "sum[T: Numeric, C: Iterable[T]](xs: C) -> T"),
-  spec("std.iter", "product", "product[T: Numeric, C: Iterable[T]](xs: C) -> T"),
-  spec("std.iter", "max", "max[T: Ord, C: Iterable[T]](xs: C) -> Option[T]"),
-  spec("std.iter", "min", "min[T: Ord, C: Iterable[T]](xs: C) -> Option[T]"),
-  spec("std.iter", "count", "count[T, C: Iterable[T]](xs: C) -> usize"),
-  spec("std.iter", "find", "find[T, C: Iterable[T]](xs: C, pred: fn(T) -> bool) -> Option[T]"),
-  spec("std.iter", "any", "any[T, C: Iterable[T]](xs: C, pred: fn(T) -> bool) -> bool"),
-  spec("std.iter", "all", "all[T, C: Iterable[T]](xs: C, pred: fn(T) -> bool) -> bool"),
+  spec("std.iter", "collect", "collect[T, C](xs: C) -> Vec[T]"),
+  spec("std.iter", "sum", "sum[T: Numeric, C](xs: C) -> T"),
+  spec("std.iter", "product", "product[T: Numeric, C](xs: C) -> T"),
+  spec("std.iter", "max", "max[T: Ord, C](xs: C) -> Option[T]"),
+  spec("std.iter", "min", "min[T: Ord, C](xs: C) -> Option[T]"),
+  spec("std.iter", "count", "count[T, C](xs: C) -> usize"),
+  spec("std.iter", "find", "find[T, C](xs: C, pred: fn(T) -> bool) -> Option[T]"),
+  spec("std.iter", "any", "any[T, C](xs: C, pred: fn(T) -> bool) -> bool"),
+  spec("std.iter", "all", "all[T, C](xs: C, pred: fn(T) -> bool) -> bool"),
   // Bounded fixpoint & explicit divergence.
   spec("std.iter", "converge", "converge[S](init: S, max_steps: i64, f: fn(S) -> Step[S]) -> Option[S]"),
   spec("std.iter", "event_loop", "event_loop[S](init: S, f: fn(S) -> Step[S]) -> S with(Diverge)"),
-  // Option / Result fallback extraction (prelude static dispatch).
+  // Option / Result fallback & chaining (prelude type-directed static dispatch).
   spec("std.error", "get_or", "get_or[C, T](x: C, default: T) -> T"),
   spec("std.error", "get_or_else", "get_or_else[C, F, T](x: C, fallback: F) -> T"),
+  spec("std.error", "and_then", "and_then[C, F, R](x: C, f: F) -> R"),
+  // Formatting (prelude type-directed static dispatch over `Show`).
+  spec("std.string", "to_string", "to_string[T: Show](x: T) -> String"),
   // Test assertions.
   spec("std.testing", "assert", "assert(cond: bool)"),
   spec("std.testing", "assert_eq", "assert_eq[T: Eq + Show](actual: T, expected: T)"),

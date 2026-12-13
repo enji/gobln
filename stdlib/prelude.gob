@@ -1,7 +1,7 @@
 //! Symbols automatically brought into scope for every Gobln module without `use`.
 
 use std.async.Async;
-use std.error.{Error, get_or, get_or_else};
+use std.error.{Error, and_then, get_or, get_or_else};
 use std.io.{Clock, Console, DirEntry, Fs, Io, IoError, file_name, path};
 use std.iter.{
   all,
@@ -37,5 +37,6 @@ use std.iter.{
   zip_with_index,
 };
 use std.shell.Shell;
+use std.string.to_string;
 use std.system.System;
 use std.testing.{assert, assert_eq};
