@@ -262,3 +262,36 @@ fn main() with(Console) {
   Console.println("sq={first_sq} pos={pos} tenth={tenth} tri={tri} flat={flat} joined={joined} labeled={labeled} chunks={len(chunk_sums)}");
 }
 ```
+
+## 9. `std.vec` & `std.slice` FBIP Mutations, Sorting, Binary Search & Combinatorics
+
+Use `Vec.with_capacity`, `Vec.repeat`, `Vec.update`, `Vec.swap`, `Vec.append`, `Vec.reverse`, `Vec.sort_by_key`, `Vec.dedup`, `Vec.binary_search`, `Vec.permutations`, `Vec.combinations`, `Vec.next_permutation`, and `std.slice` (`Slice.slice`, `Slice.to_vec`) with zero-copy FBIP in-place updates when uniquely owned:
+
+```gobln
+use std.slice.{Slice, slice_sum_i64};
+
+fn main() with(Console) {
+  let v = Vec.with_capacity[i64](4usize)
+    |> Vec.push(3)
+    |> Vec.push(1)
+    |> Vec.push(2)
+    |> Vec.update(0usize, |x| x + 1)
+    |> Vec.swap(0usize, 2usize)
+    |> Vec.append(Vec.repeat(2, 2usize))
+    |> Vec.sort_by_key(|x| x)
+    |> Vec.dedup();
+
+  let found = match Vec.binary_search(v, 2) {
+    Ok(idx) -> idx,
+    Err(ins) -> ins,
+  };
+  let mid: Slice[i64] = Vec.slice(v, 0usize, len(v)) |> Slice.slice(0usize, 2usize);
+  let perms = Vec.permutations(Slice.to_vec(mid));
+  let combs = Vec.combinations(v, 2usize);
+  let nxt_len = match Vec.next_permutation(Vec.reverse(v)) {
+    Some(p) -> len(p),
+    None -> 0usize,
+  };
+  Console.println("found={found} mid={slice_sum_i64(mid)} perms={len(perms)} combs={len(combs)} nxt={nxt_len}");
+}
+```

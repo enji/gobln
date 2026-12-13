@@ -370,6 +370,10 @@ pub(crate) fn inst_def(inst: &IrInst) -> Option<LocalId> {
     | IrInst::VecSet { dst, .. }
     | IrInst::VecPop { dst, .. }
     | IrInst::VecReverse { dst, .. }
+    | IrInst::VecEnsureUnique { dst, .. }
+    | IrInst::VecSwap { dst, .. }
+    | IrInst::VecAppend { dst, .. }
+    | IrInst::VecTruncate { dst, .. }
     | IrInst::SliceFromVec { dst, .. }
     | IrInst::SliceFromSlice { dst, .. }
     | IrInst::SliceLen { dst, .. }
@@ -459,7 +463,12 @@ pub(crate) fn inst_consumed_uses_non_call(inst: &IrInst) -> Vec<LocalId> {
     IrInst::VecFromElems { elems, .. } => elems.clone(),
     IrInst::VecPush { vec, val, .. } => vec![*vec, *val],
     IrInst::VecSet { vec, val, .. } => vec![*vec, *val],
-    IrInst::VecPop { vec, .. } | IrInst::VecReverse { vec, .. } => vec![*vec],
+    IrInst::VecPop { vec, .. }
+    | IrInst::VecReverse { vec, .. }
+    | IrInst::VecEnsureUnique { vec, .. }
+    | IrInst::VecSwap { vec, .. }
+    | IrInst::VecTruncate { vec, .. } => vec![*vec],
+    IrInst::VecAppend { xs, ys, .. } => vec![*xs, *ys],
     IrInst::DequePush { deque, val, .. } => vec![*deque, *val],
     IrInst::DequePop { deque, .. } => vec![*deque],
     IrInst::MapInsert { map, key, val, .. } => vec![*map, *key, *val],
@@ -535,6 +544,9 @@ fn inst_borrowed_uses(inst: &IrInst, callee_borrows: &[Vec<bool>]) -> Vec<LocalI
     IrInst::VecLen { vec, .. } | IrInst::VecDropElems { vec, .. } => vec![*vec],
     IrInst::VecGetRaw { vec, index, .. } | IrInst::VecGetOpt { vec, index, .. } => vec![*vec, *index],
     IrInst::VecSet { index, .. } => vec![*index],
+    IrInst::VecEnsureUnique { extra_cap, .. } => vec![*extra_cap],
+    IrInst::VecSwap { i, j, .. } => vec![*i, *j],
+    IrInst::VecTruncate { new_len, .. } => vec![*new_len],
     IrInst::SliceFromVec { vec, start, end, .. } => vec![*vec, *start, *end],
     IrInst::SliceFromSlice { slice, start, end, .. } => vec![*slice, *start, *end],
     IrInst::SliceLen { slice, .. } | IrInst::SliceToVec { slice, .. } => vec![*slice],

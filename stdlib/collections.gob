@@ -1,7 +1,6 @@
 //! Deterministic, GC-free FBIP collection types (`Map`, `Set`, `Deque`, `Grid`, ...).
 
-// Built-in collection types:
-//   Slice[T]         - RC-backed immutable view over a `Vec[T]` buffer (triggers CoW on Vec mutation)
+// Built-in collection types (see `std.vec` and `std.slice` for `Vec[T]` and `Slice[T]`):
 //   Map[K, V]        - Deterministic fixed-seed flat hash (IndexMap insertion-order layout)
 //   Set[T]           - Deterministic fixed-seed flat hash set
 //   Deque[T]         - Double-ended ring buffer

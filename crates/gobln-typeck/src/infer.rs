@@ -382,6 +382,29 @@ impl<'a> TypeChecker<'a> {
         self.zonk_expr(res, reported);
         self.zonk_lambda(f, reported);
       }
+      TypedExprKind::VecUpdate { vec, index, body } => {
+        self.zonk_expr(vec, reported);
+        self.zonk_expr(index, reported);
+        self.zonk_lambda(body, reported);
+      }
+      TypedExprKind::VecSortByKey { vec, key, cmp } => {
+        self.zonk_expr(vec, reported);
+        self.zonk_lambda(key, reported);
+        self.zonk_lambda(cmp, reported);
+      }
+      TypedExprKind::VecDedup { vec, eq } => {
+        self.zonk_expr(vec, reported);
+        self.zonk_lambda(eq, reported);
+      }
+      TypedExprKind::VecBinarySearch { vec, target, cmp } => {
+        self.zonk_expr(vec, reported);
+        self.zonk_expr(target, reported);
+        self.zonk_lambda(cmp, reported);
+      }
+      TypedExprKind::VecNextPermutation { vec, cmp } => {
+        self.zonk_expr(vec, reported);
+        self.zonk_lambda(cmp, reported);
+      }
       TypedExprKind::FailedRaise { err: operand, err_ty } => {
         self.zonk_ty(err_ty, reported);
         self.zonk_expr(operand, reported);

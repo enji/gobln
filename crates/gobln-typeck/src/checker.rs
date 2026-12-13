@@ -92,6 +92,7 @@ const RESERVED_TYPES: &[&str] = &[
   "Step",
   "Array",
   "Vec",
+  "Slice",
   "Deque",
   "Map",
   "Set",
@@ -4755,6 +4756,525 @@ impl<'a> TypeChecker<'a> {
     }
   }
 
+  #[inline(never)]
+  fn try_check_vec_ext_intrinsic(
+    &mut self,
+    name: &str,
+    type_args: &[TypeExpr],
+    args: &[Expr],
+    expected: Option<&Ty>,
+    span: Span,
+  ) -> Option<TypedExpr> {
+    let err = |this: &mut Self, msg: String| {
+      this.diagnostics.push(this.diag(E0202_TYPE_MISMATCH, msg, span));
+      TypedExpr {
+        kind: TypedExprKind::Error,
+        ty: Ty::Error,
+        span,
+      }
+    };
+    match name {
+      "Vec.with_capacity" => {
+        if !self.check_arity(name, args, 1, span) {
+          return Some(self.err_expr(span));
+        }
+        if type_args.len() > 1 {
+          self.diagnostics.push(
+            self
+              .diag(
+                E0206_ARITY_MISMATCH,
+                format!("`Vec.with_capacity` expects 1 type argument, found {}", type_args.len()),
+                span,
+              )
+              .with_expected("1")
+              .with_actual(type_args.len().to_string()),
+          );
+          return Some(self.err_expr(span));
+        }
+        let cap = self.check_expr(&args[0], Some(&Ty::Usize));
+        self.expect_ty_match(&Ty::Usize, &cap.ty, cap.span, "`Vec.with_capacity` capacity");
+        let ty = if let Some(ta) = type_args.first() {
+          Ty::Vec(Box::new(self.resolve_type_expr(ta)))
+        } else if let Some(Ty::Vec(t)) = expected {
+          let inner = if matches!(t.as_ref(), Ty::Unknown) {
+            self.fresh_ty_var(span, crate::infer::TyVarOrigin::CollectionNew("Vec.with_capacity"))
+          } else {
+            t.as_ref().clone()
+          };
+          Ty::Vec(Box::new(inner))
+        } else {
+          let elem_var = self.fresh_ty_var(span, crate::infer::TyVarOrigin::CollectionNew("Vec.with_capacity"));
+          Ty::Vec(Box::new(elem_var))
+        };
+        Some(TypedExpr {
+          kind: TypedExprKind::IntrinsicCall {
+            op: IntrinsicOp::VecWithCapacity,
+            args: vec![cap],
+          },
+          ty,
+          span,
+        })
+      }
+      "Vec.repeat" => {
+        if !self.check_arity(name, args, 2, span) {
+          return Some(self.err_expr(span));
+        }
+        let exp_elem = match expected {
+          Some(Ty::Vec(t)) if !matches!(t.as_ref(), Ty::Unknown | Ty::Var(_)) => Some(t.as_ref()),
+          _ => None,
+        };
+        let val = self.check_expr(&args[0], exp_elem);
+        let count = self.check_expr(&args[1], Some(&Ty::Usize));
+        self.expect_ty_match(&Ty::Usize, &count.ty, count.span, "`Vec.repeat` count");
+        let elem_ty = self.resolve_ty(&val.ty);
+        Some(TypedExpr {
+          kind: TypedExprKind::IntrinsicCall {
+            op: IntrinsicOp::VecRepeat,
+            args: vec![val, count],
+          },
+          ty: Ty::Vec(Box::new(elem_ty)),
+          span,
+        })
+      }
+      "Vec.update" => {
+        if !self.check_arity(name, args, 3, span) {
+          return Some(self.err_expr(span));
+        }
+        let v_exp = match expected {
+          Some(Ty::Vec(t)) => Ty::Vec(t.clone()),
+          _ => Ty::Vec(Box::new(Ty::Unknown)),
+        };
+        let v = self.check_expr(&args[0], Some(&v_exp));
+        let idx = self.check_expr(&args[1], Some(&Ty::Usize));
+        self.expect_ty_match(&Ty::Usize, &idx.ty, idx.span, "`Vec.update` index");
+        let v_ty = self.resolve_ty(&v.ty);
+        let Ty::Vec(elem) = v_ty else {
+          return Some(err(
+            self,
+            format!("`Vec.update` expects `Vec[T]`, found `{}`", self.ty_str(&v.ty)),
+          ));
+        };
+        let elem_ty = self.resolve_ty(&elem);
+        let Some(body) = self.resolve_traversal_callback(
+          args,
+          2,
+          vec![elem_ty.clone()],
+          Some(&elem_ty),
+          false,
+          "Vec.update",
+          span,
+        ) else {
+          return Some(self.err_expr(span));
+        };
+        self.expect_ty_match(&elem_ty, &body.body.ty, body.body.span, "`Vec.update` callback return");
+        let resolved_elem = self.resolve_ty(&elem_ty);
+        Some(TypedExpr {
+          kind: TypedExprKind::VecUpdate {
+            vec: Box::new(v),
+            index: Box::new(idx),
+            body: Box::new(body),
+          },
+          ty: Ty::Vec(Box::new(resolved_elem)),
+          span,
+        })
+      }
+      "Vec.swap" => {
+        if !self.check_arity(name, args, 3, span) {
+          return Some(self.err_expr(span));
+        }
+        let v_exp = match expected {
+          Some(Ty::Vec(t)) => Ty::Vec(t.clone()),
+          _ => Ty::Vec(Box::new(Ty::Unknown)),
+        };
+        let v = self.check_expr(&args[0], Some(&v_exp));
+        let i = self.check_expr(&args[1], Some(&Ty::Usize));
+        let j = self.check_expr(&args[2], Some(&Ty::Usize));
+        self.expect_ty_match(&Ty::Usize, &i.ty, i.span, "`Vec.swap` first index");
+        self.expect_ty_match(&Ty::Usize, &j.ty, j.span, "`Vec.swap` second index");
+        let v_ty = self.resolve_ty(&v.ty);
+        if let Ty::Vec(elem) = v_ty {
+          Some(TypedExpr {
+            kind: TypedExprKind::IntrinsicCall {
+              op: IntrinsicOp::VecSwap,
+              args: vec![v, i, j],
+            },
+            ty: Ty::Vec(elem),
+            span,
+          })
+        } else {
+          Some(err(
+            self,
+            format!("`Vec.swap` expects `Vec[T]`, found `{}`", self.ty_str(&v.ty)),
+          ))
+        }
+      }
+      "Vec.append" => {
+        if !self.check_arity(name, args, 2, span) {
+          return Some(self.err_expr(span));
+        }
+        let v_exp = match expected {
+          Some(Ty::Vec(t)) => Ty::Vec(t.clone()),
+          _ => Ty::Vec(Box::new(Ty::Unknown)),
+        };
+        let xs = self.check_expr(&args[0], Some(&v_exp));
+        let xs_ty = self.resolve_ty(&xs.ty);
+        let Ty::Vec(elem_a) = xs_ty else {
+          return Some(err(
+            self,
+            format!("`Vec.append` expects `Vec[T]` as first argument, found `{}`", self.ty_str(&xs.ty)),
+          ));
+        };
+        let ys_exp = Ty::Vec(elem_a.clone());
+        let ys = self.check_expr(&args[1], Some(&ys_exp));
+        let ys_ty = self.resolve_ty(&ys.ty);
+        let Ty::Vec(elem_b) = ys_ty else {
+          return Some(err(
+            self,
+            format!("`Vec.append` expects `Vec[T]` as second argument, found `{}`", self.ty_str(&ys.ty)),
+          ));
+        };
+        self.expect_ty_match(&elem_a, &elem_b, ys.span, "`Vec.append` element type");
+        let resolved_elem = self.resolve_ty(&elem_a);
+        Some(TypedExpr {
+          kind: TypedExprKind::IntrinsicCall {
+            op: IntrinsicOp::VecAppend,
+            args: vec![xs, ys],
+          },
+          ty: Ty::Vec(Box::new(resolved_elem)),
+          span,
+        })
+      }
+      "Vec.reverse" => {
+        if !self.check_arity(name, args, 1, span) {
+          return Some(self.err_expr(span));
+        }
+        let v_exp = match expected {
+          Some(Ty::Vec(t)) => Ty::Vec(t.clone()),
+          _ => Ty::Vec(Box::new(Ty::Unknown)),
+        };
+        let v = self.check_expr(&args[0], Some(&v_exp));
+        let v_ty = self.resolve_ty(&v.ty);
+        if let Ty::Vec(elem) = v_ty {
+          Some(TypedExpr {
+            kind: TypedExprKind::IntrinsicCall {
+              op: IntrinsicOp::VecReverse,
+              args: vec![v],
+            },
+            ty: Ty::Vec(elem),
+            span,
+          })
+        } else {
+          Some(err(
+            self,
+            format!("`Vec.reverse` expects `Vec[T]`, found `{}`", self.ty_str(&v.ty)),
+          ))
+        }
+      }
+      "Vec.sort_by_key" => {
+        if !self.check_arity(name, args, 2, span) {
+          return Some(self.err_expr(span));
+        }
+        let v_exp = match expected {
+          Some(Ty::Vec(t)) => Ty::Vec(t.clone()),
+          _ => Ty::Vec(Box::new(Ty::Unknown)),
+        };
+        let v = self.check_expr(&args[0], Some(&v_exp));
+        let v_ty = self.resolve_ty(&v.ty);
+        let Ty::Vec(elem) = v_ty else {
+          return Some(err(
+            self,
+            format!("`Vec.sort_by_key` expects `Vec[T]`, found `{}`", self.ty_str(&v.ty)),
+          ));
+        };
+        let elem_ty = self.resolve_ty(&elem);
+        let Some(key_lam) = self.resolve_traversal_callback(
+          args,
+          1,
+          vec![elem_ty.clone()],
+          None,
+          false,
+          "Vec.sort_by_key",
+          span,
+        ) else {
+          return Some(self.err_expr(span));
+        };
+        let key_ty = self.resolve_ty(&key_lam.body.ty);
+        if key_ty == Ty::Error {
+          return Some(self.err_expr(span));
+        }
+        self.require_trait(&key_ty, "Ord", span, "`Vec.sort_by_key`");
+        let a_name = format!("__sbk_a_{}", span.start);
+        let b_name = format!("__sbk_b_{}", span.start);
+        let cmp_expr = self.build_cmp_expr(
+          TypedExpr {
+            kind: TypedExprKind::Var(a_name.clone()),
+            ty: key_ty.clone(),
+            span,
+          },
+          TypedExpr {
+            kind: TypedExprKind::Var(b_name.clone()),
+            ty: key_ty.clone(),
+            span,
+          },
+          span,
+        );
+        let cmp_lam = TypedLambda {
+          params: vec![(a_name, key_ty.clone()), (b_name, key_ty)],
+          body: TypedBlock {
+            stmts: vec![],
+            tail: Some(Box::new(cmp_expr)),
+            ty: Ty::I64,
+            span,
+          },
+          span,
+        };
+        Some(TypedExpr {
+          kind: TypedExprKind::VecSortByKey {
+            vec: Box::new(v),
+            key: Box::new(key_lam),
+            cmp: Box::new(cmp_lam),
+          },
+          ty: Ty::Vec(Box::new(elem_ty)),
+          span,
+        })
+      }
+      "Vec.dedup" => {
+        if !self.check_arity(name, args, 1, span) {
+          return Some(self.err_expr(span));
+        }
+        let v_exp = match expected {
+          Some(Ty::Vec(t)) => Ty::Vec(t.clone()),
+          _ => Ty::Vec(Box::new(Ty::Unknown)),
+        };
+        let v = self.check_expr(&args[0], Some(&v_exp));
+        let v_ty = self.resolve_ty(&v.ty);
+        let Ty::Vec(elem) = v_ty else {
+          return Some(err(
+            self,
+            format!("`Vec.dedup` expects `Vec[T]`, found `{}`", self.ty_str(&v.ty)),
+          ));
+        };
+        let elem_ty = self.resolve_ty(&elem);
+        if elem_ty == Ty::Error {
+          return Some(self.err_expr(span));
+        }
+        self.require_trait(&elem_ty, "Eq", span, "`Vec.dedup`");
+        let a_name = format!("__dedup_a_{}", span.start);
+        let b_name = format!("__dedup_b_{}", span.start);
+        let eq_expr = self.build_eq_expr(
+          TypedExpr {
+            kind: TypedExprKind::Var(a_name.clone()),
+            ty: elem_ty.clone(),
+            span,
+          },
+          TypedExpr {
+            kind: TypedExprKind::Var(b_name.clone()),
+            ty: elem_ty.clone(),
+            span,
+          },
+          span,
+        );
+        let eq_lam = TypedLambda {
+          params: vec![(a_name, elem_ty.clone()), (b_name, elem_ty.clone())],
+          body: TypedBlock {
+            stmts: vec![],
+            tail: Some(Box::new(eq_expr)),
+            ty: Ty::Bool,
+            span,
+          },
+          span,
+        };
+        Some(TypedExpr {
+          kind: TypedExprKind::VecDedup {
+            vec: Box::new(v),
+            eq: Box::new(eq_lam),
+          },
+          ty: Ty::Vec(Box::new(elem_ty)),
+          span,
+        })
+      }
+      "Vec.binary_search" => {
+        if !self.check_arity(name, args, 2, span) {
+          return Some(self.err_expr(span));
+        }
+        let v_exp = Ty::Vec(Box::new(Ty::Unknown));
+        let v = self.check_expr(&args[0], Some(&v_exp));
+        let v_ty = self.resolve_ty(&v.ty);
+        let Ty::Vec(elem) = v_ty else {
+          return Some(err(
+            self,
+            format!("`Vec.binary_search` expects `Vec[T]`, found `{}`", self.ty_str(&v.ty)),
+          ));
+        };
+        let exp_target = if matches!(elem.as_ref(), Ty::Unknown | Ty::Var(_)) {
+          None
+        } else {
+          Some(elem.as_ref())
+        };
+        let target = self.check_expr(&args[1], exp_target);
+        self.expect_ty_match(&elem, &target.ty, target.span, "`Vec.binary_search` target");
+        let elem_ty = self.resolve_ty(&elem);
+        if elem_ty == Ty::Error {
+          return Some(self.err_expr(span));
+        }
+        self.require_trait(&elem_ty, "Ord", span, "`Vec.binary_search`");
+        let a_name = format!("__bs_a_{}", span.start);
+        let b_name = format!("__bs_b_{}", span.start);
+        let cmp_expr = self.build_cmp_expr(
+          TypedExpr {
+            kind: TypedExprKind::Var(a_name.clone()),
+            ty: elem_ty.clone(),
+            span,
+          },
+          TypedExpr {
+            kind: TypedExprKind::Var(b_name.clone()),
+            ty: elem_ty.clone(),
+            span,
+          },
+          span,
+        );
+        let cmp_lam = TypedLambda {
+          params: vec![(a_name, elem_ty.clone()), (b_name, elem_ty)],
+          body: TypedBlock {
+            stmts: vec![],
+            tail: Some(Box::new(cmp_expr)),
+            ty: Ty::I64,
+            span,
+          },
+          span,
+        };
+        Some(TypedExpr {
+          kind: TypedExprKind::VecBinarySearch {
+            vec: Box::new(v),
+            target: Box::new(target),
+            cmp: Box::new(cmp_lam),
+          },
+          ty: Ty::Result(Box::new(Ty::Usize), Box::new(Ty::Usize)),
+          span,
+        })
+      }
+      "Vec.permutations" => {
+        if !self.check_arity(name, args, 1, span) {
+          return Some(self.err_expr(span));
+        }
+        let v_exp = match expected {
+          Some(Ty::Vec(inner)) => match inner.as_ref() {
+            Ty::Vec(t) => Ty::Vec(t.clone()),
+            _ => Ty::Vec(Box::new(Ty::Unknown)),
+          },
+          _ => Ty::Vec(Box::new(Ty::Unknown)),
+        };
+        let v = self.check_expr(&args[0], Some(&v_exp));
+        let v_ty = self.resolve_ty(&v.ty);
+        if let Ty::Vec(elem) = v_ty {
+          Some(TypedExpr {
+            kind: TypedExprKind::IntrinsicCall {
+              op: IntrinsicOp::VecPermutations,
+              args: vec![v],
+            },
+            ty: Ty::Vec(Box::new(Ty::Vec(elem))),
+            span,
+          })
+        } else {
+          Some(err(
+            self,
+            format!("`Vec.permutations` expects `Vec[T]`, found `{}`", self.ty_str(&v.ty)),
+          ))
+        }
+      }
+      "Vec.combinations" => {
+        if !self.check_arity(name, args, 2, span) {
+          return Some(self.err_expr(span));
+        }
+        let v_exp = match expected {
+          Some(Ty::Vec(inner)) => match inner.as_ref() {
+            Ty::Vec(t) => Ty::Vec(t.clone()),
+            _ => Ty::Vec(Box::new(Ty::Unknown)),
+          },
+          _ => Ty::Vec(Box::new(Ty::Unknown)),
+        };
+        let v = self.check_expr(&args[0], Some(&v_exp));
+        let k = self.check_expr(&args[1], Some(&Ty::Usize));
+        self.expect_ty_match(&Ty::Usize, &k.ty, k.span, "`Vec.combinations` k");
+        let v_ty = self.resolve_ty(&v.ty);
+        if let Ty::Vec(elem) = v_ty {
+          Some(TypedExpr {
+            kind: TypedExprKind::IntrinsicCall {
+              op: IntrinsicOp::VecCombinations,
+              args: vec![v, k],
+            },
+            ty: Ty::Vec(Box::new(Ty::Vec(elem))),
+            span,
+          })
+        } else {
+          Some(err(
+            self,
+            format!("`Vec.combinations` expects `Vec[T]`, found `{}`", self.ty_str(&v.ty)),
+          ))
+        }
+      }
+      "Vec.next_permutation" => {
+        if !self.check_arity(name, args, 1, span) {
+          return Some(self.err_expr(span));
+        }
+        let v_exp = match expected {
+          Some(Ty::Option(inner)) => match inner.as_ref() {
+            Ty::Vec(t) => Ty::Vec(t.clone()),
+            _ => Ty::Vec(Box::new(Ty::Unknown)),
+          },
+          _ => Ty::Vec(Box::new(Ty::Unknown)),
+        };
+        let v = self.check_expr(&args[0], Some(&v_exp));
+        let v_ty = self.resolve_ty(&v.ty);
+        let Ty::Vec(elem) = v_ty else {
+          return Some(err(
+            self,
+            format!("`Vec.next_permutation` expects `Vec[T]`, found `{}`", self.ty_str(&v.ty)),
+          ));
+        };
+        let elem_ty = self.resolve_ty(&elem);
+        if elem_ty == Ty::Error {
+          return Some(self.err_expr(span));
+        }
+        self.require_trait(&elem_ty, "Ord", span, "`Vec.next_permutation`");
+        let a_name = format!("__np_a_{}", span.start);
+        let b_name = format!("__np_b_{}", span.start);
+        let cmp_expr = self.build_cmp_expr(
+          TypedExpr {
+            kind: TypedExprKind::Var(a_name.clone()),
+            ty: elem_ty.clone(),
+            span,
+          },
+          TypedExpr {
+            kind: TypedExprKind::Var(b_name.clone()),
+            ty: elem_ty.clone(),
+            span,
+          },
+          span,
+        );
+        let cmp_lam = TypedLambda {
+          params: vec![(a_name, elem_ty.clone()), (b_name, elem_ty.clone())],
+          body: TypedBlock {
+            stmts: vec![],
+            tail: Some(Box::new(cmp_expr)),
+            ty: Ty::I64,
+            span,
+          },
+          span,
+        };
+        Some(TypedExpr {
+          kind: TypedExprKind::VecNextPermutation {
+            vec: Box::new(v),
+            cmp: Box::new(cmp_lam),
+          },
+          ty: Ty::Option(Box::new(Ty::Vec(Box::new(elem_ty)))),
+          span,
+        })
+      }
+      _ => None,
+    }
+  }
+
   fn try_check_intrinsic(
     &mut self,
     name: &str,
@@ -4945,12 +5465,35 @@ impl<'a> TypeChecker<'a> {
           span,
         })
       }
+      "Vec.with_capacity"
+      | "Vec.repeat"
+      | "Vec.update"
+      | "Vec.swap"
+      | "Vec.append"
+      | "Vec.reverse"
+      | "Vec.sort_by_key"
+      | "Vec.dedup"
+      | "Vec.binary_search"
+      | "Vec.permutations"
+      | "Vec.combinations"
+      | "Vec.next_permutation" => self.try_check_vec_ext_intrinsic(name, type_args, args, expected, span),
       "Vec.from_array" => {
         if !self.check_arity(name, args, 1, span) {
           return Some(self.err_expr(span));
         }
-        let a = self.check_expr(&args[0], None);
-        if let Ty::Array(elem, n) = a.ty.clone() {
+        let exp_arr = match (&args[0].kind, expected) {
+          (ExprKind::ArrayLit(es), Some(Ty::Vec(t))) if !matches!(t.as_ref(), Ty::Unknown | Ty::Var(_)) => {
+            Some(Ty::Array(t.clone(), es.len()))
+          }
+          (ExprKind::ArrayLit(es), _) if es.is_empty() => {
+            let elem_var = self.fresh_ty_var(span, crate::infer::TyVarOrigin::CollectionNew("Vec.from_array"));
+            Some(Ty::Array(Box::new(elem_var), 0))
+          }
+          _ => None,
+        };
+        let a = self.check_expr(&args[0], exp_arr.as_ref());
+        let a_ty = self.resolve_ty(&a.ty);
+        if let Ty::Array(elem, n) = a_ty {
           Some(TypedExpr {
             kind: TypedExprKind::IntrinsicCall {
               op: IntrinsicOp::VecFromArray(n),
@@ -5170,6 +5713,29 @@ impl<'a> TypeChecker<'a> {
           Some(err(
             self,
             format!("`Slice.len` expects `Slice[T]`, found `{}`", self.ty_str(&s.ty)),
+          ))
+        }
+      }
+      "Slice.is_empty" => {
+        if !self.check_arity(name, args, 1, span) {
+          return Some(self.err_expr(span));
+        }
+        let s_exp = Ty::Slice(Box::new(Ty::Unknown));
+        let s = self.check_expr(&args[0], Some(&s_exp));
+        let s_ty = self.resolve_ty(&s.ty);
+        if matches!(s_ty, Ty::Slice(_)) {
+          Some(TypedExpr {
+            kind: TypedExprKind::IntrinsicCall {
+              op: IntrinsicOp::SliceIsEmpty,
+              args: vec![s],
+            },
+            ty: Ty::Bool,
+            span,
+          })
+        } else {
+          Some(err(
+            self,
+            format!("`Slice.is_empty` expects `Slice[T]`, found `{}`", self.ty_str(&s.ty)),
           ))
         }
       }

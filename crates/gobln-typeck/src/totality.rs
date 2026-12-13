@@ -559,6 +559,27 @@ fn is_pure_terminating_expr(expr: &TypedExpr, meta: &FnAnalysisMeta<'_>) -> bool
     | TypedExprKind::ResultAndThen { res: src, f: fallback, .. } => {
       is_pure_terminating_expr(src, meta) && is_pure_terminating_block(&fallback.body, meta)
     }
+    TypedExprKind::VecUpdate { vec, index, body } => {
+      is_pure_terminating_expr(vec, meta)
+        && is_pure_terminating_expr(index, meta)
+        && is_pure_terminating_block(&body.body, meta)
+    }
+    TypedExprKind::VecSortByKey { vec, key, cmp } => {
+      is_pure_terminating_expr(vec, meta)
+        && is_pure_terminating_block(&key.body, meta)
+        && is_pure_terminating_block(&cmp.body, meta)
+    }
+    TypedExprKind::VecDedup { vec, eq } => {
+      is_pure_terminating_expr(vec, meta) && is_pure_terminating_block(&eq.body, meta)
+    }
+    TypedExprKind::VecBinarySearch { vec, target, cmp } => {
+      is_pure_terminating_expr(vec, meta)
+        && is_pure_terminating_expr(target, meta)
+        && is_pure_terminating_block(&cmp.body, meta)
+    }
+    TypedExprKind::VecNextPermutation { vec, cmp } => {
+      is_pure_terminating_expr(vec, meta) && is_pure_terminating_block(&cmp.body, meta)
+    }
     TypedExprKind::Tuple(es)
     | TypedExprKind::NominalTuple { fields: es, .. }
     | TypedExprKind::ArrayLit { elems: es, .. }
@@ -1118,6 +1139,53 @@ fn collect_calls_expr(expr: &TypedExpr, env: &PathEnv, meta: &FnAnalysisMeta<'_>
       }
       collect_calls_block(&fallback.body, &lenv, meta, out);
     }
+    TypedExprKind::VecUpdate { vec, index, body } => {
+      collect_calls_expr(vec, env, meta, out);
+      collect_calls_expr(index, env, meta, out);
+      let mut lenv = env.clone();
+      for (pname, _) in &body.params {
+        lenv.remove_binding(pname);
+      }
+      collect_calls_block(&body.body, &lenv, meta, out);
+    }
+    TypedExprKind::VecSortByKey { vec, key, cmp } => {
+      collect_calls_expr(vec, env, meta, out);
+      let mut kenv = env.clone();
+      for (pname, _) in &key.params {
+        kenv.remove_binding(pname);
+      }
+      collect_calls_block(&key.body, &kenv, meta, out);
+      let mut cenv = env.clone();
+      for (pname, _) in &cmp.params {
+        cenv.remove_binding(pname);
+      }
+      collect_calls_block(&cmp.body, &cenv, meta, out);
+    }
+    TypedExprKind::VecDedup { vec, eq } => {
+      collect_calls_expr(vec, env, meta, out);
+      let mut eenv = env.clone();
+      for (pname, _) in &eq.params {
+        eenv.remove_binding(pname);
+      }
+      collect_calls_block(&eq.body, &eenv, meta, out);
+    }
+    TypedExprKind::VecBinarySearch { vec, target, cmp } => {
+      collect_calls_expr(vec, env, meta, out);
+      collect_calls_expr(target, env, meta, out);
+      let mut cenv = env.clone();
+      for (pname, _) in &cmp.params {
+        cenv.remove_binding(pname);
+      }
+      collect_calls_block(&cmp.body, &cenv, meta, out);
+    }
+    TypedExprKind::VecNextPermutation { vec, cmp } => {
+      collect_calls_expr(vec, env, meta, out);
+      let mut cenv = env.clone();
+      for (pname, _) in &cmp.params {
+        cenv.remove_binding(pname);
+      }
+      collect_calls_block(&cmp.body, &cenv, meta, out);
+    }
     TypedExprKind::Tuple(es)
     | TypedExprKind::NominalTuple { fields: es, .. }
     | TypedExprKind::ArrayLit { elems: es, .. }
@@ -1424,6 +1492,29 @@ impl<'a> TypeChecker<'a> {
       | TypedExprKind::ResultAndThen { res: src, f: fallback, .. } => {
         self.check_unbounded_expr(src, false);
         self.check_unbounded_block(&fallback.body, false);
+      }
+      TypedExprKind::VecUpdate { vec, index, body } => {
+        self.check_unbounded_expr(vec, false);
+        self.check_unbounded_expr(index, false);
+        self.check_unbounded_block(&body.body, false);
+      }
+      TypedExprKind::VecSortByKey { vec, key, cmp } => {
+        self.check_unbounded_expr(vec, false);
+        self.check_unbounded_block(&key.body, false);
+        self.check_unbounded_block(&cmp.body, false);
+      }
+      TypedExprKind::VecDedup { vec, eq } => {
+        self.check_unbounded_expr(vec, false);
+        self.check_unbounded_block(&eq.body, false);
+      }
+      TypedExprKind::VecBinarySearch { vec, target, cmp } => {
+        self.check_unbounded_expr(vec, false);
+        self.check_unbounded_expr(target, false);
+        self.check_unbounded_block(&cmp.body, false);
+      }
+      TypedExprKind::VecNextPermutation { vec, cmp } => {
+        self.check_unbounded_expr(vec, false);
+        self.check_unbounded_block(&cmp.body, false);
       }
       TypedExprKind::StringInterp { parts } => {
         for p in parts {

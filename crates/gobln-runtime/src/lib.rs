@@ -1,0 +1,2070 @@
+//! Minimal native runtime (`libgobln_runtime.a`) for Gobln `--target native`.
+//!
+//! Provides:
+//! - GC-free Perceus / FBIP precise reference counting over the system allocator
+//! - In-place (`rc == 1`) vs Copy-on-Write (`rc > 1`) contiguous collections & FBIP strings
+//! - Direct-style native I/O (`Console`, `Fs`, `Clock`, `Shell`)
+//! - Multi-threaded structured concurrency (`Async.all`, `Async.race`, `Async.timeout`, `Async.offload`)
+//! - C ABI FFI helpers (`Ffi.with_c_str`, `Ffi.manage` destructor invocation)
+
+#![allow(clippy::not_unsafe_ptr_arg_deref)]
+
+use std::alloc::{Layout, alloc, alloc_zeroed, dealloc, realloc};
+use std::io::Write as _;
+use std::process::Command;
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{OnceLock, mpsc};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::{ptr, thread};
+
+static ALLOC_COUNT: AtomicI64 = AtomicI64::new(0);
+static LIVE_ALLOCS: AtomicI64 = AtomicI64::new(0);
+static MONOTONIC_EPOCH: OnceLock<Instant> = OnceLock::new();
+
+const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
+
+// Every system allocation prepends a 16-byte hidden size header `[alloc_size: usize, _pad: usize]`
+// so `gob_free(ptr)` knows the exact `Layout` required by Rust's global allocator.
+const META_HDR: usize = 16;
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_get_alloc_count() -> i64 {
+  ALLOC_COUNT.load(Ordering::Relaxed)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_get_live_allocs() -> i64 {
+  LIVE_ALLOCS.load(Ordering::Relaxed)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_alloc(size: usize) -> *mut u8 {
+  let req = size.max(16);
+  let total = META_HDR + ((req + 15) & !15);
+  let layout = Layout::from_size_align(total, 16).expect("valid alloc layout");
+  let raw = unsafe { alloc_zeroed(layout) };
+  if raw.is_null() {
+    std::process::abort();
+  }
+  unsafe {
+    *(raw as *mut usize) = total;
+  }
+  ALLOC_COUNT.fetch_add(1, Ordering::Relaxed);
+  LIVE_ALLOCS.fetch_add(1, Ordering::Relaxed);
+  unsafe { raw.add(META_HDR) }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_free(ptr: *mut u8) {
+  if ptr.is_null() {
+    return;
+  }
+  unsafe {
+    let raw = ptr.sub(META_HDR);
+    let total = *(raw as *const usize);
+    let layout = Layout::from_size_align(total, 16).expect("valid free layout");
+    dealloc(raw, layout);
+  }
+  LIVE_ALLOCS.fetch_sub(1, Ordering::Relaxed);
+}
+
+unsafe fn gob_realloc_raw(ptr: *mut u8, new_size: usize) -> *mut u8 {
+  if ptr.is_null() {
+    return gob_alloc(new_size);
+  }
+  let req = new_size.max(16);
+  let new_total = META_HDR + ((req + 15) & !15);
+  unsafe {
+    let old_raw = ptr.sub(META_HDR);
+    let old_total = *(old_raw as *const usize);
+    let old_layout = Layout::from_size_align(old_total, 16).expect("valid realloc layout");
+    let new_raw = realloc(old_raw, old_layout, new_total);
+    if new_raw.is_null() {
+      std::process::abort();
+    }
+    *(new_raw as *mut usize) = new_total;
+    new_raw.add(META_HDR)
+  }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_rc_inc(ptr: *mut u8) {
+  if ptr.is_null() {
+    return;
+  }
+  unsafe {
+    let rc_ptr = ptr as *mut i64;
+    if *rc_ptr > 0 {
+      *rc_ptr += 1;
+    }
+  }
+}
+
+/// Perceus deterministic `RcDec` across all native heap object kinds:
+/// 0 = Simple (Struct / Enum)
+/// 1 = WithDataAt16 (Vec / Heap / Grid -> native `data` at offset +32)
+/// 2 = WithDataAt20 (Deque -> native `data` at offset +40)
+/// 3 = WithDataAt12 (String / SortedMap / BitSet -> native `data` at offset +24)
+/// 4 = Map (entries at +32, buckets at +40)
+/// 5 = EffectDict (env_ptr at +16)
+/// 6 = ManagedPtr (raw_ptr at +16, free_fn at +24)
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_rc_dec(ptr: *mut u8, kind: i32) {
+  if ptr.is_null() {
+    return;
+  }
+  unsafe {
+    let rc_ptr = ptr as *mut i64;
+    let rc = *rc_ptr;
+    if rc <= 0 {
+      return; // static immortal sentinel (-1) or already 0
+    }
+    let next = rc - 1;
+    *rc_ptr = next;
+    if next != 0 {
+      return;
+    }
+    match kind {
+      1 => {
+        let data = *(ptr.add(32) as *const *mut u8);
+        gob_free(data);
+      }
+      2 => {
+        let data = *(ptr.add(40) as *const *mut u8);
+        gob_free(data);
+      }
+      3 => {
+        let data = *(ptr.add(24) as *const *mut u8);
+        gob_free(data);
+      }
+      4 => {
+        let entries = *(ptr.add(32) as *const *mut u8);
+        let buckets = *(ptr.add(40) as *const *mut u8);
+        gob_free(entries);
+        gob_free(buckets);
+      }
+      5 => {
+        let env_ptr = *(ptr.add(16) as *const *mut u8);
+        gob_rc_dec(env_ptr, 0);
+      }
+      6 => {
+        let raw = *(ptr.add(16) as *const *mut u8);
+        let free_fn_raw = *(ptr.add(24) as *const usize);
+        if !raw.is_null() && free_fn_raw != 0 {
+          let free_fn: extern "C" fn(*mut u8) = std::mem::transmute(free_fn_raw);
+          free_fn(raw);
+        }
+      }
+      7 => {
+        let backing_vec = *(ptr.add(8) as *const *mut u8);
+        gob_rc_dec(backing_vec, 1);
+      }
+      _ => {}
+    }
+    gob_free(ptr);
+  }
+}
+
+// ============================================================================
+// FBIP Dynamic / Static UTF-8 Strings
+// ============================================================================
+// Static literal:  [rc: i64 = -1 (+0), len: i64 (+8), bytes (+16..)]
+// Dynamic string:  [rc: i64 (+0), len: i64 (+8), cap: i64 (+16), data: *mut u8 (+24)]
+
+#[repr(C)]
+struct GobString {
+  rc: i64,
+  len: i64,
+  cap: i64,
+  data: *mut u8,
+}
+
+unsafe fn str_slice<'a>(s: *const u8) -> &'a [u8] {
+  if s.is_null() {
+    return &[];
+  }
+  unsafe {
+    let rc = *(s as *const i64);
+    let len = (*(s.add(8) as *const i64)).max(0) as usize;
+    let data = if rc < 0 { s.add(16) } else { *(s.add(24) as *const *const u8) };
+    if data.is_null() || len == 0 { &[] } else { std::slice::from_raw_parts(data, len) }
+  }
+}
+
+fn alloc_string_from_bytes(bytes: &[u8]) -> *mut u8 {
+  let cap = bytes.len().max(16);
+  let hdr = gob_alloc(std::mem::size_of::<GobString>()) as *mut GobString;
+  let data = gob_alloc(cap);
+  unsafe {
+    if !bytes.is_empty() {
+      ptr::copy_nonoverlapping(bytes.as_ptr(), data, bytes.len());
+    }
+    (*hdr).rc = 1;
+    (*hdr).len = bytes.len() as i64;
+    (*hdr).cap = cap as i64;
+    (*hdr).data = data;
+  }
+  hdr as *mut u8
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_str_len(s: *const u8) -> i64 {
+  if s.is_null() { 0 } else { unsafe { *(s.add(8) as *const i64) } }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_str_with_cap(cap: i64) -> *mut u8 {
+  let c = (cap.max(16)) as usize;
+  let hdr = gob_alloc(std::mem::size_of::<GobString>()) as *mut GobString;
+  let data = gob_alloc(c);
+  unsafe {
+    (*hdr).rc = 1;
+    (*hdr).len = 0;
+    (*hdr).cap = c as i64;
+    (*hdr).data = data;
+  }
+  hdr as *mut u8
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_str_eq(a: *const u8, b: *const u8) -> i32 {
+  let sa = unsafe { str_slice(a) };
+  let sb = unsafe { str_slice(b) };
+  i32::from(sa == sb)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_str_cmp(a: *const u8, b: *const u8) -> i64 {
+  let sa = unsafe { str_slice(a) };
+  let sb = unsafe { str_slice(b) };
+  match sa.cmp(sb) {
+    std::cmp::Ordering::Less => -1,
+    std::cmp::Ordering::Equal => 0,
+    std::cmp::Ordering::Greater => 1,
+  }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_str_concat(a: *const u8, b: *const u8) -> *mut u8 {
+  let sa = unsafe { str_slice(a) };
+  let sb = unsafe { str_slice(b) };
+  let mut buf = Vec::with_capacity(sa.len() + sb.len());
+  buf.extend_from_slice(sa);
+  buf.extend_from_slice(sb);
+  alloc_string_from_bytes(&buf)
+}
+
+/// FBIP in-place string append: mutates `base` in-place when `rc == 1`, CoW when `rc > 1` or static.
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_str_append(base: *mut u8, suffix: *const u8) -> *mut u8 {
+  let suf = unsafe { str_slice(suffix) };
+  if base.is_null() {
+    return alloc_string_from_bytes(suf);
+  }
+  unsafe {
+    let rc = *(base as *const i64);
+    if rc == 1 {
+      let gs = base as *mut GobString;
+      let cur_len = (*gs).len as usize;
+      let new_len = cur_len + suf.len();
+      if new_len > (*gs).cap as usize {
+        let mut new_cap = ((*gs).cap as usize).max(16);
+        while new_cap < new_len {
+          new_cap *= 2;
+        }
+        (*gs).data = gob_realloc_raw((*gs).data, new_cap);
+        (*gs).cap = new_cap as i64;
+      }
+      if !suf.is_empty() {
+        ptr::copy_nonoverlapping(suf.as_ptr(), (*gs).data.add(cur_len), suf.len());
+      }
+      (*gs).len = new_len as i64;
+      return base;
+    }
+    let bs = str_slice(base);
+    let mut out = Vec::with_capacity(bs.len() + suf.len());
+    out.extend_from_slice(bs);
+    out.extend_from_slice(suf);
+    if rc > 1 {
+      gob_rc_dec(base, 3);
+    }
+    alloc_string_from_bytes(&out)
+  }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_str_push_char(base: *mut u8, ch: i32) -> *mut u8 {
+  let c = char::from_u32(ch as u32).unwrap_or('\u{FFFD}');
+  let mut tmp = [0u8; 4];
+  let encoded = c.encode_utf8(&mut tmp);
+  let suf = alloc_string_from_bytes(encoded.as_bytes());
+  let res = gob_str_append(base, suf);
+  gob_rc_dec(suf, 3);
+  res
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_str_join(vec_ptr: *const u8, sep: *const u8) -> *mut u8 {
+  let sep_bytes = unsafe { str_slice(sep) };
+  let len = gob_vec_len(vec_ptr) as usize;
+  let mut out = Vec::new();
+  for i in 0..len {
+    if i > 0 {
+      out.extend_from_slice(sep_bytes);
+    }
+    let elem = gob_vec_get_raw(vec_ptr, i as i64) as *const u8;
+    out.extend_from_slice(unsafe { str_slice(elem) });
+  }
+  alloc_string_from_bytes(&out)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_str_lines(s: *const u8) -> *mut u8 {
+  let bytes = unsafe { str_slice(s) };
+  let text = String::from_utf8_lossy(bytes);
+  let mut v = gob_vec_new(8, 4);
+  for line in text.lines() {
+    let line_ptr = alloc_string_from_bytes(line.as_bytes());
+    v = gob_vec_push64(v, line_ptr as usize as i64);
+  }
+  v
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_str_byte_at(s: *const u8, index: i64) -> u8 {
+  let bytes = unsafe { str_slice(s) };
+  let i = index as usize;
+  if i < bytes.len() { bytes[i] } else { 0 }
+}
+
+/// Decodes one UTF-8 scalar value at byte offset `pos`.
+/// Returns packed `i64`: `(byte_len << 32) | (unicode_scalar_u32 as i64)`.
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_str_decode_char(s: *const u8, pos: i64) -> i64 {
+  let bytes = unsafe { str_slice(s) };
+  let i = pos as usize;
+  if i >= bytes.len() {
+    return (1i64 << 32) | 0xFFFD;
+  }
+  let b0 = bytes[i] as u32;
+  let (cp, step): (u32, i64) = if b0 < 0x80 {
+    (b0, 1)
+  } else if (b0 & 0xE0) == 0xC0 && i + 1 < bytes.len() {
+    let b1 = bytes[i + 1] as u32;
+    (((b0 & 0x1F) << 6) | (b1 & 0x3F), 2)
+  } else if (b0 & 0xF0) == 0xE0 && i + 2 < bytes.len() {
+    let b1 = bytes[i + 1] as u32;
+    let b2 = bytes[i + 2] as u32;
+    (((b0 & 0x0F) << 12) | ((b1 & 0x3F) << 6) | (b2 & 0x3F), 3)
+  } else if (b0 & 0xF8) == 0xF0 && i + 3 < bytes.len() {
+    let b1 = bytes[i + 1] as u32;
+    let b2 = bytes[i + 2] as u32;
+    let b3 = bytes[i + 3] as u32;
+    (
+      ((b0 & 0x07) << 18) | ((b1 & 0x3F) << 12) | ((b2 & 0x3F) << 6) | (b3 & 0x3F),
+      4,
+    )
+  } else {
+    (0xFFFD, 1)
+  };
+  (step << 32) | (cp as i64)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_str_from_i64(val: i64, is_unsigned: i32) -> *mut u8 {
+  let s = if is_unsigned != 0 { (val as u64).to_string() } else { val.to_string() };
+  alloc_string_from_bytes(s.as_bytes())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_str_from_f64(val: f64) -> *mut u8 {
+  let s = if val.fract() == 0.0 && val.is_finite() { format!("{val:.1}") } else { format!("{val}") };
+  alloc_string_from_bytes(s.as_bytes())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_str_from_char(ch: i32) -> *mut u8 {
+  let c = char::from_u32(ch as u32).unwrap_or('\u{FFFD}');
+  let mut buf = [0u8; 4];
+  alloc_string_from_bytes(c.encode_utf8(&mut buf).as_bytes())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_str_try_parse_i64(s: *const u8, is_unsigned: i32, out_val: *mut i64) -> i32 {
+  let bytes = unsafe { str_slice(s) };
+  let Ok(txt) = std::str::from_utf8(bytes) else {
+    return 0;
+  };
+  let trimmed = txt.trim();
+  if is_unsigned != 0 {
+    match trimmed.parse::<u64>() {
+      Ok(v) => {
+        unsafe { *out_val = v as i64 };
+        1
+      }
+      Err(_) => 0,
+    }
+  } else {
+    match trimmed.parse::<i64>() {
+      Ok(v) => {
+        unsafe { *out_val = v };
+        1
+      }
+      Err(_) => 0,
+    }
+  }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_hash_bytes(s: *const u8) -> u64 {
+  let bytes = unsafe { str_slice(s) };
+  let mut h = FNV_OFFSET;
+  for &b in bytes {
+    h ^= u64::from(b);
+    h = h.wrapping_mul(FNV_PRIME);
+  }
+  h
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_hash_i64(v: i64) -> u64 {
+  let mut h = FNV_OFFSET;
+  for b in v.to_le_bytes() {
+    h ^= u64::from(b);
+    h = h.wrapping_mul(FNV_PRIME);
+  }
+  h
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_hash_combine(h1: u64, h2: u64) -> u64 {
+  h1.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ h2.wrapping_add(0x517c_c1b7_2722_0a95)
+}
+
+// ============================================================================
+// FBIP Vec[T] (`[rc(+0), len(+8), cap(+16), elem_size(+24), data(+32)]`)
+// ============================================================================
+
+#[repr(C)]
+struct GobVec {
+  rc: i64,
+  len: i64,
+  cap: i64,
+  elem_size: i64,
+  data: *mut u8,
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_vec_new(elem_size: i64, cap: i64) -> *mut u8 {
+  let es = elem_size.max(4) as usize;
+  let c = cap.max(0) as usize;
+  let v = gob_alloc(std::mem::size_of::<GobVec>()) as *mut GobVec;
+  let data = if c > 0 { gob_alloc(c * es) } else { ptr::null_mut() };
+  unsafe {
+    (*v).rc = 1;
+    (*v).len = 0;
+    (*v).cap = c as i64;
+    (*v).elem_size = es as i64;
+    (*v).data = data;
+  }
+  v as *mut u8
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_vec_len(v: *const u8) -> i64 {
+  if v.is_null() { 0 } else { unsafe { (*(v as *const GobVec)).len } }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_vec_data_ptr(v: *const u8) -> *mut u8 {
+  if v.is_null() { ptr::null_mut() } else { unsafe { (*(v as *const GobVec)).data } }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_vec_get_raw(v: *const u8, idx: i64) -> i64 {
+  unsafe {
+    let gv = v as *const GobVec;
+    let es = (*gv).elem_size as usize;
+    let p = (*gv).data.add((idx as usize) * es);
+    if es == 8 { *(p as *const i64) } else { (*(p as *const u32)) as i64 }
+  }
+}
+
+// ============================================================================
+// FBIP Slice[T] (`[rc(+0), backing_vec(+8), data_ptr(+16), len(+24)]`)
+// ============================================================================
+
+#[repr(C)]
+struct GobSlice {
+  rc: i64,
+  backing_vec: *mut u8,
+  data_ptr: *mut u8,
+  len: i64,
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_slice_from_vec(vec: *mut u8, start: i64, end: i64) -> *mut u8 {
+  if vec.is_null() {
+    std::process::abort();
+  }
+  unsafe {
+    let gv = vec as *const GobVec;
+    let vlen = (*gv).len;
+    if start < 0 || end < start || end > vlen {
+      std::process::abort();
+    }
+    let es = (*gv).elem_size as usize;
+    let s = gob_alloc(std::mem::size_of::<GobSlice>()) as *mut GobSlice;
+    gob_rc_inc(vec);
+    (*s).rc = 1;
+    (*s).backing_vec = vec;
+    (*s).data_ptr = (*gv).data.add((start as usize) * es);
+    (*s).len = end - start;
+    s as *mut u8
+  }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_slice_from_slice(slice: *const u8, start: i64, end: i64) -> *mut u8 {
+  if slice.is_null() {
+    std::process::abort();
+  }
+  unsafe {
+    let gs = slice as *const GobSlice;
+    let slen = (*gs).len;
+    if start < 0 || end < start || end > slen {
+      std::process::abort();
+    }
+    let backing = (*gs).backing_vec;
+    let es = (*(backing as *const GobVec)).elem_size as usize;
+    let s = gob_alloc(std::mem::size_of::<GobSlice>()) as *mut GobSlice;
+    gob_rc_inc(backing);
+    (*s).rc = 1;
+    (*s).backing_vec = backing;
+    (*s).data_ptr = (*gs).data_ptr.add((start as usize) * es);
+    (*s).len = end - start;
+    s as *mut u8
+  }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_slice_len(slice: *const u8) -> i64 {
+  if slice.is_null() { 0 } else { unsafe { (*(slice as *const GobSlice)).len } }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_slice_get_raw(slice: *const u8, idx: i64) -> i64 {
+  if slice.is_null() {
+    std::process::abort();
+  }
+  unsafe {
+    let gs = slice as *const GobSlice;
+    if idx < 0 || idx >= (*gs).len {
+      std::process::abort();
+    }
+    let es = (*((*gs).backing_vec as *const GobVec)).elem_size as usize;
+    let p = (*gs).data_ptr.add((idx as usize) * es);
+    if es == 8 { *(p as *const i64) } else { (*(p as *const u32)) as i64 }
+  }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_slice_to_vec(slice: *const u8, is_rc: i32) -> *mut u8 {
+  if slice.is_null() {
+    return gob_vec_new(8, 4);
+  }
+  unsafe {
+    let gs = slice as *const GobSlice;
+    let backing = (*gs).backing_vec as *const GobVec;
+    let es = (*backing).elem_size as usize;
+    let len = (*gs).len as usize;
+    let out = gob_vec_new(es as i64, len.max(4) as i64) as *mut GobVec;
+    if len > 0 {
+      ptr::copy_nonoverlapping((*gs).data_ptr, (*out).data, len * es);
+      (*out).len = len as i64;
+      if is_rc != 0 {
+        for i in 0..len {
+          let elem = *((*out).data.add(i * es) as *const *mut u8);
+          gob_rc_inc(elem);
+        }
+      }
+    }
+    out as *mut u8
+  }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_slice_view_set(view: *mut u8, src: *const u8, start: i64, len: i64, from_slice: i32) {
+  unsafe {
+    let dst = view as *mut GobSlice;
+    if from_slice != 0 {
+      let gs = src as *const GobSlice;
+      let backing = (*gs).backing_vec;
+      let es = (*(backing as *const GobVec)).elem_size as usize;
+      (*dst).backing_vec = backing;
+      (*dst).data_ptr = (*gs).data_ptr.add((start as usize) * es);
+      (*dst).len = len;
+    } else {
+      let gv = src as *const GobVec;
+      let es = (*gv).elem_size as usize;
+      (*dst).backing_vec = src as *mut u8;
+      (*dst).data_ptr = (*gv).data.add((start as usize) * es);
+      (*dst).len = len;
+    }
+  }
+}
+
+unsafe fn vec_ensure_unique(v: *mut u8, needed_cap: usize) -> *mut GobVec {
+  unsafe {
+    let gv = v as *mut GobVec;
+    let es = (*gv).elem_size as usize;
+    if (*gv).rc == 1 {
+      if needed_cap > (*gv).cap as usize {
+        let mut new_cap = ((*gv).cap as usize).max(4);
+        while new_cap < needed_cap {
+          new_cap *= 2;
+        }
+        (*gv).data = gob_realloc_raw((*gv).data, new_cap * es);
+        (*gv).cap = new_cap as i64;
+      }
+      return gv;
+    }
+    let new_cap = ((*gv).cap as usize).max(needed_cap);
+    let nv = gob_vec_new(es as i64, new_cap as i64) as *mut GobVec;
+    let len = (*gv).len as usize;
+    if len > 0 {
+      ptr::copy_nonoverlapping((*gv).data, (*nv).data, len * es);
+    }
+    (*nv).len = (*gv).len;
+    gob_rc_dec(v, 1);
+    nv
+  }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_vec_push64(v: *mut u8, val: i64) -> *mut u8 {
+  unsafe {
+    let len = (*(v as *const GobVec)).len as usize;
+    let gv = vec_ensure_unique(v, len + 1);
+    let es = (*gv).elem_size as usize;
+    let p = (*gv).data.add(len * es);
+    if es == 8 {
+      *(p as *mut i64) = val;
+    } else {
+      *(p as *mut u32) = val as u32;
+    }
+    (*gv).len = (len + 1) as i64;
+    gv as *mut u8
+  }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_vec_set64(v: *mut u8, idx: i64, val: i64) -> *mut u8 {
+  unsafe {
+    let len = (*(v as *const GobVec)).len as usize;
+    let gv = vec_ensure_unique(v, len);
+    let i = idx as usize;
+    if i < len {
+      let es = (*gv).elem_size as usize;
+      let p = (*gv).data.add(i * es);
+      if es == 8 {
+        *(p as *mut i64) = val;
+      } else {
+        *(p as *mut u32) = val as u32;
+      }
+    }
+    gv as *mut u8
+  }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_vec_pop64(v: *mut u8, out_val: *mut i64, out_has: *mut i32) -> *mut u8 {
+  unsafe {
+    let len = (*(v as *const GobVec)).len as usize;
+    if len == 0 {
+      *out_has = 0;
+      *out_val = 0;
+      return v;
+    }
+    let gv = vec_ensure_unique(v, len);
+    let new_len = len - 1;
+    let es = (*gv).elem_size as usize;
+    let p = (*gv).data.add(new_len * es);
+    *out_val = if es == 8 { *(p as *const i64) } else { (*(p as *const u32)) as i64 };
+    *out_has = 1;
+    (*gv).len = new_len as i64;
+    gv as *mut u8
+  }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_vec_reverse(v: *mut u8) -> *mut u8 {
+  unsafe {
+    let len = (*(v as *const GobVec)).len as usize;
+    if len <= 1 {
+      return v;
+    }
+    let gv = vec_ensure_unique(v, len);
+    let es = (*gv).elem_size as usize;
+    let data = (*gv).data;
+    let mut lo = 0usize;
+    let mut hi = len - 1;
+    while lo < hi {
+      let p_lo = data.add(lo * es);
+      let p_hi = data.add(hi * es);
+      if es == 8 {
+        let tmp = *(p_lo as *const i64);
+        *(p_lo as *mut i64) = *(p_hi as *const i64);
+        *(p_hi as *mut i64) = tmp;
+      } else {
+        let tmp = *(p_lo as *const u32);
+        *(p_lo as *mut u32) = *(p_hi as *const u32);
+        *(p_hi as *mut u32) = tmp;
+      }
+      lo += 1;
+      hi -= 1;
+    }
+    gv as *mut u8
+  }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_vec_ensure_unique(v: *mut u8, extra_cap: i64) -> *mut u8 {
+  unsafe {
+    let len = (*(v as *const GobVec)).len as usize;
+    let extra = extra_cap.max(0) as usize;
+    vec_ensure_unique(v, len + extra) as *mut u8
+  }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_vec_swap(v: *mut u8, i: i64, j: i64) -> *mut u8 {
+  unsafe {
+    let len = (*(v as *const GobVec)).len;
+    if i < 0 || i >= len || j < 0 || j >= len {
+      std::process::abort();
+    }
+    if i == j {
+      return v;
+    }
+    let gv = vec_ensure_unique(v, len as usize);
+    let es = (*gv).elem_size as usize;
+    let p_i = (*gv).data.add((i as usize) * es);
+    let p_j = (*gv).data.add((j as usize) * es);
+    if es == 8 {
+      let tmp = *(p_i as *const i64);
+      *(p_i as *mut i64) = *(p_j as *const i64);
+      *(p_j as *mut i64) = tmp;
+    } else {
+      let tmp = *(p_i as *const u32);
+      *(p_i as *mut u32) = *(p_j as *const u32);
+      *(p_j as *mut u32) = tmp;
+    }
+    gv as *mut u8
+  }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_vec_append(xs: *mut u8, ys: *mut u8, is_rc: i32) -> *mut u8 {
+  unsafe {
+    let ys_gv = ys as *const GobVec;
+    let ys_len = (*ys_gv).len as usize;
+    if ys_len == 0 {
+      gob_rc_dec(ys, 1);
+      return xs;
+    }
+    let ys_shared = (*ys_gv).rc > 1;
+    let xs_len = (*(xs as *const GobVec)).len as usize;
+    let gv = vec_ensure_unique(xs, xs_len + ys_len);
+    let es = (*gv).elem_size as usize;
+    let ys_data = (*ys_gv).data;
+    ptr::copy_nonoverlapping(ys_data, (*gv).data.add(xs_len * es), ys_len * es);
+    if is_rc != 0 && ys_shared {
+      for k in 0..ys_len {
+        let elem = *((*gv).data.add((xs_len + k) * es) as *const *mut u8);
+        gob_rc_inc(elem);
+      }
+    }
+    (*gv).len = (xs_len + ys_len) as i64;
+    gob_rc_dec(ys, 1);
+    gv as *mut u8
+  }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_vec_truncate(v: *mut u8, new_len: i64) -> *mut u8 {
+  unsafe {
+    let old_len = (*(v as *const GobVec)).len;
+    let clamped = new_len.clamp(0, old_len);
+    if clamped == old_len {
+      return v;
+    }
+    let gv = vec_ensure_unique(v, clamped as usize);
+    (*gv).len = clamped;
+    gv as *mut u8
+  }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_vec_drop_elems(v: *mut u8, elem_kind: i32) {
+  if v.is_null() {
+    return;
+  }
+  unsafe {
+    let gv = v as *mut GobVec;
+    if (*gv).rc != 1 {
+      return;
+    }
+    let len = (*gv).len.max(0) as usize;
+    let es = (*gv).elem_size as usize;
+    let data = (*gv).data;
+    for i in 0..len {
+      let elem_ptr = if es == 8 {
+        *(data.add(i * 8) as *const *mut u8)
+      } else {
+        *(data.add(i * es) as *const usize) as *mut u8
+      };
+      gob_rc_dec(elem_ptr, elem_kind);
+    }
+    (*gv).len = 0;
+  }
+}
+
+// ============================================================================
+// FBIP Deque[T] (`[rc(+0), len(+8), cap(+16), head(+24), elem_size(+32), data(+40)]`)
+// ============================================================================
+
+#[repr(C)]
+struct GobDeque {
+  rc: i64,
+  len: i64,
+  cap: i64,
+  head: i64,
+  elem_size: i64,
+  data: *mut u8,
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_deque_new(elem_size: i64) -> *mut u8 {
+  let es = elem_size.max(4) as usize;
+  let cap = 8usize;
+  let d = gob_alloc(std::mem::size_of::<GobDeque>()) as *mut GobDeque;
+  let data = gob_alloc(cap * es);
+  unsafe {
+    (*d).rc = 1;
+    (*d).len = 0;
+    (*d).cap = cap as i64;
+    (*d).head = 0;
+    (*d).elem_size = es as i64;
+    (*d).data = data;
+  }
+  d as *mut u8
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_deque_len(d: *const u8) -> i64 {
+  unsafe { (*(d as *const GobDeque)).len }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_deque_get_raw(d: *const u8, idx: i64) -> i64 {
+  unsafe {
+    let gd = d as *const GobDeque;
+    let cap = (*gd).cap as usize;
+    let pos = (((*gd).head as usize) + (idx as usize)) % cap;
+    let es = (*gd).elem_size as usize;
+    let p = (*gd).data.add(pos * es);
+    if es == 8 { *(p as *const i64) } else { (*(p as *const u32)) as i64 }
+  }
+}
+
+unsafe fn deque_ensure_unique(d: *mut u8, needed_cap: usize) -> *mut GobDeque {
+  unsafe {
+    let gd = d as *mut GobDeque;
+    let es = (*gd).elem_size as usize;
+    let len = (*gd).len as usize;
+    let old_cap = (*gd).cap as usize;
+    if (*gd).rc == 1 && needed_cap <= old_cap {
+      return gd;
+    }
+    let mut new_cap = old_cap.max(8);
+    while new_cap < needed_cap {
+      new_cap *= 2;
+    }
+    let nd = gob_alloc(std::mem::size_of::<GobDeque>()) as *mut GobDeque;
+    let ndata = gob_alloc(new_cap * es);
+    for i in 0..len {
+      let src_pos = (((*gd).head as usize) + i) % old_cap;
+      ptr::copy_nonoverlapping((*gd).data.add(src_pos * es), ndata.add(i * es), es);
+    }
+    (*nd).rc = 1;
+    (*nd).len = len as i64;
+    (*nd).cap = new_cap as i64;
+    (*nd).head = 0;
+    (*nd).elem_size = es as i64;
+    (*nd).data = ndata;
+    gob_rc_dec(d, 2);
+    nd
+  }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_deque_push64(d: *mut u8, val: i64, front: i32) -> *mut u8 {
+  unsafe {
+    let len = (*(d as *const GobDeque)).len as usize;
+    let gd = deque_ensure_unique(d, len + 1);
+    let cap = (*gd).cap as usize;
+    let es = (*gd).elem_size as usize;
+    let pos = if front != 0 {
+      let nh = ((*gd).head as usize + cap - 1) % cap;
+      (*gd).head = nh as i64;
+      nh
+    } else {
+      ((*gd).head as usize + len) % cap
+    };
+    let p = (*gd).data.add(pos * es);
+    if es == 8 {
+      *(p as *mut i64) = val;
+    } else {
+      *(p as *mut u32) = val as u32;
+    }
+    (*gd).len = (len + 1) as i64;
+    gd as *mut u8
+  }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_deque_pop64(d: *mut u8, front: i32, out_val: *mut i64, out_has: *mut i32) -> *mut u8 {
+  unsafe {
+    let len = (*(d as *const GobDeque)).len as usize;
+    if len == 0 {
+      *out_has = 0;
+      *out_val = 0;
+      return d;
+    }
+    let gd = deque_ensure_unique(d, len);
+    let cap = (*gd).cap as usize;
+    let es = (*gd).elem_size as usize;
+    let pos = if front != 0 {
+      let p = (*gd).head as usize;
+      (*gd).head = ((p + 1) % cap) as i64;
+      p
+    } else {
+      ((*gd).head as usize + len - 1) % cap
+    };
+    let p = (*gd).data.add(pos * es);
+    *out_val = if es == 8 { *(p as *const i64) } else { (*(p as *const u32)) as i64 };
+    *out_has = 1;
+    (*gd).len = (len - 1) as i64;
+    gd as *mut u8
+  }
+}
+
+// ============================================================================
+// Fixed-Seed Deterministic Flat Hash Map[K, V] / Set[T] (IndexMap layout)
+// ============================================================================
+// Header layout:
+// +0:  rc: i64
+// +8:  len: i64
+// +16: used_entries: i64
+// +24: entries_cap: i64
+// +32: entries: *mut MapEntry
+// +40: buckets: *mut i64
+// +48: buckets_cap: i64
+// +56: key_kind: i64 (0=int, 1=string, 2=custom)
+// +64: hash_fn: usize (extern "C" fn(i64) -> u64)
+// +72: eq_fn: usize   (extern "C" fn(i64, i64) -> i32)
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct MapEntry {
+  key: i64,
+  val: i64,
+  live: i64,
+}
+
+#[repr(C)]
+struct GobMap {
+  rc: i64,
+  len: i64,
+  used_entries: i64,
+  entries_cap: i64,
+  entries: *mut MapEntry,
+  buckets: *mut i64,
+  buckets_cap: i64,
+  key_kind: i64,
+  hash_fn: usize,
+  eq_fn: usize,
+}
+
+fn map_hash_key(m: &GobMap, key: i64) -> u64 {
+  match m.key_kind {
+    1 => gob_hash_bytes(key as *const u8),
+    2 if m.hash_fn != 0 => unsafe {
+      let f: extern "C" fn(i64) -> u64 = std::mem::transmute(m.hash_fn);
+      f(key)
+    },
+    _ => gob_hash_i64(key),
+  }
+}
+
+fn map_keys_eq(m: &GobMap, a: i64, b: i64) -> bool {
+  match m.key_kind {
+    1 => gob_str_eq(a as *const u8, b as *const u8) != 0,
+    2 if m.eq_fn != 0 => unsafe {
+      let f: extern "C" fn(i64, i64) -> i32 = std::mem::transmute(m.eq_fn);
+      f(a, b) != 0
+    },
+    _ => a == b,
+  }
+}
+
+unsafe fn map_rehash(m: *mut GobMap, new_bcap: usize) {
+  unsafe {
+    let bcap = new_bcap.next_power_of_two().max(16);
+    let buckets = gob_alloc(bcap * std::mem::size_of::<i64>()) as *mut i64;
+    for i in 0..bcap {
+      *buckets.add(i) = -1;
+    }
+    let mask = bcap - 1;
+    for slot in 0..((*m).used_entries as usize) {
+      let e = *(*m).entries.add(slot);
+      if e.live == 0 {
+        continue;
+      }
+      let mut idx = (map_hash_key(&*m, e.key) as usize) & mask;
+      while *buckets.add(idx) >= 0 {
+        idx = (idx + 1) & mask;
+      }
+      *buckets.add(idx) = slot as i64;
+    }
+    if !(*m).buckets.is_null() {
+      gob_free((*m).buckets as *mut u8);
+    }
+    (*m).buckets = buckets;
+    (*m).buckets_cap = bcap as i64;
+  }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_map_new(key_kind: i64, hash_fn: usize, eq_fn: usize) -> *mut u8 {
+  let ecap = 8usize;
+  let bcap = 16usize;
+  let m = gob_alloc(std::mem::size_of::<GobMap>()) as *mut GobMap;
+  let entries = gob_alloc(ecap * std::mem::size_of::<MapEntry>()) as *mut MapEntry;
+  let buckets = gob_alloc(bcap * std::mem::size_of::<i64>()) as *mut i64;
+  unsafe {
+    for i in 0..bcap {
+      *buckets.add(i) = -1;
+    }
+    (*m).rc = 1;
+    (*m).len = 0;
+    (*m).used_entries = 0;
+    (*m).entries_cap = ecap as i64;
+    (*m).entries = entries;
+    (*m).buckets = buckets;
+    (*m).buckets_cap = bcap as i64;
+    (*m).key_kind = key_kind;
+    (*m).hash_fn = hash_fn;
+    (*m).eq_fn = eq_fn;
+  }
+  m as *mut u8
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_map_len(m: *const u8) -> i64 {
+  unsafe { (*(m as *const GobMap)).len }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_map_used_entries(m: *const u8) -> i64 {
+  unsafe { (*(m as *const GobMap)).used_entries }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_map_entry_live(m: *const u8, slot: i64) -> i32 {
+  unsafe {
+    let gm = m as *const GobMap;
+    i32::from((*(*gm).entries.add(slot as usize)).live != 0)
+  }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_map_entry_key(m: *const u8, slot: i64) -> i64 {
+  unsafe { (*(*(m as *const GobMap)).entries.add(slot as usize)).key }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_map_entry_val(m: *const u8, slot: i64) -> i64 {
+  unsafe { (*(*(m as *const GobMap)).entries.add(slot as usize)).val }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_map_find_slot(m: *const u8, key: i64) -> i64 {
+  unsafe {
+    let gm = m as *const GobMap;
+    let bcap = (*gm).buckets_cap as usize;
+    let mask = bcap - 1;
+    let mut idx = (map_hash_key(&*gm, key) as usize) & mask;
+    for _ in 0..bcap {
+      let slot = *(*gm).buckets.add(idx);
+      if slot == -1 {
+        return -1;
+      }
+      if slot >= 0 {
+        let e = *(*gm).entries.add(slot as usize);
+        if e.live != 0 && map_keys_eq(&*gm, e.key, key) {
+          return slot;
+        }
+      }
+      idx = (idx + 1) & mask;
+    }
+    -1
+  }
+}
+
+unsafe fn map_ensure_unique(m: *mut u8) -> *mut GobMap {
+  unsafe {
+    let gm = m as *mut GobMap;
+    if (*gm).rc == 1 {
+      return gm;
+    }
+    let nm = gob_map_new((*gm).key_kind, (*gm).hash_fn, (*gm).eq_fn) as *mut GobMap;
+    let used = (*gm).used_entries as usize;
+    for slot in 0..used {
+      let e = *(*gm).entries.add(slot);
+      if e.live != 0 {
+        gob_map_insert(nm as *mut u8, e.key, e.val);
+      }
+    }
+    gob_rc_dec(m, 4);
+    nm
+  }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_map_insert(m: *mut u8, key: i64, val: i64) -> *mut u8 {
+  unsafe {
+    let gm = map_ensure_unique(m);
+    let existing = gob_map_find_slot(gm as *const u8, key);
+    if existing >= 0 {
+      (*(*gm).entries.add(existing as usize)).val = val;
+      return gm as *mut u8;
+    }
+    let used = (*gm).used_entries as usize;
+    if used >= (*gm).entries_cap as usize {
+      let new_ecap = ((*gm).entries_cap as usize * 2).max(8);
+      (*gm).entries = gob_realloc_raw((*gm).entries as *mut u8, new_ecap * std::mem::size_of::<MapEntry>()) as *mut MapEntry;
+      (*gm).entries_cap = new_ecap as i64;
+    }
+    if (used + 1) * 4 >= (*gm).buckets_cap as usize * 3 {
+      map_rehash(gm, (*gm).buckets_cap as usize * 2);
+    }
+    let slot = used;
+    *(*gm).entries.add(slot) = MapEntry { key, val, live: 1 };
+    (*gm).used_entries = (used + 1) as i64;
+    (*gm).len += 1;
+
+    let bcap = (*gm).buckets_cap as usize;
+    let mask = bcap - 1;
+    let mut idx = (map_hash_key(&*gm, key) as usize) & mask;
+    while *(*gm).buckets.add(idx) >= 0 {
+      idx = (idx + 1) & mask;
+    }
+    *(*gm).buckets.add(idx) = slot as i64;
+    gm as *mut u8
+  }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_map_remove(m: *mut u8, key: i64) -> *mut u8 {
+  unsafe {
+    let gm = map_ensure_unique(m);
+    let bcap = (*gm).buckets_cap as usize;
+    let mask = bcap - 1;
+    let mut idx = (map_hash_key(&*gm, key) as usize) & mask;
+    for _ in 0..bcap {
+      let slot = *(*gm).buckets.add(idx);
+      if slot == -1 {
+        break;
+      }
+      if slot >= 0 {
+        let e = (*gm).entries.add(slot as usize);
+        if (*e).live != 0 && map_keys_eq(&*gm, (*e).key, key) {
+          (*e).live = 0;
+          *(*gm).buckets.add(idx) = -2; // tombstone
+          (*gm).len -= 1;
+          break;
+        }
+      }
+      idx = (idx + 1) & mask;
+    }
+    gm as *mut u8
+  }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_map_keys_or_vals(m: *const u8, take_vals: i32, elem_size: i64) -> *mut u8 {
+  unsafe {
+    let gm = m as *const GobMap;
+    let mut v = gob_vec_new(elem_size, (*gm).len.max(4));
+    for slot in 0..((*gm).used_entries as usize) {
+      let e = *(*gm).entries.add(slot);
+      if e.live != 0 {
+        v = gob_vec_push64(v, if take_vals != 0 { e.val } else { e.key });
+      }
+    }
+    v
+  }
+}
+
+// ============================================================================
+// SortedMap[K, V] (`[rc(+0), len(+8), cap(+16), data(+24), key_kind(+32), cmp_fn(+40)]`)
+// ============================================================================
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct SMapPair {
+  key: i64,
+  val: i64,
+}
+
+#[repr(C)]
+struct GobSortedMap {
+  rc: i64,
+  len: i64,
+  cap: i64,
+  data: *mut SMapPair,
+  key_kind: i64,
+  cmp_fn: usize,
+}
+
+fn smap_cmp(sm: &GobSortedMap, a: i64, b: i64) -> i64 {
+  match sm.key_kind {
+    1 => gob_str_cmp(a as *const u8, b as *const u8),
+    2 if sm.cmp_fn != 0 => unsafe {
+      let f: extern "C" fn(i64, i64) -> i64 = std::mem::transmute(sm.cmp_fn);
+      f(a, b)
+    },
+    _ => a.cmp(&b) as i64,
+  }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_smap_new(key_kind: i64, cmp_fn: usize) -> *mut u8 {
+  let cap = 8usize;
+  let sm = gob_alloc(std::mem::size_of::<GobSortedMap>()) as *mut GobSortedMap;
+  let data = gob_alloc(cap * std::mem::size_of::<SMapPair>()) as *mut SMapPair;
+  unsafe {
+    (*sm).rc = 1;
+    (*sm).len = 0;
+    (*sm).cap = cap as i64;
+    (*sm).data = data;
+    (*sm).key_kind = key_kind;
+    (*sm).cmp_fn = cmp_fn;
+  }
+  sm as *mut u8
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_smap_len(m: *const u8) -> i64 {
+  unsafe { (*(m as *const GobSortedMap)).len }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_smap_bsearch(m: *const u8, key: i64) -> i64 {
+  unsafe {
+    let sm = m as *const GobSortedMap;
+    let mut lo = 0usize;
+    let mut hi = (*sm).len as usize;
+    while lo < hi {
+      let mid = lo + (hi - lo) / 2;
+      let c = smap_cmp(&*sm, (*(*sm).data.add(mid)).key, key);
+      if c == 0 {
+        return mid as i64;
+      } else if c < 0 {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    -(lo as i64) - 1
+  }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_smap_entry_key(m: *const u8, idx: i64) -> i64 {
+  unsafe { (*(*(m as *const GobSortedMap)).data.add(idx as usize)).key }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_smap_entry_val(m: *const u8, idx: i64) -> i64 {
+  unsafe { (*(*(m as *const GobSortedMap)).data.add(idx as usize)).val }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_smap_insert(m: *mut u8, key: i64, val: i64) -> *mut u8 {
+  unsafe {
+    let old = m as *mut GobSortedMap;
+    let len = (*old).len as usize;
+    let sm = if (*old).rc == 1 {
+      if len + 1 > (*old).cap as usize {
+        let new_cap = ((*old).cap as usize * 2).max(8);
+        (*old).data = gob_realloc_raw((*old).data as *mut u8, new_cap * std::mem::size_of::<SMapPair>()) as *mut SMapPair;
+        (*old).cap = new_cap as i64;
+      }
+      old
+    } else {
+      let new_cap = (len + 1).max(8);
+      let ns = gob_alloc(std::mem::size_of::<GobSortedMap>()) as *mut GobSortedMap;
+      let nd = gob_alloc(new_cap * std::mem::size_of::<SMapPair>()) as *mut SMapPair;
+      if len > 0 {
+        ptr::copy_nonoverlapping((*old).data, nd, len);
+      }
+      (*ns).rc = 1;
+      (*ns).len = len as i64;
+      (*ns).cap = new_cap as i64;
+      (*ns).data = nd;
+      (*ns).key_kind = (*old).key_kind;
+      (*ns).cmp_fn = (*old).cmp_fn;
+      gob_rc_dec(m, 3);
+      ns
+    };
+
+    let pos = gob_smap_bsearch(sm as *const u8, key);
+    if pos >= 0 {
+      (*(*sm).data.add(pos as usize)).val = val;
+    } else {
+      let ins = (-pos - 1) as usize;
+      if ins < len {
+        ptr::copy((*sm).data.add(ins), (*sm).data.add(ins + 1), len - ins);
+      }
+      *(*sm).data.add(ins) = SMapPair { key, val };
+      (*sm).len = (len + 1) as i64;
+    }
+    sm as *mut u8
+  }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_smap_keys(m: *const u8, elem_size: i64) -> *mut u8 {
+  unsafe {
+    let sm = m as *const GobSortedMap;
+    let mut v = gob_vec_new(elem_size, (*sm).len.max(4));
+    for i in 0..((*sm).len as usize) {
+      v = gob_vec_push64(v, (*(*sm).data.add(i)).key);
+    }
+    v
+  }
+}
+
+// ============================================================================
+// Binary Min-Heap Heap[T], Grid[T], BitSet
+// ============================================================================
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_heap_push(h: *mut u8, val: i64) -> *mut u8 {
+  let nh = gob_vec_push64(h, val);
+  unsafe {
+    let gv = nh as *mut GobVec;
+    let mut idx = ((*gv).len as usize) - 1;
+    let data = (*gv).data as *mut i64;
+    while idx > 0 {
+      let parent = (idx - 1) / 2;
+      if *data.add(idx) < *data.add(parent) {
+        let tmp = *data.add(idx);
+        *data.add(idx) = *data.add(parent);
+        *data.add(parent) = tmp;
+        idx = parent;
+      } else {
+        break;
+      }
+    }
+  }
+  nh
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_heap_pop(h: *mut u8, out_val: *mut i64, out_has: *mut i32) -> *mut u8 {
+  unsafe {
+    let len = (*(h as *const GobVec)).len as usize;
+    if len == 0 {
+      *out_has = 0;
+      *out_val = 0;
+      return h;
+    }
+    let gv = vec_ensure_unique(h, len);
+    let data = (*gv).data as *mut i64;
+    *out_val = *data;
+    *out_has = 1;
+    let new_len = len - 1;
+    (*gv).len = new_len as i64;
+    if new_len > 0 {
+      *data = *data.add(new_len);
+      let mut idx = 0usize;
+      loop {
+        let l = 2 * idx + 1;
+        let r = 2 * idx + 2;
+        let mut smallest = idx;
+        if l < new_len && *data.add(l) < *data.add(smallest) {
+          smallest = l;
+        }
+        if r < new_len && *data.add(r) < *data.add(smallest) {
+          smallest = r;
+        }
+        if smallest != idx {
+          let tmp = *data.add(idx);
+          *data.add(idx) = *data.add(smallest);
+          *data.add(smallest) = tmp;
+          idx = smallest;
+        } else {
+          break;
+        }
+      }
+    }
+    gv as *mut u8
+  }
+}
+
+#[repr(C)]
+struct GobGrid {
+  rc: i64,
+  rows: i64,
+  cols: i64,
+  elem_size: i64,
+  data: *mut u8,
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_grid_new(rows: i64, cols: i64, fill: i64, elem_size: i64) -> *mut u8 {
+  let r = rows.max(0) as usize;
+  let c = cols.max(0) as usize;
+  let es = elem_size.max(4) as usize;
+  let g = gob_alloc(std::mem::size_of::<GobGrid>()) as *mut GobGrid;
+  let data = gob_alloc((r * c).max(1) * es);
+  unsafe {
+    for i in 0..(r * c) {
+      let p = data.add(i * es);
+      if es == 8 {
+        *(p as *mut i64) = fill;
+      } else {
+        *(p as *mut u32) = fill as u32;
+      }
+    }
+    (*g).rc = 1;
+    (*g).rows = r as i64;
+    (*g).cols = c as i64;
+    (*g).elem_size = es as i64;
+    (*g).data = data;
+  }
+  g as *mut u8
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_grid_rows(g: *const u8) -> i64 {
+  unsafe { (*(g as *const GobGrid)).rows }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_grid_cols(g: *const u8) -> i64 {
+  unsafe { (*(g as *const GobGrid)).cols }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_grid_get(g: *const u8, r: i64, c: i64, out_val: *mut i64) -> i32 {
+  unsafe {
+    let gg = g as *const GobGrid;
+    if r < 0 || c < 0 || r >= (*gg).rows || c >= (*gg).cols {
+      return 0;
+    }
+    let idx = (r * (*gg).cols + c) as usize;
+    let es = (*gg).elem_size as usize;
+    let p = (*gg).data.add(idx * es);
+    *out_val = if es == 8 { *(p as *const i64) } else { (*(p as *const u32)) as i64 };
+    1
+  }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_grid_set(g: *mut u8, r: i64, c: i64, val: i64) -> *mut u8 {
+  unsafe {
+    let old = g as *mut GobGrid;
+    if r < 0 || c < 0 || r >= (*old).rows || c >= (*old).cols {
+      return g;
+    }
+    let es = (*old).elem_size as usize;
+    let total = ((*old).rows * (*old).cols) as usize;
+    let gg = if (*old).rc == 1 {
+      old
+    } else {
+      let ng = gob_alloc(std::mem::size_of::<GobGrid>()) as *mut GobGrid;
+      let nd = gob_alloc(total.max(1) * es);
+      ptr::copy_nonoverlapping((*old).data, nd, total * es);
+      (*ng).rc = 1;
+      (*ng).rows = (*old).rows;
+      (*ng).cols = (*old).cols;
+      (*ng).elem_size = es as i64;
+      (*ng).data = nd;
+      gob_rc_dec(g, 1);
+      ng
+    };
+    let idx = (r * (*gg).cols + c) as usize;
+    let p = (*gg).data.add(idx * es);
+    if es == 8 {
+      *(p as *mut i64) = val;
+    } else {
+      *(p as *mut u32) = val as u32;
+    }
+    gg as *mut u8
+  }
+}
+
+#[repr(C)]
+struct GobBitSet {
+  rc: i64,
+  word_cap: i64,
+  len: i64,
+  words: *mut u64,
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_bitset_new() -> *mut u8 {
+  let bs = gob_alloc(std::mem::size_of::<GobBitSet>()) as *mut GobBitSet;
+  let words = gob_alloc(4 * std::mem::size_of::<u64>()) as *mut u64;
+  unsafe {
+    (*bs).rc = 1;
+    (*bs).word_cap = 4;
+    (*bs).len = 0;
+    (*bs).words = words;
+  }
+  bs as *mut u8
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_bitset_len(bs: *const u8) -> i64 {
+  unsafe { (*(bs as *const GobBitSet)).len }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_bitset_contains(bs: *const u8, bit: i64) -> i32 {
+  if bit < 0 {
+    return 0;
+  }
+  unsafe {
+    let g = bs as *const GobBitSet;
+    let word = (bit as usize) / 64;
+    if word >= (*g).word_cap as usize {
+      return 0;
+    }
+    let mask = 1u64 << ((bit as usize) % 64);
+    i32::from((*(*g).words.add(word) & mask) != 0)
+  }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_bitset_mutate(bs: *mut u8, bit: i64, set_on: i32) -> *mut u8 {
+  if bit < 0 {
+    return bs;
+  }
+  unsafe {
+    let word = (bit as usize) / 64;
+    let old = bs as *mut GobBitSet;
+    let needed = word + 1;
+    let g = if (*old).rc == 1 {
+      if needed > (*old).word_cap as usize {
+        let mut nc = (*old).word_cap as usize;
+        while nc < needed {
+          nc *= 2;
+        }
+        let nw = gob_alloc(nc * std::mem::size_of::<u64>()) as *mut u64;
+        ptr::copy_nonoverlapping((*old).words, nw, (*old).word_cap as usize);
+        gob_free((*old).words as *mut u8);
+        (*old).words = nw;
+        (*old).word_cap = nc as i64;
+      }
+      old
+    } else {
+      let nc = ((*old).word_cap as usize).max(needed).next_power_of_two();
+      let ng = gob_alloc(std::mem::size_of::<GobBitSet>()) as *mut GobBitSet;
+      let nw = gob_alloc(nc * std::mem::size_of::<u64>()) as *mut u64;
+      ptr::copy_nonoverlapping((*old).words, nw, (*old).word_cap as usize);
+      (*ng).rc = 1;
+      (*ng).word_cap = nc as i64;
+      (*ng).len = (*old).len;
+      (*ng).words = nw;
+      gob_rc_dec(bs, 3);
+      ng
+    };
+    let mask = 1u64 << ((bit as usize) % 64);
+    let wp = (*g).words.add(word);
+    let had = (*wp & mask) != 0;
+    if set_on != 0 {
+      if !had {
+        *wp |= mask;
+        (*g).len += 1;
+      }
+    } else if had {
+      *wp &= !mask;
+      (*g).len -= 1;
+    }
+    g as *mut u8
+  }
+}
+
+// ============================================================================
+// Assertions & Contract Violations
+// ============================================================================
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_assert_fail() -> ! {
+  let _ = std::io::stderr().write_all(b"assertion failed\n");
+  std::process::exit(101);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_contract_trap(msg_ptr: *const u8, msg_len: i64) -> ! {
+  if !msg_ptr.is_null() && msg_len > 0 {
+    let bytes = unsafe { std::slice::from_raw_parts(msg_ptr, msg_len as usize) };
+    let mut err = std::io::stderr().lock();
+    let _ = err.write_all(bytes);
+    let _ = err.flush();
+  }
+  std::process::exit(102);
+}
+
+// ============================================================================
+// Direct-Style Native I/O (`Console`, `Fs`, `Clock`, `Shell`)
+// ============================================================================
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_console_print(s: *const u8) {
+  let bytes = unsafe { str_slice(s) };
+  let mut out = std::io::stdout().lock();
+  let _ = out.write_all(bytes);
+  let _ = out.flush();
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_console_println(s: *const u8) {
+  let bytes = unsafe { str_slice(s) };
+  let mut out = std::io::stdout().lock();
+  let _ = out.write_all(bytes);
+  let _ = out.write_all(b"\n");
+  let _ = out.flush();
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_console_eprintln(s: *const u8) {
+  let bytes = unsafe { str_slice(s) };
+  let mut err = std::io::stderr().lock();
+  let _ = err.write_all(bytes);
+  let _ = err.write_all(b"\n");
+  let _ = err.flush();
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_console_read_line() -> *mut u8 {
+  let mut line = String::new();
+  let _ = std::io::stdin().read_line(&mut line);
+  if line.ends_with('\n') {
+    line.pop();
+    if line.ends_with('\r') {
+      line.pop();
+    }
+  }
+  alloc_string_from_bytes(line.as_bytes())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_fs_read_to_string(path: *const u8, out_ptr: *mut *mut u8) -> i32 {
+  let p = String::from_utf8_lossy(unsafe { str_slice(path) }).into_owned();
+  match std::fs::read_to_string(&p) {
+    Ok(content) => {
+      unsafe { *out_ptr = alloc_string_from_bytes(content.as_bytes()) };
+      0
+    }
+    Err(err) => {
+      unsafe { *out_ptr = alloc_string_from_bytes(err.to_string().as_bytes()) };
+      1
+    }
+  }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_fs_read(path: *const u8, out_ptr: *mut *mut u8) -> i32 {
+  let p = String::from_utf8_lossy(unsafe { str_slice(path) }).into_owned();
+  match std::fs::read(&p) {
+    Ok(bytes) => {
+      let mut v = gob_vec_new(8, bytes.len().max(1) as i64);
+      for b in bytes {
+        v = gob_vec_push64(v, b as i64);
+      }
+      unsafe { *out_ptr = v };
+      0
+    }
+    Err(err) => {
+      unsafe { *out_ptr = alloc_string_from_bytes(err.to_string().as_bytes()) };
+      1
+    }
+  }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_fs_write(path: *const u8, bytes_vec: *const u8, out_err: *mut *mut u8) -> i32 {
+  let p = String::from_utf8_lossy(unsafe { str_slice(path) }).into_owned();
+  let n = gob_vec_len(bytes_vec) as usize;
+  let mut buf = Vec::with_capacity(n);
+  for i in 0..n {
+    buf.push((gob_vec_get_raw(bytes_vec, i as i64) & 0xFF) as u8);
+  }
+  match std::fs::write(&p, &buf) {
+    Ok(()) => 0,
+    Err(err) => {
+      unsafe { *out_err = alloc_string_from_bytes(err.to_string().as_bytes()) };
+      1
+    }
+  }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_fs_write_string(path: *const u8, content: *const u8, out_err: *mut *mut u8) -> i32 {
+  let p = String::from_utf8_lossy(unsafe { str_slice(path) }).into_owned();
+  let bytes = unsafe { str_slice(content) };
+  match std::fs::write(&p, bytes) {
+    Ok(()) => 0,
+    Err(err) => {
+      unsafe { *out_err = alloc_string_from_bytes(err.to_string().as_bytes()) };
+      1
+    }
+  }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_fs_copy(from: *const u8, to: *const u8, out_bytes: *mut u64, out_err: *mut *mut u8) -> i32 {
+  let f = String::from_utf8_lossy(unsafe { str_slice(from) }).into_owned();
+  let t = String::from_utf8_lossy(unsafe { str_slice(to) }).into_owned();
+  match std::fs::copy(&f, &t) {
+    Ok(n) => {
+      unsafe { *out_bytes = n };
+      0
+    }
+    Err(err) => {
+      unsafe { *out_err = alloc_string_from_bytes(err.to_string().as_bytes()) };
+      1
+    }
+  }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_fs_rename(from: *const u8, to: *const u8, out_err: *mut *mut u8) -> i32 {
+  let f = String::from_utf8_lossy(unsafe { str_slice(from) }).into_owned();
+  let t = String::from_utf8_lossy(unsafe { str_slice(to) }).into_owned();
+  match std::fs::rename(&f, &t) {
+    Ok(()) => 0,
+    Err(err) => {
+      unsafe { *out_err = alloc_string_from_bytes(err.to_string().as_bytes()) };
+      1
+    }
+  }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_fs_remove_file(path: *const u8, out_err: *mut *mut u8) -> i32 {
+  let p = String::from_utf8_lossy(unsafe { str_slice(path) }).into_owned();
+  match std::fs::remove_file(&p) {
+    Ok(()) => 0,
+    Err(err) => {
+      unsafe { *out_err = alloc_string_from_bytes(err.to_string().as_bytes()) };
+      1
+    }
+  }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_fs_exists(path: *const u8, out_bool: *mut i32, out_err: *mut *mut u8) -> i32 {
+  let p = String::from_utf8_lossy(unsafe { str_slice(path) }).into_owned();
+  match std::fs::exists(&p) {
+    Ok(b) => {
+      unsafe { *out_bool = i32::from(b) };
+      0
+    }
+    Err(err) => {
+      unsafe { *out_err = alloc_string_from_bytes(err.to_string().as_bytes()) };
+      1
+    }
+  }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_fs_create_dir(path: *const u8, out_err: *mut *mut u8) -> i32 {
+  let p = String::from_utf8_lossy(unsafe { str_slice(path) }).into_owned();
+  match std::fs::create_dir(&p) {
+    Ok(()) => 0,
+    Err(err) => {
+      unsafe { *out_err = alloc_string_from_bytes(err.to_string().as_bytes()) };
+      1
+    }
+  }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_fs_create_dir_all(path: *const u8, out_err: *mut *mut u8) -> i32 {
+  let p = String::from_utf8_lossy(unsafe { str_slice(path) }).into_owned();
+  match std::fs::create_dir_all(&p) {
+    Ok(()) => 0,
+    Err(err) => {
+      unsafe { *out_err = alloc_string_from_bytes(err.to_string().as_bytes()) };
+      1
+    }
+  }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_fs_remove_dir(path: *const u8, out_err: *mut *mut u8) -> i32 {
+  let p = String::from_utf8_lossy(unsafe { str_slice(path) }).into_owned();
+  match std::fs::remove_dir(&p) {
+    Ok(()) => 0,
+    Err(err) => {
+      unsafe { *out_err = alloc_string_from_bytes(err.to_string().as_bytes()) };
+      1
+    }
+  }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_fs_remove_dir_all(path: *const u8, out_err: *mut *mut u8) -> i32 {
+  let p = String::from_utf8_lossy(unsafe { str_slice(path) }).into_owned();
+  match std::fs::remove_dir_all(&p) {
+    Ok(()) => 0,
+    Err(err) => {
+      unsafe { *out_err = alloc_string_from_bytes(err.to_string().as_bytes()) };
+      1
+    }
+  }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_fs_read_dir(path: *const u8, out_ptr: *mut *mut u8) -> i32 {
+  let p = String::from_utf8_lossy(unsafe { str_slice(path) }).into_owned();
+  match std::fs::read_dir(&p) {
+    Ok(rd) => {
+      let mut entries: Vec<(String, String)> = Vec::new();
+      for item in rd {
+        match item {
+          Ok(ent) => {
+            let full = ent.path().to_string_lossy().into_owned();
+            let fname = ent.file_name().to_string_lossy().into_owned();
+            entries.push((full, fname));
+          }
+          Err(err) => {
+            unsafe { *out_ptr = alloc_string_from_bytes(err.to_string().as_bytes()) };
+            return 1;
+          }
+        }
+      }
+      entries.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+      let mut v = gob_vec_new(8, (entries.len() * 2).max(1) as i64);
+      for (full, fname) in entries {
+        let p_str = alloc_string_from_bytes(full.as_bytes());
+        let f_str = alloc_string_from_bytes(fname.as_bytes());
+        v = gob_vec_push64(v, p_str as usize as i64);
+        v = gob_vec_push64(v, f_str as usize as i64);
+      }
+      unsafe { *out_ptr = v };
+      0
+    }
+    Err(err) => {
+      unsafe { *out_ptr = alloc_string_from_bytes(err.to_string().as_bytes()) };
+      1
+    }
+  }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_clock_now_ms() -> i64 {
+  SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as i64
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_clock_monotonic_ns() -> i64 {
+  MONOTONIC_EPOCH.get_or_init(Instant::now).elapsed().as_nanos() as i64
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_clock_sleep_ms(ms: i64) {
+  if ms > 0 {
+    thread::sleep(Duration::from_millis(ms as u64));
+  }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_shell_run(
+  prog: *const u8,
+  args_vec: *const u8,
+  out_code: *mut i32,
+  out_stdout: *mut *mut u8,
+  out_stderr: *mut *mut u8,
+) {
+  let prog_str = String::from_utf8_lossy(unsafe { str_slice(prog) }).into_owned();
+  let n = gob_vec_len(args_vec) as usize;
+  let mut args = Vec::with_capacity(n);
+  for i in 0..n {
+    let s_ptr = gob_vec_get_raw(args_vec, i as i64) as *const u8;
+    args.push(String::from_utf8_lossy(unsafe { str_slice(s_ptr) }).into_owned());
+  }
+  let (code, stdout, stderr) = match Command::new(&prog_str).args(&args).output() {
+    Ok(out) => (out.status.code().unwrap_or(-1), out.stdout, out.stderr),
+    Err(err) => (-1, Vec::new(), err.to_string().into_bytes()),
+  };
+  unsafe {
+    *out_code = code;
+    *out_stdout = alloc_string_from_bytes(&stdout);
+    *out_stderr = alloc_string_from_bytes(&stderr);
+  }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_system_exit(code: i32) -> ! {
+  std::process::exit(code);
+}
+
+// ============================================================================
+// Multi-Threaded Structured Concurrency (`Async`)
+// ============================================================================
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_async_yield() {
+  thread::yield_now();
+}
+
+/// Runs `fn_a()` and `fn_b()` concurrently on OS worker threads and joins both results.
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_async_all(fn_a: usize, fn_b: usize, out_a: *mut i64, out_b: *mut i64) {
+  let handle_b = thread::spawn(move || unsafe {
+    let f: extern "C" fn() -> i64 = std::mem::transmute(fn_b);
+    f()
+  });
+  let res_a = unsafe {
+    let f: extern "C" fn() -> i64 = std::mem::transmute(fn_a);
+    f()
+  };
+  let res_b = handle_b.join().unwrap_or(0);
+  unsafe {
+    *out_a = res_a;
+    *out_b = res_b;
+  }
+}
+
+/// Races `fn_a()` and `fn_b()` concurrently on OS threads and returns the first completion.
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_async_race(fn_a: usize, fn_b: usize) -> i64 {
+  let (tx_a, rx) = mpsc::channel::<i64>();
+  let tx_b = tx_a.clone();
+  thread::spawn(move || {
+    let v = unsafe {
+      let f: extern "C" fn() -> i64 = std::mem::transmute(fn_a);
+      f()
+    };
+    let _ = tx_a.send(v);
+  });
+  thread::spawn(move || {
+    let v = unsafe {
+      let f: extern "C" fn() -> i64 = std::mem::transmute(fn_b);
+      f()
+    };
+    let _ = tx_b.send(v);
+  });
+  rx.recv().unwrap_or(0)
+}
+
+/// Executes `body_fn(env)` on a worker thread with a wall-clock timeout in milliseconds.
+/// Returns `1` (writing `*out_val`) if completed in time, or `0` on timeout.
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_async_timeout(ms: i64, body_fn: usize, env: usize, out_val: *mut i64) -> i32 {
+  if ms <= 0 {
+    return 0;
+  }
+  let (tx, rx) = mpsc::channel::<i64>();
+  thread::spawn(move || {
+    let v = unsafe {
+      let f: extern "C" fn(usize) -> i64 = std::mem::transmute(body_fn);
+      f(env)
+    };
+    let _ = tx.send(v);
+  });
+  match rx.recv_timeout(Duration::from_millis(ms as u64)) {
+    Ok(v) => {
+      unsafe { *out_val = v };
+      1
+    }
+    Err(_) => 0,
+  }
+}
+
+/// Offloads a CPU-bound computation onto a dedicated OS worker thread and joins its result.
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_async_offload(body_fn: usize, env: usize) -> i64 {
+  let handle = thread::spawn(move || unsafe {
+    let f: extern "C" fn(usize) -> i64 = std::mem::transmute(body_fn);
+    f(env)
+  });
+  handle.join().unwrap_or(0)
+}
+
+// ============================================================================
+// C ABI FFI Helpers (`std.ffi`)
+// ============================================================================
+
+/// Allocates a NUL-terminated C string from a Gobln `String` (freed via `gob_ffi_free_cstr`).
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_ffi_str_to_cstr(s: *const u8) -> *mut u8 {
+  let bytes = unsafe { str_slice(s) };
+  let total = bytes.len() + 1;
+  let layout = Layout::from_size_align(META_HDR + total, 16).expect("valid cstr layout");
+  let raw = unsafe { alloc(layout) };
+  if raw.is_null() {
+    std::process::abort();
+  }
+  unsafe {
+    *(raw as *mut usize) = META_HDR + total;
+    let out = raw.add(META_HDR);
+    if !bytes.is_empty() {
+      ptr::copy_nonoverlapping(bytes.as_ptr(), out, bytes.len());
+    }
+    *out.add(bytes.len()) = 0;
+    out
+  }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_ffi_free_cstr(p: *mut u8) {
+  if p.is_null() {
+    return;
+  }
+  unsafe {
+    let raw = p.sub(META_HDR);
+    let total = *(raw as *const usize);
+    let layout = Layout::from_size_align(total, 16).expect("valid cstr free layout");
+    dealloc(raw, layout);
+  }
+}
+
+/// Allocates an FBIP RC-managed C handle `[rc=1, 0, raw_ptr, free_fn]`.
+/// When its RC reaches 0, `gob_rc_dec(ptr, 6)` invokes `free_fn(raw_ptr)` automatically.
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_ffi_manage(raw_ptr: *mut u8, free_fn: usize) -> *mut u8 {
+  let p = gob_alloc(32);
+  unsafe {
+    *(p as *mut i64) = 1;
+    *(p.add(8) as *mut i64) = 0;
+    *(p.add(16) as *mut *mut u8) = raw_ptr;
+    *(p.add(24) as *mut usize) = free_fn;
+  }
+  p
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_ffi_managed_raw(managed: *const u8) -> *mut u8 {
+  if managed.is_null() { ptr::null_mut() } else { unsafe { *(managed.add(16) as *const *mut u8) } }
+}

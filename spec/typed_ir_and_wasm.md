@@ -57,7 +57,12 @@ IrType ::=
 - **Explicit conversions:** `Bitcast` (same-bit-width primitive bit reinterpretation via Wasm `reinterpret` / LLVM `bitcast` or zero-instruction int-sign reinterpretation), `Widen` (lossless widening), `NarrowCast` (checked narrowing after range guard branch). `retag[Target](expr)` lowers to a zero-cost `Copy` that transfers ownership in `rc.rs` / `borrow.rs` while preserving `rc == 1` uniqueness for FBIP in-place updates.
 - **Tuples / records:** `StructNew` (uniform target for positional `Point(1, 2)`, declaration-order named `Point(x: 1, y: 2)`, and expected-type tuple `let p: Point = (1, 2);`), `StructGet`, `StructSetInPlace`
 - **Enums:** `EnumNew`, `EnumTag`, `EnumPayloadGet`
-- **Arrays / collections:** `ArrayNew`, `ArrayLen`, `ArrayGet`, `ArraySetInPlace`, `ArrayPushInPlace`
+- **Arrays / collections:** `InlineArrayNew`/`Get`/`Set`, `VecNew`, `VecWithCapacity` (`cap == 0` performs zero data buffer allocation), `VecFromInlineArray`, `VecLen`, `VecGetRaw`/`Opt`, `VecPush`, `VecSet`, `VecPop`, `VecEnsureUnique`, `VecSwap` (FBIP in-place when `rc == 1`, CoW when `rc > 1`, traps on out-of-bounds), `VecAppend` (FBIP buffer reuse when `xs` has `rc == 1`, zero element RC traffic when `ys` also has `rc == 1`, `RcInc` per copied element when `ys` is shared), `VecReverse`, `VecTruncate`, `VecDropElems`, and `SliceFromVec`/`SliceFromSlice` (traps if `start > end || end > len`) / `SliceToVec` (`RcInc` per copied heap element). Higher-level `Vec` operations lower directly to Typed IR loops before backend emission:
+  - `Vec.update(xs, idx, f)` traps if `idx >= len(xs)`, mutates in-place via `VecSet` when `rc == 1` (CoW when `rc > 1`), and propagates callback effects.
+  - `Vec.sort_by_key(xs, key)` evaluates `key` once per element in order, performs bottom-up iterative stable merge sort on an `i64` index array, drops all computed heap-RC keys via `VecDropElems`, ensures `xs` uniqueness via `VecEnsureUnique`, and applies the permutation in-place via cycle-walk `VecSwap` (zero element RC traffic).
+  - `Vec.dedup(xs)` calls `VecEnsureUnique` (`rc == 1` in-place, `rc > 1` CoW), compacts consecutive duplicates with `VecSwap`, and shrinks length via `VecTruncate`.
+  - `Vec.binary_search(xs, target)` lowers to an `O(log n)` loop returning `Result.Ok(idx)` or `Result.Err(insert_idx)`.
+  - `Vec.permutations`, `Vec.combinations`, and `Vec.next_permutation` lower to iterative lexicographic loops (`Vec.next_permutation` updates `xs` in-place via `VecSwap` when `rc == 1` and cleanly drops `xs` on single-predecessor `Option.None` exits).
 - **FBIP reference counting:** `RcInc`, `RcDec`, `RcIsUnique`
 - **Calls:** `Call`, `CallIndirect`
 - **Terminators (`Terminator`):** `Jump`, `Branch`, `Switch`, `Return`, `Trap`

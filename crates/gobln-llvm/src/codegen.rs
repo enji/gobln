@@ -222,6 +222,10 @@ declare ptr @gob_vec_push64(ptr, i64)
 declare ptr @gob_vec_set64(ptr, i64, i64)
 declare ptr @gob_vec_pop64(ptr, ptr, ptr)
 declare ptr @gob_vec_reverse(ptr)
+declare ptr @gob_vec_ensure_unique(ptr, i64)
+declare ptr @gob_vec_swap(ptr, i64, i64)
+declare ptr @gob_vec_append(ptr, ptr, i32)
+declare ptr @gob_vec_truncate(ptr, i64)
 declare void @gob_vec_drop_elems(ptr, i32)
 declare ptr @gob_slice_from_vec(ptr, i64, i64)
 declare ptr @gob_slice_from_slice(ptr readonly, i64, i64)
@@ -1590,7 +1594,7 @@ declare i64 @llvm.ssub.sat.i64(i64, i64)
         let esz = native_size(al.elem_ty).max(4);
         let ap = self.load_local(ir_fn, *arr);
         let mut cur = self.tmp();
-        let _ = writeln!(self.out, "  {cur} = call ptr @gob_vec_new(i64 {esz}, i64 {})", al.len.max(4));
+        let _ = writeln!(self.out, "  {cur} = call ptr @gob_vec_new(i64 {esz}, i64 {})", al.len);
         for i in 0..al.len {
           let ev = self.load_mem_at(&ap, (i as u64) * esz, al.elem_ty);
           let p = self.pack_to_i64(&ev, al.elem_ty);
@@ -1702,6 +1706,41 @@ declare i64 @llvm.ssub.sat.i64(i64, i64)
         let vp = self.load_local(ir_fn, *vec);
         let t = self.tmp();
         let _ = writeln!(self.out, "  {t} = call ptr @gob_vec_reverse(ptr {vp})");
+        self.store_local(ir_fn, *dst, &t);
+      }
+      IrInst::VecEnsureUnique {
+        dst,
+        vec,
+        extra_cap,
+        ..
+      } => {
+        let vp = self.load_local(ir_fn, *vec);
+        let ec = self.load_as_i64(ir_fn, *extra_cap);
+        let t = self.tmp();
+        let _ = writeln!(self.out, "  {t} = call ptr @gob_vec_ensure_unique(ptr {vp}, i64 {ec})");
+        self.store_local(ir_fn, *dst, &t);
+      }
+      IrInst::VecSwap { dst, vec, i, j, .. } => {
+        let vp = self.load_local(ir_fn, *vec);
+        let iv = self.load_as_i64(ir_fn, *i);
+        let jv = self.load_as_i64(ir_fn, *j);
+        let t = self.tmp();
+        let _ = writeln!(self.out, "  {t} = call ptr @gob_vec_swap(ptr {vp}, i64 {iv}, i64 {jv})");
+        self.store_local(ir_fn, *dst, &t);
+      }
+      IrInst::VecAppend { dst, xs, ys, elem_ty } => {
+        let xp = self.load_local(ir_fn, *xs);
+        let yp = self.load_local(ir_fn, *ys);
+        let is_rc = i32::from(elem_ty.is_heap_rc());
+        let t = self.tmp();
+        let _ = writeln!(self.out, "  {t} = call ptr @gob_vec_append(ptr {xp}, ptr {yp}, i32 {is_rc})");
+        self.store_local(ir_fn, *dst, &t);
+      }
+      IrInst::VecTruncate { dst, vec, new_len, .. } => {
+        let vp = self.load_local(ir_fn, *vec);
+        let nl = self.load_as_i64(ir_fn, *new_len);
+        let t = self.tmp();
+        let _ = writeln!(self.out, "  {t} = call ptr @gob_vec_truncate(ptr {vp}, i64 {nl})");
         self.store_local(ir_fn, *dst, &t);
       }
       IrInst::VecDropElems { vec, elem_kind } => {

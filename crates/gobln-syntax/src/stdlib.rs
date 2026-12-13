@@ -20,7 +20,7 @@ pub const STD_MODULES: &[StdModule] = &[
     path: "std.vec",
     file_name: "stdlib/vec.gob",
     source: include_str!("../../../stdlib/vec.gob"),
-    exported_types: &["Vec", "Slice"],
+    exported_types: &["Vec"],
     exported_builtins: &[
       "collect",
       "each",
@@ -65,11 +65,17 @@ pub const STD_MODULES: &[StdModule] = &[
     ],
   },
   StdModule {
+    path: "std.slice",
+    file_name: "stdlib/slice.gob",
+    source: include_str!("../../../stdlib/slice.gob"),
+    exported_types: &["Slice"],
+    exported_builtins: &["slice_sum_i64"],
+  },
+  StdModule {
     path: "std.collections",
     file_name: "stdlib/collections.gob",
     source: include_str!("../../../stdlib/collections.gob"),
     exported_types: &[
-      "Slice",
       "Map",
       "Set",
       "Deque",

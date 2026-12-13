@@ -617,6 +617,35 @@ pub enum IrInst {
     vec: LocalId,
     elem_ty: IrType,
   },
+  /// FBIP: ensures `vec` is uniquely owned (`rc == 1`) with room for `len + extra_cap` elements.
+  VecEnsureUnique {
+    dst: LocalId,
+    vec: LocalId,
+    extra_cap: LocalId,
+    elem_ty: IrType,
+  },
+  /// FBIP: swaps `vec[i]` and `vec[j]` in-place when `rc == 1` (CoW when `rc > 1`, traps if OOB).
+  VecSwap {
+    dst: LocalId,
+    vec: LocalId,
+    i: LocalId,
+    j: LocalId,
+    elem_ty: IrType,
+  },
+  /// FBIP: appends `ys` onto `xs` reusing `xs`'s buffer when `rc == 1` (consumes both `xs` and `ys`).
+  VecAppend {
+    dst: LocalId,
+    xs: LocalId,
+    ys: LocalId,
+    elem_ty: IrType,
+  },
+  /// FBIP: truncates `vec` length to `new_len` in-place when `rc == 1` (CoW when `rc > 1`).
+  VecTruncate {
+    dst: LocalId,
+    vec: LocalId,
+    new_len: LocalId,
+    elem_ty: IrType,
+  },
   /// FBIP cleanup: when `vec`'s `rc == 1`, decrements the refcount of every heap-RC element and resets `len = 0`.
   VecDropElems {
     vec: LocalId,

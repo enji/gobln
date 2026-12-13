@@ -91,17 +91,25 @@ pub enum IntrinsicOp {
 
   // Dynamic FBIP Vec[T]
   VecNew,
+  VecWithCapacity,
+  VecRepeat,
   VecLen,
   VecGet,
   VecPush,
   VecSet,
   VecPop,
+  VecSwap,
+  VecAppend,
+  VecReverse,
+  VecPermutations,
+  VecCombinations,
   VecFromArray(usize),
 
   // FBIP Slice[T]
   SliceFromVec,
   SliceFromSlice,
   SliceLen,
+  SliceIsEmpty,
   SliceGet,
   SliceToVec,
 
@@ -484,6 +492,34 @@ pub enum TypedExprKind {
     f: Box<TypedLambda>,
     out_ok_ty: Ty,
     err_ty: Ty,
+  },
+  /// `Vec.update(xs, idx, f)` updates element at `idx` in-place when `rc == 1` (CoW when `rc > 1`, traps if OOB).
+  VecUpdate {
+    vec: Box<TypedExpr>,
+    index: Box<TypedExpr>,
+    body: Box<TypedLambda>,
+  },
+  /// `Vec.sort_by_key(xs, key)` stably sorts `xs` ascending by `K: Ord` (FBIP in-place when `rc == 1`).
+  VecSortByKey {
+    vec: Box<TypedExpr>,
+    key: Box<TypedLambda>,
+    cmp: Box<TypedLambda>,
+  },
+  /// `Vec.dedup(xs)` removes consecutive duplicates using `T: Eq` (FBIP in-place when `rc == 1`).
+  VecDedup {
+    vec: Box<TypedExpr>,
+    eq: Box<TypedLambda>,
+  },
+  /// `Vec.binary_search(xs, target)` searches sorted `xs` in `O(log n)` using `T: Ord`.
+  VecBinarySearch {
+    vec: Box<TypedExpr>,
+    target: Box<TypedExpr>,
+    cmp: Box<TypedLambda>,
+  },
+  /// `Vec.next_permutation(xs)` advances `xs` to the next lexicographical permutation under `T: Ord`.
+  VecNextPermutation {
+    vec: Box<TypedExpr>,
+    cmp: Box<TypedLambda>,
   },
   /// `Failed.raise(err)` raises `Failed[E]` (lowered to zero-cost early return).
   FailedRaise {

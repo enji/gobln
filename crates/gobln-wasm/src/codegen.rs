@@ -18,7 +18,8 @@ use crate::runtime::{
   RT_MEMCPY, RT_RC_DEC, RT_SLICE_FROM_SLICE, RT_SLICE_FROM_VEC, RT_SLICE_TO_VEC, RT_SMAP_BSEARCH, RT_SMAP_INSERT, RT_SMAP_NEW,
   RT_STACK_ALLOC, RT_STR_APPEND, RT_STR_CMP, RT_STR_CONCAT, RT_STR_DATA_PTR, RT_STR_DECODE_CHAR, RT_STR_EQ, RT_STR_FROM_F64,
   RT_STR_FROM_I64, RT_STR_JOIN, RT_STR_LINES, RT_STR_PUSH_CHAR, RT_STR_TRY_PARSE_I64, RT_STR_WITH_CAP, RT_VEC_DROP_ELEMS,
-  RT_VEC_ENSURE_UNIQUE, RT_VEC_NEW, RT_VEC_PUSH64, RT_VEC_REVERSE, RT_VEC_SET64, RUNTIME_FUNC_NAMES, TYPE_START, TYPE_THUNK_1,
+  RT_VEC_APPEND, RT_VEC_ENSURE_UNIQUE, RT_VEC_NEW, RT_VEC_PUSH64, RT_VEC_REVERSE, RT_VEC_SET64,
+  RT_VEC_SWAP, RT_VEC_TRUNCATE, RUNTIME_FUNC_NAMES, TYPE_START, TYPE_THUNK_1,
   TYPE_THUNK_2, TYPE_THUNK_3, TYPE_THUNK_4, USER_FUNC_BASE, USER_TYPE_BASE, emit_runtime_bodies, emit_runtime_func_decls,
   emit_runtime_types, ma,
 };
@@ -270,6 +271,7 @@ impl<'a> WasmEmitter<'a> {
             | IrInst::InlineArraySet { .. }
             | IrInst::VecGetRaw { .. }
             | IrInst::VecSet { .. }
+            | IrInst::VecSwap { .. }
             | IrInst::SliceGetRaw { .. }
             | IrInst::DequeGetRaw { .. } => {
               record_trap("index out of bounds", loc);
@@ -1649,9 +1651,9 @@ impl<'a> WasmEmitter<'a> {
           (IrType::U8 | IrType::U16 | IrType::U32, IrBinOp::Udiv | IrBinOp::Div) => Instruction::I32DivU,
           (IrType::I32, IrBinOp::Rem) => Instruction::I32RemS,
           (IrType::U8 | IrType::U16 | IrType::U32, IrBinOp::Urem | IrBinOp::Rem) => Instruction::I32RemU,
-          (IrType::I32 | IrType::U8 | IrType::U16 | IrType::U32, IrBinOp::BitAnd) => Instruction::I32And,
-          (IrType::I32 | IrType::U8 | IrType::U16 | IrType::U32, IrBinOp::BitXor) => Instruction::I32Xor,
-          (IrType::I32 | IrType::U8 | IrType::U16 | IrType::U32, IrBinOp::BitOr) => Instruction::I32Or,
+          (IrType::I32 | IrType::U8 | IrType::U16 | IrType::U32 | IrType::Bool, IrBinOp::BitAnd) => Instruction::I32And,
+          (IrType::I32 | IrType::U8 | IrType::U16 | IrType::U32 | IrType::Bool, IrBinOp::BitXor) => Instruction::I32Xor,
+          (IrType::I32 | IrType::U8 | IrType::U16 | IrType::U32 | IrType::Bool, IrBinOp::BitOr) => Instruction::I32Or,
           (IrType::I32 | IrType::U32, IrBinOp::Shl) => Instruction::I32Shl,
           (IrType::I32, IrBinOp::Shr) => Instruction::I32ShrS,
           (IrType::U32, IrBinOp::Lshr | IrBinOp::Shr) => Instruction::I32ShrU,
@@ -2528,6 +2530,66 @@ impl<'a> WasmEmitter<'a> {
         };
         f.instruction(&Instruction::LocalGet(get(*vec).expect("vec")));
         f.instruction(&Instruction::Call(self.rt(RT_VEC_REVERSE)));
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::VecEnsureUnique {
+        dst,
+        vec,
+        extra_cap,
+        ..
+      } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        f.instruction(&Instruction::LocalGet(get(*vec).expect("vec")));
+        emit_local_as_i32(f, ir_fn, local_map, *extra_cap);
+        f.instruction(&Instruction::Call(self.rt(RT_VEC_ENSURE_UNIQUE)));
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::VecSwap { dst, vec, i, j, .. } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        let v = get(*vec).expect("vec");
+        emit_local_as_i32(f, ir_fn, local_map, *i);
+        f.instruction(&Instruction::LocalTee(scratch.s0));
+        f.instruction(&Instruction::LocalGet(v));
+        f.instruction(&Instruction::I32Load(ma(4, 2)));
+        f.instruction(&Instruction::I32GeU);
+        f.instruction(&Instruction::If(BlockType::Empty));
+        self.emit_trap_call(f, "index out of bounds", loc);
+        f.instruction(&Instruction::End);
+        emit_local_as_i32(f, ir_fn, local_map, *j);
+        f.instruction(&Instruction::LocalTee(scratch.s1));
+        f.instruction(&Instruction::LocalGet(v));
+        f.instruction(&Instruction::I32Load(ma(4, 2)));
+        f.instruction(&Instruction::I32GeU);
+        f.instruction(&Instruction::If(BlockType::Empty));
+        self.emit_trap_call(f, "index out of bounds", loc);
+        f.instruction(&Instruction::End);
+        f.instruction(&Instruction::LocalGet(v));
+        f.instruction(&Instruction::LocalGet(scratch.s0));
+        f.instruction(&Instruction::LocalGet(scratch.s1));
+        f.instruction(&Instruction::Call(self.rt(RT_VEC_SWAP)));
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::VecAppend { dst, xs, ys, elem_ty } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        f.instruction(&Instruction::LocalGet(get(*xs).expect("xs")));
+        f.instruction(&Instruction::LocalGet(get(*ys).expect("ys")));
+        f.instruction(&Instruction::I32Const(i32::from(elem_ty.is_heap_rc())));
+        f.instruction(&Instruction::Call(self.rt(RT_VEC_APPEND)));
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::VecTruncate { dst, vec, new_len, .. } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        f.instruction(&Instruction::LocalGet(get(*vec).expect("vec")));
+        emit_local_as_i32(f, ir_fn, local_map, *new_len);
+        f.instruction(&Instruction::Call(self.rt(RT_VEC_TRUNCATE)));
         f.instruction(&Instruction::LocalSet(d));
       }
       IrInst::VecDropElems { vec, elem_kind } => {

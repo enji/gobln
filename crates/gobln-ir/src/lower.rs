@@ -3597,6 +3597,41 @@ impl<'m> FnBuilder<'m> {
         self.cur_bb = join_bb;
         Some(res_local)
       }
+      TypedExprKind::VecUpdate { vec, index, body } => {
+        let elem_ty = match &vec.ty {
+          Ty::Vec(t) => self.module.lower_ty(t),
+          _ => IrType::I64,
+        };
+        self.lower_vec_update(vec, index, body, elem_ty, expr.span)
+      }
+      TypedExprKind::VecSortByKey { vec, key, cmp } => {
+        let elem_ty = match &vec.ty {
+          Ty::Vec(t) => self.module.lower_ty(t),
+          _ => IrType::I64,
+        };
+        self.lower_vec_sort_by_key(vec, key, cmp, elem_ty)
+      }
+      TypedExprKind::VecDedup { vec, eq } => {
+        let elem_ty = match &vec.ty {
+          Ty::Vec(t) => self.module.lower_ty(t),
+          _ => IrType::I64,
+        };
+        self.lower_vec_dedup(vec, eq, elem_ty)
+      }
+      TypedExprKind::VecBinarySearch { vec, target, cmp } => {
+        let elem_ty = match &vec.ty {
+          Ty::Vec(t) => self.module.lower_ty(t),
+          _ => IrType::I64,
+        };
+        self.lower_vec_binary_search(vec, target, cmp, elem_ty, ir_ty)
+      }
+      TypedExprKind::VecNextPermutation { vec, cmp } => {
+        let elem_ty = match &vec.ty {
+          Ty::Vec(t) => self.module.lower_ty(t),
+          _ => IrType::I64,
+        };
+        self.lower_vec_next_permutation(vec, cmp, elem_ty, ir_ty)
+      }
       TypedExprKind::FailedRaise { err, err_ty } => {
         let err_val = self.lower_expr(err);
         self.emit_raise_failed(err_ty, err_val);
@@ -4645,6 +4680,131 @@ impl<'m> FnBuilder<'m> {
         self.emit(IrInst::VecNew { dst, elem_ty });
         Some(dst)
       }
+      IntrinsicOp::VecWithCapacity => {
+        let elem_ty = match res_ty {
+          Ty::Vec(t) => self.module.lower_ty(t),
+          _ => IrType::I64,
+        };
+        let cap_ty = self.module.lower_ty(&args[0].ty);
+        let raw_cap = self.lower_expr(&args[0]).expect("Vec.with_capacity cap");
+        let cap = self.emit_as_i64(raw_cap, cap_ty);
+        let dst = self.new_local(IrType::VecPtr);
+        self.emit(IrInst::VecWithCapacity { dst, elem_ty, cap });
+        Some(dst)
+      }
+      IntrinsicOp::VecRepeat => {
+        let elem_ty = match res_ty {
+          Ty::Vec(t) => self.module.lower_ty(t),
+          _ => IrType::I64,
+        };
+        let val = self.lower_expr(&args[0]);
+        let count_ty = self.module.lower_ty(&args[1].ty);
+        let raw_count = self.lower_expr(&args[1]).expect("Vec.repeat count");
+        let count = self.emit_as_i64(raw_count, count_ty);
+        let out = self.new_local(IrType::VecPtr);
+        self.emit(IrInst::VecWithCapacity {
+          dst: out,
+          elem_ty,
+          cap: count,
+        });
+        let idx = self.new_local(IrType::I64);
+        self.emit(IrInst::ConstI64 { dst: idx, val: 0 });
+        let cond_bb = self.new_block();
+        let body_bb = self.new_block();
+        let exit_bb = self.new_block();
+        self.terminate(Terminator::Jump { target: cond_bb });
+        self.cur_bb = cond_bb;
+        let more = self.new_local(IrType::Bool);
+        self.emit(IrInst::BinOp {
+          dst: more,
+          op: IrBinOp::Lt,
+          operand_ty: IrType::I64,
+          lhs: idx,
+          rhs: count,
+        });
+        self.terminate(Terminator::Branch {
+          cond: more,
+          then_bb: body_bb,
+          else_bb: exit_bb,
+        });
+        self.cur_bb = body_bb;
+        if let Some(v) = val {
+          self.emit(IrInst::VecPush {
+            dst: out,
+            vec: out,
+            val: v,
+            elem_ty,
+          });
+        }
+        let one = self.new_local(IrType::I64);
+        self.emit(IrInst::ConstI64 { dst: one, val: 1 });
+        self.emit(IrInst::BinOp {
+          dst: idx,
+          op: IrBinOp::Add,
+          operand_ty: IrType::I64,
+          lhs: idx,
+          rhs: one,
+        });
+        self.terminate(Terminator::Jump { target: cond_bb });
+        self.cur_bb = exit_bb;
+        Some(out)
+      }
+      IntrinsicOp::VecSwap => {
+        let vec = self.lower_expr(&args[0]).expect("Vec.swap vec");
+        let i_ty = self.module.lower_ty(&args[1].ty);
+        let j_ty = self.module.lower_ty(&args[2].ty);
+        let i_raw = self.lower_expr(&args[1]).expect("Vec.swap i");
+        let j_raw = self.lower_expr(&args[2]).expect("Vec.swap j");
+        let i = self.emit_as_i64(i_raw, i_ty);
+        let j = self.emit_as_i64(j_raw, j_ty);
+        let elem_ty = match res_ty {
+          Ty::Vec(t) => self.module.lower_ty(t),
+          _ => IrType::I64,
+        };
+        let dst = self.new_local(IrType::VecPtr);
+        self.emit(IrInst::VecSwap { dst, vec, i, j, elem_ty });
+        Some(dst)
+      }
+      IntrinsicOp::VecAppend => {
+        let xs = self.lower_expr(&args[0]).expect("Vec.append xs");
+        let ys = self.lower_expr(&args[1]).expect("Vec.append ys");
+        let elem_ty = match res_ty {
+          Ty::Vec(t) => self.module.lower_ty(t),
+          _ => IrType::I64,
+        };
+        let dst = self.new_local(IrType::VecPtr);
+        self.emit(IrInst::VecAppend { dst, xs, ys, elem_ty });
+        Some(dst)
+      }
+      IntrinsicOp::VecReverse => {
+        let vec = self.lower_expr(&args[0]).expect("Vec.reverse vec");
+        let elem_ty = match res_ty {
+          Ty::Vec(t) => self.module.lower_ty(t),
+          _ => IrType::I64,
+        };
+        let dst = self.new_local(IrType::VecPtr);
+        self.emit(IrInst::VecReverse { dst, vec, elem_ty });
+        Some(dst)
+      }
+      IntrinsicOp::VecPermutations => {
+        let xs = self.lower_expr(&args[0]).expect("Vec.permutations xs");
+        let elem_ty = match &args[0].ty {
+          Ty::Vec(t) => self.module.lower_ty(t),
+          _ => IrType::I64,
+        };
+        self.lower_vec_permutations(xs, elem_ty)
+      }
+      IntrinsicOp::VecCombinations => {
+        let xs = self.lower_expr(&args[0]).expect("Vec.combinations xs");
+        let k_ty = self.module.lower_ty(&args[1].ty);
+        let k_raw = self.lower_expr(&args[1]).expect("Vec.combinations k");
+        let k = self.emit_as_i64(k_raw, k_ty);
+        let elem_ty = match &args[0].ty {
+          Ty::Vec(t) => self.module.lower_ty(t),
+          _ => IrType::I64,
+        };
+        self.lower_vec_combinations(xs, k, elem_ty)
+      }
       IntrinsicOp::VecFromArray(_) => {
         let arr_ty = self.module.lower_ty(&args[0].ty);
         let arr = self.lower_expr(&args[0]).expect("arr");
@@ -4754,6 +4914,22 @@ impl<'m> FnBuilder<'m> {
         let slice = self.lower_expr(&args[0]).expect("Slice.len slice");
         let dst = self.new_local(IrType::Usize);
         self.emit(IrInst::SliceLen { dst, slice });
+        Some(dst)
+      }
+      IntrinsicOp::SliceIsEmpty => {
+        let slice = self.lower_expr(&args[0]).expect("Slice.is_empty slice");
+        let slen = self.new_local(IrType::Usize);
+        self.emit(IrInst::SliceLen { dst: slen, slice });
+        let zero = self.new_local(IrType::Usize);
+        self.emit(IrInst::ConstUsize { dst: zero, val: 0 });
+        let dst = self.new_local(IrType::Bool);
+        self.emit(IrInst::BinOp {
+          dst,
+          op: IrBinOp::Eq,
+          operand_ty: IrType::Usize,
+          lhs: slen,
+          rhs: zero,
+        });
         Some(dst)
       }
       IntrinsicOp::SliceGet => {
@@ -6021,6 +6197,2195 @@ impl<'m> FnBuilder<'m> {
       }
       _ => val,
     }
+  }
+
+  fn lower_vec_update(
+    &mut self,
+    vec_expr: &TypedExpr,
+    idx_expr: &TypedExpr,
+    body: &TypedLambda,
+    elem_ty: IrType,
+    span: gobln_syntax::Span,
+  ) -> Option<LocalId> {
+    let vec = self.lower_expr(vec_expr).expect("Vec.update vec");
+    let idx_ty = self.module.lower_ty(&idx_expr.ty);
+    let idx_raw = self.lower_expr(idx_expr).expect("Vec.update idx");
+    let idx = self.emit_as_i64(idx_raw, idx_ty);
+    let len = self.new_local(IrType::I64);
+    self.emit(IrInst::VecLen { dst: len, vec });
+
+    let zero = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst: zero, val: 0 });
+    let lt_zero = self.new_local(IrType::Bool);
+    self.emit(IrInst::BinOp {
+      dst: lt_zero,
+      op: IrBinOp::Lt,
+      operand_ty: IrType::I64,
+      lhs: idx,
+      rhs: zero,
+    });
+    let ge_len = self.new_local(IrType::Bool);
+    self.emit(IrInst::BinOp {
+      dst: ge_len,
+      op: IrBinOp::Ge,
+      operand_ty: IrType::I64,
+      lhs: idx,
+      rhs: len,
+    });
+    let oob = self.new_local(IrType::Bool);
+    self.emit(IrInst::BinOp {
+      dst: oob,
+      op: IrBinOp::BitOr,
+      operand_ty: IrType::Bool,
+      lhs: lt_zero,
+      rhs: ge_len,
+    });
+    let trap_bb = self.new_block();
+    let ok_bb = self.new_block();
+    self.terminate(Terminator::Branch {
+      cond: oob,
+      then_bb: trap_bb,
+      else_bb: ok_bb,
+    });
+    self.cur_bb = trap_bb;
+    let loc = self.module.intern_span(span).or(self.cur_loc);
+    self.terminate(Terminator::Trap {
+      reason: Some("index out of bounds".to_string()),
+      loc,
+    });
+
+    self.cur_bb = ok_bb;
+    let old = if elem_ty == IrType::Unit {
+      None
+    } else {
+      let el = self.new_local(elem_ty);
+      self.emit(IrInst::VecGetRaw {
+        dst: el,
+        vec,
+        index: idx,
+        index_ty: IrType::I64,
+        elem_ty,
+      });
+      Some(el)
+    };
+    let next = self.lower_fused_callback(&body.body, &[(&body.params[0].0, old)]);
+    let val = next.unwrap_or_else(|| self.new_local(IrType::Unit));
+    let dst = self.new_local(IrType::VecPtr);
+    self.emit(IrInst::VecSet {
+      dst,
+      vec,
+      index: idx,
+      index_ty: IrType::I64,
+      val,
+      elem_ty,
+    });
+    Some(dst)
+  }
+
+  fn lower_vec_sort_by_key(
+    &mut self,
+    vec_expr: &TypedExpr,
+    key_lam: &TypedLambda,
+    cmp_lam: &TypedLambda,
+    elem_ty: IrType,
+  ) -> Option<LocalId> {
+    let xs = self.lower_expr(vec_expr).expect("Vec.sort_by_key vec");
+    let n = self.new_local(IrType::I64);
+    self.emit(IrInst::VecLen { dst: n, vec: xs });
+    let res = self.new_local(IrType::VecPtr);
+
+    let one = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst: one, val: 1 });
+    let trivial = self.new_local(IrType::Bool);
+    self.emit(IrInst::BinOp {
+      dst: trivial,
+      op: IrBinOp::Le,
+      operand_ty: IrType::I64,
+      lhs: n,
+      rhs: one,
+    });
+    let short_bb = self.new_block();
+    let sort_bb = self.new_block();
+    let done_bb = self.new_block();
+    self.terminate(Terminator::Branch {
+      cond: trivial,
+      then_bb: short_bb,
+      else_bb: sort_bb,
+    });
+
+    self.cur_bb = short_bb;
+    self.emit(IrInst::Copy { dst: res, src: xs });
+    self.terminate(Terminator::Jump { target: done_bb });
+
+    // Step 1: Compute keys[0..n] once in order, and initialize order = [0..n], tmp_ord (cap n).
+    self.cur_bb = sort_bb;
+    let k_ty = self.module.lower_ty(&key_lam.body.ty);
+    let keys = self.new_local(IrType::VecPtr);
+    self.emit(IrInst::VecWithCapacity {
+      dst: keys,
+      elem_ty: k_ty,
+      cap: n,
+    });
+    let order = self.new_local(IrType::VecPtr);
+    self.emit(IrInst::VecWithCapacity {
+      dst: order,
+      elem_ty: IrType::I64,
+      cap: n,
+    });
+    let tmp_ord = self.new_local(IrType::VecPtr);
+    self.emit(IrInst::VecWithCapacity {
+      dst: tmp_ord,
+      elem_ty: IrType::I64,
+      cap: n,
+    });
+
+    let ki = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst: ki, val: 0 });
+    let k_cond = self.new_block();
+    let k_body = self.new_block();
+    let k_done = self.new_block();
+    self.terminate(Terminator::Jump { target: k_cond });
+    self.cur_bb = k_cond;
+    let k_more = self.new_local(IrType::Bool);
+    self.emit(IrInst::BinOp {
+      dst: k_more,
+      op: IrBinOp::Lt,
+      operand_ty: IrType::I64,
+      lhs: ki,
+      rhs: n,
+    });
+    self.terminate(Terminator::Branch {
+      cond: k_more,
+      then_bb: k_body,
+      else_bb: k_done,
+    });
+    self.cur_bb = k_body;
+    let el = if elem_ty == IrType::Unit {
+      None
+    } else {
+      let e = self.new_local(elem_ty);
+      self.emit(IrInst::VecGetRaw {
+        dst: e,
+        vec: xs,
+        index: ki,
+        index_ty: IrType::I64,
+        elem_ty,
+      });
+      Some(e)
+    };
+    let kv = self.lower_fused_callback(&key_lam.body, &[(&key_lam.params[0].0, el)]);
+    if let Some(k_val) = kv {
+      self.emit(IrInst::VecPush {
+        dst: keys,
+        vec: keys,
+        val: k_val,
+        elem_ty: k_ty,
+      });
+    }
+    self.emit(IrInst::VecPush {
+      dst: order,
+      vec: order,
+      val: ki,
+      elem_ty: IrType::I64,
+    });
+    let one_k = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst: one_k, val: 1 });
+    self.emit(IrInst::BinOp {
+      dst: ki,
+      op: IrBinOp::Add,
+      operand_ty: IrType::I64,
+      lhs: ki,
+      rhs: one_k,
+    });
+    self.terminate(Terminator::Jump { target: k_cond });
+
+    // Step 2: Bottom-up iterative stable merge sort on `order`.
+    self.cur_bb = k_done;
+    let width = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst: width, val: 1 });
+    let pass_cond = self.new_block();
+    let pass_body = self.new_block();
+    let pass_done = self.new_block();
+    self.terminate(Terminator::Jump { target: pass_cond });
+
+    self.cur_bb = pass_cond;
+    let more_pass = self.new_local(IrType::Bool);
+    self.emit(IrInst::BinOp {
+      dst: more_pass,
+      op: IrBinOp::Lt,
+      operand_ty: IrType::I64,
+      lhs: width,
+      rhs: n,
+    });
+    self.terminate(Terminator::Branch {
+      cond: more_pass,
+      then_bb: pass_body,
+      else_bb: pass_done,
+    });
+
+    self.cur_bb = pass_body;
+    let zero_t = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst: zero_t, val: 0 });
+    self.emit(IrInst::VecTruncate {
+      dst: tmp_ord,
+      vec: tmp_ord,
+      new_len: zero_t,
+      elem_ty: IrType::I64,
+    });
+    let left = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst: left, val: 0 });
+    let run_cond = self.new_block();
+    let run_body = self.new_block();
+    let run_done = self.new_block();
+    self.terminate(Terminator::Jump { target: run_cond });
+
+    self.cur_bb = run_cond;
+    let more_run = self.new_local(IrType::Bool);
+    self.emit(IrInst::BinOp {
+      dst: more_run,
+      op: IrBinOp::Lt,
+      operand_ty: IrType::I64,
+      lhs: left,
+      rhs: n,
+    });
+    self.terminate(Terminator::Branch {
+      cond: more_run,
+      then_bb: run_body,
+      else_bb: run_done,
+    });
+
+    self.cur_bb = run_body;
+    let lw = self.new_local(IrType::I64);
+    self.emit(IrInst::BinOp {
+      dst: lw,
+      op: IrBinOp::Add,
+      operand_ty: IrType::I64,
+      lhs: left,
+      rhs: width,
+    });
+    let mid = self.emit_min_i64(lw, n);
+    let two_w = self.new_local(IrType::I64);
+    self.emit(IrInst::BinOp {
+      dst: two_w,
+      op: IrBinOp::Add,
+      operand_ty: IrType::I64,
+      lhs: width,
+      rhs: width,
+    });
+    let l2w = self.new_local(IrType::I64);
+    self.emit(IrInst::BinOp {
+      dst: l2w,
+      op: IrBinOp::Add,
+      operand_ty: IrType::I64,
+      lhs: left,
+      rhs: two_w,
+    });
+    let right = self.emit_min_i64(l2w, n);
+
+    let l = self.new_local(IrType::I64);
+    self.emit(IrInst::Copy { dst: l, src: left });
+    let r = self.new_local(IrType::I64);
+    self.emit(IrInst::Copy { dst: r, src: mid });
+
+    let m_cond = self.new_block();
+    let m_body = self.new_block();
+    let m_take_l = self.new_block();
+    let m_take_r = self.new_block();
+    let m_rem_l_cond = self.new_block();
+    let m_rem_l_body = self.new_block();
+    let m_rem_r_cond = self.new_block();
+    let m_rem_r_body = self.new_block();
+    let m_after = self.new_block();
+    self.terminate(Terminator::Jump { target: m_cond });
+
+    self.cur_bb = m_cond;
+    let l_ok = self.new_local(IrType::Bool);
+    self.emit(IrInst::BinOp {
+      dst: l_ok,
+      op: IrBinOp::Lt,
+      operand_ty: IrType::I64,
+      lhs: l,
+      rhs: mid,
+    });
+    let r_ok = self.new_local(IrType::Bool);
+    self.emit(IrInst::BinOp {
+      dst: r_ok,
+      op: IrBinOp::Lt,
+      operand_ty: IrType::I64,
+      lhs: r,
+      rhs: right,
+    });
+    let both_ok = self.new_local(IrType::Bool);
+    self.emit(IrInst::BinOp {
+      dst: both_ok,
+      op: IrBinOp::BitAnd,
+      operand_ty: IrType::Bool,
+      lhs: l_ok,
+      rhs: r_ok,
+    });
+    self.terminate(Terminator::Branch {
+      cond: both_ok,
+      then_bb: m_body,
+      else_bb: m_rem_l_cond,
+    });
+
+    self.cur_bb = m_body;
+    let il = self.new_local(IrType::I64);
+    self.emit(IrInst::VecGetRaw {
+      dst: il,
+      vec: order,
+      index: l,
+      index_ty: IrType::I64,
+      elem_ty: IrType::I64,
+    });
+    let ir_idx = self.new_local(IrType::I64);
+    self.emit(IrInst::VecGetRaw {
+      dst: ir_idx,
+      vec: order,
+      index: r,
+      index_ty: IrType::I64,
+      elem_ty: IrType::I64,
+    });
+    let kl = if k_ty == IrType::Unit {
+      None
+    } else {
+      let v = self.new_local(k_ty);
+      self.emit(IrInst::VecGetRaw {
+        dst: v,
+        vec: keys,
+        index: il,
+        index_ty: IrType::I64,
+        elem_ty: k_ty,
+      });
+      Some(v)
+    };
+    let kr = if k_ty == IrType::Unit {
+      None
+    } else {
+      let v = self.new_local(k_ty);
+      self.emit(IrInst::VecGetRaw {
+        dst: v,
+        vec: keys,
+        index: ir_idx,
+        index_ty: IrType::I64,
+        elem_ty: k_ty,
+      });
+      Some(v)
+    };
+    let cmp_v = self
+      .lower_fused_callback(&cmp_lam.body, &[(&cmp_lam.params[0].0, kl), (&cmp_lam.params[1].0, kr)])
+      .expect("sort_by_key cmp");
+    let zero_c = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst: zero_c, val: 0 });
+    let le_zero = self.new_local(IrType::Bool);
+    self.emit(IrInst::BinOp {
+      dst: le_zero,
+      op: IrBinOp::Le,
+      operand_ty: IrType::I64,
+      lhs: cmp_v,
+      rhs: zero_c,
+    });
+    self.terminate(Terminator::Branch {
+      cond: le_zero,
+      then_bb: m_take_l,
+      else_bb: m_take_r,
+    });
+
+    self.cur_bb = m_take_l;
+    self.emit(IrInst::VecPush {
+      dst: tmp_ord,
+      vec: tmp_ord,
+      val: il,
+      elem_ty: IrType::I64,
+    });
+    let one_l = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst: one_l, val: 1 });
+    self.emit(IrInst::BinOp {
+      dst: l,
+      op: IrBinOp::Add,
+      operand_ty: IrType::I64,
+      lhs: l,
+      rhs: one_l,
+    });
+    self.terminate(Terminator::Jump { target: m_cond });
+
+    self.cur_bb = m_take_r;
+    self.emit(IrInst::VecPush {
+      dst: tmp_ord,
+      vec: tmp_ord,
+      val: ir_idx,
+      elem_ty: IrType::I64,
+    });
+    let one_r = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst: one_r, val: 1 });
+    self.emit(IrInst::BinOp {
+      dst: r,
+      op: IrBinOp::Add,
+      operand_ty: IrType::I64,
+      lhs: r,
+      rhs: one_r,
+    });
+    self.terminate(Terminator::Jump { target: m_cond });
+
+    self.cur_bb = m_rem_l_cond;
+    let rem_l = self.new_local(IrType::Bool);
+    self.emit(IrInst::BinOp {
+      dst: rem_l,
+      op: IrBinOp::Lt,
+      operand_ty: IrType::I64,
+      lhs: l,
+      rhs: mid,
+    });
+    self.terminate(Terminator::Branch {
+      cond: rem_l,
+      then_bb: m_rem_l_body,
+      else_bb: m_rem_r_cond,
+    });
+    self.cur_bb = m_rem_l_body;
+    let il2 = self.new_local(IrType::I64);
+    self.emit(IrInst::VecGetRaw {
+      dst: il2,
+      vec: order,
+      index: l,
+      index_ty: IrType::I64,
+      elem_ty: IrType::I64,
+    });
+    self.emit(IrInst::VecPush {
+      dst: tmp_ord,
+      vec: tmp_ord,
+      val: il2,
+      elem_ty: IrType::I64,
+    });
+    let one_l2 = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst: one_l2, val: 1 });
+    self.emit(IrInst::BinOp {
+      dst: l,
+      op: IrBinOp::Add,
+      operand_ty: IrType::I64,
+      lhs: l,
+      rhs: one_l2,
+    });
+    self.terminate(Terminator::Jump { target: m_rem_l_cond });
+
+    self.cur_bb = m_rem_r_cond;
+    let rem_r = self.new_local(IrType::Bool);
+    self.emit(IrInst::BinOp {
+      dst: rem_r,
+      op: IrBinOp::Lt,
+      operand_ty: IrType::I64,
+      lhs: r,
+      rhs: right,
+    });
+    self.terminate(Terminator::Branch {
+      cond: rem_r,
+      then_bb: m_rem_r_body,
+      else_bb: m_after,
+    });
+    self.cur_bb = m_rem_r_body;
+    let ir2 = self.new_local(IrType::I64);
+    self.emit(IrInst::VecGetRaw {
+      dst: ir2,
+      vec: order,
+      index: r,
+      index_ty: IrType::I64,
+      elem_ty: IrType::I64,
+    });
+    self.emit(IrInst::VecPush {
+      dst: tmp_ord,
+      vec: tmp_ord,
+      val: ir2,
+      elem_ty: IrType::I64,
+    });
+    let one_r2 = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst: one_r2, val: 1 });
+    self.emit(IrInst::BinOp {
+      dst: r,
+      op: IrBinOp::Add,
+      operand_ty: IrType::I64,
+      lhs: r,
+      rhs: one_r2,
+    });
+    self.terminate(Terminator::Jump { target: m_rem_r_cond });
+
+    self.cur_bb = m_after;
+    self.emit(IrInst::BinOp {
+      dst: left,
+      op: IrBinOp::Add,
+      operand_ty: IrType::I64,
+      lhs: left,
+      rhs: two_w,
+    });
+    self.terminate(Terminator::Jump { target: run_cond });
+
+    // Copy tmp_ord[0..n] back to order[0..n], then width *= 2.
+    self.cur_bb = run_done;
+    let ci = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst: ci, val: 0 });
+    let cp_cond = self.new_block();
+    let cp_body = self.new_block();
+    let cp_done = self.new_block();
+    self.terminate(Terminator::Jump { target: cp_cond });
+    self.cur_bb = cp_cond;
+    let cp_more = self.new_local(IrType::Bool);
+    self.emit(IrInst::BinOp {
+      dst: cp_more,
+      op: IrBinOp::Lt,
+      operand_ty: IrType::I64,
+      lhs: ci,
+      rhs: n,
+    });
+    self.terminate(Terminator::Branch {
+      cond: cp_more,
+      then_bb: cp_body,
+      else_bb: cp_done,
+    });
+    self.cur_bb = cp_body;
+    let tv = self.new_local(IrType::I64);
+    self.emit(IrInst::VecGetRaw {
+      dst: tv,
+      vec: tmp_ord,
+      index: ci,
+      index_ty: IrType::I64,
+      elem_ty: IrType::I64,
+    });
+    self.emit(IrInst::VecSet {
+      dst: order,
+      vec: order,
+      index: ci,
+      index_ty: IrType::I64,
+      val: tv,
+      elem_ty: IrType::I64,
+    });
+    let one_cp = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst: one_cp, val: 1 });
+    self.emit(IrInst::BinOp {
+      dst: ci,
+      op: IrBinOp::Add,
+      operand_ty: IrType::I64,
+      lhs: ci,
+      rhs: one_cp,
+    });
+    self.terminate(Terminator::Jump { target: cp_cond });
+
+    self.cur_bb = cp_done;
+    self.emit(IrInst::BinOp {
+      dst: width,
+      op: IrBinOp::Add,
+      operand_ty: IrType::I64,
+      lhs: width,
+      rhs: width,
+    });
+    self.terminate(Terminator::Jump { target: pass_cond });
+
+    // Step 3: Cleanly drop all computed heap-RC keys K before permuting `xs`.
+    self.cur_bb = pass_done;
+    if let Some(k_kind) = k_ty.rc_kind() {
+      self.emit(IrInst::VecDropElems {
+        vec: keys,
+        elem_kind: k_kind,
+      });
+    }
+
+    // Step 4: Ensure `xs` is uniquely owned (FBIP in-place when rc == 1, CoW when rc > 1),
+    // reuse `tmp_ord` as `visited[0..n] = 0`, and permute `u` in-place via cycle decomposition with `VecSwap`!
+    let zero_cap = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst: zero_cap, val: 0 });
+    let u = self.new_local(IrType::VecPtr);
+    self.emit(IrInst::VecEnsureUnique {
+      dst: u,
+      vec: xs,
+      extra_cap: zero_cap,
+      elem_ty,
+    });
+
+    // Zero out `tmp_ord` (which already has length `n`) as `visited` flags.
+    let vi = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst: vi, val: 0 });
+    let z_cond = self.new_block();
+    let z_body = self.new_block();
+    let z_done = self.new_block();
+    self.terminate(Terminator::Jump { target: z_cond });
+    self.cur_bb = z_cond;
+    let z_more = self.new_local(IrType::Bool);
+    self.emit(IrInst::BinOp {
+      dst: z_more,
+      op: IrBinOp::Lt,
+      operand_ty: IrType::I64,
+      lhs: vi,
+      rhs: n,
+    });
+    self.terminate(Terminator::Branch {
+      cond: z_more,
+      then_bb: z_body,
+      else_bb: z_done,
+    });
+    self.cur_bb = z_body;
+    let zero_v = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst: zero_v, val: 0 });
+    self.emit(IrInst::VecSet {
+      dst: tmp_ord,
+      vec: tmp_ord,
+      index: vi,
+      index_ty: IrType::I64,
+      val: zero_v,
+      elem_ty: IrType::I64,
+    });
+    let one_z = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst: one_z, val: 1 });
+    self.emit(IrInst::BinOp {
+      dst: vi,
+      op: IrBinOp::Add,
+      operand_ty: IrType::I64,
+      lhs: vi,
+      rhs: one_z,
+    });
+    self.terminate(Terminator::Jump { target: z_cond });
+
+    // Cycle-walk permutation: for start = 0..n
+    self.cur_bb = z_done;
+    let start = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst: start, val: 0 });
+    let cy_cond = self.new_block();
+    let cy_check = self.new_block();
+    let cy_loop_cond = self.new_block();
+    let cy_loop_body = self.new_block();
+    let cy_loop_end = self.new_block();
+    let cy_next = self.new_block();
+    let cy_done = self.new_block();
+    self.terminate(Terminator::Jump { target: cy_cond });
+
+    self.cur_bb = cy_cond;
+    let cy_more = self.new_local(IrType::Bool);
+    self.emit(IrInst::BinOp {
+      dst: cy_more,
+      op: IrBinOp::Lt,
+      operand_ty: IrType::I64,
+      lhs: start,
+      rhs: n,
+    });
+    self.terminate(Terminator::Branch {
+      cond: cy_more,
+      then_bb: cy_check,
+      else_bb: cy_done,
+    });
+
+    self.cur_bb = cy_check;
+    let vis_s = self.new_local(IrType::I64);
+    self.emit(IrInst::VecGetRaw {
+      dst: vis_s,
+      vec: tmp_ord,
+      index: start,
+      index_ty: IrType::I64,
+      elem_ty: IrType::I64,
+    });
+    let ord_s = self.new_local(IrType::I64);
+    self.emit(IrInst::VecGetRaw {
+      dst: ord_s,
+      vec: order,
+      index: start,
+      index_ty: IrType::I64,
+      elem_ty: IrType::I64,
+    });
+    let zero_chk = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst: zero_chk, val: 0 });
+    let already = self.new_local(IrType::Bool);
+    self.emit(IrInst::BinOp {
+      dst: already,
+      op: IrBinOp::Ne,
+      operand_ty: IrType::I64,
+      lhs: vis_s,
+      rhs: zero_chk,
+    });
+    let fixed = self.new_local(IrType::Bool);
+    self.emit(IrInst::BinOp {
+      dst: fixed,
+      op: IrBinOp::Eq,
+      operand_ty: IrType::I64,
+      lhs: ord_s,
+      rhs: start,
+    });
+    let skip_cy = self.new_local(IrType::Bool);
+    self.emit(IrInst::BinOp {
+      dst: skip_cy,
+      op: IrBinOp::BitOr,
+      operand_ty: IrType::Bool,
+      lhs: already,
+      rhs: fixed,
+    });
+    let cur = self.new_local(IrType::I64);
+    self.emit(IrInst::Copy { dst: cur, src: start });
+    self.terminate(Terminator::Branch {
+      cond: skip_cy,
+      then_bb: cy_next,
+      else_bb: cy_loop_cond,
+    });
+
+    self.cur_bb = cy_loop_cond;
+    let nxt = self.new_local(IrType::I64);
+    self.emit(IrInst::VecGetRaw {
+      dst: nxt,
+      vec: order,
+      index: cur,
+      index_ty: IrType::I64,
+      elem_ty: IrType::I64,
+    });
+    let not_back = self.new_local(IrType::Bool);
+    self.emit(IrInst::BinOp {
+      dst: not_back,
+      op: IrBinOp::Ne,
+      operand_ty: IrType::I64,
+      lhs: nxt,
+      rhs: start,
+    });
+    self.terminate(Terminator::Branch {
+      cond: not_back,
+      then_bb: cy_loop_body,
+      else_bb: cy_loop_end,
+    });
+
+    self.cur_bb = cy_loop_body;
+    self.emit(IrInst::VecSwap {
+      dst: u,
+      vec: u,
+      i: cur,
+      j: nxt,
+      elem_ty,
+    });
+    let one_m = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst: one_m, val: 1 });
+    self.emit(IrInst::VecSet {
+      dst: tmp_ord,
+      vec: tmp_ord,
+      index: cur,
+      index_ty: IrType::I64,
+      val: one_m,
+      elem_ty: IrType::I64,
+    });
+    self.emit(IrInst::Copy { dst: cur, src: nxt });
+    self.terminate(Terminator::Jump { target: cy_loop_cond });
+
+    self.cur_bb = cy_loop_end;
+    let one_e = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst: one_e, val: 1 });
+    self.emit(IrInst::VecSet {
+      dst: tmp_ord,
+      vec: tmp_ord,
+      index: cur,
+      index_ty: IrType::I64,
+      val: one_e,
+      elem_ty: IrType::I64,
+    });
+    self.terminate(Terminator::Jump { target: cy_next });
+
+    self.cur_bb = cy_next;
+    let one_st = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst: one_st, val: 1 });
+    self.emit(IrInst::BinOp {
+      dst: start,
+      op: IrBinOp::Add,
+      operand_ty: IrType::I64,
+      lhs: start,
+      rhs: one_st,
+    });
+    self.terminate(Terminator::Jump { target: cy_cond });
+
+    self.cur_bb = cy_done;
+    self.emit(IrInst::Copy { dst: res, src: u });
+    self.terminate(Terminator::Jump { target: done_bb });
+
+    self.cur_bb = done_bb;
+    Some(res)
+  }
+
+  fn lower_vec_dedup(&mut self, vec_expr: &TypedExpr, eq_lam: &TypedLambda, elem_ty: IrType) -> Option<LocalId> {
+    let xs = self.lower_expr(vec_expr).expect("Vec.dedup vec");
+    let n = self.new_local(IrType::I64);
+    self.emit(IrInst::VecLen { dst: n, vec: xs });
+    let res = self.new_local(IrType::VecPtr);
+
+    let one = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst: one, val: 1 });
+    let trivial = self.new_local(IrType::Bool);
+    self.emit(IrInst::BinOp {
+      dst: trivial,
+      op: IrBinOp::Le,
+      operand_ty: IrType::I64,
+      lhs: n,
+      rhs: one,
+    });
+    let short_bb = self.new_block();
+    let work_bb = self.new_block();
+    let done_bb = self.new_block();
+    self.terminate(Terminator::Branch {
+      cond: trivial,
+      then_bb: short_bb,
+      else_bb: work_bb,
+    });
+
+    self.cur_bb = short_bb;
+    self.emit(IrInst::Copy { dst: res, src: xs });
+    self.terminate(Terminator::Jump { target: done_bb });
+
+    self.cur_bb = work_bb;
+    let zero = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst: zero, val: 0 });
+    let u = self.new_local(IrType::VecPtr);
+    self.emit(IrInst::VecEnsureUnique {
+      dst: u,
+      vec: xs,
+      extra_cap: zero,
+      elem_ty,
+    });
+    let write = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst: write, val: 1 });
+    let read = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst: read, val: 1 });
+
+    let cond_bb = self.new_block();
+    let body_bb = self.new_block();
+    let keep_bb = self.new_block();
+    let do_swap_bb = self.new_block();
+    let inc_write_bb = self.new_block();
+    let next_bb = self.new_block();
+    let trunc_bb = self.new_block();
+    self.terminate(Terminator::Jump { target: cond_bb });
+
+    self.cur_bb = cond_bb;
+    let more = self.new_local(IrType::Bool);
+    self.emit(IrInst::BinOp {
+      dst: more,
+      op: IrBinOp::Lt,
+      operand_ty: IrType::I64,
+      lhs: read,
+      rhs: n,
+    });
+    self.terminate(Terminator::Branch {
+      cond: more,
+      then_bb: body_bb,
+      else_bb: trunc_bb,
+    });
+
+    self.cur_bb = body_bb;
+    let one_p = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst: one_p, val: 1 });
+    let prev_idx = self.new_local(IrType::I64);
+    self.emit(IrInst::BinOp {
+      dst: prev_idx,
+      op: IrBinOp::Sub,
+      operand_ty: IrType::I64,
+      lhs: write,
+      rhs: one_p,
+    });
+    let prev_v = if elem_ty == IrType::Unit {
+      None
+    } else {
+      let v = self.new_local(elem_ty);
+      self.emit(IrInst::VecGetRaw {
+        dst: v,
+        vec: u,
+        index: prev_idx,
+        index_ty: IrType::I64,
+        elem_ty,
+      });
+      Some(v)
+    };
+    let cur_v = if elem_ty == IrType::Unit {
+      None
+    } else {
+      let v = self.new_local(elem_ty);
+      self.emit(IrInst::VecGetRaw {
+        dst: v,
+        vec: u,
+        index: read,
+        index_ty: IrType::I64,
+        elem_ty,
+      });
+      Some(v)
+    };
+    let same = self
+      .lower_fused_callback(&eq_lam.body, &[(&eq_lam.params[0].0, prev_v), (&eq_lam.params[1].0, cur_v)])
+      .expect("dedup eq");
+    self.terminate(Terminator::Branch {
+      cond: same,
+      then_bb: next_bb,
+      else_bb: keep_bb,
+    });
+
+    self.cur_bb = keep_bb;
+    let need_swap = self.new_local(IrType::Bool);
+    self.emit(IrInst::BinOp {
+      dst: need_swap,
+      op: IrBinOp::Ne,
+      operand_ty: IrType::I64,
+      lhs: write,
+      rhs: read,
+    });
+    self.terminate(Terminator::Branch {
+      cond: need_swap,
+      then_bb: do_swap_bb,
+      else_bb: inc_write_bb,
+    });
+
+    self.cur_bb = do_swap_bb;
+    self.emit(IrInst::VecSwap {
+      dst: u,
+      vec: u,
+      i: write,
+      j: read,
+      elem_ty,
+    });
+    self.terminate(Terminator::Jump { target: inc_write_bb });
+
+    self.cur_bb = inc_write_bb;
+    let one_w = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst: one_w, val: 1 });
+    self.emit(IrInst::BinOp {
+      dst: write,
+      op: IrBinOp::Add,
+      operand_ty: IrType::I64,
+      lhs: write,
+      rhs: one_w,
+    });
+    self.terminate(Terminator::Jump { target: next_bb });
+
+    self.cur_bb = next_bb;
+    let one_r = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst: one_r, val: 1 });
+    self.emit(IrInst::BinOp {
+      dst: read,
+      op: IrBinOp::Add,
+      operand_ty: IrType::I64,
+      lhs: read,
+      rhs: one_r,
+    });
+    self.terminate(Terminator::Jump { target: cond_bb });
+
+    self.cur_bb = trunc_bb;
+    self.emit(IrInst::VecTruncate {
+      dst: u,
+      vec: u,
+      new_len: write,
+      elem_ty,
+    });
+    self.emit(IrInst::Copy { dst: res, src: u });
+    self.terminate(Terminator::Jump { target: done_bb });
+
+    self.cur_bb = done_bb;
+    Some(res)
+  }
+
+  fn lower_vec_binary_search(
+    &mut self,
+    vec_expr: &TypedExpr,
+    target_expr: &TypedExpr,
+    cmp_lam: &TypedLambda,
+    elem_ty: IrType,
+    res_ir_ty: IrType,
+  ) -> Option<LocalId> {
+    let xs = self.lower_expr(vec_expr).expect("Vec.binary_search vec");
+    let target = self.lower_expr(target_expr);
+    let hi = self.new_local(IrType::Usize);
+    self.emit(IrInst::VecLen { dst: hi, vec: xs });
+    let lo = self.new_local(IrType::Usize);
+    self.emit(IrInst::ConstUsize { dst: lo, val: 0 });
+    let res = self.new_local(res_ir_ty);
+    let eid = match res_ir_ty {
+      IrType::EnumPtr(id) | IrType::EnumScalar(id) => id,
+      _ => unreachable!("binary_search returns Result"),
+    };
+
+    let cond_bb = self.new_block();
+    let body_bb = self.new_block();
+    let found_bb = self.new_block();
+    let not_eq_bb = self.new_block();
+    let go_right_bb = self.new_block();
+    let go_left_bb = self.new_block();
+    let miss_bb = self.new_block();
+    let done_bb = self.new_block();
+    self.terminate(Terminator::Jump { target: cond_bb });
+
+    self.cur_bb = cond_bb;
+    let has_range = self.new_local(IrType::Bool);
+    self.emit(IrInst::BinOp {
+      dst: has_range,
+      op: IrBinOp::Ult,
+      operand_ty: IrType::Usize,
+      lhs: lo,
+      rhs: hi,
+    });
+    self.terminate(Terminator::Branch {
+      cond: has_range,
+      then_bb: body_bb,
+      else_bb: miss_bb,
+    });
+
+    self.cur_bb = body_bb;
+    let diff = self.new_local(IrType::Usize);
+    self.emit(IrInst::BinOp {
+      dst: diff,
+      op: IrBinOp::Sub,
+      operand_ty: IrType::Usize,
+      lhs: hi,
+      rhs: lo,
+    });
+    let one_sh = self.new_local(IrType::Usize);
+    self.emit(IrInst::ConstUsize { dst: one_sh, val: 1 });
+    let half = self.new_local(IrType::Usize);
+    self.emit(IrInst::BinOp {
+      dst: half,
+      op: IrBinOp::Lshr,
+      operand_ty: IrType::Usize,
+      lhs: diff,
+      rhs: one_sh,
+    });
+    let mid = self.new_local(IrType::Usize);
+    self.emit(IrInst::BinOp {
+      dst: mid,
+      op: IrBinOp::Add,
+      operand_ty: IrType::Usize,
+      lhs: lo,
+      rhs: half,
+    });
+    let mid_i64 = self.emit_as_i64(mid, IrType::Usize);
+    let el = if elem_ty == IrType::Unit {
+      None
+    } else {
+      let v = self.new_local(elem_ty);
+      self.emit(IrInst::VecGetRaw {
+        dst: v,
+        vec: xs,
+        index: mid_i64,
+        index_ty: IrType::I64,
+        elem_ty,
+      });
+      Some(v)
+    };
+    let cmp_v = self
+      .lower_fused_callback(&cmp_lam.body, &[(&cmp_lam.params[0].0, el), (&cmp_lam.params[1].0, target)])
+      .expect("binary_search cmp");
+    let zero = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst: zero, val: 0 });
+    let is_eq = self.new_local(IrType::Bool);
+    self.emit(IrInst::BinOp {
+      dst: is_eq,
+      op: IrBinOp::Eq,
+      operand_ty: IrType::I64,
+      lhs: cmp_v,
+      rhs: zero,
+    });
+    self.terminate(Terminator::Branch {
+      cond: is_eq,
+      then_bb: found_bb,
+      else_bb: not_eq_bb,
+    });
+
+    self.cur_bb = found_bb;
+    self.emit(IrInst::EnumNew {
+      dst: res,
+      enum_id: eid,
+      tag: RESULT_TAG_OK,
+      payloads: vec![mid],
+    });
+    self.terminate(Terminator::Jump { target: done_bb });
+
+    self.cur_bb = not_eq_bb;
+    let is_lt = self.new_local(IrType::Bool);
+    self.emit(IrInst::BinOp {
+      dst: is_lt,
+      op: IrBinOp::Lt,
+      operand_ty: IrType::I64,
+      lhs: cmp_v,
+      rhs: zero,
+    });
+    self.terminate(Terminator::Branch {
+      cond: is_lt,
+      then_bb: go_right_bb,
+      else_bb: go_left_bb,
+    });
+
+    self.cur_bb = go_right_bb;
+    let one_u = self.new_local(IrType::Usize);
+    self.emit(IrInst::ConstUsize { dst: one_u, val: 1 });
+    self.emit(IrInst::BinOp {
+      dst: lo,
+      op: IrBinOp::Add,
+      operand_ty: IrType::Usize,
+      lhs: mid,
+      rhs: one_u,
+    });
+    self.terminate(Terminator::Jump { target: cond_bb });
+
+    self.cur_bb = go_left_bb;
+    self.emit(IrInst::Copy { dst: hi, src: mid });
+    self.terminate(Terminator::Jump { target: cond_bb });
+
+    self.cur_bb = miss_bb;
+    self.emit(IrInst::EnumNew {
+      dst: res,
+      enum_id: eid,
+      tag: RESULT_TAG_ERR,
+      payloads: vec![lo],
+    });
+    self.terminate(Terminator::Jump { target: done_bb });
+
+    self.cur_bb = done_bb;
+    Some(res)
+  }
+
+  fn lower_vec_next_permutation(
+    &mut self,
+    vec_expr: &TypedExpr,
+    cmp_lam: &TypedLambda,
+    elem_ty: IrType,
+    opt_ir_ty: IrType,
+  ) -> Option<LocalId> {
+    let xs = self.lower_expr(vec_expr).expect("Vec.next_permutation vec");
+    let n = self.new_local(IrType::I64);
+    self.emit(IrInst::VecLen { dst: n, vec: xs });
+    let res = self.new_local(opt_ir_ty);
+    let eid = match opt_ir_ty {
+      IrType::EnumPtr(id) | IrType::EnumScalar(id) => id,
+      _ => unreachable!("next_permutation returns Option"),
+    };
+
+    let one = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst: one, val: 1 });
+    let too_short = self.new_local(IrType::Bool);
+    self.emit(IrInst::BinOp {
+      dst: too_short,
+      op: IrBinOp::Le,
+      operand_ty: IrType::I64,
+      lhs: n,
+      rhs: one,
+    });
+    let none_short_bb = self.new_block();
+    let find_i_init_bb = self.new_block();
+    let done_bb = self.new_block();
+    self.terminate(Terminator::Branch {
+      cond: too_short,
+      then_bb: none_short_bb,
+      else_bb: find_i_init_bb,
+    });
+
+    // Single-predecessor block so `rc.rs` cleanly drops `xs` on early `None`!
+    self.cur_bb = none_short_bb;
+    self.emit(IrInst::EnumNew {
+      dst: res,
+      enum_id: eid,
+      tag: OPTION_TAG_NONE,
+      payloads: vec![],
+    });
+    self.terminate(Terminator::Jump { target: done_bb });
+
+    // Step 1: Find rightmost i in [0..n-2] such that cmp(xs[i], xs[i + 1]) < 0.
+    self.cur_bb = find_i_init_bb;
+    let two = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst: two, val: 2 });
+    let i = self.new_local(IrType::I64);
+    self.emit(IrInst::BinOp {
+      dst: i,
+      op: IrBinOp::Sub,
+      operand_ty: IrType::I64,
+      lhs: n,
+      rhs: two,
+    });
+    let fi_cond = self.new_block();
+    let fi_body = self.new_block();
+    let fi_dec = self.new_block();
+    let none_desc_bb = self.new_block();
+    let find_j_init_bb = self.new_block();
+    self.terminate(Terminator::Jump { target: fi_cond });
+
+    self.cur_bb = fi_cond;
+    let zero_i = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst: zero_i, val: 0 });
+    let i_valid = self.new_local(IrType::Bool);
+    self.emit(IrInst::BinOp {
+      dst: i_valid,
+      op: IrBinOp::Ge,
+      operand_ty: IrType::I64,
+      lhs: i,
+      rhs: zero_i,
+    });
+    self.terminate(Terminator::Branch {
+      cond: i_valid,
+      then_bb: fi_body,
+      else_bb: none_desc_bb,
+    });
+
+    // Single-predecessor block so `rc.rs` cleanly drops `xs` when already descending!
+    self.cur_bb = none_desc_bb;
+    self.emit(IrInst::EnumNew {
+      dst: res,
+      enum_id: eid,
+      tag: OPTION_TAG_NONE,
+      payloads: vec![],
+    });
+    self.terminate(Terminator::Jump { target: done_bb });
+
+    self.cur_bb = fi_body;
+    let one_i = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst: one_i, val: 1 });
+    let ip1 = self.new_local(IrType::I64);
+    self.emit(IrInst::BinOp {
+      dst: ip1,
+      op: IrBinOp::Add,
+      operand_ty: IrType::I64,
+      lhs: i,
+      rhs: one_i,
+    });
+    let vi = if elem_ty == IrType::Unit {
+      None
+    } else {
+      let v = self.new_local(elem_ty);
+      self.emit(IrInst::VecGetRaw {
+        dst: v,
+        vec: xs,
+        index: i,
+        index_ty: IrType::I64,
+        elem_ty,
+      });
+      Some(v)
+    };
+    let vip1 = if elem_ty == IrType::Unit {
+      None
+    } else {
+      let v = self.new_local(elem_ty);
+      self.emit(IrInst::VecGetRaw {
+        dst: v,
+        vec: xs,
+        index: ip1,
+        index_ty: IrType::I64,
+        elem_ty,
+      });
+      Some(v)
+    };
+    let c_i = self
+      .lower_fused_callback(&cmp_lam.body, &[(&cmp_lam.params[0].0, vi), (&cmp_lam.params[1].0, vip1)])
+      .expect("next_perm cmp i");
+    let zero_c = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst: zero_c, val: 0 });
+    let is_ascent = self.new_local(IrType::Bool);
+    self.emit(IrInst::BinOp {
+      dst: is_ascent,
+      op: IrBinOp::Lt,
+      operand_ty: IrType::I64,
+      lhs: c_i,
+      rhs: zero_c,
+    });
+    self.terminate(Terminator::Branch {
+      cond: is_ascent,
+      then_bb: find_j_init_bb,
+      else_bb: fi_dec,
+    });
+
+    self.cur_bb = fi_dec;
+    let one_d = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst: one_d, val: 1 });
+    self.emit(IrInst::BinOp {
+      dst: i,
+      op: IrBinOp::Sub,
+      operand_ty: IrType::I64,
+      lhs: i,
+      rhs: one_d,
+    });
+    self.terminate(Terminator::Jump { target: fi_cond });
+
+    // Step 2: Find rightmost j > i such that cmp(xs[j], xs[i]) > 0.
+    self.cur_bb = find_j_init_bb;
+    let one_j = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst: one_j, val: 1 });
+    let j = self.new_local(IrType::I64);
+    self.emit(IrInst::BinOp {
+      dst: j,
+      op: IrBinOp::Sub,
+      operand_ty: IrType::I64,
+      lhs: n,
+      rhs: one_j,
+    });
+    let fj_cond = self.new_block();
+    let fj_dec = self.new_block();
+    let swap_rev_bb = self.new_block();
+    self.terminate(Terminator::Jump { target: fj_cond });
+
+    self.cur_bb = fj_cond;
+    let vj = if elem_ty == IrType::Unit {
+      None
+    } else {
+      let v = self.new_local(elem_ty);
+      self.emit(IrInst::VecGetRaw {
+        dst: v,
+        vec: xs,
+        index: j,
+        index_ty: IrType::I64,
+        elem_ty,
+      });
+      Some(v)
+    };
+    let vi2 = if elem_ty == IrType::Unit {
+      None
+    } else {
+      let v = self.new_local(elem_ty);
+      self.emit(IrInst::VecGetRaw {
+        dst: v,
+        vec: xs,
+        index: i,
+        index_ty: IrType::I64,
+        elem_ty,
+      });
+      Some(v)
+    };
+    let c_j = self
+      .lower_fused_callback(&cmp_lam.body, &[(&cmp_lam.params[0].0, vj), (&cmp_lam.params[1].0, vi2)])
+      .expect("next_perm cmp j");
+    let zero_cj = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst: zero_cj, val: 0 });
+    let is_gt = self.new_local(IrType::Bool);
+    self.emit(IrInst::BinOp {
+      dst: is_gt,
+      op: IrBinOp::Gt,
+      operand_ty: IrType::I64,
+      lhs: c_j,
+      rhs: zero_cj,
+    });
+    self.terminate(Terminator::Branch {
+      cond: is_gt,
+      then_bb: swap_rev_bb,
+      else_bb: fj_dec,
+    });
+
+    self.cur_bb = fj_dec;
+    let one_jd = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst: one_jd, val: 1 });
+    self.emit(IrInst::BinOp {
+      dst: j,
+      op: IrBinOp::Sub,
+      operand_ty: IrType::I64,
+      lhs: j,
+      rhs: one_jd,
+    });
+    self.terminate(Terminator::Jump { target: fj_cond });
+
+    // Step 3: Swap xs[i] and xs[j] (FBIP in-place when rc == 1, CoW when rc > 1), then reverse suffix i+1..n.
+    self.cur_bb = swap_rev_bb;
+    let u = self.new_local(IrType::VecPtr);
+    self.emit(IrInst::VecSwap {
+      dst: u,
+      vec: xs,
+      i,
+      j,
+      elem_ty,
+    });
+    let one_lo = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst: one_lo, val: 1 });
+    let lo = self.new_local(IrType::I64);
+    self.emit(IrInst::BinOp {
+      dst: lo,
+      op: IrBinOp::Add,
+      operand_ty: IrType::I64,
+      lhs: i,
+      rhs: one_lo,
+    });
+    let one_hi = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst: one_hi, val: 1 });
+    let hi = self.new_local(IrType::I64);
+    self.emit(IrInst::BinOp {
+      dst: hi,
+      op: IrBinOp::Sub,
+      operand_ty: IrType::I64,
+      lhs: n,
+      rhs: one_hi,
+    });
+    let rev_cond = self.new_block();
+    let rev_body = self.new_block();
+    let some_bb = self.new_block();
+    self.terminate(Terminator::Jump { target: rev_cond });
+
+    self.cur_bb = rev_cond;
+    let more_rev = self.new_local(IrType::Bool);
+    self.emit(IrInst::BinOp {
+      dst: more_rev,
+      op: IrBinOp::Lt,
+      operand_ty: IrType::I64,
+      lhs: lo,
+      rhs: hi,
+    });
+    self.terminate(Terminator::Branch {
+      cond: more_rev,
+      then_bb: rev_body,
+      else_bb: some_bb,
+    });
+
+    self.cur_bb = rev_body;
+    self.emit(IrInst::VecSwap {
+      dst: u,
+      vec: u,
+      i: lo,
+      j: hi,
+      elem_ty,
+    });
+    let one_r1 = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst: one_r1, val: 1 });
+    self.emit(IrInst::BinOp {
+      dst: lo,
+      op: IrBinOp::Add,
+      operand_ty: IrType::I64,
+      lhs: lo,
+      rhs: one_r1,
+    });
+    let one_r2 = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst: one_r2, val: 1 });
+    self.emit(IrInst::BinOp {
+      dst: hi,
+      op: IrBinOp::Sub,
+      operand_ty: IrType::I64,
+      lhs: hi,
+      rhs: one_r2,
+    });
+    self.terminate(Terminator::Jump { target: rev_cond });
+
+    self.cur_bb = some_bb;
+    self.emit(IrInst::EnumNew {
+      dst: res,
+      enum_id: eid,
+      tag: OPTION_TAG_SOME,
+      payloads: vec![u],
+    });
+    self.terminate(Terminator::Jump { target: done_bb });
+
+    self.cur_bb = done_bb;
+    Some(res)
+  }
+
+  fn lower_vec_permutations(&mut self, xs: LocalId, elem_ty: IrType) -> Option<LocalId> {
+    let n = self.new_local(IrType::I64);
+    self.emit(IrInst::VecLen { dst: n, vec: xs });
+    let out = self.new_local(IrType::VecPtr);
+    self.emit(IrInst::VecNew {
+      dst: out,
+      elem_ty: IrType::VecPtr,
+    });
+
+    // Build index permutation `perm = [0, 1, ..., n - 1]`.
+    let perm = self.new_local(IrType::VecPtr);
+    self.emit(IrInst::VecWithCapacity {
+      dst: perm,
+      elem_ty: IrType::I64,
+      cap: n,
+    });
+    let pi = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst: pi, val: 0 });
+    let init_cond = self.new_block();
+    let init_body = self.new_block();
+    let outer_loop = self.new_block();
+    let done_bb = self.new_block();
+    self.terminate(Terminator::Jump { target: init_cond });
+
+    self.cur_bb = init_cond;
+    let init_more = self.new_local(IrType::Bool);
+    self.emit(IrInst::BinOp {
+      dst: init_more,
+      op: IrBinOp::Lt,
+      operand_ty: IrType::I64,
+      lhs: pi,
+      rhs: n,
+    });
+    self.terminate(Terminator::Branch {
+      cond: init_more,
+      then_bb: init_body,
+      else_bb: outer_loop,
+    });
+    self.cur_bb = init_body;
+    self.emit(IrInst::VecPush {
+      dst: perm,
+      vec: perm,
+      val: pi,
+      elem_ty: IrType::I64,
+    });
+    let one_init = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst: one_init, val: 1 });
+    self.emit(IrInst::BinOp {
+      dst: pi,
+      op: IrBinOp::Add,
+      operand_ty: IrType::I64,
+      lhs: pi,
+      rhs: one_init,
+    });
+    self.terminate(Terminator::Jump { target: init_cond });
+
+    // Outer loop: materialize current permutation row, push to `out`, then advance `perm`.
+    self.cur_bb = outer_loop;
+    let row = self.new_local(IrType::VecPtr);
+    self.emit(IrInst::VecWithCapacity {
+      dst: row,
+      elem_ty,
+      cap: n,
+    });
+    let m = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst: m, val: 0 });
+    let mat_cond = self.new_block();
+    let mat_body = self.new_block();
+    let mat_done = self.new_block();
+    self.terminate(Terminator::Jump { target: mat_cond });
+
+    self.cur_bb = mat_cond;
+    let mat_more = self.new_local(IrType::Bool);
+    self.emit(IrInst::BinOp {
+      dst: mat_more,
+      op: IrBinOp::Lt,
+      operand_ty: IrType::I64,
+      lhs: m,
+      rhs: n,
+    });
+    self.terminate(Terminator::Branch {
+      cond: mat_more,
+      then_bb: mat_body,
+      else_bb: mat_done,
+    });
+    self.cur_bb = mat_body;
+    let src_idx = self.new_local(IrType::I64);
+    self.emit(IrInst::VecGetRaw {
+      dst: src_idx,
+      vec: perm,
+      index: m,
+      index_ty: IrType::I64,
+      elem_ty: IrType::I64,
+    });
+    if elem_ty != IrType::Unit {
+      let el = self.new_local(elem_ty);
+      self.emit(IrInst::VecGetRaw {
+        dst: el,
+        vec: xs,
+        index: src_idx,
+        index_ty: IrType::I64,
+        elem_ty,
+      });
+      self.emit(IrInst::VecPush {
+        dst: row,
+        vec: row,
+        val: el,
+        elem_ty,
+      });
+    }
+    let one_m = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst: one_m, val: 1 });
+    self.emit(IrInst::BinOp {
+      dst: m,
+      op: IrBinOp::Add,
+      operand_ty: IrType::I64,
+      lhs: m,
+      rhs: one_m,
+    });
+    self.terminate(Terminator::Jump { target: mat_cond });
+
+    self.cur_bb = mat_done;
+    self.emit(IrInst::VecPush {
+      dst: out,
+      vec: out,
+      val: row,
+      elem_ty: IrType::VecPtr,
+    });
+
+    // Advance `perm` lexicographically: find rightmost i where perm[i] < perm[i+1].
+    let one_n = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst: one_n, val: 1 });
+    let no_adv = self.new_local(IrType::Bool);
+    self.emit(IrInst::BinOp {
+      dst: no_adv,
+      op: IrBinOp::Le,
+      operand_ty: IrType::I64,
+      lhs: n,
+      rhs: one_n,
+    });
+    let exit_short_bb = self.new_block();
+    let adv_init_bb = self.new_block();
+    self.terminate(Terminator::Branch {
+      cond: no_adv,
+      then_bb: exit_short_bb,
+      else_bb: adv_init_bb,
+    });
+    self.cur_bb = exit_short_bb;
+    self.terminate(Terminator::Jump { target: done_bb });
+
+    self.cur_bb = adv_init_bb;
+    let two = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst: two, val: 2 });
+    let i = self.new_local(IrType::I64);
+    self.emit(IrInst::BinOp {
+      dst: i,
+      op: IrBinOp::Sub,
+      operand_ty: IrType::I64,
+      lhs: n,
+      rhs: two,
+    });
+    let fi_cond = self.new_block();
+    let fi_body = self.new_block();
+    let fi_dec = self.new_block();
+    let exit_desc_bb = self.new_block();
+    let fj_init = self.new_block();
+    self.terminate(Terminator::Jump { target: fi_cond });
+
+    self.cur_bb = fi_cond;
+    let zero_i = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst: zero_i, val: 0 });
+    let i_ok = self.new_local(IrType::Bool);
+    self.emit(IrInst::BinOp {
+      dst: i_ok,
+      op: IrBinOp::Ge,
+      operand_ty: IrType::I64,
+      lhs: i,
+      rhs: zero_i,
+    });
+    self.terminate(Terminator::Branch {
+      cond: i_ok,
+      then_bb: fi_body,
+      else_bb: exit_desc_bb,
+    });
+    self.cur_bb = exit_desc_bb;
+    self.terminate(Terminator::Jump { target: done_bb });
+
+    self.cur_bb = fi_body;
+    let one_ip = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst: one_ip, val: 1 });
+    let ip1 = self.new_local(IrType::I64);
+    self.emit(IrInst::BinOp {
+      dst: ip1,
+      op: IrBinOp::Add,
+      operand_ty: IrType::I64,
+      lhs: i,
+      rhs: one_ip,
+    });
+    let pi_v = self.new_local(IrType::I64);
+    self.emit(IrInst::VecGetRaw {
+      dst: pi_v,
+      vec: perm,
+      index: i,
+      index_ty: IrType::I64,
+      elem_ty: IrType::I64,
+    });
+    let pip1_v = self.new_local(IrType::I64);
+    self.emit(IrInst::VecGetRaw {
+      dst: pip1_v,
+      vec: perm,
+      index: ip1,
+      index_ty: IrType::I64,
+      elem_ty: IrType::I64,
+    });
+    let asc = self.new_local(IrType::Bool);
+    self.emit(IrInst::BinOp {
+      dst: asc,
+      op: IrBinOp::Lt,
+      operand_ty: IrType::I64,
+      lhs: pi_v,
+      rhs: pip1_v,
+    });
+    self.terminate(Terminator::Branch {
+      cond: asc,
+      then_bb: fj_init,
+      else_bb: fi_dec,
+    });
+    self.cur_bb = fi_dec;
+    let one_id = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst: one_id, val: 1 });
+    self.emit(IrInst::BinOp {
+      dst: i,
+      op: IrBinOp::Sub,
+      operand_ty: IrType::I64,
+      lhs: i,
+      rhs: one_id,
+    });
+    self.terminate(Terminator::Jump { target: fi_cond });
+
+    self.cur_bb = fj_init;
+    let one_j = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst: one_j, val: 1 });
+    let j = self.new_local(IrType::I64);
+    self.emit(IrInst::BinOp {
+      dst: j,
+      op: IrBinOp::Sub,
+      operand_ty: IrType::I64,
+      lhs: n,
+      rhs: one_j,
+    });
+    let fj_cond = self.new_block();
+    let fj_dec = self.new_block();
+    let do_adv = self.new_block();
+    self.terminate(Terminator::Jump { target: fj_cond });
+
+    self.cur_bb = fj_cond;
+    let pj_v = self.new_local(IrType::I64);
+    self.emit(IrInst::VecGetRaw {
+      dst: pj_v,
+      vec: perm,
+      index: j,
+      index_ty: IrType::I64,
+      elem_ty: IrType::I64,
+    });
+    let gt = self.new_local(IrType::Bool);
+    self.emit(IrInst::BinOp {
+      dst: gt,
+      op: IrBinOp::Gt,
+      operand_ty: IrType::I64,
+      lhs: pj_v,
+      rhs: pi_v,
+    });
+    self.terminate(Terminator::Branch {
+      cond: gt,
+      then_bb: do_adv,
+      else_bb: fj_dec,
+    });
+    self.cur_bb = fj_dec;
+    let one_jd = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst: one_jd, val: 1 });
+    self.emit(IrInst::BinOp {
+      dst: j,
+      op: IrBinOp::Sub,
+      operand_ty: IrType::I64,
+      lhs: j,
+      rhs: one_jd,
+    });
+    self.terminate(Terminator::Jump { target: fj_cond });
+
+    self.cur_bb = do_adv;
+    self.emit(IrInst::VecSwap {
+      dst: perm,
+      vec: perm,
+      i,
+      j,
+      elem_ty: IrType::I64,
+    });
+    let one_lo = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst: one_lo, val: 1 });
+    let lo = self.new_local(IrType::I64);
+    self.emit(IrInst::BinOp {
+      dst: lo,
+      op: IrBinOp::Add,
+      operand_ty: IrType::I64,
+      lhs: i,
+      rhs: one_lo,
+    });
+    let one_hi = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst: one_hi, val: 1 });
+    let hi = self.new_local(IrType::I64);
+    self.emit(IrInst::BinOp {
+      dst: hi,
+      op: IrBinOp::Sub,
+      operand_ty: IrType::I64,
+      lhs: n,
+      rhs: one_hi,
+    });
+    let rev_cond = self.new_block();
+    let rev_body = self.new_block();
+    self.terminate(Terminator::Jump { target: rev_cond });
+
+    self.cur_bb = rev_cond;
+    let rev_more = self.new_local(IrType::Bool);
+    self.emit(IrInst::BinOp {
+      dst: rev_more,
+      op: IrBinOp::Lt,
+      operand_ty: IrType::I64,
+      lhs: lo,
+      rhs: hi,
+    });
+    self.terminate(Terminator::Branch {
+      cond: rev_more,
+      then_bb: rev_body,
+      else_bb: outer_loop,
+    });
+    self.cur_bb = rev_body;
+    self.emit(IrInst::VecSwap {
+      dst: perm,
+      vec: perm,
+      i: lo,
+      j: hi,
+      elem_ty: IrType::I64,
+    });
+    let one_r1 = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst: one_r1, val: 1 });
+    self.emit(IrInst::BinOp {
+      dst: lo,
+      op: IrBinOp::Add,
+      operand_ty: IrType::I64,
+      lhs: lo,
+      rhs: one_r1,
+    });
+    let one_r2 = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst: one_r2, val: 1 });
+    self.emit(IrInst::BinOp {
+      dst: hi,
+      op: IrBinOp::Sub,
+      operand_ty: IrType::I64,
+      lhs: hi,
+      rhs: one_r2,
+    });
+    self.terminate(Terminator::Jump { target: rev_cond });
+
+    self.cur_bb = done_bb;
+    Some(out)
+  }
+
+  fn lower_vec_combinations(&mut self, xs: LocalId, k: LocalId, elem_ty: IrType) -> Option<LocalId> {
+    let n = self.new_local(IrType::I64);
+    self.emit(IrInst::VecLen { dst: n, vec: xs });
+    let out = self.new_local(IrType::VecPtr);
+    self.emit(IrInst::VecNew {
+      dst: out,
+      elem_ty: IrType::VecPtr,
+    });
+
+    let k_gt_n = self.new_local(IrType::Bool);
+    self.emit(IrInst::BinOp {
+      dst: k_gt_n,
+      op: IrBinOp::Gt,
+      operand_ty: IrType::I64,
+      lhs: k,
+      rhs: n,
+    });
+    let empty_bb = self.new_block();
+    let check_zero_bb = self.new_block();
+    let done_bb = self.new_block();
+    self.terminate(Terminator::Branch {
+      cond: k_gt_n,
+      then_bb: empty_bb,
+      else_bb: check_zero_bb,
+    });
+    self.cur_bb = empty_bb;
+    self.terminate(Terminator::Jump { target: done_bb });
+
+    self.cur_bb = check_zero_bb;
+    let zero_k = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst: zero_k, val: 0 });
+    let k_is_zero = self.new_local(IrType::Bool);
+    self.emit(IrInst::BinOp {
+      dst: k_is_zero,
+      op: IrBinOp::Le,
+      operand_ty: IrType::I64,
+      lhs: k,
+      rhs: zero_k,
+    });
+    let zero_bb = self.new_block();
+    let work_bb = self.new_block();
+    self.terminate(Terminator::Branch {
+      cond: k_is_zero,
+      then_bb: zero_bb,
+      else_bb: work_bb,
+    });
+
+    self.cur_bb = zero_bb;
+    let empty_row = self.new_local(IrType::VecPtr);
+    self.emit(IrInst::VecNew { dst: empty_row, elem_ty });
+    self.emit(IrInst::VecPush {
+      dst: out,
+      vec: out,
+      val: empty_row,
+      elem_ty: IrType::VecPtr,
+    });
+    self.terminate(Terminator::Jump { target: done_bb });
+
+    // Initialize `idx = [0, 1, ..., k - 1]`.
+    self.cur_bb = work_bb;
+    let idx = self.new_local(IrType::VecPtr);
+    self.emit(IrInst::VecWithCapacity {
+      dst: idx,
+      elem_ty: IrType::I64,
+      cap: k,
+    });
+    let ii = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst: ii, val: 0 });
+    let init_cond = self.new_block();
+    let init_body = self.new_block();
+    let outer_loop = self.new_block();
+    self.terminate(Terminator::Jump { target: init_cond });
+
+    self.cur_bb = init_cond;
+    let init_more = self.new_local(IrType::Bool);
+    self.emit(IrInst::BinOp {
+      dst: init_more,
+      op: IrBinOp::Lt,
+      operand_ty: IrType::I64,
+      lhs: ii,
+      rhs: k,
+    });
+    self.terminate(Terminator::Branch {
+      cond: init_more,
+      then_bb: init_body,
+      else_bb: outer_loop,
+    });
+    self.cur_bb = init_body;
+    self.emit(IrInst::VecPush {
+      dst: idx,
+      vec: idx,
+      val: ii,
+      elem_ty: IrType::I64,
+    });
+    let one_ii = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst: one_ii, val: 1 });
+    self.emit(IrInst::BinOp {
+      dst: ii,
+      op: IrBinOp::Add,
+      operand_ty: IrType::I64,
+      lhs: ii,
+      rhs: one_ii,
+    });
+    self.terminate(Terminator::Jump { target: init_cond });
+
+    // Outer loop: materialize current combination row, push to `out`, then advance `idx`.
+    self.cur_bb = outer_loop;
+    let row = self.new_local(IrType::VecPtr);
+    self.emit(IrInst::VecWithCapacity {
+      dst: row,
+      elem_ty,
+      cap: k,
+    });
+    let m = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst: m, val: 0 });
+    let mat_cond = self.new_block();
+    let mat_body = self.new_block();
+    let mat_done = self.new_block();
+    self.terminate(Terminator::Jump { target: mat_cond });
+
+    self.cur_bb = mat_cond;
+    let mat_more = self.new_local(IrType::Bool);
+    self.emit(IrInst::BinOp {
+      dst: mat_more,
+      op: IrBinOp::Lt,
+      operand_ty: IrType::I64,
+      lhs: m,
+      rhs: k,
+    });
+    self.terminate(Terminator::Branch {
+      cond: mat_more,
+      then_bb: mat_body,
+      else_bb: mat_done,
+    });
+    self.cur_bb = mat_body;
+    let src_pos = self.new_local(IrType::I64);
+    self.emit(IrInst::VecGetRaw {
+      dst: src_pos,
+      vec: idx,
+      index: m,
+      index_ty: IrType::I64,
+      elem_ty: IrType::I64,
+    });
+    if elem_ty != IrType::Unit {
+      let el = self.new_local(elem_ty);
+      self.emit(IrInst::VecGetRaw {
+        dst: el,
+        vec: xs,
+        index: src_pos,
+        index_ty: IrType::I64,
+        elem_ty,
+      });
+      self.emit(IrInst::VecPush {
+        dst: row,
+        vec: row,
+        val: el,
+        elem_ty,
+      });
+    }
+    let one_m = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst: one_m, val: 1 });
+    self.emit(IrInst::BinOp {
+      dst: m,
+      op: IrBinOp::Add,
+      operand_ty: IrType::I64,
+      lhs: m,
+      rhs: one_m,
+    });
+    self.terminate(Terminator::Jump { target: mat_cond });
+
+    self.cur_bb = mat_done;
+    self.emit(IrInst::VecPush {
+      dst: out,
+      vec: out,
+      val: row,
+      elem_ty: IrType::VecPtr,
+    });
+
+    // Find rightmost i in [0..k-1] with idx[i] < n - k + i.
+    let one_i = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst: one_i, val: 1 });
+    let i = self.new_local(IrType::I64);
+    self.emit(IrInst::BinOp {
+      dst: i,
+      op: IrBinOp::Sub,
+      operand_ty: IrType::I64,
+      lhs: k,
+      rhs: one_i,
+    });
+    let n_minus_k = self.new_local(IrType::I64);
+    self.emit(IrInst::BinOp {
+      dst: n_minus_k,
+      op: IrBinOp::Sub,
+      operand_ty: IrType::I64,
+      lhs: n,
+      rhs: k,
+    });
+    let fi_cond = self.new_block();
+    let fi_body = self.new_block();
+    let fi_dec = self.new_block();
+    let loop_done_bb = self.new_block();
+    let bump_bb = self.new_block();
+    self.terminate(Terminator::Jump { target: fi_cond });
+
+    self.cur_bb = fi_cond;
+    let zero_i = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst: zero_i, val: 0 });
+    let i_ok = self.new_local(IrType::Bool);
+    self.emit(IrInst::BinOp {
+      dst: i_ok,
+      op: IrBinOp::Ge,
+      operand_ty: IrType::I64,
+      lhs: i,
+      rhs: zero_i,
+    });
+    self.terminate(Terminator::Branch {
+      cond: i_ok,
+      then_bb: fi_body,
+      else_bb: loop_done_bb,
+    });
+    self.cur_bb = loop_done_bb;
+    self.terminate(Terminator::Jump { target: done_bb });
+
+    self.cur_bb = fi_body;
+    let cur_idx = self.new_local(IrType::I64);
+    self.emit(IrInst::VecGetRaw {
+      dst: cur_idx,
+      vec: idx,
+      index: i,
+      index_ty: IrType::I64,
+      elem_ty: IrType::I64,
+    });
+    let limit_i = self.new_local(IrType::I64);
+    self.emit(IrInst::BinOp {
+      dst: limit_i,
+      op: IrBinOp::Add,
+      operand_ty: IrType::I64,
+      lhs: n_minus_k,
+      rhs: i,
+    });
+    let can_inc = self.new_local(IrType::Bool);
+    self.emit(IrInst::BinOp {
+      dst: can_inc,
+      op: IrBinOp::Lt,
+      operand_ty: IrType::I64,
+      lhs: cur_idx,
+      rhs: limit_i,
+    });
+    self.terminate(Terminator::Branch {
+      cond: can_inc,
+      then_bb: bump_bb,
+      else_bb: fi_dec,
+    });
+    self.cur_bb = fi_dec;
+    let one_d = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst: one_d, val: 1 });
+    self.emit(IrInst::BinOp {
+      dst: i,
+      op: IrBinOp::Sub,
+      operand_ty: IrType::I64,
+      lhs: i,
+      rhs: one_d,
+    });
+    self.terminate(Terminator::Jump { target: fi_cond });
+
+    self.cur_bb = bump_bb;
+    let one_b = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst: one_b, val: 1 });
+    let next_v = self.new_local(IrType::I64);
+    self.emit(IrInst::BinOp {
+      dst: next_v,
+      op: IrBinOp::Add,
+      operand_ty: IrType::I64,
+      lhs: cur_idx,
+      rhs: one_b,
+    });
+    self.emit(IrInst::VecSet {
+      dst: idx,
+      vec: idx,
+      index: i,
+      index_ty: IrType::I64,
+      val: next_v,
+      elem_ty: IrType::I64,
+    });
+    let one_j = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst: one_j, val: 1 });
+    let j = self.new_local(IrType::I64);
+    self.emit(IrInst::BinOp {
+      dst: j,
+      op: IrBinOp::Add,
+      operand_ty: IrType::I64,
+      lhs: i,
+      rhs: one_j,
+    });
+    let fill_cond = self.new_block();
+    let fill_body = self.new_block();
+    self.terminate(Terminator::Jump { target: fill_cond });
+
+    self.cur_bb = fill_cond;
+    let fill_more = self.new_local(IrType::Bool);
+    self.emit(IrInst::BinOp {
+      dst: fill_more,
+      op: IrBinOp::Lt,
+      operand_ty: IrType::I64,
+      lhs: j,
+      rhs: k,
+    });
+    self.terminate(Terminator::Branch {
+      cond: fill_more,
+      then_bb: fill_body,
+      else_bb: outer_loop,
+    });
+    self.cur_bb = fill_body;
+    let one_p = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst: one_p, val: 1 });
+    let jm1 = self.new_local(IrType::I64);
+    self.emit(IrInst::BinOp {
+      dst: jm1,
+      op: IrBinOp::Sub,
+      operand_ty: IrType::I64,
+      lhs: j,
+      rhs: one_p,
+    });
+    let prev_val = self.new_local(IrType::I64);
+    self.emit(IrInst::VecGetRaw {
+      dst: prev_val,
+      vec: idx,
+      index: jm1,
+      index_ty: IrType::I64,
+      elem_ty: IrType::I64,
+    });
+    let one_nv = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst: one_nv, val: 1 });
+    let nv = self.new_local(IrType::I64);
+    self.emit(IrInst::BinOp {
+      dst: nv,
+      op: IrBinOp::Add,
+      operand_ty: IrType::I64,
+      lhs: prev_val,
+      rhs: one_nv,
+    });
+    self.emit(IrInst::VecSet {
+      dst: idx,
+      vec: idx,
+      index: j,
+      index_ty: IrType::I64,
+      val: nv,
+      elem_ty: IrType::I64,
+    });
+    let one_jn = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst: one_jn, val: 1 });
+    self.emit(IrInst::BinOp {
+      dst: j,
+      op: IrBinOp::Add,
+      operand_ty: IrType::I64,
+      lhs: j,
+      rhs: one_jn,
+    });
+    self.terminate(Terminator::Jump { target: fill_cond });
+
+    self.cur_bb = done_bb;
+    Some(out)
   }
 
   /// Single-Pass Pipeline Loop Fusion for all collection transformers (`map`, `filter`, `filter_map`,
@@ -10559,12 +12924,16 @@ fn expr_escapes_var(expr: &TypedExpr, name: &str) -> bool {
       base_esc || expr_escapes_var(index, name)
     }
 
-    // Read-only Slice intrinsics (`len`, `get`, `to_vec`, `slice`): `args[0]` is read-only
+    // Read-only Slice intrinsics (`len`, `is_empty`, `get`, `to_vec`, `slice`): `args[0]` is read-only
     // (note `SliceFromSlice` creates a new heap Slice retaining `backing_vec`, not aliasing stack view).
     TypedExprKind::IntrinsicCall { op, args } => {
       let skip_first = matches!(
         op,
-        IntrinsicOp::SliceLen | IntrinsicOp::SliceGet | IntrinsicOp::SliceToVec | IntrinsicOp::SliceFromSlice
+        IntrinsicOp::SliceLen
+          | IntrinsicOp::SliceIsEmpty
+          | IntrinsicOp::SliceGet
+          | IntrinsicOp::SliceToVec
+          | IntrinsicOp::SliceFromSlice
       ) && matches!(args.first().map(|a| &a.kind), Some(TypedExprKind::Var(v)) if v == name);
       let start_idx = usize::from(skip_first);
       args[start_idx..].iter().any(|a| expr_escapes_var(a, name))
@@ -10645,6 +13014,17 @@ fn expr_escapes_var(expr: &TypedExpr, name: &str) -> bool {
     | TypedExprKind::ResultAndThen { res: src, f: fallback, .. } => {
       expr_escapes_var(src, name) || lambda_escapes_var(fallback, name)
     }
+    TypedExprKind::VecUpdate { vec, index, body } => {
+      expr_escapes_var(vec, name) || expr_escapes_var(index, name) || lambda_escapes_var(body, name)
+    }
+    TypedExprKind::VecSortByKey { vec, key, cmp } => {
+      expr_escapes_var(vec, name) || lambda_escapes_var(key, name) || lambda_escapes_var(cmp, name)
+    }
+    TypedExprKind::VecDedup { vec, eq } => expr_escapes_var(vec, name) || lambda_escapes_var(eq, name),
+    TypedExprKind::VecBinarySearch { vec, target, cmp } => {
+      expr_escapes_var(vec, name) || expr_escapes_var(target, name) || lambda_escapes_var(cmp, name)
+    }
+    TypedExprKind::VecNextPermutation { vec, cmp } => expr_escapes_var(vec, name) || lambda_escapes_var(cmp, name),
 
     TypedExprKind::Unary { operand, .. }
     | TypedExprKind::RangeFrom { start: operand }

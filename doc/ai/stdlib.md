@@ -179,6 +179,19 @@ Direct-style subprocess execution without implicit shell string interpolation.
 - `effect Shell` *(prelude)* — Subprocess execution effect.
   - `Shell.run(program: String, args: Vec[String]) -> CmdOutput` — Launches `program` with `args`, waits for exit, and returns its output.
 
+## `std.slice`
+
+Immutable RC-backed slice view `Slice[T]` over a contiguous `Vec[T]` buffer.
+
+Intrinsic operations:
+- `len(s)` / `Slice.len(s)` -> `usize`
+- `is_empty(s)` / `Slice.is_empty(s)` -> `bool`
+- `Slice.get(s, idx: usize)` -> `Option[T]`
+- `Slice.slice(s, start: usize, end: usize)` -> `Slice[T]` (shares `backing_vec` with `RcInc`; traps if `start > end || end > len(s)`)
+- `Slice.to_vec(s)` -> `Vec[T]` (materializes an owned `Vec[T]` with `RcInc` per copied element)
+
+- `fn slice_sum_i64(s: Slice[i64]) -> i64` — Returns the sum of all `i64` elements in a slice `s`.
+
 ## `std.string`
 
 UTF-8 immutable FBIP strings (`rc == 1` mutates in-place in `O(N)`).
@@ -204,7 +217,24 @@ Built-in assertion primitives for `test "..." { ... }` blocks and `gob test`.
 
 ## `std.vec`
 
-FBIP-managed contiguous array `Vec[T]`, immutable view `Slice[T]`, and helpers.
+FBIP-managed contiguous array `Vec[T]` and helpers.
+
+Intrinsic operations:
+- `Vec.new[T]()` / `Vec.with_capacity[T](cap: usize)` -> `Vec[T]` (prefer `[]` / `let xs: Vec[T] = [];`)
+- `Vec.repeat[T](val: T, count: usize)` -> `Vec[T]`
+- `Vec.from_array[T, N](arr: Array[T, N])` -> `Vec[T]`
+- `len(v)` / `Vec.len(v)` -> `usize`, `is_empty(v)` -> `bool`
+- `Vec.get(v, idx: usize)` -> `Option[T]`
+- `Vec.push(v, elem)` / `Vec.set(v, idx: usize, elem)` / `Vec.pop(v)` -> `(Vec[T], Option[T])`
+- `Vec.update(xs, idx: usize, f: fn(T) -> T)` -> `Vec[T]` (FBIP in-place when `rc == 1`; traps if out of bounds)
+- `Vec.swap(xs, i: usize, j: usize)` -> `Vec[T]` (FBIP in-place when `rc == 1`; traps if out of bounds)
+- `Vec.append(xs, ys)` / `Vec.reverse(xs)` -> `Vec[T]` (FBIP in-place when `rc == 1`)
+- `Vec.sort_by_key[T, K: Ord](xs, key: fn(T) -> K)` -> `Vec[T]` (stable sort; FBIP in-place when `rc == 1`)
+- `Vec.dedup[T: Eq](xs)` -> `Vec[T]` (removes consecutive duplicates; FBIP in-place when `rc == 1`)
+- `Vec.binary_search[T: Ord](xs, target: T)` -> `Result[usize, usize]`
+- `Vec.permutations[T](xs)` / `Vec.combinations[T](xs, k: usize)` -> `Vec[Vec[T]]`
+- `Vec.next_permutation[T: Ord](xs)` -> `Option[Vec[T]]` (FBIP in-place when `rc == 1`)
+- `Vec.slice(v, start: usize, end: usize)` -> `Slice[T]` (see `std.slice`)
 
 - `fn vec_sum_i64(xs: Vec[i64]) -> i64` — Returns the sum of all `i64` elements in `xs`.
 - `fn vec_product_i64(xs: Vec[i64]) -> i64` — Returns the product of all `i64` elements in `xs`.

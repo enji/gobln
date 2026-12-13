@@ -1,18 +1,21 @@
-//! FBIP-managed contiguous array `Vec[T]`, immutable view `Slice[T]`, and helpers.
-
-// Intrinsic operations:
-//   Vec.new[T]() / Vec.new()                 -> Vec[T]        (prefer `[]` / `let xs: Vec[T] = [];`)
-//   len(v) / Vec.len(v)                      -> usize         (type-directed prelude dispatch)
-//   Vec.get(v, idx: usize)                   -> Option[T]
-//   Vec.push(v, elem)                        -> Vec[T]        (FBIP in-place when rc == 1)
-//   Vec.set(v, idx: usize, elem)             -> Vec[T]        (FBIP in-place when rc == 1)
-//   Vec.pop(v)                               -> (Vec[T], Option[T])
-//   Vec.slice(v, start: usize, end: usize)   -> Slice[T]      (RC-backed view; triggers CoW on `v` mutation)
-//   Vec.from_array(arr)                      -> Vec[T]
-//   Slice.len(s) / len(s)                    -> usize
-//   Slice.get(s, idx: usize)                 -> Option[T]
-//   Slice.slice(s, start: usize, end: usize) -> Slice[T]
-//   Slice.to_vec(s)                          -> Vec[T]        (detached owned copy)
+//! FBIP-managed contiguous array `Vec[T]` and helpers.
+//!
+//! Intrinsic operations:
+//! - `Vec.new[T]()` / `Vec.with_capacity[T](cap: usize)` -> `Vec[T]` (prefer `[]` / `let xs: Vec[T] = [];`)
+//! - `Vec.repeat[T](val: T, count: usize)` -> `Vec[T]`
+//! - `Vec.from_array[T, N](arr: Array[T, N])` -> `Vec[T]`
+//! - `len(v)` / `Vec.len(v)` -> `usize`, `is_empty(v)` -> `bool`
+//! - `Vec.get(v, idx: usize)` -> `Option[T]`
+//! - `Vec.push(v, elem)` / `Vec.set(v, idx: usize, elem)` / `Vec.pop(v)` -> `(Vec[T], Option[T])`
+//! - `Vec.update(xs, idx: usize, f: fn(T) -> T)` -> `Vec[T]` (FBIP in-place when `rc == 1`; traps if out of bounds)
+//! - `Vec.swap(xs, i: usize, j: usize)` -> `Vec[T]` (FBIP in-place when `rc == 1`; traps if out of bounds)
+//! - `Vec.append(xs, ys)` / `Vec.reverse(xs)` -> `Vec[T]` (FBIP in-place when `rc == 1`)
+//! - `Vec.sort_by_key[T, K: Ord](xs, key: fn(T) -> K)` -> `Vec[T]` (stable sort; FBIP in-place when `rc == 1`)
+//! - `Vec.dedup[T: Eq](xs)` -> `Vec[T]` (removes consecutive duplicates; FBIP in-place when `rc == 1`)
+//! - `Vec.binary_search[T: Ord](xs, target: T)` -> `Result[usize, usize]`
+//! - `Vec.permutations[T](xs)` / `Vec.combinations[T](xs, k: usize)` -> `Vec[Vec[T]]`
+//! - `Vec.next_permutation[T: Ord](xs)` -> `Option[Vec[T]]` (FBIP in-place when `rc == 1`)
+//! - `Vec.slice(v, start: usize, end: usize)` -> `Slice[T]` (see `std.slice`)
 
 /// Returns the sum of all `i64` elements in `xs`.
 ///
