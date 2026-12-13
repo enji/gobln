@@ -199,3 +199,44 @@ fn main() with(Console) {
   Console.println("has={has_target} uniq={len(uniq)} map={len(labels)} v={v} pts={summary}");
 }
 ```
+
+## 7. Nominal Record Constructors, First-Argument Overload Dispatch, `std.html`, and Float Total Order
+
+Construct nominal `type` records positionally or by declaration-order field labels, overload helper functions by distinct first-argument types in `|>` pipelines, render `std.html` with stack-allocated `Array[Attr, N]`, and compare floats with unified total order (`Ordering` / `Float.ieee_eq`):
+
+```gobln
+use std.float.Float;
+use std.html.{Attr, Class, Data, Html, div, h2, text};
+
+type Vec3 = (x: f64, y: f64, z: f64) derive(Eq, Show);
+type Vec2 = (x: f64, y: f64) derive(Eq, Show);
+type OptSpec = (short: Option[char] = None, help: String = "") derive(Eq, Show);
+
+fn scale(v: Vec3, s: f64) -> Vec3 { Vec3(v.x * s, v.y * s, v.z * s) }
+fn scale(v: Vec2, s: f64) -> Vec2 { Vec2(v.x * s, v.y * s) }
+fn add(a: Vec3, b: Vec3) -> Vec3 { Vec3(a.x + b.x, a.y + b.y, a.z + b.z) }
+fn add(a: Vec2, b: Vec2) -> Vec2 { Vec2(a.x + b.x, a.y + b.y) }
+
+fn card(title: String) with(Html) {
+  div([Class("card"), Data("id", "1")], || {
+    h2([], || text(title))
+  })
+}
+
+fn main() with(Console) {
+  let v3 = Vec3(1.0, 2.0, 3.0) |> scale(2.0) |> add(Vec3(x: 0.0, y: 1.0, z: 0.0));
+  let v2 = Vec2(1.0, 2.0) |> scale(3.0);
+  let opt = OptSpec(help: "version");
+  let nz: f64 = bitcast[f64](0x8000_0000_0000_0000u64);
+  let eq_zero = Ord.cmp(nz, 0.0) == Ordering.Equal && Float.ieee_eq(nz, 0.0);
+  handle { card("Hi") } {
+    Html.open_tag(_) -> resume(()),
+    Html.attr(_) -> resume(()),
+    Html.close_tag(_) -> resume(()),
+    Html.text(s) -> {
+      Console.println("{s}:{v3}:{v2}:{opt.help}:{eq_zero}");
+      resume(())
+    },
+  };
+}
+```

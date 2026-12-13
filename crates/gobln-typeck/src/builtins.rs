@@ -77,6 +77,17 @@ pub const BUILTIN_FNS: &[BuiltinFnSpec] = &[
   spec("std.error", "and_then", "and_then[C, F, R](x: C, f: F) -> R"),
   // Formatting (prelude type-directed static dispatch over `Show`).
   spec("std.string", "to_string", "to_string[T: Show](x: T) -> String"),
+  // HTML DSL element builders (imported via `use std.html.{...}`, not in Prelude).
+  spec("std.html", "div", "div[C](attrs: C, children: fn() -> () with(Html)) with(Html)"),
+  spec("std.html", "h1", "h1[C](attrs: C, children: fn() -> () with(Html)) with(Html)"),
+  spec("std.html", "h2", "h2[C](attrs: C, children: fn() -> () with(Html)) with(Html)"),
+  spec("std.html", "p", "p[C](attrs: C, children: fn() -> () with(Html)) with(Html)"),
+  spec("std.html", "span", "span[C](attrs: C, children: fn() -> () with(Html)) with(Html)"),
+  spec("std.html", "button", "button[C](attrs: C, children: fn() -> () with(Html)) with(Html)"),
+  spec("std.html", "a", "a[C](attrs: C, children: fn() -> () with(Html)) with(Html)"),
+  spec("std.html", "ul", "ul[C](attrs: C, children: fn() -> () with(Html)) with(Html)"),
+  spec("std.html", "li", "li[C](attrs: C, children: fn() -> () with(Html)) with(Html)"),
+  spec("std.html", "text", "text(content: String) with(Html)"),
   // Test assertions.
   spec("std.testing", "assert", "assert(cond: bool)"),
   spec("std.testing", "assert_eq", "assert_eq[T: Eq + Show](actual: T, expected: T)"),
@@ -120,16 +131,22 @@ pub const PRELUDE_SYMBOLS: &[PreludeSymbol] = &[
   prelude("std.io", "Fs", PreludeKind::Effect),
   prelude("std.io", "Clock", PreludeKind::Effect),
   prelude("std.io", "Io", PreludeKind::Effect),
+  prelude("std.iter", "Ordering", PreludeKind::Type),
   prelude("std.shell", "Shell", PreludeKind::Effect),
   prelude("std.system", "System", PreludeKind::Effect),
   prelude("std.async", "Async", PreludeKind::Effect),
 ];
 
-/// Returns every Prelude symbol: [`PRELUDE_SYMBOLS`] plus all [`BUILTIN_FNS`] (free builtins are
-/// always in scope), sorted by `(module, name)` for deterministic comparison.
+/// Returns every Prelude symbol: [`PRELUDE_SYMBOLS`] plus all prelude [`BUILTIN_FNS`]
+/// (free builtins outside opt-in modules like `std.html`), sorted by `(module, name)`.
 pub fn prelude_symbols() -> Vec<PreludeSymbol> {
   let mut all: Vec<PreludeSymbol> = PRELUDE_SYMBOLS.to_vec();
-  all.extend(BUILTIN_FNS.iter().map(|b| prelude(b.module, b.name, PreludeKind::Fn)));
+  all.extend(
+    BUILTIN_FNS
+      .iter()
+      .filter(|b| b.module != "std.html")
+      .map(|b| prelude(b.module, b.name, PreludeKind::Fn)),
+  );
   all.sort_by(|a, b| (a.module, a.name).cmp(&(b.module, b.name)));
   all
 }
@@ -178,7 +195,14 @@ mod tests {
   fn every_registered_builtin_is_dispatched_by_the_checker() {
     // A zero-argument call to a dispatched builtin yields an arity/type error, never E0203.
     for b in BUILTIN_FNS {
-      let src = format!("fn probe() with(Diverge) {{\n  let _x = {}();\n}}\n", b.name);
+      let src = if b.module == "std.html" {
+        format!(
+          "use std.html.{{Html, {}}};\nfn probe() with(Diverge, Html) {{\n  let _x = {}();\n}}\n",
+          b.name, b.name
+        )
+      } else {
+        format!("fn probe() with(Diverge) {{\n  let _x = {}();\n}}\n", b.name)
+      };
       let undefined: Vec<_> = undefined_symbol_diags(&src)
         .into_iter()
         .filter(|m| m.contains(&format!("`{}`", b.name)))

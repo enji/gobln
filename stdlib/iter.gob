@@ -1,5 +1,12 @@
 //! Bounded collection traversals, fusible pipeline transformers, and loop primitives.
 
+/// Result of a total-order comparison (`Ord.cmp`).
+enum Ordering derive(Eq, Ord, Hash, Show) {
+  Less,
+  Equal,
+  Greater,
+}
+
 /// Returns the number of elements in `xs`.
 ///
 /// # Complexity

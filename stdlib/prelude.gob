@@ -4,6 +4,7 @@ use std.async.Async;
 use std.error.{Error, and_then, get_or, get_or_else};
 use std.io.{Clock, Console, DirEntry, Fs, Io, IoError, file_name, path};
 use std.iter.{
+  Ordering,
   all,
   any,
   collect,

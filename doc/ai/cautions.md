@@ -40,9 +40,10 @@ This document lists common syntax traps, forbidden constructs, and code-generati
   - Write zero-arg functions/calls/lambdas as `fn f()`, `f()`, and `|| expr` — never `fn f(_: ())`, `f(())`, or `|()| expr`.
   - `main` must be `fn main()` or `fn main() with(...)` (no parameters, Unit return; `fn main() -> i64` is forbidden).
 - **Capitalize prelude constructors:** Use `Some(v)`, `None`, `Ok(v)`, `Err(e)`, `Continue(s)`, `Stop(r)`. Lowercase `some`, `none`, `ok`, `err`, `continue`, or `stop` in `match` arms is a compile error.
-- **No type-name constructors for nominal records (`type`):**
-  - Good: `type Point = (x: i64, y: i64);` then `let p: Point = (3, 4);`
-  - Bad: `Point(3, 4)` or `Point { x: 3, y: 4 }`
+- **Nominal record construction rules (`type`):**
+  - Good: `Point(1, 2)`, `Point(x: 1, y: 2)` (declaration order only), `OptSpec(help: "version")` (omitting fields with defaults), `ParseErr("invalid")`, or expected-type `let p: Point = (1, 2);`.
+  - Bad: `Point { x: 1, y: 2 }` (brace literal), `(x: 1, y: 2)` (anonymous named tuple), `Point(y: 2, x: 1)` (out-of-order labels), `Point(1, y: 2)` (mixed positional+named), `Err(err: "invalid")` (named arg on unnamed enum variant), or `foo(x: 1)` (named arg on regular function).
+- **First-argument overloading:** Same-named user/imported functions are permitted only when their first parameter types are distinct (e.g., `scale(v: Vec3, s: f64)` and `scale(v: Vec2, s: f64)`). Conflicting first-parameter types fail with `E0204_DUPLICATE_DEFINITION`; disambiguate with `Type.fn(...)` or an explicit annotation.
 - **Prefer `[]` for empty `Vec` literals:**
   - Good: `let xs: Vec[i64] = [];` or context-inferred `[]` (e.g., `fold([], ...)`).
   - Avoid `Vec.new[T]()` unless type inference cannot resolve `[]` cleanly.
@@ -57,7 +58,7 @@ This document lists common syntax traps, forbidden constructs, and code-generati
 - **Numeric types, conversions, and floats:**
   - Indices and lengths use `usize`. Do not mix `usize` and `i64` (or other numeric types) without an explicit conversion (`widen[T](x)`, `narrow[T](x)`, `bitcast[T](x)`, or primitive numeric `as`; non-numeric `as` casts and legacy `convert[T](x)` are forbidden).
   - Use `bitcast[T](x)` only for same-bit-width numeric bit reinterpretation (`f32 <-> u32`/`i32`, `f64 <-> u64`/`i64`, `i32 <-> u32`, `i64 <-> u64`), and `retag[T](x)` only for zero-cost identical-layout/identical-RC nominal or phantom types (`Id[User] -> Id[Admin]`, `Point -> Velocity`).
-  - Float literals require digits on both sides of `.`: write `0.0` or `0.5`, never `0.` or `.5`.
+  - Float literals require digits on both sides of `.`: write `0.0` or `0.5`, never `0.` or `.5`. Standard `==`/`<`/`Ord.cmp`/`Hash` on `f32`/`f64` use unified total order (`-0.0 == +0.0`, `NaN == NaN`, `+Inf < NaN`); use `Float.is_nan`, `Float.is_finite`, and `Float.ieee_eq` from `std.float` when raw IEEE 754 behavior is needed.
   - Byte literals `b'...'` have type `u8`. Avoid `char` arithmetic; iterate with `String.bytes` or `String.chars`.
 - **Comments and multi-line strings:**
   - Use `//` only (`/* ... */` is forbidden). Place `///` doc comments directly above top-level `fn`, `type`, `enum`, or `effect` with no blank line.

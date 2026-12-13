@@ -14,10 +14,14 @@ type Point = (x: i64, y: i64) derive(Eq, Ord, Show);
 type OptSpec = (short: Option[char] = Option.None, help: String = "");
 ```
 - `Point` and an aliased or structurally identical `(x: i64, y: i64)` are distinct nominal types; implicit conversion between them is forbidden.
-- Trailing fields with default expressions may be omitted when constructing a tuple literal, filling in the declared default expressions.
+- Nominal `type` records can be constructed in three ways (all lowering uniformly to `IrInst::StructNew`):
+  1. **Positional constructor:** `Point(1, 2)`, `ParseErr("invalid")`, `Pair[i64, String](1, "a")`, omitting trailing fields that declare defaults (`OptSpec('v')`).
+  2. **Declaration-order named constructor:** `Point(x: 1, y: 2)`, `OptSpec(help: "version")`. Named arguments MUST follow declaration order (out-of-order labels like `Point(y: 2, x: 1)`, unknown/duplicate labels, mixed positional+named args, or omitted fields without defaults trigger `E0207_INVALID_FIELD`).
+  3. **Expected-type anonymous tuple conversion:** `let p: Point = (1, 2);` (trailing fields with defaults may be omitted).
+- Anonymous named tuples `(x: 1, y: 2)` and brace struct literals `Point { x: 1, y: 2 }` are forbidden (`E0109_FORBIDDEN_CONSTRUCT`). Labeled arguments on regular function calls (`foo(x: 1)`) or unnamed `enum` variants (`Err(err: "invalid")`) are rejected (`E0207_INVALID_FIELD`). Named-field `enum` variants accept both positional `Command.Move(1, 2)` and declaration-order named `Command.Move(x: 1, y: 2)` construction.
 
 ### 1.2 Bidirectional Type Inference Rules
-Type-name constructors such as `Point(32, 32)` do not exist. Four bidirectional inference and type-specification rules reduce boilerplate:
+Four bidirectional inference and type-specification rules reduce boilerplate:
 
 1. **Anonymous tuple literal -> nominal `type`:**
    An anonymous tuple `(32, 32)` converts to a nominal `type` only when the expected type is determined by context (e.g., `let p: Point = (32, 32);`, function argument, return type, `enum` payload, or default field value).
@@ -84,10 +88,14 @@ User-defined `trait` declarations and `impl` blocks do not exist (`E0109_FORBIDD
 | Trait | Associated Operations / Syntax | Supported Types |
 | :--- | :--- | :--- |
 | **`Eq`** | `==`, `!=`, `Eq.eq` (`(Self, Self) -> bool`) | Primitives (`i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `usize`, `f32`, `f64`, `bool`, `char`, `String`, `()`), tuples & built-in containers (`Option`, `Result`, `Step`, `Vec`, `Slice`, `Array`, `Set`, `Map`) when element types satisfy `Eq`, and `type`/`enum` with `derive(Eq)` |
-| **`Ord`** | `<`, `<=`, `>`, `>=`, `Ord.cmp`, `Ord.max`, `Ord.min`, `max`, `min` (requires `Eq`) | Ordered primitives, `Option`, tuples (lexicographic), and `type`/`enum` with `derive(Ord)` (variants by declaration order, fields lexicographically) |
+| **`Ord`** | `<`, `<=`, `>`, `>=`, `Ord.cmp` (`-> Ordering`), `Ord.max`, `Ord.min`, `max`, `min` (requires `Eq`) | Ordered primitives (`f32`/`f64` use total order `-Inf < finite < +Inf < NaN`), `Option`, tuples (lexicographic), and `type`/`enum` with `derive(Ord)` (variants by declaration order, fields lexicographically) |
 | **`Hash`** | Keys of `Map[K, V]` and `Set[T]`, `Hash.hash` (`(Self) -> u64`, requires `Eq`) | Hashable primitives (`f32`/`f64` normalize `-0.0` to `+0.0` and canonicalize `NaN`), `Option`, tuples, and `type`/`enum` with `derive(Hash)` |
 | **`Show`** | `to_string(x)`, `Show.show(x)`, and string interpolation `"{x}"` (`(Self) -> String`) | Primitives, tuples, built-in containers (`Option`, `Result`, `Step`, `Vec`, `Slice`, `Array`) when element types satisfy `Show`, and `type`/`enum` with `derive(Show)` |
-| **`Numeric`** | `+`, `-`, `*`, `/`, `sum`, `product`, `saturating_sub` | Built-in numeric primitives only (`i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `usize`, `f32`, `f64`) |
+| **`Numeric`** | `+`, `-`, `*`, `/`, `%`, `sum`, `product`, `saturating_sub` | Built-in numeric primitives only (`i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `usize`, `f32`, `f64`); user operator overloading is forbidden |
+
+- **Float total order & explicit IEEE 754 helpers (`std.float`):**
+  - `f32` and `f64` implement `Eq`, `Ord`, and `Hash` as a single unified total order (no `PartialEq`/`PartialOrd` split): `-0.0 == +0.0` (`Ord.cmp(-0.0, +0.0) == Ordering.Equal` and identical `Hash`), and all quiet/signaling `NaN` bit patterns normalize into one canonical `NaN` equivalence class ordered above `+Inf` (`-Inf < finite < +Inf < NaN`). `Map[f64, V]`, `Set[f64]`, and `SortedMap[f64, V]` (and `f32`) enforce the same total order and hashing consistency.
+  - Raw IEEE 754 float predicates are provided in `std.float` (`Float.is_nan`, `Float.is_finite`, `Float.ieee_eq`).
 
 - **Derive-only markers (not valid as generic trait bounds):**
   - `derive(Discriminant)` on `enum` types (generates integer discriminant accessor without `as` casts).
@@ -103,6 +111,9 @@ Polymorphic prelude operations resolve statically in `gobln-typeck` from the con
 - **Collection lengths:** `len`, `is_empty` dispatch directly to built-in length intrinsics for `Vec[T]`, `Slice[T]`, `String`, `Array[T, N]`, `Deque[T]`, `Map[K, V]`, `Set[T]`, `SortedMap[K, V]`, `Heap[T]`, `Arena[T]`, `NonEmpty[T]`, `BitSet`, and `Grid[T]`.
 - **Formatting:** `to_string(x)` dispatches directly to the built-in or derived `Show` implementation of `x`.
 - **Traversals and collectors:** `collect`, `each`, `eachb`, `fold`, `foldb`, `scan`, `scanb`, `map`, `filter`, `filter_map`, `zip_with_index`, `windows`, `take`, `take_while`, `drop`, `drop_while`, `skip_while`, `rev`, `sum`, `product`, `max`, `min`, `count`, `any`, `all`, and `find` dispatch over built-in iterable sources (`Range`, `RangeInclusive`, `RangeFrom`, `Vec`, `Slice`, `Array`, `String.bytes`, `String.chars`, `Deque`, `Map`, `Set`, `SortedMap`, `Heap`, `Grid`, `NonEmpty`, `BitSet`) and materialize via `collect` into built-in target containers (`Vec[T]`, `Set[T]`, `Map[K, V]`, `Deque[T]`, `String`). Calling a type-directed prelude operation on an unsupported receiver reports `E0208_INVALID_OPERATION` (or `E0202_TYPE_MISMATCH`) with the candidate built-in types.
+- **User & selectively imported function overloading (first-argument static dispatch):**
+  - User-defined and selectively imported functions (e.g., `use math.vec3.{Vec3, scale, add}; use math.vec2.{Vec2, scale, add};`) may share a name in the same scope whenever their **first parameter types** have distinct type constructors/structures; overlapping first-parameter types are rejected with `E0204_DUPLICATE_DEFINITION`.
+  - At call/pipeline sites (`b |> scale(s) |> add(a)` -> `add(scale(b, s), a)`): if 1 candidate is in scope, standard bidirectional inference applies; if 2+ candidates are in scope, the checker infers `arg0` first and selects the unique candidate matching `arg0`'s type (lowering directly to `IrInst::Call` with zero runtime overhead, or reporting `E0202_TYPE_MISMATCH` listing available overloads / suggesting `Type.fn(...)` disambiguation).
 
 ---
 
@@ -142,11 +153,13 @@ fn load_user(id: u64) -> User with(Database, Failed[DbError]) { ... }
   - `std.async` provides structured concurrency primitives (`Async.all`, `Async.race`, `Async.timeout`, `Async.offload`).
 
 ### 4.2 Macro-Free Full-Stack Web (Dioxus-Style)
-- **HTML DSL:** Written in standard `.gob` using lambda DSLs, `with(Html)`, and default-valued attribute tuples rather than `.gobx`/JSX or macros:
+- **HTML DSL (`std.html`):** Written in standard `.gob` using lambda DSLs, `with(Html)`, and typed `enum Attr` values (`Id`, `Class`, `Style`, `Href`, `Disabled`, `Data`, `OnClick`, `OnInput`) passed as stack-allocated array literals `[...]` (`Array[Attr, N]`, zero heap allocation) rather than `.gobx`/JSX or macros:
   ```gobln
+  use std.html.{Class, Data, Html, OnClick, div, h2, text};
+
   fn card(title: String) with(Html) {
-    div((class: "card"), || {
-      h2((), || text(title))
+    div([Class("card"), Data("id", "1"), OnClick(|| text("clicked"))], || {
+      h2([], || text(title))
     })
   }
   ```

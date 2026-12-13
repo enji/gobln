@@ -1593,6 +1593,28 @@ impl<'a> WasmEmitter<'a> {
           return;
         }
 
+        // Float `%` remainder: `a - trunc(a / b) * b` (matches LLVM `frem` / C `fmod`).
+        if matches!(operand_ty, IrType::F32 | IrType::F64) && *op == IrBinOp::Rem {
+          f.instruction(&Instruction::LocalGet(l));
+          f.instruction(&Instruction::LocalGet(l));
+          f.instruction(&Instruction::LocalGet(r));
+          if *operand_ty == IrType::F32 {
+            f.instruction(&Instruction::F32Div);
+            f.instruction(&Instruction::F32Trunc);
+            f.instruction(&Instruction::LocalGet(r));
+            f.instruction(&Instruction::F32Mul);
+            f.instruction(&Instruction::F32Sub);
+          } else {
+            f.instruction(&Instruction::F64Div);
+            f.instruction(&Instruction::F64Trunc);
+            f.instruction(&Instruction::LocalGet(r));
+            f.instruction(&Instruction::F64Mul);
+            f.instruction(&Instruction::F64Sub);
+          }
+          f.instruction(&Instruction::LocalSet(d));
+          return;
+        }
+
         f.instruction(&Instruction::LocalGet(l));
         f.instruction(&Instruction::LocalGet(r));
         let wasm_op = match (operand_ty, op) {

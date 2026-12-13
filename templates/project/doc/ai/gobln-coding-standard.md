@@ -11,7 +11,7 @@ Gobln follows **Canonical Form**—one canonical representation per concept. Fol
 | Forbidden (Do NOT write) | Canonical Gobln |
 |---|---|
 | `pub fn`, `pub type`, `trait`, `impl` | No visibility keywords, `trait`, or `impl`; use `_` prefix for private helpers, `derive(Eq, Ord, Hash, Show)` for built-in traits, and `|>` pipelines |
-| `struct Foo { x: i64 }` | Named tuple alias: `type Foo = (x: i64);` |
+| `struct Foo { x: i64 }`, `Foo { x: 1 }`, `(x: 1)` | `type Foo = (x: i64);` constructed via `Foo(1)`, `Foo(x: 1)`, or `let f: Foo = (1,);` |
 | `Vec<i64>`, `Result<T, E>` | `Vec[i64]`, `Result[T, E]` |
 | `Fs::read_to_string`, `Option::Some` | `Fs.read_to_string`, `Some` (or `Option.Some`) |
 | `xs.len()`, `xs.push(x)` | `len(xs)`, `xs |> Vec.push(x)` |
@@ -34,11 +34,12 @@ Gobln follows **Canonical Form**—one canonical representation per concept. Fol
 - **Trailing commas:** Required on all multi-line delimited lists (`[...]`, `(...)`, `{...}`). Never use leading-comma style.
 - **Blank lines:** At most 1 consecutive blank line inside function bodies to separate logical groups of `let` bindings.
 
-### 2.2 Type Definitions (Named Tuples)
+### 2.2 Type Definitions & Construction (Named Tuples)
 - Define structured records using named tuple `type` aliases (Gobln has no `struct` keyword). Always terminate `type` declarations with `;`:
   ```gob
   type Sieve = (bits: Vec[u64], sieve_size: usize, upperbound: usize);
   ```
+- Construct nominal `type` records with positional `Sieve(bits, sz, ub)`, declaration-order named `Sieve(bits: bits, sieve_size: sz, upperbound: ub)`, or expected-type tuple literals `let s: Sieve = (bits, sz, ub);`. Never reorder named fields, mix positional+named arguments, or use brace syntax `Sieve { ... }`.
 - If a named tuple `type` definition exceeds 120 characters, expand its fields to one per line (2-space indent) with a trailing comma, and place `);` on the closing line:
   ```gob
   type BuildConfig = (

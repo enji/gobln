@@ -78,7 +78,7 @@ pub const STD_MODULES: &[StdModule] = &[
     path: "std.iter",
     file_name: "stdlib/iter.gob",
     source: include_str!("../../../stdlib/iter.gob"),
-    exported_types: &["Step", "RangeFrom"],
+    exported_types: &["Step", "RangeFrom", "Ordering"],
     exported_builtins: &[
       "len",
       "is_empty",
@@ -170,6 +170,31 @@ pub const STD_MODULES: &[StdModule] = &[
     source: include_str!("../../../stdlib/ffi.gob"),
     exported_types: &["Ffi", "RawPtr", "OutBuf", "ManagedPtr"],
     exported_builtins: &[],
+  },
+  StdModule {
+    path: "std.float",
+    file_name: "stdlib/float.gob",
+    source: include_str!("../../../stdlib/float.gob"),
+    exported_types: &["Float"],
+    exported_builtins: &[],
+  },
+  StdModule {
+    path: "std.html",
+    file_name: "stdlib/html.gob",
+    source: include_str!("../../../stdlib/html.gob"),
+    exported_types: &[
+      "Html",
+      "Attr",
+      "Id",
+      "Class",
+      "Style",
+      "Href",
+      "Disabled",
+      "Data",
+      "OnClick",
+      "OnInput",
+    ],
+    exported_builtins: &["div", "h1", "h2", "p", "span", "button", "a", "ul", "li", "text"],
   },
 ];
 

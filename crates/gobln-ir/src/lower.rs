@@ -1971,8 +1971,9 @@ impl<'m> FnBuilder<'m> {
       let entry_bb = hfb.new_block();
       hfb.cur_bb = entry_bb;
 
-      let env_param = hfb.new_local(IrType::I32);
-      let mut params = vec![(env_param, IrType::I32, Ownership::Borrowed)];
+      let env_param_ty = env_sid.map_or(IrType::I32, IrType::StructPtr);
+      let env_param = hfb.new_local(env_param_ty);
+      let mut params = vec![(env_param, env_param_ty, Ownership::Borrowed)];
       for (pname, pty) in &arm.params {
         let ir_ty = hfb.module.lower_ty(pty);
         let l = hfb.new_local(ir_ty);
@@ -5027,6 +5028,20 @@ impl<'m> FnBuilder<'m> {
         });
         Some(dst)
       }
+      IntrinsicOp::FloatIeeeEq => {
+        let op_ty = self.module.lower_ty(&args[0].ty);
+        let lhs = self.lower_expr(&args[0]).expect("float ieee_eq lhs");
+        let rhs = self.lower_expr(&args[1]).expect("float ieee_eq rhs");
+        let dst = self.new_local(IrType::Bool);
+        self.emit(IrInst::BinOp {
+          dst,
+          op: IrBinOp::Eq,
+          operand_ty: op_ty,
+          lhs,
+          rhs,
+        });
+        Some(dst)
+      }
       IntrinsicOp::Assert => {
         let cond = self.lower_expr(&args[0]).expect("assert cond");
         self.emit(IrInst::Assert { cond });
@@ -5041,7 +5056,7 @@ impl<'m> FnBuilder<'m> {
         };
         let key_is_str = matches!(key_ty, Some(Ty::String));
         let (hash_fn, eq_fn) = match key_ty {
-          Some(k @ (Ty::Struct(_) | Ty::Enum(_))) => (
+          Some(k @ (Ty::Struct(_) | Ty::Enum(_) | Ty::F32 | Ty::F64)) => (
             self.module.find_trait_method_fn("Hash", k, "hash"),
             self.module.find_trait_method_fn("Eq", k, "eq"),
           ),
@@ -5165,7 +5180,7 @@ impl<'m> FnBuilder<'m> {
         };
         let key_is_str = matches!(key_ty, Some(Ty::String));
         let cmp_fn = match key_ty {
-          Some(k @ (Ty::Struct(_) | Ty::Enum(_))) => self.module.find_trait_method_fn("Ord", k, "cmp"),
+          Some(k @ (Ty::Struct(_) | Ty::Enum(_) | Ty::F32 | Ty::F64)) => self.module.find_trait_method_fn("Ord", k, "cmp"),
           _ => None,
         };
         let dst = self.new_local(IrType::SortedMapPtr);

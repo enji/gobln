@@ -64,8 +64,10 @@ mod tests {
     let point_layout = ir.structs.iter().find(|s| s.name == "Point").expect("Point layout");
     assert!(ir.structs.iter().any(|s| s.name == "Velocity"));
     assert_eq!(point_layout.total_size, 24);
-    assert!(ir.enums[0].is_unit_only, "Dir must lower to zero-allocation scalar tag");
-    assert!(!ir.enums[1].is_unit_only, "Shape has payloads");
+    let dir_layout = ir.enums.iter().find(|e| e.name == "Dir").expect("Dir layout");
+    let shape_layout = ir.enums.iter().find(|e| e.name == "Shape").expect("Shape layout");
+    assert!(dir_layout.is_unit_only, "Dir must lower to zero-allocation scalar tag");
+    assert!(!shape_layout.is_unit_only, "Shape has payloads");
     assert!(ir.entry_func.is_some());
     assert!(ir.dump().contains("scalar-tag"));
   }

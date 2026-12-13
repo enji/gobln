@@ -402,6 +402,15 @@ pub enum ExprKind {
     enum_name: String,
     variant_name: String,
     args: Vec<Expr>,
+    arg_labels: Vec<Option<(String, Span)>>,
+  },
+  /// Nominal `type` record constructor (or imported unqualified enum variant):
+  /// `Point(1, 2)`, `Point(x: 1, y: 2)`, `Pair[i64, String](1, "a")`, `Class("card")`.
+  TypeCtor {
+    type_name: String,
+    type_args: Vec<TypeExpr>,
+    args: Vec<Expr>,
+    arg_labels: Vec<Option<(String, Span)>>,
   },
   Conv {
     kind: ConvKind,
@@ -437,6 +446,7 @@ pub enum ExprKind {
     callee: Box<Expr>,
     type_args: Vec<TypeExpr>,
     args: Vec<Expr>,
+    arg_labels: Vec<Option<(String, Span)>>,
   },
   FieldAccess {
     base: Box<Expr>,

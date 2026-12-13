@@ -158,6 +158,8 @@ pub enum IntrinsicOp {
   FromStrUsize,
   FromStrBool,
   SaturatingSub,
+  /// Raw IEEE 754 floating-point equality (`f32.eq` / `f64.eq`, `NaN != NaN`, `-0.0 == +0.0`).
+  FloatIeeeEq,
   Assert,
 
   // Deterministic Fixed-Seed Flat Hash Map[K, V] (IndexMap layout)

@@ -1,0 +1,55 @@
+//! Macro-free HTML DSL effect, typed `enum Attr` attributes, and element builders.
+
+/// Typed HTML element attribute passed via stack-allocated `Array[Attr, N]`.
+enum Attr {
+  Id(String),
+  Class(String),
+  Style(String),
+  Href(String),
+  Disabled(bool),
+  Data(key: String, value: String),
+  OnClick(fn() -> () with(Html)),
+  OnInput(fn(String) -> () with(Html)),
+}
+
+/// HTML rendering effect for building markup trees without macros or JSX.
+effect Html {
+  /// Opens an HTML element tag.
+  fn open_tag(tag: String);
+  /// Emits a typed attribute on the currently open HTML element.
+  fn attr(a: Attr);
+  /// Closes an HTML element tag.
+  fn close_tag(tag: String);
+  /// Emits plain text content.
+  fn text(content: String);
+}
+
+/// Renders an HTML `<div>` element with typed attributes and child body.
+builtin fn div[C](attrs: C, children: fn() -> () with(Html)) with(Html);
+
+/// Renders an HTML `<h1>` heading element with typed attributes and child body.
+builtin fn h1[C](attrs: C, children: fn() -> () with(Html)) with(Html);
+
+/// Renders an HTML `<h2>` heading element with typed attributes and child body.
+builtin fn h2[C](attrs: C, children: fn() -> () with(Html)) with(Html);
+
+/// Renders an HTML `<p>` paragraph element with typed attributes and child body.
+builtin fn p[C](attrs: C, children: fn() -> () with(Html)) with(Html);
+
+/// Renders an HTML `<span>` inline element with typed attributes and child body.
+builtin fn span[C](attrs: C, children: fn() -> () with(Html)) with(Html);
+
+/// Renders an HTML `<button>` element with typed attributes and child body.
+builtin fn button[C](attrs: C, children: fn() -> () with(Html)) with(Html);
+
+/// Renders an HTML `<a>` anchor element with typed attributes and child body.
+builtin fn a[C](attrs: C, children: fn() -> () with(Html)) with(Html);
+
+/// Renders an HTML `<ul>` list element with typed attributes and child body.
+builtin fn ul[C](attrs: C, children: fn() -> () with(Html)) with(Html);
+
+/// Renders an HTML `<li>` list item element with typed attributes and child body.
+builtin fn li[C](attrs: C, children: fn() -> () with(Html)) with(Html);
+
+/// Emits escaped plain text content inside an `Html` block.
+builtin fn text(content: String) with(Html);

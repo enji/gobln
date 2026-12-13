@@ -252,7 +252,7 @@ impl<'a> TypeChecker<'a> {
       );
     }
     for sig in &ext.fns {
-      if self.extern_fn_names.contains_key(&sig.name) || self.fn_names.contains_key(&sig.name) {
+      if self.extern_fn_names.contains_key(&sig.name) || self.fn_overloads.contains_key(&sig.name) {
         self.diagnostics.push(self.diag(
           E0204_DUPLICATE_DEFINITION,
           format!("duplicate extern function definition `{}`", sig.name),
@@ -1549,7 +1549,9 @@ impl<'a> TypeChecker<'a> {
       ));
       return (None, Ty::Error);
     };
-    let Some(&fn_id) = self.fn_names.get(name) else {
+    let Some(fn_id) = self.fn_overloads.get(name).and_then(|ids| {
+      ids.iter().copied().find(|id| self.fn_sigs[id.0].params.is_empty()).or_else(|| ids.first().copied())
+    }) else {
       self.diagnostics.push(self.diag(
         E0203_UNDEFINED_SYMBOL,
         format!("undefined task function `{name}` passed to `{combinator}`"),
@@ -1906,7 +1908,7 @@ impl<'a> TypeChecker<'a> {
 
   fn strip_tail_resume_rec(&mut self, expr: &Expr, in_tail: bool, eff_name: &str, op_name: &str) -> Expr {
     match &expr.kind {
-      ExprKind::Call { callee, type_args, args } if matches!(&callee.kind, ExprKind::Var(n) if n == "resume") => {
+      ExprKind::Call { callee, type_args, args, .. } if matches!(&callee.kind, ExprKind::Var(n) if n == "resume") => {
         if !in_tail {
           self.diagnostics.push(
             self
@@ -2109,7 +2111,10 @@ impl<'a> TypeChecker<'a> {
         self.forbid_resume_in_expr(end, ctx);
       }
       ExprKind::RangeFrom { start } => self.forbid_resume_in_expr(start, ctx),
-      ExprKind::Tuple(es) | ExprKind::ArrayLit(es) | ExprKind::EnumCtor { args: es, .. } => {
+      ExprKind::Tuple(es)
+      | ExprKind::ArrayLit(es)
+      | ExprKind::EnumCtor { args: es, .. }
+      | ExprKind::TypeCtor { args: es, .. } => {
         for e in es {
           self.forbid_resume_in_expr(e, ctx);
         }
@@ -2345,7 +2350,10 @@ fn collect_free_vars_expr(expr: &Expr, bound: &HashSet<String>, out: &mut HashSe
       collect_free_vars_expr(end, bound, out);
     }
     ExprKind::RangeFrom { start } => collect_free_vars_expr(start, bound, out),
-    ExprKind::Tuple(es) | ExprKind::ArrayLit(es) | ExprKind::EnumCtor { args: es, .. } => {
+    ExprKind::Tuple(es)
+    | ExprKind::ArrayLit(es)
+    | ExprKind::EnumCtor { args: es, .. }
+    | ExprKind::TypeCtor { args: es, .. } => {
       for e in es {
         collect_free_vars_expr(e, bound, out);
       }

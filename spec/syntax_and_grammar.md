@@ -19,7 +19,7 @@ Gobln's grammar enforces **a single valid syntactic representation** for every s
   - `PascalCase` identifiers: modules, types, `enum` variants, traits, effects (e.g., `Vec.push`, `Color.Red`, `Option.Some(v)`, `Fs.read`).
   - `snake_case` identifiers: variables, functions, tuple fields (e.g., `point.x`).
 4. **Forbidden Constructs and Type Conversion Policy:**
-  - **Forbidden constructs:** macros, custom infix operators, implicit operator precedence changes, `::` path separators, `null`/`nil`, `as` casts in expressions (only `use ... as Alias` is allowed), `while`/`loop`/`for`/`break`/`continue`/`goto`, statement-level `return`, `do` notation, wildcard imports (`use mod.*;`), user-defined `trait` declarations and `impl` blocks (use `derive(...)` for built-in traits and module-qualified functions + `|>` pipelines instead), `range(a, b)` calls, type-name constructors (`Point(1, 2)`), brace-delimited records/variants, empty `with()`, and compound assignment operators (`+=`, `-=`, `&=`, `|=`, `^=`, `<<=`, `>>=`, etc.).
+  - **Forbidden constructs:** macros, custom infix operators, implicit operator precedence changes, `::` path separators, `null`/`nil`, `as` casts in expressions (only `use ... as Alias` is allowed), `while`/`loop`/`for`/`break`/`continue`/`goto`, statement-level `return`, `do` notation, wildcard imports (`use mod.*;`), user-defined `trait` declarations and `impl` blocks (use `derive(...)` for built-in traits and module-qualified functions + `|>` pipelines instead), `range(a, b)` calls, anonymous named tuples `(x: 1, y: 2)`, brace-delimited records/variants (`Point { x: 1, y: 2 }`), empty `with()`, and compound assignment operators (`+=`, `-=`, `&=`, `|=`, `^=`, `<<=`, `>>=`, etc.).
   - **Type conversions:** `x as T` in expressions is forbidden (`E0109_FORBIDDEN_CONSTRUCT`); use explicit conversion functions (`bitcast[T](x)`, `retag[T](x)`, `widen[T](x)`, `narrow[T](x)`) or `String.parse[T]` instead. Legacy `convert[T](x)` is removed (`E0109_FORBIDDEN_CONSTRUCT`).
 
 ---
@@ -90,7 +90,7 @@ use net.http.Client as HttpClient;     // Alias
 - Explicit grouped imports (`use a.b.{f, g};`) are allowed for pipeline ergonomics.
 - Wildcard imports (`*`) are forbidden.
 - **Implicit Standard Prelude (`stdlib/prelude.gob`):** Automatically available in every `.gob` file without an explicit `use` statement:
-  - **Types & variants:** `Option` (`Some`, `None`), `Result` (`Ok`, `Err`), `Step` (`Continue`, `Stop`), `Vec`, `Slice`, `String`, `Map`, `Set`, `RangeFrom`. Unqualified `Some`/`None`/`Ok`/`Err`/`Continue`/`Stop` work in both expressions and `match` patterns (qualified forms remain valid; lowercase typo patterns `some`/`none`/`ok`/`err`/`continue`/`stop` in `match` arms are compile errors).
+  - **Types & variants:** `Option` (`Some`, `None`), `Result` (`Ok`, `Err`), `Step` (`Continue`, `Stop`), `Ordering` (`Ordering.Less`, `Ordering.Equal`, `Ordering.Greater`), `Vec`, `Slice`, `String`, `Map`, `Set`, `RangeFrom`. Unqualified `Some`/`None`/`Ok`/`Err`/`Continue`/`Stop` work in both expressions and `match` patterns (qualified forms remain valid; lowercase typo patterns `some`/`none`/`ok`/`err`/`continue`/`stop` in `match` arms are compile errors).
   - **Closed built-in traits:** `Eq`, `Ord` (`Ord.cmp`, `Ord.max`, `Ord.min`), `Hash`, `Show`, `Numeric` (plus derive-only `Discriminant` on `enum` and `CRepr` on `type`).
   - **Error, formatting, length, arithmetic & traversal/collection primitives (type-directed static dispatch):** `Failed`, `Error`, `get_or`, `get_or_else`, `and_then` (statically dispatched for `Option[T]` and `Result[T, E]`; `unwrap_or` / `unwrap_or_else` are removed), `to_string` (dispatched for `Show` types), `len`, `is_empty`, `saturating_sub`, `collect`, `each`, `eachb`, `fold`, `foldb`, `scan`, `scanb`, `converge`, `event_loop`, `map`, `filter`, `filter_map`, `zip_with_index` (yields `(T, usize)`; `enumerate` is removed), `windows`, `take`, `take_while`, `drop`, `drop_while`, `skip_while`, `rev`, `sum`, `product`, `max`, `min`, `count`, `any`, `all`, `find`.
   - **Qualified I/O effects, types & aliases:** `Console` (`Console.println`, `Console.print`, `Console.eprintln`, `Console.read_line`; unqualified `println` is NOT in prelude), `Fs` (Rust `std::fs`-aligned file & directory operations), `IoError`, `DirEntry` (`path`, `file_name`), and `Io` (`pub effect Io = Console + Fs;`).
@@ -251,8 +251,10 @@ primary_expr    = int_lit | float_lit | char_lit | byte_lit | bool_lit | string_
                 | if_expr | match_expr | handle_expr | block_expr
                 | snake_ident ;
 
-conv_expr       = ( 'bitcast' | 'retag' | 'widen' | 'narrow' ) '[' type_expr ']' '(' [ expr ] ')' ;
-pascal_path_expr = pascal_ident { '.' pascal_ident } [ '.' snake_ident ] [ [ type_args ] '(' [ arg_list ] ')' ] ;
+conv_expr        = ( 'bitcast' | 'retag' | 'widen' | 'narrow' ) '[' type_expr ']' '(' [ expr ] ')' ;
+call_arg         = [ snake_ident ':' ] expr ;
+call_arg_list    = call_arg { ',' call_arg } [ ',' ] ;
+pascal_path_expr = pascal_ident { '.' pascal_ident } [ '.' snake_ident ] [ [ type_args ] '(' [ call_arg_list ] ')' ] ;
 
 if_expr         = 'if' expr block_expr 'else' ( if_expr | block_expr ) ;
 match_expr      = 'match' expr '{' [ match_arm { ',' match_arm } [ ',' ] ] '}' ;

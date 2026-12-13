@@ -6,7 +6,7 @@ This document defines **Gobln**'s Typed IR instruction set, GC-free implicit uni
 
 ## 1. Pipeline Separation Principle
 
-Wasm and LLVM code generation must **never read from the AST directly**. Bidirectional inference/conversions (tuples, arrays, and `Option` auto-lifting), `bitcast` / `retag` / `widen` / `narrow`, closed built-in trait resolution (monomorphized generics + direct static derived calls), type-directed prelude dispatch, loop fusion, effect dictionary passing, and FBIP reference-count insertion are all completed during `Typed AST -> Typed IR` lowering.
+Wasm and LLVM code generation must **never read from the AST directly**. Bidirectional inference/conversions (tuples, arrays, and `Option` auto-lifting), nominal record constructors (positional, declaration-order named with default evaluation, and expected-type tuple conversion — all lowering uniformly to `IrInst::StructNew`), `bitcast` / `retag` / `widen` / `narrow`, closed built-in trait resolution (monomorphized generics + direct static derived calls + unified float total order), first-argument type-directed static dispatch (lowering directly to `IrInst::Call`), loop fusion, effect dictionary passing, and FBIP reference-count insertion are all completed during `Typed AST -> Typed IR` lowering.
 
 ```text
 Source (.gob)
@@ -53,9 +53,9 @@ IrType ::=
 
 ### 3.2 Core Instructions (`IrInst`)
 - **Constants and moves:** `ConstI32`, `ConstI64`, `ConstU64`, `ConstF32`, `ConstF64`, `ConstBool`, `ConstStr`, `Copy`
-- **Arithmetic and logic:** `BinOp` (signed/unsigned `+`/`-`/`*` and integer `sum`/`product` lower with overflow/underflow `Trap`; `saturating_sub` lowers to saturating subtraction; integer `>>` performs arithmetic shift for signed and logical shift for unsigned with `rhs & (W - 1)` shift masking), `UnOp`
+- **Arithmetic and logic:** `BinOp` (signed/unsigned `+`/`-`/`*` and integer `sum`/`product` lower with overflow/underflow `Trap`; `%` supports both integers and floats via Wasm `a - trunc(a / b) * b` / LLVM `frem`; `saturating_sub` lowers to saturating subtraction; integer `>>` performs arithmetic shift for signed and logical shift for unsigned with `rhs & (W - 1)` shift masking; float `==`/`<`/`<=`/`>`/`>=` lower via total-order normalization over raw IEEE `FloatIeeeEq`), `UnOp`
 - **Explicit conversions:** `Bitcast` (same-bit-width primitive bit reinterpretation via Wasm `reinterpret` / LLVM `bitcast` or zero-instruction int-sign reinterpretation), `Widen` (lossless widening), `NarrowCast` (checked narrowing after range guard branch). `retag[Target](expr)` lowers to a zero-cost `Copy` that transfers ownership in `rc.rs` / `borrow.rs` while preserving `rc == 1` uniqueness for FBIP in-place updates.
-- **Tuples / records:** `StructNew`, `StructGet`, `StructSetInPlace`
+- **Tuples / records:** `StructNew` (uniform target for positional `Point(1, 2)`, declaration-order named `Point(x: 1, y: 2)`, and expected-type tuple `let p: Point = (1, 2);`), `StructGet`, `StructSetInPlace`
 - **Enums:** `EnumNew`, `EnumTag`, `EnumPayloadGet`
 - **Arrays / collections:** `ArrayNew`, `ArrayLen`, `ArrayGet`, `ArraySetInPlace`, `ArrayPushInPlace`
 - **FBIP reference counting:** `RcInc`, `RcDec`, `RcIsUnique`

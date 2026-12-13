@@ -273,9 +273,10 @@ fn e2e_json_diagnostics_for_gobln_spec() {
     ("use std.vec.*;", E0109_FORBIDDEN_CONSTRUCT),
     ("fn f() -> i64 { range(0, 10) }", E0109_FORBIDDEN_CONSTRUCT),
     (
-      "type P = (x: i64, y: i64); fn f() -> P { P(1, 2) }",
+      "type P = (x: i64, y: i64); fn f() -> P { P { x: 1, y: 2 } }",
       E0109_FORBIDDEN_CONSTRUCT,
     ),
+    ("fn f() -> i64 { let _p = (x: 1, y: 2); 0 }", E0109_FORBIDDEN_CONSTRUCT),
     ("enum E { Bad { x: i64 } }", E0109_FORBIDDEN_CONSTRUCT),
     ("fn f() -> i64 with() { 1 }", E0110_EMPTY_EFFECT_CLAUSE),
     ("fn f() -> i64 with { Console } { 1 }", E0109_FORBIDDEN_CONSTRUCT),

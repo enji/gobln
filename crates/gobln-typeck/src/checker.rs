@@ -44,7 +44,16 @@ pub(crate) struct TypeChecker<'a> {
   pub(crate) extern_fn_names: HashMap<String, ExternFnId>,
   pub(crate) fn_sigs: Vec<FnSig>,
   pub(crate) type_names: HashMap<String, TypeSymbol>,
-  pub(crate) fn_names: HashMap<String, FnId>,
+  /// Overload sets keyed by user-facing function name, distinguished by first parameter type.
+  pub(crate) fn_overloads: HashMap<String, Vec<FnId>>,
+  /// Type-qualified disambiguation table: `(TypeName, fn_name) -> FnId` (e.g. `Vec3.scale`).
+  pub(crate) qualified_type_fns: HashMap<(String, String), FnId>,
+  /// Unqualified enum variants brought into scope by selective imports (e.g. `Class` -> `("Attr", "Class")`).
+  pub(crate) imported_enum_variants: HashMap<String, (String, String)>,
+  /// HTML DSL element builder functions imported from `std.html` (`div`, `h2`, `text`, ...).
+  pub(crate) html_imported: HashSet<String>,
+  /// Cached `EnumId` of prelude `enum Ordering { Less, Equal, Greater }`.
+  pub(crate) ordering_enum_id: Option<EnumId>,
   /// Type aliases introduced via `use std.collections.Map as Dict;`.
   pub(crate) type_aliases: HashMap<String, String>,
   pub(crate) traits: Vec<TraitDef>,
@@ -117,7 +126,11 @@ impl<'a> TypeChecker<'a> {
       extern_fn_names: HashMap::new(),
       fn_sigs: Vec::new(),
       type_names: HashMap::new(),
-      fn_names: HashMap::new(),
+      fn_overloads: HashMap::new(),
+      qualified_type_fns: HashMap::new(),
+      imported_enum_variants: HashMap::new(),
+      html_imported: HashSet::new(),
+      ordering_enum_id: None,
       type_aliases: HashMap::new(),
       traits: Vec::new(),
       trait_names: HashMap::new(),
@@ -278,21 +291,85 @@ impl<'a> TypeChecker<'a> {
   }
 
   /// Resolves `use std.*` declarations against the embedded stdlib bundled via `include_str!`,
-  /// loading stdlib types, effects, and helper functions so Reachability DCE later prunes unused ones.
-  fn resolve_imports(&mut self, program: &Program) -> Vec<Item> {
+  /// as well as local project modules (e.g. `use math.vec3.{Vec3, scale, add};`).
+  /// Returns `(stdlib_items, imported_local_fns)`.
+  fn resolve_imports(&mut self, program: &Program) -> (Vec<Item>, Vec<FnDecl>) {
     let mut loaded_std_modules = HashSet::new();
+    let mut loaded_local_files: HashSet<std::path::PathBuf> = HashSet::new();
     let mut std_items = Vec::new();
+    let mut imported_local_fns = Vec::new();
 
     for item in &program.items {
       let Item::Use(u) = item else {
         continue;
       };
       if u.path.first().map(String::as_str) != Some("std") {
-        // Non-std external module aliases are recorded for multi-file compilation.
+        // Resolve local module files relative to the current file (or project root / `src/`).
         if let UseKind::Qualified { alias: Some(alias) } = &u.kind
           && let Some(target) = u.path.last()
         {
           self.type_aliases.insert(alias.clone(), target.clone());
+        }
+        let (mod_segments, selective_set): (&[String], Option<HashSet<String>>) = match &u.kind {
+          UseKind::Selective(items) => (&u.path[..], Some(items.iter().cloned().collect())),
+          UseKind::Qualified { .. } => {
+            if u.path.len() >= 2 {
+              (&u.path[..u.path.len() - 1], u.path.last().map(|s| HashSet::from([s.clone()])))
+            } else {
+              (&u.path[..], None)
+            }
+          }
+        };
+        if let Some(mod_file) = self.find_local_module_file(mod_segments) {
+          let first_load = loaded_local_files.insert(mod_file.clone());
+          if let Ok(src) = std::fs::read_to_string(&mod_file)
+            && let Ok(parsed) = gobln_syntax::parse_source(&mod_file.display().to_string(), &src)
+          {
+            let mod_label = mod_segments.last().cloned().unwrap_or_default();
+            for it in parsed.items {
+              match it {
+                Item::Type(t) => {
+                  if first_load {
+                    std_items.push(Item::Type(t));
+                  }
+                }
+                Item::Enum(e) => {
+                  if first_load {
+                    if let Some(ref sel) = selective_set {
+                      for v in &e.variants {
+                        if sel.contains(&v.name) {
+                          self.imported_enum_variants.insert(v.name.clone(), (e.name.clone(), v.name.clone()));
+                        }
+                      }
+                    }
+                    std_items.push(Item::Enum(e));
+                  }
+                }
+                Item::Effect(e) => {
+                  if first_load {
+                    std_items.push(Item::Effect(e));
+                  }
+                }
+                Item::EffectAlias(ea) => {
+                  if first_load {
+                    std_items.push(Item::EffectAlias(ea));
+                  }
+                }
+                Item::Fn(f) => {
+                  let selected = selective_set.as_ref().is_none_or(|s| s.contains(&f.name));
+                  if selected {
+                    imported_local_fns.push(f);
+                  } else if first_load {
+                    // Keep non-selected helper functions from the local module as fallback
+                    // so imported functions can call module-private helpers.
+                    let _ = &mod_label;
+                    std_items.push(Item::Fn(f));
+                  }
+                }
+                _ => {}
+              }
+            }
+          }
         }
         continue;
       }
@@ -309,6 +386,17 @@ impl<'a> TypeChecker<'a> {
                   format!("standard library module `{mod_path}` does not export `{sym}`"),
                   u.span,
                 ));
+              }
+              if mod_path == "std.html" {
+                if std_mod.exported_builtins.contains(&sym.as_str()) {
+                  self.html_imported.insert(sym.clone());
+                }
+                if matches!(
+                  sym.as_str(),
+                  "Id" | "Class" | "Style" | "Href" | "Disabled" | "Data" | "OnClick" | "OnInput"
+                ) {
+                  self.imported_enum_variants.insert(sym.clone(), ("Attr".to_string(), sym.clone()));
+                }
               }
             }
             if loaded_std_modules.insert(std_mod.path)
@@ -338,6 +426,17 @@ impl<'a> TypeChecker<'a> {
                   u.span,
                 ));
               }
+              if mod_path == "std.html" {
+                if std_mod.exported_builtins.contains(&target.as_str()) {
+                  self.html_imported.insert(target.clone());
+                }
+                if matches!(
+                  target.as_str(),
+                  "Id" | "Class" | "Style" | "Href" | "Disabled" | "Data" | "OnClick" | "OnInput"
+                ) {
+                  self.imported_enum_variants.insert(target.clone(), ("Attr".to_string(), target.clone()));
+                }
+              }
               if let Some(al) = alias {
                 self.type_aliases.insert(al.clone(), target.clone());
               }
@@ -356,6 +455,14 @@ impl<'a> TypeChecker<'a> {
           } else {
             let mod_path = u.path.join(".");
             if let Some(std_mod) = find_std_module(&mod_path) {
+              if mod_path == "std.html" {
+                for &b in std_mod.exported_builtins {
+                  self.html_imported.insert(b.to_string());
+                }
+                for v in ["Id", "Class", "Style", "Href", "Disabled", "Data", "OnClick", "OnInput"] {
+                  self.imported_enum_variants.insert(v.to_string(), ("Attr".to_string(), v.to_string()));
+                }
+              }
               if loaded_std_modules.insert(std_mod.path)
                 && let Ok(parsed) = parse_stdlib_source(std_mod.file_name, std_mod.source)
               {
@@ -374,10 +481,18 @@ impl<'a> TypeChecker<'a> {
     }
 
     // Standard Prelude (always implicitly imported in every `.gob` file):
-    // - Basic types & variants: Option (Some, None), Result (Ok, Err), Step (Continue, Stop), Vec, String, Map, Set
-    // - Basic traits: Eq, Ord, Hash, Show, Iterable, FromIter, Numeric
-    // - Error & traversal primitives: Failed, Error, collect, each, eachb, fold, foldb, scan, scanb, converge, event_loop
-    // - Qualified console I/O effect: Console (Console.print / Console.println / Console.eprintln / Console.read_line)
+    if !loaded_std_modules.contains("std.iter")
+      && let Some(std_mod) = find_std_module("std.iter")
+      && let Ok(parsed) = parse_stdlib_source(std_mod.file_name, std_mod.source)
+    {
+      for it in parsed.items {
+        if let Item::Enum(ed) = it
+          && ed.name == "Ordering"
+        {
+          std_items.push(Item::Enum(ed));
+        }
+      }
+    }
     if !loaded_std_modules.contains("std.error")
       && let Some(std_mod) = find_std_module("std.error")
       && let Ok(parsed) = parse_stdlib_source(std_mod.file_name, std_mod.source)
@@ -434,10 +549,16 @@ impl<'a> TypeChecker<'a> {
       Item::EffectAlias(ea) => ea.members.iter().any(|e| e.name == "Async"),
       _ => false,
     });
+    let needs_html = program.items.iter().any(|it| match it {
+      Item::Fn(f) => f.effects.iter().any(|e| e.name == "Html"),
+      Item::EffectAlias(ea) => ea.members.iter().any(|e| e.name == "Html"),
+      _ => false,
+    });
     for (mod_path, needed) in [
       ("std.shell", needs_shell),
       ("std.system", needs_system),
       ("std.async", needs_async),
+      ("std.html", needs_html),
     ] {
       if needed
         && !loaded_std_modules.contains(mod_path)
@@ -446,7 +567,7 @@ impl<'a> TypeChecker<'a> {
       {
         for it in parsed.items {
           match it {
-            Item::Effect(_) | Item::EffectAlias(_) => std_items.push(it),
+            Item::Effect(_) | Item::EffectAlias(_) | Item::Enum(_) => std_items.push(it),
             Item::Type(mut td) => {
               td.derives.clear();
               std_items.push(Item::Type(td));
@@ -457,28 +578,83 @@ impl<'a> TypeChecker<'a> {
       }
     }
 
-    std_items
+    (std_items, imported_local_fns)
+  }
+
+  fn find_local_module_file(&self, segments: &[String]) -> Option<std::path::PathBuf> {
+    if segments.is_empty() {
+      return None;
+    }
+    let mut rel = std::path::PathBuf::new();
+    for seg in segments {
+      rel.push(seg);
+    }
+    rel.set_extension("gob");
+    let mut roots = Vec::new();
+    let file_path = std::path::Path::new(self.file);
+    if let Some(parent) = file_path.parent()
+      && !parent.as_os_str().is_empty()
+    {
+      roots.push(parent.to_path_buf());
+      roots.push(parent.join("src"));
+      if let Some(grand) = parent.parent()
+        && !grand.as_os_str().is_empty()
+      {
+        roots.push(grand.to_path_buf());
+      }
+    }
+    roots.push(std::path::PathBuf::from("."));
+    roots.push(std::path::PathBuf::from("src"));
+    for root in roots {
+      let cand = root.join(&rel);
+      if cand.is_file() {
+        return Some(cand);
+      }
+    }
+    None
   }
 
   fn check(&mut self, program: &Program) -> TypedProgram {
     self.register_builtin_traits();
-    let std_items = self.resolve_imports(program);
+    let (std_items, imported_local_fns) = self.resolve_imports(program);
 
-    // Pass 1a: Register all nominal type and enum names (stdlib first, then user).
+    // Pass 1a: Register all nominal type and enum names (stdlib/imported first, then user).
     for item in &std_items {
-      if let Item::Type(t) = item
-        && !self.type_names.contains_key(&t.name)
-      {
-        let id = TypeId(self.structs.len());
-        self.type_names.insert(t.name.clone(), TypeSymbol::Struct(id));
-        self.structs.push(StructDef {
-          id,
-          name: t.name.clone(),
-          fields: Vec::new(),
-          is_c_repr: t.derives.iter().any(|d| d == "CRepr"),
-          span: t.span,
-        });
-        self.struct_defaults.push(Vec::new());
+      match item {
+        Item::Type(t) if !self.type_names.contains_key(&t.name) => {
+          if !t.type_params.is_empty() {
+            self.generic_type_decls.insert(t.name.clone(), t.clone());
+          } else {
+            let id = TypeId(self.structs.len());
+            self.type_names.insert(t.name.clone(), TypeSymbol::Struct(id));
+            self.structs.push(StructDef {
+              id,
+              name: t.name.clone(),
+              fields: Vec::new(),
+              is_c_repr: t.derives.iter().any(|d| d == "CRepr"),
+              span: t.span,
+            });
+            self.struct_defaults.push(Vec::new());
+          }
+        }
+        Item::Enum(e) if !self.type_names.contains_key(&e.name) => {
+          if !e.type_params.is_empty() {
+            self.generic_enum_decls.insert(e.name.clone(), e.clone());
+          } else {
+            let id = EnumId(self.enums.len());
+            self.type_names.insert(e.name.clone(), TypeSymbol::Enum(id));
+            if e.name == "Ordering" {
+              self.ordering_enum_id = Some(id);
+            }
+            self.enums.push(EnumDef {
+              id,
+              name: e.name.clone(),
+              variants: Vec::new(),
+              span: e.span,
+            });
+          }
+        }
+        _ => {}
       }
     }
 
@@ -547,12 +723,32 @@ impl<'a> TypeChecker<'a> {
 
     // Pass 1b-1: Resolve stdlib & user struct fields and enum variants, then register all effects & effect aliases.
     for item in &std_items {
-      if let Item::Type(t) = item
-        && let Some(&TypeSymbol::Struct(id)) = self.type_names.get(&t.name)
-      {
-        let fields = t.fields.iter().map(|f| (f.name.clone(), self.resolve_type_expr(&f.ty))).collect();
-        self.structs[id.0].fields = fields;
-        self.struct_defaults[id.0] = vec![None; t.fields.len()];
+      match item {
+        Item::Type(t) => {
+          if let Some(&TypeSymbol::Struct(id)) = self.type_names.get(&t.name) {
+            let fields = t.fields.iter().map(|f| (f.name.clone(), self.resolve_type_expr(&f.ty))).collect();
+            self.structs[id.0].fields = fields;
+            self.struct_defaults[id.0] = vec![None; t.fields.len()];
+          }
+        }
+        Item::Enum(e) => {
+          if let Some(&TypeSymbol::Enum(id)) = self.type_names.get(&e.name) {
+            let variants = e
+              .variants
+              .iter()
+              .enumerate()
+              .map(|(idx, v)| VariantDef {
+                tag: idx as u32,
+                name: v.name.clone(),
+                field_names: v.payloads.iter().map(|pf| pf.name.clone()).collect(),
+                payloads: v.payloads.iter().map(|pf| self.resolve_type_expr(&pf.ty)).collect(),
+                span: v.span,
+              })
+              .collect();
+            self.enums[id.0].variants = variants;
+          }
+        }
+        _ => {}
       }
     }
     for item in &program.items {
@@ -626,13 +822,16 @@ impl<'a> TypeChecker<'a> {
     // Pass 1b-2: Validate and flatten all effect aliases before checking function signatures.
     self.resolve_all_effect_aliases();
 
-    // Pass 1b-3: Register extern blocks and function signatures.
+    // Pass 1b-3: Register extern blocks and function signatures (including first-arg overloads).
+    let mut user_fns_to_check: Vec<(FnDecl, FnId)> = Vec::new();
     for item in &program.items {
       match item {
         Item::Extern(ext) => self.register_extern_block(ext),
         Item::Fn(f) => {
           if f.type_params.is_empty() {
-            self.register_fn_sig(f, false);
+            if let Some(id) = self.register_fn_sig(f, false) {
+              user_fns_to_check.push((f.clone(), id));
+            }
           } else {
             if f.name == "main" {
               self.diagnostics.push(
@@ -645,7 +844,7 @@ impl<'a> TypeChecker<'a> {
                   .with_expected("`fn main()` or `fn main() with(...)`"),
               );
             }
-            if self.generic_fn_decls.contains_key(&f.name) || self.fn_names.contains_key(&f.name) {
+            if self.generic_fn_decls.contains_key(&f.name) || self.fn_overloads.contains_key(&f.name) {
               self.diagnostics.push(self.diag(
                 E0204_DUPLICATE_DEFINITION,
                 format!("duplicate function definition `{}`", f.name),
@@ -665,6 +864,15 @@ impl<'a> TypeChecker<'a> {
         | Item::Test(_) => {}
       }
     }
+    for lf in &imported_local_fns {
+      if lf.type_params.is_empty() {
+        if let Some(id) = self.register_fn_sig(lf, false) {
+          user_fns_to_check.push((lf.clone(), id));
+        }
+      } else if !self.generic_fn_decls.contains_key(&lf.name) && !self.fn_overloads.contains_key(&lf.name) {
+        self.generic_fn_decls.insert(lf.name.clone(), lf.clone());
+      }
+    }
 
     // Validate `derive(CRepr)` field compatibility now that all struct fields are resolved.
     for item in &program.items {
@@ -676,14 +884,17 @@ impl<'a> TypeChecker<'a> {
       }
     }
 
-    // Register embedded stdlib function signatures (user functions take precedence if same name).
+    // Register embedded stdlib function signatures (user functions take precedence if overlapping).
+    let mut std_fns_to_check: Vec<(FnDecl, FnId)> = Vec::new();
     let std_fns: Vec<FnDecl> = std_items
       .iter()
       .filter_map(|it| if let Item::Fn(f) = it { Some(f.clone()) } else { None })
       .collect();
     for sf in &std_fns {
-      if !self.fn_names.contains_key(&sf.name) && !self.generic_fn_decls.contains_key(&sf.name) {
-        self.register_fn_sig(sf, true);
+      if !self.generic_fn_decls.contains_key(&sf.name)
+        && let Some(id) = self.register_fn_sig(sf, true)
+      {
+        std_fns_to_check.push((sf.clone(), id));
       }
     }
 
@@ -692,7 +903,7 @@ impl<'a> TypeChecker<'a> {
     self.register_derive_impls(program);
 
     // Pass 1d: Type-check default field expressions on `type` declarations and generate derive bodies.
-    for item in &program.items {
+    for item in std_items.iter().chain(program.items.iter()) {
       if let Item::Type(t) = item
         && let Some(&TypeSymbol::Struct(id)) = self.type_names.get(&t.name)
       {
@@ -716,28 +927,25 @@ impl<'a> TypeChecker<'a> {
     }
     self.generate_derive_bodies();
 
-    // Pass 2: Type-check user function bodies, generic templates, stdlib fns, and test blocks.
+    // Pass 2: Type-check user function bodies, generic templates, imported & stdlib fns, and test blocks.
     let mut functions = Vec::new();
     let mut checked_ids = HashSet::new();
-    for item in &program.items {
-      if let Item::Fn(f) = item {
-        if f.type_params.is_empty() {
-          if let Some(&fn_id) = self.fn_names.get(&f.name)
-            && checked_ids.insert(fn_id)
-          {
-            let typed_fn = self.check_fn(fn_id, f);
-            functions.push(typed_fn);
-          }
-        } else {
-          self.check_generic_fn_template(f);
-        }
+    for (f, fn_id) in &user_fns_to_check {
+      if checked_ids.insert(*fn_id) {
+        let typed_fn = self.check_fn(*fn_id, f);
+        functions.push(typed_fn);
       }
     }
-    for sf in &std_fns {
-      if let Some(&fn_id) = self.fn_names.get(&sf.name)
-        && checked_ids.insert(fn_id)
+    for item in &program.items {
+      if let Item::Fn(f) = item
+        && !f.type_params.is_empty()
       {
-        let typed_fn = self.check_fn(fn_id, sf);
+        self.check_generic_fn_template(f);
+      }
+    }
+    for (sf, fn_id) in &std_fns_to_check {
+      if checked_ids.insert(*fn_id) {
+        let typed_fn = self.check_fn(*fn_id, sf);
         functions.push(typed_fn);
       }
     }
@@ -859,76 +1067,111 @@ impl<'a> TypeChecker<'a> {
     self.current_type_param_bounds = prev_bounds;
   }
 
-  fn register_fn_sig(&mut self, f: &FnDecl, is_stdlib: bool) {
+  fn register_fn_sig(&mut self, f: &FnDecl, is_stdlib: bool) -> Option<FnId> {
     self.ast_path.push(format!("fn:{}", f.name));
-    if self.fn_names.contains_key(&f.name) {
-      if !is_stdlib {
+    let mut params = Vec::new();
+    let mut seen_params = HashSet::new();
+    for p in &f.params {
+      if !seen_params.insert(p.name.clone()) {
         self.diagnostics.push(self.diag(
           E0204_DUPLICATE_DEFINITION,
-          format!("duplicate function definition `{}`", f.name),
-          f.span,
+          format!("duplicate parameter `{}` in function `{}`", p.name, f.name),
+          p.span,
         ));
       }
-    } else {
-      let id = FnId(self.fn_sigs.len());
-      let mut params = Vec::new();
-      let mut seen_params = HashSet::new();
-      for p in &f.params {
-        if !seen_params.insert(p.name.clone()) {
-          self.diagnostics.push(self.diag(
-            E0204_DUPLICATE_DEFINITION,
-            format!("duplicate parameter `{}` in function `{}`", p.name, f.name),
-            p.span,
-          ));
-        }
-        let ty = self.resolve_type_expr(&p.ty);
-        params.push((p.name.clone(), ty));
-      }
-      let ret = self.resolve_type_expr(&f.ret_type);
-      if !is_stdlib && f.name == "main" {
-        if !params.is_empty() {
-          self.diagnostics.push(
-            self
-              .diag(
-                E0206_ARITY_MISMATCH,
-                "entrypoint `main` must take no parameters (`fn main()` or `fn main() with(...)`)",
-                f.span,
-              )
-              .with_expected("0 parameters")
-              .with_actual(format!("{} parameter(s)", params.len())),
-          );
-        }
-        if ret != Ty::Unit && ret != Ty::Error {
-          self.diagnostics.push(
-            self
-              .diag(
-                E0202_TYPE_MISMATCH,
-                format!(
-                  "entrypoint `main` must not declare a return type (found `{}`)",
-                  self.ty_str(&ret)
-                ),
-                f.ret_type.span,
-              )
-              .with_expected("`fn main()` or `fn main() with(...)` (Unit return)")
-              .with_actual(format!("`-> {}`", self.ty_str(&ret)))
-              .with_hint(
-                "Remove the return type from `main`. Normal exit returns 0; use `with(Failed[E])` for exit code 1 or `System.exit(code)` for a custom exit code.",
-              ),
-          );
-        }
-      }
-      let effects = self.resolve_effect_list(&f.effects);
-      self.fn_names.insert(f.name.clone(), id);
-      self.fn_sigs.push(FnSig {
-        id,
-        name: f.name.clone(),
-        params,
-        ret,
-        effects,
-        span: f.span,
-      });
+      let ty = self.resolve_type_expr(&p.ty);
+      params.push((p.name.clone(), ty));
     }
+    let ret = self.resolve_type_expr(&f.ret_type);
+    let first_ty = params.first().map(|(_, t)| t);
+
+    // Check first-parameter overlap against existing overloads of `f.name`.
+    let existing = self.fn_overloads.get(&f.name).cloned().unwrap_or_default();
+    let overlaps = existing.iter().any(|&eid| {
+      let esig = &self.fn_sigs[eid.0];
+      first_param_overlaps(esig.params.first().map(|(_, t)| t), first_ty)
+    });
+    if overlaps {
+      if !is_stdlib {
+        let first_desc = first_ty.map(|t| self.ty_str(t)).unwrap_or_else(|| "()".to_string());
+        self.diagnostics.push(
+          self
+            .diag(
+              E0204_DUPLICATE_DEFINITION,
+              format!(
+                "duplicate or overlapping function definition `{}` for first parameter type `{first_desc}`",
+                f.name
+              ),
+              f.span,
+            )
+            .with_hint(format!(
+              "Overloaded functions must have distinct first-parameter types; otherwise qualify calls with a module or type prefix (e.g. `{first_desc}.{}`).",
+              f.name
+            )),
+        );
+      }
+      self.ast_path.pop();
+      return None;
+    }
+
+    if !is_stdlib && f.name == "main" {
+      if !params.is_empty() {
+        self.diagnostics.push(
+          self
+            .diag(
+              E0206_ARITY_MISMATCH,
+              "entrypoint `main` must take no parameters (`fn main()` or `fn main() with(...)`)",
+              f.span,
+            )
+            .with_expected("0 parameters")
+            .with_actual(format!("{} parameter(s)", params.len())),
+        );
+      }
+      if ret != Ty::Unit && ret != Ty::Error {
+        self.diagnostics.push(
+          self
+            .diag(
+              E0202_TYPE_MISMATCH,
+              format!(
+                "entrypoint `main` must not declare a return type (found `{}`)",
+                self.ty_str(&ret)
+              ),
+              f.ret_type.span,
+            )
+            .with_expected("`fn main()` or `fn main() with(...)` (Unit return)")
+            .with_actual(format!("`-> {}`", self.ty_str(&ret)))
+            .with_hint(
+              "Remove the return type from `main`. Normal exit returns 0; use `with(Failed[E])` for exit code 1 or `System.exit(code)` for a custom exit code.",
+            ),
+        );
+      }
+    }
+    let effects = self.resolve_effect_list(&f.effects);
+    let id = FnId(self.fn_sigs.len());
+    // Ensure unique internal symbol names when multiple overloads share a user-facing name.
+    let internal_name = if existing.is_empty() {
+      f.name.clone()
+    } else {
+      format!("{}__ov{}", f.name, id.0)
+    };
+    if let Some((_, Ty::Struct(sid))) = params.first() {
+      let tname = self.structs[sid.0].name.clone();
+      self.qualified_type_fns.entry((tname, f.name.clone())).or_insert(id);
+    } else if let Some((_, Ty::Enum(eid))) = params.first() {
+      let ename = self.enums[eid.0].name.clone();
+      self.qualified_type_fns.entry((ename, f.name.clone())).or_insert(id);
+    }
+    self.fn_overloads.entry(f.name.clone()).or_default().push(id);
+    self.fn_sigs.push(FnSig {
+      id,
+      name: internal_name,
+      params,
+      ret,
+      effects,
+      span: f.span,
+    });
     self.ast_path.pop();
+    Some(id)
   }
 
   pub(crate) fn resolve_type_expr(&mut self, te: &TypeExpr) -> Ty {
@@ -1510,7 +1753,47 @@ impl<'a> TypeChecker<'a> {
           span,
         }
       }
-      ExprKind::Lambda(_) => {
+      ExprKind::Lambda(lam) => {
+        if let Some(Ty::Fn { params, ret, effects }) = expected {
+          let prev_effects = self.current_effects.clone();
+          for eff in effects {
+            self.current_effects.insert(eff.clone());
+          }
+          let typed_lam = self.check_lambda(lam, params.clone(), Some(ret), false);
+          self.current_effects = prev_effects;
+          self.expect_ty_match(ret, &typed_lam.body.ty, typed_lam.body.span, "lambda return value");
+          let fn_id = FnId(self.fn_sigs.len());
+          let fn_name = format!("__lambda_{}", fn_id.0);
+          self.fn_sigs.push(FnSig {
+            id: fn_id,
+            name: fn_name.clone(),
+            params: typed_lam.params.clone(),
+            ret: (**ret).clone(),
+            effects: effects.clone(),
+            span,
+          });
+          self.generated_fns.push(TypedFn {
+            id: fn_id,
+            name: fn_name,
+            params: typed_lam.params,
+            ret_ty: (**ret).clone(),
+            effects: effects.clone(),
+            failed_err_tys: vec![],
+            requires: vec![],
+            ensures: vec![],
+            body: typed_lam.body,
+            span,
+          });
+          return TypedExpr {
+            kind: TypedExprKind::FnRef(fn_id),
+            ty: Ty::Fn {
+              params: params.clone(),
+              ret: ret.clone(),
+              effects: effects.clone(),
+            },
+            span,
+          };
+        }
         self.diagnostics.push(
           self
             .diag(
@@ -1533,7 +1816,9 @@ impl<'a> TypeChecker<'a> {
             ty,
             span,
           }
-        } else if let Some(&fn_id) = self.fn_names.get(name) {
+        } else if let Some(fids) = self.fn_overloads.get(name)
+          && let Some(&fn_id) = fids.first()
+        {
           let sig = &self.fn_sigs[fn_id.0];
           let ty = Ty::Fn {
             params: sig.params.iter().map(|(_, t)| t.clone()).collect(),
@@ -1889,15 +2174,24 @@ impl<'a> TypeChecker<'a> {
               span,
             }
           }
-          ExprKind::Call { callee, type_args, args } => {
+          ExprKind::Call {
+            callee,
+            type_args,
+            args,
+            arg_labels,
+          } => {
             let mut new_args = Vec::with_capacity(args.len() + 1);
             new_args.push((**lhs).clone());
             new_args.extend(args.iter().cloned());
+            let mut new_labels = Vec::with_capacity(arg_labels.len() + 1);
+            new_labels.push(None);
+            new_labels.extend(arg_labels.iter().cloned());
             Expr {
               kind: ExprKind::Call {
                 callee: callee.clone(),
                 type_args: type_args.clone(),
                 args: new_args,
+                arg_labels: new_labels,
               },
               span,
             }
@@ -1907,6 +2201,7 @@ impl<'a> TypeChecker<'a> {
               callee: rhs.clone(),
               type_args: Vec::new(),
               args: vec![(**lhs).clone()],
+              arg_labels: vec![None],
             },
             span,
           },
@@ -1933,93 +2228,14 @@ impl<'a> TypeChecker<'a> {
         enum_name,
         variant_name,
         args,
-      } => {
-        if enum_name == "Option" {
-          return self.check_option_ctor(variant_name, args, expected, span);
-        }
-        if enum_name == "Result" {
-          return self.check_result_ctor(variant_name, args, expected, span);
-        }
-        if enum_name == "Step" {
-          return self.check_step_ctor(variant_name, args, expected, span);
-        }
-        let enum_id = if let Some(&TypeSymbol::Enum(id)) = self.type_names.get(enum_name) {
-          Some(id)
-        } else if self.generic_enum_decls.contains_key(enum_name)
-          && let Some(Ty::Enum(eid)) = expected
-          && self.enums[eid.0].name.starts_with(&format!("{enum_name}["))
-        {
-          Some(*eid)
-        } else {
-          None
-        };
-        let Some(enum_id) = enum_id else {
-          self
-            .diagnostics
-            .push(self.diag(E0203_UNDEFINED_SYMBOL, format!("undefined enum type `{enum_name}`"), span));
-          return TypedExpr {
-            kind: TypedExprKind::Error,
-            ty: Ty::Error,
-            span,
-          };
-        };
-
-        let enum_def = self.enums[enum_id.0].clone();
-        let Some(variant) = enum_def.variants.iter().find(|v| v.name == *variant_name) else {
-          self.diagnostics.push(self.diag(
-            E0203_UNDEFINED_SYMBOL,
-            format!("enum `{enum_name}` has no variant `{variant_name}`"),
-            span,
-          ));
-          return TypedExpr {
-            kind: TypedExprKind::Error,
-            ty: Ty::Error,
-            span,
-          };
-        };
-
-        if args.len() != variant.payloads.len() {
-          self.diagnostics.push(
-            self
-              .diag(
-                E0206_ARITY_MISMATCH,
-                format!(
-                  "variant `{enum_name}.{variant_name}` expects {} argument(s), found {}",
-                  variant.payloads.len(),
-                  args.len()
-                ),
-                span,
-              )
-              .with_expected(variant.payloads.len().to_string())
-              .with_actual(args.len().to_string()),
-          );
-        }
-
-        let mut typed_args = Vec::new();
-        for (idx, arg) in args.iter().enumerate() {
-          let exp = variant.payloads.get(idx);
-          let ta = self.check_expr(arg, exp);
-          if let Some(exp_ty) = exp {
-            self.expect_ty_match(
-              exp_ty,
-              &ta.ty,
-              ta.span,
-              &format!("argument {} of `{enum_name}.{variant_name}`", idx + 1),
-            );
-          }
-          typed_args.push(ta);
-        }
-
-        TypedExpr {
-          kind: TypedExprKind::EnumCtor {
-            enum_id,
-            tag: variant.tag,
-            args: typed_args,
-          },
-          ty: Ty::Enum(enum_id),
-          span,
-        }
-      }
+        arg_labels,
+      } => self.check_enum_ctor_expr(enum_name, variant_name, args, arg_labels, expected, span),
+      ExprKind::TypeCtor {
+        type_name,
+        type_args,
+        args,
+        arg_labels,
+      } => self.check_type_ctor_expr(type_name, type_args, args, arg_labels, expected, span),
       ExprKind::Conv { kind, target, expr } => self.check_conv(*kind, target, expr, span),
       ExprKind::Cast { expr, target } => {
         let target_ty = self.resolve_type_expr(target);
@@ -2162,7 +2378,12 @@ impl<'a> TypeChecker<'a> {
         }
       },
       ExprKind::Binary { op, lhs, rhs } => self.check_binary(*op, lhs, rhs, expected, span),
-      ExprKind::Call { callee, type_args, args } => self.check_call(callee, type_args, args, expected, span),
+      ExprKind::Call {
+        callee,
+        type_args,
+        args,
+        arg_labels,
+      } => self.check_call(callee, type_args, args, arg_labels, expected, span),
       ExprKind::FieldAccess { base, field } => {
         let typed_base = self.check_expr(base, None);
         match &typed_base.ty {
@@ -2403,9 +2624,23 @@ impl<'a> TypeChecker<'a> {
     callee: &Expr,
     type_args: &[TypeExpr],
     args: &[Expr],
+    arg_labels: &[Option<(String, Span)>],
     expected: Option<&Ty>,
     span: Span,
   ) -> TypedExpr {
+    for lbl in arg_labels.iter().flatten() {
+      self.diagnostics.push(
+        self
+          .diag(
+            E0207_INVALID_FIELD,
+            format!("labeled argument `{}: ...` is not allowed on regular function calls", lbl.0),
+            lbl.1,
+          )
+          .with_expected("positional argument")
+          .with_actual(format!("{}: ...", lbl.0))
+          .with_hint("Named arguments are only allowed on nominal `type` record constructors and named-field `enum` variants."),
+      );
+    }
     let ExprKind::Var(raw_name) = &callee.kind else {
       self.diagnostics.push(self.diag(
         E0208_INVALID_OPERATION,
@@ -2474,14 +2709,30 @@ impl<'a> TypeChecker<'a> {
       return res;
     }
 
+    // 3c. HTML DSL element builders imported from `std.html` (`div`, `h1`, `h2`, `p`, `span`, `button`, `a`, `ul`, `li`, `text`).
+    if self.html_imported.contains(&fn_name)
+      && let Some(res) = self.try_check_html_call(&fn_name, args, span)
+    {
+      return res;
+    }
+
     // 4. Generic user function instantiation (`fn foo[T: Eq + Show](...)`)
     if let Some(gdecl) = self.generic_fn_decls.get(&fn_name).cloned() {
       return self.check_generic_fn_call(&gdecl, type_args, args, expected, span);
     }
 
-    // 5. Regular user / stdlib function call
+    // 5. Regular / overloaded user & stdlib function call (including type-qualified `Type.fn(...)` disambiguation)
     self.ast_path.push(format!("call:{fn_name}"));
-    let res = if let Some(&fn_id) = self.fn_names.get(&fn_name) {
+    let qualified_target = fn_name
+      .split_once('.')
+      .and_then(|(t, f)| self.qualified_type_fns.get(&(t.to_string(), f.to_string())).copied());
+    let candidates: Option<Vec<FnId>> = if let Some(fid) = qualified_target {
+      Some(vec![fid])
+    } else {
+      self.fn_overloads.get(&fn_name).cloned()
+    };
+
+    let res = if let Some(cands) = candidates {
       if !type_args.is_empty() {
         self.diagnostics.push(
           self
@@ -2497,54 +2748,60 @@ impl<'a> TypeChecker<'a> {
             .with_actual(type_args.len().to_string()),
         );
       }
-      let sig = self.fn_sigs[fn_id.0].clone();
-      if sig.params.is_empty() && args.len() == 1 && matches!(args[0].kind, ExprKind::UnitLit) {
-        self.diagnostics.push(
-          self
-            .diag(
-              E0111_NON_CANONICAL_UNIT_PARAM,
-              format!("zero-argument function `{fn_name}` must be called as `{fn_name}()`, not `{fn_name}(())`"),
-              span,
-            )
-            .with_expected(format!("`{fn_name}()`"))
-            .with_actual(format!("`{fn_name}(())`"))
-            .with_hint(format!("Remove the redundant `()` argument: `{fn_name}()`.")),
-        );
-      } else if args.len() != sig.params.len() {
-        self.diagnostics.push(
-          self
-            .diag(
-              E0206_ARITY_MISMATCH,
-              format!(
-                "function `{fn_name}` expects {} argument(s), found {}",
-                sig.params.len(),
-                args.len()
-              ),
-              span,
-            )
-            .with_expected(sig.params.len().to_string())
-            .with_actual(args.len().to_string()),
-        );
-      }
-      for eff in &sig.effects {
-        self.require_effect_with_actual(eff, Some(&sig.effects), &fn_name, span);
-      }
-      let mut typed_args = Vec::new();
-      for (idx, arg) in args.iter().enumerate() {
-        let exp = sig.params.get(idx).map(|(_, t)| t);
-        let ta = self.check_expr(arg, exp);
-        if let Some(exp_ty) = exp {
-          self.expect_ty_match(exp_ty, &ta.ty, ta.span, &format!("argument {} of `{fn_name}`", idx + 1));
+      if cands.len() == 1 {
+        let fn_id = cands[0];
+        let sig = self.fn_sigs[fn_id.0].clone();
+        if sig.params.is_empty() && args.len() == 1 && matches!(args[0].kind, ExprKind::UnitLit) {
+          self.diagnostics.push(
+            self
+              .diag(
+                E0111_NON_CANONICAL_UNIT_PARAM,
+                format!("zero-argument function `{fn_name}` must be called as `{fn_name}()`, not `{fn_name}(())`"),
+                span,
+              )
+              .with_expected(format!("`{fn_name}()`"))
+              .with_actual(format!("`{fn_name}(())`"))
+              .with_hint(format!("Remove the redundant `()` argument: `{fn_name}()`.")),
+          );
+        } else if args.len() != sig.params.len() {
+          self.diagnostics.push(
+            self
+              .diag(
+                E0206_ARITY_MISMATCH,
+                format!(
+                  "function `{fn_name}` expects {} argument(s), found {}",
+                  sig.params.len(),
+                  args.len()
+                ),
+                span,
+              )
+              .with_expected(sig.params.len().to_string())
+              .with_actual(args.len().to_string()),
+          );
         }
-        typed_args.push(ta);
-      }
-      TypedExpr {
-        kind: TypedExprKind::Call {
-          func: fn_id,
-          args: typed_args,
-        },
-        ty: sig.ret,
-        span,
+        for eff in &sig.effects {
+          self.require_effect_with_actual(eff, Some(&sig.effects), &fn_name, span);
+        }
+        let mut typed_args = Vec::new();
+        for (idx, arg) in args.iter().enumerate() {
+          let exp = sig.params.get(idx).map(|(_, t)| t);
+          let ta = self.check_expr(arg, exp);
+          if let Some(exp_ty) = exp {
+            self.expect_ty_match(exp_ty, &ta.ty, ta.span, &format!("argument {} of `{fn_name}`", idx + 1));
+          }
+          typed_args.push(ta);
+        }
+        TypedExpr {
+          kind: TypedExprKind::Call {
+            func: fn_id,
+            args: typed_args,
+          },
+          ty: sig.ret,
+          span,
+        }
+      } else {
+        // Multi-candidate first-argument type-directed static dispatch.
+        self.check_overloaded_call(&fn_name, &cands, args, span)
       }
     } else {
       let mut d = self.diag(E0203_UNDEFINED_SYMBOL, format!("undefined function `{fn_name}`"), callee.span);
@@ -2858,8 +3115,24 @@ impl<'a> TypeChecker<'a> {
     }
 
     if let ExprKind::Var(fn_name) = &fn_arg.kind
-      && let Some(&fn_id) = self.fn_names.get(fn_name)
+      && let Some(fids) = self.fn_overloads.get(fn_name).cloned()
     {
+      let fn_id = if fids.len() == 1 {
+        fids[0]
+      } else {
+        let p0 = param_tys.first().map(|t| self.resolve_ty(t));
+        fids
+          .iter()
+          .copied()
+          .find(|&fid| {
+            let s = &self.fn_sigs[fid.0];
+            s.params.len() == param_tys.len()
+              && p0
+                .as_ref()
+                .is_none_or(|t0| s.params.first().is_some_and(|(_, pt)| pt == t0))
+          })
+          .unwrap_or(fids[0])
+      };
       let sig = self.fn_sigs[fn_id.0].clone();
       if sig.params.len() != param_tys.len() {
         self.diagnostics.push(
@@ -2956,6 +3229,7 @@ impl<'a> TypeChecker<'a> {
         self.expect_ty_match(elem_ty, out_ty, span, "`collect` into `Set` element");
         self.require_trait(elem_ty, "Hash", span, "`collect` into `Set[T]`");
         self.require_trait(elem_ty, "Eq", span, "`collect` into `Set[T]`");
+        self.ensure_float_map_trait_impls(elem_ty, span);
         let init = TypedExpr {
           kind: TypedExprKind::IntrinsicCall {
             op: IntrinsicOp::SetNew,
@@ -3007,6 +3281,7 @@ impl<'a> TypeChecker<'a> {
         self.expect_ty_match(&pair_ty, out_ty, span, "`collect` into `Map` entry `(K, V)`");
         self.require_trait(k_ty, "Hash", span, "`collect` into `Map[K, V]` key");
         self.require_trait(k_ty, "Eq", span, "`collect` into `Map[K, V]` key");
+        self.ensure_float_map_trait_impls(k_ty, span);
         let init = TypedExpr {
           kind: TypedExprKind::IntrinsicCall {
             op: IntrinsicOp::MapNew,
@@ -4919,6 +5194,7 @@ impl<'a> TypeChecker<'a> {
         {
           self.require_trait(k, "Eq", span, "`Map` key");
           self.require_trait(k, "Hash", span, "`Map` key");
+          self.ensure_float_map_trait_impls(k, span);
         }
         Some(TypedExpr {
           kind: TypedExprKind::IntrinsicCall {
@@ -4970,6 +5246,7 @@ impl<'a> TypeChecker<'a> {
             self.require_trait(&rk, "Eq", span, "`Map` key");
             self.require_trait(&rk, "Hash", span, "`Map` key");
           }
+          self.ensure_float_map_trait_impls(&rk, span);
           Some(TypedExpr {
             kind: TypedExprKind::IntrinsicCall {
               op: IntrinsicOp::MapInsert,
@@ -5128,6 +5405,7 @@ impl<'a> TypeChecker<'a> {
         {
           self.require_trait(t, "Eq", span, "`Set` element");
           self.require_trait(t, "Hash", span, "`Set` element");
+          self.ensure_float_map_trait_impls(t, span);
         }
         Some(TypedExpr {
           kind: TypedExprKind::IntrinsicCall {
@@ -5175,6 +5453,7 @@ impl<'a> TypeChecker<'a> {
             self.require_trait(&re, "Eq", span, "`Set` element");
             self.require_trait(&re, "Hash", span, "`Set` element");
           }
+          self.ensure_float_map_trait_impls(&re, span);
           let op = if name == "Set.insert" { IntrinsicOp::SetInsert } else { IntrinsicOp::SetRemove };
           Some(TypedExpr {
             kind: TypedExprKind::IntrinsicCall { op, args: vec![s, x] },
@@ -5267,6 +5546,7 @@ impl<'a> TypeChecker<'a> {
           && !matches!(k.as_ref(), Ty::Var(_))
         {
           self.require_trait(k, "Ord", span, "`SortedMap` key");
+          self.ensure_float_map_trait_impls(k, span);
         }
         Some(TypedExpr {
           kind: TypedExprKind::IntrinsicCall {
@@ -5308,6 +5588,8 @@ impl<'a> TypeChecker<'a> {
           let v = self.check_expr(&args[2], Some(&vty));
           self.expect_ty_match(&kty, &k.ty, k.span, "`SortedMap.insert` key");
           self.expect_ty_match(&vty, &v.ty, v.span, "`SortedMap.insert` value");
+          let rk = self.resolve_ty(&kty);
+          self.ensure_float_map_trait_impls(&rk, span);
           Some(TypedExpr {
             kind: TypedExprKind::IntrinsicCall {
               op: IntrinsicOp::SortedMapInsert,
@@ -5963,6 +6245,891 @@ impl<'a> TypeChecker<'a> {
     }
   }
 
+  fn check_type_ctor_expr(
+    &mut self,
+    type_name: &str,
+    type_args: &[TypeExpr],
+    args: &[Expr],
+    arg_labels: &[Option<(String, Span)>],
+    expected: Option<&Ty>,
+    span: Span,
+  ) -> TypedExpr {
+    let resolved_name = self.resolve_alias(type_name).to_string();
+    if let Some(&TypeSymbol::Struct(sid)) = self.type_names.get(&resolved_name) {
+      if !type_args.is_empty() {
+        self.diagnostics.push(
+          self
+            .diag(
+              E0206_ARITY_MISMATCH,
+              format!(
+                "non-generic type `{resolved_name}` expects 0 type arguments, found {}",
+                type_args.len()
+              ),
+              span,
+            )
+            .with_expected("0")
+            .with_actual(type_args.len().to_string()),
+        );
+      }
+      return self.check_struct_ctor_args(sid, args, arg_labels, span);
+    }
+
+    if let Some(decl) = self.generic_type_decls.get(&resolved_name).cloned() {
+      let sid_opt = if !type_args.is_empty() {
+        let te = TypeExpr {
+          kind: TypeExprKind::Named {
+            name: resolved_name.clone(),
+            args: type_args.to_vec(),
+          },
+          span,
+        };
+        match self.resolve_type_expr(&te) {
+          Ty::Struct(sid) => Some(sid),
+          _ => None,
+        }
+      } else if let Some(Ty::Struct(sid)) = expected.map(|t| self.resolve_ty(t))
+        && self.structs[sid.0].name.starts_with(&format!("{resolved_name}["))
+      {
+        Some(sid)
+      } else {
+        // Infer generic type parameters from constructor arguments.
+        let prev_tp = self.current_type_params.clone();
+        for gp in &decl.type_params {
+          self.current_type_params.insert(gp.name.clone(), Ty::TypeParam(gp.name.clone()));
+        }
+        let field_templates: Vec<(String, Ty)> = decl
+          .fields
+          .iter()
+          .map(|f| (f.name.clone(), self.resolve_type_expr(&f.ty)))
+          .collect();
+        self.current_type_params = prev_tp;
+
+        let mut inferred: HashMap<String, Ty> = HashMap::new();
+        for (i, arg) in args.iter().enumerate() {
+          let f_idx = if let Some((lbl, _)) = arg_labels.get(i).and_then(|l| l.as_ref()) {
+            field_templates.iter().position(|(n, _)| n == lbl)
+          } else {
+            Some(i)
+          };
+          if let Some(idx) = f_idx
+            && let Some((_, ftemplate)) = field_templates.get(idx)
+          {
+            let probe = self.check_expr(arg, None);
+            let actual_ty = self.resolve_ty(&probe.ty);
+            infer_type_params(ftemplate, &actual_ty, &mut inferred);
+          }
+        }
+        let mut resolved_args = Vec::with_capacity(decl.type_params.len());
+        let mut ok = true;
+        for gp in &decl.type_params {
+          if let Some(t) = inferred.get(&gp.name) {
+            resolved_args.push(self.resolve_ty(t));
+          } else {
+            ok = false;
+            self.diagnostics.push(self.diag(
+              E0202_TYPE_MISMATCH,
+              format!(
+                "cannot infer type parameter `{}` for `{resolved_name}` constructor",
+                gp.name
+              ),
+              span,
+            ));
+          }
+        }
+        if ok {
+          let key = (resolved_name.clone(), resolved_args.clone());
+          if let Some(&existing) = self.generic_struct_instances.get(&key) {
+            Some(existing)
+          } else {
+            let id = TypeId(self.structs.len());
+            let arg_strs: Vec<String> = resolved_args.iter().map(|t| self.ty_str(t)).collect();
+            let inst_name = format!("{resolved_name}[{}]", arg_strs.join(", "));
+            self.structs.push(StructDef {
+              id,
+              name: inst_name,
+              fields: Vec::new(),
+              is_c_repr: decl.derives.iter().any(|d| d == "CRepr"),
+              span: decl.span,
+            });
+            self.struct_defaults.push(vec![None; decl.fields.len()]);
+            self.generic_struct_instances.insert(key, id);
+            let saved_params = std::mem::take(&mut self.current_type_params);
+            for (gp, arg_ty) in decl.type_params.iter().zip(resolved_args.iter()) {
+              self.current_type_params.insert(gp.name.clone(), arg_ty.clone());
+            }
+            let fields: Vec<(String, Ty)> = decl
+              .fields
+              .iter()
+              .map(|f| (f.name.clone(), self.resolve_type_expr(&f.ty)))
+              .collect();
+            self.current_type_params = saved_params;
+            self.structs[id.0].fields = fields;
+            Some(id)
+          }
+        } else {
+          None
+        }
+      };
+
+      if let Some(sid) = sid_opt {
+        return self.check_struct_ctor_args(sid, args, arg_labels, span);
+      }
+      return self.err_expr(span);
+    }
+
+    // Check imported unqualified enum variants (e.g. `Class("card")`, `Data("id", "1")` from `std.html`).
+    if type_args.is_empty() {
+      if let Some((enum_name, variant_name)) = self.imported_enum_variants.get(&resolved_name).cloned() {
+        return self.check_enum_ctor_expr(&enum_name, &variant_name, args, arg_labels, expected, span);
+      }
+      if let Some(Ty::Enum(eid)) = expected.map(|t| self.resolve_ty(t))
+        && self.enums[eid.0].variants.iter().any(|v| v.name == resolved_name)
+      {
+        let ename = self.enums[eid.0].name.clone();
+        return self.check_enum_ctor_expr(&ename, &resolved_name, args, arg_labels, expected, span);
+      }
+    }
+
+    self.diagnostics.push(self.diag(
+      E0203_UNDEFINED_SYMBOL,
+      format!("undefined type or constructor `{type_name}`"),
+      span,
+    ));
+    self.err_expr(span)
+  }
+
+  fn check_struct_ctor_args(
+    &mut self,
+    type_id: TypeId,
+    args: &[Expr],
+    arg_labels: &[Option<(String, Span)>],
+    span: Span,
+  ) -> TypedExpr {
+    let def = self.structs[type_id.0].clone();
+    let defaults = self.struct_defaults[type_id.0].clone();
+    let has_labeled = arg_labels.iter().any(Option::is_some);
+    let has_unlabeled = arg_labels.iter().any(Option::is_none);
+
+    if has_labeled && has_unlabeled {
+      self.diagnostics.push(
+        self
+          .diag(
+            E0207_INVALID_FIELD,
+            format!("cannot mix positional and named arguments in `{}` constructor", def.name),
+            span,
+          )
+          .with_expected("all positional arguments or all declaration-order named arguments")
+          .with_hint(format!(
+            "Either pass positional arguments `{}(...)` or label every argument in declaration order.",
+            def.name
+          )),
+      );
+      return self.err_expr(span);
+    }
+
+    if !has_labeled {
+      let missing_without_default = if args.len() < def.fields.len() {
+        (args.len()..def.fields.len()).any(|i| defaults.get(i).and_then(|d| d.as_ref()).is_none())
+      } else {
+        false
+      };
+      if args.len() > def.fields.len() || missing_without_default {
+        self.diagnostics.push(
+          self
+            .diag(
+              E0206_ARITY_MISMATCH,
+              format!(
+                "constructor `{}` expects {} argument(s) (minus trailing defaults), found {}",
+                def.name,
+                def.fields.len(),
+                args.len()
+              ),
+              span,
+            )
+            .with_expected(def.fields.len().to_string())
+            .with_actual(args.len().to_string()),
+        );
+      }
+      let mut fields = Vec::with_capacity(def.fields.len());
+      for (idx, (fname, fty)) in def.fields.iter().enumerate() {
+        if let Some(arg) = args.get(idx) {
+          let te = self.check_expr(arg, Some(fty));
+          self.expect_ty_match(fty, &te.ty, te.span, &format!("field `{}.{fname}`", def.name));
+          fields.push(te);
+        } else if let Some(Some(def_expr)) = defaults.get(idx) {
+          fields.push(def_expr.clone());
+        } else {
+          fields.push(self.err_expr(span));
+        }
+      }
+      return TypedExpr {
+        kind: TypedExprKind::NominalTuple { type_id, fields },
+        ty: Ty::Struct(type_id),
+        span,
+      };
+    }
+
+    // Declaration-order named arguments (omitted fields must have default expressions).
+    let mut provided: Vec<Option<TypedExpr>> = vec![None; def.fields.len()];
+    let mut last_idx: Option<usize> = None;
+    for (arg, lbl_opt) in args.iter().zip(arg_labels.iter()) {
+      let Some((lbl, lspan)) = lbl_opt else {
+        continue;
+      };
+      let Some(idx) = def.fields.iter().position(|(fname, _)| fname == lbl) else {
+        let valid_names: Vec<&str> = def.fields.iter().map(|(n, _)| n.as_str()).collect();
+        self.diagnostics.push(
+          self
+            .diag(
+              E0207_INVALID_FIELD,
+              format!("type `{}` has no field `{lbl}`", def.name),
+              *lspan,
+            )
+            .with_expected(valid_names.join(", "))
+            .with_actual(lbl.clone()),
+        );
+        continue;
+      };
+      if provided[idx].is_some() {
+        self.diagnostics.push(self.diag(
+          E0207_INVALID_FIELD,
+          format!("duplicate field `{lbl}` in `{}` constructor", def.name),
+          *lspan,
+        ));
+        continue;
+      }
+      if let Some(prev) = last_idx
+        && idx < prev
+      {
+        let order: Vec<&str> = def.fields.iter().map(|(n, _)| n.as_str()).collect();
+        self.diagnostics.push(
+          self
+            .diag(
+              E0207_INVALID_FIELD,
+              format!(
+                "named field `{lbl}` in `{}` constructor is out of declaration order",
+                def.name
+              ),
+              *lspan,
+            )
+            .with_expected(format!("fields in declaration order: ({})", order.join(", ")))
+            .with_actual(lbl.clone())
+            .with_hint(format!(
+              "Reorder named arguments to match the declaration of `{}`: `{}({})`.",
+              def.name,
+              def.name,
+              order.iter().map(|n| format!("{n}: ...")).collect::<Vec<_>>().join(", ")
+            )),
+        );
+      }
+      last_idx = Some(idx);
+      let (ref fname, ref fty) = def.fields[idx];
+      let te = self.check_expr(arg, Some(fty));
+      self.expect_ty_match(fty, &te.ty, te.span, &format!("field `{}.{fname}`", def.name));
+      provided[idx] = Some(te);
+    }
+
+    let mut fields = Vec::with_capacity(def.fields.len());
+    for (idx, (fname, _)) in def.fields.iter().enumerate() {
+      if let Some(val) = provided[idx].take() {
+        fields.push(val);
+      } else if let Some(Some(def_expr)) = defaults.get(idx) {
+        fields.push(def_expr.clone());
+      } else {
+        self.diagnostics.push(
+          self
+            .diag(
+              E0207_INVALID_FIELD,
+              format!("missing required field `{fname}` in `{}` constructor", def.name),
+              span,
+            )
+            .with_expected(format!("field `{fname}`"))
+            .with_hint(format!("Supply `{fname}: ...` or declare a default value on `{}.{fname}`.", def.name)),
+        );
+        fields.push(self.err_expr(span));
+      }
+    }
+    TypedExpr {
+      kind: TypedExprKind::NominalTuple { type_id, fields },
+      ty: Ty::Struct(type_id),
+      span,
+    }
+  }
+
+  fn check_enum_ctor_expr(
+    &mut self,
+    enum_name: &str,
+    variant_name: &str,
+    args: &[Expr],
+    arg_labels: &[Option<(String, Span)>],
+    expected: Option<&Ty>,
+    span: Span,
+  ) -> TypedExpr {
+    if matches!(enum_name, "Option" | "Result" | "Step") {
+      for lbl in arg_labels.iter().flatten() {
+        self.diagnostics.push(
+          self
+            .diag(
+              E0207_INVALID_FIELD,
+              format!(
+                "unnamed enum variant `{enum_name}.{variant_name}` does not accept named argument `{}: ...`",
+                lbl.0
+              ),
+              lbl.1,
+            )
+            .with_expected("positional argument")
+            .with_actual(format!("{}: ...", lbl.0))
+            .with_hint(format!(
+              "Pass the payload positionally, e.g. `{variant_name}(...)`."
+            )),
+        );
+      }
+      return match enum_name {
+        "Option" => self.check_option_ctor(variant_name, args, expected, span),
+        "Result" => self.check_result_ctor(variant_name, args, expected, span),
+        _ => self.check_step_ctor(variant_name, args, expected, span),
+      };
+    }
+
+    let resolved_enum = self.resolve_alias(enum_name).to_string();
+    let enum_id = if let Some(&TypeSymbol::Enum(id)) = self.type_names.get(&resolved_enum) {
+      Some(id)
+    } else if self.generic_enum_decls.contains_key(&resolved_enum)
+      && let Some(Ty::Enum(eid)) = expected
+      && self.enums[eid.0].name.starts_with(&format!("{resolved_enum}["))
+    {
+      Some(*eid)
+    } else {
+      None
+    };
+    let Some(enum_id) = enum_id else {
+      self
+        .diagnostics
+        .push(self.diag(E0203_UNDEFINED_SYMBOL, format!("undefined enum type `{enum_name}`"), span));
+      return self.err_expr(span);
+    };
+
+    let enum_def = self.enums[enum_id.0].clone();
+    let Some(variant) = enum_def.variants.iter().find(|v| v.name == variant_name) else {
+      self.diagnostics.push(self.diag(
+        E0203_UNDEFINED_SYMBOL,
+        format!("enum `{enum_name}` has no variant `{variant_name}`"),
+        span,
+      ));
+      return self.err_expr(span);
+    };
+
+    let has_labeled = arg_labels.iter().any(Option::is_some);
+    let has_unlabeled = arg_labels.iter().any(Option::is_none);
+
+    if has_labeled {
+      if variant.field_names.iter().all(Option::is_none) {
+        for lbl in arg_labels.iter().flatten() {
+          self.diagnostics.push(
+            self
+              .diag(
+                E0207_INVALID_FIELD,
+                format!(
+                  "unnamed enum variant `{enum_name}.{variant_name}` does not accept named argument `{}: ...`",
+                  lbl.0
+                ),
+                lbl.1,
+              )
+              .with_expected("positional arguments")
+              .with_actual(format!("{}: ...", lbl.0))
+              .with_hint(format!(
+                "Use positional arguments: `{enum_name}.{variant_name}(...)`."
+              )),
+          );
+        }
+        return self.err_expr(span);
+      }
+      if has_unlabeled {
+        self.diagnostics.push(
+          self
+            .diag(
+              E0207_INVALID_FIELD,
+              format!("cannot mix positional and named arguments in `{enum_name}.{variant_name}`"),
+              span,
+            )
+            .with_expected("all positional arguments or all declaration-order named arguments"),
+        );
+        return self.err_expr(span);
+      }
+      let mut provided: Vec<Option<TypedExpr>> = vec![None; variant.payloads.len()];
+      let mut last_idx: Option<usize> = None;
+      for (arg, lbl_opt) in args.iter().zip(arg_labels.iter()) {
+        let Some((lbl, lspan)) = lbl_opt else {
+          continue;
+        };
+        let Some(idx) = variant.field_names.iter().position(|n| n.as_deref() == Some(lbl.as_str())) else {
+          let valid: Vec<&str> = variant.field_names.iter().filter_map(|n| n.as_deref()).collect();
+          self.diagnostics.push(
+            self
+              .diag(
+                E0207_INVALID_FIELD,
+                format!("variant `{enum_name}.{variant_name}` has no field `{lbl}`"),
+                *lspan,
+              )
+              .with_expected(valid.join(", "))
+              .with_actual(lbl.clone()),
+          );
+          continue;
+        };
+        if provided[idx].is_some() {
+          self.diagnostics.push(self.diag(
+            E0207_INVALID_FIELD,
+            format!("duplicate field `{lbl}` in `{enum_name}.{variant_name}`"),
+            *lspan,
+          ));
+          continue;
+        }
+        if let Some(prev) = last_idx
+          && idx < prev
+        {
+          let valid: Vec<&str> = variant.field_names.iter().filter_map(|n| n.as_deref()).collect();
+          self.diagnostics.push(
+            self
+              .diag(
+                E0207_INVALID_FIELD,
+                format!(
+                  "named field `{lbl}` in `{enum_name}.{variant_name}` is out of declaration order"
+                ),
+                *lspan,
+              )
+              .with_expected(format!("fields in declaration order: ({})", valid.join(", ")))
+              .with_actual(lbl.clone()),
+          );
+        }
+        last_idx = Some(idx);
+        let exp_ty = &variant.payloads[idx];
+        let ta = self.check_expr(arg, Some(exp_ty));
+        self.expect_ty_match(
+          exp_ty,
+          &ta.ty,
+          ta.span,
+          &format!("field `{lbl}` of `{enum_name}.{variant_name}`"),
+        );
+        provided[idx] = Some(ta);
+      }
+      let mut typed_args = Vec::with_capacity(variant.payloads.len());
+      for (idx, val_opt) in provided.into_iter().enumerate() {
+        if let Some(val) = val_opt {
+          typed_args.push(val);
+        } else {
+          let fname = variant.field_names[idx].as_deref().unwrap_or("_");
+          self.diagnostics.push(self.diag(
+            E0207_INVALID_FIELD,
+            format!("missing required field `{fname}` in `{enum_name}.{variant_name}`"),
+            span,
+          ));
+          typed_args.push(self.err_expr(span));
+        }
+      }
+      return TypedExpr {
+        kind: TypedExprKind::EnumCtor {
+          enum_id,
+          tag: variant.tag,
+          args: typed_args,
+        },
+        ty: Ty::Enum(enum_id),
+        span,
+      };
+    }
+
+    if args.len() != variant.payloads.len() {
+      self.diagnostics.push(
+        self
+          .diag(
+            E0206_ARITY_MISMATCH,
+            format!(
+              "variant `{enum_name}.{variant_name}` expects {} argument(s), found {}",
+              variant.payloads.len(),
+              args.len()
+            ),
+            span,
+          )
+          .with_expected(variant.payloads.len().to_string())
+          .with_actual(args.len().to_string()),
+      );
+    }
+
+    let mut typed_args = Vec::new();
+    for (idx, arg) in args.iter().enumerate() {
+      let exp = variant.payloads.get(idx);
+      let ta = self.check_expr(arg, exp);
+      if let Some(exp_ty) = exp {
+        self.expect_ty_match(
+          exp_ty,
+          &ta.ty,
+          ta.span,
+          &format!("argument {} of `{enum_name}.{variant_name}`", idx + 1),
+        );
+      }
+      typed_args.push(ta);
+    }
+
+    TypedExpr {
+      kind: TypedExprKind::EnumCtor {
+        enum_id,
+        tag: variant.tag,
+        args: typed_args,
+      },
+      ty: Ty::Enum(enum_id),
+      span,
+    }
+  }
+
+  fn check_overloaded_call(&mut self, fn_name: &str, cands: &[FnId], args: &[Expr], span: Span) -> TypedExpr {
+    let sig_summaries = |this: &Self, ids: &[FnId]| -> String {
+      ids
+        .iter()
+        .map(|&id| {
+          let s = &this.fn_sigs[id.0];
+          let ps: Vec<String> = s.params.iter().map(|(_, t)| this.ty_str(t)).collect();
+          format!("({}): {}", ps.join(", "), this.ty_str(&s.ret))
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+    };
+
+    if args.is_empty() {
+      let matched: Vec<FnId> = cands.iter().copied().filter(|&id| self.fn_sigs[id.0].params.is_empty()).collect();
+      if matched.len() == 1 {
+        let fn_id = matched[0];
+        let sig = self.fn_sigs[fn_id.0].clone();
+        for eff in &sig.effects {
+          self.require_effect_with_actual(eff, Some(&sig.effects), fn_name, span);
+        }
+        return TypedExpr {
+          kind: TypedExprKind::Call {
+            func: fn_id,
+            args: vec![],
+          },
+          ty: sig.ret,
+          span,
+        };
+      }
+      self.diagnostics.push(
+        self
+          .diag(
+            E0202_TYPE_MISMATCH,
+            format!("no overload of `{fn_name}` accepts 0 arguments"),
+            span,
+          )
+          .with_expected(sig_summaries(self, cands))
+          .with_actual("0 arguments"),
+      );
+      return self.err_expr(span);
+    }
+
+    // Infer first argument without expected type to select the overload statically.
+    let first_arg = self.check_expr(&args[0], None);
+    let arg0_ty = self.resolve_ty(&first_arg.ty);
+    if arg0_ty == Ty::Error {
+      return self.err_expr(span);
+    }
+
+    let mut matched: Vec<FnId> = cands
+      .iter()
+      .copied()
+      .filter(|&id| self.fn_sigs[id.0].params.first().is_some_and(|(_, t)| *t == arg0_ty))
+      .collect();
+
+    // If no exact match and arg0 is a type variable / unknown, report ambiguity if 2+ candidates remain.
+    if matched.is_empty() && matches!(arg0_ty, Ty::Var(_) | Ty::Unknown) {
+      matched = cands.iter().copied().filter(|&id| !self.fn_sigs[id.0].params.is_empty()).collect();
+    }
+
+    if matched.is_empty() {
+      let avail: Vec<String> = cands
+        .iter()
+        .map(|&id| {
+          self.fn_sigs[id.0]
+            .params
+            .first()
+            .map(|(_, t)| self.ty_str(t))
+            .unwrap_or_else(|| "()".to_string())
+        })
+        .collect();
+      self.diagnostics.push(
+        self
+          .diag(
+            E0202_TYPE_MISMATCH,
+            format!(
+              "no overload of `{fn_name}` matches first argument type `{}`",
+              self.ty_str(&arg0_ty)
+            ),
+            first_arg.span,
+          )
+          .with_expected(avail.join(" | "))
+          .with_actual(self.ty_str(&arg0_ty))
+          .with_hint(format!(
+            "Available overloads for `{fn_name}`: {}.",
+            sig_summaries(self, cands)
+          )),
+      );
+      return self.err_expr(span);
+    }
+
+    if matched.len() > 1 {
+      self.diagnostics.push(
+        self
+          .diag(
+            E0202_TYPE_MISMATCH,
+            format!(
+              "ambiguous call to overloaded function `{fn_name}` for first argument type `{}`",
+              self.ty_str(&arg0_ty)
+            ),
+            span,
+          )
+          .with_expected("a concrete first-argument type matching a unique overload")
+          .with_actual(self.ty_str(&arg0_ty))
+          .with_hint(format!(
+            "Add an explicit type annotation or qualify the call (e.g. `Type.{fn_name}(...)`). Candidates: {}.",
+            sig_summaries(self, &matched)
+          )),
+      );
+      return self.err_expr(span);
+    }
+
+    let fn_id = matched[0];
+    let sig = self.fn_sigs[fn_id.0].clone();
+    if args.len() != sig.params.len() {
+      self.diagnostics.push(
+        self
+          .diag(
+            E0206_ARITY_MISMATCH,
+            format!(
+              "function `{fn_name}` expects {} argument(s), found {}",
+              sig.params.len(),
+              args.len()
+            ),
+            span,
+          )
+          .with_expected(sig.params.len().to_string())
+          .with_actual(args.len().to_string()),
+      );
+    }
+    for eff in &sig.effects {
+      self.require_effect_with_actual(eff, Some(&sig.effects), fn_name, span);
+    }
+    let mut typed_args = Vec::with_capacity(args.len());
+    typed_args.push(first_arg);
+    for (idx, arg) in args.iter().enumerate().skip(1) {
+      let exp = sig.params.get(idx).map(|(_, t)| t);
+      let ta = self.check_expr(arg, exp);
+      if let Some(exp_ty) = exp {
+        self.expect_ty_match(exp_ty, &ta.ty, ta.span, &format!("argument {} of `{fn_name}`", idx + 1));
+      }
+      typed_args.push(ta);
+    }
+    TypedExpr {
+      kind: TypedExprKind::Call {
+        func: fn_id,
+        args: typed_args,
+      },
+      ty: sig.ret,
+      span,
+    }
+  }
+
+  fn try_check_html_call(&mut self, name: &str, args: &[Expr], span: Span) -> Option<TypedExpr> {
+    let is_tag = matches!(name, "div" | "h1" | "h2" | "p" | "span" | "button" | "a" | "ul" | "li");
+    if !is_tag && name != "text" {
+      return None;
+    }
+    let Some(&html_eid) = self.effect_names.get("Html") else {
+      return None;
+    };
+    let html_def = self.effects[html_eid.0].clone();
+    let find_op = |op_name: &str| html_def.ops.iter().position(|op| op.name == op_name);
+
+    self.require_effect("Html", name, span);
+
+    if name == "text" {
+      if !self.check_arity("text", args, 1, span) {
+        return Some(self.err_expr(span));
+      }
+      let content = self.check_expr(&args[0], Some(&Ty::String));
+      self.expect_ty_match(&Ty::String, &content.ty, content.span, "argument of `text`");
+      let op_idx = find_op("text")?;
+      return Some(TypedExpr {
+        kind: TypedExprKind::EffectOpCall {
+          effect_id: html_eid,
+          effect_name: "Html".to_string(),
+          op_idx,
+          op_name: "text".to_string(),
+          args: vec![content],
+        },
+        ty: Ty::Unit,
+        span,
+      });
+    }
+
+    if !self.check_arity(name, args, 2, span) {
+      return Some(self.err_expr(span));
+    }
+    let Some(&TypeSymbol::Enum(attr_eid)) = self.type_names.get("Attr") else {
+      return Some(self.err_expr(span));
+    };
+    let attr_ty = Ty::Enum(attr_eid);
+
+    // Lower attribute array literals directly to stack-allocated `Array[Attr, N]` (zero heap allocation).
+    let (typed_attrs, is_empty_lit) = if let ExprKind::ArrayLit(elems) = &args[0].kind {
+      let mut typed_elems = Vec::with_capacity(elems.len());
+      for e in elems {
+        let te = self.check_expr(e, Some(&attr_ty));
+        self.expect_ty_match(&attr_ty, &te.ty, te.span, "HTML attribute element");
+        typed_elems.push(te);
+      }
+      let n = typed_elems.len();
+      (
+        TypedExpr {
+          kind: TypedExprKind::ArrayLit {
+            elems: typed_elems,
+            is_vec: false,
+          },
+          ty: Ty::Array(Box::new(attr_ty.clone()), n),
+          span: args[0].span,
+        },
+        n == 0,
+      )
+    } else {
+      let ta = self.check_expr(&args[0], None);
+      let resolved = self.resolve_ty(&ta.ty);
+      if resolved != Ty::Error && resolved.iter_elem_ty().as_ref() != Some(&attr_ty) {
+        self.diagnostics.push(
+          self
+            .diag(
+              E0202_TYPE_MISMATCH,
+              format!(
+                "HTML element `{name}` expects attributes of type `Array[Attr, N]` / `Vec[Attr]`, found `{}`",
+                self.ty_str(&resolved)
+              ),
+              ta.span,
+            )
+            .with_expected("Array[Attr, N] or Vec[Attr]")
+            .with_actual(self.ty_str(&resolved)),
+        );
+      }
+      (ta, false)
+    };
+
+    let ExprKind::Lambda(child_lam) = &args[1].kind else {
+      self.diagnostics.push(
+        self
+          .diag(
+            E0202_TYPE_MISMATCH,
+            format!("HTML element `{name}` expects a zero-arg child lambda `|| {{ ... }}` as second argument"),
+            args[1].span,
+          )
+          .with_expected("`|| { ... }` or `|| expr`"),
+      );
+      return Some(self.err_expr(span));
+    };
+    let typed_children = self.check_lambda(child_lam, vec![], Some(&Ty::Unit), false);
+    self.expect_ty_match(
+      &Ty::Unit,
+      &typed_children.body.ty,
+      typed_children.body.span,
+      &format!("children body of `{name}`"),
+    );
+
+    let open_idx = find_op("open_tag")?;
+    let attr_idx = find_op("attr")?;
+    let close_idx = find_op("close_tag")?;
+
+    let mut stmts = Vec::new();
+    stmts.push(TypedStmt::Expr {
+      expr: TypedExpr {
+        kind: TypedExprKind::EffectOpCall {
+          effect_id: html_eid,
+          effect_name: "Html".to_string(),
+          op_idx: open_idx,
+          op_name: "open_tag".to_string(),
+          args: vec![TypedExpr {
+            kind: TypedExprKind::StringLit(name.to_string()),
+            ty: Ty::String,
+            span,
+          }],
+        },
+        ty: Ty::Unit,
+        span,
+      },
+      span,
+    });
+    if !is_empty_lit {
+      let aname = format!("__html_attr_{}", span.start);
+      let avar = TypedExpr {
+        kind: TypedExprKind::Var(aname.clone()),
+        ty: attr_ty.clone(),
+        span,
+      };
+      let emit_attr = TypedExpr {
+        kind: TypedExprKind::EffectOpCall {
+          effect_id: html_eid,
+          effect_name: "Html".to_string(),
+          op_idx: attr_idx,
+          op_name: "attr".to_string(),
+          args: vec![avar],
+        },
+        ty: Ty::Unit,
+        span,
+      };
+      stmts.push(TypedStmt::Expr {
+        expr: TypedExpr {
+          kind: TypedExprKind::Traversal(TypedTraversal::Each {
+            source: Box::new(typed_attrs),
+            body: TypedLambda {
+              params: vec![(aname, attr_ty)],
+              body: TypedBlock {
+                stmts: vec![],
+                tail: Some(Box::new(emit_attr)),
+                ty: Ty::Unit,
+                span,
+              },
+              span,
+            },
+          }),
+          ty: Ty::Unit,
+          span,
+        },
+        span,
+      });
+    }
+    stmts.extend(typed_children.body.stmts);
+    if let Some(tail) = typed_children.body.tail {
+      stmts.push(TypedStmt::Expr { expr: *tail, span });
+    }
+    let close_call = TypedExpr {
+      kind: TypedExprKind::EffectOpCall {
+        effect_id: html_eid,
+        effect_name: "Html".to_string(),
+        op_idx: close_idx,
+        op_name: "close_tag".to_string(),
+        args: vec![TypedExpr {
+          kind: TypedExprKind::StringLit(name.to_string()),
+          ty: Ty::String,
+          span,
+        }],
+      },
+      ty: Ty::Unit,
+      span,
+    };
+
+    Some(TypedExpr {
+      kind: TypedExprKind::Block(TypedBlock {
+        stmts,
+        tail: Some(Box::new(close_call)),
+        ty: Ty::Unit,
+        span,
+      }),
+      ty: Ty::Unit,
+      span,
+    })
+  }
+
   fn check_option_ctor(&mut self, variant_name: &str, args: &[Expr], expected: Option<&Ty>, span: Span) -> TypedExpr {
     let expected_inner = match expected {
       Some(Ty::Option(inner)) => Some(inner.as_ref()),
@@ -6349,12 +7516,7 @@ impl<'a> TypeChecker<'a> {
 
         if resolved_ty != Ty::Error && !matches!(resolved_ty, Ty::Var(_)) {
           let is_num_param = matches!(&resolved_ty, Ty::TypeParam(_)) && self.satisfies_trait(&resolved_ty, "Numeric");
-          let is_int_op = matches!(op, BinaryOp::Rem);
-          let valid = if is_int_op {
-            resolved_ty.is_integer() || is_num_param
-          } else {
-            resolved_ty.is_numeric() || is_num_param
-          };
+          let valid = resolved_ty.is_numeric() || is_num_param;
           if !valid {
             self.diagnostics.push(
               self
@@ -6363,7 +7525,7 @@ impl<'a> TypeChecker<'a> {
                   format!("cannot apply `{}` to type `{}`", op.symbol(), self.ty_str(&resolved_ty)),
                   span,
                 )
-                .with_expected(if is_int_op { "integer type" } else { "numeric type" })
+                .with_expected("numeric type (`i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `usize`, `f32`, `f64`)")
                 .with_actual(self.ty_str(&resolved_ty)),
             );
           }
@@ -6399,9 +7561,9 @@ impl<'a> TypeChecker<'a> {
           return self.err_expr(span);
         }
 
-        // Primitive fast paths
-        let is_prim_eq = tl.ty.is_numeric() || matches!(tl.ty, Ty::Bool | Ty::Char | Ty::Id(_));
-        let is_prim_ord = tl.ty.is_numeric() || tl.ty == Ty::Char;
+        // Primitive fast paths (floats go through `build_eq_expr` / `build_cmp_expr` for unified total order)
+        let is_prim_eq = tl.ty.is_integer() || matches!(tl.ty, Ty::Bool | Ty::Char | Ty::Id(_));
+        let is_prim_ord = tl.ty.is_integer() || tl.ty == Ty::Char;
 
         if matches!(op, BinaryOp::Eq | BinaryOp::Ne) {
           if is_prim_eq {
@@ -7202,5 +8364,48 @@ fn infer_type_params(template: &Ty, actual: &Ty, map: &mut HashMap<String, Ty>) 
       }
     }
     _ => {}
+  }
+}
+
+fn first_param_overlaps(a: Option<&Ty>, b: Option<&Ty>) -> bool {
+  match (a, b) {
+    (None, None) => true,
+    (Some(x), Some(y)) => types_structurally_overlap(x, y),
+    _ => false,
+  }
+}
+
+fn types_structurally_overlap(a: &Ty, b: &Ty) -> bool {
+  if matches!(a, Ty::TypeParam(_) | Ty::Var(_) | Ty::Error | Ty::Unknown)
+    || matches!(b, Ty::TypeParam(_) | Ty::Var(_) | Ty::Error | Ty::Unknown)
+  {
+    return true;
+  }
+  match (a, b) {
+    (Ty::Struct(x), Ty::Struct(y)) => x == y,
+    (Ty::Enum(x), Ty::Enum(y)) => x == y,
+    (Ty::Vec(x), Ty::Vec(y))
+    | (Ty::Slice(x), Ty::Slice(y))
+    | (Ty::Deque(x), Ty::Deque(y))
+    | (Ty::Set(x), Ty::Set(y))
+    | (Ty::Heap(x), Ty::Heap(y))
+    | (Ty::Arena(x), Ty::Arena(y))
+    | (Ty::Id(x), Ty::Id(y))
+    | (Ty::Grid(x), Ty::Grid(y))
+    | (Ty::NonEmpty(x), Ty::NonEmpty(y))
+    | (Ty::Range(x), Ty::Range(y))
+    | (Ty::RangeFrom(x), Ty::RangeFrom(y))
+    | (Ty::Option(x), Ty::Option(y))
+    | (Ty::Step(x), Ty::Step(y)) => types_structurally_overlap(x, y),
+    (Ty::Array(x, n1), Ty::Array(y, n2)) => n1 == n2 && types_structurally_overlap(x, y),
+    (Ty::Map(k1, v1), Ty::Map(k2, v2))
+    | (Ty::SortedMap(k1, v1), Ty::SortedMap(k2, v2))
+    | (Ty::Result(k1, v1), Ty::Result(k2, v2)) => {
+      types_structurally_overlap(k1, k2) && types_structurally_overlap(v1, v2)
+    }
+    (Ty::Tuple(xs), Ty::Tuple(ys)) => {
+      xs.len() == ys.len() && xs.iter().zip(ys.iter()).all(|(x, y)| types_structurally_overlap(x, y))
+    }
+    _ => a == b,
   }
 }

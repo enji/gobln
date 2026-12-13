@@ -1919,14 +1919,7 @@ impl<'a> Parser<'a> {
           self.diagnostics.push(diag);
           return Err(());
         }
-        let mut args = Vec::new();
-        while !self.at(&TokenKind::RParen) && !self.at(&TokenKind::Eof) {
-          let arg = self.parse_expr()?;
-          args.push(arg);
-          if !self.eat(&TokenKind::Comma) {
-            break;
-          }
-        }
+        let (args, arg_labels) = self.parse_call_args()?;
         let end = self.expect(&TokenKind::RParen)?.span;
         let span = expr.span.merge(end);
         expr = Expr {
@@ -1934,6 +1927,7 @@ impl<'a> Parser<'a> {
             callee: Box::new(expr),
             type_args,
             args,
+            arg_labels,
           },
           span,
         };
@@ -2001,6 +1995,29 @@ impl<'a> Parser<'a> {
       }
     }
     Ok(expr)
+  }
+
+  fn parse_call_args(&mut self) -> Result<(Vec<Expr>, Vec<Option<(String, Span)>>), ()> {
+    let mut args = Vec::new();
+    let mut labels = Vec::new();
+    while !self.at(&TokenKind::RParen) && !self.at(&TokenKind::Eof) {
+      let label = if let TokenKind::LowerIdent(lbl) = self.current().kind.clone()
+        && *self.peek_kind(1) == TokenKind::Colon
+      {
+        let lspan = self.advance().span;
+        self.advance(); // consume `:`
+        Some((lbl, lspan))
+      } else {
+        None
+      };
+      let arg = self.parse_expr()?;
+      args.push(arg);
+      labels.push(label);
+      if !self.eat(&TokenKind::Comma) {
+        break;
+      }
+    }
+    Ok((args, labels))
   }
 
   fn parse_primary(&mut self) -> Result<Expr, ()> {
@@ -2175,6 +2192,7 @@ impl<'a> Parser<'a> {
                 }),
                 type_args: vec![target],
                 args: Vec::new(),
+                arg_labels: Vec::new(),
               },
               span: cur.span.merge(end),
             });
@@ -2203,15 +2221,32 @@ impl<'a> Parser<'a> {
           match next.kind {
             TokenKind::UpperIdent(variant_name) => {
               self.advance();
+              if self.at(&TokenKind::LBrace)
+                && matches!(self.peek_kind(1), TokenKind::LowerIdent(_))
+                && *self.peek_kind(2) == TokenKind::Colon
+              {
+                let bspan = self.current().span;
+                let diag = self
+                  .error(
+                    E0109_FORBIDDEN_CONSTRUCT,
+                    format!("brace variant literal `{name}.{variant_name} {{ ... }}` is forbidden"),
+                    cur.span.merge(bspan),
+                  )
+                  .with_expected(format!("`{name}.{variant_name}(...)`"))
+                  .with_actual(format!("{name}.{variant_name} {{ ... }}"))
+                  .with_hint(format!(
+                    "`{{ ... }}` is reserved for code blocks. Construct `{name}.{variant_name}` with parentheses, e.g. `{name}.{variant_name}(a, b)` or `{name}.{variant_name}(x: a, y: b)`."
+                  ));
+                self.diagnostics.push(diag);
+                return Err(());
+              }
               let mut args = Vec::new();
+              let mut arg_labels = Vec::new();
               let mut end = next.span;
               if self.eat(&TokenKind::LParen) {
-                while !self.at(&TokenKind::RParen) && !self.at(&TokenKind::Eof) {
-                  args.push(self.parse_expr()?);
-                  if !self.eat(&TokenKind::Comma) {
-                    break;
-                  }
-                }
+                let (parsed_args, parsed_labels) = self.parse_call_args()?;
+                args = parsed_args;
+                arg_labels = parsed_labels;
                 end = self.expect(&TokenKind::RParen)?.span;
               }
               Ok(Expr {
@@ -2219,6 +2254,7 @@ impl<'a> Parser<'a> {
                   enum_name: name,
                   variant_name,
                   args,
+                  arg_labels,
                 },
                 span: cur.span.merge(end),
               })
@@ -2247,53 +2283,38 @@ impl<'a> Parser<'a> {
             }
           }
         } else if (name == "Ok" || name == "Err") && self.eat(&TokenKind::LParen) {
-          let mut args = Vec::new();
-          while !self.at(&TokenKind::RParen) && !self.at(&TokenKind::Eof) {
-            args.push(self.parse_expr()?);
-            if !self.eat(&TokenKind::Comma) {
-              break;
-            }
-          }
+          let (args, arg_labels) = self.parse_call_args()?;
           let end = self.expect(&TokenKind::RParen)?.span;
           Ok(Expr {
             kind: ExprKind::EnumCtor {
               enum_name: "Result".to_string(),
               variant_name: name,
               args,
+              arg_labels,
             },
             span: cur.span.merge(end),
           })
         } else if (name == "Continue" || name == "Stop") && self.eat(&TokenKind::LParen) {
-          let mut args = Vec::new();
-          while !self.at(&TokenKind::RParen) && !self.at(&TokenKind::Eof) {
-            args.push(self.parse_expr()?);
-            if !self.eat(&TokenKind::Comma) {
-              break;
-            }
-          }
+          let (args, arg_labels) = self.parse_call_args()?;
           let end = self.expect(&TokenKind::RParen)?.span;
           Ok(Expr {
             kind: ExprKind::EnumCtor {
               enum_name: "Step".to_string(),
               variant_name: name,
               args,
+              arg_labels,
             },
             span: cur.span.merge(end),
           })
         } else if name == "Some" && self.eat(&TokenKind::LParen) {
-          let mut args = Vec::new();
-          while !self.at(&TokenKind::RParen) && !self.at(&TokenKind::Eof) {
-            args.push(self.parse_expr()?);
-            if !self.eat(&TokenKind::Comma) {
-              break;
-            }
-          }
+          let (args, arg_labels) = self.parse_call_args()?;
           let end = self.expect(&TokenKind::RParen)?.span;
           Ok(Expr {
             kind: ExprKind::EnumCtor {
               enum_name: "Option".to_string(),
               variant_name: "Some".to_string(),
               args,
+              arg_labels,
             },
             span: cur.span.merge(end),
           })
@@ -2303,24 +2324,63 @@ impl<'a> Parser<'a> {
               enum_name: "Option".to_string(),
               variant_name: "None".to_string(),
               args: Vec::new(),
+              arg_labels: Vec::new(),
             },
             span: cur.span,
           })
-        } else if self.at(&TokenKind::LParen) {
-          let pspan = self.current().span;
-          let diag = self
-            .error(
-              E0109_FORBIDDEN_CONSTRUCT,
-              format!("type-name constructor `{name}(...)` is forbidden"),
-              cur.span.merge(pspan),
-            )
-            .with_expected("anonymous tuple literal `(...)` in a typed context")
-            .with_actual(format!("{name}(...)"))
-            .with_hint(format!(
-              "Remove `{name}` and construct via bidirectional type inference, e.g. `let x: {name} = (...);` or `retag[{name}]((...))`."
-            ));
-          self.diagnostics.push(diag);
-          Err(())
+        } else if self.at(&TokenKind::LParen) || self.at(&TokenKind::LBracket) {
+          let mut type_args = Vec::new();
+          if self.at(&TokenKind::LBracket) {
+            let lb = self.expect(&TokenKind::LBracket)?.span;
+            if self.at(&TokenKind::RBracket) {
+              let rb = self.advance().span;
+              let diag = self
+                .error(
+                  E0101_UNEXPECTED_TOKEN,
+                  "explicit type argument list `[]` cannot be empty",
+                  lb.merge(rb),
+                )
+                .with_expected("at least one type argument")
+                .with_hint(format!("Either omit `[]` or specify type arguments, e.g. `{name}[i64](...)`."));
+              self.diagnostics.push(diag);
+              return Err(());
+            }
+            while !self.at(&TokenKind::RBracket) && !self.at(&TokenKind::Eof) {
+              type_args.push(self.parse_type_expr()?);
+              if !self.eat(&TokenKind::Comma) {
+                break;
+              }
+            }
+            self.expect(&TokenKind::RBracket)?;
+          }
+          if self.at(&TokenKind::LBrace) {
+            let bspan = self.current().span;
+            let diag = self
+              .error(
+                E0109_FORBIDDEN_CONSTRUCT,
+                format!("brace struct literal `{name} {{ ... }}` is forbidden"),
+                cur.span.merge(bspan),
+              )
+              .with_expected(format!("`{name}(...)` or `{name}(field: val, ...)`"))
+              .with_actual(format!("{name} {{ ... }}"))
+              .with_hint(format!(
+                "`{{ ... }}` is reserved for code blocks. Construct `{name}` with parentheses, e.g. `{name}(a, b)` or `{name}(x: a, y: b)`."
+              ));
+            self.diagnostics.push(diag);
+            return Err(());
+          }
+          self.expect(&TokenKind::LParen)?;
+          let (args, arg_labels) = self.parse_call_args()?;
+          let end = self.expect(&TokenKind::RParen)?.span;
+          Ok(Expr {
+            kind: ExprKind::TypeCtor {
+              type_name: name,
+              type_args,
+              args,
+              arg_labels,
+            },
+            span: cur.span.merge(end),
+          })
         } else if self.at(&TokenKind::LBrace) {
           let bspan = self.current().span;
           let diag = self
@@ -2329,10 +2389,10 @@ impl<'a> Parser<'a> {
               format!("brace struct literal `{name} {{ ... }}` is forbidden"),
               cur.span.merge(bspan),
             )
-            .with_expected("anonymous tuple literal `(...)` in a typed context")
+            .with_expected(format!("`{name}(...)` or `{name}(field: val, ...)`"))
             .with_actual(format!("{name} {{ ... }}"))
             .with_hint(format!(
-              "`{{ ... }}` is reserved for code blocks. Construct `{name}` with a tuple literal, e.g. `let x: {name} = (a, b);`."
+              "`{{ ... }}` is reserved for code blocks. Construct `{name}` with parentheses, e.g. `{name}(a, b)` or `{name}(x: a, y: b)`."
             ));
           self.diagnostics.push(diag);
           Err(())
@@ -2372,6 +2432,24 @@ impl<'a> Parser<'a> {
             kind: ExprKind::UnitLit,
             span: cur.span.merge(end),
           });
+        }
+        if let TokenKind::LowerIdent(lbl) = self.current().kind.clone()
+          && *self.peek_kind(1) == TokenKind::Colon
+        {
+          let lspan = self.current().span;
+          let diag = self
+            .error(
+              E0109_FORBIDDEN_CONSTRUCT,
+              format!("anonymous named tuple `({lbl}: ...)` is forbidden in gobln"),
+              cur.span.merge(lspan),
+            )
+            .with_expected("positional tuple `(a, b)` or nominal constructor `Type(field: val, ...)`")
+            .with_actual(format!("({lbl}: ...)"))
+            .with_hint(
+              "Use a nominal `type` constructor such as `Point(x: 1, y: 2)` or an unlabeled positional tuple `(1, 2)`.",
+            );
+          self.diagnostics.push(diag);
+          return Err(());
         }
         let first = self.parse_expr()?;
         if self.eat(&TokenKind::Comma) {

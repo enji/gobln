@@ -9,7 +9,7 @@
 - `std.async`: `Async`
 - `std.error`: `Error`, `and_then`, `get_or`, `get_or_else`
 - `std.io`: `Clock`, `Console`, `DirEntry`, `Fs`, `Io`, `IoError`, `file_name`, `path`
-- `std.iter`: `all`, `any`, `collect`, `converge`, `count`, `drop`, `drop_while`, `each`, `eachb`, `event_loop`, `filter`, `filter_map`, `find`, `fold`, `foldb`, `is_empty`, `len`, `map`, `max`, `min`, `product`, `rev`, `saturating_sub`, `scan`, `scanb`, `skip_while`, `sum`, `take`, `take_while`, `windows`, `zip_with_index`
+- `std.iter`: `Ordering`, `all`, `any`, `collect`, `converge`, `count`, `drop`, `drop_while`, `each`, `eachb`, `event_loop`, `filter`, `filter_map`, `find`, `fold`, `foldb`, `is_empty`, `len`, `map`, `max`, `min`, `product`, `rev`, `saturating_sub`, `scan`, `scanb`, `skip_while`, `sum`, `take`, `take_while`, `windows`, `zip_with_index`
 - `std.shell`: `Shell`
 - `std.string`: `to_string`
 - `std.system`: `System`
@@ -63,6 +63,33 @@ Safe C ABI FFI primitives isolated under `with(Ffi)`.
 
 _No documented declarations._
 
+## `std.float`
+
+Explicit IEEE 754 floating-point helpers (`Float.is_nan`, `Float.is_finite`, `Float.ieee_eq`).
+
+_No documented declarations._
+
+## `std.html`
+
+Macro-free HTML DSL effect, typed `enum Attr` attributes, and element builders.
+
+- `enum Attr { Id(String), Class(String), Style(String), Href(String), Disabled(bool), Data(key: String, value: String), OnClick(fn() -> () with(Html)), OnInput(fn(String) -> () with(Html)) }` — Typed HTML element attribute passed via stack-allocated `Array[Attr, N]`.
+- `effect Html` — HTML rendering effect for building markup trees without macros or JSX.
+  - `Html.open_tag(tag: String)` — Opens an HTML element tag.
+  - `Html.attr(a: Attr)` — Emits a typed attribute on the currently open HTML element.
+  - `Html.close_tag(tag: String)` — Closes an HTML element tag.
+  - `Html.text(content: String)` — Emits plain text content.
+- `fn div[C](attrs: C, children: fn() -> () with(Html)) with(Html)` — Renders an HTML `<div>` element with typed attributes and child body.
+- `fn h1[C](attrs: C, children: fn() -> () with(Html)) with(Html)` — Renders an HTML `<h1>` heading element with typed attributes and child body.
+- `fn h2[C](attrs: C, children: fn() -> () with(Html)) with(Html)` — Renders an HTML `<h2>` heading element with typed attributes and child body.
+- `fn p[C](attrs: C, children: fn() -> () with(Html)) with(Html)` — Renders an HTML `<p>` paragraph element with typed attributes and child body.
+- `fn span[C](attrs: C, children: fn() -> () with(Html)) with(Html)` — Renders an HTML `<span>` inline element with typed attributes and child body.
+- `fn button[C](attrs: C, children: fn() -> () with(Html)) with(Html)` — Renders an HTML `<button>` element with typed attributes and child body.
+- `fn a[C](attrs: C, children: fn() -> () with(Html)) with(Html)` — Renders an HTML `<a>` anchor element with typed attributes and child body.
+- `fn ul[C](attrs: C, children: fn() -> () with(Html)) with(Html)` — Renders an HTML `<ul>` list element with typed attributes and child body.
+- `fn li[C](attrs: C, children: fn() -> () with(Html)) with(Html)` — Renders an HTML `<li>` list item element with typed attributes and child body.
+- `fn text(content: String) with(Html)` — Emits escaped plain text content inside an `Html` block.
+
 ## `std.io`
 
 Direct-style I/O effects backed by WASI Preview 1 and native runtime bindings.
@@ -100,6 +127,7 @@ Direct-style I/O effects backed by WASI Preview 1 and native runtime bindings.
 
 Bounded collection traversals, fusible pipeline transformers, and loop primitives.
 
+- `enum Ordering derive(Eq, Ord, Hash, Show) { Less, Equal, Greater }` *(prelude)* — Result of a total-order comparison (`Ord.cmp`).
 - `fn len[C](xs: C) -> usize` *(prelude)* — Returns the number of elements in `xs`.
 - `fn is_empty[C](xs: C) -> bool` *(prelude)* — Returns `true` if `xs` contains zero elements.
 - `fn saturating_sub[T: Numeric](a: T, b: T) -> T` *(prelude)* — Computes `a - b`, saturating at the numeric lower bound instead of trapping.

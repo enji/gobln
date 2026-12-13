@@ -7,7 +7,7 @@ Concise reference for writing valid `.gob` code.
 - Signed integers: `i32`, `i64` (default unsuffixed integer literal; e.g., `42`, `1_000`, `0xFF`, `0b1010`, `7i32`).
 - Unsigned integers: `u8`, `u16`, `u32`, `u64`, `usize` (e.g., `0u8`, `10u32`, `42usize`). Unsuffixed literals unify contextually when an unsigned type is expected (e.g., `xs[0]`, `0..len(xs)`).
 - ASCII byte literals: `b'...'` (`0x00`–`0x7F`, plus escapes `b'\n'`, `b'\r'`, `b'\t'`, `b'\\'`, `b'\''`, `b'\0'`, `b'\xNN'`) strictly have type `u8`. Non-ASCII byte literals (e.g. `b'あ'`) are compile errors. Use `b - b'0'` on `u8` bytes (arithmetic on `char` like `'9' - '0'` is disallowed).
-- Floating-point: `f32`, `f64` (digits required on both sides of `.`: `0.0`, `0.5`, `1.25f32`).
+- Floating-point: `f32`, `f64` (digits required on both sides of `.`: `0.0`, `0.5`, `1.25f32`). `f32`/`f64` implement unified total-order `Eq`, `Ord` (`Ord.cmp -> Ordering`), and `Hash` (`-0.0 == +0.0`, `-Inf < finite < +Inf < NaN`, single canonical `NaN` class across `==`, `<`, `Map`, `Set`, and `SortedMap`); use `std.float` (`Float.is_nan`, `Float.is_finite`, `Float.ieee_eq`) for raw IEEE 754 semantics. `Numeric` includes `+`, `-`, `*`, `/`, `%`, `sum`, and `product`.
 - Other primitives: `bool` (`true`, `false`), `char` (`'a'`, `'\n'`), `String`, `()` (unit).
 - Conversions (implicit conversions are forbidden):
   - Primitive numeric casts use `as`: `(x as usize)`, `(n as i64)`.
@@ -25,13 +25,15 @@ Concise reference for writing valid `.gob` code.
 - `Slice[T]` is an immutable RC-backed view over a `Vec[T]` buffer (`Vec.slice(xs, start, end)`, `Slice.slice(s, start, end)`, `Slice.to_vec(s)`, `len(s)`, `s[i]`, and all traversal primitives). Mutating the original `Vec[T]` while a `Slice[T]` is live automatically triggers Copy-on-Write, leaving the slice unchanged.
 - **Nominal records (`type`):** Gobln has no `struct` keyword. Define records as named tuples with optional defaults, optional `derive(...)`, and mandatory trailing `;`:
   - `type Point = (x: i64, y: i64) derive(Eq, Ord, Hash, Show);`
-  - Construct via expected type using positional tuple syntax (never `Point(1, 2)` or `(x: 1, y: 2)`): `let p: Point = (1, 2);`
-  - Single-element tuples require a trailing comma in bindings and expressions: `let err: ParseErr = ("missing",);`.
-  - **Single-arg variant shorthand:** When constructing a single-argument `enum` variant whose expected payload is a single-field nominal record, the inner tuple parentheses and trailing comma may be omitted: `Err("invalid")` desugars to `Err(("invalid",))`.
-- **Closed built-in traits & type-directed static dispatch (no `trait` or `impl`):**
+  - Construct via positional constructor `Point(1, 2)` (`ParseErr("invalid")`, `Pair[i64, String](1, "a")`), declaration-order named constructor `Point(x: 1, y: 2)` (with optional default omission `OptSpec(help: "version")`), or expected-type anonymous tuple `let p: Point = (1, 2);`.
+  - Anonymous named tuples `(x: 1, y: 2)`, brace literals `Point { x: 1, y: 2 }`, out-of-order named fields `Point(y: 2, x: 1)`, and labeled args on regular functions / unnamed `enum` variants (`Err(err: "...")`) are forbidden. Named-field `enum` variants accept both positional `Command.Move(1, 2)` and declaration-order named `Command.Move(x: 1, y: 2)`.
+  - Single-element anonymous tuples require a trailing comma: `let err: ParseErr = ("missing",);` (or use `ParseErr("missing")`).
+  - **Single-arg variant shorthand:** When constructing a single-argument `enum` variant whose expected payload is a single-field nominal record, the inner constructor/tuple may be omitted: `Err("invalid")` desugars to `Err(("invalid",))`.
+- **Closed built-in traits & first-argument type-directed static dispatch (no `trait` or `impl`):**
   - User-defined `trait` declarations and `impl` blocks do not exist (`E0109_FORBIDDEN_CONSTRUCT`).
-  - Only the closed built-in traits `Eq`, `Ord`, `Hash`, `Show`, and `Numeric` exist (plus derive-only markers `derive(Discriminant)` on `enum` and `derive(CRepr)` on `type`). Use `derive(Eq, Ord, Hash, Show)` on nominal `type`/`enum` definitions, bound generics with `[T: Eq + Show]`, and express custom domain operations via module-qualified functions and `|>` pipelines.
-  - Polymorphic prelude operations (`get_or`, `get_or_else`, `and_then`, `len`, `is_empty`, `to_string`, `collect`, and traversals) dispatch statically at compile time from argument/receiver types with zero runtime dictionary allocation.
+  - Only the closed built-in traits `Eq`, `Ord`, `Hash`, `Show`, and `Numeric` exist (plus derive-only markers `derive(Discriminant)` on `enum` and `derive(CRepr)` on `type`). Use `derive(Eq, Ord, Hash, Show)` on nominal `type`/`enum` definitions, bound generics with `[T: Eq + Show]`, and express custom domain operations via functions and `|>` pipelines.
+  - Polymorphic prelude operations (`get_or`, `get_or_else`, `and_then`, `len`, `is_empty`, `to_string`, `collect`, traversals) AND same-named user/imported functions with distinct first-parameter types (e.g., `use math.vec3.{Vec3, scale, add}; use math.vec2.{Vec2, scale, add};` in `b |> scale(s) |> add(a)`) dispatch statically at compile time with zero runtime dictionary allocation.
+- **HTML DSL (`std.html`):** Uses `effect Html`, `enum Attr` (`Id`, `Class`, `Style`, `Href`, `Disabled`, `Data`, `OnClick`, `OnInput`), and stack-allocated attribute array literals: `div([Class("card"), Data("id", "1")], || h2([], || text(title)))`.
 - Sum types (`enum`) use tuple variants only (no `{ ... }` variants):
   - `enum Shape { Circle(f64), Rect(w: f64, h: f64), Empty }`
   - Match arms use `->` and must be exhaustive.

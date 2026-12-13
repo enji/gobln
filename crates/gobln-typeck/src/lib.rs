@@ -78,8 +78,9 @@ mod tests {
     let typed = check_program("test.gob", src, &ast).expect("typeck ok");
     // 3 user functions + 2 embedded `std.collections` functions + 7 derived trait impl fns
     // + 2 prelude `Error` derives + 4 prelude `IoError`/`DirEntry` derives + 2 prelude `path`/`file_name` fns
+    // + 4 prelude `Ordering` derives
     // (all unused functions are pruned later by IR Reachability DCE)
-    assert_eq!(typed.functions.len(), 20);
+    assert_eq!(typed.functions.len(), 24);
     assert!(typed.functions.iter().any(|f| f.name == "eval"));
   }
 
