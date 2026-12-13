@@ -301,7 +301,7 @@ fn term_successors(term: &Terminator) -> Vec<BlockId> {
       out.push(*default);
       out
     }
-    Terminator::Return { .. } | Terminator::Trap { .. } => Vec::new(),
+    Terminator::Return { .. } | Terminator::Trap { .. } | Terminator::Unreachable => Vec::new(),
   }
 }
 
@@ -310,7 +310,9 @@ fn term_uses(term: &Terminator) -> Vec<LocalId> {
     Terminator::Branch { cond, .. } => vec![*cond],
     Terminator::Switch { scrutinee, .. } => vec![*scrutinee],
     Terminator::Return { value: Some(v) } => vec![*v],
-    Terminator::Jump { .. } | Terminator::Return { value: None } | Terminator::Trap { .. } => Vec::new(),
+    Terminator::Jump { .. } | Terminator::Return { value: None } | Terminator::Trap { .. } | Terminator::Unreachable => {
+      Vec::new()
+    }
   }
 }
 

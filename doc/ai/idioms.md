@@ -380,3 +380,31 @@ fn main() with(Console) {
   Console.println("g={g} inv={inv} pw={pw} rt={rt} c={c} bits={bits} cap={cap} h={h} r={r} s={s}");
 }
 ```
+
+## 13. Bottom Type (`!`) and `std.sys` Host Process Interface
+
+Use `Sys.exit(code: i32) -> !` to diverge cleanly in `if`/`match` branches without dummy placeholder values, read CLI arguments / environment variables / working directory under `with(Sys)`, and query `Sys.os()` / `Sys.arch()` purely:
+
+```gobln
+use std.sys.Sys;
+
+fn target_triple() -> String {
+  "{Sys.os()}-{Sys.arch()}"
+}
+
+fn require_arg(argv: Vec[String], idx: usize) -> String with(Sys) {
+  if idx < len(argv) {
+    argv[idx]
+  } else {
+    Sys.exit(2i32)
+  }
+}
+
+fn main() with(Console, Sys) {
+  let argv = Sys.args();
+  let prog = if len(argv) > 0usize { require_arg(argv, 0usize) } else { "gob" };
+  let mode = Sys.env("GOBLN_MODE") |> get_or("default");
+  let dir = Sys.cwd() |> get_or(".");
+  Console.println("prog={prog} mode={mode} dir={dir} target={target_triple()}");
+}
+```

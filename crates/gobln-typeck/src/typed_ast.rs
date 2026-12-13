@@ -247,6 +247,13 @@ pub enum IntrinsicOp {
   MathCos,
   MathTan,
   MathAtan2,
+  // System & host intrinsics (`std.sys`)
+  SysArgs,
+  SysEnv,
+  SysExit,
+  SysCwd,
+  SysOs,
+  SysArch,
 }
 
 #[derive(Debug, Clone)]

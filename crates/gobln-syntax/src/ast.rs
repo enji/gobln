@@ -234,6 +234,7 @@ impl TypeExpr {
   pub fn display_raw(&self) -> String {
     match &self.kind {
       TypeExprKind::Unit => "()".to_string(),
+      TypeExprKind::Never => "!".to_string(),
       TypeExprKind::Prim(p) => p.as_str().to_string(),
       TypeExprKind::ConstInt(n) => n.to_string(),
       TypeExprKind::Named { name, args } => {
@@ -265,6 +266,8 @@ impl TypeExpr {
 #[derive(Debug, Clone, PartialEq)]
 pub enum TypeExprKind {
   Unit,
+  /// Bottom / uninhabited diverging type `!`.
+  Never,
   Prim(PrimType),
   ConstInt(usize),
   Named {

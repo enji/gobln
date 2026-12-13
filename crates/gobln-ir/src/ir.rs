@@ -1153,6 +1153,11 @@ pub enum HostOp {
   ClockSleepMs,
   ShellRun,
   SystemExit,
+  SysArgs,
+  SysEnv,
+  SysCwd,
+  SysOs,
+  SysArch,
   AsyncYield,
 }
 
@@ -1186,6 +1191,8 @@ pub enum Terminator {
     reason: Option<String>,
     loc: Option<SourceLocId>,
   },
+  /// Diverging control-flow point following an expression of bottom type `!`.
+  Unreachable,
 }
 
 #[derive(Debug, Clone)]

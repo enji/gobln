@@ -292,6 +292,10 @@ declare i64 @gob_clock_monotonic_ns()
 declare void @gob_clock_sleep_ms(i64)
 declare void @gob_shell_run(ptr readonly, ptr readonly, ptr, ptr, ptr)
 declare void @gob_system_exit(i32) noreturn
+declare void @gob_sys_init_args(i32, ptr)
+declare ptr @gob_sys_args()
+declare i32 @gob_sys_env(ptr readonly, ptr)
+declare i32 @gob_sys_cwd(ptr)
 declare void @gob_async_yield()
 declare void @gob_async_all(i64, i64, ptr, ptr)
 declare i64 @gob_async_race(i64, i64)
@@ -381,6 +385,8 @@ declare double @llvm.fabs.f64(double)
     self.emit_static_string_global("@.str.true", "true");
     self.emit_static_string_global("@.str.false", "false");
     self.emit_static_string_global("@.str.unit", "()");
+    self.emit_static_string_global("@.str.sys_os", std::env::consts::OS);
+    self.emit_static_string_global("@.str.sys_arch", std::env::consts::ARCH);
     self.out.push('\n');
   }
 
@@ -3282,6 +3288,72 @@ declare double @llvm.fabs.f64(double)
         let code = self.load_local(ir_fn, args[0]);
         let _ = writeln!(self.out, "  call void @gob_system_exit(i32 {code})");
       }
+      HostOp::SysArgs => {
+        let t = self.tmp();
+        let _ = writeln!(self.out, "  {t} = call ptr @gob_sys_args()");
+        if let Some(d) = dst {
+          self.store_local(ir_fn, d, &t);
+        }
+      }
+      HostOp::SysEnv => {
+        let key = self.load_local(ir_fn, args[0]);
+        let ov = self.tmp();
+        let _ = writeln!(self.out, "  {ov} = alloca ptr, align 8");
+        let _ = writeln!(self.out, "  store ptr null, ptr {ov}");
+        let has = self.tmp();
+        let _ = writeln!(self.out, "  {has} = call i32 @gob_sys_env(ptr {key}, ptr {ov})");
+        let eid = aux_enum_id.expect("Option[String] enum");
+        let sz = self.layouts.enums[eid.0 as usize].max_size;
+        let ep = self.tmp();
+        let _ = writeln!(self.out, "  {ep} = call ptr @gob_alloc(i64 {sz})");
+        let _ = writeln!(self.out, "  store i64 1, ptr {ep}");
+        let tag64 = self.tmp();
+        let _ = writeln!(self.out, "  {tag64} = zext i32 {has} to i64");
+        let tp = self.tmp();
+        let _ = writeln!(self.out, "  {tp} = getelementptr i8, ptr {ep}, i64 8");
+        let _ = writeln!(self.out, "  store i64 {tag64}, ptr {tp}");
+        let vptr = self.tmp();
+        let _ = writeln!(self.out, "  {vptr} = load ptr, ptr {ov}");
+        self.store_mem_at(&ep, NATIVE_HDR_SIZE, IrType::StringPtr, &vptr);
+        if let Some(d) = dst {
+          self.store_local(ir_fn, d, &ep);
+        }
+      }
+      HostOp::SysCwd => {
+        let os = self.tmp();
+        let _ = writeln!(self.out, "  {os} = alloca ptr, align 8");
+        let _ = writeln!(self.out, "  store ptr null, ptr {os}");
+        let ok = self.tmp();
+        let _ = writeln!(self.out, "  {ok} = call i32 @gob_sys_cwd(ptr {os})");
+        let tag = self.tmp();
+        let _ = writeln!(self.out, "  {tag} = xor i32 {ok}, 1");
+        let eid = aux_enum_id.expect("Result[String, String] enum");
+        let sz = self.layouts.enums[eid.0 as usize].max_size;
+        let ep = self.tmp();
+        let _ = writeln!(self.out, "  {ep} = call ptr @gob_alloc(i64 {sz})");
+        let _ = writeln!(self.out, "  store i64 1, ptr {ep}");
+        let tag64 = self.tmp();
+        let _ = writeln!(self.out, "  {tag64} = zext i32 {tag} to i64");
+        let tp = self.tmp();
+        let _ = writeln!(self.out, "  {tp} = getelementptr i8, ptr {ep}, i64 8");
+        let _ = writeln!(self.out, "  store i64 {tag64}, ptr {tp}");
+        let sptr = self.tmp();
+        let _ = writeln!(self.out, "  {sptr} = load ptr, ptr {os}");
+        self.store_mem_at(&ep, NATIVE_HDR_SIZE, IrType::StringPtr, &sptr);
+        if let Some(d) = dst {
+          self.store_local(ir_fn, d, &ep);
+        }
+      }
+      HostOp::SysOs => {
+        if let Some(d) = dst {
+          self.store_local(ir_fn, d, "@.str.sys_os");
+        }
+      }
+      HostOp::SysArch => {
+        if let Some(d) = dst {
+          self.store_local(ir_fn, d, "@.str.sys_arch");
+        }
+      }
       HostOp::AsyncYield => {
         self.out.push_str("  call void @gob_async_yield()\n");
       }
@@ -3324,6 +3396,9 @@ declare double @llvm.fabs.f64(double)
       }
       Terminator::Trap { .. } => {
         self.out.push_str("  call void @llvm.trap()\n  unreachable\n");
+      }
+      Terminator::Unreachable => {
+        self.out.push_str("  unreachable\n");
       }
     }
   }
@@ -3457,6 +3532,7 @@ declare double @llvm.fabs.f64(double)
     match self.mode {
       EmitMode::Executable => {
         self.out.push_str("define i32 @main(i32 %argc, ptr %argv) {\nentry:\n");
+        self.out.push_str("  call void @gob_sys_init_args(i32 %argc, ptr %argv)\n");
         if let Some(entry_id) = self.ir.entry_func {
           let ret_ty = self.ir.functions[entry_id.0 as usize].ret_type;
           let sym = self.fn_sym(entry_id);
@@ -3505,6 +3581,7 @@ declare double @llvm.fabs.f64(double)
       }
       EmitMode::TestRunner => {
         self.out.push_str("define i32 @main(i32 %argc, ptr %argv) {\nentry:\n");
+        self.out.push_str("  call void @gob_sys_init_args(i32 %argc, ptr %argv)\n");
         self.out.push_str("  %has_arg = icmp sgt i32 %argc, 1\n");
         self.out.push_str("  br i1 %has_arg, label %run_one, label %run_all\n");
         self.out.push_str("run_one:\n");
@@ -3559,7 +3636,7 @@ fn find_stack_promotable_allocs(ir_fn: &IrFunction, layouts: &NativeLayouts) -> 
         }
         add(default.0);
       }
-      Terminator::Return { .. } | Terminator::Trap { .. } => {}
+      Terminator::Return { .. } | Terminator::Trap { .. } | Terminator::Unreachable => {}
     }
   }
 

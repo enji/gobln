@@ -180,7 +180,7 @@ impl ModuleLowerer {
   fn extract_dict_effects(effects: &[String]) -> Vec<String> {
     let mut out: Vec<String> = effects
       .iter()
-      .filter(|e| !e.starts_with("Failed[") && *e != "Diverge" && *e != "Ffi")
+      .filter(|e| !e.starts_with("Failed[") && *e != "Diverge" && *e != "Ffi" && *e != "Sys")
       .cloned()
       .collect();
     out.sort();
@@ -199,7 +199,7 @@ impl ModuleLowerer {
 
   fn lower_ty(&mut self, ty: &Ty) -> IrType {
     match ty {
-      Ty::Unit | Ty::Error | Ty::Unknown | Ty::Var(_) => IrType::Unit,
+      Ty::Unit | Ty::Never | Ty::Error | Ty::Unknown | Ty::Var(_) => IrType::Unit,
       Ty::I32 | Ty::Char => IrType::I32,
       Ty::I64 | Ty::Id(_) => IrType::I64,
       Ty::U8 => IrType::U8,
@@ -1445,34 +1445,36 @@ impl ModuleLowerer {
 
     let body_val = fb.lower_block(&f.body);
 
-    // 3. Postcondition contract checks (`ensures`) on the normal return path (`result` bound to `body_val`).
-    if !f.ensures.is_empty() {
-      fb.push_scope();
-      if let Some(rv) = body_val {
-        fb.bind_var("result".to_string(), rv);
+    if !fb.cur_block_terminated() {
+      // 3. Postcondition contract checks (`ensures`) on the normal return path (`result` bound to `body_val`).
+      if !f.ensures.is_empty() {
+        fb.push_scope();
+        if let Some(rv) = body_val {
+          fb.bind_var("result".to_string(), rv);
+        }
+        fb.lower_contracts(&f.ensures);
+        fb.pop_scope();
       }
-      fb.lower_contracts(&f.ensures);
-      fb.pop_scope();
-    }
 
-    // 4. Return normal value (wrapped in `Ok` if function has `Failed[...]`).
-    if let Some((fail_eid, fail_ir_ty)) = meta.fail_enum {
-      let wrapped = fb.new_local(fail_ir_ty);
-      let payloads = if ok_ret_type == IrType::Unit {
-        Vec::new()
+      // 4. Return normal value (wrapped in `Ok` if function has `Failed[...]`).
+      if let Some((fail_eid, fail_ir_ty)) = meta.fail_enum {
+        let wrapped = fb.new_local(fail_ir_ty);
+        let payloads = if ok_ret_type == IrType::Unit {
+          Vec::new()
+        } else {
+          vec![body_val.unwrap_or_else(|| fb.new_local(ok_ret_type))]
+        };
+        fb.emit(IrInst::EnumNew {
+          dst: wrapped,
+          enum_id: fail_eid,
+          tag: RESULT_TAG_OK,
+          payloads,
+        });
+        fb.terminate(Terminator::Return { value: Some(wrapped) });
       } else {
-        vec![body_val.unwrap_or_else(|| fb.new_local(ok_ret_type))]
-      };
-      fb.emit(IrInst::EnumNew {
-        dst: wrapped,
-        enum_id: fail_eid,
-        tag: RESULT_TAG_OK,
-        payloads,
-      });
-      fb.terminate(Terminator::Return { value: Some(wrapped) });
-    } else {
-      let ret_val = if ir_ret_type == IrType::Unit { None } else { body_val };
-      fb.terminate(Terminator::Return { value: ret_val });
+        let ret_val = if ir_ret_type == IrType::Unit { None } else { body_val };
+        fb.terminate(Terminator::Return { value: ret_val });
+      }
     }
 
     IrFunction {
@@ -2210,6 +2212,10 @@ impl<'m> FnBuilder<'m> {
     self.blocks[self.cur_bb.0 as usize].term = term;
   }
 
+  fn cur_block_terminated(&self) -> bool {
+    matches!(self.blocks[self.cur_bb.0 as usize].term, Terminator::Unreachable)
+  }
+
   fn terminate_trap(&mut self, reason: &str) {
     self.terminate(Terminator::Trap {
       reason: Some(reason.to_string()),
@@ -2321,9 +2327,16 @@ impl<'m> FnBuilder<'m> {
   fn lower_block(&mut self, block: &TypedBlock) -> Option<LocalId> {
     self.push_scope();
     for stmt in &block.stmts {
+      if self.cur_block_terminated() {
+        break;
+      }
       self.lower_stmt(stmt);
     }
-    let result = block.tail.as_ref().and_then(|e| self.lower_expr(e));
+    let result = if self.cur_block_terminated() {
+      None
+    } else {
+      block.tail.as_ref().and_then(|e| self.lower_expr(e))
+    };
     self.pop_scope();
     result
   }
@@ -3669,6 +3682,10 @@ impl<'m> FnBuilder<'m> {
           arg_tys,
           ret_ty: ir_ty,
         });
+        if expr.ty == Ty::Never {
+          self.terminate(Terminator::Unreachable);
+          return None;
+        }
         dst
       }
       TypedExprKind::Handle {
@@ -4418,11 +4435,20 @@ impl<'m> FnBuilder<'m> {
       TypedExprKind::Call { func, args } => {
         let mut arg_locals = Vec::with_capacity(args.len());
         for a in args {
-          if let Some(l) = self.lower_expr(a) {
+          let v = self.lower_expr(a);
+          if self.cur_block_terminated() {
+            return None;
+          }
+          if let Some(l) = v {
             arg_locals.push(l);
           }
         }
-        self.lower_call_with_effects(FuncId(func.0 as u32), arg_locals, ir_ty)
+        let res = self.lower_call_with_effects(FuncId(func.0 as u32), arg_locals, ir_ty);
+        if expr.ty == Ty::Never && !self.cur_block_terminated() {
+          self.terminate(Terminator::Unreachable);
+          return None;
+        }
+        res
       }
       TypedExprKind::TraitMethodCall { func, args, .. } => {
         let mut arg_locals = Vec::with_capacity(args.len());
@@ -4470,7 +4496,14 @@ impl<'m> FnBuilder<'m> {
         });
         dst
       }
-      TypedExprKind::IntrinsicCall { op, args } => self.lower_intrinsic(*op, args, &expr.ty, ir_ty),
+      TypedExprKind::IntrinsicCall { op, args } => {
+        let res = self.lower_intrinsic(*op, args, &expr.ty, ir_ty);
+        if expr.ty == Ty::Never && !self.cur_block_terminated() {
+          self.terminate(Terminator::Unreachable);
+          return None;
+        }
+        res
+      }
       TypedExprKind::Traversal(trav) => self.lower_traversal(expr, trav, &expr.ty, ir_ty),
       TypedExprKind::FieldAccess {
         base,
@@ -4535,7 +4568,9 @@ impl<'m> FnBuilder<'m> {
         then_branch,
         else_branch,
       } => {
-        let cond_val = self.lower_expr(cond).expect("if condition");
+        let Some(cond_val) = self.lower_expr(cond) else {
+          return None;
+        };
         let then_bb = self.new_block();
         let else_bb = self.new_block();
         let join_bb = self.new_block();
@@ -4548,25 +4583,45 @@ impl<'m> FnBuilder<'m> {
         });
 
         self.cur_bb = then_bb;
-        if let (Some(d), Some(v)) = (dst, self.lower_block(then_branch)) {
-          self.emit(IrInst::Copy { dst: d, src: v });
+        let then_val = self.lower_block(then_branch);
+        let then_live = !self.cur_block_terminated();
+        if then_live {
+          if let (Some(d), Some(v)) = (dst, then_val) {
+            self.emit(IrInst::Copy { dst: d, src: v });
+          }
+          self.terminate(Terminator::Jump { target: join_bb });
         }
-        self.terminate(Terminator::Jump { target: join_bb });
 
         self.cur_bb = else_bb;
-        if let (Some(d), Some(v)) = (dst, self.lower_expr(else_branch)) {
-          self.emit(IrInst::Copy { dst: d, src: v });
+        let else_val = self.lower_expr(else_branch);
+        let else_live = !self.cur_block_terminated();
+        if else_live {
+          if let (Some(d), Some(v)) = (dst, else_val) {
+            self.emit(IrInst::Copy { dst: d, src: v });
+          }
+          self.terminate(Terminator::Jump { target: join_bb });
         }
-        self.terminate(Terminator::Jump { target: join_bb });
 
         self.cur_bb = join_bb;
-        dst
+        if !then_live && !else_live {
+          self.terminate(Terminator::Unreachable);
+          None
+        } else {
+          dst
+        }
       }
       TypedExprKind::Match { scrutinee, arms } => {
         let scrut_ty = self.module.lower_ty(&scrutinee.ty);
         let scrut_val = self.lower_expr(scrutinee);
+        if self.cur_block_terminated() || arms.is_empty() {
+          if !self.cur_block_terminated() {
+            self.terminate(Terminator::Unreachable);
+          }
+          return None;
+        }
         let dst = if ir_ty == IrType::Unit { None } else { Some(self.new_local(ir_ty)) };
         let join_bb = self.new_block();
+        let mut any_live = false;
 
         for arm in arms {
           let body_bb = self.new_block();
@@ -4576,10 +4631,14 @@ impl<'m> FnBuilder<'m> {
           self.lower_pattern_test(&arm.pattern, scrut_val, scrut_ty, body_bb, next_arm_bb);
 
           self.cur_bb = body_bb;
-          if let (Some(d), Some(v)) = (dst, self.lower_expr(&arm.body)) {
-            self.emit(IrInst::Copy { dst: d, src: v });
+          let arm_val = self.lower_expr(&arm.body);
+          if !self.cur_block_terminated() {
+            any_live = true;
+            if let (Some(d), Some(v)) = (dst, arm_val) {
+              self.emit(IrInst::Copy { dst: d, src: v });
+            }
+            self.terminate(Terminator::Jump { target: join_bb });
           }
-          self.terminate(Terminator::Jump { target: join_bb });
           self.pop_scope();
 
           self.cur_bb = next_arm_bb;
@@ -4587,7 +4646,12 @@ impl<'m> FnBuilder<'m> {
 
         self.terminate_trap("unreachable match branch");
         self.cur_bb = join_bb;
-        dst
+        if !any_live {
+          self.terminate(Terminator::Unreachable);
+          None
+        } else {
+          dst
+        }
       }
       TypedExprKind::Block(b) => self.lower_block(b),
     }
@@ -5858,6 +5922,76 @@ impl<'m> FnBuilder<'m> {
         };
         let dst = self.new_local(IrType::F64);
         self.emit(IrInst::MathF64Binary { dst, op: mop, lhs, rhs });
+        Some(dst)
+      }
+      IntrinsicOp::SysArgs => {
+        let dst = self.new_local(IrType::VecPtr);
+        self.emit(IrInst::HostCall {
+          dst: Some(dst),
+          op: HostOp::SysArgs,
+          args: Vec::new(),
+          aux_enum_id: None,
+          aux_struct_id: None,
+        });
+        Some(dst)
+      }
+      IntrinsicOp::SysEnv => {
+        let key = self.lower_expr(&args[0]).expect("Sys.env key");
+        let opt_eid = extract_enum_id(ir_ty);
+        let dst = self.new_local(ir_ty);
+        self.emit(IrInst::HostCall {
+          dst: Some(dst),
+          op: HostOp::SysEnv,
+          args: vec![key],
+          aux_enum_id: Some(opt_eid),
+          aux_struct_id: None,
+        });
+        Some(dst)
+      }
+      IntrinsicOp::SysExit => {
+        let code = self.lower_expr(&args[0]).expect("Sys.exit code");
+        self.emit(IrInst::HostCall {
+          dst: None,
+          op: HostOp::SystemExit,
+          args: vec![code],
+          aux_enum_id: None,
+          aux_struct_id: None,
+        });
+        self.terminate(Terminator::Unreachable);
+        None
+      }
+      IntrinsicOp::SysCwd => {
+        let res_eid = extract_enum_id(ir_ty);
+        let dst = self.new_local(ir_ty);
+        self.emit(IrInst::HostCall {
+          dst: Some(dst),
+          op: HostOp::SysCwd,
+          args: Vec::new(),
+          aux_enum_id: Some(res_eid),
+          aux_struct_id: None,
+        });
+        Some(dst)
+      }
+      IntrinsicOp::SysOs => {
+        let dst = self.new_local(IrType::StringPtr);
+        self.emit(IrInst::HostCall {
+          dst: Some(dst),
+          op: HostOp::SysOs,
+          args: Vec::new(),
+          aux_enum_id: None,
+          aux_struct_id: None,
+        });
+        Some(dst)
+      }
+      IntrinsicOp::SysArch => {
+        let dst = self.new_local(IrType::StringPtr);
+        self.emit(IrInst::HostCall {
+          dst: Some(dst),
+          op: HostOp::SysArch,
+          args: Vec::new(),
+          aux_enum_id: None,
+          aux_struct_id: None,
+        });
         Some(dst)
       }
     }

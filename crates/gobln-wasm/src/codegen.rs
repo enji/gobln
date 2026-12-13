@@ -45,6 +45,10 @@ struct ScratchLocals {
 enum HostImport {
   WasiFdWrite,
   WasiClockTimeGet,
+  WasiArgsSizesGet,
+  WasiArgsGet,
+  WasiEnvironSizesGet,
+  WasiEnvironGet,
   HostConsoleReadLine,
   HostSleepMs,
   HostFsReadToString,
@@ -71,6 +75,10 @@ struct WasmEmitter<'a> {
   str_false_off: u32,
   str_unit_off: u32,
   str_newline_off: u32,
+  str_sys_os_off: u32,
+  str_sys_arch_off: u32,
+  str_sys_pwd_off: u32,
+  str_sys_cwd_err_off: u32,
   dict_offsets: Vec<u32>,
   thunk_funcs: Vec<(FuncId, bool)>,
   thunk_table_slot: HashMap<(FuncId, bool), u32>,
@@ -81,6 +89,8 @@ struct WasmEmitter<'a> {
   extra_imports: u32,
   uses_trap: bool,
   trap_fn_idx: Option<u32>,
+  wasi_args_fn_idx: Option<u32>,
+  wasi_env_fn_idx: Option<u32>,
   trap_scratch_off: u32,
   trap_msgs: HashMap<String, (u32, u32)>,
   static_data: Vec<u8>,
@@ -168,6 +178,400 @@ impl<'a> WasmEmitter<'a> {
     f
   }
 
+  /// Emits `__gob_wasi_args() -> i32 (Vec[String])` using standard WASI Preview 1
+  /// `args_sizes_get` + `args_get`. Every string and the outer Vec have `rc = 1`.
+  fn emit_wasi_args_fn(&self) -> Function {
+    // locals: 0=scratch8, 1=argc, 2=buf_sz, 3=argv_buf, 4=str_buf, 5=vec, 6=i, 7=cstr, 8=slen, 9=cap, 10=shdr, 11=sdata
+    let mut f = Function::new([(12, ValType::I32)]);
+
+    // scratch8 = alloc(8); args_sizes_get(scratch8, scratch8 + 4)
+    f.instruction(&Instruction::I32Const(8));
+    f.instruction(&Instruction::Call(self.rt(RT_ALLOC)));
+    f.instruction(&Instruction::LocalTee(0));
+    f.instruction(&Instruction::LocalGet(0));
+    f.instruction(&Instruction::I32Const(4));
+    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::Call(self.host_import_idx[&HostImport::WasiArgsSizesGet]));
+    f.instruction(&Instruction::Drop);
+
+    f.instruction(&Instruction::LocalGet(0));
+    f.instruction(&Instruction::I32Load(ma(0, 2)));
+    f.instruction(&Instruction::LocalSet(1)); // argc
+    f.instruction(&Instruction::LocalGet(0));
+    f.instruction(&Instruction::I32Load(ma(4, 2)));
+    f.instruction(&Instruction::LocalSet(2)); // buf_sz
+    f.instruction(&Instruction::LocalGet(0));
+    f.instruction(&Instruction::Call(self.rt(RT_FREE)));
+
+    // vec = RT_VEC_NEW(4, max(argc, 4))  (StringPtr is 4-byte i32 on wasm32)
+    f.instruction(&Instruction::I32Const(4));
+    f.instruction(&Instruction::LocalGet(1));
+    f.instruction(&Instruction::I32Const(4));
+    f.instruction(&Instruction::I32GtS);
+    f.instruction(&Instruction::If(BlockType::Result(ValType::I32)));
+    f.instruction(&Instruction::LocalGet(1));
+    f.instruction(&Instruction::Else);
+    f.instruction(&Instruction::I32Const(4));
+    f.instruction(&Instruction::End);
+    f.instruction(&Instruction::Call(self.rt(RT_VEC_NEW)));
+    f.instruction(&Instruction::LocalSet(5));
+
+    // if argc > 0
+    f.instruction(&Instruction::LocalGet(1));
+    f.instruction(&Instruction::I32Const(0));
+    f.instruction(&Instruction::I32GtS);
+    f.instruction(&Instruction::If(BlockType::Empty));
+
+    // argv_buf = alloc(argc * 4); str_buf = alloc(max(buf_sz, 1))
+    f.instruction(&Instruction::LocalGet(1));
+    f.instruction(&Instruction::I32Const(4));
+    f.instruction(&Instruction::I32Mul);
+    f.instruction(&Instruction::Call(self.rt(RT_ALLOC)));
+    f.instruction(&Instruction::LocalSet(3));
+
+    f.instruction(&Instruction::LocalGet(2));
+    f.instruction(&Instruction::I32Const(1));
+    f.instruction(&Instruction::I32GtS);
+    f.instruction(&Instruction::If(BlockType::Result(ValType::I32)));
+    f.instruction(&Instruction::LocalGet(2));
+    f.instruction(&Instruction::Else);
+    f.instruction(&Instruction::I32Const(1));
+    f.instruction(&Instruction::End);
+    f.instruction(&Instruction::Call(self.rt(RT_ALLOC)));
+    f.instruction(&Instruction::LocalSet(4));
+
+    // args_get(argv_buf, str_buf)
+    f.instruction(&Instruction::LocalGet(3));
+    f.instruction(&Instruction::LocalGet(4));
+    f.instruction(&Instruction::Call(self.host_import_idx[&HostImport::WasiArgsGet]));
+    f.instruction(&Instruction::Drop);
+
+    // for i in 0..argc
+    f.instruction(&Instruction::I32Const(0));
+    f.instruction(&Instruction::LocalSet(6));
+    f.instruction(&Instruction::Block(BlockType::Empty));
+    f.instruction(&Instruction::Loop(BlockType::Empty));
+    f.instruction(&Instruction::LocalGet(6));
+    f.instruction(&Instruction::LocalGet(1));
+    f.instruction(&Instruction::I32GeS);
+    f.instruction(&Instruction::BrIf(1));
+
+    // cstr = load(argv_buf + i * 4)
+    f.instruction(&Instruction::LocalGet(3));
+    f.instruction(&Instruction::LocalGet(6));
+    f.instruction(&Instruction::I32Const(4));
+    f.instruction(&Instruction::I32Mul);
+    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::I32Load(ma(0, 2)));
+    f.instruction(&Instruction::LocalSet(7));
+
+    // slen = strlen(cstr)
+    f.instruction(&Instruction::I32Const(0));
+    f.instruction(&Instruction::LocalSet(8));
+    f.instruction(&Instruction::Block(BlockType::Empty));
+    f.instruction(&Instruction::Loop(BlockType::Empty));
+    f.instruction(&Instruction::LocalGet(7));
+    f.instruction(&Instruction::LocalGet(8));
+    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::I32Load8U(ma(0, 0)));
+    f.instruction(&Instruction::I32Eqz);
+    f.instruction(&Instruction::BrIf(1));
+    f.instruction(&Instruction::LocalGet(8));
+    f.instruction(&Instruction::I32Const(1));
+    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::LocalSet(8));
+    f.instruction(&Instruction::Br(0));
+    f.instruction(&Instruction::End);
+    f.instruction(&Instruction::End);
+
+    // cap = max(slen, 1); shdr = alloc(16); sdata = alloc(cap)
+    f.instruction(&Instruction::LocalGet(8));
+    f.instruction(&Instruction::I32Const(1));
+    f.instruction(&Instruction::I32GtS);
+    f.instruction(&Instruction::If(BlockType::Result(ValType::I32)));
+    f.instruction(&Instruction::LocalGet(8));
+    f.instruction(&Instruction::Else);
+    f.instruction(&Instruction::I32Const(1));
+    f.instruction(&Instruction::End);
+    f.instruction(&Instruction::LocalSet(9));
+
+    f.instruction(&Instruction::I32Const(16));
+    f.instruction(&Instruction::Call(self.rt(RT_ALLOC)));
+    f.instruction(&Instruction::LocalSet(10));
+    f.instruction(&Instruction::LocalGet(9));
+    f.instruction(&Instruction::Call(self.rt(RT_ALLOC)));
+    f.instruction(&Instruction::LocalSet(11));
+
+    // shdr = [rc=1, len=slen, cap=cap, data=sdata]
+    f.instruction(&Instruction::LocalGet(10));
+    f.instruction(&Instruction::I32Const(1));
+    f.instruction(&Instruction::I32Store(ma(0, 2)));
+    f.instruction(&Instruction::LocalGet(10));
+    f.instruction(&Instruction::LocalGet(8));
+    f.instruction(&Instruction::I32Store(ma(4, 2)));
+    f.instruction(&Instruction::LocalGet(10));
+    f.instruction(&Instruction::LocalGet(9));
+    f.instruction(&Instruction::I32Store(ma(8, 2)));
+    f.instruction(&Instruction::LocalGet(10));
+    f.instruction(&Instruction::LocalGet(11));
+    f.instruction(&Instruction::I32Store(ma(12, 2)));
+
+    // if slen > 0 { memcpy(sdata, cstr, slen) }
+    f.instruction(&Instruction::LocalGet(8));
+    f.instruction(&Instruction::I32Const(0));
+    f.instruction(&Instruction::I32GtS);
+    f.instruction(&Instruction::If(BlockType::Empty));
+    f.instruction(&Instruction::LocalGet(11));
+    f.instruction(&Instruction::LocalGet(7));
+    f.instruction(&Instruction::LocalGet(8));
+    f.instruction(&Instruction::Call(self.rt(RT_MEMCPY)));
+    f.instruction(&Instruction::End);
+
+    // vec = RT_VEC_PUSH64(vec, extend_u(shdr))
+    f.instruction(&Instruction::LocalGet(5));
+    f.instruction(&Instruction::LocalGet(10));
+    f.instruction(&Instruction::I64ExtendI32U);
+    f.instruction(&Instruction::Call(self.rt(RT_VEC_PUSH64)));
+    f.instruction(&Instruction::LocalSet(5));
+
+    // i += 1
+    f.instruction(&Instruction::LocalGet(6));
+    f.instruction(&Instruction::I32Const(1));
+    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::LocalSet(6));
+    f.instruction(&Instruction::Br(0));
+    f.instruction(&Instruction::End);
+    f.instruction(&Instruction::End);
+
+    f.instruction(&Instruction::LocalGet(3));
+    f.instruction(&Instruction::Call(self.rt(RT_FREE)));
+    f.instruction(&Instruction::LocalGet(4));
+    f.instruction(&Instruction::Call(self.rt(RT_FREE)));
+    f.instruction(&Instruction::End);
+
+    f.instruction(&Instruction::LocalGet(5));
+    f.instruction(&Instruction::End);
+    f
+  }
+
+  /// Emits `__gob_wasi_env(key: i32) -> i32 (StringPtr or 0 if unset)` using standard WASI
+  /// Preview 1 `environ_sizes_get` + `environ_get`.
+  fn emit_wasi_env_fn(&self) -> Function {
+    // param 0: key (StringPtr)
+    // locals: 1=key_data, 2=key_len, 3=scratch8, 4=count, 5=buf_sz, 6=env_ptrs, 7=env_buf,
+    //         8=i, 9=entry, 10=j, 11=matched, 12=val_start, 13=val_len, 14=shdr, 15=sdata, 16=result
+    let mut f = Function::new([(16, ValType::I32)]);
+
+    f.instruction(&Instruction::I32Const(0));
+    f.instruction(&Instruction::LocalSet(16)); // result = 0 (not found)
+
+    f.instruction(&Instruction::LocalGet(0));
+    f.instruction(&Instruction::Call(self.rt(RT_STR_DATA_PTR)));
+    f.instruction(&Instruction::LocalSet(1));
+    f.instruction(&Instruction::LocalGet(0));
+    f.instruction(&Instruction::I32Load(ma(4, 2)));
+    f.instruction(&Instruction::LocalSet(2));
+
+    // scratch8 = alloc(8); environ_sizes_get(scratch8, scratch8 + 4)
+    f.instruction(&Instruction::I32Const(8));
+    f.instruction(&Instruction::Call(self.rt(RT_ALLOC)));
+    f.instruction(&Instruction::LocalTee(3));
+    f.instruction(&Instruction::LocalGet(3));
+    f.instruction(&Instruction::I32Const(4));
+    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::Call(self.host_import_idx[&HostImport::WasiEnvironSizesGet]));
+    f.instruction(&Instruction::Drop);
+
+    f.instruction(&Instruction::LocalGet(3));
+    f.instruction(&Instruction::I32Load(ma(0, 2)));
+    f.instruction(&Instruction::LocalSet(4)); // count
+    f.instruction(&Instruction::LocalGet(3));
+    f.instruction(&Instruction::I32Load(ma(4, 2)));
+    f.instruction(&Instruction::LocalSet(5)); // buf_sz
+    f.instruction(&Instruction::LocalGet(3));
+    f.instruction(&Instruction::Call(self.rt(RT_FREE)));
+
+    // if count > 0 && buf_sz > 0
+    f.instruction(&Instruction::LocalGet(4));
+    f.instruction(&Instruction::I32Const(0));
+    f.instruction(&Instruction::I32GtS);
+    f.instruction(&Instruction::LocalGet(5));
+    f.instruction(&Instruction::I32Const(0));
+    f.instruction(&Instruction::I32GtS);
+    f.instruction(&Instruction::I32And);
+    f.instruction(&Instruction::If(BlockType::Empty));
+
+    f.instruction(&Instruction::LocalGet(4));
+    f.instruction(&Instruction::I32Const(4));
+    f.instruction(&Instruction::I32Mul);
+    f.instruction(&Instruction::Call(self.rt(RT_ALLOC)));
+    f.instruction(&Instruction::LocalSet(6)); // env_ptrs
+
+    f.instruction(&Instruction::LocalGet(5));
+    f.instruction(&Instruction::Call(self.rt(RT_ALLOC)));
+    f.instruction(&Instruction::LocalSet(7)); // env_buf
+
+    f.instruction(&Instruction::LocalGet(6));
+    f.instruction(&Instruction::LocalGet(7));
+    f.instruction(&Instruction::Call(self.host_import_idx[&HostImport::WasiEnvironGet]));
+    f.instruction(&Instruction::Drop);
+
+    f.instruction(&Instruction::I32Const(0));
+    f.instruction(&Instruction::LocalSet(8)); // i = 0
+    f.instruction(&Instruction::Block(BlockType::Empty));
+    f.instruction(&Instruction::Loop(BlockType::Empty));
+    f.instruction(&Instruction::LocalGet(8));
+    f.instruction(&Instruction::LocalGet(4));
+    f.instruction(&Instruction::I32GeS);
+    f.instruction(&Instruction::BrIf(1));
+
+    // entry = load(env_ptrs + i * 4)
+    f.instruction(&Instruction::LocalGet(6));
+    f.instruction(&Instruction::LocalGet(8));
+    f.instruction(&Instruction::I32Const(4));
+    f.instruction(&Instruction::I32Mul);
+    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::I32Load(ma(0, 2)));
+    f.instruction(&Instruction::LocalSet(9));
+
+    // Compare entry[0..key_len] == key_data[0..key_len]
+    f.instruction(&Instruction::I32Const(0));
+    f.instruction(&Instruction::LocalSet(10)); // j = 0
+    f.instruction(&Instruction::I32Const(1));
+    f.instruction(&Instruction::LocalSet(11)); // matched = 1
+    f.instruction(&Instruction::Block(BlockType::Empty));
+    f.instruction(&Instruction::Loop(BlockType::Empty));
+    f.instruction(&Instruction::LocalGet(10));
+    f.instruction(&Instruction::LocalGet(2));
+    f.instruction(&Instruction::I32GeS);
+    f.instruction(&Instruction::BrIf(1));
+    // If entry[j] == 0 or entry[j] != key_data[j] -> mismatch
+    f.instruction(&Instruction::LocalGet(9));
+    f.instruction(&Instruction::LocalGet(10));
+    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::I32Load8U(ma(0, 0)));
+    f.instruction(&Instruction::LocalGet(1));
+    f.instruction(&Instruction::LocalGet(10));
+    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::I32Load8U(ma(0, 0)));
+    f.instruction(&Instruction::I32Ne);
+    f.instruction(&Instruction::If(BlockType::Empty));
+    f.instruction(&Instruction::I32Const(0));
+    f.instruction(&Instruction::LocalSet(11));
+    f.instruction(&Instruction::Br(2));
+    f.instruction(&Instruction::End);
+    f.instruction(&Instruction::LocalGet(10));
+    f.instruction(&Instruction::I32Const(1));
+    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::LocalSet(10));
+    f.instruction(&Instruction::Br(0));
+    f.instruction(&Instruction::End);
+    f.instruction(&Instruction::End);
+
+    // Check matched == 1 && entry[key_len] == '=' (61)
+    f.instruction(&Instruction::LocalGet(11));
+    f.instruction(&Instruction::LocalGet(9));
+    f.instruction(&Instruction::LocalGet(2));
+    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::I32Load8U(ma(0, 0)));
+    f.instruction(&Instruction::I32Const(61));
+    f.instruction(&Instruction::I32Eq);
+    f.instruction(&Instruction::I32And);
+    f.instruction(&Instruction::If(BlockType::Empty));
+
+    // val_start = entry + key_len + 1
+    f.instruction(&Instruction::LocalGet(9));
+    f.instruction(&Instruction::LocalGet(2));
+    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::I32Const(1));
+    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::LocalSet(12));
+
+    // val_len = strlen(val_start)
+    f.instruction(&Instruction::I32Const(0));
+    f.instruction(&Instruction::LocalSet(13));
+    f.instruction(&Instruction::Block(BlockType::Empty));
+    f.instruction(&Instruction::Loop(BlockType::Empty));
+    f.instruction(&Instruction::LocalGet(12));
+    f.instruction(&Instruction::LocalGet(13));
+    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::I32Load8U(ma(0, 0)));
+    f.instruction(&Instruction::I32Eqz);
+    f.instruction(&Instruction::BrIf(1));
+    f.instruction(&Instruction::LocalGet(13));
+    f.instruction(&Instruction::I32Const(1));
+    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::LocalSet(13));
+    f.instruction(&Instruction::Br(0));
+    f.instruction(&Instruction::End);
+    f.instruction(&Instruction::End);
+
+    // Allocate dynamic String (reuse local 10 as cap)
+    f.instruction(&Instruction::LocalGet(13));
+    f.instruction(&Instruction::I32Const(1));
+    f.instruction(&Instruction::I32GtS);
+    f.instruction(&Instruction::If(BlockType::Result(ValType::I32)));
+    f.instruction(&Instruction::LocalGet(13));
+    f.instruction(&Instruction::Else);
+    f.instruction(&Instruction::I32Const(1));
+    f.instruction(&Instruction::End);
+    f.instruction(&Instruction::LocalSet(10));
+
+    f.instruction(&Instruction::I32Const(16));
+    f.instruction(&Instruction::Call(self.rt(RT_ALLOC)));
+    f.instruction(&Instruction::LocalSet(14));
+    f.instruction(&Instruction::LocalGet(10));
+    f.instruction(&Instruction::Call(self.rt(RT_ALLOC)));
+    f.instruction(&Instruction::LocalSet(15));
+
+    f.instruction(&Instruction::LocalGet(14));
+    f.instruction(&Instruction::I32Const(1));
+    f.instruction(&Instruction::I32Store(ma(0, 2)));
+    f.instruction(&Instruction::LocalGet(14));
+    f.instruction(&Instruction::LocalGet(13));
+    f.instruction(&Instruction::I32Store(ma(4, 2)));
+    f.instruction(&Instruction::LocalGet(14));
+    f.instruction(&Instruction::LocalGet(10));
+    f.instruction(&Instruction::I32Store(ma(8, 2)));
+    f.instruction(&Instruction::LocalGet(14));
+    f.instruction(&Instruction::LocalGet(15));
+    f.instruction(&Instruction::I32Store(ma(12, 2)));
+
+    f.instruction(&Instruction::LocalGet(13));
+    f.instruction(&Instruction::I32Const(0));
+    f.instruction(&Instruction::I32GtS);
+    f.instruction(&Instruction::If(BlockType::Empty));
+    f.instruction(&Instruction::LocalGet(15));
+    f.instruction(&Instruction::LocalGet(12));
+    f.instruction(&Instruction::LocalGet(13));
+    f.instruction(&Instruction::Call(self.rt(RT_MEMCPY)));
+    f.instruction(&Instruction::End);
+
+    f.instruction(&Instruction::LocalGet(14));
+    f.instruction(&Instruction::LocalSet(16));
+    f.instruction(&Instruction::Br(2)); // break out of outer loop
+    f.instruction(&Instruction::End);
+
+    // i += 1
+    f.instruction(&Instruction::LocalGet(8));
+    f.instruction(&Instruction::I32Const(1));
+    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::LocalSet(8));
+    f.instruction(&Instruction::Br(0));
+    f.instruction(&Instruction::End);
+    f.instruction(&Instruction::End);
+
+    f.instruction(&Instruction::LocalGet(6));
+    f.instruction(&Instruction::Call(self.rt(RT_FREE)));
+    f.instruction(&Instruction::LocalGet(7));
+    f.instruction(&Instruction::Call(self.rt(RT_FREE)));
+    f.instruction(&Instruction::End);
+
+    f.instruction(&Instruction::LocalGet(16));
+    f.instruction(&Instruction::End);
+    f
+  }
+
   fn new(ir: &'a IrModule) -> Self {
     let mut thunk_funcs: Vec<(FuncId, bool)> = Vec::new();
     let mut thunk_table_slot: HashMap<(FuncId, bool), u32> = HashMap::new();
@@ -233,6 +637,17 @@ impl<'a> WasmEmitter<'a> {
                 HostOp::FsReadDir => Some(HostImport::HostFsReadDir),
                 HostOp::ShellRun => Some(HostImport::HostShellRun),
                 HostOp::SystemExit => None, // uses always-imported `wasi_snapshot_preview1::proc_exit`
+                HostOp::SysArgs => {
+                  needed_hosts.insert(HostImport::WasiArgsSizesGet);
+                  needed_hosts.insert(HostImport::WasiArgsGet);
+                  None
+                }
+                HostOp::SysEnv | HostOp::SysCwd => {
+                  needed_hosts.insert(HostImport::WasiEnvironSizesGet);
+                  needed_hosts.insert(HostImport::WasiEnvironGet);
+                  None
+                }
+                HostOp::SysOs | HostOp::SysArch => None,
                 HostOp::AsyncYield => Some(HostImport::HostAsyncYield),
               };
               if let Some(hi) = hi {
@@ -328,6 +743,10 @@ impl<'a> WasmEmitter<'a> {
     let str_false_off = Self::push_static_str(&mut static_data, "false");
     let str_unit_off = Self::push_static_str(&mut static_data, "()");
     let str_newline_off = Self::push_static_str(&mut static_data, "\n");
+    let str_sys_os_off = Self::push_static_str(&mut static_data, "wasi");
+    let str_sys_arch_off = Self::push_static_str(&mut static_data, "wasm32");
+    let str_sys_pwd_off = Self::push_static_str(&mut static_data, "PWD");
+    let str_sys_cwd_err_off = Self::push_static_str(&mut static_data, "cwd unavailable on wasi");
 
     let mut dict_offsets = Vec::with_capacity(ir.dicts.len());
     for dict in &ir.dicts {
@@ -359,8 +778,32 @@ impl<'a> WasmEmitter<'a> {
       0
     };
 
+    let uses_wasi_args = host_import_idx.contains_key(&HostImport::WasiArgsSizesGet);
+    let uses_wasi_env = host_import_idx.contains_key(&HostImport::WasiEnvironSizesGet);
     let thunk_func_base = extra_imports + USER_FUNC_BASE + ir.functions.len() as u32;
-    let trap_fn_idx = uses_trap.then_some(thunk_func_base + thunk_funcs.len() as u32);
+    let mut next_extra_fn = thunk_func_base + thunk_funcs.len() as u32;
+    let trap_fn_idx = if uses_trap {
+      let idx = next_extra_fn;
+      next_extra_fn += 1;
+      Some(idx)
+    } else {
+      None
+    };
+    let wasi_args_fn_idx = if uses_wasi_args {
+      let idx = next_extra_fn;
+      next_extra_fn += 1;
+      Some(idx)
+    } else {
+      None
+    };
+    let wasi_env_fn_idx = if uses_wasi_env {
+      let idx = next_extra_fn;
+      next_extra_fn += 1;
+      Some(idx)
+    } else {
+      None
+    };
+    let _ = next_extra_fn;
 
     let raw_end = STATIC_DATA_BASE + static_data.len() as u32;
     let stack_base = (raw_end + 7) & !7;
@@ -373,6 +816,10 @@ impl<'a> WasmEmitter<'a> {
       str_false_off,
       str_unit_off,
       str_newline_off,
+      str_sys_os_off,
+      str_sys_arch_off,
+      str_sys_pwd_off,
+      str_sys_cwd_err_off,
       dict_offsets,
       thunk_funcs,
       thunk_table_slot,
@@ -383,6 +830,8 @@ impl<'a> WasmEmitter<'a> {
       extra_imports,
       uses_trap,
       trap_fn_idx,
+      wasi_args_fn_idx,
+      wasi_env_fn_idx,
       trap_scratch_off,
       trap_msgs,
       static_data,
@@ -412,6 +861,12 @@ impl<'a> WasmEmitter<'a> {
         }
         HostImport::WasiClockTimeGet => {
           types.ty().function([ValType::I32, ValType::I64, ValType::I32], [ValType::I32]);
+        }
+        HostImport::WasiArgsSizesGet
+        | HostImport::WasiArgsGet
+        | HostImport::WasiEnvironSizesGet
+        | HostImport::WasiEnvironGet => {
+          types.ty().function([ValType::I32, ValType::I32], [ValType::I32]);
         }
         HostImport::HostConsoleReadLine => {
           types.ty().function([], [ValType::I32]);
@@ -466,6 +921,22 @@ impl<'a> WasmEmitter<'a> {
     } else {
       None
     };
+    let wasi_args_type_idx = if self.wasi_args_fn_idx.is_some() {
+      types.ty().function([], [ValType::I32]);
+      let idx = next_ty_idx;
+      next_ty_idx += 1;
+      Some(idx)
+    } else {
+      None
+    };
+    let wasi_env_type_idx = if self.wasi_env_fn_idx.is_some() {
+      types.ty().function([ValType::I32], [ValType::I32]);
+      let idx = next_ty_idx;
+      next_ty_idx += 1;
+      Some(idx)
+    } else {
+      None
+    };
     let _ = next_ty_idx;
     module.section(&types);
 
@@ -480,6 +951,10 @@ impl<'a> WasmEmitter<'a> {
       let (mod_name, fn_name) = match hi {
         HostImport::WasiFdWrite => ("wasi_snapshot_preview1", "fd_write"),
         HostImport::WasiClockTimeGet => ("wasi_snapshot_preview1", "clock_time_get"),
+        HostImport::WasiArgsSizesGet => ("wasi_snapshot_preview1", "args_sizes_get"),
+        HostImport::WasiArgsGet => ("wasi_snapshot_preview1", "args_get"),
+        HostImport::WasiEnvironSizesGet => ("wasi_snapshot_preview1", "environ_sizes_get"),
+        HostImport::WasiEnvironGet => ("wasi_snapshot_preview1", "environ_get"),
         HostImport::HostConsoleReadLine => ("gobln_host", "console_read_line"),
         HostImport::HostSleepMs => ("gobln_host", "sleep_ms"),
         HostImport::HostFsReadToString => ("gobln_host", "fs_read_to_string"),
@@ -521,9 +996,18 @@ impl<'a> WasmEmitter<'a> {
     if let Some(tty) = trap_type_idx {
       funcs.function(tty);
     }
+    if let Some(aty) = wasi_args_type_idx {
+      funcs.function(aty);
+    }
+    if let Some(ety) = wasi_env_type_idx {
+      funcs.function(ety);
+    }
+    let extra_helper_count = u32::from(self.uses_trap)
+      + u32::from(self.wasi_args_fn_idx.is_some())
+      + u32::from(self.wasi_env_fn_idx.is_some());
     let start_fn_idx = self.ir.entry_func.map(|_| {
       funcs.function(TYPE_START);
-      thunk_func_base + self.thunk_funcs.len() as u32 + u32::from(self.uses_trap)
+      thunk_func_base + self.thunk_funcs.len() as u32 + extra_helper_count
     });
     module.section(&funcs);
 
@@ -603,6 +1087,12 @@ impl<'a> WasmEmitter<'a> {
     if self.uses_trap {
       codes.function(&self.emit_trap_fn());
     }
+    if self.wasi_args_fn_idx.is_some() {
+      codes.function(&self.emit_wasi_args_fn());
+    }
+    if self.wasi_env_fn_idx.is_some() {
+      codes.function(&self.emit_wasi_env_fn());
+    }
     if let Some(entry_id) = self.ir.entry_func {
       let entry_ret = self.ir.functions[entry_id.0 as usize].ret_type;
       codes.function(&emit_start_fn(self.user_fn(entry_id), entry_ret));
@@ -630,6 +1120,10 @@ impl<'a> WasmEmitter<'a> {
       let imp_name = match hi {
         HostImport::WasiFdWrite => "fd_write",
         HostImport::WasiClockTimeGet => "clock_time_get",
+        HostImport::WasiArgsSizesGet => "args_sizes_get",
+        HostImport::WasiArgsGet => "args_get",
+        HostImport::WasiEnvironSizesGet => "environ_sizes_get",
+        HostImport::WasiEnvironGet => "environ_get",
         HostImport::HostConsoleReadLine => "console_read_line",
         HostImport::HostSleepMs => "sleep_ms",
         HostImport::HostFsReadToString => "fs_read_to_string",
@@ -671,6 +1165,16 @@ impl<'a> WasmEmitter<'a> {
     if let Some(tidx) = self.trap_fn_idx {
       debug_assert_eq!(fn_idx, tidx);
       func_names.append(fn_idx, "__gobln_trap");
+      fn_idx += 1;
+    }
+    if let Some(aidx) = self.wasi_args_fn_idx {
+      debug_assert_eq!(fn_idx, aidx);
+      func_names.append(fn_idx, "__gob_wasi_args");
+      fn_idx += 1;
+    }
+    if let Some(eidx) = self.wasi_env_fn_idx {
+      debug_assert_eq!(fn_idx, eidx);
+      func_names.append(fn_idx, "__gob_wasi_env");
       fn_idx += 1;
     }
     if let Some(sidx) = start_fn_idx {
@@ -914,6 +1418,9 @@ impl<'a> WasmEmitter<'a> {
         }
         Terminator::Trap { reason, loc } => {
           self.emit_trap_call(&mut f, reason.as_deref().unwrap_or("unreachable"), *loc);
+        }
+        Terminator::Unreachable => {
+          f.instruction(&Instruction::Unreachable);
         }
       }
     }
@@ -4424,6 +4931,84 @@ impl<'a> WasmEmitter<'a> {
         let code_l = get(args[0]).expect("system exit code");
         f.instruction(&Instruction::LocalGet(code_l));
         f.instruction(&Instruction::Call(FUNC_IDX_PROC_EXIT));
+      }
+      HostOp::SysArgs => {
+        let Some(d) = dst.and_then(get) else {
+          return;
+        };
+        f.instruction(&Instruction::Call(self.wasi_args_fn_idx.expect("wasi_args_fn_idx")));
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      HostOp::SysEnv => {
+        let Some(d) = dst.and_then(get) else {
+          return;
+        };
+        let key_l = get(args[0]).expect("Sys.env key");
+        let opt_eid = aux_enum_id.expect("Option[String] enum");
+        f.instruction(&Instruction::LocalGet(key_l));
+        f.instruction(&Instruction::Call(self.wasi_env_fn_idx.expect("wasi_env_fn_idx")));
+        f.instruction(&Instruction::LocalTee(scratch.s0));
+        f.instruction(&Instruction::I32Eqz);
+        f.instruction(&Instruction::If(BlockType::Empty));
+        self.emit_option_none(f, opt_eid, d);
+        f.instruction(&Instruction::Else);
+        self.emit_option_some_from_i32_local(f, opt_eid, scratch.s0, d);
+        f.instruction(&Instruction::End);
+      }
+      HostOp::SysCwd => {
+        let Some(d) = dst.and_then(get) else {
+          return;
+        };
+        let res_eid = aux_enum_id.expect("Result[String, String] enum");
+        let layout = &self.ir.enums[res_eid.0 as usize];
+        let ok_sz = layout.variants[RESULT_TAG_OK as usize].total_size as i32;
+        let ok_off = layout.variants[RESULT_TAG_OK as usize].payloads[0].offset;
+        let err_sz = layout.variants[RESULT_TAG_ERR as usize].total_size as i32;
+        let err_off = layout.variants[RESULT_TAG_ERR as usize].payloads[0].offset;
+
+        f.instruction(&Instruction::I32Const(self.str_sys_pwd_off as i32));
+        f.instruction(&Instruction::Call(self.wasi_env_fn_idx.expect("wasi_env_fn_idx")));
+        f.instruction(&Instruction::LocalTee(scratch.s0));
+        f.instruction(&Instruction::I32Eqz);
+        f.instruction(&Instruction::If(BlockType::Empty));
+        // Err("cwd unavailable on wasi")
+        f.instruction(&Instruction::I32Const(err_sz));
+        f.instruction(&Instruction::Call(self.rt(RT_ALLOC)));
+        f.instruction(&Instruction::LocalTee(d));
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32Store(ma(0, 2)));
+        f.instruction(&Instruction::LocalGet(d));
+        f.instruction(&Instruction::I32Const(RESULT_TAG_ERR as i32));
+        f.instruction(&Instruction::I32Store(ma(4, 2)));
+        f.instruction(&Instruction::LocalGet(d));
+        f.instruction(&Instruction::I32Const(self.str_sys_cwd_err_off as i32));
+        f.instruction(&Instruction::I32Store(ma(err_off, 2)));
+        f.instruction(&Instruction::Else);
+        // Ok(pwd)
+        f.instruction(&Instruction::I32Const(ok_sz));
+        f.instruction(&Instruction::Call(self.rt(RT_ALLOC)));
+        f.instruction(&Instruction::LocalTee(d));
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32Store(ma(0, 2)));
+        f.instruction(&Instruction::LocalGet(d));
+        f.instruction(&Instruction::I32Const(RESULT_TAG_OK as i32));
+        f.instruction(&Instruction::I32Store(ma(4, 2)));
+        f.instruction(&Instruction::LocalGet(d));
+        f.instruction(&Instruction::LocalGet(scratch.s0));
+        f.instruction(&Instruction::I32Store(ma(ok_off, 2)));
+        f.instruction(&Instruction::End);
+      }
+      HostOp::SysOs => {
+        if let Some(d) = dst.and_then(get) {
+          f.instruction(&Instruction::I32Const(self.str_sys_os_off as i32));
+          f.instruction(&Instruction::LocalSet(d));
+        }
+      }
+      HostOp::SysArch => {
+        if let Some(d) = dst.and_then(get) {
+          f.instruction(&Instruction::I32Const(self.str_sys_arch_off as i32));
+          f.instruction(&Instruction::LocalSet(d));
+        }
       }
       HostOp::AsyncYield => {
         f.instruction(&Instruction::Call(self.host_import_idx[&HostImport::HostAsyncYield]));

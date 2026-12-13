@@ -25,7 +25,7 @@ pub(crate) enum FailedCaptureScope {
 }
 
 /// Standard non-parameterized built-in effects that can be used directly or via `std.io` / `std.shell` / `std.system` / `std.async`.
-pub const STANDARD_HOST_EFFECTS: &[&str] = &["Console", "Fs", "Clock", "Shell", "System", "Async"];
+pub const STANDARD_HOST_EFFECTS: &[&str] = &["Console", "Fs", "Clock", "Shell", "System", "Sys", "Async"];
 
 impl<'a> TypeChecker<'a> {
   pub(crate) fn is_c_repr_ty(&self, ty: &Ty) -> bool {
@@ -143,7 +143,7 @@ impl<'a> TypeChecker<'a> {
     for member in &decl.members {
       if member.name == "Failed" {
         flat.push(self.resolve_effect_ref(member));
-      } else if matches!(member.name.as_str(), "Diverge" | "Ffi") {
+      } else if matches!(member.name.as_str(), "Diverge" | "Ffi" | "Sys") {
         if !member.args.is_empty() {
           self.diagnostics.push(
             self
@@ -1445,6 +1445,8 @@ impl<'a> TypeChecker<'a> {
     // 6. Effect operation calls (`EffectName.op_name(args)`)
     if let Some((eff_name, op_name)) = fn_name.split_once('.')
       && let Some(&effect_id) = self.effect_names.get(eff_name)
+      && (!self.effects[effect_id.0].ops.is_empty()
+        || !self.qualified_module_fns.contains_key(&(eff_name.to_string(), op_name.to_string())))
     {
       let edef = self.effects[effect_id.0].clone();
       let Some((op_idx, op_sig)) = edef.ops.iter().enumerate().find(|(_, o)| o.name == op_name) else {
@@ -1649,7 +1651,7 @@ impl<'a> TypeChecker<'a> {
       let mut v: Vec<String> = self
         .current_effects
         .iter()
-        .filter(|e| !e.starts_with("Failed[") && *e != "Diverge" && *e != "Ffi")
+        .filter(|e| !e.starts_with("Failed[") && *e != "Diverge" && *e != "Ffi" && *e != "Sys")
         .cloned()
         .collect();
       v.sort();

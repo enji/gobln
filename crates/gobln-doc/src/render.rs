@@ -12,6 +12,7 @@ pub(crate) type Subst = BTreeMap<String, String>;
 pub(crate) fn render_type_with(t: &TypeExpr, subst: &Subst) -> String {
   match &t.kind {
     TypeExprKind::Unit => "()".to_string(),
+    TypeExprKind::Never => "!".to_string(),
     TypeExprKind::Prim(p) => p.as_str().to_string(),
     TypeExprKind::ConstInt(n) => n.to_string(),
     TypeExprKind::Named { name, args } => {

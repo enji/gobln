@@ -8,7 +8,7 @@ Concise reference for writing valid `.gob` code.
 - Unsigned integers: `u8`, `u16`, `u32`, `u64`, `usize` (e.g., `0u8`, `10u32`, `42usize`). Unsuffixed literals unify contextually when an unsigned type is expected (e.g., `xs[0]`, `0..len(xs)`).
 - ASCII byte literals: `b'...'` (`0x00`–`0x7F`, plus escapes `b'\n'`, `b'\r'`, `b'\t'`, `b'\\'`, `b'\''`, `b'\0'`, `b'\xNN'`) strictly have type `u8`. Non-ASCII byte literals (e.g. `b'あ'`) are compile errors. Use `b - b'0'` on `u8` bytes (arithmetic on `char` like `'9' - '0'` is disallowed).
 - Floating-point: `f32`, `f64` (digits required on both sides of `.`: `0.0`, `0.5`, `1.25f32`). `f32`/`f64` implement unified total-order `Eq`, `Ord` (`Ord.cmp -> Ordering`), and `Hash` (`-0.0 == +0.0`, `-Inf < finite < +Inf < NaN`, single canonical `NaN` class across `==`, `<`, `Map`, `Set`, and `SortedMap`); use `std.float` (`Float.is_nan`, `Float.is_finite`, `Float.ieee_eq`) for raw IEEE 754 semantics. `Numeric` includes `+`, `-`, `*`, `/`, `%`, `sum`, and `product`.
-- Other primitives: `bool` (`true`, `false`), `char` (`'a'`, `'\n'`), `String`, `()` (unit).
+- Other primitives: `bool` (`true`, `false`), `char` (`'a'`, `'\n'`), `String`, `()` (unit), `!` (bottom/diverging type; coerces into any expected branch type such as `if bad { Sys.exit(1i32) } else { 42 }`, supports 0-arm `match x {}`, and rejects non-diverging paths in `-> !` functions).
 - Conversions (implicit conversions are forbidden):
   - Primitive numeric casts use `as`: `(x as usize)`, `(n as i64)`.
   - Lossless widening uses `widen[T](x)` (`i32 -> i64`, `f32 -> f64`, `i32 -> f64`), returning `T`.
@@ -73,6 +73,7 @@ Concise reference for writing valid `.gob` code.
 - Standard I/O & process effects:
   - `Console` operations are always qualified (`Console.println`, `Console.print`, `Console.eprintln`, `Console.read_line`; unqualified `println` is not in prelude).
   - `Shell.run(program: String, args: Vec[String]) -> CmdOutput` returns `(code: i32, stdout: String, stderr: String)`.
+  - Opt-in `std.sys` (`use std.sys.Sys;` or `use std.sys.{Sys, args, env, exit, cwd, os, arch};`) provides `Sys.args() -> Vec[String] with(Sys)`, `Sys.env(key: String) -> Option[String] with(Sys)`, `Sys.exit(code: i32) -> ! with(Sys)`, `Sys.cwd() -> Result[String, String] with(Sys)`, plus pure target queries `Sys.os() -> String` and `Sys.arch() -> String`.
 - Postfix `?` promotes `Result[T, E]` to `T with(Failed[E])` (same precedence as `()`, `.x`, `[i]`):
   - `let lines = Fs.read_to_string(path)? |> String.lines();`
   - `let text = path |> Fs.read_to_string()?;`

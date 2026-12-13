@@ -585,6 +585,9 @@ fn gobln_blocks(doc: &str) -> Vec<String> {
 
 /// Wraps a doctest body into a complete program (see [`extract_doctests`]).
 pub fn wrap_doctest(code: &str) -> String {
+  if code.lines().any(|l| l.trim_start().starts_with("fn main(")) {
+    return format!("{code}\n");
+  }
   let mut uses = String::new();
   let mut body = String::new();
   for line in code.lines() {

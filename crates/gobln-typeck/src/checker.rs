@@ -635,6 +635,11 @@ impl<'a> TypeChecker<'a> {
       Item::EffectAlias(ea) => ea.members.iter().any(|e| e.name == "System"),
       _ => false,
     });
+    let needs_sys = program.items.iter().any(|it| match it {
+      Item::Fn(f) => f.effects.iter().any(|e| e.name == "Sys"),
+      Item::EffectAlias(ea) => ea.members.iter().any(|e| e.name == "Sys"),
+      _ => false,
+    });
     let needs_async = program.items.iter().any(|it| match it {
       Item::Fn(f) => f.effects.iter().any(|e| e.name == "Async"),
       Item::EffectAlias(ea) => ea.members.iter().any(|e| e.name == "Async"),
@@ -648,6 +653,7 @@ impl<'a> TypeChecker<'a> {
     for (mod_path, needed) in [
       ("std.shell", needs_shell),
       ("std.system", needs_system),
+      ("std.sys", needs_sys),
       ("std.async", needs_async),
       ("std.html", needs_html),
     ] {
@@ -656,9 +662,13 @@ impl<'a> TypeChecker<'a> {
         && let Some(std_mod) = find_std_module(mod_path)
         && let Ok(parsed) = parse_stdlib_source(std_mod.file_name, std_mod.source)
       {
+        loaded_std_modules.insert(std_mod.path);
         for it in parsed.items {
           match it {
             Item::Effect(_) | Item::EffectAlias(_) | Item::Enum(_) => std_items.push(it),
+            Item::Fn(f) if mod_path == "std.sys" && f.is_pub => {
+              local_module_fns.push((std_mod.path.to_string(), f, false));
+            }
             Item::Type(mut td) => {
               td.derives.clear();
               std_items.push(Item::Type(td));
@@ -896,6 +906,13 @@ impl<'a> TypeChecker<'a> {
                 ));
               }
               let ty = self.resolve_type_expr(&f.ty);
+              if ty == Ty::Never {
+                self.diagnostics.push(self.diag(
+                  E0208_INVALID_OPERATION,
+                  format!("bottom type `!` cannot be used as field `{}` of record type `{}`", f.name, t.name),
+                  f.ty.span,
+                ));
+              }
               fields.push((f.name.clone(), ty));
             }
             self.structs[id.0].fields = fields;
@@ -1396,6 +1413,12 @@ impl<'a> TypeChecker<'a> {
           .entry(("Math".to_string(), f.name.clone()))
           .or_default()
           .push(id);
+      } else if mod_path == "std.sys" {
+        self
+          .qualified_module_fns
+          .entry(("Sys".to_string(), f.name.clone()))
+          .or_default()
+          .push(id);
       }
     }
   }
@@ -1484,6 +1507,7 @@ impl<'a> TypeChecker<'a> {
   pub(crate) fn resolve_type_expr(&mut self, te: &TypeExpr) -> Ty {
     match &te.kind {
       TypeExprKind::Unit => Ty::Unit,
+      TypeExprKind::Never => Ty::Never,
       TypeExprKind::Prim(p) => Ty::from_prim(*p),
       TypeExprKind::ConstInt(_) => {
         self.diagnostics.push(self.diag(
@@ -1792,6 +1816,7 @@ impl<'a> TypeChecker<'a> {
     self.push_scope();
 
     let mut typed_stmts = Vec::new();
+    let mut diverged = false;
     for stmt in &block.stmts {
       match stmt {
         Stmt::Let {
@@ -1802,6 +1827,10 @@ impl<'a> TypeChecker<'a> {
         } => {
           let ann_ty = ty.as_ref().map(|t| self.resolve_type_expr(t));
           let typed_val = self.check_expr(value, ann_ty.as_ref());
+          let val_ty_resolved = self.resolve_ty(&typed_val.ty);
+          if val_ty_resolved == Ty::Never {
+            diverged = true;
+          }
           let bind_ty = if let Some(expected_ty) = ann_ty {
             self.expect_ty_match(&expected_ty, &typed_val.ty, typed_val.span, "`let` initializer");
             expected_ty
@@ -1837,6 +1866,9 @@ impl<'a> TypeChecker<'a> {
         }
         Stmt::Expr { expr, span } => {
           let typed_expr = self.check_expr(expr, None);
+          if self.resolve_ty(&typed_expr.ty) == Ty::Never {
+            diverged = true;
+          }
           typed_stmts.push(TypedStmt::Expr {
             expr: typed_expr,
             span: *span,
@@ -1849,6 +1881,8 @@ impl<'a> TypeChecker<'a> {
       let typed = self.check_expr(tail_expr, expected);
       let ty = typed.ty.clone();
       (Some(Box::new(typed)), ty)
+    } else if diverged {
+      (None, Ty::Never)
     } else {
       (None, Ty::Unit)
     };
@@ -1902,7 +1936,7 @@ impl<'a> TypeChecker<'a> {
           self.check_expr_inner(expr, None)
         };
 
-        if inner_checked.ty == *inner.as_ref() {
+        if inner_checked.ty == *inner.as_ref() && inner_checked.ty != Ty::Never {
           let span = inner_checked.span;
           return TypedExpr {
             kind: TypedExprKind::OptionSome(Box::new(inner_checked)),
@@ -2846,13 +2880,26 @@ impl<'a> TypeChecker<'a> {
         self.expect_ty_match(&Ty::Bool, &typed_cond.ty, typed_cond.span, "`if` condition");
         let typed_then = self.check_block(then_branch, expected);
         let then_ty = self.resolve_ty(&typed_then.ty);
-        let branch_exp = expected.or(if then_ty != Ty::Error && then_ty != Ty::Unknown { Some(&then_ty) } else { None });
+        let branch_exp = expected.or(
+          if then_ty != Ty::Error && then_ty != Ty::Unknown && then_ty != Ty::Never {
+            Some(&then_ty)
+          } else {
+            None
+          },
+        );
         let typed_else = self.check_expr(else_branch, branch_exp);
-        let ty = match self.unify_tys(&then_ty, &typed_else.ty) {
-          Some(unified) => unified,
-          None => {
-            self.expect_ty_match(&then_ty, &typed_else.ty, typed_else.span, "`else` branch");
-            self.resolve_ty(&then_ty)
+        let else_ty = self.resolve_ty(&typed_else.ty);
+        let ty = if then_ty == Ty::Never {
+          else_ty
+        } else if else_ty == Ty::Never {
+          then_ty
+        } else {
+          match self.unify_tys(&then_ty, &else_ty) {
+            Some(unified) => unified,
+            None => {
+              self.expect_ty_match(&then_ty, &else_ty, typed_else.span, "`else` branch");
+              self.resolve_ty(&then_ty)
+            }
           }
         };
         self.ast_path.pop();
@@ -2869,7 +2916,7 @@ impl<'a> TypeChecker<'a> {
       ExprKind::Match { scrutinee, arms } => {
         self.ast_path.push("match".to_string());
         let typed_scrutinee = self.check_expr(scrutinee, None);
-        let scrut_ty = typed_scrutinee.ty.clone();
+        let scrut_ty = self.resolve_ty(&typed_scrutinee.ty);
 
         let mut typed_arms = Vec::new();
         let mut result_ty: Option<Ty> = expected.cloned();
@@ -2904,14 +2951,29 @@ impl<'a> TypeChecker<'a> {
             );
           }
           let typed_pat = self.check_pattern(&arm.pattern, &scrut_ty);
-          let typed_body = self.check_expr(&arm.body, result_ty.as_ref());
-          if let Some(ref exp) = result_ty {
-            match self.unify_tys(exp, &typed_body.ty) {
-              Some(u) => result_ty = Some(u),
-              None => self.expect_ty_match(exp, &typed_body.ty, typed_body.span, "`match` arm"),
+          let arm_exp = match (&expected, &result_ty) {
+            (Some(_), Some(r)) => Some(r),
+            (None, Some(Ty::Never)) => None,
+            (None, Some(r)) => Some(r),
+            _ => None,
+          };
+          let typed_body = self.check_expr(&arm.body, arm_exp);
+          let body_ty = self.resolve_ty(&typed_body.ty);
+          if body_ty == Ty::Never {
+            if result_ty.is_none() {
+              result_ty = Some(Ty::Never);
             }
-          } else if typed_body.ty != Ty::Error {
-            result_ty = Some(self.resolve_ty(&typed_body.ty));
+          } else if let Some(ref exp) = result_ty {
+            if *exp == Ty::Never && expected.is_none() {
+              result_ty = Some(body_ty);
+            } else {
+              match self.unify_tys(exp, &body_ty) {
+                Some(u) => result_ty = Some(u),
+                None => self.expect_ty_match(exp, &body_ty, typed_body.span, "`match` arm"),
+              }
+            }
+          } else if body_ty != Ty::Error {
+            result_ty = Some(body_ty);
           }
           self.pop_scope();
           typed_arms.push(TypedMatchArm {
@@ -2925,13 +2987,22 @@ impl<'a> TypeChecker<'a> {
           self.check_match_exhaustiveness(&scrut_ty, &typed_arms, span);
         }
 
+        let match_ty = if typed_arms.is_empty()
+          && (scrut_ty == Ty::Never
+            || matches!(&scrut_ty, Ty::Enum(eid) if self.enums[eid.0].variants.is_empty()))
+        {
+          Ty::Never
+        } else {
+          result_ty.unwrap_or(Ty::Unit)
+        };
+
         self.ast_path.pop();
         TypedExpr {
           kind: TypedExprKind::Match {
             scrutinee: Box::new(typed_scrutinee),
             arms: typed_arms,
           },
-          ty: result_ty.unwrap_or(Ty::Unit),
+          ty: match_ty,
           span,
         }
       }
@@ -6056,6 +6127,99 @@ impl<'a> TypeChecker<'a> {
     }
   }
 
+  #[inline(never)]
+  fn try_check_sys_intrinsic(&mut self, name: &str, args: &[Expr], span: Span) -> Option<TypedExpr> {
+    match name {
+      "Sys.__args" => {
+        if !self.check_arity(name, args, 0, span) {
+          return Some(self.err_expr(span));
+        }
+        self.require_effect("Sys", "Sys.args", span);
+        Some(TypedExpr {
+          kind: TypedExprKind::IntrinsicCall {
+            op: IntrinsicOp::SysArgs,
+            args: Vec::new(),
+          },
+          ty: Ty::Vec(Box::new(Ty::String)),
+          span,
+        })
+      }
+      "Sys.__env" => {
+        if !self.check_arity(name, args, 1, span) {
+          return Some(self.err_expr(span));
+        }
+        self.require_effect("Sys", "Sys.env", span);
+        let k = self.check_expr(&args[0], Some(&Ty::String));
+        self.expect_ty_match(&Ty::String, &k.ty, k.span, "key argument to `Sys.env`");
+        Some(TypedExpr {
+          kind: TypedExprKind::IntrinsicCall {
+            op: IntrinsicOp::SysEnv,
+            args: vec![k],
+          },
+          ty: Ty::Option(Box::new(Ty::String)),
+          span,
+        })
+      }
+      "Sys.__exit" => {
+        if !self.check_arity(name, args, 1, span) {
+          return Some(self.err_expr(span));
+        }
+        self.require_effect("Sys", "Sys.exit", span);
+        let code = self.check_expr(&args[0], Some(&Ty::I32));
+        self.expect_ty_match(&Ty::I32, &code.ty, code.span, "exit code argument to `Sys.exit`");
+        Some(TypedExpr {
+          kind: TypedExprKind::IntrinsicCall {
+            op: IntrinsicOp::SysExit,
+            args: vec![code],
+          },
+          ty: Ty::Never,
+          span,
+        })
+      }
+      "Sys.__cwd" => {
+        if !self.check_arity(name, args, 0, span) {
+          return Some(self.err_expr(span));
+        }
+        self.require_effect("Sys", "Sys.cwd", span);
+        Some(TypedExpr {
+          kind: TypedExprKind::IntrinsicCall {
+            op: IntrinsicOp::SysCwd,
+            args: Vec::new(),
+          },
+          ty: Ty::Result(Box::new(Ty::String), Box::new(Ty::String)),
+          span,
+        })
+      }
+      "Sys.__os" => {
+        if !self.check_arity(name, args, 0, span) {
+          return Some(self.err_expr(span));
+        }
+        Some(TypedExpr {
+          kind: TypedExprKind::IntrinsicCall {
+            op: IntrinsicOp::SysOs,
+            args: Vec::new(),
+          },
+          ty: Ty::String,
+          span,
+        })
+      }
+      "Sys.__arch" => {
+        if !self.check_arity(name, args, 0, span) {
+          return Some(self.err_expr(span));
+        }
+        Some(TypedExpr {
+          kind: TypedExprKind::IntrinsicCall {
+            op: IntrinsicOp::SysArch,
+            args: Vec::new(),
+          },
+          ty: Ty::String,
+          span,
+        })
+      }
+      _ => None,
+    }
+  }
+
   fn try_check_intrinsic(
     &mut self,
     name: &str,
@@ -6065,6 +6229,9 @@ impl<'a> TypeChecker<'a> {
     span: Span,
   ) -> Option<TypedExpr> {
     if let Some(res) = self.try_check_math_intrinsic(name, args, span) {
+      return Some(res);
+    }
+    if let Some(res) = self.try_check_sys_intrinsic(name, args, span) {
       return Some(res);
     }
     let err = |this: &mut Self, msg: String| {
@@ -10270,6 +10437,7 @@ impl<'a> TypeChecker<'a> {
     }
 
     match scrut_ty {
+      Ty::Never => {}
       Ty::Enum(enum_id) => {
         let def = self.enums[enum_id.0].clone();
         let mut covered_tags = HashSet::new();
@@ -10330,19 +10498,27 @@ impl<'a> TypeChecker<'a> {
           );
         }
       }
-      Ty::Result(_, _) => {
-        let has_ok =
-          arms.iter().any(
-            |a| {
-              if let TypedPatternKind::ResultOk(sub) = &a.pattern.kind { is_irrefutable(sub) } else { false }
-            },
-          );
-        let has_err =
-          arms.iter().any(
-            |a| {
-              if let TypedPatternKind::ResultErr(sub) = &a.pattern.kind { is_irrefutable(sub) } else { false }
-            },
-          );
+      Ty::Result(ok_ty, err_ty) => {
+        let ok_uninhabited = matches!(ok_ty.as_ref(), Ty::Never)
+          || matches!(ok_ty.as_ref(), Ty::Enum(eid) if self.enums[eid.0].variants.is_empty());
+        let err_uninhabited = matches!(err_ty.as_ref(), Ty::Never)
+          || matches!(err_ty.as_ref(), Ty::Enum(eid) if self.enums[eid.0].variants.is_empty());
+        let has_ok = ok_uninhabited
+          || arms.iter().any(|a| {
+            if let TypedPatternKind::ResultOk(sub) = &a.pattern.kind {
+              is_irrefutable(sub)
+            } else {
+              false
+            }
+          });
+        let has_err = err_uninhabited
+          || arms.iter().any(|a| {
+            if let TypedPatternKind::ResultErr(sub) = &a.pattern.kind {
+              is_irrefutable(sub)
+            } else {
+              false
+            }
+          });
         let mut missing = Vec::new();
         if !has_ok {
           missing.push("Result.Ok(_)");
@@ -10429,11 +10605,14 @@ impl<'a> TypeChecker<'a> {
   }
 
   pub(crate) fn expect_ty_match(&mut self, expected: &Ty, actual: &Ty, span: Span, context: &str) {
+    let act_r = self.resolve_ty(actual);
+    if act_r == Ty::Never {
+      return;
+    }
     if self.unify_tys(expected, actual).is_some() {
       return;
     }
     let exp_r = self.resolve_ty(expected);
-    let act_r = self.resolve_ty(actual);
     let exp_s = self.ty_str(&exp_r);
     let act_s = self.ty_str(&act_r);
     self.diagnostics.push(

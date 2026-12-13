@@ -148,7 +148,7 @@ mod tests {
           v.push(default.0 as usize);
           v
         }
-        Terminator::Return { .. } | Terminator::Trap { .. } => vec![],
+        Terminator::Return { .. } | Terminator::Trap { .. } | Terminator::Unreachable => vec![],
       };
       for s in succs {
         if state[s] == 1 {

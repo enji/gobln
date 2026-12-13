@@ -303,6 +303,24 @@ UTF-8 immutable FBIP strings (`rc == 1` mutates in-place in `O(N)`).
 - `fn string_is_empty(s: String) -> bool` — Returns `true` if `s` has zero UTF-8 bytes.
 - `fn string_join(xs: Vec[String], sep: String) -> String` — Joins a `Vec[String]` using FBIP in-place `String.append`.
 
+## `std.sys`
+
+Process arguments, environment variables, working directory, exit, and target info (`std.sys`).
+
+Effectful host operations (`args`, `env`, `exit`, `cwd`) require `with(Sys)`.
+Compile-time target queries (`os`, `arch`) are pure and require no effects.
+
+Import `Sys` via `use std.sys.Sys;` (calling `Sys.args()`, `Sys.exit(0)`, `Sys.os()`, etc.)
+or selectively import functions via `use std.sys.{Sys, args, env, exit, cwd, os, arch};`.
+
+- `effect Sys` — Host operating system and process control effect (`args`, `env`, `cwd`, `exit`).
+- `fn args() -> Vec[String] with(Sys)` — Returns the command-line arguments passed to the process starting at `argv[0]`.
+- `fn env(key: String) -> Option[String] with(Sys)` — Looks up environment variable `key`, returning `Some(val)` or `None`.
+- `fn exit(code: i32) -> ! with(Sys)` — Terminates the process immediately with exit status `code` (diverging `!`).
+- `fn cwd() -> Result[String, String] with(Sys)` — Returns the current working directory as `Ok(path)` or `Err(reason)`.
+- `fn os() -> String` — Returns the target OS name (`"linux"`, `"macos"`, `"windows"`, `"wasi"`).
+- `fn arch() -> String` — Returns the target CPU architecture name (`"x86_64"`, `"aarch64"`, `"wasm32"`).
+
 ## `std.system`
 
 Process lifecycle and exit code control effect.

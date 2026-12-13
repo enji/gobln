@@ -20,6 +20,18 @@ use std::{ptr, thread};
 static ALLOC_COUNT: AtomicI64 = AtomicI64::new(0);
 static LIVE_ALLOCS: AtomicI64 = AtomicI64::new(0);
 static MONOTONIC_EPOCH: OnceLock<Instant> = OnceLock::new();
+static SYS_ARGS: OnceLock<Vec<Vec<u8>>> = OnceLock::new();
+
+#[inline]
+fn vec_elem_size(raw: i64) -> usize {
+  (raw & 0xFFFF) as usize
+}
+
+#[inline]
+fn vec_elem_rc_kind(raw: i64) -> Option<i32> {
+  let tag = raw >> 32;
+  if tag > 0 { Some((tag - 1) as i32) } else { None }
+}
 
 const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
 const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
@@ -127,7 +139,22 @@ pub extern "C" fn gob_rc_dec(ptr: *mut u8, kind: i32) {
     }
     match kind {
       1 => {
+        let meta = *(ptr.add(24) as *const i64);
         let data = *(ptr.add(32) as *const *mut u8);
+        if let Some(elem_kind) = vec_elem_rc_kind(meta)
+          && !data.is_null()
+        {
+          let len = (*(ptr.add(8) as *const i64)).max(0) as usize;
+          let es = vec_elem_size(meta);
+          for i in 0..len {
+            let elem_ptr = if es == 8 {
+              *(data.add(i * 8) as *const *mut u8)
+            } else {
+              *(data.add(i * es) as *const usize) as *mut u8
+            };
+            gob_rc_dec(elem_ptr, elem_kind);
+          }
+        }
         gob_free(data);
       }
       2 => {
@@ -485,7 +512,7 @@ pub extern "C" fn gob_vec_data_ptr(v: *const u8) -> *mut u8 {
 pub extern "C" fn gob_vec_get_raw(v: *const u8, idx: i64) -> i64 {
   unsafe {
     let gv = v as *const GobVec;
-    let es = (*gv).elem_size as usize;
+    let es = vec_elem_size((*gv).elem_size);
     let p = (*gv).data.add((idx as usize) * es);
     if es == 8 { *(p as *const i64) } else { (*(p as *const u32)) as i64 }
   }
@@ -514,7 +541,7 @@ pub extern "C" fn gob_slice_from_vec(vec: *mut u8, start: i64, end: i64) -> *mut
     if start < 0 || end < start || end > vlen {
       std::process::abort();
     }
-    let es = (*gv).elem_size as usize;
+    let es = vec_elem_size((*gv).elem_size);
     let s = gob_alloc(std::mem::size_of::<GobSlice>()) as *mut GobSlice;
     gob_rc_inc(vec);
     (*s).rc = 1;
@@ -537,7 +564,7 @@ pub extern "C" fn gob_slice_from_slice(slice: *const u8, start: i64, end: i64) -
       std::process::abort();
     }
     let backing = (*gs).backing_vec;
-    let es = (*(backing as *const GobVec)).elem_size as usize;
+    let es = vec_elem_size((*(backing as *const GobVec)).elem_size);
     let s = gob_alloc(std::mem::size_of::<GobSlice>()) as *mut GobSlice;
     gob_rc_inc(backing);
     (*s).rc = 1;
@@ -563,7 +590,7 @@ pub extern "C" fn gob_slice_get_raw(slice: *const u8, idx: i64) -> i64 {
     if idx < 0 || idx >= (*gs).len {
       std::process::abort();
     }
-    let es = (*((*gs).backing_vec as *const GobVec)).elem_size as usize;
+    let es = vec_elem_size((*((*gs).backing_vec as *const GobVec)).elem_size);
     let p = (*gs).data_ptr.add((idx as usize) * es);
     if es == 8 { *(p as *const i64) } else { (*(p as *const u32)) as i64 }
   }
@@ -577,7 +604,7 @@ pub extern "C" fn gob_slice_to_vec(slice: *const u8, is_rc: i32) -> *mut u8 {
   unsafe {
     let gs = slice as *const GobSlice;
     let backing = (*gs).backing_vec as *const GobVec;
-    let es = (*backing).elem_size as usize;
+    let es = vec_elem_size((*backing).elem_size);
     let len = (*gs).len as usize;
     let out = gob_vec_new(es as i64, len.max(4) as i64) as *mut GobVec;
     if len > 0 {
@@ -601,13 +628,13 @@ pub extern "C" fn gob_slice_view_set(view: *mut u8, src: *const u8, start: i64, 
     if from_slice != 0 {
       let gs = src as *const GobSlice;
       let backing = (*gs).backing_vec;
-      let es = (*(backing as *const GobVec)).elem_size as usize;
+      let es = vec_elem_size((*(backing as *const GobVec)).elem_size);
       (*dst).backing_vec = backing;
       (*dst).data_ptr = (*gs).data_ptr.add((start as usize) * es);
       (*dst).len = len;
     } else {
       let gv = src as *const GobVec;
-      let es = (*gv).elem_size as usize;
+      let es = vec_elem_size((*gv).elem_size);
       (*dst).backing_vec = src as *mut u8;
       (*dst).data_ptr = (*gv).data.add((start as usize) * es);
       (*dst).len = len;
@@ -618,7 +645,8 @@ pub extern "C" fn gob_slice_view_set(view: *mut u8, src: *const u8, start: i64, 
 unsafe fn vec_ensure_unique(v: *mut u8, needed_cap: usize) -> *mut GobVec {
   unsafe {
     let gv = v as *mut GobVec;
-    let es = (*gv).elem_size as usize;
+    let raw_es = (*gv).elem_size;
+    let es = vec_elem_size(raw_es);
     if (*gv).rc == 1 {
       if needed_cap > (*gv).cap as usize {
         let mut new_cap = ((*gv).cap as usize).max(4);
@@ -632,9 +660,20 @@ unsafe fn vec_ensure_unique(v: *mut u8, needed_cap: usize) -> *mut GobVec {
     }
     let new_cap = ((*gv).cap as usize).max(needed_cap);
     let nv = gob_vec_new(es as i64, new_cap as i64) as *mut GobVec;
+    (*nv).elem_size = raw_es;
     let len = (*gv).len as usize;
     if len > 0 {
       ptr::copy_nonoverlapping((*gv).data, (*nv).data, len * es);
+      if vec_elem_rc_kind(raw_es).is_some() {
+        for i in 0..len {
+          let elem_ptr = if es == 8 {
+            *((*nv).data.add(i * 8) as *const *mut u8)
+          } else {
+            *((*nv).data.add(i * es) as *const usize) as *mut u8
+          };
+          gob_rc_inc(elem_ptr);
+        }
+      }
     }
     (*nv).len = (*gv).len;
     gob_rc_dec(v, 1);
@@ -647,7 +686,7 @@ pub extern "C" fn gob_vec_push64(v: *mut u8, val: i64) -> *mut u8 {
   unsafe {
     let len = (*(v as *const GobVec)).len as usize;
     let gv = vec_ensure_unique(v, len + 1);
-    let es = (*gv).elem_size as usize;
+    let es = vec_elem_size((*gv).elem_size);
     let p = (*gv).data.add(len * es);
     if es == 8 {
       *(p as *mut i64) = val;
@@ -666,7 +705,7 @@ pub extern "C" fn gob_vec_set64(v: *mut u8, idx: i64, val: i64) -> *mut u8 {
     let gv = vec_ensure_unique(v, len);
     let i = idx as usize;
     if i < len {
-      let es = (*gv).elem_size as usize;
+      let es = vec_elem_size((*gv).elem_size);
       let p = (*gv).data.add(i * es);
       if es == 8 {
         *(p as *mut i64) = val;
@@ -689,7 +728,7 @@ pub extern "C" fn gob_vec_pop64(v: *mut u8, out_val: *mut i64, out_has: *mut i32
     }
     let gv = vec_ensure_unique(v, len);
     let new_len = len - 1;
-    let es = (*gv).elem_size as usize;
+    let es = vec_elem_size((*gv).elem_size);
     let p = (*gv).data.add(new_len * es);
     *out_val = if es == 8 { *(p as *const i64) } else { (*(p as *const u32)) as i64 };
     *out_has = 1;
@@ -706,7 +745,7 @@ pub extern "C" fn gob_vec_reverse(v: *mut u8) -> *mut u8 {
       return v;
     }
     let gv = vec_ensure_unique(v, len);
-    let es = (*gv).elem_size as usize;
+    let es = vec_elem_size((*gv).elem_size);
     let data = (*gv).data;
     let mut lo = 0usize;
     let mut hi = len - 1;
@@ -749,7 +788,7 @@ pub extern "C" fn gob_vec_swap(v: *mut u8, i: i64, j: i64) -> *mut u8 {
       return v;
     }
     let gv = vec_ensure_unique(v, len as usize);
-    let es = (*gv).elem_size as usize;
+    let es = vec_elem_size((*gv).elem_size);
     let p_i = (*gv).data.add((i as usize) * es);
     let p_j = (*gv).data.add((j as usize) * es);
     if es == 8 {
@@ -777,7 +816,7 @@ pub extern "C" fn gob_vec_append(xs: *mut u8, ys: *mut u8, is_rc: i32) -> *mut u
     let ys_shared = (*ys_gv).rc > 1;
     let xs_len = (*(xs as *const GobVec)).len as usize;
     let gv = vec_ensure_unique(xs, xs_len + ys_len);
-    let es = (*gv).elem_size as usize;
+    let es = vec_elem_size((*gv).elem_size);
     let ys_data = (*ys_gv).data;
     ptr::copy_nonoverlapping(ys_data, (*gv).data.add(xs_len * es), ys_len * es);
     if is_rc != 0 && ys_shared {
@@ -817,7 +856,7 @@ pub extern "C" fn gob_vec_drop_elems(v: *mut u8, elem_kind: i32) {
       return;
     }
     let len = (*gv).len.max(0) as usize;
-    let es = (*gv).elem_size as usize;
+    let es = vec_elem_size((*gv).elem_size);
     let data = (*gv).data;
     for i in 0..len {
       let elem_ptr = if es == 8 {
@@ -1926,7 +1965,91 @@ pub extern "C" fn gob_shell_run(
 
 #[unsafe(no_mangle)]
 pub extern "C" fn gob_system_exit(code: i32) -> ! {
+  let _ = std::io::stdout().flush();
+  let _ = std::io::stderr().flush();
   std::process::exit(code);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_sys_init_args(argc: i32, argv: *const *const u8) {
+  let _ = SYS_ARGS.get_or_init(|| {
+    let mut out = Vec::new();
+    if argc > 0 && !argv.is_null() {
+      for i in 0..(argc as usize) {
+        unsafe {
+          let p = *argv.add(i);
+          if !p.is_null() {
+            let cstr = std::ffi::CStr::from_ptr(p as *const std::ffi::c_char);
+            out.push(cstr.to_bytes().to_vec());
+          }
+        }
+      }
+    }
+    out
+  });
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_sys_args() -> *mut u8 {
+  let args_bytes: Vec<Vec<u8>> = if let Some(stored) = SYS_ARGS.get() {
+    stored.clone()
+  } else {
+    std::env::args_os()
+      .map(|a| a.to_string_lossy().into_owned().into_bytes())
+      .collect()
+  };
+  let cap = args_bytes.len().max(4) as i64;
+  let v = gob_vec_new(8, cap);
+  unsafe {
+    // Tag element RC kind = 3 (String) in high 32 bits so dropping Vec[String] frees all elements.
+    (*(v as *mut GobVec)).elem_size = 8 | ((3i64 + 1) << 32);
+  }
+  let mut out = v;
+  for arg in &args_bytes {
+    let s = alloc_string_from_bytes(arg);
+    out = gob_vec_push64(out, s as usize as i64);
+  }
+  out
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_sys_env(key: *const u8, out_val: *mut *mut u8) -> i32 {
+  let key_bytes = unsafe { str_slice(key) };
+  let key_str = String::from_utf8_lossy(key_bytes);
+  match std::env::var(key_str.as_ref()) {
+    Ok(val) => {
+      unsafe {
+        *out_val = alloc_string_from_bytes(val.as_bytes());
+      }
+      1
+    }
+    Err(_) => {
+      unsafe {
+        *out_val = ptr::null_mut();
+      }
+      0
+    }
+  }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_sys_cwd(out_str: *mut *mut u8) -> i32 {
+  match std::env::current_dir() {
+    Ok(path) => {
+      let text = path.to_string_lossy();
+      unsafe {
+        *out_str = alloc_string_from_bytes(text.as_bytes());
+      }
+      1
+    }
+    Err(e) => {
+      let msg = e.to_string();
+      unsafe {
+        *out_str = alloc_string_from_bytes(msg.as_bytes());
+      }
+      0
+    }
+  }
 }
 
 // ============================================================================

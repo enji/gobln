@@ -1154,6 +1154,13 @@ impl<'a> Parser<'a> {
   fn parse_type_expr(&mut self) -> Result<TypeExpr, ()> {
     let cur = self.current().clone();
     match &cur.kind {
+      TokenKind::Bang => {
+        self.advance();
+        Ok(TypeExpr {
+          kind: TypeExprKind::Never,
+          span: cur.span,
+        })
+      }
       TokenKind::IntLit(n, None) => {
         self.advance();
         Ok(TypeExpr {

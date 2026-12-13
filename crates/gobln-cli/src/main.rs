@@ -16,8 +16,10 @@ use gobln_llvm::{EmitMode, OptLevel};
 use gobln_syntax::{Diagnostic, format_diagnostics_json, parse_source};
 use gobln_typeck::check_program;
 use gobln_wasm::emit_wasm;
-use native::{NativeCompileError, build_native_executable, compile_native_cached, run_native_binary, run_native_tests};
-use runner::{compile_cached, run_wasi_tests, run_wasi_wasm};
+use native::{
+  NativeCompileError, build_native_executable, compile_native_cached, run_native_binary_with_args, run_native_tests,
+};
+use runner::{compile_cached, run_wasi_tests, run_wasi_wasm_with_args};
 use scaffold::{scaffold_init, scaffold_new};
 
 #[derive(Parser)]
@@ -85,6 +87,9 @@ enum Command {
     /// Bypass the on-disk source-hash artifact cache.
     #[arg(long)]
     no_cache: bool,
+    /// Arguments forwarded to the executed Gobln program (`Sys.args()`).
+    #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+    args: Vec<String>,
   },
   /// Parse and type-check a `.gob` file or project without emitting a binary.
   Check {
@@ -314,6 +319,7 @@ fn main() -> ExitCode {
       target,
       error_format,
       no_cache,
+      args,
     } => {
       let (input, _) = match resolve_entry_input(input) {
         Ok(res) => res,
@@ -341,6 +347,11 @@ fn main() -> ExitCode {
       };
 
       let cache_path = (!no_cache).then(|| default_cache_dir(&start_dir));
+      let prog_args: &[String] = if args.first().map(String::as_str) == Some("--") {
+        &args[1..]
+      } else {
+        &args
+      };
 
       match resolved.target {
         Target::Wasi => {
@@ -352,7 +363,10 @@ fn main() -> ExitCode {
             }
           };
 
-          match run_wasi_wasm(&wasm) {
+          let mut wasi_args = Vec::with_capacity(1 + prog_args.len());
+          wasi_args.push(file_name.clone());
+          wasi_args.extend(prog_args.iter().cloned());
+          match run_wasi_wasm_with_args(&wasm, &wasi_args) {
             Ok(code) => ExitCode::from((code & 0xff) as u8),
             Err(e) => {
               eprintln!("runtime error: {e}");
@@ -380,7 +394,7 @@ fn main() -> ExitCode {
               return ExitCode::FAILURE;
             }
           };
-          let run_res = run_native_binary(&bin_path);
+          let run_res = run_native_binary_with_args(&bin_path, prog_args);
           if is_temp {
             let _ = fs::remove_file(&bin_path);
           }

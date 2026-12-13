@@ -244,6 +244,13 @@ pub const STD_MODULES: &[StdModule] = &[
     exported_builtins: &[],
   },
   StdModule {
+    path: "std.sys",
+    file_name: "stdlib/sys.gob",
+    source: include_str!("../../../stdlib/sys.gob"),
+    exported_types: &["Sys"],
+    exported_builtins: &["args", "env", "exit", "cwd", "os", "arch"],
+  },
+  StdModule {
     path: "std.async",
     file_name: "stdlib/async.gob",
     source: include_str!("../../../stdlib/async.gob"),

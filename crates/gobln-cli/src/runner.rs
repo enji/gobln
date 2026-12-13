@@ -39,6 +39,8 @@ struct WasiState {
   /// When `Some`, captures WASI fd_write output instead of writing directly to process stdout/stderr.
   captured_stderr: Option<Vec<u8>>,
   captured_stdout: Option<Vec<u8>>,
+  /// WASI Preview 1 command-line arguments (`argv[0..argc]`).
+  args: Vec<String>,
 }
 
 /// Deterministic 128-bit FNV-1a hash of `(target, source)` for fast `gob run` caching.
@@ -242,6 +244,98 @@ fn register_wasi_and_host_bindings(linker: &mut Linker<WasiState>) -> Result<(),
       |_caller: Caller<'_, WasiState>, code: i32| -> Result<(), wasmtime::Error> { Err(wasmtime::Error::new(ProcExit(code))) },
     )
     .map_err(|e| format!("failed to register proc_exit: {e}"))?;
+
+  linker
+    .func_wrap(
+      "wasi_snapshot_preview1",
+      "args_sizes_get",
+      |mut caller: Caller<'_, WasiState>, argc_ptr: i32, buf_size_ptr: i32| -> Result<i32, wasmtime::Error> {
+        let (argc, buf_size) = {
+          let args = &caller.data().args;
+          let total: usize = args.iter().map(|a| a.len() + 1).sum();
+          (args.len() as i32, total as i32)
+        };
+        write_guest_i32(&mut caller, argc_ptr, argc)?;
+        write_guest_i32(&mut caller, buf_size_ptr, buf_size)?;
+        Ok(0)
+      },
+    )
+    .map_err(|e| format!("failed to register args_sizes_get: {e}"))?;
+
+  linker
+    .func_wrap(
+      "wasi_snapshot_preview1",
+      "args_get",
+      |mut caller: Caller<'_, WasiState>, argv_ptr: i32, argv_buf_ptr: i32| -> Result<i32, wasmtime::Error> {
+        let args = caller.data().args.clone();
+        let mem = caller
+          .get_export("memory")
+          .and_then(|e| e.into_memory())
+          .ok_or_else(|| wasmtime::Error::msg("missing guest memory"))?;
+        let data = mem.data_mut(&mut caller);
+        let mut cursor = argv_buf_ptr as usize;
+        for (i, arg) in args.iter().enumerate() {
+          let slot = (argv_ptr as usize) + i * 4;
+          let bytes = arg.as_bytes();
+          if slot + 4 > data.len() || cursor + bytes.len() + 1 > data.len() {
+            return Err(wasmtime::Error::msg("args_get buffer out of bounds"));
+          }
+          data[slot..slot + 4].copy_from_slice(&(cursor as i32).to_le_bytes());
+          data[cursor..cursor + bytes.len()].copy_from_slice(bytes);
+          data[cursor + bytes.len()] = 0;
+          cursor += bytes.len() + 1;
+        }
+        Ok(0)
+      },
+    )
+    .map_err(|e| format!("failed to register args_get: {e}"))?;
+
+  linker
+    .func_wrap(
+      "wasi_snapshot_preview1",
+      "environ_sizes_get",
+      |mut caller: Caller<'_, WasiState>, count_ptr: i32, buf_size_ptr: i32| -> Result<i32, wasmtime::Error> {
+        let entries: Vec<String> = std::env::vars_os()
+          .map(|(k, v)| format!("{}={}", k.to_string_lossy(), v.to_string_lossy()))
+          .collect();
+        let count = entries.len() as i32;
+        let total: usize = entries.iter().map(|e| e.len() + 1).sum();
+        write_guest_i32(&mut caller, count_ptr, count)?;
+        write_guest_i32(&mut caller, buf_size_ptr, total as i32)?;
+        Ok(0)
+      },
+    )
+    .map_err(|e| format!("failed to register environ_sizes_get: {e}"))?;
+
+  linker
+    .func_wrap(
+      "wasi_snapshot_preview1",
+      "environ_get",
+      |mut caller: Caller<'_, WasiState>, environ_ptr: i32, environ_buf_ptr: i32| -> Result<i32, wasmtime::Error> {
+        let entries: Vec<String> = std::env::vars_os()
+          .map(|(k, v)| format!("{}={}", k.to_string_lossy(), v.to_string_lossy()))
+          .collect();
+        let mem = caller
+          .get_export("memory")
+          .and_then(|e| e.into_memory())
+          .ok_or_else(|| wasmtime::Error::msg("missing guest memory"))?;
+        let data = mem.data_mut(&mut caller);
+        let mut cursor = environ_buf_ptr as usize;
+        for (i, entry) in entries.iter().enumerate() {
+          let slot = (environ_ptr as usize) + i * 4;
+          let bytes = entry.as_bytes();
+          if slot + 4 > data.len() || cursor + bytes.len() + 1 > data.len() {
+            return Err(wasmtime::Error::msg("environ_get buffer out of bounds"));
+          }
+          data[slot..slot + 4].copy_from_slice(&(cursor as i32).to_le_bytes());
+          data[cursor..cursor + bytes.len()].copy_from_slice(bytes);
+          data[cursor + bytes.len()] = 0;
+          cursor += bytes.len() + 1;
+        }
+        Ok(0)
+      },
+    )
+    .map_err(|e| format!("failed to register environ_get: {e}"))?;
 
   linker
     .func_wrap(
@@ -730,9 +824,14 @@ fn wasi_engine() -> Result<Engine, String> {
   Engine::new(&config).map_err(|e| format!("failed to create Wasmtime engine: {e}"))
 }
 
-/// Executes a WASI Preview 1 `.wasm` binary in-memory via `wasmtime` and returns its exit code.
-pub fn run_wasi_wasm(wasm_bytes: &[u8]) -> Result<i32, String> {
-  run_wasi_wasm_with_state(wasm_bytes, WasiState::default())
+/// Executes a WASI Preview 1 `.wasm` binary in-memory via `wasmtime` with CLI `args` and returns its exit code.
+pub fn run_wasi_wasm_with_args(wasm_bytes: &[u8], args: &[String]) -> Result<i32, String> {
+  let state = WasiState {
+    captured_stderr: None,
+    captured_stdout: None,
+    args: args.to_vec(),
+  };
+  run_wasi_wasm_with_state(wasm_bytes, state)
 }
 
 /// Executes a WASI `.wasm` binary while capturing guest stdout/stderr so doctests never pollute
@@ -741,6 +840,7 @@ pub fn run_wasi_wasm_captured(wasm_bytes: &[u8]) -> Result<i32, String> {
   let state = WasiState {
     captured_stderr: Some(Vec::new()),
     captured_stdout: Some(Vec::new()),
+    args: Vec::new(),
   };
   run_wasi_wasm_with_state(wasm_bytes, state)
 }

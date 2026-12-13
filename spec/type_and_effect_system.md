@@ -60,6 +60,11 @@ enum Command derive(Eq, Show) {
   - `widen[T](expr)`: Lossless numeric widening (e.g., `i32 -> i64`, `f32 -> f64`, `i32 -> f64`), returning `T` directly.
   - `narrow[T](expr)`: Checked numeric narrowing (e.g., `i64 -> i32`, `i64 -> u64`, `u64 -> i64`, `f64 -> i64`, `f64 -> i32`, `f64 -> f32`, `f32 -> i32`), returning `Option[T]` (`None` on out-of-range or `NaN`).
 
+### 1.5 Bottom Type (`!`)
+- `!` (`Ty::Never`) represents diverging computations that never return a value (e.g., `Sys.exit(code: i32) -> ! with(Sys)` or `Result[T, !]`).
+- **Asymmetric coercion:** An expression of type `!` coerces into any expected type `T` across `if`/`else` branches, `match` arms, `let` initializers, function arguments, and return positions (e.g., `if cond { Sys.exit(1i32) } else { 42 }` has type `i64`). Conversely, no non-diverging type `T != !` coerces to `!`: a function declared `-> !` whose control flow can fall through with `()` or a value fails with `E0202_TYPE_MISMATCH`.
+- **Uninhabited exhaustiveness & restrictions:** A 0-arm `match` on `!` or an empty `enum Empty {}` (`match x {}`) is exhaustive and has type `!`; `match` on `Result[T, !]` does not require an `Err(_)` arm. `!` is forbidden as a direct record (`type`) field type (`E0208_INVALID_OPERATION`).
+
 ---
 
 ## 2. Standard Collection Hierarchy
@@ -150,7 +155,7 @@ fn load_user(id: u64) -> User with(Database, Failed[DbError]) { ... }
 ```
 - Pure functions omit `with(...)` completely; an empty `with()` is a syntax error (`E0110_EMPTY_EFFECT_CLAUSE`).
 - Every effect required by a callee must be satisfied by the caller's `with(...)` clause or an enclosing `handle` (`E0210_UNHANDLED_EFFECT`).
-- Standard effects include `Console`, `Fs`, `Shell`, `System`, `Net`, `Clock`, `Rand`, `Database`, `Html`, `Failed[E]`, `State[S]`, `Async`, `Diverge`, and `Ffi`.
+- Standard effects include `Console`, `Fs`, `Shell`, `System`, `Sys`, `Net`, `Clock`, `Rand`, `Database`, `Html`, `Failed[E]`, `State[S]`, `Async`, `Diverge`, and `Ffi`.
 - **Effect composition (effect aliases):**
   - Top-level aliases (optionally `pub`) such as `pub effect Io = Console + Fs;` or `effect AppIo = Fs + Clock;` compose multiple effects with `+`.
   - The typechecker recursively flattens aliases into primitive effect sets, rejecting cycles and undefined effects, and checks subset inclusion (`E_callee` subset of `E_caller`). Aliases are erased before IR lowering so `with(Io)` and `with(Console, Fs)` interoperate seamlessly.
@@ -170,7 +175,8 @@ fn load_user(id: u64) -> User with(Database, Failed[DbError]) { ... }
 - **Direct-style async I/O, `std.shell`, `std.system`, and `std.async`:**
   - There is no `.await` syntax; `Console`, `Fs`, `Clock`, `Shell`, and `System` are called in direct style.
   - `std.shell` provides `type CmdOutput = (code: i32, stdout: String, stderr: String) derive(Eq, Show);` and a single operation `Shell.run(program: String, args: Vec[String]) -> CmdOutput`.
-  - `std.system` provides `System.exit(code: i32)` and `System.args() -> Vec[String]`.
+  - `std.system` provides `System.exit(code: i32)`.
+  - `std.sys` provides the built-in `Sys` effect and host operations `Sys.args() -> Vec[String] with(Sys)`, `Sys.env(key: String) -> Option[String] with(Sys)`, `Sys.exit(code: i32) -> ! with(Sys)`, `Sys.cwd() -> Result[String, String] with(Sys)`, plus pure compile-time target queries `Sys.os() -> String` and `Sys.arch() -> String` (no `with(Sys)` required).
   - `std.async` provides structured concurrency primitives (`Async.all`, `Async.race`, `Async.timeout`, `Async.offload`).
 
 ### 4.2 Macro-Free Full-Stack Web (Dioxus-Style)

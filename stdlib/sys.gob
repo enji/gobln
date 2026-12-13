@@ -1,0 +1,97 @@
+//! Process arguments, environment variables, working directory, exit, and target info (`std.sys`).
+//!
+//! Effectful host operations (`args`, `env`, `exit`, `cwd`) require `with(Sys)`.
+//! Compile-time target queries (`os`, `arch`) are pure and require no effects.
+//!
+//! Import `Sys` via `use std.sys.Sys;` (calling `Sys.args()`, `Sys.exit(0)`, `Sys.os()`, etc.)
+//! or selectively import functions via `use std.sys.{Sys, args, env, exit, cwd, os, arch};`.
+
+/// Host operating system and process control effect (`args`, `env`, `cwd`, `exit`).
+pub effect Sys {}
+
+/// Returns the command-line arguments passed to the process starting at `argv[0]`.
+///
+/// # Complexity
+/// `O(n)` in total argument bytes.
+///
+/// # Examples
+/// ```gobln
+/// use std.sys.Sys;
+/// fn main() with(Sys) {
+///   let _ = len(Sys.args());
+/// }
+/// ```
+pub fn args() -> Vec[String] with(Sys) {
+  Sys.__args()
+}
+
+/// Looks up environment variable `key`, returning `Some(val)` or `None`.
+///
+/// # Complexity
+/// `O(e)` in the number of environment entries on WASI; `O(1)` average on native.
+///
+/// # Examples
+/// ```gobln
+/// use std.sys.Sys;
+/// fn main() with(Sys) {
+///   let _ = Sys.env("PATH");
+/// }
+/// ```
+pub fn env(key: String) -> Option[String] with(Sys) {
+  Sys.__env(key)
+}
+
+/// Terminates the process immediately with exit status `code` (diverging `!`).
+///
+/// Flushes stdio before exiting on native targets and invokes WASI `proc_exit` on WASI.
+/// Because its return type is the bottom type `!`, calls to `Sys.exit` coerce into any
+/// expected branch type (e.g. `if bad { Sys.exit(1i32) } else { 42 }`).
+///
+/// # Complexity
+/// `O(1)`.
+pub fn exit(code: i32) -> ! with(Sys) {
+  Sys.__exit(code)
+}
+
+/// Returns the current working directory as `Ok(path)` or `Err(reason)`.
+///
+/// On native targets wraps `std::env::current_dir()`; on WASI returns `PWD` when
+/// available or `Err("cwd unavailable on wasi")`.
+///
+/// # Complexity
+/// `O(1)` in path length.
+pub fn cwd() -> Result[String, String] with(Sys) {
+  Sys.__cwd()
+}
+
+/// Returns the target OS name (`"linux"`, `"macos"`, `"windows"`, `"wasi"`).
+///
+/// Pure compile-time target constant requiring no `with(Sys)` effect.
+///
+/// # Complexity
+/// `O(1)`, zero heap allocation.
+///
+/// # Examples
+/// ```gobln
+/// use std.sys.Sys;
+/// assert(!is_empty(Sys.os()));
+/// ```
+pub fn os() -> String {
+  Sys.__os()
+}
+
+/// Returns the target CPU architecture name (`"x86_64"`, `"aarch64"`, `"wasm32"`).
+///
+/// Pure compile-time target constant requiring no `with(Sys)` effect.
+///
+/// # Complexity
+/// `O(1)`, zero heap allocation.
+///
+/// # Examples
+/// ```gobln
+/// use std.sys.Sys;
+/// assert(!is_empty(Sys.arch()));
+/// ```
+pub fn arch() -> String {
+  Sys.__arch()
+}

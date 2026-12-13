@@ -169,3 +169,12 @@ target = "wasi" # "wasi" | "web" | "native"
   - `round` implements IEEE 754 **half-away-from-zero** (`round(2.5) == 3.0`, `round(-2.5) == -3.0`) via `@llvm.round.f64` on native and `RT_F64_ROUND` on Wasm (explicitly NOT Wasm `f64.nearest`, which rounds half-to-even).
   - `cbrt`, `hypot`, `exp`, `ln`, `log2`, `log10`, `sin`, `cos`, `tan`, and `atan2` lower to pure-Wasm IEEE 754 runtime helpers (`crates/gobln-wasm/src/math_rt.rs`) on Wasm and `gob_math_*` (`libm`) runtime wrappers on native, ensuring deterministic cross-target parity.
 - **Deterministic overflow & domain traps:** Checked arithmetic and `requires` contracts trap identically on WASI and native for `abs_i64(i64::MIN)`, `factorial(n)` (`n >= 21`), `next_power_of_two` above half-max (`> 2^31` for `u32`, `> 2^63` for `u64`/`usize`), `lcm` / `pow_u64` / `binomial` `u64` overflow, and `mod_inv` / `mod_pow` with modulus `0`.
+
+### 6.6 Bottom Type (`!`) and `std.sys` Lowering
+- **Bottom type (`!`) -> `Terminator::Unreachable`:** Calls or expressions of type `!` (and 0-arm `match` on `!` / empty enums) terminate the current Typed IR basic block with `Terminator::Unreachable` without emitting dead post-call copies or join edges. `gobln-wasm` lowers `Terminator::Unreachable` to Wasm `unreachable`, and `gobln-llvm` lowers it to LLVM `unreachable`.
+- **`std.sys` WASI & native bindings:**
+  - `Sys.args()` lowers on WASI to standard WASI Preview 1 `args_sizes_get` + `args_get` (allocating RC-managed `Vec[String]` with `rc == 1` elements) and on native to `@gob_sys_args()` (reading `argc`/`argv` initialized via `@gob_sys_init_args` at `@main` entry, tagging element RC kind so dropping the `Vec[String]` frees every element with zero leaks).
+  - `Sys.env(key)` lowers on WASI to WASI Preview 1 `environ_sizes_get` + `environ_get` and on native to `@gob_sys_env(key, out)` (`std::env::var`), borrowing `key` so Perceus `RcDec`s it cleanly.
+  - `Sys.exit(code)` lowers to WASI `proc_exit(code)` on Wasm and `@gob_system_exit(code)` (flushing stdout/stderr before `std::process::exit`) on native, followed by `Terminator::Unreachable`.
+  - `Sys.cwd()` lowers on native to `@gob_sys_cwd(out)` (`std::env::current_dir()`) and on WASI checks `PWD` via WASI `environ` (returning `Ok(pwd)` or `Err("cwd unavailable on wasi")`).
+  - `Sys.os()` and `Sys.arch()` lower to immortal static string literals (`"wasi"` / `"wasm32"` on Wasm; `std::env::consts::OS` / `ARCH` on native) with zero heap allocation.
