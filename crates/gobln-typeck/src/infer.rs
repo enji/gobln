@@ -521,12 +521,15 @@ impl<'a> TypeChecker<'a> {
         TypedTraversal::Collect { source, body }
         | TypedTraversal::Map { source, body }
         | TypedTraversal::FilterMap { source, body }
+        | TypedTraversal::FlatMap { source, body }
+        | TypedTraversal::FindMap { source, body }
         | TypedTraversal::Each { source, body }
         | TypedTraversal::Eachb { source, body } => {
           self.zonk_expr(source, reported);
           self.zonk_lambda(body, reported);
         }
         TypedTraversal::CollectIdentity { source }
+        | TypedTraversal::Flatten { source }
         | TypedTraversal::ZipWithIndex { source }
         | TypedTraversal::Rev { source }
         | TypedTraversal::Sum { source }
@@ -535,6 +538,10 @@ impl<'a> TypeChecker<'a> {
         | TypedTraversal::StringBytes { source }
         | TypedTraversal::StringChars { source } => {
           self.zonk_expr(source, reported);
+        }
+        TypedTraversal::Chain { first, second } | TypedTraversal::Zip { first, second } => {
+          self.zonk_expr(first, reported);
+          self.zonk_expr(second, reported);
         }
         TypedTraversal::Max { source, cmp } | TypedTraversal::Min { source, cmp } => {
           self.zonk_expr(source, reported);
@@ -552,6 +559,7 @@ impl<'a> TypeChecker<'a> {
         | TypedTraversal::TakeWhile { source, pred }
         | TypedTraversal::SkipWhile { source, pred }
         | TypedTraversal::Find { source, pred }
+        | TypedTraversal::Position { source, pred }
         | TypedTraversal::Any { source, pred }
         | TypedTraversal::All { source, pred } => {
           self.zonk_expr(source, reported);
@@ -559,7 +567,10 @@ impl<'a> TypeChecker<'a> {
         }
         TypedTraversal::Take { source, count }
         | TypedTraversal::Drop { source, count }
-        | TypedTraversal::Windows { source, size: count } => {
+        | TypedTraversal::StepBy { source, step: count }
+        | TypedTraversal::Nth { source, index: count }
+        | TypedTraversal::Windows { source, size: count }
+        | TypedTraversal::Chunks { source, size: count } => {
           self.zonk_expr(source, reported);
           self.zonk_expr(count, reported);
         }

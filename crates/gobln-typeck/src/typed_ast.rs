@@ -238,6 +238,25 @@ pub enum TypedTraversal {
     source: Box<TypedExpr>,
     body: TypedLambda,
   },
+  FlatMap {
+    source: Box<TypedExpr>,
+    body: TypedLambda,
+  },
+  Flatten {
+    source: Box<TypedExpr>,
+  },
+  StepBy {
+    source: Box<TypedExpr>,
+    step: Box<TypedExpr>,
+  },
+  Chain {
+    first: Box<TypedExpr>,
+    second: Box<TypedExpr>,
+  },
+  Zip {
+    first: Box<TypedExpr>,
+    second: Box<TypedExpr>,
+  },
   ZipWithIndex {
     source: Box<TypedExpr>,
   },
@@ -309,6 +328,18 @@ pub enum TypedTraversal {
     source: Box<TypedExpr>,
     pred: TypedLambda,
   },
+  FindMap {
+    source: Box<TypedExpr>,
+    body: TypedLambda,
+  },
+  Position {
+    source: Box<TypedExpr>,
+    pred: TypedLambda,
+  },
+  Nth {
+    source: Box<TypedExpr>,
+    index: Box<TypedExpr>,
+  },
   Any {
     source: Box<TypedExpr>,
     pred: TypedLambda,
@@ -333,6 +364,10 @@ pub enum TypedTraversal {
     source: Box<TypedExpr>,
   },
   Windows {
+    source: Box<TypedExpr>,
+    size: Box<TypedExpr>,
+  },
+  Chunks {
     source: Box<TypedExpr>,
     size: Box<TypedExpr>,
   },

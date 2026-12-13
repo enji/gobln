@@ -2,7 +2,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use gobln_syntax::Span;
 use gobln_syntax::ast::{BinaryOp, UnaryOp};
-use gobln_syntax::diagnostic::E0212_NON_STRUCTURAL_RECURSION;
+use gobln_syntax::diagnostic::{E0208_INVALID_OPERATION, E0212_NON_STRUCTURAL_RECURSION};
 
 use crate::checker::TypeChecker;
 use crate::typed_ast::{
@@ -132,6 +132,7 @@ impl<'a> TypeChecker<'a> {
   /// Verifies totality (structural recursion + provably terminating integer arithmetic shrinking)
   /// across all self-recursive and mutually-recursive functions that do NOT declare `with(Diverge)`.
   pub(crate) fn check_totality(&mut self, functions: &[TypedFn]) {
+    self.check_unbounded_traversals(functions);
     let fn_map: HashMap<FnId, &TypedFn> = functions.iter().map(|f| (f.id, f)).collect();
     let mut calls_by_fn: HashMap<FnId, Vec<RecordedCall>> = HashMap::new();
 
@@ -1139,6 +1140,8 @@ fn collect_calls_expr(expr: &TypedExpr, env: &PathEnv, meta: &FnAnalysisMeta<'_>
       TypedTraversal::Collect { source, body }
       | TypedTraversal::Map { source, body }
       | TypedTraversal::FilterMap { source, body }
+      | TypedTraversal::FlatMap { source, body }
+      | TypedTraversal::FindMap { source, body }
       | TypedTraversal::Each { source, body }
       | TypedTraversal::Eachb { source, body } => {
         collect_calls_expr(source, env, meta, out);
@@ -1149,6 +1152,7 @@ fn collect_calls_expr(expr: &TypedExpr, env: &PathEnv, meta: &FnAnalysisMeta<'_>
         collect_calls_block(&body.body, &lenv, meta, out);
       }
       TypedTraversal::CollectIdentity { source }
+      | TypedTraversal::Flatten { source }
       | TypedTraversal::ZipWithIndex { source }
       | TypedTraversal::Rev { source }
       | TypedTraversal::Sum { source }
@@ -1157,6 +1161,10 @@ fn collect_calls_expr(expr: &TypedExpr, env: &PathEnv, meta: &FnAnalysisMeta<'_>
       | TypedTraversal::StringBytes { source }
       | TypedTraversal::StringChars { source } => {
         collect_calls_expr(source, env, meta, out);
+      }
+      TypedTraversal::Chain { first, second } | TypedTraversal::Zip { first, second } => {
+        collect_calls_expr(first, env, meta, out);
+        collect_calls_expr(second, env, meta, out);
       }
       TypedTraversal::Max { source, cmp } | TypedTraversal::Min { source, cmp } => {
         collect_calls_expr(source, env, meta, out);
@@ -1182,6 +1190,7 @@ fn collect_calls_expr(expr: &TypedExpr, env: &PathEnv, meta: &FnAnalysisMeta<'_>
       | TypedTraversal::TakeWhile { source, pred }
       | TypedTraversal::SkipWhile { source, pred }
       | TypedTraversal::Find { source, pred }
+      | TypedTraversal::Position { source, pred }
       | TypedTraversal::Any { source, pred }
       | TypedTraversal::All { source, pred } => {
         collect_calls_expr(source, env, meta, out);
@@ -1193,7 +1202,10 @@ fn collect_calls_expr(expr: &TypedExpr, env: &PathEnv, meta: &FnAnalysisMeta<'_>
       }
       TypedTraversal::Take { source, count }
       | TypedTraversal::Drop { source, count }
-      | TypedTraversal::Windows { source, size: count } => {
+      | TypedTraversal::StepBy { source, step: count }
+      | TypedTraversal::Nth { source, index: count }
+      | TypedTraversal::Windows { source, size: count }
+      | TypedTraversal::Chunks { source, size: count } => {
         collect_calls_expr(source, env, meta, out);
         collect_calls_expr(count, env, meta, out);
       }
@@ -1225,5 +1237,297 @@ fn collect_calls_expr(expr: &TypedExpr, env: &PathEnv, meta: &FnAnalysisMeta<'_>
     | TypedExprKind::FnRef(_)
     | TypedExprKind::OptionNone
     | TypedExprKind::Error => {}
+  }
+}
+
+fn traversal_has_unbounded_expand(expr: &TypedExpr) -> bool {
+  if !matches!(expr.ty, Ty::RangeFrom(_)) {
+    return false;
+  }
+  match &expr.kind {
+    TypedExprKind::Traversal(tr) => match tr {
+      TypedTraversal::FlatMap { .. } | TypedTraversal::Flatten { .. } => true,
+      TypedTraversal::Map { source, .. }
+      | TypedTraversal::Filter { source, .. }
+      | TypedTraversal::FilterMap { source, .. }
+      | TypedTraversal::StepBy { source, .. }
+      | TypedTraversal::ZipWithIndex { source }
+      | TypedTraversal::Collect { source, .. }
+      | TypedTraversal::CollectIdentity { source }
+      | TypedTraversal::Drop { source, .. }
+      | TypedTraversal::SkipWhile { source, .. }
+      | TypedTraversal::Scan { source, .. } => traversal_has_unbounded_expand(source),
+      TypedTraversal::Chain { first, second } | TypedTraversal::Zip { first, second } => {
+        traversal_has_unbounded_expand(first) || traversal_has_unbounded_expand(second)
+      }
+      _ => false,
+    },
+    _ => false,
+  }
+}
+
+impl<'a> TypeChecker<'a> {
+  /// Ensures unbounded `RangeFrom[T]` traversal pipelines cannot be materialized into finite
+  /// collections without a bounding stage (`take`, `take_while`, bounded `zip`) or short-circuit consumer.
+  fn check_unbounded_traversals(&mut self, functions: &[TypedFn]) {
+    for f in functions {
+      if f.name.starts_with("__derive_") || f.name.starts_with("__ctx_show_") {
+        continue;
+      }
+      self.ast_path.push(format!("fn:{}", f.name));
+      self.check_unbounded_block(&f.body, false);
+      self.ast_path.pop();
+    }
+  }
+
+  fn check_unbounded_block(&mut self, block: &TypedBlock, tail_in_pipeline: bool) {
+    for stmt in &block.stmts {
+      match stmt {
+        TypedStmt::Let { value, .. } => self.check_unbounded_expr(value, false),
+        TypedStmt::Expr { expr, .. } | TypedStmt::Guard { cond: expr, .. } => self.check_unbounded_expr(expr, false),
+      }
+    }
+    if let Some(tail) = &block.tail {
+      self.check_unbounded_expr(tail, tail_in_pipeline);
+    }
+  }
+
+  fn check_unbounded_expr(&mut self, expr: &TypedExpr, in_pipeline_source: bool) {
+    if !in_pipeline_source
+      && matches!(expr.kind, TypedExprKind::Traversal(_))
+      && matches!(expr.ty, Ty::RangeFrom(_))
+    {
+      self.diagnostics.push(
+        self
+          .diag(
+            E0208_INVALID_OPERATION,
+            format!(
+              "cannot materialize unbounded traversal `{}` into a finite collection without bounding",
+              self.ty_str(&expr.ty)
+            ),
+            expr.span,
+          )
+          .with_expected("bounded collection or short-circuiting consumer")
+          .with_actual(self.ty_str(&expr.ty))
+          .with_hint(
+            "Bound the stream first with `|> take(n)` / `|> take_while(pred)`, pair it with a bounded source via `zip`, or consume it with a short-circuiting consumer (`find`, `find_map`, `position`, `nth`, `any`, `all`, `eachb`, `foldb`, `scanb`).",
+          ),
+      );
+    }
+
+    match &expr.kind {
+      TypedExprKind::Block(b) => self.check_unbounded_block(b, false),
+      TypedExprKind::If {
+        cond,
+        then_branch,
+        else_branch,
+      } => {
+        self.check_unbounded_expr(cond, false);
+        self.check_unbounded_block(then_branch, false);
+        self.check_unbounded_expr(else_branch, false);
+      }
+      TypedExprKind::Match { scrutinee, arms } => {
+        self.check_unbounded_expr(scrutinee, false);
+        for arm in arms {
+          self.check_unbounded_expr(&arm.body, false);
+        }
+      }
+      TypedExprKind::Call { args, .. }
+      | TypedExprKind::TraitMethodCall { args, .. }
+      | TypedExprKind::IntrinsicCall { args, .. }
+      | TypedExprKind::EffectOpCall { args, .. }
+      | TypedExprKind::ExternCall { args, .. }
+      | TypedExprKind::EnumCtor { args, .. }
+      | TypedExprKind::Tuple(args)
+      | TypedExprKind::NominalTuple { fields: args, .. }
+      | TypedExprKind::ArrayLit { elems: args, .. } => {
+        for a in args {
+          self.check_unbounded_expr(a, false);
+        }
+      }
+      TypedExprKind::AsyncAll { .. } | TypedExprKind::AsyncRace { .. } => {}
+      TypedExprKind::AsyncTimeout { ms, body } => {
+        self.check_unbounded_expr(ms, false);
+        self.check_unbounded_block(body, false);
+      }
+      TypedExprKind::AsyncOffload { body, .. } => {
+        if let Some(b) = body {
+          self.check_unbounded_block(b, false);
+        }
+      }
+      TypedExprKind::FfiWithCStr { s, body, .. } | TypedExprKind::FfiWithSlice { vec: s, body, .. } => {
+        self.check_unbounded_expr(s, false);
+        self.check_unbounded_block(body, false);
+      }
+      TypedExprKind::FfiReadOut { buf, .. }
+      | TypedExprKind::FfiManage { raw_ptr: buf, .. }
+      | TypedExprKind::FfiManagedRaw { managed: buf }
+      | TypedExprKind::FfiPtrIsNull { ptr: buf } => {
+        self.check_unbounded_expr(buf, false);
+      }
+      TypedExprKind::Handle {
+        body,
+        effect_handlers,
+        failed_handlers,
+      } => {
+        self.check_unbounded_expr(body, false);
+        for eh in effect_handlers {
+          for arm in &eh.op_arms {
+            self.check_unbounded_expr(&arm.body, false);
+          }
+        }
+        for fh in failed_handlers {
+          self.check_unbounded_expr(&fh.body, false);
+        }
+      }
+      TypedExprKind::ContextBlock { message, body, .. } => {
+        self.check_unbounded_expr(message, false);
+        self.check_unbounded_block(body, false);
+      }
+      TypedExprKind::CatchBlock { body, .. } => self.check_unbounded_block(body, false),
+      TypedExprKind::Unary { operand, .. }
+      | TypedExprKind::OptionSome(operand)
+      | TypedExprKind::ResultOk(operand)
+      | TypedExprKind::ResultErr(operand)
+      | TypedExprKind::ResultOrFail { res: operand, .. }
+      | TypedExprKind::FailedRaise { err: operand, .. }
+      | TypedExprKind::StepContinue(operand)
+      | TypedExprKind::StepStop(operand)
+      | TypedExprKind::Bitcast { expr: operand }
+      | TypedExprKind::Retag { expr: operand }
+      | TypedExprKind::Widen { expr: operand }
+      | TypedExprKind::Narrow { expr: operand }
+      | TypedExprKind::Cast { expr: operand, .. }
+      | TypedExprKind::FieldAccess { base: operand, .. }
+      | TypedExprKind::TupleIndex { base: operand, .. }
+      | TypedExprKind::IterableToVec { source: operand, .. }
+      | TypedExprKind::FromIterFromVec { vec: operand, .. }
+      | TypedExprKind::RangeFrom { start: operand } => self.check_unbounded_expr(operand, false),
+      TypedExprKind::Binary { lhs, rhs, .. }
+      | TypedExprKind::OptionOkOr { opt: lhs, err: rhs, .. }
+      | TypedExprKind::OptionGetOr {
+        opt: lhs, default: rhs, ..
+      }
+      | TypedExprKind::ResultGetOr {
+        res: lhs, default: rhs, ..
+      }
+      | TypedExprKind::Index { base: lhs, index: rhs }
+      | TypedExprKind::Range {
+        start: lhs, end: rhs, ..
+      } => {
+        self.check_unbounded_expr(lhs, false);
+        self.check_unbounded_expr(rhs, false);
+      }
+      TypedExprKind::OptionGetOrElse { opt: src, fallback, .. }
+      | TypedExprKind::ResultGetOrElse { res: src, fallback, .. }
+      | TypedExprKind::OptionAndThen { opt: src, f: fallback, .. }
+      | TypedExprKind::ResultAndThen { res: src, f: fallback, .. } => {
+        self.check_unbounded_expr(src, false);
+        self.check_unbounded_block(&fallback.body, false);
+      }
+      TypedExprKind::StringInterp { parts } => {
+        for p in parts {
+          if let TypedInterpPart::ShowExpr(se) = p {
+            self.check_unbounded_expr(se, false);
+          }
+        }
+      }
+      TypedExprKind::Traversal(tr) => match tr {
+        TypedTraversal::FlatMap { source, body } => {
+          self.check_unbounded_expr(source, true);
+          self.check_unbounded_block(&body.body, in_pipeline_source);
+        }
+        TypedTraversal::Collect { source, body }
+        | TypedTraversal::Map { source, body }
+        | TypedTraversal::FilterMap { source, body }
+        | TypedTraversal::FindMap { source, body }
+        | TypedTraversal::Each { source, body }
+        | TypedTraversal::Eachb { source, body } => {
+          self.check_unbounded_expr(source, true);
+          self.check_unbounded_block(&body.body, false);
+        }
+        TypedTraversal::CollectIdentity { source }
+        | TypedTraversal::Flatten { source }
+        | TypedTraversal::ZipWithIndex { source }
+        | TypedTraversal::Rev { source }
+        | TypedTraversal::Sum { source }
+        | TypedTraversal::Product { source }
+        | TypedTraversal::Count { source }
+        | TypedTraversal::StringBytes { source }
+        | TypedTraversal::StringChars { source } => {
+          self.check_unbounded_expr(source, true);
+        }
+        TypedTraversal::Chain { first, second } => {
+          self.check_unbounded_expr(first, true);
+          self.check_unbounded_expr(second, true);
+        }
+        TypedTraversal::Zip { first, second } => {
+          if traversal_has_unbounded_expand(first) && traversal_has_unbounded_expand(second) {
+            self.diagnostics.push(
+              self
+                .diag(
+                  E0208_INVALID_OPERATION,
+                  "cannot `zip` two unbounded `flat_map`/`flatten` streams directly".to_string(),
+                  expr.span,
+                )
+                .with_hint("Bound at least one side first with `|> take(n)` or `|> take_while(pred)`."),
+            );
+          }
+          self.check_unbounded_expr(first, true);
+          self.check_unbounded_expr(second, true);
+        }
+        TypedTraversal::Max { source, cmp } | TypedTraversal::Min { source, cmp } => {
+          self.check_unbounded_expr(source, true);
+          self.check_unbounded_block(&cmp.body, false);
+        }
+        TypedTraversal::Fold { source, init, body }
+        | TypedTraversal::Scan { source, init, body }
+        | TypedTraversal::Scanb { source, init, body }
+        | TypedTraversal::Foldb { source, init, body } => {
+          self.check_unbounded_expr(source, true);
+          self.check_unbounded_expr(init, false);
+          self.check_unbounded_block(&body.body, false);
+        }
+        TypedTraversal::Filter { source, pred }
+        | TypedTraversal::TakeWhile { source, pred }
+        | TypedTraversal::SkipWhile { source, pred }
+        | TypedTraversal::Find { source, pred }
+        | TypedTraversal::Position { source, pred }
+        | TypedTraversal::Any { source, pred }
+        | TypedTraversal::All { source, pred } => {
+          self.check_unbounded_expr(source, true);
+          self.check_unbounded_block(&pred.body, false);
+        }
+        TypedTraversal::Take { source, count }
+        | TypedTraversal::Drop { source, count }
+        | TypedTraversal::StepBy { source, step: count }
+        | TypedTraversal::Nth { source, index: count }
+        | TypedTraversal::Windows { source, size: count }
+        | TypedTraversal::Chunks { source, size: count } => {
+          self.check_unbounded_expr(source, true);
+          self.check_unbounded_expr(count, false);
+        }
+        TypedTraversal::Converge { init, max_steps, body } => {
+          self.check_unbounded_expr(init, false);
+          self.check_unbounded_expr(max_steps, false);
+          self.check_unbounded_block(&body.body, false);
+        }
+        TypedTraversal::EventLoop { init, body } => {
+          self.check_unbounded_expr(init, false);
+          self.check_unbounded_block(&body.body, false);
+        }
+      },
+      TypedExprKind::IntLit(_)
+      | TypedExprKind::FloatLit(_)
+      | TypedExprKind::CharLit(_)
+      | TypedExprKind::BoolLit(_)
+      | TypedExprKind::StringLit(_)
+      | TypedExprKind::UnitLit
+      | TypedExprKind::Var(_)
+      | TypedExprKind::FnRef(_)
+      | TypedExprKind::OptionNone
+      | TypedExprKind::FfiOutPtr { .. }
+      | TypedExprKind::Error => {}
+    }
   }
 }

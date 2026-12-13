@@ -9,7 +9,7 @@
 - `std.async`: `Async`
 - `std.error`: `Error`, `and_then`, `get_or`, `get_or_else`
 - `std.io`: `Clock`, `Console`, `DirEntry`, `Fs`, `Io`, `IoError`, `file_name`, `path`
-- `std.iter`: `Ordering`, `all`, `any`, `collect`, `converge`, `count`, `drop`, `drop_while`, `each`, `eachb`, `event_loop`, `filter`, `filter_map`, `find`, `fold`, `foldb`, `is_empty`, `len`, `map`, `max`, `min`, `product`, `rev`, `saturating_sub`, `scan`, `scanb`, `skip_while`, `sum`, `take`, `take_while`, `windows`, `zip_with_index`
+- `std.iter`: `Ordering`, `all`, `any`, `chain`, `chunks`, `collect`, `converge`, `count`, `drop`, `drop_while`, `each`, `eachb`, `event_loop`, `filter`, `filter_map`, `find`, `find_map`, `flat_map`, `flatten`, `fold`, `foldb`, `is_empty`, `len`, `map`, `max`, `min`, `nth`, `position`, `product`, `rev`, `saturating_sub`, `scan`, `scanb`, `skip_while`, `step_by`, `sum`, `take`, `take_while`, `windows`, `zip`, `zip_with_index`
 - `std.shell`: `Shell`
 - `std.string`: `to_string`
 - `std.system`: `System`
@@ -134,8 +134,14 @@ Bounded collection traversals, fusible pipeline transformers, and loop primitive
 - `fn map[T, U, C](xs: C, f: fn(T) -> U) -> Vec[U]` *(prelude)* — Transforms every element of `xs` with `f` (fuses into a single-pass loop).
 - `fn filter[T, C](xs: C, pred: fn(T) -> bool) -> Vec[T]` *(prelude)* — Keeps only elements of `xs` for which `pred` returns `true`.
 - `fn filter_map[T, U, C](xs: C, f: fn(T) -> Option[U]) -> Vec[U]` *(prelude)* — Maps each element to `Option[U]` and keeps only the `Some` values.
+- `fn flat_map[T, U, C, I](xs: C, f: fn(T) -> I) -> Vec[U]` *(prelude)* — Maps each element to an iterable and flattens all yielded items into one stream.
+- `fn flatten[T, C](xs: C) -> Vec[T]` *(prelude)* — Flattens one level of nested iterables into a single sequence.
+- `fn step_by[T, C](xs: C, step: usize) -> Vec[T]` *(prelude)* — Yields every `step`-th element of `xs` from index 0 (traps if `step == 0`).
+- `fn chain[T, C1, C2](xs: C1, ys: C2) -> Vec[T]` *(prelude)* — Concatenates two iterables `xs` and `ys` in order into a single stream.
+- `fn zip[T, U, C1, C2](xs: C1, ys: C2) -> Vec[(T, U)]` *(prelude)* — Pairs elements from `xs` and `ys`, stopping at the shorter input.
 - `fn zip_with_index[T, C](xs: C) -> Vec[(T, usize)]` *(prelude)* — Pairs every element of `xs` with its zero-based `usize` index.
-- `fn windows[T, C](xs: C, size: usize) -> Vec[Slice[T]]` *(prelude)* — Produces contiguous overlapping slices of length `size` over `xs`.
+- `fn windows[T, C](xs: C, size: usize) -> Vec[Slice[T]]` *(prelude)* — Yields contiguous overlapping slices of length `size` (traps if `size == 0`).
+- `fn chunks[T, C](xs: C, size: usize) -> Vec[Slice[T]]` *(prelude)* — Splits `xs` into non-overlapping slices of up to `size` (traps if `size == 0`).
 - `fn take[T, C](xs: C, n: usize) -> Vec[T]` *(prelude)* — Takes at most the first `n` elements of `xs` (bounds unbounded `a..` ranges).
 - `fn drop[T, C](xs: C, n: usize) -> Vec[T]` *(prelude)* — Skips the first `n` elements of `xs` and yields the remainder.
 - `fn take_while[T, C](xs: C, pred: fn(T) -> bool) -> Vec[T]` *(prelude)* — Yields elements from `xs` while `pred` holds, then stops immediately.
@@ -155,6 +161,9 @@ Bounded collection traversals, fusible pipeline transformers, and loop primitive
 - `fn min[T: Ord, C](xs: C) -> Option[T]` *(prelude)* — Returns the minimum element of `xs`, or `Option.None` if empty.
 - `fn count[T, C](xs: C) -> usize` *(prelude)* — Counts the number of elements produced by `xs`.
 - `fn find[T, C](xs: C, pred: fn(T) -> bool) -> Option[T]` *(prelude)* — Returns the first element of `xs` matching `pred`, or `Option.None`.
+- `fn find_map[T, U, C](xs: C, f: fn(T) -> Option[U]) -> Option[U]` *(prelude)* — Applies `f` and returns the first `Option.Some` result (short-circuits).
+- `fn position[T, C](xs: C, pred: fn(T) -> bool) -> Option[usize]` *(prelude)* — Returns the index of the first element matching `pred` (short-circuits).
+- `fn nth[T, C](xs: C, n: usize) -> Option[T]` *(prelude)* — Returns the `n`-th zero-based element of `xs`, or `Option.None` if shorter.
 - `fn any[T, C](xs: C, pred: fn(T) -> bool) -> bool` *(prelude)* — Returns `true` if any element of `xs` satisfies `pred` (short-circuits).
 - `fn all[T, C](xs: C, pred: fn(T) -> bool) -> bool` *(prelude)* — Returns `true` if every element of `xs` satisfies `pred` (short-circuits).
 - `fn converge[S](init: S, max_steps: i64, f: fn(S) -> Step[S]) -> Option[S]` *(prelude)* — Iterates `f` from `init` for at most `max_steps` until `Step.Stop(s)`.

@@ -43,11 +43,35 @@ builtin fn filter[T, C](xs: C, pred: fn(T) -> bool) -> Vec[T];
 /// Maps each element to `Option[U]` and keeps only the `Some` values.
 builtin fn filter_map[T, U, C](xs: C, f: fn(T) -> Option[U]) -> Vec[U];
 
+/// Maps each element to an iterable and flattens all yielded items into one stream.
+///
+/// # Examples
+/// ```gobln
+/// let total = (1..=3) |> flat_map(|n| 0..n) |> sum();
+/// assert_eq(total, 4);
+/// ```
+builtin fn flat_map[T, U, C, I](xs: C, f: fn(T) -> I) -> Vec[U];
+
+/// Flattens one level of nested iterables into a single sequence.
+builtin fn flatten[T, C](xs: C) -> Vec[T];
+
+/// Yields every `step`-th element of `xs` from index 0 (traps if `step == 0`).
+builtin fn step_by[T, C](xs: C, step: usize) -> Vec[T];
+
+/// Concatenates two iterables `xs` and `ys` in order into a single stream.
+builtin fn chain[T, C1, C2](xs: C1, ys: C2) -> Vec[T];
+
+/// Pairs elements from `xs` and `ys`, stopping at the shorter input.
+builtin fn zip[T, U, C1, C2](xs: C1, ys: C2) -> Vec[(T, U)];
+
 /// Pairs every element of `xs` with its zero-based `usize` index.
 builtin fn zip_with_index[T, C](xs: C) -> Vec[(T, usize)];
 
-/// Produces contiguous overlapping slices of length `size` over `xs`.
+/// Yields contiguous overlapping slices of length `size` (traps if `size == 0`).
 builtin fn windows[T, C](xs: C, size: usize) -> Vec[Slice[T]];
+
+/// Splits `xs` into non-overlapping slices of up to `size` (traps if `size == 0`).
+builtin fn chunks[T, C](xs: C, size: usize) -> Vec[Slice[T]];
 
 /// Takes at most the first `n` elements of `xs` (bounds unbounded `a..` ranges).
 builtin fn take[T, C](xs: C, n: usize) -> Vec[T];
@@ -119,6 +143,15 @@ builtin fn count[T, C](xs: C) -> usize;
 
 /// Returns the first element of `xs` matching `pred`, or `Option.None`.
 builtin fn find[T, C](xs: C, pred: fn(T) -> bool) -> Option[T];
+
+/// Applies `f` and returns the first `Option.Some` result (short-circuits).
+builtin fn find_map[T, U, C](xs: C, f: fn(T) -> Option[U]) -> Option[U];
+
+/// Returns the index of the first element matching `pred` (short-circuits).
+builtin fn position[T, C](xs: C, pred: fn(T) -> bool) -> Option[usize];
+
+/// Returns the `n`-th zero-based element of `xs`, or `Option.None` if shorter.
+builtin fn nth[T, C](xs: C, n: usize) -> Option[T];
 
 /// Returns `true` if any element of `xs` satisfies `pred` (short-circuits).
 builtin fn any[T, C](xs: C, pred: fn(T) -> bool) -> bool;

@@ -240,3 +240,25 @@ fn main() with(Console) {
   };
 }
 ```
+
+## 8. Short-Circuit Consumers (`find_map`, `position`, `nth`) and Fused Pipeline Combinators
+
+Compose `flat_map`, `flatten`, `step_by`, `chain`, `zip`, `chunks`, and short-circuit consumers (`find_map`, `position`, `nth`) in zero-allocation single-pass pipelines over both bounded collections and unbounded `0..` ranges:
+
+```gobln
+fn main() with(Console) {
+  let first_sq = (0..) |> find_map(|n| if n * n > 20 { Some(n * n) } else { None }) |> get_or(0);
+  let pos = (10..) |> filter(|x| x % 3 == 0) |> position(|x| x == 21) |> get_or(0usize);
+  let tenth = (0..) |> step_by(2usize) |> nth(5usize) |> get_or(0);
+
+  let tri = (1..=4) |> flat_map(|n| 0..n) |> sum();
+  let nested: Vec[Vec[i64]] = [[1, 2], [], [3, 4]];
+  let flat = nested |> flatten() |> sum();
+  let joined = chain(0..3, 10..12) |> sum();
+  let labeled = zip(0.., ["a", "b", "c"]) |> map(|(i, s)| "{i}:{s}") |> String.join(",");
+
+  let xs: Vec[i64] = [1, 2, 3, 4, 5];
+  let chunk_sums = xs |> chunks(2usize) |> map(|c| c |> sum()) |> collect();
+  Console.println("sq={first_sq} pos={pos} tenth={tenth} tri={tri} flat={flat} joined={joined} labeled={labeled} chunks={len(chunk_sums)}");
+}
+```

@@ -3692,6 +3692,252 @@ impl<'a> TypeChecker<'a> {
           Some(self.wrap_collected_for_expected(fm_expr, &out_ty, expected, span))
         }
       }
+      "flat_map" => {
+        if args.len() != 2 {
+          self.diagnostics.push(self.diag(
+            E0206_ARITY_MISMATCH,
+            format!("`flat_map` expects 2 arguments (source, f), found {}", args.len()),
+            span,
+          ));
+          return Some(self.err_expr(span));
+        }
+        let (source, elem_ty) = self.check_iterable_source(&args[0], "flat_map", true);
+        let outer_unbounded = matches!(source.ty, Ty::RangeFrom(_));
+        let is_non_empty_array_lambda = matches!(
+          &args[1].kind,
+          ExprKind::Lambda(lam)
+            if lam.body.stmts.is_empty()
+              && matches!(lam.body.tail.as_deref().map(|e| &e.kind), Some(ExprKind::ArrayLit(es)) if !es.is_empty())
+        );
+        let exp_inner = if is_non_empty_array_lambda {
+          None
+        } else {
+          self.expected_collect_elem_ty(expected).map(|t| Ty::Vec(Box::new(t)))
+        };
+        let Some(body) = self.resolve_traversal_callback(args, 1, vec![elem_ty], exp_inner.as_ref(), false, "flat_map", span)
+        else {
+          return Some(self.err_expr(span));
+        };
+        let inner_ty = self.resolve_ty(&body.body.ty);
+        let inner_unbounded = matches!(&inner_ty, Ty::RangeFrom(_));
+        let out_ty = if inner_ty == Ty::Error {
+          Ty::Error
+        } else if let Some(u) = inner_ty.iter_elem_ty() {
+          u
+        } else {
+          self.diagnostics.push(
+            self
+              .diag(
+                E0202_TYPE_MISMATCH,
+                format!(
+                  "`flat_map` callback must return a built-in iterable (`Vec[U]`, `Range[U]`, `Slice[U]`, `Array[U, N]`, ...), found `{}`",
+                  self.ty_str(&inner_ty)
+                ),
+                body.body.span,
+              )
+              .with_expected("built-in iterable")
+              .with_actual(self.ty_str(&inner_ty)),
+          );
+          Ty::Error
+        };
+        let is_unbounded = outer_unbounded || inner_unbounded;
+        let res_ty = if is_unbounded {
+          Ty::RangeFrom(Box::new(out_ty.clone()))
+        } else {
+          Ty::Vec(Box::new(out_ty.clone()))
+        };
+        let fm_expr = TypedExpr {
+          kind: TypedExprKind::Traversal(TypedTraversal::FlatMap {
+            source: Box::new(source),
+            body,
+          }),
+          ty: res_ty,
+          span,
+        };
+        if is_unbounded {
+          Some(fm_expr)
+        } else {
+          Some(self.wrap_collected_for_expected(fm_expr, &out_ty, expected, span))
+        }
+      }
+      "flatten" => {
+        if args.len() != 1 {
+          self.diagnostics.push(self.diag(
+            E0206_ARITY_MISMATCH,
+            format!("`flatten` expects 1 argument (source), found {}", args.len()),
+            span,
+          ));
+          return Some(self.err_expr(span));
+        }
+        let (source, elem_ty) = self.check_iterable_source(&args[0], "flatten", true);
+        let outer_unbounded = matches!(source.ty, Ty::RangeFrom(_));
+        let elem_ty = self.resolve_ty(&elem_ty);
+        let inner_unbounded = matches!(&elem_ty, Ty::RangeFrom(_));
+        let out_ty = if elem_ty == Ty::Error {
+          Ty::Error
+        } else if let Some(u) = elem_ty.iter_elem_ty() {
+          u
+        } else {
+          self.diagnostics.push(
+            self
+              .diag(
+                E0208_INVALID_OPERATION,
+                format!(
+                  "`flatten` requires an iterable of iterables (e.g. `Vec[Vec[T]]`), found element type `{}`",
+                  self.ty_str(&elem_ty)
+                ),
+                source.span,
+              )
+              .with_expected("iterable of iterables")
+              .with_actual(self.ty_str(&elem_ty)),
+          );
+          Ty::Error
+        };
+        let is_unbounded = outer_unbounded || inner_unbounded;
+        let res_ty = if is_unbounded {
+          Ty::RangeFrom(Box::new(out_ty.clone()))
+        } else {
+          Ty::Vec(Box::new(out_ty.clone()))
+        };
+        let flat_expr = TypedExpr {
+          kind: TypedExprKind::Traversal(TypedTraversal::Flatten {
+            source: Box::new(source),
+          }),
+          ty: res_ty,
+          span,
+        };
+        if is_unbounded {
+          Some(flat_expr)
+        } else {
+          Some(self.wrap_collected_for_expected(flat_expr, &out_ty, expected, span))
+        }
+      }
+      "step_by" => {
+        if args.len() != 2 {
+          self.diagnostics.push(self.diag(
+            E0206_ARITY_MISMATCH,
+            format!("`step_by` expects 2 arguments (source, step), found {}", args.len()),
+            span,
+          ));
+          return Some(self.err_expr(span));
+        }
+        let (source, elem_ty) = self.check_iterable_source(&args[0], "step_by", true);
+        let is_unbounded = matches!(source.ty, Ty::RangeFrom(_));
+        let step = self.check_expr(&args[1], Some(&Ty::Usize));
+        self.expect_ty_match(&Ty::Usize, &step.ty, step.span, "`step_by` step");
+        let res_ty = if is_unbounded {
+          Ty::RangeFrom(Box::new(elem_ty.clone()))
+        } else {
+          Ty::Vec(Box::new(elem_ty.clone()))
+        };
+        let sb_expr = TypedExpr {
+          kind: TypedExprKind::Traversal(TypedTraversal::StepBy {
+            source: Box::new(source),
+            step: Box::new(step),
+          }),
+          ty: res_ty,
+          span,
+        };
+        if is_unbounded {
+          Some(sb_expr)
+        } else {
+          Some(self.wrap_collected_for_expected(sb_expr, &elem_ty, expected, span))
+        }
+      }
+      "chain" => {
+        if args.len() != 2 {
+          self.diagnostics.push(self.diag(
+            E0206_ARITY_MISMATCH,
+            format!("`chain` expects 2 arguments (xs, ys), found {}", args.len()),
+            span,
+          ));
+          return Some(self.err_expr(span));
+        }
+        let exp_elem = self.expected_collect_elem_ty(expected);
+        let exp_first = exp_elem.as_ref().and_then(|t| match &args[0].kind {
+          ExprKind::ArrayLit(es) if es.is_empty() => Some(Ty::Vec(Box::new(t.clone()))),
+          ExprKind::ArrayLit(es) => Some(Ty::Array(Box::new(t.clone()), es.len())),
+          _ => None,
+        });
+        let (first, elem_a) = self.check_iterable_source_with_expected(&args[0], "chain", true, exp_first.as_ref());
+        let elem_a = self.resolve_ty(&elem_a);
+        let hint_b = if elem_a != Ty::Error && elem_a != Ty::Unknown {
+          Some(&elem_a)
+        } else {
+          exp_elem.as_ref()
+        };
+        let exp_second = hint_b.and_then(|t| match &args[1].kind {
+          ExprKind::ArrayLit(es) if es.is_empty() => Some(Ty::Vec(Box::new(t.clone()))),
+          ExprKind::ArrayLit(es) => Some(Ty::Array(Box::new(t.clone()), es.len())),
+          _ => None,
+        });
+        let (second, elem_b) = self.check_iterable_source_with_expected(&args[1], "chain", true, exp_second.as_ref());
+        let elem_b = self.resolve_ty(&elem_b);
+        let elem_ty = if elem_a == Ty::Error || elem_b == Ty::Error {
+          Ty::Error
+        } else {
+          self.expect_ty_match(&elem_a, &elem_b, second.span, "`chain` second iterable element type");
+          self.resolve_ty(&elem_a)
+        };
+        let is_unbounded = matches!(first.ty, Ty::RangeFrom(_)) || matches!(second.ty, Ty::RangeFrom(_));
+        let res_ty = if is_unbounded {
+          Ty::RangeFrom(Box::new(elem_ty.clone()))
+        } else {
+          Ty::Vec(Box::new(elem_ty.clone()))
+        };
+        let ch_expr = TypedExpr {
+          kind: TypedExprKind::Traversal(TypedTraversal::Chain {
+            first: Box::new(first),
+            second: Box::new(second),
+          }),
+          ty: res_ty,
+          span,
+        };
+        if is_unbounded {
+          Some(ch_expr)
+        } else {
+          Some(self.wrap_collected_for_expected(ch_expr, &elem_ty, expected, span))
+        }
+      }
+      "zip" => {
+        if args.len() != 2 {
+          self.diagnostics.push(self.diag(
+            E0206_ARITY_MISMATCH,
+            format!("`zip` expects 2 arguments (xs, ys), found {}", args.len()),
+            span,
+          ));
+          return Some(self.err_expr(span));
+        }
+        let (first, elem_a) = self.check_iterable_source(&args[0], "zip", true);
+        let (second, elem_b) = self.check_iterable_source(&args[1], "zip", true);
+        let elem_a = self.resolve_ty(&elem_a);
+        let elem_b = self.resolve_ty(&elem_b);
+        let pair_ty = if elem_a == Ty::Error || elem_b == Ty::Error {
+          Ty::Error
+        } else {
+          Ty::Tuple(vec![elem_a, elem_b])
+        };
+        // Bounded if at least one input is bounded (`zip(0.., xs)` works without `take`).
+        let both_unbounded = matches!(first.ty, Ty::RangeFrom(_)) && matches!(second.ty, Ty::RangeFrom(_));
+        let res_ty = if both_unbounded {
+          Ty::RangeFrom(Box::new(pair_ty.clone()))
+        } else {
+          Ty::Vec(Box::new(pair_ty.clone()))
+        };
+        let zip_expr = TypedExpr {
+          kind: TypedExprKind::Traversal(TypedTraversal::Zip {
+            first: Box::new(first),
+            second: Box::new(second),
+          }),
+          ty: res_ty,
+          span,
+        };
+        if both_unbounded {
+          Some(zip_expr)
+        } else {
+          Some(self.wrap_collected_for_expected(zip_expr, &pair_ty, expected, span))
+        }
+      }
       "rev" => {
         if args.len() != 1 {
           self.diagnostics.push(self.diag(
@@ -3767,11 +4013,12 @@ impl<'a> TypeChecker<'a> {
           span,
         })
       }
-      "windows" => {
+      "windows" | "chunks" => {
+        let is_chunks = name == "chunks";
         if args.len() != 2 {
           self.diagnostics.push(self.diag(
             E0206_ARITY_MISMATCH,
-            format!("`windows` expects 2 arguments (source, size), found {}", args.len()),
+            format!("`{name}` expects 2 arguments (source, size), found {}", args.len()),
             span,
           ));
           return Some(self.err_expr(span));
@@ -3790,7 +4037,7 @@ impl<'a> TypeChecker<'a> {
         };
         let source = self.check_expr(&args[0], exp_src.as_ref());
         let size = self.check_expr(&args[1], Some(&Ty::Usize));
-        self.expect_ty_match(&Ty::Usize, &size.ty, size.span, "`windows` size");
+        self.expect_ty_match(&Ty::Usize, &size.ty, size.span, &format!("`{name}` size"));
         let src_ty = self.resolve_ty(&source.ty);
         let elem_ty = match src_ty {
           Ty::Vec(t) | Ty::Slice(t) => *t,
@@ -3800,22 +4047,32 @@ impl<'a> TypeChecker<'a> {
               self
                 .diag(
                   E0208_INVALID_OPERATION,
-                  format!("`windows` requires `Vec[T]` or `Slice[T]`, found `{}`", self.ty_str(&other)),
+                  format!("`{name}` requires `Vec[T]` or `Slice[T]`, found `{}`", self.ty_str(&other)),
                   source.span,
                 )
                 .with_expected("Vec[T] or Slice[T]")
                 .with_actual(self.ty_str(&other))
-                .with_hint("Materialize a lazy source first with `|> collect()` before calling `windows(size)`."),
+                .with_hint(format!(
+                  "Materialize a lazy source first with `|> collect()` before calling `{name}(size)`."
+                )),
             );
             return Some(self.err_expr(span));
           }
         };
         let slice_ty = Ty::Slice(Box::new(elem_ty));
-        let win_expr = TypedExpr {
-          kind: TypedExprKind::Traversal(TypedTraversal::Windows {
+        let trav = if is_chunks {
+          TypedTraversal::Chunks {
             source: Box::new(source),
             size: Box::new(size),
-          }),
+          }
+        } else {
+          TypedTraversal::Windows {
+            source: Box::new(source),
+            size: Box::new(size),
+          }
+        };
+        let win_expr = TypedExpr {
+          kind: TypedExprKind::Traversal(trav),
           ty: Ty::Vec(Box::new(slice_ty.clone())),
           span,
         };
@@ -4273,6 +4530,97 @@ impl<'a> TypeChecker<'a> {
           kind: TypedExprKind::Traversal(TypedTraversal::Find {
             source: Box::new(source),
             pred,
+          }),
+          ty: Ty::Option(Box::new(elem_ty)),
+          span,
+        })
+      }
+      "find_map" => {
+        if args.len() != 2 {
+          self.diagnostics.push(self.diag(
+            E0206_ARITY_MISMATCH,
+            format!("`find_map` expects 2 arguments (source, f), found {}", args.len()),
+            span,
+          ));
+          return Some(self.err_expr(span));
+        }
+        let (source, elem_ty) = self.check_iterable_source(&args[0], "find_map", true);
+        let exp_opt = match expected {
+          Some(Ty::Option(inner)) => Some(Ty::Option(inner.clone())),
+          _ => None,
+        };
+        let Some(body) = self.resolve_traversal_callback(args, 1, vec![elem_ty], exp_opt.as_ref(), false, "find_map", span)
+        else {
+          return Some(self.err_expr(span));
+        };
+        let out_ty = match &body.body.ty {
+          Ty::Option(inner) => (**inner).clone(),
+          Ty::Error => Ty::Error,
+          other => {
+            self.diagnostics.push(
+              self
+                .diag(
+                  E0202_TYPE_MISMATCH,
+                  format!(
+                    "`find_map` callback must return `Option[U]`, found `{}`",
+                    self.ty_str(other)
+                  ),
+                  body.body.span,
+                )
+                .with_expected("Option[U]")
+                .with_actual(self.ty_str(other)),
+            );
+            Ty::Error
+          }
+        };
+        Some(TypedExpr {
+          kind: TypedExprKind::Traversal(TypedTraversal::FindMap {
+            source: Box::new(source),
+            body,
+          }),
+          ty: Ty::Option(Box::new(out_ty)),
+          span,
+        })
+      }
+      "position" => {
+        if args.len() != 2 {
+          self.diagnostics.push(self.diag(
+            E0206_ARITY_MISMATCH,
+            format!("`position` expects 2 arguments (source, pred), found {}", args.len()),
+            span,
+          ));
+          return Some(self.err_expr(span));
+        }
+        let (source, elem_ty) = self.check_iterable_source(&args[0], "position", true);
+        let Some(pred) = self.resolve_traversal_callback(args, 1, vec![elem_ty], Some(&Ty::Bool), false, "position", span) else {
+          return Some(self.err_expr(span));
+        };
+        self.expect_ty_match(&Ty::Bool, &pred.body.ty, pred.body.span, "`position` predicate");
+        Some(TypedExpr {
+          kind: TypedExprKind::Traversal(TypedTraversal::Position {
+            source: Box::new(source),
+            pred,
+          }),
+          ty: Ty::Option(Box::new(Ty::Usize)),
+          span,
+        })
+      }
+      "nth" => {
+        if args.len() != 2 {
+          self.diagnostics.push(self.diag(
+            E0206_ARITY_MISMATCH,
+            format!("`nth` expects 2 arguments (source, n), found {}", args.len()),
+            span,
+          ));
+          return Some(self.err_expr(span));
+        }
+        let (source, elem_ty) = self.check_iterable_source(&args[0], "nth", true);
+        let index = self.check_expr(&args[1], Some(&Ty::Usize));
+        self.expect_ty_match(&Ty::Usize, &index.ty, index.span, "`nth` index");
+        Some(TypedExpr {
+          kind: TypedExprKind::Traversal(TypedTraversal::Nth {
+            source: Box::new(source),
+            index: Box::new(index),
           }),
           ty: Ty::Option(Box::new(elem_ty)),
           span,

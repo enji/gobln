@@ -1505,6 +1505,13 @@ enum FusedStage<'a> {
     body: &'a TypedBlock,
     opt_ty: Ty,
   },
+  FlatMap {
+    param: &'a str,
+    body: &'a TypedBlock,
+  },
+  Flatten {
+    inner_ty: &'a Ty,
+  },
   ZipWithIndex {
     pair_sid: StructId,
     elem_ty: IrType,
@@ -1529,6 +1536,35 @@ enum FusedStage<'a> {
   Drop {
     count: &'a TypedExpr,
   },
+  StepBy {
+    step: &'a TypedExpr,
+    span: gobln_syntax::Span,
+  },
+  ZipPull {
+    cursor: Box<PullCursor<'a>>,
+    pair_sid: StructId,
+    other_ty: IrType,
+    swap: bool,
+  },
+}
+
+#[derive(Clone, Copy)]
+enum StageState {
+  None,
+  ScanAcc(LocalId),
+  SkipFlag(LocalId),
+  TakeCounter(LocalId, LocalId), // (taken, limit)
+  DropRem(LocalId),              // remaining skips (`rem > 0`)
+  StepBy(LocalId, LocalId),      // (step, rem) where `rem == 0` yields and resets `rem = step - 1`
+  EnumIdx(LocalId),              // 0-based index counter
+}
+
+/// One frame of fused stages sharing a single `stop_bb` (e.g., an upstream branch of `chain`
+/// or the inner stream of `flat_map` has its own `stop_bb` separate from the outer pipeline's `stop_bb`).
+struct ConsumerFrame<'a> {
+  stages: &'a [FusedStage<'a>],
+  states: &'a [StageState],
+  stop_bb: BlockId,
 }
 
 enum FusedSink<'a> {
@@ -1588,6 +1624,20 @@ enum FusedSink<'a> {
     pred: &'a TypedBlock,
     opt_ty: &'a Ty,
   },
+  FindMap {
+    elem_param: &'a str,
+    body: &'a TypedBlock,
+    opt_ty: &'a Ty,
+  },
+  Position {
+    elem_param: &'a str,
+    pred: &'a TypedBlock,
+    opt_ty: &'a Ty,
+  },
+  Nth {
+    index: &'a TypedExpr,
+    opt_ty: &'a Ty,
+  },
   Any {
     elem_param: &'a str,
     pred: &'a TypedBlock,
@@ -1595,6 +1645,111 @@ enum FusedSink<'a> {
   All {
     elem_param: &'a str,
     pred: &'a TypedBlock,
+  },
+}
+
+struct FusedSinkState {
+  sink_acc: Option<LocalId>,
+  sink_res: Option<LocalId>,
+  fold_until_acc: Option<FoldUntilAcc>,
+  ord_best_state: Option<(LocalId, Option<LocalId>)>,
+  pos_counter: Option<LocalId>,
+  nth_target: Option<LocalId>,
+}
+
+enum SourceLoop {
+  Range {
+    elem_ty: IrType,
+    inclusive: bool,
+  },
+  RangeFrom {
+    elem_ty: IrType,
+  },
+  InlineArray {
+    base: LocalId,
+    layout_id: ArrayLayoutId,
+    elem_ty: IrType,
+  },
+  VecLike {
+    base: LocalId,
+    elem_ty: IrType,
+  },
+  Slice {
+    base: LocalId,
+    elem_ty: IrType,
+  },
+  Deque {
+    base: LocalId,
+    elem_ty: IrType,
+  },
+  MapOrSet {
+    base: LocalId,
+    key_ty: IrType,
+    val_ty: Option<IrType>,
+    pair_sid: Option<StructId>,
+  },
+  SortedMap {
+    base: LocalId,
+    key_ty: IrType,
+    val_ty: IrType,
+    pair_sid: StructId,
+  },
+  StringBytes {
+    base: LocalId,
+  },
+  StringChars {
+    base: LocalId,
+    step_local: LocalId,
+  },
+  Windows {
+    base: LocalId,
+    win_size: LocalId,
+    from_slice: bool,
+    stack_view: Option<LocalId>,
+  },
+  Chunks {
+    base: LocalId,
+    src_len: LocalId,
+    chunk_size: LocalId,
+    from_slice: bool,
+    stack_view: Option<LocalId>,
+  },
+}
+
+struct InitializedSourceLoop {
+  idx_local: LocalId,
+  start_local: LocalId,
+  idx_ty: IrType,
+  bound_local: LocalId,
+  dyn_range_inc: Option<LocalId>,
+  src_loop: SourceLoop,
+  known_src_len: Option<LocalId>,
+}
+
+/// Pull-based iterator state machine used to fuse `zip(xs, ys)` with zero intermediate `Vec` allocations.
+enum PullCursor<'a> {
+  Source {
+    init: InitializedSourceLoop,
+    reversed: bool,
+    done_flag: Option<LocalId>,
+  },
+  Chain {
+    phase: LocalId,
+    first: Box<PullCursor<'a>>,
+    second: Box<PullCursor<'a>>,
+  },
+  Zip {
+    first: Box<PullCursor<'a>>,
+    second: Box<PullCursor<'a>>,
+    pair_sid: StructId,
+    ty_a: IrType,
+    ty_b: IrType,
+  },
+  WithStages {
+    inner: Box<PullCursor<'a>>,
+    stages: Vec<FusedStage<'a>>,
+    states: Vec<StageState>,
+    inner_elem_ir_ty: IrType,
   },
 }
 
@@ -5869,8 +6024,10 @@ impl<'m> FnBuilder<'m> {
   }
 
   /// Single-Pass Pipeline Loop Fusion for all collection transformers (`map`, `filter`, `filter_map`,
-  /// `zip_with_index`, `collect`, `scan`, `take`, `take_while`, `drop`, `drop_while` / `skip_while`)
-  /// and terminal consumers (`fold`, `foldb`, `collect`, `each`, `eachb`, `scan`, `scanb`, `sum`, `count`, `find`, `any`, `all`)
+  /// `flat_map`, `flatten`, `step_by`, `chain`, `zip`, `zip_with_index`, `windows`, `chunks`,
+  /// `collect`, `scan`, `take`, `take_while`, `drop`, `drop_while` / `skip_while`, `rev`)
+  /// and terminal consumers (`fold`, `foldb`, `collect`, `each`, `eachb`, `scan`, `scanb`,
+  /// `sum`, `product`, `max`, `min`, `count`, `find`, `find_map`, `position`, `nth`, `any`, `all`)
   /// plus bounded `converge` and `event_loop`.
   fn lower_traversal(&mut self, expr: &TypedExpr, trav: &TypedTraversal, res_ty: &Ty, ir_ty: IrType) -> Option<LocalId> {
     if let TypedTraversal::Converge { init, max_steps, body } = trav {
@@ -5885,7 +6042,7 @@ impl<'m> FnBuilder<'m> {
     if matches!(trav, TypedTraversal::StringChars { .. }) {
       return self.emit_fused_loop(expr, &[], FusedSink::ToVec { elem_ir_ty: IrType::I32 }, ir_ty, false);
     }
-    if matches!(trav, TypedTraversal::Windows { .. }) {
+    if matches!(trav, TypedTraversal::Windows { .. } | TypedTraversal::Chunks { .. }) {
       return self.emit_fused_loop(
         expr,
         &[],
@@ -5895,6 +6052,13 @@ impl<'m> FnBuilder<'m> {
         ir_ty,
         false,
       );
+    }
+    if matches!(trav, TypedTraversal::Chain { .. } | TypedTraversal::Zip { .. }) {
+      let elem_ir_ty = match res_ty {
+        Ty::Vec(t) | Ty::RangeFrom(t) => self.module.lower_ty(t),
+        _ => IrType::I64,
+      };
+      return self.emit_fused_loop(expr, &[], FusedSink::ToVec { elem_ir_ty }, ir_ty, false);
     }
 
     if let TypedTraversal::Rev { source } = trav {
@@ -5912,6 +6076,7 @@ impl<'m> FnBuilder<'m> {
               | TypedTraversal::CollectIdentity { .. }
               | TypedTraversal::StringBytes { .. }
               | TypedTraversal::Windows { .. }
+              | TypedTraversal::Chunks { .. }
           )
         )
       {
@@ -5987,6 +6152,37 @@ impl<'m> FnBuilder<'m> {
         });
         let elem_ir_ty = match res_ty {
           Ty::Vec(t) => self.module.lower_ty(t),
+          _ => IrType::I64,
+        };
+        (source.as_ref(), FusedSink::ToVec { elem_ir_ty })
+      }
+      TypedTraversal::FlatMap { source, body } => {
+        stages.push(FusedStage::FlatMap {
+          param: &body.params[0].0,
+          body: &body.body,
+        });
+        let elem_ir_ty = match res_ty {
+          Ty::Vec(t) | Ty::RangeFrom(t) => self.module.lower_ty(t),
+          _ => IrType::I64,
+        };
+        (source.as_ref(), FusedSink::ToVec { elem_ir_ty })
+      }
+      TypedTraversal::Flatten { source } => {
+        let inner_ty = source_elem_ty_ref(&source.ty);
+        stages.push(FusedStage::Flatten { inner_ty });
+        let elem_ir_ty = match res_ty {
+          Ty::Vec(t) | Ty::RangeFrom(t) => self.module.lower_ty(t),
+          _ => IrType::I64,
+        };
+        (source.as_ref(), FusedSink::ToVec { elem_ir_ty })
+      }
+      TypedTraversal::StepBy { source, step } => {
+        stages.push(FusedStage::StepBy {
+          step,
+          span: expr.span,
+        });
+        let elem_ir_ty = match res_ty {
+          Ty::Vec(t) | Ty::RangeFrom(t) => self.module.lower_ty(t),
           _ => IrType::I64,
         };
         (source.as_ref(), FusedSink::ToVec { elem_ir_ty })
@@ -6156,6 +6352,29 @@ impl<'m> FnBuilder<'m> {
           opt_ty: res_ty,
         },
       ),
+      TypedTraversal::FindMap { source, body } => (
+        source.as_ref(),
+        FusedSink::FindMap {
+          elem_param: &body.params[0].0,
+          body: &body.body,
+          opt_ty: res_ty,
+        },
+      ),
+      TypedTraversal::Position { source, pred } => (
+        source.as_ref(),
+        FusedSink::Position {
+          elem_param: &pred.params[0].0,
+          pred: &pred.body,
+          opt_ty: res_ty,
+        },
+      ),
+      TypedTraversal::Nth { source, index } => (
+        source.as_ref(),
+        FusedSink::Nth {
+          index,
+          opt_ty: res_ty,
+        },
+      ),
       TypedTraversal::Any { source, pred } => (
         source.as_ref(),
         FusedSink::Any {
@@ -6174,22 +6393,48 @@ impl<'m> FnBuilder<'m> {
       | TypedTraversal::EventLoop { .. }
       | TypedTraversal::StringBytes { .. }
       | TypedTraversal::StringChars { .. }
-      | TypedTraversal::Windows { .. } => unreachable!(),
+      | TypedTraversal::Windows { .. }
+      | TypedTraversal::Chunks { .. }
+      | TypedTraversal::Chain { .. }
+      | TypedTraversal::Zip { .. } => unreachable!(),
     };
 
-    // Unwrap upstream fusible traversal stages into a single-pass loop (ZERO intermediate Vecs!).
-    let mut cur_src = root_source;
+    // Unwrap upstream fusible traversal stages into a single-pass pipeline (ZERO intermediate Vecs!).
+    let (cur_src, mut upstream_stages, reversed) = self.unwrap_stream_stages(root_source, initial_reversed);
+    stages.reverse();
+    upstream_stages.extend(stages);
+
+    self.emit_fused_loop(cur_src, &upstream_stages, sink, ir_ty, reversed)
+  }
+
+  fn unwrap_stream_stages<'a>(
+    &mut self,
+    start_src: &'a TypedExpr,
+    initial_reversed: bool,
+  ) -> (&'a TypedExpr, Vec<FusedStage<'a>>, bool) {
+    let mut stages: Vec<FusedStage<'a>> = Vec::new();
+    let mut cur_src = start_src;
     let mut reversed = initial_reversed;
     loop {
+      if reversed {
+        match &cur_src.kind {
+          TypedExprKind::Traversal(TypedTraversal::Rev { source }) => {
+            reversed = false;
+            cur_src = source.as_ref();
+            continue;
+          }
+          TypedExprKind::Traversal(TypedTraversal::CollectIdentity { source }) => {
+            cur_src = source.as_ref();
+            continue;
+          }
+          _ => break,
+        }
+      }
       match &cur_src.kind {
         TypedExprKind::Traversal(TypedTraversal::Rev { source }) => {
-          reversed = !reversed;
+          reversed = true;
           cur_src = source.as_ref();
-          // If `rev()` sits after a non-trivial upstream pipeline (e.g. `filter`, `map`, `take`),
-          // stop unwrapping here so the upstream pipeline materializes into a temp `Vec[T]`,
-          // and THIS loop consumes that `Vec[T]` in reverse (`reversed == true`).
-          if reversed
-            && matches!(&cur_src.kind, TypedExprKind::Traversal(_))
+          if matches!(&cur_src.kind, TypedExprKind::Traversal(_))
             && !matches!(
               &cur_src.kind,
               TypedExprKind::Traversal(
@@ -6197,6 +6442,7 @@ impl<'m> FnBuilder<'m> {
                   | TypedTraversal::CollectIdentity { .. }
                   | TypedTraversal::StringBytes { .. }
                   | TypedTraversal::Windows { .. }
+                  | TypedTraversal::Chunks { .. }
               )
             )
           {
@@ -6232,6 +6478,25 @@ impl<'m> FnBuilder<'m> {
             param: &body.params[0].0,
             body: &body.body,
             opt_ty: body.body.ty.clone(),
+          });
+          cur_src = source.as_ref();
+        }
+        TypedExprKind::Traversal(TypedTraversal::FlatMap { source, body }) => {
+          stages.push(FusedStage::FlatMap {
+            param: &body.params[0].0,
+            body: &body.body,
+          });
+          cur_src = source.as_ref();
+        }
+        TypedExprKind::Traversal(TypedTraversal::Flatten { source }) => {
+          let inner_ty = source_elem_ty_ref(&source.ty);
+          stages.push(FusedStage::Flatten { inner_ty });
+          cur_src = source.as_ref();
+        }
+        TypedExprKind::Traversal(TypedTraversal::StepBy { source, step }) => {
+          stages.push(FusedStage::StepBy {
+            step,
+            span: cur_src.span,
           });
           cur_src = source.as_ref();
         }
@@ -6288,73 +6553,86 @@ impl<'m> FnBuilder<'m> {
       }
     }
     stages.reverse();
-
-    self.emit_fused_loop(cur_src, &stages, sink, ir_ty, reversed)
+    (cur_src, stages, reversed)
   }
 
-  fn emit_fused_loop(
-    &mut self,
-    source: &TypedExpr,
-    stages: &[FusedStage<'_>],
-    sink: FusedSink<'_>,
-    res_ir_ty: IrType,
-    reversed: bool,
-  ) -> Option<LocalId> {
-    // 1. Evaluate source ONCE before the loop and record `known_src_len` when statically/cheaply known
-    //    (used for pre-sized `VecWithCapacity` allocation on `collect` pipelines).
-    enum SourceLoop {
-      Range {
-        elem_ty: IrType,
-        inclusive: bool,
-      },
-      RangeFrom {
-        elem_ty: IrType,
-      },
-      InlineArray {
-        base: LocalId,
-        layout_id: ArrayLayoutId,
-        elem_ty: IrType,
-      },
-      VecLike {
-        base: LocalId,
-        elem_ty: IrType,
-      },
-      Slice {
-        base: LocalId,
-        elem_ty: IrType,
-      },
-      Deque {
-        base: LocalId,
-        elem_ty: IrType,
-      },
-      MapOrSet {
-        base: LocalId,
-        key_ty: IrType,
-        val_ty: Option<IrType>,
-        pair_sid: Option<StructId>,
-      },
-      SortedMap {
-        base: LocalId,
-        key_ty: IrType,
-        val_ty: IrType,
-        pair_sid: StructId,
-      },
-      StringBytes {
-        base: LocalId,
-      },
-      StringChars {
-        base: LocalId,
-        step_local: LocalId,
-      },
-      Windows {
-        base: LocalId,
-        win_size: LocalId,
-        from_slice: bool,
-        stack_view: Option<LocalId>,
-      },
+  fn init_stage_states(&mut self, stages: &[FusedStage<'_>]) -> Vec<StageState> {
+    let mut stage_states = Vec::with_capacity(stages.len());
+    for st in stages {
+      match st {
+        FusedStage::Scan { init, .. } => {
+          let init_ty = self.module.lower_ty(&init.ty);
+          let init_v = self.lower_expr(init).expect("scan init");
+          let acc = self.new_local(init_ty);
+          self.emit(IrInst::Copy { dst: acc, src: init_v });
+          stage_states.push(StageState::ScanAcc(acc));
+        }
+        FusedStage::SkipWhile { .. } => {
+          let flag = self.new_local(IrType::Bool);
+          self.emit(IrInst::ConstBool { dst: flag, val: true });
+          stage_states.push(StageState::SkipFlag(flag));
+        }
+        FusedStage::Take { count } => {
+          let count_ty = self.module.lower_ty(&count.ty);
+          let raw_limit = self.lower_expr(count).expect("take count");
+          let raw_i64 = self.emit_as_i64(raw_limit, count_ty);
+          let limit = self.emit_clamp_non_neg_i64(raw_i64);
+          let cur = self.new_local(IrType::I64);
+          self.emit(IrInst::ConstI64 { dst: cur, val: 0 });
+          stage_states.push(StageState::TakeCounter(cur, limit));
+        }
+        FusedStage::Drop { count } => {
+          let count_ty = self.module.lower_ty(&count.ty);
+          let raw_drop = self.lower_expr(count).expect("drop count");
+          let raw_i64 = self.emit_as_i64(raw_drop, count_ty);
+          let rem = self.emit_clamp_non_neg_i64(raw_i64);
+          stage_states.push(StageState::DropRem(rem));
+        }
+        FusedStage::StepBy { step, span } => {
+          let step_ty = self.module.lower_ty(&step.ty);
+          let raw_step = self.lower_expr(step).expect("step_by step");
+          let step_i64 = self.emit_as_i64(raw_step, step_ty);
+          let zero = self.new_local(IrType::I64);
+          self.emit(IrInst::ConstI64 { dst: zero, val: 0 });
+          let bad = self.new_local(IrType::Bool);
+          self.emit(IrInst::BinOp {
+            dst: bad,
+            op: IrBinOp::Le,
+            operand_ty: IrType::I64,
+            lhs: step_i64,
+            rhs: zero,
+          });
+          let trap_bb = self.new_block();
+          let ok_bb = self.new_block();
+          self.terminate(Terminator::Branch {
+            cond: bad,
+            then_bb: trap_bb,
+            else_bb: ok_bb,
+          });
+          self.cur_bb = trap_bb;
+          let loc = self.module.intern_span(*span).or(self.cur_loc);
+          self.terminate(Terminator::Trap {
+            reason: Some("step_by step must be non-zero".to_string()),
+            loc,
+          });
+          self.cur_bb = ok_bb;
+          let rem = self.new_local(IrType::I64);
+          self.emit(IrInst::ConstI64 { dst: rem, val: 0 });
+          stage_states.push(StageState::StepBy(step_i64, rem));
+        }
+        FusedStage::ZipWithIndex { .. } => {
+          let idx = self.new_local(IrType::Usize);
+          self.emit(IrInst::ConstUsize { dst: idx, val: 0 });
+          stage_states.push(StageState::EnumIdx(idx));
+        }
+        _ => stage_states.push(StageState::None),
+      }
     }
+    stage_states
+  }
 
-    let (idx_local, start_local, idx_ty, bound_local, dyn_range_inc, src_loop, known_src_len) = match &source.kind {
+  fn init_source_loop(&mut self, source: &TypedExpr, allow_stack_view: bool) -> InitializedSourceLoop {
+    match &source.kind {
       TypedExprKind::Range { start, end, inclusive } => {
         let ety = self.module.lower_ty(&start.ty);
         let s = self.lower_expr(start).expect("range start");
@@ -6387,25 +6665,53 @@ impl<'m> FnBuilder<'m> {
           diff
         };
         let len_clamped = self.emit_clamp_non_neg_i64(raw_len);
-        (
-          i,
-          s,
-          ety,
-          e,
-          None,
-          SourceLoop::Range {
+        InitializedSourceLoop {
+          idx_local: i,
+          start_local: s,
+          idx_ty: ety,
+          bound_local: e,
+          dyn_range_inc: None,
+          src_loop: SourceLoop::Range {
             elem_ty: ety,
             inclusive: *inclusive,
           },
-          Some(len_clamped),
-        )
+          known_src_len: Some(len_clamped),
+        }
       }
       TypedExprKind::RangeFrom { start } => {
         let ety = self.module.lower_ty(&start.ty);
         let s = self.lower_expr(start).expect("range_from start");
         let i = self.new_local(ety);
         self.emit(IrInst::Copy { dst: i, src: s });
-        (i, s, ety, i, None, SourceLoop::RangeFrom { elem_ty: ety }, None)
+        InitializedSourceLoop {
+          idx_local: i,
+          start_local: s,
+          idx_ty: ety,
+          bound_local: i,
+          dyn_range_inc: None,
+          src_loop: SourceLoop::RangeFrom { elem_ty: ety },
+          known_src_len: None,
+        }
+      }
+      TypedExprKind::ArrayLit { elems, .. } if elems.is_empty() => {
+        let zero = self.new_local(IrType::I64);
+        self.emit(IrInst::ConstI64 { dst: zero, val: 0 });
+        let i = self.new_local(IrType::I64);
+        self.emit(IrInst::ConstI64 { dst: i, val: 0 });
+        let bound = self.new_local(IrType::I64);
+        self.emit(IrInst::ConstI64 { dst: bound, val: 0 });
+        InitializedSourceLoop {
+          idx_local: i,
+          start_local: zero,
+          idx_ty: IrType::I64,
+          bound_local: bound,
+          dyn_range_inc: None,
+          src_loop: SourceLoop::Range {
+            elem_ty: IrType::I64,
+            inclusive: false,
+          },
+          known_src_len: Some(bound),
+        }
       }
       TypedExprKind::Traversal(TypedTraversal::StringBytes { source: str_expr }) => {
         let base = self.lower_expr(str_expr).expect("String.bytes source");
@@ -6415,15 +6721,15 @@ impl<'m> FnBuilder<'m> {
         self.emit(IrInst::ConstI64 { dst: i, val: 0 });
         let bound = self.new_local(IrType::I64);
         self.emit(IrInst::StringLen { dst: bound, s: base });
-        (
-          i,
-          start_zero,
-          IrType::I64,
-          bound,
-          None,
-          SourceLoop::StringBytes { base },
-          Some(bound),
-        )
+        InitializedSourceLoop {
+          idx_local: i,
+          start_local: start_zero,
+          idx_ty: IrType::I64,
+          bound_local: bound,
+          dyn_range_inc: None,
+          src_loop: SourceLoop::StringBytes { base },
+          known_src_len: Some(bound),
+        }
       }
       TypedExprKind::Traversal(TypedTraversal::StringChars { source: str_expr }) => {
         let base = self.lower_expr(str_expr).expect("String.chars source");
@@ -6435,15 +6741,15 @@ impl<'m> FnBuilder<'m> {
         self.emit(IrInst::StringLen { dst: bound, s: base });
         let step_local = self.new_local(IrType::I64);
         self.emit(IrInst::ConstI64 { dst: step_local, val: 1 });
-        (
-          i,
-          start_zero,
-          IrType::I64,
-          bound,
-          None,
-          SourceLoop::StringChars { base, step_local },
-          None,
-        )
+        InitializedSourceLoop {
+          idx_local: i,
+          start_local: start_zero,
+          idx_ty: IrType::I64,
+          bound_local: bound,
+          dyn_range_inc: None,
+          src_loop: SourceLoop::StringChars { base, step_local },
+          known_src_len: None,
+        }
       }
       TypedExprKind::Traversal(TypedTraversal::Windows {
         source: win_src,
@@ -6532,694 +6838,425 @@ impl<'m> FnBuilder<'m> {
         self.terminate(Terminator::Jump { target: after_bound_bb });
         self.cur_bb = after_bound_bb;
 
-        // Zero-allocation stack view when window Slice does not escape the loop iteration!
-        let stack_view = if windows_view_escapes(stages, &sink) {
-          None
-        } else {
+        let stack_view = if allow_stack_view {
           let view = self.new_local(IrType::SlicePtr);
           self.emit(IrInst::SliceViewAlloc { dst: view });
           Some(view)
+        } else {
+          None
         };
 
         let start_zero = self.new_local(IrType::I64);
         self.emit(IrInst::ConstI64 { dst: start_zero, val: 0 });
         let i = self.new_local(IrType::I64);
         self.emit(IrInst::ConstI64 { dst: i, val: 0 });
-        (
-          i,
-          start_zero,
-          IrType::I64,
-          bound,
-          None,
-          SourceLoop::Windows {
+        InitializedSourceLoop {
+          idx_local: i,
+          start_local: start_zero,
+          idx_ty: IrType::I64,
+          bound_local: bound,
+          dyn_range_inc: None,
+          src_loop: SourceLoop::Windows {
             base,
             win_size,
             from_slice,
             stack_view,
           },
-          Some(bound),
-        )
-      }
-      _ => match &source.ty {
-        Ty::RangeFrom(elem) => {
-          let ety = self.module.lower_ty(elem);
-          let r_base = self.lower_expr(source).expect("range_from val");
-          let IrType::StructPtr(rsid) = self.module.lower_ty(&source.ty) else {
-            unreachable!();
-          };
-          let s = self.new_local(ety);
-          self.emit(IrInst::StructGet {
-            dst: s,
-            base: r_base,
-            struct_id: rsid,
-            field_idx: 0,
-          });
-          let i = self.new_local(ety);
-          self.emit(IrInst::Copy { dst: i, src: s });
-          (i, s, ety, i, None, SourceLoop::RangeFrom { elem_ty: ety }, None)
+          known_src_len: Some(bound),
         }
-        Ty::Range(elem) => {
-          let ety = self.module.lower_ty(elem);
-          let r_base = self.lower_expr(source).expect("range val");
-          let IrType::StructPtr(rsid) = self.module.lower_ty(&source.ty) else {
-            unreachable!();
-          };
-          let s = self.new_local(ety);
-          self.emit(IrInst::StructGet {
-            dst: s,
-            base: r_base,
-            struct_id: rsid,
-            field_idx: 0,
-          });
-          let e = self.new_local(ety);
-          self.emit(IrInst::StructGet {
-            dst: e,
-            base: r_base,
-            struct_id: rsid,
-            field_idx: 1,
-          });
-          let inc = self.new_local(IrType::Bool);
-          self.emit(IrInst::StructGet {
-            dst: inc,
-            base: r_base,
-            struct_id: rsid,
-            field_idx: 2,
-          });
-          let s64 = self.emit_as_i64(s, ety);
-          let e64 = self.emit_as_i64(e, ety);
-          let diff = self.new_local(IrType::I64);
-          self.emit(IrInst::BinOp {
-            dst: diff,
-            op: IrBinOp::Sub,
-            operand_ty: IrType::I64,
-            lhs: e64,
-            rhs: s64,
-          });
-          let len_inc = self.new_local(IrType::I64);
-          let one64 = self.new_local(IrType::I64);
-          self.emit(IrInst::ConstI64 { dst: one64, val: 1 });
-          let len_inc_bb = self.new_block();
-          let len_exc_bb = self.new_block();
-          let after_len_bb = self.new_block();
-          self.terminate(Terminator::Branch {
-            cond: inc,
-            then_bb: len_inc_bb,
-            else_bb: len_exc_bb,
-          });
-          self.cur_bb = len_inc_bb;
-          self.emit(IrInst::BinOp {
-            dst: len_inc,
-            op: IrBinOp::Add,
-            operand_ty: IrType::I64,
-            lhs: diff,
-            rhs: one64,
-          });
-          self.terminate(Terminator::Jump { target: after_len_bb });
-          self.cur_bb = len_exc_bb;
-          self.emit(IrInst::Copy { dst: len_inc, src: diff });
-          self.terminate(Terminator::Jump { target: after_len_bb });
-          self.cur_bb = after_len_bb;
-          let len_clamped = self.emit_clamp_non_neg_i64(len_inc);
+      }
+      TypedExprKind::Traversal(TypedTraversal::Chunks {
+        source: ch_src,
+        size: ch_size_expr,
+      }) => {
+        let from_slice = matches!(ch_src.ty, Ty::Slice(_));
+        let base = self.lower_expr(ch_src).expect("chunks source");
+        let raw_sz = self.lower_expr(ch_size_expr).expect("chunks size");
+        let sz_ty = self.module.lower_ty(&ch_size_expr.ty);
+        let chunk_size = self.emit_as_i64(raw_sz, sz_ty);
 
-          let i = self.new_local(ety);
-          self.emit(IrInst::Copy { dst: i, src: s });
-          (
-            i,
-            s,
-            ety,
-            e,
-            Some(inc),
-            SourceLoop::Range {
-              elem_ty: ety,
-              inclusive: false,
-            },
-            Some(len_clamped),
-          )
-        }
-        Ty::Array(elem, len) => {
-          let ety = self.module.lower_ty(elem);
-          let layout_id = self.module.intern_inline_array(ety, *len as u32);
-          let base = self.lower_expr(source).expect("inline array");
-          let start_zero = self.new_local(IrType::I64);
-          self.emit(IrInst::ConstI64 { dst: start_zero, val: 0 });
-          let i = self.new_local(IrType::I64);
-          self.emit(IrInst::ConstI64 { dst: i, val: 0 });
-          let bound = self.new_local(IrType::I64);
-          self.emit(IrInst::ConstI64 {
-            dst: bound,
-            val: *len as i64,
-          });
-          (
-            i,
-            start_zero,
-            IrType::I64,
-            bound,
-            None,
-            SourceLoop::InlineArray {
-              base,
-              layout_id,
-              elem_ty: ety,
-            },
-            Some(bound),
-          )
-        }
-        Ty::Vec(elem) | Ty::NonEmpty(elem) => {
-          let ety = self.module.lower_ty(elem);
-          let base = self.lower_expr(source).expect("vec");
-          let start_zero = self.new_local(IrType::I64);
-          self.emit(IrInst::ConstI64 { dst: start_zero, val: 0 });
-          let i = self.new_local(IrType::I64);
-          self.emit(IrInst::ConstI64 { dst: i, val: 0 });
-          let bound = self.new_local(IrType::I64);
-          self.emit(IrInst::VecLen { dst: bound, vec: base });
-          (
-            i,
-            start_zero,
-            IrType::I64,
-            bound,
-            None,
-            SourceLoop::VecLike { base, elem_ty: ety },
-            Some(bound),
-          )
-        }
-        Ty::Slice(elem) => {
-          let ety = self.module.lower_ty(elem);
-          let base = self.lower_expr(source).expect("slice");
-          let start_zero = self.new_local(IrType::I64);
-          self.emit(IrInst::ConstI64 { dst: start_zero, val: 0 });
-          let i = self.new_local(IrType::I64);
-          self.emit(IrInst::ConstI64 { dst: i, val: 0 });
-          let bound = self.new_local(IrType::I64);
-          self.emit(IrInst::SliceLen { dst: bound, slice: base });
-          (
-            i,
-            start_zero,
-            IrType::I64,
-            bound,
-            None,
-            SourceLoop::Slice { base, elem_ty: ety },
-            Some(bound),
-          )
-        }
-        Ty::Deque(elem) => {
-          let ety = self.module.lower_ty(elem);
-          let base = self.lower_expr(source).expect("deque");
-          let start_zero = self.new_local(IrType::I64);
-          self.emit(IrInst::ConstI64 { dst: start_zero, val: 0 });
-          let i = self.new_local(IrType::I64);
-          self.emit(IrInst::ConstI64 { dst: i, val: 0 });
-          let bound = self.new_local(IrType::I64);
-          self.emit(IrInst::DequeLen { dst: bound, deque: base });
-          (
-            i,
-            start_zero,
-            IrType::I64,
-            bound,
-            None,
-            SourceLoop::Deque { base, elem_ty: ety },
-            None,
-          )
-        }
-        Ty::Set(elem) => {
-          let kty = self.module.lower_ty(elem);
-          let base = self.lower_expr(source).expect("set");
-          let start_zero = self.new_local(IrType::I64);
-          self.emit(IrInst::ConstI64 { dst: start_zero, val: 0 });
-          let i = self.new_local(IrType::I64);
-          self.emit(IrInst::ConstI64 { dst: i, val: 0 });
-          let bound = self.new_local(IrType::I64);
-          self.emit(IrInst::MapUsedEntries { dst: bound, map: base });
-          (
-            i,
-            start_zero,
-            IrType::I64,
-            bound,
-            None,
-            SourceLoop::MapOrSet {
-              base,
-              key_ty: kty,
-              val_ty: None,
-              pair_sid: None,
-            },
-            None,
-          )
-        }
-        Ty::Map(k, v) => {
-          let kty = self.module.lower_ty(k);
-          let vty = self.module.lower_ty(v);
-          let pair_sid = self.module.intern_tuple_struct(&[kty, vty]);
-          let base = self.lower_expr(source).expect("map");
-          let start_zero = self.new_local(IrType::I64);
-          self.emit(IrInst::ConstI64 { dst: start_zero, val: 0 });
-          let i = self.new_local(IrType::I64);
-          self.emit(IrInst::ConstI64 { dst: i, val: 0 });
-          let bound = self.new_local(IrType::I64);
-          self.emit(IrInst::MapUsedEntries { dst: bound, map: base });
-          (
-            i,
-            start_zero,
-            IrType::I64,
-            bound,
-            None,
-            SourceLoop::MapOrSet {
-              base,
-              key_ty: kty,
-              val_ty: Some(vty),
-              pair_sid: Some(pair_sid),
-            },
-            None,
-          )
-        }
-        Ty::SortedMap(k, v) => {
-          let kty = self.module.lower_ty(k);
-          let vty = self.module.lower_ty(v);
-          let pair_sid = self.module.intern_tuple_struct(&[kty, vty]);
-          let base = self.lower_expr(source).expect("sorted map");
-          let start_zero = self.new_local(IrType::I64);
-          self.emit(IrInst::ConstI64 { dst: start_zero, val: 0 });
-          let i = self.new_local(IrType::I64);
-          self.emit(IrInst::ConstI64 { dst: i, val: 0 });
-          let bound = self.new_local(IrType::I64);
-          self.emit(IrInst::SortedMapLen { dst: bound, map: base });
-          (
-            i,
-            start_zero,
-            IrType::I64,
-            bound,
-            None,
-            SourceLoop::SortedMap {
-              base,
-              key_ty: kty,
-              val_ty: vty,
-              pair_sid,
-            },
-            None,
-          )
-        }
-        other => panic!("non-iterable source `{other}` reached IR loop lowering"),
-      },
-    };
-
-    // 2. Initialize per-stage state locals before entering the loop.
-    enum StageState {
-      None,
-      ScanAcc(LocalId),
-      SkipFlag(LocalId),
-      TakeCounter(LocalId, LocalId), // (taken, limit)
-      DropRem(LocalId),              // remaining skips (`rem > 0`)
-      EnumIdx(LocalId),              // 0-based index counter
-    }
-    let mut stage_states = Vec::with_capacity(stages.len());
-    for st in stages {
-      match st {
-        FusedStage::Scan { init, .. } => {
-          let init_ty = self.module.lower_ty(&init.ty);
-          let init_v = self.lower_expr(init).expect("scan init");
-          let acc = self.new_local(init_ty);
-          self.emit(IrInst::Copy { dst: acc, src: init_v });
-          stage_states.push(StageState::ScanAcc(acc));
-        }
-        FusedStage::SkipWhile { .. } => {
-          let flag = self.new_local(IrType::Bool);
-          self.emit(IrInst::ConstBool { dst: flag, val: true });
-          stage_states.push(StageState::SkipFlag(flag));
-        }
-        FusedStage::Take { count } => {
-          let count_ty = self.module.lower_ty(&count.ty);
-          let raw_limit = self.lower_expr(count).expect("take count");
-          let raw_i64 = self.emit_as_i64(raw_limit, count_ty);
-          let limit = self.emit_clamp_non_neg_i64(raw_i64);
-          let cur = self.new_local(IrType::I64);
-          self.emit(IrInst::ConstI64 { dst: cur, val: 0 });
-          stage_states.push(StageState::TakeCounter(cur, limit));
-        }
-        FusedStage::Drop { count } => {
-          let count_ty = self.module.lower_ty(&count.ty);
-          let raw_drop = self.lower_expr(count).expect("drop count");
-          let raw_i64 = self.emit_as_i64(raw_drop, count_ty);
-          let rem = self.emit_clamp_non_neg_i64(raw_i64);
-          stage_states.push(StageState::DropRem(rem));
-        }
-        FusedStage::ZipWithIndex { .. } => {
-          let idx = self.new_local(IrType::Usize);
-          self.emit(IrInst::ConstUsize { dst: idx, val: 0 });
-          stage_states.push(StageState::EnumIdx(idx));
-        }
-        _ => stage_states.push(StageState::None),
-      }
-    }
-
-    // 3. Initialize sink state / result local before entering the loop.
-    //    For `ToVec`, pre-size output Vec with exact capacity whenever all stages preserve known length!
-    let mut fold_until_acc: Option<FoldUntilAcc> = None;
-    let mut ord_best_state: Option<(LocalId, Option<LocalId>)> = None;
-    let (sink_acc, sink_res) = match &sink {
-      FusedSink::ToVec { elem_ir_ty } => {
-        let out = self.new_local(IrType::VecPtr);
-        let exact_size_known = stages.iter().all(|s| {
-          matches!(
-            s,
-            FusedStage::Map { .. }
-              | FusedStage::ZipWithIndex { .. }
-              | FusedStage::Scan { .. }
-              | FusedStage::Take { .. }
-              | FusedStage::Drop { .. }
-          )
-        });
-        if exact_size_known && let Some(mut cap) = known_src_len {
-          for (st, state) in stages.iter().zip(stage_states.iter()) {
-            match (st, state) {
-              (FusedStage::Drop { .. }, StageState::DropRem(rem)) => {
-                let sub = self.new_local(IrType::I64);
-                self.emit(IrInst::BinOp {
-                  dst: sub,
-                  op: IrBinOp::Sub,
-                  operand_ty: IrType::I64,
-                  lhs: cap,
-                  rhs: *rem,
-                });
-                cap = self.emit_clamp_non_neg_i64(sub);
-              }
-              (FusedStage::Take { .. }, StageState::TakeCounter(_, limit)) => {
-                cap = self.emit_min_i64(cap, *limit);
-              }
-              _ => {}
-            }
-          }
-          self.emit(IrInst::VecWithCapacity {
-            dst: out,
-            elem_ty: *elem_ir_ty,
-            cap,
-          });
-        } else {
-          self.emit(IrInst::VecNew {
-            dst: out,
-            elem_ty: *elem_ir_ty,
-          });
-        }
-        (None, Some(out))
-      }
-      FusedSink::Fold { init, .. } => {
-        let acc_ty = self.module.lower_ty(&init.ty);
-        let init_v = self.lower_expr(init);
-        let acc = if acc_ty == IrType::Unit {
-          None
-        } else {
-          let a = self.new_local(acc_ty);
-          if let Some(iv) = init_v {
-            self.emit(IrInst::Copy { dst: a, src: iv });
-          }
-          Some(a)
-        };
-        (acc, acc)
-      }
-      FusedSink::Sum { elem_ir_ty } => {
-        let acc = match *elem_ir_ty {
-          IrType::F32 => {
-            let a = self.new_local(IrType::F32);
-            self.emit(IrInst::ConstF32 { dst: a, val: 0.0 });
-            a
-          }
-          IrType::F64 => {
-            let a = self.new_local(IrType::F64);
-            self.emit(IrInst::ConstF64 { dst: a, val: 0.0 });
-            a
-          }
-          other => self.emit_int_const(other, 0),
-        };
-        (Some(acc), Some(acc))
-      }
-      FusedSink::Product { elem_ir_ty } => {
-        let acc = match *elem_ir_ty {
-          IrType::F32 => {
-            let a = self.new_local(IrType::F32);
-            self.emit(IrInst::ConstF32 { dst: a, val: 1.0 });
-            a
-          }
-          IrType::F64 => {
-            let a = self.new_local(IrType::F64);
-            self.emit(IrInst::ConstF64 { dst: a, val: 1.0 });
-            a
-          }
-          other => self.emit_int_const(other, 1),
-        };
-        (Some(acc), Some(acc))
-      }
-      FusedSink::Max { elem_ir_ty, .. } | FusedSink::Min { elem_ir_ty, .. } => {
-        let has_best = self.new_local(IrType::Bool);
-        self.emit(IrInst::ConstBool {
-          dst: has_best,
-          val: false,
-        });
-        let best = if *elem_ir_ty == IrType::Unit { None } else { Some(self.new_local(*elem_ir_ty)) };
-        ord_best_state = Some((has_best, best));
-        (None, None)
-      }
-      FusedSink::Count => {
-        let acc = self.new_local(IrType::Usize);
-        self.emit(IrInst::ConstUsize { dst: acc, val: 0 });
-        (Some(acc), Some(acc))
-      }
-      FusedSink::Each { .. } | FusedSink::Eachb { .. } => (None, None),
-      FusedSink::Foldb { init, .. } => {
-        let acc = self.init_fold_until_acc(init);
-        fold_until_acc = Some(acc);
-        (None, None)
-      }
-      FusedSink::Scanb { init, elem_ir_ty, .. } => {
-        let acc_ty = self.module.lower_ty(&init.ty);
-        let init_v = self.lower_expr(init);
-        let acc = if acc_ty == IrType::Unit {
-          FoldUntilAcc::Unit
-        } else {
-          let a = self.new_local(acc_ty);
-          if let Some(iv) = init_v {
-            self.emit(IrInst::Copy { dst: a, src: iv });
-          }
-          FoldUntilAcc::Single(a)
-        };
-        fold_until_acc = Some(acc);
-        let out = self.new_local(IrType::VecPtr);
-        self.emit(IrInst::VecNew {
-          dst: out,
-          elem_ty: *elem_ir_ty,
-        });
-        (None, Some(out))
-      }
-      FusedSink::Find { opt_ty, .. } => {
-        let opt_ir = self.module.lower_ty(opt_ty);
-        let eid = match opt_ir {
-          IrType::EnumPtr(id) | IrType::EnumScalar(id) => id,
-          _ => unreachable!("find returns Option"),
-        };
-        let res = self.new_local(opt_ir);
-        self.emit(IrInst::EnumNew {
-          dst: res,
-          enum_id: eid,
-          tag: OPTION_TAG_NONE,
-          payloads: vec![],
-        });
-        (None, Some(res))
-      }
-      FusedSink::Any { .. } => {
-        let res = self.new_local(IrType::Bool);
-        self.emit(IrInst::ConstBool { dst: res, val: false });
-        (None, Some(res))
-      }
-      FusedSink::All { .. } => {
-        let res = self.new_local(IrType::Bool);
-        self.emit(IrInst::ConstBool { dst: res, val: true });
-        (None, Some(res))
-      }
-    };
-
-    let pushed_vec_cleanup = match (&sink, sink_res) {
-      (FusedSink::ToVec { elem_ir_ty } | FusedSink::Scanb { elem_ir_ty, .. }, Some(out_vec)) => {
-        if let Some(elem_kind) = elem_ir_ty.rc_kind() {
-          self.loop_vec_cleanups.push((out_vec, elem_kind));
-          true
-        } else {
-          false
-        }
-      }
-      _ => false,
-    };
-
-    // 4. Setup loop basic blocks.
-    let cond_bb = self.new_block();
-    let body_bb = self.new_block();
-    let next_bb = self.new_block();
-    let normal_end_bb = self.new_block();
-    let exit_bb = self.new_block();
-
-    self.terminate(Terminator::Jump { target: cond_bb });
-
-    // Loop entry / condition block
-    let lt_op = if idx_ty.is_unsigned_int() { IrBinOp::Ult } else { IrBinOp::Lt };
-    let le_op = if idx_ty.is_unsigned_int() { IrBinOp::Ule } else { IrBinOp::Le };
-    self.cur_bb = cond_bb;
-    if matches!(src_loop, SourceLoop::RangeFrom { .. }) {
-      self.terminate(Terminator::Jump { target: body_bb });
-    } else if reversed {
-      // Underflow-safe descending loop entry:
-      // Check non-emptiness BEFORE computing `end - 1` so empty ranges/collections
-      // (including unsigned `0u64..0u64` or `len == 0`) execute 0 iterations without underflow!
-      let rev_init_bb = self.new_block();
-      if let Some(inc_flag) = dyn_range_inc {
-        let dyn_inc_bb = self.new_block();
-        let dyn_exc_bb = self.new_block();
-        self.terminate(Terminator::Branch {
-          cond: inc_flag,
-          then_bb: dyn_inc_bb,
-          else_bb: dyn_exc_bb,
-        });
-        self.cur_bb = dyn_inc_bb;
-        let not_empty_inc = self.new_local(IrType::Bool);
+        // Trap at runtime when `size == 0`.
+        let zero = self.new_local(IrType::I64);
+        self.emit(IrInst::ConstI64 { dst: zero, val: 0 });
+        let bad_sz = self.new_local(IrType::Bool);
         self.emit(IrInst::BinOp {
-          dst: not_empty_inc,
-          op: le_op,
-          operand_ty: idx_ty,
-          lhs: start_local,
-          rhs: bound_local,
+          dst: bad_sz,
+          op: IrBinOp::Le,
+          operand_ty: IrType::I64,
+          lhs: chunk_size,
+          rhs: zero,
         });
-        let set_inc_bb = self.new_block();
-        let empty_inc_bb = self.new_block();
+        let trap_bb = self.new_block();
+        let ok_sz_bb = self.new_block();
         self.terminate(Terminator::Branch {
-          cond: not_empty_inc,
-          then_bb: set_inc_bb,
-          else_bb: empty_inc_bb,
+          cond: bad_sz,
+          then_bb: trap_bb,
+          else_bb: ok_sz_bb,
         });
-        self.cur_bb = empty_inc_bb;
-        self.terminate(Terminator::Jump { target: normal_end_bb });
-        self.cur_bb = set_inc_bb;
-        self.emit(IrInst::Copy {
-          dst: idx_local,
-          src: bound_local,
+        self.cur_bb = trap_bb;
+        let ch_loc = self.module.intern_span(source.span).or(self.cur_loc);
+        self.terminate(Terminator::Trap {
+          reason: Some("chunks size must be non-zero".to_string()),
+          loc: ch_loc,
         });
-        self.terminate(Terminator::Jump { target: body_bb });
+        self.cur_bb = ok_sz_bb;
 
-        self.cur_bb = dyn_exc_bb;
-        let not_empty_exc = self.new_local(IrType::Bool);
+        // Compute `num_chunks = if src_len == 0 { 0 } else { (src_len - 1) / chunk_size + 1 }`.
+        let src_len = self.new_local(IrType::I64);
+        if from_slice {
+          self.emit(IrInst::SliceLen {
+            dst: src_len,
+            slice: base,
+          });
+        } else {
+          self.emit(IrInst::VecLen { dst: src_len, vec: base });
+        }
+        let bound = self.new_local(IrType::I64);
+        let is_empty = self.new_local(IrType::Bool);
         self.emit(IrInst::BinOp {
-          dst: not_empty_exc,
-          op: lt_op,
-          operand_ty: idx_ty,
-          lhs: start_local,
-          rhs: bound_local,
+          dst: is_empty,
+          op: IrBinOp::Le,
+          operand_ty: IrType::I64,
+          lhs: src_len,
+          rhs: zero,
         });
-        let empty_exc_bb = self.new_block();
+        let empty_bb = self.new_block();
+        let non_empty_bb = self.new_block();
+        let after_bound_bb = self.new_block();
         self.terminate(Terminator::Branch {
-          cond: not_empty_exc,
-          then_bb: rev_init_bb,
-          else_bb: empty_exc_bb,
+          cond: is_empty,
+          then_bb: empty_bb,
+          else_bb: non_empty_bb,
         });
-        self.cur_bb = empty_exc_bb;
-        self.terminate(Terminator::Jump { target: normal_end_bb });
-        self.cur_bb = rev_init_bb;
-        let one = self.emit_int_const(idx_ty, 1);
+        self.cur_bb = empty_bb;
+        self.emit(IrInst::ConstI64 { dst: bound, val: 0 });
+        self.terminate(Terminator::Jump { target: after_bound_bb });
+        self.cur_bb = non_empty_bb;
+        let one = self.new_local(IrType::I64);
+        self.emit(IrInst::ConstI64 { dst: one, val: 1 });
+        let len_m1 = self.new_local(IrType::I64);
         self.emit(IrInst::BinOp {
-          dst: idx_local,
+          dst: len_m1,
           op: IrBinOp::Sub,
-          operand_ty: idx_ty,
-          lhs: bound_local,
+          operand_ty: IrType::I64,
+          lhs: src_len,
           rhs: one,
         });
-        self.terminate(Terminator::Jump { target: body_bb });
-      } else {
-        let is_inclusive = matches!(&src_loop, SourceLoop::Range { inclusive: true, .. });
-        let not_empty = self.new_local(IrType::Bool);
+        let q = self.new_local(IrType::I64);
         self.emit(IrInst::BinOp {
-          dst: not_empty,
-          op: if is_inclusive { le_op } else { lt_op },
-          operand_ty: idx_ty,
-          lhs: start_local,
-          rhs: bound_local,
+          dst: q,
+          op: IrBinOp::Div,
+          operand_ty: IrType::I64,
+          lhs: len_m1,
+          rhs: chunk_size,
         });
-        let empty_exit_bb = self.new_block();
-        self.terminate(Terminator::Branch {
-          cond: not_empty,
-          then_bb: rev_init_bb,
-          else_bb: empty_exit_bb,
+        self.emit(IrInst::BinOp {
+          dst: bound,
+          op: IrBinOp::Add,
+          operand_ty: IrType::I64,
+          lhs: q,
+          rhs: one,
         });
-        self.cur_bb = empty_exit_bb;
-        self.terminate(Terminator::Jump { target: normal_end_bb });
-        self.cur_bb = rev_init_bb;
-        if is_inclusive {
-          self.emit(IrInst::Copy {
-            dst: idx_local,
-            src: bound_local,
-          });
-        } else {
-          let one = self.emit_int_const(idx_ty, 1);
-          self.emit(IrInst::BinOp {
-            dst: idx_local,
-            op: IrBinOp::Sub,
-            operand_ty: idx_ty,
-            lhs: bound_local,
-            rhs: one,
-          });
-        }
-        self.terminate(Terminator::Jump { target: body_bb });
-      }
-    } else if let Some(inc_flag) = dyn_range_inc {
-      let dyn_inc_bb = self.new_block();
-      let dyn_exc_bb = self.new_block();
-      self.terminate(Terminator::Branch {
-        cond: inc_flag,
-        then_bb: dyn_inc_bb,
-        else_bb: dyn_exc_bb,
-      });
-      self.cur_bb = dyn_inc_bb;
-      let c_inc = self.new_local(IrType::Bool);
-      self.emit(IrInst::BinOp {
-        dst: c_inc,
-        op: le_op,
-        operand_ty: idx_ty,
-        lhs: idx_local,
-        rhs: bound_local,
-      });
-      self.terminate(Terminator::Branch {
-        cond: c_inc,
-        then_bb: body_bb,
-        else_bb: normal_end_bb,
-      });
-      self.cur_bb = dyn_exc_bb;
-      let c_exc = self.new_local(IrType::Bool);
-      self.emit(IrInst::BinOp {
-        dst: c_exc,
-        op: lt_op,
-        operand_ty: idx_ty,
-        lhs: idx_local,
-        rhs: bound_local,
-      });
-      self.terminate(Terminator::Branch {
-        cond: c_exc,
-        then_bb: body_bb,
-        else_bb: normal_end_bb,
-      });
-    } else {
-      let cmp_op = match &src_loop {
-        SourceLoop::Range { inclusive: true, .. } => le_op,
-        _ => lt_op,
-      };
-      let loop_cond = self.new_local(IrType::Bool);
-      self.emit(IrInst::BinOp {
-        dst: loop_cond,
-        op: cmp_op,
-        operand_ty: idx_ty,
-        lhs: idx_local,
-        rhs: bound_local,
-      });
-      self.terminate(Terminator::Branch {
-        cond: loop_cond,
-        then_bb: body_bb,
-        else_bb: normal_end_bb,
-      });
-    }
+        self.terminate(Terminator::Jump { target: after_bound_bb });
+        self.cur_bb = after_bound_bb;
 
-    // Loop body: extract current element from source
-    self.cur_bb = body_bb;
-    let mut cur_elem: Option<LocalId> = match &src_loop {
+        let stack_view = if allow_stack_view {
+          let view = self.new_local(IrType::SlicePtr);
+          self.emit(IrInst::SliceViewAlloc { dst: view });
+          Some(view)
+        } else {
+          None
+        };
+
+        let start_zero = self.new_local(IrType::I64);
+        self.emit(IrInst::ConstI64 { dst: start_zero, val: 0 });
+        let i = self.new_local(IrType::I64);
+        self.emit(IrInst::ConstI64 { dst: i, val: 0 });
+        InitializedSourceLoop {
+          idx_local: i,
+          start_local: start_zero,
+          idx_ty: IrType::I64,
+          bound_local: bound,
+          dyn_range_inc: None,
+          src_loop: SourceLoop::Chunks {
+            base,
+            src_len,
+            chunk_size,
+            from_slice,
+            stack_view,
+          },
+          known_src_len: Some(bound),
+        }
+      }
+      _ => {
+        let val = self.lower_expr(source).expect("iterable source");
+        self.init_source_loop_from_val(val, &source.ty)
+      }
+    }
+  }
+
+  fn init_source_loop_from_val(&mut self, base: LocalId, ty: &Ty) -> InitializedSourceLoop {
+    match ty {
+      Ty::RangeFrom(elem) => {
+        let ety = self.module.lower_ty(elem);
+        let IrType::StructPtr(rsid) = self.module.lower_ty(ty) else {
+          unreachable!();
+        };
+        let s = self.new_local(ety);
+        self.emit(IrInst::StructGet {
+          dst: s,
+          base,
+          struct_id: rsid,
+          field_idx: 0,
+        });
+        let i = self.new_local(ety);
+        self.emit(IrInst::Copy { dst: i, src: s });
+        InitializedSourceLoop {
+          idx_local: i,
+          start_local: s,
+          idx_ty: ety,
+          bound_local: i,
+          dyn_range_inc: None,
+          src_loop: SourceLoop::RangeFrom { elem_ty: ety },
+          known_src_len: None,
+        }
+      }
+      Ty::Range(elem) => {
+        let ety = self.module.lower_ty(elem);
+        let IrType::StructPtr(rsid) = self.module.lower_ty(ty) else {
+          unreachable!();
+        };
+        let s = self.new_local(ety);
+        self.emit(IrInst::StructGet {
+          dst: s,
+          base,
+          struct_id: rsid,
+          field_idx: 0,
+        });
+        let e = self.new_local(ety);
+        self.emit(IrInst::StructGet {
+          dst: e,
+          base,
+          struct_id: rsid,
+          field_idx: 1,
+        });
+        let inc = self.new_local(IrType::Bool);
+        self.emit(IrInst::StructGet {
+          dst: inc,
+          base,
+          struct_id: rsid,
+          field_idx: 2,
+        });
+        let s64 = self.emit_as_i64(s, ety);
+        let e64 = self.emit_as_i64(e, ety);
+        let diff = self.new_local(IrType::I64);
+        self.emit(IrInst::BinOp {
+          dst: diff,
+          op: IrBinOp::Sub,
+          operand_ty: IrType::I64,
+          lhs: e64,
+          rhs: s64,
+        });
+        let len_inc = self.new_local(IrType::I64);
+        let one64 = self.new_local(IrType::I64);
+        self.emit(IrInst::ConstI64 { dst: one64, val: 1 });
+        let len_inc_bb = self.new_block();
+        let len_exc_bb = self.new_block();
+        let after_len_bb = self.new_block();
+        self.terminate(Terminator::Branch {
+          cond: inc,
+          then_bb: len_inc_bb,
+          else_bb: len_exc_bb,
+        });
+        self.cur_bb = len_inc_bb;
+        self.emit(IrInst::BinOp {
+          dst: len_inc,
+          op: IrBinOp::Add,
+          operand_ty: IrType::I64,
+          lhs: diff,
+          rhs: one64,
+        });
+        self.terminate(Terminator::Jump { target: after_len_bb });
+        self.cur_bb = len_exc_bb;
+        self.emit(IrInst::Copy { dst: len_inc, src: diff });
+        self.terminate(Terminator::Jump { target: after_len_bb });
+        self.cur_bb = after_len_bb;
+        let len_clamped = self.emit_clamp_non_neg_i64(len_inc);
+
+        let i = self.new_local(ety);
+        self.emit(IrInst::Copy { dst: i, src: s });
+        InitializedSourceLoop {
+          idx_local: i,
+          start_local: s,
+          idx_ty: ety,
+          bound_local: e,
+          dyn_range_inc: Some(inc),
+          src_loop: SourceLoop::Range {
+            elem_ty: ety,
+            inclusive: false,
+          },
+          known_src_len: Some(len_clamped),
+        }
+      }
+      Ty::Array(elem, len) => {
+        let ety = self.module.lower_ty(elem);
+        let layout_id = self.module.intern_inline_array(ety, *len as u32);
+        let start_zero = self.new_local(IrType::I64);
+        self.emit(IrInst::ConstI64 { dst: start_zero, val: 0 });
+        let i = self.new_local(IrType::I64);
+        self.emit(IrInst::ConstI64 { dst: i, val: 0 });
+        let bound = self.new_local(IrType::I64);
+        self.emit(IrInst::ConstI64 {
+          dst: bound,
+          val: *len as i64,
+        });
+        InitializedSourceLoop {
+          idx_local: i,
+          start_local: start_zero,
+          idx_ty: IrType::I64,
+          bound_local: bound,
+          dyn_range_inc: None,
+          src_loop: SourceLoop::InlineArray {
+            base,
+            layout_id,
+            elem_ty: ety,
+          },
+          known_src_len: Some(bound),
+        }
+      }
+      Ty::Vec(elem) | Ty::NonEmpty(elem) => {
+        let ety = self.module.lower_ty(elem);
+        let start_zero = self.new_local(IrType::I64);
+        self.emit(IrInst::ConstI64 { dst: start_zero, val: 0 });
+        let i = self.new_local(IrType::I64);
+        self.emit(IrInst::ConstI64 { dst: i, val: 0 });
+        let bound = self.new_local(IrType::I64);
+        self.emit(IrInst::VecLen { dst: bound, vec: base });
+        InitializedSourceLoop {
+          idx_local: i,
+          start_local: start_zero,
+          idx_ty: IrType::I64,
+          bound_local: bound,
+          dyn_range_inc: None,
+          src_loop: SourceLoop::VecLike { base, elem_ty: ety },
+          known_src_len: Some(bound),
+        }
+      }
+      Ty::Slice(elem) => {
+        let ety = self.module.lower_ty(elem);
+        let start_zero = self.new_local(IrType::I64);
+        self.emit(IrInst::ConstI64 { dst: start_zero, val: 0 });
+        let i = self.new_local(IrType::I64);
+        self.emit(IrInst::ConstI64 { dst: i, val: 0 });
+        let bound = self.new_local(IrType::I64);
+        self.emit(IrInst::SliceLen { dst: bound, slice: base });
+        InitializedSourceLoop {
+          idx_local: i,
+          start_local: start_zero,
+          idx_ty: IrType::I64,
+          bound_local: bound,
+          dyn_range_inc: None,
+          src_loop: SourceLoop::Slice { base, elem_ty: ety },
+          known_src_len: Some(bound),
+        }
+      }
+      Ty::Deque(elem) => {
+        let ety = self.module.lower_ty(elem);
+        let start_zero = self.new_local(IrType::I64);
+        self.emit(IrInst::ConstI64 { dst: start_zero, val: 0 });
+        let i = self.new_local(IrType::I64);
+        self.emit(IrInst::ConstI64 { dst: i, val: 0 });
+        let bound = self.new_local(IrType::I64);
+        self.emit(IrInst::DequeLen { dst: bound, deque: base });
+        InitializedSourceLoop {
+          idx_local: i,
+          start_local: start_zero,
+          idx_ty: IrType::I64,
+          bound_local: bound,
+          dyn_range_inc: None,
+          src_loop: SourceLoop::Deque { base, elem_ty: ety },
+          known_src_len: None,
+        }
+      }
+      Ty::Set(elem) => {
+        let kty = self.module.lower_ty(elem);
+        let start_zero = self.new_local(IrType::I64);
+        self.emit(IrInst::ConstI64 { dst: start_zero, val: 0 });
+        let i = self.new_local(IrType::I64);
+        self.emit(IrInst::ConstI64 { dst: i, val: 0 });
+        let bound = self.new_local(IrType::I64);
+        self.emit(IrInst::MapUsedEntries { dst: bound, map: base });
+        InitializedSourceLoop {
+          idx_local: i,
+          start_local: start_zero,
+          idx_ty: IrType::I64,
+          bound_local: bound,
+          dyn_range_inc: None,
+          src_loop: SourceLoop::MapOrSet {
+            base,
+            key_ty: kty,
+            val_ty: None,
+            pair_sid: None,
+          },
+          known_src_len: None,
+        }
+      }
+      Ty::Map(k, v) => {
+        let kty = self.module.lower_ty(k);
+        let vty = self.module.lower_ty(v);
+        let pair_sid = self.module.intern_tuple_struct(&[kty, vty]);
+        let start_zero = self.new_local(IrType::I64);
+        self.emit(IrInst::ConstI64 { dst: start_zero, val: 0 });
+        let i = self.new_local(IrType::I64);
+        self.emit(IrInst::ConstI64 { dst: i, val: 0 });
+        let bound = self.new_local(IrType::I64);
+        self.emit(IrInst::MapUsedEntries { dst: bound, map: base });
+        InitializedSourceLoop {
+          idx_local: i,
+          start_local: start_zero,
+          idx_ty: IrType::I64,
+          bound_local: bound,
+          dyn_range_inc: None,
+          src_loop: SourceLoop::MapOrSet {
+            base,
+            key_ty: kty,
+            val_ty: Some(vty),
+            pair_sid: Some(pair_sid),
+          },
+          known_src_len: None,
+        }
+      }
+      Ty::SortedMap(k, v) => {
+        let kty = self.module.lower_ty(k);
+        let vty = self.module.lower_ty(v);
+        let pair_sid = self.module.intern_tuple_struct(&[kty, vty]);
+        let start_zero = self.new_local(IrType::I64);
+        self.emit(IrInst::ConstI64 { dst: start_zero, val: 0 });
+        let i = self.new_local(IrType::I64);
+        self.emit(IrInst::ConstI64 { dst: i, val: 0 });
+        let bound = self.new_local(IrType::I64);
+        self.emit(IrInst::SortedMapLen { dst: bound, map: base });
+        InitializedSourceLoop {
+          idx_local: i,
+          start_local: start_zero,
+          idx_ty: IrType::I64,
+          bound_local: bound,
+          dyn_range_inc: None,
+          src_loop: SourceLoop::SortedMap {
+            base,
+            key_ty: kty,
+            val_ty: vty,
+            pair_sid,
+          },
+          known_src_len: None,
+        }
+      }
+      other => panic!("non-iterable source `{other}` reached IR loop lowering"),
+    }
+  }
+
+  fn emit_source_extract(&mut self, src_loop: &SourceLoop, idx_local: LocalId, skip_tombstone_bb: BlockId) -> Option<LocalId> {
+    match src_loop {
       SourceLoop::Range { elem_ty, .. } | SourceLoop::RangeFrom { elem_ty } => {
         let el = self.new_local(*elem_ty);
         self.emit(IrInst::Copy { dst: el, src: idx_local });
@@ -7278,7 +7315,6 @@ impl<'m> FnBuilder<'m> {
         val_ty,
         pair_sid,
       } => {
-        // Skip deleted tombstone slots while preserving deterministic insertion order!
         let live = self.new_local(IrType::Bool);
         self.emit(IrInst::MapEntryLive {
           dst: live,
@@ -7289,7 +7325,7 @@ impl<'m> FnBuilder<'m> {
         self.terminate(Terminator::Branch {
           cond: live,
           then_bb: live_bb,
-          else_bb: next_bb,
+          else_bb: skip_tombstone_bb,
         });
         self.cur_bb = live_bb;
         let k = self.new_local(*key_ty);
@@ -7423,231 +7459,385 @@ impl<'m> FnBuilder<'m> {
           Some(sl)
         }
       }
-    };
-
-    // 4. Execute each fused stage inline in the SAME loop (zero intermediate Vecs!).
-    let prev_guard_skip = self.guard_skip_bb;
-    self.guard_skip_bb = Some(next_bb);
-
-    for (stage, state) in stages.iter().zip(stage_states.iter()) {
-      match (stage, state) {
-        (FusedStage::Collect { param, body } | FusedStage::Map { param, body }, _) => {
-          cur_elem = self.lower_fused_callback(body, &[(param, cur_elem)]);
-        }
-        (FusedStage::Filter { param, pred }, _) => {
-          let keep = self.lower_fused_callback(pred, &[(param, cur_elem)]).expect("filter pred");
-          let cont_bb = self.new_block();
-          let skip_bb = self.new_block();
-          self.terminate(Terminator::Branch {
-            cond: keep,
-            then_bb: cont_bb,
-            else_bb: skip_bb,
+      SourceLoop::Chunks {
+        base,
+        src_len,
+        chunk_size,
+        from_slice,
+        stack_view,
+      } => {
+        let start_idx = self.new_local(IrType::I64);
+        self.emit(IrInst::BinOp {
+          dst: start_idx,
+          op: IrBinOp::Mul,
+          operand_ty: IrType::I64,
+          lhs: idx_local,
+          rhs: *chunk_size,
+        });
+        let rem = self.new_local(IrType::I64);
+        self.emit(IrInst::BinOp {
+          dst: rem,
+          op: IrBinOp::Sub,
+          operand_ty: IrType::I64,
+          lhs: *src_len,
+          rhs: start_idx,
+        });
+        let actual_len = self.emit_min_i64(*chunk_size, rem);
+        if let Some(view) = stack_view {
+          self.emit(IrInst::SliceViewSet {
+            view: *view,
+            src: *base,
+            start: start_idx,
+            len: actual_len,
+            from_slice: *from_slice,
           });
-          self.cur_bb = skip_bb;
-          self.terminate(Terminator::Jump { target: next_bb });
-          self.cur_bb = cont_bb;
-        }
-        (FusedStage::FilterMap { param, body, opt_ty }, _) => {
-          let opt_val = self.lower_fused_callback(body, &[(param, cur_elem)]).expect("filter_map body returns Option");
-          let opt_ir = self.module.lower_ty(opt_ty);
-          let opt_eid = match opt_ir {
-            IrType::EnumPtr(id) | IrType::EnumScalar(id) => id,
-            _ => unreachable!("filter_map returns Option"),
-          };
-          let tag = self.new_local(IrType::I32);
-          self.emit(IrInst::EnumTag {
-            dst: tag,
-            enum_id: opt_eid,
-            base: opt_val,
-          });
-          let some_tag = self.new_local(IrType::I32);
-          self.emit(IrInst::ConstI32 {
-            dst: some_tag,
-            val: OPTION_TAG_SOME as i32,
-          });
-          let is_some = self.new_local(IrType::Bool);
+          Some(*view)
+        } else {
+          let end_idx = self.new_local(IrType::I64);
           self.emit(IrInst::BinOp {
-            dst: is_some,
-            op: IrBinOp::Eq,
-            operand_ty: IrType::I32,
-            lhs: tag,
-            rhs: some_tag,
-          });
-          let some_bb = self.new_block();
-          let none_bb = self.new_block();
-          self.terminate(Terminator::Branch {
-            cond: is_some,
-            then_bb: some_bb,
-            else_bb: none_bb,
-          });
-          self.cur_bb = none_bb;
-          self.terminate(Terminator::Jump { target: next_bb });
-          self.cur_bb = some_bb;
-          let inner_ir = match opt_ty {
-            Ty::Option(inner) => self.module.lower_ty(inner),
-            _ => IrType::I64,
-          };
-          if inner_ir == IrType::Unit {
-            cur_elem = None;
-          } else {
-            let unpacked = self.new_local(inner_ir);
-            self.emit(IrInst::EnumPayloadGet {
-              dst: unpacked,
-              base: opt_val,
-              enum_id: opt_eid,
-              tag: OPTION_TAG_SOME,
-              field_idx: 0,
-            });
-            cur_elem = Some(unpacked);
-          }
-        }
-        (FusedStage::ZipWithIndex { pair_sid, elem_ty }, StageState::EnumIdx(enum_idx)) => {
-          let mut fields = Vec::with_capacity(2);
-          if *elem_ty != IrType::Unit
-            && let Some(el) = cur_elem
-          {
-            fields.push(el);
-          }
-          fields.push(*enum_idx);
-          let pair = self.new_local(IrType::StructPtr(*pair_sid));
-          self.emit(IrInst::StructNew {
-            dst: pair,
-            struct_id: *pair_sid,
-            fields,
-          });
-          let one = self.new_local(IrType::Usize);
-          self.emit(IrInst::ConstUsize { dst: one, val: 1 });
-          self.emit(IrInst::BinOp {
-            dst: *enum_idx,
-            op: IrBinOp::Add,
-            operand_ty: IrType::Usize,
-            lhs: *enum_idx,
-            rhs: one,
-          });
-          cur_elem = Some(pair);
-        }
-        (
-          FusedStage::Scan {
-            acc_param,
-            elem_param,
-            body,
-            ..
-          },
-          StageState::ScanAcc(acc_local),
-        ) => {
-          let next_state = self.lower_fused_callback(body, &[(acc_param, Some(*acc_local)), (elem_param, cur_elem)]);
-          if let Some(ns) = next_state {
-            self.emit(IrInst::Copy {
-              dst: *acc_local,
-              src: ns,
-            });
-            cur_elem = Some(*acc_local);
-          } else {
-            cur_elem = None;
-          }
-        }
-        (FusedStage::TakeWhile { param, pred }, _) => {
-          let keep = self.lower_fused_callback(pred, &[(param, cur_elem)]).expect("take_while pred");
-          let cont_bb = self.new_block();
-          let stop_bb = self.new_block();
-          self.terminate(Terminator::Branch {
-            cond: keep,
-            then_bb: cont_bb,
-            else_bb: stop_bb,
-          });
-          self.cur_bb = stop_bb;
-          self.terminate(Terminator::Jump { target: exit_bb });
-          self.cur_bb = cont_bb;
-        }
-        (FusedStage::SkipWhile { param, pred }, StageState::SkipFlag(flag)) => {
-          let check_pred_bb = self.new_block();
-          let clear_flag_bb = self.new_block();
-          let cont_bb = self.new_block();
-          self.terminate(Terminator::Branch {
-            cond: *flag,
-            then_bb: check_pred_bb,
-            else_bb: cont_bb,
-          });
-          self.cur_bb = check_pred_bb;
-          let still_skip = self.lower_fused_callback(pred, &[(param, cur_elem)]).expect("drop_while pred");
-          self.terminate(Terminator::Branch {
-            cond: still_skip,
-            then_bb: next_bb,
-            else_bb: clear_flag_bb,
-          });
-          self.cur_bb = clear_flag_bb;
-          self.emit(IrInst::ConstBool { dst: *flag, val: false });
-          self.terminate(Terminator::Jump { target: cont_bb });
-          self.cur_bb = cont_bb;
-        }
-        (FusedStage::Take { .. }, StageState::TakeCounter(cur, limit)) => {
-          let has_room = self.new_local(IrType::Bool);
-          self.emit(IrInst::BinOp {
-            dst: has_room,
-            op: IrBinOp::Lt,
-            operand_ty: IrType::I64,
-            lhs: *cur,
-            rhs: *limit,
-          });
-          let cont_bb = self.new_block();
-          let stop_bb = self.new_block();
-          self.terminate(Terminator::Branch {
-            cond: has_room,
-            then_bb: cont_bb,
-            else_bb: stop_bb,
-          });
-          self.cur_bb = stop_bb;
-          self.terminate(Terminator::Jump { target: exit_bb });
-          self.cur_bb = cont_bb;
-          let one = self.new_local(IrType::I64);
-          self.emit(IrInst::ConstI64 { dst: one, val: 1 });
-          self.emit(IrInst::BinOp {
-            dst: *cur,
+            dst: end_idx,
             op: IrBinOp::Add,
             operand_ty: IrType::I64,
-            lhs: *cur,
-            rhs: one,
+            lhs: start_idx,
+            rhs: actual_len,
           });
+          let sl = self.new_local(IrType::SlicePtr);
+          if *from_slice {
+            self.emit(IrInst::SliceFromSlice {
+              dst: sl,
+              slice: *base,
+              start: start_idx,
+              end: end_idx,
+            });
+          } else {
+            self.emit(IrInst::SliceFromVec {
+              dst: sl,
+              vec: *base,
+              start: start_idx,
+              end: end_idx,
+            });
+          }
+          Some(sl)
         }
-        (FusedStage::Drop { .. }, StageState::DropRem(rem)) => {
-          let zero = self.new_local(IrType::I64);
-          self.emit(IrInst::ConstI64 { dst: zero, val: 0 });
-          let should_drop = self.new_local(IrType::Bool);
-          self.emit(IrInst::BinOp {
-            dst: should_drop,
-            op: IrBinOp::Gt,
-            operand_ty: IrType::I64,
-            lhs: *rem,
-            rhs: zero,
-          });
-          let drop_bb = self.new_block();
-          let cont_bb = self.new_block();
-          self.terminate(Terminator::Branch {
-            cond: should_drop,
-            then_bb: drop_bb,
-            else_bb: cont_bb,
-          });
-          self.cur_bb = drop_bb;
-          let one = self.new_local(IrType::I64);
-          self.emit(IrInst::ConstI64 { dst: one, val: 1 });
-          self.emit(IrInst::BinOp {
-            dst: *rem,
-            op: IrBinOp::Sub,
-            operand_ty: IrType::I64,
-            lhs: *rem,
-            rhs: one,
-          });
-          self.terminate(Terminator::Jump { target: next_bb });
-          self.cur_bb = cont_bb;
-        }
-        _ => {}
       }
     }
+  }
 
-    // 5. Execute the fused sink on `cur_elem`.
-    match &sink {
+  fn emit_stage_step(
+    &mut self,
+    stage: &FusedStage<'_>,
+    state: &StageState,
+    mut cur_elem: Option<LocalId>,
+    next_bb: BlockId,
+    stop_bb: BlockId,
+  ) -> Option<LocalId> {
+    match (stage, state) {
+      (FusedStage::Collect { param, body } | FusedStage::Map { param, body }, _) => {
+        cur_elem = self.lower_fused_callback(body, &[(param, cur_elem)]);
+      }
+      (FusedStage::Filter { param, pred }, _) => {
+        let keep = self.lower_fused_callback(pred, &[(param, cur_elem)]).expect("filter pred");
+        let cont_bb = self.new_block();
+        let skip_bb = self.new_block();
+        self.terminate(Terminator::Branch {
+          cond: keep,
+          then_bb: cont_bb,
+          else_bb: skip_bb,
+        });
+        self.cur_bb = skip_bb;
+        self.terminate(Terminator::Jump { target: next_bb });
+        self.cur_bb = cont_bb;
+      }
+      (FusedStage::FilterMap { param, body, opt_ty }, _) => {
+        let opt_val = self
+          .lower_fused_callback(body, &[(param, cur_elem)])
+          .expect("filter_map body returns Option");
+        let opt_ir = self.module.lower_ty(opt_ty);
+        let opt_eid = match opt_ir {
+          IrType::EnumPtr(id) | IrType::EnumScalar(id) => id,
+          _ => unreachable!("filter_map returns Option"),
+        };
+        let tag = self.new_local(IrType::I32);
+        self.emit(IrInst::EnumTag {
+          dst: tag,
+          enum_id: opt_eid,
+          base: opt_val,
+        });
+        let some_tag = self.new_local(IrType::I32);
+        self.emit(IrInst::ConstI32 {
+          dst: some_tag,
+          val: OPTION_TAG_SOME as i32,
+        });
+        let is_some = self.new_local(IrType::Bool);
+        self.emit(IrInst::BinOp {
+          dst: is_some,
+          op: IrBinOp::Eq,
+          operand_ty: IrType::I32,
+          lhs: tag,
+          rhs: some_tag,
+        });
+        let some_bb = self.new_block();
+        let none_bb = self.new_block();
+        self.terminate(Terminator::Branch {
+          cond: is_some,
+          then_bb: some_bb,
+          else_bb: none_bb,
+        });
+        self.cur_bb = none_bb;
+        self.terminate(Terminator::Jump { target: next_bb });
+        self.cur_bb = some_bb;
+        let inner_ir = match opt_ty {
+          Ty::Option(inner) => self.module.lower_ty(inner),
+          _ => IrType::I64,
+        };
+        if inner_ir == IrType::Unit {
+          cur_elem = None;
+        } else {
+          let unpacked = self.new_local(inner_ir);
+          self.emit(IrInst::EnumPayloadGet {
+            dst: unpacked,
+            base: opt_val,
+            enum_id: opt_eid,
+            tag: OPTION_TAG_SOME,
+            field_idx: 0,
+          });
+          cur_elem = Some(unpacked);
+        }
+      }
+      (FusedStage::ZipWithIndex { pair_sid, elem_ty }, StageState::EnumIdx(enum_idx)) => {
+        let mut fields = Vec::with_capacity(2);
+        if *elem_ty != IrType::Unit
+          && let Some(el) = cur_elem
+        {
+          fields.push(el);
+        }
+        fields.push(*enum_idx);
+        let pair = self.new_local(IrType::StructPtr(*pair_sid));
+        self.emit(IrInst::StructNew {
+          dst: pair,
+          struct_id: *pair_sid,
+          fields,
+        });
+        let one = self.new_local(IrType::Usize);
+        self.emit(IrInst::ConstUsize { dst: one, val: 1 });
+        self.emit(IrInst::BinOp {
+          dst: *enum_idx,
+          op: IrBinOp::Add,
+          operand_ty: IrType::Usize,
+          lhs: *enum_idx,
+          rhs: one,
+        });
+        cur_elem = Some(pair);
+      }
+      (
+        FusedStage::Scan {
+          acc_param,
+          elem_param,
+          body,
+          ..
+        },
+        StageState::ScanAcc(acc_local),
+      ) => {
+        let next_state = self.lower_fused_callback(body, &[(acc_param, Some(*acc_local)), (elem_param, cur_elem)]);
+        if let Some(ns) = next_state {
+          self.emit(IrInst::Copy {
+            dst: *acc_local,
+            src: ns,
+          });
+          cur_elem = Some(*acc_local);
+        } else {
+          cur_elem = None;
+        }
+      }
+      (FusedStage::TakeWhile { param, pred }, _) => {
+        let keep = self.lower_fused_callback(pred, &[(param, cur_elem)]).expect("take_while pred");
+        let cont_bb = self.new_block();
+        let tw_stop_bb = self.new_block();
+        self.terminate(Terminator::Branch {
+          cond: keep,
+          then_bb: cont_bb,
+          else_bb: tw_stop_bb,
+        });
+        self.cur_bb = tw_stop_bb;
+        self.terminate(Terminator::Jump { target: stop_bb });
+        self.cur_bb = cont_bb;
+      }
+      (FusedStage::SkipWhile { param, pred }, StageState::SkipFlag(flag)) => {
+        let check_pred_bb = self.new_block();
+        let skip_bb = self.new_block();
+        let clear_flag_bb = self.new_block();
+        let cont_bb = self.new_block();
+        self.terminate(Terminator::Branch {
+          cond: *flag,
+          then_bb: check_pred_bb,
+          else_bb: cont_bb,
+        });
+        self.cur_bb = check_pred_bb;
+        let still_skip = self.lower_fused_callback(pred, &[(param, cur_elem)]).expect("drop_while pred");
+        self.terminate(Terminator::Branch {
+          cond: still_skip,
+          then_bb: skip_bb,
+          else_bb: clear_flag_bb,
+        });
+        self.cur_bb = skip_bb;
+        self.terminate(Terminator::Jump { target: next_bb });
+        self.cur_bb = clear_flag_bb;
+        self.emit(IrInst::ConstBool { dst: *flag, val: false });
+        self.terminate(Terminator::Jump { target: cont_bb });
+        self.cur_bb = cont_bb;
+      }
+      (FusedStage::Take { .. }, StageState::TakeCounter(cur, limit)) => {
+        let has_room = self.new_local(IrType::Bool);
+        self.emit(IrInst::BinOp {
+          dst: has_room,
+          op: IrBinOp::Lt,
+          operand_ty: IrType::I64,
+          lhs: *cur,
+          rhs: *limit,
+        });
+        let cont_bb = self.new_block();
+        let tk_stop_bb = self.new_block();
+        self.terminate(Terminator::Branch {
+          cond: has_room,
+          then_bb: cont_bb,
+          else_bb: tk_stop_bb,
+        });
+        self.cur_bb = tk_stop_bb;
+        self.terminate(Terminator::Jump { target: stop_bb });
+        self.cur_bb = cont_bb;
+        let one = self.new_local(IrType::I64);
+        self.emit(IrInst::ConstI64 { dst: one, val: 1 });
+        self.emit(IrInst::BinOp {
+          dst: *cur,
+          op: IrBinOp::Add,
+          operand_ty: IrType::I64,
+          lhs: *cur,
+          rhs: one,
+        });
+      }
+      (FusedStage::Drop { .. }, StageState::DropRem(rem)) => {
+        let zero = self.new_local(IrType::I64);
+        self.emit(IrInst::ConstI64 { dst: zero, val: 0 });
+        let should_drop = self.new_local(IrType::Bool);
+        self.emit(IrInst::BinOp {
+          dst: should_drop,
+          op: IrBinOp::Gt,
+          operand_ty: IrType::I64,
+          lhs: *rem,
+          rhs: zero,
+        });
+        let drop_bb = self.new_block();
+        let cont_bb = self.new_block();
+        self.terminate(Terminator::Branch {
+          cond: should_drop,
+          then_bb: drop_bb,
+          else_bb: cont_bb,
+        });
+        self.cur_bb = drop_bb;
+        let one = self.new_local(IrType::I64);
+        self.emit(IrInst::ConstI64 { dst: one, val: 1 });
+        self.emit(IrInst::BinOp {
+          dst: *rem,
+          op: IrBinOp::Sub,
+          operand_ty: IrType::I64,
+          lhs: *rem,
+          rhs: one,
+        });
+        self.terminate(Terminator::Jump { target: next_bb });
+        self.cur_bb = cont_bb;
+      }
+      (FusedStage::StepBy { .. }, StageState::StepBy(step, rem)) => {
+        let zero = self.new_local(IrType::I64);
+        self.emit(IrInst::ConstI64 { dst: zero, val: 0 });
+        let should_yield = self.new_local(IrType::Bool);
+        self.emit(IrInst::BinOp {
+          dst: should_yield,
+          op: IrBinOp::Eq,
+          operand_ty: IrType::I64,
+          lhs: *rem,
+          rhs: zero,
+        });
+        let yield_bb = self.new_block();
+        let skip_bb = self.new_block();
+        self.terminate(Terminator::Branch {
+          cond: should_yield,
+          then_bb: yield_bb,
+          else_bb: skip_bb,
+        });
+        self.cur_bb = skip_bb;
+        let one_s = self.new_local(IrType::I64);
+        self.emit(IrInst::ConstI64 { dst: one_s, val: 1 });
+        self.emit(IrInst::BinOp {
+          dst: *rem,
+          op: IrBinOp::Sub,
+          operand_ty: IrType::I64,
+          lhs: *rem,
+          rhs: one_s,
+        });
+        self.terminate(Terminator::Jump { target: next_bb });
+        self.cur_bb = yield_bb;
+        let one_y = self.new_local(IrType::I64);
+        self.emit(IrInst::ConstI64 { dst: one_y, val: 1 });
+        self.emit(IrInst::BinOp {
+          dst: *rem,
+          op: IrBinOp::Sub,
+          operand_ty: IrType::I64,
+          lhs: *step,
+          rhs: one_y,
+        });
+      }
+      (
+        FusedStage::ZipPull {
+          cursor,
+          pair_sid,
+          other_ty,
+          swap,
+        },
+        _,
+      ) => {
+        let other_out = if *other_ty == IrType::Unit {
+          None
+        } else {
+          Some(self.new_local(*other_ty))
+        };
+        let got_other_bb = self.new_block();
+        let exh_other_bb = self.new_block();
+        self.emit_pull_one(cursor, other_out, got_other_bb, exh_other_bb);
+        self.cur_bb = exh_other_bb;
+        self.terminate(Terminator::Jump { target: stop_bb });
+        self.cur_bb = got_other_bb;
+        let mut fields = Vec::with_capacity(2);
+        let (a_opt, b_opt) = if *swap { (other_out, cur_elem) } else { (cur_elem, other_out) };
+        if let Some(a) = a_opt {
+          fields.push(a);
+        }
+        if let Some(b) = b_opt {
+          fields.push(b);
+        }
+        let pair = self.new_local(IrType::StructPtr(*pair_sid));
+        self.emit(IrInst::StructNew {
+          dst: pair,
+          struct_id: *pair_sid,
+          fields,
+        });
+        cur_elem = Some(pair);
+      }
+      _ => {}
+    }
+    cur_elem
+  }
+
+  fn emit_sink(
+    &mut self,
+    sink: &FusedSink<'_>,
+    state: &FusedSinkState,
+    cur_elem: Option<LocalId>,
+    next_bb: BlockId,
+    exit_bb: BlockId,
+  ) {
+    match sink {
       FusedSink::ToVec { elem_ir_ty } => {
-        let out_vec = sink_res.expect("ToVec result local");
+        let out_vec = state.sink_res.expect("ToVec result local");
         if let Some(el) = cur_elem {
           self.emit(IrInst::VecPush {
             dst: out_vec,
@@ -7664,14 +7854,14 @@ impl<'m> FnBuilder<'m> {
         body,
         ..
       } => {
-        let next_acc = self.lower_fused_callback(body, &[(acc_param, sink_acc), (elem_param, cur_elem)]);
-        if let (Some(a), Some(na)) = (sink_acc, next_acc) {
+        let next_acc = self.lower_fused_callback(body, &[(acc_param, state.sink_acc), (elem_param, cur_elem)]);
+        if let (Some(a), Some(na)) = (state.sink_acc, next_acc) {
           self.emit(IrInst::Copy { dst: a, src: na });
         }
         self.terminate(Terminator::Jump { target: next_bb });
       }
       FusedSink::Sum { elem_ir_ty } => {
-        let acc = sink_acc.expect("sum acc");
+        let acc = state.sink_acc.expect("sum acc");
         let el = cur_elem.expect("sum elem");
         if matches!(*elem_ir_ty, IrType::I32 | IrType::I64) {
           self.emit_checked_signed_add(*elem_ir_ty, acc, acc, el);
@@ -7687,7 +7877,7 @@ impl<'m> FnBuilder<'m> {
         self.terminate(Terminator::Jump { target: next_bb });
       }
       FusedSink::Product { elem_ir_ty } => {
-        let acc = sink_acc.expect("product acc");
+        let acc = state.sink_acc.expect("product acc");
         let el = cur_elem.expect("product elem");
         if matches!(*elem_ir_ty, IrType::I32 | IrType::I64) {
           self.emit_checked_signed_mul(*elem_ir_ty, acc, acc, el);
@@ -7715,7 +7905,7 @@ impl<'m> FnBuilder<'m> {
         ..
       } => {
         let is_max = matches!(sink, FusedSink::Max { .. });
-        let (has_best, best_opt) = ord_best_state.expect("ord best state");
+        let (has_best, best_opt) = state.ord_best_state.expect("ord best state");
         let first_bb = self.new_block();
         let cmp_bb = self.new_block();
         let update_bb = self.new_block();
@@ -7766,7 +7956,7 @@ impl<'m> FnBuilder<'m> {
         self.terminate(Terminator::Jump { target: next_bb });
       }
       FusedSink::Count => {
-        let acc = sink_acc.expect("count acc");
+        let acc = state.sink_acc.expect("count acc");
         let one = self.new_local(IrType::Usize);
         self.emit(IrInst::ConstUsize { dst: one, val: 1 });
         self.emit(IrInst::BinOp {
@@ -7783,12 +7973,15 @@ impl<'m> FnBuilder<'m> {
         self.terminate(Terminator::Jump { target: next_bb });
       }
       FusedSink::Eachb { elem_param, body } => {
+        let stop_tramp = self.new_block();
         self.push_scope();
         if let Some(el) = cur_elem {
           self.bind_var(elem_param.to_string(), el);
         }
-        self.lower_step_tail_block(body, &FoldUntilAcc::Unit, next_bb, exit_bb);
+        self.lower_step_tail_block(body, &FoldUntilAcc::Unit, next_bb, stop_tramp);
         self.pop_scope();
+        self.cur_bb = stop_tramp;
+        self.terminate(Terminator::Jump { target: exit_bb });
       }
       FusedSink::Foldb {
         acc_param,
@@ -7796,14 +7989,17 @@ impl<'m> FnBuilder<'m> {
         body,
         ..
       } => {
-        let acc = fold_until_acc.as_ref().expect("foldb acc");
+        let acc = state.fold_until_acc.as_ref().expect("foldb acc");
+        let stop_tramp = self.new_block();
         self.push_scope();
         self.bind_fold_until_acc(acc_param, acc);
         if let Some(el) = cur_elem {
           self.bind_var(elem_param.to_string(), el);
         }
-        self.lower_step_tail_block(body, acc, next_bb, exit_bb);
+        self.lower_step_tail_block(body, acc, next_bb, stop_tramp);
         self.pop_scope();
+        self.cur_bb = stop_tramp;
+        self.terminate(Terminator::Jump { target: exit_bb });
       }
       FusedSink::Scanb {
         acc_param,
@@ -7812,8 +8008,8 @@ impl<'m> FnBuilder<'m> {
         elem_ir_ty,
         ..
       } => {
-        let acc = fold_until_acc.as_ref().expect("scanb acc");
-        let out = sink_res.expect("scanb out vec");
+        let acc = state.fold_until_acc.as_ref().expect("scanb acc");
+        let out = state.sink_res.expect("scanb out vec");
         let push_cont_bb = self.new_block();
         let push_stop_bb = self.new_block();
         self.push_scope();
@@ -7859,18 +8055,156 @@ impl<'m> FnBuilder<'m> {
       } => {
         let matched = self.lower_fused_callback(pred, &[(elem_param, cur_elem)]).expect("find pred");
         let found_bb = self.new_block();
+        let miss_bb = self.new_block();
         self.terminate(Terminator::Branch {
           cond: matched,
           then_bb: found_bb,
-          else_bb: next_bb,
+          else_bb: miss_bb,
         });
+        self.cur_bb = miss_bb;
+        self.terminate(Terminator::Jump { target: next_bb });
         self.cur_bb = found_bb;
         let opt_ir = self.module.lower_ty(opt_ty);
         let eid = match opt_ir {
           IrType::EnumPtr(id) | IrType::EnumScalar(id) => id,
           _ => unreachable!("find returns Option"),
         };
-        let res = sink_res.expect("find res");
+        let res = state.sink_res.expect("find res");
+        let payload = cur_elem.unwrap_or_else(|| self.new_local(IrType::Unit));
+        self.emit(IrInst::EnumNew {
+          dst: res,
+          enum_id: eid,
+          tag: OPTION_TAG_SOME,
+          payloads: vec![payload],
+        });
+        self.terminate(Terminator::Jump { target: exit_bb });
+      }
+      FusedSink::FindMap {
+        elem_param,
+        body,
+        opt_ty,
+      } => {
+        let opt_val = self
+          .lower_fused_callback(body, &[(elem_param, cur_elem)])
+          .expect("find_map body returns Option");
+        let opt_ir = self.module.lower_ty(opt_ty);
+        let eid = match opt_ir {
+          IrType::EnumPtr(id) | IrType::EnumScalar(id) => id,
+          _ => unreachable!("find_map returns Option"),
+        };
+        let tag = self.new_local(IrType::I32);
+        self.emit(IrInst::EnumTag {
+          dst: tag,
+          enum_id: eid,
+          base: opt_val,
+        });
+        let some_tag = self.new_local(IrType::I32);
+        self.emit(IrInst::ConstI32 {
+          dst: some_tag,
+          val: OPTION_TAG_SOME as i32,
+        });
+        let is_some = self.new_local(IrType::Bool);
+        self.emit(IrInst::BinOp {
+          dst: is_some,
+          op: IrBinOp::Eq,
+          operand_ty: IrType::I32,
+          lhs: tag,
+          rhs: some_tag,
+        });
+        let found_bb = self.new_block();
+        let miss_bb = self.new_block();
+        self.terminate(Terminator::Branch {
+          cond: is_some,
+          then_bb: found_bb,
+          else_bb: miss_bb,
+        });
+        self.cur_bb = miss_bb;
+        self.terminate(Terminator::Jump { target: next_bb });
+        self.cur_bb = found_bb;
+        let res = state.sink_res.expect("find_map res");
+        self.emit(IrInst::Copy { dst: res, src: opt_val });
+        self.terminate(Terminator::Jump { target: exit_bb });
+      }
+      FusedSink::Position {
+        elem_param,
+        pred,
+        opt_ty,
+      } => {
+        let pos = state.pos_counter.expect("position counter");
+        let matched = self
+          .lower_fused_callback(pred, &[(elem_param, cur_elem)])
+          .expect("position pred");
+        let found_bb = self.new_block();
+        let miss_bb = self.new_block();
+        self.terminate(Terminator::Branch {
+          cond: matched,
+          then_bb: found_bb,
+          else_bb: miss_bb,
+        });
+        self.cur_bb = miss_bb;
+        let one = self.new_local(IrType::Usize);
+        self.emit(IrInst::ConstUsize { dst: one, val: 1 });
+        self.emit(IrInst::BinOp {
+          dst: pos,
+          op: IrBinOp::Add,
+          operand_ty: IrType::Usize,
+          lhs: pos,
+          rhs: one,
+        });
+        self.terminate(Terminator::Jump { target: next_bb });
+
+        self.cur_bb = found_bb;
+        let opt_ir = self.module.lower_ty(opt_ty);
+        let eid = match opt_ir {
+          IrType::EnumPtr(id) | IrType::EnumScalar(id) => id,
+          _ => unreachable!("position returns Option[usize]"),
+        };
+        let res = state.sink_res.expect("position res");
+        self.emit(IrInst::EnumNew {
+          dst: res,
+          enum_id: eid,
+          tag: OPTION_TAG_SOME,
+          payloads: vec![pos],
+        });
+        self.terminate(Terminator::Jump { target: exit_bb });
+      }
+      FusedSink::Nth { opt_ty, .. } => {
+        let pos = state.pos_counter.expect("nth counter");
+        let target = state.nth_target.expect("nth target");
+        let is_nth = self.new_local(IrType::Bool);
+        self.emit(IrInst::BinOp {
+          dst: is_nth,
+          op: IrBinOp::Eq,
+          operand_ty: IrType::Usize,
+          lhs: pos,
+          rhs: target,
+        });
+        let found_bb = self.new_block();
+        let miss_bb = self.new_block();
+        self.terminate(Terminator::Branch {
+          cond: is_nth,
+          then_bb: found_bb,
+          else_bb: miss_bb,
+        });
+        self.cur_bb = miss_bb;
+        let one = self.new_local(IrType::Usize);
+        self.emit(IrInst::ConstUsize { dst: one, val: 1 });
+        self.emit(IrInst::BinOp {
+          dst: pos,
+          op: IrBinOp::Add,
+          operand_ty: IrType::Usize,
+          lhs: pos,
+          rhs: one,
+        });
+        self.terminate(Terminator::Jump { target: next_bb });
+
+        self.cur_bb = found_bb;
+        let opt_ir = self.module.lower_ty(opt_ty);
+        let eid = match opt_ir {
+          IrType::EnumPtr(id) | IrType::EnumScalar(id) => id,
+          _ => unreachable!("nth returns Option"),
+        };
+        let res = state.sink_res.expect("nth res");
         let payload = cur_elem.unwrap_or_else(|| self.new_local(IrType::Unit));
         self.emit(IrInst::EnumNew {
           dst: res,
@@ -7883,40 +8217,355 @@ impl<'m> FnBuilder<'m> {
       FusedSink::Any { elem_param, pred } => {
         let matched = self.lower_fused_callback(pred, &[(elem_param, cur_elem)]).expect("any pred");
         let found_bb = self.new_block();
+        let miss_bb = self.new_block();
         self.terminate(Terminator::Branch {
           cond: matched,
           then_bb: found_bb,
-          else_bb: next_bb,
+          else_bb: miss_bb,
         });
+        self.cur_bb = miss_bb;
+        self.terminate(Terminator::Jump { target: next_bb });
         self.cur_bb = found_bb;
-        let res = sink_res.expect("any res");
+        let res = state.sink_res.expect("any res");
         self.emit(IrInst::ConstBool { dst: res, val: true });
         self.terminate(Terminator::Jump { target: exit_bb });
       }
       FusedSink::All { elem_param, pred } => {
         let ok = self.lower_fused_callback(pred, &[(elem_param, cur_elem)]).expect("all pred");
+        let cont_bb = self.new_block();
         let fail_bb = self.new_block();
         self.terminate(Terminator::Branch {
           cond: ok,
-          then_bb: next_bb,
+          then_bb: cont_bb,
           else_bb: fail_bb,
         });
+        self.cur_bb = cont_bb;
+        self.terminate(Terminator::Jump { target: next_bb });
         self.cur_bb = fail_bb;
-        let res = sink_res.expect("all res");
+        let res = state.sink_res.expect("all res");
         self.emit(IrInst::ConstBool { dst: res, val: false });
         self.terminate(Terminator::Jump { target: exit_bb });
       }
     }
+  }
 
-    self.guard_skip_bb = prev_guard_skip;
-    if pushed_vec_cleanup {
-      self.loop_vec_cleanups.pop();
+  #[allow(clippy::too_many_arguments)]
+  fn emit_consumer_chain(
+    &mut self,
+    frames: &[ConsumerFrame<'_>],
+    mut cur_elem: Option<LocalId>,
+    sink: &FusedSink<'_>,
+    sink_state: &FusedSinkState,
+    next_bb: BlockId,
+    exit_bb: BlockId,
+  ) {
+    let prev_guard_skip = self.guard_skip_bb;
+    self.guard_skip_bb = Some(next_bb);
+
+    for (fi, frame) in frames.iter().enumerate() {
+      for (si, (stage, state)) in frame.stages.iter().zip(frame.states.iter()).enumerate() {
+        match stage {
+          FusedStage::FlatMap { param, body } => {
+            // Remaining downstream frames after this FlatMap stage:
+            let mut rest_frames: Vec<ConsumerFrame<'_>> = Vec::with_capacity(frames.len() - fi);
+            if si + 1 < frame.stages.len() {
+              rest_frames.push(ConsumerFrame {
+                stages: &frame.stages[si + 1..],
+                states: &frame.states[si + 1..],
+                stop_bb: frame.stop_bb,
+              });
+            }
+            for later in &frames[fi + 1..] {
+              rest_frames.push(ConsumerFrame {
+                stages: later.stages,
+                states: later.states,
+                stop_bb: later.stop_bb,
+              });
+            }
+
+            // Inline named function reference `flat_map(expand)` if possible, otherwise lower body.
+            if body.stmts.is_empty()
+              && let Some(tail) = &body.tail
+              && let TypedExprKind::Call { func, args } = &tail.kind
+              && let Some(target_fn) = self.module.inlineable_fns.remove(func)
+            {
+              self.push_scope();
+              if let Some(el) = cur_elem {
+                self.bind_var((*param).to_string(), el);
+              }
+              let arg_vals: Vec<Option<LocalId>> = args.iter().map(|a| self.lower_expr(a)).collect();
+              self.pop_scope();
+
+              self.push_scope();
+              for ((pname, _), aval) in target_fn.params.iter().zip(arg_vals) {
+                if let Some(v) = aval {
+                  self.bind_var(pname.clone(), v);
+                }
+              }
+              for stmt in &target_fn.body.stmts {
+                self.lower_stmt(stmt);
+              }
+              if let Some(inner_tail) = &target_fn.body.tail {
+                self.emit_stream_into_consumer(inner_tail, false, &rest_frames, sink, sink_state, next_bb, exit_bb);
+              } else {
+                self.terminate(Terminator::Jump { target: next_bb });
+              }
+              self.pop_scope();
+              self.module.inlineable_fns.insert(*func, target_fn);
+            } else {
+              self.push_scope();
+              if let Some(el) = cur_elem {
+                self.bind_var((*param).to_string(), el);
+              }
+              for stmt in &body.stmts {
+                self.lower_stmt(stmt);
+              }
+              if let Some(inner_tail) = &body.tail {
+                self.emit_stream_into_consumer(inner_tail, false, &rest_frames, sink, sink_state, next_bb, exit_bb);
+              } else {
+                self.terminate(Terminator::Jump { target: next_bb });
+              }
+              self.pop_scope();
+            }
+
+            self.guard_skip_bb = prev_guard_skip;
+            return;
+          }
+          FusedStage::Flatten { inner_ty } => {
+            let mut rest_frames: Vec<ConsumerFrame<'_>> = Vec::with_capacity(frames.len() - fi);
+            if si + 1 < frame.stages.len() {
+              rest_frames.push(ConsumerFrame {
+                stages: &frame.stages[si + 1..],
+                states: &frame.states[si + 1..],
+                stop_bb: frame.stop_bb,
+              });
+            }
+            for later in &frames[fi + 1..] {
+              rest_frames.push(ConsumerFrame {
+                stages: later.stages,
+                states: later.states,
+                stop_bb: later.stop_bb,
+              });
+            }
+            let inner_val = cur_elem.expect("flatten inner iterable value");
+            let inner_init = self.init_source_loop_from_val(inner_val, inner_ty);
+            self.emit_initialized_source_loop(inner_init, false, &rest_frames, sink, sink_state, next_bb, exit_bb);
+            self.guard_skip_bb = prev_guard_skip;
+            return;
+          }
+          _ => {
+            cur_elem = self.emit_stage_step(stage, state, cur_elem, next_bb, frame.stop_bb);
+          }
+        }
+      }
     }
 
-    // 6. Loop step block (`next_bb`)
+    self.emit_sink(sink, sink_state, cur_elem, next_bb, exit_bb);
+    self.guard_skip_bb = prev_guard_skip;
+  }
+
+  #[allow(clippy::too_many_arguments)]
+  fn emit_initialized_source_loop(
+    &mut self,
+    init: InitializedSourceLoop,
+    reversed: bool,
+    frames: &[ConsumerFrame<'_>],
+    sink: &FusedSink<'_>,
+    sink_state: &FusedSinkState,
+    on_exhausted_bb: BlockId,
+    exit_bb: BlockId,
+  ) {
+    let InitializedSourceLoop {
+      idx_local,
+      start_local,
+      idx_ty,
+      bound_local,
+      dyn_range_inc,
+      src_loop,
+      ..
+    } = init;
+
+    let cond_bb = self.new_block();
+    let body_bb = self.new_block();
+    let next_bb = self.new_block();
+    let normal_end_bb = self.new_block();
+
+    self.terminate(Terminator::Jump { target: cond_bb });
+
+    let lt_op = if idx_ty.is_unsigned_int() { IrBinOp::Ult } else { IrBinOp::Lt };
+    let le_op = if idx_ty.is_unsigned_int() { IrBinOp::Ule } else { IrBinOp::Le };
+    self.cur_bb = cond_bb;
+    if matches!(src_loop, SourceLoop::RangeFrom { .. }) {
+      self.terminate(Terminator::Jump { target: body_bb });
+    } else if reversed {
+      let rev_init_bb = self.new_block();
+      if let Some(inc_flag) = dyn_range_inc {
+        let dyn_inc_bb = self.new_block();
+        let dyn_exc_bb = self.new_block();
+        self.terminate(Terminator::Branch {
+          cond: inc_flag,
+          then_bb: dyn_inc_bb,
+          else_bb: dyn_exc_bb,
+        });
+        self.cur_bb = dyn_inc_bb;
+        let not_empty_inc = self.new_local(IrType::Bool);
+        self.emit(IrInst::BinOp {
+          dst: not_empty_inc,
+          op: le_op,
+          operand_ty: idx_ty,
+          lhs: start_local,
+          rhs: bound_local,
+        });
+        let set_inc_bb = self.new_block();
+        let empty_inc_bb = self.new_block();
+        self.terminate(Terminator::Branch {
+          cond: not_empty_inc,
+          then_bb: set_inc_bb,
+          else_bb: empty_inc_bb,
+        });
+        self.cur_bb = empty_inc_bb;
+        self.terminate(Terminator::Jump { target: normal_end_bb });
+        self.cur_bb = set_inc_bb;
+        self.emit(IrInst::Copy {
+          dst: idx_local,
+          src: bound_local,
+        });
+        self.terminate(Terminator::Jump { target: body_bb });
+
+        self.cur_bb = dyn_exc_bb;
+        let not_empty_exc = self.new_local(IrType::Bool);
+        self.emit(IrInst::BinOp {
+          dst: not_empty_exc,
+          op: lt_op,
+          operand_ty: idx_ty,
+          lhs: start_local,
+          rhs: bound_local,
+        });
+        let empty_exc_bb = self.new_block();
+        self.terminate(Terminator::Branch {
+          cond: not_empty_exc,
+          then_bb: rev_init_bb,
+          else_bb: empty_exc_bb,
+        });
+        self.cur_bb = empty_exc_bb;
+        self.terminate(Terminator::Jump { target: normal_end_bb });
+        self.cur_bb = rev_init_bb;
+        let one = self.emit_int_const(idx_ty, 1);
+        self.emit(IrInst::BinOp {
+          dst: idx_local,
+          op: IrBinOp::Sub,
+          operand_ty: idx_ty,
+          lhs: bound_local,
+          rhs: one,
+        });
+        self.terminate(Terminator::Jump { target: body_bb });
+      } else {
+        let is_inclusive = matches!(&src_loop, SourceLoop::Range { inclusive: true, .. });
+        let not_empty = self.new_local(IrType::Bool);
+        self.emit(IrInst::BinOp {
+          dst: not_empty,
+          op: if is_inclusive { le_op } else { lt_op },
+          operand_ty: idx_ty,
+          lhs: start_local,
+          rhs: bound_local,
+        });
+        let empty_exit_bb = self.new_block();
+        self.terminate(Terminator::Branch {
+          cond: not_empty,
+          then_bb: rev_init_bb,
+          else_bb: empty_exit_bb,
+        });
+        self.cur_bb = empty_exit_bb;
+        self.terminate(Terminator::Jump { target: normal_end_bb });
+        self.cur_bb = rev_init_bb;
+        if is_inclusive {
+          self.emit(IrInst::Copy {
+            dst: idx_local,
+            src: bound_local,
+          });
+        } else {
+          let one = self.emit_int_const(idx_ty, 1);
+          self.emit(IrInst::BinOp {
+            dst: idx_local,
+            op: IrBinOp::Sub,
+            operand_ty: idx_ty,
+            lhs: bound_local,
+            rhs: one,
+          });
+        }
+        self.terminate(Terminator::Jump { target: body_bb });
+      }
+    } else if let Some(inc_flag) = dyn_range_inc {
+      let dyn_inc_bb = self.new_block();
+      let dyn_exc_bb = self.new_block();
+      self.terminate(Terminator::Branch {
+        cond: inc_flag,
+        then_bb: dyn_inc_bb,
+        else_bb: dyn_exc_bb,
+      });
+      self.cur_bb = dyn_inc_bb;
+      let c_inc = self.new_local(IrType::Bool);
+      self.emit(IrInst::BinOp {
+        dst: c_inc,
+        op: le_op,
+        operand_ty: idx_ty,
+        lhs: idx_local,
+        rhs: bound_local,
+      });
+      let end_inc_bb = self.new_block();
+      self.terminate(Terminator::Branch {
+        cond: c_inc,
+        then_bb: body_bb,
+        else_bb: end_inc_bb,
+      });
+      self.cur_bb = end_inc_bb;
+      self.terminate(Terminator::Jump { target: normal_end_bb });
+
+      self.cur_bb = dyn_exc_bb;
+      let c_exc = self.new_local(IrType::Bool);
+      self.emit(IrInst::BinOp {
+        dst: c_exc,
+        op: lt_op,
+        operand_ty: idx_ty,
+        lhs: idx_local,
+        rhs: bound_local,
+      });
+      let end_exc_bb = self.new_block();
+      self.terminate(Terminator::Branch {
+        cond: c_exc,
+        then_bb: body_bb,
+        else_bb: end_exc_bb,
+      });
+      self.cur_bb = end_exc_bb;
+      self.terminate(Terminator::Jump { target: normal_end_bb });
+    } else {
+      let cmp_op = match &src_loop {
+        SourceLoop::Range { inclusive: true, .. } => le_op,
+        _ => lt_op,
+      };
+      let loop_cond = self.new_local(IrType::Bool);
+      self.emit(IrInst::BinOp {
+        dst: loop_cond,
+        op: cmp_op,
+        operand_ty: idx_ty,
+        lhs: idx_local,
+        rhs: bound_local,
+      });
+      self.terminate(Terminator::Branch {
+        cond: loop_cond,
+        then_bb: body_bb,
+        else_bb: normal_end_bb,
+      });
+    }
+
+    // Body: extract element and feed into consumer frames + sink.
+    self.cur_bb = body_bb;
+    let cur_elem = self.emit_source_extract(&src_loop, idx_local, next_bb);
+    self.emit_consumer_chain(frames, cur_elem, sink, sink_state, next_bb, exit_bb);
+
+    // Step block (`next_bb`)
     self.cur_bb = next_bb;
     if reversed {
-      // Stop BEFORE decrementing when `idx_local == start_local` so unsigned 0 / signed MIN never underflows.
       let at_start = self.new_local(IrType::Bool);
       self.emit(IrInst::BinOp {
         dst: at_start,
@@ -7945,8 +8594,6 @@ impl<'m> FnBuilder<'m> {
       });
       self.terminate(Terminator::Jump { target: body_bb });
     } else if matches!(src_loop, SourceLoop::Range { inclusive: true, .. }) || dyn_range_inc.is_some() {
-      // Overflow-safe inclusive range step: stop BEFORE incrementing when `idx_local == bound_local`
-      // so `0u8..=255u8` or `0usize..=MAX` never overflows.
       let at_end = self.new_local(IrType::Bool);
       self.emit(IrInst::BinOp {
         dst: at_end,
@@ -7955,12 +8602,15 @@ impl<'m> FnBuilder<'m> {
         lhs: idx_local,
         rhs: bound_local,
       });
+      let end_inc_bb = self.new_block();
       let inc_bb = self.new_block();
       self.terminate(Terminator::Branch {
         cond: at_end,
-        then_bb: normal_end_bb,
+        then_bb: end_inc_bb,
         else_bb: inc_bb,
       });
+      self.cur_bb = end_inc_bb;
+      self.terminate(Terminator::Jump { target: normal_end_bb });
       self.cur_bb = inc_bb;
       let one = self.emit_int_const(idx_ty, 1);
       self.emit(IrInst::BinOp {
@@ -7992,8 +8642,1009 @@ impl<'m> FnBuilder<'m> {
       self.terminate(Terminator::Jump { target: cond_bb });
     }
 
-    // 7. Normal loop exhaustion block (`normal_end_bb -> exit_bb`)
+    // Normal exhaustion block -> `on_exhausted_bb`
     self.cur_bb = normal_end_bb;
+    self.terminate(Terminator::Jump { target: on_exhausted_bb });
+  }
+
+  fn init_pull_cursor<'a>(&mut self, expr: &'a TypedExpr) -> PullCursor<'a> {
+    let (root, stages, reversed) = self.unwrap_stream_stages(expr, false);
+    let has_nested_expand = stages
+      .iter()
+      .any(|s| matches!(s, FusedStage::FlatMap { .. } | FusedStage::Flatten { .. }));
+    if has_nested_expand {
+      // Materialize bounded `flat_map`/`flatten` operand of `zip` into a Vec and pull from it.
+      let vec_val = self.lower_expr(expr).expect("zip flat_map/flatten operand");
+      let init = self.init_source_loop_from_val(vec_val, &expr.ty);
+      return PullCursor::Source {
+        init,
+        reversed: false,
+        done_flag: None,
+      };
+    }
+
+    let base_cursor = match &root.kind {
+      TypedExprKind::Traversal(TypedTraversal::Chain { first, second }) if !reversed => {
+        let c1 = self.init_pull_cursor(first);
+        let c2 = self.init_pull_cursor(second);
+        let phase = self.new_local(IrType::Bool);
+        self.emit(IrInst::ConstBool { dst: phase, val: false });
+        PullCursor::Chain {
+          phase,
+          first: Box::new(c1),
+          second: Box::new(c2),
+        }
+      }
+      TypedExprKind::Traversal(TypedTraversal::Zip { first, second }) if !reversed => {
+        let c1 = self.init_pull_cursor(first);
+        let c2 = self.init_pull_cursor(second);
+        let (ty_a, ty_b, pair_sid) = match &root.ty {
+          Ty::Vec(inner) | Ty::RangeFrom(inner) => match inner.as_ref() {
+            Ty::Tuple(ts) if ts.len() == 2 => {
+              let ta = self.module.lower_ty(&ts[0]);
+              let tb = self.module.lower_ty(&ts[1]);
+              let sid = self.module.intern_tuple_struct(&[ta, tb]);
+              (ta, tb, sid)
+            }
+            _ => unreachable!("zip returns Vec[(T, U)]"),
+          },
+          _ => unreachable!("zip returns Vec[(T, U)]"),
+        };
+        PullCursor::Zip {
+          first: Box::new(c1),
+          second: Box::new(c2),
+          pair_sid,
+          ty_a,
+          ty_b,
+        }
+      }
+      _ => {
+        // Inside `zip`, yielded slices are packed into `(Slice[T], U)` tuples, so use RC-backed slices.
+        let init = self.init_source_loop(root, false);
+        let lt_op = if init.idx_ty.is_unsigned_int() { IrBinOp::Ult } else { IrBinOp::Lt };
+        let le_op = if init.idx_ty.is_unsigned_int() { IrBinOp::Ule } else { IrBinOp::Le };
+        let done_flag = if matches!(init.src_loop, SourceLoop::RangeFrom { .. }) {
+          None
+        } else if reversed {
+          let flag = self.new_local(IrType::Bool);
+          if let Some(inc_flag) = init.dyn_range_inc {
+            let dyn_inc_bb = self.new_block();
+            let dyn_exc_bb = self.new_block();
+            let after_bb = self.new_block();
+            self.terminate(Terminator::Branch {
+              cond: inc_flag,
+              then_bb: dyn_inc_bb,
+              else_bb: dyn_exc_bb,
+            });
+            self.cur_bb = dyn_inc_bb;
+            let ne_inc = self.new_local(IrType::Bool);
+            self.emit(IrInst::BinOp {
+              dst: ne_inc,
+              op: le_op,
+              operand_ty: init.idx_ty,
+              lhs: init.start_local,
+              rhs: init.bound_local,
+            });
+            let set_inc_bb = self.new_block();
+            let emp_inc_bb = self.new_block();
+            self.terminate(Terminator::Branch {
+              cond: ne_inc,
+              then_bb: set_inc_bb,
+              else_bb: emp_inc_bb,
+            });
+            self.cur_bb = set_inc_bb;
+            self.emit(IrInst::Copy {
+              dst: init.idx_local,
+              src: init.bound_local,
+            });
+            self.emit(IrInst::ConstBool { dst: flag, val: false });
+            self.terminate(Terminator::Jump { target: after_bb });
+            self.cur_bb = emp_inc_bb;
+            self.emit(IrInst::ConstBool { dst: flag, val: true });
+            self.terminate(Terminator::Jump { target: after_bb });
+
+            self.cur_bb = dyn_exc_bb;
+            let ne_exc = self.new_local(IrType::Bool);
+            self.emit(IrInst::BinOp {
+              dst: ne_exc,
+              op: lt_op,
+              operand_ty: init.idx_ty,
+              lhs: init.start_local,
+              rhs: init.bound_local,
+            });
+            let set_exc_bb = self.new_block();
+            let emp_exc_bb = self.new_block();
+            self.terminate(Terminator::Branch {
+              cond: ne_exc,
+              then_bb: set_exc_bb,
+              else_bb: emp_exc_bb,
+            });
+            self.cur_bb = set_exc_bb;
+            let one = self.emit_int_const(init.idx_ty, 1);
+            self.emit(IrInst::BinOp {
+              dst: init.idx_local,
+              op: IrBinOp::Sub,
+              operand_ty: init.idx_ty,
+              lhs: init.bound_local,
+              rhs: one,
+            });
+            self.emit(IrInst::ConstBool { dst: flag, val: false });
+            self.terminate(Terminator::Jump { target: after_bb });
+            self.cur_bb = emp_exc_bb;
+            self.emit(IrInst::ConstBool { dst: flag, val: true });
+            self.terminate(Terminator::Jump { target: after_bb });
+            self.cur_bb = after_bb;
+          } else {
+            let is_inclusive = matches!(init.src_loop, SourceLoop::Range { inclusive: true, .. });
+            let ne = self.new_local(IrType::Bool);
+            self.emit(IrInst::BinOp {
+              dst: ne,
+              op: if is_inclusive { le_op } else { lt_op },
+              operand_ty: init.idx_ty,
+              lhs: init.start_local,
+              rhs: init.bound_local,
+            });
+            let set_bb = self.new_block();
+            let emp_bb = self.new_block();
+            let after_bb = self.new_block();
+            self.terminate(Terminator::Branch {
+              cond: ne,
+              then_bb: set_bb,
+              else_bb: emp_bb,
+            });
+            self.cur_bb = set_bb;
+            if is_inclusive {
+              self.emit(IrInst::Copy {
+                dst: init.idx_local,
+                src: init.bound_local,
+              });
+            } else {
+              let one = self.emit_int_const(init.idx_ty, 1);
+              self.emit(IrInst::BinOp {
+                dst: init.idx_local,
+                op: IrBinOp::Sub,
+                operand_ty: init.idx_ty,
+                lhs: init.bound_local,
+                rhs: one,
+              });
+            }
+            self.emit(IrInst::ConstBool { dst: flag, val: false });
+            self.terminate(Terminator::Jump { target: after_bb });
+            self.cur_bb = emp_bb;
+            self.emit(IrInst::ConstBool { dst: flag, val: true });
+            self.terminate(Terminator::Jump { target: after_bb });
+            self.cur_bb = after_bb;
+          }
+          Some(flag)
+        } else if matches!(init.src_loop, SourceLoop::Range { inclusive: true, .. }) || init.dyn_range_inc.is_some() {
+          let flag = self.new_local(IrType::Bool);
+          if let Some(inc_flag) = init.dyn_range_inc {
+            let dyn_inc_bb = self.new_block();
+            let dyn_exc_bb = self.new_block();
+            let after_bb = self.new_block();
+            self.terminate(Terminator::Branch {
+              cond: inc_flag,
+              then_bb: dyn_inc_bb,
+              else_bb: dyn_exc_bb,
+            });
+            self.cur_bb = dyn_inc_bb;
+            let ok_inc = self.new_local(IrType::Bool);
+            self.emit(IrInst::BinOp {
+              dst: ok_inc,
+              op: le_op,
+              operand_ty: init.idx_ty,
+              lhs: init.start_local,
+              rhs: init.bound_local,
+            });
+            self.emit(IrInst::UnOp {
+              dst: flag,
+              op: IrUnOp::Not,
+              operand_ty: IrType::Bool,
+              operand: ok_inc,
+            });
+            self.terminate(Terminator::Jump { target: after_bb });
+            self.cur_bb = dyn_exc_bb;
+            let ok_exc = self.new_local(IrType::Bool);
+            self.emit(IrInst::BinOp {
+              dst: ok_exc,
+              op: lt_op,
+              operand_ty: init.idx_ty,
+              lhs: init.start_local,
+              rhs: init.bound_local,
+            });
+            self.emit(IrInst::UnOp {
+              dst: flag,
+              op: IrUnOp::Not,
+              operand_ty: IrType::Bool,
+              operand: ok_exc,
+            });
+            self.terminate(Terminator::Jump { target: after_bb });
+            self.cur_bb = after_bb;
+          } else {
+            let ok = self.new_local(IrType::Bool);
+            self.emit(IrInst::BinOp {
+              dst: ok,
+              op: le_op,
+              operand_ty: init.idx_ty,
+              lhs: init.start_local,
+              rhs: init.bound_local,
+            });
+            self.emit(IrInst::UnOp {
+              dst: flag,
+              op: IrUnOp::Not,
+              operand_ty: IrType::Bool,
+              operand: ok,
+            });
+          }
+          Some(flag)
+        } else {
+          None
+        };
+        PullCursor::Source {
+          init,
+          reversed,
+          done_flag,
+        }
+      }
+    };
+
+    if stages.is_empty() {
+      base_cursor
+    } else {
+      let states = self.init_stage_states(&stages);
+      let inner_elem_ty = root.ty.iter_elem_ty().unwrap_or(Ty::I64);
+      let inner_elem_ir_ty = self.module.lower_ty(&inner_elem_ty);
+      PullCursor::WithStages {
+        inner: Box::new(base_cursor),
+        stages,
+        states,
+        inner_elem_ir_ty,
+      }
+    }
+  }
+
+  fn emit_pull_advance(&mut self, init: &InitializedSourceLoop, reversed: bool, done_flag: Option<LocalId>) {
+    if reversed {
+      let flag = done_flag.expect("reversed pull done_flag");
+      let at_start = self.new_local(IrType::Bool);
+      self.emit(IrInst::BinOp {
+        dst: at_start,
+        op: IrBinOp::Eq,
+        operand_ty: init.idx_ty,
+        lhs: init.idx_local,
+        rhs: init.start_local,
+      });
+      let set_done_bb = self.new_block();
+      let dec_bb = self.new_block();
+      let after_bb = self.new_block();
+      self.terminate(Terminator::Branch {
+        cond: at_start,
+        then_bb: set_done_bb,
+        else_bb: dec_bb,
+      });
+      self.cur_bb = set_done_bb;
+      self.emit(IrInst::ConstBool { dst: flag, val: true });
+      self.terminate(Terminator::Jump { target: after_bb });
+      self.cur_bb = dec_bb;
+      let one = self.emit_int_const(init.idx_ty, 1);
+      self.emit(IrInst::BinOp {
+        dst: init.idx_local,
+        op: IrBinOp::Sub,
+        operand_ty: init.idx_ty,
+        lhs: init.idx_local,
+        rhs: one,
+      });
+      self.terminate(Terminator::Jump { target: after_bb });
+      self.cur_bb = after_bb;
+    } else if let Some(flag) = done_flag {
+      if let Some(inc_flag) = init.dyn_range_inc {
+        let dyn_inc_bb = self.new_block();
+        let dyn_exc_bb = self.new_block();
+        let after_bb = self.new_block();
+        self.terminate(Terminator::Branch {
+          cond: inc_flag,
+          then_bb: dyn_inc_bb,
+          else_bb: dyn_exc_bb,
+        });
+        self.cur_bb = dyn_inc_bb;
+        let at_end = self.new_local(IrType::Bool);
+        self.emit(IrInst::BinOp {
+          dst: at_end,
+          op: IrBinOp::Eq,
+          operand_ty: init.idx_ty,
+          lhs: init.idx_local,
+          rhs: init.bound_local,
+        });
+        let set_done_bb = self.new_block();
+        let inc_bb = self.new_block();
+        self.terminate(Terminator::Branch {
+          cond: at_end,
+          then_bb: set_done_bb,
+          else_bb: inc_bb,
+        });
+        self.cur_bb = set_done_bb;
+        self.emit(IrInst::ConstBool { dst: flag, val: true });
+        self.terminate(Terminator::Jump { target: after_bb });
+        self.cur_bb = inc_bb;
+        let one = self.emit_int_const(init.idx_ty, 1);
+        self.emit(IrInst::BinOp {
+          dst: init.idx_local,
+          op: IrBinOp::Add,
+          operand_ty: init.idx_ty,
+          lhs: init.idx_local,
+          rhs: one,
+        });
+        self.terminate(Terminator::Jump { target: after_bb });
+
+        self.cur_bb = dyn_exc_bb;
+        let one2 = self.emit_int_const(init.idx_ty, 1);
+        self.emit(IrInst::BinOp {
+          dst: init.idx_local,
+          op: IrBinOp::Add,
+          operand_ty: init.idx_ty,
+          lhs: init.idx_local,
+          rhs: one2,
+        });
+        let reached_end = self.new_local(IrType::Bool);
+        self.emit(IrInst::BinOp {
+          dst: reached_end,
+          op: IrBinOp::Eq,
+          operand_ty: init.idx_ty,
+          lhs: init.idx_local,
+          rhs: init.bound_local,
+        });
+        let set_done_exc_bb = self.new_block();
+        self.terminate(Terminator::Branch {
+          cond: reached_end,
+          then_bb: set_done_exc_bb,
+          else_bb: after_bb,
+        });
+        self.cur_bb = set_done_exc_bb;
+        self.emit(IrInst::ConstBool { dst: flag, val: true });
+        self.terminate(Terminator::Jump { target: after_bb });
+        self.cur_bb = after_bb;
+      } else {
+        let at_end = self.new_local(IrType::Bool);
+        self.emit(IrInst::BinOp {
+          dst: at_end,
+          op: IrBinOp::Eq,
+          operand_ty: init.idx_ty,
+          lhs: init.idx_local,
+          rhs: init.bound_local,
+        });
+        let set_done_bb = self.new_block();
+        let inc_bb = self.new_block();
+        let after_bb = self.new_block();
+        self.terminate(Terminator::Branch {
+          cond: at_end,
+          then_bb: set_done_bb,
+          else_bb: inc_bb,
+        });
+        self.cur_bb = set_done_bb;
+        self.emit(IrInst::ConstBool { dst: flag, val: true });
+        self.terminate(Terminator::Jump { target: after_bb });
+        self.cur_bb = inc_bb;
+        let one = self.emit_int_const(init.idx_ty, 1);
+        self.emit(IrInst::BinOp {
+          dst: init.idx_local,
+          op: IrBinOp::Add,
+          operand_ty: init.idx_ty,
+          lhs: init.idx_local,
+          rhs: one,
+        });
+        self.terminate(Terminator::Jump { target: after_bb });
+        self.cur_bb = after_bb;
+      }
+    } else if let SourceLoop::StringChars { step_local, .. } = &init.src_loop {
+      self.emit(IrInst::BinOp {
+        dst: init.idx_local,
+        op: IrBinOp::Add,
+        operand_ty: IrType::I64,
+        lhs: init.idx_local,
+        rhs: *step_local,
+      });
+    } else {
+      let one = self.emit_int_const(init.idx_ty, 1);
+      self.emit(IrInst::BinOp {
+        dst: init.idx_local,
+        op: IrBinOp::Add,
+        operand_ty: init.idx_ty,
+        lhs: init.idx_local,
+        rhs: one,
+      });
+    }
+  }
+
+  fn emit_pull_one(&mut self, cursor: &PullCursor<'_>, out_elem: Option<LocalId>, got_bb: BlockId, exhausted_bb: BlockId) {
+    match cursor {
+      PullCursor::Source {
+        init,
+        reversed,
+        done_flag,
+      } => {
+        let cond_bb = self.new_block();
+        let extract_bb = self.new_block();
+        let tombstone_bb = self.new_block();
+        let exh_tramp = self.new_block();
+        self.terminate(Terminator::Jump { target: cond_bb });
+
+        self.cur_bb = cond_bb;
+        if matches!(init.src_loop, SourceLoop::RangeFrom { .. }) {
+          self.terminate(Terminator::Jump { target: extract_bb });
+        } else if let Some(flag) = *done_flag {
+          self.terminate(Terminator::Branch {
+            cond: flag,
+            then_bb: exh_tramp,
+            else_bb: extract_bb,
+          });
+        } else {
+          let lt_op = if init.idx_ty.is_unsigned_int() { IrBinOp::Ult } else { IrBinOp::Lt };
+          let has_more = self.new_local(IrType::Bool);
+          self.emit(IrInst::BinOp {
+            dst: has_more,
+            op: lt_op,
+            operand_ty: init.idx_ty,
+            lhs: init.idx_local,
+            rhs: init.bound_local,
+          });
+          self.terminate(Terminator::Branch {
+            cond: has_more,
+            then_bb: extract_bb,
+            else_bb: exh_tramp,
+          });
+        }
+
+        self.cur_bb = exh_tramp;
+        self.terminate(Terminator::Jump { target: exhausted_bb });
+
+        self.cur_bb = extract_bb;
+        let extracted = self.emit_source_extract(&init.src_loop, init.idx_local, tombstone_bb);
+        self.emit_pull_advance(init, *reversed, *done_flag);
+        if let (Some(dst), Some(val)) = (out_elem, extracted) {
+          self.emit(IrInst::Copy { dst, src: val });
+        }
+        self.terminate(Terminator::Jump { target: got_bb });
+
+        // Tombstone skip block (only reached by `SourceLoop::MapOrSet` on deleted slots).
+        self.cur_bb = tombstone_bb;
+        self.emit_pull_advance(init, *reversed, *done_flag);
+        self.terminate(Terminator::Jump { target: cond_bb });
+      }
+      PullCursor::Chain { phase, first, second } => {
+        let try_first_bb = self.new_block();
+        let switch_bb = self.new_block();
+        let try_second_bb = self.new_block();
+        self.terminate(Terminator::Branch {
+          cond: *phase,
+          then_bb: try_second_bb,
+          else_bb: try_first_bb,
+        });
+
+        self.cur_bb = try_first_bb;
+        self.emit_pull_one(first, out_elem, got_bb, switch_bb);
+
+        self.cur_bb = switch_bb;
+        self.emit(IrInst::ConstBool { dst: *phase, val: true });
+        self.terminate(Terminator::Jump { target: try_second_bb });
+
+        self.cur_bb = try_second_bb;
+        self.emit_pull_one(second, out_elem, got_bb, exhausted_bb);
+      }
+      PullCursor::Zip {
+        first,
+        second,
+        pair_sid,
+        ty_a,
+        ty_b,
+      } => {
+        let out_a = if *ty_a == IrType::Unit { None } else { Some(self.new_local(*ty_a)) };
+        let out_b = if *ty_b == IrType::Unit { None } else { Some(self.new_local(*ty_b)) };
+        let got_a_bb = self.new_block();
+        let got_b_bb = self.new_block();
+        let exh_a_bb = self.new_block();
+        let exh_b_bb = self.new_block();
+
+        self.emit_pull_one(first, out_a, got_a_bb, exh_a_bb);
+
+        self.cur_bb = exh_a_bb;
+        self.terminate(Terminator::Jump { target: exhausted_bb });
+
+        self.cur_bb = got_a_bb;
+        self.emit_pull_one(second, out_b, got_b_bb, exh_b_bb);
+
+        self.cur_bb = exh_b_bb;
+        self.terminate(Terminator::Jump { target: exhausted_bb });
+
+        self.cur_bb = got_b_bb;
+        let mut fields = Vec::with_capacity(2);
+        if let Some(a) = out_a {
+          fields.push(a);
+        }
+        if let Some(b) = out_b {
+          fields.push(b);
+        }
+        let pair = self.new_local(IrType::StructPtr(*pair_sid));
+        self.emit(IrInst::StructNew {
+          dst: pair,
+          struct_id: *pair_sid,
+          fields,
+        });
+        if let Some(dst) = out_elem {
+          self.emit(IrInst::Copy { dst, src: pair });
+        }
+        self.terminate(Terminator::Jump { target: got_bb });
+      }
+      PullCursor::WithStages {
+        inner,
+        stages,
+        states,
+        inner_elem_ir_ty,
+      } => {
+        let pull_bb = self.new_block();
+        let got_inner_bb = self.new_block();
+        let inner_exh_bb = self.new_block();
+        let stop_tramp = self.new_block();
+        let raw_el = if *inner_elem_ir_ty == IrType::Unit {
+          None
+        } else {
+          Some(self.new_local(*inner_elem_ir_ty))
+        };
+
+        self.terminate(Terminator::Jump { target: pull_bb });
+
+        self.cur_bb = pull_bb;
+        self.emit_pull_one(inner, raw_el, got_inner_bb, inner_exh_bb);
+
+        self.cur_bb = inner_exh_bb;
+        self.terminate(Terminator::Jump { target: exhausted_bb });
+
+        self.cur_bb = stop_tramp;
+        self.terminate(Terminator::Jump { target: exhausted_bb });
+
+        self.cur_bb = got_inner_bb;
+        let prev_guard = self.guard_skip_bb;
+        self.guard_skip_bb = Some(pull_bb);
+        let mut cur_elem = raw_el;
+        for (st, st_state) in stages.iter().zip(states.iter()) {
+          cur_elem = self.emit_stage_step(st, st_state, cur_elem, pull_bb, stop_tramp);
+        }
+        self.guard_skip_bb = prev_guard;
+        if let (Some(dst), Some(val)) = (out_elem, cur_elem) {
+          self.emit(IrInst::Copy { dst, src: val });
+        }
+        self.terminate(Terminator::Jump { target: got_bb });
+      }
+    }
+  }
+
+  #[allow(clippy::too_many_arguments)]
+  fn emit_stream_into_consumer(
+    &mut self,
+    source: &TypedExpr,
+    reversed: bool,
+    frames: &[ConsumerFrame<'_>],
+    sink: &FusedSink<'_>,
+    sink_state: &FusedSinkState,
+    on_exhausted_bb: BlockId,
+    exit_bb: BlockId,
+  ) {
+    let (root, local_stages, local_rev) = self.unwrap_stream_stages(source, reversed);
+    let local_states = if local_stages.is_empty() {
+      Vec::new()
+    } else {
+      self.init_stage_states(&local_stages)
+    };
+    let mut all_frames: Vec<ConsumerFrame<'_>> = Vec::with_capacity(frames.len() + 1);
+    if !local_stages.is_empty() {
+      all_frames.push(ConsumerFrame {
+        stages: &local_stages,
+        states: &local_states,
+        stop_bb: on_exhausted_bb,
+      });
+    }
+    for f in frames {
+      all_frames.push(ConsumerFrame {
+        stages: f.stages,
+        states: f.states,
+        stop_bb: f.stop_bb,
+      });
+    }
+
+    match &root.kind {
+      TypedExprKind::Traversal(TypedTraversal::Chain { first, second }) if !local_rev => {
+        let second_start_bb = self.new_block();
+        self.emit_stream_into_consumer(first, false, &all_frames, sink, sink_state, second_start_bb, exit_bb);
+        self.cur_bb = second_start_bb;
+        self.emit_stream_into_consumer(second, false, &all_frames, sink, sink_state, on_exhausted_bb, exit_bb);
+      }
+      TypedExprKind::Traversal(TypedTraversal::Zip { first, second }) if !local_rev => {
+        let (ty_a, ty_b, pair_sid) = match &root.ty {
+          Ty::Vec(inner) | Ty::RangeFrom(inner) => match inner.as_ref() {
+            Ty::Tuple(ts) if ts.len() == 2 => {
+              let ta = self.module.lower_ty(&ts[0]);
+              let tb = self.module.lower_ty(&ts[1]);
+              let sid = self.module.intern_tuple_struct(&[ta, tb]);
+              (ta, tb, sid)
+            }
+            _ => unreachable!("zip returns Vec[(T, U)]"),
+          },
+          _ => unreachable!("zip returns Vec[(T, U)]"),
+        };
+
+        let first_unbounded_expand = expr_has_unbounded_expand(first);
+        let second_unbounded_expand = expr_has_unbounded_expand(second);
+        if first_unbounded_expand && !second_unbounded_expand {
+          let rhs_cursor = self.init_pull_cursor(second);
+          let zip_stage = [FusedStage::ZipPull {
+            cursor: Box::new(rhs_cursor),
+            pair_sid,
+            other_ty: ty_b,
+            swap: false,
+          }];
+          let zip_state = [StageState::None];
+          let mut zip_frames: Vec<ConsumerFrame<'_>> = Vec::with_capacity(all_frames.len() + 1);
+          zip_frames.push(ConsumerFrame {
+            stages: &zip_stage,
+            states: &zip_state,
+            stop_bb: on_exhausted_bb,
+          });
+          zip_frames.extend(all_frames);
+          self.emit_stream_into_consumer(first, false, &zip_frames, sink, sink_state, on_exhausted_bb, exit_bb);
+          return;
+        }
+        if second_unbounded_expand && !first_unbounded_expand {
+          let lhs_cursor = self.init_pull_cursor(first);
+          let zip_stage = [FusedStage::ZipPull {
+            cursor: Box::new(lhs_cursor),
+            pair_sid,
+            other_ty: ty_a,
+            swap: true,
+          }];
+          let zip_state = [StageState::None];
+          let mut zip_frames: Vec<ConsumerFrame<'_>> = Vec::with_capacity(all_frames.len() + 1);
+          zip_frames.push(ConsumerFrame {
+            stages: &zip_stage,
+            states: &zip_state,
+            stop_bb: on_exhausted_bb,
+          });
+          zip_frames.extend(all_frames);
+          self.emit_stream_into_consumer(second, false, &zip_frames, sink, sink_state, on_exhausted_bb, exit_bb);
+          return;
+        }
+
+        let lhs_cursor = self.init_pull_cursor(first);
+        let rhs_cursor = self.init_pull_cursor(second);
+
+        let out_a = if ty_a == IrType::Unit { None } else { Some(self.new_local(ty_a)) };
+        let out_b = if ty_b == IrType::Unit { None } else { Some(self.new_local(ty_b)) };
+
+        let zip_loop_bb = self.new_block();
+        let got_a_bb = self.new_block();
+        let got_b_bb = self.new_block();
+        let lhs_exh_bb = self.new_block();
+        let rhs_exh_bb = self.new_block();
+        let zip_next_bb = self.new_block();
+
+        self.terminate(Terminator::Jump { target: zip_loop_bb });
+
+        self.cur_bb = zip_loop_bb;
+        self.emit_pull_one(&lhs_cursor, out_a, got_a_bb, lhs_exh_bb);
+
+        self.cur_bb = lhs_exh_bb;
+        self.terminate(Terminator::Jump { target: on_exhausted_bb });
+
+        self.cur_bb = got_a_bb;
+        self.emit_pull_one(&rhs_cursor, out_b, got_b_bb, rhs_exh_bb);
+
+        self.cur_bb = rhs_exh_bb;
+        self.terminate(Terminator::Jump { target: on_exhausted_bb });
+
+        self.cur_bb = got_b_bb;
+        let mut fields = Vec::with_capacity(2);
+        if let Some(a) = out_a {
+          fields.push(a);
+        }
+        if let Some(b) = out_b {
+          fields.push(b);
+        }
+        let pair = self.new_local(IrType::StructPtr(pair_sid));
+        self.emit(IrInst::StructNew {
+          dst: pair,
+          struct_id: pair_sid,
+          fields,
+        });
+        self.emit_consumer_chain(&all_frames, Some(pair), sink, sink_state, zip_next_bb, exit_bb);
+
+        self.cur_bb = zip_next_bb;
+        self.terminate(Terminator::Jump { target: zip_loop_bb });
+      }
+      _ => {
+        let allow_stack_view = !frames_escape_view(&all_frames, sink);
+        let init = self.init_source_loop(root, allow_stack_view);
+        self.emit_initialized_source_loop(init, local_rev, &all_frames, sink, sink_state, on_exhausted_bb, exit_bb);
+      }
+    }
+  }
+
+  fn emit_fused_loop(
+    &mut self,
+    source: &TypedExpr,
+    stages: &[FusedStage<'_>],
+    sink: FusedSink<'_>,
+    res_ir_ty: IrType,
+    reversed: bool,
+  ) -> Option<LocalId> {
+    let stop_bb = self.new_block();
+    let exit_bb = self.new_block();
+
+    // 1. Initialize top-level per-stage states (also runs `step_by == 0` trap check before loops).
+    let stage_states = self.init_stage_states(stages);
+    let top_frame = [ConsumerFrame {
+      stages,
+      states: &stage_states,
+      stop_bb,
+    }];
+
+    // 2. For a single direct source with no `FlatMap`/`Flatten`, initialize source BEFORE `ToVec`
+    //    so `VecWithCapacity` can pre-size the output Vec to the exact known length.
+    let is_direct_single = !matches!(
+      &source.kind,
+      TypedExprKind::Traversal(TypedTraversal::Chain { .. } | TypedTraversal::Zip { .. })
+    ) && !stages
+      .iter()
+      .any(|s| matches!(s, FusedStage::FlatMap { .. } | FusedStage::Flatten { .. }));
+
+    let pre_init = if is_direct_single {
+      let allow_stack_view = !frames_escape_view(&top_frame, &sink);
+      Some(self.init_source_loop(source, allow_stack_view))
+    } else {
+      None
+    };
+    let known_src_len = pre_init.as_ref().and_then(|i| i.known_src_len);
+
+    // 3. Initialize sink state / result local once before entering the stream(s).
+    let mut fold_until_acc: Option<FoldUntilAcc> = None;
+    let mut ord_best_state: Option<(LocalId, Option<LocalId>)> = None;
+    let mut pos_counter: Option<LocalId> = None;
+    let mut nth_target: Option<LocalId> = None;
+    let (sink_acc, sink_res) = match &sink {
+      FusedSink::ToVec { elem_ir_ty } => {
+        let out = self.new_local(IrType::VecPtr);
+        let exact_size_known = stages.iter().all(|s| {
+          matches!(
+            s,
+            FusedStage::Map { .. }
+              | FusedStage::ZipWithIndex { .. }
+              | FusedStage::Scan { .. }
+              | FusedStage::Take { .. }
+              | FusedStage::Drop { .. }
+          )
+        });
+        if exact_size_known && let Some(mut cap) = known_src_len {
+          for (st, state) in stages.iter().zip(stage_states.iter()) {
+            match (st, state) {
+              (FusedStage::Drop { .. }, StageState::DropRem(rem)) => {
+                let sub = self.new_local(IrType::I64);
+                self.emit(IrInst::BinOp {
+                  dst: sub,
+                  op: IrBinOp::Sub,
+                  operand_ty: IrType::I64,
+                  lhs: cap,
+                  rhs: *rem,
+                });
+                cap = self.emit_clamp_non_neg_i64(sub);
+              }
+              (FusedStage::Take { .. }, StageState::TakeCounter(_, limit)) => {
+                cap = self.emit_min_i64(cap, *limit);
+              }
+              _ => {}
+            }
+          }
+          self.emit(IrInst::VecWithCapacity {
+            dst: out,
+            elem_ty: *elem_ir_ty,
+            cap,
+          });
+        } else {
+          self.emit(IrInst::VecNew {
+            dst: out,
+            elem_ty: *elem_ir_ty,
+          });
+        }
+        (None, Some(out))
+      }
+      FusedSink::Fold { init, .. } => {
+        let acc_ty = self.module.lower_ty(&init.ty);
+        let init_v = self.lower_expr(init);
+        let acc = if acc_ty == IrType::Unit {
+          None
+        } else {
+          let a = self.new_local(acc_ty);
+          if let Some(iv) = init_v {
+            self.emit(IrInst::Copy { dst: a, src: iv });
+          }
+          Some(a)
+        };
+        (acc, acc)
+      }
+      FusedSink::Sum { elem_ir_ty } => {
+        let acc = match *elem_ir_ty {
+          IrType::F32 => {
+            let a = self.new_local(IrType::F32);
+            self.emit(IrInst::ConstF32 { dst: a, val: 0.0 });
+            a
+          }
+          IrType::F64 => {
+            let a = self.new_local(IrType::F64);
+            self.emit(IrInst::ConstF64 { dst: a, val: 0.0 });
+            a
+          }
+          other => self.emit_int_const(other, 0),
+        };
+        (Some(acc), Some(acc))
+      }
+      FusedSink::Product { elem_ir_ty } => {
+        let acc = match *elem_ir_ty {
+          IrType::F32 => {
+            let a = self.new_local(IrType::F32);
+            self.emit(IrInst::ConstF32 { dst: a, val: 1.0 });
+            a
+          }
+          IrType::F64 => {
+            let a = self.new_local(IrType::F64);
+            self.emit(IrInst::ConstF64 { dst: a, val: 1.0 });
+            a
+          }
+          other => self.emit_int_const(other, 1),
+        };
+        (Some(acc), Some(acc))
+      }
+      FusedSink::Max { elem_ir_ty, .. } | FusedSink::Min { elem_ir_ty, .. } => {
+        let has_best = self.new_local(IrType::Bool);
+        self.emit(IrInst::ConstBool {
+          dst: has_best,
+          val: false,
+        });
+        let best = if *elem_ir_ty == IrType::Unit {
+          None
+        } else {
+          Some(self.new_local(*elem_ir_ty))
+        };
+        ord_best_state = Some((has_best, best));
+        (None, None)
+      }
+      FusedSink::Count => {
+        let acc = self.new_local(IrType::Usize);
+        self.emit(IrInst::ConstUsize { dst: acc, val: 0 });
+        (Some(acc), Some(acc))
+      }
+      FusedSink::Each { .. } | FusedSink::Eachb { .. } => (None, None),
+      FusedSink::Foldb { init, .. } => {
+        let acc = self.init_fold_until_acc(init);
+        fold_until_acc = Some(acc);
+        (None, None)
+      }
+      FusedSink::Scanb { init, elem_ir_ty, .. } => {
+        let acc_ty = self.module.lower_ty(&init.ty);
+        let init_v = self.lower_expr(init);
+        let acc = if acc_ty == IrType::Unit {
+          FoldUntilAcc::Unit
+        } else {
+          let a = self.new_local(acc_ty);
+          if let Some(iv) = init_v {
+            self.emit(IrInst::Copy { dst: a, src: iv });
+          }
+          FoldUntilAcc::Single(a)
+        };
+        fold_until_acc = Some(acc);
+        let out = self.new_local(IrType::VecPtr);
+        self.emit(IrInst::VecNew {
+          dst: out,
+          elem_ty: *elem_ir_ty,
+        });
+        (None, Some(out))
+      }
+      FusedSink::Find { opt_ty, .. } | FusedSink::FindMap { opt_ty, .. } => {
+        let opt_ir = self.module.lower_ty(opt_ty);
+        let res = self.new_local(opt_ir);
+        (None, Some(res))
+      }
+      FusedSink::Position { opt_ty, .. } => {
+        let opt_ir = self.module.lower_ty(opt_ty);
+        let res = self.new_local(opt_ir);
+        let ctr = self.new_local(IrType::Usize);
+        self.emit(IrInst::ConstUsize { dst: ctr, val: 0 });
+        pos_counter = Some(ctr);
+        (None, Some(res))
+      }
+      FusedSink::Nth { index, opt_ty } => {
+        let opt_ir = self.module.lower_ty(opt_ty);
+        let res = self.new_local(opt_ir);
+        let idx_val = self.lower_expr(index).expect("nth index");
+        let idx_ty = self.module.lower_ty(&index.ty);
+        let target = if idx_ty == IrType::Usize {
+          idx_val
+        } else {
+          let t = self.new_local(IrType::Usize);
+          self.emit(IrInst::IntCast {
+            dst: t,
+            src: idx_val,
+            from_ty: idx_ty,
+            to_ty: IrType::Usize,
+          });
+          t
+        };
+        let ctr = self.new_local(IrType::Usize);
+        self.emit(IrInst::ConstUsize { dst: ctr, val: 0 });
+        pos_counter = Some(ctr);
+        nth_target = Some(target);
+        (None, Some(res))
+      }
+      FusedSink::Any { .. } => {
+        let res = self.new_local(IrType::Bool);
+        self.emit(IrInst::ConstBool { dst: res, val: false });
+        (None, Some(res))
+      }
+      FusedSink::All { .. } => {
+        let res = self.new_local(IrType::Bool);
+        self.emit(IrInst::ConstBool { dst: res, val: true });
+        (None, Some(res))
+      }
+    };
+
+    let pushed_vec_cleanup = match (&sink, sink_res) {
+      (FusedSink::ToVec { elem_ir_ty } | FusedSink::Scanb { elem_ir_ty, .. }, Some(out_vec)) => {
+        if let Some(elem_kind) = elem_ir_ty.rc_kind() {
+          self.loop_vec_cleanups.push((out_vec, elem_kind));
+          true
+        } else {
+          false
+        }
+      }
+      _ => false,
+    };
+
+    let sink_state = FusedSinkState {
+      sink_acc,
+      sink_res,
+      fold_until_acc,
+      ord_best_state,
+      pos_counter,
+      nth_target,
+    };
+
+    // 4. Emit the fused stream into the consumer pipeline.
+    if let Some(init) = pre_init {
+      self.emit_initialized_source_loop(init, reversed, &top_frame, &sink, &sink_state, stop_bb, exit_bb);
+    } else {
+      self.emit_stream_into_consumer(source, reversed, &top_frame, &sink, &sink_state, stop_bb, exit_bb);
+    }
+
+    if pushed_vec_cleanup {
+      self.loop_vec_cleanups.pop();
+    }
+
+    // 5. `stop_bb`: reached on normal exhaustion or `Take`/`TakeWhile` stop without a sink match.
+    //    For Option-returning short-circuit sinks, initialize `Option.None` here (zero leaked None allocs!).
+    self.cur_bb = stop_bb;
+    if let FusedSink::Find { opt_ty, .. }
+    | FusedSink::FindMap { opt_ty, .. }
+    | FusedSink::Position { opt_ty, .. }
+    | FusedSink::Nth { opt_ty, .. } = &sink
+    {
+      let opt_ir = self.module.lower_ty(opt_ty);
+      let eid = match opt_ir {
+        IrType::EnumPtr(id) | IrType::EnumScalar(id) => id,
+        _ => unreachable!("option sink returns Option"),
+      };
+      let res = sink_state.sink_res.expect("option sink res");
+      self.emit(IrInst::EnumNew {
+        dst: res,
+        enum_id: eid,
+        tag: OPTION_TAG_NONE,
+        payloads: vec![],
+      });
+    }
     self.terminate(Terminator::Jump { target: exit_bb });
 
     // Create a post-loop block with strictly higher BlockId than all loop blocks so LLVM's
@@ -8004,7 +9655,7 @@ impl<'m> FnBuilder<'m> {
     self.cur_bb = final_bb;
 
     if let FusedSink::Max { opt_ty, .. } | FusedSink::Min { opt_ty, .. } = &sink
-      && let Some((has_best, best_opt)) = ord_best_state
+      && let Some((has_best, best_opt)) = sink_state.ord_best_state
     {
       let opt_ir = self.module.lower_ty(opt_ty);
       let eid = match opt_ir {
@@ -8045,7 +9696,7 @@ impl<'m> FnBuilder<'m> {
     }
 
     if matches!(sink, FusedSink::Foldb { .. })
-      && let Some(acc) = fold_until_acc
+      && let Some(acc) = sink_state.fold_until_acc
     {
       return match acc {
         FoldUntilAcc::Unit => None,
@@ -8061,7 +9712,7 @@ impl<'m> FnBuilder<'m> {
         }
       };
     }
-    if res_ir_ty == IrType::Unit { None } else { sink_res }
+    if res_ir_ty == IrType::Unit { None } else { sink_state.sink_res }
   }
 
   fn lower_converge(
@@ -8740,40 +10391,98 @@ impl<'m> FnBuilder<'m> {
   }
 }
 
-/// Returns `true` if a `Slice[T]` yielded by `SourceLoop::Windows` may escape the current
-/// loop iteration (requiring heap allocation + RC) vs `false` when it is consumed strictly
-/// in-place within the iteration (allowing a single zero-allocation stack `SliceViewAlloc`).
-fn windows_view_escapes(stages: &[FusedStage<'_>], sink: &FusedSink<'_>) -> bool {
-  for st in stages {
-    match st {
-      FusedStage::Map { param, body } | FusedStage::Collect { param, body } | FusedStage::FilterMap { param, body, .. } => {
-        // After this stage, `cur_elem` is replaced by the stage output; only check if `param` escapes.
-        return block_escapes_var(body, param);
+fn expr_has_unbounded_expand(expr: &TypedExpr) -> bool {
+  if !matches!(expr.ty, Ty::RangeFrom(_)) {
+    return false;
+  }
+  match &expr.kind {
+    TypedExprKind::Traversal(tr) => match tr {
+      TypedTraversal::FlatMap { .. } | TypedTraversal::Flatten { .. } => true,
+      TypedTraversal::Map { source, .. }
+      | TypedTraversal::Filter { source, .. }
+      | TypedTraversal::FilterMap { source, .. }
+      | TypedTraversal::StepBy { source, .. }
+      | TypedTraversal::ZipWithIndex { source }
+      | TypedTraversal::Collect { source, .. }
+      | TypedTraversal::CollectIdentity { source }
+      | TypedTraversal::Drop { source, .. }
+      | TypedTraversal::SkipWhile { source, .. }
+      | TypedTraversal::Scan { source, .. } => expr_has_unbounded_expand(source),
+      TypedTraversal::Chain { first, second } | TypedTraversal::Zip { first, second } => {
+        expr_has_unbounded_expand(first) || expr_has_unbounded_expand(second)
       }
-      FusedStage::Filter { param, pred } | FusedStage::TakeWhile { param, pred } | FusedStage::SkipWhile { param, pred } => {
-        if block_escapes_var(pred, param) {
+      _ => false,
+    },
+    _ => false,
+  }
+}
+
+fn source_elem_ty_ref(ty: &Ty) -> &Ty {
+  match ty {
+    Ty::Vec(t)
+    | Ty::Slice(t)
+    | Ty::Array(t, _)
+    | Ty::Range(t)
+    | Ty::RangeFrom(t)
+    | Ty::Deque(t)
+    | Ty::Set(t)
+    | Ty::NonEmpty(t)
+    | Ty::Heap(t)
+    | Ty::Grid(t) => t,
+    other => panic!("`flatten` source element type must be iterable, found `{other}`"),
+  }
+}
+
+/// Returns `true` if a `Slice[T]` yielded by `SourceLoop::Windows` / `SourceLoop::Chunks` may
+/// escape the current loop iteration (requiring heap allocation + RC) vs `false` when it is
+/// consumed strictly in-place within the iteration (allowing zero-allocation `SliceViewAlloc`).
+fn frames_escape_view(frames: &[ConsumerFrame<'_>], sink: &FusedSink<'_>) -> bool {
+  for frame in frames {
+    for st in frame.stages {
+      match st {
+        FusedStage::Map { param, body }
+        | FusedStage::Collect { param, body }
+        | FusedStage::FilterMap { param, body, .. }
+        | FusedStage::FlatMap { param, body } => {
+          // After this stage, `cur_elem` is replaced by the stage output; only check if `param` escapes.
+          return block_escapes_var(body, param);
+        }
+        FusedStage::Flatten { .. } => {
+          // `flatten` reads elements from the Slice synchronously within the current iteration.
+          return false;
+        }
+        FusedStage::Filter { param, pred }
+        | FusedStage::TakeWhile { param, pred }
+        | FusedStage::SkipWhile { param, pred } => {
+          if block_escapes_var(pred, param) {
+            return true;
+          }
+          // `cur_elem` (still the window/chunk Slice) continues to the next stage/sink.
+        }
+        FusedStage::Take { .. } | FusedStage::Drop { .. } | FusedStage::StepBy { .. } => {
+          // Passes `cur_elem` unchanged to the next stage/sink.
+        }
+        FusedStage::ZipWithIndex { .. } | FusedStage::ZipPull { .. } | FusedStage::Scan { .. } => {
           return true;
         }
-        // `cur_elem` (still the window Slice) continues to the next stage/sink.
-      }
-      FusedStage::Take { .. } | FusedStage::Drop { .. } => {
-        // Passes `cur_elem` unchanged to the next stage/sink.
-      }
-      FusedStage::ZipWithIndex { .. } | FusedStage::Scan { .. } => {
-        return true;
       }
     }
   }
 
   match sink {
     FusedSink::Count => false,
-    FusedSink::Any { elem_param, pred } | FusedSink::All { elem_param, pred } => block_escapes_var(pred, elem_param),
-    FusedSink::Each { elem_param, body } | FusedSink::Eachb { elem_param, body } => block_escapes_var(body, elem_param),
+    FusedSink::Any { elem_param, pred }
+    | FusedSink::All { elem_param, pred }
+    | FusedSink::Position { elem_param, pred, .. } => block_escapes_var(pred, elem_param),
+    FusedSink::Each { elem_param, body }
+    | FusedSink::Eachb { elem_param, body }
+    | FusedSink::FindMap { elem_param, body, .. } => block_escapes_var(body, elem_param),
     FusedSink::Fold { elem_param, body, .. }
     | FusedSink::Foldb { elem_param, body, .. }
     | FusedSink::Scanb { elem_param, body, .. } => block_escapes_var(body, elem_param),
     FusedSink::ToVec { .. }
     | FusedSink::Find { .. }
+    | FusedSink::Nth { .. }
     | FusedSink::Max { .. }
     | FusedSink::Min { .. }
     | FusedSink::Sum { .. }
@@ -8872,6 +10581,7 @@ fn expr_escapes_var(expr: &TypedExpr, name: &str) -> bool {
       };
       match trav {
         TypedTraversal::CollectIdentity { source }
+        | TypedTraversal::Flatten { source }
         | TypedTraversal::ZipWithIndex { source }
         | TypedTraversal::Rev { source }
         | TypedTraversal::Sum { source }
@@ -8879,9 +10589,14 @@ fn expr_escapes_var(expr: &TypedExpr, name: &str) -> bool {
         | TypedTraversal::Count { source }
         | TypedTraversal::StringBytes { source }
         | TypedTraversal::StringChars { source } => src_esc(source),
+        TypedTraversal::Chain { first, second } | TypedTraversal::Zip { first, second } => {
+          src_esc(first) || src_esc(second)
+        }
         TypedTraversal::Collect { source, body }
         | TypedTraversal::Map { source, body }
         | TypedTraversal::FilterMap { source, body }
+        | TypedTraversal::FlatMap { source, body }
+        | TypedTraversal::FindMap { source, body }
         | TypedTraversal::Each { source, body }
         | TypedTraversal::Eachb { source, body }
         | TypedTraversal::Max { source, cmp: body }
@@ -8890,6 +10605,7 @@ fn expr_escapes_var(expr: &TypedExpr, name: &str) -> bool {
         | TypedTraversal::TakeWhile { source, pred }
         | TypedTraversal::SkipWhile { source, pred }
         | TypedTraversal::Find { source, pred }
+        | TypedTraversal::Position { source, pred }
         | TypedTraversal::Any { source, pred }
         | TypedTraversal::All { source, pred } => src_esc(source) || lambda_escapes_var(pred, name),
         TypedTraversal::Fold { source, init, body }
@@ -8900,7 +10616,10 @@ fn expr_escapes_var(expr: &TypedExpr, name: &str) -> bool {
         }
         TypedTraversal::Take { source, count }
         | TypedTraversal::Drop { source, count }
-        | TypedTraversal::Windows { source, size: count } => src_esc(source) || expr_escapes_var(count, name),
+        | TypedTraversal::StepBy { source, step: count }
+        | TypedTraversal::Nth { source, index: count }
+        | TypedTraversal::Windows { source, size: count }
+        | TypedTraversal::Chunks { source, size: count } => src_esc(source) || expr_escapes_var(count, name),
         TypedTraversal::Converge { init, max_steps, body } => {
           expr_escapes_var(init, name) || expr_escapes_var(max_steps, name) || lambda_escapes_var(body, name)
         }
