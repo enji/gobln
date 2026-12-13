@@ -46,8 +46,10 @@ pub(crate) struct TypeChecker<'a> {
   pub(crate) type_names: HashMap<String, TypeSymbol>,
   /// Overload sets keyed by user-facing function name, distinguished by first parameter type.
   pub(crate) fn_overloads: HashMap<String, Vec<FnId>>,
-  /// Type-qualified disambiguation table: `(TypeName, fn_name) -> FnId` (e.g. `Vec3.scale`).
+  /// Type-qualified disambiguation table: `(TypeName, fn_name) -> FnId` (e.g. `Vec3.scale`, `BitSet.new`).
   pub(crate) qualified_type_fns: HashMap<(String, String), FnId>,
+  /// Type-qualified generic disambiguation table: `(TypeName, fn_name) -> (mod_path, FnDecl)` (e.g. `PriorityQueue.new`).
+  pub(crate) qualified_generic_type_fns: HashMap<(String, String), (String, FnDecl)>,
   /// Maps base nominal type/enum name (e.g. `"Vec3"`, `"Pair"`) to its defining external module path (e.g. `"math.vec3"`).
   pub(crate) type_defining_module: HashMap<String, String>,
   /// Public non-generic functions per external user module: `mod_path -> fn_name -> Vec<FnId>`.
@@ -116,7 +118,6 @@ const RESERVED_TYPES: &[&str] = &[
   "Id",
   "Grid",
   "NonEmpty",
-  "BitSet",
   "Range",
   "RangeFrom",
   "RawPtr",
@@ -143,6 +144,7 @@ impl<'a> TypeChecker<'a> {
       type_names: HashMap::new(),
       fn_overloads: HashMap::new(),
       qualified_type_fns: HashMap::new(),
+      qualified_generic_type_fns: HashMap::new(),
       type_defining_module: HashMap::new(),
       module_pub_fns: HashMap::new(),
       module_all_fns: HashMap::new(),
@@ -400,7 +402,24 @@ impl<'a> TypeChecker<'a> {
             if loaded_std_modules.insert(std_mod.path)
               && let Ok(parsed) = parse_stdlib_source(std_mod.file_name, std_mod.source)
             {
-              std_items.extend(parsed.items);
+              let sel: HashSet<&str> = items.iter().map(String::as_str).collect();
+              for it in parsed.items {
+                match it {
+                  Item::Type(t) => {
+                    self.type_defining_module.insert(t.name.clone(), std_mod.path.to_string());
+                    std_items.push(Item::Type(t));
+                  }
+                  Item::Enum(e) => {
+                    self.type_defining_module.insert(e.name.clone(), std_mod.path.to_string());
+                    std_items.push(Item::Enum(e));
+                  }
+                  Item::Fn(f) if f.is_pub || f.name.starts_with('_') => {
+                    let selected = sel.contains(f.name.as_str());
+                    local_module_fns.push((std_mod.path.to_string(), f, selected));
+                  }
+                  other => std_items.push(other),
+                }
+              }
             }
           } else {
             self.diagnostics.push(self.diag(
@@ -441,7 +460,23 @@ impl<'a> TypeChecker<'a> {
               if loaded_std_modules.insert(std_mod.path)
                 && let Ok(parsed) = parse_stdlib_source(std_mod.file_name, std_mod.source)
               {
-                std_items.extend(parsed.items);
+                for it in parsed.items {
+                  match it {
+                    Item::Type(t) => {
+                      self.type_defining_module.insert(t.name.clone(), std_mod.path.to_string());
+                      std_items.push(Item::Type(t));
+                    }
+                    Item::Enum(e) => {
+                      self.type_defining_module.insert(e.name.clone(), std_mod.path.to_string());
+                      std_items.push(Item::Enum(e));
+                    }
+                    Item::Fn(f) if f.is_pub || f.name.starts_with('_') => {
+                      let selected = f.name == *target;
+                      local_module_fns.push((std_mod.path.to_string(), f, selected));
+                    }
+                    other => std_items.push(other),
+                  }
+                }
               }
             } else {
               self.diagnostics.push(self.diag(
@@ -464,7 +499,22 @@ impl<'a> TypeChecker<'a> {
               if loaded_std_modules.insert(std_mod.path)
                 && let Ok(parsed) = parse_stdlib_source(std_mod.file_name, std_mod.source)
               {
-                std_items.extend(parsed.items);
+                for it in parsed.items {
+                  match it {
+                    Item::Type(t) => {
+                      self.type_defining_module.insert(t.name.clone(), std_mod.path.to_string());
+                      std_items.push(Item::Type(t));
+                    }
+                    Item::Enum(e) => {
+                      self.type_defining_module.insert(e.name.clone(), std_mod.path.to_string());
+                      std_items.push(Item::Enum(e));
+                    }
+                    Item::Fn(f) if f.is_pub || f.name.starts_with('_') => {
+                      local_module_fns.push((std_mod.path.to_string(), f, false));
+                    }
+                    other => std_items.push(other),
+                  }
+                }
               }
             } else {
               self.diagnostics.push(self.diag(
@@ -906,44 +956,14 @@ impl<'a> TypeChecker<'a> {
           if !self.generic_fn_decls.contains_key(&lf.name) && !self.fn_overloads.contains_key(&lf.name) {
             self.generic_fn_decls.insert(lf.name.clone(), lf.clone());
           }
-          self
-            .module_all_generic_fns
-            .entry(mod_path.clone())
-            .or_default()
-            .entry(lf.name.clone())
-            .or_default()
-            .push(lf.clone());
-          if lf.is_pub {
-            self
-              .module_pub_generic_fns
-              .entry(mod_path.clone())
-              .or_default()
-              .entry(lf.name.clone())
-              .or_default()
-              .push(lf.clone());
-          }
+          self.record_generic_module_fn_export(mod_path, lf);
         }
       } else if lf.type_params.is_empty() {
         if let Some(id) = self.register_module_fn_sig(mod_path, lf) {
           user_fns_to_check.push((lf.clone(), id, Some(mod_path.clone())));
         }
       } else {
-        self
-          .module_all_generic_fns
-          .entry(mod_path.clone())
-          .or_default()
-          .entry(lf.name.clone())
-          .or_default()
-          .push(lf.clone());
-        if lf.is_pub {
-          self
-            .module_pub_generic_fns
-            .entry(mod_path.clone())
-            .or_default()
-            .entry(lf.name.clone())
-            .or_default()
-            .push(lf.clone());
-        }
+        self.record_generic_module_fn_export(mod_path, lf);
       }
     }
 
@@ -1306,6 +1326,12 @@ impl<'a> TypeChecker<'a> {
       } else if let Some((_, Ty::Enum(eid))) = params.first() {
         let ename = self.enums[eid.0].name.clone();
         self.qualified_type_fns.entry((ename, f.name.clone())).or_insert(id);
+      } else if let Ty::Struct(sid) = &ret {
+        let tname = self.structs[sid.0].name.clone();
+        self.qualified_type_fns.entry((tname, f.name.clone())).or_insert(id);
+      } else if let Ty::Enum(eid) = &ret {
+        let ename = self.enums[eid.0].name.clone();
+        self.qualified_type_fns.entry((ename, f.name.clone())).or_insert(id);
       }
     }
     self.fn_sigs.push(FnSig {
@@ -1319,6 +1345,44 @@ impl<'a> TypeChecker<'a> {
     self.record_module_fn_export(mod_path, f, id);
     self.ast_path.pop();
     Some(id)
+  }
+
+  /// Records a generic function from a module into its module export tables and
+  /// registers `(TypeName, fn_name)` for `pub fn` items (e.g., `PriorityQueue.new`, `PriorityQueue.push`).
+  fn record_generic_module_fn_export(&mut self, mod_path: &str, f: &FnDecl) {
+    self
+      .module_all_generic_fns
+      .entry(mod_path.to_string())
+      .or_default()
+      .entry(f.name.clone())
+      .or_default()
+      .push(f.clone());
+    if f.is_pub {
+      self
+        .module_pub_generic_fns
+        .entry(mod_path.to_string())
+        .or_default()
+        .entry(f.name.clone())
+        .or_default()
+        .push(f.clone());
+      let owner_type = f
+        .params
+        .first()
+        .and_then(|p| match &p.ty.kind {
+          TypeExprKind::Named { name, .. } => Some(name.clone()),
+          _ => None,
+        })
+        .or_else(|| match &f.ret_type.kind {
+          TypeExprKind::Named { name, .. } => Some(name.clone()),
+          _ => None,
+        });
+      if let Some(tname) = owner_type {
+        self
+          .qualified_generic_type_fns
+          .entry((tname, f.name.clone()))
+          .or_insert_with(|| (mod_path.to_string(), f.clone()));
+      }
+    }
   }
 
   pub(crate) fn resolve_type_expr(&mut self, te: &TypeExpr) -> Ty {
@@ -1363,16 +1427,6 @@ impl<'a> TypeChecker<'a> {
           "Grid" => self.resolve_unary_generic("Grid", args, te.span, |t| Ty::Grid(Box::new(t))),
           "NonEmpty" => self.resolve_unary_generic("NonEmpty", args, te.span, |t| Ty::NonEmpty(Box::new(t))),
           "Range" => self.resolve_unary_generic("Range", args, te.span, |t| Ty::Range(Box::new(t))),
-          "BitSet" => {
-            if !args.is_empty() {
-              self.diagnostics.push(self.diag(
-                E0206_ARITY_MISMATCH,
-                format!("`BitSet` takes 0 type arguments, found {}", args.len()),
-                te.span,
-              ));
-            }
-            Ty::BitSet
-          }
           "RawPtr" => {
             if !args.is_empty() {
               self.diagnostics.push(self.diag(
@@ -2891,7 +2945,15 @@ impl<'a> TypeChecker<'a> {
       return res;
     }
 
-    // 4. Generic user function instantiation (`fn foo[T: Eq + Show](...)`)
+    // 4. Generic user & stdlib function instantiation (`fn foo[T: Eq + Show](...)`, `PriorityQueue.new[T]()`)
+    if let Some((type_part, func_part)) = fn_name.rsplit_once('.')
+      && let Some((mod_path, gdecl)) = self
+        .qualified_generic_type_fns
+        .get(&(type_part.to_string(), func_part.to_string()))
+        .cloned()
+    {
+      return self.check_generic_fn_call_in_module(&gdecl, Some(&mod_path), type_args, args, expected, span);
+    }
     if let Some((mod_part, func_part)) = fn_name.rsplit_once('.')
       && let Some(gdecls) = self
         .module_pub_generic_fns
@@ -3124,7 +3186,7 @@ impl<'a> TypeChecker<'a> {
     owner_mod: Option<&str>,
     type_args: &[TypeExpr],
     args: &[Expr],
-    _expected: Option<&Ty>,
+    expected: Option<&Ty>,
     span: Span,
   ) -> TypedExpr {
     if !self.check_arity(&gdecl.name, args, gdecl.params.len(), span) {
@@ -3213,6 +3275,24 @@ impl<'a> TypeChecker<'a> {
         );
       }
       typed_args.push(ta);
+    }
+
+    // Infer any remaining unbound type parameters from the expected return type (e.g. `let pq: PriorityQueue[i64] = PriorityQueue.new();`).
+    if let Some(exp_ty) = expected
+      && gdecl.type_params.iter().any(|gp| !subst.contains_key(&gp.name))
+    {
+      let prev_tp = self.current_type_params.clone();
+      for gp in &gdecl.type_params {
+        self.current_type_params.insert(gp.name.clone(), Ty::TypeParam(gp.name.clone()));
+      }
+      let ret_template = self.resolve_type_expr(&gdecl.ret_type);
+      self.current_type_params = prev_tp;
+      let mut inferred_ret = HashMap::new();
+      let exp_resolved = self.resolve_ty(exp_ty);
+      infer_type_params(&ret_template, &exp_resolved, &self.structs, &self.enums, &mut inferred_ret);
+      for (k, v) in inferred_ret {
+        subst.entry(k).or_insert(v);
+      }
     }
 
     // Verify all type parameters resolved and satisfy their trait bounds.
@@ -3785,8 +3865,42 @@ impl<'a> TypeChecker<'a> {
         if !self.check_arity("is_empty", args, 1, span) {
           return Some(self.err_expr(span));
         }
-        let xs = self.check_expr(&args[0], None);
-        let len_expr = self.build_len_expr(xs, span);
+        let diag_snap = self.diagnostics.len();
+        let tv_snap = self.ty_vars.len();
+        let probe = self.check_expr(&args[0], None);
+        let probe_ty = self.resolve_ty(&probe.ty);
+        let use_adl_len = !is_builtin_len_ty(&probe_ty) && self.has_user_or_adl_fn_for("len", &probe_ty);
+        if use_adl_len {
+          self.diagnostics.truncate(diag_snap);
+          self.ty_vars.truncate(tv_snap);
+          let len_call = Expr {
+            kind: ExprKind::Call {
+              callee: Box::new(Expr {
+                kind: ExprKind::Var("len".to_string()),
+                span,
+              }),
+              type_args: vec![],
+              args: vec![args[0].clone()],
+              arg_labels: vec![None],
+            },
+            span,
+          };
+          let len_expr = self.check_expr(&len_call, Some(&Ty::Usize));
+          return Some(TypedExpr {
+            kind: TypedExprKind::Binary {
+              op: BinaryOp::Eq,
+              lhs: Box::new(len_expr),
+              rhs: Box::new(TypedExpr {
+                kind: TypedExprKind::IntLit(0),
+                ty: Ty::Usize,
+                span,
+              }),
+            },
+            ty: Ty::Bool,
+            span,
+          });
+        }
+        let len_expr = self.build_len_expr(probe, span);
         Some(TypedExpr {
           kind: TypedExprKind::Binary {
             op: BinaryOp::Eq,
@@ -5599,6 +5713,116 @@ impl<'a> TypeChecker<'a> {
     }
   }
 
+  #[inline(never)]
+  fn check_map_update_intrinsic(&mut self, args: &[Expr], expected: Option<&Ty>, span: Span) -> TypedExpr {
+    if !self.check_arity("Map.update", args, 4, span) {
+      return self.err_expr(span);
+    }
+    let m = self.check_expr(&args[0], expected);
+    let m_ty = self.resolve_ty(&m.ty);
+    if let Ty::Map(kty, vty) = m_ty {
+      let was_kvar = matches!(kty.as_ref(), Ty::Var(_));
+      let exp_k = if matches!(kty.as_ref(), Ty::Unknown | Ty::Var(_)) { None } else { Some(kty.as_ref()) };
+      let exp_v = if matches!(vty.as_ref(), Ty::Unknown | Ty::Var(_)) { None } else { Some(vty.as_ref()) };
+      let k = self.check_expr(&args[1], exp_k);
+      let def = self.check_expr(&args[2], exp_v);
+      self.expect_ty_match(&kty, &k.ty, k.span, "`Map.update` key");
+      self.expect_ty_match(&vty, &def.ty, def.span, "`Map.update` default value");
+      let rk = self.resolve_ty(&kty);
+      let rv = self.resolve_ty(&vty);
+      if was_kvar && !matches!(rk, Ty::Var(_)) {
+        self.require_trait(&rk, "Eq", span, "`Map` key");
+        self.require_trait(&rk, "Hash", span, "`Map` key");
+      }
+      self.ensure_float_map_trait_impls(&rk, span);
+      let Some(body) = self.resolve_traversal_callback(
+        args,
+        3,
+        vec![rv.clone()],
+        Some(&rv),
+        false,
+        "Map.update",
+        span,
+      ) else {
+        return self.err_expr(span);
+      };
+      self.expect_ty_match(&rv, &body.body.ty, body.body.span, "`Map.update` callback return value");
+      TypedExpr {
+        kind: TypedExprKind::MapUpdate {
+          map: Box::new(m),
+          key: Box::new(k),
+          default: Box::new(def),
+          body: Box::new(body),
+        },
+        ty: Ty::Map(Box::new(rk), Box::new(rv)),
+        span,
+      }
+    } else {
+      self.diagnostics.push(self.diag(
+        E0202_TYPE_MISMATCH,
+        format!("`Map.update` expects `Map[K, V]`, found `{}`", self.ty_str(&m.ty)),
+        span,
+      ));
+      self.err_expr(span)
+    }
+  }
+
+  #[inline(never)]
+  fn check_set_algebra_intrinsic(
+    &mut self,
+    name: &str,
+    args: &[Expr],
+    expected: Option<&Ty>,
+    span: Span,
+  ) -> TypedExpr {
+    if !self.check_arity(name, args, 2, span) {
+      return self.err_expr(span);
+    }
+    let a = self.check_expr(&args[0], expected);
+    let a_ty = self.resolve_ty(&a.ty);
+    if let Ty::Set(elem_a) = a_ty {
+      let exp_b = Ty::Set(elem_a.clone());
+      let b = self.check_expr(&args[1], Some(&exp_b));
+      let b_ty = self.resolve_ty(&b.ty);
+      if let Ty::Set(elem_b) = b_ty {
+        self.expect_ty_match(&elem_a, &elem_b, b.span, name);
+        let re = self.resolve_ty(&elem_a);
+        if !matches!(re, Ty::Var(_) | Ty::Error | Ty::Unknown) {
+          self.require_trait(&re, "Eq", span, "`Set` element");
+          self.require_trait(&re, "Hash", span, "`Set` element");
+          self.ensure_float_map_trait_impls(&re, span);
+        }
+        let op = match name {
+          "Set.union" => IntrinsicOp::SetUnion,
+          "Set.intersection" => IntrinsicOp::SetIntersection,
+          _ => IntrinsicOp::SetDifference,
+        };
+        TypedExpr {
+          kind: TypedExprKind::IntrinsicCall {
+            op,
+            args: vec![a, b],
+          },
+          ty: Ty::Set(Box::new(re)),
+          span,
+        }
+      } else {
+        self.diagnostics.push(self.diag(
+          E0202_TYPE_MISMATCH,
+          format!("`{name}` second argument expects `Set[T]`, found `{}`", self.ty_str(&b.ty)),
+          b.span,
+        ));
+        self.err_expr(span)
+      }
+    } else {
+      self.diagnostics.push(self.diag(
+        E0202_TYPE_MISMATCH,
+        format!("`{name}` expects `Set[T]`, found `{}`", self.ty_str(&a.ty)),
+        a.span,
+      ));
+      self.err_expr(span)
+    }
+  }
+
   fn try_check_intrinsic(
     &mut self,
     name: &str,
@@ -6611,6 +6835,7 @@ impl<'a> TypeChecker<'a> {
           ))
         }
       }
+      "Map.update" => Some(self.check_map_update_intrinsic(args, expected, span)),
 
       // ===== Set[T] (Deterministic Fixed-Seed Flat Hash) =====
       "Set.new" => {
@@ -6748,6 +6973,9 @@ impl<'a> TypeChecker<'a> {
             format!("`Set.to_vec` expects `Set[T]`, found `{}`", self.ty_str(&s.ty)),
           ))
         }
+      }
+      "Set.union" | "Set.intersection" | "Set.difference" => {
+        Some(self.check_set_algebra_intrinsic(name, args, expected, span))
       }
 
       // ===== SortedMap[K, V] =====
@@ -7392,67 +7620,6 @@ impl<'a> TypeChecker<'a> {
         }
       }
 
-      // ===== BitSet =====
-      "BitSet.new" => {
-        if !self.check_arity(name, args, 0, span) {
-          return Some(self.err_expr(span));
-        }
-        Some(TypedExpr {
-          kind: TypedExprKind::IntrinsicCall {
-            op: IntrinsicOp::BitSetNew,
-            args: vec![],
-          },
-          ty: Ty::BitSet,
-          span,
-        })
-      }
-      "BitSet.insert" | "BitSet.remove" => {
-        if !self.check_arity(name, args, 2, span) {
-          return Some(self.err_expr(span));
-        }
-        let bs = self.check_expr(&args[0], Some(&Ty::BitSet));
-        let bit = self.check_expr(&args[1], Some(&Ty::I64));
-        self.expect_ty_match(&Ty::BitSet, &bs.ty, bs.span, name);
-        self.expect_ty_match(&Ty::I64, &bit.ty, bit.span, name);
-        let op = if name == "BitSet.insert" { IntrinsicOp::BitSetInsert } else { IntrinsicOp::BitSetRemove };
-        Some(TypedExpr {
-          kind: TypedExprKind::IntrinsicCall { op, args: vec![bs, bit] },
-          ty: Ty::BitSet,
-          span,
-        })
-      }
-      "BitSet.contains" => {
-        if !self.check_arity(name, args, 2, span) {
-          return Some(self.err_expr(span));
-        }
-        let bs = self.check_expr(&args[0], Some(&Ty::BitSet));
-        let bit = self.check_expr(&args[1], Some(&Ty::I64));
-        self.expect_ty_match(&Ty::BitSet, &bs.ty, bs.span, name);
-        self.expect_ty_match(&Ty::I64, &bit.ty, bit.span, name);
-        Some(TypedExpr {
-          kind: TypedExprKind::IntrinsicCall {
-            op: IntrinsicOp::BitSetContains,
-            args: vec![bs, bit],
-          },
-          ty: Ty::Bool,
-          span,
-        })
-      }
-      "BitSet.len" => {
-        if !self.check_arity(name, args, 1, span) {
-          return Some(self.err_expr(span));
-        }
-        let bs = self.check_expr(&args[0], Some(&Ty::BitSet));
-        self.expect_ty_match(&Ty::BitSet, &bs.ty, bs.span, name);
-        Some(TypedExpr {
-          kind: TypedExprKind::IntrinsicCall {
-            op: IntrinsicOp::BitSetLen,
-            args: vec![bs],
-          },
-          ty: Ty::Usize,
-          span,
-        })
-      }
       _ => None,
     }
   }
@@ -10247,15 +10414,12 @@ fn builtin_defining_module(ty: &Ty) -> Option<&'static str> {
   match ty {
     Ty::Vec(_) => Some("std.vec"),
     Ty::Slice(_) => Some("std.slice"),
-    Ty::Map(_, _) => Some("std.map"),
-    Ty::Set(_) => Some("std.set"),
+    Ty::Map(_, _) | Ty::Set(_) | Ty::Arena(_) => Some("std.collections"),
     Ty::SortedMap(_, _) => Some("std.sorted_map"),
     Ty::Deque(_) => Some("std.deque"),
     Ty::Heap(_) => Some("std.heap"),
-    Ty::BitSet => Some("std.bitset"),
     Ty::Grid(_) => Some("std.grid"),
     Ty::NonEmpty(_) => Some("std.nonempty"),
-    Ty::Arena(_) => Some("std.collections"),
     Ty::String => Some("std.string"),
     Ty::Array(_, _) => Some("std.array"),
     Ty::Option(_) | Ty::Result(_, _) => Some("std.error"),
@@ -10287,10 +10451,16 @@ fn builtin_adl_target(ty: &Ty, fn_name: &str) -> Option<(&'static str, &'static 
     )
     .then_some(("std.vec", "Vec")),
     Ty::Slice(_) => matches!(fn_name, "get" | "slice" | "to_vec").then_some(("std.slice", "Slice")),
-    Ty::Map(_, _) => {
-      matches!(fn_name, "insert" | "get" | "contains" | "remove" | "keys" | "values").then_some(("std.map", "Map"))
-    }
-    Ty::Set(_) => matches!(fn_name, "insert" | "remove" | "contains" | "to_vec").then_some(("std.set", "Set")),
+    Ty::Map(_, _) => matches!(
+      fn_name,
+      "insert" | "get" | "contains" | "remove" | "keys" | "values" | "update"
+    )
+    .then_some(("std.collections", "Map")),
+    Ty::Set(_) => matches!(
+      fn_name,
+      "insert" | "remove" | "contains" | "to_vec" | "union" | "intersection" | "difference"
+    )
+    .then_some(("std.collections", "Set")),
     Ty::SortedMap(_, _) => {
       matches!(fn_name, "insert" | "get" | "min_key" | "keys").then_some(("std.sorted_map", "SortedMap"))
     }
@@ -10298,7 +10468,6 @@ fn builtin_adl_target(ty: &Ty, fn_name: &str) -> Option<(&'static str, &'static 
       matches!(fn_name, "push_back" | "push_front" | "pop_front" | "pop_back" | "get").then_some(("std.deque", "Deque"))
     }
     Ty::Heap(_) => matches!(fn_name, "push" | "peek" | "pop").then_some(("std.heap", "Heap")),
-    Ty::BitSet => matches!(fn_name, "insert" | "remove" | "contains").then_some(("std.bitset", "BitSet")),
     Ty::Grid(_) => matches!(fn_name, "rows" | "cols" | "get" | "set").then_some(("std.grid", "Grid")),
     Ty::NonEmpty(_) => matches!(fn_name, "head" | "push" | "get").then_some(("std.nonempty", "NonEmpty")),
     Ty::Arena(_) => matches!(fn_name, "alloc" | "get" | "set").then_some(("std.collections", "Arena")),

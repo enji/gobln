@@ -68,12 +68,12 @@ enum Command derive(Eq, Show) {
 | :--- | :--- | :--- |
 | **Stack / inline value types** | `type` tuples, `Array[T, N]` | Zero heap allocation, SIMD-friendly, static bounds check elision where proven |
 | **Heap contiguous / views (FBIP)** | `Vec[T]`, `Slice[T]`, `String`, `Deque[T]` | Contiguous buffers; in-place update when `rc == 1`. `Slice[T]` is an RC-backed immutable view `(rc_header, backing_vec, data_ptr, len)` sharing `Vec` storage and triggering CoW on original `Vec` mutation. `String` is UTF-8 with lazy fused `String.bytes` and `String.chars` sources |
-| **Deterministic flat hash (FBIP)** | `Map[K, V]`, `Set[T]` | Fixed-seed flat hash / IndexMap layout; `O(1)` lookup with deterministic contiguous iteration |
-| **Ordered collections (FBIP)** | `SortedMap[K, V]`, `Heap[T]` | `O(log N)` ordered lookup and priority queue |
+| **Deterministic flat hash (FBIP)** | `Map[K, V]`, `Set[T]` | Fixed-seed flat hash / IndexMap layout (`std.collections`, re-exported in Prelude); `O(1)` lookup, `Map.update`, `Set.union`/`intersection`/`difference` |
+| **Ordered collections (FBIP)** | `SortedMap[K, V]`, `PriorityQueue[T]`, `Heap[T]` | `O(log N)` ordered lookup, pure-Gobln max-heap `PriorityQueue[T]` (`Vec[T]`-backed FBIP), and min-heap `Heap[T]` |
 | **Domain wrappers** | `Arena[T]` + `Id[T]` | Typed index arena for graphs and cyclic structures without GC |
 | | `Grid[T]` | Rectangular 2D flat grid |
 | | `NonEmpty[T]` | Non-empty sequence guarantee |
-| | `BitSet` | Dense bitset for integer sets and sieves |
+| | `BitSet` | Fixed-length dense `Vec[u64]`-backed bitset (`std.collections`) with zero-masked trailing bits and FBIP word updates |
 
 **Disallowed Rust/pointer concepts in source types:** `Box`, `Rc`, `Arc`, `Cell`, `RefCell`, `Mutex`, `&[T]`, `&str`, `Cow`, `LinkedList`, randomized-seed `HashMap`, and raw pointers.
 
@@ -125,7 +125,7 @@ When resolving an unqualified call `f(arg0, ...)` or desugared pipeline stage `a
    - Only when **no** candidate in the lexical scope unifies with `arg0`'s inferred type does the checker fall back to Controlled First-Argument ADL.
 2. **Single-Module Target Lookup (`arg0`'s Defining Module):**
    - Trigger ADL **only** when `arg0` has a concrete nominal type constructor:
-     - Built-in nominal types map to their defining stdlib module (`Vec[T]` -> `std.vec`, `Slice[T]` -> `std.slice`, `Map[K, V]` -> `std.map`, `Set[T]` -> `std.set`, `SortedMap[K, V]` -> `std.sorted_map`, `Deque[T]` -> `std.deque`, `Heap[T]` -> `std.heap`, `BitSet` -> `std.bitset`, `Grid[T]` -> `std.grid`, `NonEmpty[T]` -> `std.nonempty`, `Arena[T]` -> `std.collections`, `String` -> `std.string`, `Array[T, N]` -> `std.array`, `Option[T]`/`Result[T, E]` -> `std.error`), matching only receiver operations whose first parameter is that type (never constructors such as `new`, `repeat`, `with_capacity`, or `from_array`).
+     - Built-in and `std.collections` nominal types map to their defining stdlib module (`Vec[T]` -> `std.vec`, `Slice[T]` -> `std.slice`, `Map[K, V]` / `Set[T]` / `PriorityQueue[T]` / `BitSet` / `Arena[T]` -> `std.collections`, `SortedMap[K, V]` -> `std.sorted_map`, `Deque[T]` -> `std.deque`, `Heap[T]` -> `std.heap`, `Grid[T]` -> `std.grid`, `NonEmpty[T]` -> `std.nonempty`, `String` -> `std.string`, `Array[T, N]` -> `std.array`, `Option[T]`/`Result[T, E]` -> `std.error`), matching only receiver operations whose first parameter is that type (never constructors such as `new`, `ones`, `repeat`, `with_capacity`, or `from_array`).
      - User-defined nominal `type` records and `enum` sum types map to their declaring module (e.g., `math.vec3` for `math.vec3.Vec3`), even when only the type was imported or received as a parameter.
    - Search **only** that single defining module's `pub fn` items named `f` whose first parameter unifies with `arg0`. Private `fn` helpers in `arg0`'s defining module are never exposed via ADL outside that module.
 3. **Strict Non-Triggers:**

@@ -163,6 +163,7 @@ impl<'a> LlvmEmitter<'a> {
     for f in &self.ir.functions {
       self.emit_function(f);
     }
+    self.emit_struct_drop_helpers();
     for &(fid, retain) in &self.thunks.clone() {
       self.emit_thunk(fid, retain);
     }
@@ -2429,8 +2430,14 @@ declare i64 @llvm.ssub.sat.i64(i64, i64)
           return; // Stack-promoted SROA object needs zero RC ops!
         }
         let p = self.load_local(ir_fn, *ptr);
-        let k = rc_kind_code(*kind);
-        let _ = writeln!(self.out, "  call void @gob_rc_dec(ptr {p}, i32 {k})");
+        if let IrType::StructPtr(sid) = ir_fn.locals[ptr.0 as usize]
+          && self.struct_has_rc_fields(sid)
+        {
+          let _ = writeln!(self.out, "  call void @__gob_drop_struct_{}(ptr {p})", sid.0);
+        } else {
+          let k = rc_kind_code(*kind);
+          let _ = writeln!(self.out, "  call void @gob_rc_dec(ptr {p}, i32 {k})");
+        }
       }
       IrInst::RcIsUnique { dst, ptr } => {
         let p = self.load_local(ir_fn, *ptr);
@@ -3282,6 +3289,61 @@ declare i64 @llvm.ssub.sat.i64(i64, i64)
     }
   }
 
+  fn struct_has_rc_fields(&self, sid: StructId) -> bool {
+    self
+      .ir
+      .structs
+      .get(sid.0 as usize)
+      .is_some_and(|s| s.fields.iter().any(|f| f.ty.is_heap_rc()))
+  }
+
+  fn emit_struct_drop_helpers(&mut self) {
+    for sid_idx in 0..self.ir.structs.len() {
+      let sid = StructId(sid_idx as u32);
+      if !self.struct_has_rc_fields(sid) {
+        continue;
+      }
+      let fields: Vec<(u64, IrType)> = self.ir.structs[sid_idx]
+        .fields
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| f.ty.is_heap_rc())
+        .map(|(i, f)| (self.layouts.structs[sid_idx].field_offsets[i], f.ty))
+        .collect();
+      let _ = writeln!(self.out, "define internal void @__gob_drop_struct_{sid_idx}(ptr %p) {{");
+      let _ = writeln!(self.out, "entry:");
+      let _ = writeln!(self.out, "  %is_null = icmp eq ptr %p, null");
+      let _ = writeln!(self.out, "  br i1 %is_null, label %done, label %check");
+      let _ = writeln!(self.out, "check:");
+      let _ = writeln!(self.out, "  %rc = load i64, ptr %p");
+      let _ = writeln!(self.out, "  %immortal = icmp sle i64 %rc, 0");
+      let _ = writeln!(self.out, "  br i1 %immortal, label %done, label %dec");
+      let _ = writeln!(self.out, "dec:");
+      let _ = writeln!(self.out, "  %next = sub i64 %rc, 1");
+      let _ = writeln!(self.out, "  store i64 %next, ptr %p");
+      let _ = writeln!(self.out, "  %is_zero = icmp eq i64 %next, 0");
+      let _ = writeln!(self.out, "  br i1 %is_zero, label %drop_fields, label %done");
+      let _ = writeln!(self.out, "drop_fields:");
+      for (fi, (off, fty)) in fields.into_iter().enumerate() {
+        let _ = writeln!(self.out, "  %fp_{fi} = getelementptr i8, ptr %p, i64 {off}");
+        let _ = writeln!(self.out, "  %fv_{fi} = load ptr, ptr %fp_{fi}");
+        if let IrType::StructPtr(child_sid) = fty
+          && self.struct_has_rc_fields(child_sid)
+        {
+          let _ = writeln!(self.out, "  call void @__gob_drop_struct_{}(ptr %fv_{fi})", child_sid.0);
+        } else if let Some(kind) = fty.rc_kind() {
+          let k = rc_kind_code(kind);
+          let _ = writeln!(self.out, "  call void @gob_rc_dec(ptr %fv_{fi}, i32 {k})");
+        }
+      }
+      let _ = writeln!(self.out, "  call void @gob_free(ptr %p)");
+      let _ = writeln!(self.out, "  br label %done");
+      let _ = writeln!(self.out, "done:");
+      let _ = writeln!(self.out, "  ret void");
+      let _ = writeln!(self.out, "}}\n");
+    }
+  }
+
   fn emit_c_main(&mut self) {
     match self.mode {
       EmitMode::Executable => {
@@ -3405,7 +3467,11 @@ fn find_stack_promotable_allocs(ir_fn: &IrFunction, layouts: &NativeLayouts) -> 
       match inst {
         IrInst::StructNew { dst, struct_id, .. } => {
           *def_count.entry(*dst).or_insert(0) += 1;
-          if !in_potential_loop {
+          let has_rc_fields = ir_fn
+            .locals
+            .get(dst.0 as usize)
+            .is_some_and(|_| layouts.structs[struct_id.0 as usize].has_rc_fields);
+          if !in_potential_loop && !has_rc_fields {
             candidates.insert(*dst, layouts.structs[struct_id.0 as usize].total_size);
           } else {
             disqualified.insert(*dst);

@@ -564,6 +564,12 @@ fn is_pure_terminating_expr(expr: &TypedExpr, meta: &FnAnalysisMeta<'_>) -> bool
         && is_pure_terminating_expr(index, meta)
         && is_pure_terminating_block(&body.body, meta)
     }
+    TypedExprKind::MapUpdate { map, key, default, body } => {
+      is_pure_terminating_expr(map, meta)
+        && is_pure_terminating_expr(key, meta)
+        && is_pure_terminating_expr(default, meta)
+        && is_pure_terminating_block(&body.body, meta)
+    }
     TypedExprKind::VecSortByKey { vec, key, cmp } => {
       is_pure_terminating_expr(vec, meta)
         && is_pure_terminating_block(&key.body, meta)
@@ -1148,6 +1154,16 @@ fn collect_calls_expr(expr: &TypedExpr, env: &PathEnv, meta: &FnAnalysisMeta<'_>
       }
       collect_calls_block(&body.body, &lenv, meta, out);
     }
+    TypedExprKind::MapUpdate { map, key, default, body } => {
+      collect_calls_expr(map, env, meta, out);
+      collect_calls_expr(key, env, meta, out);
+      collect_calls_expr(default, env, meta, out);
+      let mut lenv = env.clone();
+      for (pname, _) in &body.params {
+        lenv.remove_binding(pname);
+      }
+      collect_calls_block(&body.body, &lenv, meta, out);
+    }
     TypedExprKind::VecSortByKey { vec, key, cmp } => {
       collect_calls_expr(vec, env, meta, out);
       let mut kenv = env.clone();
@@ -1496,6 +1512,12 @@ impl<'a> TypeChecker<'a> {
       TypedExprKind::VecUpdate { vec, index, body } => {
         self.check_unbounded_expr(vec, false);
         self.check_unbounded_expr(index, false);
+        self.check_unbounded_block(&body.body, false);
+      }
+      TypedExprKind::MapUpdate { map, key, default, body } => {
+        self.check_unbounded_expr(map, false);
+        self.check_unbounded_expr(key, false);
+        self.check_unbounded_expr(default, false);
         self.check_unbounded_block(&body.body, false);
       }
       TypedExprKind::VecSortByKey { vec, key, cmp } => {

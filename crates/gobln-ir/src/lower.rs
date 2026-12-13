@@ -3604,6 +3604,13 @@ impl<'m> FnBuilder<'m> {
         };
         self.lower_vec_update(vec, index, body, elem_ty, expr.span)
       }
+      TypedExprKind::MapUpdate { map, key, default, body } => {
+        let (key_ty, val_gob_ty, val_ty) = match &map.ty {
+          Ty::Map(k, v) => (self.module.lower_ty(k), (**v).clone(), self.module.lower_ty(v)),
+          _ => (IrType::I64, Ty::I64, IrType::I64),
+        };
+        self.lower_map_update(map, key, default, body, key_ty, &val_gob_ty, val_ty)
+      }
       TypedExprKind::VecSortByKey { vec, key, cmp } => {
         let elem_ty = match &vec.ty {
           Ty::Vec(t) => self.module.lower_ty(t),
@@ -5502,6 +5509,33 @@ impl<'m> FnBuilder<'m> {
         self.emit(IrInst::MapValues { dst, map, val_ty });
         Some(dst)
       }
+      IntrinsicOp::SetUnion => {
+        let a = self.lower_expr(&args[0]).expect("set a");
+        let b = self.lower_expr(&args[1]).expect("set b");
+        let elem_ty = match res_ty {
+          Ty::Set(e) => self.module.lower_ty(e),
+          _ => IrType::I64,
+        };
+        Some(self.lower_set_union(a, b, elem_ty))
+      }
+      IntrinsicOp::SetIntersection => {
+        let a = self.lower_expr(&args[0]).expect("set a");
+        let b = self.lower_expr(&args[1]).expect("set b");
+        let (elem_gob_ty, elem_ty) = match res_ty {
+          Ty::Set(e) => (e.as_ref().clone(), self.module.lower_ty(e)),
+          _ => (Ty::I64, IrType::I64),
+        };
+        Some(self.lower_set_intersection(a, b, &elem_gob_ty, elem_ty))
+      }
+      IntrinsicOp::SetDifference => {
+        let a = self.lower_expr(&args[0]).expect("set a");
+        let b = self.lower_expr(&args[1]).expect("set b");
+        let elem_ty = match res_ty {
+          Ty::Set(e) => self.module.lower_ty(e),
+          _ => IrType::I64,
+        };
+        Some(self.lower_set_difference(a, b, elem_ty))
+      }
 
       // ===== SortedMap[K, V] =====
       IntrinsicOp::SortedMapNew => {
@@ -6280,6 +6314,447 @@ impl<'m> FnBuilder<'m> {
       elem_ty,
     });
     Some(dst)
+  }
+
+  #[allow(clippy::too_many_arguments)]
+  fn lower_map_update(
+    &mut self,
+    map_expr: &TypedExpr,
+    key_expr: &TypedExpr,
+    default_expr: &TypedExpr,
+    body: &TypedLambda,
+    key_ty: IrType,
+    val_gob_ty: &Ty,
+    val_ty: IrType,
+  ) -> Option<LocalId> {
+    let m = self.lower_expr(map_expr).expect("Map.update map");
+    let k = self.lower_expr(key_expr).expect("Map.update key");
+    let def = self.lower_expr(default_expr).unwrap_or_else(|| {
+      let z = self.new_local(IrType::I64);
+      self.emit(IrInst::ConstI64 { dst: z, val: 0 });
+      z
+    });
+    let opt_ir_ty = self.module.lower_ty(&Ty::Option(Box::new(val_gob_ty.clone())));
+    let opt_enum_id = match opt_ir_ty {
+      IrType::EnumPtr(id) | IrType::EnumScalar(id) => id,
+      _ => unreachable!("Option must lower to enum"),
+    };
+    let opt = self.new_local(opt_ir_ty);
+    self.emit(IrInst::MapGet {
+      dst: opt,
+      map: m,
+      key: k,
+      key_ty,
+      val_ty,
+      opt_enum_id,
+    });
+    let tag = self.new_local(IrType::I32);
+    self.emit(IrInst::EnumTag {
+      dst: tag,
+      base: opt,
+      enum_id: opt_enum_id,
+    });
+    let one = self.new_local(IrType::I32);
+    self.emit(IrInst::ConstI32 {
+      dst: one,
+      val: OPTION_TAG_SOME as i32,
+    });
+    let is_some = self.new_local(IrType::Bool);
+    self.emit(IrInst::BinOp {
+      dst: is_some,
+      op: IrBinOp::Eq,
+      operand_ty: IrType::I32,
+      lhs: tag,
+      rhs: one,
+    });
+
+    let res = self.new_local(IrType::MapPtr);
+    let present_bb = self.new_block();
+    let absent_bb = self.new_block();
+    let done_bb = self.new_block();
+    self.terminate(Terminator::Branch {
+      cond: is_some,
+      then_bb: present_bb,
+      else_bb: absent_bb,
+    });
+
+    // Present: drop `default` via single-predecessor edge, run `f(old_v)`, insert updated value.
+    self.cur_bb = present_bb;
+    let old_v = if val_ty == IrType::Unit {
+      None
+    } else {
+      let v = self.new_local(val_ty);
+      self.emit(IrInst::EnumPayloadGet {
+        dst: v,
+        base: opt,
+        enum_id: opt_enum_id,
+        tag: OPTION_TAG_SOME,
+        field_idx: 0,
+      });
+      Some(v)
+    };
+    let new_v = self.lower_fused_callback(&body.body, &[(&body.params[0].0, old_v)]).unwrap_or_else(|| {
+      let z = self.new_local(IrType::I64);
+      self.emit(IrInst::ConstI64 { dst: z, val: 0 });
+      z
+    });
+    let m_upd = self.new_local(IrType::MapPtr);
+    self.emit(IrInst::MapInsert {
+      dst: m_upd,
+      map: m,
+      key: k,
+      val: new_v,
+      key_ty,
+      val_ty,
+    });
+    self.emit(IrInst::Copy { dst: res, src: m_upd });
+    self.terminate(Terminator::Jump { target: done_bb });
+
+    // Absent: insert `default` directly without calling `f`.
+    self.cur_bb = absent_bb;
+    let m_ins = self.new_local(IrType::MapPtr);
+    self.emit(IrInst::MapInsert {
+      dst: m_ins,
+      map: m,
+      key: k,
+      val: def,
+      key_ty,
+      val_ty,
+    });
+    self.emit(IrInst::Copy { dst: res, src: m_ins });
+    self.terminate(Terminator::Jump { target: done_bb });
+
+    self.cur_bb = done_bb;
+    Some(res)
+  }
+
+  fn lower_set_union(&mut self, a: LocalId, b: LocalId, elem_ty: IrType) -> LocalId {
+    let acc = self.new_local(IrType::MapPtr);
+    self.emit(IrInst::Copy { dst: acc, src: a });
+    let used = self.new_local(IrType::I64);
+    self.emit(IrInst::MapUsedEntries { dst: used, map: b });
+    let slot = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst: slot, val: 0 });
+    let one = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst: one, val: 1 });
+
+    let head_bb = self.new_block();
+    let check_bb = self.new_block();
+    let ins_bb = self.new_block();
+    let step_bb = self.new_block();
+    let done_bb = self.new_block();
+    self.terminate(Terminator::Jump { target: head_bb });
+
+    self.cur_bb = head_bb;
+    let cond = self.new_local(IrType::Bool);
+    self.emit(IrInst::BinOp {
+      dst: cond,
+      op: IrBinOp::Lt,
+      operand_ty: IrType::I64,
+      lhs: slot,
+      rhs: used,
+    });
+    self.terminate(Terminator::Branch {
+      cond,
+      then_bb: check_bb,
+      else_bb: done_bb,
+    });
+
+    self.cur_bb = check_bb;
+    let live = self.new_local(IrType::Bool);
+    self.emit(IrInst::MapEntryLive {
+      dst: live,
+      map: b,
+      slot,
+    });
+    self.terminate(Terminator::Branch {
+      cond: live,
+      then_bb: ins_bb,
+      else_bb: step_bb,
+    });
+
+    self.cur_bb = ins_bb;
+    let elem = self.new_local(elem_ty);
+    self.emit(IrInst::MapEntryKey {
+      dst: elem,
+      map: b,
+      slot,
+      key_ty: elem_ty,
+    });
+    let dummy_val = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst: dummy_val, val: 1 });
+    let next_acc = self.new_local(IrType::MapPtr);
+    self.emit(IrInst::MapInsert {
+      dst: next_acc,
+      map: acc,
+      key: elem,
+      val: dummy_val,
+      key_ty: elem_ty,
+      val_ty: IrType::I64,
+    });
+    self.emit(IrInst::Copy { dst: acc, src: next_acc });
+    self.terminate(Terminator::Jump { target: step_bb });
+
+    self.cur_bb = step_bb;
+    let next_slot = self.new_local(IrType::I64);
+    self.emit(IrInst::BinOp {
+      dst: next_slot,
+      op: IrBinOp::Add,
+      operand_ty: IrType::I64,
+      lhs: slot,
+      rhs: one,
+    });
+    self.emit(IrInst::Copy {
+      dst: slot,
+      src: next_slot,
+    });
+    self.terminate(Terminator::Jump { target: head_bb });
+
+    self.cur_bb = done_bb;
+    acc
+  }
+
+  fn lower_set_intersection(&mut self, a: LocalId, b: LocalId, elem_gob_ty: &Ty, elem_ty: IrType) -> LocalId {
+    let key_is_str = matches!(elem_gob_ty, Ty::String);
+    let (hash_fn, eq_fn) = match elem_gob_ty {
+      k @ (Ty::Struct(_) | Ty::Enum(_) | Ty::F32 | Ty::F64) => (
+        self.module.find_trait_method_fn("Hash", k, "hash"),
+        self.module.find_trait_method_fn("Eq", k, "eq"),
+      ),
+      _ => (None, None),
+    };
+    let acc = self.new_local(IrType::MapPtr);
+    self.emit(IrInst::MapNew {
+      dst: acc,
+      key_is_str,
+      hash_fn,
+      eq_fn,
+    });
+
+    let len_a = self.new_local(IrType::Usize);
+    self.emit(IrInst::MapLen { dst: len_a, map: a });
+    let len_b = self.new_local(IrType::Usize);
+    self.emit(IrInst::MapLen { dst: len_b, map: b });
+    let a_le_b = self.new_local(IrType::Bool);
+    self.emit(IrInst::BinOp {
+      dst: a_le_b,
+      op: IrBinOp::Le,
+      operand_ty: IrType::Usize,
+      lhs: len_a,
+      rhs: len_b,
+    });
+
+    let a_small_bb = self.new_block();
+    let b_small_bb = self.new_block();
+    let done_bb = self.new_block();
+    self.terminate(Terminator::Branch {
+      cond: a_le_b,
+      then_bb: a_small_bb,
+      else_bb: b_small_bb,
+    });
+
+    self.cur_bb = a_small_bb;
+    self.emit_set_intersect_loop(a, b, acc, elem_ty, done_bb);
+
+    self.cur_bb = b_small_bb;
+    self.emit_set_intersect_loop(b, a, acc, elem_ty, done_bb);
+
+    self.cur_bb = done_bb;
+    acc
+  }
+
+  fn emit_set_intersect_loop(
+    &mut self,
+    small: LocalId,
+    large: LocalId,
+    acc: LocalId,
+    elem_ty: IrType,
+    done_bb: BlockId,
+  ) {
+    let used = self.new_local(IrType::I64);
+    self.emit(IrInst::MapUsedEntries { dst: used, map: small });
+    let slot = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst: slot, val: 0 });
+    let one = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst: one, val: 1 });
+
+    let head_bb = self.new_block();
+    let check_bb = self.new_block();
+    let probe_bb = self.new_block();
+    let ins_bb = self.new_block();
+    let miss_bb = self.new_block();
+    let step_bb = self.new_block();
+    let exit_bb = self.new_block();
+    self.terminate(Terminator::Jump { target: head_bb });
+
+    self.cur_bb = head_bb;
+    let cond = self.new_local(IrType::Bool);
+    self.emit(IrInst::BinOp {
+      dst: cond,
+      op: IrBinOp::Lt,
+      operand_ty: IrType::I64,
+      lhs: slot,
+      rhs: used,
+    });
+    self.terminate(Terminator::Branch {
+      cond,
+      then_bb: check_bb,
+      else_bb: exit_bb,
+    });
+
+    // Single-predecessor exit block lets `rc.rs` drop `small` and `large` cleanly.
+    self.cur_bb = exit_bb;
+    self.terminate(Terminator::Jump { target: done_bb });
+
+    self.cur_bb = check_bb;
+    let live = self.new_local(IrType::Bool);
+    self.emit(IrInst::MapEntryLive {
+      dst: live,
+      map: small,
+      slot,
+    });
+    self.terminate(Terminator::Branch {
+      cond: live,
+      then_bb: probe_bb,
+      else_bb: step_bb,
+    });
+
+    self.cur_bb = probe_bb;
+    let elem = self.new_local(elem_ty);
+    self.emit(IrInst::MapEntryKey {
+      dst: elem,
+      map: small,
+      slot,
+      key_ty: elem_ty,
+    });
+    let has = self.new_local(IrType::Bool);
+    self.emit(IrInst::MapContains {
+      dst: has,
+      map: large,
+      key: elem,
+      key_ty: elem_ty,
+    });
+    self.terminate(Terminator::Branch {
+      cond: has,
+      then_bb: ins_bb,
+      else_bb: miss_bb,
+    });
+
+    self.cur_bb = ins_bb;
+    let dummy_val = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst: dummy_val, val: 1 });
+    let next_acc = self.new_local(IrType::MapPtr);
+    self.emit(IrInst::MapInsert {
+      dst: next_acc,
+      map: acc,
+      key: elem,
+      val: dummy_val,
+      key_ty: elem_ty,
+      val_ty: IrType::I64,
+    });
+    self.emit(IrInst::Copy { dst: acc, src: next_acc });
+    self.terminate(Terminator::Jump { target: step_bb });
+
+    // Single-predecessor miss block lets `rc.rs` drop `elem` when not inserted into `acc`.
+    self.cur_bb = miss_bb;
+    self.terminate(Terminator::Jump { target: step_bb });
+
+    self.cur_bb = step_bb;
+    let next_slot = self.new_local(IrType::I64);
+    self.emit(IrInst::BinOp {
+      dst: next_slot,
+      op: IrBinOp::Add,
+      operand_ty: IrType::I64,
+      lhs: slot,
+      rhs: one,
+    });
+    self.emit(IrInst::Copy {
+      dst: slot,
+      src: next_slot,
+    });
+    self.terminate(Terminator::Jump { target: head_bb });
+  }
+
+  fn lower_set_difference(&mut self, a: LocalId, b: LocalId, elem_ty: IrType) -> LocalId {
+    let acc = self.new_local(IrType::MapPtr);
+    self.emit(IrInst::Copy { dst: acc, src: a });
+    let used = self.new_local(IrType::I64);
+    self.emit(IrInst::MapUsedEntries { dst: used, map: b });
+    let slot = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst: slot, val: 0 });
+    let one = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst: one, val: 1 });
+
+    let head_bb = self.new_block();
+    let check_bb = self.new_block();
+    let rem_bb = self.new_block();
+    let step_bb = self.new_block();
+    let done_bb = self.new_block();
+    self.terminate(Terminator::Jump { target: head_bb });
+
+    self.cur_bb = head_bb;
+    let cond = self.new_local(IrType::Bool);
+    self.emit(IrInst::BinOp {
+      dst: cond,
+      op: IrBinOp::Lt,
+      operand_ty: IrType::I64,
+      lhs: slot,
+      rhs: used,
+    });
+    self.terminate(Terminator::Branch {
+      cond,
+      then_bb: check_bb,
+      else_bb: done_bb,
+    });
+
+    self.cur_bb = check_bb;
+    let live = self.new_local(IrType::Bool);
+    self.emit(IrInst::MapEntryLive {
+      dst: live,
+      map: b,
+      slot,
+    });
+    self.terminate(Terminator::Branch {
+      cond: live,
+      then_bb: rem_bb,
+      else_bb: step_bb,
+    });
+
+    self.cur_bb = rem_bb;
+    let elem = self.new_local(elem_ty);
+    self.emit(IrInst::MapEntryKey {
+      dst: elem,
+      map: b,
+      slot,
+      key_ty: elem_ty,
+    });
+    let next_acc = self.new_local(IrType::MapPtr);
+    self.emit(IrInst::MapRemove {
+      dst: next_acc,
+      map: acc,
+      key: elem,
+      key_ty: elem_ty,
+    });
+    self.emit(IrInst::Copy { dst: acc, src: next_acc });
+    self.terminate(Terminator::Jump { target: step_bb });
+
+    self.cur_bb = step_bb;
+    let next_slot = self.new_local(IrType::I64);
+    self.emit(IrInst::BinOp {
+      dst: next_slot,
+      op: IrBinOp::Add,
+      operand_ty: IrType::I64,
+      lhs: slot,
+      rhs: one,
+    });
+    self.emit(IrInst::Copy {
+      dst: slot,
+      src: next_slot,
+    });
+    self.terminate(Terminator::Jump { target: head_bb });
+
+    self.cur_bb = done_bb;
+    acc
   }
 
   fn lower_vec_sort_by_key(
@@ -13016,6 +13491,12 @@ fn expr_escapes_var(expr: &TypedExpr, name: &str) -> bool {
     }
     TypedExprKind::VecUpdate { vec, index, body } => {
       expr_escapes_var(vec, name) || expr_escapes_var(index, name) || lambda_escapes_var(body, name)
+    }
+    TypedExprKind::MapUpdate { map, key, default, body } => {
+      expr_escapes_var(map, name)
+        || expr_escapes_var(key, name)
+        || expr_escapes_var(default, name)
+        || lambda_escapes_var(body, name)
     }
     TypedExprKind::VecSortByKey { vec, key, cmp } => {
       expr_escapes_var(vec, name) || lambda_escapes_var(key, name) || lambda_escapes_var(cmp, name)

@@ -233,8 +233,10 @@ fn insert_rc_for_fn(func: &mut IrFunction, callee_borrows: &[Vec<bool>]) {
         new_locs.push(None);
       }
 
+      // StructPtr `RcDec` recursively drops its heap-RC fields when `rc` reaches 0, so
+      // `StructGet` always retains (`RcInc`) extracted heap-RC fields; EnumPtr keeps simple
+      // header-only drop so uniquely destructured enums can still transfer children directly.
       let transfers_unique_child = match &inst {
-        IrInst::StructGet { base, .. } => uniquely_destructured.contains(base),
         IrInst::EnumPayloadGet { base, .. } => !after.contains(base) && uniquely_destructured.contains(base),
         _ => false,
       };

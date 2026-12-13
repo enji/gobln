@@ -166,9 +166,10 @@ fn main() with(Console) {
   let hp: Heap[i64] = Heap.new() |> push(5) |> push(2) |> push(8);
   assert_eq(hp |> peek(), Some(2));
 
-  let bs = BitSet.new() |> insert(3) |> insert(9) |> remove(3);
-  assert(!(bs |> contains(3)));
-  assert(bs |> contains(9));
+  let bs = BitSet.new(16usize) |> set(3usize) |> set(9usize) |> clear(3usize);
+  assert(!(bs |> get(3usize)));
+  assert(bs |> get(9usize));
+  assert_eq(bs |> count_ones(), 1usize);
 
   let g = Grid.new(2, 3, 0) |> set(1, 2, 42);
   assert_eq(g |> rows(), 2);

@@ -187,6 +187,9 @@ pub enum IntrinsicOp {
   SetContains,
   SetRemove,
   SetToVec,
+  SetUnion,
+  SetIntersection,
+  SetDifference,
 
   // Ordered SortedMap[K, V] & Heap[T]
   SortedMapNew,
@@ -497,6 +500,13 @@ pub enum TypedExprKind {
   VecUpdate {
     vec: Box<TypedExpr>,
     index: Box<TypedExpr>,
+    body: Box<TypedLambda>,
+  },
+  /// `Map.update(m, k, default, f)` inserts `default` if absent or updates existing value with `f(v)` in-place when `rc == 1`.
+  MapUpdate {
+    map: Box<TypedExpr>,
+    key: Box<TypedExpr>,
+    default: Box<TypedExpr>,
     body: Box<TypedLambda>,
   },
   /// `Vec.sort_by_key(xs, key)` stably sorts `xs` ascending by `K: Ord` (FBIP in-place when `rc == 1`).

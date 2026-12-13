@@ -387,6 +387,12 @@ impl<'a> TypeChecker<'a> {
         self.zonk_expr(index, reported);
         self.zonk_lambda(body, reported);
       }
+      TypedExprKind::MapUpdate { map, key, default, body } => {
+        self.zonk_expr(map, reported);
+        self.zonk_expr(key, reported);
+        self.zonk_expr(default, reported);
+        self.zonk_lambda(body, reported);
+      }
       TypedExprKind::VecSortByKey { vec, key, cmp } => {
         self.zonk_expr(vec, reported);
         self.zonk_lambda(key, reported);

@@ -155,7 +155,10 @@ pub fn infer_borrows(module: &mut IrModule) {
   }
 }
 
-/// Computes which parameter indices each local may alias through `Copy` / `Convert` chains.
+/// Computes which parameter indices each local may alias through `Copy` / `StructGet` chains.
+/// Tracking `StructGet` ensures that if a function extracts a heap-RC child from a struct parameter
+/// and consumes/FBIP-mutates that child, the struct parameter is marked `Owned` so the caller can
+/// transfer `rc == 1` ownership and let the callee drop the wrapper before in-place mutation.
 fn compute_param_aliases(func: &IrFunction) -> HashMap<LocalId, HashSet<usize>> {
   let mut aliases: HashMap<LocalId, HashSet<usize>> = HashMap::new();
   for (idx, &(lid, ty, _)) in func.params.iter().enumerate() {
@@ -177,6 +180,16 @@ fn compute_param_aliases(func: &IrFunction) -> HashMap<LocalId, HashSet<usize>> 
           let entry = aliases.entry(*dst).or_default();
           let before = entry.len();
           entry.extend(src_set);
+          if entry.len() != before {
+            changed = true;
+          }
+        } else if let IrInst::StructGet { dst, base, .. } = inst
+          && func.locals.get(dst.0 as usize).is_some_and(|t| t.is_heap_rc())
+          && let Some(base_set) = aliases.get(base).cloned()
+        {
+          let entry = aliases.entry(*dst).or_default();
+          let before = entry.len();
+          entry.extend(base_set);
           if entry.len() != before {
             changed = true;
           }

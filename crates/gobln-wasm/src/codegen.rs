@@ -3619,9 +3619,16 @@ impl<'a> WasmEmitter<'a> {
         let Some(p) = get(*ptr) else {
           return;
         };
-        f.instruction(&Instruction::LocalGet(p));
-        f.instruction(&Instruction::I32Const(rc_kind_to_i32(*kind)));
-        f.instruction(&Instruction::Call(self.rt(RT_RC_DEC)));
+        let ty = ir_fn.locals[ptr.0 as usize];
+        if let IrType::StructPtr(sid) = ty
+          && self.struct_has_rc_fields(sid)
+        {
+          self.emit_wasm_rc_dec_ptr(f, p, ty, scratch, 0);
+        } else {
+          f.instruction(&Instruction::LocalGet(p));
+          f.instruction(&Instruction::I32Const(rc_kind_to_i32(*kind)));
+          f.instruction(&Instruction::Call(self.rt(RT_RC_DEC)));
+        }
       }
       IrInst::RcIsUnique { dst, ptr } => {
         let Some(d) = get(*dst) else {
@@ -4296,6 +4303,84 @@ impl<'a> WasmEmitter<'a> {
       }
     }
     let _ = (OPTION_TAG_NONE, OPTION_TAG_SOME, RESULT_TAG_OK);
+  }
+
+  fn struct_has_rc_fields(&self, sid: gobln_ir::StructId) -> bool {
+    self
+      .ir
+      .structs
+      .get(sid.0 as usize)
+      .is_some_and(|s| s.fields.iter().any(|fl| fl.ty.is_heap_rc()))
+  }
+
+  fn emit_wasm_rc_dec_ptr(
+    &self,
+    f: &mut Function,
+    ptr_local: u32,
+    ty: IrType,
+    scratch: &ScratchLocals,
+    depth: usize,
+  ) {
+    let ma = |off: u64, align: u32| MemArg {
+      offset: off,
+      align,
+      memory_index: 0,
+    };
+    if let IrType::StructPtr(sid) = ty
+      && self.struct_has_rc_fields(sid)
+      && depth < 3
+    {
+      let cur_p = match depth {
+        0 => scratch.s0,
+        1 => scratch.s1,
+        _ => scratch.s2,
+      };
+      f.instruction(&Instruction::LocalGet(ptr_local));
+      f.instruction(&Instruction::LocalTee(cur_p));
+      f.instruction(&Instruction::If(BlockType::Empty));
+      // When rc == 1, recursively decrement heap-RC fields before `RT_RC_DEC(cur_p, 0)` frees `cur_p`
+      // and updates telemetry (`GLOBAL_LIVE_ALLOCS`).
+      f.instruction(&Instruction::LocalGet(cur_p));
+      f.instruction(&Instruction::I32Load(ma(0, 2)));
+      f.instruction(&Instruction::I32Const(1));
+      f.instruction(&Instruction::I32Eq);
+      f.instruction(&Instruction::If(BlockType::Empty));
+      let fields: Vec<(u32, IrType)> = self.ir.structs[sid.0 as usize]
+        .fields
+        .iter()
+        .filter(|fl| fl.ty.is_heap_rc())
+        .map(|fl| (fl.offset, fl.ty))
+        .collect();
+      for (off, fty) in fields {
+        if let IrType::StructPtr(child_sid) = fty
+          && self.struct_has_rc_fields(child_sid)
+          && depth + 1 < 3
+        {
+          let next_p = match depth + 1 {
+            1 => scratch.s1,
+            _ => scratch.s2,
+          };
+          f.instruction(&Instruction::LocalGet(cur_p));
+          f.instruction(&Instruction::I32Load(ma(off as u64, 2)));
+          f.instruction(&Instruction::LocalSet(next_p));
+          self.emit_wasm_rc_dec_ptr(f, next_p, fty, scratch, depth + 1);
+        } else if let Some(kind) = fty.rc_kind() {
+          f.instruction(&Instruction::LocalGet(cur_p));
+          f.instruction(&Instruction::I32Load(ma(off as u64, 2)));
+          f.instruction(&Instruction::I32Const(rc_kind_to_i32(kind)));
+          f.instruction(&Instruction::Call(self.rt(RT_RC_DEC)));
+        }
+      }
+      f.instruction(&Instruction::End);
+      f.instruction(&Instruction::LocalGet(cur_p));
+      f.instruction(&Instruction::I32Const(0));
+      f.instruction(&Instruction::Call(self.rt(RT_RC_DEC)));
+      f.instruction(&Instruction::End);
+    } else if let Some(kind) = ty.rc_kind() {
+      f.instruction(&Instruction::LocalGet(ptr_local));
+      f.instruction(&Instruction::I32Const(rc_kind_to_i32(kind)));
+      f.instruction(&Instruction::Call(self.rt(RT_RC_DEC)));
+    }
   }
 }
 

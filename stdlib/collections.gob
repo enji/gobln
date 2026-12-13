@@ -1,15 +1,388 @@
-//! Deterministic, GC-free FBIP collection types (`Map`, `Set`, `Deque`, `Grid`, ...).
+//! Deterministic, GC-free FBIP collection types (`Map`, `Set`, `PriorityQueue`, `BitSet`, ...).
+//!
+//! `Map[K, V]` and `Set[T]` are re-exported in the implicit Prelude; import `PriorityQueue`
+//! and `BitSet` (plus `Deque`, `SortedMap`, `Heap`, `Arena`, `Id`, `Grid`, `NonEmpty`) from
+//! `std.collections`. Controlled First-Argument ADL resolves unqualified operations on all
+//! `std.collections` types.
+//!
+//! Intrinsic operations:
+//! - `Map.new[K, V]()` -> `Map[K, V]`
+//! - `Map.len(m)` / `len(m)` -> `usize`
+//! - `Map.insert(m, k, v)` -> `Map[K, V]`
+//! - `Map.get(m, k)` -> `Option[V]`
+//! - `Map.contains(m, k)` -> `bool`
+//! - `Map.remove(m, k)` -> `Map[K, V]`
+//! - `Map.keys(m)` -> `Vec[K]`
+//! - `Map.values(m)` -> `Vec[V]`
+//! - `Map.update(m, k, default, f: fn(V) -> V)` -> `Map[K, V]` (inserts `default` when absent without calling `f`; replaces existing `v` with `f(v)` and drops `default` when present; propagates effects on `f`; FBIP in-place when `rc == 1`)
+//! - `Set.new[T]()` -> `Set[T]`
+//! - `Set.len(s)` / `len(s)` -> `usize`
+//! - `Set.insert(s, x)` -> `Set[T]`
+//! - `Set.contains(s, x)` -> `bool`
+//! - `Set.remove(s, x)` -> `Set[T]`
+//! - `Set.to_vec(s)` -> `Vec[T]`
+//! - `Set.union(a, b)` -> `Set[T]` (reuses `a` in-place via FBIP when `rc == 1`)
+//! - `Set.intersection(a, b)` -> `Set[T]` (`O(min(|a|, |b|))`)
+//! - `Set.difference(a, b)` -> `Set[T]` (reuses `a` in-place via FBIP when `rc == 1`)
 
-// Built-in collection types (see `std.vec` and `std.slice` for `Vec[T]` and `Slice[T]`):
-//   Map[K, V]        - Deterministic fixed-seed flat hash (IndexMap insertion-order layout)
-//   Set[T]           - Deterministic fixed-seed flat hash set
-//   Deque[T]         - Double-ended ring buffer
-//   SortedMap[K, V]  - O(log N) sorted contiguous key-value map
-//   Heap[T]          - O(log N) binary min-heap
-//   Arena[T] + Id[T] - Typed index arena for cyclic/graph structures without GC
-//   Grid[T]          - Rectangular 2D flat row-major array
-//   NonEmpty[T]      - Non-empty contiguous sequence
-//   BitSet           - Dense integer bitset
+/// Max-heap priority queue backed by `Vec[T]` with FBIP in-place updates.
+///
+/// # Examples
+/// ```gobln
+/// use std.collections.PriorityQueue;
+/// let pq = PriorityQueue.new[i64]() |> push(3) |> push(10) |> push(5);
+/// assert_eq(pq |> peek(), Some(10));
+/// let (pq2, top) = pq |> pop();
+/// assert_eq(top, Some(10));
+/// assert_eq(len(pq2), 2usize);
+/// ```
+pub type PriorityQueue[T] = (data: Vec[T]);
+
+/// Creates an empty max-heap `PriorityQueue[T]`.
+///
+/// # Complexity
+/// `O(1)` time, zero heap allocation until the first push.
+pub fn new[T]() -> PriorityQueue[T] {
+  let empty: Vec[T] = [];
+  PriorityQueue(data: empty)
+}
+
+/// Returns the number of elements in `pq`.
+///
+/// # Complexity
+/// `O(1)`.
+pub fn len[T](pq: PriorityQueue[T]) -> usize {
+  Vec.len(pq.data)
+}
+
+/// Inserts `val` into max-heap `pq` under `T: Ord`.
+///
+/// # Complexity
+/// `O(log n)` worst case.
+///
+/// # FBIP
+/// Updates the backing `Vec[T]` in-place when `pq` is uniquely owned (`rc == 1`).
+pub fn push[T: Ord](pq: PriorityQueue[T], val: T) -> PriorityQueue[T] {
+  let d0 = pq.data;
+  let pushed = Vec.push(d0, val);
+  let n = Vec.len(pushed);
+  let last = n - 1usize;
+  let (heaped, _) = (0usize..n) |> foldb((pushed, last), |(d, cur), _| {
+    if cur == 0usize {
+      Stop((d, cur))
+    } else {
+      let parent = (cur - 1usize) / 2usize;
+      if d[parent] < d[cur] {
+        Continue((Vec.swap(d, parent, cur), parent))
+      } else {
+        Stop((d, cur))
+      }
+    }
+  });
+  PriorityQueue(data: heaped)
+}
+
+/// Removes and returns the maximum element of `pq` under `T: Ord`.
+///
+/// # Complexity
+/// `O(log n)` worst case (`O(1)` when empty).
+///
+/// # FBIP
+/// Sifts down in-place when `pq` is uniquely owned (`rc == 1`).
+pub fn pop[T: Ord](pq: PriorityQueue[T]) -> (PriorityQueue[T], Option[T]) {
+  let d = pq.data;
+  let n = Vec.len(d);
+  if n == 0usize {
+    (PriorityQueue(data: d), Option.None)
+  } else {
+    let swapped = Vec.swap(d, 0usize, n - 1usize);
+    let (rest, max_opt) = Vec.pop(swapped);
+    let m = Vec.len(rest);
+    let (heaped, _) = (0usize..m) |> foldb((rest, 0usize), |(v, cur), _| {
+      let left = cur * 2usize + 1usize;
+      if left >= m {
+        Stop((v, cur))
+      } else {
+        let right = left + 1usize;
+        let best = if right < m && v[left] < v[right] { right } else { left };
+        if v[cur] < v[best] {
+          Continue((Vec.swap(v, cur, best), best))
+        } else {
+          Stop((v, cur))
+        }
+      }
+    });
+    (PriorityQueue(data: heaped), max_opt)
+  }
+}
+
+/// Returns the maximum element of `pq` without removing it, or `None` if empty.
+///
+/// # Complexity
+/// `O(1)`.
+pub fn peek[T](pq: PriorityQueue[T]) -> Option[T] {
+  Vec.get(pq.data, 0usize)
+}
+
+/// Dense fixed-length bitset backed by `Vec[u64]` with zero-masked trailing bits.
+///
+/// # Examples
+/// ```gobln
+/// use std.collections.BitSet;
+/// let bs = BitSet.new(65usize) |> set(0usize) |> set(64usize);
+/// assert_eq(bs |> count_ones(), 2usize);
+/// assert_eq(bs |> next_set_bit(1usize), Some(64usize));
+/// ```
+pub type BitSet = (words: Vec[u64], len: usize);
+
+fn _popcount_u64(x: u64) -> usize {
+  let a = x - ((x >> 1u64) & 0x5555_5555_5555_5555u64);
+  let b = (a & 0x3333_3333_3333_3333u64) + ((a >> 2u64) & 0x3333_3333_3333_3333u64);
+  let c = (b + (b >> 4u64)) & 0x0F0F_0F0F_0F0F_0F0Fu64;
+  let d = c + (c >> 8u64);
+  let e = d + (d >> 16u64);
+  let f = e + (e >> 32u64);
+  (f & 0x7Fu64) as usize
+}
+
+fn _ctz_u64(x: u64) -> usize {
+  let (v1, n1) = if (x & 0x0000_0000_FFFF_FFFFu64) == 0u64 { (x >> 32u64, 32usize) } else { (x, 0usize) };
+  let (v2, n2) = if (v1 & 0x0000_0000_0000_FFFFu64) == 0u64 { (v1 >> 16u64, n1 + 16usize) } else { (v1, n1) };
+  let (v3, n3) = if (v2 & 0x0000_0000_0000_00FFu64) == 0u64 { (v2 >> 8u64, n2 + 8usize) } else { (v2, n2) };
+  let (v4, n4) = if (v3 & 0x0000_0000_0000_000Fu64) == 0u64 { (v3 >> 4u64, n3 + 4usize) } else { (v3, n3) };
+  let (v5, n5) = if (v4 & 0x0000_0000_0000_0003u64) == 0u64 { (v4 >> 2u64, n4 + 2usize) } else { (v4, n4) };
+  if (v5 & 1u64) == 0u64 { n5 + 1usize } else { n5 }
+}
+
+/// Allocates a `BitSet` of `len` zero bits.
+///
+/// # Complexity
+/// `O(len / 64)` time; `len == 0` performs zero data buffer allocation.
+pub fn new(len: usize) -> BitSet {
+  if len == 0usize {
+    let empty: Vec[u64] = [];
+    BitSet(words: empty, len: 0usize)
+  } else {
+    let num_words = (len + 63usize) / 64usize;
+    BitSet(words: Vec.repeat(0u64, num_words), len: len)
+  }
+}
+
+/// Allocates a `BitSet` of `len` set bits with trailing padding bits masked to `0`.
+///
+/// # Complexity
+/// `O(len / 64)` time; `len == 0` performs zero data buffer allocation.
+pub fn ones(len: usize) -> BitSet {
+  if len == 0usize {
+    let empty: Vec[u64] = [];
+    BitSet(words: empty, len: 0usize)
+  } else {
+    let num_words = (len + 63usize) / 64usize;
+    let rem = len % 64usize;
+    let full = Vec.repeat(~0u64, num_words);
+    if rem == 0usize {
+      BitSet(words: full, len: len)
+    } else {
+      let tail_mask = (1u64 << (rem as u64)) - 1u64;
+      BitSet(words: Vec.set(full, num_words - 1usize, tail_mask), len: len)
+    }
+  }
+}
+
+/// Returns the fixed bit capacity `len` of `bs`.
+///
+/// # Complexity
+/// `O(1)`.
+pub fn len(bs: BitSet) -> usize {
+  bs.len
+}
+
+/// Returns the bit value at `idx`.
+///
+/// # Traps
+/// Traps at runtime if `idx >= BitSet.len(bs)`.
+pub fn get(bs: BitSet, idx: usize) -> bool
+  requires idx < bs.len
+{
+  let word = bs.words[idx / 64usize];
+  ((word >> ((idx % 64usize) as u64)) & 1u64) != 0u64
+}
+
+/// Sets bit `idx` to `1`.
+///
+/// # Traps
+/// Traps at runtime if `idx >= BitSet.len(bs)`.
+///
+/// # FBIP
+/// Mutates the backing `Vec[u64]` word in-place when `bs` is uniquely owned (`rc == 1`).
+pub fn set(bs: BitSet, idx: usize) -> BitSet
+  requires idx < bs.len
+{
+  let n = bs.len;
+  let w = bs.words;
+  let wi = idx / 64usize;
+  let mask = 1u64 << ((idx % 64usize) as u64);
+  BitSet(words: Vec.update(w, wi, |word| word | mask), len: n)
+}
+
+/// Clears bit `idx` to `0`.
+///
+/// # Traps
+/// Traps at runtime if `idx >= BitSet.len(bs)`.
+///
+/// # FBIP
+/// Mutates the backing `Vec[u64]` word in-place when `bs` is uniquely owned (`rc == 1`).
+pub fn clear(bs: BitSet, idx: usize) -> BitSet
+  requires idx < bs.len
+{
+  let n = bs.len;
+  let w = bs.words;
+  let wi = idx / 64usize;
+  let mask = ~(1u64 << ((idx % 64usize) as u64));
+  BitSet(words: Vec.update(w, wi, |word| word & mask), len: n)
+}
+
+/// Flips bit `idx`.
+///
+/// # Traps
+/// Traps at runtime if `idx >= BitSet.len(bs)`.
+///
+/// # FBIP
+/// Mutates the backing `Vec[u64]` word in-place when `bs` is uniquely owned (`rc == 1`).
+pub fn toggle(bs: BitSet, idx: usize) -> BitSet
+  requires idx < bs.len
+{
+  let n = bs.len;
+  let w = bs.words;
+  let wi = idx / 64usize;
+  let mask = 1u64 << ((idx % 64usize) as u64);
+  BitSet(words: Vec.update(w, wi, |word| word ^ mask), len: n)
+}
+
+/// Counts the number of `1` bits in `bs`.
+///
+/// # Complexity
+/// `O(len / 64)` using SWAR `u64` popcount.
+pub fn count_ones(bs: BitSet) -> usize {
+  bs.words |> fold(0usize, |acc, w| acc + _popcount_u64(w))
+}
+
+/// Counts the number of `0` bits in `bs`.
+///
+/// # Complexity
+/// `O(len / 64)`.
+pub fn count_zeros(bs: BitSet) -> usize {
+  bs.len - count_ones(bs)
+}
+
+/// Finds the lowest set bit index `>= from`, or `None` if none exist.
+///
+/// # Complexity
+/// `O((len - from) / 64)` scanning full `u64` words.
+pub fn next_set_bit(bs: BitSet, from: usize) -> Option[usize] {
+  if from >= bs.len {
+    Option.None
+  } else {
+    let start_word = from / 64usize;
+    let start_bit = from % 64usize;
+    let first_mask = ~0u64 << (start_bit as u64);
+    let nwords = Vec.len(bs.words);
+    let none: Option[usize] = Option.None;
+    (start_word..nwords) |> foldb(none, |_, wi| {
+      let w0 = bs.words[wi];
+      let w = if wi == start_word { w0 & first_mask } else { w0 };
+      if w != 0u64 {
+        Stop(Option.Some(wi * 64usize + _ctz_u64(w)))
+      } else {
+        Continue(none)
+      }
+    })
+  }
+}
+
+/// Finds the lowest clear bit index `>= from` below `len`, or `None` if none exist.
+///
+/// # Complexity
+/// `O((len - from) / 64)` scanning inverted `u64` words.
+pub fn next_clear_bit(bs: BitSet, from: usize) -> Option[usize] {
+  if from >= bs.len {
+    Option.None
+  } else {
+    let start_word = from / 64usize;
+    let start_bit = from % 64usize;
+    let first_mask = ~0u64 << (start_bit as u64);
+    let nwords = Vec.len(bs.words);
+    let none: Option[usize] = Option.None;
+    (start_word..nwords) |> foldb(none, |_, wi| {
+      let inv = ~bs.words[wi];
+      let w = if wi == start_word { inv & first_mask } else { inv };
+      if w != 0u64 {
+        let idx = wi * 64usize + _ctz_u64(w);
+        if idx < bs.len {
+          Stop(Option.Some(idx))
+        } else {
+          Stop(none)
+        }
+      } else {
+        Continue(none)
+      }
+    })
+  }
+}
+
+/// Computes the bitwise AND of equal-length bitsets `a` and `b`.
+///
+/// # Traps
+/// Traps at runtime if `BitSet.len(a) != BitSet.len(b)`.
+///
+/// # FBIP
+/// Updates `a`'s backing `Vec[u64]` in-place when `a` is uniquely owned (`rc == 1`).
+pub fn and(a: BitSet, b: BitSet) -> BitSet
+  requires a.len == b.len
+{
+  let n = a.len;
+  let aw = a.words;
+  let bw = b.words;
+  let nwords = Vec.len(bw);
+  let res = (0usize..nwords) |> fold(aw, |acc, i| Vec.update(acc, i, |w| w & bw[i]));
+  BitSet(words: res, len: n)
+}
+
+/// Computes the bitwise OR of equal-length bitsets `a` and `b`.
+///
+/// # Traps
+/// Traps at runtime if `BitSet.len(a) != BitSet.len(b)`.
+///
+/// # FBIP
+/// Updates `a`'s backing `Vec[u64]` in-place when `a` is uniquely owned (`rc == 1`).
+pub fn or(a: BitSet, b: BitSet) -> BitSet
+  requires a.len == b.len
+{
+  let n = a.len;
+  let aw = a.words;
+  let bw = b.words;
+  let nwords = Vec.len(bw);
+  let res = (0usize..nwords) |> fold(aw, |acc, i| Vec.update(acc, i, |w| w | bw[i]));
+  BitSet(words: res, len: n)
+}
+
+/// Computes the bitwise XOR of equal-length bitsets `a` and `b`.
+///
+/// # Traps
+/// Traps at runtime if `BitSet.len(a) != BitSet.len(b)`.
+///
+/// # FBIP
+/// Updates `a`'s backing `Vec[u64]` in-place when `a` is uniquely owned (`rc == 1`).
+pub fn xor(a: BitSet, b: BitSet) -> BitSet
+  requires a.len == b.len
+{
+  let n = a.len;
+  let aw = a.words;
+  let bw = b.words;
+  let nwords = Vec.len(bw);
+  let res = (0usize..nwords) |> fold(aw, |acc, i| Vec.update(acc, i, |w| w ^ bw[i]));
+  BitSet(words: res, len: n)
+}
 
 /// Computes the cell count (`rows * cols`) of a rectangular `Grid`.
 ///

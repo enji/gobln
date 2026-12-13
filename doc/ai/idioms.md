@@ -324,3 +324,34 @@ fn main() with(Console) {
   Console.println("cleaned={cleaned} sub={sub_vec} bob={bob} bytes={byte_cnt}");
 }
 ```
+
+## 11. `std.collections`: `Map.update`, `Set` Algebra, `PriorityQueue`, and `BitSet`
+
+Use Prelude `Map.update` / `Set.union` / `Set.intersection` / `Set.difference` alongside `std.collections.{PriorityQueue, BitSet}` with Controlled First-Argument ADL and FBIP in-place updates:
+
+```gobln
+use std.collections.{BitSet, PriorityQueue};
+
+fn main() with(Console) {
+  let words: Vec[String] = ["go", "gob", "go", "rust", "go"];
+  let counts = words |> fold(Map.new[String, i64](), |acc, w| acc |> update(w, 1, |n| n + 1));
+
+  let s1: Set[i64] = Set.new() |> insert(1) |> insert(2) |> insert(3);
+  let s2: Set[i64] = Set.new() |> insert(2) |> insert(3) |> insert(4);
+  let common = s1 |> intersection(s2);
+  let merged = s1 |> union(s2);
+  let only_s1 = s1 |> difference(s2);
+
+  let pq = PriorityQueue.new[i64]() |> push(5) |> push(20) |> push(12);
+  let (_, top) = pq |> pop();
+
+  let bs = BitSet.new(65usize) |> set(1usize) |> set(64usize);
+  let mask = BitSet.ones(65usize) |> clear(1usize);
+  let both = bs |> and(mask);
+  let next_bit = both |> next_set_bit(0usize) |> get_or(0usize);
+
+  let go_cnt = counts |> get("go") |> get_or(0);
+  let top_val = top |> get_or(0);
+  Console.println("go={go_cnt} u={len(merged)} i={len(common)} d={len(only_s1)} top={top_val} bit={next_bit}");
+}
+```

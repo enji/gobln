@@ -41,8 +41,54 @@ Direct-style structured concurrency effect and runtime hooks (no `.await`).
 
 ## `std.collections`
 
-Deterministic, GC-free FBIP collection types (`Map`, `Set`, `Deque`, `Grid`, ...).
+Deterministic, GC-free FBIP collection types (`Map`, `Set`, `PriorityQueue`, `BitSet`, ...).
 
+`Map[K, V]` and `Set[T]` are re-exported in the implicit Prelude; import `PriorityQueue`
+and `BitSet` (plus `Deque`, `SortedMap`, `Heap`, `Arena`, `Id`, `Grid`, `NonEmpty`) from
+`std.collections`. Controlled First-Argument ADL resolves unqualified operations on all
+`std.collections` types.
+
+Intrinsic operations:
+- `Map.new[K, V]()` -> `Map[K, V]`
+- `Map.len(m)` / `len(m)` -> `usize`
+- `Map.insert(m, k, v)` -> `Map[K, V]`
+- `Map.get(m, k)` -> `Option[V]`
+- `Map.contains(m, k)` -> `bool`
+- `Map.remove(m, k)` -> `Map[K, V]`
+- `Map.keys(m)` -> `Vec[K]`
+- `Map.values(m)` -> `Vec[V]`
+- `Map.update(m, k, default, f: fn(V) -> V)` -> `Map[K, V]` (inserts `default` when absent without calling `f`; replaces existing `v` with `f(v)` and drops `default` when present; propagates effects on `f`; FBIP in-place when `rc == 1`)
+- `Set.new[T]()` -> `Set[T]`
+- `Set.len(s)` / `len(s)` -> `usize`
+- `Set.insert(s, x)` -> `Set[T]`
+- `Set.contains(s, x)` -> `bool`
+- `Set.remove(s, x)` -> `Set[T]`
+- `Set.to_vec(s)` -> `Vec[T]`
+- `Set.union(a, b)` -> `Set[T]` (reuses `a` in-place via FBIP when `rc == 1`)
+- `Set.intersection(a, b)` -> `Set[T]` (`O(min(|a|, |b|))`)
+- `Set.difference(a, b)` -> `Set[T]` (reuses `a` in-place via FBIP when `rc == 1`)
+
+- `type PriorityQueue[T] = (data: Vec[T])` — Max-heap priority queue backed by `Vec[T]` with FBIP in-place updates.
+- `fn new[T]() -> PriorityQueue[T]` — Creates an empty max-heap `PriorityQueue[T]`.
+- `fn len[T](pq: PriorityQueue[T]) -> usize` — Returns the number of elements in `pq`.
+- `fn push[T: Ord](pq: PriorityQueue[T], val: T) -> PriorityQueue[T]` — Inserts `val` into max-heap `pq` under `T: Ord`.
+- `fn pop[T: Ord](pq: PriorityQueue[T]) -> (PriorityQueue[T], Option[T])` — Removes and returns the maximum element of `pq` under `T: Ord`.
+- `fn peek[T](pq: PriorityQueue[T]) -> Option[T]` — Returns the maximum element of `pq` without removing it, or `None` if empty.
+- `type BitSet = (words: Vec[u64], len: usize)` — Dense fixed-length bitset backed by `Vec[u64]` with zero-masked trailing bits.
+- `fn new(len: usize) -> BitSet` — Allocates a `BitSet` of `len` zero bits.
+- `fn ones(len: usize) -> BitSet` — Allocates a `BitSet` of `len` set bits with trailing padding bits masked to `0`.
+- `fn len(bs: BitSet) -> usize` — Returns the fixed bit capacity `len` of `bs`.
+- `fn get(bs: BitSet, idx: usize) -> bool` — Returns the bit value at `idx`.
+- `fn set(bs: BitSet, idx: usize) -> BitSet` — Sets bit `idx` to `1`.
+- `fn clear(bs: BitSet, idx: usize) -> BitSet` — Clears bit `idx` to `0`.
+- `fn toggle(bs: BitSet, idx: usize) -> BitSet` — Flips bit `idx`.
+- `fn count_ones(bs: BitSet) -> usize` — Counts the number of `1` bits in `bs`.
+- `fn count_zeros(bs: BitSet) -> usize` — Counts the number of `0` bits in `bs`.
+- `fn next_set_bit(bs: BitSet, from: usize) -> Option[usize]` — Finds the lowest set bit index `>= from`, or `None` if none exist.
+- `fn next_clear_bit(bs: BitSet, from: usize) -> Option[usize]` — Finds the lowest clear bit index `>= from` below `len`, or `None` if none exist.
+- `fn and(a: BitSet, b: BitSet) -> BitSet` — Computes the bitwise AND of equal-length bitsets `a` and `b`.
+- `fn or(a: BitSet, b: BitSet) -> BitSet` — Computes the bitwise OR of equal-length bitsets `a` and `b`.
+- `fn xor(a: BitSet, b: BitSet) -> BitSet` — Computes the bitwise XOR of equal-length bitsets `a` and `b`.
 - `fn grid_area(rows: i64, cols: i64) -> i64` — Computes the cell count (`rows * cols`) of a rectangular `Grid`.
 - `fn unused_collections_helper(x: i64) -> i64` — Internal arithmetic helper retained for reachability DCE verification.
 
