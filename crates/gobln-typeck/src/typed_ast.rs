@@ -524,8 +524,12 @@ pub enum TypedExprKind {
   },
   StepContinue(Box<TypedExpr>),
   StepStop(Box<TypedExpr>),
-  /// Zero-cost nominal/structural tuple reinterpretation (`convert[Target](expr)`).
-  Convert {
+  /// Same-bit-width primitive bit reinterpretation (`bitcast[Target](expr)`).
+  Bitcast {
+    expr: Box<TypedExpr>,
+  },
+  /// Zero-cost type-tag / nominal-wrapper / phantom-type reinterpretation (`retag[Target](expr)`).
+  Retag {
     expr: Box<TypedExpr>,
   },
   /// Lossless primitive numeric widening (`widen[T](expr)`).

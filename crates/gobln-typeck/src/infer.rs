@@ -380,7 +380,8 @@ impl<'a> TypeChecker<'a> {
       | TypedExprKind::ResultErr(operand)
       | TypedExprKind::StepContinue(operand)
       | TypedExprKind::StepStop(operand)
-      | TypedExprKind::Convert { expr: operand }
+      | TypedExprKind::Bitcast { expr: operand }
+      | TypedExprKind::Retag { expr: operand }
       | TypedExprKind::Widen { expr: operand }
       | TypedExprKind::Narrow { expr: operand }
       | TypedExprKind::FieldAccess { base: operand, .. }

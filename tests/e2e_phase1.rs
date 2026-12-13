@@ -96,9 +96,9 @@ fn e2e_shebang_use_bidirectional_tuples_convert_and_match() {
 
     fn main() with(System) {
       let base: Point = (3, 4);
-      let vel: Velocity = convert[Velocity](base);
+      let vel: Velocity = retag[Velocity](base);
       let moved = shift((10, 5), vel);
-      let raw: (i64, i64) = convert[(i64, i64)](moved);
+      let raw: (i64, i64) = retag[(i64, i64)](moved);
       let o = origin();
       let a = eval(Command.Jump((raw.0, raw.1)));
       let b = eval(Command.Move(o.0, o.1));
@@ -306,13 +306,13 @@ fn e2e_json_diagnostics_for_gobln_spec() {
   let err_nom = compile_to_wasm("nom.gob", src_nominal).unwrap_err();
   assert_eq!(err_nom[0].error_code, E0202_TYPE_MISMATCH);
 
-  // Invalid convert
+  // Invalid retag
   let src_bad_conv = r#"
     type A = (x: i64, y: i64);
     type B = (x: i32, y: i64);
     fn check_conv() -> i64 {
       let a: A = (1, 2);
-      let b = convert[B](a);
+      let b = retag[B](a);
       b.y
     }
   "#;

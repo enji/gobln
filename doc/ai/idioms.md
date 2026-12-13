@@ -144,3 +144,26 @@ fn main() with(Console) {
   Console.println("best={best} score={score} chars={chars} top={top}");
 }
 ```
+
+## 5. Same-Width `bitcast` and Zero-Cost Phantom `retag`
+
+Use `bitcast[T]` for same-bit-width primitive bit inspection and `retag[T]` for zero-cost nominal or phantom-type tag changes (such as promoting `Id[User]` to `Id[Admin]`):
+
+```gobln
+use std.collections.{Arena, Id};
+
+type User = (name: String);
+type Admin = (name: String);
+type Point = (x: i64, y: i64);
+type Velocity = (dx: i64, dy: i64);
+
+fn main() with(Console) {
+  let bits: u32 = 1.0f32 |> bitcast[u32]();
+  let v: Velocity = (3, 4) |> retag[Velocity]();
+  let arena: Arena[User] = Arena.new[User]();
+  let (_, user_id) = Arena.alloc(arena, ("alice",));
+  let admin_id: Id[Admin] = user_id |> retag[Id[Admin]]();
+  let back: Id[User] = retag[Id[User]](admin_id);
+  Console.println("bits={bits} vx={v.dx} same={back == user_id}");
+}
+```

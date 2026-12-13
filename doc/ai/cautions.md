@@ -54,7 +54,8 @@ This document lists common syntax traps, forbidden constructs, and code-generati
   - Use range literals `a..b` / `a..=b` / `a..`, not `range(a, b)`.
   - There is no `StringBuilder`; build strings with `String.with_capacity`, `String.append`, `String.push_char`, and `String.join`.
 - **Numeric types, conversions, and floats:**
-  - Indices and lengths use `usize`. Do not mix `usize` and `i64` (or other numeric types) without an explicit conversion (`widen[T](x)`, `narrow[T](x)`, `convert[T](x)`, or primitive numeric `as`; non-numeric `as` casts are forbidden).
+  - Indices and lengths use `usize`. Do not mix `usize` and `i64` (or other numeric types) without an explicit conversion (`widen[T](x)`, `narrow[T](x)`, `bitcast[T](x)`, or primitive numeric `as`; non-numeric `as` casts and legacy `convert[T](x)` are forbidden).
+  - Use `bitcast[T](x)` only for same-bit-width numeric bit reinterpretation (`f32 <-> u32`/`i32`, `f64 <-> u64`/`i64`, `i32 <-> u32`, `i64 <-> u64`), and `retag[T](x)` only for zero-cost identical-layout/identical-RC nominal or phantom types (`Id[User] -> Id[Admin]`, `Point -> Velocity`).
   - Float literals require digits on both sides of `.`: write `0.0` or `0.5`, never `0.` or `.5`.
   - Byte literals `b'...'` have type `u8`. Avoid `char` arithmetic; iterate with `String.bytes` or `String.chars`.
 - **Comments and multi-line strings:**

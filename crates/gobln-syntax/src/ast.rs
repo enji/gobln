@@ -367,7 +367,8 @@ impl BinaryOp {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ConvKind {
-  Convert,
+  Bitcast,
+  Retag,
   Widen,
   Narrow,
 }
@@ -375,7 +376,8 @@ pub enum ConvKind {
 impl ConvKind {
   pub fn as_str(self) -> &'static str {
     match self {
-      Self::Convert => "convert",
+      Self::Bitcast => "bitcast",
+      Self::Retag => "retag",
       Self::Widen => "widen",
       Self::Narrow => "narrow",
     }

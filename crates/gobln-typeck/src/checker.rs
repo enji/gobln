@@ -1,8 +1,8 @@
 use std::collections::{HashMap, HashSet};
 
 use gobln_syntax::ast::{
-  BinaryOp, Block, ConvKind, EffectAliasDecl, Expr, ExprKind, FnDecl, InterpPart, Item, Lambda, Pattern, PatternKind, PrimType,
-  Program, Stmt, TestDecl, TypeExpr, TypeExprKind, UnaryOp, UseKind,
+  BinaryOp, Block, ConvKind, EffectAliasDecl, EnumDecl, Expr, ExprKind, FnDecl, InterpPart, Item, Lambda, Pattern,
+  PatternKind, PrimType, Program, Stmt, TestDecl, TypeDecl, TypeExpr, TypeExprKind, UnaryOp, UseKind,
 };
 use gobln_syntax::diagnostic::{
   Diagnostic, E0103_INVALID_LITERAL, E0106_INVALID_GUARD_CONTEXT, E0111_NON_CANONICAL_UNIT_PARAM, E0202_TYPE_MISMATCH,
@@ -53,6 +53,10 @@ pub(crate) struct TypeChecker<'a> {
   pub(crate) generated_fns: Vec<TypedFn>,
   pub(crate) generic_fn_decls: HashMap<String, FnDecl>,
   pub(crate) generic_instances: HashMap<(String, Vec<Ty>), FnId>,
+  pub(crate) generic_type_decls: HashMap<String, TypeDecl>,
+  pub(crate) generic_enum_decls: HashMap<String, EnumDecl>,
+  pub(crate) generic_struct_instances: HashMap<(String, Vec<Ty>), TypeId>,
+  pub(crate) generic_enum_instances: HashMap<(String, Vec<Ty>), EnumId>,
   pub(crate) current_self_ty: Option<Ty>,
   pub(crate) current_type_params: HashMap<String, Ty>,
   pub(crate) current_type_param_bounds: HashMap<String, Vec<String>>,
@@ -121,6 +125,10 @@ impl<'a> TypeChecker<'a> {
       generated_fns: Vec::new(),
       generic_fn_decls: HashMap::new(),
       generic_instances: HashMap::new(),
+      generic_type_decls: HashMap::new(),
+      generic_enum_decls: HashMap::new(),
+      generic_struct_instances: HashMap::new(),
+      generic_enum_instances: HashMap::new(),
       current_self_ty: None,
       current_type_params: HashMap::new(),
       current_type_param_bounds: HashMap::new(),
@@ -190,12 +198,78 @@ impl<'a> TypeChecker<'a> {
     }
   }
 
-  fn underlying_tuple_shape(&self, ty: &Ty) -> Vec<Ty> {
-    match ty {
-      Ty::Unit => Vec::new(),
-      Ty::Tuple(elems) => elems.clone(),
-      Ty::Struct(id) => self.structs[id.0].fields.iter().map(|(_, t)| t.clone()).collect(),
-      other => vec![other.clone()],
+  /// Checks whether `src` and `dst` have strictly identical runtime memory representation and
+  /// identical FBIP reference-counting (`RcInc`/`RcDec`) structure so `retag[dst](src)` is a
+  /// sound zero-cost ownership transfer with no memory corruption or RC mismatch.
+  fn retag_layout_compatible(&self, src: &Ty, dst: &Ty, visited: &mut HashSet<(Ty, Ty)>) -> bool {
+    let a = self.resolve_ty(src);
+    let b = self.resolve_ty(dst);
+    if a == b {
+      return true;
+    }
+    if !visited.insert((a.clone(), b.clone())) {
+      // Coinductive assumption for mutually/self-recursive enums.
+      return true;
+    }
+    match (&a, &b) {
+      // Phantom-typed Arena index handles (`Id[User]` <-> `Id[Admin]`) both lower to `IrType::I64`.
+      (Ty::Id(_), Ty::Id(_)) => true,
+      // Nominal records (`type`) and non-empty anonymous tuples share identical `StructPtr` layouts.
+      (Ty::Struct(id1), Ty::Struct(id2)) => {
+        let s1 = &self.structs[id1.0];
+        let s2 = &self.structs[id2.0];
+        s1.is_c_repr == s2.is_c_repr
+          && s1.fields.len() == s2.fields.len()
+          && s1
+            .fields
+            .iter()
+            .zip(s2.fields.iter())
+            .all(|((_, t1), (_, t2))| self.retag_layout_compatible(t1, t2, visited))
+      }
+      (Ty::Struct(id), Ty::Tuple(elems)) | (Ty::Tuple(elems), Ty::Struct(id)) => {
+        // Note: empty tuple `()` lowers to `Unit`, whereas a 0-field nominal `type` lowers to `StructPtr`.
+        let s = &self.structs[id.0];
+        !elems.is_empty()
+          && !s.is_c_repr
+          && s.fields.len() == elems.len()
+          && s
+            .fields
+            .iter()
+            .zip(elems.iter())
+            .all(|((_, t1), t2)| self.retag_layout_compatible(t1, t2, visited))
+      }
+      (Ty::Tuple(e1), Ty::Tuple(e2)) => {
+        e1.len() == e2.len()
+          && e1
+            .iter()
+            .zip(e2.iter())
+            .all(|(t1, t2)| self.retag_layout_compatible(t1, t2, visited))
+      }
+      // Sum types (`enum`, including phantom-typed generic enums `Conn[Unauth]` <-> `Conn[Auth]`).
+      (Ty::Enum(e1), Ty::Enum(e2)) => {
+        let d1 = &self.enums[e1.0];
+        let d2 = &self.enums[e2.0];
+        d1.variants.len() == d2.variants.len()
+          && d1.variants.iter().zip(d2.variants.iter()).all(|(v1, v2)| {
+            v1.tag == v2.tag
+              && v1.payloads.len() == v2.payloads.len()
+              && v1
+                .payloads
+                .iter()
+                .zip(v2.payloads.iter())
+                .all(|(p1, p2)| self.retag_layout_compatible(p1, p2, visited))
+          })
+      }
+      // Generic built-in containers whose runtime layout and RC kind depend strictly on their element types.
+      (Ty::Option(x), Ty::Option(y))
+      | (Ty::Step(x), Ty::Step(y))
+      | (Ty::Vec(x), Ty::Vec(y))
+      | (Ty::Slice(x), Ty::Slice(y)) => self.retag_layout_compatible(x, y, visited),
+      (Ty::Result(ok1, err1), Ty::Result(ok2, err2)) => {
+        self.retag_layout_compatible(ok1, ok2, visited) && self.retag_layout_compatible(err1, err2, visited)
+      }
+      (Ty::Array(x, n1), Ty::Array(y, n2)) => n1 == n2 && self.retag_layout_compatible(x, y, visited),
+      _ => false,
     }
   }
 
@@ -411,12 +485,18 @@ impl<'a> TypeChecker<'a> {
     for item in &program.items {
       match item {
         Item::Type(t) => {
-          if RESERVED_TYPES.contains(&t.name.as_str()) || self.type_names.contains_key(&t.name) {
+          if RESERVED_TYPES.contains(&t.name.as_str())
+            || self.type_names.contains_key(&t.name)
+            || self.generic_type_decls.contains_key(&t.name)
+            || self.generic_enum_decls.contains_key(&t.name)
+          {
             self.diagnostics.push(self.diag(
               E0204_DUPLICATE_DEFINITION,
               format!("duplicate or reserved type definition `{}`", t.name),
               t.span,
             ));
+          } else if !t.type_params.is_empty() {
+            self.generic_type_decls.insert(t.name.clone(), t.clone());
           } else {
             let id = TypeId(self.structs.len());
             self.type_names.insert(t.name.clone(), TypeSymbol::Struct(id));
@@ -431,12 +511,18 @@ impl<'a> TypeChecker<'a> {
           }
         }
         Item::Enum(e) => {
-          if RESERVED_TYPES.contains(&e.name.as_str()) || self.type_names.contains_key(&e.name) {
+          if RESERVED_TYPES.contains(&e.name.as_str())
+            || self.type_names.contains_key(&e.name)
+            || self.generic_type_decls.contains_key(&e.name)
+            || self.generic_enum_decls.contains_key(&e.name)
+          {
             self.diagnostics.push(self.diag(
               E0204_DUPLICATE_DEFINITION,
               format!("duplicate or reserved type definition `{}`", e.name),
               e.span,
             ));
+          } else if !e.type_params.is_empty() {
+            self.generic_enum_decls.insert(e.name.clone(), e.clone());
           } else {
             let id = EnumId(self.enums.len());
             self.type_names.insert(e.name.clone(), TypeSymbol::Enum(id));
@@ -979,18 +1065,123 @@ impl<'a> TypeChecker<'a> {
             };
             Ty::Array(Box::new(elem), len)
           }
-          other => match self.type_names.get(other).copied() {
-            Some(TypeSymbol::Struct(id)) => Ty::Struct(id),
-            Some(TypeSymbol::Enum(id)) => Ty::Enum(id),
-            None => {
-              self.diagnostics.push(
-                self
-                  .diag(E0203_UNDEFINED_SYMBOL, format!("undefined type `{name}`"), te.span)
-                  .with_hint(format!("Declare `type {name} = (...);` or `enum {name} {{ ... }}`.")),
-              );
-              Ty::Error
+          other => {
+            if let Some(decl) = self.generic_type_decls.get(other).cloned() {
+              if args.len() != decl.type_params.len() {
+                self.diagnostics.push(
+                  self
+                    .diag(
+                      E0206_ARITY_MISMATCH,
+                      format!(
+                        "generic type `{other}` expects {} type argument(s), found {}",
+                        decl.type_params.len(),
+                        args.len()
+                      ),
+                      te.span,
+                    )
+                    .with_expected(decl.type_params.len().to_string())
+                    .with_actual(args.len().to_string()),
+                );
+                return Ty::Error;
+              }
+              let resolved_args: Vec<Ty> = args.iter().map(|a| self.resolve_type_expr(a)).collect();
+              let key = (other.to_string(), resolved_args.clone());
+              if let Some(&id) = self.generic_struct_instances.get(&key) {
+                return Ty::Struct(id);
+              }
+              let id = TypeId(self.structs.len());
+              let arg_strs: Vec<String> = resolved_args.iter().map(|t| self.ty_str(t)).collect();
+              let inst_name = format!("{other}[{}]", arg_strs.join(", "));
+              self.structs.push(StructDef {
+                id,
+                name: inst_name,
+                fields: Vec::new(),
+                is_c_repr: decl.derives.iter().any(|d| d == "CRepr"),
+                span: decl.span,
+              });
+              self.struct_defaults.push(vec![None; decl.fields.len()]);
+              self.generic_struct_instances.insert(key, id);
+
+              let saved_params = std::mem::take(&mut self.current_type_params);
+              for (gp, arg_ty) in decl.type_params.iter().zip(resolved_args.iter()) {
+                self.current_type_params.insert(gp.name.clone(), arg_ty.clone());
+              }
+              let fields: Vec<(String, Ty)> = decl
+                .fields
+                .iter()
+                .map(|f| (f.name.clone(), self.resolve_type_expr(&f.ty)))
+                .collect();
+              self.current_type_params = saved_params;
+              self.structs[id.0].fields = fields;
+              return Ty::Struct(id);
             }
-          },
+            if let Some(decl) = self.generic_enum_decls.get(other).cloned() {
+              if args.len() != decl.type_params.len() {
+                self.diagnostics.push(
+                  self
+                    .diag(
+                      E0206_ARITY_MISMATCH,
+                      format!(
+                        "generic enum `{other}` expects {} type argument(s), found {}",
+                        decl.type_params.len(),
+                        args.len()
+                      ),
+                      te.span,
+                    )
+                    .with_expected(decl.type_params.len().to_string())
+                    .with_actual(args.len().to_string()),
+                );
+                return Ty::Error;
+              }
+              let resolved_args: Vec<Ty> = args.iter().map(|a| self.resolve_type_expr(a)).collect();
+              let key = (other.to_string(), resolved_args.clone());
+              if let Some(&id) = self.generic_enum_instances.get(&key) {
+                return Ty::Enum(id);
+              }
+              let id = EnumId(self.enums.len());
+              let arg_strs: Vec<String> = resolved_args.iter().map(|t| self.ty_str(t)).collect();
+              let inst_name = format!("{other}[{}]", arg_strs.join(", "));
+              self.enums.push(EnumDef {
+                id,
+                name: inst_name,
+                variants: Vec::new(),
+                span: decl.span,
+              });
+              self.generic_enum_instances.insert(key, id);
+
+              let saved_params = std::mem::take(&mut self.current_type_params);
+              for (gp, arg_ty) in decl.type_params.iter().zip(resolved_args.iter()) {
+                self.current_type_params.insert(gp.name.clone(), arg_ty.clone());
+              }
+              let variants: Vec<VariantDef> = decl
+                .variants
+                .iter()
+                .enumerate()
+                .map(|(idx, v)| VariantDef {
+                  tag: idx as u32,
+                  name: v.name.clone(),
+                  field_names: v.payloads.iter().map(|pf| pf.name.clone()).collect(),
+                  payloads: v.payloads.iter().map(|pf| self.resolve_type_expr(&pf.ty)).collect(),
+                  span: v.span,
+                })
+                .collect();
+              self.current_type_params = saved_params;
+              self.enums[id.0].variants = variants;
+              return Ty::Enum(id);
+            }
+            match self.type_names.get(other).copied() {
+              Some(TypeSymbol::Struct(id)) => Ty::Struct(id),
+              Some(TypeSymbol::Enum(id)) => Ty::Enum(id),
+              None => {
+                self.diagnostics.push(
+                  self
+                    .diag(E0203_UNDEFINED_SYMBOL, format!("undefined type `{name}`"), te.span)
+                    .with_hint(format!("Declare `type {name} = (...);` or `enum {name} {{ ... }}`.")),
+                );
+                Ty::Error
+              }
+            }
+          }
         }
       }
     }
@@ -1797,7 +1988,17 @@ impl<'a> TypeChecker<'a> {
         if enum_name == "Step" {
           return self.check_step_ctor(variant_name, args, expected, span);
         }
-        let Some(&TypeSymbol::Enum(enum_id)) = self.type_names.get(enum_name) else {
+        let enum_id = if let Some(&TypeSymbol::Enum(id)) = self.type_names.get(enum_name) {
+          Some(id)
+        } else if self.generic_enum_decls.contains_key(enum_name)
+          && let Some(Ty::Enum(eid)) = expected
+          && self.enums[eid.0].name.starts_with(&format!("{enum_name}["))
+        {
+          Some(*eid)
+        } else {
+          None
+        };
+        let Some(enum_id) = enum_id else {
           self
             .diagnostics
             .push(self.diag(E0203_UNDEFINED_SYMBOL, format!("undefined enum type `{enum_name}`"), span));
@@ -1901,7 +2102,7 @@ impl<'a> TypeChecker<'a> {
               )
               .with_expected("primitive numeric type (`i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `usize`, `f32`, `f64`)")
               .with_actual(format!("{src_s} as {dst_s}"))
-              .with_hint("`as` casts are only permitted between primitive numeric types; use `convert[T]` for nominal records or `derive(Discriminant)` for enums."),
+              .with_hint("`as` casts are only permitted between primitive numeric types; use `retag[T]` for nominal records, `bitcast[T]` for same-width bit reinterpretation, or `derive(Discriminant)` for enums."),
           );
           TypedExpr {
             kind: TypedExprKind::Error,
@@ -2270,6 +2471,33 @@ impl<'a> TypeChecker<'a> {
     } else {
       raw_name.clone()
     };
+
+    // 0. Pipelined conversion primitives (`x |> bitcast[u64]()`, `id |> retag[Id[Admin]]()`, `x |> widen[i64]()`, `x |> narrow[i32]()`)
+    if let Some(conv_kind) = match fn_name.as_str() {
+      "bitcast" => Some(ConvKind::Bitcast),
+      "retag" => Some(ConvKind::Retag),
+      "widen" => Some(ConvKind::Widen),
+      "narrow" => Some(ConvKind::Narrow),
+      _ => None,
+    } {
+      if type_args.len() != 1 || args.len() != 1 {
+        self.diagnostics.push(
+          self
+            .diag(
+              E0206_ARITY_MISMATCH,
+              format!(
+                "`{fn_name}[Target](expr)` expects 1 type argument and 1 value argument, found {} type arg(s) and {} value arg(s)",
+                type_args.len(),
+                args.len()
+              ),
+              span,
+            )
+            .with_expected(format!("`{fn_name}[Target](expr)` or `expr |> {fn_name}[Target]()`")),
+        );
+        return self.err_expr(span);
+      }
+      return self.check_conv(conv_kind, &type_args[0], &args[0], span);
+    }
 
     // 1. Bounded traversal primitives & converge
     if let Some(res) = self.try_check_traversal(&fn_name, args, expected, span) {
@@ -5730,28 +5958,83 @@ impl<'a> TypeChecker<'a> {
     }
 
     match kind {
-      ConvKind::Convert => {
-        let src_shape = self.underlying_tuple_shape(&inner.ty);
-        let dst_shape = self.underlying_tuple_shape(&target_ty);
-        if src_shape == dst_shape {
+      ConvKind::Bitcast => {
+        let valid_32 = matches!(inner.ty, Ty::I32 | Ty::U32 | Ty::F32) && matches!(target_ty, Ty::I32 | Ty::U32 | Ty::F32);
+        let valid_64 = matches!(inner.ty, Ty::I64 | Ty::U64 | Ty::F64) && matches!(target_ty, Ty::I64 | Ty::U64 | Ty::F64);
+        if valid_32 || valid_64 {
           TypedExpr {
-            kind: TypedExprKind::Convert { expr: Box::new(inner) },
+            kind: TypedExprKind::Bitcast { expr: Box::new(inner) },
             ty: target_ty,
             span,
           }
         } else {
           let src_s = self.ty_str(&inner.ty);
           let dst_s = self.ty_str(&target_ty);
+          let hint = if matches!(
+            (&inner.ty, &target_ty),
+            (Ty::Struct(_) | Ty::Tuple(_) | Ty::Enum(_) | Ty::Id(_), _)
+              | (_, Ty::Struct(_) | Ty::Tuple(_) | Ty::Enum(_) | Ty::Id(_))
+          ) {
+            format!("Use `retag[{dst_s}](expr)` for zero-cost nominal/phantom/layout-identical type tag changes.")
+          } else if inner.ty.is_numeric() && target_ty.is_numeric() {
+            format!(
+              "`bitcast` requires identical bit widths (`i32`/`u32`/`f32` or `i64`/`u64`/`f64`); use `widen[{dst_s}]`, `narrow[{dst_s}]`, or numeric `as` for width changes."
+            )
+          } else {
+            "`bitcast[Target](expr)` only supports same-bit-width numeric primitives (`i32`/`u32`/`f32` or `i64`/`u64`/`f64`).".to_string()
+          };
           self.diagnostics.push(
             self
               .diag(
                 E0209_INVALID_CONVERSION,
-                format!("cannot `convert` from `{src_s}` to `{dst_s}`: underlying tuple field types do not match"),
+                format!("cannot `bitcast` from `{src_s}` to `{dst_s}`"),
+                span,
+              )
+              .with_expected("same-bit-width numeric primitives (`i32`/`u32`/`f32` or `i64`/`u64`/`f64`)")
+              .with_actual(format!("{src_s} -> {dst_s}"))
+              .with_hint(hint),
+          );
+          TypedExpr {
+            kind: TypedExprKind::Error,
+            ty: target_ty,
+            span,
+          }
+        }
+      }
+      ConvKind::Retag => {
+        let both_different_prims = inner.ty != target_ty
+          && (inner.ty.is_numeric() || matches!(inner.ty, Ty::Bool | Ty::Char))
+          && (target_ty.is_numeric() || matches!(target_ty, Ty::Bool | Ty::Char));
+        let mut visited = HashSet::new();
+        if !both_different_prims && self.retag_layout_compatible(&inner.ty, &target_ty, &mut visited) {
+          TypedExpr {
+            kind: TypedExprKind::Retag { expr: Box::new(inner) },
+            ty: target_ty,
+            span,
+          }
+        } else {
+          let src_s = self.ty_str(&inner.ty);
+          let dst_s = self.ty_str(&target_ty);
+          let is_same_width_bitcast = (matches!(inner.ty, Ty::I32 | Ty::U32 | Ty::F32)
+            && matches!(target_ty, Ty::I32 | Ty::U32 | Ty::F32))
+            || (matches!(inner.ty, Ty::I64 | Ty::U64 | Ty::F64) && matches!(target_ty, Ty::I64 | Ty::U64 | Ty::F64));
+          let hint = if is_same_width_bitcast {
+            format!("Use `bitcast[{dst_s}](expr)` for same-bit-width primitive bit reinterpretation.")
+          } else if both_different_prims {
+            format!("Use `widen[{dst_s}]`, `narrow[{dst_s}]`, or `bitcast[{dst_s}]` for primitive numeric conversions.")
+          } else {
+            "`retag[Target](expr)` requires strictly identical runtime memory layout and identical FBIP reference-counting (`RcInc`/`RcDec`) structure.".to_string()
+          };
+          self.diagnostics.push(
+            self
+              .diag(
+                E0209_INVALID_CONVERSION,
+                format!("cannot `retag` from `{src_s}` to `{dst_s}`: runtime layout or FBIP RC structure differs"),
                 span,
               )
               .with_expected(dst_s)
               .with_actual(src_s)
-              .with_hint("`convert[Target](expr)` requires identical underlying tuple field types; use `widen` or `narrow` for numeric conversions."),
+              .with_hint(hint),
           );
           TypedExpr {
             kind: TypedExprKind::Error,
@@ -6187,7 +6470,17 @@ impl<'a> TypeChecker<'a> {
         if enum_name == "Step" {
           return self.check_step_pattern(variant_name, args, expected_ty, span);
         }
-        let Some(&TypeSymbol::Enum(enum_id)) = self.type_names.get(enum_name) else {
+        let enum_id = if let Some(&TypeSymbol::Enum(id)) = self.type_names.get(enum_name) {
+          Some(id)
+        } else if self.generic_enum_decls.contains_key(enum_name)
+          && let Ty::Enum(eid) = expected_ty
+          && self.enums[eid.0].name.starts_with(&format!("{enum_name}["))
+        {
+          Some(*eid)
+        } else {
+          None
+        };
+        let Some(enum_id) = enum_id else {
           self.diagnostics.push(self.diag(
             E0203_UNDEFINED_SYMBOL,
             format!("undefined enum `{enum_name}` in pattern"),

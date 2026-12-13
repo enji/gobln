@@ -49,9 +49,10 @@ enum Command derive(Eq, Show) {
   - Implicit numeric conversions are forbidden; binary arithmetic and bitwise operators require identical operand types.
   - Unary `-` on unsigned types is a compile error; signed and unsigned `+`, `-`, `*`, and integer `sum` / `product` trap on overflow/underflow. `saturating_sub(a, b)` is provided in the prelude for saturating subtraction.
   - Bitwise `&`, `|`, `^`, `<<`, `>>`, and unary `~` apply to integer types only (logical `!` remains `bool`-only). Right shift `>>` performs an arithmetic shift for signed integers and a logical shift for unsigned integers, with shift counts masked by bit width (`rhs & (W - 1)`).
-- **Explicit conversion primitives (`as` casts in expressions are forbidden):**
-  - Expression-level `x as T` casts are forbidden (`E0109_FORBIDDEN_CONSTRUCT`). All conversions use explicit typed primitives:
-  - `convert[Target](expr)`: Zero-cost reinterpretation between types with identical underlying tuple field types (e.g., `convert[Velocity](point)`, `convert[(i64, i64)](point)`).
+- **Explicit conversion primitives (legacy `convert[T]` is removed):**
+  - All explicit conversions support both direct (`op[T](expr)`) and pipelined (`expr |> op[T]()`) calls:
+  - `bitcast[Target](expr)`: Same-bit-width primitive bit reinterpretation (`i32 <-> u32`, `f32 <-> u32`, `f32 <-> i32`, `i64 <-> u64`, `f64 <-> u64`, `f64 <-> i64`), returning `Target` directly. Rejects mismatched widths, composite/nominal types, and non-numeric types (`E0209_INVALID_CONVERSION`).
+  - `retag[Target](expr)`: Zero-cost type-tag / nominal-wrapper / phantom-type reinterpretation between types with strictly identical runtime memory layout and identical FBIP reference-counting (`RcInc`/`RcDec`) structure (e.g., `Id[User] -> Id[Admin]`, `Conn[Unauth] -> Conn[Auth]`, `Point -> Velocity`, `Point -> (i64, i64)`, `UserId -> OrderId`), returning `Target` directly while preserving `rc == 1` uniqueness. Rejects layout/RC mismatches and primitive-to-primitive bit reinterpretations (`E0209_INVALID_CONVERSION`).
   - `widen[T](expr)`: Lossless numeric widening (e.g., `i32 -> i64`, `f32 -> f64`, `i32 -> f64`), returning `T` directly.
   - `narrow[T](expr)`: Checked numeric narrowing (e.g., `i64 -> i32`, `i64 -> u64`, `u64 -> i64`, `f64 -> i64`, `f64 -> i32`, `f64 -> f32`, `f32 -> i32`), returning `Option[T]` (`None` on out-of-range or `NaN`).
 

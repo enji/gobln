@@ -450,7 +450,7 @@ fn expr_subterm_rel(expr: &TypedExpr, env: &HashMap<String, SubtermRel>) -> Opti
       // Extracting a field from a value preserves its parameter relation (strict if base was strict).
       expr_subterm_rel(base, env)
     }
-    TypedExprKind::Convert { expr: inner } => expr_subterm_rel(inner, env),
+    TypedExprKind::Bitcast { expr: inner } | TypedExprKind::Retag { expr: inner } => expr_subterm_rel(inner, env),
     _ => None,
   }
 }
@@ -532,7 +532,8 @@ fn is_pure_terminating_expr(expr: &TypedExpr, meta: &FnAnalysisMeta<'_>) -> bool
     | TypedExprKind::ResultErr(operand)
     | TypedExprKind::StepContinue(operand)
     | TypedExprKind::StepStop(operand)
-    | TypedExprKind::Convert { expr: operand }
+    | TypedExprKind::Bitcast { expr: operand }
+    | TypedExprKind::Retag { expr: operand }
     | TypedExprKind::Widen { expr: operand }
     | TypedExprKind::Narrow { expr: operand }
     | TypedExprKind::Cast { expr: operand, .. }
@@ -1078,7 +1079,8 @@ fn collect_calls_expr(expr: &TypedExpr, env: &PathEnv, meta: &FnAnalysisMeta<'_>
     | TypedExprKind::FailedRaise { err: operand, .. }
     | TypedExprKind::StepContinue(operand)
     | TypedExprKind::StepStop(operand)
-    | TypedExprKind::Convert { expr: operand }
+    | TypedExprKind::Bitcast { expr: operand }
+    | TypedExprKind::Retag { expr: operand }
     | TypedExprKind::Widen { expr: operand }
     | TypedExprKind::Narrow { expr: operand }
     | TypedExprKind::Cast { expr: operand, .. }

@@ -3824,53 +3824,29 @@ impl<'m> FnBuilder<'m> {
         });
         Some(dst)
       }
-      TypedExprKind::Convert { expr: inner } => {
-        let src_ir_ty = self.module.lower_ty(&inner.ty);
+      TypedExprKind::Bitcast { expr: inner } => {
+        let from_ty = self.module.lower_ty(&inner.ty);
+        let src = self.lower_expr(inner).expect("bitcast operand");
+        let dst = self.new_local(ir_ty);
+        self.emit(IrInst::Bitcast {
+          dst,
+          src,
+          from_ty,
+          to_ty: ir_ty,
+        });
+        Some(dst)
+      }
+      TypedExprKind::Retag { expr: inner } => {
+        // Zero-cost type-tag / nominal-wrapper / phantom-type reinterpretation:
+        // lowers to `Copy`, transferring ownership in `rc.rs` and `borrow.rs` without extra RC ops.
         let src_opt = self.lower_expr(inner);
-        match (src_ir_ty, ir_ty) {
-          (_, IrType::Unit) => None,
-          (IrType::Unit, IrType::StructPtr(dst_sid)) => {
-            let dst = self.new_local(ir_ty);
-            self.emit(IrInst::StructNew {
-              dst,
-              struct_id: dst_sid,
-              fields: vec![],
-            });
-            Some(dst)
-          }
-          (IrType::StructPtr(_), IrType::StructPtr(_)) => {
-            let src = src_opt.expect("struct ptr");
-            let dst = self.new_local(ir_ty);
-            self.emit(IrInst::Convert { dst, src });
-            Some(dst)
-          }
-          (IrType::StructPtr(src_sid), _) => {
-            let src = src_opt.expect("struct ptr");
-            let dst = self.new_local(ir_ty);
-            self.emit(IrInst::StructGet {
-              dst,
-              base: src,
-              struct_id: src_sid,
-              field_idx: 0,
-            });
-            Some(dst)
-          }
-          (_, IrType::StructPtr(dst_sid)) => {
-            let src = src_opt.expect("scalar src");
-            let dst = self.new_local(ir_ty);
-            self.emit(IrInst::StructNew {
-              dst,
-              struct_id: dst_sid,
-              fields: vec![src],
-            });
-            Some(dst)
-          }
-          _ => {
-            let src = src_opt.expect("convert src");
-            let dst = self.new_local(ir_ty);
-            self.emit(IrInst::Convert { dst, src });
-            Some(dst)
-          }
+        if ir_ty == IrType::Unit {
+          None
+        } else {
+          let src = src_opt.expect("retag operand");
+          let dst = self.new_local(ir_ty);
+          self.emit(IrInst::Copy { dst, src });
+          Some(dst)
         }
       }
       TypedExprKind::Widen { expr: inner } => {
@@ -5709,7 +5685,12 @@ impl<'m> FnBuilder<'m> {
       }
       IrType::U64 | IrType::Usize => {
         let out = self.new_local(IrType::I64);
-        self.emit(IrInst::Convert { dst: out, src: val });
+        self.emit(IrInst::IntCast {
+          dst: out,
+          src: val,
+          from_ty: ty,
+          to_ty: IrType::I64,
+        });
         out
       }
       _ => val,
@@ -8777,7 +8758,8 @@ fn expr_escapes_var(expr: &TypedExpr, name: &str) -> bool {
     | TypedExprKind::RangeFrom { start: operand }
     | TypedExprKind::FieldAccess { base: operand, .. }
     | TypedExprKind::TupleIndex { base: operand, .. }
-    | TypedExprKind::Convert { expr: operand }
+    | TypedExprKind::Bitcast { expr: operand }
+    | TypedExprKind::Retag { expr: operand }
     | TypedExprKind::Widen { expr: operand }
     | TypedExprKind::Narrow { expr: operand }
     | TypedExprKind::Cast { expr: operand, .. }

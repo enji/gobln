@@ -56,7 +56,7 @@ mod tests {
 
       fn eval(cmd: Command) -> i64 {
         let base: Point = (3, 4);
-        let v = convert[Velocity](base);
+        let v = retag[Velocity](base);
         let opt_lifted: Option[i64] = 10;
         let spec: OptSpec = ();
         let spec2: OptSpec = ('v',);

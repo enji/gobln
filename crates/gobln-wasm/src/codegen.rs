@@ -1,0 +1,4487 @@
+use std::borrow::Cow;
+use std::collections::{BTreeSet, HashMap};
+
+use gobln_ir::{
+  EnumId, FuncId, HostOp, IrBinOp, IrFunction, IrInst, IrModule, IrType, IrUnOp, LocalId, OPTION_TAG_NONE, OPTION_TAG_SOME,
+  RESULT_TAG_ERR, RESULT_TAG_OK, RcKind, SourceLocId, StructId, Terminator,
+};
+use wasm_encoder::{
+  BlockType, CodeSection, ConstExpr, DataSection, ElementSection, Elements, EntityType, ExportKind, ExportSection, Function,
+  FunctionSection, GlobalSection, GlobalType, ImportSection, Instruction, MemArg, MemorySection, MemoryType, Module, NameMap,
+  NameSection, RefType, TableSection, TableType, TypeSection, ValType,
+};
+
+use crate::runtime::{
+  FUNC_IDX_PROC_EXIT, GLOBAL_STACK_PTR, RT_ALLOC, RT_BITSET_CONTAINS, RT_BITSET_MUTATE, RT_BITSET_NEW, RT_DEQUE_ENSURE_UNIQUE,
+  RT_DEQUE_NEW, RT_DEQUE_PUSH64, RT_FREE, RT_GET_ALLOC_COUNT, RT_GET_LIVE_ALLOCS, RT_GRID_NEW, RT_GRID_SET, RT_HASH_KEY,
+  RT_HEAP_POP_INPLACE, RT_HEAP_PUSH, RT_MAP_FIND_SLOT, RT_MAP_INSERT, RT_MAP_KEYS_OR_VALS, RT_MAP_NEW, RT_MAP_REMOVE,
+  RT_MEMCPY, RT_RC_DEC, RT_SLICE_FROM_SLICE, RT_SLICE_FROM_VEC, RT_SLICE_TO_VEC, RT_SMAP_BSEARCH, RT_SMAP_INSERT, RT_SMAP_NEW,
+  RT_STACK_ALLOC, RT_STR_APPEND, RT_STR_CMP, RT_STR_CONCAT, RT_STR_DATA_PTR, RT_STR_DECODE_CHAR, RT_STR_EQ, RT_STR_FROM_F64,
+  RT_STR_FROM_I64, RT_STR_JOIN, RT_STR_LINES, RT_STR_PUSH_CHAR, RT_STR_TRY_PARSE_I64, RT_STR_WITH_CAP, RT_VEC_DROP_ELEMS,
+  RT_VEC_ENSURE_UNIQUE, RT_VEC_NEW, RT_VEC_PUSH64, RT_VEC_REVERSE, RT_VEC_SET64, RUNTIME_FUNC_NAMES, TYPE_START, TYPE_THUNK_1,
+  TYPE_THUNK_2, TYPE_THUNK_3, TYPE_THUNK_4, USER_FUNC_BASE, USER_TYPE_BASE, emit_runtime_bodies, emit_runtime_func_decls,
+  emit_runtime_types, ma,
+};
+
+const STATIC_DATA_BASE: u32 = 0x0100;
+const SHADOW_STACK_SIZE: u32 = 65536;
+
+pub fn emit_wasm(ir: &IrModule) -> Vec<u8> {
+  let mut emitter = WasmEmitter::new(ir);
+  emitter.emit()
+}
+
+struct ScratchLocals {
+  s0: u32,
+  s1: u32,
+  s2: u32,
+  s64: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum HostImport {
+  WasiFdWrite,
+  WasiClockTimeGet,
+  HostConsoleReadLine,
+  HostSleepMs,
+  HostFsReadToString,
+  HostFsRead,
+  HostFsWrite,
+  HostFsWriteString,
+  HostFsCopy,
+  HostFsRename,
+  HostFsRemoveFile,
+  HostFsExists,
+  HostFsCreateDir,
+  HostFsCreateDirAll,
+  HostFsRemoveDir,
+  HostFsRemoveDirAll,
+  HostFsReadDir,
+  HostShellRun,
+  HostAsyncYield,
+}
+
+struct WasmEmitter<'a> {
+  ir: &'a IrModule,
+  string_offsets: Vec<u32>,
+  str_true_off: u32,
+  str_false_off: u32,
+  str_unit_off: u32,
+  str_newline_off: u32,
+  dict_offsets: Vec<u32>,
+  thunk_funcs: Vec<(FuncId, bool)>,
+  thunk_table_slot: HashMap<(FuncId, bool), u32>,
+  host_imports: Vec<HostImport>,
+  host_import_idx: HashMap<HostImport, u32>,
+  used_externs: Vec<u32>,
+  extern_import_idx: HashMap<u32, u32>,
+  extra_imports: u32,
+  uses_trap: bool,
+  trap_fn_idx: Option<u32>,
+  trap_scratch_off: u32,
+  trap_msgs: HashMap<String, (u32, u32)>,
+  static_data: Vec<u8>,
+  stack_base: u32,
+  heap_base: u32,
+}
+
+impl<'a> WasmEmitter<'a> {
+  fn rt(&self, id: u32) -> u32 {
+    self.extra_imports + id
+  }
+
+  fn user_fn(&self, fid: FuncId) -> u32 {
+    self.extra_imports + USER_FUNC_BASE + fid.0
+  }
+
+  fn thunk_type_idx(arity: usize) -> u32 {
+    match arity {
+      0 | 1 => TYPE_THUNK_1,
+      2 => TYPE_THUNK_2,
+      3 => TYPE_THUNK_3,
+      _ => TYPE_THUNK_4,
+    }
+  }
+
+  fn push_static_str(static_data: &mut Vec<u8>, s: &str) -> u32 {
+    let offset = STATIC_DATA_BASE + static_data.len() as u32;
+    static_data.extend_from_slice(&(-1i32).to_le_bytes());
+    static_data.extend_from_slice(&(s.len() as i32).to_le_bytes());
+    static_data.extend_from_slice(s.as_bytes());
+    while !static_data.len().is_multiple_of(8) {
+      static_data.push(0);
+    }
+    offset
+  }
+
+  fn push_raw_bytes(static_data: &mut Vec<u8>, bytes: &[u8]) -> (u32, u32) {
+    let offset = STATIC_DATA_BASE + static_data.len() as u32;
+    let len = bytes.len() as u32;
+    static_data.extend_from_slice(bytes);
+    while !static_data.len().is_multiple_of(8) {
+      static_data.push(0);
+    }
+    (offset, len)
+  }
+
+  fn format_trap_message(ir: &IrModule, reason: &str, loc: Option<SourceLocId>) -> String {
+    if let Some(lid) = loc
+      && let Some(sl) = ir.source_locs.get(lid.0 as usize)
+    {
+      return format!("panic: {reason} at {}:{}:{}\n", sl.file, sl.line, sl.col);
+    }
+    format!("panic: {reason}\n")
+  }
+
+  fn emit_trap_call(&self, f: &mut Function, reason: &str, loc: Option<SourceLocId>) {
+    let msg = Self::format_trap_message(self.ir, reason, loc);
+    let (ptr, len) = self.trap_msgs[&msg];
+    f.instruction(&Instruction::I32Const(ptr as i32));
+    f.instruction(&Instruction::I32Const(len as i32));
+    f.instruction(&Instruction::Call(self.trap_fn_idx.expect("__gobln_trap")));
+    f.instruction(&Instruction::Unreachable);
+  }
+
+  fn emit_trap_fn(&self) -> Function {
+    // params: 0 = msg_ptr (i32), 1 = msg_len (i32)
+    let mut f = Function::new([]);
+    let scratch = self.trap_scratch_off as i32;
+    // Write ciovec [msg_ptr, msg_len] into static 16-byte scratch buffer (no heap/stack alloc!).
+    f.instruction(&Instruction::I32Const(scratch));
+    f.instruction(&Instruction::LocalGet(0));
+    f.instruction(&Instruction::I32Store(ma(0, 2)));
+    f.instruction(&Instruction::I32Const(scratch));
+    f.instruction(&Instruction::LocalGet(1));
+    f.instruction(&Instruction::I32Store(ma(4, 2)));
+    // fd_write(2 /* stderr */, scratch, 1, scratch + 8)
+    f.instruction(&Instruction::I32Const(2));
+    f.instruction(&Instruction::I32Const(scratch));
+    f.instruction(&Instruction::I32Const(1));
+    f.instruction(&Instruction::I32Const(scratch + 8));
+    f.instruction(&Instruction::Call(self.host_import_idx[&HostImport::WasiFdWrite]));
+    f.instruction(&Instruction::Drop);
+    f.instruction(&Instruction::Unreachable);
+    f.instruction(&Instruction::End);
+    f
+  }
+
+  fn new(ir: &'a IrModule) -> Self {
+    let mut thunk_funcs: Vec<(FuncId, bool)> = Vec::new();
+    let mut thunk_table_slot: HashMap<(FuncId, bool), u32> = HashMap::new();
+    let mut register_thunk = |fid: FuncId, retain_params: bool| {
+      let key = (fid, retain_params);
+      thunk_table_slot.entry(key).or_insert_with(|| {
+        let slot = (thunk_funcs.len() + 1) as u32;
+        thunk_funcs.push(key);
+        slot
+      });
+    };
+    for dict in &ir.dicts {
+      for &m in &dict.methods {
+        register_thunk(m, false);
+      }
+    }
+    let mut needed_hosts: BTreeSet<HostImport> = BTreeSet::new();
+    let mut needed_externs: BTreeSet<u32> = BTreeSet::new();
+    let mut needed_trap_msgs: BTreeSet<String> = BTreeSet::new();
+    let mut has_contract_trap = false;
+    let mut record_trap = |reason: &str, loc: Option<SourceLocId>| {
+      needed_trap_msgs.insert(Self::format_trap_message(ir, reason, loc));
+    };
+    for f in &ir.functions {
+      for bb in &f.blocks {
+        for (idx, inst) in bb.insts.iter().enumerate() {
+          let loc = bb.inst_loc(idx);
+          match inst {
+            IrInst::MapNew { hash_fn, eq_fn, .. } => {
+              if let Some(hf) = hash_fn {
+                register_thunk(*hf, true);
+              }
+              if let Some(ef) = eq_fn {
+                register_thunk(*ef, true);
+              }
+            }
+            IrInst::SortedMapNew { cmp_fn: Some(cf), .. } => {
+              register_thunk(*cf, true);
+            }
+            IrInst::EffectDictNew { op_funcs, .. } => {
+              for &of in op_funcs {
+                register_thunk(of, false);
+              }
+            }
+            IrInst::HostCall { op, .. } => {
+              let hi = match op {
+                HostOp::ConsolePrint | HostOp::ConsolePrintln | HostOp::ConsoleEprintln => Some(HostImport::WasiFdWrite),
+                HostOp::ConsoleReadLine => Some(HostImport::HostConsoleReadLine),
+                HostOp::ClockNowMs | HostOp::ClockMonotonicNs => Some(HostImport::WasiClockTimeGet),
+                HostOp::ClockSleepMs => Some(HostImport::HostSleepMs),
+                HostOp::FsReadToString => Some(HostImport::HostFsReadToString),
+                HostOp::FsRead => Some(HostImport::HostFsRead),
+                HostOp::FsWrite => Some(HostImport::HostFsWrite),
+                HostOp::FsWriteString => Some(HostImport::HostFsWriteString),
+                HostOp::FsCopy => Some(HostImport::HostFsCopy),
+                HostOp::FsRename => Some(HostImport::HostFsRename),
+                HostOp::FsRemoveFile => Some(HostImport::HostFsRemoveFile),
+                HostOp::FsExists => Some(HostImport::HostFsExists),
+                HostOp::FsCreateDir => Some(HostImport::HostFsCreateDir),
+                HostOp::FsCreateDirAll => Some(HostImport::HostFsCreateDirAll),
+                HostOp::FsRemoveDir => Some(HostImport::HostFsRemoveDir),
+                HostOp::FsRemoveDirAll => Some(HostImport::HostFsRemoveDirAll),
+                HostOp::FsReadDir => Some(HostImport::HostFsReadDir),
+                HostOp::ShellRun => Some(HostImport::HostShellRun),
+                HostOp::SystemExit => None, // uses always-imported `wasi_snapshot_preview1::proc_exit`
+                HostOp::AsyncYield => Some(HostImport::HostAsyncYield),
+              };
+              if let Some(hi) = hi {
+                needed_hosts.insert(hi);
+              }
+            }
+            IrInst::ContractTrap { .. } => {
+              has_contract_trap = true;
+            }
+            IrInst::BinOp { op, operand_ty, .. } => {
+              if operand_ty.is_unsigned_int() {
+                match op {
+                  IrBinOp::Add => record_trap("integer overflow in add", loc),
+                  IrBinOp::Sub => record_trap("integer underflow in sub", loc),
+                  IrBinOp::Mul => record_trap("integer overflow in mul", loc),
+                  IrBinOp::Div | IrBinOp::Udiv | IrBinOp::Rem | IrBinOp::Urem => record_trap("division by zero", loc),
+                  _ => {}
+                }
+              } else if matches!(operand_ty, IrType::I32 | IrType::I64) {
+                match op {
+                  IrBinOp::Div => {
+                    record_trap("division by zero", loc);
+                    record_trap("integer overflow in div", loc);
+                  }
+                  IrBinOp::Rem => record_trap("division by zero", loc),
+                  _ => {}
+                }
+              }
+            }
+            IrInst::UnOp {
+              op: IrUnOp::Neg,
+              operand_ty: IrType::I32 | IrType::I64,
+              ..
+            } => {
+              record_trap("integer overflow in neg", loc);
+            }
+            IrInst::InlineArrayGetDyn { .. }
+            | IrInst::InlineArraySet { .. }
+            | IrInst::VecGetRaw { .. }
+            | IrInst::VecSet { .. }
+            | IrInst::SliceGetRaw { .. }
+            | IrInst::DequeGetRaw { .. } => {
+              record_trap("index out of bounds", loc);
+            }
+            IrInst::SliceFromVec { .. } | IrInst::SliceFromSlice { .. } => {
+              record_trap("slice range invalid (start > end)", loc);
+              record_trap("slice range out of bounds", loc);
+            }
+            IrInst::Assert { .. } => {
+              record_trap("assertion failed", loc);
+            }
+            IrInst::ExternCall { extern_idx, .. } => {
+              needed_externs.insert(*extern_idx);
+            }
+            _ => {}
+          }
+        }
+        if let Terminator::Trap { reason, loc } = &bb.term {
+          record_trap(reason.as_deref().unwrap_or("unreachable"), *loc);
+        }
+      }
+    }
+    let uses_trap = has_contract_trap || !needed_trap_msgs.is_empty();
+    if uses_trap {
+      needed_hosts.insert(HostImport::WasiFdWrite);
+    }
+
+    let host_imports: Vec<HostImport> = needed_hosts.into_iter().collect();
+    let used_externs: Vec<u32> = needed_externs.into_iter().collect();
+    let mut host_import_idx = HashMap::new();
+    let mut extern_import_idx = HashMap::new();
+    let mut next_imp = 1u32; // 0 is always wasi_snapshot_preview1::proc_exit
+    for &hi in &host_imports {
+      host_import_idx.insert(hi, next_imp);
+      next_imp += 1;
+    }
+    for &eidx in &used_externs {
+      extern_import_idx.insert(eidx, next_imp);
+      next_imp += 1;
+    }
+    let extra_imports = next_imp - 1;
+
+    let mut static_data = Vec::new();
+    let mut string_offsets = Vec::with_capacity(ir.strings.len());
+    for s in &ir.strings {
+      string_offsets.push(Self::push_static_str(&mut static_data, s));
+    }
+    let str_true_off = Self::push_static_str(&mut static_data, "true");
+    let str_false_off = Self::push_static_str(&mut static_data, "false");
+    let str_unit_off = Self::push_static_str(&mut static_data, "()");
+    let str_newline_off = Self::push_static_str(&mut static_data, "\n");
+
+    let mut dict_offsets = Vec::with_capacity(ir.dicts.len());
+    for dict in &ir.dicts {
+      let off = STATIC_DATA_BASE + static_data.len() as u32;
+      dict_offsets.push(off);
+      for &m in &dict.methods {
+        let slot = thunk_table_slot.get(&(m, false)).copied().unwrap_or(0);
+        static_data.extend_from_slice(&(slot as i32).to_le_bytes());
+      }
+      if dict.methods.is_empty() {
+        static_data.extend_from_slice(&0i32.to_le_bytes());
+      }
+      while !static_data.len().is_multiple_of(8) {
+        static_data.push(0);
+      }
+    }
+
+    // Reserve fixed 16-byte static scratch buffer for `__gobln_trap` `fd_write` ciovec + nwritten,
+    // and pre-intern all formatted panic messages as raw UTF-8 bytes (zero runtime allocation).
+    let mut trap_msgs = HashMap::with_capacity(needed_trap_msgs.len());
+    let trap_scratch_off = if uses_trap {
+      let (off, _) = Self::push_raw_bytes(&mut static_data, &[0u8; 16]);
+      for msg in needed_trap_msgs {
+        let slice = Self::push_raw_bytes(&mut static_data, msg.as_bytes());
+        trap_msgs.insert(msg, slice);
+      }
+      off
+    } else {
+      0
+    };
+
+    let thunk_func_base = extra_imports + USER_FUNC_BASE + ir.functions.len() as u32;
+    let trap_fn_idx = uses_trap.then_some(thunk_func_base + thunk_funcs.len() as u32);
+
+    let raw_end = STATIC_DATA_BASE + static_data.len() as u32;
+    let stack_base = (raw_end + 7) & !7;
+    let heap_base = stack_base + SHADOW_STACK_SIZE;
+
+    Self {
+      ir,
+      string_offsets,
+      str_true_off,
+      str_false_off,
+      str_unit_off,
+      str_newline_off,
+      dict_offsets,
+      thunk_funcs,
+      thunk_table_slot,
+      host_imports,
+      host_import_idx,
+      used_externs,
+      extern_import_idx,
+      extra_imports,
+      uses_trap,
+      trap_fn_idx,
+      trap_scratch_off,
+      trap_msgs,
+      static_data,
+      stack_base,
+      heap_base,
+    }
+  }
+
+  fn emit(&mut self) -> Vec<u8> {
+    let mut module = Module::new();
+
+    // 1. Type Section
+    let mut types = TypeSection::new();
+    emit_runtime_types(&mut types);
+    for f in &self.ir.functions {
+      let params: Vec<ValType> = f.params.iter().filter_map(|(_, ty, _)| ir_to_wasm_ty(*ty)).collect();
+      let results: Vec<ValType> = ir_to_wasm_ty(f.ret_type).into_iter().collect();
+      types.ty().function(params, results);
+    }
+    let host_type_base = USER_TYPE_BASE + self.ir.functions.len() as u32;
+    let mut host_type_indices = Vec::with_capacity(self.host_imports.len());
+    let mut next_ty_idx = host_type_base;
+    for &hi in &self.host_imports {
+      match hi {
+        HostImport::WasiFdWrite => {
+          types.ty().function([ValType::I32, ValType::I32, ValType::I32, ValType::I32], [ValType::I32]);
+        }
+        HostImport::WasiClockTimeGet => {
+          types.ty().function([ValType::I32, ValType::I64, ValType::I32], [ValType::I32]);
+        }
+        HostImport::HostConsoleReadLine => {
+          types.ty().function([], [ValType::I32]);
+        }
+        HostImport::HostSleepMs => {
+          types.ty().function([ValType::I64], []);
+        }
+        HostImport::HostFsReadToString
+        | HostImport::HostFsRead
+        | HostImport::HostFsRemoveFile
+        | HostImport::HostFsExists
+        | HostImport::HostFsCreateDir
+        | HostImport::HostFsCreateDirAll
+        | HostImport::HostFsRemoveDir
+        | HostImport::HostFsRemoveDirAll
+        | HostImport::HostFsReadDir => {
+          types.ty().function([ValType::I32, ValType::I32, ValType::I32], [ValType::I32]);
+        }
+        HostImport::HostFsWrite => {
+          types.ty().function([ValType::I32, ValType::I32, ValType::I32, ValType::I32], [ValType::I32]);
+        }
+        HostImport::HostFsWriteString | HostImport::HostFsCopy | HostImport::HostFsRename => {
+          types.ty().function(
+            [ValType::I32, ValType::I32, ValType::I32, ValType::I32, ValType::I32],
+            [ValType::I32],
+          );
+        }
+        HostImport::HostShellRun => {
+          types.ty().function([ValType::I32, ValType::I32, ValType::I32, ValType::I32], []);
+        }
+        HostImport::HostAsyncYield => {
+          types.ty().function([], []);
+        }
+      }
+      host_type_indices.push(next_ty_idx);
+      next_ty_idx += 1;
+    }
+    let mut extern_type_indices = Vec::with_capacity(self.used_externs.len());
+    for &eidx in &self.used_externs {
+      let ef = &self.ir.extern_fns[eidx as usize];
+      let params: Vec<ValType> = ef.params.iter().filter_map(|&ty| ir_to_wasm_ty(ty)).collect();
+      let results: Vec<ValType> = ir_to_wasm_ty(ef.ret_type).into_iter().collect();
+      types.ty().function(params, results);
+      extern_type_indices.push(next_ty_idx);
+      next_ty_idx += 1;
+    }
+    let trap_type_idx = if self.uses_trap {
+      types.ty().function([ValType::I32, ValType::I32], []);
+      let idx = next_ty_idx;
+      next_ty_idx += 1;
+      Some(idx)
+    } else {
+      None
+    };
+    let _ = next_ty_idx;
+    module.section(&types);
+
+    // 2. Import Section: WASI Preview 1 proc_exit + on-demand WASI / gobln_host / extern "C" imports
+    let mut imports = ImportSection::new();
+    imports.import(
+      "wasi_snapshot_preview1",
+      "proc_exit",
+      EntityType::Function(FUNC_IDX_PROC_EXIT),
+    );
+    for (&hi, &ty_idx) in self.host_imports.iter().zip(host_type_indices.iter()) {
+      let (mod_name, fn_name) = match hi {
+        HostImport::WasiFdWrite => ("wasi_snapshot_preview1", "fd_write"),
+        HostImport::WasiClockTimeGet => ("wasi_snapshot_preview1", "clock_time_get"),
+        HostImport::HostConsoleReadLine => ("gobln_host", "console_read_line"),
+        HostImport::HostSleepMs => ("gobln_host", "sleep_ms"),
+        HostImport::HostFsReadToString => ("gobln_host", "fs_read_to_string"),
+        HostImport::HostFsRead => ("gobln_host", "fs_read"),
+        HostImport::HostFsWrite => ("gobln_host", "fs_write"),
+        HostImport::HostFsWriteString => ("gobln_host", "fs_write_string"),
+        HostImport::HostFsCopy => ("gobln_host", "fs_copy"),
+        HostImport::HostFsRename => ("gobln_host", "fs_rename"),
+        HostImport::HostFsRemoveFile => ("gobln_host", "fs_remove_file"),
+        HostImport::HostFsExists => ("gobln_host", "fs_exists"),
+        HostImport::HostFsCreateDir => ("gobln_host", "fs_create_dir"),
+        HostImport::HostFsCreateDirAll => ("gobln_host", "fs_create_dir_all"),
+        HostImport::HostFsRemoveDir => ("gobln_host", "fs_remove_dir"),
+        HostImport::HostFsRemoveDirAll => ("gobln_host", "fs_remove_dir_all"),
+        HostImport::HostFsReadDir => ("gobln_host", "fs_read_dir"),
+        HostImport::HostShellRun => ("gobln_host", "shell_run"),
+        HostImport::HostAsyncYield => ("gobln_host", "async_yield"),
+      };
+      imports.import(mod_name, fn_name, EntityType::Function(ty_idx));
+    }
+    for (&eidx, &ty_idx) in self.used_externs.iter().zip(extern_type_indices.iter()) {
+      let ef = &self.ir.extern_fns[eidx as usize];
+      imports.import("env", &ef.name, EntityType::Function(ty_idx));
+    }
+    module.section(&imports);
+
+    // 3. Function Section
+    let mut funcs = FunctionSection::new();
+    emit_runtime_func_decls(&mut funcs);
+    for i in 0..self.ir.functions.len() {
+      funcs.function(USER_TYPE_BASE + i as u32);
+    }
+    let thunk_func_base = self.extra_imports + USER_FUNC_BASE + self.ir.functions.len() as u32;
+    for &(fid, _) in &self.thunk_funcs {
+      let target = &self.ir.functions[fid.0 as usize];
+      let arity = target.params.iter().filter(|(_, ty, _)| *ty != IrType::Unit).count();
+      funcs.function(Self::thunk_type_idx(arity));
+    }
+    if let Some(tty) = trap_type_idx {
+      funcs.function(tty);
+    }
+    let start_fn_idx = self.ir.entry_func.map(|_| {
+      funcs.function(TYPE_START);
+      thunk_func_base + self.thunk_funcs.len() as u32 + u32::from(self.uses_trap)
+    });
+    module.section(&funcs);
+
+    // 4. Table Section (funcref table for dictionary passing & custom Map/SortedMap key callbacks)
+    let mut tables = TableSection::new();
+    let table_len = (1 + self.thunk_funcs.len()) as u64;
+    tables.table(TableType {
+      element_type: RefType::FUNCREF,
+      minimum: table_len,
+      maximum: Some(table_len),
+      table64: false,
+      shared: false,
+    });
+    module.section(&tables);
+
+    // 5. Memory Section (32 pages = 2 MiB initial, linear memory without WasmGC)
+    let mut memories = MemorySection::new();
+    memories.memory(MemoryType {
+      minimum: 32,
+      maximum: None,
+      memory64: false,
+      shared: false,
+      page_size_log2: None,
+    });
+    module.section(&memories);
+
+    // 6. Global Section (heap_ptr, free_list, stack_ptr, alloc_count, live_allocs)
+    let mut globals = GlobalSection::new();
+    let mut_i32 = GlobalType {
+      val_type: ValType::I32,
+      mutable: true,
+      shared: false,
+    };
+    globals.global(mut_i32, &ConstExpr::i32_const(self.heap_base as i32)); // GLOBAL_HEAP_PTR = 0
+    globals.global(mut_i32, &ConstExpr::i32_const(0)); // GLOBAL_FREE_LIST = 1
+    globals.global(mut_i32, &ConstExpr::i32_const(self.stack_base as i32)); // GLOBAL_STACK_PTR = 2
+    globals.global(mut_i32, &ConstExpr::i32_const(0)); // GLOBAL_ALLOC_COUNT = 3
+    globals.global(mut_i32, &ConstExpr::i32_const(0)); // GLOBAL_LIVE_ALLOCS = 4
+    module.section(&globals);
+
+    // 7. Export Section
+    let mut exports = ExportSection::new();
+    exports.export("memory", ExportKind::Memory, 0);
+    if let (Some(entry_id), Some(start_idx)) = (self.ir.entry_func, start_fn_idx) {
+      exports.export("_start", ExportKind::Func, start_idx);
+      exports.export("main", ExportKind::Func, self.user_fn(entry_id));
+    }
+    for (idx, t) in self.ir.tests.iter().enumerate() {
+      exports.export(&format!("__gob_test_{idx}"), ExportKind::Func, self.user_fn(t.func));
+    }
+    exports.export("__gob_alloc", ExportKind::Func, self.rt(RT_ALLOC));
+    exports.export("__gob_alloc_count", ExportKind::Func, self.rt(RT_GET_ALLOC_COUNT));
+    exports.export("__gob_live_allocs", ExportKind::Func, self.rt(RT_GET_LIVE_ALLOCS));
+    module.section(&exports);
+
+    // 8. Element Section
+    if !self.thunk_funcs.is_empty() {
+      let mut elements = ElementSection::new();
+      let thunk_indices: Vec<u32> = (0..self.thunk_funcs.len() as u32).map(|i| thunk_func_base + i).collect();
+      elements.active(
+        Some(0),
+        &ConstExpr::i32_const(1),
+        Elements::Functions(Cow::Borrowed(&thunk_indices)),
+      );
+      module.section(&elements);
+    }
+
+    // 9. Code Section
+    let mut codes = CodeSection::new();
+    emit_runtime_bodies(&mut codes, self.extra_imports);
+    for f in &self.ir.functions {
+      codes.function(&self.emit_user_fn(f));
+    }
+    for &(fid, retain_params) in &self.thunk_funcs {
+      codes.function(&self.emit_thunk_fn(fid, retain_params));
+    }
+    if self.uses_trap {
+      codes.function(&self.emit_trap_fn());
+    }
+    if let Some(entry_id) = self.ir.entry_func {
+      let entry_ret = self.ir.functions[entry_id.0 as usize].ret_type;
+      codes.function(&emit_start_fn(self.user_fn(entry_id), entry_ret));
+    }
+    module.section(&codes);
+
+    // 10. Data Section (static string literals + static trait dictionaries + trap strings/scratch)
+    if !self.static_data.is_empty() {
+      let mut data = DataSection::new();
+      data.active(
+        0,
+        &ConstExpr::i32_const(STATIC_DATA_BASE as i32),
+        self.static_data.iter().copied(),
+      );
+      module.section(&data);
+    }
+
+    // 11. Custom `name` Section (strictly ascending function indices for readable Wasmtime backtraces)
+    debug_assert_eq!(RUNTIME_FUNC_NAMES.len() as u32, USER_FUNC_BASE - RT_ALLOC);
+    let mut func_names = NameMap::new();
+    let mut fn_idx = 0u32;
+    func_names.append(fn_idx, "proc_exit");
+    fn_idx += 1;
+    for &hi in &self.host_imports {
+      let imp_name = match hi {
+        HostImport::WasiFdWrite => "fd_write",
+        HostImport::WasiClockTimeGet => "clock_time_get",
+        HostImport::HostConsoleReadLine => "console_read_line",
+        HostImport::HostSleepMs => "sleep_ms",
+        HostImport::HostFsReadToString => "fs_read_to_string",
+        HostImport::HostFsRead => "fs_read",
+        HostImport::HostFsWrite => "fs_write",
+        HostImport::HostFsWriteString => "fs_write_string",
+        HostImport::HostFsCopy => "fs_copy",
+        HostImport::HostFsRename => "fs_rename",
+        HostImport::HostFsRemoveFile => "fs_remove_file",
+        HostImport::HostFsExists => "fs_exists",
+        HostImport::HostFsCreateDir => "fs_create_dir",
+        HostImport::HostFsCreateDirAll => "fs_create_dir_all",
+        HostImport::HostFsRemoveDir => "fs_remove_dir",
+        HostImport::HostFsRemoveDirAll => "fs_remove_dir_all",
+        HostImport::HostFsReadDir => "fs_read_dir",
+        HostImport::HostShellRun => "shell_run",
+        HostImport::HostAsyncYield => "async_yield",
+      };
+      func_names.append(fn_idx, imp_name);
+      fn_idx += 1;
+    }
+    for &eidx in &self.used_externs {
+      func_names.append(fn_idx, &self.ir.extern_fns[eidx as usize].name);
+      fn_idx += 1;
+    }
+    for &rt_name in RUNTIME_FUNC_NAMES {
+      func_names.append(fn_idx, rt_name);
+      fn_idx += 1;
+    }
+    for f in &self.ir.functions {
+      func_names.append(fn_idx, &f.name);
+      fn_idx += 1;
+    }
+    for &(fid, _) in &self.thunk_funcs {
+      let target = &self.ir.functions[fid.0 as usize];
+      func_names.append(fn_idx, &format!("__thunk_{}", target.name));
+      fn_idx += 1;
+    }
+    if let Some(tidx) = self.trap_fn_idx {
+      debug_assert_eq!(fn_idx, tidx);
+      func_names.append(fn_idx, "__gobln_trap");
+      fn_idx += 1;
+    }
+    if let Some(sidx) = start_fn_idx {
+      debug_assert_eq!(fn_idx, sidx);
+      func_names.append(fn_idx, "_start");
+    }
+    let mut name_section = NameSection::new();
+    if let Some(ref mod_name) = self.ir.module_name {
+      name_section.module(mod_name);
+    }
+    name_section.functions(&func_names);
+    module.section(&name_section);
+
+    module.finish()
+  }
+
+  fn emit_thunk_fn(&self, fid: FuncId, retain_params: bool) -> Function {
+    let target = &self.ir.functions[fid.0 as usize];
+    let arity = target.params.iter().filter(|(_, ty, _)| *ty != IrType::Unit).count();
+    let scratch_p = arity.max(1) as u32;
+    let mut f = if retain_params { Function::new([(1, ValType::I32)]) } else { Function::new([]) };
+    let mut param_slot = 0u32;
+    for &(_, ty, _) in &target.params {
+      if ty == IrType::Unit {
+        continue;
+      }
+      f.instruction(&Instruction::LocalGet(param_slot));
+      emit_unpack_from_i64(&mut f, ty);
+      if retain_params && ty.is_heap_rc() {
+        // Borrowed callback from runtime (e.g. Map/SortedMap key hash/eq/cmp):
+        // retain heap param before handing owned reference to callee.
+        f.instruction(&Instruction::LocalTee(scratch_p));
+        f.instruction(&Instruction::I32Const(0));
+        f.instruction(&Instruction::I32Ne);
+        f.instruction(&Instruction::If(BlockType::Empty));
+        f.instruction(&Instruction::LocalGet(scratch_p));
+        f.instruction(&Instruction::I32Load(ma(0, 2)));
+        f.instruction(&Instruction::I32Const(0));
+        f.instruction(&Instruction::I32GtS);
+        f.instruction(&Instruction::If(BlockType::Empty));
+        f.instruction(&Instruction::LocalGet(scratch_p));
+        f.instruction(&Instruction::LocalGet(scratch_p));
+        f.instruction(&Instruction::I32Load(ma(0, 2)));
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32Add);
+        f.instruction(&Instruction::I32Store(ma(0, 2)));
+        f.instruction(&Instruction::End);
+        f.instruction(&Instruction::End);
+        f.instruction(&Instruction::LocalGet(scratch_p));
+      }
+      param_slot += 1;
+    }
+    f.instruction(&Instruction::Call(self.user_fn(fid)));
+    match target.ret_type {
+      IrType::Unit => {
+        f.instruction(&Instruction::I64Const(0));
+      }
+      IrType::I64 | IrType::U64 | IrType::Usize => {}
+      IrType::F64 => {
+        f.instruction(&Instruction::I64ReinterpretF64);
+      }
+      IrType::F32 => {
+        f.instruction(&Instruction::I32ReinterpretF32);
+        f.instruction(&Instruction::I64ExtendI32U);
+      }
+      _ => {
+        f.instruction(&Instruction::I64ExtendI32U);
+      }
+    }
+    f.instruction(&Instruction::End);
+    f
+  }
+
+  fn emit_user_fn(&self, ir_fn: &IrFunction) -> Function {
+    let mut local_map: Vec<Option<u32>> = vec![None; ir_fn.locals.len()];
+    let mut next_wasm_local = 0u32;
+
+    for &(local_id, ty, _) in &ir_fn.params {
+      if ir_to_wasm_ty(ty).is_some() {
+        local_map[local_id.0 as usize] = Some(next_wasm_local);
+        next_wasm_local += 1;
+      }
+    }
+
+    let mut extra_locals: Vec<(u32, ValType)> = Vec::new();
+    for (idx, &ty) in ir_fn.locals.iter().enumerate().skip(ir_fn.params.len()) {
+      if let Some(wty) = ir_to_wasm_ty(ty) {
+        local_map[idx] = Some(next_wasm_local);
+        extra_locals.push((1, wty));
+        next_wasm_local += 1;
+      }
+    }
+
+    // Reserve scratch locals for compound collection & Option/Tuple instructions.
+    let scratch = ScratchLocals {
+      s0: next_wasm_local,
+      s1: next_wasm_local + 1,
+      s2: next_wasm_local + 2,
+      s64: next_wasm_local + 3,
+    };
+    extra_locals.push((3, ValType::I32));
+    extra_locals.push((1, ValType::I64));
+    next_wasm_local += 4;
+
+    // Save/restore shadow stack pointer on entry/exit if return type cannot hold a stack-allocated InlineArray.
+    let restore_sp_local = if can_reclaim_shadow_stack(ir_fn.ret_type) {
+      let idx = next_wasm_local;
+      extra_locals.push((1, ValType::I32));
+      next_wasm_local += 1;
+      Some(idx)
+    } else {
+      None
+    };
+
+    let multi_block = ir_fn.blocks.len() > 1;
+    let bb_local = if multi_block {
+      let idx = next_wasm_local;
+      extra_locals.push((1, ValType::I32));
+      Some(idx)
+    } else {
+      None
+    };
+
+    let mut f = Function::new(extra_locals);
+
+    if let Some(sp_l) = restore_sp_local {
+      f.instruction(&Instruction::GlobalGet(GLOBAL_STACK_PTR));
+      f.instruction(&Instruction::LocalSet(sp_l));
+    }
+
+    if !multi_block {
+      if let Some(bb) = ir_fn.blocks.first() {
+        for (idx, inst) in bb.insts.iter().enumerate() {
+          self.emit_inst(&mut f, ir_fn, inst, bb.inst_loc(idx), &local_map, &scratch);
+        }
+        match &bb.term {
+          Terminator::Return { value } => {
+            if let Some(sp_l) = restore_sp_local {
+              f.instruction(&Instruction::LocalGet(sp_l));
+              f.instruction(&Instruction::GlobalSet(GLOBAL_STACK_PTR));
+            }
+            if let Some(v) = value
+              && let Some(wl) = local_map[v.0 as usize]
+            {
+              f.instruction(&Instruction::LocalGet(wl));
+            }
+            f.instruction(&Instruction::Return);
+          }
+          Terminator::Trap { reason, loc } => {
+            self.emit_trap_call(&mut f, reason.as_deref().unwrap_or("unreachable"), *loc);
+          }
+          _ => {
+            f.instruction(&Instruction::Unreachable);
+          }
+        }
+      }
+      f.instruction(&Instruction::End);
+      return f;
+    }
+
+    let bb_var = bb_local.expect("multi-block function has $bb local");
+    let n = ir_fn.blocks.len();
+
+    f.instruction(&Instruction::I32Const(0));
+    f.instruction(&Instruction::LocalSet(bb_var));
+
+    f.instruction(&Instruction::Loop(BlockType::Empty));
+    for _ in 0..n {
+      f.instruction(&Instruction::Block(BlockType::Empty));
+    }
+
+    f.instruction(&Instruction::LocalGet(bb_var));
+    let targets: Vec<u32> = (0..n as u32).collect();
+    f.instruction(&Instruction::BrTable(Cow::Borrowed(&targets), (n - 1) as u32));
+
+    for (k, bb) in ir_fn.blocks.iter().enumerate() {
+      f.instruction(&Instruction::End);
+
+      for (idx, inst) in bb.insts.iter().enumerate() {
+        self.emit_inst(&mut f, ir_fn, inst, bb.inst_loc(idx), &local_map, &scratch);
+      }
+
+      let depth_to_loop = (n - 1 - k) as u32;
+      match &bb.term {
+        Terminator::Jump { target } => {
+          f.instruction(&Instruction::I32Const(target.0 as i32));
+          f.instruction(&Instruction::LocalSet(bb_var));
+          f.instruction(&Instruction::Br(depth_to_loop));
+        }
+        Terminator::Branch { cond, then_bb, else_bb } => {
+          let cond_wl = local_map[cond.0 as usize].expect("branch cond is non-unit");
+          f.instruction(&Instruction::LocalGet(cond_wl));
+          f.instruction(&Instruction::If(BlockType::Empty));
+          f.instruction(&Instruction::I32Const(then_bb.0 as i32));
+          f.instruction(&Instruction::LocalSet(bb_var));
+          f.instruction(&Instruction::Else);
+          f.instruction(&Instruction::I32Const(else_bb.0 as i32));
+          f.instruction(&Instruction::LocalSet(bb_var));
+          f.instruction(&Instruction::End);
+          f.instruction(&Instruction::Br(depth_to_loop));
+        }
+        Terminator::Switch {
+          scrutinee,
+          scrutinee_ty,
+          cases,
+          default,
+        } => {
+          let scrut_wl = local_map[scrutinee.0 as usize].expect("switch scrutinee is non-unit");
+          f.instruction(&Instruction::I32Const(default.0 as i32));
+          f.instruction(&Instruction::LocalSet(bb_var));
+          for &(val, target) in cases {
+            f.instruction(&Instruction::LocalGet(scrut_wl));
+            match scrutinee_ty {
+              IrType::I32 | IrType::U8 | IrType::U16 | IrType::U32 | IrType::Bool | IrType::EnumScalar(_) => {
+                f.instruction(&Instruction::I32Const(val as i32));
+                f.instruction(&Instruction::I32Eq);
+              }
+              _ => {
+                f.instruction(&Instruction::I64Const(val));
+                f.instruction(&Instruction::I64Eq);
+              }
+            }
+            f.instruction(&Instruction::If(BlockType::Empty));
+            f.instruction(&Instruction::I32Const(target.0 as i32));
+            f.instruction(&Instruction::LocalSet(bb_var));
+            f.instruction(&Instruction::End);
+          }
+          f.instruction(&Instruction::Br(depth_to_loop));
+        }
+        Terminator::Return { value } => {
+          if let Some(sp_l) = restore_sp_local {
+            f.instruction(&Instruction::LocalGet(sp_l));
+            f.instruction(&Instruction::GlobalSet(GLOBAL_STACK_PTR));
+          }
+          if let Some(v) = value
+            && let Some(wl) = local_map[v.0 as usize]
+          {
+            f.instruction(&Instruction::LocalGet(wl));
+          }
+          f.instruction(&Instruction::Return);
+        }
+        Terminator::Trap { reason, loc } => {
+          self.emit_trap_call(&mut f, reason.as_deref().unwrap_or("unreachable"), *loc);
+        }
+      }
+    }
+
+    f.instruction(&Instruction::End);
+    f.instruction(&Instruction::Unreachable);
+    f.instruction(&Instruction::End);
+    f
+  }
+
+  fn emit_option_none(&self, f: &mut Function, opt_enum_id: EnumId, dst: u32) {
+    let layout = &self.ir.enums[opt_enum_id.0 as usize];
+    if layout.is_unit_only {
+      f.instruction(&Instruction::I32Const(0));
+      f.instruction(&Instruction::LocalSet(dst));
+      return;
+    }
+    let total_size = layout.variants[0].total_size;
+    f.instruction(&Instruction::I32Const(total_size as i32));
+    f.instruction(&Instruction::Call(self.rt(RT_ALLOC)));
+    f.instruction(&Instruction::LocalTee(dst));
+    f.instruction(&Instruction::I32Const(1));
+    f.instruction(&Instruction::I32Store(ma(0, 2)));
+    f.instruction(&Instruction::LocalGet(dst));
+    f.instruction(&Instruction::I32Const(0));
+    f.instruction(&Instruction::I32Store(ma(4, 2)));
+  }
+
+  fn emit_option_some_from_i64(&self, f: &mut Function, opt_enum_id: EnumId, inner_ty: IrType, val_i64: u32, dst: u32) {
+    let layout = &self.ir.enums[opt_enum_id.0 as usize];
+    if layout.is_unit_only {
+      f.instruction(&Instruction::I32Const(1));
+      f.instruction(&Instruction::LocalSet(dst));
+      return;
+    }
+    let variant = &layout.variants[1];
+    f.instruction(&Instruction::I32Const(variant.total_size as i32));
+    f.instruction(&Instruction::Call(self.rt(RT_ALLOC)));
+    f.instruction(&Instruction::LocalTee(dst));
+    f.instruction(&Instruction::I32Const(1));
+    f.instruction(&Instruction::I32Store(ma(0, 2)));
+    f.instruction(&Instruction::LocalGet(dst));
+    f.instruction(&Instruction::I32Const(1));
+    f.instruction(&Instruction::I32Store(ma(4, 2)));
+    if inner_ty != IrType::Unit {
+      let off = variant.payloads[0].offset;
+      f.instruction(&Instruction::LocalGet(dst));
+      f.instruction(&Instruction::LocalGet(val_i64));
+      emit_unpack_from_i64(f, inner_ty);
+      emit_store(f, inner_ty, off);
+    }
+  }
+
+  fn emit_option_some_from_i32_local(&self, f: &mut Function, opt_enum_id: EnumId, val_i32: u32, dst: u32) {
+    let layout = &self.ir.enums[opt_enum_id.0 as usize];
+    if layout.is_unit_only {
+      f.instruction(&Instruction::I32Const(1));
+      f.instruction(&Instruction::LocalSet(dst));
+      return;
+    }
+    let variant = &layout.variants[1];
+    f.instruction(&Instruction::I32Const(variant.total_size as i32));
+    f.instruction(&Instruction::Call(self.rt(RT_ALLOC)));
+    f.instruction(&Instruction::LocalTee(dst));
+    f.instruction(&Instruction::I32Const(1));
+    f.instruction(&Instruction::I32Store(ma(0, 2)));
+    f.instruction(&Instruction::LocalGet(dst));
+    f.instruction(&Instruction::I32Const(1));
+    f.instruction(&Instruction::I32Store(ma(4, 2)));
+    let off = variant.payloads[0].offset;
+    f.instruction(&Instruction::LocalGet(dst));
+    f.instruction(&Instruction::LocalGet(val_i32));
+    f.instruction(&Instruction::I32Store(ma(off, 2)));
+  }
+
+  fn emit_tuple2_i32(&self, f: &mut Function, tuple_sid: StructId, f0: u32, f1: u32, dst: u32) {
+    let layout = &self.ir.structs[tuple_sid.0 as usize];
+    f.instruction(&Instruction::I32Const(layout.total_size as i32));
+    f.instruction(&Instruction::Call(self.rt(RT_ALLOC)));
+    f.instruction(&Instruction::LocalTee(dst));
+    f.instruction(&Instruction::I32Const(1));
+    f.instruction(&Instruction::I32Store(ma(0, 2)));
+    f.instruction(&Instruction::LocalGet(dst));
+    f.instruction(&Instruction::I32Const(layout.total_size as i32));
+    f.instruction(&Instruction::I32Store(ma(4, 2)));
+
+    f.instruction(&Instruction::LocalGet(dst));
+    f.instruction(&Instruction::LocalGet(f0));
+    f.instruction(&Instruction::I32Store(ma(layout.fields[0].offset, 2)));
+    f.instruction(&Instruction::LocalGet(dst));
+    f.instruction(&Instruction::LocalGet(f1));
+    f.instruction(&Instruction::I32Store(ma(layout.fields[1].offset, 2)));
+  }
+
+  fn emit_inst(
+    &self,
+    f: &mut Function,
+    ir_fn: &IrFunction,
+    inst: &IrInst,
+    loc: Option<SourceLocId>,
+    local_map: &[Option<u32>],
+    scratch: &ScratchLocals,
+  ) {
+    let get = |id: LocalId| local_map[id.0 as usize];
+    match inst {
+      IrInst::ConstI32 { dst, val } => {
+        if let Some(d) = get(*dst) {
+          f.instruction(&Instruction::I32Const(*val));
+          f.instruction(&Instruction::LocalSet(d));
+        }
+      }
+      IrInst::ConstI64 { dst, val } => {
+        if let Some(d) = get(*dst) {
+          f.instruction(&Instruction::I64Const(*val));
+          f.instruction(&Instruction::LocalSet(d));
+        }
+      }
+      IrInst::ConstU8 { dst, val } => {
+        if let Some(d) = get(*dst) {
+          f.instruction(&Instruction::I32Const(i32::from(*val)));
+          f.instruction(&Instruction::LocalSet(d));
+        }
+      }
+      IrInst::ConstU16 { dst, val } => {
+        if let Some(d) = get(*dst) {
+          f.instruction(&Instruction::I32Const(i32::from(*val)));
+          f.instruction(&Instruction::LocalSet(d));
+        }
+      }
+      IrInst::ConstU32 { dst, val } => {
+        if let Some(d) = get(*dst) {
+          f.instruction(&Instruction::I32Const(*val as i32));
+          f.instruction(&Instruction::LocalSet(d));
+        }
+      }
+      IrInst::ConstU64 { dst, val } | IrInst::ConstUsize { dst, val } => {
+        if let Some(d) = get(*dst) {
+          f.instruction(&Instruction::I64Const(*val as i64));
+          f.instruction(&Instruction::LocalSet(d));
+        }
+      }
+      IrInst::ConstF32 { dst, val } => {
+        if let Some(d) = get(*dst) {
+          f.instruction(&Instruction::F32Const((*val).into()));
+          f.instruction(&Instruction::LocalSet(d));
+        }
+      }
+      IrInst::ConstF64 { dst, val } => {
+        if let Some(d) = get(*dst) {
+          f.instruction(&Instruction::F64Const((*val).into()));
+          f.instruction(&Instruction::LocalSet(d));
+        }
+      }
+      IrInst::ConstBool { dst, val } => {
+        if let Some(d) = get(*dst) {
+          f.instruction(&Instruction::I32Const(i32::from(*val)));
+          f.instruction(&Instruction::LocalSet(d));
+        }
+      }
+      IrInst::ConstStr { dst, str_id } => {
+        if let Some(d) = get(*dst) {
+          let offset = self.string_offsets[str_id.0 as usize] as i32;
+          f.instruction(&Instruction::I32Const(offset));
+          f.instruction(&Instruction::LocalSet(d));
+        }
+      }
+      IrInst::Copy { dst, src } => {
+        if let (Some(d), Some(s)) = (get(*dst), get(*src)) {
+          f.instruction(&Instruction::LocalGet(s));
+          f.instruction(&Instruction::LocalSet(d));
+        }
+      }
+      IrInst::Bitcast {
+        dst,
+        src,
+        from_ty,
+        to_ty,
+      } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        let s = get(*src).expect("bitcast src");
+        f.instruction(&Instruction::LocalGet(s));
+        match (from_ty, to_ty) {
+          (IrType::I32 | IrType::U32, IrType::F32) => {
+            f.instruction(&Instruction::F32ReinterpretI32);
+          }
+          (IrType::F32, IrType::I32 | IrType::U32) => {
+            f.instruction(&Instruction::I32ReinterpretF32);
+          }
+          (IrType::I64 | IrType::U64, IrType::F64) => {
+            f.instruction(&Instruction::F64ReinterpretI64);
+          }
+          (IrType::F64, IrType::I64 | IrType::U64) => {
+            f.instruction(&Instruction::I64ReinterpretF64);
+          }
+          (IrType::I32 | IrType::U32, IrType::I32 | IrType::U32)
+          | (IrType::I64 | IrType::U64, IrType::I64 | IrType::U64)
+          | (IrType::F32, IrType::F32)
+          | (IrType::F64, IrType::F64) => {}
+          _ => {
+            f.instruction(&Instruction::Unreachable);
+          }
+        }
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::Widen {
+        dst,
+        src,
+        from_ty,
+        to_ty,
+      } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        let s = get(*src).expect("widen src");
+        f.instruction(&Instruction::LocalGet(s));
+        match (from_ty, to_ty) {
+          (IrType::I32, IrType::I64) => {
+            f.instruction(&Instruction::I64ExtendI32S);
+          }
+          (IrType::F32, IrType::F64) => {
+            f.instruction(&Instruction::F64PromoteF32);
+          }
+          (IrType::I32, IrType::F64) => {
+            f.instruction(&Instruction::F64ConvertI32S);
+          }
+          _ => {
+            f.instruction(&Instruction::Unreachable);
+          }
+        }
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::NarrowCast {
+        dst,
+        src,
+        from_ty,
+        to_ty,
+      } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        let s = get(*src).expect("narrow src");
+        f.instruction(&Instruction::LocalGet(s));
+        match (from_ty, to_ty) {
+          (IrType::I64, IrType::I32) => {
+            f.instruction(&Instruction::I32WrapI64);
+          }
+          (IrType::I64, IrType::U64) | (IrType::U64, IrType::I64) => {}
+          (IrType::F64, IrType::I64) => {
+            f.instruction(&Instruction::I64TruncF64S);
+          }
+          (IrType::F64, IrType::I32) => {
+            f.instruction(&Instruction::I32TruncF64S);
+          }
+          (IrType::F64, IrType::F32) => {
+            f.instruction(&Instruction::F32DemoteF64);
+          }
+          (IrType::F32, IrType::I32) => {
+            f.instruction(&Instruction::I32TruncF32S);
+          }
+          _ => {
+            f.instruction(&Instruction::Unreachable);
+          }
+        }
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::IntCast {
+        dst,
+        src,
+        from_ty,
+        to_ty,
+      } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        let s = get(*src).expect("cast src");
+        f.instruction(&Instruction::LocalGet(s));
+        match (from_ty, to_ty) {
+          (IrType::I64 | IrType::U64 | IrType::Usize, IrType::I64 | IrType::U64 | IrType::Usize) => {}
+          (IrType::I64 | IrType::U64 | IrType::Usize, IrType::I32 | IrType::U32) => {
+            f.instruction(&Instruction::I32WrapI64);
+          }
+          (IrType::I64 | IrType::U64 | IrType::Usize, IrType::U16) => {
+            f.instruction(&Instruction::I32WrapI64);
+            f.instruction(&Instruction::I32Const(0xFFFF));
+            f.instruction(&Instruction::I32And);
+          }
+          (IrType::I64 | IrType::U64 | IrType::Usize, IrType::U8) => {
+            f.instruction(&Instruction::I32WrapI64);
+            f.instruction(&Instruction::I32Const(0xFF));
+            f.instruction(&Instruction::I32And);
+          }
+          (IrType::I32 | IrType::U8 | IrType::U16 | IrType::U32, IrType::I32 | IrType::U32) => {}
+          (IrType::I32 | IrType::U8 | IrType::U16 | IrType::U32, IrType::U16) => {
+            f.instruction(&Instruction::I32Const(0xFFFF));
+            f.instruction(&Instruction::I32And);
+          }
+          (IrType::I32 | IrType::U8 | IrType::U16 | IrType::U32, IrType::U8) => {
+            f.instruction(&Instruction::I32Const(0xFF));
+            f.instruction(&Instruction::I32And);
+          }
+          (IrType::I32, IrType::I64 | IrType::U64 | IrType::Usize) => {
+            f.instruction(&Instruction::I64ExtendI32S);
+          }
+          (IrType::U8 | IrType::U16 | IrType::U32, IrType::I64 | IrType::U64 | IrType::Usize) => {
+            f.instruction(&Instruction::I64ExtendI32U);
+          }
+          (IrType::I32, IrType::F32) => {
+            f.instruction(&Instruction::F32ConvertI32S);
+          }
+          (IrType::I32, IrType::F64) => {
+            f.instruction(&Instruction::F64ConvertI32S);
+          }
+          (IrType::U8 | IrType::U16 | IrType::U32, IrType::F32) => {
+            f.instruction(&Instruction::F32ConvertI32U);
+          }
+          (IrType::U8 | IrType::U16 | IrType::U32, IrType::F64) => {
+            f.instruction(&Instruction::F64ConvertI32U);
+          }
+          (IrType::I64, IrType::F32) => {
+            f.instruction(&Instruction::F32ConvertI64S);
+          }
+          (IrType::I64, IrType::F64) => {
+            f.instruction(&Instruction::F64ConvertI64S);
+          }
+          (IrType::U64 | IrType::Usize, IrType::F32) => {
+            f.instruction(&Instruction::F32ConvertI64U);
+          }
+          (IrType::U64 | IrType::Usize, IrType::F64) => {
+            f.instruction(&Instruction::F64ConvertI64U);
+          }
+          (IrType::F32, IrType::F64) => {
+            f.instruction(&Instruction::F64PromoteF32);
+          }
+          (IrType::F64, IrType::F32) => {
+            f.instruction(&Instruction::F32DemoteF64);
+          }
+          (IrType::F32, IrType::I32) => {
+            f.instruction(&Instruction::I32TruncSatF32S);
+          }
+          (IrType::F32, IrType::U32) => {
+            f.instruction(&Instruction::I32TruncSatF32U);
+          }
+          (IrType::F32, IrType::U16) => {
+            f.instruction(&Instruction::I32TruncSatF32U);
+            f.instruction(&Instruction::I32Const(0xFFFF));
+            f.instruction(&Instruction::I32And);
+          }
+          (IrType::F32, IrType::U8) => {
+            f.instruction(&Instruction::I32TruncSatF32U);
+            f.instruction(&Instruction::I32Const(0xFF));
+            f.instruction(&Instruction::I32And);
+          }
+          (IrType::F32, IrType::I64) => {
+            f.instruction(&Instruction::I64TruncSatF32S);
+          }
+          (IrType::F32, IrType::U64 | IrType::Usize) => {
+            f.instruction(&Instruction::I64TruncSatF32U);
+          }
+          (IrType::F64, IrType::I32) => {
+            f.instruction(&Instruction::I32TruncSatF64S);
+          }
+          (IrType::F64, IrType::U32) => {
+            f.instruction(&Instruction::I32TruncSatF64U);
+          }
+          (IrType::F64, IrType::U16) => {
+            f.instruction(&Instruction::I32TruncSatF64U);
+            f.instruction(&Instruction::I32Const(0xFFFF));
+            f.instruction(&Instruction::I32And);
+          }
+          (IrType::F64, IrType::U8) => {
+            f.instruction(&Instruction::I32TruncSatF64U);
+            f.instruction(&Instruction::I32Const(0xFF));
+            f.instruction(&Instruction::I32And);
+          }
+          (IrType::F64, IrType::I64) => {
+            f.instruction(&Instruction::I64TruncSatF64S);
+          }
+          (IrType::F64, IrType::U64 | IrType::Usize) => {
+            f.instruction(&Instruction::I64TruncSatF64U);
+          }
+          _ => {}
+        }
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::SaturatingSub {
+        dst,
+        operand_ty,
+        lhs,
+        rhs,
+      } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        let l = get(*lhs).expect("sat_sub lhs");
+        let r = get(*rhs).expect("sat_sub rhs");
+        match operand_ty {
+          IrType::U8 | IrType::U16 | IrType::U32 => {
+            f.instruction(&Instruction::LocalGet(l));
+            f.instruction(&Instruction::LocalGet(r));
+            f.instruction(&Instruction::I32LtU);
+            f.instruction(&Instruction::If(BlockType::Result(ValType::I32)));
+            f.instruction(&Instruction::I32Const(0));
+            f.instruction(&Instruction::Else);
+            f.instruction(&Instruction::LocalGet(l));
+            f.instruction(&Instruction::LocalGet(r));
+            f.instruction(&Instruction::I32Sub);
+            f.instruction(&Instruction::End);
+          }
+          IrType::U64 | IrType::Usize => {
+            f.instruction(&Instruction::LocalGet(l));
+            f.instruction(&Instruction::LocalGet(r));
+            f.instruction(&Instruction::I64LtU);
+            f.instruction(&Instruction::If(BlockType::Result(ValType::I64)));
+            f.instruction(&Instruction::I64Const(0));
+            f.instruction(&Instruction::Else);
+            f.instruction(&Instruction::LocalGet(l));
+            f.instruction(&Instruction::LocalGet(r));
+            f.instruction(&Instruction::I64Sub);
+            f.instruction(&Instruction::End);
+          }
+          IrType::I32 => {
+            f.instruction(&Instruction::LocalGet(l));
+            f.instruction(&Instruction::I64ExtendI32S);
+            f.instruction(&Instruction::LocalGet(r));
+            f.instruction(&Instruction::I64ExtendI32S);
+            f.instruction(&Instruction::I64Sub);
+            f.instruction(&Instruction::LocalTee(scratch.s64));
+            f.instruction(&Instruction::I64Const(i64::from(i32::MAX)));
+            f.instruction(&Instruction::I64GtS);
+            f.instruction(&Instruction::If(BlockType::Result(ValType::I32)));
+            f.instruction(&Instruction::I32Const(i32::MAX));
+            f.instruction(&Instruction::Else);
+            f.instruction(&Instruction::LocalGet(scratch.s64));
+            f.instruction(&Instruction::I64Const(i64::from(i32::MIN)));
+            f.instruction(&Instruction::I64LtS);
+            f.instruction(&Instruction::If(BlockType::Result(ValType::I32)));
+            f.instruction(&Instruction::I32Const(i32::MIN));
+            f.instruction(&Instruction::Else);
+            f.instruction(&Instruction::LocalGet(scratch.s64));
+            f.instruction(&Instruction::I32WrapI64);
+            f.instruction(&Instruction::End);
+            f.instruction(&Instruction::End);
+          }
+          IrType::I64 => {
+            // res = l - r; overflow iff ((l ^ r) < 0) && ((l ^ res) < 0)
+            f.instruction(&Instruction::LocalGet(l));
+            f.instruction(&Instruction::LocalGet(r));
+            f.instruction(&Instruction::I64Sub);
+            f.instruction(&Instruction::LocalSet(scratch.s64));
+            f.instruction(&Instruction::LocalGet(l));
+            f.instruction(&Instruction::LocalGet(r));
+            f.instruction(&Instruction::I64Xor);
+            f.instruction(&Instruction::I64Const(0));
+            f.instruction(&Instruction::I64LtS);
+            f.instruction(&Instruction::LocalGet(l));
+            f.instruction(&Instruction::LocalGet(scratch.s64));
+            f.instruction(&Instruction::I64Xor);
+            f.instruction(&Instruction::I64Const(0));
+            f.instruction(&Instruction::I64LtS);
+            f.instruction(&Instruction::I32And);
+            f.instruction(&Instruction::If(BlockType::Result(ValType::I64)));
+            f.instruction(&Instruction::LocalGet(l));
+            f.instruction(&Instruction::I64Const(0));
+            f.instruction(&Instruction::I64LtS);
+            f.instruction(&Instruction::If(BlockType::Result(ValType::I64)));
+            f.instruction(&Instruction::I64Const(i64::MIN));
+            f.instruction(&Instruction::Else);
+            f.instruction(&Instruction::I64Const(i64::MAX));
+            f.instruction(&Instruction::End);
+            f.instruction(&Instruction::Else);
+            f.instruction(&Instruction::LocalGet(scratch.s64));
+            f.instruction(&Instruction::End);
+          }
+          _ => {
+            f.instruction(&Instruction::Unreachable);
+          }
+        }
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::BinOp {
+        dst,
+        op,
+        operand_ty,
+        lhs,
+        rhs,
+      } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        let l = get(*lhs).expect("lhs local");
+        let r = get(*rhs).expect("rhs local");
+
+        // Checked unsigned Add / Sub / Mul (trap on overflow or underflow).
+        if operand_ty.is_unsigned_int() && matches!(op, IrBinOp::Add | IrBinOp::Sub | IrBinOp::Mul) {
+          match (operand_ty, op) {
+            (IrType::U8, IrBinOp::Add) => {
+              f.instruction(&Instruction::LocalGet(l));
+              f.instruction(&Instruction::LocalGet(r));
+              f.instruction(&Instruction::I32Add);
+              f.instruction(&Instruction::LocalTee(scratch.s0));
+              f.instruction(&Instruction::I32Const(255));
+              f.instruction(&Instruction::I32GtU);
+              f.instruction(&Instruction::If(BlockType::Empty));
+              self.emit_trap_call(f, "integer overflow in add", loc);
+              f.instruction(&Instruction::End);
+              f.instruction(&Instruction::LocalGet(scratch.s0));
+            }
+            (IrType::U16, IrBinOp::Add) => {
+              f.instruction(&Instruction::LocalGet(l));
+              f.instruction(&Instruction::LocalGet(r));
+              f.instruction(&Instruction::I32Add);
+              f.instruction(&Instruction::LocalTee(scratch.s0));
+              f.instruction(&Instruction::I32Const(65535));
+              f.instruction(&Instruction::I32GtU);
+              f.instruction(&Instruction::If(BlockType::Empty));
+              self.emit_trap_call(f, "integer overflow in add", loc);
+              f.instruction(&Instruction::End);
+              f.instruction(&Instruction::LocalGet(scratch.s0));
+            }
+            (IrType::U32, IrBinOp::Add) => {
+              f.instruction(&Instruction::LocalGet(l));
+              f.instruction(&Instruction::LocalGet(r));
+              f.instruction(&Instruction::I32Add);
+              f.instruction(&Instruction::LocalTee(scratch.s0));
+              f.instruction(&Instruction::LocalGet(l));
+              f.instruction(&Instruction::I32LtU);
+              f.instruction(&Instruction::If(BlockType::Empty));
+              self.emit_trap_call(f, "integer overflow in add", loc);
+              f.instruction(&Instruction::End);
+              f.instruction(&Instruction::LocalGet(scratch.s0));
+            }
+            (IrType::U64 | IrType::Usize, IrBinOp::Add) => {
+              f.instruction(&Instruction::LocalGet(l));
+              f.instruction(&Instruction::LocalGet(r));
+              f.instruction(&Instruction::I64Add);
+              f.instruction(&Instruction::LocalTee(scratch.s64));
+              f.instruction(&Instruction::LocalGet(l));
+              f.instruction(&Instruction::I64LtU);
+              f.instruction(&Instruction::If(BlockType::Empty));
+              self.emit_trap_call(f, "integer overflow in add", loc);
+              f.instruction(&Instruction::End);
+              f.instruction(&Instruction::LocalGet(scratch.s64));
+            }
+            (IrType::U8 | IrType::U16 | IrType::U32, IrBinOp::Sub) => {
+              f.instruction(&Instruction::LocalGet(l));
+              f.instruction(&Instruction::LocalGet(r));
+              f.instruction(&Instruction::I32LtU);
+              f.instruction(&Instruction::If(BlockType::Empty));
+              self.emit_trap_call(f, "integer underflow in sub", loc);
+              f.instruction(&Instruction::End);
+              f.instruction(&Instruction::LocalGet(l));
+              f.instruction(&Instruction::LocalGet(r));
+              f.instruction(&Instruction::I32Sub);
+            }
+            (IrType::U64 | IrType::Usize, IrBinOp::Sub) => {
+              f.instruction(&Instruction::LocalGet(l));
+              f.instruction(&Instruction::LocalGet(r));
+              f.instruction(&Instruction::I64LtU);
+              f.instruction(&Instruction::If(BlockType::Empty));
+              self.emit_trap_call(f, "integer underflow in sub", loc);
+              f.instruction(&Instruction::End);
+              f.instruction(&Instruction::LocalGet(l));
+              f.instruction(&Instruction::LocalGet(r));
+              f.instruction(&Instruction::I64Sub);
+            }
+            (IrType::U8, IrBinOp::Mul) => {
+              f.instruction(&Instruction::LocalGet(l));
+              f.instruction(&Instruction::LocalGet(r));
+              f.instruction(&Instruction::I32Mul);
+              f.instruction(&Instruction::LocalTee(scratch.s0));
+              f.instruction(&Instruction::I32Const(255));
+              f.instruction(&Instruction::I32GtU);
+              f.instruction(&Instruction::If(BlockType::Empty));
+              self.emit_trap_call(f, "integer overflow in mul", loc);
+              f.instruction(&Instruction::End);
+              f.instruction(&Instruction::LocalGet(scratch.s0));
+            }
+            (IrType::U16, IrBinOp::Mul) => {
+              f.instruction(&Instruction::LocalGet(l));
+              f.instruction(&Instruction::LocalGet(r));
+              f.instruction(&Instruction::I32Mul);
+              f.instruction(&Instruction::LocalTee(scratch.s0));
+              f.instruction(&Instruction::I32Const(65535));
+              f.instruction(&Instruction::I32GtU);
+              f.instruction(&Instruction::If(BlockType::Empty));
+              self.emit_trap_call(f, "integer overflow in mul", loc);
+              f.instruction(&Instruction::End);
+              f.instruction(&Instruction::LocalGet(scratch.s0));
+            }
+            (IrType::U32, IrBinOp::Mul) => {
+              f.instruction(&Instruction::LocalGet(l));
+              f.instruction(&Instruction::I64ExtendI32U);
+              f.instruction(&Instruction::LocalGet(r));
+              f.instruction(&Instruction::I64ExtendI32U);
+              f.instruction(&Instruction::I64Mul);
+              f.instruction(&Instruction::LocalTee(scratch.s64));
+              f.instruction(&Instruction::I64Const(0xFFFF_FFFF));
+              f.instruction(&Instruction::I64GtU);
+              f.instruction(&Instruction::If(BlockType::Empty));
+              self.emit_trap_call(f, "integer overflow in mul", loc);
+              f.instruction(&Instruction::End);
+              f.instruction(&Instruction::LocalGet(scratch.s64));
+              f.instruction(&Instruction::I32WrapI64);
+            }
+            (IrType::U64 | IrType::Usize, IrBinOp::Mul) => {
+              f.instruction(&Instruction::LocalGet(l));
+              f.instruction(&Instruction::LocalGet(r));
+              f.instruction(&Instruction::I64Mul);
+              f.instruction(&Instruction::LocalSet(scratch.s64));
+              f.instruction(&Instruction::LocalGet(r));
+              f.instruction(&Instruction::I64Const(0));
+              f.instruction(&Instruction::I64Ne);
+              f.instruction(&Instruction::If(BlockType::Empty));
+              f.instruction(&Instruction::LocalGet(scratch.s64));
+              f.instruction(&Instruction::LocalGet(r));
+              f.instruction(&Instruction::I64DivU);
+              f.instruction(&Instruction::LocalGet(l));
+              f.instruction(&Instruction::I64Ne);
+              f.instruction(&Instruction::If(BlockType::Empty));
+              self.emit_trap_call(f, "integer overflow in mul", loc);
+              f.instruction(&Instruction::End);
+              f.instruction(&Instruction::End);
+              f.instruction(&Instruction::LocalGet(scratch.s64));
+            }
+            _ => unreachable!(),
+          }
+          f.instruction(&Instruction::LocalSet(d));
+          return;
+        }
+
+        // Checked integer division / remainder: trap with source location on `rhs == 0`
+        // (and on signed `MIN / -1` overflow).
+        if operand_ty.is_int() && matches!(op, IrBinOp::Div | IrBinOp::Udiv | IrBinOp::Rem | IrBinOp::Urem) {
+          let is_64 = matches!(operand_ty, IrType::I64 | IrType::U64 | IrType::Usize);
+          f.instruction(&Instruction::LocalGet(r));
+          if is_64 {
+            f.instruction(&Instruction::I64Eqz);
+          } else {
+            f.instruction(&Instruction::I32Eqz);
+          }
+          f.instruction(&Instruction::If(BlockType::Empty));
+          self.emit_trap_call(f, "division by zero", loc);
+          f.instruction(&Instruction::End);
+
+          if *op == IrBinOp::Div && matches!(operand_ty, IrType::I32 | IrType::I64) {
+            f.instruction(&Instruction::LocalGet(l));
+            if is_64 {
+              f.instruction(&Instruction::I64Const(i64::MIN));
+              f.instruction(&Instruction::I64Eq);
+              f.instruction(&Instruction::LocalGet(r));
+              f.instruction(&Instruction::I64Const(-1));
+              f.instruction(&Instruction::I64Eq);
+            } else {
+              f.instruction(&Instruction::I32Const(i32::MIN));
+              f.instruction(&Instruction::I32Eq);
+              f.instruction(&Instruction::LocalGet(r));
+              f.instruction(&Instruction::I32Const(-1));
+              f.instruction(&Instruction::I32Eq);
+            }
+            f.instruction(&Instruction::I32And);
+            f.instruction(&Instruction::If(BlockType::Empty));
+            self.emit_trap_call(f, "integer overflow in div", loc);
+            f.instruction(&Instruction::End);
+          }
+        }
+
+        // Sub-32-bit shifts require explicit bitwidth masking (`rhs & (W - 1)`) and result masking on `Shl`.
+        if matches!(op, IrBinOp::Shl | IrBinOp::Lshr) && matches!(operand_ty, IrType::U8 | IrType::U16) {
+          let (shift_mask, val_mask) = if *operand_ty == IrType::U8 { (7, 0xFF) } else { (15, 0xFFFF) };
+          f.instruction(&Instruction::LocalGet(l));
+          f.instruction(&Instruction::LocalGet(r));
+          f.instruction(&Instruction::I32Const(shift_mask));
+          f.instruction(&Instruction::I32And);
+          if *op == IrBinOp::Shl {
+            f.instruction(&Instruction::I32Shl);
+            f.instruction(&Instruction::I32Const(val_mask));
+            f.instruction(&Instruction::I32And);
+          } else {
+            f.instruction(&Instruction::I32ShrU);
+          }
+          f.instruction(&Instruction::LocalSet(d));
+          return;
+        }
+
+        f.instruction(&Instruction::LocalGet(l));
+        f.instruction(&Instruction::LocalGet(r));
+        let wasm_op = match (operand_ty, op) {
+          (IrType::I64, IrBinOp::Add) => Instruction::I64Add,
+          (IrType::I64, IrBinOp::Sub) => Instruction::I64Sub,
+          (IrType::I64, IrBinOp::Mul) => Instruction::I64Mul,
+          (IrType::I64, IrBinOp::Div) => Instruction::I64DivS,
+          (IrType::U64 | IrType::Usize, IrBinOp::Udiv | IrBinOp::Div) => Instruction::I64DivU,
+          (IrType::I64, IrBinOp::Rem) => Instruction::I64RemS,
+          (IrType::U64 | IrType::Usize, IrBinOp::Urem | IrBinOp::Rem) => Instruction::I64RemU,
+          (IrType::I64 | IrType::U64 | IrType::Usize, IrBinOp::BitAnd) => Instruction::I64And,
+          (IrType::I64 | IrType::U64 | IrType::Usize, IrBinOp::BitXor) => Instruction::I64Xor,
+          (IrType::I64 | IrType::U64 | IrType::Usize, IrBinOp::BitOr) => Instruction::I64Or,
+          (IrType::I64 | IrType::U64 | IrType::Usize, IrBinOp::Shl) => Instruction::I64Shl,
+          (IrType::I64, IrBinOp::Shr) => Instruction::I64ShrS,
+          (IrType::U64 | IrType::Usize, IrBinOp::Lshr | IrBinOp::Shr) => Instruction::I64ShrU,
+          (IrType::I64 | IrType::U64 | IrType::Usize, IrBinOp::Eq) => Instruction::I64Eq,
+          (IrType::I64 | IrType::U64 | IrType::Usize, IrBinOp::Ne) => Instruction::I64Ne,
+          (IrType::I64, IrBinOp::Lt) => Instruction::I64LtS,
+          (IrType::U64 | IrType::Usize, IrBinOp::Ult | IrBinOp::Lt) => Instruction::I64LtU,
+          (IrType::I64, IrBinOp::Le) => Instruction::I64LeS,
+          (IrType::U64 | IrType::Usize, IrBinOp::Ule | IrBinOp::Le) => Instruction::I64LeU,
+          (IrType::I64, IrBinOp::Gt) => Instruction::I64GtS,
+          (IrType::U64 | IrType::Usize, IrBinOp::Ugt | IrBinOp::Gt) => Instruction::I64GtU,
+          (IrType::I64, IrBinOp::Ge) => Instruction::I64GeS,
+          (IrType::U64 | IrType::Usize, IrBinOp::Uge | IrBinOp::Ge) => Instruction::I64GeU,
+
+          (IrType::I32, IrBinOp::Add) => Instruction::I32Add,
+          (IrType::I32, IrBinOp::Sub) => Instruction::I32Sub,
+          (IrType::I32, IrBinOp::Mul) => Instruction::I32Mul,
+          (IrType::I32, IrBinOp::Div) => Instruction::I32DivS,
+          (IrType::U8 | IrType::U16 | IrType::U32, IrBinOp::Udiv | IrBinOp::Div) => Instruction::I32DivU,
+          (IrType::I32, IrBinOp::Rem) => Instruction::I32RemS,
+          (IrType::U8 | IrType::U16 | IrType::U32, IrBinOp::Urem | IrBinOp::Rem) => Instruction::I32RemU,
+          (IrType::I32 | IrType::U8 | IrType::U16 | IrType::U32, IrBinOp::BitAnd) => Instruction::I32And,
+          (IrType::I32 | IrType::U8 | IrType::U16 | IrType::U32, IrBinOp::BitXor) => Instruction::I32Xor,
+          (IrType::I32 | IrType::U8 | IrType::U16 | IrType::U32, IrBinOp::BitOr) => Instruction::I32Or,
+          (IrType::I32 | IrType::U32, IrBinOp::Shl) => Instruction::I32Shl,
+          (IrType::I32, IrBinOp::Shr) => Instruction::I32ShrS,
+          (IrType::U32, IrBinOp::Lshr | IrBinOp::Shr) => Instruction::I32ShrU,
+          (IrType::I32 | IrType::U8 | IrType::U16 | IrType::U32 | IrType::Bool | IrType::EnumScalar(_), IrBinOp::Eq) => {
+            Instruction::I32Eq
+          }
+          (IrType::I32 | IrType::U8 | IrType::U16 | IrType::U32 | IrType::Bool | IrType::EnumScalar(_), IrBinOp::Ne) => {
+            Instruction::I32Ne
+          }
+          (IrType::I32, IrBinOp::Lt) => Instruction::I32LtS,
+          (IrType::U8 | IrType::U16 | IrType::U32, IrBinOp::Ult | IrBinOp::Lt) => Instruction::I32LtU,
+          (IrType::I32, IrBinOp::Le) => Instruction::I32LeS,
+          (IrType::U8 | IrType::U16 | IrType::U32, IrBinOp::Ule | IrBinOp::Le) => Instruction::I32LeU,
+          (IrType::I32, IrBinOp::Gt) => Instruction::I32GtS,
+          (IrType::U8 | IrType::U16 | IrType::U32, IrBinOp::Ugt | IrBinOp::Gt) => Instruction::I32GtU,
+          (IrType::I32, IrBinOp::Ge) => Instruction::I32GeS,
+          (IrType::U8 | IrType::U16 | IrType::U32, IrBinOp::Uge | IrBinOp::Ge) => Instruction::I32GeU,
+
+          (IrType::F32, IrBinOp::Add) => Instruction::F32Add,
+          (IrType::F32, IrBinOp::Sub) => Instruction::F32Sub,
+          (IrType::F32, IrBinOp::Mul) => Instruction::F32Mul,
+          (IrType::F32, IrBinOp::Div) => Instruction::F32Div,
+          (IrType::F32, IrBinOp::Eq) => Instruction::F32Eq,
+          (IrType::F32, IrBinOp::Ne) => Instruction::F32Ne,
+          (IrType::F32, IrBinOp::Lt) => Instruction::F32Lt,
+          (IrType::F32, IrBinOp::Le) => Instruction::F32Le,
+          (IrType::F32, IrBinOp::Gt) => Instruction::F32Gt,
+          (IrType::F32, IrBinOp::Ge) => Instruction::F32Ge,
+
+          (IrType::F64, IrBinOp::Add) => Instruction::F64Add,
+          (IrType::F64, IrBinOp::Sub) => Instruction::F64Sub,
+          (IrType::F64, IrBinOp::Mul) => Instruction::F64Mul,
+          (IrType::F64, IrBinOp::Div) => Instruction::F64Div,
+          (IrType::F64, IrBinOp::Eq) => Instruction::F64Eq,
+          (IrType::F64, IrBinOp::Ne) => Instruction::F64Ne,
+          (IrType::F64, IrBinOp::Lt) => Instruction::F64Lt,
+          (IrType::F64, IrBinOp::Le) => Instruction::F64Le,
+          (IrType::F64, IrBinOp::Gt) => Instruction::F64Gt,
+          (IrType::F64, IrBinOp::Ge) => Instruction::F64Ge,
+          _ => Instruction::Unreachable,
+        };
+        f.instruction(&wasm_op);
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::UnOp {
+        dst,
+        op,
+        operand_ty,
+        operand,
+      } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        let src = get(*operand).expect("unary operand local");
+        match (op, operand_ty) {
+          (IrUnOp::Neg, IrType::I64) => {
+            f.instruction(&Instruction::LocalGet(src));
+            f.instruction(&Instruction::I64Const(i64::MIN));
+            f.instruction(&Instruction::I64Eq);
+            f.instruction(&Instruction::If(BlockType::Empty));
+            self.emit_trap_call(f, "integer overflow in neg", loc);
+            f.instruction(&Instruction::End);
+            f.instruction(&Instruction::I64Const(0));
+            f.instruction(&Instruction::LocalGet(src));
+            f.instruction(&Instruction::I64Sub);
+          }
+          (IrUnOp::Neg, IrType::I32) => {
+            f.instruction(&Instruction::LocalGet(src));
+            f.instruction(&Instruction::I32Const(i32::MIN));
+            f.instruction(&Instruction::I32Eq);
+            f.instruction(&Instruction::If(BlockType::Empty));
+            self.emit_trap_call(f, "integer overflow in neg", loc);
+            f.instruction(&Instruction::End);
+            f.instruction(&Instruction::I32Const(0));
+            f.instruction(&Instruction::LocalGet(src));
+            f.instruction(&Instruction::I32Sub);
+          }
+          (IrUnOp::Neg, IrType::F32) => {
+            f.instruction(&Instruction::LocalGet(src));
+            f.instruction(&Instruction::F32Neg);
+          }
+          (IrUnOp::Neg, IrType::F64) => {
+            f.instruction(&Instruction::LocalGet(src));
+            f.instruction(&Instruction::F64Neg);
+          }
+          (IrUnOp::Not, IrType::Bool) => {
+            f.instruction(&Instruction::LocalGet(src));
+            f.instruction(&Instruction::I32Eqz);
+          }
+          (IrUnOp::BitNot, IrType::I64 | IrType::U64 | IrType::Usize) => {
+            f.instruction(&Instruction::LocalGet(src));
+            f.instruction(&Instruction::I64Const(-1));
+            f.instruction(&Instruction::I64Xor);
+          }
+          (IrUnOp::BitNot, IrType::I32 | IrType::U32) => {
+            f.instruction(&Instruction::LocalGet(src));
+            f.instruction(&Instruction::I32Const(-1));
+            f.instruction(&Instruction::I32Xor);
+          }
+          (IrUnOp::BitNot, IrType::U16) => {
+            f.instruction(&Instruction::LocalGet(src));
+            f.instruction(&Instruction::I32Const(0xFFFF));
+            f.instruction(&Instruction::I32Xor);
+          }
+          (IrUnOp::BitNot, IrType::U8) => {
+            f.instruction(&Instruction::LocalGet(src));
+            f.instruction(&Instruction::I32Const(0xFF));
+            f.instruction(&Instruction::I32Xor);
+          }
+          _ => {
+            f.instruction(&Instruction::Unreachable);
+          }
+        }
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::StructNew { dst, struct_id, fields } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        let layout = &self.ir.structs[struct_id.0 as usize];
+        f.instruction(&Instruction::I32Const(layout.total_size as i32));
+        f.instruction(&Instruction::Call(self.rt(RT_ALLOC)));
+        f.instruction(&Instruction::LocalSet(d));
+
+        // Header: rc = 1 at offset 0, total_size at offset 4
+        f.instruction(&Instruction::LocalGet(d));
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32Store(ma(0, 2)));
+
+        f.instruction(&Instruction::LocalGet(d));
+        f.instruction(&Instruction::I32Const(layout.total_size as i32));
+        f.instruction(&Instruction::I32Store(ma(4, 2)));
+
+        for (fl, &val_local) in layout.fields.iter().zip(fields.iter()) {
+          if let Some(vl) = get(val_local) {
+            f.instruction(&Instruction::LocalGet(d));
+            f.instruction(&Instruction::LocalGet(vl));
+            emit_store(f, fl.ty, fl.offset);
+          }
+        }
+      }
+      IrInst::StructGet {
+        dst,
+        base,
+        struct_id,
+        field_idx,
+      } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        let b = get(*base).expect("struct base");
+        let fl = &self.ir.structs[struct_id.0 as usize].fields[*field_idx];
+        f.instruction(&Instruction::LocalGet(b));
+        emit_load(f, fl.ty, fl.offset);
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::StructSetInPlace {
+        base,
+        struct_id,
+        field_idx,
+        value,
+      } => {
+        let b = get(*base).expect("struct base");
+        let fl = &self.ir.structs[struct_id.0 as usize].fields[*field_idx];
+        if let Some(vl) = get(*value) {
+          f.instruction(&Instruction::LocalGet(b));
+          f.instruction(&Instruction::LocalGet(vl));
+          emit_store(f, fl.ty, fl.offset);
+        }
+      }
+      IrInst::EnumNew {
+        dst,
+        enum_id,
+        tag,
+        payloads,
+      } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        let enum_layout = &self.ir.enums[enum_id.0 as usize];
+        if enum_layout.is_unit_only {
+          f.instruction(&Instruction::I32Const(*tag as i32));
+          f.instruction(&Instruction::LocalSet(d));
+          return;
+        }
+        let variant = &enum_layout.variants[*tag as usize];
+        f.instruction(&Instruction::I32Const(variant.total_size as i32));
+        f.instruction(&Instruction::Call(self.rt(RT_ALLOC)));
+        f.instruction(&Instruction::LocalSet(d));
+
+        // Header: rc = 1 at offset 0, tag at offset 4
+        f.instruction(&Instruction::LocalGet(d));
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32Store(ma(0, 2)));
+
+        f.instruction(&Instruction::LocalGet(d));
+        f.instruction(&Instruction::I32Const(*tag as i32));
+        f.instruction(&Instruction::I32Store(ma(4, 2)));
+
+        for (pl, &val_local) in variant.payloads.iter().zip(payloads.iter()) {
+          if let Some(vl) = get(val_local) {
+            f.instruction(&Instruction::LocalGet(d));
+            f.instruction(&Instruction::LocalGet(vl));
+            emit_store(f, pl.ty, pl.offset);
+          }
+        }
+      }
+      IrInst::EnumTag { dst, enum_id, base } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        let b = get(*base).expect("enum base");
+        let enum_layout = &self.ir.enums[enum_id.0 as usize];
+        f.instruction(&Instruction::LocalGet(b));
+        if !enum_layout.is_unit_only {
+          f.instruction(&Instruction::I32Load(ma(4, 2)));
+        }
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::EnumPayloadGet {
+        dst,
+        base,
+        enum_id,
+        tag,
+        field_idx,
+      } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        let b = get(*base).expect("enum base");
+        let pl = &self.ir.enums[enum_id.0 as usize].variants[*tag as usize].payloads[*field_idx];
+        f.instruction(&Instruction::LocalGet(b));
+        emit_load(f, pl.ty, pl.offset);
+        f.instruction(&Instruction::LocalSet(d));
+      }
+
+      // ===== Inline Fixed-Size Stack Array[T, N] (Zero Heap Allocation!) =====
+      IrInst::InlineArrayNew { dst, layout_id, elems } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        let layout = &self.ir.inline_arrays[layout_id.0 as usize];
+        f.instruction(&Instruction::I32Const(layout.total_size.max(8) as i32));
+        f.instruction(&Instruction::Call(self.rt(RT_STACK_ALLOC)));
+        f.instruction(&Instruction::LocalSet(d));
+        for (i, &val_local) in elems.iter().enumerate() {
+          if let Some(vl) = get(val_local) {
+            f.instruction(&Instruction::LocalGet(d));
+            f.instruction(&Instruction::LocalGet(vl));
+            emit_store(f, layout.elem_ty, (i as u32) * layout.elem_size);
+          }
+        }
+      }
+      IrInst::InlineArrayGetConst {
+        dst,
+        base,
+        layout_id,
+        idx,
+      } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        let b = get(*base).expect("inline array base");
+        let layout = &self.ir.inline_arrays[layout_id.0 as usize];
+        // Static bounds check already passed in gobln-typeck -> ZERO runtime check!
+        f.instruction(&Instruction::LocalGet(b));
+        emit_load(f, layout.elem_ty, idx * layout.elem_size);
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::InlineArrayGetDyn {
+        dst,
+        base,
+        layout_id,
+        index,
+        index_ty,
+      } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        let b = get(*base).expect("inline array base");
+        let layout = &self.ir.inline_arrays[layout_id.0 as usize];
+        emit_index_as_i32(f, get(*index).expect("idx"), *index_ty);
+        f.instruction(&Instruction::LocalTee(scratch.s0));
+        f.instruction(&Instruction::I32Const(layout.len as i32));
+        f.instruction(&Instruction::I32GeU);
+        f.instruction(&Instruction::If(BlockType::Empty));
+        self.emit_trap_call(f, "index out of bounds", loc);
+        f.instruction(&Instruction::End);
+
+        f.instruction(&Instruction::LocalGet(b));
+        f.instruction(&Instruction::LocalGet(scratch.s0));
+        f.instruction(&Instruction::I32Const(layout.elem_size as i32));
+        f.instruction(&Instruction::I32Mul);
+        f.instruction(&Instruction::I32Add);
+        emit_load(f, layout.elem_ty, 0);
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::InlineArraySet {
+        dst,
+        base,
+        layout_id,
+        index,
+        index_ty,
+        value,
+      } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        let b = get(*base).expect("inline array base");
+        let layout = &self.ir.inline_arrays[layout_id.0 as usize];
+        emit_index_as_i32(f, get(*index).expect("idx"), *index_ty);
+        f.instruction(&Instruction::LocalTee(scratch.s0));
+        f.instruction(&Instruction::I32Const(layout.len as i32));
+        f.instruction(&Instruction::I32GeU);
+        f.instruction(&Instruction::If(BlockType::Empty));
+        self.emit_trap_call(f, "index out of bounds", loc);
+        f.instruction(&Instruction::End);
+
+        f.instruction(&Instruction::I32Const(layout.total_size.max(8) as i32));
+        f.instruction(&Instruction::Call(self.rt(RT_STACK_ALLOC)));
+        f.instruction(&Instruction::LocalSet(d));
+        if layout.total_size > 0 {
+          f.instruction(&Instruction::LocalGet(d));
+          f.instruction(&Instruction::LocalGet(b));
+          f.instruction(&Instruction::I32Const(layout.total_size as i32));
+          f.instruction(&Instruction::Call(self.rt(RT_MEMCPY)));
+        }
+        if let Some(vl) = get(*value) {
+          f.instruction(&Instruction::LocalGet(d));
+          f.instruction(&Instruction::LocalGet(scratch.s0));
+          f.instruction(&Instruction::I32Const(layout.elem_size as i32));
+          f.instruction(&Instruction::I32Mul);
+          f.instruction(&Instruction::I32Add);
+          f.instruction(&Instruction::LocalGet(vl));
+          emit_store(f, layout.elem_ty, 0);
+        }
+      }
+      IrInst::InlineArrayFromVec {
+        dst,
+        vec,
+        layout_id,
+        opt_enum_id,
+      } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        let v = get(*vec).expect("vec");
+        let layout = &self.ir.inline_arrays[layout_id.0 as usize];
+        f.instruction(&Instruction::LocalGet(v));
+        f.instruction(&Instruction::I32Load(ma(4, 2)));
+        f.instruction(&Instruction::I32Const(layout.len as i32));
+        f.instruction(&Instruction::I32Eq);
+        f.instruction(&Instruction::If(BlockType::Empty));
+        f.instruction(&Instruction::I32Const(layout.total_size.max(8) as i32));
+        f.instruction(&Instruction::Call(self.rt(RT_STACK_ALLOC)));
+        f.instruction(&Instruction::LocalSet(scratch.s0));
+        if layout.total_size > 0 {
+          f.instruction(&Instruction::LocalGet(scratch.s0));
+          f.instruction(&Instruction::LocalGet(v));
+          f.instruction(&Instruction::I32Load(ma(16, 2)));
+          f.instruction(&Instruction::I32Const(layout.total_size as i32));
+          f.instruction(&Instruction::Call(self.rt(RT_MEMCPY)));
+        }
+        self.emit_option_some_from_i32_local(f, *opt_enum_id, scratch.s0, d);
+        f.instruction(&Instruction::Else);
+        self.emit_option_none(f, *opt_enum_id, d);
+        f.instruction(&Instruction::End);
+      }
+
+      // ===== String =====
+      IrInst::StringLen { dst, s } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        let sp = get(*s).expect("str");
+        f.instruction(&Instruction::LocalGet(sp));
+        f.instruction(&Instruction::I32Load(ma(4, 2)));
+        f.instruction(&Instruction::I64ExtendI32U);
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::StringConcat { dst, a, b } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        f.instruction(&Instruction::LocalGet(get(*a).expect("str a")));
+        f.instruction(&Instruction::LocalGet(get(*b).expect("str b")));
+        f.instruction(&Instruction::Call(self.rt(RT_STR_CONCAT)));
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::StringEq { dst, a, b } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        f.instruction(&Instruction::LocalGet(get(*a).expect("str a")));
+        f.instruction(&Instruction::LocalGet(get(*b).expect("str b")));
+        f.instruction(&Instruction::Call(self.rt(RT_STR_EQ)));
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::StringCmp { dst, a, b } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        f.instruction(&Instruction::LocalGet(get(*a).expect("str a")));
+        f.instruction(&Instruction::LocalGet(get(*b).expect("str b")));
+        f.instruction(&Instruction::Call(self.rt(RT_STR_CMP)));
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::StringWithCapacity { dst, cap } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        emit_local_as_i32(f, ir_fn, local_map, *cap);
+        f.instruction(&Instruction::Call(self.rt(RT_STR_WITH_CAP)));
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::StringAppend { dst, base, suffix } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        f.instruction(&Instruction::LocalGet(get(*base).expect("str base")));
+        f.instruction(&Instruction::LocalGet(get(*suffix).expect("str suffix")));
+        f.instruction(&Instruction::Call(self.rt(RT_STR_APPEND)));
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::StringPushChar { dst, base, ch } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        f.instruction(&Instruction::LocalGet(get(*base).expect("str base")));
+        emit_local_as_i32(f, ir_fn, local_map, *ch);
+        f.instruction(&Instruction::Call(self.rt(RT_STR_PUSH_CHAR)));
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::StringJoin { dst, vec, sep } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        f.instruction(&Instruction::LocalGet(get(*vec).expect("join vec")));
+        f.instruction(&Instruction::LocalGet(get(*sep).expect("join sep")));
+        f.instruction(&Instruction::Call(self.rt(RT_STR_JOIN)));
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::StringLines { dst, s } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        f.instruction(&Instruction::LocalGet(get(*s).expect("lines str")));
+        f.instruction(&Instruction::Call(self.rt(RT_STR_LINES)));
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::StringByteAt { dst, s, index } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        f.instruction(&Instruction::LocalGet(get(*s).expect("byte_at str")));
+        f.instruction(&Instruction::Call(self.rt(RT_STR_DATA_PTR)));
+        emit_local_as_i32(f, ir_fn, local_map, *index);
+        f.instruction(&Instruction::I32Add);
+        f.instruction(&Instruction::I32Load8U(ma(0, 0)));
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::StringDecodeChar { dst, s, pos } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        f.instruction(&Instruction::LocalGet(get(*s).expect("decode_char str")));
+        emit_local_as_i32(f, ir_fn, local_map, *pos);
+        f.instruction(&Instruction::Call(self.rt(RT_STR_DECODE_CHAR)));
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::ShowPrim {
+        dst,
+        val,
+        val_ty,
+        is_char,
+      } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        if *is_char {
+          f.instruction(&Instruction::I32Const(16));
+          f.instruction(&Instruction::Call(self.rt(RT_STR_WITH_CAP)));
+          f.instruction(&Instruction::LocalGet(get(*val).expect("char")));
+          f.instruction(&Instruction::Call(self.rt(RT_STR_PUSH_CHAR)));
+          f.instruction(&Instruction::LocalSet(d));
+          return;
+        }
+        match val_ty {
+          IrType::I64 => {
+            f.instruction(&Instruction::LocalGet(get(*val).expect("i64")));
+            f.instruction(&Instruction::I32Const(0));
+            f.instruction(&Instruction::Call(self.rt(RT_STR_FROM_I64)));
+          }
+          IrType::U64 | IrType::Usize => {
+            f.instruction(&Instruction::LocalGet(get(*val).expect("u64")));
+            f.instruction(&Instruction::I32Const(1));
+            f.instruction(&Instruction::Call(self.rt(RT_STR_FROM_I64)));
+          }
+          IrType::U8 | IrType::U16 | IrType::U32 => {
+            f.instruction(&Instruction::LocalGet(get(*val).expect("u32")));
+            f.instruction(&Instruction::I64ExtendI32U);
+            f.instruction(&Instruction::I32Const(1));
+            f.instruction(&Instruction::Call(self.rt(RT_STR_FROM_I64)));
+          }
+          IrType::I32 => {
+            f.instruction(&Instruction::LocalGet(get(*val).expect("i32")));
+            f.instruction(&Instruction::I64ExtendI32S);
+            f.instruction(&Instruction::I32Const(0));
+            f.instruction(&Instruction::Call(self.rt(RT_STR_FROM_I64)));
+          }
+          IrType::F64 => {
+            f.instruction(&Instruction::LocalGet(get(*val).expect("f64")));
+            f.instruction(&Instruction::Call(self.rt(RT_STR_FROM_F64)));
+          }
+          IrType::F32 => {
+            f.instruction(&Instruction::LocalGet(get(*val).expect("f32")));
+            f.instruction(&Instruction::F64PromoteF32);
+            f.instruction(&Instruction::Call(self.rt(RT_STR_FROM_F64)));
+          }
+          IrType::Bool => {
+            f.instruction(&Instruction::LocalGet(get(*val).expect("bool")));
+            f.instruction(&Instruction::If(BlockType::Result(ValType::I32)));
+            f.instruction(&Instruction::I32Const(self.str_true_off as i32));
+            f.instruction(&Instruction::Else);
+            f.instruction(&Instruction::I32Const(self.str_false_off as i32));
+            f.instruction(&Instruction::End);
+          }
+          IrType::Unit => {
+            f.instruction(&Instruction::I32Const(self.str_unit_off as i32));
+          }
+          _ => {
+            // Char (encoded as I32 in IR, handled above) or fallback
+            f.instruction(&Instruction::I32Const(self.str_unit_off as i32));
+          }
+        }
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::HashPrim { dst, val, val_ty } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        let is_str = matches!(val_ty, IrType::StringPtr);
+        emit_pack_to_i64(f, get(*val), *val_ty, false);
+        f.instruction(&Instruction::I32Const(i32::from(is_str)));
+        f.instruction(&Instruction::I32Const(0));
+        f.instruction(&Instruction::Call(self.rt(RT_HASH_KEY)));
+        f.instruction(&Instruction::I64ExtendI32U);
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::HashCombine { dst, h1, h2 } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        f.instruction(&Instruction::LocalGet(get(*h1).expect("h1")));
+        f.instruction(&Instruction::LocalGet(get(*h2).expect("h2")));
+        f.instruction(&Instruction::I64Xor);
+        f.instruction(&Instruction::I64Const(0x0000_0100_0000_01b3_i64));
+        f.instruction(&Instruction::I64Mul);
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::FromStrPrim {
+        dst,
+        s,
+        target_ty,
+        opt_enum_id,
+      } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        let sl = get(*s).expect("from_str s");
+        if *target_ty == IrType::Bool {
+          f.instruction(&Instruction::LocalGet(sl));
+          f.instruction(&Instruction::I32Const(self.str_true_off as i32));
+          f.instruction(&Instruction::Call(self.rt(RT_STR_EQ)));
+          f.instruction(&Instruction::If(BlockType::Empty));
+          f.instruction(&Instruction::I64Const(1));
+          f.instruction(&Instruction::LocalSet(scratch.s64));
+          self.emit_option_some_from_i64(f, *opt_enum_id, IrType::Bool, scratch.s64, d);
+          f.instruction(&Instruction::Else);
+          f.instruction(&Instruction::LocalGet(sl));
+          f.instruction(&Instruction::I32Const(self.str_false_off as i32));
+          f.instruction(&Instruction::Call(self.rt(RT_STR_EQ)));
+          f.instruction(&Instruction::If(BlockType::Empty));
+          f.instruction(&Instruction::I64Const(0));
+          f.instruction(&Instruction::LocalSet(scratch.s64));
+          self.emit_option_some_from_i64(f, *opt_enum_id, IrType::Bool, scratch.s64, d);
+          f.instruction(&Instruction::Else);
+          self.emit_option_none(f, *opt_enum_id, d);
+          f.instruction(&Instruction::End);
+          f.instruction(&Instruction::End);
+        } else {
+          let unsigned = i32::from(target_ty.is_unsigned_int());
+          // Scratch 8B slot on shadow stack
+          f.instruction(&Instruction::GlobalGet(GLOBAL_STACK_PTR));
+          f.instruction(&Instruction::LocalSet(scratch.s1));
+          f.instruction(&Instruction::I32Const(8));
+          f.instruction(&Instruction::Call(self.rt(RT_STACK_ALLOC)));
+          f.instruction(&Instruction::LocalSet(scratch.s0));
+
+          f.instruction(&Instruction::LocalGet(sl));
+          f.instruction(&Instruction::I32Const(unsigned));
+          f.instruction(&Instruction::LocalGet(scratch.s0));
+          f.instruction(&Instruction::Call(self.rt(RT_STR_TRY_PARSE_I64)));
+          f.instruction(&Instruction::If(BlockType::Empty));
+          f.instruction(&Instruction::LocalGet(scratch.s0));
+          f.instruction(&Instruction::I64Load(ma(0, 3)));
+          f.instruction(&Instruction::LocalSet(scratch.s64));
+          if *target_ty == IrType::I32 {
+            f.instruction(&Instruction::LocalGet(scratch.s64));
+            f.instruction(&Instruction::I64Const(i64::from(i32::MIN)));
+            f.instruction(&Instruction::I64GeS);
+            f.instruction(&Instruction::LocalGet(scratch.s64));
+            f.instruction(&Instruction::I64Const(i64::from(i32::MAX)));
+            f.instruction(&Instruction::I64LeS);
+            f.instruction(&Instruction::I32And);
+            f.instruction(&Instruction::If(BlockType::Empty));
+            self.emit_option_some_from_i64(f, *opt_enum_id, IrType::I32, scratch.s64, d);
+            f.instruction(&Instruction::Else);
+            self.emit_option_none(f, *opt_enum_id, d);
+            f.instruction(&Instruction::End);
+          } else if matches!(target_ty, IrType::U8 | IrType::U16 | IrType::U32) {
+            let max_u: i64 = match target_ty {
+              IrType::U8 => i64::from(u8::MAX),
+              IrType::U16 => i64::from(u16::MAX),
+              IrType::U32 => i64::from(u32::MAX),
+              _ => unreachable!(),
+            };
+            f.instruction(&Instruction::LocalGet(scratch.s64));
+            f.instruction(&Instruction::I64Const(max_u));
+            f.instruction(&Instruction::I64LeU);
+            f.instruction(&Instruction::If(BlockType::Empty));
+            self.emit_option_some_from_i64(f, *opt_enum_id, *target_ty, scratch.s64, d);
+            f.instruction(&Instruction::Else);
+            self.emit_option_none(f, *opt_enum_id, d);
+            f.instruction(&Instruction::End);
+          } else {
+            self.emit_option_some_from_i64(f, *opt_enum_id, *target_ty, scratch.s64, d);
+          }
+          f.instruction(&Instruction::Else);
+          self.emit_option_none(f, *opt_enum_id, d);
+          f.instruction(&Instruction::End);
+
+          f.instruction(&Instruction::LocalGet(scratch.s1));
+          f.instruction(&Instruction::GlobalSet(GLOBAL_STACK_PTR));
+        }
+      }
+      IrInst::Assert { cond } => {
+        f.instruction(&Instruction::LocalGet(get(*cond).expect("assert cond")));
+        f.instruction(&Instruction::I32Eqz);
+        f.instruction(&Instruction::If(BlockType::Empty));
+        self.emit_trap_call(f, "assertion failed", loc);
+        f.instruction(&Instruction::End);
+      }
+      IrInst::DictNew { dst, dict_id } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        let off = self.dict_offsets[dict_id.0 as usize] as i32;
+        f.instruction(&Instruction::I32Const(off));
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::DictCall {
+        dst,
+        dict,
+        method_idx,
+        args,
+        arg_tys,
+        ret_ty,
+      } => {
+        let dl = get(*dict).expect("dict ptr");
+        for (&arg, &aty) in args.iter().zip(arg_tys.iter()) {
+          emit_pack_to_i64(f, get(arg), aty, false);
+        }
+        if args.is_empty() {
+          f.instruction(&Instruction::I64Const(0));
+        }
+        // Load funcref table slot from static dictionary `[dict + method_idx * 4]`
+        f.instruction(&Instruction::LocalGet(dl));
+        f.instruction(&Instruction::I32Load(ma((*method_idx as u32) * 4, 2)));
+        let type_index = if args.len() <= 1 { TYPE_THUNK_1 } else { TYPE_THUNK_2 };
+        f.instruction(&Instruction::CallIndirect {
+          type_index,
+          table_index: 0,
+        });
+        if let Some(d_id) = dst
+          && let Some(d) = get(*d_id)
+        {
+          emit_unpack_from_i64(f, *ret_ty);
+          f.instruction(&Instruction::LocalSet(d));
+        } else {
+          f.instruction(&Instruction::Drop);
+        }
+      }
+
+      // ===== FBIP Vec[T] / Arena[T] / NonEmpty[T] =====
+      IrInst::VecNew { dst, elem_ty } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        let esize = elem_ty.storage_size().max(4);
+        f.instruction(&Instruction::I32Const(esize as i32));
+        f.instruction(&Instruction::I32Const(0));
+        f.instruction(&Instruction::Call(self.rt(RT_VEC_NEW)));
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::VecWithCapacity { dst, elem_ty, cap } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        let esize = elem_ty.storage_size().max(4);
+        f.instruction(&Instruction::I32Const(esize as i32));
+        let cap_l = get(*cap).expect("vec capacity");
+        f.instruction(&Instruction::LocalGet(cap_l));
+        f.instruction(&Instruction::I32WrapI64);
+        f.instruction(&Instruction::Call(self.rt(RT_VEC_NEW)));
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::VecFromElems { dst, elem_ty, elems } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        let esize = elem_ty.storage_size().max(4);
+        f.instruction(&Instruction::I32Const(esize as i32));
+        f.instruction(&Instruction::I32Const(elems.len() as i32));
+        f.instruction(&Instruction::Call(self.rt(RT_VEC_NEW)));
+        f.instruction(&Instruction::LocalSet(d));
+        if !elems.is_empty() {
+          f.instruction(&Instruction::LocalGet(d));
+          f.instruction(&Instruction::I32Const(elems.len() as i32));
+          f.instruction(&Instruction::I32Store(ma(4, 2)));
+          f.instruction(&Instruction::LocalGet(d));
+          f.instruction(&Instruction::I32Load(ma(16, 2)));
+          f.instruction(&Instruction::LocalSet(scratch.s0));
+          for (i, &el) in elems.iter().enumerate() {
+            if let Some(vl) = get(el) {
+              f.instruction(&Instruction::LocalGet(scratch.s0));
+              f.instruction(&Instruction::LocalGet(vl));
+              emit_store(f, *elem_ty, (i as u32) * esize);
+            }
+          }
+        }
+      }
+      IrInst::VecFromInlineArray { dst, arr, layout_id } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        let a = get(*arr).expect("arr");
+        let layout = &self.ir.inline_arrays[layout_id.0 as usize];
+        let esize = layout.elem_size.max(4);
+        f.instruction(&Instruction::I32Const(esize as i32));
+        f.instruction(&Instruction::I32Const(layout.len as i32));
+        f.instruction(&Instruction::Call(self.rt(RT_VEC_NEW)));
+        f.instruction(&Instruction::LocalSet(d));
+        if layout.len > 0 {
+          f.instruction(&Instruction::LocalGet(d));
+          f.instruction(&Instruction::I32Const(layout.len as i32));
+          f.instruction(&Instruction::I32Store(ma(4, 2)));
+          if layout.total_size > 0 {
+            f.instruction(&Instruction::LocalGet(d));
+            f.instruction(&Instruction::I32Load(ma(16, 2)));
+            f.instruction(&Instruction::LocalGet(a));
+            f.instruction(&Instruction::I32Const(layout.total_size as i32));
+            f.instruction(&Instruction::Call(self.rt(RT_MEMCPY)));
+          }
+        }
+      }
+      IrInst::VecLen { dst, vec } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        f.instruction(&Instruction::LocalGet(get(*vec).expect("vec")));
+        f.instruction(&Instruction::I32Load(ma(4, 2)));
+        f.instruction(&Instruction::I64ExtendI32U);
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::VecGetRaw {
+        dst,
+        vec,
+        index,
+        index_ty,
+        elem_ty,
+      } => {
+        let v = get(*vec).expect("vec");
+        let esize = elem_ty.storage_size().max(4);
+        emit_index_as_i32(f, get(*index).expect("idx"), *index_ty);
+        f.instruction(&Instruction::LocalTee(scratch.s0));
+        f.instruction(&Instruction::LocalGet(v));
+        f.instruction(&Instruction::I32Load(ma(4, 2)));
+        f.instruction(&Instruction::I32GeU);
+        f.instruction(&Instruction::If(BlockType::Empty));
+        self.emit_trap_call(f, "index out of bounds", loc);
+        f.instruction(&Instruction::End);
+        if let Some(d) = get(*dst) {
+          f.instruction(&Instruction::LocalGet(v));
+          f.instruction(&Instruction::I32Load(ma(16, 2)));
+          f.instruction(&Instruction::LocalGet(scratch.s0));
+          f.instruction(&Instruction::I32Const(esize as i32));
+          f.instruction(&Instruction::I32Mul);
+          f.instruction(&Instruction::I32Add);
+          emit_load(f, *elem_ty, 0);
+          f.instruction(&Instruction::LocalSet(d));
+        }
+      }
+      IrInst::VecGetOpt {
+        dst,
+        vec,
+        index,
+        index_ty,
+        elem_ty,
+        opt_enum_id,
+      } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        let v = get(*vec).expect("vec");
+        let esize = elem_ty.storage_size().max(4);
+        emit_index_as_i32(f, get(*index).expect("idx"), *index_ty);
+        f.instruction(&Instruction::LocalTee(scratch.s0));
+        f.instruction(&Instruction::LocalGet(v));
+        f.instruction(&Instruction::I32Load(ma(4, 2)));
+        f.instruction(&Instruction::I32LtU);
+        f.instruction(&Instruction::If(BlockType::Empty));
+        f.instruction(&Instruction::LocalGet(v));
+        f.instruction(&Instruction::I32Load(ma(16, 2)));
+        f.instruction(&Instruction::LocalGet(scratch.s0));
+        f.instruction(&Instruction::I32Const(esize as i32));
+        f.instruction(&Instruction::I32Mul);
+        f.instruction(&Instruction::I32Add);
+        emit_load_packed_i64(f, *elem_ty);
+        f.instruction(&Instruction::LocalSet(scratch.s64));
+        self.emit_option_some_from_i64(f, *opt_enum_id, *elem_ty, scratch.s64, d);
+        f.instruction(&Instruction::Else);
+        self.emit_option_none(f, *opt_enum_id, d);
+        f.instruction(&Instruction::End);
+      }
+      IrInst::VecPush { dst, vec, val, elem_ty } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        f.instruction(&Instruction::LocalGet(get(*vec).expect("vec")));
+        emit_pack_to_i64(f, get(*val), *elem_ty, false);
+        f.instruction(&Instruction::Call(self.rt(RT_VEC_PUSH64)));
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::VecSet {
+        dst,
+        vec,
+        index,
+        index_ty,
+        val,
+        elem_ty,
+      } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        let v = get(*vec).expect("vec");
+        emit_index_as_i32(f, get(*index).expect("idx"), *index_ty);
+        f.instruction(&Instruction::LocalTee(scratch.s0));
+        f.instruction(&Instruction::LocalGet(v));
+        f.instruction(&Instruction::I32Load(ma(4, 2)));
+        f.instruction(&Instruction::I32GeU);
+        f.instruction(&Instruction::If(BlockType::Empty));
+        self.emit_trap_call(f, "index out of bounds", loc);
+        f.instruction(&Instruction::End);
+        f.instruction(&Instruction::LocalGet(v));
+        f.instruction(&Instruction::LocalGet(scratch.s0));
+        emit_pack_to_i64(f, get(*val), *elem_ty, false);
+        f.instruction(&Instruction::Call(self.rt(RT_VEC_SET64)));
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::VecReverse { dst, vec, .. } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        f.instruction(&Instruction::LocalGet(get(*vec).expect("vec")));
+        f.instruction(&Instruction::Call(self.rt(RT_VEC_REVERSE)));
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::VecDropElems { vec, elem_kind } => {
+        f.instruction(&Instruction::LocalGet(get(*vec).expect("vec")));
+        f.instruction(&Instruction::I32Const(*elem_kind as i32));
+        f.instruction(&Instruction::Call(self.rt(RT_VEC_DROP_ELEMS)));
+      }
+      IrInst::VecPop {
+        dst,
+        vec,
+        elem_ty,
+        tuple_sid,
+        opt_enum_id,
+      } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        let esize = elem_ty.storage_size().max(4);
+        f.instruction(&Instruction::LocalGet(get(*vec).expect("vec")));
+        f.instruction(&Instruction::I32Const(0));
+        f.instruction(&Instruction::Call(self.rt(RT_VEC_ENSURE_UNIQUE)));
+        f.instruction(&Instruction::LocalTee(scratch.s0)); // u
+        f.instruction(&Instruction::I32Load(ma(4, 2)));
+        f.instruction(&Instruction::LocalTee(scratch.s1)); // len
+        f.instruction(&Instruction::I32Const(0));
+        f.instruction(&Instruction::I32GtS);
+        f.instruction(&Instruction::If(BlockType::Empty));
+        f.instruction(&Instruction::LocalGet(scratch.s1));
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32Sub);
+        f.instruction(&Instruction::LocalSet(scratch.s1));
+        f.instruction(&Instruction::LocalGet(scratch.s0));
+        f.instruction(&Instruction::LocalGet(scratch.s1));
+        f.instruction(&Instruction::I32Store(ma(4, 2)));
+        f.instruction(&Instruction::LocalGet(scratch.s0));
+        f.instruction(&Instruction::I32Load(ma(16, 2)));
+        f.instruction(&Instruction::LocalGet(scratch.s1));
+        f.instruction(&Instruction::I32Const(esize as i32));
+        f.instruction(&Instruction::I32Mul);
+        f.instruction(&Instruction::I32Add);
+        emit_load_packed_i64(f, *elem_ty);
+        f.instruction(&Instruction::LocalSet(scratch.s64));
+        self.emit_option_some_from_i64(f, *opt_enum_id, *elem_ty, scratch.s64, scratch.s2);
+        f.instruction(&Instruction::Else);
+        self.emit_option_none(f, *opt_enum_id, scratch.s2);
+        f.instruction(&Instruction::End);
+        self.emit_tuple2_i32(f, *tuple_sid, scratch.s0, scratch.s2, d);
+      }
+
+      // ===== FBIP Slice[T] =====
+      IrInst::SliceFromVec { dst, vec, start, end } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        let v = get(*vec).expect("slice vec");
+        emit_local_as_i32(f, ir_fn, local_map, *start);
+        f.instruction(&Instruction::LocalSet(scratch.s0));
+        emit_local_as_i32(f, ir_fn, local_map, *end);
+        f.instruction(&Instruction::LocalSet(scratch.s1));
+        // Check `start > end`
+        f.instruction(&Instruction::LocalGet(scratch.s0));
+        f.instruction(&Instruction::LocalGet(scratch.s1));
+        f.instruction(&Instruction::I32GtU);
+        f.instruction(&Instruction::If(BlockType::Empty));
+        self.emit_trap_call(f, "slice range invalid (start > end)", loc);
+        f.instruction(&Instruction::End);
+        // Check `end > len`
+        f.instruction(&Instruction::LocalGet(scratch.s1));
+        f.instruction(&Instruction::LocalGet(v));
+        f.instruction(&Instruction::I32Load(ma(4, 2)));
+        f.instruction(&Instruction::I32GtU);
+        f.instruction(&Instruction::If(BlockType::Empty));
+        self.emit_trap_call(f, "slice range out of bounds", loc);
+        f.instruction(&Instruction::End);
+
+        f.instruction(&Instruction::LocalGet(v));
+        f.instruction(&Instruction::LocalGet(scratch.s0));
+        f.instruction(&Instruction::LocalGet(scratch.s1));
+        f.instruction(&Instruction::Call(self.rt(RT_SLICE_FROM_VEC)));
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::SliceFromSlice { dst, slice, start, end } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        let s = get(*slice).expect("slice src");
+        emit_local_as_i32(f, ir_fn, local_map, *start);
+        f.instruction(&Instruction::LocalSet(scratch.s0));
+        emit_local_as_i32(f, ir_fn, local_map, *end);
+        f.instruction(&Instruction::LocalSet(scratch.s1));
+        // Check `start > end`
+        f.instruction(&Instruction::LocalGet(scratch.s0));
+        f.instruction(&Instruction::LocalGet(scratch.s1));
+        f.instruction(&Instruction::I32GtU);
+        f.instruction(&Instruction::If(BlockType::Empty));
+        self.emit_trap_call(f, "slice range invalid (start > end)", loc);
+        f.instruction(&Instruction::End);
+        // Check `end > len`
+        f.instruction(&Instruction::LocalGet(scratch.s1));
+        f.instruction(&Instruction::LocalGet(s));
+        f.instruction(&Instruction::I32Load(ma(12, 2)));
+        f.instruction(&Instruction::I32GtU);
+        f.instruction(&Instruction::If(BlockType::Empty));
+        self.emit_trap_call(f, "slice range out of bounds", loc);
+        f.instruction(&Instruction::End);
+
+        f.instruction(&Instruction::LocalGet(s));
+        f.instruction(&Instruction::LocalGet(scratch.s0));
+        f.instruction(&Instruction::LocalGet(scratch.s1));
+        f.instruction(&Instruction::Call(self.rt(RT_SLICE_FROM_SLICE)));
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::SliceLen { dst, slice } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        f.instruction(&Instruction::LocalGet(get(*slice).expect("slice")));
+        f.instruction(&Instruction::I32Load(ma(12, 2)));
+        f.instruction(&Instruction::I64ExtendI32U);
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::SliceGetRaw {
+        dst,
+        slice,
+        index,
+        index_ty,
+        elem_ty,
+      } => {
+        let s = get(*slice).expect("slice");
+        let esize = elem_ty.storage_size().max(4);
+        emit_index_as_i32(f, get(*index).expect("idx"), *index_ty);
+        f.instruction(&Instruction::LocalTee(scratch.s0));
+        f.instruction(&Instruction::LocalGet(s));
+        f.instruction(&Instruction::I32Load(ma(12, 2)));
+        f.instruction(&Instruction::I32GeU);
+        f.instruction(&Instruction::If(BlockType::Empty));
+        self.emit_trap_call(f, "index out of bounds", loc);
+        f.instruction(&Instruction::End);
+        if let Some(d) = get(*dst) {
+          f.instruction(&Instruction::LocalGet(s));
+          f.instruction(&Instruction::I32Load(ma(8, 2)));
+          f.instruction(&Instruction::LocalGet(scratch.s0));
+          f.instruction(&Instruction::I32Const(esize as i32));
+          f.instruction(&Instruction::I32Mul);
+          f.instruction(&Instruction::I32Add);
+          emit_load(f, *elem_ty, 0);
+          f.instruction(&Instruction::LocalSet(d));
+        }
+      }
+      IrInst::SliceGetOpt {
+        dst,
+        slice,
+        index,
+        index_ty,
+        elem_ty,
+        opt_enum_id,
+      } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        let s = get(*slice).expect("slice");
+        let esize = elem_ty.storage_size().max(4);
+        emit_index_as_i32(f, get(*index).expect("idx"), *index_ty);
+        f.instruction(&Instruction::LocalTee(scratch.s0));
+        f.instruction(&Instruction::LocalGet(s));
+        f.instruction(&Instruction::I32Load(ma(12, 2)));
+        f.instruction(&Instruction::I32LtU);
+        f.instruction(&Instruction::If(BlockType::Empty));
+        f.instruction(&Instruction::LocalGet(s));
+        f.instruction(&Instruction::I32Load(ma(8, 2)));
+        f.instruction(&Instruction::LocalGet(scratch.s0));
+        f.instruction(&Instruction::I32Const(esize as i32));
+        f.instruction(&Instruction::I32Mul);
+        f.instruction(&Instruction::I32Add);
+        emit_load_packed_i64(f, *elem_ty);
+        f.instruction(&Instruction::LocalSet(scratch.s64));
+        self.emit_option_some_from_i64(f, *opt_enum_id, *elem_ty, scratch.s64, d);
+        f.instruction(&Instruction::Else);
+        self.emit_option_none(f, *opt_enum_id, d);
+        f.instruction(&Instruction::End);
+      }
+      IrInst::SliceToVec { dst, slice, elem_ty } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        f.instruction(&Instruction::LocalGet(get(*slice).expect("slice")));
+        f.instruction(&Instruction::I32Const(i32::from(elem_ty.is_heap_rc())));
+        f.instruction(&Instruction::Call(self.rt(RT_SLICE_TO_VEC)));
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::SliceViewAlloc { dst } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        f.instruction(&Instruction::I32Const(16));
+        f.instruction(&Instruction::Call(self.rt(RT_STACK_ALLOC)));
+        f.instruction(&Instruction::LocalTee(d));
+        f.instruction(&Instruction::I32Const(-1));
+        f.instruction(&Instruction::I32Store(ma(0, 2)));
+      }
+      IrInst::SliceViewSet {
+        view,
+        src,
+        start,
+        len,
+        from_slice,
+      } => {
+        let v = get(*view).expect("slice view");
+        let s = get(*src).expect("slice view src");
+        // scratch.s0 = backing_vec, scratch.s1 = data_base
+        if *from_slice {
+          f.instruction(&Instruction::LocalGet(s));
+          f.instruction(&Instruction::I32Load(ma(4, 2)));
+          f.instruction(&Instruction::LocalSet(scratch.s0));
+          f.instruction(&Instruction::LocalGet(s));
+          f.instruction(&Instruction::I32Load(ma(8, 2)));
+          f.instruction(&Instruction::LocalSet(scratch.s1));
+        } else {
+          f.instruction(&Instruction::LocalGet(s));
+          f.instruction(&Instruction::LocalSet(scratch.s0));
+          f.instruction(&Instruction::LocalGet(s));
+          f.instruction(&Instruction::I32Load(ma(16, 2)));
+          f.instruction(&Instruction::LocalSet(scratch.s1));
+        }
+        // [v + 4] = backing_vec
+        f.instruction(&Instruction::LocalGet(v));
+        f.instruction(&Instruction::LocalGet(scratch.s0));
+        f.instruction(&Instruction::I32Store(ma(4, 2)));
+        // [v + 8] = data_base + (start as i32) * [backing_vec + 12]
+        f.instruction(&Instruction::LocalGet(v));
+        f.instruction(&Instruction::LocalGet(scratch.s1));
+        emit_local_as_i32(f, ir_fn, local_map, *start);
+        f.instruction(&Instruction::LocalGet(scratch.s0));
+        f.instruction(&Instruction::I32Load(ma(12, 2)));
+        f.instruction(&Instruction::I32Mul);
+        f.instruction(&Instruction::I32Add);
+        f.instruction(&Instruction::I32Store(ma(8, 2)));
+        // [v + 12] = len as i32
+        f.instruction(&Instruction::LocalGet(v));
+        emit_local_as_i32(f, ir_fn, local_map, *len);
+        f.instruction(&Instruction::I32Store(ma(12, 2)));
+      }
+
+      // ===== FBIP Deque[T] =====
+      IrInst::DequeNew { dst, elem_ty } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        f.instruction(&Instruction::I32Const(elem_ty.storage_size().max(4) as i32));
+        f.instruction(&Instruction::Call(self.rt(RT_DEQUE_NEW)));
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::DequeLen { dst, deque } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        f.instruction(&Instruction::LocalGet(get(*deque).expect("deque")));
+        f.instruction(&Instruction::I32Load(ma(4, 2)));
+        f.instruction(&Instruction::I64ExtendI32U);
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::DequePush {
+        dst,
+        deque,
+        val,
+        elem_ty,
+        front,
+      } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        f.instruction(&Instruction::LocalGet(get(*deque).expect("deque")));
+        emit_pack_to_i64(f, get(*val), *elem_ty, false);
+        f.instruction(&Instruction::I32Const(i32::from(*front)));
+        f.instruction(&Instruction::Call(self.rt(RT_DEQUE_PUSH64)));
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::DequePop {
+        dst,
+        deque,
+        elem_ty,
+        front,
+        tuple_sid,
+        opt_enum_id,
+      } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        let esize = elem_ty.storage_size().max(4);
+        f.instruction(&Instruction::LocalGet(get(*deque).expect("deque")));
+        f.instruction(&Instruction::I32Const(0));
+        f.instruction(&Instruction::Call(self.rt(RT_DEQUE_ENSURE_UNIQUE)));
+        f.instruction(&Instruction::LocalTee(scratch.s0)); // u
+        f.instruction(&Instruction::I32Load(ma(4, 2)));
+        f.instruction(&Instruction::LocalTee(scratch.s1)); // len
+        f.instruction(&Instruction::I32Const(0));
+        f.instruction(&Instruction::I32GtS);
+        f.instruction(&Instruction::If(BlockType::Empty));
+        if *front {
+          // slot = head; head = (head + 1) % cap; len -= 1
+          f.instruction(&Instruction::LocalGet(scratch.s0));
+          f.instruction(&Instruction::I32Load(ma(12, 2)));
+          f.instruction(&Instruction::LocalSet(scratch.s2));
+          f.instruction(&Instruction::LocalGet(scratch.s0));
+          f.instruction(&Instruction::LocalGet(scratch.s2));
+          f.instruction(&Instruction::I32Const(1));
+          f.instruction(&Instruction::I32Add);
+          f.instruction(&Instruction::LocalGet(scratch.s0));
+          f.instruction(&Instruction::I32Load(ma(8, 2)));
+          f.instruction(&Instruction::I32RemU);
+          f.instruction(&Instruction::I32Store(ma(12, 2)));
+          f.instruction(&Instruction::LocalGet(scratch.s0));
+          f.instruction(&Instruction::LocalGet(scratch.s1));
+          f.instruction(&Instruction::I32Const(1));
+          f.instruction(&Instruction::I32Sub);
+          f.instruction(&Instruction::I32Store(ma(4, 2)));
+        } else {
+          // len -= 1; slot = (head + len) % cap
+          f.instruction(&Instruction::LocalGet(scratch.s1));
+          f.instruction(&Instruction::I32Const(1));
+          f.instruction(&Instruction::I32Sub);
+          f.instruction(&Instruction::LocalSet(scratch.s1));
+          f.instruction(&Instruction::LocalGet(scratch.s0));
+          f.instruction(&Instruction::LocalGet(scratch.s1));
+          f.instruction(&Instruction::I32Store(ma(4, 2)));
+          f.instruction(&Instruction::LocalGet(scratch.s0));
+          f.instruction(&Instruction::I32Load(ma(12, 2)));
+          f.instruction(&Instruction::LocalGet(scratch.s1));
+          f.instruction(&Instruction::I32Add);
+          f.instruction(&Instruction::LocalGet(scratch.s0));
+          f.instruction(&Instruction::I32Load(ma(8, 2)));
+          f.instruction(&Instruction::I32RemU);
+          f.instruction(&Instruction::LocalSet(scratch.s2));
+        }
+        // Load element at data[slot]
+        f.instruction(&Instruction::LocalGet(scratch.s0));
+        f.instruction(&Instruction::I32Load(ma(20, 2)));
+        f.instruction(&Instruction::LocalGet(scratch.s2));
+        f.instruction(&Instruction::I32Const(esize as i32));
+        f.instruction(&Instruction::I32Mul);
+        f.instruction(&Instruction::I32Add);
+        emit_load_packed_i64(f, *elem_ty);
+        f.instruction(&Instruction::LocalSet(scratch.s64));
+        self.emit_option_some_from_i64(f, *opt_enum_id, *elem_ty, scratch.s64, scratch.s2);
+        f.instruction(&Instruction::Else);
+        self.emit_option_none(f, *opt_enum_id, scratch.s2);
+        f.instruction(&Instruction::End);
+        self.emit_tuple2_i32(f, *tuple_sid, scratch.s0, scratch.s2, d);
+      }
+      IrInst::DequeGetRaw {
+        dst,
+        deque,
+        index,
+        elem_ty,
+      } => {
+        let dq = get(*deque).expect("deque");
+        let esize = elem_ty.storage_size().max(4);
+        emit_local_as_i32(f, ir_fn, local_map, *index);
+        f.instruction(&Instruction::LocalTee(scratch.s0));
+        f.instruction(&Instruction::LocalGet(dq));
+        f.instruction(&Instruction::I32Load(ma(4, 2)));
+        f.instruction(&Instruction::I32GeU);
+        f.instruction(&Instruction::If(BlockType::Empty));
+        self.emit_trap_call(f, "index out of bounds", loc);
+        f.instruction(&Instruction::End);
+        if let Some(d) = get(*dst) {
+          // phys = (head + idx) % cap
+          f.instruction(&Instruction::LocalGet(dq));
+          f.instruction(&Instruction::I32Load(ma(12, 2)));
+          f.instruction(&Instruction::LocalGet(scratch.s0));
+          f.instruction(&Instruction::I32Add);
+          f.instruction(&Instruction::LocalGet(dq));
+          f.instruction(&Instruction::I32Load(ma(8, 2)));
+          f.instruction(&Instruction::I32RemU);
+          f.instruction(&Instruction::LocalSet(scratch.s1));
+
+          f.instruction(&Instruction::LocalGet(dq));
+          f.instruction(&Instruction::I32Load(ma(20, 2)));
+          f.instruction(&Instruction::LocalGet(scratch.s1));
+          f.instruction(&Instruction::I32Const(esize as i32));
+          f.instruction(&Instruction::I32Mul);
+          f.instruction(&Instruction::I32Add);
+          emit_load(f, *elem_ty, 0);
+          f.instruction(&Instruction::LocalSet(d));
+        }
+      }
+      IrInst::DequeGetOpt {
+        dst,
+        deque,
+        index,
+        elem_ty,
+        opt_enum_id,
+      } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        let dq = get(*deque).expect("deque");
+        let esize = elem_ty.storage_size().max(4);
+        emit_local_as_i32(f, ir_fn, local_map, *index);
+        f.instruction(&Instruction::LocalTee(scratch.s0));
+        f.instruction(&Instruction::LocalGet(dq));
+        f.instruction(&Instruction::I32Load(ma(4, 2)));
+        f.instruction(&Instruction::I32LtU);
+        f.instruction(&Instruction::If(BlockType::Empty));
+        f.instruction(&Instruction::LocalGet(dq));
+        f.instruction(&Instruction::I32Load(ma(12, 2)));
+        f.instruction(&Instruction::LocalGet(scratch.s0));
+        f.instruction(&Instruction::I32Add);
+        f.instruction(&Instruction::LocalGet(dq));
+        f.instruction(&Instruction::I32Load(ma(8, 2)));
+        f.instruction(&Instruction::I32RemU);
+        f.instruction(&Instruction::LocalSet(scratch.s1));
+
+        f.instruction(&Instruction::LocalGet(dq));
+        f.instruction(&Instruction::I32Load(ma(20, 2)));
+        f.instruction(&Instruction::LocalGet(scratch.s1));
+        f.instruction(&Instruction::I32Const(esize as i32));
+        f.instruction(&Instruction::I32Mul);
+        f.instruction(&Instruction::I32Add);
+        emit_load_packed_i64(f, *elem_ty);
+        f.instruction(&Instruction::LocalSet(scratch.s64));
+        self.emit_option_some_from_i64(f, *opt_enum_id, *elem_ty, scratch.s64, d);
+        f.instruction(&Instruction::Else);
+        self.emit_option_none(f, *opt_enum_id, d);
+        f.instruction(&Instruction::End);
+      }
+
+      // ===== Deterministic Fixed-Seed Flat Hash Map[K, V] & Set[T] =====
+      IrInst::MapNew {
+        dst,
+        key_is_str,
+        hash_fn,
+        eq_fn,
+      } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        let hash_slot = hash_fn.and_then(|fid| self.thunk_table_slot.get(&(fid, true)).copied()).unwrap_or(0) as i32;
+        let eq_slot = eq_fn.and_then(|fid| self.thunk_table_slot.get(&(fid, true)).copied()).unwrap_or(0) as i32;
+        f.instruction(&Instruction::I32Const(i32::from(*key_is_str)));
+        f.instruction(&Instruction::I32Const(hash_slot));
+        f.instruction(&Instruction::I32Const(eq_slot));
+        f.instruction(&Instruction::Call(self.rt(RT_MAP_NEW)));
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::MapLen { dst, map } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        f.instruction(&Instruction::LocalGet(get(*map).expect("map")));
+        f.instruction(&Instruction::I32Load(ma(4, 2)));
+        f.instruction(&Instruction::I64ExtendI32U);
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::MapInsert {
+        dst,
+        map,
+        key,
+        val,
+        key_ty,
+        val_ty,
+      } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        f.instruction(&Instruction::LocalGet(get(*map).expect("map")));
+        emit_pack_to_i64(f, get(*key), *key_ty, false);
+        emit_pack_to_i64(f, get(*val), *val_ty, false);
+        f.instruction(&Instruction::Call(self.rt(RT_MAP_INSERT)));
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::MapGet {
+        dst,
+        map,
+        key,
+        key_ty,
+        val_ty,
+        opt_enum_id,
+      } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        let m = get(*map).expect("map");
+        f.instruction(&Instruction::LocalGet(m));
+        emit_pack_to_i64(f, get(*key), *key_ty, false);
+        f.instruction(&Instruction::Call(self.rt(RT_MAP_FIND_SLOT)));
+        f.instruction(&Instruction::LocalTee(scratch.s0));
+        f.instruction(&Instruction::I32Const(0));
+        f.instruction(&Instruction::I32GeS);
+        f.instruction(&Instruction::If(BlockType::Empty));
+        f.instruction(&Instruction::LocalGet(m));
+        f.instruction(&Instruction::I32Load(ma(16, 2)));
+        f.instruction(&Instruction::LocalGet(scratch.s0));
+        f.instruction(&Instruction::I32Const(24));
+        f.instruction(&Instruction::I32Mul);
+        f.instruction(&Instruction::I32Add);
+        f.instruction(&Instruction::I64Load(ma(8, 3)));
+        f.instruction(&Instruction::LocalSet(scratch.s64));
+        self.emit_option_some_from_i64(f, *opt_enum_id, *val_ty, scratch.s64, d);
+        f.instruction(&Instruction::Else);
+        self.emit_option_none(f, *opt_enum_id, d);
+        f.instruction(&Instruction::End);
+      }
+      IrInst::MapContains { dst, map, key, key_ty } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        f.instruction(&Instruction::LocalGet(get(*map).expect("map")));
+        emit_pack_to_i64(f, get(*key), *key_ty, false);
+        f.instruction(&Instruction::Call(self.rt(RT_MAP_FIND_SLOT)));
+        f.instruction(&Instruction::I32Const(0));
+        f.instruction(&Instruction::I32GeS);
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::MapRemove { dst, map, key, key_ty } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        f.instruction(&Instruction::LocalGet(get(*map).expect("map")));
+        emit_pack_to_i64(f, get(*key), *key_ty, false);
+        f.instruction(&Instruction::Call(self.rt(RT_MAP_REMOVE)));
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::MapKeys { dst, map, key_ty } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        f.instruction(&Instruction::LocalGet(get(*map).expect("map")));
+        f.instruction(&Instruction::I32Const(0));
+        f.instruction(&Instruction::I32Const(key_ty.storage_size().max(4) as i32));
+        f.instruction(&Instruction::Call(self.rt(RT_MAP_KEYS_OR_VALS)));
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::MapValues { dst, map, val_ty } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        f.instruction(&Instruction::LocalGet(get(*map).expect("map")));
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32Const(val_ty.storage_size().max(4) as i32));
+        f.instruction(&Instruction::Call(self.rt(RT_MAP_KEYS_OR_VALS)));
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::MapUsedEntries { dst, map } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        f.instruction(&Instruction::LocalGet(get(*map).expect("map")));
+        f.instruction(&Instruction::I32Load(ma(24, 2)));
+        f.instruction(&Instruction::I64ExtendI32U);
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::MapEntryLive { dst, map, slot } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        f.instruction(&Instruction::LocalGet(get(*map).expect("map")));
+        f.instruction(&Instruction::I32Load(ma(16, 2)));
+        emit_local_as_i32(f, ir_fn, local_map, *slot);
+        f.instruction(&Instruction::I32Const(24));
+        f.instruction(&Instruction::I32Mul);
+        f.instruction(&Instruction::I32Add);
+        f.instruction(&Instruction::I32Load(ma(20, 2)));
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::MapEntryKey { dst, map, slot, key_ty } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        f.instruction(&Instruction::LocalGet(get(*map).expect("map")));
+        f.instruction(&Instruction::I32Load(ma(16, 2)));
+        emit_local_as_i32(f, ir_fn, local_map, *slot);
+        f.instruction(&Instruction::I32Const(24));
+        f.instruction(&Instruction::I32Mul);
+        f.instruction(&Instruction::I32Add);
+        f.instruction(&Instruction::I64Load(ma(0, 3)));
+        emit_unpack_from_i64(f, *key_ty);
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::MapEntryVal { dst, map, slot, val_ty } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        f.instruction(&Instruction::LocalGet(get(*map).expect("map")));
+        f.instruction(&Instruction::I32Load(ma(16, 2)));
+        emit_local_as_i32(f, ir_fn, local_map, *slot);
+        f.instruction(&Instruction::I32Const(24));
+        f.instruction(&Instruction::I32Mul);
+        f.instruction(&Instruction::I32Add);
+        f.instruction(&Instruction::I64Load(ma(8, 3)));
+        emit_unpack_from_i64(f, *val_ty);
+        f.instruction(&Instruction::LocalSet(d));
+      }
+
+      // ===== SortedMap[K, V] =====
+      IrInst::SortedMapNew { dst, key_is_str, cmp_fn } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        let cmp_slot = cmp_fn.and_then(|fid| self.thunk_table_slot.get(&(fid, true)).copied()).unwrap_or(0) as i32;
+        f.instruction(&Instruction::I32Const(i32::from(*key_is_str)));
+        f.instruction(&Instruction::I32Const(cmp_slot));
+        f.instruction(&Instruction::Call(self.rt(RT_SMAP_NEW)));
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::SortedMapLen { dst, map } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        f.instruction(&Instruction::LocalGet(get(*map).expect("smap")));
+        f.instruction(&Instruction::I32Load(ma(4, 2)));
+        f.instruction(&Instruction::I64ExtendI32U);
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::SortedMapInsert {
+        dst,
+        map,
+        key,
+        val,
+        key_ty,
+        val_ty,
+      } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        f.instruction(&Instruction::LocalGet(get(*map).expect("smap")));
+        emit_pack_to_i64(f, get(*key), *key_ty, true);
+        emit_pack_to_i64(f, get(*val), *val_ty, false);
+        f.instruction(&Instruction::Call(self.rt(RT_SMAP_INSERT)));
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::SortedMapGet {
+        dst,
+        map,
+        key,
+        key_ty,
+        val_ty,
+        opt_enum_id,
+      } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        let m = get(*map).expect("smap");
+        f.instruction(&Instruction::LocalGet(m));
+        emit_pack_to_i64(f, get(*key), *key_ty, true);
+        f.instruction(&Instruction::Call(self.rt(RT_SMAP_BSEARCH)));
+        f.instruction(&Instruction::LocalTee(scratch.s0));
+        f.instruction(&Instruction::I32Const(0));
+        f.instruction(&Instruction::I32GeS);
+        f.instruction(&Instruction::If(BlockType::Empty));
+        f.instruction(&Instruction::LocalGet(m));
+        f.instruction(&Instruction::I32Load(ma(12, 2)));
+        f.instruction(&Instruction::LocalGet(scratch.s0));
+        f.instruction(&Instruction::I32Const(16));
+        f.instruction(&Instruction::I32Mul);
+        f.instruction(&Instruction::I32Add);
+        f.instruction(&Instruction::I64Load(ma(8, 3)));
+        f.instruction(&Instruction::LocalSet(scratch.s64));
+        self.emit_option_some_from_i64(f, *opt_enum_id, *val_ty, scratch.s64, d);
+        f.instruction(&Instruction::Else);
+        self.emit_option_none(f, *opt_enum_id, d);
+        f.instruction(&Instruction::End);
+      }
+      IrInst::SortedMapMinKey {
+        dst,
+        map,
+        key_ty,
+        opt_enum_id,
+      } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        let m = get(*map).expect("smap");
+        f.instruction(&Instruction::LocalGet(m));
+        f.instruction(&Instruction::I32Load(ma(4, 2)));
+        f.instruction(&Instruction::I32Const(0));
+        f.instruction(&Instruction::I32GtS);
+        f.instruction(&Instruction::If(BlockType::Empty));
+        f.instruction(&Instruction::LocalGet(m));
+        f.instruction(&Instruction::I32Load(ma(12, 2)));
+        f.instruction(&Instruction::I64Load(ma(0, 3)));
+        f.instruction(&Instruction::LocalSet(scratch.s64));
+        self.emit_option_some_from_i64(f, *opt_enum_id, *key_ty, scratch.s64, d);
+        f.instruction(&Instruction::Else);
+        self.emit_option_none(f, *opt_enum_id, d);
+        f.instruction(&Instruction::End);
+      }
+      IrInst::SortedMapKeys { dst, map, key_ty } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        let m = get(*map).expect("smap");
+        let esize = key_ty.storage_size().max(4);
+        // s2 = len
+        f.instruction(&Instruction::LocalGet(m));
+        f.instruction(&Instruction::I32Load(ma(4, 2)));
+        f.instruction(&Instruction::LocalSet(scratch.s2));
+        // s0 = out_vec
+        f.instruction(&Instruction::I32Const(esize as i32));
+        f.instruction(&Instruction::LocalGet(scratch.s2));
+        f.instruction(&Instruction::Call(self.rt(RT_VEC_NEW)));
+        f.instruction(&Instruction::LocalSet(scratch.s0));
+        // s1 = i = 0
+        f.instruction(&Instruction::I32Const(0));
+        f.instruction(&Instruction::LocalSet(scratch.s1));
+        f.instruction(&Instruction::Block(BlockType::Empty));
+        f.instruction(&Instruction::Loop(BlockType::Empty));
+        f.instruction(&Instruction::LocalGet(scratch.s1));
+        f.instruction(&Instruction::LocalGet(scratch.s2));
+        f.instruction(&Instruction::I32GeS);
+        f.instruction(&Instruction::BrIf(1));
+
+        f.instruction(&Instruction::LocalGet(scratch.s0));
+        f.instruction(&Instruction::LocalGet(m));
+        f.instruction(&Instruction::I32Load(ma(12, 2)));
+        f.instruction(&Instruction::LocalGet(scratch.s1));
+        f.instruction(&Instruction::I32Const(16));
+        f.instruction(&Instruction::I32Mul);
+        f.instruction(&Instruction::I32Add);
+        f.instruction(&Instruction::I64Load(ma(0, 3)));
+        f.instruction(&Instruction::Call(self.rt(RT_VEC_PUSH64)));
+        f.instruction(&Instruction::LocalSet(scratch.s0));
+
+        f.instruction(&Instruction::LocalGet(scratch.s1));
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32Add);
+        f.instruction(&Instruction::LocalSet(scratch.s1));
+        f.instruction(&Instruction::Br(0));
+        f.instruction(&Instruction::End);
+        f.instruction(&Instruction::End);
+        f.instruction(&Instruction::LocalGet(scratch.s0));
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::SortedMapEntryKey { dst, map, idx, key_ty } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        f.instruction(&Instruction::LocalGet(get(*map).expect("smap")));
+        f.instruction(&Instruction::I32Load(ma(12, 2)));
+        emit_local_as_i32(f, ir_fn, local_map, *idx);
+        f.instruction(&Instruction::I32Const(16));
+        f.instruction(&Instruction::I32Mul);
+        f.instruction(&Instruction::I32Add);
+        f.instruction(&Instruction::I64Load(ma(0, 3)));
+        emit_unpack_from_i64(f, *key_ty);
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::SortedMapEntryVal { dst, map, idx, val_ty } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        f.instruction(&Instruction::LocalGet(get(*map).expect("smap")));
+        f.instruction(&Instruction::I32Load(ma(12, 2)));
+        emit_local_as_i32(f, ir_fn, local_map, *idx);
+        f.instruction(&Instruction::I32Const(16));
+        f.instruction(&Instruction::I32Mul);
+        f.instruction(&Instruction::I32Add);
+        f.instruction(&Instruction::I64Load(ma(8, 3)));
+        emit_unpack_from_i64(f, *val_ty);
+        f.instruction(&Instruction::LocalSet(d));
+      }
+
+      // ===== Binary Min-Heap Heap[T] =====
+      IrInst::HeapNew { dst, .. } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        // Heap always stores 8-byte slots in Vec layout for uniform I64 comparisons.
+        f.instruction(&Instruction::I32Const(8));
+        f.instruction(&Instruction::I32Const(0));
+        f.instruction(&Instruction::Call(self.rt(RT_VEC_NEW)));
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::HeapLen { dst, heap } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        f.instruction(&Instruction::LocalGet(get(*heap).expect("heap")));
+        f.instruction(&Instruction::I32Load(ma(4, 2)));
+        f.instruction(&Instruction::I64ExtendI32U);
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::HeapPush { dst, heap, val, elem_ty } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        f.instruction(&Instruction::LocalGet(get(*heap).expect("heap")));
+        emit_pack_to_i64(f, get(*val), *elem_ty, true);
+        f.instruction(&Instruction::Call(self.rt(RT_HEAP_PUSH)));
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::HeapPeek {
+        dst,
+        heap,
+        elem_ty,
+        opt_enum_id,
+      } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        let h = get(*heap).expect("heap");
+        f.instruction(&Instruction::LocalGet(h));
+        f.instruction(&Instruction::I32Load(ma(4, 2)));
+        f.instruction(&Instruction::I32Const(0));
+        f.instruction(&Instruction::I32GtS);
+        f.instruction(&Instruction::If(BlockType::Empty));
+        f.instruction(&Instruction::LocalGet(h));
+        f.instruction(&Instruction::I32Load(ma(16, 2)));
+        f.instruction(&Instruction::I64Load(ma(0, 3)));
+        f.instruction(&Instruction::LocalSet(scratch.s64));
+        self.emit_option_some_from_i64(f, *opt_enum_id, *elem_ty, scratch.s64, d);
+        f.instruction(&Instruction::Else);
+        self.emit_option_none(f, *opt_enum_id, d);
+        f.instruction(&Instruction::End);
+      }
+      IrInst::HeapPop {
+        dst,
+        heap,
+        elem_ty,
+        tuple_sid,
+        opt_enum_id,
+      } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        let h = get(*heap).expect("heap");
+        f.instruction(&Instruction::LocalGet(h));
+        f.instruction(&Instruction::I32Load(ma(4, 2)));
+        f.instruction(&Instruction::I32Const(0));
+        f.instruction(&Instruction::I32GtS);
+        f.instruction(&Instruction::If(BlockType::Empty));
+        // Read root before popping
+        f.instruction(&Instruction::LocalGet(h));
+        f.instruction(&Instruction::I32Load(ma(16, 2)));
+        f.instruction(&Instruction::I64Load(ma(0, 3)));
+        f.instruction(&Instruction::LocalSet(scratch.s64));
+        f.instruction(&Instruction::LocalGet(h));
+        f.instruction(&Instruction::Call(self.rt(RT_HEAP_POP_INPLACE)));
+        f.instruction(&Instruction::LocalSet(scratch.s0));
+        self.emit_option_some_from_i64(f, *opt_enum_id, *elem_ty, scratch.s64, scratch.s2);
+        f.instruction(&Instruction::Else);
+        f.instruction(&Instruction::LocalGet(h));
+        f.instruction(&Instruction::I32Const(0));
+        f.instruction(&Instruction::Call(self.rt(RT_VEC_ENSURE_UNIQUE)));
+        f.instruction(&Instruction::LocalSet(scratch.s0));
+        self.emit_option_none(f, *opt_enum_id, scratch.s2);
+        f.instruction(&Instruction::End);
+        self.emit_tuple2_i32(f, *tuple_sid, scratch.s0, scratch.s2, d);
+      }
+
+      // ===== Grid[T] =====
+      IrInst::GridNew {
+        dst,
+        rows,
+        cols,
+        fill,
+        elem_ty,
+      } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        emit_local_as_i32(f, ir_fn, local_map, *rows);
+        emit_local_as_i32(f, ir_fn, local_map, *cols);
+        emit_pack_to_i64(f, get(*fill), *elem_ty, false);
+        f.instruction(&Instruction::I32Const(elem_ty.storage_size().max(4) as i32));
+        f.instruction(&Instruction::Call(self.rt(RT_GRID_NEW)));
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::GridRows { dst, grid } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        f.instruction(&Instruction::LocalGet(get(*grid).expect("grid")));
+        f.instruction(&Instruction::I32Load(ma(4, 2)));
+        f.instruction(&Instruction::I64ExtendI32U);
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::GridCols { dst, grid } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        f.instruction(&Instruction::LocalGet(get(*grid).expect("grid")));
+        f.instruction(&Instruction::I32Load(ma(8, 2)));
+        f.instruction(&Instruction::I64ExtendI32U);
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::GridGet {
+        dst,
+        grid,
+        r,
+        c,
+        elem_ty,
+        opt_enum_id,
+      } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        let g = get(*grid).expect("grid");
+        let esize = elem_ty.storage_size().max(4);
+        emit_local_as_i32(f, ir_fn, local_map, *r);
+        f.instruction(&Instruction::LocalSet(scratch.s0));
+        emit_local_as_i32(f, ir_fn, local_map, *c);
+        f.instruction(&Instruction::LocalSet(scratch.s1));
+
+        // r <u rows && c <u cols
+        f.instruction(&Instruction::LocalGet(scratch.s0));
+        f.instruction(&Instruction::LocalGet(g));
+        f.instruction(&Instruction::I32Load(ma(4, 2)));
+        f.instruction(&Instruction::I32LtU);
+        f.instruction(&Instruction::LocalGet(scratch.s1));
+        f.instruction(&Instruction::LocalGet(g));
+        f.instruction(&Instruction::I32Load(ma(8, 2)));
+        f.instruction(&Instruction::I32LtU);
+        f.instruction(&Instruction::I32And);
+        f.instruction(&Instruction::If(BlockType::Empty));
+
+        f.instruction(&Instruction::LocalGet(g));
+        f.instruction(&Instruction::I32Load(ma(16, 2)));
+        f.instruction(&Instruction::LocalGet(scratch.s0));
+        f.instruction(&Instruction::LocalGet(g));
+        f.instruction(&Instruction::I32Load(ma(8, 2)));
+        f.instruction(&Instruction::I32Mul);
+        f.instruction(&Instruction::LocalGet(scratch.s1));
+        f.instruction(&Instruction::I32Add);
+        f.instruction(&Instruction::I32Const(esize as i32));
+        f.instruction(&Instruction::I32Mul);
+        f.instruction(&Instruction::I32Add);
+        emit_load_packed_i64(f, *elem_ty);
+        f.instruction(&Instruction::LocalSet(scratch.s64));
+        self.emit_option_some_from_i64(f, *opt_enum_id, *elem_ty, scratch.s64, d);
+
+        f.instruction(&Instruction::Else);
+        self.emit_option_none(f, *opt_enum_id, d);
+        f.instruction(&Instruction::End);
+      }
+      IrInst::GridSet {
+        dst,
+        grid,
+        r,
+        c,
+        val,
+        elem_ty,
+      } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        f.instruction(&Instruction::LocalGet(get(*grid).expect("grid")));
+        emit_local_as_i32(f, ir_fn, local_map, *r);
+        emit_local_as_i32(f, ir_fn, local_map, *c);
+        emit_pack_to_i64(f, get(*val), *elem_ty, false);
+        f.instruction(&Instruction::Call(self.rt(RT_GRID_SET)));
+        f.instruction(&Instruction::LocalSet(d));
+      }
+
+      // ===== BitSet =====
+      IrInst::BitSetNew { dst } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        f.instruction(&Instruction::Call(self.rt(RT_BITSET_NEW)));
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::BitSetInsert { dst, bs, bit } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        f.instruction(&Instruction::LocalGet(get(*bs).expect("bs")));
+        emit_local_as_i32(f, ir_fn, local_map, *bit);
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::Call(self.rt(RT_BITSET_MUTATE)));
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::BitSetRemove { dst, bs, bit } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        f.instruction(&Instruction::LocalGet(get(*bs).expect("bs")));
+        emit_local_as_i32(f, ir_fn, local_map, *bit);
+        f.instruction(&Instruction::I32Const(0));
+        f.instruction(&Instruction::Call(self.rt(RT_BITSET_MUTATE)));
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::BitSetContains { dst, bs, bit } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        f.instruction(&Instruction::LocalGet(get(*bs).expect("bs")));
+        emit_local_as_i32(f, ir_fn, local_map, *bit);
+        f.instruction(&Instruction::Call(self.rt(RT_BITSET_CONTAINS)));
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::BitSetLen { dst, bs } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        f.instruction(&Instruction::LocalGet(get(*bs).expect("bs")));
+        f.instruction(&Instruction::I32Load(ma(8, 2)));
+        f.instruction(&Instruction::I64ExtendI32U);
+        f.instruction(&Instruction::LocalSet(d));
+      }
+
+      // ===== Perceus / FBIP Precise Reference Counting =====
+      IrInst::RcInc { ptr } => {
+        let Some(p) = get(*ptr) else {
+          return;
+        };
+        // Only increment when ptr != 0 && rc > 0 (rc == -1 denotes static immortal data).
+        f.instruction(&Instruction::LocalGet(p));
+        f.instruction(&Instruction::I32Const(0));
+        f.instruction(&Instruction::I32Ne);
+        f.instruction(&Instruction::If(BlockType::Empty));
+        f.instruction(&Instruction::LocalGet(p));
+        f.instruction(&Instruction::I32Load(ma(0, 2)));
+        f.instruction(&Instruction::I32Const(0));
+        f.instruction(&Instruction::I32GtS);
+        f.instruction(&Instruction::If(BlockType::Empty));
+        f.instruction(&Instruction::LocalGet(p));
+        f.instruction(&Instruction::LocalGet(p));
+        f.instruction(&Instruction::I32Load(ma(0, 2)));
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32Add);
+        f.instruction(&Instruction::I32Store(ma(0, 2)));
+        f.instruction(&Instruction::End);
+        f.instruction(&Instruction::End);
+      }
+      IrInst::RcDec { ptr, kind } => {
+        let Some(p) = get(*ptr) else {
+          return;
+        };
+        f.instruction(&Instruction::LocalGet(p));
+        f.instruction(&Instruction::I32Const(rc_kind_to_i32(*kind)));
+        f.instruction(&Instruction::Call(self.rt(RT_RC_DEC)));
+      }
+      IrInst::RcIsUnique { dst, ptr } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        let p = get(*ptr).expect("rc ptr");
+        f.instruction(&Instruction::LocalGet(p));
+        f.instruction(&Instruction::I32Load(ma(0, 2)));
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32Eq);
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::Call { dst, func, args } => {
+        for &arg in args {
+          if let Some(al) = get(arg) {
+            f.instruction(&Instruction::LocalGet(al));
+          }
+        }
+        f.instruction(&Instruction::Call(self.user_fn(*func)));
+        if let Some(d_id) = dst
+          && let Some(d) = get(*d_id)
+        {
+          f.instruction(&Instruction::LocalSet(d));
+        }
+      }
+      IrInst::EffectDictNew { dst, env_ptr, op_funcs } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        let total_size = 12 + 4 * op_funcs.len() as i32;
+        f.instruction(&Instruction::I32Const(total_size));
+        f.instruction(&Instruction::Call(self.rt(RT_ALLOC)));
+        f.instruction(&Instruction::LocalTee(d));
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32Store(ma(0, 2))); // rc = 1
+
+        f.instruction(&Instruction::LocalGet(d));
+        f.instruction(&Instruction::I32Const(op_funcs.len() as i32));
+        f.instruction(&Instruction::I32Store(ma(4, 2))); // n_ops
+
+        f.instruction(&Instruction::LocalGet(d));
+        if let Some(ep) = env_ptr
+          && let Some(el) = get(*ep)
+        {
+          f.instruction(&Instruction::LocalGet(el));
+        } else {
+          f.instruction(&Instruction::I32Const(0));
+        }
+        f.instruction(&Instruction::I32Store(ma(8, 2))); // env_ptr
+
+        for (i, &fid) in op_funcs.iter().enumerate() {
+          let slot = self.thunk_table_slot.get(&(fid, false)).copied().unwrap_or(0);
+          f.instruction(&Instruction::LocalGet(d));
+          f.instruction(&Instruction::I32Const(slot as i32));
+          f.instruction(&Instruction::I32Store(ma(12 + 4 * i as u32, 2)));
+        }
+      }
+      IrInst::EffectCall {
+        dst,
+        dict,
+        op_idx,
+        args,
+        arg_tys,
+        ret_ty,
+      } => {
+        let dl = get(*dict).expect("effect dict local");
+        // Param 0: env_ptr loaded from [dict + 8] packed to i64
+        f.instruction(&Instruction::LocalGet(dl));
+        f.instruction(&Instruction::I32Load(ma(8, 2)));
+        f.instruction(&Instruction::I64ExtendI32U);
+        let mut count = 1usize;
+        for (&arg, &aty) in args.iter().zip(arg_tys.iter()) {
+          if aty == IrType::Unit {
+            continue;
+          }
+          if let Some(al) = get(arg) {
+            emit_pack_to_i64(f, Some(al), aty, false);
+            count += 1;
+          }
+        }
+        // Table slot at [dict + 12 + 4 * op_idx]
+        f.instruction(&Instruction::LocalGet(dl));
+        f.instruction(&Instruction::I32Load(ma(12 + 4 * op_idx, 2)));
+        f.instruction(&Instruction::CallIndirect {
+          type_index: Self::thunk_type_idx(count),
+          table_index: 0,
+        });
+        if *ret_ty == IrType::Unit {
+          f.instruction(&Instruction::Drop);
+        } else {
+          emit_unpack_from_i64(f, *ret_ty);
+          if let Some(d_id) = dst
+            && let Some(d) = get(*d_id)
+          {
+            f.instruction(&Instruction::LocalSet(d));
+          } else {
+            f.instruction(&Instruction::Drop);
+          }
+        }
+      }
+      IrInst::HostCall {
+        dst,
+        op,
+        args,
+        aux_enum_id,
+        aux_struct_id,
+      } => {
+        self.emit_host_call(f, *op, args, *dst, *aux_enum_id, *aux_struct_id, local_map, scratch);
+      }
+      IrInst::ExternCall { dst, extern_idx, args } => {
+        for &arg in args {
+          if let Some(al) = get(arg) {
+            f.instruction(&Instruction::LocalGet(al));
+          }
+        }
+        let imp_fn = self.extern_import_idx[extern_idx];
+        f.instruction(&Instruction::Call(imp_fn));
+        if let Some(d_id) = dst
+          && let Some(d) = get(*d_id)
+        {
+          f.instruction(&Instruction::LocalSet(d));
+        }
+      }
+      IrInst::ContractTrap { msg } => {
+        let msg_off = self.string_offsets[msg.0 as usize];
+        // Write contract diagnostic message to stderr via `__gobln_trap(msg_ptr, msg_len)` (zero allocation).
+        f.instruction(&Instruction::I32Const((msg_off + 8) as i32));
+        f.instruction(&Instruction::I32Const(msg_off as i32));
+        f.instruction(&Instruction::I32Load(ma(4, 2)));
+        f.instruction(&Instruction::Call(self.trap_fn_idx.expect("__gobln_trap")));
+        f.instruction(&Instruction::Unreachable);
+      }
+      IrInst::AsyncAllCall {
+        dst,
+        fn_a,
+        fn_b,
+        ty_a,
+        ty_b,
+        tuple_sid,
+      } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        let slayout = &self.ir.structs[tuple_sid.0 as usize];
+        f.instruction(&Instruction::I32Const(slayout.total_size as i32));
+        f.instruction(&Instruction::Call(self.rt(RT_ALLOC)));
+        f.instruction(&Instruction::LocalTee(d));
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32Store(ma(0, 2)));
+        f.instruction(&Instruction::LocalGet(d));
+        f.instruction(&Instruction::I32Const(slayout.total_size as i32));
+        f.instruction(&Instruction::I32Store(ma(4, 2)));
+        if *ty_a != IrType::Unit {
+          f.instruction(&Instruction::LocalGet(d));
+          f.instruction(&Instruction::Call(self.user_fn(*fn_a)));
+          emit_store(f, *ty_a, slayout.fields[0].offset);
+        } else {
+          f.instruction(&Instruction::Call(self.user_fn(*fn_a)));
+        }
+        if *ty_b != IrType::Unit {
+          f.instruction(&Instruction::LocalGet(d));
+          f.instruction(&Instruction::Call(self.user_fn(*fn_b)));
+          let idx = usize::from(*ty_a != IrType::Unit);
+          emit_store(f, *ty_b, slayout.fields[idx].offset);
+        } else {
+          f.instruction(&Instruction::Call(self.user_fn(*fn_b)));
+        }
+      }
+      IrInst::AsyncRaceCall { dst, fn_a, .. } => {
+        f.instruction(&Instruction::Call(self.user_fn(*fn_a)));
+        if let Some(d_id) = dst
+          && let Some(d) = get(*d_id)
+        {
+          f.instruction(&Instruction::LocalSet(d));
+        }
+      }
+      IrInst::AsyncOffloadCall {
+        dst, body_fn, env_ptr, ..
+      } => {
+        if let Some(ep) = env_ptr
+          && let Some(el) = get(*ep)
+        {
+          f.instruction(&Instruction::LocalGet(el));
+        }
+        f.instruction(&Instruction::Call(self.user_fn(*body_fn)));
+        if let Some(d_id) = dst
+          && let Some(d) = get(*d_id)
+        {
+          f.instruction(&Instruction::LocalSet(d));
+        }
+      }
+      IrInst::AsyncTimeoutCall {
+        dst,
+        body_fn,
+        env_ptr,
+        inner_ty,
+        opt_enum_id,
+        ..
+      } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        if let Some(ep) = env_ptr
+          && let Some(el) = get(*ep)
+        {
+          f.instruction(&Instruction::LocalGet(el));
+        }
+        f.instruction(&Instruction::Call(self.user_fn(*body_fn)));
+        let elayout = &self.ir.enums[opt_enum_id.0 as usize];
+        let v_size = elayout.variants[OPTION_TAG_SOME as usize].total_size;
+        if *inner_ty != IrType::Unit {
+          emit_pack_to_i64_top(f, *inner_ty);
+          f.instruction(&Instruction::LocalSet(scratch.s64));
+        }
+        f.instruction(&Instruction::I32Const(v_size as i32));
+        f.instruction(&Instruction::Call(self.rt(RT_ALLOC)));
+        f.instruction(&Instruction::LocalTee(d));
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32Store(ma(0, 2)));
+        f.instruction(&Instruction::LocalGet(d));
+        f.instruction(&Instruction::I32Const(OPTION_TAG_SOME as i32));
+        f.instruction(&Instruction::I32Store(ma(4, 2)));
+        if *inner_ty != IrType::Unit {
+          f.instruction(&Instruction::LocalGet(d));
+          f.instruction(&Instruction::LocalGet(scratch.s64));
+          emit_unpack_from_i64(f, *inner_ty);
+          emit_store(f, *inner_ty, elayout.variants[OPTION_TAG_SOME as usize].payloads[0].offset);
+        }
+      }
+      IrInst::FfiStrToCStr { dst, s } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        let sl = get(*s).expect("str");
+        f.instruction(&Instruction::LocalGet(sl));
+        f.instruction(&Instruction::I32Load(ma(4, 2)));
+        f.instruction(&Instruction::LocalTee(scratch.s1));
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32Add);
+        f.instruction(&Instruction::Call(self.rt(RT_ALLOC)));
+        f.instruction(&Instruction::LocalTee(d));
+        f.instruction(&Instruction::LocalGet(sl));
+        f.instruction(&Instruction::Call(self.rt(RT_STR_DATA_PTR)));
+        f.instruction(&Instruction::LocalGet(scratch.s1));
+        f.instruction(&Instruction::Call(self.rt(RT_MEMCPY)));
+        f.instruction(&Instruction::LocalGet(d));
+        f.instruction(&Instruction::LocalGet(scratch.s1));
+        f.instruction(&Instruction::I32Add);
+        f.instruction(&Instruction::I32Const(0));
+        f.instruction(&Instruction::I32Store8(ma(0, 0)));
+      }
+      IrInst::FfiFreeCStr { ptr } => {
+        if let Some(p) = get(*ptr) {
+          f.instruction(&Instruction::LocalGet(p));
+          f.instruction(&Instruction::Call(self.rt(RT_FREE)));
+        }
+      }
+      IrInst::FfiVecDataPtr { dst, vec } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        f.instruction(&Instruction::LocalGet(get(*vec).expect("vec")));
+        f.instruction(&Instruction::I32Load(ma(16, 2)));
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::FfiOutPtr { dst, elem_ty } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        let sz = elem_ty.storage_size().max(8) as i32;
+        f.instruction(&Instruction::I32Const(sz));
+        f.instruction(&Instruction::Call(self.rt(RT_STACK_ALLOC)));
+        f.instruction(&Instruction::LocalTee(d));
+        f.instruction(&Instruction::I64Const(0));
+        f.instruction(&Instruction::I64Store(ma(0, 3)));
+      }
+      IrInst::FfiReadOut { dst, buf, elem_ty } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        f.instruction(&Instruction::LocalGet(get(*buf).expect("out_buf")));
+        emit_load(f, *elem_ty, 0);
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::FfiManage { dst, raw_ptr, .. } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        f.instruction(&Instruction::I32Const(16));
+        f.instruction(&Instruction::Call(self.rt(RT_ALLOC)));
+        f.instruction(&Instruction::LocalTee(d));
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32Store(ma(0, 2)));
+        f.instruction(&Instruction::LocalGet(d));
+        f.instruction(&Instruction::LocalGet(get(*raw_ptr).expect("raw_ptr")));
+        f.instruction(&Instruction::I32Store(ma(8, 2)));
+      }
+      IrInst::FfiManagedRaw { dst, managed } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        f.instruction(&Instruction::LocalGet(get(*managed).expect("managed")));
+        f.instruction(&Instruction::I32Load(ma(8, 2)));
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::FfiPtrIsNull { dst, ptr } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        f.instruction(&Instruction::LocalGet(get(*ptr).expect("ptr")));
+        f.instruction(&Instruction::I32Eqz);
+        f.instruction(&Instruction::LocalSet(d));
+      }
+    }
+  }
+
+  #[allow(clippy::too_many_arguments)]
+  fn emit_host_call(
+    &self,
+    f: &mut Function,
+    op: HostOp,
+    args: &[LocalId],
+    dst: Option<LocalId>,
+    aux_enum_id: Option<EnumId>,
+    aux_struct_id: Option<StructId>,
+    local_map: &[Option<u32>],
+    scratch: &ScratchLocals,
+  ) {
+    let get = |id: LocalId| local_map[id.0 as usize];
+    match op {
+      HostOp::ConsolePrint | HostOp::ConsolePrintln | HostOp::ConsoleEprintln => {
+        let fd = if matches!(op, HostOp::ConsoleEprintln) { 2 } else { 1 };
+        let with_nl = matches!(op, HostOp::ConsolePrintln | HostOp::ConsoleEprintln);
+        let sl = get(args[0]).expect("console msg");
+        // Allocate 24B on shadow stack: iov[0] (0..8), iov[1] (8..16), nwritten (16..20)
+        f.instruction(&Instruction::I32Const(24));
+        f.instruction(&Instruction::Call(self.rt(RT_STACK_ALLOC)));
+        f.instruction(&Instruction::LocalSet(scratch.s0));
+        // iov[0].buf = RT_STR_DATA_PTR(sl)
+        f.instruction(&Instruction::LocalGet(scratch.s0));
+        f.instruction(&Instruction::LocalGet(sl));
+        f.instruction(&Instruction::Call(self.rt(RT_STR_DATA_PTR)));
+        f.instruction(&Instruction::I32Store(ma(0, 2)));
+        // iov[0].len = [sl + 4]
+        f.instruction(&Instruction::LocalGet(scratch.s0));
+        f.instruction(&Instruction::LocalGet(sl));
+        f.instruction(&Instruction::I32Load(ma(4, 2)));
+        f.instruction(&Instruction::I32Store(ma(4, 2)));
+        if with_nl {
+          // iov[1].buf = str_newline_off + 8, iov[1].len = 1
+          f.instruction(&Instruction::LocalGet(scratch.s0));
+          f.instruction(&Instruction::I32Const((self.str_newline_off + 8) as i32));
+          f.instruction(&Instruction::I32Store(ma(8, 2)));
+          f.instruction(&Instruction::LocalGet(scratch.s0));
+          f.instruction(&Instruction::I32Const(1));
+          f.instruction(&Instruction::I32Store(ma(12, 2)));
+        }
+        f.instruction(&Instruction::I32Const(fd));
+        f.instruction(&Instruction::LocalGet(scratch.s0));
+        f.instruction(&Instruction::I32Const(if with_nl { 2 } else { 1 }));
+        f.instruction(&Instruction::LocalGet(scratch.s0));
+        f.instruction(&Instruction::I32Const(16));
+        f.instruction(&Instruction::I32Add);
+        f.instruction(&Instruction::Call(self.host_import_idx[&HostImport::WasiFdWrite]));
+        f.instruction(&Instruction::Drop);
+      }
+      HostOp::ClockNowMs | HostOp::ClockMonotonicNs => {
+        let Some(d) = dst.and_then(get) else {
+          return;
+        };
+        let clock_id = if matches!(op, HostOp::ClockNowMs) { 0 } else { 1 };
+        f.instruction(&Instruction::I32Const(8));
+        f.instruction(&Instruction::Call(self.rt(RT_STACK_ALLOC)));
+        f.instruction(&Instruction::LocalSet(scratch.s0));
+        f.instruction(&Instruction::I32Const(clock_id));
+        f.instruction(&Instruction::I64Const(1));
+        f.instruction(&Instruction::LocalGet(scratch.s0));
+        f.instruction(&Instruction::Call(self.host_import_idx[&HostImport::WasiClockTimeGet]));
+        f.instruction(&Instruction::Drop);
+        f.instruction(&Instruction::LocalGet(scratch.s0));
+        f.instruction(&Instruction::I64Load(ma(0, 3)));
+        if matches!(op, HostOp::ClockNowMs) {
+          f.instruction(&Instruction::I64Const(1_000_000));
+          f.instruction(&Instruction::I64DivS);
+        }
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      HostOp::ConsoleReadLine => {
+        if let Some(d) = dst.and_then(get) {
+          f.instruction(&Instruction::Call(self.host_import_idx[&HostImport::HostConsoleReadLine]));
+          f.instruction(&Instruction::LocalSet(d));
+        } else {
+          f.instruction(&Instruction::Call(self.host_import_idx[&HostImport::HostConsoleReadLine]));
+          f.instruction(&Instruction::Drop);
+        }
+      }
+      HostOp::ClockSleepMs => {
+        let ms = get(args[0]).expect("sleep ms");
+        f.instruction(&Instruction::LocalGet(ms));
+        f.instruction(&Instruction::Call(self.host_import_idx[&HostImport::HostSleepMs]));
+      }
+      HostOp::FsReadToString | HostOp::FsRead | HostOp::FsExists | HostOp::FsReadDir => {
+        let Some(d) = dst.and_then(get) else {
+          return;
+        };
+        let hi = match op {
+          HostOp::FsReadToString => HostImport::HostFsReadToString,
+          HostOp::FsRead => HostImport::HostFsRead,
+          HostOp::FsExists => HostImport::HostFsExists,
+          HostOp::FsReadDir => HostImport::HostFsReadDir,
+          _ => unreachable!(),
+        };
+        let pl = get(args[0]).expect("path");
+        let eid = aux_enum_id.expect("Result[i32, String] enum id");
+        let layout = &self.ir.enums[eid.0 as usize];
+        let v_size = layout.variants[0].total_size.max(layout.variants[1].total_size);
+        f.instruction(&Instruction::I32Const(8));
+        f.instruction(&Instruction::Call(self.rt(RT_STACK_ALLOC)));
+        f.instruction(&Instruction::LocalSet(scratch.s0));
+        f.instruction(&Instruction::LocalGet(pl));
+        f.instruction(&Instruction::Call(self.rt(RT_STR_DATA_PTR)));
+        f.instruction(&Instruction::LocalGet(pl));
+        f.instruction(&Instruction::I32Load(ma(4, 2)));
+        f.instruction(&Instruction::LocalGet(scratch.s0));
+        f.instruction(&Instruction::Call(self.host_import_idx[&hi]));
+        f.instruction(&Instruction::LocalSet(scratch.s1)); // tag: 0=Ok, 1=Err
+
+        // Allocate Result enum [rc=1, tag=s1, payload=[s0+0]]
+        f.instruction(&Instruction::I32Const(v_size as i32));
+        f.instruction(&Instruction::Call(self.rt(RT_ALLOC)));
+        f.instruction(&Instruction::LocalTee(d));
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32Store(ma(0, 2)));
+        f.instruction(&Instruction::LocalGet(d));
+        f.instruction(&Instruction::LocalGet(scratch.s1));
+        f.instruction(&Instruction::I32Store(ma(4, 2)));
+        f.instruction(&Instruction::LocalGet(d));
+        f.instruction(&Instruction::LocalGet(scratch.s0));
+        f.instruction(&Instruction::I32Load(ma(0, 2)));
+        f.instruction(&Instruction::I32Store(ma(8, 2)));
+      }
+      HostOp::FsWrite => {
+        let Some(d) = dst.and_then(get) else {
+          return;
+        };
+        let pl = get(args[0]).expect("path");
+        let vl = get(args[1]).expect("bytes vec");
+        let eid = aux_enum_id.expect("Result[(), String] enum id");
+        let layout = &self.ir.enums[eid.0 as usize];
+        let v_size = layout.variants[0].total_size.max(layout.variants[1].total_size);
+        f.instruction(&Instruction::I32Const(8));
+        f.instruction(&Instruction::Call(self.rt(RT_STACK_ALLOC)));
+        f.instruction(&Instruction::LocalSet(scratch.s0));
+        f.instruction(&Instruction::LocalGet(pl));
+        f.instruction(&Instruction::Call(self.rt(RT_STR_DATA_PTR)));
+        f.instruction(&Instruction::LocalGet(pl));
+        f.instruction(&Instruction::I32Load(ma(4, 2)));
+        f.instruction(&Instruction::LocalGet(vl));
+        f.instruction(&Instruction::LocalGet(scratch.s0));
+        f.instruction(&Instruction::Call(self.host_import_idx[&HostImport::HostFsWrite]));
+        f.instruction(&Instruction::LocalSet(scratch.s1));
+
+        f.instruction(&Instruction::I32Const(v_size as i32));
+        f.instruction(&Instruction::Call(self.rt(RT_ALLOC)));
+        f.instruction(&Instruction::LocalTee(d));
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32Store(ma(0, 2)));
+        f.instruction(&Instruction::LocalGet(d));
+        f.instruction(&Instruction::LocalGet(scratch.s1));
+        f.instruction(&Instruction::I32Store(ma(4, 2)));
+        f.instruction(&Instruction::LocalGet(scratch.s1));
+        f.instruction(&Instruction::I32Const(RESULT_TAG_ERR as i32));
+        f.instruction(&Instruction::I32Eq);
+        f.instruction(&Instruction::If(BlockType::Empty));
+        f.instruction(&Instruction::LocalGet(d));
+        f.instruction(&Instruction::LocalGet(scratch.s0));
+        f.instruction(&Instruction::I32Load(ma(0, 2)));
+        f.instruction(&Instruction::I32Store(ma(8, 2)));
+        f.instruction(&Instruction::End);
+      }
+      HostOp::FsWriteString | HostOp::FsRename => {
+        let Some(d) = dst.and_then(get) else {
+          return;
+        };
+        let hi = match op {
+          HostOp::FsWriteString => HostImport::HostFsWriteString,
+          HostOp::FsRename => HostImport::HostFsRename,
+          _ => unreachable!(),
+        };
+        let a0 = get(args[0]).expect("arg0");
+        let a1 = get(args[1]).expect("arg1");
+        let eid = aux_enum_id.expect("Result[(), String] enum id");
+        let layout = &self.ir.enums[eid.0 as usize];
+        let v_size = layout.variants[0].total_size.max(layout.variants[1].total_size);
+        f.instruction(&Instruction::I32Const(8));
+        f.instruction(&Instruction::Call(self.rt(RT_STACK_ALLOC)));
+        f.instruction(&Instruction::LocalSet(scratch.s0));
+        f.instruction(&Instruction::LocalGet(a0));
+        f.instruction(&Instruction::Call(self.rt(RT_STR_DATA_PTR)));
+        f.instruction(&Instruction::LocalGet(a0));
+        f.instruction(&Instruction::I32Load(ma(4, 2)));
+        f.instruction(&Instruction::LocalGet(a1));
+        f.instruction(&Instruction::Call(self.rt(RT_STR_DATA_PTR)));
+        f.instruction(&Instruction::LocalGet(a1));
+        f.instruction(&Instruction::I32Load(ma(4, 2)));
+        f.instruction(&Instruction::LocalGet(scratch.s0));
+        f.instruction(&Instruction::Call(self.host_import_idx[&hi]));
+        f.instruction(&Instruction::LocalSet(scratch.s1));
+
+        f.instruction(&Instruction::I32Const(v_size as i32));
+        f.instruction(&Instruction::Call(self.rt(RT_ALLOC)));
+        f.instruction(&Instruction::LocalTee(d));
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32Store(ma(0, 2)));
+        f.instruction(&Instruction::LocalGet(d));
+        f.instruction(&Instruction::LocalGet(scratch.s1));
+        f.instruction(&Instruction::I32Store(ma(4, 2)));
+        f.instruction(&Instruction::LocalGet(scratch.s1));
+        f.instruction(&Instruction::I32Const(RESULT_TAG_ERR as i32));
+        f.instruction(&Instruction::I32Eq);
+        f.instruction(&Instruction::If(BlockType::Empty));
+        f.instruction(&Instruction::LocalGet(d));
+        f.instruction(&Instruction::LocalGet(scratch.s0));
+        f.instruction(&Instruction::I32Load(ma(0, 2)));
+        f.instruction(&Instruction::I32Store(ma(8, 2)));
+        f.instruction(&Instruction::End);
+      }
+      HostOp::FsCopy => {
+        let Some(d) = dst.and_then(get) else {
+          return;
+        };
+        let a0 = get(args[0]).expect("from");
+        let a1 = get(args[1]).expect("to");
+        let eid = aux_enum_id.expect("Result[u64, String] enum id");
+        let layout = &self.ir.enums[eid.0 as usize];
+        let v_size = layout.variants[0].total_size.max(layout.variants[1].total_size);
+        f.instruction(&Instruction::I32Const(8));
+        f.instruction(&Instruction::Call(self.rt(RT_STACK_ALLOC)));
+        f.instruction(&Instruction::LocalSet(scratch.s0));
+        f.instruction(&Instruction::LocalGet(a0));
+        f.instruction(&Instruction::Call(self.rt(RT_STR_DATA_PTR)));
+        f.instruction(&Instruction::LocalGet(a0));
+        f.instruction(&Instruction::I32Load(ma(4, 2)));
+        f.instruction(&Instruction::LocalGet(a1));
+        f.instruction(&Instruction::Call(self.rt(RT_STR_DATA_PTR)));
+        f.instruction(&Instruction::LocalGet(a1));
+        f.instruction(&Instruction::I32Load(ma(4, 2)));
+        f.instruction(&Instruction::LocalGet(scratch.s0));
+        f.instruction(&Instruction::Call(self.host_import_idx[&HostImport::HostFsCopy]));
+        f.instruction(&Instruction::LocalSet(scratch.s1));
+
+        f.instruction(&Instruction::I32Const(v_size as i32));
+        f.instruction(&Instruction::Call(self.rt(RT_ALLOC)));
+        f.instruction(&Instruction::LocalTee(d));
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32Store(ma(0, 2)));
+        f.instruction(&Instruction::LocalGet(d));
+        f.instruction(&Instruction::LocalGet(scratch.s1));
+        f.instruction(&Instruction::I32Store(ma(4, 2)));
+        f.instruction(&Instruction::LocalGet(scratch.s1));
+        f.instruction(&Instruction::I32Const(RESULT_TAG_OK as i32));
+        f.instruction(&Instruction::I32Eq);
+        f.instruction(&Instruction::If(BlockType::Empty));
+        f.instruction(&Instruction::LocalGet(d));
+        f.instruction(&Instruction::LocalGet(scratch.s0));
+        f.instruction(&Instruction::I64Load(ma(0, 3)));
+        f.instruction(&Instruction::I64Store(ma(8, 3)));
+        f.instruction(&Instruction::Else);
+        f.instruction(&Instruction::LocalGet(d));
+        f.instruction(&Instruction::LocalGet(scratch.s0));
+        f.instruction(&Instruction::I32Load(ma(0, 2)));
+        f.instruction(&Instruction::I32Store(ma(8, 2)));
+        f.instruction(&Instruction::End);
+      }
+      HostOp::FsRemoveFile | HostOp::FsCreateDir | HostOp::FsCreateDirAll | HostOp::FsRemoveDir | HostOp::FsRemoveDirAll => {
+        let Some(d) = dst.and_then(get) else {
+          return;
+        };
+        let hi = match op {
+          HostOp::FsRemoveFile => HostImport::HostFsRemoveFile,
+          HostOp::FsCreateDir => HostImport::HostFsCreateDir,
+          HostOp::FsCreateDirAll => HostImport::HostFsCreateDirAll,
+          HostOp::FsRemoveDir => HostImport::HostFsRemoveDir,
+          HostOp::FsRemoveDirAll => HostImport::HostFsRemoveDirAll,
+          _ => unreachable!(),
+        };
+        let pl = get(args[0]).expect("path");
+        let eid = aux_enum_id.expect("Result[(), String] enum id");
+        let layout = &self.ir.enums[eid.0 as usize];
+        let v_size = layout.variants[0].total_size.max(layout.variants[1].total_size);
+        f.instruction(&Instruction::I32Const(8));
+        f.instruction(&Instruction::Call(self.rt(RT_STACK_ALLOC)));
+        f.instruction(&Instruction::LocalSet(scratch.s0));
+        f.instruction(&Instruction::LocalGet(pl));
+        f.instruction(&Instruction::Call(self.rt(RT_STR_DATA_PTR)));
+        f.instruction(&Instruction::LocalGet(pl));
+        f.instruction(&Instruction::I32Load(ma(4, 2)));
+        f.instruction(&Instruction::LocalGet(scratch.s0));
+        f.instruction(&Instruction::Call(self.host_import_idx[&hi]));
+        f.instruction(&Instruction::LocalSet(scratch.s1));
+
+        f.instruction(&Instruction::I32Const(v_size as i32));
+        f.instruction(&Instruction::Call(self.rt(RT_ALLOC)));
+        f.instruction(&Instruction::LocalTee(d));
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32Store(ma(0, 2)));
+        f.instruction(&Instruction::LocalGet(d));
+        f.instruction(&Instruction::LocalGet(scratch.s1));
+        f.instruction(&Instruction::I32Store(ma(4, 2)));
+        f.instruction(&Instruction::LocalGet(scratch.s1));
+        f.instruction(&Instruction::I32Const(RESULT_TAG_ERR as i32));
+        f.instruction(&Instruction::I32Eq);
+        f.instruction(&Instruction::If(BlockType::Empty));
+        f.instruction(&Instruction::LocalGet(d));
+        f.instruction(&Instruction::LocalGet(scratch.s0));
+        f.instruction(&Instruction::I32Load(ma(0, 2)));
+        f.instruction(&Instruction::I32Store(ma(8, 2)));
+        f.instruction(&Instruction::End);
+      }
+      HostOp::ShellRun => {
+        let Some(d) = dst.and_then(get) else {
+          return;
+        };
+        let sid = aux_struct_id.expect("CmdOutput struct id");
+        let slayout = &self.ir.structs[sid.0 as usize];
+        // out_slot (16B on shadow stack): [0]=code:i32, [4]=stdout:StringPtr, [8]=stderr:StringPtr
+        f.instruction(&Instruction::I32Const(16));
+        f.instruction(&Instruction::Call(self.rt(RT_STACK_ALLOC)));
+        f.instruction(&Instruction::LocalSet(scratch.s0));
+        let prog_l = get(args[0]).expect("shell program");
+        let args_vec = get(args[1]).expect("shell args vec");
+        f.instruction(&Instruction::LocalGet(prog_l));
+        f.instruction(&Instruction::Call(self.rt(RT_STR_DATA_PTR)));
+        f.instruction(&Instruction::LocalGet(prog_l));
+        f.instruction(&Instruction::I32Load(ma(4, 2)));
+        f.instruction(&Instruction::LocalGet(args_vec));
+        f.instruction(&Instruction::LocalGet(scratch.s0));
+        f.instruction(&Instruction::Call(self.host_import_idx[&HostImport::HostShellRun]));
+
+        // Allocate CmdOutput struct [rc=1, size, code, stdout, stderr]
+        f.instruction(&Instruction::I32Const(slayout.total_size as i32));
+        f.instruction(&Instruction::Call(self.rt(RT_ALLOC)));
+        f.instruction(&Instruction::LocalTee(d));
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32Store(ma(0, 2)));
+        f.instruction(&Instruction::LocalGet(d));
+        f.instruction(&Instruction::I32Const(slayout.total_size as i32));
+        f.instruction(&Instruction::I32Store(ma(4, 2)));
+        // field 0: code (i32)
+        f.instruction(&Instruction::LocalGet(d));
+        f.instruction(&Instruction::LocalGet(scratch.s0));
+        f.instruction(&Instruction::I32Load(ma(0, 2)));
+        f.instruction(&Instruction::I32Store(ma(slayout.fields[0].offset, 2)));
+        // field 1: stdout (StringPtr)
+        f.instruction(&Instruction::LocalGet(d));
+        f.instruction(&Instruction::LocalGet(scratch.s0));
+        f.instruction(&Instruction::I32Load(ma(4, 2)));
+        f.instruction(&Instruction::I32Store(ma(slayout.fields[1].offset, 2)));
+        // field 2: stderr (StringPtr)
+        f.instruction(&Instruction::LocalGet(d));
+        f.instruction(&Instruction::LocalGet(scratch.s0));
+        f.instruction(&Instruction::I32Load(ma(8, 2)));
+        f.instruction(&Instruction::I32Store(ma(slayout.fields[2].offset, 2)));
+      }
+      HostOp::SystemExit => {
+        let code_l = get(args[0]).expect("system exit code");
+        f.instruction(&Instruction::LocalGet(code_l));
+        f.instruction(&Instruction::Call(FUNC_IDX_PROC_EXIT));
+      }
+      HostOp::AsyncYield => {
+        f.instruction(&Instruction::Call(self.host_import_idx[&HostImport::HostAsyncYield]));
+      }
+    }
+    let _ = (OPTION_TAG_NONE, OPTION_TAG_SOME, RESULT_TAG_OK);
+  }
+}
+
+fn can_reclaim_shadow_stack(ret_ty: IrType) -> bool {
+  matches!(
+    ret_ty,
+    IrType::Unit | IrType::I32 | IrType::I64 | IrType::U64 | IrType::F32 | IrType::F64 | IrType::Bool | IrType::EnumScalar(_)
+  )
+}
+
+fn rc_kind_to_i32(kind: RcKind) -> i32 {
+  match kind {
+    RcKind::Simple | RcKind::ManagedPtr => 0,
+    RcKind::WithDataAt16 => 1,
+    RcKind::WithDataAt20 => 2,
+    RcKind::WithDataAt12 => 3,
+    RcKind::Map => 4,
+    RcKind::EffectDict => 5,
+    RcKind::Slice => 7,
+  }
+}
+
+fn emit_pack_to_i64_top(f: &mut Function, ty: IrType) {
+  match ty {
+    IrType::Unit => {
+      f.instruction(&Instruction::I64Const(0));
+    }
+    IrType::I64 | IrType::U64 => {}
+    IrType::F64 => {
+      f.instruction(&Instruction::I64ReinterpretF64);
+    }
+    IrType::F32 => {
+      f.instruction(&Instruction::I32ReinterpretF32);
+      f.instruction(&Instruction::I64ExtendI32U);
+    }
+    _ => {
+      f.instruction(&Instruction::I64ExtendI32U);
+    }
+  }
+}
+
+fn ir_to_wasm_ty(ty: IrType) -> Option<ValType> {
+  match ty {
+    IrType::Unit => None,
+    IrType::I64 | IrType::U64 | IrType::Usize => Some(ValType::I64),
+    IrType::I32
+    | IrType::U8
+    | IrType::U16
+    | IrType::U32
+    | IrType::Bool
+    | IrType::StringPtr
+    | IrType::StructPtr(_)
+    | IrType::EnumPtr(_)
+    | IrType::EnumScalar(_)
+    | IrType::InlineArray(_)
+    | IrType::VecPtr
+    | IrType::SlicePtr
+    | IrType::DequePtr
+    | IrType::MapPtr
+    | IrType::SortedMapPtr
+    | IrType::HeapPtr
+    | IrType::GridPtr
+    | IrType::BitSetPtr
+    | IrType::DictPtr
+    | IrType::EffectDictPtr
+    | IrType::RawPtr
+    | IrType::OutBufPtr
+    | IrType::ManagedPtr => Some(ValType::I32),
+    IrType::F32 => Some(ValType::F32),
+    IrType::F64 => Some(ValType::F64),
+  }
+}
+
+fn mem_arg(offset: u32, align: u32) -> MemArg {
+  MemArg {
+    offset: offset as u64,
+    align,
+    memory_index: 0,
+  }
+}
+
+fn emit_index_as_i32(f: &mut Function, idx_local: u32, index_ty: IrType) {
+  f.instruction(&Instruction::LocalGet(idx_local));
+  if matches!(index_ty, IrType::I64 | IrType::U64 | IrType::Usize) {
+    f.instruction(&Instruction::I32WrapI64);
+  }
+}
+
+fn emit_local_as_i32(f: &mut Function, ir_fn: &IrFunction, local_map: &[Option<u32>], id: LocalId) {
+  let wl = local_map[id.0 as usize].expect("i32/i64 index local");
+  let ty = ir_fn.locals[id.0 as usize];
+  emit_index_as_i32(f, wl, ty);
+}
+
+fn emit_pack_to_i64(f: &mut Function, local: Option<u32>, ty: IrType, signed_i32: bool) {
+  let Some(wl) = local else {
+    f.instruction(&Instruction::I64Const(0));
+    return;
+  };
+  f.instruction(&Instruction::LocalGet(wl));
+  match ty {
+    IrType::Unit => {
+      f.instruction(&Instruction::I64Const(0));
+    }
+    IrType::I64 | IrType::U64 | IrType::Usize => {}
+    IrType::F64 => {
+      f.instruction(&Instruction::I64ReinterpretF64);
+    }
+    IrType::F32 => {
+      f.instruction(&Instruction::I32ReinterpretF32);
+      f.instruction(&Instruction::I64ExtendI32U);
+    }
+    IrType::I32 if signed_i32 => {
+      f.instruction(&Instruction::I64ExtendI32S);
+    }
+    _ => {
+      f.instruction(&Instruction::I64ExtendI32U);
+    }
+  }
+}
+
+fn emit_unpack_from_i64(f: &mut Function, ty: IrType) {
+  match ty {
+    IrType::Unit => {
+      f.instruction(&Instruction::Drop);
+    }
+    IrType::I64 | IrType::U64 | IrType::Usize => {}
+    IrType::F64 => {
+      f.instruction(&Instruction::F64ReinterpretI64);
+    }
+    IrType::F32 => {
+      f.instruction(&Instruction::I32WrapI64);
+      f.instruction(&Instruction::F32ReinterpretI32);
+    }
+    _ => {
+      f.instruction(&Instruction::I32WrapI64);
+    }
+  }
+}
+
+/// Loads a value of `ty` from address on top of stack and packs it into `i64`.
+fn emit_load_packed_i64(f: &mut Function, ty: IrType) {
+  match ty {
+    IrType::Unit => {
+      f.instruction(&Instruction::Drop);
+      f.instruction(&Instruction::I64Const(0));
+    }
+    IrType::I64 | IrType::U64 | IrType::Usize => {
+      f.instruction(&Instruction::I64Load(mem_arg(0, 3)));
+    }
+    IrType::F64 => {
+      f.instruction(&Instruction::F64Load(mem_arg(0, 3)));
+      f.instruction(&Instruction::I64ReinterpretF64);
+    }
+    IrType::F32 => {
+      f.instruction(&Instruction::F32Load(mem_arg(0, 2)));
+      f.instruction(&Instruction::I32ReinterpretF32);
+      f.instruction(&Instruction::I64ExtendI32U);
+    }
+    _ => {
+      f.instruction(&Instruction::I32Load(mem_arg(0, 2)));
+      f.instruction(&Instruction::I64ExtendI32U);
+    }
+  }
+}
+
+fn emit_store(f: &mut Function, ty: IrType, offset: u32) {
+  match ty {
+    IrType::Unit => {}
+    IrType::I64 | IrType::U64 | IrType::Usize => {
+      f.instruction(&Instruction::I64Store(mem_arg(offset, 3)));
+    }
+    IrType::F32 => {
+      f.instruction(&Instruction::F32Store(mem_arg(offset, 2)));
+    }
+    IrType::F64 => {
+      f.instruction(&Instruction::F64Store(mem_arg(offset, 3)));
+    }
+    IrType::I32
+    | IrType::U8
+    | IrType::U16
+    | IrType::U32
+    | IrType::Bool
+    | IrType::StringPtr
+    | IrType::StructPtr(_)
+    | IrType::EnumPtr(_)
+    | IrType::EnumScalar(_)
+    | IrType::InlineArray(_)
+    | IrType::VecPtr
+    | IrType::SlicePtr
+    | IrType::DequePtr
+    | IrType::MapPtr
+    | IrType::SortedMapPtr
+    | IrType::HeapPtr
+    | IrType::GridPtr
+    | IrType::BitSetPtr
+    | IrType::DictPtr
+    | IrType::EffectDictPtr
+    | IrType::RawPtr
+    | IrType::OutBufPtr
+    | IrType::ManagedPtr => {
+      f.instruction(&Instruction::I32Store(mem_arg(offset, 2)));
+    }
+  }
+}
+
+fn emit_load(f: &mut Function, ty: IrType, offset: u32) {
+  match ty {
+    IrType::Unit => {}
+    IrType::I64 | IrType::U64 | IrType::Usize => {
+      f.instruction(&Instruction::I64Load(mem_arg(offset, 3)));
+    }
+    IrType::F32 => {
+      f.instruction(&Instruction::F32Load(mem_arg(offset, 2)));
+    }
+    IrType::F64 => {
+      f.instruction(&Instruction::F64Load(mem_arg(offset, 3)));
+    }
+    IrType::I32
+    | IrType::U8
+    | IrType::U16
+    | IrType::U32
+    | IrType::Bool
+    | IrType::StringPtr
+    | IrType::StructPtr(_)
+    | IrType::EnumPtr(_)
+    | IrType::EnumScalar(_)
+    | IrType::InlineArray(_)
+    | IrType::VecPtr
+    | IrType::SlicePtr
+    | IrType::DequePtr
+    | IrType::MapPtr
+    | IrType::SortedMapPtr
+    | IrType::HeapPtr
+    | IrType::GridPtr
+    | IrType::BitSetPtr
+    | IrType::DictPtr
+    | IrType::EffectDictPtr
+    | IrType::RawPtr
+    | IrType::OutBufPtr
+    | IrType::ManagedPtr => {
+      f.instruction(&Instruction::I32Load(mem_arg(offset, 2)));
+    }
+  }
+}
+
+/// Emits WASI Preview 1 `_start() -> ()` invoking `main` and passing its exit code to `proc_exit`.
+fn emit_start_fn(main_fn_idx: u32, main_ret: IrType) -> Function {
+  let mut f = Function::new([]);
+  f.instruction(&Instruction::Call(main_fn_idx));
+  match main_ret {
+    IrType::Unit => {
+      f.instruction(&Instruction::I32Const(0));
+    }
+    IrType::I64 | IrType::U64 | IrType::Usize => {
+      f.instruction(&Instruction::I32WrapI64);
+    }
+    IrType::I32 | IrType::U8 | IrType::U16 | IrType::U32 | IrType::Bool | IrType::EnumScalar(_) => {}
+    IrType::F32 => {
+      f.instruction(&Instruction::I32TruncF32S);
+    }
+    IrType::F64 => {
+      f.instruction(&Instruction::I32TruncF64S);
+    }
+    _ => {
+      f.instruction(&Instruction::Drop);
+      f.instruction(&Instruction::I32Const(0));
+    }
+  }
+  f.instruction(&Instruction::Call(FUNC_IDX_PROC_EXIT));
+  f.instruction(&Instruction::End);
+  f
+}

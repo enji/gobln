@@ -1,0 +1,154 @@
+# Gobln Compiler Specification: Typed IR, FBIP Reference Counting, Loop Fusion, and Wasm / CLI (`typed_ir_and_wasm.md`)
+
+This document defines **Gobln**'s Typed IR instruction set, GC-free implicit unique ownership with Perceus/FBIP reference counting, single-pass loop fusion for bounded traversals, dictionary passing, WebAssembly memory layout, and unified target execution and hash caching in `gob build` / `gob run` / `gob test`.
+
+---
+
+## 1. Pipeline Separation Principle
+
+Wasm and LLVM code generation must **never read from the AST directly**. Bidirectional inference/conversions (tuples, arrays, and `Option` auto-lifting), `bitcast` / `retag` / `widen` / `narrow`, loop fusion, dictionary passing, and FBIP reference-count insertion are all completed during `Typed AST -> Typed IR` lowering.
+
+```text
+Source (.gob)
+  └─> [1. Lexer & Parser]      -> Raw AST (Byte Spans, Shebang-stripped, `.` paths)
+  └─> [2. Resolver & Typeck]   -> Typed AST (Bidirectional Inference, Traits, Effects, Totality, Contracts)
+  └─> [3. IR Lowering]         -> Typed IR (Flat CFG, Dict-passing, Fused Loops, FBIP RC, No-GC)
+        ├─> [4a. Wasm Backend] -> .wasm binary (`wasm-encoder` + WASI / Web, No WasmGC) [PRIMARY]
+        └─> [4b. LLVM Backend] -> Native binary (`inkwell`, Phase 5) [SECONDARY]
+```
+
+---
+
+## 2. GC-Free Memory Model: Acyclic DAG and Perceus / FBIP Reference Counting
+
+Gobln has **no tracing GC and no cycle detector**.
+
+1. **Acyclic Heap DAG:**
+   Semantic immutability ensures newly allocated objects can reference only pre-existing objects, keeping the heap reference graph a strict DAG. Cyclic structures are represented with `Arena[T]` + `Id[T]`.
+2. **Implicit Unique Ownership and Perceus / FBIP:**
+   Heap objects carry a common 8-byte header `[rc: i32, meta: i32]` on 32-bit Wasm (16-byte header on 64-bit native; static literals use an immortal sentinel `rc = -1`).
+   - `rc == 1` (unique owner): Updates perform **in-place mutation (`StructSetInPlace` / `ArraySetInPlace`)** without a new allocation and deterministically free via `RcDec` immediately after last use.
+   - `rc > 1` (shared): Automatically performs copy-on-write and emits `RcDec` for the previous object.
+   - **Borrow inference:** Arguments not consumed or returned by a function are inferred as `Ownership::Borrowed`, eliding caller/callee `RcInc`/`RcDec` pairs.
+3. **Forbidden Runtime Representations:**
+   Do NOT use `Box`, `Rc`, `Arc`, `Cell`, `RefCell`, `Mutex`, `&[T]`, `&str`, `Cow`, `LinkedList`, random-seeded `HashMap`, or raw pointers for Gobln runtime representations.
+
+---
+
+## 3. Typed IR Data Structures and Instruction Set
+
+### 3.1 IR Types (`IrType`)
+```text
+IrType ::=
+  | Unit
+  | I32 | I64 | U64 | F32 | F64 | Bool    // `u8`/`u16`/`u32`/`char` lower as `I32`; `usize` lowers as `I32` (Wasm32) or `I64` (Native 64-bit)
+  | StringPtr                             // 8B header + UTF-8 bytes (i32 ptr)
+  | StructPtr(StructId)                   // record / anonymous tuple (i32 ptr)
+  | EnumPtr(EnumId)                       // sum type with payloads (i32 ptr)
+  | EnumScalar(EnumId)                    // zero-payload enum (heap-free i32 tag)
+  | ArrayPtr(Box<IrType>)                 // Array[T, N] / Vec[T] buffer (i32 ptr)
+  | FnPtr { ... }                         // Wasm funcref table index (Phase 3)
+  | DictPtr(DictId)                       // trait / effect dictionary (Phase 3/4)
+```
+
+### 3.2 Core Instructions (`IrInst`)
+- **Constants and moves:** `ConstI32`, `ConstI64`, `ConstU64`, `ConstF32`, `ConstF64`, `ConstBool`, `ConstStr`, `Copy`
+- **Arithmetic and logic:** `BinOp` (signed/unsigned `+`/`-`/`*` and integer `sum`/`product` lower with overflow/underflow `Trap`; `saturating_sub` lowers to saturating subtraction; integer `>>` performs arithmetic shift for signed and logical shift for unsigned with `rhs & (W - 1)` shift masking), `UnOp`
+- **Explicit conversions:** `Bitcast` (same-bit-width primitive bit reinterpretation via Wasm `reinterpret` / LLVM `bitcast` or zero-instruction int-sign reinterpretation), `Widen` (lossless widening), `NarrowCast` (checked narrowing after range guard branch). `retag[Target](expr)` lowers to a zero-cost `Copy` that transfers ownership in `rc.rs` / `borrow.rs` while preserving `rc == 1` uniqueness for FBIP in-place updates.
+- **Tuples / records:** `StructNew`, `StructGet`, `StructSetInPlace`
+- **Enums:** `EnumNew`, `EnumTag`, `EnumPayloadGet`
+- **Arrays / collections:** `ArrayNew`, `ArrayLen`, `ArrayGet`, `ArraySetInPlace`, `ArrayPushInPlace`
+- **FBIP reference counting:** `RcInc`, `RcDec`, `RcIsUnique`
+- **Calls:** `Call`, `CallIndirect`
+- **Terminators (`Terminator`):** `Jump`, `Branch`, `Switch`, `Return`, `Trap`
+
+---
+
+## 4. Bounded Traversals and Single-Pass Loop Fusion
+
+### 4.1 Full, Intermediate, and Short-Circuiting Primitives (Prelude)
+Rather than Rust-style `Iterator` traits or lazy adapter structs, standard function/pipeline calls fuse into single loops during Typed IR lowering (with fallback behavior for standalone calls).
+
+| Primitive | Category | Semantics & Lowering |
+| :--- | :--- | :--- |
+| `map`, `filter`, `filter_map`, `zip_with_index` | Intermediate transform | Element mapping, predicate filtering, `Option` unwrapping filter, and 0-based `(T, usize)` indexing (`enumerate` is removed) |
+| `String.bytes` / `String.chars` / `windows(xs, size)` | Lazy source transform | Lazy UTF-8 byte/scalar iteration; overlapping sliding `Slice[T]` windows of length `size` over `Vec`/`Slice` (stack view reuse with zero intermediate allocation when non-escaping; traps if `size == 0`, yields 0 windows if `len < size`) |
+| `take`, `take_while`, `drop`, `drop_while` (`skip_while`), `rev` | Short-circuit, skip & reverse | Early exit to `bb_exit` at count limit, skip leading elements to `bb_next`, or reverse traversal (fuses directly after `Range`/`Vec`/`Slice`/`Array` sources into an underflow-safe descending zero-allocation single-pass loop; in-place reverse when `rc == 1` and CoW when shared for standalone `rev(vec)`; rejects unbounded `RangeFrom`) |
+| `collect(xs)` / `collect(xs, \|x\| ...)` | Materialize / map-collect | Materialization or `guard`-filtered mapping into target container (`Vec`/`FromIter`; rejects unbounded `RangeFrom`) |
+| `each(xs, \|x\| ...)` | Full effect consumer | Full traversal for side effects such as `Html`/`Console` (returns `()`; rejects unbounded `RangeFrom`) |
+| `fold(xs, init, \|acc, x\| ...)` | Full fold consumer | State reduction; keeps `acc` unchanged when `guard` is false (rejects unbounded `RangeFrom`) |
+| `scan(xs, init, \|state, x\| ...)` | Stateful scan | Prefix scan `fn(State, T) -> State` collecting each new state into `Vec[State]` (`VecWithCapacity` when input length is known; rejects unbounded `RangeFrom`) |
+| `sum(xs)` / `product(xs)` / `max(xs)` / `min(xs)` / `count(xs)` | Aggregate consumers | `Numeric` sum/product (with integer overflow trap), `Ord` max/min (`Option[T]`), and `usize` count with zero intermediate allocation (rejects unbounded `RangeFrom`) |
+| `eachb`, `foldb`, `scanb`, `find`, `any`, `all` | Early-exit / short-circuit | Directly accept `RangeFrom[T]` (`0..`). `eachb(xs, \|x\| Step[()])`, `foldb(xs, init, \|acc, x\| Step[Acc]) -> Acc`, `scanb(xs, init, \|state, x\| Step[State]) -> Vec[State]` (appends `last_state` on `Step.Stop(last_state)` before jumping to `bb_exit`) |
+
+### 4.2 Single-Pass Loop Fusion Algorithm
+Pipelines such as `1..1000 |> filter(|x| x % 3 == 0 || x % 5 == 0) |> map(|x| x * 2) |> take(10) |> sum()` and `0.. |> foldb((0, 1, 2), |(acc, a, b), _| ...)` fuse during `Typed AST -> Typed IR` lowering into `Source -> 0+ FusedStage -> FusedSink`—a **single-pass loop with a single CFG backedge and zero intermediate `Vec` allocations**:
+- **Pre-loop evaluation and bounds-check elision:** Evaluates source length (`Range`, `RangeFrom`, `Vec`, `Array`) once before the loop and emits unchecked indexing (`VecGetRaw` / `InlineArrayGetDyn`) inside the loop body.
+- **Inlining lambdas and named functions:** Inlines both Rust-style lambdas `|x| ...` and named local functions (e.g., `xs |> filter(is_even) |> map(double)`) into the loop body with alpha-renaming to avoid variable collisions.
+- **Eliminating `Step` boxing and scalarizing tuple state:** Lowers `Step.Continue(v)` / `Step.Stop(v)` in tail position directly to state updates (including appending `last_state` in `scanb`) plus `Jump`, eliminating `EnumNew(Step)` inside the loop. When `foldb` accumulator state is a scalar-only tuple (e.g., `(i64, i64, i64)`), splits fields into scalar locals to avoid per-iteration `StructNew` and enable LLVM SROA register promotion after loop exit.
+- **Pre-allocation on known size (`VecWithCapacity`):** When `collect()` or `scan` is the sink, source length is known, and no length-uncertain stage (`filter`, `filter_map`, `take_while`, `drop_while`, `collect(..., |x| { guard ... })`) is present, allocates the output `Vec` once with exact capacity (reflecting `drop`/`take`).
+- **RC and borrow integration:** Gives each skip branch (`filter`, `filter_map` `None`, etc.) a single predecessor block so last-use RC analysis cleanly releases temporaries (`Option`, etc.) with zero leaks.
+
+---
+
+## 5. WebAssembly Memory Layout and `gob` CLI Execution Model
+
+### 5.1 Wasm Linear Memory (Non-WasmGC)
+```text
+0x0000_0000 .. 0x0000_00FF : Reserved / null-pointer guard
+0x0000_0100 .. <data_end>  : Static data segment (string literals, static dicts; rc = -1)
+<heap_base> .. <mem_end>   : 8-byte aligned heap ($heap_ptr bump; free-list reuse in Phase 2)
+```
+- **Records / tuples:** `[rc: i32 (+0), size: i32 (+4), field_0 (+8), ...]`
+- **Enums with payloads:** `[rc: i32 (+0), tag: i32 (+4), payload_0 (+8), ...]`
+- **Zero-payload enums:** Plain `i32` tags (zero heap allocation)
+- **Strings (`String`):**
+  - Static literals (data segment): `[rc: i32 = -1 (+0), len: i32 (+4), bytes (+8..)]`
+  - Dynamic FBIP strings (heap): `[rc: i32 (+0), len: i32 (+4), cap: i32 (+8), data_ptr: i32 (+12)]` (mutates in place when `rc == 1` and `len + add <= cap`; doubles and frees old buffer otherwise; used by `String.with_capacity`, `String.append`, `String.push_char`, `String.join`, and single-buffer string interpolation)
+- **Arrays, Vectors, Slices, and Hash Collections (`Array[T, N]` / `Vec[T]` / `Slice[T]` / `Map[K, V]` / `Set[T]`):**
+  - `Array[T, N]` lowers via shadow-stack slots (zero heap allocation).
+  - `Vec[T]` uses `[rc(+0), len(+4), cap(+8), elem_size(+12), data_ptr(+16)]`.
+  - `Slice[T]` uses an RC-backed immutable view `[rc(+0), backing_vec(+4), data_ptr(+8), len(+12)]` sharing `Vec` storage and triggering CoW on original `Vec` mutation.
+  - `Map[K, V]` and `Set[T]` use a deterministic fixed-seed flat hash / IndexMap layout for $O(1)$ lookup and deterministic contiguous iteration.
+- **Test block DCE and `gob test`:** `gob build` and `gob run` strip unreachable `test "..." { ... }` blocks and test-only code. `gob test [path]` runs each `test` block as an entry point using the shared target resolution (`--target` -> `gob.toml` -> `wasi`).
+
+### 5.2 `gob.toml`, CLI Target Consistency, and JSON Diagnostics
+Default target configuration in project-root `gob.toml`:
+```toml
+[build]
+target = "wasi" # "wasi" | "web" | "native"
+```
+- **Target precedence (shared by `gob build`, `gob run`, and `gob test`):**
+  1. CLI flag `--target <wasi|web|native>`
+  2. `[build].target` in nearest ancestor `gob.toml`
+  3. Default `wasi`
+- **Structured JSON diagnostics (`--error-format=json`):**
+  - Supported across `gob build`, `gob run`, and `gob test`, emitting `error_code`, `span`, `ast_path`, `expected`, `actual`, `hint`, and (for `?hole`) `suggestions`.
+- **In-memory execution and hash cache for `gob run <file.gob>`:**
+  1. Reads `.gob` source (stripping `#!` shebang if present) and computes a deterministic hash (128-bit FNV-1a) over `(target, source_bytes)`.
+  2. Skips recompilation and executes directly if `<hash>.wasm` (or `<hash>.bin` for `--target native`) already exists in the cache directory.
+  3. On cache miss for WASI, builds `.wasm` in memory, writes it to cache, binds WASI Preview 1 (`proc_exit`, plus `Shell` / `Fs` host functions in Phase 4) in the embedded `wasmtime` runtime, runs `_start`, and propagates the exit code to the host process.
+
+---
+
+## 6. Phase 5: LLVM Native Backend (`--target native`), Runtime, and Optimizations
+
+### 6.1 Pipeline Separation and Object Emission (`gobln-llvm`)
+- `gobln-llvm` takes **only `gobln-ir::IrModule` (`Typed IR`)** as input; direct AST code generation is forbidden.
+- Lowers `Typed IR` -> 64-bit native LLVM IR -> LLVM `opt -S -passes='default<O2>'` (or `O3`) -> `llc -filetype=obj -relocation-model=pic` to emit native `.o` files.
+- Applies the same reachability DCE across `gob build --target native`, `gob run --target native`, and `gob test --target native`, stripping unused stdlib functions and `test` blocks from production binaries.
+
+### 6.2 Native Runtime (`gobln-runtime` `staticlib`)
+- Links `libgobln_runtime.a` (zero-dependency pure Rust `staticlib`) providing:
+  - **System-allocator FBIP RC memory management:** 16-byte header `[rc: i64 (+0), meta_or_tag: i64 (+8)]` (`rc = -1` for static literals and stack-promoted objects), `rc == 1` in-place updates, deterministic `rc == 0` teardown (invoking registered C destructors for `RcKind::ManagedPtr`), and allocation telemetry (`gob_get_alloc_count` / `gob_get_live_allocs`).
+  - **Native direct I/O and process control:** Host implementations for `Console`, `Fs`, `Clock`, `Shell` (`Shell.run(program, args) -> CmdOutput`), and `System` (`System.exit(code)`). Normal `main` exit returns `0`; uncaught `Failed[E]` writes to `stderr` and exits with `1`; `System.exit(code)` exits immediately with `code` identically across WASI and Native.
+  - **Multi-threaded structured concurrency:** Thread-backed execution for `Async.all`, `Async.race`, `Async.timeout`, and `Async.offload`.
+
+### 6.3 C ABI FFI (`std.ffi`) and `gob.toml` `[ffi]`
+- `type` tuples with `derive(CRepr)` pass and return by value using C ABI struct layout (`%crepr.<id>`), and zero-payload enums pass as `i32` tags.
+- `std.ffi` primitives (`Ffi.with_c_str`, `Ffi.with_slice`, `Ffi.out_ptr`, `Ffi.read_out`, `Ffi.manage`, `Ffi.managed_raw`, `Ffi.ptr_is_null`) require `with(Ffi)`. `rc.rs` transitively extends owner RC handle lifetimes across uses of raw pointers derived from `Ffi.managed_raw` / `Ffi.with_slice` to prevent use-after-free.
+- `[ffi]` in `gob.toml` supports `c_sources` (compiled automatically via `clang -c`), `search_paths` (`-L`), and `links` (`-l`) consistently across `gob build`, `gob run`, and `gob test`.
+
+### 6.4 Borrow Inference, SROA, and LLVM Attributes
+- **Borrow inference (`gobln-ir/src/borrow.rs`):** Interprocedural escape analysis marks non-escaping, non-returned heap RC parameters as `Ownership::Borrowed`, eliminating caller `RcInc` and callee `RcDec`.
+- **SROA / scalarization and LLVM attributes:** Promotes non-escaping local `StructNew` / `EnumNew` and `InlineArray[T, N]` values to entry-block stack `alloca`s (`rc = -1`) so LLVM `O2` SROA / Mem2Reg eliminates `@gob_alloc` heap allocations, while annotating `@gob_alloc` with `noalias` and borrowed parameters with `readonly`.

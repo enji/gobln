@@ -20,7 +20,7 @@ Gobln's grammar enforces **a single valid syntactic representation** for every s
   - `snake_case` identifiers: variables, functions, tuple fields (e.g., `point.x`).
 4. **Forbidden Constructs and Type Conversion Policy:**
   - **Forbidden constructs:** macros, custom infix operators, implicit operator precedence changes, `::` path separators, `null`/`nil`, `as` casts in expressions (only `use ... as Alias` is allowed), `while`/`loop`/`for`/`break`/`continue`/`goto`, statement-level `return`, `do` notation, wildcard imports (`use mod.*;`), `impl Type { fn ... }` (OOP method syntax), `range(a, b)` calls, type-name constructors (`Point(1, 2)`), brace-delimited records/variants, empty `with()`, and compound assignment operators (`+=`, `-=`, `&=`, `|=`, `^=`, `<<=`, `>>=`, etc.).
-  - **Type conversions:** `x as T` in expressions is forbidden (`E0109_FORBIDDEN_CONSTRUCT`); use explicit conversion functions (`convert[T](x)`, `widen[T](x)`, `narrow[T](x)`) or `String.parse[T]` instead.
+  - **Type conversions:** `x as T` in expressions is forbidden (`E0109_FORBIDDEN_CONSTRUCT`); use explicit conversion functions (`bitcast[T](x)`, `retag[T](x)`, `widen[T](x)`, `narrow[T](x)`) or `String.parse[T]` instead. Legacy `convert[T](x)` is removed (`E0109_FORBIDDEN_CONSTRUCT`).
 
 ---
 
@@ -46,7 +46,7 @@ pascal_ident = 'A'..'Z' { 'a'..'z' | 'A'..'Z' | '0'..'9' | '_' } ;
 ```text
 fn      let     type    enum    trait   impl    for     effect
 with    handle  match   if      else    guard   derive  use
-as      test    requires ensures true   false   convert widen   narrow
+as      test    requires ensures true   false   bitcast retag   widen   narrow
 ```
 - `as` is permitted **only** for import aliases (`use path.Item as Alias;`). `x as i32` in expressions triggers `E0109_FORBIDDEN_CONSTRUCT`.
 - `for` is permitted **only** in `impl Trait for Type { ... }`. Loop `for` triggers `E0109_FORBIDDEN_CONSTRUCT`.
@@ -255,7 +255,7 @@ primary_expr    = int_lit | float_lit | char_lit | byte_lit | bool_lit | string_
                 | if_expr | match_expr | handle_expr | block_expr
                 | snake_ident ;
 
-conv_expr       = ( 'convert' | 'widen' | 'narrow' ) '[' type_expr ']' '(' expr ')' ;
+conv_expr       = ( 'bitcast' | 'retag' | 'widen' | 'narrow' ) '[' type_expr ']' '(' [ expr ] ')' ;
 pascal_path_expr = pascal_ident { '.' pascal_ident } [ '.' snake_ident ] [ [ type_args ] '(' [ arg_list ] ')' ] ;
 
 if_expr         = 'if' expr block_expr 'else' ( if_expr | block_expr ) ;

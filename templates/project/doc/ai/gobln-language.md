@@ -13,7 +13,8 @@ Concise reference for writing valid `.gob` code.
   - Primitive numeric casts use `as`: `(x as usize)`, `(n as i64)`.
   - Lossless widening uses `widen[T](x)` (`i32 -> i64`, `f32 -> f64`, `i32 -> f64`), returning `T`.
   - Checked narrowing uses `narrow[T](x)` (`i64 -> i32`, `f64 -> i64`, etc.), returning `Option[T]`.
-  - Zero-cost nominal/structural tuple reinterpretation between identical layouts uses `convert[Target](x)`.
+  - Same-bit-width primitive bit reinterpretation uses `bitcast[T](x)` (`i32 <-> u32`, `f32 <-> u32`/`i32`, `i64 <-> u64`, `f64 <-> u64`/`i64`).
+  - Zero-cost nominal-wrapper / phantom-type / identical-layout retagging uses `retag[Target](x)` (e.g., `Id[User] -> Id[Admin]`, `Point -> Velocity`, `Point -> (i64, i64)`). Both `bitcast` and `retag` also work in pipelines (`x |> bitcast[u64]()`, `id |> retag[Id[Admin]]()`).
 - Unsigned `+`, `-`, `*` and integer `sum` / `product` trap on overflow/underflow; use `saturating_sub(a, b)` for saturating subtraction. Unary `-` is forbidden on unsigned types.
 - Bitwise operators on integer types: `&`, `|`, `^`, `<<`, `>>` (arithmetic shift for signed, logical shift for unsigned), unary `~`. Bitwise binds tighter than comparisons (`n & 1 == 0` parses as `(n & 1) == 0`).
 

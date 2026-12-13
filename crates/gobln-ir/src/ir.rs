@@ -1,0 +1,1195 @@
+use std::fmt::Write as _;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct FuncId(pub u32);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct StructId(pub u32);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct EnumId(pub u32);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ArrayLayoutId(pub u32);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct StringId(pub u32);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct DictId(pub u32);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct LocalId(pub u32);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct BlockId(pub u32);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SourceLocId(pub u32);
+
+/// 1-based source location metadata for runtime panic diagnostics.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct SourceLoc {
+  pub file: String,
+  pub line: u32,
+  pub col: u32,
+}
+
+/// Ownership annotation for GC-free implicit unique ownership & borrow inference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Ownership {
+  Owned,
+  Borrowed,
+}
+
+/// Deallocation layout category for deterministic Perceus `RcDec`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RcKind {
+  /// Plain single-allocation object (`StructPtr`, `EnumPtr`, `StringPtr`).
+  Simple,
+  /// Header + `data_ptr` at offset +16 (`VecPtr`, `HeapPtr`, `GridPtr`).
+  WithDataAt16,
+  /// Header + `data_ptr` at offset +20 (`DequePtr`).
+  WithDataAt20,
+  /// Header + `data_ptr` at offset +12 (`SortedMapPtr`, `BitSetPtr`).
+  WithDataAt12,
+  /// Flat hash map/set header + `entries_ptr` (+16) + `buckets_ptr` (+20).
+  Map,
+  /// Dynamic effect dictionary header `[rc(+0), n_ops(+4), env_ptr(+8), slots...]`.
+  /// When freed, also `RcDec`s non-null `env_ptr` (Simple).
+  EffectDict,
+  /// Managed FFI handle `[rc, 0, raw_ptr, free_fn]`; invokes `free_fn(raw_ptr)` when `rc == 0`.
+  ManagedPtr,
+  /// Immutable slice view `[rc, backing_vec, data_ptr, len]`; calls `rc_dec(backing_vec, WithDataAt16)` when `rc == 0`.
+  Slice,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum IrType {
+  Unit,
+  I32,
+  I64,
+  U8,
+  U16,
+  U32,
+  U64,
+  Usize,
+  F32,
+  F64,
+  Bool,
+  StringPtr,
+  StructPtr(StructId),
+  /// Heap-allocated tagged union with 8-byte `[rc: i32, tag: i32]` header.
+  EnumPtr(EnumId),
+  /// Zero-payload enum lowered to a plain `i32` integer tag (zero heap allocation).
+  EnumScalar(EnumId),
+  /// Stack/inline fixed-size `Array[T, N]` (zero heap allocation, shadow-stack pointer).
+  InlineArray(ArrayLayoutId),
+  /// Heap FBIP contiguous `Vec[T]` / `Arena[T]` / `NonEmpty[T]`.
+  VecPtr,
+  /// FBIP RC-backed immutable view `Slice[T]` (`[rc, backing_vec, data_ptr, len]`).
+  SlicePtr,
+  /// Heap FBIP ring-buffer `Deque[T]`.
+  DequePtr,
+  /// Heap FBIP deterministic fixed-seed flat hash `Map[K, V]` / `Set[T]`.
+  MapPtr,
+  /// Heap FBIP sorted contiguous `SortedMap[K, V]`.
+  SortedMapPtr,
+  /// Heap FBIP binary min-heap `Heap[T]`.
+  HeapPtr,
+  /// Heap FBIP 2D flat row-major `Grid[T]`.
+  GridPtr,
+  /// Heap FBIP dense `BitSet`.
+  BitSetPtr,
+  /// Static immortal trait dictionary pointer (`i32` offset in linear memory).
+  DictPtr,
+  /// Reference-counted algebraic effect dictionary pointer (`[rc, n_ops, env_ptr, slot_0, ...]`).
+  EffectDictPtr,
+  /// Opaque C ABI raw pointer (`std.ffi.RawPtr`).
+  RawPtr,
+  /// C ABI out-parameter buffer pointer (`std.ffi.OutBuf[T]`).
+  OutBufPtr,
+  /// FBIP reference-counted C handle (`std.ffi.ManagedPtr`).
+  ManagedPtr,
+}
+
+impl IrType {
+  pub fn is_unsigned_int(self) -> bool {
+    matches!(self, Self::U8 | Self::U16 | Self::U32 | Self::U64 | Self::Usize)
+  }
+
+  pub fn is_int(self) -> bool {
+    matches!(
+      self,
+      Self::I32 | Self::I64 | Self::U8 | Self::U16 | Self::U32 | Self::U64 | Self::Usize
+    )
+  }
+
+  pub fn is_heap_rc(self) -> bool {
+    self.rc_kind().is_some()
+  }
+
+  pub fn rc_kind(self) -> Option<RcKind> {
+    match self {
+      Self::StructPtr(_) | Self::EnumPtr(_) => Some(RcKind::Simple),
+      Self::VecPtr | Self::HeapPtr | Self::GridPtr => Some(RcKind::WithDataAt16),
+      Self::DequePtr => Some(RcKind::WithDataAt20),
+      Self::StringPtr | Self::SortedMapPtr | Self::BitSetPtr => Some(RcKind::WithDataAt12),
+      Self::MapPtr => Some(RcKind::Map),
+      Self::EffectDictPtr => Some(RcKind::EffectDict),
+      Self::ManagedPtr => Some(RcKind::ManagedPtr),
+      Self::SlicePtr => Some(RcKind::Slice),
+      Self::Unit
+      | Self::I32
+      | Self::I64
+      | Self::U8
+      | Self::U16
+      | Self::U32
+      | Self::U64
+      | Self::Usize
+      | Self::F32
+      | Self::F64
+      | Self::Bool
+      | Self::EnumScalar(_)
+      | Self::InlineArray(_)
+      | Self::DictPtr
+      | Self::RawPtr
+      | Self::OutBufPtr => None,
+    }
+  }
+
+  /// Byte size when stored inside a heap object (struct/enum/collection element).
+  pub fn storage_size(self) -> u32 {
+    match self {
+      Self::Unit => 0,
+      Self::I64 | Self::U64 | Self::Usize | Self::F64 => 8,
+      Self::I32
+      | Self::U8
+      | Self::U16
+      | Self::U32
+      | Self::F32
+      | Self::Bool
+      | Self::StringPtr
+      | Self::StructPtr(_)
+      | Self::EnumPtr(_)
+      | Self::EnumScalar(_)
+      | Self::InlineArray(_)
+      | Self::VecPtr
+      | Self::SlicePtr
+      | Self::DequePtr
+      | Self::MapPtr
+      | Self::SortedMapPtr
+      | Self::HeapPtr
+      | Self::GridPtr
+      | Self::BitSetPtr
+      | Self::DictPtr
+      | Self::EffectDictPtr
+      | Self::RawPtr
+      | Self::OutBufPtr
+      | Self::ManagedPtr => 4,
+    }
+  }
+
+  pub fn storage_align(self) -> u32 {
+    match self {
+      Self::Unit => 1,
+      Self::I64 | Self::U64 | Self::Usize | Self::F64 => 8,
+      _ => 4,
+    }
+  }
+}
+
+#[derive(Debug, Clone)]
+pub struct InlineArrayLayout {
+  pub id: ArrayLayoutId,
+  pub elem_ty: IrType,
+  pub len: u32,
+  pub elem_size: u32,
+  pub total_size: u32,
+}
+
+#[derive(Debug, Clone)]
+pub struct FieldLayout {
+  pub name: String,
+  pub ty: IrType,
+  pub offset: u32,
+  pub size: u32,
+}
+
+#[derive(Debug, Clone)]
+pub struct StructLayout {
+  pub id: StructId,
+  pub name: String,
+  /// True when annotated with `derive(CRepr)` for C ABI interop.
+  pub is_c_repr: bool,
+  /// Total allocation size in bytes (including 8-byte `[rc: i32, size: i32]` header, 8-byte aligned).
+  pub total_size: u32,
+  pub fields: Vec<FieldLayout>,
+}
+
+#[derive(Debug, Clone)]
+pub struct VariantLayout {
+  pub tag: u32,
+  pub name: String,
+  /// Total allocation size in bytes (including 8-byte `[rc: i32, tag: i32]` header, 8-byte aligned).
+  pub total_size: u32,
+  pub payloads: Vec<FieldLayout>,
+}
+
+#[derive(Debug, Clone)]
+pub struct EnumLayout {
+  pub id: EnumId,
+  pub name: String,
+  /// True when all variants have zero payloads (lowers to plain `i32` tags with zero allocation).
+  pub is_unit_only: bool,
+  pub variants: Vec<VariantLayout>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IrBinOp {
+  Add,
+  Sub,
+  Mul,
+  Div,
+  Udiv,
+  Rem,
+  Urem,
+  BitAnd,
+  BitXor,
+  BitOr,
+  Shl,
+  Shr,
+  Lshr,
+  Eq,
+  Ne,
+  Lt,
+  Ult,
+  Le,
+  Ule,
+  Gt,
+  Ugt,
+  Ge,
+  Uge,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IrUnOp {
+  Neg,
+  Not,
+  BitNot,
+}
+
+#[derive(Debug, Clone)]
+pub enum IrInst {
+  ConstI32 {
+    dst: LocalId,
+    val: i32,
+  },
+  ConstI64 {
+    dst: LocalId,
+    val: i64,
+  },
+  ConstU8 {
+    dst: LocalId,
+    val: u8,
+  },
+  ConstU16 {
+    dst: LocalId,
+    val: u16,
+  },
+  ConstU32 {
+    dst: LocalId,
+    val: u32,
+  },
+  ConstU64 {
+    dst: LocalId,
+    val: u64,
+  },
+  ConstUsize {
+    dst: LocalId,
+    val: u64,
+  },
+  ConstF32 {
+    dst: LocalId,
+    val: f32,
+  },
+  ConstF64 {
+    dst: LocalId,
+    val: f64,
+  },
+  ConstBool {
+    dst: LocalId,
+    val: bool,
+  },
+  ConstStr {
+    dst: LocalId,
+    str_id: StringId,
+  },
+  Copy {
+    dst: LocalId,
+    src: LocalId,
+  },
+  /// Same-bit-width primitive bit reinterpretation (`bitcast[Target](expr)`).
+  Bitcast {
+    dst: LocalId,
+    src: LocalId,
+    from_ty: IrType,
+    to_ty: IrType,
+  },
+  /// Lossless numeric widening (`i32->i64`, `f32->f64`, `i32->f64`).
+  Widen {
+    dst: LocalId,
+    src: LocalId,
+    from_ty: IrType,
+    to_ty: IrType,
+  },
+  /// Checked numeric narrowing primitive cast emitted inside a range-checked `narrow[T]` branch.
+  NarrowCast {
+    dst: LocalId,
+    src: LocalId,
+    from_ty: IrType,
+    to_ty: IrType,
+  },
+  /// Explicit primitive numeric cast (`expr as Target`).
+  IntCast {
+    dst: LocalId,
+    src: LocalId,
+    from_ty: IrType,
+    to_ty: IrType,
+  },
+  /// Saturating subtraction (`saturating_sub(lhs, rhs)`), clamping to 0 (unsigned) or MIN/MAX (signed).
+  SaturatingSub {
+    dst: LocalId,
+    operand_ty: IrType,
+    lhs: LocalId,
+    rhs: LocalId,
+  },
+  BinOp {
+    dst: LocalId,
+    op: IrBinOp,
+    operand_ty: IrType,
+    lhs: LocalId,
+    rhs: LocalId,
+  },
+  UnOp {
+    dst: LocalId,
+    op: IrUnOp,
+    operand_ty: IrType,
+    operand: LocalId,
+  },
+  StructNew {
+    dst: LocalId,
+    struct_id: StructId,
+    fields: Vec<LocalId>,
+  },
+  StructGet {
+    dst: LocalId,
+    base: LocalId,
+    struct_id: StructId,
+    field_idx: usize,
+  },
+  StructSetInPlace {
+    base: LocalId,
+    struct_id: StructId,
+    field_idx: usize,
+    value: LocalId,
+  },
+  EnumNew {
+    dst: LocalId,
+    enum_id: EnumId,
+    tag: u32,
+    payloads: Vec<LocalId>,
+  },
+  EnumTag {
+    dst: LocalId,
+    enum_id: EnumId,
+    base: LocalId,
+  },
+  EnumPayloadGet {
+    dst: LocalId,
+    base: LocalId,
+    enum_id: EnumId,
+    tag: u32,
+    field_idx: usize,
+  },
+
+  // ===== Inline Fixed-Size Stack Array[T, N] (Zero Heap Allocation) =====
+  InlineArrayNew {
+    dst: LocalId,
+    layout_id: ArrayLayoutId,
+    elems: Vec<LocalId>,
+  },
+  /// Static bounds-checked constant index load (ZERO runtime bounds check).
+  InlineArrayGetConst {
+    dst: LocalId,
+    base: LocalId,
+    layout_id: ArrayLayoutId,
+    idx: u32,
+  },
+  InlineArrayGetDyn {
+    dst: LocalId,
+    base: LocalId,
+    layout_id: ArrayLayoutId,
+    index: LocalId,
+    index_ty: IrType,
+  },
+  InlineArraySet {
+    dst: LocalId,
+    base: LocalId,
+    layout_id: ArrayLayoutId,
+    index: LocalId,
+    index_ty: IrType,
+    value: LocalId,
+  },
+  InlineArrayFromVec {
+    dst: LocalId,
+    vec: LocalId,
+    layout_id: ArrayLayoutId,
+    opt_enum_id: EnumId,
+  },
+
+  // ===== String (FBIP Single-Buffer Construction) =====
+  StringLen {
+    dst: LocalId,
+    s: LocalId,
+  },
+  StringConcat {
+    dst: LocalId,
+    a: LocalId,
+    b: LocalId,
+  },
+  StringEq {
+    dst: LocalId,
+    a: LocalId,
+    b: LocalId,
+  },
+  StringCmp {
+    dst: LocalId,
+    a: LocalId,
+    b: LocalId,
+  },
+  StringWithCapacity {
+    dst: LocalId,
+    cap: LocalId,
+  },
+  /// FBIP: appends `suffix` into `base` in-place when `rc == 1`, CoW when `rc > 1` or static.
+  StringAppend {
+    dst: LocalId,
+    base: LocalId,
+    suffix: LocalId,
+  },
+  /// FBIP: appends a Unicode scalar `ch` into `base` in-place when `rc == 1`.
+  StringPushChar {
+    dst: LocalId,
+    base: LocalId,
+    ch: LocalId,
+  },
+  StringJoin {
+    dst: LocalId,
+    vec: LocalId,
+    sep: LocalId,
+  },
+  StringLines {
+    dst: LocalId,
+    s: LocalId,
+  },
+  /// Load raw UTF-8 byte (`u8`) at byte offset `index` (`i64`).
+  StringByteAt {
+    dst: LocalId,
+    s: LocalId,
+    index: LocalId,
+  },
+  /// Decode one UTF-8 scalar value at byte offset `pos` (`i64`).
+  /// Returns packed `i64`: `(byte_len << 32) | (unicode_scalar_u32)`.
+  StringDecodeChar {
+    dst: LocalId,
+    s: LocalId,
+    pos: LocalId,
+  },
+
+  // ===== Built-in Show / Hash / FromStr / Testing =====
+  ShowPrim {
+    dst: LocalId,
+    val: LocalId,
+    val_ty: IrType,
+    is_char: bool,
+  },
+  HashPrim {
+    dst: LocalId,
+    val: LocalId,
+    val_ty: IrType,
+  },
+  HashCombine {
+    dst: LocalId,
+    h1: LocalId,
+    h2: LocalId,
+  },
+  FromStrPrim {
+    dst: LocalId,
+    s: LocalId,
+    target_ty: IrType,
+    opt_enum_id: EnumId,
+  },
+  Assert {
+    cond: LocalId,
+  },
+
+  // ===== Trait Dictionary Passing =====
+  DictNew {
+    dst: LocalId,
+    dict_id: DictId,
+  },
+  DictCall {
+    dst: Option<LocalId>,
+    dict: LocalId,
+    method_idx: usize,
+    args: Vec<LocalId>,
+    arg_tys: Vec<IrType>,
+    ret_ty: IrType,
+  },
+
+  // ===== FBIP Dynamic Vec[T] / Arena[T] / NonEmpty[T] =====
+  VecNew {
+    dst: LocalId,
+    elem_ty: IrType,
+  },
+  VecWithCapacity {
+    dst: LocalId,
+    elem_ty: IrType,
+    cap: LocalId,
+  },
+  VecFromElems {
+    dst: LocalId,
+    elem_ty: IrType,
+    elems: Vec<LocalId>,
+  },
+  VecFromInlineArray {
+    dst: LocalId,
+    arr: LocalId,
+    layout_id: ArrayLayoutId,
+  },
+  VecLen {
+    dst: LocalId,
+    vec: LocalId,
+  },
+  VecGetRaw {
+    dst: LocalId,
+    vec: LocalId,
+    index: LocalId,
+    index_ty: IrType,
+    elem_ty: IrType,
+  },
+  VecGetOpt {
+    dst: LocalId,
+    vec: LocalId,
+    index: LocalId,
+    index_ty: IrType,
+    elem_ty: IrType,
+    opt_enum_id: EnumId,
+  },
+  /// FBIP: mutates in-place when `rc == 1`, CoW when `rc > 1`.
+  VecPush {
+    dst: LocalId,
+    vec: LocalId,
+    val: LocalId,
+    elem_ty: IrType,
+  },
+  /// FBIP: mutates in-place when `rc == 1`, CoW when `rc > 1`.
+  VecSet {
+    dst: LocalId,
+    vec: LocalId,
+    index: LocalId,
+    index_ty: IrType,
+    val: LocalId,
+    elem_ty: IrType,
+  },
+  /// FBIP: mutates in-place when `rc == 1`, CoW when `rc > 1`. Returns `(Vec[T], Option[T])`.
+  VecPop {
+    dst: LocalId,
+    vec: LocalId,
+    elem_ty: IrType,
+    tuple_sid: StructId,
+    opt_enum_id: EnumId,
+  },
+  /// FBIP: reverses `Vec[T]` in-place when `rc == 1`, CoW allocates reversed copy when `rc > 1`.
+  VecReverse {
+    dst: LocalId,
+    vec: LocalId,
+    elem_ty: IrType,
+  },
+  /// FBIP cleanup: when `vec`'s `rc == 1`, decrements the refcount of every heap-RC element and resets `len = 0`.
+  VecDropElems {
+    vec: LocalId,
+    elem_kind: RcKind,
+  },
+
+  // ===== FBIP Slice[T] (RC-Backed Immutable View) =====
+  /// Creates a heap-allocated `Slice[T]` from `vec[start..end]`, incrementing `vec.rc` (traps if `start > end || end > len`).
+  SliceFromVec {
+    dst: LocalId,
+    vec: LocalId,
+    start: LocalId,
+    end: LocalId,
+  },
+  /// Creates a heap-allocated sub-slice from `slice[start..end]`, retaining `slice.backing_vec` (traps if out of bounds).
+  SliceFromSlice {
+    dst: LocalId,
+    slice: LocalId,
+    start: LocalId,
+    end: LocalId,
+  },
+  SliceLen {
+    dst: LocalId,
+    slice: LocalId,
+  },
+  /// Bounds-checked element read from `slice[index]` (traps if out of bounds).
+  SliceGetRaw {
+    dst: LocalId,
+    slice: LocalId,
+    index: LocalId,
+    index_ty: IrType,
+    elem_ty: IrType,
+  },
+  SliceGetOpt {
+    dst: LocalId,
+    slice: LocalId,
+    index: LocalId,
+    index_ty: IrType,
+    elem_ty: IrType,
+    opt_enum_id: EnumId,
+  },
+  /// Copies slice elements into a fresh owned `Vec[T]` (incrementing RC on heap-RC elements).
+  SliceToVec {
+    dst: LocalId,
+    slice: LocalId,
+    elem_ty: IrType,
+  },
+  /// Allocates a single reusable stack-backed `Slice` header (`rc = -1`) for zero-alloc fused `windows` loops.
+  SliceViewAlloc {
+    dst: LocalId,
+  },
+  /// Updates a reusable stack-backed `Slice` header in-place (`backing_vec`, `data_ptr`, `len`) without heap allocation.
+  SliceViewSet {
+    view: LocalId,
+    src: LocalId,
+    start: LocalId,
+    len: LocalId,
+    from_slice: bool,
+  },
+
+  // ===== FBIP Deque[T] =====
+  DequeNew {
+    dst: LocalId,
+    elem_ty: IrType,
+  },
+  DequeLen {
+    dst: LocalId,
+    deque: LocalId,
+  },
+  DequePush {
+    dst: LocalId,
+    deque: LocalId,
+    val: LocalId,
+    elem_ty: IrType,
+    front: bool,
+  },
+  DequePop {
+    dst: LocalId,
+    deque: LocalId,
+    elem_ty: IrType,
+    front: bool,
+    tuple_sid: StructId,
+    opt_enum_id: EnumId,
+  },
+  DequeGetRaw {
+    dst: LocalId,
+    deque: LocalId,
+    index: LocalId,
+    elem_ty: IrType,
+  },
+  DequeGetOpt {
+    dst: LocalId,
+    deque: LocalId,
+    index: LocalId,
+    elem_ty: IrType,
+    opt_enum_id: EnumId,
+  },
+
+  // ===== Deterministic Fixed-Seed Flat Hash Map[K, V] & Set[T] =====
+  MapNew {
+    dst: LocalId,
+    key_is_str: bool,
+    hash_fn: Option<FuncId>,
+    eq_fn: Option<FuncId>,
+  },
+  MapLen {
+    dst: LocalId,
+    map: LocalId,
+  },
+  MapInsert {
+    dst: LocalId,
+    map: LocalId,
+    key: LocalId,
+    val: LocalId,
+    key_ty: IrType,
+    val_ty: IrType,
+  },
+  MapGet {
+    dst: LocalId,
+    map: LocalId,
+    key: LocalId,
+    key_ty: IrType,
+    val_ty: IrType,
+    opt_enum_id: EnumId,
+  },
+  MapContains {
+    dst: LocalId,
+    map: LocalId,
+    key: LocalId,
+    key_ty: IrType,
+  },
+  MapRemove {
+    dst: LocalId,
+    map: LocalId,
+    key: LocalId,
+    key_ty: IrType,
+  },
+  MapKeys {
+    dst: LocalId,
+    map: LocalId,
+    key_ty: IrType,
+  },
+  MapValues {
+    dst: LocalId,
+    map: LocalId,
+    val_ty: IrType,
+  },
+  /// Low-level deterministic insertion-order iteration hooks for loop fusion.
+  MapUsedEntries {
+    dst: LocalId,
+    map: LocalId,
+  },
+  MapEntryLive {
+    dst: LocalId,
+    map: LocalId,
+    slot: LocalId,
+  },
+  MapEntryKey {
+    dst: LocalId,
+    map: LocalId,
+    slot: LocalId,
+    key_ty: IrType,
+  },
+  MapEntryVal {
+    dst: LocalId,
+    map: LocalId,
+    slot: LocalId,
+    val_ty: IrType,
+  },
+
+  // ===== SortedMap[K, V] =====
+  SortedMapNew {
+    dst: LocalId,
+    key_is_str: bool,
+    cmp_fn: Option<FuncId>,
+  },
+  SortedMapLen {
+    dst: LocalId,
+    map: LocalId,
+  },
+  SortedMapInsert {
+    dst: LocalId,
+    map: LocalId,
+    key: LocalId,
+    val: LocalId,
+    key_ty: IrType,
+    val_ty: IrType,
+  },
+  SortedMapGet {
+    dst: LocalId,
+    map: LocalId,
+    key: LocalId,
+    key_ty: IrType,
+    val_ty: IrType,
+    opt_enum_id: EnumId,
+  },
+  SortedMapMinKey {
+    dst: LocalId,
+    map: LocalId,
+    key_ty: IrType,
+    opt_enum_id: EnumId,
+  },
+  SortedMapKeys {
+    dst: LocalId,
+    map: LocalId,
+    key_ty: IrType,
+  },
+  SortedMapEntryKey {
+    dst: LocalId,
+    map: LocalId,
+    idx: LocalId,
+    key_ty: IrType,
+  },
+  SortedMapEntryVal {
+    dst: LocalId,
+    map: LocalId,
+    idx: LocalId,
+    val_ty: IrType,
+  },
+
+  // ===== Binary Min-Heap Heap[T] =====
+  HeapNew {
+    dst: LocalId,
+    elem_ty: IrType,
+  },
+  HeapLen {
+    dst: LocalId,
+    heap: LocalId,
+  },
+  HeapPush {
+    dst: LocalId,
+    heap: LocalId,
+    val: LocalId,
+    elem_ty: IrType,
+  },
+  HeapPeek {
+    dst: LocalId,
+    heap: LocalId,
+    elem_ty: IrType,
+    opt_enum_id: EnumId,
+  },
+  HeapPop {
+    dst: LocalId,
+    heap: LocalId,
+    elem_ty: IrType,
+    tuple_sid: StructId,
+    opt_enum_id: EnumId,
+  },
+
+  // ===== Grid[T] =====
+  GridNew {
+    dst: LocalId,
+    rows: LocalId,
+    cols: LocalId,
+    fill: LocalId,
+    elem_ty: IrType,
+  },
+  GridRows {
+    dst: LocalId,
+    grid: LocalId,
+  },
+  GridCols {
+    dst: LocalId,
+    grid: LocalId,
+  },
+  GridGet {
+    dst: LocalId,
+    grid: LocalId,
+    r: LocalId,
+    c: LocalId,
+    elem_ty: IrType,
+    opt_enum_id: EnumId,
+  },
+  GridSet {
+    dst: LocalId,
+    grid: LocalId,
+    r: LocalId,
+    c: LocalId,
+    val: LocalId,
+    elem_ty: IrType,
+  },
+
+  // ===== BitSet =====
+  BitSetNew {
+    dst: LocalId,
+  },
+  BitSetInsert {
+    dst: LocalId,
+    bs: LocalId,
+    bit: LocalId,
+  },
+  BitSetRemove {
+    dst: LocalId,
+    bs: LocalId,
+    bit: LocalId,
+  },
+  BitSetContains {
+    dst: LocalId,
+    bs: LocalId,
+    bit: LocalId,
+  },
+  BitSetLen {
+    dst: LocalId,
+    bs: LocalId,
+  },
+
+  // ===== Perceus / FBIP Precise Reference Counting =====
+  RcInc {
+    ptr: LocalId,
+  },
+  RcDec {
+    ptr: LocalId,
+    kind: RcKind,
+  },
+  RcIsUnique {
+    dst: LocalId,
+    ptr: LocalId,
+  },
+
+  Call {
+    dst: Option<LocalId>,
+    func: FuncId,
+    args: Vec<LocalId>,
+  },
+
+  // ===== Phase 4: Algebraic Effect Dictionaries, Host I/O, Extern FFI, Contracts =====
+  /// Allocates an effect handler dictionary `[rc=1, n_ops, env_ptr, slot_0, ...]`.
+  EffectDictNew {
+    dst: LocalId,
+    env_ptr: Option<LocalId>,
+    op_funcs: Vec<FuncId>,
+  },
+  /// Indirect call to an effect operation via its handler dictionary.
+  EffectCall {
+    dst: Option<LocalId>,
+    dict: LocalId,
+    op_idx: u32,
+    args: Vec<LocalId>,
+    arg_tys: Vec<IrType>,
+    ret_ty: IrType,
+  },
+  /// Direct-style WASI / host I/O & Async hook call.
+  HostCall {
+    dst: Option<LocalId>,
+    op: HostOp,
+    args: Vec<LocalId>,
+    aux_enum_id: Option<EnumId>,
+    aux_struct_id: Option<StructId>,
+  },
+  /// `extern "C"` FFI call.
+  ExternCall {
+    dst: Option<LocalId>,
+    extern_idx: u32,
+    args: Vec<LocalId>,
+  },
+  /// Contract violation: writes diagnostic string to stderr via WASI `fd_write` and traps.
+  ContractTrap {
+    msg: StringId,
+  },
+
+  // ===== Phase 5: C ABI FFI Primitives & Multi-Threaded Structured Concurrency =====
+  FfiStrToCStr {
+    dst: LocalId,
+    s: LocalId,
+  },
+  FfiFreeCStr {
+    ptr: LocalId,
+  },
+  FfiVecDataPtr {
+    dst: LocalId,
+    vec: LocalId,
+  },
+  FfiOutPtr {
+    dst: LocalId,
+    elem_ty: IrType,
+  },
+  FfiReadOut {
+    dst: LocalId,
+    buf: LocalId,
+    elem_ty: IrType,
+  },
+  FfiManage {
+    dst: LocalId,
+    raw_ptr: LocalId,
+    free_extern_idx: u32,
+  },
+  FfiManagedRaw {
+    dst: LocalId,
+    managed: LocalId,
+  },
+  FfiPtrIsNull {
+    dst: LocalId,
+    ptr: LocalId,
+  },
+  AsyncOffloadCall {
+    dst: Option<LocalId>,
+    body_fn: FuncId,
+    env_ptr: Option<LocalId>,
+    ret_ty: IrType,
+  },
+  AsyncAllCall {
+    dst: LocalId,
+    fn_a: FuncId,
+    fn_b: FuncId,
+    ty_a: IrType,
+    ty_b: IrType,
+    tuple_sid: StructId,
+  },
+  AsyncRaceCall {
+    dst: Option<LocalId>,
+    fn_a: FuncId,
+    fn_b: FuncId,
+    ret_ty: IrType,
+  },
+  AsyncTimeoutCall {
+    dst: LocalId,
+    ms: LocalId,
+    body_fn: FuncId,
+    env_ptr: Option<LocalId>,
+    inner_ty: IrType,
+    opt_enum_id: EnumId,
+  },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum HostOp {
+  ConsolePrint,
+  ConsolePrintln,
+  ConsoleEprintln,
+  ConsoleReadLine,
+  FsReadToString,
+  FsRead,
+  FsWrite,
+  FsWriteString,
+  FsCopy,
+  FsRename,
+  FsRemoveFile,
+  FsExists,
+  FsCreateDir,
+  FsCreateDirAll,
+  FsRemoveDir,
+  FsRemoveDirAll,
+  FsReadDir,
+  ClockNowMs,
+  ClockMonotonicNs,
+  ClockSleepMs,
+  ShellRun,
+  SystemExit,
+  AsyncYield,
+}
+
+#[derive(Debug, Clone)]
+pub struct IrExternFn {
+  pub name: String,
+  pub params: Vec<IrType>,
+  pub ret_type: IrType,
+}
+
+#[derive(Debug, Clone)]
+pub enum Terminator {
+  Jump {
+    target: BlockId,
+  },
+  Branch {
+    cond: LocalId,
+    then_bb: BlockId,
+    else_bb: BlockId,
+  },
+  Switch {
+    scrutinee: LocalId,
+    scrutinee_ty: IrType,
+    cases: Vec<(i64, BlockId)>,
+    default: BlockId,
+  },
+  Return {
+    value: Option<LocalId>,
+  },
+  Trap {
+    reason: Option<String>,
+    loc: Option<SourceLocId>,
+  },
+}
+
+#[derive(Debug, Clone)]
+pub struct BasicBlock {
+  pub id: BlockId,
+  pub insts: Vec<IrInst>,
+  /// Parallel source location table indexed identically to `insts` (empty or `None` for synthetic instructions).
+  pub inst_locs: Vec<Option<SourceLocId>>,
+  pub term: Terminator,
+}
+
+impl BasicBlock {
+  pub fn inst_loc(&self, idx: usize) -> Option<SourceLocId> {
+    self.inst_locs.get(idx).copied().flatten()
+  }
+}
+
+#[derive(Debug, Clone)]
+pub struct IrFunction {
+  pub id: FuncId,
+  pub name: String,
+  pub params: Vec<(LocalId, IrType, Ownership)>,
+  pub ret_type: IrType,
+  /// Type of every local indexed by `LocalId.0` (parameters come first).
+  pub locals: Vec<IrType>,
+  pub blocks: Vec<BasicBlock>,
+}
+
+#[derive(Debug, Clone)]
+pub struct TraitDict {
+  pub id: DictId,
+  pub trait_name: String,
+  pub methods: Vec<FuncId>,
+}
+
+#[derive(Debug, Clone)]
+pub struct IrTest {
+  pub name: String,
+  pub func: FuncId,
+}
+
+#[derive(Debug, Clone)]
+pub struct IrModule {
+  pub module_name: Option<String>,
+  pub source_locs: Vec<SourceLoc>,
+  pub structs: Vec<StructLayout>,
+  pub enums: Vec<EnumLayout>,
+  pub inline_arrays: Vec<InlineArrayLayout>,
+  pub dicts: Vec<TraitDict>,
+  pub extern_fns: Vec<IrExternFn>,
+  pub strings: Vec<String>,
+  pub functions: Vec<IrFunction>,
+  pub entry_func: Option<FuncId>,
+  pub tests: Vec<IrTest>,
+}
+
+impl IrModule {
+  pub fn dump(&self) -> String {
+    let mut out = String::new();
+    for s in &self.structs {
+      let _ = writeln!(out, "struct #{} {} (size={}B) {{", s.id.0, s.name, s.total_size);
+      for f in &s.fields {
+        let _ = writeln!(out, "  +{} {}: {:?} ({}B)", f.offset, f.name, f.ty, f.size);
+      }
+      out.push_str("}\n");
+    }
+    for e in &self.enums {
+      let repr = if e.is_unit_only { "scalar-tag" } else { "heap-tagged" };
+      let _ = writeln!(out, "enum #{} {} ({repr}) {{", e.id.0, e.name);
+      for v in &e.variants {
+        let _ = writeln!(out, "  tag={} {} (size={}B)", v.tag, v.name, v.total_size);
+      }
+      out.push_str("}\n");
+    }
+    for a in &self.inline_arrays {
+      let _ = writeln!(
+        out,
+        "inline_array #{} [{:?}; {}] (stack_size={}B)",
+        a.id.0, a.elem_ty, a.len, a.total_size
+      );
+    }
+    for f in &self.functions {
+      let _ = writeln!(out, "fn #{} {}({:?}) -> {:?} {{", f.id.0, f.name, f.params, f.ret_type);
+      for bb in &f.blocks {
+        let _ = writeln!(out, "  bb{}:", bb.id.0);
+        for inst in &bb.insts {
+          let _ = writeln!(out, "    {inst:?}");
+        }
+        let _ = writeln!(out, "    term {:?}", bb.term);
+      }
+      out.push_str("}\n");
+    }
+    out
+  }
+}

@@ -2246,8 +2246,33 @@ impl<'a> Parser<'a> {
         })
       }
       TokenKind::LowerIdent(name) => {
+        if name == "convert" && *self.peek_kind(1) == TokenKind::LBracket {
+          self.advance();
+          self.expect(&TokenKind::LBracket)?;
+          let _target = self.parse_type_expr()?;
+          self.expect(&TokenKind::RBracket)?;
+          self.expect(&TokenKind::LParen)?;
+          if !self.at(&TokenKind::RParen) {
+            let _ = self.parse_expr()?;
+          }
+          let end = self.expect(&TokenKind::RParen)?.span;
+          let diag = self
+            .error(
+              E0109_FORBIDDEN_CONSTRUCT,
+              "`convert[T](expr)` has been removed in favor of explicit `bitcast[T](expr)` and `retag[T](expr)`",
+              cur.span.merge(end),
+            )
+            .with_expected("`bitcast[T](expr)` or `retag[T](expr)`")
+            .with_actual("`convert[T](...)`")
+            .with_hint(
+              "Use `bitcast[T](expr)` for same-bit-width primitive reinterpretation (e.g. `f32 <-> u32`, `i64 <-> u64`) or `retag[T](expr)` for zero-cost nominal/phantom type retagging.",
+            );
+          self.diagnostics.push(diag);
+          return Err(());
+        }
         let conv_kind = match name.as_str() {
-          "convert" => Some(ConvKind::Convert),
+          "bitcast" => Some(ConvKind::Bitcast),
+          "retag" => Some(ConvKind::Retag),
           "widen" => Some(ConvKind::Widen),
           "narrow" => Some(ConvKind::Narrow),
           _ => None,
@@ -2260,6 +2285,21 @@ impl<'a> Parser<'a> {
           let target = self.parse_type_expr()?;
           self.expect(&TokenKind::RBracket)?;
           self.expect(&TokenKind::LParen)?;
+          if self.at(&TokenKind::RParen) {
+            let end = self.advance().span;
+            // Zero-argument pipeline form: `x |> bitcast[u64]()` / `id |> retag[Id[Admin]]()`.
+            return Ok(Expr {
+              kind: ExprKind::Call {
+                callee: Box::new(Expr {
+                  kind: ExprKind::Var(name),
+                  span: cur.span,
+                }),
+                type_args: vec![target],
+                args: Vec::new(),
+              },
+              span: cur.span.merge(end),
+            });
+          }
           let inner = self.parse_expr()?;
           let end = self.expect(&TokenKind::RParen)?.span;
           return Ok(Expr {
@@ -2398,7 +2438,7 @@ impl<'a> Parser<'a> {
             .with_expected("anonymous tuple literal `(...)` in a typed context")
             .with_actual(format!("{name}(...)"))
             .with_hint(format!(
-              "Remove `{name}` and construct via bidirectional type inference, e.g. `let x: {name} = (...);` or `convert[{name}]((...))`."
+              "Remove `{name}` and construct via bidirectional type inference, e.g. `let x: {name} = (...);` or `retag[{name}]((...))`."
             ));
           self.diagnostics.push(diag);
           Err(())
