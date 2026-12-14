@@ -567,6 +567,14 @@ impl ModuleLowerer {
           None,
         ),
         self.make_host_op_fn(
+          "__gob_host_Console_eprint",
+          &[IrType::StringPtr],
+          IrType::Unit,
+          HostOp::ConsoleEprint,
+          None,
+          None,
+        ),
+        self.make_host_op_fn(
           "__gob_host_Console_eprintln",
           &[IrType::StringPtr],
           IrType::Unit,
@@ -5518,6 +5526,25 @@ impl<'m> FnBuilder<'m> {
         let to = self.lower_expr(&args[2]).expect("str replace to");
         Some(self.lower_string_replace(s, from, to))
       }
+      IntrinsicOp::StringSplitOnce => {
+        let s = self.lower_expr(&args[0]).expect("str split_once s");
+        let sep = self.lower_expr(&args[1]).expect("str split_once sep");
+        let opt_eid = extract_enum_id(ir_ty);
+        let pair_sid = self.module.intern_tuple_struct(&[IrType::StringPtr, IrType::StringPtr]);
+        Some(self.lower_string_split_once(s, sep, pair_sid, opt_eid))
+      }
+      IntrinsicOp::StringStripPrefix => {
+        let s = self.lower_expr(&args[0]).expect("str strip_prefix s");
+        let prefix = self.lower_expr(&args[1]).expect("str strip_prefix prefix");
+        let opt_eid = extract_enum_id(ir_ty);
+        Some(self.lower_string_strip_fix(s, prefix, false, opt_eid))
+      }
+      IntrinsicOp::StringStripSuffix => {
+        let s = self.lower_expr(&args[0]).expect("str strip_suffix s");
+        let suffix = self.lower_expr(&args[1]).expect("str strip_suffix suffix");
+        let opt_eid = extract_enum_id(ir_ty);
+        Some(self.lower_string_strip_fix(s, suffix, true, opt_eid))
+      }
       IntrinsicOp::StringParse => {
         let s = self.lower_expr(&args[0]).expect("str parse s");
         let target_ty = match res_ty {
@@ -6740,6 +6767,281 @@ impl<'m> FnBuilder<'m> {
 
     self.cur_bb = done_bb;
     self.emit(IrInst::Copy { dst: res, src: out });
+    self.terminate(Terminator::Jump { target: exit_bb });
+
+    self.cur_bb = exit_bb;
+    res
+  }
+
+  /// Copies valid UTF-8 byte range `s[start..end]` into an owned `String` (immortal `""` if empty).
+  #[inline(never)]
+  fn emit_slice_string_bytes(&mut self, s: LocalId, start: LocalId, end: LocalId) -> LocalId {
+    let sub_len = self.emit_bin(IrBinOp::Sub, IrType::I64, end, start, IrType::I64);
+    let out = self.new_local(IrType::StringPtr);
+    self.emit(IrInst::StringWithCapacity { dst: out, cap: sub_len });
+    let pos = self.new_local(IrType::I64);
+    self.emit(IrInst::Copy { dst: pos, src: start });
+    let sh32 = self.emit_c_i64(32);
+
+    let hdr_bb = self.new_block();
+    let body_bb = self.new_block();
+    let done_bb = self.new_block();
+    self.terminate(Terminator::Jump { target: hdr_bb });
+
+    self.cur_bb = hdr_bb;
+    let cond = self.emit_bin(IrBinOp::Lt, IrType::I64, pos, end, IrType::Bool);
+    self.terminate(Terminator::Branch {
+      cond,
+      then_bb: body_bb,
+      else_bb: done_bb,
+    });
+
+    self.cur_bb = body_bb;
+    let packed = self.new_local(IrType::I64);
+    self.emit(IrInst::StringDecodeChar { dst: packed, s, pos });
+    let step = self.emit_bin(IrBinOp::Lshr, IrType::I64, packed, sh32, IrType::I64);
+    let ch = self.new_local(IrType::U32);
+    self.emit(IrInst::IntCast {
+      dst: ch,
+      src: packed,
+      from_ty: IrType::I64,
+      to_ty: IrType::U32,
+    });
+    self.emit(IrInst::StringPushChar {
+      dst: out,
+      base: out,
+      ch,
+    });
+    let next_pos = self.emit_bin(IrBinOp::Add, IrType::I64, pos, step, IrType::I64);
+    self.emit(IrInst::Copy { dst: pos, src: next_pos });
+    self.terminate(Terminator::Jump { target: hdr_bb });
+
+    self.cur_bb = done_bb;
+    out
+  }
+
+  /// Lowers `String.strip_prefix` (`is_suffix == false`) and `String.strip_suffix` (`is_suffix == true`).
+  #[inline(never)]
+  fn lower_string_strip_fix(&mut self, s: LocalId, fix: LocalId, is_suffix: bool, opt_eid: EnumId) -> LocalId {
+    let slen = self.new_local(IrType::I64);
+    self.emit(IrInst::StringLen { dst: slen, s });
+    let flen = self.new_local(IrType::I64);
+    self.emit(IrInst::StringLen { dst: flen, s: fix });
+    let zero = self.emit_c_i64(0);
+    let one = self.emit_c_i64(1);
+    let res = self.new_local(IrType::EnumPtr(opt_eid));
+
+    let fits = self.emit_bin(IrBinOp::Le, IrType::I64, flen, slen, IrType::Bool);
+    let check_bb = self.new_block();
+    let cmp_hdr_bb = self.new_block();
+    let cmp_body_bb = self.new_block();
+    let cmp_step_bb = self.new_block();
+    let some_bb = self.new_block();
+    let none_bb = self.new_block();
+    let exit_bb = self.new_block();
+    self.terminate(Terminator::Branch {
+      cond: fits,
+      then_bb: check_bb,
+      else_bb: none_bb,
+    });
+
+    self.cur_bb = check_bb;
+    let cmp_base = if is_suffix {
+      self.emit_bin(IrBinOp::Sub, IrType::I64, slen, flen, IrType::I64)
+    } else {
+      zero
+    };
+    let k = self.emit_c_i64(0);
+    self.terminate(Terminator::Jump { target: cmp_hdr_bb });
+
+    self.cur_bb = cmp_hdr_bb;
+    let more = self.emit_bin(IrBinOp::Lt, IrType::I64, k, flen, IrType::Bool);
+    self.terminate(Terminator::Branch {
+      cond: more,
+      then_bb: cmp_body_bb,
+      else_bb: some_bb,
+    });
+
+    self.cur_bb = cmp_body_bb;
+    let sidx = self.emit_bin(IrBinOp::Add, IrType::I64, cmp_base, k, IrType::I64);
+    let bs = self.new_local(IrType::U8);
+    self.emit(IrInst::StringByteAt { dst: bs, s, index: sidx });
+    let bf = self.new_local(IrType::U8);
+    self.emit(IrInst::StringByteAt { dst: bf, s: fix, index: k });
+    let eq = self.emit_bin(IrBinOp::Eq, IrType::U8, bs, bf, IrType::Bool);
+    self.terminate(Terminator::Branch {
+      cond: eq,
+      then_bb: cmp_step_bb,
+      else_bb: none_bb,
+    });
+
+    self.cur_bb = cmp_step_bb;
+    let k1 = self.emit_bin(IrBinOp::Add, IrType::I64, k, one, IrType::I64);
+    self.emit(IrInst::Copy { dst: k, src: k1 });
+    self.terminate(Terminator::Jump { target: cmp_hdr_bb });
+
+    self.cur_bb = some_bb;
+    let (slice_start, slice_end) = if is_suffix { (zero, cmp_base) } else { (flen, slen) };
+    let rem = self.emit_slice_string_bytes(s, slice_start, slice_end);
+    self.emit(IrInst::EnumNew {
+      dst: res,
+      enum_id: opt_eid,
+      tag: OPTION_TAG_SOME,
+      payloads: vec![rem],
+    });
+    self.terminate(Terminator::Jump { target: exit_bb });
+
+    self.cur_bb = none_bb;
+    self.emit(IrInst::EnumNew {
+      dst: res,
+      enum_id: opt_eid,
+      tag: OPTION_TAG_NONE,
+      payloads: vec![],
+    });
+    self.terminate(Terminator::Jump { target: exit_bb });
+
+    self.cur_bb = exit_bb;
+    res
+  }
+
+  /// Lowers `String.split_once(s, sep) -> Option[(String, String)]`.
+  /// Empty `sep == ""` returns `Option.Some(("", s))`.
+  #[inline(never)]
+  fn lower_string_split_once(&mut self, s: LocalId, sep: LocalId, pair_sid: StructId, opt_eid: EnumId) -> LocalId {
+    let slen = self.new_local(IrType::I64);
+    self.emit(IrInst::StringLen { dst: slen, s });
+    let seplen = self.new_local(IrType::I64);
+    self.emit(IrInst::StringLen { dst: seplen, s: sep });
+    let zero = self.emit_c_i64(0);
+    let one = self.emit_c_i64(1);
+    let res = self.new_local(IrType::EnumPtr(opt_eid));
+
+    let empty_sep = self.emit_bin(IrBinOp::Eq, IrType::I64, seplen, zero, IrType::Bool);
+    let empty_sep_bb = self.new_block();
+    let check_fit_bb = self.new_block();
+    let search_init_bb = self.new_block();
+    let outer_hdr_bb = self.new_block();
+    let inner_init_bb = self.new_block();
+    let inner_hdr_bb = self.new_block();
+    let inner_body_bb = self.new_block();
+    let inner_step_bb = self.new_block();
+    let outer_step_bb = self.new_block();
+    let found_bb = self.new_block();
+    let none_bb = self.new_block();
+    let exit_bb = self.new_block();
+
+    self.terminate(Terminator::Branch {
+      cond: empty_sep,
+      then_bb: empty_sep_bb,
+      else_bb: check_fit_bb,
+    });
+
+    // sep == "" -> Option.Some(("", s))
+    self.cur_bb = empty_sep_bb;
+    let empty_sid = self.module.intern_string("");
+    let before_empty = self.new_local(IrType::StringPtr);
+    self.emit(IrInst::ConstStr {
+      dst: before_empty,
+      str_id: empty_sid,
+    });
+    let after_full = self.new_local(IrType::StringPtr);
+    self.emit(IrInst::Copy { dst: after_full, src: s });
+    let pair0 = self.new_local(IrType::StructPtr(pair_sid));
+    self.emit(IrInst::StructNew {
+      dst: pair0,
+      struct_id: pair_sid,
+      fields: vec![before_empty, after_full],
+    });
+    self.emit(IrInst::EnumNew {
+      dst: res,
+      enum_id: opt_eid,
+      tag: OPTION_TAG_SOME,
+      payloads: vec![pair0],
+    });
+    self.terminate(Terminator::Jump { target: exit_bb });
+
+    self.cur_bb = check_fit_bb;
+    let fits = self.emit_bin(IrBinOp::Le, IrType::I64, seplen, slen, IrType::Bool);
+    self.terminate(Terminator::Branch {
+      cond: fits,
+      then_bb: search_init_bb,
+      else_bb: none_bb,
+    });
+
+    self.cur_bb = search_init_bb;
+    let max_pos = self.emit_bin(IrBinOp::Sub, IrType::I64, slen, seplen, IrType::I64);
+    let pos = self.emit_c_i64(0);
+    let k = self.emit_c_i64(0);
+    self.terminate(Terminator::Jump { target: outer_hdr_bb });
+
+    self.cur_bb = outer_hdr_bb;
+    let outer_ok = self.emit_bin(IrBinOp::Le, IrType::I64, pos, max_pos, IrType::Bool);
+    self.terminate(Terminator::Branch {
+      cond: outer_ok,
+      then_bb: inner_init_bb,
+      else_bb: none_bb,
+    });
+
+    self.cur_bb = inner_init_bb;
+    self.emit(IrInst::Copy { dst: k, src: zero });
+    self.terminate(Terminator::Jump { target: inner_hdr_bb });
+
+    self.cur_bb = inner_hdr_bb;
+    let inner_ok = self.emit_bin(IrBinOp::Lt, IrType::I64, k, seplen, IrType::Bool);
+    self.terminate(Terminator::Branch {
+      cond: inner_ok,
+      then_bb: inner_body_bb,
+      else_bb: found_bb,
+    });
+
+    self.cur_bb = inner_body_bb;
+    let sidx = self.emit_bin(IrBinOp::Add, IrType::I64, pos, k, IrType::I64);
+    let bs = self.new_local(IrType::U8);
+    self.emit(IrInst::StringByteAt { dst: bs, s, index: sidx });
+    let bp = self.new_local(IrType::U8);
+    self.emit(IrInst::StringByteAt { dst: bp, s: sep, index: k });
+    let eq = self.emit_bin(IrBinOp::Eq, IrType::U8, bs, bp, IrType::Bool);
+    self.terminate(Terminator::Branch {
+      cond: eq,
+      then_bb: inner_step_bb,
+      else_bb: outer_step_bb,
+    });
+
+    self.cur_bb = inner_step_bb;
+    let k1 = self.emit_bin(IrBinOp::Add, IrType::I64, k, one, IrType::I64);
+    self.emit(IrInst::Copy { dst: k, src: k1 });
+    self.terminate(Terminator::Jump { target: inner_hdr_bb });
+
+    self.cur_bb = outer_step_bb;
+    let pos1 = self.emit_bin(IrBinOp::Add, IrType::I64, pos, one, IrType::I64);
+    self.emit(IrInst::Copy { dst: pos, src: pos1 });
+    self.terminate(Terminator::Jump { target: outer_hdr_bb });
+
+    self.cur_bb = found_bb;
+    let before = self.emit_slice_string_bytes(s, zero, pos);
+    let after_start = self.emit_bin(IrBinOp::Add, IrType::I64, pos, seplen, IrType::I64);
+    let after = self.emit_slice_string_bytes(s, after_start, slen);
+    let pair = self.new_local(IrType::StructPtr(pair_sid));
+    self.emit(IrInst::StructNew {
+      dst: pair,
+      struct_id: pair_sid,
+      fields: vec![before, after],
+    });
+    self.emit(IrInst::EnumNew {
+      dst: res,
+      enum_id: opt_eid,
+      tag: OPTION_TAG_SOME,
+      payloads: vec![pair],
+    });
+    self.terminate(Terminator::Jump { target: exit_bb });
+
+    self.cur_bb = none_bb;
+    self.emit(IrInst::EnumNew {
+      dst: res,
+      enum_id: opt_eid,
+      tag: OPTION_TAG_NONE,
+      payloads: vec![],
+    });
     self.terminate(Terminator::Jump { target: exit_bb });
 
     self.cur_bb = exit_bb;

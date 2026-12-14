@@ -1,0 +1,332 @@
+//! Unit and end-to-end tests for Task 14:
+//! - `stdlib/string.gob`: `split_once`, `strip_prefix`, `strip_suffix`, pure-`.gob` `join`
+//! - `stdlib/io.gob`: minimal stdio (`print`, `println`, `eprint`, `eprintln` with `with(Io)`)
+//!
+//! Covers `--target wasi` and `--target native` parity, separate `stdout`/`stderr` stream capture,
+//! unhandled-effect diagnostics without `with(Io)`, UTF-8 edge cases, ADL pipelines, and native
+//! zero-leak verification (`gob_get_live_allocs() == 0`).
+
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use gobln_syntax::diagnostic::E0201_EFFECT_MISMATCH;
+
+static TMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
+static GOB_BIN: OnceLock<PathBuf> = OnceLock::new();
+
+fn fresh_temp_dir(tag: &str) -> PathBuf {
+  let id = TMP_COUNTER.fetch_add(1, Ordering::SeqCst);
+  let dir = std::env::temp_dir().join(format!("gobln_task14_{tag}_{}_{id}", std::process::id()));
+  let _ = fs::remove_dir_all(&dir);
+  fs::create_dir_all(&dir).expect("create temp dir");
+  dir
+}
+
+fn gob_binary() -> &'static PathBuf {
+  GOB_BIN.get_or_init(|| {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let rt_status = Command::new("cargo")
+      .args(["build", "--offline", "-p", "gobln-runtime"])
+      .current_dir(&manifest_dir)
+      .status()
+      .expect("failed to build gobln-runtime");
+    assert!(rt_status.success(), "cargo build -p gobln-runtime failed");
+
+    let cli_status = Command::new("cargo")
+      .args(["build", "--offline", "-p", "gobln-cli", "--bin", "gob"])
+      .current_dir(&manifest_dir)
+      .status()
+      .expect("failed to build gob binary");
+    assert!(cli_status.success(), "cargo build --bin gob failed");
+
+    manifest_dir.join("target/debug/gob")
+  })
+}
+
+fn run_both_targets_streams(tag: &str, source: &str, expected_stdout: &str, expected_stderr: &str) {
+  let gob = gob_binary();
+  let dir = fresh_temp_dir(tag);
+  let path = dir.join(format!("{tag}.gob"));
+  fs::write(&path, source).expect("write source");
+  for target in ["wasi", "native"] {
+    let out = Command::new(gob)
+      .args(["run", "--no-cache", "--target", target, path.to_str().unwrap()])
+      .output()
+      .unwrap_or_else(|e| panic!("gob run --target {target} failed to launch: {e}"));
+    assert!(
+      out.status.success(),
+      "gob run --target {target} failed:\nstdout={}\nstderr={}",
+      String::from_utf8_lossy(&out.stdout),
+      String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+      String::from_utf8_lossy(&out.stdout),
+      expected_stdout,
+      "stdout mismatch on target {target}"
+    );
+    assert_eq!(
+      String::from_utf8_lossy(&out.stderr),
+      expected_stderr,
+      "stderr mismatch on target {target}"
+    );
+  }
+  let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn e2e_string_split_once_strip_and_join_wasi_and_native() {
+  let src = r#"
+use std.testing.{assert, assert_eq};
+
+fn main() with(Io) {
+  // 1. split_once: multiple separators, start/end, absent, empty sep, UTF-8, ADL
+  assert_eq("--env=FOO=BAR" |> split_once("="), Option.Some(("--env", "FOO=BAR")));
+  assert_eq("=value" |> split_once("="), Option.Some(("", "value")));
+  assert_eq("key=" |> split_once("="), Option.Some(("key", "")));
+  assert_eq("no_sep" |> split_once("="), Option.None);
+  assert_eq("abc" |> split_once(""), Option.Some(("", "abc")));
+  assert_eq("" |> split_once(""), Option.Some(("", "")));
+  assert_eq("" |> split_once("="), Option.None);
+  assert_eq("キー=値=余" |> split_once("="), Option.Some(("キー", "値=余")));
+  assert_eq("a::b::c" |> split_once("::"), Option.Some(("a", "b::c")));
+
+  // 2. strip_prefix & strip_suffix: match, non-match, empty, full match, UTF-8, ADL
+  assert_eq("--output" |> strip_prefix("--"), Option.Some("output"));
+  assert_eq("-o" |> strip_prefix("--"), Option.None);
+  assert_eq("abc" |> strip_prefix(""), Option.Some("abc"));
+  assert_eq("exact" |> strip_prefix("exact"), Option.Some(""));
+  assert_eq("short" |> strip_prefix("longer_prefix"), Option.None);
+  assert_eq("日本語.gob" |> strip_prefix("日本"), Option.Some("語.gob"));
+
+  assert_eq("日本語.gob" |> strip_suffix(".gob"), Option.Some("日本語"));
+  assert_eq("main.rs" |> strip_suffix(".gob"), Option.None);
+  assert_eq("abc" |> strip_suffix(""), Option.Some("abc"));
+  assert_eq("exact" |> strip_suffix("exact"), Option.Some(""));
+  assert_eq("short" |> strip_suffix("longer_suffix"), Option.None);
+
+  // Chained CLI-style parsing via ADL
+  let flag = "--target=wasi"
+  |> strip_prefix("--")
+  |> and_then(|rest| rest |> split_once("="));
+  match flag {
+    Option.Some((k, v)) -> {
+      assert_eq(k, "target");
+      assert_eq(v, "wasi");
+    },
+    Option.None -> assert(false),
+  };
+
+  // 3. join (pure .gob, String.join and Vec[String] ADL)
+  let empty: Vec[String] = [];
+  assert_eq(empty |> join(","), "");
+  let single: Vec[String] = ["only"];
+  assert_eq(single |> join(", "), "only");
+  let parts: Vec[String] = ["a", "b", "c"];
+  assert_eq(String.join(parts, ", "), "a, b, c");
+  assert_eq(parts |> join(""), "abc");
+  assert_eq(parts |> join("・"), "a・b・c");
+
+  Io.println("string_cli_ok");
+}
+"#;
+  run_both_targets_streams("string_cli", src, "string_cli_ok\n", "");
+}
+
+#[test]
+fn e2e_std_io_stdout_stderr_separation_wasi_and_native() {
+  let src = r#"
+use std.io.{print, println, eprint, eprintln};
+
+fn main() with(Io) {
+  Io.print("out1:");
+  print("out2");
+  Io.println("!");
+  println("line2");
+
+  Io.eprint("err1:");
+  eprint("err2");
+  Io.eprintln("!");
+  eprintln("eline2");
+}
+"#;
+  run_both_targets_streams(
+    "io_streams",
+    src,
+    "out1:out2!\nline2\n",
+    "err1:err2!\neline2\n",
+  );
+}
+
+#[test]
+fn typeck_rejects_std_io_without_with_io_effect() {
+  let cases = [
+    r#"
+fn pure_print() {
+  Io.print("nope");
+}
+"#,
+    r#"
+fn pure_println() {
+  Io.println("nope");
+}
+"#,
+    r#"
+fn pure_eprint() {
+  Io.eprint("nope");
+}
+"#,
+    r#"
+fn pure_eprintln() {
+  Io.eprintln("nope");
+}
+"#,
+    r#"
+use std.io.println;
+fn pure_imported() {
+  println("nope");
+}
+"#,
+  ];
+
+  for (idx, src) in cases.iter().enumerate() {
+    let ast = gobln_syntax::parse_source("io_err.gob", src).expect("parse ok");
+    let errs = gobln_typeck::check_program("io_err.gob", src, &ast).expect_err("must reject unhandled Io");
+    assert!(
+      errs.iter().any(|d| d.error_code == E0201_EFFECT_MISMATCH),
+      "case {idx} expected E0201_EFFECT_MISMATCH, got: {errs:?}"
+    );
+  }
+}
+
+#[test]
+fn e2e_native_zero_rc_leaks_and_stdlib_conventions() {
+  // 1. Verify stdlib/string.gob and stdlib/io.gob have no `pub` keyword and no `__*` functions.
+  let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+  for rel in ["stdlib/string.gob", "stdlib/io.gob"] {
+    let text = fs::read_to_string(root.join(rel)).expect("read stdlib file");
+    for line in text.lines() {
+      let trimmed = line.trim();
+      if trimmed.starts_with("//") {
+        continue;
+      }
+      assert!(!trimmed.starts_with("pub "), "{rel} must not use `pub`: `{trimmed}`");
+      assert!(
+        !trimmed.contains("fn __"),
+        "{rel} must not declare `__*` internal functions: `{trimmed}`"
+      );
+    }
+  }
+
+  // 2. Native zero-leak check: dynamic strings across split_once, strip_prefix, strip_suffix, join, and Io.
+  let src = r#"
+use std.testing.{assert, assert_eq};
+
+extern "C" {
+  fn gob_get_live_allocs() -> i64;
+}
+
+fn work_pure() {
+  let dyn_arg = String.append("--env=", "FOO=BAR");
+  match dyn_arg |> strip_prefix("--") {
+    Option.Some(rest) -> match rest |> split_once("=") {
+      Option.Some((k, v)) -> {
+        assert_eq(k, "env");
+        assert_eq(v, "FOO=BAR");
+      },
+      Option.None -> assert(false),
+    },
+    Option.None -> assert(false),
+  };
+
+  let empty_split_in = String.append("hello", "_world");
+  match empty_split_in |> split_once("") {
+    Option.Some((a, b)) -> {
+      assert_eq(a, "");
+      assert_eq(b, "hello_world");
+    },
+    Option.None -> assert(false),
+  };
+
+  let miss = String.append("no_match", "_here");
+  match miss |> split_once("=") {
+    Option.None -> (),
+    Option.Some(_) -> assert(false),
+  };
+
+  let fname = String.append("日本語", ".gob");
+  match fname |> strip_suffix(".gob") {
+    Option.Some(stem) -> assert_eq(stem, "日本語"),
+    Option.None -> assert(false),
+  };
+
+  let parts: Vec[String] = [
+    String.append("one", "1"),
+    String.append("two", "2"),
+    String.append("three", "3")
+  ];
+  let sep = String.append("-", "-");
+  let joined = parts |> join(sep);
+  assert_eq(joined, "one1--two2--three3");
+}
+
+fn main() with(Ffi) {
+  work_pure();
+  assert_eq(gob_get_live_allocs(), 0);
+}
+"#;
+  let gob = gob_binary();
+  let dir = fresh_temp_dir("leaks");
+  let path = dir.join("leaks.gob");
+  fs::write(&path, src).expect("write");
+  let out = Command::new(gob)
+    .args(["run", "--no-cache", "--target", "native", path.to_str().unwrap()])
+    .output()
+    .expect("run native leaks");
+  assert!(
+    out.status.success(),
+    "native leak test failed:\nstdout={}\nstderr={}",
+    String::from_utf8_lossy(&out.stdout),
+    String::from_utf8_lossy(&out.stderr)
+  );
+
+  // Also verify Io.print / println / eprint / eprintln drop dynamic String arguments with 0 delta leaks.
+  let io_leak_src = r#"
+use std.testing.assert_eq;
+
+extern "C" {
+  fn gob_get_live_allocs() -> i64;
+}
+
+fn emit_dynamic() with(Io) {
+  Io.print(String.append("a", "b"));
+  Io.println(String.append("c", "d"));
+  Io.eprint(String.append("e", "f"));
+  Io.eprintln(String.append("g", "h"));
+}
+
+fn main() with(Io, Ffi) {
+  let before = gob_get_live_allocs();
+  emit_dynamic();
+  let after = gob_get_live_allocs();
+  assert_eq(after - before, 0);
+}
+"#;
+  let io_path = dir.join("io_leaks.gob");
+  fs::write(&io_path, io_leak_src).expect("write");
+  let io_out = Command::new(gob)
+    .args(["run", "--no-cache", "--target", "native", io_path.to_str().unwrap()])
+    .output()
+    .expect("run io leaks");
+  assert!(
+    io_out.status.success(),
+    "native io leak test failed:\nstdout={}\nstderr={}",
+    String::from_utf8_lossy(&io_out.stdout),
+    String::from_utf8_lossy(&io_out.stderr)
+  );
+  assert_eq!(String::from_utf8_lossy(&io_out.stdout), "abcd\n");
+  assert_eq!(String::from_utf8_lossy(&io_out.stderr), "efgh\n");
+  let _ = fs::remove_dir_all(&dir);
+}

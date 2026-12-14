@@ -22,6 +22,8 @@ effect Console {
   fn print(msg: String);
   /// Writes `msg` to standard output followed by a newline.
   fn println(msg: String);
+  /// Writes `msg` to standard error without a trailing newline.
+  fn eprint(msg: String);
   /// Writes `msg` to standard error followed by a newline.
   fn eprintln(msg: String);
   /// Reads one line from standard input.
@@ -70,3 +72,45 @@ effect Clock {
 
 /// Standard composed I/O effect combining `Console` and `Fs`.
 effect Io = Console + Fs;
+
+/// Writes `s` to standard output without a trailing newline.
+///
+/// # Examples
+/// ```gobln
+/// fn main() with(Io) {
+///   Io.print("hello ");
+///   Io.println("world");
+/// }
+/// ```
+builtin fn print(s: String) with(Io);
+
+/// Writes `s` followed by a newline to standard output.
+///
+/// # Examples
+/// ```gobln
+/// fn main() with(Io) {
+///   Io.println("hello");
+/// }
+/// ```
+builtin fn println(s: String) with(Io);
+
+/// Writes `s` to standard error without a trailing newline.
+///
+/// # Examples
+/// ```gobln
+/// fn main() with(Io) {
+///   Io.eprint("warning: ");
+///   Io.eprintln("check input");
+/// }
+/// ```
+builtin fn eprint(s: String) with(Io);
+
+/// Writes `s` followed by a newline to standard error.
+///
+/// # Examples
+/// ```gobln
+/// fn main() with(Io) {
+///   Io.eprintln("error: invalid input");
+/// }
+/// ```
+builtin fn eprintln(s: String) with(Io);

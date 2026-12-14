@@ -69,10 +69,10 @@ Concise reference for writing valid `.gob` code.
 - Declare effects in parentheses: `fn load(p: String) -> String with(Fs, Failed[IoError])`.
 - Pure functions MUST omit `with(...)` (empty `with()` is a syntax error).
 - Compose reusable effect aliases with `+`:
-  - Prelude defines `pub effect Io = Console + Fs;`.
+  - Prelude defines `effect Io = Console + Fs;`.
   - User-defined: `effect AppEffects = Console + Failed[ParseErr];` (aliases flatten recursively into primitive sets; `with(Io)` and `with(Console, Fs)` are mutually interchangeable).
 - Standard I/O & process effects:
-  - `Console` operations are always qualified (`Console.println`, `Console.print`, `Console.eprintln`, `Console.read_line`; unqualified `println` is not in prelude).
+  - `Console` operations are qualified (`Console.println`, `Console.print`, `Console.eprint`, `Console.eprintln`, `Console.read_line`); minimal stdio builtins `Io.print`, `Io.println`, `Io.eprint`, and `Io.eprintln` (`with(Io)`) are available via `Io.*` or selective `use std.io.{print, println, eprint, eprintln};` (unqualified `println` is not in prelude).
   - `Shell.run(program: String, args: Vec[String]) -> CmdOutput` returns `(code: i32, stdout: String, stderr: String)`.
   - Opt-in `std.sys` (`use std.sys.Sys;` or `use std.sys.{Sys, args, env, exit, cwd, os, arch};`) provides `Sys.args() -> Vec[String] with(Sys)`, `Sys.env(key: String) -> Option[String] with(Sys)`, `Sys.exit(code: i32) -> ! with(Sys)`, `Sys.cwd() -> String with(Sys, Failed[Error])`, plus pure target queries `Sys.os() -> String` and `Sys.arch() -> String`.
 - Two-tier error model & postfix `?` (`Result[T, E]` -> `T with(Failed[E])`, same precedence as `()`, `.x`, `[i]`):
@@ -98,7 +98,7 @@ Concise reference for writing valid `.gob` code.
 - String operations, parsing & FBIP construction (`std.string`, available via `String.*` and Controlled First-Argument ADL):
   - There is no `StringBuilder`; use `String.with_capacity`, `String.append`, `String.push_char`, and `String.join` for $O(N)$ in-place FBIP growth (`with_capacity(0usize)` performs zero heap allocation; shared/static strings CoW safely).
   - Strict parsing: `String.parse[T: Parse](s)` (`i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `usize`, `f32`, `f64`, `bool`, `BigInt`) and `String.parse_radix[T: ParseRadix](s, radix: u32)` (`i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `usize`, `BigInt`; radix `2u32..=36u32`) return `Result[T, ParseError]` (`Empty`, `InvalidDigit`, `Overflow`, `InvalidRadix`, `InvalidUtf8`) without trimming whitespace. Promote into `with(Failed[Error])` via `s |> trim() |> parse[i64]() |> map_err(to_error) |> or_fail()`.
-  - UTF-8 conversions & combinators: `from_bytes` (strict UTF-8 -> `Result[String, ParseError]`), `from_chars`, `bytes`, `chars`, `lines` (`\n` and `\r\n`, omitting trailing empty line), `split(s, sep)` (traps if `sep == ""`), `split_whitespace`, `trim`, `trim_start`, `trim_end`, `contains`, `starts_with`, `ends_with`, and `replace` (`from == ""` returns `s` unchanged).
+  - UTF-8 conversions & combinators: `from_bytes` (strict UTF-8 -> `Result[String, ParseError]`), `from_chars`, `bytes`, `chars`, `lines` (`\n` and `\r\n`, omitting trailing empty line), `split(s, sep)` (traps if `sep == ""`), `split_once(s, sep)` (`-> Option[(String, String)]`; `sep == ""` returns `Option.Some(("", s))`), `split_whitespace`, `strip_prefix(s, prefix)` / `strip_suffix(s, suffix)` (`-> Option[String]`), `trim`, `trim_start`, `trim_end`, `contains`, `starts_with`, `ends_with`, `replace` (`from == ""` returns `s` unchanged), and `join(parts: Vec[String], sep: String)` (pre-sized FBIP join, also via `parts |> join(sep)`).
 
 ## 6. Ranges, Traversals, Contracts & Static Termination
 

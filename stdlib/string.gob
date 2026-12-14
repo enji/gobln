@@ -134,6 +134,35 @@ builtin fn ends_with(s: String, suffix: String) -> bool;
 /// ```
 builtin fn replace(s: String, from: String, to: String) -> String;
 
+/// Splits `s` on the first occurrence of `sep` into `(before, after)`.
+///
+/// If `sep == ""`, returns `Option.Some(("", s))`. Returns `Option.None` if `sep` is absent.
+///
+/// # Examples
+/// ```gobln
+/// assert_eq("--env=FOO=BAR" |> split_once("="), Option.Some(("--env", "FOO=BAR")));
+/// assert_eq("abc" |> split_once(":"), Option.None);
+/// ```
+builtin fn split_once(s: String, sep: String) -> Option[(String, String)];
+
+/// Strips a leading `prefix` from `s`, returning `Option.None` if absent.
+///
+/// # Examples
+/// ```gobln
+/// assert_eq("--flag" |> strip_prefix("--"), Option.Some("flag"));
+/// assert_eq("flag" |> strip_prefix("--"), Option.None);
+/// ```
+builtin fn strip_prefix(s: String, prefix: String) -> Option[String];
+
+/// Strips a trailing `suffix` from `s`, returning `Option.None` if absent.
+///
+/// # Examples
+/// ```gobln
+/// assert_eq("main.gob" |> strip_suffix(".gob"), Option.Some("main"));
+/// assert_eq("main.rs" |> strip_suffix(".gob"), Option.None);
+/// ```
+builtin fn strip_suffix(s: String, suffix: String) -> Option[String];
+
 fn _is_whitespace(c: char) -> bool {
   if c == ' ' {
     true
@@ -362,20 +391,39 @@ fn string_is_empty(s: String) -> bool {
   is_empty(s)
 }
 
+/// Joins `parts` with `sep` into a single `String` using pre-sized FBIP appends.
+///
+/// # FBIP
+/// Pre-computes exact byte capacity via `String.with_capacity` so `String.append` runs in-place when `rc == 1`.
+///
+/// # Examples
+/// ```gobln
+/// let parts: Vec[String] = ["a", "b", "c"];
+/// assert_eq(String.join(parts, ", "), "a, b, c");
+/// ```
+fn join(parts: Vec[String], sep: String) -> String {
+  let n = Vec.len(parts);
+  if n == 0usize {
+    ""
+  } else {
+    let total_elems = fold(parts, 0usize, |acc, p| acc + len(p));
+    let total_cap = total_elems + len(sep) * (n - 1usize);
+    let init = String.with_capacity(total_cap);
+    (0usize..n) |> fold(init, |buf, i| {
+      if i == 0usize {
+        String.append(buf, parts[i])
+      } else {
+        let buf1 = String.append(buf, sep);
+        String.append(buf1, parts[i])
+      }
+    })
+  }
+}
+
 /// Joins a `Vec[String]` using FBIP in-place `String.append`.
 ///
 /// # FBIP
 /// Reuses the accumulator string buffer in-place when uniquely owned (`rc == 1`).
 fn string_join(xs: Vec[String], sep: String) -> String {
-  let acc = String.with_capacity(32);
-  let res = fold(xs, (acc, true), |(buf, first), part| {
-    let buf2 = if first {
-      String.append(buf, part)
-    } else {
-      let buf1 = String.append(buf, sep);
-      String.append(buf1, part)
-    };
-    (buf2, false)
-  });
-  res.0
+  join(xs, sep)
 }

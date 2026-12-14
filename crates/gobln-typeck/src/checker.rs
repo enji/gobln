@@ -81,6 +81,7 @@ pub(crate) struct TypeChecker<'a> {
   /// String `builtin fn` names selectively imported into unqualified lexical scope from `std.string`.
   pub(crate) string_imported: HashSet<String>,
   pub(crate) bigint_imported: HashSet<String>,
+  pub(crate) io_imported: HashSet<String>,
   /// Cached `EnumId` of prelude `enum Ordering { Less, Equal, Greater }`.
   pub(crate) ordering_enum_id: Option<EnumId>,
   /// Type aliases introduced via `use std.collections.Map as Dict;`.
@@ -175,6 +176,7 @@ impl<'a> TypeChecker<'a> {
       math_imported: HashSet::new(),
       string_imported: HashSet::new(),
       bigint_imported: HashSet::new(),
+      io_imported: HashSet::new(),
       ordering_enum_id: None,
       type_aliases: HashMap::new(),
       traits: Vec::new(),
@@ -428,6 +430,8 @@ impl<'a> TypeChecker<'a> {
                 self.string_imported.insert(sym.clone());
               } else if mod_path == "std.bigint" && std_mod.exported_builtins.contains(&sym.as_str()) {
                 self.bigint_imported.insert(sym.clone());
+              } else if mod_path == "std.io" && matches!(sym.as_str(), "print" | "println" | "eprint" | "eprintln") {
+                self.io_imported.insert(sym.clone());
               }
             }
             let sel: HashSet<&str> = items.iter().map(String::as_str).collect();
@@ -514,6 +518,8 @@ impl<'a> TypeChecker<'a> {
                 self.string_imported.insert(target.clone());
               } else if mod_path == "std.bigint" && std_mod.exported_builtins.contains(&target.as_str()) {
                 self.bigint_imported.insert(target.clone());
+              } else if mod_path == "std.io" && matches!(target.as_str(), "print" | "println" | "eprint" | "eprintln") {
+                self.io_imported.insert(target.clone());
               }
               if let Some(al) = alias {
                 self.type_aliases.insert(al.clone(), target.clone());
@@ -6496,24 +6502,6 @@ impl<'a> TypeChecker<'a> {
           span,
         })
       }
-      "join" => {
-        if !self.check_arity(name, args, 2, span) {
-          return Some(self.err_expr(span));
-        }
-        let v_exp = Ty::Vec(Box::new(Ty::String));
-        let xs = self.check_expr(&args[0], Some(&v_exp));
-        let sep = self.check_expr(&args[1], Some(&Ty::String));
-        self.expect_ty_match(&v_exp, &xs.ty, xs.span, "`String.join` list");
-        self.expect_ty_match(&Ty::String, &sep.ty, sep.span, "`String.join` separator");
-        Some(TypedExpr {
-          kind: TypedExprKind::IntrinsicCall {
-            op: IntrinsicOp::StringJoin,
-            args: vec![xs, sep],
-          },
-          ty: Ty::String,
-          span,
-        })
-      }
       "bytes" => {
         if !self.check_arity(name, args, 1, span) {
           return Some(self.err_expr(span));
@@ -6608,6 +6596,42 @@ impl<'a> TypeChecker<'a> {
             args: vec![s, from, to],
           },
           ty: Ty::String,
+          span,
+        })
+      }
+      "split_once" => {
+        if !self.check_arity(name, args, 2, span) {
+          return Some(self.err_expr(span));
+        }
+        let s = self.check_expr(&args[0], Some(&Ty::String));
+        let sep = self.check_expr(&args[1], Some(&Ty::String));
+        self.expect_ty_match(&Ty::String, &s.ty, s.span, "`String.split_once` source");
+        self.expect_ty_match(&Ty::String, &sep.ty, sep.span, "`String.split_once` separator");
+        Some(TypedExpr {
+          kind: TypedExprKind::IntrinsicCall {
+            op: IntrinsicOp::StringSplitOnce,
+            args: vec![s, sep],
+          },
+          ty: Ty::Option(Box::new(Ty::Tuple(vec![Ty::String, Ty::String]))),
+          span,
+        })
+      }
+      "strip_prefix" | "strip_suffix" => {
+        if !self.check_arity(name, args, 2, span) {
+          return Some(self.err_expr(span));
+        }
+        let s = self.check_expr(&args[0], Some(&Ty::String));
+        let fix = self.check_expr(&args[1], Some(&Ty::String));
+        self.expect_ty_match(&Ty::String, &s.ty, s.span, &format!("`String.{bare}` source"));
+        self.expect_ty_match(&Ty::String, &fix.ty, fix.span, &format!("`String.{bare}` pattern"));
+        let op = if bare == "strip_prefix" {
+          IntrinsicOp::StringStripPrefix
+        } else {
+          IntrinsicOp::StringStripSuffix
+        };
+        Some(TypedExpr {
+          kind: TypedExprKind::IntrinsicCall { op, args: vec![s, fix] },
+          ty: Ty::Option(Box::new(Ty::String)),
           span,
         })
       }
@@ -6838,6 +6862,52 @@ impl<'a> TypeChecker<'a> {
     }
   }
 
+  /// Dispatches `std.io` / `Io.{print, println, eprint, eprintln}` builtins via the `Console`
+  /// effect (satisfied by `with(Io)` since `effect Io = Console + Fs;`).
+  #[inline(never)]
+  fn try_check_io_intrinsic(&mut self, name: &str, args: &[Expr], span: Span) -> Option<TypedExpr> {
+    let bare = if let Some(rest) = name
+      .strip_prefix("Io.")
+      .or_else(|| name.strip_prefix("std.io."))
+      .or_else(|| name.strip_prefix("io."))
+    {
+      rest
+    } else if !name.contains('.') && self.io_imported.contains(name) {
+      name
+    } else {
+      return None;
+    };
+
+    if !matches!(bare, "print" | "println" | "eprint" | "eprintln") {
+      return None;
+    }
+    if !self.check_arity(name, args, 1, span) {
+      return Some(self.err_expr(span));
+    }
+    let s = self.check_expr(&args[0], Some(&Ty::String));
+    self.expect_ty_match(&Ty::String, &s.ty, s.span, &format!("`Io.{bare}` message"));
+    self.require_effect("Console", &format!("Io.{bare}"), span);
+    let Some(&console_eid) = self.effect_names.get("Console") else {
+      return Some(self.err_expr(span));
+    };
+    let op_idx = self.effects[console_eid.0]
+      .ops
+      .iter()
+      .position(|op| op.name == bare)
+      .unwrap_or(0);
+    Some(TypedExpr {
+      kind: TypedExprKind::EffectOpCall {
+        effect_id: console_eid,
+        effect_name: "Console".to_string(),
+        op_name: bare.to_string(),
+        op_idx,
+        args: vec![s],
+      },
+      ty: Ty::Unit,
+      span,
+    })
+  }
+
   fn try_check_intrinsic(
     &mut self,
     name: &str,
@@ -6850,6 +6920,9 @@ impl<'a> TypeChecker<'a> {
       return Some(res);
     }
     if let Some(res) = self.try_check_sys_intrinsic(name, args, span) {
+      return Some(res);
+    }
+    if let Some(res) = self.try_check_io_intrinsic(name, args, span) {
       return Some(res);
     }
     if let Some(res) = self.try_check_string_intrinsic(name, type_args, args, expected, span) {
@@ -9343,7 +9416,9 @@ impl<'a> TypeChecker<'a> {
     }
 
     // Rule 2b: Built-in or user-defined nominal type -> its single declaring module's public functions.
-    let (def_mod, base_name) = if let Some(std_mod) = builtin_defining_module(&arg0_ty) {
+    let (def_mod, base_name) = if matches!(&arg0_ty, Ty::Vec(inner) if **inner == Ty::String) && fn_name == "join" {
+      ("std.string".to_string(), "String".to_string())
+    } else if let Some(std_mod) = builtin_defining_module(&arg0_ty) {
       let bname = self.ty_str(&arg0_ty);
       let short_bname = bname.split('[').next().unwrap_or(&bname).to_string();
       (std_mod.to_string(), short_bname)
@@ -11367,6 +11442,9 @@ fn builtin_adl_target(ty: &Ty, fn_name: &str) -> Option<(&'static str, &'static 
         | "starts_with"
         | "ends_with"
         | "replace"
+        | "split_once"
+        | "strip_prefix"
+        | "strip_suffix"
     )
     .then_some(("std.string", "String")),
     Ty::Array(_, _) => matches!(fn_name, "get" | "set").then_some(("std.array", "Array")),

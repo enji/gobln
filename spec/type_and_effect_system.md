@@ -134,7 +134,7 @@ When resolving an unqualified call `f(arg0, ...)` or desugared pipeline stage `a
    - Only when **no** candidate in the lexical scope unifies with `arg0`'s inferred type does the checker fall back to Controlled First-Argument ADL.
 2. **Single-Module Target Lookup (`arg0`'s Defining Module):**
    - Trigger ADL **only** when `arg0` has a concrete nominal type constructor:
-     - Built-in and `std.collections` nominal types map to their defining stdlib module (`Vec[T]` -> `std.vec`, `Slice[T]` -> `std.slice`, `Map[K, V]` / `Set[T]` / `PriorityQueue[T]` / `BitSet` / `Arena[T]` -> `std.collections`, `SortedMap[K, V]` -> `std.sorted_map`, `Deque[T]` -> `std.deque`, `Heap[T]` -> `std.heap`, `Grid[T]` -> `std.grid`, `NonEmpty[T]` -> `std.nonempty`, `String` -> `std.string`, `BigInt` -> `std.bigint`, `Array[T, N]` -> `std.array`, `Option[T]`/`Result[T, E]` -> `std.error`), matching only receiver operations whose first parameter is that type (never constructors such as `new`, `ones`, `repeat`, `with_capacity`, `from_i64`, `from_u64`, or `from_array`).
+     - Built-in and `std.collections` nominal types map to their defining stdlib module (`Vec[T]` -> `std.vec` plus `Vec[String]` `join` -> `std.string`, `Slice[T]` -> `std.slice`, `Map[K, V]` / `Set[T]` / `PriorityQueue[T]` / `BitSet` / `Arena[T]` -> `std.collections`, `SortedMap[K, V]` -> `std.sorted_map`, `Deque[T]` -> `std.deque`, `Heap[T]` -> `std.heap`, `Grid[T]` -> `std.grid`, `NonEmpty[T]` -> `std.nonempty`, `String` -> `std.string`, `BigInt` -> `std.bigint`, `Array[T, N]` -> `std.array`, `Option[T]`/`Result[T, E]` -> `std.error`), matching only receiver operations whose first parameter is that type (never constructors such as `new`, `ones`, `repeat`, `with_capacity`, `from_i64`, `from_u64`, or `from_array`).
      - User-defined nominal `type` records and `enum` sum types map to their declaring module (e.g., `math.vec3` for `math.vec3.Vec3`), even when only the type was imported or received as a parameter.
    - Search **only** that single defining module's `pub fn` items named `f` whose first parameter unifies with `arg0`. Private `fn` helpers in `arg0`'s defining module are never exposed via ADL outside that module.
 3. **Strict Non-Triggers:**
@@ -159,7 +159,7 @@ fn load_user(id: u64) -> User with(Database, Failed[DbError]) { ... }
 ```
 - Pure functions omit `with(...)` completely; an empty `with()` is a syntax error (`E0110_EMPTY_EFFECT_CLAUSE`).
 - Every effect required by a callee must be satisfied by the caller's `with(...)` clause or an enclosing `handle` (`E0210_UNHANDLED_EFFECT`).
-- Standard effects include `Console`, `Fs`, `Shell`, `System`, `Sys`, `Net`, `Clock`, `Rand`, `Database`, `Html`, `Failed[E]`, `State[S]`, `Async`, `Diverge`, and `Ffi`.
+- Standard effects include `Console`, `Fs`, `Io` (`effect Io = Console + Fs;` with minimal stdio `Io.print`, `Io.println`, `Io.eprint`, `Io.eprintln`), `Shell`, `System`, `Sys`, `Net`, `Clock`, `Rand`, `Database`, `Html`, `Failed[E]`, `State[S]`, `Async`, `Diverge`, and `Ffi`.
 - **Effect composition (effect aliases):**
   - Top-level aliases (optionally `pub`) such as `pub effect Io = Console + Fs;` or `effect AppIo = Fs + Clock;` compose multiple effects with `+`.
   - The typechecker recursively flattens aliases into primitive effect sets, rejecting cycles and undefined effects, and checks subset inclusion (`E_callee` subset of `E_caller`). Aliases are erased before IR lowering so `with(Io)` and `with(Console, Fs)` interoperate seamlessly.

@@ -1906,6 +1906,14 @@ pub extern "C" fn gob_console_println(s: *const u8) {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn gob_console_eprint(s: *const u8) {
+  let bytes = unsafe { str_slice(s) };
+  let mut err = std::io::stderr().lock();
+  let _ = err.write_all(bytes);
+  let _ = err.flush();
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn gob_console_eprintln(s: *const u8) {
   let bytes = unsafe { str_slice(s) };
   let mut err = std::io::stderr().lock();

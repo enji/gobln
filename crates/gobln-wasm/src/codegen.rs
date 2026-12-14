@@ -630,7 +630,9 @@ impl<'a> WasmEmitter<'a> {
             }
             IrInst::HostCall { op, .. } => {
               let hi = match op {
-                HostOp::ConsolePrint | HostOp::ConsolePrintln | HostOp::ConsoleEprintln => Some(HostImport::WasiFdWrite),
+                HostOp::ConsolePrint | HostOp::ConsolePrintln | HostOp::ConsoleEprint | HostOp::ConsoleEprintln => {
+                  Some(HostImport::WasiFdWrite)
+                }
                 HostOp::ConsoleReadLine => Some(HostImport::HostConsoleReadLine),
                 HostOp::ClockNowMs | HostOp::ClockMonotonicNs => Some(HostImport::WasiClockTimeGet),
                 HostOp::ClockSleepMs => Some(HostImport::HostSleepMs),
@@ -4813,8 +4815,8 @@ impl<'a> WasmEmitter<'a> {
   ) {
     let get = |id: LocalId| local_map[id.0 as usize];
     match op {
-      HostOp::ConsolePrint | HostOp::ConsolePrintln | HostOp::ConsoleEprintln => {
-        let fd = if matches!(op, HostOp::ConsoleEprintln) { 2 } else { 1 };
+      HostOp::ConsolePrint | HostOp::ConsolePrintln | HostOp::ConsoleEprint | HostOp::ConsoleEprintln => {
+        let fd = if matches!(op, HostOp::ConsoleEprint | HostOp::ConsoleEprintln) { 2 } else { 1 };
         let with_nl = matches!(op, HostOp::ConsolePrintln | HostOp::ConsoleEprintln);
         let sl = get(args[0]).expect("console msg");
         // Allocate 24B on shadow stack: iov[0] (0..8), iov[1] (8..16), nwritten (16..20)

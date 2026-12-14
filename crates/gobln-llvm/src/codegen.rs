@@ -274,6 +274,7 @@ declare void @gob_assert_fail() noreturn
 declare void @gob_contract_trap(ptr readonly, i64) noreturn
 declare void @gob_console_print(ptr readonly)
 declare void @gob_console_println(ptr readonly)
+declare void @gob_console_eprint(ptr readonly)
 declare void @gob_console_eprintln(ptr readonly)
 declare ptr @gob_console_read_line()
 declare i32 @gob_fs_read_to_string(ptr readonly, ptr)
@@ -3276,6 +3277,10 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
       HostOp::ConsolePrintln => {
         let s = self.load_local(ir_fn, args[0]);
         let _ = writeln!(self.out, "  call void @gob_console_println(ptr {s})");
+      }
+      HostOp::ConsoleEprint => {
+        let s = self.load_local(ir_fn, args[0]);
+        let _ = writeln!(self.out, "  call void @gob_console_eprint(ptr {s})");
       }
       HostOp::ConsoleEprintln => {
         let s = self.load_local(ir_fn, args[0]);

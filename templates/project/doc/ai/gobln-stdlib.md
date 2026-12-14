@@ -202,6 +202,7 @@ Direct-style I/O effects backed by WASI Preview 1 and native runtime bindings.
 - `effect Console` *(prelude)* — Console standard output, error, and input effect.
   - `Console.print(msg: String)` — Writes `msg` to standard output without a trailing newline.
   - `Console.println(msg: String)` — Writes `msg` to standard output followed by a newline.
+  - `Console.eprint(msg: String)` — Writes `msg` to standard error without a trailing newline.
   - `Console.eprintln(msg: String)` — Writes `msg` to standard error followed by a newline.
   - `Console.read_line() -> String` — Reads one line from standard input.
 - `effect Fs` *(prelude)* — File system access effect aligned with Rust `std::fs`.
@@ -223,6 +224,10 @@ Direct-style I/O effects backed by WASI Preview 1 and native runtime bindings.
   - `Clock.monotonic_ns() -> i64` — Returns a monotonic timestamp in nanoseconds.
   - `Clock.sleep_ms(ms: i64)` — Sleeps the current task for `ms` milliseconds.
 - `effect Io = Console + Fs` *(prelude)* — Standard composed I/O effect combining `Console` and `Fs`.
+- `fn print(s: String) with(Io)` — Writes `s` to standard output without a trailing newline.
+- `fn println(s: String) with(Io)` — Writes `s` followed by a newline to standard output.
+- `fn eprint(s: String) with(Io)` — Writes `s` to standard error without a trailing newline.
+- `fn eprintln(s: String) with(Io)` — Writes `s` followed by a newline to standard error.
 
 ## `std.iter`
 
@@ -374,6 +379,9 @@ available in the implicit Prelude. Controlled First-Argument ADL resolves `Strin
 - `fn starts_with(s: String, prefix: String) -> bool` — Returns `true` if `s` begins with `prefix`.
 - `fn ends_with(s: String, suffix: String) -> bool` — Returns `true` if `s` ends with `suffix`.
 - `fn replace(s: String, from: String, to: String) -> String` — Replaces all non-overlapping occurrences of `from` in `s` with `to`.
+- `fn split_once(s: String, sep: String) -> Option[(String, String)]` — Splits `s` on the first occurrence of `sep` into `(before, after)`.
+- `fn strip_prefix(s: String, prefix: String) -> Option[String]` — Strips a leading `prefix` from `s`, returning `Option.None` if absent.
+- `fn strip_suffix(s: String, suffix: String) -> Option[String]` — Strips a trailing `suffix` from `s`, returning `Option.None` if absent.
 - `fn lines(s: String) -> Vec[String]` — Splits `s` into lines on `\n` and `\r\n`, omitting a trailing empty line.
 - `fn split(s: String, sep: String) -> Vec[String]` — Splits `s` on non-overlapping occurrences of non-empty separator `sep`.
 - `fn split_whitespace(s: String) -> Vec[String]` — Splits `s` on runs of Unicode whitespace, omitting empty segments.
@@ -381,6 +389,7 @@ available in the implicit Prelude. Controlled First-Argument ADL resolves `Strin
 - `fn trim_end(s: String) -> String` — Removes trailing Unicode whitespace from `s`.
 - `fn trim(s: String) -> String` — Removes leading and trailing Unicode whitespace from `s`.
 - `fn string_is_empty(s: String) -> bool` — Returns `true` if `s` has zero UTF-8 bytes.
+- `fn join(parts: Vec[String], sep: String) -> String` — Joins `parts` with `sep` into a single `String` using pre-sized FBIP appends.
 - `fn string_join(xs: Vec[String], sep: String) -> String` — Joins a `Vec[String]` using FBIP in-place `String.append`.
 
 ## `std.sys`

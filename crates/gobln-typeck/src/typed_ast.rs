@@ -138,6 +138,9 @@ pub enum IntrinsicOp {
   StringStartsWith,
   StringEndsWith,
   StringReplace,
+  StringSplitOnce,
+  StringStripPrefix,
+  StringStripSuffix,
   StringParse,
   StringParseRadix,
 

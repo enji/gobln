@@ -1226,6 +1226,7 @@ pub enum IrInst {
 pub enum HostOp {
   ConsolePrint,
   ConsolePrintln,
+  ConsoleEprint,
   ConsoleEprintln,
   ConsoleReadLine,
   FsReadToString,

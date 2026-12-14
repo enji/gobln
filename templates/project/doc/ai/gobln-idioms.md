@@ -450,3 +450,28 @@ fn main() with(Console, Failed[Error]) {
   Console.println("bits={r |> bit_len()} gcd={g} total={total}");
 }
 ```
+
+## 16. CLI Flag Parsing (`split_once`, `strip_prefix`, `strip_suffix`, `join`) & `std.io`
+
+Combine `strip_prefix`, `strip_suffix`, `split_once`, pre-sized `join`, and `Io.print` / `Io.println` / `Io.eprint` / `Io.eprintln` (`with(Io)`) to build pure-`.gob` CLI tools:
+
+```gobln
+fn parse_flag(arg: String) -> Option[(String, String)] {
+  arg
+  |> strip_prefix("--")
+  |> and_then(|rest| rest |> split_once("="))
+}
+
+fn main() with(Io) {
+  let parts: Vec[String] = ["gob", "build", "--target=wasi"];
+  let cmd = parts |> join(" ");
+  Io.println("cmd: {cmd}");
+  match parse_flag("--target=wasi") {
+    Option.Some((k, v)) -> Io.println("{k} -> {v}"),
+    Option.None -> Io.eprintln("warning: invalid flag"),
+  };
+  let stem = "main.gob" |> strip_suffix(".gob") |> get_or("main");
+  Io.print("stem=");
+  Io.println(stem);
+}
+```
