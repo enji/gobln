@@ -1,16 +1,39 @@
-//! UTF-8 immutable FBIP strings (`rc == 1` mutates in-place in `O(N)`).
+//! UTF-8 immutable FBIP strings (`rc == 1` mutates in-place), parsing, and combinators.
+//!
+//! `String`, `ParseError`, `to_string`, and closed traits `Parse` / `ParseRadix` are
+//! available in the implicit Prelude. Controlled First-Argument ADL resolves `String` and
+//! `ParseError` operations directly in pipelines (e.g. `s |> trim() |> parse[i64]() |> map_err(to_error)`).
 
-// Intrinsic operations:
-//   len(s) / String.len(s)           -> usize (type-directed prelude dispatch)
-//   String.concat(a, b)              -> String
-//   String.eq(a, b)                  -> bool
-//   String.with_capacity(cap: usize) -> String
-//   String.append(s, other)          -> String
-//   String.push_char(s, ch)          -> String
-//   String.join(xs, sep)             -> String
-//   String.lines(s)                  -> Vec[String]
-//   String.bytes(s)                  -> Vec[u8]    (lazy loop-fusion source)
-//   String.chars(s)                  -> Vec[char]  (lazy loop-fusion source)
+/// Error returned by strict string parsing and UTF-8 byte decoding.
+enum ParseError derive(Eq, Show) {
+  // Input string was empty.
+  Empty,
+  // Input contained an unexpected character, whitespace, or invalid syntax.
+  InvalidDigit,
+  // Parsed value exceeded the target type's representable range.
+  Overflow,
+  // Radix supplied to `parse_radix` was outside `2u32..=36u32`.
+  InvalidRadix,
+  // Byte sequence supplied to `from_bytes` was not valid UTF-8.
+  InvalidUtf8,
+}
+
+/// Converts a `ParseError` into the Prelude `Error` type for `with(Failed[Error])`.
+///
+/// # Examples
+/// ```gobln
+/// let err = ParseError.to_error(ParseError.Empty);
+/// assert_eq(err.kind, ErrorKind.InvalidInput);
+/// ```
+fn to_error(err: ParseError) -> Error {
+  match err {
+    ParseError.Empty -> Error(kind: ErrorKind.InvalidInput, message: "empty input"),
+    ParseError.InvalidDigit -> Error(kind: ErrorKind.InvalidData, message: "invalid digit or format"),
+    ParseError.Overflow -> Error(kind: ErrorKind.InvalidData, message: "numeric overflow"),
+    ParseError.InvalidRadix -> Error(kind: ErrorKind.InvalidInput, message: "radix must be between 2 and 36"),
+    ParseError.InvalidUtf8 -> Error(kind: ErrorKind.InvalidData, message: "invalid UTF-8 sequence"),
+  }
+}
 
 /// Formats any value implementing built-in `Show` into a `String`.
 ///
@@ -20,6 +43,319 @@
 /// assert_eq(to_string(true), "true");
 /// ```
 builtin fn to_string[T: Show](x: T) -> String;
+
+/// Strictly parses `s` into target type `T` implementing closed trait `Parse`.
+///
+/// Does not trim leading or trailing whitespace; compose `s |> trim() |> parse[T]()`.
+///
+/// # Examples
+/// ```gobln
+/// assert_eq("42" |> parse[i64](), Ok(42));
+/// assert_eq("true" |> parse[bool](), Ok(true));
+/// ```
+builtin fn parse[T: Parse](s: String) -> Result[T, ParseError];
+
+/// Parses `s` in base `radix` (`2u32..=36u32`) into integer type `T: ParseRadix`.
+///
+/// Returns `Err(ParseError.InvalidRadix)` when `radix < 2u32 || radix > 36u32`.
+///
+/// # Examples
+/// ```gobln
+/// assert_eq("ff" |> parse_radix[u32](16u32), Ok(255u32));
+/// assert_eq("1010" |> parse_radix[i64](2u32), Ok(10));
+/// ```
+builtin fn parse_radix[T: ParseRadix](s: String, radix: u32) -> Result[T, ParseError];
+
+/// Allocates an empty `String` with byte capacity at least `cap`.
+///
+/// # Complexity
+/// `O(1)`; `cap == 0usize` performs zero heap allocation.
+builtin fn with_capacity(cap: usize) -> String;
+
+/// Appends `other` onto `s`, reusing `s`'s buffer in-place when uniquely owned.
+///
+/// # FBIP
+/// Mutates `s` in-place when heap-allocated with `rc == 1`; copies on write otherwise.
+builtin fn append(s: String, other: String) -> String;
+
+/// Appends Unicode scalar value `c` encoded as 1..=4 UTF-8 bytes onto `s`.
+///
+/// # FBIP
+/// Mutates `s` in-place when heap-allocated with `rc == 1`; copies on write otherwise.
+builtin fn push_char(s: String, c: char) -> String;
+
+/// Validates strict UTF-8 bytes `bs` and constructs an owned `String`.
+///
+/// Rejects invalid continuations, overlong sequences, surrogates, and values `> 0x10FFFF`
+/// with `Err(ParseError.InvalidUtf8)`.
+builtin fn from_bytes(bs: Vec[u8]) -> Result[String, ParseError];
+
+/// Encodes a `Vec[char]` of Unicode scalar values into an owned UTF-8 `String`.
+builtin fn from_chars(cs: Vec[char]) -> String;
+
+/// Returns the UTF-8 byte sequence of `s` (fuses lazily in traversal pipelines).
+builtin fn bytes(s: String) -> Vec[u8];
+
+/// Returns the Unicode scalar values of `s` (fuses lazily in traversal pipelines).
+builtin fn chars(s: String) -> Vec[char];
+
+/// Returns `true` if `pat` occurs anywhere as a substring of `s`.
+///
+/// # Examples
+/// ```gobln
+/// assert("hello world" |> contains("world"));
+/// assert("abc" |> contains(""));
+/// ```
+builtin fn contains(s: String, pat: String) -> bool;
+
+/// Returns `true` if `s` begins with `prefix`.
+///
+/// # Examples
+/// ```gobln
+/// assert("gobln" |> starts_with("gob"));
+/// ```
+builtin fn starts_with(s: String, prefix: String) -> bool;
+
+/// Returns `true` if `s` ends with `suffix`.
+///
+/// # Examples
+/// ```gobln
+/// assert("gobln" |> ends_with("ln"));
+/// ```
+builtin fn ends_with(s: String, suffix: String) -> bool;
+
+/// Replaces all non-overlapping occurrences of `from` in `s` with `to`.
+///
+/// Returns `s` unchanged when `from == ""`.
+///
+/// # Examples
+/// ```gobln
+/// assert_eq("a-b-c" |> replace("-", "::"), "a::b::c");
+/// ```
+builtin fn replace(s: String, from: String, to: String) -> String;
+
+fn _is_whitespace(c: char) -> bool {
+  if c == ' ' {
+    true
+  } else if c >= '\t' && c <= '\r' {
+    true
+  } else if c >= '\u{2000}' && c <= '\u{200A}' {
+    true
+  } else {
+    match c {
+      '\u{0085}' -> true,
+      '\u{00A0}' -> true,
+      '\u{1680}' -> true,
+      '\u{2028}' -> true,
+      '\u{2029}' -> true,
+      '\u{202F}' -> true,
+      '\u{205F}' -> true,
+      '\u{3000}' -> true,
+      _ -> false,
+    }
+  }
+}
+
+fn _slice_bytes_to_string(bs: Vec[u8], start: usize, end: usize) -> String {
+  let sub = Vec.slice(bs, start, end) |> Slice.to_vec();
+  match String.from_bytes(sub) {
+    Ok(part) -> part,
+    Err(_) -> "",
+  }
+}
+
+/// Splits `s` into lines on `\n` and `\r\n`, omitting a trailing empty line.
+///
+/// Returns `[]` for `""`. A `\r` not immediately followed by `\n` is preserved.
+///
+/// # Examples
+/// ```gobln
+/// assert_eq("a\nb\r\n" |> lines(), ["a", "b"]);
+/// ```
+fn lines(s: String) -> Vec[String] {
+  let cs = String.chars(s);
+  let n = len(cs);
+  if n == 0usize {
+    let empty: Vec[String] = [];
+    empty
+  } else {
+    let init_out: Vec[String] = [];
+    let (out, cur) = (0usize..n) |> fold((init_out, String.with_capacity(0usize)), |(acc, line), i| {
+      let c = cs[i];
+      if c == '\n' {
+        (Vec.push(acc, line), String.with_capacity(0usize))
+      } else if c == '\r' && i + 1usize < n && cs[i + 1usize] == '\n' {
+        (acc, line)
+      } else {
+        (acc, String.push_char(line, c))
+      }
+    });
+    if cs[n - 1usize] == '\n' {
+      out
+    } else {
+      Vec.push(out, cur)
+    }
+  }
+}
+
+/// Splits `s` on non-overlapping occurrences of non-empty separator `sep`.
+///
+/// # Traps
+/// Traps at runtime if `sep == ""`.
+///
+/// # Examples
+/// ```gobln
+/// assert_eq("a,b,c" |> split(","), ["a", "b", "c"]);
+/// ```
+fn split(s: String, sep: String) -> Vec[String]
+  requires len(sep) > 0usize
+{
+  let sb = String.bytes(s);
+  let pb = String.bytes(sep);
+  let slen = len(sb);
+  let plen = len(pb);
+  let init_out: Vec[String] = [];
+  let (out, _, _) = (0usize..(slen + 1usize)) |> foldb((init_out, 0usize, 0usize), |(acc, pos, seg_start), _| {
+    if pos + plen > slen {
+      let tail = _slice_bytes_to_string(sb, seg_start, slen);
+      Stop((Vec.push(acc, tail), slen, slen))
+    } else {
+      let matched = (0usize..plen) |> foldb(true, |_, j| {
+        if sb[pos + j] == pb[j] {
+          Continue(true)
+        } else {
+          Stop(false)
+        }
+      });
+      if matched {
+        let part = _slice_bytes_to_string(sb, seg_start, pos);
+        let next_pos = pos + plen;
+        Continue((Vec.push(acc, part), next_pos, next_pos))
+      } else {
+        Continue((acc, pos + 1usize, seg_start))
+      }
+    }
+  });
+  out
+}
+
+/// Splits `s` on runs of Unicode whitespace, omitting empty segments.
+///
+/// # Examples
+/// ```gobln
+/// assert_eq("  one\t\ntwo  " |> split_whitespace(), ["one", "two"]);
+/// ```
+fn split_whitespace(s: String) -> Vec[String] {
+  let cs = String.chars(s);
+  let n = len(cs);
+  let init_out: Vec[String] = [];
+  let (out, cur, in_word) = (0usize..n) |> fold((init_out, String.with_capacity(0usize), false), |(acc, word, active), i| {
+    let c = cs[i];
+    if _is_whitespace(c) {
+      if active {
+        (Vec.push(acc, word), String.with_capacity(0usize), false)
+      } else {
+        (acc, word, false)
+      }
+    } else {
+      (acc, String.push_char(word, c), true)
+    }
+  });
+  if in_word {
+    Vec.push(out, cur)
+  } else {
+    out
+  }
+}
+
+/// Removes leading Unicode whitespace from `s`.
+///
+/// # Examples
+/// ```gobln
+/// assert_eq("  hi  " |> trim_start(), "hi  ");
+/// ```
+fn trim_start(s: String) -> String {
+  let cs = String.chars(s);
+  let n = len(cs);
+  let start = (0usize..n) |> foldb(n, |_, i| {
+    if _is_whitespace(cs[i]) {
+      Continue(n)
+    } else {
+      Stop(i)
+    }
+  });
+  if start == 0usize {
+    s
+  } else if start == n {
+    ""
+  } else {
+    let out = Vec.slice(cs, start, n) |> Slice.to_vec();
+    String.from_chars(out)
+  }
+}
+
+/// Removes trailing Unicode whitespace from `s`.
+///
+/// # Examples
+/// ```gobln
+/// assert_eq("  hi  " |> trim_end(), "  hi");
+/// ```
+fn trim_end(s: String) -> String {
+  let cs = String.chars(s);
+  let n = len(cs);
+  let end = (0usize..n) |> foldb(0usize, |_, k| {
+    let idx = n - 1usize - k;
+    if _is_whitespace(cs[idx]) {
+      Continue(0usize)
+    } else {
+      Stop(idx + 1usize)
+    }
+  });
+  if end == n {
+    s
+  } else if end == 0usize {
+    ""
+  } else {
+    let out = Vec.slice(cs, 0usize, end) |> Slice.to_vec();
+    String.from_chars(out)
+  }
+}
+
+/// Removes leading and trailing Unicode whitespace from `s`.
+///
+/// # Examples
+/// ```gobln
+/// assert_eq(" \t42\n " |> trim(), "42");
+/// ```
+fn trim(s: String) -> String {
+  let cs = String.chars(s);
+  let n = len(cs);
+  let start = (0usize..n) |> foldb(n, |_, i| {
+    if _is_whitespace(cs[i]) {
+      Continue(n)
+    } else {
+      Stop(i)
+    }
+  });
+  if start == n {
+    ""
+  } else {
+    let end = (0usize..n) |> foldb(start, |_, k| {
+      let idx = n - 1usize - k;
+      if _is_whitespace(cs[idx]) {
+        Continue(start)
+      } else {
+        Stop(idx + 1usize)
+      }
+    });
+    if start == 0usize && end == n {
+      s
+    } else {
+      let out = Vec.slice(cs, start, end) |> Slice.to_vec();
+      String.from_chars(out)
+    }
+  }
+}
 
 /// Returns `true` if `s` has zero UTF-8 bytes.
 fn string_is_empty(s: String) -> bool {

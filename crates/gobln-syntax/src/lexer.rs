@@ -749,6 +749,56 @@ impl<'a> Lexer<'a> {
     }
   }
 
+  fn lex_unicode_escape(&mut self, start: usize) -> Option<char> {
+    if self.peek() != Some(b'{') {
+      self.diagnostics.push(Diagnostic::new(
+        E0103_INVALID_LITERAL,
+        "unicode escape must be written as `\\u{HEX}`",
+        self.file,
+        self.span(start, self.pos),
+        self.line_index,
+        "lexer",
+      ));
+      return None;
+    }
+    self.pos += 1; // '{'
+    let hex_start = self.pos;
+    while let Some(b) = self.peek() {
+      if b == b'}' {
+        break;
+      }
+      self.pos += 1;
+    }
+    let hex_end = self.pos;
+    if self.peek() != Some(b'}') || hex_start == hex_end || hex_end - hex_start > 6 {
+      self.diagnostics.push(Diagnostic::new(
+        E0103_INVALID_LITERAL,
+        "invalid unicode escape sequence",
+        self.file,
+        self.span(start, self.pos),
+        self.line_index,
+        "lexer",
+      ));
+      return None;
+    }
+    self.pos += 1; // '}'
+    let hex_str = &self.src[hex_start..hex_end];
+    match u32::from_str_radix(hex_str, 16).ok().and_then(char::from_u32) {
+      Some(c) => Some(c),
+      None => {
+        self.diagnostics.push(Diagnostic::new(
+          E0103_INVALID_LITERAL,
+          format!("invalid unicode scalar value `\\u{{{hex_str}}}`"),
+          self.file,
+          self.span(start, self.pos),
+          self.line_index,
+          "lexer",
+        ));
+        None
+      }
+    }
+  }
+
   fn lex_char(&mut self, start: usize) -> Option<Token> {
     self.pos += 1; // opening '\''
     let ch = match self.peek() {
@@ -761,6 +811,7 @@ impl<'a> Lexer<'a> {
           Some(b'\\') => '\\',
           Some(b'\'') => '\'',
           Some(b'0') => '\0',
+          Some(b'u') => self.lex_unicode_escape(start)?,
           Some(other) => {
             self.diagnostics.push(Diagnostic::new(
               E0103_INVALID_LITERAL,
@@ -1701,6 +1752,11 @@ impl<'a> Lexer<'a> {
           Some(b'\'') => current_lit.push('\''),
           Some(b'{') => current_lit.push('{'),
           Some(b'}') => current_lit.push('}'),
+          Some(b'u') => {
+            if let Some(c) = self.lex_unicode_escape(self.pos.saturating_sub(2)) {
+              current_lit.push(c);
+            }
+          }
           Some(other) => {
             self.diagnostics.push(Diagnostic::new(
               E0103_INVALID_LITERAL,

@@ -33,7 +33,7 @@ Concise reference for writing valid `.gob` code.
   - **Single-arg variant shorthand:** When constructing a single-argument `enum` variant whose expected payload is a single-field nominal record, the inner constructor/tuple may be omitted: `Err("invalid")` desugars to `Err(("invalid",))`.
 - **Closed built-in traits & first-argument type-directed static dispatch (no `trait` or `impl`):**
   - User-defined `trait` declarations and `impl` blocks do not exist (`E0109_FORBIDDEN_CONSTRUCT`).
-  - Only the closed built-in traits `Eq`, `Ord`, `Hash`, `Show`, and `Numeric` exist (plus derive-only markers `derive(Discriminant)` on `enum` and `derive(CRepr)` on `type`). Use `derive(Eq, Ord, Hash, Show)` on nominal `type`/`enum` definitions, bound generics with `[T: Eq + Show]`, and express custom domain operations via functions and `|>` pipelines.
+  - Only the closed built-in traits `Eq`, `Ord`, `Hash`, `Show`, `Numeric`, `Parse`, and `ParseRadix` exist (plus derive-only markers `derive(Discriminant)` on `enum` and `derive(CRepr)` on `type`). Use `derive(Eq, Ord, Hash, Show)` on nominal `type`/`enum` definitions, bound generics with `[T: Eq + Show]` or `[T: Parse]` / `[T: ParseRadix]`, and express custom domain operations via functions and `|>` pipelines.
   - Polymorphic prelude operations (`get_or`, `get_or_else`, `and_then`, `len`, `is_empty`, `to_string`, `collect`, traversals) AND same-named user/imported functions with distinct first-parameter types (e.g., `use math.vec3.{Vec3, scale, add}; use math.vec2.{Vec2, scale, add};` in `b |> scale(s) |> add(a)`) dispatch statically at compile time with zero runtime dictionary allocation.
   - **Controlled First-Argument ADL:** When an unqualified call `f(arg0, ...)` or pipeline stage `arg0 |> f(...)` has no matching candidate in lexical scope or Prelude, the compiler falls back to searching **only** the `pub` functions (or built-in receiver methods) of `arg0`'s single defining module whose first parameter unifies with `arg0` (e.g., `xs |> dedup() |> sort_by_key(|x| x) |> reverse()`, `s |> slice(1, 3) |> to_vec()`, `m |> get("a")`, or `use math.vec3.Vec3; v |> scale(2.0) |> add(w)` without importing individual functions). Lexical definitions and Prelude fused operations always take precedence; private `fn` items are excluded; ADL never inspects `arg1+` and never triggers on untyped `[]` (`Vec.push([], 1)` or `let xs: Vec[T] = [];` is required) or unconstrained generic type parameters `T`.
 - **HTML DSL (`std.html`):** Uses `effect Html`, `enum Attr` (`Id`, `Class`, `Style`, `Href`, `Disabled`, `Data`, `OnClick`, `OnInput`), and stack-allocated attribute array literals: `div([Class("card"), Data("id", "1")], || h2([], || text(title)))`.
@@ -87,14 +87,17 @@ Concise reference for writing valid `.gob` code.
 
 ## 5. Strings & Multi-Line String Literals
 
-- Single-line `"..."`: no unescaped newlines; supports `{expr}` interpolation (`Show`) and escapes `\\`, `\"`, `\'`, `\n`, `\r`, `\t`, `\0`, `\{`, `\}`, `{{`, `}}`. Use prelude `to_string(x)` to convert any `Show` value to `String`.
+- Single-line `"..."`: no unescaped newlines; supports `{expr}` interpolation (`Show`) and escapes `\\`, `\"`, `\'`, `\n`, `\r`, `\t`, `\0`, `\u{HEX}`, `\{`, `\}`, `{{`, `}}`. Use prelude `to_string(x)` to convert any `Show` value to `String`.
 - Single-line raw `r"..."`: no escapes, no interpolation, no newlines.
 - Multi-line `""" ... """` and raw `r""" ... """` (Swift / C# 11 rules):
   - Opening newline (and optional spaces/tabs on the opening line) is stripped.
   - Closing `"""` must be preceded only by leading whitespace, which sets the base indentation stripped from every non-empty literal line.
   - Non-empty lines indented shallower than (or with mismatched spaces/tabs vs) closing `"""` are compile errors; whitespace-only lines become blank lines.
   - In `""" ... """`, single `"` and `""` need no escaping (escape `\"` only right before closing quotes or for literal `\"\"\"`), trailing `\` suppresses a newline, escapes expand *after* dedenting, and `{expr}` values are never dedented.
-- String construction: There is no `StringBuilder`; use `String.with_capacity`, `String.append`, `String.push_char`, and `String.join` for $O(N)$ in-place FBIP growth.
+- String operations, parsing & FBIP construction (`std.string`, available via `String.*` and Controlled First-Argument ADL):
+  - There is no `StringBuilder`; use `String.with_capacity`, `String.append`, `String.push_char`, and `String.join` for $O(N)$ in-place FBIP growth (`with_capacity(0usize)` performs zero heap allocation; shared/static strings CoW safely).
+  - Strict parsing: `String.parse[T: Parse](s)` (`i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `usize`, `f32`, `f64`, `bool`) and `String.parse_radix[T: ParseRadix](s, radix: u32)` (`i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `usize`; radix `2u32..=36u32`) return `Result[T, ParseError]` (`Empty`, `InvalidDigit`, `Overflow`, `InvalidRadix`, `InvalidUtf8`) without trimming whitespace. Promote into `with(Failed[Error])` via `s |> trim() |> parse[i64]() |> map_err(to_error) |> or_fail()`.
+  - UTF-8 conversions & combinators: `from_bytes` (strict UTF-8 -> `Result[String, ParseError]`), `from_chars`, `bytes`, `chars`, `lines` (`\n` and `\r\n`, omitting trailing empty line), `split(s, sep)` (traps if `sep == ""`), `split_whitespace`, `trim`, `trim_start`, `trim_end`, `contains`, `starts_with`, `ends_with`, and `replace` (`from == ""` returns `s` unchanged).
 
 ## 6. Ranges, Traversals, Contracts & Static Termination
 

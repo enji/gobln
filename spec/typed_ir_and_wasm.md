@@ -112,7 +112,8 @@ Pipelines such as `1..1000 |> filter(|x| x % 3 == 0 || x % 5 == 0) |> map(|x| x 
 - **Zero-payload enums:** Plain `i32` tags (zero heap allocation)
 - **Strings (`String`):**
   - Static literals (data segment): `[rc: i32 = -1 (+0), len: i32 (+4), bytes (+8..)]`
-  - Dynamic FBIP strings (heap): `[rc: i32 (+0), len: i32 (+4), cap: i32 (+8), data_ptr: i32 (+12)]` (mutates in place when `rc == 1` and `len + add <= cap`; doubles and frees old buffer otherwise; used by `String.with_capacity`, `String.append`, `String.push_char`, `String.join`, and single-buffer string interpolation)
+  - Dynamic FBIP strings (heap): `[rc: i32 (+0), len: i32 (+4), cap: i32 (+8), data_ptr: i32 (+12)]` (mutates in place when `rc == 1` and `len + add <= cap`; doubles and frees old buffer when `rc == 1` and growing; performs Copy-on-Write into a fresh heap `String` when `rc > 1` or on static literals; `String.with_capacity(0)` returns a static empty sentinel with zero heap allocation; used by `String.with_capacity`, `String.append`, `String.push_char`, `String.from_bytes`, `String.from_chars`, `String.replace`, `String.join`, and single-buffer string interpolation).
+  - Strict parsing & UTF-8 validation: `String.parse[T]` / `String.parse_radix[T]` lower integer/bool parsing directly in Typed IR with non-trapping range checks and `StringParseFloat` for IEEE-754 `f32`/`f64` parity across WASI and Native; `String.from_bytes` performs two-pass RFC 3629 validation with zero heap allocation on invalid UTF-8; `String.split(s, sep)` enforces `requires len(sep) > 0usize` with a deterministic runtime `Trap` on `sep == ""`.
 - **Arrays, Vectors, Slices, and Hash Collections (`Array[T, N]` / `Vec[T]` / `Slice[T]` / `Map[K, V]` / `Set[T]`):**
   - `Array[T, N]` lowers via shadow-stack slots (zero heap allocation).
   - `Vec[T]` uses `[rc(+0), len(+4), cap(+8), elem_size(+12), data_ptr(+16)]`.

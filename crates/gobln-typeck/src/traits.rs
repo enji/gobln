@@ -15,7 +15,7 @@ use crate::typed_ast::{
 use crate::types::{EnumId, FnId, FnSig, ImplId, TraitDef, TraitId, TraitImpl, TraitMethodSig, Ty, TypeId};
 
 /// Closed set of first-order built-in traits valid as generic function bounds (`[T: Eq + Show]`).
-pub const CLOSED_BOUND_TRAITS: &[&str] = &["Eq", "Ord", "Hash", "Show", "Numeric"];
+pub const CLOSED_BOUND_TRAITS: &[&str] = &["Eq", "Ord", "Hash", "Show", "Numeric", "Parse", "ParseRadix"];
 
 /// Built-in traits and derive-only markers valid in `derive(...)` clauses.
 const DERIVABLE_TRAITS: &[&str] = &["Eq", "Ord", "Hash", "Show", "Discriminant", "CRepr"];
@@ -81,6 +81,8 @@ impl<'a> TypeChecker<'a> {
         }],
       ),
       ("Numeric", vec![], vec![]),
+      ("Parse", vec![], vec![]),
+      ("ParseRadix", vec![], vec![]),
     ];
 
     for (name, type_params, methods) in defs {
@@ -382,8 +384,9 @@ impl<'a> TypeChecker<'a> {
       return self.current_type_param_bounds.get(name).is_some_and(|bs| {
         bs.iter().any(|b| {
           b == trait_name
-            // `Ord` and `Hash` imply `Eq`.
+            // `Ord` and `Hash` imply `Eq`; `ParseRadix` implies `Parse`.
             || (trait_name == "Eq" && (b == "Ord" || b == "Hash"))
+            || (trait_name == "Parse" && b == "ParseRadix")
         })
       });
     }
@@ -452,6 +455,23 @@ impl<'a> TypeChecker<'a> {
         _ => false,
       },
       "Numeric" => ty.is_numeric(),
+      "Parse" => matches!(
+        ty,
+        Ty::I32
+          | Ty::I64
+          | Ty::U8
+          | Ty::U16
+          | Ty::U32
+          | Ty::U64
+          | Ty::Usize
+          | Ty::F32
+          | Ty::F64
+          | Ty::Bool
+      ),
+      "ParseRadix" => matches!(
+        ty,
+        Ty::I32 | Ty::I64 | Ty::U8 | Ty::U16 | Ty::U32 | Ty::U64 | Ty::Usize
+      ),
       "Show" => match ty {
         Ty::Unit
         | Ty::I32
@@ -484,6 +504,11 @@ impl<'a> TypeChecker<'a> {
     let ty_s = self.ty_str(ty);
     let hint = if trait_name == "Numeric" {
       format!("`Numeric` is implemented only for built-in numeric primitives (`i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `usize`, `f32`, `f64`).")
+    } else if trait_name == "Parse" {
+      "`Parse` is implemented only for `i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `usize`, `f32`, `f64`, and `bool`."
+        .to_string()
+    } else if trait_name == "ParseRadix" {
+      "`ParseRadix` is implemented only for `i32`, `i64`, `u8`, `u16`, `u32`, `u64`, and `usize`.".to_string()
     } else {
       format!("Add `derive({trait_name})` to `{ty_s}` (or bound generic parameters with `[T: {trait_name}]`).")
     };

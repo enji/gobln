@@ -179,15 +179,19 @@ fn insert_rc_for_fn(func: &mut IrFunction, callee_borrows: &[Vec<bool>]) {
     let mut new_insts = Vec::with_capacity(old_insts.len() + 8);
     let mut new_locs = Vec::with_capacity(old_insts.len() + 8);
 
-    // Edge drops: if this block has a single predecessor, drop any heap-RC local
-    // that was live at `pred`'s exit (e.g. used in the other branch or loop body)
-    // and is NOT live entering this block (excluding `Borrowed` params owned by caller).
-    if preds[bi].len() == 1 {
-      let pred_idx = preds[bi][0];
-      let mut dead_on_entry: Vec<LocalId> = live_out[pred_idx]
+    // Edge drops: drop any heap-RC local that is live exiting EVERY predecessor of `bi`
+    // (e.g. used on the other arm of a branch or in a loop body) and is NOT live entering `bi`
+    // (excluding `Borrowed` params owned by caller).
+    if !preds[bi].is_empty() {
+      let first_pred = preds[bi][0];
+      let mut dead_on_entry: Vec<LocalId> = live_out[first_pred]
         .iter()
         .copied()
-        .filter(|id| !live_in[bi].contains(id) && !borrowed_params.contains(id))
+        .filter(|id| {
+          !live_in[bi].contains(id)
+            && !borrowed_params.contains(id)
+            && preds[bi][1..].iter().all(|&p| live_out[p].contains(id))
+        })
         .collect();
       dead_on_entry.sort_by_key(|l| l.0);
       for ptr in dead_on_entry {
@@ -455,7 +459,8 @@ pub(crate) fn inst_def(inst: &IrInst) -> Option<LocalId> {
     | IrInst::SliceViewSet { .. }
     | IrInst::Assert { .. }
     | IrInst::ContractTrap { .. }
-    | IrInst::FfiFreeCStr { .. } => None,
+    | IrInst::FfiFreeCStr { .. }
+    | IrInst::StringParseFloat { .. } => None,
   }
 }
 
@@ -540,7 +545,7 @@ fn inst_borrowed_uses(inst: &IrInst, callee_borrows: &[Vec<bool>]) -> Vec<LocalI
     IrInst::InlineArraySet { base, index, .. } => vec![*base, *index],
     IrInst::InlineArrayFromVec { vec, .. } => vec![*vec],
     IrInst::StructSetInPlace { base, .. } => vec![*base],
-    IrInst::StringLen { s, .. } | IrInst::StringLines { s, .. } => vec![*s],
+    IrInst::StringLen { s, .. } | IrInst::StringLines { s, .. } | IrInst::StringParseFloat { s, .. } => vec![*s],
     IrInst::StringByteAt { s, index, .. } => vec![*s, *index],
     IrInst::StringDecodeChar { s, pos, .. } => vec![*s, *pos],
     IrInst::StringConcat { a, b, .. } | IrInst::StringEq { a, b, .. } | IrInst::StringCmp { a, b, .. } => vec![*a, *b],

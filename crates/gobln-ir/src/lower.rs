@@ -5457,6 +5457,55 @@ impl<'m> FnBuilder<'m> {
         self.emit(IrInst::StringLines { dst, s });
         Some(dst)
       }
+      IntrinsicOp::StringFromChars => {
+        let cs = self.lower_expr(&args[0]).expect("str from_chars");
+        Some(self.lower_string_from_chars(cs))
+      }
+      IntrinsicOp::StringFromBytes => {
+        let bs = self.lower_expr(&args[0]).expect("str from_bytes");
+        let res_eid = extract_enum_id(ir_ty);
+        Some(self.lower_string_from_bytes(bs, ir_ty, res_eid))
+      }
+      IntrinsicOp::StringStartsWith => {
+        let s = self.lower_expr(&args[0]).expect("str starts_with s");
+        let pat = self.lower_expr(&args[1]).expect("str starts_with prefix");
+        Some(self.lower_string_prefix_suffix(s, pat, false))
+      }
+      IntrinsicOp::StringEndsWith => {
+        let s = self.lower_expr(&args[0]).expect("str ends_with s");
+        let pat = self.lower_expr(&args[1]).expect("str ends_with suffix");
+        Some(self.lower_string_prefix_suffix(s, pat, true))
+      }
+      IntrinsicOp::StringContains => {
+        let s = self.lower_expr(&args[0]).expect("str contains s");
+        let pat = self.lower_expr(&args[1]).expect("str contains pat");
+        Some(self.lower_string_contains(s, pat))
+      }
+      IntrinsicOp::StringReplace => {
+        let s = self.lower_expr(&args[0]).expect("str replace s");
+        let from = self.lower_expr(&args[1]).expect("str replace from");
+        let to = self.lower_expr(&args[2]).expect("str replace to");
+        Some(self.lower_string_replace(s, from, to))
+      }
+      IntrinsicOp::StringParse => {
+        let s = self.lower_expr(&args[0]).expect("str parse s");
+        let target_ty = match res_ty {
+          Ty::Result(ok, _) => self.module.lower_ty(ok),
+          _ => unreachable!("String.parse returns Result[T, ParseError]"),
+        };
+        let res_eid = extract_enum_id(ir_ty);
+        Some(self.lower_string_parse(s, None, target_ty, ir_ty, res_eid))
+      }
+      IntrinsicOp::StringParseRadix => {
+        let s = self.lower_expr(&args[0]).expect("str parse_radix s");
+        let radix = self.lower_expr(&args[1]).expect("str parse_radix radix");
+        let target_ty = match res_ty {
+          Ty::Result(ok, _) => self.module.lower_ty(ok),
+          _ => unreachable!("String.parse_radix returns Result[T, ParseError]"),
+        };
+        let res_eid = extract_enum_id(ir_ty);
+        Some(self.lower_string_parse(s, Some(radix), target_ty, ir_ty, res_eid))
+      }
       IntrinsicOp::ShowI32
       | IntrinsicOp::ShowI64
       | IntrinsicOp::ShowU8
@@ -6123,6 +6172,1382 @@ impl<'m> FnBuilder<'m> {
         Some(dst)
       }
     }
+  }
+
+  fn emit_c_i64(&mut self, val: i64) -> LocalId {
+    let dst = self.new_local(IrType::I64);
+    self.emit(IrInst::ConstI64 { dst, val });
+    dst
+  }
+
+  fn emit_c_u32(&mut self, val: u32) -> LocalId {
+    let dst = self.new_local(IrType::U32);
+    self.emit(IrInst::ConstU32 { dst, val });
+    dst
+  }
+
+  fn emit_c_u64(&mut self, val: u64) -> LocalId {
+    let dst = self.new_local(IrType::U64);
+    self.emit(IrInst::ConstU64 { dst, val });
+    dst
+  }
+
+  fn emit_c_i32(&mut self, val: i32) -> LocalId {
+    let dst = self.new_local(IrType::I32);
+    self.emit(IrInst::ConstI32 { dst, val });
+    dst
+  }
+
+  fn emit_bin(&mut self, op: IrBinOp, operand_ty: IrType, lhs: LocalId, rhs: LocalId, res_ty: IrType) -> LocalId {
+    let dst = self.new_local(res_ty);
+    self.emit(IrInst::BinOp {
+      dst,
+      op,
+      operand_ty,
+      lhs,
+      rhs,
+    });
+    dst
+  }
+
+  /// Lowers `String.from_chars(cs: Vec[char]) -> String`.
+  #[inline(never)]
+  fn lower_string_from_chars(&mut self, cs: LocalId) -> LocalId {
+    let n = self.new_local(IrType::I64);
+    self.emit(IrInst::VecLen { dst: n, vec: cs });
+    let out = self.new_local(IrType::StringPtr);
+    self.emit(IrInst::StringWithCapacity { dst: out, cap: n });
+    let i = self.emit_c_i64(0);
+    let one = self.emit_c_i64(1);
+
+    let hdr_bb = self.new_block();
+    let body_bb = self.new_block();
+    let exit_bb = self.new_block();
+    self.terminate(Terminator::Jump { target: hdr_bb });
+
+    self.cur_bb = hdr_bb;
+    let cond = self.emit_bin(IrBinOp::Lt, IrType::I64, i, n, IrType::Bool);
+    self.terminate(Terminator::Branch {
+      cond,
+      then_bb: body_bb,
+      else_bb: exit_bb,
+    });
+
+    self.cur_bb = body_bb;
+    let ch = self.new_local(IrType::U32);
+    self.emit(IrInst::VecGetRaw {
+      dst: ch,
+      vec: cs,
+      index: i,
+      index_ty: IrType::I64,
+      elem_ty: IrType::U32,
+    });
+    self.emit(IrInst::StringPushChar {
+      dst: out,
+      base: out,
+      ch,
+    });
+    let next_i = self.emit_bin(IrBinOp::Add, IrType::I64, i, one, IrType::I64);
+    self.emit(IrInst::Copy { dst: i, src: next_i });
+    self.terminate(Terminator::Jump { target: hdr_bb });
+
+    self.cur_bb = exit_bb;
+    out
+  }
+
+  /// Lowers `String.starts_with(s, pat)` (`is_suffix == false`) and `String.ends_with(s, pat)` (`is_suffix == true`).
+  #[inline(never)]
+  fn lower_string_prefix_suffix(&mut self, s: LocalId, pat: LocalId, is_suffix: bool) -> LocalId {
+    let slen = self.new_local(IrType::I64);
+    self.emit(IrInst::StringLen { dst: slen, s });
+    let plen = self.new_local(IrType::I64);
+    self.emit(IrInst::StringLen { dst: plen, s: pat });
+
+    let res = self.new_local(IrType::Bool);
+    self.emit(IrInst::ConstBool { dst: res, val: false });
+
+    let too_long = self.emit_bin(IrBinOp::Gt, IrType::I64, plen, slen, IrType::Bool);
+    let check_bb = self.new_block();
+    let exit_bb = self.new_block();
+    self.terminate(Terminator::Branch {
+      cond: too_long,
+      then_bb: exit_bb,
+      else_bb: check_bb,
+    });
+
+    self.cur_bb = check_bb;
+    let base_off = if is_suffix {
+      self.emit_bin(IrBinOp::Sub, IrType::I64, slen, plen, IrType::I64)
+    } else {
+      self.emit_c_i64(0)
+    };
+    let i = self.emit_c_i64(0);
+    let one = self.emit_c_i64(1);
+
+    let hdr_bb = self.new_block();
+    let body_bb = self.new_block();
+    let step_bb = self.new_block();
+    let matched_bb = self.new_block();
+    self.terminate(Terminator::Jump { target: hdr_bb });
+
+    self.cur_bb = hdr_bb;
+    let cont = self.emit_bin(IrBinOp::Lt, IrType::I64, i, plen, IrType::Bool);
+    self.terminate(Terminator::Branch {
+      cond: cont,
+      then_bb: body_bb,
+      else_bb: matched_bb,
+    });
+
+    self.cur_bb = body_bb;
+    let s_idx = self.emit_bin(IrBinOp::Add, IrType::I64, base_off, i, IrType::I64);
+    let b1 = self.new_local(IrType::U8);
+    self.emit(IrInst::StringByteAt {
+      dst: b1,
+      s,
+      index: s_idx,
+    });
+    let b2 = self.new_local(IrType::U8);
+    self.emit(IrInst::StringByteAt {
+      dst: b2,
+      s: pat,
+      index: i,
+    });
+    let eq = self.emit_bin(IrBinOp::Eq, IrType::U8, b1, b2, IrType::Bool);
+    self.terminate(Terminator::Branch {
+      cond: eq,
+      then_bb: step_bb,
+      else_bb: exit_bb,
+    });
+
+    self.cur_bb = step_bb;
+    let next_i = self.emit_bin(IrBinOp::Add, IrType::I64, i, one, IrType::I64);
+    self.emit(IrInst::Copy { dst: i, src: next_i });
+    self.terminate(Terminator::Jump { target: hdr_bb });
+
+    self.cur_bb = matched_bb;
+    self.emit(IrInst::ConstBool { dst: res, val: true });
+    self.terminate(Terminator::Jump { target: exit_bb });
+
+    self.cur_bb = exit_bb;
+    res
+  }
+
+  /// Lowers `String.contains(s, pat) -> bool`.
+  #[inline(never)]
+  fn lower_string_contains(&mut self, s: LocalId, pat: LocalId) -> LocalId {
+    let slen = self.new_local(IrType::I64);
+    self.emit(IrInst::StringLen { dst: slen, s });
+    let plen = self.new_local(IrType::I64);
+    self.emit(IrInst::StringLen { dst: plen, s: pat });
+
+    let res = self.new_local(IrType::Bool);
+    self.emit(IrInst::ConstBool { dst: res, val: false });
+
+    let zero = self.emit_c_i64(0);
+    let one = self.emit_c_i64(1);
+    let empty_pat = self.emit_bin(IrBinOp::Eq, IrType::I64, plen, zero, IrType::Bool);
+    let found_bb = self.new_block();
+    let non_empty_bb = self.new_block();
+    let exit_bb = self.new_block();
+    self.terminate(Terminator::Branch {
+      cond: empty_pat,
+      then_bb: found_bb,
+      else_bb: non_empty_bb,
+    });
+
+    self.cur_bb = non_empty_bb;
+    let too_long = self.emit_bin(IrBinOp::Gt, IrType::I64, plen, slen, IrType::Bool);
+    let search_init_bb = self.new_block();
+    self.terminate(Terminator::Branch {
+      cond: too_long,
+      then_bb: exit_bb,
+      else_bb: search_init_bb,
+    });
+
+    self.cur_bb = search_init_bb;
+    let max_pos = self.emit_bin(IrBinOp::Sub, IrType::I64, slen, plen, IrType::I64);
+    let pos = self.emit_c_i64(0);
+    let outer_hdr = self.new_block();
+    let inner_init = self.new_block();
+    let inner_hdr = self.new_block();
+    let inner_body = self.new_block();
+    let inner_step = self.new_block();
+    let outer_step = self.new_block();
+    self.terminate(Terminator::Jump { target: outer_hdr });
+
+    self.cur_bb = outer_hdr;
+    let outer_ok = self.emit_bin(IrBinOp::Le, IrType::I64, pos, max_pos, IrType::Bool);
+    self.terminate(Terminator::Branch {
+      cond: outer_ok,
+      then_bb: inner_init,
+      else_bb: exit_bb,
+    });
+
+    self.cur_bb = inner_init;
+    let j = self.emit_c_i64(0);
+    self.terminate(Terminator::Jump { target: inner_hdr });
+
+    self.cur_bb = inner_hdr;
+    let inner_ok = self.emit_bin(IrBinOp::Lt, IrType::I64, j, plen, IrType::Bool);
+    self.terminate(Terminator::Branch {
+      cond: inner_ok,
+      then_bb: inner_body,
+      else_bb: found_bb,
+    });
+
+    self.cur_bb = inner_body;
+    let s_idx = self.emit_bin(IrBinOp::Add, IrType::I64, pos, j, IrType::I64);
+    let b1 = self.new_local(IrType::U8);
+    self.emit(IrInst::StringByteAt {
+      dst: b1,
+      s,
+      index: s_idx,
+    });
+    let b2 = self.new_local(IrType::U8);
+    self.emit(IrInst::StringByteAt {
+      dst: b2,
+      s: pat,
+      index: j,
+    });
+    let eq = self.emit_bin(IrBinOp::Eq, IrType::U8, b1, b2, IrType::Bool);
+    self.terminate(Terminator::Branch {
+      cond: eq,
+      then_bb: inner_step,
+      else_bb: outer_step,
+    });
+
+    self.cur_bb = inner_step;
+    let next_j = self.emit_bin(IrBinOp::Add, IrType::I64, j, one, IrType::I64);
+    self.emit(IrInst::Copy { dst: j, src: next_j });
+    self.terminate(Terminator::Jump { target: inner_hdr });
+
+    self.cur_bb = outer_step;
+    let next_pos = self.emit_bin(IrBinOp::Add, IrType::I64, pos, one, IrType::I64);
+    self.emit(IrInst::Copy { dst: pos, src: next_pos });
+    self.terminate(Terminator::Jump { target: outer_hdr });
+
+    self.cur_bb = found_bb;
+    self.emit(IrInst::ConstBool { dst: res, val: true });
+    self.terminate(Terminator::Jump { target: exit_bb });
+
+    self.cur_bb = exit_bb;
+    res
+  }
+
+  /// Lowers `String.replace(s, from, to) -> String` (`from == ""` returns `s` unchanged).
+  #[inline(never)]
+  fn lower_string_replace(&mut self, s: LocalId, from: LocalId, to: LocalId) -> LocalId {
+    let slen = self.new_local(IrType::I64);
+    self.emit(IrInst::StringLen { dst: slen, s });
+    let flen = self.new_local(IrType::I64);
+    self.emit(IrInst::StringLen { dst: flen, s: from });
+    let zero = self.emit_c_i64(0);
+    let one = self.emit_c_i64(1);
+
+    let res = self.new_local(IrType::StringPtr);
+    let is_empty = self.emit_bin(IrBinOp::Eq, IrType::I64, flen, zero, IrType::Bool);
+    let too_long = self.emit_bin(IrBinOp::Gt, IrType::I64, flen, slen, IrType::Bool);
+    let noop = self.emit_bin(IrBinOp::BitOr, IrType::Bool, is_empty, too_long, IrType::Bool);
+
+    let noop_bb = self.new_block();
+    let work_bb = self.new_block();
+    let exit_bb = self.new_block();
+    self.terminate(Terminator::Branch {
+      cond: noop,
+      then_bb: noop_bb,
+      else_bb: work_bb,
+    });
+
+    self.cur_bb = noop_bb;
+    self.emit(IrInst::Copy { dst: res, src: s });
+    self.terminate(Terminator::Jump { target: exit_bb });
+
+    self.cur_bb = work_bb;
+    let out = self.new_local(IrType::StringPtr);
+    self.emit(IrInst::StringWithCapacity { dst: out, cap: slen });
+    let pos = self.emit_c_i64(0);
+    let max_match_pos = self.emit_bin(IrBinOp::Sub, IrType::I64, slen, flen, IrType::I64);
+
+    let loop_hdr = self.new_block();
+    let can_match_bb = self.new_block();
+    let cmp_init_bb = self.new_block();
+    let cmp_hdr_bb = self.new_block();
+    let cmp_body_bb = self.new_block();
+    let cmp_step_bb = self.new_block();
+    let matched_bb = self.new_block();
+    let no_match_bb = self.new_block();
+    let done_bb = self.new_block();
+    self.terminate(Terminator::Jump { target: loop_hdr });
+
+    self.cur_bb = loop_hdr;
+    let cont = self.emit_bin(IrBinOp::Lt, IrType::I64, pos, slen, IrType::Bool);
+    self.terminate(Terminator::Branch {
+      cond: cont,
+      then_bb: can_match_bb,
+      else_bb: done_bb,
+    });
+
+    self.cur_bb = can_match_bb;
+    let fits = self.emit_bin(IrBinOp::Le, IrType::I64, pos, max_match_pos, IrType::Bool);
+    self.terminate(Terminator::Branch {
+      cond: fits,
+      then_bb: cmp_init_bb,
+      else_bb: no_match_bb,
+    });
+
+    self.cur_bb = cmp_init_bb;
+    let j = self.emit_c_i64(0);
+    self.terminate(Terminator::Jump { target: cmp_hdr_bb });
+
+    self.cur_bb = cmp_hdr_bb;
+    let j_lt = self.emit_bin(IrBinOp::Lt, IrType::I64, j, flen, IrType::Bool);
+    self.terminate(Terminator::Branch {
+      cond: j_lt,
+      then_bb: cmp_body_bb,
+      else_bb: matched_bb,
+    });
+
+    self.cur_bb = cmp_body_bb;
+    let s_idx = self.emit_bin(IrBinOp::Add, IrType::I64, pos, j, IrType::I64);
+    let b1 = self.new_local(IrType::U8);
+    self.emit(IrInst::StringByteAt {
+      dst: b1,
+      s,
+      index: s_idx,
+    });
+    let b2 = self.new_local(IrType::U8);
+    self.emit(IrInst::StringByteAt {
+      dst: b2,
+      s: from,
+      index: j,
+    });
+    let eq = self.emit_bin(IrBinOp::Eq, IrType::U8, b1, b2, IrType::Bool);
+    self.terminate(Terminator::Branch {
+      cond: eq,
+      then_bb: cmp_step_bb,
+      else_bb: no_match_bb,
+    });
+
+    self.cur_bb = cmp_step_bb;
+    let next_j = self.emit_bin(IrBinOp::Add, IrType::I64, j, one, IrType::I64);
+    self.emit(IrInst::Copy { dst: j, src: next_j });
+    self.terminate(Terminator::Jump { target: cmp_hdr_bb });
+
+    self.cur_bb = matched_bb;
+    self.emit(IrInst::StringAppend {
+      dst: out,
+      base: out,
+      suffix: to,
+    });
+    let pos_after_match = self.emit_bin(IrBinOp::Add, IrType::I64, pos, flen, IrType::I64);
+    self.emit(IrInst::Copy {
+      dst: pos,
+      src: pos_after_match,
+    });
+    self.terminate(Terminator::Jump { target: loop_hdr });
+
+    self.cur_bb = no_match_bb;
+    let packed = self.new_local(IrType::I64);
+    self.emit(IrInst::StringDecodeChar { dst: packed, s, pos });
+    let sh32 = self.emit_c_i64(32);
+    let step = self.emit_bin(IrBinOp::Lshr, IrType::I64, packed, sh32, IrType::I64);
+    let ch = self.new_local(IrType::U32);
+    self.emit(IrInst::IntCast {
+      dst: ch,
+      src: packed,
+      from_ty: IrType::I64,
+      to_ty: IrType::U32,
+    });
+    self.emit(IrInst::StringPushChar {
+      dst: out,
+      base: out,
+      ch,
+    });
+    let pos_after_ch = self.emit_bin(IrBinOp::Add, IrType::I64, pos, step, IrType::I64);
+    self.emit(IrInst::Copy {
+      dst: pos,
+      src: pos_after_ch,
+    });
+    self.terminate(Terminator::Jump { target: loop_hdr });
+
+    self.cur_bb = done_bb;
+    self.emit(IrInst::Copy { dst: res, src: out });
+    self.terminate(Terminator::Jump { target: exit_bb });
+
+    self.cur_bb = exit_bb;
+    res
+  }
+
+  /// Lowers `String.from_bytes(bs: Vec[u8]) -> Result[String, ParseError]` with strict RFC 3629 UTF-8 validation.
+  #[inline(never)]
+  fn lower_string_from_bytes(&mut self, bs: LocalId, res_ir_ty: IrType, res_eid: EnumId) -> LocalId {
+    let n = self.new_local(IrType::I64);
+    self.emit(IrInst::VecLen { dst: n, vec: bs });
+    let res = self.new_local(res_ir_ty);
+
+    let one = self.emit_c_i64(1);
+    let two = self.emit_c_i64(2);
+    let three = self.emit_c_i64(3);
+    let four = self.emit_c_i64(4);
+    let c_0x80 = self.emit_c_u32(0x80);
+    let c_0xc0 = self.emit_c_u32(0xC0);
+    let c_0xc2 = self.emit_c_u32(0xC2);
+    let c_0xdf = self.emit_c_u32(0xDF);
+    let c_0xe0 = self.emit_c_u32(0xE0);
+    let c_0xed = self.emit_c_u32(0xED);
+    let c_0xef = self.emit_c_u32(0xEF);
+    let c_0xf0 = self.emit_c_u32(0xF0);
+    let c_0xf4 = self.emit_c_u32(0xF4);
+    let c_0x90 = self.emit_c_u32(0x90);
+    let c_0xa0 = self.emit_c_u32(0xA0);
+
+    // Pass 1: Strict UTF-8 validation (zero allocation on invalid UTF-8).
+    let i = self.emit_c_i64(0);
+    let val_hdr = self.new_block();
+    let val_b0 = self.new_block();
+    let val_check2 = self.new_block();
+    let val_2 = self.new_block();
+    let val_check3 = self.new_block();
+    let val_3 = self.new_block();
+    let val_check4 = self.new_block();
+    let val_4 = self.new_block();
+    let invalid_bb = self.new_block();
+    let build_bb = self.new_block();
+    let exit_bb = self.new_block();
+    self.terminate(Terminator::Jump { target: val_hdr });
+
+    let load_byte_u32 = |this: &mut Self, idx: LocalId| -> LocalId {
+      let b = this.new_local(IrType::U8);
+      this.emit(IrInst::VecGetRaw {
+        dst: b,
+        vec: bs,
+        index: idx,
+        index_ty: IrType::I64,
+        elem_ty: IrType::U8,
+      });
+      let u = this.new_local(IrType::U32);
+      this.emit(IrInst::IntCast {
+        dst: u,
+        src: b,
+        from_ty: IrType::U8,
+        to_ty: IrType::U32,
+      });
+      u
+    };
+
+    self.cur_bb = val_hdr;
+    let has_more = self.emit_bin(IrBinOp::Lt, IrType::I64, i, n, IrType::Bool);
+    self.terminate(Terminator::Branch {
+      cond: has_more,
+      then_bb: val_b0,
+      else_bb: build_bb,
+    });
+
+    self.cur_bb = val_b0;
+    let b0 = load_byte_u32(self, i);
+    let is_ascii = self.emit_bin(IrBinOp::Ult, IrType::U32, b0, c_0x80, IrType::Bool);
+    let adv1_bb = self.new_block();
+    self.terminate(Terminator::Branch {
+      cond: is_ascii,
+      then_bb: adv1_bb,
+      else_bb: val_check2,
+    });
+
+    self.cur_bb = adv1_bb;
+    let i1 = self.emit_bin(IrBinOp::Add, IrType::I64, i, one, IrType::I64);
+    self.emit(IrInst::Copy { dst: i, src: i1 });
+    self.terminate(Terminator::Jump { target: val_hdr });
+
+    // 2-byte: 0xC2..=0xDF
+    self.cur_bb = val_check2;
+    let ge_c2 = self.emit_bin(IrBinOp::Uge, IrType::U32, b0, c_0xc2, IrType::Bool);
+    let le_df = self.emit_bin(IrBinOp::Ule, IrType::U32, b0, c_0xdf, IrType::Bool);
+    let is_2 = self.emit_bin(IrBinOp::BitAnd, IrType::Bool, ge_c2, le_df, IrType::Bool);
+    self.terminate(Terminator::Branch {
+      cond: is_2,
+      then_bb: val_2,
+      else_bb: val_check3,
+    });
+
+    self.cur_bb = val_2;
+    let end2 = self.emit_bin(IrBinOp::Add, IrType::I64, i, two, IrType::I64);
+    let fits2 = self.emit_bin(IrBinOp::Le, IrType::I64, end2, n, IrType::Bool);
+    let val_2_cont = self.new_block();
+    self.terminate(Terminator::Branch {
+      cond: fits2,
+      then_bb: val_2_cont,
+      else_bb: invalid_bb,
+    });
+
+    self.cur_bb = val_2_cont;
+    let idx1 = self.emit_bin(IrBinOp::Add, IrType::I64, i, one, IrType::I64);
+    let b1 = load_byte_u32(self, idx1);
+    let m1 = self.emit_bin(IrBinOp::BitAnd, IrType::U32, b1, c_0xc0, IrType::U32);
+    let ok2 = self.emit_bin(IrBinOp::Eq, IrType::U32, m1, c_0x80, IrType::Bool);
+    let adv2_bb = self.new_block();
+    self.terminate(Terminator::Branch {
+      cond: ok2,
+      then_bb: adv2_bb,
+      else_bb: invalid_bb,
+    });
+
+    self.cur_bb = adv2_bb;
+    self.emit(IrInst::Copy { dst: i, src: end2 });
+    self.terminate(Terminator::Jump { target: val_hdr });
+
+    // 3-byte: 0xE0..=0xEF
+    self.cur_bb = val_check3;
+    let ge_e0 = self.emit_bin(IrBinOp::Uge, IrType::U32, b0, c_0xe0, IrType::Bool);
+    let le_ef = self.emit_bin(IrBinOp::Ule, IrType::U32, b0, c_0xef, IrType::Bool);
+    let is_3 = self.emit_bin(IrBinOp::BitAnd, IrType::Bool, ge_e0, le_ef, IrType::Bool);
+    self.terminate(Terminator::Branch {
+      cond: is_3,
+      then_bb: val_3,
+      else_bb: val_check4,
+    });
+
+    self.cur_bb = val_3;
+    let end3 = self.emit_bin(IrBinOp::Add, IrType::I64, i, three, IrType::I64);
+    let fits3 = self.emit_bin(IrBinOp::Le, IrType::I64, end3, n, IrType::Bool);
+    let val_3_cont = self.new_block();
+    self.terminate(Terminator::Branch {
+      cond: fits3,
+      then_bb: val_3_cont,
+      else_bb: invalid_bb,
+    });
+
+    self.cur_bb = val_3_cont;
+    let i3_1 = self.emit_bin(IrBinOp::Add, IrType::I64, i, one, IrType::I64);
+    let i3_2 = self.emit_bin(IrBinOp::Add, IrType::I64, i, two, IrType::I64);
+    let b3_1 = load_byte_u32(self, i3_1);
+    let b3_2 = load_byte_u32(self, i3_2);
+    let m3_1 = self.emit_bin(IrBinOp::BitAnd, IrType::U32, b3_1, c_0xc0, IrType::U32);
+    let m3_2 = self.emit_bin(IrBinOp::BitAnd, IrType::U32, b3_2, c_0xc0, IrType::U32);
+    let c3_1 = self.emit_bin(IrBinOp::Eq, IrType::U32, m3_1, c_0x80, IrType::Bool);
+    let c3_2 = self.emit_bin(IrBinOp::Eq, IrType::U32, m3_2, c_0x80, IrType::Bool);
+    let cont3 = self.emit_bin(IrBinOp::BitAnd, IrType::Bool, c3_1, c3_2, IrType::Bool);
+    // Reject overlong (b0 == 0xE0 && b1 < 0xA0) and surrogates (b0 == 0xED && b1 >= 0xA0)
+    let is_e0 = self.emit_bin(IrBinOp::Eq, IrType::U32, b0, c_0xe0, IrType::Bool);
+    let lt_a0 = self.emit_bin(IrBinOp::Ult, IrType::U32, b3_1, c_0xa0, IrType::Bool);
+    let bad_e0 = self.emit_bin(IrBinOp::BitAnd, IrType::Bool, is_e0, lt_a0, IrType::Bool);
+    let is_ed = self.emit_bin(IrBinOp::Eq, IrType::U32, b0, c_0xed, IrType::Bool);
+    let ge_a0 = self.emit_bin(IrBinOp::Uge, IrType::U32, b3_1, c_0xa0, IrType::Bool);
+    let bad_ed = self.emit_bin(IrBinOp::BitAnd, IrType::Bool, is_ed, ge_a0, IrType::Bool);
+    let bad3 = self.emit_bin(IrBinOp::BitOr, IrType::Bool, bad_e0, bad_ed, IrType::Bool);
+    let not_bad3 = self.new_local(IrType::Bool);
+    self.emit(IrInst::UnOp {
+      dst: not_bad3,
+      op: IrUnOp::Not,
+      operand_ty: IrType::Bool,
+      operand: bad3,
+    });
+    let ok3 = self.emit_bin(IrBinOp::BitAnd, IrType::Bool, cont3, not_bad3, IrType::Bool);
+    let adv3_bb = self.new_block();
+    self.terminate(Terminator::Branch {
+      cond: ok3,
+      then_bb: adv3_bb,
+      else_bb: invalid_bb,
+    });
+
+    self.cur_bb = adv3_bb;
+    self.emit(IrInst::Copy { dst: i, src: end3 });
+    self.terminate(Terminator::Jump { target: val_hdr });
+
+    // 4-byte: 0xF0..=0xF4
+    self.cur_bb = val_check4;
+    let ge_f0 = self.emit_bin(IrBinOp::Uge, IrType::U32, b0, c_0xf0, IrType::Bool);
+    let le_f4 = self.emit_bin(IrBinOp::Ule, IrType::U32, b0, c_0xf4, IrType::Bool);
+    let is_4 = self.emit_bin(IrBinOp::BitAnd, IrType::Bool, ge_f0, le_f4, IrType::Bool);
+    self.terminate(Terminator::Branch {
+      cond: is_4,
+      then_bb: val_4,
+      else_bb: invalid_bb,
+    });
+
+    self.cur_bb = val_4;
+    let end4 = self.emit_bin(IrBinOp::Add, IrType::I64, i, four, IrType::I64);
+    let fits4 = self.emit_bin(IrBinOp::Le, IrType::I64, end4, n, IrType::Bool);
+    let val_4_cont = self.new_block();
+    self.terminate(Terminator::Branch {
+      cond: fits4,
+      then_bb: val_4_cont,
+      else_bb: invalid_bb,
+    });
+
+    self.cur_bb = val_4_cont;
+    let i4_1 = self.emit_bin(IrBinOp::Add, IrType::I64, i, one, IrType::I64);
+    let i4_2 = self.emit_bin(IrBinOp::Add, IrType::I64, i, two, IrType::I64);
+    let i4_3 = self.emit_bin(IrBinOp::Add, IrType::I64, i, three, IrType::I64);
+    let b4_1 = load_byte_u32(self, i4_1);
+    let b4_2 = load_byte_u32(self, i4_2);
+    let b4_3 = load_byte_u32(self, i4_3);
+    let m4_1 = self.emit_bin(IrBinOp::BitAnd, IrType::U32, b4_1, c_0xc0, IrType::U32);
+    let m4_2 = self.emit_bin(IrBinOp::BitAnd, IrType::U32, b4_2, c_0xc0, IrType::U32);
+    let m4_3 = self.emit_bin(IrBinOp::BitAnd, IrType::U32, b4_3, c_0xc0, IrType::U32);
+    let c4_1 = self.emit_bin(IrBinOp::Eq, IrType::U32, m4_1, c_0x80, IrType::Bool);
+    let c4_2 = self.emit_bin(IrBinOp::Eq, IrType::U32, m4_2, c_0x80, IrType::Bool);
+    let c4_3 = self.emit_bin(IrBinOp::Eq, IrType::U32, m4_3, c_0x80, IrType::Bool);
+    let cont4a = self.emit_bin(IrBinOp::BitAnd, IrType::Bool, c4_1, c4_2, IrType::Bool);
+    let cont4 = self.emit_bin(IrBinOp::BitAnd, IrType::Bool, cont4a, c4_3, IrType::Bool);
+    // Reject overlong (b0 == 0xF0 && b1 < 0x90) and > 0x10FFFF (b0 == 0xF4 && b1 >= 0x90)
+    let is_f0 = self.emit_bin(IrBinOp::Eq, IrType::U32, b0, c_0xf0, IrType::Bool);
+    let lt_90 = self.emit_bin(IrBinOp::Ult, IrType::U32, b4_1, c_0x90, IrType::Bool);
+    let bad_f0 = self.emit_bin(IrBinOp::BitAnd, IrType::Bool, is_f0, lt_90, IrType::Bool);
+    let is_f4 = self.emit_bin(IrBinOp::Eq, IrType::U32, b0, c_0xf4, IrType::Bool);
+    let ge_90 = self.emit_bin(IrBinOp::Uge, IrType::U32, b4_1, c_0x90, IrType::Bool);
+    let bad_f4 = self.emit_bin(IrBinOp::BitAnd, IrType::Bool, is_f4, ge_90, IrType::Bool);
+    let bad4 = self.emit_bin(IrBinOp::BitOr, IrType::Bool, bad_f0, bad_f4, IrType::Bool);
+    let not_bad4 = self.new_local(IrType::Bool);
+    self.emit(IrInst::UnOp {
+      dst: not_bad4,
+      op: IrUnOp::Not,
+      operand_ty: IrType::Bool,
+      operand: bad4,
+    });
+    let ok4 = self.emit_bin(IrBinOp::BitAnd, IrType::Bool, cont4, not_bad4, IrType::Bool);
+    let adv4_bb = self.new_block();
+    self.terminate(Terminator::Branch {
+      cond: ok4,
+      then_bb: adv4_bb,
+      else_bb: invalid_bb,
+    });
+
+    self.cur_bb = adv4_bb;
+    self.emit(IrInst::Copy { dst: i, src: end4 });
+    self.terminate(Terminator::Jump { target: val_hdr });
+
+    // Invalid UTF-8 -> Err(ParseError.InvalidUtf8 = 4)
+    self.cur_bb = invalid_bb;
+    let err_tag = self.emit_c_i32(4);
+    self.emit(IrInst::EnumNew {
+      dst: res,
+      enum_id: res_eid,
+      tag: RESULT_TAG_ERR,
+      payloads: vec![err_tag],
+    });
+    self.terminate(Terminator::Jump { target: exit_bb });
+
+    // Pass 2: Validated UTF-8 -> materialize owned String in a single pre-sized buffer.
+    self.cur_bb = build_bb;
+    let out = self.new_local(IrType::StringPtr);
+    self.emit(IrInst::StringWithCapacity { dst: out, cap: n });
+    let j = self.emit_c_i64(0);
+    let b_hdr = self.new_block();
+    let b_body = self.new_block();
+    let b_1 = self.new_block();
+    let b_chk2 = self.new_block();
+    let b_2 = self.new_block();
+    let b_chk3 = self.new_block();
+    let b_3 = self.new_block();
+    let b_4 = self.new_block();
+    let b_done = self.new_block();
+    let c_6 = self.emit_c_u32(6);
+    let c_12 = self.emit_c_u32(12);
+    let c_18 = self.emit_c_u32(18);
+    let c_0x3f = self.emit_c_u32(0x3F);
+    let c_0x1f = self.emit_c_u32(0x1F);
+    let c_0x0f = self.emit_c_u32(0x0F);
+    let c_0x07 = self.emit_c_u32(0x07);
+    self.terminate(Terminator::Jump { target: b_hdr });
+
+    self.cur_bb = b_hdr;
+    let j_more = self.emit_bin(IrBinOp::Lt, IrType::I64, j, n, IrType::Bool);
+    self.terminate(Terminator::Branch {
+      cond: j_more,
+      then_bb: b_body,
+      else_bb: b_done,
+    });
+
+    self.cur_bb = b_body;
+    let p0 = load_byte_u32(self, j);
+    let p_ascii = self.emit_bin(IrBinOp::Ult, IrType::U32, p0, c_0x80, IrType::Bool);
+    self.terminate(Terminator::Branch {
+      cond: p_ascii,
+      then_bb: b_1,
+      else_bb: b_chk2,
+    });
+
+    self.cur_bb = b_1;
+    self.emit(IrInst::StringPushChar {
+      dst: out,
+      base: out,
+      ch: p0,
+    });
+    let j1 = self.emit_bin(IrBinOp::Add, IrType::I64, j, one, IrType::I64);
+    self.emit(IrInst::Copy { dst: j, src: j1 });
+    self.terminate(Terminator::Jump { target: b_hdr });
+
+    self.cur_bb = b_chk2;
+    let p_is2 = self.emit_bin(IrBinOp::Ule, IrType::U32, p0, c_0xdf, IrType::Bool);
+    self.terminate(Terminator::Branch {
+      cond: p_is2,
+      then_bb: b_2,
+      else_bb: b_chk3,
+    });
+
+    self.cur_bb = b_2;
+    let j2_1 = self.emit_bin(IrBinOp::Add, IrType::I64, j, one, IrType::I64);
+    let p1 = load_byte_u32(self, j2_1);
+    let t0 = self.emit_bin(IrBinOp::BitAnd, IrType::U32, p0, c_0x1f, IrType::U32);
+    let t0s = self.emit_bin(IrBinOp::Shl, IrType::U32, t0, c_6, IrType::U32);
+    let t1 = self.emit_bin(IrBinOp::BitAnd, IrType::U32, p1, c_0x3f, IrType::U32);
+    let cp2 = self.emit_bin(IrBinOp::BitOr, IrType::U32, t0s, t1, IrType::U32);
+    self.emit(IrInst::StringPushChar {
+      dst: out,
+      base: out,
+      ch: cp2,
+    });
+    let j2_next = self.emit_bin(IrBinOp::Add, IrType::I64, j, two, IrType::I64);
+    self.emit(IrInst::Copy { dst: j, src: j2_next });
+    self.terminate(Terminator::Jump { target: b_hdr });
+
+    self.cur_bb = b_chk3;
+    let p_is3 = self.emit_bin(IrBinOp::Ule, IrType::U32, p0, c_0xef, IrType::Bool);
+    self.terminate(Terminator::Branch {
+      cond: p_is3,
+      then_bb: b_3,
+      else_bb: b_4,
+    });
+
+    self.cur_bb = b_3;
+    let j3_1 = self.emit_bin(IrBinOp::Add, IrType::I64, j, one, IrType::I64);
+    let j3_2 = self.emit_bin(IrBinOp::Add, IrType::I64, j, two, IrType::I64);
+    let q1 = load_byte_u32(self, j3_1);
+    let q2 = load_byte_u32(self, j3_2);
+    let u0 = self.emit_bin(IrBinOp::BitAnd, IrType::U32, p0, c_0x0f, IrType::U32);
+    let u0s = self.emit_bin(IrBinOp::Shl, IrType::U32, u0, c_12, IrType::U32);
+    let u1 = self.emit_bin(IrBinOp::BitAnd, IrType::U32, q1, c_0x3f, IrType::U32);
+    let u1s = self.emit_bin(IrBinOp::Shl, IrType::U32, u1, c_6, IrType::U32);
+    let u2 = self.emit_bin(IrBinOp::BitAnd, IrType::U32, q2, c_0x3f, IrType::U32);
+    let cp3a = self.emit_bin(IrBinOp::BitOr, IrType::U32, u0s, u1s, IrType::U32);
+    let cp3 = self.emit_bin(IrBinOp::BitOr, IrType::U32, cp3a, u2, IrType::U32);
+    self.emit(IrInst::StringPushChar {
+      dst: out,
+      base: out,
+      ch: cp3,
+    });
+    let j3_next = self.emit_bin(IrBinOp::Add, IrType::I64, j, three, IrType::I64);
+    self.emit(IrInst::Copy { dst: j, src: j3_next });
+    self.terminate(Terminator::Jump { target: b_hdr });
+
+    self.cur_bb = b_4;
+    let j4_1 = self.emit_bin(IrBinOp::Add, IrType::I64, j, one, IrType::I64);
+    let j4_2 = self.emit_bin(IrBinOp::Add, IrType::I64, j, two, IrType::I64);
+    let j4_3 = self.emit_bin(IrBinOp::Add, IrType::I64, j, three, IrType::I64);
+    let r1 = load_byte_u32(self, j4_1);
+    let r2 = load_byte_u32(self, j4_2);
+    let r3 = load_byte_u32(self, j4_3);
+    let w0 = self.emit_bin(IrBinOp::BitAnd, IrType::U32, p0, c_0x07, IrType::U32);
+    let w0s = self.emit_bin(IrBinOp::Shl, IrType::U32, w0, c_18, IrType::U32);
+    let w1 = self.emit_bin(IrBinOp::BitAnd, IrType::U32, r1, c_0x3f, IrType::U32);
+    let w1s = self.emit_bin(IrBinOp::Shl, IrType::U32, w1, c_12, IrType::U32);
+    let w2 = self.emit_bin(IrBinOp::BitAnd, IrType::U32, r2, c_0x3f, IrType::U32);
+    let w2s = self.emit_bin(IrBinOp::Shl, IrType::U32, w2, c_6, IrType::U32);
+    let w3 = self.emit_bin(IrBinOp::BitAnd, IrType::U32, r3, c_0x3f, IrType::U32);
+    let cp4a = self.emit_bin(IrBinOp::BitOr, IrType::U32, w0s, w1s, IrType::U32);
+    let cp4b = self.emit_bin(IrBinOp::BitOr, IrType::U32, cp4a, w2s, IrType::U32);
+    let cp4 = self.emit_bin(IrBinOp::BitOr, IrType::U32, cp4b, w3, IrType::U32);
+    self.emit(IrInst::StringPushChar {
+      dst: out,
+      base: out,
+      ch: cp4,
+    });
+    let j4_next = self.emit_bin(IrBinOp::Add, IrType::I64, j, four, IrType::I64);
+    self.emit(IrInst::Copy { dst: j, src: j4_next });
+    self.terminate(Terminator::Jump { target: b_hdr });
+
+    self.cur_bb = b_done;
+    self.emit(IrInst::EnumNew {
+      dst: res,
+      enum_id: res_eid,
+      tag: RESULT_TAG_OK,
+      payloads: vec![out],
+    });
+    self.terminate(Terminator::Jump { target: exit_bb });
+
+    self.cur_bb = exit_bb;
+    res
+  }
+
+  /// Lowers `String.parse[T](s)` (`radix_opt == None`) and `String.parse_radix[T](s, radix)`.
+  #[inline(never)]
+  fn lower_string_parse(
+    &mut self,
+    s: LocalId,
+    radix_opt: Option<LocalId>,
+    target_ty: IrType,
+    res_ir_ty: IrType,
+    res_eid: EnumId,
+  ) -> LocalId {
+    let res = self.new_local(res_ir_ty);
+
+    // 1. Floating-point (`f32` / `f64`) via `IrInst::StringParseFloat`
+    if matches!(target_ty, IrType::F32 | IrType::F64) {
+      let is_f32 = target_ty == IrType::F32;
+      let dst_err = self.new_local(IrType::I32);
+      let dst_val = self.new_local(target_ty);
+      self.emit(IrInst::StringParseFloat {
+        dst_err,
+        dst_val,
+        s,
+        is_f32,
+      });
+      let zero = self.emit_c_i32(0);
+      let is_ok = self.emit_bin(IrBinOp::Lt, IrType::I32, dst_err, zero, IrType::Bool);
+      let ok_bb = self.new_block();
+      let err_bb = self.new_block();
+      let exit_bb = self.new_block();
+      self.terminate(Terminator::Branch {
+        cond: is_ok,
+        then_bb: ok_bb,
+        else_bb: err_bb,
+      });
+
+      self.cur_bb = ok_bb;
+      self.emit(IrInst::EnumNew {
+        dst: res,
+        enum_id: res_eid,
+        tag: RESULT_TAG_OK,
+        payloads: vec![dst_val],
+      });
+      self.terminate(Terminator::Jump { target: exit_bb });
+
+      self.cur_bb = err_bb;
+      self.emit(IrInst::EnumNew {
+        dst: res,
+        enum_id: res_eid,
+        tag: RESULT_TAG_ERR,
+        payloads: vec![dst_err],
+      });
+      self.terminate(Terminator::Jump { target: exit_bb });
+
+      self.cur_bb = exit_bb;
+      return res;
+    }
+
+    // 2. Boolean (`bool`): `""` -> Empty, `"true"` -> Ok(true), `"false"` -> Ok(false), else -> InvalidDigit
+    if target_ty == IrType::Bool {
+      let slen = self.new_local(IrType::I64);
+      self.emit(IrInst::StringLen { dst: slen, s });
+      let zero = self.emit_c_i64(0);
+      let is_empty = self.emit_bin(IrBinOp::Eq, IrType::I64, slen, zero, IrType::Bool);
+      let empty_bb = self.new_block();
+      let chk_true_bb = self.new_block();
+      let ok_true_bb = self.new_block();
+      let chk_false_bb = self.new_block();
+      let ok_false_bb = self.new_block();
+      let invalid_bb = self.new_block();
+      let exit_bb = self.new_block();
+      self.terminate(Terminator::Branch {
+        cond: is_empty,
+        then_bb: empty_bb,
+        else_bb: chk_true_bb,
+      });
+
+      self.cur_bb = empty_bb;
+      let err_empty = self.emit_c_i32(0);
+      self.emit(IrInst::EnumNew {
+        dst: res,
+        enum_id: res_eid,
+        tag: RESULT_TAG_ERR,
+        payloads: vec![err_empty],
+      });
+      self.terminate(Terminator::Jump { target: exit_bb });
+
+      self.cur_bb = chk_true_bb;
+      let str_t = self.new_local(IrType::StringPtr);
+      let tid = self.module.intern_string("true");
+      self.emit(IrInst::ConstStr { dst: str_t, str_id: tid });
+      let eq_t = self.new_local(IrType::Bool);
+      self.emit(IrInst::StringEq {
+        dst: eq_t,
+        a: s,
+        b: str_t,
+      });
+      self.terminate(Terminator::Branch {
+        cond: eq_t,
+        then_bb: ok_true_bb,
+        else_bb: chk_false_bb,
+      });
+
+      self.cur_bb = ok_true_bb;
+      let bt = self.new_local(IrType::Bool);
+      self.emit(IrInst::ConstBool { dst: bt, val: true });
+      self.emit(IrInst::EnumNew {
+        dst: res,
+        enum_id: res_eid,
+        tag: RESULT_TAG_OK,
+        payloads: vec![bt],
+      });
+      self.terminate(Terminator::Jump { target: exit_bb });
+
+      self.cur_bb = chk_false_bb;
+      let str_f = self.new_local(IrType::StringPtr);
+      let fid = self.module.intern_string("false");
+      self.emit(IrInst::ConstStr { dst: str_f, str_id: fid });
+      let eq_f = self.new_local(IrType::Bool);
+      self.emit(IrInst::StringEq {
+        dst: eq_f,
+        a: s,
+        b: str_f,
+      });
+      self.terminate(Terminator::Branch {
+        cond: eq_f,
+        then_bb: ok_false_bb,
+        else_bb: invalid_bb,
+      });
+
+      self.cur_bb = ok_false_bb;
+      let bf = self.new_local(IrType::Bool);
+      self.emit(IrInst::ConstBool { dst: bf, val: false });
+      self.emit(IrInst::EnumNew {
+        dst: res,
+        enum_id: res_eid,
+        tag: RESULT_TAG_OK,
+        payloads: vec![bf],
+      });
+      self.terminate(Terminator::Jump { target: exit_bb });
+
+      self.cur_bb = invalid_bb;
+      let err_inv = self.emit_c_i32(1);
+      self.emit(IrInst::EnumNew {
+        dst: res,
+        enum_id: res_eid,
+        tag: RESULT_TAG_ERR,
+        payloads: vec![err_inv],
+      });
+      self.terminate(Terminator::Jump { target: exit_bb });
+
+      self.cur_bb = exit_bb;
+      return res;
+    }
+
+    // 3. Integers (`i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `usize`) with exact radix 2..=36 & overflow checks.
+    let is_signed = matches!(target_ty, IrType::I32 | IrType::I64);
+    let err_empty_bb = self.new_block();
+    let err_invalid_bb = self.new_block();
+    let err_overflow_bb = self.new_block();
+    let err_radix_bb = self.new_block();
+    let exit_bb = self.new_block();
+
+    // Radix validation (checked BEFORE empty input per spec).
+    let radix_u64 = if let Some(r_u32) = radix_opt {
+      let c2 = self.emit_c_u32(2);
+      let c36 = self.emit_c_u32(36);
+      let lt2 = self.emit_bin(IrBinOp::Ult, IrType::U32, r_u32, c2, IrType::Bool);
+      let gt36 = self.emit_bin(IrBinOp::Ugt, IrType::U32, r_u32, c36, IrType::Bool);
+      let bad_r = self.emit_bin(IrBinOp::BitOr, IrType::Bool, lt2, gt36, IrType::Bool);
+      let r_ok_bb = self.new_block();
+      self.terminate(Terminator::Branch {
+        cond: bad_r,
+        then_bb: err_radix_bb,
+        else_bb: r_ok_bb,
+      });
+      self.cur_bb = r_ok_bb;
+      let r64 = self.new_local(IrType::U64);
+      self.emit(IrInst::IntCast {
+        dst: r64,
+        src: r_u32,
+        from_ty: IrType::U32,
+        to_ty: IrType::U64,
+      });
+      r64
+    } else {
+      self.emit_c_u64(10)
+    };
+
+    // Empty check
+    let slen = self.new_local(IrType::I64);
+    self.emit(IrInst::StringLen { dst: slen, s });
+    let zero_i64 = self.emit_c_i64(0);
+    let one_i64 = self.emit_c_i64(1);
+    let is_empty = self.emit_bin(IrBinOp::Eq, IrType::I64, slen, zero_i64, IrType::Bool);
+    let sign_bb = self.new_block();
+    self.terminate(Terminator::Branch {
+      cond: is_empty,
+      then_bb: err_empty_bb,
+      else_bb: sign_bb,
+    });
+
+    // Optional leading `+` (and `-` for signed types)
+    self.cur_bb = sign_bb;
+    let pos = self.emit_c_i64(0);
+    let is_neg = self.new_local(IrType::Bool);
+    self.emit(IrInst::ConstBool {
+      dst: is_neg,
+      val: false,
+    });
+    let first_b = self.new_local(IrType::U8);
+    self.emit(IrInst::StringByteAt {
+      dst: first_b,
+      s,
+      index: zero_i64,
+    });
+    let first_u32 = self.new_local(IrType::U32);
+    self.emit(IrInst::IntCast {
+      dst: first_u32,
+      src: first_b,
+      from_ty: IrType::U8,
+      to_ty: IrType::U32,
+    });
+    let c_plus = self.emit_c_u32(u32::from(b'+'));
+    let is_plus = self.emit_bin(IrBinOp::Eq, IrType::U32, first_u32, c_plus, IrType::Bool);
+    let plus_bb = self.new_block();
+    let chk_minus_bb = self.new_block();
+    let after_sign_bb = self.new_block();
+    self.terminate(Terminator::Branch {
+      cond: is_plus,
+      then_bb: plus_bb,
+      else_bb: chk_minus_bb,
+    });
+
+    self.cur_bb = plus_bb;
+    self.emit(IrInst::Copy {
+      dst: pos,
+      src: one_i64,
+    });
+    self.terminate(Terminator::Jump { target: after_sign_bb });
+
+    self.cur_bb = chk_minus_bb;
+    if is_signed {
+      let c_minus = self.emit_c_u32(u32::from(b'-'));
+      let is_minus = self.emit_bin(IrBinOp::Eq, IrType::U32, first_u32, c_minus, IrType::Bool);
+      let minus_bb = self.new_block();
+      self.terminate(Terminator::Branch {
+        cond: is_minus,
+        then_bb: minus_bb,
+        else_bb: after_sign_bb,
+      });
+
+      self.cur_bb = minus_bb;
+      self.emit(IrInst::ConstBool { dst: is_neg, val: true });
+      self.emit(IrInst::Copy {
+        dst: pos,
+        src: one_i64,
+      });
+      self.terminate(Terminator::Jump { target: after_sign_bb });
+    } else {
+      self.terminate(Terminator::Jump { target: after_sign_bb });
+    }
+
+    // Must have at least 1 digit after sign
+    self.cur_bb = after_sign_bb;
+    let no_digits = self.emit_bin(IrBinOp::Ge, IrType::I64, pos, slen, IrType::Bool);
+    let init_loop_bb = self.new_block();
+    self.terminate(Terminator::Branch {
+      cond: no_digits,
+      then_bb: err_invalid_bb,
+      else_bb: init_loop_bb,
+    });
+
+    // Compute exact magnitude upper bound `max_mag: u64`
+    self.cur_bb = init_loop_bb;
+    let max_mag = self.new_local(IrType::U64);
+    match target_ty {
+      IrType::U8 => {
+        self.emit(IrInst::ConstU64 {
+          dst: max_mag,
+          val: u64::from(u8::MAX),
+        });
+      }
+      IrType::U16 => {
+        self.emit(IrInst::ConstU64 {
+          dst: max_mag,
+          val: u64::from(u16::MAX),
+        });
+      }
+      IrType::U32 => {
+        self.emit(IrInst::ConstU64 {
+          dst: max_mag,
+          val: u64::from(u32::MAX),
+        });
+      }
+      IrType::U64 | IrType::Usize => {
+        self.emit(IrInst::ConstU64 {
+          dst: max_mag,
+          val: u64::MAX,
+        });
+      }
+      IrType::I32 | IrType::I64 => {
+        let (pos_max, neg_max) = if target_ty == IrType::I32 {
+          (i32::MAX as u64, (i32::MAX as u64) + 1)
+        } else {
+          (i64::MAX as u64, (i64::MAX as u64) + 1)
+        };
+        let set_neg_bb = self.new_block();
+        let set_pos_bb = self.new_block();
+        let got_max_bb = self.new_block();
+        self.terminate(Terminator::Branch {
+          cond: is_neg,
+          then_bb: set_neg_bb,
+          else_bb: set_pos_bb,
+        });
+        self.cur_bb = set_neg_bb;
+        self.emit(IrInst::ConstU64 {
+          dst: max_mag,
+          val: neg_max,
+        });
+        self.terminate(Terminator::Jump { target: got_max_bb });
+        self.cur_bb = set_pos_bb;
+        self.emit(IrInst::ConstU64 {
+          dst: max_mag,
+          val: pos_max,
+        });
+        self.terminate(Terminator::Jump { target: got_max_bb });
+        self.cur_bb = got_max_bb;
+      }
+      _ => unreachable!("unexpected integer target_ty for parse"),
+    }
+
+    // Digit parsing loop in `u64`
+    let acc = self.emit_c_u64(0);
+    let c_0 = self.emit_c_u32(u32::from(b'0'));
+    let c_9 = self.emit_c_u32(u32::from(b'9'));
+    let c_a = self.emit_c_u32(u32::from(b'a'));
+    let c_z = self.emit_c_u32(u32::from(b'z'));
+    let c_ua = self.emit_c_u32(u32::from(b'A'));
+    let c_uz = self.emit_c_u32(u32::from(b'Z'));
+    let c_10 = self.emit_c_u32(10);
+
+    let loop_hdr = self.new_block();
+    let loop_body = self.new_block();
+    let d_num_bb = self.new_block();
+    let chk_lo_bb = self.new_block();
+    let d_lo_bb = self.new_block();
+    let chk_hi_bb = self.new_block();
+    let d_hi_bb = self.new_block();
+    let have_digit_bb = self.new_block();
+    let accum_bb = self.new_block();
+    let finish_bb = self.new_block();
+    self.terminate(Terminator::Jump { target: loop_hdr });
+
+    self.cur_bb = loop_hdr;
+    let cont = self.emit_bin(IrBinOp::Lt, IrType::I64, pos, slen, IrType::Bool);
+    self.terminate(Terminator::Branch {
+      cond: cont,
+      then_bb: loop_body,
+      else_bb: finish_bb,
+    });
+
+    self.cur_bb = loop_body;
+    let b_raw = self.new_local(IrType::U8);
+    self.emit(IrInst::StringByteAt {
+      dst: b_raw,
+      s,
+      index: pos,
+    });
+    let bu = self.new_local(IrType::U32);
+    self.emit(IrInst::IntCast {
+      dst: bu,
+      src: b_raw,
+      from_ty: IrType::U8,
+      to_ty: IrType::U32,
+    });
+    let digit_u32 = self.new_local(IrType::U32);
+    let ge0 = self.emit_bin(IrBinOp::Uge, IrType::U32, bu, c_0, IrType::Bool);
+    let le9 = self.emit_bin(IrBinOp::Ule, IrType::U32, bu, c_9, IrType::Bool);
+    let is_num = self.emit_bin(IrBinOp::BitAnd, IrType::Bool, ge0, le9, IrType::Bool);
+    self.terminate(Terminator::Branch {
+      cond: is_num,
+      then_bb: d_num_bb,
+      else_bb: chk_lo_bb,
+    });
+
+    self.cur_bb = d_num_bb;
+    let dn = self.emit_bin(IrBinOp::Sub, IrType::U32, bu, c_0, IrType::U32);
+    self.emit(IrInst::Copy {
+      dst: digit_u32,
+      src: dn,
+    });
+    self.terminate(Terminator::Jump { target: have_digit_bb });
+
+    self.cur_bb = chk_lo_bb;
+    let gea = self.emit_bin(IrBinOp::Uge, IrType::U32, bu, c_a, IrType::Bool);
+    let lez = self.emit_bin(IrBinOp::Ule, IrType::U32, bu, c_z, IrType::Bool);
+    let is_lo = self.emit_bin(IrBinOp::BitAnd, IrType::Bool, gea, lez, IrType::Bool);
+    self.terminate(Terminator::Branch {
+      cond: is_lo,
+      then_bb: d_lo_bb,
+      else_bb: chk_hi_bb,
+    });
+
+    self.cur_bb = d_lo_bb;
+    let dl0 = self.emit_bin(IrBinOp::Sub, IrType::U32, bu, c_a, IrType::U32);
+    let dl = self.emit_bin(IrBinOp::Add, IrType::U32, dl0, c_10, IrType::U32);
+    self.emit(IrInst::Copy {
+      dst: digit_u32,
+      src: dl,
+    });
+    self.terminate(Terminator::Jump { target: have_digit_bb });
+
+    self.cur_bb = chk_hi_bb;
+    let geua = self.emit_bin(IrBinOp::Uge, IrType::U32, bu, c_ua, IrType::Bool);
+    let leuz = self.emit_bin(IrBinOp::Ule, IrType::U32, bu, c_uz, IrType::Bool);
+    let is_hi = self.emit_bin(IrBinOp::BitAnd, IrType::Bool, geua, leuz, IrType::Bool);
+    self.terminate(Terminator::Branch {
+      cond: is_hi,
+      then_bb: d_hi_bb,
+      else_bb: err_invalid_bb,
+    });
+
+    self.cur_bb = d_hi_bb;
+    let dh0 = self.emit_bin(IrBinOp::Sub, IrType::U32, bu, c_ua, IrType::U32);
+    let dh = self.emit_bin(IrBinOp::Add, IrType::U32, dh0, c_10, IrType::U32);
+    self.emit(IrInst::Copy {
+      dst: digit_u32,
+      src: dh,
+    });
+    self.terminate(Terminator::Jump { target: have_digit_bb });
+
+    // Check `digit < radix` and overflow `acc <= (max_mag - digit) / radix`
+    self.cur_bb = have_digit_bb;
+    let d64 = self.new_local(IrType::U64);
+    self.emit(IrInst::IntCast {
+      dst: d64,
+      src: digit_u32,
+      from_ty: IrType::U32,
+      to_ty: IrType::U64,
+    });
+    let d_lt_r = self.emit_bin(IrBinOp::Ult, IrType::U64, d64, radix_u64, IrType::Bool);
+    let ovf_chk_bb = self.new_block();
+    self.terminate(Terminator::Branch {
+      cond: d_lt_r,
+      then_bb: ovf_chk_bb,
+      else_bb: err_invalid_bb,
+    });
+
+    self.cur_bb = ovf_chk_bb;
+    let rem_cap = self.emit_bin(IrBinOp::Sub, IrType::U64, max_mag, d64, IrType::U64);
+    let limit = self.emit_bin(IrBinOp::Udiv, IrType::U64, rem_cap, radix_u64, IrType::U64);
+    let will_ovf = self.emit_bin(IrBinOp::Ugt, IrType::U64, acc, limit, IrType::Bool);
+    self.terminate(Terminator::Branch {
+      cond: will_ovf,
+      then_bb: err_overflow_bb,
+      else_bb: accum_bb,
+    });
+
+    self.cur_bb = accum_bb;
+    let scaled = self.emit_bin(IrBinOp::Mul, IrType::U64, acc, radix_u64, IrType::U64);
+    let next_acc = self.emit_bin(IrBinOp::Add, IrType::U64, scaled, d64, IrType::U64);
+    self.emit(IrInst::Copy {
+      dst: acc,
+      src: next_acc,
+    });
+    let next_pos = self.emit_bin(IrBinOp::Add, IrType::I64, pos, one_i64, IrType::I64);
+    self.emit(IrInst::Copy {
+      dst: pos,
+      src: next_pos,
+    });
+    self.terminate(Terminator::Jump { target: loop_hdr });
+
+    // Convert `acc` (+ `is_neg` for signed) to `target_ty` and wrap in `Ok(val)`
+    self.cur_bb = finish_bb;
+    let final_val = self.new_local(target_ty);
+    if is_signed {
+      let neg_out_bb = self.new_block();
+      let pos_out_bb = self.new_block();
+      let wrap_ok_bb = self.new_block();
+      self.terminate(Terminator::Branch {
+        cond: is_neg,
+        then_bb: neg_out_bb,
+        else_bb: pos_out_bb,
+      });
+
+      self.cur_bb = neg_out_bb;
+      let is_min = self.emit_bin(IrBinOp::Eq, IrType::U64, acc, max_mag, IrType::Bool);
+      let min_bb = self.new_block();
+      let sub_bb = self.new_block();
+      self.terminate(Terminator::Branch {
+        cond: is_min,
+        then_bb: min_bb,
+        else_bb: sub_bb,
+      });
+
+      self.cur_bb = min_bb;
+      if target_ty == IrType::I32 {
+        self.emit(IrInst::ConstI32 {
+          dst: final_val,
+          val: i32::MIN,
+        });
+      } else {
+        self.emit(IrInst::ConstI64 {
+          dst: final_val,
+          val: i64::MIN,
+        });
+      }
+      self.terminate(Terminator::Jump { target: wrap_ok_bb });
+
+      self.cur_bb = sub_bb;
+      let mag_s = self.new_local(target_ty);
+      self.emit(IrInst::IntCast {
+        dst: mag_s,
+        src: acc,
+        from_ty: IrType::U64,
+        to_ty: target_ty,
+      });
+      let z_s = if target_ty == IrType::I32 {
+        self.emit_c_i32(0)
+      } else {
+        self.emit_c_i64(0)
+      };
+      let neg_v = self.emit_bin(IrBinOp::Sub, target_ty, z_s, mag_s, target_ty);
+      self.emit(IrInst::Copy {
+        dst: final_val,
+        src: neg_v,
+      });
+      self.terminate(Terminator::Jump { target: wrap_ok_bb });
+
+      self.cur_bb = pos_out_bb;
+      self.emit(IrInst::IntCast {
+        dst: final_val,
+        src: acc,
+        from_ty: IrType::U64,
+        to_ty: target_ty,
+      });
+      self.terminate(Terminator::Jump { target: wrap_ok_bb });
+
+      self.cur_bb = wrap_ok_bb;
+    } else if target_ty == IrType::U64 {
+      self.emit(IrInst::Copy {
+        dst: final_val,
+        src: acc,
+      });
+    } else {
+      self.emit(IrInst::IntCast {
+        dst: final_val,
+        src: acc,
+        from_ty: IrType::U64,
+        to_ty: target_ty,
+      });
+    }
+    self.emit(IrInst::EnumNew {
+      dst: res,
+      enum_id: res_eid,
+      tag: RESULT_TAG_OK,
+      payloads: vec![final_val],
+    });
+    self.terminate(Terminator::Jump { target: exit_bb });
+
+    // Error blocks (`ParseError` tags: 0=Empty, 1=InvalidDigit, 2=Overflow, 3=InvalidRadix)
+    for (bb, tag_val) in [
+      (err_empty_bb, 0i32),
+      (err_invalid_bb, 1i32),
+      (err_overflow_bb, 2i32),
+      (err_radix_bb, 3i32),
+    ] {
+      self.cur_bb = bb;
+      let et = self.emit_c_i32(tag_val);
+      self.emit(IrInst::EnumNew {
+        dst: res,
+        enum_id: res_eid,
+        tag: RESULT_TAG_ERR,
+        payloads: vec![et],
+      });
+      self.terminate(Terminator::Jump { target: exit_bb });
+    }
+
+    self.cur_bb = exit_bb;
+    res
   }
 
   /// Lowers a traversal callback block with automatic fresh-`LocalId` alpha-renaming.

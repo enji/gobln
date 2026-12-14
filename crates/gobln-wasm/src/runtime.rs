@@ -75,8 +75,9 @@ pub const RT_F64_SIN: u32 = 63;
 pub const RT_F64_COS: u32 = 64;
 pub const RT_F64_TAN: u32 = 65;
 pub const RT_F64_ATAN2: u32 = 66;
+pub const RT_STR_PARSE_F64: u32 = 67;
 
-pub const USER_FUNC_BASE: u32 = 67;
+pub const USER_FUNC_BASE: u32 = 68;
 
 /// Readable names for every internal Wasm runtime function (`RT_ALLOC..USER_FUNC_BASE`),
 /// emitted into the WebAssembly `name` custom section.
@@ -147,13 +148,14 @@ pub const RUNTIME_FUNC_NAMES: &[&str] = &[
   "__rt_f64_cos",
   "__rt_f64_tan",
   "__rt_f64_atan2",
+  "__rt_str_parse_f64",
 ];
-pub const TYPE_START: u32 = 67;
-pub const TYPE_THUNK_1: u32 = 68;
-pub const TYPE_THUNK_2: u32 = 69;
-pub const TYPE_THUNK_3: u32 = 70;
-pub const TYPE_THUNK_4: u32 = 71;
-pub const USER_TYPE_BASE: u32 = 72;
+pub const TYPE_START: u32 = 68;
+pub const TYPE_THUNK_1: u32 = 69;
+pub const TYPE_THUNK_2: u32 = 70;
+pub const TYPE_THUNK_3: u32 = 71;
+pub const TYPE_THUNK_4: u32 = 72;
+pub const USER_TYPE_BASE: u32 = 73;
 
 pub fn ma(offset: u32, align: u32) -> MemArg {
   MemArg {
@@ -298,7 +300,11 @@ pub fn emit_runtime_types(types: &mut TypeSection) {
   types.ty().function([ValType::F64], [ValType::F64]);
   // 66: RT_F64_ATAN2 (f64, f64) -> f64
   types.ty().function([ValType::F64, ValType::F64], [ValType::F64]);
-  // 67: TYPE_START () -> ()
+  // 67: RT_STR_PARSE_F64 (s: i32, out_ptr: i32, is_f32: i32) -> i32
+  types
+    .ty()
+    .function([ValType::I32, ValType::I32, ValType::I32], [ValType::I32]);
+  // 68: TYPE_START () -> ()
   types.ty().function([], []);
   // 68: TYPE_THUNK_1 (i64) -> i64
   types.ty().function([ValType::I64], [ValType::I64]);
@@ -383,6 +389,7 @@ pub fn emit_runtime_bodies(codes: &mut CodeSection, off: u32) {
   codes.function(&math_rt::fn_f64_cos());
   codes.function(&math_rt::fn_f64_tan(off));
   codes.function(&math_rt::fn_f64_atan2());
+  codes.function(&math_rt::fn_str_parse_f64(off));
 }
 
 fn fn_get_global(g: u32) -> Function {

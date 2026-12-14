@@ -78,6 +78,8 @@ pub(crate) struct TypeChecker<'a> {
   pub(crate) math_loaded: bool,
   /// Math `builtin fn` names selectively imported into unqualified lexical scope from `std.math`.
   pub(crate) math_imported: HashSet<String>,
+  /// String `builtin fn` names selectively imported into unqualified lexical scope from `std.string`.
+  pub(crate) string_imported: HashSet<String>,
   /// Cached `EnumId` of prelude `enum Ordering { Less, Equal, Greater }`.
   pub(crate) ordering_enum_id: Option<EnumId>,
   /// Type aliases introduced via `use std.collections.Map as Dict;`.
@@ -169,6 +171,7 @@ impl<'a> TypeChecker<'a> {
       html_imported: HashSet::new(),
       math_loaded: false,
       math_imported: HashSet::new(),
+      string_imported: HashSet::new(),
       ordering_enum_id: None,
       type_aliases: HashMap::new(),
       traits: Vec::new(),
@@ -418,6 +421,8 @@ impl<'a> TypeChecker<'a> {
                 if std_mod.exported_builtins.contains(&sym.as_str()) {
                   self.math_imported.insert(sym.clone());
                 }
+              } else if mod_path == "std.string" && std_mod.exported_builtins.contains(&sym.as_str()) {
+                self.string_imported.insert(sym.clone());
               }
             }
             let sel: HashSet<&str> = items.iter().map(String::as_str).collect();
@@ -500,6 +505,8 @@ impl<'a> TypeChecker<'a> {
                 if std_mod.exported_builtins.contains(&target.as_str()) {
                   self.math_imported.insert(target.clone());
                 }
+              } else if mod_path == "std.string" && std_mod.exported_builtins.contains(&target.as_str()) {
+                self.string_imported.insert(target.clone());
               }
               if let Some(al) = alias {
                 self.type_aliases.insert(al.clone(), target.clone());
@@ -631,6 +638,27 @@ impl<'a> TypeChecker<'a> {
           }
           Item::Enum(ed) if ed.name == "ErrorKind" => {
             std_items.push(Item::Enum(ed));
+          }
+          _ => {}
+        }
+      }
+    }
+    if !loaded_std_modules.contains("std.string")
+      && let Some(std_mod) = find_std_module("std.string")
+      && let Ok(parsed) = parse_stdlib_source(std_mod.file_name, std_mod.source)
+    {
+      loaded_std_modules.insert(std_mod.path);
+      for it in parsed.items {
+        match it {
+          Item::Enum(ed) if ed.name == "ParseError" => {
+            self.type_defining_module.insert(ed.name.clone(), "std.string".to_string());
+            std_items.push(Item::Enum(ed));
+          }
+          Item::Fn(mut f) => {
+            if !f.name.starts_with('_') {
+              f.is_pub = true;
+            }
+            local_module_fns.push(("std.string".to_string(), f, false));
           }
           _ => {}
         }
@@ -1458,6 +1486,12 @@ impl<'a> TypeChecker<'a> {
         self
           .qualified_module_fns
           .entry(("Sys".to_string(), f.name.clone()))
+          .or_default()
+          .push(id);
+      } else if mod_path == "std.string" && f.name != "to_error" {
+        self
+          .qualified_module_fns
+          .entry(("String".to_string(), f.name.clone()))
           .or_default()
           .push(id);
       }
@@ -3710,9 +3744,62 @@ impl<'a> TypeChecker<'a> {
       return Some(self.check_lambda(lam, param_tys, expected_ret, allow_guard));
     }
 
-    if let ExprKind::Var(fn_name) = &fn_arg.kind
-      && let Some(fids) = self.fn_overloads.get(fn_name).cloned()
-    {
+    let named_fn_candidates: Option<(String, Vec<FnId>)> = match &fn_arg.kind {
+      ExprKind::Var(fn_name) => {
+        if let Some((prefix, field)) = fn_name.rsplit_once('.') {
+          if let Some(&fid) = self.qualified_type_fns.get(&(prefix.to_string(), field.to_string())) {
+            Some((fn_name.clone(), vec![fid]))
+          } else {
+            self
+              .qualified_module_fns
+              .get(&(prefix.to_string(), field.to_string()))
+              .cloned()
+              .map(|fids| (fn_name.clone(), fids))
+          }
+        } else if let Some(fids) = self.fn_overloads.get(fn_name).cloned() {
+          Some((fn_name.clone(), fids))
+        } else if let Some(p0_raw) = param_tys.first() {
+          let p0 = self.resolve_ty(p0_raw);
+          let def_mod = builtin_defining_module(&p0).map(str::to_string).or_else(|| {
+            let base = match &p0 {
+              Ty::Struct(sid) => self.structs[sid.0].name.split('[').next().unwrap_or(""),
+              Ty::Enum(eid) => self.enums[eid.0].name.split('[').next().unwrap_or(""),
+              _ => return None,
+            };
+            self.type_defining_module.get(base).cloned()
+          });
+          def_mod.and_then(|m| {
+            self
+              .module_pub_fns
+              .get(&m)
+              .and_then(|fns| fns.get(fn_name))
+              .cloned()
+              .map(|fids| (fn_name.clone(), fids))
+          })
+        } else {
+          None
+        }
+      }
+      ExprKind::FieldAccess { base, field } => {
+        if let ExprKind::Var(prefix) = &base.kind {
+          if let Some(&fid) = self.qualified_type_fns.get(&(prefix.clone(), field.clone())) {
+            Some((format!("{prefix}.{field}"), vec![fid]))
+          } else {
+            self
+              .qualified_module_fns
+              .get(&(prefix.clone(), field.clone()))
+              .cloned()
+              .map(|fids| (format!("{prefix}.{field}"), fids))
+          }
+        } else {
+          None
+        }
+      }
+      _ => None,
+    };
+
+    if let Some((fn_name_owned, fids)) = named_fn_candidates {
+      let fn_name = fn_name_owned.as_str();
       let fn_id = if fids.len() == 1 {
         fids[0]
       } else {
@@ -6170,6 +6257,13 @@ impl<'a> TypeChecker<'a> {
     }
   }
 
+  fn lookup_parse_error_ty(&self) -> Ty {
+    match self.type_names.get("ParseError") {
+      Some(TypeSymbol::Enum(eid)) => Ty::Enum(*eid),
+      _ => Ty::Error,
+    }
+  }
+
   #[inline(never)]
   fn try_check_sys_intrinsic(&mut self, name: &str, args: &[Expr], span: Span) -> Option<TypedExpr> {
     match name {
@@ -6263,6 +6357,334 @@ impl<'a> TypeChecker<'a> {
     }
   }
 
+  #[inline(never)]
+  fn try_check_string_intrinsic(
+    &mut self,
+    name: &str,
+    type_args: &[TypeExpr],
+    args: &[Expr],
+    expected: Option<&Ty>,
+    span: Span,
+  ) -> Option<TypedExpr> {
+    let bare = if let Some(rest) = name
+      .strip_prefix("String.")
+      .or_else(|| name.strip_prefix("std.string."))
+      .or_else(|| name.strip_prefix("string."))
+    {
+      rest
+    } else if !name.contains('.')
+      && (self.string_imported.contains(name) || self.current_checking_module.as_deref() == Some("std.string"))
+    {
+      name
+    } else {
+      return None;
+    };
+
+    match bare {
+      "len" => {
+        if !self.check_arity(name, args, 1, span) {
+          return Some(self.err_expr(span));
+        }
+        let s = self.check_expr(&args[0], Some(&Ty::String));
+        self.expect_ty_match(&Ty::String, &s.ty, s.span, "`String.len` argument");
+        Some(TypedExpr {
+          kind: TypedExprKind::IntrinsicCall {
+            op: IntrinsicOp::StringLen,
+            args: vec![s],
+          },
+          ty: Ty::Usize,
+          span,
+        })
+      }
+      "concat" => {
+        if !self.check_arity(name, args, 2, span) {
+          return Some(self.err_expr(span));
+        }
+        let a = self.check_expr(&args[0], Some(&Ty::String));
+        let b = self.check_expr(&args[1], Some(&Ty::String));
+        self.expect_ty_match(&Ty::String, &a.ty, a.span, "`String.concat` arg 1");
+        self.expect_ty_match(&Ty::String, &b.ty, b.span, "`String.concat` arg 2");
+        Some(TypedExpr {
+          kind: TypedExprKind::IntrinsicCall {
+            op: IntrinsicOp::StringConcat,
+            args: vec![a, b],
+          },
+          ty: Ty::String,
+          span,
+        })
+      }
+      "eq" => {
+        if !self.check_arity(name, args, 2, span) {
+          return Some(self.err_expr(span));
+        }
+        let a = self.check_expr(&args[0], Some(&Ty::String));
+        let b = self.check_expr(&args[1], Some(&Ty::String));
+        self.expect_ty_match(&Ty::String, &a.ty, a.span, "`String.eq` arg 1");
+        self.expect_ty_match(&Ty::String, &b.ty, b.span, "`String.eq` arg 2");
+        Some(TypedExpr {
+          kind: TypedExprKind::IntrinsicCall {
+            op: IntrinsicOp::StringEq,
+            args: vec![a, b],
+          },
+          ty: Ty::Bool,
+          span,
+        })
+      }
+      "with_capacity" => {
+        if !self.check_arity(name, args, 1, span) {
+          return Some(self.err_expr(span));
+        }
+        let cap = self.check_expr(&args[0], Some(&Ty::Usize));
+        self.expect_ty_match(&Ty::Usize, &cap.ty, cap.span, "`String.with_capacity` capacity");
+        Some(TypedExpr {
+          kind: TypedExprKind::IntrinsicCall {
+            op: IntrinsicOp::StringWithCapacity,
+            args: vec![cap],
+          },
+          ty: Ty::String,
+          span,
+        })
+      }
+      "append" => {
+        if !self.check_arity(name, args, 2, span) {
+          return Some(self.err_expr(span));
+        }
+        let s = self.check_expr(&args[0], Some(&Ty::String));
+        let other = self.check_expr(&args[1], Some(&Ty::String));
+        self.expect_ty_match(&Ty::String, &s.ty, s.span, "`String.append` target");
+        self.expect_ty_match(&Ty::String, &other.ty, other.span, "`String.append` suffix");
+        Some(TypedExpr {
+          kind: TypedExprKind::IntrinsicCall {
+            op: IntrinsicOp::StringAppend,
+            args: vec![s, other],
+          },
+          ty: Ty::String,
+          span,
+        })
+      }
+      "push_char" => {
+        if !self.check_arity(name, args, 2, span) {
+          return Some(self.err_expr(span));
+        }
+        let s = self.check_expr(&args[0], Some(&Ty::String));
+        let ch = self.check_expr(&args[1], Some(&Ty::Char));
+        self.expect_ty_match(&Ty::String, &s.ty, s.span, "`String.push_char` target");
+        self.expect_ty_match(&Ty::Char, &ch.ty, ch.span, "`String.push_char` char");
+        Some(TypedExpr {
+          kind: TypedExprKind::IntrinsicCall {
+            op: IntrinsicOp::StringPushChar,
+            args: vec![s, ch],
+          },
+          ty: Ty::String,
+          span,
+        })
+      }
+      "join" => {
+        if !self.check_arity(name, args, 2, span) {
+          return Some(self.err_expr(span));
+        }
+        let v_exp = Ty::Vec(Box::new(Ty::String));
+        let xs = self.check_expr(&args[0], Some(&v_exp));
+        let sep = self.check_expr(&args[1], Some(&Ty::String));
+        self.expect_ty_match(&v_exp, &xs.ty, xs.span, "`String.join` list");
+        self.expect_ty_match(&Ty::String, &sep.ty, sep.span, "`String.join` separator");
+        Some(TypedExpr {
+          kind: TypedExprKind::IntrinsicCall {
+            op: IntrinsicOp::StringJoin,
+            args: vec![xs, sep],
+          },
+          ty: Ty::String,
+          span,
+        })
+      }
+      "bytes" => {
+        if !self.check_arity(name, args, 1, span) {
+          return Some(self.err_expr(span));
+        }
+        let s = self.check_expr(&args[0], Some(&Ty::String));
+        self.expect_ty_match(&Ty::String, &s.ty, s.span, "`String.bytes` argument");
+        let trav = TypedExpr {
+          kind: TypedExprKind::Traversal(TypedTraversal::StringBytes { source: Box::new(s) }),
+          ty: Ty::Vec(Box::new(Ty::U8)),
+          span,
+        };
+        Some(self.wrap_collected_for_expected(trav, &Ty::U8, expected, span))
+      }
+      "chars" => {
+        if !self.check_arity(name, args, 1, span) {
+          return Some(self.err_expr(span));
+        }
+        let s = self.check_expr(&args[0], Some(&Ty::String));
+        self.expect_ty_match(&Ty::String, &s.ty, s.span, "`String.chars` argument");
+        let trav = TypedExpr {
+          kind: TypedExprKind::Traversal(TypedTraversal::StringChars { source: Box::new(s) }),
+          ty: Ty::Vec(Box::new(Ty::Char)),
+          span,
+        };
+        Some(self.wrap_collected_for_expected(trav, &Ty::Char, expected, span))
+      }
+      "from_bytes" => {
+        if !self.check_arity(name, args, 1, span) {
+          return Some(self.err_expr(span));
+        }
+        let bs_exp = Ty::Vec(Box::new(Ty::U8));
+        let bs = self.check_expr(&args[0], Some(&bs_exp));
+        self.expect_ty_match(&bs_exp, &bs.ty, bs.span, "`String.from_bytes` argument");
+        let err_ty = self.lookup_parse_error_ty();
+        Some(TypedExpr {
+          kind: TypedExprKind::IntrinsicCall {
+            op: IntrinsicOp::StringFromBytes,
+            args: vec![bs],
+          },
+          ty: Ty::Result(Box::new(Ty::String), Box::new(err_ty)),
+          span,
+        })
+      }
+      "from_chars" => {
+        if !self.check_arity(name, args, 1, span) {
+          return Some(self.err_expr(span));
+        }
+        let cs_exp = Ty::Vec(Box::new(Ty::Char));
+        let cs = self.check_expr(&args[0], Some(&cs_exp));
+        self.expect_ty_match(&cs_exp, &cs.ty, cs.span, "`String.from_chars` argument");
+        Some(TypedExpr {
+          kind: TypedExprKind::IntrinsicCall {
+            op: IntrinsicOp::StringFromChars,
+            args: vec![cs],
+          },
+          ty: Ty::String,
+          span,
+        })
+      }
+      "contains" | "starts_with" | "ends_with" => {
+        if !self.check_arity(name, args, 2, span) {
+          return Some(self.err_expr(span));
+        }
+        let s = self.check_expr(&args[0], Some(&Ty::String));
+        let pat = self.check_expr(&args[1], Some(&Ty::String));
+        self.expect_ty_match(&Ty::String, &s.ty, s.span, &format!("`{name}` arg 1"));
+        self.expect_ty_match(&Ty::String, &pat.ty, pat.span, &format!("`{name}` arg 2"));
+        let op = match bare {
+          "contains" => IntrinsicOp::StringContains,
+          "starts_with" => IntrinsicOp::StringStartsWith,
+          _ => IntrinsicOp::StringEndsWith,
+        };
+        Some(TypedExpr {
+          kind: TypedExprKind::IntrinsicCall { op, args: vec![s, pat] },
+          ty: Ty::Bool,
+          span,
+        })
+      }
+      "replace" => {
+        if !self.check_arity(name, args, 3, span) {
+          return Some(self.err_expr(span));
+        }
+        let s = self.check_expr(&args[0], Some(&Ty::String));
+        let from = self.check_expr(&args[1], Some(&Ty::String));
+        let to = self.check_expr(&args[2], Some(&Ty::String));
+        self.expect_ty_match(&Ty::String, &s.ty, s.span, "`String.replace` source");
+        self.expect_ty_match(&Ty::String, &from.ty, from.span, "`String.replace` pattern");
+        self.expect_ty_match(&Ty::String, &to.ty, to.span, "`String.replace` replacement");
+        Some(TypedExpr {
+          kind: TypedExprKind::IntrinsicCall {
+            op: IntrinsicOp::StringReplace,
+            args: vec![s, from, to],
+          },
+          ty: Ty::String,
+          span,
+        })
+      }
+      "parse" | "parse_radix" => {
+        let is_radix = bare == "parse_radix";
+        let expected_arity = if is_radix { 2 } else { 1 };
+        if !self.check_arity(name, args, expected_arity, span) {
+          return Some(self.err_expr(span));
+        }
+        let s = self.check_expr(&args[0], Some(&Ty::String));
+        self.expect_ty_match(&Ty::String, &s.ty, s.span, &format!("`{name}` input"));
+        let mut call_args = vec![s];
+        if is_radix {
+          let r = self.check_expr(&args[1], Some(&Ty::U32));
+          self.expect_ty_match(&Ty::U32, &r.ty, r.span, "`String.parse_radix` radix");
+          call_args.push(r);
+        }
+        let target_ty = if type_args.len() == 1 {
+          self.resolve_type_expr(&type_args[0])
+        } else if type_args.is_empty() {
+          match expected {
+            Some(Ty::Result(ok, _)) => self.resolve_ty(ok),
+            _ => Ty::Unknown,
+          }
+        } else {
+          self.diagnostics.push(
+            self
+              .diag(
+                E0206_ARITY_MISMATCH,
+                format!("`{name}` expects 1 type argument, found {}", type_args.len()),
+                span,
+              )
+              .with_expected("1")
+              .with_actual(type_args.len().to_string()),
+          );
+          return Some(self.err_expr(span));
+        };
+        let target_ty = self.resolve_ty(&target_ty);
+        let trait_name = if is_radix { "ParseRadix" } else { "Parse" };
+        if matches!(target_ty, Ty::Unknown | Ty::Var(_)) {
+          self.diagnostics.push(
+            self
+              .diag(
+                E0202_TYPE_MISMATCH,
+                format!(
+                  "cannot infer target type `T` for `{name}`; specify an explicit type argument implementing `{trait_name}`"
+                ),
+                span,
+              )
+              .with_expected(format!("explicit type argument `[T: {trait_name}]`"))
+              .with_actual("inferred `_`")
+              .with_hint(if is_radix {
+                "Specify the target type, e.g. `String.parse_radix[u32](s, 16u32)` or `s |> parse_radix[u32](16u32)`."
+              } else {
+                "Specify the target type, e.g. `String.parse[i64](s)` or `s |> parse[i64]()`."
+              }),
+          );
+          return Some(self.err_expr(span));
+        }
+        if target_ty != Ty::Error && !self.satisfies_trait(&target_ty, trait_name) {
+          let ty_s = self.ty_str(&target_ty);
+          self.diagnostics.push(
+            self
+              .diag(
+                E0202_TYPE_MISMATCH,
+                format!("type `{ty_s}` does not implement closed trait `{trait_name}` required by `{name}`"),
+                span,
+              )
+              .with_expected(format!("type implementing `{trait_name}`"))
+              .with_actual(ty_s)
+              .with_hint(if is_radix {
+                "`ParseRadix` is implemented only for `i32`, `i64`, `u8`, `u16`, `u32`, `u64`, and `usize`."
+              } else {
+                "`Parse` is implemented only for `i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `usize`, `f32`, `f64`, and `bool`."
+              }),
+          );
+          return Some(self.err_expr(span));
+        }
+        let err_ty = self.lookup_parse_error_ty();
+        let op = if is_radix {
+          IntrinsicOp::StringParseRadix
+        } else {
+          IntrinsicOp::StringParse
+        };
+        Some(TypedExpr {
+          kind: TypedExprKind::IntrinsicCall { op, args: call_args },
+          ty: Ty::Result(Box::new(target_ty), Box::new(err_ty)),
+          span,
+        })
+      }
+      _ => None,
+    }
+  }
+
   fn try_check_intrinsic(
     &mut self,
     name: &str,
@@ -6275,6 +6697,9 @@ impl<'a> TypeChecker<'a> {
       return Some(res);
     }
     if let Some(res) = self.try_check_sys_intrinsic(name, args, span) {
+      return Some(res);
+    }
+    if let Some(res) = self.try_check_string_intrinsic(name, type_args, args, expected, span) {
       return Some(res);
     }
     let err = |this: &mut Self, msg: String| {
@@ -6906,165 +7331,6 @@ impl<'a> TypeChecker<'a> {
             format!("`Deque.get` expects `Deque[T]`, found `{}`", self.ty_str(&d.ty)),
           ))
         }
-      }
-
-      // ===== String =====
-      "String.len" => {
-        if !self.check_arity(name, args, 1, span) {
-          return Some(self.err_expr(span));
-        }
-        let s = self.check_expr(&args[0], Some(&Ty::String));
-        self.expect_ty_match(&Ty::String, &s.ty, s.span, "`String.len` argument");
-        Some(TypedExpr {
-          kind: TypedExprKind::IntrinsicCall {
-            op: IntrinsicOp::StringLen,
-            args: vec![s],
-          },
-          ty: Ty::Usize,
-          span,
-        })
-      }
-      "String.concat" => {
-        if !self.check_arity(name, args, 2, span) {
-          return Some(self.err_expr(span));
-        }
-        let a = self.check_expr(&args[0], Some(&Ty::String));
-        let b = self.check_expr(&args[1], Some(&Ty::String));
-        self.expect_ty_match(&Ty::String, &a.ty, a.span, "`String.concat` arg 1");
-        self.expect_ty_match(&Ty::String, &b.ty, b.span, "`String.concat` arg 2");
-        Some(TypedExpr {
-          kind: TypedExprKind::IntrinsicCall {
-            op: IntrinsicOp::StringConcat,
-            args: vec![a, b],
-          },
-          ty: Ty::String,
-          span,
-        })
-      }
-      "String.eq" => {
-        if !self.check_arity(name, args, 2, span) {
-          return Some(self.err_expr(span));
-        }
-        let a = self.check_expr(&args[0], Some(&Ty::String));
-        let b = self.check_expr(&args[1], Some(&Ty::String));
-        self.expect_ty_match(&Ty::String, &a.ty, a.span, "`String.eq` arg 1");
-        self.expect_ty_match(&Ty::String, &b.ty, b.span, "`String.eq` arg 2");
-        Some(TypedExpr {
-          kind: TypedExprKind::IntrinsicCall {
-            op: IntrinsicOp::StringEq,
-            args: vec![a, b],
-          },
-          ty: Ty::Bool,
-          span,
-        })
-      }
-      "String.with_capacity" => {
-        if !self.check_arity(name, args, 1, span) {
-          return Some(self.err_expr(span));
-        }
-        let cap = self.check_expr(&args[0], Some(&Ty::Usize));
-        self.expect_ty_match(&Ty::Usize, &cap.ty, cap.span, "`String.with_capacity` capacity");
-        Some(TypedExpr {
-          kind: TypedExprKind::IntrinsicCall {
-            op: IntrinsicOp::StringWithCapacity,
-            args: vec![cap],
-          },
-          ty: Ty::String,
-          span,
-        })
-      }
-      "String.append" => {
-        if !self.check_arity(name, args, 2, span) {
-          return Some(self.err_expr(span));
-        }
-        let s = self.check_expr(&args[0], Some(&Ty::String));
-        let other = self.check_expr(&args[1], Some(&Ty::String));
-        self.expect_ty_match(&Ty::String, &s.ty, s.span, "`String.append` target");
-        self.expect_ty_match(&Ty::String, &other.ty, other.span, "`String.append` suffix");
-        Some(TypedExpr {
-          kind: TypedExprKind::IntrinsicCall {
-            op: IntrinsicOp::StringAppend,
-            args: vec![s, other],
-          },
-          ty: Ty::String,
-          span,
-        })
-      }
-      "String.push_char" => {
-        if !self.check_arity(name, args, 2, span) {
-          return Some(self.err_expr(span));
-        }
-        let s = self.check_expr(&args[0], Some(&Ty::String));
-        let ch = self.check_expr(&args[1], Some(&Ty::Char));
-        self.expect_ty_match(&Ty::String, &s.ty, s.span, "`String.push_char` target");
-        self.expect_ty_match(&Ty::Char, &ch.ty, ch.span, "`String.push_char` char");
-        Some(TypedExpr {
-          kind: TypedExprKind::IntrinsicCall {
-            op: IntrinsicOp::StringPushChar,
-            args: vec![s, ch],
-          },
-          ty: Ty::String,
-          span,
-        })
-      }
-      "String.join" => {
-        if !self.check_arity(name, args, 2, span) {
-          return Some(self.err_expr(span));
-        }
-        let v_exp = Ty::Vec(Box::new(Ty::String));
-        let xs = self.check_expr(&args[0], Some(&v_exp));
-        let sep = self.check_expr(&args[1], Some(&Ty::String));
-        self.expect_ty_match(&v_exp, &xs.ty, xs.span, "`String.join` list");
-        self.expect_ty_match(&Ty::String, &sep.ty, sep.span, "`String.join` separator");
-        Some(TypedExpr {
-          kind: TypedExprKind::IntrinsicCall {
-            op: IntrinsicOp::StringJoin,
-            args: vec![xs, sep],
-          },
-          ty: Ty::String,
-          span,
-        })
-      }
-      "String.lines" => {
-        if !self.check_arity(name, args, 1, span) {
-          return Some(self.err_expr(span));
-        }
-        let s = self.check_expr(&args[0], Some(&Ty::String));
-        self.expect_ty_match(&Ty::String, &s.ty, s.span, "`String.lines` argument");
-        Some(TypedExpr {
-          kind: TypedExprKind::IntrinsicCall {
-            op: IntrinsicOp::StringLines,
-            args: vec![s],
-          },
-          ty: Ty::Vec(Box::new(Ty::String)),
-          span,
-        })
-      }
-      "String.bytes" => {
-        if !self.check_arity(name, args, 1, span) {
-          return Some(self.err_expr(span));
-        }
-        let s = self.check_expr(&args[0], Some(&Ty::String));
-        self.expect_ty_match(&Ty::String, &s.ty, s.span, "`String.bytes` argument");
-        let trav = TypedExpr {
-          kind: TypedExprKind::Traversal(TypedTraversal::StringBytes { source: Box::new(s) }),
-          ty: Ty::Vec(Box::new(Ty::U8)),
-          span,
-        };
-        Some(self.wrap_collected_for_expected(trav, &Ty::U8, expected, span))
-      }
-      "String.chars" => {
-        if !self.check_arity(name, args, 1, span) {
-          return Some(self.err_expr(span));
-        }
-        let s = self.check_expr(&args[0], Some(&Ty::String));
-        self.expect_ty_match(&Ty::String, &s.ty, s.span, "`String.chars` argument");
-        let trav = TypedExpr {
-          kind: TypedExprKind::Traversal(TypedTraversal::StringChars { source: Box::new(s) }),
-          ty: Ty::Vec(Box::new(Ty::Char)),
-          span,
-        };
-        Some(self.wrap_collected_for_expected(trav, &Ty::Char, expected, span))
       }
 
       // ===== Map[K, V] (Deterministic Fixed-Seed Flat Hash / IndexMap) =====
@@ -8901,7 +9167,7 @@ impl<'a> TypeChecker<'a> {
       let tstr = self.ty_str(&arg0_ty);
       rollback(self, had_probe);
       return AdlOutcome::Blocked(format!(
-        "Controlled First-Argument ADL does not trigger on generic type parameter `{tstr}`; generic operations on `{tstr}` are restricted to closed built-in traits (`Eq`, `Ord`, `Hash`, `Show`, `Numeric`)."
+        "Controlled First-Argument ADL does not trigger on generic type parameter `{tstr}`; generic operations on `{tstr}` are restricted to closed built-in traits (`Eq`, `Ord`, `Hash`, `Show`, `Numeric`, `Parse`, `ParseRadix`)."
       ));
     }
 
@@ -8919,25 +9185,26 @@ impl<'a> TypeChecker<'a> {
         module: Some(_std_mod.to_string()),
       };
     }
-    if let Some(std_mod) = builtin_defining_module(&arg0_ty) {
-      rollback(self, had_probe);
-      return AdlOutcome::NotFound {
-        module: Some(std_mod.to_string()),
-      };
-    }
 
-    // Rule 2b: User-defined nominal `type` record or `enum` sum type -> its single declaring module.
-    let base_name = match &arg0_ty {
-      Ty::Struct(sid) => self.structs[sid.0].name.split('[').next().unwrap_or("").to_string(),
-      Ty::Enum(eid) => self.enums[eid.0].name.split('[').next().unwrap_or("").to_string(),
-      _ => {
+    // Rule 2b: Built-in or user-defined nominal type -> its single declaring module's public functions.
+    let (def_mod, base_name) = if let Some(std_mod) = builtin_defining_module(&arg0_ty) {
+      let bname = self.ty_str(&arg0_ty);
+      let short_bname = bname.split('[').next().unwrap_or(&bname).to_string();
+      (std_mod.to_string(), short_bname)
+    } else {
+      let bn = match &arg0_ty {
+        Ty::Struct(sid) => self.structs[sid.0].name.split('[').next().unwrap_or("").to_string(),
+        Ty::Enum(eid) => self.enums[eid.0].name.split('[').next().unwrap_or("").to_string(),
+        _ => {
+          rollback(self, had_probe);
+          return AdlOutcome::NotFound { module: None };
+        }
+      };
+      let Some(m) = self.type_defining_module.get(&bn).cloned() else {
         rollback(self, had_probe);
         return AdlOutcome::NotFound { module: None };
-      }
-    };
-    let Some(def_mod) = self.type_defining_module.get(&base_name).cloned() else {
-      rollback(self, had_probe);
-      return AdlOutcome::NotFound { module: None };
+      };
+      (m, bn)
     };
 
     let pub_mono_all: Vec<FnId> = self
@@ -10929,10 +11196,22 @@ fn builtin_adl_target(ty: &Ty, fn_name: &str) -> Option<(&'static str, &'static 
     Ty::Grid(_) => matches!(fn_name, "rows" | "cols" | "get" | "set").then_some(("std.grid", "Grid")),
     Ty::NonEmpty(_) => matches!(fn_name, "head" | "push" | "get").then_some(("std.nonempty", "NonEmpty")),
     Ty::Arena(_) => matches!(fn_name, "alloc" | "get" | "set").then_some(("std.collections", "Arena")),
-    Ty::String => {
-      matches!(fn_name, "concat" | "eq" | "append" | "push_char" | "lines" | "bytes" | "chars")
-        .then_some(("std.string", "String"))
-    }
+    Ty::String => matches!(
+      fn_name,
+      "concat"
+        | "eq"
+        | "append"
+        | "push_char"
+        | "bytes"
+        | "chars"
+        | "parse"
+        | "parse_radix"
+        | "contains"
+        | "starts_with"
+        | "ends_with"
+        | "replace"
+    )
+    .then_some(("std.string", "String")),
     Ty::Array(_, _) => matches!(fn_name, "get" | "set").then_some(("std.array", "Array")),
     Ty::Option(_) => (fn_name == "ok_or").then_some(("std.error", "Option")),
     Ty::Result(_, _) => matches!(fn_name, "or_fail" | "map_err").then_some(("std.error", "Result")),

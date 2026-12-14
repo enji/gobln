@@ -5,7 +5,7 @@
 
 use wasm_encoder::{BlockType, Function, Ieee64, Instruction, ValType};
 
-use crate::runtime::{RT_F64_COS, RT_F64_LN, RT_F64_SIN};
+use crate::runtime::{RT_F64_COS, RT_F64_LN, RT_F64_SIN, RT_STR_DATA_PTR, ma};
 
 fn f64c(v: f64) -> Instruction<'static> {
   Instruction::F64Const(Ieee64::from(v))
@@ -1044,6 +1044,556 @@ pub fn fn_f64_atan2() -> Function {
   f.instruction(&Instruction::LocalGet(8));
   f.instruction(&Instruction::LocalGet(0));
   f.instruction(&Instruction::F64Copysign);
+  f.instruction(&Instruction::End);
+  f
+}
+
+/// Strict UTF-8 decimal/IEEE-754 float parser for Wasm:
+/// `__rt_str_parse_f64(s: i32, out_ptr: i32, is_f32: i32) -> i32`.
+///
+/// Returns `-1` on `Ok` (writing the parsed `f64` to `*out_ptr`), or a `ParseError` tag:
+/// `0 = Empty`, `1 = InvalidDigit`, `2 = Overflow`.
+pub fn fn_str_parse_f64(off: u32) -> Function {
+  // params: 0=s, 1=out_ptr, 2=is_f32
+  // locals (i32): 3=len, 4=data, 5=pos, 6=neg, 7=b, 8=has_digit, 9=seen_dot, 10=dec_exp,
+  //               11=sig_digits, 12=exp_neg, 13=exp_val, 14=exp_digits, 15=total_exp, 16=k
+  // locals (i64): 17=sig
+  // locals (f64): 18=val, 19=base10, 20=pow10
+  let mut f = Function::new([(14, ValType::I32), (1, ValType::I64), (3, ValType::F64)]);
+
+  // len = [s + 4]
+  f.instruction(&Instruction::LocalGet(0));
+  f.instruction(&Instruction::I32Load(ma(4, 2)));
+  f.instruction(&Instruction::LocalTee(3));
+  f.instruction(&Instruction::I32Eqz);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::I32Const(0)); // ParseError.Empty
+  f.instruction(&Instruction::Return);
+  f.instruction(&Instruction::End);
+
+  // data = RT_STR_DATA_PTR(s)
+  f.instruction(&Instruction::LocalGet(0));
+  f.instruction(&Instruction::Call(off + RT_STR_DATA_PTR));
+  f.instruction(&Instruction::LocalSet(4));
+
+  // Optional leading '+' or '-'
+  f.instruction(&Instruction::LocalGet(4));
+  f.instruction(&Instruction::I32Load8U(ma(0, 0)));
+  f.instruction(&Instruction::LocalTee(7));
+  f.instruction(&Instruction::I32Const(b'+' as i32));
+  f.instruction(&Instruction::I32Eq);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::I32Const(1));
+  f.instruction(&Instruction::LocalSet(5));
+  f.instruction(&Instruction::Else);
+  f.instruction(&Instruction::LocalGet(7));
+  f.instruction(&Instruction::I32Const(b'-' as i32));
+  f.instruction(&Instruction::I32Eq);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::I32Const(1));
+  f.instruction(&Instruction::LocalSet(5));
+  f.instruction(&Instruction::I32Const(1));
+  f.instruction(&Instruction::LocalSet(6)); // neg = 1
+  f.instruction(&Instruction::End);
+  f.instruction(&Instruction::End);
+
+  // If pos == len -> InvalidDigit
+  f.instruction(&Instruction::LocalGet(5));
+  f.instruction(&Instruction::LocalGet(3));
+  f.instruction(&Instruction::I32GeU);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::I32Const(1));
+  f.instruction(&Instruction::Return);
+  f.instruction(&Instruction::End);
+
+  // Helper closure: checks if bytes[pos..len] case-insensitively equals `lit`.
+  let emit_match_ci = |f: &mut Function, lit: &[u8]| {
+    // Leaves i32 (1 if matches, 0 otherwise) on stack.
+    f.instruction(&Instruction::LocalGet(3));
+    f.instruction(&Instruction::LocalGet(5));
+    f.instruction(&Instruction::I32Sub);
+    f.instruction(&Instruction::I32Const(lit.len() as i32));
+    f.instruction(&Instruction::I32Eq);
+    f.instruction(&Instruction::If(BlockType::Result(ValType::I32)));
+    for (idx, &ch) in lit.iter().enumerate() {
+      f.instruction(&Instruction::LocalGet(4));
+      f.instruction(&Instruction::LocalGet(5));
+      f.instruction(&Instruction::I32Add);
+      f.instruction(&Instruction::I32Load8U(ma(idx as u32, 0)));
+      f.instruction(&Instruction::I32Const(0x20));
+      f.instruction(&Instruction::I32Or);
+      f.instruction(&Instruction::I32Const(ch as i32));
+      f.instruction(&Instruction::I32Eq);
+      if idx > 0 {
+        f.instruction(&Instruction::I32And);
+      }
+    }
+    f.instruction(&Instruction::Else);
+    f.instruction(&Instruction::I32Const(0));
+    f.instruction(&Instruction::End);
+  };
+
+  // Special values: "inf", "infinity", "nan" (case-insensitive)
+  emit_match_ci(&mut f, b"inf");
+  emit_match_ci(&mut f, b"infinity");
+  f.instruction(&Instruction::I32Or);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::LocalGet(1));
+  f.instruction(&Instruction::LocalGet(6));
+  f.instruction(&Instruction::If(BlockType::Result(ValType::F64)));
+  f.instruction(&f64c(f64::NEG_INFINITY));
+  f.instruction(&Instruction::Else);
+  f.instruction(&f64c(f64::INFINITY));
+  f.instruction(&Instruction::End);
+  f.instruction(&Instruction::F64Store(ma(0, 3)));
+  f.instruction(&Instruction::I32Const(-1));
+  f.instruction(&Instruction::Return);
+  f.instruction(&Instruction::End);
+
+  emit_match_ci(&mut f, b"nan");
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::LocalGet(1));
+  f.instruction(&f64c(f64::NAN));
+  f.instruction(&Instruction::F64Store(ma(0, 3)));
+  f.instruction(&Instruction::I32Const(-1));
+  f.instruction(&Instruction::Return);
+  f.instruction(&Instruction::End);
+
+  // Parse significand digits + optional single '.'
+  f.instruction(&Instruction::Block(BlockType::Empty));
+  f.instruction(&Instruction::Loop(BlockType::Empty));
+  f.instruction(&Instruction::LocalGet(5));
+  f.instruction(&Instruction::LocalGet(3));
+  f.instruction(&Instruction::I32GeU);
+  f.instruction(&Instruction::BrIf(1));
+
+  f.instruction(&Instruction::LocalGet(4));
+  f.instruction(&Instruction::LocalGet(5));
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::I32Load8U(ma(0, 0)));
+  f.instruction(&Instruction::LocalSet(7));
+
+  // Is ASCII digit?
+  f.instruction(&Instruction::LocalGet(7));
+  f.instruction(&Instruction::I32Const(b'0' as i32));
+  f.instruction(&Instruction::I32GeU);
+  f.instruction(&Instruction::LocalGet(7));
+  f.instruction(&Instruction::I32Const(b'9' as i32));
+  f.instruction(&Instruction::I32LeU);
+  f.instruction(&Instruction::I32And);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::I32Const(1));
+  f.instruction(&Instruction::LocalSet(8)); // has_digit = 1
+  // Accumulate up to 18 significant digits in sig (i64); ignore extra trailing digits
+  // (adjusting dec_exp if before decimal point).
+  f.instruction(&Instruction::LocalGet(11));
+  f.instruction(&Instruction::I32Const(18));
+  f.instruction(&Instruction::I32LtS);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  // sig = sig * 10 + (b - '0')
+  f.instruction(&Instruction::LocalGet(17));
+  f.instruction(&Instruction::I64Const(10));
+  f.instruction(&Instruction::I64Mul);
+  f.instruction(&Instruction::LocalGet(7));
+  f.instruction(&Instruction::I32Const(b'0' as i32));
+  f.instruction(&Instruction::I32Sub);
+  f.instruction(&Instruction::I64ExtendI32U);
+  f.instruction(&Instruction::I64Add);
+  f.instruction(&Instruction::LocalSet(17));
+  // Only count significant digits once sig != 0
+  f.instruction(&Instruction::LocalGet(17));
+  f.instruction(&Instruction::I64Const(0));
+  f.instruction(&Instruction::I64Ne);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::LocalGet(11));
+  f.instruction(&Instruction::I32Const(1));
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::LocalSet(11));
+  f.instruction(&Instruction::End);
+  // If seen_dot: dec_exp -= 1
+  f.instruction(&Instruction::LocalGet(9));
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::LocalGet(10));
+  f.instruction(&Instruction::I32Const(1));
+  f.instruction(&Instruction::I32Sub);
+  f.instruction(&Instruction::LocalSet(10));
+  f.instruction(&Instruction::End);
+  f.instruction(&Instruction::Else);
+  // Beyond 18 significant digits: if !seen_dot, dec_exp += 1 (clamped)
+  f.instruction(&Instruction::LocalGet(9));
+  f.instruction(&Instruction::I32Eqz);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::LocalGet(10));
+  f.instruction(&Instruction::I32Const(10000));
+  f.instruction(&Instruction::I32LtS);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::LocalGet(10));
+  f.instruction(&Instruction::I32Const(1));
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::LocalSet(10));
+  f.instruction(&Instruction::End);
+  f.instruction(&Instruction::End);
+  f.instruction(&Instruction::End);
+  f.instruction(&Instruction::LocalGet(5));
+  f.instruction(&Instruction::I32Const(1));
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::LocalSet(5));
+  f.instruction(&Instruction::Br(1));
+  f.instruction(&Instruction::End);
+
+  // Is '.' and !seen_dot?
+  f.instruction(&Instruction::LocalGet(7));
+  f.instruction(&Instruction::I32Const(b'.' as i32));
+  f.instruction(&Instruction::I32Eq);
+  f.instruction(&Instruction::LocalGet(9));
+  f.instruction(&Instruction::I32Eqz);
+  f.instruction(&Instruction::I32And);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::I32Const(1));
+  f.instruction(&Instruction::LocalSet(9));
+  f.instruction(&Instruction::LocalGet(5));
+  f.instruction(&Instruction::I32Const(1));
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::LocalSet(5));
+  f.instruction(&Instruction::Br(1));
+  f.instruction(&Instruction::End);
+
+  // Otherwise break out to exponent / EOF check
+  f.instruction(&Instruction::Br(1));
+  f.instruction(&Instruction::End);
+  f.instruction(&Instruction::End);
+
+  // Must have at least 1 significand digit
+  f.instruction(&Instruction::LocalGet(8));
+  f.instruction(&Instruction::I32Eqz);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::I32Const(1));
+  f.instruction(&Instruction::Return);
+  f.instruction(&Instruction::End);
+
+  // Optional exponent: (e|E)[+|-]digits
+  f.instruction(&Instruction::LocalGet(5));
+  f.instruction(&Instruction::LocalGet(3));
+  f.instruction(&Instruction::I32LtU);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::LocalGet(4));
+  f.instruction(&Instruction::LocalGet(5));
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::I32Load8U(ma(0, 0)));
+  f.instruction(&Instruction::LocalTee(7));
+  f.instruction(&Instruction::I32Const(b'e' as i32));
+  f.instruction(&Instruction::I32Eq);
+  f.instruction(&Instruction::LocalGet(7));
+  f.instruction(&Instruction::I32Const(b'E' as i32));
+  f.instruction(&Instruction::I32Eq);
+  f.instruction(&Instruction::I32Or);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::LocalGet(5));
+  f.instruction(&Instruction::I32Const(1));
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::LocalSet(5));
+
+  f.instruction(&Instruction::LocalGet(5));
+  f.instruction(&Instruction::LocalGet(3));
+  f.instruction(&Instruction::I32LtU);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::LocalGet(4));
+  f.instruction(&Instruction::LocalGet(5));
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::I32Load8U(ma(0, 0)));
+  f.instruction(&Instruction::LocalTee(7));
+  f.instruction(&Instruction::I32Const(b'+' as i32));
+  f.instruction(&Instruction::I32Eq);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::LocalGet(5));
+  f.instruction(&Instruction::I32Const(1));
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::LocalSet(5));
+  f.instruction(&Instruction::Else);
+  f.instruction(&Instruction::LocalGet(7));
+  f.instruction(&Instruction::I32Const(b'-' as i32));
+  f.instruction(&Instruction::I32Eq);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::I32Const(1));
+  f.instruction(&Instruction::LocalSet(12)); // exp_neg = 1
+  f.instruction(&Instruction::LocalGet(5));
+  f.instruction(&Instruction::I32Const(1));
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::LocalSet(5));
+  f.instruction(&Instruction::End);
+  f.instruction(&Instruction::End);
+  f.instruction(&Instruction::End);
+
+  // Exponent digits loop
+  f.instruction(&Instruction::Block(BlockType::Empty));
+  f.instruction(&Instruction::Loop(BlockType::Empty));
+  f.instruction(&Instruction::LocalGet(5));
+  f.instruction(&Instruction::LocalGet(3));
+  f.instruction(&Instruction::I32GeU);
+  f.instruction(&Instruction::BrIf(1));
+  f.instruction(&Instruction::LocalGet(4));
+  f.instruction(&Instruction::LocalGet(5));
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::I32Load8U(ma(0, 0)));
+  f.instruction(&Instruction::LocalTee(7));
+  f.instruction(&Instruction::I32Const(b'0' as i32));
+  f.instruction(&Instruction::I32GeU);
+  f.instruction(&Instruction::LocalGet(7));
+  f.instruction(&Instruction::I32Const(b'9' as i32));
+  f.instruction(&Instruction::I32LeU);
+  f.instruction(&Instruction::I32And);
+  f.instruction(&Instruction::I32Eqz);
+  f.instruction(&Instruction::BrIf(1));
+  f.instruction(&Instruction::I32Const(1));
+  f.instruction(&Instruction::LocalSet(14)); // exp_digits = 1
+  f.instruction(&Instruction::LocalGet(13));
+  f.instruction(&Instruction::I32Const(10000));
+  f.instruction(&Instruction::I32LtS);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::LocalGet(13));
+  f.instruction(&Instruction::I32Const(10));
+  f.instruction(&Instruction::I32Mul);
+  f.instruction(&Instruction::LocalGet(7));
+  f.instruction(&Instruction::I32Const(b'0' as i32));
+  f.instruction(&Instruction::I32Sub);
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::LocalSet(13));
+  f.instruction(&Instruction::End);
+  f.instruction(&Instruction::LocalGet(5));
+  f.instruction(&Instruction::I32Const(1));
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::LocalSet(5));
+  f.instruction(&Instruction::Br(0));
+  f.instruction(&Instruction::End);
+  f.instruction(&Instruction::End);
+
+  // Must have at least 1 exponent digit
+  f.instruction(&Instruction::LocalGet(14));
+  f.instruction(&Instruction::I32Eqz);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::I32Const(1));
+  f.instruction(&Instruction::Return);
+  f.instruction(&Instruction::End);
+  f.instruction(&Instruction::End);
+  f.instruction(&Instruction::End);
+
+  // Must have consumed entire input string (strict: no trailing chars or whitespace)
+  f.instruction(&Instruction::LocalGet(5));
+  f.instruction(&Instruction::LocalGet(3));
+  f.instruction(&Instruction::I32Ne);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::I32Const(1));
+  f.instruction(&Instruction::Return);
+  f.instruction(&Instruction::End);
+
+  // If sig == 0 -> signed zero
+  f.instruction(&Instruction::LocalGet(17));
+  f.instruction(&Instruction::I64Eqz);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::LocalGet(1));
+  f.instruction(&Instruction::LocalGet(6));
+  f.instruction(&Instruction::If(BlockType::Result(ValType::F64)));
+  f.instruction(&f64c(-0.0));
+  f.instruction(&Instruction::Else);
+  f.instruction(&f64c(0.0));
+  f.instruction(&Instruction::End);
+  f.instruction(&Instruction::F64Store(ma(0, 3)));
+  f.instruction(&Instruction::I32Const(-1));
+  f.instruction(&Instruction::Return);
+  f.instruction(&Instruction::End);
+
+  // total_exp = dec_exp + (exp_neg ? -exp_val : exp_val)
+  f.instruction(&Instruction::LocalGet(10));
+  f.instruction(&Instruction::LocalGet(12));
+  f.instruction(&Instruction::If(BlockType::Result(ValType::I32)));
+  f.instruction(&Instruction::I32Const(0));
+  f.instruction(&Instruction::LocalGet(13));
+  f.instruction(&Instruction::I32Sub);
+  f.instruction(&Instruction::Else);
+  f.instruction(&Instruction::LocalGet(13));
+  f.instruction(&Instruction::End);
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::LocalSet(15));
+
+  // Fast overflow / underflow guard: `val = sig * 10^total_exp`
+  f.instruction(&Instruction::LocalGet(15));
+  f.instruction(&Instruction::I32Const(310));
+  f.instruction(&Instruction::I32GtS);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::I32Const(2)); // Overflow
+  f.instruction(&Instruction::Return);
+  f.instruction(&Instruction::End);
+
+  f.instruction(&Instruction::LocalGet(15));
+  f.instruction(&Instruction::I32Const(-360));
+  f.instruction(&Instruction::I32LtS);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::LocalGet(1));
+  f.instruction(&Instruction::LocalGet(6));
+  f.instruction(&Instruction::If(BlockType::Result(ValType::F64)));
+  f.instruction(&f64c(-0.0));
+  f.instruction(&Instruction::Else);
+  f.instruction(&f64c(0.0));
+  f.instruction(&Instruction::End);
+  f.instruction(&Instruction::F64Store(ma(0, 3)));
+  f.instruction(&Instruction::I32Const(-1));
+  f.instruction(&Instruction::Return);
+  f.instruction(&Instruction::End);
+
+  // val = f64::from(sig)
+  f.instruction(&Instruction::LocalGet(17));
+  f.instruction(&Instruction::F64ConvertI64U);
+  f.instruction(&Instruction::LocalSet(18));
+
+  // Scale val by 10^total_exp using binary exponentiation (splitting |total_exp| > 300)
+  f.instruction(&Instruction::LocalGet(15));
+  f.instruction(&Instruction::I32Const(0));
+  f.instruction(&Instruction::I32GtS);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  // Positive exponent
+  f.instruction(&Instruction::LocalGet(15));
+  f.instruction(&Instruction::LocalSet(16));
+  f.instruction(&Instruction::LocalGet(16));
+  f.instruction(&Instruction::I32Const(300));
+  f.instruction(&Instruction::I32GtS);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::LocalGet(18));
+  f.instruction(&f64c(1.0e300));
+  f.instruction(&Instruction::F64Mul);
+  f.instruction(&Instruction::LocalSet(18));
+  f.instruction(&Instruction::LocalGet(16));
+  f.instruction(&Instruction::I32Const(300));
+  f.instruction(&Instruction::I32Sub);
+  f.instruction(&Instruction::LocalSet(16));
+  f.instruction(&Instruction::End);
+  // pow10 = 10^k
+  f.instruction(&f64c(1.0));
+  f.instruction(&Instruction::LocalSet(20));
+  f.instruction(&f64c(10.0));
+  f.instruction(&Instruction::LocalSet(19));
+  f.instruction(&Instruction::Block(BlockType::Empty));
+  f.instruction(&Instruction::Loop(BlockType::Empty));
+  f.instruction(&Instruction::LocalGet(16));
+  f.instruction(&Instruction::I32Eqz);
+  f.instruction(&Instruction::BrIf(1));
+  f.instruction(&Instruction::LocalGet(16));
+  f.instruction(&Instruction::I32Const(1));
+  f.instruction(&Instruction::I32And);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::LocalGet(20));
+  f.instruction(&Instruction::LocalGet(19));
+  f.instruction(&Instruction::F64Mul);
+  f.instruction(&Instruction::LocalSet(20));
+  f.instruction(&Instruction::End);
+  f.instruction(&Instruction::LocalGet(19));
+  f.instruction(&Instruction::LocalGet(19));
+  f.instruction(&Instruction::F64Mul);
+  f.instruction(&Instruction::LocalSet(19));
+  f.instruction(&Instruction::LocalGet(16));
+  f.instruction(&Instruction::I32Const(1));
+  f.instruction(&Instruction::I32ShrU);
+  f.instruction(&Instruction::LocalSet(16));
+  f.instruction(&Instruction::Br(0));
+  f.instruction(&Instruction::End);
+  f.instruction(&Instruction::End);
+  f.instruction(&Instruction::LocalGet(18));
+  f.instruction(&Instruction::LocalGet(20));
+  f.instruction(&Instruction::F64Mul);
+  f.instruction(&Instruction::LocalSet(18));
+  f.instruction(&Instruction::Else);
+  // Negative exponent: k = -total_exp
+  f.instruction(&Instruction::LocalGet(15));
+  f.instruction(&Instruction::I32Const(0));
+  f.instruction(&Instruction::I32LtS);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::I32Const(0));
+  f.instruction(&Instruction::LocalGet(15));
+  f.instruction(&Instruction::I32Sub);
+  f.instruction(&Instruction::LocalSet(16));
+  f.instruction(&Instruction::LocalGet(16));
+  f.instruction(&Instruction::I32Const(300));
+  f.instruction(&Instruction::I32GtS);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::LocalGet(18));
+  f.instruction(&f64c(1.0e300));
+  f.instruction(&Instruction::F64Div);
+  f.instruction(&Instruction::LocalSet(18));
+  f.instruction(&Instruction::LocalGet(16));
+  f.instruction(&Instruction::I32Const(300));
+  f.instruction(&Instruction::I32Sub);
+  f.instruction(&Instruction::LocalSet(16));
+  f.instruction(&Instruction::End);
+  f.instruction(&f64c(1.0));
+  f.instruction(&Instruction::LocalSet(20));
+  f.instruction(&f64c(10.0));
+  f.instruction(&Instruction::LocalSet(19));
+  f.instruction(&Instruction::Block(BlockType::Empty));
+  f.instruction(&Instruction::Loop(BlockType::Empty));
+  f.instruction(&Instruction::LocalGet(16));
+  f.instruction(&Instruction::I32Eqz);
+  f.instruction(&Instruction::BrIf(1));
+  f.instruction(&Instruction::LocalGet(16));
+  f.instruction(&Instruction::I32Const(1));
+  f.instruction(&Instruction::I32And);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::LocalGet(20));
+  f.instruction(&Instruction::LocalGet(19));
+  f.instruction(&Instruction::F64Mul);
+  f.instruction(&Instruction::LocalSet(20));
+  f.instruction(&Instruction::End);
+  f.instruction(&Instruction::LocalGet(19));
+  f.instruction(&Instruction::LocalGet(19));
+  f.instruction(&Instruction::F64Mul);
+  f.instruction(&Instruction::LocalSet(19));
+  f.instruction(&Instruction::LocalGet(16));
+  f.instruction(&Instruction::I32Const(1));
+  f.instruction(&Instruction::I32ShrU);
+  f.instruction(&Instruction::LocalSet(16));
+  f.instruction(&Instruction::Br(0));
+  f.instruction(&Instruction::End);
+  f.instruction(&Instruction::End);
+  f.instruction(&Instruction::LocalGet(18));
+  f.instruction(&Instruction::LocalGet(20));
+  f.instruction(&Instruction::F64Div);
+  f.instruction(&Instruction::LocalSet(18));
+  f.instruction(&Instruction::End);
+  f.instruction(&Instruction::End);
+
+  // Finite overflow check for f64 (and f32 when is_f32 != 0)
+  f.instruction(&Instruction::LocalGet(18));
+  f.instruction(&f64c(f64::INFINITY));
+  f.instruction(&Instruction::F64Eq);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::I32Const(2)); // Overflow
+  f.instruction(&Instruction::Return);
+  f.instruction(&Instruction::End);
+
+  f.instruction(&Instruction::LocalGet(2));
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::LocalGet(18));
+  f.instruction(&Instruction::F32DemoteF64);
+  f.instruction(&Instruction::F64PromoteF32);
+  f.instruction(&f64c(f64::INFINITY));
+  f.instruction(&Instruction::F64Eq);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::I32Const(2)); // f32 Overflow
+  f.instruction(&Instruction::Return);
+  f.instruction(&Instruction::End);
+  f.instruction(&Instruction::End);
+
+  // Apply sign
+  f.instruction(&Instruction::LocalGet(6));
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::LocalGet(18));
+  f.instruction(&Instruction::F64Neg);
+  f.instruction(&Instruction::LocalSet(18));
+  f.instruction(&Instruction::End);
+
+  // Store result and return -1 (Ok)
+  f.instruction(&Instruction::LocalGet(1));
+  f.instruction(&Instruction::LocalGet(18));
+  f.instruction(&Instruction::F64Store(ma(0, 3)));
+  f.instruction(&Instruction::I32Const(-1));
   f.instruction(&Instruction::End);
   f
 }

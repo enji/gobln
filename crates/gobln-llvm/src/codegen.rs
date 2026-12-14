@@ -213,6 +213,8 @@ declare ptr @gob_str_from_i64(i64, i32)
 declare ptr @gob_str_from_f64(double)
 declare ptr @gob_str_from_char(i32)
 declare i32 @gob_str_try_parse_i64(ptr readonly, i32, ptr)
+declare i32 @gob_str_parse_f64(ptr readonly, ptr)
+declare i32 @gob_str_parse_f32(ptr readonly, ptr)
 declare i64 @gob_hash_bytes(ptr readonly)
 declare i64 @gob_hash_i64(i64)
 declare i64 @gob_hash_combine(i64, i64)
@@ -1473,6 +1475,30 @@ declare double @llvm.fabs.f64(double)
         let _ = writeln!(self.out, "  {t} = call i64 @gob_str_decode_char(ptr {sp}, i64 {pv})");
         self.store_local(ir_fn, *dst, &t);
       }
+      IrInst::StringParseFloat {
+        dst_err,
+        dst_val,
+        s,
+        is_f32,
+      } => {
+        let sp = self.load_local(ir_fn, *s);
+        let out_slot = self.tmp();
+        let err_v = self.tmp();
+        let val_v = self.tmp();
+        if *is_f32 {
+          let _ = writeln!(self.out, "  {out_slot} = alloca float, align 4");
+          let _ = writeln!(self.out, "  store float 0.0, ptr {out_slot}");
+          let _ = writeln!(self.out, "  {err_v} = call i32 @gob_str_parse_f32(ptr {sp}, ptr {out_slot})");
+          let _ = writeln!(self.out, "  {val_v} = load float, ptr {out_slot}");
+        } else {
+          let _ = writeln!(self.out, "  {out_slot} = alloca double, align 8");
+          let _ = writeln!(self.out, "  store double 0.0, ptr {out_slot}");
+          let _ = writeln!(self.out, "  {err_v} = call i32 @gob_str_parse_f64(ptr {sp}, ptr {out_slot})");
+          let _ = writeln!(self.out, "  {val_v} = load double, ptr {out_slot}");
+        }
+        self.store_local(ir_fn, *dst_err, &err_v);
+        self.store_local(ir_fn, *dst_val, &val_v);
+      }
 
       // ===== Show / Hash / FromStr / Assert =====
       IrInst::ShowPrim {
@@ -1679,20 +1705,20 @@ declare double @llvm.fabs.f64(double)
 
       // ===== Vec[T] =====
       IrInst::VecNew { dst, elem_ty } => {
-        let esz = native_size(*elem_ty).max(4);
+        let esz = native_vec_elem_meta(*elem_ty);
         let t = self.tmp();
         let _ = writeln!(self.out, "  {t} = call ptr @gob_vec_new(i64 {esz}, i64 4)");
         self.store_local(ir_fn, *dst, &t);
       }
       IrInst::VecWithCapacity { dst, elem_ty, cap } => {
-        let esz = native_size(*elem_ty).max(4);
+        let esz = native_vec_elem_meta(*elem_ty);
         let cv = self.load_as_i64(ir_fn, *cap);
         let t = self.tmp();
         let _ = writeln!(self.out, "  {t} = call ptr @gob_vec_new(i64 {esz}, i64 {cv})");
         self.store_local(ir_fn, *dst, &t);
       }
       IrInst::VecFromElems { dst, elem_ty, elems } => {
-        let esz = native_size(*elem_ty).max(4);
+        let esz = native_vec_elem_meta(*elem_ty);
         let cap = elems.len().max(4);
         let mut cur = self.tmp();
         let _ = writeln!(self.out, "  {cur} = call ptr @gob_vec_new(i64 {esz}, i64 {cap})");
@@ -1708,9 +1734,10 @@ declare double @llvm.fabs.f64(double)
       IrInst::VecFromInlineArray { dst, arr, layout_id } => {
         let al = self.ir.inline_arrays[layout_id.0 as usize].clone();
         let esz = native_size(al.elem_ty).max(4);
+        let meta = native_vec_elem_meta(al.elem_ty);
         let ap = self.load_local(ir_fn, *arr);
         let mut cur = self.tmp();
-        let _ = writeln!(self.out, "  {cur} = call ptr @gob_vec_new(i64 {esz}, i64 {})", al.len);
+        let _ = writeln!(self.out, "  {cur} = call ptr @gob_vec_new(i64 {meta}, i64 {})", al.len);
         for i in 0..al.len {
           let ev = self.load_mem_at(&ap, (i as u64) * esz, al.elem_ty);
           let p = self.pack_to_i64(&ev, al.elem_ty);
@@ -3794,6 +3821,14 @@ fn zero_literal(ty: IrType) -> &'static str {
     | IrType::EnumScalar(_) => "0",
     IrType::F32 | IrType::F64 => "0.0",
     _ => "null",
+  }
+}
+
+fn native_vec_elem_meta(elem_ty: IrType) -> i64 {
+  let base = native_size(elem_ty).max(4) as i64;
+  match elem_ty {
+    IrType::StringPtr => base | ((3i64 + 1) << 32),
+    _ => base,
   }
 }
 

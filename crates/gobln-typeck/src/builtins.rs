@@ -88,8 +88,22 @@ pub const BUILTIN_FNS: &[BuiltinFnSpec] = &[
   spec("std.error", "get_or", "get_or[C, T](x: C, default: T) -> T"),
   spec("std.error", "get_or_else", "get_or_else[C, F, T](x: C, fallback: F) -> T"),
   spec("std.error", "and_then", "and_then[C, F, R](x: C, f: F) -> R"),
-  // Formatting (prelude type-directed static dispatch over `Show`).
+  // Formatting & string primitives (`to_string` in Prelude; other `std.string` builtins are
+  // accessible via `String.<op>`, Controlled First-Argument ADL, or `use std.string.<op>`).
   spec("std.string", "to_string", "to_string[T: Show](x: T) -> String"),
+  spec("std.string", "parse", "parse[T: Parse](s: String) -> Result[T, ParseError]"),
+  spec("std.string", "parse_radix", "parse_radix[T: ParseRadix](s: String, radix: u32) -> Result[T, ParseError]"),
+  spec("std.string", "with_capacity", "with_capacity(cap: usize) -> String"),
+  spec("std.string", "append", "append(s: String, other: String) -> String"),
+  spec("std.string", "push_char", "push_char(s: String, c: char) -> String"),
+  spec("std.string", "from_bytes", "from_bytes(bs: Vec[u8]) -> Result[String, ParseError]"),
+  spec("std.string", "from_chars", "from_chars(cs: Vec[char]) -> String"),
+  spec("std.string", "bytes", "bytes(s: String) -> Vec[u8]"),
+  spec("std.string", "chars", "chars(s: String) -> Vec[char]"),
+  spec("std.string", "contains", "contains(s: String, pat: String) -> bool"),
+  spec("std.string", "starts_with", "starts_with(s: String, prefix: String) -> bool"),
+  spec("std.string", "ends_with", "ends_with(s: String, suffix: String) -> bool"),
+  spec("std.string", "replace", "replace(s: String, from: String, to: String) -> String"),
   // HTML DSL element builders (imported via `use std.html.{...}`, not in Prelude).
   spec("std.html", "div", "div[C](attrs: C, children: fn() -> () with(Html)) with(Html)"),
   spec("std.html", "h1", "h1[C](attrs: C, children: fn() -> () with(Html)) with(Html)"),
@@ -171,6 +185,7 @@ pub const PRELUDE_SYMBOLS: &[PreludeSymbol] = &[
   prelude("std.io", "Clock", PreludeKind::Effect),
   prelude("std.io", "Io", PreludeKind::Effect),
   prelude("std.iter", "Ordering", PreludeKind::Type),
+  prelude("std.string", "ParseError", PreludeKind::Type),
   prelude("std.shell", "Shell", PreludeKind::Effect),
   prelude("std.system", "System", PreludeKind::Effect),
   prelude("std.async", "Async", PreludeKind::Effect),
@@ -183,7 +198,7 @@ pub fn prelude_symbols() -> Vec<PreludeSymbol> {
   all.extend(
     BUILTIN_FNS
       .iter()
-      .filter(|b| b.module != "std.html" && b.module != "std.math")
+      .filter(|b| b.module != "std.html" && b.module != "std.math" && !(b.module == "std.string" && b.name != "to_string"))
       .map(|b| prelude(b.module, b.name, PreludeKind::Fn)),
   );
   all.sort_by(|a, b| (a.module, a.name).cmp(&(b.module, b.name)));
@@ -247,6 +262,8 @@ mod tests {
         )
       } else if b.module == "std.math" {
         format!("use std.math.{};\nfn probe() {{\n  let _x = {}();\n}}\n", b.name, b.name)
+      } else if b.module == "std.string" && b.name != "to_string" {
+        format!("use std.string.{};\nfn probe() {{\n  let _x = {}();\n}}\n", b.name, b.name)
       } else {
         format!("fn probe() with(Diverge) {{\n  let _x = {}();\n}}\n", b.name)
       };

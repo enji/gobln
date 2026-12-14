@@ -11,7 +11,7 @@
 - `std.io`: `Clock`, `Console`, `DirEntry`, `Fs`, `Io`, `IoError`, `file_name`, `path`
 - `std.iter`: `Ordering`, `all`, `any`, `chain`, `chunks`, `collect`, `converge`, `count`, `drop`, `drop_while`, `each`, `eachb`, `event_loop`, `filter`, `filter_map`, `find`, `find_map`, `flat_map`, `flatten`, `fold`, `foldb`, `is_empty`, `len`, `map`, `max`, `min`, `nth`, `position`, `product`, `rev`, `saturating_sub`, `scan`, `scanb`, `skip_while`, `step_by`, `sum`, `take`, `take_while`, `windows`, `zip`, `zip_with_index`
 - `std.shell`: `Shell`
-- `std.string`: `to_string`
+- `std.string`: `ParseError`, `to_string`
 - `std.system`: `System`
 - `std.testing`: `assert`, `assert_eq`
 
@@ -24,6 +24,8 @@ Gobln has a closed set of first-order built-in traits (no user `trait` or `impl`
 - `Hash` — deterministic hashing for `Map[K, V]` / `Set[T]` keys (`Hash.hash`, requires `Eq`); derivable via `derive(Hash)`.
 - `Show` — string formatting via `to_string(x)` and string interpolation `"{x}"`; derivable via `derive(Show)`.
 - `Numeric` — built-in numeric primitives only (`i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `usize`, `f32`, `f64`).
+- `Parse` — strict string parsing via `String.parse[T](s)` (`i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `usize`, `f32`, `f64`, `bool`).
+- `ParseRadix` — radix string parsing (`2..=36`) via `String.parse_radix[T](s, radix)` (`i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `usize`).
 - Derive-only markers (not generic bounds): `derive(Discriminant)` on `enum`, `derive(CRepr)` on `type` records.
 
 ## `std.array`
@@ -320,9 +322,34 @@ Intrinsic operations:
 
 ## `std.string`
 
-UTF-8 immutable FBIP strings (`rc == 1` mutates in-place in `O(N)`).
+UTF-8 immutable FBIP strings (`rc == 1` mutates in-place), parsing, and combinators.
 
+`String`, `ParseError`, `to_string`, and closed traits `Parse` / `ParseRadix` are
+available in the implicit Prelude. Controlled First-Argument ADL resolves `String` and
+`ParseError` operations directly in pipelines (e.g. `s |> trim() |> parse[i64]() |> map_err(to_error)`).
+
+- `enum ParseError derive(Eq, Show) { Empty, InvalidDigit, Overflow, InvalidRadix, InvalidUtf8 }` *(prelude)* — Error returned by strict string parsing and UTF-8 byte decoding.
+- `fn to_error(err: ParseError) -> Error` — Converts a `ParseError` into the Prelude `Error` type for `with(Failed[Error])`.
 - `fn to_string[T: Show](x: T) -> String` *(prelude)* — Formats any value implementing built-in `Show` into a `String`.
+- `fn parse[T: Parse](s: String) -> Result[T, ParseError]` — Strictly parses `s` into target type `T` implementing closed trait `Parse`.
+- `fn parse_radix[T: ParseRadix](s: String, radix: u32) -> Result[T, ParseError]` — Parses `s` in base `radix` (`2u32..=36u32`) into integer type `T: ParseRadix`.
+- `fn with_capacity(cap: usize) -> String` — Allocates an empty `String` with byte capacity at least `cap`.
+- `fn append(s: String, other: String) -> String` — Appends `other` onto `s`, reusing `s`'s buffer in-place when uniquely owned.
+- `fn push_char(s: String, c: char) -> String` — Appends Unicode scalar value `c` encoded as 1..=4 UTF-8 bytes onto `s`.
+- `fn from_bytes(bs: Vec[u8]) -> Result[String, ParseError]` — Validates strict UTF-8 bytes `bs` and constructs an owned `String`.
+- `fn from_chars(cs: Vec[char]) -> String` — Encodes a `Vec[char]` of Unicode scalar values into an owned UTF-8 `String`.
+- `fn bytes(s: String) -> Vec[u8]` — Returns the UTF-8 byte sequence of `s` (fuses lazily in traversal pipelines).
+- `fn chars(s: String) -> Vec[char]` — Returns the Unicode scalar values of `s` (fuses lazily in traversal pipelines).
+- `fn contains(s: String, pat: String) -> bool` — Returns `true` if `pat` occurs anywhere as a substring of `s`.
+- `fn starts_with(s: String, prefix: String) -> bool` — Returns `true` if `s` begins with `prefix`.
+- `fn ends_with(s: String, suffix: String) -> bool` — Returns `true` if `s` ends with `suffix`.
+- `fn replace(s: String, from: String, to: String) -> String` — Replaces all non-overlapping occurrences of `from` in `s` with `to`.
+- `fn lines(s: String) -> Vec[String]` — Splits `s` into lines on `\n` and `\r\n`, omitting a trailing empty line.
+- `fn split(s: String, sep: String) -> Vec[String]` — Splits `s` on non-overlapping occurrences of non-empty separator `sep`.
+- `fn split_whitespace(s: String) -> Vec[String]` — Splits `s` on runs of Unicode whitespace, omitting empty segments.
+- `fn trim_start(s: String) -> String` — Removes leading Unicode whitespace from `s`.
+- `fn trim_end(s: String) -> String` — Removes trailing Unicode whitespace from `s`.
+- `fn trim(s: String) -> String` — Removes leading and trailing Unicode whitespace from `s`.
 - `fn string_is_empty(s: String) -> bool` — Returns `true` if `s` has zero UTF-8 bytes.
 - `fn string_join(xs: Vec[String], sep: String) -> String` — Joins a `Vec[String]` using FBIP in-place `String.append`.
 

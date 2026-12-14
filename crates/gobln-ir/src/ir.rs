@@ -536,6 +536,15 @@ pub enum IrInst {
     s: LocalId,
     pos: LocalId,
   },
+  /// Strictly parse UTF-8 `String` into `f64` or `f32`.
+  /// Writes `dst_err: I32` (`-1` on `Ok`, else `ParseError` tag: `0=Empty, 1=InvalidDigit, 2=Overflow`)
+  /// and `dst_val: F64`/`F32`.
+  StringParseFloat {
+    dst_err: LocalId,
+    dst_val: LocalId,
+    s: LocalId,
+    is_f32: bool,
+  },
 
   // ===== Built-in Show / Hash / FromStr / Testing =====
   ShowPrim {

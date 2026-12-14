@@ -1144,9 +1144,9 @@ fn e2e_try_operator_multi_failed_fusion_and_fbip_wasi_and_native() {
 use std.error.catch;
 use std.testing.assert;
 
-type ParseError = (reason: String) derive(Eq, Show);
+type NumParseError = (reason: String) derive(Eq, Show);
 
-fn parse_pos(s: String) -> Result[i64, ParseError] {{
+fn parse_pos(s: String) -> Result[i64, NumParseError] {{
   if s == "10" {{
     Ok(10)
   }} else if s == "20" {{
@@ -1158,30 +1158,30 @@ fn parse_pos(s: String) -> Result[i64, ParseError] {{
   }}
 }}
 
-fn ok_val(n: i64) -> Result[i64, ParseError] {{
+fn ok_val(n: i64) -> Result[i64, NumParseError] {{
   Ok(n)
 }}
 
-fn err_val(msg: String) -> Result[i64, ParseError] {{
+fn err_val(msg: String) -> Result[i64, NumParseError] {{
   Err((msg,))
 }}
 
 // 1. Basic `?`, `a()? + b()?`, `Fs.read_to_string(p)? |> String.lines()`, `p |> Fs.read_to_string()?`,
-//    `Result.or_fail`, `Option.ok_or`, and multi-Failed union `with(Fs, Failed[IoError], Failed[ParseError])`.
-fn sum_file_and_opt(p: String, opt: Option[i64]) -> i64 with(Fs, Failed[IoError], Failed[ParseError]) {{
+//    `Result.or_fail`, `Option.ok_or`, and multi-Failed union `with(Fs, Failed[IoError], Failed[NumParseError])`.
+fn sum_file_and_opt(p: String, opt: Option[i64]) -> i64 with(Fs, Failed[IoError], Failed[NumParseError]) {{
   let lines = Fs.read_to_string(p)? |> String.lines();
   let raw_again = p |> Fs.read_to_string()?;
   let raw_or_fail = Fs.read_to_string(p) |> Result.or_fail();
   assert(raw_again == raw_or_fail);
   let pair_sum = parse_pos(lines[0])? + parse_pos(lines[1])?;
   let third = parse_pos(lines[2])?;
-  let miss: ParseError = ("missing-opt",);
+  let miss: NumParseError = ("missing-opt",);
   let bonus = opt |> Option.ok_or(miss)?;
   pair_sum + third + bonus
 }}
 
 // 2. Short-circuit verification: subsequent side effect MUST NOT run after `Err(e)?`.
-fn short_circuit_check() -> i64 with(Console, Failed[ParseError]) {{
+fn short_circuit_check() -> i64 with(Console, Failed[NumParseError]) {{
   let a = ok_val(7)?;
   let b = err_val("early-stop")?;
   Console.println("MUST-NOT-PRINT");
@@ -1189,7 +1189,7 @@ fn short_circuit_check() -> i64 with(Console, Failed[ParseError]) {{
 }}
 
 // 3. Fused `map |> collect` and `map |> fold` with `?` failing at 3rd element (4th+ NEVER evaluated!).
-fn step_with_log(x: i64) -> Result[String, ParseError] with(Console) {{
+fn step_with_log(x: i64) -> Result[String, NumParseError] with(Console) {{
   Console.print("v={{x}};");
   if x == 3 {{
     Err(("fail-3",))
@@ -1199,11 +1199,11 @@ fn step_with_log(x: i64) -> Result[String, ParseError] with(Console) {{
   }}
 }}
 
-fn fused_collect_fail() -> Vec[String] with(Console, Failed[ParseError]) {{
+fn fused_collect_fail() -> Vec[String] with(Console, Failed[NumParseError]) {{
   (1..=5) |> map(|x| step_with_log(x)?) |> collect()
 }}
 
-fn fused_fold_fail() -> String with(Console, Failed[ParseError]) {{
+fn fused_fold_fail() -> String with(Console, Failed[NumParseError]) {{
   let init = String.with_capacity(32);
   (1..=5)
     |> map(|x| step_with_log(x)?)
@@ -1214,21 +1214,21 @@ fn main() with(Io) {{
   // Happy path: 10 + 20 + 30 + 5 = 65
   let r_ok = handle {{ sum_file_and_opt("{data_path}", Some(5)) }} {{
     Failed[IoError].raise(_) -> -1,
-    Failed[ParseError].raise(_) -> -2,
+    Failed[NumParseError].raise(_) -> -2,
   }};
   assert(r_ok == 65);
 
   // Missing file propagates Failed[IoError]
   let r_io_err = handle {{ sum_file_and_opt("{missing_path}", Some(5)) }} {{
     Failed[IoError].raise(e) -> if len(e.message) > 0 {{ 101 }} else {{ 0 }},
-    Failed[ParseError].raise(_) -> -2,
+    Failed[NumParseError].raise(_) -> -2,
   }};
   assert(r_io_err == 101);
 
-  // None |> Option.ok_or(...)? propagates Failed[ParseError]
+  // None |> Option.ok_or(...)? propagates Failed[NumParseError]
   let r_opt_err = handle {{ sum_file_and_opt("{data_path}", None) }} {{
     Failed[IoError].raise(_) -> -1,
-    Failed[ParseError].raise(e) -> if e.reason == "missing-opt" {{ 202 }} else {{ 0 }},
+    Failed[NumParseError].raise(e) -> if e.reason == "missing-opt" {{ 202 }} else {{ 0 }},
   }};
   assert(r_opt_err == 202);
 

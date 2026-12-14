@@ -78,9 +78,9 @@ mod tests {
     let typed = check_program("test.gob", src, &ast).expect("typeck ok");
     // 3 user functions + 18 embedded `std.collections` non-generic functions (grid_area, unused_collections_helper, 16 BitSet fns)
     // + 7 derived trait impl fns + 4 prelude `ErrorKind`/`Error` derives + 4 prelude `IoError`/`DirEntry` derives + 2 prelude `path`/`file_name` fns
-    // + 4 prelude `Ordering` derives
+    // + 4 prelude `Ordering` derives + 2 prelude `ParseError` derives + 11 `std.string` fns
     // (all unused functions are pruned later by IR Reachability DCE)
-    assert_eq!(typed.functions.len(), 42);
+    assert_eq!(typed.functions.len(), 55);
     assert!(typed.functions.iter().any(|f| f.name == "eval"));
   }
 
@@ -793,18 +793,18 @@ mod tests {
   #[test]
   fn checks_postfix_try_option_ok_or_multi_failed_and_diagnostics() {
     let ok_src = r#"
-      type ParseError = (msg: String) derive(Eq, Show);
+      type NumParseError = (msg: String) derive(Eq, Show);
 
-      fn parse_num(s: String) -> Result[i64, ParseError] {
+      fn parse_num(s: String) -> Result[i64, NumParseError] {
         if s == "42" { Ok(42) } else { Err(("bad",)) }
       }
 
-      fn read_and_parse(path: String, opt: Option[i64]) -> i64 with(Fs, Failed[IoError], Failed[ParseError]) {
+      fn read_and_parse(path: String, opt: Option[i64]) -> i64 with(Fs, Failed[IoError], Failed[NumParseError]) {
         let lines = Fs.read_to_string(path)? |> String.lines();
         let _raw = path |> Fs.read_to_string()?;
         let _or_fail = Fs.read_to_string(path) |> Result.or_fail();
         let a = parse_num(lines[0])?;
-        let miss: ParseError = ("missing",);
+        let miss: NumParseError = ("missing",);
         let b = opt |> Option.ok_or(miss)?;
         a + b
       }

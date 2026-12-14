@@ -213,6 +213,8 @@ pub fn render_ai_markdown(stdlib: &Stdlib) -> String {
   out.push_str("- `Hash` — deterministic hashing for `Map[K, V]` / `Set[T]` keys (`Hash.hash`, requires `Eq`); derivable via `derive(Hash)`.\n");
   out.push_str("- `Show` — string formatting via `to_string(x)` and string interpolation `\"{x}\"`; derivable via `derive(Show)`.\n");
   out.push_str("- `Numeric` — built-in numeric primitives only (`i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `usize`, `f32`, `f64`).\n");
+  out.push_str("- `Parse` — strict string parsing via `String.parse[T](s)` (`i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `usize`, `f32`, `f64`, `bool`).\n");
+  out.push_str("- `ParseRadix` — radix string parsing (`2..=36`) via `String.parse_radix[T](s, radix)` (`i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `usize`).\n");
   out.push_str("- Derive-only markers (not generic bounds): `derive(Discriminant)` on `enum`, `derive(CRepr)` on `type` records.\n\n");
 
   for m in &stdlib.modules {

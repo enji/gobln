@@ -408,3 +408,27 @@ fn main() with(Console, Sys) {
   Console.println("prog={prog} mode={mode} dir={dir} target={target_triple()}");
 }
 ```
+
+## 14. Strict String Parsing (`Parse` / `ParseRadix`), `ParseError.to_error`, and String Pipelines
+
+Compose `trim`, `split`, `lines`, `replace`, strict `parse[T: Parse]` / `parse_radix[T: ParseRadix]`, and `ParseError.to_error` promotion into `with(Failed[Error])` via Controlled First-Argument ADL:
+
+```gobln
+fn parse_with_default[T: Parse](s: String, fallback: T) -> T {
+  s |> trim() |> parse[T]() |> get_or(fallback)
+}
+
+fn parse_port(raw: String) -> u16 with(Failed[Error]) {
+  raw |> trim() |> parse[u16]() |> map_err(to_error) |> or_fail()
+}
+
+fn main() with(Console) {
+  let n = parse_with_default("  42\n", 0);
+  let hex = "cafe" |> parse_radix[u32](16u32) |> get_or(0u32);
+  let port = Failed.catch(|| parse_port(" 8080 ")) |> get_or(0u16);
+  let words = "  hello\tworld  " |> split_whitespace() |> String.join("-");
+  let replaced = "a::b::c" |> split("::") |> String.join(",") |> replace(",", "|");
+  let built = String.with_capacity(16usize) |> append("ok:") |> push_char('🦀');
+  Console.println("n={n} hex={hex} port={port} words={words} r={replaced} b={built}");
+}
+```

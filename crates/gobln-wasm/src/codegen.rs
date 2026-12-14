@@ -19,8 +19,8 @@ use crate::runtime::{
   RT_GRID_SET, RT_HASH_KEY, RT_HEAP_POP_INPLACE, RT_HEAP_PUSH, RT_MAP_FIND_SLOT, RT_MAP_INSERT, RT_MAP_KEYS_OR_VALS,
   RT_MAP_NEW, RT_MAP_REMOVE, RT_MEMCPY, RT_MUL_MOD_U64, RT_RC_DEC, RT_SLICE_FROM_SLICE, RT_SLICE_FROM_VEC, RT_SLICE_TO_VEC,
   RT_SMAP_BSEARCH, RT_SMAP_INSERT, RT_SMAP_NEW, RT_STACK_ALLOC, RT_STR_APPEND, RT_STR_CMP, RT_STR_CONCAT, RT_STR_DATA_PTR,
-  RT_STR_DECODE_CHAR, RT_STR_EQ, RT_STR_FROM_F64, RT_STR_FROM_I64, RT_STR_JOIN, RT_STR_LINES, RT_STR_PUSH_CHAR,
-  RT_STR_TRY_PARSE_I64, RT_STR_WITH_CAP, RT_VEC_APPEND, RT_VEC_DROP_ELEMS, RT_VEC_ENSURE_UNIQUE, RT_VEC_NEW, RT_VEC_PUSH64,
+  RT_STR_DECODE_CHAR, RT_STR_EQ, RT_STR_FROM_F64, RT_STR_FROM_I64, RT_STR_JOIN, RT_STR_LINES, RT_STR_PARSE_F64,
+  RT_STR_PUSH_CHAR, RT_STR_TRY_PARSE_I64, RT_STR_WITH_CAP, RT_VEC_APPEND, RT_VEC_DROP_ELEMS, RT_VEC_ENSURE_UNIQUE, RT_VEC_NEW, RT_VEC_PUSH64,
   RT_VEC_REVERSE, RT_VEC_SET64, RT_VEC_SWAP, RT_VEC_TRUNCATE, RUNTIME_FUNC_NAMES, TYPE_START, TYPE_THUNK_1, TYPE_THUNK_2,
   TYPE_THUNK_3, TYPE_THUNK_4, USER_FUNC_BASE, USER_TYPE_BASE, emit_runtime_bodies, emit_runtime_func_decls,
   emit_runtime_types, ma,
@@ -71,6 +71,7 @@ enum HostImport {
 struct WasmEmitter<'a> {
   ir: &'a IrModule,
   string_offsets: Vec<u32>,
+  str_empty_off: u32,
   str_true_off: u32,
   str_false_off: u32,
   str_unit_off: u32,
@@ -739,6 +740,7 @@ impl<'a> WasmEmitter<'a> {
     for s in &ir.strings {
       string_offsets.push(Self::push_static_str(&mut static_data, s));
     }
+    let str_empty_off = Self::push_static_str(&mut static_data, "");
     let str_true_off = Self::push_static_str(&mut static_data, "true");
     let str_false_off = Self::push_static_str(&mut static_data, "false");
     let str_unit_off = Self::push_static_str(&mut static_data, "()");
@@ -812,6 +814,7 @@ impl<'a> WasmEmitter<'a> {
     Self {
       ir,
       string_offsets,
+      str_empty_off,
       str_true_off,
       str_false_off,
       str_unit_off,
@@ -2144,6 +2147,7 @@ impl<'a> WasmEmitter<'a> {
           (IrType::I64 | IrType::U64 | IrType::Usize, IrBinOp::BitOr) => Instruction::I64Or,
           (IrType::I64 | IrType::U64 | IrType::Usize, IrBinOp::Shl) => Instruction::I64Shl,
           (IrType::I64, IrBinOp::Shr) => Instruction::I64ShrS,
+          (IrType::I64, IrBinOp::Lshr) => Instruction::I64ShrU,
           (IrType::U64 | IrType::Usize, IrBinOp::Lshr | IrBinOp::Shr) => Instruction::I64ShrU,
           (IrType::I64 | IrType::U64 | IrType::Usize, IrBinOp::Eq) => Instruction::I64Eq,
           (IrType::I64 | IrType::U64 | IrType::Usize, IrBinOp::Ne) => Instruction::I64Ne,
@@ -2700,7 +2704,15 @@ impl<'a> WasmEmitter<'a> {
           return;
         };
         emit_local_as_i32(f, ir_fn, local_map, *cap);
+        f.instruction(&Instruction::LocalTee(scratch.s0));
+        f.instruction(&Instruction::I32Const(0));
+        f.instruction(&Instruction::I32LeS);
+        f.instruction(&Instruction::If(BlockType::Result(ValType::I32)));
+        f.instruction(&Instruction::I32Const(self.str_empty_off as i32));
+        f.instruction(&Instruction::Else);
+        f.instruction(&Instruction::LocalGet(scratch.s0));
         f.instruction(&Instruction::Call(self.rt(RT_STR_WITH_CAP)));
+        f.instruction(&Instruction::End);
         f.instruction(&Instruction::LocalSet(d));
       }
       IrInst::StringAppend { dst, base, suffix } => {
@@ -2757,6 +2769,41 @@ impl<'a> WasmEmitter<'a> {
         emit_local_as_i32(f, ir_fn, local_map, *pos);
         f.instruction(&Instruction::Call(self.rt(RT_STR_DECODE_CHAR)));
         f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::StringParseFloat {
+        dst_err,
+        dst_val,
+        s,
+        is_f32,
+      } => {
+        let sl = get(*s).expect("str parse_float s");
+        // Reserve 8B scratch slot on shadow stack for output f64
+        f.instruction(&Instruction::GlobalGet(GLOBAL_STACK_PTR));
+        f.instruction(&Instruction::LocalSet(scratch.s1));
+        f.instruction(&Instruction::I32Const(8));
+        f.instruction(&Instruction::Call(self.rt(RT_STACK_ALLOC)));
+        f.instruction(&Instruction::LocalSet(scratch.s0));
+
+        f.instruction(&Instruction::LocalGet(sl));
+        f.instruction(&Instruction::LocalGet(scratch.s0));
+        f.instruction(&Instruction::I32Const(i32::from(*is_f32)));
+        f.instruction(&Instruction::Call(self.rt(RT_STR_PARSE_F64)));
+        if let Some(de) = get(*dst_err) {
+          f.instruction(&Instruction::LocalSet(de));
+        } else {
+          f.instruction(&Instruction::Drop);
+        }
+        if let Some(dv) = get(*dst_val) {
+          f.instruction(&Instruction::LocalGet(scratch.s0));
+          f.instruction(&Instruction::F64Load(ma(0, 3)));
+          if *is_f32 {
+            f.instruction(&Instruction::F32DemoteF64);
+          }
+          f.instruction(&Instruction::LocalSet(dv));
+        }
+        // Restore shadow stack pointer
+        f.instruction(&Instruction::LocalGet(scratch.s1));
+        f.instruction(&Instruction::GlobalSet(GLOBAL_STACK_PTR));
       }
       IrInst::ShowPrim {
         dst,

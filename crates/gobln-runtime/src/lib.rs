@@ -240,8 +240,26 @@ pub extern "C" fn gob_str_len(s: *const u8) -> i64 {
   if s.is_null() { 0 } else { unsafe { *(s.add(8) as *const i64) } }
 }
 
+#[repr(C)]
+struct StaticEmptyStr {
+  rc: i64,
+  len: i64,
+  cap: i64,
+  data: usize,
+}
+
+static STATIC_EMPTY_STR: StaticEmptyStr = StaticEmptyStr {
+  rc: -1,
+  len: 0,
+  cap: 0,
+  data: 0,
+};
+
 #[unsafe(no_mangle)]
 pub extern "C" fn gob_str_with_cap(cap: i64) -> *mut u8 {
+  if cap <= 0 {
+    return (&STATIC_EMPTY_STR as *const StaticEmptyStr) as *mut u8;
+  }
   let c = (cap.max(16)) as usize;
   let hdr = gob_alloc(std::mem::size_of::<GobString>()) as *mut GobString;
   let data = gob_alloc(c);
@@ -365,6 +383,106 @@ pub extern "C" fn gob_str_byte_at(s: *const u8, index: i64) -> u8 {
   if i < bytes.len() { bytes[i] } else { 0 }
 }
 
+/// Validates strict Gobln float syntax (no whitespace, optional `+`/`-`, `inf`/`infinity`/`nan`
+/// case-insensitive, or decimal significand with optional `.` and `(e|E)[+|-]digits`).
+/// Returns `Ok(is_explicit_special)` or `Err(ParseError tag: 0=Empty, 1=InvalidDigit)`.
+fn validate_float_syntax(bytes: &[u8]) -> Result<bool, i32> {
+  if bytes.is_empty() {
+    return Err(0);
+  }
+  let mut i = 0usize;
+  if bytes[i] == b'+' || bytes[i] == b'-' {
+    i += 1;
+    if i == bytes.len() {
+      return Err(1);
+    }
+  }
+  let rest = &bytes[i..];
+  if rest.eq_ignore_ascii_case(b"inf")
+    || rest.eq_ignore_ascii_case(b"infinity")
+    || rest.eq_ignore_ascii_case(b"nan")
+  {
+    return Ok(true);
+  }
+  let mut has_digit = false;
+  while i < bytes.len() && bytes[i].is_ascii_digit() {
+    has_digit = true;
+    i += 1;
+  }
+  if i < bytes.len() && bytes[i] == b'.' {
+    i += 1;
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
+      has_digit = true;
+      i += 1;
+    }
+  }
+  if !has_digit {
+    return Err(1);
+  }
+  if i < bytes.len() && (bytes[i] == b'e' || bytes[i] == b'E') {
+    i += 1;
+    if i < bytes.len() && (bytes[i] == b'+' || bytes[i] == b'-') {
+      i += 1;
+    }
+    let mut exp_digits = false;
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
+      exp_digits = true;
+      i += 1;
+    }
+    if !exp_digits {
+      return Err(1);
+    }
+  }
+  if i != bytes.len() {
+    return Err(1);
+  }
+  Ok(false)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_str_parse_f64(s: *const u8, out_val: *mut f64) -> i32 {
+  let bytes = unsafe { str_slice(s) };
+  let is_special = match validate_float_syntax(bytes) {
+    Ok(sp) => sp,
+    Err(code) => return code,
+  };
+  let Ok(txt) = std::str::from_utf8(bytes) else {
+    return 1;
+  };
+  let Ok(val) = txt.parse::<f64>() else {
+    return 1;
+  };
+  if !is_special && val.is_infinite() {
+    return 2;
+  }
+  unsafe {
+    *out_val = val;
+  }
+  -1
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_str_parse_f32(s: *const u8, out_val: *mut f32) -> i32 {
+  let bytes = unsafe { str_slice(s) };
+  let is_special = match validate_float_syntax(bytes) {
+    Ok(sp) => sp,
+    Err(code) => return code,
+  };
+  let Ok(txt) = std::str::from_utf8(bytes) else {
+    return 1;
+  };
+  let Ok(val) = txt.parse::<f32>() else {
+    return 1;
+  };
+  if !is_special && val.is_infinite() {
+    return 2;
+  }
+  unsafe {
+    *out_val = val;
+  }
+  -1
+}
+
 /// Decodes one UTF-8 scalar value at byte offset `pos`.
 /// Returns packed `i64`: `(byte_len << 32) | (unicode_scalar_u32 as i64)`.
 #[unsafe(no_mangle)]
@@ -484,7 +602,7 @@ struct GobVec {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn gob_vec_new(elem_size: i64, cap: i64) -> *mut u8 {
-  let es = elem_size.max(4) as usize;
+  let es = vec_elem_size(elem_size).max(4);
   let c = cap.max(0) as usize;
   let v = gob_alloc(std::mem::size_of::<GobVec>()) as *mut GobVec;
   let data = if c > 0 { gob_alloc(c * es) } else { ptr::null_mut() };
@@ -492,7 +610,7 @@ pub extern "C" fn gob_vec_new(elem_size: i64, cap: i64) -> *mut u8 {
     (*v).rc = 1;
     (*v).len = 0;
     (*v).cap = c as i64;
-    (*v).elem_size = es as i64;
+    (*v).elem_size = (es as i64) | (elem_size & !0xFFFF);
     (*v).data = data;
   }
   v as *mut u8
@@ -606,7 +724,7 @@ pub extern "C" fn gob_slice_to_vec(slice: *const u8, is_rc: i32) -> *mut u8 {
     let backing = (*gs).backing_vec as *const GobVec;
     let es = vec_elem_size((*backing).elem_size);
     let len = (*gs).len as usize;
-    let out = gob_vec_new(es as i64, len.max(4) as i64) as *mut GobVec;
+    let out = gob_vec_new((*backing).elem_size, len.max(4) as i64) as *mut GobVec;
     if len > 0 {
       ptr::copy_nonoverlapping((*gs).data_ptr, (*out).data, len * es);
       (*out).len = len as i64;

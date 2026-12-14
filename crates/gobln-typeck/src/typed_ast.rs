@@ -132,6 +132,14 @@ pub enum IntrinsicOp {
   StringPushChar,
   StringJoin,
   StringLines,
+  StringFromBytes,
+  StringFromChars,
+  StringContains,
+  StringStartsWith,
+  StringEndsWith,
+  StringReplace,
+  StringParse,
+  StringParseRadix,
 
   // Built-in Show / Hash / FromStr / Testing / Arithmetic intrinsics
   ShowI32,
