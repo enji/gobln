@@ -4,7 +4,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use gobln_ir::{IrModule, lower_program, lower_program_for_tests};
-use gobln_llvm::{EmitMode, OptLevel, emit_native_object};
+use gobln_llvm::{EmitMode, OptLevel, emit_native_object, resolve_runtime_feature_libs};
 use gobln_syntax::{Diagnostic, parse_source};
 use gobln_typeck::check_program;
 
@@ -127,6 +127,7 @@ pub fn build_native_executable(
   out_path: &Path,
 ) -> Result<String, String> {
   let runtime_lib = find_or_build_runtime_lib()?;
+  let feature_libs = resolve_runtime_feature_libs(&ir.required_runtime_features)?;
   let main_obj = unique_tmp_path("main", "o");
   let opt_ll = emit_native_object(ir, mode, opt, &main_obj)?;
 
@@ -163,6 +164,9 @@ pub fn build_native_executable(
   let mut link_cmd = Command::new("clang");
   for o in &temp_objs {
     link_cmd.arg(o);
+  }
+  for flib in &feature_libs {
+    link_cmd.arg(flib);
   }
   link_cmd.arg(&runtime_lib);
   for sp in &ffi.search_paths {

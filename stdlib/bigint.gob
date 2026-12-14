@@ -1,0 +1,249 @@
+//! Arbitrary-precision signed integers (`BigInt`) backed by an optional runtime crate.
+//!
+//! `std.bigint` is opt-in (`use std.bigint.BigInt;` or `use std.bigint.{BigInt, ...};`).
+//! Its runtime archive (`libgobln_rt_bigint.a` on native, or conditional Wasm helpers on
+//! `--target wasi`) is linked/emitted only when `BigInt` operations remain reachable after DCE.
+//!
+//! `BigInt` implements Gobln's closed built-in traits: `Eq`, `Ord`, `Hash`, `Show`, `Numeric`
+//! (`+`, `-`, `*`, `/`, `%`, unary `-`, `sum`, `product`), `Parse`, and `ParseRadix`.
+
+/// Converts a signed 64-bit integer into an arbitrary-precision `BigInt`.
+///
+/// # Examples
+/// ```gobln
+/// use std.bigint.BigInt;
+///
+/// fn main() {
+///   let a = BigInt.from_i64(-42);
+///   assert_eq(to_string(a), "-42");
+/// }
+/// ```
+builtin fn from_i64(n: i64) -> BigInt;
+
+/// Converts an unsigned 64-bit integer into an arbitrary-precision `BigInt`.
+///
+/// # Examples
+/// ```gobln
+/// use std.bigint.BigInt;
+///
+/// fn main() {
+///   let a = BigInt.from_u64(18446744073709551615u64);
+///   assert_eq(to_string(a), "18446744073709551615");
+/// }
+/// ```
+builtin fn from_u64(n: u64) -> BigInt;
+
+/// Narrowing conversion to `i64`, returning `None` if out of `i64` range.
+///
+/// # Examples
+/// ```gobln
+/// use std.bigint.BigInt;
+///
+/// fn main() {
+///   assert_eq(BigInt.from_i64(-99) |> to_i64(), Option.Some(-99));
+///   assert_eq(BigInt.from_u64(18446744073709551615u64) |> to_i64(), Option.None);
+/// }
+/// ```
+builtin fn to_i64(n: BigInt) -> Option[i64];
+
+/// Narrowing conversion to `u64`, returning `None` if negative or `> u64::MAX`.
+///
+/// # Examples
+/// ```gobln
+/// use std.bigint.BigInt;
+///
+/// fn main() {
+///   assert_eq(BigInt.from_u64(42u64) |> to_u64(), Option.Some(42u64));
+///   assert_eq(BigInt.from_i64(-1) |> to_u64(), Option.None);
+/// }
+/// ```
+builtin fn to_u64(n: BigInt) -> Option[u64];
+
+/// Converts `n` to the nearest IEEE 754 `f64` (returning `±Inf` on overflow).
+///
+/// # Examples
+/// ```gobln
+/// use std.bigint.BigInt;
+///
+/// fn main() {
+///   assert_eq(BigInt.from_i64(1024) |> to_f64(), 1024.0);
+/// }
+/// ```
+builtin fn to_f64(n: BigInt) -> f64;
+
+/// Returns the arbitrary-precision sum `a + b`.
+///
+/// # Examples
+/// ```gobln
+/// use std.bigint.BigInt;
+///
+/// fn main() {
+///   let s = BigInt.add(BigInt.from_i64(20), BigInt.from_i64(22));
+///   assert_eq(s, BigInt.from_i64(42));
+/// }
+/// ```
+builtin fn add(a: BigInt, b: BigInt) -> BigInt;
+
+/// Returns the arbitrary-precision difference `a - b`.
+///
+/// # Examples
+/// ```gobln
+/// use std.bigint.BigInt;
+///
+/// fn main() {
+///   let d = BigInt.sub(BigInt.from_i64(10), BigInt.from_i64(42));
+///   assert_eq(d, BigInt.from_i64(-32));
+/// }
+/// ```
+builtin fn sub(a: BigInt, b: BigInt) -> BigInt;
+
+/// Returns the arbitrary-precision product `a * b`.
+///
+/// # Examples
+/// ```gobln
+/// use std.bigint.BigInt;
+///
+/// fn main() {
+///   let p = BigInt.mul(BigInt.from_i64(6), BigInt.from_i64(7));
+///   assert_eq(p, BigInt.from_i64(42));
+/// }
+/// ```
+builtin fn mul(a: BigInt, b: BigInt) -> BigInt;
+
+/// Returns the truncated integer quotient `a / b` (rounded toward zero).
+///
+/// # Traps
+/// Traps at runtime if `b` is zero.
+///
+/// # Examples
+/// ```gobln
+/// use std.bigint.BigInt;
+///
+/// fn main() {
+///   let q = BigInt.div(BigInt.from_i64(-17), BigInt.from_i64(5));
+///   assert_eq(q, BigInt.from_i64(-3));
+/// }
+/// ```
+builtin fn div(a: BigInt, b: BigInt) -> BigInt;
+
+/// Returns the truncated integer remainder `a % b`.
+///
+/// # Traps
+/// Traps at runtime if `b` is zero.
+///
+/// # Examples
+/// ```gobln
+/// use std.bigint.BigInt;
+///
+/// fn main() {
+///   let r = BigInt.rem(BigInt.from_i64(-17), BigInt.from_i64(5));
+///   assert_eq(r, BigInt.from_i64(-2));
+/// }
+/// ```
+builtin fn rem(a: BigInt, b: BigInt) -> BigInt;
+
+/// Returns the arithmetic negation `-a`.
+///
+/// # Examples
+/// ```gobln
+/// use std.bigint.BigInt;
+///
+/// fn main() {
+///   assert_eq(BigInt.from_i64(7) |> neg(), BigInt.from_i64(-7));
+/// }
+/// ```
+builtin fn neg(a: BigInt) -> BigInt;
+
+/// Returns the absolute value `|a|`.
+///
+/// # Examples
+/// ```gobln
+/// use std.bigint.BigInt;
+///
+/// fn main() {
+///   assert_eq(BigInt.from_i64(-99) |> abs(), BigInt.from_i64(99));
+/// }
+/// ```
+builtin fn abs(a: BigInt) -> BigInt;
+
+/// Raises `base` to the unsigned 32-bit exponent `exp` (`0^0 == 1`).
+///
+/// # Examples
+/// ```gobln
+/// use std.bigint.BigInt;
+///
+/// fn main() {
+///   let p = BigInt.from_i64(2) |> pow(10u32);
+///   assert_eq(p, BigInt.from_i64(1024));
+/// }
+/// ```
+builtin fn pow(base: BigInt, exp: u32) -> BigInt;
+
+/// Returns the non-negative greatest common divisor of `a` and `b`.
+///
+/// # Examples
+/// ```gobln
+/// use std.bigint.BigInt;
+///
+/// fn main() {
+///   let g = BigInt.gcd(BigInt.from_i64(-48), BigInt.from_i64(18));
+///   assert_eq(g, BigInt.from_i64(6));
+/// }
+/// ```
+builtin fn gcd(a: BigInt, b: BigInt) -> BigInt;
+
+/// Computes `base^exp mod modulus` in `[0, modulus)` via binary exponentiation.
+///
+/// # Traps
+/// Traps at runtime if `exp < 0` or `modulus <= 0`.
+///
+/// # Examples
+/// ```gobln
+/// use std.bigint.BigInt;
+///
+/// fn main() {
+///   let r = BigInt.from_i64(2) |> mod_pow(BigInt.from_i64(10), BigInt.from_i64(1000));
+///   assert_eq(r, BigInt.from_i64(24));
+/// }
+/// ```
+builtin fn mod_pow(base: BigInt, exp: BigInt, modulus: BigInt) -> BigInt;
+
+/// Returns the minimum number of bits needed to represent `|n|` (`0u64` for zero).
+///
+/// # Examples
+/// ```gobln
+/// use std.bigint.BigInt;
+///
+/// fn main() {
+///   assert_eq(BigInt.from_i64(0) |> bit_len(), 0u64);
+///   assert_eq(BigInt.from_i64(255) |> bit_len(), 8u64);
+/// }
+/// ```
+builtin fn bit_len(n: BigInt) -> u64;
+
+/// Returns the sign of `n`: `-1i32`, `0i32`, or `1i32`.
+///
+/// # Examples
+/// ```gobln
+/// use std.bigint.BigInt;
+///
+/// fn main() {
+///   assert_eq(BigInt.from_i64(-5) |> signum(), -1i32);
+///   assert_eq(BigInt.from_i64(0) |> signum(), 0i32);
+///   assert_eq(BigInt.from_i64(5) |> signum(), 1i32);
+/// }
+/// ```
+builtin fn signum(n: BigInt) -> i32;
+
+/// Returns `true` if `n` is equal to zero.
+///
+/// # Examples
+/// ```gobln
+/// use std.bigint.BigInt;
+///
+/// fn main() {
+///   assert_eq(BigInt.from_i64(0) |> is_zero(), true);
+///   assert_eq(BigInt.from_i64(1) |> is_zero(), false);
+/// }
+/// ```
+builtin fn is_zero(n: BigInt) -> bool;

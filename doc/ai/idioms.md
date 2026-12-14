@@ -432,3 +432,21 @@ fn main() with(Console) {
   Console.println("n={n} hex={hex} port={port} words={words} r={replaced} b={built}");
 }
 ```
+
+## 15. Arbitrary-Precision Integers (`std.bigint`)
+
+Import `use std.bigint.BigInt;` (linked only when reachable post-DCE) to combine arbitrary-precision operators, `Parse`/`ParseRadix`, `Map`/`Set` hashing, `sum`/`product`, and Controlled First-Argument ADL:
+
+```gobln
+use std.bigint.BigInt;
+
+fn main() with(Console, Failed[Error]) {
+  let base = "123456789012345678901234567890" |> parse[BigInt]() |> map_err(to_error) |> or_fail();
+  let modulus = BigInt.from_i64(2) |> pow(128u32) |> add(BigInt.from_i64(51));
+  let r = base |> mod_pow(BigInt.from_i64(65537), modulus);
+  let g = BigInt.gcd(base, modulus);
+  let xs: Vec[BigInt] = [r, g, BigInt.from_u64(18446744073709551615u64)];
+  let total = xs |> sum();
+  Console.println("bits={r |> bit_len()} gcd={g} total={total}");
+}
+```

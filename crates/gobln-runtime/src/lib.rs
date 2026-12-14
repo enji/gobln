@@ -166,16 +166,33 @@ pub extern "C" fn gob_rc_dec(ptr: *mut u8, kind: i32) {
         gob_free(data);
       }
       4 => {
-        let entries = *(ptr.add(32) as *const *mut u8);
+        let entries = *(ptr.add(32) as *const *mut MapEntry);
         let buckets = *(ptr.add(40) as *const *mut u8);
-        gob_free(entries);
+        let used = (*(ptr.add(16) as *const i64)).max(0) as usize;
+        let key_kind = *(ptr.add(56) as *const i64);
+        let k_rc = map_key_rc_kind(key_kind);
+        let v_rc = map_val_rc_kind(key_kind);
+        if (k_rc.is_some() || v_rc.is_some()) && !entries.is_null() {
+          for slot in 0..used {
+            let e = *entries.add(slot);
+            if e.live != 0 {
+              if let Some(rk) = k_rc {
+                gob_rc_dec(e.key as *mut u8, rk);
+              }
+              if let Some(rv) = v_rc {
+                gob_rc_dec(e.val as *mut u8, rv);
+              }
+            }
+          }
+        }
+        gob_free(entries as *mut u8);
         gob_free(buckets);
       }
       5 => {
         let env_ptr = *(ptr.add(16) as *const *mut u8);
         gob_rc_dec(env_ptr, 0);
       }
-      6 => {
+      6 | 8 => {
         let raw = *(ptr.add(16) as *const *mut u8);
         let free_fn_raw = *(ptr.add(24) as *const usize);
         if !raw.is_null() && free_fn_raw != 0 {
@@ -233,6 +250,27 @@ fn alloc_string_from_bytes(bytes: &[u8]) -> *mut u8 {
     (*hdr).data = data;
   }
   hdr as *mut u8
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_str_from_utf8_raw(ptr: *const u8, len: usize) -> *mut u8 {
+  let bytes = if ptr.is_null() || len == 0 {
+    &[][..]
+  } else {
+    unsafe { std::slice::from_raw_parts(ptr, len) }
+  };
+  alloc_string_from_bytes(bytes)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_str_raw_data(s: *const u8, out_len: *mut usize) -> *const u8 {
+  let slice = unsafe { str_slice(s) };
+  unsafe {
+    if !out_len.is_null() {
+      *out_len = slice.len();
+    }
+  }
+  slice.as_ptr()
 }
 
 #[unsafe(no_mangle)]
@@ -1155,8 +1193,25 @@ struct GobMap {
   eq_fn: usize,
 }
 
+#[inline]
+fn map_key_mode(key_kind: i64) -> i64 {
+  key_kind & 0xFF
+}
+
+#[inline]
+fn map_key_rc_kind(key_kind: i64) -> Option<i32> {
+  let tag = (key_kind >> 8) & 0xFF;
+  if tag > 0 { Some((tag - 1) as i32) } else { None }
+}
+
+#[inline]
+fn map_val_rc_kind(key_kind: i64) -> Option<i32> {
+  let tag = (key_kind >> 16) & 0xFF;
+  if tag > 0 { Some((tag - 1) as i32) } else { None }
+}
+
 fn map_hash_key(m: &GobMap, key: i64) -> u64 {
-  match m.key_kind {
+  match map_key_mode(m.key_kind) {
     1 => gob_hash_bytes(key as *const u8),
     2 if m.hash_fn != 0 => unsafe {
       let f: extern "C" fn(i64) -> u64 = std::mem::transmute(m.hash_fn);
@@ -1167,7 +1222,7 @@ fn map_hash_key(m: &GobMap, key: i64) -> u64 {
 }
 
 fn map_keys_eq(m: &GobMap, a: i64, b: i64) -> bool {
-  match m.key_kind {
+  match map_key_mode(m.key_kind) {
     1 => gob_str_eq(a as *const u8, b as *const u8) != 0,
     2 if m.eq_fn != 0 => unsafe {
       let f: extern "C" fn(i64, i64) -> i32 = std::mem::transmute(m.eq_fn);
@@ -1287,11 +1342,20 @@ unsafe fn map_ensure_unique(m: *mut u8) -> *mut GobMap {
     if (*gm).rc == 1 {
       return gm;
     }
-    let nm = gob_map_new((*gm).key_kind, (*gm).hash_fn, (*gm).eq_fn) as *mut GobMap;
+    let key_kind = (*gm).key_kind;
+    let k_rc = map_key_rc_kind(key_kind);
+    let v_rc = map_val_rc_kind(key_kind);
+    let nm = gob_map_new(key_kind, (*gm).hash_fn, (*gm).eq_fn) as *mut GobMap;
     let used = (*gm).used_entries as usize;
     for slot in 0..used {
       let e = *(*gm).entries.add(slot);
       if e.live != 0 {
+        if k_rc.is_some() {
+          gob_rc_inc(e.key as *mut u8);
+        }
+        if v_rc.is_some() {
+          gob_rc_inc(e.val as *mut u8);
+        }
         gob_map_insert(nm as *mut u8, e.key, e.val);
       }
     }
@@ -1304,9 +1368,23 @@ unsafe fn map_ensure_unique(m: *mut u8) -> *mut GobMap {
 pub extern "C" fn gob_map_insert(m: *mut u8, key: i64, val: i64) -> *mut u8 {
   unsafe {
     let gm = map_ensure_unique(m);
+    let key_kind = (*gm).key_kind;
     let existing = gob_map_find_slot(gm as *const u8, key);
     if existing >= 0 {
-      (*(*gm).entries.add(existing as usize)).val = val;
+      let entry = (*gm).entries.add(existing as usize);
+      if let Some(rk) = map_key_rc_kind(key_kind) {
+        // Key already stored in entry; drop the newly passed duplicate owned key.
+        gob_rc_dec(key as *mut u8, rk);
+      }
+      if let Some(rv) = map_val_rc_kind(key_kind) {
+        let old_val = (*entry).val;
+        if old_val != val {
+          gob_rc_dec(old_val as *mut u8, rv);
+        } else {
+          gob_rc_dec(old_val as *mut u8, rv);
+        }
+      }
+      (*entry).val = val;
       return gm as *mut u8;
     }
     let used = (*gm).used_entries as usize;
@@ -1338,6 +1416,7 @@ pub extern "C" fn gob_map_insert(m: *mut u8, key: i64, val: i64) -> *mut u8 {
 pub extern "C" fn gob_map_remove(m: *mut u8, key: i64) -> *mut u8 {
   unsafe {
     let gm = map_ensure_unique(m);
+    let key_kind = (*gm).key_kind;
     let bcap = (*gm).buckets_cap as usize;
     let mask = bcap - 1;
     let mut idx = (map_hash_key(&*gm, key) as usize) & mask;
@@ -1350,6 +1429,12 @@ pub extern "C" fn gob_map_remove(m: *mut u8, key: i64) -> *mut u8 {
         let e = (*gm).entries.add(slot as usize);
         if (*e).live != 0 && map_keys_eq(&*gm, (*e).key, key) {
           (*e).live = 0;
+          if let Some(rk) = map_key_rc_kind(key_kind) {
+            gob_rc_dec((*e).key as *mut u8, rk);
+          }
+          if let Some(rv) = map_val_rc_kind(key_kind) {
+            gob_rc_dec((*e).val as *mut u8, rv);
+          }
           *(*gm).buckets.add(idx) = -2; // tombstone
           (*gm).len -= 1;
           break;
@@ -1365,11 +1450,20 @@ pub extern "C" fn gob_map_remove(m: *mut u8, key: i64) -> *mut u8 {
 pub extern "C" fn gob_map_keys_or_vals(m: *const u8, take_vals: i32, elem_size: i64) -> *mut u8 {
   unsafe {
     let gm = m as *const GobMap;
+    let rc_kind = if take_vals != 0 {
+      map_val_rc_kind((*gm).key_kind)
+    } else {
+      map_key_rc_kind((*gm).key_kind)
+    };
     let mut v = gob_vec_new(elem_size, (*gm).len.max(4));
     for slot in 0..((*gm).used_entries as usize) {
       let e = *(*gm).entries.add(slot);
       if e.live != 0 {
-        v = gob_vec_push64(v, if take_vals != 0 { e.val } else { e.key });
+        let item = if take_vals != 0 { e.val } else { e.key };
+        if rc_kind.is_some() {
+          gob_rc_inc(item as *mut u8);
+        }
+        v = gob_vec_push64(v, item);
       }
     }
     v

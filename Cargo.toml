@@ -8,6 +8,7 @@ members = [
   "crates/gobln-wasm",
   "crates/gobln-llvm",
   "crates/gobln-runtime",
+  "crates/gobln-rt-bigint",
   "crates/gobln-cli",
 ]
 default-members = [".", "crates/gobln-cli"]

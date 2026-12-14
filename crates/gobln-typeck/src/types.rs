@@ -68,6 +68,8 @@ pub enum Ty {
   OutBuf(Box<Ty>),
   /// FBIP reference-counted C handle with destructor (`std.ffi.ManagedPtr`).
   ManagedPtr,
+  /// Arbitrary-precision signed integer (`std.bigint.BigInt`).
+  BigInt,
   Fn {
     params: Vec<Ty>,
     ret: Box<Ty>,
@@ -114,12 +116,21 @@ impl Ty {
   pub fn is_numeric(&self) -> bool {
     matches!(
       self,
-      Self::I32 | Self::I64 | Self::U8 | Self::U16 | Self::U32 | Self::U64 | Self::Usize | Self::F32 | Self::F64
+      Self::I32
+        | Self::I64
+        | Self::U8
+        | Self::U16
+        | Self::U32
+        | Self::U64
+        | Self::Usize
+        | Self::F32
+        | Self::F64
+        | Self::BigInt
     )
   }
 
   pub fn is_signed_numeric(&self) -> bool {
-    matches!(self, Self::I32 | Self::I64 | Self::F32 | Self::F64)
+    matches!(self, Self::I32 | Self::I64 | Self::F32 | Self::F64 | Self::BigInt)
   }
 
   /// Returns the yielded element type for iterable collections and ranges.
@@ -209,6 +220,7 @@ impl Ty {
       Self::RawPtr => "RawPtr".to_string(),
       Self::OutBuf(inner) => format!("OutBuf[{}]", inner.display(structs, enums)),
       Self::ManagedPtr => "ManagedPtr".to_string(),
+      Self::BigInt => "BigInt".to_string(),
       Self::Fn { params, ret, effects } => {
         let ps: Vec<_> = params.iter().map(|t| t.display(structs, enums)).collect();
         let r = ret.display(structs, enums);

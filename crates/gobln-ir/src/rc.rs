@@ -444,7 +444,15 @@ pub(crate) fn inst_def(inst: &IrInst) -> Option<LocalId> {
     | IrInst::FfiManagedRaw { dst, .. }
     | IrInst::FfiPtrIsNull { dst, .. }
     | IrInst::AsyncAllCall { dst, .. }
-    | IrInst::AsyncTimeoutCall { dst, .. } => Some(*dst),
+    | IrInst::AsyncTimeoutCall { dst, .. }
+    | IrInst::BigIntFromI64 { dst, .. }
+    | IrInst::BigIntFromU64 { dst, .. }
+    | IrInst::BigIntToF64 { dst, .. }
+    | IrInst::BigIntUnary { dst, .. }
+    | IrInst::BigIntBinary { dst, .. }
+    | IrInst::BigIntPow { dst, .. }
+    | IrInst::BigIntModPow { dst, .. } => Some(*dst),
+    IrInst::BigIntParseRadix { dst_val, .. } => Some(*dst_val),
     IrInst::Call { dst, .. }
     | IrInst::DictCall { dst, .. }
     | IrInst::EffectCall { dst, .. }
@@ -460,7 +468,9 @@ pub(crate) fn inst_def(inst: &IrInst) -> Option<LocalId> {
     | IrInst::Assert { .. }
     | IrInst::ContractTrap { .. }
     | IrInst::FfiFreeCStr { .. }
-    | IrInst::StringParseFloat { .. } => None,
+    | IrInst::StringParseFloat { .. }
+    | IrInst::BigIntToI64 { .. }
+    | IrInst::BigIntToU64 { .. } => None,
   }
 }
 
@@ -546,6 +556,17 @@ fn inst_borrowed_uses(inst: &IrInst, callee_borrows: &[Vec<bool>]) -> Vec<LocalI
     IrInst::InlineArrayFromVec { vec, .. } => vec![*vec],
     IrInst::StructSetInPlace { base, .. } => vec![*base],
     IrInst::StringLen { s, .. } | IrInst::StringLines { s, .. } | IrInst::StringParseFloat { s, .. } => vec![*s],
+    IrInst::BigIntFromI64 { val, .. } | IrInst::BigIntFromU64 { val, .. } => vec![*val],
+    IrInst::BigIntToI64 { src, .. }
+    | IrInst::BigIntToU64 { src, .. }
+    | IrInst::BigIntToF64 { src, .. }
+    | IrInst::BigIntUnary { src, .. } => vec![*src],
+    IrInst::BigIntBinary { lhs, rhs, .. } => vec![*lhs, *rhs],
+    IrInst::BigIntPow { base, exp, .. } => vec![*base, *exp],
+    IrInst::BigIntModPow {
+      base, exp, modulus, ..
+    } => vec![*base, *exp, *modulus],
+    IrInst::BigIntParseRadix { s, radix, .. } => vec![*s, *radix],
     IrInst::StringByteAt { s, index, .. } => vec![*s, *index],
     IrInst::StringDecodeChar { s, pos, .. } => vec![*s, *pos],
     IrInst::StringConcat { a, b, .. } | IrInst::StringEq { a, b, .. } | IrInst::StringCmp { a, b, .. } => vec![*a, *b],

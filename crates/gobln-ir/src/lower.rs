@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use gobln_syntax::ast::{BinaryOp, UnaryOp};
 use gobln_syntax::{LineIndex, Span};
@@ -8,11 +8,12 @@ use gobln_typeck::{
 };
 
 use crate::borrow::infer_borrows;
-use crate::dce::eliminate_dead_code;
+use crate::dce::{compute_required_runtime_features, eliminate_dead_code};
 use crate::ir::{
-  ArrayLayoutId, BasicBlock, BlockId, DictId, EnumId, EnumLayout, FuncId, HostOp, InlineArrayLayout, IrBinOp, IrBitUnaryOp,
-  IrExternFn, IrFunction, IrInst, IrMathF64BinaryOp, IrMathF64UnaryOp, IrModule, IrTest, IrType, IrUnOp, LocalId, Ownership,
-  RcKind, SourceLoc, SourceLocId, StringId, StructId, StructLayout, Terminator, TraitDict,
+  ArrayLayoutId, BasicBlock, BlockId, DictId, EnumId, EnumLayout, FuncId, HostOp, InlineArrayLayout, IrBigIntBinaryOp,
+  IrBigIntUnaryOp, IrBinOp, IrBitUnaryOp, IrExternFn, IrFunction, IrInst, IrMathF64BinaryOp, IrMathF64UnaryOp, IrModule,
+  IrTest, IrType, IrUnOp, LocalId, Ownership, RcKind, SourceLoc, SourceLocId, StringId, StructId, StructLayout,
+  Terminator, TraitDict,
 };
 use crate::layout::{align_up, build_enum_layout, build_struct_layout};
 use crate::rc::insert_reference_counting;
@@ -264,6 +265,7 @@ impl ModuleLowerer {
       Ty::RawPtr => IrType::RawPtr,
       Ty::OutBuf(_) => IrType::OutBufPtr,
       Ty::ManagedPtr => IrType::ManagedPtr,
+      Ty::BigInt => IrType::BigIntPtr,
       Ty::TypeParam(_) => IrType::I64,
     }
   }
@@ -522,7 +524,7 @@ impl ModuleLowerer {
       })
       .collect();
 
-    IrModule {
+    let mut ir = IrModule {
       module_name: (!self.source_file.is_empty()).then(|| self.source_file.clone()),
       source_locs: self.source_locs.clone(),
       structs: self.structs.clone(),
@@ -534,7 +536,10 @@ impl ModuleLowerer {
       functions,
       entry_func,
       tests,
-    }
+      required_runtime_features: BTreeSet::new(),
+    };
+    ir.required_runtime_features = compute_required_runtime_features(&ir);
+    ir
   }
 
   /// Lazily synthesizes default WASI / host effect handler functions `(env_ptr: i32, args...) -> ret`
@@ -4414,6 +4419,14 @@ impl<'m> FnBuilder<'m> {
         let op_ty = self.module.lower_ty(&operand.ty);
         let src = self.lower_expr(operand).expect("unary operand has non-unit type");
         let dst = self.new_local(ir_ty);
+        if op_ty == IrType::BigIntPtr && matches!(op, UnaryOp::Neg) {
+          self.emit(IrInst::BigIntUnary {
+            dst,
+            op: IrBigIntUnaryOp::Neg,
+            src,
+          });
+          return Some(dst);
+        }
         let ir_op = match op {
           UnaryOp::Neg => IrUnOp::Neg,
           UnaryOp::Not => IrUnOp::Not,
@@ -4481,6 +4494,24 @@ impl<'m> FnBuilder<'m> {
           let l = self.lower_expr(lhs).expect("binary lhs");
           let r = self.lower_expr(rhs).expect("binary rhs");
           let dst = self.new_local(ir_ty);
+          if op_ty == IrType::BigIntPtr {
+            let bi_op = match op {
+              BinaryOp::Add => IrBigIntBinaryOp::Add,
+              BinaryOp::Sub => IrBigIntBinaryOp::Sub,
+              BinaryOp::Mul => IrBigIntBinaryOp::Mul,
+              BinaryOp::Div => IrBigIntBinaryOp::Div,
+              BinaryOp::Rem => IrBigIntBinaryOp::Rem,
+              BinaryOp::Eq => IrBigIntBinaryOp::Eq,
+              _ => unreachable!("unexpected binary op on BigInt: {op:?}"),
+            };
+            self.emit(IrInst::BigIntBinary {
+              dst,
+              op: bi_op,
+              lhs: l,
+              rhs: r,
+            });
+            return Some(dst);
+          }
           let is_u = op_ty.is_unsigned_int();
           let ir_op = match op {
             BinaryOp::Add => IrBinOp::Add,
@@ -5622,13 +5653,16 @@ impl<'m> FnBuilder<'m> {
 
       // ===== Map[K, V] & Set[T] (Fixed-Seed Flat Hash / IndexMap) =====
       IntrinsicOp::MapNew | IntrinsicOp::SetNew => {
-        let key_ty = match res_ty {
-          Ty::Map(k, _) | Ty::Set(k) => Some(k.as_ref()),
-          _ => None,
+        let (key_ty, val_ty) = match res_ty {
+          Ty::Map(k, v) => (Some(k.as_ref()), Some(v.as_ref())),
+          Ty::Set(k) => (Some(k.as_ref()), None),
+          _ => (None, None),
         };
+        let key_ir_ty = key_ty.map(|k| self.module.lower_ty(k)).unwrap_or(IrType::I64);
+        let val_ir_ty = val_ty.map(|v| self.module.lower_ty(v)).unwrap_or(IrType::I64);
         let key_is_str = matches!(key_ty, Some(Ty::String));
         let (hash_fn, eq_fn) = match key_ty {
-          Some(k @ (Ty::Struct(_) | Ty::Enum(_) | Ty::F32 | Ty::F64)) => (
+          Some(k @ (Ty::Struct(_) | Ty::Enum(_) | Ty::F32 | Ty::F64 | Ty::BigInt)) => (
             self.module.find_trait_method_fn("Hash", k, "hash"),
             self.module.find_trait_method_fn("Eq", k, "eq"),
           ),
@@ -5638,6 +5672,8 @@ impl<'m> FnBuilder<'m> {
         self.emit(IrInst::MapNew {
           dst,
           key_is_str,
+          key_ty: key_ir_ty,
+          val_ty: val_ir_ty,
           hash_fn,
           eq_fn,
         });
@@ -5779,7 +5815,9 @@ impl<'m> FnBuilder<'m> {
         };
         let key_is_str = matches!(key_ty, Some(Ty::String));
         let cmp_fn = match key_ty {
-          Some(k @ (Ty::Struct(_) | Ty::Enum(_) | Ty::F32 | Ty::F64)) => self.module.find_trait_method_fn("Ord", k, "cmp"),
+          Some(k @ (Ty::Struct(_) | Ty::Enum(_) | Ty::F32 | Ty::F64 | Ty::BigInt)) => {
+            self.module.find_trait_method_fn("Ord", k, "cmp")
+          }
           _ => None,
         };
         let dst = self.new_local(IrType::SortedMapPtr);
@@ -6168,6 +6206,136 @@ impl<'m> FnBuilder<'m> {
           args: Vec::new(),
           aux_enum_id: None,
           aux_struct_id: None,
+        });
+        Some(dst)
+      }
+      IntrinsicOp::BigIntFromI64 => {
+        let val = self.lower_expr(&args[0]).expect("i64");
+        let dst = self.new_local(IrType::BigIntPtr);
+        self.emit(IrInst::BigIntFromI64 { dst, val });
+        Some(dst)
+      }
+      IntrinsicOp::BigIntFromU64 => {
+        let val = self.lower_expr(&args[0]).expect("u64");
+        let dst = self.new_local(IrType::BigIntPtr);
+        self.emit(IrInst::BigIntFromU64 { dst, val });
+        Some(dst)
+      }
+      IntrinsicOp::BigIntToI64 | IntrinsicOp::BigIntToU64 => {
+        let src = self.lower_expr(&args[0]).expect("BigInt");
+        let is_unsigned = matches!(op, IntrinsicOp::BigIntToU64);
+        let elem_ty = if is_unsigned { IrType::U64 } else { IrType::I64 };
+        let opt_eid = self.module.intern_option_enum(elem_ty);
+        let dst_ok = self.new_local(IrType::Bool);
+        let dst_val = self.new_local(elem_ty);
+        if is_unsigned {
+          self.emit(IrInst::BigIntToU64 { dst_ok, dst_val, src });
+        } else {
+          self.emit(IrInst::BigIntToI64 { dst_ok, dst_val, src });
+        }
+        let res = self.new_local(IrType::EnumPtr(opt_eid));
+        let some_bb = self.new_block();
+        let none_bb = self.new_block();
+        let exit_bb = self.new_block();
+        self.terminate(Terminator::Branch {
+          cond: dst_ok,
+          then_bb: some_bb,
+          else_bb: none_bb,
+        });
+        self.cur_bb = some_bb;
+        self.emit(IrInst::EnumNew {
+          dst: res,
+          enum_id: opt_eid,
+          tag: OPTION_TAG_SOME,
+          payloads: vec![dst_val],
+        });
+        self.terminate(Terminator::Jump { target: exit_bb });
+        self.cur_bb = none_bb;
+        self.emit(IrInst::EnumNew {
+          dst: res,
+          enum_id: opt_eid,
+          tag: OPTION_TAG_NONE,
+          payloads: vec![],
+        });
+        self.terminate(Terminator::Jump { target: exit_bb });
+        self.cur_bb = exit_bb;
+        Some(res)
+      }
+      IntrinsicOp::BigIntToF64 => {
+        let src = self.lower_expr(&args[0]).expect("BigInt");
+        let dst = self.new_local(IrType::F64);
+        self.emit(IrInst::BigIntToF64 { dst, src });
+        Some(dst)
+      }
+      IntrinsicOp::BigIntNeg
+      | IntrinsicOp::BigIntAbs
+      | IntrinsicOp::BigIntBitLen
+      | IntrinsicOp::BigIntSignum
+      | IntrinsicOp::BigIntIsZero
+      | IntrinsicOp::BigIntHash
+      | IntrinsicOp::BigIntToString => {
+        let src = self.lower_expr(&args[0]).expect("BigInt");
+        let (bi_op, dst_ty) = match op {
+          IntrinsicOp::BigIntNeg => (IrBigIntUnaryOp::Neg, IrType::BigIntPtr),
+          IntrinsicOp::BigIntAbs => (IrBigIntUnaryOp::Abs, IrType::BigIntPtr),
+          IntrinsicOp::BigIntBitLen => (IrBigIntUnaryOp::BitLen, IrType::U64),
+          IntrinsicOp::BigIntSignum => (IrBigIntUnaryOp::Signum, IrType::I32),
+          IntrinsicOp::BigIntIsZero => (IrBigIntUnaryOp::IsZero, IrType::Bool),
+          IntrinsicOp::BigIntHash => (IrBigIntUnaryOp::Hash, IrType::U64),
+          IntrinsicOp::BigIntToString => (IrBigIntUnaryOp::ToString, IrType::StringPtr),
+          _ => unreachable!(),
+        };
+        let dst = self.new_local(dst_ty);
+        self.emit(IrInst::BigIntUnary { dst, op: bi_op, src });
+        Some(dst)
+      }
+      IntrinsicOp::BigIntAdd
+      | IntrinsicOp::BigIntSub
+      | IntrinsicOp::BigIntMul
+      | IntrinsicOp::BigIntDiv
+      | IntrinsicOp::BigIntRem
+      | IntrinsicOp::BigIntGcd
+      | IntrinsicOp::BigIntEq
+      | IntrinsicOp::BigIntCmp => {
+        let lhs = self.lower_expr(&args[0]).expect("BigInt lhs");
+        let rhs = self.lower_expr(&args[1]).expect("BigInt rhs");
+        let (bi_op, dst_ty) = match op {
+          IntrinsicOp::BigIntAdd => (IrBigIntBinaryOp::Add, IrType::BigIntPtr),
+          IntrinsicOp::BigIntSub => (IrBigIntBinaryOp::Sub, IrType::BigIntPtr),
+          IntrinsicOp::BigIntMul => (IrBigIntBinaryOp::Mul, IrType::BigIntPtr),
+          IntrinsicOp::BigIntDiv => (IrBigIntBinaryOp::Div, IrType::BigIntPtr),
+          IntrinsicOp::BigIntRem => (IrBigIntBinaryOp::Rem, IrType::BigIntPtr),
+          IntrinsicOp::BigIntGcd => (IrBigIntBinaryOp::Gcd, IrType::BigIntPtr),
+          IntrinsicOp::BigIntEq => (IrBigIntBinaryOp::Eq, IrType::Bool),
+          IntrinsicOp::BigIntCmp => (IrBigIntBinaryOp::Cmp, IrType::I64),
+          _ => unreachable!(),
+        };
+        let dst = self.new_local(dst_ty);
+        self.emit(IrInst::BigIntBinary {
+          dst,
+          op: bi_op,
+          lhs,
+          rhs,
+        });
+        Some(dst)
+      }
+      IntrinsicOp::BigIntPow => {
+        let base = self.lower_expr(&args[0]).expect("BigInt base");
+        let exp = self.lower_expr(&args[1]).expect("u32 exp");
+        let dst = self.new_local(IrType::BigIntPtr);
+        self.emit(IrInst::BigIntPow { dst, base, exp });
+        Some(dst)
+      }
+      IntrinsicOp::BigIntModPow => {
+        let base = self.lower_expr(&args[0]).expect("BigInt base");
+        let exp = self.lower_expr(&args[1]).expect("BigInt exp");
+        let modulus = self.lower_expr(&args[2]).expect("BigInt modulus");
+        let dst = self.new_local(IrType::BigIntPtr);
+        self.emit(IrInst::BigIntModPow {
+          dst,
+          base,
+          exp,
+          modulus,
         });
         Some(dst)
       }
@@ -6980,6 +7148,50 @@ impl<'m> FnBuilder<'m> {
     res_eid: EnumId,
   ) -> LocalId {
     let res = self.new_local(res_ir_ty);
+
+    // 0. Arbitrary-precision `BigInt` via `IrInst::BigIntParseRadix`
+    if target_ty == IrType::BigIntPtr {
+      let rad = radix_opt.unwrap_or_else(|| self.emit_c_u32(10));
+      let dst_err = self.new_local(IrType::I32);
+      let dst_val = self.new_local(IrType::BigIntPtr);
+      self.emit(IrInst::BigIntParseRadix {
+        dst_err,
+        dst_val,
+        s,
+        radix: rad,
+      });
+      let zero = self.emit_c_i32(0);
+      let is_ok = self.emit_bin(IrBinOp::Lt, IrType::I32, dst_err, zero, IrType::Bool);
+      let ok_bb = self.new_block();
+      let err_bb = self.new_block();
+      let exit_bb = self.new_block();
+      self.terminate(Terminator::Branch {
+        cond: is_ok,
+        then_bb: ok_bb,
+        else_bb: err_bb,
+      });
+
+      self.cur_bb = ok_bb;
+      self.emit(IrInst::EnumNew {
+        dst: res,
+        enum_id: res_eid,
+        tag: RESULT_TAG_OK,
+        payloads: vec![dst_val],
+      });
+      self.terminate(Terminator::Jump { target: exit_bb });
+
+      self.cur_bb = err_bb;
+      self.emit(IrInst::EnumNew {
+        dst: res,
+        enum_id: res_eid,
+        tag: RESULT_TAG_ERR,
+        payloads: vec![dst_err],
+      });
+      self.terminate(Terminator::Jump { target: exit_bb });
+
+      self.cur_bb = exit_bb;
+      return res;
+    }
 
     // 1. Floating-point (`f32` / `f64`) via `IrInst::StringParseFloat`
     if matches!(target_ty, IrType::F32 | IrType::F64) {
@@ -8276,7 +8488,7 @@ impl<'m> FnBuilder<'m> {
   fn lower_set_intersection(&mut self, a: LocalId, b: LocalId, elem_gob_ty: &Ty, elem_ty: IrType) -> LocalId {
     let key_is_str = matches!(elem_gob_ty, Ty::String);
     let (hash_fn, eq_fn) = match elem_gob_ty {
-      k @ (Ty::Struct(_) | Ty::Enum(_) | Ty::F32 | Ty::F64) => (
+      k @ (Ty::Struct(_) | Ty::Enum(_) | Ty::F32 | Ty::F64 | Ty::BigInt) => (
         self.module.find_trait_method_fn("Hash", k, "hash"),
         self.module.find_trait_method_fn("Eq", k, "eq"),
       ),
@@ -8286,6 +8498,8 @@ impl<'m> FnBuilder<'m> {
     self.emit(IrInst::MapNew {
       dst: acc,
       key_is_str,
+      key_ty: elem_ty,
+      val_ty: IrType::I64,
       hash_fn,
       eq_fn,
     });
@@ -12462,7 +12676,16 @@ impl<'m> FnBuilder<'m> {
       FusedSink::Sum { elem_ir_ty } => {
         let acc = state.sink_acc.expect("sum acc");
         let el = cur_elem.expect("sum elem");
-        if matches!(*elem_ir_ty, IrType::I32 | IrType::I64) {
+        if *elem_ir_ty == IrType::BigIntPtr {
+          let old_acc = self.new_local(IrType::BigIntPtr);
+          self.emit(IrInst::Copy { dst: old_acc, src: acc });
+          self.emit(IrInst::BigIntBinary {
+            dst: acc,
+            op: IrBigIntBinaryOp::Add,
+            lhs: old_acc,
+            rhs: el,
+          });
+        } else if matches!(*elem_ir_ty, IrType::I32 | IrType::I64) {
           self.emit_checked_signed_add(*elem_ir_ty, acc, acc, el);
         } else {
           self.emit(IrInst::BinOp {
@@ -12478,7 +12701,16 @@ impl<'m> FnBuilder<'m> {
       FusedSink::Product { elem_ir_ty } => {
         let acc = state.sink_acc.expect("product acc");
         let el = cur_elem.expect("product elem");
-        if matches!(*elem_ir_ty, IrType::I32 | IrType::I64) {
+        if *elem_ir_ty == IrType::BigIntPtr {
+          let old_acc = self.new_local(IrType::BigIntPtr);
+          self.emit(IrInst::Copy { dst: old_acc, src: acc });
+          self.emit(IrInst::BigIntBinary {
+            dst: acc,
+            op: IrBigIntBinaryOp::Mul,
+            lhs: old_acc,
+            rhs: el,
+          });
+        } else if matches!(*elem_ir_ty, IrType::I32 | IrType::I64) {
           self.emit_checked_signed_mul(*elem_ir_ty, acc, acc, el);
         } else {
           self.emit(IrInst::BinOp {
@@ -14078,6 +14310,12 @@ impl<'m> FnBuilder<'m> {
             self.emit(IrInst::ConstF64 { dst: a, val: 0.0 });
             a
           }
+          IrType::BigIntPtr => {
+            let z = self.emit_c_i64(0);
+            let a = self.new_local(IrType::BigIntPtr);
+            self.emit(IrInst::BigIntFromI64 { dst: a, val: z });
+            a
+          }
           other => self.emit_int_const(other, 0),
         };
         (Some(acc), Some(acc))
@@ -14092,6 +14330,12 @@ impl<'m> FnBuilder<'m> {
           IrType::F64 => {
             let a = self.new_local(IrType::F64);
             self.emit(IrInst::ConstF64 { dst: a, val: 1.0 });
+            a
+          }
+          IrType::BigIntPtr => {
+            let one = self.emit_c_i64(1);
+            let a = self.new_local(IrType::BigIntPtr);
+            self.emit(IrInst::BigIntFromI64 { dst: a, val: one });
             a
           }
           other => self.emit_int_const(other, 1),

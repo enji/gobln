@@ -80,6 +80,7 @@ pub(crate) struct TypeChecker<'a> {
   pub(crate) math_imported: HashSet<String>,
   /// String `builtin fn` names selectively imported into unqualified lexical scope from `std.string`.
   pub(crate) string_imported: HashSet<String>,
+  pub(crate) bigint_imported: HashSet<String>,
   /// Cached `EnumId` of prelude `enum Ordering { Less, Equal, Greater }`.
   pub(crate) ordering_enum_id: Option<EnumId>,
   /// Type aliases introduced via `use std.collections.Map as Dict;`.
@@ -135,6 +136,7 @@ const RESERVED_TYPES: &[&str] = &[
   "RawPtr",
   "OutBuf",
   "ManagedPtr",
+  "BigInt",
 ];
 
 impl<'a> TypeChecker<'a> {
@@ -172,6 +174,7 @@ impl<'a> TypeChecker<'a> {
       math_loaded: false,
       math_imported: HashSet::new(),
       string_imported: HashSet::new(),
+      bigint_imported: HashSet::new(),
       ordering_enum_id: None,
       type_aliases: HashMap::new(),
       traits: Vec::new(),
@@ -423,6 +426,8 @@ impl<'a> TypeChecker<'a> {
                 }
               } else if mod_path == "std.string" && std_mod.exported_builtins.contains(&sym.as_str()) {
                 self.string_imported.insert(sym.clone());
+              } else if mod_path == "std.bigint" && std_mod.exported_builtins.contains(&sym.as_str()) {
+                self.bigint_imported.insert(sym.clone());
               }
             }
             let sel: HashSet<&str> = items.iter().map(String::as_str).collect();
@@ -507,6 +512,8 @@ impl<'a> TypeChecker<'a> {
                 }
               } else if mod_path == "std.string" && std_mod.exported_builtins.contains(&target.as_str()) {
                 self.string_imported.insert(target.clone());
+              } else if mod_path == "std.bigint" && std_mod.exported_builtins.contains(&target.as_str()) {
+                self.bigint_imported.insert(target.clone());
               }
               if let Some(al) = alias {
                 self.type_aliases.insert(al.clone(), target.clone());
@@ -1641,6 +1648,16 @@ impl<'a> TypeChecker<'a> {
               ));
             }
             Ty::ManagedPtr
+          }
+          "BigInt" => {
+            if !args.is_empty() {
+              self.diagnostics.push(self.diag(
+                E0206_ARITY_MISMATCH,
+                format!("`BigInt` takes 0 type arguments, found {}", args.len()),
+                te.span,
+              ));
+            }
+            Ty::BigInt
           }
           "OutBuf" => self.resolve_unary_generic("OutBuf", args, te.span, |t| Ty::OutBuf(Box::new(t))),
           "Map" => self.resolve_binary_generic("Map", args, te.span, |k, v| Ty::Map(Box::new(k), Box::new(v))),
@@ -6662,9 +6679,9 @@ impl<'a> TypeChecker<'a> {
               .with_expected(format!("type implementing `{trait_name}`"))
               .with_actual(ty_s)
               .with_hint(if is_radix {
-                "`ParseRadix` is implemented only for `i32`, `i64`, `u8`, `u16`, `u32`, `u64`, and `usize`."
+                "`ParseRadix` is implemented only for `i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `usize`, and `BigInt`."
               } else {
-                "`Parse` is implemented only for `i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `usize`, `f32`, `f64`, and `bool`."
+                "`Parse` is implemented only for `i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `usize`, `f32`, `f64`, `bool`, and `BigInt`."
               }),
           );
           return Some(self.err_expr(span));
@@ -6678,6 +6695,142 @@ impl<'a> TypeChecker<'a> {
         Some(TypedExpr {
           kind: TypedExprKind::IntrinsicCall { op, args: call_args },
           ty: Ty::Result(Box::new(target_ty), Box::new(err_ty)),
+          span,
+        })
+      }
+      _ => None,
+    }
+  }
+
+  /// Dispatches `std.bigint` / `BigInt.*` intrinsics (`from_i64`, `from_u64`, `to_i64`, `to_u64`,
+  /// `to_f64`, `add`, `sub`, `mul`, `div`, `rem`, `neg`, `abs`, `pow`, `gcd`, `mod_pow`,
+  /// `bit_len`, `signum`, `is_zero`).
+  #[inline(never)]
+  fn try_check_bigint_intrinsic(&mut self, name: &str, args: &[Expr], span: Span) -> Option<TypedExpr> {
+    let bare = if let Some(rest) = name
+      .strip_prefix("BigInt.")
+      .or_else(|| name.strip_prefix("std.bigint."))
+      .or_else(|| name.strip_prefix("bigint."))
+    {
+      rest
+    } else if !name.contains('.')
+      && (self.bigint_imported.contains(name) || self.current_checking_module.as_deref() == Some("std.bigint"))
+    {
+      name
+    } else {
+      return None;
+    };
+
+    match bare {
+      "from_i64" => {
+        if !self.check_arity(name, args, 1, span) {
+          return Some(self.err_expr(span));
+        }
+        let n = self.check_expr(&args[0], Some(&Ty::I64));
+        self.expect_ty_match(&Ty::I64, &n.ty, n.span, "`BigInt.from_i64` argument");
+        Some(TypedExpr {
+          kind: TypedExprKind::IntrinsicCall {
+            op: IntrinsicOp::BigIntFromI64,
+            args: vec![n],
+          },
+          ty: Ty::BigInt,
+          span,
+        })
+      }
+      "from_u64" => {
+        if !self.check_arity(name, args, 1, span) {
+          return Some(self.err_expr(span));
+        }
+        let n = self.check_expr(&args[0], Some(&Ty::U64));
+        self.expect_ty_match(&Ty::U64, &n.ty, n.span, "`BigInt.from_u64` argument");
+        Some(TypedExpr {
+          kind: TypedExprKind::IntrinsicCall {
+            op: IntrinsicOp::BigIntFromU64,
+            args: vec![n],
+          },
+          ty: Ty::BigInt,
+          span,
+        })
+      }
+      "to_i64" | "to_u64" | "to_f64" | "neg" | "abs" | "bit_len" | "signum" | "is_zero" => {
+        if !self.check_arity(name, args, 1, span) {
+          return Some(self.err_expr(span));
+        }
+        let a = self.check_expr(&args[0], Some(&Ty::BigInt));
+        self.expect_ty_match(&Ty::BigInt, &a.ty, a.span, &format!("`{name}` argument"));
+        let (op, ret_ty) = match bare {
+          "to_i64" => (IntrinsicOp::BigIntToI64, Ty::Option(Box::new(Ty::I64))),
+          "to_u64" => (IntrinsicOp::BigIntToU64, Ty::Option(Box::new(Ty::U64))),
+          "to_f64" => (IntrinsicOp::BigIntToF64, Ty::F64),
+          "neg" => (IntrinsicOp::BigIntNeg, Ty::BigInt),
+          "abs" => (IntrinsicOp::BigIntAbs, Ty::BigInt),
+          "bit_len" => (IntrinsicOp::BigIntBitLen, Ty::U64),
+          "signum" => (IntrinsicOp::BigIntSignum, Ty::I32),
+          "is_zero" => (IntrinsicOp::BigIntIsZero, Ty::Bool),
+          _ => unreachable!(),
+        };
+        Some(TypedExpr {
+          kind: TypedExprKind::IntrinsicCall { op, args: vec![a] },
+          ty: ret_ty,
+          span,
+        })
+      }
+      "add" | "sub" | "mul" | "div" | "rem" | "gcd" => {
+        if !self.check_arity(name, args, 2, span) {
+          return Some(self.err_expr(span));
+        }
+        let a = self.check_expr(&args[0], Some(&Ty::BigInt));
+        let b = self.check_expr(&args[1], Some(&Ty::BigInt));
+        self.expect_ty_match(&Ty::BigInt, &a.ty, a.span, &format!("`{name}` arg 1"));
+        self.expect_ty_match(&Ty::BigInt, &b.ty, b.span, &format!("`{name}` arg 2"));
+        let op = match bare {
+          "add" => IntrinsicOp::BigIntAdd,
+          "sub" => IntrinsicOp::BigIntSub,
+          "mul" => IntrinsicOp::BigIntMul,
+          "div" => IntrinsicOp::BigIntDiv,
+          "rem" => IntrinsicOp::BigIntRem,
+          "gcd" => IntrinsicOp::BigIntGcd,
+          _ => unreachable!(),
+        };
+        Some(TypedExpr {
+          kind: TypedExprKind::IntrinsicCall { op, args: vec![a, b] },
+          ty: Ty::BigInt,
+          span,
+        })
+      }
+      "pow" => {
+        if !self.check_arity(name, args, 2, span) {
+          return Some(self.err_expr(span));
+        }
+        let base = self.check_expr(&args[0], Some(&Ty::BigInt));
+        let exp = self.check_expr(&args[1], Some(&Ty::U32));
+        self.expect_ty_match(&Ty::BigInt, &base.ty, base.span, "`BigInt.pow` base");
+        self.expect_ty_match(&Ty::U32, &exp.ty, exp.span, "`BigInt.pow` exponent");
+        Some(TypedExpr {
+          kind: TypedExprKind::IntrinsicCall {
+            op: IntrinsicOp::BigIntPow,
+            args: vec![base, exp],
+          },
+          ty: Ty::BigInt,
+          span,
+        })
+      }
+      "mod_pow" => {
+        if !self.check_arity(name, args, 3, span) {
+          return Some(self.err_expr(span));
+        }
+        let base = self.check_expr(&args[0], Some(&Ty::BigInt));
+        let exp = self.check_expr(&args[1], Some(&Ty::BigInt));
+        let modulus = self.check_expr(&args[2], Some(&Ty::BigInt));
+        self.expect_ty_match(&Ty::BigInt, &base.ty, base.span, "`BigInt.mod_pow` base");
+        self.expect_ty_match(&Ty::BigInt, &exp.ty, exp.span, "`BigInt.mod_pow` exponent");
+        self.expect_ty_match(&Ty::BigInt, &modulus.ty, modulus.span, "`BigInt.mod_pow` modulus");
+        Some(TypedExpr {
+          kind: TypedExprKind::IntrinsicCall {
+            op: IntrinsicOp::BigIntModPow,
+            args: vec![base, exp, modulus],
+          },
+          ty: Ty::BigInt,
           span,
         })
       }
@@ -6700,6 +6853,9 @@ impl<'a> TypeChecker<'a> {
       return Some(res);
     }
     if let Some(res) = self.try_check_string_intrinsic(name, type_args, args, expected, span) {
+      return Some(res);
+    }
+    if let Some(res) = self.try_check_bigint_intrinsic(name, args, span) {
       return Some(res);
     }
     let err = |this: &mut Self, msg: String| {
@@ -11146,6 +11302,7 @@ fn builtin_defining_module(ty: &Ty) -> Option<&'static str> {
     Ty::Grid(_) => Some("std.grid"),
     Ty::NonEmpty(_) => Some("std.nonempty"),
     Ty::String => Some("std.string"),
+    Ty::BigInt => Some("std.bigint"),
     Ty::Array(_, _) => Some("std.array"),
     Ty::Option(_) | Ty::Result(_, _) => Some("std.error"),
     _ => None,
@@ -11213,6 +11370,26 @@ fn builtin_adl_target(ty: &Ty, fn_name: &str) -> Option<(&'static str, &'static 
     )
     .then_some(("std.string", "String")),
     Ty::Array(_, _) => matches!(fn_name, "get" | "set").then_some(("std.array", "Array")),
+    Ty::BigInt => matches!(
+      fn_name,
+      "to_i64"
+        | "to_u64"
+        | "to_f64"
+        | "add"
+        | "sub"
+        | "mul"
+        | "div"
+        | "rem"
+        | "neg"
+        | "abs"
+        | "pow"
+        | "gcd"
+        | "mod_pow"
+        | "bit_len"
+        | "signum"
+        | "is_zero"
+    )
+    .then_some(("std.bigint", "BigInt")),
     Ty::Option(_) => (fn_name == "ok_or").then_some(("std.error", "Option")),
     Ty::Result(_, _) => matches!(fn_name, "or_fail" | "map_err").then_some(("std.error", "Result")),
     _ => None,

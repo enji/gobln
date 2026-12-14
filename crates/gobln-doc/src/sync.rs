@@ -84,35 +84,14 @@ pub fn check_builtin_sync(stdlib: &Stdlib, registry: &[BuiltinFnSpec], planned: 
   let mut out = Vec::new();
   let planned_set: BTreeSet<&str> = planned.iter().copied().collect();
 
-  // Index stdlib stubs by `(name, param_types)` (allowing overloaded `builtin fn` items in a
-  // single canonical module) and detect exact duplicates or cross-module name splits.
-  let mut stubs_by_name: BTreeMap<&str, Vec<(&BuiltinStub, NormalizedSig)>> = BTreeMap::new();
-  let mut stub_module_by_name: BTreeMap<&str, &BuiltinStub> = BTreeMap::new();
-  let mut stubs_by_sig: BTreeMap<(&str, Vec<String>), &BuiltinStub> = BTreeMap::new();
+  // Index stdlib stubs by `(module, name, param_types)` so distinct modules may declare
+  // domain-specific builtins with the same name (e.g. `std.math.abs(f64)` and
+  // `std.bigint.abs(BigInt)`), while still rejecting duplicate overloads in the same module.
+  let mut stubs_by_mod_name: BTreeMap<(&str, &str), Vec<(&BuiltinStub, NormalizedSig)>> = BTreeMap::new();
+  let mut stubs_by_sig: BTreeMap<(&str, &str, Vec<String>), &BuiltinStub> = BTreeMap::new();
   for stub in &stdlib.stubs {
     let norm = normalize_sig(&stub.sig);
-    if let Some(prev) = stub_module_by_name.get(stub.sig.name.as_str()) {
-      if prev.module != stub.module {
-        out.push(
-          stdlib
-            .diag(
-              E0604_BUILTIN_STUB_MISMATCH,
-              format!(
-                "duplicate `builtin fn {}` stub across modules (`{}` and `{}`)",
-                stub.sig.name, prev.file, stub.file
-              ),
-              &stub.file,
-              stub.sig.span,
-              &format!("module/builtin_fn:{}", stub.sig.name),
-            )
-            .with_hint("Keep each `builtin fn` stub (and its overloads) in a single canonical stdlib module."),
-        );
-      }
-    } else {
-      stub_module_by_name.insert(stub.sig.name.as_str(), stub);
-    }
-
-    if let Some(prev) = stubs_by_sig.insert((stub.sig.name.as_str(), norm.param_types.clone()), stub) {
+    if let Some(prev) = stubs_by_sig.insert((stub.module.as_str(), stub.sig.name.as_str(), norm.param_types.clone()), stub) {
       out.push(
         stdlib
           .diag(
@@ -128,18 +107,21 @@ pub fn check_builtin_sync(stdlib: &Stdlib, registry: &[BuiltinFnSpec], planned: 
           .with_hint("Keep each `builtin fn` overload unique by `(module, name, param_types)`."),
       );
     }
-    stubs_by_name.entry(stub.sig.name.as_str()).or_default().push((stub, norm));
+    stubs_by_mod_name
+      .entry((stub.module.as_str(), stub.sig.name.as_str()))
+      .or_default()
+      .push((stub, norm));
   }
 
-  let mut reg_specs_by_name: BTreeMap<&str, Vec<&BuiltinFnSpec>> = BTreeMap::new();
+  let mut reg_specs_by_mod_name: BTreeMap<(&str, &str), Vec<&BuiltinFnSpec>> = BTreeMap::new();
   for spec in registry {
-    reg_specs_by_name.entry(spec.name).or_default().push(spec);
+    reg_specs_by_mod_name.entry((spec.module, spec.name)).or_default().push(spec);
   }
-  let mut matched_stub_sigs: BTreeSet<(&str, Vec<String>)> = BTreeSet::new();
+  let mut matched_stub_sigs: BTreeSet<(&str, &str, Vec<String>)> = BTreeSet::new();
 
   // Rule 1 & 3: Every registered builtin overload has a stub with an exact matching signature in the expected module.
-  for (name, specs) in &reg_specs_by_name {
-    let stubs = stubs_by_name.get(name);
+  for ((module, name), specs) in &reg_specs_by_mod_name {
+    let stubs = stubs_by_mod_name.get(&(*module, *name));
     for spec in specs {
       let expected_sig = match parse_expected_sig(spec) {
         Ok(sig) => sig,
@@ -185,7 +167,7 @@ pub fn check_builtin_sync(stdlib: &Stdlib, registry: &[BuiltinFnSpec], planned: 
         continue;
       };
 
-      matched_stub_sigs.insert((stub.sig.name.as_str(), act_norm.param_types.clone()));
+      matched_stub_sigs.insert((stub.module.as_str(), stub.sig.name.as_str(), act_norm.param_types.clone()));
 
       if stub.module != spec.module {
         out.push(
@@ -237,7 +219,7 @@ pub fn check_builtin_sync(stdlib: &Stdlib, registry: &[BuiltinFnSpec], planned: 
   // Rule 2: No ghost stubs (every `builtin fn` overload must exist in `gobln-typeck` unless in `planned`).
   for stub in &stdlib.stubs {
     let norm = normalize_sig(&stub.sig);
-    if !matched_stub_sigs.contains(&(stub.sig.name.as_str(), norm.param_types))
+    if !matched_stub_sigs.contains(&(stub.module.as_str(), stub.sig.name.as_str(), norm.param_types))
       && !planned_set.contains(stub.sig.name.as_str())
     {
       out.push(

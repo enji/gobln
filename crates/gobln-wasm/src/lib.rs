@@ -1,3 +1,4 @@
+mod bigint_rt;
 pub mod codegen;
 mod math_rt;
 pub mod runtime;
@@ -55,6 +56,7 @@ mod tests {
       }],
       entry_func: Some(FuncId(0)),
       tests: vec![],
+      required_runtime_features: std::collections::BTreeSet::new(),
     };
     let _ = Ownership::Owned;
     let wasm = emit_wasm(&ir);
@@ -130,6 +132,7 @@ mod tests {
       ],
       entry_func: Some(FuncId(1)),
       tests: vec![],
+      required_runtime_features: std::collections::BTreeSet::new(),
     };
 
     let wasm = emit_wasm(&pure_trap_ir);

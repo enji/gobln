@@ -237,10 +237,15 @@ impl<'a> TypeChecker<'a> {
   /// tables enforce `-0.0 == +0.0` and canonical `NaN` equivalence identically to `==`/`<`.
   pub(crate) fn ensure_float_map_trait_impls(&mut self, key_ty: &Ty, span: Span) {
     let key_ty = self.resolve_ty(key_ty);
-    if !matches!(key_ty, Ty::F32 | Ty::F64) {
+    if !matches!(key_ty, Ty::F32 | Ty::F64 | Ty::BigInt) {
       return;
     }
-    let tag = if key_ty == Ty::F32 { "f32" } else { "f64" };
+    let tag = match key_ty {
+      Ty::F32 => "f32",
+      Ty::F64 => "f64",
+      Ty::BigInt => "BigInt",
+      _ => unreachable!(),
+    };
     if self.find_impl("Eq", &key_ty).is_none() {
       let a = TypedExpr {
         kind: TypedExprKind::Var("a".to_string()),
@@ -408,6 +413,7 @@ impl<'a> TypeChecker<'a> {
         | Ty::Bool
         | Ty::Char
         | Ty::String
+        | Ty::BigInt
         | Ty::Id(_) => true,
         Ty::Option(inner) | Ty::Step(inner) | Ty::Vec(inner) | Ty::Slice(inner) | Ty::Array(inner, _) | Ty::Set(inner) => {
           self.satisfies_trait(inner, "Eq")
@@ -430,6 +436,7 @@ impl<'a> TypeChecker<'a> {
         | Ty::Bool
         | Ty::Char
         | Ty::String
+        | Ty::BigInt
         | Ty::Id(_) => true,
         Ty::Option(inner) => self.satisfies_trait(inner, "Ord"),
         Ty::Tuple(elems) => elems.iter().all(|e| self.satisfies_trait(e, "Ord")),
@@ -449,6 +456,7 @@ impl<'a> TypeChecker<'a> {
         | Ty::Bool
         | Ty::Char
         | Ty::String
+        | Ty::BigInt
         | Ty::Id(_) => true,
         Ty::Option(inner) => self.satisfies_trait(inner, "Hash"),
         Ty::Tuple(elems) => elems.iter().all(|e| self.satisfies_trait(e, "Hash")),
@@ -467,10 +475,11 @@ impl<'a> TypeChecker<'a> {
           | Ty::F32
           | Ty::F64
           | Ty::Bool
+          | Ty::BigInt
       ),
       "ParseRadix" => matches!(
         ty,
-        Ty::I32 | Ty::I64 | Ty::U8 | Ty::U16 | Ty::U32 | Ty::U64 | Ty::Usize
+        Ty::I32 | Ty::I64 | Ty::U8 | Ty::U16 | Ty::U32 | Ty::U64 | Ty::Usize | Ty::BigInt
       ),
       "Show" => match ty {
         Ty::Unit
@@ -485,7 +494,8 @@ impl<'a> TypeChecker<'a> {
         | Ty::F64
         | Ty::Bool
         | Ty::Char
-        | Ty::String => true,
+        | Ty::String
+        | Ty::BigInt => true,
         Ty::Option(inner) | Ty::Step(inner) | Ty::Vec(inner) | Ty::Slice(inner) | Ty::Array(inner, _) => {
           self.satisfies_trait(inner, "Show")
         }
@@ -503,12 +513,12 @@ impl<'a> TypeChecker<'a> {
     }
     let ty_s = self.ty_str(ty);
     let hint = if trait_name == "Numeric" {
-      format!("`Numeric` is implemented only for built-in numeric primitives (`i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `usize`, `f32`, `f64`).")
+      format!("`Numeric` is implemented only for built-in numeric types (`i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `usize`, `f32`, `f64`, `BigInt`).")
     } else if trait_name == "Parse" {
-      "`Parse` is implemented only for `i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `usize`, `f32`, `f64`, and `bool`."
+      "`Parse` is implemented only for `i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `usize`, `f32`, `f64`, `bool`, and `BigInt`."
         .to_string()
     } else if trait_name == "ParseRadix" {
-      "`ParseRadix` is implemented only for `i32`, `i64`, `u8`, `u16`, `u32`, `u64`, and `usize`.".to_string()
+      "`ParseRadix` is implemented only for `i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `usize`, and `BigInt`.".to_string()
     } else {
       format!("Add `derive({trait_name})` to `{ty_s}` (or bound generic parameters with `[T: {trait_name}]`).")
     };
@@ -644,6 +654,7 @@ impl<'a> TypeChecker<'a> {
       Ty::Bool => intrinsic1(IntrinsicOp::ShowBool, expr, Ty::String, span),
       Ty::Char => intrinsic1(IntrinsicOp::ShowChar, expr, Ty::String, span),
       Ty::Unit => intrinsic1(IntrinsicOp::ShowUnit, expr, Ty::String, span),
+      Ty::BigInt => intrinsic1(IntrinsicOp::BigIntToString, expr, Ty::String, span),
       Ty::TypeParam(_) => {
         self.require_trait(&ty, "Show", span, "`Show.show`");
         TypedExpr {
@@ -1000,6 +1011,14 @@ impl<'a> TypeChecker<'a> {
       Ty::String => TypedExpr {
         kind: TypedExprKind::IntrinsicCall {
           op: IntrinsicOp::StringEq,
+          args: vec![lhs, rhs],
+        },
+        ty: Ty::Bool,
+        span,
+      },
+      Ty::BigInt => TypedExpr {
+        kind: TypedExprKind::IntrinsicCall {
+          op: IntrinsicOp::BigIntEq,
           args: vec![lhs, rhs],
         },
         ty: Ty::Bool,
@@ -2039,6 +2058,14 @@ impl<'a> TypeChecker<'a> {
         ty: Ty::I64,
         span,
       },
+      Ty::BigInt => TypedExpr {
+        kind: TypedExprKind::IntrinsicCall {
+          op: IntrinsicOp::BigIntCmp,
+          args: vec![lhs, rhs],
+        },
+        ty: Ty::I64,
+        span,
+      },
       Ty::F32 | Ty::F64 => {
         // Unified total order: -Inf < finite < +Inf < NaN; -0.0 == +0.0; all NaNs are equal.
         let aname = format!("__fcmp_a_{}", span.start);
@@ -2623,6 +2650,7 @@ impl<'a> TypeChecker<'a> {
       Ty::Bool => intrinsic1(IntrinsicOp::HashBool, expr, Ty::U64, span),
       Ty::Char => intrinsic1(IntrinsicOp::HashChar, expr, Ty::U64, span),
       Ty::String => intrinsic1(IntrinsicOp::HashString, expr, Ty::U64, span),
+      Ty::BigInt => intrinsic1(IntrinsicOp::BigIntHash, expr, Ty::U64, span),
       Ty::F32 => {
         let vname = format!("__hf32_{}", span.start);
         let vref = TypedExpr {

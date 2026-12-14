@@ -36,7 +36,8 @@ pub fn native_size(ty: IrType) -> u64 {
     | IrType::EffectDictPtr
     | IrType::RawPtr
     | IrType::OutBufPtr
-    | IrType::ManagedPtr => 8,
+    | IrType::ManagedPtr
+    | IrType::BigIntPtr => 8,
   }
 }
 
@@ -75,7 +76,8 @@ pub fn llvm_ty(ty: IrType) -> &'static str {
     | IrType::EffectDictPtr
     | IrType::RawPtr
     | IrType::OutBufPtr
-    | IrType::ManagedPtr => "ptr",
+    | IrType::ManagedPtr
+    | IrType::BigIntPtr => "ptr",
   }
 }
 

@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -62,6 +63,8 @@ pub enum RcKind {
   ManagedPtr,
   /// Immutable slice view `[rc, backing_vec, data_ptr, len]`; calls `rc_dec(backing_vec, WithDataAt16)` when `rc == 0`.
   Slice,
+  /// Arbitrary-precision `BigInt` handle (`[rc, pad, payload, drop_fn]` on native; `[rc, sign, len, cap, limbs_ptr]` on Wasm).
+  BigInt,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -111,6 +114,8 @@ pub enum IrType {
   OutBufPtr,
   /// FBIP reference-counted C handle (`std.ffi.ManagedPtr`).
   ManagedPtr,
+  /// RC-managed arbitrary-precision signed integer (`std.bigint.BigInt`).
+  BigIntPtr,
 }
 
 impl IrType {
@@ -139,6 +144,7 @@ impl IrType {
       Self::EffectDictPtr => Some(RcKind::EffectDict),
       Self::ManagedPtr => Some(RcKind::ManagedPtr),
       Self::SlicePtr => Some(RcKind::Slice),
+      Self::BigIntPtr => Some(RcKind::BigInt),
       Self::Unit
       | Self::I32
       | Self::I64
@@ -186,7 +192,8 @@ impl IrType {
       | Self::EffectDictPtr
       | Self::RawPtr
       | Self::OutBufPtr
-      | Self::ManagedPtr => 4,
+      | Self::ManagedPtr
+      | Self::BigIntPtr => 4,
     }
   }
 
@@ -300,6 +307,29 @@ pub enum IrMathF64UnaryOp {
 pub enum IrMathF64BinaryOp {
   Hypot,
   Atan2,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IrBigIntUnaryOp {
+  Neg,
+  Abs,
+  BitLen,
+  Signum,
+  IsZero,
+  Hash,
+  ToString,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IrBigIntBinaryOp {
+  Add,
+  Sub,
+  Mul,
+  Div,
+  Rem,
+  Gcd,
+  Eq,
+  Cmp,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -787,6 +817,8 @@ pub enum IrInst {
   MapNew {
     dst: LocalId,
     key_is_str: bool,
+    key_ty: IrType,
+    val_ty: IrType,
     hash_fn: Option<FuncId>,
     eq_fn: Option<FuncId>,
   },
@@ -1136,6 +1168,58 @@ pub enum IrInst {
     inner_ty: IrType,
     opt_enum_id: EnumId,
   },
+
+  // ===== Optional Runtime Feature: Arbitrary-Precision BigInt (`"bigint"`) =====
+  BigIntFromI64 {
+    dst: LocalId,
+    val: LocalId,
+  },
+  BigIntFromU64 {
+    dst: LocalId,
+    val: LocalId,
+  },
+  BigIntToI64 {
+    dst_ok: LocalId,
+    dst_val: LocalId,
+    src: LocalId,
+  },
+  BigIntToU64 {
+    dst_ok: LocalId,
+    dst_val: LocalId,
+    src: LocalId,
+  },
+  BigIntToF64 {
+    dst: LocalId,
+    src: LocalId,
+  },
+  BigIntUnary {
+    dst: LocalId,
+    op: IrBigIntUnaryOp,
+    src: LocalId,
+  },
+  BigIntBinary {
+    dst: LocalId,
+    op: IrBigIntBinaryOp,
+    lhs: LocalId,
+    rhs: LocalId,
+  },
+  BigIntPow {
+    dst: LocalId,
+    base: LocalId,
+    exp: LocalId,
+  },
+  BigIntModPow {
+    dst: LocalId,
+    base: LocalId,
+    exp: LocalId,
+    modulus: LocalId,
+  },
+  BigIntParseRadix {
+    dst_err: LocalId,
+    dst_val: LocalId,
+    s: LocalId,
+    radix: LocalId,
+  },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -1256,11 +1340,18 @@ pub struct IrModule {
   pub functions: Vec<IrFunction>,
   pub entry_func: Option<FuncId>,
   pub tests: Vec<IrTest>,
+  /// Optional runtime features required by reachable IR instructions (e.g. `"bigint"`).
+  /// Populated strictly from post-DCE reachable IR so unused runtime crates are never linked.
+  pub required_runtime_features: BTreeSet<String>,
 }
 
 impl IrModule {
   pub fn dump(&self) -> String {
     let mut out = String::new();
+    if !self.required_runtime_features.is_empty() {
+      let feats: Vec<&str> = self.required_runtime_features.iter().map(String::as_str).collect();
+      let _ = writeln!(out, "; runtime_features: {}", feats.join(", "));
+    }
     for s in &self.structs {
       let _ = writeln!(out, "struct #{} {} (size={}B) {{", s.id.0, s.name, s.total_size);
       for f in &s.fields {

@@ -2,9 +2,9 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
 use gobln_ir::{
-  EnumId, FuncId, HostOp, IrBinOp, IrBitUnaryOp, IrFunction, IrInst, IrMathF64BinaryOp, IrMathF64UnaryOp, IrModule,
-  IrType, IrUnOp, LocalId, OPTION_TAG_NONE, OPTION_TAG_SOME, Ownership, RESULT_TAG_ERR, RESULT_TAG_OK, RcKind,
-  StructId, Terminator,
+  EnumId, FuncId, HostOp, IrBigIntBinaryOp, IrBigIntUnaryOp, IrBinOp, IrBitUnaryOp, IrFunction, IrInst,
+  IrMathF64BinaryOp, IrMathF64UnaryOp, IrModule, IrType, IrUnOp, LocalId, OPTION_TAG_NONE, OPTION_TAG_SOME, Ownership,
+  RESULT_TAG_ERR, RESULT_TAG_OK, RcKind, StructId, Terminator,
 };
 
 use crate::layout::{NATIVE_HDR_SIZE, NativeLayouts, is_ptr_ty, llvm_mem_ty, llvm_ty, native_size};
@@ -353,6 +353,35 @@ declare double @llvm.fabs.f64(double)
 
 "#,
     );
+    if self.ir.required_runtime_features.contains("bigint") {
+      self.out.push_str(
+        r#"declare ptr @gob_bigint_from_i64(i64)
+declare ptr @gob_bigint_from_u64(i64)
+declare i32 @gob_bigint_to_i64(ptr readonly, ptr)
+declare i32 @gob_bigint_to_u64(ptr readonly, ptr)
+declare double @gob_bigint_to_f64(ptr readonly)
+declare ptr @gob_bigint_add(ptr readonly, ptr readonly)
+declare ptr @gob_bigint_sub(ptr readonly, ptr readonly)
+declare ptr @gob_bigint_mul(ptr readonly, ptr readonly)
+declare ptr @gob_bigint_div(ptr readonly, ptr readonly)
+declare ptr @gob_bigint_rem(ptr readonly, ptr readonly)
+declare ptr @gob_bigint_neg(ptr readonly)
+declare ptr @gob_bigint_abs(ptr readonly)
+declare ptr @gob_bigint_pow(ptr readonly, i32)
+declare ptr @gob_bigint_gcd(ptr readonly, ptr readonly)
+declare ptr @gob_bigint_mod_pow(ptr readonly, ptr readonly, ptr readonly)
+declare i64 @gob_bigint_bit_len(ptr readonly)
+declare i32 @gob_bigint_signum(ptr readonly)
+declare i32 @gob_bigint_is_zero(ptr readonly)
+declare i32 @gob_bigint_eq(ptr readonly, ptr readonly)
+declare i64 @gob_bigint_cmp(ptr readonly, ptr readonly)
+declare i64 @gob_bigint_hash(ptr readonly)
+declare ptr @gob_bigint_to_string(ptr readonly)
+declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
+
+"#,
+      );
+    }
   }
 
   fn emit_extern_decls(&mut self) {
@@ -2110,6 +2139,8 @@ declare double @llvm.fabs.f64(double)
       IrInst::MapNew {
         dst,
         key_is_str,
+        key_ty,
+        val_ty,
         hash_fn,
         eq_fn,
       } => {
@@ -2126,10 +2157,21 @@ declare double @llvm.fabs.f64(double)
         } else {
           (0i64, "0".to_string(), "0".to_string())
         };
+        let k_tag = match key_ty {
+          IrType::StringPtr => (3i64 + 1) << 8,
+          IrType::BigIntPtr => (8i64 + 1) << 8,
+          _ => 0,
+        };
+        let v_tag = match val_ty {
+          IrType::StringPtr => (3i64 + 1) << 16,
+          IrType::BigIntPtr => (8i64 + 1) << 16,
+          _ => 0,
+        };
+        let kk_meta = kk | k_tag | v_tag;
         let t = self.tmp();
         let _ = writeln!(
           self.out,
-          "  {t} = call ptr @gob_map_new(i64 {kk}, i64 {hf_i64}, i64 {ef_i64})"
+          "  {t} = call ptr @gob_map_new(i64 {kk_meta}, i64 {hf_i64}, i64 {ef_i64})"
         );
         self.store_local(ir_fn, *dst, &t);
       }
@@ -2932,6 +2974,174 @@ declare double @llvm.fabs.f64(double)
         let _ = writeln!(self.out, "  store i32 {ok}, ptr {oh}");
         let opt_v = self.emit_pop_option(&ov, &oh, *inner_ty, *opt_enum_id);
         self.store_local(ir_fn, *dst, &opt_v);
+      }
+
+      // ===== Optional Runtime Feature: Arbitrary-Precision BigInt (`"bigint"`) =====
+      IrInst::BigIntFromI64 { dst, val } => {
+        let v = self.load_local(ir_fn, *val);
+        let t = self.tmp();
+        let _ = writeln!(self.out, "  {t} = call ptr @gob_bigint_from_i64(i64 {v})");
+        self.store_local(ir_fn, *dst, &t);
+      }
+      IrInst::BigIntFromU64 { dst, val } => {
+        let v = self.load_local(ir_fn, *val);
+        let t = self.tmp();
+        let _ = writeln!(self.out, "  {t} = call ptr @gob_bigint_from_u64(i64 {v})");
+        self.store_local(ir_fn, *dst, &t);
+      }
+      IrInst::BigIntToI64 { dst_ok, dst_val, src } => {
+        let s = self.load_local(ir_fn, *src);
+        let slot = self.tmp();
+        let _ = writeln!(self.out, "  {slot} = alloca i64, align 8");
+        let _ = writeln!(self.out, "  store i64 0, ptr {slot}");
+        let ok32 = self.tmp();
+        let _ = writeln!(self.out, "  {ok32} = call i32 @gob_bigint_to_i64(ptr {s}, ptr {slot})");
+        let ok = self.tmp();
+        let _ = writeln!(self.out, "  {ok} = icmp ne i32 {ok32}, 0");
+        let v = self.tmp();
+        let _ = writeln!(self.out, "  {v} = load i64, ptr {slot}");
+        self.store_local(ir_fn, *dst_ok, &ok);
+        self.store_local(ir_fn, *dst_val, &v);
+      }
+      IrInst::BigIntToU64 { dst_ok, dst_val, src } => {
+        let s = self.load_local(ir_fn, *src);
+        let slot = self.tmp();
+        let _ = writeln!(self.out, "  {slot} = alloca i64, align 8");
+        let _ = writeln!(self.out, "  store i64 0, ptr {slot}");
+        let ok32 = self.tmp();
+        let _ = writeln!(self.out, "  {ok32} = call i32 @gob_bigint_to_u64(ptr {s}, ptr {slot})");
+        let ok = self.tmp();
+        let _ = writeln!(self.out, "  {ok} = icmp ne i32 {ok32}, 0");
+        let v = self.tmp();
+        let _ = writeln!(self.out, "  {v} = load i64, ptr {slot}");
+        self.store_local(ir_fn, *dst_ok, &ok);
+        self.store_local(ir_fn, *dst_val, &v);
+      }
+      IrInst::BigIntToF64 { dst, src } => {
+        let s = self.load_local(ir_fn, *src);
+        let t = self.tmp();
+        let _ = writeln!(self.out, "  {t} = call double @gob_bigint_to_f64(ptr {s})");
+        self.store_local(ir_fn, *dst, &t);
+      }
+      IrInst::BigIntUnary { dst, op, src } => {
+        let s = self.load_local(ir_fn, *src);
+        match op {
+          IrBigIntUnaryOp::Neg => {
+            let t = self.tmp();
+            let _ = writeln!(self.out, "  {t} = call ptr @gob_bigint_neg(ptr {s})");
+            self.store_local(ir_fn, *dst, &t);
+          }
+          IrBigIntUnaryOp::Abs => {
+            let t = self.tmp();
+            let _ = writeln!(self.out, "  {t} = call ptr @gob_bigint_abs(ptr {s})");
+            self.store_local(ir_fn, *dst, &t);
+          }
+          IrBigIntUnaryOp::BitLen => {
+            let t = self.tmp();
+            let _ = writeln!(self.out, "  {t} = call i64 @gob_bigint_bit_len(ptr {s})");
+            self.store_local(ir_fn, *dst, &t);
+          }
+          IrBigIntUnaryOp::Signum => {
+            let t = self.tmp();
+            let _ = writeln!(self.out, "  {t} = call i32 @gob_bigint_signum(ptr {s})");
+            self.store_local(ir_fn, *dst, &t);
+          }
+          IrBigIntUnaryOp::IsZero => {
+            let r = self.tmp();
+            let b = self.tmp();
+            let _ = writeln!(self.out, "  {r} = call i32 @gob_bigint_is_zero(ptr {s})");
+            let _ = writeln!(self.out, "  {b} = icmp ne i32 {r}, 0");
+            self.store_local(ir_fn, *dst, &b);
+          }
+          IrBigIntUnaryOp::Hash => {
+            let t = self.tmp();
+            let _ = writeln!(self.out, "  {t} = call i64 @gob_bigint_hash(ptr {s})");
+            self.store_local(ir_fn, *dst, &t);
+          }
+          IrBigIntUnaryOp::ToString => {
+            let t = self.tmp();
+            let _ = writeln!(self.out, "  {t} = call ptr @gob_bigint_to_string(ptr {s})");
+            self.store_local(ir_fn, *dst, &t);
+          }
+        }
+      }
+      IrInst::BigIntBinary { dst, op, lhs, rhs } => {
+        let a = self.load_local(ir_fn, *lhs);
+        let b = self.load_local(ir_fn, *rhs);
+        match op {
+          IrBigIntBinaryOp::Add
+          | IrBigIntBinaryOp::Sub
+          | IrBigIntBinaryOp::Mul
+          | IrBigIntBinaryOp::Div
+          | IrBigIntBinaryOp::Rem
+          | IrBigIntBinaryOp::Gcd => {
+            let sym = match op {
+              IrBigIntBinaryOp::Add => "@gob_bigint_add",
+              IrBigIntBinaryOp::Sub => "@gob_bigint_sub",
+              IrBigIntBinaryOp::Mul => "@gob_bigint_mul",
+              IrBigIntBinaryOp::Div => "@gob_bigint_div",
+              IrBigIntBinaryOp::Rem => "@gob_bigint_rem",
+              IrBigIntBinaryOp::Gcd => "@gob_bigint_gcd",
+              _ => unreachable!(),
+            };
+            let t = self.tmp();
+            let _ = writeln!(self.out, "  {t} = call ptr {sym}(ptr {a}, ptr {b})");
+            self.store_local(ir_fn, *dst, &t);
+          }
+          IrBigIntBinaryOp::Eq => {
+            let r = self.tmp();
+            let eq = self.tmp();
+            let _ = writeln!(self.out, "  {r} = call i32 @gob_bigint_eq(ptr {a}, ptr {b})");
+            let _ = writeln!(self.out, "  {eq} = icmp ne i32 {r}, 0");
+            self.store_local(ir_fn, *dst, &eq);
+          }
+          IrBigIntBinaryOp::Cmp => {
+            let t = self.tmp();
+            let _ = writeln!(self.out, "  {t} = call i64 @gob_bigint_cmp(ptr {a}, ptr {b})");
+            self.store_local(ir_fn, *dst, &t);
+          }
+        }
+      }
+      IrInst::BigIntPow { dst, base, exp } => {
+        let b = self.load_local(ir_fn, *base);
+        let e = self.load_local(ir_fn, *exp);
+        let t = self.tmp();
+        let _ = writeln!(self.out, "  {t} = call ptr @gob_bigint_pow(ptr {b}, i32 {e})");
+        self.store_local(ir_fn, *dst, &t);
+      }
+      IrInst::BigIntModPow {
+        dst,
+        base,
+        exp,
+        modulus,
+      } => {
+        let b = self.load_local(ir_fn, *base);
+        let e = self.load_local(ir_fn, *exp);
+        let m = self.load_local(ir_fn, *modulus);
+        let t = self.tmp();
+        let _ = writeln!(self.out, "  {t} = call ptr @gob_bigint_mod_pow(ptr {b}, ptr {e}, ptr {m})");
+        self.store_local(ir_fn, *dst, &t);
+      }
+      IrInst::BigIntParseRadix {
+        dst_err,
+        dst_val,
+        s,
+        radix,
+      } => {
+        let sv = self.load_local(ir_fn, *s);
+        let rv = self.load_local(ir_fn, *radix);
+        let slot = self.tmp();
+        let _ = writeln!(self.out, "  {slot} = alloca ptr, align 8");
+        let _ = writeln!(self.out, "  store ptr null, ptr {slot}");
+        let err = self.tmp();
+        let _ = writeln!(
+          self.out,
+          "  {err} = call i32 @gob_bigint_parse_radix(ptr {sv}, i32 {rv}, ptr {slot})"
+        );
+        let val = self.tmp();
+        let _ = writeln!(self.out, "  {val} = load ptr, ptr {slot}");
+        self.store_local(ir_fn, *dst_err, &err);
+        self.store_local(ir_fn, *dst_val, &val);
       }
     }
   }
@@ -3804,6 +4014,7 @@ fn rc_kind_code(kind: RcKind) -> i32 {
     RcKind::EffectDict => 5,
     RcKind::ManagedPtr => 6,
     RcKind::Slice => 7,
+    RcKind::BigInt => 8,
   }
 }
 
@@ -3828,6 +4039,7 @@ fn native_vec_elem_meta(elem_ty: IrType) -> i64 {
   let base = native_size(elem_ty).max(4) as i64;
   match elem_ty {
     IrType::StringPtr => base | ((3i64 + 1) << 32),
+    IrType::BigIntPtr => base | ((8i64 + 1) << 32),
     _ => base,
   }
 }

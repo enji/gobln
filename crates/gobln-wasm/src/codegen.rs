@@ -2,14 +2,20 @@ use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
 
 use gobln_ir::{
-  EnumId, FuncId, HostOp, IrBinOp, IrBitUnaryOp, IrFunction, IrInst, IrMathF64BinaryOp, IrMathF64UnaryOp, IrModule,
-  IrType, IrUnOp, LocalId, OPTION_TAG_NONE, OPTION_TAG_SOME, RESULT_TAG_ERR, RESULT_TAG_OK, RcKind, SourceLocId,
-  StructId, Terminator,
+  EnumId, FuncId, HostOp, IrBigIntBinaryOp, IrBigIntUnaryOp, IrBinOp, IrBitUnaryOp, IrFunction, IrInst,
+  IrMathF64BinaryOp, IrMathF64UnaryOp, IrModule, IrType, IrUnOp, LocalId, OPTION_TAG_NONE, OPTION_TAG_SOME,
+  RESULT_TAG_ERR, RESULT_TAG_OK, RcKind, SourceLocId, StructId, Terminator,
 };
 use wasm_encoder::{
   BlockType, CodeSection, ConstExpr, DataSection, ElementSection, Elements, EntityType, ExportKind, ExportSection, Function,
   FunctionSection, GlobalSection, GlobalType, ImportSection, Instruction, MemArg, MemorySection, MemoryType, Module, NameMap,
   NameSection, RefType, TableSection, TableType, TypeSection, ValType,
+};
+
+use crate::bigint_rt::{
+  BI_ABS, BI_ADD, BI_BIT_LEN, BI_CMP, BI_DIV, BI_EQ, BI_FROM_I64, BI_FROM_U64, BI_GCD, BI_HASH, BI_IS_ZERO, BI_MOD_POW,
+  BI_MUL, BI_NEG, BI_PARSE_RADIX, BI_POW, BI_REM, BI_SIGNUM, BI_SUB, BI_TO_F64, BI_TO_I64, BI_TO_STRING, BI_TO_U64,
+  BIGINT_RT_COUNT, BIGINT_RT_NAMES, emit_bigint_bodies, emit_bigint_func_decls, emit_bigint_types,
 };
 
 use crate::runtime::{
@@ -92,6 +98,7 @@ struct WasmEmitter<'a> {
   trap_fn_idx: Option<u32>,
   wasi_args_fn_idx: Option<u32>,
   wasi_env_fn_idx: Option<u32>,
+  bigint_fn_base: Option<u32>,
   trap_scratch_off: u32,
   trap_msgs: HashMap<String, (u32, u32)>,
   static_data: Vec<u8>,
@@ -102,6 +109,10 @@ struct WasmEmitter<'a> {
 impl<'a> WasmEmitter<'a> {
   fn rt(&self, id: u32) -> u32 {
     self.extra_imports + id
+  }
+
+  fn bi(&self, id: u32) -> u32 {
+    self.bigint_fn_base.expect("bigint runtime emitted when feature required") + id
   }
 
   fn user_fn(&self, fid: FuncId) -> u32 {
@@ -805,6 +816,13 @@ impl<'a> WasmEmitter<'a> {
     } else {
       None
     };
+    let bigint_fn_base = if ir.required_runtime_features.contains("bigint") {
+      let base = next_extra_fn;
+      next_extra_fn += BIGINT_RT_COUNT;
+      Some(base)
+    } else {
+      None
+    };
     let _ = next_extra_fn;
 
     let raw_end = STATIC_DATA_BASE + static_data.len() as u32;
@@ -835,6 +853,7 @@ impl<'a> WasmEmitter<'a> {
       trap_fn_idx,
       wasi_args_fn_idx,
       wasi_env_fn_idx,
+      bigint_fn_base,
       trap_scratch_off,
       trap_msgs,
       static_data,
@@ -940,6 +959,11 @@ impl<'a> WasmEmitter<'a> {
     } else {
       None
     };
+    let bigint_ty_base = if self.bigint_fn_base.is_some() {
+      Some(emit_bigint_types(&mut types, &mut next_ty_idx))
+    } else {
+      None
+    };
     let _ = next_ty_idx;
     module.section(&types);
 
@@ -1005,9 +1029,13 @@ impl<'a> WasmEmitter<'a> {
     if let Some(ety) = wasi_env_type_idx {
       funcs.function(ety);
     }
+    if let Some(bty) = bigint_ty_base {
+      emit_bigint_func_decls(&mut funcs, bty);
+    }
     let extra_helper_count = u32::from(self.uses_trap)
       + u32::from(self.wasi_args_fn_idx.is_some())
-      + u32::from(self.wasi_env_fn_idx.is_some());
+      + u32::from(self.wasi_env_fn_idx.is_some())
+      + if self.bigint_fn_base.is_some() { BIGINT_RT_COUNT } else { 0 };
     let start_fn_idx = self.ir.entry_func.map(|_| {
       funcs.function(TYPE_START);
       thunk_func_base + self.thunk_funcs.len() as u32 + extra_helper_count
@@ -1096,6 +1124,9 @@ impl<'a> WasmEmitter<'a> {
     if self.wasi_env_fn_idx.is_some() {
       codes.function(&self.emit_wasi_env_fn());
     }
+    if let Some(bi_base) = self.bigint_fn_base {
+      emit_bigint_bodies(&mut codes, self.extra_imports, bi_base);
+    }
     if let Some(entry_id) = self.ir.entry_func {
       let entry_ret = self.ir.functions[entry_id.0 as usize].ret_type;
       codes.function(&emit_start_fn(self.user_fn(entry_id), entry_ret));
@@ -1179,6 +1210,13 @@ impl<'a> WasmEmitter<'a> {
       debug_assert_eq!(fn_idx, eidx);
       func_names.append(fn_idx, "__gob_wasi_env");
       fn_idx += 1;
+    }
+    if let Some(bi_base) = self.bigint_fn_base {
+      debug_assert_eq!(fn_idx, bi_base);
+      for &bname in BIGINT_RT_NAMES {
+        func_names.append(fn_idx, bname);
+        fn_idx += 1;
+      }
     }
     if let Some(sidx) = start_fn_idx {
       debug_assert_eq!(fn_idx, sidx);
@@ -3704,6 +3742,7 @@ impl<'a> WasmEmitter<'a> {
         key_is_str,
         hash_fn,
         eq_fn,
+        ..
       } => {
         let Some(d) = get(*dst) else {
           return;
@@ -4623,6 +4662,140 @@ impl<'a> WasmEmitter<'a> {
         f.instruction(&Instruction::I32Eqz);
         f.instruction(&Instruction::LocalSet(d));
       }
+
+      // ===== Optional Runtime Feature: Arbitrary-Precision BigInt (`"bigint"`) =====
+      IrInst::BigIntFromI64 { dst, val } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        f.instruction(&Instruction::LocalGet(get(*val).expect("i64")));
+        f.instruction(&Instruction::Call(self.bi(BI_FROM_I64)));
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::BigIntFromU64 { dst, val } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        f.instruction(&Instruction::LocalGet(get(*val).expect("u64")));
+        f.instruction(&Instruction::Call(self.bi(BI_FROM_U64)));
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::BigIntToI64 { dst_ok, dst_val, src } => {
+        let ok_l = get(*dst_ok).expect("dst_ok");
+        let val_l = get(*dst_val).expect("dst_val");
+        f.instruction(&Instruction::I32Const(8));
+        f.instruction(&Instruction::Call(self.rt(RT_STACK_ALLOC)));
+        f.instruction(&Instruction::LocalSet(scratch.s0));
+        f.instruction(&Instruction::LocalGet(get(*src).expect("src")));
+        f.instruction(&Instruction::LocalGet(scratch.s0));
+        f.instruction(&Instruction::Call(self.bi(BI_TO_I64)));
+        f.instruction(&Instruction::LocalSet(ok_l));
+        f.instruction(&Instruction::LocalGet(scratch.s0));
+        f.instruction(&Instruction::I64Load(ma(0, 3)));
+        f.instruction(&Instruction::LocalSet(val_l));
+      }
+      IrInst::BigIntToU64 { dst_ok, dst_val, src } => {
+        let ok_l = get(*dst_ok).expect("dst_ok");
+        let val_l = get(*dst_val).expect("dst_val");
+        f.instruction(&Instruction::I32Const(8));
+        f.instruction(&Instruction::Call(self.rt(RT_STACK_ALLOC)));
+        f.instruction(&Instruction::LocalSet(scratch.s0));
+        f.instruction(&Instruction::LocalGet(get(*src).expect("src")));
+        f.instruction(&Instruction::LocalGet(scratch.s0));
+        f.instruction(&Instruction::Call(self.bi(BI_TO_U64)));
+        f.instruction(&Instruction::LocalSet(ok_l));
+        f.instruction(&Instruction::LocalGet(scratch.s0));
+        f.instruction(&Instruction::I64Load(ma(0, 3)));
+        f.instruction(&Instruction::LocalSet(val_l));
+      }
+      IrInst::BigIntToF64 { dst, src } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        f.instruction(&Instruction::LocalGet(get(*src).expect("src")));
+        f.instruction(&Instruction::Call(self.bi(BI_TO_F64)));
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::BigIntUnary { dst, op, src } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        let helper = match op {
+          IrBigIntUnaryOp::Neg => BI_NEG,
+          IrBigIntUnaryOp::Abs => BI_ABS,
+          IrBigIntUnaryOp::BitLen => BI_BIT_LEN,
+          IrBigIntUnaryOp::Signum => BI_SIGNUM,
+          IrBigIntUnaryOp::IsZero => BI_IS_ZERO,
+          IrBigIntUnaryOp::Hash => BI_HASH,
+          IrBigIntUnaryOp::ToString => BI_TO_STRING,
+        };
+        f.instruction(&Instruction::LocalGet(get(*src).expect("src")));
+        f.instruction(&Instruction::Call(self.bi(helper)));
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::BigIntBinary { dst, op, lhs, rhs } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        let helper = match op {
+          IrBigIntBinaryOp::Add => BI_ADD,
+          IrBigIntBinaryOp::Sub => BI_SUB,
+          IrBigIntBinaryOp::Mul => BI_MUL,
+          IrBigIntBinaryOp::Div => BI_DIV,
+          IrBigIntBinaryOp::Rem => BI_REM,
+          IrBigIntBinaryOp::Gcd => BI_GCD,
+          IrBigIntBinaryOp::Eq => BI_EQ,
+          IrBigIntBinaryOp::Cmp => BI_CMP,
+        };
+        f.instruction(&Instruction::LocalGet(get(*lhs).expect("lhs")));
+        f.instruction(&Instruction::LocalGet(get(*rhs).expect("rhs")));
+        f.instruction(&Instruction::Call(self.bi(helper)));
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::BigIntPow { dst, base, exp } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        f.instruction(&Instruction::LocalGet(get(*base).expect("base")));
+        f.instruction(&Instruction::LocalGet(get(*exp).expect("exp")));
+        f.instruction(&Instruction::Call(self.bi(BI_POW)));
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::BigIntModPow {
+        dst,
+        base,
+        exp,
+        modulus,
+      } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        f.instruction(&Instruction::LocalGet(get(*base).expect("base")));
+        f.instruction(&Instruction::LocalGet(get(*exp).expect("exp")));
+        f.instruction(&Instruction::LocalGet(get(*modulus).expect("modulus")));
+        f.instruction(&Instruction::Call(self.bi(BI_MOD_POW)));
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::BigIntParseRadix {
+        dst_err,
+        dst_val,
+        s,
+        radix,
+      } => {
+        let err_l = get(*dst_err).expect("dst_err");
+        let val_l = get(*dst_val).expect("dst_val");
+        f.instruction(&Instruction::I32Const(8));
+        f.instruction(&Instruction::Call(self.rt(RT_STACK_ALLOC)));
+        f.instruction(&Instruction::LocalSet(scratch.s0));
+        f.instruction(&Instruction::LocalGet(get(*s).expect("s")));
+        f.instruction(&Instruction::LocalGet(get(*radix).expect("radix")));
+        f.instruction(&Instruction::LocalGet(scratch.s0));
+        f.instruction(&Instruction::Call(self.bi(BI_PARSE_RADIX)));
+        f.instruction(&Instruction::LocalSet(err_l));
+        f.instruction(&Instruction::LocalGet(scratch.s0));
+        f.instruction(&Instruction::I32Load(ma(0, 2)));
+        f.instruction(&Instruction::LocalSet(val_l));
+      }
     }
   }
 
@@ -5159,7 +5332,7 @@ fn can_reclaim_shadow_stack(ret_ty: IrType) -> bool {
 fn rc_kind_to_i32(kind: RcKind) -> i32 {
   match kind {
     RcKind::Simple | RcKind::ManagedPtr => 0,
-    RcKind::WithDataAt16 => 1,
+    RcKind::WithDataAt16 | RcKind::BigInt => 1,
     RcKind::WithDataAt20 => 2,
     RcKind::WithDataAt12 => 3,
     RcKind::Map => 4,
@@ -5213,7 +5386,8 @@ fn ir_to_wasm_ty(ty: IrType) -> Option<ValType> {
     | IrType::EffectDictPtr
     | IrType::RawPtr
     | IrType::OutBufPtr
-    | IrType::ManagedPtr => Some(ValType::I32),
+    | IrType::ManagedPtr
+    | IrType::BigIntPtr => Some(ValType::I32),
     IrType::F32 => Some(ValType::F32),
     IrType::F64 => Some(ValType::F64),
   }
@@ -5346,7 +5520,8 @@ fn emit_store(f: &mut Function, ty: IrType, offset: u32) {
     | IrType::EffectDictPtr
     | IrType::RawPtr
     | IrType::OutBufPtr
-    | IrType::ManagedPtr => {
+    | IrType::ManagedPtr
+    | IrType::BigIntPtr => {
       f.instruction(&Instruction::I32Store(mem_arg(offset, 2)));
     }
   }
@@ -5386,7 +5561,8 @@ fn emit_load(f: &mut Function, ty: IrType, offset: u32) {
     | IrType::EffectDictPtr
     | IrType::RawPtr
     | IrType::OutBufPtr
-    | IrType::ManagedPtr => {
+    | IrType::ManagedPtr
+    | IrType::BigIntPtr => {
       f.instruction(&Instruction::I32Load(mem_arg(offset, 2)));
     }
   }

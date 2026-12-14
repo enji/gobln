@@ -23,9 +23,9 @@ Gobln has a closed set of first-order built-in traits (no user `trait` or `impl`
 - `Ord` — total ordering (`<`, `<=`, `>`, `>=`, `Ord.cmp`, `Ord.max`, `Ord.min`, requires `Eq`); derivable via `derive(Ord)`.
 - `Hash` — deterministic hashing for `Map[K, V]` / `Set[T]` keys (`Hash.hash`, requires `Eq`); derivable via `derive(Hash)`.
 - `Show` — string formatting via `to_string(x)` and string interpolation `"{x}"`; derivable via `derive(Show)`.
-- `Numeric` — built-in numeric primitives only (`i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `usize`, `f32`, `f64`).
-- `Parse` — strict string parsing via `String.parse[T](s)` (`i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `usize`, `f32`, `f64`, `bool`).
-- `ParseRadix` — radix string parsing (`2..=36`) via `String.parse_radix[T](s, radix)` (`i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `usize`).
+- `Numeric` — built-in numeric types (`i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `usize`, `f32`, `f64`, `BigInt`).
+- `Parse` — strict string parsing via `String.parse[T](s)` (`i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `usize`, `f32`, `f64`, `bool`, `BigInt`).
+- `ParseRadix` — radix string parsing (`2..=36`) via `String.parse_radix[T](s, radix)` (`i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `usize`, `BigInt`).
 - Derive-only markers (not generic bounds): `derive(Discriminant)` on `enum`, `derive(CRepr)` on `type` records.
 
 ## `std.array`
@@ -40,6 +40,36 @@ Direct-style structured concurrency effect and runtime hooks (no `.await`).
 
 - `effect Async` *(prelude)* — Structured concurrency effect for cooperative multitasking.
   - `Async.yield_now()` — Yields execution back to the async scheduler.
+
+## `std.bigint`
+
+Arbitrary-precision signed integers (`BigInt`) backed by an optional runtime crate.
+
+`std.bigint` is opt-in (`use std.bigint.BigInt;` or `use std.bigint.{BigInt, ...};`).
+Its runtime archive (`libgobln_rt_bigint.a` on native, or conditional Wasm helpers on
+`--target wasi`) is linked/emitted only when `BigInt` operations remain reachable after DCE.
+
+`BigInt` implements Gobln's closed built-in traits: `Eq`, `Ord`, `Hash`, `Show`, `Numeric`
+(`+`, `-`, `*`, `/`, `%`, unary `-`, `sum`, `product`), `Parse`, and `ParseRadix`.
+
+- `fn from_i64(n: i64) -> BigInt` — Converts a signed 64-bit integer into an arbitrary-precision `BigInt`.
+- `fn from_u64(n: u64) -> BigInt` — Converts an unsigned 64-bit integer into an arbitrary-precision `BigInt`.
+- `fn to_i64(n: BigInt) -> Option[i64]` — Narrowing conversion to `i64`, returning `None` if out of `i64` range.
+- `fn to_u64(n: BigInt) -> Option[u64]` — Narrowing conversion to `u64`, returning `None` if negative or `> u64::MAX`.
+- `fn to_f64(n: BigInt) -> f64` — Converts `n` to the nearest IEEE 754 `f64` (returning `±Inf` on overflow).
+- `fn add(a: BigInt, b: BigInt) -> BigInt` — Returns the arbitrary-precision sum `a + b`.
+- `fn sub(a: BigInt, b: BigInt) -> BigInt` — Returns the arbitrary-precision difference `a - b`.
+- `fn mul(a: BigInt, b: BigInt) -> BigInt` — Returns the arbitrary-precision product `a * b`.
+- `fn div(a: BigInt, b: BigInt) -> BigInt` — Returns the truncated integer quotient `a / b` (rounded toward zero).
+- `fn rem(a: BigInt, b: BigInt) -> BigInt` — Returns the truncated integer remainder `a % b`.
+- `fn neg(a: BigInt) -> BigInt` — Returns the arithmetic negation `-a`.
+- `fn abs(a: BigInt) -> BigInt` — Returns the absolute value `|a|`.
+- `fn pow(base: BigInt, exp: u32) -> BigInt` — Raises `base` to the unsigned 32-bit exponent `exp` (`0^0 == 1`).
+- `fn gcd(a: BigInt, b: BigInt) -> BigInt` — Returns the non-negative greatest common divisor of `a` and `b`.
+- `fn mod_pow(base: BigInt, exp: BigInt, modulus: BigInt) -> BigInt` — Computes `base^exp mod modulus` in `[0, modulus)` via binary exponentiation.
+- `fn bit_len(n: BigInt) -> u64` — Returns the minimum number of bits needed to represent `|n|` (`0u64` for zero).
+- `fn signum(n: BigInt) -> i32` — Returns the sign of `n`: `-1i32`, `0i32`, or `1i32`.
+- `fn is_zero(n: BigInt) -> bool` — Returns `true` if `n` is equal to zero.
 
 ## `std.collections`
 

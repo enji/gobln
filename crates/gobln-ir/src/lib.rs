@@ -6,11 +6,12 @@ pub mod lower;
 pub mod rc;
 
 pub use borrow::infer_borrows;
-pub use dce::eliminate_dead_code;
+pub use dce::{compute_required_runtime_features, eliminate_dead_code};
 pub use ir::{
-  ArrayLayoutId, BasicBlock, BlockId, DictId, EnumId, EnumLayout, FieldLayout, FuncId, HostOp, InlineArrayLayout, IrBinOp,
-  IrBitUnaryOp, IrExternFn, IrFunction, IrInst, IrMathF64BinaryOp, IrMathF64UnaryOp, IrModule, IrTest, IrType, IrUnOp,
-  LocalId, Ownership, RcKind, SourceLoc, SourceLocId, StringId, StructId, StructLayout, Terminator, TraitDict, VariantLayout,
+  ArrayLayoutId, BasicBlock, BlockId, DictId, EnumId, EnumLayout, FieldLayout, FuncId, HostOp, InlineArrayLayout,
+  IrBigIntBinaryOp, IrBigIntUnaryOp, IrBinOp, IrBitUnaryOp, IrExternFn, IrFunction, IrInst, IrMathF64BinaryOp,
+  IrMathF64UnaryOp, IrModule, IrTest, IrType, IrUnOp, LocalId, Ownership, RcKind, SourceLoc, SourceLocId, StringId,
+  StructId, StructLayout, Terminator, TraitDict, VariantLayout,
 };
 pub use lower::{
   OPTION_TAG_NONE, OPTION_TAG_SOME, RESULT_TAG_ERR, RESULT_TAG_OK, STEP_TAG_CONTINUE, STEP_TAG_STOP, lower_program,

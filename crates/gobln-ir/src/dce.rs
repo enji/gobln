@@ -1,0 +1,231 @@
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+
+use crate::ir::{DictId, FuncId, IrInst, IrModule, IrType, RcKind};
+
+/// Computes the deterministic set of optional runtime crate features required by all functions
+/// currently present in `module` (called post-DCE so dead code never pulls optional runtimes).
+pub fn compute_required_runtime_features(module: &IrModule) -> BTreeSet<String> {
+  let mut features = BTreeSet::new();
+  for func in &module.functions {
+    if func.ret_type == IrType::BigIntPtr || func.locals.contains(&IrType::BigIntPtr) {
+      features.insert("bigint".to_string());
+    }
+    for bb in &func.blocks {
+      for inst in &bb.insts {
+        match inst {
+          IrInst::BigIntFromI64 { .. }
+          | IrInst::BigIntFromU64 { .. }
+          | IrInst::BigIntToI64 { .. }
+          | IrInst::BigIntToU64 { .. }
+          | IrInst::BigIntToF64 { .. }
+          | IrInst::BigIntUnary { .. }
+          | IrInst::BigIntBinary { .. }
+          | IrInst::BigIntPow { .. }
+          | IrInst::BigIntModPow { .. }
+          | IrInst::BigIntParseRadix { .. }
+          | IrInst::RcDec { kind: RcKind::BigInt, .. } => {
+            features.insert("bigint".to_string());
+          }
+          _ => {}
+        }
+      }
+    }
+  }
+  features
+}
+
+/// Reachability Dead Code Elimination (DCE) on Typed IR.
+/// - When `keep_tests == false` (`gob build` / `gob run`): traces strictly from `entry_func` (`main`),
+///   eliminating all `test "..." { ... }` blocks, test-only helpers, unused stdlib functions, and unused trait dicts.
+/// - When `keep_tests == true` (`gob test`): traces from all `test` roots (and `entry_func` if present).
+pub fn eliminate_dead_code(module: &mut IrModule, keep_tests: bool) {
+  let mut reachable: HashSet<FuncId> = HashSet::new();
+  let mut reachable_dicts: HashSet<DictId> = HashSet::new();
+  let mut queue: VecDeque<FuncId> = VecDeque::new();
+
+  if keep_tests {
+    for t in &module.tests {
+      if reachable.insert(t.func) {
+        queue.push_back(t.func);
+      }
+    }
+    if let Some(entry) = module.entry_func
+      && reachable.insert(entry)
+    {
+      queue.push_back(entry);
+    }
+  } else {
+    module.tests.clear();
+    let Some(entry) = module.entry_func else {
+      return;
+    };
+    reachable.insert(entry);
+    queue.push_back(entry);
+  }
+
+  while let Some(fid) = queue.pop_front() {
+    let Some(func) = module.functions.get(fid.0 as usize) else {
+      continue;
+    };
+    for bb in &func.blocks {
+      for inst in &bb.insts {
+        match inst {
+          IrInst::Call { func: callee, .. } => {
+            if reachable.insert(*callee) {
+              queue.push_back(*callee);
+            }
+          }
+          IrInst::DictNew { dict_id, .. } => {
+            if reachable_dicts.insert(*dict_id)
+              && let Some(dict) = module.dicts.get(dict_id.0 as usize)
+            {
+              for &m in &dict.methods {
+                if reachable.insert(m) {
+                  queue.push_back(m);
+                }
+              }
+            }
+          }
+          IrInst::MapNew { hash_fn, eq_fn, .. } => {
+            if let Some(hf) = hash_fn
+              && reachable.insert(*hf)
+            {
+              queue.push_back(*hf);
+            }
+            if let Some(ef) = eq_fn
+              && reachable.insert(*ef)
+            {
+              queue.push_back(*ef);
+            }
+          }
+          IrInst::SortedMapNew { cmp_fn, .. } => {
+            if let Some(cf) = cmp_fn
+              && reachable.insert(*cf)
+            {
+              queue.push_back(*cf);
+            }
+          }
+          IrInst::EffectDictNew { op_funcs, .. } => {
+            for &of in op_funcs {
+              if reachable.insert(of) {
+                queue.push_back(of);
+              }
+            }
+          }
+          IrInst::AsyncAllCall { fn_a, fn_b, .. } | IrInst::AsyncRaceCall { fn_a, fn_b, .. } => {
+            if reachable.insert(*fn_a) {
+              queue.push_back(*fn_a);
+            }
+            if reachable.insert(*fn_b) {
+              queue.push_back(*fn_b);
+            }
+          }
+          IrInst::AsyncTimeoutCall { body_fn, .. } | IrInst::AsyncOffloadCall { body_fn, .. } => {
+            if reachable.insert(*body_fn) {
+              queue.push_back(*body_fn);
+            }
+          }
+          _ => {}
+        }
+      }
+    }
+  }
+
+  let mut id_remap: HashMap<FuncId, FuncId> = HashMap::new();
+  let mut kept = Vec::with_capacity(reachable.len());
+  for mut func in std::mem::take(&mut module.functions) {
+    if reachable.contains(&func.id) {
+      let new_id = FuncId(kept.len() as u32);
+      id_remap.insert(func.id, new_id);
+      func.id = new_id;
+      kept.push(func);
+    }
+  }
+
+  let mut dict_remap: HashMap<DictId, DictId> = HashMap::new();
+  let mut kept_dicts = Vec::with_capacity(reachable_dicts.len());
+  for mut dict in std::mem::take(&mut module.dicts) {
+    if reachable_dicts.contains(&dict.id) {
+      let new_did = DictId(kept_dicts.len() as u32);
+      dict_remap.insert(dict.id, new_did);
+      dict.id = new_did;
+      for m in &mut dict.methods {
+        if let Some(&mapped) = id_remap.get(m) {
+          *m = mapped;
+        }
+      }
+      kept_dicts.push(dict);
+    }
+  }
+
+  for func in &mut kept {
+    for bb in &mut func.blocks {
+      for inst in &mut bb.insts {
+        match inst {
+          IrInst::Call { func: callee, .. } => {
+            if let Some(&mapped) = id_remap.get(callee) {
+              *callee = mapped;
+            }
+          }
+          IrInst::DictNew { dict_id, .. } => {
+            if let Some(&mapped) = dict_remap.get(dict_id) {
+              *dict_id = mapped;
+            }
+          }
+          IrInst::MapNew { hash_fn, eq_fn, .. } => {
+            if let Some(hf) = hash_fn
+              && let Some(&mapped) = id_remap.get(hf)
+            {
+              *hf = mapped;
+            }
+            if let Some(ef) = eq_fn
+              && let Some(&mapped) = id_remap.get(ef)
+            {
+              *ef = mapped;
+            }
+          }
+          IrInst::SortedMapNew { cmp_fn, .. } => {
+            if let Some(cf) = cmp_fn
+              && let Some(&mapped) = id_remap.get(cf)
+            {
+              *cf = mapped;
+            }
+          }
+          IrInst::EffectDictNew { op_funcs, .. } => {
+            for of in op_funcs {
+              if let Some(&mapped) = id_remap.get(of) {
+                *of = mapped;
+              }
+            }
+          }
+          IrInst::AsyncAllCall { fn_a, fn_b, .. } | IrInst::AsyncRaceCall { fn_a, fn_b, .. } => {
+            if let Some(&mapped) = id_remap.get(fn_a) {
+              *fn_a = mapped;
+            }
+            if let Some(&mapped) = id_remap.get(fn_b) {
+              *fn_b = mapped;
+            }
+          }
+          IrInst::AsyncTimeoutCall { body_fn, .. } | IrInst::AsyncOffloadCall { body_fn, .. } => {
+            if let Some(&mapped) = id_remap.get(body_fn) {
+              *body_fn = mapped;
+            }
+          }
+          _ => {}
+        }
+      }
+    }
+  }
+
+  if let Some(entry) = module.entry_func {
+    module.entry_func = id_remap.get(&entry).copied();
+  }
+  for t in &mut module.tests {
+    if let Some(&mapped) = id_remap.get(&t.func) {
+      t.func = mapped;
+    }
+  }
+  module.dicts = kept_dicts;
+  module.functions = kept;
+  module.required_runtime_features = compute_required_runtime_features(module);
+}

@@ -140,6 +140,25 @@ pub const BUILTIN_FNS: &[BuiltinFnSpec] = &[
   spec("std.math", "cos", "cos(x: f64) -> f64"),
   spec("std.math", "tan", "tan(x: f64) -> f64"),
   spec("std.math", "atan2", "atan2(y: f64, x: f64) -> f64"),
+  // Opt-in arbitrary-precision integer primitives (`std.bigint`, not in Prelude; runtime feature `"bigint"`).
+  spec("std.bigint", "from_i64", "from_i64(n: i64) -> BigInt"),
+  spec("std.bigint", "from_u64", "from_u64(n: u64) -> BigInt"),
+  spec("std.bigint", "to_i64", "to_i64(n: BigInt) -> Option[i64]"),
+  spec("std.bigint", "to_u64", "to_u64(n: BigInt) -> Option[u64]"),
+  spec("std.bigint", "to_f64", "to_f64(n: BigInt) -> f64"),
+  spec("std.bigint", "add", "add(a: BigInt, b: BigInt) -> BigInt"),
+  spec("std.bigint", "sub", "sub(a: BigInt, b: BigInt) -> BigInt"),
+  spec("std.bigint", "mul", "mul(a: BigInt, b: BigInt) -> BigInt"),
+  spec("std.bigint", "div", "div(a: BigInt, b: BigInt) -> BigInt"),
+  spec("std.bigint", "rem", "rem(a: BigInt, b: BigInt) -> BigInt"),
+  spec("std.bigint", "neg", "neg(a: BigInt) -> BigInt"),
+  spec("std.bigint", "abs", "abs(a: BigInt) -> BigInt"),
+  spec("std.bigint", "pow", "pow(base: BigInt, exp: u32) -> BigInt"),
+  spec("std.bigint", "gcd", "gcd(a: BigInt, b: BigInt) -> BigInt"),
+  spec("std.bigint", "mod_pow", "mod_pow(base: BigInt, exp: BigInt, modulus: BigInt) -> BigInt"),
+  spec("std.bigint", "bit_len", "bit_len(n: BigInt) -> u64"),
+  spec("std.bigint", "signum", "signum(n: BigInt) -> i32"),
+  spec("std.bigint", "is_zero", "is_zero(n: BigInt) -> bool"),
   // Test assertions.
   spec("std.testing", "assert", "assert(cond: bool)"),
   spec("std.testing", "assert_eq", "assert_eq[T: Eq + Show](actual: T, expected: T)"),
@@ -198,7 +217,12 @@ pub fn prelude_symbols() -> Vec<PreludeSymbol> {
   all.extend(
     BUILTIN_FNS
       .iter()
-      .filter(|b| b.module != "std.html" && b.module != "std.math" && !(b.module == "std.string" && b.name != "to_string"))
+      .filter(|b| {
+        b.module != "std.html"
+          && b.module != "std.math"
+          && b.module != "std.bigint"
+          && !(b.module == "std.string" && b.name != "to_string")
+      })
       .map(|b| prelude(b.module, b.name, PreludeKind::Fn)),
   );
   all.sort_by(|a, b| (a.module, a.name).cmp(&(b.module, b.name)));
@@ -262,6 +286,8 @@ mod tests {
         )
       } else if b.module == "std.math" {
         format!("use std.math.{};\nfn probe() {{\n  let _x = {}();\n}}\n", b.name, b.name)
+      } else if b.module == "std.bigint" {
+        format!("use std.bigint.{{BigInt, {}}};\nfn probe() {{\n  let _x = {}();\n}}\n", b.name, b.name)
       } else if b.module == "std.string" && b.name != "to_string" {
         format!("use std.string.{};\nfn probe() {{\n  let _x = {}();\n}}\n", b.name, b.name)
       } else {
