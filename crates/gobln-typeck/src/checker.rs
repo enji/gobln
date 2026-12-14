@@ -74,6 +74,10 @@ pub(crate) struct TypeChecker<'a> {
   pub(crate) imported_enum_variants: HashMap<String, (String, String)>,
   /// HTML DSL element builder functions imported from `std.html` (`div`, `h2`, `text`, ...).
   pub(crate) html_imported: HashSet<String>,
+  /// Whether `std.math` has been loaded (enabling `Math.<builtin>` / `math.<builtin>` / `std.math.<builtin>`).
+  pub(crate) math_loaded: bool,
+  /// Math `builtin fn` names selectively imported into unqualified lexical scope from `std.math`.
+  pub(crate) math_imported: HashSet<String>,
   /// Cached `EnumId` of prelude `enum Ordering { Less, Equal, Greater }`.
   pub(crate) ordering_enum_id: Option<EnumId>,
   /// Type aliases introduced via `use std.collections.Map as Dict;`.
@@ -163,6 +167,8 @@ impl<'a> TypeChecker<'a> {
       current_checking_module: None,
       imported_enum_variants: HashMap::new(),
       html_imported: HashSet::new(),
+      math_loaded: false,
+      math_imported: HashSet::new(),
       ordering_enum_id: None,
       type_aliases: HashMap::new(),
       traits: Vec::new(),
@@ -407,6 +413,11 @@ impl<'a> TypeChecker<'a> {
                 ) {
                   self.imported_enum_variants.insert(sym.clone(), ("Attr".to_string(), sym.clone()));
                 }
+              } else if mod_path == "std.math" {
+                self.math_loaded = true;
+                if std_mod.exported_builtins.contains(&sym.as_str()) {
+                  self.math_imported.insert(sym.clone());
+                }
               }
             }
             let sel: HashSet<&str> = items.iter().map(String::as_str).collect();
@@ -429,7 +440,10 @@ impl<'a> TypeChecker<'a> {
                       let selected = sel.contains(f.name.as_str());
                       local_module_fns.push((std_mod.path.to_string(), f, selected));
                     }
-                    Item::Const(c) => {
+                    Item::Const(mut c) => {
+                      if !c.name.starts_with('_') {
+                        c.is_pub = true;
+                      }
                       let selected = sel.contains(c.name.as_str());
                       imported_consts.push((std_mod.path.to_string(), c, selected));
                     }
@@ -481,6 +495,11 @@ impl<'a> TypeChecker<'a> {
                 ) {
                   self.imported_enum_variants.insert(target.clone(), ("Attr".to_string(), target.clone()));
                 }
+              } else if mod_path == "std.math" {
+                self.math_loaded = true;
+                if std_mod.exported_builtins.contains(&target.as_str()) {
+                  self.math_imported.insert(target.clone());
+                }
               }
               if let Some(al) = alias {
                 self.type_aliases.insert(al.clone(), target.clone());
@@ -504,7 +523,10 @@ impl<'a> TypeChecker<'a> {
                         let selected = f.name == *target;
                         local_module_fns.push((std_mod.path.to_string(), f, selected));
                       }
-                      Item::Const(c) => {
+                      Item::Const(mut c) => {
+                        if !c.name.starts_with('_') {
+                          c.is_pub = true;
+                        }
                         let selected = c.name == *target;
                         imported_consts.push((std_mod.path.to_string(), c, selected));
                       }
@@ -541,6 +563,8 @@ impl<'a> TypeChecker<'a> {
                 for v in ["Id", "Class", "Style", "Href", "Disabled", "Data", "OnClick", "OnInput"] {
                   self.imported_enum_variants.insert(v.to_string(), ("Attr".to_string(), v.to_string()));
                 }
+              } else if mod_path == "std.math" {
+                self.math_loaded = true;
               }
               if loaded_std_modules.insert(std_mod.path)
                 && let Ok(parsed) = parse_stdlib_source(std_mod.file_name, std_mod.source)
@@ -561,7 +585,10 @@ impl<'a> TypeChecker<'a> {
                       }
                       local_module_fns.push((std_mod.path.to_string(), f, false));
                     }
-                    Item::Const(c) => {
+                    Item::Const(mut c) => {
+                      if !c.name.starts_with('_') {
+                        c.is_pub = true;
+                      }
                       imported_consts.push((std_mod.path.to_string(), c, false));
                     }
                     other => std_items.push(other),
@@ -6038,78 +6065,80 @@ impl<'a> TypeChecker<'a> {
 
   #[inline(never)]
   fn try_check_math_intrinsic(&mut self, name: &str, args: &[Expr], span: Span) -> Option<TypedExpr> {
-    if !name.starts_with("Math.__") {
-      return None;
-    }
-    match name {
-      "Math.__mul_mod_u64" => {
-        if !self.check_arity(name, args, 3, span) {
-          return Some(self.err_expr(span));
-        }
-        let a = self.check_expr(&args[0], Some(&Ty::U64));
-        let b = self.check_expr(&args[1], Some(&Ty::U64));
-        let m = self.check_expr(&args[2], Some(&Ty::U64));
-        self.expect_ty_match(&Ty::U64, &a.ty, a.span, "`Math.__mul_mod_u64` a");
-        self.expect_ty_match(&Ty::U64, &b.ty, b.span, "`Math.__mul_mod_u64` b");
-        self.expect_ty_match(&Ty::U64, &m.ty, m.span, "`Math.__mul_mod_u64` modulus");
-        Some(TypedExpr {
-          kind: TypedExprKind::IntrinsicCall {
-            op: IntrinsicOp::MathMulModU64,
-            args: vec![a, b, m],
-          },
-          ty: Ty::U64,
-          span,
-        })
+    let bare = if let Some(rest) = name
+      .strip_prefix("Math.")
+      .or_else(|| name.strip_prefix("math."))
+      .or_else(|| name.strip_prefix("std.math."))
+    {
+      if !self.math_loaded && self.current_checking_module.as_deref() != Some("std.math") {
+        return None;
       }
-      "Math.__popcount_u32" | "Math.__popcount_u64" | "Math.__popcount_usize"
-      | "Math.__leading_zeros_u32" | "Math.__leading_zeros_u64" | "Math.__leading_zeros_usize"
-      | "Math.__trailing_zeros_u32" | "Math.__trailing_zeros_u64" | "Math.__trailing_zeros_usize" => {
+      rest
+    } else if !name.contains('.')
+      && (self.math_imported.contains(name) || self.current_checking_module.as_deref() == Some("std.math"))
+    {
+      name
+    } else {
+      return None;
+    };
+
+    match bare {
+      "popcount" | "leading_zeros" | "trailing_zeros" => {
         if !self.check_arity(name, args, 1, span) {
           return Some(self.err_expr(span));
         }
-        let exp_ty = if name.ends_with("_u32") {
-          Ty::U32
-        } else if name.ends_with("_u64") {
-          Ty::U64
-        } else {
-          Ty::Usize
+        let op = match bare {
+          "popcount" => IntrinsicOp::BitPopcount,
+          "leading_zeros" => IntrinsicOp::BitLeadingZeros,
+          _ => IntrinsicOp::BitTrailingZeros,
         };
-        let op = if name.contains("popcount") {
-          IntrinsicOp::BitPopcount
-        } else if name.contains("leading_zeros") {
-          IntrinsicOp::BitLeadingZeros
-        } else {
-          IntrinsicOp::BitTrailingZeros
-        };
-        let x = self.check_expr(&args[0], Some(&exp_ty));
-        self.expect_ty_match(&exp_ty, &x.ty, x.span, name);
-        Some(TypedExpr {
-          kind: TypedExprKind::IntrinsicCall { op, args: vec![x] },
-          ty: Ty::U32,
-          span,
-        })
+        let x = self.check_expr(&args[0], None);
+        let arg_ty = self.resolve_ty(&x.ty);
+        match arg_ty {
+          Ty::U32 | Ty::U64 | Ty::Usize => Some(TypedExpr {
+            kind: TypedExprKind::IntrinsicCall { op, args: vec![x] },
+            ty: Ty::U32,
+            span,
+          }),
+          Ty::Error => Some(self.err_expr(span)),
+          other => {
+            self.diagnostics.push(
+              self
+                .diag(
+                  E0202_TYPE_MISMATCH,
+                  format!(
+                    "`{name}` expects `u32`, `u64`, or `usize`, found `{}`",
+                    self.ty_str(&other)
+                  ),
+                  x.span,
+                )
+                .with_expected("u32 | u64 | usize")
+                .with_actual(self.ty_str(&other)),
+            );
+            Some(self.err_expr(span))
+          }
+        }
       }
-      "Math.__sqrt" | "Math.__cbrt" | "Math.__floor" | "Math.__ceil" | "Math.__round" | "Math.__abs"
-      | "Math.__ln" | "Math.__log2" | "Math.__log10" | "Math.__exp" | "Math.__sin" | "Math.__cos"
-      | "Math.__tan" => {
+      "sqrt" | "cbrt" | "floor" | "ceil" | "round" | "abs" | "ln" | "log2" | "log10" | "exp" | "sin" | "cos"
+      | "tan" => {
         if !self.check_arity(name, args, 1, span) {
           return Some(self.err_expr(span));
         }
         let x = self.check_expr(&args[0], Some(&Ty::F64));
         self.expect_ty_match(&Ty::F64, &x.ty, x.span, name);
-        let op = match name {
-          "Math.__sqrt" => IntrinsicOp::MathSqrt,
-          "Math.__cbrt" => IntrinsicOp::MathCbrt,
-          "Math.__floor" => IntrinsicOp::MathFloor,
-          "Math.__ceil" => IntrinsicOp::MathCeil,
-          "Math.__round" => IntrinsicOp::MathRound,
-          "Math.__abs" => IntrinsicOp::MathAbs,
-          "Math.__ln" => IntrinsicOp::MathLn,
-          "Math.__log2" => IntrinsicOp::MathLog2,
-          "Math.__log10" => IntrinsicOp::MathLog10,
-          "Math.__exp" => IntrinsicOp::MathExp,
-          "Math.__sin" => IntrinsicOp::MathSin,
-          "Math.__cos" => IntrinsicOp::MathCos,
+        let op = match bare {
+          "sqrt" => IntrinsicOp::MathSqrt,
+          "cbrt" => IntrinsicOp::MathCbrt,
+          "floor" => IntrinsicOp::MathFloor,
+          "ceil" => IntrinsicOp::MathCeil,
+          "round" => IntrinsicOp::MathRound,
+          "abs" => IntrinsicOp::MathAbs,
+          "ln" => IntrinsicOp::MathLn,
+          "log2" => IntrinsicOp::MathLog2,
+          "log10" => IntrinsicOp::MathLog10,
+          "exp" => IntrinsicOp::MathExp,
+          "sin" => IntrinsicOp::MathSin,
+          "cos" => IntrinsicOp::MathCos,
           _ => IntrinsicOp::MathTan,
         };
         Some(TypedExpr {
@@ -6118,7 +6147,7 @@ impl<'a> TypeChecker<'a> {
           span,
         })
       }
-      "Math.__hypot" | "Math.__atan2" => {
+      "hypot" | "atan2" => {
         if !self.check_arity(name, args, 2, span) {
           return Some(self.err_expr(span));
         }
@@ -6126,7 +6155,7 @@ impl<'a> TypeChecker<'a> {
         let b = self.check_expr(&args[1], Some(&Ty::F64));
         self.expect_ty_match(&Ty::F64, &a.ty, a.span, name);
         self.expect_ty_match(&Ty::F64, &b.ty, b.span, name);
-        let op = if name == "Math.__hypot" {
+        let op = if bare == "hypot" {
           IntrinsicOp::MathHypot
         } else {
           IntrinsicOp::MathAtan2

@@ -1,18 +1,18 @@
 //! Direct-style I/O effects backed by WASI Preview 1 and native runtime bindings.
 
 /// Standard I/O error returned by `Fs` operations.
-pub type IoError = (message: String) derive(Eq, Show);
+type IoError = (message: String) derive(Eq, Show);
 
 /// Directory entry returned by `Fs.read_dir`.
-pub type DirEntry = (path: String, file_name: String) derive(Eq, Show);
+type DirEntry = (path: String, file_name: String) derive(Eq, Show);
 
 /// Returns the full path of a directory entry.
-pub fn path(entry: DirEntry) -> String {
+fn path(entry: DirEntry) -> String {
   entry.path
 }
 
 /// Returns the file name component of a directory entry.
-pub fn file_name(entry: DirEntry) -> String {
+fn file_name(entry: DirEntry) -> String {
   entry.file_name
 }
 
@@ -69,4 +69,4 @@ effect Clock {
 }
 
 /// Standard composed I/O effect combining `Console` and `Fs`.
-pub effect Io = Console + Fs;
+effect Io = Console + Fs;

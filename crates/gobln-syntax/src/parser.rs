@@ -219,7 +219,7 @@ impl<'a> Parser<'a> {
         let valid_target = self.at_builtin_fn()
           || matches!(
             self.current().kind,
-            TokenKind::Pub | TokenKind::Fn | TokenKind::Type | TokenKind::Enum | TokenKind::Effect
+            TokenKind::Pub | TokenKind::Fn | TokenKind::Type | TokenKind::Enum | TokenKind::Effect | TokenKind::Let
           );
         if next_line > last_line + 1 {
           let diag = self
@@ -239,7 +239,7 @@ impl<'a> Parser<'a> {
               dspan,
             )
             .with_hint(
-              "Doc comments `///` are only allowed directly above `fn`, `builtin fn`, `type`, `enum`, or `effect`.",
+              "Doc comments `///` are only allowed directly above `fn`, `builtin fn`, `type`, `enum`, `effect`, or `let`.",
             );
           self.diagnostics.push(diag);
           None
@@ -396,6 +396,20 @@ impl<'a> Parser<'a> {
   fn parse_item(&mut self, doc: Option<String>) -> Result<Item, ()> {
     if self.at_builtin_fn() {
       return self.parse_builtin_fn(doc).map(Item::BuiltinFn);
+    }
+    if self.allow_builtin && self.current().kind == TokenKind::Pub {
+      let span = self.current().span;
+      let diag = self
+        .error(
+          E0101_UNEXPECTED_TOKEN,
+          "`pub` is not allowed in `stdlib/*.gob`; top-level stdlib items are public unless prefixed with `_`",
+          span,
+        )
+        .with_expected("`fn`, `builtin fn`, `type`, `enum`, `effect`, or `let`")
+        .with_actual("`pub`");
+      self.diagnostics.push(diag);
+      self.advance();
+      return Err(());
     }
     let is_pub = self.eat(&TokenKind::Pub);
     match self.current().kind {

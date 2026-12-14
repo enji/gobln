@@ -9,13 +9,46 @@
 //! or import the module via `use std.math;` and call `Math.gcd(...)`, `Math.PI`, etc.
 
 /// Archimedes' constant $\pi \approx 3.141592653589793$.
-pub let PI: f64 = 3.14159265358979323846;
+let PI: f64 = 3.14159265358979323846;
 
 /// The full circle constant $\tau = 2\pi \approx 6.283185307179586$.
-pub let TAU: f64 = 6.28318530717958647692;
+let TAU: f64 = 6.28318530717958647692;
 
 /// Euler's number $e \approx 2.718281828459045$.
-pub let E: f64 = 2.71828182845904523536;
+let E: f64 = 2.71828182845904523536;
+
+fn _add_mod_u64(x: u64, y: u64, m: u64) -> u64 {
+  if x >= m - y {
+    x - (m - y)
+  } else {
+    x + y
+  }
+}
+
+fn _mul_mod_u64(a: u64, b: u64, m: u64) -> u64 {
+  if m == 1u64 {
+    0u64
+  } else {
+    let (res, _, _) = (0..65) |> foldb((0u64, a % m, b % m), |(acc, x, y), _| {
+      if y == 0u64 {
+        Stop((acc, x, y))
+      } else {
+        let acc2 = if (y & 1u64) == 1u64 {
+          _add_mod_u64(acc, x, m)
+        } else {
+          acc
+        };
+        let y2 = y >> 1u64;
+        if y2 == 0u64 {
+          Stop((acc2, x, 0u64))
+        } else {
+          Continue((acc2, _add_mod_u64(x, x, m), y2))
+        }
+      }
+    });
+    res
+  }
+}
 
 /// Returns the absolute value of `x`.
 ///
@@ -31,7 +64,7 @@ pub let E: f64 = 2.71828182845904523536;
 /// assert_eq(abs_i64(-42), 42);
 /// assert_eq(abs_i64(0), 0);
 /// ```
-pub fn abs_i64(x: i64) -> i64
+fn abs_i64(x: i64) -> i64
   requires x != (-9223372036854775807 - 1)
 {
   if x < 0 {
@@ -54,7 +87,7 @@ pub fn abs_i64(x: i64) -> i64
 /// assert_eq(gcd(48u64, 18u64), 6u64);
 /// assert_eq(gcd(0u64, 0u64), 0u64);
 /// ```
-pub fn gcd(a: u64, b: u64) -> u64 {
+fn gcd(a: u64, b: u64) -> u64 {
   let (g, _) = (0..128) |> foldb((a, b), |(x, y), _| {
     if y == 0u64 {
       Stop((x, y))
@@ -81,7 +114,7 @@ pub fn gcd(a: u64, b: u64) -> u64 {
 /// assert_eq(lcm(12u64, 18u64), 36u64);
 /// assert_eq(lcm(0u64, 7u64), 0u64);
 /// ```
-pub fn lcm(a: u64, b: u64) -> u64 {
+fn lcm(a: u64, b: u64) -> u64 {
   if a == 0u64 || b == 0u64 {
     0u64
   } else {
@@ -101,7 +134,7 @@ pub fn lcm(a: u64, b: u64) -> u64 {
 /// assert_eq(g, 2);
 /// assert_eq(240 * x + 46 * y, g);
 /// ```
-pub fn extended_gcd(a: i64, b: i64) -> (i64, i64, i64) {
+fn extended_gcd(a: i64, b: i64) -> (i64, i64, i64) {
   let (r, _, x, _, y, _) = (0..128) |> foldb((a, b, 1, 0, 0, 1), |(old_r, cur_r, old_s, cur_s, old_t, cur_t), _| {
     if cur_r == 0 {
       Stop((old_r, cur_r, old_s, cur_s, old_t, cur_t))
@@ -137,7 +170,7 @@ pub fn extended_gcd(a: i64, b: i64) -> (i64, i64, i64) {
 /// assert_eq(mod_inv(3u64, 11u64), Some(4u64));
 /// assert_eq(mod_inv(6u64, 9u64), None);
 /// ```
-pub fn mod_inv(a: u64, m: u64) -> Option[u64]
+fn mod_inv(a: u64, m: u64) -> Option[u64]
   requires m > 0u64
 {
   if m == 1u64 {
@@ -149,7 +182,7 @@ pub fn mod_inv(a: u64, m: u64) -> Option[u64]
       } else {
         let q = old_r / cur_r;
         let next_r = old_r % cur_r;
-        let qt = Math.__mul_mod_u64(q, cur_t, m);
+        let qt = _mul_mod_u64(q, cur_t, m);
         let next_t = if old_t >= qt {
           old_t - qt
         } else {
@@ -182,7 +215,7 @@ pub fn mod_inv(a: u64, m: u64) -> Option[u64]
 /// assert_eq(mod_pow(2u64, 10u64, 1000u64), 24u64);
 /// assert_eq(mod_pow(0u64, 0u64, 1u64), 0u64);
 /// ```
-pub fn mod_pow(base: u64, exp: u64, modulus: u64) -> u64
+fn mod_pow(base: u64, exp: u64, modulus: u64) -> u64
   requires modulus > 0u64
 {
   if modulus == 1u64 {
@@ -193,7 +226,7 @@ pub fn mod_pow(base: u64, exp: u64, modulus: u64) -> u64
         Stop((acc, b, e))
       } else {
         let acc2 = if (e & 1u64) == 1u64 {
-          Math.__mul_mod_u64(acc, b, modulus)
+          _mul_mod_u64(acc, b, modulus)
         } else {
           acc
         };
@@ -201,7 +234,7 @@ pub fn mod_pow(base: u64, exp: u64, modulus: u64) -> u64
         if e2 == 0u64 {
           Stop((acc2, b, 0u64))
         } else {
-          Continue((acc2, Math.__mul_mod_u64(b, b, modulus), e2))
+          Continue((acc2, _mul_mod_u64(b, b, modulus), e2))
         }
       }
     });
@@ -225,7 +258,7 @@ pub fn mod_pow(base: u64, exp: u64, modulus: u64) -> u64
 /// assert_eq(pow_u64(3u64, 5u32), 243u64);
 /// assert_eq(pow_u64(0u64, 0u32), 1u64);
 /// ```
-pub fn pow_u64(base: u64, exp: u32) -> u64 {
+fn pow_u64(base: u64, exp: u32) -> u64 {
   let (res, _, _) = (0..33) |> foldb((1u64, base, exp), |(acc, b, e), _| {
     if e == 0u32 {
       Stop((acc, b, e))
@@ -259,7 +292,7 @@ pub fn pow_u64(base: u64, exp: u32) -> u64 {
 /// assert_eq(isqrt(16u64), 4u64);
 /// assert_eq(isqrt(15u64), 3u64);
 /// ```
-pub fn isqrt(n: u64) -> u64 {
+fn isqrt(n: u64) -> u64 {
   let (root, _) = (0u64..32u64) |> fold((0u64, 0u64), |(r, rem), i| {
     let shift = (31u64 - i) * 2u64;
     let rem2 = (rem << 2u64) | ((n >> shift) & 3u64);
@@ -286,7 +319,7 @@ pub fn isqrt(n: u64) -> u64 {
 /// assert_eq(icbrt(27u64), 3u64);
 /// assert_eq(icbrt(26u64), 2u64);
 /// ```
-pub fn icbrt(n: u64) -> u64 {
+fn icbrt(n: u64) -> u64 {
   let (root, _) = (0u64..22u64) |> fold((0u64, 0u64), |(r, rem), i| {
     let shift = (21u64 - i) * 3u64;
     let bits = if shift >= 64u64 {
@@ -322,7 +355,7 @@ pub fn icbrt(n: u64) -> u64 {
 /// assert_eq(binomial(10u64, 3u64), 120u64);
 /// assert_eq(binomial(5u64, 7u64), 0u64);
 /// ```
-pub fn binomial(n: u64, k: u64) -> u64 {
+fn binomial(n: u64, k: u64) -> u64 {
   if k > n {
     0u64
   } else {
@@ -358,7 +391,7 @@ pub fn binomial(n: u64, k: u64) -> u64 {
 /// assert_eq(factorial(5u64), 120u64);
 /// assert_eq(factorial(0u64), 1u64);
 /// ```
-pub fn factorial(n: u64) -> u64 {
+fn factorial(n: u64) -> u64 {
   if n <= 1u64 {
     1u64
   } else {
@@ -376,25 +409,19 @@ pub fn factorial(n: u64) -> u64 {
 /// use std.math.popcount;
 /// assert_eq(popcount(0b101101u32), 4u32);
 /// ```
-pub fn popcount(x: u32) -> u32 {
-  Math.__popcount_u32(x)
-}
+builtin fn popcount(x: u32) -> u32;
 
 /// Returns the number of `1` bits in `x` (`u64`).
 ///
 /// # Complexity
 /// `O(1)` (hardware `i64.popcnt` / `llvm.ctpop.i64`).
-pub fn popcount(x: u64) -> u32 {
-  Math.__popcount_u64(x)
-}
+builtin fn popcount(x: u64) -> u32;
 
 /// Returns the number of `1` bits in `x` (`usize`).
 ///
 /// # Complexity
 /// `O(1)` (hardware `popcnt` / `llvm.ctpop`).
-pub fn popcount(x: usize) -> u32 {
-  Math.__popcount_usize(x)
-}
+builtin fn popcount(x: usize) -> u32;
 
 /// Returns the number of leading `0` bits in `x` (`u32`; `32u32` for `0u32`).
 ///
@@ -407,25 +434,19 @@ pub fn popcount(x: usize) -> u32 {
 /// assert_eq(leading_zeros(0u32), 32u32);
 /// assert_eq(leading_zeros(1u32), 31u32);
 /// ```
-pub fn leading_zeros(x: u32) -> u32 {
-  Math.__leading_zeros_u32(x)
-}
+builtin fn leading_zeros(x: u32) -> u32;
 
 /// Returns the number of leading `0` bits in `x` (`u64`; `64u32` for `0u64`).
 ///
 /// # Complexity
 /// `O(1)` (hardware `i64.clz` / `llvm.ctlz.i64`).
-pub fn leading_zeros(x: u64) -> u32 {
-  Math.__leading_zeros_u64(x)
-}
+builtin fn leading_zeros(x: u64) -> u32;
 
 /// Returns the number of leading `0` bits in `x` (`usize`; `64u32` for `0usize`).
 ///
 /// # Complexity
 /// `O(1)` (hardware `clz` / `llvm.ctlz`).
-pub fn leading_zeros(x: usize) -> u32 {
-  Math.__leading_zeros_usize(x)
-}
+builtin fn leading_zeros(x: usize) -> u32;
 
 /// Returns the number of trailing `0` bits in `x` (`u32`; `32u32` for `0u32`).
 ///
@@ -438,25 +459,19 @@ pub fn leading_zeros(x: usize) -> u32 {
 /// assert_eq(trailing_zeros(0u32), 32u32);
 /// assert_eq(trailing_zeros(16u32), 4u32);
 /// ```
-pub fn trailing_zeros(x: u32) -> u32 {
-  Math.__trailing_zeros_u32(x)
-}
+builtin fn trailing_zeros(x: u32) -> u32;
 
 /// Returns the number of trailing `0` bits in `x` (`u64`; `64u32` for `0u64`).
 ///
 /// # Complexity
 /// `O(1)` (hardware `i64.ctz` / `llvm.cttz.i64`).
-pub fn trailing_zeros(x: u64) -> u32 {
-  Math.__trailing_zeros_u64(x)
-}
+builtin fn trailing_zeros(x: u64) -> u32;
 
 /// Returns the number of trailing `0` bits in `x` (`usize`; `64u32` for `0usize`).
 ///
 /// # Complexity
 /// `O(1)` (hardware `ctz` / `llvm.cttz`).
-pub fn trailing_zeros(x: usize) -> u32 {
-  Math.__trailing_zeros_usize(x)
-}
+builtin fn trailing_zeros(x: usize) -> u32;
 
 /// Returns the smallest power of two greater than or equal to `x` (`u32`).
 ///
@@ -474,13 +489,13 @@ pub fn trailing_zeros(x: usize) -> u32 {
 /// assert_eq(next_power_of_two(0u32), 1u32);
 /// assert_eq(next_power_of_two(5u32), 8u32);
 /// ```
-pub fn next_power_of_two(x: u32) -> u32
+fn next_power_of_two(x: u32) -> u32
   requires x <= 2147483648u32
 {
   if x <= 1u32 {
     1u32
   } else {
-    1u32 << (32u32 - Math.__leading_zeros_u32(x - 1u32))
+    1u32 << (32u32 - leading_zeros(x - 1u32))
   }
 }
 
@@ -493,13 +508,13 @@ pub fn next_power_of_two(x: u32) -> u32
 ///
 /// # Traps
 /// Traps at runtime if `x > 9223372036854775808u64` ($2^{63}$).
-pub fn next_power_of_two(x: u64) -> u64
+fn next_power_of_two(x: u64) -> u64
   requires x <= 9223372036854775808u64
 {
   if x <= 1u64 {
     1u64
   } else {
-    1u64 << (64u64 - (Math.__leading_zeros_u64(x - 1u64) as u64))
+    1u64 << (64u64 - (leading_zeros(x - 1u64) as u64))
   }
 }
 
@@ -512,13 +527,13 @@ pub fn next_power_of_two(x: u64) -> u64
 ///
 /// # Traps
 /// Traps at runtime if `x > 9223372036854775808usize` ($2^{63}$).
-pub fn next_power_of_two(x: usize) -> usize
+fn next_power_of_two(x: usize) -> usize
   requires x <= 9223372036854775808usize
 {
   if x <= 1usize {
     1usize
   } else {
-    1usize << (64usize - (Math.__leading_zeros_usize(x - 1usize) as usize))
+    1usize << (64usize - (leading_zeros(x - 1usize) as usize))
   }
 }
 
@@ -532,9 +547,7 @@ pub fn next_power_of_two(x: usize) -> usize
 /// use std.math.sqrt;
 /// assert_eq(sqrt(9.0), 3.0);
 /// ```
-pub fn sqrt(x: f64) -> f64 {
-  Math.__sqrt(x)
-}
+builtin fn sqrt(x: f64) -> f64;
 
 /// Returns the real cube root of `x` (preserving the sign of negative inputs).
 ///
@@ -546,9 +559,7 @@ pub fn sqrt(x: f64) -> f64 {
 /// use std.math.cbrt;
 /// assert_eq(cbrt(-27.0), -3.0);
 /// ```
-pub fn cbrt(x: f64) -> f64 {
-  Math.__cbrt(x)
-}
+builtin fn cbrt(x: f64) -> f64;
 
 /// Computes $\sqrt{x^2 + y^2}$ without intermediate overflow or underflow.
 ///
@@ -560,9 +571,7 @@ pub fn cbrt(x: f64) -> f64 {
 /// use std.math.hypot;
 /// assert_eq(hypot(3.0, 4.0), 5.0);
 /// ```
-pub fn hypot(x: f64, y: f64) -> f64 {
-  Math.__hypot(x, y)
-}
+builtin fn hypot(x: f64, y: f64) -> f64;
 
 /// Linearly interpolates between `a` and `b` by factor `t`.
 ///
@@ -576,7 +585,7 @@ pub fn hypot(x: f64, y: f64) -> f64 {
 /// use std.math.lerp;
 /// assert_eq(lerp(10.0, 20.0, 0.25), 12.5);
 /// ```
-pub fn lerp(a: f64, b: f64, t: f64) -> f64 {
+fn lerp(a: f64, b: f64, t: f64) -> f64 {
   if t == 0.0 {
     a
   } else if t == 1.0 {
@@ -590,7 +599,7 @@ pub fn lerp(a: f64, b: f64, t: f64) -> f64 {
 ///
 /// # Complexity
 /// `O(1)`.
-pub fn to_radians(deg: f64) -> f64 {
+fn to_radians(deg: f64) -> f64 {
   deg * (PI / 180.0)
 }
 
@@ -598,7 +607,7 @@ pub fn to_radians(deg: f64) -> f64 {
 ///
 /// # Complexity
 /// `O(1)`.
-pub fn to_degrees(rad: f64) -> f64 {
+fn to_degrees(rad: f64) -> f64 {
   rad * (180.0 / PI)
 }
 
@@ -613,9 +622,7 @@ pub fn to_degrees(rad: f64) -> f64 {
 /// assert_eq(floor(2.7), 2.0);
 /// assert_eq(floor(-2.1), -3.0);
 /// ```
-pub fn floor(x: f64) -> f64 {
-  Math.__floor(x)
-}
+builtin fn floor(x: f64) -> f64;
 
 /// Returns the smallest integer value greater than or equal to `x`.
 ///
@@ -628,9 +635,7 @@ pub fn floor(x: f64) -> f64 {
 /// assert_eq(ceil(2.1), 3.0);
 /// assert_eq(ceil(-2.7), -2.0);
 /// ```
-pub fn ceil(x: f64) -> f64 {
-  Math.__ceil(x)
-}
+builtin fn ceil(x: f64) -> f64;
 
 /// Rounds `x` to the nearest integer, rounding halfway cases away from zero.
 ///
@@ -646,9 +651,7 @@ pub fn ceil(x: f64) -> f64 {
 /// assert_eq(round(2.5), 3.0);
 /// assert_eq(round(-2.5), -3.0);
 /// ```
-pub fn round(x: f64) -> f64 {
-  Math.__round(x)
-}
+builtin fn round(x: f64) -> f64;
 
 /// Returns the absolute value of `x` (`f64`).
 ///
@@ -660,70 +663,52 @@ pub fn round(x: f64) -> f64 {
 /// use std.math.abs;
 /// assert_eq(abs(-3.5), 3.5);
 /// ```
-pub fn abs(x: f64) -> f64 {
-  Math.__abs(x)
-}
+builtin fn abs(x: f64) -> f64;
 
 /// Returns the natural logarithm $\ln(x)$.
 ///
 /// # Complexity
 /// `O(1)`.
-pub fn ln(x: f64) -> f64 {
-  Math.__ln(x)
-}
+builtin fn ln(x: f64) -> f64;
 
 /// Returns the base-2 logarithm $\log_2(x)$.
 ///
 /// # Complexity
 /// `O(1)`.
-pub fn log2(x: f64) -> f64 {
-  Math.__log2(x)
-}
+builtin fn log2(x: f64) -> f64;
 
 /// Returns the base-10 logarithm $\log_{10}(x)$.
 ///
 /// # Complexity
 /// `O(1)`.
-pub fn log10(x: f64) -> f64 {
-  Math.__log10(x)
-}
+builtin fn log10(x: f64) -> f64;
 
 /// Returns the exponential $e^x$.
 ///
 /// # Complexity
 /// `O(1)`.
-pub fn exp(x: f64) -> f64 {
-  Math.__exp(x)
-}
+builtin fn exp(x: f64) -> f64;
 
 /// Returns the sine $\sin(x)$ for `x` in radians.
 ///
 /// # Complexity
 /// `O(1)`.
-pub fn sin(x: f64) -> f64 {
-  Math.__sin(x)
-}
+builtin fn sin(x: f64) -> f64;
 
 /// Returns the cosine $\cos(x)$ for `x` in radians.
 ///
 /// # Complexity
 /// `O(1)`.
-pub fn cos(x: f64) -> f64 {
-  Math.__cos(x)
-}
+builtin fn cos(x: f64) -> f64;
 
 /// Returns the tangent $\tan(x)$ for `x` in radians.
 ///
 /// # Complexity
 /// `O(1)`.
-pub fn tan(x: f64) -> f64 {
-  Math.__tan(x)
-}
+builtin fn tan(x: f64) -> f64;
 
 /// Returns the four-quadrant arctangent of `y` and `x` in $[-\pi, \pi]$.
 ///
 /// # Complexity
 /// `O(1)`.
-pub fn atan2(y: f64, x: f64) -> f64 {
-  Math.__atan2(y, x)
-}
+builtin fn atan2(y: f64, x: f64) -> f64;

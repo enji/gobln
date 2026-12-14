@@ -84,118 +84,162 @@ pub fn check_builtin_sync(stdlib: &Stdlib, registry: &[BuiltinFnSpec], planned: 
   let mut out = Vec::new();
   let planned_set: BTreeSet<&str> = planned.iter().copied().collect();
 
-  // Index stdlib stubs by name and detect duplicates.
-  let mut stubs_by_name: BTreeMap<&str, &BuiltinStub> = BTreeMap::new();
+  // Index stdlib stubs by `(name, param_types)` (allowing overloaded `builtin fn` items in a
+  // single canonical module) and detect exact duplicates or cross-module name splits.
+  let mut stubs_by_name: BTreeMap<&str, Vec<(&BuiltinStub, NormalizedSig)>> = BTreeMap::new();
+  let mut stub_module_by_name: BTreeMap<&str, &BuiltinStub> = BTreeMap::new();
+  let mut stubs_by_sig: BTreeMap<(&str, Vec<String>), &BuiltinStub> = BTreeMap::new();
   for stub in &stdlib.stubs {
-    if let Some(prev) = stubs_by_name.insert(stub.sig.name.as_str(), stub) {
+    let norm = normalize_sig(&stub.sig);
+    if let Some(prev) = stub_module_by_name.get(stub.sig.name.as_str()) {
+      if prev.module != stub.module {
+        out.push(
+          stdlib
+            .diag(
+              E0604_BUILTIN_STUB_MISMATCH,
+              format!(
+                "duplicate `builtin fn {}` stub across modules (`{}` and `{}`)",
+                stub.sig.name, prev.file, stub.file
+              ),
+              &stub.file,
+              stub.sig.span,
+              &format!("module/builtin_fn:{}", stub.sig.name),
+            )
+            .with_hint("Keep each `builtin fn` stub (and its overloads) in a single canonical stdlib module."),
+        );
+      }
+    } else {
+      stub_module_by_name.insert(stub.sig.name.as_str(), stub);
+    }
+
+    if let Some(prev) = stubs_by_sig.insert((stub.sig.name.as_str(), norm.param_types.clone()), stub) {
       out.push(
         stdlib
           .diag(
             E0604_BUILTIN_STUB_MISMATCH,
             format!(
-              "duplicate `builtin fn {}` stub (also declared in `{}`)",
+              "duplicate `builtin fn {}` stub with identical parameter types (also declared in `{}`)",
               stub.sig.name, prev.file
             ),
             &stub.file,
             stub.sig.span,
             &format!("module/builtin_fn:{}", stub.sig.name),
           )
-          .with_hint("Keep each `builtin fn` stub in a single canonical stdlib module."),
+          .with_hint("Keep each `builtin fn` overload unique by `(module, name, param_types)`."),
       );
     }
+    stubs_by_name.entry(stub.sig.name.as_str()).or_default().push((stub, norm));
   }
 
-  let mut reg_names: BTreeSet<&str> = BTreeSet::new();
-
-  // Rule 1 & 3: Every registered builtin has a stub with an exact matching signature in the expected module.
+  let mut reg_specs_by_name: BTreeMap<&str, Vec<&BuiltinFnSpec>> = BTreeMap::new();
   for spec in registry {
-    reg_names.insert(spec.name);
-    let expected_sig = match parse_expected_sig(spec) {
-      Ok(sig) => sig,
-      Err(msg) => {
-        let file = stdlib.file_for_module(spec.module);
-        out.push(stdlib.diag(
-          E0604_BUILTIN_STUB_MISMATCH,
-          msg,
-          &file,
-          Span::new(0, 0),
-          &format!("module/builtin_fn:{}", spec.name),
-        ));
-        continue;
-      }
-    };
+    reg_specs_by_name.entry(spec.name).or_default().push(spec);
+  }
+  let mut matched_stub_sigs: BTreeSet<(&str, Vec<String>)> = BTreeSet::new();
 
-    let Some(stub) = stubs_by_name.get(spec.name) else {
-      let file = stdlib.file_for_module(spec.module);
-      out.push(
-        stdlib
-          .diag(
+  // Rule 1 & 3: Every registered builtin overload has a stub with an exact matching signature in the expected module.
+  for (name, specs) in &reg_specs_by_name {
+    let stubs = stubs_by_name.get(name);
+    for spec in specs {
+      let expected_sig = match parse_expected_sig(spec) {
+        Ok(sig) => sig,
+        Err(msg) => {
+          let file = stdlib.file_for_module(spec.module);
+          out.push(stdlib.diag(
             E0604_BUILTIN_STUB_MISMATCH,
-            format!(
-              "compiler builtin `{}` (expected in `{}`) has no `builtin fn` stub in `{}/`",
-              spec.name, spec.module, stdlib.root
-            ),
+            msg,
             &file,
             Span::new(0, 0),
             &format!("module/builtin_fn:{}", spec.name),
-          )
-          .with_expected(format!("builtin fn {};", spec.signature))
-          .with_hint(format!("Add a documented `builtin fn {};` stub to `{file}`.", spec.signature)),
-      );
-      continue;
-    };
+          ));
+          continue;
+        }
+      };
+      let exp_norm = normalize_sig(&expected_sig);
 
-    if stub.module != spec.module {
-      out.push(
-        stdlib
-          .diag(
-            E0604_BUILTIN_STUB_MISMATCH,
-            format!(
-              "`builtin fn {}` is declared in `{}` but `gobln-typeck` expects it in `{}`",
-              spec.name, stub.module, spec.module
-            ),
-            &stub.file,
-            stub.sig.span,
-            &format!("module/builtin_fn:{}", spec.name),
-          )
-          .with_expected(spec.module)
-          .with_actual(stub.module.clone()),
-      );
-    }
+      let matched = stubs.and_then(|list| {
+        if specs.len() == 1 && list.len() == 1 {
+          Some(&list[0])
+        } else {
+          list.iter().find(|(_, act_norm)| act_norm.param_types == exp_norm.param_types)
+        }
+      });
 
-    let exp_norm = normalize_sig(&expected_sig);
-    let act_norm = normalize_sig(&stub.sig);
-    if exp_norm != act_norm {
-      let diffs = describe_mismatch(&exp_norm, &act_norm).join(", ");
-      let actual_rendered = crate::render_fn_signature(
-        &stub.sig.name,
-        &stub.sig.type_params,
-        &stub.sig.params,
-        &stub.sig.ret_type,
-        &stub.sig.effects,
-      );
-      out.push(
-        stdlib
-          .diag(
-            E0604_BUILTIN_STUB_MISMATCH,
-            format!(
-              "`builtin fn {}` stub disagrees with `gobln-typeck` ({diffs})",
-              spec.name
-            ),
-            &stub.file,
-            stub.sig.span,
-            &format!("module/builtin_fn:{}", spec.name),
-          )
-          .with_expected(format!("builtin fn {};", spec.signature))
-          .with_actual(format!("builtin fn {actual_rendered};"))
-          .with_hint("Update the `builtin fn` stub or `gobln_typeck::builtins::BUILTIN_FNS` so both match."),
-      );
+      let Some((stub, act_norm)) = matched else {
+        let file = stdlib.file_for_module(spec.module);
+        out.push(
+          stdlib
+            .diag(
+              E0604_BUILTIN_STUB_MISMATCH,
+              format!(
+                "compiler builtin `{}` (expected in `{}`) has no `builtin fn` stub in `{}/`",
+                spec.signature, spec.module, stdlib.root
+              ),
+              &file,
+              Span::new(0, 0),
+              &format!("module/builtin_fn:{}", spec.name),
+            )
+            .with_expected(format!("builtin fn {};", spec.signature))
+            .with_hint(format!("Add a documented `builtin fn {};` stub to `{file}`.", spec.signature)),
+        );
+        continue;
+      };
+
+      matched_stub_sigs.insert((stub.sig.name.as_str(), act_norm.param_types.clone()));
+
+      if stub.module != spec.module {
+        out.push(
+          stdlib
+            .diag(
+              E0604_BUILTIN_STUB_MISMATCH,
+              format!(
+                "`builtin fn {}` is declared in `{}` but `gobln-typeck` expects it in `{}`",
+                spec.name, stub.module, spec.module
+              ),
+              &stub.file,
+              stub.sig.span,
+              &format!("module/builtin_fn:{}", spec.name),
+            )
+            .with_expected(spec.module)
+            .with_actual(stub.module.clone()),
+        );
+      }
+
+      if &exp_norm != act_norm {
+        let diffs = describe_mismatch(&exp_norm, act_norm).join(", ");
+        let actual_rendered = crate::render_fn_signature(
+          &stub.sig.name,
+          &stub.sig.type_params,
+          &stub.sig.params,
+          &stub.sig.ret_type,
+          &stub.sig.effects,
+        );
+        out.push(
+          stdlib
+            .diag(
+              E0604_BUILTIN_STUB_MISMATCH,
+              format!(
+                "`builtin fn {}` stub disagrees with `gobln-typeck` ({diffs})",
+                spec.name
+              ),
+              &stub.file,
+              stub.sig.span,
+              &format!("module/builtin_fn:{}", spec.name),
+            )
+            .with_expected(format!("builtin fn {};", spec.signature))
+            .with_actual(format!("builtin fn {actual_rendered};"))
+            .with_hint("Update the `builtin fn` stub or `gobln_typeck::builtins::BUILTIN_FNS` so both match."),
+        );
+      }
     }
   }
 
-  // Rule 2: No ghost stubs (every `builtin fn` must exist in `gobln-typeck` unless in `planned`).
+  // Rule 2: No ghost stubs (every `builtin fn` overload must exist in `gobln-typeck` unless in `planned`).
   for stub in &stdlib.stubs {
-    if !reg_names.contains(stub.sig.name.as_str()) && !planned_set.contains(stub.sig.name.as_str()) {
+    let norm = normalize_sig(&stub.sig);
+    if !matched_stub_sigs.contains(&(stub.sig.name.as_str(), norm.param_types))
+      && !planned_set.contains(stub.sig.name.as_str())
+    {
       out.push(
         stdlib
           .diag(

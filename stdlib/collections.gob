@@ -36,13 +36,13 @@
 /// assert_eq(top, Some(10));
 /// assert_eq(len(pq2), 2usize);
 /// ```
-pub type PriorityQueue[T] = (data: Vec[T]);
+type PriorityQueue[T] = (data: Vec[T]);
 
 /// Creates an empty max-heap `PriorityQueue[T]`.
 ///
 /// # Complexity
 /// `O(1)` time, zero heap allocation until the first push.
-pub fn new[T]() -> PriorityQueue[T] {
+fn new[T]() -> PriorityQueue[T] {
   let empty: Vec[T] = [];
   PriorityQueue(data: empty)
 }
@@ -51,7 +51,7 @@ pub fn new[T]() -> PriorityQueue[T] {
 ///
 /// # Complexity
 /// `O(1)`.
-pub fn len[T](pq: PriorityQueue[T]) -> usize {
+fn len[T](pq: PriorityQueue[T]) -> usize {
   Vec.len(pq.data)
 }
 
@@ -62,7 +62,7 @@ pub fn len[T](pq: PriorityQueue[T]) -> usize {
 ///
 /// # FBIP
 /// Updates the backing `Vec[T]` in-place when `pq` is uniquely owned (`rc == 1`).
-pub fn push[T: Ord](pq: PriorityQueue[T], val: T) -> PriorityQueue[T] {
+fn push[T: Ord](pq: PriorityQueue[T], val: T) -> PriorityQueue[T] {
   let d0 = pq.data;
   let pushed = Vec.push(d0, val);
   let n = Vec.len(pushed);
@@ -89,7 +89,7 @@ pub fn push[T: Ord](pq: PriorityQueue[T], val: T) -> PriorityQueue[T] {
 ///
 /// # FBIP
 /// Sifts down in-place when `pq` is uniquely owned (`rc == 1`).
-pub fn pop[T: Ord](pq: PriorityQueue[T]) -> (PriorityQueue[T], Option[T]) {
+fn pop[T: Ord](pq: PriorityQueue[T]) -> (PriorityQueue[T], Option[T]) {
   let d = pq.data;
   let n = Vec.len(d);
   if n == 0usize {
@@ -120,7 +120,7 @@ pub fn pop[T: Ord](pq: PriorityQueue[T]) -> (PriorityQueue[T], Option[T]) {
 ///
 /// # Complexity
 /// `O(1)`.
-pub fn peek[T](pq: PriorityQueue[T]) -> Option[T] {
+fn peek[T](pq: PriorityQueue[T]) -> Option[T] {
   Vec.get(pq.data, 0usize)
 }
 
@@ -133,7 +133,7 @@ pub fn peek[T](pq: PriorityQueue[T]) -> Option[T] {
 /// assert_eq(bs |> count_ones(), 2usize);
 /// assert_eq(bs |> next_set_bit(1usize), Some(64usize));
 /// ```
-pub type BitSet = (words: Vec[u64], len: usize);
+type BitSet = (words: Vec[u64], len: usize);
 
 fn _popcount_u64(x: u64) -> usize {
   let a = x - ((x >> 1u64) & 0x5555_5555_5555_5555u64);
@@ -158,7 +158,7 @@ fn _ctz_u64(x: u64) -> usize {
 ///
 /// # Complexity
 /// `O(len / 64)` time; `len == 0` performs zero data buffer allocation.
-pub fn new(len: usize) -> BitSet {
+fn new(len: usize) -> BitSet {
   if len == 0usize {
     let empty: Vec[u64] = [];
     BitSet(words: empty, len: 0usize)
@@ -172,7 +172,7 @@ pub fn new(len: usize) -> BitSet {
 ///
 /// # Complexity
 /// `O(len / 64)` time; `len == 0` performs zero data buffer allocation.
-pub fn ones(len: usize) -> BitSet {
+fn ones(len: usize) -> BitSet {
   if len == 0usize {
     let empty: Vec[u64] = [];
     BitSet(words: empty, len: 0usize)
@@ -193,7 +193,7 @@ pub fn ones(len: usize) -> BitSet {
 ///
 /// # Complexity
 /// `O(1)`.
-pub fn len(bs: BitSet) -> usize {
+fn len(bs: BitSet) -> usize {
   bs.len
 }
 
@@ -201,7 +201,7 @@ pub fn len(bs: BitSet) -> usize {
 ///
 /// # Traps
 /// Traps at runtime if `idx >= BitSet.len(bs)`.
-pub fn get(bs: BitSet, idx: usize) -> bool
+fn get(bs: BitSet, idx: usize) -> bool
   requires idx < bs.len
 {
   let word = bs.words[idx / 64usize];
@@ -215,7 +215,7 @@ pub fn get(bs: BitSet, idx: usize) -> bool
 ///
 /// # FBIP
 /// Mutates the backing `Vec[u64]` word in-place when `bs` is uniquely owned (`rc == 1`).
-pub fn set(bs: BitSet, idx: usize) -> BitSet
+fn set(bs: BitSet, idx: usize) -> BitSet
   requires idx < bs.len
 {
   let n = bs.len;
@@ -232,7 +232,7 @@ pub fn set(bs: BitSet, idx: usize) -> BitSet
 ///
 /// # FBIP
 /// Mutates the backing `Vec[u64]` word in-place when `bs` is uniquely owned (`rc == 1`).
-pub fn clear(bs: BitSet, idx: usize) -> BitSet
+fn clear(bs: BitSet, idx: usize) -> BitSet
   requires idx < bs.len
 {
   let n = bs.len;
@@ -249,7 +249,7 @@ pub fn clear(bs: BitSet, idx: usize) -> BitSet
 ///
 /// # FBIP
 /// Mutates the backing `Vec[u64]` word in-place when `bs` is uniquely owned (`rc == 1`).
-pub fn toggle(bs: BitSet, idx: usize) -> BitSet
+fn toggle(bs: BitSet, idx: usize) -> BitSet
   requires idx < bs.len
 {
   let n = bs.len;
@@ -263,7 +263,7 @@ pub fn toggle(bs: BitSet, idx: usize) -> BitSet
 ///
 /// # Complexity
 /// `O(len / 64)` using SWAR `u64` popcount.
-pub fn count_ones(bs: BitSet) -> usize {
+fn count_ones(bs: BitSet) -> usize {
   bs.words |> fold(0usize, |acc, w| acc + _popcount_u64(w))
 }
 
@@ -271,7 +271,7 @@ pub fn count_ones(bs: BitSet) -> usize {
 ///
 /// # Complexity
 /// `O(len / 64)`.
-pub fn count_zeros(bs: BitSet) -> usize {
+fn count_zeros(bs: BitSet) -> usize {
   bs.len - count_ones(bs)
 }
 
@@ -279,7 +279,7 @@ pub fn count_zeros(bs: BitSet) -> usize {
 ///
 /// # Complexity
 /// `O((len - from) / 64)` scanning full `u64` words.
-pub fn next_set_bit(bs: BitSet, from: usize) -> Option[usize] {
+fn next_set_bit(bs: BitSet, from: usize) -> Option[usize] {
   if from >= bs.len {
     Option.None
   } else {
@@ -304,7 +304,7 @@ pub fn next_set_bit(bs: BitSet, from: usize) -> Option[usize] {
 ///
 /// # Complexity
 /// `O((len - from) / 64)` scanning inverted `u64` words.
-pub fn next_clear_bit(bs: BitSet, from: usize) -> Option[usize] {
+fn next_clear_bit(bs: BitSet, from: usize) -> Option[usize] {
   if from >= bs.len {
     Option.None
   } else {
@@ -337,7 +337,7 @@ pub fn next_clear_bit(bs: BitSet, from: usize) -> Option[usize] {
 ///
 /// # FBIP
 /// Updates `a`'s backing `Vec[u64]` in-place when `a` is uniquely owned (`rc == 1`).
-pub fn and(a: BitSet, b: BitSet) -> BitSet
+fn and(a: BitSet, b: BitSet) -> BitSet
   requires a.len == b.len
 {
   let n = a.len;
@@ -355,7 +355,7 @@ pub fn and(a: BitSet, b: BitSet) -> BitSet
 ///
 /// # FBIP
 /// Updates `a`'s backing `Vec[u64]` in-place when `a` is uniquely owned (`rc == 1`).
-pub fn or(a: BitSet, b: BitSet) -> BitSet
+fn or(a: BitSet, b: BitSet) -> BitSet
   requires a.len == b.len
 {
   let n = a.len;
@@ -373,7 +373,7 @@ pub fn or(a: BitSet, b: BitSet) -> BitSet
 ///
 /// # FBIP
 /// Updates `a`'s backing `Vec[u64]` in-place when `a` is uniquely owned (`rc == 1`).
-pub fn xor(a: BitSet, b: BitSet) -> BitSet
+fn xor(a: BitSet, b: BitSet) -> BitSet
   requires a.len == b.len
 {
   let n = a.len;

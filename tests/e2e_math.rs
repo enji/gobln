@@ -465,3 +465,109 @@ fn main() with(Console) {
 "#;
   run_both_targets("math_imports", src, "imports_ok\n");
 }
+
+#[test]
+fn regression_no_stdlib_pub_no_math_dunder_and_direct_builtin_ir() {
+  use gobln_ir::ir::{IrBitUnaryOp, IrInst, IrMathF64BinaryOp, IrMathF64UnaryOp, IrType};
+  use gobln_syntax::diagnostic::{E0101_UNEXPECTED_TOKEN, E0202_TYPE_MISMATCH, E0203_UNDEFINED_SYMBOL};
+  use gobln_syntax::stdlib::STD_MODULES;
+  use gobln_syntax::{parse_source, parse_stdlib_source};
+
+  // 1. No `stdlib/*.gob` file may contain `pub`, and `parse_stdlib_source` must reject `pub`.
+  for m in STD_MODULES {
+    for (line_no, line) in m.source.lines().enumerate() {
+      let trimmed = line.trim_start();
+      if trimmed.starts_with("//") {
+        continue;
+      }
+      assert!(
+        !trimmed.starts_with("pub "),
+        "{}:{} contains invalid `pub` keyword: {trimmed}",
+        m.file_name,
+        line_no + 1
+      );
+    }
+    if m.path == "std.math" {
+      assert!(
+        !m.source.contains("__"),
+        "stdlib/math.gob must not declare or call internal `__*` helpers"
+      );
+    }
+  }
+  let stdlib_pub_err = parse_stdlib_source("stdlib/bad.gob", "pub fn f() -> i64 { 1 }\n")
+    .expect_err("parse_stdlib_source must reject `pub`");
+  assert!(
+    stdlib_pub_err.iter().any(|d| d.error_code == E0101_UNEXPECTED_TOKEN),
+    "expected E0101_UNEXPECTED_TOKEN, got {stdlib_pub_err:?}"
+  );
+
+  // 2. Removed `Math.__*` helpers must fail with E0203_UNDEFINED_SYMBOL; opt-in `std.math`
+  //    builtins must not leak into Prelude; wrong operand type on overloaded bit intrinsics
+  //    must fail with E0202_TYPE_MISMATCH.
+  for bad_call in [
+    "use std.math; fn main() { let _ = Math.__popcount_u64(1u64); }",
+    "use std.math; fn main() { let _ = Math.__leading_zeros_u32(1u32); }",
+    "use std.math; fn main() { let _ = Math.__sqrt(4.0); }",
+    "use std.math; fn main() { let _ = Math.__mul_mod_u64(2u64, 3u64, 5u64); }",
+    "fn main() { let _ = sqrt(4.0); }",
+    "fn main() { let _ = popcount(1u32); }",
+  ] {
+    let ast = parse_source("bad_math.gob", bad_call).expect("parse");
+    let errs = gobln::check_program("bad_math.gob", bad_call, &ast).expect_err("must reject");
+    assert!(
+      errs.iter().any(|d| d.error_code == E0203_UNDEFINED_SYMBOL),
+      "expected E0203_UNDEFINED_SYMBOL for `{bad_call}`, got {errs:?}"
+    );
+  }
+
+  let wrong_ty = "use std.math.popcount; fn main() { let _ = popcount(42); }";
+  let ast = parse_source("wrong_ty.gob", wrong_ty).expect("parse");
+  let errs = gobln::check_program("wrong_ty.gob", wrong_ty, &ast).expect_err("must reject i64");
+  assert!(
+    errs.iter().any(|d| d.error_code == E0202_TYPE_MISMATCH),
+    "expected E0202_TYPE_MISMATCH, got {errs:?}"
+  );
+
+  // 3. Direct overloaded `builtin fn` calls must lower directly to typed IR intrinsics with
+  //    ZERO wrapper `IrInst::Call` instructions.
+  let direct_src = r#"
+use std.math.{popcount, leading_zeros, trailing_zeros, sqrt, atan2};
+
+fn demo(a: u32, b: u64, c: usize, x: f64, y: f64) -> f64 {
+  let p = popcount(a);
+  let lz = leading_zeros(b);
+  let tz = trailing_zeros(c);
+  let r = sqrt(x) + atan2(y, x);
+  if p + lz + tz > 0u32 { r } else { 0.0 }
+}
+"#;
+  let ast = parse_source("direct.gob", direct_src).expect("parse");
+  let typed = gobln::check_program("direct.gob", direct_src, &ast).expect("typeck");
+  let ir = gobln::lower_program(&typed);
+  let demo_fn = ir.functions.iter().find(|f| f.name == "demo").expect("demo IR fn");
+  let insts: Vec<&IrInst> = demo_fn.blocks.iter().flat_map(|b| b.insts.iter()).collect();
+  assert!(
+    !insts.iter().any(|i| matches!(i, IrInst::Call { .. })),
+    "direct `std.math` builtin calls must not emit wrapper `IrInst::Call`: {insts:?}"
+  );
+  assert!(insts.iter().any(|i| matches!(
+    i,
+    IrInst::BitUnary { op: IrBitUnaryOp::Popcount, operand_ty: IrType::U32, .. }
+  )));
+  assert!(insts.iter().any(|i| matches!(
+    i,
+    IrInst::BitUnary { op: IrBitUnaryOp::LeadingZeros, operand_ty: IrType::U64, .. }
+  )));
+  assert!(insts.iter().any(|i| matches!(
+    i,
+    IrInst::BitUnary { op: IrBitUnaryOp::TrailingZeros, operand_ty: IrType::Usize, .. }
+  )));
+  assert!(insts.iter().any(|i| matches!(
+    i,
+    IrInst::MathF64Unary { op: IrMathF64UnaryOp::Sqrt, .. }
+  )));
+  assert!(insts.iter().any(|i| matches!(
+    i,
+    IrInst::MathF64Binary { op: IrMathF64BinaryOp::Atan2, .. }
+  )));
+}

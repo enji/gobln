@@ -101,6 +101,31 @@ pub const BUILTIN_FNS: &[BuiltinFnSpec] = &[
   spec("std.html", "ul", "ul[C](attrs: C, children: fn() -> () with(Html)) with(Html)"),
   spec("std.html", "li", "li[C](attrs: C, children: fn() -> () with(Html)) with(Html)"),
   spec("std.html", "text", "text(content: String) with(Html)"),
+  // Opt-in hardware bit intrinsics & IEEE 754 `f64` math primitives (`std.math`, not in Prelude).
+  spec("std.math", "popcount", "popcount(x: u32) -> u32"),
+  spec("std.math", "popcount", "popcount(x: u64) -> u32"),
+  spec("std.math", "popcount", "popcount(x: usize) -> u32"),
+  spec("std.math", "leading_zeros", "leading_zeros(x: u32) -> u32"),
+  spec("std.math", "leading_zeros", "leading_zeros(x: u64) -> u32"),
+  spec("std.math", "leading_zeros", "leading_zeros(x: usize) -> u32"),
+  spec("std.math", "trailing_zeros", "trailing_zeros(x: u32) -> u32"),
+  spec("std.math", "trailing_zeros", "trailing_zeros(x: u64) -> u32"),
+  spec("std.math", "trailing_zeros", "trailing_zeros(x: usize) -> u32"),
+  spec("std.math", "sqrt", "sqrt(x: f64) -> f64"),
+  spec("std.math", "cbrt", "cbrt(x: f64) -> f64"),
+  spec("std.math", "hypot", "hypot(x: f64, y: f64) -> f64"),
+  spec("std.math", "floor", "floor(x: f64) -> f64"),
+  spec("std.math", "ceil", "ceil(x: f64) -> f64"),
+  spec("std.math", "round", "round(x: f64) -> f64"),
+  spec("std.math", "abs", "abs(x: f64) -> f64"),
+  spec("std.math", "ln", "ln(x: f64) -> f64"),
+  spec("std.math", "log2", "log2(x: f64) -> f64"),
+  spec("std.math", "log10", "log10(x: f64) -> f64"),
+  spec("std.math", "exp", "exp(x: f64) -> f64"),
+  spec("std.math", "sin", "sin(x: f64) -> f64"),
+  spec("std.math", "cos", "cos(x: f64) -> f64"),
+  spec("std.math", "tan", "tan(x: f64) -> f64"),
+  spec("std.math", "atan2", "atan2(y: f64, x: f64) -> f64"),
   // Test assertions.
   spec("std.testing", "assert", "assert(cond: bool)"),
   spec("std.testing", "assert_eq", "assert_eq[T: Eq + Show](actual: T, expected: T)"),
@@ -158,7 +183,7 @@ pub fn prelude_symbols() -> Vec<PreludeSymbol> {
   all.extend(
     BUILTIN_FNS
       .iter()
-      .filter(|b| b.module != "std.html")
+      .filter(|b| b.module != "std.html" && b.module != "std.math")
       .map(|b| prelude(b.module, b.name, PreludeKind::Fn)),
   );
   all.sort_by(|a, b| (a.module, a.name).cmp(&(b.module, b.name)));
@@ -194,7 +219,13 @@ mod tests {
   fn registry_names_are_unique_and_signatures_start_with_name() {
     let mut seen = std::collections::HashSet::new();
     for b in BUILTIN_FNS {
-      assert!(seen.insert(b.name), "duplicate builtin `{}` in BUILTIN_FNS", b.name);
+      assert!(
+        seen.insert((b.module, b.name, b.signature)),
+        "duplicate builtin `{}.{}` (`{}`) in BUILTIN_FNS",
+        b.module,
+        b.name,
+        b.signature
+      );
       assert!(
         b.signature.starts_with(b.name)
           && matches!(b.signature.as_bytes().get(b.name.len()), Some(b'[') | Some(b'(')),
@@ -214,6 +245,8 @@ mod tests {
           "use std.html.{{Html, {}}};\nfn probe() with(Diverge, Html) {{\n  let _x = {}();\n}}\n",
           b.name, b.name
         )
+      } else if b.module == "std.math" {
+        format!("use std.math.{};\nfn probe() {{\n  let _x = {}();\n}}\n", b.name, b.name)
       } else {
         format!("fn probe() with(Diverge) {{\n  let _x = {}();\n}}\n", b.name)
       };
