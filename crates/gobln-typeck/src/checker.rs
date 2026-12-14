@@ -422,7 +422,10 @@ impl<'a> TypeChecker<'a> {
                       self.type_defining_module.insert(e.name.clone(), std_mod.path.to_string());
                       std_items.push(Item::Enum(e));
                     }
-                    Item::Fn(f) if f.is_pub || f.name.starts_with('_') => {
+                    Item::Fn(mut f) => {
+                      if !f.name.starts_with('_') {
+                        f.is_pub = true;
+                      }
                       let selected = sel.contains(f.name.as_str());
                       local_module_fns.push((std_mod.path.to_string(), f, selected));
                     }
@@ -494,7 +497,10 @@ impl<'a> TypeChecker<'a> {
                         self.type_defining_module.insert(e.name.clone(), std_mod.path.to_string());
                         std_items.push(Item::Enum(e));
                       }
-                      Item::Fn(f) if f.is_pub || f.name.starts_with('_') => {
+                      Item::Fn(mut f) => {
+                        if !f.name.starts_with('_') {
+                          f.is_pub = true;
+                        }
                         let selected = f.name == *target;
                         local_module_fns.push((std_mod.path.to_string(), f, selected));
                       }
@@ -549,7 +555,10 @@ impl<'a> TypeChecker<'a> {
                       self.type_defining_module.insert(e.name.clone(), std_mod.path.to_string());
                       std_items.push(Item::Enum(e));
                     }
-                    Item::Fn(f) if f.is_pub || f.name.starts_with('_') => {
+                    Item::Fn(mut f) => {
+                      if !f.name.starts_with('_') {
+                        f.is_pub = true;
+                      }
                       local_module_fns.push((std_mod.path.to_string(), f, false));
                     }
                     Item::Const(c) => {
@@ -589,10 +598,14 @@ impl<'a> TypeChecker<'a> {
       && let Ok(parsed) = parse_stdlib_source(std_mod.file_name, std_mod.source)
     {
       for it in parsed.items {
-        if let Item::Type(td) = it
-          && td.name == "Error"
-        {
-          std_items.push(Item::Type(td));
+        match it {
+          Item::Type(td) if td.name == "Error" => {
+            std_items.push(Item::Type(td));
+          }
+          Item::Enum(ed) if ed.name == "ErrorKind" => {
+            std_items.push(Item::Enum(ed));
+          }
+          _ => {}
         }
       }
     }
@@ -666,7 +679,8 @@ impl<'a> TypeChecker<'a> {
         for it in parsed.items {
           match it {
             Item::Effect(_) | Item::EffectAlias(_) | Item::Enum(_) => std_items.push(it),
-            Item::Fn(f) if mod_path == "std.sys" && f.is_pub => {
+            Item::Fn(mut f) if mod_path == "std.sys" && !f.name.starts_with('_') => {
+              f.is_pub = true;
               local_module_fns.push((std_mod.path.to_string(), f, false));
             }
             Item::Type(mut td) => {
@@ -1914,7 +1928,7 @@ impl<'a> TypeChecker<'a> {
       ) || matches!(
         &expr.kind,
         ExprKind::Call { callee, .. }
-          if matches!(&callee.kind, ExprKind::Var(n) if n == "Failed.raise" || n == "context" || n == "Async.timeout")
+          if matches!(&callee.kind, ExprKind::Var(n) if n == "Failed.raise" || n == "Failed.fail" || n == "context" || n == "Async.timeout")
       );
 
       if !is_explicit_option && !is_control_or_hole {
@@ -6186,7 +6200,7 @@ impl<'a> TypeChecker<'a> {
             op: IntrinsicOp::SysCwd,
             args: Vec::new(),
           },
-          ty: Ty::Result(Box::new(Ty::String), Box::new(Ty::String)),
+          ty: Ty::Result(Box::new(Ty::String), Box::new(Ty::Tuple(vec![Ty::I32, Ty::String]))),
           span,
         })
       }
@@ -10892,7 +10906,7 @@ fn builtin_adl_target(ty: &Ty, fn_name: &str) -> Option<(&'static str, &'static 
     }
     Ty::Array(_, _) => matches!(fn_name, "get" | "set").then_some(("std.array", "Array")),
     Ty::Option(_) => (fn_name == "ok_or").then_some(("std.error", "Option")),
-    Ty::Result(_, _) => (fn_name == "or_fail").then_some(("std.error", "Result")),
+    Ty::Result(_, _) => matches!(fn_name, "or_fail" | "map_err").then_some(("std.error", "Result")),
     _ => None,
   }
 }

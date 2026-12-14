@@ -2040,14 +2040,19 @@ pub extern "C" fn gob_sys_cwd(out_str: *mut *mut u8) -> i32 {
       unsafe {
         *out_str = alloc_string_from_bytes(text.as_bytes());
       }
-      1
+      0
     }
     Err(e) => {
       let msg = e.to_string();
       unsafe {
         *out_str = alloc_string_from_bytes(msg.as_bytes());
       }
-      0
+      match e.kind() {
+        std::io::ErrorKind::NotFound => 1,
+        std::io::ErrorKind::PermissionDenied => 2,
+        std::io::ErrorKind::Unsupported => 9,
+        _ => 10,
+      }
     }
   }
 }

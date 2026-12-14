@@ -73,8 +73,10 @@ Concise reference for writing valid `.gob` code.
 - Standard I/O & process effects:
   - `Console` operations are always qualified (`Console.println`, `Console.print`, `Console.eprintln`, `Console.read_line`; unqualified `println` is not in prelude).
   - `Shell.run(program: String, args: Vec[String]) -> CmdOutput` returns `(code: i32, stdout: String, stderr: String)`.
-  - Opt-in `std.sys` (`use std.sys.Sys;` or `use std.sys.{Sys, args, env, exit, cwd, os, arch};`) provides `Sys.args() -> Vec[String] with(Sys)`, `Sys.env(key: String) -> Option[String] with(Sys)`, `Sys.exit(code: i32) -> ! with(Sys)`, `Sys.cwd() -> Result[String, String] with(Sys)`, plus pure target queries `Sys.os() -> String` and `Sys.arch() -> String`.
-- Postfix `?` promotes `Result[T, E]` to `T with(Failed[E])` (same precedence as `()`, `.x`, `[i]`):
+  - Opt-in `std.sys` (`use std.sys.Sys;` or `use std.sys.{Sys, args, env, exit, cwd, os, arch};`) provides `Sys.args() -> Vec[String] with(Sys)`, `Sys.env(key: String) -> Option[String] with(Sys)`, `Sys.exit(code: i32) -> ! with(Sys)`, `Sys.cwd() -> String with(Sys, Failed[Error])`, plus pure target queries `Sys.os() -> String` and `Sys.arch() -> String`.
+- Two-tier error model & postfix `?` (`Result[T, E]` -> `T with(Failed[E])`, same precedence as `()`, `.x`, `[i]`):
+  - Prelude provides `ErrorKind` (`NotFound`, `PermissionDenied`, `AlreadyExists`, `InvalidInput`, `InvalidData`, `UnexpectedEof`, `TimedOut`, `Interrupted`, `Unsupported`, `Io`, `Other`) and `Error = (kind: ErrorKind, message: String, cause: Option[String] = Option.None)` (`Error.new(kind, msg)`, `Error.other(msg)`).
+  - Pure parsers return `Result[T, ParseErr]` and promote into `with(Failed[Error])` via `Result.map_err` + `Result.or_fail` / `?`; OS/I/O ops raise `with(Failed[Error])` via `Failed.fail(err)` / `Failed.raise(err)` and are caught via `Failed.catch(|| ...)` / `catch(|| ...)`.
   - `let lines = Fs.read_to_string(path)? |> String.lines();`
   - `let text = path |> Fs.read_to_string()?;`
   - Multiple error types compose as `with(Failed[E1], Failed[E2])`.

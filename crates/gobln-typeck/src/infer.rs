@@ -382,6 +382,17 @@ impl<'a> TypeChecker<'a> {
         self.zonk_expr(res, reported);
         self.zonk_lambda(f, reported);
       }
+      TypedExprKind::ResultMapErr {
+        res,
+        f,
+        ok_ty,
+        out_err_ty,
+      } => {
+        self.zonk_ty(ok_ty, reported);
+        self.zonk_ty(out_err_ty, reported);
+        self.zonk_expr(res, reported);
+        self.zonk_lambda(f, reported);
+      }
       TypedExprKind::VecUpdate { vec, index, body } => {
         self.zonk_expr(vec, reported);
         self.zonk_expr(index, reported);

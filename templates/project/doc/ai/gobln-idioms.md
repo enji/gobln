@@ -404,7 +404,7 @@ fn main() with(Console, Sys) {
   let argv = Sys.args();
   let prog = if len(argv) > 0usize { require_arg(argv, 0usize) } else { "gob" };
   let mode = Sys.env("GOBLN_MODE") |> get_or("default");
-  let dir = Sys.cwd() |> get_or(".");
+  let dir = Failed.catch(|| Sys.cwd()) |> get_or(".");
   Console.println("prog={prog} mode={mode} dir={dir} target={target_triple()}");
 }
 ```

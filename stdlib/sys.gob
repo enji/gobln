@@ -1,13 +1,14 @@
 //! Process arguments, environment variables, working directory, exit, and target info (`std.sys`).
 //!
-//! Effectful host operations (`args`, `env`, `exit`, `cwd`) require `with(Sys)`.
+//! Effectful host operations (`args`, `env`, `exit`, `cwd`) require `with(Sys)`, and `cwd`
+//! additionally requires `Failed[Error]` (`with(Sys, Failed[Error])`).
 //! Compile-time target queries (`os`, `arch`) are pure and require no effects.
 //!
-//! Import `Sys` via `use std.sys.Sys;` (calling `Sys.args()`, `Sys.exit(0)`, `Sys.os()`, etc.)
+//! Import `Sys` via `use std.sys.Sys;` (calling `Sys.args()`, `Sys.exit(0i32)`, `Sys.os()`, etc.)
 //! or selectively import functions via `use std.sys.{Sys, args, env, exit, cwd, os, arch};`.
 
 /// Host operating system and process control effect (`args`, `env`, `cwd`, `exit`).
-pub effect Sys {}
+effect Sys {}
 
 /// Returns the command-line arguments passed to the process starting at `argv[0]`.
 ///
@@ -21,7 +22,7 @@ pub effect Sys {}
 ///   let _ = len(Sys.args());
 /// }
 /// ```
-pub fn args() -> Vec[String] with(Sys) {
+fn args() -> Vec[String] with(Sys) {
   Sys.__args()
 }
 
@@ -37,7 +38,7 @@ pub fn args() -> Vec[String] with(Sys) {
 ///   let _ = Sys.env("PATH");
 /// }
 /// ```
-pub fn env(key: String) -> Option[String] with(Sys) {
+fn env(key: String) -> Option[String] with(Sys) {
   Sys.__env(key)
 }
 
@@ -49,19 +50,39 @@ pub fn env(key: String) -> Option[String] with(Sys) {
 ///
 /// # Complexity
 /// `O(1)`.
-pub fn exit(code: i32) -> ! with(Sys) {
+fn exit(code: i32) -> ! with(Sys) {
   Sys.__exit(code)
 }
 
-/// Returns the current working directory as `Ok(path)` or `Err(reason)`.
+/// Returns the current working directory, raising `Failed[Error]` on failure.
 ///
-/// On native targets wraps `std::env::current_dir()`; on WASI returns `PWD` when
-/// available or `Err("cwd unavailable on wasi")`.
+/// On native targets wraps `std::env::current_dir()` and raises `ErrorKind.NotFound`,
+/// `ErrorKind.PermissionDenied`, or `ErrorKind.Io` on OS error. On WASI returns `PWD`
+/// when available or raises `ErrorKind.Unsupported` (`"cwd is not supported on wasi"`).
 ///
 /// # Complexity
 /// `O(1)` in path length.
-pub fn cwd() -> Result[String, String] with(Sys) {
-  Sys.__cwd()
+///
+/// # Examples
+/// ```gobln
+/// use std.sys.Sys;
+/// fn main() with(Sys) {
+///   let _ = Failed.catch(|| Sys.cwd());
+/// }
+/// ```
+fn cwd() -> String with(Sys, Failed[Error]) {
+  match Sys.__cwd() {
+    Ok(path) -> path,
+    Err((code, msg)) -> {
+      let kind = match code {
+        1i32 -> ErrorKind.NotFound,
+        2i32 -> ErrorKind.PermissionDenied,
+        9i32 -> ErrorKind.Unsupported,
+        _ -> ErrorKind.Io,
+      };
+      Failed.fail(Error(kind: kind, message: msg))
+    },
+  }
 }
 
 /// Returns the target OS name (`"linux"`, `"macos"`, `"windows"`, `"wasi"`).
@@ -76,7 +97,7 @@ pub fn cwd() -> Result[String, String] with(Sys) {
 /// use std.sys.Sys;
 /// assert(!is_empty(Sys.os()));
 /// ```
-pub fn os() -> String {
+fn os() -> String {
   Sys.__os()
 }
 
@@ -92,6 +113,6 @@ pub fn os() -> String {
 /// use std.sys.Sys;
 /// assert(!is_empty(Sys.arch()));
 /// ```
-pub fn arch() -> String {
+fn arch() -> String {
   Sys.__arch()
 }

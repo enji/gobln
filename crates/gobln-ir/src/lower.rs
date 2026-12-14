@@ -1981,6 +1981,7 @@ impl<'m> FnBuilder<'m> {
 
     let dead_bb = self.new_block();
     self.cur_bb = dead_bb;
+    self.terminate(Terminator::Unreachable);
   }
 
   fn lower_call_with_effects(&mut self, callee_id: FuncId, mut arg_locals: Vec<LocalId>, ok_ir_ty: IrType) -> Option<LocalId> {
@@ -3610,6 +3611,118 @@ impl<'m> FnBuilder<'m> {
         self.cur_bb = join_bb;
         Some(res_local)
       }
+      TypedExprKind::ResultMapErr {
+        res,
+        f,
+        ok_ty,
+        out_err_ty,
+      } => {
+        let res_ir_ty = self.module.lower_ty(&res.ty);
+        let res_val = self.lower_expr(res).expect("Result.map_err res argument");
+        let in_eid = match res_ir_ty {
+          IrType::EnumPtr(id) | IrType::EnumScalar(id) => id,
+          _ => unreachable!("Result.map_err scrutinee is Result enum"),
+        };
+        let out_eid = match ir_ty {
+          IrType::EnumPtr(id) | IrType::EnumScalar(id) => id,
+          _ => unreachable!("Result.map_err return type is Result enum"),
+        };
+        let in_err_ty = match &res.ty {
+          Ty::Result(_, e) => e.as_ref(),
+          _ => unreachable!("Result.map_err scrutinee has Result type"),
+        };
+        let ok_ir = self.module.lower_ty(ok_ty);
+        let in_err_ir = self.module.lower_ty(in_err_ty);
+        let out_err_ir = self.module.lower_ty(out_err_ty);
+        let res_local = self.new_local(ir_ty);
+
+        let tag = self.new_local(IrType::I32);
+        self.emit(IrInst::EnumTag {
+          dst: tag,
+          enum_id: in_eid,
+          base: res_val,
+        });
+        let ok_tag = self.new_local(IrType::I32);
+        self.emit(IrInst::ConstI32 {
+          dst: ok_tag,
+          val: RESULT_TAG_OK as i32,
+        });
+        let is_ok = self.new_local(IrType::Bool);
+        self.emit(IrInst::BinOp {
+          dst: is_ok,
+          op: IrBinOp::Eq,
+          operand_ty: IrType::I32,
+          lhs: tag,
+          rhs: ok_tag,
+        });
+        let ok_bb = self.new_block();
+        let err_bb = self.new_block();
+        let join_bb = self.new_block();
+        self.terminate(Terminator::Branch {
+          cond: is_ok,
+          then_bb: ok_bb,
+          else_bb: err_bb,
+        });
+
+        self.cur_bb = ok_bb;
+        let ok_payloads = if ok_ir != IrType::Unit {
+          let ok_local = self.new_local(ok_ir);
+          self.emit(IrInst::EnumPayloadGet {
+            dst: ok_local,
+            base: res_val,
+            enum_id: in_eid,
+            tag: RESULT_TAG_OK,
+            field_idx: 0,
+          });
+          vec![ok_local]
+        } else {
+          Vec::new()
+        };
+        self.emit(IrInst::EnumNew {
+          dst: res_local,
+          enum_id: out_eid,
+          tag: RESULT_TAG_OK,
+          payloads: ok_payloads,
+        });
+        self.terminate(Terminator::Jump { target: join_bb });
+
+        self.cur_bb = err_bb;
+        self.push_scope();
+        if in_err_ir != IrType::Unit {
+          let err_local = self.new_local(in_err_ir);
+          self.emit(IrInst::EnumPayloadGet {
+            dst: err_local,
+            base: res_val,
+            enum_id: in_eid,
+            tag: RESULT_TAG_ERR,
+            field_idx: 0,
+          });
+          if let Some((pname, _)) = f.params.first()
+            && pname != "_"
+          {
+            self.bind_var(pname.clone(), err_local);
+          }
+        }
+        let mapped_err = self.lower_block(&f.body);
+        self.pop_scope();
+        if !self.cur_block_terminated() {
+          let err_payloads = if out_err_ir != IrType::Unit {
+            mapped_err.into_iter().collect()
+          } else {
+            Vec::new()
+          };
+          self.emit(IrInst::EnumNew {
+            dst: res_local,
+            enum_id: out_eid,
+            tag: RESULT_TAG_ERR,
+            payloads: err_payloads,
+          });
+          self.terminate(Terminator::Jump { target: join_bb });
+        }
+
+        self.cur_bb = join_bb;
+        Some(res_local)
+      }
       TypedExprKind::VecUpdate { vec, index, body } => {
         let elem_ty = match &vec.ty {
           Ty::Vec(t) => self.module.lower_ty(t),
@@ -3801,11 +3914,19 @@ impl<'m> FnBuilder<'m> {
             tag: OPTION_TAG_SOME,
             payloads: vec![cause_str],
           });
+          // Error = (kind: ErrorKind, message: String, cause: Option[String])
+          // ErrorKind.Other is variant tag 10 (EnumScalar).
+          let kind_field_ty = self.module.structs[err_sid.0 as usize].fields[0].ty;
+          let kind_other = self.new_local(kind_field_ty);
+          self.emit(IrInst::ConstI32 {
+            dst: kind_other,
+            val: 10,
+          });
           let err_obj = self.new_local(IrType::StructPtr(err_sid));
           self.emit(IrInst::StructNew {
             dst: err_obj,
             struct_id: err_sid,
-            fields: vec![msg_local, cause_opt],
+            fields: vec![kind_other, msg_local, cause_opt],
           });
           self.emit_raise_failed(&error_ty, Some(err_obj));
         }
@@ -5962,13 +6083,20 @@ impl<'m> FnBuilder<'m> {
       }
       IntrinsicOp::SysCwd => {
         let res_eid = extract_enum_id(ir_ty);
+        let pair_sid = match res_ty {
+          Ty::Result(_, err_ty) => match self.module.lower_ty(err_ty) {
+            IrType::StructPtr(sid) => sid,
+            _ => unreachable!("Sys.__cwd error payload must be (i32, String) tuple struct"),
+          },
+          _ => unreachable!("Sys.__cwd must return Result[String, (i32, String)]"),
+        };
         let dst = self.new_local(ir_ty);
         self.emit(IrInst::HostCall {
           dst: Some(dst),
           op: HostOp::SysCwd,
           args: Vec::new(),
           aux_enum_id: Some(res_eid),
-          aux_struct_id: None,
+          aux_struct_id: Some(pair_sid),
         });
         Some(dst)
       }
@@ -13692,7 +13820,8 @@ fn expr_escapes_var(expr: &TypedExpr, name: &str) -> bool {
     TypedExprKind::OptionGetOrElse { opt: src, fallback, .. }
     | TypedExprKind::ResultGetOrElse { res: src, fallback, .. }
     | TypedExprKind::OptionAndThen { opt: src, f: fallback, .. }
-    | TypedExprKind::ResultAndThen { res: src, f: fallback, .. } => {
+    | TypedExprKind::ResultAndThen { res: src, f: fallback, .. }
+    | TypedExprKind::ResultMapErr { res: src, f: fallback, .. } => {
       expr_escapes_var(src, name) || lambda_escapes_var(fallback, name)
     }
     TypedExprKind::VecUpdate { vec, index, body } => {

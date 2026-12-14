@@ -136,6 +136,7 @@ const fn prelude(module: &'static str, name: &'static str, kind: PreludeKind) ->
 /// `stdlib/prelude.gob` must list exactly these symbols.
 pub const PRELUDE_SYMBOLS: &[PreludeSymbol] = &[
   prelude("std.error", "Error", PreludeKind::Type),
+  prelude("std.error", "ErrorKind", PreludeKind::Type),
   prelude("std.io", "IoError", PreludeKind::Type),
   prelude("std.io", "DirEntry", PreludeKind::Type),
   prelude("std.io", "path", PreludeKind::Fn),

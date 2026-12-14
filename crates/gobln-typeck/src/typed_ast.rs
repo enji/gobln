@@ -524,6 +524,13 @@ pub enum TypedExprKind {
     out_ok_ty: Ty,
     err_ty: Ty,
   },
+  /// `Result.map_err(res, |e| ...)` transforms the error payload of `Result[T, E]` into `Result[T, F]` lazily.
+  ResultMapErr {
+    res: Box<TypedExpr>,
+    f: Box<TypedLambda>,
+    ok_ty: Ty,
+    out_err_ty: Ty,
+  },
   /// `Vec.update(xs, idx, f)` updates element at `idx` in-place when `rc == 1` (CoW when `rc > 1`, traps if OOB).
   VecUpdate {
     vec: Box<TypedExpr>,

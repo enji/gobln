@@ -7,7 +7,7 @@
 ## Prelude
 
 - `std.async`: `Async`
-- `std.error`: `Error`, `and_then`, `get_or`, `get_or_else`
+- `std.error`: `Error`, `ErrorKind`, `and_then`, `get_or`, `get_or_else`
 - `std.io`: `Clock`, `Console`, `DirEntry`, `Fs`, `Io`, `IoError`, `file_name`, `path`
 - `std.iter`: `Ordering`, `all`, `any`, `chain`, `chunks`, `collect`, `converge`, `count`, `drop`, `drop_while`, `each`, `eachb`, `event_loop`, `filter`, `filter_map`, `find`, `find_map`, `flat_map`, `flatten`, `fold`, `foldb`, `is_empty`, `len`, `map`, `max`, `min`, `nth`, `position`, `product`, `rev`, `saturating_sub`, `scan`, `scanb`, `skip_while`, `step_by`, `sum`, `take`, `take_while`, `windows`, `zip`, `zip_with_index`
 - `std.shell`: `Shell`
@@ -94,14 +94,37 @@ Intrinsic operations:
 
 ## `std.error`
 
-Structured error values and zero-cost `Failed[E]` / `Result[T, E]` interop.
+Structured error values (`ErrorKind`, `Error`) and zero-cost `Failed[E]` / `Result[T, E]` interop.
 
-- `type Error = (message: String, cause: Option[String]) derive(Eq, Show)` *(prelude)* — Standard structured error type used when unifying `Failed[E]` via `context`.
+Two-tier error convention:
+- Pure parsers and domain validators return `Result[T, ParseError]` (promotable via `Result.map_err` + `Result.or_fail` / `?`).
+- OS/I/O operations raise `with(Failed[Error])` directly via `Failed.fail(err)` / `Failed.raise(err)` and are caught via `Failed.catch(|| ...)` / `catch(|| ...)`.
+
+Built-ins provided by the compiler:
+- `Error.new(kind: ErrorKind, message: String) -> Error`
+- `Error.other(message: String) -> Error`
+- `Failed.fail(err: E) -> ! with(Failed[E])` / `Failed.raise(err: E) -> ! with(Failed[E])`
+- `Failed.catch(|| { ... }) -> Result[T, E]` / `catch(|| { ... }) -> Result[T, E]`
+- `Result.Ok(v: T) / Result.Err(e: E)`
+- `Result.map_err[T, E, F](res: Result[T, E], f: fn(E) -> F) -> Result[T, F]`
+- `Result.or_fail[T, E](res: Result[T, E]) -> T with(Failed[E])`
+- `Result.get_or[T, E](res: Result[T, E], default: T) -> T`
+- `Result.get_or_else[T, E](res: Result[T, E], fallback: fn(E) -> T) -> T`
+- `Result.and_then[T, U, E](res: Result[T, E], f: fn(T) -> Result[U, E]) -> Result[U, E]`
+- `Option.ok_or(opt: Option[T], err: E) -> Result[T, E]`
+- `Option.get_or[T](opt: Option[T], default: T) -> T`
+- `Option.get_or_else[T](opt: Option[T], fallback: fn() -> T) -> T`
+- `Option.and_then[T, U](opt: Option[T], f: fn(T) -> Option[U]) -> Option[U]`
+- `expr?` (postfix propagate for `Result[T, E]` -> `T with(Failed[E])`)
+- `context(message: String, || { ... }) -> T with(Failed[Error])`
+
+- `enum ErrorKind derive(Eq, Show) { NotFound, PermissionDenied, AlreadyExists, InvalidInput, InvalidData, UnexpectedEof, TimedOut, Interrupted, Unsupported, Io, Other }` *(prelude)* — Category classifying an OS, I/O, or runtime `Error`.
+- `type Error = (kind: ErrorKind, message: String, cause: Option[String] = ...) derive(Eq, Show)` *(prelude)* — Standard structured error used by `with(Failed[Error])` and `context`.
 - `fn get_or[C, T](x: C, default: T) -> T` *(prelude)* — Extracts `Option[T]` / `Result[T, E]` or returns `default`.
 - `fn get_or_else[C, F, T](x: C, fallback: F) -> T` *(prelude)* — Extracts `Option[T]` / `Result[T, E]` or lazily evaluates `fallback`.
 - `fn and_then[C, F, R](x: C, f: F) -> R` *(prelude)* — Chains a fallible or optional computation on `Option[T]` or `Result[T, E]`.
-- `fn error_new(message: String) -> Error` — Constructs a plain `Error` with no underlying cause.
-- `fn error_with_cause(message: String, cause: String) -> Error` — Constructs an `Error` with a formatted underlying cause string.
+- `fn error_new(message: String) -> Error` — Constructs a plain `Error` with `ErrorKind.Other` and no underlying cause.
+- `fn error_with_cause(message: String, cause: String) -> Error` — Constructs an `Error` with `ErrorKind.Other` and an underlying cause.
 
 ## `std.ffi`
 
@@ -307,17 +330,18 @@ UTF-8 immutable FBIP strings (`rc == 1` mutates in-place in `O(N)`).
 
 Process arguments, environment variables, working directory, exit, and target info (`std.sys`).
 
-Effectful host operations (`args`, `env`, `exit`, `cwd`) require `with(Sys)`.
+Effectful host operations (`args`, `env`, `exit`, `cwd`) require `with(Sys)`, and `cwd`
+additionally requires `Failed[Error]` (`with(Sys, Failed[Error])`).
 Compile-time target queries (`os`, `arch`) are pure and require no effects.
 
-Import `Sys` via `use std.sys.Sys;` (calling `Sys.args()`, `Sys.exit(0)`, `Sys.os()`, etc.)
+Import `Sys` via `use std.sys.Sys;` (calling `Sys.args()`, `Sys.exit(0i32)`, `Sys.os()`, etc.)
 or selectively import functions via `use std.sys.{Sys, args, env, exit, cwd, os, arch};`.
 
 - `effect Sys` — Host operating system and process control effect (`args`, `env`, `cwd`, `exit`).
 - `fn args() -> Vec[String] with(Sys)` — Returns the command-line arguments passed to the process starting at `argv[0]`.
 - `fn env(key: String) -> Option[String] with(Sys)` — Looks up environment variable `key`, returning `Some(val)` or `None`.
 - `fn exit(code: i32) -> ! with(Sys)` — Terminates the process immediately with exit status `code` (diverging `!`).
-- `fn cwd() -> Result[String, String] with(Sys)` — Returns the current working directory as `Ok(path)` or `Err(reason)`.
+- `fn cwd() -> String with(Sys, Failed[Error])` — Returns the current working directory, raising `Failed[Error]` on failure.
 - `fn os() -> String` — Returns the target OS name (`"linux"`, `"macos"`, `"windows"`, `"wasi"`).
 - `fn arch() -> String` — Returns the target CPU architecture name (`"x86_64"`, `"aarch64"`, `"wasm32"`).
 

@@ -798,7 +798,7 @@ fn add_generic[T: Numeric](a: T, b: T) -> T {
 
 fn check_error(flag: bool) -> i64 with(Failed[Error]) {
   if flag {
-    let e: Error = ("prelude-fail", None);
+    let e: Error = (ErrorKind.Other, "prelude-fail", None);
     Failed.raise(e)
   } else {
     10

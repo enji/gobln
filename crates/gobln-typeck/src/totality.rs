@@ -556,7 +556,8 @@ fn is_pure_terminating_expr(expr: &TypedExpr, meta: &FnAnalysisMeta<'_>) -> bool
     TypedExprKind::OptionGetOrElse { opt: src, fallback, .. }
     | TypedExprKind::ResultGetOrElse { res: src, fallback, .. }
     | TypedExprKind::OptionAndThen { opt: src, f: fallback, .. }
-    | TypedExprKind::ResultAndThen { res: src, f: fallback, .. } => {
+    | TypedExprKind::ResultAndThen { res: src, f: fallback, .. }
+    | TypedExprKind::ResultMapErr { res: src, f: fallback, .. } => {
       is_pure_terminating_expr(src, meta) && is_pure_terminating_block(&fallback.body, meta)
     }
     TypedExprKind::VecUpdate { vec, index, body } => {
@@ -1137,7 +1138,8 @@ fn collect_calls_expr(expr: &TypedExpr, env: &PathEnv, meta: &FnAnalysisMeta<'_>
     TypedExprKind::OptionGetOrElse { opt: src, fallback, .. }
     | TypedExprKind::ResultGetOrElse { res: src, fallback, .. }
     | TypedExprKind::OptionAndThen { opt: src, f: fallback, .. }
-    | TypedExprKind::ResultAndThen { res: src, f: fallback, .. } => {
+    | TypedExprKind::ResultAndThen { res: src, f: fallback, .. }
+    | TypedExprKind::ResultMapErr { res: src, f: fallback, .. } => {
       collect_calls_expr(src, env, meta, out);
       let mut lenv = env.clone();
       for (pname, _) in &fallback.params {
@@ -1505,7 +1507,8 @@ impl<'a> TypeChecker<'a> {
       TypedExprKind::OptionGetOrElse { opt: src, fallback, .. }
       | TypedExprKind::ResultGetOrElse { res: src, fallback, .. }
       | TypedExprKind::OptionAndThen { opt: src, f: fallback, .. }
-      | TypedExprKind::ResultAndThen { res: src, f: fallback, .. } => {
+      | TypedExprKind::ResultAndThen { res: src, f: fallback, .. }
+    | TypedExprKind::ResultMapErr { res: src, f: fallback, .. } => {
         self.check_unbounded_expr(src, false);
         self.check_unbounded_block(&fallback.body, false);
       }

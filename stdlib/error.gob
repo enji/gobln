@@ -1,22 +1,48 @@
-//! Structured error values and zero-cost `Failed[E]` / `Result[T, E]` interop.
+//! Structured error values (`ErrorKind`, `Error`) and zero-cost `Failed[E]` / `Result[T, E]` interop.
+//!
+//! Two-tier error convention:
+//! - Pure parsers and domain validators return `Result[T, ParseError]` (promotable via `Result.map_err` + `Result.or_fail` / `?`).
+//! - OS/I/O operations raise `with(Failed[Error])` directly via `Failed.fail(err)` / `Failed.raise(err)` and are caught via `Failed.catch(|| ...)` / `catch(|| ...)`.
+//!
+//! Built-ins provided by the compiler:
+//! - `Error.new(kind: ErrorKind, message: String) -> Error`
+//! - `Error.other(message: String) -> Error`
+//! - `Failed.fail(err: E) -> ! with(Failed[E])` / `Failed.raise(err: E) -> ! with(Failed[E])`
+//! - `Failed.catch(|| { ... }) -> Result[T, E]` / `catch(|| { ... }) -> Result[T, E]`
+//! - `Result.Ok(v: T) / Result.Err(e: E)`
+//! - `Result.map_err[T, E, F](res: Result[T, E], f: fn(E) -> F) -> Result[T, F]`
+//! - `Result.or_fail[T, E](res: Result[T, E]) -> T with(Failed[E])`
+//! - `Result.get_or[T, E](res: Result[T, E], default: T) -> T`
+//! - `Result.get_or_else[T, E](res: Result[T, E], fallback: fn(E) -> T) -> T`
+//! - `Result.and_then[T, U, E](res: Result[T, E], f: fn(T) -> Result[U, E]) -> Result[U, E]`
+//! - `Option.ok_or(opt: Option[T], err: E) -> Result[T, E]`
+//! - `Option.get_or[T](opt: Option[T], default: T) -> T`
+//! - `Option.get_or_else[T](opt: Option[T], fallback: fn() -> T) -> T`
+//! - `Option.and_then[T, U](opt: Option[T], f: fn(T) -> Option[U]) -> Option[U]`
+//! - `expr?` (postfix propagate for `Result[T, E]` -> `T with(Failed[E])`)
+//! - `context(message: String, || { ... }) -> T with(Failed[Error])`
 
-// Built-ins provided by the compiler:
-//   Failed.raise(err: E) -> T with(Failed[E])
-//   Result.Ok(v: T) / Result.Err(e: E)
-//   Result.or_fail(res: Result[T, E]) -> T with(Failed[E])
-//   Result.get_or[T, E](res: Result[T, E], default: T) -> T
-//   Result.get_or_else[T, E](res: Result[T, E], fallback: fn(E) -> T) -> T
-//   Result.and_then[T, U, E](res: Result[T, E], f: fn(T) -> Result[U, E]) -> Result[U, E]
-//   Option.ok_or(opt: Option[T], err: E) -> Result[T, E]
-//   Option.get_or[T](opt: Option[T], default: T) -> T
-//   Option.get_or_else[T](opt: Option[T], fallback: fn() -> T) -> T
-//   Option.and_then[T, U](opt: Option[T], f: fn(T) -> Option[U]) -> Option[U]
-//   expr? (postfix propagate for `Result[T, E]` -> `T with(Failed[E])`)
-//   context(message: String, || { ... }) -> T with(Failed[Error])
-//   catch(|| { ... }) -> Result[T, E]
+/// Category classifying an OS, I/O, or runtime `Error`.
+enum ErrorKind derive(Eq, Show) {
+  NotFound,
+  PermissionDenied,
+  AlreadyExists,
+  InvalidInput,
+  InvalidData,
+  UnexpectedEof,
+  TimedOut,
+  Interrupted,
+  Unsupported,
+  Io,
+  Other,
+}
 
-/// Standard structured error type used when unifying `Failed[E]` via `context`.
-type Error = (message: String, cause: Option[String]) derive(Eq, Show);
+/// Standard structured error used by `with(Failed[Error])` and `context`.
+type Error = (
+  kind: ErrorKind,
+  message: String,
+  cause: Option[String] = Option.None,
+) derive(Eq, Show);
 
 /// Extracts `Option[T]` / `Result[T, E]` or returns `default`.
 ///
@@ -64,12 +90,12 @@ builtin fn get_or_else[C, F, T](x: C, fallback: F) -> T;
 /// ```
 builtin fn and_then[C, F, R](x: C, f: F) -> R;
 
-/// Constructs a plain `Error` with no underlying cause.
+/// Constructs a plain `Error` with `ErrorKind.Other` and no underlying cause.
 fn error_new(message: String) -> Error {
-  (message, Option.None)
+  Error(kind: ErrorKind.Other, message: message)
 }
 
-/// Constructs an `Error` with a formatted underlying cause string.
+/// Constructs an `Error` with `ErrorKind.Other` and an underlying cause.
 fn error_with_cause(message: String, cause: String) -> Error {
-  (message, Option.Some(cause))
+  Error(kind: ErrorKind.Other, message: message, cause: Option.Some(cause))
 }

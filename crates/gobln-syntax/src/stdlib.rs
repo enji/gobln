@@ -219,7 +219,7 @@ pub const STD_MODULES: &[StdModule] = &[
     path: "std.error",
     file_name: "stdlib/error.gob",
     source: include_str!("../../../stdlib/error.gob"),
-    exported_types: &["Error", "Option", "Result", "Failed"],
+    exported_types: &["Error", "ErrorKind", "Option", "Result", "Failed"],
     exported_builtins: &["get_or", "get_or_else", "and_then", "context", "catch", "error_new", "error_with_cause"],
   },
   StdModule {

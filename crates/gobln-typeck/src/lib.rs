@@ -77,10 +77,10 @@ mod tests {
     let ast = parse_source("test.gob", src).expect("parse ok");
     let typed = check_program("test.gob", src, &ast).expect("typeck ok");
     // 3 user functions + 18 embedded `std.collections` non-generic functions (grid_area, unused_collections_helper, 16 BitSet fns)
-    // + 7 derived trait impl fns + 2 prelude `Error` derives + 4 prelude `IoError`/`DirEntry` derives + 2 prelude `path`/`file_name` fns
+    // + 7 derived trait impl fns + 4 prelude `ErrorKind`/`Error` derives + 4 prelude `IoError`/`DirEntry` derives + 2 prelude `path`/`file_name` fns
     // + 4 prelude `Ordering` derives
     // (all unused functions are pruned later by IR Reachability DCE)
-    assert_eq!(typed.functions.len(), 40);
+    assert_eq!(typed.functions.len(), 42);
     assert!(typed.functions.iter().any(|f| f.name == "eval"));
   }
 

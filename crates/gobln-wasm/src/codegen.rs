@@ -746,7 +746,7 @@ impl<'a> WasmEmitter<'a> {
     let str_sys_os_off = Self::push_static_str(&mut static_data, "wasi");
     let str_sys_arch_off = Self::push_static_str(&mut static_data, "wasm32");
     let str_sys_pwd_off = Self::push_static_str(&mut static_data, "PWD");
-    let str_sys_cwd_err_off = Self::push_static_str(&mut static_data, "cwd unavailable on wasi");
+    let str_sys_cwd_err_off = Self::push_static_str(&mut static_data, "cwd is not supported on wasi");
 
     let mut dict_offsets = Vec::with_capacity(ir.dicts.len());
     for dict in &ir.dicts {
@@ -4959,7 +4959,8 @@ impl<'a> WasmEmitter<'a> {
         let Some(d) = dst.and_then(get) else {
           return;
         };
-        let res_eid = aux_enum_id.expect("Result[String, String] enum");
+        let res_eid = aux_enum_id.expect("Result[String, (i32, String)] enum");
+        let pair_sid = aux_struct_id.expect("(i32, String) tuple struct");
         let layout = &self.ir.enums[res_eid.0 as usize];
         let ok_sz = layout.variants[RESULT_TAG_OK as usize].total_size as i32;
         let ok_off = layout.variants[RESULT_TAG_OK as usize].payloads[0].offset;
@@ -4971,7 +4972,12 @@ impl<'a> WasmEmitter<'a> {
         f.instruction(&Instruction::LocalTee(scratch.s0));
         f.instruction(&Instruction::I32Eqz);
         f.instruction(&Instruction::If(BlockType::Empty));
-        // Err("cwd unavailable on wasi")
+        // Err((9i32 /* Unsupported */, "cwd is not supported on wasi"))
+        f.instruction(&Instruction::I32Const(9));
+        f.instruction(&Instruction::LocalSet(scratch.s1));
+        f.instruction(&Instruction::I32Const(self.str_sys_cwd_err_off as i32));
+        f.instruction(&Instruction::LocalSet(scratch.s2));
+        self.emit_tuple2_i32(f, pair_sid, scratch.s1, scratch.s2, scratch.s0);
         f.instruction(&Instruction::I32Const(err_sz));
         f.instruction(&Instruction::Call(self.rt(RT_ALLOC)));
         f.instruction(&Instruction::LocalTee(d));
@@ -4981,7 +4987,7 @@ impl<'a> WasmEmitter<'a> {
         f.instruction(&Instruction::I32Const(RESULT_TAG_ERR as i32));
         f.instruction(&Instruction::I32Store(ma(4, 2)));
         f.instruction(&Instruction::LocalGet(d));
-        f.instruction(&Instruction::I32Const(self.str_sys_cwd_err_off as i32));
+        f.instruction(&Instruction::LocalGet(scratch.s0));
         f.instruction(&Instruction::I32Store(ma(err_off, 2)));
         f.instruction(&Instruction::Else);
         // Ok(pwd)

@@ -575,14 +575,14 @@ impl<'a> TypeChecker<'a> {
     expected: Option<&Ty>,
     span: Span,
   ) -> Option<TypedExpr> {
-    // 1. `Failed.raise(err)`
-    if fn_name == "Failed.raise" {
+    // 1. `Failed.raise(err)` / `Failed.fail(err)`
+    if fn_name == "Failed.raise" || fn_name == "Failed.fail" {
       if args.len() != 1 {
         self.diagnostics.push(
           self
             .diag(
               E0206_ARITY_MISMATCH,
-              format!("`Failed.raise` expects 1 argument, found {}", args.len()),
+              format!("`{fn_name}` expects 1 argument, found {}", args.len()),
               span,
             )
             .with_expected("1")
@@ -597,16 +597,101 @@ impl<'a> TypeChecker<'a> {
       let typed_err = self.check_expr(&args[0], None);
       let err_ty = typed_err.ty.clone();
       if err_ty != Ty::Error {
-        self.require_failed_ty(&err_ty, "Failed.raise", span);
+        self.require_failed_ty(&err_ty, fn_name, span);
       }
-      // `Failed.raise` diverges into early return, so it adopts the expected type (or `Unit` if unconstrained).
-      let res_ty = expected.cloned().unwrap_or(Ty::Unknown);
+      // `Failed.raise` / `Failed.fail` diverges into early return (bottom type `!`),
+      // coercing cleanly into any expected branch or return type.
       return Some(TypedExpr {
         kind: TypedExprKind::FailedRaise {
           err: Box::new(typed_err),
           err_ty,
         },
-        ty: res_ty,
+        ty: Ty::Never,
+        span,
+      });
+    }
+
+    // 1b. `Error.new(kind: ErrorKind, message: String) -> Error` and `Error.other(message: String) -> Error`
+    if fn_name == "Error.new" || fn_name == "Error.other" {
+      let Some(&TypeSymbol::Struct(err_sid)) = self.type_names.get("Error") else {
+        return None;
+      };
+      let Some(&TypeSymbol::Enum(kind_eid)) = self.type_names.get("ErrorKind") else {
+        return None;
+      };
+      let kind_ty = Ty::Enum(kind_eid);
+      let err_ty = Ty::Struct(err_sid);
+      let (kind_expr, msg_expr) = if fn_name == "Error.new" {
+        if args.len() != 2 {
+          self.diagnostics.push(
+            self
+              .diag(
+                E0206_ARITY_MISMATCH,
+                format!("`Error.new` expects 2 arguments `(kind, message)`, found {}", args.len()),
+                span,
+              )
+              .with_expected("2")
+              .with_actual(args.len().to_string()),
+          );
+          return Some(TypedExpr {
+            kind: TypedExprKind::Error,
+            ty: err_ty,
+            span,
+          });
+        }
+        let k = self.check_expr(&args[0], Some(&kind_ty));
+        self.expect_ty_match(&kind_ty, &k.ty, k.span, "first argument to `Error.new`");
+        let m = self.check_expr(&args[1], Some(&Ty::String));
+        self.expect_ty_match(&Ty::String, &m.ty, m.span, "second argument to `Error.new`");
+        (k, m)
+      } else {
+        if args.len() != 1 {
+          self.diagnostics.push(
+            self
+              .diag(
+                E0206_ARITY_MISMATCH,
+                format!("`Error.other` expects 1 argument `(message)`, found {}", args.len()),
+                span,
+              )
+              .with_expected("1")
+              .with_actual(args.len().to_string()),
+          );
+          return Some(TypedExpr {
+            kind: TypedExprKind::Error,
+            ty: err_ty,
+            span,
+          });
+        }
+        let other_tag = self.enums[kind_eid.0]
+          .variants
+          .iter()
+          .find(|v| v.name == "Other")
+          .map(|v| v.tag)
+          .unwrap_or(10);
+        let k = TypedExpr {
+          kind: TypedExprKind::EnumCtor {
+            enum_id: kind_eid,
+            tag: other_tag,
+            args: Vec::new(),
+          },
+          ty: kind_ty,
+          span,
+        };
+        let m = self.check_expr(&args[0], Some(&Ty::String));
+        self.expect_ty_match(&Ty::String, &m.ty, m.span, "argument to `Error.other`");
+        (k, m)
+      };
+      let none_cause = TypedExpr {
+        kind: TypedExprKind::OptionNone,
+        ty: Ty::Option(Box::new(Ty::String)),
+        span,
+      };
+      return Some(TypedExpr {
+        kind: TypedExprKind::NominalTuple {
+          type_id: err_sid,
+          fields: vec![kind_expr, msg_expr, none_cause],
+        },
+        ty: err_ty,
         span,
       });
     }
@@ -715,6 +800,11 @@ impl<'a> TypeChecker<'a> {
       return Some(res);
     }
 
+    // 2d. `Result.map_err(res, f)` -> `Result[T, F]`
+    if fn_name == "Result.map_err" {
+      return Some(self.check_result_map_err(args, expected, span));
+    }
+
     // 3. `context("message", || { ... })`
     if fn_name == "context" {
       if args.len() != 2 {
@@ -816,8 +906,8 @@ impl<'a> TypeChecker<'a> {
       });
     }
 
-    // 4. `catch(|| { ... })`
-    if fn_name == "catch" {
+    // 4. `catch(|| { ... })` / `Failed.catch(|| { ... })`
+    if fn_name == "catch" || fn_name == "Failed.catch" {
       if args.len() != 1 {
         self.diagnostics.push(
           self
@@ -3089,6 +3179,116 @@ impl<'a> TypeChecker<'a> {
           span,
         }
       }
+    }
+  }
+
+  /// Checks `Result.map_err[T, E, F](r: Result[T, E], f: fn(E) -> F) -> Result[T, F]`.
+  fn check_result_map_err(&mut self, args: &[Expr], expected: Option<&Ty>, span: Span) -> TypedExpr {
+    if args.len() != 2 {
+      self.diagnostics.push(
+        self
+          .diag(
+            E0206_ARITY_MISMATCH,
+            format!("`Result.map_err` expects 2 arguments `(res, f)`, found {}", args.len()),
+            span,
+          )
+          .with_expected("2")
+          .with_actual(args.len().to_string()),
+      );
+      return TypedExpr {
+        kind: TypedExprKind::Error,
+        ty: Ty::Error,
+        span,
+      };
+    }
+    let exp_in_res = match expected {
+      Some(Ty::Result(eok, _)) => Some(Ty::Result(eok.clone(), Box::new(Ty::Unknown))),
+      _ => None,
+    };
+    let mut typed_res = self.check_expr(&args[0], exp_in_res.as_ref());
+    let res_ty = self.resolve_ty(&typed_res.ty);
+    let (ok_raw, err_raw) = match res_ty {
+      Ty::Result(ok, err) => (*ok, *err),
+      Ty::Error => {
+        return TypedExpr {
+          kind: TypedExprKind::Error,
+          ty: Ty::Error,
+          span,
+        };
+      }
+      other => {
+        self.diagnostics.push(
+          self
+            .diag(
+              E0202_TYPE_MISMATCH,
+              format!(
+                "`Result.map_err` expects `Result[T, E]` as first argument, found `{}`",
+                self.ty_str(&other)
+              ),
+              typed_res.span,
+            )
+            .with_expected("Result[T, E]")
+            .with_actual(self.ty_str(&other)),
+        );
+        return TypedExpr {
+          kind: TypedExprKind::Error,
+          ty: Ty::Error,
+          span,
+        };
+      }
+    };
+    let mut ok_ty = self.resolve_ty(&ok_raw);
+    let mut err_ty = self.resolve_ty(&err_raw);
+    let exp_f_ret = match expected {
+      Some(Ty::Result(_, eerr)) if !matches!(**eerr, Ty::Unknown | Ty::Error) => Some((**eerr).clone()),
+      _ => None,
+    };
+    let Some(mut f) = self.resolve_traversal_callback(
+      args,
+      1,
+      vec![err_ty.clone()],
+      exp_f_ret.as_ref(),
+      false,
+      "Result.map_err",
+      span,
+    ) else {
+      return TypedExpr {
+        kind: TypedExprKind::Error,
+        ty: Ty::Error,
+        span,
+      };
+    };
+    if err_ty == Ty::Unknown {
+      err_ty = f
+        .params
+        .first()
+        .map(|(_, t)| self.resolve_ty(t))
+        .filter(|t| !matches!(t, Ty::Unknown | Ty::Error))
+        .unwrap_or(Ty::Unit);
+      if let Some((_, pty)) = f.params.first_mut()
+        && *pty == Ty::Unknown
+      {
+        *pty = err_ty.clone();
+      }
+    }
+    if ok_ty == Ty::Unknown
+      && let Some(Ty::Result(eok, _)) = expected
+      && !matches!(**eok, Ty::Unknown | Ty::Error)
+    {
+      ok_ty = self.resolve_ty(eok);
+    }
+    let out_err_ty = self.resolve_ty(&f.body.ty);
+    typed_res.ty = Ty::Result(Box::new(ok_ty.clone()), Box::new(err_ty));
+    let full_out = Ty::Result(Box::new(ok_ty.clone()), Box::new(out_err_ty.clone()));
+    TypedExpr {
+      kind: TypedExprKind::ResultMapErr {
+        res: Box::new(typed_res),
+        f: Box::new(f),
+        ok_ty,
+        out_err_ty,
+      },
+      ty: full_out,
+      span,
     }
   }
 }

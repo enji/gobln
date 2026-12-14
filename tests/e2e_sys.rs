@@ -121,7 +121,8 @@ fn pure_target_info() -> String {
     check_src(valid_bottom)
   );
 
-  // 4. Effect enforcement: args, env, cwd, exit all fail without `with(Sys)`.
+  // 4. Effect enforcement: args, env, cwd, exit fail without `with(Sys)`,
+  //    and `Sys.cwd()` additionally fails with `with(Sys)` alone when `Failed[Error]` is missing.
   for call in [
     "let _ = Sys.args();",
     "let _ = Sys.env(\"PATH\");",
@@ -135,6 +136,19 @@ fn pure_target_info() -> String {
       "expected E0201_EFFECT_MISMATCH for `{call}` without `with(Sys)`, got {errs:?}"
     );
   }
+
+  let errs_cwd_no_failed =
+    check_src("use std.sys.Sys; fn missing_failed() -> String with(Sys) { Sys.cwd() }").unwrap_err();
+  assert!(
+    errs_cwd_no_failed.iter().any(|c| c == E0201_EFFECT_MISMATCH),
+    "expected E0201_EFFECT_MISMATCH for `Sys.cwd()` without `Failed[Error]`, got {errs_cwd_no_failed:?}"
+  );
+
+  // 5. `Failed.fail` diverges (`!`), so it is valid in `-> !` functions.
+  assert!(
+    check_src("fn always_fail() -> ! with(Failed[Error]) { Failed.fail(Error.other(\"boom\")) }").is_ok(),
+    "expected `Failed.fail` in `-> !` function to typecheck"
+  );
 }
 
 #[test]
@@ -276,9 +290,10 @@ fn main() with(Console, Sys) {
   assert_eq(env("GOBLN_TASK11_TEST_VAR"), Some("gobln_val_42"));
   assert_eq(Sys.env("GOBLN_TASK11_UNSET_99999"), None);
 
-  let cwd_ok = match cwd() {
+  let cwd_res: Result[String, Error] = Failed.catch(|| cwd());
+  let cwd_ok = match cwd_res {
     Ok(p) -> !is_empty(p),
-    Err(e) -> !is_empty(e),
+    Err(e) -> e.kind == ErrorKind.Unsupported && !is_empty(e.message),
   };
   assert(cwd_ok);
 
@@ -353,8 +368,8 @@ fn exercise_sys() -> i64 with(Sys) {
     None -> 0,
   };
 
-  // 3. Sys.cwd() returning Ok(path) on native.
-  let cwd_len = match Sys.cwd() {
+  // 3. Sys.cwd() via direct `with(Sys, Failed[Error])` and `Failed.catch(|| Sys.cwd())`.
+  let cwd_len = match Failed.catch(|| Sys.cwd()) {
     Ok(p) -> len(p) as i64,
     Err(_) -> 0,
   };
@@ -372,11 +387,38 @@ fn exercise_sys() -> i64 with(Sys) {
   n_args + found + cwd_len
 }
 
+fn inner_alloc_and_fail(tag: String) -> i64 with(Failed[Error]) {
+  let tmp_s = String.append(tag, "_heap_local_string");
+  let tmp_v: Vec[i64] = [1, 2, 3, 4, 5] |> Vec.push(6);
+  let msg = String.append("failed:", tmp_s);
+  if len(tmp_v) > 0usize {
+    Failed.fail(Error.new(ErrorKind.Io, msg))
+  } else {
+    0
+  }
+}
+
+fn middle_alloc_and_propagate() -> i64 with(Failed[Error]) {
+  let mid_v: Vec[i64] = [10, 20, 30] |> Vec.push(40);
+  let mid_s = String.append("mid_", "frame_buf");
+  let x = inner_alloc_and_fail(mid_s);
+  x + (len(mid_v) as i64)
+}
+
+fn exercise_failed_unwind() -> bool {
+  match Failed.catch(|| middle_alloc_and_propagate()) {
+    Ok(_) -> false,
+    Err(e) -> e.kind == ErrorKind.Io && e.message == "failed:mid_frame_buf_heap_local_string",
+  }
+}
+
 fn main() with(Console, Sys, Ffi) {
   let before = gob_get_live_allocs();
   let total = exercise_sys();
+  let unwound = exercise_failed_unwind();
   let after = gob_get_live_allocs();
   assert(total > 0);
+  assert(unwound);
   assert_eq(after, before);
   Console.println("zero_leak_sys_ok");
 }
@@ -408,5 +450,110 @@ fn main() with(Console, Sys, Ffi) {
     String::from_utf8_lossy(&out.stderr)
   );
   assert_eq!(String::from_utf8_lossy(&out.stdout), "zero_leak_sys_ok\n");
+  let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn e2e_error_kind_map_err_or_fail_and_cwd_wasi_unsupported() {
+  let src = r#"
+use std.testing.{assert, assert_eq};
+use std.sys.Sys;
+
+enum ParseErr derive(Eq, Show) {
+  Empty,
+  BadDigit(String),
+}
+
+fn parse_pos(s: String) -> Result[i64, ParseErr] {
+  if is_empty(s) {
+    Err(ParseErr.Empty)
+  } else if s == "42" {
+    Ok(42)
+  } else {
+    Err(ParseErr.BadDigit(s))
+  }
+}
+
+fn load_num(s: String) -> i64 with(Failed[Error]) {
+  parse_pos(s)
+    |> Result.map_err(|e| match e {
+      ParseErr.Empty -> Error.new(ErrorKind.InvalidInput, "empty input"),
+      ParseErr.BadDigit(raw) -> Error.new(ErrorKind.InvalidData, "bad: {raw}"),
+    })
+    |> Result.or_fail()
+}
+
+fn read_cwd_direct() -> String with(Sys, Failed[Error]) {
+  Sys.cwd()
+}
+
+fn main() with(Console, Sys) {
+  // 1. Error.new / Error.other and ErrorKind equality
+  let e1 = Error.new(ErrorKind.NotFound, "missing");
+  let e2 = Error.other("misc");
+  assert_eq(e1.kind, ErrorKind.NotFound);
+  assert_eq(e1.message, "missing");
+  assert_eq(e2.kind, ErrorKind.Other);
+  assert_eq(e2.message, "misc");
+
+  // 2. Result.map_err + Result.or_fail + Failed.catch promotion
+  assert_eq(Failed.catch(|| load_num("42")), Ok(42));
+  match Failed.catch(|| load_num("")) {
+    Ok(_) -> assert(false),
+    Err(e) -> {
+      assert_eq(e.kind, ErrorKind.InvalidInput);
+      assert_eq(e.message, "empty input");
+    },
+  };
+  match Failed.catch(|| load_num("abc")) {
+    Ok(_) -> assert(false),
+    Err(e) -> {
+      assert_eq(e.kind, ErrorKind.InvalidData);
+      assert_eq(e.message, "bad: abc");
+    },
+  };
+
+  // 3. ADL `map_err` on Result
+  let mapped = parse_pos("") |> map_err(|_| Error.other("adl"));
+  match mapped {
+    Ok(_) -> assert(false),
+    Err(e) -> assert_eq(e, Error.other("adl")),
+  };
+
+  // 4. Direct `with(Sys, Failed[Error])` call to `Sys.cwd()`
+  match Failed.catch(|| read_cwd_direct()) {
+    Ok(p) -> assert(!is_empty(p)),
+    Err(e) -> {
+      assert_eq(e.kind, ErrorKind.Unsupported);
+      assert_eq(e.message, "cwd is not supported on wasi");
+    },
+  };
+
+  Console.println("error_alignment_ok");
+}
+"#;
+  let gob = gob_binary();
+  let dir = fresh_temp_dir("err_align");
+  let path = dir.join("err_align.gob");
+  fs::write(&path, src).expect("write source");
+
+  // Run WASI with PWD removed (verifying ErrorKind.Unsupported) AND Native (verifying Ok(cwd)).
+  for target in ["wasi", "native"] {
+    let mut cmd = Command::new(gob);
+    if target == "wasi" {
+      cmd.env_remove("PWD");
+    }
+    let out = cmd
+      .args(["run", "--no-cache", "--target", target, path.to_str().unwrap()])
+      .output()
+      .unwrap_or_else(|e| panic!("gob run --target {target} failed: {e}"));
+    assert!(
+      out.status.success(),
+      "gob run --target {target} failed:\nstdout={}\nstderr={}",
+      String::from_utf8_lossy(&out.stdout),
+      String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "error_alignment_ok\n");
+  }
   let _ = fs::remove_dir_all(&dir);
 }
