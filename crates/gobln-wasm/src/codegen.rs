@@ -1492,6 +1492,27 @@ impl<'a> WasmEmitter<'a> {
     f.instruction(&Instruction::I32Store(ma(4, 2)));
   }
 
+  fn emit_rc_inc_i32_local(&self, f: &mut Function, p: u32) {
+    // Only increment when ptr != 0 && rc > 0 (rc == -1 denotes static immortal data).
+    f.instruction(&Instruction::LocalGet(p));
+    f.instruction(&Instruction::I32Const(0));
+    f.instruction(&Instruction::I32Ne);
+    f.instruction(&Instruction::If(BlockType::Empty));
+    f.instruction(&Instruction::LocalGet(p));
+    f.instruction(&Instruction::I32Load(ma(0, 2)));
+    f.instruction(&Instruction::I32Const(0));
+    f.instruction(&Instruction::I32GtS);
+    f.instruction(&Instruction::If(BlockType::Empty));
+    f.instruction(&Instruction::LocalGet(p));
+    f.instruction(&Instruction::LocalGet(p));
+    f.instruction(&Instruction::I32Load(ma(0, 2)));
+    f.instruction(&Instruction::I32Const(1));
+    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::I32Store(ma(0, 2)));
+    f.instruction(&Instruction::End);
+    f.instruction(&Instruction::End);
+  }
+
   fn emit_option_some_from_i64(&self, f: &mut Function, opt_enum_id: EnumId, inner_ty: IrType, val_i64: u32, dst: u32) {
     let layout = &self.ir.enums[opt_enum_id.0 as usize];
     if layout.is_unit_only {
@@ -3205,6 +3226,12 @@ impl<'a> WasmEmitter<'a> {
         f.instruction(&Instruction::I32Add);
         emit_load_packed_i64(f, *elem_ty);
         f.instruction(&Instruction::LocalSet(scratch.s64));
+        if elem_ty.is_heap_rc() {
+          f.instruction(&Instruction::LocalGet(scratch.s64));
+          f.instruction(&Instruction::I32WrapI64);
+          f.instruction(&Instruction::LocalSet(scratch.s1));
+          self.emit_rc_inc_i32_local(f, scratch.s1);
+        }
         self.emit_option_some_from_i64(f, *opt_enum_id, *elem_ty, scratch.s64, d);
         f.instruction(&Instruction::Else);
         self.emit_option_none(f, *opt_enum_id, d);
@@ -3487,6 +3514,12 @@ impl<'a> WasmEmitter<'a> {
         f.instruction(&Instruction::I32Add);
         emit_load_packed_i64(f, *elem_ty);
         f.instruction(&Instruction::LocalSet(scratch.s64));
+        if elem_ty.is_heap_rc() {
+          f.instruction(&Instruction::LocalGet(scratch.s64));
+          f.instruction(&Instruction::I32WrapI64);
+          f.instruction(&Instruction::LocalSet(scratch.s1));
+          self.emit_rc_inc_i32_local(f, scratch.s1);
+        }
         self.emit_option_some_from_i64(f, *opt_enum_id, *elem_ty, scratch.s64, d);
         f.instruction(&Instruction::Else);
         self.emit_option_none(f, *opt_enum_id, d);
@@ -3732,6 +3765,12 @@ impl<'a> WasmEmitter<'a> {
         f.instruction(&Instruction::I32Add);
         emit_load_packed_i64(f, *elem_ty);
         f.instruction(&Instruction::LocalSet(scratch.s64));
+        if elem_ty.is_heap_rc() {
+          f.instruction(&Instruction::LocalGet(scratch.s64));
+          f.instruction(&Instruction::I32WrapI64);
+          f.instruction(&Instruction::LocalSet(scratch.s1));
+          self.emit_rc_inc_i32_local(f, scratch.s1);
+        }
         self.emit_option_some_from_i64(f, *opt_enum_id, *elem_ty, scratch.s64, d);
         f.instruction(&Instruction::Else);
         self.emit_option_none(f, *opt_enum_id, d);
@@ -3810,6 +3849,12 @@ impl<'a> WasmEmitter<'a> {
         f.instruction(&Instruction::I32Add);
         f.instruction(&Instruction::I64Load(ma(8, 3)));
         f.instruction(&Instruction::LocalSet(scratch.s64));
+        if val_ty.is_heap_rc() {
+          f.instruction(&Instruction::LocalGet(scratch.s64));
+          f.instruction(&Instruction::I32WrapI64);
+          f.instruction(&Instruction::LocalSet(scratch.s1));
+          self.emit_rc_inc_i32_local(f, scratch.s1);
+        }
         self.emit_option_some_from_i64(f, *opt_enum_id, *val_ty, scratch.s64, d);
         f.instruction(&Instruction::Else);
         self.emit_option_none(f, *opt_enum_id, d);
@@ -3970,6 +4015,12 @@ impl<'a> WasmEmitter<'a> {
         f.instruction(&Instruction::I32Add);
         f.instruction(&Instruction::I64Load(ma(8, 3)));
         f.instruction(&Instruction::LocalSet(scratch.s64));
+        if val_ty.is_heap_rc() {
+          f.instruction(&Instruction::LocalGet(scratch.s64));
+          f.instruction(&Instruction::I32WrapI64);
+          f.instruction(&Instruction::LocalSet(scratch.s1));
+          self.emit_rc_inc_i32_local(f, scratch.s1);
+        }
         self.emit_option_some_from_i64(f, *opt_enum_id, *val_ty, scratch.s64, d);
         f.instruction(&Instruction::Else);
         self.emit_option_none(f, *opt_enum_id, d);
@@ -4241,6 +4292,12 @@ impl<'a> WasmEmitter<'a> {
         f.instruction(&Instruction::I32Add);
         emit_load_packed_i64(f, *elem_ty);
         f.instruction(&Instruction::LocalSet(scratch.s64));
+        if elem_ty.is_heap_rc() {
+          f.instruction(&Instruction::LocalGet(scratch.s64));
+          f.instruction(&Instruction::I32WrapI64);
+          f.instruction(&Instruction::LocalSet(scratch.s1));
+          self.emit_rc_inc_i32_local(f, scratch.s1);
+        }
         self.emit_option_some_from_i64(f, *opt_enum_id, *elem_ty, scratch.s64, d);
 
         f.instruction(&Instruction::Else);

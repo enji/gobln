@@ -1824,6 +1824,9 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
         let raw = self.tmp();
         let _ = writeln!(self.out, "  {raw} = call i64 @gob_vec_get_raw(ptr {vp}, i64 {idx})");
         let ev = self.unpack_from_i64(&raw, *elem_ty);
+        if elem_ty.is_heap_rc() {
+          let _ = writeln!(self.out, "  call void @gob_rc_inc(ptr {ev})");
+        }
         let some_v = self.emit_alloc_enum(*opt_enum_id, OPTION_TAG_SOME, Some((&ev, *elem_ty)));
         self.store_local(ir_fn, *dst, &some_v);
         let _ = writeln!(self.out, "  br label %{done_l}");
@@ -1992,6 +1995,9 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
         let raw = self.tmp();
         let _ = writeln!(self.out, "  {raw} = call i64 @gob_slice_get_raw(ptr {sp}, i64 {idx})");
         let ev = self.unpack_from_i64(&raw, *elem_ty);
+        if elem_ty.is_heap_rc() {
+          let _ = writeln!(self.out, "  call void @gob_rc_inc(ptr {ev})");
+        }
         let some_v = self.emit_alloc_enum(*opt_enum_id, OPTION_TAG_SOME, Some((&ev, *elem_ty)));
         self.store_local(ir_fn, *dst, &some_v);
         let _ = writeln!(self.out, "  br label %{done_l}");
@@ -2227,6 +2233,9 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
         let raw = self.tmp();
         let _ = writeln!(self.out, "  {raw} = call i64 @gob_map_entry_val(ptr {mp}, i64 {slot})");
         let vv = self.unpack_from_i64(&raw, *val_ty);
+        if val_ty.is_heap_rc() {
+          let _ = writeln!(self.out, "  call void @gob_rc_inc(ptr {vv})");
+        }
         let some_v = self.emit_alloc_enum(*opt_enum_id, OPTION_TAG_SOME, Some((&vv, *val_ty)));
         self.store_local(ir_fn, *dst, &some_v);
         let _ = writeln!(self.out, "  br label %{done_l}");

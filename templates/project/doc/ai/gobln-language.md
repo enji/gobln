@@ -72,7 +72,7 @@ Concise reference for writing valid `.gob` code.
   - Prelude defines `effect Io = Console + Fs;`.
   - User-defined: `effect AppEffects = Console + Failed[ParseErr];` (aliases flatten recursively into primitive sets; `with(Io)` and `with(Console, Fs)` are mutually interchangeable).
 - Standard I/O & process effects:
-  - `Console` operations are qualified (`Console.println`, `Console.print`, `Console.eprint`, `Console.eprintln`, `Console.read_line`); minimal stdio builtins `Io.print`, `Io.println`, `Io.eprint`, and `Io.eprintln` (`with(Io)`) are available via `Io.*` or selective `use std.io.{print, println, eprint, eprintln};` (unqualified `println` is not in prelude).
+  - `Console` operations are qualified (`Console.println`, `Console.print`, `Console.eprint`, `Console.eprintln`, `Console.read_line`); stdio helpers `Io.print`, `Io.println`, `Io.eprint`, and `Io.eprintln` delegate to `Console` (`with(Console)`, also satisfied by `with(Io)`) and are available via `Io.*` or selective `use std.io.{print, println, eprint, eprintln};` (unqualified `println` is not in prelude).
   - `Shell.run(program: String, args: Vec[String]) -> CmdOutput` returns `(code: i32, stdout: String, stderr: String)`.
   - Opt-in `std.sys` (`use std.sys.Sys;` or `use std.sys.{Sys, args, env, exit, cwd, os, arch};`) provides `Sys.args() -> Vec[String] with(Sys)`, `Sys.env(key: String) -> Option[String] with(Sys)`, `Sys.exit(code: i32) -> ! with(Sys)`, `Sys.cwd() -> String with(Sys, Failed[Error])`, plus pure target queries `Sys.os() -> String` and `Sys.arch() -> String`.
 - Two-tier error model & postfix `?` (`Result[T, E]` -> `T with(Failed[E])`, same precedence as `()`, `.x`, `[i]`):

@@ -1590,6 +1590,42 @@ impl<'a> Parser<'a> {
     }
   }
 
+  /// Returns true when `expr` is a lexical identifier or dotted module-qualified path
+  /// (`ident`, `Type.func`, `mod.func`, `a.b.func`), eligible for explicit generic type arguments.
+  fn is_dotted_path(expr: &Expr) -> bool {
+    match &expr.kind {
+      ExprKind::Var(_) => true,
+      ExprKind::FieldAccess { base, .. } => Self::is_dotted_path(base),
+      _ => false,
+    }
+  }
+
+  /// Returns true when `[` (not followed by `(` after its matching `]`) unambiguously starts
+  /// a postfix type-argument list rather than a collection index expression.
+  fn looks_like_non_call_type_args(&self) -> bool {
+    if !self.at(&TokenKind::LBracket) {
+      return false;
+    }
+    match self.peek_kind(1) {
+      TokenKind::RBracket => true,
+      TokenKind::LowerIdent(s) => {
+        matches!(
+          s.as_str(),
+          "i32" | "i64" | "u8" | "u16" | "u32" | "u64" | "usize" | "f32" | "f64" | "bool" | "char"
+        ) && matches!(self.peek_kind(2), TokenKind::RBracket | TokenKind::Comma)
+      }
+      TokenKind::UpperIdent(s) => {
+        s != "None"
+          && matches!(
+            self.peek_kind(2),
+            TokenKind::RBracket | TokenKind::Comma | TokenKind::LBracket
+          )
+      }
+      TokenKind::Bang => matches!(self.peek_kind(2), TokenKind::RBracket | TokenKind::Comma),
+      _ => false,
+    }
+  }
+
   /// Looks ahead from `[` to see if matching `]` is immediately followed by `(`.
   fn is_generic_call_start(&self) -> bool {
     if !self.at(&TokenKind::LBracket) {
@@ -1940,7 +1976,8 @@ impl<'a> Parser<'a> {
   fn parse_postfix(&mut self) -> Result<Expr, ()> {
     let mut expr = self.parse_primary()?;
     loop {
-      let has_generic_call = matches!(expr.kind, ExprKind::Var(_)) && self.is_generic_call_start();
+      let is_generic_call = self.is_generic_call_start();
+      let has_generic_call = Self::is_dotted_path(&expr) && is_generic_call;
       if has_generic_call || self.at(&TokenKind::LParen) {
         let mut type_args = Vec::new();
         if has_generic_call {
@@ -1992,6 +2029,32 @@ impl<'a> Parser<'a> {
           },
           span,
         };
+      } else if is_generic_call {
+        let lb = self.current().span;
+        let diag = self
+          .error(
+            E0101_UNEXPECTED_TOKEN,
+            "explicit type arguments `[...]` are only valid on function or module-qualified calls",
+            expr.span.merge(lb),
+          )
+          .with_expected("function or module-qualified call target")
+          .with_actual("`[...](...)` on non-path expression")
+          .with_hint("Specify explicit type arguments on a function or module-qualified call, e.g. `func[T](args)` or `mod.func[T](args)`.");
+        self.diagnostics.push(diag);
+        return Err(());
+      } else if self.at(&TokenKind::LBracket) && self.looks_like_non_call_type_args() {
+        let lb = self.current().span;
+        let diag = self
+          .error(
+            E0101_UNEXPECTED_TOKEN,
+            "postfix type arguments `[...]` must be followed by a call `(...)`",
+            expr.span.merge(lb),
+          )
+          .with_expected("`(` after type arguments")
+          .with_actual("`[...]` without call arguments")
+          .with_hint("Pass call arguments, e.g. `mod.func[T](args)` (or use `Vec.get(xs, i)` for element access).");
+        self.diagnostics.push(diag);
+        return Err(());
       } else if self.eat(&TokenKind::LBracket) {
         let index = self.parse_expr()?;
         let end = self.expect(&TokenKind::RBracket)?.span;

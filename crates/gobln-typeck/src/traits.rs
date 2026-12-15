@@ -475,6 +475,7 @@ impl<'a> TypeChecker<'a> {
           | Ty::F32
           | Ty::F64
           | Ty::Bool
+          | Ty::String
           | Ty::BigInt
       ),
       "ParseRadix" => matches!(
@@ -515,7 +516,7 @@ impl<'a> TypeChecker<'a> {
     let hint = if trait_name == "Numeric" {
       format!("`Numeric` is implemented only for built-in numeric types (`i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `usize`, `f32`, `f64`, `BigInt`).")
     } else if trait_name == "Parse" {
-      "`Parse` is implemented only for `i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `usize`, `f32`, `f64`, `bool`, and `BigInt`."
+      "`Parse` is implemented only for `i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `usize`, `f32`, `f64`, `bool`, `String`, and `BigInt`."
         .to_string()
     } else if trait_name == "ParseRadix" {
       "`ParseRadix` is implemented only for `i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `usize`, and `BigInt`.".to_string()

@@ -453,7 +453,7 @@ fn main() with(Console, Failed[Error]) {
 
 ## 16. CLI Flag Parsing (`split_once`, `strip_prefix`, `strip_suffix`, `join`) & `std.io`
 
-Combine `strip_prefix`, `strip_suffix`, `split_once`, pre-sized `join`, and `Io.print` / `Io.println` / `Io.eprint` / `Io.eprintln` (`with(Io)`) to build pure-`.gob` CLI tools:
+Combine `strip_prefix`, `strip_suffix`, `split_once`, pre-sized `join`, and `Io.print` / `Io.println` / `Io.eprint` / `Io.eprintln` (`with(Console)` or `with(Io)`) to build pure-`.gob` CLI tools:
 
 ```gobln
 fn parse_flag(arg: String) -> Option[(String, String)] {

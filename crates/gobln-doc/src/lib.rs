@@ -9,13 +9,13 @@ mod render;
 mod sync;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::path::Path;
 
 use gobln_syntax::ast::{FnSig, Item, UseKind};
 use gobln_syntax::diagnostic::{
   E0601_MISSING_DOC_COMMENT, E0602_INVALID_DOC_SUMMARY, E0603_UNKNOWN_DOC_HEADING, E0606_STALE_GENERATED_DOC,
 };
+use gobln_syntax::stdlib::load_all_stdlib_sources;
 use gobln_syntax::{Diagnostic, LineIndex, Span, parse_stdlib_source};
 use gobln_typeck::{BUILTIN_FNS, prelude_symbols};
 
@@ -162,39 +162,22 @@ pub struct DocTest {
   pub program: String,
 }
 
-/// Recursively loads every `*.gob` file under `dir`, sorted by relative path.
-pub fn load_stdlib_dir(dir: &Path) -> Result<Vec<SourceFile>, String> {
-  if !dir.is_dir() {
-    return Err(format!("stdlib directory `{}` does not exist", dir.display()));
-  }
-  let mut rels = Vec::new();
-  collect_gob_files(dir, dir, &mut rels)?;
-  rels.sort();
-  let root = dir.display().to_string();
-  let root = root.trim_end_matches('/');
-  let mut files = Vec::new();
-  for rel in rels {
-    let full = dir.join(&rel);
-    let source = fs::read_to_string(&full).map_err(|e| format!("failed to read `{}`: {e}", full.display()))?;
-    files.push(SourceFile::new(format!("{root}/{rel}"), rel, source));
-  }
-  Ok(files)
+/// Loads all stdlib `.gob` sources from the canonical registry (`STDLIB_PRELUDE` +
+/// sorted `STDLIB_MODULES`, honoring `GOB_STDLIB_DIR` when set), or exclusively from
+/// `explicit_dir` when `--stdlib-dir` is provided.
+pub fn load_stdlib_sources(explicit_dir: Option<&Path>) -> Result<(String, Vec<SourceFile>), String> {
+  let (root, entries) = load_all_stdlib_sources(explicit_dir)?;
+  let files = entries
+    .into_iter()
+    .map(|e| SourceFile::new(e.display_path, e.rel_path, e.source))
+    .collect();
+  Ok((root, files))
 }
 
-fn collect_gob_files(root: &Path, dir: &Path, out: &mut Vec<String>) -> Result<(), String> {
-  let entries = fs::read_dir(dir).map_err(|e| format!("failed to read `{}`: {e}", dir.display()))?;
-  for entry in entries.flatten() {
-    let p = entry.path();
-    if p.is_dir() {
-      collect_gob_files(root, &p, out)?;
-    } else if p.extension().and_then(|e| e.to_str()) == Some("gob")
-      && let Ok(rel) = p.strip_prefix(root)
-    {
-      let parts: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
-      out.push(parts.join("/"));
-    }
-  }
-  Ok(())
+/// Recursively loads every `*.gob` file under `dir`, sorted deterministically by module path.
+pub fn load_stdlib_dir(dir: &Path) -> Result<Vec<SourceFile>, String> {
+  let (_, files) = load_stdlib_sources(Some(dir))?;
+  Ok(files)
 }
 
 /// Maps a stdlib-relative file path to its canonical module path:

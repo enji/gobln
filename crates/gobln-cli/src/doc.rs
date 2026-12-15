@@ -4,8 +4,8 @@ use std::process::ExitCode;
 
 use clap::ValueEnum;
 use gobln_doc::{
-  DEFAULT_AI_MD_OUTPUT, DEFAULT_MD_OUTPUT_DIR, DEFAULT_STDLIB_DIR, DocTest, Stdlib, check_stdlib, compare_generated,
-  extract_doctests, extract_stdlib, load_stdlib_dir, render_ai_markdown, render_md_outputs,
+  DEFAULT_AI_MD_OUTPUT, DEFAULT_MD_OUTPUT_DIR, DocTest, Stdlib, check_stdlib, compare_generated, extract_doctests,
+  extract_stdlib, load_stdlib_sources, render_ai_markdown, render_md_outputs,
 };
 use gobln_syntax::Diagnostic;
 use gobln_syntax::diagnostic::E0607_DOCTEST_FAILED;
@@ -27,21 +27,20 @@ pub enum DocFormat {
 pub struct DocArgs {
   pub format: Option<DocFormat>,
   pub output: Option<PathBuf>,
-  pub stdlib_dir: PathBuf,
+  pub stdlib_dir: Option<PathBuf>,
   pub check: bool,
   pub test: bool,
   pub error_format: ErrorFormat,
 }
 
 pub fn run_doc_command(args: DocArgs) -> ExitCode {
-  let files = match load_stdlib_dir(&args.stdlib_dir) {
-    Ok(f) => f,
+  let (root_display, files) = match load_stdlib_sources(args.stdlib_dir.as_deref()) {
+    Ok(res) => res,
     Err(e) => {
       eprintln!("error: {e}");
       return ExitCode::FAILURE;
     }
   };
-  let root_display = args.stdlib_dir.display().to_string();
   let stdlib = match extract_stdlib(&root_display, &files) {
     Ok(s) => s,
     Err(diags) => {
@@ -238,8 +237,4 @@ fn run_doctests_only(stdlib: &Stdlib, error_format: ErrorFormat) -> ExitCode {
   }
 
   if failed == 0 { ExitCode::SUCCESS } else { ExitCode::FAILURE }
-}
-
-pub fn default_stdlib_dir() -> PathBuf {
-  PathBuf::from(DEFAULT_STDLIB_DIR)
 }

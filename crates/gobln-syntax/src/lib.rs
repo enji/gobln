@@ -109,8 +109,12 @@ mod tests {
     "#;
     parse_source("lambdas.gob", src).expect("Rust-style lambdas, RangeFrom, and bitwise OR should parse");
 
-    for m in stdlib::STD_MODULES {
-      parse_stdlib_source(m.file_name, m.source).unwrap_or_else(|e| panic!("stdlib {} failed to parse: {e:?}", m.file_name));
+    parse_stdlib_source("stdlib/prelude.gob", stdlib::STDLIB_PRELUDE)
+      .unwrap_or_else(|e| panic!("stdlib/prelude.gob failed to parse: {e:?}"));
+    for &(mod_path, source) in stdlib::STDLIB_MODULES {
+      let file_name = stdlib::stdlib_display_path_for_module(mod_path);
+      parse_stdlib_source(&file_name, source)
+        .unwrap_or_else(|e| panic!("stdlib {mod_path} ({file_name}) failed to parse: {e:?}"));
     }
 
     let err_legacy = parse_source("bad.gob", "fn f(xs: Vec[i64]) -> Vec[i64] { collect(xs, { x -> x }) }")
@@ -413,8 +417,10 @@ fn run_demo() -> i64 with(KvStore, Failed[Error]) {
       }
       other => panic!("expected EffectAlias, got {other:?}"),
     }
-    let std_io = stdlib::find_std_module("std.io").expect("std.io must exist");
-    let parsed_io = parse_stdlib_source(std_io.file_name, std_io.source).expect("stdlib/io.gob must parse cleanly");
+    let std_io_src = stdlib::load_stdlib_module_source("std.io")
+      .expect("load std.io")
+      .expect("std.io must exist");
+    let parsed_io = parse_stdlib_source("stdlib/io.gob", &std_io_src).expect("stdlib/io.gob must parse cleanly");
     assert!(
       parsed_io
         .items
@@ -723,6 +729,107 @@ effect LogAll = Log;
       assert!(
         errs.iter().any(|d| d.error_code == "E0112_MISPLACED_DOC_COMMENT"),
         "expected E0112_MISPLACED_DOC_COMMENT for:\n{case}\ngot: {errs:?}"
+      );
+    }
+  }
+
+  #[test]
+  fn parses_explicit_type_args_on_module_qualified_calls_and_rejects_invalid_postfix() {
+    let src = r#"
+      use cmdopt;
+      use a.b;
+
+      fn demo(sub: Matches) {
+        let _file = cmdopt.require_pos[String](sub, "file");
+        let _pair = cmdopt.make_pair[i64, String](1, "two");
+        let _nested = a.b.parse_val[Vec[i64]](sub);
+        let _piped = sub |> cmdopt.require_pos[String]("file");
+        let _piped_nested = sub |> a.b.parse_val[i64, String]("k");
+        let _trailing_comma = cmdopt.make_pair[i64, String,](1, "two");
+      }
+    "#;
+    let prog = parse_source("mod_generic.gob", src).expect("module-qualified generic calls must parse cleanly");
+    let ast::Item::Fn(f) = &prog.items[2] else {
+      panic!("expected Fn item");
+    };
+    assert_eq!(f.body.stmts.len(), 6);
+
+    // 1. `cmdopt.require_pos[String](sub, "file")`
+    let ast::Stmt::Let { value: v0, .. } = &f.body.stmts[0] else {
+      panic!("expected let");
+    };
+    let ast::ExprKind::Call {
+      callee,
+      type_args,
+      args,
+      ..
+    } = &v0.kind
+    else {
+      panic!("expected Call, got {:?}", v0.kind);
+    };
+    assert!(
+      matches!(
+        &callee.kind,
+        ast::ExprKind::FieldAccess { base, field }
+          if matches!(&base.kind, ast::ExprKind::Var(m) if m == "cmdopt") && field == "require_pos"
+      ),
+      "unexpected callee: {:?}",
+      callee.kind
+    );
+    assert_eq!(type_args.len(), 1);
+    assert_eq!(args.len(), 2);
+
+    // 2. `cmdopt.make_pair[i64, String](1, "two")`
+    let ast::Stmt::Let { value: v1, .. } = &f.body.stmts[1] else {
+      panic!("expected let");
+    };
+    let ast::ExprKind::Call { type_args: ta1, .. } = &v1.kind else {
+      panic!("expected Call");
+    };
+    assert_eq!(ta1.len(), 2);
+
+    // 3. Nested `a.b.parse_val[Vec[i64]](sub)`
+    let ast::Stmt::Let { value: v2, .. } = &f.body.stmts[2] else {
+      panic!("expected let");
+    };
+    let ast::ExprKind::Call {
+      callee: c2,
+      type_args: ta2,
+      ..
+    } = &v2.kind
+    else {
+      panic!("expected Call");
+    };
+    assert!(
+      matches!(
+        &c2.kind,
+        ast::ExprKind::FieldAccess { base, field }
+          if field == "parse_val"
+            && matches!(
+              &base.kind,
+              ast::ExprKind::FieldAccess { base: b0, field: f0 }
+                if matches!(&b0.kind, ast::ExprKind::Var(a) if a == "a") && f0 == "b"
+            )
+      ),
+      "unexpected nested callee: {:?}",
+      c2.kind
+    );
+    assert_eq!(ta2.len(), 1);
+
+    // Invalid postfix `[...]` forms must be rejected with clear E0101 diagnostics.
+    let invalid_cases = [
+      ("fn bad() { let _ = cmdopt.require_pos[](1); }", "cannot be empty"),
+      ("fn bad() { let _ = (1 + 2)[i64](3); }", "only valid on function or module-qualified calls"),
+      ("fn bad() { let _ = get_fn()[String](1); }", "only valid on function or module-qualified calls"),
+      ("fn bad() { let _ = cmdopt.require_pos[String]; }", "must be followed by a call"),
+      ("fn bad() { let _ = a.b.func[i64, String]; }", "must be followed by a call"),
+    ];
+    for (bad_src, expected_substr) in invalid_cases {
+      let errs = parse_source("bad_generic_call.gob", bad_src)
+        .expect_err(&format!("expected parse error for `{bad_src}`"));
+      assert!(
+        errs.iter().any(|e| e.error_code == "E0101_UNEXPECTED_TOKEN" && e.message.contains(expected_substr)),
+        "for `{bad_src}`, expected E0101 containing `{expected_substr}`, got: {errs:?}"
       );
     }
   }

@@ -111,11 +111,6 @@ pub const BUILTIN_FNS: &[BuiltinFnSpec] = &[
   ),
   spec("std.string", "strip_prefix", "strip_prefix(s: String, prefix: String) -> Option[String]"),
   spec("std.string", "strip_suffix", "strip_suffix(s: String, suffix: String) -> Option[String]"),
-  // Minimal stdio primitives (`std.io`, accessible via `Io.*` or `use std.io.{print, println, eprint, eprintln}`).
-  spec("std.io", "print", "print(s: String) with(Io)"),
-  spec("std.io", "println", "println(s: String) with(Io)"),
-  spec("std.io", "eprint", "eprint(s: String) with(Io)"),
-  spec("std.io", "eprintln", "eprintln(s: String) with(Io)"),
   // HTML DSL element builders (imported via `use std.html.{...}`, not in Prelude).
   spec("std.html", "div", "div[C](attrs: C, children: fn() -> () with(Html)) with(Html)"),
   spec("std.html", "h1", "h1[C](attrs: C, children: fn() -> () with(Html)) with(Html)"),
@@ -233,7 +228,6 @@ pub fn prelude_symbols() -> Vec<PreludeSymbol> {
         b.module != "std.html"
           && b.module != "std.math"
           && b.module != "std.bigint"
-          && b.module != "std.io"
           && !(b.module == "std.string" && b.name != "to_string")
       })
       .map(|b| prelude(b.module, b.name, PreludeKind::Fn)),
@@ -301,8 +295,6 @@ mod tests {
         format!("use std.math.{};\nfn probe() {{\n  let _x = {}();\n}}\n", b.name, b.name)
       } else if b.module == "std.bigint" {
         format!("use std.bigint.{{BigInt, {}}};\nfn probe() {{\n  let _x = {}();\n}}\n", b.name, b.name)
-      } else if b.module == "std.io" {
-        format!("use std.io.{};\nfn probe() with(Io) {{\n  {}();\n}}\n", b.name, b.name)
       } else if b.module == "std.string" && b.name != "to_string" {
         format!("use std.string.{};\nfn probe() {{\n  let _x = {}();\n}}\n", b.name, b.name)
       } else {

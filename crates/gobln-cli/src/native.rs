@@ -5,7 +5,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use gobln_ir::{IrModule, lower_program, lower_program_for_tests};
 use gobln_llvm::{EmitMode, OptLevel, emit_native_object, resolve_runtime_feature_libs};
-use gobln_syntax::{Diagnostic, parse_source};
+use gobln_syntax::stdlib::stdlib_module_path_for_file;
+use gobln_syntax::{Diagnostic, parse_source, parse_stdlib_source};
 use gobln_typeck::check_program;
 
 use crate::config::FfiConfig;
@@ -212,7 +213,12 @@ pub fn compile_native_cached(
     if cached_bin.is_file() {
       return Ok((cached_bin, false));
     }
-    let ast = parse_source(file_name, source).map_err(NativeCompileError::Diagnostics)?;
+    let ast = if stdlib_module_path_for_file(file_name).is_some() {
+    parse_stdlib_source(file_name, source)
+  } else {
+    parse_source(file_name, source)
+  }
+  .map_err(NativeCompileError::Diagnostics)?;
     let typed = check_program(file_name, source, &ast).map_err(NativeCompileError::Diagnostics)?;
     let ir = lower_program(&typed);
     let _ = fs::create_dir_all(dir);
@@ -222,7 +228,12 @@ pub fn compile_native_cached(
     return Ok((cached_bin, false));
   }
 
-  let ast = parse_source(file_name, source).map_err(NativeCompileError::Diagnostics)?;
+  let ast = if stdlib_module_path_for_file(file_name).is_some() {
+    parse_stdlib_source(file_name, source)
+  } else {
+    parse_source(file_name, source)
+  }
+  .map_err(NativeCompileError::Diagnostics)?;
   let typed = check_program(file_name, source, &ast).map_err(NativeCompileError::Diagnostics)?;
   let ir = lower_program(&typed);
   let temp_bin = unique_tmp_path("run", "bin");
@@ -249,7 +260,12 @@ pub fn run_native_tests(
   ffi: &FfiConfig,
   base_dir: &Path,
 ) -> Result<Vec<TestCaseOutcome>, NativeCompileError> {
-  let ast = parse_source(file_name, source).map_err(NativeCompileError::Diagnostics)?;
+  let ast = if stdlib_module_path_for_file(file_name).is_some() {
+    parse_stdlib_source(file_name, source)
+  } else {
+    parse_source(file_name, source)
+  }
+  .map_err(NativeCompileError::Diagnostics)?;
   let typed = check_program(file_name, source, &ast).map_err(NativeCompileError::Diagnostics)?;
   let ir = lower_program_for_tests(&typed);
   if ir.tests.is_empty() {

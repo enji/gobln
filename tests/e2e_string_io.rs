@@ -161,6 +161,90 @@ fn main() with(Io) {
 }
 
 #[test]
+fn e2e_std_io_console_delegation_minimal_effect_and_handler_interception() {
+  // 1. Minimal `with(Console)` permission (without `Fs` or `Io`) and composed `with(Io)` alongside `Fs`.
+  let src_effects = r#"
+use std.io.{print, println, eprint, eprintln};
+use std.testing.assert;
+
+fn console_only() with(Console) {
+  Io.print("c1:");
+  print("c2");
+  Io.println("!");
+  println("c3");
+  Io.eprint("e1:");
+  eprint("e2");
+  Io.eprintln("!");
+  eprintln("e3");
+}
+
+fn composed_io() with(Io) {
+  let _ = Fs.exists("/nonexistent_gobln_14b_probe_path");
+  Io.println("io-ok");
+}
+
+fn main() with(Io) {
+  console_only();
+  composed_io();
+  assert(true);
+}
+"#;
+  run_both_targets_streams(
+    "io_console_minimal",
+    src_effects,
+    "c1:c2!\nc3\nio-ok\n",
+    "e1:e2!\ne3\n",
+  );
+
+  // 2. Custom `Console` effect handler intercepts `Io.print`/`println`/`eprint`/`eprintln`
+  //    (and selectively imported `print`/`println`/`eprint`/`eprintln`) without writing to host stdio.
+  let src_intercept = r#"
+use std.io.{print, println, eprint, eprintln};
+use std.testing.assert_eq;
+
+fn emit_via_io() with(Console) {
+  Io.print("p1");
+  print("p2");
+  Io.println("ln1");
+  println("ln2");
+  Io.eprint("ep1");
+  eprint("ep2");
+  Io.eprintln("eln1");
+  eprintln("eln2");
+}
+
+fn main() with(Console) {
+  let result = handle {
+    emit_via_io();
+    "done"
+  } {
+    Console.print(msg) -> {
+      assert_eq(msg == "p1" || msg == "p2", true);
+      resume(())
+    },
+    Console.println(msg) -> {
+      assert_eq(msg == "ln1" || msg == "ln2", true);
+      resume(())
+    },
+    Console.eprint(msg) -> {
+      assert_eq(msg == "ep1" || msg == "ep2", true);
+      resume(())
+    },
+    Console.eprintln(msg) -> {
+      assert_eq(msg == "eln1" || msg == "eln2", true);
+      resume(())
+    },
+    Console.read_line() -> resume(""),
+  };
+  Console.println("intercepted:{result}");
+}
+"#;
+  // Because `emit_via_io()` is intercepted by the custom `Console` handler, ONLY `"intercepted:done\n"`
+  // appears on host stdout and stderr remains completely empty!
+  run_both_targets_streams("io_console_intercept", src_intercept, "intercepted:done\n", "");
+}
+
+#[test]
 fn typeck_rejects_std_io_without_with_io_effect() {
   let cases = [
     r#"
@@ -217,6 +301,12 @@ fn e2e_native_zero_rc_leaks_and_stdlib_conventions() {
         !trimmed.contains("fn __"),
         "{rel} must not declare `__*` internal functions: `{trimmed}`"
       );
+      if rel == "stdlib/io.gob" {
+        assert!(
+          !trimmed.starts_with("builtin fn "),
+          "stdlib/io.gob must delegate to Console without builtin fn stubs: `{trimmed}`"
+        );
+      }
     }
   }
 
@@ -300,16 +390,32 @@ extern "C" {
   fn gob_get_live_allocs() -> i64;
 }
 
-fn emit_dynamic() with(Io) {
+fn emit_dynamic() with(Console) {
   Io.print(String.append("a", "b"));
   Io.println(String.append("c", "d"));
   Io.eprint(String.append("e", "f"));
   Io.eprintln(String.append("g", "h"));
 }
 
-fn main() with(Io, Ffi) {
+fn emit_intercepted() {
+  let _ = handle {
+    Io.print(String.append("x", "1"));
+    Io.println(String.append("x", "2"));
+    Io.eprint(String.append("y", "1"));
+    Io.eprintln(String.append("y", "2"));
+  } {
+    Console.print(_) -> resume(()),
+    Console.println(_) -> resume(()),
+    Console.eprint(_) -> resume(()),
+    Console.eprintln(_) -> resume(()),
+    Console.read_line() -> resume(""),
+  };
+}
+
+fn main() with(Console, Ffi) {
   let before = gob_get_live_allocs();
   emit_dynamic();
+  emit_intercepted();
   let after = gob_get_live_allocs();
   assert_eq(after - before, 0);
 }

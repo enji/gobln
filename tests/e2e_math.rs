@@ -470,12 +470,13 @@ fn main() with(Console) {
 fn regression_no_stdlib_pub_no_math_dunder_and_direct_builtin_ir() {
   use gobln_ir::ir::{IrBitUnaryOp, IrInst, IrMathF64BinaryOp, IrMathF64UnaryOp, IrType};
   use gobln_syntax::diagnostic::{E0101_UNEXPECTED_TOKEN, E0202_TYPE_MISMATCH, E0203_UNDEFINED_SYMBOL};
-  use gobln_syntax::stdlib::STD_MODULES;
+  use gobln_syntax::stdlib::{STDLIB_MODULES, stdlib_display_path_for_module};
   use gobln_syntax::{parse_source, parse_stdlib_source};
 
   // 1. No `stdlib/*.gob` file may contain `pub`, and `parse_stdlib_source` must reject `pub`.
-  for m in STD_MODULES {
-    for (line_no, line) in m.source.lines().enumerate() {
+  for &(mod_path, source) in STDLIB_MODULES {
+    let file_name = stdlib_display_path_for_module(mod_path);
+    for (line_no, line) in source.lines().enumerate() {
       let trimmed = line.trim_start();
       if trimmed.starts_with("//") {
         continue;
@@ -483,13 +484,13 @@ fn regression_no_stdlib_pub_no_math_dunder_and_direct_builtin_ir() {
       assert!(
         !trimmed.starts_with("pub "),
         "{}:{} contains invalid `pub` keyword: {trimmed}",
-        m.file_name,
+        file_name,
         line_no + 1
       );
     }
-    if m.path == "std.math" {
+    if mod_path == "std.math" {
       assert!(
-        !m.source.contains("__"),
+        !source.contains("__"),
         "stdlib/math.gob must not declare or call internal `__*` helpers"
       );
     }

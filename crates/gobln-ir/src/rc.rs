@@ -179,6 +179,24 @@ fn insert_rc_for_fn(func: &mut IrFunction, callee_borrows: &[Vec<bool>]) {
     let mut new_insts = Vec::with_capacity(old_insts.len() + 8);
     let mut new_locs = Vec::with_capacity(old_insts.len() + 8);
 
+    // Entry drops: drop any `Owned` heap-RC parameter that is never used anywhere in the function
+    // (e.g. an ignored `_` parameter in an address-taken effect handler arm).
+    if bi == 0 {
+      let mut dead_params: Vec<LocalId> = func
+        .params
+        .iter()
+        .filter(|(id, ty, own)| ty.is_heap_rc() && *own == Ownership::Owned && !live_in[0].contains(id))
+        .map(|(id, _, _)| *id)
+        .collect();
+      dead_params.sort_by_key(|l| l.0);
+      for ptr in dead_params {
+        if let Some(kind) = func.locals[ptr.0 as usize].rc_kind() {
+          new_insts.push(IrInst::RcDec { ptr, kind });
+          new_locs.push(None);
+        }
+      }
+    }
+
     // Edge drops: drop any heap-RC local that is live exiting EVERY predecessor of `bi`
     // (e.g. used on the other arm of a branch or in a loop body) and is NOT live entering `bi`
     // (excluding `Borrowed` params owned by caller).

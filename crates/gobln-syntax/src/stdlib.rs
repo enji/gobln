@@ -1,350 +1,284 @@
-/// Embedded Gobln standard library `.gob` sources bundled into the compiler binary
-/// via `include_str!` so `use std.*` works without external paths or environment variables.
-pub struct StdModule {
-  pub path: &'static str,
-  pub file_name: &'static str,
-  pub source: &'static str,
-  pub exported_types: &'static [&'static str],
-  pub exported_builtins: &'static [&'static str],
+//! Build-time auto-embedded Gobln standard library sources and unified loader.
+//!
+//! `build.rs` scans `stdlib/**/*.gob` deterministically and generates:
+//! - [`STDLIB_PRELUDE`]: contents of `stdlib/prelude.gob`
+//! - [`STDLIB_MODULES`]: lexicographically sorted `("std.<module>", source)` table
+//!
+//! All compiler stages (`gobln-typeck`, `gobln-doc`, `gobln-cli`) load standard
+//! library sources through [`load_prelude_source`], [`load_stdlib_module_source`],
+//! and [`load_all_stdlib_sources`], honoring the optional `GOB_STDLIB_DIR`
+//! environment variable for development overrides without rebuilding the compiler.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+
+include!(concat!(env!("OUT_DIR"), "/stdlib_generated.rs"));
+
+/// Environment variable overriding embedded stdlib `.gob` sources from disk.
+pub const GOB_STDLIB_DIR_ENV: &str = "GOB_STDLIB_DIR";
+
+/// A discovered standard library `.gob` source entry used by `gob doc` and tooling.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StdlibSource {
+  /// Display path used in diagnostics (e.g. `stdlib/iter.gob` or `<GOB_STDLIB_DIR>/iter.gob`).
+  pub display_path: String,
+  /// Path relative to the stdlib root using `/` separators (e.g. `iter.gob`, `net/http.gob`).
+  pub rel_path: String,
+  /// Canonical module path (`None` for `prelude.gob`, `Some("std.<...>")` otherwise).
+  pub module_path: Option<String>,
+  pub source: String,
 }
 
-pub const STD_MODULES: &[StdModule] = &[
-  StdModule {
-    path: "std.array",
-    file_name: "stdlib/array.gob",
-    source: include_str!("../../../stdlib/array.gob"),
-    exported_types: &["Array"],
-    exported_builtins: &["array_is_empty_len"],
-  },
-  StdModule {
-    path: "std.vec",
-    file_name: "stdlib/vec.gob",
-    source: include_str!("../../../stdlib/vec.gob"),
-    exported_types: &["Vec"],
-    exported_builtins: &[
-      "collect",
-      "each",
-      "eachb",
-      "fold",
-      "foldb",
-      "scan",
-      "scanb",
-      "map",
-      "filter",
-      "filter_map",
-      "flat_map",
-      "flatten",
-      "step_by",
-      "chain",
-      "zip",
-      "zip_with_index",
-      "windows",
-      "chunks",
-      "take_while",
-      "drop_while",
-      "skip_while",
-      "take",
-      "drop",
-      "rev",
-      "sum",
-      "product",
-      "max",
-      "min",
-      "count",
-      "find",
-      "find_map",
-      "position",
-      "nth",
-      "any",
-      "all",
-      "converge",
-      "vec_sum_i64",
-      "vec_product_i64",
-      "vec_count_positive",
-      "unused_stdlib_helper",
-    ],
-  },
-  StdModule {
-    path: "std.slice",
-    file_name: "stdlib/slice.gob",
-    source: include_str!("../../../stdlib/slice.gob"),
-    exported_types: &["Slice"],
-    exported_builtins: &["slice_sum_i64"],
-  },
-  StdModule {
-    path: "std.collections",
-    file_name: "stdlib/collections.gob",
-    source: include_str!("../../../stdlib/collections.gob"),
-    exported_types: &[
-      "Map",
-      "Set",
-      "PriorityQueue",
-      "BitSet",
-      "Deque",
-      "SortedMap",
-      "Heap",
-      "Arena",
-      "Id",
-      "Grid",
-      "NonEmpty",
-    ],
-    exported_builtins: &[
-      "new",
-      "ones",
-      "len",
-      "push",
-      "pop",
-      "peek",
-      "get",
-      "set",
-      "clear",
-      "toggle",
-      "count_ones",
-      "count_zeros",
-      "next_set_bit",
-      "next_clear_bit",
-      "and",
-      "or",
-      "xor",
-      "grid_area",
-      "unused_collections_helper",
-    ],
-  },
-  StdModule {
-    path: "std.iter",
-    file_name: "stdlib/iter.gob",
-    source: include_str!("../../../stdlib/iter.gob"),
-    exported_types: &["Step", "RangeFrom", "Ordering"],
-    exported_builtins: &[
-      "len",
-      "is_empty",
-      "saturating_sub",
-      "map",
-      "filter",
-      "filter_map",
-      "flat_map",
-      "flatten",
-      "step_by",
-      "chain",
-      "zip",
-      "zip_with_index",
-      "windows",
-      "chunks",
-      "collect",
-      "each",
-      "eachb",
-      "fold",
-      "foldb",
-      "scan",
-      "scanb",
-      "take_while",
-      "drop_while",
-      "skip_while",
-      "take",
-      "drop",
-      "rev",
-      "sum",
-      "product",
-      "max",
-      "min",
-      "count",
-      "find",
-      "find_map",
-      "position",
-      "nth",
-      "any",
-      "all",
-      "converge",
-      "event_loop",
-      "range_sum",
-      "range_sum_inclusive",
-    ],
-  },
-  StdModule {
-    path: "std.string",
-    file_name: "stdlib/string.gob",
-    source: include_str!("../../../stdlib/string.gob"),
-    exported_types: &["String", "ParseError", "Parse", "ParseRadix"],
-    exported_builtins: &[
-      "to_string",
-      "to_error",
-      "parse",
-      "parse_radix",
-      "with_capacity",
-      "append",
-      "push_char",
-      "from_bytes",
-      "from_chars",
-      "bytes",
-      "chars",
-      "lines",
-      "split",
-      "split_whitespace",
-      "trim",
-      "trim_start",
-      "trim_end",
-      "contains",
-      "starts_with",
-      "ends_with",
-      "replace",
-      "split_once",
-      "strip_prefix",
-      "strip_suffix",
-      "join",
-      "string_is_empty",
-      "string_join",
-    ],
-  },
-  StdModule {
-    path: "std.math",
-    file_name: "stdlib/math.gob",
-    source: include_str!("../../../stdlib/math.gob"),
-    exported_types: &["Math", "PI", "TAU", "E"],
-    exported_builtins: &[
-      "abs_i64",
-      "gcd",
-      "lcm",
-      "extended_gcd",
-      "mod_inv",
-      "mod_pow",
-      "pow_u64",
-      "isqrt",
-      "icbrt",
-      "binomial",
-      "factorial",
-      "popcount",
-      "leading_zeros",
-      "trailing_zeros",
-      "next_power_of_two",
-      "sqrt",
-      "cbrt",
-      "hypot",
-      "lerp",
-      "to_radians",
-      "to_degrees",
-      "floor",
-      "ceil",
-      "round",
-      "abs",
-      "ln",
-      "log2",
-      "log10",
-      "exp",
-      "sin",
-      "cos",
-      "tan",
-      "atan2",
-    ],
-  },
-  StdModule {
-    path: "std.bigint",
-    file_name: "stdlib/bigint.gob",
-    source: include_str!("../../../stdlib/bigint.gob"),
-    exported_types: &["BigInt"],
-    exported_builtins: &[
-      "from_i64",
-      "from_u64",
-      "to_i64",
-      "to_u64",
-      "to_f64",
-      "add",
-      "sub",
-      "mul",
-      "div",
-      "rem",
-      "neg",
-      "abs",
-      "pow",
-      "gcd",
-      "mod_pow",
-      "bit_len",
-      "signum",
-      "is_zero",
-    ],
-  },
-  StdModule {
-    path: "std.testing",
-    file_name: "stdlib/testing.gob",
-    source: include_str!("../../../stdlib/testing.gob"),
-    exported_types: &[],
-    exported_builtins: &["assert", "assert_eq", "testing_i64_eq"],
-  },
-  StdModule {
-    path: "std.error",
-    file_name: "stdlib/error.gob",
-    source: include_str!("../../../stdlib/error.gob"),
-    exported_types: &["Error", "ErrorKind", "Option", "Result", "Failed"],
-    exported_builtins: &["get_or", "get_or_else", "and_then", "context", "catch", "error_new", "error_with_cause"],
-  },
-  StdModule {
-    path: "std.io",
-    file_name: "stdlib/io.gob",
-    source: include_str!("../../../stdlib/io.gob"),
-    exported_types: &["Console", "Fs", "Clock", "Io", "IoError", "DirEntry"],
-    exported_builtins: &["path", "file_name", "print", "println", "eprint", "eprintln"],
-  },
-  StdModule {
-    path: "std.shell",
-    file_name: "stdlib/shell.gob",
-    source: include_str!("../../../stdlib/shell.gob"),
-    exported_types: &["Shell", "CmdOutput"],
-    exported_builtins: &[],
-  },
-  StdModule {
-    path: "std.system",
-    file_name: "stdlib/system.gob",
-    source: include_str!("../../../stdlib/system.gob"),
-    exported_types: &["System"],
-    exported_builtins: &[],
-  },
-  StdModule {
-    path: "std.sys",
-    file_name: "stdlib/sys.gob",
-    source: include_str!("../../../stdlib/sys.gob"),
-    exported_types: &["Sys"],
-    exported_builtins: &["args", "env", "exit", "cwd", "os", "arch"],
-  },
-  StdModule {
-    path: "std.async",
-    file_name: "stdlib/async.gob",
-    source: include_str!("../../../stdlib/async.gob"),
-    exported_types: &["Async"],
-    exported_builtins: &[],
-  },
-  StdModule {
-    path: "std.ffi",
-    file_name: "stdlib/ffi.gob",
-    source: include_str!("../../../stdlib/ffi.gob"),
-    exported_types: &["Ffi", "RawPtr", "OutBuf", "ManagedPtr"],
-    exported_builtins: &[],
-  },
-  StdModule {
-    path: "std.float",
-    file_name: "stdlib/float.gob",
-    source: include_str!("../../../stdlib/float.gob"),
-    exported_types: &["Float"],
-    exported_builtins: &[],
-  },
-  StdModule {
-    path: "std.html",
-    file_name: "stdlib/html.gob",
-    source: include_str!("../../../stdlib/html.gob"),
-    exported_types: &[
-      "Html",
-      "Attr",
-      "Id",
-      "Class",
-      "Style",
-      "Href",
-      "Disabled",
-      "Data",
-      "OnClick",
-      "OnInput",
-    ],
-    exported_builtins: &["div", "h1", "h2", "p", "span", "button", "a", "ul", "li", "text"],
-  },
-];
+/// Returns the non-empty `GOB_STDLIB_DIR` override path, if configured.
+pub fn stdlib_dir_override() -> Option<PathBuf> {
+  let val = std::env::var_os(GOB_STDLIB_DIR_ENV)?;
+  if val.is_empty() {
+    return None;
+  }
+  Some(PathBuf::from(val))
+}
 
-pub fn find_std_module(path: &str) -> Option<&'static StdModule> {
-  STD_MODULES.iter().find(|m| m.path == path)
+/// Maps a canonical stdlib module path (`"prelude"` or `"std.a.b"`) to its
+/// stdlib-relative Unix file path (`"prelude.gob"` or `"a/b.gob"`).
+pub fn stdlib_rel_path_for_module(module_path: &str) -> Option<String> {
+  if module_path == "prelude" || module_path == "std.prelude" {
+    return Some("prelude.gob".to_string());
+  }
+  let rest = module_path.strip_prefix("std.")?;
+  if rest.is_empty() {
+    return None;
+  }
+  let mut parts = Vec::new();
+  for seg in rest.split('.') {
+    if seg.is_empty() || seg == "." || seg == ".." || seg.contains('/') || seg.contains('\\') {
+      return None;
+    }
+    parts.push(seg);
+  }
+  Some(format!("{}.gob", parts.join("/")))
+}
+
+/// Maps a stdlib-relative Unix path (`"iter.gob"`, `"net/http.gob"`) to its
+/// canonical module path (`"std.iter"`, `"std.net.http"`).
+pub fn stdlib_module_path_for_rel(rel_unix: &str) -> String {
+  let stem = rel_unix.strip_suffix(".gob").unwrap_or(rel_unix);
+  let stem = stem.strip_prefix("std/").unwrap_or(stem);
+  format!("std.{}", stem.replace('/', "."))
+}
+
+/// If `file_path` refers to a `.gob` file inside `GOB_STDLIB_DIR` or a `stdlib/`
+/// directory, returns its canonical stdlib module path (`"prelude"` or `"std.<...>"`).
+pub fn stdlib_module_path_for_file(file_path: &str) -> Option<String> {
+  let p = Path::new(file_path);
+  if p.extension().and_then(|e| e.to_str()) != Some("gob") {
+    return None;
+  }
+  if let Some(override_dir) = stdlib_dir_override()
+    && let (Ok(canon_file), Ok(canon_dir)) = (fs::canonicalize(p), fs::canonicalize(&override_dir))
+    && let Ok(rel) = canon_file.strip_prefix(&canon_dir)
+  {
+    let parts: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+    let rel_unix = parts.join("/");
+    return if rel_unix == "prelude.gob" || rel_unix == "std/prelude.gob" {
+      Some("prelude".to_string())
+    } else {
+      Some(stdlib_module_path_for_rel(&rel_unix))
+    };
+  }
+  let norm = file_path.replace('\\', "/");
+  let rel = norm
+    .strip_prefix("stdlib/")
+    .or_else(|| norm.rsplit_once("/stdlib/").map(|(_, r)| r))?;
+  if rel == "prelude.gob" || rel == "std/prelude.gob" {
+    Some("prelude".to_string())
+  } else {
+    Some(stdlib_module_path_for_rel(rel))
+  }
+}
+
+/// Display path used in diagnostics for a canonical stdlib module path.
+pub fn stdlib_display_path_for_module(module_path: &str) -> String {
+  let rel = stdlib_rel_path_for_module(module_path).unwrap_or_else(|| format!("{module_path}.gob"));
+  if let Some(dir) = stdlib_dir_override() {
+    let candidate = dir.join(&rel);
+    if candidate.is_file() {
+      return candidate.display().to_string();
+    }
+  }
+  format!("stdlib/{rel}")
+}
+
+/// Loads `prelude.gob` from `GOB_STDLIB_DIR` (if set and present on disk) or
+/// falls back to the build-time embedded [`STDLIB_PRELUDE`].
+pub fn load_prelude_source() -> Result<String, String> {
+  if let Some(dir) = stdlib_dir_override() {
+    let path = dir.join("prelude.gob");
+    match fs::read_to_string(&path) {
+      Ok(src) => return Ok(src),
+      Err(e) if e.kind() == ErrorKind::NotFound => {}
+      Err(e) => {
+        return Err(format!("failed to read stdlib prelude `{}`: {e}", path.display()));
+      }
+    }
+  }
+  Ok(STDLIB_PRELUDE.to_string())
+}
+
+/// Loads a `std.*` module source by canonical module path (e.g. `"std.cmdopt"`, `"std.a.b"`).
+///
+/// Resolution priority:
+/// 1. If `GOB_STDLIB_DIR` is set and non-empty, checks `<GOB_STDLIB_DIR>/<rel>.gob` on disk,
+///    surfacing any I/O or UTF-8 decoding errors and falling back to [`STDLIB_MODULES`] only if
+///    the file does not exist on disk.
+/// 2. Otherwise looks up `module_path` via binary search in the sorted embedded [`STDLIB_MODULES`].
+pub fn load_stdlib_module_source(module_path: &str) -> Result<Option<String>, String> {
+  if module_path == "prelude" || module_path == "std.prelude" {
+    return load_prelude_source().map(Some);
+  }
+  let Some(rel) = stdlib_rel_path_for_module(module_path) else {
+    return Ok(None);
+  };
+  if let Some(dir) = stdlib_dir_override() {
+    let path = dir.join(&rel);
+    match fs::read_to_string(&path) {
+      Ok(src) => return Ok(Some(src)),
+      Err(e) if e.kind() == ErrorKind::NotFound => {}
+      Err(e) => {
+        return Err(format!(
+          "failed to read stdlib module `{module_path}` from `{}`: {e}",
+          path.display()
+        ));
+      }
+    }
+  }
+  match STDLIB_MODULES.binary_search_by_key(&module_path, |&(p, _)| p) {
+    Ok(idx) => Ok(Some(STDLIB_MODULES[idx].1.to_string())),
+    Err(_) => Ok(None),
+  }
+}
+
+fn collect_disk_gob_files(root: &Path, dir: &Path, out: &mut Vec<String>) -> Result<(), String> {
+  let entries = fs::read_dir(dir).map_err(|e| format!("failed to read `{}`: {e}", dir.display()))?;
+  for entry in entries.flatten() {
+    let p = entry.path();
+    if p.is_dir() {
+      collect_disk_gob_files(root, &p, out)?;
+    } else if p.extension().and_then(|e| e.to_str()) == Some("gob")
+      && let Ok(rel) = p.strip_prefix(root)
+    {
+      let parts: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+      out.push(parts.join("/"));
+    }
+  }
+  Ok(())
+}
+
+/// Loads all stdlib `.gob` sources (`prelude.gob` plus every `std.*` module) in
+/// deterministic lexicographical order.
+///
+/// - When `explicit_dir` is `Some(dir)` (e.g. `gob doc --stdlib-dir <dir>`), loads exclusively from `dir`.
+/// - Otherwise, starts from the embedded [`STDLIB_PRELUDE`] + [`STDLIB_MODULES`] registry and,
+///   if `GOB_STDLIB_DIR` is set and non-empty, overlays any `.gob` files found in that directory.
+pub fn load_all_stdlib_sources(explicit_dir: Option<&Path>) -> Result<(String, Vec<StdlibSource>), String> {
+  if let Some(dir) = explicit_dir {
+    if !dir.is_dir() {
+      return Err(format!("stdlib directory `{}` does not exist", dir.display()));
+    }
+    let mut rels = Vec::new();
+    collect_disk_gob_files(dir, dir, &mut rels)?;
+    let root = dir.display().to_string();
+    let root = root.trim_end_matches('/').to_string();
+    let mut by_key: BTreeMap<(u8, String), StdlibSource> = BTreeMap::new();
+    for rel in rels {
+      let full = dir.join(&rel);
+      let source = fs::read_to_string(&full).map_err(|e| format!("failed to read `{}`: {e}", full.display()))?;
+      let is_prelude = rel == "prelude.gob" || rel == "std/prelude.gob";
+      let mod_path = if is_prelude {
+        None
+      } else {
+        Some(stdlib_module_path_for_rel(&rel))
+      };
+      let sort_key = if is_prelude {
+        (0u8, String::new())
+      } else {
+        (1u8, mod_path.clone().unwrap_or_default())
+      };
+      by_key.insert(
+        sort_key,
+        StdlibSource {
+          display_path: format!("{root}/{rel}"),
+          rel_path: rel,
+          module_path: mod_path,
+          source,
+        },
+      );
+    }
+    return Ok((root, by_key.into_values().collect()));
+  }
+
+  let mut by_key: BTreeMap<(u8, String), StdlibSource> = BTreeMap::new();
+  by_key.insert(
+    (0u8, String::new()),
+    StdlibSource {
+      display_path: "stdlib/prelude.gob".to_string(),
+      rel_path: "prelude.gob".to_string(),
+      module_path: None,
+      source: STDLIB_PRELUDE.to_string(),
+    },
+  );
+  for &(mod_path, source) in STDLIB_MODULES {
+    let rel_path = stdlib_rel_path_for_module(mod_path).unwrap_or_else(|| format!("{mod_path}.gob"));
+    by_key.insert(
+      (1u8, mod_path.to_string()),
+      StdlibSource {
+        display_path: format!("stdlib/{rel_path}"),
+        rel_path,
+        module_path: Some(mod_path.to_string()),
+        source: source.to_string(),
+      },
+    );
+  }
+
+  let mut root_display = "stdlib".to_string();
+  if let Some(dir) = stdlib_dir_override() {
+    if !dir.is_dir() {
+      return Err(format!(
+        "{GOB_STDLIB_DIR_ENV} directory `{}` does not exist",
+        dir.display()
+      ));
+    }
+    let dir_str = dir.display().to_string();
+    let dir_clean = dir_str.trim_end_matches('/');
+    root_display = dir_clean.to_string();
+    let mut rels = Vec::new();
+    collect_disk_gob_files(&dir, &dir, &mut rels)?;
+    for rel in rels {
+      let full = dir.join(&rel);
+      let source = fs::read_to_string(&full).map_err(|e| format!("failed to read `{}`: {e}", full.display()))?;
+      let is_prelude = rel == "prelude.gob" || rel == "std/prelude.gob";
+      let mod_path = if is_prelude {
+        None
+      } else {
+        Some(stdlib_module_path_for_rel(&rel))
+      };
+      let sort_key = if is_prelude {
+        (0u8, String::new())
+      } else {
+        (1u8, mod_path.clone().unwrap_or_default())
+      };
+      by_key.insert(
+        sort_key,
+        StdlibSource {
+          display_path: format!("{dir_clean}/{rel}"),
+          rel_path: rel,
+          module_path: mod_path,
+          source,
+        },
+      );
+    }
+  }
+
+  Ok((root_display, by_key.into_values().collect()))
 }

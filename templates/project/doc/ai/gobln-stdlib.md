@@ -71,6 +71,68 @@ Its runtime archive (`libgobln_rt_bigint.a` on native, or conditional Wasm helpe
 - `fn signum(n: BigInt) -> i32` — Returns the sign of `n`: `-1i32`, `0i32`, or `1i32`.
 - `fn is_zero(n: BigInt) -> bool` — Returns `true` if `n` is equal to zero.
 
+## `std.cmdopt`
+
+Declarative command-line argument, option, flag, and subcommand parser.
+
+- `enum CliError derive(Eq, Show) { HelpRequested(Vec[String]), VersionRequested(Vec[String]), UnknownFlag(String), UnknownOption(String), UnknownSubcommand(String), MissingValue(String), MissingRequired(String), MissingSubcommand(String), UnexpectedPositional(String), InvalidValue(String, String, ParseError) }` — Error returned when parsing command-line arguments or converting values.
+- `fn format_cli_error(err: CliError) -> String` — Formats a `CliError` into a human-readable diagnostic message.
+- `fn to_error(err: CliError) -> Error` — Converts a `CliError` into a Prelude `Error` for use with `Failed[Error]`.
+- `type FlagSpec = (long: String, short: Option[char], help: String, global: bool) derive(Eq, Show)` — Specification for a boolean flag (e.g., `--verbose`, `-v`).
+- `type OptSpec = (long: String, short: Option[char], value_name: String, help: String, env: Option[String], default_val: Option[String], required: bool, multiple: bool, global: bool) derive(Eq, Show)` — Specification for a value-taking option (e.g., `--port 8080`, `-p 8080`).
+- `type PosSpec = (name: String, help: String, required: bool, multiple: bool) derive(Eq, Show)` — Specification for a positional argument.
+- `type Command = (name: String, version: String, about: String, flags: Vec[FlagSpec], opts: Vec[OptSpec], positionals: Vec[PosSpec], subcommands: Vec[Command], subcommand_required: bool) derive(Eq, Show)` — Specification for a CLI command or subcommand.
+- `type Matches = (command_name: String, flags: Map[String, usize], opts: Map[String, Vec[String]], positionals: Map[String, Vec[String]], subcommand: Vec[(String, Matches)])` — Parsed argument matches for a command and its active subcommand, if any.
+- `fn command(name: String) -> Command` — Creates a new `Command` specification with the given program or subcommand name.
+- `fn version(cmd: Command, ver: String) -> Command` — Sets the version string displayed by `--version` / `-V` and `--help`.
+- `fn about(cmd: Command, desc: String) -> Command` — Sets the description text displayed in `--help`.
+- `fn subcommand_required(cmd: Command) -> Command` — Requires that one of the registered subcommands be invoked.
+- `fn add_flag(cmd: Command, f: FlagSpec) -> Command` — Registers a `FlagSpec` on a `Command`.
+- `fn add_opt(cmd: Command, o: OptSpec) -> Command` — Registers an `OptSpec` on a `Command`.
+- `fn add_pos(cmd: Command, p: PosSpec) -> Command` — Registers a `PosSpec` on a `Command`.
+- `fn add_subcommand(cmd: Command, sub: Command) -> Command` — Registers a nested subcommand `Command` on a parent `Command`.
+- `fn flag(long: String) -> FlagSpec` — Creates a new boolean `FlagSpec` with the given long name (without `--`).
+- `fn short(f: FlagSpec, c: char) -> FlagSpec` — Attaches a single-character short alias (without `-`) to a `FlagSpec`.
+- `fn help(f: FlagSpec, msg: String) -> FlagSpec` — Sets the help description for a `FlagSpec`.
+- `fn global(f: FlagSpec) -> FlagSpec` — Marks a `FlagSpec` as global so it propagates to all subcommands.
+- `fn opt(long: String) -> OptSpec` — Creates a new value-taking `OptSpec` with the given long name (without `--`).
+- `fn short(o: OptSpec, c: char) -> OptSpec` — Attaches a single-character short alias (without `-`) to an `OptSpec`.
+- `fn value_name(o: OptSpec, name: String) -> OptSpec` — Sets the placeholder value name shown in `--help` (e.g., `"PORT"`).
+- `fn help(o: OptSpec, msg: String) -> OptSpec` — Sets the help description for an `OptSpec`.
+- `fn env(o: OptSpec, key: String) -> OptSpec` — Sets an environment variable fallback key for an `OptSpec`.
+- `fn default_val(o: OptSpec, val: String) -> OptSpec` — Sets a fallback default string value for an `OptSpec`.
+- `fn required(o: OptSpec) -> OptSpec` — Marks an `OptSpec` as required when not supplied via CLI, env, or default.
+- `fn multiple(o: OptSpec) -> OptSpec` — Allows an `OptSpec` to accept multiple values across repeated occurrences.
+- `fn global(o: OptSpec) -> OptSpec` — Marks an `OptSpec` as global so it propagates to all subcommands.
+- `fn pos(name: String) -> PosSpec` — Creates a new positional argument `PosSpec`.
+- `fn help(p: PosSpec, msg: String) -> PosSpec` — Sets the help description for a `PosSpec`.
+- `fn required(p: PosSpec) -> PosSpec` — Marks a `PosSpec` as required.
+- `fn multiple(p: PosSpec) -> PosSpec` — Allows a `PosSpec` to collect multiple positional arguments.
+- `type ParseFrame = (cmd: Command, flag_counts: Map[String, usize], opt_values: Map[String, Vec[String]], raw_positionals: Vec[String])` — Internal parser frame tracking one active command level.
+- `type ParseState = (frames: Vec[ParseFrame], after_double_dash: bool, skip_next: bool, error: Option[CliError])` — Internal fold state used while scanning argv tokens.
+- `type ShortBundleState = (flag_counts: Map[String, usize], opt_values: Map[String, Vec[String]], skip_next: bool, error: Option[CliError])` — Internal fold state used while scanning bundled short flags.
+- `type OptResolveState = (opt_values: Map[String, Vec[String]], error: Option[CliError])` — Internal fold state used while resolving option defaults and env vars.
+- `type PosResolveState = (positionals: Map[String, Vec[String]], error: Option[CliError])` — Internal fold state used while binding positional arguments.
+- `fn parse_with_env(cmd: Command, argv: Vec[String], env_vars: Map[String, String]) -> Result[Matches, CliError]` — Parses `argv` (including `argv[0]`) and an env map into `Matches`.
+- `fn parse_argv(cmd: Command, argv: Vec[String]) -> Result[Matches, CliError]` — Parses `argv` (including `argv[0]`) without environment variable lookups.
+- `fn has_flag(m: Matches, long: String) -> bool` — Returns `true` if the flag `long` was passed at least once.
+- `fn flag_count(m: Matches, long: String) -> usize` — Returns how many times flag `long` was passed (e.g., `-vvv` is `3usize`).
+- `fn get_opt[T: Parse](m: Matches, long: String) -> Result[Option[T], CliError]` — Parses the latest value of option `long` into `T: Parse`, or `Ok(None)`.
+- `fn require_opt[T: Parse](m: Matches, long: String) -> Result[T, CliError]` — Parses required option `long` into `T: Parse`, failing if absent.
+- `fn get_opt_or[T: Parse](m: Matches, long: String, fallback: T) -> Result[T, CliError]` — Parses option `long` into `T: Parse`, returning `fallback` when absent.
+- `fn get_opts[T: Parse](m: Matches, long: String) -> Result[Vec[T], CliError]` — Parses all values supplied to a `.multiple()` option `long` into `Vec[T]`.
+- `fn get_pos[T: Parse](m: Matches, name: String) -> Result[Option[T], CliError]` — Parses positional argument `name` into `T: Parse`, or `Ok(None)`.
+- `fn require_pos[T: Parse](m: Matches, name: String) -> Result[T, CliError]` — Parses the required positional argument `name` into `T: Parse`.
+- `fn get_pos_or[T: Parse](m: Matches, name: String, fallback: T) -> Result[T, CliError]` — Parses positional argument `name` into `T: Parse`, or returns `fallback`.
+- `fn get_pos_many[T: Parse](m: Matches, name: String) -> Result[Vec[T], CliError]` — Parses all values of a `.multiple()` positional `name` into `Vec[T]`.
+- `fn subcommand(m: Matches) -> Option[(String, Matches)]` — Returns `(subcommand_name, subcommand_matches)` if a subcommand was invoked.
+- `fn subcommand_name(m: Matches) -> Option[String]` — Returns the invoked subcommand's name, if any.
+- `fn subcommand_matches(m: Matches) -> Option[Matches]` — Returns the invoked subcommand's `Matches`, if any.
+- `fn render_usage(cmd: Command) -> String` — Renders the usage line for a root `Command`.
+- `fn render_help(cmd: Command) -> String` — Renders the full `--help` output for a root `Command`.
+- `fn run(cmd: Command) -> Matches with(Sys, Io)` — Parses process args and env vars, handling help/version or exiting on error.
+- `fn unwrap_or_exit[T](cmd: Command, res: Result[T, CliError]) -> T with(Sys, Io)` — Unwraps `Result[T, CliError]` or prints the error and exits with code `2`.
+
 ## `std.collections`
 
 Deterministic, GC-free FBIP collection types (`Map`, `Set`, `PriorityQueue`, `BitSet`, ...).
@@ -224,10 +286,10 @@ Direct-style I/O effects backed by WASI Preview 1 and native runtime bindings.
   - `Clock.monotonic_ns() -> i64` — Returns a monotonic timestamp in nanoseconds.
   - `Clock.sleep_ms(ms: i64)` — Sleeps the current task for `ms` milliseconds.
 - `effect Io = Console + Fs` *(prelude)* — Standard composed I/O effect combining `Console` and `Fs`.
-- `fn print(s: String) with(Io)` — Writes `s` to standard output without a trailing newline.
-- `fn println(s: String) with(Io)` — Writes `s` followed by a newline to standard output.
-- `fn eprint(s: String) with(Io)` — Writes `s` to standard error without a trailing newline.
-- `fn eprintln(s: String) with(Io)` — Writes `s` followed by a newline to standard error.
+- `fn print(s: String) with(Console)` — Writes `s` to standard output without a trailing newline.
+- `fn println(s: String) with(Console)` — Writes `s` followed by a newline to standard output.
+- `fn eprint(s: String) with(Console)` — Writes `s` to standard error without a trailing newline.
+- `fn eprintln(s: String) with(Console)` — Writes `s` followed by a newline to standard error.
 
 ## `std.iter`
 

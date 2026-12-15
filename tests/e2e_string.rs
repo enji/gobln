@@ -375,16 +375,18 @@ fn e2e_string_split_empty_sep_traps_wasi_and_native() {
 fn typeck_enforces_parse_traits_and_no_stdlib_pub_or_dunder() {
   use gobln_syntax::diagnostic::{E0202_TYPE_MISMATCH, E0303_UNSATISFIED_TRAIT_BOUND};
   use gobln_syntax::parse_source;
-  use gobln_syntax::stdlib::find_std_module;
+  use gobln_syntax::stdlib::load_stdlib_module_source;
 
   // 1. stdlib/string.gob contains zero `pub` keywords and zero `__` internal helpers.
-  let string_mod = find_std_module("std.string").expect("std.string");
+  let string_src = load_stdlib_module_source("std.string")
+    .expect("load std.string")
+    .expect("std.string");
   assert!(
-    !string_mod.source.lines().any(|l| l.trim_start().starts_with("pub ")),
+    !string_src.lines().any(|l| l.trim_start().starts_with("pub ")),
     "stdlib/string.gob must not contain `pub`"
   );
   assert!(
-    !string_mod.source.contains("__"),
+    !string_src.contains("__"),
     "stdlib/string.gob must not contain `__*` internal symbols"
   );
 

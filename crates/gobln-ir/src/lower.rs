@@ -7451,6 +7451,17 @@ impl<'m> FnBuilder<'m> {
   ) -> LocalId {
     let res = self.new_local(res_ir_ty);
 
+    // 0a. Identity `String` parse (`String.parse[String](s) -> Ok(s)`)
+    if target_ty == IrType::StringPtr {
+      self.emit(IrInst::EnumNew {
+        dst: res,
+        enum_id: res_eid,
+        tag: RESULT_TAG_OK,
+        payloads: vec![s],
+      });
+      return res;
+    }
+
     // 0. Arbitrary-precision `BigInt` via `IrInst::BigIntParseRadix`
     if target_ty == IrType::BigIntPtr {
       let rad = radix_opt.unwrap_or_else(|| self.emit_c_u32(10));

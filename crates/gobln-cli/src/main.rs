@@ -10,10 +10,11 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use config::{Target, find_gob_toml, resolve_config};
-use doc::{DocArgs, DocFormat, default_stdlib_dir, run_doc_command};
+use doc::{DocArgs, DocFormat, run_doc_command};
 use gobln_ir::lower_program;
 use gobln_llvm::{EmitMode, OptLevel};
-use gobln_syntax::{Diagnostic, format_diagnostics_json, parse_source};
+use gobln_syntax::stdlib::{stdlib_dir_override, stdlib_module_path_for_file};
+use gobln_syntax::{Diagnostic, format_diagnostics_json, parse_source, parse_stdlib_source};
 use gobln_typeck::check_program;
 use gobln_wasm::emit_wasm;
 use native::{
@@ -252,7 +253,11 @@ fn main() -> ExitCode {
         }
       };
 
-      let ast = match parse_source(&file_name, &source) {
+      let ast = match if stdlib_module_path_for_file(&file_name).is_some() {
+        parse_stdlib_source(&file_name, &source)
+      } else {
+        parse_source(&file_name, &source)
+      } {
         Ok(p) => p,
         Err(diags) => {
           print_diagnostics(&diags, error_format);
@@ -346,7 +351,7 @@ fn main() -> ExitCode {
         }
       };
 
-      let cache_path = (!no_cache).then(|| default_cache_dir(&start_dir));
+      let cache_path = (!no_cache && stdlib_dir_override().is_none()).then(|| default_cache_dir(&start_dir));
       let prog_args: &[String] = if args.first().map(String::as_str) == Some("--") {
         &args[1..]
       } else {
@@ -432,7 +437,11 @@ fn main() -> ExitCode {
         }
       };
 
-      let ast = match parse_source(&file_name, &source) {
+      let ast = match if stdlib_module_path_for_file(&file_name).is_some() {
+        parse_stdlib_source(&file_name, &source)
+      } else {
+        parse_source(&file_name, &source)
+      } {
         Ok(p) => p,
         Err(diags) => {
           print_diagnostics(&diags, error_format);
@@ -573,7 +582,7 @@ fn main() -> ExitCode {
     } => run_doc_command(DocArgs {
       format,
       output,
-      stdlib_dir: stdlib_dir.unwrap_or_else(default_stdlib_dir),
+      stdlib_dir,
       check,
       test,
       error_format,

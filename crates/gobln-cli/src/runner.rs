@@ -6,7 +6,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{fmt, fs};
 
 use gobln_ir::{lower_program, lower_program_for_tests};
-use gobln_syntax::{Diagnostic, parse_source};
+use gobln_syntax::stdlib::stdlib_module_path_for_file;
+use gobln_syntax::{Diagnostic, parse_source, parse_stdlib_source};
 use gobln_typeck::check_program;
 use gobln_wasm::emit_wasm;
 use wasmtime::{Caller, Config, Engine, Linker, Module, Store, WasmBacktraceDetails};
@@ -881,7 +882,11 @@ fn run_wasi_wasm_with_state(wasm_bytes: &[u8], state: WasiState) -> Result<i32, 
 
 /// Compiles and executes all `test "..." { ... }` blocks in a `.gob` file in isolated Wasm instances.
 pub fn run_wasi_tests(file_name: &str, source: &str) -> Result<Vec<TestCaseOutcome>, Vec<Diagnostic>> {
-  let ast = parse_source(file_name, source)?;
+  let ast = if stdlib_module_path_for_file(file_name).is_some() {
+    parse_stdlib_source(file_name, source)?
+  } else {
+    parse_source(file_name, source)?
+  };
   let typed = check_program(file_name, source, &ast)?;
   let ir = lower_program_for_tests(&typed);
   if ir.tests.is_empty() {

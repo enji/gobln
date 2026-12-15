@@ -159,7 +159,7 @@ fn load_user(id: u64) -> User with(Database, Failed[DbError]) { ... }
 ```
 - Pure functions omit `with(...)` completely; an empty `with()` is a syntax error (`E0110_EMPTY_EFFECT_CLAUSE`).
 - Every effect required by a callee must be satisfied by the caller's `with(...)` clause or an enclosing `handle` (`E0210_UNHANDLED_EFFECT`).
-- Standard effects include `Console`, `Fs`, `Io` (`effect Io = Console + Fs;` with minimal stdio `Io.print`, `Io.println`, `Io.eprint`, `Io.eprintln`), `Shell`, `System`, `Sys`, `Net`, `Clock`, `Rand`, `Database`, `Html`, `Failed[E]`, `State[S]`, `Async`, `Diverge`, and `Ffi`.
+- Standard effects include `Console`, `Fs`, `Io` (`effect Io = Console + Fs;`, with `Io.print`, `Io.println`, `Io.eprint`, `Io.eprintln` delegating to `Console` with effect `with(Console)` so they work in both `with(Console)` and `with(Io)` contexts and are intercepted by `Console` handlers), `Shell`, `System`, `Sys`, `Net`, `Clock`, `Rand`, `Database`, `Html`, `Failed[E]`, `State[S]`, `Async`, `Diverge`, and `Ffi`.
 - **Effect composition (effect aliases):**
   - Top-level aliases (optionally `pub`) such as `pub effect Io = Console + Fs;` or `effect AppIo = Fs + Clock;` compose multiple effects with `+`.
   - The typechecker recursively flattens aliases into primitive effect sets, rejecting cycles and undefined effects, and checks subset inclusion (`E_callee` subset of `E_caller`). Aliases are erased before IR lowering so `with(Io)` and `with(Console, Fs)` interoperate seamlessly.

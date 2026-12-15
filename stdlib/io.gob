@@ -77,40 +77,48 @@ effect Io = Console + Fs;
 ///
 /// # Examples
 /// ```gobln
-/// fn main() with(Io) {
+/// fn main() with(Console) {
 ///   Io.print("hello ");
 ///   Io.println("world");
 /// }
 /// ```
-builtin fn print(s: String) with(Io);
+fn print(s: String) with(Console) {
+  Console.print(s)
+}
 
 /// Writes `s` followed by a newline to standard output.
 ///
 /// # Examples
 /// ```gobln
-/// fn main() with(Io) {
+/// fn main() with(Console) {
 ///   Io.println("hello");
 /// }
 /// ```
-builtin fn println(s: String) with(Io);
+fn println(s: String) with(Console) {
+  Console.println(s)
+}
 
 /// Writes `s` to standard error without a trailing newline.
 ///
 /// # Examples
 /// ```gobln
-/// fn main() with(Io) {
+/// fn main() with(Console) {
 ///   Io.eprint("warning: ");
 ///   Io.eprintln("check input");
 /// }
 /// ```
-builtin fn eprint(s: String) with(Io);
+fn eprint(s: String) with(Console) {
+  Console.eprint(s)
+}
 
 /// Writes `s` followed by a newline to standard error.
 ///
 /// # Examples
 /// ```gobln
-/// fn main() with(Io) {
+/// fn main() with(Console) {
 ///   Io.eprintln("error: invalid input");
 /// }
 /// ```
-builtin fn eprintln(s: String) with(Io);
+fn eprintln(s: String) with(Console) {
+  Console.eprintln(s)
+}
