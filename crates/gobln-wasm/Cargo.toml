@@ -1,0 +1,11 @@
+[package]
+name = "gobln-wasm"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+gobln-ir.workspace = true
+wasm-encoder.workspace = true
+
+[dev-dependencies]
+wasmparser.workspace = true

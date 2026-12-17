@@ -1,0 +1,7 @@
+[package]
+name = "gobln-llvm"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+gobln-ir.workspace = true
