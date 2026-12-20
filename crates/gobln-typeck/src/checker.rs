@@ -1796,11 +1796,11 @@ impl<'a> TypeChecker<'a> {
         .params
         .first()
         .and_then(|p| match &p.ty.kind {
-          TypeExprKind::Named { name, .. } => Some(name.clone()),
+          TypeExprKind::Named { name, .. } => Some(name.rsplit('.').next().unwrap_or(name).to_string()),
           _ => None,
         })
         .or_else(|| match &f.ret_type.kind {
-          TypeExprKind::Named { name, .. } => Some(name.clone()),
+          TypeExprKind::Named { name, .. } => Some(name.rsplit('.').next().unwrap_or(name).to_string()),
           _ => None,
         });
       if let Some(tname) = owner_type {
@@ -1810,6 +1810,58 @@ impl<'a> TypeChecker<'a> {
           .or_insert_with(|| (mod_path.to_string(), f.clone()));
       }
     }
+  }
+
+  pub(crate) fn resolve_qualified_type_name(&mut self, name: &str, span: Span) -> Option<String> {
+    let Some((raw_mod_part, type_part)) = name.rsplit_once('.') else {
+      return Some(self.resolve_alias(name).to_string());
+    };
+    let canon_mod = self
+      .module_aliases
+      .get(raw_mod_part)
+      .or_else(|| self.loaded_module_prefixes.get(raw_mod_part))
+      .map(String::as_str)
+      .or(match raw_mod_part {
+        "vec" => Some("std.collections.vec"),
+        "array" => Some("std.collections.array"),
+        "slice" => Some("std.slice"),
+        "string" => Some("std.string"),
+        "hasher" => Some("std.hasher"),
+        _ => None,
+      });
+    let Some(canon_mod) = canon_mod else {
+      let leaf = raw_mod_part.rsplit('.').next().unwrap_or(raw_mod_part);
+      self.diagnostics.push(
+        self
+          .diag(
+            E0203_UNDEFINED_SYMBOL,
+            format!("module `{raw_mod_part}` is not imported in scope (cannot resolve qualified type `{name}`)"),
+            span,
+          )
+          .with_hint(format!(
+            "Import the module first with `use {raw_mod_part};` and write `{leaf}.{type_part}`, or import the type directly with `use {name};` and write `{type_part}`."
+          )),
+      );
+      return None;
+    };
+    let canon_mod = canon_mod.to_string();
+    let in_intrinsics = intrinsic_std_exports(&canon_mod).0.contains(&type_part);
+    let in_defined = self.type_defining_module.get(type_part).map(String::as_str) == Some(canon_mod.as_str());
+    if !in_intrinsics && !in_defined {
+      self.diagnostics.push(
+        self
+          .diag(
+            E0203_UNDEFINED_SYMBOL,
+            format!("type `{type_part}` was not found in module `{canon_mod}`"),
+            span,
+          )
+          .with_hint(format!(
+            "Check the exported types of `{canon_mod}` or remove the `{raw_mod_part}.` qualifier if `{type_part}` comes from another module."
+          )),
+      );
+      return None;
+    }
+    Some(type_part.to_string())
   }
 
   pub(crate) fn resolve_type_expr(&mut self, te: &TypeExpr) -> Ty {
@@ -1842,8 +1894,20 @@ impl<'a> TypeChecker<'a> {
         {
           return tp_ty.clone();
         }
-        let canonical = self.resolve_alias(name).to_string();
+        let Some(canonical) = self.resolve_qualified_type_name(name, te.span) else {
+          return Ty::Error;
+        };
         match canonical.as_str() {
+          "String" => {
+            if !args.is_empty() {
+              self.diagnostics.push(self.diag(
+                E0206_ARITY_MISMATCH,
+                format!("`String` takes 0 type arguments, found {}", args.len()),
+                te.span,
+              ));
+            }
+            Ty::String
+          }
           "Option" => self.resolve_unary_generic("Option", args, te.span, |t| Ty::Option(Box::new(t))),
           "Vec" => self.resolve_unary_generic("Vec", args, te.span, |t| Ty::Vec(Box::new(t))),
           "Slice" => self.resolve_unary_generic("Slice", args, te.span, |t| Ty::Slice(Box::new(t))),
@@ -12121,6 +12185,7 @@ fn intrinsic_std_exports(mod_path: &str) -> (&'static [&'static str], &'static [
     "std.string" => (&["String", "Parse", "ParseRadix"], &[]),
     "std.math" => (&[], &[]),
     "std.bigint" => (&["BigInt"], &[]),
+    "std.hasher" => (&["Hasher"], &[]),
     "std.error" => (&["Option", "Result", "Failed"], &["context", "catch"]),
     "std.ffi" => (&["Ffi", "RawPtr", "OutBuf", "ManagedPtr"], &[]),
     "std.float" => (&["Float"], &[]),

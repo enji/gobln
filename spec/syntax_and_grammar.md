@@ -227,7 +227,7 @@ type_expr       = '(' ')'
                 | '(' type_expr ',' type_expr { ',' type_expr } [ ',' ] ')'
                 | 'fn' '(' [ type_list ] ')' '->' type_expr [ effect_clause ]
                 | prim_type
-                | pascal_ident [ type_args ] ;
+                | [ snake_ident '.' { snake_ident '.' } ] pascal_ident [ type_args ] ;
 prim_type       = 'i32' | 'i64' | 'u8' | 'u16' | 'u32' | 'u64' | 'usize'
                 | 'f32' | 'f64' | 'bool' | 'char' | 'String' ;
 type_args       = '[' type_arg { ',' type_arg } [ ',' ] ']' ;

@@ -72,45 +72,48 @@ fn is_builtin_or_compiler_owned_type_expr(te: &TypeExpr) -> bool {
     | TypeExprKind::Tuple(_)
     | TypeExprKind::ConstInt(_)
     | TypeExprKind::Fn { .. } => true,
-    TypeExprKind::Named { name, .. } => matches!(
-      name.as_str(),
-      "i32"
-        | "i64"
-        | "i128"
-        | "u8"
-        | "u16"
-        | "u32"
-        | "u64"
-        | "u128"
-        | "usize"
-        | "f32"
-        | "f64"
-        | "bool"
-        | "char"
-        | "String"
-        | "BigInt"
-        | "Array"
-        | "Hasher"
-        | "Ordering"
-        | "Error"
-        | "ErrorKind"
-        | "ParseError"
-        | "Vec"
-        | "Slice"
-        | "Map"
-        | "Set"
-        | "Option"
-        | "Result"
-        | "Step"
-        | "Deque"
-        | "SortedMap"
-        | "Heap"
-        | "Arena"
-        | "Id"
-        | "Grid"
-        | "NonEmpty"
-        | "RangeFrom"
-    ),
+    TypeExprKind::Named { name, .. } => {
+      let short = name.rsplit('.').next().unwrap_or(name.as_str());
+      matches!(
+        short,
+        "i32"
+          | "i64"
+          | "i128"
+          | "u8"
+          | "u16"
+          | "u32"
+          | "u64"
+          | "u128"
+          | "usize"
+          | "f32"
+          | "f64"
+          | "bool"
+          | "char"
+          | "String"
+          | "BigInt"
+          | "Array"
+          | "Hasher"
+          | "Ordering"
+          | "Error"
+          | "ErrorKind"
+          | "ParseError"
+          | "Vec"
+          | "Slice"
+          | "Map"
+          | "Set"
+          | "Option"
+          | "Result"
+          | "Step"
+          | "Deque"
+          | "SortedMap"
+          | "Heap"
+          | "Arena"
+          | "Id"
+          | "Grid"
+          | "NonEmpty"
+          | "RangeFrom"
+      )
+    }
   }
 }
 
@@ -200,7 +203,9 @@ impl<'a> TypeChecker<'a> {
       return;
     };
 
-    let target_base = self.resolve_alias(raw_target_name).to_string();
+    let Some(target_base) = self.resolve_qualified_type_name(raw_target_name, imp.target_type.span) else {
+      return;
+    };
     let is_known_type = self.type_names.contains_key(&target_base)
       || self.generic_type_decls.contains_key(&target_base)
       || self.generic_enum_decls.contains_key(&target_base);

@@ -955,4 +955,76 @@ effect LogAll = Log;
     "#;
     parse_source("pipe_preserved.gob", ok_src).expect("preserved operators and multiline dot calls must parse");
   }
+
+  #[test]
+  fn parses_qualified_type_paths_as_lookahead_and_rejects_malformed_tails() {
+    let ok_src = r#"
+      use std.collections.bitset;
+
+      type Sieve = (bits: bitset.BitSet);
+      enum Holder {
+        Pos(bitset.BitSet),
+        Named(b: bitset.BitSet),
+      }
+
+      fn demo(b: bitset.BitSet, f: fn(bitset.BitSet) -> bool) -> Option[bitset.BitSet] {
+        let _r: Result[bitset.BitSet, Error] = Ok(b);
+        let _v: Vec[bitset.BitSet] = [b];
+        let _full: std.collections.bitset.BitSet = b;
+        let _gen: mod.Wrap[i64] = x as mod.Wrap[i64];
+        let _cast = b as bitset.BitSet;
+        let _cast_call = (b as bitset.BitSet).count_ones();
+        let _cast_foo = (b as Foo).to_string();
+        let _cast_gen_call = (b as mod.Type[i64]).len();
+        let _cl = |x: bitset.BitSet| -> bool { f(x) };
+        Some(b)
+      }
+    "#;
+    let prog = parse_source("qual_types.gob", ok_src).expect("qualified type paths must parse cleanly");
+    assert_eq!(prog.items.len(), 4);
+
+    // `as` cast lookahead stops at `Type` / `Type[i64]` so trailing `.method()` stays outside the type.
+    for bad_after_as in [
+      "fn f(x: i64) { let _ = x as Foo.to_string(); }",
+      "fn f(x: i64) { let _ = x as mod.Type.to_string(); }",
+      "fn f(x: i64) { let _ = x as mod.Type.(other.fn)(); }",
+      "fn f(x: i64) { let _ = x as mod.Type[i64].len(); }",
+      "fn f(x: i64) { let _ = x as Foo.Bar; }",
+    ] {
+      let errs = parse_source("bad_as.gob", bad_after_as)
+        .expect_err(&format!("expected trailing postfix after `as` to stay outside type: `{bad_after_as}`"));
+      assert!(
+        errs.iter().any(|e| e.error_code == E0101_UNEXPECTED_TOKEN),
+        "for `{bad_after_as}`, expected E0101_UNEXPECTED_TOKEN, got {errs:?}"
+      );
+      assert!(
+        !errs.iter().any(|e| e.message.contains("unknown primitive type")),
+        "for `{bad_after_as}`, must not report unknown primitive type, got {errs:?}"
+      );
+    }
+
+    // Malformed qualified type tails (`bitset.new`, `bitset.`) fail with clear E0101 expecting PascalCase.
+    for bad_qual in [
+      "fn f(x: bitset.new) {}",
+      "fn f(x: bitset.) {}",
+      "fn f(x: a.b.lower) {}",
+    ] {
+      let errs = parse_source("bad_qual.gob", bad_qual)
+        .expect_err(&format!("malformed qualified type must fail: `{bad_qual}`"));
+      assert!(
+        errs.iter().any(|e| e.error_code == E0101_UNEXPECTED_TOKEN && e.message.contains("PascalCase")),
+        "for `{bad_qual}`, expected PascalCase E0101, got {errs:?}"
+      );
+    }
+
+    // Bare lowercase unknown types keep the existing `unknown primitive type` diagnostic.
+    for bad_prim in ["fn f(x: i65) {}", "fn f(x: str) {}", "fn f(x: int) {}"] {
+      let errs = parse_source("bad_prim.gob", bad_prim)
+        .expect_err(&format!("unknown primitive type must fail: `{bad_prim}`"));
+      assert!(
+        errs.iter().any(|e| e.error_code == E0101_UNEXPECTED_TOKEN && e.message.contains("unknown primitive type")),
+        "for `{bad_prim}`, expected unknown primitive type E0101, got {errs:?}"
+      );
+    }
+  }
 }

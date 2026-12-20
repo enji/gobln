@@ -1411,6 +1411,81 @@ impl<'a> Parser<'a> {
         })
       }
       TokenKind::LowerIdent(name) => {
+        if *self.peek_kind(1) == TokenKind::Dot {
+          let mut segments = vec![name.clone()];
+          self.advance();
+          while self.eat(&TokenKind::Dot) {
+            let next = self.current().clone();
+            match &next.kind {
+              TokenKind::LowerIdent(seg) if *self.peek_kind(1) == TokenKind::Dot => {
+                segments.push(seg.clone());
+                self.advance();
+              }
+              TokenKind::UpperIdent(type_name) => {
+                segments.push(type_name.clone());
+                let mut end = next.span;
+                self.advance();
+                let mut args = Vec::new();
+                if self.eat(&TokenKind::LBracket) {
+                  while !self.at(&TokenKind::RBracket) && !self.at(&TokenKind::Eof) {
+                    args.push(self.parse_type_expr()?);
+                    if !self.eat(&TokenKind::Comma) {
+                      break;
+                    }
+                  }
+                  end = self.expect(&TokenKind::RBracket)?.span;
+                }
+                return Ok(TypeExpr {
+                  kind: TypeExprKind::Named {
+                    name: segments.join("."),
+                    args,
+                  },
+                  span: cur.span.merge(end),
+                });
+              }
+              TokenKind::LowerIdent(bad_tail) => {
+                let diag = self
+                  .error(
+                    E0101_UNEXPECTED_TOKEN,
+                    format!(
+                      "expected a `PascalCase` type name at the end of qualified type path, found lowercase `{bad_tail}`"
+                    ),
+                    next.span,
+                  )
+                  .with_expected("`PascalCase` type name")
+                  .with_actual(format!("`{bad_tail}`"))
+                  .with_hint(format!(
+                    "Types are `PascalCase` in gobln; write `{}.TypeName` instead of `{}.{bad_tail}`.",
+                    segments.join("."),
+                    segments.join(".")
+                  ));
+                self.diagnostics.push(diag);
+                self.advance();
+                return Err(());
+              }
+              _ => {
+                let diag = self
+                  .error(
+                    E0101_UNEXPECTED_TOKEN,
+                    format!(
+                      "expected a `PascalCase` type name or lowercase module segment after `.`, found {}",
+                      next.kind.description()
+                    ),
+                    next.span,
+                  )
+                  .with_expected("`PascalCase` type name or lowercase module segment")
+                  .with_actual(next.kind.description())
+                  .with_hint(format!(
+                    "Write a qualified type like `{}.TypeName`.",
+                    segments.join(".")
+                  ));
+                self.diagnostics.push(diag);
+                return Err(());
+              }
+            }
+          }
+          unreachable!("qualified type loop only enters on Dot and returns on UpperIdent or error");
+        }
         let prim = match name.as_str() {
           "i32" => PrimType::I32,
           "i64" => PrimType::I64,

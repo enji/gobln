@@ -58,7 +58,7 @@ Concise reference for writing valid `.gob` code.
 - `use` statements MUST appear at the top of the file before any declaration. Wildcard imports (`use mod.*;`) are forbidden.
   - Single-item imports use dot path: `use std.io.Console;`, `use std.sys.Sys;`, `use std.string.ParseError;`, `use std.collections.deque.Deque;`
   - Multi-item imports use braces: `use std.io.{Console, Fs};`
-  - Module imports use lowercase names: `use std.math;` (exposes `math.gcd`, `math.PI`)
+  - Module imports use lowercase names: `use std.math;` (exposes `math.gcd`, `math.PI`); imported and Prelude modules can also qualify types in type positions (`use std.collections.bitset;` -> `bitset.BitSet`, `Option[bitset.BitSet]`, `vec.Vec[i64]`, `array.Array[i64, 3]`). Unimported dotted paths like `std.collections.bitset.BitSet` are rejected with an import hint.
   - Selective: `use std.error.catch;` / `use std.math.{gcd, mod_pow, popcount, PI, sqrt};`
   - Aliased: `use std.collections.map.Map as Dict;`
   - Opt-in `std.math` provides constants (`PI`, `TAU`, `E`), exact integer/modular math (`abs_i64`, `gcd`, `lcm`, `extended_gcd`, `mod_inv`, `mod_pow`, `pow_u64`, `isqrt`, `icbrt`, `binomial`), bit intrinsics overloaded across `u32`/`u64`/`usize` (`popcount`, `leading_zeros`, `trailing_zeros`, `next_power_of_two`), and portable `f64` math (`sqrt`, `cbrt`, `hypot`, `lerp`, `to_radians`, `to_degrees`, `floor`, `ceil`, `round` half-away-from-zero, `abs`, `ln`, `log2`, `log10`, `exp`, `sin`, `cos`, `tan`, `atan2`).
