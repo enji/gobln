@@ -496,7 +496,7 @@ fn inc(x: i64) -> i64 {
     ("fn f() -> i64 { let x = 1; x = 2; x }", E0109_FORBIDDEN_CONSTRUCT),
     ("fn f() -> i64 { mut x = 1; x }", E0109_FORBIDDEN_CONSTRUCT),
     ("trait Foo { fn bar(x: Self) -> i64; }", E0109_FORBIDDEN_CONSTRUCT),
-    ("impl Eq for i64 { fn eq(a: i64, b: i64) -> bool { a == b } }", E0109_FORBIDDEN_CONSTRUCT),
+    ("impl Point { fn f(p: Point) -> i64 { p.x } }", E0109_FORBIDDEN_CONSTRUCT),
     ("fn f() -> i64 { for x in xs { x } }", E0109_FORBIDDEN_CONSTRUCT),
     ("/// floating doc\n\nfn f() -> i64 { 0 }", E0112_MISPLACED_DOC_COMMENT),
     ("fn f() -> i64 {\n  /// inner doc\n  0\n}", E0112_MISPLACED_DOC_COMMENT),
@@ -517,6 +517,10 @@ fn inc(x: i64) -> i64 {
     (
       "fn f[T: Iterable](x: T) -> T { x }",
       E0303_UNSATISFIED_TRAIT_BOUND,
+    ),
+    (
+      "impl Eq for i64 { fn eq(a: i64, b: i64) -> bool { a == b } }",
+      gobln_syntax::diagnostic::E0306_BUILTIN_IMPL_TARGET,
     ),
   ];
   for (src, code) in type_error_cases {

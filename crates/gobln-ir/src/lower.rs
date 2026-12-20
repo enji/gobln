@@ -266,6 +266,7 @@ impl ModuleLowerer {
       Ty::OutBuf(_) => IrType::OutBufPtr,
       Ty::ManagedPtr => IrType::ManagedPtr,
       Ty::BigInt => IrType::BigIntPtr,
+      Ty::Hasher => IrType::U64,
       Ty::TypeParam(_) => IrType::I64,
     }
   }

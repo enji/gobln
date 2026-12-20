@@ -14,6 +14,7 @@ pub enum Item {
   BuiltinFn(FnSig),
   Type(TypeDecl),
   Enum(EnumDecl),
+  Impl(ImplDecl),
   Effect(EffectDecl),
   EffectAlias(EffectAliasDecl),
   Const(ConstDecl),
@@ -100,6 +101,17 @@ pub enum UseKind {
   Qualified { alias: Option<String> },
   /// `use std.vec.{collect, fold};`
   Selective(Vec<String>),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImplDecl {
+  pub doc: Option<String>,
+  pub type_params: Vec<GenericParam>,
+  pub trait_name: String,
+  pub trait_span: Span,
+  pub target_type: TypeExpr,
+  pub methods: Vec<FnDecl>,
+  pub span: Span,
 }
 
 #[derive(Debug, Clone, PartialEq)]

@@ -19,7 +19,7 @@ Gobln's grammar enforces **a single valid syntactic representation** for every s
   - `PascalCase` identifiers: types, `enum` variants, traits, and effects (e.g., `Color.Red`, `Option.Some(v)`, `Fs.read_to_string`, `Console.println`, `Sys.args`, `ErrorKind.NotFound`).
   - `snake_case` identifiers: modules, variables, functions, and tuple fields (e.g., `math.gcd`, `math.PI`, `vec.new()`, `string.from_bytes`, `bigint.from_i64`, `io.println`, `point.x`). Automatic PascalCase module aliases (`Math.*`, `Vec.*`, `String.*`, `BigInt.*`, `Io.*`, `Map.*`, `Set.*`, `Slice.*`, `Array.*`) are disallowed (`E0203_UNDEFINED_SYMBOL`).
 4. **Forbidden Constructs and Type Conversion Policy:**
-  - **Forbidden constructs:** macros, custom infix operators, implicit operator precedence changes, `::` path separators, `null`/`nil`, `as` casts in expressions (only `use ... as Alias` is allowed), `while`/`loop`/`for`/`break`/`continue`/`goto`, statement-level `return`, `do` notation, wildcard imports (`use mod.*;`), user-defined `trait` declarations and `impl` blocks (use `derive(...)` for built-in traits and module-qualified functions + `|>` pipelines instead), `range(a, b)` calls, anonymous named tuples `(x: 1, y: 2)`, brace-delimited records/variants (`Point { x: 1, y: 2 }`), empty `with()`, and compound assignment operators (`+=`, `-=`, `&=`, `|=`, `^=`, `<<=`, `>>=`, etc.).
+  - **Forbidden constructs:** macros, custom infix operators, implicit operator precedence changes, `::` path separators, `null`/`nil`, `as` casts in expressions (only `use ... as Alias` is allowed), `while`/`loop`/`for`/`break`/`continue`/`goto`, statement-level `return`, `do` notation, wildcard imports (`use mod.*;`), user-defined `trait` declarations and inherent `impl Type { ... }` blocks (custom `impl Trait for Type` is allowed **only** for the 7 closed built-in traits on user-defined nominal types in their defining module, with pure methods and no duplicates), `range(a, b)` calls, anonymous named tuples `(x: 1, y: 2)`, brace-delimited records/variants (`Point { x: 1, y: 2 }`), empty `with()`, and compound assignment operators (`+=`, `-=`, `&=`, `|=`, `^=`, `<<=`, `>>=`, etc.).
   - **Type conversions:** `x as T` in expressions is forbidden (`E0109_FORBIDDEN_CONSTRUCT`); use explicit conversion functions (`bitcast[T](x)`, `retag[T](x)`, `widen[T](x)`, `narrow[T](x)`) or `String.parse[T]` instead. Legacy `convert[T](x)` is removed (`E0109_FORBIDDEN_CONSTRUCT`).
 
 ---
@@ -45,11 +45,13 @@ pascal_ident = 'A'..'Z' { 'a'..'z' | 'A'..'Z' | '0'..'9' | '_' } ;
 **Keywords:**
 ```text
 fn      let     type    enum    effect  with    handle  match
-if      else    guard   derive  use     as      test    requires
-ensures true    false   bitcast retag   widen   narrow
+if      else    guard   derive  impl    for     use     as
+test    requires ensures true   false   bitcast retag   widen
+narrow
 ```
 - `as` is permitted **only** for import aliases (`use path.Item as Alias;`). `x as i32` in expressions triggers `E0109_FORBIDDEN_CONSTRUCT`.
-- `trait`, `impl`, `for`, `while`, `loop`, `break`, `continue`, `goto`, `null`, `nil`, `do`, `return`, `mut`, `var`, `const` are unconditionally forbidden (`E0109_FORBIDDEN_CONSTRUCT`).
+- `impl` and `for` are permitted **only** in custom built-in trait implementations (`impl[T: Bound] Trait for Type { fn ... }`). Inherent `impl MyType { ... }`, `for` loops, and stray `for` expressions are forbidden (`E0109_FORBIDDEN_CONSTRUCT`).
+- `trait`, `while`, `loop`, `break`, `continue`, `goto`, `null`, `nil`, `do`, `return`, `mut`, `var`, `const` are unconditionally forbidden (`E0109_FORBIDDEN_CONSTRUCT`).
 - Reassigning an existing binding (`x = expr;`) is forbidden (`E0109_FORBIDDEN_CONSTRUCT`); only shadowing in the same scope (`let x = expr;`) is permitted.
 
 ### 2.3 Literals, Strict Floats, Byte Literals, and Ranges
@@ -323,6 +325,6 @@ Instead of OOP method syntax (`impl Type { fn ... }`), Gobln supports both data-
 | :--- | :--- | :--- |
 | `E01xx` | Lexing & syntax | `E0101_UNEXPECTED_TOKEN`, `E0103_INVALID_LITERAL`, `E0106_INVALID_GUARD_CONTEXT`, `E0107_CHAINED_COMPARISON`, `E0109_FORBIDDEN_CONSTRUCT`, `E0110_EMPTY_EFFECT_CLAUSE`, `E0111_NON_CANONICAL_UNIT_PARAM`, `E0112_MISPLACED_DOC_COMMENT`, `E0113_MISPLACED_USE`, `E0114_NON_CANONICAL_UNIT_RETURN`, `E0115_REFUTABLE_PARAM_PATTERN` |
 | `E02xx` | Name resolution, types, conversions & effects | `E0201_EFFECT_MISMATCH`, `E0202_TYPE_MISMATCH`, `E0203_UNDEFINED_SYMBOL`, `E0204_DUPLICATE_DEFINITION`, `E0205_NON_EXHAUSTIVE_MATCH`, `E0206_ARITY_MISMATCH`, `E0207_INVALID_FIELD`, `E0208_INVALID_OPERATION`, `E0209_INVALID_CONVERSION` |
-| `E03xx` | Built-in trait bounds | `E0303_UNSATISFIED_TRAIT_BOUND` |
+| `E03xx` | Built-in trait bounds & custom `impl` | `E0303_UNSATISFIED_TRAIT_BOUND`, `E0304_ORPHAN_IMPL`, `E0305_NON_DERIVABLE_TRAIT`, `E0306_BUILTIN_IMPL_TARGET` |
 | `E04xx` | Totality & contracts | `E0401_NON_TERMINATING_RECURSION`, `E0402_IMPURE_CONTRACT` |
 | `E05xx` | Typed holes | `E0501_TYPED_HOLE` (emits `expected` and in-scope matching `suggestions` in JSON) |

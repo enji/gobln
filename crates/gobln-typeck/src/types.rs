@@ -70,6 +70,8 @@ pub enum Ty {
   ManagedPtr,
   /// Arbitrary-precision signed integer (`std.bigint.BigInt`).
   BigInt,
+  /// Pure deterministic streaming hasher state (`std.hasher.Hasher`, lowered to scalar `u64`).
+  Hasher,
   Fn {
     params: Vec<Ty>,
     ret: Box<Ty>,
@@ -221,6 +223,7 @@ impl Ty {
       Self::OutBuf(inner) => format!("OutBuf[{}]", inner.display(structs, enums)),
       Self::ManagedPtr => "ManagedPtr".to_string(),
       Self::BigInt => "BigInt".to_string(),
+      Self::Hasher => "Hasher".to_string(),
       Self::Fn { params, ret, effects } => {
         let ps: Vec<_> = params.iter().map(|t| t.display(structs, enums)).collect();
         let r = ret.display(structs, enums);

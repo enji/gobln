@@ -4,7 +4,7 @@ use gobln_syntax::Span;
 use gobln_syntax::ast::{BinaryOp, Expr, Program, TypeExpr, UnaryOp};
 use gobln_syntax::diagnostic::{
   E0203_UNDEFINED_SYMBOL, E0204_DUPLICATE_DEFINITION, E0208_INVALID_OPERATION, E0214_INVALID_FFI,
-  E0303_UNSATISFIED_TRAIT_BOUND,
+  E0303_UNSATISFIED_TRAIT_BOUND, E0305_NON_DERIVABLE_TRAIT,
 };
 
 use crate::checker::{TypeChecker, TypeSymbol};
@@ -54,9 +54,12 @@ impl<'a> TypeChecker<'a> {
         "Hash",
         vec![],
         vec![TraitMethodSig {
-          name: "hash".to_string(),
-          params: vec![("x".to_string(), Ty::TypeParam("Self".to_string()))],
-          ret: Ty::U64,
+          name: "hash_into".to_string(),
+          params: vec![
+            ("x".to_string(), Ty::TypeParam("Self".to_string())),
+            ("h".to_string(), Ty::Hasher),
+          ],
+          ret: Ty::Hasher,
           span: sp,
         }],
       ),
@@ -156,6 +159,18 @@ impl<'a> TypeChecker<'a> {
   }
 
   fn register_single_derive(&mut self, tr: &str, type_name: &str, target_ty: &Ty, is_enum: bool, span: Span) {
+    if matches!(tr, "Numeric" | "Parse" | "ParseRadix") {
+      self.diagnostics.push(
+        self
+          .diag(
+            E0305_NON_DERIVABLE_TRAIT,
+            format!("`{tr}` cannot be derived on `{type_name}`; provide a manual `impl {tr} for {type_name}` instead"),
+            span,
+          )
+          .with_hint(format!("`Numeric`, `Parse`, and `ParseRadix` have no `derive(...)` or default method bodies.")),
+      );
+      return;
+    }
     if !DERIVABLE_TRAITS.contains(&tr) {
       self.diagnostics.push(self.diag(
         E0203_UNDEFINED_SYMBOL,
@@ -201,7 +216,11 @@ impl<'a> TypeChecker<'a> {
         vec![("a".to_string(), target_ty.clone()), ("b".to_string(), target_ty.clone())],
         Ty::I64,
       ),
-      "Hash" => ("hash", vec![("x".to_string(), target_ty.clone())], Ty::U64),
+      "Hash" => (
+        "hash_into",
+        vec![("x".to_string(), target_ty.clone()), ("h".to_string(), Ty::Hasher)],
+        Ty::Hasher,
+      ),
       "Show" => ("show", vec![("x".to_string(), target_ty.clone())], Ty::String),
       "Discriminant" => ("discriminant", vec![("x".to_string(), target_ty.clone())], Ty::I64),
       _ => return,
@@ -217,12 +236,17 @@ impl<'a> TypeChecker<'a> {
       span,
     });
     let impl_id = ImplId(self.trait_impls.len());
+    let mut methods = vec![(method_name.to_string(), fn_id)];
+    if tr == "Hash" {
+      let wrap_id = self.register_hash_wrapper_fn(type_name, target_ty, fn_id, span);
+      methods.push(("hash".to_string(), wrap_id));
+    }
     self.trait_impls.push(TraitImpl {
       id: impl_id,
       trait_name: tr.to_string(),
       trait_args: vec![],
       target_ty: target_ty.clone(),
-      methods: vec![(method_name.to_string(), fn_id)],
+      methods,
       is_derived: true,
       span,
     });
@@ -395,7 +419,7 @@ impl<'a> TypeChecker<'a> {
         })
       });
     }
-    if self.find_impl(trait_name, ty).is_some() {
+    if self.find_impl(trait_name, ty).is_some() || self.can_satisfy_generic_impl(trait_name, ty) {
       return true;
     }
     match trait_name {
@@ -510,6 +534,10 @@ impl<'a> TypeChecker<'a> {
 
   pub(crate) fn require_trait(&mut self, ty: &Ty, trait_name: &str, span: Span, context: &str) -> bool {
     if self.satisfies_trait(ty, trait_name) {
+      let resolved = self.resolve_ty(ty);
+      if matches!(resolved, Ty::Struct(_) | Ty::Enum(_)) {
+        let _ = self.find_or_instantiate_impl(trait_name, &resolved);
+      }
       return true;
     }
     let ty_s = self.ty_str(ty);
@@ -627,7 +655,7 @@ impl<'a> TypeChecker<'a> {
     if ty == Ty::Error {
       return self.err_expr(span);
     }
-    if let Some(imp) = self.find_impl("Show", &ty).cloned()
+    if let Some(imp) = self.find_or_instantiate_impl("Show", &ty)
       && let Some((idx, (_, fn_id))) = imp.methods.iter().enumerate().find(|(_, (n, _))| n == "show")
     {
       return TypedExpr {
@@ -989,7 +1017,7 @@ impl<'a> TypeChecker<'a> {
       return self.err_expr(span);
     }
     if matches!(ty, Ty::Struct(_) | Ty::Enum(_))
-      && let Some(imp) = self.find_impl("Eq", &ty).cloned()
+      && let Some(imp) = self.find_or_instantiate_impl("Eq", &ty)
       && let Some((idx, (_, fn_id))) = imp.methods.iter().enumerate().find(|(_, (n, _))| n == "eq")
     {
       return TypedExpr {
@@ -2031,7 +2059,7 @@ impl<'a> TypeChecker<'a> {
       return self.err_expr(span);
     }
     if matches!(ty, Ty::Struct(_) | Ty::Enum(_))
-      && let Some(imp) = self.find_impl("Ord", &ty).cloned()
+      && let Some(imp) = self.find_or_instantiate_impl("Ord", &ty)
       && let Some((idx, (_, fn_id))) = imp.methods.iter().enumerate().find(|(_, (n, _))| n == "cmp")
     {
       return TypedExpr {
@@ -2614,26 +2642,244 @@ impl<'a> TypeChecker<'a> {
     }
   }
 
-  /// Synthesizes a `TypedExpr` of type `u64` computing deterministic FNV-1a hash via `Hash.hash`.
+  /// Synthesizes a `TypedExpr` of type `u64` computing deterministic hash via `Hash.hash_into` + `finish`.
   pub(crate) fn build_hash_expr(&mut self, expr: TypedExpr, span: Span) -> TypedExpr {
     let ty = expr.ty.clone();
     if ty == Ty::Error {
       return self.err_expr(span);
     }
+    let h0 = TypedExpr {
+      kind: TypedExprKind::IntLit(crate::custom_impl::FNV_OFFSET_I64),
+      ty: Ty::Hasher,
+      span,
+    };
+    let h1 = self.build_hash_into_expr(expr, h0, span);
+    self.build_hasher_finish(h1, span)
+  }
+
+  /// Threads a streaming `Hasher` through `expr` via `Hash.hash_into(borrow expr, own h) -> Hasher`.
+  pub(crate) fn build_hash_into_expr(&mut self, expr: TypedExpr, hasher_expr: TypedExpr, span: Span) -> TypedExpr {
+    let ty = expr.ty.clone();
+    if ty == Ty::Error {
+      return self.err_expr(span);
+    }
     if matches!(ty, Ty::Struct(_) | Ty::Enum(_))
-      && let Some(imp) = self.find_impl("Hash", &ty).cloned()
-      && let Some((idx, (_, fn_id))) = imp.methods.iter().enumerate().find(|(_, (n, _))| n == "hash")
+      && let Some(imp) = self.find_or_instantiate_impl("Hash", &ty)
+      && let Some((idx, (_, fn_id))) = imp.methods.iter().enumerate().find(|(_, (n, _))| n == "hash_into")
     {
       return TypedExpr {
         kind: TypedExprKind::TraitMethodCall {
           impl_id: imp.id,
           method_idx: idx,
           func: *fn_id,
-          args: vec![expr],
+          args: vec![expr, hasher_expr],
         },
-        ty: Ty::U64,
+        ty: Ty::Hasher,
         span,
       };
+    }
+    match &ty {
+      Ty::Unit => hasher_expr,
+      Ty::String => {
+        // Length-prefixed domain separation so `("ab", "c")` != `("a", "bc")`.
+        let s_name = format!("__hstr_{}", span.start);
+        let s_ref = TypedExpr {
+          kind: TypedExprKind::Var(s_name.clone()),
+          ty: Ty::String,
+          span,
+        };
+        let len_u = TypedExpr {
+          kind: TypedExprKind::IntrinsicCall {
+            op: IntrinsicOp::StringLen,
+            args: vec![s_ref.clone()],
+          },
+          ty: Ty::Usize,
+          span,
+        };
+        let len_h = intrinsic1(IntrinsicOp::HashUsize, len_u, Ty::U64, span);
+        let h1 = self.build_hasher_combine(hasher_expr, len_h, span);
+        let bytes_h = intrinsic1(IntrinsicOp::HashString, s_ref, Ty::U64, span);
+        let h2 = self.build_hasher_combine(h1, bytes_h, span);
+        TypedExpr {
+          kind: TypedExprKind::Block(TypedBlock {
+            stmts: vec![TypedStmt::Let {
+              pattern: TypedPattern {
+                kind: TypedPatternKind::Var(s_name),
+                ty: Ty::String,
+                span,
+              },
+              value: expr,
+              span,
+            }],
+            tail: Some(Box::new(h2)),
+            ty: Ty::Hasher,
+            span,
+          }),
+          ty: Ty::Hasher,
+          span,
+        }
+      }
+      Ty::Option(inner) => {
+        if !self.require_trait(inner, "Hash", span, "`Hash.hash_into` on `Option`") {
+          return self.err_expr(span);
+        }
+        let inner_ty = (**inner).clone();
+        let h_name = format!("__oh_{}", span.start);
+        let h_var = TypedExpr {
+          kind: TypedExprKind::Var(h_name.clone()),
+          ty: Ty::Hasher,
+          span,
+        };
+        let none_h = self.build_hasher_combine(
+          h_var.clone(),
+          TypedExpr {
+            kind: TypedExprKind::IntLit(0),
+            ty: Ty::U64,
+            span,
+          },
+          span,
+        );
+        let some_tag_h = self.build_hasher_combine(
+          h_var,
+          TypedExpr {
+            kind: TypedExprKind::IntLit(1),
+            ty: Ty::U64,
+            span,
+          },
+          span,
+        );
+        let v_name = format!("__ohv_{}", span.start);
+        let v_var = TypedExpr {
+          kind: TypedExprKind::Var(v_name.clone()),
+          ty: inner_ty.clone(),
+          span,
+        };
+        let some_h = self.build_hash_into_expr(v_var, some_tag_h, span);
+        let m = TypedExpr {
+          kind: TypedExprKind::Match {
+            scrutinee: Box::new(expr),
+            arms: vec![
+              TypedMatchArm {
+                pattern: TypedPattern {
+                  kind: TypedPatternKind::OptionNone,
+                  ty: ty.clone(),
+                  span,
+                },
+                body: none_h,
+                span,
+              },
+              TypedMatchArm {
+                pattern: TypedPattern {
+                  kind: TypedPatternKind::OptionSome(Box::new(TypedPattern {
+                    kind: TypedPatternKind::Var(v_name),
+                    ty: inner_ty,
+                    span,
+                  })),
+                  ty,
+                  span,
+                },
+                body: some_h,
+                span,
+              },
+            ],
+          },
+          ty: Ty::Hasher,
+          span,
+        };
+        TypedExpr {
+          kind: TypedExprKind::Block(TypedBlock {
+            stmts: vec![TypedStmt::Let {
+              pattern: TypedPattern {
+                kind: TypedPatternKind::Var(h_name),
+                ty: Ty::Hasher,
+                span,
+              },
+              value: hasher_expr,
+              span,
+            }],
+            tail: Some(Box::new(m)),
+            ty: Ty::Hasher,
+            span,
+          }),
+          ty: Ty::Hasher,
+          span,
+        }
+      }
+      Ty::Tuple(elems) => {
+        for e in elems {
+          if !self.require_trait(e, "Hash", span, "`Hash.hash_into` on tuple") {
+            return self.err_expr(span);
+          }
+        }
+        let tname = format!("__thash_{}", span.start);
+        let tvar = TypedExpr {
+          kind: TypedExprKind::Var(tname.clone()),
+          ty: ty.clone(),
+          span,
+        };
+        let mut h = hasher_expr;
+        for (i, ety) in elems.iter().enumerate() {
+          let fx = TypedExpr {
+            kind: TypedExprKind::TupleIndex {
+              base: Box::new(tvar.clone()),
+              index: i,
+            },
+            ty: ety.clone(),
+            span,
+          };
+          h = self.build_hash_into_expr(fx, h, span);
+        }
+        TypedExpr {
+          kind: TypedExprKind::Block(TypedBlock {
+            stmts: vec![TypedStmt::Let {
+              pattern: TypedPattern {
+                kind: TypedPatternKind::Var(tname),
+                ty,
+                span,
+              },
+              value: expr,
+              span,
+            }],
+            tail: Some(Box::new(h)),
+            ty: Ty::Hasher,
+            span,
+          }),
+          ty: Ty::Hasher,
+          span,
+        }
+      }
+      Ty::TypeParam(_) => {
+        self.require_trait(&ty, "Hash", span, "`Hash.hash_into`");
+        hasher_expr
+      }
+      Ty::I32
+      | Ty::I64
+      | Ty::U8
+      | Ty::U16
+      | Ty::U32
+      | Ty::U64
+      | Ty::Id(_)
+      | Ty::Usize
+      | Ty::Bool
+      | Ty::Char
+      | Ty::BigInt
+      | Ty::F32
+      | Ty::F64 => {
+        let part = self.build_prim_hash_u64(expr, span);
+        self.build_hasher_combine(hasher_expr, part, span)
+      }
+      _ => {
+        self.require_trait(&ty, "Hash", span, "`Hash.hash_into`");
+        self.err_expr(span)
+      }
+    }
+  }
+
+  /// Computes a canonical `u64` hash digest for a primitive or `BigInt` value.
+  pub(crate) fn build_prim_hash_u64(&mut self, expr: TypedExpr, span: Span) -> TypedExpr {
+    let ty = expr.ty.clone();
+    if ty == Ty::Error {
+      return self.err_expr(span);
     }
     match &ty {
       Ty::Unit => TypedExpr {
@@ -3188,8 +3434,8 @@ impl<'a> TypeChecker<'a> {
       span,
     };
     let mut h = TypedExpr {
-      kind: TypedExprKind::IntLit(0xcbf2_9ce4_8422_2325_u64 as i64),
-      ty: Ty::U64,
+      kind: TypedExprKind::Var("h".to_string()),
+      ty: Ty::Hasher,
       span,
     };
     for (idx, (fname, fty)) in sdef.fields.iter().enumerate() {
@@ -3203,15 +3449,7 @@ impl<'a> TypeChecker<'a> {
         ty: fty.clone(),
         span,
       };
-      let fh = self.build_hash_expr(fx, span);
-      h = TypedExpr {
-        kind: TypedExprKind::IntrinsicCall {
-          op: IntrinsicOp::HashCombine,
-          args: vec![h, fh],
-        },
-        ty: Ty::U64,
-        span,
-      };
+      h = self.build_hash_into_expr(fx, h, span);
     }
     TypedFn {
       id: sig.id,
@@ -3638,25 +3876,19 @@ impl<'a> TypeChecker<'a> {
     let mut arms = Vec::new();
     for v in &edef.variants {
       let mut pats = Vec::new();
-      let mut h = TypedExpr {
-        kind: TypedExprKind::IntrinsicCall {
-          op: IntrinsicOp::HashCombine,
-          args: vec![
-            TypedExpr {
-              kind: TypedExprKind::IntLit(0xcbf2_9ce4_8422_2325_u64 as i64),
-              ty: Ty::U64,
-              span,
-            },
-            TypedExpr {
-              kind: TypedExprKind::IntLit(v.tag as i64),
-              ty: Ty::U64,
-              span,
-            },
-          ],
+      let mut h = self.build_hasher_combine(
+        TypedExpr {
+          kind: TypedExprKind::Var("h".to_string()),
+          ty: Ty::Hasher,
+          span,
         },
-        ty: Ty::U64,
+        TypedExpr {
+          kind: TypedExprKind::IntLit(v.tag as i64),
+          ty: Ty::U64,
+          span,
+        },
         span,
-      };
+      );
       for (i, pty) in v.payloads.iter().enumerate() {
         self.require_trait(pty, "Hash", span, &format!("`derive(Hash)` on `{}.{}`", edef.name, v.name));
         let pn = format!("__h_{}_{i}", v.tag);
@@ -3665,22 +3897,15 @@ impl<'a> TypeChecker<'a> {
           ty: pty.clone(),
           span,
         });
-        let ph = self.build_hash_expr(
+        h = self.build_hash_into_expr(
           TypedExpr {
             kind: TypedExprKind::Var(pn),
             ty: pty.clone(),
             span,
           },
+          h,
           span,
         );
-        h = TypedExpr {
-          kind: TypedExprKind::IntrinsicCall {
-            op: IntrinsicOp::HashCombine,
-            args: vec![h, ph],
-          },
-          ty: Ty::U64,
-          span,
-        };
       }
       arms.push(TypedMatchArm {
         pattern: TypedPattern {
@@ -3883,7 +4108,7 @@ impl<'a> TypeChecker<'a> {
   pub(crate) fn try_check_trait_or_test_call(
     &mut self,
     name: &str,
-    _type_args: &[TypeExpr],
+    type_args: &[TypeExpr],
     args: &[Expr],
     expected: Option<&Ty>,
     span: Span,
@@ -4143,6 +4368,21 @@ impl<'a> TypeChecker<'a> {
         let b_exp = if a.ty != Ty::Error { Some(&a.ty) } else { None };
         let b = self.check_expr(&args[1], b_exp);
         self.expect_ty_match(&a.ty, &b.ty, b.span, "`Ord.cmp` second argument");
+        let a_ty = self.resolve_ty(&a.ty);
+        if matches!(a_ty, Ty::Struct(_) | Ty::Enum(_))
+          && let Some(imp) = self.find_or_instantiate_impl("Ord", &a_ty)
+          && let Some((_, cmp_ord_fn)) = imp.methods.iter().find(|(n, _)| n == "cmp_ord").cloned()
+          && let Some(ord_eid) = self.ordering_enum_id
+        {
+          return Some(TypedExpr {
+            kind: TypedExprKind::Call {
+              func: cmp_ord_fn,
+              args: vec![a, b],
+            },
+            ty: Ty::Enum(ord_eid),
+            span,
+          });
+        }
         let cmp_i64 = self.build_cmp_expr(a, b, span);
         if let Some(ord_eid) = self.ordering_enum_id {
           let cname = format!("__ord_cmp_{}", span.start);
@@ -4343,6 +4583,55 @@ impl<'a> TypeChecker<'a> {
         }
         let a = self.check_expr(&args[0], None);
         return Some(self.build_hash_expr(a, span));
+      }
+      ("Hash", "hash_into") => {
+        if !self.check_arity(name, args, 2, span) {
+          return Some(self.err_expr(span));
+        }
+        let a = self.check_expr(&args[0], None);
+        let h = self.check_expr(&args[1], Some(&Ty::Hasher));
+        self.expect_ty_match(&Ty::Hasher, &h.ty, h.span, "`Hash.hash_into` hasher");
+        return Some(self.build_hash_into_expr(a, h, span));
+      }
+      ("Numeric", m @ ("zero" | "one")) => {
+        if !self.check_arity(name, args, 0, span) {
+          return Some(self.err_expr(span));
+        }
+        let target_ty = if type_args.len() == 1 {
+          self.resolve_type_expr(&type_args[0])
+        } else if let Some(exp) = expected {
+          self.resolve_ty(exp)
+        } else {
+          Ty::Unknown
+        };
+        if let Some(call) = self.build_numeric_method_call(m, &target_ty, vec![], span) {
+          return Some(call);
+        }
+        return Some(self.err_expr(span));
+      }
+      ("Numeric", m @ ("add" | "sub" | "mul" | "div" | "rem")) => {
+        if !self.check_arity(name, args, 2, span) {
+          return Some(self.err_expr(span));
+        }
+        let a = self.check_expr(&args[0], expected);
+        let b = self.check_expr(&args[1], Some(&a.ty));
+        self.expect_ty_match(&a.ty, &b.ty, b.span, &format!("`Numeric.{m}` second argument"));
+        let ty = self.resolve_ty(&a.ty);
+        if let Some(call) = self.build_numeric_method_call(m, &ty, vec![a, b], span) {
+          return Some(call);
+        }
+        return Some(self.err_expr(span));
+      }
+      ("Numeric", "neg") => {
+        if !self.check_arity(name, args, 1, span) {
+          return Some(self.err_expr(span));
+        }
+        let a = self.check_expr(&args[0], expected);
+        let ty = self.resolve_ty(&a.ty);
+        if let Some(call) = self.build_numeric_method_call("neg", &ty, vec![a], span) {
+          return Some(call);
+        }
+        return Some(self.err_expr(span));
       }
       ("Discriminant", "discriminant") => {
         if !self.check_arity(name, args, 1, span) {

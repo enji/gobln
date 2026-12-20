@@ -95,7 +95,7 @@ pub fn native_cache_key(source: &str, ffi: &FfiConfig, base_dir: &Path) -> Strin
     hash = hash.wrapping_mul(FNV_PRIME);
   };
 
-  feed(b"native-v1");
+  feed(b"native-v2");
   feed(source.as_bytes());
   for l in &ffi.links {
     feed(l.as_bytes());

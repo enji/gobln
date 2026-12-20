@@ -3143,11 +3143,14 @@ impl<'a> WasmEmitter<'a> {
         let Some(d) = get(*dst) else {
           return;
         };
+        // Match native `gob_hash_combine`: h1.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ h2.wrapping_add(0x517c_c1b7_2722_0a95)
         f.instruction(&Instruction::LocalGet(get(*h1).expect("h1")));
-        f.instruction(&Instruction::LocalGet(get(*h2).expect("h2")));
-        f.instruction(&Instruction::I64Xor);
-        f.instruction(&Instruction::I64Const(0x0000_0100_0000_01b3_i64));
+        f.instruction(&Instruction::I64Const(0x9e37_79b9_7f4a_7c15_u64 as i64));
         f.instruction(&Instruction::I64Mul);
+        f.instruction(&Instruction::LocalGet(get(*h2).expect("h2")));
+        f.instruction(&Instruction::I64Const(0x517c_c1b7_2722_0a95_u64 as i64));
+        f.instruction(&Instruction::I64Add);
+        f.instruction(&Instruction::I64Xor);
         f.instruction(&Instruction::LocalSet(d));
       }
       IrInst::FromStrPrim {

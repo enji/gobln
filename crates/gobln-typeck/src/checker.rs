@@ -102,6 +102,8 @@ pub(crate) struct TypeChecker<'a> {
   pub(crate) traits: Vec<TraitDef>,
   pub(crate) trait_names: HashMap<String, TraitId>,
   pub(crate) trait_impls: Vec<TraitImpl>,
+  pub(crate) generic_trait_impls: HashMap<(String, String), crate::custom_impl::GenericImplTemplate>,
+  pub(crate) custom_impl_pending: Vec<crate::custom_impl::PendingCustomImpl>,
   pub(crate) generated_fns: Vec<TypedFn>,
   pub(crate) generic_fn_decls: HashMap<String, FnDecl>,
   pub(crate) generic_instances: HashMap<(String, Vec<Ty>), FnId>,
@@ -208,6 +210,8 @@ impl<'a> TypeChecker<'a> {
       traits: Vec::new(),
       trait_names: HashMap::new(),
       trait_impls: Vec::new(),
+      generic_trait_impls: HashMap::new(),
+      custom_impl_pending: Vec::new(),
       generated_fns: Vec::new(),
       generic_fn_decls: HashMap::new(),
       generic_instances: HashMap::new(),
@@ -359,14 +363,22 @@ impl<'a> TypeChecker<'a> {
     }
   }
 
-  fn resolve_alias<'b>(&'b self, name: &'b str) -> &'b str {
+  pub(crate) fn resolve_alias<'b>(&'b self, name: &'b str) -> &'b str {
     self.type_aliases.get(name).map(String::as_str).unwrap_or(name)
   }
 
   /// Resolves `use std.*` declarations lazily via `load_stdlib_module_source` (and `load_prelude_source`),
   /// as well as local project modules (e.g. `use math.vec3.{Vec3, scale, add};` or `use math.vec3.Vec3;`).
   /// Returns `(stdlib_items, local_module_fns, imported_consts)`.
-  fn resolve_imports(&mut self, program: &Program) -> (Vec<Item>, Vec<(String, FnDecl, bool)>, Vec<(String, ConstDecl, bool)>) {
+  fn resolve_imports(
+    &mut self,
+    program: &Program,
+  ) -> (
+    Vec<Item>,
+    Vec<(String, FnDecl, bool)>,
+    Vec<(String, ConstDecl, bool)>,
+    Vec<(String, gobln_syntax::ast::ImplDecl)>,
+  ) {
     let mut state = StdLoadState::default();
     let self_std_mod = stdlib_module_path_for_file(self.file);
     if let Some(ref own_mod) = self_std_mod
@@ -530,6 +542,7 @@ impl<'a> TypeChecker<'a> {
       }
     }
 
+    let mut local_module_impls: Vec<(String, gobln_syntax::ast::ImplDecl)> = Vec::new();
     // 4. Process each loaded local module once with its aggregated selective import set and module provenance.
     for mod_file in loaded_local_order {
       if let Some((mod_path, items)) = loaded_local_files.remove(&mod_file) {
@@ -583,13 +596,16 @@ impl<'a> TypeChecker<'a> {
               let explicitly_imported = sel_opt.is_none_or(|s| s.contains(&c.name));
               state.imported_consts.push((mod_path.clone(), c, explicitly_imported));
             }
+            Item::Impl(imp) => {
+              local_module_impls.push((mod_path.clone(), imp));
+            }
             _ => {}
           }
         }
       }
     }
 
-    (state.std_items, state.local_module_fns, state.imported_consts)
+    (state.std_items, state.local_module_fns, state.imported_consts, local_module_impls)
   }
 
   fn collect_referenced_effects(&self, program: &Program, loaded_fns: &[(String, FnDecl, bool)]) -> HashSet<String> {
@@ -1032,7 +1048,7 @@ impl<'a> TypeChecker<'a> {
 
   fn check(&mut self, program: &Program) -> TypedProgram {
     self.register_builtin_traits();
-    let (std_items, local_module_fns, imported_consts) = self.resolve_imports(program);
+    let (std_items, local_module_fns, imported_consts, local_module_impls) = self.resolve_imports(program);
 
     // Pass 1a: Register all nominal type and enum names (stdlib/imported first, then user).
     for item in &std_items {
@@ -1134,6 +1150,7 @@ impl<'a> TypeChecker<'a> {
         | Item::Use(_)
         // `builtin fn` stubs are documentation-only; their typing lives in the intrinsic dispatcher.
         | Item::BuiltinFn(_)
+        | Item::Impl(_)
         | Item::Fn(_) => {}
       }
     }
@@ -1286,6 +1303,7 @@ impl<'a> TypeChecker<'a> {
         | Item::Const(_)
         | Item::Use(_)
         | Item::BuiltinFn(_)
+        | Item::Impl(_)
         | Item::Test(_) => {}
       }
     }
@@ -1371,9 +1389,15 @@ impl<'a> TypeChecker<'a> {
       }
     }
 
-    // Pass 1c: Register derive impls for imported stdlib types and user types.
+    // Pass 1c: Register derive impls and custom `impl` blocks for stdlib, imported, and user types.
     self.register_derive_impls_for_items(&std_items);
     self.register_derive_impls(program);
+    self.register_custom_impls_for_items(&std_items, None);
+    for (mod_path, imp) in &local_module_impls {
+      self.register_custom_impls_for_items(&[Item::Impl(imp.clone())], Some(mod_path.as_str()));
+    }
+    self.register_custom_impls_for_items(&program.items, None);
+    self.validate_custom_impl_supertraits();
 
     // Pass 1d: Type-check default field expressions on `type` declarations and generate derive bodies.
     for item in std_items.iter().chain(program.items.iter()) {
@@ -1425,6 +1449,7 @@ impl<'a> TypeChecker<'a> {
         functions.push(typed_fn);
       }
     }
+    self.check_custom_impl_bodies();
 
     // Always type-check all `test "..." { ... }` blocks (with full visibility of private file items).
     let mut tests = Vec::new();
@@ -1861,6 +1886,16 @@ impl<'a> TypeChecker<'a> {
             }
             Ty::BigInt
           }
+          "Hasher" => {
+            if !args.is_empty() {
+              self.diagnostics.push(self.diag(
+                E0206_ARITY_MISMATCH,
+                format!("`Hasher` takes 0 type arguments, found {}", args.len()),
+                te.span,
+              ));
+            }
+            Ty::Hasher
+          }
           "OutBuf" => self.resolve_unary_generic("OutBuf", args, te.span, |t| Ty::OutBuf(Box::new(t))),
           "Map" => self.resolve_binary_generic("Map", args, te.span, |k, v| Ty::Map(Box::new(k), Box::new(v))),
           "SortedMap" => {
@@ -2062,7 +2097,7 @@ impl<'a> TypeChecker<'a> {
     build(a, b)
   }
 
-  fn check_fn(&mut self, fn_id: FnId, decl: &FnDecl) -> TypedFn {
+  pub(crate) fn check_fn(&mut self, fn_id: FnId, decl: &FnDecl) -> TypedFn {
     let sig = self.fn_sigs[fn_id.0].clone();
     self.ast_path.push(format!("fn:{}", sig.name));
     let (requires, ensures) = self.check_fn_contracts(&sig.name, &sig.params, &sig.ret, &decl.requires, &decl.ensures);
@@ -2988,6 +3023,12 @@ impl<'a> TypeChecker<'a> {
             }
           }
           let op_expr = self.check_expr(operand, expected);
+          let resolved_op_ty = self.resolve_ty(&op_expr.ty);
+          if matches!(resolved_op_ty, Ty::Struct(_) | Ty::Enum(_))
+            && let Some(call) = self.build_numeric_method_call("neg", &resolved_op_ty, vec![op_expr.clone()], span)
+          {
+            return call;
+          }
           if op_expr.ty != Ty::Error && !op_expr.ty.is_signed_numeric() {
             self.diagnostics.push(
               self
@@ -3400,6 +3441,28 @@ impl<'a> TypeChecker<'a> {
         return true;
       }
       "string" | "std.string" if matches!(func_part, "len" | "concat" | "eq") => return true,
+      "hasher" | "std.hasher"
+        if matches!(
+          func_part,
+          "new"
+            | "new_seeded"
+            | "write_bool"
+            | "write_char"
+            | "write_i32"
+            | "write_i64"
+            | "write_u8"
+            | "write_u16"
+            | "write_u32"
+            | "write_u64"
+            | "write_usize"
+            | "write_f32"
+            | "write_f64"
+            | "write_string"
+            | "finish"
+        ) =>
+      {
+        return true;
+      }
       _ => {}
     }
     let std_path = match mod_part {
@@ -3429,7 +3492,7 @@ impl<'a> TypeChecker<'a> {
     self.loaded_module_prefixes.contains_key(mod_part)
       || matches!(
         mod_part,
-        "vec" | "std.vec" | "slice" | "std.slice" | "array" | "std.array" | "map" | "std.map" | "set" | "std.set" | "string" | "std.string"
+        "vec" | "std.vec" | "slice" | "std.slice" | "array" | "std.array" | "map" | "std.map" | "set" | "std.set" | "string" | "std.string" | "hasher" | "std.hasher"
       )
   }
 
@@ -5379,6 +5442,44 @@ impl<'a> TypeChecker<'a> {
               .with_actual(self.ty_str(&elem_ty)),
           );
         }
+        if elem_ty != Ty::Error && matches!(elem_ty, Ty::Struct(_) | Ty::Enum(_)) && self.satisfies_trait(&elem_ty, "Numeric") {
+          let init_method = if is_product { "one" } else { "zero" };
+          let step_method = if is_product { "mul" } else { "add" };
+          if let Some(init_expr) = self.build_numeric_method_call(init_method, &elem_ty, vec![], span) {
+            let acc_name = "__num_acc".to_string();
+            let elem_name = "__num_x".to_string();
+            let acc_var = TypedExpr {
+              kind: TypedExprKind::Var(acc_name.clone()),
+              ty: elem_ty.clone(),
+              span,
+            };
+            let elem_var = TypedExpr {
+              kind: TypedExprKind::Var(elem_name.clone()),
+              ty: elem_ty.clone(),
+              span,
+            };
+            if let Some(step_expr) = self.build_numeric_method_call(step_method, &elem_ty, vec![acc_var, elem_var], span) {
+              return Some(TypedExpr {
+                kind: TypedExprKind::Traversal(TypedTraversal::Fold {
+                  source: Box::new(source),
+                  init: Box::new(init_expr),
+                  body: TypedLambda {
+                    params: vec![(acc_name, elem_ty.clone()), (elem_name, elem_ty.clone())],
+                    body: TypedBlock {
+                      stmts: Vec::new(),
+                      tail: Some(Box::new(step_expr)),
+                      ty: elem_ty.clone(),
+                      span,
+                    },
+                    span,
+                  },
+                }),
+                ty: elem_ty,
+                span,
+              });
+            }
+          }
+        }
         Some(TypedExpr {
           kind: TypedExprKind::Traversal(if is_product {
             TypedTraversal::Product {
@@ -7206,6 +7307,9 @@ impl<'a> TypeChecker<'a> {
           );
           return Some(self.err_expr(span));
         }
+        if matches!(target_ty, Ty::Struct(_) | Ty::Enum(_)) && self.satisfies_trait(&target_ty, trait_name) {
+          return self.build_parse_impl_call(is_radix, &target_ty, call_args, span);
+        }
         let err_ty = self.lookup_parse_error_ty();
         let op = if is_radix {
           IntrinsicOp::StringParseRadix
@@ -7381,6 +7485,9 @@ impl<'a> TypeChecker<'a> {
       return Some(res);
     }
     if let Some(res) = self.try_check_bigint_intrinsic(name, args, span) {
+      return Some(res);
+    }
+    if let Some(res) = self.try_check_hasher_intrinsic(name, args, span) {
       return Some(res);
     }
     let err = |this: &mut Self, msg: String| {
@@ -10843,6 +10950,19 @@ impl<'a> TypeChecker<'a> {
         let resolved_ty = self.resolve_ty(&tl.ty);
 
         if resolved_ty != Ty::Error && !matches!(resolved_ty, Ty::Var(_)) {
+          if matches!(resolved_ty, Ty::Struct(_) | Ty::Enum(_)) && self.satisfies_trait(&resolved_ty, "Numeric") {
+            let method = match op {
+              BinaryOp::Add => "add",
+              BinaryOp::Sub => "sub",
+              BinaryOp::Mul => "mul",
+              BinaryOp::Div => "div",
+              BinaryOp::Rem => "rem",
+              _ => unreachable!(),
+            };
+            if let Some(call) = self.build_numeric_method_call(method, &resolved_ty, vec![tl.clone(), tr.clone()], span) {
+              return call;
+            }
+          }
           let is_num_param = matches!(&resolved_ty, Ty::TypeParam(_)) && self.satisfies_trait(&resolved_ty, "Numeric");
           let valid = resolved_ty.is_numeric() || is_num_param;
           if !valid {
@@ -11861,6 +11981,7 @@ fn builtin_defining_module(ty: &Ty) -> Option<&'static str> {
     Ty::NonEmpty(_) => Some("std.nonempty"),
     Ty::String => Some("std.string"),
     Ty::BigInt => Some("std.bigint"),
+    Ty::Hasher => Some("std.hasher"),
     Ty::Array(_, _) => Some("std.array"),
     Ty::Option(_) | Ty::Result(_, _) => Some("std.error"),
     _ => None,
@@ -11953,6 +12074,23 @@ fn builtin_adl_target(ty: &Ty, fn_name: &str) -> Option<(&'static str, &'static 
     .then_some(("std.bigint", "bigint")),
     Ty::Option(_) => (fn_name == "ok_or").then_some(("std.error", "Option")),
     Ty::Result(_, _) => matches!(fn_name, "or_fail" | "map_err").then_some(("std.error", "Result")),
+    Ty::Hasher => matches!(
+      fn_name,
+      "write_bool"
+        | "write_char"
+        | "write_i32"
+        | "write_i64"
+        | "write_u8"
+        | "write_u16"
+        | "write_u32"
+        | "write_u64"
+        | "write_usize"
+        | "write_f32"
+        | "write_f64"
+        | "write_string"
+        | "finish"
+    )
+    .then_some(("std.hasher", "hasher")),
     _ => None,
   }
 }
@@ -11992,7 +12130,7 @@ fn item_decl_name(item: &Item) -> Option<&str> {
     Item::Fn(f) => Some(&f.name),
     Item::Const(c) => Some(&c.name),
     Item::BuiltinFn(b) => Some(&b.name),
-    Item::Use(_) | Item::Extern(_) | Item::Test(_) => None,
+    Item::Use(_) | Item::Extern(_) | Item::Test(_) | Item::Impl(_) => None,
   }
 }
 

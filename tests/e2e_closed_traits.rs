@@ -154,7 +154,7 @@ fn run_on_wasi_and_native(tag: &str, source: &str) -> String {
 fn rejects_trait_impl_and_for_with_e0109_and_migration_hints() {
   let cases = [
     ("trait Foo { fn bar(x: Self) -> i64; }", "derive"),
-    ("impl Foo for Bar { fn bar(x: Bar) -> i64 { 0 } }", "derive"),
+    ("impl Bar { fn bar(x: Bar) -> i64 { 0 } }", "top-level"),
     ("fn main() -> i64 { for x in [1, 2] { x } }", "fold"),
   ];
   for (src, hint_substr) in cases {

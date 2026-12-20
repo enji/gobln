@@ -337,7 +337,7 @@ pub fn extract_stdlib(root: &str, files: &[SourceFile]) -> Result<Stdlib, Vec<Di
           span: c.span,
           prelude: false,
         }),
-        Item::Use(_) | Item::Extern(_) | Item::Test(_) => None,
+        Item::Use(_) | Item::Extern(_) | Item::Test(_) | Item::Impl(_) => None,
       };
       if let Some(it) = extracted
         && is_public(&it.name)

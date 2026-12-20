@@ -483,6 +483,8 @@ impl<'a> Lexer<'a> {
       "type" => TokenKind::Type,
       "enum" => TokenKind::Enum,
       "effect" => TokenKind::Effect,
+      "impl" => TokenKind::Impl,
+      "for" => TokenKind::For,
       "with" => TokenKind::With,
       "handle" => TokenKind::Handle,
       "match" => TokenKind::Match,
@@ -1860,11 +1862,8 @@ impl<'a> Lexer<'a> {
 
 fn forbidden_keyword_hint(word: &str) -> Option<&'static str> {
   match word {
-    "trait" | "impl" => Some(
-      "User-defined `trait` declarations and `impl` blocks are not supported in gobln. Use `derive(Eq, Ord, Hash, Show, Discriminant, CRepr)` for built-in traits and module-qualified functions + `|>` pipelines for custom operations.",
-    ),
-    "for" => Some(
-      "`for` is forbidden in gobln (there are no `for` loops or `impl Trait for Type` blocks). Use bounded traversals (`collect`, `each`, `eachb`, `fold`, `foldb`, `scan`, `scanb`) instead.",
+    "trait" => Some(
+      "User-defined `trait` declarations are not supported in gobln. Use `derive(...)` or `impl <BuiltinTrait> for <Type>` for the 7 closed built-in traits (`Eq`, `Ord`, `Hash`, `Show`, `Numeric`, `Parse`, `ParseRadix`).",
     ),
     "while" | "loop" => Some(
       "Imperative loops are forbidden. Use `collect`, `each`, `eachb`, `fold`, `foldb`, `scan`, `scanb`, or `converge(init, max_steps, |s| ...)`.",

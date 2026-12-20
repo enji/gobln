@@ -170,7 +170,6 @@ test "point sum and describe" {
       ("fn main() -> i64 {\n  /// inside fn\n  0\n}", E0112_MISPLACED_DOC_COMMENT),
       ("/// trailing doc at eof", E0112_MISPLACED_DOC_COMMENT),
       ("trait Foo { fn bar(x: Self) -> i64; }", E0109_FORBIDDEN_CONSTRUCT),
-      ("impl Show for i64 { fn show(x: i64) -> String { \"x\" } }", E0109_FORBIDDEN_CONSTRUCT),
       ("impl Point { fn foo(p: Point) -> i64 { p.x } }", E0109_FORBIDDEN_CONSTRUCT),
       ("fn main() -> i64 { for x in xs { x } }", E0109_FORBIDDEN_CONSTRUCT),
       ("fn log(msg: String) -> () { }", E0114_NON_CANONICAL_UNIT_RETURN),

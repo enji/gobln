@@ -232,6 +232,30 @@ Explicit IEEE 754 floating-point helpers (`Float.is_nan`, `Float.is_finite`, `Fl
 
 _No documented declarations._
 
+## `std.hasher`
+
+Deterministic streaming `Hasher` for custom `impl Hash` implementations (`std.hasher`).
+
+`Hasher` is a pure, fixed-size value type (re-exported in Prelude) with zero heap allocation.
+Construct one with `hasher.new()` (fixed default seed) or `hasher.new_seeded(seed)`,
+chain `write_*` calls via dot-call sugar, and finalize with `finish()`.
+
+- `fn new() -> Hasher` — Creates a deterministic `Hasher` initialized with the fixed default seed.
+- `fn new_seeded(seed: u64) -> Hasher` — Creates a deterministic `Hasher` initialized from an explicit `u64` seed.
+- `fn write_bool(h: Hasher, v: bool) -> Hasher` — Feeds a `bool` into the hasher state and returns the updated `Hasher`.
+- `fn write_char(h: Hasher, v: char) -> Hasher` — Feeds a `char` into the hasher state and returns the updated `Hasher`.
+- `fn write_i32(h: Hasher, v: i32) -> Hasher` — Feeds an `i32` into the hasher state and returns the updated `Hasher`.
+- `fn write_i64(h: Hasher, v: i64) -> Hasher` — Feeds an `i64` into the hasher state and returns the updated `Hasher`.
+- `fn write_u8(h: Hasher, v: u8) -> Hasher` — Feeds a `u8` into the hasher state and returns the updated `Hasher`.
+- `fn write_u16(h: Hasher, v: u16) -> Hasher` — Feeds a `u16` into the hasher state and returns the updated `Hasher`.
+- `fn write_u32(h: Hasher, v: u32) -> Hasher` — Feeds a `u32` into the hasher state and returns the updated `Hasher`.
+- `fn write_u64(h: Hasher, v: u64) -> Hasher` — Feeds a `u64` into the hasher state and returns the updated `Hasher`.
+- `fn write_usize(h: Hasher, v: usize) -> Hasher` — Feeds a `usize` into the hasher state and returns the updated `Hasher`.
+- `fn write_f32(h: Hasher, v: f32) -> Hasher` — Feeds a canonicalized `f32` into the hasher state.
+- `fn write_f64(h: Hasher, v: f64) -> Hasher` — Feeds a canonicalized `f64` into the hasher state.
+- `fn write_string(h: Hasher, s: String) -> Hasher` — Feeds a length-prefixed UTF-8 `String` into the hasher state.
+- `fn finish(h: Hasher) -> u64` — Finalizes the `Hasher` state into a deterministic `u64` digest.
+
 ## `std.html`
 
 Macro-free HTML DSL effect, typed `enum Attr` attributes, and element builders.

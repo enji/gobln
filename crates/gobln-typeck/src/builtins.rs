@@ -166,6 +166,22 @@ pub const BUILTIN_FNS: &[BuiltinFnSpec] = &[
   spec("std.bigint", "bit_len", "bit_len(n: BigInt) -> u64"),
   spec("std.bigint", "signum", "signum(n: BigInt) -> i32"),
   spec("std.bigint", "is_zero", "is_zero(n: BigInt) -> bool"),
+  // Streaming Hasher (`std.hasher`).
+  spec("std.hasher", "new", "new() -> Hasher"),
+  spec("std.hasher", "new_seeded", "new_seeded(seed: u64) -> Hasher"),
+  spec("std.hasher", "write_bool", "write_bool(h: Hasher, v: bool) -> Hasher"),
+  spec("std.hasher", "write_char", "write_char(h: Hasher, v: char) -> Hasher"),
+  spec("std.hasher", "write_i32", "write_i32(h: Hasher, v: i32) -> Hasher"),
+  spec("std.hasher", "write_i64", "write_i64(h: Hasher, v: i64) -> Hasher"),
+  spec("std.hasher", "write_u8", "write_u8(h: Hasher, v: u8) -> Hasher"),
+  spec("std.hasher", "write_u16", "write_u16(h: Hasher, v: u16) -> Hasher"),
+  spec("std.hasher", "write_u32", "write_u32(h: Hasher, v: u32) -> Hasher"),
+  spec("std.hasher", "write_u64", "write_u64(h: Hasher, v: u64) -> Hasher"),
+  spec("std.hasher", "write_usize", "write_usize(h: Hasher, v: usize) -> Hasher"),
+  spec("std.hasher", "write_f32", "write_f32(h: Hasher, v: f32) -> Hasher"),
+  spec("std.hasher", "write_f64", "write_f64(h: Hasher, v: f64) -> Hasher"),
+  spec("std.hasher", "write_string", "write_string(h: Hasher, s: String) -> Hasher"),
+  spec("std.hasher", "finish", "finish(h: Hasher) -> u64"),
   // Test assertions.
   spec("std.testing", "assert", "assert(cond: bool)"),
   spec("std.testing", "assert_eq", "assert_eq[T: Eq + Show](actual: T, expected: T)"),
@@ -232,6 +248,7 @@ pub fn prelude_symbols() -> Vec<PreludeSymbol> {
         b.module != "std.html"
           && b.module != "std.math"
           && b.module != "std.bigint"
+          && b.module != "std.hasher"
           && !(b.module == "std.string" && b.name != "to_string")
       })
       .map(|b| prelude(b.module, b.name, PreludeKind::Fn)),
@@ -299,6 +316,8 @@ mod tests {
         format!("use std.math.{};\nfn probe() {{\n  let _x = {}();\n}}\n", b.name, b.name)
       } else if b.module == "std.bigint" {
         format!("use std.bigint.{{BigInt, {}}};\nfn probe() {{\n  let _x = {}();\n}}\n", b.name, b.name)
+      } else if b.module == "std.hasher" {
+        format!("fn probe() {{\n  let _x = hasher.{}();\n}}\n", b.name)
       } else if b.module == "std.string" && b.name != "to_string" {
         format!("use std.string.{};\nfn probe() {{\n  let _x = {}();\n}}\n", b.name, b.name)
       } else {

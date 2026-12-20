@@ -1,0 +1,171 @@
+//! Deterministic streaming `Hasher` for custom `impl Hash` implementations (`std.hasher`).
+//!
+//! `Hasher` is a pure, fixed-size value type (re-exported in Prelude) with zero heap allocation.
+//! Construct one with `hasher.new()` (fixed default seed) or `hasher.new_seeded(seed)`,
+//! chain `write_*` calls via dot-call sugar, and finalize with `finish()`.
+
+/// Creates a deterministic `Hasher` initialized with the fixed default seed.
+///
+/// # Examples
+/// ```gobln
+/// fn main() {
+///   let h = hasher.new().write_i64(42);
+///   assert_eq(h.finish(), hasher.new().write_i64(42).finish());
+/// }
+/// ```
+builtin fn new() -> Hasher;
+
+/// Creates a deterministic `Hasher` initialized from an explicit `u64` seed.
+///
+/// # Examples
+/// ```gobln
+/// fn main() {
+///   let a = hasher.new_seeded(1u64).write_i64(7).finish();
+///   let b = hasher.new_seeded(2u64).write_i64(7).finish();
+///   assert(a != b);
+/// }
+/// ```
+builtin fn new_seeded(seed: u64) -> Hasher;
+
+/// Feeds a `bool` into the hasher state and returns the updated `Hasher`.
+///
+/// # Examples
+/// ```gobln
+/// fn main() {
+///   assert(hasher.new().write_bool(true).finish() != hasher.new().write_bool(false).finish());
+/// }
+/// ```
+builtin fn write_bool(h: Hasher, v: bool) -> Hasher;
+
+/// Feeds a `char` into the hasher state and returns the updated `Hasher`.
+///
+/// # Examples
+/// ```gobln
+/// fn main() {
+///   assert(hasher.new().write_char('a').finish() != hasher.new().write_char('b').finish());
+/// }
+/// ```
+builtin fn write_char(h: Hasher, v: char) -> Hasher;
+
+/// Feeds an `i32` into the hasher state and returns the updated `Hasher`.
+///
+/// # Examples
+/// ```gobln
+/// fn main() {
+///   assert(hasher.new().write_i32(1i32).finish() != hasher.new().write_i32(2i32).finish());
+/// }
+/// ```
+builtin fn write_i32(h: Hasher, v: i32) -> Hasher;
+
+/// Feeds an `i64` into the hasher state and returns the updated `Hasher`.
+///
+/// # Examples
+/// ```gobln
+/// fn main() {
+///   let h1 = hasher.new().write_i64(1).write_i64(2).finish();
+///   let h2 = hasher.new().write_i64(2).write_i64(1).finish();
+///   assert(h1 != h2);
+/// }
+/// ```
+builtin fn write_i64(h: Hasher, v: i64) -> Hasher;
+
+/// Feeds a `u8` into the hasher state and returns the updated `Hasher`.
+///
+/// # Examples
+/// ```gobln
+/// fn main() {
+///   assert(hasher.new().write_u8(1u8).finish() != hasher.new().write_u8(2u8).finish());
+/// }
+/// ```
+builtin fn write_u8(h: Hasher, v: u8) -> Hasher;
+
+/// Feeds a `u16` into the hasher state and returns the updated `Hasher`.
+///
+/// # Examples
+/// ```gobln
+/// fn main() {
+///   assert(hasher.new().write_u16(1u16).finish() != hasher.new().write_u16(2u16).finish());
+/// }
+/// ```
+builtin fn write_u16(h: Hasher, v: u16) -> Hasher;
+
+/// Feeds a `u32` into the hasher state and returns the updated `Hasher`.
+///
+/// # Examples
+/// ```gobln
+/// fn main() {
+///   assert(hasher.new().write_u32(1u32).finish() != hasher.new().write_u32(2u32).finish());
+/// }
+/// ```
+builtin fn write_u32(h: Hasher, v: u32) -> Hasher;
+
+/// Feeds a `u64` into the hasher state and returns the updated `Hasher`.
+///
+/// # Examples
+/// ```gobln
+/// fn main() {
+///   assert(hasher.new().write_u64(1u64).finish() != hasher.new().write_u64(2u64).finish());
+/// }
+/// ```
+builtin fn write_u64(h: Hasher, v: u64) -> Hasher;
+
+/// Feeds a `usize` into the hasher state and returns the updated `Hasher`.
+///
+/// # Examples
+/// ```gobln
+/// fn main() {
+///   assert(hasher.new().write_usize(1usize).finish() != hasher.new().write_usize(2usize).finish());
+/// }
+/// ```
+builtin fn write_usize(h: Hasher, v: usize) -> Hasher;
+
+/// Feeds a canonicalized `f32` into the hasher state.
+///
+/// Normalizes `-0.0` to `+0.0` and unifies all `NaN` bit patterns.
+///
+/// # Examples
+/// ```gobln
+/// fn main() {
+///   let nz: f32 = bitcast[f32](0x8000_0000u32);
+///   assert_eq(hasher.new().write_f32(nz).finish(), hasher.new().write_f32(0.0f32).finish());
+/// }
+/// ```
+builtin fn write_f32(h: Hasher, v: f32) -> Hasher;
+
+/// Feeds a canonicalized `f64` into the hasher state.
+///
+/// Normalizes `-0.0` to `+0.0` and unifies all `NaN` bit patterns.
+///
+/// # Examples
+/// ```gobln
+/// fn main() {
+///   let nz: f64 = bitcast[f64](0x8000_0000_0000_0000u64);
+///   assert_eq(hasher.new().write_f64(nz).finish(), hasher.new().write_f64(0.0).finish());
+/// }
+/// ```
+builtin fn write_f64(h: Hasher, v: f64) -> Hasher;
+
+/// Feeds a length-prefixed UTF-8 `String` into the hasher state.
+///
+/// Uses length prefixing for unambiguous domain separation.
+///
+/// # Examples
+/// ```gobln
+/// fn main() {
+///   let h1 = hasher.new().write_string("ab").write_string("c").finish();
+///   let h2 = hasher.new().write_string("a").write_string("bc").finish();
+///   assert(h1 != h2);
+/// }
+/// ```
+builtin fn write_string(h: Hasher, s: String) -> Hasher;
+
+/// Finalizes the `Hasher` state into a deterministic `u64` digest.
+///
+/// # Examples
+/// ```gobln
+/// fn main() {
+///   let digest: u64 = hasher.new().write_i64(99).finish();
+///   assert_eq(digest, hasher.new().write_i64(99).finish());
+/// }
+/// ```
+builtin fn finish(h: Hasher) -> u64;

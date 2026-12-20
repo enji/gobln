@@ -1,5 +1,6 @@
 pub mod builtins;
 pub mod checker;
+pub mod custom_impl;
 pub mod effects;
 pub mod infer;
 pub mod totality;
@@ -79,9 +80,9 @@ mod tests {
     // 3 user functions + 18 embedded `std.collections` non-generic functions (grid_area, unused_collections_helper, 16 BitSet fns)
     // + 7 derived trait impl fns + 4 prelude `ErrorKind`/`Error` derives + 4 prelude `IoError`/`DirEntry` derives
     // + 6 `std.io` fns (`path`, `file_name`, `print`, `println`, `eprint`, `eprintln`)
-    // + 4 prelude `Ordering` derives + 2 prelude `ParseError` derives + 11 `std.string` fns
+    // + 5 prelude `Ordering` derives (`eq`, `cmp`, `hash_into`, `__hash_wrap`, `show`) + 2 prelude `ParseError` derives + 11 `std.string` fns
     // (all unused functions are pruned later by IR Reachability DCE)
-    assert_eq!(typed.functions.len(), 60);
+    assert_eq!(typed.functions.len(), 61);
     assert!(typed.functions.iter().any(|f| f.name == "eval"));
   }
 

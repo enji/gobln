@@ -50,7 +50,7 @@ pub fn source_cache_key(target: Target, source: &str) -> String {
   const FNV_OFFSET: u128 = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d;
   const FNV_PRIME: u128 = 0x0000_0000_0100_0000_0000_0000_0000_013b;
   let mut hash = FNV_OFFSET;
-  for &b in b"wasi-abi-v2" {
+  for &b in b"wasi-abi-v3" {
     hash ^= u128::from(b);
     hash = hash.wrapping_mul(FNV_PRIME);
   }

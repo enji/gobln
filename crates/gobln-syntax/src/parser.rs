@@ -1,6 +1,6 @@
 use crate::ast::{
   BinaryOp, Block, ConstDecl, ConvKind, EffectAliasDecl, EffectDecl, EffectRef, EnumDecl, Expr, ExprKind, ExternBlock,
-  FieldDecl, FnDecl, FnSig, GenericParam, HandleArm, InterpPart, Item, Lambda, MatchArm, Param, Pattern, PatternKind, PrimType,
+  FieldDecl, FnDecl, FnSig, GenericParam, HandleArm, ImplDecl, InterpPart, Item, Lambda, MatchArm, Param, Pattern, PatternKind, PrimType,
   Program, Stmt, TestDecl, TraitBound, TypeDecl, TypeExpr, TypeExprKind, UnaryOp, UseDecl, UseKind, VariantDecl, VariantField,
 };
 use crate::diagnostic::{
@@ -384,6 +384,7 @@ impl<'a> Parser<'a> {
         | TokenKind::Fn
         | TokenKind::Type
         | TokenKind::Enum
+        | TokenKind::Impl
         | TokenKind::Effect
         | TokenKind::Extern
         | TokenKind::Test
@@ -416,6 +417,33 @@ impl<'a> Parser<'a> {
       TokenKind::Fn => self.parse_fn_decl(doc, is_pub).map(Item::Fn),
       TokenKind::Type => self.parse_type_decl(doc, is_pub).map(Item::Type),
       TokenKind::Enum => self.parse_enum_decl(doc, is_pub).map(Item::Enum),
+      TokenKind::Impl if !is_pub => self.parse_impl_decl(doc).map(Item::Impl),
+      TokenKind::Impl => {
+        let sp = self.advance().span;
+        let diag = self
+          .error(
+            E0101_UNEXPECTED_TOKEN,
+            "`pub` is not allowed on `impl` blocks",
+            sp,
+          )
+          .with_hint("Write `impl Trait for Type { ... }` without `pub`.");
+        self.diagnostics.push(diag);
+        Err(())
+      }
+      TokenKind::For => {
+        let sp = self.advance().span;
+        let diag = self
+          .error(
+            E0109_FORBIDDEN_CONSTRUCT,
+            "`for` loops are forbidden in gobln",
+            sp,
+          )
+          .with_hint(
+            "Use bounded traversals (`collect`, `each`, `eachb`, `fold`, `foldb`, `scan`, `scanb`) instead. `for` is only allowed in `impl <BuiltinTrait> for <Type>`.",
+          );
+        self.diagnostics.push(diag);
+        Err(())
+      }
       TokenKind::Effect => self.parse_effect_or_alias_decl(doc),
       TokenKind::Let => self.parse_const_decl(doc, is_pub).map(Item::Const),
       TokenKind::Extern if !is_pub => self.parse_extern_block().map(Item::Extern),
@@ -1087,6 +1115,151 @@ impl<'a> Parser<'a> {
     })();
     self.ast_path.pop();
     res
+  }
+
+  /// Parses `impl[T: Bound] Trait for TargetType { fn method(...) -> R { ... } }`
+  fn parse_impl_decl(&mut self, doc: Option<String>) -> Result<ImplDecl, ()> {
+    let start = self.expect(&TokenKind::Impl)?.span;
+    let type_params = self.parse_generic_params()?;
+    let (first_name, first_span) = self.expect_upper_ident()?;
+    if !self.eat(&TokenKind::For) {
+      let cur_span = self.current().span;
+      let diag = self
+        .error(
+          E0109_FORBIDDEN_CONSTRUCT,
+          format!("inherent `impl {first_name} {{ ... }}` blocks are not supported in gobln"),
+          start.merge(cur_span),
+        )
+        .with_expected(format!("`impl <BuiltinTrait> for {first_name} {{ ... }}`"))
+        .with_hint(
+          "Define methods as top-level functions (callable with dot-call sugar `x.foo()` or `|>`), or use `impl <BuiltinTrait> for <Type>` for the 7 closed built-in traits.",
+        );
+      self.diagnostics.push(diag);
+      while !self.at(&TokenKind::RBrace) && !self.at(&TokenKind::Eof) {
+        self.advance();
+      }
+      let _ = self.eat(&TokenKind::RBrace);
+      return Err(());
+    }
+    let target_type = self.parse_type_expr()?;
+    self.expect(&TokenKind::LBrace)?;
+    let mut methods = Vec::new();
+    while !self.at(&TokenKind::RBrace) && !self.at(&TokenKind::Eof) {
+      while matches!(self.current().kind, TokenKind::DocComment(_)) {
+        self.advance();
+      }
+      if self.at(&TokenKind::RBrace) || self.at(&TokenKind::Eof) {
+        break;
+      }
+      if self.at(&TokenKind::Pub) {
+        let sp = self.advance().span;
+        let diag = self
+          .error(
+            E0101_UNEXPECTED_TOKEN,
+            "`pub` is not allowed on methods inside `impl` blocks",
+            sp,
+          )
+          .with_hint("Remove `pub` from the `impl` method.");
+        self.diagnostics.push(diag);
+        return Err(());
+      }
+      let mstart = self.expect(&TokenKind::Fn)?.span;
+      let (mname, _) = self.expect_lower_ident()?;
+      let m_type_params = self.parse_generic_params()?;
+      if !m_type_params.is_empty() {
+        let diag = self
+          .error(
+            E0101_UNEXPECTED_TOKEN,
+            format!("generic type parameters are not allowed on `impl` method `{mname}`"),
+            mstart,
+          )
+          .with_hint("Declare generic parameters on the `impl[T: ...]` header instead.");
+        self.diagnostics.push(diag);
+        return Err(());
+      }
+      self.expect(&TokenKind::LParen)?;
+      // Reject `self` / `&self` cleanly inside `impl` method parameter lists.
+      if matches!(&self.current().kind, TokenKind::LowerIdent(s) if s == "self")
+        && matches!(self.peek_kind(1), TokenKind::Comma | TokenKind::RParen | TokenKind::Colon)
+        || (self.at(&TokenKind::Amp)
+          && matches!(self.peek_kind(1), TokenKind::LowerIdent(s) if s == "self"))
+      {
+        let bad_sp = self.current().span;
+        let diag = self
+          .error(
+            E0109_FORBIDDEN_CONSTRUCT,
+            format!("`self` / `&self` parameters are forbidden in `impl` method `{mname}`"),
+            bad_sp,
+          )
+          .with_expected("explicit typed parameter, e.g. `a: MyType`")
+          .with_actual("`self` / `&self`")
+          .with_hint("Gobln has no `self` or references; write explicit typed parameters such as `fn eq(a: MyType, b: MyType) -> bool`.");
+        self.diagnostics.push(diag);
+        return Err(());
+      }
+      self.ast_path.push(format!("impl:{first_name}::{mname}"));
+      let mut params = Vec::new();
+      while !self.at(&TokenKind::RParen) && !self.at(&TokenKind::Eof) {
+        let pstart = self.current().span;
+        let pname = if self.eat(&TokenKind::Underscore) {
+          "_".to_string()
+        } else {
+          self.expect_lower_ident()?.0
+        };
+        if pname == "self" {
+          let diag = self
+            .error(
+              E0109_FORBIDDEN_CONSTRUCT,
+              format!("`self` parameter is forbidden in `impl` method `{mname}`"),
+              pstart,
+            )
+            .with_hint("Use an explicit parameter name such as `a`, `b`, or `x`.");
+          self.diagnostics.push(diag);
+          self.ast_path.pop();
+          return Err(());
+        }
+        self.expect(&TokenKind::Colon)?;
+        let pty = self.parse_type_expr()?;
+        let pspan = pstart.merge(pty.span);
+        params.push(Param {
+          name: pname,
+          ty: pty,
+          span: pspan,
+        });
+        if !self.eat(&TokenKind::Comma) {
+          break;
+        }
+      }
+      let rparen_span = self.expect(&TokenKind::RParen)?.span;
+      let ret_type = self.parse_decl_return_type(&mname, rparen_span)?;
+      let effects = if self.at(&TokenKind::With) { self.parse_effect_clause()? } else { Vec::new() };
+      let body = self.parse_block()?;
+      let mspan = mstart.merge(body.span);
+      self.ast_path.pop();
+      methods.push(FnDecl {
+        doc: None,
+        is_pub: false,
+        name: mname,
+        type_params: Vec::new(),
+        params,
+        ret_type,
+        effects,
+        requires: Vec::new(),
+        ensures: Vec::new(),
+        body,
+        span: mspan,
+      });
+    }
+    let end = self.expect(&TokenKind::RBrace)?.span;
+    Ok(ImplDecl {
+      doc,
+      type_params,
+      trait_name: first_name,
+      trait_span: first_span,
+      target_type,
+      methods,
+      span: start.merge(end),
+    })
   }
 
   /// Parses `enum Name[T] derive(...) { Quit, Move(x: i64, y: i64), Echo(String), }`
@@ -2244,6 +2417,20 @@ impl<'a> Parser<'a> {
   fn parse_primary(&mut self) -> Result<Expr, ()> {
     let cur = self.current().clone();
     match cur.kind {
+      TokenKind::For => {
+        self.advance();
+        let diag = self
+          .error(
+            E0109_FORBIDDEN_CONSTRUCT,
+            "`for` loops are forbidden in gobln",
+            cur.span,
+          )
+          .with_hint(
+            "Use bounded traversals (`collect`, `each`, `eachb`, `fold`, `foldb`, `scan`, `scanb`) instead. `for` is only allowed in `impl <BuiltinTrait> for <Type>`.",
+          );
+        self.diagnostics.push(diag);
+        Err(())
+      }
       TokenKind::Dot if matches!(self.peek_kind(1), TokenKind::IntLit(_, _)) => {
         self.advance();
         let num = self.advance();
