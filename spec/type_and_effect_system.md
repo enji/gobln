@@ -138,11 +138,16 @@ When resolving an unqualified call `f(arg0, ...)` or desugared pipeline stage `a
      - User-defined nominal `type` records and `enum` sum types map to their declaring module (e.g., `math.vec3` for `math.vec3.Vec3`), even when only the type was imported or received as a parameter.
    - Search **only** that single defining module's `pub fn` items named `f` whose first parameter unifies with `arg0`. Private `fn` helpers in `arg0`'s defining module are never exposed via ADL outside that module.
 3. **Strict Non-Triggers:**
-   - Do **not** trigger ADL when `arg0` is an uninstantiated type variable or an untyped empty list literal `[]` (use module-qualified `Vec.push([], 1)` or an explicit type annotation `let xs: Vec[T] = [];`).
+   - Do **not** trigger ADL when `arg0` is an uninstantiated type variable or an untyped empty list literal `[]` (use module-qualified `vec.push([], 1)` or an explicit type annotation `let xs: Vec[T] = [];`).
    - Do **not** trigger ADL on an unconstrained generic type parameter `T` (e.g., `fn helper[T](x: T)`); generic operations on `T` remain restricted to closed built-in traits (`Eq`, `Ord`, `Hash`, `Show`, `Numeric`, `Parse`, `ParseRadix`). (Concrete outer nominal containers like `xs: Vec[T]` still trigger ADL on `std.vec` while enforcing any required closed trait bounds such as `T: Eq` for `dedup`.)
    - Never inspect arguments beyond `arg0` (`arg1`, `arg2`, ...) for ADL.
-4. **Diagnostics & Zero-Overhead Lowering:**
-   - Multiple matching candidates report `E0202_TYPE_MISMATCH` suggesting explicit module/type qualification (`Mod.f(...)` / `Type.f(...)`). Missing or private targets report `E0203_UNDEFINED_SYMBOL` (or `E0202_TYPE_MISMATCH` with candidate signatures when `pub fn f` exists with a different first parameter).
+4. **Koka-Style Dot-Call Sugar & Record Field Precedence:**
+   - `expr.ident(args)` (and `expr.ident[T](args)`) desugars to `ident(expr, args)` (and `ident[T](expr, args)`) and resolves through the exact same lexical scope + Controlled First-Argument ADL rules as unqualified calls and `|>`.
+   - Parenthesized qualified dot calls `expr.(mod.fn)(args)` (and `expr.(mod.fn)[T](args)`) desugar directly to `mod.fn(expr, args)` (and `mod.fn[T](expr, args)`).
+   - Unparenthesized `expr.mod.fn(args)` parses as `(expr.mod).fn(args)` and fails with `E0207_INVALID_FIELD` when `expr` has no field `mod`.
+   - If `expr` has a nominal `type` record with a function-typed field named `ident`, the record field takes precedence over dot-call sugar (reporting `E0208_INVALID_OPERATION` until indirect field closure calls are supported).
+5. **Diagnostics & Zero-Overhead Lowering:**
+   - Multiple matching candidates report `E0202_TYPE_MISMATCH` suggesting explicit module/type qualification (`mod.f(...)` / `Type.f(...)`). Missing or private targets report `E0203_UNDEFINED_SYMBOL` (or `E0202_TYPE_MISMATCH` with candidate signatures when `pub fn f` exists with a different first parameter).
    - Resolved calls lower directly to the concrete `FnId` (`IrInst::Call`) or built-in fused/FBIP intrinsic with zero runtime overhead.
 
 ---
@@ -159,7 +164,7 @@ fn load_user(id: u64) -> User with(Database, Failed[DbError]) { ... }
 ```
 - Pure functions omit `with(...)` completely; an empty `with()` is a syntax error (`E0110_EMPTY_EFFECT_CLAUSE`).
 - Every effect required by a callee must be satisfied by the caller's `with(...)` clause or an enclosing `handle` (`E0210_UNHANDLED_EFFECT`).
-- Standard effects include `Console`, `Fs`, `Io` (`effect Io = Console + Fs;`, with `Io.print`, `Io.println`, `Io.eprint`, `Io.eprintln` delegating to `Console` with effect `with(Console)` so they work in both `with(Console)` and `with(Io)` contexts and are intercepted by `Console` handlers), `Shell`, `System`, `Sys`, `Net`, `Clock`, `Rand`, `Database`, `Html`, `Failed[E]`, `State[S]`, `Async`, `Diverge`, and `Ffi`.
+- Standard effects include `Console`, `Fs`, `Io` (`effect Io = Console + Fs;`, with Prelude / `std.io` `print`, `println`, `eprint`, `eprintln` delegating to `Console` with effect `with(Console)` so they work in both `with(Console)` and `with(Io)` contexts and are intercepted by `Console` handlers), `Shell`, `System`, `Sys`, `Net`, `Clock`, `Rand`, `Database`, `Html`, `Failed[E]`, `State[S]`, `Async`, `Diverge`, and `Ffi`.
 - **Effect composition (effect aliases):**
   - Top-level aliases (optionally `pub`) such as `pub effect Io = Console + Fs;` or `effect AppIo = Fs + Clock;` compose multiple effects with `+`.
   - The typechecker recursively flattens aliases into primitive effect sets, rejecting cycles and undefined effects, and checks subset inclusion (`E_callee` subset of `E_caller`). Aliases are erased before IR lowering so `with(Io)` and `with(Console, Fs)` interoperate seamlessly.

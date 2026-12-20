@@ -24,7 +24,7 @@ fn nth_prime(target: usize) -> i64 {
   let (last, _) = 2.. 
   |> foldb((2, []), |(last, primes), n| {
     if is_prime(n, primes) {
-      let next_primes = Vec.push(primes, n);
+      let next_primes = vec.push(primes, n);
       if len(next_primes) == target {
         Stop((n, next_primes))
       } else {
@@ -57,7 +57,7 @@ fn collect_even_squares(limit: i64) -> Vec[i64] {
     let init: Vec[i64] = [];
     1..=limit
     |> foldb(init, |acc, x| {
-      let next = if x % 2 == 0 { Vec.push(acc, x * x) } else { acc };
+      let next = if x % 2 == 0 { vec.push(acc, x * x) } else { acc };
       if len(next) >= 5 {
         Stop(next)
       } else {
@@ -99,7 +99,7 @@ fn write_and_count_lines(file_path: String) -> usize with(Io, Failed[IoError]) {
       gamma
       """;
   Fs.write_string(file_path, payload)?;
-  let lines = Fs.read_to_string(file_path)? |> String.lines();
+  let lines = Fs.read_to_string(file_path)? |> string.lines();
   Fs.remove_file(file_path)?;
   Console.println("Read {len(lines)} lines from {file_path}");
   len(lines)
@@ -113,12 +113,12 @@ fn main() with(Io, Failed[IoError]) {
 
 ## 4. Byte Parsing, `Slice[T]`, Sliding `windows`, `zip_with_index`, and Aggregations
 
-Parse ASCII digits with `String.bytes` and `b'0'`, decode UTF-8 scalars with `String.chars`, slice vectors with `Vec.slice`, compute sliding-window products with zero heap allocation per window, and index items with `zip_with_index` (yielding `(item, index)`):
+Parse ASCII digits with `string.bytes` and `b'0'`, decode UTF-8 scalars with `string.chars`, slice vectors with `vec.slice`, compute sliding-window products with zero heap allocation per window, and index items with `zip_with_index` (yielding `(item, index)`):
 
 ```gobln
 fn max_adjacent_product(input: String, width: usize) -> u64 {
   input
-  |> String.bytes()
+  |> string.bytes()
   |> filter(|b| b'0' <= b && b <= b'9')
   |> map(|b| (b - b'0') as u64)
   |> collect()
@@ -129,7 +129,7 @@ fn max_adjacent_product(input: String, width: usize) -> u64 {
 }
 
 fn slice_weighted_sum(xs: Vec[i64]) -> i64 {
-  let mid: Slice[i64] = Vec.slice(xs, 1, len(xs));
+  let mid: Slice[i64] = vec.slice(xs, 1, len(xs));
   mid
   |> zip_with_index()
   |> map(|(val, idx)| val * ((idx as i64) + 1))
@@ -139,7 +139,7 @@ fn slice_weighted_sum(xs: Vec[i64]) -> i64 {
 fn main() with(Console) {
   let best = max_adjacent_product("73167176531330624919225119674426574742355349194934", 4);
   let score = slice_weighted_sum([5, 10, 20, 30]);
-  let chars = "aéあ🦀" |> String.chars() |> count();
+  let chars = "aéあ🦀" |> string.chars() |> count();
   let top = Ord.max(score, 100);
   Console.println("best={best} score={score} chars={chars} top={top}");
 }
@@ -182,7 +182,7 @@ fn contains[T: Eq](xs: Vec[T], target: T) -> bool {
 }
 
 fn format_all[T: Show](xs: Vec[T], sep: String) -> String {
-  xs |> map(|x| to_string(x)) |> String.join(sep)
+  xs |> map(|x| to_string(x)) |> string.join(sep)
 }
 
 fn parse_pos(n: i64) -> Option[i64] {
@@ -255,7 +255,7 @@ fn main() with(Console) {
   let nested: Vec[Vec[i64]] = [[1, 2], [], [3, 4]];
   let flat = nested |> flatten() |> sum();
   let joined = chain(0..3, 10..12) |> sum();
-  let labeled = zip(0.., ["a", "b", "c"]) |> map(|(i, s)| "{i}:{s}") |> String.join(",");
+  let labeled = zip(0.., ["a", "b", "c"]) |> map(|(i, s)| "{i}:{s}") |> string.join(",");
 
   let xs: Vec[i64] = [1, 2, 3, 4, 5];
   let chunk_sums = xs |> chunks(2usize) |> map(|c| c |> sum()) |> collect();
@@ -265,30 +265,30 @@ fn main() with(Console) {
 
 ## 9. `std.vec` & `std.slice` FBIP Mutations, Sorting, Binary Search & Combinatorics
 
-Use `Vec.with_capacity`, `Vec.repeat`, `Vec.update`, `Vec.swap`, `Vec.append`, `Vec.reverse`, `Vec.sort_by_key`, `Vec.dedup`, `Vec.binary_search`, `Vec.permutations`, `Vec.combinations`, `Vec.next_permutation`, and `std.slice` (`Slice.slice`, `Slice.to_vec`) with zero-copy FBIP in-place updates when uniquely owned:
+Use `vec.with_capacity`, `vec.repeat`, `vec.update`, `vec.swap`, `vec.append`, `vec.reverse`, `vec.sort_by_key`, `vec.dedup`, `vec.binary_search`, `vec.permutations`, `vec.combinations`, `vec.next_permutation`, and `std.slice` (`slice.slice`, `slice.to_vec`) with zero-copy FBIP in-place updates when uniquely owned:
 
 ```gobln
 use std.slice.{Slice, slice_sum_i64};
 
 fn main() with(Console) {
-  let v = Vec.with_capacity[i64](4usize)
-    |> Vec.push(3)
-    |> Vec.push(1)
-    |> Vec.push(2)
-    |> Vec.update(0usize, |x| x + 1)
-    |> Vec.swap(0usize, 2usize)
-    |> Vec.append(Vec.repeat(2, 2usize))
-    |> Vec.sort_by_key(|x| x)
-    |> Vec.dedup();
+  let v = vec.with_capacity[i64](4usize)
+    |> vec.push(3)
+    |> vec.push(1)
+    |> vec.push(2)
+    |> vec.update(0usize, |x| x + 1)
+    |> vec.swap(0usize, 2usize)
+    |> vec.append(vec.repeat(2, 2usize))
+    |> vec.sort_by_key(|x| x)
+    |> vec.dedup();
 
-  let found = match Vec.binary_search(v, 2) {
+  let found = match vec.binary_search(v, 2) {
     Ok(idx) -> idx,
     Err(ins) -> ins,
   };
-  let mid: Slice[i64] = Vec.slice(v, 0usize, len(v)) |> Slice.slice(0usize, 2usize);
-  let perms = Vec.permutations(Slice.to_vec(mid));
-  let combs = Vec.combinations(v, 2usize);
-  let nxt_len = match Vec.next_permutation(Vec.reverse(v)) {
+  let mid: Slice[i64] = vec.slice(v, 0usize, len(v)) |> slice.slice(0usize, 2usize);
+  let perms = vec.permutations(slice.to_vec(mid));
+  let combs = vec.combinations(v, 2usize);
+  let nxt_len = match vec.next_permutation(vec.reverse(v)) {
     Some(p) -> len(p),
     None -> 0usize,
   };
@@ -298,7 +298,7 @@ fn main() with(Console) {
 
 ## 10. Controlled First-Argument ADL Pipelines (`Vec`, `Slice`, `Map`, `String`)
 
-Pipe unqualified operations directly on concrete nominal values (`xs |> dedup() |> sort_by_key(...) |> reverse()`, `s |> slice(1, 3) |> to_vec()`, `m |> get("k")`) without repeating module prefixes; Prelude fused ops (`len`, `map`, `filter`, `fold`, `rev`, `get_or`, `collect`) retain precedence, while untyped `[]` stays qualified (`Vec.push([], 1)` or `let xs: Vec[i64] = [];`):
+Pipe unqualified operations directly on concrete nominal values (`xs |> dedup() |> sort_by_key(...) |> reverse()`, `s |> slice(1, 3) |> to_vec()`, `m |> get("k")`) without repeating module prefixes; Prelude fused ops (`len`, `map`, `filter`, `fold`, `rev`, `get_or`, `collect`) retain precedence, while untyped `[]` stays qualified (`vec.push([], 1)` or `let xs: Vec[i64] = [];`):
 
 ```gobln
 use std.collections.Map;
@@ -315,7 +315,7 @@ fn main() with(Console) {
     |> slice(0usize, 1usize)
     |> to_vec();
 
-  let scores: Map[String, i64] = Map.new()
+  let scores: Map[String, i64] = map.new()
     |> insert("alice", 10)
     |> insert("bob", 25);
   let bob = scores |> get("bob") |> get_or(0);
@@ -325,19 +325,19 @@ fn main() with(Console) {
 }
 ```
 
-## 11. `std.collections`: `Map.update`, `Set` Algebra, `PriorityQueue`, and `BitSet`
+## 11. `std.collections`: `map.update`, `Set` Algebra, `PriorityQueue`, and `BitSet`
 
-Use Prelude `Map.update` / `Set.union` / `Set.intersection` / `Set.difference` alongside `std.collections.{PriorityQueue, BitSet}` with Controlled First-Argument ADL and FBIP in-place updates:
+Use Prelude `map.update` / `set.union` / `set.intersection` / `set.difference` alongside `std.collections.{PriorityQueue, BitSet}` with Controlled First-Argument ADL and FBIP in-place updates:
 
 ```gobln
 use std.collections.{BitSet, PriorityQueue};
 
 fn main() with(Console) {
   let words: Vec[String] = ["go", "gob", "go", "rust", "go"];
-  let counts = words |> fold(Map.new[String, i64](), |acc, w| acc |> update(w, 1, |n| n + 1));
+  let counts = words |> fold(map.new[String, i64](), |acc, w| acc |> update(w, 1, |n| n + 1));
 
-  let s1: Set[i64] = Set.new() |> insert(1) |> insert(2) |> insert(3);
-  let s2: Set[i64] = Set.new() |> insert(2) |> insert(3) |> insert(4);
+  let s1: Set[i64] = set.new() |> insert(1) |> insert(2) |> insert(3);
+  let s2: Set[i64] = set.new() |> insert(2) |> insert(3) |> insert(4);
   let common = s1 |> intersection(s2);
   let merged = s1 |> union(s2);
   let only_s1 = s1 |> difference(s2);
@@ -426,9 +426,9 @@ fn main() with(Console) {
   let n = parse_with_default("  42\n", 0);
   let hex = "cafe" |> parse_radix[u32](16u32) |> get_or(0u32);
   let port = Failed.catch(|| parse_port(" 8080 ")) |> get_or(0u16);
-  let words = "  hello\tworld  " |> split_whitespace() |> String.join("-");
-  let replaced = "a::b::c" |> split("::") |> String.join(",") |> replace(",", "|");
-  let built = String.with_capacity(16usize) |> append("ok:") |> push_char('🦀');
+  let words = "  hello\tworld  " |> split_whitespace() |> string.join("-");
+  let replaced = "a::b::c" |> split("::") |> string.join(",") |> replace(",", "|");
+  let built = string.with_capacity(16usize) |> append("ok:") |> push_char('🦀');
   Console.println("n={n} hex={hex} port={port} words={words} r={replaced} b={built}");
 }
 ```
@@ -442,10 +442,10 @@ use std.bigint.BigInt;
 
 fn main() with(Console, Failed[Error]) {
   let base = "123456789012345678901234567890" |> parse[BigInt]() |> map_err(to_error) |> or_fail();
-  let modulus = BigInt.from_i64(2) |> pow(128u32) |> add(BigInt.from_i64(51));
-  let r = base |> mod_pow(BigInt.from_i64(65537), modulus);
-  let g = BigInt.gcd(base, modulus);
-  let xs: Vec[BigInt] = [r, g, BigInt.from_u64(18446744073709551615u64)];
+  let modulus = bigint.from_i64(2) |> pow(128u32) |> add(bigint.from_i64(51));
+  let r = base |> mod_pow(bigint.from_i64(65537), modulus);
+  let g = bigint.gcd(base, modulus);
+  let xs: Vec[BigInt] = [r, g, bigint.from_u64(18446744073709551615u64)];
   let total = xs |> sum();
   Console.println("bits={r |> bit_len()} gcd={g} total={total}");
 }
@@ -453,7 +453,7 @@ fn main() with(Console, Failed[Error]) {
 
 ## 16. CLI Flag Parsing (`split_once`, `strip_prefix`, `strip_suffix`, `join`) & `std.io`
 
-Combine `strip_prefix`, `strip_suffix`, `split_once`, pre-sized `join`, and `Io.print` / `Io.println` / `Io.eprint` / `Io.eprintln` (`with(Console)` or `with(Io)`) to build pure-`.gob` CLI tools:
+Combine `strip_prefix`, `strip_suffix`, `split_once`, pre-sized `join`, and Prelude `print` / `println` / `eprint` / `eprintln` (`with(Console)` or `with(Io)`, also accessible as `io.*` after `use std.io;`) to build pure-`.gob` CLI tools:
 
 ```gobln
 fn parse_flag(arg: String) -> Option[(String, String)] {
@@ -464,14 +464,14 @@ fn parse_flag(arg: String) -> Option[(String, String)] {
 
 fn main() with(Io) {
   let parts: Vec[String] = ["gob", "build", "--target=wasi"];
-  let cmd = parts |> join(" ");
-  Io.println("cmd: {cmd}");
+  let cmd = parts.join(" ");
+  println("cmd: {cmd}");
   match parse_flag("--target=wasi") {
-    Option.Some((k, v)) -> Io.println("{k} -> {v}"),
-    Option.None -> Io.eprintln("warning: invalid flag"),
+    Option.Some((k, v)) -> println("{k} -> {v}"),
+    Option.None -> eprintln("warning: invalid flag"),
   };
-  let stem = "main.gob" |> strip_suffix(".gob") |> get_or("main");
-  Io.print("stem=");
-  Io.println(stem);
+  let stem = "main.gob".strip_suffix(".gob").get_or("main");
+  print("stem=");
+  println(stem);
 }
 ```

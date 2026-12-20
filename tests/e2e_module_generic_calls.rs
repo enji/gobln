@@ -90,13 +90,13 @@ fn new_sub(entries: Map[String, String]) -> SubArgs {
 }
 
 fn _lookup_raw(sub: SubArgs, key: String) -> Option[String] {
-  Map.get(sub.entries, key)
+  map.get(sub.entries, key)
 }
 
 fn require_pos[T: Parse](sub: SubArgs, key: String) -> Result[T, String] {
   match _lookup_raw(sub, key) {
     None -> Err("missing:{key}"),
-    Some(raw) -> match String.parse[T](raw) {
+    Some(raw) -> match string.parse[T](raw) {
       Ok(v) -> Ok(v),
       Err(_) -> Err("bad:{key}"),
     },
@@ -154,7 +154,7 @@ use std.string as str_mod;
 use std.testing.assert_eq;
 
 fn main() with(Console) {
-  let m: Map[String, String] = Map.new() |> insert("port", "8080") |> insert("flag", "true");
+  let m: Map[String, String] = map.new() |> insert("port", "8080") |> insert("flag", "true");
   let sub = cmdopt.new_sub(m);
 
   // 1. Single-segment module-qualified generic calls: `mod.func[T](args)` and `mod.func[T, U](args)`.
@@ -229,7 +229,7 @@ fn main() {
   let bad_bound_src = r#"
 use cmdopt;
 fn main() {
-  let m: Map[String, String] = Map.new();
+  let m: Map[String, String] = map.new();
   let sub = cmdopt.new_sub(m);
   let _ = cmdopt.require_pos[Vec[i64]](sub, "xs");
 }

@@ -244,7 +244,7 @@ fn main() with(Console) {
   assert(read_authed_fd(closed1) == -1);
 
   // 4. Heap-backed payloads (`String` + `Vec[i64]`) preserved through `retag`
-  let a: BufA = (String.concat("hel", "lo"), Vec.push([1, 2], 3));
+  let a: BufA = (string.concat("hel", "lo"), vec.push([1, 2], 3));
   let b: BufB = a |> retag[BufB]();
   assert(b.title == "hello");
   assert((b.nums |> sum()) == 6);
@@ -255,17 +255,17 @@ fn main() with(Console) {
   run_both_targets("retag_all", src, "retag-ok\n");
 
   // 5. Verify FBIP uniqueness and ZERO leaks when retagging heap-backed wrappers (`String` + `Vec[i64]`).
-  //    Also verify `retag` itself allocates 0 objects and preserves `rc == 1` so `Vec.push` reuses capacity in-place.
+  //    Also verify `retag` itself allocates 0 objects and preserves `rc == 1` so `vec.push` reuses capacity in-place.
   let tel_src = r#"
 type WrapA = (label: String, xs: Vec[i64]);
 type WrapB = (title: String, ys: Vec[i64]);
 
 fn main() {
-  let s = String.concat("fb", "ip");
-  let xs: Vec[i64] = Vec.push(Vec.push([], 10), 20);
+  let s = string.concat("fb", "ip");
+  let xs: Vec[i64] = vec.push(vec.push([], 10), 20);
   let a: WrapA = (s, xs);
   let b: WrapB = a |> retag[WrapB]();
-  let ys2 = Vec.push(b.ys, 30);
+  let ys2 = vec.push(b.ys, 30);
   assert(b.title == "fbip");
   assert((ys2 |> sum()) == 60);
 }

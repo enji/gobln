@@ -94,7 +94,7 @@ mod tests {
   fn parses_rust_style_lambdas_range_from_bitor_and_all_embedded_stdlib() {
     let src = r#"
       fn demo(xs: Vec[i64]) -> i64 {
-        let a = Array.from_vec[3](xs);
+        let a = array.from_vec[3](xs);
         let mask = 1 | 2;
         let inf = 0..;
         let _ = inf |> foldb(0, |acc: i64, x: i64| -> Step[i64] {
@@ -351,9 +351,9 @@ fn run_demo() -> i64 with(KvStore, Failed[Error]) {
   fn parses_explicit_type_args_vs_index_unambiguously() {
     let src = r#"
       fn demo(arr: Array[i64, 3]) -> i64 {
-        let _v = Vec.new[i64]();
+        let _v = vec.new[i64]();
         let _d = Deque.new[u64]();
-        let _m = Map.new[String, Vec[i64]]();
+        let _m = map.new[String, Vec[i64]]();
         let _x = id[i64](arr[0] + arr[1]);
         arr[2]
       }
@@ -361,7 +361,7 @@ fn run_demo() -> i64 with(KvStore, Failed[Error]) {
     let prog = parse_source("targs.gob", src).expect("explicit type args & indexing must parse cleanly");
     assert_eq!(prog.items.len(), 1);
 
-    let bad = "fn f() { let _ = Vec.new[](); }";
+    let bad = "fn f() { let _ = vec.new[](); }";
     let errs = parse_source("bad_targs.gob", bad).expect_err("empty type arg list must error");
     assert!(errs.iter().any(|e| e.error_code == E0101_UNEXPECTED_TOKEN));
   }
@@ -530,7 +530,7 @@ fn run_demo() -> i64 with(KvStore, Failed[Error]) {
   fn parses_postfix_try_operator_chaining_pipelines_and_preserves_holes() {
     let src = r#"
       fn demo(path: String, x: i64, y: i64) -> i64 with(Fs, Failed[IoError]) {
-        let _lines = Fs.read_to_string(path)? |> String.lines();
+        let _lines = Fs.read_to_string(path)? |> string.lines();
         let _txt = path |> Fs.read_to_string()?;
         let _chain = get_config()?.parse()?;
         let _field = get_config()?.port;
@@ -830,6 +830,83 @@ effect LogAll = Log;
       assert!(
         errs.iter().any(|e| e.error_code == "E0101_UNEXPECTED_TOKEN" && e.message.contains(expected_substr)),
         "for `{bad_src}`, expected E0101 containing `{expected_substr}`, got: {errs:?}"
+      );
+    }
+  }
+
+  #[test]
+  fn parses_lowercase_module_consts_and_koka_dot_calls() {
+    let src = r#"
+      use std.math;
+
+      fn demo(s: String, x: u64) -> i64 {
+        let _pi = math.PI;
+        let _tau = std.math.TAU;
+        let _parsed = s.trim().parse[i64]();
+        let _g = x.(math.gcd)(18u64);
+        let _q = s.(string.parse)[i64]();
+        let _chain = x.(std.math.gcd)(12u64).to_string();
+        0
+      }
+    "#;
+    let prog = parse_source("koka_dot.gob", src).expect("lowercase module consts and Koka dot calls must parse");
+    let ast::Item::Fn(f) = &prog.items[1] else {
+      panic!("expected fn");
+    };
+    assert_eq!(f.body.stmts.len(), 6);
+
+    let ast::Stmt::Let { value: v_pi, .. } = &f.body.stmts[0] else {
+      panic!("expected let");
+    };
+    assert!(matches!(
+      &v_pi.kind,
+      ast::ExprKind::FieldAccess { base, field }
+        if matches!(&base.kind, ast::ExprKind::Var(m) if m == "math") && field == "PI"
+    ));
+
+    let ast::Stmt::Let { value: v_parse, .. } = &f.body.stmts[2] else {
+      panic!("expected let");
+    };
+    let ast::ExprKind::Call { callee, type_args, args, .. } = &v_parse.kind else {
+      panic!("expected Call");
+    };
+    assert_eq!(type_args.len(), 1);
+    assert!(args.is_empty());
+    assert!(matches!(&callee.kind, ast::ExprKind::FieldAccess { field, .. } if field == "parse"));
+
+    let ast::Stmt::Let { value: v_gcd, .. } = &f.body.stmts[3] else {
+      panic!("expected let");
+    };
+    let ast::ExprKind::Call { callee: gcd_callee, args: gcd_args, .. } = &v_gcd.kind else {
+      panic!("expected Call");
+    };
+    assert_eq!(gcd_args.len(), 2);
+    assert!(matches!(&gcd_args[0].kind, ast::ExprKind::Var(v) if v == "x"));
+    assert!(matches!(
+      &gcd_callee.kind,
+      ast::ExprKind::FieldAccess { base, field }
+        if matches!(&base.kind, ast::ExprKind::Var(m) if m == "math") && field == "gcd"
+    ));
+
+    let ast::Stmt::Let { value: v_qp, .. } = &f.body.stmts[4] else {
+      panic!("expected let");
+    };
+    let ast::ExprKind::Call { callee: qp_callee, type_args: qp_ta, args: qp_args, .. } = &v_qp.kind else {
+      panic!("expected Call");
+    };
+    assert_eq!(qp_ta.len(), 1);
+    assert_eq!(qp_args.len(), 1);
+    assert!(matches!(&qp_callee.kind, ast::ExprKind::FieldAccess { field, .. } if field == "parse"));
+
+    for bad in [
+      "fn bad(x: u64) { let _ = x.(math.gcd)[](); }",
+      "fn bad(x: u64) { let _ = x.(math.gcd); }",
+      "fn bad(x: u64) { let _ = x.(1 + 2)(3); }",
+    ] {
+      let errs = parse_source("bad_koka.gob", bad).expect_err(&format!("expected error for `{bad}`"));
+      assert!(
+        errs.iter().any(|e| e.error_code == "E0101_UNEXPECTED_TOKEN"),
+        "expected E0101 for `{bad}`, got: {errs:?}"
       );
     }
   }

@@ -6,24 +6,24 @@
 //! `std.collections` types.
 //!
 //! Intrinsic operations:
-//! - `Map.new[K, V]()` -> `Map[K, V]`
-//! - `Map.len(m)` / `len(m)` -> `usize`
-//! - `Map.insert(m, k, v)` -> `Map[K, V]`
-//! - `Map.get(m, k)` -> `Option[V]`
-//! - `Map.contains(m, k)` -> `bool`
-//! - `Map.remove(m, k)` -> `Map[K, V]`
-//! - `Map.keys(m)` -> `Vec[K]`
-//! - `Map.values(m)` -> `Vec[V]`
-//! - `Map.update(m, k, default, f: fn(V) -> V)` -> `Map[K, V]` (inserts `default` when absent without calling `f`; replaces existing `v` with `f(v)` and drops `default` when present; propagates effects on `f`; FBIP in-place when `rc == 1`)
-//! - `Set.new[T]()` -> `Set[T]`
-//! - `Set.len(s)` / `len(s)` -> `usize`
-//! - `Set.insert(s, x)` -> `Set[T]`
-//! - `Set.contains(s, x)` -> `bool`
-//! - `Set.remove(s, x)` -> `Set[T]`
-//! - `Set.to_vec(s)` -> `Vec[T]`
-//! - `Set.union(a, b)` -> `Set[T]` (reuses `a` in-place via FBIP when `rc == 1`)
-//! - `Set.intersection(a, b)` -> `Set[T]` (`O(min(|a|, |b|))`)
-//! - `Set.difference(a, b)` -> `Set[T]` (reuses `a` in-place via FBIP when `rc == 1`)
+//! - `map.new[K, V]()` -> `Map[K, V]`
+//! - `map.len(m)` / `len(m)` -> `usize`
+//! - `map.insert(m, k, v)` -> `Map[K, V]`
+//! - `map.get(m, k)` -> `Option[V]`
+//! - `map.contains(m, k)` -> `bool`
+//! - `map.remove(m, k)` -> `Map[K, V]`
+//! - `map.keys(m)` -> `Vec[K]`
+//! - `map.values(m)` -> `Vec[V]`
+//! - `map.update(m, k, default, f: fn(V) -> V)` -> `Map[K, V]` (inserts `default` when absent without calling `f`; replaces existing `v` with `f(v)` and drops `default` when present; propagates effects on `f`; FBIP in-place when `rc == 1`)
+//! - `set.new[T]()` -> `Set[T]`
+//! - `set.len(s)` / `len(s)` -> `usize`
+//! - `set.insert(s, x)` -> `Set[T]`
+//! - `set.contains(s, x)` -> `bool`
+//! - `set.remove(s, x)` -> `Set[T]`
+//! - `set.to_vec(s)` -> `Vec[T]`
+//! - `set.union(a, b)` -> `Set[T]` (reuses `a` in-place via FBIP when `rc == 1`)
+//! - `set.intersection(a, b)` -> `Set[T]` (`O(min(|a|, |b|))`)
+//! - `set.difference(a, b)` -> `Set[T]` (reuses `a` in-place via FBIP when `rc == 1`)
 
 /// Max-heap priority queue backed by `Vec[T]` with FBIP in-place updates.
 ///
@@ -52,7 +52,7 @@ fn new[T]() -> PriorityQueue[T] {
 /// # Complexity
 /// `O(1)`.
 fn len[T](pq: PriorityQueue[T]) -> usize {
-  Vec.len(pq.data)
+  vec.len(pq.data)
 }
 
 /// Inserts `val` into max-heap `pq` under `T: Ord`.
@@ -64,8 +64,8 @@ fn len[T](pq: PriorityQueue[T]) -> usize {
 /// Updates the backing `Vec[T]` in-place when `pq` is uniquely owned (`rc == 1`).
 fn push[T: Ord](pq: PriorityQueue[T], val: T) -> PriorityQueue[T] {
   let d0 = pq.data;
-  let pushed = Vec.push(d0, val);
-  let n = Vec.len(pushed);
+  let pushed = vec.push(d0, val);
+  let n = vec.len(pushed);
   let last = n - 1usize;
   let (heaped, _) = (0usize..n) |> foldb((pushed, last), |(d, cur), _| {
     if cur == 0usize {
@@ -73,7 +73,7 @@ fn push[T: Ord](pq: PriorityQueue[T], val: T) -> PriorityQueue[T] {
     } else {
       let parent = (cur - 1usize) / 2usize;
       if d[parent] < d[cur] {
-        Continue((Vec.swap(d, parent, cur), parent))
+        Continue((vec.swap(d, parent, cur), parent))
       } else {
         Stop((d, cur))
       }
@@ -91,13 +91,13 @@ fn push[T: Ord](pq: PriorityQueue[T], val: T) -> PriorityQueue[T] {
 /// Sifts down in-place when `pq` is uniquely owned (`rc == 1`).
 fn pop[T: Ord](pq: PriorityQueue[T]) -> (PriorityQueue[T], Option[T]) {
   let d = pq.data;
-  let n = Vec.len(d);
+  let n = vec.len(d);
   if n == 0usize {
     (PriorityQueue(data: d), Option.None)
   } else {
-    let swapped = Vec.swap(d, 0usize, n - 1usize);
-    let (rest, max_opt) = Vec.pop(swapped);
-    let m = Vec.len(rest);
+    let swapped = vec.swap(d, 0usize, n - 1usize);
+    let (rest, max_opt) = vec.pop(swapped);
+    let m = vec.len(rest);
     let (heaped, _) = (0usize..m) |> foldb((rest, 0usize), |(v, cur), _| {
       let left = cur * 2usize + 1usize;
       if left >= m {
@@ -106,7 +106,7 @@ fn pop[T: Ord](pq: PriorityQueue[T]) -> (PriorityQueue[T], Option[T]) {
         let right = left + 1usize;
         let best = if right < m && v[left] < v[right] { right } else { left };
         if v[cur] < v[best] {
-          Continue((Vec.swap(v, cur, best), best))
+          Continue((vec.swap(v, cur, best), best))
         } else {
           Stop((v, cur))
         }
@@ -121,7 +121,7 @@ fn pop[T: Ord](pq: PriorityQueue[T]) -> (PriorityQueue[T], Option[T]) {
 /// # Complexity
 /// `O(1)`.
 fn peek[T](pq: PriorityQueue[T]) -> Option[T] {
-  Vec.get(pq.data, 0usize)
+  vec.get(pq.data, 0usize)
 }
 
 /// Dense fixed-length bitset backed by `Vec[u64]` with zero-masked trailing bits.
@@ -164,7 +164,7 @@ fn new(len: usize) -> BitSet {
     BitSet(words: empty, len: 0usize)
   } else {
     let num_words = (len + 63usize) / 64usize;
-    BitSet(words: Vec.repeat(0u64, num_words), len: len)
+    BitSet(words: vec.repeat(0u64, num_words), len: len)
   }
 }
 
@@ -179,12 +179,12 @@ fn ones(len: usize) -> BitSet {
   } else {
     let num_words = (len + 63usize) / 64usize;
     let rem = len % 64usize;
-    let full = Vec.repeat(~0u64, num_words);
+    let full = vec.repeat(~0u64, num_words);
     if rem == 0usize {
       BitSet(words: full, len: len)
     } else {
       let tail_mask = (1u64 << (rem as u64)) - 1u64;
-      BitSet(words: Vec.set(full, num_words - 1usize, tail_mask), len: len)
+      BitSet(words: vec.set(full, num_words - 1usize, tail_mask), len: len)
     }
   }
 }
@@ -222,7 +222,7 @@ fn set(bs: BitSet, idx: usize) -> BitSet
   let w = bs.words;
   let wi = idx / 64usize;
   let mask = 1u64 << ((idx % 64usize) as u64);
-  BitSet(words: Vec.update(w, wi, |word| word | mask), len: n)
+  BitSet(words: vec.update(w, wi, |word| word | mask), len: n)
 }
 
 /// Clears bit `idx` to `0`.
@@ -239,7 +239,7 @@ fn clear(bs: BitSet, idx: usize) -> BitSet
   let w = bs.words;
   let wi = idx / 64usize;
   let mask = ~(1u64 << ((idx % 64usize) as u64));
-  BitSet(words: Vec.update(w, wi, |word| word & mask), len: n)
+  BitSet(words: vec.update(w, wi, |word| word & mask), len: n)
 }
 
 /// Flips bit `idx`.
@@ -256,7 +256,7 @@ fn toggle(bs: BitSet, idx: usize) -> BitSet
   let w = bs.words;
   let wi = idx / 64usize;
   let mask = 1u64 << ((idx % 64usize) as u64);
-  BitSet(words: Vec.update(w, wi, |word| word ^ mask), len: n)
+  BitSet(words: vec.update(w, wi, |word| word ^ mask), len: n)
 }
 
 /// Counts the number of `1` bits in `bs`.
@@ -286,7 +286,7 @@ fn next_set_bit(bs: BitSet, from: usize) -> Option[usize] {
     let start_word = from / 64usize;
     let start_bit = from % 64usize;
     let first_mask = ~0u64 << (start_bit as u64);
-    let nwords = Vec.len(bs.words);
+    let nwords = vec.len(bs.words);
     let none: Option[usize] = Option.None;
     (start_word..nwords) |> foldb(none, |_, wi| {
       let w0 = bs.words[wi];
@@ -311,7 +311,7 @@ fn next_clear_bit(bs: BitSet, from: usize) -> Option[usize] {
     let start_word = from / 64usize;
     let start_bit = from % 64usize;
     let first_mask = ~0u64 << (start_bit as u64);
-    let nwords = Vec.len(bs.words);
+    let nwords = vec.len(bs.words);
     let none: Option[usize] = Option.None;
     (start_word..nwords) |> foldb(none, |_, wi| {
       let inv = ~bs.words[wi];
@@ -343,8 +343,8 @@ fn and(a: BitSet, b: BitSet) -> BitSet
   let n = a.len;
   let aw = a.words;
   let bw = b.words;
-  let nwords = Vec.len(bw);
-  let res = (0usize..nwords) |> fold(aw, |acc, i| Vec.update(acc, i, |w| w & bw[i]));
+  let nwords = vec.len(bw);
+  let res = (0usize..nwords) |> fold(aw, |acc, i| vec.update(acc, i, |w| w & bw[i]));
   BitSet(words: res, len: n)
 }
 
@@ -361,8 +361,8 @@ fn or(a: BitSet, b: BitSet) -> BitSet
   let n = a.len;
   let aw = a.words;
   let bw = b.words;
-  let nwords = Vec.len(bw);
-  let res = (0usize..nwords) |> fold(aw, |acc, i| Vec.update(acc, i, |w| w | bw[i]));
+  let nwords = vec.len(bw);
+  let res = (0usize..nwords) |> fold(aw, |acc, i| vec.update(acc, i, |w| w | bw[i]));
   BitSet(words: res, len: n)
 }
 
@@ -379,8 +379,8 @@ fn xor(a: BitSet, b: BitSet) -> BitSet
   let n = a.len;
   let aw = a.words;
   let bw = b.words;
-  let nwords = Vec.len(bw);
-  let res = (0usize..nwords) |> fold(aw, |acc, i| Vec.update(acc, i, |w| w ^ bw[i]));
+  let nwords = vec.len(bw);
+  let res = (0usize..nwords) |> fold(aw, |acc, i| vec.update(acc, i, |w| w ^ bw[i]));
   BitSet(words: res, len: n)
 }
 

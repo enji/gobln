@@ -186,8 +186,8 @@ fn _is_whitespace(c: char) -> bool {
 }
 
 fn _slice_bytes_to_string(bs: Vec[u8], start: usize, end: usize) -> String {
-  let sub = Vec.slice(bs, start, end) |> Slice.to_vec();
-  match String.from_bytes(sub) {
+  let sub = vec.slice(bs, start, end) |> slice.to_vec();
+  match string.from_bytes(sub) {
     Ok(part) -> part,
     Err(_) -> "",
   }
@@ -202,27 +202,27 @@ fn _slice_bytes_to_string(bs: Vec[u8], start: usize, end: usize) -> String {
 /// assert_eq("a\nb\r\n" |> lines(), ["a", "b"]);
 /// ```
 fn lines(s: String) -> Vec[String] {
-  let cs = String.chars(s);
+  let cs = string.chars(s);
   let n = len(cs);
   if n == 0usize {
     let empty: Vec[String] = [];
     empty
   } else {
     let init_out: Vec[String] = [];
-    let (out, cur) = (0usize..n) |> fold((init_out, String.with_capacity(0usize)), |(acc, line), i| {
+    let (out, cur) = (0usize..n) |> fold((init_out, string.with_capacity(0usize)), |(acc, line), i| {
       let c = cs[i];
       if c == '\n' {
-        (Vec.push(acc, line), String.with_capacity(0usize))
+        (vec.push(acc, line), string.with_capacity(0usize))
       } else if c == '\r' && i + 1usize < n && cs[i + 1usize] == '\n' {
         (acc, line)
       } else {
-        (acc, String.push_char(line, c))
+        (acc, string.push_char(line, c))
       }
     });
     if cs[n - 1usize] == '\n' {
       out
     } else {
-      Vec.push(out, cur)
+      vec.push(out, cur)
     }
   }
 }
@@ -239,15 +239,15 @@ fn lines(s: String) -> Vec[String] {
 fn split(s: String, sep: String) -> Vec[String]
   requires len(sep) > 0usize
 {
-  let sb = String.bytes(s);
-  let pb = String.bytes(sep);
+  let sb = string.bytes(s);
+  let pb = string.bytes(sep);
   let slen = len(sb);
   let plen = len(pb);
   let init_out: Vec[String] = [];
   let (out, _, _) = (0usize..(slen + 1usize)) |> foldb((init_out, 0usize, 0usize), |(acc, pos, seg_start), _| {
     if pos + plen > slen {
       let tail = _slice_bytes_to_string(sb, seg_start, slen);
-      Stop((Vec.push(acc, tail), slen, slen))
+      Stop((vec.push(acc, tail), slen, slen))
     } else {
       let matched = (0usize..plen) |> foldb(true, |_, j| {
         if sb[pos + j] == pb[j] {
@@ -259,7 +259,7 @@ fn split(s: String, sep: String) -> Vec[String]
       if matched {
         let part = _slice_bytes_to_string(sb, seg_start, pos);
         let next_pos = pos + plen;
-        Continue((Vec.push(acc, part), next_pos, next_pos))
+        Continue((vec.push(acc, part), next_pos, next_pos))
       } else {
         Continue((acc, pos + 1usize, seg_start))
       }
@@ -275,23 +275,23 @@ fn split(s: String, sep: String) -> Vec[String]
 /// assert_eq("  one\t\ntwo  " |> split_whitespace(), ["one", "two"]);
 /// ```
 fn split_whitespace(s: String) -> Vec[String] {
-  let cs = String.chars(s);
+  let cs = string.chars(s);
   let n = len(cs);
   let init_out: Vec[String] = [];
-  let (out, cur, in_word) = (0usize..n) |> fold((init_out, String.with_capacity(0usize), false), |(acc, word, active), i| {
+  let (out, cur, in_word) = (0usize..n) |> fold((init_out, string.with_capacity(0usize), false), |(acc, word, active), i| {
     let c = cs[i];
     if _is_whitespace(c) {
       if active {
-        (Vec.push(acc, word), String.with_capacity(0usize), false)
+        (vec.push(acc, word), string.with_capacity(0usize), false)
       } else {
         (acc, word, false)
       }
     } else {
-      (acc, String.push_char(word, c), true)
+      (acc, string.push_char(word, c), true)
     }
   });
   if in_word {
-    Vec.push(out, cur)
+    vec.push(out, cur)
   } else {
     out
   }
@@ -304,7 +304,7 @@ fn split_whitespace(s: String) -> Vec[String] {
 /// assert_eq("  hi  " |> trim_start(), "hi  ");
 /// ```
 fn trim_start(s: String) -> String {
-  let cs = String.chars(s);
+  let cs = string.chars(s);
   let n = len(cs);
   let start = (0usize..n) |> foldb(n, |_, i| {
     if _is_whitespace(cs[i]) {
@@ -318,8 +318,8 @@ fn trim_start(s: String) -> String {
   } else if start == n {
     ""
   } else {
-    let out = Vec.slice(cs, start, n) |> Slice.to_vec();
-    String.from_chars(out)
+    let out = vec.slice(cs, start, n) |> slice.to_vec();
+    string.from_chars(out)
   }
 }
 
@@ -330,7 +330,7 @@ fn trim_start(s: String) -> String {
 /// assert_eq("  hi  " |> trim_end(), "  hi");
 /// ```
 fn trim_end(s: String) -> String {
-  let cs = String.chars(s);
+  let cs = string.chars(s);
   let n = len(cs);
   let end = (0usize..n) |> foldb(0usize, |_, k| {
     let idx = n - 1usize - k;
@@ -345,8 +345,8 @@ fn trim_end(s: String) -> String {
   } else if end == 0usize {
     ""
   } else {
-    let out = Vec.slice(cs, 0usize, end) |> Slice.to_vec();
-    String.from_chars(out)
+    let out = vec.slice(cs, 0usize, end) |> slice.to_vec();
+    string.from_chars(out)
   }
 }
 
@@ -357,7 +357,7 @@ fn trim_end(s: String) -> String {
 /// assert_eq(" \t42\n " |> trim(), "42");
 /// ```
 fn trim(s: String) -> String {
-  let cs = String.chars(s);
+  let cs = string.chars(s);
   let n = len(cs);
   let start = (0usize..n) |> foldb(n, |_, i| {
     if _is_whitespace(cs[i]) {
@@ -380,8 +380,8 @@ fn trim(s: String) -> String {
     if start == 0usize && end == n {
       s
     } else {
-      let out = Vec.slice(cs, start, end) |> Slice.to_vec();
-      String.from_chars(out)
+      let out = vec.slice(cs, start, end) |> slice.to_vec();
+      string.from_chars(out)
     }
   }
 }
@@ -394,33 +394,33 @@ fn string_is_empty(s: String) -> bool {
 /// Joins `parts` with `sep` into a single `String` using pre-sized FBIP appends.
 ///
 /// # FBIP
-/// Pre-computes exact byte capacity via `String.with_capacity` so `String.append` runs in-place when `rc == 1`.
+/// Pre-computes exact byte capacity via `string.with_capacity` so `string.append` runs in-place when `rc == 1`.
 ///
 /// # Examples
 /// ```gobln
 /// let parts: Vec[String] = ["a", "b", "c"];
-/// assert_eq(String.join(parts, ", "), "a, b, c");
+/// assert_eq(string.join(parts, ", "), "a, b, c");
 /// ```
 fn join(parts: Vec[String], sep: String) -> String {
-  let n = Vec.len(parts);
+  let n = vec.len(parts);
   if n == 0usize {
     ""
   } else {
     let total_elems = fold(parts, 0usize, |acc, p| acc + len(p));
     let total_cap = total_elems + len(sep) * (n - 1usize);
-    let init = String.with_capacity(total_cap);
+    let init = string.with_capacity(total_cap);
     (0usize..n) |> fold(init, |buf, i| {
       if i == 0usize {
-        String.append(buf, parts[i])
+        string.append(buf, parts[i])
       } else {
-        let buf1 = String.append(buf, sep);
-        String.append(buf1, parts[i])
+        let buf1 = string.append(buf, sep);
+        string.append(buf1, parts[i])
       }
     })
   }
 }
 
-/// Joins a `Vec[String]` using FBIP in-place `String.append`.
+/// Joins a `Vec[String]` using FBIP in-place `string.append`.
 ///
 /// # FBIP
 /// Reuses the accumulator string buffer in-place when uniquely owned (`rc == 1`).

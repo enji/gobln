@@ -399,7 +399,7 @@ impl<'a> Lexer<'a> {
             .with_expected("`.`")
             .with_actual("`::`")
             .with_hint(
-              "Use unified `.` path separator with case-based resolution, e.g. `Color.Red`, `Option.Some(v)`, or `Vec.push`.",
+              "Use unified `.` path separator with case-based resolution, e.g. `Color.Red`, `Option.Some(v)`, or `vec.push`.",
             ),
           );
           return None;

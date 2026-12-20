@@ -191,16 +191,16 @@ fn main() with(Console) {
   };
   assert(matched == 55);
 
-  // Task 2: String.bytes and String.chars on ASCII, multi-byte UTF-8, and empty string
+  // Task 2: string.bytes and string.chars on ASCII, multi-byte UTF-8, and empty string
   let empty = "";
-  assert((empty |> String.bytes() |> count()) == 0);
-  assert((empty |> String.chars() |> count()) == 0);
-  assert(len(String.bytes(empty)) == 0);
-  assert(len(String.chars(empty)) == 0);
+  assert((empty |> string.bytes() |> count()) == 0);
+  assert((empty |> string.chars() |> count()) == 0);
+  assert(len(string.bytes(empty)) == 0);
+  assert(len(string.chars(empty)) == 0);
 
   let ascii = "a09z";
   let digit_sum = ascii
-    |> String.bytes()
+    |> string.bytes()
     |> filter(|b| b'0' <= b && b <= b'9')
     |> map(|b| (b - b'0') as u64)
     |> sum();
@@ -208,12 +208,12 @@ fn main() with(Console) {
 
   // 1-byte ('a'), 2-byte ('é'), 3-byte ('あ'), 4-byte ('🦀') = 10 UTF-8 bytes, 4 chars!
   let utf8 = "aéあ🦀";
-  let byte_cnt = utf8 |> String.bytes() |> count();
-  let char_cnt = utf8 |> String.chars() |> count();
+  let byte_cnt = utf8 |> string.bytes() |> count();
+  let char_cnt = utf8 |> string.chars() |> count();
   assert(byte_cnt == 10);
   assert(char_cnt == 4);
 
-  let chars = utf8 |> String.chars() |> collect();
+  let chars = utf8 |> string.chars() |> collect();
   assert(len(chars) == 4);
   assert(chars[0] == 'a');
   assert(chars[1] == 'é');
@@ -221,10 +221,10 @@ fn main() with(Console) {
   assert(chars[3] == '🦀');
 
   // Reversed bytes & chars
-  let rev_bytes = "ABC" |> String.bytes() |> rev();
+  let rev_bytes = "ABC" |> string.bytes() |> rev();
   assert(len(rev_bytes) == 3);
   assert(rev_bytes[0] == b'C' && rev_bytes[1] == b'B' && rev_bytes[2] == b'A');
-  let rev_chars = "aéあ🦀" |> String.chars() |> rev();
+  let rev_chars = "aéあ🦀" |> string.chars() |> rev();
   assert(rev_chars[0] == '🦀' && rev_chars[1] == 'あ' && rev_chars[2] == 'é' && rev_chars[3] == 'a');
 
   Console.println("bytes={byte_cnt} chars={char_cnt} sum={digit_sum}");
@@ -232,25 +232,25 @@ fn main() with(Console) {
 "#;
   run_both_targets("bytes_chars", src, "bytes=10 chars=4 sum=9\n");
 
-  // Verify ZERO heap allocations when String.bytes / String.chars fuse into fold / count!
+  // Verify ZERO heap allocations when string.bytes / string.chars fuse into fold / count!
   let zero_alloc_src = r#"
 use std.testing.assert;
 
 fn main() {
   let s = "hello 12345 world aéあ🦀";
   let digit_sum = s
-    |> String.bytes()
+    |> string.bytes()
     |> filter(|b| b'0' <= b && b <= b'9')
     |> map(|b| (b - b'0') as i64)
     |> sum();
-  let c_cnt = s |> String.chars() |> count();
+  let c_cnt = s |> string.chars() |> count();
   assert(digit_sum == 15);
   assert(c_cnt == 22);
 }
 "#;
   let st = run_wasm_telemetry(zero_alloc_src);
   assert_eq!(st.exit_code, 0);
-  assert_eq!(st.alloc_count, 0, "fused String.bytes / String.chars must do 0 heap allocs");
+  assert_eq!(st.alloc_count, 0, "fused string.bytes / string.chars must do 0 heap allocs");
   assert_eq!(st.live_allocs, 0, "must leave 0 live allocs");
 }
 
@@ -366,25 +366,25 @@ fn sum_slice(s: Slice[i64]) -> i64 {
 
 fn main() with(Console) {
   let xs: Vec[i64] = [10, 20, 30, 40, 50];
-  let s = Vec.slice(xs, 1, 4); // [20, 30, 40]
+  let s = vec.slice(xs, 1, 4); // [20, 30, 40]
   assert(len(s) == 3);
   assert(!is_empty(s));
   assert(s[0] == 20 && s[1] == 30 && s[2] == 40);
-  assert(Slice.get(s, 1) == Some(30));
-  assert(Slice.get(s, 3) == None);
+  assert(slice.get(s, 1) == Some(30));
+  assert(slice.get(s, 3) == None);
 
   // FBIP CoW: mutating original Vec after slicing MUST NOT alter the Slice!
-  let xs2 = Vec.push(xs, 60);
-  let xs3 = Vec.set(xs2, 1, 999);
+  let xs2 = vec.push(xs, 60);
+  let xs3 = vec.set(xs2, 1, 999);
   assert(xs3[1] == 999 && len(xs3) == 6);
   assert(s[0] == 20 && s[1] == 30 && s[2] == 40);
 
-  // Sub-slice and Slice.to_vec
-  let sub = Slice.slice(s, 1, 3); // [30, 40]
+  // Sub-slice and slice.to_vec
+  let sub = slice.slice(s, 1, 3); // [30, 40]
   assert(len(sub) == 2 && sub[0] == 30 && sub[1] == 40);
-  let empty_s = Slice.slice(s, 2, 2);
+  let empty_s = slice.slice(s, 2, 2);
   assert(len(empty_s) == 0 && is_empty(empty_s));
-  let detached = Slice.to_vec(sub);
+  let detached = slice.to_vec(sub);
   assert(len(detached) == 2 && detached[0] == 30 && detached[1] == 40);
 
   // Unified traversal primitives over Slice[T]
@@ -408,35 +408,35 @@ fn main() with(Console) {
 "#;
   run_both_targets("slice_cow", src, "slice_ok\n");
 
-  // Verify ZERO leaked allocations after Slice creation + CoW mutation + Slice.to_vec!
+  // Verify ZERO leaked allocations after Slice creation + CoW mutation + slice.to_vec!
   let leak_src = r#"
 use std.testing.assert;
 
 fn main() {
   let xs: Vec[i64] = [1, 2, 3, 4, 5];
-  let s = Vec.slice(xs, 1, 4);
-  let xs2 = Vec.push(xs, 6);
-  let sub = Slice.slice(s, 1, 3);
-  let v = Slice.to_vec(sub);
+  let s = vec.slice(xs, 1, 4);
+  let xs2 = vec.push(xs, 6);
+  let sub = slice.slice(s, 1, 3);
+  let v = slice.to_vec(sub);
   assert(s[0] == 2 && xs2[5] == 6 && v[0] == 3 && v[1] == 4);
 }
 "#;
   let st = run_wasm_telemetry(leak_src);
   assert_eq!(st.exit_code, 0);
-  assert_eq!(st.live_allocs, 0, "Slice + CoW + Slice.to_vec must leave 0 live allocs");
+  assert_eq!(st.live_allocs, 0, "Slice + CoW + slice.to_vec must leave 0 live allocs");
 
   // Bounds-check traps on BOTH WASI and Native:
   assert_traps_on_both_targets(
     "slice_oob_idx",
-    "fn main() { let xs: Vec[i64] = [1, 2, 3]; let s = Vec.slice(xs, 1, 3); let _ = s[2]; }",
+    "fn main() { let xs: Vec[i64] = [1, 2, 3]; let s = vec.slice(xs, 1, 3); let _ = s[2]; }",
   );
   assert_traps_on_both_targets(
     "slice_oob_range",
-    "fn main() { let xs: Vec[i64] = [1, 2, 3]; let _ = Vec.slice(xs, 2, 1); }",
+    "fn main() { let xs: Vec[i64] = [1, 2, 3]; let _ = vec.slice(xs, 2, 1); }",
   );
   assert_traps_on_both_targets(
     "slice_oob_end",
-    "fn main() { let xs: Vec[i64] = [1, 2, 3]; let _ = Vec.slice(xs, 0, 4); }",
+    "fn main() { let xs: Vec[i64] = [1, 2, 3]; let _ = vec.slice(xs, 0, 4); }",
   );
 }
 
@@ -448,7 +448,7 @@ use std.testing.assert;
 
 fn max_adjacent_product(input: String, width: usize) -> u64 {
   input
-    |> String.bytes()
+    |> string.bytes()
     |> filter(|b| b'0' <= b && b <= b'9')
     |> map(|b| (b - b'0') as u64)
     |> collect()
@@ -504,7 +504,7 @@ fn main() with(Console) {
 
   // Edge cases: size > len (0 windows), size == len (1 window), 1000-element Vec windows(13) == 988
   let digits = series
-    |> String.bytes()
+    |> string.bytes()
     |> filter(|b| b'0' <= b && b <= b'9')
     |> map(|b| (b - b'0') as u64)
     |> collect();
@@ -514,7 +514,7 @@ fn main() with(Console) {
   assert((digits |> windows(1001) |> count()) == 0);
 
   // windows on Slice[T]
-  let sub = Vec.slice(digits, 0, 5); // [7, 3, 1, 6, 7]
+  let sub = vec.slice(digits, 0, 5); // [7, 3, 1, 6, 7]
   let sub_sums = sub |> windows(2) |> map(|w| w |> sum()) |> collect();
   assert(len(sub_sums) == 4);
   assert(sub_sums[0] == 10u64 && sub_sums[1] == 4u64 && sub_sums[2] == 7u64 && sub_sums[3] == 13u64);
@@ -553,7 +553,7 @@ use std.testing.assert;
 
 fn max_adjacent_product(input: String, width: usize) -> u64 {
   input
-    |> String.bytes()
+    |> string.bytes()
     |> filter(|b| b'0' <= b && b <= b'9')
     |> map(|b| (b - b'0') as u64)
     |> collect()
@@ -661,7 +661,7 @@ fn main() with(Console) {
   // (10+0) + (11+1) + (12+2) + (13+3) = 52
   assert(rf_sum == 52);
 
-  // zip_with_index on Array, Range, String.bytes
+  // zip_with_index on Array, Range, string.bytes
   let arr_sum = [100, 200, 300]
     |> zip_with_index()
     |> map(|(v, i)| v + (i as i64))
@@ -669,7 +669,7 @@ fn main() with(Console) {
   assert(arr_sum == 603);
 
   let byte_idx = "abc"
-    |> String.bytes()
+    |> string.bytes()
     |> zip_with_index()
     |> fold(0usize, |acc, (_, i)| acc + i);
   assert(byte_idx == 3usize);
@@ -740,7 +740,7 @@ fn main() with(Console) {
   assert((os |> get_or("def")) == "kept");
   assert((ns |> get_or_else(|| "lazy")) == "lazy");
   let rs: Result[String, String] = Err("err");
-  assert((rs |> get_or_else(|e| String.concat("got:", e))) == "got:err");
+  assert((rs |> get_or_else(|e| string.concat("got:", e))) == "got:err");
 
   Console.println("all-ok");
 }
@@ -758,18 +758,18 @@ fn main() {
   let rf = 0.. |> zip_with_index() |> take(10) |> map(|(v, i)| v + (i as i64)) |> sum();
   assert(rf == 90);
 
-  let s1 = String.concat("hel", "lo");
+  let s1 = string.concat("hel", "lo");
   let o1: Option[String] = Some(s1);
-  let r1 = o1 |> get_or_else(|| String.concat("fall", "back"));
+  let r1 = o1 |> get_or_else(|| string.concat("fall", "back"));
   assert(r1 == "hello");
 
   let o2: Option[String] = None;
-  let r2 = o2 |> get_or_else(|| String.concat("fall", "back"));
+  let r2 = o2 |> get_or_else(|| string.concat("fall", "back"));
   assert(r2 == "fallback");
 
-  let e1 = String.concat("er", "r!");
+  let e1 = string.concat("er", "r!");
   let res1: Result[String, String] = Err(e1);
-  let r3 = res1 |> get_or_else(|e| String.concat("handled:", e));
+  let r3 = res1 |> get_or_else(|e| string.concat("handled:", e));
   assert(r3 == "handled:err!");
 }
 "#;

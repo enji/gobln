@@ -1977,7 +1977,8 @@ impl<'a> Parser<'a> {
     let mut expr = self.parse_primary()?;
     loop {
       let is_generic_call = self.is_generic_call_start();
-      let has_generic_call = Self::is_dotted_path(&expr) && is_generic_call;
+      let has_generic_call =
+        matches!(expr.kind, ExprKind::Var(_) | ExprKind::FieldAccess { .. }) && is_generic_call;
       if has_generic_call || self.at(&TokenKind::LParen) {
         let mut type_args = Vec::new();
         if has_generic_call {
@@ -1991,7 +1992,7 @@ impl<'a> Parser<'a> {
                 lb.merge(rb),
               )
               .with_expected("at least one type argument")
-              .with_hint("Either omit `[]` to infer type arguments or specify e.g. `Vec.new[i64]()`.");
+              .with_hint("Either omit `[]` to infer type arguments or specify e.g. `vec.new[i64]()`.");
             self.diagnostics.push(diag);
             return Err(());
           }
@@ -2052,7 +2053,7 @@ impl<'a> Parser<'a> {
           )
           .with_expected("`(` after type arguments")
           .with_actual("`[...]` without call arguments")
-          .with_hint("Pass call arguments, e.g. `mod.func[T](args)` (or use `Vec.get(xs, i)` for element access).");
+          .with_hint("Pass call arguments, e.g. `mod.func[T](args)` (or use `vec.get(xs, i)` for element access).");
         self.diagnostics.push(diag);
         return Err(());
       } else if self.eat(&TokenKind::LBracket) {
@@ -2083,6 +2084,102 @@ impl<'a> Parser<'a> {
               kind: ExprKind::FieldAccess {
                 base: Box::new(expr),
                 field,
+              },
+              span,
+            };
+          }
+          TokenKind::UpperIdent(const_name) if Self::is_dotted_path(&expr) => {
+            self.advance();
+            let span = expr.span.merge(cur.span);
+            expr = Expr {
+              kind: ExprKind::FieldAccess {
+                base: Box::new(expr),
+                field: const_name,
+              },
+              span,
+            };
+          }
+          TokenKind::LParen => {
+            let lp = self.advance().span;
+            let path_expr = self.parse_expr()?;
+            if !Self::is_dotted_path(&path_expr) {
+              let diag = self
+                .error(
+                  E0101_UNEXPECTED_TOKEN,
+                  "parenthesized dot-call `expr.(...)` requires a function or module-qualified path",
+                  lp.merge(path_expr.span),
+                )
+                .with_expected("qualified function path like `math.gcd` or `string.parse`")
+                .with_hint("Use `expr.(mod.fn)(args)` for qualified dot-calls.");
+              self.diagnostics.push(diag);
+              return Err(());
+            }
+            self.expect(&TokenKind::RParen)?;
+            let mut type_args = Vec::new();
+            if self.is_generic_call_start() {
+              let lb = self.expect(&TokenKind::LBracket)?.span;
+              if self.at(&TokenKind::RBracket) {
+                let rb = self.advance().span;
+                let diag = self
+                  .error(
+                    E0101_UNEXPECTED_TOKEN,
+                    "explicit type argument list `[]` cannot be empty",
+                    lb.merge(rb),
+                  )
+                  .with_expected("at least one type argument");
+                self.diagnostics.push(diag);
+                return Err(());
+              }
+              while !self.at(&TokenKind::RBracket) && !self.at(&TokenKind::Eof) {
+                type_args.push(self.parse_type_expr()?);
+                if !self.eat(&TokenKind::Comma) {
+                  break;
+                }
+              }
+              self.expect(&TokenKind::RBracket)?;
+            } else if self.at(&TokenKind::LBracket) && self.looks_like_non_call_type_args() {
+              let lb = self.current().span;
+              let diag = self
+                .error(
+                  E0101_UNEXPECTED_TOKEN,
+                  "postfix type arguments `[...]` must be followed by a call `(...)`",
+                  lb,
+                )
+                .with_expected("`(` after type arguments");
+              self.diagnostics.push(diag);
+              return Err(());
+            }
+            if !self.eat(&TokenKind::LParen) {
+              let bad_tok = self.current().clone();
+              let diag = self
+                .error(
+                  E0101_UNEXPECTED_TOKEN,
+                  format!(
+                    "parenthesized dot-call `expr.(mod.fn)` must be followed by `(args)`, found {}",
+                    bad_tok.kind.description()
+                  ),
+                  bad_tok.span,
+                )
+                .with_expected("`(`")
+                .with_actual(bad_tok.kind.description());
+              self.diagnostics.push(diag);
+              return Err(());
+            }
+            let (mut rest_args, mut rest_labels) = self.parse_call_args()?;
+            let end = self.expect(&TokenKind::RParen)?.span;
+            let span = expr.span.merge(end);
+            let mut args = Vec::with_capacity(rest_args.len() + 1);
+            args.push(expr);
+            args.append(&mut rest_args);
+            let mut arg_labels = Vec::with_capacity(rest_labels.len() + 1);
+            arg_labels.push(None);
+            arg_labels.append(&mut rest_labels);
+            expr = Expr {
+              kind: ExprKind::Call {
+                callee: Box::new(path_expr),
+                type_args,
+                args,
+                arg_labels,
               },
               span,
             };

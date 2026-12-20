@@ -14,13 +14,13 @@ Gobln follows **Canonical Form**—one canonical representation per concept. Fol
 | `struct Foo { x: i64 }`, `Foo { x: 1 }`, `(x: 1)` | `type Foo = (x: i64);` constructed via `Foo(1)`, `Foo(x: 1)`, or `let f: Foo = (1,);` |
 | `Vec<i64>`, `Result<T, E>` | `Vec[i64]`, `Result[T, E]` |
 | `Fs::read_to_string`, `Option::Some` | `Fs.read_to_string`, `Some` (or `Option.Some`) |
-| `xs.len()`, `xs.push(x)` | `len(xs)`, `xs |> Vec.push(x)` |
+| `Vec.push(xs, x)`, `Math.gcd(a, b)`, `x.math.gcd(b)` | Lowercase module qualifiers (`vec.push`, `math.gcd`), pipelines (`xs |> push(x)`), or dot-call sugar (`xs.push(x)`, `x.(math.gcd)(b)`) |
 | `let mut x = 0;` | Immutable `let` only (transform via `fold` / `foldb`) |
 | `for`, `while`, `loop`, `return` | `fold`, `foldb`, `each`, `eachb`, `find`, `find_map` |
 | `async` / `await` | Synchronous code only (concurrency lives in the host) |
 | `enumerate()` | `zip_with_index()` — yields `(item, index: usize)` |
 | `sliding(xs, n)` | `windows(xs, n)` |
-| `'9' - '0'` (`char` arithmetic) | `String.bytes()` with `b'0'` (`u8` arithmetic) |
+| `'9' - '0'` (`char` arithmetic) | `string.bytes()` with `b'0'` (`u8` arithmetic) |
 | `let x: u64 = 1i64;` (implicit cast) | Explicit `as` cast only |
 | `__helper` (double underscore prefix) | Reserved for compiler internals; forbidden in user code |
 
@@ -53,13 +53,13 @@ Gobln follows **Canonical Form**—one canonical representation per concept. Fol
 ### 2.3 Pipelines (`|>`) — Flat Statement-Level Alignment
 - Keep short, single-step pipelines without multi-line lambdas inline:
   ```gob
-  let next = xs |> Vec.push(x);
+  let next = xs |> vec.push(x);
   let total = win |> product();
   ```
 - For multi-line pipelines at statement level (including `let` bindings and block return expressions), **do NOT break after `=` and do NOT indent `|>`**. Place every `|>` at the **same column as the enclosing statement**:
   ```gob
   let digits = input
-  |> String.bytes()
+  |> string.bytes()
   |> filter(|b| b'0' <= b && b <= b'9')
   |> map(|b| (b - b'0') as u64)
   |> collect();
@@ -80,7 +80,7 @@ Gobln follows **Canonical Form**—one canonical representation per concept. Fol
   ```gob
   match maybe_input {
     Some(text) -> text
-      |> String.bytes()
+      |> string.bytes()
       |> collect(),
     None -> [],
   }
@@ -141,8 +141,8 @@ A function signature has up to four clauses after `fn <name>`: type parameters `
 
 ## 3. Naming & Visibility Conventions
 
-- **Types, Built-in Traits, Enums, Variants, Effects, Modules:** `PascalCase` (`BigInt`, `Sieve`, `IoError`, `Eq`, `Show`, `Fs`, `Io`).
-- **Functions, Local Variables, Parameters, Tuple Fields:** `snake_case` (`max_adjacent_product`, `sieve_size`).
+- **Types, Built-in Traits, Enums, Variants, Effects:** `PascalCase` (`BigInt`, `Sieve`, `IoError`, `Eq`, `Show`, `Fs`, `Io`, `Console`, `Sys`).
+- **Modules, Functions, Local Variables, Parameters, Tuple Fields:** `snake_case` (`math`, `vec`, `string`, `max_adjacent_product`, `sieve_size`).
 - **Visibility (Convention Only):** Gobln has no `pub` keyword. Prefix file-private helper functions with a single underscore (`_get_prime`, `_set_bit`). Note that `_` suppresses unused warnings for **local variables and parameters only**—it does not suppress dead-code warnings on top-level functions.
 - **Double underscore (`__`):** Strictly forbidden in user code (reserved for compiler/runtime symbols).
 - **Prelude variants:** Always write `Some`, `None`, `Ok`, `Err`, `Continue`, `Stop` unqualified in expressions and `match` patterns. Never write lowercase `none`, `some`, `ok`, `err`, `continue`, or `stop` as bare `match` patterns (compile error).
@@ -152,16 +152,16 @@ A function signature has up to four clauses after `fn <name>`: type parameters `
 ## 4. Canonical Idioms
 
 ### 4.1 Empty `Vec` Initialization
-Default to the empty literal `[]` instead of `Vec.new[T]()`.
+Default to the empty literal `[]` instead of `vec.new[T]()`.
 - Annotate the `let` binding when the element type cannot be inferred:
   ```gob
   let init: Vec[i64] = [];
   ```
 - Omit the annotation when inferred from context (return value, function argument, `fold` accumulator):
   ```gob
-  let collected = xs |> fold([], |acc, x| acc |> Vec.push(x));
+  let collected = xs |> fold([], |acc, x| acc |> vec.push(x));
   ```
-- Use `Vec.new[T]()` only when an inline expression cannot infer `[]` without an awkward temporary `let`.
+- Use `vec.new[T]()` only when an inline expression cannot infer `[]` without an awkward temporary `let`.
 
 ### 4.2 Function Calls vs. Pipelines
 - Use normal function calls for single-argument queries and predicates: `len(xs)`, `is_empty(xs)`.
@@ -202,7 +202,7 @@ fn p9() -> Option[u64] {
   ```gob
   fn load_digits(path: String) -> Vec[u64] with(Fs, Failed[IoError]) {
     Fs.read_to_string(path)?
-    |> String.bytes()
+    |> string.bytes()
     |> filter(|b| b'0' <= b && b <= b'9')
     |> map(|b| (b - b'0') as u64)
     |> collect()
@@ -211,16 +211,16 @@ fn p9() -> Option[u64] {
 - Never apply `?` directly to `Option[T]`. Convert explicitly via `Option.ok_or(opt, err)?`.
 
 ### 4.5 FBIP (Functional But In-Place) & Memory Hygiene
-- When updating a `Vec` in place inside a `fold`, bind any value read from the `Vec` to a local `let` **before** passing the `Vec` to `Vec.set`, so the reference count stays `1` and avoids copy-on-write:
+- When updating a `Vec` in place inside a `fold`, bind any value read from the `Vec` to a local `let` **before** passing the `Vec` to `vec.set`, so the reference count stays `1` and avoids copy-on-write:
   ```gob
   fn _set_bit(bits: Vec[u64], idx: usize) -> Vec[u64] {
     let word_idx = idx / 64;
     let word = bits[word_idx];
     let mask = 1u64 << ((idx % 64) as u64);
-    bits |> Vec.set(word_idx, word | mask)
+    bits |> vec.set(word_idx, word | mask)
   }
   ```
-- When keeping a small `Slice[T]` extracted from a large `Vec[T]` beyond a short scope, detach it with `Slice.to_vec(s)` so the large backing buffer can be freed.
+- When keeping a small `Slice[T]` extracted from a large `Vec[T]` beyond a short scope, detach it with `slice.to_vec(s)` so the large backing buffer can be freed.
 
 ### 4.6 Literals & Multi-Line Strings
 - Integer literals default to `i64`; add suffixes (`0u64`, `13usize`) or binding annotations for unsigned values.

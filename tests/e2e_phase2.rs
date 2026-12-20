@@ -140,11 +140,11 @@ fn e2e_inline_array_zero_heap_allocations_and_conversions() {
     use std.testing.assert;
 
     fn dot4(a: Array[i64, 4], b: Array[i64, 4]) -> i64 {
-      let a2 = Array.set(a, 1, 10);
-      let s = Array.get(a2, 0) * Array.get(b, 0)
-        + Array.get(a2, 1) * Array.get(b, 1)
-        + Array.get(a2, 2) * Array.get(b, 2)
-        + Array.get(a2, 3) * Array.get(b, 3);
+      let a2 = array.set(a, 1, 10);
+      let s = array.get(a2, 0) * array.get(b, 0)
+        + array.get(a2, 1) * array.get(b, 1)
+        + array.get(a2, 2) * array.get(b, 2)
+        + array.get(a2, 3) * array.get(b, 3);
       s + (len(a2) as i64)
     }
 
@@ -154,7 +154,7 @@ fn e2e_inline_array_zero_heap_allocations_and_conversions() {
       let idx: usize = 2;
       // dot4: 1*2 + 10*3 + 3*4 + 4*5 + 4 = 2 + 30 + 12 + 20 + 4 = 68
       // dynamic get a[idx] = 3 -> total 71
-      assert(dot4(a, b) + Array.get(a, idx) == 71);
+      assert(dot4(a, b) + array.get(a, idx) == 71);
     }
   "#;
   let zero_stats = compile_and_run_with_telemetry(zero_heap_src);
@@ -165,18 +165,18 @@ fn e2e_inline_array_zero_heap_allocations_and_conversions() {
   );
   assert_eq!(zero_stats.live_allocs, 0);
 
-  // Bidirectional Vec.from_array and checked Array.from_vec[N] -> Option[Array[T, N]]
+  // Bidirectional vec.from_array and checked array.from_vec[N] -> Option[Array[T, N]]
   let conv_src = r#"
     use std.testing.assert;
 
     fn main() {
       let arr = [5, 10, 15];
-      let v = Vec.from_array(arr);
-      let ok = match Array.from_vec[3](v) {
-        Option.Some(a) -> Array.get(a, 0) + Array.get(a, 1) + Array.get(a, 2),
+      let v = vec.from_array(arr);
+      let ok = match array.from_vec[3](v) {
+        Option.Some(a) -> array.get(a, 0) + array.get(a, 1) + array.get(a, 2),
         Option.None -> 0,
       };
-      let mismatch = match Array.from_vec[4](v) {
+      let mismatch = match array.from_vec[4](v) {
         Option.Some(_) -> 99,
         Option.None -> 7,
       };
@@ -190,26 +190,26 @@ fn e2e_inline_array_zero_heap_allocations_and_conversions() {
 
 #[test]
 fn e2e_fbip_vec_in_place_reuse_vs_cow_and_deterministic_free() {
-  // 1. Unique pipeline: [1, 2, 3] |> Vec.push(4) |> Vec.push(5) |> Vec.set(0, 10)
+  // 1. Unique pipeline: [1, 2, 3] |> vec.push(4) |> vec.push(5) |> vec.set(0, 10)
   // Must execute in-place with NO RcInc and free deterministically (live_allocs == 0)!
   let unique_src = r#"
     use std.testing.assert;
 
     fn main() {
       let v: Vec[i64] = [1, 2, 3]
-        |> Vec.push(4)
-        |> Vec.push(5)
-        |> Vec.set(0, 10);
-      let (v2, popped) = Vec.pop(v);
+        |> vec.push(4)
+        |> vec.push(5)
+        |> vec.set(0, 10);
+      let (v2, popped) = vec.pop(v);
       let p = match popped {
         Some(x) -> x,
         None -> 0,
       };
-      let head = match Vec.get(v2, 0) {
+      let head = match vec.get(v2, 0) {
         Some(x) -> x,
         None -> 0,
       };
-      let oob = match Vec.get(v2, 99) {
+      let oob = match vec.get(v2, 99) {
         Some(_) -> 100,
         None -> 1,
       };
@@ -230,13 +230,13 @@ fn e2e_fbip_vec_in_place_reuse_vs_cow_and_deterministic_free() {
 
     fn main() {
       let v1: Vec[i64] = [10, 20, 30];
-      let v2 = Vec.push(v1, 40);
-      let v3 = Vec.set(v2, 0, 99);
-      let a = match Vec.get(v1, 0) {
+      let v2 = vec.push(v1, 40);
+      let v3 = vec.set(v2, 0, 99);
+      let a = match vec.get(v1, 0) {
         Some(x) -> x,
         None -> 0,
       };
-      let b = match Vec.get(v3, 0) {
+      let b = match vec.get(v3, 0) {
         Some(x) -> x,
         None -> 0,
       };
@@ -248,18 +248,18 @@ fn e2e_fbip_vec_in_place_reuse_vs_cow_and_deterministic_free() {
   assert_eq!(cow_stats.exit_code, 0);
   assert_eq!(cow_stats.live_allocs, 0);
 
-  // 3. Direct proof of FBIP in-place reuse: 5 consecutive `Vec.set` updates on a unique `Vec`
+  // 3. Direct proof of FBIP in-place reuse: 5 consecutive `vec.set` updates on a unique `Vec`
   //    MUST perform ONLY the initial 2 allocations (header + data buffer) with ZERO CoW copies!
   let inplace_set_src = r#"
     use std.testing.assert;
 
     fn main() {
       let v: Vec[i64] = [1, 2, 3, 4]
-        |> Vec.set(0, 10)
-        |> Vec.set(1, 20)
-        |> Vec.set(2, 30)
-        |> Vec.set(3, 40)
-        |> Vec.set(0, 11);
+        |> vec.set(0, 10)
+        |> vec.set(1, 20)
+        |> vec.set(2, 30)
+        |> vec.set(3, 40)
+        |> vec.set(0, 11);
       assert(fold(v, 0, |acc, x| acc + x) == 101);
     }
   "#;
@@ -267,7 +267,7 @@ fn e2e_fbip_vec_in_place_reuse_vs_cow_and_deterministic_free() {
   assert_eq!(ip_stats.exit_code, 0);
   assert_eq!(
     ip_stats.alloc_count, 2,
-    "5 unique Vec.set mutations must reuse the exact same header + data buffer (only 2 total allocs)"
+    "5 unique vec.set mutations must reuse the exact same header + data buffer (only 2 total allocs)"
   );
   assert_eq!(ip_stats.live_allocs, 0);
 }
@@ -280,47 +280,47 @@ fn e2e_deterministic_fixed_seed_map_set_and_string_keys() {
 
     fn main() {
       // Deterministic insertion-order Map[String, i64] with overwrite preserving order & FBIP CoW
-      let m1: Map[String, i64] = Map.new()
-        |> Map.insert("beta", 20)
-        |> Map.insert("alpha", 10)
-        |> Map.insert("gamma", 30)
-        |> Map.insert("alpha", 15);
+      let m1: Map[String, i64] = map.new()
+        |> map.insert("beta", 20)
+        |> map.insert("alpha", 10)
+        |> map.insert("gamma", 30)
+        |> map.insert("alpha", 15);
       // Shared alias CoW test: removing "beta" from m2 must NOT affect m1!
-      let m2 = Map.remove(m1, "beta");
+      let m2 = map.remove(m1, "beta");
 
-      let m1_beta = match Map.get(m1, "beta") {
+      let m1_beta = match map.get(m1, "beta") {
         Option.Some(v) -> v,
         Option.None -> 0,
       };
-      let m2_beta = match Map.get(m2, "beta") {
+      let m2_beta = match map.get(m2, "beta") {
         Option.Some(v) -> v,
         Option.None -> 1,
       };
 
       // Verify deterministic insertion order of values in m1: [20, 15, 30]
-      let vals = Map.values(m1);
-      let v0 = match Vec.get(vals, 0) { Option.Some(x) -> x, Option.None -> 0 };
-      let v1 = match Vec.get(vals, 1) { Option.Some(x) -> x, Option.None -> 0 };
-      let v2 = match Vec.get(vals, 2) { Option.Some(x) -> x, Option.None -> 0 };
+      let vals = map.values(m1);
+      let v0 = match vec.get(vals, 0) { Option.Some(x) -> x, Option.None -> 0 };
+      let v1 = match vec.get(vals, 1) { Option.Some(x) -> x, Option.None -> 0 };
+      let v2 = match vec.get(vals, 2) { Option.Some(x) -> x, Option.None -> 0 };
       // Weighted order check: v0*1 + v1*2 + v2*3 = 20 + 30 + 90 = 140
       let order_sig = v0 + v1 * 2 + v2 * 3;
 
       // String concat + equality
-      let joined = String.concat("gob", "ln");
+      let joined = string.concat("gob", "ln");
       let str_ok = if joined == "gobln" { len(joined) as i64 } else { 0 };
 
       // Deterministic insertion-order Set[i64]
-      let s: Set[i64] = Set.new()
-        |> Set.insert(7)
-        |> Set.insert(3)
-        |> Set.insert(7)
-        |> Set.insert(9)
-        |> Set.remove(3);
-      let s_vec = Set.to_vec(s);
-      let s0 = match Vec.get(s_vec, 0) { Some(x) -> x, None -> 0 };
-      let s1 = match Vec.get(s_vec, 1) { Some(x) -> x, None -> 0 };
-      let has9 = if Set.contains(s, 9) { 1 } else { 0 };
-      let has3 = if Set.contains(s, 3) { 100 } else { 0 };
+      let s: Set[i64] = set.new()
+        |> set.insert(7)
+        |> set.insert(3)
+        |> set.insert(7)
+        |> set.insert(9)
+        |> set.remove(3);
+      let s_vec = set.to_vec(s);
+      let s0 = match vec.get(s_vec, 0) { Some(x) -> x, None -> 0 };
+      let s1 = match vec.get(s_vec, 1) { Some(x) -> x, None -> 0 };
+      let has9 = if set.contains(s, 9) { 1 } else { 0 };
+      let has3 = if set.contains(s, 3) { 100 } else { 0 };
 
       // m1_beta(20) + m2_beta(1) + order_sig(140) + str_ok(5) + s0(7) + s1(9) + has9(1) + has3(0) + len(s)(2)
       // = 20 + 1 + 140 + 5 + 7 + 9 + 1 + 0 + 2 = 185
@@ -361,7 +361,7 @@ fn e2e_deque_sorted_map_and_min_heap() {
       let sm_min = match SortedMap.min_key(sm) { Option.Some(k) -> k, Option.None -> 0 };
       let sm_10 = match SortedMap.get(sm, 10) { Option.Some(v) -> v, Option.None -> 0 };
       let sm_keys = SortedMap.keys(sm);
-      let k1 = match Vec.get(sm_keys, 1) { Option.Some(k) -> k, Option.None -> 0 };
+      let k1 = match vec.get(sm_keys, 1) { Option.Some(k) -> k, Option.None -> 0 };
       // sm_min(10) + sm_10(11) + k1(20) = 41
 
       // Binary min-heap Heap[i64]
@@ -431,7 +431,7 @@ fn e2e_arena_cyclic_graph_grid_nonempty_and_bitset() {
         },
         None -> 0,
       };
-      let empty_v: Vec[i64] = Vec.new();
+      let empty_v: Vec[i64] = vec.new();
       let ne_none = match NonEmpty.from_vec(empty_v) {
         Some(_) -> 100,
         None -> 2,
@@ -545,9 +545,9 @@ fn e2e_bounded_traversals_guard_converge_and_zero_alloc_loop_fusion() {
       };
 
       // Traverse Map[i64, i64] and SortedMap[i64, i64] directly in fold
-      let m: Map[i64, i64] = Map.new()
-        |> Map.insert(1, 10)
-        |> Map.insert(2, 20);
+      let m: Map[i64, i64] = map.new()
+        |> map.insert(1, 10)
+        |> map.insert(2, 20);
       let m_sum = fold(m, 0, |acc, kv| acc + kv.0 + kv.1);
       // 1+10+2+20 = 33
 
@@ -568,7 +568,7 @@ fn e2e_bounded_traversals_guard_converge_and_zero_alloc_loop_fusion() {
 #[test]
 fn e2e_phase2_json_diagnostics() {
   // 1. Static Array[T, N] out-of-bounds error
-  let oob_src = "fn f() -> i64 { let a = [1, 2, 3]; Array.get(a, 5) }";
+  let oob_src = "fn f() -> i64 { let a = [1, 2, 3]; array.get(a, 5) }";
   let ast = parse_source("oob.gob", oob_src).unwrap();
   let diags = check_program("oob.gob", oob_src, &ast).unwrap_err();
   assert_eq!(diags[0].error_code, E0208_INVALID_OPERATION);

@@ -464,7 +464,7 @@ fn main() with(Console) {
   assert_eq(len(short_wins), 0usize);
 
   // 3. Slice[T] inputs to both `windows` and `chunks` (type-directed static dispatch)
-  let sl: Slice[i64] = Vec.slice(xs, 1usize, 5usize); // [2, 3, 4, 5]
+  let sl: Slice[i64] = vec.slice(xs, 1usize, 5usize); // [2, 3, 4, 5]
   let sl_chunk_sums = sl |> chunks(3usize) |> map(|c| c |> sum());
   assert_eq(sl_chunk_sums, [9, 5]);
   let sl_win_sums = sl |> windows(2usize) |> map(|w| w[0] + w[1]);
@@ -479,7 +479,7 @@ fn main() with(Console) {
   assert_eq(rev_lens, [1usize, 2usize, 2usize]);
 
   // 6. CoW safety when mutating original Vec while `chunks` slices are live
-  let xs_pushed = Vec.push(xs, 99);
+  let xs_pushed = vec.push(xs, 99);
   assert_eq(len(xs_pushed), 6usize);
   assert_eq(xs_pushed[5], 99);
   // Live slices in `cs` still see the immutable pre-mutation elements.
@@ -527,8 +527,8 @@ extern "C" {
 
 fn make_pair_vec(n: i64) -> Vec[i64] {
   let v0: Vec[i64] = [];
-  let v1 = Vec.push(v0, n);
-  Vec.push(v1, n * 10)
+  let v1 = vec.push(v0, n);
+  vec.push(v1, n * 10)
 }
 
 fn work() -> i64 {
@@ -566,7 +566,7 @@ fn work() -> i64 {
   let win_sum = nums |> windows(2usize) |> map(|w| w[0] + w[1]) |> sum();
   let chunk_sum = nums |> chunks(2usize) |> map(|c| c |> sum()) |> sum();
   let c0 = nums |> chunks(2usize) |> nth(0usize);
-  let nums2 = Vec.push(nums, 99);
+  let nums2 = vec.push(nums, 99);
   let c0_val = match c0 {
     Option.Some(s) -> s[0],
     Option.None -> 0,

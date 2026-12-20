@@ -151,7 +151,7 @@ fn main() {
     |> map(|x| x * 3)
     |> take(50)
     |> collect();
-  assert(Vec.len(v) == 50 && sum(v) == 5175);
+  assert(vec.len(v) == 50 && sum(v) == 5175);
 }
 "#;
   let st2 = run_wasm_telemetry(src_collect);
@@ -177,7 +177,7 @@ use std.testing.assert;
 
 fn main() {
   let scanned = 1..=50 |> scan(0, |s, x| s + x);
-  assert(Vec.len(scanned) == 50 && sum(scanned) == 22100);
+  assert(vec.len(scanned) == 50 && sum(scanned) == 22100);
 }
 "#;
   let st_scan = run_wasm_telemetry(src_scan);
@@ -373,7 +373,7 @@ test "edge cases: empty range, take(0), drop exceeding len, f64 sum, Array sourc
   // Empty range
   assert((5..5 |> map(double) |> sum()) == 0);
   assert((5..5 |> filter(is_even) |> count()) == 0);
-  assert((5..5 |> collect() |> Vec.len()) == 0);
+  assert((5..5 |> collect() |> vec.len()) == 0);
   assert(!(5..5 |> any(|x| x == 5)));
   assert(5..5 |> all(|x| x == 5));
   assert((5..5 |> find(|x| x == 5)) == None);
@@ -381,13 +381,13 @@ test "edge cases: empty range, take(0), drop exceeding len, f64 sum, Array sourc
   // take(0)
   let t0_fused = 0..50 |> map(double) |> take(0) |> collect();
   let t0_standalone = take(map(collect(0..50), double), 0);
-  assert(t0_fused == t0_standalone && Vec.len(t0_fused) == 0);
+  assert(t0_fused == t0_standalone && vec.len(t0_fused) == 0);
   assert((0..50 |> filter(is_even) |> take(0) |> sum()) == 0);
 
   // drop exceeding length
   let d_fused = 0..5 |> drop(100) |> map(double) |> collect();
   let d_standalone = map(drop(collect(0..5), 100), double);
-  assert(d_fused == d_standalone && Vec.len(d_fused) == 0);
+  assert(d_fused == d_standalone && vec.len(d_fused) == 0);
   assert((0..5 |> drop(100) |> count()) == 0);
 
   // drop_while dropping everything & take_while taking nothing
@@ -772,8 +772,8 @@ test "scan and scanb: standalone vs fused equivalence, empty, Step.Stop includes
 
   // scan on empty collection -> []
   let empty: Vec[i64] = [];
-  assert(Vec.len(scan(empty, 10, |s, x| s + x)) == 0);
-  assert(Vec.len(5..5 |> scan(10, |s, x| s + x)) == 0);
+  assert(vec.len(scan(empty, 10, |s, x| s + x)) == 0);
+  assert(vec.len(5..5 |> scan(10, |s, x| s + x)) == 0);
 
   // scanb: Stop(last_state) MUST append `last_state` and break immediately!
   let scanb_standalone = scanb(base, 0, |s, x| {
@@ -798,8 +798,8 @@ test "scan and scanb: standalone vs fused equivalence, empty, Step.Stop includes
   assert(scanb_full == expected_scan);
 
   // scanb on empty collection -> []
-  assert(Vec.len(scanb(empty, 0, |s, x| Step.Stop(s + x))) == 0);
-  assert(Vec.len(5..5 |> scanb(0, |s, x| Step.Stop(s + x))) == 0);
+  assert(vec.len(scanb(empty, 0, |s, x| Step.Stop(s + x))) == 0);
+  assert(vec.len(5..5 |> scanb(0, |s, x| Step.Stop(s + x))) == 0);
 
   // scanb with upstream filter + map on `0..`
   let scanb_pipe = 1..
@@ -1066,10 +1066,10 @@ fn main() with(Console) {
 
   // Inline Array, empty Vec, unique & shared Vec, post-filter rev, bounded RangeFrom, double rev
   let arr_r = [1, 2, 3, 4] |> rev() |> fold(0, |a, x| a * 10 + x);
-  let empty_v: Vec[i64] = Vec.new();
+  let empty_v: Vec[i64] = vec.new();
   let ev_cnt = empty_v |> rev() |> count();
-  let empty_v2: Vec[i64] = Vec.new();
-  let ev_standalone = Vec.len(rev(empty_v2));
+  let empty_v2: Vec[i64] = vec.new();
+  let ev_standalone = vec.len(rev(empty_v2));
 
   let base: Vec[i64] = [1, 2, 3, 4];
   let base_rev = rev(base);
@@ -1337,7 +1337,7 @@ test "Project Euler 4 and 5 without Diverge" {
 
 #[test]
 fn e2e_bidirectional_empty_array_and_explicit_type_args_wasi_and_native() {
-  // 1. Wasm telemetry check: `foldb((2, []), ...)` and `Vec.new[T]()` with ZERO leaks!
+  // 1. Wasm telemetry check: `foldb((2, []), ...)` and `vec.new[T]()` with ZERO leaks!
   let tel_src = r#"
 use std.testing.assert;
 
@@ -1354,8 +1354,8 @@ fn main() {
         }
       });
       if is_p {
-        let next = Vec.push(primes, p);
-        if Vec.len(next) == 10 {
+        let next = vec.push(primes, p);
+        if vec.len(next) == 10 {
           Step.Stop((p, next))
         } else {
           Step.Continue((p, next))
@@ -1364,20 +1364,20 @@ fn main() {
         Step.Continue((last, primes))
       }
     });
-  let v = Vec.new[i64]() |> Vec.push(10) |> Vec.push(20);
+  let v = vec.new[i64]() |> vec.push(10) |> vec.push(20);
   // 10th prime is 29, len(primes)=10, sum(v)=30
-  assert(last == 29 && Vec.len(primes) == 10 && sum(v) == 30);
+  assert(last == 29 && vec.len(primes) == 10 && sum(v) == 30);
 }
 "#;
   let stats = run_wasm_telemetry(tel_src);
   assert_eq!(stats.exit_code, 0);
   assert_eq!(
     stats.live_allocs, 0,
-    "empty `[]` / `Vec.new[T]()` must free deterministically"
+    "empty `[]` / `vec.new[T]()` must free deterministically"
   );
 
   // 2. Full WASI + Native CLI test: prime finder (`foldb((2, []), ...)` with zero annotation on `[]`),
-  //    `fold`/`scan`/`scanb` with `[]`, `Vec.new[T]()`, `Deque.new[T]()`, `Deque.new()`, and `func[T](args)`.
+  //    `fold`/`scan`/`scanb` with `[]`, `vec.new[T]()`, `Deque.new[T]()`, `Deque.new()`, and `func[T](args)`.
   let dir = fresh_temp_dir("bidir_empty_targs");
   let src = r#"
 use std.collections.Deque;
@@ -1403,7 +1403,7 @@ fn nth_prime(target: usize) -> i64 {
   let (last, _) = 2..
     |> foldb((2, []), |(last, primes), p| {
       if is_prime(p, primes) {
-        let next = Vec.push(primes, p);
+        let next = vec.push(primes, p);
         if len(next) == target {
           Stop((p, next))
         } else {
@@ -1421,15 +1421,15 @@ fn main() with(Console) {
   let p100 = nth_prime(100); // 541
 
   // `fold` / `scan` / `scanb` inferring `[]` from closure push without annotation
-  let evens = 1..=6 |> filter(|x| x % 2 == 0) |> fold([], |acc, x| Vec.push(acc, x));
-  let prefixes = 1..=3 |> scan([], |acc, x| Vec.push(acc, x));
+  let evens = 1..=6 |> filter(|x| x % 2 == 0) |> fold([], |acc, x| vec.push(acc, x));
+  let prefixes = 1..=3 |> scan([], |acc, x| vec.push(acc, x));
   let prefix_stop = 1..=5 |> scanb([], |acc, x| {
-    let next = Vec.push(acc, x);
+    let next = vec.push(acc, x);
     if x == 2 { Stop(next) } else { Continue(next) }
   });
 
-  // Explicit type args `Vec.new[T]()`, `Deque.new[T]()`, `id[T](x)` + inferred `Deque.new()`
-  let v_exp = Vec.new[i64]() |> Vec.push(1) |> Vec.push(2) |> Vec.push(3);
+  // Explicit type args `vec.new[T]()`, `Deque.new[T]()`, `id[T](x)` + inferred `Deque.new()`
+  let v_exp = vec.new[i64]() |> vec.push(1) |> vec.push(2) |> vec.push(3);
   let d_exp = Deque.new[u64]() |> Deque.push_back(10u64) |> Deque.push_front(5u64);
   let d_inf = Deque.new() |> Deque.push_back(42);
   let (_, d_pop) = Deque.pop_front(d_inf);
@@ -1448,7 +1448,7 @@ fn main() with(Console) {
 test "bidirectional empty array and explicit type args" {
   assert(nth_prime(10) == 29);
   assert(nth_prime(100) == 541);
-  let empty_i64 = Vec.new[i64]();
+  let empty_i64 = vec.new[i64]();
   assert(is_empty(empty_i64));
 }
 "#;
@@ -1619,11 +1619,11 @@ fn main() with(Console) {
   let v: Vec[i64] = [10, 20, 30];
   let arr = [1, 2, 3, 4];
   let dq = Deque.new[i64]() |> Deque.push_back(1) |> Deque.push_front(2);
-  let m = Map.new[String, i64]() |> Map.insert("a", 1) |> Map.insert("b", 2);
-  let st = Set.new[i64]() |> Set.insert(9);
+  let m = map.new[String, i64]() |> map.insert("a", 1) |> map.insert("b", 2);
+  let st = set.new[i64]() |> set.insert(9);
   let g = Grid.new[i64](2, 3, 0);
   let s = "hello";
-  let empty_v = Vec.new[i64]();
+  let empty_v = vec.new[i64]();
   let cb1: CustomBuf = (5, 1);
   let cb2: CustomBuf = (0, 2);
 
@@ -1738,7 +1738,7 @@ fn bfs_distances(adj: Vec[Vec[usize]], start: usize) -> Vec[Option[usize]] {
                 let v = neighbors[idx];
                 match d_acc[v] {
                   Some(_) -> (d_acc, q_acc),
-                  None -> (Vec.set(d_acc, v, Some(du + 1)), Deque.push_back(q_acc, v)),
+                  None -> (vec.set(d_acc, v, Some(du + 1)), Deque.push_back(q_acc, v)),
                 }
               });
             Continue((dist2, q2))
@@ -1765,7 +1765,7 @@ fn nth_prime(target: usize) -> usize {
   let (last, _) = 2usize..
     |> foldb((2usize, []), |(last, primes), p| {
       if is_prime(p, primes) {
-        let next = Vec.push(primes, p);
+        let next = vec.push(primes, p);
         if len(next) == target {
           Stop((p, next))
         } else {
@@ -1789,7 +1789,7 @@ fn main() with(Console) {
     [0, 3],
     [1, 2, 4],
     [3],
-    Vec.new[usize](),
+    vec.new[usize](),
   ];
   let dist = bfs_distances(adj, 0);
   assert(len(dist) == 6);
@@ -1841,8 +1841,8 @@ fn make_item(x: i64) -> Result[String, String] {
   if x == 3 {
     Err("stop-at-3")
   } else {
-    let s = String.with_capacity(16) |> String.append("item-");
-    Ok(String.append(s, Show.show(x)))
+    let s = string.with_capacity(16) |> string.append("item-");
+    Ok(string.append(s, Show.show(x)))
   }
 }
 
@@ -1851,10 +1851,10 @@ fn collect_until_err() -> Vec[String] with(Failed[String]) {
 }
 
 fn fold_until_err() -> String with(Failed[String]) {
-  let init = String.with_capacity(32);
+  let init = string.with_capacity(32);
   (1..=5)
     |> map(|x| make_item(x)?)
-    |> fold(init, |acc, s| String.append(acc, s))
+    |> fold(init, |acc, s| string.append(acc, s))
 }
 
 fn main() {

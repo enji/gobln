@@ -2,7 +2,7 @@
 
 use std.async.Async;
 use std.error.{Error, ErrorKind, and_then, get_or, get_or_else};
-use std.io.{Clock, Console, DirEntry, Fs, Io, IoError, file_name, path};
+use std.io.{Clock, Console, DirEntry, Fs, Io, IoError, eprint, eprintln, file_name, path, print, println};
 use std.iter.{
   Ordering,
   all,

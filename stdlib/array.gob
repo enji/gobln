@@ -1,10 +1,10 @@
 //! Fixed-size inline stack arrays (`Array[T, N]`, supported by prelude `len` / `is_empty`).
 
 // Intrinsic operations:
-//   len(arr) / Array.len(arr)     -> usize (compile-time constant N)
-//   Array.get(arr, idx: usize)    -> T     (static bounds check elision for const idx)
-//   Array.set(arr, idx: usize, v) -> Array[T, N]
-//   Array.from_vec[N](vec)        -> Option[Array[T, N]]
+//   len(arr) / array.len(arr)     -> usize (compile-time constant N)
+//   array.get(arr, idx: usize)    -> T     (static bounds check elision for const idx)
+//   array.set(arr, idx: usize, v) -> Array[T, N]
+//   array.from_vec[N](vec)        -> Option[Array[T, N]]
 
 /// Returns `true` when an array length `n` is zero.
 fn array_is_empty_len(n: usize) -> bool {

@@ -76,7 +76,7 @@ use std.testing.{assert, assert_eq};
 use std.float.Float;
 
 fn parse_with_default[T: Parse](s: String, fallback: T) -> T {
-  match String.parse[T](s) {
+  match string.parse[T](s) {
     Ok(v) -> v,
     Err(_) -> fallback,
   }
@@ -91,9 +91,9 @@ fn parse_hex_with_default[T: ParseRadix](s: String, fallback: T) -> T {
 
 fn main() with(Console) {
   // 1. Expected-type inference & turbofish & ADL
-  let inferred: Result[i64, ParseError] = String.parse("42");
+  let inferred: Result[i64, ParseError] = string.parse("42");
   assert_eq(inferred, Ok(42));
-  assert_eq(String.parse[i64]("+99"), Ok(99));
+  assert_eq(string.parse[i64]("+99"), Ok(99));
   assert_eq("-9223372036854775808" |> parse[i64](), Ok(-9223372036854775807 - 1));
   assert_eq("9223372036854775807" |> parse[i64](), Ok(9223372036854775807));
   assert_eq("9223372036854775808" |> parse[i64](), Err(ParseError.Overflow));
@@ -245,9 +245,9 @@ use std.testing.{assert, assert_eq};
 
 fn main() with(Console) {
   // 1. with_capacity, append, push_char (rc == 1 in-place + rc > 1 CoW + static literal CoW)
-  let e0 = String.with_capacity(0usize);
+  let e0 = string.with_capacity(0usize);
   assert_eq(len(e0), 0usize);
-  let built = String.with_capacity(32usize)
+  let built = string.with_capacity(32usize)
     |> append("hi")
     |> push_char(' ')
     |> push_char('é')
@@ -256,7 +256,7 @@ fn main() with(Console) {
   assert_eq(built, "hi é日🦀");
 
   // CoW isolation when rc > 1
-  let shared = String.with_capacity(16usize) |> append("base");
+  let shared = string.with_capacity(16usize) |> append("base");
   let branch_a = shared |> append("-a");
   let branch_b = shared |> push_char('!');
   assert_eq(shared, "base");
@@ -271,9 +271,9 @@ fn main() with(Console) {
   let sample = "Aé日🦀";
   let bs = sample |> bytes();
   assert_eq(len(bs), 10usize);
-  assert_eq(String.from_bytes(bs), Ok("Aé日🦀"));
+  assert_eq(string.from_bytes(bs), Ok("Aé日🦀"));
   let empty_bs: Vec[u8] = [];
-  assert_eq(String.from_bytes(empty_bs), Ok(""));
+  assert_eq(string.from_bytes(empty_bs), Ok(""));
 
   // Invalid UTF-8 sequences -> Err(ParseError.InvalidUtf8)
   let bad_cont: Vec[u8] = [0x80u8];
@@ -283,17 +283,17 @@ fn main() with(Console) {
   let bad_overlong4: Vec[u8] = [0xF0u8, 0x80u8, 0x80u8, 0xAFu8];
   let bad_high: Vec[u8] = [0xF4u8, 0x90u8, 0x80u8, 0x80u8];
   let bad_trunc: Vec[u8] = [0xE2u8, 0x82u8];
-  assert_eq(String.from_bytes(bad_cont), Err(ParseError.InvalidUtf8));
-  assert_eq(String.from_bytes(bad_overlong2), Err(ParseError.InvalidUtf8));
-  assert_eq(String.from_bytes(bad_overlong3), Err(ParseError.InvalidUtf8));
-  assert_eq(String.from_bytes(bad_surrogate), Err(ParseError.InvalidUtf8));
-  assert_eq(String.from_bytes(bad_overlong4), Err(ParseError.InvalidUtf8));
-  assert_eq(String.from_bytes(bad_high), Err(ParseError.InvalidUtf8));
-  assert_eq(String.from_bytes(bad_trunc), Err(ParseError.InvalidUtf8));
+  assert_eq(string.from_bytes(bad_cont), Err(ParseError.InvalidUtf8));
+  assert_eq(string.from_bytes(bad_overlong2), Err(ParseError.InvalidUtf8));
+  assert_eq(string.from_bytes(bad_overlong3), Err(ParseError.InvalidUtf8));
+  assert_eq(string.from_bytes(bad_surrogate), Err(ParseError.InvalidUtf8));
+  assert_eq(string.from_bytes(bad_overlong4), Err(ParseError.InvalidUtf8));
+  assert_eq(string.from_bytes(bad_high), Err(ParseError.InvalidUtf8));
+  assert_eq(string.from_bytes(bad_trunc), Err(ParseError.InvalidUtf8));
 
   let cs = sample |> chars();
   assert_eq(len(cs), 4usize);
-  assert_eq(String.from_chars(cs), "Aé日🦀");
+  assert_eq(string.from_chars(cs), "Aé日🦀");
 
   // 3. lines
   let empty_lines: Vec[String] = [];
@@ -392,11 +392,11 @@ fn typeck_enforces_parse_traits_and_no_stdlib_pub_or_dunder() {
 
   // 2. Reject invalid `Parse` / `ParseRadix` target types and unconstrained inference with E0202.
   for bad in [
-    "fn main() { let _ = String.parse[Vec[i64]](\"1\"); }",
-    "fn main() { let _ = String.parse(\"1\"); }",
+    "fn main() { let _ = string.parse[Vec[i64]](\"1\"); }",
+    "fn main() { let _ = string.parse(\"1\"); }",
     "fn main() { let _ = \"1\" |> parse(); }",
-    "fn main() { let _ = String.parse_radix[f64](\"1.5\", 10u32); }",
-    "fn main() { let _ = String.parse_radix[bool](\"true\", 10u32); }",
+    "fn main() { let _ = string.parse_radix[f64](\"1.5\", 10u32); }",
+    "fn main() { let _ = string.parse_radix[bool](\"true\", 10u32); }",
     "fn main() { let _ = \"ff\" |> parse_radix(16u32); }",
   ] {
     let ast = parse_source("bad_parse.gob", bad).expect("parse");
@@ -410,7 +410,7 @@ fn typeck_enforces_parse_traits_and_no_stdlib_pub_or_dunder() {
   // 3. Reject generic `[T: Parse]` call with non-Parse type via E0303_UNSATISFIED_TRAIT_BOUND.
   let bad_gen = r#"
 fn parse_or[T: Parse](s: String, def: T) -> T {
-  match String.parse[T](s) {
+  match string.parse[T](s) {
     Ok(v) -> v,
     Err(_) -> def,
   }
@@ -442,7 +442,7 @@ extern "C" {
 }
 
 fn exercise_strings() -> i64 {
-  let s = String.with_capacity(16usize)
+  let s = string.with_capacity(16usize)
     |> append("alpha")
     |> push_char(':')
     |> append("β")
@@ -454,17 +454,17 @@ fn exercise_strings() -> i64 {
   assert_eq(s2, "alpha:β🦀2");
 
   let bs = s1 |> bytes();
-  let rt = match String.from_bytes(bs) {
+  let rt = match string.from_bytes(bs) {
     Ok(v) -> v,
     Err(_) -> "",
   };
   assert_eq(rt, "alpha:β🦀-1");
 
   let bad: Vec[u8] = [0xEDu8, 0xA0u8, 0x80u8];
-  assert_eq(String.from_bytes(bad), Err(ParseError.InvalidUtf8));
+  assert_eq(string.from_bytes(bad), Err(ParseError.InvalidUtf8));
 
   let cs = rt |> chars();
-  let rt2 = String.from_chars(cs);
+  let rt2 = string.from_chars(cs);
   assert_eq(rt2, "alpha:β🦀-1");
 
   let ls = "x\r\ny\nz\n" |> lines();
@@ -503,7 +503,7 @@ fn exercise_strings() -> i64 {
 }
 
 fn exercise_zero_cap() -> usize {
-  let z = String.with_capacity(0usize);
+  let z = string.with_capacity(0usize);
   len(z)
 }
 

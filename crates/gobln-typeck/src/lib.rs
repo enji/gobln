@@ -93,9 +93,9 @@ mod tests {
 
       fn demo() -> i64 {
         let a = [10, 20, 30];
-        let v: Vec[i64] = Vec.from_array(a);
-        let m: Map[i64, i64] = Map.new() |> Map.insert(1, 100);
-        let s: Set[i64] = Set.new() |> Set.insert(1);
+        let v: Vec[i64] = vec.from_array(a);
+        let m: Map[i64, i64] = map.new() |> map.insert(1, 100);
+        let s: Set[i64] = set.new() |> set.insert(1);
         let sum = (0..10)
           |> collect(|x| { guard x % 2 == 0; x * 2 })
           |> take_while(|y| y < 12)
@@ -105,8 +105,8 @@ mod tests {
         let conv = converge(1, 10, |st| {
           if st >= 8 { Stop(st) } else { Continue(st * 2) }
         });
-        if ok && Set.contains(s, 1) {
-          sum + Array.get(a, 2) + (len(m) as i64)
+        if ok && set.contains(s, 1) {
+          sum + array.get(a, 2) + (len(m) as i64)
         } else {
           0
         }
@@ -508,7 +508,7 @@ mod tests {
       use std.collections.{Deque, Map};
 
       fn id[T](x: T) -> T { x }
-      fn push_one[T](xs: Vec[T], x: T) -> Vec[T] { Vec.push(xs, x) }
+      fn push_one[T](xs: Vec[T], x: T) -> Vec[T] { vec.push(xs, x) }
 
       fn demo() -> i64 {
         // 1. Cross-arg unification in `foldb` (no annotation on `[]`!)
@@ -516,30 +516,30 @@ mod tests {
           if p > 10 {
             Stop((last, primes))
           } else {
-            Continue((p, Vec.push(primes, p)))
+            Continue((p, vec.push(primes, p)))
           }
         });
 
         // 2. Cross-arg unification in `fold`, `scan`, `scanb`
-        let f_vec = 1..4 |> fold([], |acc, x| Vec.push(acc, x));
-        let s_vec = 1..3 |> scan([], |acc, x| Vec.push(acc, x));
+        let f_vec = 1..4 |> fold([], |acc, x| vec.push(acc, x));
+        let s_vec = 1..3 |> scan([], |acc, x| vec.push(acc, x));
         let sb_vec = 1..5 |> scanb([], |acc, x| {
-          let next = Vec.push(acc, x);
+          let next = vec.push(acc, x);
           if x >= 2 { Stop(next) } else { Continue(next) }
         });
 
         // 3. Deferred unification across `let` + generic calls
         let empty = [];
         let pushed = push_one(empty, 99);
-        let v_inferred = Vec.new();
-        let v_inferred2 = Vec.push(v_inferred, 7);
+        let v_inferred = vec.new();
+        let v_inferred2 = vec.push(v_inferred, 7);
         let d_inferred = Deque.new();
         let d_inferred2 = Deque.push_back(d_inferred, 5u64);
 
-        // 4. Explicit type args on `Vec.new[T]()`, `Deque.new[T]()`, `Map.new[K, V]()`, `id[T](x)`
-        let v_exp = Vec.new[i64]();
+        // 4. Explicit type args on `vec.new[T]()`, `Deque.new[T]()`, `map.new[K, V]()`, `id[T](x)`
+        let v_exp = vec.new[i64]();
         let d_exp = Deque.new[u64]();
-        let m_exp = Map.new[String, i64]();
+        let m_exp = map.new[String, i64]();
         let x = id[i64](last);
 
         let total_len = len(primes) + len(f_vec) + len(s_vec) + len(sb_vec)
@@ -551,8 +551,8 @@ mod tests {
     let ast = parse_source("bidir_ok.gob", ok_src).expect("parse ok");
     check_program("bidir_ok.gob", ok_src, &ast).expect("bidirectional unification and explicit type args must pass");
 
-    // Unconstrained empty `[]` or `Vec.new()` must report clear E0202 at function end.
-    for bad in ["fn f() { let _xs = []; }", "fn f() { let _v = Vec.new(); }"] {
+    // Unconstrained empty `[]` or `vec.new()` must report clear E0202 at function end.
+    for bad in ["fn f() { let _xs = []; }", "fn f() { let _v = vec.new(); }"] {
       let ast = parse_source("unconstrained.gob", bad).expect("parse ok");
       let errs = check_program("unconstrained.gob", bad, &ast).expect_err(&format!("expected error for `{bad}`"));
       assert!(
@@ -563,9 +563,9 @@ mod tests {
 
     // Type argument arity mismatches must fail with E0206_ARITY_MISMATCH.
     let arity_bad = [
-      "fn f() { let _ = Vec.new[i64, i32](); }",
+      "fn f() { let _ = vec.new[i64, i32](); }",
       "use std.collections.Deque; fn f() { let _ = Deque.new[i64, i32](); }",
-      "fn f() { let _ = Map.new[i64](); }",
+      "fn f() { let _ = map.new[i64](); }",
       "fn id[T](x: T) -> T { x } fn f() -> i64 { id[i64, i32](1) }",
       "fn plain(x: i64) -> i64 { x } fn f() -> i64 { plain[i64](1) }",
     ];
@@ -801,7 +801,7 @@ mod tests {
       }
 
       fn read_and_parse(path: String, opt: Option[i64]) -> i64 with(Fs, Failed[IoError], Failed[NumParseError]) {
-        let lines = Fs.read_to_string(path)? |> String.lines();
+        let lines = Fs.read_to_string(path)? |> string.lines();
         let _raw = path |> Fs.read_to_string()?;
         let _or_fail = Fs.read_to_string(path) |> Result.or_fail();
         let a = parse_num(lines[0])?;

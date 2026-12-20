@@ -119,17 +119,17 @@ fn main() with(Io) {
     Option.None -> assert(false),
   };
 
-  // 3. join (pure .gob, String.join and Vec[String] ADL)
+  // 3. join (pure .gob, string.join and Vec[String] ADL)
   let empty: Vec[String] = [];
   assert_eq(empty |> join(","), "");
   let single: Vec[String] = ["only"];
   assert_eq(single |> join(", "), "only");
   let parts: Vec[String] = ["a", "b", "c"];
-  assert_eq(String.join(parts, ", "), "a, b, c");
+  assert_eq(string.join(parts, ", "), "a, b, c");
   assert_eq(parts |> join(""), "abc");
   assert_eq(parts |> join("・"), "a・b・c");
 
-  Io.println("string_cli_ok");
+  io.println("string_cli_ok");
 }
 "#;
   run_both_targets_streams("string_cli", src, "string_cli_ok\n", "");
@@ -141,14 +141,14 @@ fn e2e_std_io_stdout_stderr_separation_wasi_and_native() {
 use std.io.{print, println, eprint, eprintln};
 
 fn main() with(Io) {
-  Io.print("out1:");
+  io.print("out1:");
   print("out2");
-  Io.println("!");
+  io.println("!");
   println("line2");
 
-  Io.eprint("err1:");
+  io.eprint("err1:");
   eprint("err2");
-  Io.eprintln("!");
+  io.eprintln("!");
   eprintln("eline2");
 }
 "#;
@@ -168,19 +168,19 @@ use std.io.{print, println, eprint, eprintln};
 use std.testing.assert;
 
 fn console_only() with(Console) {
-  Io.print("c1:");
+  io.print("c1:");
   print("c2");
-  Io.println("!");
+  io.println("!");
   println("c3");
-  Io.eprint("e1:");
+  io.eprint("e1:");
   eprint("e2");
-  Io.eprintln("!");
+  io.eprintln("!");
   eprintln("e3");
 }
 
 fn composed_io() with(Io) {
   let _ = Fs.exists("/nonexistent_gobln_14b_probe_path");
-  Io.println("io-ok");
+  io.println("io-ok");
 }
 
 fn main() with(Io) {
@@ -196,20 +196,20 @@ fn main() with(Io) {
     "e1:e2!\ne3\n",
   );
 
-  // 2. Custom `Console` effect handler intercepts `Io.print`/`println`/`eprint`/`eprintln`
+  // 2. Custom `Console` effect handler intercepts `io.print`/`println`/`eprint`/`eprintln`
   //    (and selectively imported `print`/`println`/`eprint`/`eprintln`) without writing to host stdio.
   let src_intercept = r#"
 use std.io.{print, println, eprint, eprintln};
 use std.testing.assert_eq;
 
 fn emit_via_io() with(Console) {
-  Io.print("p1");
+  io.print("p1");
   print("p2");
-  Io.println("ln1");
+  io.println("ln1");
   println("ln2");
-  Io.eprint("ep1");
+  io.eprint("ep1");
   eprint("ep2");
-  Io.eprintln("eln1");
+  io.eprintln("eln1");
   eprintln("eln2");
 }
 
@@ -249,22 +249,22 @@ fn typeck_rejects_std_io_without_with_io_effect() {
   let cases = [
     r#"
 fn pure_print() {
-  Io.print("nope");
+  io.print("nope");
 }
 "#,
     r#"
 fn pure_println() {
-  Io.println("nope");
+  io.println("nope");
 }
 "#,
     r#"
 fn pure_eprint() {
-  Io.eprint("nope");
+  io.eprint("nope");
 }
 "#,
     r#"
 fn pure_eprintln() {
-  Io.eprintln("nope");
+  io.eprintln("nope");
 }
 "#,
     r#"
@@ -319,7 +319,7 @@ extern "C" {
 }
 
 fn work_pure() {
-  let dyn_arg = String.append("--env=", "FOO=BAR");
+  let dyn_arg = string.append("--env=", "FOO=BAR");
   match dyn_arg |> strip_prefix("--") {
     Option.Some(rest) -> match rest |> split_once("=") {
       Option.Some((k, v)) -> {
@@ -331,7 +331,7 @@ fn work_pure() {
     Option.None -> assert(false),
   };
 
-  let empty_split_in = String.append("hello", "_world");
+  let empty_split_in = string.append("hello", "_world");
   match empty_split_in |> split_once("") {
     Option.Some((a, b)) -> {
       assert_eq(a, "");
@@ -340,24 +340,24 @@ fn work_pure() {
     Option.None -> assert(false),
   };
 
-  let miss = String.append("no_match", "_here");
+  let miss = string.append("no_match", "_here");
   match miss |> split_once("=") {
     Option.None -> (),
     Option.Some(_) -> assert(false),
   };
 
-  let fname = String.append("日本語", ".gob");
+  let fname = string.append("日本語", ".gob");
   match fname |> strip_suffix(".gob") {
     Option.Some(stem) -> assert_eq(stem, "日本語"),
     Option.None -> assert(false),
   };
 
   let parts: Vec[String] = [
-    String.append("one", "1"),
-    String.append("two", "2"),
-    String.append("three", "3")
+    string.append("one", "1"),
+    string.append("two", "2"),
+    string.append("three", "3")
   ];
-  let sep = String.append("-", "-");
+  let sep = string.append("-", "-");
   let joined = parts |> join(sep);
   assert_eq(joined, "one1--two2--three3");
 }
@@ -382,7 +382,7 @@ fn main() with(Ffi) {
     String::from_utf8_lossy(&out.stderr)
   );
 
-  // Also verify Io.print / println / eprint / eprintln drop dynamic String arguments with 0 delta leaks.
+  // Also verify io.print / println / eprint / eprintln drop dynamic String arguments with 0 delta leaks.
   let io_leak_src = r#"
 use std.testing.assert_eq;
 
@@ -391,18 +391,18 @@ extern "C" {
 }
 
 fn emit_dynamic() with(Console) {
-  Io.print(String.append("a", "b"));
-  Io.println(String.append("c", "d"));
-  Io.eprint(String.append("e", "f"));
-  Io.eprintln(String.append("g", "h"));
+  io.print(string.append("a", "b"));
+  io.println(string.append("c", "d"));
+  io.eprint(string.append("e", "f"));
+  io.eprintln(string.append("g", "h"));
 }
 
 fn emit_intercepted() {
   let _ = handle {
-    Io.print(String.append("x", "1"));
-    Io.println(String.append("x", "2"));
-    Io.eprint(String.append("y", "1"));
-    Io.eprintln(String.append("y", "2"));
+    io.print(string.append("x", "1"));
+    io.println(string.append("x", "2"));
+    io.eprint(string.append("y", "1"));
+    io.eprintln(string.append("y", "2"));
   } {
     Console.print(_) -> resume(()),
     Console.println(_) -> resume(()),

@@ -358,7 +358,7 @@ fn exercise_sys() -> i64 with(Sys) {
   let n_args = len(argv) as i64;
 
   // 2. Sys.env() with both static and dynamically built key strings (present & absent).
-  let dyn_key = String.append("GOBLN_TASK11_", "LEAK_VAR");
+  let dyn_key = string.append("GOBLN_TASK11_", "LEAK_VAR");
   let found = match Sys.env(dyn_key) {
     Some(v) -> len(v) as i64,
     None -> -1,
@@ -388,9 +388,9 @@ fn exercise_sys() -> i64 with(Sys) {
 }
 
 fn inner_alloc_and_fail(tag: String) -> i64 with(Failed[Error]) {
-  let tmp_s = String.append(tag, "_heap_local_string");
-  let tmp_v: Vec[i64] = [1, 2, 3, 4, 5] |> Vec.push(6);
-  let msg = String.append("failed:", tmp_s);
+  let tmp_s = string.append(tag, "_heap_local_string");
+  let tmp_v: Vec[i64] = [1, 2, 3, 4, 5] |> vec.push(6);
+  let msg = string.append("failed:", tmp_s);
   if len(tmp_v) > 0usize {
     Failed.fail(Error.new(ErrorKind.Io, msg))
   } else {
@@ -399,8 +399,8 @@ fn inner_alloc_and_fail(tag: String) -> i64 with(Failed[Error]) {
 }
 
 fn middle_alloc_and_propagate() -> i64 with(Failed[Error]) {
-  let mid_v: Vec[i64] = [10, 20, 30] |> Vec.push(40);
-  let mid_s = String.append("mid_", "frame_buf");
+  let mid_v: Vec[i64] = [10, 20, 30] |> vec.push(40);
+  let mid_s = string.append("mid_", "frame_buf");
   let x = inner_alloc_and_fail(mid_s);
   x + (len(mid_v) as i64)
 }

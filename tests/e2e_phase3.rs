@@ -122,14 +122,14 @@ fn main() {
   let show_ok = if to_string(p1) == "Point(x: 1, y: 2)" && Show.show(Color.Red) == "Color.Red" { 5 } else { 0 };
 
   // Derived Hash + Eq used as `Map[Point, i64]` key (distinct heap tuple `(1, 2)` must match!)
-  let m: Map[Point, i64] = Map.new()
-    |> Map.insert((1, 2), 10)
-    |> Map.insert((3, 0), 20);
-  let m_hit = match Map.get(m, (1, 2)) {
+  let m: Map[Point, i64] = map.new()
+    |> map.insert((1, 2), 10)
+    |> map.insert((3, 0), 20);
+  let m_hit = match map.get(m, (1, 2)) {
     Option.Some(v) -> v,
     Option.None -> 0,
   };
-  let m_miss = match Map.get(m, (9, 9)) {
+  let m_miss = match map.get(m, (9, 9)) {
     Option.Some(_) -> 100,
     Option.None -> 1,
   };
@@ -176,7 +176,7 @@ type SumBag = (items: Vec[i64]) derive(Eq, Show);
 
 fn tree_append(t: IntTree, out: Vec[i64]) -> Vec[i64] {
   match t {
-    IntTree.Leaf(v) -> Vec.push(out, v),
+    IntTree.Leaf(v) -> vec.push(out, v),
     IntTree.Branch(l, r) -> {
       let out1 = tree_append(l, out);
       tree_append(r, out1)
@@ -185,7 +185,7 @@ fn tree_append(t: IntTree, out: Vec[i64]) -> Vec[i64] {
 }
 
 fn tree_to_vec(t: IntTree) -> Vec[i64] {
-  let empty: Vec[i64] = Vec.new();
+  let empty: Vec[i64] = vec.new();
   tree_append(t, empty)
 }
 
@@ -208,9 +208,9 @@ fn main() {
   let s: Set[i64] = [1, 2, 2, 3] |> collect();
   let dq: Deque[i64] = [10, 20] |> collect();
   let m: Map[i64, i64] = [1, 2] |> map(|x| (x, x * 10)) |> collect();
-  // bag_weight(bag) = 9 + 15 = 24; bag_weight(bag2) = 6; len(s) = 3; len(dq) = 2; Map.get(m, 2) = 20
+  // bag_weight(bag) = 9 + 15 = 24; bag_weight(bag2) = 6; len(s) = 3; len(dq) = 2; map.get(m, 2) = 20
   assert(bag_weight(bag) * 2 + bag_weight(bag2) == 54);
-  assert(len(s) == 3 && len(dq) == 2 && (Map.get(m, 2) |> get_or(0)) == 20);
+  assert(len(s) == 3 && len(dq) == 2 && (map.get(m, 2) |> get_or(0)) == 20);
 }
 "#;
   let stats = compile_and_run_with_telemetry(src);
@@ -229,10 +229,10 @@ fn main() {
 }
 
 /// E2E 3: Single-buffer string interpolation `"..."` (with `\{`/`\}` escapes)
-/// and O(N) FBIP in-place `String.with_capacity` + `String.append` + `String.push_char` + `String.join`.
+/// and O(N) FBIP in-place `string.with_capacity` + `string.append` + `string.push_char` + `string.join`.
 #[test]
 fn e2e_phase3_string_interpolation_and_fbip_string_building() {
-  // Part A: Interpolation + Show + escapes + String.push_char + String.join
+  // Part A: Interpolation + Show + escapes + string.push_char + string.join
   let src = r#"
 use std.string.{string_join};
 use std.testing.assert;
@@ -245,13 +245,13 @@ fn main() {
   let expected = "Item \{ok\}: Item(id: 7, active: true) score=15";
   let interp_ok = if msg == expected { 10 } else { 0 };
 
-  let pushed = String.with_capacity(16)
-    |> String.push_char('g')
-    |> String.push_char('o')
-    |> String.push_char('b');
+  let pushed = string.with_capacity(16)
+    |> string.push_char('g')
+    |> string.push_char('o')
+    |> string.push_char('b');
   let push_ok = if pushed == "gob" { 20 } else { 0 };
 
-  let joined = String.join(["a", "b", "c"], "-");
+  let joined = string.join(["a", "b", "c"], "-");
   let std_joined = string_join(["x", "y"], "+");
   let join_ok = if joined == "a-b-c" && std_joined == "x+y" { 30 } else { 0 };
 
@@ -262,22 +262,22 @@ fn main() {
   let stats = compile_and_run_with_telemetry(src);
   assert_eq!(stats.exit_code, 0);
 
-  // Part B: Direct FBIP proof for `fold` + `String.with_capacity` + `String.append`!
+  // Part B: Direct FBIP proof for `fold` + `string.with_capacity` + `string.append`!
   // Pre-allocating capacity 64 and appending 10 chunks of "ab" (20 bytes total)
   // MUST perform ONLY 2 total heap allocations (16B header + 64B data buffer) with ZERO realloc/CoW!
   let fbip_str_src = r#"
 use std.testing.assert;
 
 fn main() {
-  let built = fold(0..10, String.with_capacity(64), |acc, _| String.append(acc, "ab"));
-  assert(String.len(built) == 20);
+  let built = fold(0..10, string.with_capacity(64), |acc, _| string.append(acc, "ab"));
+  assert(string.len(built) == 20);
 }
 "#;
   let fbip_stats = compile_and_run_with_telemetry(fbip_str_src);
   assert_eq!(fbip_stats.exit_code, 0);
   assert_eq!(
     fbip_stats.alloc_count, 2,
-    "10 unique String.append calls inside fold must mutate in-place with ONLY 2 total allocs (header + buffer)"
+    "10 unique string.append calls inside fold must mutate in-place with ONLY 2 total allocs (header + buffer)"
   );
   assert_eq!(fbip_stats.live_allocs, 0, "dynamic String must be deterministically freed");
 }
@@ -511,7 +511,7 @@ fn inc(x: i64) -> i64 {
 
   let type_error_cases = [
     (
-      "use std.collections.Map;\ntype Raw = (x: i64);\nfn f() -> usize { let m: Map[Raw, i64] = Map.new(); len(m) }",
+      "use std.collections.Map;\ntype Raw = (x: i64);\nfn f() -> usize { let m: Map[Raw, i64] = map.new(); len(m) }",
       E0303_UNSATISFIED_TRAIT_BOUND,
     ),
     (

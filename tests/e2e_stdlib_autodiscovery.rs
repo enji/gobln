@@ -96,7 +96,7 @@ fn main() with(Io) {
   let argv: Vec[String] = ["demo", "-v", "--port=9090", "input.gob"];
   match parse_argv(app, argv) {
     Err(e) -> {
-      Io.eprintln(cmdopt.format_cli_error(e));
+      io.eprintln(cmdopt.format_cli_error(e));
       assert(false);
     },
     Ok(m) -> {
@@ -105,7 +105,7 @@ fn main() with(Io) {
       let file = cli.require_pos[String](m, "file");
       assert_eq(port, Ok(9090u16));
       assert_eq(file, Ok("input.gob"));
-      Io.println("cmdopt-ok:{port}:{file}");
+      io.println("cmdopt-ok:{port}:{file}");
     },
   }
 }
@@ -224,7 +224,7 @@ use std.io;
 fn main() with(Io) {
   let a = std.extra.helper.compute(20, 3);
   let b = eh.compute(10, 5);
-  Io.println("override={a}:{b}");
+  io.println("override={a}:{b}");
 }
 "#,
   )

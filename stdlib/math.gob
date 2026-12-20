@@ -6,7 +6,7 @@
 //! `--target wasi` and `--target native`.
 //!
 //! Import specific items via `use std.math.{gcd, mod_pow, popcount, PI, sqrt};`
-//! or import the module via `use std.math;` and call `Math.gcd(...)`, `Math.PI`, etc.
+//! or import the module via `use std.math;` and call `math.gcd(...)`, `math.PI`, etc.
 
 /// Archimedes' constant $\pi \approx 3.141592653589793$.
 let PI: f64 = 3.14159265358979323846;

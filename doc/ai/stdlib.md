@@ -8,7 +8,7 @@
 
 - `std.async`: `Async`
 - `std.error`: `Error`, `ErrorKind`, `and_then`, `get_or`, `get_or_else`
-- `std.io`: `Clock`, `Console`, `DirEntry`, `Fs`, `Io`, `IoError`, `file_name`, `path`
+- `std.io`: `Clock`, `Console`, `DirEntry`, `Fs`, `Io`, `IoError`, `eprint`, `eprintln`, `file_name`, `path`, `print`, `println`
 - `std.iter`: `Ordering`, `all`, `any`, `chain`, `chunks`, `collect`, `converge`, `count`, `drop`, `drop_while`, `each`, `eachb`, `event_loop`, `filter`, `filter_map`, `find`, `find_map`, `flat_map`, `flatten`, `fold`, `foldb`, `is_empty`, `len`, `map`, `max`, `min`, `nth`, `position`, `product`, `rev`, `saturating_sub`, `scan`, `scanb`, `skip_while`, `step_by`, `sum`, `take`, `take_while`, `windows`, `zip`, `zip_with_index`
 - `std.shell`: `Shell`
 - `std.string`: `ParseError`, `to_string`
@@ -24,8 +24,8 @@ Gobln has a closed set of first-order built-in traits (no user `trait` or `impl`
 - `Hash` — deterministic hashing for `Map[K, V]` / `Set[T]` keys (`Hash.hash`, requires `Eq`); derivable via `derive(Hash)`.
 - `Show` — string formatting via `to_string(x)` and string interpolation `"{x}"`; derivable via `derive(Show)`.
 - `Numeric` — built-in numeric types (`i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `usize`, `f32`, `f64`, `BigInt`).
-- `Parse` — strict string parsing via `String.parse[T](s)` (`i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `usize`, `f32`, `f64`, `bool`, `BigInt`).
-- `ParseRadix` — radix string parsing (`2..=36`) via `String.parse_radix[T](s, radix)` (`i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `usize`, `BigInt`).
+- `Parse` — strict string parsing via `string.parse[T](s)` or `s.parse[T]()` (`i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `usize`, `f32`, `f64`, `bool`, `BigInt`).
+- `ParseRadix` — radix string parsing (`2..=36`) via `string.parse_radix[T](s, radix)` or `s.parse_radix[T](radix)` (`i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `usize`, `BigInt`).
 - Derive-only markers (not generic bounds): `derive(Discriminant)` on `enum`, `derive(CRepr)` on `type` records.
 
 ## `std.array`
@@ -143,24 +143,24 @@ and `BitSet` (plus `Deque`, `SortedMap`, `Heap`, `Arena`, `Id`, `Grid`, `NonEmpt
 `std.collections` types.
 
 Intrinsic operations:
-- `Map.new[K, V]()` -> `Map[K, V]`
-- `Map.len(m)` / `len(m)` -> `usize`
-- `Map.insert(m, k, v)` -> `Map[K, V]`
-- `Map.get(m, k)` -> `Option[V]`
-- `Map.contains(m, k)` -> `bool`
-- `Map.remove(m, k)` -> `Map[K, V]`
-- `Map.keys(m)` -> `Vec[K]`
-- `Map.values(m)` -> `Vec[V]`
-- `Map.update(m, k, default, f: fn(V) -> V)` -> `Map[K, V]` (inserts `default` when absent without calling `f`; replaces existing `v` with `f(v)` and drops `default` when present; propagates effects on `f`; FBIP in-place when `rc == 1`)
-- `Set.new[T]()` -> `Set[T]`
-- `Set.len(s)` / `len(s)` -> `usize`
-- `Set.insert(s, x)` -> `Set[T]`
-- `Set.contains(s, x)` -> `bool`
-- `Set.remove(s, x)` -> `Set[T]`
-- `Set.to_vec(s)` -> `Vec[T]`
-- `Set.union(a, b)` -> `Set[T]` (reuses `a` in-place via FBIP when `rc == 1`)
-- `Set.intersection(a, b)` -> `Set[T]` (`O(min(|a|, |b|))`)
-- `Set.difference(a, b)` -> `Set[T]` (reuses `a` in-place via FBIP when `rc == 1`)
+- `map.new[K, V]()` -> `Map[K, V]`
+- `map.len(m)` / `len(m)` -> `usize`
+- `map.insert(m, k, v)` -> `Map[K, V]`
+- `map.get(m, k)` -> `Option[V]`
+- `map.contains(m, k)` -> `bool`
+- `map.remove(m, k)` -> `Map[K, V]`
+- `map.keys(m)` -> `Vec[K]`
+- `map.values(m)` -> `Vec[V]`
+- `map.update(m, k, default, f: fn(V) -> V)` -> `Map[K, V]` (inserts `default` when absent without calling `f`; replaces existing `v` with `f(v)` and drops `default` when present; propagates effects on `f`; FBIP in-place when `rc == 1`)
+- `set.new[T]()` -> `Set[T]`
+- `set.len(s)` / `len(s)` -> `usize`
+- `set.insert(s, x)` -> `Set[T]`
+- `set.contains(s, x)` -> `bool`
+- `set.remove(s, x)` -> `Set[T]`
+- `set.to_vec(s)` -> `Vec[T]`
+- `set.union(a, b)` -> `Set[T]` (reuses `a` in-place via FBIP when `rc == 1`)
+- `set.intersection(a, b)` -> `Set[T]` (`O(min(|a|, |b|))`)
+- `set.difference(a, b)` -> `Set[T]` (reuses `a` in-place via FBIP when `rc == 1`)
 
 - `type PriorityQueue[T] = (data: Vec[T])` — Max-heap priority queue backed by `Vec[T]` with FBIP in-place updates.
 - `fn new[T]() -> PriorityQueue[T]` — Creates an empty max-heap `PriorityQueue[T]`.
@@ -286,10 +286,10 @@ Direct-style I/O effects backed by WASI Preview 1 and native runtime bindings.
   - `Clock.monotonic_ns() -> i64` — Returns a monotonic timestamp in nanoseconds.
   - `Clock.sleep_ms(ms: i64)` — Sleeps the current task for `ms` milliseconds.
 - `effect Io = Console + Fs` *(prelude)* — Standard composed I/O effect combining `Console` and `Fs`.
-- `fn print(s: String) with(Console)` — Writes `s` to standard output without a trailing newline.
-- `fn println(s: String) with(Console)` — Writes `s` followed by a newline to standard output.
-- `fn eprint(s: String) with(Console)` — Writes `s` to standard error without a trailing newline.
-- `fn eprintln(s: String) with(Console)` — Writes `s` followed by a newline to standard error.
+- `fn print(s: String) with(Console)` *(prelude)* — Writes `s` to standard output without a trailing newline.
+- `fn println(s: String) with(Console)` *(prelude)* — Writes `s` followed by a newline to standard output.
+- `fn eprint(s: String) with(Console)` *(prelude)* — Writes `s` to standard error without a trailing newline.
+- `fn eprintln(s: String) with(Console)` *(prelude)* — Writes `s` followed by a newline to standard error.
 
 ## `std.iter`
 
@@ -349,7 +349,7 @@ and portable `f64` math constants and functions with identical behavior on
 `--target wasi` and `--target native`.
 
 Import specific items via `use std.math.{gcd, mod_pow, popcount, PI, sqrt};`
-or import the module via `use std.math;` and call `Math.gcd(...)`, `Math.PI`, etc.
+or import the module via `use std.math;` and call `math.gcd(...)`, `math.PI`, etc.
 
 - `let PI: f64` — Archimedes' constant $\pi \approx 3.141592653589793$.
 - `let TAU: f64` — The full circle constant $\tau = 2\pi \approx 6.283185307179586$.
@@ -409,11 +409,11 @@ Direct-style subprocess execution without implicit shell string interpolation.
 Immutable RC-backed slice view `Slice[T]` over a contiguous `Vec[T]` buffer.
 
 Intrinsic operations:
-- `len(s)` / `Slice.len(s)` -> `usize`
-- `is_empty(s)` / `Slice.is_empty(s)` -> `bool`
-- `Slice.get(s, idx: usize)` -> `Option[T]`
-- `Slice.slice(s, start: usize, end: usize)` -> `Slice[T]` (shares `backing_vec` with `RcInc`; traps if `start > end || end > len(s)`)
-- `Slice.to_vec(s)` -> `Vec[T]` (materializes an owned `Vec[T]` with `RcInc` per copied element)
+- `len(s)` / `slice.len(s)` -> `usize`
+- `is_empty(s)` / `slice.is_empty(s)` -> `bool`
+- `slice.get(s, idx: usize)` -> `Option[T]`
+- `slice.slice(s, start: usize, end: usize)` -> `Slice[T]` (shares `backing_vec` with `RcInc`; traps if `start > end || end > len(s)`)
+- `slice.to_vec(s)` -> `Vec[T]` (materializes an owned `Vec[T]` with `RcInc` per copied element)
 
 - `fn slice_sum_i64(s: Slice[i64]) -> i64` — Returns the sum of all `i64` elements in a slice `s`.
 
@@ -452,7 +452,7 @@ available in the implicit Prelude. Controlled First-Argument ADL resolves `Strin
 - `fn trim(s: String) -> String` — Removes leading and trailing Unicode whitespace from `s`.
 - `fn string_is_empty(s: String) -> bool` — Returns `true` if `s` has zero UTF-8 bytes.
 - `fn join(parts: Vec[String], sep: String) -> String` — Joins `parts` with `sep` into a single `String` using pre-sized FBIP appends.
-- `fn string_join(xs: Vec[String], sep: String) -> String` — Joins a `Vec[String]` using FBIP in-place `String.append`.
+- `fn string_join(xs: Vec[String], sep: String) -> String` — Joins a `Vec[String]` using FBIP in-place `string.append`.
 
 ## `std.sys`
 
@@ -493,21 +493,21 @@ Built-in assertion primitives for `test "..." { ... }` blocks and `gob test`.
 FBIP-managed contiguous array `Vec[T]` and helpers.
 
 Intrinsic operations:
-- `Vec.new[T]()` / `Vec.with_capacity[T](cap: usize)` -> `Vec[T]` (prefer `[]` / `let xs: Vec[T] = [];`)
-- `Vec.repeat[T](val: T, count: usize)` -> `Vec[T]`
-- `Vec.from_array[T, N](arr: Array[T, N])` -> `Vec[T]`
-- `len(v)` / `Vec.len(v)` -> `usize`, `is_empty(v)` -> `bool`
-- `Vec.get(v, idx: usize)` -> `Option[T]`
-- `Vec.push(v, elem)` / `Vec.set(v, idx: usize, elem)` / `Vec.pop(v)` -> `(Vec[T], Option[T])`
-- `Vec.update(xs, idx: usize, f: fn(T) -> T)` -> `Vec[T]` (FBIP in-place when `rc == 1`; traps if out of bounds)
-- `Vec.swap(xs, i: usize, j: usize)` -> `Vec[T]` (FBIP in-place when `rc == 1`; traps if out of bounds)
-- `Vec.append(xs, ys)` / `Vec.reverse(xs)` -> `Vec[T]` (FBIP in-place when `rc == 1`)
-- `Vec.sort_by_key[T, K: Ord](xs, key: fn(T) -> K)` -> `Vec[T]` (stable sort; FBIP in-place when `rc == 1`)
-- `Vec.dedup[T: Eq](xs)` -> `Vec[T]` (removes consecutive duplicates; FBIP in-place when `rc == 1`)
-- `Vec.binary_search[T: Ord](xs, target: T)` -> `Result[usize, usize]`
-- `Vec.permutations[T](xs)` / `Vec.combinations[T](xs, k: usize)` -> `Vec[Vec[T]]`
-- `Vec.next_permutation[T: Ord](xs)` -> `Option[Vec[T]]` (FBIP in-place when `rc == 1`)
-- `Vec.slice(v, start: usize, end: usize)` -> `Slice[T]` (see `std.slice`)
+- `vec.new[T]()` / `vec.with_capacity[T](cap: usize)` -> `Vec[T]` (prefer `[]` / `let xs: Vec[T] = [];`)
+- `vec.repeat[T](val: T, count: usize)` -> `Vec[T]`
+- `vec.from_array[T, N](arr: Array[T, N])` -> `Vec[T]`
+- `len(v)` / `vec.len(v)` -> `usize`, `is_empty(v)` -> `bool`
+- `vec.get(v, idx: usize)` -> `Option[T]`
+- `vec.push(v, elem)` / `vec.set(v, idx: usize, elem)` / `vec.pop(v)` -> `(Vec[T], Option[T])`
+- `vec.update(xs, idx: usize, f: fn(T) -> T)` -> `Vec[T]` (FBIP in-place when `rc == 1`; traps if out of bounds)
+- `vec.swap(xs, i: usize, j: usize)` -> `Vec[T]` (FBIP in-place when `rc == 1`; traps if out of bounds)
+- `vec.append(xs, ys)` / `vec.reverse(xs)` -> `Vec[T]` (FBIP in-place when `rc == 1`)
+- `vec.sort_by_key[T, K: Ord](xs, key: fn(T) -> K)` -> `Vec[T]` (stable sort; FBIP in-place when `rc == 1`)
+- `vec.dedup[T: Eq](xs)` -> `Vec[T]` (removes consecutive duplicates; FBIP in-place when `rc == 1`)
+- `vec.binary_search[T: Ord](xs, target: T)` -> `Result[usize, usize]`
+- `vec.permutations[T](xs)` / `vec.combinations[T](xs, k: usize)` -> `Vec[Vec[T]]`
+- `vec.next_permutation[T: Ord](xs)` -> `Option[Vec[T]]` (FBIP in-place when `rc == 1`)
+- `vec.slice(v, start: usize, end: usize)` -> `Slice[T]` (see `std.slice`)
 
 - `fn vec_sum_i64(xs: Vec[i64]) -> i64` — Returns the sum of all `i64` elements in `xs`.
 - `fn vec_product_i64(xs: Vec[i64]) -> i64` — Returns the product of all `i64` elements in `xs`.

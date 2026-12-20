@@ -140,7 +140,7 @@ fn main() with(Console) {
   assert_eq(sub2 |> to_vec(), [30, 40]);
 
   // 3. Map & Set & SortedMap ADL
-  let m: Map[String, i64] = Map.new() |> insert("a", 10) |> insert("b", 20);
+  let m: Map[String, i64] = map.new() |> insert("a", 10) |> insert("b", 20);
   assert_eq(m |> get("a") |> get_or(0), 10);
   assert(m |> contains("b"));
   let m2 = m |> remove("a");
@@ -148,7 +148,7 @@ fn main() with(Console) {
   assert_eq(len(m2 |> keys()), 1usize);
   assert_eq(len(m2 |> values()), 1usize);
 
-  let st: Set[i64] = Set.new() |> insert(7) |> insert(8) |> remove(7);
+  let st: Set[i64] = set.new() |> insert(7) |> insert(8) |> remove(7);
   assert(st |> contains(8));
   assert_eq(st |> to_vec(), [8]);
 
@@ -539,15 +539,15 @@ fn typeck_enforces_adl_non_triggers_and_ambiguity_diagnostics() {
     assert!(
       errs.iter().any(|e| {
         e.error_code == E0203_UNDEFINED_SYMBOL
-          && e.hint.as_deref().unwrap_or("").contains("Vec.push")
+          && e.hint.as_deref().unwrap_or("").contains("vec.push")
       }),
-      "expected E0203 with Vec.push hint for `{bad_empty}`, got: {errs:?}"
+      "expected E0203 with vec.push hint for `{bad_empty}`, got: {errs:?}"
     );
   }
 
-  // Meanwhile `Vec.push([], 1)` and typed `let xs: Vec[i64] = []; xs |> push(1)` MUST succeed.
+  // Meanwhile `vec.push([], 1)` and typed `let xs: Vec[i64] = []; xs |> push(1)` MUST succeed.
   for good_empty in [
-    "fn f() -> Vec[i64] { Vec.push([], 1) }",
+    "fn f() -> Vec[i64] { vec.push([], 1) }",
     "fn f() -> Vec[i64] { let xs: Vec[i64] = []; xs |> push(1) }",
   ] {
     let ast = parse_source("good_empty.gob", good_empty).unwrap();
@@ -594,7 +594,7 @@ fn f(xs: Vec[i64]) -> Vec[Vec[i64]] {
 "#;
   let ast_ca = parse_source("ctor_adl.gob", bad_ctor_adl).unwrap();
   let errs_ca = check_program("ctor_adl.gob", bad_ctor_adl, &ast_ca)
-    .expect_err("Vec.repeat constructor must not trigger ADL");
+    .expect_err("vec.repeat constructor must not trigger ADL");
   assert!(
     errs_ca.iter().any(|e| e.error_code == E0203_UNDEFINED_SYMBOL),
     "expected E0203 for constructor non-ADL, got: {errs_ca:?}"

@@ -182,7 +182,7 @@ fn rejects_unsatisfied_or_non_closed_trait_bounds_with_e0303() {
       use std.collections.Map;
       type RawKey = (id: i64);
       fn f() -> usize {
-        let m: Map[RawKey, String] = Map.new();
+        let m: Map[RawKey, String] = map.new();
         len(m)
       }
     "#,
@@ -250,7 +250,7 @@ fn contains[T: Eq](xs: Vec[T], target: T) -> bool {
 }
 
 fn join_show[T: Show](xs: Vec[T], sep: String) -> String {
-  xs |> map(|x| to_string(x)) |> String.join(sep)
+  xs |> map(|x| to_string(x)) |> string.join(sep)
 }
 
 fn max_pair[T: Ord](a: T, b: T) -> T {
@@ -271,10 +271,10 @@ fn main() with(Console) {
   let arr_b: Array[Point, 2] = [(1, 2), (3, 4)];
   assert(arr_a == arr_b);
 
-  let m: Map[Point, String] = Map.new()
-    |> Map.insert(p1, "origin-ish")
-    |> Map.insert(p2, "target");
-  let label = Map.get(m, (3, 4)) |> get_or("missing");
+  let m: Map[Point, String] = map.new()
+    |> map.insert(p1, "origin-ish")
+    |> map.insert(p2, "target");
+  let label = map.get(m, (3, 4)) |> get_or("missing");
   assert(label == "target");
 
   let top = max_pair(p1, p2);
@@ -366,10 +366,10 @@ fn main() with(Console) {
   let st: Set[i64] = [1, 2, 2, 3, 3, 3] |> collect();
   let mp: Map[i64, String] = (1..=3) |> map(|k| (k, "v{k}")) |> collect();
   let dq: Deque[i64] = (0..3) |> collect();
-  let chars_str: String = String.chars("a-b-c") |> filter(|c| c != '-') |> collect();
+  let chars_str: String = string.chars("a-b-c") |> filter(|c| c != '-') |> collect();
 
   assert(len(v) == 4 && len(st) == 3 && len(mp) == 3 && len(dq) == 3);
-  assert((Map.get(mp, 2) |> get_or("")) == "v2");
+  assert((map.get(mp, 2) |> get_or("")) == "v2");
   assert(chars_str == "abc");
 
   Console.println("{opt_val}:{opt_short}:{res_chained}:{res_short}:{chars_str}");
@@ -403,7 +403,7 @@ fn main() {
   let mp: Map[i64, i64] = (1..=3) |> map(|k| (k, k * 10)) |> collect();
   let dq: Deque[i64] = (0..3) |> collect();
   let g = Grid.new[i64](2, 3, 0);
-  let cs: String = String.chars("a-b-c") |> filter(|ch| ch != '-') |> collect();
+  let cs: String = string.chars("a-b-c") |> filter(|ch| ch != '-') |> collect();
   assert(len(v) == 4 && len(st) == 3 && len(mp) == 3 && len(dq) == 3 && len(g) == 6 && cs == "abc");
 }
 "#;

@@ -157,7 +157,7 @@ fn add_flag(cmd: Command, f: FlagSpec) -> Command {
     name: cmd.name,
     version: cmd.version,
     about: cmd.about,
-    flags: cmd.flags |> Vec.push(f),
+    flags: cmd.flags |> vec.push(f),
     opts: cmd.opts,
     positionals: cmd.positionals,
     subcommands: cmd.subcommands,
@@ -172,7 +172,7 @@ fn add_opt(cmd: Command, o: OptSpec) -> Command {
     version: cmd.version,
     about: cmd.about,
     flags: cmd.flags,
-    opts: cmd.opts |> Vec.push(o),
+    opts: cmd.opts |> vec.push(o),
     positionals: cmd.positionals,
     subcommands: cmd.subcommands,
     subcommand_required: cmd.subcommand_required,
@@ -427,8 +427,8 @@ fn _effective_command(parent: Command, child: Command) -> Command {
     name: child.name,
     version: child.version,
     about: child.about,
-    flags: Vec.append(child.flags, inherited_flags),
-    opts: Vec.append(child.opts, inherited_opts),
+    flags: vec.append(child.flags, inherited_flags),
+    opts: vec.append(child.opts, inherited_opts),
     positionals: child.positionals,
     subcommands: child.subcommands,
     subcommand_required: child.subcommand_required,
@@ -481,9 +481,9 @@ fn _find_opt_short(opts: Vec[OptSpec], ch: char) -> Option[OptSpec] {
 
 fn _record_opt_value(m: Map[String, Vec[String]], o: OptSpec, val: String) -> Map[String, Vec[String]] {
   if o.multiple {
-    m |> Map.update(o.long, [val], |xs| xs |> push(val))
+    m |> map.update(o.long, [val], |xs| xs |> push(val))
   } else {
-    m |> Map.insert(o.long, [val])
+    m |> map.insert(o.long, [val])
   }
 }
 
@@ -534,7 +534,7 @@ fn _parse_long_token(state: ParseState, argv: Vec[String], idx: usize, body: Str
           Continue(ParseState(frames: next_frames, after_double_dash: false, skip_next: false, error: None))
         },
         None -> match _find_opt_long(top.cmd.opts, body) {
-          Some(o) -> match Vec.get(argv, idx + 1usize) {
+          Some(o) -> match vec.get(argv, idx + 1usize) {
             Some(val) -> {
               let next_frames = _set_top_frame(
                 state.frames,
@@ -559,7 +559,7 @@ fn _parse_long_token(state: ParseState, argv: Vec[String], idx: usize, body: Str
 fn _parse_short_token(state: ParseState, argv: Vec[String], idx: usize, body: String) -> Step[ParseState] {
   let top = _top_frame(state.frames);
   let path = _frame_path(state.frames);
-  let cs = String.chars(body);
+  let cs = string.chars(body);
   let c_len = len(cs);
   let init_bundle = ShortBundleState(
     flag_counts: top.flag_counts,
@@ -593,15 +593,15 @@ fn _parse_short_token(state: ParseState, argv: Vec[String], idx: usize, body: St
     } else {
       match _find_flag_short(top.cmd.flags, ch) {
         Some(f) -> Continue(ShortBundleState(
-          flag_counts: bst.flag_counts |> Map.update(f.long, 1usize, |n| n + 1usize),
+          flag_counts: bst.flag_counts |> map.update(f.long, 1usize, |n| n + 1usize),
           opt_values: bst.opt_values,
           skip_next: false,
           error: None,
         )),
         None -> match _find_opt_short(top.cmd.opts, ch) {
           Some(o) -> if ci + 1usize < c_len {
-            let attached = Vec.slice(cs, ci + 1usize, c_len)
-            |> Slice.to_vec()
+            let attached = vec.slice(cs, ci + 1usize, c_len)
+            |> slice.to_vec()
             |> from_chars();
             Stop(ShortBundleState(
               flag_counts: bst.flag_counts,
@@ -610,7 +610,7 @@ fn _parse_short_token(state: ParseState, argv: Vec[String], idx: usize, body: St
               error: None,
             ))
           } else {
-            match Vec.get(argv, idx + 1usize) {
+            match vec.get(argv, idx + 1usize) {
               Some(val) -> Stop(ShortBundleState(
                 flag_counts: bst.flag_counts,
                 opt_values: _record_opt_value(bst.opt_values, o, val),
@@ -669,12 +669,12 @@ fn _handle_positional_or_subcommand(state: ParseState, token: String) -> Step[Pa
         let eff_sub = _effective_command(top.cmd, sub);
         let new_frame = ParseFrame(
           cmd: eff_sub,
-          flag_counts: Map.new[String, usize](),
-          opt_values: Map.new[String, Vec[String]](),
+          flag_counts: map.new[String, usize](),
+          opt_values: map.new[String, Vec[String]](),
           raw_positionals: [],
         );
         Continue(ParseState(
-          frames: state.frames |> Vec.push(new_frame),
+          frames: state.frames |> vec.push(new_frame),
           after_double_dash: false,
           skip_next: false,
           error: None,
@@ -689,7 +689,7 @@ fn _handle_positional_or_subcommand(state: ParseState, token: String) -> Step[Pa
         cmd: top.cmd,
         flag_counts: top.flag_counts,
         opt_values: top.opt_values,
-        raw_positionals: top.raw_positionals |> Vec.push(token),
+        raw_positionals: top.raw_positionals |> vec.push(token),
       ),
     );
     Continue(ParseState(
@@ -710,7 +710,7 @@ fn _step_token(state: ParseState, argv: Vec[String], idx: usize) -> Step[ParseSt
       error: None,
     ))
   } else {
-    match Vec.get(argv, idx) {
+    match vec.get(argv, idx) {
       None -> Continue(state),
       Some(token) -> if state.after_double_dash {
         _handle_positional_or_subcommand(state, token)
@@ -761,11 +761,11 @@ fn _sync_global_values(frames: Vec[ParseFrame]) -> Vec[ParseFrame] {
       let merged_opts = parent.cmd.opts
       |> filter(|po| po.global)
       |> fold(child.opt_values, |ov, po| {
-        match Map.get(parent.opt_values, po.long) {
+        match map.get(parent.opt_values, po.long) {
           None -> ov,
           Some(p_vals) -> if po.multiple {
-            ov |> update(po.long, p_vals, |c_vals| Vec.append(p_vals, c_vals))
-          } else if Map.contains(ov, po.long) {
+            ov |> update(po.long, p_vals, |c_vals| vec.append(p_vals, c_vals))
+          } else if map.contains(ov, po.long) {
             ov
           } else {
             ov |> insert(po.long, p_vals)
@@ -797,18 +797,18 @@ fn _resolve_frame_opts
   let init = OptResolveState(opt_values: parsed, error: None);
   let res = opts
   |> foldb(init, |acc, o| {
-    if Map.contains(acc.opt_values, o.long) {
+    if map.contains(acc.opt_values, o.long) {
       Continue(acc)
     } else {
       let fallback = match o.env {
-        Some(key) -> match Map.get(env_vars, key) {
+        Some(key) -> match map.get(env_vars, key) {
           Some(ev) -> if ev != "" { Some(ev) } else { o.default_val },
           None -> o.default_val,
         },
         None -> o.default_val,
       };
       match fallback {
-        Some(v) -> Continue(OptResolveState(opt_values: acc.opt_values |> Map.insert(o.long, [v]), error: None)),
+        Some(v) -> Continue(OptResolveState(opt_values: acc.opt_values |> map.insert(o.long, [v]), error: None)),
         None -> if o.required {
           Stop(OptResolveState(opt_values: acc.opt_values, error: Some(CliError.MissingRequired("--{o.long}"))))
         } else {
@@ -832,22 +832,22 @@ fn _resolve_frame_positionals
 {
   let spec_len = len(specs);
   let raw_len = len(raw);
-  let init = PosResolveState(positionals: Map.new[String, Vec[String]](), error: None);
+  let init = PosResolveState(positionals: map.new[String, Vec[String]](), error: None);
   let res = specs
   |> zip_with_index()
   |> foldb(init, |acc, (ps, idx)| {
     if ps.multiple && idx + 1usize == spec_len {
       if raw_len > idx {
-        let rest_slice = Vec.slice(raw, idx, raw_len) |> Slice.to_vec();
-        Continue(PosResolveState(positionals: acc.positionals |> Map.insert(ps.name, rest_slice), error: None))
+        let rest_slice = vec.slice(raw, idx, raw_len) |> slice.to_vec();
+        Continue(PosResolveState(positionals: acc.positionals |> map.insert(ps.name, rest_slice), error: None))
       } else if ps.required {
         Stop(PosResolveState(positionals: acc.positionals, error: Some(CliError.MissingRequired("<{ps.name}>"))))
       } else {
         Continue(acc)
       }
     } else {
-      match Vec.get(raw, idx) {
-        Some(v) -> Continue(PosResolveState(positionals: acc.positionals |> Map.insert(ps.name, [v]), error: None)),
+      match vec.get(raw, idx) {
+        Some(v) -> Continue(PosResolveState(positionals: acc.positionals |> map.insert(ps.name, [v]), error: None)),
         None -> if ps.required {
           Stop(PosResolveState(positionals: acc.positionals, error: Some(CliError.MissingRequired("<{ps.name}>"))))
         } else {
@@ -889,7 +889,7 @@ fn _build_matches(frames: Vec[ParseFrame], env_vars: Map[String, String]) -> Res
           |> and_then(|opts_map| {
             _resolve_frame_positionals(fr.cmd.positionals, fr.raw_positionals)
             |> and_then(|pos_map| {
-              let sub_pair: Vec[(String, Matches)] = match Vec.get(child_vec, 0usize) {
+              let sub_pair: Vec[(String, Matches)] = match vec.get(child_vec, 0usize) {
                 Some(child_m) -> [(child_m.command_name, child_m)],
                 None -> [],
               };
@@ -922,8 +922,8 @@ fn parse_with_env(cmd: Command, argv: Vec[String], env_vars: Map[String, String]
   let start = if argc > 0usize { 1usize } else { 0usize };
   let root_frame = ParseFrame(
     cmd: cmd,
-    flag_counts: Map.new[String, usize](),
-    opt_values: Map.new[String, Vec[String]](),
+    flag_counts: map.new[String, usize](),
+    opt_values: map.new[String, Vec[String]](),
     raw_positionals: [],
   );
   let init_state = ParseState(
@@ -943,7 +943,7 @@ fn parse_with_env(cmd: Command, argv: Vec[String], env_vars: Map[String, String]
 
 /// Parses `argv` (including `argv[0]`) without environment variable lookups.
 fn parse_argv(cmd: Command, argv: Vec[String]) -> Result[Matches, CliError] {
-  parse_with_env(cmd, argv, Map.new[String, String]())
+  parse_with_env(cmd, argv, map.new[String, String]())
 }
 
 // ============================================================================
@@ -957,12 +957,12 @@ fn has_flag(m: Matches, long: String) -> bool {
 
 /// Returns how many times flag `long` was passed (e.g., `-vvv` is `3usize`).
 fn flag_count(m: Matches, long: String) -> usize {
-  Map.get(m.flags, long) |> get_or(0usize)
+  map.get(m.flags, long) |> get_or(0usize)
 }
 
 /// Parses the latest value of option `long` into `T: Parse`, or `Ok(None)`.
 fn get_opt[T: Parse](m: Matches, long: String) -> Result[Option[T], CliError] {
-  match Map.get(m.opts, long) {
+  match map.get(m.opts, long) {
     None -> Ok(None),
     Some(vals) -> {
       let n = len(vals);
@@ -1003,14 +1003,14 @@ fn get_opt_or[T: Parse](m: Matches, long: String, fallback: T) -> Result[T, CliE
 
 /// Parses all values supplied to a `.multiple()` option `long` into `Vec[T]`.
 fn get_opts[T: Parse](m: Matches, long: String) -> Result[Vec[T], CliError] {
-  match Map.get(m.opts, long) {
+  match map.get(m.opts, long) {
     None -> Ok([]),
     Some(vals) -> vals
       |> foldb(Ok([]), |acc, raw| {
         match acc {
           Err(e) -> Stop(Err(e)),
           Ok(xs) -> match raw |> trim() |> parse[T]() {
-            Ok(v) -> Continue(Ok(xs |> Vec.push(v))),
+            Ok(v) -> Continue(Ok(xs |> vec.push(v))),
             Err(e) -> Stop(Err(CliError.InvalidValue("--{long}", raw, e))),
           },
         }
@@ -1020,9 +1020,9 @@ fn get_opts[T: Parse](m: Matches, long: String) -> Result[Vec[T], CliError] {
 
 /// Parses positional argument `name` into `T: Parse`, or `Ok(None)`.
 fn get_pos[T: Parse](m: Matches, name: String) -> Result[Option[T], CliError] {
-  match Map.get(m.positionals, name) {
+  match map.get(m.positionals, name) {
     None -> Ok(None),
-    Some(vals) -> match Vec.get(vals, 0usize) {
+    Some(vals) -> match vec.get(vals, 0usize) {
       None -> Ok(None),
       Some(raw) -> match raw |> trim() |> parse[T]() {
         Ok(val) -> Ok(Some(val)),
@@ -1056,14 +1056,14 @@ fn get_pos_or[T: Parse](m: Matches, name: String, fallback: T) -> Result[T, CliE
 
 /// Parses all values of a `.multiple()` positional `name` into `Vec[T]`.
 fn get_pos_many[T: Parse](m: Matches, name: String) -> Result[Vec[T], CliError] {
-  match Map.get(m.positionals, name) {
+  match map.get(m.positionals, name) {
     None -> Ok([]),
     Some(vals) -> vals
       |> foldb(Ok([]), |acc, raw| {
         match acc {
           Err(e) -> Stop(Err(e)),
           Ok(xs) -> match raw |> trim() |> parse[T]() {
-            Ok(v) -> Continue(Ok(xs |> Vec.push(v))),
+            Ok(v) -> Continue(Ok(xs |> vec.push(v))),
             Err(e) -> Stop(Err(CliError.InvalidValue("<{name}>", raw, e))),
           },
         }
@@ -1073,12 +1073,12 @@ fn get_pos_many[T: Parse](m: Matches, name: String) -> Result[Vec[T], CliError] 
 
 /// Returns `(subcommand_name, subcommand_matches)` if a subcommand was invoked.
 fn subcommand(m: Matches) -> Option[(String, Matches)] {
-  Vec.get(m.subcommand, 0usize)
+  vec.get(m.subcommand, 0usize)
 }
 
 /// Returns the invoked subcommand's name, if any.
 fn subcommand_name(m: Matches) -> Option[String] {
-  match Vec.get(m.subcommand, 0usize) {
+  match vec.get(m.subcommand, 0usize) {
     Some((name, _)) -> Some(name),
     None -> None,
   }
@@ -1086,7 +1086,7 @@ fn subcommand_name(m: Matches) -> Option[String] {
 
 /// Returns the invoked subcommand's `Matches`, if any.
 fn subcommand_matches(m: Matches) -> Option[Matches] {
-  match Vec.get(m.subcommand, 0usize) {
+  match vec.get(m.subcommand, 0usize) {
     Some((_, sub_m)) -> Some(sub_m),
     None -> None,
   }
@@ -1104,11 +1104,11 @@ fn _render_usage_for(root: Command, path: Vec[String]) -> String {
   |> fold(base, |acc, p| {
     let dots = if p.multiple { "..." } else { "" };
     let label = if p.required { "<{p.name}{dots}>" } else { "[{p.name}{dots}]" };
-    acc |> Vec.push(label)
+    acc |> vec.push(label)
   });
   let all_parts = if !is_empty(target.subcommands) {
     let sub_label = if target.subcommand_required { "<COMMAND>" } else { "[COMMAND]" };
-    with_pos |> Vec.push(sub_label)
+    with_pos |> vec.push(sub_label)
   } else {
     with_pos
   };
@@ -1154,8 +1154,8 @@ fn _render_help_for(root: Command, path: Vec[String]) -> String {
 
   let with_args = if !is_empty(target.positionals) {
     let sec = with_cmds
-    |> Vec.push("")
-    |> Vec.push("Arguments:");
+    |> vec.push("")
+    |> vec.push("Arguments:");
 
     target.positionals
     |> fold(sec, |acc, p| {
@@ -1168,8 +1168,8 @@ fn _render_help_for(root: Command, path: Vec[String]) -> String {
   };
 
   let opts_sec = with_args
-  |> Vec.push("")
-  |> Vec.push("Options:");
+  |> vec.push("")
+  |> vec.push("Options:");
 
   let after_flags = target.flags
   |> fold(opts_sec, |acc, f| {
@@ -1177,7 +1177,7 @@ fn _render_help_for(root: Command, path: Vec[String]) -> String {
       Some(ch) -> "-{ch}, ",
       None -> "    ",
     };
-    acc |> Vec.push("  {short_col}--{f.long}    {f.help}")
+    acc |> vec.push("  {short_col}--{f.long}    {f.help}")
   });
 
   let after_opts = target.opts
@@ -1194,7 +1194,7 @@ fn _render_help_for(root: Command, path: Vec[String]) -> String {
       Some(dv) -> " [default: {dv}]",
       None -> if o.required { " (required)" } else { "" },
     };
-    acc |> Vec.push("  {short_col}--{o.long} <{o.value_name}>    {o.help}{env_note}{def_note}")
+    acc |> vec.push("  {short_col}--{o.long} <{o.value_name}>    {o.help}{env_note}{def_note}")
   });
 
   after_opts
@@ -1217,18 +1217,18 @@ fn _collect_all_env_keys(root: Command) -> Vec[String] {
   let init_stack: Vec[Command] = [root];
   let init_keys: Vec[String] = [];
   let res = converge((init_stack, init_keys), 4096, |(stack, keys)| {
-    let (rest_stack, popped) = Vec.pop(stack);
+    let (rest_stack, popped) = vec.pop(stack);
     match popped {
       None -> Stop((rest_stack, keys)),
       Some(curr) -> {
         let next_keys = curr.opts
         |> fold(keys, |ks, o| {
           match o.env {
-            Some(k) -> ks |> Vec.push(k),
+            Some(k) -> ks |> vec.push(k),
             None -> ks,
           }
         });
-        let next_stack = Vec.append(rest_stack, curr.subcommands);
+        let next_stack = vec.append(rest_stack, curr.subcommands);
         Continue((next_stack, next_keys))
       },
     }
@@ -1243,9 +1243,9 @@ fn _collect_all_env_keys(root: Command) -> Vec[String] {
 fn run(cmd: Command) -> Matches with(Sys, Io) {
   let argv = Sys.args();
   let env_vars = _collect_all_env_keys(cmd)
-  |> fold(Map.new[String, String](), |acc, key| {
+  |> fold(map.new[String, String](), |acc, key| {
     match Sys.env(key) {
-      Some(val) -> acc |> Map.insert(key, val),
+      Some(val) -> acc |> map.insert(key, val),
       None -> acc,
     }
   });
@@ -1253,18 +1253,18 @@ fn run(cmd: Command) -> Matches with(Sys, Io) {
   match parse_with_env(cmd, argv, env_vars) {
     Ok(matches) -> matches,
     Err(CliError.HelpRequested(path)) -> {
-      Io.println(_render_help_for(cmd, path));
+      println(_render_help_for(cmd, path));
       Sys.exit(0i32)
     },
     Err(CliError.VersionRequested(path)) -> {
-      Io.println(_render_version_for(cmd, path));
+      println(_render_version_for(cmd, path));
       Sys.exit(0i32)
     },
     Err(err) -> {
-      Io.eprintln("error: {format_cli_error(err)}");
-      Io.eprintln("");
-      Io.eprintln(render_usage(cmd));
-      Io.eprintln("For more information, try '--help'.");
+      eprintln("error: {format_cli_error(err)}");
+      eprintln("");
+      eprintln(render_usage(cmd));
+      eprintln("For more information, try '--help'.");
       Sys.exit(2i32)
     },
   }
@@ -1275,9 +1275,9 @@ fn unwrap_or_exit[T](cmd: Command, res: Result[T, CliError]) -> T with(Sys, Io) 
   match res {
     Ok(val) -> val,
     Err(err) -> {
-      Io.eprintln("error: {format_cli_error(err)}");
-      Io.eprintln("");
-      Io.eprintln(render_usage(cmd));
+      eprintln("error: {format_cli_error(err)}");
+      eprintln("");
+      eprintln(render_usage(cmd));
       Sys.exit(2i32)
     },
   }
@@ -1356,7 +1356,7 @@ test "cmdopt: builder pipeline, subcommands, global flags, and multiple values" 
 
 test "cmdopt: global flag placed after subcommand and env fallback" {
   let cli = _test_cli();
-  let env_vars = Map.new[String, String]() |> Map.insert("APP_CONFIG", "custom.toml");
+  let env_vars = map.new[String, String]() |> map.insert("APP_CONFIG", "custom.toml");
   let argv: Vec[String] = ["gob", "build", "--verbose", "app.gob"];
   match parse_with_env(cli, argv, env_vars) {
     Err(e) -> assert_eq(format_cli_error(e), ""),

@@ -417,20 +417,20 @@ fn main() with(Console) {
   assert(!Float.ieee_eq(nan1, nan2));
 
   // 4. Map[f64, String], Set[f64], and SortedMap[f64, String] consistency
-  let m: Map[f64, String] = Map.new()
-    |> Map.insert(neg_zero, "zero")
-    |> Map.insert(nan1, "not-a-number");
-  assert((Map.get(m, pos_zero) |> get_or("")) == "zero");
-  assert((Map.get(m, nan2) |> get_or("")) == "not-a-number");
+  let m: Map[f64, String] = map.new()
+    |> map.insert(neg_zero, "zero")
+    |> map.insert(nan1, "not-a-number");
+  assert((map.get(m, pos_zero) |> get_or("")) == "zero");
+  assert((map.get(m, nan2) |> get_or("")) == "not-a-number");
   assert(len(m) == 2);
 
-  let s: Set[f64] = Set.new()
-    |> Set.insert(neg_zero)
-    |> Set.insert(pos_zero)
-    |> Set.insert(nan1)
-    |> Set.insert(nan2);
+  let s: Set[f64] = set.new()
+    |> set.insert(neg_zero)
+    |> set.insert(pos_zero)
+    |> set.insert(nan1)
+    |> set.insert(nan2);
   assert(len(s) == 2);
-  assert(Set.contains(s, pos_zero) && Set.contains(s, nan2));
+  assert(set.contains(s, pos_zero) && set.contains(s, nan2));
 
   let sm: SortedMap[f64, String] = SortedMap.new()
     |> SortedMap.insert(nan1, "nan")

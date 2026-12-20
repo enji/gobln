@@ -1,5 +1,5 @@
 //! Unit and end-to-end tests for Task 09: `stdlib/collections.gob`
-//! (`Map.update`, `Set.union`/`intersection`/`difference`, `PriorityQueue[T]`, `BitSet`).
+//! (`map.update`, `set.union`/`intersection`/`difference`, `PriorityQueue[T]`, `BitSet`).
 //!
 //! Verifies both `--target wasi` and `--target native`, Controlled First-Argument ADL,
 //! FBIP `rc == 1` vs. CoW `rc > 1`, non-64-multiple `BitSet` padding masking, runtime traps,
@@ -108,8 +108,8 @@ fn bump_with_audit(m: Map[String, i64], k: String) -> Map[String, i64] with(Audi
 }
 
 fn main() with(Console) {
-  // 1. Map.update: absent inserts default WITHOUT invoking callback; present updates with f(v) & propagates effects.
-  let m0: Map[String, i64] = Map.new();
+  // 1. map.update: absent inserts default WITHOUT invoking callback; present updates with f(v) & propagates effects.
+  let m0: Map[String, i64] = map.new();
   let m1 = handle {
     m0
       |> bump_with_audit("a")
@@ -132,21 +132,21 @@ fn main() with(Console) {
   assert_eq(m2 |> get("a"), Some(30));
 
   // Dynamic String values & defaults (default dropped on hit)
-  let ms0: Map[String, String] = Map.new()
-    |> Map.update("k", "init", |s| String.append(s, "!"));
-  let ms1 = ms0 |> update("k", "unused-default", |s| String.append(s, "+ok"));
+  let ms0: Map[String, String] = map.new()
+    |> map.update("k", "init", |s| string.append(s, "!"));
+  let ms1 = ms0 |> update("k", "unused-default", |s| string.append(s, "+ok"));
   assert_eq(ms1 |> get("k"), Some("init+ok"));
 
-  // 2. Set.union, Set.intersection, Set.difference (empty, disjoint, overlapping, identical, CoW, ADL)
-  let e1: Set[i64] = Set.new();
-  let e2: Set[i64] = Set.new();
+  // 2. set.union, set.intersection, set.difference (empty, disjoint, overlapping, identical, CoW, ADL)
+  let e1: Set[i64] = set.new();
+  let e2: Set[i64] = set.new();
   assert_eq(len(e1 |> union(e2)), 0usize);
   assert_eq(len(e1 |> intersection(e2)), 0usize);
   assert_eq(len(e1 |> difference(e2)), 0usize);
 
-  let a: Set[i64] = Set.new() |> insert(1) |> insert(2) |> insert(3);
-  let b: Set[i64] = Set.new() |> insert(3) |> insert(4) |> insert(5);
-  let c: Set[i64] = Set.new() |> insert(10) |> insert(20);
+  let a: Set[i64] = set.new() |> insert(1) |> insert(2) |> insert(3);
+  let b: Set[i64] = set.new() |> insert(3) |> insert(4) |> insert(5);
+  let c: Set[i64] = set.new() |> insert(10) |> insert(20);
 
   let u = a |> union(b);
   let inter_ab = a |> intersection(b);
@@ -169,9 +169,9 @@ fn main() with(Console) {
 
   // Asymmetric intersection O(min(|small|, |large|)) with Set[String]
   let big_s: Set[String] = (0..20) |> map(|i| "s{i}") |> collect();
-  let small_s: Set[String] = Set.new() |> insert("s5") |> insert("s15") |> insert("missing");
-  let inter_s1 = Set.intersection(big_s, small_s);
-  let inter_s2 = Set.intersection(small_s, big_s);
+  let small_s: Set[String] = set.new() |> insert("s5") |> insert("s15") |> insert("missing");
+  let inter_s1 = set.intersection(big_s, small_s);
+  let inter_s2 = set.intersection(small_s, big_s);
   assert_eq(len(inter_s1), 2usize);
   assert_eq(len(inter_s2), 2usize);
   assert((inter_s1 |> contains("s5")) && (inter_s2 |> contains("s15")));
@@ -193,7 +193,7 @@ fn drain_i64(pq: PriorityQueue[i64]) -> Vec[i64] {
   let (_, out) = (0usize..len(pq)) |> fold((pq, init_out), |(q, acc), _| {
     let (q2, top) = q |> pop();
     match top {
-      Some(v) -> (q2, Vec.push(acc, v)),
+      Some(v) -> (q2, vec.push(acc, v)),
       None -> (q2, acc),
     }
   });
@@ -450,20 +450,20 @@ extern "C" {
 }
 
 fn work() -> i64 {
-  // 1. Map.update with dynamic heap-allocated String default dropped on present keys (zero leaks!)
-  let m0: Map[i64, String] = Map.new()
-    |> Map.update(1, "base-1", |s| s)
-    |> Map.update(2, "base-2", |s| s);
+  // 1. map.update with dynamic heap-allocated String default dropped on present keys (zero leaks!)
+  let m0: Map[i64, String] = map.new()
+    |> map.update(1, "base-1", |s| s)
+    |> map.update(2, "base-2", |s| s);
   let m1 = (0..5) |> fold(m0, |acc, i| {
     let unused_def = "drop-default-{i}";
     acc |> update(1, unused_def, |s| s)
   });
-  let mc = (0..10) |> fold(Map.new[i64, i64](), |acc, i| acc |> update(i % 3, 1, |n| n + 1));
+  let mc = (0..10) |> fold(map.new[i64, i64](), |acc, i| acc |> update(i % 3, 1, |n| n + 1));
   let map_score = (len(m1) + len(mc)) as i64;
 
-  // 2. Set.union / intersection / difference with Set[String]
-  let sa: Set[String] = Set.new() |> insert("a") |> insert("b") |> insert("c");
-  let sb: Set[String] = Set.new() |> insert("b") |> insert("c") |> insert("d");
+  // 2. set.union / intersection / difference with Set[String]
+  let sa: Set[String] = set.new() |> insert("a") |> insert("b") |> insert("c");
+  let sb: Set[String] = set.new() |> insert("b") |> insert("c") |> insert("d");
   let su = sa |> union(sb);
   let si = sa |> intersection(sb);
   let sd = sa |> difference(sb);
@@ -552,14 +552,14 @@ fn f() -> PriorityQueue[NoOrd] {
 use std.collections.Set;
 type NoHash = (x: i64);
 fn f(a: Set[NoHash], b: Set[NoHash]) -> Set[NoHash] {
-  Set.union(a, b)
+  set.union(a, b)
 }
 "#;
   let ast2 = parse_source("bad_set.gob", bad_set_hash).unwrap();
   let errs2 = check_program("bad_set.gob", bad_set_hash, &ast2).expect_err("NoHash must fail T: Hash");
   assert!(
     errs2.iter().any(|e| e.error_code == E0303_UNSATISFIED_TRAIT_BOUND),
-    "expected E0303 for Set.union[NoHash], got: {}",
+    "expected E0303 for set.union[NoHash], got: {}",
     format_diagnostics_json(&errs2)
   );
 }

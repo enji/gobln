@@ -208,7 +208,7 @@ impl<'a> TypeChecker<'a> {
           let (msg, hint) = match entry.origin {
             TyVarOrigin::EmptyArrayLit => (
               "cannot infer element type of empty array literal `[]` (空配列 `[]` の要素型を推論できません)".to_string(),
-              "Add a type annotation `let xs: Vec[T] = [];` or use `Vec.new[T]()`.".to_string(),
+              "Add a type annotation `let xs: Vec[T] = [];` or use `vec.new[T]()`.".to_string(),
             ),
             TyVarOrigin::CollectionNew(ctor) => (
               format!("cannot infer type argument of `{ctor}()`"),

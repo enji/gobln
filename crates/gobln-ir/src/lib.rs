@@ -330,8 +330,8 @@ mod tests {
     // Unique pipeline: `v` consumed at last use -> ZERO RcInc on VecPush!
     let unique_src = r#"
       fn main() {
-        let v: Vec[i64] = [1, 2, 3] |> Vec.push(4) |> Vec.push(5);
-        let _ = Vec.len(v);
+        let v: Vec[i64] = [1, 2, 3] |> vec.push(4) |> vec.push(5);
+        let _ = vec.len(v);
       }
     "#;
     let ast = parse_source("unique.gob", unique_src).expect("parse ok");
@@ -355,12 +355,12 @@ mod tests {
       "unique Vec must be deterministically freed via RcDec at last use"
     );
 
-    // Shared value: `v1` used after `Vec.push(v1, 4)` -> MUST emit RcInc so CoW triggers!
+    // Shared value: `v1` used after `vec.push(v1, 4)` -> MUST emit RcInc so CoW triggers!
     let shared_src = r#"
       fn main() {
         let v1: Vec[i64] = [1, 2, 3];
-        let v2 = Vec.push(v1, 4);
-        let _ = Vec.len(v1) + Vec.len(v2);
+        let v2 = vec.push(v1, 4);
+        let _ = vec.len(v1) + vec.len(v2);
       }
     "#;
     let ast2 = parse_source("shared.gob", shared_src).expect("parse ok");
@@ -372,7 +372,7 @@ mod tests {
       .flat_map(|b| &b.insts)
       .filter(|i| matches!(i, IrInst::RcInc { .. }))
       .count();
-    assert!(rc_incs2 >= 1, "shared Vec must emit RcInc before Vec.push to trigger CoW");
+    assert!(rc_incs2 >= 1, "shared Vec must emit RcInc before vec.push to trigger CoW");
   }
 
   #[test]
@@ -415,7 +415,7 @@ mod tests {
       fn main() {
         let v: Vec[i64] = [1, 2, 3, 4];
         let r = rev(v);
-        let _ = Vec.len(r);
+        let _ = vec.len(r);
       }
     "#;
     let ast2 = parse_source("rev_fbip.gob", fbip_src).expect("parse ok");

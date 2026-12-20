@@ -201,11 +201,11 @@ fn read_point(p: Point) -> i64 {
 
 fn sum_vec_borrowed(xs: Vec[i64]) -> i64 {
   let n = len(xs);
-  let a = match Vec.get(xs, 0) {
+  let a = match vec.get(xs, 0) {
     Some(v) -> v,
     None -> 0,
   };
-  let b = match Vec.get(xs, n - 1) {
+  let b = match vec.get(xs, n - 1) {
     Some(v) -> v,
     None -> 0,
   };
@@ -214,27 +214,27 @@ fn sum_vec_borrowed(xs: Vec[i64]) -> i64 {
 
 fn transient_work() -> i64 {
   // Unique FBIP String building + Vec in-place push + CoW fork
-  let s = String.with_capacity(64)
-    |> String.append("hello")
-    |> String.push_char(' ')
-    |> String.append("native");
-  let v0: Vec[i64] = Vec.new();
-  let v1 = v0 |> Vec.push(10) |> Vec.push(20) |> Vec.push(30);
+  let s = string.with_capacity(64)
+    |> string.append("hello")
+    |> string.push_char(' ')
+    |> string.append("native");
+  let v0: Vec[i64] = vec.new();
+  let v1 = v0 |> vec.push(10) |> vec.push(20) |> vec.push(30);
   // Shared reference triggers CoW while v1 remains intact
-  let v2 = Vec.push(v1, 40);
-  let v3 = Vec.set(v1, 0, 99);
+  let v2 = vec.push(v1, 40);
+  let v3 = vec.set(v1, 0, 99);
   let p: Point = (len(v2) as i64, len(v3) as i64);
   let s_len = len(s) as i64;
 
   // Exercise Map, Set, SortedMap, Deque, Heap, Grid, BitSet natively
-  let m0: Map[String, i64] = Map.new();
-  let m = m0 |> Map.insert("k", 7);
-  let mv = match Map.get(m, "k") {
+  let m0: Map[String, i64] = map.new();
+  let m = m0 |> map.insert("k", 7);
+  let mv = match map.get(m, "k") {
     Some(v) -> v,
     None -> 0,
   };
-  let st0: Set[i64] = Set.new();
-  let st = st0 |> Set.insert(1) |> Set.insert(2);
+  let st0: Set[i64] = set.new();
+  let st = st0 |> set.insert(1) |> set.insert(2);
   let sm0: SortedMap[i64, i64] = SortedMap.new();
   let sm = sm0 |> SortedMap.insert(3, 30) |> SortedMap.insert(1, 10);
   let dq0: Deque[i64] = Deque.new();
@@ -729,7 +729,7 @@ type Vec2 = (x: i64, y: i64);
 fn non_escaping_sroa(a: i64, b: i64) -> i64 {
   let v: Vec2 = (a + 1, b + 2);
   let arr: Array[i64, 4] = [v.x, v.y, a * 2, b * 3];
-  let opt: Option[i64] = Array.get(arr, 0) + Array.get(arr, 1) + Array.get(arr, 2) + Array.get(arr, 3);
+  let opt: Option[i64] = array.get(arr, 0) + array.get(arr, 1) + array.get(arr, 2) + array.get(arr, 3);
   match opt {
     Option.Some(total) -> total,
     Option.None -> 0,
@@ -820,14 +820,14 @@ fn main() with(Console, Diverge, Failed[Error]) {
 
   // 2. Vec, String, Map, Set + derived Eq/Ord/Hash/Show + Numeric generic bound
   let xs: Vec[i64] = [1, 2, 3];
-  let m0: Map[BoxedNum, i64] = Map.new();
-  let m = m0 |> Map.insert((rv,), add_generic(10, 20));
-  let mv = match Map.get(m, (7,)) {
+  let m0: Map[BoxedNum, i64] = map.new();
+  let m = m0 |> map.insert((rv,), add_generic(10, 20));
+  let mv = match map.get(m, (7,)) {
     Some(v) -> v,
     None -> 0,
   };
-  let st0: Set[i64] = Set.new();
-  let st = st0 |> Set.insert(1) |> Set.insert(2);
+  let st0: Set[i64] = set.new();
+  let st = st0 |> set.insert(1) |> set.insert(2);
 
   // 3. Traversal primitives: collect, each, eachb, fold, foldb, scan, scanb, converge, event_loop
   let doubled = collect(xs, |x| x * 2);
@@ -855,7 +855,7 @@ fn main() with(Console, Diverge, Failed[Error]) {
   // 5. Qualified Console (Console.print / Console.println / Console.read_line)
   let line = Console.read_line();
   Console.print("echo:");
-  Console.println("{line}|mv={mv}|sum={sum}|scan={scan_sum}|fu={fuv}|conv={conv_v}|ev={ev}|set={Set.len(st)}|ok={ok_v}");
+  Console.println("{line}|mv={mv}|sum={sum}|scan={scan_sum}|fu={fuv}|conv={conv_v}|ev={ev}|set={set.len(st)}|ok={ok_v}");
 }
 "#;
 
@@ -891,10 +891,20 @@ fn main() with(Console, Diverge, Failed[Error]) {
     );
   }
 
-  // Verify `Console` is strictly qualified-only (unqualified `println` must fail)
-  let unqualified_println = "fn main() with(Console) { println(\"nope\") }";
-  let ast = gobln::parse_source("bad_print.gob", unqualified_println).expect("parse");
-  let errs = gobln::check_program("bad_print.gob", unqualified_println, &ast).expect_err("unqualified println must fail");
+  // Verify Prelude `println` works with `with(Console)`, requires `Console` effect, and `read_line` stays qualified
+  let prelude_println_ok = "fn main() with(Console) { println(\"ok\") }";
+  let ast_ok = gobln::parse_source("ok_print.gob", prelude_println_ok).expect("parse");
+  gobln::check_program("ok_print.gob", prelude_println_ok, &ast_ok).expect("prelude println with(Console) must succeed");
+
+  let pure_println = "fn main() { println(\"nope\") }";
+  let ast_pure = gobln::parse_source("pure_print.gob", pure_println).expect("parse");
+  let errs_pure = gobln::check_program("pure_print.gob", pure_println, &ast_pure).expect_err("pure println must fail");
+  assert!(errs_pure.iter().any(|e| e.error_code == "E0201_EFFECT_MISMATCH"));
+
+  let unqualified_read_line = "fn main() with(Console) { let _ = read_line(); }";
+  let ast = gobln::parse_source("bad_read_line.gob", unqualified_read_line).expect("parse");
+  let errs = gobln::check_program("bad_read_line.gob", unqualified_read_line, &ast)
+    .expect_err("unqualified read_line must fail");
   assert!(errs.iter().any(|e| e.error_code == "E0203_UNDEFINED_SYMBOL"));
 
   // Verify `event_loop` without `with(Diverge)` is rejected!
@@ -1154,7 +1164,7 @@ fn parse_pos(s: String) -> Result[i64, NumParseError] {{
   }} else if s == "30" {{
     Ok(30)
   }} else {{
-    Err(("bad:" |> String.append(s),))
+    Err(("bad:" |> string.append(s),))
   }}
 }}
 
@@ -1166,10 +1176,10 @@ fn err_val(msg: String) -> Result[i64, NumParseError] {{
   Err((msg,))
 }}
 
-// 1. Basic `?`, `a()? + b()?`, `Fs.read_to_string(p)? |> String.lines()`, `p |> Fs.read_to_string()?`,
+// 1. Basic `?`, `a()? + b()?`, `Fs.read_to_string(p)? |> string.lines()`, `p |> Fs.read_to_string()?`,
 //    `Result.or_fail`, `Option.ok_or`, and multi-Failed union `with(Fs, Failed[IoError], Failed[NumParseError])`.
 fn sum_file_and_opt(p: String, opt: Option[i64]) -> i64 with(Fs, Failed[IoError], Failed[NumParseError]) {{
-  let lines = Fs.read_to_string(p)? |> String.lines();
+  let lines = Fs.read_to_string(p)? |> string.lines();
   let raw_again = p |> Fs.read_to_string()?;
   let raw_or_fail = Fs.read_to_string(p) |> Result.or_fail();
   assert(raw_again == raw_or_fail);
@@ -1194,8 +1204,8 @@ fn step_with_log(x: i64) -> Result[String, NumParseError] with(Console) {{
   if x == 3 {{
     Err(("fail-3",))
   }} else {{
-    let s = String.with_capacity(16) |> String.append("k-");
-    Ok(String.append(s, Show.show(x)))
+    let s = string.with_capacity(16) |> string.append("k-");
+    Ok(string.append(s, Show.show(x)))
   }}
 }}
 
@@ -1204,10 +1214,10 @@ fn fused_collect_fail() -> Vec[String] with(Console, Failed[NumParseError]) {{
 }}
 
 fn fused_fold_fail() -> String with(Console, Failed[NumParseError]) {{
-  let init = String.with_capacity(32);
+  let init = string.with_capacity(32);
   (1..=5)
     |> map(|x| step_with_log(x)?)
-    |> fold(init, |acc, s| String.append(acc, s))
+    |> fold(init, |acc, s| string.append(acc, s))
 }}
 
 fn main() with(Io) {{

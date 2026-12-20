@@ -16,8 +16,8 @@ Gobln's grammar enforces **a single valid syntactic representation** for every s
   - `[ ... ]` is used for **generic type arguments (`Vec[T]`, `Array[T, N]`, `foo[T]()`, `Type.func[T]()`, `mod.func[T]()`, `a.b.func[T]()`)** and **array/collection literals (`[1, 2, 3]`)**. Explicit type arguments `[T, ...]` are only valid directly before a call `(...)` on an identifier, type-qualified path, or lowercase module-qualified path.
 3. **Dot-Unified Path Resolution and Case Conventions (`::` Forbidden):**
   - All qualified paths use `.` exclusively (`::` is forbidden: `E0109_FORBIDDEN_CONSTRUCT`).
-  - `PascalCase` identifiers: modules, types, `enum` variants, traits, effects (e.g., `Vec.push`, `Color.Red`, `Option.Some(v)`, `Fs.read`).
-  - `snake_case` identifiers: variables, functions, tuple fields (e.g., `point.x`).
+  - `PascalCase` identifiers: types, `enum` variants, traits, and effects (e.g., `Color.Red`, `Option.Some(v)`, `Fs.read_to_string`, `Console.println`, `Sys.args`, `ErrorKind.NotFound`).
+  - `snake_case` identifiers: modules, variables, functions, and tuple fields (e.g., `math.gcd`, `math.PI`, `vec.new()`, `string.from_bytes`, `bigint.from_i64`, `io.println`, `point.x`). Automatic PascalCase module aliases (`Math.*`, `Vec.*`, `String.*`, `BigInt.*`, `Io.*`, `Map.*`, `Set.*`, `Slice.*`, `Array.*`) are disallowed (`E0203_UNDEFINED_SYMBOL`).
 4. **Forbidden Constructs and Type Conversion Policy:**
   - **Forbidden constructs:** macros, custom infix operators, implicit operator precedence changes, `::` path separators, `null`/`nil`, `as` casts in expressions (only `use ... as Alias` is allowed), `while`/`loop`/`for`/`break`/`continue`/`goto`, statement-level `return`, `do` notation, wildcard imports (`use mod.*;`), user-defined `trait` declarations and `impl` blocks (use `derive(...)` for built-in traits and module-qualified functions + `|>` pipelines instead), `range(a, b)` calls, anonymous named tuples `(x: 1, y: 2)`, brace-delimited records/variants (`Point { x: 1, y: 2 }`), empty `with()`, and compound assignment operators (`+=`, `-=`, `&=`, `|=`, `^=`, `<<=`, `>>=`, etc.).
   - **Type conversions:** `x as T` in expressions is forbidden (`E0109_FORBIDDEN_CONSTRUCT`); use explicit conversion functions (`bitcast[T](x)`, `retag[T](x)`, `widen[T](x)`, `narrow[T](x)`) or `String.parse[T]` instead. Legacy `convert[T](x)` is removed (`E0109_FORBIDDEN_CONSTRUCT`).
@@ -99,7 +99,7 @@ use net.http.Client as HttpClient;     // Alias
   - **Built-in `String` & `ParseError` operations (`std.string`, `stdlib/string.gob`):** `String.parse[T: Parse]`, `String.parse_radix[T: ParseRadix]`, `String.with_capacity`, `String.append`, `String.push_char`, `String.from_bytes`, `String.from_chars`, `String.bytes`, `String.chars`, `String.lines`, `String.split` (traps if `sep == ""`), `String.split_once`, `String.split_whitespace`, `String.strip_prefix`, `String.strip_suffix`, `String.trim`, `String.trim_start`, `String.trim_end`, `String.contains`, `String.starts_with`, `String.ends_with`, `String.replace`, `String.join` (pre-sized FBIP join on `Vec[String]`, also via ADL `parts |> join(sep)`), `String.len`, `String.concat`, `String.eq`; plus `ParseError` and `ParseError.to_error(err: ParseError) -> Error` (all receiver operations also work via Controlled First-Argument ADL).
   - **Closed built-in traits:** `Eq`, `Ord` (`Ord.cmp`, `Ord.max`, `Ord.min`), `Hash`, `Show`, `Numeric`, `Parse`, `ParseRadix` (plus derive-only `Discriminant` on `enum` and `CRepr` on `type`).
   - **Error, formatting, length, arithmetic & traversal/collection primitives (type-directed static dispatch):** `Failed` (`Failed.fail` / `Failed.raise`, `Failed.catch` / `catch`), `ErrorKind` (`NotFound`, `PermissionDenied`, `AlreadyExists`, `InvalidInput`, `InvalidData`, `UnexpectedEof`, `TimedOut`, `Interrupted`, `Unsupported`, `Io`, `Other`), `Error` (`Error.new`, `Error.other`), `Result.map_err`, `Result.or_fail`, `get_or`, `get_or_else`, `and_then` (statically dispatched for `Option[T]` and `Result[T, E]`; `unwrap_or` / `unwrap_or_else` are removed), `to_string` (dispatched for `Show` types), `len`, `is_empty`, `saturating_sub`, `collect`, `each`, `eachb`, `fold`, `foldb`, `scan`, `scanb`, `converge`, `event_loop`, `map`, `filter`, `filter_map`, `flat_map`, `flatten`, `step_by`, `chain`, `zip`, `zip_with_index` (yields `(T, usize)`; `enumerate` is removed), `windows`, `chunks`, `take`, `take_while`, `drop`, `drop_while`, `skip_while`, `rev`, `sum`, `product`, `max`, `min`, `count`, `any`, `all`, `find`, `find_map`, `position`, `nth`.
-  - **Qualified I/O effects, types, minimal stdio & aliases (`std.io`, `stdlib/io.gob`):** `Console` (`Console.println`, `Console.print`, `Console.eprint`, `Console.eprintln`, `Console.read_line`; unqualified `println` is NOT in prelude), `Fs` (Rust `std::fs`-aligned file & directory operations), `IoError`, `DirEntry` (`path`, `file_name`), `Io` (`effect Io = Console + Fs;`), and delegating stdio helpers `Io.print`, `Io.println`, `Io.eprint`, `Io.eprintln` (all `with(Console)`, delegating to `Console.*` and therefore usable in both `with(Console)` and `with(Io)` contexts, also importable via `use std.io.{print, println, eprint, eprintln};`).
+  - **Qualified I/O effects, types, minimal stdio & aliases (`std.io`, `stdlib/io.gob`):** `Console` (`Console.println`, `Console.print`, `Console.eprint`, `Console.eprintln`, `Console.read_line`), `Fs` (Rust `std::fs`-aligned file & directory operations), `IoError`, `DirEntry` (`path`, `file_name`), `Io` (`effect Io = Console + Fs;`), and delegating stdio helpers `print`, `println`, `eprint`, `eprintln` (all `with(Console)`, delegating to `Console.*`, re-exported directly in Prelude, and also callable qualified as `io.print` / `io.println` / `io.eprint` / `io.eprintln`).
 
 ---
 
@@ -241,8 +241,10 @@ mul_expr        = unary_expr { ( '*' | '/' | '%' ) unary_expr } ;
 unary_expr      = ( '-' | '!' | '~' ) unary_expr | postfix_expr ;
 
 postfix_expr    = primary_expr { postfix_op } ;
-postfix_op      = [ type_args ] '(' [ arg_list ] ')'  (* type_args valid only on ident, Type.func, or mod.func / a.b.func paths *)
+postfix_op      = [ type_args ] '(' [ arg_list ] ')'  (* type_args valid only on ident, Type.func, or mod.func / a.b.func / expr.fn paths *)
                 | '.' snake_ident
+                | '.' pascal_ident  (* constants on dotted module paths, e.g. math.PI *)
+                | '.' '(' dotted_path ')' [ type_args ] '(' [ arg_list ] ')'  (* parenthesized Koka dot-call *)
                 | '.' int_lit
                 | '[' expr ']'
                 | '?' ;
@@ -283,14 +285,21 @@ pattern         = '_' | int_lit | '-' int_lit | char_lit | byte_lit | bool_lit |
 
 ## 7. Desugaring Rules
 
-### 7.1 Pipeline Operator `|>`
-Instead of OOP method syntax (`impl Type { fn ... }`), Gobln uses data-flow pipelines:
-- `x |> f(a, b)` → `f(x, a, b)`
-- `x |> f()` → `f(x)`
-- `x |> f` → `f(x)`
-- `x |> Mod.f(a)` → `Mod.f(x, a)`
-- `x |> mod.f[T](a)` → `mod.f[T](x, a)` (and `x |> a.b.f[T](a)` → `a.b.f[T](x, a)`)
-- `x |> filter(|y| y > 0) |> fold(0, |acc, y| acc + y)` → `fold(filter(x, |y| y > 0), 0, |acc, y| acc + y)`
+### 7.1 Pipeline Operator `|>` and Koka-Style Dot-Call Sugar
+Instead of OOP method syntax (`impl Type { fn ... }`), Gobln supports both data-flow pipelines and Koka-style dot-call sugar (lowering to identical IR and Perceus RC/FBIP behavior):
+- **Pipeline operator `|>`:**
+  - `x |> f(a, b)` → `f(x, a, b)`
+  - `x |> f()` → `f(x)`
+  - `x |> f` → `f(x)`
+  - `x |> mod.f(a)` → `mod.f(x, a)` (and `x |> mod.f[T](a)` → `mod.f[T](x, a)`)
+  - `x |> filter(|y| y > 0) |> fold(0, |acc, y| acc + y)` → `fold(filter(x, |y| y > 0), 0, |acc, y| acc + y)`
+- **Koka-style dot calls (`.`):**
+  - When `expr` is not a module namespace and not a PascalCase Effect/Enum name (and has no function-typed record field of the same name):
+    - `expr.ident()` → `ident(expr)`
+    - `expr.ident(a, b)` → `ident(expr, a, b)`
+    - `expr.ident[T1, T2](a)` → `ident[T1, T2](expr, a)`
+  - Parenthesized qualified dot calls: `expr.(mod.fn)(a)` → `mod.fn(expr, a)` and `expr.(mod.fn)[T](a)` → `mod.fn[T](expr, a)`.
+  - Unparenthesized `expr.mod.fn(a)` is parsed as field access `(expr.mod).fn(a)` and rejected with `E0207_INVALID_FIELD` if `expr` has no field `mod`.
 
 ### 7.2 Rust-Style Lambdas, `guard`, and the 6 Iteration Functions
 - Lambdas are passed directly as arguments inside `(...)` (e.g., `collect(xs, |x| ...)`, `fold(xs, 0, |acc, x| acc + x)`, `transaction(|| { ... })`). Trailing blocks and `{ x -> ... }` are forbidden.

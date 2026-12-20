@@ -232,13 +232,13 @@ fn main() with(Console) {
   // u32 overloads (unqualified, qualified Math.*, and pipeline)
   assert_eq(popcount(0u32), 0u32);
   assert_eq(popcount(0b101101u32), 4u32);
-  assert_eq(Math.popcount(4294967295u32), 32u32);
+  assert_eq(math.popcount(4294967295u32), 32u32);
   assert_eq(0b111000u32 |> popcount(), 3u32);
 
   assert_eq(leading_zeros(0u32), 32u32);
   assert_eq(leading_zeros(1u32), 31u32);
-  assert_eq(Math.leading_zeros(2147483648u32), 0u32);
-  assert_eq(16u32 |> Math.leading_zeros(), 27u32);
+  assert_eq(math.leading_zeros(2147483648u32), 0u32);
+  assert_eq(16u32 |> math.leading_zeros(), 27u32);
 
   assert_eq(trailing_zeros(0u32), 32u32);
   assert_eq(trailing_zeros(1u32), 0u32);
@@ -312,9 +312,9 @@ fn main() with(Console) {
   assert(approx(PI, 3.141592653589793, 1.0e-15));
   assert(approx(TAU, 2.0 * PI, 1.0e-15));
   assert(approx(E, 2.718281828459045, 1.0e-15));
-  assert_eq(Math.PI, PI);
-  assert_eq(Math.TAU, TAU);
-  assert_eq(Math.E, E);
+  assert_eq(math.PI, PI);
+  assert_eq(math.TAU, TAU);
+  assert_eq(math.E, E);
 
   // sqrt, cbrt, hypot, lerp, angle conversion
   assert_eq(sqrt(9.0), 3.0);
@@ -456,10 +456,10 @@ use std.math.PI;
 fn main() with(Console) {
   assert_eq(gcd(24u64, 36u64), 12u64);
   assert_eq(lcm(4u64, 6u64), 12u64);
-  assert_eq(Math.gcd(15u64, 25u64), 5u64);
-  assert_eq(Math.popcount(0b1011u32), 3u32);
-  assert_eq(Math.PI, PI);
-  assert_eq(Math.round(-2.5), -3.0);
+  assert_eq(math.gcd(15u64, 25u64), 5u64);
+  assert_eq(math.popcount(0b1011u32), 3u32);
+  assert_eq(math.PI, PI);
+  assert_eq(math.round(-2.5), -3.0);
   Console.println("imports_ok");
 }
 "#;
@@ -502,14 +502,14 @@ fn regression_no_stdlib_pub_no_math_dunder_and_direct_builtin_ir() {
     "expected E0101_UNEXPECTED_TOKEN, got {stdlib_pub_err:?}"
   );
 
-  // 2. Removed `Math.__*` helpers must fail with E0203_UNDEFINED_SYMBOL; opt-in `std.math`
+  // 2. Removed `math.__*` helpers must fail with E0203_UNDEFINED_SYMBOL; opt-in `std.math`
   //    builtins must not leak into Prelude; wrong operand type on overloaded bit intrinsics
   //    must fail with E0202_TYPE_MISMATCH.
   for bad_call in [
-    "use std.math; fn main() { let _ = Math.__popcount_u64(1u64); }",
-    "use std.math; fn main() { let _ = Math.__leading_zeros_u32(1u32); }",
-    "use std.math; fn main() { let _ = Math.__sqrt(4.0); }",
-    "use std.math; fn main() { let _ = Math.__mul_mod_u64(2u64, 3u64, 5u64); }",
+    "use std.math; fn main() { let _ = math.__popcount_u64(1u64); }",
+    "use std.math; fn main() { let _ = math.__leading_zeros_u32(1u32); }",
+    "use std.math; fn main() { let _ = math.__sqrt(4.0); }",
+    "use std.math; fn main() { let _ = math.__mul_mod_u64(2u64, 3u64, 5u64); }",
     "fn main() { let _ = sqrt(4.0); }",
     "fn main() { let _ = popcount(1u32); }",
   ] {

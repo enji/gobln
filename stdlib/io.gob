@@ -78,8 +78,8 @@ effect Io = Console + Fs;
 /// # Examples
 /// ```gobln
 /// fn main() with(Console) {
-///   Io.print("hello ");
-///   Io.println("world");
+///   print("hello ");
+///   println("world");
 /// }
 /// ```
 fn print(s: String) with(Console) {
@@ -91,7 +91,7 @@ fn print(s: String) with(Console) {
 /// # Examples
 /// ```gobln
 /// fn main() with(Console) {
-///   Io.println("hello");
+///   println("hello");
 /// }
 /// ```
 fn println(s: String) with(Console) {
@@ -103,8 +103,8 @@ fn println(s: String) with(Console) {
 /// # Examples
 /// ```gobln
 /// fn main() with(Console) {
-///   Io.eprint("warning: ");
-///   Io.eprintln("check input");
+///   eprint("warning: ");
+///   eprintln("check input");
 /// }
 /// ```
 fn eprint(s: String) with(Console) {
@@ -116,7 +116,7 @@ fn eprint(s: String) with(Console) {
 /// # Examples
 /// ```gobln
 /// fn main() with(Console) {
-///   Io.eprintln("error: invalid input");
+///   eprintln("error: invalid input");
 /// }
 /// ```
 fn eprintln(s: String) with(Console) {
