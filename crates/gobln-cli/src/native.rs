@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use anyhow::{Context, Result, anyhow, bail};
 use gobln_ir::{IrModule, lower_program, lower_program_for_tests};
 use gobln_llvm::{EmitMode, OptLevel, emit_native_object, resolve_runtime_feature_libs};
 use gobln_syntax::stdlib::stdlib_module_path_for_file;
@@ -25,7 +26,7 @@ fn unique_tmp_path(prefix: &str, ext: &str) -> PathBuf {
 }
 
 /// Locates `libgobln_runtime.a`, building it via `cargo build --offline -p gobln-runtime` if needed.
-pub fn find_or_build_runtime_lib() -> Result<PathBuf, String> {
+pub fn find_or_build_runtime_lib() -> Result<PathBuf> {
   if let Ok(p) = std::env::var("GOBLN_RUNTIME_LIB") {
     let pb = PathBuf::from(p);
     if pb.is_file() {
@@ -68,7 +69,7 @@ pub fn find_or_build_runtime_lib() -> Result<PathBuf, String> {
       .args(["build", "--offline", "-p", "gobln-runtime"])
       .current_dir(ws_root)
       .status()
-      .map_err(|e| format!("failed to build `gobln-runtime`: {e}"))?;
+      .context("failed to build `gobln-runtime`")?;
     if status.success() {
       let built = ws_root.join("target").join("debug").join("libgobln_runtime.a");
       if built.is_file() {
@@ -77,7 +78,7 @@ pub fn find_or_build_runtime_lib() -> Result<PathBuf, String> {
     }
   }
 
-  Err("could not locate `libgobln_runtime.a` (run `cargo build -p gobln-runtime` or set `GOBLN_RUNTIME_LIB`)".to_string())
+  bail!("could not locate `libgobln_runtime.a` (run `cargo build -p gobln-runtime` or set `GOBLN_RUNTIME_LIB`)")
 }
 
 /// Deterministic 128-bit FNV-1a hash of native source + `[ffi]` config + C source contents.
@@ -126,11 +127,11 @@ pub fn build_native_executable(
   ffi: &FfiConfig,
   base_dir: &Path,
   out_path: &Path,
-) -> Result<String, String> {
+) -> Result<String> {
   let runtime_lib = find_or_build_runtime_lib()?;
-  let feature_libs = resolve_runtime_feature_libs(&ir.required_runtime_features)?;
+  let feature_libs = resolve_runtime_feature_libs(&ir.required_runtime_features).map_err(|e| anyhow!(e))?;
   let main_obj = unique_tmp_path("main", "o");
-  let opt_ll = emit_native_object(ir, mode, opt, &main_obj)?;
+  let opt_ll = emit_native_object(ir, mode, opt, &main_obj).map_err(|e| anyhow!(e))?;
 
   let mut temp_objs = vec![main_obj.clone()];
   for (idx, c_src) in ffi.c_sources.iter().enumerate() {
@@ -142,16 +143,16 @@ pub fn build_native_executable(
       .arg("-o")
       .arg(&c_obj)
       .output()
-      .map_err(|e| format!("failed to invoke `clang` for `{}`: {e}", src_path.display()))?;
+      .with_context(|| format!("failed to invoke `clang` for `{}`", src_path.display()))?;
     if !output.status.success() {
       for o in &temp_objs {
         let _ = fs::remove_file(o);
       }
-      return Err(format!(
+      bail!(
         "failed to compile C source `{}`:\n{}",
         src_path.display(),
         String::from_utf8_lossy(&output.stderr)
-      ));
+      );
     }
     temp_objs.push(c_obj);
   }
@@ -180,14 +181,14 @@ pub fn build_native_executable(
   link_cmd.args(["-lpthread", "-ldl", "-lm"]);
   link_cmd.arg("-o").arg(out_path);
 
-  let link_out = link_cmd.output().map_err(|e| format!("failed to invoke `clang` linker: {e}"))?;
+  let link_out = link_cmd.output().context("failed to invoke `clang` linker")?;
 
   for o in &temp_objs {
     let _ = fs::remove_file(o);
   }
 
   if !link_out.status.success() {
-    return Err(format!("native link failed:\n{}", String::from_utf8_lossy(&link_out.stderr)));
+    bail!("native link failed:\n{}", String::from_utf8_lossy(&link_out.stderr));
   }
 
   Ok(opt_ll)
@@ -195,7 +196,7 @@ pub fn build_native_executable(
 
 pub enum NativeCompileError {
   Diagnostics(Vec<Diagnostic>),
-  Toolchain(String),
+  Toolchain(anyhow::Error),
 }
 
 /// Compiles `.gob` source to a native executable, optionally using a source-hash binary cache.
@@ -241,15 +242,15 @@ pub fn compile_native_cached(
   Ok((temp_bin, true))
 }
 
-pub fn run_native_binary_with_args(bin_path: &Path, args: &[String]) -> Result<i32, String> {
+pub fn run_native_binary_with_args(bin_path: &Path, args: &[String]) -> Result<i32> {
   let status = Command::new(bin_path)
     .args(args)
     .status()
-    .map_err(|e| format!("failed to execute `{}`: {e}", bin_path.display()))?;
+    .with_context(|| format!("failed to execute `{}`", bin_path.display()))?;
   if let Some(code) = status.code() {
     Ok(code)
   } else {
-    Err(format!("native binary terminated abnormally: {status}"))
+    bail!("native binary terminated abnormally: {status}")
   }
 }
 

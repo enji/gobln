@@ -8,6 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
 use config::{Target, find_gob_toml, resolve_config};
 use doc::{DocArgs, DocFormat, run_doc_command};
@@ -155,15 +156,14 @@ fn resolve_start_dir(input: &Path) -> PathBuf {
     .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
 }
 
-fn resolve_entry_input(input: Option<PathBuf>) -> Result<(PathBuf, bool), String> {
+fn resolve_entry_input(input: Option<PathBuf>) -> Result<(PathBuf, bool)> {
   if let Some(path) = input {
     return Ok((path, false));
   }
-  let cwd = std::env::current_dir().map_err(|e| format!("failed to read current working directory: {e}"))?;
+  let cwd = std::env::current_dir().context("failed to read current working directory")?;
   let Some(toml_path) = find_gob_toml(&cwd) else {
-    return Err(
+    bail!(
       "no input `.gob` file specified and no `gob.toml` found in current or parent directories (pass a file path or run `gob init`)"
-        .to_string(),
     );
   };
   let root = toml_path.parent().unwrap_or(&cwd);
@@ -171,11 +171,11 @@ fn resolve_entry_input(input: Option<PathBuf>) -> Result<(PathBuf, bool), String
   if main_gob.is_file() {
     Ok((main_gob, true))
   } else {
-    Err(format!(
+    bail!(
       "found `{}` but `{}` does not exist (pass an explicit `.gob` file path)",
       toml_path.display(),
       main_gob.display()
-    ))
+    );
   }
 }
 
@@ -374,7 +374,7 @@ fn main() -> ExitCode {
           match run_wasi_wasm_with_args(&wasm, &wasi_args) {
             Ok(code) => ExitCode::from((code & 0xff) as u8),
             Err(e) => {
-              eprintln!("runtime error: {e}");
+              eprintln!("runtime error: {e:#}");
               ExitCode::FAILURE
             }
           }
@@ -395,7 +395,7 @@ fn main() -> ExitCode {
               return ExitCode::FAILURE;
             }
             Err(NativeCompileError::Toolchain(e)) => {
-              eprintln!("error: {e}");
+              eprintln!("error: {e:#}");
               return ExitCode::FAILURE;
             }
           };
@@ -406,7 +406,7 @@ fn main() -> ExitCode {
           match run_res {
             Ok(code) => ExitCode::from((code & 0xff) as u8),
             Err(e) => {
-              eprintln!("runtime error: {e}");
+              eprintln!("runtime error: {e:#}");
               ExitCode::FAILURE
             }
           }
@@ -518,7 +518,7 @@ fn main() -> ExitCode {
             Ok(outcomes) => all_outcomes.extend(outcomes),
             Err(NativeCompileError::Diagnostics(diags)) => all_diags.extend(diags),
             Err(NativeCompileError::Toolchain(e)) => {
-              eprintln!("error: {e}");
+              eprintln!("error: {e:#}");
               return ExitCode::FAILURE;
             }
           },

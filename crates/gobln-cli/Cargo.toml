@@ -8,6 +8,7 @@ name = "gob"
 path = "src/main.rs"
 
 [dependencies]
+anyhow.workspace = true
 clap.workspace = true
 gobln-syntax.workspace = true
 gobln-typeck.workspace = true

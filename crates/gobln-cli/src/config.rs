@@ -1,6 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use anyhow::{Context, Result, anyhow, bail};
 use clap::ValueEnum;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
@@ -20,14 +21,14 @@ impl Target {
     }
   }
 
-  pub fn parse(s: &str) -> Result<Self, String> {
+  pub fn parse(s: &str) -> Result<Self> {
     match s {
       "wasi" => Ok(Self::Wasi),
       "web" => Ok(Self::Web),
       "native" => Ok(Self::Native),
-      other => Err(format!(
+      other => bail!(
         "unknown target `{other}` in `gob.toml` (expected `\"wasi\"`, `\"web\"`, or `\"native\"`)"
-      )),
+      ),
     }
   }
 }
@@ -71,7 +72,7 @@ pub struct ResolvedConfig {
 /// search_paths = ["/usr/local/lib"]
 /// c_sources = ["native/helper.c"]
 /// ```
-pub fn parse_gob_toml(content: &str) -> Result<GobConfig, String> {
+pub fn parse_gob_toml(content: &str) -> Result<GobConfig> {
   let mut config = GobConfig::default();
   let mut section = String::new();
 
@@ -106,12 +107,12 @@ pub fn parse_gob_toml(content: &str) -> Result<GobConfig, String> {
         }
       }
       if section == "package" {
-        let parse_str = |field: &str| -> Result<String, String> {
+        let parse_str = |field: &str| -> Result<String> {
           val_buf
             .strip_prefix('"')
             .and_then(|v| v.strip_suffix('"'))
             .map(ToString::to_string)
-            .ok_or_else(|| format!("gob.toml:{line_no}: `{field}` must be a quoted string"))
+            .ok_or_else(|| anyhow!("gob.toml:{line_no}: `{field}` must be a quoted string"))
         };
         match key {
           "name" => config.package.name = Some(parse_str("name")?),
@@ -123,7 +124,7 @@ pub fn parse_gob_toml(content: &str) -> Result<GobConfig, String> {
         let unquoted = val_buf
           .strip_prefix('"')
           .and_then(|v| v.strip_suffix('"'))
-          .ok_or_else(|| format!("gob.toml:{line_no}: `target` must be a quoted string"))?;
+          .ok_or_else(|| anyhow!("gob.toml:{line_no}: `target` must be a quoted string"))?;
         config.target = Some(Target::parse(unquoted)?);
       } else if section == "ffi" {
         match key {
@@ -138,12 +139,12 @@ pub fn parse_gob_toml(content: &str) -> Result<GobConfig, String> {
   Ok(config)
 }
 
-fn parse_string_array(raw: &str, line_no: usize, key: &str) -> Result<Vec<String>, String> {
+fn parse_string_array(raw: &str, line_no: usize, key: &str) -> Result<Vec<String>> {
   let inner = raw
     .trim()
     .strip_prefix('[')
     .and_then(|s| s.strip_suffix(']'))
-    .ok_or_else(|| format!("gob.toml:{line_no}: `{key}` must be a string array `[...]`"))?
+    .ok_or_else(|| anyhow!("gob.toml:{line_no}: `{key}` must be a string array `[...]`"))?
     .trim();
   if inner.is_empty() {
     return Ok(Vec::new());
@@ -156,7 +157,7 @@ fn parse_string_array(raw: &str, line_no: usize, key: &str) -> Result<Vec<String
       continue;
     }
     if c != '"' {
-      return Err(format!("gob.toml:{line_no}: expected quoted string inside `{key}` array"));
+      bail!("gob.toml:{line_no}: expected quoted string inside `{key}` array");
     }
     chars.next();
     let mut s = String::new();
@@ -176,7 +177,7 @@ fn parse_string_array(raw: &str, line_no: usize, key: &str) -> Result<Vec<String
       }
     }
     if !closed {
-      return Err(format!("gob.toml:{line_no}: unterminated string in `{key}` array"));
+      bail!("gob.toml:{line_no}: unterminated string in `{key}` array");
     }
     items.push(s);
   }
@@ -217,9 +218,10 @@ pub fn find_gob_toml(start_dir: &Path) -> Option<PathBuf> {
 /// 1. Explicit `--target` CLI flag (overrides `[build].target`)
 /// 2. Nearest ancestor `gob.toml` (`[build].target` + `[ffi]`)
 /// 3. Default `Target::Wasi` and empty `FfiConfig`
-pub fn resolve_config(cli_target: Option<Target>, start_dir: &Path) -> Result<ResolvedConfig, String> {
+pub fn resolve_config(cli_target: Option<Target>, start_dir: &Path) -> Result<ResolvedConfig> {
   if let Some(config_path) = find_gob_toml(start_dir) {
-    let content = fs::read_to_string(&config_path).map_err(|e| format!("failed to read `{}`: {e}", config_path.display()))?;
+    let content = fs::read_to_string(&config_path)
+      .with_context(|| format!("failed to read `{}`", config_path.display()))?;
     let cfg = parse_gob_toml(&content)?;
     let target = cli_target.or(cfg.target).unwrap_or_default();
     return Ok(ResolvedConfig {
@@ -238,7 +240,7 @@ pub fn resolve_config(cli_target: Option<Target>, start_dir: &Path) -> Result<Re
 }
 
 #[allow(dead_code)]
-pub fn resolve_target(cli_target: Option<Target>, start_dir: &Path) -> Result<Target, String> {
+pub fn resolve_target(cli_target: Option<Target>, start_dir: &Path) -> Result<Target> {
   Ok(resolve_config(cli_target, start_dir)?.target)
 }
 

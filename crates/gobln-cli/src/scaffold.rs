@@ -1,6 +1,8 @@
 use std::fs;
 use std::path::Path;
 
+use anyhow::{Context, Result, anyhow, bail};
+
 pub const TEMPLATE_AGENTS_MD: &str = include_str!("../../../templates/project/AGENTS.md");
 pub const TEMPLATE_CLAUDE_MD: &str = include_str!("../../../templates/project/CLAUDE.md");
 pub const TEMPLATE_CAUTIONS_MD: &str = include_str!("../../../templates/project/doc/ai/gobln-cautions.md");
@@ -32,26 +34,22 @@ pub fn render_gob_toml(pkg_name: &str) -> String {
 
 /// Validates a gobln package name for safe TOML and identifier use:
 /// must start with an ASCII letter and contain only ASCII letters, digits, `-`, or `_`.
-pub fn validate_package_name(name: &str) -> Result<(), String> {
+pub fn validate_package_name(name: &str) -> Result<()> {
   if name.is_empty() {
-    return Err("package name cannot be empty".to_string());
+    bail!("package name cannot be empty");
   }
   let mut chars = name.chars();
   let first = chars.next().unwrap();
   if !first.is_ascii_alphabetic() {
-    return Err(format!(
-      "invalid package name `{name}`: must start with an ASCII letter (`a-z` or `A-Z`)"
-    ));
+    bail!("invalid package name `{name}`: must start with an ASCII letter (`a-z` or `A-Z`)");
   }
   if !chars.all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
-    return Err(format!(
-      "invalid package name `{name}`: only ASCII letters, digits, `-`, and `_` are allowed"
-    ));
+    bail!("invalid package name `{name}`: only ASCII letters, digits, `-`, and `_` are allowed");
   }
   Ok(())
 }
 
-pub fn derive_package_name(dir: &Path, override_name: Option<&str>) -> Result<String, String> {
+pub fn derive_package_name(dir: &Path, override_name: Option<&str>) -> Result<String> {
   if let Some(name) = override_name {
     validate_package_name(name)?;
     return Ok(name.to_string());
@@ -61,34 +59,31 @@ pub fn derive_package_name(dir: &Path, override_name: Option<&str>) -> Result<St
   } else {
     fs::canonicalize(dir)
       .or_else(|_| std::env::current_dir().map(|cwd| cwd.join(dir)))
-      .map_err(|e| format!("failed to determine directory name for `{}`: {e}", dir.display()))?
+      .with_context(|| format!("failed to determine directory name for `{}`", dir.display()))?
   };
   let base = resolved
     .file_name()
     .and_then(|s| s.to_str())
-    .ok_or_else(|| format!("cannot derive a valid UTF-8 package name from `{}`", resolved.display()))?;
+    .ok_or_else(|| anyhow!("cannot derive a valid UTF-8 package name from `{}`", resolved.display()))?;
   validate_package_name(base)?;
   Ok(base.to_string())
 }
 
 /// Implements `gob new <path> [--name <pkg_name>]`.
-pub fn scaffold_new(path: &Path, name: Option<&str>) -> Result<String, String> {
+pub fn scaffold_new(path: &Path, name: Option<&str>) -> Result<String> {
   if path.exists() {
     if !path.is_dir() {
-      return Err(format!(
-        "destination `{}` already exists and is not a directory",
-        path.display()
-      ));
+      bail!("destination `{}` already exists and is not a directory", path.display());
     }
-    let mut entries = fs::read_dir(path).map_err(|e| format!("failed to inspect `{}`: {e}", path.display()))?;
+    let mut entries = fs::read_dir(path).with_context(|| format!("failed to inspect `{}`", path.display()))?;
     if entries.next().is_some() {
-      return Err(format!("destination `{}` already exists and is not empty", path.display()));
+      bail!("destination `{}` already exists and is not empty", path.display());
     }
   }
 
   let pkg_name = derive_package_name(path, name)?;
-  fs::create_dir_all(path.join("src")).map_err(|e| format!("failed to create `src/`: {e}"))?;
-  fs::create_dir_all(path.join("doc/ai")).map_err(|e| format!("failed to create `doc/ai/`: {e}"))?;
+  fs::create_dir_all(path.join("src")).context("failed to create `src/`")?;
+  fs::create_dir_all(path.join("doc/ai")).context("failed to create `doc/ai/`")?;
 
   write_checked(&path.join("gob.toml"), &render_gob_toml(&pkg_name))?;
   write_checked(&path.join(".gitignore"), STARTER_GITIGNORE)?;
@@ -101,18 +96,18 @@ pub fn scaffold_new(path: &Path, name: Option<&str>) -> Result<String, String> {
 
 /// Implements `gob init [--name <pkg_name>] [--force]` in `dir`.
 /// Non-destructive by default: refuses if `gob.toml` exists without `--force`, and NEVER overwrites `src/main.gob`.
-pub fn scaffold_init(dir: &Path, name: Option<&str>, force: bool) -> Result<String, String> {
+pub fn scaffold_init(dir: &Path, name: Option<&str>, force: bool) -> Result<String> {
   let manifest = dir.join("gob.toml");
   if manifest.exists() && !force {
-    return Err(format!(
+    bail!(
       "`gob.toml` already exists in `{}` (pass `--force` to overwrite `gob.toml` and AI docs; existing `src/main.gob` is never overwritten)",
       dir.display()
-    ));
+    );
   }
 
   let pkg_name = derive_package_name(dir, name)?;
-  fs::create_dir_all(dir.join("src")).map_err(|e| format!("failed to create `src/`: {e}"))?;
-  fs::create_dir_all(dir.join("doc/ai")).map_err(|e| format!("failed to create `doc/ai/`: {e}"))?;
+  fs::create_dir_all(dir.join("src")).context("failed to create `src/`")?;
+  fs::create_dir_all(dir.join("doc/ai")).context("failed to create `doc/ai/`")?;
 
   write_checked(&manifest, &render_gob_toml(&pkg_name))?;
 
@@ -137,11 +132,11 @@ pub fn scaffold_init(dir: &Path, name: Option<&str>, force: bool) -> Result<Stri
   Ok(pkg_name)
 }
 
-fn write_checked(path: &Path, content: &str) -> Result<(), String> {
+fn write_checked(path: &Path, content: &str) -> Result<()> {
   if let Some(parent) = path.parent() {
-    fs::create_dir_all(parent).map_err(|e| format!("failed to create `{}`: {e}", parent.display()))?;
+    fs::create_dir_all(parent).with_context(|| format!("failed to create `{}`", parent.display()))?;
   }
-  fs::write(path, content).map_err(|e| format!("failed to write `{}`: {e}", path.display()))
+  fs::write(path, content).with_context(|| format!("failed to write `{}`", path.display()))
 }
 
 #[cfg(test)]

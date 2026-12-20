@@ -10,6 +10,7 @@ use gobln_syntax::stdlib::stdlib_module_path_for_file;
 use gobln_syntax::{Diagnostic, parse_source, parse_stdlib_source};
 use gobln_typeck::check_program;
 use gobln_wasm::emit_wasm;
+use anyhow::{Context, Result, bail};
 use wasmtime::{Caller, Config, Engine, Linker, Module, Store, WasmBacktraceDetails};
 
 use crate::config::Target;
@@ -237,14 +238,14 @@ fn read_guest_u8_vec(caller: &mut Caller<'_, WasiState>, vec_ptr: i32) -> Result
 
 /// Registers WASI Preview 1 (`proc_exit`, `fd_write`, `clock_time_get`) and Gobln direct-style host bindings
 /// (`Console`, `Fs`, `Clock`, `Shell`, `Async`) on the given Wasmtime `Linker`.
-fn register_wasi_and_host_bindings(linker: &mut Linker<WasiState>) -> Result<(), String> {
+fn register_wasi_and_host_bindings(linker: &mut Linker<WasiState>) -> Result<()> {
   linker
     .func_wrap(
       "wasi_snapshot_preview1",
       "proc_exit",
       |_caller: Caller<'_, WasiState>, code: i32| -> Result<(), wasmtime::Error> { Err(wasmtime::Error::new(ProcExit(code))) },
     )
-    .map_err(|e| format!("failed to register proc_exit: {e}"))?;
+    .context("failed to register proc_exit")?;
 
   linker
     .func_wrap(
@@ -261,7 +262,7 @@ fn register_wasi_and_host_bindings(linker: &mut Linker<WasiState>) -> Result<(),
         Ok(0)
       },
     )
-    .map_err(|e| format!("failed to register args_sizes_get: {e}"))?;
+    .context("failed to register args_sizes_get")?;
 
   linker
     .func_wrap(
@@ -289,7 +290,7 @@ fn register_wasi_and_host_bindings(linker: &mut Linker<WasiState>) -> Result<(),
         Ok(0)
       },
     )
-    .map_err(|e| format!("failed to register args_get: {e}"))?;
+    .context("failed to register args_get")?;
 
   linker
     .func_wrap(
@@ -306,7 +307,7 @@ fn register_wasi_and_host_bindings(linker: &mut Linker<WasiState>) -> Result<(),
         Ok(0)
       },
     )
-    .map_err(|e| format!("failed to register environ_sizes_get: {e}"))?;
+    .context("failed to register environ_sizes_get")?;
 
   linker
     .func_wrap(
@@ -336,7 +337,7 @@ fn register_wasi_and_host_bindings(linker: &mut Linker<WasiState>) -> Result<(),
         Ok(0)
       },
     )
-    .map_err(|e| format!("failed to register environ_get: {e}"))?;
+    .context("failed to register environ_get")?;
 
   linker
     .func_wrap(
@@ -386,7 +387,7 @@ fn register_wasi_and_host_bindings(linker: &mut Linker<WasiState>) -> Result<(),
         Ok(0)
       },
     )
-    .map_err(|e| format!("failed to register fd_write: {e}"))?;
+    .context("failed to register fd_write")?;
 
   linker
     .func_wrap(
@@ -412,7 +413,7 @@ fn register_wasi_and_host_bindings(linker: &mut Linker<WasiState>) -> Result<(),
         Ok(0)
       },
     )
-    .map_err(|e| format!("failed to register clock_time_get: {e}"))?;
+    .context("failed to register clock_time_get")?;
 
   linker
     .func_wrap("gobln_host", "sleep_ms", |_caller: Caller<'_, WasiState>, ms: i64| {
@@ -420,13 +421,13 @@ fn register_wasi_and_host_bindings(linker: &mut Linker<WasiState>) -> Result<(),
         std::thread::sleep(Duration::from_millis(ms as u64));
       }
     })
-    .map_err(|e| format!("failed to register sleep_ms: {e}"))?;
+    .context("failed to register sleep_ms")?;
 
   linker
     .func_wrap("gobln_host", "async_yield", |_caller: Caller<'_, WasiState>| {
       std::thread::yield_now();
     })
-    .map_err(|e| format!("failed to register async_yield: {e}"))?;
+    .context("failed to register async_yield")?;
 
   linker
     .func_wrap(
@@ -449,7 +450,7 @@ fn register_wasi_and_host_bindings(linker: &mut Linker<WasiState>) -> Result<(),
         }
       },
     )
-    .map_err(|e| format!("failed to register fs_read_to_string: {e}"))?;
+    .context("failed to register fs_read_to_string")?;
 
   linker
     .func_wrap(
@@ -473,7 +474,7 @@ fn register_wasi_and_host_bindings(linker: &mut Linker<WasiState>) -> Result<(),
         }
       },
     )
-    .map_err(|e| format!("failed to register fs_read: {e}"))?;
+    .context("failed to register fs_read")?;
 
   linker
     .func_wrap(
@@ -498,7 +499,7 @@ fn register_wasi_and_host_bindings(linker: &mut Linker<WasiState>) -> Result<(),
         }
       },
     )
-    .map_err(|e| format!("failed to register fs_write: {e}"))?;
+    .context("failed to register fs_write")?;
 
   linker
     .func_wrap(
@@ -524,7 +525,7 @@ fn register_wasi_and_host_bindings(linker: &mut Linker<WasiState>) -> Result<(),
         }
       },
     )
-    .map_err(|e| format!("failed to register fs_write_string: {e}"))?;
+    .context("failed to register fs_write_string")?;
 
   linker
     .func_wrap(
@@ -554,7 +555,7 @@ fn register_wasi_and_host_bindings(linker: &mut Linker<WasiState>) -> Result<(),
         }
       },
     )
-    .map_err(|e| format!("failed to register fs_copy: {e}"))?;
+    .context("failed to register fs_copy")?;
 
   linker
     .func_wrap(
@@ -581,7 +582,7 @@ fn register_wasi_and_host_bindings(linker: &mut Linker<WasiState>) -> Result<(),
         }
       },
     )
-    .map_err(|e| format!("failed to register fs_rename: {e}"))?;
+    .context("failed to register fs_rename")?;
 
   linker
     .func_wrap(
@@ -600,7 +601,7 @@ fn register_wasi_and_host_bindings(linker: &mut Linker<WasiState>) -> Result<(),
         }
       },
     )
-    .map_err(|e| format!("failed to register fs_remove_file: {e}"))?;
+    .context("failed to register fs_remove_file")?;
 
   linker
     .func_wrap(
@@ -622,7 +623,7 @@ fn register_wasi_and_host_bindings(linker: &mut Linker<WasiState>) -> Result<(),
         }
       },
     )
-    .map_err(|e| format!("failed to register fs_exists: {e}"))?;
+    .context("failed to register fs_exists")?;
 
   linker
     .func_wrap(
@@ -641,7 +642,7 @@ fn register_wasi_and_host_bindings(linker: &mut Linker<WasiState>) -> Result<(),
         }
       },
     )
-    .map_err(|e| format!("failed to register fs_create_dir: {e}"))?;
+    .context("failed to register fs_create_dir")?;
 
   linker
     .func_wrap(
@@ -660,7 +661,7 @@ fn register_wasi_and_host_bindings(linker: &mut Linker<WasiState>) -> Result<(),
         }
       },
     )
-    .map_err(|e| format!("failed to register fs_create_dir_all: {e}"))?;
+    .context("failed to register fs_create_dir_all")?;
 
   linker
     .func_wrap(
@@ -679,7 +680,7 @@ fn register_wasi_and_host_bindings(linker: &mut Linker<WasiState>) -> Result<(),
         }
       },
     )
-    .map_err(|e| format!("failed to register fs_remove_dir: {e}"))?;
+    .context("failed to register fs_remove_dir")?;
 
   linker
     .func_wrap(
@@ -698,7 +699,7 @@ fn register_wasi_and_host_bindings(linker: &mut Linker<WasiState>) -> Result<(),
         }
       },
     )
-    .map_err(|e| format!("failed to register fs_remove_dir_all: {e}"))?;
+    .context("failed to register fs_remove_dir_all")?;
 
   linker
     .func_wrap(
@@ -742,7 +743,7 @@ fn register_wasi_and_host_bindings(linker: &mut Linker<WasiState>) -> Result<(),
         }
       },
     )
-    .map_err(|e| format!("failed to register fs_read_dir: {e}"))?;
+    .context("failed to register fs_read_dir")?;
 
   linker
     .func_wrap(
@@ -796,7 +797,7 @@ fn register_wasi_and_host_bindings(linker: &mut Linker<WasiState>) -> Result<(),
         Ok(())
       },
     )
-    .map_err(|e| format!("failed to register shell_run: {e}"))?;
+    .context("failed to register shell_run")?;
 
   linker
     .func_wrap(
@@ -814,19 +815,19 @@ fn register_wasi_and_host_bindings(linker: &mut Linker<WasiState>) -> Result<(),
         alloc_guest_string(&mut caller, &line)
       },
     )
-    .map_err(|e| format!("failed to register console_read_line: {e}"))?;
+    .context("failed to register console_read_line")?;
 
   Ok(())
 }
 
-fn wasi_engine() -> Result<Engine, String> {
+fn wasi_engine() -> Result<Engine> {
   let mut config = Config::new();
   config.wasm_backtrace_details(WasmBacktraceDetails::Enable);
-  Engine::new(&config).map_err(|e| format!("failed to create Wasmtime engine: {e}"))
+  Engine::new(&config).context("failed to create Wasmtime engine")
 }
 
 /// Executes a WASI Preview 1 `.wasm` binary in-memory via `wasmtime` with CLI `args` and returns its exit code.
-pub fn run_wasi_wasm_with_args(wasm_bytes: &[u8], args: &[String]) -> Result<i32, String> {
+pub fn run_wasi_wasm_with_args(wasm_bytes: &[u8], args: &[String]) -> Result<i32> {
   let state = WasiState {
     captured_stderr: None,
     captured_stdout: None,
@@ -837,7 +838,7 @@ pub fn run_wasi_wasm_with_args(wasm_bytes: &[u8], args: &[String]) -> Result<i32
 
 /// Executes a WASI `.wasm` binary while capturing guest stdout/stderr so doctests never pollute
 /// structured CLI output (such as `--error-format=json`).
-pub fn run_wasi_wasm_captured(wasm_bytes: &[u8]) -> Result<i32, String> {
+pub fn run_wasi_wasm_captured(wasm_bytes: &[u8]) -> Result<i32> {
   let state = WasiState {
     captured_stderr: Some(Vec::new()),
     captured_stdout: Some(Vec::new()),
@@ -846,19 +847,19 @@ pub fn run_wasi_wasm_captured(wasm_bytes: &[u8]) -> Result<i32, String> {
   run_wasi_wasm_with_state(wasm_bytes, state)
 }
 
-fn run_wasi_wasm_with_state(wasm_bytes: &[u8], state: WasiState) -> Result<i32, String> {
+fn run_wasi_wasm_with_state(wasm_bytes: &[u8], state: WasiState) -> Result<i32> {
   let engine = wasi_engine()?;
-  let module = Module::new(&engine, wasm_bytes).map_err(|e| format!("failed to load Wasm module: {e}"))?;
+  let module = Module::new(&engine, wasm_bytes).context("failed to load Wasm module")?;
   let mut linker = Linker::new(&engine);
   register_wasi_and_host_bindings(&mut linker)?;
 
   let mut store = Store::new(&engine, state);
   let instance = linker
     .instantiate(&mut store, &module)
-    .map_err(|e| format!("failed to instantiate Wasm module: {e}"))?;
+    .context("failed to instantiate Wasm module")?;
   let start = instance
     .get_typed_func::<(), ()>(&mut store, "_start")
-    .map_err(|e| format!("module is missing `_start` export: {e}"))?;
+    .context("module is missing `_start` export")?;
 
   match start.call(&mut store, ()) {
     Ok(()) => Ok(0),
@@ -872,8 +873,8 @@ fn run_wasi_wasm_with_state(wasm_bytes: &[u8], state: WasiState) -> Result<i32, 
           .map(|b| String::from_utf8_lossy(b).trim().to_string())
           .filter(|t| !t.is_empty());
         match stderr_note {
-          Some(msg) => Err(format!("{msg} ({err})")),
-          None => Err(format!("Wasm execution trapped: {err:?}")),
+          Some(msg) => bail!("{msg} ({err})"),
+          None => bail!("Wasm execution trapped: {err:?}"),
         }
       }
     },
