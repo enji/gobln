@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Gobln Reactor Wasm Demo</title>
+    <style>
+      body { font-family: system-ui, sans-serif; max-width: 680px; margin: 2rem auto; padding: 0 1rem; }
+      section { margin-bottom: 1.25rem; padding: 0.75rem 1rem; border: 1px solid #ddd; border-radius: 6px; }
+      input, button { font-size: 0.95rem; padding: 0.35rem 0.6rem; }
+      pre { background: #f6f8fa; padding: 0.75rem; border-radius: 6px; min-height: 4rem; overflow-x: auto; }
+    </style>
+  </head>
+  <body>
+    <h1>Gobln Core Wasm Reactor Demo</h1>
+    <p id="status">Loading <code>./demo.wasm</code>…</p>
+
+    <section>
+      <label>n: <input id="num-input" type="number" value="10" /></label>
+      <button id="btn-sum" disabled>sum_squares(n)</button>
+      <span id="sum-out"></span>
+    </section>
+
+    <section>
+      <label>name: <input id="name-input" type="text" value="  Gobln  " /></label>
+      <button id="btn-greet" disabled>format_greeting(name)</button>
+      <span id="greet-out"></span>
+    </section>
+
+    <section>
+      <label>msg: <input id="msg-input" type="text" value="button clicked" /></label>
+      <button id="btn-log" disabled>log_event(msg)</button>
+    </section>
+
+    <section>
+      <label>code: <input id="code-input" type="number" value="42" /></label>
+      <button id="btn-exit" disabled>check_code(code)</button>
+    </section>
+
+    <h3>Host Log</h3>
+    <pre id="log"></pre>
+
+    <script type="module">
+      import { GoblnExitError, loadGobln } from "./gobln-host.mjs";
+
+      const status = document.getElementById("status");
+      const logEl = document.getElementById("log");
+      const appendLog = (line) => {
+        logEl.textContent += line.endsWith("\n") ? line : `${line}\n`;
+      };
+
+      const run = (fn) => {
+        try {
+          fn();
+        } catch (err) {
+          if (err instanceof GoblnExitError) {
+            appendLog(`[caught GoblnExitError] code=${err.code} (page stayed alive)`);
+          } else {
+            appendLog(`[error] ${err.message}`);
+          }
+        }
+      };
+
+      let host;
+      try {
+        host = await loadGobln("./demo.wasm", {
+          onPrint: appendLog,
+          onError: (t) => appendLog(`[stderr] ${t}`),
+        });
+        status.textContent = "Loaded demo.wasm (minimal WASI imports only, zero gobln_host imports).";
+        for (const id of ["btn-sum", "btn-greet", "btn-log", "btn-exit"]) {
+          document.getElementById(id).disabled = false;
+        }
+      } catch (err) {
+        status.textContent = `Failed to load demo.wasm: ${err.message}`;
+      }
+
+      document.getElementById("btn-sum").addEventListener("click", () => run(() => {
+        const n = BigInt(document.getElementById("num-input").value || "0");
+        const res = host.exports.sum_squares(n);
+        document.getElementById("sum-out").textContent = `= ${res}`;
+      }));
+
+      document.getElementById("btn-greet").addEventListener("click", () => run(() => {
+        const raw = document.getElementById("name-input").value;
+        document.getElementById("greet-out").textContent = host.callString("format_greeting", raw);
+      }));
+
+      document.getElementById("btn-log").addEventListener("click", () => run(() => {
+        host.callStringVoid("log_event", document.getElementById("msg-input").value);
+      }));
+
+      document.getElementById("btn-exit").addEventListener("click", () => run(() => {
+        const code = Number(document.getElementById("code-input").value || "0");
+        const res = host.exports.check_code(code);
+        appendLog(`check_code(${code}) returned ${res}`);
+      }));
+    </script>
+  </body>
+</html>

@@ -1,0 +1,31 @@
+use std.io.Console;
+use std.sys.Sys;
+
+fn sum_squares(n: i64) -> i64 {
+  if n <= 0 {
+    0
+  } else {
+    (1..=n).map(|x| x * x).sum()
+  }
+}
+
+fn format_greeting(raw: String) -> String {
+  let clean = raw.trim();
+  if is_empty(clean) {
+    "Hello, guest!"
+  } else {
+    "Hello, {clean}!"
+  }
+}
+
+fn log_event(msg: String) with(Console) {
+  println("[gobln] {msg}");
+}
+
+fn check_code(code: i32) -> i32 with(Sys) {
+  if code != 0i32 {
+    Sys.exit(code)
+  } else {
+    0i32
+  }
+}
