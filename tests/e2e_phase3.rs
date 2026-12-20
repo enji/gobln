@@ -494,8 +494,8 @@ fn inc(x: i64) -> i64 {
 
   let parse_error_cases = [
     ("/* block comment */ fn f() -> i64 { 0 }", E0109_FORBIDDEN_CONSTRUCT),
-    ("fn f() -> i64 { use std.vec.{fold}; 0 }", E0113_MISPLACED_USE),
-    ("fn f() -> i64 { 0 }\nuse std.vec.{fold};", E0113_MISPLACED_USE),
+    ("fn f() -> i64 { use std.collections.vec.{fold}; 0 }", E0113_MISPLACED_USE),
+    ("fn f() -> i64 { 0 }\nuse std.collections.vec.{fold};", E0113_MISPLACED_USE),
     ("fn f() -> i64 { let x = 1; x = 2; x }", E0109_FORBIDDEN_CONSTRUCT),
     ("fn f() -> i64 { mut x = 1; x }", E0109_FORBIDDEN_CONSTRUCT),
     ("trait Foo { fn bar(x: Self) -> i64; }", E0109_FORBIDDEN_CONSTRUCT),

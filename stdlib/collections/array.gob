@@ -1,4 +1,7 @@
 //! Fixed-size inline stack arrays (`Array[T, N]`, supported by prelude `len` / `is_empty`).
+//!
+//! `Array` and the lowercase `array` module namespace are available in the
+//! Prelude without `use`. `Array[T, N]` values remain strictly stack-allocated.
 
 // Intrinsic operations:
 //   len(arr) / array.len(arr)     -> usize (compile-time constant N)

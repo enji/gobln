@@ -1,5 +1,8 @@
 //! FBIP-managed contiguous array `Vec[T]` and helpers.
 //!
+//! `Vec` and the lowercase `vec` module namespace are available in the Prelude
+//! without `use`.
+//!
 //! Intrinsic operations:
 //! - `vec.new[T]()` / `vec.with_capacity[T](cap: usize)` -> `Vec[T]` (prefer `[]` / `let xs: Vec[T] = [];`)
 //! - `vec.repeat[T](val: T, count: usize)` -> `Vec[T]`
@@ -21,7 +24,7 @@
 ///
 /// # Examples
 /// ```gobln
-/// use std.vec.vec_sum_i64;
+/// use std.collections.vec.vec_sum_i64;
 /// assert_eq(vec_sum_i64([1, 2, 3]), 6);
 /// ```
 fn vec_sum_i64(xs: Vec[i64]) -> i64 {

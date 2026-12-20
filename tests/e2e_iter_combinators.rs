@@ -434,7 +434,7 @@ fn main() {
 #[test]
 fn e2e_chunks_and_windows_vec_slice_cow_and_stack_view_wasi_and_native() {
   let src = r#"
-use std.vec.Vec;
+use std.collections.vec.Vec;
 use std.testing.{assert, assert_eq};
 
 fn main() with(Console) {
@@ -518,7 +518,7 @@ fn main() {
 #[test]
 fn e2e_native_zero_leak_rc_across_all_new_combinators() {
   let src = r#"
-use std.vec.Vec;
+use std.collections.vec.Vec;
 use std.testing.assert;
 
 extern "C" {

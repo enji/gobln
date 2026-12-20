@@ -91,7 +91,7 @@ mod tests {
     let src = r#"
       use std.collections.map.Map;
       use std.collections.set.Set;
-      use std.vec.{collect, fold, take_while, find, any, all};
+      use std.collections.vec.{collect, fold, take_while, find, any, all};
 
       fn demo() -> i64 {
         let a = [10, 20, 30];

@@ -23,7 +23,7 @@ mod tests {
   fn parses_shebang_use_defaults_dot_paths_ranges_and_pipeline() {
     let src = r#"#!/usr/bin/env -S gob run
       use std.collections.map.Map;
-      use std.vec.{collect, fold};
+      use std.collections.vec.{collect, fold};
       use net.http.Client as HttpClient;
 
       type Point = (x: i64, y: i64) derive(Eq, Ord, Show);
@@ -60,7 +60,7 @@ mod tests {
       ("fn main() -> i64 { break }", E0109_FORBIDDEN_CONSTRUCT),
       ("fn main() -> i64 { continue }", E0109_FORBIDDEN_CONSTRUCT),
       ("fn main() -> i64 { Option::Some(1) }", E0109_FORBIDDEN_CONSTRUCT),
-      ("use std.vec.*;", E0109_FORBIDDEN_CONSTRUCT),
+      ("use std.collections.vec.*;", E0109_FORBIDDEN_CONSTRUCT),
       ("fn main() -> i64 { range(0, 10) }", E0109_FORBIDDEN_CONSTRUCT),
       ("type Point { x: i64, y: i64 }", E0109_FORBIDDEN_CONSTRUCT),
       ("enum Bad { Move { x: i64, y: i64 } }", E0109_FORBIDDEN_CONSTRUCT),
@@ -164,8 +164,8 @@ test "point sum and describe" {
       ("fn main() -> i64 { var x = 1; x }", E0109_FORBIDDEN_CONSTRUCT),
       ("fn main() -> i64 { const x = 1; x }", E0109_FORBIDDEN_CONSTRUCT),
       ("fn main() -> i64 { let x = 1; x = 2; x }", E0109_FORBIDDEN_CONSTRUCT),
-      ("fn main() -> i64 { use std.vec.{collect}; 0 }", E0113_MISPLACED_USE),
-      ("fn main() -> i64 { 0 }\nuse std.vec.{collect};", E0113_MISPLACED_USE),
+      ("fn main() -> i64 { use std.collections.vec.{collect}; 0 }", E0113_MISPLACED_USE),
+      ("fn main() -> i64 { 0 }\nuse std.collections.vec.{collect};", E0113_MISPLACED_USE),
       ("/// floating doc\n\nfn main() -> i64 { 0 }", E0112_MISPLACED_DOC_COMMENT),
       ("fn main() -> i64 {\n  /// inside fn\n  0\n}", E0112_MISPLACED_DOC_COMMENT),
       ("/// trailing doc at eof", E0112_MISPLACED_DOC_COMMENT),

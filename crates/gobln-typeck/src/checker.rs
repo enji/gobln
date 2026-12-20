@@ -3319,7 +3319,7 @@ impl<'a> TypeChecker<'a> {
 
   fn is_std_builtin_module_call(&self, mod_part: &str, func_part: &str) -> bool {
     match mod_part {
-      "vec" | "std.vec"
+      "vec" | "std.collections.vec"
         if matches!(
           func_part,
           "new"
@@ -3347,7 +3347,7 @@ impl<'a> TypeChecker<'a> {
         return true;
       }
       "slice" | "std.slice" if matches!(func_part, "slice" | "len" | "is_empty" | "get" | "to_vec") => return true,
-      "array" | "std.array" if matches!(func_part, "len" | "get" | "set" | "from_vec") => return true,
+      "array" | "std.collections.array" if matches!(func_part, "len" | "get" | "set" | "from_vec") => return true,
       "map" | "std.map"
         if matches!(
           func_part,
@@ -3416,7 +3416,7 @@ impl<'a> TypeChecker<'a> {
     self.loaded_module_prefixes.contains_key(mod_part)
       || matches!(
         mod_part,
-        "vec" | "std.vec" | "slice" | "std.slice" | "array" | "std.array" | "map" | "std.map" | "set" | "std.set" | "string" | "std.string" | "hasher" | "std.hasher"
+        "vec" | "std.collections.vec" | "slice" | "std.slice" | "array" | "std.collections.array" | "map" | "std.map" | "set" | "std.set" | "string" | "std.string" | "hasher" | "std.hasher"
       )
   }
 
@@ -7424,9 +7424,9 @@ impl<'a> TypeChecker<'a> {
     };
 
     let normalized_name = name
-      .strip_prefix("std.array.")
+      .strip_prefix("std.collections.array.")
       .map(|rest| format!("array.{rest}"))
-      .or_else(|| name.strip_prefix("std.vec.").map(|rest| format!("vec.{rest}")))
+      .or_else(|| name.strip_prefix("std.collections.vec.").map(|rest| format!("vec.{rest}")))
       .or_else(|| name.strip_prefix("std.slice.").map(|rest| format!("slice.{rest}")))
       .or_else(|| name.strip_prefix("std.map.").map(|rest| format!("map.{rest}")))
       .or_else(|| name.strip_prefix("std.set.").map(|rest| format!("set.{rest}")));
@@ -9892,7 +9892,7 @@ impl<'a> TypeChecker<'a> {
       ));
     }
 
-    // Rule 2a: Built-in nominal type -> single stdlib defining module (`std.vec`, `std.slice`, `std.map`, ...).
+    // Rule 2a: Built-in nominal type -> single stdlib defining module (`std.collections.vec`, `std.slice`, `std.collections.map`, ...).
     if let Some((_std_mod, prefix)) = builtin_adl_target(&arg0_ty, fn_name) {
       rollback(self, had_probe);
       let qual = format!("{prefix}.{fn_name}");
@@ -11895,7 +11895,7 @@ fn is_builtin_len_ty(ty: &Ty) -> bool {
 
 fn builtin_defining_module(ty: &Ty) -> Option<&'static str> {
   match ty {
-    Ty::Vec(_) => Some("std.vec"),
+    Ty::Vec(_) => Some("std.collections.vec"),
     Ty::Slice(_) => Some("std.slice"),
     Ty::Map(_, _) => Some("std.collections.map"),
     Ty::Set(_) => Some("std.collections.set"),
@@ -11908,7 +11908,7 @@ fn builtin_defining_module(ty: &Ty) -> Option<&'static str> {
     Ty::String => Some("std.string"),
     Ty::BigInt => Some("std.bigint"),
     Ty::Hasher => Some("std.hasher"),
-    Ty::Array(_, _) => Some("std.array"),
+    Ty::Array(_, _) => Some("std.collections.array"),
     Ty::Option(_) | Ty::Result(_, _) => Some("std.error"),
     _ => None,
   }
@@ -11936,7 +11936,7 @@ fn builtin_adl_target(ty: &Ty, fn_name: &str) -> Option<(&'static str, &'static 
         | "combinations"
         | "next_permutation"
     )
-    .then_some(("std.vec", "vec")),
+    .then_some(("std.collections.vec", "vec")),
     Ty::Slice(_) => matches!(fn_name, "get" | "slice" | "to_vec").then_some(("std.slice", "slice")),
     Ty::Map(_, _) => matches!(
       fn_name,
@@ -11978,7 +11978,7 @@ fn builtin_adl_target(ty: &Ty, fn_name: &str) -> Option<(&'static str, &'static 
         | "strip_suffix"
     )
     .then_some(("std.string", "string")),
-    Ty::Array(_, _) => matches!(fn_name, "get" | "set").then_some(("std.array", "array")),
+    Ty::Array(_, _) => matches!(fn_name, "get" | "set").then_some(("std.collections.array", "array")),
     Ty::BigInt => matches!(
       fn_name,
       "to_i64"
@@ -12066,8 +12066,8 @@ fn item_decl_name(item: &Item) -> Option<&str> {
 /// directly from each module's parsed AST.
 fn intrinsic_std_exports(mod_path: &str) -> (&'static [&'static str], &'static [&'static str]) {
   match mod_path {
-    "std.array" => (&["Array"], &[]),
-    "std.vec" => (
+    "std.collections.array" => (&["Array"], &[]),
+    "std.collections.vec" => (
       &["Vec"],
       &[
         "collect",

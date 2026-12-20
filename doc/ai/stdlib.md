@@ -27,12 +27,6 @@ Gobln has a closed set of 7 first-order built-in traits (no user-defined `trait`
 - `ParseRadix` — radix string parsing (`2..=36`) via `string.parse_radix[T](s, radix)` or `s.parse_radix[T](radix)` (`i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `usize`, `BigInt`) or manual `impl` (no `derive`).
 - Derive-only markers (not generic bounds): `derive(Discriminant)` on `enum`, `derive(CRepr)` on `type` records.
 
-## `std.array`
-
-Fixed-size inline stack arrays (`Array[T, N]`, supported by prelude `len` / `is_empty`).
-
-- `fn array_is_empty_len(n: usize) -> bool` — Returns `true` when an array length `n` is zero.
-
 ## `std.async`
 
 Direct-style structured concurrency effect and runtime hooks (no `.await`).
@@ -146,6 +140,15 @@ Intrinsic operations:
 - `Arena.set(a, id, val)` -> `Arena[T]`
 
 _No documented declarations._
+
+## `std.collections.array`
+
+Fixed-size inline stack arrays (`Array[T, N]`, supported by prelude `len` / `is_empty`).
+
+`Array` and the lowercase `array` module namespace are available in the
+Prelude without `use`. `Array[T, N]` values remain strictly stack-allocated.
+
+- `fn array_is_empty_len(n: usize) -> bool` — Returns `true` when an array length `n` is zero.
 
 ## `std.collections.bitset`
 
@@ -309,6 +312,35 @@ Intrinsic operations:
 - `SortedMap.keys(m)` -> `Vec[K]`
 
 _No documented declarations._
+
+## `std.collections.vec`
+
+FBIP-managed contiguous array `Vec[T]` and helpers.
+
+`Vec` and the lowercase `vec` module namespace are available in the Prelude
+without `use`.
+
+Intrinsic operations:
+- `vec.new[T]()` / `vec.with_capacity[T](cap: usize)` -> `Vec[T]` (prefer `[]` / `let xs: Vec[T] = [];`)
+- `vec.repeat[T](val: T, count: usize)` -> `Vec[T]`
+- `vec.from_array[T, N](arr: Array[T, N])` -> `Vec[T]`
+- `len(v)` / `vec.len(v)` -> `usize`, `is_empty(v)` -> `bool`
+- `vec.get(v, idx: usize)` -> `Option[T]`
+- `vec.push(v, elem)` / `vec.set(v, idx: usize, elem)` / `vec.pop(v)` -> `(Vec[T], Option[T])`
+- `vec.update(xs, idx: usize, f: fn(T) -> T)` -> `Vec[T]` (FBIP in-place when `rc == 1`; traps if out of bounds)
+- `vec.swap(xs, i: usize, j: usize)` -> `Vec[T]` (FBIP in-place when `rc == 1`; traps if out of bounds)
+- `vec.append(xs, ys)` / `vec.reverse(xs)` -> `Vec[T]` (FBIP in-place when `rc == 1`)
+- `vec.sort_by_key[T, K: Ord](xs, key: fn(T) -> K)` -> `Vec[T]` (stable sort; FBIP in-place when `rc == 1`)
+- `vec.dedup[T: Eq](xs)` -> `Vec[T]` (removes consecutive duplicates; FBIP in-place when `rc == 1`)
+- `vec.binary_search[T: Ord](xs, target: T)` -> `Result[usize, usize]`
+- `vec.permutations[T](xs)` / `vec.combinations[T](xs, k: usize)` -> `Vec[Vec[T]]`
+- `vec.next_permutation[T: Ord](xs)` -> `Option[Vec[T]]` (FBIP in-place when `rc == 1`)
+- `vec.slice(v, start: usize, end: usize)` -> `Slice[T]` (see `std.slice`)
+
+- `fn vec_sum_i64(xs: Vec[i64]) -> i64` — Returns the sum of all `i64` elements in `xs`.
+- `fn vec_product_i64(xs: Vec[i64]) -> i64` — Returns the product of all `i64` elements in `xs`.
+- `fn vec_count_positive(xs: Vec[i64]) -> i64` — Counts strictly positive (`> 0`) elements in `xs`.
+- `fn unused_stdlib_helper(a: i64, b: i64) -> i64` — Internal arithmetic helper retained for reachability DCE verification.
 
 ## `std.error`
 
@@ -627,29 +659,3 @@ Built-in assertion primitives for `test "..." { ... }` blocks and `gob test`.
 - `fn assert(cond: bool)` *(prelude)* — Traps with a diagnostic if `cond` evaluates to `false`.
 - `fn assert_eq[T: Eq + Show](actual: T, expected: T)` *(prelude)* — Traps if `actual != expected`, printing both values via `Show`.
 - `fn testing_i64_eq(a: i64, b: i64) -> bool` — Helper returning `true` when two `i64` values are equal.
-
-## `std.vec`
-
-FBIP-managed contiguous array `Vec[T]` and helpers.
-
-Intrinsic operations:
-- `vec.new[T]()` / `vec.with_capacity[T](cap: usize)` -> `Vec[T]` (prefer `[]` / `let xs: Vec[T] = [];`)
-- `vec.repeat[T](val: T, count: usize)` -> `Vec[T]`
-- `vec.from_array[T, N](arr: Array[T, N])` -> `Vec[T]`
-- `len(v)` / `vec.len(v)` -> `usize`, `is_empty(v)` -> `bool`
-- `vec.get(v, idx: usize)` -> `Option[T]`
-- `vec.push(v, elem)` / `vec.set(v, idx: usize, elem)` / `vec.pop(v)` -> `(Vec[T], Option[T])`
-- `vec.update(xs, idx: usize, f: fn(T) -> T)` -> `Vec[T]` (FBIP in-place when `rc == 1`; traps if out of bounds)
-- `vec.swap(xs, i: usize, j: usize)` -> `Vec[T]` (FBIP in-place when `rc == 1`; traps if out of bounds)
-- `vec.append(xs, ys)` / `vec.reverse(xs)` -> `Vec[T]` (FBIP in-place when `rc == 1`)
-- `vec.sort_by_key[T, K: Ord](xs, key: fn(T) -> K)` -> `Vec[T]` (stable sort; FBIP in-place when `rc == 1`)
-- `vec.dedup[T: Eq](xs)` -> `Vec[T]` (removes consecutive duplicates; FBIP in-place when `rc == 1`)
-- `vec.binary_search[T: Ord](xs, target: T)` -> `Result[usize, usize]`
-- `vec.permutations[T](xs)` / `vec.combinations[T](xs, k: usize)` -> `Vec[Vec[T]]`
-- `vec.next_permutation[T: Ord](xs)` -> `Option[Vec[T]]` (FBIP in-place when `rc == 1`)
-- `vec.slice(v, start: usize, end: usize)` -> `Slice[T]` (see `std.slice`)
-
-- `fn vec_sum_i64(xs: Vec[i64]) -> i64` — Returns the sum of all `i64` elements in `xs`.
-- `fn vec_product_i64(xs: Vec[i64]) -> i64` — Returns the product of all `i64` elements in `xs`.
-- `fn vec_count_positive(xs: Vec[i64]) -> i64` — Counts strictly positive (`> 0`) elements in `xs`.
-- `fn unused_stdlib_helper(a: i64, b: i64) -> i64` — Internal arithmetic helper retained for reachability DCE verification.

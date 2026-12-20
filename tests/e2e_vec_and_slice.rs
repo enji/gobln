@@ -628,19 +628,73 @@ fn main() with(Ffi, Console) {
 
 #[test]
 fn typeck_checks_std_slice_split_and_trait_bounds_for_vec_ops() {
-  // 1. `use std.slice.Slice;` and `use std.slice;` succeed; `use std.vec.Slice;` is rejected.
+  // 1. `use std.slice.Slice;` and `use std.slice;` succeed; `use std.collections.vec.Slice;` is rejected.
   let ok_slice = "use std.slice.Slice;\nfn f(s: Slice[i64]) -> usize { slice.len(s) }\n";
   let ast_ok = parse_source("ok_slice.gob", ok_slice).expect("parse ok");
   check_program("ok_slice.gob", ok_slice, &ast_ok).expect("std.slice.Slice must resolve");
 
-  let old_vec_slice = "use std.vec.Slice;\nfn f() {}\n";
+  let old_vec_slice = "use std.collections.vec.Slice;\nfn f() {}\n";
   let ast_old = parse_source("old_vec_slice.gob", old_vec_slice).expect("parse ok");
   let errs_old = check_program("old_vec_slice.gob", old_vec_slice, &ast_old)
-    .expect_err("std.vec.Slice must be rejected after extracting std.slice");
+    .expect_err("std.collections.vec.Slice must be rejected after extracting std.slice");
   assert!(
     errs_old.iter().any(|d| d.error_code == "E0203_UNDEFINED_SYMBOL"),
     "expected E0203_UNDEFINED_SYMBOL, got {errs_old:?}"
   );
+
+  // 1b. Zero-use Prelude Plan 1 (`Array`, `Vec`, `array`, `vec`), explicit imports, local shadowing,
+  //     no flat namespace pollution (`new()`), and clean rejection of legacy `use std.vec;` / `use std.array;`.
+  let prelude_ok = r#"
+fn zero_use_demo() -> Vec[i64] {
+  let a: Array[i64, 3] = [10, 20, 30];
+  let _n = array.len(a);
+  let _x = a.get(1usize);
+  let xs: Vec[i64] = vec.new();
+  xs.push(1).push(2)
+}
+
+fn shadow_params(vec: i64, array: i64) -> i64 {
+  vec + array
+}
+
+fn shadow_locals() -> i64 {
+  let vec = 7;
+  let array = 3;
+  vec + array
+}
+"#;
+  let ast_p = parse_source("prelude_plan1.gob", prelude_ok).expect("parse ok");
+  check_program("prelude_plan1.gob", prelude_ok, &ast_p).expect("Prelude Plan 1 must typecheck cleanly");
+
+  let explicit_ok = r#"
+use std.collections.vec;
+use std.collections.vec.Vec;
+use std.collections.array;
+use std.collections.array.Array;
+
+fn explicit_demo(a: Array[i64, 2]) -> Vec[i64] {
+  let xs: Vec[i64] = vec.new().push(array.get(a, 0usize));
+  xs
+}
+"#;
+  let ast_e = parse_source("explicit_coll.gob", explicit_ok).expect("parse ok");
+  check_program("explicit_coll.gob", explicit_ok, &ast_e).expect("explicit imports alongside Prelude must succeed");
+
+  for bad in [
+    "use std.vec;\nfn f() {}\n",
+    "use std.array;\nfn f() {}\n",
+    "use std.vec.Vec;\nfn f() {}\n",
+    "use std.array.Array;\nfn f() {}\n",
+    "fn f() -> Vec[i64] { new() }\n",
+  ] {
+    let ast_b = parse_source("bad_legacy.gob", bad).expect("parse ok");
+    let errs_b = check_program("bad_legacy.gob", bad, &ast_b)
+      .expect_err(&format!("must fail: {bad}"));
+    assert!(
+      errs_b.iter().any(|d| d.error_code == "E0203_UNDEFINED_SYMBOL"),
+      "expected E0203_UNDEFINED_SYMBOL for `{bad}`, got {errs_b:?}"
+    );
+  }
 
   // 2. Trait bounds enforced for `sort_by_key` (`K: Ord`), `dedup` (`T: Eq`), `binary_search` (`T: Ord`), `next_permutation` (`T: Ord`).
   let bad_bounds = [

@@ -65,7 +65,7 @@ fn compile_and_run_wasmtime(source: &str) -> i32 {
 fn e2e_shebang_use_bidirectional_tuples_convert_and_match() {
   let src = r#"#!/usr/bin/env -S gob run
     use std.collections.map.Map;
-    use std.vec.{collect, fold};
+    use std.collections.vec.{collect, fold};
     use std.sys.Sys;
     use net.http.Client as HttpClient;
 
@@ -270,7 +270,7 @@ fn e2e_json_diagnostics_for_gobln_spec() {
       E0209_INVALID_CONVERSION,
     ),
     ("fn f() -> i64 { Option::Some(1) }", E0109_FORBIDDEN_CONSTRUCT),
-    ("use std.vec.*;", E0109_FORBIDDEN_CONSTRUCT),
+    ("use std.collections.vec.*;", E0109_FORBIDDEN_CONSTRUCT),
     ("fn f() -> i64 { range(0, 10) }", E0109_FORBIDDEN_CONSTRUCT),
     (
       "type P = (x: i64, y: i64); fn f() -> P { P { x: 1, y: 2 } }",

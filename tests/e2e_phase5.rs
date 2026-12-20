@@ -58,7 +58,7 @@ fn e2e_phase5_native_build_run_cache_test_and_dce() {
   let src = r#"
 use std.io.Console;
 use std.sys.Sys;
-use std.vec.{collect, fold};
+use std.collections.vec.{collect, fold};
 use std.testing.assert;
 
 type Pair = (a: i64, b: i64) derive(Eq, Show);
@@ -184,7 +184,7 @@ test "pair derived eq and show" {
 #[test]
 fn e2e_phase5_native_fbip_rc_and_borrow_inference() {
   let src = r#"
-use std.vec.Vec;
+use std.collections.vec.Vec;
 use std.collections.bitset.BitSet;
 use std.collections.deque.Deque;
 use std.collections.grid.Grid;
@@ -629,7 +629,7 @@ links = ["gobext"]
   let gob_src = r#"
 use std.ffi.Ffi;
 use std.sys.Sys;
-use std.vec.Vec;
+use std.collections.vec.Vec;
 
 type CPoint = (x: i64, y: i64) derive(CRepr);
 
@@ -726,9 +726,9 @@ fn main() with(Ffi, Sys) {
 #[test]
 fn e2e_phase5_llvm_sroa_unboxing_and_fused_pipeline() {
   let src = r#"
-use std.array.Array;
+use std.collections.array.Array;
 use std.sys.Sys;
-use std.vec.{collect, fold};
+use std.collections.vec.{collect, fold};
 
 type Vec2 = (x: i64, y: i64);
 

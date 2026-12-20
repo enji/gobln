@@ -89,9 +89,6 @@ fn main() with(Console) {
 
 ## 4. Concise Standard Library Signatures
 
-### `std.array`
-- `fn array_is_empty_len(n: usize) -> bool`
-
 ### `std.async`
 - `effect Async`
   - `Async.yield_now()`
@@ -181,6 +178,9 @@ fn main() with(Console) {
 - `Arena.get(a, id)`
 - `Arena.set(a, id, val)`
 
+### `std.collections.array`
+- `fn array_is_empty_len(n: usize) -> bool`
+
 ### `std.collections.bitset`
 - `type BitSet = (words: Vec[u64], len: usize)`
 - `fn new(len: usize) -> BitSet`
@@ -266,6 +266,27 @@ fn main() with(Console) {
 - `SortedMap.get(m, k)`
 - `SortedMap.min_key(m)`
 - `SortedMap.keys(m)`
+
+### `std.collections.vec`
+- `vec.new[T]()`
+- `vec.repeat[T](val: T, count: usize)`
+- `vec.from_array[T, N](arr: Array[T, N])`
+- `len(v)`
+- `vec.get(v, idx: usize)`
+- `vec.push(v, elem)`
+- `vec.update(xs, idx: usize, f: fn(T) -> T)`
+- `vec.swap(xs, i: usize, j: usize)`
+- `vec.append(xs, ys)`
+- `vec.sort_by_key[T, K: Ord](xs, key: fn(T) -> K)`
+- `vec.dedup[T: Eq](xs)`
+- `vec.binary_search[T: Ord](xs, target: T)`
+- `vec.permutations[T](xs)`
+- `vec.next_permutation[T: Ord](xs)`
+- `vec.slice(v, start: usize, end: usize)`
+- `fn vec_sum_i64(xs: Vec[i64]) -> i64`
+- `fn vec_product_i64(xs: Vec[i64]) -> i64`
+- `fn vec_count_positive(xs: Vec[i64]) -> i64`
+- `fn unused_stdlib_helper(a: i64, b: i64) -> i64`
 
 ### `std.error`
 - `Error.new(kind: ErrorKind, message: String) -> Error`
@@ -512,27 +533,6 @@ fn main() with(Console) {
 - `fn assert(cond: bool)`
 - `fn assert_eq[T: Eq + Show](actual: T, expected: T)`
 - `fn testing_i64_eq(a: i64, b: i64) -> bool`
-
-### `std.vec`
-- `vec.new[T]()`
-- `vec.repeat[T](val: T, count: usize)`
-- `vec.from_array[T, N](arr: Array[T, N])`
-- `len(v)`
-- `vec.get(v, idx: usize)`
-- `vec.push(v, elem)`
-- `vec.update(xs, idx: usize, f: fn(T) -> T)`
-- `vec.swap(xs, i: usize, j: usize)`
-- `vec.append(xs, ys)`
-- `vec.sort_by_key[T, K: Ord](xs, key: fn(T) -> K)`
-- `vec.dedup[T: Eq](xs)`
-- `vec.binary_search[T: Ord](xs, target: T)`
-- `vec.permutations[T](xs)`
-- `vec.next_permutation[T: Ord](xs)`
-- `vec.slice(v, start: usize, end: usize)`
-- `fn vec_sum_i64(xs: Vec[i64]) -> i64`
-- `fn vec_product_i64(xs: Vec[i64]) -> i64`
-- `fn vec_count_positive(xs: Vec[i64]) -> i64`
-- `fn unused_stdlib_helper(a: i64, b: i64) -> i64`
 
 ## 5. Mandatory 5-Item Output Self-Check Checklist
 

@@ -79,7 +79,7 @@ fn run_both_targets(tag: &str, source: &str, expected_stdout: &str) {
 
 #[test]
 fn conditional_runtime_linking_and_dce_omits_bigint_when_unused() {
-  // 1. Program using std.math + std.vec + an unreachable dead BigInt helper:
+  // 1. Program using std.math + std.collections.vec + an unreachable dead BigInt helper:
   //    DCE must eliminate `dead_bigint_fn`, leaving `required_runtime_features` empty!
   let unused_src = r#"
 use std.math.gcd;

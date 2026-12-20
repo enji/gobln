@@ -264,7 +264,7 @@ fn main() with(Console) {
 }
 ```
 
-## 9. `std.vec` & `std.slice` FBIP Mutations, Sorting, Binary Search & Combinatorics
+## 9. `std.collections.vec` & `std.slice` FBIP Mutations, Sorting, Binary Search & Combinatorics
 
 Use `vec.with_capacity`, `vec.repeat`, `vec.update`, `vec.swap`, `vec.append`, `vec.reverse`, `vec.sort_by_key`, `vec.dedup`, `vec.binary_search`, `vec.permutations`, `vec.combinations`, `vec.next_permutation`, and `std.slice` (`slice.slice`, `slice.to_vec`) with zero-copy FBIP in-place updates when uniquely owned:
 

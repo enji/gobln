@@ -183,12 +183,14 @@ fn e2e_gob_stdlib_dir_override_nested_module_cycle_and_doc() {
   let dir = fresh_temp_dir("override");
   let stdlib_override = dir.join("custom_stdlib");
   let nested_dir = stdlib_override.join("extra");
+  let coll_dir = stdlib_override.join("collections");
   fs::create_dir_all(&nested_dir).expect("create custom_stdlib/extra");
+  fs::create_dir_all(&coll_dir).expect("create custom_stdlib/collections");
 
-  // 1. Override an existing embedded stdlib module (`std.array`).
+  // 1. Override an existing embedded stdlib module (`std.collections.array`).
   fs::write(
-    stdlib_override.join("array.gob"),
-    r#"//! Overridden std.array module for GOB_STDLIB_DIR test.
+    coll_dir.join("array.gob"),
+    r#"//! Overridden std.collections.array module for GOB_STDLIB_DIR test.
 
 /// Overridden helper returning `x + 700` to verify `GOB_STDLIB_DIR`.
 fn array_override_magic(x: i64) -> i64 {
@@ -196,16 +198,16 @@ fn array_override_magic(x: i64) -> i64 {
 }
 "#,
   )
-  .expect("write overridden array.gob");
+  .expect("write overridden collections/array.gob");
 
   // 2. Add a brand-new nested stdlib module (`stdlib/extra/helper.gob` -> `std.extra.helper`).
   fs::write(
     nested_dir.join("helper.gob"),
     r#"//! Extra nested stdlib helper module.
 
-use std.array.array_override_magic;
+use std.collections.array.array_override_magic;
 
-/// Applies the overridden `std.array` helper and adds `offset`.
+/// Applies the overridden `std.collections.array` helper and adds `offset`.
 fn compute(x: i64, offset: i64) -> i64 {
   array_override_magic(x) + offset
 }
@@ -260,20 +262,22 @@ fn main() with(Io) {
     String::from_utf8_lossy(&doc_res.stderr)
   );
   let generated_md = fs::read_to_string(&doc_out).expect("read generated_stdlib.md");
-  let pos_array = generated_md.find("## `std.array`").expect("must contain std.array");
   let pos_cmdopt = generated_md.find("## `std.cmdopt`").expect("must contain std.cmdopt");
+  let pos_array = generated_md
+    .find("## `std.collections.array`")
+    .expect("must contain std.collections.array");
   let pos_error = generated_md.find("## `std.error`").expect("must contain std.error");
   let pos_extra = generated_md
     .find("## `std.extra.helper`")
     .expect("must contain std.extra.helper");
   let pos_ffi = generated_md.find("## `std.ffi`").expect("must contain std.ffi");
   assert!(
-    pos_array < pos_cmdopt && pos_cmdopt < pos_error && pos_error < pos_extra && pos_extra < pos_ffi,
+    pos_cmdopt < pos_array && pos_array < pos_error && pos_error < pos_extra && pos_extra < pos_ffi,
     "gob doc sections must follow deterministic sorted order of STDLIB_MODULES"
   );
   assert!(
     generated_md.contains("array_override_magic"),
-    "gob doc with GOB_STDLIB_DIR must reflect overridden stdlib/array.gob"
+    "gob doc with GOB_STDLIB_DIR must reflect overridden stdlib/collections/array.gob"
   );
 
   // 4. Verify cyclic `std.*` import detection.

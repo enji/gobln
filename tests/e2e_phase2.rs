@@ -90,7 +90,7 @@ fn compile_and_run_with_telemetry(source: &str) -> RunStats {
 #[test]
 fn e2e_embedded_stdlib_and_reachability_dce() {
   let src = r#"#!/usr/bin/env -S gob run
-    use std.vec.{vec_sum_i64};
+    use std.collections.vec.{vec_sum_i64};
     use std.iter.{range_sum, range_sum_inclusive};
     use std.collections.grid.{Grid, grid_area};
     use std.string.{string_is_empty};
@@ -599,7 +599,7 @@ fn e2e_phase2_json_diagnostics() {
   assert_eq!(diags[0].error_code, E0111_NON_CANONICAL_UNIT_PARAM);
 
   // 5. Unresolved embedded stdlib symbol
-  let bad_use = "use std.vec.{does_not_exist}; fn main() { }";
+  let bad_use = "use std.collections.vec.{does_not_exist}; fn main() { }";
   let ast = parse_source("bad_use.gob", bad_use).unwrap();
   let diags = check_program("bad_use.gob", bad_use, &ast).unwrap_err();
   assert_eq!(diags[0].error_code, E0203_UNDEFINED_SYMBOL);

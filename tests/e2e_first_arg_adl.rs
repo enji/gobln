@@ -482,12 +482,12 @@ fn scale(v: Vec3, s: f64) -> Vec3 {
   Vec3(v.x * s + 100.0, v.y * s, v.z * s)
 }
 
-// 2. Local `dedup(LocalBox)` does NOT match `Vec[i64]`, so `Vec[i64].dedup()` falls back to ADL `std.vec.dedup`.
+// 2. Local `dedup(LocalBox)` does NOT match `Vec[i64]`, so `Vec[i64].dedup()` falls back to ADL `std.collections.vec.dedup`.
 fn dedup(b: LocalBox) -> LocalBox {
   LocalBox(b.n * 10)
 }
 
-// 3. Multi-overload lexical `push` for `LocalA` and `LocalB` falls back to ADL `std.vec.push` for `Vec[i64]`.
+// 3. Multi-overload lexical `push` for `LocalA` and `LocalB` falls back to ADL `std.collections.vec.push` for `Vec[i64]`.
 fn push(x: LocalA, v: i64) -> LocalA { LocalA(x.a + v) }
 fn push(x: LocalB, v: i64) -> LocalB { LocalB(x.b + v) }
 
