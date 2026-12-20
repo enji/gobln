@@ -691,3 +691,147 @@ fn main() with(Console) {
   assert!(err_res.is_err(), "nonzero fd_read errno must trap");
   let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn e2e_wasi_io_println_only_and_unused_effects_have_zero_gobln_host_imports() {
+  use gobln::{check_program, emit_wasm, format_diagnostics_json, lower_program, parse_source};
+  use std::sync::{Arc, Mutex};
+  use wasmtime::{Caller, Engine, Linker, Module, Store};
+
+  let cases = [
+    ("io_println", "fn main() with(Io) {\n  println(\"Hello, World!\");\n}\n", true),
+    ("unused_fs", "fn main() with(Fs) {\n  let _ = 1;\n}\n", false),
+    ("unused_clock", "fn main() with(Clock) {\n  let _ = 1;\n}\n", false),
+    ("unused_shell", "fn main() with(Shell) {\n  let _ = 1;\n}\n", false),
+    ("unused_async", "fn main() with(Async) {\n  let _ = 1;\n}\n", false),
+  ];
+
+  let engine = Engine::default();
+  for (tag, src, check_stdout) in cases {
+    let ast = parse_source(&format!("{tag}.gob"), src)
+      .unwrap_or_else(|d| panic!("parse failed ({tag}):\n{}", format_diagnostics_json(&d)));
+    let typed = check_program(&format!("{tag}.gob"), src, &ast)
+      .unwrap_or_else(|d| panic!("typeck failed ({tag}):\n{}", format_diagnostics_json(&d)));
+    let ir = lower_program(&typed);
+    let wasm_bytes = emit_wasm(&ir);
+    wasmparser::Validator::new()
+      .validate_all(&wasm_bytes)
+      .expect("emitted wasm must validate");
+
+    let module = Module::new(&engine, &wasm_bytes).expect("load wasm module");
+    let host_imports: Vec<_> = module
+      .imports()
+      .filter(|imp| imp.module() == "gobln_host")
+      .map(|imp| format!("{}::{}", imp.module(), imp.name()))
+      .collect();
+    assert!(
+      host_imports.is_empty(),
+      "{tag} must emit zero gobln_host imports, found: {host_imports:?}"
+    );
+
+    let captured = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let captured_w = Arc::clone(&captured);
+    let mut linker = Linker::new(&engine);
+    linker
+      .func_wrap(
+        "wasi_snapshot_preview1",
+        "proc_exit",
+        |_caller: Caller<'_, ()>, _code: i32| -> Result<(), wasmtime::Error> { Ok(()) },
+      )
+      .expect("proc_exit");
+    if check_stdout {
+      linker
+        .func_wrap(
+          "wasi_snapshot_preview1",
+          "fd_write",
+          move |mut caller: Caller<'_, ()>, fd: i32, iovs: i32, iovs_len: i32, nwritten: i32| -> i32 {
+            let mem = caller.get_export("memory").and_then(|e| e.into_memory()).unwrap();
+            let data = mem.data(&caller);
+            let mut total = 0usize;
+            for i in 0..iovs_len as usize {
+              let base = iovs as usize + i * 8;
+              let ptr = u32::from_le_bytes(data[base..base + 4].try_into().unwrap()) as usize;
+              let len = u32::from_le_bytes(data[base + 4..base + 8].try_into().unwrap()) as usize;
+              if fd == 1 {
+                captured_w.lock().unwrap().extend_from_slice(&data[ptr..ptr + len]);
+              }
+              total += len;
+            }
+            mem.data_mut(&mut caller)[nwritten as usize..nwritten as usize + 4]
+              .copy_from_slice(&(total as u32).to_le_bytes());
+            0
+          },
+        )
+        .expect("fd_write");
+    }
+    let mut store = Store::new(&engine, ());
+    let instance = linker
+      .instantiate(&mut store, &module)
+      .unwrap_or_else(|e| panic!("{tag} must instantiate with no gobln_host module: {e:?}"));
+    let start = instance.get_typed_func::<(), ()>(&mut store, "_start").expect("_start");
+    start.call(&mut store, ()).expect("call _start");
+    if check_stdout {
+      let stdout = String::from_utf8(captured.lock().unwrap().clone()).expect("utf8 stdout");
+      assert_eq!(stdout, "Hello, World!\n");
+    }
+  }
+}
+
+#[test]
+fn e2e_wasi_fs_read_to_string_imports_only_used_host_op() {
+  use wasmtime::{Engine, Module};
+
+  let gob = gob_binary();
+  let dir = fresh_temp_dir("fs_read_only_host_op");
+  let data_path = dir.join("sample.txt");
+  let gob_path = dir.join("read_file.gob");
+  let wasm_path = dir.join("read_file.wasm");
+  fs::write(&data_path, "from-fs-ok").expect("write sample");
+  let src = format!(
+    "use std.io.{{Console, Fs}};\nfn main() with(Console, Fs) {{\n  match Fs.read_to_string(\"{}\") {{\n    Ok(s) -> println(s),\n    Err(e) -> println(\"err:{{e.message}}\"),\n  }}\n}}\n",
+    data_path.display()
+  );
+  fs::write(&gob_path, src).expect("write gob");
+
+  let build_out = Command::new(gob)
+    .args([
+      "build",
+      "--target",
+      "wasi",
+      "-o",
+      wasm_path.to_str().unwrap(),
+      gob_path.to_str().unwrap(),
+    ])
+    .output()
+    .expect("gob build");
+  assert!(
+    build_out.status.success(),
+    "gob build failed:\n{}",
+    String::from_utf8_lossy(&build_out.stderr)
+  );
+  let wasm_bytes = fs::read(&wasm_path).expect("read wasm");
+  let engine = Engine::default();
+  let module = Module::new(&engine, &wasm_bytes).expect("load module");
+  let host_imports: Vec<_> = module
+    .imports()
+    .filter(|imp| imp.module() == "gobln_host")
+    .map(|imp| imp.name().to_string())
+    .collect();
+  assert_eq!(
+    host_imports,
+    vec!["fs_read_to_string".to_string()],
+    "only the reachable fs_read_to_string host import must be emitted"
+  );
+
+  let run_out = Command::new(gob)
+    .args(["run", "--target", "wasi", gob_path.to_str().unwrap()])
+    .output()
+    .expect("gob run");
+  assert!(
+    run_out.status.success(),
+    "gob run failed:\n{}",
+    String::from_utf8_lossy(&run_out.stderr)
+  );
+  assert_eq!(String::from_utf8_lossy(&run_out.stdout), "from-fs-ok\n");
+  let _ = fs::remove_dir_all(&dir);
+}

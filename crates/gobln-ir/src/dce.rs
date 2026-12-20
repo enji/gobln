@@ -42,9 +42,10 @@ pub fn eliminate_dead_code(module: &mut IrModule, keep_tests: bool) {
   let mut reachable: HashSet<FuncId> = HashSet::new();
   let mut reachable_dicts: HashSet<DictId> = HashSet::new();
   let mut queue: VecDeque<FuncId> = VecDeque::new();
-  // Default `Console` host-op wrappers referenced in reachable `EffectDictNew` instructions are
-  // only traced (keeping their `HostCall` bodies) when a reachable `EffectCall` matches their
-  // `(op_idx, arg_tys, ret_ty)` slot. Uncalled slots keep an `Unreachable` stub so table indices stay intact.
+  // Default host-op wrappers (`Console`, `Fs`, `Clock`, `Shell`, `Async`) referenced in reachable
+  // `EffectDictNew` instructions are only traced (keeping their `HostCall` bodies) when a reachable
+  // `EffectCall` matches their `(op_idx, arg_tys, ret_ty)` slot. Uncalled slots keep an
+  // `Unreachable` stub so table indices stay intact without emitting unused `gobln_host` imports.
   let mut deferred_host_slots: HashMap<(u32, Vec<IrType>, IrType), Vec<FuncId>> = HashMap::new();
   let mut called_effect_slots: HashSet<(u32, Vec<IrType>, IrType)> = HashSet::new();
   let mut slot_stub_funcs: HashSet<FuncId> = HashSet::new();
@@ -114,7 +115,7 @@ pub fn eliminate_dead_code(module: &mut IrModule, keep_tests: bool) {
           IrInst::EffectDictNew { op_funcs, .. } => {
             for (slot_idx, &of) in op_funcs.iter().enumerate() {
               if let Some(op_fn) = module.functions.get(of.0 as usize)
-                && op_fn.name.starts_with("__gob_host_Console_")
+                && op_fn.name.starts_with("__gob_host_")
               {
                 let sig = (
                   slot_idx as u32,
