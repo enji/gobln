@@ -528,3 +528,166 @@ fn main() with(Console) {
   assert_eq!(stdout, "hello standalone wasi\n");
   let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn e2e_wasi_console_read_line_uses_fd_read_with_zero_gobln_host_imports() {
+  use std::collections::VecDeque;
+  use std::sync::{Arc, Mutex};
+  use wasmtime::{Caller, Engine, Linker, Module, Store};
+
+  let src = r#"
+fn main() with(Console) {
+  let l1 = Console.read_line();
+  let l2 = Console.read_line();
+  let l3 = Console.read_line();
+  let l4 = Console.read_line();
+  let l5 = Console.read_line();
+  let l6 = Console.read_line();
+  let l7 = Console.read_line();
+  println("[{l1}]");
+  println("[{l2}]");
+  println("[{l3}]");
+  println("[{l4}]");
+  println("[{l5}]");
+  println("[{l6}]");
+  println("[{l7}]");
+}
+"#;
+  let gob = gob_binary();
+  let dir = fresh_temp_dir("standalone_wasi_read_line");
+  let gob_path = dir.join("read_line.gob");
+  let wasm_path = dir.join("read_line.wasm");
+  fs::write(&gob_path, src).expect("write source");
+
+  let build_out = Command::new(gob)
+    .args(["build", "--target", "wasi", "-o", wasm_path.to_str().unwrap(), gob_path.to_str().unwrap()])
+    .output()
+    .expect("gob build --target wasi");
+  assert!(
+    build_out.status.success(),
+    "gob build failed:\nstdout={}\nstderr={}",
+    String::from_utf8_lossy(&build_out.stdout),
+    String::from_utf8_lossy(&build_out.stderr)
+  );
+
+  let wasm_bytes = fs::read(&wasm_path).expect("read wasm");
+  let engine = Engine::default();
+  let module = Module::new(&engine, &wasm_bytes).expect("load wasm module");
+
+  let host_imports: Vec<_> = module
+    .imports()
+    .filter(|imp| imp.module() == "gobln_host")
+    .map(|imp| format!("{}::{}", imp.module(), imp.name()))
+    .collect();
+  assert!(
+    host_imports.is_empty(),
+    "Console.read_line WASI module must not import gobln_host functions, found: {host_imports:?}"
+  );
+  assert!(
+    module
+      .imports()
+      .any(|imp| imp.module() == "wasi_snapshot_preview1" && imp.name() == "fd_read"),
+    "expected wasi_snapshot_preview1::fd_read import"
+  );
+
+  let run_with_stdin = |input: &[u8], errno_override: i32| -> Result<(String, i32), wasmtime::Error> {
+    let stdin_buf = Arc::new(Mutex::new(VecDeque::from(input.to_vec())));
+    let stdout_buf = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let stdin_r = Arc::clone(&stdin_buf);
+    let stdout_w = Arc::clone(&stdout_buf);
+
+    let mut linker = Linker::new(&engine);
+    linker
+      .func_wrap(
+        "wasi_snapshot_preview1",
+        "proc_exit",
+        |_caller: Caller<'_, ()>, _code: i32| -> Result<(), wasmtime::Error> { Ok(()) },
+      )
+      .expect("proc_exit");
+    linker
+      .func_wrap(
+        "wasi_snapshot_preview1",
+        "fd_read",
+        move |mut caller: Caller<'_, ()>, fd: i32, iovs: i32, iovs_len: i32, nread: i32| -> i32 {
+          if errno_override != 0 {
+            return errno_override;
+          }
+          if fd != 0 {
+            return 8;
+          }
+          let mem = caller.get_export("memory").and_then(|e| e.into_memory()).unwrap();
+          let mut total = 0u32;
+          for i in 0..(iovs_len as usize) {
+            let base = iovs as usize + i * 8;
+            let (ptr, len) = {
+              let data = mem.data(&caller);
+              (
+                u32::from_le_bytes(data[base..base + 4].try_into().unwrap()) as usize,
+                u32::from_le_bytes(data[base + 4..base + 8].try_into().unwrap()) as usize,
+              )
+            };
+            let mut q = stdin_r.lock().unwrap();
+            let mut n = 0usize;
+            while n < len {
+              match q.pop_front() {
+                Some(b) => {
+                  mem.data_mut(&mut caller)[ptr + n] = b;
+                  n += 1;
+                }
+                None => break,
+              }
+            }
+            total += n as u32;
+          }
+          mem.data_mut(&mut caller)[nread as usize..nread as usize + 4]
+            .copy_from_slice(&total.to_le_bytes());
+          0
+        },
+      )
+      .expect("fd_read");
+    linker
+      .func_wrap(
+        "wasi_snapshot_preview1",
+        "fd_write",
+        move |mut caller: Caller<'_, ()>, fd: i32, iovs: i32, iovs_len: i32, nwritten: i32| -> i32 {
+          let mem = caller.get_export("memory").and_then(|e| e.into_memory()).unwrap();
+          let data = mem.data(&caller);
+          let mut total = 0usize;
+          for i in 0..(iovs_len as usize) {
+            let base = iovs as usize + i * 8;
+            let ptr = u32::from_le_bytes(data[base..base + 4].try_into().unwrap()) as usize;
+            let len = u32::from_le_bytes(data[base + 4..base + 8].try_into().unwrap()) as usize;
+            if fd == 1 {
+              stdout_w.lock().unwrap().extend_from_slice(&data[ptr..ptr + len]);
+            }
+            total += len;
+          }
+          mem.data_mut(&mut caller)[nwritten as usize..nwritten as usize + 4]
+            .copy_from_slice(&(total as u32).to_le_bytes());
+          0
+        },
+      )
+      .expect("fd_write");
+
+    let mut store = Store::new(&engine, ());
+    let instance = linker.instantiate(&mut store, &module)?;
+    let start = instance.get_typed_func::<(), ()>(&mut store, "_start")?;
+    let get_live = instance.get_typed_func::<(), i32>(&mut store, "__gob_live_allocs")?;
+    start.call(&mut store, ())?;
+    let live = get_live.call(&mut store, ())?;
+    let out = String::from_utf8(stdout_buf.lock().unwrap().clone()).expect("utf8 stdout");
+    Ok((out, live))
+  };
+
+  let long_line = "x".repeat(150);
+  let input = format!("first\nsecond\r\n\n\r\n{long_line}\ntrailing-no-nl");
+  let (stdout, live_allocs) = run_with_stdin(input.as_bytes(), 0).expect("run with valid stdin");
+  let expected = format!("[first]\n[second]\n[]\n[]\n[{long_line}]\n[trailing-no-nl]\n[]\n");
+  assert_eq!(stdout, expected);
+  assert_eq!(live_allocs, 0, "Console.read_line must not leak Wasm heap allocations");
+
+  // Nonzero fd_read errno must trap cleanly
+  let err_res = run_with_stdin(b"ignored\n", 29);
+  assert!(err_res.is_err(), "nonzero fd_read errno must trap");
+  let _ = fs::remove_dir_all(&dir);
+}

@@ -50,12 +50,12 @@ struct ScratchLocals {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum HostImport {
   WasiFdWrite,
+  WasiFdRead,
   WasiClockTimeGet,
   WasiArgsSizesGet,
   WasiArgsGet,
   WasiEnvironSizesGet,
   WasiEnvironGet,
-  HostConsoleReadLine,
   HostSleepMs,
   HostFsReadToString,
   HostFsRead,
@@ -98,6 +98,7 @@ struct WasmEmitter<'a> {
   trap_fn_idx: Option<u32>,
   wasi_args_fn_idx: Option<u32>,
   wasi_env_fn_idx: Option<u32>,
+  wasi_read_line_fn_idx: Option<u32>,
   bigint_fn_base: Option<u32>,
   trap_scratch_off: u32,
   trap_msgs: HashMap<String, (u32, u32)>,
@@ -192,6 +193,173 @@ impl<'a> WasmEmitter<'a> {
 
   /// Emits `__gob_wasi_args() -> i32 (Vec[String])` using standard WASI Preview 1
   /// `args_sizes_get` + `args_get`. Every string and the outer Vec have `rc = 1`.
+  /// Reads one line from stdin (`fd == 0`) via `wasi_snapshot_preview1::fd_read`,
+  /// reading 1 byte at a time so subsequent `Console.read_line()` calls never lose over-read bytes.
+  /// Strips trailing `\n` / `\r\n`, returns `""` on EOF with 0 bytes, returns accumulated bytes on EOF
+  /// without trailing newline, and traps on nonzero `fd_read` errno.
+  fn emit_wasi_read_line_fn(&self) -> Function {
+    // locals: 0=scratch(16), 1=buf, 2=len, 3=cap, 4=nread, 5=byte, 6=new_buf, 7=i, 8=shdr
+    let mut f = Function::new([(9, ValType::I32)]);
+
+    // scratch = alloc(16); iov.buf = scratch + 12; iov.len = 1
+    f.instruction(&Instruction::I32Const(16));
+    f.instruction(&Instruction::Call(self.rt(RT_ALLOC)));
+    f.instruction(&Instruction::LocalTee(0));
+    f.instruction(&Instruction::LocalGet(0));
+    f.instruction(&Instruction::I32Const(12));
+    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::I32Store(ma(0, 2)));
+    f.instruction(&Instruction::LocalGet(0));
+    f.instruction(&Instruction::I32Const(1));
+    f.instruction(&Instruction::I32Store(ma(4, 2)));
+
+    // cap = 64; len = 0; buf = alloc(cap)
+    f.instruction(&Instruction::I32Const(64));
+    f.instruction(&Instruction::LocalSet(3));
+    f.instruction(&Instruction::I32Const(0));
+    f.instruction(&Instruction::LocalSet(2));
+    f.instruction(&Instruction::LocalGet(3));
+    f.instruction(&Instruction::Call(self.rt(RT_ALLOC)));
+    f.instruction(&Instruction::LocalSet(1));
+
+    // loop reading 1 byte at a time until '\n' or EOF
+    f.instruction(&Instruction::Block(BlockType::Empty));
+    f.instruction(&Instruction::Loop(BlockType::Empty));
+
+    // errno = fd_read(0, scratch, 1, scratch + 8)
+    f.instruction(&Instruction::I32Const(0));
+    f.instruction(&Instruction::LocalGet(0));
+    f.instruction(&Instruction::I32Const(1));
+    f.instruction(&Instruction::LocalGet(0));
+    f.instruction(&Instruction::I32Const(8));
+    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::Call(self.host_import_idx[&HostImport::WasiFdRead]));
+    f.instruction(&Instruction::If(BlockType::Empty));
+    // Nonzero errno: free buffers and trap
+    f.instruction(&Instruction::LocalGet(1));
+    f.instruction(&Instruction::Call(self.rt(RT_FREE)));
+    f.instruction(&Instruction::LocalGet(0));
+    f.instruction(&Instruction::Call(self.rt(RT_FREE)));
+    f.instruction(&Instruction::Unreachable);
+    f.instruction(&Instruction::End);
+
+    // nread = i32.load(scratch + 8); if nread == 0 { break; }
+    f.instruction(&Instruction::LocalGet(0));
+    f.instruction(&Instruction::I32Load(ma(8, 2)));
+    f.instruction(&Instruction::LocalTee(4));
+    f.instruction(&Instruction::I32Eqz);
+    f.instruction(&Instruction::BrIf(1));
+
+    // byte = i32.load8_u(scratch + 12)
+    f.instruction(&Instruction::LocalGet(0));
+    f.instruction(&Instruction::I32Load8U(ma(12, 0)));
+    f.instruction(&Instruction::LocalTee(5));
+
+    // if byte == '\n' (10): strip optional preceding '\r' (13) and break
+    f.instruction(&Instruction::I32Const(10));
+    f.instruction(&Instruction::I32Eq);
+    f.instruction(&Instruction::If(BlockType::Empty));
+    f.instruction(&Instruction::LocalGet(2));
+    f.instruction(&Instruction::I32Const(0));
+    f.instruction(&Instruction::I32GtS);
+    f.instruction(&Instruction::If(BlockType::Empty));
+    f.instruction(&Instruction::LocalGet(1));
+    f.instruction(&Instruction::LocalGet(2));
+    f.instruction(&Instruction::I32Const(1));
+    f.instruction(&Instruction::I32Sub);
+    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::I32Load8U(ma(0, 0)));
+    f.instruction(&Instruction::I32Const(13));
+    f.instruction(&Instruction::I32Eq);
+    f.instruction(&Instruction::If(BlockType::Empty));
+    f.instruction(&Instruction::LocalGet(2));
+    f.instruction(&Instruction::I32Const(1));
+    f.instruction(&Instruction::I32Sub);
+    f.instruction(&Instruction::LocalSet(2));
+    f.instruction(&Instruction::End);
+    f.instruction(&Instruction::End);
+    f.instruction(&Instruction::Br(2));
+    f.instruction(&Instruction::End);
+
+    // if len == cap { grow buffer 2x }
+    f.instruction(&Instruction::LocalGet(2));
+    f.instruction(&Instruction::LocalGet(3));
+    f.instruction(&Instruction::I32Eq);
+    f.instruction(&Instruction::If(BlockType::Empty));
+    f.instruction(&Instruction::LocalGet(3));
+    f.instruction(&Instruction::I32Const(2));
+    f.instruction(&Instruction::I32Mul);
+    f.instruction(&Instruction::LocalTee(3));
+    f.instruction(&Instruction::Call(self.rt(RT_ALLOC)));
+    f.instruction(&Instruction::LocalSet(6));
+    f.instruction(&Instruction::I32Const(0));
+    f.instruction(&Instruction::LocalSet(7));
+    f.instruction(&Instruction::Block(BlockType::Empty));
+    f.instruction(&Instruction::Loop(BlockType::Empty));
+    f.instruction(&Instruction::LocalGet(7));
+    f.instruction(&Instruction::LocalGet(2));
+    f.instruction(&Instruction::I32GeS);
+    f.instruction(&Instruction::BrIf(1));
+    f.instruction(&Instruction::LocalGet(6));
+    f.instruction(&Instruction::LocalGet(7));
+    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::LocalGet(1));
+    f.instruction(&Instruction::LocalGet(7));
+    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::I32Load8U(ma(0, 0)));
+    f.instruction(&Instruction::I32Store8(ma(0, 0)));
+    f.instruction(&Instruction::LocalGet(7));
+    f.instruction(&Instruction::I32Const(1));
+    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::LocalSet(7));
+    f.instruction(&Instruction::Br(0));
+    f.instruction(&Instruction::End);
+    f.instruction(&Instruction::End);
+    f.instruction(&Instruction::LocalGet(1));
+    f.instruction(&Instruction::Call(self.rt(RT_FREE)));
+    f.instruction(&Instruction::LocalGet(6));
+    f.instruction(&Instruction::LocalSet(1));
+    f.instruction(&Instruction::End);
+
+    // buf[len] = byte; len += 1
+    f.instruction(&Instruction::LocalGet(1));
+    f.instruction(&Instruction::LocalGet(2));
+    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::LocalGet(5));
+    f.instruction(&Instruction::I32Store8(ma(0, 0)));
+    f.instruction(&Instruction::LocalGet(2));
+    f.instruction(&Instruction::I32Const(1));
+    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::LocalSet(2));
+    f.instruction(&Instruction::Br(0));
+    f.instruction(&Instruction::End);
+    f.instruction(&Instruction::End);
+
+    // free(scratch)
+    f.instruction(&Instruction::LocalGet(0));
+    f.instruction(&Instruction::Call(self.rt(RT_FREE)));
+
+    // shdr = alloc(16); [rc=1, len, cap, data=buf]
+    f.instruction(&Instruction::I32Const(16));
+    f.instruction(&Instruction::Call(self.rt(RT_ALLOC)));
+    f.instruction(&Instruction::LocalTee(8));
+    f.instruction(&Instruction::I32Const(1));
+    f.instruction(&Instruction::I32Store(ma(0, 2)));
+    f.instruction(&Instruction::LocalGet(8));
+    f.instruction(&Instruction::LocalGet(2));
+    f.instruction(&Instruction::I32Store(ma(4, 2)));
+    f.instruction(&Instruction::LocalGet(8));
+    f.instruction(&Instruction::LocalGet(3));
+    f.instruction(&Instruction::I32Store(ma(8, 2)));
+    f.instruction(&Instruction::LocalGet(8));
+    f.instruction(&Instruction::LocalGet(1));
+    f.instruction(&Instruction::I32Store(ma(12, 2)));
+
+    f.instruction(&Instruction::LocalGet(8));
+    f.instruction(&Instruction::End);
+    f
+  }
+
   fn emit_wasi_args_fn(&self) -> Function {
     // locals: 0=scratch8, 1=argc, 2=buf_sz, 3=argv_buf, 4=str_buf, 5=vec, 6=i, 7=cstr, 8=slen, 9=cap, 10=shdr, 11=sdata
     let mut f = Function::new([(12, ValType::I32)]);
@@ -633,7 +801,7 @@ impl<'a> WasmEmitter<'a> {
                 HostOp::ConsolePrint | HostOp::ConsolePrintln | HostOp::ConsoleEprint | HostOp::ConsoleEprintln => {
                   Some(HostImport::WasiFdWrite)
                 }
-                HostOp::ConsoleReadLine => Some(HostImport::HostConsoleReadLine),
+                HostOp::ConsoleReadLine => Some(HostImport::WasiFdRead),
                 HostOp::ClockNowMs | HostOp::ClockMonotonicNs => Some(HostImport::WasiClockTimeGet),
                 HostOp::ClockSleepMs => Some(HostImport::HostSleepMs),
                 HostOp::FsReadToString => Some(HostImport::HostFsReadToString),
@@ -795,6 +963,7 @@ impl<'a> WasmEmitter<'a> {
 
     let uses_wasi_args = host_import_idx.contains_key(&HostImport::WasiArgsSizesGet);
     let uses_wasi_env = host_import_idx.contains_key(&HostImport::WasiEnvironSizesGet);
+    let uses_wasi_read_line = host_import_idx.contains_key(&HostImport::WasiFdRead);
     let thunk_func_base = extra_imports + USER_FUNC_BASE + ir.functions.len() as u32;
     let mut next_extra_fn = thunk_func_base + thunk_funcs.len() as u32;
     let trap_fn_idx = if uses_trap {
@@ -812,6 +981,13 @@ impl<'a> WasmEmitter<'a> {
       None
     };
     let wasi_env_fn_idx = if uses_wasi_env {
+      let idx = next_extra_fn;
+      next_extra_fn += 1;
+      Some(idx)
+    } else {
+      None
+    };
+    let wasi_read_line_fn_idx = if uses_wasi_read_line {
       let idx = next_extra_fn;
       next_extra_fn += 1;
       Some(idx)
@@ -855,6 +1031,7 @@ impl<'a> WasmEmitter<'a> {
       trap_fn_idx,
       wasi_args_fn_idx,
       wasi_env_fn_idx,
+      wasi_read_line_fn_idx,
       bigint_fn_base,
       trap_scratch_off,
       trap_msgs,
@@ -880,7 +1057,7 @@ impl<'a> WasmEmitter<'a> {
     let mut next_ty_idx = host_type_base;
     for &hi in &self.host_imports {
       match hi {
-        HostImport::WasiFdWrite => {
+        HostImport::WasiFdWrite | HostImport::WasiFdRead => {
           types.ty().function([ValType::I32, ValType::I32, ValType::I32, ValType::I32], [ValType::I32]);
         }
         HostImport::WasiClockTimeGet => {
@@ -891,9 +1068,6 @@ impl<'a> WasmEmitter<'a> {
         | HostImport::WasiEnvironSizesGet
         | HostImport::WasiEnvironGet => {
           types.ty().function([ValType::I32, ValType::I32], [ValType::I32]);
-        }
-        HostImport::HostConsoleReadLine => {
-          types.ty().function([], [ValType::I32]);
         }
         HostImport::HostSleepMs => {
           types.ty().function([ValType::I64], []);
@@ -961,6 +1135,14 @@ impl<'a> WasmEmitter<'a> {
     } else {
       None
     };
+    let wasi_read_line_type_idx = if self.wasi_read_line_fn_idx.is_some() {
+      types.ty().function([], [ValType::I32]);
+      let idx = next_ty_idx;
+      next_ty_idx += 1;
+      Some(idx)
+    } else {
+      None
+    };
     let bigint_ty_base = if self.bigint_fn_base.is_some() {
       Some(emit_bigint_types(&mut types, &mut next_ty_idx))
     } else {
@@ -979,12 +1161,12 @@ impl<'a> WasmEmitter<'a> {
     for (&hi, &ty_idx) in self.host_imports.iter().zip(host_type_indices.iter()) {
       let (mod_name, fn_name) = match hi {
         HostImport::WasiFdWrite => ("wasi_snapshot_preview1", "fd_write"),
+        HostImport::WasiFdRead => ("wasi_snapshot_preview1", "fd_read"),
         HostImport::WasiClockTimeGet => ("wasi_snapshot_preview1", "clock_time_get"),
         HostImport::WasiArgsSizesGet => ("wasi_snapshot_preview1", "args_sizes_get"),
         HostImport::WasiArgsGet => ("wasi_snapshot_preview1", "args_get"),
         HostImport::WasiEnvironSizesGet => ("wasi_snapshot_preview1", "environ_sizes_get"),
         HostImport::WasiEnvironGet => ("wasi_snapshot_preview1", "environ_get"),
-        HostImport::HostConsoleReadLine => ("gobln_host", "console_read_line"),
         HostImport::HostSleepMs => ("gobln_host", "sleep_ms"),
         HostImport::HostFsReadToString => ("gobln_host", "fs_read_to_string"),
         HostImport::HostFsRead => ("gobln_host", "fs_read"),
@@ -1031,12 +1213,16 @@ impl<'a> WasmEmitter<'a> {
     if let Some(ety) = wasi_env_type_idx {
       funcs.function(ety);
     }
+    if let Some(rty) = wasi_read_line_type_idx {
+      funcs.function(rty);
+    }
     if let Some(bty) = bigint_ty_base {
       emit_bigint_func_decls(&mut funcs, bty);
     }
     let extra_helper_count = u32::from(self.uses_trap)
       + u32::from(self.wasi_args_fn_idx.is_some())
       + u32::from(self.wasi_env_fn_idx.is_some())
+      + u32::from(self.wasi_read_line_fn_idx.is_some())
       + if self.bigint_fn_base.is_some() { BIGINT_RT_COUNT } else { 0 };
     let start_fn_idx = self.ir.entry_func.map(|_| {
       funcs.function(TYPE_START);
@@ -1126,6 +1312,9 @@ impl<'a> WasmEmitter<'a> {
     if self.wasi_env_fn_idx.is_some() {
       codes.function(&self.emit_wasi_env_fn());
     }
+    if self.wasi_read_line_fn_idx.is_some() {
+      codes.function(&self.emit_wasi_read_line_fn());
+    }
     if let Some(bi_base) = self.bigint_fn_base {
       emit_bigint_bodies(&mut codes, self.extra_imports, bi_base);
     }
@@ -1155,12 +1344,12 @@ impl<'a> WasmEmitter<'a> {
     for &hi in &self.host_imports {
       let imp_name = match hi {
         HostImport::WasiFdWrite => "fd_write",
+        HostImport::WasiFdRead => "fd_read",
         HostImport::WasiClockTimeGet => "clock_time_get",
         HostImport::WasiArgsSizesGet => "args_sizes_get",
         HostImport::WasiArgsGet => "args_get",
         HostImport::WasiEnvironSizesGet => "environ_sizes_get",
         HostImport::WasiEnvironGet => "environ_get",
-        HostImport::HostConsoleReadLine => "console_read_line",
         HostImport::HostSleepMs => "sleep_ms",
         HostImport::HostFsReadToString => "fs_read_to_string",
         HostImport::HostFsRead => "fs_read",
@@ -1211,6 +1400,11 @@ impl<'a> WasmEmitter<'a> {
     if let Some(eidx) = self.wasi_env_fn_idx {
       debug_assert_eq!(fn_idx, eidx);
       func_names.append(fn_idx, "__gob_wasi_env");
+      fn_idx += 1;
+    }
+    if let Some(ridx) = self.wasi_read_line_fn_idx {
+      debug_assert_eq!(fn_idx, ridx);
+      func_names.append(fn_idx, "__gob_wasi_read_line");
       fn_idx += 1;
     }
     if let Some(bi_base) = self.bigint_fn_base {
@@ -4930,11 +5124,12 @@ impl<'a> WasmEmitter<'a> {
         f.instruction(&Instruction::LocalSet(d));
       }
       HostOp::ConsoleReadLine => {
+        let rl = self.wasi_read_line_fn_idx.expect("wasi_read_line_fn_idx");
         if let Some(d) = dst.and_then(get) {
-          f.instruction(&Instruction::Call(self.host_import_idx[&HostImport::HostConsoleReadLine]));
+          f.instruction(&Instruction::Call(rl));
           f.instruction(&Instruction::LocalSet(d));
         } else {
-          f.instruction(&Instruction::Call(self.host_import_idx[&HostImport::HostConsoleReadLine]));
+          f.instruction(&Instruction::Call(rl));
           f.instruction(&Instruction::Drop);
         }
       }

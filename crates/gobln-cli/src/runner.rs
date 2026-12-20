@@ -1,4 +1,4 @@
-use std::io::Write as _;
+use std::io::{Read as _, Write as _};
 use std::path::Path;
 use std::process::Command;
 use std::sync::OnceLock;
@@ -50,6 +50,12 @@ pub fn source_cache_key(target: Target, source: &str) -> String {
   const FNV_OFFSET: u128 = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d;
   const FNV_PRIME: u128 = 0x0000_0000_0100_0000_0000_0000_0000_013b;
   let mut hash = FNV_OFFSET;
+  for &b in b"wasi-abi-v2" {
+    hash ^= u128::from(b);
+    hash = hash.wrapping_mul(FNV_PRIME);
+  }
+  hash ^= 0xff;
+  hash = hash.wrapping_mul(FNV_PRIME);
   for &b in target.as_str().as_bytes() {
     hash ^= u128::from(b);
     hash = hash.wrapping_mul(FNV_PRIME);
@@ -338,6 +344,59 @@ fn register_wasi_and_host_bindings(linker: &mut Linker<WasiState>) -> Result<()>
       },
     )
     .context("failed to register environ_get")?;
+
+  linker
+    .func_wrap(
+      "wasi_snapshot_preview1",
+      "fd_read",
+      |mut caller: Caller<'_, WasiState>, fd: i32, iovs_ptr: i32, iovs_len: i32, nread_ptr: i32| -> Result<i32, wasmtime::Error> {
+        if fd != 0 {
+          return Ok(8); // EBADF
+        }
+        let mem = caller
+          .get_export("memory")
+          .and_then(|e| e.into_memory())
+          .ok_or_else(|| wasmtime::Error::msg("missing guest memory"))?;
+        let mut ranges: Vec<(usize, usize)> = Vec::with_capacity(iovs_len.max(0) as usize);
+        {
+          let data = mem.data(&caller);
+          for i in 0..iovs_len.max(0) as usize {
+            let off = iovs_ptr as usize + i * 8;
+            if off + 8 > data.len() {
+              return Err(wasmtime::Error::msg("fd_read iov out of bounds"));
+            }
+            let buf_ptr = u32::from_le_bytes(data[off..off + 4].try_into().unwrap()) as usize;
+            let buf_len = u32::from_le_bytes(data[off + 4..off + 8].try_into().unwrap()) as usize;
+            if buf_ptr + buf_len > data.len() {
+              return Err(wasmtime::Error::msg("fd_read buffer out of bounds"));
+            }
+            ranges.push((buf_ptr, buf_len));
+          }
+        }
+        let mut total = 0u32;
+        let mut stdin = std::io::stdin().lock();
+        for (buf_ptr, buf_len) in ranges {
+          if buf_len == 0 {
+            continue;
+          }
+          let mut tmp = vec![0u8; buf_len];
+          match stdin.read(&mut tmp) {
+            Ok(0) => break,
+            Ok(n) => {
+              mem.data_mut(&mut caller)[buf_ptr..buf_ptr + n].copy_from_slice(&tmp[..n]);
+              total = total.saturating_add(n as u32);
+              if n < buf_len {
+                break;
+              }
+            }
+            Err(_) => return Ok(29), // EIO / ESPIPE fallback
+          }
+        }
+        write_guest_i32(&mut caller, nread_ptr, total as i32)?;
+        Ok(0)
+      },
+    )
+    .context("failed to register fd_read")?;
 
   linker
     .func_wrap(
@@ -798,24 +857,6 @@ fn register_wasi_and_host_bindings(linker: &mut Linker<WasiState>) -> Result<()>
       },
     )
     .context("failed to register shell_run")?;
-
-  linker
-    .func_wrap(
-      "gobln_host",
-      "console_read_line",
-      |mut caller: Caller<'_, WasiState>| -> Result<i32, wasmtime::Error> {
-        let mut line = String::new();
-        let _ = std::io::stdin().read_line(&mut line);
-        if line.ends_with('\n') {
-          line.pop();
-          if line.ends_with('\r') {
-            line.pop();
-          }
-        }
-        alloc_guest_string(&mut caller, &line)
-      },
-    )
-    .context("failed to register console_read_line")?;
 
   Ok(())
 }
