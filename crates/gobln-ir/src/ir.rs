@@ -1340,6 +1340,8 @@ pub struct IrModule {
   pub strings: Vec<String>,
   pub functions: Vec<IrFunction>,
   pub entry_func: Option<FuncId>,
+  /// Reactor-mode exported `(public_name, wrapper_func_id)` roots (empty in Command mode).
+  pub exports: Vec<(String, FuncId)>,
   pub tests: Vec<IrTest>,
   /// Optional runtime features required by reachable IR instructions (e.g. `"bigint"`).
   /// Populated strictly from post-DCE reachable IR so unused runtime crates are never linked.

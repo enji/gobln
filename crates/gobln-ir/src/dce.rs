@@ -56,18 +56,21 @@ pub fn eliminate_dead_code(module: &mut IrModule, keep_tests: bool) {
         queue.push_back(t.func);
       }
     }
-    if let Some(entry) = module.entry_func
-      && reachable.insert(entry)
-    {
-      queue.push_back(entry);
-    }
   } else {
     module.tests.clear();
-    let Some(entry) = module.entry_func else {
-      return;
-    };
-    reachable.insert(entry);
+  }
+  for (_, exp_fid) in &module.exports {
+    if reachable.insert(*exp_fid) {
+      queue.push_back(*exp_fid);
+    }
+  }
+  if let Some(entry) = module.entry_func
+    && reachable.insert(entry)
+  {
     queue.push_back(entry);
+  }
+  if !keep_tests && module.entry_func.is_none() && module.exports.is_empty() {
+    return;
   }
 
   while let Some(fid) = queue.pop_front() {
@@ -276,6 +279,10 @@ pub fn eliminate_dead_code(module: &mut IrModule, keep_tests: bool) {
   if let Some(entry) = module.entry_func {
     module.entry_func = id_remap.get(&entry).copied();
   }
+  module.exports = std::mem::take(&mut module.exports)
+    .into_iter()
+    .filter_map(|(name, fid)| id_remap.get(&fid).copied().map(|m| (name, m)))
+    .collect();
   for t in &mut module.tests {
     if let Some(&mapped) = id_remap.get(&t.func) {
       t.func = mapped;

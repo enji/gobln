@@ -3,7 +3,7 @@ pub mod codegen;
 mod math_rt;
 pub mod runtime;
 
-pub use codegen::emit_wasm;
+pub use codegen::{emit_wasm, emit_wasm_reactor};
 
 #[cfg(test)]
 mod tests {
@@ -55,6 +55,7 @@ mod tests {
         }],
       }],
       entry_func: Some(FuncId(0)),
+      exports: vec![],
       tests: vec![],
       required_runtime_features: std::collections::BTreeSet::new(),
     };
@@ -131,6 +132,7 @@ mod tests {
         },
       ],
       entry_func: Some(FuncId(1)),
+      exports: vec![],
       tests: vec![],
       required_runtime_features: std::collections::BTreeSet::new(),
     };

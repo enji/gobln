@@ -3,7 +3,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use gobln_ir::{
   EnumId, FuncId, HostOp, IrBigIntBinaryOp, IrBigIntUnaryOp, IrBinOp, IrBitUnaryOp, IrFunction, IrInst,
-  IrMathF64BinaryOp, IrMathF64UnaryOp, IrModule, IrType, IrUnOp, LocalId, OPTION_TAG_NONE, OPTION_TAG_SOME,
+  IrMathF64BinaryOp, IrMathF64UnaryOp, IrModule, IrType, IrUnOp, LocalId, OPTION_TAG_NONE, OPTION_TAG_SOME, Ownership,
   RESULT_TAG_ERR, RESULT_TAG_OK, RcKind, SourceLocId, StructId, Terminator,
 };
 use wasm_encoder::{
@@ -36,7 +36,16 @@ const STATIC_DATA_BASE: u32 = 0x0100;
 const SHADOW_STACK_SIZE: u32 = 65536;
 
 pub fn emit_wasm(ir: &IrModule) -> Vec<u8> {
-  let mut emitter = WasmEmitter::new(ir);
+  let mut emitter = WasmEmitter::new(ir, false);
+  emitter.emit()
+}
+
+/// Emits a Core Wasm Reactor module exposing `memory`, minimal host/Perceus lifetime
+/// helpers (`gob_init`, `gob_alloc`, `gob_free`, `gob_string_new`, `gob_string_ptr`,
+/// `gob_string_len`, `gob_drop`), and uniform borrowed-`String`-arg export shims
+/// for every `(name, wrapper_fid)` in `ir.exports`.
+pub fn emit_wasm_reactor(ir: &IrModule) -> Vec<u8> {
+  let mut emitter = WasmEmitter::new(ir, true);
   emitter.emit()
 }
 
@@ -76,6 +85,7 @@ enum HostImport {
 
 struct WasmEmitter<'a> {
   ir: &'a IrModule,
+  reactor: bool,
   string_offsets: Vec<u32>,
   str_empty_off: u32,
   str_true_off: u32,
@@ -752,7 +762,7 @@ impl<'a> WasmEmitter<'a> {
     f
   }
 
-  fn new(ir: &'a IrModule) -> Self {
+  fn new(ir: &'a IrModule, reactor: bool) -> Self {
     let mut thunk_funcs: Vec<(FuncId, bool)> = Vec::new();
     let mut thunk_table_slot: HashMap<(FuncId, bool), u32> = HashMap::new();
     let mut register_thunk = |fid: FuncId, retain_params: bool| {
@@ -1009,6 +1019,7 @@ impl<'a> WasmEmitter<'a> {
 
     Self {
       ir,
+      reactor,
       string_offsets,
       str_empty_off,
       str_true_off,
@@ -1148,6 +1159,18 @@ impl<'a> WasmEmitter<'a> {
     } else {
       None
     };
+    let reactor_ty_base = if self.reactor {
+      let base = next_ty_idx;
+      types.ty().function([], []); // +0: gob_init() -> ()
+      types.ty().function([ValType::I32, ValType::I32], [ValType::I32]); // +1: gob_alloc / gob_string_new
+      types.ty().function([ValType::I32, ValType::I32, ValType::I32], []); // +2: gob_free
+      types.ty().function([ValType::I32], [ValType::I32]); // +3: gob_string_ptr / gob_string_len
+      types.ty().function([ValType::I32], []); // +4: gob_drop
+      next_ty_idx += 5;
+      Some(base)
+    } else {
+      None
+    };
     let _ = next_ty_idx;
     module.section(&types);
 
@@ -1224,10 +1247,30 @@ impl<'a> WasmEmitter<'a> {
       + u32::from(self.wasi_env_fn_idx.is_some())
       + u32::from(self.wasi_read_line_fn_idx.is_some())
       + if self.bigint_fn_base.is_some() { BIGINT_RT_COUNT } else { 0 };
-    let start_fn_idx = self.ir.entry_func.map(|_| {
-      funcs.function(TYPE_START);
-      thunk_func_base + self.thunk_funcs.len() as u32 + extra_helper_count
-    });
+    let start_fn_idx = if self.reactor {
+      None
+    } else {
+      self.ir.entry_func.map(|_| {
+        funcs.function(TYPE_START);
+        thunk_func_base + self.thunk_funcs.len() as u32 + extra_helper_count
+      })
+    };
+    let reactor_fn_base = if let Some(rty) = reactor_ty_base {
+      let base = thunk_func_base + self.thunk_funcs.len() as u32 + extra_helper_count;
+      funcs.function(rty); // +0: gob_init
+      funcs.function(rty + 1); // +1: gob_alloc
+      funcs.function(rty + 2); // +2: gob_free
+      funcs.function(rty + 1); // +3: gob_string_new
+      funcs.function(rty + 3); // +4: gob_string_ptr
+      funcs.function(rty + 3); // +5: gob_string_len
+      funcs.function(rty + 4); // +6: gob_drop
+      for (_, exp_fid) in &self.ir.exports {
+        funcs.function(USER_TYPE_BASE + exp_fid.0);
+      }
+      Some(base)
+    } else {
+      None
+    };
     module.section(&funcs);
 
     // 4. Table Section (funcref table for dictionary passing & custom Map/SortedMap key callbacks)
@@ -1277,6 +1320,18 @@ impl<'a> WasmEmitter<'a> {
     for (idx, t) in self.ir.tests.iter().enumerate() {
       exports.export(&format!("__gob_test_{idx}"), ExportKind::Func, self.user_fn(t.func));
     }
+    if let Some(rbase) = reactor_fn_base {
+      exports.export("gob_init", ExportKind::Func, rbase);
+      exports.export("gob_alloc", ExportKind::Func, rbase + 1);
+      exports.export("gob_free", ExportKind::Func, rbase + 2);
+      exports.export("gob_string_new", ExportKind::Func, rbase + 3);
+      exports.export("gob_string_ptr", ExportKind::Func, rbase + 4);
+      exports.export("gob_string_len", ExportKind::Func, rbase + 5);
+      exports.export("gob_drop", ExportKind::Func, rbase + 6);
+      for (i, (name, _)) in self.ir.exports.iter().enumerate() {
+        exports.export(name, ExportKind::Func, rbase + 7 + i as u32);
+      }
+    }
     exports.export("__gob_alloc", ExportKind::Func, self.rt(RT_ALLOC));
     exports.export("__gob_alloc_count", ExportKind::Func, self.rt(RT_GET_ALLOC_COUNT));
     exports.export("__gob_live_allocs", ExportKind::Func, self.rt(RT_GET_LIVE_ALLOCS));
@@ -1318,9 +1373,17 @@ impl<'a> WasmEmitter<'a> {
     if let Some(bi_base) = self.bigint_fn_base {
       emit_bigint_bodies(&mut codes, self.extra_imports, bi_base);
     }
-    if let Some(entry_id) = self.ir.entry_func {
+    if !self.reactor
+      && let Some(entry_id) = self.ir.entry_func
+    {
       let entry_ret = self.ir.functions[entry_id.0 as usize].ret_type;
       codes.function(&emit_start_fn(self.user_fn(entry_id), entry_ret));
+    }
+    if reactor_fn_base.is_some() {
+      self.emit_reactor_helper_bodies(&mut codes);
+      for (_, exp_fid) in &self.ir.exports {
+        codes.function(&self.emit_reactor_export_shim(*exp_fid));
+      }
     }
     module.section(&codes);
 
@@ -1417,6 +1480,26 @@ impl<'a> WasmEmitter<'a> {
     if let Some(sidx) = start_fn_idx {
       debug_assert_eq!(fn_idx, sidx);
       func_names.append(fn_idx, "_start");
+      fn_idx += 1;
+    }
+    if let Some(rbase) = reactor_fn_base {
+      debug_assert_eq!(fn_idx, rbase);
+      for name in [
+        "gob_init",
+        "gob_alloc",
+        "gob_free",
+        "gob_string_new",
+        "gob_string_ptr",
+        "gob_string_len",
+        "gob_drop",
+      ] {
+        func_names.append(fn_idx, name);
+        fn_idx += 1;
+      }
+      for (name, _) in &self.ir.exports {
+        func_names.append(fn_idx, &format!("__gob_export_shim_{name}"));
+        fn_idx += 1;
+      }
     }
     let mut name_section = NameSection::new();
     if let Some(ref mod_name) = self.ir.module_name {
@@ -5506,6 +5589,143 @@ impl<'a> WasmEmitter<'a> {
       .structs
       .get(sid.0 as usize)
       .is_some_and(|s| s.fields.iter().any(|fl| fl.ty.is_heap_rc()))
+  }
+
+  /// Emits the 7 Core Wasm Reactor ABI helper functions:
+  /// `gob_init`, `gob_alloc`, `gob_free`, `gob_string_new`, `gob_string_ptr`, `gob_string_len`, `gob_drop`.
+  fn emit_reactor_helper_bodies(&self, codes: &mut CodeSection) {
+    let ma = |off: u64, align: u32| MemArg {
+      offset: off,
+      align,
+      memory_index: 0,
+    };
+
+    // 1. gob_init() -> () — idempotent no-op (globals are statically initialized at instantiation).
+    let mut f_init = Function::new([]);
+    f_init.instruction(&Instruction::End);
+    codes.function(&f_init);
+
+    // 2. gob_alloc(size: i32, align: i32) -> i32
+    //    Traps if size < 0 or align > 8. Uses RT_ALLOC (always 8-byte aligned; traps on OOM).
+    let mut f_alloc = Function::new([]);
+    f_alloc.instruction(&Instruction::LocalGet(0));
+    f_alloc.instruction(&Instruction::I32Const(0));
+    f_alloc.instruction(&Instruction::I32LtS);
+    f_alloc.instruction(&Instruction::If(BlockType::Empty));
+    f_alloc.instruction(&Instruction::Unreachable);
+    f_alloc.instruction(&Instruction::End);
+    f_alloc.instruction(&Instruction::LocalGet(1));
+    f_alloc.instruction(&Instruction::I32Const(8));
+    f_alloc.instruction(&Instruction::I32GtU);
+    f_alloc.instruction(&Instruction::If(BlockType::Empty));
+    f_alloc.instruction(&Instruction::Unreachable);
+    f_alloc.instruction(&Instruction::End);
+    f_alloc.instruction(&Instruction::LocalGet(0));
+    f_alloc.instruction(&Instruction::Call(self.rt(RT_ALLOC)));
+    f_alloc.instruction(&Instruction::End);
+    codes.function(&f_alloc);
+
+    // 3. gob_free(ptr: i32, size: i32, align: i32) -> () — no-op if ptr == 0.
+    let mut f_free = Function::new([]);
+    f_free.instruction(&Instruction::LocalGet(0));
+    f_free.instruction(&Instruction::Call(self.rt(RT_FREE)));
+    f_free.instruction(&Instruction::End);
+    codes.function(&f_free);
+
+    // 4. gob_string_new(ptr: i32, len: i32) -> i32
+    //    Allocates dynamic FBIP String [rc=1, len, cap=max(len,16), data_ptr] and copies UTF-8 bytes.
+    //    Traps if len < 0.
+    //    params: 0=ptr, 1=len; locals: 2=hdr, 3=data
+    let mut f_snew = Function::new([(2, ValType::I32)]);
+    f_snew.instruction(&Instruction::LocalGet(1));
+    f_snew.instruction(&Instruction::I32Const(0));
+    f_snew.instruction(&Instruction::I32LtS);
+    f_snew.instruction(&Instruction::If(BlockType::Empty));
+    f_snew.instruction(&Instruction::Unreachable);
+    f_snew.instruction(&Instruction::End);
+    f_snew.instruction(&Instruction::LocalGet(1));
+    f_snew.instruction(&Instruction::Call(self.rt(RT_STR_WITH_CAP)));
+    f_snew.instruction(&Instruction::LocalTee(2));
+    f_snew.instruction(&Instruction::LocalGet(1));
+    f_snew.instruction(&Instruction::I32Store(ma(4, 2)));
+    f_snew.instruction(&Instruction::LocalGet(2));
+    f_snew.instruction(&Instruction::I32Load(ma(12, 2)));
+    f_snew.instruction(&Instruction::LocalSet(3));
+    f_snew.instruction(&Instruction::LocalGet(1));
+    f_snew.instruction(&Instruction::I32Const(0));
+    f_snew.instruction(&Instruction::I32GtS);
+    f_snew.instruction(&Instruction::If(BlockType::Empty));
+    f_snew.instruction(&Instruction::LocalGet(3));
+    f_snew.instruction(&Instruction::LocalGet(0));
+    f_snew.instruction(&Instruction::LocalGet(1));
+    f_snew.instruction(&Instruction::Call(self.rt(RT_MEMCPY)));
+    f_snew.instruction(&Instruction::End);
+    f_snew.instruction(&Instruction::LocalGet(2));
+    f_snew.instruction(&Instruction::End);
+    codes.function(&f_snew);
+
+    // 5. gob_string_ptr(obj: i32) -> i32 — returns 0 if obj == 0, else RT_STR_DATA_PTR(obj).
+    let mut f_sptr = Function::new([]);
+    f_sptr.instruction(&Instruction::LocalGet(0));
+    f_sptr.instruction(&Instruction::I32Eqz);
+    f_sptr.instruction(&Instruction::If(BlockType::Result(ValType::I32)));
+    f_sptr.instruction(&Instruction::I32Const(0));
+    f_sptr.instruction(&Instruction::Else);
+    f_sptr.instruction(&Instruction::LocalGet(0));
+    f_sptr.instruction(&Instruction::Call(self.rt(RT_STR_DATA_PTR)));
+    f_sptr.instruction(&Instruction::End);
+    f_sptr.instruction(&Instruction::End);
+    codes.function(&f_sptr);
+
+    // 6. gob_string_len(obj: i32) -> i32 — returns 0 if obj == 0, else [obj + 4].
+    let mut f_slen = Function::new([]);
+    f_slen.instruction(&Instruction::LocalGet(0));
+    f_slen.instruction(&Instruction::I32Eqz);
+    f_slen.instruction(&Instruction::If(BlockType::Result(ValType::I32)));
+    f_slen.instruction(&Instruction::I32Const(0));
+    f_slen.instruction(&Instruction::Else);
+    f_slen.instruction(&Instruction::LocalGet(0));
+    f_slen.instruction(&Instruction::I32Load(ma(4, 2)));
+    f_slen.instruction(&Instruction::End);
+    f_slen.instruction(&Instruction::End);
+    codes.function(&f_slen);
+
+    // 7. gob_drop(obj: i32) -> () — Perceus RcDec for String (kind = 3; no-op for 0 or rc <= 0).
+    let mut f_drop = Function::new([]);
+    f_drop.instruction(&Instruction::LocalGet(0));
+    f_drop.instruction(&Instruction::I32Const(3));
+    f_drop.instruction(&Instruction::Call(self.rt(RT_RC_DEC)));
+    f_drop.instruction(&Instruction::End);
+    codes.function(&f_drop);
+  }
+
+  /// Emits a thin Reactor export shim guaranteeing uniform borrowed-`String`-arg semantics:
+  /// for every `StringPtr` param whose wrapper ownership is `Owned`, retains (`rc += 1` when
+  /// `ptr != 0 && rc >= 0`) before calling the wrapper so the host always drops `arg` in `finally`.
+  fn emit_reactor_export_shim(&self, wrapper_fid: FuncId) -> Function {
+    let ir_fn = &self.ir.functions[wrapper_fid.0 as usize];
+    let mut f = Function::new([]);
+    let mut param_idx = 0u32;
+    for &(_, ty, own) in &ir_fn.params {
+      if ir_to_wasm_ty(ty).is_none() {
+        continue;
+      }
+      if ty == IrType::StringPtr && own == Ownership::Owned {
+        self.emit_rc_inc_i32_local(&mut f, param_idx);
+      }
+      param_idx += 1;
+    }
+    let mut arg_idx = 0u32;
+    for &(_, ty, _) in &ir_fn.params {
+      if ir_to_wasm_ty(ty).is_none() {
+        continue;
+      }
+      f.instruction(&Instruction::LocalGet(arg_idx));
+      arg_idx += 1;
+    }
+    f.instruction(&Instruction::Call(self.user_fn(wrapper_fid)));
+    f.instruction(&Instruction::End);
+    f
   }
 
   fn emit_wasm_rc_dec_ptr(

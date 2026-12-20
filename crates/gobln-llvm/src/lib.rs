@@ -136,6 +136,7 @@ mod tests {
         }],
       }],
       entry_func: Some(FuncId(0)),
+      exports: vec![],
       tests: vec![],
       required_runtime_features: std::collections::BTreeSet::new(),
     };

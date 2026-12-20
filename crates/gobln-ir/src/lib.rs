@@ -15,7 +15,7 @@ pub use ir::{
 };
 pub use lower::{
   OPTION_TAG_NONE, OPTION_TAG_SOME, RESULT_TAG_ERR, RESULT_TAG_OK, STEP_TAG_CONTINUE, STEP_TAG_STOP, lower_program,
-  lower_program_for_tests, lower_program_raw,
+  lower_program_for_reactor, lower_program_for_tests, lower_program_raw,
 };
 pub use rc::insert_reference_counting;
 

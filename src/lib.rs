@@ -1,9 +1,9 @@
 pub use gobln_doc;
-pub use gobln_ir::{IrModule, lower_program, lower_program_for_tests};
+pub use gobln_ir::{IrModule, lower_program, lower_program_for_reactor, lower_program_for_tests};
 pub use gobln_llvm::{EmitMode, OptLevel, emit_llvm_ir, emit_native_object, optimize_llvm_ir};
 pub use gobln_syntax::{Diagnostic, format_diagnostics_json, parse_source};
 pub use gobln_typeck::{TypedProgram, check_program};
-pub use gobln_wasm::emit_wasm;
+pub use gobln_wasm::{emit_wasm, emit_wasm_reactor};
 
 /// Full compilation pipeline for `gob build` / `gob run` (Wasm targets):
 /// Source -> AST -> Typed AST -> Typed IR (with Borrow Inference, RC & Reachability DCE) -> Wasm binary.

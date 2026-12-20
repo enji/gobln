@@ -12,12 +12,12 @@ use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
 use config::{Target, find_gob_toml, resolve_config};
 use doc::{DocArgs, DocFormat, run_doc_command};
-use gobln_ir::lower_program;
+use gobln_ir::{lower_program, lower_program_for_reactor};
 use gobln_llvm::{EmitMode, OptLevel};
 use gobln_syntax::stdlib::{stdlib_dir_override, stdlib_module_path_for_file};
 use gobln_syntax::{Diagnostic, format_diagnostics_json, parse_source, parse_stdlib_source};
 use gobln_typeck::check_program;
-use gobln_wasm::emit_wasm;
+use gobln_wasm::{emit_wasm, emit_wasm_reactor};
 use native::{
   NativeCompileError, build_native_executable, compile_native_cached, run_native_binary_with_args, run_native_tests,
 };
@@ -75,6 +75,12 @@ enum Command {
     /// Print optimized LLVM IR to stdout (for `--target native`).
     #[arg(long)]
     emit_llvm: bool,
+    /// Emit a Core Wasm Reactor module (does not require `fn main()`).
+    #[arg(long)]
+    reactor: bool,
+    /// Monomorphic top-level function name(s) to export in Reactor mode (comma-separated or repeated).
+    #[arg(long, value_delimiter = ',')]
+    export: Vec<String>,
   },
   /// Compile (with source-hash caching) and execute a `.gob` file or project immediately.
   Run {
@@ -227,6 +233,8 @@ fn main() -> ExitCode {
       error_format,
       emit_ir,
       emit_llvm,
+      reactor,
+      export,
     } => {
       let (input, from_project) = match resolve_entry_input(input) {
         Ok(res) => res,
@@ -273,7 +281,25 @@ fn main() -> ExitCode {
         }
       };
 
-      let ir = lower_program(&typed);
+      let is_reactor = reactor || !export.is_empty();
+      if is_reactor && resolved.target == Target::Native {
+        eprintln!("error: Reactor mode (`--reactor` / `--export`) is supported only for Wasm targets (`--target wasi` or `--target web`)");
+        return ExitCode::FAILURE;
+      }
+
+      let ir = if is_reactor {
+        match lower_program_for_reactor(&typed, &export) {
+          Ok(m) => m,
+          Err(errs) => {
+            for e in errs {
+              eprintln!("error: {e}");
+            }
+            return ExitCode::FAILURE;
+          }
+        }
+      } else {
+        lower_program(&typed)
+      };
       if emit_ir {
         println!("{}", ir.dump());
       }
@@ -310,7 +336,11 @@ fn main() -> ExitCode {
           }
         }
       } else {
-        let wasm = emit_wasm(&ir);
+        let wasm = if is_reactor {
+          emit_wasm_reactor(&ir)
+        } else {
+          emit_wasm(&ir)
+        };
         let out_path = output.unwrap_or_else(|| default_out_path(Some("wasm")));
         if let Err(e) = fs::write(&out_path, wasm) {
           eprintln!("failed to write `{}`: {e}", out_path.display());

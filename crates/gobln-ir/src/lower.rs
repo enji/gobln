@@ -49,6 +49,175 @@ pub fn lower_program_for_tests(program: &TypedProgram) -> IrModule {
   ir
 }
 
+/// Full `Typed AST -> Typed IR` pipeline for Wasm Reactor mode (`--reactor` / `--export`):
+/// - Validates every requested export exists, is monomorphic, uses only ABI-representable
+///   scalar/`String`/`()` types, has no `Failed[E]` effects, and uses only host effects.
+/// - Synthesizes thin `__gob_export_<name>` wrappers that inject default host effect dictionaries.
+/// - Omits `_start` / `main` (`entry_func = None`) and seeds reachability DCE from `ir.exports`.
+pub fn lower_program_for_reactor(program: &TypedProgram, export_names: &[String]) -> Result<IrModule, Vec<String>> {
+  let mut errors = Vec::new();
+  let mut seen = std::collections::HashSet::new();
+  let mut targets: Vec<(String, usize)> = Vec::new();
+
+  let is_abi_ty = |ty: &Ty| {
+    matches!(
+      ty,
+      Ty::Unit
+        | Ty::Bool
+        | Ty::Char
+        | Ty::I32
+        | Ty::I64
+        | Ty::U8
+        | Ty::U16
+        | Ty::U32
+        | Ty::U64
+        | Ty::Usize
+        | Ty::F32
+        | Ty::F64
+        | Ty::String
+    )
+  };
+
+  for raw_name in export_names {
+    let name = raw_name.trim();
+    if name.is_empty() {
+      errors.push("empty export name in `--export`".to_string());
+      continue;
+    }
+    if !seen.insert(name.to_string()) {
+      errors.push(format!("duplicate export name `{name}` in `--export`"));
+      continue;
+    }
+    let Some(fn_pos) = program.functions.iter().position(|f| f.name == name) else {
+      errors.push(format!(
+        "cannot export `{name}`: function not found or is generic (only monomorphic top-level functions can be exported)"
+      ));
+      continue;
+    };
+    let f = &program.functions[fn_pos];
+    for (pname, pty) in &f.params {
+      if !is_abi_ty(pty) {
+        errors.push(format!(
+          "cannot export `{name}`: parameter `{pname}` has non-ABI type `{}` (allowed: scalars, `String`, `()`)",
+          pty.display(&program.structs, &program.enums)
+        ));
+      }
+    }
+    if !is_abi_ty(&f.ret_ty) {
+      errors.push(format!(
+        "cannot export `{name}`: return type `{}` is not ABI-representable (allowed: scalars, `String`, `()`)",
+        f.ret_ty.display(&program.structs, &program.enums)
+      ));
+    }
+    if !f.failed_err_tys.is_empty() {
+      errors.push(format!(
+        "cannot export `{name}`: `with(Failed[...])` is not supported at Reactor export boundaries"
+      ));
+    }
+    for eff in &f.effects {
+      if !matches!(
+        eff.as_str(),
+        "Console" | "Fs" | "Clock" | "Shell" | "Sys" | "Async" | "Io" | "Ffi" | "Diverge"
+      ) {
+        errors.push(format!(
+          "cannot export `{name}`: unhandled non-host effect `{eff}` in `with(...)`"
+        ));
+      }
+    }
+    targets.push((name.to_string(), fn_pos));
+  }
+
+  if !errors.is_empty() {
+    return Err(errors);
+  }
+
+  let mut lowerer = ModuleLowerer::new(program);
+  let mut ir = lowerer.lower(program);
+  ir.entry_func = None;
+
+  let mut exports = Vec::with_capacity(targets.len());
+  for (name, fn_pos) in targets {
+    let target_fn = &program.functions[fn_pos];
+    let target_fid = FuncId(target_fn.id.0 as u32);
+    let meta = lowerer.fn_effect_metas[target_fn.id.0].clone();
+    let wrapper_id = lowerer.alloc_extra_func_id();
+
+    let mut params = Vec::with_capacity(target_fn.params.len());
+    let mut locals = Vec::new();
+    let mut call_args = Vec::new();
+    for (pname, pty) in &target_fn.params {
+      let ir_ty = lowerer.lower_ty(pty);
+      let lid = LocalId(locals.len() as u32);
+      let _ = pname;
+      locals.push(ir_ty);
+      params.push((lid, ir_ty, Ownership::Owned));
+      call_args.push(lid);
+    }
+
+    let mut insts = Vec::new();
+    for eff in &meta.dict_effects {
+      let op_funcs = lowerer
+        .ensure_default_host_op_funcs(eff)
+        .expect("validated host effect must have default ops");
+      let d_local = LocalId(locals.len() as u32);
+      locals.push(IrType::EffectDictPtr);
+      insts.push(IrInst::EffectDictNew {
+        dst: d_local,
+        env_ptr: None,
+        op_funcs,
+      });
+      call_args.push(d_local);
+    }
+
+    let ret_ty = lowerer.lower_ty(&target_fn.ret_ty);
+    let ret_val = if ret_ty == IrType::Unit {
+      insts.push(IrInst::Call {
+        dst: None,
+        func: target_fid,
+        args: call_args,
+      });
+      None
+    } else {
+      let res = LocalId(locals.len() as u32);
+      locals.push(ret_ty);
+      insts.push(IrInst::Call {
+        dst: Some(res),
+        func: target_fid,
+        args: call_args,
+      });
+      Some(res)
+    };
+
+    ir.functions.push(IrFunction {
+      id: wrapper_id,
+      name: format!("__gob_export_{name}"),
+      params,
+      ret_type: ret_ty,
+      locals,
+      blocks: vec![BasicBlock {
+        id: BlockId(0),
+        insts,
+        inst_locs: Vec::new(),
+        term: Terminator::Return { value: ret_val },
+      }],
+    });
+    exports.push((name, wrapper_id));
+  }
+
+  // Append any newly synthesized default host-op wrapper functions.
+  let mut new_extras = std::mem::take(&mut lowerer.extra_functions);
+  new_extras.sort_by_key(|f| f.id.0);
+  ir.functions.extend(new_extras);
+  ir.functions.sort_by_key(|f| f.id.0);
+  ir.exports = exports;
+
+  infer_borrows(&mut ir);
+  insert_reference_counting(&mut ir);
+  eliminate_dead_code(&mut ir, false);
+  ir.required_runtime_features = compute_required_runtime_features(&ir);
+  Ok(ir)
+}
+
 /// Lowers `TypedProgram` to raw `IrModule` before RC and DCE passes (useful for IR inspection/testing).
 pub fn lower_program_raw(program: &TypedProgram) -> IrModule {
   let mut lowerer = ModuleLowerer::new(program);
@@ -536,6 +705,7 @@ impl ModuleLowerer {
       strings: self.strings.clone(),
       functions,
       entry_func,
+      exports: Vec::new(),
       tests,
       required_runtime_features: BTreeSet::new(),
     };
