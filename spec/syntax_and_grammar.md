@@ -99,7 +99,9 @@ use net.http.Client as HttpClient;     // Alias
 
 - Qualified import (`use a.b.Type;`) is the default.
 - **`use` placement:** Allowed only at the top of a file before any top-level declarations. Placing `use` after declarations or inside functions/blocks triggers `E0113_MISPLACED_USE`.
-- Explicit grouped imports (`use a.b.{f, g};`) are allowed for pipeline ergonomics.
+- Explicit grouped imports (`use a.b.{f, g};`) are allowed. Contextual `self` inside braces (`use std.collections.bitset.{self, BitSet};`) binds both the leaf module namespace (`bitset`) and the listed items (`BitSet`).
+  - `self` is contextual **only inside `{...}`** (not globally reserved; `use self.foo;`, `use foo.self;`, and `self as bs` are not special forms).
+  - Prefer `use path;` over standalone `use path.{self};` (both bind the module equivalently, with silent deduplication for `{self, self}` and overlap with `use path;`).
 - Wildcard imports (`*`) are forbidden.
 - **Implicit Standard Prelude (`stdlib/prelude.gob`):** Automatically available in every `.gob` file without an explicit `use` statement:
   - **Types & variants:** `Option` (`Some`, `None`), `Result` (`Ok`, `Err`), `Step` (`Continue`, `Stop`), `Ordering` (`Ordering.Less`, `Ordering.Equal`, `Ordering.Greater`), `ParseError` (`Empty`, `InvalidDigit`, `Overflow`, `InvalidRadix`, `InvalidUtf8`, from `std.string`), `Array` and `array` namespace (`std.collections.array`, strictly stack-allocated), `Vec` and `vec` namespace (`std.collections.vec`), `Slice` (`std.slice`), `String` (`std.string`), `RangeFrom`. Unqualified `Some`/`None`/`Ok`/`Err`/`Continue`/`Stop` work in both expressions and `match` patterns (qualified forms remain valid; lowercase typo patterns `some`/`none`/`ok`/`err`/`continue`/`stop` in `match` arms are compile errors). Other `std.collections.*` types (`Map`, `Set`, `Deque`, `SortedMap`, `Heap`, `Arena`, `Id`, `Grid`, `NonEmpty`, `PriorityQueue`, `BitSet`) require explicit `use std.collections.<name>...;` imports.
@@ -180,9 +182,10 @@ test_decl       = 'test' string_lit block_expr ;
 
 (* Import *)
 use_decl        = 'use' path_segment { '.' path_segment }
-                  [ '.' '{' ident_list '}' | 'as' pascal_ident ] ';' ;
+                  [ '.' '{' use_item_list '}' | 'as' pascal_ident ] ';' ;
 path_segment    = snake_ident | pascal_ident ;
-ident_list      = path_segment { ',' path_segment } [ ',' ] ;
+use_item_list   = use_item { ',' use_item } [ ',' ] ;
+use_item        = 'self' | path_segment ;  (* 'self' is contextual only inside '{...}' *)
 
 (* Function declaration: omit `-> ()` for unit return (`-> ()` is E0114); omit with(...) if pure; empty with() is forbidden *)
 fn_decl         = 'fn' snake_ident [ generic_params ] '(' [ param_list ] ')'

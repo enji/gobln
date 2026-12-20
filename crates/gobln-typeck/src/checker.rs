@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use gobln_syntax::ast::{
   BinaryOp, Block, ConstDecl, ConvKind, EffectAliasDecl, EnumDecl, Expr, ExprKind, FnDecl, InterpPart, Item, Lambda, Pattern,
-  PatternKind, PrimType, Program, Stmt, TestDecl, TypeDecl, TypeExpr, TypeExprKind, UnaryOp, UseDecl, UseKind,
+  PatternKind, PrimType, Program, Stmt, TestDecl, TypeDecl, TypeExpr, TypeExprKind, UnaryOp, UseDecl, UseItem, UseKind,
 };
 use gobln_syntax::diagnostic::{
   Diagnostic, E0103_INVALID_LITERAL, E0106_INVALID_GUARD_CONTEXT, E0111_NON_CANONICAL_UNIT_PARAM, E0202_TYPE_MISMATCH,
@@ -439,8 +439,18 @@ impl<'a> TypeChecker<'a> {
           bool,
         ) = match &u.kind {
           UseKind::Selective(items) => {
+            let mut has_self = false;
+            let mut names = HashSet::new();
+            for it in items {
+              match it {
+                UseItem::SelfModule { .. } => has_self = true,
+                UseItem::Named { name, .. } => {
+                  names.insert(name.clone());
+                }
+              }
+            }
             let f = self.find_local_module_file(&u.path);
-            (&u.path[..], Some(items.iter().cloned().collect()), f, false)
+            (&u.path[..], Some(names), f, has_self)
           }
           UseKind::Qualified { .. } => {
             if let Some(f) = self.find_local_module_file(&u.path) {
@@ -663,7 +673,16 @@ impl<'a> TypeChecker<'a> {
 
     for u in &prelude_uses {
       let (mod_path, requested): (String, HashSet<String>) = match &u.kind {
-        UseKind::Selective(names) => (u.path.join("."), names.iter().cloned().collect()),
+        UseKind::Selective(items) => (
+          u.path.join("."),
+          items
+            .iter()
+            .filter_map(|it| match it {
+              UseItem::Named { name, .. } => Some(name.clone()),
+              UseItem::SelfModule { .. } => None,
+            })
+            .collect(),
+        ),
         UseKind::Qualified { .. } => {
           if u.path.len() >= 3 {
             (
@@ -835,7 +854,17 @@ impl<'a> TypeChecker<'a> {
 
   fn resolve_std_use(&mut self, state: &mut StdLoadState, u: &UseDecl, importer_mod: Option<&str>) {
     let (mod_path, selected_syms, alias_opt, is_module_import): (String, Vec<String>, Option<String>, bool) = match &u.kind {
-      UseKind::Selective(items) => (u.path.join("."), items.clone(), None, false),
+      UseKind::Selective(items) => {
+        let mut has_self = false;
+        let mut names = Vec::new();
+        for it in items {
+          match it {
+            UseItem::SelfModule { .. } => has_self = true,
+            UseItem::Named { name, .. } => names.push(name.clone()),
+          }
+        }
+        (u.path.join("."), names, None, has_self)
+      }
       UseKind::Qualified { alias } => {
         let full_path = u.path.join(".");
         // Disambiguate nested module import (`use std.a.b;`) vs item import (`use std.cmdopt.Command;`).

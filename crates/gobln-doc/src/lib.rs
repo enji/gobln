@@ -11,7 +11,7 @@ mod sync;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use gobln_syntax::ast::{FnSig, Item, UseKind};
+use gobln_syntax::ast::{FnSig, Item, UseItem, UseKind};
 use gobln_syntax::diagnostic::{
   E0601_MISSING_DOC_COMMENT, E0602_INVALID_DOC_SUMMARY, E0603_UNKNOWN_DOC_HEADING, E0606_STALE_GENERATED_DOC,
 };
@@ -235,7 +235,13 @@ pub fn extract_stdlib(root: &str, files: &[SourceFile]) -> Result<Stdlib, Vec<Di
       for item in &program.items {
         if let Item::Use(u) = item {
           let names: Vec<String> = match &u.kind {
-            UseKind::Selective(names) => names.clone(),
+            UseKind::Selective(items) => items
+              .iter()
+              .filter_map(|it| match it {
+                UseItem::Named { name, .. } => Some(name.clone()),
+                UseItem::SelfModule { .. } => None,
+              })
+              .collect(),
             UseKind::Qualified { .. } => u.path.last().cloned().into_iter().collect(),
           };
           let module_segments = match &u.kind {

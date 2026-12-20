@@ -1,7 +1,8 @@
 use crate::ast::{
   BinaryOp, Block, ConstDecl, ConvKind, EffectAliasDecl, EffectDecl, EffectRef, EnumDecl, Expr, ExprKind, ExternBlock,
   FieldDecl, FnDecl, FnSig, GenericParam, HandleArm, ImplDecl, InterpPart, Item, Lambda, MatchArm, Param, Pattern, PatternKind, PrimType,
-  Program, Stmt, TestDecl, TraitBound, TypeDecl, TypeExpr, TypeExprKind, UnaryOp, UseDecl, UseKind, VariantDecl, VariantField,
+  Program, Stmt, TestDecl, TraitBound, TypeDecl, TypeExpr, TypeExprKind, UnaryOp, UseDecl, UseItem, UseKind,
+  VariantDecl, VariantField,
 };
 use crate::diagnostic::{
   Diagnostic, E0101_UNEXPECTED_TOKEN, E0103_INVALID_LITERAL, E0107_CHAINED_COMPARISON, E0109_FORBIDDEN_CONSTRUCT,
@@ -638,8 +639,12 @@ impl<'a> Parser<'a> {
         if self.eat(&TokenKind::LBrace) {
           let mut items = Vec::new();
           while !self.at(&TokenKind::RBrace) && !self.at(&TokenKind::Eof) {
-            let (item, _) = self.expect_any_ident()?;
-            items.push(item);
+            let (item, ispan) = self.expect_any_ident()?;
+            if item == "self" {
+              items.push(UseItem::SelfModule { span: ispan });
+            } else {
+              items.push(UseItem::Named { name: item, span: ispan });
+            }
             if !self.eat(&TokenKind::Comma) {
               break;
             }

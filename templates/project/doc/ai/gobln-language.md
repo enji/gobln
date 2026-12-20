@@ -57,7 +57,7 @@ Concise reference for writing valid `.gob` code.
   - Only single-line `// ...` comments are allowed (`/* ... */` block comments are forbidden). Doc comments `/// ...` are allowed only immediately before top-level declarations with no blank lines in between.
 - `use` statements MUST appear at the top of the file before any declaration. Wildcard imports (`use mod.*;`) are forbidden.
   - Single-item imports use dot path: `use std.io.Console;`, `use std.sys.Sys;`, `use std.string.ParseError;`, `use std.collections.deque.Deque;`
-  - Multi-item imports use braces: `use std.io.{Console, Fs};`
+  - Multi-item imports use braces: `use std.io.{Console, Fs};` and `use std.collections.bitset.{self, BitSet};` (binds both leaf module `bitset` and `BitSet`; `self` is contextual only inside `{...}`, not globally reserved, no `use self.foo;`, no `as` alias; prefer `use path;` over standalone `use path.{self};`).
   - Module imports use lowercase names: `use std.math;` (exposes `math.gcd`, `math.PI`); imported and Prelude modules can also qualify types in type positions (`use std.collections.bitset;` -> `bitset.BitSet`, `Option[bitset.BitSet]`, `vec.Vec[i64]`, `array.Array[i64, 3]`). Unimported dotted paths like `std.collections.bitset.BitSet` are rejected with an import hint.
   - Selective: `use std.error.catch;` / `use std.math.{gcd, mod_pow, popcount, PI, sqrt};`
   - Aliased: `use std.collections.map.Map as Dict;`

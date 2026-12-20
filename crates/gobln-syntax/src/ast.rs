@@ -96,11 +96,19 @@ pub struct UseDecl {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub enum UseItem {
+  /// Contextual `self` inside braced `use path.{self, Item};`.
+  SelfModule { span: Span },
+  /// Named item inside braced `use path.{Item, ...};`.
+  Named { name: String, span: Span },
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub enum UseKind {
   /// `use std.collections.map.Map;` or `use net.http.Client as HttpClient;`
   Qualified { alias: Option<String> },
-  /// `use std.collections.vec.{collect, fold};`
-  Selective(Vec<String>),
+  /// `use std.collections.vec.{collect, fold};` or `use std.collections.bitset.{self, BitSet};`
+  Selective(Vec<UseItem>),
 }
 
 #[derive(Debug, Clone, PartialEq)]

@@ -1027,4 +1027,54 @@ effect LogAll = Log;
       );
     }
   }
+
+  #[test]
+  fn parses_contextual_self_in_braced_use_and_keeps_self_unreserved() {
+    let src = r#"
+      use std.collections.bitset.{self, BitSet};
+      use std.collections.bitset.{BitSet, self};
+      use std.collections.bitset.{self, BitSet,};
+      use std.collections.bitset.{self};
+      use std.collections.bitset.{self,};
+      use self.foo;
+      use foo.self;
+
+      type Wrap = (self: i64);
+
+      fn identity(self: i64) -> i64 {
+        let _w = Wrap(self: self);
+        self
+      }
+    "#;
+    let prog = parse_source("use_self.gob", src).expect("contextual self imports and identifiers must parse");
+    // Verify `use std.collections.bitset.{self, BitSet};` produces [SelfModule, Named("BitSet")] with exact `self` span.
+    let ast::Item::Use(u0) = &prog.items[0] else {
+      panic!("expected Use item");
+    };
+    let ast::UseKind::Selective(items0) = &u0.kind else {
+      panic!("expected Selective use");
+    };
+    assert_eq!(items0.len(), 2);
+    match &items0[0] {
+      ast::UseItem::SelfModule { span } => assert_eq!(&src[span.start..span.end], "self"),
+      other => panic!("expected SelfModule, got {other:?}"),
+    }
+    assert!(matches!(&items0[1], ast::UseItem::Named { name, .. } if name == "BitSet"));
+
+    // Outside braces, `use self.foo;` and `use foo.self;` stay plain Qualified paths.
+    for idx in [5, 6] {
+      let ast::Item::Use(u) = &prog.items[idx] else {
+        panic!("expected Use item");
+      };
+      assert!(matches!(u.kind, ast::UseKind::Qualified { alias: None }));
+    }
+
+    // Aliasing `self` inside braces (`self as bs`) is rejected cleanly.
+    let errs = parse_source("bad_alias.gob", "use std.collections.bitset.{self as bs};\n")
+      .expect_err("`self as bs` inside braced use must fail");
+    assert!(
+      errs.iter().any(|e| e.error_code == E0101_UNEXPECTED_TOKEN),
+      "expected E0101_UNEXPECTED_TOKEN, got {errs:?}"
+    );
+  }
 }
