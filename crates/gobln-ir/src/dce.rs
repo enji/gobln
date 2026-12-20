@@ -1,6 +1,6 @@
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
-use crate::ir::{DictId, FuncId, IrInst, IrModule, IrType, RcKind};
+use crate::ir::{BasicBlock, BlockId, DictId, FuncId, IrInst, IrModule, IrType, RcKind, Terminator};
 
 /// Computes the deterministic set of optional runtime crate features required by all functions
 /// currently present in `module` (called post-DCE so dead code never pulls optional runtimes).
@@ -42,6 +42,12 @@ pub fn eliminate_dead_code(module: &mut IrModule, keep_tests: bool) {
   let mut reachable: HashSet<FuncId> = HashSet::new();
   let mut reachable_dicts: HashSet<DictId> = HashSet::new();
   let mut queue: VecDeque<FuncId> = VecDeque::new();
+  // Default `Console` host-op wrappers referenced in reachable `EffectDictNew` instructions are
+  // only traced (keeping their `HostCall` bodies) when a reachable `EffectCall` matches their
+  // `(op_idx, arg_tys, ret_ty)` slot. Uncalled slots keep an `Unreachable` stub so table indices stay intact.
+  let mut deferred_host_slots: HashMap<(u32, Vec<IrType>, IrType), Vec<FuncId>> = HashMap::new();
+  let mut called_effect_slots: HashSet<(u32, Vec<IrType>, IrType)> = HashSet::new();
+  let mut slot_stub_funcs: HashSet<FuncId> = HashSet::new();
 
   if keep_tests {
     for t in &module.tests {
@@ -106,9 +112,44 @@ pub fn eliminate_dead_code(module: &mut IrModule, keep_tests: bool) {
             }
           }
           IrInst::EffectDictNew { op_funcs, .. } => {
-            for &of in op_funcs {
-              if reachable.insert(of) {
+            for (slot_idx, &of) in op_funcs.iter().enumerate() {
+              if let Some(op_fn) = module.functions.get(of.0 as usize)
+                && op_fn.name.starts_with("__gob_host_Console_")
+              {
+                let sig = (
+                  slot_idx as u32,
+                  op_fn.params.iter().skip(1).map(|(_, t, _)| *t).collect::<Vec<_>>(),
+                  op_fn.ret_type,
+                );
+                if called_effect_slots.contains(&sig) {
+                  slot_stub_funcs.remove(&of);
+                  if reachable.insert(of) {
+                    queue.push_back(of);
+                  }
+                } else {
+                  slot_stub_funcs.insert(of);
+                  deferred_host_slots.entry(sig).or_default().push(of);
+                }
+              } else if reachable.insert(of) {
                 queue.push_back(of);
+              }
+            }
+          }
+          IrInst::EffectCall {
+            op_idx,
+            arg_tys,
+            ret_ty,
+            ..
+          } => {
+            let sig = (*op_idx, arg_tys.clone(), *ret_ty);
+            if called_effect_slots.insert(sig.clone())
+              && let Some(funcs) = deferred_host_slots.remove(&sig)
+            {
+              for of in funcs {
+                slot_stub_funcs.remove(&of);
+                if reachable.insert(of) {
+                  queue.push_back(of);
+                }
               }
             }
           }
@@ -131,13 +172,27 @@ pub fn eliminate_dead_code(module: &mut IrModule, keep_tests: bool) {
     }
   }
 
+  // Keep uncalled default host-op wrappers as signature-preserving `Unreachable` stubs so
+  // `EffectDictNew` table slots remain valid without importing unused `gobln_host` functions.
   let mut id_remap: HashMap<FuncId, FuncId> = HashMap::new();
-  let mut kept = Vec::with_capacity(reachable.len());
+  let mut kept = Vec::with_capacity(reachable.len() + slot_stub_funcs.len());
   for mut func in std::mem::take(&mut module.functions) {
     if reachable.contains(&func.id) {
       let new_id = FuncId(kept.len() as u32);
       id_remap.insert(func.id, new_id);
       func.id = new_id;
+      kept.push(func);
+    } else if slot_stub_funcs.contains(&func.id) {
+      let new_id = FuncId(kept.len() as u32);
+      id_remap.insert(func.id, new_id);
+      func.id = new_id;
+      func.locals = func.params.iter().map(|(_, t, _)| *t).collect();
+      func.blocks = vec![BasicBlock {
+        id: BlockId(0),
+        insts: Vec::new(),
+        inst_locs: Vec::new(),
+        term: Terminator::Unreachable,
+      }];
       kept.push(func);
     }
   }

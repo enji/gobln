@@ -436,3 +436,95 @@ fn main() with(Console, Ffi) {
   assert_eq!(String::from_utf8_lossy(&io_out.stderr), "efgh\n");
   let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn e2e_wasi_println_only_has_zero_gobln_host_imports() {
+  use std::sync::{Arc, Mutex};
+  use wasmtime::{Caller, Engine, Linker, Module, Store};
+
+  let src = r#"
+fn main() with(Console) {
+  println("hello standalone wasi");
+}
+"#;
+  let gob = gob_binary();
+  let dir = fresh_temp_dir("standalone_wasi_println");
+  let gob_path = dir.join("hello.gob");
+  let wasm_path = dir.join("hello.wasm");
+  fs::write(&gob_path, src).expect("write source");
+
+  let build_out = Command::new(gob)
+    .args([
+      "build",
+      "--target",
+      "wasi",
+      "-o",
+      wasm_path.to_str().unwrap(),
+      gob_path.to_str().unwrap(),
+    ])
+    .output()
+    .expect("gob build --target wasi");
+  assert!(
+    build_out.status.success(),
+    "gob build failed:\nstdout={}\nstderr={}",
+    String::from_utf8_lossy(&build_out.stdout),
+    String::from_utf8_lossy(&build_out.stderr)
+  );
+
+  let wasm_bytes = fs::read(&wasm_path).expect("read wasm");
+  let engine = Engine::default();
+  let module = Module::new(&engine, &wasm_bytes).expect("load wasm module");
+
+  let host_imports: Vec<_> = module
+    .imports()
+    .filter(|imp| imp.module() == "gobln_host")
+    .map(|imp| format!("{}::{}", imp.module(), imp.name()))
+    .collect();
+  assert!(
+    host_imports.is_empty(),
+    "println-only WASI module must not import gobln_host functions, found: {host_imports:?}"
+  );
+
+  let captured = Arc::new(Mutex::new(Vec::<u8>::new()));
+  let captured_w = Arc::clone(&captured);
+  let mut linker = Linker::new(&engine);
+  linker
+    .func_wrap(
+      "wasi_snapshot_preview1",
+      "proc_exit",
+      |_caller: Caller<'_, ()>, _code: i32| -> Result<(), wasmtime::Error> { Ok(()) },
+    )
+    .expect("proc_exit");
+  linker
+    .func_wrap(
+      "wasi_snapshot_preview1",
+      "fd_write",
+      move |mut caller: Caller<'_, ()>, fd: i32, iovs: i32, iovs_len: i32, nwritten: i32| -> i32 {
+        let mem = caller.get_export("memory").and_then(|e| e.into_memory()).unwrap();
+        let data = mem.data(&caller);
+        let mut total = 0usize;
+        for i in 0..(iovs_len as usize) {
+          let base = iovs as usize + i * 8;
+          let ptr = u32::from_le_bytes(data[base..base + 4].try_into().unwrap()) as usize;
+          let len = u32::from_le_bytes(data[base + 4..base + 8].try_into().unwrap()) as usize;
+          if fd == 1 {
+            captured_w.lock().unwrap().extend_from_slice(&data[ptr..ptr + len]);
+          }
+          total += len;
+        }
+        mem.data_mut(&mut caller)[nwritten as usize..nwritten as usize + 4]
+          .copy_from_slice(&(total as u32).to_le_bytes());
+        0
+      },
+    )
+    .expect("fd_write");
+
+  let mut store = Store::new(&engine, ());
+  let instance = linker.instantiate(&mut store, &module).expect("instantiate with WASI only");
+  let start = instance.get_typed_func::<(), ()>(&mut store, "_start").expect("_start");
+  start.call(&mut store, ()).expect("run _start");
+
+  let stdout = String::from_utf8(captured.lock().unwrap().clone()).expect("utf8 stdout");
+  assert_eq!(stdout, "hello standalone wasi\n");
+  let _ = fs::remove_dir_all(&dir);
+}

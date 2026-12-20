@@ -103,9 +103,6 @@ fn run_wasm_telemetry(source: &str) -> WasmStats {
       |_caller: Caller<'_, ()>, _fd: i32, _iovs: i32, _iovs_len: i32, _nwritten: i32| -> i32 { 0 },
     )
     .expect("register fd_write");
-  linker
-    .func_wrap("gobln_host", "console_read_line", |_caller: Caller<'_, ()>| -> i32 { 0 })
-    .expect("register console_read_line");
 
   let mut store = Store::new(&engine, ());
   let instance = linker.instantiate(&mut store, &module).expect("instantiate");
