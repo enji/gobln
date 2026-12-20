@@ -1,0 +1,28 @@
+use std.io.Console;
+use std.sys.Sys;
+
+fn score(base: i64, bonus: i64) -> i64 {
+  if bonus <= 0 {
+    base
+  } else {
+    base + (1..=bonus).map(|i| i * 2).sum()
+  }
+}
+
+fn handle_event(payload: String) -> String with(Console) {
+  let clean = payload.trim();
+  println("plugin saw: {clean}");
+  "ack:{clean}"
+}
+
+fn check_code(code: i32) -> i32 with(Sys) {
+  if code != 0i32 {
+    Sys.exit(code)
+  } else {
+    0i32
+  }
+}
+
+fn burn_cpu(iters: i64) -> i64 {
+  (0..iters).fold(0, |acc, i| acc + (i % 7))
+}

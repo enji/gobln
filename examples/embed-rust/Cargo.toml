@@ -1,0 +1,8 @@
+[package]
+name = "embed-rust"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+wasmtime.workspace = true
