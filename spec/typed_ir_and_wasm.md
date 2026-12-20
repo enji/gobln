@@ -136,7 +136,7 @@ target = "wasi" # "wasi" | "web" | "native"
 - **In-memory execution and hash cache for `gob run <file.gob>`:**
   1. Reads `.gob` source (stripping `#!` shebang if present) and computes a deterministic hash (128-bit FNV-1a) over `(target, source_bytes)`.
   2. Skips recompilation and executes directly if `<hash>.wasm` (or `<hash>.bin` for `--target native`) already exists in the cache directory.
-  3. On cache miss for WASI, builds `.wasm` in memory, writes it to cache, binds WASI Preview 1 (`proc_exit`, plus `Shell` / `Fs` host functions in Phase 4) in the embedded `wasmtime` runtime, runs `_start`, and propagates the exit code to the host process.
+  3. On cache miss for WASI, builds `.wasm` in memory, writes it to cache, binds standard WASI Preview 1 imports (`proc_exit`, `fd_write`, `fd_read`, `clock_time_get`, `args_sizes_get`, `args_get`, `environ_sizes_get`, `environ_get`) plus remaining `gobln_host` imports only when reachable post-DCE (`sleep_ms`, 13 `fs_*` ops, `shell_run`, `async_yield`) in the embedded `wasmtime` runtime, runs `_start`, and propagates the exit code to the host process. Standalone `Console`-only modules (`print`, `println`, `eprint`, `eprintln`, `read_line`) emit zero `gobln_host` imports.
 
 ---
 

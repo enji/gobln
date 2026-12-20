@@ -10,7 +10,7 @@ Concise reference for writing valid `.gob` code.
 - Floating-point: `f32`, `f64` (digits required on both sides of `.`: `0.0`, `0.5`, `1.25f32`). `f32`/`f64` implement unified total-order `Eq`, `Ord` (`Ord.cmp -> Ordering`), and `Hash` (`-0.0 == +0.0`, `-Inf < finite < +Inf < NaN`, single canonical `NaN` class across `==`, `<`, `Map`, `Set`, and `SortedMap`); use `std.float` (`Float.is_nan`, `Float.is_finite`, `Float.ieee_eq`) for raw IEEE 754 semantics. `Numeric` includes `+`, `-`, `*`, `/`, `%`, `sum`, and `product`.
 - Other primitives: `bool` (`true`, `false`), `char` (`'a'`, `'\n'`), `String`, `()` (unit), `!` (bottom/diverging type; coerces into any expected branch type such as `if bad { Sys.exit(1i32) } else { 42 }`, supports 0-arm `match x {}`, and rejects non-diverging paths in `-> !` functions).
 - Conversions (implicit conversions are forbidden):
-  - Primitive numeric casts use `as`: `(x as usize)`, `(n as i64)`.
+  - Primitive numeric casts use explicit functions (`x as T` in expressions is forbidden): `widen[T](x)`, `narrow[T](x)`, `bitcast[T](x)`, `retag[T](x)`.
   - Lossless widening uses `widen[T](x)` (`i32 -> i64`, `f32 -> f64`, `i32 -> f64`), returning `T`.
   - Checked narrowing uses `narrow[T](x)` (`i64 -> i32`, `f64 -> i64`, etc.), returning `Option[T]`.
   - Same-bit-width primitive bit reinterpretation uses `bitcast[T](x)` (`i32 <-> u32`, `f32 <-> u32`/`i32`, `i64 <-> u64`, `f64 <-> u64`/`i64`).
@@ -56,7 +56,9 @@ Concise reference for writing valid `.gob` code.
   - Bindings use `let x = expr;` exclusively (`mut`, `var`, `const`, variable reassignment `x = expr;`, and compound assignments are forbidden). Same-scope `let` shadowing is permitted.
   - Only single-line `// ...` comments are allowed (`/* ... */` block comments are forbidden). Doc comments `/// ...` are allowed only immediately before top-level declarations with no blank lines in between.
 - `use` statements MUST appear at the top of the file before any declaration. Wildcard imports (`use mod.*;`) are forbidden.
-  - Qualified: `use std.collections.Deque;` / `use std.math;` (exposes `Math.*` and `math.PI`)
+  - Single-item imports use dot path: `use std.io.Console;`, `use std.sys.Sys;`, `use std.string.ParseError;`, `use std.collections.Deque;`
+  - Multi-item imports use braces: `use std.io.{Console, Fs};`
+  - Module imports use lowercase names: `use std.math;` (exposes `math.gcd`, `math.PI`)
   - Selective: `use std.error.catch;` / `use std.math.{gcd, mod_pow, popcount, PI, sqrt};`
   - Aliased: `use std.collections.Map as Dict;`
   - Opt-in `std.math` provides constants (`PI`, `TAU`, `E`), exact integer/modular math (`abs_i64`, `gcd`, `lcm`, `extended_gcd`, `mod_inv`, `mod_pow`, `pow_u64`, `isqrt`, `icbrt`, `binomial`, `factorial`), bit intrinsics overloaded across `u32`/`u64`/`usize` (`popcount`, `leading_zeros`, `trailing_zeros`, `next_power_of_two`), and portable `f64` math (`sqrt`, `cbrt`, `hypot`, `lerp`, `to_radians`, `to_degrees`, `floor`, `ceil`, `round` half-away-from-zero, `abs`, `ln`, `log2`, `log10`, `exp`, `sin`, `cos`, `tan`, `atan2`).
@@ -99,7 +101,7 @@ Concise reference for writing valid `.gob` code.
   - Closing `"""` must be preceded only by leading whitespace, which sets the base indentation stripped from every non-empty literal line.
   - Non-empty lines indented shallower than (or with mismatched spaces/tabs vs) closing `"""` are compile errors; whitespace-only lines become blank lines.
   - In `""" ... """`, single `"` and `""` need no escaping (escape `\"` only right before closing quotes or for literal `\"\"\"`), trailing `\` suppresses a newline, escapes expand *after* dedenting, and `{expr}` values are never dedented.
-- String operations, parsing & FBIP construction (`std.string`, available via `String.*` and Controlled First-Argument ADL):
+- String operations, parsing & FBIP construction (`std.string`, available via `string.*`, dot calls `s.trim().parse[T]()`, and Controlled First-Argument ADL):
   - There is no `StringBuilder`; use `string.with_capacity`, `string.append`, `string.push_char`, and `string.join` for $O(N)$ in-place FBIP growth (`with_capacity(0usize)` performs zero heap allocation; shared/static strings CoW safely).
   - Strict parsing: `string.parse[T: Parse](s)` (`i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `usize`, `f32`, `f64`, `bool`, `BigInt`) and `string.parse_radix[T: ParseRadix](s, radix: u32)` (`i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `usize`, `BigInt`; radix `2u32..=36u32`) return `Result[T, ParseError]` (`Empty`, `InvalidDigit`, `Overflow`, `InvalidRadix`, `InvalidUtf8`) without trimming whitespace. Promote into `with(Failed[Error])` via `s |> trim() |> parse[i64]() |> map_err(to_error) |> or_fail()`.
   - UTF-8 conversions & combinators: `from_bytes` (strict UTF-8 -> `Result[String, ParseError]`), `from_chars`, `bytes`, `chars`, `lines` (`\n` and `\r\n`, omitting trailing empty line), `split(s, sep)` (traps if `sep == ""`), `split_once(s, sep)` (`-> Option[(String, String)]`; `sep == ""` returns `Option.Some(("", s))`), `split_whitespace`, `strip_prefix(s, prefix)` / `strip_suffix(s, suffix)` (`-> Option[String]`), `trim`, `trim_start`, `trim_end`, `contains`, `starts_with`, `ends_with`, `replace` (`from == ""` returns `s` unchanged), and `join(parts: Vec[String], sep: String)` (pre-sized FBIP join, also via `parts |> join(sep)`).
@@ -142,3 +144,8 @@ fn main() with(Io) {
   Console.println(msg);
 }
 ```
+
+## 6. Standalone WASI Target Status
+
+- **Standard WASI Preview 1 (no `gobln_host` required):** `Console` (`print`, `println`, `eprint`, `eprintln`, `read_line` via `fd_write`/`fd_read`), `Sys` (`args`, `env`, `exit` via `args_*`/`environ_*`/`proc_exit`), and `Clock` timestamps (`now_ms`, `monotonic_ns` via `clock_time_get`).
+- **Remaining `gobln_host` imports (emitted only when reachable post-DCE):** `Clock.sleep_ms` (`sleep_ms`), 13 `Fs.*` file/directory operations (`fs_*`), `Shell.run` (`shell_run`), and `Async.yield` (`async_yield`).

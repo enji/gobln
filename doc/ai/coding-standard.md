@@ -10,7 +10,7 @@ Gobln follows **Canonical Form**—one canonical representation per concept. Fol
 
 | Forbidden (Do NOT write) | Canonical Gobln |
 |---|---|
-| `pub fn`, `pub type`, `trait`, `impl` | No visibility keywords, `trait`, or `impl`; use `_` prefix for private helpers, `derive(Eq, Ord, Hash, Show)` for built-in traits, and `|>` pipelines |
+| `pub fn`, `pub type`, `trait Foo`, `impl MyType { ... }` | No `pub` keyword, no user `trait`, no inherent `impl`; use `_` prefix for private helpers. Custom `impl Trait for Type` is allowed **only** for the 7 closed built-in traits (`Eq`, `Ord`, `Hash`, `Show`, `Numeric`, `Parse`, `ParseRadix`) |
 | `struct Foo { x: i64 }`, `Foo { x: 1 }`, `(x: 1)` | `type Foo = (x: i64);` constructed via `Foo(1)`, `Foo(x: 1)`, or `let f: Foo = (1,);` |
 | `Vec<i64>`, `Result<T, E>` | `Vec[i64]`, `Result[T, E]` |
 | `Fs::read_to_string`, `Option::Some` | `Fs.read_to_string`, `Some` (or `Option.Some`) |
@@ -21,7 +21,7 @@ Gobln follows **Canonical Form**—one canonical representation per concept. Fol
 | `enumerate()` | `zip_with_index()` — yields `(item, index: usize)` |
 | `sliding(xs, n)` | `windows(xs, n)` |
 | `'9' - '0'` (`char` arithmetic) | `string.bytes()` with `b'0'` (`u8` arithmetic) |
-| `let x: u64 = 1i64;` (implicit cast) | Explicit `as` cast only |
+| `let x: u64 = 1i64;` / `x as u64` | Explicit conversion functions only: `widen[T](x)`, `narrow[T](x)`, `bitcast[T](x)`, `retag[T](x)` |
 | `__helper` (double underscore prefix) | Reserved for compiler internals; forbidden in user code |
 
 ---
@@ -61,7 +61,7 @@ Gobln follows **Canonical Form**—one canonical representation per concept. Fol
   let digits = input
   |> string.bytes()
   |> filter(|b| b'0' <= b && b <= b'9')
-  |> map(|b| (b - b'0') as u64)
+  |> map(|b| widen[u64](b - b'0'))
   |> collect();
   ```
 - Inside a multi-line lambda passed to a pipeline step, indent only the lambda body by 2 spaces and return the following `|>` to the pipeline's column:
@@ -204,7 +204,7 @@ fn p9() -> Option[u64] {
     Fs.read_to_string(path)?
     |> string.bytes()
     |> filter(|b| b'0' <= b && b <= b'9')
-    |> map(|b| (b - b'0') as u64)
+    |> map(|b| widen[u64](b - b'0'))
     |> collect()
   }
   ```
@@ -215,8 +215,8 @@ fn p9() -> Option[u64] {
   ```gob
   fn _set_bit(bits: Vec[u64], idx: usize) -> Vec[u64] {
     let word_idx = idx / 64;
-    let word = bits[word_idx];
-    let mask = 1u64 << ((idx % 64) as u64);
+    let word = vec.get(bits, word_idx);
+    let mask = 1u64 << widen[u64](idx % 64usize);
     bits |> vec.set(word_idx, word | mask)
   }
   ```

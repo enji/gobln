@@ -17,15 +17,15 @@
 
 ## Built-in Traits
 
-Gobln has a closed set of first-order built-in traits (no user `trait` or `impl` blocks; use `derive(...)` on `type`/`enum` and module-qualified functions + `|>` pipelines for custom operations):
+Gobln has a closed set of 7 first-order built-in traits (no user-defined `trait` or inherent `impl Type { ... }` blocks). Custom `impl Trait for Type` is allowed on user-defined nominal types in their defining module with pure methods and no duplicate/`derive` conflicts:
 
 - `Eq` — total equality (`==`, `!=`, `Eq.eq`); derivable via `derive(Eq)`.
-- `Ord` — total ordering (`<`, `<=`, `>`, `>=`, `Ord.cmp`, `Ord.max`, `Ord.min`, requires `Eq`); derivable via `derive(Ord)`.
-- `Hash` — deterministic hashing for `Map[K, V]` / `Set[T]` keys (`Hash.hash`, requires `Eq`); derivable via `derive(Hash)`.
+- `Ord` — total ordering (`<`, `<=`, `>`, `>=`, `Ord.cmp -> Ordering`, `Ord.max`, `Ord.min`, requires `Eq`); derivable via `derive(Ord)`.
+- `Hash` — deterministic streaming hashing for `Map[K, V]` / `Set[T]` keys (`Hash.hash_into(x, h) -> Hasher`; 1-arg `Hash.hash(x) -> u64` delegates to `hash_into(x, hasher.new()).finish()`); derivable via `derive(Hash)`.
 - `Show` — string formatting via `to_string(x)` and string interpolation `"{x}"`; derivable via `derive(Show)`.
-- `Numeric` — built-in numeric types (`i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `usize`, `f32`, `f64`, `BigInt`).
-- `Parse` — strict string parsing via `string.parse[T](s)` or `s.parse[T]()` (`i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `usize`, `f32`, `f64`, `bool`, `BigInt`).
-- `ParseRadix` — radix string parsing (`2..=36`) via `string.parse_radix[T](s, radix)` or `s.parse_radix[T](radix)` (`i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `usize`, `BigInt`).
+- `Numeric` — built-in numeric types (`i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `usize`, `f32`, `f64`, `BigInt`) or manual `impl` (no `derive`, no defaults; all 8 methods required).
+- `Parse` — strict string parsing via `string.parse[T](s)` or `s.parse[T]()` (`i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `usize`, `f32`, `f64`, `bool`, `BigInt`) or manual `impl` (no `derive`).
+- `ParseRadix` — radix string parsing (`2..=36`) via `string.parse_radix[T](s, radix)` or `s.parse_radix[T](radix)` (`i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `usize`, `BigInt`) or manual `impl` (no `derive`).
 - Derive-only markers (not generic bounds): `derive(Discriminant)` on `enum`, `derive(CRepr)` on `type` records.
 
 ## `std.array`

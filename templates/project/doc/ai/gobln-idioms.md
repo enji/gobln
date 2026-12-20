@@ -120,7 +120,7 @@ fn max_adjacent_product(input: String, width: usize) -> u64 {
   input
   |> string.bytes()
   |> filter(|b| b'0' <= b && b <= b'9')
-  |> map(|b| (b - b'0') as u64)
+  |> map(|b| widen[u64](b - b'0'))
   |> collect()
   |> windows(width)
   |> map(|win| win |> product())
@@ -132,7 +132,7 @@ fn slice_weighted_sum(xs: Vec[i64]) -> i64 {
   let mid: Slice[i64] = vec.slice(xs, 1, len(xs));
   mid
   |> zip_with_index()
-  |> map(|(val, idx)| val * ((idx as i64) + 1))
+  |> map(|(val, idx)| val * (widen[i64](idx) + 1))
   |> sum()
 }
 
@@ -170,7 +170,7 @@ fn main() with(Console) {
 
 ## 6. Closed Built-in Traits (`derive`), Generic Bounds, and Type-Directed Pipelines
 
-Gobln has no custom `trait` or `impl` blocks. Derive built-in traits (`Eq`, `Ord`, `Hash`, `Show`), bound generic functions by closed traits (`[T: Eq]`, `[T: Show]`), and compose domain functions with `|>`, `and_then`, `get_or`, `to_string`, and type-directed `collect`:
+Gobln forbids user-defined `trait` declarations and inherent `impl MyType { ... }` blocks, while allowing custom `impl` strictly for the 7 closed built-in traits (`Eq`, `Ord`, `Hash`, `Show`, `Numeric`, `Parse`, `ParseRadix`) on user-defined nominal types (same-module, pure, no duplicates). Derive `Eq`, `Ord`, `Hash`, `Show`, bound generic functions by closed traits (`[T: Eq]`, `[T: Show]`), and compose domain functions with dot-call chaining, `|>`, `and_then`, `get_or`, `to_string`, and type-directed `collect`:
 
 ```gobln
 use std.collections.{Map, Set};
@@ -358,7 +358,7 @@ fn main() with(Console) {
 
 ## 12. `std.math`: Integer/Modular Math, Bit Intrinsics, and `f64` Functions
 
-Import opt-in `std.math` selectively (`use std.math.{...};`) or as `use std.math;` (for `Math.*`). Bit intrinsics dispatch statically across `u32`, `u64`, and `usize`, `mod_pow` uses overflow-free 128-bit modular multiplication, and `f64` math has identical behavior across `--target wasi` and `--target native`:
+Import opt-in `std.math` selectively (`use std.math.{...};`) or as `use std.math;` (for `math.*`). Bit intrinsics dispatch statically across `u32`, `u64`, and `usize`, `mod_pow` uses overflow-free 128-bit modular multiplication, and `f64` math has identical behavior across `--target wasi` and `--target native`:
 
 ```gobln
 use std.math.{

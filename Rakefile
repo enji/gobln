@@ -104,6 +104,148 @@ namespace(:docs) do
       exit(1)
     end
   end
+
+  desc("Generate compact llms-full.md for AI code generation")
+  task(:generate_llms_full) do
+    stdlib_path = DOC_AI_DIR.join("stdlib.md")
+    raise("Missing #{stdlib_path}; run `gob doc` first") unless stdlib_path.exist?
+
+    stdlib_sigs = extract_compact_stdlib_signatures(File.read(stdlib_path, encoding: "utf-8"))
+    out_path = ROOT_DIR.join("llms-full.md")
+    File.write(out_path, build_llms_full(stdlib_sigs), encoding: "utf-8")
+    line_count = File.read(out_path, encoding: "utf-8").lines.size
+    puts("generated: llms-full.md (#{line_count} lines)")
+  end
+end
+
+def extract_compact_stdlib_signatures(stdlib_md)
+  lines = []
+  current_mod = nil
+
+  stdlib_md.each_line do |raw|
+    line = raw.rstrip
+    if (m = line.match(/\A##\s+`([^`]+)`/))
+      current_mod = m[1]
+      lines << "" unless lines.empty?
+      lines << "### `#{current_mod}`"
+      next
+    end
+    next unless current_mod
+
+    if (m = line.match(/\A(\s*)-\s+`([^`]+)`/))
+      indent = m[1]
+      sig = m[2].strip
+      lines << "#{indent}- `#{sig}`" unless sig.empty?
+    end
+  end
+
+  lines.join("\n").strip
+end
+
+def build_llms_full(stdlib_sigs)
+  <<~MD
+    # Gobln Quick Reference (`llms-full.md`)
+
+    > Compact, verified reference for generating **Gobln (`.gob`)** programs.
+    > Gobln is a statically verified, purely functional language compiling to Wasm (WASI) and native binaries.
+
+    ## 1. Forbidden vs. Required Syntax
+
+    | Forbidden (NEVER write) | Required Gobln |
+    | :--- | :--- |
+    | `pub fn`, `pub type`, `pub let` | No `pub` keyword; prefix file-private helpers with `_` |
+    | `let mut x = 0;` / `x = 1;` | Immutable `let` only (shadow with `let x = ...;` or use `fold`/`foldb`) |
+    | `for`, `while`, `loop`, `break`, `continue`, `return` | `fold`, `foldb`, `map`, `filter`, `find`, `find_map`, `each`, `eachb`; tail expression returns |
+    | `iter()`, `enumerate()`, `sliding(xs, n)` | Direct dot-call/pipeline on collections/ranges; `zip_with_index()`, `windows(xs, n)` |
+    | `Vec<T>`, `Result<T, E>`, `f::<T>()` | Square brackets: `Vec[T]`, `Result[T, E]`, `f[T]()` |
+    | `Option::Some`, `Fs::read_to_string` | Dot separator: `Some` / `Option.Some`, `Fs.read_to_string` |
+    | `match x { Some(v) => v }` | Arrow `->`: `match x { Some(v) -> v, None -> 0 }` |
+    | `struct P { x: i64 }`, `P { x: 1 }`, `(x: 1)` | `type P = (x: i64);` constructed via `P(1)`, `P(x: 1)`, or `let p: P = (1,);` |
+    | `x as u64`, `convert[u64](x)` | `widen[u64](x)`, `narrow[T](x)`, `bitcast[T](x)`, `retag[T](x)` |
+    | `Vec.push(xs, x)`, `Math.gcd(a, b)`, `x.math.gcd(b)` | Lowercase modules (`vec.push`, `math.gcd`), dot-call `xs.push(x)`, or `x.(math.gcd)(b)` |
+    | `use std.io.{Console};` (for single item) | Single item: `use std.io.Console;` / Multi-item: `use std.io.{Console, Fs};` |
+    | `trait Foo { ... }`, `impl MyType { ... }`, `self` | No user `trait`, no inherent `impl`, no `self`; custom `impl` only for 7 closed built-in traits |
+    | `type V = (x: i64) derive(Numeric);` | `derive(...)` only for `Eq`, `Ord`, `Hash`, `Show`; `Numeric`/`Parse`/`ParseRadix` require manual `impl` |
+    | `impl Hash for T { fn hash(x: T) -> u64 { ... } }` | Implement `fn hash_into(x: T, h: Hasher) -> Hasher` (1-arg `Hash.hash(x)` is shorthand) |
+    | `0.` / `.5` / `1e-5` / `range(0, 10)` | `0.0` / `0.5` / `1.0e-5` / `0..10` (`0..=10`, unbounded `0..`) |
+    | `'9' - '0'`, `/* block comment */`, `with()` | `b'9' - b'0'` on `s.bytes()`, `//` line comments only, omit `with(...)` when pure |
+
+    **Closed Built-in Traits (7):**
+    - `Eq` (`eq(a: T, b: T) -> bool`) — derivable
+    - `Ord` (`cmp(a: T, b: T) -> Ordering`, requires `Eq`) — derivable
+    - `Hash` (`hash_into(x: T, h: Hasher) -> Hasher`; 1-arg `Hash.hash(x) -> u64` calls `hash_into(x, hasher.new()).finish()`) — derivable
+    - `Show` (`show(x: T) -> String`) — derivable
+    - `Numeric` (`zero`, `one`, `add`, `sub`, `mul`, `div`, `rem`, `neg`) — **no `derive`, no defaults**
+    - `Parse` (`parse(s: String) -> Result[T, ParseError]`) — **no `derive`, no defaults**
+    - `ParseRadix` (`parse_radix(s: String, radix: u32) -> Result[T, ParseError]`) — **no `derive`, no defaults**
+    - Custom `impl[T: Bound] Trait for Type` must live in the type's defining module, be strictly pure (no `with(...)`), and must not duplicate `derive(...)` or another `impl` for the same `(Type, Trait)`.
+
+    **Imports & Naming:**
+    - Single item: `use std.io.Console;`, `use std.sys.Sys;`, `use std.string.ParseError;`
+    - Multi-item: `use std.io.{Console, Fs};`
+    - Modules are lowercase (`vec`, `map`, `set`, `slice`, `string`, `math`, `bigint`, `hasher`, `io`). PascalCase is only for effects (`Console`, `Fs`, `Sys`, `Clock`, `Io`), types/enums (`ErrorKind`, `ParseError`, `Option`, `Result`), and traits.
+    - Prefer dot-call chaining (`expr.fn(args)`, `expr.(mod.fn)(args)`, `s.trim().parse[i64]()`); `|>` pipelines are also supported.
+
+    ## 2. Canonical Verified Example
+
+    ```gobln
+    use std.io.Console;
+    use std.string.ParseError;
+    use std.math;
+
+    type Item = (name: String, count: i64) derive(Eq, Show);
+
+    impl Hash for Item {
+      fn hash_into(it: Item, h: Hasher) -> Hasher {
+        h.write_string(it.name).write_i64(it.count)
+      }
+    }
+
+    impl Parse for Item {
+      fn parse(s: String) -> Result[Item, ParseError] {
+        match s.trim().split_once(":") {
+          Some((name, raw_n)) -> match raw_n.trim().parse[i64]() {
+            Ok(n) -> Ok(Item(name: name.trim(), count: n)),
+            Err(e) -> Err(e),
+          },
+          None -> Err(ParseError.InvalidDigit),
+        }
+      }
+    }
+
+    fn main() with(Console) {
+      let raw = [" alpha : 12 ", " beta : 18 ", "bad"];
+      let parsed = raw
+        .filter_map(|line| match line.parse[Item]() {
+          Ok(it) -> Some(it),
+          Err(_) -> None,
+        })
+        .collect();
+      let total = parsed.map(|it| it.count).sum();
+      let g = 12u64.(math.gcd)(18u64);
+      let h = Hash.hash(Item(name: "ok", count: total));
+      println("count={len(parsed)} total={total} gcd={g} hash_nz={h != 0u64}");
+    }
+    ```
+
+    ## 3. Standalone WASI Target Status
+
+    - **Standard WASI Preview 1 (zero `gobln_host` imports):** `Console` (`print`, `println`, `eprint`, `eprintln`, `read_line` via `fd_write`/`fd_read`), `Sys` (`args`, `env`, `exit` via `args_*`/`environ_*`/`proc_exit`), `Clock` timestamps (`now_ms`, `monotonic_ns` via `clock_time_get`).
+    - **Remaining `gobln_host` imports (emitted only when reachable post-DCE):** `sleep_ms`, 13 `fs_*` ops, `shell_run`, `async_yield`.
+
+    ## 4. Concise Standard Library Signatures
+
+    #{stdlib_sigs}
+
+    ## 5. Mandatory 5-Item Output Self-Check Checklist
+
+    Before returning Gobln code, verify every item:
+    1. **Pure & canonical:** Zero `pub`, `mut`, `for`, `while`, `loop`, `return`, `iter()`, `self`, or `x as T` casts (use `widen`/`narrow`/`bitcast`/`retag`).
+    2. **Delimiters & arrows:** Generics use `[...]`, paths use `.` (never `::`), `match` arms use `->` (never `=>`), records use `type Name = (...);` (never braces `{...}`).
+    3. **Imports & casing:** Single-item imports use dot paths (`use std.io.Console;`), multi-item imports use braces (`use std.io.{Console, Fs};`), module qualifiers are lowercase (`vec`, `map`, `math`, `string`, `hasher`).
+    4. **Traits & effects:** Only the 7 closed built-in traits are implemented via pure same-module `impl` (with `hash_into` for `Hash`, no `derive` for `Numeric`/`Parse`/`ParseRadix`); all called effects appear in `with(...)`.
+    5. **Dot-calls & errors:** Prefer dot-call chaining (`s.trim().parse[T]()`, `x.(mod.fn)(y)`); never apply `?` directly to `Option[T]` (convert via `opt.ok_or(err)?`).
+  MD
 end
 
 task(default: "docs:sync_templates")
