@@ -266,97 +266,14 @@ pub fn extract_stdlib(root: &str, files: &[SourceFile]) -> Result<Stdlib, Vec<Di
     }
 
     let path = module_path_for(&file.rel);
-    let mut items = Vec::new();
-    for item in &program.items {
-      let extracted = match item {
-        Item::Fn(f) => Some(DocItem {
-          kind: DocItemKind::Fn,
-          name: f.name.clone(),
-          signature: render_fn_signature(&f.name, &f.type_params, &f.params, &f.ret_type, &f.effects),
-          doc: f.doc.clone(),
-          members: Vec::new(),
-          span: f.span,
-          prelude: false,
-        }),
-        Item::BuiltinFn(sig) => {
-          stubs.push(BuiltinStub {
-            module: path.clone(),
-            file: file.path.clone(),
-            sig: sig.clone(),
-          });
-          Some(DocItem {
-            kind: DocItemKind::BuiltinFn,
-            name: sig.name.clone(),
-            signature: render_fn_signature(&sig.name, &sig.type_params, &sig.params, &sig.ret_type, &sig.effects),
-            doc: sig.doc.clone(),
-            members: Vec::new(),
-            span: sig.span,
-            prelude: false,
-          })
-        }
-        Item::Type(t) => Some(DocItem {
-          kind: DocItemKind::Type,
-          name: t.name.clone(),
-          signature: render::render_type_decl(t),
-          doc: t.doc.clone(),
-          members: Vec::new(),
-          span: t.span,
-          prelude: false,
-        }),
-        Item::Enum(e) => Some(DocItem {
-          kind: DocItemKind::Enum,
-          name: e.name.clone(),
-          signature: render::render_enum_decl(e),
-          doc: e.doc.clone(),
-          members: Vec::new(),
-          span: e.span,
-          prelude: false,
-        }),
-        Item::Effect(e) => Some(DocItem {
-          kind: DocItemKind::Effect,
-          name: e.name.clone(),
-          signature: format!("{}{}", e.name, render_generics(&e.type_params)),
-          doc: e.doc.clone(),
-          members: e.ops.iter().map(member_of).collect(),
-          span: e.span,
-          prelude: false,
-        }),
-        Item::EffectAlias(a) => Some(DocItem {
-          kind: DocItemKind::EffectAlias,
-          name: a.name.clone(),
-          signature: format!(
-            "{} = {}",
-            a.name,
-            a.members.iter().map(render::render_effect_ref).collect::<Vec<_>>().join(" + ")
-          ),
-          doc: a.doc.clone(),
-          members: Vec::new(),
-          span: a.span,
-          prelude: false,
-        }),
-        Item::Const(c) => Some(DocItem {
-          kind: DocItemKind::Const,
-          name: c.name.clone(),
-          signature: format!("{}: {}", c.name, render_type_expr(&c.ty)),
-          doc: c.doc.clone(),
-          members: Vec::new(),
-          span: c.span,
-          prelude: false,
-        }),
-        Item::Use(_) | Item::Extern(_) | Item::Test(_) | Item::Impl(_) => None,
-      };
-      if let Some(it) = extracted
-        && is_public(&it.name)
-      {
-        items.push(it);
-      }
-    }
-    modules.push(DocModule {
-      path,
-      file: file.path.clone(),
-      module_doc: program.doc,
-      items,
-    });
+    extract_module_recursive(
+      &path,
+      &file.path,
+      program.doc,
+      &program.items,
+      &mut modules,
+      &mut stubs,
+    );
   }
 
   if !diags.is_empty() {
@@ -382,6 +299,113 @@ pub fn extract_stdlib(root: &str, files: &[SourceFile]) -> Result<Stdlib, Vec<Di
     root: root.trim_end_matches('/').to_string(),
     sources,
   })
+}
+
+fn extract_module_recursive(
+  path: &str,
+  file_path: &str,
+  module_doc: Option<String>,
+  raw_items: &[Item],
+  modules: &mut Vec<DocModule>,
+  stubs: &mut Vec<BuiltinStub>,
+) {
+  let mut items = Vec::new();
+  for item in raw_items {
+    let extracted = match item {
+      Item::Fn(f) => Some(DocItem {
+        kind: DocItemKind::Fn,
+        name: f.name.clone(),
+        signature: render_fn_signature(&f.name, &f.type_params, &f.params, &f.ret_type, &f.effects),
+        doc: f.doc.clone(),
+        members: Vec::new(),
+        span: f.span,
+        prelude: false,
+      }),
+      Item::BuiltinFn(sig) => {
+        stubs.push(BuiltinStub {
+          module: path.to_string(),
+          file: file_path.to_string(),
+          sig: sig.clone(),
+        });
+        Some(DocItem {
+          kind: DocItemKind::BuiltinFn,
+          name: sig.name.clone(),
+          signature: render_fn_signature(&sig.name, &sig.type_params, &sig.params, &sig.ret_type, &sig.effects),
+          doc: sig.doc.clone(),
+          members: Vec::new(),
+          span: sig.span,
+          prelude: false,
+        })
+      }
+      Item::Type(t) => Some(DocItem {
+        kind: DocItemKind::Type,
+        name: t.name.clone(),
+        signature: render::render_type_decl(t),
+        doc: t.doc.clone(),
+        members: Vec::new(),
+        span: t.span,
+        prelude: false,
+      }),
+      Item::Enum(e) => Some(DocItem {
+        kind: DocItemKind::Enum,
+        name: e.name.clone(),
+        signature: render::render_enum_decl(e),
+        doc: e.doc.clone(),
+        members: Vec::new(),
+        span: e.span,
+        prelude: false,
+      }),
+      Item::Effect(e) => Some(DocItem {
+        kind: DocItemKind::Effect,
+        name: e.name.clone(),
+        signature: format!("{}{}", e.name, render_generics(&e.type_params)),
+        doc: e.doc.clone(),
+        members: e.ops.iter().map(member_of).collect(),
+        span: e.span,
+        prelude: false,
+      }),
+      Item::EffectAlias(a) => Some(DocItem {
+        kind: DocItemKind::EffectAlias,
+        name: a.name.clone(),
+        signature: format!(
+          "{} = {}",
+          a.name,
+          a.members.iter().map(render::render_effect_ref).collect::<Vec<_>>().join(" + ")
+        ),
+        doc: a.doc.clone(),
+        members: Vec::new(),
+        span: a.span,
+        prelude: false,
+      }),
+      Item::Const(c) => Some(DocItem {
+        kind: DocItemKind::Const,
+        name: c.name.clone(),
+        signature: format!("{}: {}", c.name, render_type_expr(&c.ty)),
+        doc: c.doc.clone(),
+        members: Vec::new(),
+        span: c.span,
+        prelude: false,
+      }),
+      Item::Mod(m) => {
+        let child_path = format!("{path}.{}", m.name);
+        let child_doc = m.inner_doc.clone().or_else(|| m.doc.clone());
+        extract_module_recursive(&child_path, file_path, child_doc, &m.items, modules, stubs);
+        None
+      }
+      Item::Use(_) | Item::Extern(_) | Item::Test(_) | Item::Impl(_) => None,
+    };
+    if let Some(it) = extracted
+      && is_public(&it.name)
+    {
+      items.push(it);
+    }
+  }
+  modules.push(DocModule {
+    path: path.to_string(),
+    file: file_path.to_string(),
+    module_doc,
+    items,
+  });
 }
 
 fn member_of(sig: &FnSig) -> DocMember {

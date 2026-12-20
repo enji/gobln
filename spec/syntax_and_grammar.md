@@ -54,8 +54,8 @@ pascal_ident = 'A'..'Z' { 'a'..'z' | 'A'..'Z' | '0'..'9' | '_' } ;
 ```text
 fn      let     type    enum    effect  with    handle  match
 if      else    guard   derive  impl    for     use     as
-test    requires ensures true   false   bitcast retag   widen
-narrow
+mod     test    requires ensures true   false   bitcast retag
+widen   narrow
 ```
 
 - `as` is permitted **only** for import aliases (`use path.Item as Alias;`). `x as i32` in expressions triggers `E0109_FORBIDDEN_CONSTRUCT`.
@@ -103,6 +103,17 @@ use net.http.Client as HttpClient;     // Alias
   - `self` is contextual **only inside `{...}`** (not globally reserved; `use self.foo;`, `use foo.self;`, and `self as bs` are not special forms).
   - Prefer `use path;` over standalone `use path.{self};` (both bind the module equivalently, with silent deduplication for `{self, self}` and overlap with `use path;`).
 - Wildcard imports (`*`) are forbidden.
+- **Inline child modules (`mod name { ... }`):**
+  - `mod` is a hard keyword; `name` must be lowercase (`snake_ident`). `PascalCase` names fail with `E0101_UNEXPECTED_TOKEN`, and `pub mod` is forbidden (`E0101_UNEXPECTED_TOKEN`).
+  - Body accepts top-of-block `use` imports (`E0113_MISPLACED_USE` if after non-`use` declarations), `fn`, `type`, `enum`, `impl`, `let`, `effect`, `//!` inner module doc comments, and nested `mod` blocks. Outer `///` doc comments attach directly above `mod`.
+  - External declarations `mod foo;` (without `{ ... }`) are forbidden (`E0109_FORBIDDEN_CONSTRUCT`); external submodules are discovered automatically from `<stem>/<name>.gob`.
+  - Inside module `M` (`app.gob` -> `app`, `pkg/app.gob` -> `pkg.app`, or nested `M.outer`), `mod helper { ... }` defines canonical child module `M.helper` (never placed in the global top-level namespace). Inside `foo.gob`, `mod foo { ... }` defines `foo.foo` (colliding only with `foo/foo.gob`, not `foo.gob`).
+  - **Bidirectional collision errors (`E0204_DUPLICATE_DEFINITION`):**
+    - Duplicate inline `mod helper` blocks inside the same parent `M`.
+    - Inline `mod helper` in `M` **and** external file `<stem>/helper.gob` (including nested paths and stdlib / `GOB_STDLIB_DIR`), checked both when compiling `M` directly and when a consumer imports `use M.helper;` / `use M.helper.Item;` / `use M.helper.{self, Item};`.
+    - Inline `mod helper` colliding with an explicit `use` module binding of the same name in `M`.
+  - **Lexical parent-scope inheritance:** Inside `mod helper`, code lexically inherits its enclosing module's Prelude, `use` imports, types, functions, constants, sibling inline modules, and trait `impl`s without `use super::*;`. Inner `use` imports and declarations shadow inherited names locally without leaking outward. Parent-child mutual calls within the same file do not cause false import cycles.
+  - Inline modules integrate with qualified dot calls (`x.(helper.fn)()`, `x.(outer.inner.fn)()`), type-position `helper.Type` / `Option[helper.Type]`, cross-file `use app.helper;`, `use app.helper.Item;`, `use app.helper.{self, Item};`, canonical symbol mangling (`app__helper__new__m<id>`), and `gob doc` under their canonical path.
 - **Implicit Standard Prelude (`stdlib/prelude.gob`):** Automatically available in every `.gob` file without an explicit `use` statement:
   - **Types & variants:** `Option` (`Some`, `None`), `Result` (`Ok`, `Err`), `Step` (`Continue`, `Stop`), `Ordering` (`Ordering.Less`, `Ordering.Equal`, `Ordering.Greater`), `ParseError` (`Empty`, `InvalidDigit`, `Overflow`, `InvalidRadix`, `InvalidUtf8`, from `std.string`), `Array` and `array` namespace (`std.collections.array`, strictly stack-allocated), `Vec` and `vec` namespace (`std.collections.vec`), `Slice` (`std.slice`), `String` (`std.string`), `RangeFrom`. Unqualified `Some`/`None`/`Ok`/`Err`/`Continue`/`Stop` work in both expressions and `match` patterns (qualified forms remain valid; lowercase typo patterns `some`/`none`/`ok`/`err`/`continue`/`stop` in `match` arms are compile errors). Other `std.collections.*` types (`Map`, `Set`, `Deque`, `SortedMap`, `Heap`, `Arena`, `Id`, `Grid`, `NonEmpty`, `PriorityQueue`, `BitSet`) require explicit `use std.collections.<name>...;` imports.
   - **Standard collections (`std.collections.*`, `stdlib/collections/*.gob`):** Each collection lives in its own lowercase submodule: `std.collections.map` (`Map`, `map.*` re-exported in Prelude), `std.collections.set` (`Set`, `set.*` re-exported in Prelude), `std.collections.priority_queue` (`PriorityQueue[T]`: `new[T]()`, `len`, `push`, `pop`, `peek`), `std.collections.bitset` (`BitSet`: fixed-length `new(len: usize)`, `ones(len: usize)`, bit-width `len`, `get`, `set`, `clear`, `toggle`, `count_ones`, `count_zeros`, `next_set_bit`, `next_clear_bit`, `and`, `or`, `xor`), `std.collections.deque` (`Deque`), `std.collections.sorted_map` (`SortedMap`), `std.collections.heap` (`Heap`), `std.collections.arena` (`Arena`, `Id`), `std.collections.grid` (`Grid`, `grid_area`), and `std.collections.nonempty` (`NonEmpty`).

@@ -203,12 +203,23 @@ impl<'a> TypeChecker<'a> {
       return;
     };
 
-    let Some(target_base) = self.resolve_qualified_type_name(raw_target_name, imp.target_type.span) else {
+    let Some((qual_mod, target_base)) = self.resolve_qualified_type_target(raw_target_name, imp.target_type.span) else {
       return;
     };
-    let is_known_type = self.type_names.contains_key(&target_base)
-      || self.generic_type_decls.contains_key(&target_base)
-      || self.generic_enum_decls.contains_key(&target_base);
+    let (target_sym, target_gen_type, target_gen_enum) = if let Some(ref qm) = qual_mod {
+      (
+        self.lookup_type_symbol_in_module(qm, &target_base),
+        self.lookup_generic_type_in_module(qm, &target_base),
+        self.lookup_generic_enum_in_module(qm, &target_base),
+      )
+    } else {
+      (
+        self.lookup_type_symbol_in_scope(&target_base),
+        self.lookup_generic_type_in_scope(&target_base),
+        self.lookup_generic_enum_in_scope(&target_base),
+      )
+    };
+    let is_known_type = target_sym.is_some() || target_gen_type.is_some() || target_gen_enum.is_some();
     if !is_known_type {
       self.diagnostics.push(self.diag(
         E0203_UNDEFINED_SYMBOL,
@@ -219,7 +230,14 @@ impl<'a> TypeChecker<'a> {
     }
 
     // Same-module orphan rule.
-    let def_mod = self.type_defining_module.get(&target_base).map(String::as_str);
+    let def_mod_owned = target_sym
+      .and_then(|sym| match sym {
+        TypeSymbol::Struct(sid) => self.struct_defining_module.get(&sid).cloned(),
+        TypeSymbol::Enum(eid) => self.enum_defining_module.get(&eid).cloned(),
+      })
+      .or_else(|| qual_mod.clone())
+      .or_else(|| self.type_defining_module.get(&target_base).cloned());
+    let def_mod = def_mod_owned.as_deref();
     if def_mod != owner_mod {
       self.diagnostics.push(
         self
@@ -266,11 +284,10 @@ impl<'a> TypeChecker<'a> {
         return;
       }
       // Reject `impl[T] Trait for MyType` if `target_base` isn't a generic type decl with matching arity.
-      let expected_arity = self
-        .generic_type_decls
-        .get(&target_base)
+      let expected_arity = target_gen_type
+        .as_ref()
         .map(|d| d.type_params.len())
-        .or_else(|| self.generic_enum_decls.get(&target_base).map(|d| d.type_params.len()));
+        .or_else(|| target_gen_enum.as_ref().map(|d| d.type_params.len()));
       if expected_arity != Some(target_args.len()) || target_args.len() != imp.type_params.len() {
         self.diagnostics.push(self.diag(
           E0206_ARITY_MISMATCH,
@@ -423,7 +440,11 @@ impl<'a> TypeChecker<'a> {
         continue;
       }
       let fn_id = FnId(self.fn_sigs.len());
-      let fn_name = format!("__impl_{trait_name}_{}_{}", ty_label.replace(['[', ']', ',', ' '], "_"), mdecl.name);
+      let clean_ty = ty_label.replace(['[', ']', ',', ' '], "_");
+      let fn_name = match owner_mod {
+        Some(m) => format!("__impl_{}__{trait_name}_{clean_ty}_{}__m{}", m.replace('.', "__"), mdecl.name, fn_id.0),
+        None => format!("__impl_{trait_name}_{clean_ty}_{}", mdecl.name),
+      };
       self.fn_sigs.push(FnSig {
         id: fn_id,
         name: fn_name,
@@ -791,7 +812,11 @@ impl<'a> TypeChecker<'a> {
         .collect();
       let ret = self.resolve_type_expr(&mdecl.ret_type);
       let fn_id = FnId(self.fn_sigs.len());
-      let fn_name = format!("__impl_{trait_name}_{}_{}", ty_label.replace(['[', ']', ',', ' '], "_"), mdecl.name);
+      let clean_ty = ty_label.replace(['[', ']', ',', ' '], "_");
+      let fn_name = match tmpl.owner_mod.as_deref() {
+        Some(m) => format!("__impl_{}__{trait_name}_{clean_ty}_{}__m{}", m.replace('.', "__"), mdecl.name, fn_id.0),
+        None => format!("__impl_{trait_name}_{clean_ty}_{}", mdecl.name),
+      };
       self.fn_sigs.push(FnSig {
         id: fn_id,
         name: fn_name,

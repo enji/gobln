@@ -971,11 +971,11 @@ effect LogAll = Log;
         let _r: Result[bitset.BitSet, Error] = Ok(b);
         let _v: Vec[bitset.BitSet] = [b];
         let _full: std.collections.bitset.BitSet = b;
-        let _gen: mod.Wrap[i64] = x as mod.Wrap[i64];
+        let _gen: pkg.Wrap[i64] = x as pkg.Wrap[i64];
         let _cast = b as bitset.BitSet;
         let _cast_call = (b as bitset.BitSet).count_ones();
         let _cast_foo = (b as Foo).to_string();
-        let _cast_gen_call = (b as mod.Type[i64]).len();
+        let _cast_gen_call = (b as pkg.Type[i64]).len();
         let _cl = |x: bitset.BitSet| -> bool { f(x) };
         Some(b)
       }
@@ -986,9 +986,9 @@ effect LogAll = Log;
     // `as` cast lookahead stops at `Type` / `Type[i64]` so trailing `.method()` stays outside the type.
     for bad_after_as in [
       "fn f(x: i64) { let _ = x as Foo.to_string(); }",
-      "fn f(x: i64) { let _ = x as mod.Type.to_string(); }",
-      "fn f(x: i64) { let _ = x as mod.Type.(other.fn)(); }",
-      "fn f(x: i64) { let _ = x as mod.Type[i64].len(); }",
+      "fn f(x: i64) { let _ = x as pkg.Type.to_string(); }",
+      "fn f(x: i64) { let _ = x as pkg.Type.(other.fn)(); }",
+      "fn f(x: i64) { let _ = x as pkg.Type[i64].len(); }",
       "fn f(x: i64) { let _ = x as Foo.Bar; }",
     ] {
       let errs = parse_source("bad_as.gob", bad_after_as)
@@ -1075,6 +1075,73 @@ effect LogAll = Log;
     assert!(
       errs.iter().any(|e| e.error_code == E0101_UNEXPECTED_TOKEN),
       "expected E0101_UNEXPECTED_TOKEN, got {errs:?}"
+    );
+  }
+
+  #[test]
+  fn parses_inline_mod_declarations_and_rejects_invalid_forms() {
+    let src = r#"
+      /// Outer module doc.
+      mod helper {
+        //! Inner module doc.
+        use std.math;
+
+        type Pair = (left: i64, right: i64);
+
+        /// Doubles an integer.
+        fn double(x: i64) -> i64 {
+          x * 2
+        }
+
+        mod inner {
+          fn triple(x: i64) -> i64 {
+            x * 3
+          }
+        }
+      }
+    "#;
+    let prog = parse_source("app.gob", src).expect("inline mod declaration must parse cleanly");
+    assert_eq!(prog.items.len(), 1);
+    let ast::Item::Mod(m) = &prog.items[0] else {
+      panic!("expected Item::Mod, got {:?}", prog.items[0]);
+    };
+    assert_eq!(m.name, "helper");
+    assert_eq!(m.doc.as_deref(), Some("Outer module doc."));
+    assert_eq!(m.inner_doc.as_deref(), Some("Inner module doc."));
+    assert_eq!(m.items.len(), 4);
+    assert!(matches!(&m.items[0], ast::Item::Use(_)));
+    assert!(matches!(&m.items[1], ast::Item::Type(_)));
+    assert!(matches!(&m.items[2], ast::Item::Fn(f) if f.name == "double" && f.doc.as_deref() == Some("Doubles an integer.")));
+    assert!(matches!(&m.items[3], ast::Item::Mod(inner) if inner.name == "inner"));
+
+    // External declaration `mod foo;` is forbidden (E0109).
+    let ext_errs = parse_source("app.gob", "mod foo;").expect_err("`mod foo;` must be rejected");
+    assert!(
+      ext_errs.iter().any(|e| e.error_code == "E0109_FORBIDDEN_CONSTRUCT"
+        && e.hint.as_deref().is_some_and(|h| h.contains("<stem>/foo.gob"))),
+      "expected E0109 with <stem>/foo.gob hint, got {ext_errs:?}"
+    );
+
+    // PascalCase module name is rejected (E0101).
+    let upper_errs = parse_source("app.gob", "mod Helper {}").expect_err("`mod Helper {}` must be rejected");
+    assert!(
+      upper_errs.iter().any(|e| e.error_code == E0101_UNEXPECTED_TOKEN),
+      "expected E0101 for PascalCase mod name, got {upper_errs:?}"
+    );
+
+    // `pub mod` is forbidden (E0101).
+    let pub_errs = parse_source("app.gob", "pub mod helper {}").expect_err("`pub mod` must be rejected");
+    assert!(
+      pub_errs.iter().any(|e| e.error_code == E0101_UNEXPECTED_TOKEN),
+      "expected E0101 for `pub mod`, got {pub_errs:?}"
+    );
+
+    // `use` after non-`use` inside `mod` is rejected (E0113).
+    let use_errs = parse_source("app.gob", "mod h { fn f() {} use std.math; }")
+      .expect_err("misplaced `use` inside `mod` must be rejected");
+    assert!(
+      use_errs.iter().any(|e| e.error_code == "E0113_MISPLACED_USE"),
+      "expected E0113 for misplaced `use` inside `mod`, got {use_errs:?}"
     );
   }
 }

@@ -54,6 +54,30 @@ pub(crate) struct TypeChecker<'a> {
   pub(crate) qualified_generic_type_fns: HashMap<(String, String), (String, FnDecl)>,
   /// Maps base nominal type/enum name (e.g. `"Vec3"`, `"Pair"`) to its defining external module path (e.g. `"math.vec3"`).
   pub(crate) type_defining_module: HashMap<String, String>,
+  /// Maps concrete `TypeId` -> defining canonical module path (disambiguates sibling inline modules with same type name).
+  pub(crate) struct_defining_module: HashMap<TypeId, String>,
+  /// Maps concrete `EnumId` -> defining canonical module path (disambiguates sibling inline modules with same enum name).
+  pub(crate) enum_defining_module: HashMap<EnumId, String>,
+  /// Canonical root module path derived from `self.file` (e.g. `"app"`, `"pkg.app"`, or `"std.foo"`).
+  pub(crate) root_module_name: String,
+  /// Canonical paths of all discovered inline child modules (e.g. `"app.helper"`, `"app.outer.inner"`).
+  pub(crate) inline_modules: HashSet<String>,
+  /// Parent hierarchy for inline child modules: `child_canon_mod -> parent_canon_mod`.
+  pub(crate) inline_mod_parents: HashMap<String, String>,
+  /// Lexically scoped inline module prefixes: `(scope_mod, rel_prefix) -> target_canon_mod`.
+  pub(crate) inline_mod_prefixes: HashMap<(String, String), String>,
+  /// Lexically scoped module aliases inside inline modules: `(scope_mod, alias) -> target_canon_mod`.
+  pub(crate) inline_mod_aliases: HashMap<(String, String), String>,
+  /// Lexically scoped type aliases inside inline modules: `(scope_mod, alias) -> target_type_name`.
+  pub(crate) inline_type_aliases: HashMap<(String, String), String>,
+  /// Non-generic types/enums declared inside inline child modules: `(canon_mod, name) -> TypeSymbol`.
+  pub(crate) inline_mod_types: HashMap<(String, String), TypeSymbol>,
+  /// Generic types declared inside inline child modules: `(canon_mod, name) -> TypeDecl`.
+  pub(crate) inline_mod_generic_types: HashMap<(String, String), TypeDecl>,
+  /// Generic enums declared inside inline child modules: `(canon_mod, name) -> EnumDecl`.
+  pub(crate) inline_mod_generic_enums: HashMap<(String, String), EnumDecl>,
+  /// Constants declared inside inline child modules: `(canon_mod, name) -> TypedExpr`.
+  pub(crate) inline_mod_consts: HashMap<(String, String), TypedExpr>,
   /// Public non-generic functions per external user module: `mod_path -> fn_name -> Vec<FnId>`.
   pub(crate) module_pub_fns: HashMap<String, HashMap<String, Vec<FnId>>>,
   /// All (public + private) non-generic functions per external user module (visible while checking that module's own bodies).
@@ -165,6 +189,7 @@ const RESERVED_TYPES: &[&str] = &[
 
 impl<'a> TypeChecker<'a> {
   fn new(file: &'a str, source: &'a str, line_index: &'a LineIndex) -> Self {
+    let root_module_name = derive_root_module_name(file);
     Self {
       file,
       source,
@@ -184,6 +209,18 @@ impl<'a> TypeChecker<'a> {
       qualified_type_fns: HashMap::new(),
       qualified_generic_type_fns: HashMap::new(),
       type_defining_module: HashMap::new(),
+      struct_defining_module: HashMap::new(),
+      enum_defining_module: HashMap::new(),
+      root_module_name,
+      inline_modules: HashSet::new(),
+      inline_mod_parents: HashMap::new(),
+      inline_mod_prefixes: HashMap::new(),
+      inline_mod_aliases: HashMap::new(),
+      inline_type_aliases: HashMap::new(),
+      inline_mod_types: HashMap::new(),
+      inline_mod_generic_types: HashMap::new(),
+      inline_mod_generic_enums: HashMap::new(),
+      inline_mod_consts: HashMap::new(),
       module_pub_fns: HashMap::new(),
       module_all_fns: HashMap::new(),
       module_pub_generic_fns: HashMap::new(),
@@ -364,12 +401,352 @@ impl<'a> TypeChecker<'a> {
   }
 
   pub(crate) fn resolve_alias<'b>(&'b self, name: &'b str) -> &'b str {
+    let cur = self.current_scope_mod();
+    for anc in self.scope_ancestors(&cur) {
+      if let Some(target) = self.inline_type_aliases.get(&(anc, name.to_string())) {
+        return target.as_str();
+      }
+    }
     self.type_aliases.get(name).map(String::as_str).unwrap_or(name)
+  }
+
+  pub(crate) fn current_scope_mod(&self) -> String {
+    self
+      .current_checking_module
+      .clone()
+      .unwrap_or_else(|| self.root_module_name.clone())
+  }
+
+  pub(crate) fn scope_ancestors(&self, start_mod: &str) -> Vec<String> {
+    let mut out = vec![start_mod.to_string()];
+    let mut cur = start_mod;
+    while let Some(parent) = self.inline_mod_parents.get(cur) {
+      out.push(parent.clone());
+      cur = parent.as_str();
+    }
+    out
+  }
+
+  pub(crate) fn resolve_inline_module_prefix_in_scope(&self, raw_mod_part: &str) -> Option<String> {
+    let cur = self.current_scope_mod();
+    for anc in self.scope_ancestors(&cur) {
+      if let Some(target) = self.inline_mod_aliases.get(&(anc.clone(), raw_mod_part.to_string())) {
+        return Some(target.clone());
+      }
+      if let Some(target) = self.inline_mod_prefixes.get(&(anc, raw_mod_part.to_string())) {
+        return Some(target.clone());
+      }
+    }
+    None
+  }
+
+  pub(crate) fn resolve_module_prefix_in_scope(&self, raw_mod_part: &str) -> Option<String> {
+    if let Some(target) = self.resolve_inline_module_prefix_in_scope(raw_mod_part) {
+      return Some(target);
+    }
+    if let Some(target) = self.module_aliases.get(raw_mod_part) {
+      return Some(target.clone());
+    }
+    if let Some(target) = self.loaded_module_prefixes.get(raw_mod_part) {
+      return Some(target.clone());
+    }
+    match raw_mod_part {
+      "vec" => Some("std.collections.vec".to_string()),
+      "array" => Some("std.collections.array".to_string()),
+      "slice" => Some("std.slice".to_string()),
+      "string" => Some("std.string".to_string()),
+      "hasher" => Some("std.hasher".to_string()),
+      _ => None,
+    }
+  }
+
+  pub(crate) fn lookup_type_symbol_in_scope(&self, name: &str) -> Option<TypeSymbol> {
+    let cur = self.current_scope_mod();
+    for anc in self.scope_ancestors(&cur) {
+      if let Some(&sym) = self.inline_mod_types.get(&(anc, name.to_string())) {
+        return Some(sym);
+      }
+    }
+    self.type_names.get(name).copied()
+  }
+
+  pub(crate) fn lookup_generic_type_in_scope(&self, name: &str) -> Option<TypeDecl> {
+    let cur = self.current_scope_mod();
+    for anc in self.scope_ancestors(&cur) {
+      if let Some(decl) = self.inline_mod_generic_types.get(&(anc, name.to_string())) {
+        return Some(decl.clone());
+      }
+    }
+    self.generic_type_decls.get(name).cloned()
+  }
+
+  pub(crate) fn lookup_generic_enum_in_scope(&self, name: &str) -> Option<EnumDecl> {
+    let cur = self.current_scope_mod();
+    for anc in self.scope_ancestors(&cur) {
+      if let Some(decl) = self.inline_mod_generic_enums.get(&(anc, name.to_string())) {
+        return Some(decl.clone());
+      }
+    }
+    self.generic_enum_decls.get(name).cloned()
+  }
+
+  pub(crate) fn lookup_type_symbol_in_module(&self, canon_mod: &str, name: &str) -> Option<TypeSymbol> {
+    self
+      .inline_mod_types
+      .get(&(canon_mod.to_string(), name.to_string()))
+      .copied()
+      .or_else(|| {
+        if self.type_defining_module.get(name).map(String::as_str) == Some(canon_mod) {
+          self.type_names.get(name).copied()
+        } else {
+          None
+        }
+      })
+  }
+
+  pub(crate) fn lookup_generic_type_in_module(&self, canon_mod: &str, name: &str) -> Option<TypeDecl> {
+    self
+      .inline_mod_generic_types
+      .get(&(canon_mod.to_string(), name.to_string()))
+      .cloned()
+      .or_else(|| {
+        if self.type_defining_module.get(name).map(String::as_str) == Some(canon_mod) {
+          self.generic_type_decls.get(name).cloned()
+        } else {
+          None
+        }
+      })
+  }
+
+  pub(crate) fn lookup_generic_enum_in_module(&self, canon_mod: &str, name: &str) -> Option<EnumDecl> {
+    self
+      .inline_mod_generic_enums
+      .get(&(canon_mod.to_string(), name.to_string()))
+      .cloned()
+      .or_else(|| {
+        if self.type_defining_module.get(name).map(String::as_str) == Some(canon_mod) {
+          self.generic_enum_decls.get(name).cloned()
+        } else {
+          None
+        }
+      })
+  }
+
+  pub(crate) fn defining_module_for_ty(&self, ty: &Ty) -> Option<String> {
+    match ty {
+      Ty::Struct(sid) => self.struct_defining_module.get(sid).cloned().or_else(|| {
+        let base = self.structs[sid.0].name.split('[').next().unwrap_or("");
+        self.type_defining_module.get(base).cloned()
+      }),
+      Ty::Enum(eid) => self.enum_defining_module.get(eid).cloned().or_else(|| {
+        let base = self.enums[eid.0].name.split('[').next().unwrap_or("");
+        self.type_defining_module.get(base).cloned()
+      }),
+      _ => None,
+    }
+  }
+
+  fn collect_inline_mods_recursive(
+    &mut self,
+    parent_mod: &str,
+    parent_file: &std::path::Path,
+    is_stdlib: bool,
+    raw_items: &[Item],
+    explicit_use_mod_names: &HashMap<String, Span>,
+    seen_inline_mods: &mut HashMap<(String, String), (Span, String)>,
+    state: &mut StdLoadState,
+    inline_decls: &mut Vec<InlineModData>,
+    local_module_impls: &mut Vec<(String, gobln_syntax::ast::ImplDecl)>,
+    inline_mod_uses: &mut Vec<(String, UseDecl, std::path::PathBuf)>,
+    root_prefix_ancestors: &[(&str, &str)],
+  ) {
+    for it in raw_items {
+      let Item::Mod(m) = it else {
+        continue;
+      };
+      let canon_mod = format!("{parent_mod}.{}", m.name);
+
+      // Collision 1: Duplicate inline `mod <name>` inside the same parent module.
+      if let Some((prev_span, prev_file)) = seen_inline_mods.get(&(parent_mod.to_string(), m.name.clone())) {
+        let prev_line = self.line_index.line_col(prev_span.start).0;
+        let msg = if prev_file == self.file {
+          format!(
+            "duplicate inline module `{canon_mod}` (previously declared at line {prev_line})"
+          )
+        } else {
+          format!("duplicate inline module `{canon_mod}` (previously declared in `{prev_file}`)")
+        };
+        self.diagnostics.push(
+          self
+            .diag(E0204_DUPLICATE_DEFINITION, msg, m.name_span)
+            .with_hint(format!("Rename or merge one of the `mod {}` blocks in `{parent_mod}`.", m.name)),
+        );
+        continue;
+      }
+      seen_inline_mods.insert(
+        (parent_mod.to_string(), m.name.clone()),
+        (m.name_span, parent_file.display().to_string()),
+      );
+
+      // Collision 2: Inline `mod <name>` collides with an explicit `use` module binding of the same name in `parent_mod`.
+      if let Some(use_span) = explicit_use_mod_names.get(&m.name) {
+        let use_line = self.line_index.line_col(use_span.start).0;
+        self.diagnostics.push(
+          self
+            .diag(
+              E0204_DUPLICATE_DEFINITION,
+              format!(
+                "inline module `{}` collides with `use` binding `{}` in `{parent_mod}` (line {use_line})",
+                m.name, m.name
+              ),
+              m.name_span,
+            )
+            .with_hint(format!(
+              "Alias the import (`use ... as other;`) or rename `mod {}`.",
+              m.name
+            )),
+        );
+      }
+
+      // Collision 3: Inline `mod <name>` collides with external file `<stem>/<name>.gob` (or stdlib module).
+      if is_stdlib {
+        if matches!(load_stdlib_module_source(&canon_mod), Ok(Some(_))) {
+          let ext_display = stdlib_display_path_for_module(&canon_mod);
+          self.diagnostics.push(
+            self
+              .diag(
+                E0204_DUPLICATE_DEFINITION,
+                format!(
+                  "inline module `{canon_mod}` conflicts with external module file `{ext_display}`"
+                ),
+                m.name_span,
+              )
+              .with_hint(format!(
+                "Remove either the inline `mod {} {{ ... }}` declaration or the external file `{ext_display}`.",
+                m.name
+              )),
+          );
+        }
+      } else {
+        let ext_file = parent_file.with_extension("").join(&m.name).with_extension("gob");
+        if ext_file.is_file() {
+          self.diagnostics.push(
+            self
+              .diag(
+                E0204_DUPLICATE_DEFINITION,
+                format!(
+                  "inline module `{canon_mod}` conflicts with external module file `{}`",
+                  ext_file.display()
+                ),
+                m.name_span,
+              )
+              .with_hint(format!(
+                "Remove either the inline `mod {} {{ ... }}` declaration or the external file `{}`.",
+                m.name,
+                ext_file.display()
+              )),
+          );
+        }
+      }
+
+      self.inline_modules.insert(canon_mod.clone());
+      self
+        .inline_mod_parents
+        .insert(canon_mod.clone(), parent_mod.to_string());
+      // Bind short name in immediate parent scope.
+      self
+        .inline_mod_prefixes
+        .insert((parent_mod.to_string(), m.name.clone()), canon_mod.clone());
+      // Bind relative dotted paths in ancestor scopes (e.g. `("app", "outer.inner") -> "app.outer.inner"`).
+      let mut next_ancestors: Vec<(&str, String)> = Vec::with_capacity(root_prefix_ancestors.len() + 1);
+      for &(anc_mod, rel_prefix) in root_prefix_ancestors {
+        let rel = format!("{rel_prefix}.{}", m.name);
+        self
+          .inline_mod_prefixes
+          .insert((anc_mod.to_string(), rel.clone()), canon_mod.clone());
+        next_ancestors.push((anc_mod, rel));
+      }
+      next_ancestors.push((parent_mod, m.name.clone()));
+
+      let mut inner_use_mod_names: HashMap<String, Span> = HashMap::new();
+      let mut non_mod_items = Vec::new();
+      for child in &m.items {
+        match child {
+          Item::Use(inner_u) => {
+            if let Some(bound) = use_bound_module_name(inner_u) {
+              inner_use_mod_names.insert(bound, inner_u.span);
+            }
+            if inner_u.path.first().map(String::as_str) == Some("std") {
+              if let UseKind::Qualified { alias: Some(al) } = &inner_u.kind {
+                let full = inner_u.path.join(".");
+                if matches!(load_stdlib_module_source(&full), Ok(Some(_))) {
+                  self
+                    .inline_mod_aliases
+                    .insert((canon_mod.clone(), al.clone()), full);
+                } else if let Some(target) = inner_u.path.last() {
+                  self
+                    .inline_type_aliases
+                    .insert((canon_mod.clone(), al.clone()), target.clone());
+                }
+              }
+              self.resolve_std_use(state, inner_u, Some(&canon_mod));
+              // Also record module alias inside this inline module scope for `use std.math;`.
+              let is_mod_imp = match &inner_u.kind {
+                UseKind::Selective(items) => items.iter().any(|it| matches!(it, UseItem::SelfModule { .. })),
+                UseKind::Qualified { .. } => {
+                  let full = inner_u.path.join(".");
+                  matches!(load_stdlib_module_source(&full), Ok(Some(_))) || inner_u.path.len() == 2
+                }
+              };
+              if is_mod_imp {
+                let full = inner_u.path.join(".");
+                if let Some(leaf) = inner_u.path.last() {
+                  self
+                    .inline_mod_prefixes
+                    .insert((canon_mod.clone(), leaf.clone()), full.clone());
+                }
+                self
+                  .inline_mod_prefixes
+                  .insert((canon_mod.clone(), full.clone()), full);
+              }
+            } else {
+              inline_mod_uses.push((canon_mod.clone(), inner_u.clone(), parent_file.to_path_buf()));
+            }
+          }
+          Item::Impl(imp) => {
+            local_module_impls.push((canon_mod.clone(), imp.clone()));
+          }
+          Item::Mod(_) | Item::Test(_) | Item::Extern(_) => {}
+          other => non_mod_items.push(other.clone()),
+        }
+      }
+
+      inline_decls.push(InlineModData {
+        canon_mod: canon_mod.clone(),
+        items: non_mod_items,
+      });
+
+      let next_parent_file = parent_file.with_extension("").join(&m.name).with_extension("gob");
+      let anc_refs: Vec<(&str, &str)> = next_ancestors.iter().map(|(a, r)| (*a, r.as_str())).collect();
+      self.collect_inline_mods_recursive(
+        &canon_mod,
+        &next_parent_file,
+        is_stdlib,
+        &m.items,
+        &inner_use_mod_names,
+        seen_inline_mods,
+        state,
+        inline_decls,
+        local_module_impls,
+        inline_mod_uses,
+        &anc_refs,
+      );
+    }
   }
 
   /// Resolves `use std.*` declarations lazily via `load_stdlib_module_source` (and `load_prelude_source`),
   /// as well as local project modules (e.g. `use math.vec3.{Vec3, scale, add};` or `use math.vec3.Vec3;`).
-  /// Returns `(stdlib_items, local_module_fns, imported_consts)`.
+  /// Returns `(stdlib_items, local_module_fns, imported_consts, local_module_impls, inline_decls, explicit_inline_items)`.
   fn resolve_imports(
     &mut self,
     program: &Program,
@@ -378,8 +755,16 @@ impl<'a> TypeChecker<'a> {
     Vec<(String, FnDecl, bool)>,
     Vec<(String, ConstDecl, bool)>,
     Vec<(String, gobln_syntax::ast::ImplDecl)>,
+    Vec<InlineModData>,
+    Vec<(String, String)>,
   ) {
     let mut state = StdLoadState::default();
+    let mut seen_inline_mods: HashMap<(String, String), (Span, String)> = HashMap::new();
+    let mut inline_decls: Vec<InlineModData> = Vec::new();
+    let mut inline_mod_uses: Vec<(String, UseDecl, std::path::PathBuf)> = Vec::new();
+    let mut explicit_inline_items: Vec<(String, String)> = Vec::new();
+    let mut root_use_mod_names: HashMap<String, Span> = HashMap::new();
+    let mut local_module_impls: Vec<(String, gobln_syntax::ast::ImplDecl)> = Vec::new();
     let self_std_mod = stdlib_module_path_for_file(self.file);
     if let Some(ref own_mod) = self_std_mod
       && own_mod != "prelude"
@@ -430,7 +815,141 @@ impl<'a> TypeChecker<'a> {
       let Item::Use(u) = item else {
         continue;
       };
+      if let Some(bound) = use_bound_module_name(u) {
+        root_use_mod_names.insert(bound, u.span);
+      }
       if u.path.first().map(String::as_str) != Some("std") {
+        // Check ancestor `.gob` files for inline child modules (bidirectional collision detection
+        // AND resolving `use app.helper;`, `use app.helper.Item;`, `use app.helper.{self, Item};`).
+        let mut resolved_via_inline = false;
+        let max_anc = match &u.kind {
+          UseKind::Selective(_) => u.path.len().saturating_sub(1),
+          UseKind::Qualified { .. } => u.path.len().saturating_sub(1),
+        };
+        for k in (1..=max_anc).rev() {
+          let anc_segs = &u.path[..k];
+          let Some(anc_file) = self.find_local_module_file(anc_segs) else {
+            continue;
+          };
+          let Ok(anc_src) = std::fs::read_to_string(&anc_file) else {
+            continue;
+          };
+          let Ok(anc_parsed) = gobln_syntax::parse_source(&anc_file.display().to_string(), &anc_src) else {
+            continue;
+          };
+          let tail = &u.path[k..];
+          // Check full tail as inline module (`use app.helper;`, `use app.outer.inner;`, `use app.helper.{self, Item};`).
+          if let Some(inline_span) = find_inline_mod_in_items(&anc_parsed.items, tail) {
+            let full_mod_path = u.path.join(".");
+            // Check bidirectional collision against external file `app/helper.gob`!
+            if let Some(ext_file) = self.find_local_module_file(&u.path) {
+              let anc_li = LineIndex::new(&anc_src);
+              let (line, col) = anc_li.line_col(inline_span.start);
+              self.diagnostics.push(
+                self
+                  .diag(
+                    E0204_DUPLICATE_DEFINITION,
+                    format!(
+                      "inline module `{full_mod_path}` in `{}` ({line}:{col}) conflicts with external module file `{}`",
+                      anc_file.display(),
+                      ext_file.display()
+                    ),
+                    u.span,
+                  )
+                  .with_hint(format!(
+                    "Remove either the inline `mod {} {{ ... }}` declaration in `{}` or the external file `{}`.",
+                    tail.last().unwrap(),
+                    anc_file.display(),
+                    ext_file.display()
+                  )),
+              );
+              resolved_via_inline = true;
+              break;
+            }
+            if !loaded_local_files.contains_key(&anc_file) {
+              loaded_local_order.push(anc_file.clone());
+              loaded_local_files.insert(anc_file.clone(), (anc_segs.join("."), anc_parsed.items));
+              selected_local_names.entry(anc_file.clone()).or_insert_with(|| Some(HashSet::new()));
+            }
+            let (has_self, named_items) = match &u.kind {
+              UseKind::Selective(items) => {
+                let mut hs = false;
+                let mut ns = Vec::new();
+                for it in items {
+                  match it {
+                    UseItem::SelfModule { .. } => hs = true,
+                    UseItem::Named { name, .. } => ns.push(name.clone()),
+                  }
+                }
+                (hs, ns)
+              }
+              UseKind::Qualified { alias } => {
+                if let Some(al) = alias {
+                  self.module_aliases.insert(al.clone(), full_mod_path.clone());
+                }
+                (true, Vec::new())
+              }
+            };
+            if has_self {
+              let leaf = tail.last().unwrap().clone();
+              self.loaded_module_prefixes.insert(full_mod_path.clone(), full_mod_path.clone());
+              self.loaded_module_prefixes.insert(leaf, full_mod_path.clone());
+            }
+            for nm in named_items {
+              explicit_inline_items.push((full_mod_path.clone(), nm));
+            }
+            resolved_via_inline = true;
+            break;
+          }
+          // Check `tail[..tail.len()-1]` as inline module for qualified item import (`use app.helper.Item;`).
+          if matches!(u.kind, UseKind::Qualified { .. }) && tail.len() >= 2 {
+            let mod_tail = &tail[..tail.len() - 1];
+            let item_name = tail.last().unwrap().clone();
+            let mod_segs = &u.path[..u.path.len() - 1];
+            if let Some(inline_span) = find_inline_mod_in_items(&anc_parsed.items, mod_tail) {
+              let full_mod_path = mod_segs.join(".");
+              if let Some(ext_file) = self.find_local_module_file(mod_segs) {
+                let anc_li = LineIndex::new(&anc_src);
+                let (line, col) = anc_li.line_col(inline_span.start);
+                self.diagnostics.push(
+                  self
+                    .diag(
+                      E0204_DUPLICATE_DEFINITION,
+                      format!(
+                        "inline module `{full_mod_path}` in `{}` ({line}:{col}) conflicts with external module file `{}`",
+                        anc_file.display(),
+                        ext_file.display()
+                      ),
+                      u.span,
+                    )
+                    .with_hint(format!(
+                      "Remove either the inline `mod {} {{ ... }}` declaration in `{}` or the external file `{}`.",
+                      mod_tail.last().unwrap(),
+                      anc_file.display(),
+                      ext_file.display()
+                    )),
+                );
+                resolved_via_inline = true;
+                break;
+              }
+              if !loaded_local_files.contains_key(&anc_file) {
+                loaded_local_order.push(anc_file.clone());
+                loaded_local_files.insert(anc_file.clone(), (anc_segs.join("."), anc_parsed.items));
+                selected_local_names.entry(anc_file.clone()).or_insert_with(|| Some(HashSet::new()));
+              }
+              if let UseKind::Qualified { alias: Some(al) } = &u.kind {
+                self.type_aliases.insert(al.clone(), item_name.clone());
+              }
+              explicit_inline_items.push((full_mod_path, item_name));
+              resolved_via_inline = true;
+              break;
+            }
+          }
+        }
+        if resolved_via_inline {
+          continue;
+        }
+
         // Resolve local module files relative to the current file (or project root / `src/`).
         let (mod_segments, selective_set, mod_file_opt, is_module_import): (
           &[String],
@@ -551,7 +1070,6 @@ impl<'a> TypeChecker<'a> {
       }
     }
 
-    let mut local_module_impls: Vec<(String, gobln_syntax::ast::ImplDecl)> = Vec::new();
     // 4. Process each loaded local module once with its aggregated selective import set and module provenance.
     for mod_file in loaded_local_order {
       if let Some((mod_path, items)) = loaded_local_files.remove(&mod_file) {
@@ -561,6 +1079,27 @@ impl<'a> TypeChecker<'a> {
         {
           self.loaded_module_prefixes.insert(short.to_string(), mod_path.clone());
         }
+        let mut mod_use_names: HashMap<String, Span> = HashMap::new();
+        for it in &items {
+          if let Item::Use(inner_u) = it
+            && let Some(bound) = use_bound_module_name(inner_u)
+          {
+            mod_use_names.insert(bound, inner_u.span);
+          }
+        }
+        self.collect_inline_mods_recursive(
+          &mod_path,
+          &mod_file,
+          false,
+          &items,
+          &mod_use_names,
+          &mut seen_inline_mods,
+          &mut state,
+          &mut inline_decls,
+          &mut local_module_impls,
+          &mut inline_mod_uses,
+          &[],
+        );
         let has_explicit_pub = items.iter().any(|it| match it {
           Item::Type(t) => t.is_pub,
           Item::Enum(e) => e.is_pub,
@@ -614,7 +1153,77 @@ impl<'a> TypeChecker<'a> {
       }
     }
 
-    (state.std_items, state.local_module_fns, state.imported_consts, local_module_impls)
+    // 5. Collect inline child modules declared directly inside the root file.
+    let root_mod = self.root_module_name.clone();
+    let root_file = std::path::PathBuf::from(self.file);
+    let root_is_stdlib = self_std_mod.is_some();
+    self.collect_inline_mods_recursive(
+      &root_mod,
+      &root_file,
+      root_is_stdlib,
+      &program.items,
+      &root_use_mod_names,
+      &mut seen_inline_mods,
+      &mut state,
+      &mut inline_decls,
+      &mut local_module_impls,
+      &mut inline_mod_uses,
+      &[],
+    );
+
+    // 6. Resolve local (non-`std`) `use` declarations inside inline modules.
+    for (owner_mod, inner_u, _owner_file) in inline_mod_uses {
+      if let Some(mod_file) = self.find_local_module_file(&inner_u.path) {
+        let mod_path = inner_u.path.join(".");
+        if let Ok(src) = std::fs::read_to_string(&mod_file)
+          && let Ok(parsed) = gobln_syntax::parse_source(&mod_file.display().to_string(), &src)
+        {
+          let leaf = inner_u.path.last().cloned().unwrap_or_else(|| mod_path.clone());
+          let alias_name = match &inner_u.kind {
+            UseKind::Qualified { alias: Some(al) } => al.clone(),
+            _ => leaf,
+          };
+          self
+            .inline_mod_aliases
+            .insert((owner_mod.clone(), alias_name), mod_path.clone());
+          self.loaded_module_prefixes.entry(mod_path.clone()).or_insert_with(|| mod_path.clone());
+          for it in parsed.items {
+            match it {
+              Item::Fn(mut f) => {
+                if !f.name.starts_with('_') {
+                  f.is_pub = true;
+                }
+                state.local_module_fns.push((mod_path.clone(), f, false));
+              }
+              Item::Type(t) => {
+                self.type_defining_module.entry(t.name.clone()).or_insert_with(|| mod_path.clone());
+                state.std_items.push(Item::Type(t));
+              }
+              Item::Enum(e) => {
+                self.type_defining_module.entry(e.name.clone()).or_insert_with(|| mod_path.clone());
+                state.std_items.push(Item::Enum(e));
+              }
+              Item::Const(mut c) => {
+                if !c.name.starts_with('_') {
+                  c.is_pub = true;
+                }
+                state.imported_consts.push((mod_path.clone(), c, false));
+              }
+              _ => {}
+            }
+          }
+        }
+      }
+    }
+
+    (
+      state.std_items,
+      state.local_module_fns,
+      state.imported_consts,
+      local_module_impls,
+      inline_decls,
+      explicit_inline_items,
+    )
   }
 
   fn collect_referenced_effects(&self, program: &Program, loaded_fns: &[(String, FnDecl, bool)]) -> HashSet<String> {
@@ -898,6 +1507,40 @@ impl<'a> TypeChecker<'a> {
       return;
     }
 
+    // Check ancestor stdlib modules for inline `mod` collisions (e.g. `stdlib/foo.gob` has `mod helper` AND `stdlib/foo/helper.gob` exists).
+    let mod_segs: Vec<&str> = mod_path.split('.').collect();
+    if mod_segs.len() >= 3 {
+      for k in (2..mod_segs.len()).rev() {
+        let anc_mod = mod_segs[..k].join(".");
+        if let Ok(Some(_)) = load_stdlib_module_source(&anc_mod)
+          && let Some(anc_parsed) = self.load_std_module_parsed(state, &anc_mod, u.span)
+        {
+          let tail: Vec<String> = mod_segs[k..].iter().map(|s| (*s).to_string()).collect();
+          if find_inline_mod_in_items(&anc_parsed.items, &tail).is_some()
+            && matches!(load_stdlib_module_source(&mod_path), Ok(Some(_)))
+          {
+            let anc_disp = stdlib_display_path_for_module(&anc_mod);
+            let ext_disp = stdlib_display_path_for_module(&mod_path);
+            self.diagnostics.push(
+              self
+                .diag(
+                  E0204_DUPLICATE_DEFINITION,
+                  format!(
+                    "inline module `{mod_path}` in `{anc_disp}` conflicts with external module file `{ext_disp}`"
+                  ),
+                  u.span,
+                )
+                .with_hint(format!(
+                  "Remove either the inline `mod {} {{ ... }}` declaration in `{anc_disp}` or the external file `{ext_disp}`.",
+                  tail.last().unwrap()
+                )),
+            );
+            return;
+          }
+        }
+      }
+    }
+
     // Load and parse module source (cached per compilation session).
     let parsed = match self.load_std_module_parsed(state, &mod_path, u.span) {
       Some(p) => p,
@@ -992,6 +1635,30 @@ impl<'a> TypeChecker<'a> {
       for it in parsed.items {
         match it {
           Item::Use(_) | Item::Test(_) | Item::BuiltinFn(_) => {}
+          Item::Mod(_) => {
+            // Check inline child module collision against `stdlib/<path>/<name>.gob` when loaded via `use std.*`.
+            if let Item::Mod(m) = &it {
+              let child_mod = format!("{mod_path}.{}", m.name);
+              if matches!(load_stdlib_module_source(&child_mod), Ok(Some(_))) {
+                let ext_disp = stdlib_display_path_for_module(&child_mod);
+                let owner_disp = stdlib_display_path_for_module(&mod_path);
+                self.diagnostics.push(
+                  self
+                    .diag(
+                      E0204_DUPLICATE_DEFINITION,
+                      format!(
+                        "inline module `{child_mod}` in `{owner_disp}` conflicts with external module file `{ext_disp}`"
+                      ),
+                      m.name_span,
+                    )
+                    .with_hint(format!(
+                      "Remove either the inline `mod {} {{ ... }}` declaration in `{owner_disp}` or the external file `{ext_disp}`.",
+                      m.name
+                    )),
+                );
+              }
+            }
+          }
           Item::Type(t) => {
             self.type_defining_module.insert(t.name.clone(), mod_path.clone());
             if state.mark_item(&mod_path, Some(&t.name)) {
@@ -1076,7 +1743,15 @@ impl<'a> TypeChecker<'a> {
 
   fn check(&mut self, program: &Program) -> TypedProgram {
     self.register_builtin_traits();
-    let (std_items, local_module_fns, imported_consts, local_module_impls) = self.resolve_imports(program);
+    let (
+      std_items,
+      local_module_fns,
+      imported_consts,
+      local_module_impls,
+      inline_decls,
+      explicit_inline_items,
+    ) = self.resolve_imports(program);
+    let explicit_inline_set: HashSet<(String, String)> = explicit_inline_items.into_iter().collect();
 
     // Pass 1a: Register all nominal type and enum names (stdlib/imported first, then user).
     for item in &std_items {
@@ -1176,10 +1851,104 @@ impl<'a> TypeChecker<'a> {
         | Item::Extern(_)
         | Item::Test(_)
         | Item::Use(_)
+        | Item::Mod(_)
         // `builtin fn` stubs are documentation-only; their typing lives in the intrinsic dispatcher.
         | Item::BuiltinFn(_)
         | Item::Impl(_)
         | Item::Fn(_) => {}
+      }
+    }
+
+    // Pass 1a-inline: Register types and enums declared inside inline child modules.
+    for im in &inline_decls {
+      for item in &im.items {
+        match item {
+          Item::Type(t) => {
+            let key = (im.canon_mod.clone(), t.name.clone());
+            if RESERVED_TYPES.contains(&t.name.as_str())
+              || self.inline_mod_types.contains_key(&key)
+              || self.inline_mod_generic_types.contains_key(&key)
+              || self.inline_mod_generic_enums.contains_key(&key)
+            {
+              self.diagnostics.push(self.diag(
+                E0204_DUPLICATE_DEFINITION,
+                format!("duplicate or reserved type definition `{}.{}`", im.canon_mod, t.name),
+                t.span,
+              ));
+            } else if !t.type_params.is_empty() {
+              self.inline_mod_generic_types.insert(key.clone(), t.clone());
+              self
+                .type_defining_module
+                .entry(t.name.clone())
+                .or_insert_with(|| im.canon_mod.clone());
+              if explicit_inline_set.contains(&key) {
+                self.generic_type_decls.insert(t.name.clone(), t.clone());
+              }
+            } else {
+              let id = TypeId(self.structs.len());
+              let sym = TypeSymbol::Struct(id);
+              self.inline_mod_types.insert(key.clone(), sym);
+              self.struct_defining_module.insert(id, im.canon_mod.clone());
+              self
+                .type_defining_module
+                .entry(t.name.clone())
+                .or_insert_with(|| im.canon_mod.clone());
+              self.structs.push(StructDef {
+                id,
+                name: t.name.clone(),
+                fields: Vec::new(),
+                is_c_repr: t.derives.iter().any(|d| d == "CRepr"),
+                span: t.span,
+              });
+              self.struct_defaults.push(Vec::new());
+              if explicit_inline_set.contains(&key) {
+                self.type_names.insert(t.name.clone(), sym);
+              }
+            }
+          }
+          Item::Enum(e) => {
+            let key = (im.canon_mod.clone(), e.name.clone());
+            if RESERVED_TYPES.contains(&e.name.as_str())
+              || self.inline_mod_types.contains_key(&key)
+              || self.inline_mod_generic_types.contains_key(&key)
+              || self.inline_mod_generic_enums.contains_key(&key)
+            {
+              self.diagnostics.push(self.diag(
+                E0204_DUPLICATE_DEFINITION,
+                format!("duplicate or reserved type definition `{}.{}`", im.canon_mod, e.name),
+                e.span,
+              ));
+            } else if !e.type_params.is_empty() {
+              self.inline_mod_generic_enums.insert(key.clone(), e.clone());
+              self
+                .type_defining_module
+                .entry(e.name.clone())
+                .or_insert_with(|| im.canon_mod.clone());
+              if explicit_inline_set.contains(&key) {
+                self.generic_enum_decls.insert(e.name.clone(), e.clone());
+              }
+            } else {
+              let id = EnumId(self.enums.len());
+              let sym = TypeSymbol::Enum(id);
+              self.inline_mod_types.insert(key.clone(), sym);
+              self.enum_defining_module.insert(id, im.canon_mod.clone());
+              self
+                .type_defining_module
+                .entry(e.name.clone())
+                .or_insert_with(|| im.canon_mod.clone());
+              self.enums.push(EnumDef {
+                id,
+                name: e.name.clone(),
+                variants: Vec::new(),
+                span: e.span,
+              });
+              if explicit_inline_set.contains(&key) {
+                self.type_names.insert(e.name.clone(), sym);
+              }
+            }
+          }
+          _ => {}
+        }
       }
     }
 
@@ -1274,6 +2043,74 @@ impl<'a> TypeChecker<'a> {
       }
     }
 
+    for im in &inline_decls {
+      let prev_mod = self.current_checking_module.clone();
+      self.current_checking_module = Some(im.canon_mod.clone());
+      for item in &im.items {
+        match item {
+          Item::Type(t) => {
+            if let Some(&TypeSymbol::Struct(id)) = self.inline_mod_types.get(&(im.canon_mod.clone(), t.name.clone())) {
+              self.ast_path.push(format!("type:{}.{}", im.canon_mod, t.name));
+              let mut seen_fields = HashSet::new();
+              let mut fields = Vec::new();
+              for f in &t.fields {
+                if !seen_fields.insert(f.name.clone()) {
+                  self.diagnostics.push(self.diag(
+                    E0204_DUPLICATE_DEFINITION,
+                    format!("duplicate field `{}` in type `{}.{}`", f.name, im.canon_mod, t.name),
+                    f.span,
+                  ));
+                }
+                let ty = self.resolve_type_expr(&f.ty);
+                if ty == Ty::Never {
+                  self.diagnostics.push(self.diag(
+                    E0208_INVALID_OPERATION,
+                    format!("bottom type `!` cannot be used as field `{}` of record type `{}`", f.name, t.name),
+                    f.ty.span,
+                  ));
+                }
+                fields.push((f.name.clone(), ty));
+              }
+              self.structs[id.0].fields = fields;
+              self.struct_defaults[id.0] = vec![None; t.fields.len()];
+              self.ast_path.pop();
+            }
+          }
+          Item::Enum(e) => {
+            if let Some(&TypeSymbol::Enum(id)) = self.inline_mod_types.get(&(im.canon_mod.clone(), e.name.clone())) {
+              self.ast_path.push(format!("enum:{}.{}", im.canon_mod, e.name));
+              let mut seen_variants = HashSet::new();
+              let mut variants = Vec::new();
+              for (idx, v) in e.variants.iter().enumerate() {
+                if !seen_variants.insert(v.name.clone()) {
+                  self.diagnostics.push(self.diag(
+                    E0204_DUPLICATE_DEFINITION,
+                    format!("duplicate variant `{}` in enum `{}.{}`", v.name, im.canon_mod, e.name),
+                    v.span,
+                  ));
+                }
+                let field_names = v.payloads.iter().map(|pf| pf.name.clone()).collect();
+                let payloads = v.payloads.iter().map(|pf| self.resolve_type_expr(&pf.ty)).collect();
+                variants.push(VariantDef {
+                  tag: idx as u32,
+                  name: v.name.clone(),
+                  field_names,
+                  payloads,
+                  span: v.span,
+                });
+              }
+              self.enums[id.0].variants = variants;
+              self.ast_path.pop();
+            }
+          }
+          Item::Effect(ed) => self.register_effect_decl(ed, false),
+          Item::EffectAlias(ea) => self.register_effect_alias_decl(ea, false),
+          _ => {}
+        }
+      }
+      self.current_checking_module = prev_mod;
+    }
+
     for item in &std_items {
       match item {
         Item::Effect(ed) => self.register_effect_decl(ed, true),
@@ -1330,10 +2167,46 @@ impl<'a> TypeChecker<'a> {
         | Item::EffectAlias(_)
         | Item::Const(_)
         | Item::Use(_)
+        | Item::Mod(_)
         | Item::BuiltinFn(_)
         | Item::Impl(_)
         | Item::Test(_) => {}
       }
+    }
+    // Register inline child-module function signatures (always scoped to `im.canon_mod`, except explicitly imported items).
+    for im in &inline_decls {
+      let prev_mod = self.current_checking_module.clone();
+      self.current_checking_module = Some(im.canon_mod.clone());
+      for item in &im.items {
+        if let Item::Fn(f_raw) = item {
+          let mut f = f_raw.clone();
+          if !f.name.starts_with('_') {
+            f.is_pub = true;
+          }
+          let explicitly_imported = explicit_inline_set.contains(&(im.canon_mod.clone(), f.name.clone()));
+          if explicitly_imported {
+            if f.type_params.is_empty() {
+              if let Some(id) = self.register_fn_sig(&f, false) {
+                self.record_module_fn_export(&im.canon_mod, &f, id);
+                user_fns_to_check.push((f, id, Some(im.canon_mod.clone())));
+              }
+            } else {
+              if !self.generic_fn_decls.contains_key(&f.name) && !self.fn_overloads.contains_key(&f.name) {
+                self.generic_fn_decls.insert(f.name.clone(), f.clone());
+                self.generic_fn_owners.insert(f.name.clone(), im.canon_mod.clone());
+              }
+              self.record_generic_module_fn_export(&im.canon_mod, &f);
+            }
+          } else if f.type_params.is_empty() {
+            if let Some(id) = self.register_module_fn_sig(&im.canon_mod, &f) {
+              user_fns_to_check.push((f, id, Some(im.canon_mod.clone())));
+            }
+          } else {
+            self.record_generic_module_fn_export(&im.canon_mod, &f);
+          }
+        }
+      }
+      self.current_checking_module = prev_mod;
     }
     for (mod_path, lf, explicitly_imported) in &local_module_fns {
       if *explicitly_imported {
@@ -1416,18 +2289,79 @@ impl<'a> TypeChecker<'a> {
         self.module_consts.insert(c.name.clone(), typed_val);
       }
     }
+    for im in &inline_decls {
+      let prev_mod = self.current_checking_module.clone();
+      self.current_checking_module = Some(im.canon_mod.clone());
+      for item in &im.items {
+        if let Item::Const(c) = item {
+          let c_ty = self.resolve_type_expr(&c.ty);
+          let typed_val = self.check_expr(&c.value, Some(&c_ty));
+          self.expect_ty_match(&c_ty, &typed_val.ty, typed_val.span, &format!("constant `{}`", c.name));
+          self
+            .inline_mod_consts
+            .insert((im.canon_mod.clone(), c.name.clone()), typed_val.clone());
+          self
+            .module_all_consts
+            .entry(im.canon_mod.clone())
+            .or_default()
+            .insert(c.name.clone(), typed_val.clone());
+          if !c.name.starts_with('_') {
+            self
+              .qualified_consts
+              .insert((im.canon_mod.clone(), c.name.clone()), typed_val.clone());
+          }
+          if explicit_inline_set.contains(&(im.canon_mod.clone(), c.name.clone())) {
+            self.module_consts.insert(c.name.clone(), typed_val);
+          }
+        }
+      }
+      self.current_checking_module = prev_mod;
+    }
 
-    // Pass 1c: Register derive impls and custom `impl` blocks for stdlib, imported, and user types.
+    // Pass 1c: Register derive impls and custom `impl` blocks for stdlib, imported, inline, and user types.
     self.register_derive_impls_for_items(&std_items);
     self.register_derive_impls(program);
+    for im in &inline_decls {
+      self.register_derive_impls_in_module(&im.canon_mod, &im.items);
+    }
     self.register_custom_impls_for_items(&std_items, None);
     for (mod_path, imp) in &local_module_impls {
+      let prev_mod = self.current_checking_module.clone();
+      self.current_checking_module = Some(mod_path.clone());
       self.register_custom_impls_for_items(&[Item::Impl(imp.clone())], Some(mod_path.as_str()));
+      self.current_checking_module = prev_mod;
     }
     self.register_custom_impls_for_items(&program.items, None);
     self.validate_custom_impl_supertraits();
 
     // Pass 1d: Type-check default field expressions on `type` declarations and generate derive bodies.
+    for im in &inline_decls {
+      let prev_mod = self.current_checking_module.clone();
+      self.current_checking_module = Some(im.canon_mod.clone());
+      for item in &im.items {
+        if let Item::Type(t) = item
+          && let Some(&TypeSymbol::Struct(id)) = self.inline_mod_types.get(&(im.canon_mod.clone(), t.name.clone()))
+        {
+          self.ast_path.push(format!("type:{}.{}", im.canon_mod, t.name));
+          let field_tys: Vec<Ty> = self.structs[id.0].fields.iter().map(|(_, ty)| ty.clone()).collect();
+          for (idx, field_decl) in t.fields.iter().enumerate() {
+            if let Some(ref def_expr) = field_decl.default {
+              let exp_ty = &field_tys[idx];
+              let typed_def = self.check_expr(def_expr, Some(exp_ty));
+              self.expect_ty_match(
+                exp_ty,
+                &typed_def.ty,
+                typed_def.span,
+                &format!("default value for `{}.{}.{}`", im.canon_mod, t.name, field_decl.name),
+              );
+              self.struct_defaults[id.0][idx] = Some(typed_def);
+            }
+          }
+          self.ast_path.pop();
+        }
+      }
+      self.current_checking_module = prev_mod;
+    }
     for item in std_items.iter().chain(program.items.iter()) {
       if let Item::Type(t) = item
         && let Some(&TypeSymbol::Struct(id)) = self.type_names.get(&t.name)
@@ -1470,6 +2404,18 @@ impl<'a> TypeChecker<'a> {
       {
         self.check_generic_fn_template(f);
       }
+    }
+    for im in &inline_decls {
+      let prev_mod = self.current_checking_module.clone();
+      self.current_checking_module = Some(im.canon_mod.clone());
+      for item in &im.items {
+        if let Item::Fn(f) = item
+          && !f.type_params.is_empty()
+        {
+          self.check_generic_fn_template(f);
+        }
+      }
+      self.current_checking_module = prev_mod;
     }
     for (sf, fn_id) in &std_fns_to_check {
       if checked_ids.insert(*fn_id) {
@@ -1725,7 +2671,8 @@ impl<'a> TypeChecker<'a> {
         .entry((mod_path.to_string(), f.name.clone()))
         .or_default()
         .push(id);
-      if let Some(short) = mod_path.rsplit('.').next()
+      if !self.inline_modules.contains(mod_path)
+        && let Some(short) = mod_path.rsplit('.').next()
         && short != mod_path
       {
         self
@@ -1811,7 +2758,8 @@ impl<'a> TypeChecker<'a> {
         .or_insert_with(|| (mod_path.to_string(), Vec::new()))
         .1
         .push(f.clone());
-      if let Some(short) = mod_path.rsplit('.').next()
+      if !self.inline_modules.contains(mod_path)
+        && let Some(short) = mod_path.rsplit('.').next()
         && short != mod_path
       {
         self
@@ -1841,24 +2789,11 @@ impl<'a> TypeChecker<'a> {
     }
   }
 
-  pub(crate) fn resolve_qualified_type_name(&mut self, name: &str, span: Span) -> Option<String> {
+  pub(crate) fn resolve_qualified_type_target(&mut self, name: &str, span: Span) -> Option<(Option<String>, String)> {
     let Some((raw_mod_part, type_part)) = name.rsplit_once('.') else {
-      return Some(self.resolve_alias(name).to_string());
+      return Some((None, self.resolve_alias(name).to_string()));
     };
-    let canon_mod = self
-      .module_aliases
-      .get(raw_mod_part)
-      .or_else(|| self.loaded_module_prefixes.get(raw_mod_part))
-      .map(String::as_str)
-      .or(match raw_mod_part {
-        "vec" => Some("std.collections.vec"),
-        "array" => Some("std.collections.array"),
-        "slice" => Some("std.slice"),
-        "string" => Some("std.string"),
-        "hasher" => Some("std.hasher"),
-        _ => None,
-      });
-    let Some(canon_mod) = canon_mod else {
+    let Some(canon_mod) = self.resolve_module_prefix_in_scope(raw_mod_part) else {
       let leaf = raw_mod_part.rsplit('.').next().unwrap_or(raw_mod_part);
       self.diagnostics.push(
         self
@@ -1873,9 +2808,17 @@ impl<'a> TypeChecker<'a> {
       );
       return None;
     };
-    let canon_mod = canon_mod.to_string();
     let in_intrinsics = intrinsic_std_exports(&canon_mod).0.contains(&type_part);
-    let in_defined = self.type_defining_module.get(type_part).map(String::as_str) == Some(canon_mod.as_str());
+    let in_defined = self.type_defining_module.get(type_part).map(String::as_str) == Some(canon_mod.as_str())
+      || self
+        .inline_mod_types
+        .contains_key(&(canon_mod.clone(), type_part.to_string()))
+      || self
+        .inline_mod_generic_types
+        .contains_key(&(canon_mod.clone(), type_part.to_string()))
+      || self
+        .inline_mod_generic_enums
+        .contains_key(&(canon_mod.clone(), type_part.to_string()));
     if !in_intrinsics && !in_defined {
       self.diagnostics.push(
         self
@@ -1890,7 +2833,7 @@ impl<'a> TypeChecker<'a> {
       );
       return None;
     }
-    Some(type_part.to_string())
+    Some((Some(canon_mod), type_part.to_string()))
   }
 
   pub(crate) fn resolve_type_expr(&mut self, te: &TypeExpr) -> Ty {
@@ -1923,7 +2866,7 @@ impl<'a> TypeChecker<'a> {
         {
           return tp_ty.clone();
         }
-        let Some(canonical) = self.resolve_qualified_type_name(name, te.span) else {
+        let Some((qual_mod, canonical)) = self.resolve_qualified_type_target(name, te.span) else {
           return Ty::Error;
         };
         match canonical.as_str() {
@@ -2032,7 +2975,12 @@ impl<'a> TypeChecker<'a> {
             Ty::Array(Box::new(elem), len)
           }
           other => {
-            if let Some(decl) = self.generic_type_decls.get(other).cloned() {
+            let gen_type_decl = if let Some(ref qm) = qual_mod {
+              self.lookup_generic_type_in_module(qm, other)
+            } else {
+              self.lookup_generic_type_in_scope(other)
+            };
+            if let Some(decl) = gen_type_decl {
               if args.len() != decl.type_params.len() {
                 self.diagnostics.push(
                   self
@@ -2081,7 +3029,12 @@ impl<'a> TypeChecker<'a> {
               self.structs[id.0].fields = fields;
               return Ty::Struct(id);
             }
-            if let Some(decl) = self.generic_enum_decls.get(other).cloned() {
+            let gen_enum_decl = if let Some(ref qm) = qual_mod {
+              self.lookup_generic_enum_in_module(qm, other)
+            } else {
+              self.lookup_generic_enum_in_scope(other)
+            };
+            if let Some(decl) = gen_enum_decl {
               if args.len() != decl.type_params.len() {
                 self.diagnostics.push(
                   self
@@ -2135,7 +3088,12 @@ impl<'a> TypeChecker<'a> {
               self.enums[id.0].variants = variants;
               return Ty::Enum(id);
             }
-            match self.type_names.get(other).copied() {
+            let sym_opt = if let Some(ref qm) = qual_mod {
+              self.lookup_type_symbol_in_module(qm, other)
+            } else {
+              self.lookup_type_symbol_in_scope(other)
+            };
+            match sym_opt {
               Some(TypeSymbol::Struct(id)) => Ty::Struct(id),
               Some(TypeSymbol::Enum(id)) => Ty::Enum(id),
               None => {
@@ -2569,13 +3527,19 @@ impl<'a> TypeChecker<'a> {
             span,
           }
         } else if let Some(ref cur_mod) = self.current_checking_module
-          && let Some(c_expr) = self.module_all_consts.get(cur_mod).and_then(|m| m.get(name)).or_else(|| {
+          && let Some(c_expr) = self.scope_ancestors(cur_mod).into_iter().find_map(|anc| {
             self
-              .module_imports
-              .get(cur_mod)
-              .and_then(|scope| scope.imported_symbols.get(name))
-              .and_then(|src_mod| self.module_all_consts.get(src_mod))
+              .module_all_consts
+              .get(&anc)
               .and_then(|m| m.get(name))
+              .or_else(|| {
+                self
+                  .module_imports
+                  .get(&anc)
+                  .and_then(|scope| scope.imported_symbols.get(name))
+                  .and_then(|src_mod| self.module_all_consts.get(src_mod))
+                  .and_then(|m| m.get(name))
+              })
           })
         {
           let mut out = c_expr.clone();
@@ -3126,13 +4090,19 @@ impl<'a> TypeChecker<'a> {
           && let Some((raw_mod_part, const_name)) = dotted.rsplit_once('.')
         {
           let mod_part = self
-            .module_aliases
-            .get(raw_mod_part)
-            .map(String::as_str)
-            .unwrap_or(raw_mod_part);
+            .resolve_inline_module_prefix_in_scope(raw_mod_part)
+            .or_else(|| self.module_aliases.get(raw_mod_part).cloned())
+            .or_else(|| {
+              self
+                .loaded_module_prefixes
+                .get(raw_mod_part)
+                .filter(|t| self.inline_modules.contains(*t))
+                .cloned()
+            })
+            .unwrap_or_else(|| raw_mod_part.to_string());
           if let Some(c_expr) = self
             .qualified_consts
-            .get(&(mod_part.to_string(), const_name.to_string()))
+            .get(&(mod_part, const_name.to_string()))
           {
             let mut out = c_expr.clone();
             out.span = span;
@@ -3489,8 +4459,14 @@ impl<'a> TypeChecker<'a> {
           || self
             .current_checking_module
             .as_deref()
-            .and_then(|cm| self.module_imports.get(cm))
-            .is_some_and(|s| s.imported_modules.contains("std.math"));
+            .is_some_and(|cm| {
+              self.scope_ancestors(cm).into_iter().any(|anc| {
+                self
+                  .module_imports
+                  .get(&anc)
+                  .is_some_and(|s| s.imported_modules.contains("std.math"))
+              })
+            });
         if !math_visible {
           return false;
         }
@@ -3506,11 +4482,7 @@ impl<'a> TypeChecker<'a> {
   }
 
   fn is_known_module_prefix(&self, mod_part: &str) -> bool {
-    self.loaded_module_prefixes.contains_key(mod_part)
-      || matches!(
-        mod_part,
-        "vec" | "std.collections.vec" | "slice" | "std.slice" | "array" | "std.collections.array" | "map" | "std.map" | "set" | "std.set" | "string" | "std.string" | "hasher" | "std.hasher"
-      )
+    self.resolve_module_prefix_in_scope(mod_part).is_some()
   }
 
   fn check_forbidden_pascal_module_call(&mut self, fn_name: &str, span: Span) -> bool {
@@ -3580,27 +4552,33 @@ impl<'a> TypeChecker<'a> {
           && let Some((raw_mod_part, func_part)) = dotted.rsplit_once('.')
         {
           let mod_part = self
-            .module_aliases
-            .get(raw_mod_part)
-            .map(String::as_str)
-            .unwrap_or(raw_mod_part);
-          let has_fn = self.qualified_module_fns.contains_key(&(mod_part.to_string(), func_part.to_string()))
+            .resolve_inline_module_prefix_in_scope(raw_mod_part)
+            .or_else(|| self.module_aliases.get(raw_mod_part).cloned())
+            .or_else(|| {
+              self
+                .loaded_module_prefixes
+                .get(raw_mod_part)
+                .filter(|t| self.inline_modules.contains(*t))
+                .cloned()
+            })
+            .unwrap_or_else(|| raw_mod_part.to_string());
+          let has_fn = self.qualified_module_fns.contains_key(&(mod_part.clone(), func_part.to_string()))
             || self
               .qualified_module_generic_fns
-              .contains_key(&(mod_part.to_string(), func_part.to_string()))
+              .contains_key(&(mod_part.clone(), func_part.to_string()))
             || self
               .module_pub_generic_fns
-              .get(mod_part)
+              .get(&mod_part)
               .is_some_and(|m| m.contains_key(func_part))
-            || self.is_std_builtin_module_call(mod_part, func_part);
+            || self.is_std_builtin_module_call(&mod_part, func_part);
           if has_fn {
             Some(Ok(format!("{mod_part}.{func_part}")))
-          } else if self.is_known_module_prefix(mod_part) {
+          } else if self.is_known_module_prefix(&mod_part) {
             let owner_mod = self
               .loaded_module_prefixes
-              .get(mod_part)
+              .get(&mod_part)
               .map(String::as_str)
-              .unwrap_or(mod_part);
+              .unwrap_or(&mod_part);
             let is_private = self
               .module_all_fns
               .get(owner_mod)
@@ -3808,28 +4786,30 @@ impl<'a> TypeChecker<'a> {
     if let Some(ref cur_mod) = self.current_checking_module.clone()
       && !fn_name.contains('.')
     {
-      if let Some(gdecls) = self
-        .module_all_generic_fns
-        .get(cur_mod)
-        .and_then(|m| m.get(&fn_name))
-        .cloned()
-        && gdecls.len() == 1
-      {
-        return self.check_generic_fn_call_in_module(&gdecls[0], Some(cur_mod), type_args, args, expected, span);
-      }
-      if let Some(src_mod) = self
-        .module_imports
-        .get(cur_mod)
-        .and_then(|s| s.imported_symbols.get(&fn_name))
-        .cloned()
-        && let Some(gdecls) = self
-          .module_pub_generic_fns
-          .get(&src_mod)
+      for anc in self.scope_ancestors(cur_mod) {
+        if let Some(gdecls) = self
+          .module_all_generic_fns
+          .get(&anc)
           .and_then(|m| m.get(&fn_name))
           .cloned()
-        && gdecls.len() == 1
-      {
-        return self.check_generic_fn_call_in_module(&gdecls[0], Some(&src_mod), type_args, args, expected, span);
+          && gdecls.len() == 1
+        {
+          return self.check_generic_fn_call_in_module(&gdecls[0], Some(&anc), type_args, args, expected, span);
+        }
+        if let Some(src_mod) = self
+          .module_imports
+          .get(&anc)
+          .and_then(|s| s.imported_symbols.get(&fn_name))
+          .cloned()
+          && let Some(gdecls) = self
+            .module_pub_generic_fns
+            .get(&src_mod)
+            .and_then(|m| m.get(&fn_name))
+            .cloned()
+          && gdecls.len() == 1
+        {
+          return self.check_generic_fn_call_in_module(&gdecls[0], Some(&src_mod), type_args, args, expected, span);
+        }
       }
     }
     if let Some(gdecl) = self.generic_fn_decls.get(&fn_name).cloned() {
@@ -3867,18 +4847,23 @@ impl<'a> TypeChecker<'a> {
       Some(fids)
     } else if let Some(ref cur_mod) = self.current_checking_module {
       self
-        .module_all_fns
-        .get(cur_mod)
-        .and_then(|m| m.get(&fn_name))
-        .cloned()
-        .or_else(|| {
+        .scope_ancestors(cur_mod)
+        .into_iter()
+        .find_map(|anc| {
           self
-            .module_imports
-            .get(cur_mod)
-            .and_then(|scope| scope.imported_symbols.get(&fn_name))
-            .and_then(|src_mod| self.module_pub_fns.get(src_mod))
+            .module_all_fns
+            .get(&anc)
             .and_then(|m| m.get(&fn_name))
             .cloned()
+            .or_else(|| {
+              self
+                .module_imports
+                .get(&anc)
+                .and_then(|scope| scope.imported_symbols.get(&fn_name))
+                .and_then(|src_mod| self.module_pub_fns.get(src_mod))
+                .and_then(|m| m.get(&fn_name))
+                .cloned()
+            })
         })
         .or_else(|| self.fn_overloads.get(&fn_name).cloned())
     } else {
@@ -4344,14 +5329,9 @@ impl<'a> TypeChecker<'a> {
           Some((fn_name.clone(), fids))
         } else if let Some(p0_raw) = param_tys.first() {
           let p0 = self.resolve_ty(p0_raw);
-          let def_mod = builtin_defining_module(&p0).map(str::to_string).or_else(|| {
-            let base = match &p0 {
-              Ty::Struct(sid) => self.structs[sid.0].name.split('[').next().unwrap_or(""),
-              Ty::Enum(eid) => self.enums[eid.0].name.split('[').next().unwrap_or(""),
-              _ => return None,
-            };
-            self.type_defining_module.get(base).cloned()
-          });
+          let def_mod = builtin_defining_module(&p0)
+            .map(str::to_string)
+            .or_else(|| self.defining_module_for_ty(&p0));
           def_mod.and_then(|m| {
             self
               .module_pub_fns
@@ -9186,7 +10166,7 @@ impl<'a> TypeChecker<'a> {
     span: Span,
   ) -> TypedExpr {
     let resolved_name = self.resolve_alias(type_name).to_string();
-    if let Some(&TypeSymbol::Struct(sid)) = self.type_names.get(&resolved_name) {
+    if let Some(TypeSymbol::Struct(sid)) = self.lookup_type_symbol_in_scope(&resolved_name) {
       if !type_args.is_empty() {
         self.diagnostics.push(
           self
@@ -9205,7 +10185,7 @@ impl<'a> TypeChecker<'a> {
       return self.check_struct_ctor_args(sid, args, arg_labels, span);
     }
 
-    if let Some(decl) = self.generic_type_decls.get(&resolved_name).cloned() {
+    if let Some(decl) = self.lookup_generic_type_in_scope(&resolved_name) {
       let sid_opt = if !type_args.is_empty() {
         let te = TypeExpr {
           kind: TypeExprKind::Named {
@@ -9523,9 +10503,9 @@ impl<'a> TypeChecker<'a> {
     }
 
     let resolved_enum = self.resolve_alias(enum_name).to_string();
-    let enum_id = if let Some(&TypeSymbol::Enum(id)) = self.type_names.get(&resolved_enum) {
+    let enum_id = if let Some(TypeSymbol::Enum(id)) = self.lookup_type_symbol_in_scope(&resolved_enum) {
       Some(id)
-    } else if self.generic_enum_decls.contains_key(&resolved_enum)
+    } else if self.lookup_generic_enum_in_scope(&resolved_enum).is_some()
       && let Some(Ty::Enum(eid)) = expected
       && self.enums[eid.0].name.starts_with(&format!("{resolved_enum}["))
     {
@@ -9888,12 +10868,7 @@ impl<'a> TypeChecker<'a> {
     {
       return true;
     }
-    let base_name = match arg0_ty {
-      Ty::Struct(sid) => self.structs[sid.0].name.split('[').next().unwrap_or(""),
-      Ty::Enum(eid) => self.enums[eid.0].name.split('[').next().unwrap_or(""),
-      _ => return false,
-    };
-    let Some(def_mod) = self.type_defining_module.get(base_name).cloned() else {
+    let Some(def_mod) = self.defining_module_for_ty(arg0_ty) else {
       return false;
     };
     if let Some(fids) = self.module_pub_fns.get(&def_mod).and_then(|m| m.get(fn_name))
@@ -10016,7 +10991,7 @@ impl<'a> TypeChecker<'a> {
           return AdlOutcome::NotFound { module: None };
         }
       };
-      let Some(m) = self.type_defining_module.get(&bn).cloned() else {
+      let Some(m) = self.defining_module_for_ty(&arg0_ty) else {
         rollback(self, had_probe);
         return AdlOutcome::NotFound { module: None };
       };
@@ -11250,9 +12225,9 @@ impl<'a> TypeChecker<'a> {
         if enum_name == "Step" {
           return self.check_step_pattern(variant_name, args, expected_ty, span);
         }
-        let enum_id = if let Some(&TypeSymbol::Enum(id)) = self.type_names.get(enum_name) {
+        let enum_id = if let Some(TypeSymbol::Enum(id)) = self.lookup_type_symbol_in_scope(enum_name) {
           Some(id)
-        } else if self.generic_enum_decls.contains_key(enum_name)
+        } else if self.lookup_generic_enum_in_scope(enum_name).is_some()
           && let Ty::Enum(eid) = expected_ty
           && self.enums[eid.0].name.starts_with(&format!("{enum_name}["))
         {
@@ -12141,6 +13116,69 @@ impl StdLoadState {
   }
 }
 
+struct InlineModData {
+  canon_mod: String,
+  items: Vec<Item>,
+}
+
+fn derive_root_module_name(file: &str) -> String {
+  if let Some(std_mod) = stdlib_module_path_for_file(file) {
+    return std_mod;
+  }
+  let p = std::path::Path::new(file);
+  let no_ext = p.with_extension("");
+  let comps: Vec<String> = no_ext
+    .components()
+    .filter_map(|c| match c {
+      std::path::Component::Normal(s) => Some(s.to_string_lossy().into_owned()),
+      _ => None,
+    })
+    .collect();
+  if let Some(src_idx) = comps.iter().rposition(|c| c == "src")
+    && src_idx + 1 < comps.len()
+  {
+    return comps[src_idx + 1..].join(".");
+  }
+  p.file_stem()
+    .map(|s| s.to_string_lossy().into_owned())
+    .filter(|s| !s.is_empty())
+    .unwrap_or_else(|| "app".to_string())
+}
+
+fn use_bound_module_name(u: &UseDecl) -> Option<String> {
+  match &u.kind {
+    UseKind::Selective(items) => {
+      let has_self = items.iter().any(|it| matches!(it, UseItem::SelfModule { .. }));
+      if has_self { u.path.last().cloned() } else { None }
+    }
+    UseKind::Qualified { alias: Some(al) } => Some(al.clone()),
+    UseKind::Qualified { alias: None } => {
+      // Only treat as a module name collision if the last segment is lowercase (module segment).
+      u.path
+        .last()
+        .filter(|s| s.starts_with(|c: char| c.is_ascii_lowercase() || c == '_'))
+        .cloned()
+    }
+  }
+}
+
+/// Searches `items` for a nested inline `mod` matching `segments` (e.g. `["helper"]` or `["outer", "inner"]`),
+/// returning its `name_span` if found.
+fn find_inline_mod_in_items<'a>(items: &'a [Item], segments: &[String]) -> Option<Span> {
+  let (first, rest) = segments.split_first()?;
+  for it in items {
+    if let Item::Mod(m) = it
+      && m.name == *first
+    {
+      if rest.is_empty() {
+        return Some(m.name_span);
+      }
+      return find_inline_mod_in_items(&m.items, rest);
+    }
+  }
+  None
+}
+
 fn item_decl_name(item: &Item) -> Option<&str> {
   match item {
     Item::Type(t) => Some(&t.name),
@@ -12150,6 +13188,7 @@ fn item_decl_name(item: &Item) -> Option<&str> {
     Item::Fn(f) => Some(&f.name),
     Item::Const(c) => Some(&c.name),
     Item::BuiltinFn(b) => Some(&b.name),
+    Item::Mod(m) => Some(&m.name),
     Item::Use(_) | Item::Extern(_) | Item::Test(_) | Item::Impl(_) => None,
   }
 }

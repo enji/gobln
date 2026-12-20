@@ -230,3 +230,13 @@ fn load_user(id: u64) -> User with(Database, Failed[DbError]) { ... }
      - Euclidean remainder `pure_expr % p_i` (guarded by `p_i != 0`, with terminating `pure_expr`).
 - Iterative convergence uses `converge(init, max_steps, |s| ...)`, and long-lived loops use `event_loop(init, |s| ...)` with `with(Diverge)`.
 - `requires <bool>` and `ensures <bool>` (where `result` refers to the return value in postconditions) allow only pure `bool` expressions (`E0213_INVALID_CONTRACT` otherwise) and lower to contract checks in IR.
+
+---
+
+## 6. Inline Child Modules, Scope Inheritance, and Collision Semantics
+
+- An inline `mod name { ... }` inside canonical module `M` defines child module `M.name` (and recursively `M.outer.inner`).
+- **Lexical inheritance & shadowing:** Name resolution inside `M.name` walks from the innermost inline module outward to `M` before checking global Prelude bindings. Inner `use` declarations, module aliases, functions, types, and constants shadow outer bindings locally and never leak into `M` or sibling modules.
+- **No false intra-file cycles:** Parent and child items in the same file are flattened prior to Pass 1a, so mutual non-recursive calls between `M` and `M.name` type-check without import-cycle errors (structural recursion is still verified by totality checking).
+- **Orphan rules & symbol isolation:** Types and enums declared in `M.name` record `M.name` as their defining module (`struct_defining_module` / `enum_defining_module`), so sibling inline modules may declare distinct types with the same short name (e.g., `mod a { type Item = ...; impl Show for Item ... }` and `mod b { type Item = ...; impl Show for Item ... }`), each with distinct `TypeId`, ADL target module, and mangled backend symbols (`app__a__new__m<id>`, `__impl_app__a__Show_Item_show__m<id>`). An inline `mod inner { fn main() -> i64 { ... } }` is mangled to `app__inner__main__m<id>` and is never selected as the program entrypoint.
+- **Bidirectional collision enforcement:** Collisions between inline `mod name` and external `<stem>/<name>.gob`, duplicate inline `mod name` declarations in the same parent, or inline `mod name` colliding with an explicit `use` binding named `name` are hard errors (`E0204_DUPLICATE_DEFINITION`), enforced both when compiling `M` directly and when an external consumer imports `use M.name;`.

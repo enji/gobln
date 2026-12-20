@@ -1,6 +1,6 @@
 use crate::ast::{
   BinaryOp, Block, ConstDecl, ConvKind, EffectAliasDecl, EffectDecl, EffectRef, EnumDecl, Expr, ExprKind, ExternBlock,
-  FieldDecl, FnDecl, FnSig, GenericParam, HandleArm, ImplDecl, InterpPart, Item, Lambda, MatchArm, Param, Pattern, PatternKind, PrimType,
+  FieldDecl, FnDecl, FnSig, GenericParam, HandleArm, ImplDecl, InterpPart, Item, Lambda, MatchArm, ModDecl, Param, Pattern, PatternKind, PrimType,
   Program, Stmt, TestDecl, TraitBound, TypeDecl, TypeExpr, TypeExprKind, UnaryOp, UseDecl, UseItem, UseKind,
   VariantDecl, VariantField,
 };
@@ -220,7 +220,7 @@ impl<'a> Parser<'a> {
         let valid_target = self.at_builtin_fn()
           || matches!(
             self.current().kind,
-            TokenKind::Pub | TokenKind::Fn | TokenKind::Type | TokenKind::Enum | TokenKind::Effect | TokenKind::Let
+            TokenKind::Pub | TokenKind::Fn | TokenKind::Type | TokenKind::Enum | TokenKind::Effect | TokenKind::Let | TokenKind::Mod
           );
         if next_line > last_line + 1 {
           let diag = self
@@ -240,7 +240,7 @@ impl<'a> Parser<'a> {
               dspan,
             )
             .with_hint(
-              "Doc comments `///` are only allowed directly above `fn`, `builtin fn`, `type`, `enum`, `effect`, or `let`.",
+              "Doc comments `///` are only allowed directly above `fn`, `builtin fn`, `type`, `enum`, `effect`, `mod`, or `let`.",
             );
           self.diagnostics.push(diag);
           None
@@ -418,6 +418,19 @@ impl<'a> Parser<'a> {
       TokenKind::Fn => self.parse_fn_decl(doc, is_pub).map(Item::Fn),
       TokenKind::Type => self.parse_type_decl(doc, is_pub).map(Item::Type),
       TokenKind::Enum => self.parse_enum_decl(doc, is_pub).map(Item::Enum),
+      TokenKind::Mod if !is_pub => self.parse_mod_decl(doc).map(Item::Mod),
+      TokenKind::Mod => {
+        let sp = self.advance().span;
+        let diag = self
+          .error(
+            E0101_UNEXPECTED_TOKEN,
+            "`pub` is not allowed on `mod` declarations",
+            sp,
+          )
+          .with_hint("Write `mod name { ... }` without `pub`; items in inline modules are accessible via `name.*`.");
+        self.diagnostics.push(diag);
+        Err(())
+      }
       TokenKind::Impl if !is_pub => self.parse_impl_decl(doc).map(Item::Impl),
       TokenKind::Impl => {
         let sp = self.advance().span;
@@ -671,6 +684,107 @@ impl<'a> Parser<'a> {
     })();
     self.ast_path.pop();
     res
+  }
+
+  fn parse_mod_decl(&mut self, doc: Option<String>) -> Result<ModDecl, ()> {
+    let start = self.expect(&TokenKind::Mod)?.span;
+    let cur = self.current().clone();
+    let (name, name_span) = match &cur.kind {
+      TokenKind::LowerIdent(n) => {
+        let n = n.clone();
+        self.advance();
+        (n, cur.span)
+      }
+      TokenKind::UpperIdent(bad) => {
+        let lower = bad.to_ascii_lowercase();
+        let diag = self
+          .error(
+            E0101_UNEXPECTED_TOKEN,
+            format!("module name `{bad}` must be lowercase `snake_case`"),
+            cur.span,
+          )
+          .with_expected("lowercase `snake_case` module name")
+          .with_actual(format!("`{bad}`"))
+          .with_hint(format!("Write `mod {lower} {{ ... }}`."));
+        self.diagnostics.push(diag);
+        self.advance();
+        return Err(());
+      }
+      _ => {
+        let diag = self
+          .error(
+            E0101_UNEXPECTED_TOKEN,
+            format!("expected lowercase module name after `mod`, found {}", cur.kind.description()),
+            cur.span,
+          )
+          .with_expected("lowercase `snake_case` module name")
+          .with_actual(cur.kind.description());
+        self.diagnostics.push(diag);
+        return Err(());
+      }
+    };
+
+    if self.at(&TokenKind::Semi) {
+      let semi_span = self.advance().span;
+      let diag = self
+        .error(
+          E0109_FORBIDDEN_CONSTRUCT,
+          format!("external module declaration `mod {name};` is not supported in gobln"),
+          start.merge(semi_span),
+        )
+        .with_expected(format!("`mod {name} {{ ... }}`"))
+        .with_actual(format!("`mod {name};`"))
+        .with_hint(format!(
+          "External submodules are discovered automatically from `<stem>/{name}.gob`; inline `mod {name}` requires a `{{ ... }}` body."
+        ));
+      self.diagnostics.push(diag);
+      return Err(());
+    }
+
+    self.expect(&TokenKind::LBrace)?;
+    self.ast_path.push(format!("mod:{name}"));
+    let inner_doc = self.collect_module_doc_comments();
+    let mut items = Vec::new();
+    let mut seen_non_use = false;
+    while !self.at(&TokenKind::RBrace) && !self.at(&TokenKind::Eof) {
+      let (attached_doc, _, _) = self.collect_doc_comments();
+      if self.at(&TokenKind::RBrace) || self.at(&TokenKind::Eof) {
+        break;
+      }
+      if self.at(&TokenKind::Use) {
+        if seen_non_use {
+          let use_span = self.current().span;
+          let diag = self
+            .error(
+              E0113_MISPLACED_USE,
+              "`use` imports must appear at the top of the module before any other declaration",
+              use_span,
+            )
+            .with_hint("Move all `use ...;` statements to the top of the `mod { ... }` block.");
+          self.diagnostics.push(diag);
+        }
+        match self.parse_use_decl() {
+          Ok(u) => items.push(Item::Use(u)),
+          Err(()) => self.sync_to_next_item(),
+        }
+        continue;
+      }
+      seen_non_use = true;
+      match self.parse_item(attached_doc) {
+        Ok(item) => items.push(item),
+        Err(()) => self.sync_to_next_item(),
+      }
+    }
+    let end = self.expect(&TokenKind::RBrace)?.span;
+    self.ast_path.pop();
+    Ok(ModDecl {
+      doc,
+      inner_doc,
+      name,
+      name_span,
+      items,
+      span: start.merge(end),
+    })
   }
 
   fn parse_fn_decl(&mut self, doc: Option<String>, is_pub: bool) -> Result<FnDecl, ()> {

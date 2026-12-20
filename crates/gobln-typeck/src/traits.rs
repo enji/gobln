@@ -134,6 +134,30 @@ impl<'a> TypeChecker<'a> {
     self.register_derive_impls_for_items(&program.items);
   }
 
+  pub(crate) fn register_derive_impls_in_module(&mut self, canon_mod: &str, items: &[gobln_syntax::ast::Item]) {
+    for item in items {
+      match item {
+        gobln_syntax::ast::Item::Type(t) => {
+          if let Some(&TypeSymbol::Struct(sid)) = self.inline_mod_types.get(&(canon_mod.to_string(), t.name.clone())) {
+            let target_ty = Ty::Struct(sid);
+            for tr in &t.derives {
+              self.register_single_derive(tr, &t.name, &target_ty, false, t.span);
+            }
+          }
+        }
+        gobln_syntax::ast::Item::Enum(e) => {
+          if let Some(&TypeSymbol::Enum(eid)) = self.inline_mod_types.get(&(canon_mod.to_string(), e.name.clone())) {
+            let target_ty = Ty::Enum(eid);
+            for tr in &e.derives {
+              self.register_single_derive(tr, &e.name, &target_ty, true, e.span);
+            }
+          }
+        }
+        _ => {}
+      }
+    }
+  }
+
   pub(crate) fn register_derive_impls_for_items(&mut self, items: &[gobln_syntax::ast::Item]) {
     for item in items {
       match item {

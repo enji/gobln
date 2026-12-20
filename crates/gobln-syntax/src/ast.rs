@@ -14,6 +14,7 @@ pub enum Item {
   BuiltinFn(FnSig),
   Type(TypeDecl),
   Enum(EnumDecl),
+  Mod(ModDecl),
   Impl(ImplDecl),
   Effect(EffectDecl),
   EffectAlias(EffectAliasDecl),
@@ -85,6 +86,16 @@ pub struct ConstDecl {
 pub struct TestDecl {
   pub name: String,
   pub body: Block,
+  pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ModDecl {
+  pub doc: Option<String>,
+  pub inner_doc: Option<String>,
+  pub name: String,
+  pub name_span: Span,
+  pub items: Vec<Item>,
   pub span: Span,
 }
 

@@ -495,6 +495,7 @@ impl<'a> Lexer<'a> {
       "let" => TokenKind::Let,
       "type" => TokenKind::Type,
       "enum" => TokenKind::Enum,
+      "mod" => TokenKind::Mod,
       "effect" => TokenKind::Effect,
       "impl" => TokenKind::Impl,
       "for" => TokenKind::For,
