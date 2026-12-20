@@ -93,7 +93,7 @@ fn e2e_math_integer_and_modular_wasi_and_native() {
   let src = r#"
 use std.testing.{assert, assert_eq};
 use std.math.{
-  abs_i64, gcd, lcm, extended_gcd, mod_inv, mod_pow, pow_u64, isqrt, icbrt, binomial, factorial
+  abs_i64, gcd, lcm, extended_gcd, mod_inv, mod_pow, pow_u64, isqrt, icbrt, binomial
 };
 
 fn main() with(Console) {
@@ -209,12 +209,6 @@ fn main() with(Console) {
   assert_eq(binomial(10u64, 3u64), 120u64);
   assert_eq(binomial(66u64, 33u64), 7219428434016265740u64);
   assert_eq(binomial(67u64, 33u64), 14226520737620288370u64);
-
-  // factorial
-  assert_eq(factorial(0u64), 1u64);
-  assert_eq(factorial(1u64), 1u64);
-  assert_eq(factorial(5u64), 120u64);
-  assert_eq(factorial(20u64), 2432902008176640000u64);
 
   Console.println("int_math_ok");
 }
@@ -421,10 +415,6 @@ fn e2e_math_traps_wasi_and_native() {
     (
       "binomial_overflow",
       "use std.math.binomial; fn main() { let _ = binomial(68u64, 34u64); }",
-    ),
-    (
-      "factorial_overflow",
-      "use std.math.factorial; fn main() { let _ = factorial(21u64); }",
     ),
     (
       "next_pow2_u32_overflow",

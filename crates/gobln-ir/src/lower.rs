@@ -88,7 +88,7 @@ struct ModuleLowerer {
   /// Synthesized functions (lifted effect handler arms, default host effect wrappers, `__gob_entry_main`).
   extra_functions: Vec<IrFunction>,
   next_extra_func_id: u32,
-  /// Cached default host handler op FuncIds keyed by effect name (`Console`, `Fs`, `Clock`, `Shell`, `System`, `Async`).
+  /// Cached default host handler op FuncIds keyed by effect name (`Console`, `Fs`, `Clock`, `Shell`, `Async`).
   default_host_op_funcs: HashMap<String, Vec<FuncId>>,
   cmd_output_sid: Option<StructId>,
   io_error_sid: Option<StructId>,
@@ -544,7 +544,7 @@ impl ModuleLowerer {
   }
 
   /// Lazily synthesizes default WASI / host effect handler functions `(env_ptr: i32, args...) -> ret`
-  /// for standard host effects (`Console`, `Fs`, `Clock`, `Shell`, `System`, `Async`).
+  /// for standard host effects (`Console`, `Fs`, `Clock`, `Shell`, `Async`).
   fn ensure_default_host_op_funcs(&mut self, eff_name: &str) -> Option<Vec<FuncId>> {
     if let Some(cached) = self.default_host_op_funcs.get(eff_name) {
       return Some(cached.clone());
@@ -714,14 +714,6 @@ impl ModuleLowerer {
           Some(co_sid),
         )]
       }
-      "System" => vec![self.make_host_op_fn(
-        "__gob_host_System_exit",
-        &[IrType::I32],
-        IrType::Unit,
-        HostOp::SystemExit,
-        None,
-        None,
-      )],
       "Async" => vec![self.make_host_op_fn(
         "__gob_host_Async_yield_now",
         &[],
@@ -1178,7 +1170,7 @@ impl ModuleLowerer {
 
       // Block 1: Ok return -> normal exit code 0.
       let ok_bb = BlockId(1);
-      // Blocks 2..(2 + err_tys.len()): per-error stderr formatting + System.exit(1).
+      // Blocks 2..(2 + err_tys.len()): per-error stderr formatting + Sys.exit(1).
       // Final block: fallback default error handler.
       let mut cases = vec![(0i64, ok_bb)];
       let mut err_blocks = Vec::new();

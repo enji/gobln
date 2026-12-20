@@ -24,8 +24,8 @@ pub(crate) enum FailedCaptureScope {
   Specific(Ty),
 }
 
-/// Standard non-parameterized built-in effects that can be used directly or via `std.io` / `std.shell` / `std.system` / `std.async`.
-pub const STANDARD_HOST_EFFECTS: &[&str] = &["Console", "Fs", "Clock", "Shell", "System", "Sys", "Async"];
+/// Standard non-parameterized built-in effects that can be used directly or via `std.io` / `std.shell` / `std.sys` / `std.async`.
+pub const STANDARD_HOST_EFFECTS: &[&str] = &["Console", "Fs", "Clock", "Shell", "Sys", "Async"];
 
 impl<'a> TypeChecker<'a> {
   pub(crate) fn is_c_repr_ty(&self, ty: &Ty) -> bool {

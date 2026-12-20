@@ -48,5 +48,4 @@ use std.iter.{
 };
 use std.shell.Shell;
 use std.string.{ParseError, to_string};
-use std.system.System;
 use std.testing.{assert, assert_eq};

@@ -12,7 +12,6 @@
 - `std.iter`: `Ordering`, `all`, `any`, `chain`, `chunks`, `collect`, `converge`, `count`, `drop`, `drop_while`, `each`, `eachb`, `event_loop`, `filter`, `filter_map`, `find`, `find_map`, `flat_map`, `flatten`, `fold`, `foldb`, `is_empty`, `len`, `map`, `max`, `min`, `nth`, `position`, `product`, `rev`, `saturating_sub`, `scan`, `scanb`, `skip_while`, `step_by`, `sum`, `take`, `take_while`, `windows`, `zip`, `zip_with_index`
 - `std.shell`: `Shell`
 - `std.string`: `ParseError`, `to_string`
-- `std.system`: `System`
 - `std.testing`: `assert`, `assert_eq`
 
 ## Built-in Traits
@@ -388,7 +387,6 @@ or import the module via `use std.math;` and call `math.gcd(...)`, `math.PI`, et
 - `fn isqrt(n: u64) -> u64` — Returns the exact integer floor square root $\lfloor \sqrt{n} \rfloor$.
 - `fn icbrt(n: u64) -> u64` — Returns the exact integer floor cube root $\lfloor \sqrt[3]{n} \rfloor$.
 - `fn binomial(n: u64, k: u64) -> u64` — Computes the binomial coefficient $\binom{n}{k}$.
-- `fn factorial(n: u64) -> u64` — Computes the factorial $n!$ for `u64`.
 - `fn popcount(x: u32) -> u32` — Returns the number of `1` bits in `x` (`u32`).
 - `fn popcount(x: u64) -> u32` — Returns the number of `1` bits in `x` (`u64`).
 - `fn popcount(x: usize) -> u32` — Returns the number of `1` bits in `x` (`usize`).
@@ -496,13 +494,6 @@ or selectively import functions via `use std.sys.{Sys, args, env, exit, cwd, os,
 - `fn cwd() -> String with(Sys, Failed[Error])` — Returns the current working directory, raising `Failed[Error]` on failure.
 - `fn os() -> String` — Returns the target OS name (`"linux"`, `"macos"`, `"windows"`, `"wasi"`).
 - `fn arch() -> String` — Returns the target CPU architecture name (`"x86_64"`, `"aarch64"`, `"wasm32"`).
-
-## `std.system`
-
-Process lifecycle and exit code control effect.
-
-- `effect System` *(prelude)* — Process control effect.
-  - `System.exit(code: i32)` — Terminates the process immediately with the given exit code.
 
 ## `std.testing`
 

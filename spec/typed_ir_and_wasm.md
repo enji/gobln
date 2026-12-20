@@ -150,7 +150,7 @@ target = "wasi" # "wasi" | "web" | "native"
 ### 6.2 Native Runtime (`gobln-runtime` `staticlib`)
 - Links `libgobln_runtime.a` (zero-dependency pure Rust `staticlib`) providing:
   - **System-allocator FBIP RC memory management:** 16-byte header `[rc: i64 (+0), meta_or_tag: i64 (+8)]` (`rc = -1` for static literals and stack-promoted objects), `rc == 1` in-place updates, deterministic `rc == 0` teardown (invoking registered C destructors for `RcKind::ManagedPtr`), and allocation telemetry (`gob_get_alloc_count` / `gob_get_live_allocs`).
-  - **Native direct I/O and process control:** Host implementations for `Console`, `Fs`, `Clock`, `Shell` (`Shell.run(program, args) -> CmdOutput`), and `System` (`System.exit(code)`). Normal `main` exit returns `0`; uncaught `Failed[E]` writes to `stderr` and exits with `1`; `System.exit(code)` exits immediately with `code` identically across WASI and Native.
+  - **Native direct I/O and process control:** Host implementations for `Console`, `Fs`, `Clock`, `Shell` (`Shell.run(program, args) -> CmdOutput`), and `Sys` (`Sys.exit(code)`). Normal `main` exit returns `0`; uncaught `Failed[E]` writes to `stderr` and exits with `1`; `Sys.exit(code)` exits immediately with `code` identically across WASI and Native.
   - **Multi-threaded structured concurrency:** Thread-backed execution for `Async.all`, `Async.race`, `Async.timeout`, and `Async.offload`.
 
 ### 6.3 C ABI FFI (`std.ffi`) and `gob.toml` `[ffi]`
@@ -169,7 +169,7 @@ target = "wasi" # "wasi" | "web" | "native"
   - `sqrt`, `floor`, `ceil`, and `abs` lower to hardware `f64.{sqrt,floor,ceil,abs}` on Wasm and `@llvm.{sqrt,floor,ceil,fabs}.f64` on LLVM.
   - `round` implements IEEE 754 **half-away-from-zero** (`round(2.5) == 3.0`, `round(-2.5) == -3.0`) via `@llvm.round.f64` on native and `RT_F64_ROUND` on Wasm (explicitly NOT Wasm `f64.nearest`, which rounds half-to-even).
   - `cbrt`, `hypot`, `exp`, `ln`, `log2`, `log10`, `sin`, `cos`, `tan`, and `atan2` lower to pure-Wasm IEEE 754 runtime helpers (`crates/gobln-wasm/src/math_rt.rs`) on Wasm and `gob_math_*` (`libm`) runtime wrappers on native, ensuring deterministic cross-target parity.
-- **Deterministic overflow & domain traps:** Checked arithmetic and `requires` contracts trap identically on WASI and native for `abs_i64(i64::MIN)`, `factorial(n)` (`n >= 21`), `next_power_of_two` above half-max (`> 2^31` for `u32`, `> 2^63` for `u64`/`usize`), `lcm` / `pow_u64` / `binomial` `u64` overflow, and `mod_inv` / `mod_pow` with modulus `0`.
+- **Deterministic overflow & domain traps:** Checked arithmetic and `requires` contracts trap identically on WASI and native for `abs_i64(i64::MIN)`, `next_power_of_two` above half-max (`> 2^31` for `u32`, `> 2^63` for `u64`/`usize`), `lcm` / `pow_u64` / `binomial` `u64` overflow, and `mod_inv` / `mod_pow` with modulus `0`.
 
 ### 6.6 Bottom Type (`!`), `Failed[E]` Unwind Safety, and `std.sys` Lowering
 - **Bottom type (`!`) -> `Terminator::Unreachable`:** Calls or expressions of type `!` (and 0-arm `match` on `!` / empty enums) terminate the current Typed IR basic block with `Terminator::Unreachable` without emitting dead post-call copies or join edges. `gobln-wasm` lowers `Terminator::Unreachable` to Wasm `unreachable`, and `gobln-llvm` lowers it to LLVM `unreachable`.

@@ -57,7 +57,7 @@ fn e2e_phase5_native_build_run_cache_test_and_dce() {
 
   let src = r#"
 use std.io.Console;
-use std.system.System;
+use std.sys.Sys;
 use std.vec.{collect, fold};
 use std.testing.assert;
 
@@ -83,13 +83,13 @@ fn compute(n: i64) -> i64 {
   fold(doubled, 0, |acc, x| acc + x)
 }
 
-fn main() with(Console, System) {
+fn main() with(Console, Sys) {
   let p: Pair = (10, 32);
   let res = compute(5);
   Console.println("pair={p}, res={res}");
   match narrow[i32](res) {
-    Option.Some(code) -> System.exit(code),
-    Option.None -> System.exit(1),
+    Option.Some(code) -> Sys.exit(code),
+    Option.None -> Sys.exit(1),
   }
 }
 
@@ -331,7 +331,7 @@ fn e2e_phase5_native_io_and_multithreaded_async() {
     r#"
 use std.io.{{Console, Fs, Clock}};
 use std.shell.{{Shell, CmdOutput}};
-use std.system.System;
+use std.sys.Sys;
 use std.async.Async;
 use std.error.{{Error, catch}};
 
@@ -374,7 +374,7 @@ fn may_fail(flag: bool) -> i64 with(Failed[String]) {{
   }}
 }}
 
-fn main() with(Console, Fs, Clock, Shell, System, Async) {{
+fn main() with(Console, Fs, Clock, Shell, Sys, Async) {{
   // 1. Fs write_string/exists/read_to_string
   let path = "{tmp_file_str}";
   let wr = Fs.write_string(path, "gobln-native-io");
@@ -436,7 +436,7 @@ fn main() with(Console, Fs, Clock, Shell, System, Async) {{
   Console.println("all_ms={{all_ms}} race_ms={{race_ms}} winner={{winner}} off={{off}}");
   if wr_ok && exists && fs_ok && sh1.code == 0 && sh1.stdout == "ok" && sh2.code == 0 && sh2.stdout == "hello" && (a + b) == 42 && all_ms < 115 && winner == 7 && race_ms < 200 && fast_ok && slow_ok && off == 1234 && q == 5 && err_ok {{
   }} else {{
-    System.exit(1)
+    Sys.exit(1)
   }}
 }}
 "#
@@ -622,7 +622,7 @@ links = ["gobext"]
   // 4. Write Gobln program exercising all C ABI FFI features.
   let gob_src = r#"
 use std.ffi.Ffi;
-use std.system.System;
+use std.sys.Sys;
 use std.vec.Vec;
 
 type CPoint = (x: i64, y: i64) derive(CRepr);
@@ -657,7 +657,7 @@ fn use_managed_handle() -> i64 with(Ffi) {
   }
 }
 
-fn main() with(Ffi, System) {
+fn main() with(Ffi, Sys) {
   // 1. Static archive linked via `[ffi] links` & `search_paths`
   let t = ext_triple(14); // 42
 
@@ -686,15 +686,15 @@ fn main() with(Ffi, System) {
   let hval = use_managed_handle();
   let after_free = c_freed_count();
 
-  if t != 42 { System.exit(10) }
-  else if p3.x != 15 || p3.y != 27 { System.exit(11) }
-  else if m_val != 42 { System.exit(12) }
-  else if slen != 11 { System.exit(13) }
-  else if vsum != 100 { System.exit(14) }
-  else if filled.x != 11 || filled.y != 22 { System.exit(15) }
-  else if before_free != 0 { System.exit(16) }
-  else if hval != 77 { System.exit(17) }
-  else if after_free != 1 { System.exit(18) }
+  if t != 42 { Sys.exit(10) }
+  else if p3.x != 15 || p3.y != 27 { Sys.exit(11) }
+  else if m_val != 42 { Sys.exit(12) }
+  else if slen != 11 { Sys.exit(13) }
+  else if vsum != 100 { Sys.exit(14) }
+  else if filled.x != 11 || filled.y != 22 { Sys.exit(15) }
+  else if before_free != 0 { Sys.exit(16) }
+  else if hval != 77 { Sys.exit(17) }
+  else if after_free != 1 { Sys.exit(18) }
   else { }
 }
 "#;
@@ -721,7 +721,7 @@ fn main() with(Ffi, System) {
 fn e2e_phase5_llvm_sroa_unboxing_and_fused_pipeline() {
   let src = r#"
 use std.array.Array;
-use std.system.System;
+use std.sys.Sys;
 use std.vec.{collect, fold};
 
 type Vec2 = (x: i64, y: i64);
@@ -736,7 +736,7 @@ fn non_escaping_sroa(a: i64, b: i64) -> i64 {
   }
 }
 
-fn main() with(System) {
+fn main() with(Sys) {
   let s = non_escaping_sroa(3, 4); // (4 + 6 + 6 + 12) = 28
   let xs: Vec[i64] = [1, 2, 3, 4, 5, 6];
   let fused = fold(
@@ -749,8 +749,8 @@ fn main() with(System) {
   );
   // evens: 2,4,6 -> +1 => 3,5,7 -> sum = 15; 28 + 15 = 43
   match narrow[i32](s + fused) {
-    Option.Some(code) -> System.exit(code),
-    Option.None -> System.exit(1),
+    Option.Some(code) -> Sys.exit(code),
+    Option.None -> Sys.exit(1),
   }
 }
 "#;

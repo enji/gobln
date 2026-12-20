@@ -66,7 +66,7 @@ fn e2e_shebang_use_bidirectional_tuples_convert_and_match() {
   let src = r#"#!/usr/bin/env -S gob run
     use std.collections.Map;
     use std.vec.{collect, fold};
-    use std.system.System;
+    use std.sys.Sys;
     use net.http.Client as HttpClient;
 
     type Point = (x: i64, y: i64) derive(Eq, Ord, Show);
@@ -94,7 +94,7 @@ fn e2e_shebang_use_bidirectional_tuples_convert_and_match() {
       }
     }
 
-    fn main() with(System) {
+    fn main() with(Sys) {
       let base: Point = (3, 4);
       let vel: Velocity = retag[Velocity](base);
       let moved = shift((10, 5), vel);
@@ -105,8 +105,8 @@ fn e2e_shebang_use_bidirectional_tuples_convert_and_match() {
       let c = eval(Command.Quit);
       let total = a + b + c + 4;
       match narrow[i32](total) {
-        Option.Some(code) -> System.exit(code),
-        Option.None -> System.exit(1),
+        Option.Some(code) -> Sys.exit(code),
+        Option.None -> Sys.exit(1),
       }
     }
   "#;
@@ -118,7 +118,7 @@ fn e2e_shebang_use_bidirectional_tuples_convert_and_match() {
 #[test]
 fn e2e_defaults_option_auto_lift_arrays_and_pipeline() {
   let src = r#"
-    use std.system.System;
+    use std.sys.Sys;
 
     type OptSpec = (short: Option[char] = None, weight: i64 = 10);
 
@@ -137,7 +137,7 @@ fn e2e_defaults_option_auto_lift_arrays_and_pipeline() {
       }
     }
 
-    fn main() with(System) {
+    fn main() with(Sys) {
       let s1: OptSpec = ();
       let s2: OptSpec = ('v',);
       let lifted: Option[i64] = 5;
@@ -150,8 +150,8 @@ fn e2e_defaults_option_auto_lift_arrays_and_pipeline() {
       };
       let total = get_or_default(lifted, 0) |> add(arr[2]) |> double |> add(vec[1]) |> add(s1.weight) |> add(flag_bonus);
       match narrow[i32](total) {
-        Option.Some(code) -> System.exit(code),
-        Option.None -> System.exit(1),
+        Option.Some(code) -> Sys.exit(code),
+        Option.None -> Sys.exit(1),
       }
     }
   "#;
@@ -162,7 +162,7 @@ fn e2e_defaults_option_auto_lift_arrays_and_pipeline() {
 #[test]
 fn e2e_widen_and_narrow_primitives() {
   let src = r#"
-    use std.system.System;
+    use std.sys.Sys;
 
     fn narrow_i32_or(x: i64, fallback: i32) -> i32 {
       match narrow[i32](x) {
@@ -178,7 +178,7 @@ fn e2e_widen_and_narrow_primitives() {
       }
     }
 
-    fn main() with(System) {
+    fn main() with(Sys) {
       let w1: i64 = widen[i64](15i32);
       let w2: f64 = widen[f64](2.5f32) + widen[f64](10i32);
       let ok_i32: i32 = narrow_i32_or(20, 99i32);
@@ -186,7 +186,7 @@ fn e2e_widen_and_narrow_primitives() {
       let ok_f64: i64 = narrow_f64_or(w2, 0);
       let oob_f64: i64 = narrow_f64_or(1.0e30, 0);
       let res = w1 + widen[i64](ok_i32) + widen[i64](oob_i32) + ok_f64 + oob_f64 - 12;
-      System.exit(narrow_i32_or(res, 1i32))
+      Sys.exit(narrow_i32_or(res, 1i32))
     }
   "#;
   // w1=15, w2=12.5 -> ok_f64=12, ok_i32=20, oob_i32=7, oob_f64=0 -> 15+20+7+12+0-12 = 42
@@ -196,7 +196,7 @@ fn e2e_widen_and_narrow_primitives() {
 #[test]
 fn e2e_zero_payload_enum_and_ranges() {
   let src = r#"
-    use std.system.System;
+    use std.sys.Sys;
 
     enum Direction derive(Eq, Show, Discriminant) {
       North,
@@ -214,7 +214,7 @@ fn e2e_zero_payload_enum_and_ranges() {
       }
     }
 
-    fn main() with(System) {
+    fn main() with(Sys) {
       let r1 = 0..10;
       let r2 = 1..=5;
       let total = step_value(Direction.North)
@@ -222,8 +222,8 @@ fn e2e_zero_payload_enum_and_ranges() {
         + step_value(Direction.East)
         + step_value(Direction.West);
       match narrow[i32](total) {
-        Option.Some(code) -> System.exit(code),
-        Option.None -> System.exit(1),
+        Option.Some(code) -> Sys.exit(code),
+        Option.None -> Sys.exit(1),
       }
     }
   "#;
@@ -233,7 +233,7 @@ fn e2e_zero_payload_enum_and_ranges() {
 #[test]
 fn e2e_recursive_enum_and_f32_f64() {
   let src = r#"
-    use std.system.System;
+    use std.sys.Sys;
 
     enum List {
       Cons(head: i64, tail: List),
@@ -247,15 +247,15 @@ fn e2e_recursive_enum_and_f32_f64() {
       }
     }
 
-    fn main() with(System) {
+    fn main() with(Sys) {
       let xs = List.Cons(10, List.Cons(20, List.Cons(12, List.Nil)));
       let s = sum_list(xs);
       let f: f32 = 1.5 + 2.5;
       let d: f64 = widen[f64](f);
       let res = if d == 4.0 && !(s < 0) { s } else { 0 };
       match narrow[i32](res) {
-        Option.Some(code) -> System.exit(code),
-        Option.None -> System.exit(1),
+        Option.Some(code) -> Sys.exit(code),
+        Option.None -> Sys.exit(1),
       }
     }
   "#;

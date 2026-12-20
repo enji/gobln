@@ -54,7 +54,7 @@ These files are the source of truth for user-project AI documentation and are sy
 - [`doc/ai/coding-standard.md`](doc/ai/coding-standard.md) -> `templates/project/doc/ai/gobln-coding-standard.md` — Formatting and style conventions for `.gob` code.
 
 ### Agent Execution Procedures (`.agents/`)
-- [`.agents/stdlib-implementation.md`](.agents/stdlib-implementation.md) — Standard library implementation plan, `System.args()`, and combinator specs.
+- [`.agents/stdlib-implementation.md`](.agents/stdlib-implementation.md) — Standard library implementation plan, `Sys.args()`, and combinator specs.
 - [`.agents/workflow.md`](.agents/workflow.md) — Agent execution workflow and implementation roadmap.
 
 ---

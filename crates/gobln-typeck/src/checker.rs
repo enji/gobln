@@ -506,10 +506,9 @@ impl<'a> TypeChecker<'a> {
     }
 
     // 3. Auto-load built-in host effect modules referenced in `with(...)` / `effect ... = ...` clauses
-    //    (e.g. `with(Sys)`, `with(Html)`, `with(Shell)`, `with(System)`, `with(Async)`).
+    //    (e.g. `with(Sys)`, `with(Html)`, `with(Shell)`, `with(Async)`).
     for (effect_name, mod_path) in [
       ("Shell", "std.shell"),
-      ("System", "std.system"),
       ("Sys", "std.sys"),
       ("Async", "std.async"),
       ("Html", "std.html"),
@@ -776,8 +775,8 @@ impl<'a> TypeChecker<'a> {
             }
           }
         }
-        "std.async" | "std.shell" | "std.system" | "std.testing" => {
-          // Host effect modules (`Async`, `Shell`, `System`) are auto-loaded on demand in step 3
+        "std.async" | "std.shell" | "std.testing" => {
+          // Host effect modules (`Async`, `Shell`) are auto-loaded on demand in step 3
           // when referenced in `with(...)`; `std.testing.{assert, assert_eq}` are built-in forms.
         }
         _ => {
@@ -1642,7 +1641,7 @@ impl<'a> TypeChecker<'a> {
             .with_expected("`fn main()` or `fn main() with(...)` (Unit return)")
             .with_actual(format!("`-> {}`", self.ty_str(&ret)))
             .with_hint(
-              "Remove the return type from `main`. Normal exit returns 0; use `with(Failed[E])` for exit code 1 or `System.exit(code)` for a custom exit code.",
+              "Remove the return type from `main`. Normal exit returns 0; use `with(Failed[E])` for exit code 1 or `Sys.exit(code)` for a custom exit code.",
             ),
         );
       }

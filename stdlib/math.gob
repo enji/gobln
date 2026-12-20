@@ -377,28 +377,6 @@ fn binomial(n: u64, k: u64) -> u64 {
   }
 }
 
-/// Computes the factorial $n!$ for `u64`.
-///
-/// # Complexity
-/// `O(n)`.
-///
-/// # Traps
-/// Traps at runtime on `u64` overflow (`n >= 21u64`).
-///
-/// # Examples
-/// ```gobln
-/// use std.math.factorial;
-/// assert_eq(factorial(5u64), 120u64);
-/// assert_eq(factorial(0u64), 1u64);
-/// ```
-fn factorial(n: u64) -> u64 {
-  if n <= 1u64 {
-    1u64
-  } else {
-    (2u64..=n) |> fold(1u64, |acc, i| acc * i)
-  }
-}
-
 /// Returns the number of `1` bits in `x` (`u32`).
 ///
 /// # Complexity

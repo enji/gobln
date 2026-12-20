@@ -173,13 +173,13 @@ fn load_user(id: u64) -> User with(Database, Failed[DbError]) { ... }
 ```
 - Pure functions omit `with(...)` completely; an empty `with()` is a syntax error (`E0110_EMPTY_EFFECT_CLAUSE`).
 - Every effect required by a callee must be satisfied by the caller's `with(...)` clause or an enclosing `handle` (`E0210_UNHANDLED_EFFECT`).
-- Standard effects include `Console`, `Fs`, `Io` (`effect Io = Console + Fs;`, with Prelude / `std.io` `print`, `println`, `eprint`, `eprintln` delegating to `Console` with effect `with(Console)` so they work in both `with(Console)` and `with(Io)` contexts and are intercepted by `Console` handlers), `Shell`, `System`, `Sys`, `Net`, `Clock`, `Rand`, `Database`, `Html`, `Failed[E]`, `State[S]`, `Async`, `Diverge`, and `Ffi`.
+- Standard effects include `Console`, `Fs`, `Io` (`effect Io = Console + Fs;`, with Prelude / `std.io` `print`, `println`, `eprint`, `eprintln` delegating to `Console` with effect `with(Console)` so they work in both `with(Console)` and `with(Io)` contexts and are intercepted by `Console` handlers), `Shell`, `Sys`, `Net`, `Clock`, `Rand`, `Database`, `Html`, `Failed[E]`, `State[S]`, `Async`, `Diverge`, and `Ffi`.
 - **Effect composition (effect aliases):**
   - Top-level aliases (optionally `pub`) such as `pub effect Io = Console + Fs;` or `effect AppIo = Fs + Clock;` compose multiple effects with `+`.
   - The typechecker recursively flattens aliases into primitive effect sets, rejecting cycles and undefined effects, and checks subset inclusion (`E_callee` subset of `E_caller`). Aliases are erased before IR lowering so `with(Io)` and `with(Console, Fs)` interoperate seamlessly.
 - **Entry point (`main`) and exit codes:**
   - `main` takes no parameters and returns unit (`fn main()` or `fn main() with(...)`); returning a non-unit type from `main` is `E0202_TYPE_MISMATCH`.
-  - Normal completion exits with code `0`; unhandled `Failed[E]` prints the error to `stderr` and exits with code `1`; `System.exit(code: i32)` exits immediately with `code` identically across `--target wasi` and `--target native`.
+  - Normal completion exits with code `0`; unhandled `Failed[E]` prints the error to `stderr` and exits with code `1`; `Sys.exit(code: i32) -> ! with(Sys)` exits immediately with `code` identically across `--target wasi` and `--target native`.
 - **`handle` continuations:** `handle expr { Effect.op(args) -> resume(val), ... }` restricts `resume` to single-shot / tail-resumptive use (or 0-shot abort for `Failed[E]`). Multi-shot `resume`, non-tail `resume`, or escaping `resume` triggers `E0211_INVALID_CONTINUATION`.
 - **`Failed[E]`, postfix `?`, two-tier error convention, and `std.error`:**
   - **Two-tier error convention:** Pure parsers and domain validators return `Result[T, ParseError]` (promotable into `with(Failed[Error])` via `Result.map_err` + `Result.or_fail` / `?`), while OS/I/O operations raise `with(Failed[Error])` directly via `Failed.fail(err)` / `Failed.raise(err)` and are caught via `Failed.catch(|| { ... })` / `catch(|| { ... })`.
@@ -191,10 +191,9 @@ fn load_user(id: u64) -> User with(Database, Failed[DbError]) { ... }
 - **FFI effect isolation (`extern "C"` / `derive(CRepr)`):**
   - Functions in `extern "C" { fn ...; }` implicitly require `with(Ffi)` and allow only C-compatible primitives or `derive(CRepr)` record types in signatures (`E0214_INVALID_FFI`).
 - **Standard Prelude:** Symbols exported in `stdlib/prelude.gob` (plus built-in generic types `Option`, `Result`, `Step`, `Vec` from `std.vec`, `Slice` from `std.slice`, `String` and `ParseError` from `std.string`, `Map`, `Set`, `RangeFrom`) are available without `use` in all `.gob` files, including closed built-in traits (`Eq`, `Ord`, `Hash`, `Show`, `Numeric`, `Parse`, `ParseRadix`), type-directed prelude operations (`get_or`, `get_or_else`, `and_then`, `to_string`, `len`, `is_empty`, traversals), `Vec.*` / `Slice.*` / `String.*` operations (`Vec.update` and `Vec.sort_by_key` propagate any algebraic effects declared on their callbacks; `Vec.repeat`, `Vec.permutations`, and `Vec.combinations` accept unconstrained `[T]` via Perceus RC with no `Clone` bound), and `Console` / `Fs` / `IoError` / `DirEntry` / `Io` (`effect Io = Console + Fs;`).
-- **Direct-style async I/O, `std.shell`, `std.system`, and `std.async`:**
-  - There is no `.await` syntax; `Console`, `Fs`, `Clock`, `Shell`, and `System` are called in direct style.
+- **Direct-style async I/O, `std.shell`, `std.sys`, and `std.async`:**
+  - There is no `.await` syntax; `Console`, `Fs`, `Clock`, `Shell`, and `Sys` are called in direct style.
   - `std.shell` provides `type CmdOutput = (code: i32, stdout: String, stderr: String) derive(Eq, Show);` and a single operation `Shell.run(program: String, args: Vec[String]) -> CmdOutput`.
-  - `std.system` provides `System.exit(code: i32)`.
   - `std.sys` provides the built-in `Sys` effect and host operations `Sys.args() -> Vec[String] with(Sys)`, `Sys.env(key: String) -> Option[String] with(Sys)`, `Sys.exit(code: i32) -> ! with(Sys)`, `Sys.cwd() -> String with(Sys, Failed[Error])`, plus pure compile-time target queries `Sys.os() -> String` and `Sys.arch() -> String` (no `with(Sys)` required).
   - `std.async` provides structured concurrency primitives (`Async.all`, `Async.race`, `Async.timeout`, `Async.offload`).
 

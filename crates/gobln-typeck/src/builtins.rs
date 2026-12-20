@@ -233,7 +233,6 @@ pub const PRELUDE_SYMBOLS: &[PreludeSymbol] = &[
   prelude("std.iter", "Ordering", PreludeKind::Type),
   prelude("std.string", "ParseError", PreludeKind::Type),
   prelude("std.shell", "Shell", PreludeKind::Effect),
-  prelude("std.system", "System", PreludeKind::Effect),
   prelude("std.async", "Async", PreludeKind::Effect),
 ];
 

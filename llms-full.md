@@ -376,7 +376,6 @@ fn main() with(Console) {
 - `fn isqrt(n: u64) -> u64`
 - `fn icbrt(n: u64) -> u64`
 - `fn binomial(n: u64, k: u64) -> u64`
-- `fn factorial(n: u64) -> u64`
 - `fn popcount(x: u32) -> u32`
 - `fn popcount(x: u64) -> u32`
 - `fn popcount(x: usize) -> u32`
@@ -459,10 +458,6 @@ fn main() with(Console) {
 - `fn cwd() -> String with(Sys, Failed[Error])`
 - `fn os() -> String`
 - `fn arch() -> String`
-
-### `std.system`
-- `effect System`
-  - `System.exit(code: i32)`
 
 ### `std.testing`
 - `fn assert(cond: bool)`
