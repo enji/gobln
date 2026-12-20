@@ -1132,7 +1132,7 @@ impl<'a> Parser<'a> {
         )
         .with_expected(format!("`impl <BuiltinTrait> for {first_name} {{ ... }}`"))
         .with_hint(
-          "Define methods as top-level functions (callable with dot-call sugar `x.foo()` or `|>`), or use `impl <BuiltinTrait> for <Type>` for the 7 closed built-in traits.",
+          "Define methods as top-level functions (callable with dot-call sugar `x.foo()`), or use `impl <BuiltinTrait> for <Type>` for the 7 closed built-in traits.",
         );
       self.diagnostics.push(diag);
       while !self.at(&TokenKind::RBrace) && !self.at(&TokenKind::Eof) {
@@ -1823,23 +1823,7 @@ impl<'a> Parser<'a> {
   }
 
   fn parse_expr(&mut self) -> Result<Expr, ()> {
-    self.parse_pipe()
-  }
-
-  fn parse_pipe(&mut self) -> Result<Expr, ()> {
-    let mut lhs = self.parse_range()?;
-    while self.eat(&TokenKind::PipeGt) {
-      let rhs = self.parse_range()?;
-      let span = lhs.span.merge(rhs.span);
-      lhs = Expr {
-        kind: ExprKind::Pipe {
-          lhs: Box::new(lhs),
-          rhs: Box::new(rhs),
-        },
-        span,
-      };
-    }
-    Ok(lhs)
+    self.parse_range()
   }
 
   fn parse_range(&mut self) -> Result<Expr, ()> {
@@ -1866,7 +1850,6 @@ impl<'a> Parser<'a> {
           | TokenKind::RBracket
           | TokenKind::RBrace
           | TokenKind::Semi
-          | TokenKind::PipeGt
           | TokenKind::Arrow
           | TokenKind::Eof
       );
@@ -2591,7 +2574,7 @@ impl<'a> Parser<'a> {
           self.expect(&TokenKind::LParen)?;
           if self.at(&TokenKind::RParen) {
             let end = self.advance().span;
-            // Zero-argument pipeline form: `x |> bitcast[u64]()` / `id |> retag[Id[Admin]]()`.
+            // Zero-argument conversion form (for dot-call desugaring): `x.bitcast[u64]()` / `id.retag[Id[Admin]]()`.
             return Ok(Expr {
               kind: ExprKind::Call {
                 callee: Box::new(Expr {

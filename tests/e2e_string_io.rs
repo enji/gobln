@@ -83,34 +83,34 @@ use std.testing.{assert, assert_eq};
 
 fn main() with(Io) {
   // 1. split_once: multiple separators, start/end, absent, empty sep, UTF-8, ADL
-  assert_eq("--env=FOO=BAR" |> split_once("="), Option.Some(("--env", "FOO=BAR")));
-  assert_eq("=value" |> split_once("="), Option.Some(("", "value")));
-  assert_eq("key=" |> split_once("="), Option.Some(("key", "")));
-  assert_eq("no_sep" |> split_once("="), Option.None);
-  assert_eq("abc" |> split_once(""), Option.Some(("", "abc")));
-  assert_eq("" |> split_once(""), Option.Some(("", "")));
-  assert_eq("" |> split_once("="), Option.None);
-  assert_eq("キー=値=余" |> split_once("="), Option.Some(("キー", "値=余")));
-  assert_eq("a::b::c" |> split_once("::"), Option.Some(("a", "b::c")));
+  assert_eq("--env=FOO=BAR".split_once("="), Option.Some(("--env", "FOO=BAR")));
+  assert_eq("=value".split_once("="), Option.Some(("", "value")));
+  assert_eq("key=".split_once("="), Option.Some(("key", "")));
+  assert_eq("no_sep".split_once("="), Option.None);
+  assert_eq("abc".split_once(""), Option.Some(("", "abc")));
+  assert_eq("".split_once(""), Option.Some(("", "")));
+  assert_eq("".split_once("="), Option.None);
+  assert_eq("キー=値=余".split_once("="), Option.Some(("キー", "値=余")));
+  assert_eq("a::b::c".split_once("::"), Option.Some(("a", "b::c")));
 
   // 2. strip_prefix & strip_suffix: match, non-match, empty, full match, UTF-8, ADL
-  assert_eq("--output" |> strip_prefix("--"), Option.Some("output"));
-  assert_eq("-o" |> strip_prefix("--"), Option.None);
-  assert_eq("abc" |> strip_prefix(""), Option.Some("abc"));
-  assert_eq("exact" |> strip_prefix("exact"), Option.Some(""));
-  assert_eq("short" |> strip_prefix("longer_prefix"), Option.None);
-  assert_eq("日本語.gob" |> strip_prefix("日本"), Option.Some("語.gob"));
+  assert_eq("--output".strip_prefix("--"), Option.Some("output"));
+  assert_eq("-o".strip_prefix("--"), Option.None);
+  assert_eq("abc".strip_prefix(""), Option.Some("abc"));
+  assert_eq("exact".strip_prefix("exact"), Option.Some(""));
+  assert_eq("short".strip_prefix("longer_prefix"), Option.None);
+  assert_eq("日本語.gob".strip_prefix("日本"), Option.Some("語.gob"));
 
-  assert_eq("日本語.gob" |> strip_suffix(".gob"), Option.Some("日本語"));
-  assert_eq("main.rs" |> strip_suffix(".gob"), Option.None);
-  assert_eq("abc" |> strip_suffix(""), Option.Some("abc"));
-  assert_eq("exact" |> strip_suffix("exact"), Option.Some(""));
-  assert_eq("short" |> strip_suffix("longer_suffix"), Option.None);
+  assert_eq("日本語.gob".strip_suffix(".gob"), Option.Some("日本語"));
+  assert_eq("main.rs".strip_suffix(".gob"), Option.None);
+  assert_eq("abc".strip_suffix(""), Option.Some("abc"));
+  assert_eq("exact".strip_suffix("exact"), Option.Some(""));
+  assert_eq("short".strip_suffix("longer_suffix"), Option.None);
 
   // Chained CLI-style parsing via ADL
   let flag = "--target=wasi"
-  |> strip_prefix("--")
-  |> and_then(|rest| rest |> split_once("="));
+    .strip_prefix("--")
+    .and_then(|rest| rest.split_once("="));
   match flag {
     Option.Some((k, v)) -> {
       assert_eq(k, "target");
@@ -121,13 +121,13 @@ fn main() with(Io) {
 
   // 3. join (pure .gob, string.join and Vec[String] ADL)
   let empty: Vec[String] = [];
-  assert_eq(empty |> join(","), "");
+  assert_eq(empty.join(","), "");
   let single: Vec[String] = ["only"];
-  assert_eq(single |> join(", "), "only");
+  assert_eq(single.join(", "), "only");
   let parts: Vec[String] = ["a", "b", "c"];
   assert_eq(string.join(parts, ", "), "a, b, c");
-  assert_eq(parts |> join(""), "abc");
-  assert_eq(parts |> join("・"), "a・b・c");
+  assert_eq(parts.join(""), "abc");
+  assert_eq(parts.join("・"), "a・b・c");
 
   io.println("string_cli_ok");
 }
@@ -320,8 +320,8 @@ extern "C" {
 
 fn work_pure() {
   let dyn_arg = string.append("--env=", "FOO=BAR");
-  match dyn_arg |> strip_prefix("--") {
-    Option.Some(rest) -> match rest |> split_once("=") {
+  match dyn_arg.strip_prefix("--") {
+    Option.Some(rest) -> match rest.split_once("=") {
       Option.Some((k, v)) -> {
         assert_eq(k, "env");
         assert_eq(v, "FOO=BAR");
@@ -332,7 +332,7 @@ fn work_pure() {
   };
 
   let empty_split_in = string.append("hello", "_world");
-  match empty_split_in |> split_once("") {
+  match empty_split_in.split_once("") {
     Option.Some((a, b)) -> {
       assert_eq(a, "");
       assert_eq(b, "hello_world");
@@ -341,13 +341,13 @@ fn work_pure() {
   };
 
   let miss = string.append("no_match", "_here");
-  match miss |> split_once("=") {
+  match miss.split_once("=") {
     Option.None -> (),
     Option.Some(_) -> assert(false),
   };
 
   let fname = string.append("日本語", ".gob");
-  match fname |> strip_suffix(".gob") {
+  match fname.strip_suffix(".gob") {
     Option.Some(stem) -> assert_eq(stem, "日本語"),
     Option.None -> assert(false),
   };
@@ -358,7 +358,7 @@ fn work_pure() {
     string.append("three", "3")
   ];
   let sep = string.append("-", "-");
-  let joined = parts |> join(sep);
+  let joined = parts.join(sep);
   assert_eq(joined, "one1--two2--three3");
 }
 

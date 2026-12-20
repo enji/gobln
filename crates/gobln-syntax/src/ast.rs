@@ -458,10 +458,6 @@ pub enum ExprKind {
   RangeFrom {
     start: Box<Expr>,
   },
-  Pipe {
-    lhs: Box<Expr>,
-    rhs: Box<Expr>,
-  },
   Unary {
     op: UnaryOp,
     operand: Box<Expr>,

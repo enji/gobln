@@ -123,8 +123,8 @@ fn main() {
 
   // Derived Hash + Eq used as `Map[Point, i64]` key (distinct heap tuple `(1, 2)` must match!)
   let m: Map[Point, i64] = map.new()
-    |> map.insert((1, 2), 10)
-    |> map.insert((3, 0), 20);
+    .(map.insert)((1, 2), 10)
+    .(map.insert)((3, 0), 20);
   let m_hit = match map.get(m, (1, 2)) {
     Option.Some(v) -> v,
     Option.None -> 0,
@@ -136,9 +136,9 @@ fn main() {
 
   // Derived Ord used as `SortedMap[Point, i64]` key
   let sm: SortedMap[Point, i64] = SortedMap.new()
-    |> SortedMap.insert((3, 0), 30)
-    |> SortedMap.insert((1, 5), 15)
-    |> SortedMap.insert((1, 2), 12);
+    .(SortedMap.insert)((3, 0), 30)
+    .(SortedMap.insert)((1, 5), 15)
+    .(SortedMap.insert)((1, 2), 12);
   let sm_min = match SortedMap.min_key(sm) {
     Option.Some(min_p) -> min_p.x + min_p.y, // 1 + 2 = 3
     Option.None -> 0,
@@ -156,7 +156,7 @@ fn main() {
   assert_eq!(stats.exit_code, 0);
 }
 
-/// E2E 2: Closed built-in traits, module-qualified helpers + `|>` pipelines, and type-directed
+/// E2E 2: Closed built-in traits, module-qualified helpers + dot-call chains, and type-directed
 /// static dispatch for `collect` (with zero `DictCall` in IR).
 #[test]
 fn e2e_phase3_static_dispatch_collect_and_zero_dict_calls() {
@@ -198,19 +198,19 @@ fn main() {
     IntTree.Branch(IntTree.Leaf(2), IntTree.Leaf(3)),
     IntTree.Leaf(5),
   );
-  // Pipe custom helper into built-in `collect` with `guard` and static dispatch into Set/Deque/Map!
-  let filtered: Vec[i64] = tree |> tree_to_vec() |> collect(|x| {
+  // Chain custom helper into built-in `collect` with `guard` and static dispatch into Set/Deque/Map!
+  let filtered: Vec[i64] = tree.tree_to_vec().collect(|x| {
     guard x > 2;
     x * 3
   });
   let bag: SumBag = (filtered,);
   let bag2: SumBag = ([1, 2, 3],);
-  let s: Set[i64] = [1, 2, 2, 3] |> collect();
-  let dq: Deque[i64] = [10, 20] |> collect();
-  let m: Map[i64, i64] = [1, 2] |> map(|x| (x, x * 10)) |> collect();
+  let s: Set[i64] = [1, 2, 2, 3].collect();
+  let dq: Deque[i64] = [10, 20].collect();
+  let m: Map[i64, i64] = [1, 2].map(|x| (x, x * 10)).collect();
   // bag_weight(bag) = 9 + 15 = 24; bag_weight(bag2) = 6; len(s) = 3; len(dq) = 2; map.get(m, 2) = 20
   assert(bag_weight(bag) * 2 + bag_weight(bag2) == 54);
-  assert(len(s) == 3 && len(dq) == 2 && (map.get(m, 2) |> get_or(0)) == 20);
+  assert(len(s) == 3 && len(dq) == 2 && map.get(m, 2).get_or(0) == 20);
 }
 "#;
   let stats = compile_and_run_with_telemetry(src);
@@ -246,9 +246,9 @@ fn main() {
   let interp_ok = if msg == expected { 10 } else { 0 };
 
   let pushed = string.with_capacity(16)
-    |> string.push_char('g')
-    |> string.push_char('o')
-    |> string.push_char('b');
+    .(string.push_char)('g')
+    .(string.push_char)('o')
+    .(string.push_char)('b');
   let push_ok = if pushed == "gob" { 20 } else { 0 };
 
   let joined = string.join(["a", "b", "c"], "-");

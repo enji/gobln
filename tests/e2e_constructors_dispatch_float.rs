@@ -232,8 +232,8 @@ use math.vec2.{Vec2, scale, add};
 use std.testing.assert;
 
 fn main() with(Console) {
-  let r3 = Vec3(1.0, 2.0, 3.0) |> scale(2.0) |> add(Vec3(0.0, 1.0, 0.0));
-  let r2 = Vec2(1.0, 2.0) |> scale(3.0) |> add(Vec2(4.0, 5.0));
+  let r3 = Vec3(1.0, 2.0, 3.0).scale(2.0).add(Vec3(0.0, 1.0, 0.0));
+  let r2 = Vec2(1.0, 2.0).scale(3.0).add(Vec2(4.0, 5.0));
   let q3 = Vec3.scale(Vec3(2.0, 3.0, 4.0), 0.5);
 
   assert(r3 == Vec3(2.0, 5.0, 6.0));
@@ -418,29 +418,29 @@ fn main() with(Console) {
 
   // 4. Map[f64, String], Set[f64], and SortedMap[f64, String] consistency
   let m: Map[f64, String] = map.new()
-    |> map.insert(neg_zero, "zero")
-    |> map.insert(nan1, "not-a-number");
-  assert((map.get(m, pos_zero) |> get_or("")) == "zero");
-  assert((map.get(m, nan2) |> get_or("")) == "not-a-number");
+    .(map.insert)(neg_zero, "zero")
+    .(map.insert)(nan1, "not-a-number");
+  assert(map.get(m, pos_zero).get_or("") == "zero");
+  assert(map.get(m, nan2).get_or("") == "not-a-number");
   assert(len(m) == 2);
 
   let s: Set[f64] = set.new()
-    |> set.insert(neg_zero)
-    |> set.insert(pos_zero)
-    |> set.insert(nan1)
-    |> set.insert(nan2);
+    .(set.insert)(neg_zero)
+    .(set.insert)(pos_zero)
+    .(set.insert)(nan1)
+    .(set.insert)(nan2);
   assert(len(s) == 2);
   assert(set.contains(s, pos_zero) && set.contains(s, nan2));
 
   let sm: SortedMap[f64, String] = SortedMap.new()
-    |> SortedMap.insert(nan1, "nan")
-    |> SortedMap.insert(pos_inf, "inf")
-    |> SortedMap.insert(neg_inf, "ninf")
-    |> SortedMap.insert(pos_zero, "zero");
-  let min_k = SortedMap.min_key(sm) |> get_or(0.0);
+    .(SortedMap.insert)(nan1, "nan")
+    .(SortedMap.insert)(pos_inf, "inf")
+    .(SortedMap.insert)(neg_inf, "ninf")
+    .(SortedMap.insert)(pos_zero, "zero");
+  let min_k = SortedMap.min_key(sm).get_or(0.0);
   assert(min_k == neg_inf);
-  assert((SortedMap.get(sm, neg_zero) |> get_or("")) == "zero");
-  assert((SortedMap.get(sm, nan2) |> get_or("")) == "nan");
+  assert(SortedMap.get(sm, neg_zero).get_or("") == "zero");
+  assert(SortedMap.get(sm, nan2).get_or("") == "nan");
 
   Console.println("float_total_order_ok");
 }

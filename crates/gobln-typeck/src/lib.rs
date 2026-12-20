@@ -63,7 +63,7 @@ mod tests {
         let spec2: OptSpec = ('v',);
         let arr = [1, 2, 3];
         let vec: Vec[i64] = [10, 20];
-        let piped = 5 |> add(arr[2]) |> add(vec[1]);
+        let piped = 5.add(arr[2]).add(vec[1]);
         let n = match opt_lifted {
           Option.Some(x) -> x,
           Option.None -> 0,
@@ -95,12 +95,12 @@ mod tests {
       fn demo() -> i64 {
         let a = [10, 20, 30];
         let v: Vec[i64] = vec.from_array(a);
-        let m: Map[i64, i64] = map.new() |> map.insert(1, 100);
-        let s: Set[i64] = set.new() |> set.insert(1);
+        let m: Map[i64, i64] = map.new().(map.insert)(1, 100);
+        let s: Set[i64] = set.new().(set.insert)(1);
         let sum = (0..10)
-          |> collect(|x| { guard x % 2 == 0; x * 2 })
-          |> take_while(|y| y < 12)
-          |> fold(0, |acc, y| acc + y);
+          .collect(|x| { guard x % 2 == 0; x * 2 })
+          .take_while(|y| y < 12)
+          .fold(0, |acc, y| acc + y);
         let found = find(v, |x| x == 20);
         let ok = any(v, |x| x > 15) && all(v, |x| x > 0);
         let conv = converge(1, 10, |st| {
@@ -371,7 +371,7 @@ mod tests {
       fn demo() -> i64 {
         let a: i32 = (~5i32 & 0xFFi32) ^ (1i32 << 3i32) | (-16i32 >> 2i32);
         let b: u64 = ((1u64 << 63u64) >> 63u64) | (~0u64 & 7u64);
-        let c: i64 = (0..5 |> rev() |> sum()) + (0.. |> take(4) |> rev() |> sum()) + ([1, 2, 3] |> rev() |> sum());
+        let c: i64 = (0..5).rev().sum() + (0..).take(4).rev().sum() + [1, 2, 3].rev().sum();
         widen[i64](a) + c + if b > 0u64 { 1 } else { 0 }
       }
     "#;
@@ -380,9 +380,9 @@ mod tests {
 
     let bad_cases = [
       // Unbounded RangeFrom cannot be reversed
-      ("fn f() -> Vec[i64] { 0.. |> rev() }", E0208_INVALID_OPERATION),
+      ("fn f() -> Vec[i64] { (0..).rev() }", E0208_INVALID_OPERATION),
       (
-        "fn f() -> Vec[i64] { 0.. |> map(|x| x * 2) |> rev() }",
+        "fn f() -> Vec[i64] { (0..).map(|x| x * 2).rev() }",
         E0208_INVALID_OPERATION,
       ),
       // Bitwise NOT `~` rejects bool and floats (`!` is for bool)
@@ -513,7 +513,7 @@ mod tests {
 
       fn demo() -> i64 {
         // 1. Cross-arg unification in `foldb` (no annotation on `[]`!)
-        let (last, primes) = 2.. |> foldb((2, []), |(last, primes), p| {
+        let (last, primes) = (2..).foldb((2, []), |(last, primes), p| {
           if p > 10 {
             Stop((last, primes))
           } else {
@@ -522,9 +522,9 @@ mod tests {
         });
 
         // 2. Cross-arg unification in `fold`, `scan`, `scanb`
-        let f_vec = 1..4 |> fold([], |acc, x| vec.push(acc, x));
-        let s_vec = 1..3 |> scan([], |acc, x| vec.push(acc, x));
-        let sb_vec = 1..5 |> scanb([], |acc, x| {
+        let f_vec = (1..4).fold([], |acc, x| vec.push(acc, x));
+        let s_vec = (1..3).scan([], |acc, x| vec.push(acc, x));
+        let sb_vec = (1..5).scanb([], |acc, x| {
           let next = vec.push(acc, x);
           if x >= 2 { Stop(next) } else { Continue(next) }
         });
@@ -598,12 +598,12 @@ mod tests {
         let d: u64 = 100u64;
         let _sh = a >> 1;
         let _cmp = 200u8 > 100u8;
-        let _sat = 0usize |> saturating_sub(1);
+        let _sat = 0usize.saturating_sub(1);
         let _cast = (a as usize) + (b as usize) + (c as usize) + (d as usize);
         let _first = xs[0];
-        let _sum_idx = 0..len(xs) |> fold(0usize, |acc, i| acc + i);
+        let _sum_idx = (0..len(xs)).fold(0usize, |acc, i| acc + i);
         let rb: RingBuf = (7,);
-        let _tl = ring_len(rb) + (rb |> ring_len());
+        let _tl = ring_len(rb) + rb.ring_len();
         let _emp = is_empty(xs);
         let opt: Option[usize] = Some(1);
         let v1 = match opt {
@@ -802,12 +802,12 @@ mod tests {
       }
 
       fn read_and_parse(path: String, opt: Option[i64]) -> i64 with(Fs, Failed[IoError], Failed[NumParseError]) {
-        let lines = Fs.read_to_string(path)? |> string.lines();
-        let _raw = path |> Fs.read_to_string()?;
-        let _or_fail = Fs.read_to_string(path) |> Result.or_fail();
+        let lines = Fs.read_to_string(path)?.(string.lines)();
+        let _raw = path.(Fs.read_to_string)()?;
+        let _or_fail = Fs.read_to_string(path).(Result.or_fail)();
         let a = parse_num(lines[0])?;
         let miss: NumParseError = ("missing",);
-        let b = opt |> Option.ok_or(miss)?;
+        let b = opt.(Option.ok_or)(miss)?;
         a + b
       }
     "#;
@@ -866,7 +866,7 @@ mod tests {
     assert!(check_program("c_arith.gob", bad_char_arith, &ast).is_err());
 
     // 3. `enumerate` is removed and emits a helpful `zip_with_index` hint.
-    let bad_enum = "fn bad(xs: Vec[i64]) { let _ = xs |> enumerate(); }";
+    let bad_enum = "fn bad(xs: Vec[i64]) { let _ = xs.enumerate(); }";
     let ast = parse_source("enum_err.gob", bad_enum).expect("parse ok");
     let errs = check_program("enum_err.gob", bad_enum, &ast).expect_err("enumerate must fail");
     assert!(
@@ -879,7 +879,7 @@ mod tests {
 
     // 4. `sum`, `product`, `max`, `min` reject unbounded `RangeFrom[T]`.
     for op in ["sum", "product", "max", "min"] {
-      let src = format!("fn bad() {{ let _ = 0.. |> {op}(); }}");
+      let src = format!("fn bad() {{ let _ = (0..).{op}(); }}");
       let ast = parse_source("unbounded.gob", &src).expect("parse ok");
       let errs = check_program("unbounded.gob", &src, &ast).expect_err(&format!("{op} on 0.. must fail"));
       assert!(
@@ -889,7 +889,7 @@ mod tests {
     }
 
     // 5. `windows` rejects non-Vec/Slice inputs (e.g. `Range`).
-    let bad_win = "fn bad() { let _ = 0..10 |> windows(3); }";
+    let bad_win = "fn bad() { let _ = (0..10).windows(3); }";
     let ast = parse_source("bad_win.gob", bad_win).expect("parse ok");
     let errs = check_program("bad_win.gob", bad_win, &ast).expect_err("windows on Range must fail");
     assert!(errs.iter().any(|e| e.error_code == "E0208_INVALID_OPERATION"), "got {errs:?}");
@@ -925,7 +925,7 @@ mod tests {
     // 3. `get_or_else` propagates effects from its fallback closure (unhandled Console -> E0201).
     let unhandled_eff = r#"
       fn pure_bad(o: Option[i64]) -> i64 {
-        o |> get_or_else(|| {
+        o.get_or_else(|| {
           Console.println("missing");
           0
         })
@@ -939,19 +939,19 @@ mod tests {
     );
 
     // 4. `zip_with_index` preserves `RangeFrom[(T, usize)]`:
-    //    - unbounded `0.. |> zip_with_index() |> collect()` is rejected with E0208_INVALID_OPERATION
-    //    - bounded `0.. |> zip_with_index() |> take(5)` typechecks and yields `(i64, usize)`
-    let bad_unbounded = "fn bad() { let _ = 0.. |> zip_with_index() |> collect(); }";
+    //    - unbounded `(0..).zip_with_index().collect()` is rejected with E0208_INVALID_OPERATION
+    //    - bounded `(0..).zip_with_index().take(5)` typechecks and yields `(i64, usize)`
+    let bad_unbounded = "fn bad() { let _ = (0..).zip_with_index().collect(); }";
     let ast = parse_source("unbounded_zwi.gob", bad_unbounded).expect("parse ok");
     let errs = check_program("unbounded_zwi.gob", bad_unbounded, &ast).expect_err("unbounded zip_with_index collect must fail");
     assert!(errs.iter().any(|e| e.error_code == "E0208_INVALID_OPERATION"), "got {errs:?}");
 
     let good_zwi = r#"
       fn good() -> Vec[(i64, usize)] {
-        10.. |> zip_with_index() |> take(5)
+        (10..).zip_with_index().take(5)
       }
       fn bad_idx_type() -> i64 {
-        let pairs = 10.. |> zip_with_index() |> take(2);
+        let pairs = (10..).zip_with_index().take(2);
         let (_, idx) = pairs[0];
         let _ok: usize = idx;
         idx

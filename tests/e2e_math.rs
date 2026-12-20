@@ -227,17 +227,17 @@ fn main() with(Console) {
   assert_eq(popcount(0u32), 0u32);
   assert_eq(popcount(0b101101u32), 4u32);
   assert_eq(math.popcount(4294967295u32), 32u32);
-  assert_eq(0b111000u32 |> popcount(), 3u32);
+  assert_eq(0b111000u32.popcount(), 3u32);
 
   assert_eq(leading_zeros(0u32), 32u32);
   assert_eq(leading_zeros(1u32), 31u32);
   assert_eq(math.leading_zeros(2147483648u32), 0u32);
-  assert_eq(16u32 |> math.leading_zeros(), 27u32);
+  assert_eq(16u32.(math.leading_zeros)(), 27u32);
 
   assert_eq(trailing_zeros(0u32), 32u32);
   assert_eq(trailing_zeros(1u32), 0u32);
   assert_eq(trailing_zeros(16u32), 4u32);
-  assert_eq(2147483648u32 |> trailing_zeros(), 31u32);
+  assert_eq(2147483648u32.trailing_zeros(), 31u32);
 
   assert_eq(next_power_of_two(0u32), 1u32);
   assert_eq(next_power_of_two(1u32), 1u32);

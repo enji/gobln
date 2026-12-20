@@ -184,7 +184,7 @@ def build_llms_full(stdlib_sigs)
     - Single item: `use std.io.Console;`, `use std.sys.Sys;`, `use std.string.ParseError;`
     - Multi-item: `use std.io.{Console, Fs};`
     - Modules are lowercase (`vec`, `map`, `set`, `slice`, `string`, `math`, `bigint`, `hasher`, `io`). PascalCase is only for effects (`Console`, `Fs`, `Sys`, `Clock`, `Io`), types/enums (`ErrorKind`, `ParseError`, `Option`, `Result`), and traits.
-    - Prefer dot-call chaining (`expr.fn(args)`, `expr.(mod.fn)(args)`, `s.trim().parse[i64]()`); `|>` pipelines are also supported.
+    - Use dot-call chaining (`expr.fn(args)`, `expr.(mod.fn)(args)`, `s.trim().parse[i64]()`); the pipeline operator `|>` is forbidden (`E0109`). Wrap ranges and binary/unary expressions in parens (`(0..10).map(...)`, `(a + b).fn()`).
 
     ## 2. Canonical Verified Example
 

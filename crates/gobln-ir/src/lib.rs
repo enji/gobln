@@ -80,10 +80,10 @@ mod tests {
 
       fn main() {
         let _ = (0..100)
-          |> collect(|x| { guard x % 2 == 0; x * 3 })
-          |> skip_while(|y| y < 10)
-          |> take_while(|y| y < 50)
-          |> fold(0, |acc, y| acc + y);
+          .collect(|x| { guard x % 2 == 0; x * 3 })
+          .skip_while(|y| y < 10)
+          .take_while(|y| y < 50)
+          .fold(0, |acc, y| acc + y);
       }
     "#;
     let ast = parse_source("fusion.gob", src).expect("parse ok");
@@ -111,11 +111,11 @@ mod tests {
   fn pipeline_fusion_zero_alloc_for_filter_map_take_sum_and_single_loop() {
     let src = r#"
       fn main() {
-        let _ = 1..1000
-          |> filter(|x| x % 3 == 0 || x % 5 == 0)
-          |> map(|x| x * 2)
-          |> take(10)
-          |> sum();
+        let _ = (1..1000)
+          .filter(|x| x % 3 == 0 || x % 5 == 0)
+          .map(|x| x * 2)
+          .take(10)
+          .sum();
       }
     "#;
     let ast = parse_source("euler_fusion.gob", src).expect("parse ok");
@@ -132,7 +132,7 @@ mod tests {
             inst,
             IrInst::VecNew { .. } | IrInst::VecWithCapacity { .. } | IrInst::VecPush { .. } | IrInst::Call { .. }
           ),
-          "fused filter|>map|>take|>sum must have ZERO Vec allocations and ZERO calls, found {inst:?}"
+          "fused filter.map.take.sum must have ZERO Vec allocations and ZERO calls, found {inst:?}"
         );
       }
     }
@@ -178,12 +178,12 @@ mod tests {
       }
 
       fn main() {
-        let _ = 0..50
-          |> drop(5)
-          |> map(double)
-          |> zip_with_index()
-          |> take(20)
-          |> collect();
+        let _ = (0..50)
+          .drop(5)
+          .map(double)
+          .zip_with_index()
+          .take(20)
+          .collect();
       }
     "#;
     let ast = parse_source("presize_inline.gob", src).expect("parse ok");
@@ -225,8 +225,8 @@ mod tests {
   fn foldb_eliminates_step_boxing_and_scalarizes_tuple_state_in_loop() {
     let src = r#"
       fn main() {
-        let (total, _, _) = 0..
-          |> foldb((0, 1, 2), |(acc, a, b), _| {
+        let (total, _, _) = (0..)
+          .foldb((0, 1, 2), |(acc, a, b), _| {
             if b > 4000000 {
               Step.Stop((acc, a, b))
             } else {
@@ -275,7 +275,7 @@ mod tests {
     // 1. `scan` on exact-size pipeline allocates output Vec ONCE via `VecWithCapacity` (ZERO `VecNew`).
     let scan_src = r#"
       fn main() {
-        let _ = 0..100 |> map(|x| x * 2) |> scan(0, |s, x| s + x);
+        let _ = (0..100).map(|x| x * 2).scan(0, |s, x| s + x);
       }
     "#;
     let ast = parse_source("scan_cap.gob", scan_src).expect("parse ok");
@@ -300,10 +300,10 @@ mod tests {
     // 2. `eachb` and `scanb` on `0..` eliminate ALL `Step` boxing (`EnumNew`/`EnumTag`/`EnumPayloadGet`).
     let break_src = r#"
       fn main() {
-        0.. |> eachb(|x| {
+        (0..).eachb(|x| {
           if x >= 5 { Step.Stop(()) } else { Step.Continue(()) }
         });
-        let _ = 0.. |> scanb(0, |s, x| {
+        let _ = (0..).scanb(0, |s, x| {
           let ns = s + x;
           if ns >= 10 { Step.Stop(ns) } else { Step.Continue(ns) }
         });
@@ -330,7 +330,7 @@ mod tests {
     // Unique pipeline: `v` consumed at last use -> ZERO RcInc on VecPush!
     let unique_src = r#"
       fn main() {
-        let v: Vec[i64] = [1, 2, 3] |> vec.push(4) |> vec.push(5);
+        let v: Vec[i64] = [1, 2, 3].(vec.push)(4).(vec.push)(5);
         let _ = vec.len(v);
       }
     "#;
@@ -380,13 +380,13 @@ mod tests {
     // 1. Range / Array / Vec directly followed by `rev()` + consumer -> ZERO intermediate Vecs!
     let zero_alloc_src = r#"
       fn rev_range_sum() -> i64 {
-        0..10 |> rev() |> map(|x| x * 2) |> sum()
+        (0..10).rev().map(|x| x * 2).sum()
       }
       fn rev_arr_sum() -> i64 {
-        [1, 2, 3, 4] |> rev() |> fold(0, |a, x| a * 10 + x)
+        [1, 2, 3, 4].rev().fold(0, |a, x| a * 10 + x)
       }
       fn rev_vec_sum(xs: Vec[i64]) -> i64 {
-        xs |> rev() |> map(|x| x + 1) |> sum()
+        xs.rev().map(|x| x + 1).sum()
       }
       fn main() {
         let v: Vec[i64] = [10, 20, 30];

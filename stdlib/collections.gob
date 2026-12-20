@@ -30,9 +30,9 @@
 /// # Examples
 /// ```gobln
 /// use std.collections.PriorityQueue;
-/// let pq = PriorityQueue.new[i64]() |> push(3) |> push(10) |> push(5);
-/// assert_eq(pq |> peek(), Some(10));
-/// let (pq2, top) = pq |> pop();
+/// let pq = PriorityQueue.new[i64]().push(3).push(10).push(5);
+/// assert_eq(pq.peek(), Some(10));
+/// let (pq2, top) = pq.pop();
 /// assert_eq(top, Some(10));
 /// assert_eq(len(pq2), 2usize);
 /// ```
@@ -67,7 +67,7 @@ fn push[T: Ord](pq: PriorityQueue[T], val: T) -> PriorityQueue[T] {
   let pushed = vec.push(d0, val);
   let n = vec.len(pushed);
   let last = n - 1usize;
-  let (heaped, _) = (0usize..n) |> foldb((pushed, last), |(d, cur), _| {
+  let (heaped, _) = (0usize..n).foldb((pushed, last), |(d, cur), _| {
     if cur == 0usize {
       Stop((d, cur))
     } else {
@@ -98,7 +98,7 @@ fn pop[T: Ord](pq: PriorityQueue[T]) -> (PriorityQueue[T], Option[T]) {
     let swapped = vec.swap(d, 0usize, n - 1usize);
     let (rest, max_opt) = vec.pop(swapped);
     let m = vec.len(rest);
-    let (heaped, _) = (0usize..m) |> foldb((rest, 0usize), |(v, cur), _| {
+    let (heaped, _) = (0usize..m).foldb((rest, 0usize), |(v, cur), _| {
       let left = cur * 2usize + 1usize;
       if left >= m {
         Stop((v, cur))
@@ -129,9 +129,9 @@ fn peek[T](pq: PriorityQueue[T]) -> Option[T] {
 /// # Examples
 /// ```gobln
 /// use std.collections.BitSet;
-/// let bs = BitSet.new(65usize) |> set(0usize) |> set(64usize);
-/// assert_eq(bs |> count_ones(), 2usize);
-/// assert_eq(bs |> next_set_bit(1usize), Some(64usize));
+/// let bs = BitSet.new(65usize).set(0usize).set(64usize);
+/// assert_eq(bs.count_ones(), 2usize);
+/// assert_eq(bs.next_set_bit(1usize), Some(64usize));
 /// ```
 type BitSet = (words: Vec[u64], len: usize);
 
@@ -264,7 +264,7 @@ fn toggle(bs: BitSet, idx: usize) -> BitSet
 /// # Complexity
 /// `O(len / 64)` using SWAR `u64` popcount.
 fn count_ones(bs: BitSet) -> usize {
-  bs.words |> fold(0usize, |acc, w| acc + _popcount_u64(w))
+  bs.words.fold(0usize, |acc, w| acc + _popcount_u64(w))
 }
 
 /// Counts the number of `0` bits in `bs`.
@@ -288,7 +288,7 @@ fn next_set_bit(bs: BitSet, from: usize) -> Option[usize] {
     let first_mask = ~0u64 << (start_bit as u64);
     let nwords = vec.len(bs.words);
     let none: Option[usize] = Option.None;
-    (start_word..nwords) |> foldb(none, |_, wi| {
+    (start_word..nwords).foldb(none, |_, wi| {
       let w0 = bs.words[wi];
       let w = if wi == start_word { w0 & first_mask } else { w0 };
       if w != 0u64 {
@@ -313,7 +313,7 @@ fn next_clear_bit(bs: BitSet, from: usize) -> Option[usize] {
     let first_mask = ~0u64 << (start_bit as u64);
     let nwords = vec.len(bs.words);
     let none: Option[usize] = Option.None;
-    (start_word..nwords) |> foldb(none, |_, wi| {
+    (start_word..nwords).foldb(none, |_, wi| {
       let inv = ~bs.words[wi];
       let w = if wi == start_word { inv & first_mask } else { inv };
       if w != 0u64 {
@@ -344,7 +344,7 @@ fn and(a: BitSet, b: BitSet) -> BitSet
   let aw = a.words;
   let bw = b.words;
   let nwords = vec.len(bw);
-  let res = (0usize..nwords) |> fold(aw, |acc, i| vec.update(acc, i, |w| w & bw[i]));
+  let res = (0usize..nwords).fold(aw, |acc, i| vec.update(acc, i, |w| w & bw[i]));
   BitSet(words: res, len: n)
 }
 
@@ -362,7 +362,7 @@ fn or(a: BitSet, b: BitSet) -> BitSet
   let aw = a.words;
   let bw = b.words;
   let nwords = vec.len(bw);
-  let res = (0usize..nwords) |> fold(aw, |acc, i| vec.update(acc, i, |w| w | bw[i]));
+  let res = (0usize..nwords).fold(aw, |acc, i| vec.update(acc, i, |w| w | bw[i]));
   BitSet(words: res, len: n)
 }
 
@@ -380,7 +380,7 @@ fn xor(a: BitSet, b: BitSet) -> BitSet
   let aw = a.words;
   let bw = b.words;
   let nwords = vec.len(bw);
-  let res = (0usize..nwords) |> fold(aw, |acc, i| vec.update(acc, i, |w| w ^ bw[i]));
+  let res = (0usize..nwords).fold(aw, |acc, i| vec.update(acc, i, |w| w ^ bw[i]));
   BitSet(words: res, len: n)
 }
 

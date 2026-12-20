@@ -525,7 +525,7 @@ impl<'a> TypeChecker<'a> {
             .with_expected("Result[T, E]")
             .with_actual(actual_str)
             .with_hint(
-              "Use `Option.ok_or(opt, err)?` or `opt |> Option.ok_or(err)?` to convert `Option[T]` to `Result[T, E]` first.",
+              "Use `Option.ok_or(opt, err)?` or `opt.(Option.ok_or)(err)?` to convert `Option[T]` to `Result[T, E]` first.",
             ),
         );
         TypedExpr {
@@ -2194,7 +2194,7 @@ impl<'a> TypeChecker<'a> {
         }
       }
       ExprKind::Unary { operand, .. } => self.forbid_resume_in_expr(operand, ctx),
-      ExprKind::Binary { lhs, rhs, .. } | ExprKind::Pipe { lhs, rhs } => {
+      ExprKind::Binary { lhs, rhs, .. } => {
         self.forbid_resume_in_expr(lhs, ctx);
         self.forbid_resume_in_expr(rhs, ctx);
       }
@@ -2433,7 +2433,7 @@ fn collect_free_vars_expr(expr: &Expr, bound: &HashSet<String>, out: &mut HashSe
       }
     }
     ExprKind::Unary { operand, .. } => collect_free_vars_expr(operand, bound, out),
-    ExprKind::Binary { lhs, rhs, .. } | ExprKind::Pipe { lhs, rhs } => {
+    ExprKind::Binary { lhs, rhs, .. } => {
       collect_free_vars_expr(lhs, bound, out);
       collect_free_vars_expr(rhs, bound, out);
     }

@@ -193,27 +193,27 @@ fn main() with(Console) {
 
   // Task 2: string.bytes and string.chars on ASCII, multi-byte UTF-8, and empty string
   let empty = "";
-  assert((empty |> string.bytes() |> count()) == 0);
-  assert((empty |> string.chars() |> count()) == 0);
+  assert((empty.(string.bytes)().count()) == 0);
+  assert((empty.(string.chars)().count()) == 0);
   assert(len(string.bytes(empty)) == 0);
   assert(len(string.chars(empty)) == 0);
 
   let ascii = "a09z";
   let digit_sum = ascii
-    |> string.bytes()
-    |> filter(|b| b'0' <= b && b <= b'9')
-    |> map(|b| (b - b'0') as u64)
-    |> sum();
+    .(string.bytes)()
+    .filter(|b| b'0' <= b && b <= b'9')
+    .map(|b| (b - b'0') as u64)
+    .sum();
   assert(digit_sum == 9u64);
 
   // 1-byte ('a'), 2-byte ('é'), 3-byte ('あ'), 4-byte ('🦀') = 10 UTF-8 bytes, 4 chars!
   let utf8 = "aéあ🦀";
-  let byte_cnt = utf8 |> string.bytes() |> count();
-  let char_cnt = utf8 |> string.chars() |> count();
+  let byte_cnt = utf8.(string.bytes)().count();
+  let char_cnt = utf8.(string.chars)().count();
   assert(byte_cnt == 10);
   assert(char_cnt == 4);
 
-  let chars = utf8 |> string.chars() |> collect();
+  let chars = utf8.(string.chars)().collect();
   assert(len(chars) == 4);
   assert(chars[0] == 'a');
   assert(chars[1] == 'é');
@@ -221,10 +221,10 @@ fn main() with(Console) {
   assert(chars[3] == '🦀');
 
   // Reversed bytes & chars
-  let rev_bytes = "ABC" |> string.bytes() |> rev();
+  let rev_bytes = "ABC".(string.bytes)().rev();
   assert(len(rev_bytes) == 3);
   assert(rev_bytes[0] == b'C' && rev_bytes[1] == b'B' && rev_bytes[2] == b'A');
-  let rev_chars = "aéあ🦀" |> string.chars() |> rev();
+  let rev_chars = "aéあ🦀".(string.chars)().rev();
   assert(rev_chars[0] == '🦀' && rev_chars[1] == 'あ' && rev_chars[2] == 'é' && rev_chars[3] == 'a');
 
   Console.println("bytes={byte_cnt} chars={char_cnt} sum={digit_sum}");
@@ -239,11 +239,11 @@ use std.testing.assert;
 fn main() {
   let s = "hello 12345 world aéあ🦀";
   let digit_sum = s
-    |> string.bytes()
-    |> filter(|b| b'0' <= b && b <= b'9')
-    |> map(|b| (b - b'0') as i64)
-    |> sum();
-  let c_cnt = s |> string.chars() |> count();
+    .(string.bytes)()
+    .filter(|b| b'0' <= b && b <= b'9')
+    .map(|b| (b - b'0') as i64)
+    .sum();
+  let c_cnt = s.(string.chars)().count();
   assert(digit_sum == 15);
   assert(c_cnt == 22);
 }
@@ -265,56 +265,56 @@ fn main() with(Console) {
   // Task 3: zip_with_index yields (item, index: usize)
   let ws: Vec[String] = ["x", "yy", "zzz"];
   let zscore = ws
-    |> zip_with_index()
-    |> fold(0usize, |acc, (s, idx)| acc + (idx + 1) * len(s));
+    .zip_with_index()
+    .fold(0usize, |acc, (s, idx)| acc + (idx + 1) * len(s));
   // ("x", 0)->1*1=1, ("yy", 1)->2*2=4, ("zzz", 2)->3*3=9 => 14
   assert(zscore == 14);
 
   // Task 4: sum, product, max, min on empty, single, negative i64, u64, f64, String, custom Ord
   let empty_i64: Vec[i64] = [];
   let empty_f64: Vec[f64] = [];
-  assert((empty_i64 |> sum()) == 0);
-  assert((empty_i64 |> product()) == 1);
-  assert((empty_i64 |> max()) == None);
-  assert((empty_i64 |> min()) == None);
-  assert((empty_f64 |> sum()) == 0.0);
-  assert((empty_f64 |> product()) == 1.0);
-  assert((empty_f64 |> max()) == None);
-  assert((empty_f64 |> min()) == None);
+  assert((empty_i64.sum()) == 0);
+  assert((empty_i64.product()) == 1);
+  assert((empty_i64.max()) == None);
+  assert((empty_i64.min()) == None);
+  assert((empty_f64.sum()) == 0.0);
+  assert((empty_f64.product()) == 1.0);
+  assert((empty_f64.max()) == None);
+  assert((empty_f64.min()) == None);
 
   // Single element & negative i64 (must NOT default to 0!)
-  assert(([42] |> sum()) == 42);
-  assert(([42] |> product()) == 42);
-  assert(([-7] |> max()) == Some(-7));
-  assert(([-7] |> min()) == Some(-7));
-  assert(([-5, -2, -10, -3] |> max()) == Some(-2));
-  assert(([-5, -2, -10, -3] |> min()) == Some(-10));
-  assert((1..=5 |> product()) == 120);
+  assert(([42].sum()) == 42);
+  assert(([42].product()) == 42);
+  assert(([-7].max()) == Some(-7));
+  assert(([-7].min()) == Some(-7));
+  assert(([-5, -2, -10, -3].max()) == Some(-2));
+  assert(([-5, -2, -10, -3].min()) == Some(-10));
+  assert((1..=5).product() == 120);
 
   // u64 and f64
   let us: Vec[u64] = [2, 3, 5, 7];
-  assert((us |> sum()) == 17u64);
-  assert((us |> product()) == 210u64);
-  assert((us |> max() |> get_or(0)) == 7u64);
-  assert((us |> min() |> get_or(99)) == 2u64);
+  assert((us.sum()) == 17u64);
+  assert((us.product()) == 210u64);
+  assert((us.max().get_or(0)) == 7u64);
+  assert((us.min().get_or(99)) == 2u64);
 
   let fs: Vec[f64] = [1.5, 2.0, 4.0];
-  assert((fs |> sum()) == 7.5);
-  assert((fs |> product()) == 12.0);
-  assert((fs |> max()) == Some(4.0));
-  assert((fs |> min()) == Some(1.5));
+  assert((fs.sum()) == 7.5);
+  assert((fs.product()) == 12.0);
+  assert((fs.max()) == Some(4.0));
+  assert((fs.min()) == Some(1.5));
 
   // String and derived Ord
   let strs: Vec[String] = ["pear", "apple", "banana"];
-  assert((strs |> max()) == Some("pear"));
-  assert((strs |> min()) == Some("apple"));
+  assert((strs.max()) == Some("pear"));
+  assert((strs.min()) == Some("apple"));
 
   let s1: Score = (10,);
   let s2: Score = (25,);
   let s3: Score = (7,);
   let scores: Vec[Score] = [s1, s2, s3];
-  assert((scores |> max()) == Some(s2));
-  assert((scores |> min()) == Some(s3));
+  assert((scores.max()) == Some(s2));
+  assert((scores.min()) == Some(s3));
 
   // Ord.max and Ord.min binary helpers
   assert(Ord.max(3, 9) == 9);
@@ -328,8 +328,8 @@ fn main() with(Console) {
   let none_i: Option[i64] = None;
   assert(Option.get_or(Some(99), 0) == 99);
   assert(Option.get_or(none_i, 77) == 77);
-  assert((Some(99) |> get_or(0)) == 99);
-  assert((none_i |> get_or(77)) == 77);
+  assert((Some(99).get_or(0)) == 99);
+  assert((none_i.get_or(77)) == 77);
 
   Console.println("ok zscore={zscore}");
 }
@@ -339,19 +339,19 @@ fn main() with(Console) {
   // Checked integer overflow traps on BOTH WASI and Native:
   assert_traps_on_both_targets(
     "sum_i64_ov",
-    "fn main() { let xs: Vec[i64] = [9223372036854775807, 1]; let _ = xs |> sum(); }",
+    "fn main() { let xs: Vec[i64] = [9223372036854775807, 1]; let _ = xs.sum(); }",
   );
   assert_traps_on_both_targets(
     "prod_i64_ov",
-    "fn main() { let xs: Vec[i64] = [3037000500, 3037000500]; let _ = xs |> product(); }",
+    "fn main() { let xs: Vec[i64] = [3037000500, 3037000500]; let _ = xs.product(); }",
   );
   assert_traps_on_both_targets(
     "sum_u64_ov",
-    "fn main() { let xs: Vec[u64] = [18446744073709551615u64, 1u64]; let _ = xs |> sum(); }",
+    "fn main() { let xs: Vec[u64] = [18446744073709551615u64, 1u64]; let _ = xs.sum(); }",
   );
   assert_traps_on_both_targets(
     "prod_u64_ov",
-    "fn main() { let xs: Vec[u64] = [4294967296u64, 4294967296u64]; let _ = xs |> product(); }",
+    "fn main() { let xs: Vec[u64] = [4294967296u64, 4294967296u64]; let _ = xs.product(); }",
   );
 }
 
@@ -361,7 +361,7 @@ fn e2e_slice_fbip_cow_traversals_and_bounds_traps() {
 use std.testing.assert;
 
 fn sum_slice(s: Slice[i64]) -> i64 {
-  s |> sum()
+  s.sum()
 }
 
 fn main() with(Console) {
@@ -389,18 +389,18 @@ fn main() with(Console) {
 
   // Unified traversal primitives over Slice[T]
   assert(sum_slice(s) == 90);
-  assert((s |> product()) == 24000);
-  assert((s |> max()) == Some(40));
-  assert((s |> min()) == Some(20));
-  assert((s |> count()) == 3);
-  assert((s |> filter(|x| x >= 30) |> map(|x| x * 2) |> sum()) == 140);
-  assert((s |> zip_with_index() |> fold(0, |acc, (v, i)| acc + v * ((i as i64) + 1))) == 20 + 60 + 120);
-  assert((s |> rev() |> collect()) == [40, 30, 20]);
-  assert((s |> find(|x| x > 25)) == Some(30));
-  assert(s |> any(|x| x == 40));
-  assert(s |> all(|x| x >= 20));
-  assert((s |> scan(0, |a, x| a + x)) == [20, 50, 90]);
-  let fb = s |> foldb(0, |acc, x| if x == 30 { Stop(acc) } else { Continue(acc + x) });
+  assert((s.product()) == 24000);
+  assert((s.max()) == Some(40));
+  assert((s.min()) == Some(20));
+  assert((s.count()) == 3);
+  assert((s.filter(|x| x >= 30).map(|x| x * 2).sum()) == 140);
+  assert((s.zip_with_index().fold(0, |acc, (v, i)| acc + v * ((i as i64) + 1))) == 20 + 60 + 120);
+  assert((s.rev().collect()) == [40, 30, 20]);
+  assert((s.find(|x| x > 25)) == Some(30));
+  assert(s.any(|x| x == 40));
+  assert(s.all(|x| x >= 20));
+  assert((s.scan(0, |a, x| a + x)) == [20, 50, 90]);
+  let fb = s.foldb(0, |acc, x| if x == 30 { Stop(acc) } else { Continue(acc + x) });
   assert(fb == 20);
 
   Console.println("slice_ok");
@@ -448,29 +448,29 @@ use std.testing.assert;
 
 fn max_adjacent_product(input: String, width: usize) -> u64 {
   input
-    |> string.bytes()
-    |> filter(|b| b'0' <= b && b <= b'9')
-    |> map(|b| (b - b'0') as u64)
-    |> collect()
-    |> windows(width)
-    |> map(|win| win |> product())
-    |> max()
-    |> get_or(0)
+    .(string.bytes)()
+    .filter(|b| b'0' <= b && b <= b'9')
+    .map(|b| (b - b'0') as u64)
+    .collect()
+    .windows(width)
+    .map(|win| win.product())
+    .max()
+    .get_or(0)
 }
 
 fn early_fail_windows(xs: Vec[i64]) -> i64 with(Failed[String]) {
   let sums = xs
-    |> windows(3)
-    |> map(|w| {
-      let s = w |> sum();
+    .windows(3)
+    .map(|w| {
+      let s = w.sum();
       if s > 10 {
         Failed.raise("too big")
       } else {
         s
       }
     })
-    |> collect();
-  sums |> sum()
+    .collect();
+  sums.sum()
 }
 
 fn main() with(Console) {
@@ -504,30 +504,30 @@ fn main() with(Console) {
 
   // Edge cases: size > len (0 windows), size == len (1 window), 1000-element Vec windows(13) == 988
   let digits = series
-    |> string.bytes()
-    |> filter(|b| b'0' <= b && b <= b'9')
-    |> map(|b| (b - b'0') as u64)
-    |> collect();
+    .(string.bytes)()
+    .filter(|b| b'0' <= b && b <= b'9')
+    .map(|b| (b - b'0') as u64)
+    .collect();
   assert(len(digits) == 1000);
-  assert((digits |> windows(13) |> count()) == 988);
-  assert((digits |> windows(1000) |> count()) == 1);
-  assert((digits |> windows(1001) |> count()) == 0);
+  assert((digits.windows(13).count()) == 988);
+  assert((digits.windows(1000).count()) == 1);
+  assert((digits.windows(1001).count()) == 0);
 
   // windows on Slice[T]
   let sub = vec.slice(digits, 0, 5); // [7, 3, 1, 6, 7]
-  let sub_sums = sub |> windows(2) |> map(|w| w |> sum()) |> collect();
+  let sub_sums = sub.windows(2).map(|w| w.sum()).collect();
   assert(len(sub_sums) == 4);
   assert(sub_sums[0] == 10u64 && sub_sums[1] == 4u64 && sub_sums[2] == 7u64 && sub_sums[3] == 13u64);
 
-  // Materialized escaping windows (`|> collect()` -> `Vec[Slice[i64]]`)
+  // Materialized escaping windows (`.collect()` -> `Vec[Slice[i64]]`)
   let small: Vec[i64] = [1, 2, 3, 4];
-  let mat = small |> windows(2) |> collect();
+  let mat = small.windows(2).collect();
   assert(len(mat) == 3);
   assert(mat[0][0] == 1 && mat[0][1] == 2);
   assert(mat[2][0] == 3 && mat[2][1] == 4);
 
   // Early exit via foldb and via Failed[E]
-  let fb = [1, 2, 3, 4, 5] |> windows(2) |> foldb(0, |acc, w| {
+  let fb = [1, 2, 3, 4, 5].windows(2).foldb(0, |acc, w| {
     if w[0] == 3 {
       Stop(acc)
     } else {
@@ -553,29 +553,29 @@ use std.testing.assert;
 
 fn max_adjacent_product(input: String, width: usize) -> u64 {
   input
-    |> string.bytes()
-    |> filter(|b| b'0' <= b && b <= b'9')
-    |> map(|b| (b - b'0') as u64)
-    |> collect()
-    |> windows(width)
-    |> map(|win| win |> product())
-    |> max()
-    |> get_or(0)
+    .(string.bytes)()
+    .filter(|b| b'0' <= b && b <= b'9')
+    .map(|b| (b - b'0') as u64)
+    .collect()
+    .windows(width)
+    .map(|win| win.product())
+    .max()
+    .get_or(0)
 }
 
 fn early_fail_windows(xs: Vec[i64]) -> i64 with(Failed[String]) {
   let sums = xs
-    |> windows(3)
-    |> map(|w| {
-      let s = w |> sum();
+    .windows(3)
+    .map(|w| {
+      let s = w.sum();
       if s > 10 {
         Failed.raise("too big")
       } else {
         s
       }
     })
-    |> collect();
-  sums |> sum()
+    .collect();
+  sums.sum()
 }
 
 fn main() {
@@ -623,7 +623,7 @@ fn main() {
   // `windows(0)` MUST trap on both WASI and Native!
   assert_traps_on_both_targets(
     "windows_zero",
-    "fn main() { let xs: Vec[i64] = [1, 2, 3]; let _ = xs |> windows(0) |> count(); }",
+    "fn main() { let xs: Vec[i64] = [1, 2, 3]; let _ = xs.windows(0).count(); }",
   );
 }
 
@@ -650,28 +650,28 @@ fn noisy_res_fallback(e: String) -> i64 with(Console) {
 
 fn main() with(Console) {
   // 1. zip_with_index preserves RangeFrom and yields (T, usize)
-  let rf_sum = 10..
-    |> zip_with_index()
-    |> take(4)
-    |> map(|(v, i)| {
+  let rf_sum = (10..)
+    .zip_with_index()
+    .take(4)
+    .map(|(v, i)| {
       let idx: usize = i;
       v + (idx as i64)
     })
-    |> sum();
+    .sum();
   // (10+0) + (11+1) + (12+2) + (13+3) = 52
   assert(rf_sum == 52);
 
   // zip_with_index on Array, Range, string.bytes
   let arr_sum = [100, 200, 300]
-    |> zip_with_index()
-    |> map(|(v, i)| v + (i as i64))
-    |> sum();
+    .zip_with_index()
+    .map(|(v, i)| v + (i as i64))
+    .sum();
   assert(arr_sum == 603);
 
   let byte_idx = "abc"
-    |> string.bytes()
-    |> zip_with_index()
-    |> fold(0usize, |acc, (_, i)| acc + i);
+    .(string.bytes)()
+    .zip_with_index()
+    .fold(0usize, |acc, (_, i)| acc + i);
   assert(byte_idx == 3usize);
 
   // 2. Option.get_or / Option.get_or_else / unqualified get_or / get_or_else
@@ -681,14 +681,14 @@ fn main() with(Console) {
   assert(Option.get_or(none_v, 99) == 99);
   assert(get_or(some_v, 99) == 10);
   assert(get_or(none_v, 99) == 99);
-  assert((some_v |> get_or(99)) == 10);
-  assert((none_v |> get_or(99)) == 99);
+  assert((some_v.get_or(99)) == 10);
+  assert((none_v.get_or(99)) == 99);
 
   assert(Option.get_or_else(some_v, || 99) == 10);
   assert(Option.get_or_else(none_v, || 99) == 99);
   assert(Option.get_or_else(none_v, fallback_zero) == 42);
-  assert((some_v |> get_or_else(|| 99)) == 10);
-  assert((none_v |> get_or_else(|| 99)) == 99);
+  assert((some_v.get_or_else(|| 99)) == 10);
+  assert((none_v.get_or_else(|| 99)) == 99);
 
   // 3. Result.get_or / Result.get_or_else / unqualified get_or / get_or_else
   let ok_v: Result[i64, String] = Ok(25);
@@ -697,30 +697,30 @@ fn main() with(Console) {
   assert(Result.get_or(err_v, 7) == 7);
   assert(get_or(ok_v, 7) == 25);
   assert(get_or(err_v, 7) == 7);
-  assert((ok_v |> get_or(7)) == 25);
-  assert((err_v |> get_or(7)) == 7);
+  assert((ok_v.get_or(7)) == 25);
+  assert((err_v.get_or(7)) == 7);
 
   assert(Result.get_or_else(ok_v, |e| len(e) as i64) == 25);
   assert(Result.get_or_else(err_v, |e| len(e) as i64) == 4);
-  assert((ok_v |> get_or_else(|e| len(e) as i64)) == 25);
-  assert((err_v |> get_or_else(|e| len(e) as i64)) == 4);
+  assert((ok_v.get_or_else(|e| len(e) as i64)) == 25);
+  assert((err_v.get_or_else(|e| len(e) as i64)) == 4);
   let err_u: Result[usize, String] = Err("hello");
   assert(Result.get_or_else(err_u, err_len) == 5usize);
 
   // 4. Short-circuit laziness + effect propagation:
   //    Side effects MUST NOT run on Some/Ok, and MUST run on None/Err.
-  let a = some_v |> get_or_else(noisy_opt_fallback);
-  let b = ok_v |> get_or_else(noisy_res_fallback);
+  let a = some_v.get_or_else(noisy_opt_fallback);
+  let b = ok_v.get_or_else(noisy_res_fallback);
   assert(a == 10 && b == 25);
 
-  let c = none_v |> get_or_else(noisy_opt_fallback);
-  let d = err_v |> get_or_else(noisy_res_fallback);
+  let c = none_v.get_or_else(noisy_opt_fallback);
+  let d = err_v.get_or_else(noisy_res_fallback);
   assert(c == -1 && d == -2);
 
   // Also test lazy `Failed.raise` inside `get_or_else`: must NOT raise on Some/Ok.
   let no_fail = handle {
-    let x = some_v |> get_or_else(|| Failed.raise("should-not-happen"));
-    let y = ok_v |> get_or_else(|e| Failed.raise(e));
+    let x = some_v.get_or_else(|| Failed.raise("should-not-happen"));
+    let y = ok_v.get_or_else(|e| Failed.raise(e));
     x + y
   } {
     Failed[String].raise(_) -> -999,
@@ -728,7 +728,7 @@ fn main() with(Console) {
   assert(no_fail == 35);
 
   let did_fail = handle {
-    err_v |> get_or_else(|e| Failed.raise(e))
+    err_v.get_or_else(|e| Failed.raise(e))
   } {
     Failed[String].raise(e) -> len(e) as i64,
   };
@@ -737,10 +737,10 @@ fn main() with(Console) {
   // 5. Heap-RC payloads (`Option[String]`, `Result[String, String]`)
   let os: Option[String] = Some("kept");
   let ns: Option[String] = None;
-  assert((os |> get_or("def")) == "kept");
-  assert((ns |> get_or_else(|| "lazy")) == "lazy");
+  assert((os.get_or("def")) == "kept");
+  assert((ns.get_or_else(|| "lazy")) == "lazy");
   let rs: Result[String, String] = Err("err");
-  assert((rs |> get_or_else(|e| string.concat("got:", e))) == "got:err");
+  assert((rs.get_or_else(|e| string.concat("got:", e))) == "got:err");
 
   Console.println("all-ok");
 }
@@ -755,21 +755,21 @@ fn main() with(Console) {
   // 6. Verify ZERO heap leaks on heap-RC Option/Result `get_or` / `get_or_else` + fused `zip_with_index`!
   let tel_src = r#"
 fn main() {
-  let rf = 0.. |> zip_with_index() |> take(10) |> map(|(v, i)| v + (i as i64)) |> sum();
+  let rf = (0..).zip_with_index().take(10).map(|(v, i)| v + (i as i64)).sum();
   assert(rf == 90);
 
   let s1 = string.concat("hel", "lo");
   let o1: Option[String] = Some(s1);
-  let r1 = o1 |> get_or_else(|| string.concat("fall", "back"));
+  let r1 = o1.get_or_else(|| string.concat("fall", "back"));
   assert(r1 == "hello");
 
   let o2: Option[String] = None;
-  let r2 = o2 |> get_or_else(|| string.concat("fall", "back"));
+  let r2 = o2.get_or_else(|| string.concat("fall", "back"));
   assert(r2 == "fallback");
 
   let e1 = string.concat("er", "r!");
   let res1: Result[String, String] = Err(e1);
-  let r3 = res1 |> get_or_else(|e| string.concat("handled:", e));
+  let r3 = res1.get_or_else(|e| string.concat("handled:", e));
   assert(r3 == "handled:err!");
 }
 "#;

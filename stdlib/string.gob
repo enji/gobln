@@ -2,7 +2,7 @@
 //!
 //! `String`, `ParseError`, `to_string`, and closed traits `Parse` / `ParseRadix` are
 //! available in the implicit Prelude. Controlled First-Argument ADL resolves `String` and
-//! `ParseError` operations directly in pipelines (e.g. `s |> trim() |> parse[i64]() |> map_err(to_error)`).
+//! `ParseError` operations directly via dot calls (e.g. `s.trim().parse[i64]().map_err(to_error)`).
 
 /// Error returned by strict string parsing and UTF-8 byte decoding.
 enum ParseError derive(Eq, Show) {
@@ -46,12 +46,12 @@ builtin fn to_string[T: Show](x: T) -> String;
 
 /// Strictly parses `s` into target type `T` implementing closed trait `Parse`.
 ///
-/// Does not trim leading or trailing whitespace; compose `s |> trim() |> parse[T]()`.
+/// Does not trim leading or trailing whitespace; compose `s.trim().parse[T]()`.
 ///
 /// # Examples
 /// ```gobln
-/// assert_eq("42" |> parse[i64](), Ok(42));
-/// assert_eq("true" |> parse[bool](), Ok(true));
+/// assert_eq("42".parse[i64](), Ok(42));
+/// assert_eq("true".parse[bool](), Ok(true));
 /// ```
 builtin fn parse[T: Parse](s: String) -> Result[T, ParseError];
 
@@ -61,8 +61,8 @@ builtin fn parse[T: Parse](s: String) -> Result[T, ParseError];
 ///
 /// # Examples
 /// ```gobln
-/// assert_eq("ff" |> parse_radix[u32](16u32), Ok(255u32));
-/// assert_eq("1010" |> parse_radix[i64](2u32), Ok(10));
+/// assert_eq("ff".parse_radix[u32](16u32), Ok(255u32));
+/// assert_eq("1010".parse_radix[i64](2u32), Ok(10));
 /// ```
 builtin fn parse_radix[T: ParseRadix](s: String, radix: u32) -> Result[T, ParseError];
 
@@ -103,8 +103,8 @@ builtin fn chars(s: String) -> Vec[char];
 ///
 /// # Examples
 /// ```gobln
-/// assert("hello world" |> contains("world"));
-/// assert("abc" |> contains(""));
+/// assert("hello world".contains("world"));
+/// assert("abc".contains(""));
 /// ```
 builtin fn contains(s: String, pat: String) -> bool;
 
@@ -112,7 +112,7 @@ builtin fn contains(s: String, pat: String) -> bool;
 ///
 /// # Examples
 /// ```gobln
-/// assert("gobln" |> starts_with("gob"));
+/// assert("gobln".starts_with("gob"));
 /// ```
 builtin fn starts_with(s: String, prefix: String) -> bool;
 
@@ -120,7 +120,7 @@ builtin fn starts_with(s: String, prefix: String) -> bool;
 ///
 /// # Examples
 /// ```gobln
-/// assert("gobln" |> ends_with("ln"));
+/// assert("gobln".ends_with("ln"));
 /// ```
 builtin fn ends_with(s: String, suffix: String) -> bool;
 
@@ -130,7 +130,7 @@ builtin fn ends_with(s: String, suffix: String) -> bool;
 ///
 /// # Examples
 /// ```gobln
-/// assert_eq("a-b-c" |> replace("-", "::"), "a::b::c");
+/// assert_eq("a-b-c".replace("-", "::"), "a::b::c");
 /// ```
 builtin fn replace(s: String, from: String, to: String) -> String;
 
@@ -140,8 +140,8 @@ builtin fn replace(s: String, from: String, to: String) -> String;
 ///
 /// # Examples
 /// ```gobln
-/// assert_eq("--env=FOO=BAR" |> split_once("="), Option.Some(("--env", "FOO=BAR")));
-/// assert_eq("abc" |> split_once(":"), Option.None);
+/// assert_eq("--env=FOO=BAR".split_once("="), Option.Some(("--env", "FOO=BAR")));
+/// assert_eq("abc".split_once(":"), Option.None);
 /// ```
 builtin fn split_once(s: String, sep: String) -> Option[(String, String)];
 
@@ -149,8 +149,8 @@ builtin fn split_once(s: String, sep: String) -> Option[(String, String)];
 ///
 /// # Examples
 /// ```gobln
-/// assert_eq("--flag" |> strip_prefix("--"), Option.Some("flag"));
-/// assert_eq("flag" |> strip_prefix("--"), Option.None);
+/// assert_eq("--flag".strip_prefix("--"), Option.Some("flag"));
+/// assert_eq("flag".strip_prefix("--"), Option.None);
 /// ```
 builtin fn strip_prefix(s: String, prefix: String) -> Option[String];
 
@@ -158,8 +158,8 @@ builtin fn strip_prefix(s: String, prefix: String) -> Option[String];
 ///
 /// # Examples
 /// ```gobln
-/// assert_eq("main.gob" |> strip_suffix(".gob"), Option.Some("main"));
-/// assert_eq("main.rs" |> strip_suffix(".gob"), Option.None);
+/// assert_eq("main.gob".strip_suffix(".gob"), Option.Some("main"));
+/// assert_eq("main.rs".strip_suffix(".gob"), Option.None);
 /// ```
 builtin fn strip_suffix(s: String, suffix: String) -> Option[String];
 
@@ -186,7 +186,7 @@ fn _is_whitespace(c: char) -> bool {
 }
 
 fn _slice_bytes_to_string(bs: Vec[u8], start: usize, end: usize) -> String {
-  let sub = vec.slice(bs, start, end) |> slice.to_vec();
+  let sub = vec.slice(bs, start, end).to_vec();
   match string.from_bytes(sub) {
     Ok(part) -> part,
     Err(_) -> "",
@@ -199,7 +199,7 @@ fn _slice_bytes_to_string(bs: Vec[u8], start: usize, end: usize) -> String {
 ///
 /// # Examples
 /// ```gobln
-/// assert_eq("a\nb\r\n" |> lines(), ["a", "b"]);
+/// assert_eq("a\nb\r\n".lines(), ["a", "b"]);
 /// ```
 fn lines(s: String) -> Vec[String] {
   let cs = string.chars(s);
@@ -209,7 +209,7 @@ fn lines(s: String) -> Vec[String] {
     empty
   } else {
     let init_out: Vec[String] = [];
-    let (out, cur) = (0usize..n) |> fold((init_out, string.with_capacity(0usize)), |(acc, line), i| {
+    let (out, cur) = (0usize..n).fold((init_out, string.with_capacity(0usize)), |(acc, line), i| {
       let c = cs[i];
       if c == '\n' {
         (vec.push(acc, line), string.with_capacity(0usize))
@@ -234,7 +234,7 @@ fn lines(s: String) -> Vec[String] {
 ///
 /// # Examples
 /// ```gobln
-/// assert_eq("a,b,c" |> split(","), ["a", "b", "c"]);
+/// assert_eq("a,b,c".split(","), ["a", "b", "c"]);
 /// ```
 fn split(s: String, sep: String) -> Vec[String]
   requires len(sep) > 0usize
@@ -244,12 +244,12 @@ fn split(s: String, sep: String) -> Vec[String]
   let slen = len(sb);
   let plen = len(pb);
   let init_out: Vec[String] = [];
-  let (out, _, _) = (0usize..(slen + 1usize)) |> foldb((init_out, 0usize, 0usize), |(acc, pos, seg_start), _| {
+  let (out, _, _) = (0usize..(slen + 1usize)).foldb((init_out, 0usize, 0usize), |(acc, pos, seg_start), _| {
     if pos + plen > slen {
       let tail = _slice_bytes_to_string(sb, seg_start, slen);
       Stop((vec.push(acc, tail), slen, slen))
     } else {
-      let matched = (0usize..plen) |> foldb(true, |_, j| {
+      let matched = (0usize..plen).foldb(true, |_, j| {
         if sb[pos + j] == pb[j] {
           Continue(true)
         } else {
@@ -272,13 +272,13 @@ fn split(s: String, sep: String) -> Vec[String]
 ///
 /// # Examples
 /// ```gobln
-/// assert_eq("  one\t\ntwo  " |> split_whitespace(), ["one", "two"]);
+/// assert_eq("  one\t\ntwo  ".split_whitespace(), ["one", "two"]);
 /// ```
 fn split_whitespace(s: String) -> Vec[String] {
   let cs = string.chars(s);
   let n = len(cs);
   let init_out: Vec[String] = [];
-  let (out, cur, in_word) = (0usize..n) |> fold((init_out, string.with_capacity(0usize), false), |(acc, word, active), i| {
+  let (out, cur, in_word) = (0usize..n).fold((init_out, string.with_capacity(0usize), false), |(acc, word, active), i| {
     let c = cs[i];
     if _is_whitespace(c) {
       if active {
@@ -301,12 +301,12 @@ fn split_whitespace(s: String) -> Vec[String] {
 ///
 /// # Examples
 /// ```gobln
-/// assert_eq("  hi  " |> trim_start(), "hi  ");
+/// assert_eq("  hi  ".trim_start(), "hi  ");
 /// ```
 fn trim_start(s: String) -> String {
   let cs = string.chars(s);
   let n = len(cs);
-  let start = (0usize..n) |> foldb(n, |_, i| {
+  let start = (0usize..n).foldb(n, |_, i| {
     if _is_whitespace(cs[i]) {
       Continue(n)
     } else {
@@ -318,7 +318,7 @@ fn trim_start(s: String) -> String {
   } else if start == n {
     ""
   } else {
-    let out = vec.slice(cs, start, n) |> slice.to_vec();
+    let out = vec.slice(cs, start, n).to_vec();
     string.from_chars(out)
   }
 }
@@ -327,12 +327,12 @@ fn trim_start(s: String) -> String {
 ///
 /// # Examples
 /// ```gobln
-/// assert_eq("  hi  " |> trim_end(), "  hi");
+/// assert_eq("  hi  ".trim_end(), "  hi");
 /// ```
 fn trim_end(s: String) -> String {
   let cs = string.chars(s);
   let n = len(cs);
-  let end = (0usize..n) |> foldb(0usize, |_, k| {
+  let end = (0usize..n).foldb(0usize, |_, k| {
     let idx = n - 1usize - k;
     if _is_whitespace(cs[idx]) {
       Continue(0usize)
@@ -345,7 +345,7 @@ fn trim_end(s: String) -> String {
   } else if end == 0usize {
     ""
   } else {
-    let out = vec.slice(cs, 0usize, end) |> slice.to_vec();
+    let out = vec.slice(cs, 0usize, end).to_vec();
     string.from_chars(out)
   }
 }
@@ -354,12 +354,12 @@ fn trim_end(s: String) -> String {
 ///
 /// # Examples
 /// ```gobln
-/// assert_eq(" \t42\n " |> trim(), "42");
+/// assert_eq(" \t42\n ".trim(), "42");
 /// ```
 fn trim(s: String) -> String {
   let cs = string.chars(s);
   let n = len(cs);
-  let start = (0usize..n) |> foldb(n, |_, i| {
+  let start = (0usize..n).foldb(n, |_, i| {
     if _is_whitespace(cs[i]) {
       Continue(n)
     } else {
@@ -369,7 +369,7 @@ fn trim(s: String) -> String {
   if start == n {
     ""
   } else {
-    let end = (0usize..n) |> foldb(start, |_, k| {
+    let end = (0usize..n).foldb(start, |_, k| {
       let idx = n - 1usize - k;
       if _is_whitespace(cs[idx]) {
         Continue(start)
@@ -380,7 +380,7 @@ fn trim(s: String) -> String {
     if start == 0usize && end == n {
       s
     } else {
-      let out = vec.slice(cs, start, end) |> slice.to_vec();
+      let out = vec.slice(cs, start, end).to_vec();
       string.from_chars(out)
     }
   }
@@ -409,7 +409,7 @@ fn join(parts: Vec[String], sep: String) -> String {
     let total_elems = fold(parts, 0usize, |acc, p| acc + len(p));
     let total_cap = total_elems + len(sep) * (n - 1usize);
     let init = string.with_capacity(total_cap);
-    (0usize..n) |> fold(init, |buf, i| {
+    (0usize..n).fold(init, |buf, i| {
       if i == 0usize {
         string.append(buf, parts[i])
       } else {

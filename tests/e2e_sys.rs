@@ -389,7 +389,7 @@ fn exercise_sys() -> i64 with(Sys) {
 
 fn inner_alloc_and_fail(tag: String) -> i64 with(Failed[Error]) {
   let tmp_s = string.append(tag, "_heap_local_string");
-  let tmp_v: Vec[i64] = [1, 2, 3, 4, 5] |> vec.push(6);
+  let tmp_v: Vec[i64] = [1, 2, 3, 4, 5].(vec.push)(6);
   let msg = string.append("failed:", tmp_s);
   if len(tmp_v) > 0usize {
     Failed.fail(Error.new(ErrorKind.Io, msg))
@@ -399,7 +399,7 @@ fn inner_alloc_and_fail(tag: String) -> i64 with(Failed[Error]) {
 }
 
 fn middle_alloc_and_propagate() -> i64 with(Failed[Error]) {
-  let mid_v: Vec[i64] = [10, 20, 30] |> vec.push(40);
+  let mid_v: Vec[i64] = [10, 20, 30].(vec.push)(40);
   let mid_s = string.append("mid_", "frame_buf");
   let x = inner_alloc_and_fail(mid_s);
   x + (len(mid_v) as i64)
@@ -476,11 +476,11 @@ fn parse_pos(s: String) -> Result[i64, ParseErr] {
 
 fn load_num(s: String) -> i64 with(Failed[Error]) {
   parse_pos(s)
-    |> Result.map_err(|e| match e {
+    .(Result.map_err)(|e| match e {
       ParseErr.Empty -> Error.new(ErrorKind.InvalidInput, "empty input"),
       ParseErr.BadDigit(raw) -> Error.new(ErrorKind.InvalidData, "bad: {raw}"),
     })
-    |> Result.or_fail()
+    .(Result.or_fail)()
 }
 
 fn read_cwd_direct() -> String with(Sys, Failed[Error]) {
@@ -514,7 +514,7 @@ fn main() with(Console, Sys) {
   };
 
   // 3. ADL `map_err` on Result
-  let mapped = parse_pos("") |> map_err(|_| Error.other("adl"));
+  let mapped = parse_pos("").map_err(|_| Error.other("adl"));
   match mapped {
     Ok(_) -> assert(false),
     Err(e) -> assert_eq(e, Error.other("adl")),

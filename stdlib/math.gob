@@ -29,7 +29,7 @@ fn _mul_mod_u64(a: u64, b: u64, m: u64) -> u64 {
   if m == 1u64 {
     0u64
   } else {
-    let (res, _, _) = (0..65) |> foldb((0u64, a % m, b % m), |(acc, x, y), _| {
+    let (res, _, _) = (0..65).foldb((0u64, a % m, b % m), |(acc, x, y), _| {
       if y == 0u64 {
         Stop((acc, x, y))
       } else {
@@ -88,7 +88,7 @@ fn abs_i64(x: i64) -> i64
 /// assert_eq(gcd(0u64, 0u64), 0u64);
 /// ```
 fn gcd(a: u64, b: u64) -> u64 {
-  let (g, _) = (0..128) |> foldb((a, b), |(x, y), _| {
+  let (g, _) = (0..128).foldb((a, b), |(x, y), _| {
     if y == 0u64 {
       Stop((x, y))
     } else {
@@ -135,7 +135,7 @@ fn lcm(a: u64, b: u64) -> u64 {
 /// assert_eq(240 * x + 46 * y, g);
 /// ```
 fn extended_gcd(a: i64, b: i64) -> (i64, i64, i64) {
-  let (r, _, x, _, y, _) = (0..128) |> foldb((a, b, 1, 0, 0, 1), |(old_r, cur_r, old_s, cur_s, old_t, cur_t), _| {
+  let (r, _, x, _, y, _) = (0..128).foldb((a, b, 1, 0, 0, 1), |(old_r, cur_r, old_s, cur_s, old_t, cur_t), _| {
     if cur_r == 0 {
       Stop((old_r, cur_r, old_s, cur_s, old_t, cur_t))
     } else {
@@ -176,7 +176,7 @@ fn mod_inv(a: u64, m: u64) -> Option[u64]
   if m == 1u64 {
     Option.Some(0u64)
   } else {
-    let (r, _, t, _) = (0..128) |> foldb((m, a % m, 0u64, 1u64), |(old_r, cur_r, old_t, cur_t), _| {
+    let (r, _, t, _) = (0..128).foldb((m, a % m, 0u64, 1u64), |(old_r, cur_r, old_t, cur_t), _| {
       if cur_r == 0u64 {
         Stop((old_r, cur_r, old_t, cur_t))
       } else {
@@ -221,7 +221,7 @@ fn mod_pow(base: u64, exp: u64, modulus: u64) -> u64
   if modulus == 1u64 {
     0u64
   } else {
-    let (res, _, _) = (0..65) |> foldb((1u64, base % modulus, exp), |(acc, b, e), _| {
+    let (res, _, _) = (0..65).foldb((1u64, base % modulus, exp), |(acc, b, e), _| {
       if e == 0u64 {
         Stop((acc, b, e))
       } else {
@@ -259,7 +259,7 @@ fn mod_pow(base: u64, exp: u64, modulus: u64) -> u64
 /// assert_eq(pow_u64(0u64, 0u32), 1u64);
 /// ```
 fn pow_u64(base: u64, exp: u32) -> u64 {
-  let (res, _, _) = (0..33) |> foldb((1u64, base, exp), |(acc, b, e), _| {
+  let (res, _, _) = (0..33).foldb((1u64, base, exp), |(acc, b, e), _| {
     if e == 0u32 {
       Stop((acc, b, e))
     } else {
@@ -293,7 +293,7 @@ fn pow_u64(base: u64, exp: u32) -> u64 {
 /// assert_eq(isqrt(15u64), 3u64);
 /// ```
 fn isqrt(n: u64) -> u64 {
-  let (root, _) = (0u64..32u64) |> fold((0u64, 0u64), |(r, rem), i| {
+  let (root, _) = (0u64..32u64).fold((0u64, 0u64), |(r, rem), i| {
     let shift = (31u64 - i) * 2u64;
     let rem2 = (rem << 2u64) | ((n >> shift) & 3u64);
     let cand = (r << 2u64) | 1u64;
@@ -320,7 +320,7 @@ fn isqrt(n: u64) -> u64 {
 /// assert_eq(icbrt(26u64), 2u64);
 /// ```
 fn icbrt(n: u64) -> u64 {
-  let (root, _) = (0u64..22u64) |> fold((0u64, 0u64), |(r, rem), i| {
+  let (root, _) = (0u64..22u64).fold((0u64, 0u64), |(r, rem), i| {
     let shift = (21u64 - i) * 3u64;
     let bits = if shift >= 64u64 {
       0u64
@@ -367,7 +367,7 @@ fn binomial(n: u64, k: u64) -> u64 {
     if k2 == 0u64 {
       1u64
     } else {
-      (1u64..=k2) |> fold(1u64, |acc, i| {
+      (1u64..=k2).fold(1u64, |acc, i| {
         let num = n - k2 + i;
         let g = gcd(acc, i);
         let d = i / g;

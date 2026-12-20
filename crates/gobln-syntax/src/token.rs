@@ -68,7 +68,6 @@ pub enum TokenKind {
   AmpAmp,   // &&
   Pipe,     // |
   PipePipe, // ||
-  PipeGt,   // |>
   Caret,    // ^
   Tilde,    // ~
   Shl,      // <<
@@ -148,7 +147,6 @@ impl TokenKind {
       Self::AmpAmp => "`&&`",
       Self::Pipe => "`|`",
       Self::PipePipe => "`||`",
-      Self::PipeGt => "`|>`",
       Self::Caret => "`^`",
       Self::Tilde => "`~`",
       Self::Shl => "`<<`",

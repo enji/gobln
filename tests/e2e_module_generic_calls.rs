@@ -3,7 +3,7 @@
 //! - Single-segment module: `mod_name.func[T](args...)`, `mod_name.func[T, U](args...)`
 //! - Nested module path: `a.b.func[T](args...)`, short module qualifier `b.func[T](args...)`,
 //!   and aliased module qualifier `use a.b as m; m.func[T](args...)`
-//! - Pipelined module-qualified calls: `x |> mod_name.func[T](...)` and `x |> a.b.func[T](...)`
+//! - Parenthesized dot-call module-qualified calls: `x.(mod_name.func)[T](...)` and `x.(a.b.func)[T](...)`
 //! - Stdlib lowercase module-qualified generic calls: `std.string.parse[i64](...)`
 //! - Diagnostics for arity mismatch, unsatisfied trait bounds, private generic functions,
 //!   and non-generic functions called with explicit type arguments.
@@ -154,7 +154,7 @@ use std.string as str_mod;
 use std.testing.assert_eq;
 
 fn main() with(Console) {
-  let m: Map[String, String] = map.new() |> insert("port", "8080") |> insert("flag", "true");
+  let m: Map[String, String] = map.new().insert("port", "8080").insert("flag", "true");
   let sub = cmdopt.new_sub(m);
 
   // 1. Single-segment module-qualified generic calls: `mod.func[T](args)` and `mod.func[T, U](args)`.
@@ -163,14 +163,14 @@ fn main() with(Console) {
   let picked = cmdopt.pick_or[String](Some("config.toml"), "default.toml");
   let pair = cmdopt.make_pair[i64, String](42, "ok");
 
-  // 2. Pipelined module-qualified generic calls: `x |> mod.func[T](...)`.
-  let port_piped = sub |> cmdopt.require_pos[i64]("port");
+  // 2. Parenthesized dot-call module-qualified generic calls: `x.(mod.func)[T](...)`.
+  let port_piped = sub.(cmdopt.require_pos)[i64]("port");
 
   // 3. Nested module-qualified generic calls: `a.b.func[T](...)`, short `b.func[T](...)`, alias `ab_alias.func[T, U](...)`.
   let h1 = a.b.wrap[String]("hello");
   let v1 = a.b.unwrap[String](h1);
   let h2 = b.wrap[i64](99);
-  let v2 = h2 |> b.unwrap[i64]();
+  let v2 = h2.(b.unwrap)[i64]();
   let zp = ab_alias.zip_pair[String, i64]("age", 7);
 
   // 4. Stdlib lowercase module-qualified generic calls.

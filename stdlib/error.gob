@@ -52,10 +52,10 @@ type Error = (
 /// # Examples
 /// ```gobln
 /// let none_i: Option[i64] = None;
-/// assert_eq(Some(42) |> get_or(0), 42);
-/// assert_eq(none_i |> get_or(7), 7);
+/// assert_eq(Some(42).get_or(0), 42);
+/// assert_eq(none_i.get_or(7), 7);
 /// let err_i: Result[i64, String] = Err("bad");
-/// assert_eq(err_i |> get_or(9), 9);
+/// assert_eq(err_i.get_or(9), 9);
 /// ```
 builtin fn get_or[C, T](x: C, default: T) -> T;
 
@@ -68,9 +68,9 @@ builtin fn get_or[C, T](x: C, default: T) -> T;
 /// # Examples
 /// ```gobln
 /// let none_i: Option[i64] = None;
-/// assert_eq(none_i |> get_or_else(|| 10 + 5), 15);
+/// assert_eq(none_i.get_or_else(|| 10 + 5), 15);
 /// let err_s: Result[usize, String] = Err("oops");
-/// assert_eq(err_s |> get_or_else(|e| len(e)), 4usize);
+/// assert_eq(err_s.get_or_else(|e| len(e)), 4usize);
 /// ```
 builtin fn get_or_else[C, F, T](x: C, fallback: F) -> T;
 
@@ -82,10 +82,10 @@ builtin fn get_or_else[C, F, T](x: C, fallback: F) -> T;
 ///
 /// # Examples
 /// ```gobln
-/// let doubled = Some(21) |> and_then(|x| Some(x * 2)) |> get_or(0);
+/// let doubled = Some(21).and_then(|x| Some(x * 2)).get_or(0);
 /// assert_eq(doubled, 42);
 /// let ok_r: Result[i64, String] = Ok(10);
-/// let chained = ok_r |> and_then(|x| Ok(x + 5)) |> get_or(0);
+/// let chained = ok_r.and_then(|x| Ok(x + 5)).get_or(0);
 /// assert_eq(chained, 15);
 /// ```
 builtin fn and_then[C, F, R](x: C, f: F) -> R;

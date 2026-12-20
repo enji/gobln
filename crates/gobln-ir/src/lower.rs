@@ -8239,7 +8239,7 @@ impl<'m> FnBuilder<'m> {
   }
 
   /// Lowers a traversal callback block with automatic fresh-`LocalId` alpha-renaming.
-  /// When the callback wraps a direct call to an eligible pure user function (e.g. `xs |> map(double)`),
+  /// When the callback wraps a direct call to an eligible pure user function (e.g. `xs.map(double)`),
   /// inlines the function body directly into the fused loop without emitting a `Call`.
   fn lower_fused_callback(&mut self, body: &TypedBlock, bindings: &[(&str, Option<LocalId>)]) -> Option<LocalId> {
     if body.stmts.is_empty()
@@ -11355,7 +11355,7 @@ impl<'m> FnBuilder<'m> {
         Ty::Vec(t) => self.module.lower_ty(t),
         _ => IrType::I64,
       };
-      // Standalone `rev(vec)` (or `xs |> filter(p) |> rev()`) where the source is a `Vec[T]`
+      // Standalone `rev(vec)` (or `xs.filter(p).rev()`) where the source is a `Vec[T]`
       // lowers to FBIP `VecReverse`: reverses in-place when `rc == 1` (0 extra allocs), CoW when `rc > 1`.
       if matches!(source.ty, Ty::Vec(_))
         && !matches!(

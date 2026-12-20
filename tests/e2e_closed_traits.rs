@@ -218,7 +218,7 @@ fn rejects_unsatisfied_or_non_closed_trait_bounds_with_e0303() {
   // Unsupported custom type in type-directed prelude `len` / `map` reports E0208_INVALID_OPERATION.
   for bad_dispatch in [
     "type Boxed = (n: i64);\nfn f(b: Boxed) -> usize { len(b) }",
-    "type Boxed = (n: i64);\nfn f(b: Boxed) -> Vec[i64] { b |> map(|x| x) }",
+    "type Boxed = (n: i64);\nfn f(b: Boxed) -> Vec[i64] { b.map(|x| x) }",
   ] {
     let ast = parse_source("bad_dispatch.gob", bad_dispatch).expect("should parse");
     let errs = check_program("bad_dispatch.gob", bad_dispatch, &ast).expect_err("must reject unsupported receiver");
@@ -243,11 +243,11 @@ enum Command derive(Eq, Ord, Hash, Show) {
 }
 
 fn contains[T: Eq](xs: Vec[T], target: T) -> bool {
-  xs |> any(|x| x == target)
+  xs.any(|x| x == target)
 }
 
 fn join_show[T: Show](xs: Vec[T], sep: String) -> String {
-  xs |> map(|x| to_string(x)) |> string.join(sep)
+  xs.map(|x| to_string(x)).(string.join)(sep)
 }
 
 fn max_pair[T: Ord](a: T, b: T) -> T {
@@ -269,9 +269,9 @@ fn main() with(Console) {
   assert(arr_a == arr_b);
 
   let m: Map[Point, String] = map.new()
-    |> map.insert(p1, "origin-ish")
-    |> map.insert(p2, "target");
-  let label = map.get(m, (3, 4)) |> get_or("missing");
+    .(map.insert)(p1, "origin-ish")
+    .(map.insert)(p2, "target");
+  let label = map.get(m, (3, 4)).get_or("missing");
   assert(label == "target");
 
   let top = max_pair(p1, p2);
@@ -323,31 +323,31 @@ fn check_even(n: i64) -> Result[String, String] {
 fn main() with(Console) {
   // 1. Type-directed get_or / get_or_else / and_then on Option and Result
   let opt_val = parse_pos(10)
-    |> and_then(|x| parse_pos(x + 5))
-    |> get_or(0);
+    .and_then(|x| parse_pos(x + 5))
+    .get_or(0);
   assert(opt_val == 15);
 
   let opt_short = parse_pos(-3)
-    |> and_then(|x| {
+    .and_then(|x| {
       Console.println("MUST_NOT_RUN");
       Some(x)
     })
-    |> get_or_else(|| 99);
+    .get_or_else(|| 99);
   assert(opt_short == 99);
 
   let res_ok: Result[i64, String] = Ok(4);
   let res_chained = res_ok
-    |> and_then(|x| check_even(x * 2))
-    |> get_or_else(|e| "err:{e}");
+    .and_then(|x| check_even(x * 2))
+    .get_or_else(|e| "err:{e}");
   assert(res_chained == "even:8");
 
   let res_err: Result[i64, String] = Err("boom");
   let res_short = res_err
-    |> and_then(|x| {
+    .and_then(|x| {
       Console.println("MUST_NOT_RUN");
       check_even(x)
     })
-    |> get_or_else(|e| "caught:{e}");
+    .get_or_else(|e| "caught:{e}");
   assert(res_short == "caught:boom");
 
   // 2. Type-directed len / is_empty across built-in collections including Grid
@@ -359,14 +359,14 @@ fn main() with(Console) {
   assert(ts == "42:true:(1, 2)");
 
   // 4. Type-directed collect into Vec, Set, Map, Deque, and String (from char)
-  let v: Vec[i64] = (1..=4) |> map(|x| x * 2) |> collect();
-  let st: Set[i64] = [1, 2, 2, 3, 3, 3] |> collect();
-  let mp: Map[i64, String] = (1..=3) |> map(|k| (k, "v{k}")) |> collect();
-  let dq: Deque[i64] = (0..3) |> collect();
-  let chars_str: String = string.chars("a-b-c") |> filter(|c| c != '-') |> collect();
+  let v: Vec[i64] = (1..=4).map(|x| x * 2).collect();
+  let st: Set[i64] = [1, 2, 2, 3, 3, 3].collect();
+  let mp: Map[i64, String] = (1..=3).map(|k| (k, "v{k}")).collect();
+  let dq: Deque[i64] = (0..3).collect();
+  let chars_str: String = string.chars("a-b-c").filter(|c| c != '-').collect();
 
   assert(len(v) == 4 && len(st) == 3 && len(mp) == 3 && len(dq) == 3);
-  assert((map.get(mp, 2) |> get_or("")) == "v2");
+  assert(map.get(mp, 2).get_or("") == "v2");
   assert(chars_str == "abc");
 
   Console.println("{opt_val}:{opt_short}:{res_chained}:{res_short}:{chars_str}");
@@ -387,20 +387,20 @@ fn wrap_str(n: i64) -> Result[String, String] {
 }
 
 fn main() {
-  let a = Some(10) |> and_then(|x| Some("v={x}")) |> get_or_else(|| "none");
+  let a = Some(10).and_then(|x| Some("v={x}")).get_or_else(|| "none");
   assert(a == "v=10");
-  let b = wrap_str(4) |> and_then(|s| Ok("{s}!")) |> get_or_else(|e| e);
+  let b = wrap_str(4).and_then(|s| Ok("{s}!")).get_or_else(|e| e);
   assert(b == "ok:4!");
-  let c = wrap_str(-2) |> and_then(|s| Ok("{s}!")) |> get_or_else(|e| "err:{e}");
+  let c = wrap_str(-2).and_then(|s| Ok("{s}!")).get_or_else(|e| "err:{e}");
   assert(c == "err:bad:-2");
   let s = to_string(12345);
   assert(s == "12345");
-  let v: Vec[i64] = (1..=4) |> map(|x| x * 2) |> collect();
-  let st: Set[i64] = [1, 2, 2, 3] |> collect();
-  let mp: Map[i64, i64] = (1..=3) |> map(|k| (k, k * 10)) |> collect();
-  let dq: Deque[i64] = (0..3) |> collect();
+  let v: Vec[i64] = (1..=4).map(|x| x * 2).collect();
+  let st: Set[i64] = [1, 2, 2, 3].collect();
+  let mp: Map[i64, i64] = (1..=3).map(|k| (k, k * 10)).collect();
+  let dq: Deque[i64] = (0..3).collect();
   let g = Grid.new[i64](2, 3, 0);
-  let cs: String = string.chars("a-b-c") |> filter(|ch| ch != '-') |> collect();
+  let cs: String = string.chars("a-b-c").filter(|ch| ch != '-').collect();
   assert(len(v) == 4 && len(st) == 3 && len(mp) == 3 && len(dq) == 3 && len(g) == 6 && cs == "abc");
 }
 "#;

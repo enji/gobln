@@ -88,10 +88,10 @@ use std.testing.{assert, assert_eq};
 
 fn main() with(Io) {
   let app = command("demo")
-  |> cmdopt.version("1.2.3")
-  |> cli.add_flag(flag("verbose") |> cmdopt.short('v'))
-  |> cli.add_opt(opt("port") |> cmdopt.short('p') |> cmdopt.default_val("8080"))
-  |> cli.add_pos(pos("file") |> cmdopt.required());
+    .(cmdopt.version)("1.2.3")
+    .(cli.add_flag)(flag("verbose").(cmdopt.short)('v'))
+    .(cli.add_opt)(opt("port").(cmdopt.short)('p').(cmdopt.default_val)("8080"))
+    .(cli.add_pos)(pos("file").(cmdopt.required)());
 
   let argv: Vec[String] = ["demo", "-v", "--port=9090", "input.gob"];
   match parse_argv(app, argv) {

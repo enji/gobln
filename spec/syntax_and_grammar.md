@@ -10,17 +10,22 @@ Gobln's grammar enforces **a single valid syntactic representation** for every s
 
 1. **Shebang Support:** If byte offset 0 of a source file starts with `#!`, everything up to the first newline (or EOF) is ignored as a comment. This allows `.gob` files to be executed directly as scripts (e.g., `#!/usr/bin/env -S gob run`).
 2. **Strict Delimiter Roles:**
-  - `{ ... }` is restricted to **executable code blocks** (`fn` bodies, `test` bodies, block lambda bodies, `if`/`else`, `match`, `handle`). There are no off-side (indentation-sensitive) rules.
-  - `| ... |` introduces the parameter list of **Rust-style lambda expressions** (`|x| expr`, `|x, y| { ... }`, zero-arg `|| expr` / `|| { ... }`, typed `|x: i64| -> i64 { ... }`, tuple destructuring `|(acc, a, b), _| { ... }`). Legacy `{ x -> ... }` and trailing block syntax are forbidden (`E0109_FORBIDDEN_CONSTRUCT`). In binary operator position, `|` is bitwise OR, `||` is logical OR, and `|>` is pipeline (tokenized via maximal munch).
-  - `( ... )` is used for **tuple literals, tuple types, function parameter/argument lists, and metadata attributes (`derive(...)`, `with(...)`)**.
-  - `[ ... ]` is used for **generic type arguments (`Vec[T]`, `Array[T, N]`, `foo[T]()`, `Type.func[T]()`, `mod.func[T]()`, `a.b.func[T]()`)** and **array/collection literals (`[1, 2, 3]`)**. Explicit type arguments `[T, ...]` are only valid directly before a call `(...)` on an identifier, type-qualified path, or lowercase module-qualified path.
+
+- `{ ... }` is restricted to **executable code blocks** (`fn` bodies, `test` bodies, block lambda bodies, `if`/`else`, `match`, `handle`). There are no off-side (indentation-sensitive) rules.
+- `| ... |` introduces the parameter list of **Rust-style lambda expressions** (`|x| expr`, `|x, y| { ... }`, zero-arg `|| expr` / `|| { ... }`, typed `|x: i64| -> i64 { ... }`, tuple destructuring `|(acc, a, b), _| { ... }`). Legacy `{ x -> ... }` and trailing block syntax are forbidden (`E0109_FORBIDDEN_CONSTRUCT`). In binary operator position, `|` is bitwise OR and `||` is logical OR (tokenized via maximal munch). The pipeline operator `|>` is **removed / forbidden** (`E0109_FORBIDDEN_CONSTRUCT`); use dot-call chaining (`expr.fn(args)` or `expr.(mod.fn)(args)`).
+- `( ... )` is used for **tuple literals, tuple types, function parameter/argument lists, and metadata attributes (`derive(...)`, `with(...)`)**.
+- `[ ... ]` is used for **generic type arguments (`Vec[T]`, `Array[T, N]`, `foo[T]()`, `Type.func[T]()`, `mod.func[T]()`, `a.b.func[T]()`)** and **array/collection literals (`[1, 2, 3]`)**. Explicit type arguments `[T, ...]` are only valid directly before a call `(...)` on an identifier, type-qualified path, or lowercase module-qualified path.
+
 3. **Dot-Unified Path Resolution and Case Conventions (`::` Forbidden):**
-  - All qualified paths use `.` exclusively (`::` is forbidden: `E0109_FORBIDDEN_CONSTRUCT`).
-  - `PascalCase` identifiers: types, `enum` variants, traits, and effects (e.g., `Color.Red`, `Option.Some(v)`, `Fs.read_to_string`, `Console.println`, `Sys.args`, `ErrorKind.NotFound`).
-  - `snake_case` identifiers: modules, variables, functions, and tuple fields (e.g., `math.gcd`, `math.PI`, `vec.new()`, `string.from_bytes`, `bigint.from_i64`, `io.println`, `point.x`). Automatic PascalCase module aliases (`Math.*`, `Vec.*`, `String.*`, `BigInt.*`, `Io.*`, `Map.*`, `Set.*`, `Slice.*`, `Array.*`) are disallowed (`E0203_UNDEFINED_SYMBOL`).
+
+- All qualified paths use `.` exclusively (`::` is forbidden: `E0109_FORBIDDEN_CONSTRUCT`).
+- `PascalCase` identifiers: types, `enum` variants, traits, and effects (e.g., `Color.Red`, `Option.Some(v)`, `Fs.read_to_string`, `Console.println`, `Sys.args`, `ErrorKind.NotFound`).
+- `snake_case` identifiers: modules, variables, functions, and tuple fields (e.g., `math.gcd`, `math.PI`, `vec.new()`, `string.from_bytes`, `bigint.from_i64`, `io.println`, `point.x`). Automatic PascalCase module aliases (`Math.*`, `Vec.*`, `String.*`, `BigInt.*`, `Io.*`, `Map.*`, `Set.*`, `Slice.*`, `Array.*`) are disallowed (`E0203_UNDEFINED_SYMBOL`).
+
 4. **Forbidden Constructs and Type Conversion Policy:**
-  - **Forbidden constructs:** macros, custom infix operators, implicit operator precedence changes, `::` path separators, `null`/`nil`, `as` casts in expressions (only `use ... as Alias` is allowed), `while`/`loop`/`for`/`break`/`continue`/`goto`, statement-level `return`, `do` notation, wildcard imports (`use mod.*;`), user-defined `trait` declarations and inherent `impl Type { ... }` blocks (custom `impl Trait for Type` is allowed **only** for the 7 closed built-in traits on user-defined nominal types in their defining module, with pure methods and no duplicates), `range(a, b)` calls, anonymous named tuples `(x: 1, y: 2)`, brace-delimited records/variants (`Point { x: 1, y: 2 }`), empty `with()`, and compound assignment operators (`+=`, `-=`, `&=`, `|=`, `^=`, `<<=`, `>>=`, etc.).
-  - **Type conversions:** `x as T` in expressions is forbidden (`E0109_FORBIDDEN_CONSTRUCT`); use explicit conversion functions (`bitcast[T](x)`, `retag[T](x)`, `widen[T](x)`, `narrow[T](x)`) or `String.parse[T]` instead. Legacy `convert[T](x)` is removed (`E0109_FORBIDDEN_CONSTRUCT`).
+
+- **Forbidden constructs:** macros, custom infix operators, implicit operator precedence changes, `::` path separators, `null`/`nil`, `as` casts in expressions (only `use ... as Alias` is allowed), `while`/`loop`/`for`/`break`/`continue`/`goto`, statement-level `return`, `do` notation, wildcard imports (`use mod.*;`), user-defined `trait` declarations and inherent `impl Type { ... }` blocks (custom `impl Trait for Type` is allowed **only** for the 7 closed built-in traits on user-defined nominal types in their defining module, with pure methods and no duplicates), `range(a, b)` calls, anonymous named tuples `(x: 1, y: 2)`, brace-delimited records/variants (`Point { x: 1, y: 2 }`), empty `with()`, and compound assignment operators (`+=`, `-=`, `&=`, `|=`, `^=`, `<<=`, `>>=`, etc.).
+- **Type conversions:** `x as T` in expressions is forbidden (`E0109_FORBIDDEN_CONSTRUCT`); use explicit conversion functions (`bitcast[T](x)`, `retag[T](x)`, `widen[T](x)`, `narrow[T](x)`) or `String.parse[T]` instead. Legacy `convert[T](x)` is removed (`E0109_FORBIDDEN_CONSTRUCT`).
 
 ---
 
@@ -29,6 +34,7 @@ Gobln's grammar enforces **a single valid syntactic representation** for every s
 Source files (`.gob`) are UTF-8 encoded.
 
 ### 2.1 Shebang, Whitespace, and Comment Rules
+
 - **Shebang:** `#!...\n` at byte offset 0 is ignored.
 - **Whitespace:** Space (`0x20`), Tab (`0x09`), LF (`0x0A`), CR (`0x0D`).
 - **Line comments (`//` only):** Only `// ...` line comments are allowed. Block comments `/* ... */` are forbidden (`E0109_FORBIDDEN_CONSTRUCT`).
@@ -37,24 +43,28 @@ Source files (`.gob`) are UTF-8 encoded.
   - Detached `///` comments (separated by a blank line, at EOF, before `use`/`test`, or inside functions/blocks) are syntax errors (`E0112_MISPLACED_DOC_COMMENT`).
 
 ### 2.2 Identifiers and Keywords
+
 ```ebnf
 snake_ident  = ( 'a'..'z' | '_' ) { 'a'..'z' | '0'..'9' | '_' } ;
 pascal_ident = 'A'..'Z' { 'a'..'z' | 'A'..'Z' | '0'..'9' | '_' } ;
 ```
 
 **Keywords:**
+
 ```text
 fn      let     type    enum    effect  with    handle  match
 if      else    guard   derive  impl    for     use     as
 test    requires ensures true   false   bitcast retag   widen
 narrow
 ```
+
 - `as` is permitted **only** for import aliases (`use path.Item as Alias;`). `x as i32` in expressions triggers `E0109_FORBIDDEN_CONSTRUCT`.
 - `impl` and `for` are permitted **only** in custom built-in trait implementations (`impl[T: Bound] Trait for Type { fn ... }`). Inherent `impl MyType { ... }`, `for` loops, and stray `for` expressions are forbidden (`E0109_FORBIDDEN_CONSTRUCT`).
 - `trait`, `while`, `loop`, `break`, `continue`, `goto`, `null`, `nil`, `do`, `return`, `mut`, `var`, `const` are unconditionally forbidden (`E0109_FORBIDDEN_CONSTRUCT`).
 - Reassigning an existing binding (`x = expr;`) is forbidden (`E0109_FORBIDDEN_CONSTRUCT`); only shadowing in the same scope (`let x = expr;`) is permitted.
 
 ### 2.3 Literals, Strict Floats, Byte Literals, and Ranges
+
 - **Integer literals:** Decimal (`42`, `1_000`), hex (`0xFF`), binary (`0b1010`), with optional suffix `i32`, `i64` (default), `u8`, `u16`, `u32`, `u64`, `usize`. Unsuffixed literals default to `i64` and unify contextually with `usize` / `u*` / `i32` when expected, rejecting out-of-range values at compile time.
 - **Float literals (strict rule):**
   - Require **at least one digit on both sides** of `.` (`0.0`, `0.5`, `1.25f32`, `1.0e-5`).
@@ -98,7 +108,7 @@ use net.http.Client as HttpClient;     // Alias
   - **Opt-in arbitrary-precision integers (`std.bigint`, `stdlib/bigint.gob`):** Imported via `use std.bigint.BigInt;` or `use std.bigint.{BigInt, ...};` (qualified `BigInt.*`, with Controlled First-Argument ADL on `BigInt` receivers). Provides `from_i64`, `from_u64`, checked narrowing `to_i64`/`to_u64`, `to_f64`, `add`, `sub`, `mul`, `div`, `rem`, `neg`, `abs`, `pow`, `gcd`, `mod_pow`, `bit_len`, `signum`, `is_zero`, and closed built-in traits `Eq`, `Ord`, `Hash`, `Show`, `Numeric`, `Parse`, and `ParseRadix`. Backed by an optional conditional runtime crate (`gobln-rt-bigint` on native / conditional Wasm runtime on `--target wasi`) that is linked/emitted only when `BigInt` operations are reachable post-DCE.
   - **Opt-in system & host interface (`std.sys`, `stdlib/sys.gob`):** Imported via `use std.sys.Sys;` or `use std.sys.{Sys, args, env, exit, cwd, os, arch};`. Provides the `Sys` effect and effectful host operations `Sys.args() -> Vec[String] with(Sys)`, `Sys.env(key: String) -> Option[String] with(Sys)`, `Sys.exit(code: i32) -> ! with(Sys)`, `Sys.cwd() -> String with(Sys, Failed[Error])`, plus pure compile-time target queries `Sys.os() -> String` and `Sys.arch() -> String`.
   - **Built-in `Vec` & `Slice` module operations (`std.vec` / `std.slice`):** `Vec.new`, `Vec.with_capacity`, `Vec.repeat`, `Vec.from_array`, `Vec.len`, `Vec.get`, `Vec.push`, `Vec.set`, `Vec.pop`, `Vec.update`, `Vec.swap`, `Vec.append`, `Vec.reverse`, `Vec.sort_by_key`, `Vec.dedup`, `Vec.binary_search`, `Vec.permutations`, `Vec.combinations`, `Vec.next_permutation`, `Vec.slice`; and `Slice.len`, `Slice.is_empty`, `Slice.get`, `Slice.slice`, `Slice.to_vec`.
-  - **Built-in `String` & `ParseError` operations (`std.string`, `stdlib/string.gob`):** `String.parse[T: Parse]`, `String.parse_radix[T: ParseRadix]`, `String.with_capacity`, `String.append`, `String.push_char`, `String.from_bytes`, `String.from_chars`, `String.bytes`, `String.chars`, `String.lines`, `String.split` (traps if `sep == ""`), `String.split_once`, `String.split_whitespace`, `String.strip_prefix`, `String.strip_suffix`, `String.trim`, `String.trim_start`, `String.trim_end`, `String.contains`, `String.starts_with`, `String.ends_with`, `String.replace`, `String.join` (pre-sized FBIP join on `Vec[String]`, also via ADL `parts |> join(sep)`), `String.len`, `String.concat`, `String.eq`; plus `ParseError` and `ParseError.to_error(err: ParseError) -> Error` (all receiver operations also work via Controlled First-Argument ADL).
+  - **Built-in `String` & `ParseError` operations (`std.string`, `stdlib/string.gob`):** `string.parse[T: Parse]`, `string.parse_radix[T: ParseRadix]`, `string.with_capacity`, `string.append`, `string.push_char`, `string.from_bytes`, `string.from_chars`, `string.bytes`, `string.chars`, `string.lines`, `string.split` (traps if `sep == ""`), `string.split_once`, `string.split_whitespace`, `string.strip_prefix`, `string.strip_suffix`, `string.trim`, `string.trim_start`, `string.trim_end`, `string.contains`, `string.starts_with`, `string.ends_with`, `string.replace`, `string.join` (pre-sized FBIP join on `Vec[String]`, also via ADL `parts.join(sep)`), `string.len`, `string.concat`, `string.eq`; plus `ParseError` and `ParseError.to_error(err: ParseError) -> Error` (all receiver operations also work via Controlled First-Argument ADL).
   - **Closed built-in traits:** `Eq`, `Ord` (`Ord.cmp`, `Ord.max`, `Ord.min`), `Hash`, `Show`, `Numeric`, `Parse`, `ParseRadix` (plus derive-only `Discriminant` on `enum` and `CRepr` on `type`).
   - **Error, formatting, length, arithmetic & traversal/collection primitives (type-directed static dispatch):** `Failed` (`Failed.fail` / `Failed.raise`, `Failed.catch` / `catch`), `ErrorKind` (`NotFound`, `PermissionDenied`, `AlreadyExists`, `InvalidInput`, `InvalidData`, `UnexpectedEof`, `TimedOut`, `Interrupted`, `Unsupported`, `Io`, `Other`), `Error` (`Error.new`, `Error.other`), `Result.map_err`, `Result.or_fail`, `get_or`, `get_or_else`, `and_then` (statically dispatched for `Option[T]` and `Result[T, E]`; `unwrap_or` / `unwrap_or_else` are removed), `to_string` (dispatched for `Show` types), `len`, `is_empty`, `saturating_sub`, `collect`, `each`, `eachb`, `fold`, `foldb`, `scan`, `scanb`, `converge`, `event_loop`, `map`, `filter`, `filter_map`, `flat_map`, `flatten`, `step_by`, `chain`, `zip`, `zip_with_index` (yields `(T, usize)`; `enumerate` is removed), `windows`, `chunks`, `take`, `take_while`, `drop`, `drop_while`, `skip_while`, `rev`, `sum`, `product`, `max`, `min`, `count`, `any`, `all`, `find`, `find_map`, `position`, `nth`.
   - **Qualified I/O effects, types, minimal stdio & aliases (`std.io`, `stdlib/io.gob`):** `Console` (`Console.println`, `Console.print`, `Console.eprint`, `Console.eprintln`, `Console.read_line`), `Fs` (Rust `std::fs`-aligned file & directory operations), `IoError`, `DirEntry` (`path`, `file_name`), `Io` (`effect Io = Console + Fs;`), and delegating stdio helpers `print`, `println`, `eprint`, `eprintln` (all `with(Console)`, delegating to `Console.*`, re-exported directly in Prelude, and also callable qualified as `io.print` / `io.println` / `io.eprint` / `io.eprintln`).
@@ -108,24 +118,27 @@ use net.http.Client as HttpClient;     // Alias
 ## 4. Canonical Forms: Parameters, Entrypoint (`main`), and Unit Tests (`test`)
 
 ### 4.1 Empty Parameter & Unit Return Canonicalization
+
 Zero-argument functions conceptually have argument type `()`, but syntax is canonicalized to remove ambiguity:
 
-| Construct | Canonical Form | Disallowed (`E0111_NON_CANONICAL_UNIT_PARAM`, etc.) |
-| :--- | :--- | :--- |
-| Function decl | `fn foo() -> T { ... }` / `fn bar() { ... }` | `fn foo(_: ()) -> T`, `fn bar() -> () { ... }` (`E0114_NON_CANONICAL_UNIT_RETURN`) |
-| Function call | `foo()` | `foo(())` (except passing `()` as a generic type argument `T = ()`) |
-| 0-arg lambda | `\|\| expr` / `\|\| { ... }` | `\|()\| expr` / `{ -> expr }` (`E0109`) |
-| Unit return decl | `fn log(msg: String) with(Console)` | `fn log(msg: String) -> () with(Console)` (`E0114_NON_CANONICAL_UNIT_RETURN`) |
-| Function type | `cb: fn(i64) -> ()` | `cb: fn(i64)` (`-> ()` is required in function types) |
+| Construct           | Canonical Form                                                | Disallowed (`E0111_NON_CANONICAL_UNIT_PARAM`, etc.)                                                             |
+| :------------------ | :------------------------------------------------------------ | :-------------------------------------------------------------------------------------------------------------- |
+| Function decl       | `fn foo() -> T { ... }` / `fn bar() { ... }`                  | `fn foo(_: ()) -> T`, `fn bar() -> () { ... }` (`E0114_NON_CANONICAL_UNIT_RETURN`)                              |
+| Function call       | `foo()`                                                       | `foo(())` (except passing `()` as a generic type argument `T = ()`)                                             |
+| 0-arg lambda        | `\|\| expr` / `\|\| { ... }`                                  | `\|()\| expr` / `{ -> expr }` (`E0109`)                                                                         |
+| Unit return decl    | `fn log(msg: String) with(Console)`                           | `fn log(msg: String) -> () with(Console)` (`E0114_NON_CANONICAL_UNIT_RETURN`)                                   |
+| Function type       | `cb: fn(i64) -> ()`                                           | `cb: fn(i64)` (`-> ()` is required in function types)                                                           |
 | Param destructuring | `fn dot((x1, y1): (f64, f64))` / `\|(acc, a, b), _\| { ... }` | `fn bad((x1: f64, y1: f64))` (`E0109`), `fn bad(Option.Some(x): Option[i64])` (`E0115_REFUTABLE_PARAM_PATTERN`) |
 
 - **Parameter tuple destructuring desugaring:** In top-level `fn` and `|params| body` lambdas, parameter positions accept only irrefutable patterns (identifiers, `_`, and tuple patterns including nested or 1-element `(x,)`), with type annotations written once outside the tuple pattern. The parser desugars them into a fresh parameter (`__param0`, etc.) plus a leading `let <pattern> = __param0;` in the body. Refutable patterns (`enum` variants, literals) trigger `E0115_REFUTABLE_PARAM_PATTERN`.
 
 ### 4.2 Program Entrypoint (`main`) and Exit Codes
+
 - `main` MUST be `fn main()` or `fn main() with(...)` (no parameters, Unit return; `fn main() -> i64` is forbidden).
 - Normal return exits with code `0`; unhandled `with(Failed[E])` prints the error to `stderr` and exits with code `1`; `Sys.exit(code: i32) -> ! with(Sys)` (`use std.sys.Sys;`) exits immediately with `code` (identical on `--target wasi` and `--target native`).
 
 ### 4.3 In-File Unit Tests (`test`)
+
 - Top-level `test "description" { ... }` blocks can access private functions and types in the same file.
 - `test` blocks are always type-checked during normal builds (`gob build` / `gob run`), eliminated by Reachability DCE from production binaries, and executed by `gob test`.
 
@@ -133,21 +146,20 @@ Zero-argument functions conceptually have argument type `()`, but syntax is cano
 
 ## 5. Operator Precedence and Associativity
 
-| Precedence (High→Low) | Category | Operators | Associativity |
-| :---: | :--- | :--- | :--- |
-| 1 | Postfix | call `f(...)`, field/path `.x`, tuple index `.0`, index `a[i]`, try `expr?` | Left |
-| 2 | Unary prefix | `-` (forbidden on unsigned types), `!` (`bool` only), `~` (integer bitwise NOT) | Right |
-| 3 | Multiplicative | `*`, `/`, `%` | Left |
-| 4 | Additive | `+`, `-` | Left |
-| 5 | Shift | `<<`, `>>` (arithmetic for signed, logical for unsigned with `rhs & (W - 1)` masking) | Left |
-| 6 | Bitwise AND | `&` | Left |
-| 7 | Bitwise XOR | `^` | Left |
-| 8 | Bitwise OR | `\|` | Left |
-| 9 | Comparison | `==`, `!=`, `<`, `<=`, `>`, `>=` (e.g., `n & 1 == 0` parses as `(n & 1) == 0`) | **Non-associative** |
-| 10 | Logical AND | `&&` | Left |
-| 11 | Logical OR | `\|\|` | Left |
-| 12 | Range | `..`, `..=` (including postfix `a..`) | **Non-associative** |
-| 13 | Pipeline | `\|>` | Left |
+| Precedence (High→Low) | Category       | Operators                                                                             | Associativity       |
+| :-------------------: | :------------- | :------------------------------------------------------------------------------------ | :------------------ |
+|           1           | Postfix        | call `f(...)`, field/path `.x`, tuple index `.0`, index `a[i]`, try `expr?`           | Left                |
+|           2           | Unary prefix   | `-` (forbidden on unsigned types), `!` (`bool` only), `~` (integer bitwise NOT)       | Right               |
+|           3           | Multiplicative | `*`, `/`, `%`                                                                         | Left                |
+|           4           | Additive       | `+`, `-`                                                                              | Left                |
+|           5           | Shift          | `<<`, `>>` (arithmetic for signed, logical for unsigned with `rhs & (W - 1)` masking) | Left                |
+|           6           | Bitwise AND    | `&`                                                                                   | Left                |
+|           7           | Bitwise XOR    | `^`                                                                                   | Left                |
+|           8           | Bitwise OR     | `\|`                                                                                  | Left                |
+|           9           | Comparison     | `==`, `!=`, `<`, `<=`, `>`, `>=` (e.g., `n & 1 == 0` parses as `(n & 1) == 0`)        | **Non-associative** |
+|          10           | Logical AND    | `&&`                                                                                  | Left                |
+|          11           | Logical OR     | `\|\|`                                                                                | Left                |
+|          12           | Range          | `..`, `..=` (including postfix `a..`)                                                 | **Non-associative** |
 
 ---
 
@@ -228,8 +240,7 @@ let_stmt        = 'let' pattern [ ':' type_expr ] '=' expr ';' ;
 guard_stmt      = 'guard' expr ';' ;
 
 (* Expressions *)
-expr            = pipe_expr ;
-pipe_expr       = range_expr { '|>' range_expr } ;
+expr            = range_expr ;
 range_expr      = or_expr [ '..=' or_expr | '..' [ or_expr ] ] ;
 or_expr         = and_expr { '||' and_expr } ;
 and_expr        = cmp_expr { '&&' cmp_expr } ;
@@ -287,23 +298,23 @@ pattern         = '_' | int_lit | '-' int_lit | char_lit | byte_lit | bool_lit |
 
 ## 7. Desugaring Rules
 
-### 7.1 Pipeline Operator `|>` and Koka-Style Dot-Call Sugar
-Instead of OOP method syntax (`impl Type { fn ... }`), Gobln supports both data-flow pipelines and Koka-style dot-call sugar (lowering to identical IR and Perceus RC/FBIP behavior):
-- **Pipeline operator `|>`:**
-  - `x |> f(a, b)` → `f(x, a, b)`
-  - `x |> f()` → `f(x)`
-  - `x |> f` → `f(x)`
-  - `x |> mod.f(a)` → `mod.f(x, a)` (and `x |> mod.f[T](a)` → `mod.f[T](x, a)`)
-  - `x |> filter(|y| y > 0) |> fold(0, |acc, y| acc + y)` → `fold(filter(x, |y| y > 0), 0, |acc, y| acc + y)`
+### 7.1 Koka-Style Dot-Call Sugar (`.` and `.(mod.fn)`)
+
+Instead of OOP method syntax (`impl Type { fn ... }`) or a separate pipeline operator (`|>`, removed and rejected with `E0109_FORBIDDEN_CONSTRUCT`), Gobln unifies method-like chaining on Koka-style dot calls:
+
 - **Koka-style dot calls (`.`):**
   - When `expr` is not a module namespace and not a PascalCase Effect/Enum name (and has no function-typed record field of the same name):
     - `expr.ident()` → `ident(expr)`
     - `expr.ident(a, b)` → `ident(expr, a, b)`
     - `expr.ident[T1, T2](a)` → `ident[T1, T2](expr, a)`
+    - `x.filter(|y| y > 0).fold(0, |acc, y| acc + y)` → `fold(filter(x, |y| y > 0), 0, |acc, y| acc + y)`
+  - Wrap range, binary, or unary receivers in parentheses: `(0..10).map(|x| x * 2)`, `(0..).take(5)`, `(a + b).f()`.
   - Parenthesized qualified dot calls: `expr.(mod.fn)(a)` → `mod.fn(expr, a)` and `expr.(mod.fn)[T](a)` → `mod.fn[T](expr, a)`.
   - Unparenthesized `expr.mod.fn(a)` is parsed as field access `(expr.mod).fn(a)` and rejected with `E0207_INVALID_FIELD` if `expr` has no field `mod`.
+  - Integer literals followed immediately by `.` and an identifier or `(` lex as dot calls (`5.add(3)`, `12.(math.gcd)(18)`), while trailing-dot float literals (`0.`) remain `E0103_INVALID_LITERAL`.
 
 ### 7.2 Rust-Style Lambdas, `guard`, and the 6 Iteration Functions
+
 - Lambdas are passed directly as arguments inside `(...)` (e.g., `collect(xs, |x| ...)`, `fold(xs, 0, |acc, x| acc + x)`, `transaction(|| { ... })`). Trailing blocks and `{ x -> ... }` are forbidden.
 - `guard cond; rest` is valid only inside permitted traversal lambdas (`collect`, `fold`, or `Option`-returning blocks):
   - `collect`: `if cond { Option.Some(rest) } else { Option.None }`
@@ -314,6 +325,7 @@ Instead of OOP method syntax (`impl Type { fn ... }`), Gobln supports both data-
   - `scan(xs, init, |state, x| next_state) -> Vec[State]` / `scanb(xs, init, |state, x| Step.Continue(next) | Step.Stop(last_state)) -> Vec[State]` (appends `last_state` on `Step.Stop(last_state)` before terminating)
 
 ### 7.3 String Interpolation and FBIP String Construction
+
 - `"Prefix {a} mid {b}"` (with `\{` / `\}` escaping literal braces) requires `Show` on each interpolated expression and lowers to sequential appends into a single output `String` buffer to avoid intermediate `String` allocations.
 - There is no `StringBuilder`; `String.with_capacity(cap)`, `String.append(s, other)`, `String.push_char(s, ch)`, and `String.join(xs, sep)` build strings in `O(N)` via FBIP (`rc == 1` in-place growth).
 
@@ -321,10 +333,10 @@ Instead of OOP method syntax (`impl Type { fn ... }`), Gobln supports both data-
 
 ## 8. Machine-Readable Diagnostics (`--error-format=json`)
 
-| Prefix | Domain | Examples |
-| :--- | :--- | :--- |
-| `E01xx` | Lexing & syntax | `E0101_UNEXPECTED_TOKEN`, `E0103_INVALID_LITERAL`, `E0106_INVALID_GUARD_CONTEXT`, `E0107_CHAINED_COMPARISON`, `E0109_FORBIDDEN_CONSTRUCT`, `E0110_EMPTY_EFFECT_CLAUSE`, `E0111_NON_CANONICAL_UNIT_PARAM`, `E0112_MISPLACED_DOC_COMMENT`, `E0113_MISPLACED_USE`, `E0114_NON_CANONICAL_UNIT_RETURN`, `E0115_REFUTABLE_PARAM_PATTERN` |
-| `E02xx` | Name resolution, types, conversions & effects | `E0201_EFFECT_MISMATCH`, `E0202_TYPE_MISMATCH`, `E0203_UNDEFINED_SYMBOL`, `E0204_DUPLICATE_DEFINITION`, `E0205_NON_EXHAUSTIVE_MATCH`, `E0206_ARITY_MISMATCH`, `E0207_INVALID_FIELD`, `E0208_INVALID_OPERATION`, `E0209_INVALID_CONVERSION` |
-| `E03xx` | Built-in trait bounds & custom `impl` | `E0303_UNSATISFIED_TRAIT_BOUND`, `E0304_ORPHAN_IMPL`, `E0305_NON_DERIVABLE_TRAIT`, `E0306_BUILTIN_IMPL_TARGET` |
-| `E04xx` | Totality & contracts | `E0401_NON_TERMINATING_RECURSION`, `E0402_IMPURE_CONTRACT` |
-| `E05xx` | Typed holes | `E0501_TYPED_HOLE` (emits `expected` and in-scope matching `suggestions` in JSON) |
+| Prefix  | Domain                                        | Examples                                                                                                                                                                                                                                                                                                                           |
+| :------ | :-------------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `E01xx` | Lexing & syntax                               | `E0101_UNEXPECTED_TOKEN`, `E0103_INVALID_LITERAL`, `E0106_INVALID_GUARD_CONTEXT`, `E0107_CHAINED_COMPARISON`, `E0109_FORBIDDEN_CONSTRUCT`, `E0110_EMPTY_EFFECT_CLAUSE`, `E0111_NON_CANONICAL_UNIT_PARAM`, `E0112_MISPLACED_DOC_COMMENT`, `E0113_MISPLACED_USE`, `E0114_NON_CANONICAL_UNIT_RETURN`, `E0115_REFUTABLE_PARAM_PATTERN` |
+| `E02xx` | Name resolution, types, conversions & effects | `E0201_EFFECT_MISMATCH`, `E0202_TYPE_MISMATCH`, `E0203_UNDEFINED_SYMBOL`, `E0204_DUPLICATE_DEFINITION`, `E0205_NON_EXHAUSTIVE_MATCH`, `E0206_ARITY_MISMATCH`, `E0207_INVALID_FIELD`, `E0208_INVALID_OPERATION`, `E0209_INVALID_CONVERSION`                                                                                         |
+| `E03xx` | Built-in trait bounds & custom `impl`         | `E0303_UNSATISFIED_TRAIT_BOUND`, `E0304_ORPHAN_IMPL`, `E0305_NON_DERIVABLE_TRAIT`, `E0306_BUILTIN_IMPL_TARGET`                                                                                                                                                                                                                     |
+| `E04xx` | Totality & contracts                          | `E0401_NON_TERMINATING_RECURSION`, `E0402_IMPURE_CONTRACT`                                                                                                                                                                                                                                                                         |
+| `E05xx` | Typed holes                                   | `E0501_TYPED_HOLE` (emits `expected` and in-scope matching `suggestions` in JSON)                                                                                                                                                                                                                                                  |

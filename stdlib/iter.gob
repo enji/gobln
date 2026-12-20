@@ -26,7 +26,7 @@ builtin fn saturating_sub[T: Numeric](a: T, b: T) -> T;
 ///
 /// # Examples
 /// ```gobln
-/// let total = [1, 2, 3] |> map(|x| x * 2) |> sum();
+/// let total = [1, 2, 3].map(|x| x * 2).sum();
 /// assert_eq(total, 12);
 /// ```
 builtin fn map[T, U, C](xs: C, f: fn(T) -> U) -> Vec[U];
@@ -35,7 +35,7 @@ builtin fn map[T, U, C](xs: C, f: fn(T) -> U) -> Vec[U];
 ///
 /// # Examples
 /// ```gobln
-/// let total = [1, 2, 3, 4] |> filter(|x| x % 2 == 0) |> sum();
+/// let total = [1, 2, 3, 4].filter(|x| x % 2 == 0).sum();
 /// assert_eq(total, 6);
 /// ```
 builtin fn filter[T, C](xs: C, pred: fn(T) -> bool) -> Vec[T];
@@ -47,7 +47,7 @@ builtin fn filter_map[T, U, C](xs: C, f: fn(T) -> Option[U]) -> Vec[U];
 ///
 /// # Examples
 /// ```gobln
-/// let total = (1..=3) |> flat_map(|n| 0..n) |> sum();
+/// let total = (1..=3).flat_map(|n| 0..n).sum();
 /// assert_eq(total, 4);
 /// ```
 builtin fn flat_map[T, U, C, I](xs: C, f: fn(T) -> I) -> Vec[U];

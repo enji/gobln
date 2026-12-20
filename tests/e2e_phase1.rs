@@ -148,14 +148,14 @@ fn e2e_defaults_option_auto_lift_arrays_and_pipeline() {
         Some(_) -> 0,
         None -> 0,
       };
-      let total = get_or_default(lifted, 0) |> add(arr[2]) |> double |> add(vec[1]) |> add(s1.weight) |> add(flag_bonus);
+      let total = get_or_default(lifted, 0).add(arr[2]).double().add(vec[1]).add(s1.weight).add(flag_bonus);
       match narrow[i32](total) {
         Option.Some(code) -> Sys.exit(code),
         Option.None -> Sys.exit(1),
       }
     }
   "#;
-  // lifted=5; 5 |> add(6) = 11 |> double = 22 |> add(3) = 25 |> add(10) = 35 |> add(7) = 42
+  // lifted=5; 5.add(6) = 11.double() = 22.add(3) = 25.add(10) = 35.add(7) = 42
   assert_eq!(compile_and_run_wasmtime(src), 42);
 }
 

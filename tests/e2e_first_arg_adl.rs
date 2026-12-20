@@ -3,13 +3,13 @@
 //! Verifies:
 //! 1. Stdlib ADL pipelines (`Vec`, `Slice`, `Map`, `Set`, `SortedMap`, `Deque`, `Heap`,
 //!    `BitSet`, `Grid`, `NonEmpty`, `String`, `Array`, `Option`, `Result`) on WASI & native.
-//! 2. User-defined module ADL (`use math.vec3.Vec3; v |> scale(2.0) |> add(...)`), generic
+//! 2. User-defined module ADL (`use math.vec3.Vec3; v.scale(2.0).add(...)`), generic
 //!    nominal types/functions, enums, and explicit `Mod.f(...)` / `Type.f(...)` qualification.
 //! 3. Private visibility enforcement (private `fn` in `arg0`'s module excluded from ADL,
 //!    while still callable by functions inside that module).
 //! 4. Lexical scope and Prelude staged precedence (local definitions & Prelude fused ops take
 //!    precedence; fallback to ADL only when no lexical candidate unifies with `arg0`).
-//! 5. Strict non-triggers (`push([], 1)`, `[] |> push(1)`, untyped `let xs = []; xs |> push(1)`,
+//! 5. Strict non-triggers (`push([], 1)`, `[].push(1)`, untyped `let xs = []; xs.push(1)`,
 //!    unconstrained generic `[T]`, non-first arguments) and Rule 4 ambiguity / candidate hints.
 
 use std::fs;
@@ -90,39 +90,39 @@ use std.collections.{BitSet, Deque, Grid, Heap, Map, NonEmpty, Set, SortedMap};
 use std.testing.{assert, assert_eq};
 
 fn reverse_generic[T](xs: Vec[T]) -> Vec[T] {
-  xs |> reverse()
+  xs.reverse()
 }
 
 fn dedup_generic[T: Eq](xs: Vec[T]) -> Vec[T] {
-  xs |> dedup()
+  xs.dedup()
 }
 
 fn try_opt_adl(opt: Option[i64]) -> i64 with(Failed[String]) {
-  opt |> ok_or("missing")?
+  opt.ok_or("missing")?
 }
 
 fn main() with(Console) {
   // 1. Vec ADL pipeline (`dedup`, `sort_by_key`, `reverse`, `update`, `swap`, `append`, `binary_search`, `push`, `pop`)
   let xs: Vec[i64] = [3, 3, 1, 2, 2];
   let processed = xs
-    |> dedup()
-    |> sort_by_key(|x| x)
-    |> reverse();
+    .dedup()
+    .sort_by_key(|x| x)
+    .reverse();
   assert_eq(processed, [3, 2, 1]);
 
   let updated = processed
-    |> reverse()
-    |> update(0usize, |x| x + 9)
-    |> swap(0usize, 2usize)
-    |> append([4, 5]);
+    .reverse()
+    .update(0usize, |x| x + 9)
+    .swap(0usize, 2usize)
+    .append([4, 5]);
   assert_eq(updated, [3, 2, 10, 4, 5]);
 
-  let sorted_v = updated |> sort_by_key(|x| x);
-  assert_eq(sorted_v |> binary_search(4), Ok(2usize));
+  let sorted_v = updated.sort_by_key(|x| x);
+  assert_eq(sorted_v.binary_search(4), Ok(2usize));
 
   let typed_empty: Vec[i64] = [];
-  let pushed = typed_empty |> push(10) |> push(20);
-  let (after_pop, popped) = pushed |> pop();
+  let pushed = typed_empty.push(10).push(20);
+  let (after_pop, popped) = pushed.pop();
   assert_eq(after_pop, [10]);
   assert_eq(popped, Some(20));
 
@@ -134,62 +134,62 @@ fn main() with(Console) {
 
   // 2. Slice ADL (`slice`, `to_vec`, `get`)
   let base: Vec[i64] = [10, 20, 30, 40, 50];
-  let sub: Slice[i64] = base |> slice(1usize, 5usize);
-  let sub2: Slice[i64] = sub |> slice(1usize, 3usize);
-  assert_eq(sub2 |> get(0usize), Some(30));
-  assert_eq(sub2 |> to_vec(), [30, 40]);
+  let sub: Slice[i64] = base.slice(1usize, 5usize);
+  let sub2: Slice[i64] = sub.slice(1usize, 3usize);
+  assert_eq(sub2.get(0usize), Some(30));
+  assert_eq(sub2.to_vec(), [30, 40]);
 
   // 3. Map & Set & SortedMap ADL
-  let m: Map[String, i64] = map.new() |> insert("a", 10) |> insert("b", 20);
-  assert_eq(m |> get("a") |> get_or(0), 10);
-  assert(m |> contains("b"));
-  let m2 = m |> remove("a");
-  assert(!(m2 |> contains("a")));
-  assert_eq(len(m2 |> keys()), 1usize);
-  assert_eq(len(m2 |> values()), 1usize);
+  let m: Map[String, i64] = map.new().insert("a", 10).insert("b", 20);
+  assert_eq(m.get("a").get_or(0), 10);
+  assert(m.contains("b"));
+  let m2 = m.remove("a");
+  assert(!(m2.contains("a")));
+  assert_eq(len(m2.keys()), 1usize);
+  assert_eq(len(m2.values()), 1usize);
 
-  let st: Set[i64] = set.new() |> insert(7) |> insert(8) |> remove(7);
-  assert(st |> contains(8));
-  assert_eq(st |> to_vec(), [8]);
+  let st: Set[i64] = set.new().insert(7).insert(8).remove(7);
+  assert(st.contains(8));
+  assert_eq(st.to_vec(), [8]);
 
-  let sm: SortedMap[i64, String] = SortedMap.new() |> insert(2, "b") |> insert(1, "a");
-  assert_eq(sm |> get(1), Some("a"));
-  assert_eq(sm |> min_key(), Some(1));
-  assert_eq(sm |> keys(), [1, 2]);
+  let sm: SortedMap[i64, String] = SortedMap.new().insert(2, "b").insert(1, "a");
+  assert_eq(sm.get(1), Some("a"));
+  assert_eq(sm.min_key(), Some(1));
+  assert_eq(sm.keys(), [1, 2]);
 
   // 4. Deque, Heap, BitSet, Grid, NonEmpty ADL
-  let dq: Deque[i64] = Deque.new() |> push_back(2) |> push_front(1);
-  assert_eq(dq |> get(0usize), Some(1));
-  let (_, front_val) = dq |> pop_front();
+  let dq: Deque[i64] = Deque.new().push_back(2).push_front(1);
+  assert_eq(dq.get(0usize), Some(1));
+  let (_, front_val) = dq.pop_front();
   assert_eq(front_val, Some(1));
 
-  let hp: Heap[i64] = Heap.new() |> push(5) |> push(2) |> push(8);
-  assert_eq(hp |> peek(), Some(2));
+  let hp: Heap[i64] = Heap.new().push(5).push(2).push(8);
+  assert_eq(hp.peek(), Some(2));
 
-  let bs = BitSet.new(16usize) |> set(3usize) |> set(9usize) |> clear(3usize);
-  assert(!(bs |> get(3usize)));
-  assert(bs |> get(9usize));
-  assert_eq(bs |> count_ones(), 1usize);
+  let bs = BitSet.new(16usize).set(3usize).set(9usize).clear(3usize);
+  assert(!(bs.get(3usize)));
+  assert(bs.get(9usize));
+  assert_eq(bs.count_ones(), 1usize);
 
-  let g = Grid.new(2, 3, 0) |> set(1, 2, 42);
-  assert_eq(g |> rows(), 2);
-  assert_eq(g |> cols(), 3);
-  assert_eq(g |> get(1, 2), Some(42));
+  let g = Grid.new(2, 3, 0).set(1, 2, 42);
+  assert_eq(g.rows(), 2);
+  assert_eq(g.cols(), 3);
+  assert_eq(g.get(1, 2), Some(42));
 
-  let ne = NonEmpty.new(11, [22]) |> push(33);
-  assert_eq(ne |> head(), 11);
-  assert_eq(ne |> get(1usize), Some(22));
+  let ne = NonEmpty.new(11, [22]).push(33);
+  assert_eq(ne.head(), 11);
+  assert_eq(ne.get(1usize), Some(22));
 
   // 5. String & Array & Option ADL
-  let s = "hi" |> append(" there") |> push_char('!');
+  let s = "hi".append(" there").push_char('!');
   assert_eq(s, "hi there!");
-  assert_eq("a\nb\nc" |> lines(), ["a", "b", "c"]);
-  assert_eq("abc" |> bytes() |> count(), 3usize);
-  assert_eq("aé" |> chars() |> count(), 2usize);
+  assert_eq("a\nb\nc".lines(), ["a", "b", "c"]);
+  assert_eq("abc".bytes().count(), 3usize);
+  assert_eq("aé".chars().count(), 2usize);
 
   let arr = [100, 200, 300];
-  let arr2 = arr |> set(1usize, 250);
-  assert_eq(arr2 |> get(1usize), 250);
+  let arr2 = arr.set(1usize, 250);
+  assert_eq(arr2.get(1usize), 250);
 
   let ok_v = handle { try_opt_adl(Some(77)) } { Failed[String].raise(_) -> 0 };
   assert_eq(ok_v, 77);
@@ -305,19 +305,19 @@ use std.testing.{assert, assert_eq};
 
 fn main() with(Console) {
   // Only types were imported; `scale`, `add`, `norm_sq`, `len` (on Vec2), `unwrap_box`, `toggle` resolve via ADL!
-  let r3 = Vec3(1.0, 2.0, 3.0) |> scale(2.0) |> add(Vec3(0.0, 1.0, 0.0));
-  let r2 = Vec2(3.0, 4.0) |> scale(2.0) |> add(Vec2(1.0, 0.0));
-  let n3 = Vec3(1.0, 2.0, 2.0) |> norm_sq();
-  let l2 = Vec2(3.0, 4.0) |> len();
+  let r3 = Vec3(1.0, 2.0, 3.0).scale(2.0).add(Vec3(0.0, 1.0, 0.0));
+  let r2 = Vec2(3.0, 4.0).scale(2.0).add(Vec2(1.0, 0.0));
+  let n3 = Vec3(1.0, 2.0, 2.0).norm_sq();
+  let l2 = Vec2(3.0, 4.0).len();
 
   // Prelude `len` still takes precedence for built-in collections (`Vec[i64]`)
   let xs: Vec[i64] = [10, 20, 30];
-  let n_xs = xs |> len();
+  let n_xs = xs.len();
 
   // Generic nominal type + enum ADL
   let bx = Boxed(42);
-  let bv = bx |> unwrap_box();
-  let next_light = Light.Red |> toggle();
+  let bv = bx.unwrap_box();
+  let next_light = Light.Red.toggle();
 
   // Explicit module-qualified and type-qualified calls also work
   let mq = math.vec3.scale(Vec3(2.0, 0.0, 0.0), 3.0);
@@ -371,7 +371,7 @@ fn main() with(Console) {
   let private_adl_src = r#"
 use math.vec3.Vec3;
 fn main() {
-  let _ = Vec3(1.0, 2.0, 3.0) |> secret_sum();
+  let _ = Vec3(1.0, 2.0, 3.0).secret_sum();
 }
 "#;
   let priv_path = dir.join("priv_test.gob");
@@ -421,7 +421,7 @@ fn main() {
   let bad_first_param_src = r#"
 use math.vec3.Vec3;
 fn main() {
-  let _ = Vec3(1.0, 2.0, 3.0) |> from_scalar();
+  let _ = Vec3(1.0, 2.0, 3.0).from_scalar();
 }
 "#;
   let bfp_path = dir.join("bfp.gob");
@@ -475,7 +475,7 @@ fn scale(v: Vec3, s: f64) -> Vec3 {
   Vec3(v.x * s + 100.0, v.y * s, v.z * s)
 }
 
-// 2. Local `dedup(LocalBox)` does NOT match `Vec[i64]`, so `Vec[i64] |> dedup()` falls back to ADL `std.vec.dedup`.
+// 2. Local `dedup(LocalBox)` does NOT match `Vec[i64]`, so `Vec[i64].dedup()` falls back to ADL `std.vec.dedup`.
 fn dedup(b: LocalBox) -> LocalBox {
   LocalBox(b.n * 10)
 }
@@ -486,29 +486,29 @@ fn push(x: LocalB, v: i64) -> LocalB { LocalB(x.b + v) }
 
 fn main() with(Console) {
   // Lexical wins over ADL when first param unifies
-  let v = Vec3(1.0, 2.0, 3.0) |> scale(2.0) |> shift(5.0);
+  let v = Vec3(1.0, 2.0, 3.0).scale(2.0).shift(5.0);
   assert_eq(v, Vec3(107.0, 4.0, 6.0));
 
   // Single lexical candidate matches LocalBox, falls back to ADL for Vec[i64]
-  let b = LocalBox(3) |> dedup();
+  let b = LocalBox(3).dedup();
   assert_eq(b, LocalBox(30));
   let xs: Vec[i64] = [1, 1, 2, 2, 3];
-  let dxs = xs |> dedup();
+  let dxs = xs.dedup();
   assert_eq(dxs, [1, 2, 3]);
 
   // Multi-overload lexical matches LocalA/LocalB, falls back to ADL for Vec[i64]
-  let la = LocalA(1) |> push(4);
-  let lb = LocalB(2) |> push(5);
-  let v_pushed = dxs |> push(9);
+  let la = LocalA(1).push(4);
+  let lb = LocalB(2).push(5);
+  let v_pushed = dxs.push(9);
   assert_eq(la, LocalA(5));
   assert_eq(lb, LocalB(7));
   assert_eq(v_pushed, [1, 2, 3, 9]);
 
   // Prelude fused ops (`map`, `filter`, `fold`, `len`, `rev`, `get_or`, `to_string`, `collect`) stay in Prelude
-  let rev_sum = v_pushed |> rev() |> filter(|x| x > 1) |> map(|x| x * 2) |> fold(0, |acc, x| acc + x);
+  let rev_sum = v_pushed.rev().filter(|x| x > 1).map(|x| x * 2).fold(0, |acc, x| acc + x);
   assert_eq(rev_sum, 28);
   assert_eq(len(v_pushed), 4usize);
-  assert_eq(Some(5) |> get_or(0), 5);
+  assert_eq(Some(5).get_or(0), 5);
   assert_eq(to_string(42), "42");
 
   Console.println("prec-ok:{v}:{b}:{v_pushed}:{rev_sum}");
@@ -527,11 +527,11 @@ fn main() with(Console) {
 
 #[test]
 fn typeck_enforces_adl_non_triggers_and_ambiguity_diagnostics() {
-  // 1. Untyped empty list literal `[]` MUST NOT trigger ADL (`push([], 1)` and `[] |> push(1)` and `let xs = []; xs |> push(1)`).
+  // 1. Untyped empty list literal `[]` MUST NOT trigger ADL (`push([], 1)` and `[].push(1)` and `let xs = []; xs.push(1)`).
   for bad_empty in [
     "fn f() -> Vec[i64] { push([], 1) }",
-    "fn f() -> Vec[i64] { [] |> push(1) }",
-    "fn f() -> Vec[i64] { let xs = []; xs |> push(1) }",
+    "fn f() -> Vec[i64] { [].push(1) }",
+    "fn f() -> Vec[i64] { let xs = []; xs.push(1) }",
   ] {
     let ast = parse_source("empty_adl.gob", bad_empty).unwrap();
     let errs = check_program("empty_adl.gob", bad_empty, &ast)
@@ -545,10 +545,10 @@ fn typeck_enforces_adl_non_triggers_and_ambiguity_diagnostics() {
     );
   }
 
-  // Meanwhile `vec.push([], 1)` and typed `let xs: Vec[i64] = []; xs |> push(1)` MUST succeed.
+  // Meanwhile `vec.push([], 1)` and typed `let xs: Vec[i64] = []; xs.push(1)` MUST succeed.
   for good_empty in [
     "fn f() -> Vec[i64] { vec.push([], 1) }",
-    "fn f() -> Vec[i64] { let xs: Vec[i64] = []; xs |> push(1) }",
+    "fn f() -> Vec[i64] { let xs: Vec[i64] = []; xs.push(1) }",
   ] {
     let ast = parse_source("good_empty.gob", good_empty).unwrap();
     check_program("good_empty.gob", good_empty, &ast)
@@ -558,7 +558,7 @@ fn typeck_enforces_adl_non_triggers_and_ambiguity_diagnostics() {
   // 2. Unconstrained generic `[T]` MUST NOT trigger ADL.
   let bad_generic = r#"
 fn helper[T](x: T) -> T {
-  x |> reverse()
+  x.reverse()
 }
 "#;
   let ast_g = parse_source("gen_adl.gob", bad_generic).unwrap();
@@ -572,15 +572,15 @@ fn helper[T](x: T) -> T {
     "expected E0203 with generic T non-trigger hint, got: {errs_g:?}"
   );
 
-  // 3. Generic `Vec[T]` without `Eq` bound calling `xs |> dedup()` still enforces closed trait bound `E0303`.
+  // 3. Generic `Vec[T]` without `Eq` bound calling `xs.dedup()` still enforces closed trait bound `E0303`.
   let bad_vec_bound = r#"
 fn helper[T](xs: Vec[T]) -> Vec[T] {
-  xs |> dedup()
+  xs.dedup()
 }
 "#;
   let ast_vb = parse_source("gen_vec_bound.gob", bad_vec_bound).unwrap();
   let errs_vb = check_program("gen_vec_bound.gob", bad_vec_bound, &ast_vb)
-    .expect_err("Vec[T] |> dedup() without T: Eq must fail E0303");
+    .expect_err("Vec[T].dedup() without T: Eq must fail E0303");
   assert!(
     errs_vb.iter().any(|e| e.error_code == E0303_UNSATISFIED_TRAIT_BOUND),
     "expected E0303_UNSATISFIED_TRAIT_BOUND, got: {errs_vb:?}"
@@ -589,7 +589,7 @@ fn helper[T](xs: Vec[T]) -> Vec[T] {
   // 4. Constructors (`new`, `repeat`, `with_capacity`, `from_array`) must NOT trigger ADL on `Vec[i64]`.
   let bad_ctor_adl = r#"
 fn f(xs: Vec[i64]) -> Vec[Vec[i64]] {
-  xs |> repeat(3usize)
+  xs.repeat(3usize)
 }
 "#;
   let ast_ca = parse_source("ctor_adl.gob", bad_ctor_adl).unwrap();
@@ -624,7 +624,7 @@ pub fn process[T](x: T) -> i64 {
   let ambig_main = r#"
 use math.ambig.Token;
 fn main() {
-  let _ = Token(7) |> process();
+  let _ = Token(7).process();
 }
 "#;
   let ambig_path = dir.join("main.gob");

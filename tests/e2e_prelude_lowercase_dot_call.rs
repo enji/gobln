@@ -4,8 +4,8 @@
 //!    `bigint.from_i64`, `map.new`, `set.new`, `io.println`), rejecting `Math.*`, `Vec.*`, `String.*`,
 //!    `BigInt.*`, `Io.*`, `Map.*`, `Set.*`, `Slice.*`, `Array.*`.
 //! 3. Koka-style dot-call sugar (`expr.fn(args)`, `expr.fn[T](args)`, `expr.(mod.fn)(args)`),
-//!    record function-field precedence, rejection of unparenthesized `x.math.gcd(18)`, and `.` + `|>`
-//!    coexistence across `--target wasi` and `--target native` with zero RC leaks.
+//!    record function-field precedence, rejection of unparenthesized `x.math.gcd(18)`, and
+//!    removal of `|>` pipelines across `--target wasi` and `--target native` with zero RC leaks.
 
 use std::fs;
 use std::path::PathBuf;
@@ -185,11 +185,11 @@ fn main() with(Console) {
   assert_eq(g2, 6u64);
   assert_eq(p2, Ok(123));
 
-  // 3. Coexistence of `.` dot calls and `|>` pipelines
+  // 3. Chained dot calls
   let items: Vec[i64] = [-2, 1, -1, 3, 2];
-  let positives = items.filter(|n| n > 0) |> collect();
+  let positives = items.filter(|n| n > 0).collect();
   assert_eq(positives, [1, 3, 2]);
-  let doubled_sum = items.filter(|n| n > 0).map(|n| n * 2) |> sum();
+  let doubled_sum = items.filter(|n| n > 0).map(|n| n * 2).sum();
   assert_eq(doubled_sum, 12);
 
   io.println("g={g} r={r} pi={pi_ok} v_cap={len(v_cap)} sum={doubled_sum}");
@@ -304,7 +304,7 @@ extern "C" {
 
 fn work_pure() {
   let v = vec.new[i64]().push(1).push(2).push(3).push(2).dedup().reverse();
-  let items = v.filter(|x| x > 1) |> collect();
+  let items = v.filter(|x| x > 1).collect();
   assert_eq(len(items), 3usize);
 
   let s = string.with_capacity(16usize).append("  hello=world  ").trim();

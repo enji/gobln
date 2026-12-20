@@ -445,7 +445,7 @@ UTF-8 immutable FBIP strings (`rc == 1` mutates in-place), parsing, and combinat
 
 `String`, `ParseError`, `to_string`, and closed traits `Parse` / `ParseRadix` are
 available in the implicit Prelude. Controlled First-Argument ADL resolves `String` and
-`ParseError` operations directly in pipelines (e.g. `s |> trim() |> parse[i64]() |> map_err(to_error)`).
+`ParseError` operations directly via dot calls (e.g. `s.trim().parse[i64]().map_err(to_error)`).
 
 - `enum ParseError derive(Eq, Show) { Empty, InvalidDigit, Overflow, InvalidRadix, InvalidUtf8 }` *(prelude)* — Error returned by strict string parsing and UTF-8 byte decoding.
 - `fn to_error(err: ParseError) -> Error` — Converts a `ParseError` into the Prelude `Error` type for `with(Failed[Error])`.

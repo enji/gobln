@@ -1396,7 +1396,7 @@ impl<'a> TypeChecker<'a> {
           .with_expected("bounded collection or short-circuiting consumer")
           .with_actual(self.ty_str(&expr.ty))
           .with_hint(
-            "Bound the stream first with `|> take(n)` / `|> take_while(pred)`, pair it with a bounded source via `zip`, or consume it with a short-circuiting consumer (`find`, `find_map`, `position`, `nth`, `any`, `all`, `eachb`, `foldb`, `scanb`).",
+            "Bound the stream first with `.take(n)` / `.take_while(pred)`, pair it with a bounded source via `zip`, or consume it with a short-circuiting consumer (`find`, `find_map`, `position`, `nth`, `any`, `all`, `eachb`, `foldb`, `scanb`).",
           ),
       );
     }
@@ -1586,7 +1586,7 @@ impl<'a> TypeChecker<'a> {
                   "cannot `zip` two unbounded `flat_map`/`flatten` streams directly".to_string(),
                   expr.span,
                 )
-                .with_hint("Bound at least one side first with `|> take(n)` or `|> take_while(pred)`."),
+                .with_hint("Bound at least one side first with `.take(n)` or `.take_while(pred)`."),
             );
           }
           self.check_unbounded_expr(first, true);

@@ -215,11 +215,11 @@ fn sum_vec_borrowed(xs: Vec[i64]) -> i64 {
 fn transient_work() -> i64 {
   // Unique FBIP String building + Vec in-place push + CoW fork
   let s = string.with_capacity(64)
-    |> string.append("hello")
-    |> string.push_char(' ')
-    |> string.append("native");
+    .(string.append)("hello")
+    .(string.push_char)(' ')
+    .(string.append)("native");
   let v0: Vec[i64] = vec.new();
-  let v1 = v0 |> vec.push(10) |> vec.push(20) |> vec.push(30);
+  let v1 = v0.(vec.push)(10).(vec.push)(20).(vec.push)(30);
   // Shared reference triggers CoW while v1 remains intact
   let v2 = vec.push(v1, 40);
   let v3 = vec.set(v1, 0, 99);
@@ -228,21 +228,21 @@ fn transient_work() -> i64 {
 
   // Exercise Map, Set, SortedMap, Deque, Heap, Grid, BitSet natively
   let m0: Map[String, i64] = map.new();
-  let m = m0 |> map.insert("k", 7);
+  let m = m0.(map.insert)("k", 7);
   let mv = match map.get(m, "k") {
     Some(v) -> v,
     None -> 0,
   };
   let st0: Set[i64] = set.new();
-  let st = st0 |> set.insert(1) |> set.insert(2);
+  let st = st0.(set.insert)(1).(set.insert)(2);
   let sm0: SortedMap[i64, i64] = SortedMap.new();
-  let sm = sm0 |> SortedMap.insert(3, 30) |> SortedMap.insert(1, 10);
+  let sm = sm0.(SortedMap.insert)(3, 30).(SortedMap.insert)(1, 10);
   let dq0: Deque[i64] = Deque.new();
-  let dq = dq0 |> Deque.push_back(5) |> Deque.push_front(2);
+  let dq = dq0.(Deque.push_back)(5).(Deque.push_front)(2);
   let hp0: Heap[i64] = Heap.new();
-  let hp = hp0 |> Heap.push(9) |> Heap.push(4);
-  let gr = Grid.new(2, 2, 1) |> Grid.set(1, 1, 8);
-  let bs = BitSet.new(16usize) |> BitSet.set(3usize) |> BitSet.set(7usize);
+  let hp = hp0.(Heap.push)(9).(Heap.push)(4);
+  let gr = Grid.new(2, 2, 1).(Grid.set)(1, 1, 8);
+  let bs = BitSet.new(16usize).(BitSet.set)(3usize).(BitSet.set)(7usize);
 
   let extra_lens = len(st) + len(sm) + len(dq) + len(hp) + BitSet.count_ones(bs);
   read_point(p) + sum_vec_borrowed(v2) + s_len + mv + (extra_lens as i64) + Grid.rows(gr)
@@ -821,13 +821,13 @@ fn main() with(Console, Diverge, Failed[Error]) {
   // 2. Vec, String, Map, Set + derived Eq/Ord/Hash/Show + Numeric generic bound
   let xs: Vec[i64] = [1, 2, 3];
   let m0: Map[BoxedNum, i64] = map.new();
-  let m = m0 |> map.insert((rv,), add_generic(10, 20));
+  let m = m0.(map.insert)((rv,), add_generic(10, 20));
   let mv = match map.get(m, (7,)) {
     Some(v) -> v,
     None -> 0,
   };
   let st0: Set[i64] = set.new();
-  let st = st0 |> set.insert(1) |> set.insert(2);
+  let st = st0.(set.insert)(1).(set.insert)(2);
 
   // 3. Traversal primitives: collect, each, eachb, fold, foldb, scan, scanb, converge, event_loop
   let doubled = collect(xs, |x| x * 2);
@@ -1164,7 +1164,7 @@ fn parse_pos(s: String) -> Result[i64, NumParseError] {{
   }} else if s == "30" {{
     Ok(30)
   }} else {{
-    Err(("bad:" |> string.append(s),))
+    Err(("bad:".(string.append)(s),))
   }}
 }}
 
@@ -1176,17 +1176,17 @@ fn err_val(msg: String) -> Result[i64, NumParseError] {{
   Err((msg,))
 }}
 
-// 1. Basic `?`, `a()? + b()?`, `Fs.read_to_string(p)? |> string.lines()`, `p |> Fs.read_to_string()?`,
+// 1. Basic `?`, `a()? + b()?`, `Fs.read_to_string(p)?.(string.lines)()`, `p.(Fs.read_to_string)()?`,
 //    `Result.or_fail`, `Option.ok_or`, and multi-Failed union `with(Fs, Failed[IoError], Failed[NumParseError])`.
 fn sum_file_and_opt(p: String, opt: Option[i64]) -> i64 with(Fs, Failed[IoError], Failed[NumParseError]) {{
-  let lines = Fs.read_to_string(p)? |> string.lines();
-  let raw_again = p |> Fs.read_to_string()?;
-  let raw_or_fail = Fs.read_to_string(p) |> Result.or_fail();
+  let lines = Fs.read_to_string(p)?.(string.lines)();
+  let raw_again = p.(Fs.read_to_string)()?;
+  let raw_or_fail = Fs.read_to_string(p).(Result.or_fail)();
   assert(raw_again == raw_or_fail);
   let pair_sum = parse_pos(lines[0])? + parse_pos(lines[1])?;
   let third = parse_pos(lines[2])?;
   let miss: NumParseError = ("missing-opt",);
-  let bonus = opt |> Option.ok_or(miss)?;
+  let bonus = opt.(Option.ok_or)(miss)?;
   pair_sum + third + bonus
 }}
 
@@ -1198,26 +1198,26 @@ fn short_circuit_check() -> i64 with(Console, Failed[NumParseError]) {{
   a + b
 }}
 
-// 3. Fused `map |> collect` and `map |> fold` with `?` failing at 3rd element (4th+ NEVER evaluated!).
+// 3. Fused `map.collect` and `map.fold` with `?` failing at 3rd element (4th+ NEVER evaluated!).
 fn step_with_log(x: i64) -> Result[String, NumParseError] with(Console) {{
   Console.print("v={{x}};");
   if x == 3 {{
     Err(("fail-3",))
   }} else {{
-    let s = string.with_capacity(16) |> string.append("k-");
+    let s = string.with_capacity(16).(string.append)("k-");
     Ok(string.append(s, Show.show(x)))
   }}
 }}
 
 fn fused_collect_fail() -> Vec[String] with(Console, Failed[NumParseError]) {{
-  (1..=5) |> map(|x| step_with_log(x)?) |> collect()
+  (1..=5).map(|x| step_with_log(x)?).collect()
 }}
 
 fn fused_fold_fail() -> String with(Console, Failed[NumParseError]) {{
   let init = string.with_capacity(32);
   (1..=5)
-    |> map(|x| step_with_log(x)?)
-    |> fold(init, |acc, s| string.append(acc, s))
+    .map(|x| step_with_log(x)?)
+    .fold(init, |acc, s| string.append(acc, s))
 }}
 
 fn main() with(Io) {{
@@ -1235,7 +1235,7 @@ fn main() with(Io) {{
   }};
   assert(r_io_err == 101);
 
-  // None |> Option.ok_or(...)? propagates Failed[NumParseError]
+  // None.(Option.ok_or)(...)? propagates Failed[NumParseError]
   let r_opt_err = handle {{ sum_file_and_opt("{data_path}", None) }} {{
     Failed[IoError].raise(_) -> -1,
     Failed[NumParseError].raise(e) -> if e.reason == "missing-opt" {{ 202 }} else {{ 0 }},

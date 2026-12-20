@@ -2460,7 +2460,7 @@ impl<'a> TypeChecker<'a> {
               "standalone lambda values cannot yet escape without a traversal or higher-order call site",
               span,
             )
-            .with_hint("Pass the lambda directly to a traversal or combinator, e.g. `xs |> map(|x| x * 2)`."),
+            .with_hint("Pass the lambda directly to a traversal or combinator, e.g. `xs.map(|x| x * 2)`."),
         );
         TypedExpr {
           kind: TypedExprKind::Error,
@@ -2833,81 +2833,6 @@ impl<'a> TypeChecker<'a> {
           ty: Ty::RangeFrom(Box::new(elem_ty)),
           span,
         }
-      }
-      ExprKind::Pipe { lhs, rhs } => {
-        // Desugar `x |> f(a, b)` -> `f(x, a, b)`, `x |> f` -> `f(x)`, and `x |> f()?` -> `(x |> f())?`.
-        let desugared = match &rhs.kind {
-          ExprKind::Try(inner) => {
-            let piped_inner = Expr {
-              kind: ExprKind::Pipe {
-                lhs: lhs.clone(),
-                rhs: inner.clone(),
-              },
-              span: lhs.span.merge(inner.span),
-            };
-            Expr {
-              kind: ExprKind::Try(Box::new(piped_inner)),
-              span,
-            }
-          }
-          ExprKind::Call {
-            callee,
-            type_args,
-            args,
-            arg_labels,
-          } => {
-            let mut new_args = Vec::with_capacity(args.len() + 1);
-            new_args.push((**lhs).clone());
-            new_args.extend(args.iter().cloned());
-            let mut new_labels = Vec::with_capacity(arg_labels.len() + 1);
-            new_labels.push(None);
-            new_labels.extend(arg_labels.iter().cloned());
-            Expr {
-              kind: ExprKind::Call {
-                callee: callee.clone(),
-                type_args: type_args.clone(),
-                args: new_args,
-                arg_labels: new_labels,
-              },
-              span,
-            }
-          }
-          ExprKind::Var(_) => Expr {
-            kind: ExprKind::Call {
-              callee: rhs.clone(),
-              type_args: Vec::new(),
-              args: vec![(**lhs).clone()],
-              arg_labels: vec![None],
-            },
-            span,
-          },
-          ExprKind::FieldAccess { .. } if extract_dotted_path(rhs).is_some() => Expr {
-            kind: ExprKind::Call {
-              callee: rhs.clone(),
-              type_args: Vec::new(),
-              args: vec![(**lhs).clone()],
-              arg_labels: vec![None],
-            },
-            span,
-          },
-          _ => {
-            self.diagnostics.push(
-              self
-                .diag(
-                  E0208_INVALID_OPERATION,
-                  "right-hand side of `|>` must be a function or function call",
-                  rhs.span,
-                )
-                .with_hint("Write `x |> f(a)` or `x |> f`."),
-            );
-            return TypedExpr {
-              kind: TypedExprKind::Error,
-              ty: Ty::Error,
-              span,
-            };
-          }
-        };
-        self.check_expr(&desugared, expected)
       }
       ExprKind::EnumCtor {
         enum_name,
@@ -3705,7 +3630,7 @@ impl<'a> TypeChecker<'a> {
       return self.err_expr(span);
     }
 
-    // 0. Pipelined conversion primitives (`x |> bitcast[u64]()`, `id |> retag[Id[Admin]]()`, `x |> widen[i64]()`, `x |> narrow[i32]()`)
+    // 0. Conversion primitives (`bitcast[u64](x)` / `x.bitcast[u64]()`, `retag[Id[Admin]](id)` / `id.retag[Id[Admin]]()`, `widen[i64](x)`, `narrow[i32](x)`)
     if let Some(conv_kind) = match fn_name.as_str() {
       "bitcast" => Some(ConvKind::Bitcast),
       "retag" => Some(ConvKind::Retag),
@@ -3725,7 +3650,7 @@ impl<'a> TypeChecker<'a> {
               ),
               span,
             )
-            .with_expected(format!("`{fn_name}[Target](expr)` or `expr |> {fn_name}[Target]()`")),
+            .with_expected(format!("`{fn_name}[Target](expr)` or `expr.{fn_name}[Target]()`")),
         );
         return self.err_expr(span);
       }
@@ -4278,7 +4203,7 @@ impl<'a> TypeChecker<'a> {
   }
 
   /// Resolves either a Rust-style lambda `|x| ...` or a named function reference `f`
-  /// passed as the final argument (e.g. `xs |> map(|x| x * 2)` or `xs |> filter(is_even)`).
+  /// passed as the final argument (e.g. `xs.map(|x| x * 2)` or `xs.filter(is_even)`).
   #[allow(clippy::too_many_arguments)]
   pub(crate) fn resolve_traversal_callback(
     &mut self,
@@ -4854,11 +4779,11 @@ impl<'a> TypeChecker<'a> {
         })
       }
       "collect" => {
-        // 1-arg terminal materializer: `xs |> collect()` / `collect(xs)`
+        // 1-arg terminal materializer: `xs.collect()` / `collect(xs)`
         if args.len() == 1 {
           let pipe_exp_owned = self
             .expected_collect_elem_ty(expected)
-            .filter(|_| matches!(args[0].kind, ExprKind::Pipe { .. } | ExprKind::Call { .. }))
+            .filter(|_| matches!(args[0].kind, ExprKind::Call { .. }))
             .map(|el| Ty::Vec(Box::new(el)));
           let (source, elem_ty) = self.check_iterable_source_with_expected(&args[0], "collect", false, pipe_exp_owned.as_ref());
           let vec_expr = TypedExpr {
@@ -5385,7 +5310,7 @@ impl<'a> TypeChecker<'a> {
                 .with_expected("Vec[T] or Slice[T]")
                 .with_actual(self.ty_str(&other))
                 .with_hint(format!(
-                  "Materialize a lazy source first with `|> collect()` before calling `{name}(size)`."
+                  "Materialize a lazy source first with `.collect()` before calling `{name}(size)`."
                 )),
             );
             return Some(self.err_expr(span));
@@ -7280,9 +7205,9 @@ impl<'a> TypeChecker<'a> {
               .with_expected(format!("explicit type argument `[T: {trait_name}]`"))
               .with_actual("inferred `_`")
               .with_hint(if is_radix {
-                "Specify the target type, e.g. `String.parse_radix[u32](s, 16u32)` or `s |> parse_radix[u32](16u32)`."
+                "Specify the target type, e.g. `string.parse_radix[u32](s, 16u32)` or `s.parse_radix[u32](16u32)`."
               } else {
-                "Specify the target type, e.g. `String.parse[i64](s)` or `s |> parse[i64]()`."
+                "Specify the target type, e.g. `string.parse[i64](s)` or `s.parse[i64]()`."
               }),
           );
           return Some(self.err_expr(span));

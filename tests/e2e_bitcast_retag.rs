@@ -142,7 +142,7 @@ fn main() with(Console) {
   assert(bits32 == 0x3F80_0000u32);
   let f2: f32 = bitcast[f32](0x4000_0000u32);
   assert(f2 == 2.0f32);
-  let neg_zero_bits: u32 = (-0.0f32) |> bitcast[u32]();
+  let neg_zero_bits: u32 = (-0.0f32).bitcast[u32]();
   assert(neg_zero_bits == 0x8000_0000u32);
 
   let i32_bits: i32 = bitcast[i32](1.0f32);
@@ -155,18 +155,18 @@ fn main() with(Console) {
   assert(bitcast[i32](neg1_u32) == -1i32);
 
   // 64-bit IEEE 754 bit reinterpretation (`f64 <-> u64` and `f64 <-> i64`)
-  let bits64: u64 = 1.0 |> bitcast[u64]();
+  let bits64: u64 = 1.0.bitcast[u64]();
   assert(bits64 == 0x3FF0_0000_0000_0000u64);
-  let d2: f64 = 0x4000_0000_0000_0000u64 |> bitcast[f64]();
+  let d2: f64 = 0x4000_0000_0000_0000u64.bitcast[f64]();
   assert(d2 == 2.0);
   let i64_bits: i64 = bitcast[i64](1.0);
   assert(i64_bits == 0x3FF0_0000_0000_0000);
   assert(bitcast[f64](i64_bits) == 1.0);
 
-  // 64-bit signed/unsigned bitcast (`i64 <-> u64`) + pipeline chaining
-  let neg1_u64: u64 = (-1) |> bitcast[u64]();
+  // 64-bit signed/unsigned bitcast (`i64 <-> u64`) + dot-call chaining
+  let neg1_u64: u64 = (-1).bitcast[u64]();
   assert(neg1_u64 == 0xFFFF_FFFF_FFFF_FFFFu64);
-  assert((neg1_u64 |> bitcast[i64]()) == -1);
+  assert(neg1_u64.bitcast[i64]() == -1);
 
   Console.println("bitcast-ok");
 }
@@ -224,20 +224,20 @@ fn main() with(Console) {
   assert(oid.raw == 12345u64);
 
   let p: Point = (3, 4);
-  let v: Velocity = p |> retag[Velocity]();
+  let v: Velocity = p.retag[Velocity]();
   let raw: (i64, i64) = retag[(i64, i64)](v);
   assert(raw.0 == 3 && raw.1 == 4);
 
   // 2. Phantom-typed `Id[User]` -> `Id[Admin]` via pipeline
   let arena: Arena[User] = Arena.new[User]();
   let (_, user_id) = Arena.alloc(arena, ("alice",));
-  let admin_id: Id[Admin] = accept_admin_id(user_id |> retag[Id[Admin]]());
+  let admin_id: Id[Admin] = accept_admin_id(user_id.retag[Id[Admin]]());
   let round_trip: Id[User] = retag[Id[User]](admin_id);
   assert(round_trip == user_id);
 
   // 3. Phantom-typed generic enum `Conn[Unauth]` -> `Conn[Auth]`
   let c0: Conn[Unauth] = Conn.Open(77);
-  let c1: Conn[Auth] = c0 |> retag[Conn[Auth]]();
+  let c1: Conn[Auth] = c0.retag[Conn[Auth]]();
   assert(read_authed_fd(c1) == 77);
   let closed0: Conn[Unauth] = Conn.Closed;
   let closed1: Conn[Auth] = retag[Conn[Auth]](closed0);
@@ -245,9 +245,9 @@ fn main() with(Console) {
 
   // 4. Heap-backed payloads (`String` + `Vec[i64]`) preserved through `retag`
   let a: BufA = (string.concat("hel", "lo"), vec.push([1, 2], 3));
-  let b: BufB = a |> retag[BufB]();
+  let b: BufB = a.retag[BufB]();
   assert(b.title == "hello");
-  assert((b.nums |> sum()) == 6);
+  assert(b.nums.sum() == 6);
 
   Console.println("retag-ok");
 }
@@ -264,10 +264,10 @@ fn main() {
   let s = string.concat("fb", "ip");
   let xs: Vec[i64] = vec.push(vec.push([], 10), 20);
   let a: WrapA = (s, xs);
-  let b: WrapB = a |> retag[WrapB]();
+  let b: WrapB = a.retag[WrapB]();
   let ys2 = vec.push(b.ys, 30);
   assert(b.title == "fbip");
-  assert((ys2 |> sum()) == 60);
+  assert(ys2.sum() == 60);
 }
 "#;
   let st = run_wasm_telemetry(tel_src);
@@ -342,10 +342,9 @@ fn bad() -> i64 {
     "expected {E0202_TYPE_MISMATCH}, got {errs:?}"
   );
 
-  // 4. Legacy `convert[T](expr)` and `expr |> convert[T]()` rejected with `E0109_FORBIDDEN_CONSTRUCT` + migration hint.
+  // 4. Legacy `convert[T](expr)` rejected with `E0109_FORBIDDEN_CONSTRUCT` + migration hint.
   for (label, src) in [
     ("legacy_direct", "type P = (x: i64); type V = (dx: i64); fn f(p: P) -> V { convert[V](p) }"),
-    ("legacy_pipe", "type P = (x: i64); type V = (dx: i64); fn f(p: P) -> V { p |> convert[V]() }"),
   ] {
     let errs = compile_to_wasm(label, src).expect_err(&format!("{label} must fail"));
     assert!(

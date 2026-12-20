@@ -343,7 +343,20 @@ impl<'a> Lexer<'a> {
       }
       b'|' if self.peek() == Some(b'>') => {
         self.pos += 1;
-        TokenKind::PipeGt
+        self.diagnostics.push(
+          Diagnostic::new(
+            E0109_FORBIDDEN_CONSTRUCT,
+            "pipeline operator `|>` is not supported in gobln",
+            self.file,
+            self.span(start, self.pos),
+            self.line_index,
+            "lexer",
+          )
+          .with_hint(
+            "Use dot-call chaining instead: `expr.fn(args)` or `expr.(mod.fn)(args)` for module-qualified functions.",
+          ),
+        );
+        return None;
       }
       b'|' if self.peek() == Some(b'|') => {
         self.pos += 1;
@@ -548,10 +561,17 @@ impl<'a> Lexer<'a> {
 
     // Strict float literal rule:
     // - `0..10` / `0..=10`: `.` followed by `.` is a range operator, NOT a float.
+    // - `5.add(3)` / `5.(math.gcd)(3)`: `.` followed by ident start or `(` is a dot call, NOT a float.
     // - `0.0` / `0.5`: `.` followed by a digit is a valid float literal.
-    // - `0.`: trailing `.` not followed by `.` or digit is a syntax error!
+    // - `0.`: trailing `.` not followed by `.`, digit, ident start, or `(` is a syntax error!
     let mut is_float = false;
-    if radix == 10 && self.peek() == Some(b'.') && self.peek_at(1) != Some(b'.') {
+    if radix == 10
+      && self.peek() == Some(b'.')
+      && !matches!(
+        self.peek_at(1),
+        Some(b'.' | b'(' | b'a'..=b'z' | b'A'..=b'Z' | b'_')
+      )
+    {
       if self.peek_at(1).is_some_and(|c| c.is_ascii_digit()) {
         is_float = true;
         self.pos += 1;

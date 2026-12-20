@@ -118,16 +118,16 @@ fn run_wasm_telemetry(source: &str) -> RunStats {
 
 #[test]
 fn e2e_fusion_zero_alloc_sum_and_presized_collect_and_scan_telemetry() {
-  // 1. 1..1000 |> filter |> map |> take(10) |> sum() -> ZERO heap allocations!
+  // 1. (1..1000).filter.map.take(10).sum() -> ZERO heap allocations!
   let src_sum = r#"
 use std.testing.assert;
 
 fn main() {
-  let ans = 1..1000
-    |> filter(|x| x % 3 == 0 || x % 5 == 0)
-    |> map(|x| x * 2)
-    |> take(10)
-    |> sum();
+  let ans = (1..1000)
+    .filter(|x| x % 3 == 0 || x % 5 == 0)
+    .map(|x| x * 2)
+    .take(10)
+    .sum();
   // First 10 multiples of 3 or 5: 3,5,6,9,10,12,15,18,20,21 -> sum = 119 -> *2 = 238
   assert(ans == 238);
 }
@@ -136,21 +136,21 @@ fn main() {
   assert_eq!(st.exit_code, 0, "first 10 doubled multiples of 3 or 5 must sum to 238");
   assert_eq!(
     st.alloc_count, 0,
-    "fused range|>filter|>map|>take|>sum must do ZERO heap allocs"
+    "fused range.filter.map.take.sum must do ZERO heap allocs"
   );
   assert_eq!(st.live_allocs, 0, "must leave ZERO live heap allocations");
 
-  // 2. 0..100 |> drop(10) |> map |> take(50) |> collect() -> exact pre-sized VecWithCapacity!
+  // 2. (0..100).drop(10).map.take(50).collect() -> exact pre-sized VecWithCapacity!
   //    Allocation count must be EXACTLY 2 (1 Vec header + 1 exact 50-element buffer, ZERO growth reallocations).
   let src_collect = r#"
 use std.testing.assert;
 
 fn main() {
-  let v = 0..100
-    |> drop(10)
-    |> map(|x| x * 3)
-    |> take(50)
-    |> collect();
+  let v = (0..100)
+    .drop(10)
+    .map(|x| x * 3)
+    .take(50)
+    .collect();
   assert(vec.len(v) == 50 && sum(v) == 5175);
 }
 "#;
@@ -176,7 +176,7 @@ fn main() {
 use std.testing.assert;
 
 fn main() {
-  let scanned = 1..=50 |> scan(0, |s, x| s + x);
+  let scanned = (1..=50).scan(0, |s, x| s + x);
   assert(vec.len(scanned) == 50 && sum(scanned) == 22100);
 }
 "#;
@@ -196,15 +196,15 @@ use std.testing.assert;
 fn main() {
   let words: Vec[String] = ["a", "bb", "ccc", "dddd"];
   let score = words
-    |> filter_map(|s| {
+    .filter_map(|s| {
       if len(s) >= 2 {
         Some(s)
       } else {
         None
       }
     })
-    |> zip_with_index()
-    |> fold(0usize, |acc, (s, idx)| acc + idx * 10 + len(s));
+    .zip_with_index()
+    .fold(0usize, |acc, (s, idx)| acc + idx * 10 + len(s));
   // ("bb", 0)->2, ("ccc", 1)->13, ("dddd", 2)->24 => sum = 39
   assert(score == 39);
 }
@@ -256,9 +256,9 @@ fn main() with(Console) {
   each(s2, |x| Console.print("{x},"));
   Console.print("|");
   base
-    |> filter(|x| x % 2 == 0)
-    |> map(|x| x * 10)
-    |> each(|x| Console.print("{x},"));
+    .filter(|x| x % 2 == 0)
+    .map(|x| x * 10)
+    .each(|x| Console.print("{x},"));
   Console.println("");
 }
 
@@ -274,30 +274,30 @@ test "map, filter, filter_map, zip_with_index, collect, fold, sum, count equival
   let standalone_fold = fold(a4, 10, add);
 
   // Fused pipeline directly from Range
-  let fused_vec = 0..20
-    |> drop(3)
-    |> filter(is_even)
-    |> map(double)
-    |> take(5)
-    |> collect();
-  let fused_sum = 0..20
-    |> drop(3)
-    |> filter(is_even)
-    |> map(double)
-    |> take(5)
-    |> sum();
-  let fused_cnt = 0..20
-    |> drop(3)
-    |> filter(is_even)
-    |> map(double)
-    |> take(5)
-    |> count();
-  let fused_fold = 0..20
-    |> drop(3)
-    |> filter(is_even)
-    |> map(double)
-    |> take(5)
-    |> fold(10, add);
+  let fused_vec = (0..20)
+    .drop(3)
+    .filter(is_even)
+    .map(double)
+    .take(5)
+    .collect();
+  let fused_sum = (0..20)
+    .drop(3)
+    .filter(is_even)
+    .map(double)
+    .take(5)
+    .sum();
+  let fused_cnt = (0..20)
+    .drop(3)
+    .filter(is_even)
+    .map(double)
+    .take(5)
+    .count();
+  let fused_fold = (0..20)
+    .drop(3)
+    .filter(is_even)
+    .map(double)
+    .take(5)
+    .fold(10, add);
 
   assert(fused_vec == a4);
   assert(fused_sum == standalone_sum);
@@ -312,10 +312,10 @@ test "map, filter, filter_map, zip_with_index, collect, fold, sum, count equival
   let fm1 = filter_map(src, half_if_even);
   let fm2 = zip_with_index(fm1);
   let fm_standalone = sum_pairs(fm2);
-  let fm_fused = 0..20
-    |> filter_map(half_if_even)
-    |> zip_with_index()
-    |> fold(0, |acc, (val, idx)| acc + (idx as i64) * 100 + val);
+  let fm_fused = (0..20)
+    .filter_map(half_if_even)
+    .zip_with_index()
+    .fold(0, |acc, (val, idx)| acc + (idx as i64) * 100 + val);
   assert(fm_fused == fm_standalone);
   // 10 items: (0,0),(1,1),...,(9,9) -> sum(idx)*100 + sum(val) = 45*100 + 45 = 4545
   assert(fm_fused == 4545);
@@ -328,10 +328,10 @@ test "take_while, drop_while, any, all, find equivalence and bitwise OR vs logic
   let tw1 = take_while(dw1, |x| x <= 10);
   let standalone_sum = sum(tw1);
 
-  let fused_sum = 1..=15
-    |> drop_while(|x| x < 5)
-    |> take_while(|x| x <= 10)
-    |> sum();
+  let fused_sum = (1..=15)
+    .drop_while(|x| x < 5)
+    .take_while(|x| x <= 10)
+    .sum();
   assert(fused_sum == standalone_sum);
   // 5+6+7+8+9+10 = 45
   assert(fused_sum == 45);
@@ -339,78 +339,78 @@ test "take_while, drop_while, any, all, find equivalence and bitwise OR vs logic
   // Bitwise OR `|` + logical OR `||` + typed lambda `|x: i64| -> i64 { ... }`
   let bits = 1 | 4;
   assert(bits == 5);
-  let typed_res = 1..5 |> map(|x: i64| -> i64 { x | 1 }) |> sum();
+  let typed_res = (1..5).map(|x: i64| -> i64 { x | 1 }).sum();
   // 1|1=1, 2|1=3, 3|1=3, 4|1=5 => 12
   assert(typed_res == 12);
 
   // any / all / find (both matching and non-matching, early exit)
-  let f_any_yes = 1..100 |> filter(is_even) |> any(|x| x == 42);
+  let f_any_yes = (1..100).filter(is_even).any(|x| x == 42);
   let s_any_yes = any(filter(collect(1..100), is_even), |x| x == 42);
   assert(f_any_yes == s_any_yes && f_any_yes);
 
-  let f_any_no = 1..20 |> filter(is_even) |> any(|x| x > 100);
+  let f_any_no = (1..20).filter(is_even).any(|x| x > 100);
   let s_any_no = any(filter(collect(1..20), is_even), |x| x > 100);
   assert(f_any_no == s_any_no && !f_any_no);
 
-  let f_all_yes = 1..20 |> map(double) |> all(is_even);
+  let f_all_yes = (1..20).map(double).all(is_even);
   let s_all_yes = all(map(collect(1..20), double), is_even);
   assert(f_all_yes == s_all_yes && f_all_yes);
 
-  let f_all_no = 1..20 |> drop(2) |> all(|x| x < 10);
+  let f_all_no = (1..20).drop(2).all(|x| x < 10);
   let s_all_no = all(drop(collect(1..20), 2), |x| x < 10);
   assert(f_all_no == s_all_no && !f_all_no);
 
-  let f_find_some = 1..50 |> drop(5) |> map(double) |> find(|x| x > 25);
+  let f_find_some = (1..50).drop(5).map(double).find(|x| x > 25);
   let s_find_some = find(map(drop(collect(1..50), 5), double), |x| x > 25);
   assert(f_find_some == s_find_some && f_find_some == Some(26));
 
-  let f_find_none = 1..10 |> map(double) |> find(|x| x > 100);
+  let f_find_none = (1..10).map(double).find(|x| x > 100);
   let s_find_none = find(map(collect(1..10), double), |x| x > 100);
   assert(f_find_none == s_find_none && f_find_none == None);
 }
 
 test "edge cases: empty range, take(0), drop exceeding len, f64 sum, Array source" {
   // Empty range
-  assert((5..5 |> map(double) |> sum()) == 0);
-  assert((5..5 |> filter(is_even) |> count()) == 0);
-  assert((5..5 |> collect() |> vec.len()) == 0);
-  assert(!(5..5 |> any(|x| x == 5)));
-  assert(5..5 |> all(|x| x == 5));
-  assert((5..5 |> find(|x| x == 5)) == None);
+  assert(((5..5).map(double).sum()) == 0);
+  assert(((5..5).filter(is_even).count()) == 0);
+  assert(((5..5).collect().(vec.len)()) == 0);
+  assert(!((5..5).any(|x| x == 5)));
+  assert((5..5).all(|x| x == 5));
+  assert(((5..5).find(|x| x == 5)) == None);
 
   // take(0)
-  let t0_fused = 0..50 |> map(double) |> take(0) |> collect();
+  let t0_fused = (0..50).map(double).take(0).collect();
   let t0_standalone = take(map(collect(0..50), double), 0);
   assert(t0_fused == t0_standalone && vec.len(t0_fused) == 0);
-  assert((0..50 |> filter(is_even) |> take(0) |> sum()) == 0);
+  assert(((0..50).filter(is_even).take(0).sum()) == 0);
 
   // drop exceeding length
-  let d_fused = 0..5 |> drop(100) |> map(double) |> collect();
+  let d_fused = (0..5).drop(100).map(double).collect();
   let d_standalone = map(drop(collect(0..5), 100), double);
   assert(d_fused == d_standalone && vec.len(d_fused) == 0);
-  assert((0..5 |> drop(100) |> count()) == 0);
+  assert(((0..5).drop(100).count()) == 0);
 
   // drop_while dropping everything & take_while taking nothing
-  assert((1..10 |> drop_while(|x| x < 100) |> count()) == 0);
-  assert((1..10 |> take_while(|x| x < 0) |> sum()) == 0);
+  assert(((1..10).drop_while(|x| x < 100).count()) == 0);
+  assert(((1..10).take_while(|x| x < 0).sum()) == 0);
 
   // f64 sum (Numeric trait)
   let floats: Vec[f64] = [1.5, 2.5, 3.0, 4.0];
-  let fsum_fused = floats |> filter(|x| x > 2.0) |> map(|x| x * 2.0) |> sum();
+  let fsum_fused = floats.filter(|x| x > 2.0).map(|x| x * 2.0).sum();
   let fsum_standalone = sum(map(filter(floats, |x| x > 2.0), |x| x * 2.0));
   assert(fsum_fused == fsum_standalone && fsum_fused == 19.0);
 
   // Inline Array[T, N] source
   let arr: Array[i64, 5] = [10, 20, 30, 40, 50];
-  let arr_sum = arr |> drop(1) |> take(3) |> map(|x| x + 1) |> sum();
+  let arr_sum = arr.drop(1).take(3).map(|x| x + 1).sum();
   // 21 + 31 + 41 = 93
   assert(arr_sum == 93);
 
   // collect(xs, |x| { guard ... }) still fuses cleanly
-  let guarded = 1..10 |> collect(|x| {
+  let guarded = (1..10).collect(|x| {
     guard x % 2 == 1;
     x * x
-  }) |> sum();
+  }).sum();
   // 1 + 9 + 25 + 49 + 81 = 165
   assert(guarded == 165);
 }
@@ -456,9 +456,9 @@ fn e2e_project_euler_problem_1_wasi_and_native() {
 use std.testing.assert;
 
 fn euler1() -> i64 {
-  1..1000
-    |> filter(|x| x % 3 == 0 || x % 5 == 0)
-    |> sum()
+  (1..1000)
+    .filter(|x| x % 3 == 0 || x % 5 == 0)
+    .sum()
 }
 
 fn main() with(Console) {
@@ -538,25 +538,25 @@ test "top-level fn tuple destructuring: flat, nested, singleton, wildcard" {
 
 test "lambda parameter tuple destructuring with zip_with_index, nested tuples, singleton, and type annotations" {
   // |(val, idx)| ...
-  let enum_score = 10..15
-    |> zip_with_index()
-    |> map(|(val, idx)| (idx as i64) * 100 + val)
-    |> sum();
+  let enum_score = (10..15)
+    .zip_with_index()
+    .map(|(val, idx)| (idx as i64) * 100 + val)
+    .sum();
   // (10,0)->10, (11,1)->111, (12,2)->212, (13,3)->313, (14,4)->414 => 1060
   assert(enum_score == 1060);
 
   // Nested tuple in lambda parameter: |((a, b), c)| ...
   let nested_xs: Vec[((i64, i64), i64)] = [((1, 2), 3), ((4, 5), 6)];
-  let nsum = nested_xs |> map(|((a, b), c)| a + b + c) |> sum();
+  let nsum = nested_xs.map(|((a, b), c)| a + b + c).sum();
   assert(nsum == 21);
 
   // 1-element tuple in lambda parameter: |(x,)| ...
   let singletons: Vec[(i64,)] = [(10,), (20,), (30,)];
-  let ssum = singletons |> map(|(x,)| x * 2) |> sum();
+  let ssum = singletons.map(|(x,)| x * 2).sum();
   assert(ssum == 120);
 
   // Wildcard + tuple + explicit type annotations in fold lambda: |(acc, step): (i64, i64), _| -> (i64, i64) { ... }
-  let (total, steps) = 0..5 |> fold((0, 0), |(acc, step): (i64, i64), _| -> (i64, i64) {
+  let (total, steps) = (0..5).fold((0, 0), |(acc, step): (i64, i64), _| -> (i64, i64) {
     (acc + step + 1, step + 1)
   });
   assert(total == 15 && steps == 5);
@@ -596,8 +596,8 @@ test "lambda parameter tuple destructuring with zip_with_index, nested tuples, s
     "fn bad(Option.Some(x): Option[i64]) -> i64 { x }\nfn main() {}",
     "fn bad(Some(x): Option[i64]) -> i64 { x }\nfn main() {}",
     "fn bad((Option.Some(x), y): (Option[i64], i64)) -> i64 { x + y }\nfn main() {}",
-    "fn main() { let xs: Vec[Option[i64]] = [Some(1)]; let _ = xs |> map(|Option.Some(x)| x); }",
-    "fn main() { let xs: Vec[Option[i64]] = [Some(1)]; let _ = xs |> map(|Some(x)| x); }",
+    "fn main() { let xs: Vec[Option[i64]] = [Some(1)]; let _ = xs.map(|Option.Some(x)| x); }",
+    "fn main() { let xs: Vec[Option[i64]] = [Some(1)]; let _ = xs.map(|Some(x)| x); }",
   ];
   for bad in bad_cases {
     let diags = parse_source("bad_param.gob", bad).expect_err(&format!("must reject refutable param: {bad}"));
@@ -625,14 +625,14 @@ fn e2e_six_iter_ops_and_range_from_rules_wasi_and_native() {
   // 1. Verify unbounded `RangeFrom` (`0..`) is REJECTED on full-scan ops (`each`, `fold`, `scan`, `sum`, `count`, `collect`)
   //    even after unboundedness-preserving transformers like `filter` / `map`!
   let bad_unbounded = [
-    "fn main() { 0.. |> each(|x| { let _ = x; }); }",
-    "fn main() { let _ = 0.. |> fold(0, |acc, x| acc + x); }",
-    "fn main() { let _ = 0.. |> scan(0, |acc, x| acc + x); }",
-    "fn main() { let _ = 0.. |> filter(|x| x % 2 == 0) |> fold(0, |acc, x| acc + x); }",
-    "fn main() { let _ = 0.. |> map(|x| x * 2) |> scan(0, |s, x| s + x); }",
-    "fn main() { let _ = 0.. |> sum(); }",
-    "fn main() { let _ = 0.. |> count(); }",
-    "fn main() { let _ = 0.. |> collect(); }",
+    "fn main() { (0..).each(|x| { let _ = x; }); }",
+    "fn main() { let _ = (0..).fold(0, |acc, x| acc + x); }",
+    "fn main() { let _ = (0..).scan(0, |acc, x| acc + x); }",
+    "fn main() { let _ = (0..).filter(|x| x % 2 == 0).fold(0, |acc, x| acc + x); }",
+    "fn main() { let _ = (0..).map(|x| x * 2).scan(0, |s, x| s + x); }",
+    "fn main() { let _ = (0..).sum(); }",
+    "fn main() { let _ = (0..).count(); }",
+    "fn main() { let _ = (0..).collect(); }",
   ];
   for bad in bad_unbounded {
     let ast = parse_source("bad_unbounded.gob", bad).expect("syntax should parse");
@@ -661,7 +661,7 @@ fn step_add_cap(acc: i64, x: i64) -> Step[i64] {
 
 fn main() with(Console) {
   // eachb on unbounded `0..`: stops immediately after printing 0,1,2,3!
-  0.. |> eachb(|x| {
+  (0..).eachb(|x| {
     Console.print("{x},");
     if x == 3 {
       Step.Stop(())
@@ -672,7 +672,7 @@ fn main() with(Console) {
   Console.print("|");
 
   // foldb early stop side-effect check: stops at x == 3 without visiting 4..9!
-  let res = 1..10 |> foldb(0, |acc, x| {
+  let res = (1..10).foldb(0, |acc, x| {
     Console.print("{x},");
     if x == 3 {
       Step.Stop(acc + x)
@@ -698,36 +698,36 @@ test "foldb: early Stop, full Continue, empty, filter/map pipeline, named fn, Ra
   let standalone_stop = foldb(base, 0, |acc, x| {
     if acc + x > 20 { Step.Stop(acc) } else { Step.Continue(acc + x) }
   });
-  let fused_stop = 1..20 |> foldb(0, |acc, x| {
+  let fused_stop = (1..20).foldb(0, |acc, x| {
     if acc + x > 20 { Step.Stop(acc) } else { Step.Continue(acc + x) }
   });
-  let named_stop = 1..20 |> foldb(0, step_add_cap);
+  let named_stop = (1..20).foldb(0, step_add_cap);
   // 1+2+3+4+5 = 15 (next +6=21 > 20 -> Stop(15))
   assert(standalone_stop == 15);
   assert(fused_stop == standalone_stop);
   assert(named_stop == standalone_stop);
 
   // Unbounded `0..` piped directly into `filter` + `foldb`
-  let inf_foldb = 1.. |> filter(|x| x % 2 == 1) |> foldb(0, |acc, x| {
+  let inf_foldb = (1..).filter(|x| x % 2 == 1).foldb(0, |acc, x| {
     if x > 9 { Step.Stop(acc) } else { Step.Continue(acc + x) }
   });
   // 1 + 3 + 5 + 7 + 9 = 25
   assert(inf_foldb == 25);
 
   // Unbounded `0..` bounded with `take(5)` then consumed by `fold` / `scan`
-  let bounded_fold = 1.. |> filter(|x| x % 2 == 0) |> take(5) |> fold(0, |acc, x| acc + x);
+  let bounded_fold = (1..).filter(|x| x % 2 == 0).take(5).fold(0, |acc, x| acc + x);
   // 2 + 4 + 6 + 8 + 10 = 30
   assert(bounded_fold == 30);
 
   // Full Continue to end (never stops -> returns final acc)
   let standalone_full = foldb(collect(1..=5), 0, |acc, x| Step.Continue(acc + x));
-  let fused_full = 1..=5 |> foldb(0, |acc, x| Step.Continue(acc + x));
+  let fused_full = (1..=5).foldb(0, |acc, x| Step.Continue(acc + x));
   assert(standalone_full == 15 && fused_full == standalone_full);
 
   // Empty collection / empty range -> returns init unchanged
   let empty_vec: Vec[i64] = [];
   assert(foldb(empty_vec, 77, |acc, x| Step.Stop(acc + x)) == 77);
-  assert((5..5 |> foldb(88, |acc, x| Step.Stop(acc + x))) == 88);
+  assert(((5..5).foldb(88, |acc, x| Step.Stop(acc + x))) == 88);
 
   // Pipeline with filter + map + foldb (fused vs standalone)
   let s1 = filter(base, |x| x % 2 == 0);
@@ -739,10 +739,10 @@ test "foldb: early Stop, full Continue, empty, filter/map pipeline, named fn, Ra
       Step.Continue((sum_acc + x, cnt + 1))
     }
   });
-  let fused_pipe = 1..20
-    |> filter(|x| x % 2 == 0)
-    |> map(|x| x * 3)
-    |> foldb((0, 0), |(sum_acc, cnt), x| {
+  let fused_pipe = (1..20)
+    .filter(|x| x % 2 == 0)
+    .map(|x| x * 3)
+    .foldb((0, 0), |(sum_acc, cnt), x| {
       if cnt >= 4 {
         Step.Stop((sum_acc, cnt))
       } else {
@@ -754,7 +754,7 @@ test "foldb: early Stop, full Continue, empty, filter/map pipeline, named fn, Ra
 
   // Inline Array[T, N] source with foldb
   let arr: Array[i64, 5] = [5, 10, 15, 20, 25];
-  let arr_res = arr |> foldb(0, |acc, x| {
+  let arr_res = arr.foldb(0, |acc, x| {
     if x >= 20 { Step.Stop(acc) } else { Step.Continue(acc + x) }
   });
   assert(arr_res == 30);
@@ -766,25 +766,25 @@ test "scan and scanb: standalone vs fused equivalence, empty, Step.Stop includes
 
   // scan: standalone vs fused from Range
   let scan_standalone = scan(base, 0, |s, x| s + x);
-  let scan_fused = 1..=5 |> scan(0, |s, x| s + x);
+  let scan_fused = (1..=5).scan(0, |s, x| s + x);
   assert(scan_standalone == expected_scan);
   assert(scan_fused == scan_standalone);
 
   // scan on empty collection -> []
   let empty: Vec[i64] = [];
   assert(vec.len(scan(empty, 10, |s, x| s + x)) == 0);
-  assert(vec.len(5..5 |> scan(10, |s, x| s + x)) == 0);
+  assert(vec.len((5..5).scan(10, |s, x| s + x)) == 0);
 
   // scanb: Stop(last_state) MUST append `last_state` and break immediately!
   let scanb_standalone = scanb(base, 0, |s, x| {
     let ns = s + x;
     if ns >= 6 { Step.Stop(ns) } else { Step.Continue(ns) }
   });
-  let scanb_fused = 1..=5 |> scanb(0, |s, x| {
+  let scanb_fused = (1..=5).scanb(0, |s, x| {
     let ns = s + x;
     if ns >= 6 { Step.Stop(ns) } else { Step.Continue(ns) }
   });
-  let scanb_inf = 1.. |> scanb(0, |s, x| {
+  let scanb_inf = (1..).scanb(0, |s, x| {
     let ns = s + x;
     if ns >= 6 { Step.Stop(ns) } else { Step.Continue(ns) }
   });
@@ -794,18 +794,18 @@ test "scan and scanb: standalone vs fused equivalence, empty, Step.Stop includes
   assert(scanb_inf == expected_scanb);
 
   // scanb full Continue (never stops) matches scan
-  let scanb_full = 1..=5 |> scanb(0, |s, x| Step.Continue(s + x));
+  let scanb_full = (1..=5).scanb(0, |s, x| Step.Continue(s + x));
   assert(scanb_full == expected_scan);
 
   // scanb on empty collection -> []
   assert(vec.len(scanb(empty, 0, |s, x| Step.Stop(s + x))) == 0);
-  assert(vec.len(5..5 |> scanb(0, |s, x| Step.Stop(s + x))) == 0);
+  assert(vec.len((5..5).scanb(0, |s, x| Step.Stop(s + x))) == 0);
 
   // scanb with upstream filter + map on `0..`
-  let scanb_pipe = 1..
-    |> filter(|x| x % 2 == 0)
-    |> map(|x| x * 10)
-    |> scanb(0, |s, x| {
+  let scanb_pipe = (1..)
+    .filter(|x| x % 2 == 0)
+    .map(|x| x * 10)
+    .scanb(0, |s, x| {
       let ns = s + x;
       if ns >= 60 { Step.Stop(ns) } else { Step.Continue(ns) }
     });
@@ -853,8 +853,8 @@ fn e2e_project_euler_problem_2_wasi_native_and_llvm_sroa() {
   // 1. Verify LLVM SROA promotes the `(acc, a, b)` state tuple into registers with ZERO `@gob_alloc`!
   let sroa_src = r#"
 fn euler2() -> i64 {
-  let (total, _, _) = 0..
-    |> foldb((0, 1, 2), |(acc, a, b), _| {
+  let (total, _, _) = (0..)
+    .foldb((0, 1, 2), |(acc, a, b), _| {
       if b > 4000000 {
         Step.Stop((acc, a, b))
       } else {
@@ -880,8 +880,8 @@ fn main() {
 use std.testing.assert;
 
 fn main() {
-  let (total, _, _) = 0..
-    |> foldb((0, 1, 2), |(acc, a, b), _| {
+  let (total, _, _) = (0..)
+    .foldb((0, 1, 2), |(acc, a, b), _| {
       if b > 4000000 {
         Step.Stop((acc, a, b))
       } else {
@@ -907,8 +907,8 @@ fn main() {
 use std.testing.assert;
 
 fn euler2() -> i64 {
-  let (total, _, _) = 0..
-    |> foldb((0, 1, 2), |(acc, a, b), _| {
+  let (total, _, _) = (0..)
+    .foldb((0, 1, 2), |(acc, a, b), _| {
       if b > 4000000 {
         Step.Stop((acc, a, b))
       } else {
@@ -964,14 +964,14 @@ test "Project Euler Problem 2 equals 4613732" {
 
 #[test]
 fn e2e_rev_fusion_fbip_and_edge_cases_wasi_and_native() {
-  // 1. Wasm telemetry proof: `0..100 |> rev() |> map(...) |> sum()` and `[...] |> rev() |> fold(...)`
+  // 1. Wasm telemetry proof: `(0..100).rev().map(...).sum()` and `[...].rev().fold(...)`
   //    must execute with ZERO heap allocations (`alloc_count == 0`, `live_allocs == 0`)!
   let zero_alloc_src = r#"
 use std.testing.assert;
 
 fn main() {
-  let s1 = 0..100 |> rev() |> map(|x| x * 2) |> sum();
-  let s2 = [1, 2, 3, 4] |> rev() |> fold(0, |a, x| a * 10 + x);
+  let s1 = (0..100).rev().map(|x| x * 2).sum();
+  let s2 = [1, 2, 3, 4].rev().fold(0, |a, x| a * 10 + x);
   assert(s1 == 9900 && s2 == 4321);
 }
 "#;
@@ -1024,11 +1024,11 @@ fn main() {
 use std.testing.assert;
 
 fn main() {
-  let res = 1..=10
-    |> filter(|x| x % 2 == 0)
-    |> rev()
-    |> map(|x| x / 2)
-    |> fold(0, |a, x| a * 10 + x);
+  let res = (1..=10)
+    .filter(|x| x % 2 == 0)
+    .rev()
+    .map(|x| x / 2)
+    .fold(0, |a, x| a * 10 + x);
   // evens: [2,4,6,8,10] -> rev: [10,8,6,4,2] -> /2: [5,4,3,2,1] -> 54321
   assert(res == 54321);
 }
@@ -1044,30 +1044,30 @@ fn main() {
 use std.testing.assert;
 
 fn main() with(Console) {
-  let r_half = 0..5 |> rev() |> fold(0, |a, x| a * 10 + x);
-  let r_inc = 1..=5 |> rev() |> fold(0, |a, x| a * 10 + x);
+  let r_half = (0..5).rev().fold(0, |a, x| a * 10 + x);
+  let r_inc = (1..=5).rev().fold(0, |a, x| a * 10 + x);
 
   // Empty & inverted ranges (both signed i64 and unsigned u64 -> NO underflow!)
-  let e1 = 0..0 |> rev() |> count();
-  let e2 = 5..2 |> rev() |> count();
-  let e3 = 5..=2 |> rev() |> count();
-  let u_empty = 0u64..0u64 |> rev() |> count();
-  let u_inv = 5u64..2u64 |> rev() |> count();
-  let u_one = 0u64..1u64 |> rev() |> fold(0u64, |a, x| a + x + 1u64);
-  let u_zero_inc = 0u64..=0u64 |> rev() |> fold(0u64, |a, x| a + x + 7u64);
-  let u_half = 0u64..5u64 |> rev() |> fold(0u64, |a, x| a * 10u64 + x);
-  let u_inc = 1u64..=4u64 |> rev() |> fold(0u64, |a, x| a * 10u64 + x);
+  let e1 = (0..0).rev().count();
+  let e2 = (5..2).rev().count();
+  let e3 = (5..=2).rev().count();
+  let u_empty = (0u64..0u64).rev().count();
+  let u_inv = (5u64..2u64).rev().count();
+  let u_one = (0u64..1u64).rev().fold(0u64, |a, x| a + x + 1u64);
+  let u_zero_inc = (0u64..=0u64).rev().fold(0u64, |a, x| a + x + 7u64);
+  let u_half = (0u64..5u64).rev().fold(0u64, |a, x| a * 10u64 + x);
+  let u_inc = (1u64..=4u64).rev().fold(0u64, |a, x| a * 10u64 + x);
 
   // Dynamic Range variables
   let dr1 = 2..5;
   let dr2 = 2..=5;
-  let d1 = dr1 |> rev() |> fold(0, |a, x| a * 10 + x);
-  let d2 = dr2 |> rev() |> fold(0, |a, x| a * 10 + x);
+  let d1 = dr1.rev().fold(0, |a, x| a * 10 + x);
+  let d2 = dr2.rev().fold(0, |a, x| a * 10 + x);
 
   // Inline Array, empty Vec, unique & shared Vec, post-filter rev, bounded RangeFrom, double rev
-  let arr_r = [1, 2, 3, 4] |> rev() |> fold(0, |a, x| a * 10 + x);
+  let arr_r = [1, 2, 3, 4].rev().fold(0, |a, x| a * 10 + x);
   let empty_v: Vec[i64] = vec.new();
-  let ev_cnt = empty_v |> rev() |> count();
+  let ev_cnt = empty_v.rev().count();
   let empty_v2: Vec[i64] = vec.new();
   let ev_standalone = vec.len(rev(empty_v2));
 
@@ -1080,9 +1080,9 @@ fn main() with(Console) {
   let uniq_rev = rev(uniq_v);
   let uniq_sig = fold(uniq_rev, 0, |a, x| a * 10 + x);
 
-  let filt_rev = 1..=8 |> filter(|x| x % 2 == 0) |> rev() |> map(|x| x / 2) |> fold(0, |a, x| a * 10 + x);
-  let bounded_inf = 0.. |> take(5) |> rev() |> fold(0, |a, x| a * 10 + x);
-  let dbl_rev = 1..=4 |> rev() |> rev() |> fold(0, |a, x| a * 10 + x);
+  let filt_rev = (1..=8).filter(|x| x % 2 == 0).rev().map(|x| x / 2).fold(0, |a, x| a * 10 + x);
+  let bounded_inf = (0..).take(5).rev().fold(0, |a, x| a * 10 + x);
+  let dbl_rev = (1..=4).rev().rev().fold(0, |a, x| a * 10 + x);
 
   assert(r_half == 43210);
   assert(r_inc == 54321);
@@ -1154,19 +1154,19 @@ fn main() with(Console) {
   assert(half_max == 0x7FFF_FFFF_FFFF_FFFFu64);
   assert(u_ops == 48u64);
 
-  // Operator precedence: ~ > * > + > << >> > & > ^ > | > == < > && > || > |>
+  // Operator precedence: . > ~ > * > + > << >> > & > ^ > | > == < > && > ||
   assert(6 & 1 == 0);
   assert(7 & 1 == 1);
   assert((1 | 2 ^ 3 & 6) == 1);     // 3&6=2, 2^2=0, 1|0=1
   assert((1 << 2 + 1) == 8);        // 1 << (2 + 1) = 8
   assert((~0 & 0xFF) == 255);       // (~0) & 255 = 255
 
-  // Disambiguation: prefix `|` lambda, `||` 0-arg lambda, infix `|`, `||`, `|>`
-  let piped = 0..4 |> map(|x| x | 4) |> filter(|x| x & 1 == 1) |> fold(0, |a, x| a ^ x);
+  // Disambiguation: prefix `|` lambda, `||` 0-arg lambda, infix `|`, `||`
+  let piped = (0..4).map(|x| x | 4).filter(|x| x & 1 == 1).fold(0, |a, x| a ^ x);
   // 0|4=4, 1|4=5 (odd), 2|4=6, 3|4=7 (odd) -> 5 ^ 7 = 2
   assert(piped == 2);
 
-  let zero_arg_or = 0..1 |> map(|_| 3 | 4) |> sum();
+  let zero_arg_or = (0..1).map(|_| 3 | 4).sum();
   assert(zero_arg_or == 7);
 
   Console.println("bitwise-ok");
@@ -1251,15 +1251,15 @@ fn countdown3(n: i64) -> i64 {
 
 // Project Euler Problem 4: largest palindrome made from the product of two 3-digit numbers (906609)
 fn euler4() -> i64 {
-  100..=999
-    |> rev()
-    |> fold(0, |best, i| {
+  (100..=999)
+    .rev()
+    .fold(0, |best, i| {
       if i * 999 <= best {
         best
       } else {
-        i..=999
-          |> rev()
-          |> foldb(best, |cur_best, j| {
+        (i..=999)
+          .rev()
+          .foldb(best, |cur_best, j| {
             let prod = i * j;
             if prod <= cur_best {
               Step.Stop(cur_best)
@@ -1275,7 +1275,7 @@ fn euler4() -> i64 {
 
 // Project Euler Problem 5: smallest positive number evenly divisible by 1..=20 (232792560)
 fn euler5() -> i64 {
-  1..=20 |> fold(1, |acc, x| lcm(acc, x))
+  (1..=20).fold(1, |acc, x| lcm(acc, x))
 }
 
 fn main() with(Console) {
@@ -1342,9 +1342,9 @@ fn e2e_bidirectional_empty_array_and_explicit_type_args_wasi_and_native() {
 use std.testing.assert;
 
 fn main() {
-  let (last, primes) = 2..
-    |> foldb((2, []), |(last, primes), p| {
-      let is_p = primes |> foldb(true, |_, d| {
+  let (last, primes) = (2..)
+    .foldb((2, []), |(last, primes), p| {
+      let is_p = primes.foldb(true, |_, d| {
         if d * d > p {
           Step.Stop(true)
         } else if p % d == 0 {
@@ -1364,7 +1364,7 @@ fn main() {
         Step.Continue((last, primes))
       }
     });
-  let v = vec.new[i64]() |> vec.push(10) |> vec.push(20);
+  let v = vec.new[i64]().(vec.push)(10).(vec.push)(20);
   // 10th prime is 29, len(primes)=10, sum(v)=30
   assert(last == 29 && vec.len(primes) == 10 && sum(v) == 30);
 }
@@ -1388,7 +1388,7 @@ fn id[T](x: T) -> T {
 }
 
 fn is_prime(n: i64, primes: Vec[i64]) -> bool {
-  primes |> foldb(true, |_, p| {
+  primes.foldb(true, |_, p| {
     if p * p > n {
       Stop(true)
     } else if n % p == 0 {
@@ -1400,8 +1400,8 @@ fn is_prime(n: i64, primes: Vec[i64]) -> bool {
 }
 
 fn nth_prime(target: usize) -> i64 {
-  let (last, _) = 2..
-    |> foldb((2, []), |(last, primes), p| {
+  let (last, _) = (2..)
+    .foldb((2, []), |(last, primes), p| {
       if is_prime(p, primes) {
         let next = vec.push(primes, p);
         if len(next) == target {
@@ -1421,17 +1421,17 @@ fn main() with(Console) {
   let p100 = nth_prime(100); // 541
 
   // `fold` / `scan` / `scanb` inferring `[]` from closure push without annotation
-  let evens = 1..=6 |> filter(|x| x % 2 == 0) |> fold([], |acc, x| vec.push(acc, x));
-  let prefixes = 1..=3 |> scan([], |acc, x| vec.push(acc, x));
-  let prefix_stop = 1..=5 |> scanb([], |acc, x| {
+  let evens = (1..=6).filter(|x| x % 2 == 0).fold([], |acc, x| vec.push(acc, x));
+  let prefixes = (1..=3).scan([], |acc, x| vec.push(acc, x));
+  let prefix_stop = (1..=5).scanb([], |acc, x| {
     let next = vec.push(acc, x);
     if x == 2 { Stop(next) } else { Continue(next) }
   });
 
   // Explicit type args `vec.new[T]()`, `Deque.new[T]()`, `id[T](x)` + inferred `Deque.new()`
-  let v_exp = vec.new[i64]() |> vec.push(1) |> vec.push(2) |> vec.push(3);
-  let d_exp = Deque.new[u64]() |> Deque.push_back(10u64) |> Deque.push_front(5u64);
-  let d_inf = Deque.new() |> Deque.push_back(42);
+  let v_exp = vec.new[i64]().(vec.push)(1).(vec.push)(2).(vec.push)(3);
+  let d_exp = Deque.new[u64]().(Deque.push_back)(10u64).(Deque.push_front)(5u64);
+  let d_inf = Deque.new().(Deque.push_back)(42);
   let (_, d_pop) = Deque.pop_front(d_inf);
   let d_val = match d_pop {
     Some(x) -> x,
@@ -1527,15 +1527,15 @@ fn main() with(Console) {
   assert((-5i64 as u8) == 251u8);
 
   // 5. `saturating_sub` on unsigned & signed integer types
-  assert((0usize |> saturating_sub(1)) == 0);
-  assert((5u8 |> saturating_sub(10)) == 0u8);
-  assert((10u8 |> saturating_sub(3)) == 7u8);
+  assert((0usize.saturating_sub(1)) == 0);
+  assert((5u8.saturating_sub(10)) == 0u8);
+  assert((10u8.saturating_sub(3)) == 7u8);
   assert(saturating_sub(100u32, 250u32) == 0u32);
   assert(saturating_sub(100u32, 40u32) == 60u32);
 
   // 6. Full inclusive u8 range `0u8..=255u8` must iterate all 256 values without overflowing!
-  let u8_cnt = 0u8..=255u8 |> count();
-  let u8_sum = 0u8..=255u8 |> fold(0usize, |acc, x| acc + (x as usize));
+  let u8_cnt = (0u8..=255u8).count();
+  let u8_sum = (0u8..=255u8).fold(0usize, |acc, x| acc + (x as usize));
   assert(u8_cnt == 256 && u8_sum == 32640);
 
   Console.println("ok:{widened}:{u8_sum}");
@@ -1618,24 +1618,24 @@ fn parse_even(n: i64) -> Result[i64, String] {
 fn main() with(Console) {
   let v: Vec[i64] = [10, 20, 30];
   let arr = [1, 2, 3, 4];
-  let dq = Deque.new[i64]() |> Deque.push_back(1) |> Deque.push_front(2);
-  let m = map.new[String, i64]() |> map.insert("a", 1) |> map.insert("b", 2);
-  let st = set.new[i64]() |> set.insert(9);
+  let dq = Deque.new[i64]().(Deque.push_back)(1).(Deque.push_front)(2);
+  let m = map.new[String, i64]().(map.insert)("a", 1).(map.insert)("b", 2);
+  let st = set.new[i64]().(set.insert)(9);
   let g = Grid.new[i64](2, 3, 0);
   let s = "hello";
   let empty_v = vec.new[i64]();
   let cb1: CustomBuf = (5, 1);
   let cb2: CustomBuf = (0, 2);
 
-  assert(len(v) == 3 && (v |> len()) == 3 && !is_empty(v));
-  assert(len(arr) == 4 && (arr |> len()) == 4 && !is_empty(arr));
-  assert(len(dq) == 2 && (dq |> len()) == 2 && !is_empty(dq));
-  assert(len(m) == 2 && (m |> len()) == 2 && !is_empty(m));
-  assert(len(st) == 1 && (st |> len()) == 1 && !is_empty(st));
-  assert(len(g) == 6 && (g |> len()) == 6 && !is_empty(g));
-  assert(len(s) == 5 && (s |> len()) == 5 && !is_empty(s));
+  assert(len(v) == 3 && (v.len()) == 3 && !is_empty(v));
+  assert(len(arr) == 4 && (arr.len()) == 4 && !is_empty(arr));
+  assert(len(dq) == 2 && (dq.len()) == 2 && !is_empty(dq));
+  assert(len(m) == 2 && (m.len()) == 2 && !is_empty(m));
+  assert(len(st) == 1 && (st.len()) == 1 && !is_empty(st));
+  assert(len(g) == 6 && (g.len()) == 6 && !is_empty(g));
+  assert(len(s) == 5 && (s.len()) == 5 && !is_empty(s));
   assert(len(empty_v) == 0 && is_empty(empty_v));
-  assert(buf_len(cb1) == 5 && (cb1 |> buf_len()) == 5);
+  assert(buf_len(cb1) == 5 && (cb1.buf_len()) == 5);
   assert(buf_len(cb2) == 0);
   assert(buf_len(cb1) + buf_len(cb2) == 5);
   assert(len(v) + len(empty_v) == 3);
@@ -1650,7 +1650,7 @@ fn main() with(Console) {
   let r2 = match parse_even(7) { Result.Ok(v) -> v, Result.Err(_) -> 99 };
   assert(r1 == 5 && r2 == 99);
 
-  let step_sum = 1..100 |> foldb(0, |acc, x| {
+  let step_sum = (1..100).foldb(0, |acc, x| {
     if acc + x >= 15 {
       Stop(acc + x)
     } else {
@@ -1670,7 +1670,7 @@ fn main() with(Console) {
     use std.testing.assert;
     fn main() {
       let v: Vec[i64] = [1, 2, 3, 4];
-      let s = 0..len(v) |> fold(0, |acc, i| acc + v[i]);
+      let s = (0..len(v)).fold(0, |acc, i| acc + v[i]);
       assert(s == 10);
     }
   "#;
@@ -1714,13 +1714,13 @@ use std.testing.assert;
 
 fn bfs_distances(adj: Vec[Vec[usize]], start: usize) -> Vec[Option[usize]] {
   let n = len(adj);
-  let init_dist: Vec[Option[usize]] = 0..n
-    |> map(|i| if i == start { Some(0) } else { None })
-    |> collect();
-  let init_q = Deque.new[usize]() |> Deque.push_back(start);
+  let init_dist: Vec[Option[usize]] = (0..n)
+    .map(|i| if i == start { Some(0) } else { None })
+    .collect();
+  let init_q = Deque.new[usize]().(Deque.push_back)(start);
 
-  let (final_dist, _) = 0usize..
-    |> foldb((init_dist, init_q), |(dist, q), _| {
+  let (final_dist, _) = (0usize..)
+    .foldb((init_dist, init_q), |(dist, q), _| {
       if is_empty(q) {
         Stop((dist, q))
       } else {
@@ -1733,8 +1733,8 @@ fn bfs_distances(adj: Vec[Vec[usize]], start: usize) -> Vec[Option[usize]] {
               None -> 0,
             };
             let neighbors = adj[u];
-            let (dist2, q2) = 0..len(neighbors)
-              |> fold((dist, q1), |(d_acc, q_acc), idx| {
+            let (dist2, q2) = (0..len(neighbors))
+              .fold((dist, q1), |(d_acc, q_acc), idx| {
                 let v = neighbors[idx];
                 match d_acc[v] {
                   Some(_) -> (d_acc, q_acc),
@@ -1750,7 +1750,7 @@ fn bfs_distances(adj: Vec[Vec[usize]], start: usize) -> Vec[Option[usize]] {
 }
 
 fn is_prime(n: usize, primes: Vec[usize]) -> bool {
-  primes |> foldb(true, |_, p| {
+  primes.foldb(true, |_, p| {
     if p * p > n {
       Stop(true)
     } else if n % p == 0 {
@@ -1762,8 +1762,8 @@ fn is_prime(n: usize, primes: Vec[usize]) -> bool {
 }
 
 fn nth_prime(target: usize) -> usize {
-  let (last, _) = 2usize..
-    |> foldb((2usize, []), |(last, primes), p| {
+  let (last, _) = (2usize..)
+    .foldb((2usize, []), |(last, primes), p| {
       if is_prime(p, primes) {
         let next = vec.push(primes, p);
         if len(next) == target {
@@ -1828,7 +1828,7 @@ fn main() with(Console) {
   }
 }
 
-/// E2E 14: Postfix `?` inside fused `map |> collect` and `map |> fold` pipelines must abort
+/// E2E 14: Postfix `?` inside fused `map.collect` and `map.fold` chains must abort
 /// immediately at element 3 (never evaluating element 4+) and deterministically free ALL heap
 /// objects (`String` / `Vec`) allocated on iterations 1..2 (`live_allocs == 0`).
 #[test]
@@ -1841,20 +1841,20 @@ fn make_item(x: i64) -> Result[String, String] {
   if x == 3 {
     Err("stop-at-3")
   } else {
-    let s = string.with_capacity(16) |> string.append("item-");
+    let s = string.with_capacity(16).(string.append)("item-");
     Ok(string.append(s, Show.show(x)))
   }
 }
 
 fn collect_until_err() -> Vec[String] with(Failed[String]) {
-  (1..=5) |> map(|x| make_item(x)?) |> collect()
+  (1..=5).map(|x| make_item(x)?).collect()
 }
 
 fn fold_until_err() -> String with(Failed[String]) {
   let init = string.with_capacity(32);
   (1..=5)
-    |> map(|x| make_item(x)?)
-    |> fold(init, |acc, s| string.append(acc, s))
+    .map(|x| make_item(x)?)
+    .fold(init, |acc, s| string.append(acc, s))
 }
 
 fn main() {
@@ -1876,7 +1876,7 @@ fn main() {
   assert_eq!(st.exit_code, 0, "fused try short-circuit program must exit 0");
   assert_eq!(
     st.live_allocs, 0,
-    "early `?` exit inside fused `map |> collect` / `map |> fold` MUST NOT leak heap Strings or Vecs (live_allocs={})",
+    "early `?` exit inside fused `map.collect` / `map.fold` MUST NOT leak heap Strings or Vecs (live_allocs={})",
     st.live_allocs
   );
 }

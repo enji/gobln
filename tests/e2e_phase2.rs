@@ -190,16 +190,16 @@ fn e2e_inline_array_zero_heap_allocations_and_conversions() {
 
 #[test]
 fn e2e_fbip_vec_in_place_reuse_vs_cow_and_deterministic_free() {
-  // 1. Unique pipeline: [1, 2, 3] |> vec.push(4) |> vec.push(5) |> vec.set(0, 10)
+  // 1. Unique chain: [1, 2, 3].(vec.push)(4).(vec.push)(5).(vec.set)(0, 10)
   // Must execute in-place with NO RcInc and free deterministically (live_allocs == 0)!
   let unique_src = r#"
     use std.testing.assert;
 
     fn main() {
       let v: Vec[i64] = [1, 2, 3]
-        |> vec.push(4)
-        |> vec.push(5)
-        |> vec.set(0, 10);
+        .(vec.push)(4)
+        .(vec.push)(5)
+        .(vec.set)(0, 10);
       let (v2, popped) = vec.pop(v);
       let p = match popped {
         Some(x) -> x,
@@ -255,11 +255,11 @@ fn e2e_fbip_vec_in_place_reuse_vs_cow_and_deterministic_free() {
 
     fn main() {
       let v: Vec[i64] = [1, 2, 3, 4]
-        |> vec.set(0, 10)
-        |> vec.set(1, 20)
-        |> vec.set(2, 30)
-        |> vec.set(3, 40)
-        |> vec.set(0, 11);
+        .(vec.set)(0, 10)
+        .(vec.set)(1, 20)
+        .(vec.set)(2, 30)
+        .(vec.set)(3, 40)
+        .(vec.set)(0, 11);
       assert(fold(v, 0, |acc, x| acc + x) == 101);
     }
   "#;
@@ -281,10 +281,10 @@ fn e2e_deterministic_fixed_seed_map_set_and_string_keys() {
     fn main() {
       // Deterministic insertion-order Map[String, i64] with overwrite preserving order & FBIP CoW
       let m1: Map[String, i64] = map.new()
-        |> map.insert("beta", 20)
-        |> map.insert("alpha", 10)
-        |> map.insert("gamma", 30)
-        |> map.insert("alpha", 15);
+        .(map.insert)("beta", 20)
+        .(map.insert)("alpha", 10)
+        .(map.insert)("gamma", 30)
+        .(map.insert)("alpha", 15);
       // Shared alias CoW test: removing "beta" from m2 must NOT affect m1!
       let m2 = map.remove(m1, "beta");
 
@@ -311,11 +311,11 @@ fn e2e_deterministic_fixed_seed_map_set_and_string_keys() {
 
       // Deterministic insertion-order Set[i64]
       let s: Set[i64] = set.new()
-        |> set.insert(7)
-        |> set.insert(3)
-        |> set.insert(7)
-        |> set.insert(9)
-        |> set.remove(3);
+        .(set.insert)(7)
+        .(set.insert)(3)
+        .(set.insert)(7)
+        .(set.insert)(9)
+        .(set.remove)(3);
       let s_vec = set.to_vec(s);
       let s0 = match vec.get(s_vec, 0) { Some(x) -> x, None -> 0 };
       let s1 = match vec.get(s_vec, 1) { Some(x) -> x, None -> 0 };
@@ -340,10 +340,10 @@ fn e2e_deque_sorted_map_and_min_heap() {
     fn main() {
       // Deque ring-buffer wraparound (push_front + push_back + pop_front + pop_back)
       let d: Deque[i64] = Deque.new()
-        |> Deque.push_back(20)
-        |> Deque.push_front(10)
-        |> Deque.push_back(30)
-        |> Deque.push_front(5);
+        .(Deque.push_back)(20)
+        .(Deque.push_front)(10)
+        .(Deque.push_back)(30)
+        .(Deque.push_front)(5);
       // Logical order: [5, 10, 20, 30]
       let (d2, front_v) = Deque.pop_front(d);
       let (d3, back_v) = Deque.pop_back(d2);
@@ -354,10 +354,10 @@ fn e2e_deque_sorted_map_and_min_heap() {
 
       // SortedMap O(log N) lookup + sorted key order + min_key
       let sm: SortedMap[i64, i64] = SortedMap.new()
-        |> SortedMap.insert(30, 3)
-        |> SortedMap.insert(10, 1)
-        |> SortedMap.insert(20, 2)
-        |> SortedMap.insert(10, 11);
+        .(SortedMap.insert)(30, 3)
+        .(SortedMap.insert)(10, 1)
+        .(SortedMap.insert)(20, 2)
+        .(SortedMap.insert)(10, 11);
       let sm_min = match SortedMap.min_key(sm) { Option.Some(k) -> k, Option.None -> 0 };
       let sm_10 = match SortedMap.get(sm, 10) { Option.Some(v) -> v, Option.None -> 0 };
       let sm_keys = SortedMap.keys(sm);
@@ -366,10 +366,10 @@ fn e2e_deque_sorted_map_and_min_heap() {
 
       // Binary min-heap Heap[i64]
       let h: Heap[i64] = Heap.new()
-        |> Heap.push(40)
-        |> Heap.push(12)
-        |> Heap.push(25)
-        |> Heap.push(7);
+        .(Heap.push)(40)
+        .(Heap.push)(12)
+        .(Heap.push)(25)
+        .(Heap.push)(7);
       let pk = match Heap.peek(h) { Option.Some(x) -> x, Option.None -> 0 };
       let (h2, m1) = Heap.pop(h);
       let (h3, m2) = Heap.pop(h2);
@@ -417,7 +417,7 @@ fn e2e_arena_cyclic_graph_grid_nonempty_and_bitset() {
 
       // 2. Grid[i64] 2D flat array
       let g = Grid.new(3, 4, 1)
-        |> Grid.set(1, 2, 17);
+        .(Grid.set)(1, 2, 17);
       let g_hit = match Grid.get(g, 1, 2) { Option.Some(x) -> x, Option.None -> 0 };
       let g_oob = match Grid.get(g, 5, 0) { Option.Some(_) -> 100, Option.None -> 1 };
       let g_dims = Grid.rows(g) + Grid.cols(g);
@@ -440,11 +440,11 @@ fn e2e_arena_cyclic_graph_grid_nonempty_and_bitset() {
 
       // 4. BitSet (including bit > 128 across multiple u64 words)
       let bs = BitSet.new(256usize)
-        |> BitSet.set(3usize)
-        |> BitSet.set(65usize)
-        |> BitSet.set(200usize)
-        |> BitSet.set(200usize)
-        |> BitSet.clear(65usize);
+        .(BitSet.set)(3usize)
+        .(BitSet.set)(65usize)
+        .(BitSet.set)(200usize)
+        .(BitSet.set)(200usize)
+        .(BitSet.clear)(65usize);
       let has200 = if BitSet.get(bs, 200usize) { 10 } else { 0 };
       let has65 = if BitSet.get(bs, 65usize) { 100 } else { 0 };
       // has200(10) + has65(0) + count_ones(bs)(2) = 12
@@ -465,13 +465,13 @@ fn e2e_bounded_traversals_guard_converge_and_zero_alloc_loop_fusion() {
 
     fn main() {
       let total = (1..100)
-        |> collect(|x| {
+        .collect(|x| {
           guard x % 2 == 0;
           x * 3
         })
-        |> skip_while(|x| x < 12)
-        |> take_while(|x| x <= 30)
-        |> fold(0, |acc, x| acc + x);
+        .skip_while(|x| x < 12)
+        .take_while(|x| x <= 30)
+        .fold(0, |acc, x| acc + x);
       // Even x in 1..100: 2->6, 4->12, 6->18, 8->24, 10->30, 12->36(stop)
       // Sum = 12 + 18 + 24 + 30 = 84
       assert(total == 84);
@@ -503,9 +503,9 @@ fn e2e_bounded_traversals_guard_converge_and_zero_alloc_loop_fusion() {
     fn main() {
       // scan + drop + take fused into Vec
       let scanned = [1, 2, 3, 4, 5]
-        |> scan(0, |acc, x| acc + x)
-        |> drop(1)
-        |> take(3);
+        .scan(0, |acc, x| acc + x)
+        .drop(1)
+        .take(3);
       // prefix sums: [1, 3, 6, 10, 15] -> drop(1) [3, 6, 10, 15] -> take(3) [3, 6, 10] -> sum = 19
       let s_sum = fold(scanned, 0, |acc, x| acc + x);
 
@@ -546,14 +546,14 @@ fn e2e_bounded_traversals_guard_converge_and_zero_alloc_loop_fusion() {
 
       // Traverse Map[i64, i64] and SortedMap[i64, i64] directly in fold
       let m: Map[i64, i64] = map.new()
-        |> map.insert(1, 10)
-        |> map.insert(2, 20);
+        .(map.insert)(1, 10)
+        .(map.insert)(2, 20);
       let m_sum = fold(m, 0, |acc, kv| acc + kv.0 + kv.1);
       // 1+10+2+20 = 33
 
       let sm: SortedMap[i64, i64] = SortedMap.new()
-        |> SortedMap.insert(5, 5)
-        |> SortedMap.insert(2, 3);
+        .(SortedMap.insert)(5, 5)
+        .(SortedMap.insert)(2, 3);
       let sm_sum = fold(sm, 0, |acc, kv| acc + kv.0 + kv.1);
       // 2+3+5+5 = 15
 

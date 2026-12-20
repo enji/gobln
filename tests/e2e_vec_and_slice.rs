@@ -250,7 +250,7 @@ fn main() with(Console) {
   let e1 = vec.push(e0, 42);
   assert_eq(e1, [42]);
 
-  let cap_v = vec.with_capacity[i64](8usize) |> vec.push(1) |> vec.push(2) |> vec.push(3);
+  let cap_v = vec.with_capacity[i64](8usize).(vec.push)(1).(vec.push)(2).(vec.push)(3);
   assert_eq(cap_v, [1, 2, 3]);
 
   // 2. vec.repeat (count == 0, scalar, and String)
@@ -284,7 +284,7 @@ fn main() with(Console) {
   assert_eq(updated, [1, 102, 3]);
 
   // Unique `rc == 1` in-place update chain
-  let u1 = [5, 6, 7] |> vec.update(0usize, |x| x * 2) |> vec.update(2usize, |x| x + 1);
+  let u1 = [5, 6, 7].(vec.update)(0usize, |x| x * 2).(vec.update)(2usize, |x| x + 1);
   assert_eq(u1, [10, 6, 8]);
 
   // 5. vec.swap: unique (rc == 1), shared CoW (rc > 1), and i == j no-op
@@ -336,10 +336,10 @@ fn main() {
 
   // Build unique Vec[i64] of capacity 4 (2 allocs: header + data)
   let v = vec.with_capacity[i64](4usize)
-    |> vec.push(10)
-    |> vec.push(20)
-    |> vec.push(30)
-    |> vec.push(40);
+    .(vec.push)(10)
+    .(vec.push)(20)
+    .(vec.push)(30)
+    .(vec.push)(40);
   // All three mutations are at last-use (`rc == 1`) => 0 extra heap allocations!
   let v2 = vec.update(v, 1usize, |x| x + 5);
   let v3 = vec.swap(v2, 0usize, 3usize);
@@ -507,7 +507,7 @@ fn main() with(Console) {
 
   // 3. vec.next_permutation stepping through all 6 permutations until None
   let start_perm: Vec[i64] = [1, 2, 3];
-  let step_count = (0..) |> foldb((0, start_perm), |(cnt, cur), _| {
+  let step_count = (0..).foldb((0, start_perm), |(cnt, cur), _| {
     let cnt2 = cnt + 1;
     match vec.next_permutation(cur) {
       Option.Some(nxt) -> Continue((cnt2, nxt)),
@@ -555,20 +555,20 @@ fn work() -> i64 {
   let sub = slice.slice(sl, 1usize, 3usize);
   let copied = slice.to_vec(sub);
   let base2 = vec.set(base, 0usize, 99);
-  let s1 = slice_sum_i64(sub) + (copied |> sum()) + base2[0];
+  let s1 = slice_sum_i64(sub) + copied.sum() + base2[0];
 
   // 2. with_capacity + repeat (count == 0 dropping dynamic String!) + from_array
   let w0: Vec[i64] = vec.with_capacity(0usize);
-  let w1 = vec.with_capacity[i64](4usize) |> vec.push(1) |> vec.push(2);
+  let w1 = vec.with_capacity[i64](4usize).(vec.push)(1).(vec.push)(2);
   let rep0 = vec.repeat("drop:{s1}", 0usize);
   let rep3 = vec.repeat(5, 3usize);
   let fa = vec.from_array([7, 8, 9]);
-  let s2 = (len(w0) as i64) + (w1 |> sum()) + (len(rep0) as i64) + (rep3 |> sum()) + (fa |> sum());
+  let s2 = (len(w0) as i64) + w1.sum() + (len(rep0) as i64) + rep3.sum() + fa.sum();
 
   // 3. update + swap + append (unique + shared + self) + reverse
-  let u = [3, 1, 2] |> vec.update(0usize, |x| x + 10) |> vec.swap(0usize, 2usize) |> vec.reverse();
+  let u = [3, 1, 2].(vec.update)(0usize, |x| x + 10).(vec.swap)(0usize, 2usize).(vec.reverse)();
   let app = vec.append(u, [9, 8]);
-  let s3 = app |> sum();
+  let s3 = app.sum();
 
   // 4. sort_by_key with DYNAMIC heap-allocated String keys (verifies zero key leaks!)
   let nums: Vec[i64] = [30, 10, 20, 5, 15];

@@ -40,7 +40,7 @@ mod tests {
         let arr: Array[i64, 3] = [1, 2, 3];
         let r1 = 0..10;
         let r2 = 0..=10;
-        let x = 5 |> add(3);
+        let x = 5.add(3);
         let f = 0.5;
         match cmd {
           Command.Quit -> p.x + arr[0] + x,
@@ -97,11 +97,11 @@ mod tests {
         let a = array.from_vec[3](xs);
         let mask = 1 | 2;
         let inf = 0..;
-        let _ = inf |> foldb(0, |acc: i64, x: i64| -> Step[i64] {
+        let _ = inf.foldb(0, |acc: i64, x: i64| -> Step[i64] {
           if x > 5 { Step.Stop(acc) } else { Step.Continue(acc + x) }
         });
         if any(xs, |x| x > 0 || x == mask) {
-          xs |> collect(|x| { guard x > 0; x * 2 }) |> fold(0, |acc, y| acc + y)
+          xs.collect(|x| { guard x > 0; x * 2 }).fold(0, |acc, y| acc + y)
         } else {
           0
         }
@@ -273,7 +273,7 @@ fn run_demo() -> i64 with(KvStore, Failed[Error]) {
       fn f(a: i64, b: i64, c: i64, d: i64) -> bool {
         let _x = a | b ^ c & d << 1 + 2;
         let _y = ~a & 255;
-        let _z = 0..4 |> map(|x| x | 1) |> filter(|x| x & 1 == 1) |> rev();
+        let _z = (0..4).map(|x| x | 1).filter(|x| x & 1 == 1).rev();
         a & 1 == 0 || b | 2 == 3
       }
     "#;
@@ -526,11 +526,11 @@ fn run_demo() -> i64 with(KvStore, Failed[Error]) {
   }
 
   #[test]
-  fn parses_postfix_try_operator_chaining_pipelines_and_preserves_holes() {
+  fn parses_postfix_try_operator_chaining_dot_calls_and_preserves_holes() {
     let src = r#"
       fn demo(path: String, x: i64, y: i64) -> i64 with(Fs, Failed[IoError]) {
-        let _lines = Fs.read_to_string(path)? |> string.lines();
-        let _txt = path |> Fs.read_to_string()?;
+        let _lines = Fs.read_to_string(path)?.(string.lines)();
+        let _txt = path.(Fs.read_to_string)()?;
         let _chain = get_config()?.parse()?;
         let _field = get_config()?.port;
         let _idx = get_vec()?[0];
@@ -742,8 +742,8 @@ effect LogAll = Log;
         let _file = cmdopt.require_pos[String](sub, "file");
         let _pair = cmdopt.make_pair[i64, String](1, "two");
         let _nested = a.b.parse_val[Vec[i64]](sub);
-        let _piped = sub |> cmdopt.require_pos[String]("file");
-        let _piped_nested = sub |> a.b.parse_val[i64, String]("k");
+        let _piped = sub.(cmdopt.require_pos)[String]("file");
+        let _piped_nested = sub.(a.b.parse_val)[i64, String]("k");
         let _trailing_comma = cmdopt.make_pair[i64, String,](1, "two");
       }
     "#;
@@ -908,5 +908,51 @@ effect LogAll = Log;
         "expected E0101 for `{bad}`, got: {errs:?}"
       );
     }
+  }
+
+  #[test]
+  fn rejects_pipeline_operator_with_e0109_and_preserves_pipe_tokens() {
+    let errs1 = parse_source("pipe1.gob", "fn f(x: i64) -> i64 { x |> g() }")
+      .expect_err("`|>` must be rejected");
+    assert!(
+      errs1.iter().any(|e| {
+        e.error_code == E0109_FORBIDDEN_CONSTRUCT
+          && e.hint.as_deref().is_some_and(|h| h.contains("expr.fn(args)"))
+      }),
+      "expected E0109 with dot-call hint, got {errs1:?}"
+    );
+
+    let errs2 = parse_source("pipe2.gob", "fn f(x: i64) -> i64 { x |> mod.f(1) }")
+      .expect_err("`|>` with module call must be rejected");
+    assert!(
+      errs2.iter().any(|e| {
+        e.error_code == E0109_FORBIDDEN_CONSTRUCT
+          && e.hint.as_deref().is_some_and(|h| h.contains(".(mod.fn)(args)"))
+      }),
+      "expected E0109 with .(mod.fn)(args) hint, got {errs2:?}"
+    );
+
+    // Closures `|x|`, logical OR `||`, enum variants, `>`, `>=`, parenthesized binary/range dot calls,
+    // and multiline `.fn()` chains inside and outside `match` arms must parse cleanly.
+    let ok_src = r#"
+      enum Kind { A, B }
+      fn ok(k: Kind, xs: Vec[i64], a: i64, b: i64) -> bool {
+        let f = |n: i64| n + 1;
+        let _r = (a + b)
+          .f();
+        let _s = (0..10)
+          .map(|n| n | 1)
+          .filter(|n| n > 2 || n >= 5)
+          .sum();
+        let _m = match k {
+          Kind.A -> xs
+            .map(|n| n + 1)
+            .sum(),
+          Kind.B -> 0,
+        };
+        a > 0 || b >= 0
+      }
+    "#;
+    parse_source("pipe_preserved.gob", ok_src).expect("preserved operators and multiline dot calls must parse");
   }
 }

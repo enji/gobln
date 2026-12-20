@@ -2,38 +2,38 @@
 
 Every code block below is a complete, self-contained `.gob` program verified by `gob check`.
 
-## 1. Stateful Early-Exit Iteration (`0.. |> foldb(...)` with `Continue` / `Stop`)
+## 1. Stateful Early-Exit Iteration (`(0..).foldb(...)` with `Continue` / `Stop`)
 
 Find the Nth prime without `while`, `mut`, or `with(Diverge)` using unbounded `2..` and `foldb`:
 
 ```gobln
 fn is_prime(n: i64, primes: Vec[i64]) -> bool {
   primes
-  |> foldb(true, |_, p| {
-    if p * p > n {
-      Stop(true)
-    } else if n % p == 0 {
-      Stop(false)
-    } else {
-      Continue(true)
-    }
-  })
+    .foldb(true, |_, p| {
+      if p * p > n {
+        Stop(true)
+      } else if n % p == 0 {
+        Stop(false)
+      } else {
+        Continue(true)
+      }
+    })
 }
 
 fn nth_prime(target: usize) -> i64 {
-  let (last, _) = 2.. 
-  |> foldb((2, []), |(last, primes), n| {
-    if is_prime(n, primes) {
-      let next_primes = vec.push(primes, n);
-      if len(next_primes) == target {
-        Stop((n, next_primes))
+  let (last, _) = (2..)
+    .foldb((2, []), |(last, primes), n| {
+      if is_prime(n, primes) {
+        let next_primes = vec.push(primes, n);
+        if len(next_primes) == target {
+          Stop((n, next_primes))
+        } else {
+          Continue((n, next_primes))
+        }
       } else {
-        Continue((n, next_primes))
+        Continue((last, primes))
       }
-    } else {
-      Continue((last, primes))
-    }
-  });
+    });
   last
 }
 
@@ -55,22 +55,22 @@ fn collect_even_squares(limit: i64) -> Vec[i64] {
     []
   } else {
     let init: Vec[i64] = [];
-    1..=limit
-    |> foldb(init, |acc, x| {
-      let next = if x % 2 == 0 { vec.push(acc, x * x) } else { acc };
-      if len(next) >= 5 {
-        Stop(next)
-      } else {
-        Continue(next)
-      }
-    })
+    (1..=limit)
+      .foldb(init, |acc, x| {
+        let next = if x % 2 == 0 { vec.push(acc, x * x) } else { acc };
+        if len(next) >= 5 {
+          Stop(next)
+        } else {
+          Continue(next)
+        }
+      })
   }
 }
 
 fn queue_round_trip() -> i64 {
   let dq = Deque.new[i64]()
-  |> Deque.push_back(10)
-  |> Deque.push_back(20);
+    .(Deque.push_back)(10)
+    .(Deque.push_back)(20);
 
   let (_, first) = Deque.pop_front(dq);
   match first {
@@ -81,7 +81,7 @@ fn queue_round_trip() -> i64 {
 
 fn main() with(Console) {
   let evens = collect_even_squares(20);
-  let total = evens |> sum();
+  let total = evens.sum();
   let head = queue_round_trip();
   Console.println("total={total} head={head}");
 }
@@ -99,7 +99,7 @@ fn write_and_count_lines(file_path: String) -> usize with(Io, Failed[IoError]) {
       gamma
       """;
   Fs.write_string(file_path, payload)?;
-  let lines = Fs.read_to_string(file_path)? |> string.lines();
+  let lines = Fs.read_to_string(file_path)?.(string.lines)();
   Fs.remove_file(file_path)?;
   Console.println("Read {len(lines)} lines from {file_path}");
   len(lines)
@@ -118,28 +118,28 @@ Parse ASCII digits with `string.bytes` and `b'0'`, decode UTF-8 scalars with `st
 ```gobln
 fn max_adjacent_product(input: String, width: usize) -> u64 {
   input
-  |> string.bytes()
-  |> filter(|b| b'0' <= b && b <= b'9')
-  |> map(|b| widen[u64](b - b'0'))
-  |> collect()
-  |> windows(width)
-  |> map(|win| win |> product())
-  |> max()
-  |> get_or(0)
+    .(string.bytes)()
+    .filter(|b| b'0' <= b && b <= b'9')
+    .map(|b| widen[u64](b - b'0'))
+    .collect()
+    .windows(width)
+    .map(|win| win.product())
+    .max()
+    .get_or(0)
 }
 
 fn slice_weighted_sum(xs: Vec[i64]) -> i64 {
   let mid: Slice[i64] = vec.slice(xs, 1, len(xs));
   mid
-  |> zip_with_index()
-  |> map(|(val, idx)| val * (widen[i64](idx) + 1))
-  |> sum()
+    .zip_with_index()
+    .map(|(val, idx)| val * (widen[i64](idx) + 1))
+    .sum()
 }
 
 fn main() with(Console) {
   let best = max_adjacent_product("73167176531330624919225119674426574742355349194934", 4);
   let score = slice_weighted_sum([5, 10, 20, 30]);
-  let chars = "aéあ🦀" |> string.chars() |> count();
+  let chars = "aéあ🦀".(string.chars)().count();
   let top = Ord.max(score, 100);
   Console.println("best={best} score={score} chars={chars} top={top}");
 }
@@ -158,11 +158,11 @@ type Point = (x: i64, y: i64);
 type Velocity = (dx: i64, dy: i64);
 
 fn main() with(Console) {
-  let bits: u32 = 1.0f32 |> bitcast[u32]();
-  let v: Velocity = (3, 4) |> retag[Velocity]();
+  let bits: u32 = 1.0f32.bitcast[u32]();
+  let v: Velocity = (3, 4).retag[Velocity]();
   let arena: Arena[User] = Arena.new[User]();
   let (_, user_id) = Arena.alloc(arena, ("alice",));
-  let admin_id: Id[Admin] = user_id |> retag[Id[Admin]]();
+  let admin_id: Id[Admin] = user_id.retag[Id[Admin]]();
   let back: Id[User] = retag[Id[User]](admin_id);
   Console.println("bits={bits} vx={v.dx} same={back == user_id}");
 }
@@ -170,7 +170,7 @@ fn main() with(Console) {
 
 ## 6. Closed Built-in Traits (`derive`), Generic Bounds, and Type-Directed Pipelines
 
-Gobln forbids user-defined `trait` declarations and inherent `impl MyType { ... }` blocks, while allowing custom `impl` strictly for the 7 closed built-in traits (`Eq`, `Ord`, `Hash`, `Show`, `Numeric`, `Parse`, `ParseRadix`) on user-defined nominal types (same-module, pure, no duplicates). Derive `Eq`, `Ord`, `Hash`, `Show`, bound generic functions by closed traits (`[T: Eq]`, `[T: Show]`), and compose domain functions with dot-call chaining, `|>`, `and_then`, `get_or`, `to_string`, and type-directed `collect`:
+Gobln forbids user-defined `trait` declarations and inherent `impl MyType { ... }` blocks, while allowing custom `impl` strictly for the 7 closed built-in traits (`Eq`, `Ord`, `Hash`, `Show`, `Numeric`, `Parse`, `ParseRadix`) on user-defined nominal types (same-module, pure, no duplicates). Derive `Eq`, `Ord`, `Hash`, `Show`, bound generic functions by closed traits (`[T: Eq]`, `[T: Show]`), and compose domain functions with dot-call chaining, `and_then`, `get_or`, `to_string`, and type-directed `collect`:
 
 ```gobln
 use std.collections.{Map, Set};
@@ -178,11 +178,11 @@ use std.collections.{Map, Set};
 type Point = (x: i64, y: i64) derive(Eq, Ord, Hash, Show);
 
 fn contains[T: Eq](xs: Vec[T], target: T) -> bool {
-  xs |> any(|x| x == target)
+  xs.any(|x| x == target)
 }
 
 fn format_all[T: Show](xs: Vec[T], sep: String) -> String {
-  xs |> map(|x| to_string(x)) |> string.join(sep)
+  xs.map(|x| to_string(x)).(string.join)(sep)
 }
 
 fn parse_pos(n: i64) -> Option[i64] {
@@ -192,9 +192,9 @@ fn parse_pos(n: i64) -> Option[i64] {
 fn main() with(Console) {
   let pts: Vec[Point] = [(1, 2), (3, 4)];
   let has_target = contains(pts, (3, 4));
-  let uniq: Set[Point] = pts |> collect();
-  let labels: Map[Point, String] = pts |> map(|p| (p, to_string(p))) |> collect();
-  let v = parse_pos(5) |> and_then(|n| parse_pos(n * 2)) |> get_or(0);
+  let uniq: Set[Point] = pts.collect();
+  let labels: Map[Point, String] = pts.map(|p| (p, to_string(p))).collect();
+  let v = parse_pos(5).and_then(|n| parse_pos(n * 2)).get_or(0);
   let summary = format_all(pts, "; ");
   Console.println("has={has_target} uniq={len(uniq)} map={len(labels)} v={v} pts={summary}");
 }
@@ -202,7 +202,7 @@ fn main() with(Console) {
 
 ## 7. Nominal Record Constructors, First-Argument Overload Dispatch, `std.html`, and Float Total Order
 
-Construct nominal `type` records positionally or by declaration-order field labels, overload helper functions by distinct first-argument types in `|>` pipelines, render `std.html` with stack-allocated `Array[Attr, N]`, and compare floats with unified total order (`Ordering` / `Float.ieee_eq`):
+Construct nominal `type` records positionally or by declaration-order field labels, overload helper functions by distinct first-argument types in dot-call chains, render `std.html` with stack-allocated `Array[Attr, N]`, and compare floats with unified total order (`Ordering` / `Float.ieee_eq`):
 
 ```gobln
 use std.float.Float;
@@ -224,8 +224,8 @@ fn card(title: String) with(Html) {
 }
 
 fn main() with(Console) {
-  let v3 = Vec3(1.0, 2.0, 3.0) |> scale(2.0) |> add(Vec3(x: 0.0, y: 1.0, z: 0.0));
-  let v2 = Vec2(1.0, 2.0) |> scale(3.0);
+  let v3 = Vec3(1.0, 2.0, 3.0).scale(2.0).add(Vec3(x: 0.0, y: 1.0, z: 0.0));
+  let v2 = Vec2(1.0, 2.0).scale(3.0);
   let opt = OptSpec(help: "version");
   let nz: f64 = bitcast[f64](0x8000_0000_0000_0000u64);
   let eq_zero = Ord.cmp(nz, 0.0) == Ordering.Equal && Float.ieee_eq(nz, 0.0);
@@ -247,18 +247,18 @@ Compose `flat_map`, `flatten`, `step_by`, `chain`, `zip`, `chunks`, and short-ci
 
 ```gobln
 fn main() with(Console) {
-  let first_sq = (0..) |> find_map(|n| if n * n > 20 { Some(n * n) } else { None }) |> get_or(0);
-  let pos = (10..) |> filter(|x| x % 3 == 0) |> position(|x| x == 21) |> get_or(0usize);
-  let tenth = (0..) |> step_by(2usize) |> nth(5usize) |> get_or(0);
+  let first_sq = (0..).find_map(|n| if n * n > 20 { Some(n * n) } else { None }).get_or(0);
+  let pos = (10..).filter(|x| x % 3 == 0).position(|x| x == 21).get_or(0usize);
+  let tenth = (0..).step_by(2usize).nth(5usize).get_or(0);
 
-  let tri = (1..=4) |> flat_map(|n| 0..n) |> sum();
+  let tri = (1..=4).flat_map(|n| 0..n).sum();
   let nested: Vec[Vec[i64]] = [[1, 2], [], [3, 4]];
-  let flat = nested |> flatten() |> sum();
-  let joined = chain(0..3, 10..12) |> sum();
-  let labeled = zip(0.., ["a", "b", "c"]) |> map(|(i, s)| "{i}:{s}") |> string.join(",");
+  let flat = nested.flatten().sum();
+  let joined = chain(0..3, 10..12).sum();
+  let labeled = zip(0.., ["a", "b", "c"]).map(|(i, s)| "{i}:{s}").join(",");
 
   let xs: Vec[i64] = [1, 2, 3, 4, 5];
-  let chunk_sums = xs |> chunks(2usize) |> map(|c| c |> sum()) |> collect();
+  let chunk_sums = xs.chunks(2usize).map(|c| c.sum()).collect();
   Console.println("sq={first_sq} pos={pos} tenth={tenth} tri={tri} flat={flat} joined={joined} labeled={labeled} chunks={len(chunk_sums)}");
 }
 ```
@@ -272,20 +272,20 @@ use std.slice.{Slice, slice_sum_i64};
 
 fn main() with(Console) {
   let v = vec.with_capacity[i64](4usize)
-    |> vec.push(3)
-    |> vec.push(1)
-    |> vec.push(2)
-    |> vec.update(0usize, |x| x + 1)
-    |> vec.swap(0usize, 2usize)
-    |> vec.append(vec.repeat(2, 2usize))
-    |> vec.sort_by_key(|x| x)
-    |> vec.dedup();
+    .(vec.push)(3)
+    .(vec.push)(1)
+    .(vec.push)(2)
+    .(vec.update)(0usize, |x| x + 1)
+    .(vec.swap)(0usize, 2usize)
+    .(vec.append)(vec.repeat(2, 2usize))
+    .(vec.sort_by_key)(|x| x)
+    .(vec.dedup)();
 
   let found = match vec.binary_search(v, 2) {
     Ok(idx) -> idx,
     Err(ins) -> ins,
   };
-  let mid: Slice[i64] = vec.slice(v, 0usize, len(v)) |> slice.slice(0usize, 2usize);
+  let mid: Slice[i64] = vec.slice(v, 0usize, len(v)).(slice.slice)(0usize, 2usize);
   let perms = vec.permutations(slice.to_vec(mid));
   let combs = vec.combinations(v, 2usize);
   let nxt_len = match vec.next_permutation(vec.reverse(v)) {
@@ -296,9 +296,9 @@ fn main() with(Console) {
 }
 ```
 
-## 10. Controlled First-Argument ADL Pipelines (`Vec`, `Slice`, `Map`, `String`)
+## 10. Controlled First-Argument ADL Chains (`Vec`, `Slice`, `Map`, `String`)
 
-Pipe unqualified operations directly on concrete nominal values (`xs |> dedup() |> sort_by_key(...) |> reverse()`, `s |> slice(1, 3) |> to_vec()`, `m |> get("k")`) without repeating module prefixes; Prelude fused ops (`len`, `map`, `filter`, `fold`, `rev`, `get_or`, `collect`) retain precedence, while untyped `[]` stays qualified (`vec.push([], 1)` or `let xs: Vec[i64] = [];`):
+Call unqualified operations directly on concrete nominal values (`xs.dedup().sort_by_key(...).reverse()`, `s.slice(1, 3).to_vec()`, `m.get("k")`) without repeating module prefixes; Prelude fused ops (`len`, `map`, `filter`, `fold`, `rev`, `get_or`, `collect`) retain precedence, while untyped `[]` stays qualified (`vec.push([], 1)` or `let xs: Vec[i64] = [];`):
 
 ```gobln
 use std.collections.Map;
@@ -306,20 +306,20 @@ use std.collections.Map;
 fn main() with(Console) {
   let raw: Vec[i64] = [3, 3, 1, 2, 2];
   let cleaned = raw
-    |> dedup()
-    |> sort_by_key(|x| x)
-    |> reverse();
+    .dedup()
+    .sort_by_key(|x| x)
+    .reverse();
 
   let sub_vec = cleaned
-    |> slice(0usize, 2usize)
-    |> slice(0usize, 1usize)
-    |> to_vec();
+    .slice(0usize, 2usize)
+    .slice(0usize, 1usize)
+    .to_vec();
 
   let scores: Map[String, i64] = map.new()
-    |> insert("alice", 10)
-    |> insert("bob", 25);
-  let bob = scores |> get("bob") |> get_or(0);
-  let byte_cnt = "gobln" |> bytes() |> count();
+    .insert("alice", 10)
+    .insert("bob", 25);
+  let bob = scores.get("bob").get_or(0);
+  let byte_cnt = "gobln".bytes().count();
 
   Console.println("cleaned={cleaned} sub={sub_vec} bob={bob} bytes={byte_cnt}");
 }
@@ -334,24 +334,24 @@ use std.collections.{BitSet, PriorityQueue};
 
 fn main() with(Console) {
   let words: Vec[String] = ["go", "gob", "go", "rust", "go"];
-  let counts = words |> fold(map.new[String, i64](), |acc, w| acc |> update(w, 1, |n| n + 1));
+  let counts = words.fold(map.new[String, i64](), |acc, w| acc.update(w, 1, |n| n + 1));
 
-  let s1: Set[i64] = set.new() |> insert(1) |> insert(2) |> insert(3);
-  let s2: Set[i64] = set.new() |> insert(2) |> insert(3) |> insert(4);
-  let common = s1 |> intersection(s2);
-  let merged = s1 |> union(s2);
-  let only_s1 = s1 |> difference(s2);
+  let s1: Set[i64] = set.new().insert(1).insert(2).insert(3);
+  let s2: Set[i64] = set.new().insert(2).insert(3).insert(4);
+  let common = s1.intersection(s2);
+  let merged = s1.union(s2);
+  let only_s1 = s1.difference(s2);
 
-  let pq = PriorityQueue.new[i64]() |> push(5) |> push(20) |> push(12);
-  let (_, top) = pq |> pop();
+  let pq = PriorityQueue.new[i64]().push(5).push(20).push(12);
+  let (_, top) = pq.pop();
 
-  let bs = BitSet.new(65usize) |> set(1usize) |> set(64usize);
-  let mask = BitSet.ones(65usize) |> clear(1usize);
-  let both = bs |> and(mask);
-  let next_bit = both |> next_set_bit(0usize) |> get_or(0usize);
+  let bs = BitSet.new(65usize).set(1usize).set(64usize);
+  let mask = BitSet.ones(65usize).clear(1usize);
+  let both = bs.and(mask);
+  let next_bit = both.next_set_bit(0usize).get_or(0usize);
 
-  let go_cnt = counts |> get("go") |> get_or(0);
-  let top_val = top |> get_or(0);
+  let go_cnt = counts.get("go").get_or(0);
+  let top_val = top.get_or(0);
   Console.println("go={go_cnt} u={len(merged)} i={len(common)} d={len(only_s1)} top={top_val} bit={next_bit}");
 }
 ```
@@ -368,12 +368,12 @@ use std.math.{
 
 fn main() with(Console) {
   let g = gcd(48u64, 18u64);
-  let inv = mod_inv(3u64, 11u64) |> get_or(0u64);
+  let inv = mod_inv(3u64, 11u64).get_or(0u64);
   let pw = mod_pow(2u64, 10u64, 1000u64);
   let rt = isqrt(18446744073709551615u64);
   let c = binomial(10u64, 3u64);
   let bits = popcount(0b101101u32);
-  let cap = 17usize |> next_power_of_two();
+  let cap = 17usize.next_power_of_two();
   let h = hypot(3.0, 4.0);
   let r = round(-2.5);
   let s = sin(PI / 2.0);
@@ -403,8 +403,8 @@ fn require_arg(argv: Vec[String], idx: usize) -> String with(Sys) {
 fn main() with(Console, Sys) {
   let argv = Sys.args();
   let prog = if len(argv) > 0usize { require_arg(argv, 0usize) } else { "gob" };
-  let mode = Sys.env("GOBLN_MODE") |> get_or("default");
-  let dir = Failed.catch(|| Sys.cwd()) |> get_or(".");
+  let mode = Sys.env("GOBLN_MODE").get_or("default");
+  let dir = Failed.catch(|| Sys.cwd()).get_or(".");
   Console.println("prog={prog} mode={mode} dir={dir} target={target_triple()}");
 }
 ```
@@ -415,20 +415,20 @@ Compose `trim`, `split`, `lines`, `replace`, strict `parse[T: Parse]` / `parse_r
 
 ```gobln
 fn parse_with_default[T: Parse](s: String, fallback: T) -> T {
-  s |> trim() |> parse[T]() |> get_or(fallback)
+  s.trim().parse[T]().get_or(fallback)
 }
 
 fn parse_port(raw: String) -> u16 with(Failed[Error]) {
-  raw |> trim() |> parse[u16]() |> map_err(to_error) |> or_fail()
+  raw.trim().parse[u16]().map_err(to_error).or_fail()
 }
 
 fn main() with(Console) {
   let n = parse_with_default("  42\n", 0);
-  let hex = "cafe" |> parse_radix[u32](16u32) |> get_or(0u32);
-  let port = Failed.catch(|| parse_port(" 8080 ")) |> get_or(0u16);
-  let words = "  hello\tworld  " |> split_whitespace() |> string.join("-");
-  let replaced = "a::b::c" |> split("::") |> string.join(",") |> replace(",", "|");
-  let built = string.with_capacity(16usize) |> append("ok:") |> push_char('🦀');
+  let hex = "cafe".parse_radix[u32](16u32).get_or(0u32);
+  let port = Failed.catch(|| parse_port(" 8080 ")).get_or(0u16);
+  let words = "  hello\tworld  ".split_whitespace().(string.join)("-");
+  let replaced = "a::b::c".split("::").(string.join)(",").replace(",", "|");
+  let built = string.with_capacity(16usize).append("ok:").push_char('🦀');
   Console.println("n={n} hex={hex} port={port} words={words} r={replaced} b={built}");
 }
 ```
@@ -441,13 +441,13 @@ Import `use std.bigint.BigInt;` (linked only when reachable post-DCE) to combine
 use std.bigint.BigInt;
 
 fn main() with(Console, Failed[Error]) {
-  let base = "123456789012345678901234567890" |> parse[BigInt]() |> map_err(to_error) |> or_fail();
-  let modulus = bigint.from_i64(2) |> pow(128u32) |> add(bigint.from_i64(51));
-  let r = base |> mod_pow(bigint.from_i64(65537), modulus);
+  let base = "123456789012345678901234567890".parse[BigInt]().map_err(to_error).or_fail();
+  let modulus = bigint.from_i64(2).pow(128u32).add(bigint.from_i64(51));
+  let r = base.mod_pow(bigint.from_i64(65537), modulus);
   let g = bigint.gcd(base, modulus);
   let xs: Vec[BigInt] = [r, g, bigint.from_u64(18446744073709551615u64)];
-  let total = xs |> sum();
-  Console.println("bits={r |> bit_len()} gcd={g} total={total}");
+  let total = xs.sum();
+  Console.println("bits={r.bit_len()} gcd={g} total={total}");
 }
 ```
 
@@ -458,8 +458,8 @@ Combine `strip_prefix`, `strip_suffix`, `split_once`, pre-sized `join`, and Prel
 ```gobln
 fn parse_flag(arg: String) -> Option[(String, String)] {
   arg
-  |> strip_prefix("--")
-  |> and_then(|rest| rest |> split_once("="))
+    .strip_prefix("--")
+    .and_then(|rest| rest.split_once("="))
 }
 
 fn main() with(Io) {

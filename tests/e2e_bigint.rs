@@ -86,7 +86,7 @@ use std.math.gcd;
 use std.bigint.BigInt;
 
 fn dead_bigint_fn() -> BigInt {
-  bigint.from_i64(123456) |> pow(10u32)
+  bigint.from_i64(123456).pow(10u32)
 }
 
 fn main() with(Console) {
@@ -226,43 +226,43 @@ fn main() with(Console) {
   let umax = bigint.from_u64(18446744073709551615u64);
   let one = bigint.from_i64(1);
 
-  assert_eq(z |> is_zero(), true);
-  assert_eq(one |> is_zero(), false);
-  assert_eq(z |> signum(), 0i32);
-  assert_eq(imin |> signum(), -1i32);
-  assert_eq(umax |> signum(), 1i32);
+  assert_eq(z.is_zero(), true);
+  assert_eq(one.is_zero(), false);
+  assert_eq(z.signum(), 0i32);
+  assert_eq(imin.signum(), -1i32);
+  assert_eq(umax.signum(), 1i32);
 
-  assert_eq(z |> bit_len(), 0u64);
-  assert_eq(one |> bit_len(), 1u64);
-  assert_eq(bigint.from_i64(-255) |> bit_len(), 8u64);
-  assert_eq(umax |> bit_len(), 64u64);
+  assert_eq(z.bit_len(), 0u64);
+  assert_eq(one.bit_len(), 1u64);
+  assert_eq(bigint.from_i64(-255).bit_len(), 8u64);
+  assert_eq(umax.bit_len(), 64u64);
 
-  assert_eq(imin |> to_i64(), Option.Some(-9223372036854775807 - 1));
-  assert_eq(imax |> to_i64(), Option.Some(9223372036854775807));
-  assert_eq((imax + one) |> to_i64(), Option.None);
-  assert_eq((imin - one) |> to_i64(), Option.None);
+  assert_eq(imin.to_i64(), Option.Some(-9223372036854775807 - 1));
+  assert_eq(imax.to_i64(), Option.Some(9223372036854775807));
+  assert_eq((imax + one).to_i64(), Option.None);
+  assert_eq((imin - one).to_i64(), Option.None);
 
-  assert_eq(z |> to_u64(), Option.Some(0u64));
-  assert_eq(umax |> to_u64(), Option.Some(18446744073709551615u64));
-  assert_eq((umax + one) |> to_u64(), Option.None);
-  assert_eq(bigint.from_i64(-1) |> to_u64(), Option.None);
+  assert_eq(z.to_u64(), Option.Some(0u64));
+  assert_eq(umax.to_u64(), Option.Some(18446744073709551615u64));
+  assert_eq((umax + one).to_u64(), Option.None);
+  assert_eq(bigint.from_i64(-1).to_u64(), Option.None);
 
   // to_f64 exact & overflow to +/-Inf
-  assert_eq(bigint.from_i64(-1024) |> to_f64(), -1024.0);
-  let huge = bigint.from_i64(2) |> pow(2048u32);
-  assert(!Float.is_finite(huge |> to_f64()) && !Float.is_nan(huge |> to_f64()));
-  assert((huge |> to_f64()) > 0.0);
-  assert(!Float.is_finite((-huge) |> to_f64()) && !Float.is_nan((-huge) |> to_f64()));
-  assert(((-huge) |> to_f64()) < 0.0);
+  assert_eq(bigint.from_i64(-1024).to_f64(), -1024.0);
+  let huge = bigint.from_i64(2).pow(2048u32);
+  assert(!Float.is_finite(huge.to_f64()) && !Float.is_nan(huge.to_f64()));
+  assert((huge.to_f64()) > 0.0);
+  assert(!Float.is_finite((-huge).to_f64()) && !Float.is_nan((-huge).to_f64()));
+  assert(((-huge).to_f64()) < 0.0);
 
   // Arbitrary-precision pow, add, sub, mul, div, rem, neg, abs
-  let p256 = bigint.from_i64(2) |> pow(256u32);
+  let p256 = bigint.from_i64(2).pow(256u32);
   assert_eq(
     to_string(p256),
     "115792089237316195423570985008687907853269984665640564039457584007913129639936"
   );
-  assert_eq(p256 |> bit_len(), 257u64);
-  assert_eq(bigint.from_i64(0) |> pow(0u32), one);
+  assert_eq(p256.bit_len(), 257u64);
+  assert_eq(bigint.from_i64(0).pow(0u32), one);
 
   // Truncated division & remainder signs: (-17) / 5 == -3, (-17) % 5 == -2; 17 / (-5) == -3, 17 % (-5) == 2
   let a = bigint.from_i64(-17);
@@ -275,32 +275,32 @@ fn main() with(Console) {
   assert_eq(bigint.from_i64(-17) % bigint.from_i64(-5), bigint.from_i64(-2));
 
   // Large division identity: p256 == (p256 / d) * d + (p256 % d)
-  let d = bigint.from_i64(10) |> pow(30u32);
+  let d = bigint.from_i64(10).pow(30u32);
   let q = p256 / d;
   let r = p256 % d;
   assert_eq(q * d + r, p256);
   assert_eq(bigint.add(bigint.mul(q, d), r), p256);
 
   // neg & abs via ADL
-  assert_eq(bigint.from_i64(-99) |> abs(), bigint.from_i64(99));
-  assert_eq(bigint.from_i64(99) |> neg(), bigint.from_i64(-99));
+  assert_eq(bigint.from_i64(-99).abs(), bigint.from_i64(99));
+  assert_eq(bigint.from_i64(99).neg(), bigint.from_i64(-99));
   assert_eq(-bigint.from_i64(-99), bigint.from_i64(99));
 
   // gcd (including 0, negative, and huge values)
   assert_eq(bigint.gcd(z, z), z);
   assert_eq(bigint.gcd(bigint.from_i64(-48), bigint.from_i64(18)), bigint.from_i64(6));
-  let big_g = bigint.from_i64(1000000007) |> pow(5u32);
+  let big_g = bigint.from_i64(1000000007).pow(5u32);
   let g1 = big_g * bigint.from_i64(17);
   let g2 = big_g * bigint.from_i64(29);
-  assert_eq(g1 |> gcd(g2), big_g);
+  assert_eq(g1.gcd(g2), big_g);
 
   // mod_pow (chained ADL, huge exponent, negative base, modulus == 1, exp == 0)
-  let mp = bigint.from_i64(2) |> pow(10u32) |> mod_pow(bigint.from_i64(20), bigint.from_i64(1000000007));
+  let mp = bigint.from_i64(2).pow(10u32).mod_pow(bigint.from_i64(20), bigint.from_i64(1000000007));
   // (2^10)^20 mod 1000000007 = 2^200 mod 1000000007 = 499445072
   assert_eq(mp, bigint.from_i64(499445072));
-  assert_eq(bigint.from_i64(-2) |> mod_pow(bigint.from_i64(3), bigint.from_i64(5)), bigint.from_i64(2));
-  assert_eq(bigint.from_i64(123) |> mod_pow(bigint.from_i64(0), bigint.from_i64(1)), z);
-  assert_eq(bigint.from_i64(123) |> mod_pow(bigint.from_i64(0), bigint.from_i64(7)), one);
+  assert_eq(bigint.from_i64(-2).mod_pow(bigint.from_i64(3), bigint.from_i64(5)), bigint.from_i64(2));
+  assert_eq(bigint.from_i64(123).mod_pow(bigint.from_i64(0), bigint.from_i64(1)), z);
+  assert_eq(bigint.from_i64(123).mod_pow(bigint.from_i64(0), bigint.from_i64(7)), one);
 
   Console.println("arith_ok:{mp}");
 }
@@ -319,7 +319,7 @@ fn parse_generic[T: Parse](s: String) -> Result[T, ParseError] {
 }
 
 fn parse_radix_generic[T: ParseRadix](s: String, r: u32) -> Result[T, ParseError] {
-  s |> parse_radix[T](r)
+  s.parse_radix[T](r)
 }
 
 fn main() with(Console) {
@@ -351,7 +351,7 @@ fn main() with(Console) {
   // 2. Eq & Ord
   let n1 = bigint.from_i64(-100);
   let n2 = bigint.from_i64(0);
-  let n3 = bigint.from_i64(2) |> pow(128u32);
+  let n3 = bigint.from_i64(2).pow(128u32);
   let n4 = n3 + bigint.from_i64(1);
   assert(n1 < n2);
   assert(n2 < n3);
@@ -359,21 +359,21 @@ fn main() with(Console) {
   assert(n4 > n3);
   assert(n3 <= n3);
   assert(n3 != n4);
-  assert_eq(n3, bigint.from_i64(2) |> pow(128u32));
+  assert_eq(n3, bigint.from_i64(2).pow(128u32));
 
   // 3. Hash + Map[BigInt, String] + Set[BigInt]
   let m0 = map.new[BigInt, String]();
   let m1 = map.insert(m0, n3, "two128");
   let m2 = map.insert(m1, n4, "two128_plus_1");
   let m3 = map.insert(m2, n1, "neg100");
-  assert_eq(map.get(m3, bigint.from_i64(2) |> pow(128u32)), Option.Some("two128"));
+  assert_eq(map.get(m3, bigint.from_i64(2).pow(128u32)), Option.Some("two128"));
   assert_eq(map.get(m3, n4), Option.Some("two128_plus_1"));
   assert_eq(map.get(m3, n2), Option.None);
   assert_eq(map.len(m3), 3usize);
 
   let s0 = set.new[BigInt]();
   let s1 = set.insert(s0, n3);
-  let s2 = set.insert(s1, bigint.from_i64(2) |> pow(128u32));
+  let s2 = set.insert(s1, bigint.from_i64(2).pow(128u32));
   let s3 = set.insert(s2, n4);
   assert_eq(set.len(s3), 2usize);
   assert(set.contains(s3, n3));
@@ -381,13 +381,13 @@ fn main() with(Console) {
 
   // 4. Numeric: sum() and product() over Vec[BigInt]
   let xs: Vec[BigInt] = [
-    bigint.from_i64(10) |> pow(30u32),
-    bigint.from_i64(20) |> pow(30u32),
-    bigint.from_i64(-10) |> pow(30u32)
+    bigint.from_i64(10).pow(30u32),
+    bigint.from_i64(20).pow(30u32),
+    bigint.from_i64(-10).pow(30u32)
   ];
-  let total = xs |> sum();
+  let total = xs.sum();
   // (-10)^30 == +10^30, so total = 2 * 10^30 + 20^30
-  let expected_total = bigint.from_i64(2) * (bigint.from_i64(10) |> pow(30u32)) + (bigint.from_i64(20) |> pow(30u32));
+  let expected_total = bigint.from_i64(2) * (bigint.from_i64(10).pow(30u32)) + (bigint.from_i64(20).pow(30u32));
   assert_eq(total, expected_total);
 
   let facts: Vec[BigInt] = [
@@ -395,7 +395,7 @@ fn main() with(Console) {
     bigint.from_i64(1000000000),
     bigint.from_i64(1000000000)
   ];
-  let prod = facts |> product();
+  let prod = facts.product();
   assert_eq(to_string(prod), "1000000000000000000000000000");
 
   // 5. Show interpolation + deterministic Hash across WASI & native
@@ -535,21 +535,21 @@ extern "C" {
 }
 
 fn failing_with_live_bigints() -> i64 with(Failed[Error]) {
-  let a = bigint.from_i64(2) |> pow(128u32);
-  let b = bigint.from_i64(3) |> pow(64u32);
+  let a = bigint.from_i64(2).pow(128u32);
+  let b = bigint.from_i64(3).pow(64u32);
   let c = a * b;
   let _s = to_string(c);
-  let _ = string.parse[BigInt]("not_a_number") |> map_err(ParseError.to_error) |> or_fail();
+  let _ = string.parse[BigInt]("not_a_number").map_err(ParseError.to_error).or_fail();
   42
 }
 
 fn work() {
-  let a = bigint.from_i64(2) |> pow(128u32);
-  let b = bigint.from_i64(3) |> pow(64u32);
+  let a = bigint.from_i64(2).pow(128u32);
+  let b = bigint.from_i64(3).pow(64u32);
   let sum_ab = a + b;
   let prod_ab = a * b;
   let g = bigint.gcd(prod_ab, a);
-  let mp = a |> mod_pow(bigint.from_i64(17), b);
+  let mp = a.mod_pow(bigint.from_i64(17), b);
   let s = to_string(sum_ab);
   match string.parse[BigInt](s) {
     Ok(v) -> assert_eq(v, sum_ab),
@@ -563,8 +563,8 @@ fn work() {
   let _ = mp;
 
   let xs: Vec[BigInt] = [bigint.from_i64(10), bigint.from_i64(20), bigint.from_i64(30)];
-  let total = xs |> sum();
-  let prod = xs |> product();
+  let total = xs.sum();
+  let prod = xs.product();
   assert_eq(total, bigint.from_i64(60));
   assert_eq(prod, bigint.from_i64(6000));
 
@@ -625,8 +625,8 @@ extern "C" {
 }
 
 fn work() {
-  let a = bigint.from_i64(2) |> pow(128u32);
-  let b = bigint.from_i64(3) |> pow(64u32);
+  let a = bigint.from_i64(2).pow(128u32);
+  let b = bigint.from_i64(3).pow(64u32);
   let c = (a * b) / (a + b);
   let s = to_string(c);
   match string.parse[BigInt](s) {

@@ -40,8 +40,8 @@ builtin fn from_u64(n: u64) -> BigInt;
 /// use std.bigint.BigInt;
 ///
 /// fn main() {
-///   assert_eq(bigint.from_i64(-99) |> to_i64(), Option.Some(-99));
-///   assert_eq(bigint.from_u64(18446744073709551615u64) |> to_i64(), Option.None);
+///   assert_eq(bigint.from_i64(-99).to_i64(), Option.Some(-99));
+///   assert_eq(bigint.from_u64(18446744073709551615u64).to_i64(), Option.None);
 /// }
 /// ```
 builtin fn to_i64(n: BigInt) -> Option[i64];
@@ -53,8 +53,8 @@ builtin fn to_i64(n: BigInt) -> Option[i64];
 /// use std.bigint.BigInt;
 ///
 /// fn main() {
-///   assert_eq(bigint.from_u64(42u64) |> to_u64(), Option.Some(42u64));
-///   assert_eq(bigint.from_i64(-1) |> to_u64(), Option.None);
+///   assert_eq(bigint.from_u64(42u64).to_u64(), Option.Some(42u64));
+///   assert_eq(bigint.from_i64(-1).to_u64(), Option.None);
 /// }
 /// ```
 builtin fn to_u64(n: BigInt) -> Option[u64];
@@ -66,7 +66,7 @@ builtin fn to_u64(n: BigInt) -> Option[u64];
 /// use std.bigint.BigInt;
 ///
 /// fn main() {
-///   assert_eq(bigint.from_i64(1024) |> to_f64(), 1024.0);
+///   assert_eq(bigint.from_i64(1024).to_f64(), 1024.0);
 /// }
 /// ```
 builtin fn to_f64(n: BigInt) -> f64;
@@ -149,7 +149,7 @@ builtin fn rem(a: BigInt, b: BigInt) -> BigInt;
 /// use std.bigint.BigInt;
 ///
 /// fn main() {
-///   assert_eq(bigint.from_i64(7) |> neg(), bigint.from_i64(-7));
+///   assert_eq(bigint.from_i64(7).neg(), bigint.from_i64(-7));
 /// }
 /// ```
 builtin fn neg(a: BigInt) -> BigInt;
@@ -161,7 +161,7 @@ builtin fn neg(a: BigInt) -> BigInt;
 /// use std.bigint.BigInt;
 ///
 /// fn main() {
-///   assert_eq(bigint.from_i64(-99) |> abs(), bigint.from_i64(99));
+///   assert_eq(bigint.from_i64(-99).abs(), bigint.from_i64(99));
 /// }
 /// ```
 builtin fn abs(a: BigInt) -> BigInt;
@@ -173,7 +173,7 @@ builtin fn abs(a: BigInt) -> BigInt;
 /// use std.bigint.BigInt;
 ///
 /// fn main() {
-///   let p = bigint.from_i64(2) |> pow(10u32);
+///   let p = bigint.from_i64(2).pow(10u32);
 ///   assert_eq(p, bigint.from_i64(1024));
 /// }
 /// ```
@@ -202,7 +202,7 @@ builtin fn gcd(a: BigInt, b: BigInt) -> BigInt;
 /// use std.bigint.BigInt;
 ///
 /// fn main() {
-///   let r = bigint.from_i64(2) |> mod_pow(bigint.from_i64(10), bigint.from_i64(1000));
+///   let r = bigint.from_i64(2).mod_pow(bigint.from_i64(10), bigint.from_i64(1000));
 ///   assert_eq(r, bigint.from_i64(24));
 /// }
 /// ```
@@ -215,8 +215,8 @@ builtin fn mod_pow(base: BigInt, exp: BigInt, modulus: BigInt) -> BigInt;
 /// use std.bigint.BigInt;
 ///
 /// fn main() {
-///   assert_eq(bigint.from_i64(0) |> bit_len(), 0u64);
-///   assert_eq(bigint.from_i64(255) |> bit_len(), 8u64);
+///   assert_eq(bigint.from_i64(0).bit_len(), 0u64);
+///   assert_eq(bigint.from_i64(255).bit_len(), 8u64);
 /// }
 /// ```
 builtin fn bit_len(n: BigInt) -> u64;
@@ -228,9 +228,9 @@ builtin fn bit_len(n: BigInt) -> u64;
 /// use std.bigint.BigInt;
 ///
 /// fn main() {
-///   assert_eq(bigint.from_i64(-5) |> signum(), -1i32);
-///   assert_eq(bigint.from_i64(0) |> signum(), 0i32);
-///   assert_eq(bigint.from_i64(5) |> signum(), 1i32);
+///   assert_eq(bigint.from_i64(-5).signum(), -1i32);
+///   assert_eq(bigint.from_i64(0).signum(), 0i32);
+///   assert_eq(bigint.from_i64(5).signum(), 1i32);
 /// }
 /// ```
 builtin fn signum(n: BigInt) -> i32;
@@ -242,8 +242,8 @@ builtin fn signum(n: BigInt) -> i32;
 /// use std.bigint.BigInt;
 ///
 /// fn main() {
-///   assert_eq(bigint.from_i64(0) |> is_zero(), true);
-///   assert_eq(bigint.from_i64(1) |> is_zero(), false);
+///   assert_eq(bigint.from_i64(0).is_zero(), true);
+///   assert_eq(bigint.from_i64(1).is_zero(), false);
 /// }
 /// ```
 builtin fn is_zero(n: BigInt) -> bool;

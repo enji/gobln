@@ -14,7 +14,7 @@ Gobln follows **Canonical Form**—one canonical representation per concept. Fol
 | `struct Foo { x: i64 }`, `Foo { x: 1 }`, `(x: 1)` | `type Foo = (x: i64);` constructed via `Foo(1)`, `Foo(x: 1)`, or `let f: Foo = (1,);` |
 | `Vec<i64>`, `Result<T, E>` | `Vec[i64]`, `Result[T, E]` |
 | `Fs::read_to_string`, `Option::Some` | `Fs.read_to_string`, `Some` (or `Option.Some`) |
-| `Vec.push(xs, x)`, `Math.gcd(a, b)`, `x.math.gcd(b)` | Lowercase module qualifiers (`vec.push`, `math.gcd`), pipelines (`xs |> push(x)`), or dot-call sugar (`xs.push(x)`, `x.(math.gcd)(b)`) |
+| `Vec.push(xs, x)`, `Math.gcd(a, b)`, `x.math.gcd(b)`, `xs \|> push(x)` | Lowercase module qualifiers (`vec.push`, `math.gcd`) or dot-call sugar (`xs.push(x)`, `x.(math.gcd)(b)`) |
 | `let mut x = 0;` | Immutable `let` only (transform via `fold` / `foldb`) |
 | `for`, `while`, `loop`, `return` | `fold`, `foldb`, `each`, `eachb`, `find`, `find_map` |
 | `async` / `await` | Synchronous code only (concurrency lives in the host) |
@@ -50,38 +50,38 @@ Gobln follows **Canonical Form**—one canonical representation per concept. Fol
   );
   ```
 
-### 2.3 Pipelines (`|>`) — Flat Statement-Level Alignment
-- Keep short, single-step pipelines without multi-line lambdas inline:
+### 2.3 Dot-Call Chains (`.`) — Receiver-First Chaining
+- Keep short, single-step dot calls inline:
   ```gob
-  let next = xs |> vec.push(x);
-  let total = win |> product();
+  let next = xs.push(x);
+  let total = win.product();
   ```
-- For multi-line pipelines at statement level (including `let` bindings and block return expressions), **do NOT break after `=` and do NOT indent `|>`**. Place every `|>` at the **same column as the enclosing statement**:
+- For multi-line dot-call chains at statement level (including `let` bindings and block return expressions), indent each continuation `.` by 2 spaces and wrap range/binary/unary receivers in parentheses (`(0..10)`, `(a + b)`):
   ```gob
   let digits = input
-  |> string.bytes()
-  |> filter(|b| b'0' <= b && b <= b'9')
-  |> map(|b| widen[u64](b - b'0'))
-  |> collect();
+    .(string.bytes)()
+    .filter(|b| b'0' <= b && b <= b'9')
+    .map(|b| widen[u64](b - b'0'))
+    .collect();
   ```
-- Inside a multi-line lambda passed to a pipeline step, indent only the lambda body by 2 spaces and return the following `|>` to the pipeline's column:
+- Inside a multi-line lambda passed to a chain step, indent only the lambda body by 2 spaces and return the following `.` to the chain's continuation column:
   ```gob
-  let result = 0..limit
-  |> fold(init_bits, |b, i| {
-    if _has_bit(b, i) {
-      b
-    } else {
-      _mark_prime(b, i)
-    }
-  })
-  |> len();
+  let result = (0..limit)
+    .fold(init_bits, |b, i| {
+      if _has_bit(b, i) {
+        b
+      } else {
+        _mark_prime(b, i)
+      }
+    })
+    .len();
   ```
-- Inside a braceless `match` arm, indent `|>` by 2 spaces relative to the arm pattern so pipeline steps remain visually distinct from sibling arms:
+- Inside a braceless `match` arm, indent `.` by 2 spaces relative to the arm pattern:
   ```gob
   match maybe_input {
     Some(text) -> text
-      |> string.bytes()
-      |> collect(),
+      .(string.bytes)()
+      .collect(),
     None -> [],
   }
   ```
@@ -159,17 +159,17 @@ Default to the empty literal `[]` instead of `vec.new[T]()`.
   ```
 - Omit the annotation when inferred from context (return value, function argument, `fold` accumulator):
   ```gob
-  let collected = xs |> fold([], |acc, x| acc |> vec.push(x));
+  let collected = xs.fold([], |acc, x| acc.push(x));
   ```
 - Use `vec.new[T]()` only when an inline expression cannot infer `[]` without an awkward temporary `let`.
 
-### 4.2 Function Calls vs. Pipelines
+### 4.2 Function Calls vs. Dot-Call Chains
 - Use normal function calls for single-argument queries and predicates: `len(xs)`, `is_empty(xs)`.
-- Use pipelines `|>` for collection traversals, transformations, aggregations, and updates:
+- Use dot-call chaining (`.`) for collection traversals, transformations, aggregations, and updates (the pipeline operator `|>` is removed / `E0109`):
   ```gob
   let total = xs
-  |> filter(|x| x > 0)
-  |> sum();
+    .filter(|x| x > 0)
+    .sum();
   ```
 
 ### 4.3 Choosing the Right Traversal Consumer
@@ -185,14 +185,14 @@ Default to the empty literal `[]` instead of `vec.new[T]()`.
 Prefer `find_map` over nested `foldb` / `eachb` for multi-level early-exit searches so inner `Option[T]` values propagate without intermediate `match` wrappers:
 ```gob
 fn p9() -> Option[u64] {
-  1u64..333u64
-  |> find_map(|a| {
-    (a + 1u64)..((1000u64 - a) / 2u64)
-    |> find_map(|b| {
-      let c = 1000u64 - a - b;
-      if a * a + b * b == c * c { Some(a * b * c) } else { None }
+  (1u64..333u64)
+    .find_map(|a| {
+      ((a + 1u64)..((1000u64 - a) / 2u64))
+        .find_map(|b| {
+          let c = 1000u64 - a - b;
+          if a * a + b * b == c * c { Some(a * b * c) } else { None }
+        })
     })
-  })
 }
 ```
 
@@ -202,10 +202,10 @@ fn p9() -> Option[u64] {
   ```gob
   fn load_digits(path: String) -> Vec[u64] with(Fs, Failed[IoError]) {
     Fs.read_to_string(path)?
-    |> string.bytes()
-    |> filter(|b| b'0' <= b && b <= b'9')
-    |> map(|b| widen[u64](b - b'0'))
-    |> collect()
+      .(string.bytes)()
+      .filter(|b| b'0' <= b && b <= b'9')
+      .map(|b| widen[u64](b - b'0'))
+      .collect()
   }
   ```
 - Never apply `?` directly to `Option[T]`. Convert explicitly via `Option.ok_or(opt, err)?`.
@@ -217,7 +217,7 @@ fn p9() -> Option[u64] {
     let word_idx = idx / 64;
     let word = vec.get(bits, word_idx);
     let mask = 1u64 << widen[u64](idx % 64usize);
-    bits |> vec.set(word_idx, word | mask)
+    bits.(vec.set)(word_idx, word | mask)
   }
   ```
 - When keeping a small `Slice[T]` extracted from a large `Vec[T]` beyond a short scope, detach it with `slice.to_vec(s)` so the large backing buffer can be freed.
