@@ -48,7 +48,7 @@ fn main() with(Io) {
 Use bare `[]` whenever `Vec[T]` is inferred from context (such as `foldb` accumulators, return values, or arguments), and prefer `let xs: Vec[T] = [];` when a `let` binding needs an explicit element type:
 
 ```gobln
-use std.collections.Deque;
+use std.collections.deque.Deque;
 
 fn collect_even_squares(limit: i64) -> Vec[i64] {
   if limit <= 0 {
@@ -150,7 +150,7 @@ fn main() with(Console) {
 Use `bitcast[T]` for same-bit-width primitive bit inspection and `retag[T]` for zero-cost nominal or phantom-type tag changes (such as promoting `Id[User]` to `Id[Admin]`):
 
 ```gobln
-use std.collections.{Arena, Id};
+use std.collections.arena.{Arena, Id};
 
 type User = (name: String);
 type Admin = (name: String);
@@ -173,7 +173,8 @@ fn main() with(Console) {
 Gobln forbids user-defined `trait` declarations and inherent `impl MyType { ... }` blocks, while allowing custom `impl` strictly for the 7 closed built-in traits (`Eq`, `Ord`, `Hash`, `Show`, `Numeric`, `Parse`, `ParseRadix`) on user-defined nominal types (same-module, pure, no duplicates). Derive `Eq`, `Ord`, `Hash`, `Show`, bound generic functions by closed traits (`[T: Eq]`, `[T: Show]`), and compose domain functions with dot-call chaining, `and_then`, `get_or`, `to_string`, and type-directed `collect`:
 
 ```gobln
-use std.collections.{Map, Set};
+use std.collections.map.Map;
+use std.collections.set.Set;
 
 type Point = (x: i64, y: i64) derive(Eq, Ord, Hash, Show);
 
@@ -301,7 +302,7 @@ fn main() with(Console) {
 Call unqualified operations directly on concrete nominal values (`xs.dedup().sort_by_key(...).reverse()`, `s.slice(1, 3).to_vec()`, `m.get("k")`) without repeating module prefixes; Prelude fused ops (`len`, `map`, `filter`, `fold`, `rev`, `get_or`, `collect`) retain precedence, while untyped `[]` stays qualified (`vec.push([], 1)` or `let xs: Vec[i64] = [];`):
 
 ```gobln
-use std.collections.Map;
+use std.collections.map.Map;
 
 fn main() with(Console) {
   let raw: Vec[i64] = [3, 3, 1, 2, 2];
@@ -325,12 +326,13 @@ fn main() with(Console) {
 }
 ```
 
-## 11. `std.collections`: `map.update`, `Set` Algebra, `PriorityQueue`, and `BitSet`
+## 11. `std.collections.*`: `map.update`, `Set` Algebra, `PriorityQueue`, and `BitSet`
 
-Use Prelude `map.update` / `set.union` / `set.intersection` / `set.difference` alongside `std.collections.{PriorityQueue, BitSet}` with Controlled First-Argument ADL and FBIP in-place updates:
+Use Prelude `map.update` / `set.union` / `set.intersection` / `set.difference` alongside `std.collections.priority_queue` and `std.collections.bitset` with Controlled First-Argument ADL and FBIP in-place updates:
 
 ```gobln
-use std.collections.{BitSet, PriorityQueue};
+use std.collections.bitset;
+use std.collections.priority_queue;
 
 fn main() with(Console) {
   let words: Vec[String] = ["go", "gob", "go", "rust", "go"];
@@ -342,11 +344,11 @@ fn main() with(Console) {
   let merged = s1.union(s2);
   let only_s1 = s1.difference(s2);
 
-  let pq = PriorityQueue.new[i64]().push(5).push(20).push(12);
+  let pq = priority_queue.new[i64]().push(5).push(20).push(12);
   let (_, top) = pq.pop();
 
-  let bs = BitSet.new(65usize).set(1usize).set(64usize);
-  let mask = BitSet.ones(65usize).clear(1usize);
+  let bs = bitset.new(65usize).set(1usize).set(64usize);
+  let mask = bitset.ones(65usize).clear(1usize);
   let both = bs.and(mask);
   let next_bit = both.next_set_bit(0usize).get_or(0usize);
 

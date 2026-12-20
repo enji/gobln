@@ -176,7 +176,7 @@ fn rejects_unsatisfied_or_non_closed_trait_bounds_with_e0303() {
   let cases = [
     // Map key missing derive(Hash, Eq)
     r#"
-      use std.collections.Map;
+      use std.collections.map.Map;
       type RawKey = (id: i64);
       fn f() -> usize {
         let m: Map[RawKey, String] = map.new();
@@ -232,7 +232,8 @@ fn rejects_unsatisfied_or_non_closed_trait_bounds_with_e0303() {
 #[test]
 fn derive_closed_traits_nested_containers_and_generic_bounds_wasi_and_native() {
   let src = r#"
-use std.collections.{Map, Set};
+use std.collections.map.Map;
+use std.collections.set.Set;
 use std.testing.assert;
 
 type Point = (x: i64, y: i64) derive(Eq, Ord, Hash, Show);
@@ -305,7 +306,10 @@ fn main() with(Console) {
 #[test]
 fn type_directed_prelude_static_dispatch_wasi_native_and_zero_leak() {
   let src = r#"
-use std.collections.{Deque, Grid, Map, Set};
+use std.collections.deque.Deque;
+use std.collections.grid.Grid;
+use std.collections.map.Map;
+use std.collections.set.Set;
 use std.testing.assert;
 
 fn parse_pos(n: i64) -> Option[i64] {
@@ -379,7 +383,10 @@ fn main() with(Console) {
   // Dedicated zero-leak RC telemetry check for `and_then` / `get_or_else` / `to_string` / `collect`
   // on heap `String`s and built-in scalar-valued containers.
   let rc_src = r#"
-use std.collections.{Deque, Grid, Map, Set};
+use std.collections.deque.Deque;
+use std.collections.grid.Grid;
+use std.collections.map.Map;
+use std.collections.set.Set;
 use std.testing.assert;
 
 fn wrap_str(n: i64) -> Result[String, String] {

@@ -1,4 +1,4 @@
-//! Unit and end-to-end tests for Task 09: `stdlib/collections.gob`
+//! Unit and end-to-end tests for `stdlib/collections/*.gob`
 //! (`map.update`, `set.union`/`intersection`/`difference`, `PriorityQueue[T]`, `BitSet`).
 //!
 //! Verifies both `--target wasi` and `--target native`, Controlled First-Argument ADL,
@@ -12,7 +12,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use gobln::{check_program, format_diagnostics_json, parse_source};
-use gobln_syntax::diagnostic::E0303_UNSATISFIED_TRAIT_BOUND;
+use gobln_syntax::diagnostic::{E0203_UNDEFINED_SYMBOL, E0303_UNSATISFIED_TRAIT_BOUND};
 
 static TMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
 static GOB_BIN: OnceLock<PathBuf> = OnceLock::new();
@@ -185,7 +185,7 @@ fn main() with(Console) {
 #[test]
 fn e2e_priority_queue_max_heap_cow_and_adl_wasi_and_native() {
   let src = r#"
-use std.collections.PriorityQueue;
+use std.collections.priority_queue.PriorityQueue;
 use std.testing.{assert, assert_eq};
 
 fn drain_i64(pq: PriorityQueue[i64]) -> Vec[i64] {
@@ -275,7 +275,7 @@ fn main() with(Console) {
 #[test]
 fn e2e_bitset_ops_padding_cow_adl_and_traps_wasi_and_native() {
   let src = r#"
-use std.collections.BitSet;
+use std.collections.bitset.BitSet;
 use std.testing.{assert, assert_eq};
 
 fn main() with(Console) {
@@ -367,7 +367,7 @@ fn main() with(Console) {
   assert_traps_on_both_targets(
     "bitset_get_oob",
     r#"
-use std.collections.BitSet;
+use std.collections.bitset.BitSet;
 fn main() {
   let bs = BitSet.new(65usize);
   let _ = bs.get(65usize);
@@ -377,7 +377,7 @@ fn main() {
   assert_traps_on_both_targets(
     "bitset_set_oob",
     r#"
-use std.collections.BitSet;
+use std.collections.bitset.BitSet;
 fn main() {
   let bs = BitSet.new(10usize);
   let _ = bs.set(10usize);
@@ -387,7 +387,7 @@ fn main() {
   assert_traps_on_both_targets(
     "bitset_clear_oob",
     r#"
-use std.collections.BitSet;
+use std.collections.bitset.BitSet;
 fn main() {
   let bs = BitSet.ones(10usize);
   let _ = bs.clear(12usize);
@@ -397,7 +397,7 @@ fn main() {
   assert_traps_on_both_targets(
     "bitset_toggle_oob",
     r#"
-use std.collections.BitSet;
+use std.collections.bitset.BitSet;
 fn main() {
   let bs = BitSet.new(0usize);
   let _ = bs.toggle(0usize);
@@ -407,7 +407,7 @@ fn main() {
   assert_traps_on_both_targets(
     "bitset_and_len_mismatch",
     r#"
-use std.collections.BitSet;
+use std.collections.bitset.BitSet;
 fn main() {
   let a = BitSet.new(10usize);
   let b = BitSet.new(20usize);
@@ -418,7 +418,7 @@ fn main() {
   assert_traps_on_both_targets(
     "bitset_or_len_mismatch",
     r#"
-use std.collections.BitSet;
+use std.collections.bitset.BitSet;
 fn main() {
   let a = BitSet.ones(64usize);
   let b = BitSet.ones(65usize);
@@ -429,7 +429,7 @@ fn main() {
   assert_traps_on_both_targets(
     "bitset_xor_len_mismatch",
     r#"
-use std.collections.BitSet;
+use std.collections.bitset.BitSet;
 fn main() {
   let a = BitSet.new(1usize);
   let b = BitSet.new(2usize);
@@ -442,7 +442,8 @@ fn main() {
 #[test]
 fn e2e_native_zero_leak_collections_fbip() {
   let src = r#"
-use std.collections.{BitSet, PriorityQueue};
+use std.collections.bitset.BitSet;
+use std.collections.priority_queue.PriorityQueue;
 use std.testing.assert;
 
 extern "C" {
@@ -534,7 +535,7 @@ fn main() with(Ffi, Console) {
 #[test]
 fn typeck_enforces_collections_trait_bounds() {
   let bad_pq_ord = r#"
-use std.collections.PriorityQueue;
+use std.collections.priority_queue.PriorityQueue;
 type NoOrd = (x: i64);
 fn f() -> PriorityQueue[NoOrd] {
   PriorityQueue.new[NoOrd]().push(NoOrd(1))
@@ -549,7 +550,7 @@ fn f() -> PriorityQueue[NoOrd] {
   );
 
   let bad_set_hash = r#"
-use std.collections.Set;
+use std.collections.set.Set;
 type NoHash = (x: i64);
 fn f(a: Set[NoHash], b: Set[NoHash]) -> Set[NoHash] {
   set.union(a, b)
@@ -562,4 +563,110 @@ fn f(a: Set[NoHash], b: Set[NoHash]) -> Set[NoHash] {
     "expected E0303 for set.union[NoHash], got: {}",
     format_diagnostics_json(&errs2)
   );
+}
+
+#[test]
+fn submodules_disambiguate_new_support_import_forms_override_and_reject_old_path() {
+  // 1. Two collection submodules imported together: `bitset.new(len)` and `priority_queue.new[T]()`
+  let both_src = r#"
+use std.collections.bitset;
+use std.collections.bitset.BitSet;
+use std.collections.priority_queue;
+use std.collections.priority_queue.PriorityQueue;
+use std.testing.assert_eq;
+
+fn main() {
+  let bs: BitSet = bitset.new(16usize).set(3usize).set(7usize);
+  let pq: PriorityQueue[i64] = priority_queue.new[i64]().push(10).push(30).push(20);
+  assert_eq(bitset.len(bs), 16usize);
+  assert_eq(bs.count_ones(), 2usize);
+  assert_eq(pq.peek(), Some(30));
+  assert_eq(priority_queue.len(pq), 3usize);
+}
+"#;
+  let dir = fresh_temp_dir("submodules_both");
+  let main_path = dir.join("main.gob");
+  fs::write(&main_path, both_src).expect("write main.gob");
+  let out = Command::new(gob_binary())
+    .args(["run", "--target", "wasi"])
+    .arg(&main_path)
+    .output()
+    .expect("run gob wasi");
+  assert!(
+    out.status.success(),
+    "both submodules failed:\nstderr={}",
+    String::from_utf8_lossy(&out.stderr)
+  );
+
+  // 2. Braced multi-item import `use std.collections.bitset.{BitSet, new};`
+  let braced_src = r#"
+use std.collections.bitset.{BitSet, new};
+use std.testing.assert_eq;
+
+fn main() {
+  let bs: BitSet = new(8usize).set(5usize);
+  assert_eq(bs.len(), 8usize);
+  assert_eq(bs.count_ones(), 1usize);
+}
+"#;
+  let braced_ast = parse_source("braced.gob", braced_src).expect("parse braced ok");
+  check_program("braced.gob", braced_src, &braced_ast)
+    .unwrap_or_else(|d| panic!("braced import failed: {}", format_diagnostics_json(&d)));
+
+  // 3. Old flat paths (`use std.collections.BitSet;` and `use std.collections;`) fail cleanly with E0203
+  for old in [
+    "use std.collections.BitSet;\nfn main() {}",
+    "use std.collections.Map;\nfn main() {}",
+    "use std.collections;\nfn main() {}",
+  ] {
+    let ast = parse_source("old_coll.gob", old).expect("parse ok");
+    let errs = check_program("old_coll.gob", old, &ast)
+      .expect_err(&format!("old import must fail: `{old}`"));
+    assert!(
+      errs.iter().any(|e| e.error_code == E0203_UNDEFINED_SYMBOL),
+      "expected E0203 for `{old}`, got: {}",
+      format_diagnostics_json(&errs)
+    );
+  }
+
+  // 4. `GOB_STDLIB_DIR` override resolves nested `std.collections.bitset`
+  let ovr_dir = fresh_temp_dir("override_stdlib");
+  let ovr_coll = ovr_dir.join("collections");
+  fs::create_dir_all(&ovr_coll).expect("create override collections dir");
+  let ovr_bitset = r#"
+type BitSet = (words: Vec[u64], len: usize);
+fn new(len: usize) -> BitSet {
+  let empty: Vec[u64] = [];
+  BitSet(words: empty, len: len)
+}
+fn len(bs: BitSet) -> usize {
+  bs.len + 100usize
+}
+"#;
+  fs::write(ovr_coll.join("bitset.gob"), ovr_bitset).expect("write override bitset.gob");
+  let ovr_main = r#"
+use std.collections.bitset;
+use std.testing.assert_eq;
+
+fn main() {
+  let bs = bitset.new(5usize);
+  assert_eq(bitset.len(bs), 105usize);
+}
+"#;
+  let ovr_main_path = ovr_dir.join("main.gob");
+  fs::write(&ovr_main_path, ovr_main).expect("write override main.gob");
+  let ovr_out = Command::new(gob_binary())
+    .env("GOB_STDLIB_DIR", &ovr_dir)
+    .args(["run", "--target", "wasi"])
+    .arg(&ovr_main_path)
+    .output()
+    .expect("run gob with GOB_STDLIB_DIR");
+  assert!(
+    ovr_out.status.success(),
+    "GOB_STDLIB_DIR override failed:\nstderr={}",
+    String::from_utf8_lossy(&ovr_out.stderr)
+  );
+
+  let _ = fs::remove_dir_all(&dir);
+  let _ = fs::remove_dir_all(&ovr_dir);
 }

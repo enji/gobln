@@ -181,7 +181,7 @@ pub fn load_stdlib_dir(dir: &Path) -> Result<Vec<SourceFile>, String> {
 }
 
 /// Maps a stdlib-relative file path to its canonical module path:
-/// `iter.gob` -> `std.iter`, `std/collections.gob` -> `std.collections`, `std/net/http.gob` -> `std.net.http`.
+/// `iter.gob` -> `std.iter`, `std/collections/bitset.gob` -> `std.collections.bitset`, `std/net/http.gob` -> `std.net.http`.
 pub fn module_path_for(rel: &str) -> String {
   let stem = rel.strip_suffix(".gob").unwrap_or(rel);
   let stem = stem.strip_prefix("std/").unwrap_or(stem);

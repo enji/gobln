@@ -1,0 +1,10 @@
+//! Deterministic generational arena (`Arena[T]`) and typed handle (`Id[T]`).
+//!
+//! Import with `use std.collections.arena.{Arena, Id};`. All receiver operations
+//! also work via Controlled First-Argument ADL.
+//!
+//! Intrinsic operations:
+//! - `Arena.new[T]()` -> `Arena[T]`
+//! - `Arena.alloc(a, val)` -> `(Arena[T], Id[T])`
+//! - `Arena.get(a, id)` -> `Option[T]`
+//! - `Arena.set(a, id, val)` -> `Arena[T]`

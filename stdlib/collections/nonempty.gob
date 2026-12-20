@@ -1,0 +1,10 @@
+//! Non-empty vector (`NonEmpty[T]`) guaranteeing at least one element.
+//!
+//! Import with `use std.collections.nonempty.NonEmpty;`. All receiver operations
+//! also work via Controlled First-Argument ADL.
+//!
+//! Intrinsic operations:
+//! - `NonEmpty.new[T](head, tail)` -> `NonEmpty[T]`
+//! - `NonEmpty.head(ne)` -> `T`
+//! - `NonEmpty.push(ne, val)` -> `NonEmpty[T]`
+//! - `NonEmpty.get(ne, idx)` -> `Option[T]`

@@ -1,0 +1,104 @@
+//! Max-heap priority queue backed by `Vec[T]` with FBIP in-place updates.
+//!
+//! All `PriorityQueue` operations also work via Controlled First-Argument ADL
+//! (e.g., `pq.push(10).peek()`).
+
+/// Max-heap priority queue backed by `Vec[T]` with FBIP in-place updates.
+///
+/// # Examples
+/// ```gobln
+/// use std.collections.priority_queue;
+/// use std.collections.priority_queue.PriorityQueue;
+/// let pq = priority_queue.new[i64]().push(3).push(10).push(5);
+/// assert_eq(pq.peek(), Some(10));
+/// let (pq2, top) = pq.pop();
+/// assert_eq(top, Some(10));
+/// assert_eq(len(pq2), 2usize);
+/// ```
+type PriorityQueue[T] = (data: Vec[T]);
+
+/// Creates an empty max-heap `PriorityQueue[T]`.
+///
+/// # Complexity
+/// `O(1)` time, zero heap allocation until the first push.
+fn new[T]() -> PriorityQueue[T] {
+  let empty: Vec[T] = [];
+  PriorityQueue(data: empty)
+}
+
+/// Returns the number of elements in `pq`.
+///
+/// # Complexity
+/// `O(1)`.
+fn len[T](pq: PriorityQueue[T]) -> usize {
+  vec.len(pq.data)
+}
+
+/// Inserts `val` into max-heap `pq` under `T: Ord`.
+///
+/// # Complexity
+/// `O(log n)` worst case.
+///
+/// # FBIP
+/// Updates the backing `Vec[T]` in-place when `pq` is uniquely owned (`rc == 1`).
+fn push[T: Ord](pq: PriorityQueue[T], val: T) -> PriorityQueue[T] {
+  let d0 = pq.data;
+  let pushed = vec.push(d0, val);
+  let n = vec.len(pushed);
+  let last = n - 1usize;
+  let (heaped, _) = (0usize..n).foldb((pushed, last), |(d, cur), _| {
+    if cur == 0usize {
+      Stop((d, cur))
+    } else {
+      let parent = (cur - 1usize) / 2usize;
+      if d[parent] < d[cur] {
+        Continue((vec.swap(d, parent, cur), parent))
+      } else {
+        Stop((d, cur))
+      }
+    }
+  });
+  PriorityQueue(data: heaped)
+}
+
+/// Removes and returns the maximum element of `pq` under `T: Ord`.
+///
+/// # Complexity
+/// `O(log n)` worst case (`O(1)` when empty).
+///
+/// # FBIP
+/// Sifts down in-place when `pq` is uniquely owned (`rc == 1`).
+fn pop[T: Ord](pq: PriorityQueue[T]) -> (PriorityQueue[T], Option[T]) {
+  let d = pq.data;
+  let n = vec.len(d);
+  if n == 0usize {
+    (PriorityQueue(data: d), Option.None)
+  } else {
+    let swapped = vec.swap(d, 0usize, n - 1usize);
+    let (rest, max_opt) = vec.pop(swapped);
+    let m = vec.len(rest);
+    let (heaped, _) = (0usize..m).foldb((rest, 0usize), |(v, cur), _| {
+      let left = cur * 2usize + 1usize;
+      if left >= m {
+        Stop((v, cur))
+      } else {
+        let right = left + 1usize;
+        let best = if right < m && v[left] < v[right] { right } else { left };
+        if v[cur] < v[best] {
+          Continue((vec.swap(v, cur, best), best))
+        } else {
+          Stop((v, cur))
+        }
+      }
+    });
+    (PriorityQueue(data: heaped), max_opt)
+  }
+}
+
+/// Returns the maximum element of `pq` without removing it, or `None` if empty.
+///
+/// # Complexity
+/// `O(1)`.
+fn peek[T](pq: PriorityQueue[T]) -> Option[T] {
+  vec.get(pq.data, 0usize)
+}

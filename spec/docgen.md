@@ -10,7 +10,7 @@ This specification defines the single-source-of-truth rules for documenting the 
   builtin fn fold[T, A, C](xs: C, init: A, f: fn(A, T) -> A) -> A;
   ```
 - **Restriction:** `builtin fn` is valid **only** when parsing files under `stdlib/`. Using `builtin fn` in user code is a compile error (`E0109_FORBIDDEN_CONSTRUCT`). `builtin` is contextual (only special when immediately followed by `fn` at item level), so it remains valid as a local identifier.
-- **Namespace mapping:** File paths under `stdlib/` (or `stdlib/std/`) determine canonical module paths (`stdlib/iter.gob` → `std.iter`, `stdlib/collections.gob` → `std.collections`).
+- **Namespace mapping:** File paths under `stdlib/` (or `stdlib/std/`) determine canonical module paths (`stdlib/iter.gob` → `std.iter`, `stdlib/collections/bitset.gob` → `std.collections.bitset`).
 - **Visibility:** Every top-level declaration (`fn`, `builtin fn`, `type`, `enum`, `effect`, effect alias) whose name does **not** start with `_` is public API and documented. (User `trait` and `impl` declarations do not exist; `gob doc` documents the closed built-in traits `Eq`, `Ord`, `Hash`, `Show`, `Numeric` and derive-only markers `Discriminant`, `CRepr` in a dedicated `## Built-in Traits` section.)
 
 ### 1.2 Prelude via `stdlib/prelude.gob`

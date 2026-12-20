@@ -360,7 +360,9 @@ fn main() with(Console) {
 #[test]
 fn numeric_rem_and_float_total_order_map_set_wasi_and_native() {
   let src = r#"
-use std.collections.{Map, Set, SortedMap};
+use std.collections.map.Map;
+use std.collections.set.Set;
+use std.collections.sorted_map.SortedMap;
 use std.float.Float;
 use std.testing.assert;
 

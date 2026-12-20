@@ -132,45 +132,33 @@ Declarative command-line argument, option, flag, and subcommand parser.
 - `fn run(cmd: Command) -> Matches with(Sys, Io)` — Parses process args and env vars, handling help/version or exiting on error.
 - `fn unwrap_or_exit[T](cmd: Command, res: Result[T, CliError]) -> T with(Sys, Io)` — Unwraps `Result[T, CliError]` or prints the error and exits with code `2`.
 
-## `std.collections`
+## `std.collections.arena`
 
-Deterministic, GC-free FBIP collection types (`Map`, `Set`, `PriorityQueue`, `BitSet`, ...).
+Deterministic generational arena (`Arena[T]`) and typed handle (`Id[T]`).
 
-`Map[K, V]` and `Set[T]` are re-exported in the implicit Prelude; import `PriorityQueue`
-and `BitSet` (plus `Deque`, `SortedMap`, `Heap`, `Arena`, `Id`, `Grid`, `NonEmpty`) from
-`std.collections`. Controlled First-Argument ADL resolves unqualified operations on all
-`std.collections` types.
+Import with `use std.collections.arena.{Arena, Id};`. All receiver operations
+also work via Controlled First-Argument ADL.
 
 Intrinsic operations:
-- `map.new[K, V]()` -> `Map[K, V]`
-- `map.len(m)` / `len(m)` -> `usize`
-- `map.insert(m, k, v)` -> `Map[K, V]`
-- `map.get(m, k)` -> `Option[V]`
-- `map.contains(m, k)` -> `bool`
-- `map.remove(m, k)` -> `Map[K, V]`
-- `map.keys(m)` -> `Vec[K]`
-- `map.values(m)` -> `Vec[V]`
-- `map.update(m, k, default, f: fn(V) -> V)` -> `Map[K, V]` (inserts `default` when absent without calling `f`; replaces existing `v` with `f(v)` and drops `default` when present; propagates effects on `f`; FBIP in-place when `rc == 1`)
-- `set.new[T]()` -> `Set[T]`
-- `set.len(s)` / `len(s)` -> `usize`
-- `set.insert(s, x)` -> `Set[T]`
-- `set.contains(s, x)` -> `bool`
-- `set.remove(s, x)` -> `Set[T]`
-- `set.to_vec(s)` -> `Vec[T]`
-- `set.union(a, b)` -> `Set[T]` (reuses `a` in-place via FBIP when `rc == 1`)
-- `set.intersection(a, b)` -> `Set[T]` (`O(min(|a|, |b|))`)
-- `set.difference(a, b)` -> `Set[T]` (reuses `a` in-place via FBIP when `rc == 1`)
+- `Arena.new[T]()` -> `Arena[T]`
+- `Arena.alloc(a, val)` -> `(Arena[T], Id[T])`
+- `Arena.get(a, id)` -> `Option[T]`
+- `Arena.set(a, id, val)` -> `Arena[T]`
 
-- `type PriorityQueue[T] = (data: Vec[T])` — Max-heap priority queue backed by `Vec[T]` with FBIP in-place updates.
-- `fn new[T]() -> PriorityQueue[T]` — Creates an empty max-heap `PriorityQueue[T]`.
-- `fn len[T](pq: PriorityQueue[T]) -> usize` — Returns the number of elements in `pq`.
-- `fn push[T: Ord](pq: PriorityQueue[T], val: T) -> PriorityQueue[T]` — Inserts `val` into max-heap `pq` under `T: Ord`.
-- `fn pop[T: Ord](pq: PriorityQueue[T]) -> (PriorityQueue[T], Option[T])` — Removes and returns the maximum element of `pq` under `T: Ord`.
-- `fn peek[T](pq: PriorityQueue[T]) -> Option[T]` — Returns the maximum element of `pq` without removing it, or `None` if empty.
+_No documented declarations._
+
+## `std.collections.bitset`
+
+Dense fixed-length bitset backed by `Vec[u64]` with zero-masked trailing bits.
+
+`bitset.len(bs)` returns the fixed bit width (distinct from `bitset.count_ones(bs)`).
+All `BitSet` operations also work via Controlled First-Argument ADL
+(e.g., `bs.set(3usize).count_ones()`).
+
 - `type BitSet = (words: Vec[u64], len: usize)` — Dense fixed-length bitset backed by `Vec[u64]` with zero-masked trailing bits.
-- `fn new(len: usize) -> BitSet` — Allocates a `BitSet` of `len` zero bits.
-- `fn ones(len: usize) -> BitSet` — Allocates a `BitSet` of `len` set bits with trailing padding bits masked to `0`.
-- `fn len(bs: BitSet) -> usize` — Returns the fixed bit capacity `len` of `bs`.
+- `fn new(len: usize) -> BitSet` — Allocates a zero-initialized fixed-length `BitSet` of bit width `len`.
+- `fn ones(len: usize) -> BitSet` — Allocates a fixed-length `BitSet` of bit width `len` with all bits set to `1`
+- `fn len(bs: BitSet) -> usize` — Returns the fixed bit width of `bs` (distinct from `count_ones(bs)`).
 - `fn get(bs: BitSet, idx: usize) -> bool` — Returns the bit value at `idx`.
 - `fn set(bs: BitSet, idx: usize) -> BitSet` — Sets bit `idx` to `1`.
 - `fn clear(bs: BitSet, idx: usize) -> BitSet` — Clears bit `idx` to `0`.
@@ -182,8 +170,145 @@ Intrinsic operations:
 - `fn and(a: BitSet, b: BitSet) -> BitSet` — Computes the bitwise AND of equal-length bitsets `a` and `b`.
 - `fn or(a: BitSet, b: BitSet) -> BitSet` — Computes the bitwise OR of equal-length bitsets `a` and `b`.
 - `fn xor(a: BitSet, b: BitSet) -> BitSet` — Computes the bitwise XOR of equal-length bitsets `a` and `b`.
+
+## `std.collections.deque`
+
+Deterministic, GC-free FBIP double-ended queue (`Deque[T]`).
+
+Import with `use std.collections.deque.Deque;`. All receiver operations also
+work via Controlled First-Argument ADL.
+
+Intrinsic operations:
+- `Deque.new[T]()` -> `Deque[T]`
+- `Deque.len(dq)` / `len(dq)` -> `usize`
+- `Deque.push_back(dq, val)` -> `Deque[T]`
+- `Deque.push_front(dq, val)` -> `Deque[T]`
+- `Deque.pop_front(dq)` -> `(Deque[T], Option[T])`
+- `Deque.pop_back(dq)` -> `(Deque[T], Option[T])`
+- `Deque.get(dq, idx)` -> `Option[T]`
+
+_No documented declarations._
+
+## `std.collections.grid`
+
+Deterministic, GC-free FBIP rectangular 2D grid (`Grid[T]`).
+
+Import with `use std.collections.grid.Grid;` (or `use std.collections.grid.{Grid, grid_area};`).
+All receiver operations also work via Controlled First-Argument ADL.
+
+Intrinsic operations:
+- `Grid.new[T](rows, cols, fill)` -> `Grid[T]`
+- `Grid.rows(g)` -> `i64`
+- `Grid.cols(g)` -> `i64`
+- `Grid.get(g, r, c)` -> `Option[T]`
+- `Grid.set(g, r, c, val)` -> `Grid[T]`
+
 - `fn grid_area(rows: i64, cols: i64) -> i64` — Computes the cell count (`rows * cols`) of a rectangular `Grid`.
 - `fn unused_collections_helper(x: i64) -> i64` — Internal arithmetic helper retained for reachability DCE verification.
+
+## `std.collections.heap`
+
+Deterministic, GC-free FBIP binary min-heap (`Heap[T]`).
+
+Import with `use std.collections.heap.Heap;`. All receiver operations also
+work via Controlled First-Argument ADL.
+
+Intrinsic operations:
+- `Heap.new[T]()` -> `Heap[T]`
+- `Heap.len(h)` / `len(h)` -> `usize`
+- `Heap.push(h, val)` -> `Heap[T]`
+- `Heap.peek(h)` -> `Option[T]`
+- `Heap.pop(h)` -> `(Heap[T], Option[T])`
+
+_No documented declarations._
+
+## `std.collections.map`
+
+Deterministic, GC-free FBIP flat hash map (`Map[K, V]`).
+
+`map.*` operations are available in the implicit Prelude and via Controlled
+First-Argument ADL on `Map[K, V]`. Import the type with
+`use std.collections.map.Map;`.
+
+Intrinsic operations:
+- `map.new[K, V]()` -> `Map[K, V]`
+- `map.len(m)` / `len(m)` -> `usize`
+- `map.insert(m, k, v)` -> `Map[K, V]`
+- `map.get(m, k)` -> `Option[V]`
+- `map.contains(m, k)` -> `bool`
+- `map.remove(m, k)` -> `Map[K, V]`
+- `map.keys(m)` -> `Vec[K]`
+- `map.values(m)` -> `Vec[V]`
+- `map.update(m, k, default, f: fn(V) -> V)` -> `Map[K, V]` (inserts `default` when absent without calling `f`; replaces existing `v` with `f(v)` and drops `default` when present; propagates effects on `f`; FBIP in-place when `rc == 1`)
+
+_No documented declarations._
+
+## `std.collections.nonempty`
+
+Non-empty vector (`NonEmpty[T]`) guaranteeing at least one element.
+
+Import with `use std.collections.nonempty.NonEmpty;`. All receiver operations
+also work via Controlled First-Argument ADL.
+
+Intrinsic operations:
+- `NonEmpty.new[T](head, tail)` -> `NonEmpty[T]`
+- `NonEmpty.head(ne)` -> `T`
+- `NonEmpty.push(ne, val)` -> `NonEmpty[T]`
+- `NonEmpty.get(ne, idx)` -> `Option[T]`
+
+_No documented declarations._
+
+## `std.collections.priority_queue`
+
+Max-heap priority queue backed by `Vec[T]` with FBIP in-place updates.
+
+All `PriorityQueue` operations also work via Controlled First-Argument ADL
+(e.g., `pq.push(10).peek()`).
+
+- `type PriorityQueue[T] = (data: Vec[T])` — Max-heap priority queue backed by `Vec[T]` with FBIP in-place updates.
+- `fn new[T]() -> PriorityQueue[T]` — Creates an empty max-heap `PriorityQueue[T]`.
+- `fn len[T](pq: PriorityQueue[T]) -> usize` — Returns the number of elements in `pq`.
+- `fn push[T: Ord](pq: PriorityQueue[T], val: T) -> PriorityQueue[T]` — Inserts `val` into max-heap `pq` under `T: Ord`.
+- `fn pop[T: Ord](pq: PriorityQueue[T]) -> (PriorityQueue[T], Option[T])` — Removes and returns the maximum element of `pq` under `T: Ord`.
+- `fn peek[T](pq: PriorityQueue[T]) -> Option[T]` — Returns the maximum element of `pq` without removing it, or `None` if empty.
+
+## `std.collections.set`
+
+Deterministic, GC-free FBIP flat hash set (`Set[T]`).
+
+`set.*` operations are available in the implicit Prelude and via Controlled
+First-Argument ADL on `Set[T]`. Import the type with
+`use std.collections.set.Set;`.
+
+Intrinsic operations:
+- `set.new[T]()` -> `Set[T]`
+- `set.len(s)` / `len(s)` -> `usize`
+- `set.insert(s, x)` -> `Set[T]`
+- `set.contains(s, x)` -> `bool`
+- `set.remove(s, x)` -> `Set[T]`
+- `set.to_vec(s)` -> `Vec[T]`
+- `set.union(a, b)` -> `Set[T]` (reuses `a` in-place via FBIP when `rc == 1`)
+- `set.intersection(a, b)` -> `Set[T]` (`O(min(|a|, |b|))`)
+- `set.difference(a, b)` -> `Set[T]` (reuses `a` in-place via FBIP when `rc == 1`)
+
+_No documented declarations._
+
+## `std.collections.sorted_map`
+
+Deterministic, GC-free FBIP ordered map (`SortedMap[K, V]`).
+
+Import with `use std.collections.sorted_map.SortedMap;`. All receiver
+operations also work via Controlled First-Argument ADL.
+
+Intrinsic operations:
+- `SortedMap.new[K, V]()` -> `SortedMap[K, V]`
+- `SortedMap.len(m)` / `len(m)` -> `usize`
+- `SortedMap.insert(m, k, v)` -> `SortedMap[K, V]`
+- `SortedMap.get(m, k)` -> `Option[V]`
+- `SortedMap.min_key(m)` -> `Option[K]`
+- `SortedMap.keys(m)` -> `Vec[K]`
+
+_No documented declarations._
 
 ## `std.error`
 

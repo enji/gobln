@@ -92,7 +92,7 @@ fn e2e_embedded_stdlib_and_reachability_dce() {
   let src = r#"#!/usr/bin/env -S gob run
     use std.vec.{vec_sum_i64};
     use std.iter.{range_sum, range_sum_inclusive};
-    use std.collections.{Grid, grid_area};
+    use std.collections.grid.{Grid, grid_area};
     use std.string.{string_is_empty};
     use std.testing.assert;
 
@@ -275,7 +275,8 @@ fn e2e_fbip_vec_in_place_reuse_vs_cow_and_deterministic_free() {
 #[test]
 fn e2e_deterministic_fixed_seed_map_set_and_string_keys() {
   let src = r#"
-    use std.collections.{Map, Set};
+    use std.collections.map.Map;
+    use std.collections.set.Set;
     use std.testing.assert;
 
     fn main() {
@@ -334,7 +335,9 @@ fn e2e_deterministic_fixed_seed_map_set_and_string_keys() {
 #[test]
 fn e2e_deque_sorted_map_and_min_heap() {
   let src = r#"
-    use std.collections.{Deque, SortedMap, Heap};
+    use std.collections.deque.Deque;
+    use std.collections.heap.Heap;
+    use std.collections.sorted_map.SortedMap;
     use std.testing.assert;
 
     fn main() {
@@ -388,7 +391,10 @@ fn e2e_deque_sorted_map_and_min_heap() {
 #[test]
 fn e2e_arena_cyclic_graph_grid_nonempty_and_bitset() {
   let src = r#"
-    use std.collections.{Arena, Id, Grid, NonEmpty, BitSet};
+    use std.collections.arena.{Arena, Id};
+    use std.collections.bitset.BitSet;
+    use std.collections.grid.Grid;
+    use std.collections.nonempty.NonEmpty;
     use std.testing.assert;
 
     // Cyclic graph nodes stored without GC via Arena[Node] + typed index Id[Node]!
@@ -497,7 +503,8 @@ fn e2e_bounded_traversals_guard_converge_and_zero_alloc_loop_fusion() {
   // 2. Full traversal suite: scan, each, foldb, take, drop, find, any, all, converge,
   //    plus traversing Array[T, N], Map[K, V], and SortedMap[K, V].
   let all_trav_src = r#"
-    use std.collections.{Map, SortedMap};
+    use std.collections.map.Map;
+    use std.collections.sorted_map.SortedMap;
     use std.testing.assert;
 
     fn main() {

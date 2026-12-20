@@ -612,7 +612,7 @@ impl<'a> Parser<'a> {
     Ok(params)
   }
 
-  /// Parses `use std.collections.Map;`, `use std.vec.{collect, fold};`, `use net.http.Client as HttpClient;`
+  /// Parses `use std.collections.map.Map;`, `use std.vec.{collect, fold};`, `use net.http.Client as HttpClient;`
   fn parse_use_decl(&mut self) -> Result<UseDecl, ()> {
     let start = self.expect(&TokenKind::Use)?.span;
     self.ast_path.push("use".to_string());

@@ -1,0 +1,12 @@
+//! Deterministic, GC-free FBIP ordered map (`SortedMap[K, V]`).
+//!
+//! Import with `use std.collections.sorted_map.SortedMap;`. All receiver
+//! operations also work via Controlled First-Argument ADL.
+//!
+//! Intrinsic operations:
+//! - `SortedMap.new[K, V]()` -> `SortedMap[K, V]`
+//! - `SortedMap.len(m)` / `len(m)` -> `usize`
+//! - `SortedMap.insert(m, k, v)` -> `SortedMap[K, V]`
+//! - `SortedMap.get(m, k)` -> `Option[V]`
+//! - `SortedMap.min_key(m)` -> `Option[K]`
+//! - `SortedMap.keys(m)` -> `Vec[K]`

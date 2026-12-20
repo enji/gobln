@@ -22,7 +22,7 @@ mod tests {
   #[test]
   fn parses_shebang_use_defaults_dot_paths_ranges_and_pipeline() {
     let src = r#"#!/usr/bin/env -S gob run
-      use std.collections.Map;
+      use std.collections.map.Map;
       use std.vec.{collect, fold};
       use net.http.Client as HttpClient;
 

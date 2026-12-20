@@ -86,7 +86,14 @@ fn run_source_on_wasi_and_native(tag: &str, source: &str) -> String {
 #[test]
 fn e2e_stdlib_adl_pipelines_wasi_and_native() {
   let src = r#"
-use std.collections.{BitSet, Deque, Grid, Heap, Map, NonEmpty, Set, SortedMap};
+use std.collections.bitset.BitSet;
+use std.collections.deque.Deque;
+use std.collections.grid.Grid;
+use std.collections.heap.Heap;
+use std.collections.map.Map;
+use std.collections.nonempty.NonEmpty;
+use std.collections.set.Set;
+use std.collections.sorted_map.SortedMap;
 use std.testing.{assert, assert_eq};
 
 fn reverse_generic[T](xs: Vec[T]) -> Vec[T] {

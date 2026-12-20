@@ -1,0 +1,16 @@
+//! Deterministic, GC-free FBIP flat hash set (`Set[T]`).
+//!
+//! `set.*` operations are available in the implicit Prelude and via Controlled
+//! First-Argument ADL on `Set[T]`. Import the type with
+//! `use std.collections.set.Set;`.
+//!
+//! Intrinsic operations:
+//! - `set.new[T]()` -> `Set[T]`
+//! - `set.len(s)` / `len(s)` -> `usize`
+//! - `set.insert(s, x)` -> `Set[T]`
+//! - `set.contains(s, x)` -> `bool`
+//! - `set.remove(s, x)` -> `Set[T]`
+//! - `set.to_vec(s)` -> `Vec[T]`
+//! - `set.union(a, b)` -> `Set[T]` (reuses `a` in-place via FBIP when `rc == 1`)
+//! - `set.intersection(a, b)` -> `Set[T]` (`O(min(|a|, |b|))`)
+//! - `set.difference(a, b)` -> `Set[T]` (reuses `a` in-place via FBIP when `rc == 1`)

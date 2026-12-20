@@ -35,7 +35,7 @@ mod tests {
   #[test]
   fn checks_bidirectional_tuples_arrays_option_lift_defaults_and_pipes() {
     let src = r#"
-      use std.collections.Map;
+      use std.collections.map.Map;
 
       type Point = (x: i64, y: i64) derive(Eq, Ord, Show);
       type Velocity = (dx: i64, dy: i64) derive(Eq, Show);
@@ -77,19 +77,20 @@ mod tests {
     "#;
     let ast = parse_source("test.gob", src).expect("parse ok");
     let typed = check_program("test.gob", src, &ast).expect("typeck ok");
-    // 3 user functions + 18 embedded `std.collections` non-generic functions (grid_area, unused_collections_helper, 16 BitSet fns)
+    // 3 user functions + 0 non-generic functions in `std.collections.map`
     // + 7 derived trait impl fns + 4 prelude `ErrorKind`/`Error` derives + 4 prelude `IoError`/`DirEntry` derives
     // + 6 `std.io` fns (`path`, `file_name`, `print`, `println`, `eprint`, `eprintln`)
     // + 5 prelude `Ordering` derives (`eq`, `cmp`, `hash_into`, `__hash_wrap`, `show`) + 2 prelude `ParseError` derives + 11 `std.string` fns
     // (all unused functions are pruned later by IR Reachability DCE)
-    assert_eq!(typed.functions.len(), 61);
+    assert_eq!(typed.functions.len(), 43);
     assert!(typed.functions.iter().any(|f| f.name == "eval"));
   }
 
   #[test]
   fn checks_phase2_collections_traversals_and_static_array_bounds() {
     let src = r#"
-      use std.collections.{Map, Set};
+      use std.collections.map.Map;
+      use std.collections.set.Set;
       use std.vec.{collect, fold, take_while, find, any, all};
 
       fn demo() -> i64 {
@@ -506,7 +507,8 @@ mod tests {
   #[test]
   fn checks_bidirectional_empty_array_unification_and_explicit_type_args() {
     let ok_src = r#"
-      use std.collections.{Deque, Map};
+      use std.collections.deque.Deque;
+      use std.collections.map.Map;
 
       fn id[T](x: T) -> T { x }
       fn push_one[T](xs: Vec[T], x: T) -> Vec[T] { vec.push(xs, x) }
@@ -565,7 +567,7 @@ mod tests {
     // Type argument arity mismatches must fail with E0206_ARITY_MISMATCH.
     let arity_bad = [
       "fn f() { let _ = vec.new[i64, i32](); }",
-      "use std.collections.Deque; fn f() { let _ = Deque.new[i64, i32](); }",
+      "use std.collections.deque.Deque; fn f() { let _ = Deque.new[i64, i32](); }",
       "fn f() { let _ = map.new[i64](); }",
       "fn id[T](x: T) -> T { x } fn f() -> i64 { id[i64, i32](1) }",
       "fn plain(x: i64) -> i64 { x } fn f() -> i64 { plain[i64](1) }",
@@ -583,7 +585,9 @@ mod tests {
   #[test]
   fn checks_unsigned_types_static_len_and_prelude_variant_typo_errors() {
     let ok_src = r#"
-      use std.collections.{Deque, Map, Set};
+      use std.collections.deque.Deque;
+      use std.collections.map.Map;
+      use std.collections.set.Set;
 
       type RingBuf = (size: usize);
 

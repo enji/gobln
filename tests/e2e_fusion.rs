@@ -1380,7 +1380,7 @@ fn main() {
   //    `fold`/`scan`/`scanb` with `[]`, `vec.new[T]()`, `Deque.new[T]()`, `Deque.new()`, and `func[T](args)`.
   let dir = fresh_temp_dir("bidir_empty_targs");
   let src = r#"
-use std.collections.Deque;
+use std.collections.deque.Deque;
 use std.testing.assert;
 
 fn id[T](x: T) -> T {
@@ -1598,7 +1598,10 @@ fn main() {
 fn e2e_static_len_and_prelude_variants_wasi_and_native() {
   let dir = fresh_temp_dir("len_variants");
   let src = r#"
-use std.collections.{Deque, Grid, Map, Set};
+use std.collections.deque.Deque;
+use std.collections.grid.Grid;
+use std.collections.map.Map;
+use std.collections.set.Set;
 use std.testing.assert;
 
 type CustomBuf = (count: usize, tag: i64);
@@ -1709,7 +1712,7 @@ fn main() with(Console) {
 fn e2e_bfs_and_euler7_usize_len_variants_wasi_and_native() {
   let dir = fresh_temp_dir("bfs_euler7");
   let src = r#"
-use std.collections.Deque;
+use std.collections.deque.Deque;
 use std.testing.assert;
 
 fn bfs_distances(adj: Vec[Vec[usize]], start: usize) -> Vec[Option[usize]] {

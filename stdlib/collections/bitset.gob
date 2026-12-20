@@ -1,135 +1,17 @@
-//! Deterministic, GC-free FBIP collection types (`Map`, `Set`, `PriorityQueue`, `BitSet`, ...).
+//! Dense fixed-length bitset backed by `Vec[u64]` with zero-masked trailing bits.
 //!
-//! `Map[K, V]` and `Set[T]` are re-exported in the implicit Prelude; import `PriorityQueue`
-//! and `BitSet` (plus `Deque`, `SortedMap`, `Heap`, `Arena`, `Id`, `Grid`, `NonEmpty`) from
-//! `std.collections`. Controlled First-Argument ADL resolves unqualified operations on all
-//! `std.collections` types.
-//!
-//! Intrinsic operations:
-//! - `map.new[K, V]()` -> `Map[K, V]`
-//! - `map.len(m)` / `len(m)` -> `usize`
-//! - `map.insert(m, k, v)` -> `Map[K, V]`
-//! - `map.get(m, k)` -> `Option[V]`
-//! - `map.contains(m, k)` -> `bool`
-//! - `map.remove(m, k)` -> `Map[K, V]`
-//! - `map.keys(m)` -> `Vec[K]`
-//! - `map.values(m)` -> `Vec[V]`
-//! - `map.update(m, k, default, f: fn(V) -> V)` -> `Map[K, V]` (inserts `default` when absent without calling `f`; replaces existing `v` with `f(v)` and drops `default` when present; propagates effects on `f`; FBIP in-place when `rc == 1`)
-//! - `set.new[T]()` -> `Set[T]`
-//! - `set.len(s)` / `len(s)` -> `usize`
-//! - `set.insert(s, x)` -> `Set[T]`
-//! - `set.contains(s, x)` -> `bool`
-//! - `set.remove(s, x)` -> `Set[T]`
-//! - `set.to_vec(s)` -> `Vec[T]`
-//! - `set.union(a, b)` -> `Set[T]` (reuses `a` in-place via FBIP when `rc == 1`)
-//! - `set.intersection(a, b)` -> `Set[T]` (`O(min(|a|, |b|))`)
-//! - `set.difference(a, b)` -> `Set[T]` (reuses `a` in-place via FBIP when `rc == 1`)
-
-/// Max-heap priority queue backed by `Vec[T]` with FBIP in-place updates.
-///
-/// # Examples
-/// ```gobln
-/// use std.collections.PriorityQueue;
-/// let pq = PriorityQueue.new[i64]().push(3).push(10).push(5);
-/// assert_eq(pq.peek(), Some(10));
-/// let (pq2, top) = pq.pop();
-/// assert_eq(top, Some(10));
-/// assert_eq(len(pq2), 2usize);
-/// ```
-type PriorityQueue[T] = (data: Vec[T]);
-
-/// Creates an empty max-heap `PriorityQueue[T]`.
-///
-/// # Complexity
-/// `O(1)` time, zero heap allocation until the first push.
-fn new[T]() -> PriorityQueue[T] {
-  let empty: Vec[T] = [];
-  PriorityQueue(data: empty)
-}
-
-/// Returns the number of elements in `pq`.
-///
-/// # Complexity
-/// `O(1)`.
-fn len[T](pq: PriorityQueue[T]) -> usize {
-  vec.len(pq.data)
-}
-
-/// Inserts `val` into max-heap `pq` under `T: Ord`.
-///
-/// # Complexity
-/// `O(log n)` worst case.
-///
-/// # FBIP
-/// Updates the backing `Vec[T]` in-place when `pq` is uniquely owned (`rc == 1`).
-fn push[T: Ord](pq: PriorityQueue[T], val: T) -> PriorityQueue[T] {
-  let d0 = pq.data;
-  let pushed = vec.push(d0, val);
-  let n = vec.len(pushed);
-  let last = n - 1usize;
-  let (heaped, _) = (0usize..n).foldb((pushed, last), |(d, cur), _| {
-    if cur == 0usize {
-      Stop((d, cur))
-    } else {
-      let parent = (cur - 1usize) / 2usize;
-      if d[parent] < d[cur] {
-        Continue((vec.swap(d, parent, cur), parent))
-      } else {
-        Stop((d, cur))
-      }
-    }
-  });
-  PriorityQueue(data: heaped)
-}
-
-/// Removes and returns the maximum element of `pq` under `T: Ord`.
-///
-/// # Complexity
-/// `O(log n)` worst case (`O(1)` when empty).
-///
-/// # FBIP
-/// Sifts down in-place when `pq` is uniquely owned (`rc == 1`).
-fn pop[T: Ord](pq: PriorityQueue[T]) -> (PriorityQueue[T], Option[T]) {
-  let d = pq.data;
-  let n = vec.len(d);
-  if n == 0usize {
-    (PriorityQueue(data: d), Option.None)
-  } else {
-    let swapped = vec.swap(d, 0usize, n - 1usize);
-    let (rest, max_opt) = vec.pop(swapped);
-    let m = vec.len(rest);
-    let (heaped, _) = (0usize..m).foldb((rest, 0usize), |(v, cur), _| {
-      let left = cur * 2usize + 1usize;
-      if left >= m {
-        Stop((v, cur))
-      } else {
-        let right = left + 1usize;
-        let best = if right < m && v[left] < v[right] { right } else { left };
-        if v[cur] < v[best] {
-          Continue((vec.swap(v, cur, best), best))
-        } else {
-          Stop((v, cur))
-        }
-      }
-    });
-    (PriorityQueue(data: heaped), max_opt)
-  }
-}
-
-/// Returns the maximum element of `pq` without removing it, or `None` if empty.
-///
-/// # Complexity
-/// `O(1)`.
-fn peek[T](pq: PriorityQueue[T]) -> Option[T] {
-  vec.get(pq.data, 0usize)
-}
+//! `bitset.len(bs)` returns the fixed bit width (distinct from `bitset.count_ones(bs)`).
+//! All `BitSet` operations also work via Controlled First-Argument ADL
+//! (e.g., `bs.set(3usize).count_ones()`).
 
 /// Dense fixed-length bitset backed by `Vec[u64]` with zero-masked trailing bits.
 ///
 /// # Examples
 /// ```gobln
-/// use std.collections.BitSet;
-/// let bs = BitSet.new(65usize).set(0usize).set(64usize);
+/// use std.collections.bitset;
+/// use std.collections.bitset.BitSet;
+/// let bs = bitset.new(65usize).set(0usize).set(64usize);
+/// assert_eq(bs.len(), 65usize);
 /// assert_eq(bs.count_ones(), 2usize);
 /// assert_eq(bs.next_set_bit(1usize), Some(64usize));
 /// ```
@@ -154,7 +36,7 @@ fn _ctz_u64(x: u64) -> usize {
   if (v5 & 1u64) == 0u64 { n5 + 1usize } else { n5 }
 }
 
-/// Allocates a `BitSet` of `len` zero bits.
+/// Allocates a zero-initialized fixed-length `BitSet` of bit width `len`.
 ///
 /// # Complexity
 /// `O(len / 64)` time; `len == 0` performs zero data buffer allocation.
@@ -168,7 +50,8 @@ fn new(len: usize) -> BitSet {
   }
 }
 
-/// Allocates a `BitSet` of `len` set bits with trailing padding bits masked to `0`.
+/// Allocates a fixed-length `BitSet` of bit width `len` with all bits set to `1`
+/// and trailing padding bits masked to `0`.
 ///
 /// # Complexity
 /// `O(len / 64)` time; `len == 0` performs zero data buffer allocation.
@@ -189,7 +72,7 @@ fn ones(len: usize) -> BitSet {
   }
 }
 
-/// Returns the fixed bit capacity `len` of `bs`.
+/// Returns the fixed bit width of `bs` (distinct from `count_ones(bs)`).
 ///
 /// # Complexity
 /// `O(1)`.
@@ -382,20 +265,4 @@ fn xor(a: BitSet, b: BitSet) -> BitSet
   let nwords = vec.len(bw);
   let res = (0usize..nwords).fold(aw, |acc, i| vec.update(acc, i, |w| w ^ bw[i]));
   BitSet(words: res, len: n)
-}
-
-/// Computes the cell count (`rows * cols`) of a rectangular `Grid`.
-///
-/// # Examples
-/// ```gobln
-/// use std.collections.grid_area;
-/// assert_eq(grid_area(3, 4), 12);
-/// ```
-fn grid_area(rows: i64, cols: i64) -> i64 {
-  rows * cols
-}
-
-/// Internal arithmetic helper retained for reachability DCE verification.
-fn unused_collections_helper(x: i64) -> i64 {
-  x * x + 1
 }

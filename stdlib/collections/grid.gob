@@ -1,0 +1,27 @@
+//! Deterministic, GC-free FBIP rectangular 2D grid (`Grid[T]`).
+//!
+//! Import with `use std.collections.grid.Grid;` (or `use std.collections.grid.{Grid, grid_area};`).
+//! All receiver operations also work via Controlled First-Argument ADL.
+//!
+//! Intrinsic operations:
+//! - `Grid.new[T](rows, cols, fill)` -> `Grid[T]`
+//! - `Grid.rows(g)` -> `i64`
+//! - `Grid.cols(g)` -> `i64`
+//! - `Grid.get(g, r, c)` -> `Option[T]`
+//! - `Grid.set(g, r, c, val)` -> `Grid[T]`
+
+/// Computes the cell count (`rows * cols`) of a rectangular `Grid`.
+///
+/// # Examples
+/// ```gobln
+/// use std.collections.grid.grid_area;
+/// assert_eq(grid_area(3, 4), 12);
+/// ```
+fn grid_area(rows: i64, cols: i64) -> i64 {
+  rows * cols
+}
+
+/// Internal arithmetic helper retained for reachability DCE verification.
+fn unused_collections_helper(x: i64) -> i64 {
+  x * x + 1
+}

@@ -64,7 +64,7 @@ fn compile_and_run_wasmtime(source: &str) -> i32 {
 #[test]
 fn e2e_shebang_use_bidirectional_tuples_convert_and_match() {
   let src = r#"#!/usr/bin/env -S gob run
-    use std.collections.Map;
+    use std.collections.map.Map;
     use std.vec.{collect, fold};
     use std.sys.Sys;
     use net.http.Client as HttpClient;

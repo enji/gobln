@@ -254,7 +254,8 @@ fn positive_mixed_derive_and_custom_reversed_ord() {
 fn positive_custom_eq_and_hash_in_map_and_set() {
   let src = r#"
     use std.io.Console;
-    use std.collections.{Map, Set};
+    use std.collections.map.Map;
+    use std.collections.set.Set;
 
     type ModKey = (raw: i64);
 
@@ -336,7 +337,7 @@ fn positive_hasher_non_commutative_domain_sep_and_seeds() {
 fn positive_generic_impl_eq_and_hash_with_state_threading() {
   let src = r#"
     use std.io.Console;
-    use std.collections.Map;
+    use std.collections.map.Map;
 
     type Inner = (v: i64);
     type Wrapper[T] = (tag: u32, value: T);

@@ -1,0 +1,13 @@
+//! Deterministic, GC-free FBIP double-ended queue (`Deque[T]`).
+//!
+//! Import with `use std.collections.deque.Deque;`. All receiver operations also
+//! work via Controlled First-Argument ADL.
+//!
+//! Intrinsic operations:
+//! - `Deque.new[T]()` -> `Deque[T]`
+//! - `Deque.len(dq)` / `len(dq)` -> `usize`
+//! - `Deque.push_back(dq, val)` -> `Deque[T]`
+//! - `Deque.push_front(dq, val)` -> `Deque[T]`
+//! - `Deque.pop_front(dq)` -> `(Deque[T], Option[T])`
+//! - `Deque.pop_back(dq)` -> `(Deque[T], Option[T])`
+//! - `Deque.get(dq, idx)` -> `Option[T]`

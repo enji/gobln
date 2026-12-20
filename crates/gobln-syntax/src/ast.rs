@@ -97,7 +97,7 @@ pub struct UseDecl {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum UseKind {
-  /// `use std.collections.Map;` or `use net.http.Client as HttpClient;`
+  /// `use std.collections.map.Map;` or `use net.http.Client as HttpClient;`
   Qualified { alias: Option<String> },
   /// `use std.vec.{collect, fold};`
   Selective(Vec<String>),

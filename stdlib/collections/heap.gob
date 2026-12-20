@@ -1,0 +1,11 @@
+//! Deterministic, GC-free FBIP binary min-heap (`Heap[T]`).
+//!
+//! Import with `use std.collections.heap.Heap;`. All receiver operations also
+//! work via Controlled First-Argument ADL.
+//!
+//! Intrinsic operations:
+//! - `Heap.new[T]()` -> `Heap[T]`
+//! - `Heap.len(h)` / `len(h)` -> `usize`
+//! - `Heap.push(h, val)` -> `Heap[T]`
+//! - `Heap.peek(h)` -> `Option[T]`
+//! - `Heap.pop(h)` -> `(Heap[T], Option[T])`

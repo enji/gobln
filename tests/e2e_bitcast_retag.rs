@@ -184,7 +184,7 @@ fn main() with(Console) {
 #[test]
 fn e2e_retag_nominal_phantom_and_fbip_uniqueness_wasi_and_native() {
   let src = r#"
-use std.collections.{Arena, Id};
+use std.collections.arena.{Arena, Id};
 
 type User = (name: String);
 type Admin = (name: String);

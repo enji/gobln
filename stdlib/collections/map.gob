@@ -1,0 +1,16 @@
+//! Deterministic, GC-free FBIP flat hash map (`Map[K, V]`).
+//!
+//! `map.*` operations are available in the implicit Prelude and via Controlled
+//! First-Argument ADL on `Map[K, V]`. Import the type with
+//! `use std.collections.map.Map;`.
+//!
+//! Intrinsic operations:
+//! - `map.new[K, V]()` -> `Map[K, V]`
+//! - `map.len(m)` / `len(m)` -> `usize`
+//! - `map.insert(m, k, v)` -> `Map[K, V]`
+//! - `map.get(m, k)` -> `Option[V]`
+//! - `map.contains(m, k)` -> `bool`
+//! - `map.remove(m, k)` -> `Map[K, V]`
+//! - `map.keys(m)` -> `Vec[K]`
+//! - `map.values(m)` -> `Vec[V]`
+//! - `map.update(m, k, default, f: fn(V) -> V)` -> `Map[K, V]` (inserts `default` when absent without calling `f`; replaces existing `v` with `f(v)` and drops `default` when present; propagates effects on `f`; FBIP in-place when `rc == 1`)

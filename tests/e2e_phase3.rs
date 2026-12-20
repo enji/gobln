@@ -94,7 +94,8 @@ fn compile_and_run_with_telemetry(source: &str) -> RunStats {
 #[test]
 fn e2e_phase3_derive_traits_and_map_sorted_map_keys() {
   let src = r#"#!/usr/bin/env -S gob run
-use std.collections.{Map, SortedMap};
+use std.collections.map.Map;
+use std.collections.sorted_map.SortedMap;
 use std.testing.assert;
 
 /// 2D integer coordinate with full derived element traits.
@@ -161,7 +162,9 @@ fn main() {
 #[test]
 fn e2e_phase3_static_dispatch_collect_and_zero_dict_calls() {
   let src = r#"
-use std.collections.{Deque, Map, Set};
+use std.collections.deque.Deque;
+use std.collections.map.Map;
+use std.collections.set.Set;
 use std.iter.{collect, fold};
 use std.testing.assert;
 
@@ -511,7 +514,7 @@ fn inc(x: i64) -> i64 {
 
   let type_error_cases = [
     (
-      "use std.collections.Map;\ntype Raw = (x: i64);\nfn f() -> usize { let m: Map[Raw, i64] = map.new(); len(m) }",
+      "use std.collections.map.Map;\ntype Raw = (x: i64);\nfn f() -> usize { let m: Map[Raw, i64] = map.new(); len(m) }",
       E0303_UNSATISFIED_TRAIT_BOUND,
     ),
     (

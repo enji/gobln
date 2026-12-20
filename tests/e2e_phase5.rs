@@ -185,7 +185,13 @@ test "pair derived eq and show" {
 fn e2e_phase5_native_fbip_rc_and_borrow_inference() {
   let src = r#"
 use std.vec.Vec;
-use std.collections.{Map, Set, SortedMap, Deque, Heap, Grid, BitSet};
+use std.collections.bitset.BitSet;
+use std.collections.deque.Deque;
+use std.collections.grid.Grid;
+use std.collections.heap.Heap;
+use std.collections.map.Map;
+use std.collections.set.Set;
+use std.collections.sorted_map.SortedMap;
 use std.string.String;
 use std.testing.assert;
 

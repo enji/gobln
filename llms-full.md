@@ -175,31 +175,13 @@ fn main() with(Console) {
 - `fn run(cmd: Command) -> Matches with(Sys, Io)`
 - `fn unwrap_or_exit[T](cmd: Command, res: Result[T, CliError]) -> T with(Sys, Io)`
 
-### `std.collections`
-- `map.new[K, V]()`
-- `map.len(m)`
-- `map.insert(m, k, v)`
-- `map.get(m, k)`
-- `map.contains(m, k)`
-- `map.remove(m, k)`
-- `map.keys(m)`
-- `map.values(m)`
-- `map.update(m, k, default, f: fn(V) -> V)`
-- `set.new[T]()`
-- `set.len(s)`
-- `set.insert(s, x)`
-- `set.contains(s, x)`
-- `set.remove(s, x)`
-- `set.to_vec(s)`
-- `set.union(a, b)`
-- `set.intersection(a, b)`
-- `set.difference(a, b)`
-- `type PriorityQueue[T] = (data: Vec[T])`
-- `fn new[T]() -> PriorityQueue[T]`
-- `fn len[T](pq: PriorityQueue[T]) -> usize`
-- `fn push[T: Ord](pq: PriorityQueue[T], val: T) -> PriorityQueue[T]`
-- `fn pop[T: Ord](pq: PriorityQueue[T]) -> (PriorityQueue[T], Option[T])`
-- `fn peek[T](pq: PriorityQueue[T]) -> Option[T]`
+### `std.collections.arena`
+- `Arena.new[T]()`
+- `Arena.alloc(a, val)`
+- `Arena.get(a, id)`
+- `Arena.set(a, id, val)`
+
+### `std.collections.bitset`
 - `type BitSet = (words: Vec[u64], len: usize)`
 - `fn new(len: usize) -> BitSet`
 - `fn ones(len: usize) -> BitSet`
@@ -215,8 +197,75 @@ fn main() with(Console) {
 - `fn and(a: BitSet, b: BitSet) -> BitSet`
 - `fn or(a: BitSet, b: BitSet) -> BitSet`
 - `fn xor(a: BitSet, b: BitSet) -> BitSet`
+
+### `std.collections.deque`
+- `Deque.new[T]()`
+- `Deque.len(dq)`
+- `Deque.push_back(dq, val)`
+- `Deque.push_front(dq, val)`
+- `Deque.pop_front(dq)`
+- `Deque.pop_back(dq)`
+- `Deque.get(dq, idx)`
+
+### `std.collections.grid`
+- `Grid.new[T](rows, cols, fill)`
+- `Grid.rows(g)`
+- `Grid.cols(g)`
+- `Grid.get(g, r, c)`
+- `Grid.set(g, r, c, val)`
 - `fn grid_area(rows: i64, cols: i64) -> i64`
 - `fn unused_collections_helper(x: i64) -> i64`
+
+### `std.collections.heap`
+- `Heap.new[T]()`
+- `Heap.len(h)`
+- `Heap.push(h, val)`
+- `Heap.peek(h)`
+- `Heap.pop(h)`
+
+### `std.collections.map`
+- `map.new[K, V]()`
+- `map.len(m)`
+- `map.insert(m, k, v)`
+- `map.get(m, k)`
+- `map.contains(m, k)`
+- `map.remove(m, k)`
+- `map.keys(m)`
+- `map.values(m)`
+- `map.update(m, k, default, f: fn(V) -> V)`
+
+### `std.collections.nonempty`
+- `NonEmpty.new[T](head, tail)`
+- `NonEmpty.head(ne)`
+- `NonEmpty.push(ne, val)`
+- `NonEmpty.get(ne, idx)`
+
+### `std.collections.priority_queue`
+- `type PriorityQueue[T] = (data: Vec[T])`
+- `fn new[T]() -> PriorityQueue[T]`
+- `fn len[T](pq: PriorityQueue[T]) -> usize`
+- `fn push[T: Ord](pq: PriorityQueue[T], val: T) -> PriorityQueue[T]`
+- `fn pop[T: Ord](pq: PriorityQueue[T]) -> (PriorityQueue[T], Option[T])`
+- `fn peek[T](pq: PriorityQueue[T]) -> Option[T]`
+
+### `std.collections.set`
+- `set.new[T]()`
+- `set.len(s)`
+- `set.insert(s, x)`
+- `set.contains(s, x)`
+- `set.remove(s, x)`
+- `set.to_vec(s)`
+- `set.union(a, b)`
+- `set.intersection(a, b)`
+- `set.difference(a, b)`
+
+### `std.collections.sorted_map`
+- `SortedMap.new[K, V]()`
+- `SortedMap.len(m)`
+- `SortedMap.insert(m, k, v)`
+- `SortedMap.get(m, k)`
+- `SortedMap.min_key(m)`
+- `SortedMap.keys(m)`
 
 ### `std.error`
 - `Error.new(kind: ErrorKind, message: String) -> Error`

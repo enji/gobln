@@ -97,7 +97,7 @@ pub(crate) struct TypeChecker<'a> {
   pub(crate) bigint_imported: HashSet<String>,
   /// Cached `EnumId` of prelude `enum Ordering { Less, Equal, Greater }`.
   pub(crate) ordering_enum_id: Option<EnumId>,
-  /// Type aliases introduced via `use std.collections.Map as Dict;`.
+  /// Type aliases introduced via `use std.collections.map.Map as Dict;`.
   pub(crate) type_aliases: HashMap<String, String>,
   pub(crate) traits: Vec<TraitDef>,
   pub(crate) trait_names: HashMap<String, TraitId>,
@@ -11897,12 +11897,14 @@ fn builtin_defining_module(ty: &Ty) -> Option<&'static str> {
   match ty {
     Ty::Vec(_) => Some("std.vec"),
     Ty::Slice(_) => Some("std.slice"),
-    Ty::Map(_, _) | Ty::Set(_) | Ty::Arena(_) => Some("std.collections"),
-    Ty::SortedMap(_, _) => Some("std.sorted_map"),
-    Ty::Deque(_) => Some("std.deque"),
-    Ty::Heap(_) => Some("std.heap"),
-    Ty::Grid(_) => Some("std.grid"),
-    Ty::NonEmpty(_) => Some("std.nonempty"),
+    Ty::Map(_, _) => Some("std.collections.map"),
+    Ty::Set(_) => Some("std.collections.set"),
+    Ty::Arena(_) => Some("std.collections.arena"),
+    Ty::SortedMap(_, _) => Some("std.collections.sorted_map"),
+    Ty::Deque(_) => Some("std.collections.deque"),
+    Ty::Heap(_) => Some("std.collections.heap"),
+    Ty::Grid(_) => Some("std.collections.grid"),
+    Ty::NonEmpty(_) => Some("std.collections.nonempty"),
     Ty::String => Some("std.string"),
     Ty::BigInt => Some("std.bigint"),
     Ty::Hasher => Some("std.hasher"),
@@ -11940,22 +11942,23 @@ fn builtin_adl_target(ty: &Ty, fn_name: &str) -> Option<(&'static str, &'static 
       fn_name,
       "insert" | "get" | "contains" | "remove" | "keys" | "values" | "update"
     )
-    .then_some(("std.collections", "map")),
+    .then_some(("std.collections.map", "map")),
     Ty::Set(_) => matches!(
       fn_name,
       "insert" | "remove" | "contains" | "to_vec" | "union" | "intersection" | "difference"
     )
-    .then_some(("std.collections", "set")),
+    .then_some(("std.collections.set", "set")),
     Ty::SortedMap(_, _) => {
-      matches!(fn_name, "insert" | "get" | "min_key" | "keys").then_some(("std.sorted_map", "SortedMap"))
+      matches!(fn_name, "insert" | "get" | "min_key" | "keys").then_some(("std.collections.sorted_map", "SortedMap"))
     }
     Ty::Deque(_) => {
-      matches!(fn_name, "push_back" | "push_front" | "pop_front" | "pop_back" | "get").then_some(("std.deque", "Deque"))
+      matches!(fn_name, "push_back" | "push_front" | "pop_front" | "pop_back" | "get")
+        .then_some(("std.collections.deque", "Deque"))
     }
-    Ty::Heap(_) => matches!(fn_name, "push" | "peek" | "pop").then_some(("std.heap", "Heap")),
-    Ty::Grid(_) => matches!(fn_name, "rows" | "cols" | "get" | "set").then_some(("std.grid", "Grid")),
-    Ty::NonEmpty(_) => matches!(fn_name, "head" | "push" | "get").then_some(("std.nonempty", "NonEmpty")),
-    Ty::Arena(_) => matches!(fn_name, "alloc" | "get" | "set").then_some(("std.collections", "Arena")),
+    Ty::Heap(_) => matches!(fn_name, "push" | "peek" | "pop").then_some(("std.collections.heap", "Heap")),
+    Ty::Grid(_) => matches!(fn_name, "rows" | "cols" | "get" | "set").then_some(("std.collections.grid", "Grid")),
+    Ty::NonEmpty(_) => matches!(fn_name, "head" | "push" | "get").then_some(("std.collections.nonempty", "NonEmpty")),
+    Ty::Arena(_) => matches!(fn_name, "alloc" | "get" | "set").then_some(("std.collections.arena", "Arena")),
     Ty::String => matches!(
       fn_name,
       "concat"
@@ -12106,10 +12109,14 @@ fn intrinsic_std_exports(mod_path: &str) -> (&'static [&'static str], &'static [
       ],
     ),
     "std.slice" => (&["Slice"], &[]),
-    "std.collections" => (
-      &["Map", "Set", "Deque", "SortedMap", "Heap", "Arena", "Id", "Grid", "NonEmpty"],
-      &[],
-    ),
+    "std.collections.map" => (&["Map"], &[]),
+    "std.collections.set" => (&["Set"], &[]),
+    "std.collections.deque" => (&["Deque"], &[]),
+    "std.collections.sorted_map" => (&["SortedMap"], &[]),
+    "std.collections.heap" => (&["Heap"], &[]),
+    "std.collections.arena" => (&["Arena", "Id"], &[]),
+    "std.collections.grid" => (&["Grid"], &[]),
+    "std.collections.nonempty" => (&["NonEmpty"], &[]),
     "std.iter" => (&["Step", "RangeFrom"], &[]),
     "std.string" => (&["String", "Parse", "ParseRadix"], &[]),
     "std.math" => (&[], &[]),
