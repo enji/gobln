@@ -5,12 +5,13 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{fmt, fs};
 
+use anyhow::{Result, bail};
 use gobln_ir::{lower_program, lower_program_for_tests};
 use gobln_syntax::stdlib::stdlib_module_path_for_file;
 use gobln_syntax::{Diagnostic, parse_source, parse_stdlib_source};
 use gobln_typeck::check_program;
 use gobln_wasm::emit_wasm;
-use anyhow::{Context, Result, bail};
+use wasmtime::error::Context as _;
 use wasmtime::{Caller, Config, Engine, Linker, Module, Store, WasmBacktraceDetails};
 
 use crate::config::Target;
@@ -349,7 +350,12 @@ fn register_wasi_and_host_bindings(linker: &mut Linker<WasiState>) -> Result<()>
     .func_wrap(
       "wasi_snapshot_preview1",
       "fd_read",
-      |mut caller: Caller<'_, WasiState>, fd: i32, iovs_ptr: i32, iovs_len: i32, nread_ptr: i32| -> Result<i32, wasmtime::Error> {
+      |mut caller: Caller<'_, WasiState>,
+       fd: i32,
+       iovs_ptr: i32,
+       iovs_len: i32,
+       nread_ptr: i32|
+       -> Result<i32, wasmtime::Error> {
         if fd != 0 {
           return Ok(8); // EBADF
         }
@@ -402,7 +408,12 @@ fn register_wasi_and_host_bindings(linker: &mut Linker<WasiState>) -> Result<()>
     .func_wrap(
       "wasi_snapshot_preview1",
       "fd_write",
-      |mut caller: Caller<'_, WasiState>, fd: i32, iovs_ptr: i32, iovs_len: i32, nwritten_ptr: i32| -> Result<i32, wasmtime::Error> {
+      |mut caller: Caller<'_, WasiState>,
+       fd: i32,
+       iovs_ptr: i32,
+       iovs_len: i32,
+       nwritten_ptr: i32|
+       -> Result<i32, wasmtime::Error> {
         let mem = caller
           .get_export("memory")
           .and_then(|e| e.into_memory())
@@ -864,7 +875,7 @@ fn register_wasi_and_host_bindings(linker: &mut Linker<WasiState>) -> Result<()>
 fn wasi_engine() -> Result<Engine> {
   let mut config = Config::new();
   config.wasm_backtrace_details(WasmBacktraceDetails::Enable);
-  Engine::new(&config).context("failed to create Wasmtime engine")
+  Engine::new(&config).context("failed to create Wasmtime engine").map_err(anyhow::Error::from)
 }
 
 /// Executes a WASI Preview 1 `.wasm` binary in-memory via `wasmtime` with CLI `args` and returns its exit code.
@@ -895,9 +906,7 @@ fn run_wasi_wasm_with_state(wasm_bytes: &[u8], state: WasiState) -> Result<i32> 
   register_wasi_and_host_bindings(&mut linker)?;
 
   let mut store = Store::new(&engine, state);
-  let instance = linker
-    .instantiate(&mut store, &module)
-    .context("failed to instantiate Wasm module")?;
+  let instance = linker.instantiate(&mut store, &module).context("failed to instantiate Wasm module")?;
   let start = instance
     .get_typed_func::<(), ()>(&mut store, "_start")
     .context("module is missing `_start` export")?;

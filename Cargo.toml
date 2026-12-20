@@ -1,15 +1,15 @@
 [workspace]
 resolver = "3"
 members = [
-  "crates/gobln-syntax",
-  "crates/gobln-typeck",
+  "crates/gobln-cli",
   "crates/gobln-doc",
   "crates/gobln-ir",
-  "crates/gobln-wasm",
   "crates/gobln-llvm",
-  "crates/gobln-runtime",
   "crates/gobln-rt-bigint",
-  "crates/gobln-cli",
+  "crates/gobln-runtime",
+  "crates/gobln-syntax",
+  "crates/gobln-typeck",
+  "crates/gobln-wasm",
 ]
 default-members = [".", "crates/gobln-cli"]
 
@@ -20,17 +20,17 @@ edition = "2024"
 [workspace.dependencies]
 anyhow = "1.0"
 clap = { version = "4.6", features = ["derive"] }
+gobln-doc = { path = "crates/gobln-doc" }
+gobln-ir = { path = "crates/gobln-ir" }
+gobln-llvm = { path = "crates/gobln-llvm" }
+gobln-syntax = { path = "crates/gobln-syntax" }
+gobln-typeck = { path = "crates/gobln-typeck" }
+gobln-wasm = { path = "crates/gobln-wasm" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 wasm-encoder = "0.252"
 wasmparser = "0.252"
-wasmtime = { version = "29", default-features = false, features = ["cranelift", "runtime"] }
-gobln-syntax = { path = "crates/gobln-syntax" }
-gobln-typeck = { path = "crates/gobln-typeck" }
-gobln-doc = { path = "crates/gobln-doc" }
-gobln-ir = { path = "crates/gobln-ir" }
-gobln-wasm = { path = "crates/gobln-wasm" }
-gobln-llvm = { path = "crates/gobln-llvm" }
+wasmtime = { version = "51", default-features = false, features = ["cranelift", "runtime", "anyhow"] }
 
 [package]
 name = "gobln"
@@ -38,12 +38,12 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
-gobln-syntax.workspace = true
-gobln-typeck.workspace = true
 gobln-doc.workspace = true
 gobln-ir.workspace = true
-gobln-wasm.workspace = true
 gobln-llvm.workspace = true
+gobln-syntax.workspace = true
+gobln-typeck.workspace = true
+gobln-wasm.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true
