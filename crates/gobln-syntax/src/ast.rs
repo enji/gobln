@@ -332,6 +332,8 @@ pub enum Stmt {
     cond: Expr,
     span: Span,
   },
+  /// Non-capturing local `fn` item declared inside a block.
+  Fn(FnDecl),
   Expr {
     expr: Expr,
     span: Span,

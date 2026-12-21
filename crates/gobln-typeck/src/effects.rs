@@ -2042,6 +2042,7 @@ impl<'a> TypeChecker<'a> {
           match s {
             Stmt::Let { value, .. } => self.forbid_resume_in_expr(value, &format!("{eff_name}.{op_name}")),
             Stmt::Guard { cond, .. } => self.forbid_resume_in_expr(cond, &format!("{eff_name}.{op_name}")),
+            Stmt::Fn(_) => {}
             Stmt::Expr { expr: e, .. } => self.forbid_resume_in_expr(e, &format!("{eff_name}.{op_name}")),
           }
         }
@@ -2245,6 +2246,7 @@ impl<'a> TypeChecker<'a> {
       match s {
         Stmt::Let { value, .. } => self.forbid_resume_in_expr(value, ctx),
         Stmt::Guard { cond, .. } => self.forbid_resume_in_expr(cond, ctx),
+        Stmt::Fn(_) => {}
         Stmt::Expr { expr, .. } => self.forbid_resume_in_expr(expr, ctx),
       }
     }
@@ -2375,6 +2377,7 @@ fn collect_free_vars_block(b: &gobln_syntax::ast::Block, bound: &HashSet<String>
         collect_pattern_bindings(pattern, &mut local_bound);
       }
       Stmt::Guard { cond, .. } => collect_free_vars_expr(cond, &local_bound, out),
+      Stmt::Fn(_) => {}
       Stmt::Expr { expr, .. } => collect_free_vars_expr(expr, &local_bound, out),
     }
   }

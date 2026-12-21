@@ -139,6 +139,13 @@ pub(crate) struct TypeChecker<'a> {
   pub(crate) current_type_params: HashMap<String, Ty>,
   pub(crate) current_type_param_bounds: HashMap<String, Vec<String>>,
   pub(crate) scopes: Vec<HashMap<String, Ty>>,
+  /// Lexical scopes for non-capturing local `fn` items declared inside blocks.
+  pub(crate) local_fn_scopes: Vec<HashMap<String, FnId>>,
+  /// Snapshot of enclosing local value bindings while checking a local `fn` body
+  /// so references emit a clear non-capturing diagnostic (`E0208_INVALID_OPERATION`).
+  pub(crate) local_fn_outer_vars: HashSet<String>,
+  /// Internal name of the enclosing function/test being checked (used for mangling local `fn`s).
+  pub(crate) current_enclosing_fn_label: String,
   pub(crate) current_effects: HashSet<String>,
   pub(crate) failed_effect_tys: HashMap<String, Ty>,
   pub(crate) failed_capture_stack: Vec<FailedCaptureScope>,
@@ -260,6 +267,9 @@ impl<'a> TypeChecker<'a> {
       current_type_params: HashMap::new(),
       current_type_param_bounds: HashMap::new(),
       scopes: Vec::new(),
+      local_fn_scopes: Vec::new(),
+      local_fn_outer_vars: HashSet::new(),
+      current_enclosing_fn_label: "mod".to_string(),
       current_effects: HashSet::new(),
       failed_effect_tys: HashMap::new(),
       failed_capture_stack: Vec::new(),
@@ -301,6 +311,34 @@ impl<'a> TypeChecker<'a> {
     for scope in self.scopes.iter().rev() {
       if let Some(ty) = scope.get(name) {
         return Some(self.resolve_ty(ty));
+      }
+    }
+    None
+  }
+
+  fn collect_pattern_var_names(pat: &Pattern, out: &mut HashSet<String>) {
+    match &pat.kind {
+      PatternKind::Var(name) => {
+        out.insert(name.clone());
+      }
+      PatternKind::Tuple(elems) => {
+        for e in elems {
+          Self::collect_pattern_var_names(e, out);
+        }
+      }
+      PatternKind::Enum { args, .. } => {
+        for a in args {
+          Self::collect_pattern_var_names(a, out);
+        }
+      }
+      _ => {}
+    }
+  }
+
+  pub(crate) fn lookup_local_fn(&self, name: &str) -> Option<FnId> {
+    for scope in self.local_fn_scopes.iter().rev() {
+      if let Some(&fid) = scope.get(name) {
+        return Some(fid);
       }
     }
     None
@@ -2475,6 +2513,7 @@ impl<'a> TypeChecker<'a> {
   fn check_test_decl(&mut self, td: &TestDecl, idx: usize) -> (TypedTest, TypedFn) {
     let fn_id = FnId(self.fn_sigs.len());
     let fn_name = format!("__gob_test_{idx}");
+    let prev_label = std::mem::replace(&mut self.current_enclosing_fn_label, fn_name.clone());
     self.fn_sigs.push(FnSig {
       id: fn_id,
       name: fn_name.clone(),
@@ -2489,6 +2528,7 @@ impl<'a> TypeChecker<'a> {
     let body = self.check_block(&td.body, Some(&Ty::Unit));
     self.pop_scope();
     self.expect_ty_match(&Ty::Unit, &body.ty, body.span, &format!("test `{}` body", td.name));
+    self.current_enclosing_fn_label = prev_label;
     self.ast_path.pop();
     (
       TypedTest {
@@ -3149,6 +3189,7 @@ impl<'a> TypeChecker<'a> {
 
   pub(crate) fn check_fn(&mut self, fn_id: FnId, decl: &FnDecl) -> TypedFn {
     let sig = self.fn_sigs[fn_id.0].clone();
+    let prev_label = std::mem::replace(&mut self.current_enclosing_fn_label, sig.name.clone());
     self.ast_path.push(format!("fn:{}", sig.name));
     let (requires, ensures) = self.check_fn_contracts(&sig.name, &sig.params, &sig.ret, &decl.requires, &decl.ensures);
     self.current_effects = sig.effects.iter().cloned().collect();
@@ -3165,6 +3206,7 @@ impl<'a> TypeChecker<'a> {
     self.pop_scope();
     self.in_guard_block = prev_guard;
     self.current_effects.clear();
+    self.current_enclosing_fn_label = prev_label;
     self.ast_path.pop();
 
     let mut failed_err_tys = Vec::new();
@@ -3193,11 +3235,113 @@ impl<'a> TypeChecker<'a> {
   pub(crate) fn check_block(&mut self, block: &Block, expected: Option<&Ty>) -> TypedBlock {
     self.ast_path.push("block".to_string());
     self.push_scope();
+    self.local_fn_scopes.push(HashMap::new());
+
+    // Pass 1: Hoist all non-capturing local `fn` declarations in this block
+    // (enabling forward calls, self-recursion, and mutual recursion within the block).
+    // Also record same-block `let` bindings declared before each local `fn` so references
+    // report a crisp non-capturing diagnostic (`E0208_INVALID_OPERATION`).
+    let mut hoisted_local_fns: Vec<(FnId, FnDecl, HashSet<String>)> = Vec::new();
+    let mut prior_block_lets: HashSet<String> = HashSet::new();
+    for stmt in &block.stmts {
+      if let Stmt::Let { pattern, .. } = stmt {
+        Self::collect_pattern_var_names(pattern, &mut prior_block_lets);
+        continue;
+      }
+      if let Stmt::Fn(f) = stmt {
+        if !f.type_params.is_empty() {
+          self.diagnostics.push(
+            self
+              .diag(
+                E0208_INVALID_OPERATION,
+                format!("generic type parameters are not yet supported on local `fn {}`", f.name),
+                f.span,
+              )
+              .with_hint("Give the local `fn` concrete parameter/return types, or hoist it to module scope as a generic `fn`."),
+          );
+          continue;
+        }
+        if self.local_fn_scopes.last().is_some_and(|s| s.contains_key(&f.name)) {
+          self.diagnostics.push(self.diag(
+            E0204_DUPLICATE_DEFINITION,
+            format!("duplicate local function definition `{}` in the same block", f.name),
+            f.span,
+          ));
+          continue;
+        }
+        let prev_tp = std::mem::take(&mut self.current_type_params);
+        let prev_bounds = std::mem::take(&mut self.current_type_param_bounds);
+        let mut params = Vec::new();
+        let mut seen_params = HashSet::new();
+        for p in &f.params {
+          if !seen_params.insert(p.name.clone()) {
+            self.diagnostics.push(self.diag(
+              E0204_DUPLICATE_DEFINITION,
+              format!("duplicate parameter `{}` in local function `{}`", p.name, f.name),
+              p.span,
+            ));
+          }
+          params.push((p.name.clone(), self.resolve_type_expr(&p.ty)));
+        }
+        let ret = self.resolve_type_expr(&f.ret_type);
+        let effects = self.resolve_effect_list(&f.effects);
+        self.current_type_params = prev_tp;
+        self.current_type_param_bounds = prev_bounds;
+
+        let id = FnId(self.fn_sigs.len());
+        let mangled_name = format!("{}__local_{}__{}", self.current_enclosing_fn_label, f.name, id.0);
+        self.fn_sigs.push(FnSig {
+          id,
+          name: mangled_name,
+          params,
+          ret,
+          effects,
+          span: f.span,
+        });
+        if let Some(top) = self.local_fn_scopes.last_mut() {
+          top.insert(f.name.clone(), id);
+        }
+        hoisted_local_fns.push((id, f.clone(), prior_block_lets.clone()));
+      }
+    }
+
+    // Pass 2: Check hoisted local `fn` bodies with isolated local values, effects, and outer `[T]`.
+    if !hoisted_local_fns.is_empty() {
+      let mut base_outer_vars: HashSet<String> = self.local_fn_outer_vars.clone();
+      for scope in &self.scopes {
+        for k in scope.keys() {
+          base_outer_vars.insert(k.clone());
+        }
+      }
+      for (local_id, local_decl, prior_lets) in hoisted_local_fns {
+        let mut outer_var_names = base_outer_vars.clone();
+        outer_var_names.extend(prior_lets);
+        let saved_scopes = std::mem::take(&mut self.scopes);
+        let saved_outer_vars = std::mem::replace(&mut self.local_fn_outer_vars, outer_var_names);
+        let saved_effects = std::mem::take(&mut self.current_effects);
+        let saved_capture = std::mem::take(&mut self.failed_capture_stack);
+        let saved_tp = std::mem::take(&mut self.current_type_params);
+        let saved_bounds = std::mem::take(&mut self.current_type_param_bounds);
+        let saved_self = self.current_self_ty.take();
+
+        let typed_local = self.check_fn(local_id, &local_decl);
+        self.generated_fns.push(typed_local);
+
+        self.scopes = saved_scopes;
+        self.local_fn_outer_vars = saved_outer_vars;
+        self.current_effects = saved_effects;
+        self.failed_capture_stack = saved_capture;
+        self.current_type_params = saved_tp;
+        self.current_type_param_bounds = saved_bounds;
+        self.current_self_ty = saved_self;
+      }
+    }
 
     let mut typed_stmts = Vec::new();
     let mut diverged = false;
     for stmt in &block.stmts {
       match stmt {
+        Stmt::Fn(_) => {}
         Stmt::Let {
           pattern,
           ty,
@@ -3266,6 +3410,7 @@ impl<'a> TypeChecker<'a> {
       (None, Ty::Unit)
     };
 
+    self.local_fn_scopes.pop();
     self.pop_scope();
     self.ast_path.pop();
 
@@ -3524,6 +3669,38 @@ impl<'a> TypeChecker<'a> {
           TypedExpr {
             kind: TypedExprKind::Var(name.clone()),
             ty,
+            span,
+          }
+        } else if self.local_fn_outer_vars.contains(name) {
+          self.diagnostics.push(
+            self
+              .diag(
+                E0208_INVALID_OPERATION,
+                format!("local `fn` cannot capture enclosing local variable `{name}`"),
+                span,
+              )
+              .with_hint(format!(
+                "Local `fn` items are permanently non-capturing. Pass `{name}` as an explicit parameter instead."
+              )),
+          );
+          TypedExpr {
+            kind: TypedExprKind::Error,
+            ty: Ty::Error,
+            span,
+          }
+        } else if self.lookup_local_fn(name).is_some() {
+          self.diagnostics.push(
+            self
+              .diag(
+                E0208_INVALID_OPERATION,
+                format!("local `fn` `{name}` cannot be used as a first-class value"),
+                span,
+              )
+              .with_hint(format!("Call `{name}(...)` directly instead of storing or returning it as a value.")),
+          );
+          TypedExpr {
+            kind: TypedExprKind::Error,
+            ty: Ty::Error,
             span,
           }
         } else if let Some(ref cur_mod) = self.current_checking_module
@@ -4787,6 +4964,14 @@ impl<'a> TypeChecker<'a> {
     }
 
     // 4. Generic user & stdlib function instantiation (`fn foo[T: Eq + Show](...)`, `PriorityQueue.new[T]()`)
+    if !fn_name.contains('.')
+      && let Some(local_fid) = self.lookup_local_fn(&fn_name)
+    {
+      self.ast_path.push(format!("call:{fn_name}"));
+      let res = self.check_single_fn_call(&fn_name, local_fid, type_args, args, span);
+      self.ast_path.pop();
+      return res;
+    }
     if let Some((type_part, func_part)) = fn_name.rsplit_once('.')
       && let Some((mod_path, gdecl)) = self
         .qualified_generic_type_fns

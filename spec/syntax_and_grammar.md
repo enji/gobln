@@ -250,9 +250,10 @@ type_arg        = type_expr | int_lit ;       (* includes constant length N in A
 
 (* Blocks and statements *)
 block_expr      = '{' { stmt } [ expr ] '}' ;
-stmt            = let_stmt | guard_stmt | expr ';' ;
+stmt            = let_stmt | guard_stmt | local_fn_stmt | expr ';' ;
 let_stmt        = 'let' pattern [ ':' type_expr ] '=' expr ';' ;
 guard_stmt      = 'guard' expr ';' ;
+local_fn_stmt   = fn_decl ;                     (* non-capturing, no `pub`, no generic params yet; no `;` required *)
 
 (* Expressions *)
 expr            = range_expr ;

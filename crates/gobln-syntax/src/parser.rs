@@ -1715,6 +1715,36 @@ impl<'a> Parser<'a> {
           }
           self.eat(&TokenKind::Semi);
         }
+        TokenKind::Fn => {
+          let f = self.parse_fn_decl(None, false)?;
+          stmts.push(Stmt::Fn(f));
+        }
+        TokenKind::Pub => {
+          let pspan = self.current().span;
+          if self.peek_kind(1) == &TokenKind::Fn {
+            self.advance();
+            let diag = self
+              .error(
+                E0109_FORBIDDEN_CONSTRUCT,
+                "`pub` is not allowed on local `fn` declarations inside blocks",
+                pspan,
+              )
+              .with_hint("Remove `pub`; local `fn` items are always private to their declaring block.");
+            self.diagnostics.push(diag);
+            let f = self.parse_fn_decl(None, false)?;
+            stmts.push(Stmt::Fn(f));
+          } else {
+            let diag = self
+              .error(
+                E0109_FORBIDDEN_CONSTRUCT,
+                "`pub` is not allowed inside functions or blocks",
+                pspan,
+              )
+              .with_hint("Remove `pub`.");
+            self.diagnostics.push(diag);
+            self.advance();
+          }
+        }
         TokenKind::Let => {
           let let_start = self.advance().span;
           let pattern = self.parse_pattern()?;
