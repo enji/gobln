@@ -536,12 +536,12 @@ mod tests {
         let pushed = push_one(empty, 99);
         let v_inferred = vec.new();
         let v_inferred2 = vec.push(v_inferred, 7);
-        let d_inferred = Deque.new();
-        let d_inferred2 = Deque.push_back(d_inferred, 5u64);
+        let d_inferred = deque.new();
+        let d_inferred2 = deque.push_back(d_inferred, 5u64);
 
-        // 4. Explicit type args on `vec.new[T]()`, `Deque.new[T]()`, `map.new[K, V]()`, `id[T](x)`
+        // 4. Explicit type args on `vec.new[T]()`, `deque.new[T]()`, `map.new[K, V]()`, `id[T](x)`
         let v_exp = vec.new[i64]();
-        let d_exp = Deque.new[u64]();
+        let d_exp = deque.new[u64]();
         let m_exp = map.new[String, i64]();
         let x = id[i64](last);
 
@@ -567,7 +567,7 @@ mod tests {
     // Type argument arity mismatches must fail with E0206_ARITY_MISMATCH.
     let arity_bad = [
       "fn f() { let _ = vec.new[i64, i32](); }",
-      "use std.collections.deque.Deque; fn f() { let _ = Deque.new[i64, i32](); }",
+      "use std.collections.deque.Deque; fn f() { let _ = deque.new[i64, i32](); }",
       "fn f() { let _ = map.new[i64](); }",
       "fn id[T](x: T) -> T { x } fn f() -> i64 { id[i64, i32](1) }",
       "fn plain(x: i64) -> i64 { x } fn f() -> i64 { plain[i64](1) }",

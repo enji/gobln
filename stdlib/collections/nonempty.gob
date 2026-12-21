@@ -1,10 +1,56 @@
 //! Non-empty vector (`NonEmpty[T]`) guaranteeing at least one element.
 //!
-//! Import with `use std.collections.nonempty.NonEmpty;`. All receiver operations
-//! also work via Controlled First-Argument ADL.
+//! Import with `use std.collections.nonempty.{self, NonEmpty};` or `use std.collections.nonempty.NonEmpty;`
+//! (type positions also accept `nonempty.NonEmpty[T]` once imported).
+//! Lengths and indices are `usize`. All receiver operations also work via Controlled First-Argument ADL.
 //!
 //! Intrinsic operations:
-//! - `NonEmpty.new[T](head, tail)` -> `NonEmpty[T]`
-//! - `NonEmpty.head(ne)` -> `T`
-//! - `NonEmpty.push(ne, val)` -> `NonEmpty[T]`
-//! - `NonEmpty.get(ne, idx)` -> `Option[T]`
+//! - `nonempty.new[T](head: T, tail: Vec[T]) -> NonEmpty[T]`
+//! - `nonempty.from_vec[T](xs: Vec[T]) -> Option[NonEmpty[T]]`
+//! - `nonempty.head[T](ne: NonEmpty[T]) -> T`
+//! - `nonempty.len[T](ne: NonEmpty[T]) -> usize` (or `len(ne)`)
+//! - `nonempty.push[T](ne: NonEmpty[T], val: T) -> NonEmpty[T]`
+//! - `nonempty.get[T](ne: NonEmpty[T], idx: usize) -> Option[T]` (returns `None` if out of bounds)
+
+/// Constructs a single-element `NonEmpty[T]` containing `val`.
+///
+/// # Examples
+/// ```gobln
+/// use std.collections.nonempty.{self, NonEmpty};
+/// let ne = nonempty.singleton(42);
+/// assert_eq(ne.head(), 42);
+/// assert_eq(ne.len(), 1);
+/// ```
+fn singleton[T](val: T) -> NonEmpty[T] {
+  let empty: Vec[T] = [];
+  nonempty.new(val, empty)
+}
+
+/// Returns the element at `idx`, or `default` if out of bounds.
+///
+/// # Examples
+/// ```gobln
+/// use std.collections.nonempty.{self, NonEmpty};
+/// let ne = nonempty.new(10, [20]);
+/// assert_eq(ne.get_or(1, -1), 20);
+/// assert_eq(ne.get_or(5, -1), -1);
+/// ```
+fn get_or[T](ne: NonEmpty[T], idx: usize, default: T) -> T {
+  match ne.get(idx) {
+    Some(v) -> v,
+    None -> default,
+  }
+}
+
+/// Returns the last element of `ne`.
+///
+/// # Examples
+/// ```gobln
+/// use std.collections.nonempty.{self, NonEmpty};
+/// assert_eq(nonempty.singleton(7).last(), 7);
+/// assert_eq(nonempty.new(1, [2, 3]).last(), 3);
+/// ```
+fn last[T](ne: NonEmpty[T]) -> T {
+  let n = ne.len();
+  ne.get(n - 1).get_or(ne.head())
+}

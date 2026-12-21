@@ -351,7 +351,7 @@ fn run_demo() -> i64 with(KvStore, Failed[Error]) {
     let src = r#"
       fn demo(arr: Array[i64, 3]) -> i64 {
         let _v = vec.new[i64]();
-        let _d = Deque.new[u64]();
+        let _d = deque.new[u64]();
         let _m = map.new[String, Vec[i64]]();
         let _x = id[i64](arr[0] + arr[1]);
         arr[2]

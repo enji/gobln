@@ -241,12 +241,12 @@ fn transient_work() -> i64 {
   };
   let st0: Set[i64] = set.new();
   let st = st0.(set.insert)(1).(set.insert)(2);
-  let sm0: SortedMap[i64, i64] = SortedMap.new();
-  let sm = sm0.(SortedMap.insert)(3, 30).(SortedMap.insert)(1, 10);
-  let dq0: Deque[i64] = Deque.new();
-  let dq = dq0.(Deque.push_back)(5).(Deque.push_front)(2);
-  let hp0: Heap[i64] = Heap.new();
-  let hp = hp0.(Heap.push)(9).(Heap.push)(4);
+  let sm0: SortedMap[i64, i64] = sorted_map.new();
+  let sm = sm0.(sorted_map.insert)(3, 30).(sorted_map.insert)(1, 10);
+  let dq0: Deque[i64] = deque.new();
+  let dq = dq0.(deque.push_back)(5).(deque.push_front)(2);
+  let hp0: Heap[i64] = heap.new();
+  let hp = hp0.(heap.push)(9).(heap.push)(4);
   let gr = grid.new(2, 2, 1).(grid.set)(1, 1, 8);
   let bs = BitSet.new(16usize).(BitSet.set)(3usize).(BitSet.set)(7usize);
 

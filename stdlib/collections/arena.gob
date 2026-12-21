@@ -1,10 +1,28 @@
-//! Deterministic generational arena (`Arena[T]`) and typed handle (`Id[T]`).
+//! Deterministic append-only generational arena (`Arena[T]`) and typed handle (`Id[T]`).
 //!
-//! Import with `use std.collections.arena.{Arena, Id};`. All receiver operations
-//! also work via Controlled First-Argument ADL.
+//! Import with `use std.collections.arena.{self, Arena, Id};` or `use std.collections.arena.{Arena, Id};`
+//! (type positions also accept `arena.Arena[T]` and `arena.Id[T]` once imported).
+//! Lengths are `usize`. All receiver operations also work via Controlled First-Argument ADL.
+//! Because `Arena[T]` is append-only (no `remove`), `arena.get` returns `T` directly rather than `Option[T]`.
+//! (`contains` and `get_or` are omitted because handles remain valid and `get` is infallible for live handles.)
 //!
 //! Intrinsic operations:
-//! - `Arena.new[T]()` -> `Arena[T]`
-//! - `Arena.alloc(a, val)` -> `(Arena[T], Id[T])`
-//! - `Arena.get(a, id)` -> `Option[T]`
-//! - `Arena.set(a, id, val)` -> `Arena[T]`
+//! - `arena.new[T]() -> Arena[T]`
+//! - `arena.len[T](a: Arena[T]) -> usize` (or `len(a)`)
+//! - `arena.alloc[T](a: Arena[T], val: T) -> (Arena[T], Id[T])`
+//! - `arena.get[T](a: Arena[T], id: Id[T]) -> T`
+//! - `arena.set[T](a: Arena[T], id: Id[T], val: T) -> Arena[T]`
+
+/// Returns `true` if `a` contains no allocated slots.
+///
+/// # Examples
+/// ```gobln
+/// use std.collections.arena.{self, Arena, Id};
+/// let a0: Arena[i64] = arena.new();
+/// assert(a0.is_empty());
+/// let (a1, _) = a0.alloc(10);
+/// assert(!a1.is_empty());
+/// ```
+fn is_empty[T](a: Arena[T]) -> bool {
+  a.len() == 0
+}

@@ -611,8 +611,8 @@ impl<'a> TypeChecker<'a> {
       });
     }
 
-    // 1b. `Error.new(kind: ErrorKind, message: String) -> Error` and `Error.other(message: String) -> Error`
-    if fn_name == "Error.new" || fn_name == "Error.other" {
+    // 1b. `error.new(kind: ErrorKind, message: String) -> Error` and `error.other(message: String) -> Error`
+    if fn_name == "error.new" || fn_name == "error.other" {
       let Some(&TypeSymbol::Struct(err_sid)) = self.type_names.get("Error") else {
         return None;
       };
@@ -621,13 +621,13 @@ impl<'a> TypeChecker<'a> {
       };
       let kind_ty = Ty::Enum(kind_eid);
       let err_ty = Ty::Struct(err_sid);
-      let (kind_expr, msg_expr) = if fn_name == "Error.new" {
+      let (kind_expr, msg_expr) = if fn_name == "error.new" {
         if args.len() != 2 {
           self.diagnostics.push(
             self
               .diag(
                 E0206_ARITY_MISMATCH,
-                format!("`Error.new` expects 2 arguments `(kind, message)`, found {}", args.len()),
+                format!("`error.new` expects 2 arguments `(kind, message)`, found {}", args.len()),
                 span,
               )
               .with_expected("2")
@@ -640,9 +640,9 @@ impl<'a> TypeChecker<'a> {
           });
         }
         let k = self.check_expr(&args[0], Some(&kind_ty));
-        self.expect_ty_match(&kind_ty, &k.ty, k.span, "first argument to `Error.new`");
+        self.expect_ty_match(&kind_ty, &k.ty, k.span, "first argument to `error.new`");
         let m = self.check_expr(&args[1], Some(&Ty::String));
-        self.expect_ty_match(&Ty::String, &m.ty, m.span, "second argument to `Error.new`");
+        self.expect_ty_match(&Ty::String, &m.ty, m.span, "second argument to `error.new`");
         (k, m)
       } else {
         if args.len() != 1 {
@@ -650,7 +650,7 @@ impl<'a> TypeChecker<'a> {
             self
               .diag(
                 E0206_ARITY_MISMATCH,
-                format!("`Error.other` expects 1 argument `(message)`, found {}", args.len()),
+                format!("`error.other` expects 1 argument `(message)`, found {}", args.len()),
                 span,
               )
               .with_expected("1")
@@ -678,7 +678,7 @@ impl<'a> TypeChecker<'a> {
           span,
         };
         let m = self.check_expr(&args[0], Some(&Ty::String));
-        self.expect_ty_match(&Ty::String, &m.ty, m.span, "argument to `Error.other`");
+        self.expect_ty_match(&Ty::String, &m.ty, m.span, "argument to `error.other`");
         (k, m)
       };
       let none_cause = TypedExpr {

@@ -250,9 +250,9 @@ fn main() with(Console) {
   // to_f64 exact & overflow to +/-Inf
   assert_eq(bigint.from_i64(-1024).to_f64(), -1024.0);
   let huge = bigint.from_i64(2).pow(2048u32);
-  assert(!Float.is_finite(huge.to_f64()) && !Float.is_nan(huge.to_f64()));
+  assert(!float.is_finite(huge.to_f64()) && !float.is_nan(huge.to_f64()));
   assert((huge.to_f64()) > 0.0);
-  assert(!Float.is_finite((-huge).to_f64()) && !Float.is_nan((-huge).to_f64()));
+  assert(!float.is_finite((-huge).to_f64()) && !float.is_nan((-huge).to_f64()));
   assert(((-huge).to_f64()) < 0.0);
 
   // Arbitrary-precision pow, add, sub, mul, div, rem, neg, abs

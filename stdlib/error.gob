@@ -4,9 +4,12 @@
 //! - Pure parsers and domain validators return `Result[T, ParseError]` (promotable via `Result.map_err` + `Result.or_fail` / `?`).
 //! - OS/I/O operations raise `with(Failed[Error])` directly via `Failed.fail(err)` / `Failed.raise(err)` and are caught via `Failed.catch(|| ...)` / `catch(|| ...)`.
 //!
-//! Built-ins provided by the compiler:
-//! - `Error.new(kind: ErrorKind, message: String) -> Error`
-//! - `Error.other(message: String) -> Error`
+//! Module constructors (`std.error`, lowercase `error.*` — import `use std.error;` or `use std.error.with_cause;`):
+//! - `error.new(kind: ErrorKind, message: String) -> Error`
+//! - `error.other(message: String) -> Error`
+//! - `error.with_cause(message: String, cause: String) -> Error`
+//!
+//! Built-in type/effect namespaces (PascalCase):
 //! - `Failed.fail(err: E) -> ! with(Failed[E])` / `Failed.raise(err: E) -> ! with(Failed[E])`
 //! - `Failed.catch(|| { ... }) -> Result[T, E]` / `catch(|| { ... }) -> Result[T, E]`
 //! - `Result.Ok(v: T) / Result.Err(e: E)`
@@ -90,12 +93,15 @@ builtin fn get_or_else[C, F, T](x: C, fallback: F) -> T;
 /// ```
 builtin fn and_then[C, F, R](x: C, f: F) -> R;
 
-/// Constructs a plain `Error` with `ErrorKind.Other` and no underlying cause.
-fn error_new(message: String) -> Error {
-  Error(kind: ErrorKind.Other, message: message)
-}
-
 /// Constructs an `Error` with `ErrorKind.Other` and an underlying cause.
-fn error_with_cause(message: String, cause: String) -> Error {
+///
+/// # Examples
+/// ```gobln
+/// use std.error.with_cause;
+/// let err = with_cause("load failed", "missing file");
+/// assert_eq(err.kind, ErrorKind.Other);
+/// assert_eq(err.cause, Some("missing file"));
+/// ```
+fn with_cause(message: String, cause: String) -> Error {
   Error(kind: ErrorKind.Other, message: message, cause: Option.Some(cause))
 }

@@ -159,18 +159,18 @@ fn main() with(Console) {
   assert(st.contains(8));
   assert_eq(st.to_vec(), [8]);
 
-  let sm: SortedMap[i64, String] = SortedMap.new().insert(2, "b").insert(1, "a");
+  let sm: SortedMap[i64, String] = sorted_map.new().insert(2, "b").insert(1, "a");
   assert_eq(sm.get(1), Some("a"));
   assert_eq(sm.min_key(), Some(1));
   assert_eq(sm.keys(), [1, 2]);
 
   // 4. Deque, Heap, BitSet, Grid, NonEmpty ADL
-  let dq: Deque[i64] = Deque.new().push_back(2).push_front(1);
+  let dq: Deque[i64] = deque.new().push_back(2).push_front(1);
   assert_eq(dq.get(0usize), Some(1));
   let (_, front_val) = dq.pop_front();
   assert_eq(front_val, Some(1));
 
-  let hp: Heap[i64] = Heap.new().push(5).push(2).push(8);
+  let hp: Heap[i64] = heap.new().push(5).push(2).push(8);
   assert_eq(hp.peek(), Some(2));
 
   let bs = BitSet.new(16usize).set(3usize).set(9usize).clear(3usize);
@@ -183,7 +183,7 @@ fn main() with(Console) {
   assert_eq(g.cols(), 3usize);
   assert_eq(g.get(1, 2), Some(42));
 
-  let ne = NonEmpty.new(11, [22]).push(33);
+  let ne = nonempty.new(11, [22]).push(33);
   assert_eq(ne.head(), 11);
   assert_eq(ne.get(1usize), Some(22));
 

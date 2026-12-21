@@ -18,7 +18,7 @@
 //! - `vec.binary_search[T: Ord](xs, target: T)` -> `Result[usize, usize]`
 //! - `vec.permutations[T](xs)` / `vec.combinations[T](xs, k: usize)` -> `Vec[Vec[T]]`
 //! - `vec.next_permutation[T: Ord](xs)` -> `Option[Vec[T]]` (FBIP in-place when `rc == 1`)
-//! - `vec.slice(v, start: usize, end: usize)` -> `Slice[T]` (see `std.slice`)
+//! - `vec.slice(v, start: usize, end: usize)` -> `Slice[T]` (see `std.collections.slice`)
 
 /// Returns the sum of all `i64` elements in `xs`.
 ///

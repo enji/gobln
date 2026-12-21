@@ -173,10 +173,12 @@ fn main() with(Console) {
 - `fn unwrap_or_exit[T](cmd: Command, res: Result[T, CliError]) -> T with(Sys, Io)`
 
 ### `std.collections.arena`
-- `Arena.new[T]()`
-- `Arena.alloc(a, val)`
-- `Arena.get(a, id)`
-- `Arena.set(a, id, val)`
+- `arena.new[T]() -> Arena[T]`
+- `arena.len[T](a: Arena[T]) -> usize`
+- `arena.alloc[T](a: Arena[T], val: T) -> (Arena[T], Id[T])`
+- `arena.get[T](a: Arena[T], id: Id[T]) -> T`
+- `arena.set[T](a: Arena[T], id: Id[T], val: T) -> Arena[T]`
+- `fn is_empty[T](a: Arena[T]) -> bool`
 
 ### `std.collections.array`
 - `fn array_is_empty_len(n: usize) -> bool`
@@ -199,13 +201,17 @@ fn main() with(Console) {
 - `fn xor(a: BitSet, b: BitSet) -> BitSet`
 
 ### `std.collections.deque`
-- `Deque.new[T]()`
-- `Deque.len(dq)`
-- `Deque.push_back(dq, val)`
-- `Deque.push_front(dq, val)`
-- `Deque.pop_front(dq)`
-- `Deque.pop_back(dq)`
-- `Deque.get(dq, idx)`
+- `deque.new[T]() -> Deque[T]`
+- `deque.len[T](dq: Deque[T]) -> usize`
+- `deque.push_back[T](dq: Deque[T], val: T) -> Deque[T]`
+- `deque.push_front[T](dq: Deque[T], val: T) -> Deque[T]`
+- `deque.pop_front[T](dq: Deque[T]) -> (Deque[T], Option[T])`
+- `deque.pop_back[T](dq: Deque[T]) -> (Deque[T], Option[T])`
+- `deque.get[T](dq: Deque[T], idx: usize) -> Option[T]`
+- `fn is_empty[T](dq: Deque[T]) -> bool`
+- `fn front[T](dq: Deque[T]) -> Option[T]`
+- `fn back[T](dq: Deque[T]) -> Option[T]`
+- `fn get_or[T](dq: Deque[T], idx: usize, default: T) -> T`
 
 ### `std.collections.grid`
 - `grid.new[T](rows: usize, cols: usize, fill: T) -> Grid[T]`
@@ -223,11 +229,13 @@ fn main() with(Console) {
 - `fn fill[T](g: Grid[T], val: T) -> Grid[T]`
 
 ### `std.collections.heap`
-- `Heap.new[T]()`
-- `Heap.len(h)`
-- `Heap.push(h, val)`
-- `Heap.peek(h)`
-- `Heap.pop(h)`
+- `heap.new[T]() -> Heap[T]`
+- `heap.len[T](h: Heap[T]) -> usize`
+- `heap.push[T](h: Heap[T], val: T) -> Heap[T]`
+- `heap.peek[T](h: Heap[T]) -> Option[T]`
+- `heap.pop[T](h: Heap[T]) -> (Heap[T], Option[T])`
+- `fn is_empty[T](h: Heap[T]) -> bool`
+- `fn peek_or[T](h: Heap[T], default: T) -> T`
 
 ### `std.collections.map`
 - `map.new[K, V]()`
@@ -241,10 +249,15 @@ fn main() with(Console) {
 - `map.update(m, k, default, f: fn(V) -> V)`
 
 ### `std.collections.nonempty`
-- `NonEmpty.new[T](head, tail)`
-- `NonEmpty.head(ne)`
-- `NonEmpty.push(ne, val)`
-- `NonEmpty.get(ne, idx)`
+- `nonempty.new[T](head: T, tail: Vec[T]) -> NonEmpty[T]`
+- `nonempty.from_vec[T](xs: Vec[T]) -> Option[NonEmpty[T]]`
+- `nonempty.head[T](ne: NonEmpty[T]) -> T`
+- `nonempty.len[T](ne: NonEmpty[T]) -> usize`
+- `nonempty.push[T](ne: NonEmpty[T], val: T) -> NonEmpty[T]`
+- `nonempty.get[T](ne: NonEmpty[T], idx: usize) -> Option[T]`
+- `fn singleton[T](val: T) -> NonEmpty[T]`
+- `fn get_or[T](ne: NonEmpty[T], idx: usize, default: T) -> T`
+- `fn last[T](ne: NonEmpty[T]) -> T`
 
 ### `std.collections.priority_queue`
 - `type PriorityQueue[T] = (data: Vec[T])`
@@ -265,13 +278,26 @@ fn main() with(Console) {
 - `set.intersection(a, b)`
 - `set.difference(a, b)`
 
+### `std.collections.slice`
+- `len(s)`
+- `is_empty(s)`
+- `slice.get(s, idx: usize)`
+- `slice.slice(s, start: usize, end: usize)`
+- `slice.to_vec(s)`
+- `fn slice_sum_i64(s: Slice[i64]) -> i64`
+- `fn get_or[T](s: Slice[T], idx: usize, default: T) -> T`
+
 ### `std.collections.sorted_map`
-- `SortedMap.new[K, V]()`
-- `SortedMap.len(m)`
-- `SortedMap.insert(m, k, v)`
-- `SortedMap.get(m, k)`
-- `SortedMap.min_key(m)`
-- `SortedMap.keys(m)`
+- `sorted_map.new[K, V]() -> SortedMap[K, V]`
+- `sorted_map.len[K, V](m: SortedMap[K, V]) -> usize`
+- `sorted_map.insert[K, V](m: SortedMap[K, V], k: K, v: V) -> SortedMap[K, V]`
+- `sorted_map.get[K, V](m: SortedMap[K, V], k: K) -> Option[V]`
+- `sorted_map.min_key[K, V](m: SortedMap[K, V]) -> Option[K]`
+- `sorted_map.keys[K, V](m: SortedMap[K, V]) -> Vec[K]`
+- `fn is_empty[K, V](m: SortedMap[K, V]) -> bool`
+- `fn contains_key[K, V](m: SortedMap[K, V], k: K) -> bool`
+- `fn get_or[K, V](m: SortedMap[K, V], k: K, default: V) -> V`
+- `fn min_entry[K, V](m: SortedMap[K, V]) -> Option[(K, V)]`
 
 ### `std.collections.vec`
 - `vec.new[T]()`
@@ -295,8 +321,9 @@ fn main() with(Console) {
 - `fn unused_stdlib_helper(a: i64, b: i64) -> i64`
 
 ### `std.error`
-- `Error.new(kind: ErrorKind, message: String) -> Error`
-- `Error.other(message: String) -> Error`
+- `error.new(kind: ErrorKind, message: String) -> Error`
+- `error.other(message: String) -> Error`
+- `error.with_cause(message: String, cause: String) -> Error`
 - `Failed.fail(err: E) -> ! with(Failed[E])`
 - `Failed.catch(|| { ... }) -> Result[T, E]`
 - `Result.Ok(v: T) / Result.Err(e: E)`
@@ -316,12 +343,14 @@ fn main() with(Console) {
 - `fn get_or[C, T](x: C, default: T) -> T`
 - `fn get_or_else[C, F, T](x: C, fallback: F) -> T`
 - `fn and_then[C, F, R](x: C, f: F) -> R`
-- `fn error_new(message: String) -> Error`
-- `fn error_with_cause(message: String, cause: String) -> Error`
+- `fn with_cause(message: String, cause: String) -> Error`
 
 ### `std.ffi`
 
 ### `std.float`
+- `float.is_nan(x) -> bool`
+- `float.is_finite(x) -> bool`
+- `float.ieee_eq(a, b) -> bool`
 
 ### `std.hasher`
 - `fn new() -> Hasher`
@@ -487,14 +516,6 @@ fn main() with(Console) {
 - `type CmdOutput = (code: i32, stdout: String, stderr: String) derive(Eq, Show)`
 - `effect Shell`
   - `Shell.run(program: String, args: Vec[String]) -> CmdOutput`
-
-### `std.slice`
-- `len(s)`
-- `is_empty(s)`
-- `slice.get(s, idx: usize)`
-- `slice.slice(s, start: usize, end: usize)`
-- `slice.to_vec(s)`
-- `fn slice_sum_i64(s: Slice[i64]) -> i64`
 
 ### `std.string`
 - `enum ParseError derive(Eq, Show) { Empty, InvalidDigit, Overflow, InvalidRadix, InvalidUtf8 }`

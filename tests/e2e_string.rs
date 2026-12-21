@@ -148,15 +148,15 @@ fn main() with(Console) {
   assert_eq("1e309".parse[f64](), Err(ParseError.Overflow));
 
   match "inf".parse[f64]() {
-    Ok(v) -> assert(!Float.is_finite(v) && v > 0.0),
+    Ok(v) -> assert(!float.is_finite(v) && v > 0.0),
     Err(_) -> assert(false),
   };
   match "-Infinity".parse[f64]() {
-    Ok(v) -> assert(!Float.is_finite(v) && v < 0.0),
+    Ok(v) -> assert(!float.is_finite(v) && v < 0.0),
     Err(_) -> assert(false),
   };
   match "NaN".parse[f64]() {
-    Ok(v) -> assert(Float.is_nan(v)),
+    Ok(v) -> assert(float.is_nan(v)),
     Err(_) -> assert(false),
   };
 
@@ -164,7 +164,7 @@ fn main() with(Console) {
   assert_eq("-2.25".parse[f32](), Ok(-2.25f32));
   assert_eq("1e39".parse[f32](), Err(ParseError.Overflow));
   match "+inf".parse[f32]() {
-    Ok(v) -> assert(!Float.is_finite(v) && v > 0.0f32),
+    Ok(v) -> assert(!float.is_finite(v) && v > 0.0f32),
     Err(_) -> assert(false),
   };
 

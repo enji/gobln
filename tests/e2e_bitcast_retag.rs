@@ -229,8 +229,8 @@ fn main() with(Console) {
   assert(raw.0 == 3 && raw.1 == 4);
 
   // 2. Phantom-typed `Id[User]` -> `Id[Admin]` via pipeline
-  let arena: Arena[User] = Arena.new[User]();
-  let (_, user_id) = Arena.alloc(arena, ("alice",));
+  let a0: Arena[User] = arena.new[User]();
+  let (_, user_id) = arena.alloc(a0, ("alice",));
   let admin_id: Id[Admin] = accept_admin_id(user_id.retag[Id[Admin]]());
   let round_trip: Id[User] = retag[Id[User]](admin_id);
   assert(round_trip == user_id);

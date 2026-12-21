@@ -1377,7 +1377,7 @@ fn main() {
   );
 
   // 2. Full WASI + Native CLI test: prime finder (`foldb((2, []), ...)` with zero annotation on `[]`),
-  //    `fold`/`scan`/`scanb` with `[]`, `vec.new[T]()`, `Deque.new[T]()`, `Deque.new()`, and `func[T](args)`.
+  //    `fold`/`scan`/`scanb` with `[]`, `vec.new[T]()`, `deque.new[T]()`, `deque.new()`, and `func[T](args)`.
   let dir = fresh_temp_dir("bidir_empty_targs");
   let src = r#"
 use std.collections.deque.Deque;
@@ -1428,11 +1428,11 @@ fn main() with(Console) {
     if x == 2 { Stop(next) } else { Continue(next) }
   });
 
-  // Explicit type args `vec.new[T]()`, `Deque.new[T]()`, `id[T](x)` + inferred `Deque.new()`
+  // Explicit type args `vec.new[T]()`, `deque.new[T]()`, `id[T](x)` + inferred `deque.new()`
   let v_exp = vec.new[i64]().(vec.push)(1).(vec.push)(2).(vec.push)(3);
-  let d_exp = Deque.new[u64]().(Deque.push_back)(10u64).(Deque.push_front)(5u64);
-  let d_inf = Deque.new().(Deque.push_back)(42);
-  let (_, d_pop) = Deque.pop_front(d_inf);
+  let d_exp = deque.new[u64]().(deque.push_back)(10u64).(deque.push_front)(5u64);
+  let d_inf = deque.new().(deque.push_back)(42);
+  let (_, d_pop) = deque.pop_front(d_inf);
   let d_val = match d_pop {
     Some(x) -> x,
     None -> 0,
@@ -1621,7 +1621,7 @@ fn parse_even(n: i64) -> Result[i64, String] {
 fn main() with(Console) {
   let v: Vec[i64] = [10, 20, 30];
   let arr = [1, 2, 3, 4];
-  let dq = Deque.new[i64]().(Deque.push_back)(1).(Deque.push_front)(2);
+  let dq = deque.new[i64]().(deque.push_back)(1).(deque.push_front)(2);
   let m = map.new[String, i64]().(map.insert)("a", 1).(map.insert)("b", 2);
   let st = set.new[i64]().(set.insert)(9);
   let g = grid.new[i64](2, 3, 0);
@@ -1720,14 +1720,14 @@ fn bfs_distances(adj: Vec[Vec[usize]], start: usize) -> Vec[Option[usize]] {
   let init_dist: Vec[Option[usize]] = (0..n)
     .map(|i| if i == start { Some(0) } else { None })
     .collect();
-  let init_q = Deque.new[usize]().(Deque.push_back)(start);
+  let init_q = deque.new[usize]().(deque.push_back)(start);
 
   let (final_dist, _) = (0usize..)
     .foldb((init_dist, init_q), |(dist, q), _| {
       if is_empty(q) {
         Stop((dist, q))
       } else {
-        let (q1, popped) = Deque.pop_front(q);
+        let (q1, popped) = deque.pop_front(q);
         match popped {
           None -> Stop((dist, q1)),
           Some(u) -> {
@@ -1741,7 +1741,7 @@ fn bfs_distances(adj: Vec[Vec[usize]], start: usize) -> Vec[Option[usize]] {
                 let v = neighbors[idx];
                 match d_acc[v] {
                   Some(_) -> (d_acc, q_acc),
-                  None -> (vec.set(d_acc, v, Some(du + 1)), Deque.push_back(q_acc, v)),
+                  None -> (vec.set(d_acc, v, Some(du + 1)), deque.push_back(q_acc, v)),
                 }
               });
             Continue((dist2, q2))

@@ -136,15 +136,15 @@ fn main() {
   };
 
   // Derived Ord used as `SortedMap[Point, i64]` key
-  let sm: SortedMap[Point, i64] = SortedMap.new()
-    .(SortedMap.insert)((3, 0), 30)
-    .(SortedMap.insert)((1, 5), 15)
-    .(SortedMap.insert)((1, 2), 12);
-  let sm_min = match SortedMap.min_key(sm) {
+  let sm: SortedMap[Point, i64] = sorted_map.new()
+    .(sorted_map.insert)((3, 0), 30)
+    .(sorted_map.insert)((1, 5), 15)
+    .(sorted_map.insert)((1, 2), 12);
+  let sm_min = match sorted_map.min_key(sm) {
     Option.Some(min_p) -> min_p.x + min_p.y, // 1 + 2 = 3
     Option.None -> 0,
   };
-  let sm_15 = match SortedMap.get(sm, (1, 5)) {
+  let sm_15 = match sorted_map.get(sm, (1, 5)) {
     Option.Some(v) -> v, // 15
     Option.None -> 0,
   };

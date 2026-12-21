@@ -6,7 +6,7 @@
 //!    functions (`use math.vec3.{Vec3, scale, add}; use math.vec2.{Vec2, scale, add};`).
 //! 3. HTML DSL with `std.html` `enum Attr` and zero-heap stack-allocated `Array[Attr, N]` literals.
 //! 4. Closed `Numeric` (`%` on ints & floats) and unified `f32`/`f64` total order (`Eq`/`Ord`/`Hash`,
-//!    `Ordering`, `Map[f64, String]`/`Set[f64]`/`SortedMap[f64, String]`, `Float.is_nan`/`is_finite`/`ieee_eq`).
+//!    `Ordering`, `Map[f64, String]`/`Set[f64]`/`SortedMap[f64, String]`, `float.is_nan`/`is_finite`/`ieee_eq`).
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -413,10 +413,10 @@ fn main() with(Console) {
   assert(f32_inf < f32_nan1);
 
   // 3. Explicit IEEE 754 helpers in `std.float`
-  assert(Float.is_nan(nan1) && !Float.is_nan(pos_inf) && !Float.is_nan(0.0));
-  assert(Float.is_finite(1.5) && Float.is_finite(neg_zero) && !Float.is_finite(pos_inf) && !Float.is_finite(nan1));
-  assert(Float.ieee_eq(neg_zero, pos_zero));
-  assert(!Float.ieee_eq(nan1, nan2));
+  assert(float.is_nan(nan1) && !float.is_nan(pos_inf) && !float.is_nan(0.0));
+  assert(float.is_finite(1.5) && float.is_finite(neg_zero) && !float.is_finite(pos_inf) && !float.is_finite(nan1));
+  assert(float.ieee_eq(neg_zero, pos_zero));
+  assert(!float.ieee_eq(nan1, nan2));
 
   // 4. Map[f64, String], Set[f64], and SortedMap[f64, String] consistency
   let m: Map[f64, String] = map.new()
@@ -434,15 +434,15 @@ fn main() with(Console) {
   assert(len(s) == 2);
   assert(set.contains(s, pos_zero) && set.contains(s, nan2));
 
-  let sm: SortedMap[f64, String] = SortedMap.new()
-    .(SortedMap.insert)(nan1, "nan")
-    .(SortedMap.insert)(pos_inf, "inf")
-    .(SortedMap.insert)(neg_inf, "ninf")
-    .(SortedMap.insert)(pos_zero, "zero");
-  let min_k = SortedMap.min_key(sm).get_or(0.0);
+  let sm: SortedMap[f64, String] = sorted_map.new()
+    .(sorted_map.insert)(nan1, "nan")
+    .(sorted_map.insert)(pos_inf, "inf")
+    .(sorted_map.insert)(neg_inf, "ninf")
+    .(sorted_map.insert)(pos_zero, "zero");
+  let min_k = sorted_map.min_key(sm).get_or(0.0);
   assert(min_k == neg_inf);
-  assert(SortedMap.get(sm, neg_zero).get_or("") == "zero");
-  assert(SortedMap.get(sm, nan2).get_or("") == "nan");
+  assert(sorted_map.get(sm, neg_zero).get_or("") == "zero");
+  assert(sorted_map.get(sm, nan2).get_or("") == "nan");
 
   Console.println("float_total_order_ok");
 }

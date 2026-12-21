@@ -1,10 +1,13 @@
-//! Explicit IEEE 754 floating-point helpers (`Float.is_nan`, `Float.is_finite`, `Float.ieee_eq`).
-
-// Intrinsic operations (available for both `f32` and `f64`):
-//   Float.is_nan(x)     -> bool  (true iff x is NaN)
-//   Float.is_finite(x)  -> bool  (true iff x is neither NaN nor +/-Inf)
-//   Float.ieee_eq(a, b) -> bool  (raw IEEE 754 equality where NaN != NaN and -0.0 == +0.0)
-//
-// Note: Standard `==`, `!=`, `<`, `<=`, `>`, `>=`, `Ord.cmp`, and `Hash` on `f32`/`f64`
-// use Gobln's unified total order (-Inf < finite < +Inf < NaN, with -0.0 == +0.0 and
-// all NaN payloads normalized into a single equivalence class).
+//! Explicit IEEE 754 floating-point helpers (`float.is_nan`, `float.is_finite`, `float.ieee_eq`).
+//!
+//! Import with `use std.float;`. All operations also work via Controlled First-Argument ADL
+//! (e.g., `x.is_nan()`, `x.is_finite()`, `a.ieee_eq(b)`).
+//!
+//! Intrinsic operations (available for both `f32` and `f64`):
+//! - `float.is_nan(x) -> bool` (true iff `x` is NaN)
+//! - `float.is_finite(x) -> bool` (true iff `x` is neither NaN nor +/-Inf)
+//! - `float.ieee_eq(a, b) -> bool` (raw IEEE 754 equality where `NaN != NaN` and `-0.0 == +0.0`)
+//!
+//! Note: Standard `==`, `!=`, `<`, `<=`, `>`, `>=`, `Ord.cmp`, and `Hash` on `f32`/`f64`
+//! use Gobln's unified total order (`-Inf < finite < +Inf < NaN`, with `-0.0 == +0.0` and
+//! all NaN payloads normalized into a single equivalence class).

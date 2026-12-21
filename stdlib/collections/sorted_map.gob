@@ -1,12 +1,77 @@
 //! Deterministic, GC-free FBIP ordered map (`SortedMap[K, V]`).
 //!
-//! Import with `use std.collections.sorted_map.SortedMap;`. All receiver
-//! operations also work via Controlled First-Argument ADL.
+//! Import with `use std.collections.sorted_map.{self, SortedMap};` or `use std.collections.sorted_map.SortedMap;`
+//! (type positions also accept `sorted_map.SortedMap[K, V]` once imported).
+//! Lengths are `usize`. All receiver operations also work via Controlled First-Argument ADL.
+//! Keys are ordered by Gobln's built-in total order (including canonical float ordering).
 //!
 //! Intrinsic operations:
-//! - `SortedMap.new[K, V]()` -> `SortedMap[K, V]`
-//! - `SortedMap.len(m)` / `len(m)` -> `usize`
-//! - `SortedMap.insert(m, k, v)` -> `SortedMap[K, V]`
-//! - `SortedMap.get(m, k)` -> `Option[V]`
-//! - `SortedMap.min_key(m)` -> `Option[K]`
-//! - `SortedMap.keys(m)` -> `Vec[K]`
+//! - `sorted_map.new[K, V]() -> SortedMap[K, V]`
+//! - `sorted_map.len[K, V](m: SortedMap[K, V]) -> usize` (or `len(m)`)
+//! - `sorted_map.insert[K, V](m: SortedMap[K, V], k: K, v: V) -> SortedMap[K, V]`
+//! - `sorted_map.get[K, V](m: SortedMap[K, V], k: K) -> Option[V]`
+//! - `sorted_map.min_key[K, V](m: SortedMap[K, V]) -> Option[K]`
+//! - `sorted_map.keys[K, V](m: SortedMap[K, V]) -> Vec[K]`
+
+/// Returns `true` if `m` contains no entries.
+///
+/// # Examples
+/// ```gobln
+/// use std.collections.sorted_map.{self, SortedMap};
+/// assert(sorted_map.new[i64, String]().is_empty());
+/// assert(!sorted_map.new[i64, String]().insert(1, "a").is_empty());
+/// ```
+fn is_empty[K, V](m: SortedMap[K, V]) -> bool {
+  m.len() == 0
+}
+
+/// Returns `true` if `m` contains an entry for `k`.
+///
+/// # Examples
+/// ```gobln
+/// use std.collections.sorted_map.{self, SortedMap};
+/// let m = sorted_map.new[i64, String]().insert(2, "two");
+/// assert(m.contains_key(2));
+/// assert(!m.contains_key(3));
+/// ```
+fn contains_key[K, V](m: SortedMap[K, V], k: K) -> bool {
+  match m.get(k) {
+    Some(_) -> true,
+    None -> false,
+  }
+}
+
+/// Returns the value associated with `k`, or `default` if absent.
+///
+/// # Examples
+/// ```gobln
+/// use std.collections.sorted_map.{self, SortedMap};
+/// let m = sorted_map.new[i64, String]().insert(1, "one");
+/// assert_eq(m.get_or(1, "missing"), "one");
+/// assert_eq(m.get_or(2, "missing"), "missing");
+/// ```
+fn get_or[K, V](m: SortedMap[K, V], k: K, default: V) -> V {
+  match m.get(k) {
+    Some(v) -> v,
+    None -> default,
+  }
+}
+
+/// Returns the entry `(k, v)` with the smallest key, or `None` if `m` is empty.
+///
+/// # Examples
+/// ```gobln
+/// use std.collections.sorted_map.{self, SortedMap};
+/// let m = sorted_map.new[i64, String]().insert(5, "five").insert(2, "two");
+/// assert_eq(m.min_entry(), Some((2, "two")));
+/// assert_eq(sorted_map.new[i64, String]().min_entry(), None);
+/// ```
+fn min_entry[K, V](m: SortedMap[K, V]) -> Option[(K, V)] {
+  match m.min_key() {
+    Some(k) -> match m.get(k) {
+      Some(v) -> Some((k, v)),
+      None -> None,
+    },
+    None -> None,
+  }
+}

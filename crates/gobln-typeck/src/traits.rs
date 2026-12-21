@@ -4177,8 +4177,8 @@ impl<'a> TypeChecker<'a> {
       _ => {}
     }
 
-    // 1b. Explicit IEEE 754 float helpers (`Float.is_nan`, `Float.is_finite`, `Float.ieee_eq`).
-    if let Some(("Float", method)) = name.split_once('.') {
+    // 1b. Explicit IEEE 754 float helpers (`float.is_nan`, `float.is_finite`, `float.ieee_eq`).
+    if let Some(("float", method)) = name.split_once('.') {
       match method {
         "is_nan" => {
           if !self.check_arity(name, args, 1, span) {
@@ -4191,7 +4191,7 @@ impl<'a> TypeChecker<'a> {
               self
                 .diag(
                   E0208_INVALID_OPERATION,
-                  format!("`Float.is_nan` requires `f32` or `f64`, found `{}`", self.ty_str(&ty)),
+                  format!("`float.is_nan` requires `f32` or `f64`, found `{}`", self.ty_str(&ty)),
                   x.span,
                 )
                 .with_expected("`f32` or `f64`")
@@ -4249,7 +4249,7 @@ impl<'a> TypeChecker<'a> {
               self
                 .diag(
                   E0208_INVALID_OPERATION,
-                  format!("`Float.is_finite` requires `f32` or `f64`, found `{}`", self.ty_str(&ty)),
+                  format!("`float.is_finite` requires `f32` or `f64`, found `{}`", self.ty_str(&ty)),
                   x.span,
                 )
                 .with_expected("`f32` or `f64`")
@@ -4316,14 +4316,14 @@ impl<'a> TypeChecker<'a> {
           let a = self.check_expr(&args[0], None);
           let b_exp = if a.ty != Ty::Error { Some(&a.ty) } else { None };
           let b = self.check_expr(&args[1], b_exp);
-          self.expect_ty_match(&a.ty, &b.ty, b.span, "`Float.ieee_eq` second argument");
+          self.expect_ty_match(&a.ty, &b.ty, b.span, "`float.ieee_eq` second argument");
           let ty = self.resolve_ty(&a.ty);
           if !matches!(ty, Ty::F32 | Ty::F64 | Ty::Error) {
             self.diagnostics.push(
               self
                 .diag(
                   E0208_INVALID_OPERATION,
-                  format!("`Float.ieee_eq` requires `f32` or `f64`, found `{}`", self.ty_str(&ty)),
+                  format!("`float.ieee_eq` requires `f32` or `f64`, found `{}`", self.ty_str(&ty)),
                   a.span,
                 )
                 .with_expected("`f32` or `f64`")

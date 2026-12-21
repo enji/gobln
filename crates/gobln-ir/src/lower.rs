@@ -5297,21 +5297,21 @@ impl<'m> FnBuilder<'m> {
         Some(dst)
       }
       IntrinsicOp::SliceFromSlice => {
-        let slice = self.lower_expr(&args[0]).expect("Slice.slice slice");
-        let start = self.lower_expr(&args[1]).expect("Slice.slice start");
-        let end = self.lower_expr(&args[2]).expect("Slice.slice end");
+        let slice = self.lower_expr(&args[0]).expect("slice.slice slice");
+        let start = self.lower_expr(&args[1]).expect("slice.slice start");
+        let end = self.lower_expr(&args[2]).expect("slice.slice end");
         let dst = self.new_local(IrType::SlicePtr);
         self.emit(IrInst::SliceFromSlice { dst, slice, start, end });
         Some(dst)
       }
       IntrinsicOp::SliceLen => {
-        let slice = self.lower_expr(&args[0]).expect("Slice.len slice");
+        let slice = self.lower_expr(&args[0]).expect("slice.len slice");
         let dst = self.new_local(IrType::Usize);
         self.emit(IrInst::SliceLen { dst, slice });
         Some(dst)
       }
       IntrinsicOp::SliceIsEmpty => {
-        let slice = self.lower_expr(&args[0]).expect("Slice.is_empty slice");
+        let slice = self.lower_expr(&args[0]).expect("slice.is_empty slice");
         let slen = self.new_local(IrType::Usize);
         self.emit(IrInst::SliceLen { dst: slen, slice });
         let zero = self.new_local(IrType::Usize);
@@ -5327,8 +5327,8 @@ impl<'m> FnBuilder<'m> {
         Some(dst)
       }
       IntrinsicOp::SliceGet => {
-        let slice = self.lower_expr(&args[0]).expect("Slice.get slice");
-        let index = self.lower_expr(&args[1]).expect("Slice.get index");
+        let slice = self.lower_expr(&args[0]).expect("slice.get slice");
+        let index = self.lower_expr(&args[1]).expect("slice.get index");
         let index_ty = self.module.lower_ty(&args[1].ty);
         let elem_ty = match &args[0].ty {
           Ty::Slice(e) => self.module.lower_ty(e),
@@ -5347,7 +5347,7 @@ impl<'m> FnBuilder<'m> {
         Some(dst)
       }
       IntrinsicOp::SliceToVec => {
-        let slice = self.lower_expr(&args[0]).expect("Slice.to_vec slice");
+        let slice = self.lower_expr(&args[0]).expect("slice.to_vec slice");
         let elem_ty = match &args[0].ty {
           Ty::Slice(e) => self.module.lower_ty(e),
           _ => IrType::I64,

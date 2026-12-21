@@ -68,11 +68,11 @@ fn collect_even_squares(limit: i64) -> Vec[i64] {
 }
 
 fn queue_round_trip() -> i64 {
-  let dq = Deque.new[i64]()
-    .(Deque.push_back)(10)
-    .(Deque.push_back)(20);
+  let dq = deque.new[i64]()
+    .(deque.push_back)(10)
+    .(deque.push_back)(20);
 
-  let (_, first) = Deque.pop_front(dq);
+  let (_, first) = deque.pop_front(dq);
   match first {
     Some(v) -> v,
     None -> 0,
@@ -160,8 +160,8 @@ type Velocity = (dx: i64, dy: i64);
 fn main() with(Console) {
   let bits: u32 = 1.0f32.bitcast[u32]();
   let v: Velocity = (3, 4).retag[Velocity]();
-  let arena: Arena[User] = Arena.new[User]();
-  let (_, user_id) = Arena.alloc(arena, ("alice",));
+  let arena: Arena[User] = arena.new[User]();
+  let (_, user_id) = arena.alloc(arena, ("alice",));
   let admin_id: Id[Admin] = user_id.retag[Id[Admin]]();
   let back: Id[User] = retag[Id[User]](admin_id);
   Console.println("bits={bits} vx={v.dx} same={back == user_id}");
@@ -203,7 +203,7 @@ fn main() with(Console) {
 
 ## 7. Nominal Record Constructors, First-Argument Overload Dispatch, `std.html`, and Float Total Order
 
-Construct nominal `type` records positionally or by declaration-order field labels, overload helper functions by distinct first-argument types in dot-call chains, render `std.html` with stack-allocated `Array[Attr, N]`, and compare floats with unified total order (`Ordering` / `Float.ieee_eq`):
+Construct nominal `type` records positionally or by declaration-order field labels, overload helper functions by distinct first-argument types in dot-call chains, render `std.html` with stack-allocated `Array[Attr, N]`, and compare floats with unified total order (`Ordering` / `float.ieee_eq`):
 
 ```gobln
 use std.float.Float;
@@ -229,7 +229,7 @@ fn main() with(Console) {
   let v2 = Vec2(1.0, 2.0).scale(3.0);
   let opt = OptSpec(help: "version");
   let nz: f64 = bitcast[f64](0x8000_0000_0000_0000u64);
-  let eq_zero = Ord.cmp(nz, 0.0) == Ordering.Equal && Float.ieee_eq(nz, 0.0);
+  let eq_zero = Ord.cmp(nz, 0.0) == Ordering.Equal && float.ieee_eq(nz, 0.0);
   handle { card("Hi") } {
     Html.open_tag(_) -> resume(()),
     Html.attr(_) -> resume(()),
@@ -264,12 +264,12 @@ fn main() with(Console) {
 }
 ```
 
-## 9. `std.collections.vec` & `std.slice` FBIP Mutations, Sorting, Binary Search & Combinatorics
+## 9. `std.collections.vec` & `std.collections.slice` FBIP Mutations, Sorting, Binary Search & Combinatorics
 
-Use `vec.with_capacity`, `vec.repeat`, `vec.update`, `vec.swap`, `vec.append`, `vec.reverse`, `vec.sort_by_key`, `vec.dedup`, `vec.binary_search`, `vec.permutations`, `vec.combinations`, `vec.next_permutation`, and `std.slice` (`slice.slice`, `slice.to_vec`) with zero-copy FBIP in-place updates when uniquely owned:
+Use `vec.with_capacity`, `vec.repeat`, `vec.update`, `vec.swap`, `vec.append`, `vec.reverse`, `vec.sort_by_key`, `vec.dedup`, `vec.binary_search`, `vec.permutations`, `vec.combinations`, `vec.next_permutation`, and `std.collections.slice` (`slice.slice`, `slice.to_vec`) with zero-copy FBIP in-place updates when uniquely owned:
 
 ```gobln
-use std.slice.{Slice, slice_sum_i64};
+use std.collections.slice.{Slice, slice_sum_i64};
 
 fn main() with(Console) {
   let v = vec.with_capacity[i64](4usize)

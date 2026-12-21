@@ -128,18 +128,22 @@ Declarative command-line argument, option, flag, and subcommand parser.
 
 ## `std.collections.arena`
 
-Deterministic generational arena (`Arena[T]`) and typed handle (`Id[T]`).
+Deterministic append-only generational arena (`Arena[T]`) and typed handle (`Id[T]`).
 
-Import with `use std.collections.arena.{Arena, Id};`. All receiver operations
-also work via Controlled First-Argument ADL.
+Import with `use std.collections.arena.{self, Arena, Id};` or `use std.collections.arena.{Arena, Id};`
+(type positions also accept `arena.Arena[T]` and `arena.Id[T]` once imported).
+Lengths are `usize`. All receiver operations also work via Controlled First-Argument ADL.
+Because `Arena[T]` is append-only (no `remove`), `arena.get` returns `T` directly rather than `Option[T]`.
+(`contains` and `get_or` are omitted because handles remain valid and `get` is infallible for live handles.)
 
 Intrinsic operations:
-- `Arena.new[T]()` -> `Arena[T]`
-- `Arena.alloc(a, val)` -> `(Arena[T], Id[T])`
-- `Arena.get(a, id)` -> `Option[T]`
-- `Arena.set(a, id, val)` -> `Arena[T]`
+- `arena.new[T]() -> Arena[T]`
+- `arena.len[T](a: Arena[T]) -> usize` (or `len(a)`)
+- `arena.alloc[T](a: Arena[T], val: T) -> (Arena[T], Id[T])`
+- `arena.get[T](a: Arena[T], id: Id[T]) -> T`
+- `arena.set[T](a: Arena[T], id: Id[T], val: T) -> Arena[T]`
 
-_No documented declarations._
+- `fn is_empty[T](a: Arena[T]) -> bool` — Returns `true` if `a` contains no allocated slots.
 
 ## `std.collections.array`
 
@@ -178,19 +182,23 @@ All `BitSet` operations also work via Controlled First-Argument ADL
 
 Deterministic, GC-free FBIP double-ended queue (`Deque[T]`).
 
-Import with `use std.collections.deque.Deque;`. All receiver operations also
-work via Controlled First-Argument ADL.
+Import with `use std.collections.deque.{self, Deque};` or `use std.collections.deque.Deque;`
+(type positions also accept `deque.Deque[T]` once imported).
+Lengths and indices are `usize`. All receiver operations also work via Controlled First-Argument ADL.
 
 Intrinsic operations:
-- `Deque.new[T]()` -> `Deque[T]`
-- `Deque.len(dq)` / `len(dq)` -> `usize`
-- `Deque.push_back(dq, val)` -> `Deque[T]`
-- `Deque.push_front(dq, val)` -> `Deque[T]`
-- `Deque.pop_front(dq)` -> `(Deque[T], Option[T])`
-- `Deque.pop_back(dq)` -> `(Deque[T], Option[T])`
-- `Deque.get(dq, idx)` -> `Option[T]`
+- `deque.new[T]() -> Deque[T]`
+- `deque.len[T](dq: Deque[T]) -> usize` (or `len(dq)`)
+- `deque.push_back[T](dq: Deque[T], val: T) -> Deque[T]`
+- `deque.push_front[T](dq: Deque[T], val: T) -> Deque[T]`
+- `deque.pop_front[T](dq: Deque[T]) -> (Deque[T], Option[T])`
+- `deque.pop_back[T](dq: Deque[T]) -> (Deque[T], Option[T])`
+- `deque.get[T](dq: Deque[T], idx: usize) -> Option[T]` (returns `None` if out of bounds)
 
-_No documented declarations._
+- `fn is_empty[T](dq: Deque[T]) -> bool` — Returns `true` if `dq` contains no elements.
+- `fn front[T](dq: Deque[T]) -> Option[T]` — Returns the first element of `dq`, or `None` if empty.
+- `fn back[T](dq: Deque[T]) -> Option[T]` — Returns the last element of `dq`, or `None` if empty.
+- `fn get_or[T](dq: Deque[T], idx: usize, default: T) -> T` — Returns the element at `idx`, or `default` if out of bounds.
 
 ## `std.collections.grid`
 
@@ -221,17 +229,21 @@ Intrinsic operations:
 
 Deterministic, GC-free FBIP binary min-heap (`Heap[T]`).
 
-Import with `use std.collections.heap.Heap;`. All receiver operations also
-work via Controlled First-Argument ADL.
+Import with `use std.collections.heap.{self, Heap};` or `use std.collections.heap.Heap;`
+(type positions also accept `heap.Heap[T]` once imported).
+Lengths are `usize`. All receiver operations also work via Controlled First-Argument ADL.
+Compares scalar element values directly (intended for numeric/primitive `T`; use
+`std.collections.priority_queue.PriorityQueue[T]` for generic `T: Ord` including `String`).
 
 Intrinsic operations:
-- `Heap.new[T]()` -> `Heap[T]`
-- `Heap.len(h)` / `len(h)` -> `usize`
-- `Heap.push(h, val)` -> `Heap[T]`
-- `Heap.peek(h)` -> `Option[T]`
-- `Heap.pop(h)` -> `(Heap[T], Option[T])`
+- `heap.new[T]() -> Heap[T]`
+- `heap.len[T](h: Heap[T]) -> usize` (or `len(h)`)
+- `heap.push[T](h: Heap[T], val: T) -> Heap[T]`
+- `heap.peek[T](h: Heap[T]) -> Option[T]`
+- `heap.pop[T](h: Heap[T]) -> (Heap[T], Option[T])`
 
-_No documented declarations._
+- `fn is_empty[T](h: Heap[T]) -> bool` — Returns `true` if `h` contains no elements.
+- `fn peek_or[T](h: Heap[T], default: T) -> T` — Returns the minimum element in `h`, or `default` if `h` is empty.
 
 ## `std.collections.map`
 
@@ -258,16 +270,21 @@ _No documented declarations._
 
 Non-empty vector (`NonEmpty[T]`) guaranteeing at least one element.
 
-Import with `use std.collections.nonempty.NonEmpty;`. All receiver operations
-also work via Controlled First-Argument ADL.
+Import with `use std.collections.nonempty.{self, NonEmpty};` or `use std.collections.nonempty.NonEmpty;`
+(type positions also accept `nonempty.NonEmpty[T]` once imported).
+Lengths and indices are `usize`. All receiver operations also work via Controlled First-Argument ADL.
 
 Intrinsic operations:
-- `NonEmpty.new[T](head, tail)` -> `NonEmpty[T]`
-- `NonEmpty.head(ne)` -> `T`
-- `NonEmpty.push(ne, val)` -> `NonEmpty[T]`
-- `NonEmpty.get(ne, idx)` -> `Option[T]`
+- `nonempty.new[T](head: T, tail: Vec[T]) -> NonEmpty[T]`
+- `nonempty.from_vec[T](xs: Vec[T]) -> Option[NonEmpty[T]]`
+- `nonempty.head[T](ne: NonEmpty[T]) -> T`
+- `nonempty.len[T](ne: NonEmpty[T]) -> usize` (or `len(ne)`)
+- `nonempty.push[T](ne: NonEmpty[T], val: T) -> NonEmpty[T]`
+- `nonempty.get[T](ne: NonEmpty[T], idx: usize) -> Option[T]` (returns `None` if out of bounds)
 
-_No documented declarations._
+- `fn singleton[T](val: T) -> NonEmpty[T]` — Constructs a single-element `NonEmpty[T]` containing `val`.
+- `fn get_or[T](ne: NonEmpty[T], idx: usize, default: T) -> T` — Returns the element at `idx`, or `default` if out of bounds.
+- `fn last[T](ne: NonEmpty[T]) -> T` — Returns the last element of `ne`.
 
 ## `std.collections.priority_queue`
 
@@ -304,22 +321,45 @@ Intrinsic operations:
 
 _No documented declarations._
 
+## `std.collections.slice`
+
+Immutable RC-backed slice view `Slice[T]` over a contiguous `Vec[T]` buffer.
+
+Import with `use std.collections.slice.{self, Slice};` or `use std.collections.slice.Slice;`
+(`Slice[T]` and the lowercase `slice` namespace are also available in the Prelude).
+Lengths and indices are `usize`. All receiver operations also work via Controlled First-Argument ADL.
+
+Intrinsic operations:
+- `len(s)` / `slice.len(s)` -> `usize`
+- `is_empty(s)` / `slice.is_empty(s)` -> `bool`
+- `slice.get(s, idx: usize)` -> `Option[T]` (returns `None` if out of bounds)
+- `slice.slice(s, start: usize, end: usize)` -> `Slice[T]` (shares `backing_vec` with `RcInc`; traps if `start > end || end > len(s)`)
+- `slice.to_vec(s)` -> `Vec[T]` (materializes an owned `Vec[T]` with `RcInc` per copied element)
+
+- `fn slice_sum_i64(s: Slice[i64]) -> i64` — Returns the sum of all `i64` elements in a slice `s`.
+- `fn get_or[T](s: Slice[T], idx: usize, default: T) -> T` — Returns the element at `idx`, or `default` if out of bounds.
+
 ## `std.collections.sorted_map`
 
 Deterministic, GC-free FBIP ordered map (`SortedMap[K, V]`).
 
-Import with `use std.collections.sorted_map.SortedMap;`. All receiver
-operations also work via Controlled First-Argument ADL.
+Import with `use std.collections.sorted_map.{self, SortedMap};` or `use std.collections.sorted_map.SortedMap;`
+(type positions also accept `sorted_map.SortedMap[K, V]` once imported).
+Lengths are `usize`. All receiver operations also work via Controlled First-Argument ADL.
+Keys are ordered by Gobln's built-in total order (including canonical float ordering).
 
 Intrinsic operations:
-- `SortedMap.new[K, V]()` -> `SortedMap[K, V]`
-- `SortedMap.len(m)` / `len(m)` -> `usize`
-- `SortedMap.insert(m, k, v)` -> `SortedMap[K, V]`
-- `SortedMap.get(m, k)` -> `Option[V]`
-- `SortedMap.min_key(m)` -> `Option[K]`
-- `SortedMap.keys(m)` -> `Vec[K]`
+- `sorted_map.new[K, V]() -> SortedMap[K, V]`
+- `sorted_map.len[K, V](m: SortedMap[K, V]) -> usize` (or `len(m)`)
+- `sorted_map.insert[K, V](m: SortedMap[K, V], k: K, v: V) -> SortedMap[K, V]`
+- `sorted_map.get[K, V](m: SortedMap[K, V], k: K) -> Option[V]`
+- `sorted_map.min_key[K, V](m: SortedMap[K, V]) -> Option[K]`
+- `sorted_map.keys[K, V](m: SortedMap[K, V]) -> Vec[K]`
 
-_No documented declarations._
+- `fn is_empty[K, V](m: SortedMap[K, V]) -> bool` — Returns `true` if `m` contains no entries.
+- `fn contains_key[K, V](m: SortedMap[K, V], k: K) -> bool` — Returns `true` if `m` contains an entry for `k`.
+- `fn get_or[K, V](m: SortedMap[K, V], k: K, default: V) -> V` — Returns the value associated with `k`, or `default` if absent.
+- `fn min_entry[K, V](m: SortedMap[K, V]) -> Option[(K, V)]` — Returns the entry `(k, v)` with the smallest key, or `None` if `m` is empty.
 
 ## `std.collections.vec`
 
@@ -343,7 +383,7 @@ Intrinsic operations:
 - `vec.binary_search[T: Ord](xs, target: T)` -> `Result[usize, usize]`
 - `vec.permutations[T](xs)` / `vec.combinations[T](xs, k: usize)` -> `Vec[Vec[T]]`
 - `vec.next_permutation[T: Ord](xs)` -> `Option[Vec[T]]` (FBIP in-place when `rc == 1`)
-- `vec.slice(v, start: usize, end: usize)` -> `Slice[T]` (see `std.slice`)
+- `vec.slice(v, start: usize, end: usize)` -> `Slice[T]` (see `std.collections.slice`)
 
 - `fn vec_sum_i64(xs: Vec[i64]) -> i64` — Returns the sum of all `i64` elements in `xs`.
 - `fn vec_product_i64(xs: Vec[i64]) -> i64` — Returns the product of all `i64` elements in `xs`.
@@ -358,9 +398,12 @@ Two-tier error convention:
 - Pure parsers and domain validators return `Result[T, ParseError]` (promotable via `Result.map_err` + `Result.or_fail` / `?`).
 - OS/I/O operations raise `with(Failed[Error])` directly via `Failed.fail(err)` / `Failed.raise(err)` and are caught via `Failed.catch(|| ...)` / `catch(|| ...)`.
 
-Built-ins provided by the compiler:
-- `Error.new(kind: ErrorKind, message: String) -> Error`
-- `Error.other(message: String) -> Error`
+Module constructors (`std.error`, lowercase `error.*` — import `use std.error;` or `use std.error.with_cause;`):
+- `error.new(kind: ErrorKind, message: String) -> Error`
+- `error.other(message: String) -> Error`
+- `error.with_cause(message: String, cause: String) -> Error`
+
+Built-in type/effect namespaces (PascalCase):
 - `Failed.fail(err: E) -> ! with(Failed[E])` / `Failed.raise(err: E) -> ! with(Failed[E])`
 - `Failed.catch(|| { ... }) -> Result[T, E]` / `catch(|| { ... }) -> Result[T, E]`
 - `Result.Ok(v: T) / Result.Err(e: E)`
@@ -381,8 +424,7 @@ Built-ins provided by the compiler:
 - `fn get_or[C, T](x: C, default: T) -> T` *(prelude)* — Extracts `Option[T]` / `Result[T, E]` or returns `default`.
 - `fn get_or_else[C, F, T](x: C, fallback: F) -> T` *(prelude)* — Extracts `Option[T]` / `Result[T, E]` or lazily evaluates `fallback`.
 - `fn and_then[C, F, R](x: C, f: F) -> R` *(prelude)* — Chains a fallible or optional computation on `Option[T]` or `Result[T, E]`.
-- `fn error_new(message: String) -> Error` — Constructs a plain `Error` with `ErrorKind.Other` and no underlying cause.
-- `fn error_with_cause(message: String, cause: String) -> Error` — Constructs an `Error` with `ErrorKind.Other` and an underlying cause.
+- `fn with_cause(message: String, cause: String) -> Error` — Constructs an `Error` with `ErrorKind.Other` and an underlying cause.
 
 ## `std.ffi`
 
@@ -392,7 +434,19 @@ _No documented declarations._
 
 ## `std.float`
 
-Explicit IEEE 754 floating-point helpers (`Float.is_nan`, `Float.is_finite`, `Float.ieee_eq`).
+Explicit IEEE 754 floating-point helpers (`float.is_nan`, `float.is_finite`, `float.ieee_eq`).
+
+Import with `use std.float;`. All operations also work via Controlled First-Argument ADL
+(e.g., `x.is_nan()`, `x.is_finite()`, `a.ieee_eq(b)`).
+
+Intrinsic operations (available for both `f32` and `f64`):
+- `float.is_nan(x) -> bool` (true iff `x` is NaN)
+- `float.is_finite(x) -> bool` (true iff `x` is neither NaN nor +/-Inf)
+- `float.ieee_eq(a, b) -> bool` (raw IEEE 754 equality where `NaN != NaN` and `-0.0 == +0.0`)
+
+Note: Standard `==`, `!=`, `<`, `<=`, `>`, `>=`, `Ord.cmp`, and `Hash` on `f32`/`f64`
+use Gobln's unified total order (`-Inf < finite < +Inf < NaN`, with `-0.0 == +0.0` and
+all NaN payloads normalized into a single equivalence class).
 
 _No documented declarations._
 
@@ -590,19 +644,6 @@ Direct-style subprocess execution without implicit shell string interpolation.
 - `type CmdOutput = (code: i32, stdout: String, stderr: String) derive(Eq, Show)` — Output returned by `Shell.run`.
 - `effect Shell` *(prelude)* — Subprocess execution effect.
   - `Shell.run(program: String, args: Vec[String]) -> CmdOutput` — Launches `program` with `args`, waits for exit, and returns its output.
-
-## `std.slice`
-
-Immutable RC-backed slice view `Slice[T]` over a contiguous `Vec[T]` buffer.
-
-Intrinsic operations:
-- `len(s)` / `slice.len(s)` -> `usize`
-- `is_empty(s)` / `slice.is_empty(s)` -> `bool`
-- `slice.get(s, idx: usize)` -> `Option[T]`
-- `slice.slice(s, start: usize, end: usize)` -> `Slice[T]` (shares `backing_vec` with `RcInc`; traps if `start > end || end > len(s)`)
-- `slice.to_vec(s)` -> `Vec[T]` (materializes an owned `Vec[T]` with `RcInc` per copied element)
-
-- `fn slice_sum_i64(s: Slice[i64]) -> i64` — Returns the sum of all `i64` elements in a slice `s`.
 
 ## `std.string`
 

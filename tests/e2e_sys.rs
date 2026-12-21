@@ -146,7 +146,7 @@ fn pure_target_info() -> String {
 
   // 5. `Failed.fail` diverges (`!`), so it is valid in `-> !` functions.
   assert!(
-    check_src("fn always_fail() -> ! with(Failed[Error]) { Failed.fail(Error.other(\"boom\")) }").is_ok(),
+    check_src("fn always_fail() -> ! with(Failed[Error]) { Failed.fail(error.other(\"boom\")) }").is_ok(),
     "expected `Failed.fail` in `-> !` function to typecheck"
   );
 }
@@ -392,7 +392,7 @@ fn inner_alloc_and_fail(tag: String) -> i64 with(Failed[Error]) {
   let tmp_v: Vec[i64] = [1, 2, 3, 4, 5].(vec.push)(6);
   let msg = string.append("failed:", tmp_s);
   if len(tmp_v) > 0usize {
-    Failed.fail(Error.new(ErrorKind.Io, msg))
+    Failed.fail(error.new(ErrorKind.Io, msg))
   } else {
     0
   }
@@ -477,8 +477,8 @@ fn parse_pos(s: String) -> Result[i64, ParseErr] {
 fn load_num(s: String) -> i64 with(Failed[Error]) {
   parse_pos(s)
     .(Result.map_err)(|e| match e {
-      ParseErr.Empty -> Error.new(ErrorKind.InvalidInput, "empty input"),
-      ParseErr.BadDigit(raw) -> Error.new(ErrorKind.InvalidData, "bad: {raw}"),
+      ParseErr.Empty -> error.new(ErrorKind.InvalidInput, "empty input"),
+      ParseErr.BadDigit(raw) -> error.new(ErrorKind.InvalidData, "bad: {raw}"),
     })
     .(Result.or_fail)()
 }
@@ -488,9 +488,9 @@ fn read_cwd_direct() -> String with(Sys, Failed[Error]) {
 }
 
 fn main() with(Console, Sys) {
-  // 1. Error.new / Error.other and ErrorKind equality
-  let e1 = Error.new(ErrorKind.NotFound, "missing");
-  let e2 = Error.other("misc");
+  // 1. error.new / error.other and ErrorKind equality
+  let e1 = error.new(ErrorKind.NotFound, "missing");
+  let e2 = error.other("misc");
   assert_eq(e1.kind, ErrorKind.NotFound);
   assert_eq(e1.message, "missing");
   assert_eq(e2.kind, ErrorKind.Other);
@@ -514,10 +514,10 @@ fn main() with(Console, Sys) {
   };
 
   // 3. ADL `map_err` on Result
-  let mapped = parse_pos("").map_err(|_| Error.other("adl"));
+  let mapped = parse_pos("").map_err(|_| error.other("adl"));
   match mapped {
     Ok(_) -> assert(false),
-    Err(e) -> assert_eq(e, Error.other("adl")),
+    Err(e) -> assert_eq(e, error.other("adl")),
   };
 
   // 4. Direct `with(Sys, Failed[Error])` call to `Sys.cwd()`

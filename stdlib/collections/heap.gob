@@ -1,11 +1,41 @@
 //! Deterministic, GC-free FBIP binary min-heap (`Heap[T]`).
 //!
-//! Import with `use std.collections.heap.Heap;`. All receiver operations also
-//! work via Controlled First-Argument ADL.
+//! Import with `use std.collections.heap.{self, Heap};` or `use std.collections.heap.Heap;`
+//! (type positions also accept `heap.Heap[T]` once imported).
+//! Lengths are `usize`. All receiver operations also work via Controlled First-Argument ADL.
+//! Compares scalar element values directly (intended for numeric/primitive `T`; use
+//! `std.collections.priority_queue.PriorityQueue[T]` for generic `T: Ord` including `String`).
 //!
 //! Intrinsic operations:
-//! - `Heap.new[T]()` -> `Heap[T]`
-//! - `Heap.len(h)` / `len(h)` -> `usize`
-//! - `Heap.push(h, val)` -> `Heap[T]`
-//! - `Heap.peek(h)` -> `Option[T]`
-//! - `Heap.pop(h)` -> `(Heap[T], Option[T])`
+//! - `heap.new[T]() -> Heap[T]`
+//! - `heap.len[T](h: Heap[T]) -> usize` (or `len(h)`)
+//! - `heap.push[T](h: Heap[T], val: T) -> Heap[T]`
+//! - `heap.peek[T](h: Heap[T]) -> Option[T]`
+//! - `heap.pop[T](h: Heap[T]) -> (Heap[T], Option[T])`
+
+/// Returns `true` if `h` contains no elements.
+///
+/// # Examples
+/// ```gobln
+/// use std.collections.heap.{self, Heap};
+/// assert(heap.new[i64]().is_empty());
+/// assert(!heap.new[i64]().push(3).is_empty());
+/// ```
+fn is_empty[T](h: Heap[T]) -> bool {
+  h.len() == 0
+}
+
+/// Returns the minimum element in `h`, or `default` if `h` is empty.
+///
+/// # Examples
+/// ```gobln
+/// use std.collections.heap.{self, Heap};
+/// assert_eq(heap.new[i64]().peek_or(-1), -1);
+/// assert_eq(heap.new[i64]().push(5).push(2).peek_or(-1), 2);
+/// ```
+fn peek_or[T](h: Heap[T], default: T) -> T {
+  match h.peek() {
+    Some(v) -> v,
+    None -> default,
+  }
+}

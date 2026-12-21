@@ -1,13 +1,71 @@
 //! Deterministic, GC-free FBIP double-ended queue (`Deque[T]`).
 //!
-//! Import with `use std.collections.deque.Deque;`. All receiver operations also
-//! work via Controlled First-Argument ADL.
+//! Import with `use std.collections.deque.{self, Deque};` or `use std.collections.deque.Deque;`
+//! (type positions also accept `deque.Deque[T]` once imported).
+//! Lengths and indices are `usize`. All receiver operations also work via Controlled First-Argument ADL.
 //!
 //! Intrinsic operations:
-//! - `Deque.new[T]()` -> `Deque[T]`
-//! - `Deque.len(dq)` / `len(dq)` -> `usize`
-//! - `Deque.push_back(dq, val)` -> `Deque[T]`
-//! - `Deque.push_front(dq, val)` -> `Deque[T]`
-//! - `Deque.pop_front(dq)` -> `(Deque[T], Option[T])`
-//! - `Deque.pop_back(dq)` -> `(Deque[T], Option[T])`
-//! - `Deque.get(dq, idx)` -> `Option[T]`
+//! - `deque.new[T]() -> Deque[T]`
+//! - `deque.len[T](dq: Deque[T]) -> usize` (or `len(dq)`)
+//! - `deque.push_back[T](dq: Deque[T], val: T) -> Deque[T]`
+//! - `deque.push_front[T](dq: Deque[T], val: T) -> Deque[T]`
+//! - `deque.pop_front[T](dq: Deque[T]) -> (Deque[T], Option[T])`
+//! - `deque.pop_back[T](dq: Deque[T]) -> (Deque[T], Option[T])`
+//! - `deque.get[T](dq: Deque[T], idx: usize) -> Option[T]` (returns `None` if out of bounds)
+
+/// Returns `true` if `dq` contains no elements.
+///
+/// # Examples
+/// ```gobln
+/// use std.collections.deque.{self, Deque};
+/// assert(deque.new[i64]().is_empty());
+/// assert(!deque.new[i64]().push_back(1).is_empty());
+/// ```
+fn is_empty[T](dq: Deque[T]) -> bool {
+  dq.len() == 0
+}
+
+/// Returns the first element of `dq`, or `None` if empty.
+///
+/// # Examples
+/// ```gobln
+/// use std.collections.deque.{self, Deque};
+/// assert_eq(deque.new[i64]().front(), None);
+/// assert_eq(deque.new[i64]().push_back(10).push_back(20).front(), Some(10));
+/// ```
+fn front[T](dq: Deque[T]) -> Option[T] {
+  dq.get(0)
+}
+
+/// Returns the last element of `dq`, or `None` if empty.
+///
+/// # Examples
+/// ```gobln
+/// use std.collections.deque.{self, Deque};
+/// assert_eq(deque.new[i64]().back(), None);
+/// assert_eq(deque.new[i64]().push_back(10).push_back(20).back(), Some(20));
+/// ```
+fn back[T](dq: Deque[T]) -> Option[T] {
+  let n = dq.len();
+  if n == 0 {
+    None
+  } else {
+    dq.get(n - 1)
+  }
+}
+
+/// Returns the element at `idx`, or `default` if out of bounds.
+///
+/// # Examples
+/// ```gobln
+/// use std.collections.deque.{self, Deque};
+/// let dq = deque.new[i64]().push_back(7).push_back(9);
+/// assert_eq(dq.get_or(1, -1), 9);
+/// assert_eq(dq.get_or(5, -1), -1);
+/// ```
+fn get_or[T](dq: Deque[T], idx: usize, default: T) -> T {
+  match dq.get(idx) {
+    Some(v) -> v,
+    None -> default,
+  }
+}

@@ -405,43 +405,43 @@ fn e2e_deque_sorted_map_and_min_heap() {
 
     fn main() {
       // Deque ring-buffer wraparound (push_front + push_back + pop_front + pop_back)
-      let d: Deque[i64] = Deque.new()
-        .(Deque.push_back)(20)
-        .(Deque.push_front)(10)
-        .(Deque.push_back)(30)
-        .(Deque.push_front)(5);
+      let d: Deque[i64] = deque.new()
+        .(deque.push_back)(20)
+        .(deque.push_front)(10)
+        .(deque.push_back)(30)
+        .(deque.push_front)(5);
       // Logical order: [5, 10, 20, 30]
-      let (d2, front_v) = Deque.pop_front(d);
-      let (d3, back_v) = Deque.pop_back(d2);
+      let (d2, front_v) = deque.pop_front(d);
+      let (d3, back_v) = deque.pop_back(d2);
       let fv = match front_v { Option.Some(x) -> x, Option.None -> 0 };
       let bv = match back_v { Option.Some(x) -> x, Option.None -> 0 };
-      let mid = match Deque.get(d3, 0) { Option.Some(x) -> x, Option.None -> 0 };
+      let mid = match deque.get(d3, 0) { Option.Some(x) -> x, Option.None -> 0 };
       // fv(5) + bv(30) + mid(10) + len(2) = 47
 
       // SortedMap O(log N) lookup + sorted key order + min_key
-      let sm: SortedMap[i64, i64] = SortedMap.new()
-        .(SortedMap.insert)(30, 3)
-        .(SortedMap.insert)(10, 1)
-        .(SortedMap.insert)(20, 2)
-        .(SortedMap.insert)(10, 11);
-      let sm_min = match SortedMap.min_key(sm) { Option.Some(k) -> k, Option.None -> 0 };
-      let sm_10 = match SortedMap.get(sm, 10) { Option.Some(v) -> v, Option.None -> 0 };
-      let sm_keys = SortedMap.keys(sm);
+      let sm: SortedMap[i64, i64] = sorted_map.new()
+        .(sorted_map.insert)(30, 3)
+        .(sorted_map.insert)(10, 1)
+        .(sorted_map.insert)(20, 2)
+        .(sorted_map.insert)(10, 11);
+      let sm_min = match sorted_map.min_key(sm) { Option.Some(k) -> k, Option.None -> 0 };
+      let sm_10 = match sorted_map.get(sm, 10) { Option.Some(v) -> v, Option.None -> 0 };
+      let sm_keys = sorted_map.keys(sm);
       let k1 = match vec.get(sm_keys, 1) { Option.Some(k) -> k, Option.None -> 0 };
       // sm_min(10) + sm_10(11) + k1(20) = 41
 
       // Binary min-heap Heap[i64]
-      let h: Heap[i64] = Heap.new()
-        .(Heap.push)(40)
-        .(Heap.push)(12)
-        .(Heap.push)(25)
-        .(Heap.push)(7);
-      let pk = match Heap.peek(h) { Option.Some(x) -> x, Option.None -> 0 };
-      let (h2, m1) = Heap.pop(h);
-      let (h3, m2) = Heap.pop(h2);
+      let h: Heap[i64] = heap.new()
+        .(heap.push)(40)
+        .(heap.push)(12)
+        .(heap.push)(25)
+        .(heap.push)(7);
+      let pk = match heap.peek(h) { Option.Some(x) -> x, Option.None -> 0 };
+      let (h2, m1) = heap.pop(h);
+      let (h3, m2) = heap.pop(h2);
       let p1 = match m1 { Option.Some(x) -> x, Option.None -> 0 };
       let p2 = match m2 { Option.Some(x) -> x, Option.None -> 0 };
-      // pk(7) + p1(7) + p2(12) + Heap.len(h3)(2) = 28
+      // pk(7) + p1(7) + p2(12) + heap.len(h3)(2) = 28
 
       // 47 + 41 + 28 = 116
       assert(fv + bv + mid + (len(d3) as i64) + sm_min + sm_10 + k1 + pk + p1 + p2 + (len(h3) as i64) == 116);
@@ -465,24 +465,24 @@ fn e2e_arena_cyclic_graph_grid_nonempty_and_bitset() {
 
     fn main() {
       // 1. Arena + Id cyclic 2-node graph (a <-> b)
-      let a0: Arena[Node] = Arena.new();
-      let (a1, id0) = Arena.alloc(a0, (10, Option.None));
-      let (a2, id1) = Arena.alloc(a1, (25, id0));
-      let a3 = Arena.set(a2, id0, (10, id1));
+      let a0: Arena[Node] = arena.new();
+      let (a1, id0) = arena.alloc(a0, (10, Option.None));
+      let (a2, id1) = arena.alloc(a1, (25, id0));
+      let a3 = arena.set(a2, id0, (10, id1));
       // Follow id0 -> next (id1) -> weight (25), and id1 -> next (id0) -> weight (10)
-      let n0 = Arena.get(a3, id0);
+      let n0 = arena.get(a3, id0);
       let w_cycle = match n0.next {
         Option.Some(next_id) -> {
-          let n1 = Arena.get(a3, next_id);
+          let n1 = arena.get(a3, next_id);
           let back_w = match n1.next {
-            Option.Some(back_id) -> Arena.get(a3, back_id).weight,
+            Option.Some(back_id) -> arena.get(a3, back_id).weight,
             Option.None -> 0,
           };
           n1.weight + back_w
         },
         Option.None -> 0,
       };
-      // w_cycle = 25 + 10 = 35, Arena.len = 2
+      // w_cycle = 25 + 10 = 35, arena.len = 2
 
       // 2. Grid[i64] 2D flat array
       let g = grid.new(3, 4, 1)
@@ -493,15 +493,15 @@ fn e2e_arena_cyclic_graph_grid_nonempty_and_bitset() {
       // 17 + 1 + 7 = 25
 
       // 3. NonEmpty[i64]
-      let ne_sum = match NonEmpty.from_vec([8, 9]) {
+      let ne_sum = match nonempty.from_vec([8, 9]) {
         Some(ne) -> {
-          let ne2 = NonEmpty.push(ne, 10);
-          NonEmpty.head(ne2) + (len(ne2) as i64)
+          let ne2 = nonempty.push(ne, 10);
+          nonempty.head(ne2) + (len(ne2) as i64)
         },
         None -> 0,
       };
       let empty_v: Vec[i64] = vec.new();
-      let ne_none = match NonEmpty.from_vec(empty_v) {
+      let ne_none = match nonempty.from_vec(empty_v) {
         Some(_) -> 100,
         None -> 2,
       };
@@ -621,9 +621,9 @@ fn e2e_bounded_traversals_guard_converge_and_zero_alloc_loop_fusion() {
       let m_sum = fold(m, 0, |acc, kv| acc + kv.0 + kv.1);
       // 1+10+2+20 = 33
 
-      let sm: SortedMap[i64, i64] = SortedMap.new()
-        .(SortedMap.insert)(5, 5)
-        .(SortedMap.insert)(2, 3);
+      let sm: SortedMap[i64, i64] = sorted_map.new()
+        .(sorted_map.insert)(5, 5)
+        .(sorted_map.insert)(2, 3);
       let sm_sum = fold(sm, 0, |acc, kv| acc + kv.0 + kv.1);
       // 2+3+5+5 = 15
 

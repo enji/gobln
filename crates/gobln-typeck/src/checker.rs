@@ -453,7 +453,7 @@ impl<'a> TypeChecker<'a> {
     match raw_mod_part {
       "vec" => Some("std.collections.vec".to_string()),
       "array" => Some("std.collections.array".to_string()),
-      "slice" => Some("std.slice".to_string()),
+      "slice" => Some("std.collections.slice".to_string()),
       "string" => Some("std.string".to_string()),
       "hasher" => Some("std.hasher".to_string()),
       _ => None,
@@ -4409,9 +4409,31 @@ impl<'a> TypeChecker<'a> {
       {
         return true;
       }
-      "slice" | "std.slice" if matches!(func_part, "slice" | "len" | "is_empty" | "get" | "to_vec") => return true,
+      "slice" | "std.collections.slice" if matches!(func_part, "slice" | "len" | "is_empty" | "get" | "to_vec") => return true,
       "array" | "std.collections.array" if matches!(func_part, "len" | "get" | "set" | "from_vec") => return true,
       "grid" | "std.collections.grid" if matches!(func_part, "new" | "rows" | "cols" | "get" | "set") => return true,
+      "arena" | "std.collections.arena" if matches!(func_part, "new" | "alloc" | "get" | "set" | "len") => return true,
+      "deque" | "std.collections.deque"
+        if matches!(
+          func_part,
+          "new" | "len" | "push_back" | "push_front" | "pop_front" | "pop_back" | "get"
+        ) =>
+      {
+        return true;
+      }
+      "heap" | "std.collections.heap" if matches!(func_part, "new" | "len" | "push" | "peek" | "pop") => return true,
+      "nonempty" | "std.collections.nonempty"
+        if matches!(func_part, "new" | "from_vec" | "head" | "len" | "push" | "get") =>
+      {
+        return true;
+      }
+      "sorted_map" | "std.collections.sorted_map"
+        if matches!(func_part, "new" | "len" | "insert" | "get" | "min_key" | "keys") =>
+      {
+        return true;
+      }
+      "error" | "std.error" if matches!(func_part, "new" | "other") => return true,
+      "float" | "std.float" if matches!(func_part, "is_nan" | "is_finite" | "ieee_eq") => return true,
       "map" | "std.map"
         if matches!(
           func_part,
@@ -4501,6 +4523,13 @@ impl<'a> TypeChecker<'a> {
       "Map" => "map",
       "Set" => "set",
       "Grid" => "grid",
+      "Arena" => "arena",
+      "Deque" => "deque",
+      "Heap" => "heap",
+      "NonEmpty" => "nonempty",
+      "SortedMap" => "sorted_map",
+      "Float" => "float",
+      "Error" => "error",
       _ => return false,
     };
     let hint = if prefix == "Io" && matches!(member, "print" | "println" | "eprint" | "eprintln") {
@@ -8502,7 +8531,13 @@ impl<'a> TypeChecker<'a> {
       .strip_prefix("std.collections.array.")
       .map(|rest| format!("array.{rest}"))
       .or_else(|| name.strip_prefix("std.collections.vec.").map(|rest| format!("vec.{rest}")))
-      .or_else(|| name.strip_prefix("std.slice.").map(|rest| format!("slice.{rest}")))
+      .or_else(|| name.strip_prefix("std.collections.slice.").map(|rest| format!("slice.{rest}")))
+      .or_else(|| name.strip_prefix("std.collections.arena.").map(|rest| format!("arena.{rest}")))
+      .or_else(|| name.strip_prefix("std.collections.deque.").map(|rest| format!("deque.{rest}")))
+      .or_else(|| name.strip_prefix("std.collections.heap.").map(|rest| format!("heap.{rest}")))
+      .or_else(|| name.strip_prefix("std.collections.nonempty.").map(|rest| format!("nonempty.{rest}")))
+      .or_else(|| name.strip_prefix("std.collections.sorted_map.").map(|rest| format!("sorted_map.{rest}")))
+      .or_else(|| name.strip_prefix("std.collections.grid.").map(|rest| format!("grid.{rest}")))
       .or_else(|| name.strip_prefix("std.map.").map(|rest| format!("map.{rest}")))
       .or_else(|| name.strip_prefix("std.set.").map(|rest| format!("set.{rest}")));
     let name = normalized_name.as_deref().unwrap_or(name);
@@ -9007,7 +9042,7 @@ impl<'a> TypeChecker<'a> {
       }
 
       // ===== Deque[T] =====
-      "Deque.new" => {
+      "deque.new" => {
         if !self.check_arity(name, args, 0, span) {
           return Some(self.err_expr(span));
         }
@@ -9016,7 +9051,7 @@ impl<'a> TypeChecker<'a> {
             self
               .diag(
                 E0206_ARITY_MISMATCH,
-                format!("`Deque.new` expects 1 type argument, found {}", type_args.len()),
+                format!("`deque.new` expects 1 type argument, found {}", type_args.len()),
                 span,
               )
               .with_expected("1")
@@ -9029,7 +9064,7 @@ impl<'a> TypeChecker<'a> {
         } else if let Some(Ty::Deque(t)) = expected {
           Ty::Deque(t.clone())
         } else {
-          let elem_var = self.fresh_ty_var(span, crate::infer::TyVarOrigin::CollectionNew("Deque.new"));
+          let elem_var = self.fresh_ty_var(span, crate::infer::TyVarOrigin::CollectionNew("deque.new"));
           Ty::Deque(Box::new(elem_var))
         };
         Some(TypedExpr {
@@ -9041,7 +9076,7 @@ impl<'a> TypeChecker<'a> {
           span,
         })
       }
-      "Deque.len" => {
+      "deque.len" => {
         if !self.check_arity(name, args, 1, span) {
           return Some(self.err_expr(span));
         }
@@ -9058,11 +9093,11 @@ impl<'a> TypeChecker<'a> {
         } else {
           Some(err(
             self,
-            format!("`Deque.len` expects `Deque[T]`, found `{}`", self.ty_str(&d.ty)),
+            format!("`deque.len` expects `Deque[T]`, found `{}`", self.ty_str(&d.ty)),
           ))
         }
       }
-      "Deque.push_back" | "Deque.push_front" => {
+      "deque.push_back" | "deque.push_front" => {
         if !self.check_arity(name, args, 2, span) {
           return Some(self.err_expr(span));
         }
@@ -9073,7 +9108,7 @@ impl<'a> TypeChecker<'a> {
           let x = self.check_expr(&args[1], exp_elem);
           self.expect_ty_match(&elem, &x.ty, x.span, name);
           let resolved_elem = self.resolve_ty(&elem);
-          let op = if name == "Deque.push_back" { IntrinsicOp::DequePushBack } else { IntrinsicOp::DequePushFront };
+          let op = if name == "deque.push_back" { IntrinsicOp::DequePushBack } else { IntrinsicOp::DequePushFront };
           Some(TypedExpr {
             kind: TypedExprKind::IntrinsicCall { op, args: vec![d, x] },
             ty: Ty::Deque(Box::new(resolved_elem)),
@@ -9086,13 +9121,13 @@ impl<'a> TypeChecker<'a> {
           ))
         }
       }
-      "Deque.pop_front" | "Deque.pop_back" => {
+      "deque.pop_front" | "deque.pop_back" => {
         if !self.check_arity(name, args, 1, span) {
           return Some(self.err_expr(span));
         }
         let d = self.check_expr(&args[0], None);
         if let Ty::Deque(elem) = d.ty.clone() {
-          let op = if name == "Deque.pop_front" { IntrinsicOp::DequePopFront } else { IntrinsicOp::DequePopBack };
+          let op = if name == "deque.pop_front" { IntrinsicOp::DequePopFront } else { IntrinsicOp::DequePopBack };
           Some(TypedExpr {
             kind: TypedExprKind::IntrinsicCall { op, args: vec![d] },
             ty: Ty::Tuple(vec![Ty::Deque(elem.clone()), Ty::Option(elem)]),
@@ -9105,13 +9140,13 @@ impl<'a> TypeChecker<'a> {
           ))
         }
       }
-      "Deque.get" => {
+      "deque.get" => {
         if !self.check_arity(name, args, 2, span) {
           return Some(self.err_expr(span));
         }
         let d = self.check_expr(&args[0], None);
         let idx = self.check_expr(&args[1], Some(&Ty::Usize));
-        self.expect_ty_match(&Ty::Usize, &idx.ty, idx.span, "`Deque.get` index");
+        self.expect_ty_match(&Ty::Usize, &idx.ty, idx.span, "`deque.get` index");
         if let Ty::Deque(elem) = d.ty.clone() {
           Some(TypedExpr {
             kind: TypedExprKind::IntrinsicCall {
@@ -9124,7 +9159,7 @@ impl<'a> TypeChecker<'a> {
         } else {
           Some(err(
             self,
-            format!("`Deque.get` expects `Deque[T]`, found `{}`", self.ty_str(&d.ty)),
+            format!("`deque.get` expects `Deque[T]`, found `{}`", self.ty_str(&d.ty)),
           ))
         }
       }
@@ -9487,7 +9522,7 @@ impl<'a> TypeChecker<'a> {
       }
 
       // ===== SortedMap[K, V] =====
-      "SortedMap.new" => {
+      "sorted_map.new" => {
         if !self.check_arity(name, args, 0, span) {
           return Some(self.err_expr(span));
         }
@@ -9496,7 +9531,7 @@ impl<'a> TypeChecker<'a> {
             self
               .diag(
                 E0206_ARITY_MISMATCH,
-                format!("`SortedMap.new` expects 2 type arguments, found {}", type_args.len()),
+                format!("`sorted_map.new` expects 2 type arguments, found {}", type_args.len()),
                 span,
               )
               .with_expected("2")
@@ -9512,8 +9547,8 @@ impl<'a> TypeChecker<'a> {
         } else if let Some(Ty::SortedMap(k, v)) = expected {
           Ty::SortedMap(k.clone(), v.clone())
         } else {
-          let kv = self.fresh_ty_var(span, crate::infer::TyVarOrigin::CollectionNew("SortedMap.new"));
-          let vv = self.fresh_ty_var(span, crate::infer::TyVarOrigin::CollectionNew("SortedMap.new"));
+          let kv = self.fresh_ty_var(span, crate::infer::TyVarOrigin::CollectionNew("sorted_map.new"));
+          let vv = self.fresh_ty_var(span, crate::infer::TyVarOrigin::CollectionNew("sorted_map.new"));
           Ty::SortedMap(Box::new(kv), Box::new(vv))
         };
         if let Ty::SortedMap(k, _) = &ty
@@ -9531,7 +9566,7 @@ impl<'a> TypeChecker<'a> {
           span,
         })
       }
-      "SortedMap.len" => {
+      "sorted_map.len" => {
         if !self.check_arity(name, args, 1, span) {
           return Some(self.err_expr(span));
         }
@@ -9548,11 +9583,11 @@ impl<'a> TypeChecker<'a> {
         } else {
           Some(err(
             self,
-            format!("`SortedMap.len` expects `SortedMap[K, V]`, found `{}`", self.ty_str(&m.ty)),
+            format!("`sorted_map.len` expects `SortedMap[K, V]`, found `{}`", self.ty_str(&m.ty)),
           ))
         }
       }
-      "SortedMap.insert" => {
+      "sorted_map.insert" => {
         if !self.check_arity(name, args, 3, span) {
           return Some(self.err_expr(span));
         }
@@ -9560,8 +9595,8 @@ impl<'a> TypeChecker<'a> {
         if let Ty::SortedMap(kty, vty) = m.ty.clone() {
           let k = self.check_expr(&args[1], Some(&kty));
           let v = self.check_expr(&args[2], Some(&vty));
-          self.expect_ty_match(&kty, &k.ty, k.span, "`SortedMap.insert` key");
-          self.expect_ty_match(&vty, &v.ty, v.span, "`SortedMap.insert` value");
+          self.expect_ty_match(&kty, &k.ty, k.span, "`sorted_map.insert` key");
+          self.expect_ty_match(&vty, &v.ty, v.span, "`sorted_map.insert` value");
           let rk = self.resolve_ty(&kty);
           self.ensure_float_map_trait_impls(&rk, span);
           Some(TypedExpr {
@@ -9575,18 +9610,18 @@ impl<'a> TypeChecker<'a> {
         } else {
           Some(err(
             self,
-            format!("`SortedMap.insert` expects `SortedMap[K, V]`, found `{}`", self.ty_str(&m.ty)),
+            format!("`sorted_map.insert` expects `SortedMap[K, V]`, found `{}`", self.ty_str(&m.ty)),
           ))
         }
       }
-      "SortedMap.get" => {
+      "sorted_map.get" => {
         if !self.check_arity(name, args, 2, span) {
           return Some(self.err_expr(span));
         }
         let m = self.check_expr(&args[0], None);
         if let Ty::SortedMap(kty, vty) = m.ty.clone() {
           let k = self.check_expr(&args[1], Some(&kty));
-          self.expect_ty_match(&kty, &k.ty, k.span, "`SortedMap.get` key");
+          self.expect_ty_match(&kty, &k.ty, k.span, "`sorted_map.get` key");
           Some(TypedExpr {
             kind: TypedExprKind::IntrinsicCall {
               op: IntrinsicOp::SortedMapGet,
@@ -9598,11 +9633,11 @@ impl<'a> TypeChecker<'a> {
         } else {
           Some(err(
             self,
-            format!("`SortedMap.get` expects `SortedMap[K, V]`, found `{}`", self.ty_str(&m.ty)),
+            format!("`sorted_map.get` expects `SortedMap[K, V]`, found `{}`", self.ty_str(&m.ty)),
           ))
         }
       }
-      "SortedMap.min_key" => {
+      "sorted_map.min_key" => {
         if !self.check_arity(name, args, 1, span) {
           return Some(self.err_expr(span));
         }
@@ -9620,13 +9655,13 @@ impl<'a> TypeChecker<'a> {
           Some(err(
             self,
             format!(
-              "`SortedMap.min_key` expects `SortedMap[K, V]`, found `{}`",
+              "`sorted_map.min_key` expects `SortedMap[K, V]`, found `{}`",
               self.ty_str(&m.ty)
             ),
           ))
         }
       }
-      "SortedMap.keys" => {
+      "sorted_map.keys" => {
         if !self.check_arity(name, args, 1, span) {
           return Some(self.err_expr(span));
         }
@@ -9643,13 +9678,13 @@ impl<'a> TypeChecker<'a> {
         } else {
           Some(err(
             self,
-            format!("`SortedMap.keys` expects `SortedMap[K, V]`, found `{}`", self.ty_str(&m.ty)),
+            format!("`sorted_map.keys` expects `SortedMap[K, V]`, found `{}`", self.ty_str(&m.ty)),
           ))
         }
       }
 
       // ===== Heap[T] =====
-      "Heap.new" => {
+      "heap.new" => {
         if !self.check_arity(name, args, 0, span) {
           return Some(self.err_expr(span));
         }
@@ -9658,7 +9693,7 @@ impl<'a> TypeChecker<'a> {
             self
               .diag(
                 E0206_ARITY_MISMATCH,
-                format!("`Heap.new` expects 1 type argument, found {}", type_args.len()),
+                format!("`heap.new` expects 1 type argument, found {}", type_args.len()),
                 span,
               )
               .with_expected("1")
@@ -9671,7 +9706,7 @@ impl<'a> TypeChecker<'a> {
         } else if let Some(Ty::Heap(t)) = expected {
           Ty::Heap(t.clone())
         } else {
-          let ev = self.fresh_ty_var(span, crate::infer::TyVarOrigin::CollectionNew("Heap.new"));
+          let ev = self.fresh_ty_var(span, crate::infer::TyVarOrigin::CollectionNew("heap.new"));
           Ty::Heap(Box::new(ev))
         };
         if let Ty::Heap(t) = &ty
@@ -9688,7 +9723,7 @@ impl<'a> TypeChecker<'a> {
           span,
         })
       }
-      "Heap.len" => {
+      "heap.len" => {
         if !self.check_arity(name, args, 1, span) {
           return Some(self.err_expr(span));
         }
@@ -9705,18 +9740,18 @@ impl<'a> TypeChecker<'a> {
         } else {
           Some(err(
             self,
-            format!("`Heap.len` expects `Heap[T]`, found `{}`", self.ty_str(&h.ty)),
+            format!("`heap.len` expects `Heap[T]`, found `{}`", self.ty_str(&h.ty)),
           ))
         }
       }
-      "Heap.push" => {
+      "heap.push" => {
         if !self.check_arity(name, args, 2, span) {
           return Some(self.err_expr(span));
         }
         let h = self.check_expr(&args[0], expected);
         if let Ty::Heap(elem) = h.ty.clone() {
           let x = self.check_expr(&args[1], Some(&elem));
-          self.expect_ty_match(&elem, &x.ty, x.span, "`Heap.push` value");
+          self.expect_ty_match(&elem, &x.ty, x.span, "`heap.push` value");
           Some(TypedExpr {
             kind: TypedExprKind::IntrinsicCall {
               op: IntrinsicOp::HeapPush,
@@ -9728,11 +9763,11 @@ impl<'a> TypeChecker<'a> {
         } else {
           Some(err(
             self,
-            format!("`Heap.push` expects `Heap[T]`, found `{}`", self.ty_str(&h.ty)),
+            format!("`heap.push` expects `Heap[T]`, found `{}`", self.ty_str(&h.ty)),
           ))
         }
       }
-      "Heap.peek" => {
+      "heap.peek" => {
         if !self.check_arity(name, args, 1, span) {
           return Some(self.err_expr(span));
         }
@@ -9749,11 +9784,11 @@ impl<'a> TypeChecker<'a> {
         } else {
           Some(err(
             self,
-            format!("`Heap.peek` expects `Heap[T]`, found `{}`", self.ty_str(&h.ty)),
+            format!("`heap.peek` expects `Heap[T]`, found `{}`", self.ty_str(&h.ty)),
           ))
         }
       }
-      "Heap.pop" => {
+      "heap.pop" => {
         if !self.check_arity(name, args, 1, span) {
           return Some(self.err_expr(span));
         }
@@ -9770,13 +9805,13 @@ impl<'a> TypeChecker<'a> {
         } else {
           Some(err(
             self,
-            format!("`Heap.pop` expects `Heap[T]`, found `{}`", self.ty_str(&h.ty)),
+            format!("`heap.pop` expects `Heap[T]`, found `{}`", self.ty_str(&h.ty)),
           ))
         }
       }
 
       // ===== Arena[T] + Id[T] =====
-      "Arena.new" => {
+      "arena.new" => {
         if !self.check_arity(name, args, 0, span) {
           return Some(self.err_expr(span));
         }
@@ -9785,7 +9820,7 @@ impl<'a> TypeChecker<'a> {
             self
               .diag(
                 E0206_ARITY_MISMATCH,
-                format!("`Arena.new` expects 1 type argument, found {}", type_args.len()),
+                format!("`arena.new` expects 1 type argument, found {}", type_args.len()),
                 span,
               )
               .with_expected("1")
@@ -9798,7 +9833,7 @@ impl<'a> TypeChecker<'a> {
         } else if let Some(Ty::Arena(t)) = expected {
           Ty::Arena(t.clone())
         } else {
-          let ev = self.fresh_ty_var(span, crate::infer::TyVarOrigin::CollectionNew("Arena.new"));
+          let ev = self.fresh_ty_var(span, crate::infer::TyVarOrigin::CollectionNew("arena.new"));
           Ty::Arena(Box::new(ev))
         };
         Some(TypedExpr {
@@ -9810,14 +9845,14 @@ impl<'a> TypeChecker<'a> {
           span,
         })
       }
-      "Arena.alloc" => {
+      "arena.alloc" => {
         if !self.check_arity(name, args, 2, span) {
           return Some(self.err_expr(span));
         }
         let a = self.check_expr(&args[0], None);
         if let Ty::Arena(elem) = a.ty.clone() {
           let val = self.check_expr(&args[1], Some(&elem));
-          self.expect_ty_match(&elem, &val.ty, val.span, "`Arena.alloc` value");
+          self.expect_ty_match(&elem, &val.ty, val.span, "`arena.alloc` value");
           Some(TypedExpr {
             kind: TypedExprKind::IntrinsicCall {
               op: IntrinsicOp::ArenaAlloc,
@@ -9829,18 +9864,18 @@ impl<'a> TypeChecker<'a> {
         } else {
           Some(err(
             self,
-            format!("`Arena.alloc` expects `Arena[T]`, found `{}`", self.ty_str(&a.ty)),
+            format!("`arena.alloc` expects `Arena[T]`, found `{}`", self.ty_str(&a.ty)),
           ))
         }
       }
-      "Arena.get" => {
+      "arena.get" => {
         if !self.check_arity(name, args, 2, span) {
           return Some(self.err_expr(span));
         }
         let a = self.check_expr(&args[0], None);
         if let Ty::Arena(elem) = a.ty.clone() {
           let id = self.check_expr(&args[1], Some(&Ty::Id(elem.clone())));
-          self.expect_ty_match(&Ty::Id(elem.clone()), &id.ty, id.span, "`Arena.get` id");
+          self.expect_ty_match(&Ty::Id(elem.clone()), &id.ty, id.span, "`arena.get` id");
           Some(TypedExpr {
             kind: TypedExprKind::IntrinsicCall {
               op: IntrinsicOp::ArenaGet,
@@ -9852,11 +9887,11 @@ impl<'a> TypeChecker<'a> {
         } else {
           Some(err(
             self,
-            format!("`Arena.get` expects `Arena[T]`, found `{}`", self.ty_str(&a.ty)),
+            format!("`arena.get` expects `Arena[T]`, found `{}`", self.ty_str(&a.ty)),
           ))
         }
       }
-      "Arena.set" => {
+      "arena.set" => {
         if !self.check_arity(name, args, 3, span) {
           return Some(self.err_expr(span));
         }
@@ -9864,8 +9899,8 @@ impl<'a> TypeChecker<'a> {
         if let Ty::Arena(elem) = a.ty.clone() {
           let id = self.check_expr(&args[1], Some(&Ty::Id(elem.clone())));
           let val = self.check_expr(&args[2], Some(&elem));
-          self.expect_ty_match(&Ty::Id(elem.clone()), &id.ty, id.span, "`Arena.set` id");
-          self.expect_ty_match(&elem, &val.ty, val.span, "`Arena.set` value");
+          self.expect_ty_match(&Ty::Id(elem.clone()), &id.ty, id.span, "`arena.set` id");
+          self.expect_ty_match(&elem, &val.ty, val.span, "`arena.set` value");
           Some(TypedExpr {
             kind: TypedExprKind::IntrinsicCall {
               op: IntrinsicOp::ArenaSet,
@@ -9877,11 +9912,11 @@ impl<'a> TypeChecker<'a> {
         } else {
           Some(err(
             self,
-            format!("`Arena.set` expects `Arena[T]`, found `{}`", self.ty_str(&a.ty)),
+            format!("`arena.set` expects `Arena[T]`, found `{}`", self.ty_str(&a.ty)),
           ))
         }
       }
-      "Arena.len" => {
+      "arena.len" => {
         if !self.check_arity(name, args, 1, span) {
           return Some(self.err_expr(span));
         }
@@ -9898,7 +9933,7 @@ impl<'a> TypeChecker<'a> {
         } else {
           Some(err(
             self,
-            format!("`Arena.len` expects `Arena[T]`, found `{}`", self.ty_str(&a.ty)),
+            format!("`arena.len` expects `Arena[T]`, found `{}`", self.ty_str(&a.ty)),
           ))
         }
       }
@@ -10017,7 +10052,7 @@ impl<'a> TypeChecker<'a> {
       }
 
       // ===== NonEmpty[T] =====
-      "NonEmpty.new" => {
+      "nonempty.new" => {
         if !self.check_arity(name, args, 2, span) {
           return Some(self.err_expr(span));
         }
@@ -10028,7 +10063,7 @@ impl<'a> TypeChecker<'a> {
         let head = self.check_expr(&args[0], exp_elem);
         let elem = head.ty.clone();
         let tail = self.check_expr(&args[1], Some(&Ty::Vec(Box::new(elem.clone()))));
-        self.expect_ty_match(&Ty::Vec(Box::new(elem.clone())), &tail.ty, tail.span, "`NonEmpty.new` tail");
+        self.expect_ty_match(&Ty::Vec(Box::new(elem.clone())), &tail.ty, tail.span, "`nonempty.new` tail");
         Some(TypedExpr {
           kind: TypedExprKind::IntrinsicCall {
             op: IntrinsicOp::NonEmptyNew,
@@ -10038,7 +10073,7 @@ impl<'a> TypeChecker<'a> {
           span,
         })
       }
-      "NonEmpty.from_vec" => {
+      "nonempty.from_vec" => {
         if !self.check_arity(name, args, 1, span) {
           return Some(self.err_expr(span));
         }
@@ -10056,11 +10091,11 @@ impl<'a> TypeChecker<'a> {
         } else {
           Some(err(
             self,
-            format!("`NonEmpty.from_vec` expects `Vec[T]`, found `{}`", self.ty_str(&v.ty)),
+            format!("`nonempty.from_vec` expects `Vec[T]`, found `{}`", self.ty_str(&v.ty)),
           ))
         }
       }
-      "NonEmpty.head" => {
+      "nonempty.head" => {
         if !self.check_arity(name, args, 1, span) {
           return Some(self.err_expr(span));
         }
@@ -10077,11 +10112,11 @@ impl<'a> TypeChecker<'a> {
         } else {
           Some(err(
             self,
-            format!("`NonEmpty.head` expects `NonEmpty[T]`, found `{}`", self.ty_str(&ne.ty)),
+            format!("`nonempty.head` expects `NonEmpty[T]`, found `{}`", self.ty_str(&ne.ty)),
           ))
         }
       }
-      "NonEmpty.len" => {
+      "nonempty.len" => {
         if !self.check_arity(name, args, 1, span) {
           return Some(self.err_expr(span));
         }
@@ -10098,18 +10133,18 @@ impl<'a> TypeChecker<'a> {
         } else {
           Some(err(
             self,
-            format!("`NonEmpty.len` expects `NonEmpty[T]`, found `{}`", self.ty_str(&ne.ty)),
+            format!("`nonempty.len` expects `NonEmpty[T]`, found `{}`", self.ty_str(&ne.ty)),
           ))
         }
       }
-      "NonEmpty.push" => {
+      "nonempty.push" => {
         if !self.check_arity(name, args, 2, span) {
           return Some(self.err_expr(span));
         }
         let ne = self.check_expr(&args[0], None);
         if let Ty::NonEmpty(elem) = ne.ty.clone() {
           let x = self.check_expr(&args[1], Some(&elem));
-          self.expect_ty_match(&elem, &x.ty, x.span, "`NonEmpty.push` element");
+          self.expect_ty_match(&elem, &x.ty, x.span, "`nonempty.push` element");
           Some(TypedExpr {
             kind: TypedExprKind::IntrinsicCall {
               op: IntrinsicOp::NonEmptyPush,
@@ -10121,17 +10156,17 @@ impl<'a> TypeChecker<'a> {
         } else {
           Some(err(
             self,
-            format!("`NonEmpty.push` expects `NonEmpty[T]`, found `{}`", self.ty_str(&ne.ty)),
+            format!("`nonempty.push` expects `NonEmpty[T]`, found `{}`", self.ty_str(&ne.ty)),
           ))
         }
       }
-      "NonEmpty.get" => {
+      "nonempty.get" => {
         if !self.check_arity(name, args, 2, span) {
           return Some(self.err_expr(span));
         }
         let ne = self.check_expr(&args[0], None);
         let idx = self.check_expr(&args[1], Some(&Ty::Usize));
-        self.expect_ty_match(&Ty::Usize, &idx.ty, idx.span, "`NonEmpty.get` index");
+        self.expect_ty_match(&Ty::Usize, &idx.ty, idx.span, "`nonempty.get` index");
         if let Ty::NonEmpty(elem) = ne.ty.clone() {
           Some(TypedExpr {
             kind: TypedExprKind::IntrinsicCall {
@@ -10144,7 +10179,7 @@ impl<'a> TypeChecker<'a> {
         } else {
           Some(err(
             self,
-            format!("`NonEmpty.get` expects `NonEmpty[T]`, found `{}`", self.ty_str(&ne.ty)),
+            format!("`nonempty.get` expects `NonEmpty[T]`, found `{}`", self.ty_str(&ne.ty)),
           ))
         }
       }
@@ -10994,6 +11029,9 @@ impl<'a> TypeChecker<'a> {
         return AdlOutcome::Resolved(res);
       }
       if let Some(res) = self.try_check_phase4_call(&qual, type_args, args, expected, span) {
+        return AdlOutcome::Resolved(res);
+      }
+      if let Some(res) = self.try_check_trait_or_test_call(&qual, type_args, args, expected, span) {
         return AdlOutcome::Resolved(res);
       }
       return AdlOutcome::NotFound {
@@ -12990,7 +13028,7 @@ fn is_builtin_len_ty(ty: &Ty) -> bool {
 fn builtin_defining_module(ty: &Ty) -> Option<&'static str> {
   match ty {
     Ty::Vec(_) => Some("std.collections.vec"),
-    Ty::Slice(_) => Some("std.slice"),
+    Ty::Slice(_) => Some("std.collections.slice"),
     Ty::Map(_, _) => Some("std.collections.map"),
     Ty::Set(_) => Some("std.collections.set"),
     Ty::Arena(_) => Some("std.collections.arena"),
@@ -13000,6 +13038,7 @@ fn builtin_defining_module(ty: &Ty) -> Option<&'static str> {
     Ty::Grid(_) => Some("std.collections.grid"),
     Ty::NonEmpty(_) => Some("std.collections.nonempty"),
     Ty::String => Some("std.string"),
+    Ty::F32 | Ty::F64 => Some("std.float"),
     Ty::BigInt => Some("std.bigint"),
     Ty::Hasher => Some("std.hasher"),
     Ty::Array(_, _) => Some("std.collections.array"),
@@ -13031,7 +13070,7 @@ fn builtin_adl_target(ty: &Ty, fn_name: &str) -> Option<(&'static str, &'static 
         | "next_permutation"
     )
     .then_some(("std.collections.vec", "vec")),
-    Ty::Slice(_) => matches!(fn_name, "get" | "slice" | "to_vec").then_some(("std.slice", "slice")),
+    Ty::Slice(_) => matches!(fn_name, "get" | "slice" | "to_vec").then_some(("std.collections.slice", "slice")),
     Ty::Map(_, _) => matches!(
       fn_name,
       "insert" | "get" | "contains" | "remove" | "keys" | "values" | "update"
@@ -13043,16 +13082,17 @@ fn builtin_adl_target(ty: &Ty, fn_name: &str) -> Option<(&'static str, &'static 
     )
     .then_some(("std.collections.set", "set")),
     Ty::SortedMap(_, _) => {
-      matches!(fn_name, "insert" | "get" | "min_key" | "keys").then_some(("std.collections.sorted_map", "SortedMap"))
+      matches!(fn_name, "insert" | "get" | "min_key" | "keys").then_some(("std.collections.sorted_map", "sorted_map"))
     }
     Ty::Deque(_) => {
       matches!(fn_name, "push_back" | "push_front" | "pop_front" | "pop_back" | "get")
-        .then_some(("std.collections.deque", "Deque"))
+        .then_some(("std.collections.deque", "deque"))
     }
-    Ty::Heap(_) => matches!(fn_name, "push" | "peek" | "pop").then_some(("std.collections.heap", "Heap")),
+    Ty::Heap(_) => matches!(fn_name, "push" | "peek" | "pop").then_some(("std.collections.heap", "heap")),
     Ty::Grid(_) => matches!(fn_name, "rows" | "cols" | "get" | "set").then_some(("std.collections.grid", "grid")),
-    Ty::NonEmpty(_) => matches!(fn_name, "head" | "push" | "get").then_some(("std.collections.nonempty", "NonEmpty")),
-    Ty::Arena(_) => matches!(fn_name, "alloc" | "get" | "set").then_some(("std.collections.arena", "Arena")),
+    Ty::NonEmpty(_) => matches!(fn_name, "head" | "push" | "get").then_some(("std.collections.nonempty", "nonempty")),
+    Ty::Arena(_) => matches!(fn_name, "alloc" | "get" | "set").then_some(("std.collections.arena", "arena")),
+    Ty::F32 | Ty::F64 => matches!(fn_name, "is_nan" | "is_finite" | "ieee_eq").then_some(("std.float", "float")),
     Ty::String => matches!(
       fn_name,
       "concat"
@@ -13266,7 +13306,7 @@ fn intrinsic_std_exports(mod_path: &str) -> (&'static [&'static str], &'static [
         "converge",
       ],
     ),
-    "std.slice" => (&["Slice"], &[]),
+    "std.collections.slice" => (&["Slice"], &[]),
     "std.collections.map" => (&["Map"], &[]),
     "std.collections.set" => (&["Set"], &[]),
     "std.collections.deque" => (&["Deque"], &[]),

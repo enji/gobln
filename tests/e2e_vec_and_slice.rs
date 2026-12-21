@@ -168,7 +168,7 @@ fn assert_traps_on_both_targets(name: &str, src: &str) {
 #[test]
 fn e2e_std_slice_module_subslicing_cow_and_to_vec_wasi_and_native() {
   let src = r#"
-use std.slice.{Slice, slice_sum_i64};
+use std.collections.slice.{Slice, slice_sum_i64};
 use std.testing.{assert, assert_eq};
 
 fn main() with(Console) {
@@ -541,7 +541,7 @@ fn main() with(Console) {
 #[test]
 fn e2e_native_zero_leak_vec_and_slice_operations() {
   let src = r#"
-use std.slice.{Slice, slice_sum_i64};
+use std.collections.slice.{Slice, slice_sum_i64};
 use std.testing.assert;
 
 extern "C" {
@@ -628,10 +628,14 @@ fn main() with(Ffi, Console) {
 
 #[test]
 fn typeck_checks_std_slice_split_and_trait_bounds_for_vec_ops() {
-  // 1. `use std.slice.Slice;` and `use std.slice;` succeed; `use std.collections.vec.Slice;` is rejected.
-  let ok_slice = "use std.slice.Slice;\nfn f(s: Slice[i64]) -> usize { slice.len(s) }\n";
+  // 1. `use std.collections.slice.Slice;` and `use std.slice;` succeed; `use std.collections.vec.Slice;` is rejected.
+  let ok_slice = "use std.collections.slice.Slice;\nfn f(s: Slice[i64]) -> usize { slice.len(s) }\n";
   let ast_ok = parse_source("ok_slice.gob", ok_slice).expect("parse ok");
-  check_program("ok_slice.gob", ok_slice, &ast_ok).expect("std.slice.Slice must resolve");
+  check_program("ok_slice.gob", ok_slice, &ast_ok).expect("std.collections.slice.Slice must resolve");
+  let old_slice = "use std.slice.Slice;\nfn f(s: Slice[i64]) -> usize { slice.len(s) }\n";
+  let ast_old = parse_source("old_slice.gob", old_slice).expect("parse ok");
+  check_program("old_slice.gob", old_slice, &ast_old)
+    .expect_err("std.slice.Slice must be rejected after moving to std.collections.slice");
 
   let old_vec_slice = "use std.collections.vec.Slice;\nfn f() {}\n";
   let ast_old = parse_source("old_vec_slice.gob", old_vec_slice).expect("parse ok");
