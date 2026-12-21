@@ -380,7 +380,7 @@ fn extract_module_recursive(
       Item::Const(c) => Some(DocItem {
         kind: DocItemKind::Const,
         name: c.name.clone(),
-        signature: format!("{}: {}", c.name, render_type_expr(&c.ty)),
+        signature: format!("const {}: {}", c.name, render_type_expr(&c.ty)),
         doc: c.doc.clone(),
         members: Vec::new(),
         span: c.span,

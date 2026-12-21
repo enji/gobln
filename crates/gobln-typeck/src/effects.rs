@@ -2112,6 +2112,7 @@ impl<'a> TypeChecker<'a> {
           let new_body = self.strip_tail_resume_rec(&arm.body, in_tail, eff_name, op_name);
           new_arms.push(gobln_syntax::ast::MatchArm {
             pattern: arm.pattern.clone(),
+            guard: arm.guard.clone(),
             body: new_body,
             span: arm.span,
           });

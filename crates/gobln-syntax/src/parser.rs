@@ -220,7 +220,14 @@ impl<'a> Parser<'a> {
         let valid_target = self.at_builtin_fn()
           || matches!(
             self.current().kind,
-            TokenKind::Pub | TokenKind::Fn | TokenKind::Type | TokenKind::Enum | TokenKind::Effect | TokenKind::Let | TokenKind::Mod
+            TokenKind::Pub
+              | TokenKind::Fn
+              | TokenKind::Type
+              | TokenKind::Enum
+              | TokenKind::Effect
+              | TokenKind::Const
+              | TokenKind::Let
+              | TokenKind::Mod
           );
         if next_line > last_line + 1 {
           let diag = self
@@ -459,7 +466,21 @@ impl<'a> Parser<'a> {
         Err(())
       }
       TokenKind::Effect => self.parse_effect_or_alias_decl(doc),
-      TokenKind::Let => self.parse_const_decl(doc, is_pub).map(Item::Const),
+      TokenKind::Const => self.parse_const_decl(doc, is_pub).map(Item::Const),
+      TokenKind::Let => {
+        let lspan = self.current().span;
+        let diag = self
+          .error(
+            E0109_FORBIDDEN_CONSTRUCT,
+            "top-level `let` declarations are removed; use `const NAME: Type = expr;` instead",
+            lspan,
+          )
+          .with_expected("`const NAME: Type = expr;`")
+          .with_actual("`let`")
+          .with_hint("Use `const NAME: Type = expr;` for module-level constants (pure expressions allowed, explicit type annotation required).");
+        self.diagnostics.push(diag);
+        self.parse_const_decl_with_kw(TokenKind::Let, doc, is_pub).map(Item::Const)
+      }
       TokenKind::Extern if !is_pub => self.parse_extern_block().map(Item::Extern),
       TokenKind::Test if !is_pub => self.parse_test_decl().map(Item::Test),
       _ => {
@@ -483,7 +504,11 @@ impl<'a> Parser<'a> {
   }
 
   fn parse_const_decl(&mut self, doc: Option<String>, is_pub: bool) -> Result<ConstDecl, ()> {
-    let start = self.expect(&TokenKind::Let)?.span;
+    self.parse_const_decl_with_kw(TokenKind::Const, doc, is_pub)
+  }
+
+  fn parse_const_decl_with_kw(&mut self, kw: TokenKind, doc: Option<String>, is_pub: bool) -> Result<ConstDecl, ()> {
+    let start = self.expect(&kw)?.span;
     let cur = self.current().clone();
     let name = match cur.kind {
       TokenKind::UpperIdent(n) | TokenKind::LowerIdent(n) => {
@@ -494,7 +519,7 @@ impl<'a> Parser<'a> {
         let diag = self
           .error(
             E0101_UNEXPECTED_TOKEN,
-            format!("expected constant identifier after `let`, found {}", cur.kind.description()),
+            format!("expected constant identifier after `const`, found {}", cur.kind.description()),
             cur.span,
           )
           .with_expected("identifier (e.g. `PI`)")
@@ -503,7 +528,20 @@ impl<'a> Parser<'a> {
         return Err(());
       }
     };
-    self.expect(&TokenKind::Colon)?;
+    if !self.eat(&TokenKind::Colon) {
+      let cspan = self.current().span;
+      let diag = self
+        .error(
+          E0101_UNEXPECTED_TOKEN,
+          format!("constant `{name}` requires an explicit type annotation `: Type`"),
+          cspan,
+        )
+        .with_expected("`: Type`")
+        .with_actual(self.current().kind.description())
+        .with_hint(format!("Write `const {name}: Type = expr;`."));
+      self.diagnostics.push(diag);
+      return Err(());
+    }
     let ty = self.parse_type_expr()?;
     self.expect(&TokenKind::Eq)?;
     let value = self.parse_expr()?;
@@ -1745,6 +1783,20 @@ impl<'a> Parser<'a> {
             self.advance();
           }
         }
+        TokenKind::Const => {
+          let cspan = self.current().span;
+          let diag = self
+            .error(
+              E0109_FORBIDDEN_CONSTRUCT,
+              "`const` declarations are only allowed at module scope",
+              cspan,
+            )
+            .with_expected("`let`")
+            .with_actual("`const`")
+            .with_hint("Use `let x = expr;` for local bindings inside functions and blocks.");
+          self.diagnostics.push(diag);
+          self.advance();
+        }
         TokenKind::Let => {
           let let_start = self.advance().span;
           let pattern = self.parse_pattern()?;
@@ -2457,24 +2509,13 @@ impl<'a> Parser<'a> {
       } else if self.eat(&TokenKind::Dot) {
         let cur = self.current().clone();
         match cur.kind {
-          TokenKind::LowerIdent(field) => {
+          TokenKind::LowerIdent(field) | TokenKind::UpperIdent(field) => {
             self.advance();
             let span = expr.span.merge(cur.span);
             expr = Expr {
               kind: ExprKind::FieldAccess {
                 base: Box::new(expr),
                 field,
-              },
-              span,
-            };
-          }
-          TokenKind::UpperIdent(const_name) if Self::is_dotted_path(&expr) => {
-            self.advance();
-            let span = expr.span.merge(cur.span);
-            expr = Expr {
-              kind: ExprKind::FieldAccess {
-                base: Box::new(expr),
-                field: const_name,
               },
               span,
             };
@@ -3011,25 +3052,11 @@ impl<'a> Parser<'a> {
             ));
           self.diagnostics.push(diag);
           Err(())
-        } else if name
-          .bytes()
-          .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
-        {
+        } else {
           Ok(Expr {
             kind: ExprKind::Var(name),
             span: cur.span,
           })
-        } else {
-          let diag = self
-            .error(
-              E0101_UNEXPECTED_TOKEN,
-              format!("expected `.` after PascalCase identifier `{name}`"),
-              self.current().span,
-            )
-            .with_expected("`.`")
-            .with_actual(self.current().kind.description());
-          self.diagnostics.push(diag);
-          Err(())
         }
       }
       TokenKind::LBracket => {
@@ -3193,6 +3220,11 @@ impl<'a> Parser<'a> {
       let mut arms = Vec::new();
       while !self.at(&TokenKind::RBrace) && !self.at(&TokenKind::Eof) {
         let pattern = self.parse_pattern()?;
+        let guard = if self.eat(&TokenKind::If) {
+          Some(self.parse_expr()?)
+        } else {
+          None
+        };
         if self.at(&TokenKind::FatArrow) {
           let bad = self.advance();
           let diag = self
@@ -3206,7 +3238,12 @@ impl<'a> Parser<'a> {
         self.expect(&TokenKind::Arrow)?;
         let body = self.parse_expr()?;
         let span = pattern.span.merge(body.span);
-        arms.push(MatchArm { pattern, body, span });
+        arms.push(MatchArm {
+          pattern,
+          guard,
+          body,
+          span,
+        });
         if !self.eat(&TokenKind::Comma) {
           break;
         }
@@ -3510,15 +3547,6 @@ impl<'a> Parser<'a> {
             },
             span: cur.span.merge(end),
           })
-        } else if name == "None" && !self.at(&TokenKind::LParen) && !self.at(&TokenKind::LBrace) {
-          Ok(Pattern {
-            kind: PatternKind::Enum {
-              enum_name: "Option".to_string(),
-              variant_name: "None".to_string(),
-              args: Vec::new(),
-            },
-            span: cur.span,
-          })
         } else if self.at(&TokenKind::LBrace) || self.at(&TokenKind::LParen) {
           let diag = self
             .error(
@@ -3531,19 +3559,12 @@ impl<'a> Parser<'a> {
           self.diagnostics.push(diag);
           Err(())
         } else {
-          let diag = self
-            .error(
-              E0101_UNEXPECTED_TOKEN,
-              format!(
-                "expected `.` for enum variant pattern after `{name}`, found {}",
-                self.peek_kind(0).description()
-              ),
-              self.current().span,
-            )
-            .with_expected("`.`")
-            .with_actual(self.peek_kind(0).description());
-          self.diagnostics.push(diag);
-          Err(())
+          // Case-independent parsing: bare identifiers parse as `PatternKind::Var` and are
+          // resolved as unit variants vs shadowing errors vs bindings in `gobln-typeck`.
+          Ok(Pattern {
+            kind: PatternKind::Var(name),
+            span: cur.span,
+          })
         }
       }
       _ => {

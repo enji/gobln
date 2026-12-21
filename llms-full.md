@@ -471,9 +471,9 @@ fn main() with(Console) {
 - `fn range_sum_inclusive(start: i64, end: i64) -> i64`
 
 ### `std.math`
-- `let PI: f64`
-- `let TAU: f64`
-- `let E: f64`
+- `let const PI: f64`
+- `let const TAU: f64`
+- `let const E: f64`
 - `fn abs_i64(x: i64) -> i64`
 - `fn gcd(a: u64, b: u64) -> u64`
 - `fn lcm(a: u64, b: u64) -> u64`

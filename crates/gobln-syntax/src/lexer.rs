@@ -493,6 +493,7 @@ impl<'a> Lexer<'a> {
       "pub" => TokenKind::Pub,
       "fn" => TokenKind::Fn,
       "let" => TokenKind::Let,
+      "const" => TokenKind::Const,
       "type" => TokenKind::Type,
       "enum" => TokenKind::Enum,
       "mod" => TokenKind::Mod,
@@ -1898,8 +1899,8 @@ fn forbidden_keyword_hint(word: &str) -> Option<&'static str> {
     "return" => Some(
       "Explicit `return` is forbidden; gobln is expression-oriented. Place the return value as the final expression of the block.",
     ),
-    "mut" | "var" | "const" => Some(
-      "Mutable/variant binding keywords (`mut`, `var`, `const`) are forbidden. Use strictly immutable `let x = expr;` bindings (same-scope shadowing is allowed).",
+    "mut" | "var" => Some(
+      "Mutable binding keywords (`mut`, `var`) are forbidden. Use `const NAME: Type = expr;` at module scope or strictly immutable `let x = expr;` inside functions.",
     ),
     _ => None,
   }

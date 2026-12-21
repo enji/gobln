@@ -186,8 +186,11 @@ shebang         = '#!' { any_char_except_lf } ( '\n' | EOF ) ;
 item            = [ doc_comments ] ( fn_decl | builtin_fn_decl | const_decl | type_decl | enum_decl | effect_decl )
                 | test_decl ;
 
-(* Module constant declaration *)
-const_decl      = [ 'pub' ] 'let' pascal_ident ':' type_expr '=' expr ';' ;
+- **Module constant declaration (`const`):**
+  ```ebnf
+  const_decl      = 'const' ident ':' type_expr '=' expr ';' ;
+  ```
+  (Top-level `let` is removed: `E0109_FORBIDDEN_CONSTRUCT`. `const` requires an explicit `: Type` annotation, allows pure expressions including constructors/calls, forbids effects/cycles/shadowing, and is only allowed at module scope / inside `mod { ... }`.)
 
 (* Built-in unit test *)
 test_decl       = 'test' string_lit block_expr ;
@@ -299,15 +302,14 @@ pascal_path_expr = pascal_ident { '.' pascal_ident } [ '.' snake_ident ] [ [ typ
 
 if_expr         = 'if' expr block_expr 'else' ( if_expr | block_expr ) ;
 match_expr      = 'match' expr '{' [ match_arm { ',' match_arm } [ ',' ] ] '}' ;
-match_arm       = pattern '->' expr ;
+match_arm       = pattern [ 'if' expr ] '->' expr ;
 handle_expr     = 'handle' expr '{' [ handler_arm { ',' handler_arm } [ ',' ] ] '}' ;
 handler_arm     = pascal_ident [ type_args ] '.' snake_ident '(' [ ident_list ] ')' '->' expr ;
 
 (* Patterns *)
 pattern         = '_' | int_lit | '-' int_lit | char_lit | byte_lit | bool_lit | string_lit
                 | '(' ')' | '(' pattern ',' [ pattern_list ] ')'
-                | snake_ident
-                | pascal_ident [ '.' pascal_ident ] [ '(' [ pattern_list ] ')' ] ;
+                | ident [ '.' ident ] [ '(' [ pattern_list ] ')' ] ;  (* case-independent; unit variants vs shadowing vs binding resolved in typeck *)
 ```
 
 ---

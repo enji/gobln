@@ -601,9 +601,9 @@ and portable `f64` math constants and functions with identical behavior on
 Import specific items via `use std.math.{gcd, mod_pow, popcount, PI, sqrt};`
 or import the module via `use std.math;` and call `math.gcd(...)`, `math.PI`, etc.
 
-- `let PI: f64` — Archimedes' constant $\pi \approx 3.141592653589793$.
-- `let TAU: f64` — The full circle constant $\tau = 2\pi \approx 6.283185307179586$.
-- `let E: f64` — Euler's number $e \approx 2.718281828459045$.
+- `let const PI: f64` — Archimedes' constant $\pi \approx 3.141592653589793$.
+- `let const TAU: f64` — The full circle constant $\tau = 2\pi \approx 6.283185307179586$.
+- `let const E: f64` — Euler's number $e \approx 2.718281828459045$.
 - `fn abs_i64(x: i64) -> i64` — Returns the absolute value of `x`.
 - `fn gcd(a: u64, b: u64) -> u64` — Computes the greatest common divisor of `a` and `b` via Euclid's algorithm.
 - `fn lcm(a: u64, b: u64) -> u64` — Computes the least common multiple of `a` and `b`.

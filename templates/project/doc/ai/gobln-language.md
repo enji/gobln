@@ -52,8 +52,11 @@ Concise reference for writing valid `.gob` code.
 
 ## 3. Bindings, Comments, Imports, Functions, Lambdas & Pipelines
 
-- **Immutable bindings & comments:**
-  - Bindings use `let x = expr;` exclusively (`mut`, `var`, `const`, variable reassignment `x = expr;`, and compound assignments are forbidden). Same-scope `let` shadowing is permitted.
+- **Immutable bindings, `const` & comments:**
+  - Module-level constants use `const NAME: Type = expr;` (top-level `let` is removed with `E0109`; type annotation is mandatory; pure expressions including calls/constructors like `path.new("a")` are allowed; effects, cycles, and duplicates are rejected; forward references between `const` items work). `const` is forbidden inside blocks.
+  - Local bindings use `let x = expr;` (`mut`, `var`, reassignment `x = expr;`, and compound assignments are forbidden). Local `let`, params, closure params, and `match` bindings are **case-insensitive** (`let A: Path = path.new("a"); A.join("b")`), and local-to-local `let` rebinding is allowed.
+  - **Shadowing prohibited (`E0204`):** `const`, `let`, params, local `fn`, closures, and `match` bindings may NOT shadow types, traits, effects, `const` bindings, or in-scope enum variants. Lowercase module names remain shadowable by local values (value wins on `.`; use `expr.(mod.fn)(args)` to disambiguate).
+  - **`match` Rule M2 (guards):** Match arms support `pattern if guard -> expr`. Only enum variants match as variants; bare non-variant identifiers bind variables (or error if colliding with `const`/type/trait/effect — compare constants with guards: `v if v == LIMIT -> ...`). Guarded arms do not satisfy exhaustiveness.
   - Only single-line `// ...` comments are allowed (`/* ... */` block comments are forbidden). Doc comments `/// ...` are allowed only immediately before top-level declarations with no blank lines in between.
 - `use` statements MUST appear at the top of the file before any declaration. Wildcard imports (`use mod.*;`) are forbidden.
   - Single-item imports use dot path: `use std.io.Console;`, `use std.sys.Sys;`, `use std.string.ParseError;`, `use std.collections.deque.Deque;`

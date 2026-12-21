@@ -100,7 +100,7 @@ pub(crate) struct TypeChecker<'a> {
   pub(crate) module_imports: HashMap<String, ModuleImportScope>,
   /// Owner module path for selectively imported generic functions in `generic_fn_decls`.
   pub(crate) generic_fn_owners: HashMap<String, String>,
-  /// Lexical/imported top-level constants (`pub let PI: f64 = ...;`).
+  /// Lexical/imported top-level constants (`const PI: f64 = ...;`).
   pub(crate) module_consts: HashMap<String, TypedExpr>,
   /// Per-module top-level constants visible inside that module's own function bodies.
   pub(crate) module_all_consts: HashMap<String, HashMap<String, TypedExpr>>,
@@ -344,6 +344,297 @@ impl<'a> TypeChecker<'a> {
       }
     }
     None
+  }
+
+  pub(crate) fn lookup_const_in_scope(&self, name: &str) -> Option<&TypedExpr> {
+    if let Some(ref cur_mod) = self.current_checking_module
+      && let Some(c_expr) = self.scope_ancestors(cur_mod).into_iter().find_map(|anc| {
+        self.module_all_consts.get(&anc).and_then(|m| m.get(name)).or_else(|| {
+          self
+            .module_imports
+            .get(&anc)
+            .and_then(|scope| scope.imported_symbols.get(name))
+            .and_then(|src_mod| self.module_all_consts.get(src_mod))
+            .and_then(|m| m.get(name))
+        })
+      })
+    {
+      return Some(c_expr);
+    }
+    self.module_consts.get(name)
+  }
+
+  fn is_builtin_type_name(name: &str) -> bool {
+    matches!(
+      name,
+      "i32"
+        | "i64"
+        | "u8"
+        | "u16"
+        | "u32"
+        | "u64"
+        | "usize"
+        | "f32"
+        | "f64"
+        | "bool"
+        | "char"
+        | "String"
+        | "Option"
+        | "Result"
+        | "Step"
+        | "Vec"
+        | "Slice"
+        | "Array"
+        | "Map"
+        | "Set"
+        | "Deque"
+        | "SortedMap"
+        | "Heap"
+        | "Grid"
+        | "NonEmpty"
+        | "Arena"
+        | "Id"
+        | "BitSet"
+        | "PriorityQueue"
+        | "BigInt"
+        | "Hasher"
+    )
+  }
+
+  fn is_prelude_variant_name(name: &str) -> bool {
+    matches!(name, "Some" | "None" | "Ok" | "Err" | "Continue" | "Stop")
+  }
+
+  fn check_forbidden_shadow(&mut self, name: &str, binding_kind: &str, span: Span, is_match_pattern: bool) -> bool {
+    if name == "_" || name.starts_with("__") {
+      return false;
+    }
+    if self.lookup_const_in_scope(name).is_some() {
+      let mut d = self.diag(
+        E0204_DUPLICATE_DEFINITION,
+        format!("{binding_kind} `{name}` cannot shadow `const {name}`"),
+        span,
+      );
+      if is_match_pattern {
+        d = d.with_hint(format!("Use a guard instead: `v if v == {name} -> ...`."));
+      }
+      self.diagnostics.push(d);
+      return true;
+    }
+    if Self::is_builtin_type_name(name)
+      || self.lookup_type_symbol_in_scope(name).is_some()
+      || self.lookup_generic_type_in_scope(name).is_some()
+      || self.lookup_generic_enum_in_scope(name).is_some()
+    {
+      self.diagnostics.push(self.diag(
+        E0204_DUPLICATE_DEFINITION,
+        format!("{binding_kind} `{name}` cannot shadow type `{name}`"),
+        span,
+      ));
+      return true;
+    }
+    if self.trait_names.contains_key(name) || crate::traits::CLOSED_BOUND_TRAITS.contains(&name) {
+      self.diagnostics.push(self.diag(
+        E0204_DUPLICATE_DEFINITION,
+        format!("{binding_kind} `{name}` cannot shadow trait `{name}`"),
+        span,
+      ));
+      return true;
+    }
+    if self.effect_names.contains_key(name) || self.effect_aliases.contains_key(name) {
+      self.diagnostics.push(self.diag(
+        E0204_DUPLICATE_DEFINITION,
+        format!("{binding_kind} `{name}` cannot shadow effect `{name}`"),
+        span,
+      ));
+      return true;
+    }
+    if Self::is_prelude_variant_name(name) || self.imported_enum_variants.contains_key(name) {
+      self.diagnostics.push(self.diag(
+        E0204_DUPLICATE_DEFINITION,
+        format!("{binding_kind} `{name}` cannot shadow enum variant `{name}`"),
+        span,
+      ));
+      return true;
+    }
+    false
+  }
+
+  fn collect_const_refs_in_expr(expr: &Expr, bound: &HashSet<String>, out: &mut Vec<String>) {
+    match &expr.kind {
+      ExprKind::Var(name) => {
+        if !name.contains('.') && !bound.contains(name) {
+          out.push(name.clone());
+        }
+      }
+      ExprKind::FieldAccess { base, .. } => Self::collect_const_refs_in_expr(base, bound, out),
+      ExprKind::Try(e) | ExprKind::Unary { operand: e, .. } | ExprKind::Conv { expr: e, .. } | ExprKind::RangeFrom { start: e } => {
+        Self::collect_const_refs_in_expr(e, bound, out);
+      }
+      ExprKind::Binary { lhs, rhs, .. } => {
+        Self::collect_const_refs_in_expr(lhs, bound, out);
+        Self::collect_const_refs_in_expr(rhs, bound, out);
+      }
+      ExprKind::Range { start, end, .. } => {
+        Self::collect_const_refs_in_expr(start, bound, out);
+        Self::collect_const_refs_in_expr(end, bound, out);
+      }
+      ExprKind::Tuple(es) | ExprKind::ArrayLit(es) => {
+        for e in es {
+          Self::collect_const_refs_in_expr(e, bound, out);
+        }
+      }
+      ExprKind::EnumCtor { args, .. } => {
+        for e in args {
+          Self::collect_const_refs_in_expr(e, bound, out);
+        }
+      }
+      ExprKind::Call { callee, args, .. } => {
+        Self::collect_const_refs_in_expr(callee, bound, out);
+        for a in args {
+          Self::collect_const_refs_in_expr(a, bound, out);
+        }
+      }
+      ExprKind::Index { base, index } => {
+        Self::collect_const_refs_in_expr(base, bound, out);
+        Self::collect_const_refs_in_expr(index, bound, out);
+      }
+      ExprKind::If {
+        cond,
+        then_branch,
+        else_branch,
+      } => {
+        Self::collect_const_refs_in_expr(cond, bound, out);
+        Self::collect_const_refs_in_block(then_branch, bound, out);
+        Self::collect_const_refs_in_expr(else_branch, bound, out);
+      }
+      ExprKind::Match { scrutinee, arms } => {
+        Self::collect_const_refs_in_expr(scrutinee, bound, out);
+        for arm in arms {
+          let mut inner = bound.clone();
+          Self::collect_pattern_var_names(&arm.pattern, &mut inner);
+          if let Some(ref g) = arm.guard {
+            Self::collect_const_refs_in_expr(g, &inner, out);
+          }
+          Self::collect_const_refs_in_expr(&arm.body, &inner, out);
+        }
+      }
+      ExprKind::Block(b) => Self::collect_const_refs_in_block(b, bound, out),
+      ExprKind::Lambda(lam) => {
+        let mut inner = bound.clone();
+        for p in &lam.params {
+          inner.insert(p.clone());
+        }
+        Self::collect_const_refs_in_block(&lam.body, &inner, out);
+      }
+      _ => {}
+    }
+  }
+
+  fn collect_const_refs_in_block(block: &Block, bound: &HashSet<String>, out: &mut Vec<String>) {
+    let mut inner = bound.clone();
+    for stmt in &block.stmts {
+      match stmt {
+        Stmt::Let { pattern, value, .. } => {
+          Self::collect_const_refs_in_expr(value, &inner, out);
+          Self::collect_pattern_var_names(pattern, &mut inner);
+        }
+        Stmt::Guard { cond, .. } => Self::collect_const_refs_in_expr(cond, &inner, out),
+        Stmt::Expr { expr: e, .. } => Self::collect_const_refs_in_expr(e, &inner, out),
+        Stmt::Fn(_) => {}
+      }
+    }
+    if let Some(ref tail) = block.tail {
+      Self::collect_const_refs_in_expr(tail, &inner, out);
+    }
+  }
+
+  fn check_module_consts(&mut self, consts: Vec<ConstDecl>, target_mod: Option<&str>) {
+    let mut decl_map: HashMap<String, ConstDecl> = HashMap::new();
+    let mut order: Vec<String> = Vec::new();
+    for c in consts {
+      if decl_map.contains_key(&c.name) {
+        self.diagnostics.push(self.diag(
+          E0204_DUPLICATE_DEFINITION,
+          format!("duplicate `const` declaration `{}` in the same module", c.name),
+          c.span,
+        ));
+        continue;
+      }
+      let _ = self.check_forbidden_shadow(&c.name, "`const`", c.span, false);
+      order.push(c.name.clone());
+      decl_map.insert(c.name.clone(), c);
+    }
+    let mut visiting: HashSet<String> = HashSet::new();
+    let mut visited: HashSet<String> = HashSet::new();
+    for name in order {
+      self.resolve_const_dfs(&name, &decl_map, &mut visiting, &mut visited, target_mod);
+    }
+  }
+
+  fn resolve_const_dfs(
+    &mut self,
+    name: &str,
+    decl_map: &HashMap<String, ConstDecl>,
+    visiting: &mut HashSet<String>,
+    visited: &mut HashSet<String>,
+    target_mod: Option<&str>,
+  ) {
+    if visited.contains(name) {
+      return;
+    }
+    let Some(c) = decl_map.get(name) else {
+      return;
+    };
+    if !visiting.insert(name.to_string()) {
+      self.diagnostics.push(self.diag(
+        E0208_INVALID_OPERATION,
+        format!("cyclic `const` dependency involving `{name}`"),
+        c.span,
+      ));
+      return;
+    }
+    let mut refs = Vec::new();
+    Self::collect_const_refs_in_expr(&c.value, &HashSet::new(), &mut refs);
+    for r in refs {
+      if decl_map.contains_key(&r) {
+        if visiting.contains(&r) {
+          self.diagnostics.push(self.diag(
+            E0208_INVALID_OPERATION,
+            format!("cyclic `const` dependency involving `{name}` and `{r}`"),
+            c.span,
+          ));
+          visiting.remove(name);
+          visited.insert(name.to_string());
+          return;
+        }
+        self.resolve_const_dfs(&r, decl_map, visiting, visited, target_mod);
+      }
+    }
+    let prev_effects = std::mem::take(&mut self.current_effects);
+    let c_ty = self.resolve_type_expr(&c.ty);
+    let typed_val = self.check_expr(&c.value, Some(&c_ty));
+    self.expect_ty_match(&c_ty, &typed_val.ty, typed_val.span, &format!("constant `{}`", c.name));
+    self.current_effects = prev_effects;
+    if let Some(m) = target_mod {
+      self
+        .inline_mod_consts
+        .insert((m.to_string(), c.name.clone()), typed_val.clone());
+      self
+        .module_all_consts
+        .entry(m.to_string())
+        .or_default()
+        .insert(c.name.clone(), typed_val.clone());
+      if !c.name.starts_with('_') {
+        self
+          .qualified_consts
+          .insert((m.to_string(), c.name.clone()), typed_val);
+      }
+    } else {
+      self.module_consts.insert(c.name.clone(), typed_val);
+    }
+    visiting.remove(name);
+    visited.insert(name.to_string());
   }
 
   fn collect_pattern_var_names(pat: &Pattern, out: &mut HashSet<String>) {
@@ -2353,38 +2644,30 @@ impl<'a> TypeChecker<'a> {
         }
       }
     }
-    for item in &program.items {
-      if let Item::Const(c) = item {
-        let c_ty = self.resolve_type_expr(&c.ty);
-        let typed_val = self.check_expr(&c.value, Some(&c_ty));
-        self.expect_ty_match(&c_ty, &typed_val.ty, typed_val.span, &format!("constant `{}`", c.name));
-        self.module_consts.insert(c.name.clone(), typed_val);
-      }
-    }
+    let root_consts: Vec<ConstDecl> = program
+      .items
+      .iter()
+      .filter_map(|it| match it {
+        Item::Const(c) => Some(c.clone()),
+        _ => None,
+      })
+      .collect();
+    self.check_module_consts(root_consts, None);
     for im in &inline_decls {
       let prev_mod = self.current_checking_module.clone();
       self.current_checking_module = Some(im.canon_mod.clone());
-      for item in &im.items {
-        if let Item::Const(c) = item {
-          let c_ty = self.resolve_type_expr(&c.ty);
-          let typed_val = self.check_expr(&c.value, Some(&c_ty));
-          self.expect_ty_match(&c_ty, &typed_val.ty, typed_val.span, &format!("constant `{}`", c.name));
-          self
-            .inline_mod_consts
-            .insert((im.canon_mod.clone(), c.name.clone()), typed_val.clone());
-          self
-            .module_all_consts
-            .entry(im.canon_mod.clone())
-            .or_default()
-            .insert(c.name.clone(), typed_val.clone());
-          if !c.name.starts_with('_') {
-            self
-              .qualified_consts
-              .insert((im.canon_mod.clone(), c.name.clone()), typed_val.clone());
-          }
-          if explicit_inline_set.contains(&(im.canon_mod.clone(), c.name.clone())) {
-            self.module_consts.insert(c.name.clone(), typed_val);
-          }
+      let mod_consts: Vec<ConstDecl> = im
+        .items
+        .iter()
+        .filter_map(|it| match it {
+          Item::Const(c) => Some(c.clone()),
+          _ => None,
+        })
+        .collect();
+      self.check_module_consts(mod_consts, Some(&im.canon_mod));
+      for (k, v) in self.inline_mod_consts.clone() {
+        if k.0 == im.canon_mod && explicit_inline_set.contains(&k) {
+          self.module_consts.insert(k.1, v);
         }
       }
       self.current_checking_module = prev_mod;
@@ -3231,6 +3514,9 @@ impl<'a> TypeChecker<'a> {
     self.in_guard_block = false;
     self.push_scope();
     for (pname, pty) in &sig.params {
+      if let Some(pdecl) = decl.params.iter().find(|p| p.name == *pname) {
+        let _ = self.check_forbidden_shadow(pname, "parameter", pdecl.span, false);
+      }
       self.define_var(pname.clone(), pty.clone());
     }
 
@@ -3303,6 +3589,7 @@ impl<'a> TypeChecker<'a> {
           ));
           continue;
         }
+        let _ = self.check_forbidden_shadow(&f.name, "local `fn`", f.span, false);
         let prev_tp = std::mem::take(&mut self.current_type_params);
         let prev_bounds = std::mem::take(&mut self.current_type_param_bounds);
         let mut params = Vec::new();
@@ -3737,26 +4024,21 @@ impl<'a> TypeChecker<'a> {
             ty: Ty::Error,
             span,
           }
-        } else if let Some(ref cur_mod) = self.current_checking_module
-          && let Some(c_expr) = self.scope_ancestors(cur_mod).into_iter().find_map(|anc| {
-            self
-              .module_all_consts
-              .get(&anc)
-              .and_then(|m| m.get(name))
-              .or_else(|| {
-                self
-                  .module_imports
-                  .get(&anc)
-                  .and_then(|scope| scope.imported_symbols.get(name))
-                  .and_then(|src_mod| self.module_all_consts.get(src_mod))
-                  .and_then(|m| m.get(name))
-              })
-          })
+        } else if let Some((head, tail)) = name.split_once('.')
+          && (self.lookup_var(head).is_some() || self.lookup_const_in_scope(head).is_some())
         {
-          let mut out = c_expr.clone();
-          out.span = span;
-          out
-        } else if let Some(c_expr) = self.module_consts.get(name) {
+          let fa = Expr {
+            kind: ExprKind::FieldAccess {
+              base: Box::new(Expr {
+                kind: ExprKind::Var(head.to_string()),
+                span,
+              }),
+              field: tail.to_string(),
+            },
+            span,
+          };
+          return self.check_expr(&fa, expected);
+        } else if let Some(c_expr) = self.lookup_const_in_scope(name) {
           let mut out = c_expr.clone();
           out.span = span;
           out
@@ -4124,6 +4406,25 @@ impl<'a> TypeChecker<'a> {
           );
           return self.err_expr(span);
         }
+        if (self.lookup_var(enum_name).is_some() || self.lookup_const_in_scope(enum_name).is_some())
+          && self.lookup_type_symbol_in_scope(enum_name).is_none()
+          && self.lookup_generic_enum_in_scope(enum_name).is_none()
+        {
+          let fa = Expr {
+            kind: ExprKind::FieldAccess {
+              base: Box::new(Expr {
+                kind: ExprKind::Var(enum_name.clone()),
+                span,
+              }),
+              field: variant_name.clone(),
+            },
+            span,
+          };
+          if args.is_empty() {
+            return self.check_expr(&fa, expected);
+          }
+          return self.check_call(&fa, &[], args, arg_labels, expected, span);
+        }
         if args.is_empty() {
           let canon = self.resolve_alias(enum_name).to_string();
           if let Some(c_expr) = self.qualified_consts.get(&(canon, variant_name.clone())) {
@@ -4298,6 +4599,7 @@ impl<'a> TypeChecker<'a> {
         if let Some(dotted) = extract_dotted_path(expr)
           && let Some((head, _)) = dotted.split_once('.')
           && self.lookup_var(head).is_none()
+          && self.lookup_const_in_scope(head).is_none()
           && let Some((raw_mod_part, const_name)) = dotted.rsplit_once('.')
         {
           let mod_part = self
@@ -4489,40 +4791,189 @@ impl<'a> TypeChecker<'a> {
         self.ast_path.push("match".to_string());
         let typed_scrutinee = self.check_expr(scrutinee, None);
         let scrut_ty = self.resolve_ty(&typed_scrutinee.ty);
+        let has_guards = arms.iter().any(|a| a.guard.is_some());
+
+        if has_guards {
+          let mut result_ty: Option<Ty> = expected.cloned();
+          let unguarded_exhaust: Vec<TypedMatchArm> = Vec::new();
+          let scrut_name = format!("__match_scrut_{}", self.fresh_ord_tmp_id());
+          let scrut_var = TypedExpr {
+            kind: TypedExprKind::Var(scrut_name.clone()),
+            ty: scrut_ty.clone(),
+            span: typed_scrutinee.span,
+          };
+          let mut checked_arms = Vec::with_capacity(arms.len());
+          for arm in arms {
+            self.push_scope();
+            self.check_lowercase_prelude_variant_typo(&arm.pattern);
+            let typed_pat = self.check_pattern_in_mode(&arm.pattern, &scrut_ty, true);
+            let typed_guard = arm.guard.as_ref().map(|g| {
+              let tg = self.check_expr(g, Some(&Ty::Bool));
+              self.expect_ty_match(&Ty::Bool, &tg.ty, tg.span, "`match` guard");
+              tg
+            });
+            let arm_exp = match (&expected, &result_ty) {
+              (Some(_), Some(r)) => Some(r),
+              (None, Some(Ty::Never)) => None,
+              (None, Some(r)) => Some(r),
+              _ => None,
+            };
+            let typed_body = self.check_expr(&arm.body, arm_exp);
+            let body_ty = self.resolve_ty(&typed_body.ty);
+            if body_ty == Ty::Never {
+              if result_ty.is_none() {
+                result_ty = Some(Ty::Never);
+              }
+            } else if let Some(ref exp) = result_ty {
+              if *exp == Ty::Never && expected.is_none() {
+                result_ty = Some(body_ty);
+              } else {
+                match self.unify_tys(exp, &body_ty) {
+                  Some(u) => result_ty = Some(u),
+                  None => self.expect_ty_match(exp, &body_ty, typed_body.span, "`match` arm"),
+                }
+              }
+            } else if body_ty != Ty::Error {
+              result_ty = Some(body_ty);
+            }
+            self.pop_scope();
+            checked_arms.push((typed_pat, typed_guard, typed_body, arm.span));
+          }
+          let match_ty = if checked_arms.is_empty()
+            && (scrut_ty == Ty::Never
+              || matches!(&scrut_ty, Ty::Enum(eid) if self.enums[eid.0].variants.is_empty()))
+          {
+            Ty::Never
+          } else {
+            result_ty.unwrap_or(Ty::Unit)
+          };
+          let mut exh_arms = unguarded_exhaust;
+          for (pat, g, _, aspan) in &checked_arms {
+            if g.is_none() {
+              exh_arms.push(TypedMatchArm {
+                pattern: pat.clone(),
+                body: TypedExpr {
+                  kind: TypedExprKind::UnitLit,
+                  ty: Ty::Unit,
+                  span: *aspan,
+                },
+                span: *aspan,
+              });
+            }
+          }
+          if scrut_ty != Ty::Error {
+            self.check_match_exhaustiveness(&scrut_ty, &exh_arms, span);
+          }
+          let fallback = TypedExpr {
+            kind: TypedExprKind::Error,
+            ty: match_ty.clone(),
+            span,
+          };
+          let mut chain = fallback;
+          for (pat, guard_opt, body, aspan) in checked_arms.into_iter().rev() {
+            if let Some(g) = guard_opt {
+              let guarded_body = TypedExpr {
+                kind: TypedExprKind::If {
+                  cond: Box::new(g),
+                  then_branch: TypedBlock {
+                    stmts: vec![],
+                    tail: Some(Box::new(body)),
+                    ty: match_ty.clone(),
+                    span: aspan,
+                  },
+                  else_branch: Box::new(chain.clone()),
+                },
+                ty: match_ty.clone(),
+                span: aspan,
+              };
+              let mut nested = vec![TypedMatchArm {
+                pattern: pat,
+                body: guarded_body,
+                span: aspan,
+              }];
+              if !is_irrefutable(&nested[0].pattern) {
+                nested.push(TypedMatchArm {
+                  pattern: TypedPattern {
+                    kind: TypedPatternKind::Wildcard,
+                    ty: scrut_ty.clone(),
+                    span: aspan,
+                  },
+                  body: chain,
+                  span: aspan,
+                });
+              }
+              chain = TypedExpr {
+                kind: TypedExprKind::Match {
+                  scrutinee: Box::new(scrut_var.clone()),
+                  arms: nested,
+                },
+                ty: match_ty.clone(),
+                span: aspan,
+              };
+            } else {
+              chain = match chain.kind {
+                TypedExprKind::Match {
+                  arms: mut existing_arms, ..
+                } => {
+                  let mut new_arms = vec![TypedMatchArm {
+                    pattern: pat,
+                    body,
+                    span: aspan,
+                  }];
+                  new_arms.append(&mut existing_arms);
+                  TypedExpr {
+                    kind: TypedExprKind::Match {
+                      scrutinee: Box::new(scrut_var.clone()),
+                      arms: new_arms,
+                    },
+                    ty: match_ty.clone(),
+                    span,
+                  }
+                }
+                _ => TypedExpr {
+                  kind: TypedExprKind::Match {
+                    scrutinee: Box::new(scrut_var.clone()),
+                    arms: vec![TypedMatchArm {
+                      pattern: pat,
+                      body,
+                      span: aspan,
+                    }],
+                  },
+                  ty: match_ty.clone(),
+                  span,
+                },
+              };
+            }
+          }
+          let scrut_span = typed_scrutinee.span;
+          self.ast_path.pop();
+          return TypedExpr {
+            kind: TypedExprKind::Block(TypedBlock {
+              stmts: vec![TypedStmt::Let {
+                pattern: TypedPattern {
+                  kind: TypedPatternKind::Var(scrut_name),
+                  ty: scrut_ty,
+                  span: scrut_span,
+                },
+                value: typed_scrutinee,
+                span: scrut_span,
+              }],
+              tail: Some(Box::new(chain)),
+              ty: match_ty.clone(),
+              span,
+            }),
+            ty: match_ty,
+            span,
+          };
+        }
 
         let mut typed_arms = Vec::new();
         let mut result_ty: Option<Ty> = expected.cloned();
 
         for arm in arms {
           self.push_scope();
-          if let PatternKind::Var(ref vname) = arm.pattern.kind
-            && let Some(suggested) = match vname.as_str() {
-              "some" => Some("Some(...)"),
-              "none" => Some("None"),
-              "ok" => Some("Ok(...)"),
-              "err" => Some("Err(...)"),
-              "continue" => Some("Continue(...)"),
-              "stop" => Some("Stop(...)"),
-              _ => None,
-            }
-          {
-            self.diagnostics.push(
-              self
-                .diag(
-                  E0203_UNDEFINED_SYMBOL,
-                  format!(
-                    "lowercase prelude variant name `{vname}` cannot be used as a catch-all pattern in `match`"
-                  ),
-                  arm.pattern.span,
-                )
-                .with_expected(format!("`{suggested}` or `_`"))
-                .with_actual(format!("`{vname}`"))
-                .with_hint(format!(
-                  "Did you mean the capitalized variant `{suggested}`? To match any value intentionally, use `_` or a distinct variable name."
-                )),
-            );
-          }
-          let typed_pat = self.check_pattern(&arm.pattern, &scrut_ty);
+          self.check_lowercase_prelude_variant_typo(&arm.pattern);
+          let typed_pat = self.check_pattern_in_mode(&arm.pattern, &scrut_ty, true);
           let arm_exp = match (&expected, &result_ty) {
             (Some(_), Some(r)) => Some(r),
             (None, Some(Ty::Never)) => None,
@@ -4790,7 +5241,27 @@ impl<'a> TypeChecker<'a> {
       );
     }
     let raw_name = match &callee.kind {
-      ExprKind::Var(n) => n.clone(),
+      ExprKind::Var(n) => {
+        if let Some((head, tail)) = n.split_once('.')
+          && (self.lookup_var(head).is_some() || self.lookup_const_in_scope(head).is_some())
+        {
+          let mut new_args = Vec::with_capacity(args.len() + 1);
+          new_args.push(Expr {
+            kind: ExprKind::Var(head.to_string()),
+            span: callee.span,
+          });
+          new_args.extend(args.iter().cloned());
+          let mut new_labels = Vec::with_capacity(arg_labels.len() + 1);
+          new_labels.push(None);
+          new_labels.extend(arg_labels.iter().cloned());
+          let desugared_callee = Expr {
+            kind: ExprKind::Var(tail.to_string()),
+            span: callee.span,
+          };
+          return self.check_call(&desugared_callee, type_args, &new_args, &new_labels, expected, span);
+        }
+        n.clone()
+      }
       ExprKind::FieldAccess { base, field } => {
         // Case 1: Module-qualified call (`math.gcd(12, 18)`, `vec.new()`, `std.string.parse[i64](s)`, `a.b.func[T](x)`).
         let module_target = if let Some(dotted) = extract_dotted_path(callee)
@@ -5280,6 +5751,7 @@ impl<'a> TypeChecker<'a> {
         pty = annot_ty;
       }
       if pname != "_" {
+        let _ = self.check_forbidden_shadow(&pname, "closure parameter", lam.span, false);
         self.define_var(pname.clone(), pty.clone());
       }
       typed_params.push((pname, pty));
@@ -12373,7 +12845,39 @@ impl<'a> TypeChecker<'a> {
     }
   }
 
+  fn check_lowercase_prelude_variant_typo(&mut self, pat: &Pattern) {
+    if let PatternKind::Var(ref vname) = pat.kind
+      && let Some(suggested) = match vname.as_str() {
+        "some" => Some("Some(...)"),
+        "none" => Some("None"),
+        "ok" => Some("Ok(...)"),
+        "err" => Some("Err(...)"),
+        "continue" => Some("Continue(...)"),
+        "stop" => Some("Stop(...)"),
+        _ => None,
+      }
+    {
+      self.diagnostics.push(
+        self
+          .diag(
+            E0203_UNDEFINED_SYMBOL,
+            format!("lowercase prelude variant name `{vname}` cannot be used as a catch-all pattern in `match`"),
+            pat.span,
+          )
+          .with_expected(format!("`{suggested}` or `_`"))
+          .with_actual(format!("`{vname}`"))
+          .with_hint(format!(
+            "Did you mean the capitalized variant `{suggested}`? To match any value intentionally, use `_` or a distinct variable name."
+          )),
+      );
+    }
+  }
+
   fn check_pattern(&mut self, pat: &Pattern, expected_ty: &Ty) -> TypedPattern {
+    self.check_pattern_in_mode(pat, expected_ty, false)
+  }
+
+  fn check_pattern_in_mode(&mut self, pat: &Pattern, expected_ty: &Ty, is_match_pattern: bool) -> TypedPattern {
     let span = pat.span;
     match &pat.kind {
       PatternKind::Wildcard => TypedPattern {
@@ -12382,6 +12886,36 @@ impl<'a> TypeChecker<'a> {
         span,
       },
       PatternKind::Var(name) => {
+        if is_match_pattern && name == "None" {
+          return self.check_option_pattern("None", &[], expected_ty, span);
+        }
+        if is_match_pattern
+          && let Some((enum_name, variant_name)) = self.imported_enum_variants.get(name).cloned()
+          && let Some(TypeSymbol::Enum(enum_id)) = self.lookup_type_symbol_in_scope(&enum_name)
+          && self.enums[enum_id.0]
+            .variants
+            .iter()
+            .any(|v| v.name == variant_name && v.payloads.is_empty())
+        {
+          return self.check_pattern_in_mode(
+            &Pattern {
+              kind: PatternKind::Enum {
+                enum_name,
+                variant_name,
+                args: vec![],
+              },
+              span,
+            },
+            expected_ty,
+            true,
+          );
+        }
+        let _ = self.check_forbidden_shadow(
+          name,
+          if is_match_pattern { "match binding" } else { "binding" },
+          span,
+          is_match_pattern,
+        );
         self.define_var(name.clone(), expected_ty.clone());
         TypedPattern {
           kind: TypedPatternKind::Var(name.clone()),

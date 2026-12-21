@@ -9,13 +9,13 @@
 //! or import the module via `use std.math;` and call `math.gcd(...)`, `math.PI`, etc.
 
 /// Archimedes' constant $\pi \approx 3.141592653589793$.
-let PI: f64 = 3.14159265358979323846;
+const PI: f64 = 3.14159265358979323846;
 
 /// The full circle constant $\tau = 2\pi \approx 6.283185307179586$.
-let TAU: f64 = 6.28318530717958647692;
+const TAU: f64 = 6.28318530717958647692;
 
 /// Euler's number $e \approx 2.718281828459045$.
-let E: f64 = 2.71828182845904523536;
+const E: f64 = 2.71828182845904523536;
 
 fn _add_mod_u64(x: u64, y: u64, m: u64) -> u64 {
   if x >= m - y {

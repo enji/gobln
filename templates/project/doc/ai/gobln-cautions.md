@@ -24,8 +24,10 @@ This document lists common syntax traps, forbidden constructs, and code-generati
 - **Pass Rust-style lambdas inside `(...)`:** Do not write `{ x -> ... }` or trailing blocks outside parentheses.
   - Good: `xs.filter(|x| x > 0)`, `transaction(|| { ... })`
   - Bad: `xs.filter { x -> x > 0 }`, `transaction { ... }`
-- **No mutable bindings, loops, `return`, `null`, or pointer types:** `mut`, `var`, `const`, `for`, `while`, `loop`, `break`, `continue`, `goto`, `return`, `null`, `nil`, and compound assignments (`+=`, `-=`, `&=`, `|=`, etc.) are forbidden.
-  - Reassigning an existing binding (`x = expr;`) is illegal; shadow in the same scope with `let` when needed.
+- **No mutable bindings, loops, `return`, `null`, or pointer types:** `mut`, `var`, `for`, `while`, `loop`, `break`, `continue`, `goto`, `return`, `null`, `nil`, and compound assignments (`+=`, `-=`, `&=`, `|=`, etc.) are forbidden.
+  - Use `const NAME: Type = expr;` at module scope (top-level `let` is removed; type annotation required; pure expressions only, no effects/cycles). Local `const` is forbidden — use `let x = expr;` inside blocks.
+  - Reassigning an existing binding (`x = expr;`) is illegal; local-to-local `let` rebinding is allowed, but shadowing types, traits, effects, `const`, or in-scope enum variants is forbidden (`E0204`).
+  - In `match` (Rule M2), compare against `const` values with a guard (`v if v == LIMIT -> ...`), never as bare patterns (`LIMIT -> ...`).
   - Place the final expression at the end of a block instead of using `return`.
   - Do not reach for `Box`, `Rc`, `Arc`, `RefCell`, or references; use `Arena[T]` + `Id[T]` for graphs or cyclic structures.
   - Use bounded/breakable traversals (`each`, `eachb`, `fold`, `foldb`, `scan`, `scanb`, `map`, `filter`, `collect`) instead of loops.
