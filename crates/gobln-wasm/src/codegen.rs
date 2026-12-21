@@ -2536,6 +2536,8 @@ impl<'a> WasmEmitter<'a> {
           (IrType::F32, IrBinOp::Le) => Instruction::F32Le,
           (IrType::F32, IrBinOp::Gt) => Instruction::F32Gt,
           (IrType::F32, IrBinOp::Ge) => Instruction::F32Ge,
+          (IrType::F32, IrBinOp::FloatMin) => Instruction::F32Min,
+          (IrType::F32, IrBinOp::FloatMax) => Instruction::F32Max,
 
           (IrType::F64, IrBinOp::Add) => Instruction::F64Add,
           (IrType::F64, IrBinOp::Sub) => Instruction::F64Sub,
@@ -2547,6 +2549,8 @@ impl<'a> WasmEmitter<'a> {
           (IrType::F64, IrBinOp::Le) => Instruction::F64Le,
           (IrType::F64, IrBinOp::Gt) => Instruction::F64Gt,
           (IrType::F64, IrBinOp::Ge) => Instruction::F64Ge,
+          (IrType::F64, IrBinOp::FloatMin) => Instruction::F64Min,
+          (IrType::F64, IrBinOp::FloatMax) => Instruction::F64Max,
           _ => Instruction::Unreachable,
         };
         f.instruction(&wasm_op);

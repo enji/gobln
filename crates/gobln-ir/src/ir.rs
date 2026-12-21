@@ -277,6 +277,10 @@ pub enum IrBinOp {
   Ugt,
   Ge,
   Uge,
+  /// IEEE 754-2019 `minimum` (propagates `NaN`, orders `-0.0 < +0.0`).
+  FloatMin,
+  /// IEEE 754-2019 `maximum` (propagates `NaN`, orders `-0.0 < +0.0`).
+  FloatMax,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

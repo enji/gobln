@@ -4178,8 +4178,9 @@ impl<'a> TypeChecker<'a> {
       _ => {}
     }
 
-    // 1b. Explicit IEEE 754 float helpers (`float.is_nan`, `float.is_finite`, `float.ieee_eq`).
-    if let Some(("float", method)) = name.split_once('.') {
+    // 1b. Explicit IEEE 754 float helpers (`float.is_nan`, `float.is_finite`, `float.ieee_eq`,
+    //     `float.minimum`, `float.maximum`, `float.clamp`).
+    if let Some(("float" | "std.float", method)) = name.rsplit_once('.') {
       match method {
         "is_nan" => {
           if !self.check_arity(name, args, 1, span) {
@@ -4341,10 +4342,159 @@ impl<'a> TypeChecker<'a> {
             span,
           });
         }
+        "minimum" | "maximum" => {
+          if !self.check_arity(name, args, 2, span) {
+            return Some(self.err_expr(span));
+          }
+          let a_exp = expected.filter(|t| matches!(t, Ty::F32 | Ty::F64));
+          let a = self.check_expr(&args[0], a_exp);
+          let b_exp = if matches!(a.ty, Ty::F32 | Ty::F64) {
+            Some(&a.ty)
+          } else {
+            a_exp
+          };
+          let b = self.check_expr(&args[1], b_exp);
+          self.expect_ty_match(&a.ty, &b.ty, b.span, &format!("`float.{method}` second argument"));
+          let ty = self.resolve_ty(&a.ty);
+          if !matches!(ty, Ty::F32 | Ty::F64 | Ty::Error) {
+            self.diagnostics.push(
+              self
+                .diag(
+                  E0208_INVALID_OPERATION,
+                  format!("`float.{method}` requires `f32` or `f64`, found `{}`", self.ty_str(&ty)),
+                  a.span,
+                )
+                .with_expected("`f32` or `f64`")
+                .with_actual(self.ty_str(&ty)),
+            );
+            return Some(self.err_expr(span));
+          }
+          if ty == Ty::Error {
+            return Some(self.err_expr(span));
+          }
+          return Some(TypedExpr {
+            kind: TypedExprKind::IntrinsicCall {
+              op: if method == "minimum" {
+                IntrinsicOp::FloatMin
+              } else {
+                IntrinsicOp::FloatMax
+              },
+              args: vec![a, b],
+            },
+            ty,
+            span,
+          });
+        }
+        "clamp" => {
+          if !self.check_arity(name, args, 3, span) {
+            return Some(self.err_expr(span));
+          }
+          let x_exp = expected.filter(|t| matches!(t, Ty::F32 | Ty::F64));
+          let x = self.check_expr(&args[0], x_exp);
+          let bound_exp = if matches!(x.ty, Ty::F32 | Ty::F64) {
+            Some(&x.ty)
+          } else {
+            x_exp
+          };
+          let lo = self.check_expr(&args[1], bound_exp);
+          self.expect_ty_match(&x.ty, &lo.ty, lo.span, "`float.clamp` lower bound");
+          let hi = self.check_expr(&args[2], bound_exp);
+          self.expect_ty_match(&x.ty, &hi.ty, hi.span, "`float.clamp` upper bound");
+          let ty = self.resolve_ty(&x.ty);
+          if !matches!(ty, Ty::F32 | Ty::F64 | Ty::Error) {
+            self.diagnostics.push(
+              self
+                .diag(
+                  E0208_INVALID_OPERATION,
+                  format!("`float.clamp` requires `f32` or `f64`, found `{}`", self.ty_str(&ty)),
+                  x.span,
+                )
+                .with_expected("`f32` or `f64`")
+                .with_actual(self.ty_str(&ty)),
+            );
+            return Some(self.err_expr(span));
+          }
+          if ty == Ty::Error {
+            return Some(self.err_expr(span));
+          }
+          let tmp_id = self.fresh_ord_tmp_id();
+          let x_name = format!("__fclamp_x_{tmp_id}");
+          let lo_name = format!("__fclamp_lo_{tmp_id}");
+          let hi_name = format!("__fclamp_hi_{tmp_id}");
+          let vx = TypedExpr {
+            kind: TypedExprKind::Var(x_name.clone()),
+            ty: ty.clone(),
+            span,
+          };
+          let vlo = TypedExpr {
+            kind: TypedExprKind::Var(lo_name.clone()),
+            ty: ty.clone(),
+            span,
+          };
+          let vhi = TypedExpr {
+            kind: TypedExprKind::Var(hi_name.clone()),
+            ty: ty.clone(),
+            span,
+          };
+          let clamped_lo = TypedExpr {
+            kind: TypedExprKind::IntrinsicCall {
+              op: IntrinsicOp::FloatMax,
+              args: vec![vx, vlo],
+            },
+            ty: ty.clone(),
+            span,
+          };
+          let clamped = TypedExpr {
+            kind: TypedExprKind::IntrinsicCall {
+              op: IntrinsicOp::FloatMin,
+              args: vec![clamped_lo, vhi],
+            },
+            ty: ty.clone(),
+            span,
+          };
+          return Some(TypedExpr {
+            kind: TypedExprKind::Block(TypedBlock {
+              stmts: vec![
+                TypedStmt::Let {
+                  pattern: TypedPattern {
+                    kind: TypedPatternKind::Var(x_name),
+                    ty: ty.clone(),
+                    span: x.span,
+                  },
+                  value: x,
+                  span,
+                },
+                TypedStmt::Let {
+                  pattern: TypedPattern {
+                    kind: TypedPatternKind::Var(lo_name),
+                    ty: ty.clone(),
+                    span: lo.span,
+                  },
+                  value: lo,
+                  span,
+                },
+                TypedStmt::Let {
+                  pattern: TypedPattern {
+                    kind: TypedPatternKind::Var(hi_name),
+                    ty: ty.clone(),
+                    span: hi.span,
+                  },
+                  value: hi,
+                  span,
+                },
+              ],
+              tail: Some(Box::new(clamped)),
+              ty: ty.clone(),
+              span,
+            }),
+            ty,
+            span,
+          });
+        }
         _ => {
           self.diagnostics.push(self.diag(
             E0203_UNDEFINED_SYMBOL,
-            format!("`Float` has no operation `{method}` (available: `is_nan`, `is_finite`, `ieee_eq`)"),
+            format!("`float` has no operation `{method}` (available: `is_nan`, `is_finite`, `ieee_eq`, `minimum`, `maximum`, `clamp`)"),
             span,
           ));
           return Some(self.err_expr(span));

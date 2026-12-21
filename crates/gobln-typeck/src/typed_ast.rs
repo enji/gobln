@@ -179,6 +179,10 @@ pub enum IntrinsicOp {
   SaturatingSub,
   /// Raw IEEE 754 floating-point equality (`f32.eq` / `f64.eq`, `NaN != NaN`, `-0.0 == +0.0`).
   FloatIeeeEq,
+  /// IEEE 754-2019 `minimum` (propagates `NaN`, orders `-0.0 < +0.0`).
+  FloatMin,
+  /// IEEE 754-2019 `maximum` (propagates `NaN`, orders `-0.0 < +0.0`).
+  FloatMax,
   Assert,
 
   // Deterministic Fixed-Seed Flat Hash Map[K, V] (IndexMap layout)

@@ -5835,6 +5835,24 @@ impl<'m> FnBuilder<'m> {
         });
         Some(dst)
       }
+      IntrinsicOp::FloatMin | IntrinsicOp::FloatMax => {
+        let op_ty = self.module.lower_ty(&args[0].ty);
+        let lhs = self.lower_expr(&args[0]).expect("float min/max lhs");
+        let rhs = self.lower_expr(&args[1]).expect("float min/max rhs");
+        let dst = self.new_local(op_ty);
+        self.emit(IrInst::BinOp {
+          dst,
+          op: if op == IntrinsicOp::FloatMin {
+            IrBinOp::FloatMin
+          } else {
+            IrBinOp::FloatMax
+          },
+          operand_ty: op_ty,
+          lhs,
+          rhs,
+        });
+        Some(dst)
+      }
       IntrinsicOp::Assert => {
         let cond = self.lower_expr(&args[0]).expect("assert cond");
         self.emit(IrInst::Assert { cond });

@@ -351,6 +351,9 @@ fn main() with(Console) {
 - `float.is_nan(x) -> bool`
 - `float.is_finite(x) -> bool`
 - `float.ieee_eq(a, b) -> bool`
+- `float.minimum(a, b) -> T`
+- `float.maximum(a, b) -> T`
+- `float.clamp(x, lo, hi) -> T`
 
 ### `std.hasher`
 - `fn new() -> Hasher`

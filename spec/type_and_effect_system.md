@@ -104,7 +104,7 @@ User-defined `trait` declarations and `impl` blocks do not exist (`E0109_FORBIDD
 
 - **Float total order & explicit IEEE 754 helpers (`std.float`):**
   - `f32` and `f64` implement `Eq`, `Ord`, and `Hash` as a single unified total order (no `PartialEq`/`PartialOrd` split): `-0.0 == +0.0` (`Ord.cmp(-0.0, +0.0) == Ordering.Equal` and identical `Hash`), and all quiet/signaling `NaN` bit patterns normalize into one canonical `NaN` equivalence class ordered above `+Inf` (`-Inf < finite < +Inf < NaN`). `Map[f64, V]`, `Set[f64]`, and `SortedMap[f64, V]` (and `f32`) enforce the same total order and hashing consistency.
-  - Raw IEEE 754 float predicates are provided in `std.float` (`Float.is_nan`, `Float.is_finite`, `Float.ieee_eq`).
+  - Raw IEEE 754 float predicates and min/max/clamp are provided in `std.float` (`float.is_nan`, `float.is_finite`, `float.ieee_eq`, `float.minimum`, `float.maximum`, `float.clamp`, not re-exported in Prelude). `float.minimum` and `float.maximum` implement IEEE 754-2019 semantics (`NaN` propagates, `-0.0 < +0.0`), and `float.clamp(x, lo, hi)` evaluates `float.minimum(float.maximum(x, lo), hi)` with single evaluation of each argument (expects `lo <= hi`). This contrasts with `Ord.{min, max, clamp}` total order (`-0.0 == +0.0`, `Ord.clamp(NaN, 0.0, 1.0) == 1.0`).
 
 - **Derive-only markers (not valid as generic trait bounds):**
   - `derive(Discriminant)` on `enum` types (generates integer discriminant accessor without `as` casts).

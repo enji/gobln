@@ -434,19 +434,25 @@ _No documented declarations._
 
 ## `std.float`
 
-Explicit IEEE 754 floating-point helpers (`float.is_nan`, `float.is_finite`, `float.ieee_eq`).
+Explicit IEEE 754 floating-point helpers (`float.is_nan`, `float.is_finite`, `float.ieee_eq`, `float.minimum`, `float.maximum`, `float.clamp`).
 
-Import with `use std.float;`. All operations also work via Controlled First-Argument ADL
-(e.g., `x.is_nan()`, `x.is_finite()`, `a.ieee_eq(b)`).
+Import with `use std.float;`. Predicates and binary ops also work via Controlled First-Argument ADL
+(e.g., `x.is_nan()`, `x.is_finite()`, `a.ieee_eq(b)`, `a.minimum(b)`, `a.maximum(b)`).
+Call `float.clamp(x, lo, hi)` qualified; unqualified `x.clamp(lo, hi)` dispatches to total-order `Ord.clamp`.
 
-Intrinsic operations (available for both `f32` and `f64`):
+Intrinsic operations (available for both `f32` and `f64`, not re-exported in Prelude):
 - `float.is_nan(x) -> bool` (true iff `x` is NaN)
 - `float.is_finite(x) -> bool` (true iff `x` is neither NaN nor +/-Inf)
 - `float.ieee_eq(a, b) -> bool` (raw IEEE 754 equality where `NaN != NaN` and `-0.0 == +0.0`)
+- `float.minimum(a, b) -> T` (IEEE 754-2019 `minimum`: propagates `NaN`, orders `-0.0 < +0.0`)
+- `float.maximum(a, b) -> T` (IEEE 754-2019 `maximum`: propagates `NaN`, orders `-0.0 < +0.0`)
+- `float.clamp(x, lo, hi) -> T` (`float.minimum(float.maximum(x, lo), hi)`; propagates `NaN`, orders `-0.0 < +0.0`, expects `lo <= hi`)
 
-Note: Standard `==`, `!=`, `<`, `<=`, `>`, `>=`, `Ord.cmp`, and `Hash` on `f32`/`f64`
-use Gobln's unified total order (`-Inf < finite < +Inf < NaN`, with `-0.0 == +0.0` and
-all NaN payloads normalized into a single equivalence class).
+Note: Standard `==`, `!=`, `<`, `<=`, `>`, `>=`, `Ord.cmp`, `Ord.min`, `Ord.max`, `Ord.clamp`, and `Hash`
+on `f32`/`f64` use Gobln's unified total order (`-Inf < finite < +Inf < NaN`, with `-0.0 == +0.0` and
+all NaN payloads normalized into a single equivalence class), so `Ord.clamp(NaN, 0.0, 1.0)` returns `1.0`
+whereas `float.clamp(NaN, 0.0, 1.0)` returns `NaN`. If `lo > hi`, `float.clamp` evaluates
+`float.minimum(float.maximum(x, lo), hi)` (e.g., `float.clamp(0.5, 1.0, 0.0)` returns `0.0`).
 
 _No documented declarations._
 

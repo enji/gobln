@@ -351,6 +351,10 @@ declare double @llvm.floor.f64(double)
 declare double @llvm.ceil.f64(double)
 declare double @llvm.round.f64(double)
 declare double @llvm.fabs.f64(double)
+declare float @llvm.minimum.f32(float, float)
+declare double @llvm.minimum.f64(double, double)
+declare float @llvm.maximum.f32(float, float)
+declare double @llvm.maximum.f64(double, double)
 
 "#,
     );
@@ -960,6 +964,19 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
           return;
         }
 
+        // IEEE 754-2019 `minimum` / `maximum` (no fast-math flags: preserves NaN propagation and -0.0 < +0.0).
+        if is_float && matches!(op, IrBinOp::FloatMin | IrBinOp::FloatMax) {
+          let intr = match op {
+            IrBinOp::FloatMin => "minimum",
+            IrBinOp::FloatMax => "maximum",
+            _ => unreachable!(),
+          };
+          let t = self.tmp();
+          let _ = writeln!(self.out, "  {t} = call {lt} @llvm.{intr}.{lt}({lt} {l}, {lt} {r})");
+          self.store_local(ir_fn, *dst, &t);
+          return;
+        }
+
         let t = self.tmp();
         let instr = match op {
           IrBinOp::Add => {
@@ -1069,6 +1086,7 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
             }
           }
           IrBinOp::Uge => "icmp uge",
+          IrBinOp::FloatMin | IrBinOp::FloatMax => unreachable!("handled above as LLVM intrinsic call"),
         };
         if matches!(op, IrBinOp::Shl | IrBinOp::Shr | IrBinOp::Lshr) {
           let mask = match operand_ty {
