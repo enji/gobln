@@ -1,0 +1,283 @@
+//! Pure lexical UTF-8 file system path type (`Path`) and helpers.
+//!
+//! All paths in Gobln are valid UTF-8 strings using POSIX `/` separators.
+//! Non-UTF-8 raw OS byte paths (`OsString` / WTF-16) and filesystem symlink
+//! resolution (`canonicalize`) are intentionally out of scope.
+//!
+//! `Path` is re-exported in the Prelude so `Fs` operations work without an
+//! explicit `use std.path;`. Import `use std.path;` for helper functions
+//! (`path.new`, `path.join`, `path.parent`, `path.file_name`, `path.extension`,
+//! `path.normalize`, etc.).
+//!
+//! Note: Outside `[P: AsPath]` generic parameters (and `Fs` operations),
+//! `String` does NOT implicitly coerce to `Path`.
+
+use std.string;
+
+/// UTF-8 file system path wrapper.
+type Path = (raw: String) derive(Eq, Ord, Hash);
+
+impl Show for Path {
+  fn show(p: Path) -> String {
+    p.raw
+  }
+}
+
+fn _slice_bytes(bs: Vec[u8], start: usize, end: usize) -> String {
+  let view = bs.slice(start, end).to_vec();
+  match string.from_bytes(view) {
+    Ok(s) -> s,
+    Err(_) -> "",
+  }
+}
+
+fn _trimmed_len(bs: Vec[u8]) -> usize {
+  let n = bs.len();
+  if n == 0usize {
+    0usize
+  } else {
+    let lead_slash = bs.get(0usize) == Some(b'/');
+    let end = (0usize..n).foldb(n, |cur, _| {
+      if cur == 0usize || (lead_slash && cur == 1usize) {
+        Stop(cur)
+      } else if bs.get(cur - 1usize) == Some(b'/') {
+        Continue(cur - 1usize)
+      } else {
+        Stop(cur)
+      }
+    });
+    end
+  }
+}
+
+fn _last_slash(bs: Vec[u8], end: usize) -> Option[usize] {
+  let init: Option[usize] = None;
+  (0usize..end).fold(init, |acc, i| {
+    if bs.get(i) == Some(b'/') {
+      Some(i)
+    } else {
+      acc
+    }
+  })
+}
+
+/// Wraps a UTF-8 string as a `Path`.
+///
+/// # Examples
+/// ```gobln
+/// use std.path;
+/// let p = path.new("dir/file.gob");
+/// assert_eq(p.to_string(), "dir/file.gob");
+/// ```
+fn new(raw: String) -> Path {
+  Path(raw: raw)
+}
+
+/// Returns the underlying UTF-8 string of `p`.
+///
+/// # Examples
+/// ```gobln
+/// use std.path;
+/// assert_eq(path.new("/tmp/a.txt").to_string(), "/tmp/a.txt");
+/// ```
+fn to_string(p: Path) -> String {
+  p.raw
+}
+
+/// Returns `true` if `p` starts with `/`.
+///
+/// # Examples
+/// ```gobln
+/// use std.path;
+/// assert(path.new("/etc/hosts").is_absolute());
+/// assert(!path.new("a/b").is_absolute());
+/// assert(!path.new("").is_absolute());
+/// ```
+fn is_absolute(p: Path) -> bool {
+  p.raw.starts_with("/")
+}
+
+/// Joins `part` onto `base`. If `part` is absolute, returns `part` directly.
+///
+/// # Examples
+/// ```gobln
+/// use std.path;
+/// let base = path.new("/var/log");
+/// assert_eq(base.join("app.log").to_string(), "/var/log/app.log");
+/// assert_eq(base.join(path.new("sub/x.log")).to_string(), "/var/log/sub/x.log");
+/// assert_eq(base.join("/abs").to_string(), "/abs");
+/// assert_eq(path.new("a/").join("b").to_string(), "a/b");
+/// assert_eq(path.new("").join("b").to_string(), "b");
+/// ```
+fn join[P: AsPath](base: Path, part: P) -> Path {
+  let rhs = part.as_path();
+  if string.starts_with(rhs.raw, "/") {
+    rhs
+  } else if string.bytes(base.raw).len() == 0usize {
+    rhs
+  } else if string.bytes(rhs.raw).len() == 0usize {
+    base
+  } else if string.ends_with(base.raw, "/") {
+    Path(raw: string.append(base.raw, rhs.raw))
+  } else {
+    Path(raw: string.append(string.append(base.raw, "/"), rhs.raw))
+  }
+}
+
+/// Returns the parent directory of `p`, or `None` if `p` has no parent.
+///
+/// # Examples
+/// ```gobln
+/// use std.path;
+/// assert_eq(path.new("/a/b/c").parent(), Some(path.new("/a/b")));
+/// assert_eq(path.new("/a").parent(), Some(path.new("/")));
+/// assert_eq(path.new("/").parent(), None);
+/// assert_eq(path.new("a/b").parent(), Some(path.new("a")));
+/// assert_eq(path.new("a").parent(), None);
+/// assert_eq(path.new("").parent(), None);
+/// ```
+fn parent(p: Path) -> Option[Path] {
+  let bs = p.raw.bytes();
+  let end = _trimmed_len(bs);
+  if end == 0usize {
+    None
+  } else if end == 1usize && bs.get(0usize) == Some(b'/') {
+    None
+  } else {
+    match _last_slash(bs, end) {
+      None -> None,
+      Some(idx) -> {
+        let out_end = if idx == 0usize {
+          1usize
+        } else {
+          let trimmed = _trimmed_len(bs.slice(0usize, idx).to_vec());
+          if trimmed == 0usize { 1usize } else { trimmed }
+        };
+        Some(Path(raw: _slice_bytes(bs, 0usize, out_end)))
+      },
+    }
+  }
+}
+
+/// Returns the final normal component of `p`, or `None`.
+///
+/// Returns `None` for `/`, `.`, `..`, or empty paths.
+///
+/// # Examples
+/// ```gobln
+/// use std.path;
+/// assert_eq(path.new("/a/b.txt").file_name(), Some("b.txt"));
+/// assert_eq(path.new("/a/b/").file_name(), Some("b"));
+/// assert_eq(path.new("/").file_name(), None);
+/// assert_eq(path.new(".").file_name(), None);
+/// assert_eq(path.new("..").file_name(), None);
+/// assert_eq(path.new("").file_name(), None);
+/// ```
+fn file_name(p: Path) -> Option[String] {
+  let bs = p.raw.bytes();
+  let end = _trimmed_len(bs);
+  if end == 0usize {
+    None
+  } else if end == 1usize && bs.get(0usize) == Some(b'/') {
+    None
+  } else {
+    let start = match _last_slash(bs, end) {
+      Some(idx) -> idx + 1usize,
+      None -> 0usize,
+    };
+    let name = _slice_bytes(bs, start, end);
+    if name == "" || name == "." || name == ".." {
+      None
+    } else {
+      Some(name)
+    }
+  }
+}
+
+/// Returns the extension of `p`'s file name (without the leading `.`), or `None`.
+///
+/// # Examples
+/// ```gobln
+/// use std.path;
+/// assert_eq(path.new("foo.gob").extension(), Some("gob"));
+/// assert_eq(path.new("foo.tar.gz").extension(), Some("gz"));
+/// assert_eq(path.new(".bashrc").extension(), None);
+/// assert_eq(path.new(".foo.bar").extension(), Some("bar"));
+/// assert_eq(path.new("dir.d/file").extension(), None);
+/// assert_eq(path.new("").extension(), None);
+/// ```
+fn extension(p: Path) -> Option[String] {
+  match file_name(p) {
+    None -> None,
+    Some(name) -> {
+      let bs = name.bytes();
+      let n = bs.len();
+      let init: Option[usize] = None;
+      let dot: Option[usize] = (0usize..n).fold(init, |acc, i| {
+        if bs.get(i) == Some(b'.') {
+          Some(i)
+        } else {
+          acc
+        }
+      });
+      match dot {
+        Some(idx) -> {
+          if idx == 0usize {
+            None
+          } else {
+            Some(_slice_bytes(bs, idx + 1usize, n))
+          }
+        },
+        None -> None,
+      }
+    },
+  }
+}
+
+/// Performs pure lexical normalization of `.`, `..`, and redundant `/` segments.
+///
+/// Does NOT touch the filesystem or resolve symlinks.
+///
+/// # Examples
+/// ```gobln
+/// use std.path;
+/// assert_eq(path.new("a//b/./c/../d").normalize().to_string(), "a/b/d");
+/// assert_eq(path.new("/../a").normalize().to_string(), "/a");
+/// assert_eq(path.new("../../a").normalize().to_string(), "../../a");
+/// assert_eq(path.new(".").normalize().to_string(), ".");
+/// assert_eq(path.new("").normalize().to_string(), ".");
+/// assert_eq(path.new("/").normalize().to_string(), "/");
+/// ```
+fn normalize(p: Path) -> Path {
+  let abs = p.raw.starts_with("/");
+  let parts = p.raw.split("/");
+  let stack: Vec[String] = parts.fold([], |acc, seg| {
+    if seg == "" || seg == "." {
+      acc
+    } else if seg == ".." {
+      let len = acc.len();
+      if len > 0usize && acc.get(len - 1usize) != Some("..") {
+        let (rest, _) = acc.pop();
+        rest
+      } else if abs {
+        acc
+      } else {
+        acc.push("..")
+      }
+    } else {
+      acc.push(seg)
+    }
+  });
+  let out = if abs {
+    if stack.len() == 0usize {
+      "/"
+    } else {
+      string.append("/", string.join(stack, "/"))
+    }
+  } else if stack.len() == 0usize {
+    "."
+  } else {
+    string.join(stack, "/")
+  };
+  Path(raw: out)
+}

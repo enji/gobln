@@ -8,6 +8,7 @@
 
 - `std.async`: `Async`
 - `std.error`: `Error`, `ErrorKind`, `and_then`, `get_or`, `get_or_else`
+- `std.path`: `Path`
 - `std.io`: `Clock`, `Console`, `DirEntry`, `Fs`, `Io`, `IoError`, `eprint`, `eprintln`, `file_name`, `path`, `print`, `println`
 - `std.iter`: `Ordering`, `all`, `any`, `chain`, `chunks`, `collect`, `converge`, `count`, `drop`, `drop_while`, `each`, `eachb`, `event_loop`, `filter`, `filter_map`, `find`, `find_map`, `flat_map`, `flatten`, `fold`, `foldb`, `is_empty`, `len`, `map`, `max`, `min`, `nth`, `position`, `product`, `rev`, `saturating_sub`, `scan`, `scanb`, `skip_while`, `step_by`, `sum`, `take`, `take_while`, `windows`, `zip`, `zip_with_index`
 - `std.shell`: `Shell`
@@ -16,7 +17,7 @@
 
 ## Built-in Traits
 
-Gobln has a closed set of 7 first-order built-in traits (no user-defined `trait` or inherent `impl Type { ... }` blocks). Custom `impl Trait for Type` is allowed on user-defined nominal types in their defining module with pure methods and no duplicate/`derive` conflicts:
+Gobln has a closed set of 8 first-order built-in traits (no user-defined `trait` or inherent `impl Type { ... }` blocks). Custom `impl Trait for Type` is allowed on user-defined nominal types in their defining module with pure methods and no duplicate/`derive` conflicts (except `AsPath`, which is built-in only):
 
 - `Eq` — total equality (`==`, `!=`, `Eq.eq`); derivable via `derive(Eq)`.
 - `Ord` — total ordering (`<`, `<=`, `>`, `>=`, `Ord.cmp -> Ordering`, `Ord.max`, `Ord.min`, `Ord.clamp`, requires `Eq`); derivable via `derive(Ord)`.
@@ -25,6 +26,7 @@ Gobln has a closed set of 7 first-order built-in traits (no user-defined `trait`
 - `Numeric` — built-in numeric types (`i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `usize`, `f32`, `f64`, `BigInt`) or manual `impl` (no `derive`, no defaults; all 8 methods required).
 - `Parse` — strict string parsing via `string.parse[T](s)` or `s.parse[T]()` (`i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `usize`, `f32`, `f64`, `bool`, `BigInt`) or manual `impl` (no `derive`).
 - `ParseRadix` — radix string parsing (`2..=36`) via `string.parse_radix[T](s, radix)` or `s.parse_radix[T](radix)` (`i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `usize`, `BigInt`) or manual `impl` (no `derive`).
+- `AsPath` — zero-copy path normalization via `AsPath.as_path(p) -> Path` / `p.as_path()`; built-in only for `Path` (identity) and `String` (UTF-8 wrap into `Path`; no `derive`, no manual `impl`).
 - Derive-only markers (not generic bounds): `derive(Discriminant)` on `enum`, `derive(CRepr)` on `type` records.
 
 ## `std.async`
@@ -516,19 +518,19 @@ Direct-style I/O effects backed by WASI Preview 1 and native runtime bindings.
   - `Console.eprintln(msg: String)` — Writes `msg` to standard error followed by a newline.
   - `Console.read_line() -> String` — Reads one line from standard input.
 - `effect Fs` *(prelude)* — File system access effect aligned with Rust `std::fs`.
-  - `Fs.read_to_string(path: String) -> Result[String, IoError]` — Reads a UTF-8 file at `path` into a `String`.
-  - `Fs.read(path: String) -> Result[Vec[u8], IoError]` — Reads all raw bytes of the file at `path`.
-  - `Fs.write(path: String, contents: Vec[u8]) -> Result[(), IoError]` — Writes raw bytes `contents` to `path`, creating or truncating the file.
-  - `Fs.write_string(path: String, contents: String) -> Result[(), IoError]` — Writes UTF-8 string `contents` to `path`, creating or truncating the file.
-  - `Fs.copy(from: String, to: String) -> Result[u64, IoError]` — Copies a file from `from` to `to`, returning the number of bytes copied.
-  - `Fs.rename(from: String, to: String) -> Result[(), IoError]` — Renames or moves a file or directory from `from` to `to`.
-  - `Fs.remove_file(path: String) -> Result[(), IoError]` — Removes the file at `path`.
-  - `Fs.exists(path: String) -> Result[bool, IoError]` — Returns whether a path exists on the file system.
-  - `Fs.create_dir(path: String) -> Result[(), IoError]` — Creates a single new directory at `path`.
-  - `Fs.create_dir_all(path: String) -> Result[(), IoError]` — Recursively creates a directory and all missing parent components.
-  - `Fs.remove_dir(path: String) -> Result[(), IoError]` — Removes an empty directory at `path`.
-  - `Fs.remove_dir_all(path: String) -> Result[(), IoError]` — Recursively removes a directory and all of its contents.
-  - `Fs.read_dir(path: String) -> Result[Vec[DirEntry], IoError]` — Lists all entries directly inside the directory at `path`.
+  - `Fs.read_to_string(path: Path) -> Result[String, IoError]` — Reads a UTF-8 file at `path` into a `String`.
+  - `Fs.read(path: Path) -> Result[Vec[u8], IoError]` — Reads all raw bytes of the file at `path`.
+  - `Fs.write(path: Path, contents: Vec[u8]) -> Result[(), IoError]` — Writes raw bytes `contents` to `path`, creating or truncating the file.
+  - `Fs.write_string(path: Path, contents: String) -> Result[(), IoError]` — Writes UTF-8 string `contents` to `path`, creating or truncating the file.
+  - `Fs.copy(from: Path, to: Path) -> Result[u64, IoError]` — Copies a file from `from` to `to`, returning the number of bytes copied.
+  - `Fs.rename(from: Path, to: Path) -> Result[(), IoError]` — Renames or moves a file or directory from `from` to `to`.
+  - `Fs.remove_file(path: Path) -> Result[(), IoError]` — Removes the file at `path`.
+  - `Fs.exists(path: Path) -> Result[bool, IoError]` — Returns whether a path exists on the file system.
+  - `Fs.create_dir(path: Path) -> Result[(), IoError]` — Creates a single new directory at `path`.
+  - `Fs.create_dir_all(path: Path) -> Result[(), IoError]` — Recursively creates a directory and all missing parent components.
+  - `Fs.remove_dir(path: Path) -> Result[(), IoError]` — Removes an empty directory at `path`.
+  - `Fs.remove_dir_all(path: Path) -> Result[(), IoError]` — Recursively removes a directory and all of its contents.
+  - `Fs.read_dir(path: Path) -> Result[Vec[DirEntry], IoError]` — Lists all entries directly inside the directory at `path`.
 - `effect Clock` *(prelude)* — Wall-clock and monotonic timer effect.
   - `Clock.now_ms() -> i64` — Returns current Unix wall-clock time in milliseconds.
   - `Clock.monotonic_ns() -> i64` — Returns a monotonic timestamp in nanoseconds.
@@ -642,6 +644,32 @@ or import the module via `use std.math;` and call `math.gcd(...)`, `math.PI`, et
 - `fn cos(x: f64) -> f64` — Returns the cosine $\cos(x)$ for `x` in radians.
 - `fn tan(x: f64) -> f64` — Returns the tangent $\tan(x)$ for `x` in radians.
 - `fn atan2(y: f64, x: f64) -> f64` — Returns the four-quadrant arctangent of `y` and `x` in $[-\pi, \pi]$.
+
+## `std.path`
+
+Pure lexical UTF-8 file system path type (`Path`) and helpers.
+
+All paths in Gobln are valid UTF-8 strings using POSIX `/` separators.
+Non-UTF-8 raw OS byte paths (`OsString` / WTF-16) and filesystem symlink
+resolution (`canonicalize`) are intentionally out of scope.
+
+`Path` is re-exported in the Prelude so `Fs` operations work without an
+explicit `use std.path;`. Import `use std.path;` for helper functions
+(`path.new`, `path.join`, `path.parent`, `path.file_name`, `path.extension`,
+`path.normalize`, etc.).
+
+Note: Outside `[P: AsPath]` generic parameters (and `Fs` operations),
+`String` does NOT implicitly coerce to `Path`.
+
+- `type Path = (raw: String) derive(Eq, Ord, Hash)` *(prelude)* — UTF-8 file system path wrapper.
+- `fn new(raw: String) -> Path` — Wraps a UTF-8 string as a `Path`.
+- `fn to_string(p: Path) -> String` — Returns the underlying UTF-8 string of `p`.
+- `fn is_absolute(p: Path) -> bool` — Returns `true` if `p` starts with `/`.
+- `fn join[P: AsPath](base: Path, part: P) -> Path` — Joins `part` onto `base`. If `part` is absolute, returns `part` directly.
+- `fn parent(p: Path) -> Option[Path]` — Returns the parent directory of `p`, or `None` if `p` has no parent.
+- `fn file_name(p: Path) -> Option[String]` — Returns the final normal component of `p`, or `None`.
+- `fn extension(p: Path) -> Option[String]` — Returns the extension of `p`'s file name (without the leading `.`), or `None`.
+- `fn normalize(p: Path) -> Path` — Performs pure lexical normalization of `.`, `..`, and redundant `/` segments.
 
 ## `std.shell`
 

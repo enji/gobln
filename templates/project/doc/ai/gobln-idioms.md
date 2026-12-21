@@ -170,7 +170,7 @@ fn main() with(Console) {
 
 ## 6. Closed Built-in Traits (`derive`), Generic Bounds, and Type-Directed Pipelines
 
-Gobln forbids user-defined `trait` declarations and inherent `impl MyType { ... }` blocks, while allowing custom `impl` strictly for the 7 closed built-in traits (`Eq`, `Ord`, `Hash`, `Show`, `Numeric`, `Parse`, `ParseRadix`) on user-defined nominal types (same-module, pure, no duplicates). Derive `Eq`, `Ord`, `Hash`, `Show`, bound generic functions by closed traits (`[T: Eq]`, `[T: Show]`), and compose domain functions with dot-call chaining, `and_then`, `get_or`, `to_string`, and type-directed `collect`:
+Gobln forbids user-defined `trait` declarations and inherent `impl MyType { ... }` blocks, while allowing custom `impl` strictly for the 8 closed built-in traits (`Eq`, `Ord`, `Hash`, `Show`, `Numeric`, `Parse`, `ParseRadix`, `AsPath` — excluding built-in-only `AsPath`) on user-defined nominal types (same-module, pure, no duplicates). Derive `Eq`, `Ord`, `Hash`, `Show`, bound generic functions by closed traits (`[T: Eq]`, `[T: Show]`, `[P: AsPath]`), and compose domain functions with dot-call chaining, `and_then`, `get_or`, `to_string`, and type-directed `collect`:
 
 ```gobln
 use std.collections.map.Map;

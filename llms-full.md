@@ -402,19 +402,19 @@ fn main() with(Console) {
   - `Console.eprintln(msg: String)`
   - `Console.read_line() -> String`
 - `effect Fs`
-  - `Fs.read_to_string(path: String) -> Result[String, IoError]`
-  - `Fs.read(path: String) -> Result[Vec[u8], IoError]`
-  - `Fs.write(path: String, contents: Vec[u8]) -> Result[(), IoError]`
-  - `Fs.write_string(path: String, contents: String) -> Result[(), IoError]`
-  - `Fs.copy(from: String, to: String) -> Result[u64, IoError]`
-  - `Fs.rename(from: String, to: String) -> Result[(), IoError]`
-  - `Fs.remove_file(path: String) -> Result[(), IoError]`
-  - `Fs.exists(path: String) -> Result[bool, IoError]`
-  - `Fs.create_dir(path: String) -> Result[(), IoError]`
-  - `Fs.create_dir_all(path: String) -> Result[(), IoError]`
-  - `Fs.remove_dir(path: String) -> Result[(), IoError]`
-  - `Fs.remove_dir_all(path: String) -> Result[(), IoError]`
-  - `Fs.read_dir(path: String) -> Result[Vec[DirEntry], IoError]`
+  - `Fs.read_to_string(path: Path) -> Result[String, IoError]`
+  - `Fs.read(path: Path) -> Result[Vec[u8], IoError]`
+  - `Fs.write(path: Path, contents: Vec[u8]) -> Result[(), IoError]`
+  - `Fs.write_string(path: Path, contents: String) -> Result[(), IoError]`
+  - `Fs.copy(from: Path, to: Path) -> Result[u64, IoError]`
+  - `Fs.rename(from: Path, to: Path) -> Result[(), IoError]`
+  - `Fs.remove_file(path: Path) -> Result[(), IoError]`
+  - `Fs.exists(path: Path) -> Result[bool, IoError]`
+  - `Fs.create_dir(path: Path) -> Result[(), IoError]`
+  - `Fs.create_dir_all(path: Path) -> Result[(), IoError]`
+  - `Fs.remove_dir(path: Path) -> Result[(), IoError]`
+  - `Fs.remove_dir_all(path: Path) -> Result[(), IoError]`
+  - `Fs.read_dir(path: Path) -> Result[Vec[DirEntry], IoError]`
 - `effect Clock`
   - `Clock.now_ms() -> i64`
   - `Clock.monotonic_ns() -> i64`
@@ -514,6 +514,17 @@ fn main() with(Console) {
 - `fn cos(x: f64) -> f64`
 - `fn tan(x: f64) -> f64`
 - `fn atan2(y: f64, x: f64) -> f64`
+
+### `std.path`
+- `type Path = (raw: String) derive(Eq, Ord, Hash)`
+- `fn new(raw: String) -> Path`
+- `fn to_string(p: Path) -> String`
+- `fn is_absolute(p: Path) -> bool`
+- `fn join[P: AsPath](base: Path, part: P) -> Path`
+- `fn parent(p: Path) -> Option[Path]`
+- `fn file_name(p: Path) -> Option[String]`
+- `fn extension(p: Path) -> Option[String]`
+- `fn normalize(p: Path) -> Path`
 
 ### `std.shell`
 - `type CmdOutput = (code: i32, stdout: String, stderr: String) derive(Eq, Show)`

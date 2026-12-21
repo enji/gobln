@@ -1,5 +1,7 @@
 //! Direct-style I/O effects backed by WASI Preview 1 and native runtime bindings.
 
+use std.path.Path;
+
 /// Standard I/O error returned by `Fs` operations.
 type IoError = (message: String) derive(Eq, Show);
 
@@ -31,33 +33,36 @@ effect Console {
 }
 
 /// File system access effect aligned with Rust `std::fs`.
+///
+/// Path arguments accept any `P: AsPath` (`Path` or `String`) at call sites and are
+/// normalized to `Path` for the effect ABI and `handle` arms.
 effect Fs {
   /// Reads a UTF-8 file at `path` into a `String`.
-  fn read_to_string(path: String) -> Result[String, IoError];
+  fn read_to_string(path: Path) -> Result[String, IoError];
   /// Reads all raw bytes of the file at `path`.
-  fn read(path: String) -> Result[Vec[u8], IoError];
+  fn read(path: Path) -> Result[Vec[u8], IoError];
   /// Writes raw bytes `contents` to `path`, creating or truncating the file.
-  fn write(path: String, contents: Vec[u8]) -> Result[(), IoError];
+  fn write(path: Path, contents: Vec[u8]) -> Result[(), IoError];
   /// Writes UTF-8 string `contents` to `path`, creating or truncating the file.
-  fn write_string(path: String, contents: String) -> Result[(), IoError];
+  fn write_string(path: Path, contents: String) -> Result[(), IoError];
   /// Copies a file from `from` to `to`, returning the number of bytes copied.
-  fn copy(from: String, to: String) -> Result[u64, IoError];
+  fn copy(from: Path, to: Path) -> Result[u64, IoError];
   /// Renames or moves a file or directory from `from` to `to`.
-  fn rename(from: String, to: String) -> Result[(), IoError];
+  fn rename(from: Path, to: Path) -> Result[(), IoError];
   /// Removes the file at `path`.
-  fn remove_file(path: String) -> Result[(), IoError];
+  fn remove_file(path: Path) -> Result[(), IoError];
   /// Returns whether a path exists on the file system.
-  fn exists(path: String) -> Result[bool, IoError];
+  fn exists(path: Path) -> Result[bool, IoError];
   /// Creates a single new directory at `path`.
-  fn create_dir(path: String) -> Result[(), IoError];
+  fn create_dir(path: Path) -> Result[(), IoError];
   /// Recursively creates a directory and all missing parent components.
-  fn create_dir_all(path: String) -> Result[(), IoError];
+  fn create_dir_all(path: Path) -> Result[(), IoError];
   /// Removes an empty directory at `path`.
-  fn remove_dir(path: String) -> Result[(), IoError];
+  fn remove_dir(path: Path) -> Result[(), IoError];
   /// Recursively removes a directory and all of its contents.
-  fn remove_dir_all(path: String) -> Result[(), IoError];
+  fn remove_dir_all(path: Path) -> Result[(), IoError];
   /// Lists all entries directly inside the directory at `path`.
-  fn read_dir(path: String) -> Result[Vec[DirEntry], IoError];
+  fn read_dir(path: Path) -> Result[Vec[DirEntry], IoError];
 }
 
 /// Wall-clock and monotonic timer effect.

@@ -262,6 +262,7 @@ struct ModuleLowerer {
   cmd_output_sid: Option<StructId>,
   io_error_sid: Option<StructId>,
   dir_entry_sid: Option<StructId>,
+  path_sid: Option<StructId>,
   /// Pure, contract-free, non-recursive user functions eligible for direct alpha-renamed inlining inside fused loops.
   inlineable_fns: HashMap<gobln_typeck::FnId, TypedFn>,
 }
@@ -272,12 +273,14 @@ impl ModuleLowerer {
     let mut cmd_output_sid = None;
     let mut io_error_sid = None;
     let mut dir_entry_sid = None;
+    let mut path_sid = None;
     for s in &program.structs {
       let sid = StructId(s.id.0 as u32);
       match s.name.as_str() {
         "CmdOutput" => cmd_output_sid = Some(sid),
         "IoError" => io_error_sid = Some(sid),
         "DirEntry" => dir_entry_sid = Some(sid),
+        "Path" => path_sid = Some(sid),
         _ => {}
       }
       structs.push(StructLayout {
@@ -326,6 +329,7 @@ impl ModuleLowerer {
       cmd_output_sid,
       io_error_sid,
       dir_entry_sid,
+      path_sid,
       inlineable_fns: program
         .functions
         .iter()
@@ -765,87 +769,88 @@ impl ModuleLowerer {
       "Fs" => {
         let io_err_sid = self.io_error_sid.expect("IoError struct must exist when Fs effect is used");
         let dir_ent_sid = self.dir_entry_sid.expect("DirEntry struct must exist when Fs effect is used");
+        let path_ty = IrType::StructPtr(self.path_sid.expect("Path struct must exist when Fs effect is used"));
         vec![
           self.make_fs_result_host_op_fn(
             "__gob_host_Fs_read_to_string",
-            &[IrType::StringPtr],
+            &[path_ty],
             IrType::StringPtr,
             HostOp::FsReadToString,
             io_err_sid,
           ),
           self.make_fs_result_host_op_fn(
             "__gob_host_Fs_read",
-            &[IrType::StringPtr],
+            &[path_ty],
             IrType::VecPtr,
             HostOp::FsRead,
             io_err_sid,
           ),
           self.make_fs_result_host_op_fn(
             "__gob_host_Fs_write",
-            &[IrType::StringPtr, IrType::VecPtr],
+            &[path_ty, IrType::VecPtr],
             IrType::Unit,
             HostOp::FsWrite,
             io_err_sid,
           ),
           self.make_fs_result_host_op_fn(
             "__gob_host_Fs_write_string",
-            &[IrType::StringPtr, IrType::StringPtr],
+            &[path_ty, IrType::StringPtr],
             IrType::Unit,
             HostOp::FsWriteString,
             io_err_sid,
           ),
           self.make_fs_result_host_op_fn(
             "__gob_host_Fs_copy",
-            &[IrType::StringPtr, IrType::StringPtr],
+            &[path_ty, path_ty],
             IrType::U64,
             HostOp::FsCopy,
             io_err_sid,
           ),
           self.make_fs_result_host_op_fn(
             "__gob_host_Fs_rename",
-            &[IrType::StringPtr, IrType::StringPtr],
+            &[path_ty, path_ty],
             IrType::Unit,
             HostOp::FsRename,
             io_err_sid,
           ),
           self.make_fs_result_host_op_fn(
             "__gob_host_Fs_remove_file",
-            &[IrType::StringPtr],
+            &[path_ty],
             IrType::Unit,
             HostOp::FsRemoveFile,
             io_err_sid,
           ),
           self.make_fs_result_host_op_fn(
             "__gob_host_Fs_exists",
-            &[IrType::StringPtr],
+            &[path_ty],
             IrType::Bool,
             HostOp::FsExists,
             io_err_sid,
           ),
           self.make_fs_result_host_op_fn(
             "__gob_host_Fs_create_dir",
-            &[IrType::StringPtr],
+            &[path_ty],
             IrType::Unit,
             HostOp::FsCreateDir,
             io_err_sid,
           ),
           self.make_fs_result_host_op_fn(
             "__gob_host_Fs_create_dir_all",
-            &[IrType::StringPtr],
+            &[path_ty],
             IrType::Unit,
             HostOp::FsCreateDirAll,
             io_err_sid,
           ),
           self.make_fs_result_host_op_fn(
             "__gob_host_Fs_remove_dir",
-            &[IrType::StringPtr],
+            &[path_ty],
             IrType::Unit,
             HostOp::FsRemoveDir,
             io_err_sid,
           ),
           self.make_fs_result_host_op_fn(
             "__gob_host_Fs_remove_dir_all",
-            &[IrType::StringPtr],
+            &[path_ty],
             IrType::Unit,
             HostOp::FsRemoveDirAll,
             io_err_sid,
@@ -963,18 +968,37 @@ impl ModuleLowerer {
 
     let mut locals = vec![IrType::I32]; // local 0 = ignored env_ptr
     let mut params = vec![(LocalId(0), IrType::I32, Ownership::Borrowed)];
-    let mut call_args = Vec::with_capacity(arg_tys.len());
+    let mut param_lids = Vec::with_capacity(arg_tys.len());
     for &aty in arg_tys {
       let lid = LocalId(locals.len() as u32);
       locals.push(aty);
       params.push((lid, aty, Ownership::Owned));
-      call_args.push(lid);
+      param_lids.push((lid, aty));
     }
     let mut alloc_local = |ty: IrType| {
       let lid = LocalId(locals.len() as u32);
       locals.push(ty);
       lid
     };
+
+    let mut bb0_insts = Vec::new();
+    let mut call_args = Vec::with_capacity(arg_tys.len());
+    for (lid, aty) in param_lids {
+      if let Some(path_sid) = self.path_sid
+        && aty == IrType::StructPtr(path_sid)
+      {
+        let raw_str = alloc_local(IrType::StringPtr);
+        bb0_insts.push(IrInst::StructGet {
+          dst: raw_str,
+          base: lid,
+          struct_id: path_sid,
+          field_idx: 0,
+        });
+        call_args.push(raw_str);
+      } else {
+        call_args.push(lid);
+      }
+    }
 
     let raw_res = alloc_local(IrType::EnumPtr(raw_eid));
     let tag = alloc_local(IrType::I32);
@@ -984,33 +1008,34 @@ impl ModuleLowerer {
     let err_str = alloc_local(IrType::StringPtr);
     let io_err = alloc_local(IrType::StructPtr(io_err_sid));
 
+    bb0_insts.extend([
+      IrInst::HostCall {
+        dst: Some(raw_res),
+        op,
+        args: call_args,
+        aux_enum_id: Some(raw_eid),
+        aux_struct_id: None,
+      },
+      IrInst::EnumTag {
+        dst: tag,
+        enum_id: raw_eid,
+        base: raw_res,
+      },
+      IrInst::ConstI32 {
+        dst: zero,
+        val: RESULT_TAG_OK as i32,
+      },
+      IrInst::BinOp {
+        dst: is_ok,
+        op: IrBinOp::Eq,
+        operand_ty: IrType::I32,
+        lhs: tag,
+        rhs: zero,
+      },
+    ]);
     let bb0 = BasicBlock {
       id: BlockId(0),
-      insts: vec![
-        IrInst::HostCall {
-          dst: Some(raw_res),
-          op,
-          args: call_args,
-          aux_enum_id: Some(raw_eid),
-          aux_struct_id: None,
-        },
-        IrInst::EnumTag {
-          dst: tag,
-          enum_id: raw_eid,
-          base: raw_res,
-        },
-        IrInst::ConstI32 {
-          dst: zero,
-          val: RESULT_TAG_OK as i32,
-        },
-        IrInst::BinOp {
-          dst: is_ok,
-          op: IrBinOp::Eq,
-          operand_ty: IrType::I32,
-          lhs: tag,
-          rhs: zero,
-        },
-      ],
+      insts: bb0_insts,
       inst_locs: Vec::new(),
       term: Terminator::Branch {
         cond: is_ok,
@@ -1096,10 +1121,12 @@ impl ModuleLowerer {
     let entry_ty = IrType::StructPtr(dir_ent_sid);
     let id = self.alloc_extra_func_id();
 
-    let mut locals = vec![IrType::I32, IrType::StringPtr];
+    let path_sid = self.path_sid.expect("Path struct must exist when Fs effect is used");
+    let path_ty = IrType::StructPtr(path_sid);
+    let mut locals = vec![IrType::I32, path_ty];
     let params = vec![
       (LocalId(0), IrType::I32, Ownership::Borrowed),
-      (LocalId(1), IrType::StringPtr, Ownership::Owned),
+      (LocalId(1), path_ty, Ownership::Owned),
     ];
     let mut alloc_local = |ty: IrType| {
       let lid = LocalId(locals.len() as u32);
@@ -1107,6 +1134,7 @@ impl ModuleLowerer {
       lid
     };
 
+    let raw_path = alloc_local(IrType::StringPtr);
     let raw_res = alloc_local(IrType::EnumPtr(raw_eid));
     let tag = alloc_local(IrType::I32);
     let zero = alloc_local(IrType::I32);
@@ -1129,10 +1157,16 @@ impl ModuleLowerer {
     let bb0 = BasicBlock {
       id: BlockId(0),
       insts: vec![
+        IrInst::StructGet {
+          dst: raw_path,
+          base: LocalId(1),
+          struct_id: path_sid,
+          field_idx: 0,
+        },
         IrInst::HostCall {
           dst: Some(raw_res),
           op: HostOp::FsReadDir,
-          args: vec![LocalId(1)],
+          args: vec![raw_path],
           aux_enum_id: Some(raw_eid),
           aux_struct_id: None,
         },

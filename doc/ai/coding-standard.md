@@ -10,7 +10,7 @@ Gobln follows **Canonical Form**—one canonical representation per concept. Fol
 
 | Forbidden (Do NOT write) | Canonical Gobln |
 |---|---|
-| `pub fn`, `pub type`, `trait Foo`, `impl MyType { ... }` | No `pub` keyword, no user `trait`, no inherent `impl`; use `_` prefix for private helpers. Custom `impl Trait for Type` is allowed **only** for the 7 closed built-in traits (`Eq`, `Ord`, `Hash`, `Show`, `Numeric`, `Parse`, `ParseRadix`) |
+| `pub fn`, `pub type`, `trait Foo`, `impl MyType { ... }` | No `pub` keyword, no user `trait`, no inherent `impl`; use `_` prefix for private helpers. Custom `impl Trait for Type` is allowed **only** for the 8 closed built-in traits (`Eq`, `Ord`, `Hash`, `Show`, `Numeric`, `Parse`, `ParseRadix`, `AsPath` — excluding built-in-only `AsPath`) |
 | `struct Foo { x: i64 }`, `Foo { x: 1 }`, `(x: 1)` | `type Foo = (x: i64);` constructed via `Foo(1)`, `Foo(x: 1)`, or `let f: Foo = (1,);` |
 | `Vec<i64>`, `Result<T, E>` | `Vec[i64]`, `Result[T, E]` |
 | `Fs::read_to_string`, `Option::Some` | `Fs.read_to_string`, `Some` (or `Option.Some`) |

@@ -1571,11 +1571,20 @@ impl<'a> TypeChecker<'a> {
       let mut typed_args = Vec::with_capacity(args.len());
       for (i, a) in args.iter().enumerate() {
         let exp = op_sig.params.get(i).map(|(_, t)| t);
-        let ta = self.check_expr(a, exp);
-        if let Some(exp_ty) = exp {
-          self.expect_ty_match(exp_ty, &ta.ty, ta.span, &format!("argument {} of `{fn_name}`", i + 1));
+        if edef.name == "Fs"
+          && let Some(exp_ty) = exp
+          && self.is_path_ty(exp_ty)
+        {
+          let ta = self.check_expr(a, None);
+          let normalized = self.build_as_path_expr(ta, a.span, &format!("argument {} of `{fn_name}`", i + 1));
+          typed_args.push(normalized);
+        } else {
+          let ta = self.check_expr(a, exp);
+          if let Some(exp_ty) = exp {
+            self.expect_ty_match(exp_ty, &ta.ty, ta.span, &format!("argument {} of `{fn_name}`", i + 1));
+          }
+          typed_args.push(ta);
         }
-        typed_args.push(ta);
       }
       return Some(TypedExpr {
         kind: TypedExprKind::EffectOpCall {

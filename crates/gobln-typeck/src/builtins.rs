@@ -218,6 +218,7 @@ const fn prelude(module: &'static str, name: &'static str, kind: PreludeKind) ->
 pub const PRELUDE_SYMBOLS: &[PreludeSymbol] = &[
   prelude("std.error", "Error", PreludeKind::Type),
   prelude("std.error", "ErrorKind", PreludeKind::Type),
+  prelude("std.path", "Path", PreludeKind::Type),
   prelude("std.io", "IoError", PreludeKind::Type),
   prelude("std.io", "DirEntry", PreludeKind::Type),
   prelude("std.io", "path", PreludeKind::Fn),

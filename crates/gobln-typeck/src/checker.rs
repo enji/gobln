@@ -289,7 +289,7 @@ impl<'a> TypeChecker<'a> {
     id
   }
 
-  fn has_lexical_fn_for_call(&self, name: &str) -> bool {
+  pub(crate) fn has_lexical_fn_for_call(&self, name: &str) -> bool {
     if self.lookup_local_fn(name).is_some() {
       return true;
     }
@@ -1284,6 +1284,7 @@ impl<'a> TypeChecker<'a> {
       }
     }
 
+    local_module_impls.extend(state.local_module_impls);
     (
       state.std_items,
       state.local_module_fns,
@@ -1752,6 +1753,9 @@ impl<'a> TypeChecker<'a> {
             }
             let selected = importer_mod.is_none() && sel_set.contains(c.name.as_str());
             state.imported_consts.push((mod_path.clone(), c, selected));
+          }
+          Item::Impl(imp) => {
+            state.local_module_impls.push((mod_path.clone(), imp));
           }
           other => {
             if state.mark_item(&mod_path, item_decl_name(&other)) {
@@ -11269,7 +11273,7 @@ impl<'a> TypeChecker<'a> {
       let tstr = self.ty_str(&arg0_ty);
       rollback(self, had_probe);
       return AdlOutcome::Blocked(format!(
-        "Controlled First-Argument ADL does not trigger on generic type parameter `{tstr}`; generic operations on `{tstr}` are restricted to closed built-in traits (`Eq`, `Ord`, `Hash`, `Show`, `Numeric`, `Parse`, `ParseRadix`)."
+        "Controlled First-Argument ADL does not trigger on generic type parameter `{tstr}`; generic operations on `{tstr}` are restricted to closed built-in traits (`Eq`, `Ord`, `Hash`, `Show`, `Numeric`, `Parse`, `ParseRadix`, `AsPath`)."
       ));
     }
 
@@ -13424,6 +13428,7 @@ struct StdLoadState {
   registered_items: HashSet<(String, String)>,
   std_items: Vec<Item>,
   local_module_fns: Vec<(String, FnDecl, bool)>,
+  local_module_impls: Vec<(String, gobln_syntax::ast::ImplDecl)>,
   imported_consts: Vec<(String, ConstDecl, bool)>,
 }
 
@@ -13577,6 +13582,7 @@ fn intrinsic_std_exports(mod_path: &str) -> (&'static [&'static str], &'static [
     "std.error" => (&["Option", "Result", "Failed"], &["context", "catch"]),
     "std.ffi" => (&["Ffi", "RawPtr", "OutBuf", "ManagedPtr"], &[]),
     "std.float" => (&["Float"], &[]),
+    "std.path" => (&["Path", "AsPath"], &[]),
     _ => (&[], &[]),
   }
 }

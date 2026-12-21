@@ -164,9 +164,22 @@ impl<'a> TypeChecker<'a> {
             format!("unknown trait `{trait_name}` in `impl` block"),
             imp.trait_span,
           )
-          .with_expected("one of `Eq`, `Ord`, `Hash`, `Show`, `Numeric`, `Parse`, `ParseRadix`")
+          .with_expected("one of `Eq`, `Ord`, `Hash`, `Show`, `Numeric`, `Parse`, `ParseRadix`, `AsPath`")
           .with_actual(format!("`{trait_name}`"))
-          .with_hint("Custom `impl` is only allowed for the 7 closed built-in traits."),
+          .with_hint("Custom `impl` is only allowed for the 8 closed built-in traits (excluding `AsPath`)."),
+      );
+      return;
+    }
+
+    if trait_name == "AsPath" {
+      self.diagnostics.push(
+        self
+          .diag(
+            E0306_BUILTIN_IMPL_TARGET,
+            format!("custom `impl AsPath` is not allowed for `{}`", imp.target_type.display_raw()),
+            imp.trait_span,
+          )
+          .with_hint("`AsPath` is a closed built-in trait implemented only for `Path` and `String`."),
       );
       return;
     }

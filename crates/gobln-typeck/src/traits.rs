@@ -15,7 +15,7 @@ use crate::typed_ast::{
 use crate::types::{EnumId, FnId, FnSig, ImplId, TraitDef, TraitId, TraitImpl, TraitMethodSig, Ty, TypeId};
 
 /// Closed set of first-order built-in traits valid as generic function bounds (`[T: Eq + Show]`).
-pub const CLOSED_BOUND_TRAITS: &[&str] = &["Eq", "Ord", "Hash", "Show", "Numeric", "Parse", "ParseRadix"];
+pub const CLOSED_BOUND_TRAITS: &[&str] = &["Eq", "Ord", "Hash", "Show", "Numeric", "Parse", "ParseRadix", "AsPath"];
 
 /// Built-in traits and derive-only markers valid in `derive(...)` clauses.
 const DERIVABLE_TRAITS: &[&str] = &["Eq", "Ord", "Hash", "Show", "Discriminant", "CRepr"];
@@ -86,6 +86,7 @@ impl<'a> TypeChecker<'a> {
       ("Numeric", vec![], vec![]),
       ("Parse", vec![], vec![]),
       ("ParseRadix", vec![], vec![]),
+      ("AsPath", vec![], vec![]),
     ];
 
     for (name, type_params, methods) in defs {
@@ -530,6 +531,7 @@ impl<'a> TypeChecker<'a> {
         ty,
         Ty::I32 | Ty::I64 | Ty::U8 | Ty::U16 | Ty::U32 | Ty::U64 | Ty::Usize | Ty::BigInt
       ),
+      "AsPath" => matches!(ty, Ty::String) || self.is_path_ty(ty),
       "Show" => match ty {
         Ty::Unit
         | Ty::I32
@@ -572,6 +574,8 @@ impl<'a> TypeChecker<'a> {
         .to_string()
     } else if trait_name == "ParseRadix" {
       "`ParseRadix` is implemented only for `i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `usize`, and `BigInt`.".to_string()
+    } else if trait_name == "AsPath" {
+      "`AsPath` is implemented only for `Path` and `String` (built-in only; no `derive` or manual `impl`).".to_string()
     } else {
       format!("Add `derive({trait_name})` to `{ty_s}` (or bound generic parameters with `[T: {trait_name}]`).")
     };
@@ -2065,6 +2069,79 @@ impl<'a> TypeChecker<'a> {
         self.err_expr(span)
       }
     }
+  }
+
+  pub(crate) fn path_struct_id(&self) -> Option<TypeId> {
+    if let Some(&crate::checker::TypeSymbol::Struct(sid)) = self.type_names.get("Path")
+      && self.is_std_path_struct(sid)
+    {
+      return Some(sid);
+    }
+    self.structs.iter().find(|s| self.is_std_path_struct(s.id)).map(|s| s.id)
+  }
+
+  fn is_std_path_struct(&self, sid: TypeId) -> bool {
+    self.structs[sid.0].name == "Path"
+      && self.struct_defining_module.get(&sid).is_none_or(|m| m == "std.path")
+      && (self.type_defining_module.get("Path").map(String::as_str) == Some("std.path")
+        || self.struct_defining_module.get(&sid).map(String::as_str) == Some("std.path"))
+  }
+
+  pub(crate) fn is_path_ty(&self, ty: &Ty) -> bool {
+    let resolved = self.resolve_ty(ty);
+    match resolved {
+      Ty::Struct(sid) => self.is_std_path_struct(sid),
+      _ => false,
+    }
+  }
+
+  /// Normalizes a `Path`, `String`, or `[P: AsPath]` expression into `Path` with zero buffer copy.
+  pub(crate) fn build_as_path_expr(&mut self, expr: TypedExpr, span: Span, context: &str) -> TypedExpr {
+    let ty = self.resolve_ty(&expr.ty);
+    if ty == Ty::Error {
+      return self.err_expr(span);
+    }
+    let Some(path_sid) = self.path_struct_id() else {
+      self.diagnostics.push(self.diag(
+        E0203_UNDEFINED_SYMBOL,
+        "built-in `Path` type (`std.path.Path`) is not loaded",
+        span,
+      ));
+      return self.err_expr(span);
+    };
+    let path_ty = Ty::Struct(path_sid);
+    if self.is_path_ty(&ty) {
+      return expr;
+    }
+    if ty == Ty::String {
+      return TypedExpr {
+        kind: TypedExprKind::NominalTuple {
+          type_id: path_sid,
+          fields: vec![expr],
+        },
+        ty: path_ty,
+        span,
+      };
+    }
+    if matches!(ty, Ty::TypeParam(_)) {
+      if !self.require_trait(&ty, "AsPath", span, context) {
+        return self.err_expr(span);
+      }
+      return TypedExpr {
+        kind: TypedExprKind::NominalTuple {
+          type_id: path_sid,
+          fields: vec![TypedExpr {
+            kind: TypedExprKind::StringLit(String::new()),
+            ty: Ty::String,
+            span,
+          }],
+        },
+        ty: path_ty,
+        span,
+      };
+    }
+    self.require_trait(&ty, "AsPath", span, context);
+    self.err_expr(span)
   }
 
   /// Synthesizes a `TypedExpr` of type `i64` (-1 / 0 / 1) comparing two values via `Ord.cmp`.
@@ -4175,6 +4252,13 @@ impl<'a> TypeChecker<'a> {
         let a = self.check_expr(&args[0], None);
         return Some(self.build_show_expr(a, span));
       }
+      "as_path" if !self.has_lexical_fn_for_call("as_path") => {
+        if !self.check_arity(name, args, 1, span) {
+          return Some(self.err_expr(span));
+        }
+        let a = self.check_expr(&args[0], None);
+        return Some(self.build_as_path_expr(a, span, "`as_path`"));
+      }
       _ => {}
     }
 
@@ -4915,6 +4999,13 @@ impl<'a> TypeChecker<'a> {
         let h = self.check_expr(&args[1], Some(&Ty::Hasher));
         self.expect_ty_match(&Ty::Hasher, &h.ty, h.span, "`Hash.hash_into` hasher");
         return Some(self.build_hash_into_expr(a, h, span));
+      }
+      ("AsPath", "as_path") => {
+        if !self.check_arity(name, args, 1, span) {
+          return Some(self.err_expr(span));
+        }
+        let a = self.check_expr(&args[0], None);
+        return Some(self.build_as_path_expr(a, span, "`AsPath.as_path`"));
       }
       ("Numeric", m @ ("zero" | "one")) => {
         if !self.check_arity(name, args, 0, span) {
