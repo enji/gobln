@@ -24,6 +24,7 @@ struct RunStats {
   alloc_count: i32,
   live_allocs: i32,
   ir: IrModule,
+  #[allow(dead_code)]
   wasm_bytes: Vec<u8>,
 }
 
@@ -89,11 +90,34 @@ fn compile_and_run_with_telemetry(source: &str) -> RunStats {
 
 #[test]
 fn e2e_embedded_stdlib_and_reachability_dce() {
+  let tmp = std::env::temp_dir().join(format!("gobln_phase2_dce_{}", std::process::id()));
+  let _ = std::fs::remove_dir_all(&tmp);
+  std::fs::create_dir_all(&tmp).expect("create temp dir");
+  let fixture_path = tmp.join("dce_fixture.gob");
+  let main_path = tmp.join("main.gob");
+  std::fs::write(
+    &fixture_path,
+    r#"
+fn fixture_used(rows: usize, cols: usize) -> usize {
+  rows * cols
+}
+
+fn fixture_unused_imported(rows: i64, cols: i64) -> i64 {
+  rows * cols
+}
+
+fn fixture_unused_internal(x: i64) -> i64 {
+  x * x + 1
+}
+"#,
+  )
+  .expect("write fixture");
   let src = r#"#!/usr/bin/env -S gob run
     use std.collections.vec.{vec_sum_i64};
     use std.iter.{range_sum, range_sum_inclusive};
-    use std.collections.grid.{Grid, grid_area};
+    use std.collections.grid.{self, Grid};
     use std.string.{string_is_empty};
+    use dce_fixture.{fixture_used, fixture_unused_imported};
     use std.testing.assert;
 
     fn dead_local_helper(x: i64) -> i64 {
@@ -107,30 +131,69 @@ fn e2e_embedded_stdlib_and_reachability_dce() {
       let s3 = range_sum_inclusive(1, 4);
       let empty_bonus = if string_is_empty("") { 5 } else { 0 };
       let non_empty_bonus = if string_is_empty("gobln") { 100 } else { 1 };
+      let area = fixture_used(3, 4);
+      let g = grid.new[u32](3, 4, 0);
+      assert(len(g) == area);
       // 60 + (1+2+3+4=10) + (1+2+3+4=10) + 5 + 1 = 86
       assert(s1 + s2 + s3 + empty_bonus + non_empty_bonus == 86);
     }
   "#;
+  std::fs::write(&main_path, src).expect("write main");
 
-  let stats = compile_and_run_with_telemetry(src);
-  assert_eq!(stats.exit_code, 0);
+  let ast = gobln_syntax::parse_source(main_path.to_str().unwrap(), src).expect("parse ok");
+  let typed = gobln_typeck::check_program(main_path.to_str().unwrap(), src, &ast).expect("typeck ok");
+  let ir = gobln_ir::lower_program(&typed);
+  let wasm_bytes = gobln_wasm::emit_wasm(&ir);
+  let engine = Engine::default();
+  let module = Module::new(&engine, &wasm_bytes).expect("valid Wasm module");
+  let mut linker = Linker::new(&engine);
+  linker
+    .func_wrap(
+      "wasi_snapshot_preview1",
+      "proc_exit",
+      |_caller: Caller<'_, ()>, code: i32| -> Result<(), wasmtime::Error> { Err(ProcExit(code).into()) },
+    )
+    .expect("register proc_exit");
+  linker
+    .func_wrap(
+      "wasi_snapshot_preview1",
+      "fd_write",
+      |_caller: Caller<'_, ()>, _fd: i32, _iovs: i32, _iovs_len: i32, _nwritten: i32| -> i32 { 0 },
+    )
+    .expect("register fd_write");
+  let mut store = Store::new(&engine, ());
+  let instance = linker.instantiate(&mut store, &module).expect("instantiate Wasm module");
+  let start = instance.get_typed_func::<(), ()>(&mut store, "_start").expect("_start export");
+  let exit_code = match start.call(&mut store, ()) {
+    Ok(()) => 0,
+    Err(err) => match err.downcast_ref::<ProcExit>() {
+      Some(ProcExit(code)) => *code,
+      None => panic!("wasmtime trapped unexpectedly: {err:?}"),
+    },
+  };
+  let _ = std::fs::remove_dir_all(&tmp);
+  assert_eq!(exit_code, 0);
 
-  // Reachability DCE MUST prune unused stdlib functions and dead local functions.
-  let fn_names: Vec<&str> = stats.ir.functions.iter().map(|f| f.name.as_str()).collect();
+  // Reachability DCE MUST prune unused stdlib functions, unused imported module fns, and dead local functions.
+  let fn_names: Vec<&str> = ir.functions.iter().map(|f| f.name.as_str()).collect();
   assert!(fn_names.contains(&"main"));
   assert!(fn_names.contains(&"vec_sum_i64"));
   assert!(fn_names.contains(&"range_sum"));
   assert!(fn_names.contains(&"range_sum_inclusive"));
   assert!(fn_names.contains(&"string_is_empty"));
+  assert!(fn_names.contains(&"fixture_used"));
   assert!(!fn_names.contains(&"dead_local_helper"), "dead local fn must be pruned");
   assert!(!fn_names.contains(&"unused_stdlib_helper"), "unused stdlib fn must be pruned");
   assert!(!fn_names.contains(&"vec_product_i64"), "unused stdlib fn must be pruned");
-  assert!(!fn_names.contains(&"grid_area"), "unused imported stdlib fn must be pruned");
   assert!(
-    !fn_names.contains(&"unused_collections_helper"),
-    "unused collections stdlib fn must be pruned"
+    !fn_names.iter().any(|n| n.contains("fixture_unused_imported")),
+    "unused imported fn must be pruned"
   );
-  assert!(!stats.wasm_bytes.is_empty());
+  assert!(
+    !fn_names.iter().any(|n| n.contains("fixture_unused_internal")),
+    "unused internal module fn must be pruned"
+  );
+  assert!(!wasm_bytes.is_empty());
 }
 
 #[test]
@@ -393,7 +456,7 @@ fn e2e_arena_cyclic_graph_grid_nonempty_and_bitset() {
   let src = r#"
     use std.collections.arena.{Arena, Id};
     use std.collections.bitset.BitSet;
-    use std.collections.grid.Grid;
+    use std.collections.grid.{self, Grid};
     use std.collections.nonempty.NonEmpty;
     use std.testing.assert;
 
@@ -422,11 +485,11 @@ fn e2e_arena_cyclic_graph_grid_nonempty_and_bitset() {
       // w_cycle = 25 + 10 = 35, Arena.len = 2
 
       // 2. Grid[i64] 2D flat array
-      let g = Grid.new(3, 4, 1)
-        .(Grid.set)(1, 2, 17);
-      let g_hit = match Grid.get(g, 1, 2) { Option.Some(x) -> x, Option.None -> 0 };
-      let g_oob = match Grid.get(g, 5, 0) { Option.Some(_) -> 100, Option.None -> 1 };
-      let g_dims = Grid.rows(g) + Grid.cols(g);
+      let g = grid.new(3, 4, 1)
+        .(grid.set)(1, 2, 17);
+      let g_hit = match grid.get(g, 1, 2) { Option.Some(x) -> x, Option.None -> 0 };
+      let g_oob = match grid.get(g, 5, 0) { Option.Some(_) -> 100, Option.None -> 1 };
+      let g_dims = (grid.rows(g) + grid.cols(g)) as i64;
       // 17 + 1 + 7 = 25
 
       // 3. NonEmpty[i64]

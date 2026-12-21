@@ -307,7 +307,7 @@ fn main() with(Console) {
 fn type_directed_prelude_static_dispatch_wasi_native_and_zero_leak() {
   let src = r#"
 use std.collections.deque.Deque;
-use std.collections.grid.Grid;
+use std.collections.grid.{self, Grid};
 use std.collections.map.Map;
 use std.collections.set.Set;
 use std.testing.assert;
@@ -355,7 +355,7 @@ fn main() with(Console) {
   assert(res_short == "caught:boom");
 
   // 2. Type-directed len / is_empty across built-in collections including Grid
-  let g = Grid.new[i64](3, 4, 1);
+  let g = grid.new[i64](3, 4, 1);
   assert(len(g) == 12 && !is_empty(g));
 
   // 3. Type-directed to_string
@@ -384,7 +384,7 @@ fn main() with(Console) {
   // on heap `String`s and built-in scalar-valued containers.
   let rc_src = r#"
 use std.collections.deque.Deque;
-use std.collections.grid.Grid;
+use std.collections.grid.{self, Grid};
 use std.collections.map.Map;
 use std.collections.set.Set;
 use std.testing.assert;
@@ -406,7 +406,7 @@ fn main() {
   let st: Set[i64] = [1, 2, 2, 3].collect();
   let mp: Map[i64, i64] = (1..=3).map(|k| (k, k * 10)).collect();
   let dq: Deque[i64] = (0..3).collect();
-  let g = Grid.new[i64](2, 3, 0);
+  let g = grid.new[i64](2, 3, 0);
   let cs: String = string.chars("a-b-c").filter(|ch| ch != '-').collect();
   assert(len(v) == 4 && len(st) == 3 && len(mp) == 3 && len(dq) == 3 && len(g) == 6 && cs == "abc");
 }

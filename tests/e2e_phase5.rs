@@ -187,7 +187,7 @@ fn e2e_phase5_native_fbip_rc_and_borrow_inference() {
 use std.collections.vec.Vec;
 use std.collections.bitset.BitSet;
 use std.collections.deque.Deque;
-use std.collections.grid.Grid;
+use std.collections.grid.{self, Grid};
 use std.collections.heap.Heap;
 use std.collections.map.Map;
 use std.collections.set.Set;
@@ -247,11 +247,11 @@ fn transient_work() -> i64 {
   let dq = dq0.(Deque.push_back)(5).(Deque.push_front)(2);
   let hp0: Heap[i64] = Heap.new();
   let hp = hp0.(Heap.push)(9).(Heap.push)(4);
-  let gr = Grid.new(2, 2, 1).(Grid.set)(1, 1, 8);
+  let gr = grid.new(2, 2, 1).(grid.set)(1, 1, 8);
   let bs = BitSet.new(16usize).(BitSet.set)(3usize).(BitSet.set)(7usize);
 
   let extra_lens = len(st) + len(sm) + len(dq) + len(hp) + BitSet.count_ones(bs);
-  read_point(p) + sum_vec_borrowed(v2) + s_len + mv + (extra_lens as i64) + Grid.rows(gr)
+  read_point(p) + sum_vec_borrowed(v2) + s_len + mv + (extra_lens as i64) + (grid.rows(gr) as i64)
 }
 
 fn main() with(Ffi) {

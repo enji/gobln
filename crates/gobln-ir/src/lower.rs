@@ -6169,13 +6169,13 @@ impl<'m> FnBuilder<'m> {
       }
       IntrinsicOp::GridRows => {
         let grid = self.lower_expr(&args[0]).expect("grid");
-        let dst = self.new_local(IrType::I64);
+        let dst = self.new_local(IrType::Usize);
         self.emit(IrInst::GridRows { dst, grid });
         Some(dst)
       }
       IntrinsicOp::GridCols => {
         let grid = self.lower_expr(&args[0]).expect("grid");
-        let dst = self.new_local(IrType::I64);
+        let dst = self.new_local(IrType::Usize);
         self.emit(IrInst::GridCols { dst, grid });
         Some(dst)
       }

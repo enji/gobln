@@ -1,27 +1,149 @@
 //! Deterministic, GC-free FBIP rectangular 2D grid (`Grid[T]`).
 //!
-//! Import with `use std.collections.grid.Grid;` (or `use std.collections.grid.{Grid, grid_area};`).
+//! Import with `use std.collections.grid.{self, Grid};` or `use std.collections.grid.Grid;`
+//! (type positions also accept `grid.Grid[T]` once imported).
+//! Dimensions and coordinates (`rows`, `cols`, `r`, `c`) are `usize`.
 //! All receiver operations also work via Controlled First-Argument ADL.
 //!
 //! Intrinsic operations:
-//! - `Grid.new[T](rows, cols, fill)` -> `Grid[T]`
-//! - `Grid.rows(g)` -> `i64`
-//! - `Grid.cols(g)` -> `i64`
-//! - `Grid.get(g, r, c)` -> `Option[T]`
-//! - `Grid.set(g, r, c, val)` -> `Grid[T]`
+//! - `grid.new[T](rows: usize, cols: usize, fill: T) -> Grid[T]` (traps if dimensions or byte size overflow)
+//! - `grid.rows[T](g: Grid[T]) -> usize`
+//! - `grid.cols[T](g: Grid[T]) -> usize`
+//! - `grid.get[T](g: Grid[T], r: usize, c: usize) -> Option[T]` (returns `None` if out of bounds)
+//! - `grid.set[T](g: Grid[T], r: usize, c: usize, val: T) -> Grid[T]` (FBIP in-place when `rc == 1`; traps if out of bounds)
 
-/// Computes the cell count (`rows * cols`) of a rectangular `Grid`.
+/// Returns the total number of cells (`g.rows() * g.cols()`) in `g`.
 ///
 /// # Examples
 /// ```gobln
-/// use std.collections.grid.grid_area;
-/// assert_eq(grid_area(3, 4), 12);
+/// use std.collections.grid.{self, Grid};
+/// let g = grid.new[u32](3, 4, 0);
+/// assert_eq(g.len(), 12);
 /// ```
-fn grid_area(rows: i64, cols: i64) -> i64 {
-  rows * cols
+fn len[T](g: Grid[T]) -> usize {
+  g.rows() * g.cols()
 }
 
-/// Internal arithmetic helper retained for reachability DCE verification.
-fn unused_collections_helper(x: i64) -> i64 {
-  x * x + 1
+/// Returns `true` if `g` has zero rows or zero columns.
+///
+/// # Examples
+/// ```gobln
+/// use std.collections.grid.{self, Grid};
+/// assert(grid.new[i64](0, 4, 0).is_empty());
+/// assert(!grid.new[i64](2, 2, 0).is_empty());
+/// ```
+fn is_empty[T](g: Grid[T]) -> bool {
+  g.rows() == 0 || g.cols() == 0
+}
+
+/// Returns `true` if coordinate `(r, c)` lies within the bounds of `g`.
+///
+/// # Examples
+/// ```gobln
+/// use std.collections.grid.{self, Grid};
+/// let g = grid.new[i64](2, 3, 0);
+/// assert(g.in_bounds(1, 2));
+/// assert(!g.in_bounds(2, 0));
+/// ```
+fn in_bounds[T](g: Grid[T], r: usize, c: usize) -> bool {
+  r < g.rows() && c < g.cols()
+}
+
+/// Returns the value at `(r, c)` if in bounds, or `default` otherwise.
+///
+/// # Examples
+/// ```gobln
+/// use std.collections.grid.{self, Grid};
+/// let g = grid.new[i64](2, 2, 5).set(0, 1, 9);
+/// assert_eq(g.get_or(0, 1, 0), 9);
+/// assert_eq(g.get_or(5, 0, -1), -1);
+/// ```
+fn get_or[T](g: Grid[T], r: usize, c: usize, default: T) -> T {
+  match g.get(r, c) {
+    Some(v) -> v,
+    None -> default,
+  }
+}
+
+/// Returns row `r` as `Some(Vec[T])`, or `None` if `r >= g.rows()`.
+///
+/// # Examples
+/// ```gobln
+/// use std.collections.grid.{self, Grid};
+/// let g = grid.new[i64](2, 3, 0).set(1, 0, 7).set(1, 2, 9);
+/// assert_eq(g.row(1), Some([7, 0, 9]));
+/// assert_eq(g.row(2), None);
+/// ```
+fn row[T](g: Grid[T], r: usize) -> Option[Vec[T]] {
+  if r >= g.rows() {
+    None
+  } else {
+    let init: Vec[T] = vec.with_capacity(g.cols());
+    let out = (0usize..g.cols()).fold(init, |acc, c| {
+      match g.get(r, c) {
+        Some(v) -> acc.push(v),
+        None -> acc,
+      }
+    });
+    Some(out)
+  }
+}
+
+/// Returns column `c` as `Some(Vec[T])`, or `None` if `c >= g.cols()`.
+///
+/// # Examples
+/// ```gobln
+/// use std.collections.grid.{self, Grid};
+/// let g = grid.new[i64](3, 2, 0).set(0, 1, 4).set(2, 1, 8);
+/// assert_eq(g.col(1), Some([4, 0, 8]));
+/// assert_eq(g.col(2), None);
+/// ```
+fn col[T](g: Grid[T], c: usize) -> Option[Vec[T]] {
+  if c >= g.cols() {
+    None
+  } else {
+    let init: Vec[T] = vec.with_capacity(g.rows());
+    let out = (0usize..g.rows()).fold(init, |acc, r| {
+      match g.get(r, c) {
+        Some(v) -> acc.push(v),
+        None -> acc,
+      }
+    });
+    Some(out)
+  }
+}
+
+/// Swaps the elements at `(r1, c1)` and `(r2, c2)`.
+///
+/// Returns `g` unchanged if either coordinate is out of bounds or both refer to the same cell.
+/// Updates in-place via FBIP when `g` is uniquely owned (`rc == 1`).
+///
+/// # Examples
+/// ```gobln
+/// use std.collections.grid.{self, Grid};
+/// let g = grid.new[i64](2, 2, 0).set(0, 0, 1).set(1, 1, 2).swap(0, 0, 1, 1);
+/// assert_eq(g.get(0, 0), Some(2));
+/// assert_eq(g.get(1, 1), Some(1));
+/// ```
+fn swap[T](g: Grid[T], r1: usize, c1: usize, r2: usize, c2: usize) -> Grid[T] {
+  if !in_bounds(g, r1, c1) || !in_bounds(g, r2, c2) || (r1 == r2 && c1 == c2) {
+    g
+  } else {
+    match (g.get(r1, c1), g.get(r2, c2)) {
+      (Some(a), Some(b)) -> g.set(r1, c1, b).set(r2, c2, a),
+      _ -> g,
+    }
+  }
+}
+
+/// Returns a new grid with the same dimensions as `g`, filled with `val`.
+///
+/// # Examples
+/// ```gobln
+/// use std.collections.grid.{self, Grid};
+/// let g = grid.new[i64](2, 3, 1).fill(7);
+/// assert_eq(g.get(1, 2), Some(7));
+/// ```
+fn fill[T](g: Grid[T], val: T) -> Grid[T] {
+  grid.new(g.rows(), g.cols(), val)
 }

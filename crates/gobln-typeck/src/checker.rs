@@ -4411,6 +4411,7 @@ impl<'a> TypeChecker<'a> {
       }
       "slice" | "std.slice" if matches!(func_part, "slice" | "len" | "is_empty" | "get" | "to_vec") => return true,
       "array" | "std.collections.array" if matches!(func_part, "len" | "get" | "set" | "from_vec") => return true,
+      "grid" | "std.collections.grid" if matches!(func_part, "new" | "rows" | "cols" | "get" | "set") => return true,
       "map" | "std.map"
         if matches!(
           func_part,
@@ -4499,6 +4500,7 @@ impl<'a> TypeChecker<'a> {
       "Io" => "io",
       "Map" => "map",
       "Set" => "set",
+      "Grid" => "grid",
       _ => return false,
     };
     let hint = if prefix == "Io" && matches!(member, "print" | "println" | "eprint" | "eprintln") {
@@ -9902,20 +9904,37 @@ impl<'a> TypeChecker<'a> {
       }
 
       // ===== Grid[T] =====
-      "Grid.new" => {
+      "grid.new" => {
         if !self.check_arity(name, args, 3, span) {
           return Some(self.err_expr(span));
         }
-        let rows = self.check_expr(&args[0], Some(&Ty::I64));
-        let cols = self.check_expr(&args[1], Some(&Ty::I64));
-        let exp_elem = match expected {
+        if !type_args.is_empty() && type_args.len() != 1 {
+          self.diagnostics.push(
+            self
+              .diag(
+                E0206_ARITY_MISMATCH,
+                format!("`grid.new` expects 1 type argument, found {}", type_args.len()),
+                span,
+              )
+              .with_expected("1")
+              .with_actual(type_args.len().to_string()),
+          );
+          return Some(self.err_expr(span));
+        }
+        let rows = self.check_expr(&args[0], Some(&Ty::Usize));
+        let cols = self.check_expr(&args[1], Some(&Ty::Usize));
+        let explicit_elem = type_args.first().map(|ta| self.resolve_type_expr(ta));
+        let exp_elem = explicit_elem.as_ref().or(match expected {
           Some(Ty::Grid(t)) => Some(t.as_ref()),
           _ => None,
-        };
+        });
         let fill = self.check_expr(&args[2], exp_elem);
-        let elem = fill.ty.clone();
-        self.expect_ty_match(&Ty::I64, &rows.ty, rows.span, "`Grid.new` rows");
-        self.expect_ty_match(&Ty::I64, &cols.ty, cols.span, "`Grid.new` cols");
+        if let Some(ref exp) = explicit_elem {
+          self.expect_ty_match(exp, &fill.ty, fill.span, "`grid.new` fill");
+        }
+        let elem = explicit_elem.unwrap_or_else(|| fill.ty.clone());
+        self.expect_ty_match(&Ty::Usize, &rows.ty, rows.span, "`grid.new` rows");
+        self.expect_ty_match(&Ty::Usize, &cols.ty, cols.span, "`grid.new` cols");
         Some(TypedExpr {
           kind: TypedExprKind::IntrinsicCall {
             op: IntrinsicOp::GridNew,
@@ -9925,16 +9944,16 @@ impl<'a> TypeChecker<'a> {
           span,
         })
       }
-      "Grid.rows" | "Grid.cols" => {
+      "grid.rows" | "grid.cols" => {
         if !self.check_arity(name, args, 1, span) {
           return Some(self.err_expr(span));
         }
         let g = self.check_expr(&args[0], None);
         if matches!(g.ty, Ty::Grid(_)) {
-          let op = if name == "Grid.rows" { IntrinsicOp::GridRows } else { IntrinsicOp::GridCols };
+          let op = if name == "grid.rows" { IntrinsicOp::GridRows } else { IntrinsicOp::GridCols };
           Some(TypedExpr {
             kind: TypedExprKind::IntrinsicCall { op, args: vec![g] },
-            ty: Ty::I64,
+            ty: Ty::Usize,
             span,
           })
         } else {
@@ -9944,13 +9963,15 @@ impl<'a> TypeChecker<'a> {
           ))
         }
       }
-      "Grid.get" => {
+      "grid.get" => {
         if !self.check_arity(name, args, 3, span) {
           return Some(self.err_expr(span));
         }
         let g = self.check_expr(&args[0], None);
-        let r = self.check_expr(&args[1], Some(&Ty::I64));
-        let c = self.check_expr(&args[2], Some(&Ty::I64));
+        let r = self.check_expr(&args[1], Some(&Ty::Usize));
+        let c = self.check_expr(&args[2], Some(&Ty::Usize));
+        self.expect_ty_match(&Ty::Usize, &r.ty, r.span, "`grid.get` row");
+        self.expect_ty_match(&Ty::Usize, &c.ty, c.span, "`grid.get` col");
         if let Ty::Grid(elem) = g.ty.clone() {
           Some(TypedExpr {
             kind: TypedExprKind::IntrinsicCall {
@@ -9963,20 +9984,22 @@ impl<'a> TypeChecker<'a> {
         } else {
           Some(err(
             self,
-            format!("`Grid.get` expects `Grid[T]`, found `{}`", self.ty_str(&g.ty)),
+            format!("`grid.get` expects `Grid[T]`, found `{}`", self.ty_str(&g.ty)),
           ))
         }
       }
-      "Grid.set" => {
+      "grid.set" => {
         if !self.check_arity(name, args, 4, span) {
           return Some(self.err_expr(span));
         }
         let g = self.check_expr(&args[0], None);
-        let r = self.check_expr(&args[1], Some(&Ty::I64));
-        let c = self.check_expr(&args[2], Some(&Ty::I64));
+        let r = self.check_expr(&args[1], Some(&Ty::Usize));
+        let c = self.check_expr(&args[2], Some(&Ty::Usize));
+        self.expect_ty_match(&Ty::Usize, &r.ty, r.span, "`grid.set` row");
+        self.expect_ty_match(&Ty::Usize, &c.ty, c.span, "`grid.set` col");
         if let Ty::Grid(elem) = g.ty.clone() {
           let val = self.check_expr(&args[3], Some(&elem));
-          self.expect_ty_match(&elem, &val.ty, val.span, "`Grid.set` value");
+          self.expect_ty_match(&elem, &val.ty, val.span, "`grid.set` value");
           Some(TypedExpr {
             kind: TypedExprKind::IntrinsicCall {
               op: IntrinsicOp::GridSet,
@@ -9988,7 +10011,7 @@ impl<'a> TypeChecker<'a> {
         } else {
           Some(err(
             self,
-            format!("`Grid.set` expects `Grid[T]`, found `{}`", self.ty_str(&g.ty)),
+            format!("`grid.set` expects `Grid[T]`, found `{}`", self.ty_str(&g.ty)),
           ))
         }
       }
@@ -10853,7 +10876,7 @@ impl<'a> TypeChecker<'a> {
   }
 
   fn has_user_or_adl_fn_for(&mut self, fn_name: &str, arg0_ty: &Ty) -> bool {
-    if !matches!(arg0_ty, Ty::Struct(_) | Ty::Enum(_)) {
+    if !matches!(arg0_ty, Ty::Struct(_) | Ty::Enum(_)) && builtin_defining_module(arg0_ty).is_none() {
       return false;
     }
     if let Some(fids) = self.fn_overloads.get(fn_name)
@@ -10868,7 +10891,10 @@ impl<'a> TypeChecker<'a> {
     {
       return true;
     }
-    let Some(def_mod) = self.defining_module_for_ty(arg0_ty) else {
+    let Some(def_mod) = self
+      .defining_module_for_ty(arg0_ty)
+      .or_else(|| builtin_defining_module(arg0_ty).map(str::to_string))
+    else {
       return false;
     };
     if let Some(fids) = self.module_pub_fns.get(&def_mod).and_then(|m| m.get(fn_name))
@@ -13024,7 +13050,7 @@ fn builtin_adl_target(ty: &Ty, fn_name: &str) -> Option<(&'static str, &'static 
         .then_some(("std.collections.deque", "Deque"))
     }
     Ty::Heap(_) => matches!(fn_name, "push" | "peek" | "pop").then_some(("std.collections.heap", "Heap")),
-    Ty::Grid(_) => matches!(fn_name, "rows" | "cols" | "get" | "set").then_some(("std.collections.grid", "Grid")),
+    Ty::Grid(_) => matches!(fn_name, "rows" | "cols" | "get" | "set").then_some(("std.collections.grid", "grid")),
     Ty::NonEmpty(_) => matches!(fn_name, "head" | "push" | "get").then_some(("std.collections.nonempty", "NonEmpty")),
     Ty::Arena(_) => matches!(fn_name, "alloc" | "get" | "set").then_some(("std.collections.arena", "Arena")),
     Ty::String => matches!(

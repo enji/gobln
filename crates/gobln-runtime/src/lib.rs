@@ -1689,13 +1689,26 @@ struct GobGrid {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn gob_grid_new(rows: i64, cols: i64, fill: i64, elem_size: i64) -> *mut u8 {
-  let r = rows.max(0) as usize;
-  let c = cols.max(0) as usize;
+  let r = rows as u64 as usize;
+  let c = cols as u64 as usize;
   let es = elem_size.max(4) as usize;
+  let total = r
+    .checked_mul(c)
+    .unwrap_or_else(|| {
+      let msg = "grid dimensions overflow usize";
+      gob_contract_trap(msg.as_ptr(), msg.len() as i64)
+    });
+  let bytes = total
+    .max(1)
+    .checked_mul(es)
+    .unwrap_or_else(|| {
+      let msg = "grid allocation size overflows usize";
+      gob_contract_trap(msg.as_ptr(), msg.len() as i64)
+    });
   let g = gob_alloc(std::mem::size_of::<GobGrid>()) as *mut GobGrid;
-  let data = gob_alloc((r * c).max(1) * es);
+  let data = gob_alloc(bytes);
   unsafe {
-    for i in 0..(r * c) {
+    for i in 0..total {
       let p = data.add(i * es);
       if es == 8 {
         *(p as *mut i64) = fill;
@@ -1726,10 +1739,12 @@ pub extern "C" fn gob_grid_cols(g: *const u8) -> i64 {
 pub extern "C" fn gob_grid_get(g: *const u8, r: i64, c: i64, out_val: *mut i64) -> i32 {
   unsafe {
     let gg = g as *const GobGrid;
-    if r < 0 || c < 0 || r >= (*gg).rows || c >= (*gg).cols {
+    let ru = r as u64;
+    let cu = c as u64;
+    if ru >= (*gg).rows as u64 || cu >= (*gg).cols as u64 {
       return 0;
     }
-    let idx = (r * (*gg).cols + c) as usize;
+    let idx = (ru * ((*gg).cols as u64) + cu) as usize;
     let es = (*gg).elem_size as usize;
     let p = (*gg).data.add(idx * es);
     *out_val = if es == 8 { *(p as *const i64) } else { (*(p as *const u32)) as i64 };
@@ -1741,11 +1756,14 @@ pub extern "C" fn gob_grid_get(g: *const u8, r: i64, c: i64, out_val: *mut i64) 
 pub extern "C" fn gob_grid_set(g: *mut u8, r: i64, c: i64, val: i64) -> *mut u8 {
   unsafe {
     let old = g as *mut GobGrid;
-    if r < 0 || c < 0 || r >= (*old).rows || c >= (*old).cols {
-      return g;
+    let ru = r as u64;
+    let cu = c as u64;
+    if ru >= (*old).rows as u64 || cu >= (*old).cols as u64 {
+      let msg = "grid index out of bounds";
+      gob_contract_trap(msg.as_ptr(), msg.len() as i64);
     }
     let es = (*old).elem_size as usize;
-    let total = ((*old).rows * (*old).cols) as usize;
+    let total = ((*old).rows as u64 * (*old).cols as u64) as usize;
     let gg = if (*old).rc == 1 {
       old
     } else {

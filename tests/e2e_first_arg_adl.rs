@@ -88,7 +88,7 @@ fn e2e_stdlib_adl_pipelines_wasi_and_native() {
   let src = r#"
 use std.collections.bitset.BitSet;
 use std.collections.deque.Deque;
-use std.collections.grid.Grid;
+use std.collections.grid.{self, Grid};
 use std.collections.heap.Heap;
 use std.collections.map.Map;
 use std.collections.nonempty.NonEmpty;
@@ -178,9 +178,9 @@ fn main() with(Console) {
   assert(bs.get(9usize));
   assert_eq(bs.count_ones(), 1usize);
 
-  let g = Grid.new(2, 3, 0).set(1, 2, 42);
-  assert_eq(g.rows(), 2);
-  assert_eq(g.cols(), 3);
+  let g = grid.new(2, 3, 0).set(1, 2, 42);
+  assert_eq(g.rows(), 2usize);
+  assert_eq(g.cols(), 3usize);
   assert_eq(g.get(1, 2), Some(42));
 
   let ne = NonEmpty.new(11, [22]).push(33);

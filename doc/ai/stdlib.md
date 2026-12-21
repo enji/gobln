@@ -196,18 +196,26 @@ _No documented declarations._
 
 Deterministic, GC-free FBIP rectangular 2D grid (`Grid[T]`).
 
-Import with `use std.collections.grid.Grid;` (or `use std.collections.grid.{Grid, grid_area};`).
+Import with `use std.collections.grid.{self, Grid};` or `use std.collections.grid.Grid;`
+(type positions also accept `grid.Grid[T]` once imported).
+Dimensions and coordinates (`rows`, `cols`, `r`, `c`) are `usize`.
 All receiver operations also work via Controlled First-Argument ADL.
 
 Intrinsic operations:
-- `Grid.new[T](rows, cols, fill)` -> `Grid[T]`
-- `Grid.rows(g)` -> `i64`
-- `Grid.cols(g)` -> `i64`
-- `Grid.get(g, r, c)` -> `Option[T]`
-- `Grid.set(g, r, c, val)` -> `Grid[T]`
+- `grid.new[T](rows: usize, cols: usize, fill: T) -> Grid[T]` (traps if dimensions or byte size overflow)
+- `grid.rows[T](g: Grid[T]) -> usize`
+- `grid.cols[T](g: Grid[T]) -> usize`
+- `grid.get[T](g: Grid[T], r: usize, c: usize) -> Option[T]` (returns `None` if out of bounds)
+- `grid.set[T](g: Grid[T], r: usize, c: usize, val: T) -> Grid[T]` (FBIP in-place when `rc == 1`; traps if out of bounds)
 
-- `fn grid_area(rows: i64, cols: i64) -> i64` — Computes the cell count (`rows * cols`) of a rectangular `Grid`.
-- `fn unused_collections_helper(x: i64) -> i64` — Internal arithmetic helper retained for reachability DCE verification.
+- `fn len[T](g: Grid[T]) -> usize` — Returns the total number of cells (`g.rows() * g.cols()`) in `g`.
+- `fn is_empty[T](g: Grid[T]) -> bool` — Returns `true` if `g` has zero rows or zero columns.
+- `fn in_bounds[T](g: Grid[T], r: usize, c: usize) -> bool` — Returns `true` if coordinate `(r, c)` lies within the bounds of `g`.
+- `fn get_or[T](g: Grid[T], r: usize, c: usize, default: T) -> T` — Returns the value at `(r, c)` if in bounds, or `default` otherwise.
+- `fn row[T](g: Grid[T], r: usize) -> Option[Vec[T]]` — Returns row `r` as `Some(Vec[T])`, or `None` if `r >= g.rows()`.
+- `fn col[T](g: Grid[T], c: usize) -> Option[Vec[T]]` — Returns column `c` as `Some(Vec[T])`, or `None` if `c >= g.cols()`.
+- `fn swap[T](g: Grid[T], r1: usize, c1: usize, r2: usize, c2: usize) -> Grid[T]` — Swaps the elements at `(r1, c1)` and `(r2, c2)`.
+- `fn fill[T](g: Grid[T], val: T) -> Grid[T]` — Returns a new grid with the same dimensions as `g`, filled with `val`.
 
 ## `std.collections.heap`
 

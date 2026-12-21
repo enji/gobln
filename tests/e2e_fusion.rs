@@ -1599,7 +1599,7 @@ fn e2e_static_len_and_prelude_variants_wasi_and_native() {
   let dir = fresh_temp_dir("len_variants");
   let src = r#"
 use std.collections.deque.Deque;
-use std.collections.grid.Grid;
+use std.collections.grid.{self, Grid};
 use std.collections.map.Map;
 use std.collections.set.Set;
 use std.testing.assert;
@@ -1624,7 +1624,7 @@ fn main() with(Console) {
   let dq = Deque.new[i64]().(Deque.push_back)(1).(Deque.push_front)(2);
   let m = map.new[String, i64]().(map.insert)("a", 1).(map.insert)("b", 2);
   let st = set.new[i64]().(set.insert)(9);
-  let g = Grid.new[i64](2, 3, 0);
+  let g = grid.new[i64](2, 3, 0);
   let s = "hello";
   let empty_v = vec.new[i64]();
   let cb1: CustomBuf = (5, 1);

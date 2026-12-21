@@ -208,13 +208,19 @@ fn main() with(Console) {
 - `Deque.get(dq, idx)`
 
 ### `std.collections.grid`
-- `Grid.new[T](rows, cols, fill)`
-- `Grid.rows(g)`
-- `Grid.cols(g)`
-- `Grid.get(g, r, c)`
-- `Grid.set(g, r, c, val)`
-- `fn grid_area(rows: i64, cols: i64) -> i64`
-- `fn unused_collections_helper(x: i64) -> i64`
+- `grid.new[T](rows: usize, cols: usize, fill: T) -> Grid[T]`
+- `grid.rows[T](g: Grid[T]) -> usize`
+- `grid.cols[T](g: Grid[T]) -> usize`
+- `grid.get[T](g: Grid[T], r: usize, c: usize) -> Option[T]`
+- `grid.set[T](g: Grid[T], r: usize, c: usize, val: T) -> Grid[T]`
+- `fn len[T](g: Grid[T]) -> usize`
+- `fn is_empty[T](g: Grid[T]) -> bool`
+- `fn in_bounds[T](g: Grid[T], r: usize, c: usize) -> bool`
+- `fn get_or[T](g: Grid[T], r: usize, c: usize, default: T) -> T`
+- `fn row[T](g: Grid[T], r: usize) -> Option[Vec[T]]`
+- `fn col[T](g: Grid[T], c: usize) -> Option[Vec[T]]`
+- `fn swap[T](g: Grid[T], r1: usize, c1: usize, r2: usize, c2: usize) -> Grid[T]`
+- `fn fill[T](g: Grid[T], val: T) -> Grid[T]`
 
 ### `std.collections.heap`
 - `Heap.new[T]()`
