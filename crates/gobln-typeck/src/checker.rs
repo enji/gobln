@@ -152,6 +152,7 @@ pub(crate) struct TypeChecker<'a> {
   pub(crate) in_pure_contract: bool,
   pub(crate) ast_path: Vec<String>,
   pub(crate) in_guard_block: bool,
+  pub(crate) next_ord_tmp_id: usize,
   pub(crate) ty_vars: Vec<crate::infer::TyVarEntry>,
   pub(crate) diagnostics: Vec<Diagnostic>,
 }
@@ -276,9 +277,38 @@ impl<'a> TypeChecker<'a> {
       in_pure_contract: false,
       ast_path: vec!["module".to_string()],
       in_guard_block: false,
+      next_ord_tmp_id: 0,
       ty_vars: Vec::new(),
       diagnostics: Vec::new(),
     }
+  }
+
+  pub(crate) fn fresh_ord_tmp_id(&mut self) -> usize {
+    let id = self.next_ord_tmp_id;
+    self.next_ord_tmp_id += 1;
+    id
+  }
+
+  fn has_lexical_fn_for_call(&self, name: &str) -> bool {
+    if self.lookup_local_fn(name).is_some() {
+      return true;
+    }
+    if let Some(ref cur_mod) = self.current_checking_module {
+      for anc in self.scope_ancestors(cur_mod) {
+        if self.module_all_fns.get(&anc).is_some_and(|m| m.contains_key(name))
+          || self.module_all_generic_fns.get(&anc).is_some_and(|m| m.contains_key(name))
+        {
+          return true;
+        }
+        if let Some(src_mod) = self.module_imports.get(&anc).and_then(|s| s.imported_symbols.get(name))
+          && (self.module_pub_fns.get(src_mod).is_some_and(|m| m.contains_key(name))
+            || self.module_pub_generic_fns.get(src_mod).is_some_and(|m| m.contains_key(name)))
+        {
+          return true;
+        }
+      }
+    }
+    self.fn_overloads.contains_key(name) || self.generic_fn_decls.contains_key(name)
   }
 
   pub(crate) fn current_path(&self) -> String {
@@ -4611,6 +4641,7 @@ impl<'a> TypeChecker<'a> {
       }
       "error" | "std.error" if matches!(func_part, "new" | "other") => return true,
       "float" | "std.float" if matches!(func_part, "is_nan" | "is_finite" | "ieee_eq") => return true,
+      "iter" | "std.iter" if matches!(func_part, "max" | "min") => return true,
       "map" | "std.map"
         if matches!(
           func_part,
@@ -4936,8 +4967,34 @@ impl<'a> TypeChecker<'a> {
       return self.check_conv(conv_kind, &type_args[0], &args[0], span);
     }
 
-    // 1. Bounded traversal primitives & converge
-    if let Some(res) = self.try_check_traversal(&fn_name, args, expected, span) {
+    // 1. Bounded traversal primitives & converge.
+    //    For unqualified/dot-call `max`/`min` (2 args) and `clamp` (any arity), route to
+    //    `Ord.{max, min, clamp}` unless shadowed by a lexical user/imported function or ADL.
+    let skip_traversal = if matches!(fn_name.as_str(), "max" | "min") && args.len() == 2 {
+      if self.has_lexical_fn_for_call(&fn_name)
+        || self.should_defer_prelude_to_user_or_adl(&fn_name, &args[0], false)
+      {
+        true
+      } else {
+        let ord_name = format!("Ord.{fn_name}");
+        if let Some(res) = self.try_check_trait_or_test_call(&ord_name, type_args, args, expected, span) {
+          return res;
+        }
+        false
+      }
+    } else {
+      false
+    };
+    if fn_name == "clamp"
+      && !self.has_lexical_fn_for_call("clamp")
+      && (args.is_empty() || !self.should_defer_prelude_to_user_or_adl("clamp", &args[0], false))
+      && let Some(res) = self.try_check_trait_or_test_call("Ord.clamp", type_args, args, expected, span)
+    {
+      return res;
+    }
+    if !skip_traversal
+      && let Some(res) = self.try_check_traversal(&fn_name, args, expected, span)
+    {
       return res;
     }
 
@@ -6707,14 +6764,20 @@ impl<'a> TypeChecker<'a> {
           span,
         })
       }
-      "max" | "min" => {
-        let is_max = name == "max";
+      "max" | "min" | "std.iter.max" | "std.iter.min" | "iter.max" | "iter.min" => {
+        let is_explicit_iter = name.contains('.');
+        let base_name = name.rsplit('.').next().unwrap_or(name);
+        let is_max = base_name == "max";
         if args.len() != 1 {
-          self.diagnostics.push(self.diag(
-            E0206_ARITY_MISMATCH,
-            format!("`{name}` expects 1 argument (source), found {}", args.len()),
-            span,
-          ));
+          let msg = if is_explicit_iter {
+            format!("`{name}` expects 1 argument (source), found {}", args.len())
+          } else {
+            format!(
+              "`{base_name}` expects 1 argument (collection aggregate) or 2 arguments (`Ord.{base_name}`), found {}",
+              args.len()
+            )
+          };
+          self.diagnostics.push(self.diag(E0206_ARITY_MISMATCH, msg, span));
           return Some(self.err_expr(span));
         }
         let exp_src = match expected {
@@ -6724,7 +6787,7 @@ impl<'a> TypeChecker<'a> {
           }),
           _ => None,
         };
-        let (source, elem_ty) = self.check_iterable_source_with_expected(&args[0], name, false, exp_src.as_ref());
+        let (source, elem_ty) = self.check_iterable_source_with_expected(&args[0], base_name, false, exp_src.as_ref());
         let elem_ty = self.resolve_ty(&elem_ty);
         if elem_ty == Ty::Error {
           return Some(self.err_expr(span));

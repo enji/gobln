@@ -209,7 +209,7 @@ pub fn render_ai_markdown(stdlib: &Stdlib) -> String {
   out.push_str("## Built-in Traits\n\n");
   out.push_str("Gobln has a closed set of 7 first-order built-in traits (no user-defined `trait` or inherent `impl Type { ... }` blocks). Custom `impl Trait for Type` is allowed on user-defined nominal types in their defining module with pure methods and no duplicate/`derive` conflicts:\n\n");
   out.push_str("- `Eq` — total equality (`==`, `!=`, `Eq.eq`); derivable via `derive(Eq)`.\n");
-  out.push_str("- `Ord` — total ordering (`<`, `<=`, `>`, `>=`, `Ord.cmp -> Ordering`, `Ord.max`, `Ord.min`, requires `Eq`); derivable via `derive(Ord)`.\n");
+  out.push_str("- `Ord` — total ordering (`<`, `<=`, `>`, `>=`, `Ord.cmp -> Ordering`, `Ord.max`, `Ord.min`, `Ord.clamp`, requires `Eq`); derivable via `derive(Ord)`.\n");
   out.push_str("- `Hash` — deterministic streaming hashing for `Map[K, V]` / `Set[T]` keys (`Hash.hash_into(x, h) -> Hasher`; 1-arg `Hash.hash(x) -> u64` delegates to `hash_into(x, hasher.new()).finish()`); derivable via `derive(Hash)`.\n");
   out.push_str("- `Show` — string formatting via `to_string(x)` and string interpolation `\"{x}\"`; derivable via `derive(Show)`.\n");
   out.push_str("- `Numeric` — built-in numeric types (`i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `usize`, `f32`, `f64`, `BigInt`) or manual `impl` (no `derive`, no defaults; all 8 methods required).\n");

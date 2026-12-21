@@ -19,7 +19,7 @@
 Gobln has a closed set of 7 first-order built-in traits (no user-defined `trait` or inherent `impl Type { ... }` blocks). Custom `impl Trait for Type` is allowed on user-defined nominal types in their defining module with pure methods and no duplicate/`derive` conflicts:
 
 - `Eq` — total equality (`==`, `!=`, `Eq.eq`); derivable via `derive(Eq)`.
-- `Ord` — total ordering (`<`, `<=`, `>`, `>=`, `Ord.cmp -> Ordering`, `Ord.max`, `Ord.min`, requires `Eq`); derivable via `derive(Ord)`.
+- `Ord` — total ordering (`<`, `<=`, `>`, `>=`, `Ord.cmp -> Ordering`, `Ord.max`, `Ord.min`, `Ord.clamp`, requires `Eq`); derivable via `derive(Ord)`.
 - `Hash` — deterministic streaming hashing for `Map[K, V]` / `Set[T]` keys (`Hash.hash_into(x, h) -> Hasher`; 1-arg `Hash.hash(x) -> u64` delegates to `hash_into(x, hasher.new()).finish()`); derivable via `derive(Hash)`.
 - `Show` — string formatting via `to_string(x)` and string interpolation `"{x}"`; derivable via `derive(Show)`.
 - `Numeric` — built-in numeric types (`i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `usize`, `f32`, `f64`, `BigInt`) or manual `impl` (no `derive`, no defaults; all 8 methods required).
@@ -125,23 +125,6 @@ Declarative command-line argument, option, flag, and subcommand parser.
 - `fn render_help(cmd: Command) -> String` — Renders the full `--help` output for a root `Command`.
 - `fn run(cmd: Command) -> Matches with(Sys, Io)` — Parses process args and env vars, handling help/version or exiting on error.
 - `fn unwrap_or_exit[T](cmd: Command, res: Result[T, CliError]) -> T with(Sys, Io)` — Unwraps `Result[T, CliError]` or prints the error and exits with code `2`.
-
-## `std.cmp`
-
-Comparison helpers for types implementing `Ord`.
-
-Opt-in module: import with `use std.cmp;` and call `cmp.max`, `cmp.min`, `cmp.clamp`
-(or dot calls `a.(cmp.max)(b)`, `a.(cmp.min)(b)`, `x.clamp(lo, hi)`).
-Kept out of Prelude because Prelude already reserves unqualified `max`/`min` for
-`std.iter.{max, min}` (1-argument collection aggregates returning `Option[T]`).
-
-For `f32` and `f64`, comparisons follow Gobln's unified total order
-(`-Inf < finite < +Inf < NaN`, with `-0.0 == +0.0` and normalized `NaN`),
-so `cmp.max(1.0, NaN)` returns `NaN` rather than IEEE `fmax` semantics.
-
-- `fn max[T: Ord](a: T, b: T) -> T` — Returns the larger of `a` and `b` (left-biased: returns `a` when `a == b`).
-- `fn min[T: Ord](a: T, b: T) -> T` — Returns the smaller of `a` and `b` (left-biased: returns `a` when `a == b`).
-- `fn clamp[T: Ord](x: T, lo: T, hi: T) -> T` — Restricts `x` to the inclusive range `[lo, hi]` (expects `lo <= hi`).
 
 ## `std.collections.arena`
 

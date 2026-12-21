@@ -2112,8 +2112,9 @@ impl<'a> TypeChecker<'a> {
       },
       Ty::F32 | Ty::F64 => {
         // Unified total order: -Inf < finite < +Inf < NaN; -0.0 == +0.0; all NaNs are equal.
-        let aname = format!("__fcmp_a_{}", span.start);
-        let bname = format!("__fcmp_b_{}", span.start);
+        let tmp_id = self.fresh_ord_tmp_id();
+        let aname = format!("__fcmp_a_{tmp_id}");
+        let bname = format!("__fcmp_b_{tmp_id}");
         let avar = TypedExpr {
           kind: TypedExprKind::Var(aname.clone()),
           ty: ty.clone(),
@@ -4351,7 +4352,7 @@ impl<'a> TypeChecker<'a> {
       }
     }
 
-    // 2. Qualified built-in trait calls (`Show.show`, `Eq.eq`, `Ord.cmp`/`Ord.max`/`Ord.min`, `Hash.hash`, `Discriminant.discriminant`)
+    // 2. Qualified built-in trait calls (`Show.show`, `Eq.eq`, `Ord.cmp`/`Ord.max`/`Ord.min`/`Ord.clamp`, `Hash.hash`, `Discriminant.discriminant`)
     let (trait_name, method_name) = name.split_once('.')?;
     if !self.trait_names.contains_key(trait_name) {
       return None;
@@ -4513,8 +4514,12 @@ impl<'a> TypeChecker<'a> {
         if res_ty == Ty::Error {
           return Some(self.err_expr(span));
         }
-        let a_name = format!("__ord_a_{}", span.start);
-        let b_name = format!("__ord_b_{}", span.start);
+        if !self.require_trait(&res_ty, "Ord", span, &format!("`Ord.{method_name}`")) {
+          return Some(self.err_expr(span));
+        }
+        let tmp_id = self.fresh_ord_tmp_id();
+        let a_name = format!("__ord_a_{tmp_id}");
+        let b_name = format!("__ord_b_{tmp_id}");
         let va = TypedExpr {
           kind: TypedExprKind::Var(a_name.clone()),
           ty: res_ty.clone(),
@@ -4581,6 +4586,159 @@ impl<'a> TypeChecker<'a> {
                   span: b.span,
                 },
                 value: b,
+                span,
+              },
+            ],
+            tail: Some(Box::new(choose)),
+            ty: res_ty.clone(),
+            span,
+          }),
+          ty: res_ty,
+          span,
+        });
+      }
+      ("Ord", "clamp") => {
+        if !self.check_arity(name, args, 3, span) {
+          return Some(self.err_expr(span));
+        }
+        let x = self.check_expr(&args[0], expected);
+        let bound_exp = if x.ty != Ty::Error && !matches!(x.ty, Ty::Var(_)) {
+          Some(&x.ty)
+        } else {
+          expected
+        };
+        let lo = self.check_expr(&args[1], bound_exp);
+        self.expect_ty_match(&x.ty, &lo.ty, lo.span, "`Ord.clamp` lower bound");
+        let hi = self.check_expr(&args[2], bound_exp);
+        self.expect_ty_match(&x.ty, &hi.ty, hi.span, "`Ord.clamp` upper bound");
+        let res_ty = self.resolve_ty(&x.ty);
+        if res_ty == Ty::Error {
+          return Some(self.err_expr(span));
+        }
+        if !self.require_trait(&res_ty, "Ord", span, "`Ord.clamp`") {
+          return Some(self.err_expr(span));
+        }
+        let tmp_id = self.fresh_ord_tmp_id();
+        let x_name = format!("__ord_x_{tmp_id}");
+        let lo_name = format!("__ord_lo_{tmp_id}");
+        let hi_name = format!("__ord_hi_{tmp_id}");
+        let vx = TypedExpr {
+          kind: TypedExprKind::Var(x_name.clone()),
+          ty: res_ty.clone(),
+          span,
+        };
+        let vlo = TypedExpr {
+          kind: TypedExprKind::Var(lo_name.clone()),
+          ty: res_ty.clone(),
+          span,
+        };
+        let vhi = TypedExpr {
+          kind: TypedExprKind::Var(hi_name.clone()),
+          ty: res_ty.clone(),
+          span,
+        };
+        let cmp_lo = self.build_cmp_expr(vx.clone(), vlo.clone(), span);
+        let cond_lo = TypedExpr {
+          kind: TypedExprKind::Binary {
+            op: BinaryOp::Lt,
+            lhs: Box::new(cmp_lo),
+            rhs: Box::new(TypedExpr {
+              kind: TypedExprKind::IntLit(0),
+              ty: Ty::I64,
+              span,
+            }),
+          },
+          ty: Ty::Bool,
+          span,
+        };
+        let cmp_hi = self.build_cmp_expr(vx.clone(), vhi.clone(), span);
+        let cond_hi = TypedExpr {
+          kind: TypedExprKind::Binary {
+            op: BinaryOp::Gt,
+            lhs: Box::new(cmp_hi),
+            rhs: Box::new(TypedExpr {
+              kind: TypedExprKind::IntLit(0),
+              ty: Ty::I64,
+              span,
+            }),
+          },
+          ty: Ty::Bool,
+          span,
+        };
+        let hi_branch = TypedExpr {
+          kind: TypedExprKind::If {
+            cond: Box::new(cond_hi),
+            then_branch: TypedBlock {
+              stmts: vec![],
+              tail: Some(Box::new(vhi)),
+              ty: res_ty.clone(),
+              span,
+            },
+            else_branch: Box::new(TypedExpr {
+              kind: TypedExprKind::Block(TypedBlock {
+                stmts: vec![],
+                tail: Some(Box::new(vx)),
+                ty: res_ty.clone(),
+                span,
+              }),
+              ty: res_ty.clone(),
+              span,
+            }),
+          },
+          ty: res_ty.clone(),
+          span,
+        };
+        let choose = TypedExpr {
+          kind: TypedExprKind::If {
+            cond: Box::new(cond_lo),
+            then_branch: TypedBlock {
+              stmts: vec![],
+              tail: Some(Box::new(vlo)),
+              ty: res_ty.clone(),
+              span,
+            },
+            else_branch: Box::new(TypedExpr {
+              kind: TypedExprKind::Block(TypedBlock {
+                stmts: vec![],
+                tail: Some(Box::new(hi_branch)),
+                ty: res_ty.clone(),
+                span,
+              }),
+              ty: res_ty.clone(),
+              span,
+            }),
+          },
+          ty: res_ty.clone(),
+          span,
+        };
+        return Some(TypedExpr {
+          kind: TypedExprKind::Block(TypedBlock {
+            stmts: vec![
+              TypedStmt::Let {
+                pattern: TypedPattern {
+                  kind: TypedPatternKind::Var(x_name),
+                  ty: res_ty.clone(),
+                  span: x.span,
+                },
+                value: x,
+                span,
+              },
+              TypedStmt::Let {
+                pattern: TypedPattern {
+                  kind: TypedPatternKind::Var(lo_name),
+                  ty: res_ty.clone(),
+                  span: lo.span,
+                },
+                value: lo,
+                span,
+              },
+              TypedStmt::Let {
+                pattern: TypedPattern {
+                  kind: TypedPatternKind::Var(hi_name),
+                  ty: res_ty.clone(),
+                  span: hi.span,
+                },
+                value: hi,
                 span,
               },
             ],

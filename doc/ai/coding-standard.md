@@ -180,7 +180,7 @@ Default to the empty literal `[]` instead of `vec.new[T]()`.
 | Find first matching element or transformed value | `find` / `find_map` | `Option[T]` |
 | Iterate with 0-based index | `zip_with_index` | yields `(item, index: usize)` |
 | Aggregate numeric sum / product | `sum` / `product` | `T` |
-| Aggregate collection maximum / minimum | `max` / `min` | `Option[T]` (binary: `Ord.max(a, b)`) |
+| Aggregate collection maximum / minimum | `max` / `min` | `Option[T]` (2-arg: `a.max(b)` / `Ord.max(a, b)`; 3-arg clamp: `x.clamp(lo, hi)` / `Ord.clamp(x, lo, hi)`) |
 
 Prefer `find_map` over nested `foldb` / `eachb` for multi-level early-exit searches so inner `Option[T]` values propagate without intermediate `match` wrappers:
 ```gob
