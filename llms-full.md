@@ -172,6 +172,11 @@ fn main() with(Console) {
 - `fn run(cmd: Command) -> Matches with(Sys, Io)`
 - `fn unwrap_or_exit[T](cmd: Command, res: Result[T, CliError]) -> T with(Sys, Io)`
 
+### `std.cmp`
+- `fn max[T: Ord](a: T, b: T) -> T`
+- `fn min[T: Ord](a: T, b: T) -> T`
+- `fn clamp[T: Ord](x: T, lo: T, hi: T) -> T`
+
 ### `std.collections.arena`
 - `arena.new[T]() -> Arena[T]`
 - `arena.len[T](a: Arena[T]) -> usize`

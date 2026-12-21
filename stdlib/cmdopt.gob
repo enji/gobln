@@ -42,7 +42,7 @@ fn format_cli_error(err: CliError) -> String {
 
 /// Converts a `CliError` into a Prelude `Error` for use with `Failed[Error]`.
 fn to_error(err: CliError) -> Error {
-  Error.new(ErrorKind.InvalidInput, format_cli_error(err))
+  error.new(ErrorKind.InvalidInput, format_cli_error(err))
 }
 
 /// Specification for a boolean flag (e.g., `--verbose`, `-v`).
