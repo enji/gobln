@@ -771,6 +771,9 @@ pub enum TypedExprKind {
     arms: Vec<TypedMatchArm>,
   },
   Block(TypedBlock),
+  Return {
+    value: Option<Box<TypedExpr>>,
+  },
   Error,
 }
 

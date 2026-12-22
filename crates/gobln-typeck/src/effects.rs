@@ -9,7 +9,7 @@ use gobln_syntax::diagnostic::{
   E0208_INVALID_OPERATION, E0211_INVALID_CONTINUATION, E0213_INVALID_CONTRACT, E0214_INVALID_FFI,
 };
 
-use crate::checker::{TypeChecker, TypeSymbol};
+use crate::checker::{ReturnScope, TypeChecker, TypeSymbol};
 use crate::typed_ast::{
   TypedBlock, TypedContract, TypedEffectHandler, TypedEffectOpArm, TypedExpr, TypedExprKind, TypedFailedHandler, TypedFn,
 };
@@ -1828,7 +1828,9 @@ impl<'a> TypeChecker<'a> {
           }
           typed_params.push((pname.clone(), pty.clone()));
         }
+        self.return_scopes.push(ReturnScope::HandleArm);
         let typed_arm_body = self.check_expr(&stripped_body, Some(&op_sig.ret));
+        self.return_scopes.pop();
         self.expect_ty_match(
           &op_sig.ret,
           &typed_arm_body.ty,
@@ -1912,7 +1914,9 @@ impl<'a> TypeChecker<'a> {
     for eff in &handled_general_effects {
       self.current_effects.insert(eff.clone());
     }
+    self.return_scopes.push(ReturnScope::HandleBody);
     let typed_body = self.check_expr(body, expected);
+    self.return_scopes.pop();
     self.current_effects = prev_effects;
 
     // Pop `Failed` capture scopes in reverse order to gather any inferred `Failed[E]` types.
@@ -1963,7 +1967,9 @@ impl<'a> TypeChecker<'a> {
         self.define_var(pname.clone(), err_ty.clone());
       }
       let arm_exp = if result_ty == Ty::Unknown { None } else { Some(&result_ty) };
+      self.return_scopes.push(ReturnScope::HandleArm);
       let typed_fallback = self.check_expr(&arm.body, arm_exp);
+      self.return_scopes.pop();
       self.pop_scope();
 
       if result_ty == Ty::Unknown {
@@ -2182,6 +2188,8 @@ impl<'a> TypeChecker<'a> {
       }
       ExprKind::Lambda(lam) => self.forbid_resume_in_block(&lam.body, ctx),
       ExprKind::Block(b) => self.forbid_resume_in_block(b, ctx),
+      ExprKind::Return(Some(val)) => self.forbid_resume_in_expr(val, ctx),
+      ExprKind::Return(None) => {}
       ExprKind::If {
         cond,
         then_branch,
@@ -2417,6 +2425,8 @@ fn collect_free_vars_expr(expr: &Expr, bound: &HashSet<String>, out: &mut HashSe
       collect_free_vars_block(&lam.body, &inner_bound, out);
     }
     ExprKind::Block(b) => collect_free_vars_block(b, bound, out),
+    ExprKind::Return(Some(val)) => collect_free_vars_expr(val, bound, out),
+    ExprKind::Return(None) => {}
     ExprKind::If {
       cond,
       then_branch,

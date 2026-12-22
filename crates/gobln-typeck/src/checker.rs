@@ -153,8 +153,18 @@ pub(crate) struct TypeChecker<'a> {
   pub(crate) ast_path: Vec<String>,
   pub(crate) in_guard_block: bool,
   pub(crate) next_ord_tmp_id: usize,
+  pub(crate) return_scopes: Vec<ReturnScope>,
   pub(crate) ty_vars: Vec<crate::infer::TyVarEntry>,
   pub(crate) diagnostics: Vec<Diagnostic>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum ReturnScope {
+  Const,
+  Fn(Ty),
+  Closure(Option<Ty>),
+  HandleBody,
+  HandleArm,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -278,6 +288,7 @@ impl<'a> TypeChecker<'a> {
       ast_path: vec!["module".to_string()],
       in_guard_block: false,
       next_ord_tmp_id: 0,
+      return_scopes: Vec::new(),
       ty_vars: Vec::new(),
       diagnostics: Vec::new(),
     }
@@ -612,9 +623,11 @@ impl<'a> TypeChecker<'a> {
       }
     }
     let prev_effects = std::mem::take(&mut self.current_effects);
+    self.return_scopes.push(ReturnScope::Const);
     let c_ty = self.resolve_type_expr(&c.ty);
     let typed_val = self.check_expr(&c.value, Some(&c_ty));
     self.expect_ty_match(&c_ty, &typed_val.ty, typed_val.span, &format!("constant `{}`", c.name));
+    self.return_scopes.pop();
     self.current_effects = prev_effects;
     if let Some(m) = target_mod {
       self
@@ -2841,9 +2854,11 @@ impl<'a> TypeChecker<'a> {
     });
     self.ast_path.push(format!("test:{}", td.name));
     self.current_effects = STANDARD_HOST_EFFECTS.iter().map(|s| (*s).to_string()).collect();
+    self.return_scopes.push(ReturnScope::Fn(Ty::Unit));
     self.push_scope();
     let body = self.check_block(&td.body, Some(&Ty::Unit));
     self.pop_scope();
+    self.return_scopes.pop();
     self.expect_ty_match(&Ty::Unit, &body.ty, body.span, &format!("test `{}` body", td.name));
     self.current_enclosing_fn_label = prev_label;
     self.ast_path.pop();
@@ -3520,7 +3535,9 @@ impl<'a> TypeChecker<'a> {
       self.define_var(pname.clone(), pty.clone());
     }
 
+    self.return_scopes.push(ReturnScope::Fn(sig.ret.clone()));
     let body = self.check_block(&decl.body, Some(&sig.ret));
+    self.return_scopes.pop();
     self.expect_ty_match(&sig.ret, &body.ty, body.span, "function return value");
 
     self.pop_scope();
@@ -5039,6 +5056,95 @@ impl<'a> TypeChecker<'a> {
           span,
         }
       }
+      ExprKind::Return(val_opt) => {
+        let mut target_idx: Option<usize> = None;
+        let mut crossed_handle = false;
+        let mut in_const = false;
+        for (idx, sc) in self.return_scopes.iter().enumerate().rev() {
+          match sc {
+            ReturnScope::HandleBody | ReturnScope::HandleArm => {
+              crossed_handle = true;
+            }
+            ReturnScope::Const => {
+              in_const = true;
+              break;
+            }
+            ReturnScope::Fn(_) | ReturnScope::Closure(_) => {
+              target_idx = Some(idx);
+              break;
+            }
+          }
+        }
+        if in_const || target_idx.is_none() {
+          self.diagnostics.push(
+            self
+              .diag(
+                E0208_INVALID_OPERATION,
+                "`return` is only allowed inside a `fn` or closure body",
+                span,
+              )
+              .with_hint("Use a pure expression inside `const` initializers."),
+          );
+          return TypedExpr {
+            kind: TypedExprKind::Error,
+            ty: Ty::Never,
+            span,
+          };
+        }
+        if crossed_handle {
+          self.diagnostics.push(
+            self
+              .diag(
+                E0208_INVALID_OPERATION,
+                "`return` cannot cross a `handle` boundary",
+                span,
+              )
+              .with_hint("Return the value as the tail expression of the `handle` block or handler arm instead."),
+          );
+          return TypedExpr {
+            kind: TypedExprKind::Error,
+            ty: Ty::Never,
+            span,
+          };
+        }
+        let tidx = target_idx.unwrap();
+        let target_expected = match &self.return_scopes[tidx] {
+          ReturnScope::Fn(t) => Some(t.clone()),
+          ReturnScope::Closure(opt) => opt.clone(),
+          _ => None,
+        };
+        let typed_val = match val_opt {
+          Some(expr) => {
+            let te = self.check_expr(expr, target_expected.as_ref());
+            let te_ty = self.resolve_ty(&te.ty);
+            if let Some(ref exp_ty) = target_expected {
+              if *exp_ty != Ty::Error && te_ty != Ty::Error {
+                self.expect_ty_match(exp_ty, &te_ty, te.span, "`return` value");
+              }
+            } else if te_ty != Ty::Error && te_ty != Ty::Unknown && te_ty != Ty::Never
+              && let ReturnScope::Closure(slot) = &mut self.return_scopes[tidx]
+            {
+              *slot = Some(te_ty);
+            }
+            Some(Box::new(te))
+          }
+          None => {
+            if let Some(ref exp_ty) = target_expected {
+              if *exp_ty != Ty::Error {
+                self.expect_ty_match(exp_ty, &Ty::Unit, span, "bare `return`");
+              }
+            } else if let ReturnScope::Closure(slot) = &mut self.return_scopes[tidx] {
+              *slot = Some(Ty::Unit);
+            }
+            None
+          }
+        };
+        TypedExpr {
+          kind: TypedExprKind::Return { value: typed_val },
+          ty: Ty::Never,
+          span,
+        }
+      }
     }
   }
 
@@ -5758,11 +5864,28 @@ impl<'a> TypeChecker<'a> {
     }
     let annot_ret = lam.ret_type.as_ref().map(|rt| (self.resolve_type_expr(rt), rt.span));
     let body_exp = annot_ret.as_ref().map(|(t, _)| t).or(expected_ret);
-    let body = self.check_block(&lam.body, body_exp);
+    let initial_ret = body_exp
+      .filter(|t| !matches!(t, Ty::Unknown | Ty::Error | Ty::Var(_)))
+      .cloned();
+    self.return_scopes.push(ReturnScope::Closure(initial_ret));
+    let mut body = self.check_block(&lam.body, body_exp);
+    let inferred_ret = match self.return_scopes.pop() {
+      Some(ReturnScope::Closure(opt)) => opt,
+      _ => None,
+    };
     if let Some((ref rt, rspan)) = annot_ret {
       self.expect_ty_match(rt, &body.ty, body.span, "lambda return type annotation");
       if let Some(exp_r) = expected_ret {
         self.expect_ty_match(exp_r, rt, rspan, "lambda return type");
+      }
+    } else if let Some(ref ret_ty) = inferred_ret {
+      if body.ty == Ty::Never {
+        body.ty = ret_ty.clone();
+      } else if body.ty != Ty::Error && body.ty != Ty::Unknown {
+        match self.unify_tys(ret_ty, &body.ty) {
+          Some(u) => body.ty = u,
+          None => self.expect_ty_match(ret_ty, &body.ty, body.span, "closure return value"),
+        }
       }
     }
     self.pop_scope();

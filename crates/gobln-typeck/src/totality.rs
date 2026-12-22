@@ -602,6 +602,7 @@ fn is_pure_terminating_expr(expr: &TypedExpr, meta: &FnAnalysisMeta<'_>) -> bool
         && is_pure_terminating_expr(else_branch, meta)
     }
     TypedExprKind::Block(b) => is_pure_terminating_block(b, meta),
+    TypedExprKind::Return { value } => value.as_deref().is_none_or(|v| is_pure_terminating_expr(v, meta)),
     TypedExprKind::Match { scrutinee, arms } => {
       is_pure_terminating_expr(scrutinee, meta) && arms.iter().all(|a| is_pure_terminating_expr(&a.body, meta))
     }
@@ -1076,6 +1077,11 @@ fn collect_calls_expr(expr: &TypedExpr, env: &PathEnv, meta: &FnAnalysisMeta<'_>
       collect_calls_expr(else_branch, &else_env, meta, out);
     }
     TypedExprKind::Block(b) => collect_calls_block(b, env, meta, out),
+    TypedExprKind::Return { value } => {
+      if let Some(v) = value {
+        collect_calls_expr(v, env, meta, out);
+      }
+    }
     TypedExprKind::Handle {
       body,
       effect_handlers,
@@ -1403,6 +1409,11 @@ impl<'a> TypeChecker<'a> {
 
     match &expr.kind {
       TypedExprKind::Block(b) => self.check_unbounded_block(b, false),
+      TypedExprKind::Return { value } => {
+        if let Some(v) = value {
+          self.check_unbounded_expr(v, false);
+        }
+      }
       TypedExprKind::If {
         cond,
         then_branch,

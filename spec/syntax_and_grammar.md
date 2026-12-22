@@ -24,7 +24,7 @@ Gobln's grammar enforces **a single valid syntactic representation** for every s
 
 4. **Forbidden Constructs and Type Conversion Policy:**
 
-- **Forbidden constructs:** macros, custom infix operators, implicit operator precedence changes, `::` path separators, `null`/`nil`, `as` casts in expressions (only `use ... as Alias` is allowed), `while`/`loop`/`for`/`break`/`continue`/`goto`, statement-level `return`, `do` notation, wildcard imports (`use mod.*;`), user-defined `trait` declarations and inherent `impl Type { ... }` blocks (custom `impl Trait for Type` is allowed **only** for the 8 closed built-in traits — excluding built-in-only `AsPath` — on user-defined nominal types in their defining module, with pure methods and no duplicates), `range(a, b)` calls, anonymous named tuples `(x: 1, y: 2)`, brace-delimited records/variants (`Point { x: 1, y: 2 }`), empty `with()`, and compound assignment operators (`+=`, `-=`, `&=`, `|=`, `^=`, `<<=`, `>>=`, etc.).
+- **Forbidden constructs:** macros, custom infix operators, implicit operator precedence changes, `::` path separators, `null`/`nil`, `as` casts in expressions (only `use ... as Alias` is allowed), `while`/`loop`/`for`/`break`/`continue`/`goto`, `do` notation, wildcard imports (`use mod.*;`), user-defined `trait` declarations and inherent `impl Type { ... }` blocks (custom `impl Trait for Type` is allowed **only** for the 8 closed built-in traits — excluding built-in-only `AsPath` — on user-defined nominal types in their defining module, with pure methods and no duplicates), `range(a, b)` calls, anonymous named tuples `(x: 1, y: 2)`, brace-delimited records/variants (`Point { x: 1, y: 2 }`), empty `with()`, and compound assignment operators (`+=`, `-=`, `&=`, `|=`, `^=`, `<<=`, `>>=`, etc.).
 - **Type conversions:** `x as T` in expressions is forbidden (`E0109_FORBIDDEN_CONSTRUCT`); use explicit conversion functions (`bitcast[T](x)`, `retag[T](x)`, `widen[T](x)`, `narrow[T](x)`) or `String.parse[T]` instead. Legacy `convert[T](x)` is removed (`E0109_FORBIDDEN_CONSTRUCT`).
 
 ---
@@ -52,15 +52,16 @@ pascal_ident = 'A'..'Z' { 'a'..'z' | 'A'..'Z' | '0'..'9' | '_' } ;
 **Keywords:**
 
 ```text
-fn      let     type    enum    effect  with    handle  match
-if      else    guard   derive  impl    for     use     as
+fn      let     const   type    enum    effect  with    handle  match
+if      else    guard   return  derive  impl    for     use     as
 mod     test    requires ensures true   false   bitcast retag
 widen   narrow
 ```
 
 - `as` is permitted **only** for import aliases (`use path.Item as Alias;`). `x as i32` in expressions triggers `E0109_FORBIDDEN_CONSTRUCT`.
 - `impl` and `for` are permitted **only** in custom built-in trait implementations (`impl[T: Bound] Trait for Type { fn ... }`). Inherent `impl MyType { ... }`, `for` loops, and stray `for` expressions are forbidden (`E0109_FORBIDDEN_CONSTRUCT`).
-- `trait`, `while`, `loop`, `break`, `continue`, `goto`, `null`, `nil`, `do`, `return`, `mut`, `var`, `const` are unconditionally forbidden (`E0109_FORBIDDEN_CONSTRUCT`).
+- `trait`, `while`, `loop`, `break`, `continue`, `goto`, `null`, `nil`, `do`, `mut`, `var` are unconditionally forbidden (`E0109_FORBIDDEN_CONSTRUCT`).
+- `return` exits strictly the innermost `fn` or closure (no non-local return). Bare `return` (no operand) is allowed only when the innermost `fn` or closure returns `()`. `if` may omit `else` (yielding `()`), and block-ended expressions (`if`, `match`, `handle`, `{ ... }`) do not require a trailing `;` in statement position when followed by another statement.
 - Reassigning an existing binding (`x = expr;`) is forbidden (`E0109_FORBIDDEN_CONSTRUCT`); only shadowing in the same scope (`let x = expr;`) is permitted.
 
 ### 2.3 Literals, Strict Floats, Byte Literals, and Ranges

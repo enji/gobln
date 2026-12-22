@@ -496,6 +496,11 @@ impl<'a> TypeChecker<'a> {
         }
       }
       TypedExprKind::Block(b) => self.zonk_block(b, reported),
+      TypedExprKind::Return { value } => {
+        if let Some(v) = value {
+          self.zonk_expr(v, reported);
+        }
+      }
       TypedExprKind::Handle {
         body,
         effect_handlers,

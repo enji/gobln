@@ -1837,6 +1837,15 @@ impl<'a> Parser<'a> {
           } else if self.eat(&TokenKind::Semi) {
             let span = expr.span;
             stmts.push(Stmt::Expr { expr, span });
+          } else if !self.at(&TokenKind::RBrace)
+            && !self.at(&TokenKind::Eof)
+            && matches!(
+              expr.kind,
+              ExprKind::If { .. } | ExprKind::Match { .. } | ExprKind::Block(_) | ExprKind::Handle { .. }
+            )
+          {
+            let span = expr.span;
+            stmts.push(Stmt::Expr { expr, span });
           } else {
             tail = Some(Box::new(expr));
             break;
@@ -2411,7 +2420,11 @@ impl<'a> Parser<'a> {
       let is_generic_call = self.is_generic_call_start();
       let has_generic_call =
         matches!(expr.kind, ExprKind::Var(_) | ExprKind::FieldAccess { .. }) && is_generic_call;
-      if has_generic_call || self.at(&TokenKind::LParen) {
+      let is_block_expr = matches!(
+        expr.kind,
+        ExprKind::If { .. } | ExprKind::Match { .. } | ExprKind::Block(_) | ExprKind::Handle { .. }
+      );
+      if has_generic_call || (!is_block_expr && self.at(&TokenKind::LParen)) {
         let mut type_args = Vec::new();
         if has_generic_call {
           let lb = self.expect(&TokenKind::LBracket)?.span;
@@ -3144,6 +3157,32 @@ impl<'a> Parser<'a> {
       TokenKind::If => self.parse_if_expr(),
       TokenKind::Match => self.parse_match_expr(),
       TokenKind::Handle => self.parse_handle_expr(),
+      TokenKind::Return => {
+        let rspan = self.advance().span;
+        let is_bare = matches!(
+          self.peek_kind(0),
+          TokenKind::Semi
+            | TokenKind::RBrace
+            | TokenKind::RParen
+            | TokenKind::Comma
+            | TokenKind::RBracket
+            | TokenKind::Arrow
+            | TokenKind::Eof
+        );
+        if is_bare {
+          Ok(Expr {
+            kind: ExprKind::Return(None),
+            span: rspan,
+          })
+        } else {
+          let val = self.parse_expr()?;
+          let span = rspan.merge(val.span);
+          Ok(Expr {
+            kind: ExprKind::Return(Some(Box::new(val))),
+            span,
+          })
+        }
+      }
       TokenKind::LBrace => {
         if self.is_legacy_arrow_lambda_block() {
           let diag = self
@@ -3186,14 +3225,25 @@ impl<'a> Parser<'a> {
     let res = (|| {
       let cond = self.parse_expr()?;
       let then_branch = self.parse_block()?;
-      self.expect(&TokenKind::Else)?;
-      let else_branch = if self.at(&TokenKind::If) {
-        self.parse_if_expr()?
+      let else_branch = if self.eat(&TokenKind::Else) {
+        if self.at(&TokenKind::If) {
+          self.parse_if_expr()?
+        } else {
+          let b = self.parse_block()?;
+          let bspan = b.span;
+          Expr {
+            kind: ExprKind::Block(b),
+            span: bspan,
+          }
+        }
       } else {
-        let b = self.parse_block()?;
-        let bspan = b.span;
+        let bspan = then_branch.span;
         Expr {
-          kind: ExprKind::Block(b),
+          kind: ExprKind::Block(Block {
+            stmts: Vec::new(),
+            tail: None,
+            span: bspan,
+          }),
           span: bspan,
         }
       };

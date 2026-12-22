@@ -522,6 +522,7 @@ pub enum ExprKind {
     arms: Vec<HandleArm>,
   },
   Block(Block),
+  Return(Option<Box<Expr>>),
 }
 
 #[derive(Debug, Clone, PartialEq)]

@@ -506,6 +506,7 @@ impl<'a> Lexer<'a> {
       "if" => TokenKind::If,
       "else" => TokenKind::Else,
       "guard" => TokenKind::Guard,
+      "return" => TokenKind::Return,
       "derive" => TokenKind::Derive,
       "use" => TokenKind::Use,
       "as" => TokenKind::As,
@@ -1896,9 +1897,6 @@ fn forbidden_keyword_hint(word: &str) -> Option<&'static str> {
     "goto" => Some("`goto` is forbidden. Use structured expressions (`if`, `match`, or `converge`)."),
     "null" | "nil" => Some("Null values are forbidden. Use `Option.None` and `Option.Some(v)` instead."),
     "do" => Some("`do`-notation is forbidden. Use algebraic effects (`with(...)`) and explicit statements."),
-    "return" => Some(
-      "Explicit `return` is forbidden; gobln is expression-oriented. Place the return value as the final expression of the block.",
-    ),
     "mut" | "var" => Some(
       "Mutable binding keywords (`mut`, `var`) are forbidden. Use `const NAME: Type = expr;` at module scope or strictly immutable `let x = expr;` inside functions.",
     ),

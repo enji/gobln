@@ -339,6 +339,7 @@ impl ModuleLowerer {
             && f.ensures.is_empty()
             && !f.name.starts_with("__gob_test_")
             && f.name != "main"
+            && !block_contains_return(&f.body)
         })
         .map(|f| (f.id, f.clone()))
         .collect(),
@@ -1620,6 +1621,10 @@ impl ModuleLowerer {
       effect_dicts: HashMap::new(),
       fail_frames: Vec::new(),
       loop_vec_cleanups: Vec::new(),
+      return_targets: vec![ReturnTarget::FnReturn {
+        fail_enum: meta.fail_enum,
+        ok_ret_type,
+      }],
       allow_lazy_host_dicts: is_test,
       cur_loc: None,
     };
@@ -1990,10 +1995,33 @@ enum FailFrame {
   },
 }
 
+#[derive(Clone)]
 enum FoldUntilAcc {
   Unit,
   Single(LocalId),
   ScalarStruct { struct_id: StructId, fields: Vec<LocalId> },
+}
+
+#[derive(Clone)]
+enum ReturnTarget {
+  /// Normal `fn` or non-fused closure body: emit `Terminator::Return` (wrapping in `Ok` if `Failed[...]`).
+  FnReturn {
+    fail_enum: Option<(EnumId, IrType)>,
+    ok_ret_type: IrType,
+  },
+  /// Scoped closure body (fused loop callback, `Option`/`Result` combinator, `converge`/`event_loop`):
+  /// store result in `dst` (if non-unit) and jump to `exit_bb`.
+  ClosureExit {
+    dst: Option<LocalId>,
+    exit_bb: BlockId,
+  },
+  /// Fused `Step[Acc]` loop closure (`foldb`, `scanb`, `eachb`): lower operand via `lower_step_tail`
+  /// directly into `cont_bb` / `stop_bb` without boxing `Step`.
+  StepExit {
+    acc: FoldUntilAcc,
+    cont_bb: BlockId,
+    stop_bb: BlockId,
+  },
 }
 
 struct FnBuilder<'m> {
@@ -2014,6 +2042,8 @@ struct FnBuilder<'m> {
   /// Stack of active fused-loop output `Vec` locals holding heap-RC elements that must be
   /// element-dropped on early `Failed[E]` exit (`?` / `Failed.raise`) to prevent leaks.
   loop_vec_cleanups: Vec<(LocalId, RcKind)>,
+  /// Stack of active local `return` targets (innermost `fn`, closure, or fused loop callback).
+  return_targets: Vec<ReturnTarget>,
   /// True inside `__gob_test_*` blocks so default host dicts are lazily materialized when needed.
   allow_lazy_host_dicts: bool,
   /// Source location of the currently lowering expression/statement for runtime panic diagnostics.
@@ -2333,6 +2363,7 @@ impl<'m> FnBuilder<'m> {
         effect_dicts: HashMap::new(),
         fail_frames: Vec::new(),
         loop_vec_cleanups: Vec::new(),
+        return_targets: Vec::new(),
         allow_lazy_host_dicts: self.allow_lazy_host_dicts,
         cur_loc: self.cur_loc,
       };
@@ -3490,7 +3521,7 @@ impl<'m> FnBuilder<'m> {
 
         // Lazily evaluate fallback ONLY in the `None` branch.
         self.cur_bb = none_bb;
-        let fb_val = self.lower_block(&fallback.body);
+        let fb_val = self.lower_closure_block(&fallback.body);
         if let (Some(res), Some(v)) = (res_local, fb_val) {
           self.emit(IrInst::Copy { dst: res, src: v });
         }
@@ -3562,7 +3593,7 @@ impl<'m> FnBuilder<'m> {
             self.bind_var(pname.clone(), inner_local);
           }
         }
-        let mapped = self.lower_block(&f.body);
+        let mapped = self.lower_closure_block(&f.body);
         self.pop_scope();
         if let Some(v) = mapped {
           self.emit(IrInst::Copy { dst: res_local, src: v });
@@ -3715,7 +3746,7 @@ impl<'m> FnBuilder<'m> {
             self.bind_var(pname.clone(), err_local);
           }
         }
-        let fb_val = self.lower_block(&fallback.body);
+        let fb_val = self.lower_closure_block(&fallback.body);
         self.pop_scope();
         if let (Some(dst), Some(v)) = (res_local, fb_val) {
           self.emit(IrInst::Copy { dst, src: v });
@@ -3789,7 +3820,7 @@ impl<'m> FnBuilder<'m> {
             self.bind_var(pname.clone(), ok_local);
           }
         }
-        let mapped = self.lower_block(&f.body);
+        let mapped = self.lower_closure_block(&f.body);
         self.pop_scope();
         if let Some(v) = mapped {
           self.emit(IrInst::Copy { dst: res_local, src: v });
@@ -3913,7 +3944,7 @@ impl<'m> FnBuilder<'m> {
             self.bind_var(pname.clone(), err_local);
           }
         }
-        let mapped_err = self.lower_block(&f.body);
+        let mapped_err = self.lower_closure_block(&f.body);
         self.pop_scope();
         if !self.cur_block_terminated() {
           let err_payloads = if out_err_ir != IrType::Unit {
@@ -4098,10 +4129,12 @@ impl<'m> FnBuilder<'m> {
         let body_val = self.lower_block(body);
         self.fail_frames.pop();
 
-        if let (Some(d), Some(v)) = (dst, body_val) {
-          self.emit(IrInst::Copy { dst: d, src: v });
+        if !self.cur_block_terminated() {
+          if let (Some(d), Some(v)) = (dst, body_val) {
+            self.emit(IrInst::Copy { dst: d, src: v });
+          }
+          self.terminate(Terminator::Jump { target: join_bb });
         }
-        self.terminate(Terminator::Jump { target: join_bb });
 
         let opt_str_eid = self.module.intern_option_enum(IrType::StringPtr);
         let opt_str_ty = IrType::EnumPtr(opt_str_eid);
@@ -4167,14 +4200,16 @@ impl<'m> FnBuilder<'m> {
         let body_val = self.lower_block(body);
         self.fail_frames.pop();
 
-        let ok_payloads = if ok_ir == IrType::Unit { vec![] } else { vec![body_val.unwrap_or_else(|| self.new_local(ok_ir))] };
-        self.emit(IrInst::EnumNew {
-          dst: res_local,
-          enum_id: res_eid,
-          tag: RESULT_TAG_OK,
-          payloads: ok_payloads,
-        });
-        self.terminate(Terminator::Jump { target: join_bb });
+        if !self.cur_block_terminated() {
+          let ok_payloads = if ok_ir == IrType::Unit { vec![] } else { vec![body_val.unwrap_or_else(|| self.new_local(ok_ir))] };
+          self.emit(IrInst::EnumNew {
+            dst: res_local,
+            enum_id: res_eid,
+            tag: RESULT_TAG_OK,
+            payloads: ok_payloads,
+          });
+          self.terminate(Terminator::Jump { target: join_bb });
+        }
 
         self.cur_bb = join_bb;
         Some(res_local)
@@ -4622,7 +4657,9 @@ impl<'m> FnBuilder<'m> {
       }
       TypedExprKind::Unary { op, operand } => {
         let op_ty = self.module.lower_ty(&operand.ty);
-        let src = self.lower_expr(operand).expect("unary operand has non-unit type");
+        let Some(src) = self.lower_expr(operand) else {
+          return None;
+        };
         let dst = self.new_local(ir_ty);
         if op_ty == IrType::BigIntPtr && matches!(op, UnaryOp::Neg) {
           self.emit(IrInst::BigIntUnary {
@@ -4648,7 +4685,9 @@ impl<'m> FnBuilder<'m> {
       TypedExprKind::Binary { op, lhs, rhs } => match op {
         BinaryOp::And => {
           let dst = self.new_local(IrType::Bool);
-          let lhs_val = self.lower_expr(lhs).expect("bool lhs");
+          let Some(lhs_val) = self.lower_expr(lhs) else {
+            return None;
+          };
           let rhs_bb = self.new_block();
           let false_bb = self.new_block();
           let join_bb = self.new_block();
@@ -4659,9 +4698,13 @@ impl<'m> FnBuilder<'m> {
           });
 
           self.cur_bb = rhs_bb;
-          let rhs_val = self.lower_expr(rhs).expect("bool rhs");
-          self.emit(IrInst::Copy { dst, src: rhs_val });
-          self.terminate(Terminator::Jump { target: join_bb });
+          let rhs_val = self.lower_expr(rhs);
+          if !self.cur_block_terminated() {
+            if let Some(rv) = rhs_val {
+              self.emit(IrInst::Copy { dst, src: rv });
+            }
+            self.terminate(Terminator::Jump { target: join_bb });
+          }
 
           self.cur_bb = false_bb;
           self.emit(IrInst::ConstBool { dst, val: false });
@@ -4672,7 +4715,9 @@ impl<'m> FnBuilder<'m> {
         }
         BinaryOp::Or => {
           let dst = self.new_local(IrType::Bool);
-          let lhs_val = self.lower_expr(lhs).expect("bool lhs");
+          let Some(lhs_val) = self.lower_expr(lhs) else {
+            return None;
+          };
           let true_bb = self.new_block();
           let rhs_bb = self.new_block();
           let join_bb = self.new_block();
@@ -4687,17 +4732,25 @@ impl<'m> FnBuilder<'m> {
           self.terminate(Terminator::Jump { target: join_bb });
 
           self.cur_bb = rhs_bb;
-          let rhs_val = self.lower_expr(rhs).expect("bool rhs");
-          self.emit(IrInst::Copy { dst, src: rhs_val });
-          self.terminate(Terminator::Jump { target: join_bb });
+          let rhs_val = self.lower_expr(rhs);
+          if !self.cur_block_terminated() {
+            if let Some(rv) = rhs_val {
+              self.emit(IrInst::Copy { dst, src: rv });
+            }
+            self.terminate(Terminator::Jump { target: join_bb });
+          }
 
           self.cur_bb = join_bb;
           Some(dst)
         }
         _ => {
           let op_ty = self.module.lower_ty(&lhs.ty);
-          let l = self.lower_expr(lhs).expect("binary lhs");
-          let r = self.lower_expr(rhs).expect("binary rhs");
+          let Some(l) = self.lower_expr(lhs) else {
+            return None;
+          };
+          let Some(r) = self.lower_expr(rhs) else {
+            return None;
+          };
           let dst = self.new_local(ir_ty);
           if op_ty == IrType::BigIntPtr {
             let bi_op = match op {
@@ -5011,6 +5064,57 @@ impl<'m> FnBuilder<'m> {
         }
       }
       TypedExprKind::Block(b) => self.lower_block(b),
+      TypedExprKind::Return { value } => {
+        let target = self.return_targets.last().cloned().unwrap_or(ReturnTarget::FnReturn {
+          fail_enum: None,
+          ok_ret_type: IrType::Unit,
+        });
+        match target {
+          ReturnTarget::FnReturn { fail_enum, ok_ret_type } => {
+            let val = value.as_deref().and_then(|e| self.lower_expr(e));
+            if !self.cur_block_terminated() {
+              if let Some((fail_eid, fail_ir_ty)) = fail_enum {
+                let wrapped = self.new_local(fail_ir_ty);
+                let payloads = if ok_ret_type == IrType::Unit {
+                  Vec::new()
+                } else {
+                  vec![val.unwrap_or_else(|| self.new_local(ok_ret_type))]
+                };
+                self.emit(IrInst::EnumNew {
+                  dst: wrapped,
+                  enum_id: fail_eid,
+                  tag: RESULT_TAG_OK,
+                  payloads,
+                });
+                self.terminate(Terminator::Return { value: Some(wrapped) });
+              } else {
+                let ret_val = if ok_ret_type == IrType::Unit { None } else { val };
+                self.terminate(Terminator::Return { value: ret_val });
+              }
+            }
+          }
+          ReturnTarget::ClosureExit { dst, exit_bb } => {
+            let val = value.as_deref().and_then(|e| self.lower_expr(e));
+            if !self.cur_block_terminated() {
+              if let (Some(d), Some(v)) = (dst, val) {
+                self.emit(IrInst::Copy { dst: d, src: v });
+              }
+              self.terminate(Terminator::Jump { target: exit_bb });
+            }
+          }
+          ReturnTarget::StepExit { acc, cont_bb, stop_bb } => {
+            if let Some(val_expr) = value.as_deref() {
+              self.lower_step_tail(val_expr, &acc, cont_bb, stop_bb);
+            } else {
+              self.terminate(Terminator::Jump { target: cont_bb });
+            }
+          }
+        }
+        let dead_bb = self.new_block();
+        self.cur_bb = dead_bb;
+        self.terminate(Terminator::Unreachable);
+        None
+      }
     }
   }
 
@@ -8296,6 +8400,7 @@ impl<'m> FnBuilder<'m> {
   fn lower_fused_callback(&mut self, body: &TypedBlock, bindings: &[(&str, Option<LocalId>)]) -> Option<LocalId> {
     if body.stmts.is_empty()
       && let Some(tail) = &body.tail
+      && !expr_contains_return(tail)
       && let TypedExprKind::Call { func, args } = &tail.kind
       && let Some(target_fn) = self.module.inlineable_fns.remove(func)
     {
@@ -8326,9 +8431,29 @@ impl<'m> FnBuilder<'m> {
         self.bind_var(name.to_string(), v);
       }
     }
-    let res = self.lower_block(body);
+    let res = self.lower_closure_block(body);
     self.pop_scope();
     res
+  }
+
+  fn lower_closure_block(&mut self, body: &TypedBlock) -> Option<LocalId> {
+    if !block_contains_return(body) {
+      return self.lower_block(body);
+    }
+    let ret_ir_ty = self.module.lower_ty(&body.ty);
+    let exit_bb = self.new_block();
+    let dst = (ret_ir_ty != IrType::Unit).then(|| self.new_local(ret_ir_ty));
+    self.return_targets.push(ReturnTarget::ClosureExit { dst, exit_bb });
+    let tail_val = self.lower_block(body);
+    self.return_targets.pop();
+    if !self.cur_block_terminated() {
+      if let (Some(d), Some(v)) = (dst, tail_val) {
+        self.emit(IrInst::Copy { dst: d, src: v });
+      }
+      self.terminate(Terminator::Jump { target: exit_bb });
+    }
+    self.cur_bb = exit_bb;
+    dst
   }
 
   /// Initializes the accumulator for `fold_until`. When the accumulator is a flat value tuple/struct
@@ -8472,19 +8597,37 @@ impl<'m> FnBuilder<'m> {
   /// to `cont_bb` / `stop_bb`, eliminating all `Step` enum boxing inside fused `fold_until` loops.
   fn lower_step_tail_block(&mut self, block: &TypedBlock, acc: &FoldUntilAcc, cont_bb: BlockId, stop_bb: BlockId) {
     self.push_scope();
+    self.return_targets.push(ReturnTarget::StepExit {
+      acc: acc.clone(),
+      cont_bb,
+      stop_bb,
+    });
     for stmt in &block.stmts {
+      if self.cur_block_terminated() {
+        break;
+      }
       self.lower_stmt(stmt);
     }
-    if let Some(tail) = &block.tail {
-      self.lower_step_tail(tail, acc, cont_bb, stop_bb);
-    } else {
-      self.terminate(Terminator::Jump { target: cont_bb });
+    if !self.cur_block_terminated() {
+      if let Some(tail) = &block.tail {
+        self.lower_step_tail(tail, acc, cont_bb, stop_bb);
+      } else {
+        self.terminate(Terminator::Jump { target: cont_bb });
+      }
     }
+    self.return_targets.pop();
     self.pop_scope();
   }
 
   fn lower_step_tail(&mut self, expr: &TypedExpr, acc: &FoldUntilAcc, cont_bb: BlockId, stop_bb: BlockId) {
     match &expr.kind {
+      TypedExprKind::Return { value } => {
+        if let Some(val_expr) = value.as_deref() {
+          self.lower_step_tail(val_expr, acc, cont_bb, stop_bb);
+        } else {
+          self.terminate(Terminator::Jump { target: cont_bb });
+        }
+      }
       TypedExprKind::StepContinue(inner) => {
         self.assign_fold_until_acc_expr(acc, inner);
         self.terminate(Terminator::Jump { target: cont_bb });
@@ -13645,6 +13788,7 @@ impl<'m> FnBuilder<'m> {
             // Inline named function reference `flat_map(expand)` if possible, otherwise lower body.
             if body.stmts.is_empty()
               && let Some(tail) = &body.tail
+              && !expr_contains_return(tail)
               && let TypedExprKind::Call { func, args } = &tail.kind
               && let Some(target_fn) = self.module.inlineable_fns.remove(func)
             {
@@ -13671,6 +13815,23 @@ impl<'m> FnBuilder<'m> {
               }
               self.pop_scope();
               self.module.inlineable_fns.insert(*func, target_fn);
+            } else if block_contains_return(body) {
+              self.push_scope();
+              if let Some(el) = cur_elem {
+                self.bind_var((*param).to_string(), el);
+              }
+              let inner_val = self.lower_closure_block(body);
+              let synth_name = format!("__flat_map_ret_{}", self.locals.len());
+              if let Some(iv) = inner_val {
+                self.bind_var(synth_name.clone(), iv);
+              }
+              let synth_expr = TypedExpr {
+                kind: TypedExprKind::Var(synth_name),
+                ty: body.ty.clone(),
+                span: body.span,
+              };
+              self.emit_stream_into_consumer(&synth_expr, false, &rest_frames, sink, sink_state, next_bb, exit_bb);
+              self.pop_scope();
             } else {
               self.push_scope();
               if let Some(el) = cur_elem {
@@ -15148,7 +15309,7 @@ impl<'m> FnBuilder<'m> {
     if let Some(s) = state_local {
       self.bind_var(body.params[0].0.clone(), s);
     }
-    let step_val = self.lower_block(&body.body).expect("converge body returns Step");
+    let step_val = self.lower_closure_block(&body.body).expect("converge body returns Step");
     self.pop_scope();
 
     let step_ir = self.module.lower_ty(&body.body.ty);
@@ -15258,7 +15419,7 @@ impl<'m> FnBuilder<'m> {
     if let Some(s) = state_local {
       self.bind_var(body.params[0].0.clone(), s);
     }
-    let step_val = self.lower_block(&body.body).expect("event_loop body returns Step");
+    let step_val = self.lower_closure_block(&body.body).expect("event_loop body returns Step");
     self.pop_scope();
 
     let step_ir = self.module.lower_ty(&body.body.ty);
@@ -15876,6 +16037,178 @@ fn pattern_binds_var(pat: &TypedPattern, name: &str) -> bool {
   }
 }
 
+fn block_contains_return(block: &TypedBlock) -> bool {
+  for stmt in &block.stmts {
+    match stmt {
+      TypedStmt::Let { value, .. } => {
+        if expr_contains_return(value) {
+          return true;
+        }
+      }
+      TypedStmt::Guard { cond, .. } => {
+        if expr_contains_return(cond) {
+          return true;
+        }
+      }
+      TypedStmt::Expr { expr, .. } => {
+        if expr_contains_return(expr) {
+          return true;
+        }
+      }
+    }
+  }
+  block.tail.as_deref().is_some_and(expr_contains_return)
+}
+
+/// Returns `true` if `expr` contains a `TypedExprKind::Return` targeting the current
+/// `fn` or closure scope (does not descend into nested `TypedLambda` bodies, since `return`
+/// inside a nested closure exits only that nested closure).
+fn expr_contains_return(expr: &TypedExpr) -> bool {
+  match &expr.kind {
+    TypedExprKind::Return { .. } => true,
+    TypedExprKind::IntLit(_)
+    | TypedExprKind::FloatLit(_)
+    | TypedExprKind::CharLit(_)
+    | TypedExprKind::BoolLit(_)
+    | TypedExprKind::StringLit(_)
+    | TypedExprKind::UnitLit
+    | TypedExprKind::Var(_)
+    | TypedExprKind::FnRef(_)
+    | TypedExprKind::OptionNone
+    | TypedExprKind::AsyncAll { .. }
+    | TypedExprKind::AsyncRace { .. }
+    | TypedExprKind::FfiOutPtr { .. }
+    | TypedExprKind::Error => false,
+    TypedExprKind::Block(b) | TypedExprKind::CatchBlock { body: b, .. } => block_contains_return(b),
+    TypedExprKind::If {
+      cond,
+      then_branch,
+      else_branch,
+    } => expr_contains_return(cond) || block_contains_return(then_branch) || expr_contains_return(else_branch),
+    TypedExprKind::Match { scrutinee, arms } => {
+      expr_contains_return(scrutinee) || arms.iter().any(|a| expr_contains_return(&a.body))
+    }
+    TypedExprKind::ContextBlock { message, body, .. } => expr_contains_return(message) || block_contains_return(body),
+    TypedExprKind::AsyncTimeout { ms, body } => expr_contains_return(ms) || block_contains_return(body),
+    TypedExprKind::AsyncOffload { body, .. } => body.as_ref().is_some_and(block_contains_return),
+    TypedExprKind::FfiWithCStr { s, body, .. } | TypedExprKind::FfiWithSlice { vec: s, body, .. } => {
+      expr_contains_return(s) || block_contains_return(body)
+    }
+    TypedExprKind::Unary { operand, .. }
+    | TypedExprKind::RangeFrom { start: operand }
+    | TypedExprKind::TupleIndex { base: operand, .. }
+    | TypedExprKind::FieldAccess { base: operand, .. }
+    | TypedExprKind::FailedRaise { err: operand, .. }
+    | TypedExprKind::ResultOrFail { res: operand, .. }
+    | TypedExprKind::OptionSome(operand)
+    | TypedExprKind::ResultOk(operand)
+    | TypedExprKind::ResultErr(operand)
+    | TypedExprKind::StepContinue(operand)
+    | TypedExprKind::StepStop(operand)
+    | TypedExprKind::Bitcast { expr: operand }
+    | TypedExprKind::Retag { expr: operand }
+    | TypedExprKind::Widen { expr: operand }
+    | TypedExprKind::Narrow { expr: operand }
+    | TypedExprKind::Cast { expr: operand, .. }
+    | TypedExprKind::IterableToVec { source: operand, .. }
+    | TypedExprKind::FromIterFromVec { vec: operand, .. }
+    | TypedExprKind::OptionGetOrElse { opt: operand, .. }
+    | TypedExprKind::ResultGetOrElse { res: operand, .. }
+    | TypedExprKind::OptionAndThen { opt: operand, .. }
+    | TypedExprKind::ResultAndThen { res: operand, .. }
+    | TypedExprKind::ResultMapErr { res: operand, .. }
+    | TypedExprKind::VecDedup { vec: operand, .. }
+    | TypedExprKind::VecSortByKey { vec: operand, .. }
+    | TypedExprKind::VecNextPermutation { vec: operand, .. }
+    | TypedExprKind::FfiReadOut { buf: operand, .. }
+    | TypedExprKind::FfiManage { raw_ptr: operand, .. }
+    | TypedExprKind::FfiManagedRaw { managed: operand }
+    | TypedExprKind::FfiPtrIsNull { ptr: operand } => expr_contains_return(operand),
+    TypedExprKind::Binary { lhs, rhs, .. }
+    | TypedExprKind::Range { start: lhs, end: rhs, .. }
+    | TypedExprKind::Index { base: lhs, index: rhs }
+    | TypedExprKind::OptionOkOr { opt: lhs, err: rhs, .. }
+    | TypedExprKind::OptionGetOr { opt: lhs, default: rhs, .. }
+    | TypedExprKind::ResultGetOr { res: lhs, default: rhs, .. }
+    | TypedExprKind::VecUpdate { vec: lhs, index: rhs, .. }
+    | TypedExprKind::VecBinarySearch { vec: lhs, target: rhs, .. } => {
+      expr_contains_return(lhs) || expr_contains_return(rhs)
+    }
+    TypedExprKind::MapUpdate { map, key, default, .. } => {
+      expr_contains_return(map) || expr_contains_return(key) || expr_contains_return(default)
+    }
+    TypedExprKind::Tuple(es)
+    | TypedExprKind::ArrayLit { elems: es, .. }
+    | TypedExprKind::NominalTuple { fields: es, .. }
+    | TypedExprKind::EnumCtor { args: es, .. }
+    | TypedExprKind::Call { args: es, .. }
+    | TypedExprKind::IntrinsicCall { args: es, .. }
+    | TypedExprKind::TraitMethodCall { args: es, .. }
+    | TypedExprKind::EffectOpCall { args: es, .. }
+    | TypedExprKind::ExternCall { args: es, .. } => es.iter().any(expr_contains_return),
+    TypedExprKind::StringInterp { parts } => parts.iter().any(|p| match p {
+      TypedInterpPart::ShowExpr(e) => expr_contains_return(e),
+      TypedInterpPart::Literal(_) => false,
+    }),
+    TypedExprKind::Traversal(trav) => match trav {
+      TypedTraversal::Collect { source, .. }
+      | TypedTraversal::CollectIdentity { source }
+      | TypedTraversal::Map { source, .. }
+      | TypedTraversal::Filter { source, .. }
+      | TypedTraversal::FilterMap { source, .. }
+      | TypedTraversal::FlatMap { source, .. }
+      | TypedTraversal::Flatten { source }
+      | TypedTraversal::ZipWithIndex { source }
+      | TypedTraversal::Rev { source }
+      | TypedTraversal::Sum { source }
+      | TypedTraversal::Product { source }
+      | TypedTraversal::Max { source, .. }
+      | TypedTraversal::Min { source, .. }
+      | TypedTraversal::Count { source }
+      | TypedTraversal::Each { source, .. }
+      | TypedTraversal::Eachb { source, .. }
+      | TypedTraversal::TakeWhile { source, .. }
+      | TypedTraversal::SkipWhile { source, .. }
+      | TypedTraversal::Find { source, .. }
+      | TypedTraversal::FindMap { source, .. }
+      | TypedTraversal::Position { source, .. }
+      | TypedTraversal::Any { source, .. }
+      | TypedTraversal::All { source, .. }
+      | TypedTraversal::StringBytes { source }
+      | TypedTraversal::StringChars { source } => expr_contains_return(source),
+      TypedTraversal::StepBy { source, step: other }
+      | TypedTraversal::Take { source, count: other }
+      | TypedTraversal::Drop { source, count: other }
+      | TypedTraversal::Nth { source, index: other }
+      | TypedTraversal::Windows { source, size: other }
+      | TypedTraversal::Chunks { source, size: other }
+      | TypedTraversal::Fold { source, init: other, .. }
+      | TypedTraversal::Foldb { source, init: other, .. }
+      | TypedTraversal::Scan { source, init: other, .. }
+      | TypedTraversal::Scanb { source, init: other, .. }
+      | TypedTraversal::Chain { first: source, second: other }
+      | TypedTraversal::Zip { first: source, second: other } => {
+        expr_contains_return(source) || expr_contains_return(other)
+      }
+      TypedTraversal::Converge { init, max_steps, .. } => {
+        expr_contains_return(init) || expr_contains_return(max_steps)
+      }
+      TypedTraversal::EventLoop { init, .. } => expr_contains_return(init),
+    },
+    TypedExprKind::Handle {
+      body,
+      effect_handlers,
+      failed_handlers,
+    } => {
+      expr_contains_return(body)
+        || effect_handlers
+          .iter()
+          .any(|eh| eh.op_arms.iter().any(|a| expr_contains_return(&a.body)))
+        || failed_handlers.iter().any(|fh| expr_contains_return(&fh.body))
+    }
+  }
+}
+
 fn block_escapes_var(block: &TypedBlock, name: &str) -> bool {
   for stmt in &block.stmts {
     match stmt {
@@ -16063,6 +16396,7 @@ fn expr_escapes_var(expr: &TypedExpr, name: &str) -> bool {
     | TypedExprKind::FfiPtrIsNull { ptr: operand } => expr_escapes_var(operand, name),
 
     TypedExprKind::Block(b) => block_escapes_var(b, name),
+    TypedExprKind::Return { value } => value.as_deref().is_some_and(|v| expr_escapes_var(v, name)),
     TypedExprKind::If {
       cond,
       then_branch,
