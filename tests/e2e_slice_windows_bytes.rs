@@ -165,6 +165,58 @@ fn assert_traps_on_both_targets(name: &str, src: &str) {
   }
 }
 
+fn assert_native_zero_leak(name: &str, src_with_run_work: &str) {
+  let bin = gob_binary();
+  let dir = fresh_temp_dir(&format!("{name}_nat_tel"));
+  let file = dir.join(format!("{name}_nat_tel.gob"));
+  let mut uses = Vec::new();
+  let mut rest = Vec::new();
+  for line in src_with_run_work.lines() {
+    if rest.is_empty() && (line.trim().is_empty() || line.trim_start().starts_with("use ")) {
+      uses.push(line);
+    } else {
+      rest.push(line);
+    }
+  }
+  let uses_block = uses.join("\n");
+  let rest_block = rest.join("\n");
+  let native_src = format!(
+    r#"{uses_block}
+extern "C" {{
+  fn gob_alloc_telemetry_enabled() -> i32;
+  fn gob_get_live_allocs() -> i64;
+}}
+{rest_block}
+fn main() with(Console, Ffi) {{
+  assert(gob_alloc_telemetry_enabled() == 1i32);
+  let before = gob_get_live_allocs();
+  run_work();
+  let after = gob_get_live_allocs();
+  assert(after == before);
+  Console.println("NATIVE_ZERO_LEAK");
+}}
+"#
+  );
+  fs::write(&file, native_src).expect("write source");
+  let out = Command::new(bin)
+    .args(["run", "--no-cache", "--target", "native"])
+    .arg(&file)
+    .output()
+    .expect("run gob native");
+  assert!(
+    out.status.success(),
+    "[{name}] native zero-leak test failed:\nstdout:\n{}\nstderr:\n{}",
+    String::from_utf8_lossy(&out.stdout),
+    String::from_utf8_lossy(&out.stderr)
+  );
+  assert_eq!(
+    String::from_utf8_lossy(&out.stdout),
+    "NATIVE_ZERO_LEAK\n",
+    "[{name}] native zero-leak stdout mismatch"
+  );
+  let _ = fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn e2e_byte_literals_and_string_bytes_chars_wasi_and_native() {
   let src = r#"
@@ -252,6 +304,10 @@ fn main() {
   assert_eq!(st.exit_code, 0);
   assert_eq!(st.alloc_count, 0, "fused string.bytes / string.chars must do 0 heap allocs");
   assert_eq!(st.live_allocs, 0, "must leave 0 live allocs");
+  assert_native_zero_leak(
+    "bytes_chars_zero_alloc",
+    &zero_alloc_src.replace("fn main()", "fn run_work()"),
+  );
 }
 
 #[test]
@@ -424,6 +480,10 @@ fn main() {
   let st = run_wasm_telemetry(leak_src);
   assert_eq!(st.exit_code, 0);
   assert_eq!(st.live_allocs, 0, "Slice + CoW + slice.to_vec must leave 0 live allocs");
+  assert_native_zero_leak(
+    "slice_cow_leak",
+    &leak_src.replace("fn main()", "fn run_work()"),
+  );
 
   // Bounds-check traps on BOTH WASI and Native:
   assert_traps_on_both_targets(
@@ -619,6 +679,10 @@ fn main() {
     "988 sliding windows must NOT allocate per window (got alloc_count={})",
     st.alloc_count
   );
+  assert_native_zero_leak(
+    "euler8_windows_leak",
+    &euler8_tel.replace("fn main()", "fn run_work()"),
+  );
 
   // `windows(0)` MUST trap on both WASI and Native!
   assert_traps_on_both_targets(
@@ -779,6 +843,10 @@ fn main() {
     st.live_allocs, 0,
     "heap-RC Option/Result get_or_else + zip_with_index must leave 0 live allocs (got {})",
     st.live_allocs
+  );
+  assert_native_zero_leak(
+    "get_or_lazy_rc_leak",
+    &tel_src.replace("fn main()", "fn run_work()"),
   );
 }
 

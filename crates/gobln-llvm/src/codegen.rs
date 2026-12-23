@@ -3694,9 +3694,14 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
         let df_slot = self.tmp();
         let _ = writeln!(self.out, "  {df_slot} = getelementptr i8, ptr {p}, i64 24");
         if let Some(ep) = env_ptr {
+          let ep_ty = ir_fn.locals[ep.0 as usize];
+          debug_assert!(
+            matches!(ep_ty, IrType::StructPtr(sid) if !self.ir.structs[sid.0 as usize].is_closure_env),
+            "EffectDictNew env_ptr must be a non-closure-env StructPtr, found {ep_ty:?}"
+          );
           let ev = self.load_local(ir_fn, *ep);
           let _ = writeln!(self.out, "  store ptr {ev}, ptr {ep_slot}");
-          if let IrType::StructPtr(sid) = ir_fn.locals[ep.0 as usize]
+          if let IrType::StructPtr(sid) = ep_ty
             && !self.ir.structs[sid.0 as usize].is_closure_env
             && self.struct_has_rc_fields(sid)
           {

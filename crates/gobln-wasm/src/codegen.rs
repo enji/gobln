@@ -6653,10 +6653,23 @@ impl<'a> WasmEmitter<'a> {
         if let Some(ep) = env_ptr
           && let Some(el) = get(*ep)
         {
-          if let IrType::StructPtr(sid) = ir_fn.locals[ep.0 as usize]
-            && let Some(&slot) = self.vec_drop_struct_slot.get(&sid)
+          let ep_ty = ir_fn.locals[ep.0 as usize];
+          debug_assert!(
+            matches!(ep_ty, IrType::StructPtr(sid) if !self.ir.structs[sid.0 as usize].is_closure_env),
+            "EffectDictNew env_ptr must be a non-closure-env StructPtr, found {ep_ty:?}"
+          );
+          if let IrType::StructPtr(sid) = ep_ty
+            && !self.ir.structs[sid.0 as usize].is_closure_env
+            && self.struct_has_rc_fields(sid)
           {
-            env_drop_slot = slot as i32;
+            debug_assert!(
+              self.vec_drop_struct_slot.contains_key(&sid),
+              "EffectDictNew env struct {:?} with RC fields is missing from vec_drop_struct_slot",
+              sid
+            );
+            if let Some(&slot) = self.vec_drop_struct_slot.get(&sid) {
+              env_drop_slot = slot as i32;
+            }
           }
           f.instruction(&Instruction::LocalGet(el));
         } else {
