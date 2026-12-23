@@ -44,6 +44,7 @@ fn e2e_normalized_modules_and_pure_helpers() {
 use std.collections.arena.{self, Arena, Id};
 use std.collections.deque.{self, Deque};
 use std.collections.heap.{self, Heap};
+use std.collections.priority_queue.{self, PriorityQueue};
 use std.collections.nonempty.{self, NonEmpty};
 use std.collections.sorted_map.{self, SortedMap};
 use std.collections.slice.{self, Slice};
@@ -97,9 +98,9 @@ test "heap helpers" {
   let hu = heap.new[u32]().push(9u32).push(3u32);
   assert_eq(hu.peek_or(0u32), 3u32);
 
-  let sh = heap.new[String]().push("only");
-  assert(!sh.is_empty());
-  assert_eq(sh.peek_or(""), "only");
+  let sh = priority_queue.new[String]().push("only");
+  assert_eq(sh.len(), 1);
+  assert_eq(sh.peek(), Some("only"));
 }
 
 test "nonempty helpers" {

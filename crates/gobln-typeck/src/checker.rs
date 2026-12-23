@@ -11366,6 +11366,7 @@ impl<'a> TypeChecker<'a> {
         if let Ty::Heap(t) = &ty
           && !matches!(t.as_ref(), Ty::Var(_))
         {
+          self.reject_non_scalar_in_heap(t, span);
           self.require_trait(t, "Ord", span, "`Heap` element");
         }
         Some(TypedExpr {
@@ -11406,6 +11407,7 @@ impl<'a> TypeChecker<'a> {
         if let Ty::Heap(elem) = h.ty.clone() {
           let x = self.check_expr(&args[1], Some(&elem));
           self.expect_ty_match(&elem, &x.ty, x.span, "`heap.push` value");
+          self.reject_non_scalar_in_heap(&x.ty, x.span);
           Some(TypedExpr {
             kind: TypedExprKind::IntrinsicCall {
               op: IntrinsicOp::HeapPush,
@@ -11916,6 +11918,33 @@ impl<'a> TypeChecker<'a> {
           )
           .with_hint(
             "Wrap the function in a `type` or `enum`, or store it in a `Vec[fn(...)]` instead.".to_string(),
+          ),
+      );
+    }
+  }
+
+  fn reject_non_scalar_in_heap(&mut self, ty: &Ty, span: Span) {
+    let resolved = self.resolve_ty(ty);
+    if matches!(resolved, Ty::Var(_) | Ty::Error) {
+      return;
+    }
+    let allowed = matches!(
+      resolved,
+      Ty::I32 | Ty::I64 | Ty::U8 | Ty::U16 | Ty::U32 | Ty::Bool | Ty::Char
+    );
+    if !allowed {
+      self.diagnostics.push(
+        self
+          .diag(
+            E0208_INVALID_OPERATION,
+            format!(
+              "`Heap` only supports signed-i64-safe scalar elements (`i32`, `i64`, `u8`, `u16`, `u32`, `bool`, `char`), found `{}`",
+              self.ty_str(&resolved)
+            ),
+            span,
+          )
+          .with_hint(
+            "Use `std.collections.priority_queue.PriorityQueue[T]` for generic `Ord` types (including `String`, `u64`, `f64`, `usize`, and structs/enums).".to_string(),
           ),
       );
     }

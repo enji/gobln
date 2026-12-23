@@ -3284,9 +3284,14 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
       }
 
       // ===== Heap[T], Grid[T], BitSet =====
-      IrInst::HeapNew { dst, .. } => {
+      IrInst::HeapNew { dst, elem_ty } => {
+        // Heap always stores 8-byte slots in Vec layout for uniform I64 comparisons,
+        // while retaining the upper-32-bit RC element tag and optional drop_fn.
+        let meta = native_vec_elem_meta(*elem_ty, &self.ir.structs, &self.ir.enums, &self.ir.inline_arrays);
+        let tagged = 8i64 | (meta & !0xFFFF_FFFFi64);
         let t = self.tmp();
-        let _ = writeln!(self.out, "  {t} = call ptr @gob_vec_new(i64 8, i64 8)");
+        let _ = writeln!(self.out, "  {t} = call ptr @gob_vec_new(i64 {tagged}, i64 8)");
+        self.emit_set_vec_drop_fn(&t, *elem_ty);
         self.store_local(ir_fn, *dst, &t);
       }
       IrInst::HeapLen { dst, heap } => {
@@ -3298,7 +3303,13 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
       IrInst::HeapPush { dst, heap, val, elem_ty } => {
         let hp = self.load_local(ir_fn, *heap);
         let vv = self.load_local(ir_fn, *val);
-        let p = self.pack_to_i64(&vv, *elem_ty);
+        let p = if *elem_ty == IrType::I32 {
+          let t = self.tmp();
+          let _ = writeln!(self.out, "  {t} = sext i32 {vv} to i64");
+          t
+        } else {
+          self.pack_to_i64(&vv, *elem_ty)
+        };
         let t = self.tmp();
         let _ = writeln!(self.out, "  {t} = call ptr @gob_heap_push(ptr {hp}, i64 {p})");
         self.store_local(ir_fn, *dst, &t);
@@ -3323,6 +3334,13 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
         let raw = self.tmp();
         let _ = writeln!(self.out, "  {raw} = call i64 @gob_vec_get_raw(ptr {hp}, i64 0)");
         let ev = self.unpack_from_i64(&raw, *elem_ty);
+        if *elem_ty == IrType::FnPtr {
+          let ep = self.tmp();
+          let _ = writeln!(self.out, "  {ep} = extractvalue {{ ptr, ptr }} {ev}, 1");
+          self.emit_inline_rc_inc(&ep);
+        } else if is_rc_or_inline_array(*elem_ty) {
+          self.emit_inline_rc_inc(&ev);
+        }
         let some_v = self.emit_alloc_enum(*opt_enum_id, OPTION_TAG_SOME, Some((&ev, *elem_ty)));
         self.store_local(ir_fn, *dst, &some_v);
         let _ = writeln!(self.out, "  br label %{done_l}");

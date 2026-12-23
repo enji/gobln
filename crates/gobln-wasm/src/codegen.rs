@@ -954,7 +954,9 @@ impl<'a> WasmEmitter<'a> {
             IrInst::VecNew { elem_ty, .. }
             | IrInst::VecWithCapacity { elem_ty, .. }
             | IrInst::VecFromElems { elem_ty, .. }
-            | IrInst::DequeNew { elem_ty, .. } => {
+            | IrInst::DequeNew { elem_ty, .. }
+            | IrInst::HeapNew { elem_ty, .. }
+            | IrInst::HeapPush { elem_ty, .. } => {
               enqueue_ty(
                 *elem_ty,
                 &mut drop_work_s,
@@ -6165,7 +6167,7 @@ impl<'a> WasmEmitter<'a> {
       }
 
       // ===== Binary Min-Heap Heap[T] =====
-      IrInst::HeapNew { dst, .. } => {
+      IrInst::HeapNew { dst, elem_ty } => {
         let Some(d) = get(*dst) else {
           return;
         };
@@ -6174,6 +6176,7 @@ impl<'a> WasmEmitter<'a> {
         f.instruction(&Instruction::I32Const(0));
         f.instruction(&Instruction::Call(self.rt(RT_VEC_NEW)));
         f.instruction(&Instruction::LocalSet(d));
+        self.emit_set_vec_elem_tag(f, d, *elem_ty);
       }
       IrInst::HeapLen { dst, heap } => {
         let Some(d) = get(*dst) else {
@@ -6212,6 +6215,19 @@ impl<'a> WasmEmitter<'a> {
         f.instruction(&Instruction::I32Load(ma(16, 2)));
         f.instruction(&Instruction::I64Load(ma(0, 3)));
         f.instruction(&Instruction::LocalSet(scratch.s64));
+        if *elem_ty == IrType::FnPtr {
+          f.instruction(&Instruction::LocalGet(scratch.s64));
+          f.instruction(&Instruction::I64Const(32));
+          f.instruction(&Instruction::I64ShrU);
+          f.instruction(&Instruction::I32WrapI64);
+          f.instruction(&Instruction::LocalSet(scratch.s1));
+          self.emit_rc_inc_i32_local(f, scratch.s1);
+        } else if is_rc_or_inline_array(*elem_ty) {
+          f.instruction(&Instruction::LocalGet(scratch.s64));
+          f.instruction(&Instruction::I32WrapI64);
+          f.instruction(&Instruction::LocalSet(scratch.s1));
+          self.emit_rc_inc_i32_local(f, scratch.s1);
+        }
         self.emit_option_some_from_i64(f, *opt_enum_id, *elem_ty, scratch.s64, d);
         f.instruction(&Instruction::Else);
         self.emit_option_none(f, *opt_enum_id, d);
