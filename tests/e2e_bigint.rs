@@ -655,3 +655,138 @@ fn main() with(Ffi) {
   );
   let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn bigint_loop_stack_alloc_no_overflow_wasm_and_native() {
+  // 10,000 iterations of `parse_radix[BigInt]` (valid & invalid), `to_i64`, and `to_u64`.
+  // Without restoring GLOBAL_STACK_PTR, each 8B scratch slot leaks on Wasm's 64 KB shadow stack
+  // (3 * 8B * 10,000 = 240 KB) and crashes.
+  let wasm_src = r#"
+use std.bigint.BigInt;
+
+fn main() {
+  let ok_sum = (0..10000).fold(0, |acc, i| {
+    let parsed = match string.parse_radix[BigInt]("1a", 16u32) {
+      Ok(v) -> v,
+      Err(_) -> bigint.from_i64(0),
+    };
+    let bad = match string.parse_radix[BigInt]("zz", 16u32) {
+      Ok(_) -> 1,
+      Err(_) -> 0,
+    };
+    let vi = parsed.to_i64().get_or(0);
+    let vu = parsed.to_u64().get_or(0u64) as i64;
+    let _ = i;
+    acc + vi + vu + bad
+  });
+  // Each iter: vi = 26, vu = 26, bad = 0 => 52 * 10000 = 520000.
+  assert(ok_sum == 520000);
+}
+"#;
+  let ast = gobln_syntax::parse_source("bi_loop.gob", wasm_src).expect("parse ok");
+  let typed = gobln_typeck::check_program("bi_loop.gob", wasm_src, &ast).expect("typeck ok");
+  let ir = gobln_ir::lower_program(&typed);
+  let wasm = gobln_wasm::emit_wasm(&ir);
+  wasmparser::Validator::new().validate_all(&wasm).expect("valid wasm");
+
+  let engine = wasmtime::Engine::default();
+  let module = wasmtime::Module::new(&engine, &wasm).expect("load wasm module");
+  let mut linker = wasmtime::Linker::new(&engine);
+  #[derive(Debug)]
+  struct ProcExit(i32);
+  impl std::fmt::Display for ProcExit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+      write!(f, "proc_exit({})", self.0)
+    }
+  }
+  impl std::error::Error for ProcExit {}
+  linker
+    .func_wrap(
+      "wasi_snapshot_preview1",
+      "proc_exit",
+      |_caller: wasmtime::Caller<'_, ()>, code: i32| -> Result<(), wasmtime::Error> {
+        Err(wasmtime::Error::new(ProcExit(code)))
+      },
+    )
+    .expect("register proc_exit");
+  linker
+    .func_wrap(
+      "wasi_snapshot_preview1",
+      "fd_write",
+      |_caller: wasmtime::Caller<'_, ()>, _fd: i32, _iovs: i32, _iovs_len: i32, _nwritten: i32| -> i32 { 0 },
+    )
+    .expect("register fd_write");
+  let mut store = wasmtime::Store::new(&engine, ());
+  let instance = linker.instantiate(&mut store, &module).expect("instantiate");
+  let start = instance
+    .get_typed_func::<(), ()>(&mut store, "_start")
+    .expect("_start");
+  let live_fn = instance
+    .get_typed_func::<(), i32>(&mut store, "__gob_live_allocs")
+    .expect("__gob_live_allocs");
+  let exit_code = match start.call(&mut store, ()) {
+    Ok(()) => 0,
+    Err(err) => err
+      .downcast_ref::<ProcExit>()
+      .map(|p| p.0)
+      .unwrap_or_else(|| panic!("unexpected wasm trap: {err}")),
+  };
+  assert_eq!(exit_code, 0, "bigint loop wasm exited non-zero");
+  let live = live_fn.call(&mut store, ()).expect("call __gob_live_allocs");
+  assert_eq!(live, 0, "bigint loop wasm leaked {live} allocations");
+
+  // Native LLVM parity + telemetry delta == 0.
+  let native_src = r#"
+use std.bigint.BigInt;
+
+extern "C" {
+  fn gob_alloc_telemetry_enabled() -> i64;
+  fn gob_get_live_allocs() -> i64;
+}
+
+fn work() -> i64 {
+  (0..10000).fold(0, |acc, i| {
+    let parsed = match string.parse_radix[BigInt]("1a", 16u32) {
+      Ok(v) -> v,
+      Err(_) -> bigint.from_i64(0),
+    };
+    let bad = match string.parse_radix[BigInt]("zz", 16u32) {
+      Ok(_) -> 1,
+      Err(_) -> 0,
+    };
+    let vi = parsed.to_i64().get_or(0);
+    let vu = parsed.to_u64().get_or(0u64) as i64;
+    let _ = i;
+    acc + vi + vu + bad
+  })
+}
+
+fn main() with(Console, Ffi) {
+  let en = gob_alloc_telemetry_enabled();
+  let before = gob_get_live_allocs();
+  let res = work();
+  let after = gob_get_live_allocs();
+  Console.println("en={en} res={res} delta={after - before}");
+}
+"#;
+  let gob = gob_binary();
+  let dir = fresh_temp_dir("bi_loop_native");
+  let path = dir.join("bi_loop_native.gob");
+  fs::write(&path, native_src).expect("write");
+  let out = Command::new(gob)
+    .args(["run", "--no-cache", "--target", "native", path.to_str().unwrap()])
+    .output()
+    .expect("run native bigint loop");
+  assert!(
+    out.status.success(),
+    "native bigint loop failed:\nstdout={}\nstderr={}",
+    String::from_utf8_lossy(&out.stdout),
+    String::from_utf8_lossy(&out.stderr)
+  );
+  assert_eq!(
+    String::from_utf8_lossy(&out.stdout),
+    "en=1 res=520000 delta=0\n",
+    "native bigint loop mismatch"
+  );
+  let _ = fs::remove_dir_all(&dir);
+}

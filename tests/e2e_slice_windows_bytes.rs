@@ -781,3 +781,96 @@ fn main() {
     st.live_allocs
   );
 }
+
+#[test]
+fn wasm_loop_slice_view_and_host_op_stack_alloc_no_overflow() {
+  // 10,000 iterations of `windows(2)` (16B each = 160 KB > 64 KB shadow stack without hoisting),
+  // nested `windows(3)` -> `windows(2)` (must not alias slots), and 10,000 `Console.print` calls.
+  let wasm_src = r#"
+fn main() with(Console) {
+  let xs = vec.from_array([1, 2, 3, 4, 5, 6, 7, 8]);
+  let acc = (0..10000).fold(0 as usize, |sum, _| {
+    sum + xs.windows(2).fold(0 as usize, |a, w| a + w.len())
+  });
+  assert(acc == 140000 as usize);
+
+  let nested = (0..500).fold(0, |sum, _| {
+    sum + xs.windows(3).fold(0, |a, outer| {
+      let outer_first = outer.get(0).get_or(0);
+      let inner_sum = outer.windows(2).fold(0, |b, inner| {
+        b + outer_first + inner.get(0).get_or(0) + inner.get(1).get_or(0)
+      });
+      a + inner_sum
+    })
+  });
+  // For xs = [1..8], windows(3) has 6 windows [k, k+1, k+2] for k=1..6.
+  // Each window yields inner [k,k+1] and [k+1,k+2]:
+  // sum = (k + k + k+1) + (k + k+1 + k+2) = 6k + 4.
+  // Sum_{k=1..6} (6k + 4) = 6*21 + 24 = 150. 150 * 500 = 75000.
+  assert(nested == 75000);
+
+  let i = (0..10000).fold(0, |c, _| {
+    Console.print("x");
+    c + 1
+  });
+  assert(i == 10000);
+}
+"#;
+  let st = run_wasm_telemetry(wasm_src);
+  assert_eq!(st.exit_code, 0);
+  assert_eq!(
+    st.live_allocs, 0,
+    "10k-iter windows/nested-windows/Console.print must leave 0 live allocs (got {})",
+    st.live_allocs
+  );
+
+  // Dual-backend Native telemetry check for `windows(2)` + nested `windows` + `Slice` CoW.
+  let native_src = r#"
+extern "C" {
+  fn gob_alloc_telemetry_enabled() -> i64;
+  fn gob_get_live_allocs() -> i64;
+}
+
+fn work() -> i64 {
+  let xs = vec.from_array([1, 2, 3, 4, 5, 6, 7, 8]);
+  let acc = (0..1000).fold(0 as usize, |sum, _| {
+    sum + xs.windows(2).fold(0 as usize, |a, w| a + w.len())
+  });
+  let nested = xs.windows(3).fold(0, |a, outer| {
+    let outer_first = outer.get(0).get_or(0);
+    a + outer.windows(2).fold(0, |b, inner| {
+      b + outer_first + inner.get(0).get_or(0) + inner.get(1).get_or(0)
+    })
+  });
+  (acc as i64) + nested
+}
+
+fn main() with(Console, Ffi) {
+  let en = gob_alloc_telemetry_enabled();
+  let before = gob_get_live_allocs();
+  let res = work();
+  let after = gob_get_live_allocs();
+  Console.println("en={en} res={res} delta={after - before}");
+}
+"#;
+  let bin = gob_binary();
+  let dir = fresh_temp_dir("slice_view_native_tel");
+  let file = dir.join("slice_view_native_tel.gob");
+  fs::write(&file, native_src).expect("write source");
+  let out = Command::new(bin)
+    .args(["run", "--no-cache", "--target", "native", file.to_str().unwrap()])
+    .output()
+    .expect("run native slice view telemetry");
+  assert!(
+    out.status.success(),
+    "native slice view telemetry failed:\nstdout={}\nstderr={}",
+    String::from_utf8_lossy(&out.stdout),
+    String::from_utf8_lossy(&out.stderr)
+  );
+  assert_eq!(
+    String::from_utf8_lossy(&out.stdout),
+    "en=1 res=14150 delta=0\n",
+    "native slice view telemetry mismatch"
+  );
+  let _ = fs::remove_dir_all(&dir);
+}

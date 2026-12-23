@@ -2613,6 +2613,7 @@ impl<'a> WasmEmitter<'a> {
       };
       let mut def_counts: HashMap<LocalId, usize> = HashMap::new();
       let mut stack_sizes: HashMap<LocalId, u32> = HashMap::new();
+      let mut slice_view_dsts: std::collections::HashSet<LocalId> = std::collections::HashSet::new();
       for bb in &ir_fn.blocks {
         for inst in &bb.insts {
           if let Some(d) = inst_def_for_hoist(inst) {
@@ -2638,6 +2639,23 @@ impl<'a> WasmEmitter<'a> {
                 *entry = total;
               }
             }
+            IrInst::SliceViewAlloc { dst } => {
+              // `lower.rs` emits `SliceViewAlloc` only for non-escaping `windows`/`chunks` views.
+              // Its `dst` is single-def and overwritten before every use, so hoisting into a
+              // unique prologue slot per `LocalId` prevents outer-loop stack overflow and aliasing.
+              slice_view_dsts.insert(dst);
+              let entry = stack_sizes.entry(dst).or_insert(0);
+              if 16 > *entry {
+                *entry = 16;
+              }
+            }
+            IrInst::FfiOutPtr { dst, elem_ty } => {
+              let total = elem_ty.storage_size().max(8);
+              let entry = stack_sizes.entry(dst).or_insert(0);
+              if total > *entry {
+                *entry = total;
+              }
+            }
             _ => {}
           }
         }
@@ -2645,7 +2663,9 @@ impl<'a> WasmEmitter<'a> {
       let mut keys: Vec<LocalId> = stack_sizes.keys().copied().collect();
       keys.sort_by_key(|l| l.0);
       for l in keys {
-        if def_counts.get(&l).copied().unwrap_or(0) == 1 && !loop_carried.contains(&l) {
+        let can_hoist = def_counts.get(&l).copied().unwrap_or(0) == 1
+          && (slice_view_dsts.contains(&l) || !loop_carried.contains(&l));
+        if can_hoist {
           let total = stack_sizes[&l];
           let slot_wl = next_wasm_local;
           extra_locals.push((1, ValType::I32));
@@ -5487,8 +5507,12 @@ impl<'a> WasmEmitter<'a> {
         let Some(d) = get(*dst) else {
           return;
         };
-        f.instruction(&Instruction::I32Const(16));
-        f.instruction(&Instruction::Call(self.rt(RT_STACK_ALLOC)));
+        if let Some(&slot_wl) = stack_arr_slots.get(dst) {
+          f.instruction(&Instruction::LocalGet(slot_wl));
+        } else {
+          f.instruction(&Instruction::I32Const(16));
+          f.instruction(&Instruction::Call(self.rt(RT_STACK_ALLOC)));
+        }
         f.instruction(&Instruction::LocalTee(d));
         f.instruction(&Instruction::I32Const(-1));
         f.instruction(&Instruction::I32Store(ma(0, 2)));
@@ -6827,9 +6851,13 @@ impl<'a> WasmEmitter<'a> {
         let Some(d) = get(*dst) else {
           return;
         };
-        let sz = elem_ty.storage_size().max(8) as i32;
-        f.instruction(&Instruction::I32Const(sz));
-        f.instruction(&Instruction::Call(self.rt(RT_STACK_ALLOC)));
+        if let Some(&slot_wl) = stack_arr_slots.get(dst) {
+          f.instruction(&Instruction::LocalGet(slot_wl));
+        } else {
+          let sz = elem_ty.storage_size().max(8) as i32;
+          f.instruction(&Instruction::I32Const(sz));
+          f.instruction(&Instruction::Call(self.rt(RT_STACK_ALLOC)));
+        }
         f.instruction(&Instruction::LocalTee(d));
         f.instruction(&Instruction::I64Const(0));
         f.instruction(&Instruction::I64Store(ma(0, 3)));
@@ -6892,6 +6920,8 @@ impl<'a> WasmEmitter<'a> {
       IrInst::BigIntToI64 { dst_ok, dst_val, src } => {
         let ok_l = get(*dst_ok).expect("dst_ok");
         let val_l = get(*dst_val).expect("dst_val");
+        f.instruction(&Instruction::GlobalGet(GLOBAL_STACK_PTR));
+        f.instruction(&Instruction::LocalSet(scratch.s2));
         f.instruction(&Instruction::I32Const(8));
         f.instruction(&Instruction::Call(self.rt(RT_STACK_ALLOC)));
         f.instruction(&Instruction::LocalSet(scratch.s0));
@@ -6902,10 +6932,14 @@ impl<'a> WasmEmitter<'a> {
         f.instruction(&Instruction::LocalGet(scratch.s0));
         f.instruction(&Instruction::I64Load(ma(0, 3)));
         f.instruction(&Instruction::LocalSet(val_l));
+        f.instruction(&Instruction::LocalGet(scratch.s2));
+        f.instruction(&Instruction::GlobalSet(GLOBAL_STACK_PTR));
       }
       IrInst::BigIntToU64 { dst_ok, dst_val, src } => {
         let ok_l = get(*dst_ok).expect("dst_ok");
         let val_l = get(*dst_val).expect("dst_val");
+        f.instruction(&Instruction::GlobalGet(GLOBAL_STACK_PTR));
+        f.instruction(&Instruction::LocalSet(scratch.s2));
         f.instruction(&Instruction::I32Const(8));
         f.instruction(&Instruction::Call(self.rt(RT_STACK_ALLOC)));
         f.instruction(&Instruction::LocalSet(scratch.s0));
@@ -6916,6 +6950,8 @@ impl<'a> WasmEmitter<'a> {
         f.instruction(&Instruction::LocalGet(scratch.s0));
         f.instruction(&Instruction::I64Load(ma(0, 3)));
         f.instruction(&Instruction::LocalSet(val_l));
+        f.instruction(&Instruction::LocalGet(scratch.s2));
+        f.instruction(&Instruction::GlobalSet(GLOBAL_STACK_PTR));
       }
       IrInst::BigIntToF64 { dst, src } => {
         let Some(d) = get(*dst) else {
@@ -6993,6 +7029,8 @@ impl<'a> WasmEmitter<'a> {
       } => {
         let err_l = get(*dst_err).expect("dst_err");
         let val_l = get(*dst_val).expect("dst_val");
+        f.instruction(&Instruction::GlobalGet(GLOBAL_STACK_PTR));
+        f.instruction(&Instruction::LocalSet(scratch.s2));
         f.instruction(&Instruction::I32Const(8));
         f.instruction(&Instruction::Call(self.rt(RT_STACK_ALLOC)));
         f.instruction(&Instruction::LocalSet(scratch.s0));
@@ -7004,6 +7042,8 @@ impl<'a> WasmEmitter<'a> {
         f.instruction(&Instruction::LocalGet(scratch.s0));
         f.instruction(&Instruction::I32Load(ma(0, 2)));
         f.instruction(&Instruction::LocalSet(val_l));
+        f.instruction(&Instruction::LocalGet(scratch.s2));
+        f.instruction(&Instruction::GlobalSet(GLOBAL_STACK_PTR));
       }
     }
   }
@@ -7027,6 +7067,8 @@ impl<'a> WasmEmitter<'a> {
         let with_nl = matches!(op, HostOp::ConsolePrintln | HostOp::ConsoleEprintln);
         let sl = get(args[0]).expect("console msg");
         // Allocate 24B on shadow stack: iov[0] (0..8), iov[1] (8..16), nwritten (16..20)
+        f.instruction(&Instruction::GlobalGet(GLOBAL_STACK_PTR));
+        f.instruction(&Instruction::LocalSet(scratch.s2));
         f.instruction(&Instruction::I32Const(24));
         f.instruction(&Instruction::Call(self.rt(RT_STACK_ALLOC)));
         f.instruction(&Instruction::LocalSet(scratch.s0));
@@ -7057,12 +7099,16 @@ impl<'a> WasmEmitter<'a> {
         f.instruction(&Instruction::I32Add);
         f.instruction(&Instruction::Call(self.host_import_idx[&HostImport::WasiFdWrite]));
         f.instruction(&Instruction::Drop);
+        f.instruction(&Instruction::LocalGet(scratch.s2));
+        f.instruction(&Instruction::GlobalSet(GLOBAL_STACK_PTR));
       }
       HostOp::ClockNowMs | HostOp::ClockMonotonicNs => {
         let Some(d) = dst.and_then(get) else {
           return;
         };
         let clock_id = if matches!(op, HostOp::ClockNowMs) { 0 } else { 1 };
+        f.instruction(&Instruction::GlobalGet(GLOBAL_STACK_PTR));
+        f.instruction(&Instruction::LocalSet(scratch.s2));
         f.instruction(&Instruction::I32Const(8));
         f.instruction(&Instruction::Call(self.rt(RT_STACK_ALLOC)));
         f.instruction(&Instruction::LocalSet(scratch.s0));
@@ -7078,6 +7124,8 @@ impl<'a> WasmEmitter<'a> {
           f.instruction(&Instruction::I64DivS);
         }
         f.instruction(&Instruction::LocalSet(d));
+        f.instruction(&Instruction::LocalGet(scratch.s2));
+        f.instruction(&Instruction::GlobalSet(GLOBAL_STACK_PTR));
       }
       HostOp::ConsoleReadLine => {
         let rl = self.wasi_read_line_fn_idx.expect("wasi_read_line_fn_idx");
@@ -7109,6 +7157,8 @@ impl<'a> WasmEmitter<'a> {
         let eid = aux_enum_id.expect("Result[i32, String] enum id");
         let layout = &self.ir.enums[eid.0 as usize];
         let v_size = layout.variants[0].total_size.max(layout.variants[1].total_size);
+        f.instruction(&Instruction::GlobalGet(GLOBAL_STACK_PTR));
+        f.instruction(&Instruction::LocalSet(scratch.s2));
         f.instruction(&Instruction::I32Const(8));
         f.instruction(&Instruction::Call(self.rt(RT_STACK_ALLOC)));
         f.instruction(&Instruction::LocalSet(scratch.s0));
@@ -7133,6 +7183,8 @@ impl<'a> WasmEmitter<'a> {
         f.instruction(&Instruction::LocalGet(scratch.s0));
         f.instruction(&Instruction::I32Load(ma(0, 2)));
         f.instruction(&Instruction::I32Store(ma(8, 2)));
+        f.instruction(&Instruction::LocalGet(scratch.s2));
+        f.instruction(&Instruction::GlobalSet(GLOBAL_STACK_PTR));
       }
       HostOp::FsWrite => {
         let Some(d) = dst.and_then(get) else {
@@ -7143,6 +7195,8 @@ impl<'a> WasmEmitter<'a> {
         let eid = aux_enum_id.expect("Result[(), String] enum id");
         let layout = &self.ir.enums[eid.0 as usize];
         let v_size = layout.variants[0].total_size.max(layout.variants[1].total_size);
+        f.instruction(&Instruction::GlobalGet(GLOBAL_STACK_PTR));
+        f.instruction(&Instruction::LocalSet(scratch.s2));
         f.instruction(&Instruction::I32Const(8));
         f.instruction(&Instruction::Call(self.rt(RT_STACK_ALLOC)));
         f.instruction(&Instruction::LocalSet(scratch.s0));
@@ -7172,6 +7226,8 @@ impl<'a> WasmEmitter<'a> {
         f.instruction(&Instruction::I32Load(ma(0, 2)));
         f.instruction(&Instruction::I32Store(ma(8, 2)));
         f.instruction(&Instruction::End);
+        f.instruction(&Instruction::LocalGet(scratch.s2));
+        f.instruction(&Instruction::GlobalSet(GLOBAL_STACK_PTR));
       }
       HostOp::FsWriteString | HostOp::FsRename => {
         let Some(d) = dst.and_then(get) else {
@@ -7187,6 +7243,8 @@ impl<'a> WasmEmitter<'a> {
         let eid = aux_enum_id.expect("Result[(), String] enum id");
         let layout = &self.ir.enums[eid.0 as usize];
         let v_size = layout.variants[0].total_size.max(layout.variants[1].total_size);
+        f.instruction(&Instruction::GlobalGet(GLOBAL_STACK_PTR));
+        f.instruction(&Instruction::LocalSet(scratch.s2));
         f.instruction(&Instruction::I32Const(8));
         f.instruction(&Instruction::Call(self.rt(RT_STACK_ALLOC)));
         f.instruction(&Instruction::LocalSet(scratch.s0));
@@ -7219,6 +7277,8 @@ impl<'a> WasmEmitter<'a> {
         f.instruction(&Instruction::I32Load(ma(0, 2)));
         f.instruction(&Instruction::I32Store(ma(8, 2)));
         f.instruction(&Instruction::End);
+        f.instruction(&Instruction::LocalGet(scratch.s2));
+        f.instruction(&Instruction::GlobalSet(GLOBAL_STACK_PTR));
       }
       HostOp::FsCopy => {
         let Some(d) = dst.and_then(get) else {
@@ -7229,6 +7289,8 @@ impl<'a> WasmEmitter<'a> {
         let eid = aux_enum_id.expect("Result[u64, String] enum id");
         let layout = &self.ir.enums[eid.0 as usize];
         let v_size = layout.variants[0].total_size.max(layout.variants[1].total_size);
+        f.instruction(&Instruction::GlobalGet(GLOBAL_STACK_PTR));
+        f.instruction(&Instruction::LocalSet(scratch.s2));
         f.instruction(&Instruction::I32Const(8));
         f.instruction(&Instruction::Call(self.rt(RT_STACK_ALLOC)));
         f.instruction(&Instruction::LocalSet(scratch.s0));
@@ -7266,6 +7328,8 @@ impl<'a> WasmEmitter<'a> {
         f.instruction(&Instruction::I32Load(ma(0, 2)));
         f.instruction(&Instruction::I32Store(ma(8, 2)));
         f.instruction(&Instruction::End);
+        f.instruction(&Instruction::LocalGet(scratch.s2));
+        f.instruction(&Instruction::GlobalSet(GLOBAL_STACK_PTR));
       }
       HostOp::FsRemoveFile | HostOp::FsCreateDir | HostOp::FsCreateDirAll | HostOp::FsRemoveDir | HostOp::FsRemoveDirAll => {
         let Some(d) = dst.and_then(get) else {
@@ -7283,6 +7347,8 @@ impl<'a> WasmEmitter<'a> {
         let eid = aux_enum_id.expect("Result[(), String] enum id");
         let layout = &self.ir.enums[eid.0 as usize];
         let v_size = layout.variants[0].total_size.max(layout.variants[1].total_size);
+        f.instruction(&Instruction::GlobalGet(GLOBAL_STACK_PTR));
+        f.instruction(&Instruction::LocalSet(scratch.s2));
         f.instruction(&Instruction::I32Const(8));
         f.instruction(&Instruction::Call(self.rt(RT_STACK_ALLOC)));
         f.instruction(&Instruction::LocalSet(scratch.s0));
@@ -7311,6 +7377,8 @@ impl<'a> WasmEmitter<'a> {
         f.instruction(&Instruction::I32Load(ma(0, 2)));
         f.instruction(&Instruction::I32Store(ma(8, 2)));
         f.instruction(&Instruction::End);
+        f.instruction(&Instruction::LocalGet(scratch.s2));
+        f.instruction(&Instruction::GlobalSet(GLOBAL_STACK_PTR));
       }
       HostOp::ShellRun => {
         let Some(d) = dst.and_then(get) else {
@@ -7319,6 +7387,8 @@ impl<'a> WasmEmitter<'a> {
         let sid = aux_struct_id.expect("CmdOutput struct id");
         let slayout = &self.ir.structs[sid.0 as usize];
         // out_slot (16B on shadow stack): [0]=code:i32, [4]=stdout:StringPtr, [8]=stderr:StringPtr
+        f.instruction(&Instruction::GlobalGet(GLOBAL_STACK_PTR));
+        f.instruction(&Instruction::LocalSet(scratch.s2));
         f.instruction(&Instruction::I32Const(16));
         f.instruction(&Instruction::Call(self.rt(RT_STACK_ALLOC)));
         f.instruction(&Instruction::LocalSet(scratch.s0));
@@ -7356,6 +7426,8 @@ impl<'a> WasmEmitter<'a> {
         f.instruction(&Instruction::LocalGet(scratch.s0));
         f.instruction(&Instruction::I32Load(ma(8, 2)));
         f.instruction(&Instruction::I32Store(ma(slayout.fields[2].offset, 2)));
+        f.instruction(&Instruction::LocalGet(scratch.s2));
+        f.instruction(&Instruction::GlobalSet(GLOBAL_STACK_PTR));
       }
       HostOp::SystemExit => {
         let code_l = get(args[0]).expect("system exit code");
@@ -7971,6 +8043,7 @@ fn inst_def_for_hoist(inst: &IrInst) -> Option<LocalId> {
     | IrInst::SliceGetOpt { dst, .. }
     | IrInst::SliceToVec { dst, .. }
     | IrInst::SliceViewAlloc { dst }
+    | IrInst::FfiOutPtr { dst, .. }
     | IrInst::DequeNew { dst, .. }
     | IrInst::DequePush { dst, .. }
     | IrInst::DequePop { dst, .. }
