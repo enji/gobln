@@ -2089,6 +2089,16 @@ impl<'a> WasmEmitter<'a> {
         f.instruction(&Instruction::I32Load(ma(off, 2)));
         f.instruction(&Instruction::LocalSet(scratch.s0));
         self.emit_wasm_rc_dec_ptr(&mut f, scratch.s0, fty, &scratch, 0);
+      } else if let IrType::EnumPtr(child_eid) = fty
+        && let Some(&slot) = self.vec_drop_enum_slot.get(&child_eid)
+      {
+        f.instruction(&Instruction::LocalGet(0));
+        f.instruction(&Instruction::I32Load(ma(off, 2)));
+        f.instruction(&Instruction::I32Const(slot as i32));
+        f.instruction(&Instruction::CallIndirect {
+          type_index: 2,
+          table_index: 0,
+        });
       } else if let IrType::InlineArray(child_aid) = fty
         && let Some(&slot) = self.vec_drop_array_slot.get(&child_aid)
       {
@@ -7913,6 +7923,16 @@ impl<'a> WasmEmitter<'a> {
           f.instruction(&Instruction::I32Load(ma(off as u64, 2)));
           f.instruction(&Instruction::LocalSet(next_p));
           self.emit_wasm_rc_dec_ptr(f, next_p, fty, scratch, depth + 1);
+        } else if let IrType::StructPtr(child_sid) = fty
+          && let Some(&slot) = self.vec_drop_struct_slot.get(&child_sid)
+        {
+          f.instruction(&Instruction::LocalGet(cur_p));
+          f.instruction(&Instruction::I32Load(ma(off as u64, 2)));
+          f.instruction(&Instruction::I32Const(slot as i32));
+          f.instruction(&Instruction::CallIndirect {
+            type_index: 2,
+            table_index: 0,
+          });
         } else if let IrType::EnumPtr(child_eid) = fty
           && let Some(&slot) = self.vec_drop_enum_slot.get(&child_eid)
         {
@@ -7950,6 +7970,24 @@ impl<'a> WasmEmitter<'a> {
       f.instruction(&Instruction::I32Const(0));
       f.instruction(&Instruction::Call(self.rt(RT_RC_DEC)));
       f.instruction(&Instruction::End);
+    } else if let IrType::StructPtr(sid) = ty
+      && let Some(&slot) = self.vec_drop_struct_slot.get(&sid)
+    {
+      f.instruction(&Instruction::LocalGet(ptr_local));
+      f.instruction(&Instruction::I32Const(slot as i32));
+      f.instruction(&Instruction::CallIndirect {
+        type_index: 2,
+        table_index: 0,
+      });
+    } else if let IrType::EnumPtr(eid) = ty
+      && let Some(&slot) = self.vec_drop_enum_slot.get(&eid)
+    {
+      f.instruction(&Instruction::LocalGet(ptr_local));
+      f.instruction(&Instruction::I32Const(slot as i32));
+      f.instruction(&Instruction::CallIndirect {
+        type_index: 2,
+        table_index: 0,
+      });
     } else if let IrType::InlineArray(aid) = ty
       && let Some(&slot) = self.vec_drop_array_slot.get(&aid)
     {

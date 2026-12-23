@@ -900,3 +900,138 @@ fn main() with(Console, Ffi) {
   let stdout = String::from_utf8_lossy(&out.stdout);
   assert_eq!(stdout.trim(), "42|0|-1|-1");
 }
+
+#[test]
+fn direct_deep_struct_alternating_and_recursive_enum_zero_leak() {
+  let body = r#"
+type S1 = (tag: String, xs: Vec[i64]);
+type S2 = (next: S1);
+type S3 = (next: S2);
+type S4 = (next: S3);
+type S5 = (next: S4);
+
+enum AltE1 {
+  Leaf(String),
+  Empty,
+}
+type AltS2 = (e: AltE1, tag: String);
+enum AltE3 {
+  Wrap(AltS2),
+  None,
+}
+type AltS4 = (e: AltE3, nums: Vec[i64]);
+
+enum ListNode {
+  Cons(i64, String, ListNode),
+  Nil,
+}
+
+fn build_s4(i: i64, flag: bool) -> S4 {
+  if flag {
+    S4(next: S3(next: S2(next: S1(tag: "s4-a-{i}", xs: vec.from_array([i, i + 1])))))
+  } else {
+    S4(next: S3(next: S2(next: S1(tag: "s4-b-{i}", xs: vec.from_array([i + 2, i + 3])))))
+  }
+}
+
+fn build_s5(i: i64, flag: bool) -> S5 {
+  S5(next: build_s4(i, flag))
+}
+
+fn build_alt(i: i64, flag: bool) -> AltS4 {
+  let inner = if flag {
+    AltE1.Leaf("leaf-{i}")
+  } else {
+    AltE1.Empty
+  };
+  let e3 = if flag {
+    AltE3.Wrap(AltS2(e: inner, tag: "alt-{i}"))
+  } else {
+    AltE3.None
+  };
+  AltS4(e: e3, nums: vec.from_array([i, 99]))
+}
+
+fn drop_s4_only(x: S4, keep: bool) -> i64 {
+  if keep {
+    (x.next.next.next.tag.len() as i64) + x.next.next.next.xs.fold(0, |a, v| a + v)
+  } else {
+    0
+  }
+}
+
+fn drop_s5_only(x: S5, keep: bool) -> i64 {
+  if keep {
+    (x.next.next.next.next.tag.len() as i64) + x.next.next.next.next.xs.fold(0, |a, v| a + v)
+  } else {
+    0
+  }
+}
+
+fn drop_alt_only(x: AltS4, keep: bool) -> i64 {
+  if keep {
+    let inner_len = match x.e {
+      AltE3.Wrap(s2) -> {
+        let leaf_len = match s2.e {
+          AltE1.Leaf(s) -> s.len() as i64,
+          AltE1.Empty -> 0,
+        };
+        leaf_len + (s2.tag.len() as i64)
+      },
+      AltE3.None -> 0,
+    };
+    inner_len + x.nums.fold(0, |a, v| a + v)
+  } else {
+    0
+  }
+}
+
+fn build_list_5(i: i64) -> ListNode {
+  let n0 = ListNode.Nil;
+  let n1 = ListNode.Cons(1, "n1-{i}", n0);
+  let n2 = ListNode.Cons(2, "n2-{i}", n1);
+  let n3 = ListNode.Cons(3, "n3-{i}", n2);
+  let n4 = ListNode.Cons(4, "n4-{i}", n3);
+  ListNode.Cons(5, "n5-{i}", n4)
+}
+
+fn drop_list_only(node: ListNode, keep: bool) -> i64 {
+  if keep {
+    match node {
+      ListNode.Cons(v, s, _) -> v + (s.len() as i64),
+      ListNode.Nil -> 0,
+    }
+  } else {
+    0
+  }
+}
+
+fn run_all() with(Console) {
+  // 1. Direct drop of 4-level and 5-level StructPtr chains (not wrapped in Vec/Option).
+  let s4_dropped = drop_s4_only(build_s4(10, true), false);
+  let s5_dropped = drop_s5_only(build_s5(20, false), false);
+
+  // 2. Shared rc == 2 alias surviving after first drop.
+  let shared = build_s5(7, true);
+  let alias = shared;
+  let _ = drop_s5_only(alias, false);
+  let survived = drop_s5_only(shared, true);
+
+  // 3. Alternating 4-level StructPtr -> EnumPtr -> StructPtr -> EnumPtr -> String.
+  let alt_drop = drop_alt_only(build_alt(3, true), false);
+  let alt_keep = drop_alt_only(build_alt(3, true), true);
+
+  // 4. Depth-5 recursive EnumPtr dropped directly.
+  let lst_drop = drop_list_only(build_list_5(4), false);
+  let lst_keep = drop_list_only(build_list_5(4), true);
+
+  Console.println("{s4_dropped},{s5_dropped},{survived},{alt_drop},{alt_keep},{lst_drop},{lst_keep}");
+}
+"#;
+  verify_llvm_and_run_native(
+    "direct_deep_struct_alt_rec_enum",
+    "",
+    body,
+    "0,0,21,0,113,0,9\n",
+  );
+}

@@ -443,3 +443,123 @@ fn main() with(Ffi) {
     "expected {E0214_INVALID_FFI}, got: {errs:?}"
   );
 }
+
+#[test]
+fn tier2_enum_ptr_and_deep_struct_captures_zero_leak() {
+  let src = r#"
+type Named = (label: String, nums: Vec[i64]);
+type BoxNamed = (item: Named, pair: Array[Named, 2]);
+enum Payload {
+  Empty,
+  Rich(BoxNamed),
+}
+
+type L1 = (tag: String, xs: Vec[i64]);
+type L2 = (inner: L1);
+type L3 = (inner: L2);
+type L4 = (inner: L3);
+
+fn make_opt_str_closure(i: i64) -> fn() -> i64 {
+  let o: Option[String] = if i % 2 == 0 {
+    Option.Some("opt-{i}")
+  } else {
+    Option.None
+  };
+  || match o {
+    Option.Some(s) -> s.len() as i64,
+    Option.None -> 0,
+  }
+}
+
+fn make_opt_vec_closure(i: i64) -> fn() -> i64 {
+  let ov: Option[Vec[i64]] = Option.Some(vec.from_array([i, i + 1, i + 2]));
+  || match ov {
+    Option.Some(v) -> v.fold(0, |a, x| a + x),
+    Option.None -> 0,
+  }
+}
+
+fn make_payload_closure(i: i64) -> fn() -> i64 {
+  let n0 = Named(label: "p-{i}", nums: vec.from_array([1, 2, i]));
+  let n1 = Named(label: "a-{i}", nums: vec.from_array([i, 3]));
+  let n2 = Named(label: "b-{i}", nums: vec.from_array([4, i]));
+  let p = Payload.Rich(BoxNamed(item: n0, pair: [n1, n2]));
+  || match p {
+    Payload.Empty -> 0,
+    Payload.Rich(b) -> (b.item.label.len() as i64) + b.item.nums.fold(0, |a, x| a + x),
+  }
+}
+
+fn make_deep_struct_closure(i: i64) -> fn() -> i64 {
+  let d = L4(inner: L3(inner: L2(inner: L1(tag: "deep-{i}", xs: vec.from_array([i, i + 10])))));
+  || (d.inner.inner.inner.tag.len() as i64) + d.inner.inner.inner.xs.fold(0, |a, x| a + x)
+}
+
+fn run_all() -> String {
+  // 1. EnumPtr captures called multiple times.
+  let f_str = make_opt_str_closure(42);
+  let r_str = f_str() + f_str();
+  let f_vec = make_opt_vec_closure(10);
+  let r_vec = f_vec() + f_vec();
+  let f_pay = make_payload_closure(5);
+  let r_pay = f_pay() + f_pay();
+
+  // 2. EnumPtr captures created and dropped without ever being called.
+  let _unused_str = make_opt_str_closure(8);
+  let _unused_vec = make_opt_vec_closure(3);
+  let _unused_pay = make_payload_closure(9);
+  let _unused_deep = make_deep_struct_closure(7);
+
+  // 3. Closures capturing EnumPtr and 4-level StructPtr stored inside Vec[fn() -> i64].
+  let empty: Vec[fn() -> i64] = vec.new();
+  let fns = (0..12).fold(empty, |acc, i| {
+    let f: fn() -> i64 = if i % 4 == 0 {
+      make_opt_str_closure(i)
+    } else if i % 4 == 1 {
+      make_opt_vec_closure(i)
+    } else if i % 4 == 2 {
+      make_payload_closure(i)
+    } else {
+      make_deep_struct_closure(i)
+    };
+    vec.push(acc, f)
+  });
+  let sum_fns = fns.fold(0, |acc, f| acc + f());
+
+  // 4. 4-level StructPtr capture called directly.
+  let f_deep = make_deep_struct_closure(20);
+  let r_deep = f_deep() + f_deep();
+
+  "{r_str},{r_vec},{r_pay},{r_deep},{sum_fns}"
+}
+
+fn main() with(Console) {
+  Console.println(run_all());
+}
+"#;
+
+  verify_llvm_opt(src);
+  let (wcode, wout, wlive) = run_wasm_checked(src);
+  assert_eq!(wcode, 0);
+  assert_eq!(wlive, 0, "wasm leaked {wlive} allocation(s)");
+
+  let native_src = format!(
+    r#"extern "C" {{
+  fn gob_alloc_telemetry_enabled() -> i32;
+  fn gob_get_live_allocs() -> i64;
+}}
+{src_no_main}
+fn main() with(Console, Ffi) {{
+  assert(gob_alloc_telemetry_enabled() == 1i32);
+  let before = gob_get_live_allocs();
+  let res = run_all();
+  Console.println(res);
+  let after = gob_get_live_allocs();
+  assert(after == before);
+}}
+"#,
+    src_no_main = src.split("fn main()").next().unwrap()
+  );
+  let nout = run_native("tier2_enum_deep_struct", &native_src);
+  assert_eq!(nout, wout);
+}
