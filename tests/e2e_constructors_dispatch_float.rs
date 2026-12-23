@@ -127,10 +127,10 @@ fn main() with(Console) {
 }
 "#;
 
-  // Verify uniform lowering to `IrInst::StructNew`.
+  // Verify uniform raw IR lowering to `IrInst::StructNew` (before pre-RC SROA unboxes non-escaping ones).
   let ast = parse_source("ctors.gob", src).unwrap_or_else(|d| panic!("{}", format_diagnostics_json(&d)));
   let typed = check_program("ctors.gob", src, &ast).unwrap_or_else(|d| panic!("{}", format_diagnostics_json(&d)));
-  let ir = lower_program(&typed);
+  let ir = gobln_ir::lower_program_raw(&typed);
   let struct_new_count = ir
     .functions
     .iter()

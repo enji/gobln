@@ -277,16 +277,16 @@ fn main() {
   assert_eq!(stats_small.exit_code, 0);
   assert_eq!(stats_small.live_allocs, 0);
   assert_eq!(
-    stats_small.alloc_count, 1,
-    "(0..).nth(5) should allocate only the single returned Option.Some (got {})",
+    stats_small.alloc_count, 0,
+    "(0..).nth(5) should perform 0 heap allocations with pre-RC SROA (got {})",
     stats_small.alloc_count
   );
   let stats_large = run_wasm_telemetry(nth_large_src);
   assert_eq!(stats_large.exit_code, 0);
   assert_eq!(stats_large.live_allocs, 0);
   assert_eq!(
-    stats_large.alloc_count, 2,
-    "(0..).nth(1000) + position(700) should perform 0 per-step allocs (got {})",
+    stats_large.alloc_count, 0,
+    "(0..).nth(1000) + position(700) should perform 0 heap allocations with pre-RC SROA (got {})",
     stats_large.alloc_count
   );
 }

@@ -6,6 +6,7 @@ pub mod layout;
 pub mod lower;
 pub mod opt;
 pub mod rc;
+pub mod sroa;
 
 pub use borrow::infer_borrows;
 pub use dce::{compute_required_runtime_features, eliminate_dead_code};
@@ -22,6 +23,7 @@ pub use lower::{
 };
 pub use opt::{OptOptions, optimize_pre_rc, total_ir_ops};
 pub use rc::insert_reference_counting;
+pub use sroa::run_sroa;
 
 #[cfg(test)]
 mod tests {
@@ -267,10 +269,10 @@ mod tests {
         }
       }
     }
-    // Only the single post-loop exit materialization (which LLVM SROA eliminates into registers).
+    // Phase 2 pre-RC SROA eliminates even the post-loop exit tuple materialization.
     assert_eq!(
-      struct_new_count, 1,
-      "state tuple must be scalarized inside the loop (expected 1 post-loop StructNew, got {struct_new_count})"
+      struct_new_count, 0,
+      "state tuple must be completely scalarized including post-loop exit (expected 0 StructNew, got {struct_new_count})"
     );
   }
 

@@ -1,12 +1,14 @@
-//! Phase 1 pre-RC IR optimization pipeline.
+//! Pre-RC IR optimization pipeline (Phases 1 & 2).
 //!
 //! Runs strictly **after** IR lowering and **before** Perceus borrow/RC insertion
 //! (`borrow.rs` / `rc.rs`) so both Core Wasm and LLVM share identical optimized IR:
 //! 1. `compute_fn_effect_flags` (bottom-up SCC + fixed point)
-//! 2. Up to `max_rounds` (default 2, early exit on no change):
+//! 2. Up to `max_rounds` (default 3, early exit on no change):
 //!    - `copy_prop` + `const_fold` (including constant `Branch`/`Switch` folding)
 //!    - `inline` (bounded, non-recursive, single-evaluation argument binding, multi-exit join)
 //!    - `copy_prop` + `const_fold`
+//!    - `sroa` (non-escaping `StructNew`/`EnumNew` unboxing into typed scalar locals)
+//!    - `copy_prop` + `const_fold` (folds constant-tag matches and scalar aliases)
 //!    - `dce` (dead pure values/allocations + unreachable block pruning)
 //! 3. Final `compute_fn_effect_flags` recomputation.
 
@@ -18,17 +20,21 @@ use crate::effects::{
 };
 use crate::ir::{BasicBlock, BlockId, FuncId, IrBinOp, IrFunction, IrInst, IrModule, IrType, IrUnOp, LocalId, Terminator};
 
-/// Tunable configuration for the pre-RC IR optimization pipeline.
+/// Tunable configuration for the pre-RC IR optimization pipeline (Phases 1 & 2).
 #[derive(Debug, Clone)]
 pub struct OptOptions {
   pub inline: bool,
   pub const_fold: bool,
   pub copy_prop: bool,
+  pub sroa: bool,
   pub dce: bool,
   pub max_rounds: usize,
   pub inline_max_ops: usize,
   pub inline_max_depth: usize,
   pub inline_max_caller_ops: usize,
+  pub sroa_max_fields: usize,
+  pub sroa_max_variants: usize,
+  pub sroa_max_payload_slots: usize,
 }
 
 impl Default for OptOptions {
@@ -37,27 +43,35 @@ impl Default for OptOptions {
       inline: true,
       const_fold: true,
       copy_prop: true,
+      sroa: true,
       dce: true,
-      max_rounds: 2,
+      max_rounds: 3,
       inline_max_ops: 32,
       inline_max_depth: 3,
       inline_max_caller_ops: 512,
+      sroa_max_fields: 8,
+      sroa_max_variants: 4,
+      sroa_max_payload_slots: 8,
     }
   }
 }
 
 impl OptOptions {
-  /// Disables all Phase 1 optimizations (useful for before/after IR unit tests).
+  /// Disables all pre-RC optimizations (useful for before/after IR unit tests).
   pub fn none() -> Self {
     Self {
       inline: false,
       const_fold: false,
       copy_prop: false,
+      sroa: false,
       dce: false,
       max_rounds: 0,
       inline_max_ops: 0,
       inline_max_depth: 0,
       inline_max_caller_ops: 0,
+      sroa_max_fields: 0,
+      sroa_max_variants: 0,
+      sroa_max_payload_slots: 0,
     }
   }
 }
@@ -67,10 +81,12 @@ pub fn total_ir_ops(func: &IrFunction) -> usize {
   func.blocks.iter().map(|b| b.insts.len()).sum()
 }
 
-/// Runs the Phase 1 pre-RC optimization pipeline on `module`.
+/// Runs the pre-RC optimization pipeline (Phases 1 & 2) on `module`.
 pub fn optimize_pre_rc(module: &mut IrModule, opts: &OptOptions) {
   let _ = compute_fn_effect_flags(module);
-  if opts.max_rounds == 0 || (!opts.inline && !opts.const_fold && !opts.copy_prop && !opts.dce) {
+  if opts.max_rounds == 0
+    || (!opts.inline && !opts.const_fold && !opts.copy_prop && !opts.sroa && !opts.dce)
+  {
     return;
   }
 
@@ -82,6 +98,12 @@ pub fn optimize_pre_rc(module: &mut IrModule, opts: &OptOptions) {
     if opts.inline {
       let sccs = compute_fn_effect_flags(module);
       changed |= run_inliner(module, opts, &sccs);
+    }
+    if opts.copy_prop || opts.const_fold {
+      changed |= run_copy_prop_and_const_fold(module, opts);
+    }
+    if opts.sroa {
+      changed |= crate::sroa::run_sroa(module, opts);
     }
     if opts.copy_prop || opts.const_fold {
       changed |= run_copy_prop_and_const_fold(module, opts);
