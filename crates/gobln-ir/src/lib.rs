@@ -25,7 +25,7 @@ pub use lower::{
   lower_program_for_reactor, lower_program_for_tests, lower_program_raw,
 };
 pub use opt::{OptOptions, fuse_pod_vec_accesses, optimize_pre_rc, total_ir_ops};
-pub use rc::insert_reference_counting;
+pub use rc::{inline_array_elem_needs_drop, insert_reference_counting};
 pub use sroa::run_sroa;
 
 #[cfg(test)]

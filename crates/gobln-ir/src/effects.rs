@@ -387,7 +387,10 @@ pub fn inst_local_effect_flags(inst: &IrInst) -> FnEffectFlags {
     IrInst::Assert { .. } | IrInst::ContractTrap { .. } => t,
 
     // In-place mutations / RC ops
-    IrInst::StructSetInPlace { .. } | IrInst::SliceViewSet { .. } | IrInst::VecDropElems { .. } => e,
+    IrInst::StructSetInPlace { .. }
+    | IrInst::SliceViewSet { .. }
+    | IrInst::VecDropElems { .. }
+    | IrInst::InlineArrayDropElems { .. } => e,
     IrInst::RcInc { .. } | IrInst::RcDec { .. } => e,
 
     // Direct call resolved via callee flags in caller
@@ -724,6 +727,9 @@ pub fn visit_inst_locals_mut(inst: &mut IrInst, mut f: impl FnMut(&mut LocalId, 
     IrInst::StructSetInPlace { base, value, .. } => {
       f(base, false);
       f(value, false);
+    }
+    IrInst::InlineArrayDropElems { arr, .. } => {
+      f(arr, false);
     }
     IrInst::SliceViewSet { view, src, start, len, .. } => {
       f(view, false);

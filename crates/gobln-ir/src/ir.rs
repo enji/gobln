@@ -523,6 +523,12 @@ pub enum IrInst {
     layout_id: ArrayLayoutId,
     opt_enum_id: EnumId,
   },
+  /// Drops all heap-RC elements inside a non-escaping stack-allocated `InlineArray[T, N]`
+  /// without freeing the stack slot itself.
+  InlineArrayDropElems {
+    arr: LocalId,
+    layout_id: ArrayLayoutId,
+  },
 
   // ===== String (FBIP Single-Buffer Construction) =====
   StringLen {

@@ -1563,6 +1563,9 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
           "  call void @llvm.memcpy.p0.p0.i64(ptr {stk}, ptr {bp}, i64 {total}, i1 false)"
         );
         let idx64 = self.load_as_i64(ir_fn, *index);
+        if gobln_ir::inline_array_elem_needs_drop(*layout_id, &self.ir.inline_arrays) {
+          self.emit_llvm_inline_array_rc_inc_elems(&stk, *layout_id, Some(&idx64));
+        }
         let val = self.load_local(ir_fn, *value);
         let off = self.tmp();
         let gep = self.tmp();
@@ -1570,6 +1573,10 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
         let _ = writeln!(self.out, "  {gep} = getelementptr i8, ptr {stk}, i64 {off}");
         self.store_mem_at(&gep, 0, al.elem_ty, &val);
         self.store_local(ir_fn, *dst, &stk);
+      }
+      IrInst::InlineArrayDropElems { arr, layout_id } => {
+        let ap = self.load_local(ir_fn, *arr);
+        self.emit_llvm_inline_array_drop_elems(&ap, *layout_id);
       }
       IrInst::InlineArrayFromVec {
         dst,
@@ -1629,6 +1636,13 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
             let raw = self.tmp();
             let _ = writeln!(self.out, "  {raw} = call i64 @gob_vec_get_raw(ptr {vp}, i64 {i})");
             let ev = self.unpack_from_i64(&raw, al.elem_ty);
+            if al.elem_ty.is_heap_rc() && al.elem_ty != IrType::FnPtr {
+              let _ = writeln!(self.out, "  call void @gob_rc_inc(ptr {ev})");
+            } else if let IrType::InlineArray(inner_id) = al.elem_ty
+              && gobln_ir::inline_array_elem_needs_drop(inner_id, &self.ir.inline_arrays)
+            {
+              self.emit_llvm_inline_array_rc_inc_elems(&ev, inner_id, None);
+            }
             self.store_mem_at(&arr_buf, (i as u64) * esz, al.elem_ty, &ev);
           }
           let some_v = self.emit_alloc_enum(*opt_enum_id, OPTION_TAG_SOME, Some((&arr_buf, IrType::RawPtr)));
@@ -2008,6 +2022,13 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
             let _ = writeln!(self.out, "  {payload_p} = getelementptr i8, ptr {ev}, i64 16");
             let _ = writeln!(self.out, "  {nxt} = call ptr @gob_vec_push_bytes(ptr {cur}, ptr {payload_p})");
           } else {
+            if al.elem_ty.is_heap_rc() && al.elem_ty != IrType::FnPtr {
+              let _ = writeln!(self.out, "  call void @gob_rc_inc(ptr {ev})");
+            } else if let IrType::InlineArray(inner_id) = al.elem_ty
+              && gobln_ir::inline_array_elem_needs_drop(inner_id, &self.ir.inline_arrays)
+            {
+              self.emit_llvm_inline_array_rc_inc_elems(&ev, inner_id, None);
+            }
             let p = self.pack_to_i64(&ev, al.elem_ty);
             let _ = writeln!(self.out, "  {nxt} = call ptr @gob_vec_push64(ptr {cur}, i64 {p})");
           }
@@ -4648,6 +4669,167 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
       _ => "null".to_string(),
     };
     (tag, drop_fn)
+  }
+
+  fn emit_llvm_rc_dec_elem(&mut self, val: &str, ty: IrType) {
+    if let IrType::InlineArray(inner_id) = ty {
+      self.emit_llvm_inline_array_drop_elems(val, inner_id);
+    } else if ty == IrType::FnPtr {
+      let ep = self.tmp();
+      let _ = writeln!(self.out, "  {ep} = extractvalue {{ ptr, ptr }} {val}, 1");
+      let slow_call = format!("call void @gob_rc_dec(ptr {ep}, i32 9)");
+      self.emit_inline_rc_dec_with_slow(&ep, &slow_call);
+    } else if let IrType::StructPtr(sid) = ty
+      && self.ir.structs[sid.0 as usize].is_closure_env
+    {
+      let slow_call = format!("call void @gob_rc_dec(ptr {val}, i32 9)");
+      self.emit_inline_rc_dec_with_slow(val, &slow_call);
+    } else if let IrType::StructPtr(sid) = ty
+      && self.struct_has_rc_fields(sid)
+    {
+      let slow_call = format!("call void @__gob_drop_struct_{}(ptr {val})", sid.0);
+      self.emit_inline_rc_dec_with_slow(val, &slow_call);
+    } else if let IrType::EnumPtr(eid) = ty
+      && self.enum_has_rc_payloads(eid)
+    {
+      let slow_call = format!("call void @__gob_drop_enum_{}(ptr {val})", eid.0);
+      self.emit_inline_rc_dec_with_slow(val, &slow_call);
+    } else if let Some(kind) = ty.rc_kind() {
+      let k = rc_kind_code(kind);
+      if k == 0 {
+        let _ = self.emit_inline_rc_dec_simple(val);
+      } else {
+        let slow_call = format!("call void @gob_rc_dec(ptr {val}, i32 {k})");
+        self.emit_inline_rc_dec_with_slow(val, &slow_call);
+      }
+    }
+  }
+
+  fn emit_llvm_inline_array_drop_elems(&mut self, arr_ptr: &str, layout_id: gobln_ir::ArrayLayoutId) {
+    let al = self.ir.inline_arrays[layout_id.0 as usize].clone();
+    if al.len == 0 || !gobln_ir::inline_array_elem_needs_drop(layout_id, &self.ir.inline_arrays) {
+      return;
+    }
+    let esz = native_size(al.elem_ty).max(4);
+    if al.len <= 8 || matches!(al.elem_ty, IrType::InlineArray(_)) {
+      for i in 0..al.len {
+        let ev = self.load_mem_at(arr_ptr, (i as u64) * esz, al.elem_ty);
+        self.emit_llvm_rc_dec_elem(&ev, al.elem_ty);
+      }
+    } else {
+      let pre_l = self.tmp();
+      let hdr_l = self.tmp();
+      let body_l = self.tmp();
+      let latch_l = self.tmp();
+      let done_l = self.tmp();
+      let (pre, hdr, body, latch, done) = (&pre_l[1..], &hdr_l[1..], &body_l[1..], &latch_l[1..], &done_l[1..]);
+      let _ = writeln!(self.out, "  br label %{pre}");
+      let _ = writeln!(self.out, "{pre}:");
+      let _ = writeln!(self.out, "  br label %{hdr}");
+      let _ = writeln!(self.out, "{hdr}:");
+      let idx = self.tmp();
+      let next_idx = self.tmp();
+      let cmp = self.tmp();
+      let _ = writeln!(self.out, "  {idx} = phi i64 [ 0, %{pre} ], [ {next_idx}, %{latch} ]");
+      let _ = writeln!(self.out, "  {cmp} = icmp ult i64 {idx}, {}", al.len);
+      let _ = writeln!(self.out, "  br i1 {cmp}, label %{body}, label %{done}");
+      let _ = writeln!(self.out, "{body}:");
+      let off = self.tmp();
+      let gep = self.tmp();
+      let _ = writeln!(self.out, "  {off} = mul i64 {idx}, {esz}");
+      let _ = writeln!(self.out, "  {gep} = getelementptr i8, ptr {arr_ptr}, i64 {off}");
+      let ev = self.load_mem_at(&gep, 0, al.elem_ty);
+      self.emit_llvm_rc_dec_elem(&ev, al.elem_ty);
+      let _ = writeln!(self.out, "  br label %{latch}");
+      let _ = writeln!(self.out, "{latch}:");
+      let _ = writeln!(self.out, "  {next_idx} = add i64 {idx}, 1");
+      let _ = writeln!(self.out, "  br label %{hdr}");
+      let _ = writeln!(self.out, "{done}:");
+    }
+  }
+
+  fn emit_llvm_inline_array_rc_inc_elems(
+    &mut self,
+    arr_ptr: &str,
+    layout_id: gobln_ir::ArrayLayoutId,
+    skip_idx: Option<&str>,
+  ) {
+    let al = self.ir.inline_arrays[layout_id.0 as usize].clone();
+    if al.len == 0 || !gobln_ir::inline_array_elem_needs_drop(layout_id, &self.ir.inline_arrays) {
+      return;
+    }
+    let esz = native_size(al.elem_ty).max(4);
+    if al.len <= 8 || matches!(al.elem_ty, IrType::InlineArray(_)) {
+      for i in 0..al.len {
+        let end_lbl = if let Some(sk) = skip_idx {
+          let is_skip = self.tmp();
+          let do_l = self.tmp();
+          let end_l = self.tmp();
+          let (d_l, e_l) = (&do_l[1..], &end_l[1..]);
+          let _ = writeln!(self.out, "  {is_skip} = icmp eq i64 {sk}, {i}");
+          let _ = writeln!(self.out, "  br i1 {is_skip}, label %{e_l}, label %{d_l}");
+          let _ = writeln!(self.out, "{d_l}:");
+          Some(e_l.to_string())
+        } else {
+          None
+        };
+        let ev = self.load_mem_at(arr_ptr, (i as u64) * esz, al.elem_ty);
+        if let IrType::InlineArray(inner_id) = al.elem_ty {
+          self.emit_llvm_inline_array_rc_inc_elems(&ev, inner_id, None);
+        } else if al.elem_ty.is_heap_rc() && al.elem_ty != IrType::FnPtr {
+          let _ = writeln!(self.out, "  call void @gob_rc_inc(ptr {ev})");
+        }
+        if let Some(e_l) = end_lbl {
+          let _ = writeln!(self.out, "  br label %{e_l}");
+          let _ = writeln!(self.out, "{e_l}:");
+        }
+      }
+    } else {
+      let pre_l = self.tmp();
+      let hdr_l = self.tmp();
+      let body_l = self.tmp();
+      let do_l = self.tmp();
+      let latch_l = self.tmp();
+      let done_l = self.tmp();
+      let (pre, hdr, body, dol, latch, done) = (
+        &pre_l[1..],
+        &hdr_l[1..],
+        &body_l[1..],
+        &do_l[1..],
+        &latch_l[1..],
+        &done_l[1..],
+      );
+      let _ = writeln!(self.out, "  br label %{pre}");
+      let _ = writeln!(self.out, "{pre}:");
+      let _ = writeln!(self.out, "  br label %{hdr}");
+      let _ = writeln!(self.out, "{hdr}:");
+      let idx = self.tmp();
+      let next_idx = self.tmp();
+      let cmp = self.tmp();
+      let _ = writeln!(self.out, "  {idx} = phi i64 [ 0, %{pre} ], [ {next_idx}, %{latch} ]");
+      let _ = writeln!(self.out, "  {cmp} = icmp ult i64 {idx}, {}", al.len);
+      let _ = writeln!(self.out, "  br i1 {cmp}, label %{body}, label %{done}");
+      let _ = writeln!(self.out, "{body}:");
+      if let Some(sk) = skip_idx {
+        let is_skip = self.tmp();
+        let _ = writeln!(self.out, "  {is_skip} = icmp eq i64 {idx}, {sk}");
+        let _ = writeln!(self.out, "  br i1 {is_skip}, label %{latch}, label %{dol}");
+        let _ = writeln!(self.out, "{dol}:");
+      }
+      let off = self.tmp();
+      let gep = self.tmp();
+      let _ = writeln!(self.out, "  {off} = mul i64 {idx}, {esz}");
+      let _ = writeln!(self.out, "  {gep} = getelementptr i8, ptr {arr_ptr}, i64 {off}");
+      let ev = self.load_mem_at(&gep, 0, al.elem_ty);
+      if al.elem_ty.is_heap_rc() && al.elem_ty != IrType::FnPtr {
+        let _ = writeln!(self.out, "  call void @gob_rc_inc(ptr {ev})");
+      }
+      let _ = writeln!(self.out, "  br label %{latch}");
+      let _ = writeln!(self.out, "{latch}:");
+      let _ = writeln!(self.out, "  {next_idx} = add i64 {idx}, 1");
+      let _ = writeln!(self.out, "  br label %{hdr}");
+      let _ = writeln!(self.out, "{done}:");
+    }
   }
 
   fn emit_set_vec_drop_fn(&mut self, vec_ptr: &str, elem_ty: IrType) {

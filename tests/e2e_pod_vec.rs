@@ -502,8 +502,9 @@ fn run_all() with(Console) {
 #[test]
 fn inline_array_and_vec_pod_roundtrip() {
   // Verifies `vec.from_array` and `array.from_vec` correctness for POD structs on both backends.
-  // Note: stack-allocated `InlineArray[StructPtr, N]` has a pre-existing RC drop gap (does not drop
-  // elements on scope exit even for non-POD structs), so this test verifies exact values & LLVM -O2.
+  // Under Option C, non-escaping `arr` drops its 2 boxed `Point` elements on scope exit (`live`
+  // dropped from 4 -> 2); only the 2 slots inside the escaping `Option[Array[Point, 2]]` remain
+  // for the follow-up escaping-InlineArray task.
   let src = r#"
 use std.testing.assert;
 use std.collections.array;
@@ -523,7 +524,7 @@ fn main() with(Console) {
   let (code, wasm_out, live) = run_wasm_checked(src);
   assert_eq!(code, 0);
   assert_eq!(wasm_out, "ok_arr_rt\n");
-  assert_eq!(live, 4, "expected only the 2+2 pre-existing InlineArray element slots");
+  assert_eq!(live, 2, "only the 2 slots inside escaping Option[Array[Point, 2]] should remain");
 
   let ir = compile_ir(src);
   let raw_ll = emit_llvm_ir(&ir, EmitMode::Executable);

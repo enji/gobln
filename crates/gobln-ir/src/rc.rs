@@ -1,6 +1,9 @@
 use std::collections::{HashMap, HashSet};
 
-use crate::ir::{BlockId, IrFunction, IrInst, IrModule, IrType, LocalId, Ownership, RcKind, StructLayout, Terminator};
+use crate::ir::{
+  ArrayLayoutId, BlockId, InlineArrayLayout, IrFunction, IrInst, IrModule, IrType, LocalId, Ownership, RcKind,
+  StructLayout, Terminator,
+};
 
 fn rc_kind_of(structs: &[StructLayout], ty: IrType) -> Option<RcKind> {
   match ty {
@@ -36,16 +39,151 @@ pub fn insert_reference_counting(module: &mut IrModule) {
     .collect();
 
   let structs = &module.structs;
+  let inline_arrays = &module.inline_arrays;
+  let callee_rets: Vec<IrType> = module.functions.iter().map(|f| f.ret_type).collect();
   for func in &mut module.functions {
-    insert_rc_for_fn(func, structs, &callee_borrows);
+    insert_rc_for_fn(func, structs, inline_arrays, &callee_borrows, &callee_rets);
   }
 }
 
-fn insert_rc_for_fn(func: &mut IrFunction, structs: &[StructLayout], callee_borrows: &[Vec<bool>]) {
+pub fn inline_array_elem_needs_drop(aid: ArrayLayoutId, inline_arrays: &[InlineArrayLayout]) -> bool {
+  let Some(al) = inline_arrays.get(aid.0 as usize) else {
+    return false;
+  };
+  match al.elem_ty {
+    IrType::InlineArray(inner) => inline_array_elem_needs_drop(inner, inline_arrays),
+    ty => ty.is_heap_rc(),
+  }
+}
+
+fn find_owned_inline_arrays(
+  func: &IrFunction,
+  inline_arrays: &[InlineArrayLayout],
+  callee_rets: &[IrType],
+) -> HashSet<LocalId> {
+  // Candidates: defined once, strictly by `InlineArrayNew` or `InlineArraySet`, with RC elements.
+  let mut def_counts: HashMap<LocalId, usize> = HashMap::new();
+  let mut candidates: HashSet<LocalId> = HashSet::new();
+  let mut escaped: HashSet<LocalId> = HashSet::new();
+
+  for bb in &func.blocks {
+    for inst in &bb.insts {
+      if let Some(d) = inst_def(inst) {
+        *def_counts.entry(d).or_insert(0) += 1;
+        match *inst {
+          IrInst::InlineArrayNew { dst, layout_id, .. } | IrInst::InlineArraySet { dst, layout_id, .. }
+            if inline_array_elem_needs_drop(layout_id, inline_arrays) =>
+          {
+            candidates.insert(dst);
+          }
+          _ => {
+            escaped.insert(d);
+          }
+        }
+      }
+      match inst {
+        IrInst::Copy { src, .. } => {
+          escaped.insert(*src);
+        }
+        IrInst::StructNew { fields, .. } => {
+          for f in fields {
+            escaped.insert(*f);
+          }
+        }
+        IrInst::StructSetInPlace { value, .. } => {
+          escaped.insert(*value);
+        }
+        IrInst::EnumNew { payloads, .. } => {
+          for p in payloads {
+            escaped.insert(*p);
+          }
+        }
+        // Nested InlineArray takes ownership of `inner` so only `outer` recursively drops it.
+        IrInst::InlineArrayNew { elems, .. } => {
+          for e in elems {
+            escaped.insert(*e);
+          }
+        }
+        IrInst::InlineArraySet { value, .. } => {
+          escaped.insert(*value);
+        }
+        IrInst::Call {
+          func: callee_id, args, ..
+        } => {
+          let ret_ty = callee_rets.get(callee_id.0 as usize).copied().unwrap_or(IrType::Unit);
+          let ret_can_hold_arr = matches!(
+            ret_ty,
+            IrType::InlineArray(_)
+              | IrType::StructPtr(_)
+              | IrType::EnumPtr(_)
+              | IrType::VecPtr
+              | IrType::MapPtr
+              | IrType::SortedMapPtr
+              | IrType::DequePtr
+              | IrType::SlicePtr
+              | IrType::GridPtr
+              | IrType::HeapPtr
+              | IrType::FnPtr
+          );
+          if ret_can_hold_arr {
+            for a in args {
+              escaped.insert(*a);
+            }
+          }
+        }
+        IrInst::CallIndirect { args, .. }
+        | IrInst::DictCall { args, .. }
+        | IrInst::EffectCall { args, .. }
+        | IrInst::ExternCall { args, .. }
+        | IrInst::HostCall { args, .. } => {
+          for a in args {
+            escaped.insert(*a);
+          }
+        }
+        _ => {}
+      }
+    }
+    if let Terminator::Return { value: Some(v) } = bb.term {
+      escaped.insert(v);
+    }
+  }
+
+  candidates
+    .into_iter()
+    .filter(|id| def_counts.get(id).copied().unwrap_or(0) == 1 && !escaped.contains(id))
+    .collect()
+}
+
+fn emit_drop_local(
+  new_insts: &mut Vec<IrInst>,
+  new_locs: &mut Vec<Option<crate::ir::SourceLocId>>,
+  ptr: LocalId,
+  locals: &[IrType],
+  structs: &[StructLayout],
+) {
+  let ty = locals[ptr.0 as usize];
+  if let IrType::InlineArray(layout_id) = ty {
+    new_insts.push(IrInst::InlineArrayDropElems { arr: ptr, layout_id });
+    new_locs.push(None);
+  } else if let Some(kind) = rc_kind_of(structs, ty) {
+    new_insts.push(IrInst::RcDec { ptr, kind });
+    new_locs.push(None);
+  }
+}
+
+fn insert_rc_for_fn(
+  func: &mut IrFunction,
+  structs: &[StructLayout],
+  inline_arrays: &[InlineArrayLayout],
+  callee_borrows: &[Vec<bool>],
+  callee_rets: &[IrType],
+) {
   let num_blocks = func.blocks.len();
   if num_blocks == 0 {
     return;
   }
+
+  let owned_inline_arrays = find_owned_inline_arrays(func, inline_arrays, callee_rets);
 
   let borrowed_params: HashSet<LocalId> = func
     .params
@@ -55,6 +193,7 @@ fn insert_rc_for_fn(func: &mut IrFunction, structs: &[StructLayout], callee_borr
     .collect();
 
   let is_rc = |id: LocalId| -> bool { func.locals.get(id.0 as usize).is_some_and(|ty| ty.is_heap_rc()) };
+  let is_tracked = |id: LocalId| -> bool { is_rc(id) || owned_inline_arrays.contains(&id) };
 
   // Track raw pointers (`FfiManagedRaw`, `FfiVecDataPtr`) back to their owning RC handle so the
   // handle stays alive across every use of the derived raw pointer (preventing premature RC=0 free).
@@ -130,7 +269,7 @@ fn insert_rc_for_fn(func: &mut IrFunction, structs: &[StructLayout], callee_borr
 
       let mut cur = out_set.clone();
       for u in term_uses(&func.blocks[bi].term) {
-        if is_rc(u) {
+        if is_tracked(u) {
           cur.insert(u);
         }
       }
@@ -139,7 +278,7 @@ fn insert_rc_for_fn(func: &mut IrFunction, structs: &[StructLayout], callee_borr
           cur.remove(&d);
         }
         for u in effective_all_uses(inst) {
-          if is_rc(u) {
+          if is_tracked(u) {
             cur.insert(u);
           }
         }
@@ -164,7 +303,7 @@ fn insert_rc_for_fn(func: &mut IrFunction, structs: &[StructLayout], callee_borr
     let mut live_after: Vec<HashSet<LocalId>> = vec![HashSet::new(); old_insts.len()];
     let mut cur = live_out[bi].clone();
     for u in term_uses(&term) {
-      if is_rc(u) {
+      if is_tracked(u) {
         cur.insert(u);
       }
     }
@@ -174,7 +313,7 @@ fn insert_rc_for_fn(func: &mut IrFunction, structs: &[StructLayout], callee_borr
         cur.remove(&d);
       }
       for u in effective_all_uses(&old_insts[i]) {
-        if is_rc(u) {
+        if is_tracked(u) {
           cur.insert(u);
         }
       }
@@ -217,10 +356,7 @@ fn insert_rc_for_fn(func: &mut IrFunction, structs: &[StructLayout], callee_borr
         .collect();
       dead_on_entry.sort_by_key(|l| l.0);
       for ptr in dead_on_entry {
-        if let Some(kind) = rc_kind_of(structs, func.locals[ptr.0 as usize]) {
-          new_insts.push(IrInst::RcDec { ptr, kind });
-          new_locs.push(None);
-        }
+        emit_drop_local(&mut new_insts, &mut new_locs, ptr, &func.locals, structs);
       }
     }
 
@@ -275,12 +411,12 @@ fn insert_rc_for_fn(func: &mut IrFunction, structs: &[StructLayout], callee_borr
         new_locs.push(None);
       }
 
-      // Drop borrowed (read-only) locals that hit their last use here and weren't consumed
-      // (skipping `Borrowed` params owned by the caller).
+      // Drop borrowed (read-only) locals — and non-escaping InlineArrays even when passed to a
+      // borrowing Call — that hit their last use here and weren't consumed.
       let mut dead_borrowed: Vec<LocalId> = Vec::new();
       let mut seen = HashSet::new();
       for u in borrowed {
-        if is_rc(u)
+        if is_tracked(u)
           && !borrowed_params.contains(&u)
           && !after.contains(&u)
           && !consume_counts.contains_key(&u)
@@ -289,22 +425,22 @@ fn insert_rc_for_fn(func: &mut IrFunction, structs: &[StructLayout], callee_borr
           dead_borrowed.push(u);
         }
       }
-      dead_borrowed.sort_by_key(|l| l.0);
-      for ptr in dead_borrowed {
-        if let Some(kind) = rc_kind_of(structs, func.locals[ptr.0 as usize]) {
-          new_insts.push(IrInst::RcDec { ptr, kind });
-          new_locs.push(None);
+      for u in &consumed {
+        if owned_inline_arrays.contains(u) && !after.contains(u) && seen.insert(*u) {
+          dead_borrowed.push(*u);
         }
       }
+      dead_borrowed.sort_by_key(|l| l.0);
+      for ptr in dead_borrowed {
+        emit_drop_local(&mut new_insts, &mut new_locs, ptr, &func.locals, structs);
+      }
 
-      // If an allocated/produced heap value is immediately unused (e.g. expression statement), drop it.
+      // If an allocated/produced heap value or owned InlineArray is immediately unused, drop it.
       if let Some(d) = def_local
-        && is_rc(d)
+        && is_tracked(d)
         && !after.contains(&d)
-        && let Some(kind) = rc_kind_of(structs, func.locals[d.0 as usize])
       {
-        new_insts.push(IrInst::RcDec { ptr: d, kind });
-        new_locs.push(None);
+        emit_drop_local(&mut new_insts, &mut new_locs, d, &func.locals, structs);
       }
     }
 
@@ -488,6 +624,7 @@ pub(crate) fn inst_def(inst: &IrInst) -> Option<LocalId> {
     | IrInst::RcInc { .. }
     | IrInst::RcDec { .. }
     | IrInst::VecDropElems { .. }
+    | IrInst::InlineArrayDropElems { .. }
     | IrInst::SliceViewSet { .. }
     | IrInst::Assert { .. }
     | IrInst::ContractTrap { .. }
@@ -651,6 +788,7 @@ fn inst_borrowed_uses(inst: &IrInst, callee_borrows: &[Vec<bool>]) -> Vec<LocalI
     IrInst::BitUnary { src, .. } | IrInst::MathF64Unary { src, .. } => vec![*src],
     IrInst::MathF64Binary { lhs, rhs, .. } => vec![*lhs, *rhs],
     IrInst::RcInc { ptr } | IrInst::RcDec { ptr, .. } | IrInst::RcIsUnique { ptr, .. } => vec![*ptr],
+    IrInst::InlineArrayDropElems { arr, .. } => vec![*arr],
     IrInst::EffectCall { dict, .. } => vec![*dict],
     IrInst::CallIndirect { callee, .. } => vec![*callee],
     IrInst::HostCall { args, .. } | IrInst::ExternCall { args, .. } => args.clone(),

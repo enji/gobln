@@ -949,6 +949,18 @@ impl<'a> WasmEmitter<'a> {
                 &mut seen_drop_e,
               );
             }
+            IrInst::InlineArrayDropElems { layout_id, .. } => {
+              let mut cur_id = *layout_id;
+              loop {
+                let et = ir.inline_arrays[cur_id.0 as usize].elem_ty;
+                if let IrType::InlineArray(inner) = et {
+                  cur_id = inner;
+                } else {
+                  enqueue_ty(et, &mut drop_work_s, &mut drop_work_e, &mut seen_drop_s, &mut seen_drop_e);
+                  break;
+                }
+              }
+            }
             _ => {}
           }
         }
@@ -3850,6 +3862,9 @@ impl<'a> WasmEmitter<'a> {
           f.instruction(&Instruction::I32Const(layout.total_size as i32));
           f.instruction(&Instruction::Call(self.rt(RT_MEMCPY)));
         }
+        if gobln_ir::inline_array_elem_needs_drop(*layout_id, &self.ir.inline_arrays) {
+          self.emit_wasm_inline_array_rc_inc_elems(f, d, *layout_id, Some(scratch.s0), scratch);
+        }
         if let Some(vl) = get(*value) {
           f.instruction(&Instruction::LocalGet(d));
           f.instruction(&Instruction::LocalGet(scratch.s0));
@@ -3859,6 +3874,12 @@ impl<'a> WasmEmitter<'a> {
           f.instruction(&Instruction::LocalGet(vl));
           emit_store(f, layout.elem_ty, 0);
         }
+      }
+      IrInst::InlineArrayDropElems { arr, layout_id } => {
+        let Some(a) = get(*arr) else {
+          return;
+        };
+        self.emit_wasm_inline_array_drop_elems(f, a, *layout_id, scratch);
       }
       IrInst::InlineArrayFromVec {
         dst,
@@ -3904,6 +3925,9 @@ impl<'a> WasmEmitter<'a> {
             f.instruction(&Instruction::I32Load(ma(16, 2)));
             f.instruction(&Instruction::I32Const(layout.total_size as i32));
             f.instruction(&Instruction::Call(self.rt(RT_MEMCPY)));
+          }
+          if gobln_ir::inline_array_elem_needs_drop(*layout_id, &self.ir.inline_arrays) {
+            self.emit_wasm_inline_array_rc_inc_elems(f, scratch.s0, *layout_id, None, scratch);
           }
           self.emit_option_some_from_i32_local(f, *opt_enum_id, scratch.s0, d);
         }
@@ -4398,6 +4422,19 @@ impl<'a> WasmEmitter<'a> {
               f.instruction(&Instruction::LocalGet(a));
               f.instruction(&Instruction::I32Const(layout.total_size as i32));
               f.instruction(&Instruction::Call(self.rt(RT_MEMCPY)));
+            }
+            if layout.elem_ty.is_heap_rc() {
+              self.emit_rc_inc_vec_elems(f, d, layout.elem_ty, scratch);
+            } else if let IrType::InlineArray(inner_id) = layout.elem_ty
+              && gobln_ir::inline_array_elem_needs_drop(inner_id, &self.ir.inline_arrays)
+            {
+              for i in 0..layout.len {
+                f.instruction(&Instruction::LocalGet(d));
+                f.instruction(&Instruction::I32Load(ma(16, 2)));
+                f.instruction(&Instruction::I32Load(ma(i * 4, 2)));
+                f.instruction(&Instruction::LocalSet(scratch.s0));
+                self.emit_wasm_inline_array_rc_inc_elems(f, scratch.s0, inner_id, None, scratch);
+              }
             }
           }
         }
@@ -7149,6 +7186,182 @@ impl<'a> WasmEmitter<'a> {
     f.instruction(&Instruction::Call(self.user_fn(wrapper_fid)));
     f.instruction(&Instruction::End);
     f
+  }
+
+  fn emit_wasm_rc_dec_elem_on_stack(&self, f: &mut Function, ty: IrType) {
+    if ty == IrType::FnPtr {
+      f.instruction(&Instruction::I64Const(32));
+      f.instruction(&Instruction::I64ShrU);
+      f.instruction(&Instruction::I32WrapI64);
+      f.instruction(&Instruction::I32Const(9));
+      f.instruction(&Instruction::Call(self.rt(RT_RC_DEC)));
+    } else if let IrType::StructPtr(sid) = ty
+      && self.ir.structs[sid.0 as usize].is_closure_env
+    {
+      f.instruction(&Instruction::I32Const(9));
+      f.instruction(&Instruction::Call(self.rt(RT_RC_DEC)));
+    } else if let IrType::StructPtr(sid) = ty
+      && self.struct_has_rc_fields(sid)
+      && let Some(&slot) = self.vec_drop_struct_slot.get(&sid)
+    {
+      f.instruction(&Instruction::I32Const(slot as i32));
+      f.instruction(&Instruction::CallIndirect {
+        type_index: 2,
+        table_index: 0,
+      });
+    } else if let IrType::EnumPtr(eid) = ty
+      && let Some(&slot) = self.vec_drop_enum_slot.get(&eid)
+    {
+      f.instruction(&Instruction::I32Const(slot as i32));
+      f.instruction(&Instruction::CallIndirect {
+        type_index: 2,
+        table_index: 0,
+      });
+    } else if let Some(kind) = ty.rc_kind() {
+      f.instruction(&Instruction::I32Const(rc_kind_to_i32(kind)));
+      f.instruction(&Instruction::Call(self.rt(RT_RC_DEC)));
+    }
+  }
+
+  fn emit_wasm_inline_array_drop_elems(
+    &self,
+    f: &mut Function,
+    arr_local: u32,
+    layout_id: gobln_ir::ArrayLayoutId,
+    scratch: &ScratchLocals,
+  ) {
+    let layout = &self.ir.inline_arrays[layout_id.0 as usize];
+    if layout.len == 0 || !gobln_ir::inline_array_elem_needs_drop(layout_id, &self.ir.inline_arrays) {
+      return;
+    }
+    if let IrType::InlineArray(inner_id) = layout.elem_ty {
+      // Unroll nested arrays using distinct scratch locals (no aliasing with inner loop).
+      for i in 0..layout.len {
+        f.instruction(&Instruction::LocalGet(arr_local));
+        f.instruction(&Instruction::I32Load(ma(i * 4, 2)));
+        f.instruction(&Instruction::LocalSet(scratch.s2));
+        self.emit_wasm_inline_array_drop_elems(f, scratch.s2, inner_id, scratch);
+      }
+    } else if layout.len <= 8 {
+      for i in 0..layout.len {
+        f.instruction(&Instruction::LocalGet(arr_local));
+        emit_load(f, layout.elem_ty, i * layout.elem_size);
+        self.emit_wasm_rc_dec_elem_on_stack(f, layout.elem_ty);
+      }
+    } else {
+      f.instruction(&Instruction::I32Const(0));
+      f.instruction(&Instruction::LocalSet(scratch.s0));
+      f.instruction(&Instruction::Block(BlockType::Empty));
+      f.instruction(&Instruction::Loop(BlockType::Empty));
+      f.instruction(&Instruction::LocalGet(scratch.s0));
+      f.instruction(&Instruction::I32Const(layout.len as i32));
+      f.instruction(&Instruction::I32GeU);
+      f.instruction(&Instruction::BrIf(1));
+      f.instruction(&Instruction::LocalGet(arr_local));
+      f.instruction(&Instruction::LocalGet(scratch.s0));
+      f.instruction(&Instruction::I32Const(layout.elem_size as i32));
+      f.instruction(&Instruction::I32Mul);
+      f.instruction(&Instruction::I32Add);
+      emit_load(f, layout.elem_ty, 0);
+      self.emit_wasm_rc_dec_elem_on_stack(f, layout.elem_ty);
+      f.instruction(&Instruction::LocalGet(scratch.s0));
+      f.instruction(&Instruction::I32Const(1));
+      f.instruction(&Instruction::I32Add);
+      f.instruction(&Instruction::LocalSet(scratch.s0));
+      f.instruction(&Instruction::Br(0));
+      f.instruction(&Instruction::End);
+      f.instruction(&Instruction::End);
+    }
+  }
+
+  fn emit_wasm_inline_array_rc_inc_elems(
+    &self,
+    f: &mut Function,
+    arr_local: u32,
+    layout_id: gobln_ir::ArrayLayoutId,
+    skip_idx_local: Option<u32>,
+    scratch: &ScratchLocals,
+  ) {
+    let layout = &self.ir.inline_arrays[layout_id.0 as usize];
+    if layout.len == 0 || !gobln_ir::inline_array_elem_needs_drop(layout_id, &self.ir.inline_arrays) {
+      return;
+    }
+    if let IrType::InlineArray(inner_id) = layout.elem_ty {
+      for i in 0..layout.len {
+        if let Some(sk) = skip_idx_local {
+          f.instruction(&Instruction::LocalGet(sk));
+          f.instruction(&Instruction::I32Const(i as i32));
+          f.instruction(&Instruction::I32Ne);
+          f.instruction(&Instruction::If(BlockType::Empty));
+        }
+        f.instruction(&Instruction::LocalGet(arr_local));
+        f.instruction(&Instruction::I32Load(ma(i * 4, 2)));
+        f.instruction(&Instruction::LocalSet(scratch.s2));
+        self.emit_wasm_inline_array_rc_inc_elems(f, scratch.s2, inner_id, None, scratch);
+        if skip_idx_local.is_some() {
+          f.instruction(&Instruction::End);
+        }
+      }
+    } else if layout.len <= 8 {
+      for i in 0..layout.len {
+        if let Some(sk) = skip_idx_local {
+          f.instruction(&Instruction::LocalGet(sk));
+          f.instruction(&Instruction::I32Const(i as i32));
+          f.instruction(&Instruction::I32Ne);
+          f.instruction(&Instruction::If(BlockType::Empty));
+        }
+        f.instruction(&Instruction::LocalGet(arr_local));
+        emit_load(f, layout.elem_ty, i * layout.elem_size);
+        if layout.elem_ty == IrType::FnPtr {
+          f.instruction(&Instruction::I64Const(32));
+          f.instruction(&Instruction::I64ShrU);
+          f.instruction(&Instruction::I32WrapI64);
+        }
+        f.instruction(&Instruction::LocalSet(scratch.s2));
+        self.emit_rc_inc_i32_local(f, scratch.s2);
+        if skip_idx_local.is_some() {
+          f.instruction(&Instruction::End);
+        }
+      }
+    } else {
+      f.instruction(&Instruction::I32Const(0));
+      f.instruction(&Instruction::LocalSet(scratch.s1));
+      f.instruction(&Instruction::Block(BlockType::Empty));
+      f.instruction(&Instruction::Loop(BlockType::Empty));
+      f.instruction(&Instruction::LocalGet(scratch.s1));
+      f.instruction(&Instruction::I32Const(layout.len as i32));
+      f.instruction(&Instruction::I32GeU);
+      f.instruction(&Instruction::BrIf(1));
+      if let Some(sk) = skip_idx_local {
+        f.instruction(&Instruction::LocalGet(scratch.s1));
+        f.instruction(&Instruction::LocalGet(sk));
+        f.instruction(&Instruction::I32Ne);
+        f.instruction(&Instruction::If(BlockType::Empty));
+      }
+      f.instruction(&Instruction::LocalGet(arr_local));
+      f.instruction(&Instruction::LocalGet(scratch.s1));
+      f.instruction(&Instruction::I32Const(layout.elem_size as i32));
+      f.instruction(&Instruction::I32Mul);
+      f.instruction(&Instruction::I32Add);
+      emit_load(f, layout.elem_ty, 0);
+      if layout.elem_ty == IrType::FnPtr {
+        f.instruction(&Instruction::I64Const(32));
+        f.instruction(&Instruction::I64ShrU);
+        f.instruction(&Instruction::I32WrapI64);
+      }
+      f.instruction(&Instruction::LocalSet(scratch.s2));
+      self.emit_rc_inc_i32_local(f, scratch.s2);
+      if skip_idx_local.is_some() {
+        f.instruction(&Instruction::End);
+      }
+      f.instruction(&Instruction::LocalGet(scratch.s1));
+      f.instruction(&Instruction::I32Const(1));
+      f.instruction(&Instruction::I32Add);
+      f.instruction(&Instruction::LocalSet(scratch.s1));
+      f.instruction(&Instruction::Br(0));
+      f.instruction(&Instruction::End);
+      f.instruction(&Instruction::End);
+    }
   }
 
   fn emit_wasm_rc_dec_ptr(
