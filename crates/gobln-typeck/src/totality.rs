@@ -527,6 +527,10 @@ fn is_pure_terminating_expr(expr: &TypedExpr, meta: &FnAnalysisMeta<'_>) -> bool
     | TypedExprKind::FnRef(_)
     | TypedExprKind::OptionNone
     | TypedExprKind::Error => true,
+    TypedExprKind::ClosureNew { captures, .. } => captures.iter().all(|c| is_pure_terminating_expr(c, meta)),
+    TypedExprKind::ClosureCall { env, args, .. } => {
+      is_pure_terminating_expr(env, meta) && args.iter().all(|a| is_pure_terminating_expr(a, meta))
+    }
     TypedExprKind::Unary { operand, .. }
     | TypedExprKind::OptionSome(operand)
     | TypedExprKind::ResultOk(operand)
@@ -1333,6 +1337,17 @@ fn collect_calls_expr(expr: &TypedExpr, env: &PathEnv, meta: &FnAnalysisMeta<'_>
     | TypedExprKind::FnRef(_)
     | TypedExprKind::OptionNone
     | TypedExprKind::Error => {}
+    TypedExprKind::ClosureNew { captures, .. } => {
+      for c in captures {
+        collect_calls_expr(c, env, meta, out);
+      }
+    }
+    TypedExprKind::ClosureCall { env: cenv, args, .. } => {
+      collect_calls_expr(cenv, env, meta, out);
+      for a in args {
+        collect_calls_expr(a, env, meta, out);
+      }
+    }
   }
 }
 
@@ -1662,6 +1677,17 @@ impl<'a> TypeChecker<'a> {
       | TypedExprKind::OptionNone
       | TypedExprKind::FfiOutPtr { .. }
       | TypedExprKind::Error => {}
+      TypedExprKind::ClosureNew { captures, .. } => {
+        for c in captures {
+          self.check_unbounded_expr(c, false);
+        }
+      }
+      TypedExprKind::ClosureCall { env, args, .. } => {
+        self.check_unbounded_expr(env, false);
+        for a in args {
+          self.check_unbounded_expr(a, false);
+        }
+      }
     }
   }
 }

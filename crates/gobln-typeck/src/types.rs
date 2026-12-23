@@ -24,6 +24,18 @@ pub struct EffectId(pub usize);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ExternFnId(pub usize);
 
+/// Unique nominal type metadata for a non-escaping Tier 1 capturing lambda.
+/// Boxed inside `Ty::Closure` so `size_of::<Ty>()` stays compact.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ClosureTy {
+  pub id: u32,
+  pub env_ty_id: TypeId,
+  pub fn_id: FnId,
+  pub params: Vec<Ty>,
+  pub ret: Ty,
+  pub effects: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Ty {
   Unit,
@@ -77,6 +89,10 @@ pub enum Ty {
     ret: Box<Ty>,
     effects: Vec<String>,
   },
+  /// Unique nominal type of a non-escaping Tier 1 capturing lambda (`ClosureEnv#<id>[captured_types]`).
+  /// Kept strictly distinct from `Ty::Fn` so the erasure/coercion boundary can later be upgraded
+  /// to Tier 2 fat-closure boxing without rewriting capture analysis or Tier 1 specialization.
+  Closure(Box<ClosureTy>),
   /// Generic type parameter inside a polymorphic function/trait template.
   TypeParam(String),
   /// Fresh unification type variable (`?T0`, `?T1`, ...) resolved before IR lowering.
@@ -232,6 +248,11 @@ impl Ty {
         } else {
           format!("fn({}) -> {r} with({})", ps.join(", "), effects.join(", "))
         }
+      }
+      Self::Closure(c) => {
+        let ps: Vec<_> = c.params.iter().map(|t| t.display(structs, enums)).collect();
+        let r = c.ret.display(structs, enums);
+        format!("ClosureEnv#{}[fn({}) -> {r}]", c.id, ps.join(", "))
       }
       Self::TypeParam(name) => name.clone(),
       Self::Var(id) => format!("?T{id}"),

@@ -491,6 +491,18 @@ pub enum TypedExprKind {
   UnitLit,
   Var(String),
   FnRef(FnId),
+  /// Allocates the unique nominal environment struct for a Tier 1 capturing lambda.
+  ClosureNew {
+    env_type_id: TypeId,
+    fn_id: FnId,
+    captures: Vec<TypedExpr>,
+  },
+  /// Direct call to a Tier 1 capturing lambda's static function with its borrowed env struct.
+  ClosureCall {
+    fn_id: FnId,
+    env: Box<TypedExpr>,
+    args: Vec<TypedExpr>,
+  },
   Tuple(Vec<TypedExpr>),
   /// Bidirectional coercion of an anonymous tuple literal `(e1, e2)` (plus default fields) into a nominal `type`.
   NominalTuple {

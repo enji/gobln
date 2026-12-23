@@ -442,6 +442,7 @@ impl ModuleLowerer {
         IrType::StructPtr(sid)
       }
       Ty::Fn { .. } => IrType::I32,
+      Ty::Closure(c) => IrType::StructPtr(StructId(c.env_ty_id.0 as u32)),
       Ty::RawPtr => IrType::RawPtr,
       Ty::OutBuf(_) => IrType::OutBufPtr,
       Ty::ManagedPtr => IrType::ManagedPtr,
@@ -3066,6 +3067,45 @@ impl<'m> FnBuilder<'m> {
           val: fn_id.0 as i32,
         });
         Some(dst)
+      }
+      TypedExprKind::ClosureNew {
+        env_type_id,
+        captures,
+        ..
+      } => {
+        let sid = StructId(env_type_id.0 as u32);
+        let mut field_locals = Vec::with_capacity(captures.len());
+        for c in captures {
+          let l = self.lower_expr(c).unwrap_or_else(|| self.new_local(IrType::Unit));
+          field_locals.push(l);
+        }
+        let dst = self.new_local(IrType::StructPtr(sid));
+        self.emit(IrInst::StructNew {
+          dst,
+          struct_id: sid,
+          fields: field_locals,
+        });
+        Some(dst)
+      }
+      TypedExprKind::ClosureCall { fn_id, env, args } => {
+        let env_local = self.lower_expr(env).expect("closure env local");
+        let mut arg_locals = Vec::with_capacity(args.len() + 1);
+        arg_locals.push(env_local);
+        for a in args {
+          let v = self.lower_expr(a);
+          if self.cur_block_terminated() {
+            return None;
+          }
+          if let Some(l) = v {
+            arg_locals.push(l);
+          }
+        }
+        let res = self.lower_call_with_effects(FuncId(fn_id.0 as u32), arg_locals, ir_ty);
+        if expr.ty == Ty::Never && !self.cur_block_terminated() {
+          self.terminate(Terminator::Unreachable);
+          return None;
+        }
+        res
       }
       TypedExprKind::Tuple(elems) => {
         let IrType::StructPtr(sid) = ir_ty else {
@@ -16499,6 +16539,8 @@ fn expr_contains_return(expr: &TypedExpr) -> bool {
     | TypedExprKind::AsyncRace { .. }
     | TypedExprKind::FfiOutPtr { .. }
     | TypedExprKind::Error => false,
+    TypedExprKind::ClosureNew { captures: es, .. } => es.iter().any(expr_contains_return),
+    TypedExprKind::ClosureCall { env, args: es, .. } => expr_contains_return(env) || es.iter().any(expr_contains_return),
     TypedExprKind::Block(b) | TypedExprKind::CatchBlock { body: b, .. } => block_contains_return(b),
     TypedExprKind::If {
       cond,
@@ -16676,6 +16718,10 @@ fn expr_escapes_var(expr: &TypedExpr, name: &str) -> bool {
     | TypedExprKind::FfiOutPtr { .. }
     | TypedExprKind::Error => false,
 
+    TypedExprKind::ClosureNew { captures, .. } => captures.iter().any(|c| expr_escapes_var(c, name)),
+    TypedExprKind::ClosureCall { env, args, .. } => {
+      expr_escapes_var(env, name) || args.iter().any(|a| expr_escapes_var(a, name))
+    }
     // Read-only Slice/Vec indexing: `base` is only read, never escaped.
     TypedExprKind::Index { base, index } => {
       let base_esc = if matches!(&base.kind, TypedExprKind::Var(v) if v == name) {

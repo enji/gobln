@@ -1,5 +1,6 @@
 pub mod builtins;
 pub mod checker;
+pub mod closure;
 pub mod custom_impl;
 pub mod effects;
 pub mod infer;
@@ -16,8 +17,8 @@ pub use typed_ast::{
   TypedTraversal,
 };
 pub use types::{
-  EffectDef, EffectId, EffectOpSig, EnumDef, EnumId, ExternFnDef, ExternFnId, FnId, FnSig, ImplId, StructDef, TraitDef,
-  TraitId, TraitImpl, Ty, TypeId, VariantDef,
+  ClosureTy, EffectDef, EffectId, EffectOpSig, EnumDef, EnumId, ExternFnDef, ExternFnId, FnId, FnSig, ImplId, StructDef,
+  TraitDef, TraitId, TraitImpl, Ty, TypeId, VariantDef,
 };
 
 #[cfg(test)]

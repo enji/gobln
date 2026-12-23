@@ -156,6 +156,15 @@ pub(crate) struct TypeChecker<'a> {
   pub(crate) return_scopes: Vec<ReturnScope>,
   pub(crate) ty_vars: Vec<crate::infer::TyVarEntry>,
   pub(crate) diagnostics: Vec<Diagnostic>,
+  // Tier 1 non-escaping capturing lambda & HOF specialization state.
+  pub(crate) next_closure_id: u32,
+  pub(crate) hof_fn_decls: HashMap<FnId, (Option<String>, FnDecl)>,
+  pub(crate) closure_spec_cache: HashMap<crate::closure::ClosureSpecKey, FnId>,
+  pub(crate) closure_spec_stack: Vec<FnId>,
+  pub(crate) closure_spec_count: usize,
+  pub(crate) used_effects_stack: Vec<HashSet<String>>,
+  pub(crate) checking_hof_template: bool,
+  pub(crate) fn_ref_alias_scopes: Vec<HashMap<String, FnId>>,
 }
 
 #[derive(Debug, Clone)]
@@ -291,6 +300,14 @@ impl<'a> TypeChecker<'a> {
       return_scopes: Vec::new(),
       ty_vars: Vec::new(),
       diagnostics: Vec::new(),
+      next_closure_id: 0,
+      hof_fn_decls: HashMap::new(),
+      closure_spec_cache: HashMap::new(),
+      closure_spec_stack: Vec::new(),
+      closure_spec_count: 0,
+      used_effects_stack: Vec::new(),
+      checking_hof_template: false,
+      fn_ref_alias_scopes: Vec::new(),
     }
   }
 
@@ -336,10 +353,12 @@ impl<'a> TypeChecker<'a> {
 
   pub(crate) fn push_scope(&mut self) {
     self.scopes.push(HashMap::new());
+    self.fn_ref_alias_scopes.push(HashMap::new());
   }
 
   pub(crate) fn pop_scope(&mut self) {
     self.scopes.pop();
+    self.fn_ref_alias_scopes.pop();
   }
 
   pub(crate) fn define_var(&mut self, name: String, ty: Ty) {
@@ -3017,6 +3036,7 @@ impl<'a> TypeChecker<'a> {
       effects,
       span: f.span,
     });
+    crate::closure::maybe_record_hof_decl(self, id, None, f);
     self.ast_path.pop();
     Some(id)
   }
@@ -3101,6 +3121,7 @@ impl<'a> TypeChecker<'a> {
       effects,
       span: f.span,
     });
+    crate::closure::maybe_record_hof_decl(self, id, Some(mod_path.to_string()), f);
     self.record_module_fn_export(mod_path, f, id);
     self.ast_path.pop();
     Some(id)
@@ -3527,6 +3548,8 @@ impl<'a> TypeChecker<'a> {
     self.current_effects = sig.effects.iter().cloned().collect();
     let prev_guard = self.in_guard_block;
     self.in_guard_block = false;
+    let prev_hof_tmpl = self.checking_hof_template;
+    self.checking_hof_template = self.hof_fn_decls.contains_key(&fn_id);
     self.push_scope();
     for (pname, pty) in &sig.params {
       if let Some(pdecl) = decl.params.iter().find(|p| p.name == *pname) {
@@ -3541,6 +3564,7 @@ impl<'a> TypeChecker<'a> {
     self.expect_ty_match(&sig.ret, &body.ty, body.span, "function return value");
 
     self.pop_scope();
+    self.checking_hof_template = prev_hof_tmpl;
     self.in_guard_block = prev_guard;
     self.current_effects.clear();
     self.current_enclosing_fn_label = prev_label;
@@ -3639,6 +3663,7 @@ impl<'a> TypeChecker<'a> {
         if let Some(top) = self.local_fn_scopes.last_mut() {
           top.insert(f.name.clone(), id);
         }
+        crate::closure::maybe_record_hof_decl(self, id, None, f);
         hoisted_local_fns.push((id, f.clone(), prior_block_lets.clone()));
       }
     }
@@ -3699,6 +3724,11 @@ impl<'a> TypeChecker<'a> {
             typed_val.ty.clone()
           };
           let typed_pat = self.check_pattern(pattern, &bind_ty);
+          if let TypedPatternKind::Var(ref vname) = typed_pat.kind
+            && let TypedExprKind::FnRef(fid) = typed_val.kind
+          {
+            self.record_fn_ref_alias(vname.clone(), fid);
+          }
           typed_stmts.push(TypedStmt::Let {
             pattern: typed_pat,
             value: typed_val,
@@ -3947,7 +3977,17 @@ impl<'a> TypeChecker<'a> {
         }
       }
       ExprKind::Lambda(lam) => {
+        let captures = crate::closure::collect_lambda_free_vars(self, lam);
         if let Some(Ty::Fn { params, ret, effects }) = expected {
+          if !captures.is_empty() {
+            // Tier 1 escape boundary: capturing lambdas cannot coerce into type-erased `fn(...)`.
+            crate::closure::emit_escaping_closure_diag(self, span, "a `fn(...)` value position");
+            return TypedExpr {
+              kind: TypedExprKind::Error,
+              ty: Ty::Error,
+              span,
+            };
+          }
           let prev_effects = self.current_effects.clone();
           for eff in effects {
             self.current_effects.insert(eff.clone());
@@ -3987,20 +4027,7 @@ impl<'a> TypeChecker<'a> {
             span,
           };
         }
-        self.diagnostics.push(
-          self
-            .diag(
-              E0208_INVALID_OPERATION,
-              "standalone lambda values cannot yet escape without a traversal or higher-order call site",
-              span,
-            )
-            .with_hint("Pass the lambda directly to a traversal or combinator, e.g. `xs.map(|x| x * 2)`."),
-        );
-        TypedExpr {
-          kind: TypedExprKind::Error,
-          ty: Ty::Error,
-          span,
-        }
+        return self.check_standalone_lambda(lam, span);
       }
       ExprKind::Var(name) => {
         if let Some(ty) = self.lookup_var(name) {
@@ -4151,6 +4178,7 @@ impl<'a> TypeChecker<'a> {
         for (i, e) in elems.iter().enumerate() {
           let exp = expected_elems.and_then(|ts| ts.get(i));
           let te = self.check_expr(e, exp);
+          let _ = crate::closure::forbid_escaping_closure_ty(self, &te.ty, te.span, "a tuple element");
           elem_tys.push(te.ty.clone());
           typed_elems.push(te);
         }
@@ -4239,11 +4267,13 @@ impl<'a> TypeChecker<'a> {
             };
           }
           let first = self.check_expr(&elems[0], None);
+          let _ = crate::closure::forbid_escaping_closure_ty(self, &first.ty, first.span, "an array literal element");
           let elem_ty = first.ty.clone();
           let mut typed_elems = Vec::with_capacity(elems.len());
           typed_elems.push(first);
           for e in &elems[1..] {
             let te = self.check_expr(e, Some(&elem_ty));
+            let _ = crate::closure::forbid_escaping_closure_ty(self, &te.ty, te.span, "an array literal element");
             self.expect_ty_match(&elem_ty, &te.ty, te.span, "array literal element");
             typed_elems.push(te);
           }
@@ -5501,6 +5531,73 @@ impl<'a> TypeChecker<'a> {
           return self.check_call(&desugared_callee, type_args, &new_args, &new_labels, expected, span);
         }
       }
+      ExprKind::Lambda(lam) => {
+        // Immediate lambda call: `(|x: i64| x + k)(5)` or `(|x| x + k)(5)`.
+        let mut typed_args = Vec::with_capacity(args.len());
+        let mut inferred_param_tys = Vec::with_capacity(args.len());
+        for (i, arg) in args.iter().enumerate() {
+          let annot = lam.param_tys.get(i).and_then(|o| o.as_ref()).map(|te| self.resolve_type_expr(te));
+          let ta = self.check_expr(arg, annot.as_ref());
+          if let Some(ref aty) = annot {
+            self.expect_ty_match(aty, &ta.ty, ta.span, "lambda argument");
+            inferred_param_tys.push(aty.clone());
+          } else {
+            inferred_param_tys.push(ta.ty.clone());
+          }
+          typed_args.push(ta);
+        }
+        let expected_ret = lam.ret_type.as_ref().map(|rt| self.resolve_type_expr(rt)).or_else(|| expected.cloned());
+        let captures = crate::closure::collect_lambda_free_vars(self, lam);
+        if captures.is_empty() {
+          let typed_lam = self.check_lambda(lam, inferred_param_tys, expected_ret.as_ref(), false);
+          let ret_ty = typed_lam.body.ty.clone();
+          let fn_id = FnId(self.fn_sigs.len());
+          let fn_name = format!("__lambda_{}", fn_id.0);
+          self.fn_sigs.push(FnSig {
+            id: fn_id,
+            name: fn_name.clone(),
+            params: typed_lam.params.clone(),
+            ret: ret_ty.clone(),
+            effects: vec![],
+            span,
+          });
+          self.generated_fns.push(TypedFn {
+            id: fn_id,
+            name: fn_name,
+            params: typed_lam.params,
+            ret_ty: ret_ty.clone(),
+            effects: vec![],
+            failed_err_tys: vec![],
+            requires: vec![],
+            ensures: vec![],
+            body: typed_lam.body,
+            span,
+          });
+          return TypedExpr {
+            kind: TypedExprKind::Call {
+              func: fn_id,
+              args: typed_args,
+            },
+            ty: ret_ty,
+            span,
+          };
+        }
+        let closure_expr = self.build_tier1_closure_expr(lam, captures, inferred_param_tys, expected_ret.as_ref(), callee.span);
+        let Ty::Closure(c) = &closure_expr.ty else {
+          return self.err_expr(span);
+        };
+        let fn_id = c.fn_id;
+        let ret_ty = c.ret.clone();
+        return TypedExpr {
+          kind: TypedExprKind::ClosureCall {
+            fn_id,
+            env: Box::new(closure_expr),
+            args: typed_args,
+          },
+          ty: ret_ty,
+          span,
+        };
+      }
       _ => {
         self.diagnostics.push(self.diag(
           E0208_INVALID_OPERATION,
@@ -5527,6 +5624,58 @@ impl<'a> TypeChecker<'a> {
     // `String.*`, `BigInt.*`, `Io.*`, `map.*`, `set.*`) with clear lowercase migration hints.
     if self.check_forbidden_pascal_module_call(&fn_name, callee.span) {
       return self.err_expr(span);
+    }
+
+    // 0b. Direct call to a local Tier 1 capturing lambda variable (`let f = |x: i64| x + k; f(5)`),
+    //     a specialized non-capturing fn-ref alias, or a `fn`-typed parameter inside a HOF template.
+    if !fn_name.contains('.')
+      && let Some(var_ty) = self.lookup_var(&fn_name)
+    {
+      if matches!(var_ty, Ty::Closure(_)) {
+        return self.check_closure_var_call(&fn_name, var_ty, args, span);
+      } else if let Ty::Fn { params, ret, effects } = var_ty {
+        if let Some(fid) = self.lookup_fn_ref_alias(&fn_name) {
+          self.ast_path.push(format!("call:{fn_name}"));
+          let res = self.check_single_fn_call(&fn_name, fid, type_args, args, span);
+          self.ast_path.pop();
+          return res;
+        }
+        if self.checking_hof_template {
+          if args.len() != params.len() {
+            self.diagnostics.push(
+              self
+                .diag(
+                  E0206_ARITY_MISMATCH,
+                  format!("function parameter `{fn_name}` expects {} argument(s), found {}", params.len(), args.len()),
+                  span,
+                )
+                .with_expected(params.len().to_string())
+                .with_actual(args.len().to_string()),
+            );
+          }
+          for eff in &effects {
+            self.require_effect_with_actual(eff, Some(&effects), &fn_name, span);
+          }
+          for (idx, arg) in args.iter().enumerate() {
+            let exp = params.get(idx);
+            let ta = self.check_expr(arg, exp);
+            if let Some(exp_ty) = exp {
+              self.expect_ty_match(exp_ty, &ta.ty, ta.span, &format!("argument {} of `{fn_name}`", idx + 1));
+            }
+          }
+          return TypedExpr {
+            kind: TypedExprKind::Error,
+            ty: (*ret).clone(),
+            span,
+          };
+        }
+        self.diagnostics.push(self.diag(
+          E0208_INVALID_OPERATION,
+          format!("indirect call through `fn` variable `{fn_name}` is not supported without specialization"),
+          callee.span,
+        ));
+        return self.err_expr(span);
+      }
     }
 
     // 0. Conversion primitives (`bitcast[u64](x)` / `x.bitcast[u64]()`, `retag[Id[Admin]](id)` / `id.retag[Id[Admin]]()`, `widen[i64](x)`, `narrow[i32](x)`)
@@ -5834,7 +5983,13 @@ impl<'a> TypeChecker<'a> {
     res
   }
 
-  fn check_lambda(&mut self, lam: &Lambda, param_tys: Vec<Ty>, expected_ret: Option<&Ty>, allow_guard: bool) -> TypedLambda {
+  pub(crate) fn check_lambda(
+    &mut self,
+    lam: &Lambda,
+    param_tys: Vec<Ty>,
+    expected_ret: Option<&Ty>,
+    allow_guard: bool,
+  ) -> TypedLambda {
     if lam.params.len() != param_tys.len() {
       self.diagnostics.push(
         self
@@ -6191,6 +6346,11 @@ impl<'a> TypeChecker<'a> {
     let fn_arg = &args[non_fn_arity];
     if let ExprKind::Lambda(lam) = &fn_arg.kind {
       return Some(self.check_lambda(lam, param_tys, expected_ret, allow_guard));
+    }
+    if let ExprKind::Var(vname) = &fn_arg.kind
+      && let Some(cty @ Ty::Closure(_)) = self.lookup_var(vname)
+    {
+      return self.make_closure_alias_lambda(vname, &cty, &param_tys, expected_ret, fn_arg.span);
     }
 
     let named_fn_candidates: Option<(String, Vec<FnId>)> = match &fn_arg.kind {
@@ -11763,6 +11923,11 @@ impl<'a> TypeChecker<'a> {
       );
     }
     let sig = self.fn_sigs[fn_id.0].clone();
+    if type_args.is_empty()
+      && let Some(spec_expr) = self.try_check_specialized_hof_call(fn_name, fn_id, args, span)
+    {
+      return spec_expr;
+    }
     if sig.params.is_empty() && args.len() == 1 && matches!(args[0].kind, ExprKind::UnitLit) {
       self.diagnostics.push(
         self
@@ -12621,6 +12786,7 @@ impl<'a> TypeChecker<'a> {
           return self.err_expr(span);
         }
         let val = self.check_expr(&args[0], expected_inner);
+        let _ = crate::closure::forbid_escaping_closure_ty(self, &val.ty, val.span, "`Option.Some` payload");
         let inner_ty = val.ty.clone();
         TypedExpr {
           kind: TypedExprKind::OptionSome(Box::new(val)),
@@ -12669,6 +12835,7 @@ impl<'a> TypeChecker<'a> {
           return self.err_expr(span);
         }
         let val = self.check_expr(&args[0], exp_ok);
+        let _ = crate::closure::forbid_escaping_closure_ty(self, &val.ty, val.span, "`Result.Ok` payload");
         let ok_ty = val.ty.clone();
         let err_ty = exp_err.cloned().unwrap_or(Ty::Unknown);
         TypedExpr {
@@ -12682,6 +12849,7 @@ impl<'a> TypeChecker<'a> {
           return self.err_expr(span);
         }
         let val = self.check_expr(&args[0], exp_err);
+        let _ = crate::closure::forbid_escaping_closure_ty(self, &val.ty, val.span, "`Result.Err` payload");
         let err_ty = val.ty.clone();
         let ok_ty = exp_ok.cloned().unwrap_or(Ty::Unknown);
         TypedExpr {
@@ -13842,6 +14010,14 @@ impl<'a> TypeChecker<'a> {
       return;
     }
     let exp_r = self.resolve_ty(expected);
+    // Centralized Tier 1 closure escape boundary: any `Ty::Closure` flowing into a
+    // `Ty::Fn` slot or an incompatible `Ty::Closure` emits `E0215_ESCAPING_CLOSURE`.
+    if matches!(act_r, Ty::Closure(_)) && matches!(exp_r, Ty::Fn { .. } | Ty::Closure(_))
+      || matches!(exp_r, Ty::Closure(_)) && matches!(act_r, Ty::Fn { .. } | Ty::Closure(_))
+    {
+      crate::closure::emit_escaping_closure_diag(self, span, context);
+      return;
+    }
     let exp_s = self.ty_str(&exp_r);
     let act_s = self.ty_str(&act_r);
     self.diagnostics.push(
@@ -13895,6 +14071,7 @@ fn contains_type_param(ty: &Ty) -> bool {
     | Ty::Step(t) => contains_type_param(t),
     Ty::Map(a, b) | Ty::SortedMap(a, b) | Ty::Result(a, b) => contains_type_param(a) || contains_type_param(b),
     Ty::Fn { params, ret, .. } => params.iter().any(contains_type_param) || contains_type_param(ret),
+    Ty::Closure(c) => c.params.iter().any(contains_type_param) || contains_type_param(&c.ret),
     _ => false,
   }
 }

@@ -5161,6 +5161,14 @@ pub(crate) fn substitute_ty(ty: &Ty, map: &std::collections::HashMap<String, Ty>
       ret: Box::new(substitute_ty(ret, map)),
       effects: effects.clone(),
     },
+    Ty::Closure(c) => Ty::Closure(Box::new(crate::types::ClosureTy {
+      id: c.id,
+      env_ty_id: c.env_ty_id,
+      fn_id: c.fn_id,
+      params: c.params.iter().map(|p| substitute_ty(p, map)).collect(),
+      ret: substitute_ty(&c.ret, map),
+      effects: c.effects.clone(),
+    })),
     other => other.clone(),
   }
 }

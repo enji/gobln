@@ -428,6 +428,11 @@ impl<'a> TypeChecker<'a> {
             "Add `{eff}` to the enclosing function's `with(...)` clause or handle it with `handle`."
           )),
       );
+      return;
+    }
+
+    for used in &mut self.used_effects_stack {
+      used.insert(eff.to_string());
     }
   }
 

@@ -80,6 +80,11 @@ impl<'a> TypeChecker<'a> {
         ret: Box::new(self.resolve_ty(&ret)),
         effects,
       },
+      Ty::Closure(mut c) => {
+        c.params = c.params.iter().map(|p| self.resolve_ty(p)).collect();
+        c.ret = self.resolve_ty(&c.ret);
+        Ty::Closure(c)
+      }
       other => other,
     }
   }
@@ -105,7 +110,10 @@ impl<'a> TypeChecker<'a> {
       | Ty::Step(t)
       | Ty::OutBuf(t) => self.occurs_in(var_id, &t),
       Ty::Map(a, b) | Ty::SortedMap(a, b) | Ty::Result(a, b) => self.occurs_in(var_id, &a) || self.occurs_in(var_id, &b),
-      Ty::Fn { params, ret, .. } => params.iter().any(|p| self.occurs_in(var_id, p)) || self.occurs_in(var_id, &ret),
+      Ty::Fn { params, ret, .. } => {
+        params.iter().any(|p| self.occurs_in(var_id, p)) || self.occurs_in(var_id, &ret)
+      }
+      Ty::Closure(c) => c.params.iter().any(|p| self.occurs_in(var_id, p)) || self.occurs_in(var_id, &c.ret),
       _ => false,
     }
   }
@@ -252,6 +260,11 @@ impl<'a> TypeChecker<'a> {
         ret: Box::new(self.replace_unresolved_vars(*ret, reported)),
         effects,
       },
+      Ty::Closure(mut c) => {
+        c.params = c.params.into_iter().map(|p| self.replace_unresolved_vars(p, reported)).collect();
+        c.ret = self.replace_unresolved_vars(c.ret, reported);
+        Ty::Closure(c)
+      }
       other => other,
     }
   }
@@ -633,6 +646,17 @@ impl<'a> TypeChecker<'a> {
           self.zonk_lambda(body, reported);
         }
       },
+      TypedExprKind::ClosureNew { captures, .. } => {
+        for c in captures {
+          self.zonk_expr(c, reported);
+        }
+      }
+      TypedExprKind::ClosureCall { env, args, .. } => {
+        self.zonk_expr(env, reported);
+        for a in args {
+          self.zonk_expr(a, reported);
+        }
+      }
       TypedExprKind::IntLit(_)
       | TypedExprKind::FloatLit(_)
       | TypedExprKind::CharLit(_)
