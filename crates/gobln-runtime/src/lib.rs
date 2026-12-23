@@ -147,12 +147,17 @@ pub extern "C" fn gob_rc_dec(ptr: *mut u8, kind: i32) {
           let len = (*(ptr.add(8) as *const i64)).max(0) as usize;
           let es = vec_elem_size(meta);
           for i in 0..len {
-            let elem_ptr = if es == 8 {
-              *(data.add(i * 8) as *const *mut u8)
+            if es == 16 && elem_kind == 9 {
+              let env_ptr = *(data.add(i * 16 + 8) as *const *mut u8);
+              gob_rc_dec(env_ptr, 9);
             } else {
-              *(data.add(i * es) as *const usize) as *mut u8
-            };
-            gob_rc_dec(elem_ptr, elem_kind);
+              let elem_ptr = if es == 8 {
+                *(data.add(i * 8) as *const *mut u8)
+              } else {
+                *(data.add(i * es) as *const usize) as *mut u8
+              };
+              gob_rc_dec(elem_ptr, elem_kind);
+            }
           }
         }
         gob_free(data);
@@ -203,6 +208,14 @@ pub extern "C" fn gob_rc_dec(ptr: *mut u8, kind: i32) {
       7 => {
         let backing_vec = *(ptr.add(8) as *const *mut u8);
         gob_rc_dec(backing_vec, 1);
+      }
+      9 => {
+        // Tier 2 ClosureEnv: drop captured RC fields BEFORE freeing env block.
+        let drop_fn_raw = *(ptr.add(8) as *const usize);
+        if drop_fn_raw != 0 {
+          let drop_fn: extern "C" fn(*mut u8) = std::mem::transmute(drop_fn_raw);
+          drop_fn(ptr);
+        }
       }
       _ => {}
     }
@@ -820,9 +833,11 @@ unsafe fn vec_ensure_unique(v: *mut u8, needed_cap: usize) -> *mut GobVec {
     let len = (*gv).len as usize;
     if len > 0 {
       ptr::copy_nonoverlapping((*gv).data, (*nv).data, len * es);
-      if vec_elem_rc_kind(raw_es).is_some() {
+      if let Some(elem_kind) = vec_elem_rc_kind(raw_es) {
         for i in 0..len {
-          let elem_ptr = if es == 8 {
+          let elem_ptr = if es == 16 && elem_kind == 9 {
+            *((*nv).data.add(i * 16 + 8) as *const *mut u8)
+          } else if es == 8 {
             *((*nv).data.add(i * 8) as *const *mut u8)
           } else {
             *((*nv).data.add(i * es) as *const usize) as *mut u8
@@ -870,6 +885,50 @@ pub extern "C" fn gob_vec_set64(v: *mut u8, idx: i64, val: i64) -> *mut u8 {
       }
     }
     gv as *mut u8
+  }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_vec_push128(v: *mut u8, code: *mut u8, env: *mut u8) -> *mut u8 {
+  unsafe {
+    let len = (*(v as *const GobVec)).len as usize;
+    let gv = vec_ensure_unique(v, len + 1);
+    let p = (*gv).data.add(len * 16) as *mut *mut u8;
+    *p = code;
+    *p.add(1) = env;
+    (*gv).len = (len + 1) as i64;
+    gv as *mut u8
+  }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_vec_set128(v: *mut u8, idx: i64, code: *mut u8, env: *mut u8) -> *mut u8 {
+  unsafe {
+    let len = (*(v as *const GobVec)).len as usize;
+    let gv = vec_ensure_unique(v, len);
+    let i = idx as usize;
+    if i < len {
+      let p = (*gv).data.add(i * 16) as *mut *mut u8;
+      *p = code;
+      *p.add(1) = env;
+    }
+    gv as *mut u8
+  }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_vec_get128(v: *const u8, idx: i64, out_code: *mut *mut u8, out_env: *mut *mut u8) {
+  unsafe {
+    let gv = v as *const GobVec;
+    let i = idx as usize;
+    if i < (*gv).len as usize {
+      let p = (*gv).data.add(i * 16) as *const *mut u8;
+      *out_code = *p;
+      *out_env = *p.add(1);
+    } else {
+      *out_code = ptr::null_mut();
+      *out_env = ptr::null_mut();
+    }
   }
 }
 

@@ -65,6 +65,8 @@ pub enum RcKind {
   Slice,
   /// Arbitrary-precision `BigInt` handle (`[rc, pad, payload, drop_fn]` on native; `[rc, sign, len, cap, limbs_ptr]` on Wasm).
   BigInt,
+  /// Tier 2 closure environment block (`[rc, drop_fn, captured_fields...]`, code `9`).
+  ClosureEnv,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -116,6 +118,10 @@ pub enum IrType {
   ManagedPtr,
   /// RC-managed arbitrary-precision signed integer (`std.bigint.BigInt`).
   BigIntPtr,
+  /// 2-word fat pointer `(code, env_ptr)` for Tier 2 erased `fn(A) -> B` values.
+  /// - Wasm (`wasm32`): packed `i64` (`code: u32` low 32, `env_ptr: u32` high 32; `0` = non-capturing).
+  /// - LLVM (64-bit): `{ ptr, ptr }` (`code: ptr`, `env_ptr: ptr`; `null` = non-capturing).
+  FnPtr,
 }
 
 impl IrType {
@@ -145,6 +151,7 @@ impl IrType {
       Self::ManagedPtr => Some(RcKind::ManagedPtr),
       Self::SlicePtr => Some(RcKind::Slice),
       Self::BigIntPtr => Some(RcKind::BigInt),
+      Self::FnPtr => Some(RcKind::ClosureEnv),
       Self::Unit
       | Self::I32
       | Self::I64
@@ -168,7 +175,7 @@ impl IrType {
   pub fn storage_size(self) -> u32 {
     match self {
       Self::Unit => 0,
-      Self::I64 | Self::U64 | Self::Usize | Self::F64 => 8,
+      Self::I64 | Self::U64 | Self::Usize | Self::F64 | Self::FnPtr => 8,
       Self::I32
       | Self::U8
       | Self::U16
@@ -200,7 +207,7 @@ impl IrType {
   pub fn storage_align(self) -> u32 {
     match self {
       Self::Unit => 1,
-      Self::I64 | Self::U64 | Self::Usize | Self::F64 => 8,
+      Self::I64 | Self::U64 | Self::Usize | Self::F64 | Self::FnPtr => 8,
       _ => 4,
     }
   }
@@ -229,6 +236,8 @@ pub struct StructLayout {
   pub name: String,
   /// True when annotated with `derive(CRepr)` for C ABI interop.
   pub is_c_repr: bool,
+  /// True when this struct is a Tier 2 boxed closure environment (`RcKind::ClosureEnv`).
+  pub is_closure_env: bool,
   /// Total allocation size in bytes (including 8-byte `[rc: i32, size: i32]` header, 8-byte aligned).
   pub total_size: u32,
   pub fields: Vec<FieldLayout>,
@@ -1080,6 +1089,25 @@ pub enum IrInst {
     dst: Option<LocalId>,
     func: FuncId,
     args: Vec<LocalId>,
+  },
+  /// Constructs a 2-word fat pointer `(thunk(func), 0)` for a non-capturing function.
+  FnMake {
+    dst: LocalId,
+    func: FuncId,
+  },
+  /// Constructs a 2-word fat pointer `(func, env)` consuming `env` (`is_closure_env == true`).
+  ClosureMake {
+    dst: LocalId,
+    func: FuncId,
+    env: LocalId,
+  },
+  /// Unified indirect call through a 2-word fat pointer `(code, env_ptr)` using ABI `(env_ptr, args...) -> ret`.
+  CallIndirect {
+    dst: Option<LocalId>,
+    callee: LocalId,
+    args: Vec<LocalId>,
+    arg_tys: Vec<IrType>,
+    ret_ty: IrType,
   },
 
   // ===== Phase 4: Algebraic Effect Dictionaries, Host I/O, Extern FFI, Contracts =====

@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use gobln::{check_program, parse_source};
 use gobln_ir::{FnEffectFlags, IrInst, IrModule, lower_program};
 use gobln_llvm::{EmitMode, OptLevel, emit_llvm_ir, optimize_llvm_ir};
-use gobln_syntax::diagnostic::{E0208_INVALID_OPERATION, E0215_ESCAPING_CLOSURE};
+use gobln_syntax::diagnostic::{E0208_INVALID_OPERATION, E0214_INVALID_FFI};
 use gobln_wasm::emit_wasm;
 use wasmtime::{Caller, Engine, Linker, Module, Store};
 
@@ -546,8 +546,9 @@ fn main() with(Ffi, Console) {
 }
 
 #[test]
-fn tier1_rejects_escaping_captures_and_local_fn_captures() {
-  let escape_cases = [
+fn tier1_rejects_local_fn_captures_and_extern_closures_while_tier2_accepts_escapes() {
+  // Tier 2: previously rejected escaping capturing lambdas now typecheck cleanly.
+  let tier2_now_ok = [
     (
       "return_from_fn",
       "fn make_adder(k: i64) -> fn(i64) -> i64 { |x| x + k }",
@@ -585,25 +586,26 @@ fn tier1_rejects_escaping_captures_and_local_fn_captures() {
       "fn stash(f: fn(i64) -> i64) { let _v: Vec[fn(i64) -> i64] = [f]; }\nfn main() { let k = 3; stash(|x| x + k); }",
     ),
     (
-      "extern_cb",
-      r#"extern "C" { fn takes(f: fn(i64) -> i64); }
-fn main() with(Ffi) { let k = 3; takes(|x| x + k); }"#,
-    ),
-    (
       "recursive_hof",
       "fn rec(n: i64, f: fn(i64) -> i64) -> i64 { if n <= 0 { f(0) } else { rec(n - 1, f) } }\nfn main() { let k = 5; let _ = rec(3, |x| x + k); }",
     ),
   ];
 
-  for (name, src) in escape_cases {
+  for (name, src) in tier2_now_ok {
     let ast = parse_source(&format!("{name}.gob"), src).expect("parse ok");
-    let errs = check_program(&format!("{name}.gob"), src, &ast)
-      .expect_err(&format!("[{name}] escaping capturing lambda must fail typechecking"));
-    assert!(
-      errs.iter().any(|d| d.error_code == E0215_ESCAPING_CLOSURE),
-      "[{name}] expected {E0215_ESCAPING_CLOSURE}, got: {errs:?}"
-    );
+    let _ = check_program(&format!("{name}.gob"), src, &ast)
+      .unwrap_or_else(|errs| panic!("[{name}] expected Tier 2 acceptance, got: {errs:?}"));
   }
+
+  // Extern/FFI callbacks stay permanently non-capturing (`E0214_INVALID_FFI`).
+  let extern_cb = r#"extern "C" { fn takes(f: fn(i64) -> i64); }
+fn main() with(Ffi) { let k = 3; takes(|x| x + k); }"#;
+  let ast = parse_source("extern_cb.gob", extern_cb).expect("parse ok");
+  let errs = check_program("extern_cb.gob", extern_cb, &ast).expect_err("extern callback must fail");
+  assert!(
+    errs.iter().any(|d| d.error_code == E0214_INVALID_FFI),
+    "expected {E0214_INVALID_FFI}, got: {errs:?}"
+  );
 
   // Named local `fn` still permanently rejects capturing enclosing locals.
   let local_fn_cap = "fn main() { let k = 5; fn h(x: i64) -> i64 { x + k }\n let _ = h(1); }";

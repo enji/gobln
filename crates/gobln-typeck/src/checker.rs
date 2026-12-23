@@ -3840,7 +3840,12 @@ impl<'a> TypeChecker<'a> {
       }
     }
 
-    self.check_expr_inner(expr, expected)
+    let out = self.check_expr_inner(expr, expected);
+    if let Some(exp) = expected {
+      crate::closure::coerce_closure_if_expected_fn(self, out, exp)
+    } else {
+      out
+    }
   }
 
   fn check_expr_inner(&mut self, expr: &Expr, expected: Option<&Ty>) -> TypedExpr {
@@ -3980,13 +3985,7 @@ impl<'a> TypeChecker<'a> {
         let captures = crate::closure::collect_lambda_free_vars(self, lam);
         if let Some(Ty::Fn { params, ret, effects }) = expected {
           if !captures.is_empty() {
-            // Tier 1 escape boundary: capturing lambdas cannot coerce into type-erased `fn(...)`.
-            crate::closure::emit_escaping_closure_diag(self, span, "a `fn(...)` value position");
-            return TypedExpr {
-              kind: TypedExprKind::Error,
-              ty: Ty::Error,
-              span,
-            };
+            return self.check_erased_lambda(lam, captures, params, ret, effects, span);
           }
           let prev_effects = self.current_effects.clone();
           for eff in effects {
@@ -4177,8 +4176,7 @@ impl<'a> TypeChecker<'a> {
         let mut elem_tys = Vec::with_capacity(elems.len());
         for (i, e) in elems.iter().enumerate() {
           let exp = expected_elems.and_then(|ts| ts.get(i));
-          let te = self.check_expr(e, exp);
-          let _ = crate::closure::forbid_escaping_closure_ty(self, &te.ty, te.span, "a tuple element");
+          let te = crate::closure::erase_closure_to_fn(self.check_expr(e, exp));
           elem_tys.push(te.ty.clone());
           typed_elems.push(te);
         }
@@ -4197,7 +4195,10 @@ impl<'a> TypeChecker<'a> {
           let mut typed_elems = Vec::with_capacity(elems.len());
           for e in elems {
             let exp_opt = if matches!(inferred, Ty::Unknown | Ty::Var(_)) { None } else { Some(&inferred) };
-            let te = self.check_expr(e, exp_opt);
+            let mut te = self.check_expr(e, exp_opt);
+            if matches!(inferred, Ty::Unknown | Ty::Var(_)) && matches!(self.resolve_ty(&te.ty), Ty::Closure(_)) {
+              te = crate::closure::erase_closure_to_fn(te);
+            }
             if matches!(inferred, Ty::Unknown) {
               inferred = te.ty.clone();
             } else {
@@ -4266,14 +4267,12 @@ impl<'a> TypeChecker<'a> {
               span,
             };
           }
-          let first = self.check_expr(&elems[0], None);
-          let _ = crate::closure::forbid_escaping_closure_ty(self, &first.ty, first.span, "an array literal element");
+          let first = crate::closure::erase_closure_to_fn(self.check_expr(&elems[0], None));
           let elem_ty = first.ty.clone();
           let mut typed_elems = Vec::with_capacity(elems.len());
           typed_elems.push(first);
           for e in &elems[1..] {
-            let te = self.check_expr(e, Some(&elem_ty));
-            let _ = crate::closure::forbid_escaping_closure_ty(self, &te.ty, te.span, "an array literal element");
+            let te = crate::closure::erase_closure_to_fn(self.check_expr(e, Some(&elem_ty)));
             self.expect_ty_match(&elem_ty, &te.ty, te.span, "array literal element");
             typed_elems.push(te);
           }
@@ -4799,27 +4798,83 @@ impl<'a> TypeChecker<'a> {
         self.ast_path.push("if".to_string());
         let typed_cond = self.check_expr(cond, Some(&Ty::Bool));
         self.expect_ty_match(&Ty::Bool, &typed_cond.ty, typed_cond.span, "`if` condition");
-        let typed_then = self.check_block(then_branch, expected);
+        let mut typed_then = self.check_block(then_branch, expected);
         let then_ty = self.resolve_ty(&typed_then.ty);
-        let branch_exp = expected.or(
+        let erased_then_exp = if expected.is_none()
+          && let Ty::Closure(c) = &then_ty
+        {
+          Some(Ty::Fn {
+            params: c.params.clone(),
+            ret: Box::new(c.ret.clone()),
+            effects: c.effects.clone(),
+          })
+        } else {
+          None
+        };
+        let branch_exp = expected.or(erased_then_exp.as_ref()).or(
           if then_ty != Ty::Error && then_ty != Ty::Unknown && then_ty != Ty::Never {
             Some(&then_ty)
           } else {
             None
           },
         );
-        let typed_else = self.check_expr(else_branch, branch_exp);
-        let else_ty = self.resolve_ty(&typed_else.ty);
-        let ty = if then_ty == Ty::Never {
+        let mut typed_else = self.check_expr(else_branch, branch_exp);
+        let mut else_ty = self.resolve_ty(&typed_else.ty);
+        let mut cur_then_ty = then_ty.clone();
+        if cur_then_ty != else_ty
+          && cur_then_ty != Ty::Never
+          && else_ty != Ty::Never
+          && (matches!(cur_then_ty, Ty::Closure(_)) || matches!(else_ty, Ty::Closure(_)))
+          && let (Some((p1, r1, e1)), Some((p2, r2, e2))) = (
+            crate::closure::closure_fn_sig_of(self, &cur_then_ty),
+            crate::closure::closure_fn_sig_of(self, &else_ty),
+          )
+          && p1.len() == p2.len()
+          && e1 == e2
+        {
+          let fn_ty1 = Ty::Fn {
+            params: p1,
+            ret: Box::new(r1),
+            effects: e1,
+          };
+          let fn_ty2 = Ty::Fn {
+            params: p2,
+            ret: Box::new(r2),
+            effects: e2,
+          };
+          if self.unify_tys(&fn_ty1, &fn_ty2).is_some() {
+            if matches!(cur_then_ty, Ty::Closure(_)) {
+              let span_t = typed_then.span;
+              let expr_t = TypedExpr {
+                kind: TypedExprKind::Block(typed_then),
+                ty: cur_then_ty,
+                span: span_t,
+              };
+              let erased = crate::closure::erase_closure_to_fn(expr_t);
+              cur_then_ty = erased.ty.clone();
+              typed_then = TypedBlock {
+                stmts: vec![],
+                tail: Some(Box::new(erased)),
+                ty: cur_then_ty.clone(),
+                span: span_t,
+              };
+            }
+            if matches!(else_ty, Ty::Closure(_)) {
+              typed_else = crate::closure::erase_closure_to_fn(typed_else);
+              else_ty = typed_else.ty.clone();
+            }
+          }
+        }
+        let ty = if cur_then_ty == Ty::Never {
           else_ty
         } else if else_ty == Ty::Never {
-          then_ty
+          cur_then_ty
         } else {
-          match self.unify_tys(&then_ty, &else_ty) {
+          match self.unify_tys(&cur_then_ty, &else_ty) {
             Some(unified) => unified,
             None => {
-              self.expect_ty_match(&then_ty, &else_ty, typed_else.span, "`else` branch");
-              self.resolve_ty(&then_ty)
+              self.expect_ty_match(&cur_then_ty, &else_ty, typed_else.span, "`else` branch");
+              self.resolve_ty(&cur_then_ty)
             }
           }
         };
@@ -4849,7 +4904,7 @@ impl<'a> TypeChecker<'a> {
             ty: scrut_ty.clone(),
             span: typed_scrutinee.span,
           };
-          let mut checked_arms = Vec::with_capacity(arms.len());
+          let mut checked_arms: Vec<(TypedPattern, Option<TypedExpr>, TypedExpr, Span)> = Vec::with_capacity(arms.len());
           for arm in arms {
             self.push_scope();
             self.check_lowercase_prelude_variant_typo(&arm.pattern);
@@ -4859,14 +4914,19 @@ impl<'a> TypeChecker<'a> {
               self.expect_ty_match(&Ty::Bool, &tg.ty, tg.span, "`match` guard");
               tg
             });
-            let arm_exp = match (&expected, &result_ty) {
-              (Some(_), Some(r)) => Some(r),
+            let arm_exp_owned = match (&expected, &result_ty) {
+              (Some(_), Some(r)) => Some(r.clone()),
               (None, Some(Ty::Never)) => None,
-              (None, Some(r)) => Some(r),
+              (None, Some(Ty::Closure(c))) => Some(Ty::Fn {
+                params: c.params.clone(),
+                ret: Box::new(c.ret.clone()),
+                effects: c.effects.clone(),
+              }),
+              (None, Some(r)) => Some(r.clone()),
               _ => None,
             };
-            let typed_body = self.check_expr(&arm.body, arm_exp);
-            let body_ty = self.resolve_ty(&typed_body.ty);
+            let mut typed_body = self.check_expr(&arm.body, arm_exp_owned.as_ref());
+            let mut body_ty = self.resolve_ty(&typed_body.ty);
             if body_ty == Ty::Never {
               if result_ty.is_none() {
                 result_ty = Some(Ty::Never);
@@ -4874,6 +4934,45 @@ impl<'a> TypeChecker<'a> {
             } else if let Some(ref exp) = result_ty {
               if *exp == Ty::Never && expected.is_none() {
                 result_ty = Some(body_ty);
+              } else if *exp != body_ty
+                && (matches!(exp, Ty::Closure(_)) || matches!(body_ty, Ty::Closure(_)))
+                && let (Some((p1, r1, e1)), Some((p2, r2, e2))) = (
+                  crate::closure::closure_fn_sig_of(self, exp),
+                  crate::closure::closure_fn_sig_of(self, &body_ty),
+                )
+                && p1.len() == p2.len()
+                && e1 == e2
+                && let Some(unified) = self.unify_tys(
+                  &Ty::Fn {
+                    params: p1,
+                    ret: Box::new(r1),
+                    effects: e1,
+                  },
+                  &Ty::Fn {
+                    params: p2,
+                    ret: Box::new(r2),
+                    effects: e2,
+                  },
+                )
+              {
+                for (_, _, prev_body, _) in &mut checked_arms {
+                  if matches!(self.resolve_ty(&prev_body.ty), Ty::Closure(_)) {
+                    let old = std::mem::replace(
+                      prev_body,
+                      TypedExpr {
+                        kind: TypedExprKind::Error,
+                        ty: Ty::Error,
+                        span: prev_body.span,
+                      },
+                    );
+                    *prev_body = crate::closure::erase_closure_to_fn(old);
+                  }
+                }
+                if matches!(body_ty, Ty::Closure(_)) {
+                  typed_body = crate::closure::erase_closure_to_fn(typed_body);
+                  body_ty = typed_body.ty.clone();
+                }
+                result_ty = Some(unified);
               } else {
                 match self.unify_tys(exp, &body_ty) {
                   Some(u) => result_ty = Some(u),
@@ -5014,21 +5113,26 @@ impl<'a> TypeChecker<'a> {
           };
         }
 
-        let mut typed_arms = Vec::new();
+        let mut typed_arms: Vec<TypedMatchArm> = Vec::new();
         let mut result_ty: Option<Ty> = expected.cloned();
 
         for arm in arms {
           self.push_scope();
           self.check_lowercase_prelude_variant_typo(&arm.pattern);
           let typed_pat = self.check_pattern_in_mode(&arm.pattern, &scrut_ty, true);
-          let arm_exp = match (&expected, &result_ty) {
-            (Some(_), Some(r)) => Some(r),
+          let arm_exp_owned = match (&expected, &result_ty) {
+            (Some(_), Some(r)) => Some(r.clone()),
             (None, Some(Ty::Never)) => None,
-            (None, Some(r)) => Some(r),
+            (None, Some(Ty::Closure(c))) => Some(Ty::Fn {
+              params: c.params.clone(),
+              ret: Box::new(c.ret.clone()),
+              effects: c.effects.clone(),
+            }),
+            (None, Some(r)) => Some(r.clone()),
             _ => None,
           };
-          let typed_body = self.check_expr(&arm.body, arm_exp);
-          let body_ty = self.resolve_ty(&typed_body.ty);
+          let mut typed_body = self.check_expr(&arm.body, arm_exp_owned.as_ref());
+          let mut body_ty = self.resolve_ty(&typed_body.ty);
           if body_ty == Ty::Never {
             if result_ty.is_none() {
               result_ty = Some(Ty::Never);
@@ -5036,6 +5140,46 @@ impl<'a> TypeChecker<'a> {
           } else if let Some(ref exp) = result_ty {
             if *exp == Ty::Never && expected.is_none() {
               result_ty = Some(body_ty);
+            } else if *exp != body_ty
+              && (matches!(exp, Ty::Closure(_)) || matches!(body_ty, Ty::Closure(_)))
+              && let (Some((p1, r1, e1)), Some((p2, r2, e2))) = (
+                crate::closure::closure_fn_sig_of(self, exp),
+                crate::closure::closure_fn_sig_of(self, &body_ty),
+              )
+              && p1.len() == p2.len()
+              && e1 == e2
+              && let Some(unified) = self.unify_tys(
+                &Ty::Fn {
+                  params: p1,
+                  ret: Box::new(r1),
+                  effects: e1,
+                },
+                &Ty::Fn {
+                  params: p2,
+                  ret: Box::new(r2),
+                  effects: e2,
+                },
+              )
+            {
+              for prev_arm in &mut typed_arms {
+                if matches!(self.resolve_ty(&prev_arm.body.ty), Ty::Closure(_)) {
+                  let dummy_span = prev_arm.body.span;
+                  let old = std::mem::replace(
+                    &mut prev_arm.body,
+                    TypedExpr {
+                      kind: TypedExprKind::Error,
+                      ty: Ty::Error,
+                      span: dummy_span,
+                    },
+                  );
+                  prev_arm.body = crate::closure::erase_closure_to_fn(old);
+                }
+              }
+              if matches!(body_ty, Ty::Closure(_)) {
+                typed_body = crate::closure::erase_closure_to_fn(typed_body);
+                body_ty = typed_body.ty.clone();
+              }
+              result_ty = Some(unified);
             } else {
               match self.unify_tys(exp, &body_ty) {
                 Some(u) => result_ty = Some(u),
@@ -5492,29 +5636,27 @@ impl<'a> TypeChecker<'a> {
             self.structs[sid.0]
               .fields
               .iter()
-              .find(|(fname, fty)| fname == field && matches!(fty, Ty::Fn { .. }))
-              .map(|_| self.structs[sid.0].name.clone())
+              .enumerate()
+              .find(|(_, (fname, fty))| fname == field && matches!(fty, Ty::Fn { .. }))
+              .map(|(fidx, (_, fty))| (*sid, fidx, fty.clone()))
           } else {
             None
           };
           self.diagnostics.truncate(diag_snap);
           self.ty_vars.truncate(tv_snap);
 
-          if let Some(sname) = fn_field_conflict {
-            self.diagnostics.push(
-              self
-                .diag(
-                  E0208_INVALID_OPERATION,
-                  format!(
-                    "record `{sname}` has a function-typed field `{field}`, which takes precedence over dot-call sugar, and indirect field closure calls are not yet supported"
-                  ),
-                  callee.span,
-                )
-                .with_hint(format!(
-                  "Rename the field or invoke the free function directly as `{field}(record, ...)`."
-                )),
-            );
-            return self.err_expr(span);
+          if let Some((sid, field_idx, field_ty)) = fn_field_conflict {
+            let typed_base = self.check_expr(base, None);
+            let field_expr = TypedExpr {
+              kind: TypedExprKind::FieldAccess {
+                base: Box::new(typed_base),
+                type_id: sid,
+                field_idx,
+              },
+              ty: field_ty,
+              span: callee.span,
+            };
+            return self.check_indirect_call(field_expr, field, args, span);
           }
 
           // Case 4: Koka-style dot-call desugaring: `base.field[T](args)` -> `field[T](base, args)`.
@@ -5599,16 +5741,61 @@ impl<'a> TypeChecker<'a> {
         };
       }
       _ => {
-        self.diagnostics.push(self.diag(
-          E0208_INVALID_OPERATION,
-          "indirect function calls are not yet supported in Phase 2",
-          callee.span,
-        ));
-        return TypedExpr {
-          kind: TypedExprKind::Error,
-          ty: Ty::Error,
-          span,
-        };
+        let typed_callee = self.check_expr(callee, None);
+        let callee_ty = self.resolve_ty(&typed_callee.ty);
+        match callee_ty {
+          Ty::Fn { .. } => {
+            return self.check_indirect_call(typed_callee, "<expr>", args, span);
+          }
+          Ty::Closure(c) => {
+            let fn_id = c.fn_id;
+            let params = c.params;
+            let ret = c.ret;
+            let effects = c.effects;
+            if args.len() != params.len() {
+              self.diagnostics.push(
+                self
+                  .diag(
+                    E0206_ARITY_MISMATCH,
+                    format!("closure expects {} argument(s), found {}", params.len(), args.len()),
+                    span,
+                  )
+                  .with_expected(params.len().to_string())
+                  .with_actual(args.len().to_string()),
+              );
+            }
+            for eff in &effects {
+              self.require_effect_with_actual(eff, Some(&effects), "<closure>", span);
+            }
+            let mut typed_args = Vec::with_capacity(args.len());
+            for (idx, arg) in args.iter().enumerate() {
+              let exp = params.get(idx);
+              let ta = self.check_expr(arg, exp);
+              if let Some(exp_ty) = exp {
+                self.expect_ty_match(exp_ty, &ta.ty, ta.span, &format!("argument {}", idx + 1));
+              }
+              typed_args.push(ta);
+            }
+            return TypedExpr {
+              kind: TypedExprKind::ClosureCall {
+                fn_id,
+                env: Box::new(typed_callee),
+                args: typed_args,
+              },
+              ty: ret,
+              span,
+            };
+          }
+          Ty::Error => return self.err_expr(span),
+          other => {
+            self.diagnostics.push(self.diag(
+              E0208_INVALID_OPERATION,
+              format!("expression of type `{}` is not callable", self.ty_str(&other)),
+              callee.span,
+            ));
+            return self.err_expr(span);
+          }
+        }
       }
     };
 
@@ -5640,41 +5827,12 @@ impl<'a> TypeChecker<'a> {
           self.ast_path.pop();
           return res;
         }
-        if self.checking_hof_template {
-          if args.len() != params.len() {
-            self.diagnostics.push(
-              self
-                .diag(
-                  E0206_ARITY_MISMATCH,
-                  format!("function parameter `{fn_name}` expects {} argument(s), found {}", params.len(), args.len()),
-                  span,
-                )
-                .with_expected(params.len().to_string())
-                .with_actual(args.len().to_string()),
-            );
-          }
-          for eff in &effects {
-            self.require_effect_with_actual(eff, Some(&effects), &fn_name, span);
-          }
-          for (idx, arg) in args.iter().enumerate() {
-            let exp = params.get(idx);
-            let ta = self.check_expr(arg, exp);
-            if let Some(exp_ty) = exp {
-              self.expect_ty_match(exp_ty, &ta.ty, ta.span, &format!("argument {} of `{fn_name}`", idx + 1));
-            }
-          }
-          return TypedExpr {
-            kind: TypedExprKind::Error,
-            ty: (*ret).clone(),
-            span,
-          };
-        }
-        self.diagnostics.push(self.diag(
-          E0208_INVALID_OPERATION,
-          format!("indirect call through `fn` variable `{fn_name}` is not supported without specialization"),
-          callee.span,
-        ));
-        return self.err_expr(span);
+        let callee_expr = TypedExpr {
+          kind: TypedExprKind::Var(fn_name.clone()),
+          ty: Ty::Fn { params, ret, effects },
+          span: callee.span,
+        };
+        return self.check_indirect_call(callee_expr, &fn_name, args, span);
       }
     }
 
@@ -9921,7 +10079,10 @@ impl<'a> TypeChecker<'a> {
         let v_ty = self.resolve_ty(&v.ty);
         if let Ty::Vec(elem) = v_ty {
           let exp_elem = if matches!(elem.as_ref(), Ty::Unknown | Ty::Var(_)) { None } else { Some(elem.as_ref()) };
-          let x = self.check_expr(&args[1], exp_elem);
+          let mut x = self.check_expr(&args[1], exp_elem);
+          if exp_elem.is_none() && matches!(self.resolve_ty(&x.ty), Ty::Closure(_)) {
+            x = crate::closure::erase_closure_to_fn(x);
+          }
           self.expect_ty_match(&elem, &x.ty, x.span, "`vec.push` element");
           let resolved_elem = self.resolve_ty(&elem);
           Some(TypedExpr {
@@ -9949,7 +10110,10 @@ impl<'a> TypeChecker<'a> {
         let v_ty = self.resolve_ty(&v.ty);
         if let Ty::Vec(elem) = v_ty {
           let exp_elem = if matches!(elem.as_ref(), Ty::Unknown | Ty::Var(_)) { None } else { Some(elem.as_ref()) };
-          let x = self.check_expr(&args[2], exp_elem);
+          let mut x = self.check_expr(&args[2], exp_elem);
+          if exp_elem.is_none() && matches!(self.resolve_ty(&x.ty), Ty::Closure(_)) {
+            x = crate::closure::erase_closure_to_fn(x);
+          }
           self.expect_ty_match(&elem, &x.ty, x.span, "`vec.set` value");
           let resolved_elem = self.resolve_ty(&elem);
           Some(TypedExpr {
@@ -12785,8 +12949,7 @@ impl<'a> TypeChecker<'a> {
         if !self.check_arity("Option.Some", args, 1, span) {
           return self.err_expr(span);
         }
-        let val = self.check_expr(&args[0], expected_inner);
-        let _ = crate::closure::forbid_escaping_closure_ty(self, &val.ty, val.span, "`Option.Some` payload");
+        let val = crate::closure::erase_closure_to_fn(self.check_expr(&args[0], expected_inner));
         let inner_ty = val.ty.clone();
         TypedExpr {
           kind: TypedExprKind::OptionSome(Box::new(val)),
@@ -12834,8 +12997,7 @@ impl<'a> TypeChecker<'a> {
         if !self.check_arity("Result.Ok", args, 1, span) {
           return self.err_expr(span);
         }
-        let val = self.check_expr(&args[0], exp_ok);
-        let _ = crate::closure::forbid_escaping_closure_ty(self, &val.ty, val.span, "`Result.Ok` payload");
+        let val = crate::closure::erase_closure_to_fn(self.check_expr(&args[0], exp_ok));
         let ok_ty = val.ty.clone();
         let err_ty = exp_err.cloned().unwrap_or(Ty::Unknown);
         TypedExpr {
@@ -12848,8 +13010,7 @@ impl<'a> TypeChecker<'a> {
         if !self.check_arity("Result.Err", args, 1, span) {
           return self.err_expr(span);
         }
-        let val = self.check_expr(&args[0], exp_err);
-        let _ = crate::closure::forbid_escaping_closure_ty(self, &val.ty, val.span, "`Result.Err` payload");
+        let val = crate::closure::erase_closure_to_fn(self.check_expr(&args[0], exp_err));
         let err_ty = val.ty.clone();
         let ok_ty = exp_ok.cloned().unwrap_or(Ty::Unknown);
         TypedExpr {
@@ -12879,7 +13040,7 @@ impl<'a> TypeChecker<'a> {
         if !self.check_arity("Step.Continue", args, 1, span) {
           return self.err_expr(span);
         }
-        let val = self.check_expr(&args[0], exp_inner);
+        let val = crate::closure::erase_closure_to_fn(self.check_expr(&args[0], exp_inner));
         let t = val.ty.clone();
         TypedExpr {
           kind: TypedExprKind::StepContinue(Box::new(val)),
@@ -12891,7 +13052,7 @@ impl<'a> TypeChecker<'a> {
         if !self.check_arity("Step.Stop", args, 1, span) {
           return self.err_expr(span);
         }
-        let val = self.check_expr(&args[0], exp_inner);
+        let val = crate::closure::erase_closure_to_fn(self.check_expr(&args[0], exp_inner));
         let t = val.ty.clone();
         TypedExpr {
           kind: TypedExprKind::StepStop(Box::new(val)),
@@ -14010,14 +14171,6 @@ impl<'a> TypeChecker<'a> {
       return;
     }
     let exp_r = self.resolve_ty(expected);
-    // Centralized Tier 1 closure escape boundary: any `Ty::Closure` flowing into a
-    // `Ty::Fn` slot or an incompatible `Ty::Closure` emits `E0215_ESCAPING_CLOSURE`.
-    if matches!(act_r, Ty::Closure(_)) && matches!(exp_r, Ty::Fn { .. } | Ty::Closure(_))
-      || matches!(exp_r, Ty::Closure(_)) && matches!(act_r, Ty::Fn { .. } | Ty::Closure(_))
-    {
-      crate::closure::emit_escaping_closure_diag(self, span, context);
-      return;
-    }
     let exp_s = self.ty_str(&exp_r);
     let act_s = self.ty_str(&act_r);
     self.diagnostics.push(

@@ -30,6 +30,7 @@ pub fn build_struct_layout(id: StructId, name: String, fields: Vec<(String, IrTy
     id,
     name,
     is_c_repr: false,
+    is_closure_env: false,
     total_size,
     fields,
   }

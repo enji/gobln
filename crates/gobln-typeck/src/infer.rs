@@ -657,6 +657,19 @@ impl<'a> TypeChecker<'a> {
           self.zonk_expr(a, reported);
         }
       }
+      TypedExprKind::ClosureErase { closure, .. } => {
+        self.zonk_expr(closure, reported);
+      }
+      TypedExprKind::CallIndirect(ci) => {
+        self.zonk_expr(&mut ci.callee, reported);
+        for a in &mut ci.args {
+          self.zonk_expr(a, reported);
+        }
+        for p in &mut ci.param_tys {
+          self.zonk_ty(p, reported);
+        }
+        self.zonk_ty(&mut ci.ret_ty, reported);
+      }
       TypedExprKind::IntLit(_)
       | TypedExprKind::FloatLit(_)
       | TypedExprKind::CharLit(_)

@@ -547,7 +547,7 @@ fn sroa_function(
     match ty {
       IrType::StructPtr(sid) => {
         let sl = &structs[sid.0 as usize];
-        if sl.is_c_repr || sl.fields.len() > opts.sroa_max_fields {
+        if sl.is_c_repr || sl.is_closure_env || sl.fields.len() > opts.sroa_max_fields {
           class_tainted.insert(r);
         }
       }
@@ -628,7 +628,7 @@ fn sroa_function(
     let result = match ty {
       IrType::StructPtr(sid) => {
         let sl = structs.get(sid.0 as usize)?;
-        if sl.is_c_repr || sl.fields.len() > opts.sroa_max_fields {
+        if sl.is_c_repr || sl.is_closure_env || sl.fields.len() > opts.sroa_max_fields {
           None
         } else {
           let mut fshapes = Vec::with_capacity(sl.fields.len());

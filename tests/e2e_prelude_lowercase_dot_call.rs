@@ -14,7 +14,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use gobln_syntax::diagnostic::{
-  E0201_EFFECT_MISMATCH, E0203_UNDEFINED_SYMBOL, E0207_INVALID_FIELD, E0208_INVALID_OPERATION,
+  E0201_EFFECT_MISMATCH, E0203_UNDEFINED_SYMBOL, E0207_INVALID_FIELD,
 };
 
 static TMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
@@ -271,8 +271,8 @@ fn main() {
     "expected parenthesized dot-call hint, got: {errs:?}"
   );
 
-  // 4. Record function-field precedence: if record has a function-typed field `run`, `b.run(1)` must NOT
-  //    silently dispatch to free `fn run(b: Boxed, x: i64) -> i64`.
+  // 4. Record function-field precedence: if record has a function-typed field `run`, `b.run(41)` invokes
+  //    the field via Tier 2 `CallIndirect` rather than free `fn run(b: Boxed, x: i64) -> i64`.
   let field_collision = r#"
 type Boxed = (run: fn(i64) -> i64);
 
@@ -285,11 +285,14 @@ fn invoke(b: Boxed) -> i64 {
 }
 "#;
   let ast2 = gobln::parse_source("field_collision.gob", field_collision).expect("parse");
-  let errs2 = gobln::check_program("field_collision.gob", field_collision, &ast2)
-    .expect_err("function-typed field must take precedence over dot-call sugar");
+  let typed2 = gobln::check_program("field_collision.gob", field_collision, &ast2)
+    .expect("function-typed field call should lower via Tier 2 CallIndirect");
+  let invoke_fn = typed2.functions.iter().find(|f| f.name == "invoke").expect("invoke fn");
+  let tail = invoke_fn.body.tail.as_ref().expect("invoke tail");
   assert!(
-    errs2.iter().any(|e| e.error_code == E0208_INVALID_OPERATION),
-    "expected E0208_INVALID_OPERATION on function-field collision, got: {errs2:?}"
+    matches!(tail.kind, gobln_typeck::TypedExprKind::CallIndirect(_)),
+    "expected CallIndirect on record field `run`, got: {:?}",
+    tail.kind
   );
 }
 

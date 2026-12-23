@@ -1628,6 +1628,23 @@ impl<'a> TypeChecker<'a> {
       for (i, a) in args.iter().enumerate() {
         let exp = edef.params.get(i).map(|(_, t)| t);
         let ta = self.check_expr(a, exp);
+        if matches!(ta.ty, Ty::Closure(_))
+          || matches!(ta.kind, TypedExprKind::ClosureErase { .. })
+          || matches!(exp, Some(Ty::Fn { .. }))
+        {
+          self.diagnostics.push(
+            self
+              .diag(
+                E0214_INVALID_FFI,
+                format!(
+                  "capturing closure cannot be passed as argument {} of `extern \"C\"` function `{fn_name}`",
+                  i + 1
+                ),
+                ta.span,
+              )
+              .with_hint("Extern/FFI callbacks must be non-capturing functions."),
+          );
+        }
         if let Some(exp_ty) = exp {
           self.expect_ty_match(exp_ty, &ta.ty, ta.span, &format!("argument {} of extern `{fn_name}`", i + 1));
         }

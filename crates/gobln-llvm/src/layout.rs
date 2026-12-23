@@ -38,6 +38,7 @@ pub fn native_size(ty: IrType) -> u64 {
     | IrType::OutBufPtr
     | IrType::ManagedPtr
     | IrType::BigIntPtr => 8,
+    IrType::FnPtr => 16,
   }
 }
 
@@ -78,6 +79,7 @@ pub fn llvm_ty(ty: IrType) -> &'static str {
     | IrType::OutBufPtr
     | IrType::ManagedPtr
     | IrType::BigIntPtr => "ptr",
+    IrType::FnPtr => "{ ptr, ptr }",
   }
 }
 
@@ -96,6 +98,7 @@ pub fn is_ptr_ty(ty: IrType) -> bool {
 #[derive(Debug, Clone)]
 pub struct NativeStructLayout {
   pub is_c_repr: bool,
+  pub is_closure_env: bool,
   pub has_rc_fields: bool,
   pub total_size: u64,
   pub field_offsets: Vec<u64>,
@@ -161,6 +164,7 @@ fn compute_struct(s: &StructLayout) -> NativeStructLayout {
 
   NativeStructLayout {
     is_c_repr: s.is_c_repr,
+    is_closure_env: s.is_closure_env,
     has_rc_fields,
     total_size,
     field_offsets,

@@ -297,7 +297,9 @@ pub fn inst_local_effect_flags(inst: &IrInst) -> FnEffectFlags {
     IrInst::MulModU64 { .. } => t,
 
     // Pure heap/RC allocations (safe to eliminate if result is unused pre-RC)
-    IrInst::StructNew { .. }
+    | IrInst::StructNew { .. }
+    | IrInst::FnMake { .. }
+    | IrInst::ClosureMake { .. }
     | IrInst::EnumNew { .. }
     | IrInst::DictNew { .. }
     | IrInst::StringConcat { .. }
@@ -389,6 +391,7 @@ pub fn inst_local_effect_flags(inst: &IrInst) -> FnEffectFlags {
 
     // Unknown / indirect / effect / host / extern / concurrency / FFI calls
     IrInst::DictCall { .. }
+    | IrInst::CallIndirect { .. }
     | IrInst::EffectCall { .. }
     | IrInst::HostCall { .. }
     | IrInst::ExternCall { .. }
@@ -749,6 +752,22 @@ pub fn visit_inst_locals_mut(inst: &mut IrInst, mut f: impl FnMut(&mut LocalId, 
     }
     IrInst::DictCall { dst, dict, args, .. } | IrInst::EffectCall { dst, dict, args, .. } => {
       f(dict, false);
+      for a in args {
+        f(a, false);
+      }
+      if let Some(d) = dst {
+        f(d, true);
+      }
+    }
+    IrInst::FnMake { dst, .. } => {
+      f(dst, true);
+    }
+    IrInst::ClosureMake { dst, env, .. } => {
+      f(env, false);
+      f(dst, true);
+    }
+    IrInst::CallIndirect { dst, callee, args, .. } => {
+      f(callee, false);
       for a in args {
         f(a, false);
       }

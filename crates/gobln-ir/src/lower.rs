@@ -293,6 +293,7 @@ impl ModuleLowerer {
         id: sid,
         name: s.name.clone(),
         is_c_repr: s.is_c_repr,
+        is_closure_env: false,
         total_size: 8,
         fields: Vec::new(),
       });
@@ -441,7 +442,7 @@ impl ModuleLowerer {
         let sid = self.intern_tuple_struct(&ir_elems);
         IrType::StructPtr(sid)
       }
-      Ty::Fn { .. } => IrType::I32,
+      Ty::Fn { .. } => IrType::FnPtr,
       Ty::Closure(c) => IrType::StructPtr(StructId(c.env_ty_id.0 as u32)),
       Ty::RawPtr => IrType::RawPtr,
       Ty::OutBuf(_) => IrType::OutBufPtr,
@@ -3061,10 +3062,10 @@ impl<'m> FnBuilder<'m> {
         }
       }
       TypedExprKind::FnRef(fn_id) => {
-        let dst = self.new_local(IrType::I32);
-        self.emit(IrInst::ConstI32 {
+        let dst = self.new_local(IrType::FnPtr);
+        self.emit(IrInst::FnMake {
           dst,
-          val: fn_id.0 as i32,
+          func: FuncId(fn_id.0 as u32),
         });
         Some(dst)
       }
@@ -3106,6 +3107,55 @@ impl<'m> FnBuilder<'m> {
           return None;
         }
         res
+      }
+      TypedExprKind::ClosureErase {
+        env_type_id,
+        fn_id,
+        closure,
+      } => {
+        if let Some(sl) = self.module.structs.get_mut(env_type_id.0) {
+          sl.is_closure_env = true;
+        }
+        let env_local = self.lower_expr(closure).expect("erased closure env local");
+        let dst = self.new_local(IrType::FnPtr);
+        self.emit(IrInst::ClosureMake {
+          dst,
+          func: FuncId(fn_id.0 as u32),
+          env: env_local,
+        });
+        Some(dst)
+      }
+      TypedExprKind::CallIndirect(ci) => {
+        let callee_local = self.lower_expr(&ci.callee).expect("indirect callee local");
+        let mut arg_locals = Vec::with_capacity(ci.args.len());
+        let mut arg_tys = Vec::with_capacity(ci.param_tys.len());
+        for (a, pty) in ci.args.iter().zip(ci.param_tys.iter()) {
+          let v = self.lower_expr(a);
+          if self.cur_block_terminated() {
+            return None;
+          }
+          let pir = self.module.lower_ty(pty);
+          if pir != IrType::Unit {
+            if let Some(l) = v {
+              arg_locals.push(l);
+              arg_tys.push(pir);
+            }
+          }
+        }
+        let ret_ir = self.module.lower_ty(&ci.ret_ty);
+        let dst = if ret_ir == IrType::Unit { None } else { Some(self.new_local(ret_ir)) };
+        self.emit(IrInst::CallIndirect {
+          dst,
+          callee: callee_local,
+          args: arg_locals,
+          arg_tys,
+          ret_ty: ret_ir,
+        });
+        if expr.ty == Ty::Never && !self.cur_block_terminated() {
+          self.terminate(Terminator::Unreachable);
+          return None;
+        }
+        dst
       }
       TypedExprKind::Tuple(elems) => {
         let IrType::StructPtr(sid) = ir_ty else {
@@ -16541,6 +16591,10 @@ fn expr_contains_return(expr: &TypedExpr) -> bool {
     | TypedExprKind::Error => false,
     TypedExprKind::ClosureNew { captures: es, .. } => es.iter().any(expr_contains_return),
     TypedExprKind::ClosureCall { env, args: es, .. } => expr_contains_return(env) || es.iter().any(expr_contains_return),
+    TypedExprKind::ClosureErase { closure, .. } => expr_contains_return(closure),
+    TypedExprKind::CallIndirect(ci) => {
+      expr_contains_return(&ci.callee) || ci.args.iter().any(expr_contains_return)
+    }
     TypedExprKind::Block(b) | TypedExprKind::CatchBlock { body: b, .. } => block_contains_return(b),
     TypedExprKind::If {
       cond,
@@ -16721,6 +16775,10 @@ fn expr_escapes_var(expr: &TypedExpr, name: &str) -> bool {
     TypedExprKind::ClosureNew { captures, .. } => captures.iter().any(|c| expr_escapes_var(c, name)),
     TypedExprKind::ClosureCall { env, args, .. } => {
       expr_escapes_var(env, name) || args.iter().any(|a| expr_escapes_var(a, name))
+    }
+    TypedExprKind::ClosureErase { closure, .. } => expr_escapes_var(closure, name),
+    TypedExprKind::CallIndirect(ci) => {
+      expr_escapes_var(&ci.callee, name) || ci.args.iter().any(|a| expr_escapes_var(a, name))
     }
     // Read-only Slice/Vec indexing: `base` is only read, never escaped.
     TypedExprKind::Index { base, index } => {

@@ -21,6 +21,9 @@ pub fn infer_borrows(module: &mut IrModule) {
   // Address-taken functions (trait dicts, effect handlers, Map/SortedMap callbacks, async tasks)
   // keep uniform `Owned` ABI so indirect thunks never need per-target ownership dispatch.
   let mut address_taken: HashSet<FuncId> = HashSet::new();
+  // Tier 2 closure bodies (`ClosureMake` targets): param 0 (`env`) MUST remain `Ownership::Borrowed`
+  // while user params 1.. stay `Ownership::Owned` to match the uniform `CallIndirect` ABI.
+  let mut closure_targets: HashSet<FuncId> = HashSet::new();
   for d in &module.dicts {
     for &m in &d.methods {
       address_taken.insert(m);
@@ -53,6 +56,12 @@ pub fn infer_borrows(module: &mut IrModule) {
           IrInst::AsyncTimeoutCall { body_fn, .. } | IrInst::AsyncOffloadCall { body_fn, .. } => {
             address_taken.insert(*body_fn);
           }
+          IrInst::FnMake { func, .. } => {
+            address_taken.insert(*func);
+          }
+          IrInst::ClosureMake { func, .. } => {
+            closure_targets.insert(*func);
+          }
           _ => {}
         }
       }
@@ -66,13 +75,19 @@ pub fn infer_borrows(module: &mut IrModule) {
     .iter()
     .map(|f| {
       let is_addr = address_taken.contains(&f.id);
+      let is_closure_target = closure_targets.contains(&f.id);
       f.params
         .iter()
-        .map(
-          |(_, ty, own)| {
-            if is_addr || !ty.is_heap_rc() { *own == Ownership::Borrowed } else { true }
-          },
-        )
+        .enumerate()
+        .map(|(pi, (_, ty, own))| {
+          if is_closure_target {
+            pi == 0 && ty.is_heap_rc()
+          } else if is_addr || !ty.is_heap_rc() {
+            *own == Ownership::Borrowed
+          } else {
+            true
+          }
+        })
         .collect()
     })
     .collect();
@@ -82,7 +97,9 @@ pub fn infer_borrows(module: &mut IrModule) {
   while changed {
     changed = false;
     for fi in 0..num_fns {
-      if address_taken.contains(&module.functions[fi].id) {
+      if address_taken.contains(&module.functions[fi].id)
+        || closure_targets.contains(&module.functions[fi].id)
+      {
         continue;
       }
       let func = &module.functions[fi];

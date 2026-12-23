@@ -612,8 +612,8 @@ fn fn_memcpy(_off: u32) -> Function {
 /// Perceus RC decrement & deterministic deallocation `$rc_dec(ptr: i32, kind: i32)`.
 /// kind: 0=Simple, 1=WithDataAt16, 2=WithDataAt20, 3=WithDataAt12, 4=Map(16+20)
 fn fn_rc_dec(off: u32) -> Function {
-  // params: 0=ptr, 1=kind; local 2=rc
-  let mut f = Function::new([(1, ValType::I32)]);
+  // params: 0=ptr, 1=kind; locals: 2=rc/tmp, 3=i, 4=data_ptr
+  let mut f = Function::new([(3, ValType::I32)]);
   f.instruction(&Instruction::LocalGet(0));
   f.instruction(&Instruction::I32Eqz);
   f.instruction(&Instruction::If(BlockType::Empty));
@@ -640,13 +640,44 @@ fn fn_rc_dec(off: u32) -> Function {
 
   f.instruction(&Instruction::I32Eqz);
   f.instruction(&Instruction::If(BlockType::Empty));
-  // kind == 1 -> free([ptr+16])
+  // kind == 1 -> Vec: if [ptr+20]==9 (Vec[FnPtr]), rc_dec each element's env_ptr ([data+i*8+4], 9); then free([ptr+16])
   f.instruction(&Instruction::LocalGet(1));
   f.instruction(&Instruction::I32Const(1));
   f.instruction(&Instruction::I32Eq);
   f.instruction(&Instruction::If(BlockType::Empty));
   f.instruction(&Instruction::LocalGet(0));
   f.instruction(&Instruction::I32Load(ma(16, 2)));
+  f.instruction(&Instruction::LocalSet(4));
+  f.instruction(&Instruction::LocalGet(0));
+  f.instruction(&Instruction::I32Load(ma(20, 2)));
+  f.instruction(&Instruction::I32Const(9));
+  f.instruction(&Instruction::I32Eq);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::I32Const(0));
+  f.instruction(&Instruction::LocalSet(3));
+  f.instruction(&Instruction::Loop(BlockType::Empty));
+  f.instruction(&Instruction::LocalGet(3));
+  f.instruction(&Instruction::LocalGet(0));
+  f.instruction(&Instruction::I32Load(ma(4, 2)));
+  f.instruction(&Instruction::I32LtU);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::LocalGet(4));
+  f.instruction(&Instruction::LocalGet(3));
+  f.instruction(&Instruction::I32Const(8));
+  f.instruction(&Instruction::I32Mul);
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::I32Load(ma(4, 2)));
+  f.instruction(&Instruction::I32Const(9));
+  f.instruction(&Instruction::Call(off + RT_RC_DEC));
+  f.instruction(&Instruction::LocalGet(3));
+  f.instruction(&Instruction::I32Const(1));
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::LocalSet(3));
+  f.instruction(&Instruction::Br(1));
+  f.instruction(&Instruction::End);
+  f.instruction(&Instruction::End);
+  f.instruction(&Instruction::End);
+  f.instruction(&Instruction::LocalGet(4));
   f.instruction(&Instruction::Call(off + RT_FREE));
   f.instruction(&Instruction::End);
 
@@ -703,6 +734,26 @@ fn fn_rc_dec(off: u32) -> Function {
   f.instruction(&Instruction::I32Load(ma(4, 2)));
   f.instruction(&Instruction::I32Const(1));
   f.instruction(&Instruction::Call(off + RT_RC_DEC));
+  f.instruction(&Instruction::End);
+
+  // kind == 9 -> ClosureEnv: drop_idx = [ptr+4]; if drop_idx != 0 { call_indirect (type 2: i32->())(ptr, drop_idx) }
+  f.instruction(&Instruction::LocalGet(1));
+  f.instruction(&Instruction::I32Const(9));
+  f.instruction(&Instruction::I32Eq);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::LocalGet(0));
+  f.instruction(&Instruction::I32Load(ma(4, 2)));
+  f.instruction(&Instruction::LocalTee(2));
+  f.instruction(&Instruction::I32Const(0));
+  f.instruction(&Instruction::I32Ne);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::LocalGet(0));
+  f.instruction(&Instruction::LocalGet(2));
+  f.instruction(&Instruction::CallIndirect {
+    type_index: 2,
+    table_index: 0,
+  });
+  f.instruction(&Instruction::End);
   f.instruction(&Instruction::End);
 
   // Free header itself
@@ -993,6 +1044,9 @@ fn fn_vec_new(off: u32) -> Function {
   f.instruction(&Instruction::LocalGet(2));
   f.instruction(&Instruction::LocalGet(3));
   f.instruction(&Instruction::I32Store(ma(16, 2)));
+  f.instruction(&Instruction::LocalGet(2));
+  f.instruction(&Instruction::I32Const(0));
+  f.instruction(&Instruction::I32Store(ma(20, 2)));
 
   f.instruction(&Instruction::LocalGet(2));
   f.instruction(&Instruction::End);
@@ -1003,8 +1057,8 @@ fn fn_vec_new(off: u32) -> Function {
 /// When `rc == 1`, mutates/grows in-place; when `rc > 1`, performs CoW clone + `$rc_dec(v, 1)`.
 fn fn_vec_ensure_unique(off: u32) -> Function {
   // params: 0=v, 1=extra
-  // locals: 2=len, 3=cap, 4=elem_size, 5=old_data, 6=new_cap, 7=new_data, 8=new_v
-  let mut f = Function::new([(7, ValType::I32)]);
+  // locals: 2=len, 3=cap, 4=elem_size, 5=old_data, 6=new_cap, 7=new_data, 8=new_v, 9=i, 10=ep
+  let mut f = Function::new([(9, ValType::I32)]);
   f.instruction(&Instruction::LocalGet(0));
   f.instruction(&Instruction::I32Load(ma(4, 2)));
   f.instruction(&Instruction::LocalSet(2));
@@ -1108,17 +1162,68 @@ fn fn_vec_ensure_unique(off: u32) -> Function {
   f.instruction(&Instruction::LocalGet(2));
   f.instruction(&Instruction::I32Store(ma(4, 2)));
 
+  // Preserve element RC tag ([v+20]) on CoW clone.
+  f.instruction(&Instruction::LocalGet(8));
+  f.instruction(&Instruction::LocalGet(0));
+  f.instruction(&Instruction::I32Load(ma(20, 2)));
+  f.instruction(&Instruction::I32Store(ma(20, 2)));
+
   f.instruction(&Instruction::LocalGet(2));
   f.instruction(&Instruction::I32Const(0));
   f.instruction(&Instruction::I32GtS);
   f.instruction(&Instruction::If(BlockType::Empty));
   f.instruction(&Instruction::LocalGet(8));
   f.instruction(&Instruction::I32Load(ma(16, 2)));
+  f.instruction(&Instruction::LocalTee(7));
   f.instruction(&Instruction::LocalGet(5));
   f.instruction(&Instruction::LocalGet(2));
   f.instruction(&Instruction::LocalGet(4));
   f.instruction(&Instruction::I32Mul);
   f.instruction(&Instruction::Call(off + RT_MEMCPY));
+  // If Vec[FnPtr] ([v+20] == 9), RcInc each element's non-zero env_ptr ([data+i*8+4]).
+  f.instruction(&Instruction::LocalGet(0));
+  f.instruction(&Instruction::I32Load(ma(20, 2)));
+  f.instruction(&Instruction::I32Const(9));
+  f.instruction(&Instruction::I32Eq);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::I32Const(0));
+  f.instruction(&Instruction::LocalSet(9));
+  f.instruction(&Instruction::Loop(BlockType::Empty));
+  f.instruction(&Instruction::LocalGet(9));
+  f.instruction(&Instruction::LocalGet(2));
+  f.instruction(&Instruction::I32LtU);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::LocalGet(7));
+  f.instruction(&Instruction::LocalGet(9));
+  f.instruction(&Instruction::I32Const(8));
+  f.instruction(&Instruction::I32Mul);
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::I32Load(ma(4, 2)));
+  f.instruction(&Instruction::LocalTee(10));
+  f.instruction(&Instruction::I32Const(0));
+  f.instruction(&Instruction::I32Ne);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::LocalGet(10));
+  f.instruction(&Instruction::I32Load(ma(0, 2)));
+  f.instruction(&Instruction::I32Const(0));
+  f.instruction(&Instruction::I32GtS);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::LocalGet(10));
+  f.instruction(&Instruction::LocalGet(10));
+  f.instruction(&Instruction::I32Load(ma(0, 2)));
+  f.instruction(&Instruction::I32Const(1));
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::I32Store(ma(0, 2)));
+  f.instruction(&Instruction::End);
+  f.instruction(&Instruction::End);
+  f.instruction(&Instruction::LocalGet(9));
+  f.instruction(&Instruction::I32Const(1));
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::LocalSet(9));
+  f.instruction(&Instruction::Br(1));
+  f.instruction(&Instruction::End);
+  f.instruction(&Instruction::End);
+  f.instruction(&Instruction::End);
   f.instruction(&Instruction::End);
 
   f.instruction(&Instruction::LocalGet(0));

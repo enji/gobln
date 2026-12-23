@@ -1,6 +1,15 @@
 use std::collections::{HashMap, HashSet};
 
-use crate::ir::{BlockId, IrFunction, IrInst, IrModule, IrType, LocalId, Ownership, Terminator};
+use crate::ir::{BlockId, IrFunction, IrInst, IrModule, IrType, LocalId, Ownership, RcKind, StructLayout, Terminator};
+
+fn rc_kind_of(structs: &[StructLayout], ty: IrType) -> Option<RcKind> {
+  match ty {
+    IrType::StructPtr(sid) if structs.get(sid.0 as usize).is_some_and(|s| s.is_closure_env) => {
+      Some(RcKind::ClosureEnv)
+    }
+    _ => ty.rc_kind(),
+  }
+}
 
 /// Perceus / FBIP Last-Use Analysis and Precise Reference Counting pass.
 ///
@@ -26,12 +35,13 @@ pub fn insert_reference_counting(module: &mut IrModule) {
     })
     .collect();
 
+  let structs = &module.structs;
   for func in &mut module.functions {
-    insert_rc_for_fn(func, &callee_borrows);
+    insert_rc_for_fn(func, structs, &callee_borrows);
   }
 }
 
-fn insert_rc_for_fn(func: &mut IrFunction, callee_borrows: &[Vec<bool>]) {
+fn insert_rc_for_fn(func: &mut IrFunction, structs: &[StructLayout], callee_borrows: &[Vec<bool>]) {
   let num_blocks = func.blocks.len();
   if num_blocks == 0 {
     return;
@@ -190,7 +200,7 @@ fn insert_rc_for_fn(func: &mut IrFunction, callee_borrows: &[Vec<bool>]) {
         .collect();
       dead_params.sort_by_key(|l| l.0);
       for ptr in dead_params {
-        if let Some(kind) = func.locals[ptr.0 as usize].rc_kind() {
+        if let Some(kind) = rc_kind_of(structs, func.locals[ptr.0 as usize]) {
           new_insts.push(IrInst::RcDec { ptr, kind });
           new_locs.push(None);
         }
@@ -213,7 +223,7 @@ fn insert_rc_for_fn(func: &mut IrFunction, callee_borrows: &[Vec<bool>]) {
         .collect();
       dead_on_entry.sort_by_key(|l| l.0);
       for ptr in dead_on_entry {
-        if let Some(kind) = func.locals[ptr.0 as usize].rc_kind() {
+        if let Some(kind) = rc_kind_of(structs, func.locals[ptr.0 as usize]) {
           new_insts.push(IrInst::RcDec { ptr, kind });
           new_locs.push(None);
         }
@@ -292,7 +302,7 @@ fn insert_rc_for_fn(func: &mut IrFunction, callee_borrows: &[Vec<bool>]) {
       }
       dead_borrowed.sort_by_key(|l| l.0);
       for ptr in dead_borrowed {
-        if let Some(kind) = func.locals[ptr.0 as usize].rc_kind() {
+        if let Some(kind) = rc_kind_of(structs, func.locals[ptr.0 as usize]) {
           new_insts.push(IrInst::RcDec { ptr, kind });
           new_locs.push(None);
         }
@@ -302,7 +312,7 @@ fn insert_rc_for_fn(func: &mut IrFunction, callee_borrows: &[Vec<bool>]) {
       if let Some(d) = def_local
         && is_rc(d)
         && !after.contains(&d)
-        && let Some(kind) = func.locals[d.0 as usize].rc_kind()
+        && let Some(kind) = rc_kind_of(structs, func.locals[d.0 as usize])
       {
         new_insts.push(IrInst::RcDec { ptr: d, kind });
         new_locs.push(None);
@@ -360,6 +370,8 @@ pub(crate) fn inst_def(inst: &IrInst) -> Option<LocalId> {
     | IrInst::BinOp { dst, .. }
     | IrInst::UnOp { dst, .. }
     | IrInst::StructNew { dst, .. }
+    | IrInst::FnMake { dst, .. }
+    | IrInst::ClosureMake { dst, .. }
     | IrInst::StructGet { dst, .. }
     | IrInst::EnumNew { dst, .. }
     | IrInst::EnumTag { dst, .. }
@@ -473,6 +485,7 @@ pub(crate) fn inst_def(inst: &IrInst) -> Option<LocalId> {
     | IrInst::BigIntModPow { dst, .. } => Some(*dst),
     IrInst::BigIntParseRadix { dst_val, .. } => Some(*dst_val),
     IrInst::Call { dst, .. }
+    | IrInst::CallIndirect { dst, .. }
     | IrInst::DictCall { dst, .. }
     | IrInst::EffectCall { dst, .. }
     | IrInst::HostCall { dst, .. }
@@ -522,7 +535,8 @@ pub(crate) fn inst_consumed_uses_non_call(inst: &IrInst) -> Vec<LocalId> {
     IrInst::GridSet { grid, val, .. } => vec![*grid, *val],
     IrInst::BitSetInsert { bs, .. } | IrInst::BitSetRemove { bs, .. } => vec![*bs],
     IrInst::StringAppend { base, .. } | IrInst::StringPushChar { base, .. } => vec![*base],
-    IrInst::DictCall { args, .. } | IrInst::EffectCall { args, .. } => args.clone(),
+    IrInst::DictCall { args, .. } | IrInst::EffectCall { args, .. } | IrInst::CallIndirect { args, .. } => args.clone(),
+    IrInst::ClosureMake { env, .. } => vec![*env],
     IrInst::EffectDictNew { env_ptr, .. }
     | IrInst::AsyncOffloadCall { env_ptr, .. }
     | IrInst::AsyncTimeoutCall { env_ptr, .. } => env_ptr.iter().copied().collect(),
@@ -635,6 +649,7 @@ fn inst_borrowed_uses(inst: &IrInst, callee_borrows: &[Vec<bool>]) -> Vec<LocalI
     IrInst::MathF64Binary { lhs, rhs, .. } => vec![*lhs, *rhs],
     IrInst::RcInc { ptr } | IrInst::RcDec { ptr, .. } | IrInst::RcIsUnique { ptr, .. } => vec![*ptr],
     IrInst::EffectCall { dict, .. } => vec![*dict],
+    IrInst::CallIndirect { callee, .. } => vec![*callee],
     IrInst::HostCall { args, .. } | IrInst::ExternCall { args, .. } => args.clone(),
     IrInst::FfiStrToCStr { s, .. } => vec![*s],
     IrInst::FfiVecDataPtr { vec, .. } => vec![*vec],

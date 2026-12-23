@@ -74,6 +74,14 @@ pub enum TypedStmt {
 }
 
 #[derive(Debug, Clone)]
+pub struct TypedCallIndirect {
+  pub callee: TypedExpr,
+  pub args: Vec<TypedExpr>,
+  pub param_tys: Vec<Ty>,
+  pub ret_ty: Ty,
+}
+
+#[derive(Debug, Clone)]
 pub struct TypedLambda {
   pub params: Vec<(String, Ty)>,
   pub body: TypedBlock,
@@ -503,6 +511,14 @@ pub enum TypedExprKind {
     env: Box<TypedExpr>,
     args: Vec<TypedExpr>,
   },
+  /// Boxes a Tier 1 capturing lambda (`Ty::Closure`) into a Tier 2 2-word fat pointer `Ty::Fn`.
+  ClosureErase {
+    env_type_id: TypeId,
+    fn_id: FnId,
+    closure: Box<TypedExpr>,
+  },
+  /// Unified indirect call through a Tier 2 2-word fat pointer `Ty::Fn` (`(env_ptr, args...) -> ret`).
+  CallIndirect(Box<TypedCallIndirect>),
   Tuple(Vec<TypedExpr>),
   /// Bidirectional coercion of an anonymous tuple literal `(e1, e2)` (plus default fields) into a nominal `type`.
   NominalTuple {

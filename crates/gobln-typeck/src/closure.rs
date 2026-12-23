@@ -249,7 +249,8 @@ fn collect_expr(
 }
 
 /// Centralized Tier 1 escape-boundary diagnostic (`E0215_ESCAPING_CLOSURE`).
-/// When Tier 2 fat-closure boxing is added later, this seam is replaced by `(code, env_ptr)` boxing.
+/// Retained for diagnostic constant stability; Tier 2 fat-closure boxing handles escaping closures.
+#[allow(dead_code)]
 pub(crate) fn emit_escaping_closure_diag(checker: &mut TypeChecker<'_>, span: Span, context: &str) {
   checker.diagnostics.push(
     checker
@@ -266,8 +267,51 @@ pub(crate) fn emit_escaping_closure_diag(checker: &mut TypeChecker<'_>, span: Sp
   );
 }
 
+/// Converts a `TypedExpr` of type `Ty::Closure` into a Tier 2 2-word fat pointer `Ty::Fn`
+/// wrapped in `TypedExprKind::ClosureErase`. Returns non-closure expressions unchanged.
+pub(crate) fn erase_closure_to_fn(expr: TypedExpr) -> TypedExpr {
+  let span = expr.span;
+  let Ty::Closure(c) = expr.ty.clone() else {
+    return expr;
+  };
+  let fn_ty = Ty::Fn {
+    params: c.params,
+    ret: Box::new(c.ret),
+    effects: c.effects,
+  };
+  TypedExpr {
+    kind: TypedExprKind::ClosureErase {
+      env_type_id: c.env_ty_id,
+      fn_id: c.fn_id,
+      closure: Box::new(expr),
+    },
+    ty: fn_ty,
+    span,
+  }
+}
+
+/// Coerces `expr` from `Ty::Closure` to `Ty::Fn` when `expected` is a `Ty::Fn` slot.
+pub(crate) fn coerce_closure_if_expected_fn(checker: &TypeChecker<'_>, expr: TypedExpr, expected: &Ty) -> TypedExpr {
+  if matches!(checker.resolve_ty(&expr.ty), Ty::Closure(_)) && matches!(checker.resolve_ty(expected), Ty::Fn { .. }) {
+    erase_closure_to_fn(expr)
+  } else {
+    expr
+  }
+}
+
+/// Returns `true` if `a` and `b` represent compatible callable signatures (allowing
+/// heterogeneous `Ty::Closure` + `Ty::Closure` or `Ty::Closure` + `Ty::Fn` to merge as `Ty::Fn`).
+pub(crate) fn closure_fn_sig_of(checker: &TypeChecker<'_>, ty: &Ty) -> Option<(Vec<Ty>, Ty, Vec<String>)> {
+  match checker.resolve_ty(ty) {
+    Ty::Fn { params, ret, effects } => Some((params, *ret, effects)),
+    Ty::Closure(c) => Some((c.params, c.ret, c.effects)),
+    _ => None,
+  }
+}
+
 /// Rejects `ty` if it contains any `Ty::Closure` escaping into a return value, collection,
 /// struct/enum field, or type-erased slot.
+#[allow(dead_code)]
 pub(crate) fn forbid_escaping_closure_ty(checker: &mut TypeChecker<'_>, ty: &Ty, span: Span, context: &str) -> bool {
   let r = checker.resolve_ty(ty);
   if matches!(r, Ty::Closure(_)) {
@@ -486,6 +530,93 @@ impl<'a> TypeChecker<'a> {
     self.build_tier1_closure_expr(lam, captures, param_tys, expected_ret.as_ref(), span)
   }
 
+  /// Checks a capturing lambda directly in an expected `Ty::Fn` slot by boxing it into a
+  /// Tier 2 2-word fat pointer (`TypedExprKind::ClosureErase`).
+  pub(crate) fn check_erased_lambda(
+    &mut self,
+    lam: &Lambda,
+    captures: Vec<(String, Ty)>,
+    params: &[Ty],
+    ret: &Ty,
+    effects: &[String],
+    span: Span,
+  ) -> TypedExpr {
+    let prev_effects = self.current_effects.clone();
+    self.current_effects = effects.iter().cloned().collect();
+    let closure_expr = self.build_tier1_closure_expr(lam, captures, params.to_vec(), Some(ret), span);
+    self.current_effects = prev_effects;
+    let Ty::Closure(c) = closure_expr.ty.clone() else {
+      return closure_expr;
+    };
+    if c.params.len() == params.len() {
+      for (a, e) in c.params.iter().zip(params.iter()) {
+        self.expect_ty_match(e, a, span, "lambda parameter");
+      }
+    }
+    self.expect_ty_match(ret, &c.ret, closure_expr.span, "lambda return value");
+    let fn_ty = Ty::Fn {
+      params: params.to_vec(),
+      ret: Box::new(ret.clone()),
+      effects: effects.to_vec(),
+    };
+    TypedExpr {
+      kind: TypedExprKind::ClosureErase {
+        env_type_id: c.env_ty_id,
+        fn_id: c.fn_id,
+        closure: Box::new(closure_expr),
+      },
+      ty: fn_ty,
+      span,
+    }
+  }
+
+  /// Checks a unified indirect call through an erased `Ty::Fn` value (`callee(args...)`).
+  pub(crate) fn check_indirect_call(
+    &mut self,
+    callee: TypedExpr,
+    label: &str,
+    args: &[Expr],
+    span: Span,
+  ) -> TypedExpr {
+    let Ty::Fn { params, ret, effects } = self.resolve_ty(&callee.ty) else {
+      return self.err_expr(span);
+    };
+    if args.len() != params.len() {
+      self.diagnostics.push(
+        self
+          .diag(
+            E0206_ARITY_MISMATCH,
+            format!("function value `{label}` expects {} argument(s), found {}", params.len(), args.len()),
+            span,
+          )
+          .with_expected(params.len().to_string())
+          .with_actual(args.len().to_string()),
+      );
+    }
+    for eff in &effects {
+      self.require_effect_with_actual(eff, Some(&effects), label, span);
+    }
+    let mut typed_args = Vec::with_capacity(args.len());
+    for (idx, arg) in args.iter().enumerate() {
+      let exp = params.get(idx);
+      let ta = self.check_expr(arg, exp);
+      if let Some(exp_ty) = exp {
+        self.expect_ty_match(exp_ty, &ta.ty, ta.span, &format!("argument {} of `{label}`", idx + 1));
+      }
+      typed_args.push(ta);
+    }
+    TypedExpr {
+      kind: TypedExprKind::CallIndirect(Box::new(crate::typed_ast::TypedCallIndirect {
+        callee,
+        args: typed_args,
+        param_tys: params,
+        ret_ty: (*ret).clone(),
+      })),
+      ty: *ret,
+      span,
+    }
+  }
+
   /// Checks a direct call to a local `Ty::Closure` variable `f(args...)`.
   pub(crate) fn check_closure_var_call(
     &mut self,
@@ -664,38 +795,17 @@ impl<'a> TypeChecker<'a> {
     }
 
     // Look up AST `FnDecl` of the callee for specialization.
+    // If unavailable, recursive, over-depth, or over budget, fall back to Tier 2 fat-closure boxing (`None`).
     let Some((owner_mod, decl)) = self.hof_fn_decls.get(&fn_id).cloned() else {
-      let has_cap = sig.params.iter().zip(args.iter()).any(|((_, pty), arg)| {
-        matches!(pty, Ty::Fn { .. })
-          && match &arg.kind {
-            ExprKind::Lambda(lam) => !collect_lambda_free_vars(self, lam).is_empty(),
-            ExprKind::Var(name) => matches!(self.lookup_var(name), Some(Ty::Closure(_))),
-            _ => false,
-          }
-      });
-      if has_cap {
-        emit_escaping_closure_diag(self, span, &format!("unspecializable call to `{fn_name}`"));
-        return Some(self.err_expr(span));
-      }
       return None;
     };
 
-    // Bounded recursion & code-size guard.
-    if self.closure_spec_stack.contains(&fn_id) || self.closure_spec_stack.len() >= MAX_CLOSURE_SPEC_DEPTH {
-      emit_escaping_closure_diag(
-        self,
-        span,
-        &format!("recursive or over-depth higher-order call to `{fn_name}`"),
-      );
-      return Some(self.err_expr(span));
-    }
-    if self.closure_spec_count >= MAX_CLOSURE_SPEC_COUNT {
-      emit_escaping_closure_diag(
-        self,
-        span,
-        &format!("higher-order specialization budget exceeded in call to `{fn_name}`"),
-      );
-      return Some(self.err_expr(span));
+    // Bounded recursion & code-size guard (fall back to Tier 2 fat-closure boxing).
+    if self.closure_spec_stack.contains(&fn_id)
+      || self.closure_spec_stack.len() >= MAX_CLOSURE_SPEC_DEPTH
+      || self.closure_spec_count >= MAX_CLOSURE_SPEC_COUNT
+    {
+      return None;
     }
 
     // Type-check arguments: capturing lambdas become unique `Ty::Closure` values;

@@ -170,6 +170,11 @@ pub fn eliminate_dead_code(module: &mut IrModule, keep_tests: bool) {
               queue.push_back(*body_fn);
             }
           }
+          IrInst::FnMake { func, .. } | IrInst::ClosureMake { func, .. } => {
+            if reachable.insert(*func) {
+              queue.push_back(*func);
+            }
+          }
           _ => {}
         }
       }
@@ -268,6 +273,11 @@ pub fn eliminate_dead_code(module: &mut IrModule, keep_tests: bool) {
           IrInst::AsyncTimeoutCall { body_fn, .. } | IrInst::AsyncOffloadCall { body_fn, .. } => {
             if let Some(&mapped) = id_remap.get(body_fn) {
               *body_fn = mapped;
+            }
+          }
+          IrInst::FnMake { func, .. } | IrInst::ClosureMake { func, .. } => {
+            if let Some(&mapped) = id_remap.get(func) {
+              *func = mapped;
             }
           }
           _ => {}
