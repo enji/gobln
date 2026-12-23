@@ -585,5 +585,5 @@ Before returning Gobln code, verify every item:
 1. **Pure & canonical:** Zero `pub`, `mut`, `for`, `while`, `loop`, `return`, `iter()`, `self`, or `x as T` casts (use `widen`/`narrow`/`bitcast`/`retag`).
 2. **Delimiters & arrows:** Generics use `[...]`, paths use `.` (never `::`), `match` arms use `->` (never `=>`), records use `type Name = (...);` (never braces `{...}`).
 3. **Imports & casing:** Single-item imports use dot paths (`use std.io.Console;`), multi-item imports use braces (`use std.io.{Console, Fs};`), module qualifiers are lowercase (`vec`, `map`, `math`, `string`, `hasher`).
-4. **Traits & effects:** Only the 7 closed built-in traits are implemented via pure same-module `impl` (with `hash_into` for `Hash`, no `derive` for `Numeric`/`Parse`/`ParseRadix`); all called effects appear in `with(...)`.
+4. **Traits & effects:** the closed set of built-in traits are implemented via pure same-module `impl` (with `hash_into` for `Hash`, no `derive` for `Numeric`/`Parse`/`ParseRadix`); all called effects appear in `with(...)`.
 5. **Dot-calls & errors:** Prefer dot-call chaining (`s.trim().parse[T]()`, `x.(mod.fn)(y)`); never apply `?` directly to `Option[T]` (convert via `opt.ok_or(err)?`).

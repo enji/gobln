@@ -173,7 +173,7 @@ fn main() with(Console) {
 
 ## 6. Closed Built-in Traits (`derive`), Generic Bounds, and Type-Directed Pipelines
 
-Gobln forbids user-defined `trait` declarations and inherent `impl MyType { ... }` blocks, while allowing custom `impl` strictly for the 8 closed built-in traits (`Eq`, `Ord`, `Hash`, `Show`, `Numeric`, `Parse`, `ParseRadix`, `AsPath` — excluding built-in-only `AsPath`) on user-defined nominal types (same-module, pure, no duplicates). Derive `Eq`, `Ord`, `Hash`, `Show`, bound generic functions by closed traits (`[T: Eq]`, `[T: Show]`, `[P: AsPath]`), and compose domain functions with dot-call chaining, `and_then`, `get_or`, `to_string`, and type-directed `collect`:
+Gobln forbids user-defined `trait` declarations and inherent `impl MyType { ... }` blocks, while allowing custom `impl` strictly for the closed built-in traits (`Eq`, `Ord`, `Hash`, `Show`, `Numeric`, `Parse`, `ParseRadix`, `AsPath` — excluding built-in-only `AsPath`) on user-defined nominal types (same-module, pure, no duplicates). Derive `Eq`, `Ord`, `Hash`, `Show`, bound generic functions by closed traits (`[T: Eq]`, `[T: Show]`, `[P: AsPath]`), and compose domain functions with dot-call chaining, `and_then`, `get_or`, `to_string`, and type-directed `collect`:
 
 ```gobln
 use std.collections.map.Map;
@@ -206,7 +206,7 @@ fn main() with(Console) {
 
 ## 7. Nominal Record Constructors, First-Argument Overload Dispatch, `std.html`, and Float Total Order
 
-Construct nominal `type` records positionally or by declaration-order field labels, overload helper functions by distinct first-argument types in dot-call chains, render `std.html` with stack-allocated `Array[Attr, N]`, and compare floats with unified total order (`Ordering` / `float.ieee_eq`):
+Construct nominal `type` records positionally or by declaration-order field labels, overload helper functions by distinct first-argument types in dot-call chains, render `std.html` with non-escaping stack-allocated `Array[Attr, N]`, and compare floats with unified total order (`Ordering` / `float.ieee_eq`):
 
 ```gobln
 use std.float;
