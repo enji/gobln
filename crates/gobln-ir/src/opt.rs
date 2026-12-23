@@ -1624,3 +1624,729 @@ pub fn optimize_vec_set_fields_and_bounds(module: &mut IrModule) {
     }
   }
 }
+
+/// Option U1: Hoists `Vec` uniqueness (`rc == 1`) checks out of single-owner mutation loops by
+/// inserting a guarded preheader `VecEnsureUnique` before the outermost eligible loop header and
+/// marking all in-loop `VecSetFields` on that `Vec` family `assume_unique: true`.
+///
+/// Strict safety proof (defaults to `assume_unique: false` on any failure):
+/// - Loop header `h` has exactly one outside predecessor `pre_bb` ending in `Jump { target: h }`.
+/// - All uses/defs of any `LocalId` in the `Vec` family inside the loop are restricted to:
+///   `Copy` (staying inside the family), `VecSetFields` (updating the family), `VecFieldGet`,
+///   and `VecLen`. No calls, effect ops, closures, `RcInc`/`RcDec`, or escaping copies are allowed
+///   anywhere inside the loop.
+/// - No family local may be overwritten by a local outside the family inside the loop.
+/// - Preheader cloning is guarded against `0`-trip loops and empty `Vec`s: the hoisted
+///   `VecEnsureUnique` runs only when the loop's first-iteration entry condition holds (either
+///   statically proven `true` or cloned as a header guard) AND `VecLen(entry_v) > 0`, AND when
+///   every path through the loop body (assuming `len > 0` and non-empty entry) unconditionally
+///   reaches a `VecSetFields` on the family before exiting or looping back.
+pub fn hoist_vec_uniqueness_out_of_loops(module: &mut IrModule) {
+  for func in &mut module.functions {
+    // Only bother if the function actually has a VecSetFields with assume_unique == false.
+    let has_candidate = func.blocks.iter().any(|bb| {
+      bb.insts
+        .iter()
+        .any(|i| matches!(i, IrInst::VecSetFields { assume_unique: false, .. }))
+    });
+    if !has_candidate {
+      continue;
+    }
+
+    // Track already-hoisted headers to avoid reprocessing after block splits.
+    let mut processed_headers: HashSet<BlockId> = HashSet::new();
+
+    loop {
+      let n_blocks = func.blocks.len();
+      let id_to_idx: HashMap<BlockId, usize> = func
+        .blocks
+        .iter()
+        .enumerate()
+        .map(|(i, b)| (b.id, i))
+        .collect();
+      if !id_to_idx.contains_key(&BlockId(0)) && func.blocks.is_empty() {
+        break;
+      }
+
+      // Build predecessors, successors, and reachable set from entry (blocks[0]).
+      let mut succs: Vec<Vec<usize>> = vec![Vec::new(); n_blocks];
+      let mut preds: Vec<Vec<usize>> = vec![Vec::new(); n_blocks];
+      for (i, bb) in func.blocks.iter().enumerate() {
+        for s in term_successors(&bb.term) {
+          if let Some(&si) = id_to_idx.get(&s) {
+            if !succs[i].contains(&si) {
+              succs[i].push(si);
+            }
+            if !preds[si].contains(&i) {
+              preds[si].push(i);
+            }
+          }
+        }
+      }
+      let mut reachable = vec![false; n_blocks];
+      let mut stack = vec![0usize];
+      reachable[0] = true;
+      while let Some(u) = stack.pop() {
+        for &v in &succs[u] {
+          if !reachable[v] {
+            reachable[v] = true;
+            stack.push(v);
+          }
+        }
+      }
+
+      // Iterative dominator sets over reachable blocks.
+      let all_reach: HashSet<usize> = (0..n_blocks).filter(|&i| reachable[i]).collect();
+      let mut dom: Vec<HashSet<usize>> = (0..n_blocks)
+        .map(|i| {
+          if i == 0 {
+            HashSet::from([0])
+          } else if reachable[i] {
+            all_reach.clone()
+          } else {
+            HashSet::new()
+          }
+        })
+        .collect();
+      let mut dom_changed = true;
+      while dom_changed {
+        dom_changed = false;
+        for b in 1..n_blocks {
+          if !reachable[b] {
+            continue;
+          }
+          let r_preds: Vec<usize> = preds[b].iter().copied().filter(|&p| reachable[p]).collect();
+          if r_preds.is_empty() {
+            continue;
+          }
+          let mut new_d = dom[r_preds[0]].clone();
+          for &p in &r_preds[1..] {
+            new_d.retain(|x| dom[p].contains(x));
+          }
+          new_d.insert(b);
+          if new_d != dom[b] {
+            dom[b] = new_d;
+            dom_changed = true;
+          }
+        }
+      }
+
+      // Collect natural loops keyed by header index.
+      let mut loops_by_header: HashMap<usize, HashSet<usize>> = HashMap::new();
+      for u in 0..n_blocks {
+        if !reachable[u] {
+          continue;
+        }
+        for &h in &succs[u] {
+          if dom[u].contains(&h) {
+            let entry = loops_by_header.entry(h).or_default();
+            entry.insert(h);
+            let mut work = Vec::new();
+            if entry.insert(u) {
+              work.push(u);
+            }
+            while let Some(cur) = work.pop() {
+              for &p in &preds[cur] {
+                if reachable[p] && entry.insert(p) {
+                  work.push(p);
+                }
+              }
+            }
+          }
+        }
+      }
+
+      // Sort outermost-first (largest loop body first, tie-break by BlockId).
+      let mut sorted_loops: Vec<(usize, HashSet<usize>)> = loops_by_header
+        .into_iter()
+        .filter(|(h, _)| !processed_headers.contains(&func.blocks[*h].id))
+        .collect();
+      sorted_loops.sort_by(|a, b| {
+        b.1
+          .len()
+          .cmp(&a.1.len())
+          .then_with(|| func.blocks[a.0].id.0.cmp(&func.blocks[b.0].id.0))
+      });
+
+      let mut did_hoist = false;
+      for (h, loop_set) in sorted_loops {
+        let h_id = func.blocks[h].id;
+        // Require a single outside predecessor ending in `Jump { target: h }`.
+        let outside_preds: Vec<usize> = preds[h]
+          .iter()
+          .copied()
+          .filter(|p| reachable[*p] && !loop_set.contains(p))
+          .collect();
+        if outside_preds.len() != 1 {
+          continue;
+        }
+        let pre_idx = outside_preds[0];
+        if !matches!(func.blocks[pre_idx].term, Terminator::Jump { target } if target == h_id) {
+          continue;
+        }
+
+        // Collect all VecSetFields inside `loop_set` that are not yet `assume_unique`.
+        let mut seed_sets: Vec<(usize, usize, LocalId, LocalId, crate::ir::StructId)> = Vec::new();
+        let mut has_disallowed_call = false;
+        for &bi in &loop_set {
+          for (ii, inst) in func.blocks[bi].insts.iter().enumerate() {
+            match inst {
+              IrInst::Call { .. }
+              | IrInst::CallIndirect { .. }
+              | IrInst::DictCall { .. }
+              | IrInst::EffectCall { .. }
+              | IrInst::ExternCall { .. }
+              | IrInst::HostCall { .. }
+              | IrInst::AsyncOffloadCall { .. }
+              | IrInst::AsyncTimeoutCall { .. }
+              | IrInst::AsyncRaceCall { .. }
+              | IrInst::ClosureMake { .. }
+              | IrInst::RcInc { .. }
+              | IrInst::RcDec { .. }
+              | IrInst::VecEnsureUnique { .. } => {
+                has_disallowed_call = true;
+                break;
+              }
+              IrInst::VecSetFields {
+                dst,
+                vec,
+                struct_id,
+                assume_unique: false,
+                ..
+              } => {
+                seed_sets.push((bi, ii, *vec, *dst, *struct_id));
+              }
+              _ => {}
+            }
+          }
+          if has_disallowed_call {
+            break;
+          }
+        }
+        if has_disallowed_call || seed_sets.is_empty() {
+          continue;
+        }
+
+        // Build closed Vec family via Copy / VecSetFields connections inside `loop_set`.
+        // Reject loops containing more than one independent mutated Vec family unless each is proven.
+        let mut family: HashSet<LocalId> = HashSet::new();
+        let (_, _, first_vec, first_dst, first_sid) = seed_sets[0];
+        family.insert(first_vec);
+        family.insert(first_dst);
+        let elem_ty = IrType::StructPtr(first_sid);
+        let mut grow = true;
+        while grow {
+          grow = false;
+          for &bi in &loop_set {
+            for inst in &func.blocks[bi].insts {
+              match *inst {
+                IrInst::Copy { dst, src } => {
+                  if family.contains(&dst) || family.contains(&src) {
+                    if family.insert(dst) {
+                      grow = true;
+                    }
+                    if family.insert(src) {
+                      grow = true;
+                    }
+                  }
+                }
+                IrInst::VecSetFields { dst, vec, .. } => {
+                  if family.contains(&dst) || family.contains(&vec) {
+                    if family.insert(dst) {
+                      grow = true;
+                    }
+                    if family.insert(vec) {
+                      grow = true;
+                    }
+                  }
+                }
+                _ => {}
+              }
+            }
+          }
+        }
+
+        // Validate every single use/def of `family` inside `loop_set`.
+        let mut family_ok = true;
+        let mut family_sets: Vec<(usize, usize)> = Vec::new();
+        let mut family_def_blocks: HashSet<usize> = HashSet::new();
+        let mut family_has_non_family_sid = false;
+        for &bi in &loop_set {
+          for (ii, inst) in func.blocks[bi].insts.iter().enumerate() {
+            let defs = inst_defs(inst);
+            let uses = inst_uses(inst);
+            let touches_family = defs.iter().any(|l| family.contains(l)) || uses.iter().any(|l| family.contains(l));
+            if !touches_family {
+              continue;
+            }
+            match *inst {
+              IrInst::Copy { dst, src } if family.contains(&dst) && family.contains(&src) => {
+                family_def_blocks.insert(bi);
+              }
+              IrInst::VecSetFields {
+                dst,
+                vec,
+                index,
+                struct_id,
+                ..
+              } if family.contains(&dst)
+                && family.contains(&vec)
+                && !family.contains(&index)
+                && !uses.iter().skip(2).any(|u| family.contains(u)) =>
+              {
+                if struct_id != first_sid {
+                  family_has_non_family_sid = true;
+                  family_ok = false;
+                  break;
+                }
+                family_sets.push((bi, ii));
+                family_def_blocks.insert(bi);
+              }
+              IrInst::VecFieldGet {
+                dst, vec, index, ..
+              } if family.contains(&vec) && !family.contains(&dst) && !family.contains(&index) => {}
+              IrInst::VecLen { dst, vec } if family.contains(&vec) && !family.contains(&dst) => {}
+              _ => {
+                family_ok = false;
+                break;
+              }
+            }
+          }
+          if !family_ok {
+            break;
+          }
+          // Disallow returning/branching directly on a family local inside the loop.
+          let mut term_uses_family = false;
+          let mut term_copy = func.blocks[bi].term.clone();
+          visit_term_uses_mut(&mut term_copy, |l| {
+            if family.contains(l) {
+              term_uses_family = true;
+            }
+          });
+          if term_uses_family {
+            family_ok = false;
+            break;
+          }
+        }
+        if !family_ok || family_has_non_family_sid || family_sets.is_empty() {
+          continue;
+        }
+        // Require every family local to have type VecPtr.
+        if family
+          .iter()
+          .any(|l| func.locals.get(l.0 as usize).copied() != Some(IrType::VecPtr))
+        {
+          continue;
+        }
+
+        // Identify the single entry local entering `h` from `pre_bb`:
+        // it must be a family local that is live-in to `h` from outside `L` (i.e., defined in `pre_bb`
+        // or strictly dominating `pre_bb`, and used inside `L` before being defined along a path from `h`).
+        let mut entry_locals: HashSet<LocalId> = HashSet::new();
+        for &bi in &loop_set {
+          let mut defined_in_block: HashSet<LocalId> = HashSet::new();
+          for inst in &func.blocks[bi].insts {
+            if bi == h {
+              for u in inst_uses(inst) {
+                if family.contains(&u) && !defined_in_block.contains(&u) {
+                  entry_locals.insert(u);
+                }
+              }
+            }
+            for d in inst_defs(inst) {
+              if family.contains(&d) {
+                defined_in_block.insert(d);
+              }
+            }
+          }
+        }
+        // Also find family locals used in `loop_set` that are not defined in any dominating block inside `loop_set`.
+        let mut def_blocks_per_local: HashMap<LocalId, Vec<usize>> = HashMap::new();
+        for &bi in &loop_set {
+          for inst in &func.blocks[bi].insts {
+            for d in inst_defs(inst) {
+              if family.contains(&d) {
+                def_blocks_per_local.entry(d).or_default().push(bi);
+              }
+            }
+          }
+        }
+        // Compute live-in family locals at `h` via simple backward dataflow inside `loop_set`.
+        let mut live_in: HashMap<usize, HashSet<LocalId>> = loop_set.iter().map(|&b| (b, HashSet::new())).collect();
+        let mut live_changed = true;
+        while live_changed {
+          live_changed = false;
+          for &bi in &loop_set {
+            let mut cur: HashSet<LocalId> = HashSet::new();
+            for &si in &succs[bi] {
+              if let Some(s_in) = live_in.get(&si) {
+                cur.extend(s_in.iter().copied());
+              }
+            }
+            for inst in func.blocks[bi].insts.iter().rev() {
+              for d in inst_defs(inst) {
+                if family.contains(&d) {
+                  cur.remove(&d);
+                }
+              }
+              for u in inst_uses(inst) {
+                if family.contains(&u) {
+                  cur.insert(u);
+                }
+              }
+            }
+            let slot = live_in.get_mut(&bi).unwrap();
+            if cur != *slot {
+              *slot = cur;
+              live_changed = true;
+            }
+          }
+        }
+        entry_locals.extend(live_in.get(&h).cloned().unwrap_or_default());
+        if entry_locals.len() != 1 {
+          continue;
+        }
+        let entry_v = *entry_locals.iter().next().unwrap();
+
+        // Confirm `entry_v` is actually defined somewhere dominating `pre_idx` (e.g. param or inst def).
+        let is_param = func.params.iter().any(|(l, _, _)| *l == entry_v);
+        let def_in_dom_pre = (0..n_blocks).any(|bi| {
+          dom[pre_idx].contains(&bi) && func.blocks[bi].insts.iter().any(|i| inst_defs(i).contains(&entry_v))
+        });
+        if !is_param && !def_in_dom_pre {
+          continue;
+        }
+
+        // Check if header `h` has a simple branch into `loop_set` vs exit outside `loop_set`.
+        let (loop_entry_bi, trip_always_true) = match func.blocks[h].term {
+          Terminator::Branch {
+            cond,
+            then_bb,
+            else_bb,
+          } => {
+            let (Some(&ti), Some(&ei)) = (id_to_idx.get(&then_bb), id_to_idx.get(&else_bb)) else {
+              continue;
+            };
+            if !loop_set.contains(&ti) || loop_set.contains(&ei) {
+              continue;
+            }
+            let always = eval_header_cond_true_in_preheader(func, &dom, pre_idx, h, cond, entry_v);
+            (ti, always)
+          }
+          _ => continue,
+        };
+
+        // Require unconditional mutation if entered with `len > 0`:
+        // either a `VecSetFields` block executes unconditionally on every path from `loop_entry_bi`
+        // before exiting/backedge, OR (for nested range loops like `nbody`) a `VecSetFields` exists
+        // inside a nested loop whose trip condition is `0 < VecLen(entry_v)` (guaranteed when `len > 0`).
+        let mut_blocks: HashSet<usize> = family_sets.iter().map(|&(bi, _)| bi).collect();
+        if !always_mutates_when_vec_nonempty(func, &id_to_idx, &succs, &dom, &loop_set, loop_entry_bi, h, &mut_blocks, entry_v) {
+          continue;
+        }
+
+        // Only hoist if the loop's first iteration is statically proven true (zero speculative clone
+        // on runtime `0`-trip loops like `for i in 0..n` when `n == 0` and `len(v) > 0`).
+        if !trip_always_true {
+          continue;
+        }
+
+        // Emit guarded preheader diamond between `pre_idx` and `h`:
+        //   pre_bb: ...; Jump bb_check
+        //   bb_check: l_len = VecLen(entry_v); l_zero = ConstUsize(0); l_pos = Ugt(l_len, l_zero); Branch l_pos, bb_uniq, h
+        //   bb_uniq: l_uniq = VecEnsureUnique(entry_v, 0, elem_ty); entry_v = Copy(l_uniq); Jump h
+        let next_bid = func.blocks.iter().map(|b| b.id.0).max().unwrap_or(0) + 1;
+        let check_bid = BlockId(next_bid);
+        let uniq_bid = BlockId(next_bid + 1);
+
+        let l_len = LocalId(func.locals.len() as u32);
+        func.locals.push(IrType::Usize);
+        let l_zero = LocalId(func.locals.len() as u32);
+        func.locals.push(IrType::Usize);
+        let l_pos = LocalId(func.locals.len() as u32);
+        func.locals.push(IrType::Bool);
+        let l_uniq = LocalId(func.locals.len() as u32);
+        func.locals.push(IrType::VecPtr);
+
+        func.blocks[pre_idx].term = Terminator::Jump { target: check_bid };
+        func.blocks.push(BasicBlock {
+          id: check_bid,
+          insts: vec![
+            IrInst::VecLen {
+              dst: l_len,
+              vec: entry_v,
+            },
+            IrInst::ConstUsize {
+              dst: l_zero,
+              val: 0,
+            },
+            IrInst::BinOp {
+              dst: l_pos,
+              op: IrBinOp::Ugt,
+              operand_ty: IrType::Usize,
+              lhs: l_len,
+              rhs: l_zero,
+            },
+          ],
+          inst_locs: vec![None, None, None],
+          term: Terminator::Branch {
+            cond: l_pos,
+            then_bb: uniq_bid,
+            else_bb: h_id,
+          },
+        });
+        func.blocks.push(BasicBlock {
+          id: uniq_bid,
+          insts: vec![
+            IrInst::VecEnsureUnique {
+              dst: l_uniq,
+              vec: entry_v,
+              extra_cap: l_zero,
+              elem_ty,
+            },
+            IrInst::Copy {
+              dst: entry_v,
+              src: l_uniq,
+            },
+          ],
+          inst_locs: vec![None, None],
+          term: Terminator::Jump { target: h_id },
+        });
+
+        // Mark all family VecSetFields inside `loop_set` as `assume_unique: true`.
+        for (bi, ii) in family_sets {
+          if let IrInst::VecSetFields { assume_unique, .. } = &mut func.blocks[bi].insts[ii] {
+            *assume_unique = true;
+          }
+        }
+        processed_headers.insert(h_id);
+        did_hoist = true;
+        break; // Recompute CFG/doms before considering remaining loops.
+      }
+
+      if !did_hoist {
+        break;
+      }
+    }
+  }
+}
+
+/// Evaluates whether a loop header's `cond` is statically proven `true` on initial entry from
+/// `pre_idx` assuming `VecLen(entry_v) > 0` (guaranteed by the `bb_check` guard we emit).
+/// Handles both constant bounds (`0 < 50000000`) and direct `0 < VecLen(entry_v)`.
+fn eval_header_cond_true_in_preheader(
+  func: &IrFunction,
+  dom: &[HashSet<usize>],
+  pre_idx: usize,
+  header_idx: usize,
+  cond: LocalId,
+  entry_v: LocalId,
+) -> bool {
+  // Collect scalar integer constants, Copy-equivalence roots, and `VecLen` sources on blocks dominating `pre_idx`.
+  let mut consts: HashMap<LocalId, ConstVal> = HashMap::new();
+  let mut copy_src: HashMap<LocalId, LocalId> = HashMap::new();
+  let mut vec_len_src: HashMap<LocalId, LocalId> = HashMap::new();
+  for (bi, bb) in func.blocks.iter().enumerate() {
+    if !dom[pre_idx].contains(&bi) {
+      continue;
+    }
+    for inst in &bb.insts {
+      if let Some((d, cv)) = ConstVal::from_inst(inst) {
+        consts.insert(d, cv);
+        copy_src.remove(&d);
+        vec_len_src.remove(&d);
+      } else if let IrInst::VecLen { dst, vec } = *inst {
+        vec_len_src.insert(dst, vec);
+        consts.remove(&dst);
+        copy_src.remove(&dst);
+      } else if let IrInst::Copy { dst, src } = *inst {
+        if let Some(&cv) = consts.get(&src) {
+          consts.insert(dst, cv);
+        } else {
+          consts.remove(&dst);
+        }
+        if let Some(&lv) = vec_len_src.get(&src) {
+          vec_len_src.insert(dst, lv);
+        } else {
+          vec_len_src.remove(&dst);
+        }
+        copy_src.insert(dst, copy_src.get(&src).copied().unwrap_or(src));
+      } else {
+        for d in inst_defs(inst) {
+          consts.remove(&d);
+          copy_src.remove(&d);
+          vec_len_src.remove(&d);
+        }
+      }
+    }
+  }
+  let entry_root = copy_src.get(&entry_v).copied().unwrap_or(entry_v);
+  // Find the defining BinOp of `cond` inside `header_idx`.
+  let bin = func.blocks[header_idx].insts.iter().rev().find_map(|i| match *i {
+    IrInst::BinOp {
+      dst,
+      op,
+      operand_ty,
+      lhs,
+      rhs,
+    } if dst == cond => Some((op, operand_ty, lhs, rhs)),
+    _ => None,
+  });
+  let Some((op, operand_ty, lhs, rhs)) = bin else {
+    return false;
+  };
+  if let (Some(&lc), Some(&rc)) = (consts.get(&lhs), consts.get(&rhs)) {
+    return matches!(fold_binop_consts(op, operand_ty, lc, rc), Some(ConstVal::Bool(true)));
+  }
+  // Under the `bb_check` guard `VecLen(entry_v) > 0`, `0usize < VecLen(entry_v)` is guaranteed true
+  // (also allowing `entry_v` to be a `Copy` of the `Vec` passed to `VecLen`).
+  if matches!((op, operand_ty), (IrBinOp::Ult, IrType::Usize))
+    && matches!(consts.get(&lhs), Some(ConstVal::Usize(0)))
+    && let Some(&lv) = vec_len_src.get(&rhs)
+  {
+    let lv_root = copy_src.get(&lv).copied().unwrap_or(lv);
+    return lv_root == entry_root;
+  }
+  false
+}
+
+/// Checks whether every path from `entry_bi` inside `loop_set` (assuming `VecLen(entry_v) > 0`)
+/// is guaranteed to execute a `VecSetFields` block in `mut_blocks` before exiting `loop_set` or
+/// looping back to `header_idx`.
+///
+/// Soundness rule for `0 < VecLen(entry_v)` branches:
+/// - Tracks only `BinOp(Ult, zero, len)` where `len` is a direct `VecLen(entry_v)` (or `Copy`) and
+///   `zero` is a `ConstUsize(0)` (or `Copy`).
+/// - When such a branch is entered on its **first** visit (from an outside predecessor where the
+///   index local was defined as `0` and NOT yet updated along a backedge), the `then_bb` branch is
+///   guaranteed under `len > 0`. On any subsequent visit (after a backedge), both branches are explored.
+fn always_mutates_when_vec_nonempty(
+  func: &IrFunction,
+  id_to_idx: &HashMap<BlockId, usize>,
+  succs: &[Vec<usize>],
+  dom: &[HashSet<usize>],
+  loop_set: &HashSet<usize>,
+  entry_bi: usize,
+  header_idx: usize,
+  mut_blocks: &HashSet<usize>,
+  entry_v: LocalId,
+) -> bool {
+  // Collect locals proven equal to `VecLen(entry_v)` (within `loop_set`) and locals proven `0usize`
+  // on initial entry (not reassigned inside a loop backedge).
+  let mut def_count: HashMap<LocalId, usize> = HashMap::new();
+  for &bi in loop_set {
+    for inst in &func.blocks[bi].insts {
+      for d in inst_defs(inst) {
+        *def_count.entry(d).or_insert(0) += 1;
+      }
+    }
+  }
+  let mut len_locals: HashSet<LocalId> = HashSet::new();
+  let mut const_zero_locals: HashSet<LocalId> = HashSet::new();
+  for &bi in loop_set {
+    for inst in &func.blocks[bi].insts {
+      match *inst {
+        IrInst::VecLen { dst, vec } if vec == entry_v && def_count.get(&dst).copied().unwrap_or(0) == 1 => {
+          len_locals.insert(dst);
+        }
+        IrInst::ConstUsize { dst, val: 0 } => {
+          const_zero_locals.insert(dst);
+        }
+        IrInst::Copy { dst, src } => {
+          if len_locals.contains(&src) && def_count.get(&dst).copied().unwrap_or(0) == 1 {
+            len_locals.insert(dst);
+          }
+        }
+        _ => {}
+      }
+    }
+  }
+  // Map inner loop headers whose branch is `idx < len(entry_v)` where `idx` was initialized to `0`
+  // in an outside predecessor (strictly not modified on that entry path).
+  let mut first_iter_then: HashMap<(usize, usize), usize> = HashMap::new();
+  for &bi in loop_set {
+    if let Terminator::Branch {
+      cond, then_bb, ..
+    } = func.blocks[bi].term
+      && let Some(&ti) = id_to_idx.get(&then_bb)
+      && let Some((lhs, rhs)) = func.blocks[bi].insts.iter().rev().find_map(|i| match *i {
+        IrInst::BinOp {
+          dst,
+          op: IrBinOp::Ult,
+          operand_ty: IrType::Usize,
+          lhs,
+          rhs,
+        } if dst == cond => Some((lhs, rhs)),
+        _ => None,
+      })
+      && len_locals.contains(&rhs)
+    {
+      // Check each **outside** predecessor `p` (`!dom[p].contains(&bi)`, never a backedge)
+      // that enters `bi` with `lhs == 0` guaranteed along that entry path.
+      for &p in loop_set {
+        if !succs[p].contains(&bi) || dom[p].contains(&bi) {
+          continue;
+        }
+        // `lhs` is 0 on `p -> bi` iff `p` sets `lhs = 0` or a block dominating `p` sets `lhs = 0`
+        // and no intermediate block along a path from that def to `p` inside `loop_set` redefines `lhs`.
+        let set_zero_in_p = func.blocks[p].insts.iter().rev().any(|i| match *i {
+          IrInst::ConstUsize { dst, val: 0 } => dst == lhs,
+          IrInst::Copy { dst, src } => dst == lhs && const_zero_locals.contains(&src),
+          _ => false,
+        });
+        let set_zero_in_dom_p = const_zero_locals.contains(&lhs)
+          && !func.blocks[p].insts.iter().any(|i| inst_defs(i).contains(&lhs))
+          && loop_set.iter().any(|&d| {
+            d != p
+              && dom[p].contains(&d)
+              && !dom[d].contains(&bi)
+              && func.blocks[d].insts.iter().any(|i| {
+                matches!(*i, IrInst::ConstUsize { dst, val: 0 } if dst == lhs)
+              })
+          });
+        if set_zero_in_p || set_zero_in_dom_p {
+          first_iter_then.insert((p, bi), ti);
+        }
+      }
+    }
+  }
+
+  // BFS/DFS over state `(prev_block, cur_block, visited_cur_without_mut)` to prove every acyclic
+  // non-mutating path from `entry_bi` reaches `mut_blocks` before `header_idx` or exiting `loop_set`.
+  // Wait: track visited `(cur_block, first_entry_used)` — on a second visit to an inner header
+  // (where `first_iter_then` does NOT fire), explore BOTH branches (including loop exit!).
+  let mut visited: HashSet<(Option<usize>, usize)> = HashSet::new();
+  let mut stack: Vec<(Option<usize>, usize)> = vec![(None, entry_bi)];
+  let mut hit_mut = false;
+  let mut steps = 0usize;
+  while let Some((prev, bi)) = stack.pop() {
+    steps += 1;
+    if steps > 1024 {
+      return false; // Conservative cap on complex CFGs.
+    }
+    if mut_blocks.contains(&bi) {
+      hit_mut = true;
+      continue;
+    }
+    if bi == header_idx || !loop_set.contains(&bi) {
+      return false;
+    }
+    // Check if entering `bi` from `prev` guarantees the first iteration (`0 < len(entry_v)`).
+    let forced_then = prev.and_then(|p| first_iter_then.get(&(p, bi)).copied());
+    let key = (if forced_then.is_some() { prev } else { None }, bi);
+    if !visited.insert(key) {
+      continue;
+    }
+    if let Some(ti) = forced_then {
+      stack.push((Some(bi), ti));
+      continue;
+    }
+    if succs[bi].is_empty() {
+      return false;
+    }
+    for &si in &succs[bi] {
+      stack.push((Some(bi), si));
+    }
+  }
+  hit_mut
+}

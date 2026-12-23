@@ -10,7 +10,10 @@ use gobln_typeck::{
 use crate::borrow::infer_borrows;
 use crate::dce::{compute_required_runtime_features, eliminate_dead_code};
 use crate::effects::FnEffectFlags;
-use crate::opt::{OptOptions, fuse_pod_vec_accesses, optimize_pre_rc, optimize_vec_set_fields_and_bounds};
+use crate::opt::{
+  OptOptions, fuse_pod_vec_accesses, hoist_vec_uniqueness_out_of_loops, optimize_pre_rc,
+  optimize_vec_set_fields_and_bounds,
+};
 use crate::ir::{
   ArrayLayoutId, BasicBlock, BlockId, DictId, EnumId, EnumLayout, FuncId, HostOp, InlineArrayLayout, IrBigIntBinaryOp,
   IrBigIntUnaryOp, IrBinOp, IrBitUnaryOp, IrExternFn, IrFunction, IrInst, IrMathF64BinaryOp, IrMathF64UnaryOp, IrModule,
@@ -38,6 +41,7 @@ pub fn lower_program(program: &TypedProgram) -> IrModule {
   optimize_pre_rc(&mut ir, &OptOptions::default());
   fuse_pod_vec_accesses(&mut ir);
   optimize_vec_set_fields_and_bounds(&mut ir);
+  hoist_vec_uniqueness_out_of_loops(&mut ir);
   promote_escaping_inline_arrays(&mut ir);
   infer_borrows(&mut ir);
   insert_reference_counting(&mut ir);
@@ -52,6 +56,7 @@ pub fn lower_program_for_tests(program: &TypedProgram) -> IrModule {
   optimize_pre_rc(&mut ir, &OptOptions::default());
   fuse_pod_vec_accesses(&mut ir);
   optimize_vec_set_fields_and_bounds(&mut ir);
+  hoist_vec_uniqueness_out_of_loops(&mut ir);
   promote_escaping_inline_arrays(&mut ir);
   infer_borrows(&mut ir);
   insert_reference_counting(&mut ir);
@@ -225,6 +230,7 @@ pub fn lower_program_for_reactor(program: &TypedProgram, export_names: &[String]
   optimize_pre_rc(&mut ir, &OptOptions::default());
   fuse_pod_vec_accesses(&mut ir);
   optimize_vec_set_fields_and_bounds(&mut ir);
+  hoist_vec_uniqueness_out_of_loops(&mut ir);
   promote_escaping_inline_arrays(&mut ir);
   infer_borrows(&mut ir);
   insert_reference_counting(&mut ir);

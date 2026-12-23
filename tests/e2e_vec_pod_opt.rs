@@ -559,3 +559,253 @@ fn swap_reverse_and_reassigned_index_invalidate_origins() {
     m_noop.functions[0].blocks[0].insts
   );
 }
+
+#[test]
+fn nbody_hoists_vec_ensure_unique_to_outer_preheader() {
+  let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+  let path = manifest_dir.join("bench/gob/nbody.gob");
+  let src = fs::read_to_string(&path).expect("read nbody.gob");
+  let ast = parse_source("nbody.gob", &src).expect("parse nbody");
+  let typed = check_program("nbody.gob", &src, &ast).expect("typeck nbody");
+  let ir = lower_program(&typed);
+
+  let main_fn = ir.functions.iter().find(|f| f.name == "main").expect("main fn");
+  let mut ensure_unique = 0usize;
+  let mut rc_incs = 0usize;
+  let mut rc_decs = 0usize;
+  let mut assume_flags = Vec::new();
+  for bb in &main_fn.blocks {
+    for inst in &bb.insts {
+      match inst {
+        IrInst::VecEnsureUnique { .. } => ensure_unique += 1,
+        IrInst::RcInc { .. } => rc_incs += 1,
+        IrInst::RcDec { .. } => rc_decs += 1,
+        IrInst::VecSetFields { assume_unique, .. } => assume_flags.push(*assume_unique),
+        _ => {}
+      }
+    }
+  }
+  assert_eq!(ensure_unique, 1, "nbody main must hoist exactly 1 VecEnsureUnique");
+  assert_eq!(assume_flags, vec![true, true, true], "all 3 VecSetFields must have assume_unique: true");
+  assert_eq!(rc_incs, 0, "nbody main must have zero RcInc");
+  assert_eq!(rc_decs, 1, "nbody main must have exactly 1 RcDec at exit");
+
+  let wasm_bytes = emit_wasm(&ir);
+  wasmparser::Validator::new()
+    .validate_all(&wasm_bytes)
+    .expect("nbody.wasm must validate");
+  let raw_ll = emit_llvm_ir(&ir, EmitMode::Executable);
+  let _ = optimize_llvm_ir(&raw_ll, OptLevel::O2).expect("nbody LLVM opt -O2 must pass");
+}
+
+#[test]
+fn hoisted_cow_empty_and_rc_vec_dual_backend() {
+  let uses = "use std.testing.assert;";
+  let src = r#"
+type Pair = (x: i64, y: i64);
+
+fn bump_all(xs: Vec[Pair]) -> Vec[Pair] {
+  (0usize..len(xs)).fold(xs, |acc, i| {
+    let p = acc[i];
+    vec.set(acc, i, Pair(x: p.x + 10i64, y: p.y))
+  })
+}
+
+fn bump_n(xs: Vec[Pair], n: usize) -> Vec[Pair] {
+  (0usize..n).fold(xs, |acc, i| {
+    let p = acc[i];
+    vec.set(acc, i, Pair(x: p.x + 1i64, y: p.y))
+  })
+}
+
+fn bump_if(xs: Vec[Pair], flag: bool) -> Vec[Pair] {
+  (0usize..len(xs)).fold(xs, |acc, i| {
+    if flag {
+      let p = acc[i];
+      vec.set(acc, i, Pair(x: p.x + 5i64, y: p.y))
+    } else {
+      acc
+    }
+  })
+}
+
+fn bump_stop(xs: Vec[Pair], stop_at: usize) -> Vec[Pair] {
+  (0usize..len(xs)).foldb(xs, |acc, i| {
+    if i == stop_at {
+      Step.Stop(acc)
+    } else {
+      let p = acc[i];
+      Step.Continue(vec.set(acc, i, Pair(x: p.x + 2i64, y: p.y)))
+    }
+  })
+}
+
+fn bump_rc_vec(xs: Vec[String]) -> Vec[String] {
+  (0usize..len(xs)).fold(xs, |acc, i| {
+    vec.set(acc, i, "{acc[i]}!")
+  })
+}
+
+fn run_all() with(Console) {
+  // Shared Vec (rc == 2) entering hoisted mutation loop: original intact, copy updated.
+  let xs: Vec[Pair] = [Pair(x: 1i64, y: 2i64), Pair(x: 3i64, y: 4i64)];
+  let ys = bump_all(xs);
+  assert(xs[0usize].x == 1i64 && xs[1usize].x == 3i64);
+  assert(ys[0usize].x == 11i64 && ys[1usize].x == 13i64);
+  assert(ys[0usize].y == 2i64 && ys[1usize].y == 4i64);
+
+  // Empty Vec (len == 0): guarded preheader skips VecEnsureUnique.
+  let empty: Vec[Pair] = [];
+  let empty2 = bump_all(empty);
+  assert(len(empty2) == 0usize);
+
+  // Runtime 0-trip loop (n == 0, len > 0): no clone, original unchanged.
+  let z0 = bump_n(xs, 0usize);
+  assert(z0[0usize].x == 1i64 && xs[0usize].x == 1i64);
+
+  // Conditional write loop: exact results for both false and true.
+  let c0 = bump_if(xs, false);
+  let c1 = bump_if(xs, true);
+  assert(c0[0usize].x == 1i64 && c1[0usize].x == 6i64 && xs[0usize].x == 1i64);
+
+  // Early exit via Step.Stop.
+  let s1 = bump_stop(xs, 1usize);
+  assert(s1[0usize].x == 3i64 && s1[1usize].x == 3i64 && xs[0usize].x == 1i64);
+
+  // Vec[RC] (Vec[String]) unaffected & leak-free.
+  let ss: Vec[String] = ["a", "b"];
+  let ss2 = bump_rc_vec(ss);
+  assert(ss[0usize] == "a" && ss2[0usize] == "a!" && ss2[1usize] == "b!");
+
+  Console.println("ok_hoist_all");
+}
+"#;
+  verify_dual_backend("hoist_all", uses, src, "ok_hoist_all\n");
+
+  let check_standalone = |_fn_src: &str, call_src: &str| -> (usize, Vec<bool>) {
+    let snippet = format!(
+      "type Pair = (x: i64, y: i64);\nfn work(xs: Vec[Pair], n: usize, flag: bool, stop_at: usize) -> Vec[Pair] {{ {call_src} }}\nfn main() {{ }}\n"
+    );
+    let ast = parse_source("test.gob", &snippet).expect("parse ok");
+    let typed = check_program("test.gob", &snippet, &ast).unwrap_or_else(|e| panic!("typeck failed: {e:?}"));
+    let mut ir = gobln_ir::lower_program_raw(&typed);
+    gobln_ir::optimize_pre_rc(&mut ir, &gobln_ir::OptOptions::default());
+    gobln_ir::fuse_pod_vec_accesses(&mut ir);
+    gobln_ir::optimize_vec_set_fields_and_bounds(&mut ir);
+    gobln_ir::hoist_vec_uniqueness_out_of_loops(&mut ir);
+    let work_fn = ir.functions.iter().find(|f| f.name == "work").expect("work");
+    let eu = work_fn
+      .blocks
+      .iter()
+      .flat_map(|b| &b.insts)
+      .filter(|i| matches!(i, IrInst::VecEnsureUnique { .. }))
+      .count();
+    let flags = work_fn
+      .blocks
+      .iter()
+      .flat_map(|b| &b.insts)
+      .filter_map(|i| match i {
+        IrInst::VecSetFields { assume_unique, .. } => Some(*assume_unique),
+        _ => None,
+      })
+      .collect();
+    (eu, flags)
+  };
+  assert_eq!(
+    check_standalone(
+      "",
+      "(0usize..len(xs)).fold(xs, |acc, i| { let p = acc[i]; vec.set(acc, i, Pair(x: p.x + 10i64, y: p.y)) })"
+    ),
+    (1, vec![true]),
+    "0..len(xs) unconditional loop must hoist VecEnsureUnique"
+  );
+  assert_eq!(
+    check_standalone(
+      "",
+      "(0usize..n).fold(xs, |acc, i| { let p = acc[i]; vec.set(acc, i, Pair(x: p.x + 1i64, y: p.y)) })"
+    ),
+    (0, vec![false]),
+    "runtime 0-trip 0..n loop must NOT hoist"
+  );
+  assert_eq!(
+    check_standalone(
+      "",
+      "(0usize..len(xs)).fold(xs, |acc, i| { if flag { let p = acc[i]; vec.set(acc, i, Pair(x: p.x + 5i64, y: p.y)) } else { acc } })"
+    ),
+    (0, vec![false]),
+    "conditional write loop must NOT hoist"
+  );
+  assert_eq!(
+    check_standalone(
+      "",
+      "(0usize..len(xs)).foldb(xs, |acc, i| { if i == stop_at { Step.Stop(acc) } else { let p = acc[i]; Step.Continue(vec.set(acc, i, Pair(x: p.x + 2i64, y: p.y))) } })"
+    ),
+    (0, vec![false]),
+    "early-exit foldb loop must NOT hoist"
+  );
+}
+
+#[test]
+fn hoist_negative_opaque_call_and_escape_stay_false() {
+  let uses = "use std.testing.assert;";
+  let src = r#"
+type Pair = (x: i64, y: i64);
+
+fn observe(xs: Vec[Pair]) -> i64 {
+  xs[0usize].x
+}
+
+fn mutate_with_call(xs: Vec[Pair]) -> Vec[Pair] {
+  (0usize..len(xs)).fold(xs, |acc, i| {
+    let _o = observe(acc);
+    let p = acc[i];
+    vec.set(acc, i, Pair(x: p.x + 1i64, y: p.y))
+  })
+}
+
+fn run_all() with(Console) {
+  let xs: Vec[Pair] = [Pair(x: 1i64, y: 2i64), Pair(x: 3i64, y: 4i64)];
+  let ys = mutate_with_call(xs);
+  assert(xs[0usize].x == 1i64 && ys[0usize].x == 2i64 && ys[1usize].x == 4i64);
+  Console.println("ok_neg_hoist");
+}
+"#;
+  verify_dual_backend("neg_hoist", uses, src, "ok_neg_hoist\n");
+
+  let neg_src = r#"
+type Pair = (x: i64, y: i64);
+fn work(xs: Vec[Pair]) -> Vec[Pair] with(Console) {
+  (0usize..len(xs)).fold(xs, |acc, i| {
+    Console.println("{acc[0usize].x}");
+    let p = acc[i];
+    vec.set(acc, i, Pair(x: p.x + 1i64, y: p.y))
+  })
+}
+fn main() { }
+"#;
+  let ast = parse_source("test.gob", neg_src).expect("parse ok");
+  let typed = check_program("test.gob", neg_src, &ast).unwrap_or_else(|e| panic!("typeck failed: {e:?}"));
+  let mut neg_ir = gobln_ir::lower_program_raw(&typed);
+  gobln_ir::optimize_pre_rc(&mut neg_ir, &gobln_ir::OptOptions::default());
+  gobln_ir::fuse_pod_vec_accesses(&mut neg_ir);
+  gobln_ir::optimize_vec_set_fields_and_bounds(&mut neg_ir);
+  gobln_ir::hoist_vec_uniqueness_out_of_loops(&mut neg_ir);
+  let main_fn = neg_ir.functions.iter().find(|f| f.name == "work").expect("work");
+  let eu = main_fn
+    .blocks
+    .iter()
+    .flat_map(|b| &b.insts)
+    .filter(|i| matches!(i, IrInst::VecEnsureUnique { .. }))
+    .count();
+  let flags: Vec<_> = main_fn
+    .blocks
+    .iter()
+    .flat_map(|b| &b.insts)
+    .filter_map(|i| match i {
+      IrInst::VecSetFields { assume_unique, .. } => Some(*assume_unique),
+      _ => None,
+    })
+    .collect();
+  assert_eq!(eu, 0, "loop with effect call must NOT hoist");
+  assert!(flags.iter().all(|&a| !a), "assume_unique must stay false when loop has effect call");
+}
