@@ -1,7 +1,11 @@
 /target/
 /build/
 /rust/target/
+.koka/
 *.wasm
 *.cwasm
 *.ll
 *.o
+*.cmx
+*.cmi
+*.hi
