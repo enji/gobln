@@ -910,7 +910,8 @@ impl<'a> WasmEmitter<'a> {
           match inst {
             IrInst::VecNew { elem_ty, .. }
             | IrInst::VecWithCapacity { elem_ty, .. }
-            | IrInst::VecFromElems { elem_ty, .. } => {
+            | IrInst::VecFromElems { elem_ty, .. }
+            | IrInst::DequeNew { elem_ty, .. } => {
               enqueue_ty(*elem_ty, &mut drop_work_s, &mut drop_work_e, &mut seen_drop_s, &mut seen_drop_e);
             }
             IrInst::VecFromInlineArray { layout_id, .. } => {
@@ -4551,6 +4552,12 @@ impl<'a> WasmEmitter<'a> {
         f.instruction(&Instruction::I32Const(elem_ty.storage_size().max(4) as i32));
         f.instruction(&Instruction::Call(self.rt(RT_DEQUE_NEW)));
         f.instruction(&Instruction::LocalSet(d));
+        let tag = self.wasm_vec_elem_tag(*elem_ty);
+        if tag != 0 {
+          f.instruction(&Instruction::LocalGet(d));
+          f.instruction(&Instruction::I32Const(tag));
+          f.instruction(&Instruction::I32Store(ma(24, 2)));
+        }
       }
       IrInst::DequeLen { dst, deque } => {
         let Some(d) = get(*dst) else {

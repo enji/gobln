@@ -198,7 +198,24 @@ pub extern "C" fn gob_rc_dec(ptr: *mut u8, kind: i32) {
         gob_free(data);
       }
       2 => {
-        let data = *(ptr.add(40) as *const *mut u8);
+        let gd = ptr as *const GobDeque;
+        let data = (*gd).data;
+        let meta = (*gd).elem_size;
+        let tag = meta >> 32;
+        if tag > 0 && !data.is_null() {
+          let len = (*gd).len.max(0) as usize;
+          let cap = (*gd).cap.max(0) as usize;
+          let head = (*gd).head.max(0) as usize;
+          let es = vec_elem_size(meta);
+          if cap > 0 {
+            for i in 0..len {
+              let pos = (head + i) % cap;
+              let p = data.add(pos * es);
+              let val = if es == 8 { *(p as *const i64) } else { (*(p as *const u32)) as i64 };
+              drop_tagged_i64(val, tag, (*gd).drop_fn);
+            }
+          }
+        }
         gob_free(data);
       }
       3 => {
@@ -1182,7 +1199,8 @@ pub extern "C" fn gob_vec_drop_elems(v: *mut u8, elem_kind: i32) {
 }
 
 // ============================================================================
-// FBIP Deque[T] (`[rc(+0), len(+8), cap(+16), head(+24), elem_size(+32), data(+40)]`)
+// FBIP Deque[T] (`[rc(+0), len(+8), cap(+16), head(+24), elem_size(+32), data(+40), drop_fn(+48)]`)
+//   `elem_size` low 16 bits = byte size, high 32 bits = RC element tag (0=skip, 1..=11=rc_kind+1, 12=drop_fn)
 // ============================================================================
 
 #[repr(C)]
@@ -1193,11 +1211,22 @@ struct GobDeque {
   head: i64,
   elem_size: i64,
   data: *mut u8,
+  drop_fn: usize,
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_deque_set_drop_fn(d: *mut u8, drop_fn: usize) {
+  if d.is_null() {
+    return;
+  }
+  unsafe {
+    (*(d as *mut GobDeque)).drop_fn = drop_fn;
+  }
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn gob_deque_new(elem_size: i64) -> *mut u8 {
-  let es = elem_size.max(4) as usize;
+  let es = vec_elem_size(elem_size).max(4);
   let cap = 8usize;
   let d = gob_alloc(std::mem::size_of::<GobDeque>()) as *mut GobDeque;
   let data = gob_alloc(cap * es);
@@ -1206,8 +1235,9 @@ pub extern "C" fn gob_deque_new(elem_size: i64) -> *mut u8 {
     (*d).len = 0;
     (*d).cap = cap as i64;
     (*d).head = 0;
-    (*d).elem_size = es as i64;
+    (*d).elem_size = (es as i64) | (elem_size & !0xFFFF);
     (*d).data = data;
+    (*d).drop_fn = 0;
   }
   d as *mut u8
 }
@@ -1223,7 +1253,7 @@ pub extern "C" fn gob_deque_get_raw(d: *const u8, idx: i64) -> i64 {
     let gd = d as *const GobDeque;
     let cap = (*gd).cap as usize;
     let pos = (((*gd).head as usize) + (idx as usize)) % cap;
-    let es = (*gd).elem_size as usize;
+    let es = vec_elem_size((*gd).elem_size);
     let p = (*gd).data.add(pos * es);
     if es == 8 { *(p as *const i64) } else { (*(p as *const u32)) as i64 }
   }
@@ -1232,7 +1262,9 @@ pub extern "C" fn gob_deque_get_raw(d: *const u8, idx: i64) -> i64 {
 unsafe fn deque_ensure_unique(d: *mut u8, needed_cap: usize) -> *mut GobDeque {
   unsafe {
     let gd = d as *mut GobDeque;
-    let es = (*gd).elem_size as usize;
+    let meta = (*gd).elem_size;
+    let es = vec_elem_size(meta);
+    let tag = meta >> 32;
     let len = (*gd).len as usize;
     let old_cap = (*gd).cap as usize;
     if (*gd).rc == 1 && needed_cap <= old_cap {
@@ -1242,18 +1274,35 @@ unsafe fn deque_ensure_unique(d: *mut u8, needed_cap: usize) -> *mut GobDeque {
     while new_cap < needed_cap {
       new_cap *= 2;
     }
-    let nd = gob_alloc(std::mem::size_of::<GobDeque>()) as *mut GobDeque;
     let ndata = gob_alloc(new_cap * es);
     for i in 0..len {
       let src_pos = (((*gd).head as usize) + i) % old_cap;
       ptr::copy_nonoverlapping((*gd).data.add(src_pos * es), ndata.add(i * es), es);
     }
+    if (*gd).rc == 1 {
+      // Unique grow in-place: move element ownership into ndata without dropping moved slots.
+      gob_free((*gd).data);
+      (*gd).data = ndata;
+      (*gd).cap = new_cap as i64;
+      (*gd).head = 0;
+      return gd;
+    }
+    // Shared CoW clone (rc > 1): retain live elements before decrementing old deque's rc.
+    if tag > 0 {
+      for i in 0..len {
+        let p = ndata.add(i * es);
+        let val = if es == 8 { *(p as *const i64) } else { (*(p as *const u32)) as i64 };
+        inc_tagged_i64(val, tag);
+      }
+    }
+    let nd = gob_alloc(std::mem::size_of::<GobDeque>()) as *mut GobDeque;
     (*nd).rc = 1;
     (*nd).len = len as i64;
     (*nd).cap = new_cap as i64;
     (*nd).head = 0;
-    (*nd).elem_size = es as i64;
+    (*nd).elem_size = meta;
     (*nd).data = ndata;
+    (*nd).drop_fn = (*gd).drop_fn;
     gob_rc_dec(d, 2);
     nd
   }
@@ -1265,7 +1314,7 @@ pub extern "C" fn gob_deque_push64(d: *mut u8, val: i64, front: i32) -> *mut u8 
     let len = (*(d as *const GobDeque)).len as usize;
     let gd = deque_ensure_unique(d, len + 1);
     let cap = (*gd).cap as usize;
-    let es = (*gd).elem_size as usize;
+    let es = vec_elem_size((*gd).elem_size);
     let pos = if front != 0 {
       let nh = ((*gd).head as usize + cap - 1) % cap;
       (*gd).head = nh as i64;
@@ -1295,7 +1344,7 @@ pub extern "C" fn gob_deque_pop64(d: *mut u8, front: i32, out_val: *mut i64, out
     }
     let gd = deque_ensure_unique(d, len);
     let cap = (*gd).cap as usize;
-    let es = (*gd).elem_size as usize;
+    let es = vec_elem_size((*gd).elem_size);
     let pos = if front != 0 {
       let p = (*gd).head as usize;
       (*gd).head = ((p + 1) % cap) as i64;
@@ -1305,6 +1354,11 @@ pub extern "C" fn gob_deque_pop64(d: *mut u8, front: i32, out_val: *mut i64, out
     };
     let p = (*gd).data.add(pos * es);
     *out_val = if es == 8 { *(p as *const i64) } else { (*(p as *const u32)) as i64 };
+    if es == 8 {
+      *(p as *mut i64) = 0;
+    } else {
+      *(p as *mut u32) = 0;
+    }
     *out_has = 1;
     (*gd).len = (len - 1) as i64;
     gd as *mut u8

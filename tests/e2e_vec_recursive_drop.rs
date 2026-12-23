@@ -689,3 +689,160 @@ fn map_and_sorted_map_reject_fn_values() {
     );
   }
 }
+
+#[test]
+fn deque_lifecycle_wraparound_cow_nested_and_primitives() {
+  let uses = "use std.collections.deque;\nuse std.testing.assert;";
+  let src = r#"
+type Holder = (name: String, nums: Vec[i64]);
+
+fn make_holder(tag: String, k: i64) -> Holder {
+  Holder(name: tag, nums: [k, k + 1, k + 2])
+}
+
+fn run_all() with(Console) {
+  // 1. Empty & single-element edge cases
+  let empty_d = deque.new[String]();
+  assert(len(empty_d) == 0usize);
+  let (empty_after, popped_none) = deque.pop_front(empty_d);
+  assert(len(empty_after) == 0usize && match popped_none { Some(_) -> false, None -> true });
+  let one = deque.push_back(deque.new[String](), "only_{1}");
+  let (one_empty, one_val) = deque.pop_back(one);
+  assert(len(one_empty) == 0usize);
+  assert(match one_val { Some(s) -> s, None -> "" } == "only_1");
+
+  // 2. Forward wraparound stress: alternating push_back / pop_front forcing wrapped head & grows
+  let dq0 = deque.push_back(deque.new[String](), "seed_static");
+  let dq1 = (0..40).fold(dq0, |d, i| {
+    let pushed = deque.push_back(d, "wb_{i}_payload");
+    let (popped, _) = deque.pop_front(pushed);
+    popped
+  });
+  // Now wrapped with head > 0; push 60 more to force linearization grow across wraparound
+  let dq_grown = (0..60).fold(dq1, |d, i| deque.push_back(d, "grow_b_{i}"));
+  assert(len(dq_grown) == 61usize);
+  // Pop 10 more to leave wrapped/non-zero head before dropping
+  let (dq_drop_wrapped, kept_front) = (0..10).fold((dq_grown, ""), |(d, _), _| {
+    let (d2, o) = deque.pop_front(d);
+    let s = match o { Some(v) -> v, None -> "" };
+    (d2, s)
+  });
+  assert(len(dq_drop_wrapped) == 51usize && kept_front == "grow_b_8");
+
+  // 3. Reverse wraparound stress: alternating push_front / pop_back + wrapped grow
+  let rf0 = deque.push_front(deque.new[String](), "rf_seed");
+  let rf1 = (0..40).fold(rf0, |d, i| {
+    let pushed = deque.push_front(d, "wf_{i}_payload");
+    let (popped, _) = deque.pop_back(pushed);
+    popped
+  });
+  let rf_grown = (0..50).fold(rf1, |d, i| deque.push_front(d, "grow_f_{i}"));
+  assert(len(rf_grown) == 51usize);
+  let rf_first = match rf_grown.front() { Some(s) -> s, None -> "" };
+  let rf_last = match rf_grown.back() { Some(s) -> s, None -> "" };
+  assert(rf_first == "grow_f_49" && rf_last == "wf_39_payload");
+
+  // 4. Popped String & read front()/back()/get() retained AFTER Deque drops
+  let (pop_kept, read_front, read_mid, read_back) = {
+    let t = deque.push_back(deque.push_back(deque.push_back(deque.new[String](), "f_{1}"), "m_{2}"), "b_{3}");
+    let rf = match t.front() { Some(s) -> s, None -> "" };
+    let rm = match t.get(1usize) { Some(s) -> s, None -> "" };
+    let rb = match t.back() { Some(s) -> s, None -> "" };
+    let (_, p) = deque.pop_front(t);
+    (match p { Some(s) -> s, None -> "" }, rf, rm, rb)
+  };
+  assert(pop_kept == "f_1" && read_front == "f_1" && read_mid == "m_2" && read_back == "b_3");
+
+  // 5. CoW branch (rc > 1) on push_front, push_back, pop_front, pop_back
+  let base = deque.push_back(deque.push_back(deque.push_front(deque.new[String](), "c_{1}"), "c_{2}"), "c_{3}");
+  let b_pf = deque.push_front(base, "pf_{0}");
+  let b_pb = deque.push_back(base, "pb_{4}");
+  let (b_popf, pf_val) = deque.pop_front(base);
+  let (b_popb, pb_val) = deque.pop_back(base);
+  assert(len(base) == 3usize);
+  assert(match base.front() { Some(s) -> s, None -> "" } == "c_1");
+  assert(match base.back() { Some(s) -> s, None -> "" } == "c_3");
+  assert(match b_pf.front() { Some(s) -> s, None -> "" } == "pf_0");
+  assert(match b_pb.back() { Some(s) -> s, None -> "" } == "pb_4");
+  assert(len(b_popf) == 2usize && match pf_val { Some(s) -> s, None -> "" } == "c_1");
+  assert(len(b_popb) == 2usize && match pb_val { Some(s) -> s, None -> "" } == "c_3");
+
+  // 6. Recursive RC element classes across wraparound + CoW + pop-then-drop
+  let dv = (0..20).fold(deque.new[Vec[i64]](), |d, i| deque.push_back(d, [i, i + 1, i + 2]));
+  let (dv2, _) = deque.pop_front(dv);
+  assert(len(dv2) == 19usize);
+
+  let dh0 = (0..20).fold(deque.new[Holder](), |d, i| {
+    if i % 2 == 0 { deque.push_back(d, make_holder("hb_{i}", i)) } else { deque.push_front(d, make_holder("hf_{i}", i)) }
+  });
+  let dh_cow = deque.push_back(dh0, make_holder("hcow_{99}", 99));
+  let (dh_after, h_pop) = deque.pop_front(dh0);
+  assert(len(dh_cow) == 21usize && len(dh_after) == 19usize);
+  assert(match h_pop { Some(h) -> len(h.nums), None -> 0usize } == 3usize);
+
+  let de = (0..20).fold(deque.new[Option[String]](), |d, i| {
+    let v: Option[String] = if i % 2 == 0 { Some("opt_{i}") } else { None };
+    deque.push_back(d, v)
+  });
+  let (de2, e_pop) = deque.pop_front(de);
+  assert(len(de2) == 19usize);
+  assert(match e_pop { Some(o) -> match o { Some(s) -> s, None -> "" }, None -> "" } == "opt_0");
+
+  // 7. Nested containers: Deque[Deque[String]], Vec[Deque[String]], Map[String, Deque[String]]
+  let dd = (0..6).fold(deque.new[deque.Deque[String]](), |outer, i| {
+    let inner = deque.push_front(deque.push_back(deque.new[String](), "ib_{i}"), "if_{i}");
+    deque.push_back(outer, inner)
+  });
+  assert(len(dd) == 6usize);
+  let vdq: Vec[deque.Deque[String]] = (0..6).map(|i| {
+    deque.push_back(deque.new[String](), "vd_{i}")
+  }).collect();
+  assert(len(vdq) == 6usize);
+  let mdq = (0..6).fold(map.new[String, deque.Deque[String]](), |m, i| {
+    let d = deque.push_back(deque.new[String](), "md_{i}");
+    map.insert(m, "mk_{i}", d)
+  });
+  assert(len(mdq) == 6usize);
+
+  // 8. Primitive Deques with pointer-like integers (tag == 0, never rc_dec'd)
+  let di64 = (0..20).fold(deque.new[i64](), |d, i| deque.push_back(d, if i % 4 == 0 { 16 } else if i % 4 == 1 { 1024 } else if i % 4 == 2 { -1 } else { 4096 }));
+  let dusize = deque.push_back(deque.push_front(deque.new[usize](), 16usize), 4096usize);
+  let dbool = deque.push_back(deque.push_front(deque.new[bool](), true), false);
+  let df64 = deque.push_back(deque.push_front(deque.new[f64](), 16.0), -1.0);
+  let di64_cow = deque.push_front(di64, 0);
+  assert(len(di64) == 20usize && len(di64_cow) == 21usize && len(dusize) == 2usize && len(dbool) == 2usize && len(df64) == 2usize);
+
+  Console.println("deque_lifecycle_ok");
+}
+"#;
+  verify_llvm_and_run_native("deque_lifecycle", uses, src, "deque_lifecycle_ok\n");
+}
+
+#[test]
+fn deque_rejects_fn_values() {
+  let cases = [
+    (
+      "deque_new_fn_val",
+      "use std.collections.deque;\nfn main() { let _d = deque.new[fn(i64) -> i64](); }",
+      gobln_syntax::diagnostic::E0208_INVALID_OPERATION,
+    ),
+    (
+      "deque_push_back_fn_val",
+      "use std.collections.deque;\nfn f(x: i64) -> i64 { x + 1 }\nfn main() { let d = deque.new(); let _d2 = deque.push_back(d, f); }",
+      gobln_syntax::diagnostic::E0208_INVALID_OPERATION,
+    ),
+    (
+      "deque_push_front_fn_val",
+      "use std.collections.deque;\nfn f(x: i64) -> i64 { x + 1 }\nfn main() { let d = deque.new(); let _d2 = deque.push_front(d, f); }",
+      gobln_syntax::diagnostic::E0208_INVALID_OPERATION,
+    ),
+  ];
+  for (name, src, expected_code) in cases {
+    let ast = parse_source("neg_deque_fn.gob", src).expect("parse ok");
+    let errs = check_program("neg_deque_fn.gob", src, &ast).expect_err(&format!("case `{name}` must fail"));
+    assert!(
+      errs.iter().any(|d| d.error_code == expected_code),
+      "case `{name}` expected {expected_code}, got {errs:?}"
+    );
+  }
+}

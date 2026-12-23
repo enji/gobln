@@ -6998,6 +6998,7 @@ impl<'a> TypeChecker<'a> {
       }
       Ty::Deque(elem_ty) => {
         self.expect_ty_match(elem_ty, out_ty, span, "`collect` into `Deque` element");
+        self.reject_fn_ty_in_map(elem_ty, "Deque", "element", span);
         let init = TypedExpr {
           kind: TypedExprKind::IntrinsicCall {
             op: IntrinsicOp::DequeNew,
@@ -10701,6 +10702,11 @@ impl<'a> TypeChecker<'a> {
           let elem_var = self.fresh_ty_var(span, crate::infer::TyVarOrigin::CollectionNew("deque.new"));
           Ty::Deque(Box::new(elem_var))
         };
+        if let Ty::Deque(elem) = &ty
+          && !matches!(elem.as_ref(), Ty::Var(_))
+        {
+          self.reject_fn_ty_in_map(elem, "Deque", "element", span);
+        }
         Some(TypedExpr {
           kind: TypedExprKind::IntrinsicCall {
             op: IntrinsicOp::DequeNew,
@@ -10742,6 +10748,7 @@ impl<'a> TypeChecker<'a> {
           let x = self.check_expr(&args[1], exp_elem);
           self.expect_ty_match(&elem, &x.ty, x.span, name);
           let resolved_elem = self.resolve_ty(&elem);
+          self.reject_fn_ty_in_map(&resolved_elem, "Deque", "element", x.span);
           let op = if name == "deque.push_back" { IntrinsicOp::DequePushBack } else { IntrinsicOp::DequePushFront };
           Some(TypedExpr {
             kind: TypedExprKind::IntrinsicCall { op, args: vec![d, x] },

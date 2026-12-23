@@ -278,6 +278,7 @@ declare i64 @gob_slice_get_raw(ptr readonly, i64)
 declare ptr @gob_slice_to_vec(ptr readonly, i32)
 declare void @gob_slice_view_set(ptr, ptr readonly, i64, i64, i32)
 declare ptr @gob_deque_new(i64)
+declare void @gob_deque_set_drop_fn(ptr, ptr)
 declare i64 @gob_deque_len(ptr readonly)
 declare i64 @gob_deque_get_raw(ptr readonly, i64)
 declare ptr @gob_deque_push64(ptr, i64, i32)
@@ -2185,9 +2186,20 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
 
       // ===== Deque[T] =====
       IrInst::DequeNew { dst, elem_ty } => {
-        let esz = native_size(*elem_ty).max(4);
+        let esz = native_vec_elem_meta(*elem_ty, &self.ir.structs, &self.ir.enums);
         let t = self.tmp();
         let _ = writeln!(self.out, "  {t} = call ptr @gob_deque_new(i64 {esz})");
+        match elem_ty {
+          IrType::StructPtr(sid)
+            if !self.ir.structs[sid.0 as usize].is_closure_env && self.struct_has_rc_fields(*sid) =>
+          {
+            let _ = writeln!(self.out, "  call void @gob_deque_set_drop_fn(ptr {t}, ptr @__gob_drop_struct_{})", sid.0);
+          }
+          IrType::EnumPtr(eid) if self.enum_has_rc_payloads(*eid) => {
+            let _ = writeln!(self.out, "  call void @gob_deque_set_drop_fn(ptr {t}, ptr @__gob_drop_enum_{})", eid.0);
+          }
+          _ => {}
+        }
         self.store_local(ir_fn, *dst, &t);
       }
       IrInst::DequeLen { dst, deque } => {
@@ -2278,6 +2290,9 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
         let raw = self.tmp();
         let _ = writeln!(self.out, "  {raw} = call i64 @gob_deque_get_raw(ptr {dp}, i64 {idx})");
         let ev = self.unpack_from_i64(&raw, *elem_ty);
+        if elem_ty.is_heap_rc() {
+          let _ = writeln!(self.out, "  call void @gob_rc_inc(ptr {ev})");
+        }
         let some_v = self.emit_alloc_enum(*opt_enum_id, OPTION_TAG_SOME, Some((&ev, *elem_ty)));
         self.store_local(ir_fn, *dst, &some_v);
         let _ = writeln!(self.out, "  br label %{done_l}");
