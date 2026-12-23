@@ -217,10 +217,10 @@ fn nbody_partial_vec_set_fields_and_bounds_elision() {
   assert_eq!(sets[2].0, vec![true, true, true, false, false, false, false]);
   // 2 checked VecFieldGets in bb14 (bi.x, bj.x) + 1 in bb20 (b.x).
   assert_eq!(checked_gets, 3, "expected exactly 3 checked VecFieldGets");
-  // Dead pass-through reads (8 in bb14 + 4 in bb20) must be swept.
-  // Remaining unchecked reads in bb14: bi.{y,z,vx,vy,vz,m,m,m} (8) + bj.{y,z,vx,vy,vz,m,m,m} (8) = 16;
-  // in bb20: b.{y,z,vx,vy,vz} (5) -> total 21.
-  assert_eq!(unchecked_gets, 21, "expected 21 live unchecked VecFieldGets after sweep");
+  // Dead pass-through reads (8 in bb14 + 4 in bb20) swept AND 4 dup mass reads CSE'd (l67,l72,l87,l92).
+  // Remaining unchecked reads in bb14: bi.{y,z,vx,vy,vz,m} (6) + bj.{y,z,vx,vy,vz,m} (6) = 12;
+  // in bb20: b.{y,z,vx,vy,vz} (5) -> total 17 (bb14 total: 14, bb20 total: 6).
+  assert_eq!(unchecked_gets, 17, "expected 17 live unchecked VecFieldGets after sweep + CSE");
 }
 
 #[test]
@@ -808,4 +808,205 @@ fn main() { }
     .collect();
   assert_eq!(eu, 0, "loop with effect call must NOT hoist");
   assert!(flags.iter().all(|&a| !a), "assume_unique must stay false when loop has effect call");
+}
+
+#[test]
+fn vec_field_get_cse_aliasing_invalidation_and_cross_block_copy() {
+  let sid = StructId(0);
+  let sl = build_struct_layout(sid, "Pair".into(), vec![("x".into(), IrType::I64), ("y".into(), IrType::I64)]);
+  let mk_mod = |blocks: Vec<BasicBlock>, _ret_local: LocalId| IrModule {
+    functions: vec![IrFunction {
+      id: FuncId(0),
+      name: "cse_test".into(),
+      params: vec![
+        (LocalId(0), IrType::VecPtr, Ownership::Owned),
+        (LocalId(1), IrType::Usize, Ownership::Borrowed),
+        (LocalId(2), IrType::Usize, Ownership::Borrowed),
+      ],
+      ret_type: IrType::I64,
+      locals: vec![
+        IrType::VecPtr, // 0: v
+        IrType::Usize,  // 1: i
+        IrType::Usize,  // 2: j
+        IrType::I64,    // 3: a
+        IrType::I64,    // 4: b
+        IrType::I64,    // 5: c
+        IrType::VecPtr, // 6: v1
+        IrType::Usize,  // 7: i_alias
+        IrType::I64,    // 8: d
+        IrType::I64,    // 9: out
+      ],
+      blocks,
+      effects: gobln_ir::FnEffectFlags::empty(),
+    }],
+    module_name: None,
+    source_locs: Vec::new(),
+    structs: vec![sl.clone()],
+    enums: Vec::new(),
+    inline_arrays: Vec::new(),
+    dicts: Vec::new(),
+    extern_fns: Vec::new(),
+    strings: Vec::new(),
+    entry_func: None,
+    exports: Vec::new(),
+    tests: Vec::new(),
+    required_runtime_features: Default::default(),
+  };
+
+  // Case 1: i == j aliasing: writing field 0 invalidates cached field 0 across ALL indices,
+  // while field 1 (None / unchanged) stays CSE-able!
+  let mut m_alias = mk_mod(
+    vec![BasicBlock {
+      id: BlockId(0),
+      insts: vec![
+        IrInst::VecFieldGet { dst: LocalId(3), vec: LocalId(0), index: LocalId(2), index_ty: IrType::Usize, struct_id: sid, field_idx: 0, check_bounds: true },
+        IrInst::VecFieldGet { dst: LocalId(4), vec: LocalId(0), index: LocalId(2), index_ty: IrType::Usize, struct_id: sid, field_idx: 1, check_bounds: false },
+        IrInst::VecSetFields { dst: LocalId(6), vec: LocalId(0), index: LocalId(1), index_ty: IrType::Usize, struct_id: sid, fields: vec![Some(LocalId(4)), None], check_bounds: true, assume_unique: false },
+        IrInst::VecFieldGet { dst: LocalId(5), vec: LocalId(6), index: LocalId(2), index_ty: IrType::Usize, struct_id: sid, field_idx: 0, check_bounds: false },
+        IrInst::VecFieldGet { dst: LocalId(8), vec: LocalId(6), index: LocalId(2), index_ty: IrType::Usize, struct_id: sid, field_idx: 1, check_bounds: false },
+        IrInst::BinOp { dst: LocalId(9), op: gobln_ir::IrBinOp::Add, operand_ty: IrType::I64, lhs: LocalId(5), rhs: LocalId(8) },
+      ],
+      inst_locs: Vec::new(),
+      term: Terminator::Return { value: Some(LocalId(9)) },
+    }],
+    LocalId(9),
+  );
+  optimize_vec_set_fields_and_bounds(&mut m_alias);
+  let gets: Vec<_> = m_alias.functions[0].blocks[0]
+    .insts
+    .iter()
+    .filter_map(|i| match *i {
+      IrInst::VecFieldGet { dst, field_idx, check_bounds, .. } => Some((dst, field_idx, check_bounds)),
+      _ => None,
+    })
+    .collect();
+  // Field 0 read after VecSetFields MUST stay (not CSE'd); field 1 duplicate MUST be CSE'd away.
+  assert_eq!(gets, vec![(LocalId(3), 0, true), (LocalId(4), 1, false), (LocalId(5), 0, false)]);
+
+  // Case 2: Copy alias + index redefinition (`i_alias = i; i = j`) must NOT confuse `i_alias` with new `i`.
+  let mut m_reidx = mk_mod(
+    vec![BasicBlock {
+      id: BlockId(0),
+      insts: vec![
+        IrInst::Copy { dst: LocalId(7), src: LocalId(1) },
+        IrInst::VecFieldGet { dst: LocalId(3), vec: LocalId(0), index: LocalId(7), index_ty: IrType::Usize, struct_id: sid, field_idx: 0, check_bounds: true },
+        IrInst::Copy { dst: LocalId(1), src: LocalId(2) },
+        IrInst::VecFieldGet { dst: LocalId(4), vec: LocalId(0), index: LocalId(1), index_ty: IrType::Usize, struct_id: sid, field_idx: 0, check_bounds: true },
+        IrInst::BinOp { dst: LocalId(9), op: gobln_ir::IrBinOp::Add, operand_ty: IrType::I64, lhs: LocalId(3), rhs: LocalId(4) },
+      ],
+      inst_locs: Vec::new(),
+      term: Terminator::Return { value: Some(LocalId(9)) },
+    }],
+    LocalId(9),
+  );
+  optimize_vec_set_fields_and_bounds(&mut m_reidx);
+  let gets2: Vec<_> = m_reidx.functions[0].blocks[0]
+    .insts
+    .iter()
+    .filter_map(|i| match *i {
+      IrInst::VecFieldGet { dst, check_bounds, .. } => Some((dst, check_bounds)),
+      _ => None,
+    })
+    .collect();
+  assert_eq!(gets2, vec![(LocalId(3), true), (LocalId(4), true)]);
+
+  // Case 3: Cross-block use of duplicate dst emits `Copy` instead of deleting `dst`.
+  let mut m_xblk = mk_mod(
+    vec![
+      BasicBlock {
+        id: BlockId(0),
+        insts: vec![
+          IrInst::VecFieldGet { dst: LocalId(3), vec: LocalId(0), index: LocalId(1), index_ty: IrType::Usize, struct_id: sid, field_idx: 0, check_bounds: true },
+          IrInst::VecFieldGet { dst: LocalId(4), vec: LocalId(0), index: LocalId(1), index_ty: IrType::Usize, struct_id: sid, field_idx: 0, check_bounds: false },
+        ],
+        inst_locs: Vec::new(),
+        term: Terminator::Jump { target: BlockId(1) },
+      },
+      BasicBlock {
+        id: BlockId(1),
+        insts: vec![IrInst::BinOp { dst: LocalId(9), op: gobln_ir::IrBinOp::Add, operand_ty: IrType::I64, lhs: LocalId(3), rhs: LocalId(4) }],
+        inst_locs: Vec::new(),
+        term: Terminator::Return { value: Some(LocalId(9)) },
+      },
+    ],
+    LocalId(9),
+  );
+  optimize_vec_set_fields_and_bounds(&mut m_xblk);
+  assert!(
+    matches!(m_xblk.functions[0].blocks[0].insts[1], IrInst::Copy { dst: LocalId(4), src: LocalId(3) }),
+    "cross-block duplicate must fall back to Copy, got {:?}",
+    m_xblk.functions[0].blocks[0].insts
+  );
+  // Case 4: `prev_dst` redefined before last use of `dst` falls back to `Copy`.
+  let mut m_clob = mk_mod(
+    vec![BasicBlock {
+      id: BlockId(0),
+      insts: vec![
+        IrInst::VecFieldGet { dst: LocalId(3), vec: LocalId(0), index: LocalId(1), index_ty: IrType::Usize, struct_id: sid, field_idx: 0, check_bounds: true },
+        IrInst::VecFieldGet { dst: LocalId(4), vec: LocalId(0), index: LocalId(1), index_ty: IrType::Usize, struct_id: sid, field_idx: 0, check_bounds: false },
+        IrInst::ConstI64 { dst: LocalId(3), val: 99 },
+        IrInst::BinOp { dst: LocalId(9), op: gobln_ir::IrBinOp::Add, operand_ty: IrType::I64, lhs: LocalId(3), rhs: LocalId(4) },
+      ],
+      inst_locs: Vec::new(),
+      term: Terminator::Return { value: Some(LocalId(9)) },
+    }],
+    LocalId(9),
+  );
+  optimize_vec_set_fields_and_bounds(&mut m_clob);
+  assert!(
+    matches!(m_clob.functions[0].blocks[0].insts[1], IrInst::Copy { dst: LocalId(4), src: LocalId(3) }),
+    "redefined prev_dst must fall back to Copy, got {:?}",
+    m_clob.functions[0].blocks[0].insts
+  );
+  // Case 5: VecSwap / VecReverse / VecPush invalidate cached_get.
+  for mut_inst in [
+    IrInst::VecSwap { dst: LocalId(6), vec: LocalId(0), i: LocalId(1), j: LocalId(2), elem_ty: IrType::StructPtr(sid) },
+    IrInst::VecReverse { dst: LocalId(6), vec: LocalId(0), elem_ty: IrType::StructPtr(sid) },
+    IrInst::VecPush { dst: LocalId(6), vec: LocalId(0), val: LocalId(3), elem_ty: IrType::StructPtr(sid) },
+  ] {
+    let mut m_inv = mk_mod(
+      vec![BasicBlock {
+        id: BlockId(0),
+        insts: vec![
+          IrInst::VecFieldGet { dst: LocalId(3), vec: LocalId(0), index: LocalId(1), index_ty: IrType::Usize, struct_id: sid, field_idx: 0, check_bounds: true },
+          mut_inst,
+          IrInst::VecFieldGet { dst: LocalId(4), vec: LocalId(6), index: LocalId(1), index_ty: IrType::Usize, struct_id: sid, field_idx: 0, check_bounds: false },
+          IrInst::BinOp { dst: LocalId(9), op: gobln_ir::IrBinOp::Add, operand_ty: IrType::I64, lhs: LocalId(3), rhs: LocalId(4) },
+        ],
+        inst_locs: Vec::new(),
+        term: Terminator::Return { value: Some(LocalId(9)) },
+      }],
+      LocalId(9),
+    );
+    optimize_vec_set_fields_and_bounds(&mut m_inv);
+    let cnt = m_inv.functions[0].blocks[0].insts.iter().filter(|i| matches!(i, IrInst::VecFieldGet { .. })).count();
+    assert_eq!(cnt, 2, "mutation must invalidate cached VecFieldGet");
+  }
+}
+
+#[test]
+fn vec_field_get_cse_runtime_dual_backend() {
+  let uses = "use std.testing.assert;";
+  let src = r#"
+type Pair = (x: i64, y: i64);
+
+fn read_twice_and_mutate(xs: Vec[Pair], i: usize, j: usize) -> i64 {
+  let a0 = xs[j].x;
+  let a1 = xs[j].y;
+  let xs1 = vec.set(xs, i, Pair(x: 99i64, y: a1));
+  let b0 = xs1[j].x;
+  let b1 = xs1[j].y;
+  a0 * 1000i64 + b0 * 10i64 + b1
+}
+
+fn run_all() with(Console) {
+  let xs: Vec[Pair] = [Pair(x: 1i64, y: 2i64), Pair(x: 3i64, y: 4i64)];
+  // i == j: a0=1, b0=99, b1=2 -> 1992
+  assert(read_twice_and_mutate(xs, 0usize, 0usize) == 1992i64);
+  // i != j: a0=3, b0=3, b1=4 -> 3034
+  assert(read_twice_and_mutate(xs, 0usize, 1usize) == 3034i64);
+  Console.println("ok_cse_rt");
+}
+"#;
+  verify_dual_backend("cse_rt", uses, src, "ok_cse_rt\n");
 }
