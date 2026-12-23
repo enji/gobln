@@ -48,5 +48,6 @@ gobln-wasm.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true
+wasm-encoder.workspace = true
 wasmparser.workspace = true
 wasmtime.workspace = true

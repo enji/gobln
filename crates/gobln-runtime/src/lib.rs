@@ -1155,6 +1155,124 @@ pub extern "C" fn gob_vec_pop64(v: *mut u8, out_val: *mut i64, out_has: *mut i32
   }
 }
 
+/// Swaps `es` bytes between `p_a` and `p_b` using fixed stack chunks (zero heap allocation).
+#[inline]
+unsafe fn swap_bytes_in_place(p_a: *mut u8, p_b: *mut u8, es: usize) {
+  let mut buf = [0u8; 64];
+  let mut off = 0usize;
+  while off < es {
+    let chunk = (es - off).min(buf.len());
+    unsafe {
+      ptr::copy_nonoverlapping(p_a.add(off), buf.as_mut_ptr(), chunk);
+      ptr::copy_nonoverlapping(p_b.add(off), p_a.add(off), chunk);
+      ptr::copy_nonoverlapping(buf.as_ptr(), p_b.add(off), chunk);
+    }
+    off += chunk;
+  }
+}
+
+/// Appends one plain-bytes (`tag == 0`) element of stride `es` from `src` into `v`.
+/// Safe even when `src` aliases inside `v.data` across grow or CoW reallocation.
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_vec_push_bytes(v: *mut u8, src: *const u8) -> *mut u8 {
+  unsafe {
+    let old_gv = v as *const GobVec;
+    let raw_es = (*old_gv).elem_size;
+    debug_assert!(!vec_elem_has_rc(raw_es), "gob_vec_push_bytes requires tag == 0");
+    let es = vec_elem_size(raw_es);
+    let len = (*old_gv).len as usize;
+    let old_data = (*old_gv).data;
+    let src_addr = src as usize;
+    let old_addr = old_data as usize;
+    let src_in_old = !old_data.is_null() && src_addr >= old_addr && src_addr < old_addr + len * es;
+
+    if src_in_old {
+      let off = src_addr - old_addr;
+      let gv = vec_ensure_unique(v, len + 1);
+      // `vec_ensure_unique` preserves `0..len*es` in `(*gv).data`, so re-derive `src` after grow/CoW.
+      let new_src = (*gv).data.add(off);
+      ptr::copy(new_src, (*gv).data.add(len * es), es);
+      (*gv).len = (len + 1) as i64;
+      gv as *mut u8
+    } else {
+      let gv = vec_ensure_unique(v, len + 1);
+      ptr::copy_nonoverlapping(src, (*gv).data.add(len * es), es);
+      (*gv).len = (len + 1) as i64;
+      gv as *mut u8
+    }
+  }
+}
+
+/// Overwrites element `idx` in a plain-bytes (`tag == 0`) vector with `es` bytes from `src`.
+/// Overlap-safe when `src` points inside `v.data`.
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_vec_set_bytes(v: *mut u8, idx: i64, src: *const u8) -> *mut u8 {
+  unsafe {
+    let old_gv = v as *const GobVec;
+    let raw_es = (*old_gv).elem_size;
+    debug_assert!(!vec_elem_has_rc(raw_es), "gob_vec_set_bytes requires tag == 0");
+    let len = (*old_gv).len as usize;
+    let i = idx as usize;
+    if i >= len {
+      return v;
+    }
+    let es = vec_elem_size(raw_es);
+    let old_data = (*old_gv).data;
+    let src_addr = src as usize;
+    let old_addr = old_data as usize;
+    let src_in_old = !old_data.is_null() && src_addr >= old_addr && src_addr < old_addr + len * es;
+    if src_in_old {
+      let off = src_addr - old_addr;
+      let gv = vec_ensure_unique(v, len);
+      ptr::copy((*gv).data.add(off), (*gv).data.add(i * es), es);
+      gv as *mut u8
+    } else {
+      let gv = vec_ensure_unique(v, len);
+      ptr::copy_nonoverlapping(src, (*gv).data.add(i * es), es);
+      gv as *mut u8
+    }
+  }
+}
+
+/// Pops one plain-bytes (`tag == 0`) element into `out`, matching `gob_vec_pop64` empty/CoW semantics.
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_vec_pop_bytes(v: *mut u8, out: *mut u8, out_has: *mut i32) -> *mut u8 {
+  unsafe {
+    let len = (*(v as *const GobVec)).len as usize;
+    debug_assert!(
+      !vec_elem_has_rc((*(v as *const GobVec)).elem_size),
+      "gob_vec_pop_bytes requires tag == 0"
+    );
+    if len == 0 {
+      *out_has = 0;
+      return v;
+    }
+    let gv = vec_ensure_unique(v, len);
+    let new_len = len - 1;
+    let es = vec_elem_size((*gv).elem_size);
+    ptr::copy_nonoverlapping((*gv).data.add(new_len * es), out, es);
+    *out_has = 1;
+    (*gv).len = new_len as i64;
+    gv as *mut u8
+  }
+}
+
+/// Reads element `idx` from a plain-bytes (`tag == 0`) vector into `out` (traps if OOB).
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_vec_get_bytes(v: *const u8, idx: i64, out: *mut u8) {
+  unsafe {
+    let gv = v as *const GobVec;
+    let raw_es = (*gv).elem_size;
+    debug_assert!(!vec_elem_has_rc(raw_es), "gob_vec_get_bytes requires tag == 0");
+    let len = (*gv).len;
+    if idx < 0 || idx >= len {
+      std::process::abort();
+    }
+    let es = vec_elem_size(raw_es);
+    ptr::copy_nonoverlapping((*gv).data.add((idx as usize) * es), out, es);
+  }
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn gob_vec_reverse(v: *mut u8) -> *mut u8 {
   unsafe {
@@ -1174,10 +1292,12 @@ pub extern "C" fn gob_vec_reverse(v: *mut u8) -> *mut u8 {
         let tmp = *(p_lo as *const i64);
         *(p_lo as *mut i64) = *(p_hi as *const i64);
         *(p_hi as *mut i64) = tmp;
-      } else {
+      } else if es == 4 {
         let tmp = *(p_lo as *const u32);
         *(p_lo as *mut u32) = *(p_hi as *const u32);
         *(p_hi as *mut u32) = tmp;
+      } else {
+        swap_bytes_in_place(p_lo, p_hi, es);
       }
       lo += 1;
       hi -= 1;
@@ -1213,10 +1333,12 @@ pub extern "C" fn gob_vec_swap(v: *mut u8, i: i64, j: i64) -> *mut u8 {
       let tmp = *(p_i as *const i64);
       *(p_i as *mut i64) = *(p_j as *const i64);
       *(p_j as *mut i64) = tmp;
-    } else {
+    } else if es == 4 {
       let tmp = *(p_i as *const u32);
       *(p_i as *mut u32) = *(p_j as *const u32);
       *(p_j as *mut u32) = tmp;
+    } else {
+      swap_bytes_in_place(p_i, p_j, es);
     }
     gv as *mut u8
   }
@@ -2897,4 +3019,105 @@ pub extern "C" fn gob_math_tan(x: f64) -> f64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn gob_math_atan2(y: f64, x: f64) -> f64 {
   y.atan2(x)
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  fn pattern(es: usize, seed: u8) -> Vec<u8> {
+    (0..es).map(|i| seed.wrapping_mul(31).wrapping_add(i as u8)).collect()
+  }
+
+  #[test]
+  fn pod_vec_byte_stride_helpers_and_cow_zero_leak() {
+    assert_eq!(gob_alloc_telemetry_enabled(), 1, "unit tests must run with telemetry active");
+    let before = gob_get_live_allocs();
+
+    for es in [4usize, 8, 12, 24, 56, 128] {
+      let mut v = gob_vec_new(es as i64, 1);
+      unsafe {
+        assert!(!vec_elem_has_rc((*(v as *const GobVec)).elem_size));
+        assert_eq!(vec_elem_size((*(v as *const GobVec)).elem_size), es);
+      }
+
+      // Push 10 elements to trigger multiple grows (cap 1 -> 2 -> 4 -> 8 -> 16).
+      for k in 0..10u8 {
+        let p = pattern(es, k + 1);
+        v = gob_vec_push_bytes(v, p.as_ptr());
+      }
+      assert_eq!(gob_vec_len(v), 10);
+
+      // Overlap-safe push aliasing an element inside `v.data` (force grow to 16 -> 32!).
+      let mut alias_v = gob_vec_new(es as i64, 2);
+      alias_v = gob_vec_push_bytes(alias_v, pattern(es, 7).as_ptr());
+      alias_v = gob_vec_push_bytes(alias_v, pattern(es, 9).as_ptr());
+      let src_inside = unsafe { (*(alias_v as *const GobVec)).data };
+      alias_v = gob_vec_push_bytes(alias_v, src_inside);
+      let mut out = vec![0u8; es];
+      gob_vec_get_bytes(alias_v, 2, out.as_mut_ptr());
+      assert_eq!(out, pattern(es, 7), "alias push across grow es={es}");
+      gob_rc_dec(alias_v, 1);
+
+      // Overlap-safe set (elem[0] -> elem[3], plus self-set elem[2] -> elem[2]).
+      let p0 = unsafe { (*(v as *const GobVec)).data };
+      v = gob_vec_set_bytes(v, 3, p0);
+      gob_vec_get_bytes(v, 3, out.as_mut_ptr());
+      assert_eq!(out, pattern(es, 1), "alias set es={es}");
+      let p2 = unsafe { (*(v as *const GobVec)).data.add(2 * es) };
+      v = gob_vec_set_bytes(v, 2, p2);
+      gob_vec_get_bytes(v, 2, out.as_mut_ptr());
+      assert_eq!(out, pattern(es, 3), "self-set es={es}");
+
+      // Swap (normal + self-swap i == j).
+      v = gob_vec_swap(v, 1, 8);
+      gob_vec_get_bytes(v, 1, out.as_mut_ptr());
+      assert_eq!(out, pattern(es, 9), "swap es={es}");
+      gob_vec_get_bytes(v, 8, out.as_mut_ptr());
+      assert_eq!(out, pattern(es, 2), "swap es={es}");
+      let same_ptr = gob_vec_swap(v, 4, 4);
+      assert_eq!(same_ptr, v);
+
+      // CoW clone checks on set/swap/reverse/pop (`rc == 2`).
+      gob_rc_inc(v);
+      let v_clone = gob_vec_reverse(v);
+      assert_ne!(v_clone, v, "reverse must CoW when rc > 1");
+      unsafe {
+        assert!(!vec_elem_has_rc((*(v_clone as *const GobVec)).elem_size));
+      }
+      // Original untouched: elem[0] is still pattern(1), elem[9] is pattern(10).
+      gob_vec_get_bytes(v, 0, out.as_mut_ptr());
+      assert_eq!(out, pattern(es, 1));
+      gob_vec_get_bytes(v_clone, 0, out.as_mut_ptr());
+      assert_eq!(out, pattern(es, 10));
+
+      // Pop on odd/even & empty.
+      let mut has = 0i32;
+      let mut vc = v_clone;
+      vc = gob_vec_pop_bytes(vc, out.as_mut_ptr(), &mut has);
+      assert_eq!(has, 1);
+      assert_eq!(out, pattern(es, 1));
+      assert_eq!(gob_vec_len(vc), 9);
+
+      // Append onto original.
+      let v2 = gob_vec_append(v, vc, 0);
+      assert_eq!(gob_vec_len(v2), 19);
+
+      // Empty pop & len 0/1 reverse.
+      let mut empty = gob_vec_new(es as i64, 0);
+      empty = gob_vec_pop_bytes(empty, out.as_mut_ptr(), &mut has);
+      assert_eq!(has, 0);
+      empty = gob_vec_reverse(empty);
+      empty = gob_vec_push_bytes(empty, pattern(es, 42).as_ptr());
+      empty = gob_vec_reverse(empty);
+      gob_vec_get_bytes(empty, 0, out.as_mut_ptr());
+      assert_eq!(out, pattern(es, 42));
+
+      gob_rc_dec(empty, 1);
+      gob_rc_dec(v2, 1);
+    }
+
+    let after = gob_get_live_allocs();
+    assert_eq!(after - before, 0, "byte-stride Vec helpers leaked {} allocations", after - before);
+  }
 }

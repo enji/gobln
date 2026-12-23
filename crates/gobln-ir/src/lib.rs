@@ -17,6 +17,9 @@ pub use ir::{
   IrMathF64UnaryOp, IrModule, IrTest, IrType, IrUnOp, LocalId, Ownership, RcKind, SourceLoc, SourceLocId, StringId,
   StructId, StructLayout, Terminator, TraitDict, VariantLayout,
 };
+pub use layout::{
+  MAX_INLINE_POD_BYTES, MAX_INLINE_POD_FIELDS, PodTarget, PodVecLayout, is_inline_pod_struct, pod_vec_elem_layout,
+};
 pub use lower::{
   OPTION_TAG_NONE, OPTION_TAG_SOME, RESULT_TAG_ERR, RESULT_TAG_OK, STEP_TAG_CONTINUE, STEP_TAG_STOP, lower_program,
   lower_program_for_reactor, lower_program_for_tests, lower_program_raw,

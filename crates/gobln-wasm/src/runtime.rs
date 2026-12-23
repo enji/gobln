@@ -76,8 +76,12 @@ pub const RT_F64_COS: u32 = 64;
 pub const RT_F64_TAN: u32 = 65;
 pub const RT_F64_ATAN2: u32 = 66;
 pub const RT_STR_PARSE_F64: u32 = 67;
+pub const RT_VEC_PUSH_BYTES: u32 = 68;
+pub const RT_VEC_SET_BYTES: u32 = 69;
+pub const RT_VEC_POP_BYTES: u32 = 70;
+pub const RT_VEC_GET_BYTES: u32 = 71;
 
-pub const USER_FUNC_BASE: u32 = 68;
+pub const USER_FUNC_BASE: u32 = 72;
 
 /// Readable names for every internal Wasm runtime function (`RT_ALLOC..USER_FUNC_BASE`),
 /// emitted into the WebAssembly `name` custom section.
@@ -149,13 +153,17 @@ pub const RUNTIME_FUNC_NAMES: &[&str] = &[
   "__rt_f64_tan",
   "__rt_f64_atan2",
   "__rt_str_parse_f64",
+  "__rt_vec_push_bytes",
+  "__rt_vec_set_bytes",
+  "__rt_vec_pop_bytes",
+  "__rt_vec_get_bytes",
 ];
-pub const TYPE_START: u32 = 68;
-pub const TYPE_THUNK_1: u32 = 69;
-pub const TYPE_THUNK_2: u32 = 70;
-pub const TYPE_THUNK_3: u32 = 71;
-pub const TYPE_THUNK_4: u32 = 72;
-pub const USER_TYPE_BASE: u32 = 73;
+pub const TYPE_START: u32 = 72;
+pub const TYPE_THUNK_1: u32 = 73;
+pub const TYPE_THUNK_2: u32 = 74;
+pub const TYPE_THUNK_3: u32 = 75;
+pub const TYPE_THUNK_4: u32 = 76;
+pub const USER_TYPE_BASE: u32 = 77;
 
 pub fn ma(offset: u32, align: u32) -> MemArg {
   MemArg {
@@ -304,15 +312,27 @@ pub fn emit_runtime_types(types: &mut TypeSection) {
   types
     .ty()
     .function([ValType::I32, ValType::I32, ValType::I32], [ValType::I32]);
-  // 68: TYPE_START () -> ()
+  // 68: RT_VEC_PUSH_BYTES (v: i32, src: i32) -> i32
+  types.ty().function([ValType::I32, ValType::I32], [ValType::I32]);
+  // 69: RT_VEC_SET_BYTES (v: i32, idx: i32, src: i32) -> i32
+  types
+    .ty()
+    .function([ValType::I32, ValType::I32, ValType::I32], [ValType::I32]);
+  // 70: RT_VEC_POP_BYTES (v: i32, out_ptr: i32, out_has_ptr: i32) -> i32
+  types
+    .ty()
+    .function([ValType::I32, ValType::I32, ValType::I32], [ValType::I32]);
+  // 71: RT_VEC_GET_BYTES (v: i32, idx: i32, out_ptr: i32) -> ()
+  types.ty().function([ValType::I32, ValType::I32, ValType::I32], []);
+  // 72: TYPE_START () -> ()
   types.ty().function([], []);
-  // 68: TYPE_THUNK_1 (i64) -> i64
+  // 73: TYPE_THUNK_1 (i64) -> i64
   types.ty().function([ValType::I64], [ValType::I64]);
-  // 69: TYPE_THUNK_2 (i64, i64) -> i64
+  // 74: TYPE_THUNK_2 (i64, i64) -> i64
   types.ty().function([ValType::I64, ValType::I64], [ValType::I64]);
-  // 70: TYPE_THUNK_3 (i64, i64, i64) -> i64
+  // 75: TYPE_THUNK_3 (i64, i64, i64) -> i64
   types.ty().function([ValType::I64, ValType::I64, ValType::I64], [ValType::I64]);
-  // 71: TYPE_THUNK_4 (i64, i64, i64, i64) -> i64
+  // 76: TYPE_THUNK_4 (i64, i64, i64, i64) -> i64
   types.ty().function([ValType::I64, ValType::I64, ValType::I64, ValType::I64], [ValType::I64]);
 }
 
@@ -390,6 +410,10 @@ pub fn emit_runtime_bodies(codes: &mut CodeSection, off: u32) {
   codes.function(&math_rt::fn_f64_tan(off));
   codes.function(&math_rt::fn_f64_atan2());
   codes.function(&math_rt::fn_str_parse_f64(off));
+  codes.function(&fn_vec_push_bytes(off));
+  codes.function(&fn_vec_set_bytes(off));
+  codes.function(&fn_vec_pop_bytes(off));
+  codes.function(&fn_vec_get_bytes(off));
 }
 
 fn fn_get_global(g: u32) -> Function {
@@ -1757,6 +1781,10 @@ fn fn_vec_reverse(off: u32) -> Function {
   f.instruction(&Instruction::LocalGet(10));
   f.instruction(&Instruction::I64Store(ma(0, 3)));
   f.instruction(&Instruction::Else);
+  f.instruction(&Instruction::LocalGet(3));
+  f.instruction(&Instruction::I32Const(4));
+  f.instruction(&Instruction::I32Eq);
+  f.instruction(&Instruction::If(BlockType::Empty));
   f.instruction(&Instruction::LocalGet(7));
   f.instruction(&Instruction::I32Load(ma(0, 2)));
   f.instruction(&Instruction::LocalSet(9));
@@ -1767,6 +1795,9 @@ fn fn_vec_reverse(off: u32) -> Function {
   f.instruction(&Instruction::LocalGet(8));
   f.instruction(&Instruction::LocalGet(9));
   f.instruction(&Instruction::I32Store(ma(0, 2)));
+  f.instruction(&Instruction::Else);
+  emit_swap_bytes_loop(&mut f, 7, 8, 3, 9, 10);
+  f.instruction(&Instruction::End);
   f.instruction(&Instruction::End);
 
   f.instruction(&Instruction::LocalGet(5));
@@ -5607,6 +5638,10 @@ fn fn_vec_swap(off: u32) -> Function {
   f.instruction(&Instruction::LocalGet(9));
   f.instruction(&Instruction::I64Store(ma(0, 3)));
   f.instruction(&Instruction::Else);
+  f.instruction(&Instruction::LocalGet(4));
+  f.instruction(&Instruction::I32Const(4));
+  f.instruction(&Instruction::I32Eq);
+  f.instruction(&Instruction::If(BlockType::Empty));
   f.instruction(&Instruction::LocalGet(6));
   f.instruction(&Instruction::I32Load(ma(0, 2)));
   f.instruction(&Instruction::LocalSet(8));
@@ -5617,6 +5652,9 @@ fn fn_vec_swap(off: u32) -> Function {
   f.instruction(&Instruction::LocalGet(7));
   f.instruction(&Instruction::LocalGet(8));
   f.instruction(&Instruction::I32Store(ma(0, 2)));
+  f.instruction(&Instruction::Else);
+  emit_swap_bytes_loop(&mut f, 6, 7, 4, 8, 9);
+  f.instruction(&Instruction::End);
   f.instruction(&Instruction::End);
 
   f.instruction(&Instruction::LocalGet(3));
@@ -5841,6 +5879,385 @@ fn fn_vec_truncate(off: u32) -> Function {
   f.instruction(&Instruction::I32Store(ma(4, 2)));
 
   f.instruction(&Instruction::LocalGet(4));
+  f.instruction(&Instruction::End);
+  f
+}
+
+/// Emits an in-place chunked swap of `es` bytes between `p_a` and `p_b` using Wasm locals only
+/// (`i64` 8-byte chunks followed by single-byte tail; zero heap allocation, pure Wasm MVP).
+/// Note: Wasm permits unaligned `i64.load`/`i64.store` (`align=0` hint) without trapping.
+fn emit_swap_bytes_loop(f: &mut Function, p_a: u32, p_b: u32, es: u32, off_l: u32, tmp64: u32) {
+  f.instruction(&Instruction::I32Const(0));
+  f.instruction(&Instruction::LocalSet(off_l));
+  f.instruction(&Instruction::Block(BlockType::Empty));
+  f.instruction(&Instruction::Loop(BlockType::Empty));
+  f.instruction(&Instruction::LocalGet(off_l));
+  f.instruction(&Instruction::I32Const(8));
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::LocalGet(es));
+  f.instruction(&Instruction::I32GtU);
+  f.instruction(&Instruction::BrIf(1));
+
+  f.instruction(&Instruction::LocalGet(p_a));
+  f.instruction(&Instruction::LocalGet(off_l));
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::I64Load(ma(0, 0)));
+  f.instruction(&Instruction::LocalSet(tmp64));
+
+  f.instruction(&Instruction::LocalGet(p_a));
+  f.instruction(&Instruction::LocalGet(off_l));
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::LocalGet(p_b));
+  f.instruction(&Instruction::LocalGet(off_l));
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::I64Load(ma(0, 0)));
+  f.instruction(&Instruction::I64Store(ma(0, 0)));
+
+  f.instruction(&Instruction::LocalGet(p_b));
+  f.instruction(&Instruction::LocalGet(off_l));
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::LocalGet(tmp64));
+  f.instruction(&Instruction::I64Store(ma(0, 0)));
+
+  f.instruction(&Instruction::LocalGet(off_l));
+  f.instruction(&Instruction::I32Const(8));
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::LocalSet(off_l));
+  f.instruction(&Instruction::Br(0));
+  f.instruction(&Instruction::End);
+  f.instruction(&Instruction::End);
+
+  f.instruction(&Instruction::Block(BlockType::Empty));
+  f.instruction(&Instruction::Loop(BlockType::Empty));
+  f.instruction(&Instruction::LocalGet(off_l));
+  f.instruction(&Instruction::LocalGet(es));
+  f.instruction(&Instruction::I32GeU);
+  f.instruction(&Instruction::BrIf(1));
+
+  f.instruction(&Instruction::LocalGet(p_a));
+  f.instruction(&Instruction::LocalGet(off_l));
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::I32Load8U(ma(0, 0)));
+  f.instruction(&Instruction::I64ExtendI32U);
+  f.instruction(&Instruction::LocalSet(tmp64));
+
+  f.instruction(&Instruction::LocalGet(p_a));
+  f.instruction(&Instruction::LocalGet(off_l));
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::LocalGet(p_b));
+  f.instruction(&Instruction::LocalGet(off_l));
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::I32Load8U(ma(0, 0)));
+  f.instruction(&Instruction::I32Store8(ma(0, 0)));
+
+  f.instruction(&Instruction::LocalGet(p_b));
+  f.instruction(&Instruction::LocalGet(off_l));
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::LocalGet(tmp64));
+  f.instruction(&Instruction::I32WrapI64);
+  f.instruction(&Instruction::I32Store8(ma(0, 0)));
+
+  f.instruction(&Instruction::LocalGet(off_l));
+  f.instruction(&Instruction::I32Const(1));
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::LocalSet(off_l));
+  f.instruction(&Instruction::Br(0));
+  f.instruction(&Instruction::End);
+  f.instruction(&Instruction::End);
+}
+
+/// Emits an overlap-safe byte copy (`memmove`) in pure Wasm MVP (no `bulk-memory` required).
+fn emit_memmove_loop(f: &mut Function, dst: u32, src: u32, len: u32, i: u32) {
+  f.instruction(&Instruction::LocalGet(dst));
+  f.instruction(&Instruction::LocalGet(src));
+  f.instruction(&Instruction::I32GtU);
+  f.instruction(&Instruction::LocalGet(dst));
+  f.instruction(&Instruction::LocalGet(src));
+  f.instruction(&Instruction::LocalGet(len));
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::I32LtU);
+  f.instruction(&Instruction::I32And);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::LocalGet(len));
+  f.instruction(&Instruction::LocalSet(i));
+  f.instruction(&Instruction::Block(BlockType::Empty));
+  f.instruction(&Instruction::Loop(BlockType::Empty));
+  f.instruction(&Instruction::LocalGet(i));
+  f.instruction(&Instruction::I32Eqz);
+  f.instruction(&Instruction::BrIf(1));
+  f.instruction(&Instruction::LocalGet(i));
+  f.instruction(&Instruction::I32Const(1));
+  f.instruction(&Instruction::I32Sub);
+  f.instruction(&Instruction::LocalSet(i));
+  f.instruction(&Instruction::LocalGet(dst));
+  f.instruction(&Instruction::LocalGet(i));
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::LocalGet(src));
+  f.instruction(&Instruction::LocalGet(i));
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::I32Load8U(ma(0, 0)));
+  f.instruction(&Instruction::I32Store8(ma(0, 0)));
+  f.instruction(&Instruction::Br(0));
+  f.instruction(&Instruction::End);
+  f.instruction(&Instruction::End);
+  f.instruction(&Instruction::Else);
+  f.instruction(&Instruction::I32Const(0));
+  f.instruction(&Instruction::LocalSet(i));
+  f.instruction(&Instruction::Block(BlockType::Empty));
+  f.instruction(&Instruction::Loop(BlockType::Empty));
+  f.instruction(&Instruction::LocalGet(i));
+  f.instruction(&Instruction::LocalGet(len));
+  f.instruction(&Instruction::I32GeU);
+  f.instruction(&Instruction::BrIf(1));
+  f.instruction(&Instruction::LocalGet(dst));
+  f.instruction(&Instruction::LocalGet(i));
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::LocalGet(src));
+  f.instruction(&Instruction::LocalGet(i));
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::I32Load8U(ma(0, 0)));
+  f.instruction(&Instruction::I32Store8(ma(0, 0)));
+  f.instruction(&Instruction::LocalGet(i));
+  f.instruction(&Instruction::I32Const(1));
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::LocalSet(i));
+  f.instruction(&Instruction::Br(0));
+  f.instruction(&Instruction::End);
+  f.instruction(&Instruction::End);
+  f.instruction(&Instruction::End);
+}
+
+/// `$vec_push_bytes(v: i32, src: i32) -> i32` for plain-bytes (`tag == 0`) elements.
+/// Alias-safe when `src` points inside `v.data` across grow or CoW clone.
+fn fn_vec_push_bytes(off: u32) -> Function {
+  // params: 0=v, 1=src
+  // locals: 2=len, 3=es, 4=old_data, 5=in_old, 6=src_off, 7=u, 8=dst, 9=eff_src, 10=i
+  let mut f = Function::new([(9, ValType::I32)]);
+  f.instruction(&Instruction::LocalGet(0));
+  f.instruction(&Instruction::I32Load(ma(4, 2)));
+  f.instruction(&Instruction::LocalSet(2));
+  f.instruction(&Instruction::LocalGet(0));
+  f.instruction(&Instruction::I32Load(ma(12, 2)));
+  f.instruction(&Instruction::LocalSet(3));
+  f.instruction(&Instruction::LocalGet(0));
+  f.instruction(&Instruction::I32Load(ma(16, 2)));
+  f.instruction(&Instruction::LocalSet(4));
+
+  f.instruction(&Instruction::LocalGet(4));
+  f.instruction(&Instruction::I32Const(0));
+  f.instruction(&Instruction::I32Ne);
+  f.instruction(&Instruction::LocalGet(1));
+  f.instruction(&Instruction::LocalGet(4));
+  f.instruction(&Instruction::I32GeU);
+  f.instruction(&Instruction::I32And);
+  f.instruction(&Instruction::LocalGet(1));
+  f.instruction(&Instruction::LocalGet(4));
+  f.instruction(&Instruction::LocalGet(2));
+  f.instruction(&Instruction::LocalGet(3));
+  f.instruction(&Instruction::I32Mul);
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::I32LtU);
+  f.instruction(&Instruction::I32And);
+  f.instruction(&Instruction::LocalSet(5));
+
+  f.instruction(&Instruction::LocalGet(1));
+  f.instruction(&Instruction::LocalGet(4));
+  f.instruction(&Instruction::I32Sub);
+  f.instruction(&Instruction::LocalSet(6));
+
+  f.instruction(&Instruction::LocalGet(0));
+  f.instruction(&Instruction::I32Const(1));
+  f.instruction(&Instruction::Call(off + RT_VEC_ENSURE_UNIQUE));
+  f.instruction(&Instruction::LocalSet(7));
+
+  f.instruction(&Instruction::LocalGet(7));
+  f.instruction(&Instruction::I32Load(ma(16, 2)));
+  f.instruction(&Instruction::LocalGet(2));
+  f.instruction(&Instruction::LocalGet(3));
+  f.instruction(&Instruction::I32Mul);
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::LocalSet(8));
+
+  f.instruction(&Instruction::LocalGet(5));
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::LocalGet(7));
+  f.instruction(&Instruction::I32Load(ma(16, 2)));
+  f.instruction(&Instruction::LocalGet(6));
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::LocalSet(9));
+  f.instruction(&Instruction::Else);
+  f.instruction(&Instruction::LocalGet(1));
+  f.instruction(&Instruction::LocalSet(9));
+  f.instruction(&Instruction::End);
+
+  emit_memmove_loop(&mut f, 8, 9, 3, 10);
+
+  f.instruction(&Instruction::LocalGet(7));
+  f.instruction(&Instruction::LocalGet(2));
+  f.instruction(&Instruction::I32Const(1));
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::I32Store(ma(4, 2)));
+  f.instruction(&Instruction::LocalGet(7));
+  f.instruction(&Instruction::End);
+  f
+}
+
+/// `$vec_set_bytes(v: i32, idx: i32, src: i32) -> i32` for plain-bytes (`tag == 0`) elements.
+/// Bounds-checks matching `fn_vec_set64` (traps if OOB) and handles overlapping `src`.
+fn fn_vec_set_bytes(off: u32) -> Function {
+  // params: 0=v, 1=idx, 2=src
+  // locals: 3=len, 4=es, 5=old_data, 6=in_old, 7=src_off, 8=u, 9=dst, 10=eff_src, 11=i
+  let mut f = Function::new([(9, ValType::I32)]);
+  f.instruction(&Instruction::LocalGet(0));
+  f.instruction(&Instruction::I32Load(ma(4, 2)));
+  f.instruction(&Instruction::LocalSet(3));
+  f.instruction(&Instruction::LocalGet(1));
+  f.instruction(&Instruction::LocalGet(3));
+  f.instruction(&Instruction::I32GeU);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::Unreachable);
+  f.instruction(&Instruction::End);
+
+  f.instruction(&Instruction::LocalGet(0));
+  f.instruction(&Instruction::I32Load(ma(12, 2)));
+  f.instruction(&Instruction::LocalSet(4));
+  f.instruction(&Instruction::LocalGet(0));
+  f.instruction(&Instruction::I32Load(ma(16, 2)));
+  f.instruction(&Instruction::LocalSet(5));
+
+  f.instruction(&Instruction::LocalGet(5));
+  f.instruction(&Instruction::I32Const(0));
+  f.instruction(&Instruction::I32Ne);
+  f.instruction(&Instruction::LocalGet(2));
+  f.instruction(&Instruction::LocalGet(5));
+  f.instruction(&Instruction::I32GeU);
+  f.instruction(&Instruction::I32And);
+  f.instruction(&Instruction::LocalGet(2));
+  f.instruction(&Instruction::LocalGet(5));
+  f.instruction(&Instruction::LocalGet(3));
+  f.instruction(&Instruction::LocalGet(4));
+  f.instruction(&Instruction::I32Mul);
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::I32LtU);
+  f.instruction(&Instruction::I32And);
+  f.instruction(&Instruction::LocalSet(6));
+
+  f.instruction(&Instruction::LocalGet(2));
+  f.instruction(&Instruction::LocalGet(5));
+  f.instruction(&Instruction::I32Sub);
+  f.instruction(&Instruction::LocalSet(7));
+
+  f.instruction(&Instruction::LocalGet(0));
+  f.instruction(&Instruction::I32Const(0));
+  f.instruction(&Instruction::Call(off + RT_VEC_ENSURE_UNIQUE));
+  f.instruction(&Instruction::LocalSet(8));
+
+  f.instruction(&Instruction::LocalGet(8));
+  f.instruction(&Instruction::I32Load(ma(16, 2)));
+  f.instruction(&Instruction::LocalGet(1));
+  f.instruction(&Instruction::LocalGet(4));
+  f.instruction(&Instruction::I32Mul);
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::LocalSet(9));
+
+  f.instruction(&Instruction::LocalGet(6));
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::LocalGet(8));
+  f.instruction(&Instruction::I32Load(ma(16, 2)));
+  f.instruction(&Instruction::LocalGet(7));
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::LocalSet(10));
+  f.instruction(&Instruction::Else);
+  f.instruction(&Instruction::LocalGet(2));
+  f.instruction(&Instruction::LocalSet(10));
+  f.instruction(&Instruction::End);
+
+  emit_memmove_loop(&mut f, 9, 10, 4, 11);
+
+  f.instruction(&Instruction::LocalGet(8));
+  f.instruction(&Instruction::End);
+  f
+}
+
+/// `$vec_pop_bytes(v: i32, out_ptr: i32, out_has_ptr: i32) -> i32` for plain-bytes (`tag == 0`) elements.
+/// Mirrors `gob_vec_pop64` empty & CoW semantics.
+fn fn_vec_pop_bytes(off: u32) -> Function {
+  // params: 0=v, 1=out_ptr, 2=out_has_ptr
+  // locals: 3=len, 4=u, 5=new_len, 6=es, 7=src, 8=i
+  let mut f = Function::new([(6, ValType::I32)]);
+  f.instruction(&Instruction::LocalGet(0));
+  f.instruction(&Instruction::I32Load(ma(4, 2)));
+  f.instruction(&Instruction::LocalTee(3));
+  f.instruction(&Instruction::I32Eqz);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::LocalGet(2));
+  f.instruction(&Instruction::I32Const(0));
+  f.instruction(&Instruction::I32Store(ma(0, 2)));
+  f.instruction(&Instruction::LocalGet(0));
+  f.instruction(&Instruction::Return);
+  f.instruction(&Instruction::End);
+
+  f.instruction(&Instruction::LocalGet(0));
+  f.instruction(&Instruction::I32Const(0));
+  f.instruction(&Instruction::Call(off + RT_VEC_ENSURE_UNIQUE));
+  f.instruction(&Instruction::LocalSet(4));
+
+  f.instruction(&Instruction::LocalGet(3));
+  f.instruction(&Instruction::I32Const(1));
+  f.instruction(&Instruction::I32Sub);
+  f.instruction(&Instruction::LocalSet(5));
+
+  f.instruction(&Instruction::LocalGet(4));
+  f.instruction(&Instruction::I32Load(ma(12, 2)));
+  f.instruction(&Instruction::LocalSet(6));
+
+  f.instruction(&Instruction::LocalGet(4));
+  f.instruction(&Instruction::I32Load(ma(16, 2)));
+  f.instruction(&Instruction::LocalGet(5));
+  f.instruction(&Instruction::LocalGet(6));
+  f.instruction(&Instruction::I32Mul);
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::LocalSet(7));
+
+  emit_memmove_loop(&mut f, 1, 7, 6, 8);
+
+  f.instruction(&Instruction::LocalGet(4));
+  f.instruction(&Instruction::LocalGet(5));
+  f.instruction(&Instruction::I32Store(ma(4, 2)));
+  f.instruction(&Instruction::LocalGet(2));
+  f.instruction(&Instruction::I32Const(1));
+  f.instruction(&Instruction::I32Store(ma(0, 2)));
+  f.instruction(&Instruction::LocalGet(4));
+  f.instruction(&Instruction::End);
+  f
+}
+
+/// `$vec_get_bytes(v: i32, idx: i32, out_ptr: i32)` for plain-bytes (`tag == 0`) elements (traps if OOB).
+fn fn_vec_get_bytes(_off: u32) -> Function {
+  // params: 0=v, 1=idx, 2=out_ptr
+  // locals: 3=es, 4=src, 5=i
+  let mut f = Function::new([(3, ValType::I32)]);
+  f.instruction(&Instruction::LocalGet(1));
+  f.instruction(&Instruction::LocalGet(0));
+  f.instruction(&Instruction::I32Load(ma(4, 2)));
+  f.instruction(&Instruction::I32GeU);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::Unreachable);
+  f.instruction(&Instruction::End);
+
+  f.instruction(&Instruction::LocalGet(0));
+  f.instruction(&Instruction::I32Load(ma(12, 2)));
+  f.instruction(&Instruction::LocalSet(3));
+
+  f.instruction(&Instruction::LocalGet(0));
+  f.instruction(&Instruction::I32Load(ma(16, 2)));
+  f.instruction(&Instruction::LocalGet(1));
+  f.instruction(&Instruction::LocalGet(3));
+  f.instruction(&Instruction::I32Mul);
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::LocalSet(4));
+
+  emit_memmove_loop(&mut f, 2, 4, 3, 5);
   f.instruction(&Instruction::End);
   f
 }

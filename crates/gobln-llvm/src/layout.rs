@@ -200,3 +200,64 @@ fn compute_enum(e: &EnumLayout) -> NativeEnumLayout {
     variants,
   }
 }
+
+#[cfg(test)]
+mod tests {
+  use gobln_ir::layout::build_struct_layout;
+  use gobln_ir::{EnumId, PodTarget, StructId, pod_vec_elem_layout};
+
+  use super::*;
+
+  #[test]
+  fn pod_vec_layout_matches_native_c_layout_and_boxed_payload_offsets() {
+    let structs = vec![
+      build_struct_layout(
+        StructId(0),
+        "Body".to_string(),
+        vec![
+          ("x".to_string(), IrType::F64),
+          ("y".to_string(), IrType::F64),
+          ("z".to_string(), IrType::F64),
+          ("vx".to_string(), IrType::F64),
+          ("vy".to_string(), IrType::F64),
+          ("vz".to_string(), IrType::F64),
+          ("mass".to_string(), IrType::F64),
+        ],
+      ),
+      build_struct_layout(
+        StructId(1),
+        "Mixed".to_string(),
+        vec![
+          ("a".to_string(), IrType::U8),
+          ("b".to_string(), IrType::I64),
+          ("c".to_string(), IrType::I32),
+          ("d".to_string(), IrType::Bool),
+          ("e".to_string(), IrType::EnumScalar(EnumId(0))),
+        ],
+      ),
+      build_struct_layout(
+        StructId(2),
+        "WithUsize".to_string(),
+        vec![
+          ("h".to_string(), IrType::U16),
+          ("n".to_string(), IrType::Usize),
+        ],
+      ),
+    ];
+
+    for sl in &structs {
+      let native = compute_struct(sl);
+      let pod = pod_vec_elem_layout(&structs, sl.id, PodTarget::Native64).expect("valid POD");
+      assert_eq!(pod.size as u64, native.c_total_size, "{}", sl.name);
+      assert_eq!(pod.align as u64, native.c_align, "{}", sl.name);
+      let c_offsets: Vec<usize> = native.c_field_offsets.iter().map(|&o| o as usize).collect();
+      assert_eq!(pod.field_offsets, c_offsets, "{}", sl.name);
+      let boxed_shifted: Vec<usize> = native
+        .field_offsets
+        .iter()
+        .map(|&o| (o - NATIVE_HDR_SIZE) as usize)
+        .collect();
+      assert_eq!(pod.field_offsets, boxed_shifted, "{} boxed payload", sl.name);
+    }
+  }
+}
