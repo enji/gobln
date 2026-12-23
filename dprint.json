@@ -8,7 +8,8 @@
   "rustfmt": {
   },
   "excludes": [
-    "**/*-lock.json"
+    "**/*-lock.json",
+    "llms-full.md"
   ],
   "plugins": [
     "npm:@dprint/json@0.28.3",
