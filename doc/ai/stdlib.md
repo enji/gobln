@@ -10,7 +10,7 @@
 - `std.error`: `Error`, `ErrorKind`, `and_then`, `get_or`, `get_or_else`
 - `std.path`: `Path`
 - `std.io`: `Clock`, `Console`, `DirEntry`, `Fs`, `Io`, `IoError`, `eprint`, `eprintln`, `file_name`, `path`, `print`, `println`
-- `std.iter`: `Ordering`, `all`, `any`, `chain`, `chunks`, `collect`, `converge`, `count`, `drop`, `drop_while`, `each`, `eachb`, `event_loop`, `filter`, `filter_map`, `find`, `find_map`, `flat_map`, `flatten`, `fold`, `foldb`, `is_empty`, `len`, `map`, `max`, `min`, `nth`, `position`, `product`, `rev`, `saturating_sub`, `scan`, `scanb`, `skip_while`, `step_by`, `sum`, `take`, `take_while`, `windows`, `zip`, `zip_with_index`
+- `std.iter`: `Ordering`, `all`, `any`, `cartesian`, `chain`, `chunks`, `collect`, `converge`, `count`, `drop`, `drop_while`, `each`, `eachb`, `event_loop`, `filter`, `filter_map`, `find`, `find_map`, `flat_map`, `flatten`, `fold`, `foldb`, `is_empty`, `len`, `map`, `max`, `min`, `nth`, `position`, `product`, `rev`, `saturating_sub`, `scan`, `scanb`, `skip_while`, `step_by`, `sum`, `take`, `take_while`, `windows`, `zip`, `zip_with_index`
 - `std.shell`: `Shell`
 - `std.string`: `ParseError`, `to_string`
 - `std.testing`: `assert`, `assert_eq`
@@ -219,6 +219,8 @@ Intrinsic operations:
 - `grid.height[T](g: Grid[T]) -> usize` (vertical extent)
 - `grid.get[T](g: Grid[T], x: usize, y: usize) -> Option[T]` (`x` in `0..width`, `y` in `0..height`, row-major `y * width + x`; returns `None` if out of bounds)
 - `grid.set[T](g: Grid[T], x: usize, y: usize, val: T) -> Grid[T]` (`x` in `0..width`, `y` in `0..height`, row-major `y * width + x`; FBIP in-place when `rc == 1`; traps if out of bounds)
+- `grid.coords[T](g: Grid[T]) -> Vec[(usize, usize)]` (zero-allocation fused source yielding `(x, y)` tuples in row-major order: outer `y` in `0..height`, inner `x` in `0..width`)
+- `grid.entries[T](g: Grid[T]) -> Vec[(usize, usize, T)]` (zero-allocation fused source yielding `(x, y, val)` triples in a single row-major pass without per-cell bounds checks)
 
 - `fn len[T](g: Grid[T]) -> usize` — Returns the total number of cells (`g.width() * g.height()`) in `g`.
 - `fn is_empty[T](g: Grid[T]) -> bool` — Returns `true` if `g` has zero width or zero height.
@@ -559,6 +561,7 @@ Bounded collection traversals, fusible pipeline transformers, and loop primitive
 - `fn step_by[T, C](xs: C, step: usize) -> Vec[T]` *(prelude)* — Yields every `step`-th element of `xs` from index 0 (traps if `step == 0`).
 - `fn chain[T, C1, C2](xs: C1, ys: C2) -> Vec[T]` *(prelude)* — Concatenates two iterables `xs` and `ys` in order into a single stream.
 - `fn zip[T, U, C1, C2](xs: C1, ys: C2) -> Vec[(T, U)]` *(prelude)* — Pairs elements from `xs` and `ys`, stopping at the shorter input.
+- `fn cartesian[T, U, C1, C2](xs: C1, ys: C2) -> Vec[(T, U)]` *(prelude)* — Yields `(a, b)` pairs in lexicographic order (outer `xs`, inner `ys`).
 - `fn zip_with_index[T, C](xs: C) -> Vec[(T, usize)]` *(prelude)* — Pairs every element of `xs` with its zero-based `usize` index.
 - `fn windows[T, C](xs: C, size: usize) -> Vec[Slice[T]]` *(prelude)* — Yields contiguous overlapping slices of length `size` (traps if `size == 0`).
 - `fn chunks[T, C](xs: C, size: usize) -> Vec[Slice[T]]` *(prelude)* — Splits `xs` into non-overlapping slices of up to `size` (traps if `size == 0`).

@@ -1763,6 +1763,10 @@ enum FusedStage<'a> {
     other_ty: IrType,
     swap: bool,
   },
+  CartesianInner {
+    inner_init: InitializedSourceLoop,
+    pair_sid: StructId,
+  },
 }
 
 #[derive(Clone, Copy)]
@@ -1874,6 +1878,7 @@ struct FusedSinkState {
   nth_target: Option<LocalId>,
 }
 
+#[derive(Clone)]
 enum SourceLoop {
   Range {
     elem_ty: IrType,
@@ -1933,6 +1938,7 @@ enum SourceLoop {
   },
 }
 
+#[derive(Clone)]
 struct InitializedSourceLoop {
   idx_local: LocalId,
   start_local: LocalId,
@@ -11537,7 +11543,14 @@ impl<'m> FnBuilder<'m> {
         false,
       );
     }
-    if matches!(trav, TypedTraversal::Chain { .. } | TypedTraversal::Zip { .. }) {
+    if matches!(
+      trav,
+      TypedTraversal::Chain { .. }
+        | TypedTraversal::Zip { .. }
+        | TypedTraversal::Cartesian { .. }
+        | TypedTraversal::GridCoords { .. }
+        | TypedTraversal::GridEntries { .. }
+    ) {
       let elem_ir_ty = match res_ty {
         Ty::Vec(t) | Ty::RangeFrom(t) => self.module.lower_ty(t),
         _ => IrType::I64,
@@ -11880,7 +11893,10 @@ impl<'m> FnBuilder<'m> {
       | TypedTraversal::Windows { .. }
       | TypedTraversal::Chunks { .. }
       | TypedTraversal::Chain { .. }
-      | TypedTraversal::Zip { .. } => unreachable!(),
+      | TypedTraversal::Zip { .. }
+      | TypedTraversal::Cartesian { .. }
+      | TypedTraversal::GridCoords { .. }
+      | TypedTraversal::GridEntries { .. } => unreachable!(),
     };
 
     // Unwrap upstream fusible traversal stages into a single-pass pipeline (ZERO intermediate Vecs!).
@@ -13873,6 +13889,87 @@ impl<'m> FnBuilder<'m> {
             self.guard_skip_bb = prev_guard_skip;
             return;
           }
+          FusedStage::CartesianInner { inner_init, pair_sid } => {
+            let mut rest_frames: Vec<ConsumerFrame<'_>> = Vec::with_capacity(frames.len() - fi);
+            if si + 1 < frame.stages.len() {
+              rest_frames.push(ConsumerFrame {
+                stages: &frame.stages[si + 1..],
+                states: &frame.states[si + 1..],
+                stop_bb: frame.stop_bb,
+              });
+            }
+            for later in &frames[fi + 1..] {
+              rest_frames.push(ConsumerFrame {
+                stages: later.stages,
+                states: later.states,
+                stop_bb: later.stop_bb,
+              });
+            }
+            let idx_ty = inner_init.idx_ty;
+            let inner_idx = self.new_local(idx_ty);
+            self.emit(IrInst::Copy {
+              dst: inner_idx,
+              src: inner_init.start_local,
+            });
+            let inner_cond_bb = self.new_block();
+            let inner_body_bb = self.new_block();
+            let inner_next_bb = self.new_block();
+            let is_inclusive = matches!(&inner_init.src_loop, SourceLoop::Range { inclusive: true, .. });
+            let cmp_op = match (idx_ty.is_unsigned_int(), is_inclusive) {
+              (true, true) => IrBinOp::Ule,
+              (true, false) => IrBinOp::Ult,
+              (false, true) => IrBinOp::Le,
+              (false, false) => IrBinOp::Lt,
+            };
+
+            self.terminate(Terminator::Jump { target: inner_cond_bb });
+
+            self.cur_bb = inner_cond_bb;
+            let has_more = self.new_local(IrType::Bool);
+            self.emit(IrInst::BinOp {
+              dst: has_more,
+              op: cmp_op,
+              operand_ty: idx_ty,
+              lhs: inner_idx,
+              rhs: inner_init.bound_local,
+            });
+            self.terminate(Terminator::Branch {
+              cond: has_more,
+              then_bb: inner_body_bb,
+              else_bb: next_bb,
+            });
+
+            self.cur_bb = inner_body_bb;
+            let inner_el = self.emit_source_extract(&inner_init.src_loop, inner_idx, inner_next_bb);
+            let mut fields = Vec::with_capacity(2);
+            if let Some(a) = cur_elem {
+              fields.push(a);
+            }
+            if let Some(b) = inner_el {
+              fields.push(b);
+            }
+            let pair = self.new_local(IrType::StructPtr(*pair_sid));
+            self.emit(IrInst::StructNew {
+              dst: pair,
+              struct_id: *pair_sid,
+              fields,
+            });
+            self.emit_consumer_chain(&rest_frames, Some(pair), sink, sink_state, inner_next_bb, exit_bb);
+
+            self.cur_bb = inner_next_bb;
+            let one = self.emit_int_const(idx_ty, 1);
+            self.emit(IrInst::BinOp {
+              dst: inner_idx,
+              op: IrBinOp::Add,
+              operand_ty: idx_ty,
+              lhs: inner_idx,
+              rhs: one,
+            });
+            self.terminate(Terminator::Jump { target: inner_cond_bb });
+
+            self.guard_skip_bb = prev_guard_skip;
+            return;
+          }
           _ => {
             cur_elem = self.emit_stage_step(stage, state, cur_elem, next_bb, frame.stop_bb);
           }
@@ -14171,7 +14268,15 @@ impl<'m> FnBuilder<'m> {
     let (root, stages, reversed) = self.unwrap_stream_stages(expr, false);
     let has_nested_expand = stages
       .iter()
-      .any(|s| matches!(s, FusedStage::FlatMap { .. } | FusedStage::Flatten { .. }));
+      .any(|s| matches!(s, FusedStage::FlatMap { .. } | FusedStage::Flatten { .. }))
+      || matches!(
+        &root.kind,
+        TypedExprKind::Traversal(
+          TypedTraversal::GridCoords { .. }
+            | TypedTraversal::GridEntries { .. }
+            | TypedTraversal::Cartesian { .. }
+        )
+      );
     if has_nested_expand {
       // Materialize bounded `flat_map`/`flatten` operand of `zip` into a Vec and pull from it.
       let vec_val = self.lower_expr(expr).expect("zip flat_map/flatten operand");
@@ -14771,6 +14876,301 @@ impl<'m> FnBuilder<'m> {
     }
 
     match &root.kind {
+      TypedExprKind::Traversal(TypedTraversal::GridCoords { grid }) if !local_rev => {
+        let g = self.lower_expr(grid).expect("grid.coords source");
+        let width = self.new_local(IrType::Usize);
+        let height = self.new_local(IrType::Usize);
+        self.emit(IrInst::GridWidth { dst: width, grid: g });
+        self.emit(IrInst::GridHeight { dst: height, grid: g });
+        let pair_sid = self.module.intern_tuple_struct(&[IrType::Usize, IrType::Usize]);
+
+        let zero_u = self.emit_int_const(IrType::Usize, 0);
+        let w_empty = self.new_local(IrType::Bool);
+        self.emit(IrInst::BinOp {
+          dst: w_empty,
+          op: IrBinOp::Eq,
+          operand_ty: IrType::Usize,
+          lhs: width,
+          rhs: zero_u,
+        });
+
+        let y = self.new_local(IrType::Usize);
+        let x = self.new_local(IrType::Usize);
+        let y_start_bb = self.new_block();
+        let y_cond_bb = self.new_block();
+        let y_body_bb = self.new_block();
+        let x_cond_bb = self.new_block();
+        let x_body_bb = self.new_block();
+        let x_next_bb = self.new_block();
+        let y_next_bb = self.new_block();
+
+        self.terminate(Terminator::Branch {
+          cond: w_empty,
+          then_bb: on_exhausted_bb,
+          else_bb: y_start_bb,
+        });
+
+        self.cur_bb = y_start_bb;
+        self.emit(IrInst::ConstUsize { dst: y, val: 0 });
+        self.terminate(Terminator::Jump { target: y_cond_bb });
+
+        self.cur_bb = y_cond_bb;
+        let y_ok = self.new_local(IrType::Bool);
+        self.emit(IrInst::BinOp {
+          dst: y_ok,
+          op: IrBinOp::Ult,
+          operand_ty: IrType::Usize,
+          lhs: y,
+          rhs: height,
+        });
+        self.terminate(Terminator::Branch {
+          cond: y_ok,
+          then_bb: y_body_bb,
+          else_bb: on_exhausted_bb,
+        });
+
+        self.cur_bb = y_body_bb;
+        self.emit(IrInst::ConstUsize { dst: x, val: 0 });
+        self.terminate(Terminator::Jump { target: x_cond_bb });
+
+        self.cur_bb = x_cond_bb;
+        let x_ok = self.new_local(IrType::Bool);
+        self.emit(IrInst::BinOp {
+          dst: x_ok,
+          op: IrBinOp::Ult,
+          operand_ty: IrType::Usize,
+          lhs: x,
+          rhs: width,
+        });
+        self.terminate(Terminator::Branch {
+          cond: x_ok,
+          then_bb: x_body_bb,
+          else_bb: y_next_bb,
+        });
+
+        self.cur_bb = x_body_bb;
+        let pair = self.new_local(IrType::StructPtr(pair_sid));
+        self.emit(IrInst::StructNew {
+          dst: pair,
+          struct_id: pair_sid,
+          fields: vec![x, y],
+        });
+        self.emit_consumer_chain(&all_frames, Some(pair), sink, sink_state, x_next_bb, exit_bb);
+
+        self.cur_bb = x_next_bb;
+        let one_x = self.emit_int_const(IrType::Usize, 1);
+        self.emit(IrInst::BinOp {
+          dst: x,
+          op: IrBinOp::Add,
+          operand_ty: IrType::Usize,
+          lhs: x,
+          rhs: one_x,
+        });
+        self.terminate(Terminator::Jump { target: x_cond_bb });
+
+        self.cur_bb = y_next_bb;
+        let one_y = self.emit_int_const(IrType::Usize, 1);
+        self.emit(IrInst::BinOp {
+          dst: y,
+          op: IrBinOp::Add,
+          operand_ty: IrType::Usize,
+          lhs: y,
+          rhs: one_y,
+        });
+        self.terminate(Terminator::Jump { target: y_cond_bb });
+      }
+      TypedExprKind::Traversal(TypedTraversal::GridEntries { grid }) if !local_rev => {
+        let g = self.lower_expr(grid).expect("grid.entries source");
+        let elem_ir_ty = match &grid.ty {
+          Ty::Grid(t) => self.module.lower_ty(t),
+          _ => IrType::I64,
+        };
+        let width = self.new_local(IrType::Usize);
+        let height = self.new_local(IrType::Usize);
+        self.emit(IrInst::GridWidth { dst: width, grid: g });
+        self.emit(IrInst::GridHeight { dst: height, grid: g });
+        let triple_sid = if elem_ir_ty == IrType::Unit {
+          self.module.intern_tuple_struct(&[IrType::Usize, IrType::Usize])
+        } else {
+          self.module.intern_tuple_struct(&[IrType::Usize, IrType::Usize, elem_ir_ty])
+        };
+
+        let zero_u = self.emit_int_const(IrType::Usize, 0);
+        let w_empty = self.new_local(IrType::Bool);
+        self.emit(IrInst::BinOp {
+          dst: w_empty,
+          op: IrBinOp::Eq,
+          operand_ty: IrType::Usize,
+          lhs: width,
+          rhs: zero_u,
+        });
+
+        let y = self.new_local(IrType::Usize);
+        let x = self.new_local(IrType::Usize);
+        let idx = self.new_local(IrType::Usize);
+        let y_start_bb = self.new_block();
+        let y_cond_bb = self.new_block();
+        let y_body_bb = self.new_block();
+        let x_cond_bb = self.new_block();
+        let x_body_bb = self.new_block();
+        let x_next_bb = self.new_block();
+        let y_next_bb = self.new_block();
+
+        self.terminate(Terminator::Branch {
+          cond: w_empty,
+          then_bb: on_exhausted_bb,
+          else_bb: y_start_bb,
+        });
+
+        self.cur_bb = y_start_bb;
+        self.emit(IrInst::ConstUsize { dst: y, val: 0 });
+        self.emit(IrInst::ConstUsize { dst: idx, val: 0 });
+        self.terminate(Terminator::Jump { target: y_cond_bb });
+
+        self.cur_bb = y_cond_bb;
+        let y_ok = self.new_local(IrType::Bool);
+        self.emit(IrInst::BinOp {
+          dst: y_ok,
+          op: IrBinOp::Ult,
+          operand_ty: IrType::Usize,
+          lhs: y,
+          rhs: height,
+        });
+        self.terminate(Terminator::Branch {
+          cond: y_ok,
+          then_bb: y_body_bb,
+          else_bb: on_exhausted_bb,
+        });
+
+        self.cur_bb = y_body_bb;
+        self.emit(IrInst::ConstUsize { dst: x, val: 0 });
+        self.terminate(Terminator::Jump { target: x_cond_bb });
+
+        self.cur_bb = x_cond_bb;
+        let x_ok = self.new_local(IrType::Bool);
+        self.emit(IrInst::BinOp {
+          dst: x_ok,
+          op: IrBinOp::Ult,
+          operand_ty: IrType::Usize,
+          lhs: x,
+          rhs: width,
+        });
+        self.terminate(Terminator::Branch {
+          cond: x_ok,
+          then_bb: x_body_bb,
+          else_bb: y_next_bb,
+        });
+
+        self.cur_bb = x_body_bb;
+        let mut fields = vec![x, y];
+        if elem_ir_ty != IrType::Unit {
+          let val = self.new_local(elem_ir_ty);
+          self.emit(IrInst::GridGetRaw {
+            dst: val,
+            grid: g,
+            index: idx,
+            elem_ty: elem_ir_ty,
+          });
+          fields.push(val);
+        }
+        let triple = self.new_local(IrType::StructPtr(triple_sid));
+        self.emit(IrInst::StructNew {
+          dst: triple,
+          struct_id: triple_sid,
+          fields,
+        });
+        self.emit_consumer_chain(&all_frames, Some(triple), sink, sink_state, x_next_bb, exit_bb);
+
+        self.cur_bb = x_next_bb;
+        let one_x = self.emit_int_const(IrType::Usize, 1);
+        self.emit(IrInst::BinOp {
+          dst: x,
+          op: IrBinOp::Add,
+          operand_ty: IrType::Usize,
+          lhs: x,
+          rhs: one_x,
+        });
+        self.emit(IrInst::BinOp {
+          dst: idx,
+          op: IrBinOp::Add,
+          operand_ty: IrType::Usize,
+          lhs: idx,
+          rhs: one_x,
+        });
+        self.terminate(Terminator::Jump { target: x_cond_bb });
+
+        self.cur_bb = y_next_bb;
+        let one_y = self.emit_int_const(IrType::Usize, 1);
+        self.emit(IrInst::BinOp {
+          dst: y,
+          op: IrBinOp::Add,
+          operand_ty: IrType::Usize,
+          lhs: y,
+          rhs: one_y,
+        });
+        self.terminate(Terminator::Jump { target: y_cond_bb });
+      }
+      TypedExprKind::Traversal(TypedTraversal::Cartesian { first, second }) if !local_rev => {
+        let (ty_a, ty_b, pair_sid) = match &root.ty {
+          Ty::Vec(inner) | Ty::RangeFrom(inner) => match inner.as_ref() {
+            Ty::Tuple(ts) if ts.len() == 2 => {
+              let ta = self.module.lower_ty(&ts[0]);
+              let tb = self.module.lower_ty(&ts[1]);
+              let mut fts = Vec::with_capacity(2);
+              if ta != IrType::Unit {
+                fts.push(ta);
+              }
+              if tb != IrType::Unit {
+                fts.push(tb);
+              }
+              let sid = self.module.intern_tuple_struct(&fts);
+              (ta, tb, sid)
+            }
+            _ => unreachable!("cartesian returns Vec[(A, B)] or RangeFrom[(A, B)]"),
+          },
+          _ => unreachable!("cartesian returns Vec[(A, B)] or RangeFrom[(A, B)]"),
+        };
+        let _ = (ty_a, ty_b);
+        let inner_init = self.init_source_loop(second, false);
+
+        // Empty-inner guard: if `ys` is empty, skip the outer `xs` loop completely so
+        // `cartesian(0.., 0..0)` and `cartesian(0.., empty_vec)` terminate immediately.
+        // Route through a dedicated single-predecessor `empty_skip_bb` so Perceus RC drops
+        // any live outer locals (e.g. `xs: Vec[String]`) on the skipped path.
+        if let Some(inner_len) = inner_init.known_src_len {
+          let empty_skip_bb = self.new_block();
+          let non_empty_bb = self.new_block();
+          let zero_i64 = self.new_local(IrType::I64);
+          self.emit(IrInst::ConstI64 { dst: zero_i64, val: 0 });
+          let is_empty = self.new_local(IrType::Bool);
+          self.emit(IrInst::BinOp {
+            dst: is_empty,
+            op: IrBinOp::Le,
+            operand_ty: IrType::I64,
+            lhs: inner_len,
+            rhs: zero_i64,
+          });
+          self.terminate(Terminator::Branch {
+            cond: is_empty,
+            then_bb: empty_skip_bb,
+            else_bb: non_empty_bb,
+          });
+          self.cur_bb = empty_skip_bb;
+          self.terminate(Terminator::Jump { target: on_exhausted_bb });
+          self.cur_bb = non_empty_bb;
+        }
+
+        let cart_stage = [FusedStage::CartesianInner { inner_init, pair_sid }];
+        let cart_state = [StageState::None];
+        let mut cart_frames: Vec<ConsumerFrame<'_>> = Vec::with_capacity(all_frames.len() + 1);
+        cart_frames.push(ConsumerFrame {
+          stages: &cart_stage,
+          states: &cart_state,
+          stop_bb: on_exhausted_bb,
+        });
+        cart_frames.extend(all_frames);
+        self.emit_stream_into_consumer(first, false, &cart_frames, sink, sink_state, on_exhausted_bb, exit_bb);
+      }
       TypedExprKind::Traversal(TypedTraversal::Chain { first, second }) if !local_rev => {
         let second_start_bb = self.new_block();
         self.emit_stream_into_consumer(first, false, &all_frames, sink, sink_state, second_start_bb, exit_bb);
@@ -14909,7 +15309,13 @@ impl<'m> FnBuilder<'m> {
     //    so `VecWithCapacity` can pre-size the output Vec to the exact known length.
     let is_direct_single = !matches!(
       &source.kind,
-      TypedExprKind::Traversal(TypedTraversal::Chain { .. } | TypedTraversal::Zip { .. })
+      TypedExprKind::Traversal(
+        TypedTraversal::Chain { .. }
+          | TypedTraversal::Zip { .. }
+          | TypedTraversal::Cartesian { .. }
+          | TypedTraversal::GridCoords { .. }
+          | TypedTraversal::GridEntries { .. }
+      )
     ) && !stages
       .iter()
       .any(|s| matches!(s, FusedStage::FlatMap { .. } | FusedStage::Flatten { .. }));
@@ -15943,6 +16349,7 @@ fn expr_has_unbounded_expand(expr: &TypedExpr) -> bool {
       TypedTraversal::Chain { first, second } | TypedTraversal::Zip { first, second } => {
         expr_has_unbounded_expand(first) || expr_has_unbounded_expand(second)
       }
+      TypedTraversal::Cartesian { first, .. } => expr_has_unbounded_expand(first),
       _ => false,
     },
     _ => false,
@@ -15994,7 +16401,7 @@ fn frames_escape_view(frames: &[ConsumerFrame<'_>], sink: &FusedSink<'_>) -> boo
         FusedStage::Take { .. } | FusedStage::Drop { .. } | FusedStage::StepBy { .. } => {
           // Passes `cur_elem` unchanged to the next stage/sink.
         }
-        FusedStage::ZipWithIndex { .. } | FusedStage::ZipPull { .. } | FusedStage::Scan { .. } => {
+        FusedStage::ZipWithIndex { .. } | FusedStage::ZipPull { .. } | FusedStage::Scan { .. } | FusedStage::CartesianInner { .. } => {
           return true;
         }
       }
@@ -16175,7 +16582,9 @@ fn expr_contains_return(expr: &TypedExpr) -> bool {
       | TypedTraversal::Any { source, .. }
       | TypedTraversal::All { source, .. }
       | TypedTraversal::StringBytes { source }
-      | TypedTraversal::StringChars { source } => expr_contains_return(source),
+      | TypedTraversal::StringChars { source }
+      | TypedTraversal::GridCoords { grid: source }
+      | TypedTraversal::GridEntries { grid: source } => expr_contains_return(source),
       TypedTraversal::StepBy { source, step: other }
       | TypedTraversal::Take { source, count: other }
       | TypedTraversal::Drop { source, count: other }
@@ -16187,7 +16596,8 @@ fn expr_contains_return(expr: &TypedExpr) -> bool {
       | TypedTraversal::Scan { source, init: other, .. }
       | TypedTraversal::Scanb { source, init: other, .. }
       | TypedTraversal::Chain { first: source, second: other }
-      | TypedTraversal::Zip { first: source, second: other } => {
+      | TypedTraversal::Zip { first: source, second: other }
+      | TypedTraversal::Cartesian { first: source, second: other } => {
         expr_contains_return(source) || expr_contains_return(other)
       }
       TypedTraversal::Converge { init, max_steps, .. } => {
@@ -16296,8 +16706,12 @@ fn expr_escapes_var(expr: &TypedExpr, name: &str) -> bool {
         | TypedTraversal::Product { source }
         | TypedTraversal::Count { source }
         | TypedTraversal::StringBytes { source }
-        | TypedTraversal::StringChars { source } => src_esc(source),
-        TypedTraversal::Chain { first, second } | TypedTraversal::Zip { first, second } => {
+        | TypedTraversal::StringChars { source }
+        | TypedTraversal::GridCoords { grid: source }
+        | TypedTraversal::GridEntries { grid: source } => src_esc(source),
+        TypedTraversal::Chain { first, second }
+        | TypedTraversal::Zip { first, second }
+        | TypedTraversal::Cartesian { first, second } => {
           src_esc(first) || src_esc(second)
         }
         TypedTraversal::Collect { source, body }

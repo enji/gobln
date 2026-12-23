@@ -45,6 +45,7 @@ pub const BUILTIN_FNS: &[BuiltinFnSpec] = &[
   spec("std.iter", "step_by", "step_by[T, C](xs: C, step: usize) -> Vec[T]"),
   spec("std.iter", "chain", "chain[T, C1, C2](xs: C1, ys: C2) -> Vec[T]"),
   spec("std.iter", "zip", "zip[T, U, C1, C2](xs: C1, ys: C2) -> Vec[(T, U)]"),
+  spec("std.iter", "cartesian", "cartesian[T, U, C1, C2](xs: C1, ys: C2) -> Vec[(T, U)]"),
   spec("std.iter", "zip_with_index", "zip_with_index[T, C](xs: C) -> Vec[(T, usize)]"),
   spec("std.iter", "windows", "windows[T, C](xs: C, size: usize) -> Vec[Slice[T]]"),
   spec("std.iter", "chunks", "chunks[T, C](xs: C, size: usize) -> Vec[Slice[T]]"),

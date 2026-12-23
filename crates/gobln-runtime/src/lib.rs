@@ -1754,6 +1754,16 @@ pub extern "C" fn gob_grid_get(g: *const u8, x: i64, y: i64, out_val: *mut i64) 
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn gob_grid_get_raw(g: *const u8, idx: i64) -> i64 {
+  unsafe {
+    let gg = g as *const GobGrid;
+    let es = (*gg).elem_size as usize;
+    let p = (*gg).data.add((idx as usize) * es);
+    if es == 8 { *(p as *const i64) } else { (*(p as *const u32)) as i64 }
+  }
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn gob_grid_set(g: *mut u8, x: i64, y: i64, val: i64) -> *mut u8 {
   unsafe {
     let old = g as *mut GobGrid;

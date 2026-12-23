@@ -13,6 +13,8 @@
 //! - `grid.height[T](g: Grid[T]) -> usize` (vertical extent)
 //! - `grid.get[T](g: Grid[T], x: usize, y: usize) -> Option[T]` (`x` in `0..width`, `y` in `0..height`, row-major `y * width + x`; returns `None` if out of bounds)
 //! - `grid.set[T](g: Grid[T], x: usize, y: usize, val: T) -> Grid[T]` (`x` in `0..width`, `y` in `0..height`, row-major `y * width + x`; FBIP in-place when `rc == 1`; traps if out of bounds)
+//! - `grid.coords[T](g: Grid[T]) -> Vec[(usize, usize)]` (zero-allocation fused source yielding `(x, y)` tuples in row-major order: outer `y` in `0..height`, inner `x` in `0..width`)
+//! - `grid.entries[T](g: Grid[T]) -> Vec[(usize, usize, T)]` (zero-allocation fused source yielding `(x, y, val)` triples in a single row-major pass without per-cell bounds checks)
 
 /// Returns the total number of cells (`g.width() * g.height()`) in `g`.
 ///

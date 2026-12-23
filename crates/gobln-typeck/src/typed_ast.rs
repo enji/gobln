@@ -334,6 +334,19 @@ pub enum TypedTraversal {
     first: Box<TypedExpr>,
     second: Box<TypedExpr>,
   },
+  /// `cartesian(xs, ys)` yields `(a, b)` in lexicographic order (outer `xs`, restartable bounded inner `ys`).
+  Cartesian {
+    first: Box<TypedExpr>,
+    second: Box<TypedExpr>,
+  },
+  /// `grid.coords(g)` yields `(x, y)` coordinates in row-major order (outer `y`, inner `x`).
+  GridCoords {
+    grid: Box<TypedExpr>,
+  },
+  /// `grid.entries(g)` yields `(x, y, val)` triples in a single row-major pass without bounds checks.
+  GridEntries {
+    grid: Box<TypedExpr>,
+  },
   ZipWithIndex {
     source: Box<TypedExpr>,
   },

@@ -219,6 +219,8 @@ fn main() with(Console) {
 - `grid.height[T](g: Grid[T]) -> usize`
 - `grid.get[T](g: Grid[T], x: usize, y: usize) -> Option[T]`
 - `grid.set[T](g: Grid[T], x: usize, y: usize, val: T) -> Grid[T]`
+- `grid.coords[T](g: Grid[T]) -> Vec[(usize, usize)]`
+- `grid.entries[T](g: Grid[T]) -> Vec[(usize, usize, T)]`
 - `fn len[T](g: Grid[T]) -> usize`
 - `fn is_empty[T](g: Grid[T]) -> bool`
 - `fn in_bounds[T](g: Grid[T], x: usize, y: usize) -> bool`
@@ -438,6 +440,7 @@ fn main() with(Console) {
 - `fn step_by[T, C](xs: C, step: usize) -> Vec[T]`
 - `fn chain[T, C1, C2](xs: C1, ys: C2) -> Vec[T]`
 - `fn zip[T, U, C1, C2](xs: C1, ys: C2) -> Vec[(T, U)]`
+- `fn cartesian[T, U, C1, C2](xs: C1, ys: C2) -> Vec[(T, U)]`
 - `fn zip_with_index[T, C](xs: C) -> Vec[(T, usize)]`
 - `fn windows[T, C](xs: C, size: usize) -> Vec[Slice[T]]`
 - `fn chunks[T, C](xs: C, size: usize) -> Vec[Slice[T]]`

@@ -265,6 +265,7 @@ declare ptr @gob_grid_new(i64, i64, i64, i64)
 declare i64 @gob_grid_width(ptr readonly)
 declare i64 @gob_grid_height(ptr readonly)
 declare i32 @gob_grid_get(ptr readonly, i64, i64, ptr)
+declare i64 @gob_grid_get_raw(ptr readonly, i64)
 declare ptr @gob_grid_set(ptr, i64, i64, i64)
 declare ptr @gob_bitset_new()
 declare i64 @gob_bitset_len(ptr readonly)
@@ -2573,6 +2574,19 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
         let _ = writeln!(self.out, "  store i32 {ok}, ptr {oh}");
         let opt_v = self.emit_pop_option(&ov, &oh, *elem_ty, *opt_enum_id);
         self.store_local(ir_fn, *dst, &opt_v);
+      }
+      IrInst::GridGetRaw {
+        dst,
+        grid,
+        index,
+        elem_ty,
+      } => {
+        let gp = self.load_local(ir_fn, *grid);
+        let iv = self.load_as_i64(ir_fn, *index);
+        let raw = self.tmp();
+        let _ = writeln!(self.out, "  {raw} = call i64 @gob_grid_get_raw(ptr {gp}, i64 {iv})");
+        let unpacked = self.unpack_from_i64(&raw, *elem_ty);
+        self.store_local(ir_fn, *dst, &unpacked);
       }
       IrInst::GridSet {
         dst,

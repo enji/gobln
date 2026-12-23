@@ -4589,6 +4589,27 @@ impl<'a> WasmEmitter<'a> {
         self.emit_option_none(f, *opt_enum_id, d);
         f.instruction(&Instruction::End);
       }
+      IrInst::GridGetRaw {
+        dst,
+        grid,
+        index,
+        elem_ty,
+      } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        let g = get(*grid).expect("grid");
+        let esize = elem_ty.storage_size().max(4);
+        f.instruction(&Instruction::LocalGet(g));
+        f.instruction(&Instruction::I32Load(ma(16, 2)));
+        emit_local_as_i32(f, ir_fn, local_map, *index);
+        f.instruction(&Instruction::I32Const(esize as i32));
+        f.instruction(&Instruction::I32Mul);
+        f.instruction(&Instruction::I32Add);
+        emit_load_packed_i64(f, *elem_ty);
+        emit_unpack_from_i64(f, *elem_ty);
+        f.instruction(&Instruction::LocalSet(d));
+      }
       IrInst::GridSet {
         dst,
         grid,

@@ -64,6 +64,19 @@ builtin fn chain[T, C1, C2](xs: C1, ys: C2) -> Vec[T];
 /// Pairs elements from `xs` and `ys`, stopping at the shorter input.
 builtin fn zip[T, U, C1, C2](xs: C1, ys: C2) -> Vec[(T, U)];
 
+/// Yields `(a, b)` pairs in lexicographic order (outer `xs`, inner `ys`).
+///
+/// Zero-allocation fused iteration source. `ys` must be bounded and cheaply
+/// restartable (`Range`, `RangeInclusive`, `Vec`, `Slice`, `Array`, or a
+/// `.collect()`ed collection); unbounded inner `RangeFrom` and transformed
+/// inner pipelines are rejected at compile time. Unbounded outer `RangeFrom`
+/// is permitted with short-circuiting or bounded consumers, and an empty `ys`
+/// skips the outer loop immediately. Note that `cartesian(0..w, 0..h)` yields
+/// `(x, y)` in column-major order (outer `x`, inner `y`); prefer `g.coords()`
+/// or `g.entries()` for row-major `Grid[T]` iteration. Distinct from
+/// multiplicative `product(xs)`.
+builtin fn cartesian[T, U, C1, C2](xs: C1, ys: C2) -> Vec[(T, U)];
+
 /// Pairs every element of `xs` with its zero-based `usize` index.
 builtin fn zip_with_index[T, C](xs: C) -> Vec[(T, usize)];
 

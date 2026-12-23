@@ -581,10 +581,14 @@ impl<'a> TypeChecker<'a> {
         | TypedTraversal::Product { source }
         | TypedTraversal::Count { source }
         | TypedTraversal::StringBytes { source }
-        | TypedTraversal::StringChars { source } => {
+        | TypedTraversal::StringChars { source }
+        | TypedTraversal::GridCoords { grid: source }
+        | TypedTraversal::GridEntries { grid: source } => {
           self.zonk_expr(source, reported);
         }
-        TypedTraversal::Chain { first, second } | TypedTraversal::Zip { first, second } => {
+        TypedTraversal::Chain { first, second }
+        | TypedTraversal::Zip { first, second }
+        | TypedTraversal::Cartesian { first, second } => {
           self.zonk_expr(first, reported);
           self.zonk_expr(second, reported);
         }

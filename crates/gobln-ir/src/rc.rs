@@ -442,6 +442,7 @@ pub(crate) fn inst_def(inst: &IrInst) -> Option<LocalId> {
     | IrInst::GridWidth { dst, .. }
     | IrInst::GridHeight { dst, .. }
     | IrInst::GridGet { dst, .. }
+    | IrInst::GridGetRaw { dst, .. }
     | IrInst::GridSet { dst, .. }
     | IrInst::BitSetNew { dst }
     | IrInst::BitSetInsert { dst, .. }
@@ -624,6 +625,7 @@ fn inst_borrowed_uses(inst: &IrInst, callee_borrows: &[Vec<bool>]) -> Vec<LocalI
     IrInst::GridNew { width, height, .. } => vec![*width, *height],
     IrInst::GridWidth { grid, .. } | IrInst::GridHeight { grid, .. } => vec![*grid],
     IrInst::GridGet { grid, x, y, .. } => vec![*grid, *x, *y],
+    IrInst::GridGetRaw { grid, index, .. } => vec![*grid, *index],
     IrInst::GridSet { x, y, .. } => vec![*x, *y],
     IrInst::BitSetInsert { bit, .. } | IrInst::BitSetRemove { bit, .. } => vec![*bit],
     IrInst::BitSetContains { bs, bit, .. } => vec![*bs, *bit],
@@ -659,6 +661,7 @@ fn inst_extracts_child_ptr(inst: &IrInst) -> bool {
       | IrInst::InlineArrayGetConst { .. }
       | IrInst::InlineArrayGetDyn { .. }
       | IrInst::VecGetRaw { .. }
+      | IrInst::GridGetRaw { .. }
       | IrInst::SliceGetRaw { .. }
       | IrInst::DequeGetRaw { .. }
       | IrInst::MapEntryKey { .. }

@@ -5179,7 +5179,11 @@ impl<'a> TypeChecker<'a> {
       }
       "slice" | "std.collections.slice" if matches!(func_part, "slice" | "len" | "is_empty" | "get" | "to_vec") => return true,
       "array" | "std.collections.array" if matches!(func_part, "len" | "get" | "set" | "from_vec") => return true,
-      "grid" | "std.collections.grid" if matches!(func_part, "new" | "width" | "height" | "get" | "set") => return true,
+      "grid" | "std.collections.grid"
+        if matches!(func_part, "new" | "width" | "height" | "get" | "set" | "coords" | "entries") =>
+      {
+        return true;
+      }
       "arena" | "std.collections.arena" if matches!(func_part, "new" | "alloc" | "get" | "set" | "len") => return true,
       "deque" | "std.collections.deque"
         if matches!(
@@ -6587,6 +6591,7 @@ impl<'a> TypeChecker<'a> {
           | "step_by"
           | "chain"
           | "zip"
+          | "cartesian"
           | "zip_with_index"
           | "windows"
           | "chunks"
@@ -7142,6 +7147,98 @@ impl<'a> TypeChecker<'a> {
           Some(zip_expr)
         } else {
           Some(self.wrap_collected_for_expected(zip_expr, &pair_ty, expected, span))
+        }
+      }
+      "cartesian" => {
+        if args.len() != 2 {
+          self.diagnostics.push(self.diag(
+            E0206_ARITY_MISMATCH,
+            format!("`cartesian` expects 2 arguments (xs, ys), found {}", args.len()),
+            span,
+          ));
+          return Some(self.err_expr(span));
+        }
+        let (first, elem_a) = self.check_iterable_source(&args[0], "cartesian", true);
+        let second = self.check_expr(&args[1], None);
+        let elem_b = if second.ty == Ty::Error {
+          Ty::Error
+        } else if matches!(&second.ty, Ty::RangeFrom(_)) {
+          self.diagnostics.push(
+            self
+              .diag(
+                E0208_INVALID_OPERATION,
+                "inner source of `cartesian` must be bounded; `RangeFrom` is unbounded".to_string(),
+                second.span,
+              )
+              .with_expected("bounded restartable source (`Range`, `RangeInclusive`, `Vec`, `Slice`, or `Array`)")
+              .with_actual(self.ty_str(&second.ty))
+              .with_hint("Use a bounded range (e.g. `0..n` or `0..=n`) or a materialized `Vec` for the inner source."),
+          );
+          Ty::Error
+        } else if matches!(
+          &second.kind,
+          TypedExprKind::Traversal(t)
+            if !matches!(
+              t,
+              TypedTraversal::Collect { .. } | TypedTraversal::CollectIdentity { .. }
+            )
+        ) {
+          self.diagnostics.push(
+            self
+              .diag(
+                E0208_INVALID_OPERATION,
+                "inner source of `cartesian` must be a bounded, restartable collection or range".to_string(),
+                second.span,
+              )
+              .with_expected("`Range`, `RangeInclusive`, `Vec`, `Slice`, `Array`, or a `.collect()`ed `Vec`")
+              .with_actual(self.ty_str(&second.ty))
+              .with_hint("Materialize the inner pipeline into a `Vec` with `.collect()` before passing it to `cartesian`."),
+          );
+          Ty::Error
+        } else if !matches!(&second.ty, Ty::Range(_) | Ty::Vec(_) | Ty::Slice(_) | Ty::Array(_, _)) {
+          self.diagnostics.push(
+            self
+              .diag(
+                E0208_INVALID_OPERATION,
+                format!(
+                  "inner source of `cartesian` does not support restartable iteration: `{}`",
+                  self.ty_str(&second.ty)
+                ),
+                second.span,
+              )
+              .with_expected("`Range`, `RangeInclusive`, `Vec`, `Slice`, or `Array`")
+              .with_actual(self.ty_str(&second.ty))
+              .with_hint("Materialize the inner source into a `Vec` with `.collect()` before passing it to `cartesian`."),
+          );
+          Ty::Error
+        } else {
+          second.ty.iter_elem_ty().unwrap_or(Ty::Error)
+        };
+        let elem_a = self.resolve_ty(&elem_a);
+        let elem_b = self.resolve_ty(&elem_b);
+        let pair_ty = if elem_a == Ty::Error || elem_b == Ty::Error {
+          Ty::Error
+        } else {
+          Ty::Tuple(vec![elem_a, elem_b])
+        };
+        let outer_unbounded = matches!(first.ty, Ty::RangeFrom(_));
+        let res_ty = if outer_unbounded {
+          Ty::RangeFrom(Box::new(pair_ty.clone()))
+        } else {
+          Ty::Vec(Box::new(pair_ty.clone()))
+        };
+        let cart_expr = TypedExpr {
+          kind: TypedExprKind::Traversal(TypedTraversal::Cartesian {
+            first: Box::new(first),
+            second: Box::new(second),
+          }),
+          ty: res_ty,
+          span,
+        };
+        if outer_unbounded {
+          Some(cart_expr)
+        } else {
+          Some(self.wrap_collected_for_expected(cart_expr, &pair_ty, expected, span))
         }
       }
       "rev" => {
@@ -10902,6 +10999,47 @@ impl<'a> TypeChecker<'a> {
         }
       }
 
+      "grid.coords" => {
+        if !self.check_arity(name, args, 1, span) {
+          return Some(self.err_expr(span));
+        }
+        let g = self.check_expr(&args[0], None);
+        if matches!(g.ty, Ty::Grid(_)) {
+          let pair_ty = Ty::Tuple(vec![Ty::Usize, Ty::Usize]);
+          let trav = TypedExpr {
+            kind: TypedExprKind::Traversal(TypedTraversal::GridCoords { grid: Box::new(g) }),
+            ty: Ty::Vec(Box::new(pair_ty.clone())),
+            span,
+          };
+          Some(self.wrap_collected_for_expected(trav, &pair_ty, expected, span))
+        } else {
+          Some(err(
+            self,
+            format!("`grid.coords` expects `Grid[T]`, found `{}`", self.ty_str(&g.ty)),
+          ))
+        }
+      }
+      "grid.entries" => {
+        if !self.check_arity(name, args, 1, span) {
+          return Some(self.err_expr(span));
+        }
+        let g = self.check_expr(&args[0], None);
+        if let Ty::Grid(elem) = g.ty.clone() {
+          let triple_ty = Ty::Tuple(vec![Ty::Usize, Ty::Usize, *elem]);
+          let trav = TypedExpr {
+            kind: TypedExprKind::Traversal(TypedTraversal::GridEntries { grid: Box::new(g) }),
+            ty: Ty::Vec(Box::new(triple_ty.clone())),
+            span,
+          };
+          Some(self.wrap_collected_for_expected(trav, &triple_ty, expected, span))
+        } else {
+          Some(err(
+            self,
+            format!("`grid.entries` expects `Grid[T]`, found `{}`", self.ty_str(&g.ty)),
+          ))
+        }
+      }
+
       // ===== NonEmpty[T] =====
       "nonempty.new" => {
         if !self.check_arity(name, args, 2, span) {
@@ -14002,7 +14140,10 @@ fn builtin_adl_target(ty: &Ty, fn_name: &str) -> Option<(&'static str, &'static 
         .then_some(("std.collections.deque", "deque"))
     }
     Ty::Heap(_) => matches!(fn_name, "push" | "peek" | "pop").then_some(("std.collections.heap", "heap")),
-    Ty::Grid(_) => matches!(fn_name, "width" | "height" | "get" | "set").then_some(("std.collections.grid", "grid")),
+    Ty::Grid(_) => {
+      matches!(fn_name, "width" | "height" | "get" | "set" | "coords" | "entries")
+        .then_some(("std.collections.grid", "grid"))
+    }
     Ty::NonEmpty(_) => matches!(fn_name, "head" | "push" | "get").then_some(("std.collections.nonempty", "nonempty")),
     Ty::Arena(_) => matches!(fn_name, "alloc" | "get" | "set").then_some(("std.collections.arena", "arena")),
     Ty::F32 | Ty::F64 => {
@@ -14199,6 +14340,7 @@ fn intrinsic_std_exports(mod_path: &str) -> (&'static [&'static str], &'static [
         "step_by",
         "chain",
         "zip",
+        "cartesian",
         "zip_with_index",
         "windows",
         "chunks",

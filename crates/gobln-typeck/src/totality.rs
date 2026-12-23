@@ -1251,10 +1251,14 @@ fn collect_calls_expr(expr: &TypedExpr, env: &PathEnv, meta: &FnAnalysisMeta<'_>
       | TypedTraversal::Product { source }
       | TypedTraversal::Count { source }
       | TypedTraversal::StringBytes { source }
-      | TypedTraversal::StringChars { source } => {
+      | TypedTraversal::StringChars { source }
+      | TypedTraversal::GridCoords { grid: source }
+      | TypedTraversal::GridEntries { grid: source } => {
         collect_calls_expr(source, env, meta, out);
       }
-      TypedTraversal::Chain { first, second } | TypedTraversal::Zip { first, second } => {
+      TypedTraversal::Chain { first, second }
+      | TypedTraversal::Zip { first, second }
+      | TypedTraversal::Cartesian { first, second } => {
         collect_calls_expr(first, env, meta, out);
         collect_calls_expr(second, env, meta, out);
       }
@@ -1352,6 +1356,7 @@ fn traversal_has_unbounded_expand(expr: &TypedExpr) -> bool {
       TypedTraversal::Chain { first, second } | TypedTraversal::Zip { first, second } => {
         traversal_has_unbounded_expand(first) || traversal_has_unbounded_expand(second)
       }
+      TypedTraversal::Cartesian { first, .. } => traversal_has_unbounded_expand(first),
       _ => false,
     },
     _ => false,
@@ -1581,10 +1586,12 @@ impl<'a> TypeChecker<'a> {
         | TypedTraversal::Product { source }
         | TypedTraversal::Count { source }
         | TypedTraversal::StringBytes { source }
-        | TypedTraversal::StringChars { source } => {
+        | TypedTraversal::StringChars { source }
+        | TypedTraversal::GridCoords { grid: source }
+        | TypedTraversal::GridEntries { grid: source } => {
           self.check_unbounded_expr(source, true);
         }
-        TypedTraversal::Chain { first, second } => {
+        TypedTraversal::Chain { first, second } | TypedTraversal::Cartesian { first, second } => {
           self.check_unbounded_expr(first, true);
           self.check_unbounded_expr(second, true);
         }

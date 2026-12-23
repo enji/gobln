@@ -994,6 +994,13 @@ pub enum IrInst {
     elem_ty: IrType,
     opt_enum_id: EnumId,
   },
+  /// Unchecked flat row-major read from `Grid[T]` backing storage (used by fused `grid.entries()`).
+  GridGetRaw {
+    dst: LocalId,
+    grid: LocalId,
+    index: LocalId,
+    elem_ty: IrType,
+  },
   GridSet {
     dst: LocalId,
     grid: LocalId,
