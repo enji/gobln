@@ -444,6 +444,7 @@ impl ModuleLowerer {
       }
       Ty::Fn { .. } => IrType::FnPtr,
       Ty::Closure(c) => IrType::StructPtr(StructId(c.env_ty_id.0 as u32)),
+      Ty::FusedRecipe(_) => IrType::Unit,
       Ty::RawPtr => IrType::RawPtr,
       Ty::OutBuf(_) => IrType::OutBufPtr,
       Ty::ManagedPtr => IrType::ManagedPtr,
@@ -1630,6 +1631,7 @@ impl ModuleLowerer {
       cur_bb: BlockId(0),
       scopes: vec![HashMap::new()],
       scalar_structs: vec![HashMap::new()],
+      bound_recipes: HashMap::new(),
       guard_skip_bb: None,
       effect_dicts: HashMap::new(),
       fail_frames: Vec::new(),
@@ -2044,6 +2046,76 @@ enum ReturnTarget {
   },
 }
 
+#[derive(Clone)]
+enum OwnedFusedStage {
+  Map {
+    param: String,
+    body: TypedBlock,
+  },
+  Filter {
+    param: String,
+    pred: TypedBlock,
+  },
+  FilterMap {
+    param: String,
+    body: TypedBlock,
+    opt_ty: Ty,
+  },
+  ZipWithIndex {
+    pair_sid: StructId,
+    elem_ty: IrType,
+  },
+  Scan {
+    acc_param: String,
+    elem_param: String,
+    body: TypedBlock,
+  },
+  Scanb {
+    acc_param: String,
+    elem_param: String,
+    body: TypedBlock,
+  },
+  TakeWhile {
+    param: String,
+    pred: TypedBlock,
+  },
+  SkipWhile {
+    param: String,
+    pred: TypedBlock,
+  },
+  Take,
+  Drop,
+  StepBy,
+}
+
+#[derive(Clone)]
+struct PreLoweredStage {
+  stage: OwnedFusedStage,
+  state: StageState,
+  use_captured: bool,
+}
+
+#[derive(Clone)]
+enum PreLoweredSource {
+  Init(InitializedSourceLoop),
+  Unfold {
+    state_local: LocalId,
+    opt_eid: EnumId,
+    pair_sid: StructId,
+    item_ty: IrType,
+    step_param: String,
+    step_body: TypedBlock,
+  },
+}
+
+#[derive(Clone)]
+struct BoundRecipe {
+  source: PreLoweredSource,
+  stages: Vec<PreLoweredStage>,
+  /// Enclosing lexical locals snapshotted eagerly at the `let` binding site.
+  captured_locals: HashMap<String, LocalId>,
+}
+
 struct FnBuilder<'m> {
   module: &'m mut ModuleLowerer,
   locals: Vec<IrType>,
@@ -2053,6 +2125,8 @@ struct FnBuilder<'m> {
   /// Scalarized flat value-structs/tuples (all fields non-RC scalars) bound to variable names,
   /// enabling zero-allocation destructuring and register-only accumulator updates in fused loops.
   scalar_structs: Vec<HashMap<String, (StructId, Vec<LocalId>)>>,
+  /// Compile-time-only bound fused recipes (zero runtime object).
+  bound_recipes: HashMap<String, BoundRecipe>,
   /// Active target block for `guard cond;` inside a fused traversal loop body.
   guard_skip_bb: Option<BlockId>,
   /// Active effect handler dictionaries keyed by effect name (`Logger`, `Console`, etc.).
@@ -2379,6 +2453,7 @@ impl<'m> FnBuilder<'m> {
         cur_bb: BlockId(0),
         scopes: vec![HashMap::new()],
         scalar_structs: vec![HashMap::new()],
+      bound_recipes: HashMap::new(),
         guard_skip_bb: None,
         effect_dicts: HashMap::new(),
         fail_frames: Vec::new(),
@@ -2542,6 +2617,13 @@ impl<'m> FnBuilder<'m> {
   fn lower_stmt(&mut self, stmt: &TypedStmt) {
     match stmt {
       TypedStmt::Let { pattern, value, .. } => {
+        if matches!(value.ty, Ty::FusedRecipe(_)) {
+          let recipe = self.pre_lower_recipe(value);
+          if let TypedPatternKind::Var(name) = &pattern.kind {
+            self.bound_recipes.insert(name.clone(), recipe);
+          }
+          return;
+        }
         if let TypedExprKind::Var(vname) = &value.kind
           && let Some((sid, fls)) = self.lookup_scalar_struct(vname)
         {
@@ -11989,6 +12071,7 @@ impl<'m> FnBuilder<'m> {
           pred: &pred.body,
         },
       ),
+      TypedTraversal::Unfold { .. } => unreachable!("unfold must be lowered via recipe consumer"),
       TypedTraversal::Converge { .. }
       | TypedTraversal::EventLoop { .. }
       | TypedTraversal::StringBytes { .. }
@@ -12006,6 +12089,38 @@ impl<'m> FnBuilder<'m> {
     let (cur_src, mut upstream_stages, reversed) = self.unwrap_stream_stages(root_source, initial_reversed);
     stages.reverse();
     upstream_stages.extend(stages);
+
+    // Route pipelines rooted at a bound recipe, `unfold`, `scan`, or `scanb` through `emit_recipe_consumer`
+    // (enforcing eager-vs-delayed evaluation order, take-before-step, and zero-boxing StepExit for scanb).
+    let is_recipe_root = match &cur_src.kind {
+      TypedExprKind::Var(name) => self.bound_recipes.contains_key(name),
+      TypedExprKind::Traversal(
+        TypedTraversal::Unfold { .. } | TypedTraversal::Scan { .. } | TypedTraversal::Scanb { .. },
+      ) => true,
+      _ => false,
+    } || matches!(cur_src.ty, Ty::FusedRecipe(_))
+      || upstream_stages.iter().any(|s| matches!(s, FusedStage::Scan { .. }));
+    if is_recipe_root
+      && !reversed
+      && !matches!(
+        &cur_src.kind,
+        TypedExprKind::Traversal(
+          TypedTraversal::Chain { .. }
+            | TypedTraversal::Zip { .. }
+            | TypedTraversal::Cartesian { .. }
+            | TypedTraversal::GridCoords { .. }
+            | TypedTraversal::GridEntries { .. }
+        )
+      )
+      && !upstream_stages.iter().any(|s| {
+        matches!(
+          s,
+          FusedStage::FlatMap { .. } | FusedStage::Flatten { .. } | FusedStage::Collect { .. }
+        )
+      })
+    {
+      return self.emit_recipe_consumer(cur_src, &upstream_stages, sink, ir_ty);
+    }
 
     self.emit_fused_loop(cur_src, &upstream_stages, sink, ir_ty, reversed)
   }
@@ -15389,6 +15504,1235 @@ impl<'m> FnBuilder<'m> {
     }
   }
 
+  fn snapshot_scopes(&self) -> HashMap<String, LocalId> {
+    let mut out = HashMap::new();
+    for scope in &self.scopes {
+      for (k, &v) in scope {
+        out.insert(k.clone(), v);
+      }
+    }
+    out
+  }
+
+  /// Eagerly lowers all runtime operands of a fused recipe (left-to-right into immutable locals)
+  /// without emitting any loop instructions. Delayed lambda bodies stay untouched until consumption.
+  fn pre_lower_recipe(&mut self, expr: &TypedExpr) -> BoundRecipe {
+    let mut owned_stages: Vec<(OwnedFusedStage, StageState)> = Vec::new();
+    let mut cur = expr;
+    let source = loop {
+      match &cur.kind {
+        TypedExprKind::Var(name) => {
+          if let Some(mut upstream) = self.bound_recipes.remove(name) {
+            owned_stages.reverse();
+            for (st, state) in owned_stages {
+              upstream.stages.push(PreLoweredStage {
+                stage: st,
+                state,
+                use_captured: true,
+              });
+            }
+            return upstream;
+          }
+          let init = self.init_source_loop(cur, false);
+          break PreLoweredSource::Init(init);
+        }
+        TypedExprKind::Traversal(TypedTraversal::Unfold { seed, step }) => {
+          let state_ty = self.module.lower_ty(&seed.ty);
+          let seed_v = self.lower_expr(seed).expect("unfold seed");
+          let state_local = self.new_local(state_ty);
+          self.emit(IrInst::Copy {
+            dst: state_local,
+            src: seed_v,
+          });
+          let opt_ir = self.module.lower_ty(&step.body.ty);
+          let opt_eid = match opt_ir {
+            IrType::EnumPtr(id) | IrType::EnumScalar(id) => id,
+            _ => unreachable!("unfold step must return Option[(T, S)]"),
+          };
+          let (item_ty, pair_sid) = match self.module.lower_ty(&cur.ty) {
+            _ => match &step.body.ty {
+              Ty::Option(inner) => match inner.as_ref() {
+                Ty::Tuple(ts) if ts.len() == 2 => {
+                  let it = self.module.lower_ty(&ts[0]);
+                  let st = self.module.lower_ty(&ts[1]);
+                  let sid = self.module.intern_tuple_struct(&[it, st]);
+                  (it, sid)
+                }
+                _ => unreachable!("unfold Option payload must be (Item, State)"),
+              },
+              _ => unreachable!("unfold step must return Option[(T, S)]"),
+            },
+          };
+          break PreLoweredSource::Unfold {
+            state_local,
+            opt_eid,
+            pair_sid,
+            item_ty,
+            step_param: step.params[0].0.clone(),
+            step_body: step.body.clone(),
+          };
+        }
+        TypedExprKind::Traversal(TypedTraversal::Scan { source, init, body }) => {
+          // Evaluate upstream source FIRST (left-to-right!), then `init`.
+          let mut upstream = self.pre_lower_recipe(source);
+          let init_ty = self.module.lower_ty(&init.ty);
+          let init_v = self.lower_expr(init).expect("scan init");
+          let acc = self.new_local(init_ty);
+          self.emit(IrInst::Copy { dst: acc, src: init_v });
+          upstream.stages.push(PreLoweredStage {
+            stage: OwnedFusedStage::Scan {
+              acc_param: body.params[0].0.clone(),
+              elem_param: body.params[1].0.clone(),
+              body: body.body.clone(),
+            },
+            state: StageState::ScanAcc(acc),
+            use_captured: true,
+          });
+          owned_stages.reverse();
+          for (st, state) in owned_stages {
+            upstream.stages.push(PreLoweredStage {
+              stage: st,
+              state,
+              use_captured: true,
+            });
+          }
+          return upstream;
+        }
+        TypedExprKind::Traversal(TypedTraversal::Scanb { source, init, body }) => {
+          let mut upstream = self.pre_lower_recipe(source);
+          let init_ty = self.module.lower_ty(&init.ty);
+          let init_v = self.lower_expr(init).expect("scanb init");
+          let acc = self.new_local(init_ty);
+          self.emit(IrInst::Copy { dst: acc, src: init_v });
+          upstream.stages.push(PreLoweredStage {
+            stage: OwnedFusedStage::Scanb {
+              acc_param: body.params[0].0.clone(),
+              elem_param: body.params[1].0.clone(),
+              body: body.body.clone(),
+            },
+            state: StageState::ScanAcc(acc),
+            use_captured: true,
+          });
+          owned_stages.reverse();
+          for (st, state) in owned_stages {
+            upstream.stages.push(PreLoweredStage {
+              stage: st,
+              state,
+              use_captured: true,
+            });
+          }
+          return upstream;
+        }
+        TypedExprKind::Traversal(TypedTraversal::Map { source, body }) => {
+          owned_stages.push((
+            OwnedFusedStage::Map {
+              param: body.params[0].0.clone(),
+              body: body.body.clone(),
+            },
+            StageState::None,
+          ));
+          cur = source.as_ref();
+        }
+        TypedExprKind::Traversal(TypedTraversal::Filter { source, pred }) => {
+          owned_stages.push((
+            OwnedFusedStage::Filter {
+              param: pred.params[0].0.clone(),
+              pred: pred.body.clone(),
+            },
+            StageState::None,
+          ));
+          cur = source.as_ref();
+        }
+        TypedExprKind::Traversal(TypedTraversal::FilterMap { source, body }) => {
+          owned_stages.push((
+            OwnedFusedStage::FilterMap {
+              param: body.params[0].0.clone(),
+              body: body.body.clone(),
+              opt_ty: body.body.ty.clone(),
+            },
+            StageState::None,
+          ));
+          cur = source.as_ref();
+        }
+        TypedExprKind::Traversal(TypedTraversal::ZipWithIndex { source }) => {
+          let elem_ty = self.module.lower_ty(&source.ty.iter_elem_ty().unwrap_or(Ty::I64));
+          let pair_sid = self.module.intern_tuple_struct(&[elem_ty, IrType::Usize]);
+          let idx = self.new_local(IrType::Usize);
+          self.emit(IrInst::ConstUsize { dst: idx, val: 0 });
+          owned_stages.push((
+            OwnedFusedStage::ZipWithIndex { pair_sid, elem_ty },
+            StageState::EnumIdx(idx),
+          ));
+          cur = source.as_ref();
+        }
+        TypedExprKind::Traversal(TypedTraversal::TakeWhile { source, pred }) => {
+          owned_stages.push((
+            OwnedFusedStage::TakeWhile {
+              param: pred.params[0].0.clone(),
+              pred: pred.body.clone(),
+            },
+            StageState::None,
+          ));
+          cur = source.as_ref();
+        }
+        TypedExprKind::Traversal(TypedTraversal::SkipWhile { source, pred }) => {
+          let flag = self.new_local(IrType::Bool);
+          self.emit(IrInst::ConstBool { dst: flag, val: true });
+          owned_stages.push((
+            OwnedFusedStage::SkipWhile {
+              param: pred.params[0].0.clone(),
+              pred: pred.body.clone(),
+            },
+            StageState::SkipFlag(flag),
+          ));
+          cur = source.as_ref();
+        }
+        TypedExprKind::Traversal(TypedTraversal::Take { source, count }) => {
+          let count_ty = self.module.lower_ty(&count.ty);
+          let raw_limit = self.lower_expr(count).expect("take count");
+          let raw_i64 = self.emit_as_i64(raw_limit, count_ty);
+          let limit = self.emit_clamp_non_neg_i64(raw_i64);
+          let cur_c = self.new_local(IrType::I64);
+          self.emit(IrInst::ConstI64 { dst: cur_c, val: 0 });
+          owned_stages.push((OwnedFusedStage::Take, StageState::TakeCounter(cur_c, limit)));
+          cur = source.as_ref();
+        }
+        TypedExprKind::Traversal(TypedTraversal::Drop { source, count }) => {
+          let count_ty = self.module.lower_ty(&count.ty);
+          let raw_drop = self.lower_expr(count).expect("drop count");
+          let raw_i64 = self.emit_as_i64(raw_drop, count_ty);
+          let rem = self.emit_clamp_non_neg_i64(raw_i64);
+          owned_stages.push((OwnedFusedStage::Drop, StageState::DropRem(rem)));
+          cur = source.as_ref();
+        }
+        TypedExprKind::Traversal(TypedTraversal::StepBy { source, step }) => {
+          let step_ty = self.module.lower_ty(&step.ty);
+          let raw_step = self.lower_expr(step).expect("step_by step");
+          let step_i64 = self.emit_as_i64(raw_step, step_ty);
+          let zero = self.new_local(IrType::I64);
+          self.emit(IrInst::ConstI64 { dst: zero, val: 0 });
+          let bad = self.new_local(IrType::Bool);
+          self.emit(IrInst::BinOp {
+            dst: bad,
+            op: IrBinOp::Le,
+            operand_ty: IrType::I64,
+            lhs: step_i64,
+            rhs: zero,
+          });
+          let trap_bb = self.new_block();
+          let ok_bb = self.new_block();
+          self.terminate(Terminator::Branch {
+            cond: bad,
+            then_bb: trap_bb,
+            else_bb: ok_bb,
+          });
+          self.cur_bb = trap_bb;
+          self.terminate_trap("step_by step must be positive");
+          self.cur_bb = ok_bb;
+          let rem = self.new_local(IrType::I64);
+          self.emit(IrInst::ConstI64 { dst: rem, val: 0 });
+          owned_stages.push((OwnedFusedStage::StepBy, StageState::StepBy(step_i64, rem)));
+          cur = source.as_ref();
+        }
+        _ => {
+          let init = self.init_source_loop(cur, false);
+          break PreLoweredSource::Init(init);
+        }
+      }
+    };
+    owned_stages.reverse();
+    let stages = owned_stages
+      .into_iter()
+      .map(|(stage, state)| PreLoweredStage {
+        stage,
+        state,
+        use_captured: true,
+      })
+      .collect();
+    BoundRecipe {
+      source,
+      stages,
+      captured_locals: self.snapshot_scopes(),
+    }
+  }
+
+  fn lower_recipe_callback(
+    &mut self,
+    body: &TypedBlock,
+    bindings: &[(&str, Option<LocalId>)],
+    captured_locals: &HashMap<String, LocalId>,
+    use_captured: bool,
+  ) -> Option<LocalId> {
+    if use_captured {
+      let saved = std::mem::replace(&mut self.scopes, vec![captured_locals.clone()]);
+      let res = self.lower_fused_callback(body, bindings);
+      self.scopes = saved;
+      res
+    } else {
+      self.lower_fused_callback(body, bindings)
+    }
+  }
+
+  fn emit_recipe_consumer(
+    &mut self,
+    source: &TypedExpr,
+    outer_stages: &[FusedStage<'_>],
+    sink: FusedSink<'_>,
+    res_ir_ty: IrType,
+  ) -> Option<LocalId> {
+    let mut recipe = self.pre_lower_recipe(source);
+    let outer_states = self.init_stage_states(outer_stages);
+    for (st, state) in outer_stages.iter().zip(outer_states.into_iter()) {
+      let owned = match st {
+        FusedStage::Map { param, body } | FusedStage::Collect { param, body } => OwnedFusedStage::Map {
+          param: (*param).to_string(),
+          body: (*body).clone(),
+        },
+        FusedStage::Filter { param, pred } => OwnedFusedStage::Filter {
+          param: (*param).to_string(),
+          pred: (*pred).clone(),
+        },
+        FusedStage::FilterMap { param, body, opt_ty } => OwnedFusedStage::FilterMap {
+          param: (*param).to_string(),
+          body: (*body).clone(),
+          opt_ty: opt_ty.clone(),
+        },
+        FusedStage::ZipWithIndex { pair_sid, elem_ty } => OwnedFusedStage::ZipWithIndex {
+          pair_sid: *pair_sid,
+          elem_ty: *elem_ty,
+        },
+        FusedStage::Scan {
+          acc_param,
+          elem_param,
+          body,
+          ..
+        } => OwnedFusedStage::Scan {
+          acc_param: (*acc_param).to_string(),
+          elem_param: (*elem_param).to_string(),
+          body: (*body).clone(),
+        },
+        FusedStage::TakeWhile { param, pred } => OwnedFusedStage::TakeWhile {
+          param: (*param).to_string(),
+          pred: (*pred).clone(),
+        },
+        FusedStage::SkipWhile { param, pred } => OwnedFusedStage::SkipWhile {
+          param: (*param).to_string(),
+          pred: (*pred).clone(),
+        },
+        FusedStage::Take { .. } => OwnedFusedStage::Take,
+        FusedStage::Drop { .. } => OwnedFusedStage::Drop,
+        FusedStage::StepBy { .. } => OwnedFusedStage::StepBy,
+        _ => unreachable!("unsupported stage in recipe consumer"),
+      };
+      recipe.stages.push(PreLoweredStage {
+        stage: owned,
+        state,
+        use_captured: false,
+      });
+    }
+
+    let stop_bb = self.new_block();
+    let exit_bb = self.new_block();
+
+    // Initialize sink state (preserving `VecWithCapacity` on exact-size bounded `scan` -> `collect`).
+    let mut fold_until_acc: Option<FoldUntilAcc> = None;
+    let mut ord_best_state: Option<(LocalId, Option<LocalId>)> = None;
+    let mut pos_counter: Option<LocalId> = None;
+    let mut nth_target: Option<LocalId> = None;
+    let (sink_acc, sink_res) = match &sink {
+      FusedSink::ToVec { elem_ir_ty } => {
+        let out = self.new_local(IrType::VecPtr);
+        let exact_size_known = recipe.stages.iter().all(|ps| {
+          matches!(
+            ps.stage,
+            OwnedFusedStage::Map { .. }
+              | OwnedFusedStage::ZipWithIndex { .. }
+              | OwnedFusedStage::Scan { .. }
+              | OwnedFusedStage::Take
+              | OwnedFusedStage::Drop
+          )
+        });
+        let known_src_len = match &recipe.source {
+          PreLoweredSource::Init(init) => init.known_src_len,
+          PreLoweredSource::Unfold { .. } => None,
+        };
+        if exact_size_known && let Some(mut cap) = known_src_len {
+          for ps in &recipe.stages {
+            match (&ps.stage, ps.state) {
+              (OwnedFusedStage::Drop, StageState::DropRem(rem)) => {
+                let sub = self.new_local(IrType::I64);
+                self.emit(IrInst::BinOp {
+                  dst: sub,
+                  op: IrBinOp::Sub,
+                  operand_ty: IrType::I64,
+                  lhs: cap,
+                  rhs: rem,
+                });
+                cap = self.emit_clamp_non_neg_i64(sub);
+              }
+              (OwnedFusedStage::Take, StageState::TakeCounter(_, limit)) => {
+                cap = self.emit_min_i64(cap, limit);
+              }
+              _ => {}
+            }
+          }
+          self.emit(IrInst::VecWithCapacity {
+            dst: out,
+            elem_ty: *elem_ir_ty,
+            cap,
+          });
+        } else {
+          self.emit(IrInst::VecNew {
+            dst: out,
+            elem_ty: *elem_ir_ty,
+          });
+        }
+        (None, Some(out))
+      }
+      FusedSink::Fold { init, .. } => {
+        let acc_ty = self.module.lower_ty(&init.ty);
+        let init_v = self.lower_expr(init);
+        let acc = if acc_ty == IrType::Unit {
+          None
+        } else {
+          let a = self.new_local(acc_ty);
+          if let Some(iv) = init_v {
+            self.emit(IrInst::Copy { dst: a, src: iv });
+          }
+          Some(a)
+        };
+        (acc, acc)
+      }
+      FusedSink::Sum { elem_ir_ty } => {
+        let acc = match *elem_ir_ty {
+          IrType::F32 => {
+            let a = self.new_local(IrType::F32);
+            self.emit(IrInst::ConstF32 { dst: a, val: 0.0 });
+            a
+          }
+          IrType::F64 => {
+            let a = self.new_local(IrType::F64);
+            self.emit(IrInst::ConstF64 { dst: a, val: 0.0 });
+            a
+          }
+          IrType::BigIntPtr => {
+            let z = self.emit_c_i64(0);
+            let a = self.new_local(IrType::BigIntPtr);
+            self.emit(IrInst::BigIntFromI64 { dst: a, val: z });
+            a
+          }
+          other => self.emit_int_const(other, 0),
+        };
+        (Some(acc), Some(acc))
+      }
+      FusedSink::Product { elem_ir_ty } => {
+        let acc = match *elem_ir_ty {
+          IrType::F32 => {
+            let a = self.new_local(IrType::F32);
+            self.emit(IrInst::ConstF32 { dst: a, val: 1.0 });
+            a
+          }
+          IrType::F64 => {
+            let a = self.new_local(IrType::F64);
+            self.emit(IrInst::ConstF64 { dst: a, val: 1.0 });
+            a
+          }
+          IrType::BigIntPtr => {
+            let one = self.emit_c_i64(1);
+            let a = self.new_local(IrType::BigIntPtr);
+            self.emit(IrInst::BigIntFromI64 { dst: a, val: one });
+            a
+          }
+          other => self.emit_int_const(other, 1),
+        };
+        (Some(acc), Some(acc))
+      }
+      FusedSink::Max { elem_ir_ty, .. } | FusedSink::Min { elem_ir_ty, .. } => {
+        let has_best = self.new_local(IrType::Bool);
+        self.emit(IrInst::ConstBool {
+          dst: has_best,
+          val: false,
+        });
+        let best = if *elem_ir_ty == IrType::Unit {
+          None
+        } else {
+          Some(self.new_local(*elem_ir_ty))
+        };
+        ord_best_state = Some((has_best, best));
+        (None, None)
+      }
+      FusedSink::Count => {
+        let acc = self.new_local(IrType::Usize);
+        self.emit(IrInst::ConstUsize { dst: acc, val: 0 });
+        (Some(acc), Some(acc))
+      }
+      FusedSink::Each { .. } | FusedSink::Eachb { .. } => {
+        fold_until_acc = Some(FoldUntilAcc::Unit);
+        (None, None)
+      }
+      FusedSink::Foldb { init, .. } => {
+        let acc = self.init_fold_until_acc(init);
+        let res = match &acc {
+          FoldUntilAcc::Unit => None,
+          FoldUntilAcc::Single(a) => Some(*a),
+          FoldUntilAcc::ScalarStruct { .. } => None,
+        };
+        fold_until_acc = Some(acc);
+        (res, res)
+      }
+      FusedSink::Find { opt_ty, .. } | FusedSink::FindMap { opt_ty, .. } => {
+        let opt_ir = self.module.lower_ty(opt_ty);
+        (None, Some(self.new_local(opt_ir)))
+      }
+      FusedSink::Position { opt_ty, .. } => {
+        let opt_ir = self.module.lower_ty(opt_ty);
+        let ctr = self.new_local(IrType::Usize);
+        self.emit(IrInst::ConstUsize { dst: ctr, val: 0 });
+        pos_counter = Some(ctr);
+        (None, Some(self.new_local(opt_ir)))
+      }
+      FusedSink::Nth { index, opt_ty } => {
+        let opt_ir = self.module.lower_ty(opt_ty);
+        let idx_val = self.lower_expr(index).expect("nth index");
+        let idx_ty = self.module.lower_ty(&index.ty);
+        let target = if idx_ty == IrType::Usize {
+          idx_val
+        } else {
+          let t = self.new_local(IrType::Usize);
+          self.emit(IrInst::IntCast {
+            dst: t,
+            src: idx_val,
+            from_ty: idx_ty,
+            to_ty: IrType::Usize,
+          });
+          t
+        };
+        let ctr = self.new_local(IrType::Usize);
+        self.emit(IrInst::ConstUsize { dst: ctr, val: 0 });
+        pos_counter = Some(ctr);
+        nth_target = Some(target);
+        (None, Some(self.new_local(opt_ir)))
+      }
+      FusedSink::Any { .. } => {
+        let res = self.new_local(IrType::Bool);
+        self.emit(IrInst::ConstBool { dst: res, val: false });
+        (None, Some(res))
+      }
+      FusedSink::All { .. } => {
+        let res = self.new_local(IrType::Bool);
+        self.emit(IrInst::ConstBool { dst: res, val: true });
+        (None, Some(res))
+      }
+      FusedSink::Scanb { .. } => unreachable!("scanb is lowered as a recipe stage"),
+    };
+
+    let pushed_vec_cleanup = match (&sink, sink_res) {
+      (FusedSink::ToVec { elem_ir_ty }, Some(out_vec)) => {
+        if let Some(elem_kind) = elem_ir_ty.rc_kind() {
+          self.loop_vec_cleanups.push((out_vec, elem_kind));
+          true
+        } else {
+          false
+        }
+      }
+      _ => false,
+    };
+
+    let sink_state = FusedSinkState {
+      sink_acc,
+      sink_res,
+      fold_until_acc,
+      ord_best_state,
+      pos_counter,
+      nth_target,
+    };
+
+    let cond_bb = self.new_block();
+    let body_bb = self.new_block();
+    let next_bb = self.new_block();
+    self.terminate(Terminator::Jump { target: cond_bb });
+
+    self.cur_bb = cond_bb;
+    let mut start_stage_idx = 0usize;
+    let cur_elem = match &recipe.source {
+      PreLoweredSource::Unfold {
+        state_local,
+        opt_eid,
+        pair_sid,
+        item_ty,
+        step_param,
+        step_body,
+      } => {
+        // Check-before-step: if `take(n)` immediately follows `unfold`, enforce `cur < limit`
+        // BEFORE calling `step` so `take(0)` runs 0 steps and `take(5)` runs at most 5 steps.
+        if let Some(ps0) = recipe.stages.first()
+          && let (OwnedFusedStage::Take, StageState::TakeCounter(cur_c, limit)) = (&ps0.stage, ps0.state)
+        {
+          let has_room = self.new_local(IrType::Bool);
+          self.emit(IrInst::BinOp {
+            dst: has_room,
+            op: IrBinOp::Lt,
+            operand_ty: IrType::I64,
+            lhs: cur_c,
+            rhs: limit,
+          });
+          let step_bb = self.new_block();
+          let stop_tk = self.new_block();
+          self.terminate(Terminator::Branch {
+            cond: has_room,
+            then_bb: step_bb,
+            else_bb: stop_tk,
+          });
+          self.cur_bb = stop_tk;
+          self.terminate(Terminator::Jump { target: stop_bb });
+          self.cur_bb = step_bb;
+          let one = self.new_local(IrType::I64);
+          self.emit(IrInst::ConstI64 { dst: one, val: 1 });
+          self.emit(IrInst::BinOp {
+            dst: cur_c,
+            op: IrBinOp::Add,
+            operand_ty: IrType::I64,
+            lhs: cur_c,
+            rhs: one,
+          });
+          start_stage_idx = 1;
+        }
+        let opt_val = self
+          .lower_recipe_callback(
+            step_body,
+            &[(step_param.as_str(), Some(*state_local))],
+            &recipe.captured_locals,
+            true,
+          )
+          .expect("unfold step returns Option");
+        let tag = self.new_local(IrType::I32);
+        self.emit(IrInst::EnumTag {
+          dst: tag,
+          enum_id: *opt_eid,
+          base: opt_val,
+        });
+        let some_tag = self.new_local(IrType::I32);
+        self.emit(IrInst::ConstI32 {
+          dst: some_tag,
+          val: OPTION_TAG_SOME as i32,
+        });
+        let is_some = self.new_local(IrType::Bool);
+        self.emit(IrInst::BinOp {
+          dst: is_some,
+          op: IrBinOp::Eq,
+          operand_ty: IrType::I32,
+          lhs: tag,
+          rhs: some_tag,
+        });
+        let none_bb = self.new_block();
+        self.terminate(Terminator::Branch {
+          cond: is_some,
+          then_bb: body_bb,
+          else_bb: none_bb,
+        });
+        self.cur_bb = none_bb;
+        self.terminate(Terminator::Jump { target: stop_bb });
+        self.cur_bb = body_bb;
+        let pair = self.new_local(IrType::StructPtr(*pair_sid));
+        self.emit(IrInst::EnumPayloadGet {
+          dst: pair,
+          enum_id: *opt_eid,
+          tag: OPTION_TAG_SOME,
+          base: opt_val,
+          field_idx: 0,
+        });
+        let item_opt = if *item_ty == IrType::Unit {
+          None
+        } else {
+          let it = self.new_local(*item_ty);
+          self.emit(IrInst::StructGet {
+            dst: it,
+            base: pair,
+            struct_id: *pair_sid,
+            field_idx: 0,
+          });
+          Some(it)
+        };
+        let state_ir = self.locals[state_local.0 as usize];
+        if state_ir != IrType::Unit {
+          let next_s = self.new_local(state_ir);
+          self.emit(IrInst::StructGet {
+            dst: next_s,
+            base: pair,
+            struct_id: *pair_sid,
+            field_idx: 1,
+          });
+          self.emit(IrInst::Copy {
+            dst: *state_local,
+            src: next_s,
+          });
+        }
+        item_opt
+      }
+      PreLoweredSource::Init(init) => {
+        let lt_op = if init.idx_ty.is_unsigned_int() { IrBinOp::Ult } else { IrBinOp::Lt };
+        let le_op = if init.idx_ty.is_unsigned_int() { IrBinOp::Ule } else { IrBinOp::Le };
+        if matches!(init.src_loop, SourceLoop::RangeFrom { .. }) {
+          self.terminate(Terminator::Jump { target: body_bb });
+        } else {
+          let cmp_op = match &init.src_loop {
+            SourceLoop::Range { inclusive: true, .. } => le_op,
+            _ => lt_op,
+          };
+          let cond = self.new_local(IrType::Bool);
+          self.emit(IrInst::BinOp {
+            dst: cond,
+            op: cmp_op,
+            operand_ty: init.idx_ty,
+            lhs: init.idx_local,
+            rhs: init.bound_local,
+          });
+          self.terminate(Terminator::Branch {
+            cond,
+            then_bb: body_bb,
+            else_bb: stop_bb,
+          });
+        }
+        self.cur_bb = body_bb;
+        self.emit_source_extract(&init.src_loop, init.idx_local, next_bb)
+      }
+    };
+
+    self.emit_recipe_stage_chain(
+      &recipe.stages[start_stage_idx..],
+      &recipe.captured_locals,
+      cur_elem,
+      &sink,
+      &sink_state,
+      next_bb,
+      stop_bb,
+      exit_bb,
+    );
+
+    self.cur_bb = next_bb;
+    match &recipe.source {
+      PreLoweredSource::Unfold { .. } => {
+        self.terminate(Terminator::Jump { target: cond_bb });
+      }
+      PreLoweredSource::Init(init) => {
+        if matches!(init.src_loop, SourceLoop::Range { inclusive: true, .. }) {
+          let at_end = self.new_local(IrType::Bool);
+          self.emit(IrInst::BinOp {
+            dst: at_end,
+            op: IrBinOp::Eq,
+            operand_ty: init.idx_ty,
+            lhs: init.idx_local,
+            rhs: init.bound_local,
+          });
+          let end_bb = self.new_block();
+          let inc_bb = self.new_block();
+          self.terminate(Terminator::Branch {
+            cond: at_end,
+            then_bb: end_bb,
+            else_bb: inc_bb,
+          });
+          self.cur_bb = end_bb;
+          self.terminate(Terminator::Jump { target: stop_bb });
+          self.cur_bb = inc_bb;
+        }
+        if let SourceLoop::StringChars { step_local, .. } = &init.src_loop {
+          self.emit(IrInst::BinOp {
+            dst: init.idx_local,
+            op: IrBinOp::Add,
+            operand_ty: IrType::I64,
+            lhs: init.idx_local,
+            rhs: *step_local,
+          });
+        } else {
+          let one = self.emit_int_const(init.idx_ty, 1);
+          self.emit(IrInst::BinOp {
+            dst: init.idx_local,
+            op: IrBinOp::Add,
+            operand_ty: init.idx_ty,
+            lhs: init.idx_local,
+            rhs: one,
+          });
+        }
+        self.terminate(Terminator::Jump { target: cond_bb });
+      }
+    }
+
+    if pushed_vec_cleanup {
+      self.loop_vec_cleanups.pop();
+    }
+
+    self.cur_bb = stop_bb;
+    if let FusedSink::Find { opt_ty, .. }
+    | FusedSink::FindMap { opt_ty, .. }
+    | FusedSink::Position { opt_ty, .. }
+    | FusedSink::Nth { opt_ty, .. } = &sink
+    {
+      let opt_ir = self.module.lower_ty(opt_ty);
+      let eid = match opt_ir {
+        IrType::EnumPtr(id) | IrType::EnumScalar(id) => id,
+        _ => unreachable!("option sink returns Option"),
+      };
+      let res = sink_state.sink_res.expect("option sink res");
+      self.emit(IrInst::EnumNew {
+        dst: res,
+        enum_id: eid,
+        tag: OPTION_TAG_NONE,
+        payloads: vec![],
+      });
+    }
+    self.terminate(Terminator::Jump { target: exit_bb });
+
+    let final_bb = self.new_block();
+    self.cur_bb = exit_bb;
+    self.terminate(Terminator::Jump { target: final_bb });
+    self.cur_bb = final_bb;
+
+    if let FusedSink::Max { opt_ty, .. } | FusedSink::Min { opt_ty, .. } = &sink
+      && let Some((has_best, best_opt)) = sink_state.ord_best_state
+    {
+      let opt_ir = self.module.lower_ty(opt_ty);
+      let eid = match opt_ir {
+        IrType::EnumPtr(id) | IrType::EnumScalar(id) => id,
+        _ => unreachable!("max/min returns Option"),
+      };
+      let res = self.new_local(opt_ir);
+      let some_bb = self.new_block();
+      let none_bb = self.new_block();
+      let join_bb = self.new_block();
+      self.terminate(Terminator::Branch {
+        cond: has_best,
+        then_bb: some_bb,
+        else_bb: none_bb,
+      });
+      self.cur_bb = some_bb;
+      self.emit(IrInst::EnumNew {
+        dst: res,
+        enum_id: eid,
+        tag: OPTION_TAG_SOME,
+        payloads: best_opt.into_iter().collect(),
+      });
+      self.terminate(Terminator::Jump { target: join_bb });
+      self.cur_bb = none_bb;
+      self.emit(IrInst::EnumNew {
+        dst: res,
+        enum_id: eid,
+        tag: OPTION_TAG_NONE,
+        payloads: vec![],
+      });
+      self.terminate(Terminator::Jump { target: join_bb });
+      self.cur_bb = join_bb;
+      return Some(res);
+    }
+
+    if let Some(FoldUntilAcc::ScalarStruct { struct_id, fields }) = sink_state.fold_until_acc {
+      let res = self.new_local(IrType::StructPtr(struct_id));
+      self.emit(IrInst::StructNew {
+        dst: res,
+        struct_id,
+        fields,
+      });
+      return Some(res);
+    }
+
+    if res_ir_ty == IrType::Unit { None } else { sink_state.sink_res }
+  }
+
+  #[allow(clippy::too_many_arguments)]
+  fn emit_recipe_stage_chain(
+    &mut self,
+    stages: &[PreLoweredStage],
+    captured_locals: &HashMap<String, LocalId>,
+    mut cur_elem: Option<LocalId>,
+    sink: &FusedSink<'_>,
+    sink_state: &FusedSinkState,
+    next_bb: BlockId,
+    stop_bb: BlockId,
+    exit_bb: BlockId,
+  ) {
+    let prev_guard_skip = self.guard_skip_bb;
+    self.guard_skip_bb = Some(next_bb);
+    let mut si = 0usize;
+    while si < stages.len() {
+      let ps = &stages[si];
+      match (&ps.stage, ps.state) {
+        (OwnedFusedStage::Map { param, body }, _) => {
+          cur_elem = self.lower_recipe_callback(body, &[(param.as_str(), cur_elem)], captured_locals, ps.use_captured);
+        }
+        (OwnedFusedStage::Filter { param, pred }, _) => {
+          let keep = self
+            .lower_recipe_callback(pred, &[(param.as_str(), cur_elem)], captured_locals, ps.use_captured)
+            .expect("filter pred");
+          let cont_bb = self.new_block();
+          let skip_bb = self.new_block();
+          self.terminate(Terminator::Branch {
+            cond: keep,
+            then_bb: cont_bb,
+            else_bb: skip_bb,
+          });
+          self.cur_bb = skip_bb;
+          self.terminate(Terminator::Jump { target: next_bb });
+          self.cur_bb = cont_bb;
+        }
+        (OwnedFusedStage::FilterMap { param, body, opt_ty }, _) => {
+          let opt_val = self
+            .lower_recipe_callback(body, &[(param.as_str(), cur_elem)], captured_locals, ps.use_captured)
+            .expect("filter_map returns Option");
+          let opt_ir = self.module.lower_ty(opt_ty);
+          let opt_eid = match opt_ir {
+            IrType::EnumPtr(id) | IrType::EnumScalar(id) => id,
+            _ => unreachable!("filter_map returns Option"),
+          };
+          let tag = self.new_local(IrType::I32);
+          self.emit(IrInst::EnumTag {
+            dst: tag,
+            enum_id: opt_eid,
+            base: opt_val,
+          });
+          let some_tag = self.new_local(IrType::I32);
+          self.emit(IrInst::ConstI32 {
+            dst: some_tag,
+            val: OPTION_TAG_SOME as i32,
+          });
+          let is_some = self.new_local(IrType::Bool);
+          self.emit(IrInst::BinOp {
+            dst: is_some,
+            op: IrBinOp::Eq,
+            operand_ty: IrType::I32,
+            lhs: tag,
+            rhs: some_tag,
+          });
+          let cont_bb = self.new_block();
+          let skip_bb = self.new_block();
+          self.terminate(Terminator::Branch {
+            cond: is_some,
+            then_bb: cont_bb,
+            else_bb: skip_bb,
+          });
+          self.cur_bb = skip_bb;
+          self.terminate(Terminator::Jump { target: next_bb });
+          self.cur_bb = cont_bb;
+          let inner_ir = match opt_ty {
+            Ty::Option(inner) => self.module.lower_ty(inner),
+            _ => IrType::I64,
+          };
+          cur_elem = if inner_ir == IrType::Unit {
+            None
+          } else {
+            let v = self.new_local(inner_ir);
+            self.emit(IrInst::EnumPayloadGet {
+              dst: v,
+              enum_id: opt_eid,
+              tag: OPTION_TAG_SOME,
+              base: opt_val,
+              field_idx: 0,
+            });
+            Some(v)
+          };
+        }
+        (OwnedFusedStage::ZipWithIndex { pair_sid, elem_ty }, StageState::EnumIdx(idx_l)) => {
+          let mut fields = Vec::new();
+          if *elem_ty != IrType::Unit
+            && let Some(el) = cur_elem
+          {
+            fields.push(el);
+          }
+          let cur_idx = self.new_local(IrType::Usize);
+          self.emit(IrInst::Copy {
+            dst: cur_idx,
+            src: idx_l,
+          });
+          fields.push(cur_idx);
+          let one = self.new_local(IrType::Usize);
+          self.emit(IrInst::ConstUsize { dst: one, val: 1 });
+          self.emit(IrInst::BinOp {
+            dst: idx_l,
+            op: IrBinOp::Add,
+            operand_ty: IrType::Usize,
+            lhs: idx_l,
+            rhs: one,
+          });
+          let pair = self.new_local(IrType::StructPtr(*pair_sid));
+          self.emit(IrInst::StructNew {
+            dst: pair,
+            struct_id: *pair_sid,
+            fields,
+          });
+          cur_elem = Some(pair);
+        }
+        (
+          OwnedFusedStage::Scan {
+            acc_param,
+            elem_param,
+            body,
+          },
+          StageState::ScanAcc(acc_local),
+        ) => {
+          // Check-before-step: if `take(n)` immediately follows `scan`, enforce `cur < limit`
+          // BEFORE invoking the `scan` callback so `take(0)` runs 0 steps and `take(5)` runs at most 5.
+          let mut skip_next_take = false;
+          if let Some(next_ps) = stages.get(si + 1)
+            && let (OwnedFusedStage::Take, StageState::TakeCounter(cur_c, limit)) = (&next_ps.stage, next_ps.state)
+          {
+            let has_room = self.new_local(IrType::Bool);
+            self.emit(IrInst::BinOp {
+              dst: has_room,
+              op: IrBinOp::Lt,
+              operand_ty: IrType::I64,
+              lhs: cur_c,
+              rhs: limit,
+            });
+            let cont_bb = self.new_block();
+            let tk_stop_bb = self.new_block();
+            self.terminate(Terminator::Branch {
+              cond: has_room,
+              then_bb: cont_bb,
+              else_bb: tk_stop_bb,
+            });
+            self.cur_bb = tk_stop_bb;
+            self.terminate(Terminator::Jump { target: stop_bb });
+            self.cur_bb = cont_bb;
+            let one = self.new_local(IrType::I64);
+            self.emit(IrInst::ConstI64 { dst: one, val: 1 });
+            self.emit(IrInst::BinOp {
+              dst: cur_c,
+              op: IrBinOp::Add,
+              operand_ty: IrType::I64,
+              lhs: cur_c,
+              rhs: one,
+            });
+            skip_next_take = true;
+          }
+          let next_state = self.lower_recipe_callback(
+            body,
+            &[(acc_param.as_str(), Some(acc_local)), (elem_param.as_str(), cur_elem)],
+            captured_locals,
+            ps.use_captured,
+          );
+          if let Some(ns) = next_state {
+            self.emit(IrInst::Copy {
+              dst: acc_local,
+              src: ns,
+            });
+            cur_elem = Some(acc_local);
+          } else {
+            cur_elem = None;
+          }
+          if skip_next_take {
+            si += 1;
+          }
+        }
+        (
+          OwnedFusedStage::Scanb {
+            acc_param,
+            elem_param,
+            body,
+          },
+          StageState::ScanAcc(acc_local),
+        ) => {
+          let cont_bb = self.new_block();
+          let sb_stop_bb = self.new_block();
+          let acc = FoldUntilAcc::Single(acc_local);
+          let saved_scopes = if ps.use_captured {
+            Some(std::mem::replace(&mut self.scopes, vec![captured_locals.clone()]))
+          } else {
+            None
+          };
+          self.push_scope();
+          self.bind_var(acc_param.clone(), acc_local);
+          if let Some(el) = cur_elem {
+            self.bind_var(elem_param.clone(), el);
+          }
+          let prev_guard = self.guard_skip_bb;
+          self.guard_skip_bb = Some(next_bb);
+          self.return_targets.push(ReturnTarget::StepExit {
+            acc: acc.clone(),
+            cont_bb,
+            stop_bb: sb_stop_bb,
+          });
+          self.lower_step_tail_block(body, &acc, cont_bb, sb_stop_bb);
+          self.return_targets.pop();
+          self.guard_skip_bb = prev_guard;
+          self.pop_scope();
+          if let Some(saved) = saved_scopes {
+            self.scopes = saved;
+          }
+          // `Continue`: pass updated `acc_local` downstream, looping back to `next_bb`.
+          self.cur_bb = cont_bb;
+          self.emit_recipe_stage_chain(
+            &stages[si + 1..],
+            captured_locals,
+            Some(acc_local),
+            sink,
+            sink_state,
+            next_bb,
+            stop_bb,
+            exit_bb,
+          );
+          // `Stop(last_state)`: emit `last_state` downstream, then stop immediately (`stop_bb`).
+          self.cur_bb = sb_stop_bb;
+          self.emit_recipe_stage_chain(
+            &stages[si + 1..],
+            captured_locals,
+            Some(acc_local),
+            sink,
+            sink_state,
+            stop_bb,
+            stop_bb,
+            exit_bb,
+          );
+          self.guard_skip_bb = prev_guard_skip;
+          return;
+        }
+        (OwnedFusedStage::TakeWhile { param, pred }, _) => {
+          let keep = self
+            .lower_recipe_callback(pred, &[(param.as_str(), cur_elem)], captured_locals, ps.use_captured)
+            .expect("take_while pred");
+          let cont_bb = self.new_block();
+          let tw_stop_bb = self.new_block();
+          self.terminate(Terminator::Branch {
+            cond: keep,
+            then_bb: cont_bb,
+            else_bb: tw_stop_bb,
+          });
+          self.cur_bb = tw_stop_bb;
+          self.terminate(Terminator::Jump { target: stop_bb });
+          self.cur_bb = cont_bb;
+        }
+        (OwnedFusedStage::SkipWhile { param, pred }, StageState::SkipFlag(flag)) => {
+          let check_pred_bb = self.new_block();
+          let skip_bb = self.new_block();
+          let clear_flag_bb = self.new_block();
+          let cont_bb = self.new_block();
+          self.terminate(Terminator::Branch {
+            cond: flag,
+            then_bb: check_pred_bb,
+            else_bb: cont_bb,
+          });
+          self.cur_bb = check_pred_bb;
+          let still_skip = self
+            .lower_recipe_callback(pred, &[(param.as_str(), cur_elem)], captured_locals, ps.use_captured)
+            .expect("skip_while pred");
+          self.terminate(Terminator::Branch {
+            cond: still_skip,
+            then_bb: skip_bb,
+            else_bb: clear_flag_bb,
+          });
+          self.cur_bb = skip_bb;
+          self.terminate(Terminator::Jump { target: next_bb });
+          self.cur_bb = clear_flag_bb;
+          self.emit(IrInst::ConstBool { dst: flag, val: false });
+          self.terminate(Terminator::Jump { target: cont_bb });
+          self.cur_bb = cont_bb;
+        }
+        (OwnedFusedStage::Take, StageState::TakeCounter(cur_c, limit)) => {
+          let has_room = self.new_local(IrType::Bool);
+          self.emit(IrInst::BinOp {
+            dst: has_room,
+            op: IrBinOp::Lt,
+            operand_ty: IrType::I64,
+            lhs: cur_c,
+            rhs: limit,
+          });
+          let cont_bb = self.new_block();
+          let tk_stop_bb = self.new_block();
+          self.terminate(Terminator::Branch {
+            cond: has_room,
+            then_bb: cont_bb,
+            else_bb: tk_stop_bb,
+          });
+          self.cur_bb = tk_stop_bb;
+          self.terminate(Terminator::Jump { target: stop_bb });
+          self.cur_bb = cont_bb;
+          let one = self.new_local(IrType::I64);
+          self.emit(IrInst::ConstI64 { dst: one, val: 1 });
+          self.emit(IrInst::BinOp {
+            dst: cur_c,
+            op: IrBinOp::Add,
+            operand_ty: IrType::I64,
+            lhs: cur_c,
+            rhs: one,
+          });
+        }
+        (OwnedFusedStage::Drop, StageState::DropRem(rem)) => {
+          let zero = self.new_local(IrType::I64);
+          self.emit(IrInst::ConstI64 { dst: zero, val: 0 });
+          let should_drop = self.new_local(IrType::Bool);
+          self.emit(IrInst::BinOp {
+            dst: should_drop,
+            op: IrBinOp::Gt,
+            operand_ty: IrType::I64,
+            lhs: rem,
+            rhs: zero,
+          });
+          let drop_bb = self.new_block();
+          let cont_bb = self.new_block();
+          self.terminate(Terminator::Branch {
+            cond: should_drop,
+            then_bb: drop_bb,
+            else_bb: cont_bb,
+          });
+          self.cur_bb = drop_bb;
+          let one = self.new_local(IrType::I64);
+          self.emit(IrInst::ConstI64 { dst: one, val: 1 });
+          self.emit(IrInst::BinOp {
+            dst: rem,
+            op: IrBinOp::Sub,
+            operand_ty: IrType::I64,
+            lhs: rem,
+            rhs: one,
+          });
+          self.terminate(Terminator::Jump { target: next_bb });
+          self.cur_bb = cont_bb;
+        }
+        (OwnedFusedStage::StepBy, StageState::StepBy(step_i64, rem)) => {
+          let zero = self.new_local(IrType::I64);
+          self.emit(IrInst::ConstI64 { dst: zero, val: 0 });
+          let emit_now = self.new_local(IrType::Bool);
+          self.emit(IrInst::BinOp {
+            dst: emit_now,
+            op: IrBinOp::Eq,
+            operand_ty: IrType::I64,
+            lhs: rem,
+            rhs: zero,
+          });
+          let yield_bb = self.new_block();
+          let skip_bb = self.new_block();
+          self.terminate(Terminator::Branch {
+            cond: emit_now,
+            then_bb: yield_bb,
+            else_bb: skip_bb,
+          });
+          self.cur_bb = skip_bb;
+          let one = self.new_local(IrType::I64);
+          self.emit(IrInst::ConstI64 { dst: one, val: 1 });
+          self.emit(IrInst::BinOp {
+            dst: rem,
+            op: IrBinOp::Sub,
+            operand_ty: IrType::I64,
+            lhs: rem,
+            rhs: one,
+          });
+          self.terminate(Terminator::Jump { target: next_bb });
+          self.cur_bb = yield_bb;
+          let one2 = self.new_local(IrType::I64);
+          self.emit(IrInst::ConstI64 { dst: one2, val: 1 });
+          self.emit(IrInst::BinOp {
+            dst: rem,
+            op: IrBinOp::Sub,
+            operand_ty: IrType::I64,
+            lhs: step_i64,
+            rhs: one2,
+          });
+        }
+        _ => {}
+      }
+      si += 1;
+    }
+
+    self.emit_sink(sink, sink_state, cur_elem, next_bb, exit_bb);
+    self.guard_skip_bb = prev_guard_skip;
+  }
+
   fn emit_fused_loop(
     &mut self,
     source: &TypedExpr,
@@ -16448,7 +17792,9 @@ fn expr_has_unbounded_expand(expr: &TypedExpr) -> bool {
       | TypedTraversal::CollectIdentity { source }
       | TypedTraversal::Drop { source, .. }
       | TypedTraversal::SkipWhile { source, .. }
-      | TypedTraversal::Scan { source, .. } => expr_has_unbounded_expand(source),
+      | TypedTraversal::Scan { source, .. }
+      | TypedTraversal::Scanb { source, .. } => expr_has_unbounded_expand(source),
+      TypedTraversal::Unfold { .. } => false,
       TypedTraversal::Chain { first, second } | TypedTraversal::Zip { first, second } => {
         expr_has_unbounded_expand(first) || expr_has_unbounded_expand(second)
       }
@@ -16713,6 +18059,7 @@ fn expr_contains_return(expr: &TypedExpr) -> bool {
         expr_contains_return(init) || expr_contains_return(max_steps)
       }
       TypedTraversal::EventLoop { init, .. } => expr_contains_return(init),
+      TypedTraversal::Unfold { seed, .. } => expr_contains_return(seed),
     },
     TypedExprKind::Handle {
       body,
@@ -16853,6 +18200,7 @@ fn expr_escapes_var(expr: &TypedExpr, name: &str) -> bool {
         | TypedTraversal::Scanb { source, init, body } => {
           src_esc(source) || expr_escapes_var(init, name) || lambda_escapes_var(body, name)
         }
+        TypedTraversal::Unfold { seed, step } => expr_escapes_var(seed, name) || lambda_escapes_var(step, name),
         TypedTraversal::Take { source, count }
         | TypedTraversal::Drop { source, count }
         | TypedTraversal::StepBy { source, step: count }

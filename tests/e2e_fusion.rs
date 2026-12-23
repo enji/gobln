@@ -176,7 +176,7 @@ fn main() {
 use std.testing.assert;
 
 fn main() {
-  let scanned = (1..=50).scan(0, |s, x| s + x);
+  let scanned = (1..=50).scan(0, |s, x| s + x).collect();
   assert(vec.len(scanned) == 50 && sum(scanned) == 22100);
 }
 "#;
@@ -627,9 +627,9 @@ fn e2e_six_iter_ops_and_range_from_rules_wasi_and_native() {
   let bad_unbounded = [
     "fn main() { (0..).each(|x| { let _ = x; }); }",
     "fn main() { let _ = (0..).fold(0, |acc, x| acc + x); }",
-    "fn main() { let _ = (0..).scan(0, |acc, x| acc + x); }",
+    "fn main() { let _ = (0..).scan(0, |acc, x| acc + x).collect(); }",
     "fn main() { let _ = (0..).filter(|x| x % 2 == 0).fold(0, |acc, x| acc + x); }",
-    "fn main() { let _ = (0..).map(|x| x * 2).scan(0, |s, x| s + x); }",
+    "fn main() { let _ = (0..).map(|x| x * 2).scan(0, |s, x| s + x).sum(); }",
     "fn main() { let _ = (0..).sum(); }",
     "fn main() { let _ = (0..).count(); }",
     "fn main() { let _ = (0..).collect(); }",
@@ -765,41 +765,41 @@ test "scan and scanb: standalone vs fused equivalence, empty, Step.Stop includes
   let expected_scan: Vec[i64] = [1, 3, 6, 10, 15];
 
   // scan: standalone vs fused from Range
-  let scan_standalone = scan(base, 0, |s, x| s + x);
-  let scan_fused = (1..=5).scan(0, |s, x| s + x);
+  let scan_standalone = scan(base, 0, |s, x| s + x).collect();
+  let scan_fused = (1..=5).scan(0, |s, x| s + x).collect();
   assert(scan_standalone == expected_scan);
   assert(scan_fused == scan_standalone);
 
   // scan on empty collection -> []
   let empty: Vec[i64] = [];
-  assert(vec.len(scan(empty, 10, |s, x| s + x)) == 0);
-  assert(vec.len((5..5).scan(10, |s, x| s + x)) == 0);
+  assert(vec.len(scan(empty, 10, |s, x| s + x).collect()) == 0);
+  assert(vec.len((5..5).scan(10, |s, x| s + x).collect()) == 0);
 
   // scanb: Stop(last_state) MUST append `last_state` and break immediately!
   let scanb_standalone = scanb(base, 0, |s, x| {
     let ns = s + x;
     if ns >= 6 { Step.Stop(ns) } else { Step.Continue(ns) }
-  });
+  }).collect();
   let scanb_fused = (1..=5).scanb(0, |s, x| {
     let ns = s + x;
     if ns >= 6 { Step.Stop(ns) } else { Step.Continue(ns) }
-  });
+  }).collect();
   let scanb_inf = (1..).scanb(0, |s, x| {
     let ns = s + x;
     if ns >= 6 { Step.Stop(ns) } else { Step.Continue(ns) }
-  });
+  }).collect();
   let expected_scanb: Vec[i64] = [1, 3, 6];
   assert(scanb_standalone == expected_scanb);
   assert(scanb_fused == expected_scanb);
   assert(scanb_inf == expected_scanb);
 
   // scanb full Continue (never stops) matches scan
-  let scanb_full = (1..=5).scanb(0, |s, x| Step.Continue(s + x));
+  let scanb_full = (1..=5).scanb(0, |s, x| Step.Continue(s + x)).collect();
   assert(scanb_full == expected_scan);
 
   // scanb on empty collection -> []
-  assert(vec.len(scanb(empty, 0, |s, x| Step.Stop(s + x))) == 0);
-  assert(vec.len((5..5).scanb(0, |s, x| Step.Stop(s + x))) == 0);
+  assert(vec.len(scanb(empty, 0, |s, x| Step.Stop(s + x)).collect()) == 0);
+  assert(vec.len((5..5).scanb(0, |s, x| Step.Stop(s + x)).collect()) == 0);
 
   // scanb with upstream filter + map on `0..`
   let scanb_pipe = (1..)
@@ -808,7 +808,8 @@ test "scan and scanb: standalone vs fused equivalence, empty, Step.Stop includes
     .scanb(0, |s, x| {
       let ns = s + x;
       if ns >= 60 { Step.Stop(ns) } else { Step.Continue(ns) }
-    });
+    })
+    .collect();
   // evens: 2->20, 4->40 => prefix sums: [20, 60] (stops after appending 60)
   let expected_pipe: Vec[i64] = [20, 60];
   assert(scanb_pipe == expected_pipe);
@@ -1422,11 +1423,11 @@ fn main() with(Console) {
 
   // `fold` / `scan` / `scanb` inferring `[]` from closure push without annotation
   let evens = (1..=6).filter(|x| x % 2 == 0).fold([], |acc, x| vec.push(acc, x));
-  let prefixes = (1..=3).scan([], |acc, x| vec.push(acc, x));
+  let prefixes = (1..=3).scan([], |acc, x| vec.push(acc, x)).collect();
   let prefix_stop = (1..=5).scanb([], |acc, x| {
     let next = vec.push(acc, x);
     if x == 2 { Stop(next) } else { Continue(next) }
-  });
+  }).collect();
 
   // Explicit type args `vec.new[T]()`, `deque.new[T]()`, `id[T](x)` + inferred `deque.new()`
   let v_exp = vec.new[i64]().(vec.push)(1).(vec.push)(2).(vec.push)(3);

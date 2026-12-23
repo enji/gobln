@@ -850,7 +850,7 @@ fn main() with(Console, Diverge, Failed[Error]) {
   // 3. Traversal primitives: collect, each, eachb, fold, foldb, scan, scanb, converge, event_loop
   let doubled = collect(xs, |x| x * 2);
   let sum = fold(doubled, 0, |acc, x| acc + x); // 12
-  let scanned = scan([1, 2], 0, |acc, x| acc + x);
+  let scanned = scan([1, 2], 0, |acc, x| acc + x).collect();
   let scan_sum = fold(scanned, 0, |acc, x| acc + x); // 1 + 3 = 4
   each(0..2, |_| ());
   let fuv = foldb(1..10, 0, |acc, x| {

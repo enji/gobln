@@ -5169,6 +5169,12 @@ pub(crate) fn substitute_ty(ty: &Ty, map: &std::collections::HashMap<String, Ty>
       ret: substitute_ty(&c.ret, map),
       effects: c.effects.clone(),
     })),
+    Ty::FusedRecipe(r) => Ty::FusedRecipe(Box::new(crate::types::RecipeMeta {
+      id: r.id,
+      elem_ty: substitute_ty(&r.elem_ty, map),
+      boundedness: r.boundedness,
+      delayed_effects: r.delayed_effects.clone(),
+    })),
     other => other.clone(),
   }
 }

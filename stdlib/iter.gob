@@ -122,10 +122,25 @@ builtin fn fold[T, A, C](xs: C, init: A, f: fn(A, T) -> A) -> A;
 /// Folds `xs` with early exit when `f` returns `Step.Stop(acc)`.
 builtin fn foldb[T, A, C](xs: C, init: A, f: fn(A, T) -> Step[A]) -> A;
 
-/// Like `fold`, returning a `Vec` of every intermediate accumulator state.
+/// Generates a lazy fused sequence from `seed` by repeatedly calling `step`.
+///
+/// Yields `item` while `step(state)` returns `Option.Some((item, next_state))`,
+/// stopping cleanly on `Option.None`. Classified as `MayTerminate` (propagates
+/// `MAY_DIVERGE`); accepted by both full-scan and short-circuiting consumers.
+/// Materialize into a `Vec` with `.collect()`.
+builtin fn unfold[S, T](seed: S, step: fn(S) -> Option[(T, S)]) -> Vec[T];
+
+/// Like `fold`, producing a lazy fused sequence of each updated accumulator state.
+///
+/// Emits `next_state` after each step (Rust `scan` order; does not emit `init`
+/// before the first step, and yields empty on empty input). Preserves upstream
+/// boundedness; materialize into a `Vec` with `.collect()`.
 builtin fn scan[T, S, C](xs: C, init: S, f: fn(S, T) -> S) -> Vec[S];
 
-/// Like `scan`, terminating early when `f` returns `Step.Stop(state)`.
+/// Like `scan`, terminating early when `f` returns `Step.Stop(last_state)`.
+///
+/// Includes `last_state` before stopping. Classified as `MayTerminate`;
+/// materialize into a `Vec` with `.collect()`.
 builtin fn scanb[T, S, C](xs: C, init: S, f: fn(S, T) -> Step[S]) -> Vec[S];
 
 /// Materializes an iterable pipeline into a target collection.

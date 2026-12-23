@@ -347,6 +347,11 @@ pub enum TypedTraversal {
     first: Box<TypedExpr>,
     second: Box<TypedExpr>,
   },
+  /// `unfold(seed, |s| Option.Some((item, next_state)) | Option.None)` lazy fused source (`MayTerminate`).
+  Unfold {
+    seed: Box<TypedExpr>,
+    step: TypedLambda,
+  },
   /// `grid.coords(g)` yields `(x, y)` coordinates in row-major order (outer `y`, inner `x`).
   GridCoords {
     grid: Box<TypedExpr>,

@@ -454,6 +454,7 @@ fn main() with(Console) {
 - `fn eachb[T, C](xs: C, f: fn(T) -> Step[()])`
 - `fn fold[T, A, C](xs: C, init: A, f: fn(A, T) -> A) -> A`
 - `fn foldb[T, A, C](xs: C, init: A, f: fn(A, T) -> Step[A]) -> A`
+- `fn unfold[S, T](seed: S, step: fn(S) -> Option[(T, S)]) -> Vec[T]`
 - `fn scan[T, S, C](xs: C, init: S, f: fn(S, T) -> S) -> Vec[S]`
 - `fn scanb[T, S, C](xs: C, init: S, f: fn(S, T) -> Step[S]) -> Vec[S]`
 - `fn collect[T, C](xs: C) -> Vec[T]`

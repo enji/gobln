@@ -10,7 +10,7 @@
 - `std.error`: `Error`, `ErrorKind`, `and_then`, `get_or`, `get_or_else`
 - `std.path`: `Path`
 - `std.io`: `Clock`, `Console`, `DirEntry`, `Fs`, `Io`, `IoError`, `eprint`, `eprintln`, `file_name`, `path`, `print`, `println`
-- `std.iter`: `Ordering`, `all`, `any`, `cartesian`, `chain`, `chunks`, `collect`, `converge`, `count`, `drop`, `drop_while`, `each`, `eachb`, `event_loop`, `filter`, `filter_map`, `find`, `find_map`, `flat_map`, `flatten`, `fold`, `foldb`, `is_empty`, `len`, `map`, `max`, `min`, `nth`, `position`, `product`, `rev`, `saturating_sub`, `scan`, `scanb`, `skip_while`, `step_by`, `sum`, `take`, `take_while`, `windows`, `zip`, `zip_with_index`
+- `std.iter`: `Ordering`, `all`, `any`, `cartesian`, `chain`, `chunks`, `collect`, `converge`, `count`, `drop`, `drop_while`, `each`, `eachb`, `event_loop`, `filter`, `filter_map`, `find`, `find_map`, `flat_map`, `flatten`, `fold`, `foldb`, `is_empty`, `len`, `map`, `max`, `min`, `nth`, `position`, `product`, `rev`, `saturating_sub`, `scan`, `scanb`, `skip_while`, `step_by`, `sum`, `take`, `take_while`, `unfold`, `windows`, `zip`, `zip_with_index`
 - `std.shell`: `Shell`
 - `std.string`: `ParseError`, `to_string`
 - `std.testing`: `assert`, `assert_eq`
@@ -575,8 +575,9 @@ Bounded collection traversals, fusible pipeline transformers, and loop primitive
 - `fn eachb[T, C](xs: C, f: fn(T) -> Step[()])` *(prelude)* — Runs callback `f` over `xs` with early termination via `Step.Stop(())`.
 - `fn fold[T, A, C](xs: C, init: A, f: fn(A, T) -> A) -> A` *(prelude)* — Folds `xs` from left to right starting from `init`.
 - `fn foldb[T, A, C](xs: C, init: A, f: fn(A, T) -> Step[A]) -> A` *(prelude)* — Folds `xs` with early exit when `f` returns `Step.Stop(acc)`.
-- `fn scan[T, S, C](xs: C, init: S, f: fn(S, T) -> S) -> Vec[S]` *(prelude)* — Like `fold`, returning a `Vec` of every intermediate accumulator state.
-- `fn scanb[T, S, C](xs: C, init: S, f: fn(S, T) -> Step[S]) -> Vec[S]` *(prelude)* — Like `scan`, terminating early when `f` returns `Step.Stop(state)`.
+- `fn unfold[S, T](seed: S, step: fn(S) -> Option[(T, S)]) -> Vec[T]` *(prelude)* — Generates a lazy fused sequence from `seed` by repeatedly calling `step`.
+- `fn scan[T, S, C](xs: C, init: S, f: fn(S, T) -> S) -> Vec[S]` *(prelude)* — Like `fold`, producing a lazy fused sequence of each updated accumulator state.
+- `fn scanb[T, S, C](xs: C, init: S, f: fn(S, T) -> Step[S]) -> Vec[S]` *(prelude)* — Like `scan`, terminating early when `f` returns `Step.Stop(last_state)`.
 - `fn collect[T, C](xs: C) -> Vec[T]` *(prelude)* — Materializes an iterable pipeline into a target collection.
 - `fn sum[T: Numeric, C](xs: C) -> T` *(prelude)* — Sums all numeric elements of `xs` (`0` on empty; traps on integer overflow).
 - `fn product[T: Numeric, C](xs: C) -> T` *(prelude)* — Multiplies all numeric elements of `xs` (`1` on empty; traps on overflow).

@@ -44,6 +44,7 @@ use std.iter.{
   sum,
   take,
   take_while,
+  unfold,
   windows,
   zip,
   zip_with_index,

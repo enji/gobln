@@ -399,7 +399,7 @@ fn main() with(Console) {
   assert((s.find(|x| x > 25)) == Some(30));
   assert(s.any(|x| x == 40));
   assert(s.all(|x| x >= 20));
-  assert((s.scan(0, |a, x| a + x)) == [20, 50, 90]);
+  assert((s.scan(0, |a, x| a + x).collect()) == [20, 50, 90]);
   let fb = s.foldb(0, |acc, x| if x == 30 { Stop(acc) } else { Continue(acc + x) });
   assert(fb == 20);
 

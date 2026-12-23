@@ -527,11 +527,11 @@ mod tests {
 
         // 2. Cross-arg unification in `fold`, `scan`, `scanb`
         let f_vec = (1..4).fold([], |acc, x| vec.push(acc, x));
-        let s_vec = (1..3).scan([], |acc, x| vec.push(acc, x));
+        let s_vec = (1..3).scan([], |acc, x| vec.push(acc, x)).collect();
         let sb_vec = (1..5).scanb([], |acc, x| {
           let next = vec.push(acc, x);
           if x >= 2 { Stop(next) } else { Continue(next) }
-        });
+        }).collect();
 
         // 3. Deferred unification across `let` + generic calls
         let empty = [];

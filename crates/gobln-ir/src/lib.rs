@@ -281,7 +281,7 @@ mod tests {
     // 1. `scan` on exact-size pipeline allocates output Vec ONCE via `VecWithCapacity` (ZERO `VecNew`).
     let scan_src = r#"
       fn main() {
-        let _ = (0..100).map(|x| x * 2).scan(0, |s, x| s + x);
+        let _ = (0..100).map(|x| x * 2).scan(0, |s, x| s + x).collect();
       }
     "#;
     let ast = parse_source("scan_cap.gob", scan_src).expect("parse ok");
@@ -312,7 +312,7 @@ mod tests {
         let _ = (0..).scanb(0, |s, x| {
           let ns = s + x;
           if ns >= 10 { Step.Stop(ns) } else { Step.Continue(ns) }
-        });
+        }).collect();
       }
     "#;
     let ast2 = parse_source("break_ir.gob", break_src).expect("parse ok");

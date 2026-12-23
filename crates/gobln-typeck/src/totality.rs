@@ -1288,6 +1288,14 @@ fn collect_calls_expr(expr: &TypedExpr, env: &PathEnv, meta: &FnAnalysisMeta<'_>
         }
         collect_calls_block(&body.body, &lenv, meta, out);
       }
+      TypedTraversal::Unfold { seed, step } => {
+        collect_calls_expr(seed, env, meta, out);
+        let mut lenv = env.clone();
+        for (p, _) in &step.params {
+          lenv.remove_binding(p);
+        }
+        collect_calls_block(&step.body, &lenv, meta, out);
+      }
       TypedTraversal::Filter { source, pred }
       | TypedTraversal::TakeWhile { source, pred }
       | TypedTraversal::SkipWhile { source, pred }
@@ -1406,7 +1414,10 @@ impl<'a> TypeChecker<'a> {
   fn check_unbounded_block(&mut self, block: &TypedBlock, tail_in_pipeline: bool) {
     for stmt in &block.stmts {
       match stmt {
-        TypedStmt::Let { value, .. } => self.check_unbounded_expr(value, false),
+        TypedStmt::Let { value, .. } => {
+          let is_recipe = matches!(value.ty, Ty::FusedRecipe(_));
+          self.check_unbounded_expr(value, is_recipe);
+        }
         TypedStmt::Expr { expr, .. } | TypedStmt::Guard { cond: expr, .. } => self.check_unbounded_expr(expr, false),
       }
     }
@@ -1620,6 +1631,10 @@ impl<'a> TypeChecker<'a> {
         TypedTraversal::Chain { first, second } | TypedTraversal::Cartesian { first, second } => {
           self.check_unbounded_expr(first, true);
           self.check_unbounded_expr(second, true);
+        }
+        TypedTraversal::Unfold { seed, step } => {
+          self.check_unbounded_expr(seed, false);
+          self.check_unbounded_block(&step.body, false);
         }
         TypedTraversal::Zip { first, second } => {
           if traversal_has_unbounded_expand(first) && traversal_has_unbounded_expand(second) {

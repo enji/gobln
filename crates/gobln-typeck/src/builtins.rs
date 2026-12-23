@@ -60,6 +60,7 @@ pub const BUILTIN_FNS: &[BuiltinFnSpec] = &[
   spec("std.iter", "eachb", "eachb[T, C](xs: C, f: fn(T) -> Step[()])"),
   spec("std.iter", "fold", "fold[T, A, C](xs: C, init: A, f: fn(A, T) -> A) -> A"),
   spec("std.iter", "foldb", "foldb[T, A, C](xs: C, init: A, f: fn(A, T) -> Step[A]) -> A"),
+  spec("std.iter", "unfold", "unfold[S, T](seed: S, step: fn(S) -> Option[(T, S)]) -> Vec[T]"),
   spec("std.iter", "scan", "scan[T, S, C](xs: C, init: S, f: fn(S, T) -> S) -> Vec[S]"),
   spec(
     "std.iter",

@@ -158,6 +158,8 @@ pub(crate) struct TypeChecker<'a> {
   pub(crate) diagnostics: Vec<Diagnostic>,
   // Tier 1 non-escaping capturing lambda & HOF specialization state.
   pub(crate) next_closure_id: u32,
+  pub(crate) next_recipe_id: u32,
+  pub(crate) recipe_binding_scopes: Vec<HashMap<String, RecipeBinding>>,
   pub(crate) hof_fn_decls: HashMap<FnId, (Option<String>, FnDecl)>,
   pub(crate) closure_spec_cache: HashMap<crate::closure::ClosureSpecKey, FnId>,
   pub(crate) closure_spec_stack: Vec<FnId>,
@@ -165,6 +167,13 @@ pub(crate) struct TypeChecker<'a> {
   pub(crate) used_effects_stack: Vec<HashSet<String>>,
   pub(crate) checking_hof_template: bool,
   pub(crate) fn_ref_alias_scopes: Vec<HashMap<String, FnId>>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct RecipeBinding {
+  pub(crate) meta: crate::types::RecipeMeta,
+  pub(crate) decl_return_depth: usize,
+  pub(crate) consumed: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -301,6 +310,8 @@ impl<'a> TypeChecker<'a> {
       ty_vars: Vec::new(),
       diagnostics: Vec::new(),
       next_closure_id: 0,
+      next_recipe_id: 0,
+      recipe_binding_scopes: Vec::new(),
       hof_fn_decls: HashMap::new(),
       closure_spec_cache: HashMap::new(),
       closure_spec_stack: Vec::new(),
@@ -354,11 +365,116 @@ impl<'a> TypeChecker<'a> {
   pub(crate) fn push_scope(&mut self) {
     self.scopes.push(HashMap::new());
     self.fn_ref_alias_scopes.push(HashMap::new());
+    self.recipe_binding_scopes.push(HashMap::new());
   }
 
   pub(crate) fn pop_scope(&mut self) {
     self.scopes.pop();
     self.fn_ref_alias_scopes.pop();
+    self.recipe_binding_scopes.pop();
+  }
+
+  pub(crate) fn define_recipe_binding(&mut self, name: String, meta: crate::types::RecipeMeta) {
+    let decl_return_depth = self.return_scopes.len();
+    if let Some(scope) = self.recipe_binding_scopes.last_mut() {
+      scope.insert(
+        name,
+        RecipeBinding {
+          meta,
+          decl_return_depth,
+          consumed: false,
+        },
+      );
+    }
+  }
+
+  pub(crate) fn lookup_recipe_binding(&self, name: &str) -> Option<&RecipeBinding> {
+    for scope in self.recipe_binding_scopes.iter().rev() {
+      if let Some(rb) = scope.get(name) {
+        return Some(rb);
+      }
+    }
+    None
+  }
+
+  pub(crate) fn consume_recipe_binding(&mut self, name: &str, span: Span) -> Option<crate::types::RecipeMeta> {
+    let cur_scopes_len = self.return_scopes.len();
+    let mut err: Option<(String, &'static str)> = None;
+    let mut found: Option<crate::types::RecipeMeta> = None;
+    for scope in self.recipe_binding_scopes.iter_mut().rev() {
+      if let Some(rb) = scope.get_mut(name) {
+        if rb.consumed {
+          err = Some((
+            format!("fused recipe `{name}` has already been consumed"),
+            "Fused recipe bindings are single-use. Materialize with `.collect()` to reuse the elements.",
+          ));
+        } else if cur_scopes_len > rb.decl_return_depth {
+          let crossed = &self.return_scopes[rb.decl_return_depth..];
+          if crossed
+            .iter()
+            .any(|s| matches!(s, ReturnScope::HandleBody | ReturnScope::HandleArm))
+          {
+            err = Some((
+              format!("fused recipe `{name}` cannot cross a `handle` boundary"),
+              "Declare and consume the fused recipe on the same side of `handle`, or materialize with `.collect()`.",
+            ));
+          } else if crossed.iter().any(|s| matches!(s, ReturnScope::Closure(_))) {
+            err = Some((
+              format!("fused recipe `{name}` cannot be consumed inside a loop callback or lambda"),
+              "Consume the recipe directly in the scope where it is bound, or materialize with `.collect()`.",
+            ));
+          }
+        }
+        rb.consumed = true;
+        found = Some(rb.meta.clone());
+        break;
+      }
+    }
+    if let Some((msg, hint)) = err {
+      self.diagnostics.push(self.diag(E0208_INVALID_OPERATION, msg, span).with_hint(hint));
+    }
+    found
+  }
+
+  pub(crate) fn make_recipe_ty(
+    &mut self,
+    elem_ty: Ty,
+    boundedness: crate::types::RecipeBoundedness,
+    delayed_effects: Vec<String>,
+  ) -> Ty {
+    let id = self.next_recipe_id;
+    self.next_recipe_id += 1;
+    Ty::FusedRecipe(Box::new(crate::types::RecipeMeta {
+      id,
+      elem_ty,
+      boundedness,
+      delayed_effects,
+    }))
+  }
+
+  pub(crate) fn adapter_result_ty(
+    &mut self,
+    src_ty: &Ty,
+    out_ty: &Ty,
+    override_bound: Option<crate::types::RecipeBoundedness>,
+    extra_effects: Vec<String>,
+  ) -> (Ty, bool) {
+    if let Ty::FusedRecipe(r) = src_ty {
+      let mut effs = r.delayed_effects.clone();
+      for e in extra_effects {
+        if !effs.contains(&e) {
+          effs.push(e);
+        }
+      }
+      effs.sort();
+      let b = override_bound.unwrap_or(r.boundedness);
+      return (self.make_recipe_ty(out_ty.clone(), b, effs), true);
+    }
+    if matches!(src_ty, Ty::RangeFrom(_)) {
+      (Ty::RangeFrom(Box::new(out_ty.clone())), true)
+    } else {
+      (Ty::Vec(Box::new(out_ty.clone())), false)
+    }
   }
 
   pub(crate) fn define_var(&mut self, name: String, ty: Ty) {
@@ -3724,6 +3840,31 @@ impl<'a> TypeChecker<'a> {
             typed_val.ty.clone()
           };
           let typed_pat = self.check_pattern(pattern, &bind_ty);
+          if let Ty::FusedRecipe(ref r) = val_ty_resolved {
+            if matches!(typed_val.kind, TypedExprKind::Var(_)) {
+              self.diagnostics.push(
+                self
+                  .diag(
+                    E0208_INVALID_OPERATION,
+                    "cannot alias or rebind a fused recipe variable",
+                    *span,
+                  )
+                  .with_hint("Consume the fused recipe directly where it is bound, or materialize with `.collect()` to reuse it."),
+              );
+            } else if let TypedPatternKind::Var(ref vname) = typed_pat.kind {
+              self.define_recipe_binding(vname.clone(), (**r).clone());
+            } else if !matches!(typed_pat.kind, TypedPatternKind::Wildcard) {
+              self.diagnostics.push(
+                self
+                  .diag(
+                    E0208_INVALID_OPERATION,
+                    "fused recipe must be bound to a simple identifier",
+                    *span,
+                  )
+                  .with_hint("Bind with `let name = ...;` or materialize with `.collect()`."),
+              );
+            }
+          }
           if let TypedPatternKind::Var(ref vname) = typed_pat.kind
             && let TypedExprKind::FnRef(fid) = typed_val.kind
           {
@@ -4030,6 +4171,22 @@ impl<'a> TypeChecker<'a> {
       }
       ExprKind::Var(name) => {
         if let Some(ty) = self.lookup_var(name) {
+          if matches!(ty, Ty::FusedRecipe(_)) {
+            self.diagnostics.push(
+              self
+                .diag(
+                  E0208_INVALID_OPERATION,
+                  format!("fused recipe `{name}` is local-only and single-use; it cannot escape, be aliased, or be stored"),
+                  span,
+                )
+                .with_hint("Consume it once with a traversal consumer (e.g. `.find(...)`, `.sum()`, or `.collect()`)."),
+            );
+            return TypedExpr {
+              kind: TypedExprKind::Error,
+              ty: Ty::Error,
+              span,
+            };
+          }
           TypedExpr {
             kind: TypedExprKind::Var(name.clone()),
             ty,
@@ -4869,6 +5026,17 @@ impl<'a> TypeChecker<'a> {
           else_ty
         } else if else_ty == Ty::Never {
           cur_then_ty
+        } else if matches!(cur_then_ty, Ty::FusedRecipe(_)) || matches!(else_ty, Ty::FusedRecipe(_)) {
+          self.diagnostics.push(
+            self
+              .diag(
+                E0208_INVALID_OPERATION,
+                "cannot merge fused recipes across `if` branches",
+                span,
+              )
+              .with_hint("Materialize each branch with `.collect()` or consume each recipe inside its branch."),
+          );
+          Ty::Error
         } else {
           match self.unify_tys(&cur_then_ty, &else_ty) {
             Some(unified) => unified,
@@ -5210,13 +5378,24 @@ impl<'a> TypeChecker<'a> {
           result_ty.unwrap_or(Ty::Unit)
         };
 
+        if matches!(match_ty, Ty::FusedRecipe(_)) {
+          self.diagnostics.push(
+            self
+              .diag(
+                E0208_INVALID_OPERATION,
+                "cannot merge fused recipes across `match` arms",
+                span,
+              )
+              .with_hint("Materialize each arm with `.collect()` or consume each recipe inside its arm."),
+          );
+        }
         self.ast_path.pop();
         TypedExpr {
           kind: TypedExprKind::Match {
             scrutinee: Box::new(typed_scrutinee),
             arms: typed_arms,
           },
-          ty: match_ty,
+          ty: if matches!(match_ty, Ty::FusedRecipe(_)) { Ty::Error } else { match_ty },
           span,
         }
       }
@@ -5616,6 +5795,8 @@ impl<'a> TypeChecker<'a> {
           // and (b) enforce record function-field precedence over dot-call sugar.
           let diag_snap = self.diagnostics.len();
           let tv_snap = self.ty_vars.len();
+          let recipe_snap = self.recipe_binding_scopes.clone();
+          let recipe_id_snap = self.next_recipe_id;
           let probed_base = self.check_expr(base, None);
           let base_ty = self.resolve_ty(&probed_base.ty);
           let base_had_errors = self.diagnostics.len() > diag_snap;
@@ -5644,6 +5825,8 @@ impl<'a> TypeChecker<'a> {
           };
           self.diagnostics.truncate(diag_snap);
           self.ty_vars.truncate(tv_snap);
+          self.recipe_binding_scopes = recipe_snap;
+          self.next_recipe_id = recipe_id_snap;
 
           if let Some((sid, field_idx, field_ty)) = fn_field_conflict {
             let typed_base = self.check_expr(base, None);
@@ -5987,10 +6170,14 @@ impl<'a> TypeChecker<'a> {
       if !fn_name.contains('.') && !args.is_empty() && !gdecl.params.is_empty() {
         let diag_snap = self.diagnostics.len();
         let tv_snap = self.ty_vars.len();
+        let recipe_snap = self.recipe_binding_scopes.clone();
+        let recipe_id_snap = self.next_recipe_id;
         let probe0 = self.check_expr(&args[0], None);
         let arg0_ty = self.resolve_ty(&probe0.ty);
         self.diagnostics.truncate(diag_snap);
         self.ty_vars.truncate(tv_snap);
+        self.recipe_binding_scopes = recipe_snap;
+        self.next_recipe_id = recipe_id_snap;
         if arg0_ty != Ty::Error && !self.generic_first_param_matches(&gdecl, &arg0_ty)
           && let AdlOutcome::Resolved(res) =
             self.try_check_adl_call(&fn_name, type_args, args, expected, span, None)
@@ -6058,11 +6245,15 @@ impl<'a> TypeChecker<'a> {
           } else {
             let diag_snap = self.diagnostics.len();
             let tv_snap = self.ty_vars.len();
+            let recipe_snap = self.recipe_binding_scopes.clone();
+            let recipe_id_snap = self.next_recipe_id;
             let probe0 = self.check_expr(&args[0], Some(&sig.params[0].1));
             let p0_resolved = self.resolve_ty(&probe0.ty);
             let matches_lex = p0_resolved == Ty::Error || self.unify_tys(&sig.params[0].1, &p0_resolved).is_some();
             self.diagnostics.truncate(diag_snap);
             self.ty_vars.truncate(tv_snap);
+            self.recipe_binding_scopes = recipe_snap;
+            self.next_recipe_id = recipe_id_snap;
             if !matches_lex {
               match self.try_check_adl_call(&fn_name, type_args, args, expected, span, None) {
                 AdlOutcome::Resolved(te) => Some(te),
@@ -6427,22 +6618,36 @@ impl<'a> TypeChecker<'a> {
     allow_unbounded: bool,
     expected_src: Option<&Ty>,
   ) -> (TypedExpr, Ty) {
-    let src = self.check_expr(arg, expected_src);
+    let src = if let ExprKind::Var(name) = &arg.kind
+      && self.lookup_recipe_binding(name).is_some()
+    {
+      if let Some(meta) = self.consume_recipe_binding(name, arg.span) {
+        TypedExpr {
+          kind: TypedExprKind::Var(name.clone()),
+          ty: Ty::FusedRecipe(Box::new(meta)),
+          span: arg.span,
+        }
+      } else {
+        self.err_expr(arg.span)
+      }
+    } else {
+      self.check_expr(arg, expected_src)
+    };
     if src.ty == Ty::Error {
       return (src, Ty::Error);
     }
-    if !allow_unbounded && matches!(&src.ty, Ty::RangeFrom(_)) {
+    if !allow_unbounded && src.ty.is_unbounded_iter() {
       self.diagnostics.push(
         self
           .diag(
             E0208_INVALID_OPERATION,
-            format!("cannot apply full-scan operation `{op_name}` directly to unbounded `RangeFrom`"),
+            format!("cannot apply full-scan operation `{op_name}` directly to unbounded stream"),
             src.span,
           )
-          .with_expected("bounded collection or range")
+          .with_expected("bounded collection, bounded range, or `MayTerminate` recipe")
           .with_actual(self.ty_str(&src.ty))
           .with_hint(
-            "Bound the range first with `take(n)` or `take_while(|x| ...)`, or use a breakable consumer (`eachb`, `foldb`, `scanb`).",
+            "Bound the stream first with `take(n)` or `take_while(|x| ...)`, or use a breakable consumer (`eachb`, `foldb`, `scanb`, `find`, `find_map`, `any`, `all`).",
           ),
       );
       let elem_ty = src.ty.iter_elem_ty().unwrap_or(Ty::Error);
@@ -6920,6 +7125,7 @@ impl<'a> TypeChecker<'a> {
           | "foldb"
           | "scan"
           | "scanb"
+          | "unfold"
           | "take"
           | "take_while"
           | "drop"
@@ -6957,12 +7163,16 @@ impl<'a> TypeChecker<'a> {
         }
         let diag_snap = self.diagnostics.len();
         let tv_snap = self.ty_vars.len();
+        let recipe_snap = self.recipe_binding_scopes.clone();
+        let recipe_id_snap = self.next_recipe_id;
         let probe = self.check_expr(&args[0], None);
         let probe_ty = self.resolve_ty(&probe.ty);
         let use_adl_len = !is_builtin_len_ty(&probe_ty) && self.has_user_or_adl_fn_for("len", &probe_ty);
         if use_adl_len {
           self.diagnostics.truncate(diag_snap);
           self.ty_vars.truncate(tv_snap);
+          self.recipe_binding_scopes = recipe_snap;
+          self.next_recipe_id = recipe_id_snap;
           let len_call = Expr {
             kind: ExprKind::Call {
               callee: Box::new(Expr {
@@ -7105,17 +7315,18 @@ impl<'a> TypeChecker<'a> {
           return Some(self.err_expr(span));
         }
         let (source, elem_ty) = self.check_iterable_source(&args[0], "map", true);
-        let is_unbounded = matches!(source.ty, Ty::RangeFrom(_));
+        let is_lazy = matches!(source.ty, Ty::RangeFrom(_) | Ty::FusedRecipe(_));
         let exp_out = self.expected_collect_elem_ty(expected);
-        let Some(body) = self.resolve_traversal_callback(args, 1, vec![elem_ty], exp_out.as_ref(), false, "map", span) else {
+        self.used_effects_stack.push(HashSet::new());
+        let body_opt = self.resolve_traversal_callback(args, 1, vec![elem_ty], exp_out.as_ref(), false, "map", span);
+        let delayed_set = self.used_effects_stack.pop().unwrap_or_default();
+        let Some(body) = body_opt else {
           return Some(self.err_expr(span));
         };
         let out_ty = body.body.ty.clone();
-        let res_ty = if is_unbounded {
-          Ty::RangeFrom(Box::new(out_ty.clone()))
-        } else {
-          Ty::Vec(Box::new(out_ty.clone()))
-        };
+        let mut extra_effs: Vec<String> = delayed_set.into_iter().collect();
+        extra_effs.sort();
+        let (res_ty, keep_lazy) = self.adapter_result_ty(&source.ty, &out_ty, None, extra_effs);
         let map_expr = TypedExpr {
           kind: TypedExprKind::Traversal(TypedTraversal::Map {
             source: Box::new(source),
@@ -7124,7 +7335,7 @@ impl<'a> TypeChecker<'a> {
           ty: res_ty,
           span,
         };
-        if is_unbounded {
+        if is_lazy || keep_lazy {
           Some(map_expr)
         } else {
           Some(self.wrap_collected_for_expected(map_expr, &out_ty, expected, span))
@@ -7140,18 +7351,18 @@ impl<'a> TypeChecker<'a> {
           return Some(self.err_expr(span));
         }
         let (source, elem_ty) = self.check_iterable_source(&args[0], "filter", true);
-        let is_unbounded = matches!(source.ty, Ty::RangeFrom(_));
-        let Some(pred) =
-          self.resolve_traversal_callback(args, 1, vec![elem_ty.clone()], Some(&Ty::Bool), false, "filter", span)
-        else {
+        let is_lazy = matches!(source.ty, Ty::RangeFrom(_) | Ty::FusedRecipe(_));
+        self.used_effects_stack.push(HashSet::new());
+        let pred_opt =
+          self.resolve_traversal_callback(args, 1, vec![elem_ty.clone()], Some(&Ty::Bool), false, "filter", span);
+        let delayed_set = self.used_effects_stack.pop().unwrap_or_default();
+        let Some(pred) = pred_opt else {
           return Some(self.err_expr(span));
         };
         self.expect_ty_match(&Ty::Bool, &pred.body.ty, pred.body.span, "`filter` predicate");
-        let res_ty = if is_unbounded {
-          Ty::RangeFrom(Box::new(elem_ty.clone()))
-        } else {
-          Ty::Vec(Box::new(elem_ty.clone()))
-        };
+        let mut extra_effs: Vec<String> = delayed_set.into_iter().collect();
+        extra_effs.sort();
+        let (res_ty, keep_lazy) = self.adapter_result_ty(&source.ty, &elem_ty, None, extra_effs);
         let filter_expr = TypedExpr {
           kind: TypedExprKind::Traversal(TypedTraversal::Filter {
             source: Box::new(source),
@@ -7160,7 +7371,7 @@ impl<'a> TypeChecker<'a> {
           ty: res_ty,
           span,
         };
-        if is_unbounded {
+        if is_lazy || keep_lazy {
           Some(filter_expr)
         } else {
           Some(self.wrap_collected_for_expected(filter_expr, &elem_ty, expected, span))
@@ -7176,7 +7387,7 @@ impl<'a> TypeChecker<'a> {
           return Some(self.err_expr(span));
         }
         let (source, elem_ty) = self.check_iterable_source(&args[0], "filter_map", true);
-        let is_unbounded = matches!(source.ty, Ty::RangeFrom(_));
+        let _is_unbounded = matches!(source.ty, Ty::RangeFrom(_));
         let exp_opt = self.expected_collect_elem_ty(expected).map(|t| Ty::Option(Box::new(t)));
         let Some(body) = self.resolve_traversal_callback(args, 1, vec![elem_ty], exp_opt.as_ref(), false, "filter_map", span)
         else {
@@ -7202,11 +7413,7 @@ impl<'a> TypeChecker<'a> {
             Ty::Error
           }
         };
-        let res_ty = if is_unbounded {
-          Ty::RangeFrom(Box::new(out_ty.clone()))
-        } else {
-          Ty::Vec(Box::new(out_ty.clone()))
-        };
+        let (res_ty, is_lazy) = self.adapter_result_ty(&source.ty, &out_ty, None, vec![]);
         let fm_expr = TypedExpr {
           kind: TypedExprKind::Traversal(TypedTraversal::FilterMap {
             source: Box::new(source),
@@ -7215,7 +7422,7 @@ impl<'a> TypeChecker<'a> {
           ty: res_ty,
           span,
         };
-        if is_unbounded {
+        if is_lazy {
           Some(fm_expr)
         } else {
           Some(self.wrap_collected_for_expected(fm_expr, &out_ty, expected, span))
@@ -7351,14 +7558,10 @@ impl<'a> TypeChecker<'a> {
           return Some(self.err_expr(span));
         }
         let (source, elem_ty) = self.check_iterable_source(&args[0], "step_by", true);
-        let is_unbounded = matches!(source.ty, Ty::RangeFrom(_));
+        let _is_unbounded = matches!(source.ty, Ty::RangeFrom(_));
         let step = self.check_expr(&args[1], Some(&Ty::Usize));
         self.expect_ty_match(&Ty::Usize, &step.ty, step.span, "`step_by` step");
-        let res_ty = if is_unbounded {
-          Ty::RangeFrom(Box::new(elem_ty.clone()))
-        } else {
-          Ty::Vec(Box::new(elem_ty.clone()))
-        };
+        let (res_ty, is_lazy) = self.adapter_result_ty(&source.ty, &elem_ty, None, vec![]);
         let sb_expr = TypedExpr {
           kind: TypedExprKind::Traversal(TypedTraversal::StepBy {
             source: Box::new(source),
@@ -7367,7 +7570,7 @@ impl<'a> TypeChecker<'a> {
           ty: res_ty,
           span,
         };
-        if is_unbounded {
+        if is_lazy {
           Some(sb_expr)
         } else {
           Some(self.wrap_collected_for_expected(sb_expr, &elem_ty, expected, span))
@@ -7408,8 +7611,22 @@ impl<'a> TypeChecker<'a> {
           self.expect_ty_match(&elem_a, &elem_b, second.span, "`chain` second iterable element type");
           self.resolve_ty(&elem_a)
         };
-        let is_unbounded = matches!(first.ty, Ty::RangeFrom(_)) || matches!(second.ty, Ty::RangeFrom(_));
-        let res_ty = if is_unbounded {
+        let b1 = first.ty.recipe_boundedness().unwrap_or(crate::types::RecipeBoundedness::Bounded);
+        let b2 = second.ty.recipe_boundedness().unwrap_or(crate::types::RecipeBoundedness::Bounded);
+        let any_recipe = matches!(first.ty, Ty::FusedRecipe(_)) || matches!(second.ty, Ty::FusedRecipe(_));
+        let chain_bound = match (b1, b2) {
+          (crate::types::RecipeBoundedness::Unbounded, _) | (_, crate::types::RecipeBoundedness::Unbounded) => {
+            crate::types::RecipeBoundedness::Unbounded
+          }
+          (crate::types::RecipeBoundedness::MayTerminate, _) | (_, crate::types::RecipeBoundedness::MayTerminate) => {
+            crate::types::RecipeBoundedness::MayTerminate
+          }
+          _ => crate::types::RecipeBoundedness::Bounded,
+        };
+        let is_unbounded = chain_bound == crate::types::RecipeBoundedness::Unbounded;
+        let res_ty = if any_recipe {
+          self.make_recipe_ty(elem_ty.clone(), chain_bound, vec![])
+        } else if is_unbounded {
           Ty::RangeFrom(Box::new(elem_ty.clone()))
         } else {
           Ty::Vec(Box::new(elem_ty.clone()))
@@ -7422,7 +7639,7 @@ impl<'a> TypeChecker<'a> {
           ty: res_ty,
           span,
         };
-        if is_unbounded {
+        if any_recipe || is_unbounded {
           Some(ch_expr)
         } else {
           Some(self.wrap_collected_for_expected(ch_expr, &elem_ty, expected, span))
@@ -7446,9 +7663,25 @@ impl<'a> TypeChecker<'a> {
         } else {
           Ty::Tuple(vec![elem_a, elem_b])
         };
-        // Bounded if at least one input is bounded (`zip(0.., xs)` works without `take`).
-        let both_unbounded = matches!(first.ty, Ty::RangeFrom(_)) && matches!(second.ty, Ty::RangeFrom(_));
-        let res_ty = if both_unbounded {
+        // Bounded if at least one input is bounded; Unbounded only if both are Unbounded; else MayTerminate.
+        let b1 = first.ty.recipe_boundedness().unwrap_or(crate::types::RecipeBoundedness::Bounded);
+        let b2 = second.ty.recipe_boundedness().unwrap_or(crate::types::RecipeBoundedness::Bounded);
+        let any_recipe = matches!(first.ty, Ty::FusedRecipe(_)) || matches!(second.ty, Ty::FusedRecipe(_));
+        let zip_bound = if b1 == crate::types::RecipeBoundedness::Bounded
+          || b2 == crate::types::RecipeBoundedness::Bounded
+        {
+          crate::types::RecipeBoundedness::Bounded
+        } else if b1 == crate::types::RecipeBoundedness::Unbounded
+          && b2 == crate::types::RecipeBoundedness::Unbounded
+        {
+          crate::types::RecipeBoundedness::Unbounded
+        } else {
+          crate::types::RecipeBoundedness::MayTerminate
+        };
+        let both_unbounded = zip_bound == crate::types::RecipeBoundedness::Unbounded;
+        let res_ty = if any_recipe {
+          self.make_recipe_ty(pair_ty.clone(), zip_bound, vec![])
+        } else if both_unbounded {
           Ty::RangeFrom(Box::new(pair_ty.clone()))
         } else {
           Ty::Vec(Box::new(pair_ty.clone()))
@@ -7461,7 +7694,7 @@ impl<'a> TypeChecker<'a> {
           ty: res_ty,
           span,
         };
-        if both_unbounded {
+        if any_recipe || both_unbounded {
           Some(zip_expr)
         } else {
           Some(self.wrap_collected_for_expected(zip_expr, &pair_ty, expected, span))
@@ -7480,17 +7713,17 @@ impl<'a> TypeChecker<'a> {
         let second = self.check_expr(&args[1], None);
         let elem_b = if second.ty == Ty::Error {
           Ty::Error
-        } else if matches!(&second.ty, Ty::RangeFrom(_)) {
+        } else if matches!(&second.ty, Ty::RangeFrom(_) | Ty::FusedRecipe(_)) {
           self.diagnostics.push(
             self
               .diag(
                 E0208_INVALID_OPERATION,
-                "inner source of `cartesian` must be bounded; `RangeFrom` is unbounded".to_string(),
+                "inner source of `cartesian` must be a bounded, restartable collection or range (fused recipes and `RangeFrom` cannot be restarted)".to_string(),
                 second.span,
               )
               .with_expected("bounded restartable source (`Range`, `RangeInclusive`, `Vec`, `Slice`, or `Array`)")
               .with_actual(self.ty_str(&second.ty))
-              .with_hint("Use a bounded range (e.g. `0..n` or `0..=n`) or a materialized `Vec` for the inner source."),
+              .with_hint("Materialize the inner pipeline into a `Vec` with `.collect()` before passing it to `cartesian`."),
           );
           Ty::Error
         } else if matches!(
@@ -7572,17 +7805,19 @@ impl<'a> TypeChecker<'a> {
         if src.ty == Ty::Error {
           return Some(self.err_expr(span));
         }
-        if matches!(&src.ty, Ty::RangeFrom(_)) {
+        if matches!(&src.ty, Ty::RangeFrom(_))
+          || matches!(&src.ty, Ty::FusedRecipe(r) if r.boundedness != crate::types::RecipeBoundedness::Bounded)
+        {
           self.diagnostics.push(
             self
               .diag(
                 E0208_INVALID_OPERATION,
-                "cannot reverse unbounded `RangeFrom` (無界範囲 `RangeFrom` は反転できません)",
+                "cannot reverse unbounded or `MayTerminate` stream".to_string(),
                 src.span,
               )
               .with_expected("bounded collection or range (`Vec`, `Range`, `Array`)")
               .with_actual(self.ty_str(&src.ty))
-              .with_hint("Bound the range first with `take(n)` or `take_while(|x| ...)` before calling `rev()`."),
+              .with_hint("Bound the stream first with `take(n)` or materialize with `.collect()` before calling `rev()`."),
           );
           return Some(self.err_expr(span));
         }
@@ -7623,9 +7858,9 @@ impl<'a> TypeChecker<'a> {
           return Some(self.err_expr(span));
         }
         let (source, elem_ty) = self.check_iterable_source(&args[0], "zip_with_index", true);
-        let is_unbounded = matches!(source.ty, Ty::RangeFrom(_));
+        let _is_unbounded = matches!(source.ty, Ty::RangeFrom(_));
         let pair_ty = Ty::Tuple(vec![elem_ty, Ty::Usize]);
-        let res_ty = if is_unbounded { Ty::RangeFrom(Box::new(pair_ty)) } else { Ty::Vec(Box::new(pair_ty)) };
+        let (res_ty, _) = self.adapter_result_ty(&source.ty, &pair_ty, None, vec![]);
         Some(TypedExpr {
           kind: TypedExprKind::Traversal(TypedTraversal::ZipWithIndex {
             source: Box::new(source),
@@ -8011,6 +8246,92 @@ impl<'a> TypeChecker<'a> {
           span,
         })
       }
+      "unfold" => {
+        if args.len() != 2 {
+          self.diagnostics.push(self.diag(
+            E0206_ARITY_MISMATCH,
+            format!("`unfold` expects 2 arguments (seed, step), found {}", args.len()),
+            span,
+          ));
+          return Some(self.err_expr(span));
+        }
+        let seed = self.check_expr(&args[0], None);
+        let state_ty = self.resolve_ty(&seed.ty);
+        let exp_item_ty = match expected {
+          Some(Ty::Vec(t)) => (**t).clone(),
+          Some(Ty::FusedRecipe(r)) => r.elem_ty.clone(),
+          _ => self.fresh_ty_var(span, crate::infer::TyVarOrigin::CollectionNew("unfold")),
+        };
+        let exp_step_ret = Ty::Option(Box::new(Ty::Tuple(vec![exp_item_ty, state_ty.clone()])));
+        self.used_effects_stack.push(HashSet::new());
+        let step_opt = self.resolve_traversal_callback(
+          args,
+          1,
+          vec![state_ty.clone()],
+          Some(&exp_step_ret),
+          false,
+          "unfold",
+          span,
+        );
+        let delayed_set = self.used_effects_stack.pop().unwrap_or_default();
+        let Some(step) = step_opt else {
+          return Some(self.err_expr(span));
+        };
+        let step_ret = self.resolve_ty(&step.body.ty);
+        let item_ty = match step_ret {
+          Ty::Option(inner) => match *inner {
+            Ty::Tuple(ts) if ts.len() == 2 => {
+              self.expect_ty_match(&state_ty, &ts[1], step.body.span, "`unfold` next state");
+              self.resolve_ty(&ts[0])
+            }
+            Ty::Error => Ty::Error,
+            other => {
+              self.diagnostics.push(
+                self
+                  .diag(
+                    E0202_TYPE_MISMATCH,
+                    format!(
+                      "`unfold` callback must return `Option[(Item, State)]`, found `Option[{}]`",
+                      self.ty_str(&other)
+                    ),
+                    step.body.span,
+                  )
+                  .with_expected(format!("Option[(T, {})]", self.ty_str(&state_ty)))
+                  .with_actual(format!("Option[{}]", self.ty_str(&other))),
+              );
+              Ty::Error
+            }
+          },
+          Ty::Error => Ty::Error,
+          other => {
+            self.diagnostics.push(
+              self
+                .diag(
+                  E0202_TYPE_MISMATCH,
+                  format!(
+                    "`unfold` callback must return `Option[(Item, State)]`, found `{}`",
+                    self.ty_str(&other)
+                  ),
+                  step.body.span,
+                )
+                .with_expected(format!("Option[(T, {})]", self.ty_str(&state_ty)))
+                .with_actual(self.ty_str(&other)),
+            );
+            Ty::Error
+          }
+        };
+        let mut delayed_effects: Vec<String> = delayed_set.into_iter().collect();
+        delayed_effects.sort();
+        let res_ty = self.make_recipe_ty(item_ty, crate::types::RecipeBoundedness::MayTerminate, delayed_effects);
+        Some(TypedExpr {
+          kind: TypedExprKind::Traversal(TypedTraversal::Unfold {
+            seed: Box::new(seed),
+            step,
+          }),
+          ty: res_ty,
+          span,
+        })
+      }
       "scan" => {
         if args.len() != 3 {
           self.diagnostics.push(self.diag(
@@ -8020,30 +8341,43 @@ impl<'a> TypeChecker<'a> {
           ));
           return Some(self.err_expr(span));
         }
-        let (source, elem_ty) = self.check_iterable_source(&args[0], "scan", false);
-        let exp_state = match expected {
-          Some(Ty::Vec(t)) => Some(t.as_ref()),
-          _ => None,
-        };
-        let init = self.check_expr(&args[1], exp_state);
+        let (source, elem_ty) = self.check_iterable_source(&args[0], "scan", true);
+        let init = self.check_expr(&args[1], None);
         let state_ty = self.resolve_ty(&init.ty);
-        let Some(body) =
-          self.resolve_traversal_callback(args, 2, vec![state_ty.clone(), elem_ty], Some(&state_ty), true, "scan", span)
-        else {
+        self.used_effects_stack.push(HashSet::new());
+        let body_opt =
+          self.resolve_traversal_callback(args, 2, vec![state_ty.clone(), elem_ty], Some(&state_ty), true, "scan", span);
+        let delayed_set = self.used_effects_stack.pop().unwrap_or_default();
+        let Some(body) = body_opt else {
           return Some(self.err_expr(span));
         };
         self.expect_ty_match(&state_ty, &body.body.ty, body.body.span, "`scan` next state");
         let resolved_state = self.resolve_ty(&state_ty);
-        let scan_expr = TypedExpr {
+        let boundedness = source
+          .ty
+          .recipe_boundedness()
+          .unwrap_or(crate::types::RecipeBoundedness::Bounded);
+        let mut delayed_effects = if let Ty::FusedRecipe(r) = &source.ty {
+          r.delayed_effects.clone()
+        } else {
+          Vec::new()
+        };
+        for e in delayed_set {
+          if !delayed_effects.contains(&e) {
+            delayed_effects.push(e);
+          }
+        }
+        delayed_effects.sort();
+        let res_ty = self.make_recipe_ty(resolved_state, boundedness, delayed_effects);
+        Some(TypedExpr {
           kind: TypedExprKind::Traversal(TypedTraversal::Scan {
             source: Box::new(source),
             init: Box::new(init),
             body,
           }),
-          ty: Ty::Vec(Box::new(resolved_state.clone())),
+          ty: res_ty,
           span,
-        };
-        Some(self.wrap_collected_for_expected(scan_expr, &resolved_state, expected, span))
+        })
       }
       "scanb" => {
         if args.len() != 3 {
@@ -8055,16 +8389,14 @@ impl<'a> TypeChecker<'a> {
           return Some(self.err_expr(span));
         }
         let (source, elem_ty) = self.check_iterable_source(&args[0], "scanb", true);
-        let exp_state = match expected {
-          Some(Ty::Vec(t)) => Some(t.as_ref()),
-          _ => None,
-        };
-        let init = self.check_expr(&args[1], exp_state);
+        let init = self.check_expr(&args[1], None);
         let state_ty = self.resolve_ty(&init.ty);
         let exp_step = Ty::Step(Box::new(state_ty.clone()));
-        let Some(body) =
-          self.resolve_traversal_callback(args, 2, vec![state_ty.clone(), elem_ty], Some(&exp_step), true, "scanb", span)
-        else {
+        self.used_effects_stack.push(HashSet::new());
+        let body_opt =
+          self.resolve_traversal_callback(args, 2, vec![state_ty.clone(), elem_ty], Some(&exp_step), true, "scanb", span);
+        let delayed_set = self.used_effects_stack.pop().unwrap_or_default();
+        let Some(body) = body_opt else {
           return Some(self.err_expr(span));
         };
         let body_ty = self.resolve_ty(&body.body.ty);
@@ -8088,16 +8420,27 @@ impl<'a> TypeChecker<'a> {
             Ty::Error
           }
         };
-        let scanb_expr = TypedExpr {
+        let mut delayed_effects = if let Ty::FusedRecipe(r) = &source.ty {
+          r.delayed_effects.clone()
+        } else {
+          Vec::new()
+        };
+        for e in delayed_set {
+          if !delayed_effects.contains(&e) {
+            delayed_effects.push(e);
+          }
+        }
+        delayed_effects.sort();
+        let res_ty = self.make_recipe_ty(out_state_ty, crate::types::RecipeBoundedness::MayTerminate, delayed_effects);
+        Some(TypedExpr {
           kind: TypedExprKind::Traversal(TypedTraversal::Scanb {
             source: Box::new(source),
             init: Box::new(init),
             body,
           }),
-          ty: Ty::Vec(Box::new(out_state_ty.clone())),
+          ty: res_ty,
           span,
-        };
-        Some(self.wrap_collected_for_expected(scanb_expr, &out_state_ty, expected, span))
+        })
       }
       "take_while" | "drop_while" | "skip_while" => {
         if args.len() != 2 {
@@ -8109,28 +8452,39 @@ impl<'a> TypeChecker<'a> {
           return Some(self.err_expr(span));
         }
         let (source, elem_ty) = self.check_iterable_source(&args[0], name, true);
-        let is_unbounded = matches!(source.ty, Ty::RangeFrom(_));
+        let _is_unbounded = matches!(source.ty, Ty::RangeFrom(_));
         let Some(pred) = self.resolve_traversal_callback(args, 1, vec![elem_ty.clone()], Some(&Ty::Bool), false, name, span)
         else {
           return Some(self.err_expr(span));
         };
         self.expect_ty_match(&Ty::Bool, &pred.body.ty, pred.body.span, &format!("`{name}` predicate"));
         let (trav, res_ty) = if name == "take_while" {
+          let tw_ty = if let Ty::FusedRecipe(r) = &source.ty {
+            let next_b = if r.boundedness == crate::types::RecipeBoundedness::Unbounded {
+              crate::types::RecipeBoundedness::MayTerminate
+            } else {
+              crate::types::RecipeBoundedness::Bounded
+            };
+            self.make_recipe_ty(elem_ty, next_b, r.delayed_effects.clone())
+          } else {
+            // `take_while` bounds even an unbounded `RangeFrom[T]` into `Vec[T]`.
+            Ty::Vec(Box::new(elem_ty))
+          };
           (
             TypedTraversal::TakeWhile {
               source: Box::new(source),
               pred,
             },
-            // `take_while` bounds even an unbounded `RangeFrom[T]` into `Vec[T]`.
-            Ty::Vec(Box::new(elem_ty)),
+            tw_ty,
           )
         } else {
+          let (sw_ty, _) = self.adapter_result_ty(&source.ty, &elem_ty, None, vec![]);
           (
             TypedTraversal::SkipWhile {
               source: Box::new(source),
               pred,
             },
-            if is_unbounded { Ty::RangeFrom(Box::new(elem_ty)) } else { Ty::Vec(Box::new(elem_ty)) },
+            sw_ty,
           )
         };
         Some(TypedExpr {
@@ -8149,25 +8503,31 @@ impl<'a> TypeChecker<'a> {
           return Some(self.err_expr(span));
         }
         let (source, elem_ty) = self.check_iterable_source(&args[0], name, true);
-        let is_unbounded = matches!(source.ty, Ty::RangeFrom(_));
+        let _is_unbounded = matches!(source.ty, Ty::RangeFrom(_));
         let count = self.check_expr(&args[1], Some(&Ty::Usize));
         self.expect_ty_match(&Ty::Usize, &count.ty, count.span, &format!("`{name}` count"));
         let (trav, res_ty) = if name == "take" {
+          let tk_ty = if let Ty::FusedRecipe(r) = &source.ty {
+            self.make_recipe_ty(elem_ty, crate::types::RecipeBoundedness::Bounded, r.delayed_effects.clone())
+          } else {
+            // `take` bounds even an unbounded `RangeFrom[T]` into `Vec[T]`.
+            Ty::Vec(Box::new(elem_ty))
+          };
           (
             TypedTraversal::Take {
               source: Box::new(source),
               count: Box::new(count),
             },
-            // `take` bounds even an unbounded `RangeFrom[T]` into `Vec[T]`.
-            Ty::Vec(Box::new(elem_ty)),
+            tk_ty,
           )
         } else {
+          let (dr_ty, _) = self.adapter_result_ty(&source.ty, &elem_ty, None, vec![]);
           (
             TypedTraversal::Drop {
               source: Box::new(source),
               count: Box::new(count),
             },
-            if is_unbounded { Ty::RangeFrom(Box::new(elem_ty)) } else { Ty::Vec(Box::new(elem_ty)) },
+            dr_ty,
           )
         };
         Some(TypedExpr {
@@ -12207,10 +12567,14 @@ impl<'a> TypeChecker<'a> {
   pub(crate) fn should_defer_prelude_to_user_or_adl(&mut self, name: &str, arg0: &Expr, is_len_op: bool) -> bool {
     let diag_snap = self.diagnostics.len();
     let tv_snap = self.ty_vars.len();
+    let recipe_snap = self.recipe_binding_scopes.clone();
+    let recipe_id_snap = self.next_recipe_id;
     let probe = self.check_expr(arg0, None);
     let arg0_ty = self.resolve_ty(&probe.ty);
     self.diagnostics.truncate(diag_snap);
     self.ty_vars.truncate(tv_snap);
+    self.recipe_binding_scopes = recipe_snap;
+    self.next_recipe_id = recipe_id_snap;
 
     if is_len_op {
       if is_builtin_len_ty(&arg0_ty) {
@@ -12290,6 +12654,8 @@ impl<'a> TypeChecker<'a> {
 
     let diag_snap = self.diagnostics.len();
     let tv_snap = self.ty_vars.len();
+    let recipe_snap = self.recipe_binding_scopes.clone();
+    let recipe_id_snap = self.next_recipe_id;
     let probed_arg0: Option<TypedExpr> = if prechecked_arg0.is_some() {
       None
     } else {
@@ -12302,6 +12668,8 @@ impl<'a> TypeChecker<'a> {
       if had_probe {
         this.diagnostics.truncate(diag_snap);
         this.ty_vars.truncate(tv_snap);
+        this.recipe_binding_scopes = recipe_snap.clone();
+        this.next_recipe_id = recipe_id_snap;
       }
     };
     let had_probe = probed_arg0.is_some();
@@ -14225,6 +14593,7 @@ fn contains_type_param(ty: &Ty) -> bool {
     Ty::Map(a, b) | Ty::SortedMap(a, b) | Ty::Result(a, b) => contains_type_param(a) || contains_type_param(b),
     Ty::Fn { params, ret, .. } => params.iter().any(contains_type_param) || contains_type_param(ret),
     Ty::Closure(c) => c.params.iter().any(contains_type_param) || contains_type_param(&c.ret),
+    Ty::FusedRecipe(r) => contains_type_param(&r.elem_ty),
     _ => false,
   }
 }
@@ -14662,6 +15031,7 @@ fn intrinsic_std_exports(mod_path: &str) -> (&'static [&'static str], &'static [
         "foldb",
         "scan",
         "scanb",
+        "unfold",
         "map",
         "filter",
         "filter_map",

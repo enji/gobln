@@ -85,6 +85,10 @@ impl<'a> TypeChecker<'a> {
         c.ret = self.resolve_ty(&c.ret);
         Ty::Closure(c)
       }
+      Ty::FusedRecipe(mut r) => {
+        r.elem_ty = self.resolve_ty(&r.elem_ty);
+        Ty::FusedRecipe(r)
+      }
       other => other,
     }
   }
@@ -114,6 +118,7 @@ impl<'a> TypeChecker<'a> {
         params.iter().any(|p| self.occurs_in(var_id, p)) || self.occurs_in(var_id, &ret)
       }
       Ty::Closure(c) => c.params.iter().any(|p| self.occurs_in(var_id, p)) || self.occurs_in(var_id, &c.ret),
+      Ty::FusedRecipe(r) => self.occurs_in(var_id, &r.elem_ty),
       _ => false,
     }
   }
@@ -264,6 +269,10 @@ impl<'a> TypeChecker<'a> {
         c.params = c.params.into_iter().map(|p| self.replace_unresolved_vars(p, reported)).collect();
         c.ret = self.replace_unresolved_vars(c.ret, reported);
         Ty::Closure(c)
+      }
+      Ty::FusedRecipe(mut r) => {
+        r.elem_ty = self.replace_unresolved_vars(r.elem_ty, reported);
+        Ty::FusedRecipe(r)
       }
       other => other,
     }
@@ -616,6 +625,10 @@ impl<'a> TypeChecker<'a> {
           self.zonk_expr(source, reported);
           self.zonk_expr(init, reported);
           self.zonk_lambda(body, reported);
+        }
+        TypedTraversal::Unfold { seed, step } => {
+          self.zonk_expr(seed, reported);
+          self.zonk_lambda(step, reported);
         }
         TypedTraversal::Filter { source, pred }
         | TypedTraversal::TakeWhile { source, pred }

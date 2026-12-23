@@ -338,10 +338,12 @@ Instead of OOP method syntax (`impl Type { fn ... }`) or a separate pipeline ope
 - `guard cond; rest` is valid only inside permitted traversal lambdas (`collect`, `fold`, or `Option`-returning blocks):
   - `collect`: `if cond { Option.Some(rest) } else { Option.None }`
   - `fold`: `if cond { rest } else { acc }`
-- Iteration is standardized around 6 functions: full-traversal `each`, `fold`, `scan` and short-circuiting `eachb`, `foldb`, `scanb`:
+- Iteration is standardized around 6 functions: full-traversal `each`, `fold`, `scan` and short-circuiting `eachb`, `foldb`, `scanb`, plus `unfold`:
   - `each(xs, |x| ...)` / `eachb(xs, |x| Step.Continue(()) | Step.Stop(()))`
   - `fold(xs, init, |acc, x| next_acc)` / `foldb(xs, init, |acc, x| Step.Continue(next) | Step.Stop(final))`
-  - `scan(xs, init, |state, x| next_state) -> Vec[State]` / `scanb(xs, init, |state, x| Step.Continue(next) | Step.Stop(last_state)) -> Vec[State]` (appends `last_state` on `Step.Stop(last_state)` before terminating)
+  - `scan(xs, init, |state, x| next_state)` / `scanb(xs, init, |state, x| Step.Continue(next) | Step.Stop(last_state))` — lazy **fused recipes** emitting `next_state` after each step (Rust `scan` order; does not emit `init` before step 0; empty input yields empty; `scanb` emits `last_state` on `Step.Stop(last_state)` before terminating). Append `.collect()` to materialize into `Vec[State]`.
+  - `unfold(seed, |state| Option.Some((item, next_state)) | Option.None)` — lazy `MayTerminate` fused source (single canonical API; no `unfold_forever`).
+  - **Affine local recipe bindings:** A fused recipe may be bound to a single-use immutable local `let` variable (e.g., `let triangles = (1..).scan(0, |acc, k| acc + k); let ans = triangles.find(...);`) and consumed at most once in the same scope; there are no first-class `Stream` or `Iterator` types.
 
 ### 7.3 String Interpolation and FBIP String Construction
 

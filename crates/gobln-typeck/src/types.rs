@@ -24,6 +24,24 @@ pub struct EffectId(pub usize);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ExternFnId(pub usize);
 
+/// Three-state boundedness lattice for compile-time fused iteration recipes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RecipeBoundedness {
+  Bounded,
+  Unbounded,
+  MayTerminate,
+}
+
+/// Compile-time-only metadata for a non-first-class fused iteration recipe (`FusedRecipe#<id>[T]`).
+/// Boxed inside `Ty::FusedRecipe` so `size_of::<Ty>()` stays compact.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct RecipeMeta {
+  pub id: u32,
+  pub elem_ty: Ty,
+  pub boundedness: RecipeBoundedness,
+  pub delayed_effects: Vec<String>,
+}
+
 /// Unique nominal type metadata for a non-escaping Tier 1 capturing lambda.
 /// Boxed inside `Ty::Closure` so `size_of::<Ty>()` stays compact.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -93,6 +111,8 @@ pub enum Ty {
   /// Kept strictly distinct from `Ty::Fn` so the erasure/coercion boundary can later be upgraded
   /// to Tier 2 fat-closure boxing without rewriting capture analysis or Tier 1 specialization.
   Closure(Box<ClosureTy>),
+  /// Compile-time-only, non-first-class, affine (single-use) fused iteration recipe.
+  FusedRecipe(Box<RecipeMeta>),
   /// Generic type parameter inside a polymorphic function/trait template.
   TypeParam(String),
   /// Fresh unification type variable (`?T0`, `?T1`, ...) resolved before IR lowering.
@@ -163,8 +183,24 @@ impl Ty {
       | Self::RangeFrom(t)
       | Self::Set(t) => Some((**t).clone()),
       Self::Map(k, v) | Self::SortedMap(k, v) => Some(Self::Tuple(vec![(**k).clone(), (**v).clone()])),
+      Self::FusedRecipe(r) => Some(r.elem_ty.clone()),
       _ => None,
     }
+  }
+
+  /// Returns the three-state boundedness of an iterable or fused recipe type.
+  pub fn recipe_boundedness(&self) -> Option<RecipeBoundedness> {
+    match self {
+      Self::RangeFrom(_) => Some(RecipeBoundedness::Unbounded),
+      Self::FusedRecipe(r) => Some(r.boundedness),
+      other if other.iter_elem_ty().is_some() => Some(RecipeBoundedness::Bounded),
+      _ => None,
+    }
+  }
+
+  pub fn is_unbounded_iter(&self) -> bool {
+    matches!(self, Self::RangeFrom(_))
+      || matches!(self, Self::FusedRecipe(r) if r.boundedness == RecipeBoundedness::Unbounded)
   }
 
   /// Unifies two types that may contain `Ty::Unknown` placeholders (e.g. `Step(i64, Unknown)` + `Step(Unknown, bool)`).
@@ -253,6 +289,9 @@ impl Ty {
         let ps: Vec<_> = c.params.iter().map(|t| t.display(structs, enums)).collect();
         let r = c.ret.display(structs, enums);
         format!("ClosureEnv#{}[fn({}) -> {r}]", c.id, ps.join(", "))
+      }
+      Self::FusedRecipe(r) => {
+        format!("FusedRecipe#{}[{}]", r.id, r.elem_ty.display(structs, enums))
       }
       Self::TypeParam(name) => name.clone(),
       Self::Var(id) => format!("?T{id}"),
