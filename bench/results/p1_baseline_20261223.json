@@ -1,0 +1,239 @@
+{
+  "env": {
+    "date": "2026-12-23",
+    "git_head": "fd76242",
+    "cpu": "AMD Ryzen 5 5600G with Radeon Graphics",
+    "nproc": 12,
+    "os": "Linux 7.3.9-arch1-1 x86_64",
+    "rustc": "rustc 1.102.0-nightly (8eb778d04 2026-11-12)",
+    "wasmtime": "wasmtime 52.0.0 (78604e5c0 2026-12-21)",
+    "llvm_opt": "LLVM version 23.1.7 Host CPU: znver3",
+    "hyperfine": "hyperfine 2.0.0",
+    "gob_native_flags": "gob build --target native (OptLevel::O2, release libgobln_runtime.a)",
+    "gob_wasm_flags": "gob build --target wasi + wasmtime compile (.cwasm)",
+    "rust_flags": "cargo build --release (Cargo defaults: opt-level=3, lto=false, codegen-units=16)",
+    "cwasm_runner": "wasmtime run --allow-precompiled <file>.cwasm (includes subprocess + engine startup)"
+  },
+  "workloads": {
+    "p12_scan": {
+      "params": "REPEAT=10, TARGET=500",
+      "warmup": 2,
+      "runs": 5,
+      "checksum": "76576500 765765000"
+    },
+    "p12_unfold": {
+      "params": "REPEAT=10, TARGET=500",
+      "warmup": 2,
+      "runs": 5,
+      "checksum": "76576500 765765000"
+    },
+    "nbody": {
+      "params": "STEPS=50000000",
+      "warmup": 1,
+      "runs": 3,
+      "checksum": "-0.169075164 / -0.169059907"
+    },
+    "rc_stress": {
+      "params": "ROUNDS=2000",
+      "warmup": 3,
+      "runs": 10,
+      "checksum": "6556340"
+    }
+  },
+  "ir_metrics": {
+    "p12_scan": {
+      "StructNew": 0,
+      "EnumNew": 0,
+      "CallIndirect": 0,
+      "RcInc": 0,
+      "RcDec": 5
+    },
+    "p12_unfold": {
+      "StructNew": 0,
+      "EnumNew": 0,
+      "CallIndirect": 0,
+      "RcInc": 0,
+      "RcDec": 5
+    },
+    "nbody": {
+      "StructNew": 9,
+      "EnumNew": 0,
+      "CallIndirect": 0,
+      "RcInc": 7,
+      "RcDec": 16
+    },
+    "rc_stress": {
+      "StructNew": 10,
+      "EnumNew": 8,
+      "CallIndirect": 0,
+      "RcInc": 26,
+      "RcDec": 219
+    }
+  },
+  "sizes": {
+    "p12_scan": {
+      "wasm_bytes": 18435,
+      "cwasm_bytes": 78328,
+      "native_bytes": 5732624,
+      "native_stripped_bytes": 1180936,
+      "rust_bytes": 446904,
+      "rust_stripped_bytes": 338048
+    },
+    "p12_unfold": {
+      "wasm_bytes": 18567,
+      "cwasm_bytes": 78416,
+      "native_bytes": 5732672,
+      "native_stripped_bytes": 1180936,
+      "rust_bytes": 446936,
+      "rust_stripped_bytes": 338064
+    },
+    "nbody": {
+      "wasm_bytes": 26703,
+      "cwasm_bytes": 95152,
+      "native_bytes": 5736912,
+      "native_stripped_bytes": 1185032,
+      "rust_bytes": 480360,
+      "rust_stripped_bytes": 368528
+    },
+    "rc_stress": {
+      "wasm_bytes": 35362,
+      "cwasm_bytes": 116576,
+      "native_bytes": 5745232,
+      "native_stripped_bytes": 1193224,
+      "rust_bytes": 543984,
+      "rust_stripped_bytes": 416168
+    }
+  },
+  "leak_gate": {
+    "p12_scan": {
+      "checksum": "76576500 765765000",
+      "wasm_live_allocs": 0,
+      "native_live_allocs_delta": 0,
+      "rust_live_allocs": "N/A (Drop)"
+    },
+    "p12_unfold": {
+      "checksum": "76576500 765765000",
+      "wasm_live_allocs": 0,
+      "native_live_allocs_delta": 0,
+      "rust_live_allocs": "N/A (Drop)"
+    },
+    "nbody": {
+      "checksum": "-0.169075164 / -0.169087605",
+      "wasm_live_allocs": 0,
+      "native_live_allocs_delta": 0,
+      "rust_live_allocs": "N/A (Drop)"
+    },
+    "rc_stress": {
+      "checksum": "6556340",
+      "wasm_live_allocs": 0,
+      "native_live_allocs_delta": 0,
+      "rust_live_allocs": "N/A (Drop)"
+    }
+  },
+  "timings": {
+    "p12_scan": {
+      "gobln_cwasm": {
+        "mean_ms": 1967.3943614000002,
+        "stddev_ms": 15.464163931935932,
+        "min_ms": 1945.775161,
+        "max_ms": 1983.54309,
+        "peak_rss_mib": 14.37109375,
+        "ratio_vs_rust": 2.5627628716381383
+      },
+      "gobln_native": {
+        "mean_ms": 883.4096514,
+        "stddev_ms": 1.7623081402579204,
+        "min_ms": 881.262423,
+        "max_ms": 886.1388810000001,
+        "peak_rss_mib": 3.53515625,
+        "ratio_vs_rust": 1.1507451172339782
+      },
+      "rust_aos": {
+        "mean_ms": 767.6849010000001,
+        "stddev_ms": 0.6673161150197139,
+        "min_ms": 766.961094,
+        "max_ms": 768.513316,
+        "peak_rss_mib": 3.53515625,
+        "ratio_vs_rust": 1.0
+      }
+    },
+    "p12_unfold": {
+      "gobln_cwasm": {
+        "mean_ms": 3869.5259868000003,
+        "stddev_ms": 20.9559747383787,
+        "min_ms": 3839.405986,
+        "max_ms": 3887.506512,
+        "peak_rss_mib": 14.18671875,
+        "ratio_vs_rust": 4.95973870835888
+      },
+      "gobln_native": {
+        "mean_ms": 886.9077212000001,
+        "stddev_ms": 0.9211786115684543,
+        "min_ms": 886.3251470000001,
+        "max_ms": 888.5324810000001,
+        "peak_rss_mib": 3.4609375,
+        "ratio_vs_rust": 1.1367879607434106
+      },
+      "rust_aos": {
+        "mean_ms": 780.1874684,
+        "stddev_ms": 1.5348833225834526,
+        "min_ms": 778.146525,
+        "max_ms": 781.597941,
+        "peak_rss_mib": 3.4609375,
+        "ratio_vs_rust": 1.0
+      }
+    },
+    "nbody": {
+      "gobln_cwasm": {
+        "mean_ms": 32348.803661666665,
+        "stddev_ms": 229.9226423192149,
+        "min_ms": 32157.54055,
+        "max_ms": 32603.897558,
+        "peak_rss_mib": 14.317708333333334,
+        "ratio_vs_rust": 15.714874482664422
+      },
+      "gobln_native": {
+        "mean_ms": 28493.342027333332,
+        "stddev_ms": 441.6692915665626,
+        "min_ms": 28116.084094,
+        "max_ms": 28979.173117,
+        "peak_rss_mib": 3.5234375,
+        "ratio_vs_rust": 13.841911998797563
+      },
+      "rust_aos": {
+        "mean_ms": 2058.483107666667,
+        "stddev_ms": 6.011718999148141,
+        "min_ms": 2051.7825580000003,
+        "max_ms": 2063.404287,
+        "peak_rss_mib": 3.5234375,
+        "ratio_vs_rust": 1.0
+      }
+    },
+    "rc_stress": {
+      "gobln_cwasm": {
+        "mean_ms": 51.76157880000001,
+        "stddev_ms": 0.6102809668249899,
+        "min_ms": 50.76944100000001,
+        "max_ms": 52.842400000000005,
+        "peak_rss_mib": 14.4671875,
+        "ratio_vs_rust": 1.3501644703704754
+      },
+      "gobln_native": {
+        "mean_ms": 59.613470500000005,
+        "stddev_ms": 0.6575089041906998,
+        "min_ms": 58.82200100000001,
+        "max_ms": 60.844395000000006,
+        "peak_rss_mib": 3.4765625,
+        "ratio_vs_rust": 1.5549755569777646
+      },
+      "rust_aos": {
+        "mean_ms": 38.3372396,
+        "stddev_ms": 0.9164566372752305,
+        "min_ms": 37.525439,
+        "max_ms": 40.620316,
+        "peak_rss_mib": 3.4765625,
+        "ratio_vs_rust": 1.0
+      }
+    }
+  }
+}

@@ -1,0 +1,34 @@
+const REPEAT: i64 = 10i64;
+const TARGET: i64 = 500i64;
+
+fn count_divisors(n: i64) -> i64 {
+  (1i64..).foldb(0i64, |cnt, d| {
+    if d * d > n {
+      Stop(cnt)
+    } else if n % d == 0i64 {
+      if d * d == n {
+        Continue(cnt + 1i64)
+      } else {
+        Continue(cnt + 2i64)
+      }
+    } else {
+      Continue(cnt)
+    }
+  })
+}
+
+fn solve_once(target: i64) -> i64 {
+  let triangles = (1i64..).scan(0i64, |acc, k| acc + k);
+  match triangles.find(|t| count_divisors(t) > target) {
+    Some(ans) -> ans,
+    None -> 0i64,
+  }
+}
+
+fn main() with(Console) {
+  let (last, total) = (0i64..REPEAT).fold((0i64, 0i64), |(_, sum), _| {
+    let ans = solve_once(TARGET);
+    (ans, sum + ans)
+  });
+  Console.println("{last} {total}");
+}

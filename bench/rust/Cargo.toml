@@ -1,0 +1,9 @@
+[workspace]
+
+[package]
+name = "gobln-p1-bench-rust"
+version = "0.1.0"
+edition = "2024"
+
+# Default Cargo release profile: opt-level = 3, lto = false, codegen-units = 16
+# Explicitly kept at Cargo defaults for a fair naive AoS baseline.

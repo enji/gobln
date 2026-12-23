@@ -1,0 +1,166 @@
+use std.math;
+
+const PI: f64 = 3.141592653589793;
+const SOLAR_MASS: f64 = 4.0 * PI * PI;
+const DAYS_PER_YEAR: f64 = 365.24;
+const DT: f64 = 0.01;
+const STEPS: i64 = 50000000i64;
+
+type Body = (
+  x: f64,
+  y: f64,
+  z: f64,
+  vx: f64,
+  vy: f64,
+  vz: f64,
+  mass: f64,
+);
+
+fn initial_bodies() -> Vec[Body] {
+  [
+    Body(x: 0.0, y: 0.0, z: 0.0, vx: 0.0, vy: 0.0, vz: 0.0, mass: SOLAR_MASS),
+    Body(
+      x: 4.84143144246472090e+00,
+      y: -1.16032004402742839e+00,
+      z: -1.03622044471123109e-01,
+      vx: 1.66007664274403694e-03 * DAYS_PER_YEAR,
+      vy: 7.69901118419740425e-03 * DAYS_PER_YEAR,
+      vz: -6.90460016972063023e-05 * DAYS_PER_YEAR,
+      mass: 9.54791938424326609e-04 * SOLAR_MASS,
+    ),
+    Body(
+      x: 8.34336671824457987e+00,
+      y: 4.12479856412430479e+00,
+      z: -4.03523417114321381e-01,
+      vx: -2.76742510726862411e-03 * DAYS_PER_YEAR,
+      vy: 4.99852801234917238e-03 * DAYS_PER_YEAR,
+      vz: 2.30417297573763929e-05 * DAYS_PER_YEAR,
+      mass: 2.85885980666130812e-04 * SOLAR_MASS,
+    ),
+    Body(
+      x: 1.28943695621391310e+01,
+      y: -1.51111514016986312e+01,
+      z: -2.23307578892655734e-01,
+      vx: 2.96460137564761618e-03 * DAYS_PER_YEAR,
+      vy: 2.37847173959480950e-03 * DAYS_PER_YEAR,
+      vz: -2.96589568540237556e-05 * DAYS_PER_YEAR,
+      mass: 4.36624404335156298e-05 * SOLAR_MASS,
+    ),
+    Body(
+      x: 1.53796971148509165e+01,
+      y: -2.59193146099879641e+01,
+      z: 1.79258772950371181e-01,
+      vx: 2.68067772490389322e-03 * DAYS_PER_YEAR,
+      vy: 1.62824170038242295e-03 * DAYS_PER_YEAR,
+      vz: -9.51592254519715870e-05 * DAYS_PER_YEAR,
+      mass: 5.15138902046611451e-05 * SOLAR_MASS,
+    ),
+  ]
+}
+
+fn offset_momentum(bodies: Vec[Body]) -> Vec[Body] {
+  let (px, py, pz) = (0usize..5usize).fold((0.0, 0.0, 0.0), |(ax, ay, az), i| {
+    let b = bodies[i];
+    (ax + b.vx * b.mass, ay + b.vy * b.mass, az + b.vz * b.mass)
+  });
+  let sun = bodies[0usize];
+  let sun2 = Body(
+    x: sun.x,
+    y: sun.y,
+    z: sun.z,
+    vx: -px / SOLAR_MASS,
+    vy: -py / SOLAR_MASS,
+    vz: -pz / SOLAR_MASS,
+    mass: sun.mass,
+  );
+  vec.set(bodies, 0usize, sun2)
+}
+
+fn energy(bodies: Vec[Body]) -> f64 {
+  let n = len(bodies);
+  (0usize..n).fold(0.0, |e0, i| {
+    let bi = bodies[i];
+    let e1 = e0 + 0.5 * bi.mass * (bi.vx * bi.vx + bi.vy * bi.vy + bi.vz * bi.vz);
+    ((i + 1usize)..n).fold(e1, |e2, j| {
+      let bj = bodies[j];
+      let dx = bi.x - bj.x;
+      let dy = bi.y - bj.y;
+      let dz = bi.z - bj.z;
+      let dist = math.sqrt(dx * dx + dy * dy + dz * dz);
+      e2 - (bi.mass * bj.mass) / dist
+    })
+  })
+}
+
+fn advance_once(bodies: Vec[Body], dt: f64) -> Vec[Body] {
+  let n = len(bodies);
+  let v_updated = (0usize..n).fold(bodies, |bs0, i| {
+    ((i + 1usize)..n).fold(bs0, |bs, j| {
+      let bi = bs[i];
+      let bj = bs[j];
+      let dx = bi.x - bj.x;
+      let dy = bi.y - bj.y;
+      let dz = bi.z - bj.z;
+      let dsq = dx * dx + dy * dy + dz * dz;
+      let dist = math.sqrt(dsq);
+      let mag = dt / (dsq * dist);
+      let bi2 = Body(
+        x: bi.x,
+        y: bi.y,
+        z: bi.z,
+        vx: bi.vx - dx * bj.mass * mag,
+        vy: bi.vy - dy * bj.mass * mag,
+        vz: bi.vz - dz * bj.mass * mag,
+        mass: bi.mass,
+      );
+      let bj2 = Body(
+        x: bj.x,
+        y: bj.y,
+        z: bj.z,
+        vx: bj.vx + dx * bi.mass * mag,
+        vy: bj.vy + dy * bi.mass * mag,
+        vz: bj.vz + dz * bi.mass * mag,
+        mass: bj.mass,
+      );
+      let bs1 = vec.set(bs, i, bi2);
+      vec.set(bs1, j, bj2)
+    })
+  });
+  (0usize..n).fold(v_updated, |bs, i| {
+    let b = bs[i];
+    let b2 = Body(
+      x: b.x + dt * b.vx,
+      y: b.y + dt * b.vy,
+      z: b.z + dt * b.vz,
+      vx: b.vx,
+      vy: b.vy,
+      vz: b.vz,
+      mass: b.mass,
+    );
+    vec.set(bs, i, b2)
+  })
+}
+
+fn fmt9(x: f64) -> String {
+  let neg = x < 0.0;
+  let ax = if neg { -x } else { x };
+  let scaled = match narrow[i64](ax * 1000000000.0 + 0.5) {
+    Some(v) -> v,
+    None -> 0i64,
+  };
+  let whole = scaled / 1000000000i64;
+  let frac = scaled % 1000000000i64;
+  let frac_s = to_string(frac);
+  let pad = (len(frac_s)..9usize).fold("".to_string(), |s, _| string.append(s, "0"));
+  let sign = if neg { "-" } else { "" };
+  "{sign}{whole}.{pad}{frac_s}"
+}
+
+fn main() with(Console) {
+  let b0 = offset_momentum(initial_bodies());
+  let e0 = energy(b0);
+  let bf = (0i64..STEPS).fold(b0, |bs, _| advance_once(bs, DT));
+  let e1 = energy(bf);
+  Console.println(fmt9(e0));
+  Console.println(fmt9(e1));
+}
