@@ -48,7 +48,7 @@ pub enum Ownership {
 pub enum RcKind {
   /// Plain single-allocation object (`StructPtr`, `EnumPtr`, `StringPtr`).
   Simple,
-  /// Header + `data_ptr` at offset +16 (`VecPtr`, `HeapPtr`, `GridPtr`).
+  /// Header + `data_ptr` at offset +16 (`VecPtr`, `HeapPtr`).
   WithDataAt16,
   /// Header + `data_ptr` at offset +20 (`DequePtr`).
   WithDataAt20,
@@ -69,6 +69,10 @@ pub enum RcKind {
   ClosureEnv,
   /// Sorted contiguous map header + `data_ptr` + key/val RC drop tags (code `10`).
   SortedMap,
+  /// Rectangular 2D grid (code `11`).
+  /// - Native (48B): `[rc(+0), width(+8), height(+16), elem_size(+24), data(+32), drop_fn(+40)]`
+  /// - Wasm (24B): `[rc(+0), width(+4), height(+8), elem_size(+12), data_ptr(+16), elem_tag(+20)]`
+  Grid,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -145,7 +149,8 @@ impl IrType {
   pub fn rc_kind(self) -> Option<RcKind> {
     match self {
       Self::StructPtr(_) | Self::EnumPtr(_) => Some(RcKind::Simple),
-      Self::VecPtr | Self::HeapPtr | Self::GridPtr => Some(RcKind::WithDataAt16),
+      Self::VecPtr | Self::HeapPtr => Some(RcKind::WithDataAt16),
+      Self::GridPtr => Some(RcKind::Grid),
       Self::DequePtr => Some(RcKind::WithDataAt20),
       Self::StringPtr | Self::BitSetPtr => Some(RcKind::WithDataAt12),
       Self::SortedMapPtr => Some(RcKind::SortedMap),

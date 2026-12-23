@@ -11624,6 +11624,7 @@ impl<'a> TypeChecker<'a> {
           self.expect_ty_match(exp, &fill.ty, fill.span, "`grid.new` fill");
         }
         let elem = explicit_elem.unwrap_or_else(|| fill.ty.clone());
+        self.reject_fn_ty_in_map(&elem, "Grid", "element", span);
         self.expect_ty_match(&Ty::Usize, &width.ty, width.span, "`grid.new` width");
         self.expect_ty_match(&Ty::Usize, &height.ty, height.span, "`grid.new` height");
         Some(TypedExpr {
@@ -11691,6 +11692,7 @@ impl<'a> TypeChecker<'a> {
         if let Ty::Grid(elem) = g.ty.clone() {
           let val = self.check_expr(&args[3], Some(&elem));
           self.expect_ty_match(&elem, &val.ty, val.span, "`grid.set` value");
+          self.reject_fn_ty_in_map(&elem, "Grid", "element", val.span);
           Some(TypedExpr {
             kind: TypedExprKind::IntrinsicCall {
               op: IntrinsicOp::GridSet,

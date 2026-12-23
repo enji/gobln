@@ -956,7 +956,9 @@ impl<'a> WasmEmitter<'a> {
             | IrInst::VecFromElems { elem_ty, .. }
             | IrInst::DequeNew { elem_ty, .. }
             | IrInst::HeapNew { elem_ty, .. }
-            | IrInst::HeapPush { elem_ty, .. } => {
+            | IrInst::HeapPush { elem_ty, .. }
+            | IrInst::GridNew { elem_ty, .. }
+            | IrInst::GridSet { elem_ty, .. } => {
               enqueue_ty(
                 *elem_ty,
                 &mut drop_work_s,
@@ -6283,6 +6285,14 @@ impl<'a> WasmEmitter<'a> {
         emit_local_as_i32(f, ir_fn, local_map, *height);
         emit_pack_to_i64(f, get(*fill), *elem_ty, false);
         f.instruction(&Instruction::I32Const(elem_ty.storage_size().max(4) as i32));
+        // Grid keeps POD structs boxed (never hits Vec[POD] inline-stride paths),
+        // so tag boxed POD structs as Simple RC (tag = 1) instead of tag = 0.
+        let elem_tag = if gobln_ir::is_inline_pod_struct(&self.ir.structs, *elem_ty).is_some() {
+          rc_kind_to_i32(RcKind::Simple) + 1
+        } else {
+          self.wasm_vec_elem_tag(*elem_ty)
+        };
+        f.instruction(&Instruction::I32Const(elem_tag));
         f.instruction(&Instruction::Call(self.rt(RT_GRID_NEW)));
         f.instruction(&Instruction::LocalSet(d));
       }
@@ -8210,6 +8220,7 @@ fn rc_kind_to_i32(kind: RcKind) -> i32 {
     RcKind::Slice => 7,
     RcKind::ClosureEnv => 9,
     RcKind::SortedMap => 10,
+    RcKind::Grid => 11,
   }
 }
 

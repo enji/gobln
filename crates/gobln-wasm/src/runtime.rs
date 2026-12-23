@@ -232,8 +232,11 @@ pub fn emit_runtime_types(types: &mut TypeSection) {
   types.ty().function([ValType::I32, ValType::I64], [ValType::I32]);
   // 28: RT_HEAP_POP_INPLACE (i32) -> i32
   types.ty().function([ValType::I32], [ValType::I32]);
-  // 29: RT_GRID_NEW (i32, i32, i64, i32) -> i32
-  types.ty().function([ValType::I32, ValType::I32, ValType::I64, ValType::I32], [ValType::I32]);
+  // 29: RT_GRID_NEW (i32, i32, i64, i32, i32) -> i32
+  types.ty().function(
+    [ValType::I32, ValType::I32, ValType::I64, ValType::I32, ValType::I32],
+    [ValType::I32],
+  );
   // 30: RT_GRID_SET (i32, i32, i32, i64) -> i32
   types.ty().function([ValType::I32, ValType::I32, ValType::I32, ValType::I64], [ValType::I32]);
   // 31: RT_BITSET_NEW () -> i32
@@ -772,7 +775,7 @@ fn emit_inc_i64_ptr(f: &mut Function, val_i64_local: u32, tmp_local: u32) {
 
 /// Perceus RC decrement & deterministic deallocation `$rc_dec(ptr: i32, kind: i32)`.
 /// kind: 0=Simple, 1=WithDataAt16, 2=WithDataAt20, 3=WithDataAt12, 4=Map(16+20),
-///       5=EffectDict, 6=ManagedPtr, 7=Slice, 8=BigInt, 9=ClosureEnv, 10=SortedMap
+///       5=EffectDict, 6=ManagedPtr, 7=Slice, 8=BigInt, 9=ClosureEnv, 10=SortedMap, 11=Grid
 fn fn_rc_dec(off: u32) -> Function {
   // params: 0=ptr, 1=kind; locals: 2=rc/tmp, 3=i, 4=data_ptr, 5=tag, 6=es, 7=val64(i64)
   let mut f = Function::new([(5, ValType::I32), (1, ValType::I64)]);
@@ -1111,6 +1114,49 @@ fn fn_rc_dec(off: u32) -> Function {
     table_index: 0,
   });
   f.instruction(&Instruction::End);
+  f.instruction(&Instruction::End);
+
+  // kind == 11 -> Grid: drop width*height RC elements at [ptr+16] using tag [ptr+20] BEFORE freeing data/header.
+  f.instruction(&Instruction::LocalGet(1));
+  f.instruction(&Instruction::I32Const(11));
+  f.instruction(&Instruction::I32Eq);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::LocalGet(0));
+  f.instruction(&Instruction::I32Load(ma(16, 2)));
+  f.instruction(&Instruction::LocalSet(4));
+  f.instruction(&Instruction::LocalGet(0));
+  f.instruction(&Instruction::I32Load(ma(20, 2)));
+  f.instruction(&Instruction::LocalTee(5));
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::LocalGet(4));
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::LocalGet(0));
+  f.instruction(&Instruction::I32Load(ma(12, 2)));
+  f.instruction(&Instruction::LocalSet(6));
+  f.instruction(&Instruction::I32Const(0));
+  f.instruction(&Instruction::LocalSet(3));
+  f.instruction(&Instruction::Block(BlockType::Empty));
+  f.instruction(&Instruction::Loop(BlockType::Empty));
+  f.instruction(&Instruction::LocalGet(3));
+  f.instruction(&Instruction::LocalGet(0));
+  f.instruction(&Instruction::I32Load(ma(4, 2)));
+  f.instruction(&Instruction::LocalGet(0));
+  f.instruction(&Instruction::I32Load(ma(8, 2)));
+  f.instruction(&Instruction::I32Mul);
+  f.instruction(&Instruction::I32GeU);
+  f.instruction(&Instruction::BrIf(1));
+  emit_drop_vec_elem_at_data(&mut f, off, 5, 4, 6, 3, 2);
+  f.instruction(&Instruction::LocalGet(3));
+  f.instruction(&Instruction::I32Const(1));
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::LocalSet(3));
+  f.instruction(&Instruction::Br(0));
+  f.instruction(&Instruction::End);
+  f.instruction(&Instruction::End);
+  f.instruction(&Instruction::End);
+  f.instruction(&Instruction::End);
+  f.instruction(&Instruction::LocalGet(4));
+  f.instruction(&Instruction::Call(off + RT_FREE));
   f.instruction(&Instruction::End);
 
   // Free header itself
@@ -3611,14 +3657,26 @@ fn fn_heap_pop_inplace(off: u32) -> Function {
   f
 }
 
-/// `Grid[T]` header (24B): `[rc(+0), width(+4), height(+8), elem_size(+12), data_ptr(+16)]`
+/// `Grid[T]` header (24B): `[rc(+0), width(+4), height(+8), elem_size(+12), data_ptr(+16), elem_tag(+20)]`
 fn fn_grid_new(off: u32) -> Function {
-  // params: 0=width, 1=height, 2=fill(i64), 3=elem_size
-  // locals: 4=g, 5=total, 6=data, 7=i, 8=addr
+  // params: 0=width, 1=height, 2=fill(i64), 3=elem_size, 4=elem_tag
+  // locals: 5=g, 6=total, 7=data, 8=i, 9=addr
   let mut f = Function::new([(5, ValType::I32)]);
+  // Guard negative dimensions (when passed from signed conversions) and unsigned overflow.
+  f.instruction(&Instruction::LocalGet(0));
+  f.instruction(&Instruction::I32Const(0));
+  f.instruction(&Instruction::I32LtS);
+  f.instruction(&Instruction::LocalGet(1));
+  f.instruction(&Instruction::I32Const(0));
+  f.instruction(&Instruction::I32LtS);
+  f.instruction(&Instruction::I32Or);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::Unreachable);
+  f.instruction(&Instruction::End);
+
   f.instruction(&Instruction::I32Const(24));
   f.instruction(&Instruction::Call(off + RT_ALLOC));
-  f.instruction(&Instruction::LocalSet(4));
+  f.instruction(&Instruction::LocalSet(5));
   // Guard unsigned `width * height` and `total * elem_size` against overflowing i32 linear-memory bounds.
   f.instruction(&Instruction::LocalGet(1));
   f.instruction(&Instruction::If(BlockType::Empty));
@@ -3634,8 +3692,8 @@ fn fn_grid_new(off: u32) -> Function {
   f.instruction(&Instruction::LocalGet(0));
   f.instruction(&Instruction::LocalGet(1));
   f.instruction(&Instruction::I32Mul);
-  f.instruction(&Instruction::LocalSet(5));
-  f.instruction(&Instruction::LocalGet(5));
+  f.instruction(&Instruction::LocalSet(6));
+  f.instruction(&Instruction::LocalGet(6));
   f.instruction(&Instruction::I32Const(0x7FFF_FFF0));
   f.instruction(&Instruction::LocalGet(3));
   f.instruction(&Instruction::I32DivU);
@@ -3643,67 +3701,87 @@ fn fn_grid_new(off: u32) -> Function {
   f.instruction(&Instruction::If(BlockType::Empty));
   f.instruction(&Instruction::Unreachable);
   f.instruction(&Instruction::End);
-  f.instruction(&Instruction::LocalGet(5));
+  f.instruction(&Instruction::LocalGet(6));
   f.instruction(&Instruction::LocalGet(3));
   f.instruction(&Instruction::I32Mul);
   f.instruction(&Instruction::Call(off + RT_ALLOC));
-  f.instruction(&Instruction::LocalSet(6));
-
-  f.instruction(&Instruction::I32Const(0));
   f.instruction(&Instruction::LocalSet(7));
+
+  // If total == 0, `fill` is owned by GridNew and must be dropped once if RC-managed.
+  f.instruction(&Instruction::LocalGet(6));
+  f.instruction(&Instruction::I32Eqz);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::LocalGet(4));
+  f.instruction(&Instruction::If(BlockType::Empty));
+  emit_drop_tagged_i64(&mut f, off, 4, 2, 9);
+  f.instruction(&Instruction::End);
+  f.instruction(&Instruction::Else);
+  f.instruction(&Instruction::I32Const(0));
+  f.instruction(&Instruction::LocalSet(8));
   f.instruction(&Instruction::Block(BlockType::Empty));
   f.instruction(&Instruction::Loop(BlockType::Empty));
-  f.instruction(&Instruction::LocalGet(7));
-  f.instruction(&Instruction::LocalGet(5));
+  f.instruction(&Instruction::LocalGet(8));
+  f.instruction(&Instruction::LocalGet(6));
   f.instruction(&Instruction::I32GeU);
   f.instruction(&Instruction::BrIf(1));
-  f.instruction(&Instruction::LocalGet(6));
+  // Move caller's ref into cell 0; `rc_inc` for cells 1..total (skips null & rc <= 0).
+  f.instruction(&Instruction::LocalGet(8));
+  f.instruction(&Instruction::I32Const(0));
+  f.instruction(&Instruction::I32GtU);
+  f.instruction(&Instruction::LocalGet(4));
+  f.instruction(&Instruction::I32Const(0));
+  f.instruction(&Instruction::I32Ne);
+  f.instruction(&Instruction::I32And);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  emit_inc_i64_ptr(&mut f, 2, 9);
+  f.instruction(&Instruction::End);
   f.instruction(&Instruction::LocalGet(7));
+  f.instruction(&Instruction::LocalGet(8));
   f.instruction(&Instruction::LocalGet(3));
   f.instruction(&Instruction::I32Mul);
   f.instruction(&Instruction::I32Add);
-  f.instruction(&Instruction::LocalSet(8));
+  f.instruction(&Instruction::LocalSet(9));
   f.instruction(&Instruction::LocalGet(3));
   f.instruction(&Instruction::I32Const(8));
   f.instruction(&Instruction::I32Eq);
   f.instruction(&Instruction::If(BlockType::Empty));
-  f.instruction(&Instruction::LocalGet(8));
+  f.instruction(&Instruction::LocalGet(9));
   f.instruction(&Instruction::LocalGet(2));
   f.instruction(&Instruction::I64Store(ma(0, 3)));
   f.instruction(&Instruction::Else);
-  f.instruction(&Instruction::LocalGet(8));
+  f.instruction(&Instruction::LocalGet(9));
   f.instruction(&Instruction::LocalGet(2));
   f.instruction(&Instruction::I32WrapI64);
   f.instruction(&Instruction::I32Store(ma(0, 2)));
   f.instruction(&Instruction::End);
-  f.instruction(&Instruction::LocalGet(7));
+  f.instruction(&Instruction::LocalGet(8));
   f.instruction(&Instruction::I32Const(1));
   f.instruction(&Instruction::I32Add);
-  f.instruction(&Instruction::LocalSet(7));
+  f.instruction(&Instruction::LocalSet(8));
   f.instruction(&Instruction::Br(0));
   f.instruction(&Instruction::End);
   f.instruction(&Instruction::End);
+  f.instruction(&Instruction::End);
 
-  f.instruction(&Instruction::LocalGet(4));
+  f.instruction(&Instruction::LocalGet(5));
   f.instruction(&Instruction::I32Const(1));
   f.instruction(&Instruction::I32Store(ma(0, 2)));
-  f.instruction(&Instruction::LocalGet(4));
+  f.instruction(&Instruction::LocalGet(5));
   f.instruction(&Instruction::LocalGet(0));
   f.instruction(&Instruction::I32Store(ma(4, 2)));
-  f.instruction(&Instruction::LocalGet(4));
+  f.instruction(&Instruction::LocalGet(5));
   f.instruction(&Instruction::LocalGet(1));
   f.instruction(&Instruction::I32Store(ma(8, 2)));
-  f.instruction(&Instruction::LocalGet(4));
+  f.instruction(&Instruction::LocalGet(5));
   f.instruction(&Instruction::LocalGet(3));
   f.instruction(&Instruction::I32Store(ma(12, 2)));
-  f.instruction(&Instruction::LocalGet(4));
-  f.instruction(&Instruction::LocalGet(6));
+  f.instruction(&Instruction::LocalGet(5));
+  f.instruction(&Instruction::LocalGet(7));
   f.instruction(&Instruction::I32Store(ma(16, 2)));
-  // Zero trailing word (+20) so shared `RT_RC_DEC` kind == 1 never treats stale free-list bytes as a Vec elem tag.
+  f.instruction(&Instruction::LocalGet(5));
   f.instruction(&Instruction::LocalGet(4));
-  f.instruction(&Instruction::I32Const(0));
   f.instruction(&Instruction::I32Store(ma(20, 2)));
-  f.instruction(&Instruction::LocalGet(4));
+  f.instruction(&Instruction::LocalGet(5));
   f.instruction(&Instruction::End);
   f
 }
@@ -3711,8 +3789,8 @@ fn fn_grid_new(off: u32) -> Function {
 /// FBIP `$grid_set(g: i32, x: i32, y: i32, val: i64) -> i32` (row-major: `index = y * width + x`).
 fn fn_grid_set(off: u32) -> Function {
   // params: 0=g, 1=x, 2=y, 3=val(i64)
-  // locals: 4=u, 5=width, 6=height, 7=esize, 8=bytes, 9=ndata, 10=addr
-  let mut f = Function::new([(7, ValType::I32)]);
+  // locals: 4=u, 5=width, 6=height, 7=esize, 8=bytes/total, 9=ndata/i, 10=addr, 11=tag, 12=old_val(i64)
+  let mut f = Function::new([(8, ValType::I32), (1, ValType::I64)]);
   f.instruction(&Instruction::LocalGet(0));
   f.instruction(&Instruction::I32Load(ma(4, 2)));
   f.instruction(&Instruction::LocalSet(5));
@@ -3722,8 +3800,11 @@ fn fn_grid_set(off: u32) -> Function {
   f.instruction(&Instruction::LocalGet(0));
   f.instruction(&Instruction::I32Load(ma(12, 2)));
   f.instruction(&Instruction::LocalSet(7));
+  f.instruction(&Instruction::LocalGet(0));
+  f.instruction(&Instruction::I32Load(ma(20, 2)));
+  f.instruction(&Instruction::LocalSet(11));
 
-  // Bounds check
+  // Bounds check before CoW cloning
   f.instruction(&Instruction::LocalGet(1));
   f.instruction(&Instruction::LocalGet(5));
   f.instruction(&Instruction::I32GeU);
@@ -3770,9 +3851,50 @@ fn fn_grid_set(off: u32) -> Function {
   f.instruction(&Instruction::LocalGet(4));
   f.instruction(&Instruction::LocalGet(9));
   f.instruction(&Instruction::I32Store(ma(16, 2)));
-  f.instruction(&Instruction::LocalGet(0));
+  // If tag != 0, `rc_inc` every copied RC element (0..width*height) in the new buffer.
+  f.instruction(&Instruction::LocalGet(11));
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::LocalGet(5));
+  f.instruction(&Instruction::LocalGet(6));
+  f.instruction(&Instruction::I32Mul);
+  f.instruction(&Instruction::LocalSet(8));
+  f.instruction(&Instruction::I32Const(0));
+  f.instruction(&Instruction::LocalSet(9));
+  f.instruction(&Instruction::Block(BlockType::Empty));
+  f.instruction(&Instruction::Loop(BlockType::Empty));
+  f.instruction(&Instruction::LocalGet(9));
+  f.instruction(&Instruction::LocalGet(8));
+  f.instruction(&Instruction::I32GeU);
+  f.instruction(&Instruction::BrIf(1));
+  f.instruction(&Instruction::LocalGet(4));
+  f.instruction(&Instruction::I32Load(ma(16, 2)));
+  f.instruction(&Instruction::LocalGet(9));
+  f.instruction(&Instruction::LocalGet(7));
+  f.instruction(&Instruction::I32Mul);
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::LocalSet(10));
+  f.instruction(&Instruction::LocalGet(7));
+  f.instruction(&Instruction::I32Const(8));
+  f.instruction(&Instruction::I32Eq);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::LocalGet(10));
+  f.instruction(&Instruction::I64Load(ma(0, 3)));
+  f.instruction(&Instruction::LocalSet(12));
+  f.instruction(&Instruction::Else);
+  f.instruction(&Instruction::LocalGet(10));
+  f.instruction(&Instruction::I32Load(ma(0, 2)));
+  f.instruction(&Instruction::I64ExtendI32U);
+  f.instruction(&Instruction::LocalSet(12));
+  f.instruction(&Instruction::End);
+  emit_inc_i64_ptr(&mut f, 12, 10);
+  f.instruction(&Instruction::LocalGet(9));
   f.instruction(&Instruction::I32Const(1));
-  f.instruction(&Instruction::Call(off + RT_RC_DEC));
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::LocalSet(9));
+  f.instruction(&Instruction::Br(0));
+  f.instruction(&Instruction::End);
+  f.instruction(&Instruction::End);
+  f.instruction(&Instruction::End);
   f.instruction(&Instruction::End);
 
   // addr = data + (y * width + x) * esize
@@ -3788,18 +3910,41 @@ fn fn_grid_set(off: u32) -> Function {
   f.instruction(&Instruction::I32Add);
   f.instruction(&Instruction::LocalSet(10));
 
+  // Read old value, store new value FIRST (safe on self-overwrite), then drop old value.
   f.instruction(&Instruction::LocalGet(7));
   f.instruction(&Instruction::I32Const(8));
   f.instruction(&Instruction::I32Eq);
   f.instruction(&Instruction::If(BlockType::Empty));
   f.instruction(&Instruction::LocalGet(10));
+  f.instruction(&Instruction::I64Load(ma(0, 3)));
+  f.instruction(&Instruction::LocalSet(12));
+  f.instruction(&Instruction::LocalGet(10));
   f.instruction(&Instruction::LocalGet(3));
   f.instruction(&Instruction::I64Store(ma(0, 3)));
   f.instruction(&Instruction::Else);
   f.instruction(&Instruction::LocalGet(10));
+  f.instruction(&Instruction::I32Load(ma(0, 2)));
+  f.instruction(&Instruction::I64ExtendI32U);
+  f.instruction(&Instruction::LocalSet(12));
+  f.instruction(&Instruction::LocalGet(10));
   f.instruction(&Instruction::LocalGet(3));
   f.instruction(&Instruction::I32WrapI64);
   f.instruction(&Instruction::I32Store(ma(0, 2)));
+  f.instruction(&Instruction::End);
+
+  f.instruction(&Instruction::LocalGet(11));
+  f.instruction(&Instruction::If(BlockType::Empty));
+  emit_drop_tagged_i64(&mut f, off, 11, 12, 10);
+  f.instruction(&Instruction::End);
+
+  // Decrement old shared grid refcount LAST (only if CoW cloned).
+  f.instruction(&Instruction::LocalGet(4));
+  f.instruction(&Instruction::LocalGet(0));
+  f.instruction(&Instruction::I32Ne);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::LocalGet(0));
+  f.instruction(&Instruction::I32Const(11));
+  f.instruction(&Instruction::Call(off + RT_RC_DEC));
   f.instruction(&Instruction::End);
 
   f.instruction(&Instruction::LocalGet(4));

@@ -311,7 +311,7 @@ declare ptr @gob_smap_insert(ptr, i64, i64)
 declare ptr @gob_smap_keys(ptr readonly, i64)
 declare ptr @gob_heap_push(ptr, i64)
 declare ptr @gob_heap_pop(ptr, ptr, ptr)
-declare ptr @gob_grid_new(i64, i64, i64, i64)
+declare ptr @gob_grid_new(i64, i64, i64, i64, ptr)
 declare i64 @gob_grid_width(ptr readonly)
 declare i64 @gob_grid_height(ptr readonly)
 declare i32 @gob_grid_get(ptr readonly, i64, i64, ptr)
@@ -3379,11 +3379,37 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
         let h = self.load_as_i64(ir_fn, *height);
         let fv = self.load_local(ir_fn, *fill);
         let fp = self.pack_to_i64(&fv, *elem_ty);
-        let esz = native_size(*elem_ty).max(4);
+        let base_esz = native_size(*elem_ty).max(4) as i64;
+        // Grid keeps POD structs boxed (never hits Vec[POD] inline-stride paths),
+        // so tag boxed POD structs as Simple RC (tag = 1) instead of tag = 0.
+        let tagged = if gobln_ir::is_inline_pod_struct(&self.ir.structs, *elem_ty).is_some() {
+          base_esz | ((0i64 + 1) << 32)
+        } else {
+          let meta = native_vec_elem_meta(*elem_ty, &self.ir.structs, &self.ir.enums, &self.ir.inline_arrays);
+          base_esz | (meta & !0xFFFF_FFFFi64)
+        };
+        let drop_fn = match *elem_ty {
+          IrType::StructPtr(sid)
+            if !self.ir.structs[sid.0 as usize].is_closure_env
+              && gobln_ir::is_inline_pod_struct(&self.ir.structs, *elem_ty).is_none()
+              && self.struct_has_rc_fields(sid) =>
+          {
+            format!("@__gob_drop_struct_{}", sid.0)
+          }
+          IrType::EnumPtr(eid) if self.enum_has_rc_payloads(eid) => {
+            format!("@__gob_drop_enum_{}", eid.0)
+          }
+          IrType::InlineArray(aid)
+            if gobln_ir::inline_array_elem_needs_drop(aid, &self.ir.inline_arrays) =>
+          {
+            format!("@__gob_drop_array_{}", aid.0)
+          }
+          _ => "null".to_string(),
+        };
         let t = self.tmp();
         let _ = writeln!(
           self.out,
-          "  {t} = call ptr @gob_grid_new(i64 {w}, i64 {h}, i64 {fp}, i64 {esz})"
+          "  {t} = call ptr @gob_grid_new(i64 {w}, i64 {h}, i64 {fp}, i64 {tagged}, ptr {drop_fn})"
         );
         self.store_local(ir_fn, *dst, &t);
       }
@@ -3417,11 +3443,34 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
           self.out,
           "  {ok} = call i32 @gob_grid_get(ptr {gp}, i64 {xv}, i64 {yv}, ptr {ov})"
         );
-        let oh = self.tmp();
-        let _ = writeln!(self.out, "  {oh} = alloca i32, align 4");
-        let _ = writeln!(self.out, "  store i32 {ok}, ptr {oh}");
-        let opt_v = self.emit_pop_option(&ov, &oh, *elem_ty, *opt_enum_id);
-        self.store_local(ir_fn, *dst, &opt_v);
+        let res_ty = if self.layouts.enums[opt_enum_id.0 as usize].is_unit_only { "i32" } else { "ptr" };
+        let res_slot = self.tmp();
+        let _ = writeln!(self.out, "  {res_slot} = alloca {res_ty}, align 8");
+        let cond = self.tmp();
+        let _ = writeln!(self.out, "  {cond} = icmp ne i32 {ok}, 0");
+        let ok_lbl = self.tmp();
+        let no_lbl = self.tmp();
+        let done_lbl = self.tmp();
+        let (ok_l, no_l, done_l) = (&ok_lbl[1..], &no_lbl[1..], &done_lbl[1..]);
+        let _ = writeln!(self.out, "  br i1 {cond}, label %{ok_l}, label %{no_l}");
+        let _ = writeln!(self.out, "{ok_l}:");
+        let raw = self.tmp();
+        let _ = writeln!(self.out, "  {raw} = load i64, ptr {ov}");
+        let ev = self.unpack_from_i64(&raw, *elem_ty);
+        if is_rc_or_inline_array(*elem_ty) {
+          self.emit_inline_rc_inc(&ev);
+        }
+        let some_v = self.emit_alloc_enum(*opt_enum_id, OPTION_TAG_SOME, Some((&ev, *elem_ty)));
+        let _ = writeln!(self.out, "  store {res_ty} {some_v}, ptr {res_slot}");
+        let _ = writeln!(self.out, "  br label %{done_l}");
+        let _ = writeln!(self.out, "{no_l}:");
+        let none_v = self.emit_alloc_enum(*opt_enum_id, OPTION_TAG_NONE, None);
+        let _ = writeln!(self.out, "  store {res_ty} {none_v}, ptr {res_slot}");
+        let _ = writeln!(self.out, "  br label %{done_l}");
+        let _ = writeln!(self.out, "{done_l}:");
+        let out = self.tmp();
+        let _ = writeln!(self.out, "  {out} = load {res_ty}, ptr {res_slot}");
+        self.store_local(ir_fn, *dst, &out);
       }
       IrInst::GridGetRaw {
         dst,
@@ -5463,6 +5512,7 @@ fn rc_kind_code(kind: RcKind) -> i32 {
     RcKind::BigInt => 8,
     RcKind::ClosureEnv => 9,
     RcKind::SortedMap => 10,
+    RcKind::Grid => 11,
   }
 }
 
@@ -5515,21 +5565,21 @@ fn native_vec_elem_meta(
       } else if let Some(pod) = gobln_ir::pod_vec_elem_layout(structs, sid, gobln_ir::PodTarget::Native64) {
         pod.stride as i64
       } else if struct_has_rc_fields_in(structs, sid) {
-        base | (12i64 << 32)
+        base | (13i64 << 32)
       } else {
         base | ((0i64 + 1) << 32)
       }
     }
     IrType::EnumPtr(eid) => {
       if enum_has_rc_payloads_in(enums, eid) {
-        base | (12i64 << 32)
+        base | (13i64 << 32)
       } else {
         base | ((0i64 + 1) << 32)
       }
     }
     IrType::InlineArray(aid) => {
       if gobln_ir::inline_array_elem_needs_drop(aid, inline_arrays) {
-        base | (12i64 << 32)
+        base | (13i64 << 32)
       } else {
         base | ((0i64 + 1) << 32)
       }

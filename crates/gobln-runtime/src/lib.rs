@@ -40,7 +40,7 @@ unsafe extern "C" {
 static MONOTONIC_EPOCH: OnceLock<Instant> = OnceLock::new();
 static SYS_ARGS: OnceLock<Vec<Vec<u8>>> = OnceLock::new();
 
-const VEC_DROP_FN_TAG: i64 = 12;
+const VEC_DROP_FN_TAG: i64 = 13;
 
 #[inline]
 fn vec_elem_size(raw: i64) -> usize {
@@ -269,12 +269,13 @@ pub extern "C" fn gob_rc_inc(ptr: *mut u8) {
 
 /// Perceus deterministic `RcDec` across all native heap object kinds:
 /// 0 = Simple (Struct / Enum)
-/// 1 = WithDataAt16 (Vec / Heap / Grid -> native `data` at offset +32)
+/// 1 = WithDataAt16 (Vec / Heap -> native `data` at offset +32)
 /// 2 = WithDataAt20 (Deque -> native `data` at offset +40)
 /// 3 = WithDataAt12 (String / SortedMap / BitSet -> native `data` at offset +24)
 /// 4 = Map (entries at +32, buckets at +40)
 /// 5 = EffectDict (env_ptr at +16)
 /// 6 = ManagedPtr (raw_ptr at +16, free_fn at +24)
+/// 11 = Grid (`GobGrid`: width*height elements with elem_size tag + drop_fn)
 #[unsafe(no_mangle)]
 pub extern "C" fn gob_rc_dec(ptr: *mut u8, kind: i32) {
   if ptr.is_null() {
@@ -395,6 +396,28 @@ pub extern "C" fn gob_rc_dec(ptr: *mut u8, kind: i32) {
           }
         }
         gob_free(data as *mut u8);
+      }
+      11 => {
+        // Grid: drop width*height RC elements BEFORE freeing data buffer and header.
+        let gg = ptr as *const GobGrid;
+        let meta = (*gg).elem_size;
+        let tag = meta >> 32;
+        let data = (*gg).data;
+        if tag > 0 && !data.is_null() {
+          let total = (*gg)
+            .width
+            .max(0)
+            .checked_mul((*gg).height.max(0))
+            .unwrap_or(0) as usize;
+          let es = vec_elem_size(meta);
+          let drop_fn = (*gg).drop_fn;
+          for i in 0..total {
+            let p = data.add(i * es);
+            let val = if es == 8 { *(p as *const i64) } else { (*(p as *const u32)) as i64 };
+            drop_tagged_i64(val, tag, drop_fn);
+          }
+        }
+        gob_free(data);
       }
       _ => {}
     }
@@ -1429,7 +1452,7 @@ pub extern "C" fn gob_vec_drop_elems(v: *mut u8, elem_kind: i32) {
 
 // ============================================================================
 // FBIP Deque[T] (`[rc(+0), len(+8), cap(+16), head(+24), elem_size(+32), data(+40), drop_fn(+48)]`)
-//   `elem_size` low 16 bits = byte size, high 32 bits = RC element tag (0=skip, 1..=11=rc_kind+1, 12=drop_fn)
+//   `elem_size` low 16 bits = byte size, high 32 bits = RC element tag (0=skip, 1..=12=rc_kind+1, 13=drop_fn)
 // ============================================================================
 
 #[repr(C)]
@@ -2205,42 +2228,60 @@ struct GobGrid {
   height: i64,
   elem_size: i64,
   data: *mut u8,
+  drop_fn: usize,
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn gob_grid_new(width: i64, height: i64, fill: i64, elem_size: i64) -> *mut u8 {
-  let w = width as u64 as usize;
-  let h = height as u64 as usize;
-  let es = elem_size.max(4) as usize;
-  let total = w
-    .checked_mul(h)
-    .unwrap_or_else(|| {
-      let msg = "grid dimensions overflow usize";
-      gob_contract_trap(msg.as_ptr(), msg.len() as i64)
-    });
-  let bytes = total
-    .max(1)
-    .checked_mul(es)
-    .unwrap_or_else(|| {
-      let msg = "grid allocation size overflows usize";
-      gob_contract_trap(msg.as_ptr(), msg.len() as i64)
-    });
+pub extern "C" fn gob_grid_new(
+  width: i64,
+  height: i64,
+  fill: i64,
+  elem_meta: i64,
+  drop_fn: usize,
+) -> *mut u8 {
+  if width < 0 || height < 0 {
+    let msg = "grid dimensions must be non-negative";
+    gob_contract_trap(msg.as_ptr(), msg.len() as i64);
+  }
+  let w = width as usize;
+  let h = height as usize;
+  let es = vec_elem_size(elem_meta).max(4);
+  let tag = elem_meta >> 32;
+  let total = w.checked_mul(h).unwrap_or_else(|| {
+    let msg = "grid dimensions overflow usize";
+    gob_contract_trap(msg.as_ptr(), msg.len() as i64)
+  });
+  let bytes = total.max(1).checked_mul(es).unwrap_or_else(|| {
+    let msg = "grid allocation size overflows usize";
+    gob_contract_trap(msg.as_ptr(), msg.len() as i64)
+  });
   let g = gob_alloc(std::mem::size_of::<GobGrid>()) as *mut GobGrid;
   let data = gob_alloc(bytes);
   unsafe {
-    for i in 0..total {
-      let p = data.add(i * es);
-      if es == 8 {
-        *(p as *mut i64) = fill;
-      } else {
-        *(p as *mut u32) = fill as u32;
+    if total == 0 {
+      // `fill` is passed owned by `GridNew`; drop it cleanly when no cell stores it.
+      if tag > 0 {
+        drop_tagged_i64(fill, tag, drop_fn);
+      }
+    } else {
+      for i in 0..total {
+        if i > 0 && tag > 0 {
+          gob_rc_inc(fill as *mut u8);
+        }
+        let p = data.add(i * es);
+        if es == 8 {
+          *(p as *mut i64) = fill;
+        } else {
+          *(p as *mut u32) = fill as u32;
+        }
       }
     }
     (*g).rc = 1;
     (*g).width = w as i64;
     (*g).height = h as i64;
-    (*g).elem_size = es as i64;
+    (*g).elem_size = elem_meta;
     (*g).data = data;
+    (*g).drop_fn = drop_fn;
   }
   g as *mut u8
 }
@@ -2266,7 +2307,7 @@ pub extern "C" fn gob_grid_get(g: *const u8, x: i64, y: i64, out_val: *mut i64) 
     }
     // Row-major layout: index = y * width + x
     let idx = (yu * ((*gg).width as u64) + xu) as usize;
-    let es = (*gg).elem_size as usize;
+    let es = vec_elem_size((*gg).elem_size).max(4);
     let p = (*gg).data.add(idx * es);
     *out_val = if es == 8 { *(p as *const i64) } else { (*(p as *const u32)) as i64 };
     1
@@ -2277,7 +2318,7 @@ pub extern "C" fn gob_grid_get(g: *const u8, x: i64, y: i64, out_val: *mut i64) 
 pub extern "C" fn gob_grid_get_raw(g: *const u8, idx: i64) -> i64 {
   unsafe {
     let gg = g as *const GobGrid;
-    let es = (*gg).elem_size as usize;
+    let es = vec_elem_size((*gg).elem_size).max(4);
     let p = (*gg).data.add((idx as usize) * es);
     if es == 8 { *(p as *const i64) } else { (*(p as *const u32)) as i64 }
   }
@@ -2293,29 +2334,48 @@ pub extern "C" fn gob_grid_set(g: *mut u8, x: i64, y: i64, val: i64) -> *mut u8 
       let msg = "grid index out of bounds";
       gob_contract_trap(msg.as_ptr(), msg.len() as i64);
     }
-    let es = (*old).elem_size as usize;
+    let meta = (*old).elem_size;
+    let es = vec_elem_size(meta).max(4);
+    let tag = meta >> 32;
+    let drop_fn = (*old).drop_fn;
     let total = ((*old).width as u64 * (*old).height as u64) as usize;
-    let gg = if (*old).rc == 1 {
+    let shared = (*old).rc != 1;
+    let gg = if !shared {
       old
     } else {
       let ng = gob_alloc(std::mem::size_of::<GobGrid>()) as *mut GobGrid;
       let nd = gob_alloc(total.max(1) * es);
       ptr::copy_nonoverlapping((*old).data, nd, total * es);
+      if tag > 0 {
+        for i in 0..total {
+          let p = nd.add(i * es);
+          let elem = if es == 8 { *(p as *const i64) } else { (*(p as *const u32)) as i64 };
+          gob_rc_inc(elem as *mut u8);
+        }
+      }
       (*ng).rc = 1;
       (*ng).width = (*old).width;
       (*ng).height = (*old).height;
-      (*ng).elem_size = es as i64;
+      (*ng).elem_size = meta;
       (*ng).data = nd;
-      gob_rc_dec(g, 1);
+      (*ng).drop_fn = drop_fn;
       ng
     };
     // Row-major layout: index = y * width + x
     let idx = (y * (*gg).width + x) as usize;
     let p = (*gg).data.add(idx * es);
+    let old_val = if es == 8 { *(p as *const i64) } else { (*(p as *const u32)) as i64 };
+    // Store new value BEFORE dropping old value (safe on self-overwrite).
     if es == 8 {
       *(p as *mut i64) = val;
     } else {
       *(p as *mut u32) = val as u32;
+    }
+    if tag > 0 {
+      drop_tagged_i64(old_val, tag, drop_fn);
+    }
+    if shared {
+      gob_rc_dec(g, 11);
     }
     gg as *mut u8
   }
