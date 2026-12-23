@@ -345,3 +345,161 @@ fn run_all() with(Console) {
 "#;
   verify_llvm_and_run_native("vec_all", uses, src, "vec_all_ok\n");
 }
+
+#[test]
+fn vec_thunk_cow_append_slice_and_effect_dict_recursive_drop() {
+  let uses = "use std.testing.assert;";
+  let src = r#"
+type Holder = (name: String, nums: Vec[i64]);
+
+effect Ask {
+  fn get() -> i64;
+}
+
+fn make_holder(tag: String, k: i64) -> Holder {
+  Holder(name: tag, nums: [k, k + 1, k + 2])
+}
+
+fn run_effect_dict_rc(i: i64) -> i64 {
+  let s = "eff_{i}_payload";
+  let v = [i, i + 10, i + 20];
+  let nested = (s, v);
+  handle {
+    let a = Ask.get();
+    a + (len(nested.0) as i64) + nested.1[1]
+  } {
+    Ask.get() -> resume((len(nested.0) as i64) + nested.1[0] + nested.1[2])
+  }
+}
+
+fn run_all() with(Console) {
+  // 1. Thunk-tagged Vec[StructPtr] CoW set, shared append, self-append, slice.to_vec
+  let hbase: Vec[Holder] = [make_holder("a_{1}", 1), make_holder("b_{2}", 2), make_holder("c_{3}", 3)];
+  let hrep = vec.set(hbase, 1usize, make_holder("B_NEW_{9}", 9));
+  assert(hbase[1].name == "b_2" && hrep[1].name == "B_NEW_9");
+  let hrep2 = vec.set(hrep, 2usize, make_holder("C_NEW_{8}", 8));
+  let hshared = vec.append(vec.push(vec.new[Holder](), make_holder("hd_{0}", 0)), hbase);
+  assert(len(hshared) == 4 && hbase[0].name == "a_1");
+  let hself_src: Vec[Holder] = [make_holder("d_{4}", 4), make_holder("e_{5}", 5)];
+  let hself = vec.append(hself_src, hself_src);
+  assert(len(hself) == 4 && hself[0].name == "d_4" && hself[3].name == "e_5");
+  let hslice = vec.slice(hrep2, 0usize, 2usize);
+  let hdet = slice.to_vec(hslice);
+  assert(len(hdet) == 2 && hdet[1].name == "B_NEW_9");
+
+  // 2. Thunk-tagged Vec[EnumPtr] CoW set (Some <-> None), shared append, self-append, slice.to_vec
+  let ebase: Vec[Option[String]] = [Some("oa_{1}"), None, Some("oc_{3}")];
+  let erep1 = vec.set(ebase, 0usize, None);
+  let erep2 = vec.set(erep1, 1usize, Some("ob_new_{2}"));
+  assert(match ebase[0] { Some(s) -> s, None -> "" } == "oa_1");
+  assert(match erep2[0] { Some(s) -> s, None -> "none" } == "none");
+  assert(match erep2[1] { Some(s) -> s, None -> "" } == "ob_new_2");
+  let eshared = vec.append([Some("ehd_{0}")], ebase);
+  assert(len(eshared) == 4);
+  let eself_src: Vec[Option[String]] = [Some("es_{1}"), None];
+  let eself = vec.append(eself_src, eself_src);
+  assert(len(eself) == 4);
+  let eslice = vec.slice(erep2, 1usize, 3usize);
+  let edet = slice.to_vec(eslice);
+  let ed0 = match edet[0] { Some(s) -> s, None -> "" };
+  let ed1 = match edet[1] { Some(s) -> s, None -> "" };
+  assert(len(edet) == 2 && ed0 == "ob_new_2" && ed1 == "oc_3");
+
+  // 3. EffectDict RC capture: 1 call vs 5 calls (must leak 0 on both targets!)
+  let e1 = run_effect_dict_rc(1);
+  let e5 = (0..5).fold(0, |acc, i| acc + run_effect_dict_rc(i));
+  assert(e1 > 0 && e5 > e1);
+
+  Console.println("vec_thunk_eff_ok");
+}
+"#;
+  verify_llvm_and_run_native("vec_thunk_eff", uses, src, "vec_thunk_eff_ok\n");
+}
+
+#[test]
+fn map_and_sorted_map_keys_vals_no_uaf_after_drop() {
+  let uses = "use std.collections.sorted_map;\nuse std.testing.assert;";
+  let src = r#"
+type Boxed = (label: String, nums: Vec[i64]);
+
+fn make_boxed(tag: String, k: i64) -> Boxed {
+  Boxed(label: tag, nums: [k, k + 1])
+}
+
+fn check_map_keys_vals() -> i64 {
+  let m0 = map.new[String, String]();
+  let m1 = map.insert(m0, "k_{1}", "v_{1}");
+  let m2 = map.insert(m1, "k_{2}", "v_{2}");
+  let ks = map.keys(m2);
+  let vs = map.values(m2);
+  let kl = len(ks) + len(vs);
+  // Force ks/vs to drop while m2 stays live (verifies RcInc prevents UAF on m2 reads!)
+  let got1 = match map.get(m2, "k_1") { Some(v) -> v, None -> "" };
+  let got2 = match map.get(m2, "k_2") { Some(v) -> v, None -> "" };
+  assert(got1 == "v_1" && got2 == "v_2");
+
+  // RC-bearing StructPtr values in Map
+  let bm0 = map.new[String, Boxed]();
+  let bm1 = map.insert(bm0, "b_{1}", make_boxed("lbl_{1}", 10));
+  let bm2 = map.insert(bm1, "b_{2}", make_boxed("lbl_{2}", 20));
+  let bvs = map.values(bm2);
+  assert(len(bvs) == 2 && bvs[0].label == "lbl_1");
+  let bg = match map.get(bm2, "b_2") { Some(b) -> b.label, None -> "" };
+  assert(bg == "lbl_2");
+
+  // RC-bearing EnumPtr values in Map
+  let em0 = map.new[String, Option[String]]();
+  let em1 = map.insert(em0, "e_{1}", Some("ev_{1}"));
+  let em2 = map.insert(em1, "e_{2}", None);
+  let evs = map.values(em2);
+  assert(len(evs) == 2);
+  let eg = match map.get(bm2, "b_1") { Some(b) -> b.nums[1], None -> 0 };
+  let e1 = match map.get(em2, "e_1") {
+    Some(opt) -> match opt { Some(s) -> s, None -> "" },
+    None -> "",
+  };
+  assert(e1 == "ev_1");
+
+  // SortedMap[String, i64].keys() dropped while sm stays live (no UAF!)
+  let sm0 = sorted_map.new[String, i64]();
+  let sm1 = sorted_map.insert(sm0, "beta_{2}", 20);
+  let sm2 = sorted_map.insert(sm1, "alpha_{1}", 10);
+  let sks = sorted_map.keys(sm2);
+  assert(len(sks) == 2 && sks[0] == "alpha_1" && sks[1] == "beta_2");
+  let sv = match sorted_map.get(sm2, "alpha_1") { Some(v) -> v, None -> 0 };
+  assert(sv == 10);
+  (kl as i64) + eg + sv
+}
+
+fn main() with(Console) {
+  let r = check_map_keys_vals();
+  assert(r == 25);
+  Console.println("map_smap_uaf_ok");
+}
+"#;
+  let (wcode, wout, _wlive) = run_wasm_checked(&format!("{uses}\n{src}"));
+  assert_eq!(wcode, 0, "wasm failed:\n{wout}");
+  assert_eq!(wout, "map_smap_uaf_ok\n");
+
+  let ir = compile_ir(&format!("{uses}\n{src}"));
+  let raw_ll = emit_llvm_ir(&ir, EmitMode::Executable);
+  let _ = optimize_llvm_ir(&raw_ll, OptLevel::O2).expect("LLVM opt -O2 verifier must pass");
+
+  let bin = gob_binary();
+  let dir = fresh_temp_dir("map_smap_uaf");
+  let file = dir.join("map_smap_uaf.gob");
+  fs::write(&file, format!("{uses}\n{src}")).expect("write source");
+  let out = Command::new(bin)
+    .args(["run", "--no-cache", "--target", "native"])
+    .arg(&file)
+    .output()
+    .expect("run gob native");
+  assert!(
+    out.status.success(),
+    "native failed:\nstdout:\n{}\nstderr:\n{}",
+    String::from_utf8_lossy(&out.stdout),
+    String::from_utf8_lossy(&out.stderr)
+  );
+  assert_eq!(String::from_utf8_lossy(&out.stdout), "map_smap_uaf_ok\n");
+  let _ = fs::remove_dir_all(&dir);
+}

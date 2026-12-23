@@ -781,15 +781,28 @@ fn fn_rc_dec(off: u32) -> Function {
   f.instruction(&Instruction::Call(off + RT_FREE));
   f.instruction(&Instruction::End);
 
-  // kind == 5 -> EffectDict: rc_dec([ptr+8], 0)
+  // kind == 5 -> EffectDict: if [ptr+12] != 0 { call_indirect (type 2: i32->())([ptr+8], [ptr+12]) } else { rc_dec([ptr+8], 0) }
   f.instruction(&Instruction::LocalGet(1));
   f.instruction(&Instruction::I32Const(5));
   f.instruction(&Instruction::I32Eq);
   f.instruction(&Instruction::If(BlockType::Empty));
   f.instruction(&Instruction::LocalGet(0));
+  f.instruction(&Instruction::I32Load(ma(12, 2)));
+  f.instruction(&Instruction::LocalTee(2));
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::LocalGet(0));
+  f.instruction(&Instruction::I32Load(ma(8, 2)));
+  f.instruction(&Instruction::LocalGet(2));
+  f.instruction(&Instruction::CallIndirect {
+    type_index: 2,
+    table_index: 0,
+  });
+  f.instruction(&Instruction::Else);
+  f.instruction(&Instruction::LocalGet(0));
   f.instruction(&Instruction::I32Load(ma(8, 2)));
   f.instruction(&Instruction::I32Const(0));
   f.instruction(&Instruction::Call(off + RT_RC_DEC));
+  f.instruction(&Instruction::End);
   f.instruction(&Instruction::End);
 
   // kind == 7 -> Slice: rc_dec([ptr+4], 1) (backing Vec)

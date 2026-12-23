@@ -188,7 +188,11 @@ fn write_guest_u64(caller: &mut Caller<'_, WasiState>, ptr: i32, val: u64) -> Re
   Ok(())
 }
 
-fn alloc_guest_i32_vec(caller: &mut Caller<'_, WasiState>, elems: &[i32]) -> Result<i32, wasmtime::Error> {
+fn alloc_guest_i32_vec(
+  caller: &mut Caller<'_, WasiState>,
+  elems: &[i32],
+  elem_rc_tag: i32,
+) -> Result<i32, wasmtime::Error> {
   let alloc_fn = caller
     .get_export("__gob_alloc")
     .and_then(|e| e.into_func())
@@ -196,7 +200,7 @@ fn alloc_guest_i32_vec(caller: &mut Caller<'_, WasiState>, elems: &[i32]) -> Res
     .typed::<i32, i32>(&caller)?;
 
   let cap = elems.len().max(1) as i32;
-  let hdr_ptr = alloc_fn.call(&mut *caller, 20)?;
+  let hdr_ptr = alloc_fn.call(&mut *caller, 24)?;
   let data_ptr = alloc_fn.call(&mut *caller, cap * 4)?;
 
   let mem = caller
@@ -211,6 +215,7 @@ fn alloc_guest_i32_vec(caller: &mut Caller<'_, WasiState>, elems: &[i32]) -> Res
   mem_data[hp + 8..hp + 12].copy_from_slice(&cap.to_le_bytes());
   mem_data[hp + 12..hp + 16].copy_from_slice(&4i32.to_le_bytes());
   mem_data[hp + 16..hp + 20].copy_from_slice(&data_ptr.to_le_bytes());
+  mem_data[hp + 20..hp + 24].copy_from_slice(&elem_rc_tag.to_le_bytes());
   for (i, &val) in elems.iter().enumerate() {
     let off = dp + i * 4;
     mem_data[off..off + 4].copy_from_slice(&val.to_le_bytes());
@@ -532,7 +537,7 @@ fn register_wasi_and_host_bindings(linker: &mut Linker<WasiState>) -> Result<()>
         match fs::read(&path) {
           Ok(content) => {
             let elems: Vec<i32> = content.into_iter().map(i32::from).collect();
-            let v_ptr = alloc_guest_i32_vec(&mut caller, &elems)?;
+            let v_ptr = alloc_guest_i32_vec(&mut caller, &elems, 0)?;
             write_guest_i32(&mut caller, out_slot, v_ptr)?;
             Ok(0)
           }
@@ -801,7 +806,7 @@ fn register_wasi_and_host_bindings(linker: &mut Linker<WasiState>) -> Result<()>
               ptrs.push(alloc_guest_string(&mut caller, &full)?);
               ptrs.push(alloc_guest_string(&mut caller, &fname)?);
             }
-            let v_ptr = alloc_guest_i32_vec(&mut caller, &ptrs)?;
+            let v_ptr = alloc_guest_i32_vec(&mut caller, &ptrs, 4)?;
             write_guest_i32(&mut caller, out_slot, v_ptr)?;
             Ok(0)
           }

@@ -230,7 +230,13 @@ pub extern "C" fn gob_rc_dec(ptr: *mut u8, kind: i32) {
       }
       5 => {
         let env_ptr = *(ptr.add(16) as *const *mut u8);
-        gob_rc_dec(env_ptr, 0);
+        let drop_fn_raw = *(ptr.add(24) as *const usize);
+        if !env_ptr.is_null() && drop_fn_raw != 0 {
+          let drop_fn: extern "C" fn(*mut u8) = std::mem::transmute(drop_fn_raw);
+          drop_fn(env_ptr);
+        } else {
+          gob_rc_dec(env_ptr, 0);
+        }
       }
       6 | 8 => {
         let raw = *(ptr.add(16) as *const *mut u8);
@@ -1585,22 +1591,27 @@ pub extern "C" fn gob_map_remove(m: *mut u8, key: i64) -> *mut u8 {
 pub extern "C" fn gob_map_keys_or_vals(m: *const u8, take_vals: i32, elem_size: i64) -> *mut u8 {
   unsafe {
     let gm = m as *const GobMap;
-    let rc_kind = if take_vals != 0 {
-      map_val_rc_kind((*gm).key_kind)
+    let passed_tag = elem_size >> 32;
+    let (meta, inc_elem) = if passed_tag > 0 {
+      (elem_size, passed_tag != 10)
     } else {
-      map_key_rc_kind((*gm).key_kind)
-    };
-    let meta = if let Some(rk) = rc_kind {
-      (vec_elem_size(elem_size) as i64) | (((rk as i64) + 1) << 32)
-    } else {
-      elem_size
+      let rc_kind = if take_vals != 0 {
+        map_val_rc_kind((*gm).key_kind)
+      } else {
+        map_key_rc_kind((*gm).key_kind)
+      };
+      if let Some(rk) = rc_kind {
+        ((vec_elem_size(elem_size) as i64) | (((rk as i64) + 1) << 32), true)
+      } else {
+        (elem_size, false)
+      }
     };
     let mut v = gob_vec_new(meta, (*gm).len.max(4));
     for slot in 0..((*gm).used_entries as usize) {
       let e = *(*gm).entries.add(slot);
       if e.live != 0 {
         let item = if take_vals != 0 { e.val } else { e.key };
-        if rc_kind.is_some() {
+        if inc_elem {
           gob_rc_inc(item as *mut u8);
         }
         v = gob_vec_push64(v, item);
@@ -1742,9 +1753,15 @@ pub extern "C" fn gob_smap_insert(m: *mut u8, key: i64, val: i64) -> *mut u8 {
 pub extern "C" fn gob_smap_keys(m: *const u8, elem_size: i64) -> *mut u8 {
   unsafe {
     let sm = m as *const GobSortedMap;
+    let tag = elem_size >> 32;
+    let inc_elem = tag > 0 && tag != 10;
     let mut v = gob_vec_new(elem_size, (*sm).len.max(4));
     for i in 0..((*sm).len as usize) {
-      v = gob_vec_push64(v, (*(*sm).data.add(i)).key);
+      let key = (*(*sm).data.add(i)).key;
+      if inc_elem {
+        gob_rc_inc(key as *mut u8);
+      }
+      v = gob_vec_push64(v, key);
     }
     v
   }

@@ -15190,14 +15190,14 @@ fn widen_rejection_hint(from: &Ty, to: &Ty, src_s: &str, dst_s: &str) -> String 
   if from == to {
     return format!("Source and target types are both `{src_s}`; remove `widen[{dst_s}]`.");
   }
-  // Platform-width `usize` cases (32-bit on wasm32, 64-bit on native LLVM)
+  // Platform-width `usize` cases (lowered to `i64` in Wasm/native locals, platform address width semantically)
   if *from == Ty::Usize || *to == Ty::Usize {
     return match (from, to) {
       (Ty::Usize, Ty::I64) => {
-        "`usize` is 32-bit on `wasm32` and 64-bit on native LLVM, so `usize -> i64` can exceed `i64::MAX`. Use `narrow[i64](widen[u64](expr))` for a checked conversion.".to_string()
+        "`usize` is a platform-width unsigned integer type (up to 64-bit unsigned on native targets and lowered to 64-bit `i64` in Wasm locals), so `usize -> i64` can exceed `i64::MAX`. Use `narrow[i64](widen[u64](expr))` for a checked conversion.".to_string()
       }
       _ => format!(
-        "`usize` is 32-bit on `wasm32` and 64-bit on native LLVM, so `{src_s} -> {dst_s}` is not lossless across targets."
+        "`usize` is a platform-width unsigned integer type (up to 64-bit unsigned on native targets and lowered to 64-bit `i64` in Wasm locals), so `{src_s} -> {dst_s}` is not guaranteed lossless across targets."
       ),
     };
   }
@@ -15206,9 +15206,15 @@ fn widen_rejection_hint(from: &Ty, to: &Ty, src_s: &str, dst_s: &str) -> String 
   let is_unsigned = |t: &Ty| matches!(t, Ty::U8 | Ty::U16 | Ty::U32 | Ty::U64);
   // Int <-> Float lossy precision/range conversions
   if is_float(from) && !is_float(to) {
-    return format!(
-      "Converting float `{src_s}` to integer `{dst_s}` can lose fractional precision or overflow; use `narrow[{dst_s}](expr)` if supported."
-    );
+    return if matches!((from, to), (Ty::F64, Ty::I64) | (Ty::F64, Ty::I32) | (Ty::F32, Ty::I32)) {
+      format!(
+        "Converting float `{src_s}` to integer `{dst_s}` can lose fractional precision or overflow; use `narrow[{dst_s}](expr)` for a checked conversion."
+      )
+    } else {
+      format!(
+        "Converting float `{src_s}` to integer `{dst_s}` can lose fractional precision or overflow, so `{src_s} -> {dst_s}` is not lossless."
+      )
+    };
   }
   if !is_float(from) && is_float(to) {
     return format!(

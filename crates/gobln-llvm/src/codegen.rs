@@ -2409,16 +2409,18 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
       }
       IrInst::MapKeys { dst, map, key_ty } => {
         let mp = self.load_local(ir_fn, *map);
-        let esz = native_size(*key_ty).max(4);
+        let esz = native_vec_elem_meta(*key_ty, &self.ir.structs, &self.ir.enums);
         let t = self.tmp();
         let _ = writeln!(self.out, "  {t} = call ptr @gob_map_keys_or_vals(ptr {mp}, i32 0, i64 {esz})");
+        self.emit_set_vec_drop_fn(&t, *key_ty);
         self.store_local(ir_fn, *dst, &t);
       }
       IrInst::MapValues { dst, map, val_ty } => {
         let mp = self.load_local(ir_fn, *map);
-        let esz = native_size(*val_ty).max(4);
+        let esz = native_vec_elem_meta(*val_ty, &self.ir.structs, &self.ir.enums);
         let t = self.tmp();
         let _ = writeln!(self.out, "  {t} = call ptr @gob_map_keys_or_vals(ptr {mp}, i32 1, i64 {esz})");
+        self.emit_set_vec_drop_fn(&t, *val_ty);
         self.store_local(ir_fn, *dst, &t);
       }
       IrInst::MapUsedEntries { dst, map } => {
@@ -2556,9 +2558,10 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
       }
       IrInst::SortedMapKeys { dst, map, key_ty } => {
         let mp = self.load_local(ir_fn, *map);
-        let esz = native_size(*key_ty).max(4);
+        let esz = native_vec_elem_meta(*key_ty, &self.ir.structs, &self.ir.enums);
         let t = self.tmp();
         let _ = writeln!(self.out, "  {t} = call ptr @gob_smap_keys(ptr {mp}, i64 {esz})");
+        self.emit_set_vec_drop_fn(&t, *key_ty);
         self.store_local(ir_fn, *dst, &t);
       }
       IrInst::SortedMapEntryKey { dst, map, idx, key_ty } => {
@@ -2800,6 +2803,10 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
           && self.struct_has_rc_fields(sid)
         {
           let _ = writeln!(self.out, "  call void @__gob_drop_struct_{}(ptr {p})", sid.0);
+        } else if let IrType::EnumPtr(eid) = ty
+          && self.enum_has_rc_payloads(eid)
+        {
+          let _ = writeln!(self.out, "  call void @__gob_drop_enum_{}(ptr {p})", eid.0);
         } else {
           let k = rc_kind_code(*kind);
           let _ = writeln!(self.out, "  call void @gob_rc_dec(ptr {p}, i32 {k})");
@@ -2888,8 +2895,9 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
       }
 
       // ===== Algebraic Effect Dictionaries =====
+      // Layout: [rc(+0), n_ops(+8), env_ptr(+16), env_drop_fn(+24), op_0(+32), ...]
       IrInst::EffectDictNew { dst, env_ptr, op_funcs } => {
-        let total_size = 24 + 8 * op_funcs.len() as u64;
+        let total_size = 32 + 8 * op_funcs.len() as u64;
         let p = self.tmp();
         let _ = writeln!(self.out, "  {p} = call ptr @gob_alloc(i64 {total_size})");
         let _ = writeln!(self.out, "  store i64 1, ptr {p}");
@@ -2898,16 +2906,27 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
         let _ = writeln!(self.out, "  store i64 {}, ptr {np}", op_funcs.len());
         let ep_slot = self.tmp();
         let _ = writeln!(self.out, "  {ep_slot} = getelementptr i8, ptr {p}, i64 16");
+        let df_slot = self.tmp();
+        let _ = writeln!(self.out, "  {df_slot} = getelementptr i8, ptr {p}, i64 24");
         if let Some(ep) = env_ptr {
           let ev = self.load_local(ir_fn, *ep);
           let _ = writeln!(self.out, "  store ptr {ev}, ptr {ep_slot}");
+          if let IrType::StructPtr(sid) = ir_fn.locals[ep.0 as usize]
+            && !self.ir.structs[sid.0 as usize].is_closure_env
+            && self.struct_has_rc_fields(sid)
+          {
+            let _ = writeln!(self.out, "  store ptr @__gob_drop_struct_{}, ptr {df_slot}", sid.0);
+          } else {
+            let _ = writeln!(self.out, "  store ptr null, ptr {df_slot}");
+          }
         } else {
           let _ = writeln!(self.out, "  store ptr null, ptr {ep_slot}");
+          let _ = writeln!(self.out, "  store ptr null, ptr {df_slot}");
         }
         for (i, &of) in op_funcs.iter().enumerate() {
           let tname = self.thunk_names[&(of, false)].clone();
           let sp = self.tmp();
-          let _ = writeln!(self.out, "  {sp} = getelementptr i8, ptr {p}, i64 {}", 24 + 8 * i as u64);
+          let _ = writeln!(self.out, "  {sp} = getelementptr i8, ptr {p}, i64 {}", 32 + 8 * i as u64);
           let _ = writeln!(self.out, "  store ptr {tname}, ptr {sp}");
         }
         self.store_local(ir_fn, *dst, &p);
@@ -2941,7 +2960,7 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
         let _ = writeln!(
           self.out,
           "  {fp_slot} = getelementptr i8, ptr {dp}, i64 {}",
-          24 + 8 * (*op_idx as u64)
+          32 + 8 * (*op_idx as u64)
         );
         let _ = writeln!(self.out, "  {fn_ptr} = load ptr, ptr {fp_slot}");
         let raw_ret = self.tmp();

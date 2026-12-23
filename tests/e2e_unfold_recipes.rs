@@ -665,7 +665,81 @@ fn main() with(Console) {
   Console.println("rc_ok");
 }
 "#;
-  run_both_targets("rc_stress", src, "rc_ok\n");
+  let native_src = r#"use std.testing.assert;
+
+extern "C" {
+  fn gob_get_live_allocs() -> i64;
+}
+
+fn unconsumed_rc_once(i: i64) -> i64 {
+  let v: Vec[String] = ["alpha_{i}", "beta_{i}", "gamma_{i}"];
+  let owned_seed = "seed_{i}_payload";
+  let cap = "cap_{i}_payload";
+  let _r1 = v.scan(owned_seed, |acc, s| "{acc}-{s}-{cap}");
+  let _r2 = unfold("u_{i}", |st| Some((st, "{st}_{cap}")));
+  i
+}
+
+fn scan_rc_once(i: i64) -> usize {
+  let src: Vec[String] = ["a{i}", "bb{i}", "ccc{i}"];
+  let owned = src.scan("s{i}".to_string(), |acc, s| "{acc}+{s}").collect();
+  let borrowed_len = src.scan("b{i}".to_string(), |acc, s| "{acc}+{s}")
+    .fold(0usize, |n, s| n + len(s));
+  let early = src.scan("e{i}".to_string(), |acc, s| "{acc}+{s}")
+    .find(|s| len(s) >= 6);
+  let early_len = match early {
+    Some(s) -> len(s),
+    None -> 0usize,
+  };
+  let fb = src.scan("f{i}".to_string(), |acc, s| "{acc}+{s}")
+    .foldb(0usize, |n, s| if len(s) >= 6 { Stop(n + len(s)) } else { Continue(n + len(s)) });
+  len(owned) + borrowed_len + early_len + fb
+}
+
+fn unfold_rc_once(i: i64) -> usize {
+  let cap = "k{i}";
+  let u1 = unfold((0, "init_{i}"), |(n, st)| {
+    if n >= 5 { None } else { Some(("{st}:{cap}", (n + 1, "{st}x"))) }
+  }).collect();
+  let u2 = unfold((0, "t_{i}"), |(n, st)| {
+    Some(("{st}:{cap}", (n + 1, "{st}y")))
+  }).filter(|s| len(s) % 2 == 0).take(20).collect();
+  let u3 = unfold((0, "m_{i}"), |(n, st)| {
+    Some(("{st}:{cap}", (n + 1, "{st}z")))
+  }).find_map(|s| if len(s) >= 12 { Some(s) } else { None });
+  let u3_len = match u3 {
+    Some(s) -> len(s),
+    None -> 0usize,
+  };
+  len(u1) + len(u2) + u3_len
+}
+
+fn run_stress() -> usize {
+  (0..120).fold(0usize, |acc, i| {
+    let _ = unconsumed_rc_once(i);
+    acc + scan_rc_once(i) + unfold_rc_once(i)
+  })
+}
+
+fn main() with(Console, Ffi) {
+  let before = gob_get_live_allocs();
+  let total = run_stress();
+  let after = gob_get_live_allocs();
+  assert(total > 0usize);
+  if after != before {
+    Console.println("NATIVE_LEAK={after - before}");
+  } else {
+    Console.println("rc_ok");
+  }
+}
+"#;
+  let (code, wasm_out, live) = run_wasm_checked(src);
+  assert_eq!(code, 0, "`rc_stress` wasm exited with {code}, stdout:\n{wasm_out}");
+  assert_eq!(wasm_out, "rc_ok\n", "`rc_stress` wasm stdout mismatch");
+  assert_eq!(live, 0, "`rc_stress` wasm leaked {live} allocations");
+  verify_llvm_opt(src);
+  let native_out = run_native("rc_stress", native_src);
+  assert_eq!(native_out, "rc_ok\n", "`rc_stress` native stdout/leak mismatch");
 }
 
 #[test]

@@ -917,8 +917,31 @@ impl<'a> WasmEmitter<'a> {
               let et = ir.inline_arrays[layout_id.0 as usize].elem_ty;
               enqueue_ty(et, &mut drop_work_s, &mut drop_work_e, &mut seen_drop_s, &mut seen_drop_e);
             }
-            IrInst::SortedMapKeys { key_ty, .. } => {
+            IrInst::MapKeys { key_ty, .. } | IrInst::SortedMapKeys { key_ty, .. } => {
               enqueue_ty(*key_ty, &mut drop_work_s, &mut drop_work_e, &mut seen_drop_s, &mut seen_drop_e);
+            }
+            IrInst::MapValues { val_ty, .. } => {
+              enqueue_ty(*val_ty, &mut drop_work_s, &mut drop_work_e, &mut seen_drop_s, &mut seen_drop_e);
+            }
+            IrInst::EffectDictNew { env_ptr, .. } => {
+              if let Some(ep) = env_ptr {
+                enqueue_ty(
+                  f.locals[ep.0 as usize],
+                  &mut drop_work_s,
+                  &mut drop_work_e,
+                  &mut seen_drop_s,
+                  &mut seen_drop_e,
+                );
+              }
+            }
+            IrInst::RcDec { ptr, .. } => {
+              enqueue_ty(
+                f.locals[ptr.0 as usize],
+                &mut drop_work_s,
+                &mut drop_work_e,
+                &mut seen_drop_s,
+                &mut seen_drop_e,
+              );
             }
             _ => {}
           }
@@ -2089,6 +2112,53 @@ impl<'a> WasmEmitter<'a> {
       f.instruction(&Instruction::I32Const(tag));
       f.instruction(&Instruction::I32Store(ma(20, 2)));
     }
+  }
+
+  /// Increments RC for each copied heap-RC element in `vec_local` (clobbers `scratch.s1` and `scratch.s2` only).
+  fn emit_rc_inc_vec_elems(&self, f: &mut Function, vec_local: u32, elem_ty: IrType, scratch: &ScratchLocals) {
+    if !elem_ty.is_heap_rc() {
+      return;
+    }
+    let esize = if elem_ty == IrType::FnPtr { 8 } else { elem_ty.storage_size().max(4) };
+    let ptr_off = if elem_ty == IrType::FnPtr { 4 } else { 0 };
+    f.instruction(&Instruction::I32Const(0));
+    f.instruction(&Instruction::LocalSet(scratch.s1));
+    f.instruction(&Instruction::Block(BlockType::Empty));
+    f.instruction(&Instruction::Loop(BlockType::Empty));
+    f.instruction(&Instruction::LocalGet(scratch.s1));
+    f.instruction(&Instruction::LocalGet(vec_local));
+    f.instruction(&Instruction::I32Load(ma(4, 2))); // len
+    f.instruction(&Instruction::I32GeU);
+    f.instruction(&Instruction::BrIf(1));
+    f.instruction(&Instruction::LocalGet(vec_local));
+    f.instruction(&Instruction::I32Load(ma(16, 2))); // data
+    f.instruction(&Instruction::LocalGet(scratch.s1));
+    f.instruction(&Instruction::I32Const(esize as i32));
+    f.instruction(&Instruction::I32Mul);
+    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::I32Load(ma(ptr_off, 2)));
+    f.instruction(&Instruction::LocalTee(scratch.s2));
+    f.instruction(&Instruction::If(BlockType::Empty));
+    f.instruction(&Instruction::LocalGet(scratch.s2));
+    f.instruction(&Instruction::I32Load(ma(0, 2)));
+    f.instruction(&Instruction::I32Const(0));
+    f.instruction(&Instruction::I32GtS);
+    f.instruction(&Instruction::If(BlockType::Empty));
+    f.instruction(&Instruction::LocalGet(scratch.s2));
+    f.instruction(&Instruction::LocalGet(scratch.s2));
+    f.instruction(&Instruction::I32Load(ma(0, 2)));
+    f.instruction(&Instruction::I32Const(1));
+    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::I32Store(ma(0, 2)));
+    f.instruction(&Instruction::End);
+    f.instruction(&Instruction::End);
+    f.instruction(&Instruction::LocalGet(scratch.s1));
+    f.instruction(&Instruction::I32Const(1));
+    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::LocalSet(scratch.s1));
+    f.instruction(&Instruction::Br(0));
+    f.instruction(&Instruction::End);
+    f.instruction(&Instruction::End);
   }
 
   fn emit_user_fn(&self, ir_fn: &IrFunction) -> Function {
@@ -4777,6 +4847,8 @@ impl<'a> WasmEmitter<'a> {
         f.instruction(&Instruction::I32Const(key_ty.storage_size().max(4) as i32));
         f.instruction(&Instruction::Call(self.rt(RT_MAP_KEYS_OR_VALS)));
         f.instruction(&Instruction::LocalSet(d));
+        self.emit_set_vec_elem_tag(f, d, *key_ty);
+        self.emit_rc_inc_vec_elems(f, d, *key_ty, scratch);
       }
       IrInst::MapValues { dst, map, val_ty } => {
         let Some(d) = get(*dst) else {
@@ -4787,6 +4859,8 @@ impl<'a> WasmEmitter<'a> {
         f.instruction(&Instruction::I32Const(val_ty.storage_size().max(4) as i32));
         f.instruction(&Instruction::Call(self.rt(RT_MAP_KEYS_OR_VALS)));
         f.instruction(&Instruction::LocalSet(d));
+        self.emit_set_vec_elem_tag(f, d, *val_ty);
+        self.emit_rc_inc_vec_elems(f, d, *val_ty, scratch);
       }
       IrInst::MapUsedEntries { dst, map } => {
         let Some(d) = get(*dst) else {
@@ -4982,6 +5056,7 @@ impl<'a> WasmEmitter<'a> {
         f.instruction(&Instruction::Br(0));
         f.instruction(&Instruction::End);
         f.instruction(&Instruction::End);
+        self.emit_rc_inc_vec_elems(f, scratch.s0, *key_ty, scratch);
         f.instruction(&Instruction::LocalGet(scratch.s0));
         f.instruction(&Instruction::LocalSet(d));
       }
@@ -5345,6 +5420,15 @@ impl<'a> WasmEmitter<'a> {
           && self.struct_has_rc_fields(sid)
         {
           self.emit_wasm_rc_dec_ptr(f, p, ty, scratch, 0);
+        } else if let IrType::EnumPtr(eid) = ty
+          && let Some(&slot) = self.vec_drop_enum_slot.get(&eid)
+        {
+          f.instruction(&Instruction::LocalGet(p));
+          f.instruction(&Instruction::I32Const(slot as i32));
+          f.instruction(&Instruction::CallIndirect {
+            type_index: 2,
+            table_index: 0,
+          });
         } else {
           f.instruction(&Instruction::LocalGet(p));
           f.instruction(&Instruction::I32Const(rc_kind_to_i32(*kind)));
@@ -5438,11 +5522,12 @@ impl<'a> WasmEmitter<'a> {
           f.instruction(&Instruction::LocalSet(d));
         }
       }
+      // Layout: [rc(+0), n_ops(+4), env_ptr(+8), env_drop_slot(+12), slot_0(+16), ...]
       IrInst::EffectDictNew { dst, env_ptr, op_funcs } => {
         let Some(d) = get(*dst) else {
           return;
         };
-        let total_size = 12 + 4 * op_funcs.len() as i32;
+        let total_size = 16 + 4 * op_funcs.len() as i32;
         f.instruction(&Instruction::I32Const(total_size));
         f.instruction(&Instruction::Call(self.rt(RT_ALLOC)));
         f.instruction(&Instruction::LocalTee(d));
@@ -5453,21 +5538,31 @@ impl<'a> WasmEmitter<'a> {
         f.instruction(&Instruction::I32Const(op_funcs.len() as i32));
         f.instruction(&Instruction::I32Store(ma(4, 2))); // n_ops
 
+        let mut env_drop_slot = 0i32;
         f.instruction(&Instruction::LocalGet(d));
         if let Some(ep) = env_ptr
           && let Some(el) = get(*ep)
         {
+          if let IrType::StructPtr(sid) = ir_fn.locals[ep.0 as usize]
+            && let Some(&slot) = self.vec_drop_struct_slot.get(&sid)
+          {
+            env_drop_slot = slot as i32;
+          }
           f.instruction(&Instruction::LocalGet(el));
         } else {
           f.instruction(&Instruction::I32Const(0));
         }
         f.instruction(&Instruction::I32Store(ma(8, 2))); // env_ptr
 
+        f.instruction(&Instruction::LocalGet(d));
+        f.instruction(&Instruction::I32Const(env_drop_slot));
+        f.instruction(&Instruction::I32Store(ma(12, 2))); // env_drop_slot
+
         for (i, &fid) in op_funcs.iter().enumerate() {
           let slot = self.thunk_table_slot.get(&(fid, false)).copied().unwrap_or(0);
           f.instruction(&Instruction::LocalGet(d));
           f.instruction(&Instruction::I32Const(slot as i32));
-          f.instruction(&Instruction::I32Store(ma(12 + 4 * i as u32, 2)));
+          f.instruction(&Instruction::I32Store(ma(16 + 4 * i as u32, 2)));
         }
       }
       IrInst::EffectCall {
@@ -5493,9 +5588,9 @@ impl<'a> WasmEmitter<'a> {
             count += 1;
           }
         }
-        // Table slot at [dict + 12 + 4 * op_idx]
+        // Table slot at [dict + 16 + 4 * op_idx]
         f.instruction(&Instruction::LocalGet(dl));
-        f.instruction(&Instruction::I32Load(ma(12 + 4 * op_idx, 2)));
+        f.instruction(&Instruction::I32Load(ma(16 + 4 * op_idx, 2)));
         f.instruction(&Instruction::CallIndirect {
           type_index: Self::thunk_type_idx(count),
           table_index: 0,
@@ -6533,6 +6628,16 @@ impl<'a> WasmEmitter<'a> {
           f.instruction(&Instruction::I32Load(ma(off as u64, 2)));
           f.instruction(&Instruction::LocalSet(next_p));
           self.emit_wasm_rc_dec_ptr(f, next_p, fty, scratch, depth + 1);
+        } else if let IrType::EnumPtr(child_eid) = fty
+          && let Some(&slot) = self.vec_drop_enum_slot.get(&child_eid)
+        {
+          f.instruction(&Instruction::LocalGet(cur_p));
+          f.instruction(&Instruction::I32Load(ma(off as u64, 2)));
+          f.instruction(&Instruction::I32Const(slot as i32));
+          f.instruction(&Instruction::CallIndirect {
+            type_index: 2,
+            table_index: 0,
+          });
         } else if let Some(kind) = fty.rc_kind() {
           f.instruction(&Instruction::LocalGet(cur_p));
           f.instruction(&Instruction::I32Load(ma(off as u64, 2)));

@@ -153,12 +153,6 @@ fn insert_rc_for_fn(func: &mut IrFunction, structs: &[StructLayout], callee_borr
     }
   }
 
-  // Identify locally-created structs/tuples whose fields are uniquely destructured
-  // (e.g. `let (v2, popped) = Vec.pop(v);`) and never escape or get read twice.
-  // Extracting fields from these transfers ownership directly without bumping rc,
-  // preserving `rc == 1` for FBIP in-place reuse and exact `live_allocs == 0` cleanup.
-  let uniquely_destructured = find_uniquely_destructured_aggregates(func, callee_borrows);
-
   // Rewrite each basic block with precise `RcInc` / `RcDec`.
   for bi in 0..num_blocks {
     let bb = &func.blocks[bi];
@@ -265,14 +259,9 @@ fn insert_rc_for_fn(func: &mut IrFunction, structs: &[StructLayout], callee_borr
         new_locs.push(None);
       }
 
-      // StructPtr `RcDec` recursively drops its heap-RC fields when `rc` reaches 0, so
-      // `StructGet` always retains (`RcInc`) extracted heap-RC fields; EnumPtr keeps simple
-      // header-only drop so uniquely destructured enums can still transfer children directly.
-      let transfers_unique_child = match &inst {
-        IrInst::EnumPayloadGet { base, .. } => !after.contains(base) && uniquely_destructured.contains(base),
-        _ => false,
-      };
-      let extracts_borrowed_child = inst_extracts_child_ptr(&inst) && !transfers_unique_child;
+      // Both `StructPtr` and `EnumPtr` `RcDec` recursively drop heap-RC fields/payloads when `rc`
+      // reaches 0, so `StructGet` and `EnumPayloadGet` always retain (`RcInc`) extracted children.
+      let extracts_borrowed_child = inst_extracts_child_ptr(&inst);
       new_insts.push(inst);
       new_locs.push(inst_loc);
 
@@ -684,60 +673,4 @@ fn inst_extracts_child_ptr(inst: &IrInst) -> bool {
       | IrInst::SortedMapEntryKey { .. }
       | IrInst::SortedMapEntryVal { .. }
   )
-}
-
-/// Finds locally-produced aggregate locals (`StructPtr` / `EnumPtr`) that never escape
-/// (never returned, passed to calls, copied, or stored into another aggregate) and whose
-/// fields/payloads are extracted at most once per `(tag, field_idx)`.
-fn find_uniquely_destructured_aggregates(func: &IrFunction, callee_borrows: &[Vec<bool>]) -> HashSet<LocalId> {
-  let param_set: HashSet<LocalId> = func.params.iter().map(|(id, _, _)| *id).collect();
-  let mut candidate: HashSet<LocalId> = HashSet::new();
-  let mut disqualified: HashSet<LocalId> = HashSet::new();
-  let mut seen_struct_fields: HashMap<LocalId, HashSet<usize>> = HashMap::new();
-  let mut seen_enum_fields: HashMap<LocalId, HashSet<(u32, usize)>> = HashMap::new();
-
-  for bb in &func.blocks {
-    for inst in &bb.insts {
-      if let Some(d) = inst_def(inst)
-        && !param_set.contains(&d)
-        && matches!(
-          func.locals.get(d.0 as usize),
-          Some(crate::ir::IrType::StructPtr(_) | crate::ir::IrType::EnumPtr(_))
-        )
-      {
-        candidate.insert(d);
-      }
-
-      // Any consumed use disqualifies the local from being a non-escaping destructured aggregate.
-      for u in inst_consumed_uses(inst, callee_borrows) {
-        disqualified.insert(u);
-      }
-
-      match inst {
-        IrInst::StructGet { base, field_idx, .. } => {
-          if !seen_struct_fields.entry(*base).or_default().insert(*field_idx) {
-            disqualified.insert(*base);
-          }
-        }
-        IrInst::EnumTag { .. } => {}
-        IrInst::EnumPayloadGet {
-          base, tag, field_idx, ..
-        } => {
-          if !seen_enum_fields.entry(*base).or_default().insert((*tag, *field_idx)) {
-            disqualified.insert(*base);
-          }
-        }
-        _ => {
-          for u in inst_borrowed_uses(inst, callee_borrows) {
-            disqualified.insert(u);
-          }
-        }
-      }
-    }
-    for u in term_uses(&bb.term) {
-      disqualified.insert(u);
-    }
-  }
-
-  candidate.into_iter().filter(|id| !disqualified.contains(id)).collect()
 }

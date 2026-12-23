@@ -559,9 +559,9 @@ fn main() {
 
   let (wcode, wout, wlive) = run_wasm_checked(src);
   assert_eq!(wcode, 0);
-  // `Vec[StructPtr]` (`store_in_vec`) is now freed cleanly (0 leak); only `EffectDict`
-  // captured `env_ptr` (`cross_handle`, +1) still does a shallow free on boxed StructPtrs.
-  assert_eq!(wlive, 1);
+  // Both `Vec[StructPtr]` (`store_in_vec`) and `EffectDict` captured `env_ptr` (`cross_handle`)
+  // are now freed recursively with zero leaked allocations.
+  assert_eq!(wlive, 0);
   // t=7, o=11, r1=15, r2=11, r3=100, r4=10, r5=12+6+16=34
   assert_eq!(wout, "7,11,15,11,100,10,34\n");
   verify_llvm_opt(src);

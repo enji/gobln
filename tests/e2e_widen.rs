@@ -243,20 +243,23 @@ fn main() { let _ = folded(); }
 #[test]
 fn widen_negative_diagnostics_and_category_hints() {
   let cases = [
-    // Platform-width `usize` rejections (MUST NOT claim plain narrowing!)
-    ("usize_to_i64", "fn f(x: usize) -> i64 { widen[i64](x) }", "wasm32"),
-    ("usize_to_u32", "fn f(x: usize) -> u32 { widen[u32](x) }", "wasm32"),
-    ("u64_to_usize", "fn f(x: u64) -> usize { widen[usize](x) }", "wasm32"),
-    ("i64_to_usize", "fn f(x: i64) -> usize { widen[usize](x) }", "wasm32"),
-    ("i32_to_usize", "fn f(x: i32) -> usize { widen[usize](x) }", "wasm32"),
-    ("usize_to_f64", "fn f(x: usize) -> f64 { widen[f64](x) }", "wasm32"),
+    // Platform-width `usize` rejections (MUST NOT claim plain narrowing or stale wasm32 32-bit lowering!)
+    ("usize_to_i64", "fn f(x: usize) -> i64 { widen[i64](x) }", "platform-width"),
+    ("usize_to_u32", "fn f(x: usize) -> u32 { widen[u32](x) }", "platform-width"),
+    ("u64_to_usize", "fn f(x: u64) -> usize { widen[usize](x) }", "platform-width"),
+    ("i64_to_usize", "fn f(x: i64) -> usize { widen[usize](x) }", "platform-width"),
+    ("i32_to_usize", "fn f(x: i32) -> usize { widen[usize](x) }", "platform-width"),
+    ("usize_to_f64", "fn f(x: usize) -> f64 { widen[f64](x) }", "platform-width"),
     // Lossy int <-> float rejections
     ("i64_to_f64", "fn f(x: i64) -> f64 { widen[f64](x) }", "significand precision"),
     ("u64_to_f64", "fn f(x: u64) -> f64 { widen[f64](x) }", "significand precision"),
     ("i32_to_f32", "fn f(x: i32) -> f32 { widen[f32](x) }", "significand precision"),
     ("u32_to_f32", "fn f(x: u32) -> f32 { widen[f32](x) }", "significand precision"),
-    ("f64_to_i64", "fn f(x: f64) -> i64 { widen[i64](x) }", "fractional precision"),
-    ("f32_to_i32", "fn f(x: f32) -> i32 { widen[i32](x) }", "fractional precision"),
+    ("f64_to_i64", "fn f(x: f64) -> i64 { widen[i64](x) }", "narrow[i64]"),
+    ("f64_to_i32", "fn f(x: f64) -> i32 { widen[i32](x) }", "narrow[i32]"),
+    ("f32_to_i32", "fn f(x: f32) -> i32 { widen[i32](x) }", "narrow[i32]"),
+    ("f64_to_u64", "fn f(x: f64) -> u64 { widen[u64](x) }", "fractional precision"),
+    ("f32_to_i64", "fn f(x: f32) -> i64 { widen[i64](x) }", "fractional precision"),
     // Signedness flips
     ("i32_to_u64", "fn f(x: i32) -> u64 { widen[u64](x) }", "Negative"),
     ("i64_to_u64", "fn f(x: i64) -> u64 { widen[u64](x) }", "bitcast[u64]"),
@@ -282,6 +285,20 @@ fn widen_negative_diagnostics_and_category_hints() {
       "case `{name}` expected hint containing `{hint_substr}`, got {:?}",
       d.hint
     );
+    if matches!(name, "f64_to_u64" | "f32_to_i64") {
+      assert!(
+        d.hint.as_deref().is_some_and(|h| !h.contains("narrow[")),
+        "unsupported float->int case `{name}` must NOT suggest narrow[...], got {:?}",
+        d.hint
+      );
+    }
+    if name.starts_with("usize_") || name.ends_with("_usize") {
+      assert!(
+        d.hint.as_deref().is_some_and(|h| !h.contains("32-bit on `wasm32`")),
+        "usize case `{name}` must NOT contain stale 32-bit wasm32 claim, got {:?}",
+        d.hint
+      );
+    }
     if name == "usize_to_i64" {
       assert!(
         d.hint.as_deref().is_some_and(|h| h.contains("64-bit")),
