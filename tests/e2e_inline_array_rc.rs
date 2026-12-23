@@ -319,3 +319,232 @@ fn run_all() with(Console) {
 "#;
   verify_dual_backend("arr_ctrl_large", uses, src, "ok_arr_ctrl\n");
 }
+
+#[test]
+fn option_b1_escaping_returns_structs_enums_containers_and_closures() {
+  let uses = "use std.testing.assert;\nuse std.collections.array;\nuse std.collections.deque.{self, Deque};";
+  let src = r#"
+type Point = (x: f64, y: f64, z: f64) derive(Eq);
+type Named = (label: String, nums: Vec[i64]);
+
+type BoxI64 = (a: Array[i64, 4]);
+type BoxPoint = (a: Array[Point, 2]);
+type BoxNamed = (a: Array[Named, 2]);
+
+enum WrapI64 {
+  Has(Array[i64, 4]),
+  Empty,
+}
+
+enum WrapNamed {
+  Has(Array[Named, 2]),
+  Empty,
+}
+
+fn clobber(seed: i64) -> i64 {
+  let tmp: Array[i64, 8] = [seed, seed + 1, seed + 2, seed + 3, seed + 4, seed + 5, seed + 6, seed + 7];
+  tmp[0usize] + tmp[3usize] + tmp[7usize]
+}
+
+fn make_big_i64(base: i64) -> Array[i64, 4] {
+  [base + 1, base + 2, base + 3, base + 4]
+}
+
+fn make_f64_arr(x: f64) -> Array[f64, 2] {
+  [x, x * 2.5]
+}
+
+fn make_u8_arr(b: u8) -> Array[u8, 4] {
+  [b, 2u8, 3u8, 4u8]
+}
+
+fn make_named_arr(tag: String) -> Array[Named, 2] {
+  [Named(label: "a_{tag}", nums: [1, 2]), Named(label: "b_{tag}", nums: [3])]
+}
+
+fn make_point_arr(x: f64) -> Array[Point, 2] {
+  [Point(x: x, y: 2.0, z: 3.0), Point(x: 4.0, y: x + 5.0, z: 6.0)]
+}
+
+fn make_nested_i64(k: i64) -> Array[Array[i64, 2], 2] {
+  [[k, k + 1], [k + 2, k + 3]]
+}
+
+fn make_nested_named(tag: String) -> Array[Array[Named, 2], 2] {
+  [
+    [Named(label: "r0c0_{tag}", nums: [1]), Named(label: "r0c1_{tag}", nums: [2])],
+    [Named(label: "r1c0_{tag}", nums: [3]), Named(label: "r1c1_{tag}", nums: [4])],
+  ]
+}
+
+fn pick_arr(flag: bool) -> Array[Named, 2] {
+  let a: Array[Named, 2] = [Named(label: "t0_{1}", nums: [10]), Named(label: "t1_{2}", nums: [20])];
+  let b: Array[Named, 2] = [Named(label: "f0_{3}", nums: [30]), Named(label: "f1_{4}", nums: [40])];
+  if flag { a } else { b }
+}
+
+fn match_ret(k: i64) -> Array[i64, 4] {
+  match k {
+    0 -> make_big_i64(10),
+    _ -> {
+      let x: Array[i64, 4] = [21, 22, 23, 24];
+      x
+    },
+  }
+}
+
+fn shared_set_ret() -> (Array[Named, 2], Array[Named, 2]) {
+  let a: Array[Named, 2] = [Named(label: "sh0_{1}", nums: [1]), Named(label: "sh1_{2}", nums: [2])];
+  let b = array.set(a, 0usize, Named(label: "sh0_new_{9}", nums: [9]));
+  (a, b)
+}
+
+fn make_str_arr(tag: String) -> Array[String, 2] {
+  ["x_{tag}", "y_{tag}"]
+}
+
+fn make_vec_arr(k: i64) -> Array[Vec[i64], 2] {
+  [[k, k + 1], [k + 2]]
+}
+
+fn make_opt_arr(tag: String) -> Array[Option[String], 2] {
+  [Some("o_{tag}"), None]
+}
+
+fn make_box_named(tag: String) -> BoxNamed {
+  BoxNamed(a: make_named_arr(tag))
+}
+
+fn make_wrap_named(flag: bool, tag: String) -> WrapNamed {
+  if flag { WrapNamed.Has(make_named_arr(tag)) } else { WrapNamed.Empty }
+}
+
+fn make_closure_capturing_arr(tag: String) -> fn(usize) -> String {
+  let captured: Array[Named, 2] = make_named_arr(tag);
+  |i| captured[i].label
+}
+
+fn run_all() with(Console) {
+  // 1. Non-inlined returns + intervening stack clobber
+  let a = make_big_i64(10);
+  let _ = clobber(777);
+  assert(a[0usize] == 11 && a[1usize] == 12 && a[2usize] == 13 && a[3usize] == 14);
+  let af = make_f64_arr(3.0);
+  let au = make_u8_arr(9u8);
+  let _ = clobber(555);
+  assert(af[0usize] == 3.0 && af[1usize] == 7.5 && au[0usize] == 9u8 && au[3usize] == 4u8);
+
+  // 2. Named, Point, String, Vec, Option, and nested arrays returned by value
+  let an = make_named_arr("ret");
+  let ap = make_point_arr(1.5);
+  let astr = make_str_arr("st");
+  let av = make_vec_arr(50);
+  let ao = make_opt_arr("op");
+  assert(an[0usize].label == "a_ret" && len(an[1usize].nums) == 1usize);
+  assert(ap[0usize].x == 1.5 && ap[1usize].y == 6.5);
+  assert(astr[1usize] == "y_st" && av[0usize][1usize] == 51);
+  assert(match ao[0usize] { Some(s) -> s == "o_op", None -> false });
+
+  let ni = make_nested_i64(10);
+  assert(ni[0usize][0usize] == 10 && ni[1usize][1usize] == 13);
+  let nn = make_nested_named("nest");
+  let _ = clobber(123);
+  assert(nn[1usize][0usize].label == "r1c0_nest" && nn[0usize][1usize].label == "r0c1_nest");
+
+  // 3. Struct & enum fields + extract-past-parent-drop
+  let bi = BoxI64(a: make_big_i64(20));
+  let bp = BoxPoint(a: make_point_arr(2.0));
+  let bn = make_box_named("bx");
+  assert(bi.a[3usize] == 24 && bp.a[1usize].y == 7.0 && bn.a[0usize].label == "a_bx");
+  let esc_from_box = {
+    let tmp_b = make_box_named("esc");
+    tmp_b.a
+  };
+  assert(esc_from_box[1usize].label == "b_esc");
+
+  let wi = WrapI64.Has(make_big_i64(30));
+  let wn = make_wrap_named(true, "wr");
+  let _ = make_wrap_named(false, "no");
+  assert(match wi { WrapI64.Has(arr) -> arr[2usize] == 33, WrapI64.Empty -> false });
+  assert(match wn { WrapNamed.Has(arr) -> arr[1usize].label == "b_wr", WrapNamed.Empty -> false });
+
+  // 4. Vec[BoxArr], Vec[Option[Array[T, N]]], Map, SortedMap, Deque
+  let vb: Vec[BoxNamed] = [make_box_named("v0"), make_box_named("v1")];
+  assert(vb[1usize].a[0usize].label == "a_v1");
+  let vo: Vec[Option[Array[Named, 2]]] = [Some(make_named_arr("vo0")), None, Some(make_named_arr("vo2"))];
+  assert(match vo[2usize] { Some(x) -> x[1usize].label == "b_vo2", None -> false });
+
+  let m0 = map.insert(map.new[String, Array[Named, 2]](), "k1_{1}", make_named_arr("m1"));
+  let m1 = map.insert(m0, "k1_{1}", make_named_arr("m2"));
+  assert(match map.get(m1, "k1_1") { Some(x) -> x[0usize].label == "a_m2", None -> false });
+
+  let sm0 = sorted_map.insert(sorted_map.new[String, Array[i64, 4]](), "z_{1}", make_big_i64(100));
+  assert(match sorted_map.get(sm0, "z_1") { Some(x) -> x[0usize] == 101, None -> false });
+
+  let d0 = deque.push_back(deque.new[Array[Named, 2]](), make_named_arr("d0"));
+  let d1 = deque.push_front(d0, make_named_arr("d1"));
+  assert(len(d1) == 2usize);
+
+  // 5. Conditional / match returns, copy alias, shared array.set, closure capture
+  let p_true = pick_arr(true);
+  let p_alias = p_true;
+  assert(p_true[0usize].label == "t0_1" && p_alias[1usize].label == "t1_2");
+  let mr = match_ret(1);
+  assert(mr[0usize] == 21 && mr[3usize] == 24);
+  let (sa, sb) = shared_set_ret();
+  assert(sa[0usize].label == "sh0_1" && sb[0usize].label == "sh0_new_9" && sb[1usize].label == "sh1_2");
+
+  let cl = make_closure_capturing_arr("cl");
+  assert(cl(0usize) == "a_cl" && cl(1usize) == "b_cl");
+
+  // 6. array.from_vec Some/None for i64, Point, Named
+  let fv_i_some = array.from_vec[4]([1, 2, 3, 4]);
+  let fv_i_none = array.from_vec[4]([1, 2]);
+  assert(match fv_i_some { Some(x) -> x[3usize] == 4, None -> false });
+  assert(match fv_i_none { None -> true, Some(_) -> false });
+  let fv_p_some = array.from_vec[2]([Point(x: 1.0, y: 2.0, z: 3.0), Point(x: 4.0, y: 5.0, z: 6.0)]);
+  assert(match fv_p_some { Some(x) -> x[1usize].z == 6.0, None -> false });
+  let fv_n_some = array.from_vec[2]([Named(label: "fn0_{1}", nums: [7]), Named(label: "fn1_{2}", nums: [8])]);
+  assert(match fv_n_some { Some(x) -> x[0usize].label == "fn0_1" && x[1usize].nums[0usize] == 8, None -> false });
+
+  Console.println("ok_b1_all");
+}
+"#;
+  verify_dual_backend("arr_b1_all", uses, src, "ok_b1_all\n");
+}
+
+#[test]
+fn option_b1_loop_stress_no_leak_and_no_shadow_stack_trap() {
+  // 5000 iterations of `array.from_vec[4]` (> 160 KB if leaked to 64 KB Wasm shadow stack)
+  // plus 5000 iterations of non-inlined `make_big_i64` must stay strictly leak-free and trap-free.
+  let uses = "use std.testing.assert;\nuse std.collections.array;";
+  let src = r#"
+fn make_big_i64(k: i64) -> Array[i64, 4] {
+  [k, k + 1, k + 2, k + 3]
+}
+
+fn run_all() with(Console) {
+  let acc1 = (0..5000).fold(0, |acc, i| {
+    let v: Vec[i64] = [i, i + 1, i + 2, i + 3];
+    let opt = array.from_vec[4](v);
+    let hit = match opt {
+      Some(a) -> a[3usize],
+      None -> -1,
+    };
+    let short_v: Vec[i64] = [i, i + 1];
+    let miss = match array.from_vec[4](short_v) {
+      Some(_) -> 1,
+      None -> 0,
+    };
+    acc + hit + miss
+  });
+  let acc2 = (0..5000).fold(0, |acc, i| {
+    let a = make_big_i64(i);
+    acc + a[0usize] + a[3usize]
+  });
+  assert(acc1 == 12512500 && acc2 == 25010000);
+  Console.println("ok_b1_loop");
+}
+"#;
+  verify_dual_backend("arr_b1_loop", uses, src, "ok_b1_loop\n");
+}

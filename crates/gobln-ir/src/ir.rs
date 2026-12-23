@@ -489,11 +489,12 @@ pub enum IrInst {
     field_idx: usize,
   },
 
-  // ===== Inline Fixed-Size Stack Array[T, N] (Zero Heap Allocation) =====
+  // ===== Inline Fixed-Size Stack Array[T, N] (Stack `rc = -1`, Heap RC `rc = 1` on escape) =====
   InlineArrayNew {
     dst: LocalId,
     layout_id: ArrayLayoutId,
     elems: Vec<LocalId>,
+    heap: bool,
   },
   /// Static bounds-checked constant index load (ZERO runtime bounds check).
   InlineArrayGetConst {
@@ -516,6 +517,7 @@ pub enum IrInst {
     index: LocalId,
     index_ty: IrType,
     value: LocalId,
+    heap: bool,
   },
   InlineArrayFromVec {
     dst: LocalId,

@@ -18,7 +18,7 @@ use crate::ir::{
   Terminator, TraitDict,
 };
 use crate::layout::{align_up, build_enum_layout, build_struct_layout};
-use crate::rc::insert_reference_counting;
+use crate::rc::{insert_reference_counting, promote_escaping_inline_arrays};
 
 pub const OPTION_TAG_NONE: u32 = 0;
 pub const OPTION_TAG_SOME: u32 = 1;
@@ -37,6 +37,7 @@ pub fn lower_program(program: &TypedProgram) -> IrModule {
   let mut ir = lower_program_raw(program);
   optimize_pre_rc(&mut ir, &OptOptions::default());
   fuse_pod_vec_accesses(&mut ir);
+  promote_escaping_inline_arrays(&mut ir);
   infer_borrows(&mut ir);
   insert_reference_counting(&mut ir);
   eliminate_dead_code(&mut ir, false);
@@ -49,6 +50,7 @@ pub fn lower_program_for_tests(program: &TypedProgram) -> IrModule {
   let mut ir = lower_program_raw(program);
   optimize_pre_rc(&mut ir, &OptOptions::default());
   fuse_pod_vec_accesses(&mut ir);
+  promote_escaping_inline_arrays(&mut ir);
   infer_borrows(&mut ir);
   insert_reference_counting(&mut ir);
   eliminate_dead_code(&mut ir, true);
@@ -220,6 +222,7 @@ pub fn lower_program_for_reactor(program: &TypedProgram, export_names: &[String]
 
   optimize_pre_rc(&mut ir, &OptOptions::default());
   fuse_pod_vec_accesses(&mut ir);
+  promote_escaping_inline_arrays(&mut ir);
   infer_borrows(&mut ir);
   insert_reference_counting(&mut ir);
   eliminate_dead_code(&mut ir, false);
@@ -3305,6 +3308,7 @@ impl<'m> FnBuilder<'m> {
             dst,
             layout_id,
             elems: elem_locals,
+            heap: false,
           });
           Some(dst)
         }
@@ -5375,6 +5379,7 @@ impl<'m> FnBuilder<'m> {
           index: idx,
           index_ty: idx_ty,
           value: val,
+          heap: false,
         });
         Some(dst)
       }

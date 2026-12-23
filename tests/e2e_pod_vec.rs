@@ -501,15 +501,12 @@ fn run_all() with(Console) {
 
 #[test]
 fn inline_array_and_vec_pod_roundtrip() {
-  // Verifies `vec.from_array` and `array.from_vec` correctness for POD structs on both backends.
-  // Under Option C, non-escaping `arr` drops its 2 boxed `Point` elements on scope exit (`live`
-  // dropped from 4 -> 2); only the 2 slots inside the escaping `Option[Array[Point, 2]]` remain
-  // for the follow-up escaping-InlineArray task.
+  // Under Option B1, escaping `Option[Array[Point, 2]]` is heap RC-promoted so both
+  // Core Wasm (`live == 0`) and Native LLVM (`TELEMETRY=1`, `delta == 0`) are strictly leak-free.
+  let uses = "use std.testing.assert;\nuse std.collections.array;";
   let src = r#"
-use std.testing.assert;
-use std.collections.array;
 type Point = (x: f64, y: f64, z: f64) derive(Eq);
-fn main() with(Console) {
+fn run_all() with(Console) {
   let arr: Array[Point, 2] = [Point(x: 10.0, y: 20.0, z: 30.0), Point(x: 40.0, y: 50.0, z: 60.0)];
   let v_from_arr = vec.from_array(arr);
   assert(len(v_from_arr) == 2usize && v_from_arr[1usize].y == 50.0);
@@ -521,14 +518,7 @@ fn main() with(Console) {
   Console.println("ok_arr_rt");
 }
 "#;
-  let (code, wasm_out, live) = run_wasm_checked(src);
-  assert_eq!(code, 0);
-  assert_eq!(wasm_out, "ok_arr_rt\n");
-  assert_eq!(live, 2, "only the 2 slots inside escaping Option[Array[Point, 2]] should remain");
-
-  let ir = compile_ir(src);
-  let raw_ll = emit_llvm_ir(&ir, EmitMode::Executable);
-  let _ = optimize_llvm_ir(&raw_ll, OptLevel::O2).expect("LLVM opt -O2 verifier must pass");
+  verify_dual_backend("arr_pod_rt", uses, src, "ok_arr_rt\n");
 }
 
 #[test]

@@ -195,6 +195,7 @@ impl<'a> LlvmEmitter<'a> {
     for f in &self.ir.functions {
       self.emit_function(f);
     }
+    self.emit_array_drop_helpers();
     self.emit_struct_drop_helpers();
     self.emit_enum_drop_helpers();
     self.emit_env_drop_helpers();
@@ -548,7 +549,7 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
       if let IrType::InlineArray(aid) = ty {
         let alayout = &self.ir.inline_arrays[aid.0 as usize];
         let elem_sz = native_size(alayout.elem_ty).max(4);
-        let bytes = (alayout.len as u64 * elem_sz).max(16);
+        let bytes = 16 + (alayout.len as u64 * elem_sz).max(16);
         let _ = writeln!(self.out, "  %arr_stk_{idx} = alloca [{bytes} x i8], align 16");
       }
       if let Some(sz) = stack_promotable.get(&LocalId(idx as u32)) {
@@ -1504,16 +1505,32 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
         self.store_local(ir_fn, *dst, &v);
       }
 
-      // ===== Inline Fixed-Size Stack Array[T, N] (Zero Heap Allocation, SROA-Promoted) =====
-      IrInst::InlineArrayNew { dst, layout_id, elems } => {
+      // ===== Inline Fixed-Size Array[T, N] (Option B1: Stack `rc=-1`, Heap RC `rc=1` on escape) =====
+      IrInst::InlineArrayNew {
+        dst,
+        layout_id,
+        elems,
+        heap,
+      } => {
         let al = self.ir.inline_arrays[layout_id.0 as usize].clone();
         let esz = native_size(al.elem_ty).max(4);
-        let stk = format!("%arr_stk_{}", dst.0);
+        let total = 16 + (al.len as u64 * esz).max(16);
+        let (ptr_sym, rc_init) = if *heap {
+          let p = self.tmp();
+          let _ = writeln!(self.out, "  {p} = call noalias ptr @gob_alloc_uninit(i64 {total})");
+          (p, 1i64)
+        } else {
+          (format!("%arr_stk_{}", dst.0), -1i64)
+        };
+        let _ = writeln!(self.out, "  store i64 {rc_init}, ptr {ptr_sym}");
+        let sz_p = self.tmp();
+        let _ = writeln!(self.out, "  {sz_p} = getelementptr i8, ptr {ptr_sym}, i64 8");
+        let _ = writeln!(self.out, "  store i64 {total}, ptr {sz_p}");
         for (i, &elid) in elems.iter().enumerate() {
           let v = self.load_local(ir_fn, elid);
-          self.store_mem_at(&stk, (i as u64) * esz, al.elem_ty, &v);
+          self.store_mem_at(&ptr_sym, 16 + (i as u64) * esz, al.elem_ty, &v);
         }
-        self.store_local(ir_fn, *dst, &stk);
+        self.store_local(ir_fn, *dst, &ptr_sym);
       }
       IrInst::InlineArrayGetConst {
         dst,
@@ -1524,7 +1541,7 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
         let al = self.ir.inline_arrays[layout_id.0 as usize].clone();
         let esz = native_size(al.elem_ty).max(4);
         let bp = self.load_local(ir_fn, *base);
-        let v = self.load_mem_at(&bp, (*idx as u64) * esz, al.elem_ty);
+        let v = self.load_mem_at(&bp, 16 + (*idx as u64) * esz, al.elem_ty);
         self.store_local(ir_fn, *dst, &v);
       }
       IrInst::InlineArrayGetDyn {
@@ -1542,7 +1559,7 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
         let gep = self.tmp();
         let _ = writeln!(self.out, "  {off} = mul i64 {idx64}, {esz}");
         let _ = writeln!(self.out, "  {gep} = getelementptr i8, ptr {bp}, i64 {off}");
-        let v = self.load_mem_at(&gep, 0, al.elem_ty);
+        let v = self.load_mem_at(&gep, 16, al.elem_ty);
         self.store_local(ir_fn, *dst, &v);
       }
       IrInst::InlineArraySet {
@@ -1551,28 +1568,46 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
         layout_id,
         index,
         value,
+        heap,
         ..
       } => {
         let al = self.ir.inline_arrays[layout_id.0 as usize].clone();
         let esz = native_size(al.elem_ty).max(4);
-        let total = (al.len as u64 * esz).max(16);
+        let data_bytes = al.len as u64 * esz;
+        let total = 16 + data_bytes.max(16);
         let bp = self.load_local(ir_fn, *base);
-        let stk = format!("%arr_stk_{}", dst.0);
-        let _ = writeln!(
-          self.out,
-          "  call void @llvm.memcpy.p0.p0.i64(ptr {stk}, ptr {bp}, i64 {total}, i1 false)"
-        );
+        let (dst_p, rc_init) = if *heap {
+          let p = self.tmp();
+          let _ = writeln!(self.out, "  {p} = call noalias ptr @gob_alloc_uninit(i64 {total})");
+          (p, 1i64)
+        } else {
+          (format!("%arr_stk_{}", dst.0), -1i64)
+        };
+        let _ = writeln!(self.out, "  store i64 {rc_init}, ptr {dst_p}");
+        let sz_p = self.tmp();
+        let _ = writeln!(self.out, "  {sz_p} = getelementptr i8, ptr {dst_p}, i64 8");
+        let _ = writeln!(self.out, "  store i64 {total}, ptr {sz_p}");
+        if data_bytes > 0 {
+          let dst_data = self.tmp();
+          let src_data = self.tmp();
+          let _ = writeln!(self.out, "  {dst_data} = getelementptr i8, ptr {dst_p}, i64 16");
+          let _ = writeln!(self.out, "  {src_data} = getelementptr i8, ptr {bp}, i64 16");
+          let _ = writeln!(
+            self.out,
+            "  call void @llvm.memcpy.p0.p0.i64(ptr {dst_data}, ptr {src_data}, i64 {data_bytes}, i1 false)"
+          );
+        }
         let idx64 = self.load_as_i64(ir_fn, *index);
         if gobln_ir::inline_array_elem_needs_drop(*layout_id, &self.ir.inline_arrays) {
-          self.emit_llvm_inline_array_rc_inc_elems(&stk, *layout_id, Some(&idx64));
+          self.emit_llvm_inline_array_rc_inc_elems(&dst_p, *layout_id, Some(&idx64));
         }
         let val = self.load_local(ir_fn, *value);
         let off = self.tmp();
         let gep = self.tmp();
         let _ = writeln!(self.out, "  {off} = mul i64 {idx64}, {esz}");
-        let _ = writeln!(self.out, "  {gep} = getelementptr i8, ptr {stk}, i64 {off}");
-        self.store_mem_at(&gep, 0, al.elem_ty, &val);
-        self.store_local(ir_fn, *dst, &stk);
+        let _ = writeln!(self.out, "  {gep} = getelementptr i8, ptr {dst_p}, i64 {off}");
+        self.store_mem_at(&gep, 16, al.elem_ty, &val);
+        self.store_local(ir_fn, *dst, &dst_p);
       }
       IrInst::InlineArrayDropElems { arr, layout_id } => {
         let ap = self.load_local(ir_fn, *arr);
@@ -1604,21 +1639,25 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
             .expect("pod layout");
           let nl = self.layouts.structs[pod_sid.0 as usize].clone();
           let sl = self.ir.structs[pod_sid.0 as usize].clone();
-          let bytes = (al.len as u64 * esz).max(16);
+          let bytes = 16 + (al.len as u64 * esz).max(16);
           let arr_buf = self.tmp();
-          let _ = writeln!(self.out, "  {arr_buf} = call ptr @gob_alloc(i64 {bytes})");
+          let sz_p = self.tmp();
+          let _ = writeln!(self.out, "  {arr_buf} = call noalias ptr @gob_alloc_uninit(i64 {bytes})");
+          let _ = writeln!(self.out, "  store i64 1, ptr {arr_buf}");
+          let _ = writeln!(self.out, "  {sz_p} = getelementptr i8, ptr {arr_buf}, i64 8");
+          let _ = writeln!(self.out, "  store i64 {bytes}, ptr {sz_p}");
           for i in 0..al.len {
             let p = self.tmp();
-            let sz_p = self.tmp();
+            let psz_p = self.tmp();
             let payload_p = self.tmp();
             let _ = writeln!(self.out, "  {p} = call noalias ptr @gob_alloc_uninit(i64 {})", nl.total_size);
             let _ = writeln!(self.out, "  store i64 1, ptr {p}");
-            let _ = writeln!(self.out, "  {sz_p} = getelementptr i8, ptr {p}, i64 8");
-            let _ = writeln!(self.out, "  store i64 {}, ptr {sz_p}", nl.total_size);
+            let _ = writeln!(self.out, "  {psz_p} = getelementptr i8, ptr {p}, i64 8");
+            let _ = writeln!(self.out, "  store i64 {}, ptr {psz_p}", nl.total_size);
             let _ = writeln!(self.out, "  {payload_p} = getelementptr i8, ptr {p}, i64 16");
             let _ = writeln!(self.out, "  call void @gob_vec_get_bytes(ptr {vp}, i64 {i}, ptr {payload_p})");
             let _ = (pod.stride, sl.fields.len());
-            self.store_mem_at(&arr_buf, (i as u64) * esz, al.elem_ty, &p);
+            self.store_mem_at(&arr_buf, 16 + (i as u64) * esz, al.elem_ty, &p);
           }
           let some_v = self.emit_alloc_enum(*opt_enum_id, OPTION_TAG_SOME, Some((&arr_buf, IrType::RawPtr)));
           self.store_local(ir_fn, *dst, &some_v);
@@ -1629,21 +1668,21 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
           let _ = writeln!(self.out, "  br label %{done_l}");
           let _ = writeln!(self.out, "{done_l}:");
         } else {
-          let bytes = (al.len as u64 * esz).max(16);
+          let bytes = 16 + (al.len as u64 * esz).max(16);
           let arr_buf = self.tmp();
-          let _ = writeln!(self.out, "  {arr_buf} = call ptr @gob_alloc(i64 {bytes})");
+          let sz_p = self.tmp();
+          let _ = writeln!(self.out, "  {arr_buf} = call noalias ptr @gob_alloc_uninit(i64 {bytes})");
+          let _ = writeln!(self.out, "  store i64 1, ptr {arr_buf}");
+          let _ = writeln!(self.out, "  {sz_p} = getelementptr i8, ptr {arr_buf}, i64 8");
+          let _ = writeln!(self.out, "  store i64 {bytes}, ptr {sz_p}");
           for i in 0..al.len {
             let raw = self.tmp();
             let _ = writeln!(self.out, "  {raw} = call i64 @gob_vec_get_raw(ptr {vp}, i64 {i})");
             let ev = self.unpack_from_i64(&raw, al.elem_ty);
-            if al.elem_ty.is_heap_rc() && al.elem_ty != IrType::FnPtr {
+            if is_rc_or_inline_array(al.elem_ty) && al.elem_ty != IrType::FnPtr {
               let _ = writeln!(self.out, "  call void @gob_rc_inc(ptr {ev})");
-            } else if let IrType::InlineArray(inner_id) = al.elem_ty
-              && gobln_ir::inline_array_elem_needs_drop(inner_id, &self.ir.inline_arrays)
-            {
-              self.emit_llvm_inline_array_rc_inc_elems(&ev, inner_id, None);
             }
-            self.store_mem_at(&arr_buf, (i as u64) * esz, al.elem_ty, &ev);
+            self.store_mem_at(&arr_buf, 16 + (i as u64) * esz, al.elem_ty, &ev);
           }
           let some_v = self.emit_alloc_enum(*opt_enum_id, OPTION_TAG_SOME, Some((&arr_buf, IrType::RawPtr)));
           self.store_local(ir_fn, *dst, &some_v);
@@ -1963,14 +2002,14 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
 
       // ===== Vec[T] =====
       IrInst::VecNew { dst, elem_ty } => {
-        let esz = native_vec_elem_meta(*elem_ty, &self.ir.structs, &self.ir.enums);
+        let esz = native_vec_elem_meta(*elem_ty, &self.ir.structs, &self.ir.enums, &self.ir.inline_arrays);
         let t = self.tmp();
         let _ = writeln!(self.out, "  {t} = call ptr @gob_vec_new(i64 {esz}, i64 4)");
         self.emit_set_vec_drop_fn(&t, *elem_ty);
         self.store_local(ir_fn, *dst, &t);
       }
       IrInst::VecWithCapacity { dst, elem_ty, cap } => {
-        let esz = native_vec_elem_meta(*elem_ty, &self.ir.structs, &self.ir.enums);
+        let esz = native_vec_elem_meta(*elem_ty, &self.ir.structs, &self.ir.enums, &self.ir.inline_arrays);
         let cv = self.load_as_i64(ir_fn, *cap);
         let t = self.tmp();
         let _ = writeln!(self.out, "  {t} = call ptr @gob_vec_new(i64 {esz}, i64 {cv})");
@@ -1978,7 +2017,7 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
         self.store_local(ir_fn, *dst, &t);
       }
       IrInst::VecFromElems { dst, elem_ty, elems } => {
-        let esz = native_vec_elem_meta(*elem_ty, &self.ir.structs, &self.ir.enums);
+        let esz = native_vec_elem_meta(*elem_ty, &self.ir.structs, &self.ir.enums, &self.ir.inline_arrays);
         let cap = elems.len().max(4);
         let mut cur = self.tmp();
         let _ = writeln!(self.out, "  {cur} = call ptr @gob_vec_new(i64 {esz}, i64 {cap})");
@@ -2008,26 +2047,22 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
       IrInst::VecFromInlineArray { dst, arr, layout_id } => {
         let al = self.ir.inline_arrays[layout_id.0 as usize].clone();
         let esz = native_size(al.elem_ty).max(4);
-        let meta = native_vec_elem_meta(al.elem_ty, &self.ir.structs, &self.ir.enums);
+        let meta = native_vec_elem_meta(al.elem_ty, &self.ir.structs, &self.ir.enums, &self.ir.inline_arrays);
         let ap = self.load_local(ir_fn, *arr);
         let mut cur = self.tmp();
         let _ = writeln!(self.out, "  {cur} = call ptr @gob_vec_new(i64 {meta}, i64 {})", al.len);
         self.emit_set_vec_drop_fn(&cur, al.elem_ty);
         let is_pod = gobln_ir::is_inline_pod_struct(&self.ir.structs, al.elem_ty).is_some();
         for i in 0..al.len {
-          let ev = self.load_mem_at(&ap, (i as u64) * esz, al.elem_ty);
+          let ev = self.load_mem_at(&ap, 16 + (i as u64) * esz, al.elem_ty);
           let nxt = self.tmp();
           if is_pod {
             let payload_p = self.tmp();
             let _ = writeln!(self.out, "  {payload_p} = getelementptr i8, ptr {ev}, i64 16");
             let _ = writeln!(self.out, "  {nxt} = call ptr @gob_vec_push_bytes(ptr {cur}, ptr {payload_p})");
           } else {
-            if al.elem_ty.is_heap_rc() && al.elem_ty != IrType::FnPtr {
+            if is_rc_or_inline_array(al.elem_ty) && al.elem_ty != IrType::FnPtr {
               let _ = writeln!(self.out, "  call void @gob_rc_inc(ptr {ev})");
-            } else if let IrType::InlineArray(inner_id) = al.elem_ty
-              && gobln_ir::inline_array_elem_needs_drop(inner_id, &self.ir.inline_arrays)
-            {
-              self.emit_llvm_inline_array_rc_inc_elems(&ev, inner_id, None);
             }
             let p = self.pack_to_i64(&ev, al.elem_ty);
             let _ = writeln!(self.out, "  {nxt} = call ptr @gob_vec_push64(ptr {cur}, i64 {p})");
@@ -2256,7 +2291,7 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
           let raw = self.tmp();
           let _ = writeln!(self.out, "  {raw} = call i64 @gob_vec_get_raw(ptr {vp}, i64 {idx})");
           let v = self.unpack_from_i64(&raw, *elem_ty);
-          if elem_ty.is_heap_rc() {
+          if is_rc_or_inline_array(*elem_ty) {
             let _ = writeln!(self.out, "  call void @gob_rc_inc(ptr {v})");
           }
           v
@@ -2613,8 +2648,9 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
       IrInst::VecAppend { dst, xs, ys, elem_ty } => {
         let xp = self.load_local(ir_fn, *xs);
         let yp = self.load_local(ir_fn, *ys);
-        let is_rc =
-          i32::from(elem_ty.is_heap_rc() && gobln_ir::is_inline_pod_struct(&self.ir.structs, *elem_ty).is_none());
+        let is_rc = i32::from(
+          is_rc_or_inline_array(*elem_ty) && gobln_ir::is_inline_pod_struct(&self.ir.structs, *elem_ty).is_none(),
+        );
         let t = self.tmp();
         let _ = writeln!(self.out, "  {t} = call ptr @gob_vec_append(ptr {xp}, ptr {yp}, i32 {is_rc})");
         self.store_local(ir_fn, *dst, &t);
@@ -2771,7 +2807,7 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
           let raw = self.tmp();
           let _ = writeln!(self.out, "  {raw} = call i64 @gob_slice_get_raw(ptr {sp}, i64 {idx})");
           let ev = self.unpack_from_i64(&raw, *elem_ty);
-          if elem_ty.is_heap_rc() {
+          if is_rc_or_inline_array(*elem_ty) {
             let _ = writeln!(self.out, "  call void @gob_rc_inc(ptr {ev})");
           }
           ev
@@ -2787,8 +2823,9 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
       }
       IrInst::SliceToVec { dst, slice, elem_ty } => {
         let sp = self.load_local(ir_fn, *slice);
-        let is_rc =
-          i32::from(elem_ty.is_heap_rc() && gobln_ir::is_inline_pod_struct(&self.ir.structs, *elem_ty).is_none());
+        let is_rc = i32::from(
+          is_rc_or_inline_array(*elem_ty) && gobln_ir::is_inline_pod_struct(&self.ir.structs, *elem_ty).is_none(),
+        );
         let t = self.tmp();
         let _ = writeln!(self.out, "  {t} = call ptr @gob_slice_to_vec(ptr {sp}, i32 {is_rc})");
         self.store_local(ir_fn, *dst, &t);
@@ -2818,7 +2855,7 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
 
       // ===== Deque[T] =====
       IrInst::DequeNew { dst, elem_ty } => {
-        let esz = native_vec_elem_meta(*elem_ty, &self.ir.structs, &self.ir.enums);
+        let esz = native_vec_elem_meta(*elem_ty, &self.ir.structs, &self.ir.enums, &self.ir.inline_arrays);
         let t = self.tmp();
         let _ = writeln!(self.out, "  {t} = call ptr @gob_deque_new(i64 {esz})");
         match elem_ty {
@@ -2829,6 +2866,9 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
           }
           IrType::EnumPtr(eid) if self.enum_has_rc_payloads(*eid) => {
             let _ = writeln!(self.out, "  call void @gob_deque_set_drop_fn(ptr {t}, ptr @__gob_drop_enum_{})", eid.0);
+          }
+          IrType::InlineArray(aid) if gobln_ir::inline_array_elem_needs_drop(*aid, &self.ir.inline_arrays) => {
+            let _ = writeln!(self.out, "  call void @gob_deque_set_drop_fn(ptr {t}, ptr @__gob_drop_array_{})", aid.0);
           }
           _ => {}
         }
@@ -2922,7 +2962,7 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
         let raw = self.tmp();
         let _ = writeln!(self.out, "  {raw} = call i64 @gob_deque_get_raw(ptr {dp}, i64 {idx})");
         let ev = self.unpack_from_i64(&raw, *elem_ty);
-        if elem_ty.is_heap_rc() {
+        if is_rc_or_inline_array(*elem_ty) {
           let _ = writeln!(self.out, "  call void @gob_rc_inc(ptr {ev})");
         }
         let some_v = self.emit_alloc_enum(*opt_enum_id, OPTION_TAG_SOME, Some((&ev, *elem_ty)));
@@ -3021,7 +3061,7 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
         let raw = self.tmp();
         let _ = writeln!(self.out, "  {raw} = call i64 @gob_map_entry_val(ptr {mp}, i64 {slot})");
         let vv = self.unpack_from_i64(&raw, *val_ty);
-        if val_ty.is_heap_rc() {
+        if is_rc_or_inline_array(*val_ty) {
           let _ = writeln!(self.out, "  call void @gob_rc_inc(ptr {vv})");
         }
         let some_v = self.emit_alloc_enum(*opt_enum_id, OPTION_TAG_SOME, Some((&vv, *val_ty)));
@@ -3053,7 +3093,7 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
       }
       IrInst::MapKeys { dst, map, key_ty } => {
         let mp = self.load_local(ir_fn, *map);
-        let esz = native_vec_elem_meta(*key_ty, &self.ir.structs, &self.ir.enums);
+        let esz = native_vec_elem_meta(*key_ty, &self.ir.structs, &self.ir.enums, &self.ir.inline_arrays);
         let t = self.tmp();
         let _ = writeln!(self.out, "  {t} = call ptr @gob_map_keys_or_vals(ptr {mp}, i32 0, i64 {esz})");
         self.emit_set_vec_drop_fn(&t, *key_ty);
@@ -3061,7 +3101,7 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
       }
       IrInst::MapValues { dst, map, val_ty } => {
         let mp = self.load_local(ir_fn, *map);
-        let esz = native_vec_elem_meta(*val_ty, &self.ir.structs, &self.ir.enums);
+        let esz = native_vec_elem_meta(*val_ty, &self.ir.structs, &self.ir.enums, &self.ir.inline_arrays);
         let t = self.tmp();
         let _ = writeln!(self.out, "  {t} = call ptr @gob_map_keys_or_vals(ptr {mp}, i32 1, i64 {esz})");
         self.emit_set_vec_drop_fn(&t, *val_ty);
@@ -3174,7 +3214,7 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
         let raw = self.tmp();
         let _ = writeln!(self.out, "  {raw} = call i64 @gob_smap_entry_val(ptr {mp}, i64 {pos})");
         let vv = self.unpack_from_i64(&raw, *val_ty);
-        if val_ty.is_heap_rc() {
+        if is_rc_or_inline_array(*val_ty) {
           let _ = writeln!(self.out, "  call void @gob_rc_inc(ptr {vv})");
         }
         let some_v = self.emit_alloc_enum(*opt_enum_id, OPTION_TAG_SOME, Some((&vv, *val_ty)));
@@ -3206,7 +3246,7 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
         let raw = self.tmp();
         let _ = writeln!(self.out, "  {raw} = call i64 @gob_smap_entry_key(ptr {mp}, i64 0)");
         let kv = self.unpack_from_i64(&raw, *key_ty);
-        if key_ty.is_heap_rc() {
+        if is_rc_or_inline_array(*key_ty) {
           let _ = writeln!(self.out, "  call void @gob_rc_inc(ptr {kv})");
         }
         let some_v = self.emit_alloc_enum(*opt_enum_id, OPTION_TAG_SOME, Some((&kv, *key_ty)));
@@ -3220,7 +3260,7 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
       }
       IrInst::SortedMapKeys { dst, map, key_ty } => {
         let mp = self.load_local(ir_fn, *map);
-        let esz = native_vec_elem_meta(*key_ty, &self.ir.structs, &self.ir.enums);
+        let esz = native_vec_elem_meta(*key_ty, &self.ir.structs, &self.ir.enums, &self.ir.inline_arrays);
         let t = self.tmp();
         let _ = writeln!(self.out, "  {t} = call ptr @gob_smap_keys(ptr {mp}, i64 {esz})");
         self.emit_set_vec_drop_fn(&t, *key_ty);
@@ -3473,6 +3513,13 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
         {
           let slow_call = format!("call void @__gob_drop_enum_{}(ptr {p})", eid.0);
           self.emit_inline_rc_dec_with_slow(&p, &slow_call);
+        } else if let IrType::InlineArray(aid) = ty {
+          if gobln_ir::inline_array_elem_needs_drop(aid, &self.ir.inline_arrays) {
+            let slow_call = format!("call void @__gob_drop_array_{}(ptr {p})", aid.0);
+            self.emit_inline_rc_dec_with_slow(&p, &slow_call);
+          } else {
+            let _ = self.emit_inline_rc_dec_simple(&p);
+          }
         } else {
           let k = rc_kind_code(*kind);
           if k == 0 {
@@ -4588,7 +4635,7 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
     let mut call_args = Vec::with_capacity(non_unit.len());
     for (i, &ty) in non_unit.iter().enumerate() {
       let u = self.unpack_from_i64(&format!("%a{i}"), ty);
-      if retain_params && ty.is_heap_rc() {
+      if retain_params && is_rc_or_inline_array(ty) {
         let _ = writeln!(self.out, "  call void @gob_rc_inc(ptr {u})");
       }
       call_args.push(format!("{} {u}", llvm_ty(ty)));
@@ -4656,7 +4703,7 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
   }
 
   fn native_map_rc_tag_and_drop(&self, ty: IrType) -> (i64, String) {
-    let tag = native_vec_elem_meta(ty, &self.ir.structs, &self.ir.enums) >> 32;
+    let tag = native_vec_elem_meta(ty, &self.ir.structs, &self.ir.enums, &self.ir.inline_arrays) >> 32;
     let drop_fn = match ty {
       IrType::StructPtr(sid)
         if !self.ir.structs[sid.0 as usize].is_closure_env && self.struct_has_rc_fields(sid) =>
@@ -4666,6 +4713,9 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
       IrType::EnumPtr(eid) if self.enum_has_rc_payloads(eid) => {
         format!("@__gob_drop_enum_{}", eid.0)
       }
+      IrType::InlineArray(aid) if gobln_ir::inline_array_elem_needs_drop(aid, &self.ir.inline_arrays) => {
+        format!("@__gob_drop_array_{}", aid.0)
+      }
       _ => "null".to_string(),
     };
     (tag, drop_fn)
@@ -4673,7 +4723,12 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
 
   fn emit_llvm_rc_dec_elem(&mut self, val: &str, ty: IrType) {
     if let IrType::InlineArray(inner_id) = ty {
-      self.emit_llvm_inline_array_drop_elems(val, inner_id);
+      if gobln_ir::inline_array_elem_needs_drop(inner_id, &self.ir.inline_arrays) {
+        let slow_call = format!("call void @__gob_drop_array_{}(ptr {val})", inner_id.0);
+        self.emit_inline_rc_dec_with_slow(val, &slow_call);
+      } else {
+        let _ = self.emit_inline_rc_dec_simple(val);
+      }
     } else if ty == IrType::FnPtr {
       let ep = self.tmp();
       let _ = writeln!(self.out, "  {ep} = extractvalue {{ ptr, ptr }} {val}, 1");
@@ -4713,7 +4768,7 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
     let esz = native_size(al.elem_ty).max(4);
     if al.len <= 8 || matches!(al.elem_ty, IrType::InlineArray(_)) {
       for i in 0..al.len {
-        let ev = self.load_mem_at(arr_ptr, (i as u64) * esz, al.elem_ty);
+        let ev = self.load_mem_at(arr_ptr, 16 + (i as u64) * esz, al.elem_ty);
         self.emit_llvm_rc_dec_elem(&ev, al.elem_ty);
       }
     } else {
@@ -4738,7 +4793,7 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
       let gep = self.tmp();
       let _ = writeln!(self.out, "  {off} = mul i64 {idx}, {esz}");
       let _ = writeln!(self.out, "  {gep} = getelementptr i8, ptr {arr_ptr}, i64 {off}");
-      let ev = self.load_mem_at(&gep, 0, al.elem_ty);
+      let ev = self.load_mem_at(&gep, 16, al.elem_ty);
       self.emit_llvm_rc_dec_elem(&ev, al.elem_ty);
       let _ = writeln!(self.out, "  br label %{latch}");
       let _ = writeln!(self.out, "{latch}:");
@@ -4773,10 +4828,8 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
         } else {
           None
         };
-        let ev = self.load_mem_at(arr_ptr, (i as u64) * esz, al.elem_ty);
-        if let IrType::InlineArray(inner_id) = al.elem_ty {
-          self.emit_llvm_inline_array_rc_inc_elems(&ev, inner_id, None);
-        } else if al.elem_ty.is_heap_rc() && al.elem_ty != IrType::FnPtr {
+        let ev = self.load_mem_at(arr_ptr, 16 + (i as u64) * esz, al.elem_ty);
+        if is_rc_or_inline_array(al.elem_ty) && al.elem_ty != IrType::FnPtr {
           let _ = writeln!(self.out, "  call void @gob_rc_inc(ptr {ev})");
         }
         if let Some(e_l) = end_lbl {
@@ -4820,8 +4873,8 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
       let gep = self.tmp();
       let _ = writeln!(self.out, "  {off} = mul i64 {idx}, {esz}");
       let _ = writeln!(self.out, "  {gep} = getelementptr i8, ptr {arr_ptr}, i64 {off}");
-      let ev = self.load_mem_at(&gep, 0, al.elem_ty);
-      if al.elem_ty.is_heap_rc() && al.elem_ty != IrType::FnPtr {
+      let ev = self.load_mem_at(&gep, 16, al.elem_ty);
+      if is_rc_or_inline_array(al.elem_ty) && al.elem_ty != IrType::FnPtr {
         let _ = writeln!(self.out, "  call void @gob_rc_inc(ptr {ev})");
       }
       let _ = writeln!(self.out, "  br label %{latch}");
@@ -4850,7 +4903,43 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
           eid.0
         );
       }
+      IrType::InlineArray(aid) if gobln_ir::inline_array_elem_needs_drop(aid, &self.ir.inline_arrays) => {
+        let _ = writeln!(
+          self.out,
+          "  call void @gob_vec_set_drop_fn(ptr {vec_ptr}, ptr @__gob_drop_array_{})",
+          aid.0
+        );
+      }
       _ => {}
+    }
+  }
+
+  fn emit_array_drop_helpers(&mut self) {
+    for aid_idx in 0..self.ir.inline_arrays.len() {
+      let aid = gobln_ir::ArrayLayoutId(aid_idx as u32);
+      if !gobln_ir::inline_array_elem_needs_drop(aid, &self.ir.inline_arrays) {
+        continue;
+      }
+      let _ = writeln!(self.out, "define internal void @__gob_drop_array_{aid_idx}(ptr %p) {{");
+      let _ = writeln!(self.out, "entry:");
+      let _ = writeln!(self.out, "  %is_null = icmp eq ptr %p, null");
+      let _ = writeln!(self.out, "  br i1 %is_null, label %done, label %check");
+      let _ = writeln!(self.out, "check:");
+      let _ = writeln!(self.out, "  %rc = load i64, ptr %p");
+      let _ = writeln!(self.out, "  %immortal = icmp sle i64 %rc, 0");
+      let _ = writeln!(self.out, "  br i1 %immortal, label %done, label %dec");
+      let _ = writeln!(self.out, "dec:");
+      let _ = writeln!(self.out, "  %next = sub i64 %rc, 1");
+      let _ = writeln!(self.out, "  store i64 %next, ptr %p");
+      let _ = writeln!(self.out, "  %is_zero = icmp eq i64 %next, 0");
+      let _ = writeln!(self.out, "  br i1 %is_zero, label %drop_elems, label %done");
+      let _ = writeln!(self.out, "drop_elems:");
+      self.emit_llvm_inline_array_drop_elems("%p", aid);
+      let _ = writeln!(self.out, "  call void @gob_free(ptr %p)");
+      let _ = writeln!(self.out, "  br label %done");
+      let _ = writeln!(self.out, "done:");
+      let _ = writeln!(self.out, "  ret void");
+      let _ = writeln!(self.out, "}}\n");
     }
   }
 
@@ -4873,7 +4962,7 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
             .payloads
             .iter()
             .enumerate()
-            .filter(|(_, p)| p.ty.is_heap_rc())
+            .filter(|(_, p)| is_rc_or_inline_array(p.ty))
             .map(|(pi, p)| (self.layouts.enums[eid_idx].variants[vi].payload_offsets[pi], p.ty))
             .collect();
           if fields.is_empty() { None } else { Some((v.tag, fields)) }
@@ -4925,6 +5014,14 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
             let _ = writeln!(self.out, "  %efp_{tag}_{fi} = getelementptr i8, ptr %p, i64 {off}");
             let _ = writeln!(self.out, "  %efv_{tag}_{fi} = load ptr, ptr %efp_{tag}_{fi}");
             let _ = writeln!(self.out, "  call void @__gob_drop_enum_{}(ptr %efv_{tag}_{fi})", child_eid.0);
+          } else if let IrType::InlineArray(child_aid) = fty {
+            let _ = writeln!(self.out, "  %efp_{tag}_{fi} = getelementptr i8, ptr %p, i64 {off}");
+            let _ = writeln!(self.out, "  %efv_{tag}_{fi} = load ptr, ptr %efp_{tag}_{fi}");
+            if gobln_ir::inline_array_elem_needs_drop(child_aid, &self.ir.inline_arrays) {
+              let _ = writeln!(self.out, "  call void @__gob_drop_array_{}(ptr %efv_{tag}_{fi})", child_aid.0);
+            } else {
+              let _ = writeln!(self.out, "  call void @gob_rc_dec(ptr %efv_{tag}_{fi}, i32 0)");
+            }
           } else if let Some(kind) = fty.rc_kind() {
             let k = rc_kind_code(kind);
             let _ = writeln!(self.out, "  %efp_{tag}_{fi} = getelementptr i8, ptr %p, i64 {off}");
@@ -4953,7 +5050,7 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
         .fields
         .iter()
         .enumerate()
-        .filter(|(_, f)| f.ty.is_heap_rc())
+        .filter(|(_, f)| is_rc_or_inline_array(f.ty))
         .map(|(i, f)| (self.layouts.structs[sid_idx].field_offsets[i], f.ty))
         .collect();
       let _ = writeln!(self.out, "define internal void @__gob_drop_struct_{sid_idx}(ptr %p) {{");
@@ -4993,6 +5090,14 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
           let _ = writeln!(self.out, "  %fp_{fi} = getelementptr i8, ptr %p, i64 {off}");
           let _ = writeln!(self.out, "  %fv_{fi} = load ptr, ptr %fp_{fi}");
           let _ = writeln!(self.out, "  call void @__gob_drop_enum_{}(ptr %fv_{fi})", child_eid.0);
+        } else if let IrType::InlineArray(child_aid) = fty {
+          let _ = writeln!(self.out, "  %fp_{fi} = getelementptr i8, ptr %p, i64 {off}");
+          let _ = writeln!(self.out, "  %fv_{fi} = load ptr, ptr %fp_{fi}");
+          if gobln_ir::inline_array_elem_needs_drop(child_aid, &self.ir.inline_arrays) {
+            let _ = writeln!(self.out, "  call void @__gob_drop_array_{}(ptr %fv_{fi})", child_aid.0);
+          } else {
+            let _ = writeln!(self.out, "  call void @gob_rc_dec(ptr %fv_{fi}, i32 0)");
+          }
         } else if let Some(kind) = fty.rc_kind() {
           let k = rc_kind_code(kind);
           let _ = writeln!(self.out, "  %fp_{fi} = getelementptr i8, ptr %p, i64 {off}");
@@ -5016,7 +5121,7 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
         .fields
         .iter()
         .enumerate()
-        .filter(|(_, f)| f.ty.is_heap_rc())
+        .filter(|(_, f)| is_rc_or_inline_array(f.ty))
         .map(|(i, f)| (self.layouts.structs[sid_idx].field_offsets[i], f.ty))
         .collect();
       let _ = writeln!(self.out, "define internal void {sym}(ptr %p) {{");
@@ -5044,6 +5149,14 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
           let _ = writeln!(self.out, "  %fp_{fi} = getelementptr i8, ptr %p, i64 {off}");
           let _ = writeln!(self.out, "  %fv_{fi} = load ptr, ptr %fp_{fi}");
           let _ = writeln!(self.out, "  call void @__gob_drop_enum_{}(ptr %fv_{fi})", child_eid.0);
+        } else if let IrType::InlineArray(child_aid) = fty {
+          let _ = writeln!(self.out, "  %fp_{fi} = getelementptr i8, ptr %p, i64 {off}");
+          let _ = writeln!(self.out, "  %fv_{fi} = load ptr, ptr %fp_{fi}");
+          if gobln_ir::inline_array_elem_needs_drop(child_aid, &self.ir.inline_arrays) {
+            let _ = writeln!(self.out, "  call void @__gob_drop_array_{}(ptr %fv_{fi})", child_aid.0);
+          } else {
+            let _ = writeln!(self.out, "  call void @gob_rc_dec(ptr %fv_{fi}, i32 0)");
+          }
         } else if let Some(kind) = fty.rc_kind() {
           let k = rc_kind_code(kind);
           let _ = writeln!(self.out, "  %fp_{fi} = getelementptr i8, ptr %p, i64 {off}");
@@ -5353,22 +5466,28 @@ fn zero_literal(ty: IrType) -> &'static str {
   }
 }
 
+#[inline]
+fn is_rc_or_inline_array(ty: IrType) -> bool {
+  ty.is_heap_rc() || matches!(ty, IrType::InlineArray(_))
+}
+
 fn struct_has_rc_fields_in(structs: &[gobln_ir::StructLayout], sid: StructId) -> bool {
   structs
     .get(sid.0 as usize)
-    .is_some_and(|s| s.fields.iter().any(|f| f.ty.is_heap_rc()))
+    .is_some_and(|s| s.fields.iter().any(|f| is_rc_or_inline_array(f.ty)))
 }
 
 fn enum_has_rc_payloads_in(enums: &[gobln_ir::EnumLayout], eid: EnumId) -> bool {
   enums
     .get(eid.0 as usize)
-    .is_some_and(|e| !e.is_unit_only && e.variants.iter().any(|v| v.payloads.iter().any(|p| p.ty.is_heap_rc())))
+    .is_some_and(|e| !e.is_unit_only && e.variants.iter().any(|v| v.payloads.iter().any(|p| is_rc_or_inline_array(p.ty))))
 }
 
 fn native_vec_elem_meta(
   elem_ty: IrType,
   structs: &[gobln_ir::StructLayout],
   enums: &[gobln_ir::EnumLayout],
+  inline_arrays: &[gobln_ir::InlineArrayLayout],
 ) -> i64 {
   let base = native_size(elem_ty).max(4) as i64;
   match elem_ty {
@@ -5385,6 +5504,13 @@ fn native_vec_elem_meta(
     }
     IrType::EnumPtr(eid) => {
       if enum_has_rc_payloads_in(enums, eid) {
+        base | (12i64 << 32)
+      } else {
+        base | ((0i64 + 1) << 32)
+      }
+    }
+    IrType::InlineArray(aid) => {
+      if gobln_ir::inline_array_elem_needs_drop(aid, inline_arrays) {
         base | (12i64 << 32)
       } else {
         base | ((0i64 + 1) << 32)

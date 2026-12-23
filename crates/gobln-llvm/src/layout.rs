@@ -160,7 +160,10 @@ fn compute_struct(s: &StructLayout) -> NativeStructLayout {
   }
   let c_total_size = align_up(c_off.max(1), c_align);
 
-  let has_rc_fields = s.fields.iter().any(|f| f.ty.is_heap_rc());
+  let has_rc_fields = s
+    .fields
+    .iter()
+    .any(|f| f.ty.is_heap_rc() || matches!(f.ty, IrType::InlineArray(_)));
 
   NativeStructLayout {
     is_c_repr: s.is_c_repr,

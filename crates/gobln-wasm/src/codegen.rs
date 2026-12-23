@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
 
 use gobln_ir::{
-  EnumId, FuncId, HostOp, IrBigIntBinaryOp, IrBigIntUnaryOp, IrBinOp, IrBitUnaryOp, IrFunction, IrInst,
+  ArrayLayoutId, EnumId, FuncId, HostOp, IrBigIntBinaryOp, IrBigIntUnaryOp, IrBinOp, IrBitUnaryOp, IrFunction, IrInst,
   IrMathF64BinaryOp, IrMathF64UnaryOp, IrModule, IrType, IrUnOp, LocalId, OPTION_TAG_NONE, OPTION_TAG_SOME, Ownership,
   RESULT_TAG_ERR, RESULT_TAG_OK, RcKind, SourceLocId, StructId, Terminator,
 };
@@ -91,6 +91,7 @@ enum TableSlot {
   EnvDrop(usize),
   VecStructDrop(usize),
   VecEnumDrop(usize),
+  VecArrayDrop(usize),
 }
 
 struct WasmEmitter<'a> {
@@ -118,6 +119,8 @@ struct WasmEmitter<'a> {
   vec_drop_struct_slot: HashMap<StructId, u32>,
   vec_drop_enums: Vec<EnumId>,
   vec_drop_enum_slot: HashMap<EnumId, u32>,
+  vec_drop_arrays: Vec<ArrayLayoutId>,
+  vec_drop_array_slot: HashMap<ArrayLayoutId, u32>,
   table_entries: Vec<TableSlot>,
   indirect_sigs: Vec<(Vec<ValType>, Option<ValType>)>,
   indirect_sig_idx: HashMap<(Vec<ValType>, Option<ValType>), u32>,
@@ -799,6 +802,8 @@ impl<'a> WasmEmitter<'a> {
     let mut vec_drop_struct_slot: HashMap<StructId, u32> = HashMap::new();
     let mut vec_drop_enums: Vec<EnumId> = Vec::new();
     let mut vec_drop_enum_slot: HashMap<EnumId, u32> = HashMap::new();
+    let mut vec_drop_arrays: Vec<ArrayLayoutId> = Vec::new();
+    let mut vec_drop_array_slot: HashMap<ArrayLayoutId, u32> = HashMap::new();
     let mut table_entries: Vec<TableSlot> = Vec::new();
     let mut indirect_sigs: Vec<(Vec<ValType>, Option<ValType>)> = Vec::new();
     let mut indirect_sig_idx: HashMap<(Vec<ValType>, Option<ValType>), u32> = HashMap::new();
@@ -855,6 +860,15 @@ impl<'a> WasmEmitter<'a> {
         slot
       });
     };
+    let mut register_vec_drop_array = |aid: ArrayLayoutId, entries: &mut Vec<TableSlot>| {
+      vec_drop_array_slot.entry(aid).or_insert_with(|| {
+        let idx = vec_drop_arrays.len();
+        vec_drop_arrays.push(aid);
+        let slot = (entries.len() + 1) as u32;
+        entries.push(TableSlot::VecArrayDrop(idx));
+        slot
+      });
+    };
     let mut register_indirect_sig = |arg_tys: &[IrType], ret_ty: IrType| {
       let mut params = Vec::with_capacity(1 + arg_tys.len());
       params.push(ValType::I32);
@@ -872,21 +886,29 @@ impl<'a> WasmEmitter<'a> {
       });
     };
     for s in &ir.structs {
-      if s.is_closure_env && s.fields.iter().any(|fl| fl.ty.is_heap_rc()) {
+      if s.is_closure_env && s.fields.iter().any(|fl| is_rc_or_inline_array(fl.ty)) {
         register_env_drop(s.id, &mut table_entries);
       }
     }
-    // Register recursive drop thunks for any StructPtr / EnumPtr with RC fields/payloads
-    // reachable as a `Vec` element or nested inside one.
+    // Register recursive drop thunks for any StructPtr / EnumPtr / InlineArray with RC fields/payloads
+    // reachable in a container, closure, or `RcDec`.
     let mut drop_work_s: Vec<StructId> = Vec::new();
     let mut drop_work_e: Vec<EnumId> = Vec::new();
+    let mut drop_work_a: Vec<ArrayLayoutId> = Vec::new();
     let mut seen_drop_s = vec![false; ir.structs.len()];
     let mut seen_drop_e = vec![false; ir.enums.len()];
-    let enqueue_ty = |ty: IrType, ws: &mut Vec<StructId>, we: &mut Vec<EnumId>, ss: &mut [bool], se: &mut [bool]| {
+    let mut seen_drop_a = vec![false; ir.inline_arrays.len()];
+    let enqueue_ty = |ty: IrType,
+                      ws: &mut Vec<StructId>,
+                      we: &mut Vec<EnumId>,
+                      wa: &mut Vec<ArrayLayoutId>,
+                      ss: &mut [bool],
+                      se: &mut [bool],
+                      sa: &mut [bool]| {
       match ty {
         IrType::StructPtr(sid) => {
           let s = &ir.structs[sid.0 as usize];
-          if !s.is_closure_env && !ss[sid.0 as usize] && s.fields.iter().any(|fl| fl.ty.is_heap_rc()) {
+          if !s.is_closure_env && !ss[sid.0 as usize] && s.fields.iter().any(|fl| is_rc_or_inline_array(fl.ty)) {
             ss[sid.0 as usize] = true;
             ws.push(sid);
           }
@@ -895,15 +917,36 @@ impl<'a> WasmEmitter<'a> {
           let e = &ir.enums[eid.0 as usize];
           if !e.is_unit_only
             && !se[eid.0 as usize]
-            && e.variants.iter().any(|v| v.payloads.iter().any(|p| p.ty.is_heap_rc()))
+            && e.variants.iter().any(|v| v.payloads.iter().any(|p| is_rc_or_inline_array(p.ty)))
           {
             se[eid.0 as usize] = true;
             we.push(eid);
           }
         }
+        IrType::InlineArray(aid) => {
+          if !sa[aid.0 as usize] && gobln_ir::inline_array_elem_needs_drop(aid, &ir.inline_arrays) {
+            sa[aid.0 as usize] = true;
+            wa.push(aid);
+          }
+        }
         _ => {}
       }
     };
+    for s in &ir.structs {
+      if s.is_closure_env {
+        for fl in &s.fields {
+          enqueue_ty(
+            fl.ty,
+            &mut drop_work_s,
+            &mut drop_work_e,
+            &mut drop_work_a,
+            &mut seen_drop_s,
+            &mut seen_drop_e,
+            &mut seen_drop_a,
+          );
+        }
+      }
+    }
     for f in &ir.functions {
       for bb in &f.blocks {
         for inst in &bb.insts {
@@ -912,22 +955,71 @@ impl<'a> WasmEmitter<'a> {
             | IrInst::VecWithCapacity { elem_ty, .. }
             | IrInst::VecFromElems { elem_ty, .. }
             | IrInst::DequeNew { elem_ty, .. } => {
-              enqueue_ty(*elem_ty, &mut drop_work_s, &mut drop_work_e, &mut seen_drop_s, &mut seen_drop_e);
+              enqueue_ty(
+                *elem_ty,
+                &mut drop_work_s,
+                &mut drop_work_e,
+                &mut drop_work_a,
+                &mut seen_drop_s,
+                &mut seen_drop_e,
+                &mut seen_drop_a,
+              );
             }
-            IrInst::VecFromInlineArray { layout_id, .. } => {
-              let et = ir.inline_arrays[layout_id.0 as usize].elem_ty;
-              enqueue_ty(et, &mut drop_work_s, &mut drop_work_e, &mut seen_drop_s, &mut seen_drop_e);
+            IrInst::VecFromInlineArray { layout_id, .. }
+            | IrInst::InlineArrayNew { layout_id, .. }
+            | IrInst::InlineArraySet { layout_id, .. }
+            | IrInst::InlineArrayFromVec { layout_id, .. } => {
+              enqueue_ty(
+                IrType::InlineArray(*layout_id),
+                &mut drop_work_s,
+                &mut drop_work_e,
+                &mut drop_work_a,
+                &mut seen_drop_s,
+                &mut seen_drop_e,
+                &mut seen_drop_a,
+              );
             }
-            IrInst::MapNew { key_ty, val_ty, .. }
-            | IrInst::SortedMapNew { key_ty, val_ty, .. } => {
-              enqueue_ty(*key_ty, &mut drop_work_s, &mut drop_work_e, &mut seen_drop_s, &mut seen_drop_e);
-              enqueue_ty(*val_ty, &mut drop_work_s, &mut drop_work_e, &mut seen_drop_s, &mut seen_drop_e);
+            IrInst::MapNew { key_ty, val_ty, .. } | IrInst::SortedMapNew { key_ty, val_ty, .. } => {
+              enqueue_ty(
+                *key_ty,
+                &mut drop_work_s,
+                &mut drop_work_e,
+                &mut drop_work_a,
+                &mut seen_drop_s,
+                &mut seen_drop_e,
+                &mut seen_drop_a,
+              );
+              enqueue_ty(
+                *val_ty,
+                &mut drop_work_s,
+                &mut drop_work_e,
+                &mut drop_work_a,
+                &mut seen_drop_s,
+                &mut seen_drop_e,
+                &mut seen_drop_a,
+              );
             }
             IrInst::MapKeys { key_ty, .. } | IrInst::SortedMapKeys { key_ty, .. } => {
-              enqueue_ty(*key_ty, &mut drop_work_s, &mut drop_work_e, &mut seen_drop_s, &mut seen_drop_e);
+              enqueue_ty(
+                *key_ty,
+                &mut drop_work_s,
+                &mut drop_work_e,
+                &mut drop_work_a,
+                &mut seen_drop_s,
+                &mut seen_drop_e,
+                &mut seen_drop_a,
+              );
             }
             IrInst::MapValues { val_ty, .. } => {
-              enqueue_ty(*val_ty, &mut drop_work_s, &mut drop_work_e, &mut seen_drop_s, &mut seen_drop_e);
+              enqueue_ty(
+                *val_ty,
+                &mut drop_work_s,
+                &mut drop_work_e,
+                &mut drop_work_a,
+                &mut seen_drop_s,
+                &mut seen_drop_e,
+                &mut seen_drop_a,
+              );
             }
             IrInst::EffectDictNew { env_ptr, .. } => {
               if let Some(ep) = env_ptr {
@@ -935,8 +1027,10 @@ impl<'a> WasmEmitter<'a> {
                   f.locals[ep.0 as usize],
                   &mut drop_work_s,
                   &mut drop_work_e,
+                  &mut drop_work_a,
                   &mut seen_drop_s,
                   &mut seen_drop_e,
+                  &mut seen_drop_a,
                 );
               }
             }
@@ -945,41 +1039,72 @@ impl<'a> WasmEmitter<'a> {
                 f.locals[ptr.0 as usize],
                 &mut drop_work_s,
                 &mut drop_work_e,
+                &mut drop_work_a,
                 &mut seen_drop_s,
                 &mut seen_drop_e,
+                &mut seen_drop_a,
               );
             }
             IrInst::InlineArrayDropElems { layout_id, .. } => {
-              let mut cur_id = *layout_id;
-              loop {
-                let et = ir.inline_arrays[cur_id.0 as usize].elem_ty;
-                if let IrType::InlineArray(inner) = et {
-                  cur_id = inner;
-                } else {
-                  enqueue_ty(et, &mut drop_work_s, &mut drop_work_e, &mut seen_drop_s, &mut seen_drop_e);
-                  break;
-                }
-              }
+              let et = ir.inline_arrays[layout_id.0 as usize].elem_ty;
+              enqueue_ty(
+                et,
+                &mut drop_work_s,
+                &mut drop_work_e,
+                &mut drop_work_a,
+                &mut seen_drop_s,
+                &mut seen_drop_e,
+                &mut seen_drop_a,
+              );
             }
             _ => {}
           }
         }
       }
     }
-    while !drop_work_s.is_empty() || !drop_work_e.is_empty() {
+    while !drop_work_s.is_empty() || !drop_work_e.is_empty() || !drop_work_a.is_empty() {
       while let Some(sid) = drop_work_s.pop() {
         register_vec_drop_struct(sid, &mut table_entries);
         for fl in &ir.structs[sid.0 as usize].fields {
-          enqueue_ty(fl.ty, &mut drop_work_s, &mut drop_work_e, &mut seen_drop_s, &mut seen_drop_e);
+          enqueue_ty(
+            fl.ty,
+            &mut drop_work_s,
+            &mut drop_work_e,
+            &mut drop_work_a,
+            &mut seen_drop_s,
+            &mut seen_drop_e,
+            &mut seen_drop_a,
+          );
         }
       }
       while let Some(eid) = drop_work_e.pop() {
         register_vec_drop_enum(eid, &mut table_entries);
         for v in &ir.enums[eid.0 as usize].variants {
           for p in &v.payloads {
-            enqueue_ty(p.ty, &mut drop_work_s, &mut drop_work_e, &mut seen_drop_s, &mut seen_drop_e);
+            enqueue_ty(
+              p.ty,
+              &mut drop_work_s,
+              &mut drop_work_e,
+              &mut drop_work_a,
+              &mut seen_drop_s,
+              &mut seen_drop_e,
+              &mut seen_drop_a,
+            );
           }
         }
+      }
+      while let Some(aid) = drop_work_a.pop() {
+        register_vec_drop_array(aid, &mut table_entries);
+        let et = ir.inline_arrays[aid.0 as usize].elem_ty;
+        enqueue_ty(
+          et,
+          &mut drop_work_s,
+          &mut drop_work_e,
+          &mut drop_work_a,
+          &mut seen_drop_s,
+          &mut seen_drop_e,
+          &mut seen_drop_a,
+        );
       }
     }
     for dict in &ir.dicts {
@@ -1201,7 +1326,8 @@ impl<'a> WasmEmitter<'a> {
       + closure_thunks.len() as u32
       + env_drop_structs.len() as u32
       + vec_drop_structs.len() as u32
-      + vec_drop_enums.len() as u32;
+      + vec_drop_enums.len() as u32
+      + vec_drop_arrays.len() as u32;
     let trap_fn_idx = if uses_trap {
       let idx = next_extra_fn;
       next_extra_fn += 1;
@@ -1268,6 +1394,8 @@ impl<'a> WasmEmitter<'a> {
       vec_drop_struct_slot,
       vec_drop_enums,
       vec_drop_enum_slot,
+      vec_drop_arrays,
+      vec_drop_array_slot,
       table_entries,
       indirect_sigs,
       indirect_sig_idx,
@@ -1508,10 +1636,15 @@ impl<'a> WasmEmitter<'a> {
     for _ in &self.vec_drop_enums {
       funcs.function(2); // (i32) -> ()
     }
+    let vec_drop_array_func_base = vec_drop_enum_func_base + self.vec_drop_enums.len() as u32;
+    for _ in &self.vec_drop_arrays {
+      funcs.function(2); // (i32) -> ()
+    }
     let tier2_extra_funcs = (self.closure_thunks.len()
       + self.env_drop_structs.len()
       + self.vec_drop_structs.len()
-      + self.vec_drop_enums.len()) as u32;
+      + self.vec_drop_enums.len()
+      + self.vec_drop_arrays.len()) as u32;
     if let Some(tty) = trap_type_idx {
       funcs.function(tty);
     }
@@ -1636,6 +1769,7 @@ impl<'a> WasmEmitter<'a> {
           TableSlot::EnvDrop(i) => env_drop_func_base + i as u32,
           TableSlot::VecStructDrop(i) => vec_drop_struct_func_base + i as u32,
           TableSlot::VecEnumDrop(i) => vec_drop_enum_func_base + i as u32,
+          TableSlot::VecArrayDrop(i) => vec_drop_array_func_base + i as u32,
         })
         .collect();
       elements.active(
@@ -1666,6 +1800,9 @@ impl<'a> WasmEmitter<'a> {
     }
     for &eid in &self.vec_drop_enums {
       codes.function(&self.emit_vec_enum_drop_fn(eid));
+    }
+    for &aid in &self.vec_drop_arrays {
+      codes.function(&self.emit_vec_array_drop_fn(aid));
     }
     if self.uses_trap {
       codes.function(&self.emit_trap_fn());
@@ -1776,6 +1913,10 @@ impl<'a> WasmEmitter<'a> {
       func_names.append(fn_idx, &format!("__drop_elem_enum_{}", eid.0));
       fn_idx += 1;
     }
+    for &aid in &self.vec_drop_arrays {
+      func_names.append(fn_idx, &format!("__drop_elem_array_{}", aid.0));
+      fn_idx += 1;
+    }
     if let Some(tidx) = self.trap_fn_idx {
       debug_assert_eq!(fn_idx, tidx);
       func_names.append(fn_idx, "__gobln_trap");
@@ -1849,7 +1990,7 @@ impl<'a> WasmEmitter<'a> {
       }
       f.instruction(&Instruction::LocalGet(param_slot));
       emit_unpack_from_i64(&mut f, ty);
-      if retain_params && ty.is_heap_rc() {
+      if retain_params && is_rc_or_inline_array(ty) {
         // Borrowed callback from runtime (e.g. Map/SortedMap key hash/eq/cmp):
         // retain heap param before handing owned reference to callee.
         f.instruction(&Instruction::LocalTee(scratch_p));
@@ -1925,7 +2066,7 @@ impl<'a> WasmEmitter<'a> {
     let fields: Vec<(u32, IrType)> = self.ir.structs[sid.0 as usize]
       .fields
       .iter()
-      .filter(|fl| fl.ty.is_heap_rc())
+      .filter(|fl| is_rc_or_inline_array(fl.ty))
       .map(|fl| (fl.offset, fl.ty))
       .collect();
     for (off, fty) in fields {
@@ -1948,6 +2089,25 @@ impl<'a> WasmEmitter<'a> {
         f.instruction(&Instruction::I32Load(ma(off, 2)));
         f.instruction(&Instruction::LocalSet(scratch.s0));
         self.emit_wasm_rc_dec_ptr(&mut f, scratch.s0, fty, &scratch, 0);
+      } else if let IrType::InlineArray(child_aid) = fty
+        && let Some(&slot) = self.vec_drop_array_slot.get(&child_aid)
+      {
+        f.instruction(&Instruction::LocalGet(0));
+        f.instruction(&Instruction::I32Load(ma(off, 2)));
+        f.instruction(&Instruction::LocalTee(scratch.s0));
+        f.instruction(&Instruction::If(BlockType::Empty));
+        f.instruction(&Instruction::LocalGet(scratch.s0));
+        f.instruction(&Instruction::I32Const(slot as i32));
+        f.instruction(&Instruction::CallIndirect {
+          type_index: 2,
+          table_index: 0,
+        });
+        f.instruction(&Instruction::End);
+      } else if matches!(fty, IrType::InlineArray(_)) {
+        f.instruction(&Instruction::LocalGet(0));
+        f.instruction(&Instruction::I32Load(ma(off, 2)));
+        f.instruction(&Instruction::I32Const(0));
+        f.instruction(&Instruction::Call(self.rt(RT_RC_DEC)));
       } else if let Some(kind) = fty.rc_kind() {
         f.instruction(&Instruction::LocalGet(0));
         f.instruction(&Instruction::I32Load(ma(off, 2)));
@@ -2000,6 +2160,25 @@ impl<'a> WasmEmitter<'a> {
         table_index: 0,
       });
       f.instruction(&Instruction::End);
+    } else if let IrType::InlineArray(child_aid) = fty
+      && let Some(&slot) = self.vec_drop_array_slot.get(&child_aid)
+    {
+      f.instruction(&Instruction::LocalGet(base_local));
+      f.instruction(&Instruction::I32Load(ma(off, 2)));
+      f.instruction(&Instruction::LocalTee(tmp_local));
+      f.instruction(&Instruction::If(BlockType::Empty));
+      f.instruction(&Instruction::LocalGet(tmp_local));
+      f.instruction(&Instruction::I32Const(slot as i32));
+      f.instruction(&Instruction::CallIndirect {
+        type_index: 2,
+        table_index: 0,
+      });
+      f.instruction(&Instruction::End);
+    } else if matches!(fty, IrType::InlineArray(_)) {
+      f.instruction(&Instruction::LocalGet(base_local));
+      f.instruction(&Instruction::I32Load(ma(off, 2)));
+      f.instruction(&Instruction::I32Const(0));
+      f.instruction(&Instruction::Call(self.rt(RT_RC_DEC)));
     } else if let Some(kind) = fty.rc_kind() {
       f.instruction(&Instruction::LocalGet(base_local));
       f.instruction(&Instruction::I32Load(ma(off, 2)));
@@ -2036,7 +2215,7 @@ impl<'a> WasmEmitter<'a> {
     let fields: Vec<(u32, IrType)> = self.ir.structs[sid.0 as usize]
       .fields
       .iter()
-      .filter(|fl| fl.ty.is_heap_rc())
+      .filter(|fl| is_rc_or_inline_array(fl.ty))
       .map(|fl| (fl.offset, fl.ty))
       .collect();
     for (off, fty) in fields {
@@ -2081,7 +2260,7 @@ impl<'a> WasmEmitter<'a> {
       let rc_payloads: Vec<(u32, IrType)> = v
         .payloads
         .iter()
-        .filter(|p| p.ty.is_heap_rc())
+        .filter(|p| is_rc_or_inline_array(p.ty))
         .map(|p| (p.offset, p.ty))
         .collect();
       if rc_payloads.is_empty() {
@@ -2096,6 +2275,45 @@ impl<'a> WasmEmitter<'a> {
       }
       f.instruction(&Instruction::End);
     }
+    f.instruction(&Instruction::LocalGet(0));
+    f.instruction(&Instruction::Call(self.rt(RT_FREE)));
+    f.instruction(&Instruction::End);
+    f.instruction(&Instruction::End);
+    f
+  }
+
+  fn emit_vec_array_drop_fn(&self, aid: ArrayLayoutId) -> Function {
+    // param: 0=ptr; locals: 1=rc, 2=idx
+    let mut f = Function::new([(2, ValType::I32)]);
+    f.instruction(&Instruction::LocalGet(0));
+    f.instruction(&Instruction::I32Eqz);
+    f.instruction(&Instruction::If(BlockType::Empty));
+    f.instruction(&Instruction::Return);
+    f.instruction(&Instruction::End);
+    f.instruction(&Instruction::LocalGet(0));
+    f.instruction(&Instruction::I32Load(ma(0, 2)));
+    f.instruction(&Instruction::LocalTee(1));
+    f.instruction(&Instruction::I32Const(0));
+    f.instruction(&Instruction::I32LeS);
+    f.instruction(&Instruction::If(BlockType::Empty));
+    f.instruction(&Instruction::Return);
+    f.instruction(&Instruction::End);
+    f.instruction(&Instruction::LocalGet(1));
+    f.instruction(&Instruction::I32Const(1));
+    f.instruction(&Instruction::I32Sub);
+    f.instruction(&Instruction::LocalTee(1));
+    f.instruction(&Instruction::LocalGet(0));
+    f.instruction(&Instruction::LocalGet(1));
+    f.instruction(&Instruction::I32Store(ma(0, 2)));
+    f.instruction(&Instruction::I32Eqz);
+    f.instruction(&Instruction::If(BlockType::Empty));
+    let scratch = ScratchLocals {
+      s0: 2,
+      s1: 2,
+      s2: 2,
+      s64: 0,
+    };
+    self.emit_wasm_inline_array_drop_elems(&mut f, 0, aid, &scratch);
     f.instruction(&Instruction::LocalGet(0));
     f.instruction(&Instruction::Call(self.rt(RT_FREE)));
     f.instruction(&Instruction::End);
@@ -2195,6 +2413,13 @@ impl<'a> WasmEmitter<'a> {
           rc_kind_to_i32(RcKind::Simple) + 1
         }
       }
+      IrType::InlineArray(aid) => {
+        if let Some(&slot) = self.vec_drop_array_slot.get(&aid) {
+          (slot as i32) | VEC_TAG_DROP_FN_BIT
+        } else {
+          rc_kind_to_i32(RcKind::Simple) + 1
+        }
+      }
       _ => elem_ty.rc_kind().map_or(0, |k| rc_kind_to_i32(k) + 1),
     }
   }
@@ -2210,7 +2435,7 @@ impl<'a> WasmEmitter<'a> {
 
   /// Increments RC for each copied heap-RC element in `vec_local` (clobbers `scratch.s1` and `scratch.s2` only).
   fn emit_rc_inc_vec_elems(&self, f: &mut Function, vec_local: u32, elem_ty: IrType, scratch: &ScratchLocals) {
-    if !elem_ty.is_heap_rc() {
+    if !is_rc_or_inline_array(elem_ty) {
       return;
     }
     let esize = if elem_ty == IrType::FnPtr { 8 } else { elem_ty.storage_size().max(4) };
@@ -2297,6 +2522,139 @@ impl<'a> WasmEmitter<'a> {
     };
 
     let multi_block = ir_fn.blocks.len() > 1;
+    // Hoist shadow-stack slots for non-loop-carried `heap: false` InlineArrays into the prologue
+    // so loops reuse a single fixed slot (matching LLVM entry `alloca`) instead of overflowing the
+    // 64 KB shadow stack.
+    let mut hoisted_arr_defs: Vec<(LocalId, u32, u32)> = Vec::new();
+    let mut stack_arr_slots: HashMap<LocalId, u32> = HashMap::new();
+    {
+      let loop_carried: std::collections::HashSet<LocalId> = if multi_block {
+        let mut copy_adj: HashMap<LocalId, Vec<LocalId>> = HashMap::new();
+        let mut headers: Vec<usize> = Vec::new();
+        for (bi, bb) in ir_fn.blocks.iter().enumerate() {
+          for inst in &bb.insts {
+            if let IrInst::Copy { dst, src } = *inst {
+              copy_adj.entry(dst).or_default().push(src);
+              copy_adj.entry(src).or_default().push(dst);
+            }
+          }
+          for s in block_succs(&bb.term) {
+            if s.0 as usize <= bi {
+              headers.push(s.0 as usize);
+            }
+          }
+        }
+        if headers.is_empty() {
+          std::collections::HashSet::new()
+        } else {
+          let n = ir_fn.blocks.len();
+          let mut uses: Vec<std::collections::HashSet<LocalId>> = vec![std::collections::HashSet::new(); n];
+          let mut defs: Vec<std::collections::HashSet<LocalId>> = vec![std::collections::HashSet::new(); n];
+          for (bi, bb) in ir_fn.blocks.iter().enumerate() {
+            for inst in &bb.insts {
+              for u in inst_uses_for_hoist(inst) {
+                if !defs[bi].contains(&u) {
+                  uses[bi].insert(u);
+                }
+              }
+              if let Some(d) = inst_def_for_hoist(inst) {
+                defs[bi].insert(d);
+              }
+            }
+            for u in term_uses_for_hoist(&bb.term) {
+              if !defs[bi].contains(&u) {
+                uses[bi].insert(u);
+              }
+            }
+          }
+          let mut live_in: Vec<std::collections::HashSet<LocalId>> = uses.clone();
+          let mut changed = true;
+          while changed {
+            changed = false;
+            for bi in (0..n).rev() {
+              let mut live_out = std::collections::HashSet::new();
+              for s in block_succs(&ir_fn.blocks[bi].term) {
+                let si = s.0 as usize;
+                if si < n {
+                  for &l in &live_in[si] {
+                    live_out.insert(l);
+                  }
+                }
+              }
+              for l in live_out {
+                if !defs[bi].contains(&l) && live_in[bi].insert(l) {
+                  changed = true;
+                }
+              }
+            }
+          }
+          let mut carried = std::collections::HashSet::new();
+          let mut stack: Vec<LocalId> = Vec::new();
+          for h in headers {
+            for &l in &live_in[h] {
+              if carried.insert(l) {
+                stack.push(l);
+              }
+            }
+          }
+          while let Some(l) = stack.pop() {
+            if let Some(nbrs) = copy_adj.get(&l) {
+              for &nb in nbrs {
+                if carried.insert(nb) {
+                  stack.push(nb);
+                }
+              }
+            }
+          }
+          carried
+        }
+      } else {
+        std::collections::HashSet::new()
+      };
+      let mut def_counts: HashMap<LocalId, usize> = HashMap::new();
+      let mut stack_sizes: HashMap<LocalId, u32> = HashMap::new();
+      for bb in &ir_fn.blocks {
+        for inst in &bb.insts {
+          if let Some(d) = inst_def_for_hoist(inst) {
+            *def_counts.entry(d).or_insert(0) += 1;
+          }
+          match *inst {
+            IrInst::InlineArrayNew {
+              dst,
+              layout_id,
+              heap: false,
+              ..
+            }
+            | IrInst::InlineArraySet {
+              dst,
+              layout_id,
+              heap: false,
+              ..
+            } => {
+              let layout = &self.ir.inline_arrays[layout_id.0 as usize];
+              let total = 8 + layout.total_size.max(8);
+              let entry = stack_sizes.entry(dst).or_insert(0);
+              if total > *entry {
+                *entry = total;
+              }
+            }
+            _ => {}
+          }
+        }
+      }
+      let mut keys: Vec<LocalId> = stack_sizes.keys().copied().collect();
+      keys.sort_by_key(|l| l.0);
+      for l in keys {
+        if def_counts.get(&l).copied().unwrap_or(0) == 1 && !loop_carried.contains(&l) {
+          let total = stack_sizes[&l];
+          let slot_wl = next_wasm_local;
+          extra_locals.push((1, ValType::I32));
+          next_wasm_local += 1;
+          stack_arr_slots.insert(l, slot_wl);
+          hoisted_arr_defs.push((l, total, slot_wl));
+        }
+      }
+    }
     let structured_plan = if multi_block {
       crate::cfg::plan_structured_cfg(ir_fn)
     } else {
@@ -2316,11 +2674,16 @@ impl<'a> WasmEmitter<'a> {
       f.instruction(&Instruction::GlobalGet(GLOBAL_STACK_PTR));
       f.instruction(&Instruction::LocalSet(sp_l));
     }
+    for &(_l, total, slot_wl) in &hoisted_arr_defs {
+      f.instruction(&Instruction::I32Const(total as i32));
+      f.instruction(&Instruction::Call(self.rt(RT_STACK_ALLOC)));
+      f.instruction(&Instruction::LocalSet(slot_wl));
+    }
 
     if !multi_block {
       if let Some(bb) = ir_fn.blocks.first() {
         for (idx, inst) in bb.insts.iter().enumerate() {
-          self.emit_inst(&mut f, ir_fn, inst, bb.inst_loc(idx), &local_map, &scratch);
+          self.emit_inst(&mut f, ir_fn, inst, bb.inst_loc(idx), &local_map, &scratch, &stack_arr_slots);
         }
         match &bb.term {
           Terminator::Return { value } => {
@@ -2369,7 +2732,7 @@ impl<'a> WasmEmitter<'a> {
         let next_bb = plan.order.get(i + 1).copied();
 
         for (idx, inst) in bb.insts.iter().enumerate() {
-          self.emit_inst(&mut f, ir_fn, inst, bb.inst_loc(idx), &local_map, &scratch);
+          self.emit_inst(&mut f, ir_fn, inst, bb.inst_loc(idx), &local_map, &scratch, &stack_arr_slots);
         }
 
         match &bb.term {
@@ -2489,9 +2852,11 @@ impl<'a> WasmEmitter<'a> {
       &scratch,
       restore_sp_local,
       bb_local.expect("flat fallback function has $bb local"),
+      &stack_arr_slots,
     )
   }
 
+  #[allow(clippy::too_many_arguments)]
   fn emit_user_fn_flat_fallback(
     &self,
     mut f: Function,
@@ -2500,6 +2865,7 @@ impl<'a> WasmEmitter<'a> {
     scratch: &ScratchLocals,
     restore_sp_local: Option<u32>,
     bb_var: u32,
+    stack_arr_slots: &HashMap<LocalId, u32>,
   ) -> Function {
     let n = ir_fn.blocks.len();
 
@@ -2519,7 +2885,7 @@ impl<'a> WasmEmitter<'a> {
       f.instruction(&Instruction::End);
 
       for (idx, inst) in bb.insts.iter().enumerate() {
-        self.emit_inst(&mut f, ir_fn, inst, bb.inst_loc(idx), &local_map, &scratch);
+        self.emit_inst(&mut f, ir_fn, inst, bb.inst_loc(idx), local_map, scratch, stack_arr_slots);
       }
 
       let depth_to_loop = (n - 1 - k) as u32;
@@ -2701,6 +3067,7 @@ impl<'a> WasmEmitter<'a> {
     f.instruction(&Instruction::I32Store(ma(layout.fields[1].offset, 2)));
   }
 
+  #[allow(clippy::too_many_arguments)]
   fn emit_inst(
     &self,
     f: &mut Function,
@@ -2709,6 +3076,7 @@ impl<'a> WasmEmitter<'a> {
     loc: Option<SourceLocId>,
     local_map: &[Option<u32>],
     scratch: &ScratchLocals,
+    stack_arr_slots: &HashMap<LocalId, u32>,
   ) {
     let get = |id: LocalId| local_map[id.0 as usize];
     match inst {
@@ -3771,20 +4139,37 @@ impl<'a> WasmEmitter<'a> {
         f.instruction(&Instruction::LocalSet(d));
       }
 
-      // ===== Inline Fixed-Size Stack Array[T, N] (Zero Heap Allocation!) =====
-      IrInst::InlineArrayNew { dst, layout_id, elems } => {
+      // ===== Fixed-Size Array[T, N] (stack `rc = -1` for non-escaping, heap `rc = 1` when escaping) =====
+      IrInst::InlineArrayNew {
+        dst,
+        layout_id,
+        elems,
+        heap,
+      } => {
         let Some(d) = get(*dst) else {
           return;
         };
         let layout = &self.ir.inline_arrays[layout_id.0 as usize];
-        f.instruction(&Instruction::I32Const(layout.total_size.max(8) as i32));
-        f.instruction(&Instruction::Call(self.rt(RT_STACK_ALLOC)));
-        f.instruction(&Instruction::LocalSet(d));
+        let total = 8 + layout.total_size.max(8);
+        if !*heap
+          && let Some(&slot_wl) = stack_arr_slots.get(dst)
+        {
+          f.instruction(&Instruction::LocalGet(slot_wl));
+        } else {
+          f.instruction(&Instruction::I32Const(total as i32));
+          f.instruction(&Instruction::Call(self.rt(if *heap { RT_ALLOC } else { RT_STACK_ALLOC })));
+        }
+        f.instruction(&Instruction::LocalTee(d));
+        f.instruction(&Instruction::I32Const(if *heap { 1 } else { -1 }));
+        f.instruction(&Instruction::I32Store(ma(0, 2)));
+        f.instruction(&Instruction::LocalGet(d));
+        f.instruction(&Instruction::I32Const(total as i32));
+        f.instruction(&Instruction::I32Store(ma(4, 2)));
         for (i, &val_local) in elems.iter().enumerate() {
           if let Some(vl) = get(val_local) {
             f.instruction(&Instruction::LocalGet(d));
             f.instruction(&Instruction::LocalGet(vl));
-            emit_store(f, layout.elem_ty, (i as u32) * layout.elem_size);
+            emit_store(f, layout.elem_ty, 8 + (i as u32) * layout.elem_size);
           }
         }
       }
@@ -3801,7 +4186,7 @@ impl<'a> WasmEmitter<'a> {
         let layout = &self.ir.inline_arrays[layout_id.0 as usize];
         // Static bounds check already passed in gobln-typeck -> ZERO runtime check!
         f.instruction(&Instruction::LocalGet(b));
-        emit_load(f, layout.elem_ty, idx * layout.elem_size);
+        emit_load(f, layout.elem_ty, 8 + idx * layout.elem_size);
         f.instruction(&Instruction::LocalSet(d));
       }
       IrInst::InlineArrayGetDyn {
@@ -3829,7 +4214,7 @@ impl<'a> WasmEmitter<'a> {
         f.instruction(&Instruction::I32Const(layout.elem_size as i32));
         f.instruction(&Instruction::I32Mul);
         f.instruction(&Instruction::I32Add);
-        emit_load(f, layout.elem_ty, 0);
+        emit_load(f, layout.elem_ty, 8);
         f.instruction(&Instruction::LocalSet(d));
       }
       IrInst::InlineArraySet {
@@ -3839,6 +4224,7 @@ impl<'a> WasmEmitter<'a> {
         index,
         index_ty,
         value,
+        heap,
       } => {
         let Some(d) = get(*dst) else {
           return;
@@ -3853,12 +4239,28 @@ impl<'a> WasmEmitter<'a> {
         self.emit_trap_call(f, "index out of bounds", loc);
         f.instruction(&Instruction::End);
 
-        f.instruction(&Instruction::I32Const(layout.total_size.max(8) as i32));
-        f.instruction(&Instruction::Call(self.rt(RT_STACK_ALLOC)));
-        f.instruction(&Instruction::LocalSet(d));
+        let total = 8 + layout.total_size.max(8);
+        if !*heap
+          && let Some(&slot_wl) = stack_arr_slots.get(dst)
+        {
+          f.instruction(&Instruction::LocalGet(slot_wl));
+        } else {
+          f.instruction(&Instruction::I32Const(total as i32));
+          f.instruction(&Instruction::Call(self.rt(if *heap { RT_ALLOC } else { RT_STACK_ALLOC })));
+        }
+        f.instruction(&Instruction::LocalTee(d));
+        f.instruction(&Instruction::I32Const(if *heap { 1 } else { -1 }));
+        f.instruction(&Instruction::I32Store(ma(0, 2)));
+        f.instruction(&Instruction::LocalGet(d));
+        f.instruction(&Instruction::I32Const(total as i32));
+        f.instruction(&Instruction::I32Store(ma(4, 2)));
         if layout.total_size > 0 {
           f.instruction(&Instruction::LocalGet(d));
+          f.instruction(&Instruction::I32Const(8));
+          f.instruction(&Instruction::I32Add);
           f.instruction(&Instruction::LocalGet(b));
+          f.instruction(&Instruction::I32Const(8));
+          f.instruction(&Instruction::I32Add);
           f.instruction(&Instruction::I32Const(layout.total_size as i32));
           f.instruction(&Instruction::Call(self.rt(RT_MEMCPY)));
         }
@@ -3872,7 +4274,7 @@ impl<'a> WasmEmitter<'a> {
           f.instruction(&Instruction::I32Mul);
           f.instruction(&Instruction::I32Add);
           f.instruction(&Instruction::LocalGet(vl));
-          emit_store(f, layout.elem_ty, 0);
+          emit_store(f, layout.elem_ty, 8);
         }
       }
       IrInst::InlineArrayDropElems { arr, layout_id } => {
@@ -3892,17 +4294,23 @@ impl<'a> WasmEmitter<'a> {
         };
         let v = get(*vec).expect("vec");
         let layout = &self.ir.inline_arrays[layout_id.0 as usize];
+        let total = 8 + layout.total_size.max(8);
         f.instruction(&Instruction::LocalGet(v));
         f.instruction(&Instruction::I32Load(ma(4, 2)));
         f.instruction(&Instruction::I32Const(layout.len as i32));
         f.instruction(&Instruction::I32Eq);
         f.instruction(&Instruction::If(BlockType::Empty));
+        f.instruction(&Instruction::I32Const(total as i32));
+        f.instruction(&Instruction::Call(self.rt(RT_ALLOC)));
+        f.instruction(&Instruction::LocalTee(scratch.s0));
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32Store(ma(0, 2)));
+        f.instruction(&Instruction::LocalGet(scratch.s0));
+        f.instruction(&Instruction::I32Const(total as i32));
+        f.instruction(&Instruction::I32Store(ma(4, 2)));
         if let Some(pod_sid) = gobln_ir::is_inline_pod_struct(&self.ir.structs, layout.elem_ty) {
           let pod = gobln_ir::pod_vec_elem_layout(&self.ir.structs, pod_sid, gobln_ir::PodTarget::Wasm32)
             .expect("wasm pod layout");
-          f.instruction(&Instruction::I32Const(layout.total_size.max(8) as i32));
-          f.instruction(&Instruction::Call(self.rt(RT_STACK_ALLOC)));
-          f.instruction(&Instruction::LocalSet(scratch.s0));
           for i in 0..layout.len {
             f.instruction(&Instruction::LocalGet(v));
             f.instruction(&Instruction::I32Load(ma(16, 2)));
@@ -3912,15 +4320,14 @@ impl<'a> WasmEmitter<'a> {
             self.emit_wasm_pod_alloc_and_copy_to_boxed(f, pod_sid, scratch.s1, scratch.s2);
             f.instruction(&Instruction::LocalGet(scratch.s0));
             f.instruction(&Instruction::LocalGet(scratch.s1));
-            f.instruction(&Instruction::I32Store(ma(i * 4, 2)));
+            f.instruction(&Instruction::I32Store(ma(8 + i * 4, 2)));
           }
           self.emit_option_some_from_i32_local(f, *opt_enum_id, scratch.s0, d);
         } else {
-          f.instruction(&Instruction::I32Const(layout.total_size.max(8) as i32));
-          f.instruction(&Instruction::Call(self.rt(RT_STACK_ALLOC)));
-          f.instruction(&Instruction::LocalSet(scratch.s0));
           if layout.total_size > 0 {
             f.instruction(&Instruction::LocalGet(scratch.s0));
+            f.instruction(&Instruction::I32Const(8));
+            f.instruction(&Instruction::I32Add);
             f.instruction(&Instruction::LocalGet(v));
             f.instruction(&Instruction::I32Load(ma(16, 2)));
             f.instruction(&Instruction::I32Const(layout.total_size as i32));
@@ -4396,7 +4803,7 @@ impl<'a> WasmEmitter<'a> {
             f.instruction(&Instruction::LocalSet(scratch.s0));
             for i in 0..layout.len {
               f.instruction(&Instruction::LocalGet(a));
-              f.instruction(&Instruction::I32Load(ma(i * 4, 2)));
+              f.instruction(&Instruction::I32Load(ma(8 + i * 4, 2)));
               f.instruction(&Instruction::LocalSet(scratch.s2));
               f.instruction(&Instruction::LocalGet(scratch.s0));
               f.instruction(&Instruction::I32Const((i * esize) as i32));
@@ -4420,21 +4827,13 @@ impl<'a> WasmEmitter<'a> {
               f.instruction(&Instruction::LocalGet(d));
               f.instruction(&Instruction::I32Load(ma(16, 2)));
               f.instruction(&Instruction::LocalGet(a));
+              f.instruction(&Instruction::I32Const(8));
+              f.instruction(&Instruction::I32Add);
               f.instruction(&Instruction::I32Const(layout.total_size as i32));
               f.instruction(&Instruction::Call(self.rt(RT_MEMCPY)));
             }
-            if layout.elem_ty.is_heap_rc() {
+            if is_rc_or_inline_array(layout.elem_ty) {
               self.emit_rc_inc_vec_elems(f, d, layout.elem_ty, scratch);
-            } else if let IrType::InlineArray(inner_id) = layout.elem_ty
-              && gobln_ir::inline_array_elem_needs_drop(inner_id, &self.ir.inline_arrays)
-            {
-              for i in 0..layout.len {
-                f.instruction(&Instruction::LocalGet(d));
-                f.instruction(&Instruction::I32Load(ma(16, 2)));
-                f.instruction(&Instruction::I32Load(ma(i * 4, 2)));
-                f.instruction(&Instruction::LocalSet(scratch.s0));
-                self.emit_wasm_inline_array_rc_inc_elems(f, scratch.s0, inner_id, None, scratch);
-              }
             }
           }
         }
@@ -4568,7 +4967,7 @@ impl<'a> WasmEmitter<'a> {
             f.instruction(&Instruction::I32WrapI64);
             f.instruction(&Instruction::LocalSet(scratch.s1));
             self.emit_rc_inc_i32_local(f, scratch.s1);
-          } else if elem_ty.is_heap_rc() {
+          } else if is_rc_or_inline_array(*elem_ty) {
             f.instruction(&Instruction::LocalGet(scratch.s64));
             f.instruction(&Instruction::I32WrapI64);
             f.instruction(&Instruction::LocalSet(scratch.s1));
@@ -4791,8 +5190,9 @@ impl<'a> WasmEmitter<'a> {
         let Some(d) = get(*dst) else {
           return;
         };
-        let is_rc =
-          i32::from(elem_ty.is_heap_rc() && gobln_ir::is_inline_pod_struct(&self.ir.structs, *elem_ty).is_none());
+        let is_rc = i32::from(
+          is_rc_or_inline_array(*elem_ty) && gobln_ir::is_inline_pod_struct(&self.ir.structs, *elem_ty).is_none(),
+        );
         f.instruction(&Instruction::LocalGet(get(*xs).expect("xs")));
         f.instruction(&Instruction::LocalGet(get(*ys).expect("ys")));
         f.instruction(&Instruction::I32Const(is_rc));
@@ -5059,7 +5459,7 @@ impl<'a> WasmEmitter<'a> {
             f.instruction(&Instruction::I32WrapI64);
             f.instruction(&Instruction::LocalSet(scratch.s1));
             self.emit_rc_inc_i32_local(f, scratch.s1);
-          } else if elem_ty.is_heap_rc() {
+          } else if is_rc_or_inline_array(*elem_ty) {
             f.instruction(&Instruction::LocalGet(scratch.s64));
             f.instruction(&Instruction::I32WrapI64);
             f.instruction(&Instruction::LocalSet(scratch.s1));
@@ -5075,8 +5475,9 @@ impl<'a> WasmEmitter<'a> {
         let Some(d) = get(*dst) else {
           return;
         };
-        let is_rc =
-          i32::from(elem_ty.is_heap_rc() && gobln_ir::is_inline_pod_struct(&self.ir.structs, *elem_ty).is_none());
+        let is_rc = i32::from(
+          is_rc_or_inline_array(*elem_ty) && gobln_ir::is_inline_pod_struct(&self.ir.structs, *elem_ty).is_none(),
+        );
         f.instruction(&Instruction::LocalGet(get(*slice).expect("slice")));
         f.instruction(&Instruction::I32Const(is_rc));
         f.instruction(&Instruction::Call(self.rt(RT_SLICE_TO_VEC)));
@@ -5326,7 +5727,7 @@ impl<'a> WasmEmitter<'a> {
           f.instruction(&Instruction::I32WrapI64);
           f.instruction(&Instruction::LocalSet(scratch.s1));
           self.emit_rc_inc_i32_local(f, scratch.s1);
-        } else if elem_ty.is_heap_rc() {
+        } else if is_rc_or_inline_array(*elem_ty) {
           f.instruction(&Instruction::LocalGet(scratch.s64));
           f.instruction(&Instruction::I32WrapI64);
           f.instruction(&Instruction::LocalSet(scratch.s1));
@@ -5423,7 +5824,7 @@ impl<'a> WasmEmitter<'a> {
         f.instruction(&Instruction::I32Add);
         f.instruction(&Instruction::I64Load(ma(8, 3)));
         f.instruction(&Instruction::LocalSet(scratch.s64));
-        if val_ty.is_heap_rc() {
+        if is_rc_or_inline_array(*val_ty) {
           f.instruction(&Instruction::LocalGet(scratch.s64));
           f.instruction(&Instruction::I32WrapI64);
           f.instruction(&Instruction::LocalSet(scratch.s1));
@@ -5611,7 +6012,7 @@ impl<'a> WasmEmitter<'a> {
         f.instruction(&Instruction::I32Add);
         f.instruction(&Instruction::I64Load(ma(8, 3)));
         f.instruction(&Instruction::LocalSet(scratch.s64));
-        if val_ty.is_heap_rc() {
+        if is_rc_or_inline_array(*val_ty) {
           f.instruction(&Instruction::LocalGet(scratch.s64));
           f.instruction(&Instruction::I32WrapI64);
           f.instruction(&Instruction::LocalSet(scratch.s1));
@@ -5641,7 +6042,7 @@ impl<'a> WasmEmitter<'a> {
         f.instruction(&Instruction::I32Load(ma(12, 2)));
         f.instruction(&Instruction::I64Load(ma(0, 3)));
         f.instruction(&Instruction::LocalSet(scratch.s64));
-        if key_ty.is_heap_rc() {
+        if is_rc_or_inline_array(*key_ty) {
           f.instruction(&Instruction::LocalGet(scratch.s64));
           f.instruction(&Instruction::I32WrapI64);
           f.instruction(&Instruction::LocalSet(scratch.s1));
@@ -5904,7 +6305,7 @@ impl<'a> WasmEmitter<'a> {
           f.instruction(&Instruction::I32WrapI64);
           f.instruction(&Instruction::LocalSet(scratch.s1));
           self.emit_rc_inc_i32_local(f, scratch.s1);
-        } else if elem_ty.is_heap_rc() {
+        } else if is_rc_or_inline_array(*elem_ty) {
           f.instruction(&Instruction::LocalGet(scratch.s64));
           f.instruction(&Instruction::I32WrapI64);
           f.instruction(&Instruction::LocalSet(scratch.s1));
@@ -6062,6 +6463,15 @@ impl<'a> WasmEmitter<'a> {
           self.emit_wasm_rc_dec_ptr(f, p, ty, scratch, 0);
         } else if let IrType::EnumPtr(eid) = ty
           && let Some(&slot) = self.vec_drop_enum_slot.get(&eid)
+        {
+          f.instruction(&Instruction::LocalGet(p));
+          f.instruction(&Instruction::I32Const(slot as i32));
+          f.instruction(&Instruction::CallIndirect {
+            type_index: 2,
+            table_index: 0,
+          });
+        } else if let IrType::InlineArray(aid) = ty
+          && let Some(&slot) = self.vec_drop_array_slot.get(&aid)
         {
           f.instruction(&Instruction::LocalGet(p));
           f.instruction(&Instruction::I32Const(slot as i32));
@@ -7048,7 +7458,7 @@ impl<'a> WasmEmitter<'a> {
       .ir
       .structs
       .get(sid.0 as usize)
-      .is_some_and(|s| s.fields.iter().any(|fl| fl.ty.is_heap_rc()))
+      .is_some_and(|s| s.fields.iter().any(|fl| is_rc_or_inline_array(fl.ty)))
   }
 
   /// Emits the 7 Core Wasm Reactor ABI helper functions:
@@ -7217,6 +7627,17 @@ impl<'a> WasmEmitter<'a> {
         type_index: 2,
         table_index: 0,
       });
+    } else if let IrType::InlineArray(aid) = ty
+      && let Some(&slot) = self.vec_drop_array_slot.get(&aid)
+    {
+      f.instruction(&Instruction::I32Const(slot as i32));
+      f.instruction(&Instruction::CallIndirect {
+        type_index: 2,
+        table_index: 0,
+      });
+    } else if matches!(ty, IrType::InlineArray(_)) {
+      f.instruction(&Instruction::I32Const(0));
+      f.instruction(&Instruction::Call(self.rt(RT_RC_DEC)));
     } else if let Some(kind) = ty.rc_kind() {
       f.instruction(&Instruction::I32Const(rc_kind_to_i32(kind)));
       f.instruction(&Instruction::Call(self.rt(RT_RC_DEC)));
@@ -7234,18 +7655,10 @@ impl<'a> WasmEmitter<'a> {
     if layout.len == 0 || !gobln_ir::inline_array_elem_needs_drop(layout_id, &self.ir.inline_arrays) {
       return;
     }
-    if let IrType::InlineArray(inner_id) = layout.elem_ty {
-      // Unroll nested arrays using distinct scratch locals (no aliasing with inner loop).
+    if layout.len <= 8 || matches!(layout.elem_ty, IrType::InlineArray(_)) {
       for i in 0..layout.len {
         f.instruction(&Instruction::LocalGet(arr_local));
-        f.instruction(&Instruction::I32Load(ma(i * 4, 2)));
-        f.instruction(&Instruction::LocalSet(scratch.s2));
-        self.emit_wasm_inline_array_drop_elems(f, scratch.s2, inner_id, scratch);
-      }
-    } else if layout.len <= 8 {
-      for i in 0..layout.len {
-        f.instruction(&Instruction::LocalGet(arr_local));
-        emit_load(f, layout.elem_ty, i * layout.elem_size);
+        emit_load(f, layout.elem_ty, 8 + i * layout.elem_size);
         self.emit_wasm_rc_dec_elem_on_stack(f, layout.elem_ty);
       }
     } else {
@@ -7262,7 +7675,7 @@ impl<'a> WasmEmitter<'a> {
       f.instruction(&Instruction::I32Const(layout.elem_size as i32));
       f.instruction(&Instruction::I32Mul);
       f.instruction(&Instruction::I32Add);
-      emit_load(f, layout.elem_ty, 0);
+      emit_load(f, layout.elem_ty, 8);
       self.emit_wasm_rc_dec_elem_on_stack(f, layout.elem_ty);
       f.instruction(&Instruction::LocalGet(scratch.s0));
       f.instruction(&Instruction::I32Const(1));
@@ -7286,7 +7699,7 @@ impl<'a> WasmEmitter<'a> {
     if layout.len == 0 || !gobln_ir::inline_array_elem_needs_drop(layout_id, &self.ir.inline_arrays) {
       return;
     }
-    if let IrType::InlineArray(inner_id) = layout.elem_ty {
+    if layout.len <= 8 || matches!(layout.elem_ty, IrType::InlineArray(_)) {
       for i in 0..layout.len {
         if let Some(sk) = skip_idx_local {
           f.instruction(&Instruction::LocalGet(sk));
@@ -7295,23 +7708,7 @@ impl<'a> WasmEmitter<'a> {
           f.instruction(&Instruction::If(BlockType::Empty));
         }
         f.instruction(&Instruction::LocalGet(arr_local));
-        f.instruction(&Instruction::I32Load(ma(i * 4, 2)));
-        f.instruction(&Instruction::LocalSet(scratch.s2));
-        self.emit_wasm_inline_array_rc_inc_elems(f, scratch.s2, inner_id, None, scratch);
-        if skip_idx_local.is_some() {
-          f.instruction(&Instruction::End);
-        }
-      }
-    } else if layout.len <= 8 {
-      for i in 0..layout.len {
-        if let Some(sk) = skip_idx_local {
-          f.instruction(&Instruction::LocalGet(sk));
-          f.instruction(&Instruction::I32Const(i as i32));
-          f.instruction(&Instruction::I32Ne);
-          f.instruction(&Instruction::If(BlockType::Empty));
-        }
-        f.instruction(&Instruction::LocalGet(arr_local));
-        emit_load(f, layout.elem_ty, i * layout.elem_size);
+        emit_load(f, layout.elem_ty, 8 + i * layout.elem_size);
         if layout.elem_ty == IrType::FnPtr {
           f.instruction(&Instruction::I64Const(32));
           f.instruction(&Instruction::I64ShrU);
@@ -7343,7 +7740,7 @@ impl<'a> WasmEmitter<'a> {
       f.instruction(&Instruction::I32Const(layout.elem_size as i32));
       f.instruction(&Instruction::I32Mul);
       f.instruction(&Instruction::I32Add);
-      emit_load(f, layout.elem_ty, 0);
+      emit_load(f, layout.elem_ty, 8);
       if layout.elem_ty == IrType::FnPtr {
         f.instruction(&Instruction::I64Const(32));
         f.instruction(&Instruction::I64ShrU);
@@ -7416,7 +7813,7 @@ impl<'a> WasmEmitter<'a> {
       let fields: Vec<(u32, IrType)> = self.ir.structs[sid.0 as usize]
         .fields
         .iter()
-        .filter(|fl| fl.ty.is_heap_rc())
+        .filter(|fl| is_rc_or_inline_array(fl.ty))
         .map(|fl| (fl.offset, fl.ty))
         .collect();
       for (off, fty) in fields {
@@ -7454,6 +7851,21 @@ impl<'a> WasmEmitter<'a> {
             type_index: 2,
             table_index: 0,
           });
+        } else if let IrType::InlineArray(child_aid) = fty
+          && let Some(&slot) = self.vec_drop_array_slot.get(&child_aid)
+        {
+          f.instruction(&Instruction::LocalGet(cur_p));
+          f.instruction(&Instruction::I32Load(ma(off as u64, 2)));
+          f.instruction(&Instruction::I32Const(slot as i32));
+          f.instruction(&Instruction::CallIndirect {
+            type_index: 2,
+            table_index: 0,
+          });
+        } else if matches!(fty, IrType::InlineArray(_)) {
+          f.instruction(&Instruction::LocalGet(cur_p));
+          f.instruction(&Instruction::I32Load(ma(off as u64, 2)));
+          f.instruction(&Instruction::I32Const(0));
+          f.instruction(&Instruction::Call(self.rt(RT_RC_DEC)));
         } else if let Some(kind) = fty.rc_kind() {
           f.instruction(&Instruction::LocalGet(cur_p));
           f.instruction(&Instruction::I32Load(ma(off as u64, 2)));
@@ -7466,6 +7878,19 @@ impl<'a> WasmEmitter<'a> {
       f.instruction(&Instruction::I32Const(0));
       f.instruction(&Instruction::Call(self.rt(RT_RC_DEC)));
       f.instruction(&Instruction::End);
+    } else if let IrType::InlineArray(aid) = ty
+      && let Some(&slot) = self.vec_drop_array_slot.get(&aid)
+    {
+      f.instruction(&Instruction::LocalGet(ptr_local));
+      f.instruction(&Instruction::I32Const(slot as i32));
+      f.instruction(&Instruction::CallIndirect {
+        type_index: 2,
+        table_index: 0,
+      });
+    } else if matches!(ty, IrType::InlineArray(_)) {
+      f.instruction(&Instruction::LocalGet(ptr_local));
+      f.instruction(&Instruction::I32Const(0));
+      f.instruction(&Instruction::Call(self.rt(RT_RC_DEC)));
     } else if let Some(kind) = ty.rc_kind() {
       f.instruction(&Instruction::LocalGet(ptr_local));
       f.instruction(&Instruction::I32Const(rc_kind_to_i32(kind)));
@@ -7474,11 +7899,177 @@ impl<'a> WasmEmitter<'a> {
   }
 }
 
-fn can_reclaim_shadow_stack(ret_ty: IrType) -> bool {
-  matches!(
-    ret_ty,
-    IrType::Unit | IrType::I32 | IrType::I64 | IrType::U64 | IrType::F32 | IrType::F64 | IrType::Bool | IrType::EnumScalar(_)
-  )
+#[inline]
+fn is_rc_or_inline_array(ty: IrType) -> bool {
+  ty.is_heap_rc() || matches!(ty, IrType::InlineArray(_))
+}
+
+fn block_succs(term: &Terminator) -> Vec<gobln_ir::BlockId> {
+  match term {
+    Terminator::Jump { target } => vec![*target],
+    Terminator::Branch { then_bb, else_bb, .. } => vec![*then_bb, *else_bb],
+    Terminator::Switch { cases, default, .. } => {
+      let mut out = Vec::with_capacity(cases.len() + 1);
+      for &(_, bb) in cases {
+        out.push(bb);
+      }
+      out.push(*default);
+      out
+    }
+    Terminator::Return { .. } | Terminator::Trap { .. } | Terminator::Unreachable => vec![],
+  }
+}
+
+fn inst_def_for_hoist(inst: &IrInst) -> Option<LocalId> {
+  match inst {
+    IrInst::ConstI32 { dst, .. }
+    | IrInst::ConstI64 { dst, .. }
+    | IrInst::ConstU8 { dst, .. }
+    | IrInst::ConstU16 { dst, .. }
+    | IrInst::ConstU32 { dst, .. }
+    | IrInst::ConstU64 { dst, .. }
+    | IrInst::ConstUsize { dst, .. }
+    | IrInst::ConstF32 { dst, .. }
+    | IrInst::ConstF64 { dst, .. }
+    | IrInst::ConstBool { dst, .. }
+    | IrInst::ConstStr { dst, .. }
+    | IrInst::Copy { dst, .. }
+    | IrInst::BinOp { dst, .. }
+    | IrInst::UnOp { dst, .. }
+    | IrInst::StructNew { dst, .. }
+    | IrInst::StructGet { dst, .. }
+    | IrInst::EnumNew { dst, .. }
+    | IrInst::EnumTag { dst, .. }
+    | IrInst::EnumPayloadGet { dst, .. }
+    | IrInst::InlineArrayNew { dst, .. }
+    | IrInst::InlineArrayGetConst { dst, .. }
+    | IrInst::InlineArrayGetDyn { dst, .. }
+    | IrInst::InlineArraySet { dst, .. }
+    | IrInst::InlineArrayFromVec { dst, .. }
+    | IrInst::VecNew { dst, .. }
+    | IrInst::VecWithCapacity { dst, .. }
+    | IrInst::VecFromElems { dst, .. }
+    | IrInst::VecFromInlineArray { dst, .. }
+    | IrInst::VecLen { dst, .. }
+    | IrInst::VecGetRaw { dst, .. }
+    | IrInst::VecFieldGet { dst, .. }
+    | IrInst::VecGetOpt { dst, .. }
+    | IrInst::VecPush { dst, .. }
+    | IrInst::VecSet { dst, .. }
+    | IrInst::VecSetFields { dst, .. }
+    | IrInst::VecReverse { dst, .. }
+    | IrInst::VecEnsureUnique { dst, .. }
+    | IrInst::VecSwap { dst, .. }
+    | IrInst::VecAppend { dst, .. }
+    | IrInst::VecTruncate { dst, .. }
+    | IrInst::VecPop { dst, .. }
+    | IrInst::SliceFromVec { dst, .. }
+    | IrInst::SliceFromSlice { dst, .. }
+    | IrInst::SliceLen { dst, .. }
+    | IrInst::SliceGetRaw { dst, .. }
+    | IrInst::SliceFieldGet { dst, .. }
+    | IrInst::SliceGetOpt { dst, .. }
+    | IrInst::SliceToVec { dst, .. }
+    | IrInst::SliceViewAlloc { dst }
+    | IrInst::DequeNew { dst, .. }
+    | IrInst::DequePush { dst, .. }
+    | IrInst::DequePop { dst, .. }
+    | IrInst::DequeLen { dst, .. }
+    | IrInst::DequeGetRaw { dst, .. }
+    | IrInst::DequeGetOpt { dst, .. }
+    | IrInst::MapNew { dst, .. }
+    | IrInst::MapLen { dst, .. }
+    | IrInst::MapInsert { dst, .. }
+    | IrInst::MapGet { dst, .. }
+    | IrInst::MapContains { dst, .. }
+    | IrInst::MapRemove { dst, .. }
+    | IrInst::MapKeys { dst, .. }
+    | IrInst::MapValues { dst, .. }
+    | IrInst::MapUsedEntries { dst, .. }
+    | IrInst::MapEntryLive { dst, .. }
+    | IrInst::MapEntryKey { dst, .. }
+    | IrInst::MapEntryVal { dst, .. }
+    | IrInst::SortedMapNew { dst, .. }
+    | IrInst::SortedMapLen { dst, .. }
+    | IrInst::SortedMapInsert { dst, .. }
+    | IrInst::SortedMapGet { dst, .. }
+    | IrInst::SortedMapMinKey { dst, .. }
+    | IrInst::SortedMapKeys { dst, .. }
+    | IrInst::HeapNew { dst, .. }
+    | IrInst::HeapPush { dst, .. }
+    | IrInst::HeapPop { dst, .. }
+    | IrInst::HeapLen { dst, .. }
+    | IrInst::GridNew { dst, .. }
+    | IrInst::GridWidth { dst, .. }
+    | IrInst::GridHeight { dst, .. }
+    | IrInst::GridGet { dst, .. }
+    | IrInst::GridGetRaw { dst, .. }
+    | IrInst::GridSet { dst, .. }
+    | IrInst::BitSetNew { dst }
+    | IrInst::BitSetInsert { dst, .. }
+    | IrInst::BitSetRemove { dst, .. }
+    | IrInst::BitSetContains { dst, .. }
+    | IrInst::BitSetLen { dst, .. }
+    | IrInst::DictNew { dst, .. }
+    | IrInst::EffectDictNew { dst, .. }
+    | IrInst::FnMake { dst, .. }
+    | IrInst::ClosureMake { dst, .. }
+    | IrInst::RcIsUnique { dst, .. } => Some(*dst),
+    IrInst::Call { dst, .. }
+    | IrInst::CallIndirect { dst, .. }
+    | IrInst::DictCall { dst, .. }
+    | IrInst::EffectCall { dst, .. }
+    | IrInst::HostCall { dst, .. }
+    | IrInst::ExternCall { dst, .. } => *dst,
+    _ => None,
+  }
+}
+
+fn inst_uses_for_hoist(inst: &IrInst) -> Vec<LocalId> {
+  match inst {
+    IrInst::Copy { src, .. } => vec![*src],
+    IrInst::InlineArrayNew { elems, .. } => elems.clone(),
+    IrInst::InlineArrayGetConst { base, .. } => vec![*base],
+    IrInst::InlineArrayGetDyn { base, index, .. } => vec![*base, *index],
+    IrInst::InlineArraySet {
+      base, index, value, ..
+    } => vec![*base, *index, *value],
+    IrInst::InlineArrayFromVec { vec, .. } => vec![*vec],
+    IrInst::InlineArrayDropElems { arr, .. } => vec![*arr],
+    IrInst::VecFromInlineArray { arr, .. } => vec![*arr],
+    IrInst::StructNew { fields, .. } => fields.clone(),
+    IrInst::StructGet { base, .. } => vec![*base],
+    IrInst::StructSetInPlace { base, value, .. } => vec![*base, *value],
+    IrInst::EnumNew { payloads, .. } => payloads.clone(),
+    IrInst::EnumTag { base, .. } | IrInst::EnumPayloadGet { base, .. } => vec![*base],
+    IrInst::Call { args, .. }
+    | IrInst::CallIndirect { args, .. }
+    | IrInst::DictCall { args, .. }
+    | IrInst::EffectCall { args, .. }
+    | IrInst::HostCall { args, .. }
+    | IrInst::ExternCall { args, .. } => args.clone(),
+    IrInst::VecPush { vec, val, .. } => vec![*vec, *val],
+    IrInst::VecSet { vec, index, val, .. } => vec![*vec, *index, *val],
+    IrInst::VecGetRaw { vec, index, .. } | IrInst::VecGetOpt { vec, index, .. } => vec![*vec, *index],
+    IrInst::VecAppend { xs, ys, .. } => vec![*xs, *ys],
+    IrInst::RcInc { ptr } | IrInst::RcDec { ptr, .. } => vec![*ptr],
+    _ => vec![],
+  }
+}
+
+fn term_uses_for_hoist(term: &Terminator) -> Vec<LocalId> {
+  match term {
+    Terminator::Branch { cond, .. } => vec![*cond],
+    Terminator::Switch { scrutinee, .. } => vec![*scrutinee],
+    Terminator::Return { value: Some(v) } => vec![*v],
+    _ => vec![],
+  }
+}
+
+fn can_reclaim_shadow_stack(_ret_ty: IrType) -> bool {
+  // Option B1 heap RC-promotes all escaping `InlineArray`s and `array.from_vec` results,
+  // so no shadow-stack pointer ever escapes a function frame.
+  true
 }
 
 fn rc_kind_to_i32(kind: RcKind) -> i32 {
