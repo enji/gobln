@@ -16,6 +16,7 @@ Collects:
 
 from __future__ import annotations
 
+import argparse
 import datetime as dt
 import json
 import os
@@ -201,6 +202,13 @@ def stripped_size(path: Path, scratch_copy: Path) -> int | None:
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(description="Gobln P1 benchmark harness")
+    parser.add_argument(
+        "--output-prefix",
+        default="p1_baseline",
+        help="Filename prefix under bench/results/ (default: p1_baseline)",
+    )
+    args = parser.parse_args()
     BUILD_DIR.mkdir(parents=True, exist_ok=True)
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
     wat_path = BUILD_DIR / "live_check.wat"
@@ -408,8 +416,8 @@ def main() -> int:
         "leak_gate": leak_results,
         "timings": timings,
     }
-    json_out = RESULTS_DIR / f"p1_baseline_{stamp}.json"
-    md_out = RESULTS_DIR / f"p1_baseline_{stamp}.md"
+    json_out = RESULTS_DIR / f"{args.output_prefix}_{stamp}.json"
+    md_out = RESULTS_DIR / f"{args.output_prefix}_{stamp}.md"
     json_out.write_text(json.dumps(summary, indent=2) + "\n")
 
     lines = [

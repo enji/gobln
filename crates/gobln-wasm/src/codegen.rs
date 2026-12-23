@@ -2209,7 +2209,12 @@ impl<'a> WasmEmitter<'a> {
     };
 
     let multi_block = ir_fn.blocks.len() > 1;
-    let bb_local = if multi_block {
+    let structured_plan = if multi_block {
+      crate::cfg::plan_structured_cfg(ir_fn)
+    } else {
+      None
+    };
+    let bb_local = if multi_block && structured_plan.is_none() {
       let idx = next_wasm_local;
       extra_locals.push((1, ValType::I32));
       Some(idx)
@@ -2254,7 +2259,160 @@ impl<'a> WasmEmitter<'a> {
       return f;
     }
 
-    let bb_var = bb_local.expect("multi-block function has $bb local");
+    if let Some(plan) = structured_plan {
+      let m = plan.order.len();
+      let mut ctrl_stack: Vec<crate::cfg::FrameEvent> = Vec::new();
+      for i in 0..m {
+        for &ev in &plan.close_at[i] {
+          let popped = ctrl_stack.pop();
+          debug_assert_eq!(popped, Some(ev));
+          f.instruction(&Instruction::End);
+        }
+        for &ev in &plan.open_at[i] {
+          match ev.kind {
+            crate::cfg::FrameKind::ExitBlock => f.instruction(&Instruction::Block(BlockType::Empty)),
+            crate::cfg::FrameKind::LoopHeader => f.instruction(&Instruction::Loop(BlockType::Empty)),
+          };
+          ctrl_stack.push(ev);
+        }
+
+        let bb_idx = plan.order[i];
+        let bb = &ir_fn.blocks[bb_idx];
+        let next_bb = plan.order.get(i + 1).copied();
+
+        for (idx, inst) in bb.insts.iter().enumerate() {
+          self.emit_inst(&mut f, ir_fn, inst, bb.inst_loc(idx), &local_map, &scratch);
+        }
+
+        match &bb.term {
+          Terminator::Jump { target } => {
+            let t = plan.id_to_bb[&target.0];
+            let is_back = plan
+              .loops
+              .get(&t)
+              .is_some_and(|&(ls, le)| ls <= i && i < le);
+            if is_back || Some(t) != next_bb {
+              let depth = crate::cfg::resolve_br_depth(&ctrl_stack, bb_idx, t, &plan.loops, &plan.bb_to_pos);
+              f.instruction(&Instruction::Br(depth));
+            }
+          }
+          Terminator::Branch { cond, then_bb, else_bb } => {
+            let tb = plan.id_to_bb[&then_bb.0];
+            let eb = plan.id_to_bb[&else_bb.0];
+            let cond_wl = local_map[cond.0 as usize].expect("branch cond is non-unit");
+            let tb_back = plan
+              .loops
+              .get(&tb)
+              .is_some_and(|&(ls, le)| ls <= i && i < le);
+            let eb_back = plan
+              .loops
+              .get(&eb)
+              .is_some_and(|&(ls, le)| ls <= i && i < le);
+            if tb == eb {
+              if tb_back || Some(tb) != next_bb {
+                let d = crate::cfg::resolve_br_depth(&ctrl_stack, bb_idx, tb, &plan.loops, &plan.bb_to_pos);
+                f.instruction(&Instruction::Br(d));
+              }
+            } else if !tb_back && Some(tb) == next_bb {
+              let ed = crate::cfg::resolve_br_depth(&ctrl_stack, bb_idx, eb, &plan.loops, &plan.bb_to_pos);
+              f.instruction(&Instruction::LocalGet(cond_wl));
+              f.instruction(&Instruction::I32Eqz);
+              f.instruction(&Instruction::BrIf(ed));
+            } else if !eb_back && Some(eb) == next_bb {
+              let td = crate::cfg::resolve_br_depth(&ctrl_stack, bb_idx, tb, &plan.loops, &plan.bb_to_pos);
+              f.instruction(&Instruction::LocalGet(cond_wl));
+              f.instruction(&Instruction::BrIf(td));
+            } else {
+              let td = crate::cfg::resolve_br_depth(&ctrl_stack, bb_idx, tb, &plan.loops, &plan.bb_to_pos);
+              let ed = crate::cfg::resolve_br_depth(&ctrl_stack, bb_idx, eb, &plan.loops, &plan.bb_to_pos);
+              f.instruction(&Instruction::LocalGet(cond_wl));
+              f.instruction(&Instruction::BrIf(td));
+              f.instruction(&Instruction::Br(ed));
+            }
+          }
+          Terminator::Switch {
+            scrutinee,
+            scrutinee_ty,
+            cases,
+            default,
+          } => {
+            let scrut_wl = local_map[scrutinee.0 as usize].expect("switch scrutinee is non-unit");
+            for &(val, target) in cases {
+              let tb = plan.id_to_bb[&target.0];
+              let td = crate::cfg::resolve_br_depth(&ctrl_stack, bb_idx, tb, &plan.loops, &plan.bb_to_pos);
+              f.instruction(&Instruction::LocalGet(scrut_wl));
+              match scrutinee_ty {
+                IrType::I32 | IrType::U8 | IrType::U16 | IrType::U32 | IrType::Bool | IrType::EnumScalar(_) => {
+                  f.instruction(&Instruction::I32Const(val as i32));
+                  f.instruction(&Instruction::I32Eq);
+                }
+                _ => {
+                  f.instruction(&Instruction::I64Const(val));
+                  f.instruction(&Instruction::I64Eq);
+                }
+              }
+              f.instruction(&Instruction::BrIf(td));
+            }
+            let db = plan.id_to_bb[&default.0];
+            let db_back = plan
+              .loops
+              .get(&db)
+              .is_some_and(|&(ls, le)| ls <= i && i < le);
+            if db_back || Some(db) != next_bb {
+              let dd = crate::cfg::resolve_br_depth(&ctrl_stack, bb_idx, db, &plan.loops, &plan.bb_to_pos);
+              f.instruction(&Instruction::Br(dd));
+            }
+          }
+          Terminator::Return { value } => {
+            if let Some(sp_l) = restore_sp_local {
+              f.instruction(&Instruction::LocalGet(sp_l));
+              f.instruction(&Instruction::GlobalSet(GLOBAL_STACK_PTR));
+            }
+            if let Some(v) = value
+              && let Some(wl) = local_map[v.0 as usize]
+            {
+              f.instruction(&Instruction::LocalGet(wl));
+            }
+            f.instruction(&Instruction::Return);
+          }
+          Terminator::Trap { reason, loc } => {
+            self.emit_trap_call(&mut f, reason.as_deref().unwrap_or("unreachable"), *loc);
+          }
+          Terminator::Unreachable => {
+            f.instruction(&Instruction::Unreachable);
+          }
+        }
+      }
+      for &ev in &plan.close_at[m] {
+        let popped = ctrl_stack.pop();
+        debug_assert_eq!(popped, Some(ev));
+        f.instruction(&Instruction::End);
+      }
+      debug_assert!(ctrl_stack.is_empty());
+      f.instruction(&Instruction::Unreachable);
+      f.instruction(&Instruction::End);
+      return f;
+    }
+
+    self.emit_user_fn_flat_fallback(
+      f,
+      ir_fn,
+      &local_map,
+      &scratch,
+      restore_sp_local,
+      bb_local.expect("flat fallback function has $bb local"),
+    )
+  }
+
+  fn emit_user_fn_flat_fallback(
+    &self,
+    mut f: Function,
+    ir_fn: &IrFunction,
+    local_map: &[Option<u32>],
+    scratch: &ScratchLocals,
+    restore_sp_local: Option<u32>,
+    bb_var: u32,
+  ) -> Function {
     let n = ir_fn.blocks.len();
 
     f.instruction(&Instruction::I32Const(0));
