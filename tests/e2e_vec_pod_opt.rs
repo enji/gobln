@@ -1010,3 +1010,149 @@ fn run_all() with(Console) {
 "#;
   verify_dual_backend("cse_rt", uses, src, "ok_cse_rt\n");
 }
+
+#[test]
+fn wasm_nbody_caches_data_ptr_and_row_ptr_with_zero_br_table() {
+  let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+  let path = manifest_dir.join("bench/gob/nbody.gob");
+  let src = fs::read_to_string(&path).expect("read nbody.gob");
+  let ast = parse_source("nbody.gob", &src).expect("parse nbody");
+  let typed = check_program("nbody.gob", &src, &ast).expect("typeck nbody");
+  let ir = lower_program(&typed);
+
+  let wasm_bytes = emit_wasm(&ir);
+  wasmparser::Validator::new()
+    .validate_all(&wasm_bytes)
+    .expect("nbody.wasm must validate");
+
+  // Find `func $main` (the function body containing `f64.sqrt` and `br_table == 0`).
+  let mut br_tables = 0usize;
+  let mut main_ops: Option<Vec<wasmparser::Operator<'_>>> = None;
+  for payload in wasmparser::Parser::new(0).parse_all(&wasm_bytes) {
+    if let Ok(wasmparser::Payload::CodeSectionEntry(body)) = payload {
+      let mut reader = body.get_operators_reader().expect("ops");
+      let mut ops = Vec::new();
+      let mut has_sqrt = false;
+      let mut has_const_50m = false;
+      while !reader.eof() {
+        let op = reader.read().expect("op");
+        if matches!(op, wasmparser::Operator::BrTable { .. }) {
+          br_tables += 1;
+        }
+        if matches!(op, wasmparser::Operator::F64Sqrt) {
+          has_sqrt = true;
+        }
+        if matches!(op, wasmparser::Operator::I64Const { value: 50_000_000 }) {
+          has_const_50m = true;
+        }
+        ops.push(op);
+      }
+      if has_sqrt && has_const_50m {
+        main_ops = Some(ops);
+      }
+    }
+  }
+  assert_eq!(br_tables, 0, "nbody.wasm must keep 0 br_table instructions");
+  let ops = main_ops.expect("found main func body in nbody.wasm");
+
+  // Locate bb14 (innermost loop containing F64Sqrt) and bb20 (subsequent loop containing F64Store).
+  let sq = ops.iter().position(|o| matches!(o, wasmparser::Operator::F64Sqrt)).expect("F64Sqrt");
+  let b14_s = ops[..sq].iter().rposition(|o| matches!(o, wasmparser::Operator::Loop { .. })).expect("bb14 loop");
+  let b14_e = sq + ops[sq..].iter().position(|o| matches!(o, wasmparser::Operator::Br { relative_depth: 0 })).expect("bb14 end");
+  let b20_s = b14_e + ops[b14_e..].iter().position(|o| matches!(o, wasmparser::Operator::Loop { .. })).expect("bb20 loop");
+  let b20_e = b20_s + ops[b20_s..].iter().position(|o| matches!(o, wasmparser::Operator::Br { relative_depth: 0 })).expect("bb20 end");
+
+  let stats = |slice: &[wasmparser::Operator<'_>]| {
+    let mut u16_loads = 0usize;
+    let mut wraps = 0usize;
+    let mut muls = 0usize;
+    let mut adds = 0usize;
+    let mut f64_loads = 0usize;
+    let mut f64_stores = 0usize;
+    let mut ge_us = 0usize;
+    let mut eqs = 0usize;
+    for op in slice {
+      match op {
+        wasmparser::Operator::I32Load { memarg } if memarg.offset == 16 => u16_loads += 1,
+        wasmparser::Operator::I32WrapI64 => wraps += 1,
+        wasmparser::Operator::I32Mul => muls += 1,
+        wasmparser::Operator::I32Add => adds += 1,
+        wasmparser::Operator::F64Load { .. } => f64_loads += 1,
+        wasmparser::Operator::F64Store { .. } => f64_stores += 1,
+        wasmparser::Operator::I32GeU => ge_us += 1,
+        wasmparser::Operator::I32Eq => eqs += 1,
+        _ => {}
+      }
+    }
+    (u16_loads, wraps, muls, adds, f64_loads, f64_stores, ge_us, eqs)
+  };
+  let s14 = stats(&ops[b14_s..=b14_e]);
+  let s20 = stats(&ops[b20_s..=b20_e]);
+  assert_eq!(s14, (1, 2, 2, 2, 14, 6, 2, 0), "bb14 Wasm ops mismatch (u16,wrap,mul,add,f64l,f64s,ge_u,eq)");
+  assert_eq!(s20, (1, 1, 1, 1, 6, 3, 1, 0), "bb20 Wasm ops mismatch (u16,wrap,mul,add,f64l,f64s,ge_u,eq)");
+}
+
+#[test]
+fn wasm_cache_invalidation_cow_push_call_swap_and_mixed_pod() {
+  let uses = "use std.testing.assert;";
+  let src = r#"
+type Mixed = (a: u8, b: u16, c: usize, d: i32, e: f64);
+
+fn check_mixed_and_cow() {
+  let xs: Vec[Mixed] = [
+    Mixed(a: 7u8, b: 300u16, c: 11usize, d: -5i32, e: 1.5),
+    Mixed(a: 9u8, b: 400u16, c: 22usize, d: 13i32, e: 2.5),
+  ];
+  let m0 = xs[0usize];
+  let sum0 = (m0.a as i64) + (m0.b as i64) + (m0.c as i64) + (m0.d as i64);
+  assert(sum0 == 313i64 && m0.e == 1.5);
+
+  // CoW (`rc == 2`) partial VecSetFields (`assume_unique: false`): alias stays intact.
+  let ys = vec.set(xs, 0usize, Mixed(a: m0.a, b: m0.b, c: m0.c, d: 99i32, e: 9.5));
+  assert(xs[0usize].d == -5i32 && xs[0usize].e == 1.5);
+  assert(ys[0usize].a == 7u8 && ys[0usize].b == 300u16 && ys[0usize].c == 11usize);
+  assert(ys[0usize].d == 99i32 && ys[0usize].e == 9.5);
+
+  // Swap invalidates cached row_ptr / data_ptr.
+  let zs = vec.swap(ys, 0usize, 1usize);
+  assert(zs[0usize].d == 13i32 && zs[1usize].d == 99i32 && zs[1usize].e == 9.5);
+
+  // Push growth reallocates backing buffer; reads before and after growth must match new buffer.
+  let g0 = zs[0usize].d;
+  let grown = (0i32..40i32).fold(zs, |acc, k| {
+    vec.push(acc, Mixed(a: 1u8, b: 2u16, c: 3usize, d: k, e: 0.25))
+  });
+  assert(g0 == 13i32 && grown[0usize].d == 13i32 && grown[1usize].d == 99i32);
+  assert(grown[41usize].d == 39i32 && grown[41usize].e == 0.25);
+}
+
+fn observe_d(v: Vec[Mixed]) -> i32 {
+  v[0usize].d
+}
+
+fn check_call_and_branch_invalidation(flag: bool) {
+  let xs: Vec[Mixed] = [Mixed(a: 1u8, b: 2u16, c: 3usize, d: 42i32, e: 3.0)];
+  let d0 = xs[0usize].d;
+  let _o = observe_d(xs);
+  let xs2 = if flag {
+    vec.set(xs, 0usize, Mixed(a: 1u8, b: 2u16, c: 3usize, d: 77i32, e: 3.0))
+  } else {
+    xs
+  };
+  assert(d0 == 42i32);
+  if flag {
+    assert(xs2[0usize].d == 77i32 && xs[0usize].d == 42i32);
+  } else {
+    assert(xs2[0usize].d == 42i32);
+  }
+}
+
+fn run_all() with(Console) {
+  check_mixed_and_cow();
+  check_call_and_branch_invalidation(true);
+  check_call_and_branch_invalidation(false);
+  Console.println("ok_wasm_rowptr");
+}
+"#;
+  verify_dual_backend("wasm_rowptr", uses, src, "ok_wasm_rowptr\n");
+}

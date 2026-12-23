@@ -56,6 +56,258 @@ struct ScratchLocals {
   s64: u32,
 }
 
+const MAX_VEC_DATA_CACHE_SLOTS: usize = 16;
+const MAX_VEC_ROW_CACHE_SLOTS: usize = 16;
+
+/// Block-local cache of `GobVec` `data_ptr` (`load(vec + 16)`) and `row_ptr` (`data_ptr + wrap(idx) * stride`)
+/// backed by dedicated Wasm `i32` pool locals (distinct from `scratch.s0..s2`).
+/// Uses monotonic `u32` IDs for `vec_root` and `idx_root` so redefining a `LocalId` never collides with
+/// earlier `Copy` aliases.
+struct VecPtrCache {
+  data_pool: Vec<u32>,
+  row_pool: Vec<u32>,
+  next_data_slot: usize,
+  next_row_slot: usize,
+  next_vec_root: u32,
+  next_idx_root: u32,
+  vec_root: HashMap<LocalId, u32>,
+  idx_root: HashMap<LocalId, u32>,
+  data_cache: HashMap<u32, u32>,
+  row_cache: HashMap<(u32, u32, StructId), u32>,
+}
+
+impl VecPtrCache {
+  fn new(data_pool: Vec<u32>, row_pool: Vec<u32>) -> Self {
+    Self {
+      data_pool,
+      row_pool,
+      next_data_slot: 0,
+      next_row_slot: 0,
+      next_vec_root: 1,
+      next_idx_root: 1,
+      vec_root: HashMap::new(),
+      idx_root: HashMap::new(),
+      data_cache: HashMap::new(),
+      row_cache: HashMap::new(),
+    }
+  }
+
+  fn reset(&mut self) {
+    self.next_data_slot = 0;
+    self.next_row_slot = 0;
+    self.vec_root.clear();
+    self.idx_root.clear();
+    self.data_cache.clear();
+    self.row_cache.clear();
+  }
+
+  fn get_or_alloc_vec_root(&mut self, l: LocalId) -> u32 {
+    if let Some(&r) = self.vec_root.get(&l) {
+      r
+    } else {
+      let r = self.next_vec_root;
+      self.next_vec_root += 1;
+      self.vec_root.insert(l, r);
+      r
+    }
+  }
+
+  fn get_or_alloc_idx_root(&mut self, l: LocalId) -> u32 {
+    if let Some(&r) = self.idx_root.get(&l) {
+      r
+    } else {
+      let r = self.next_idx_root;
+      self.next_idx_root += 1;
+      self.idx_root.insert(l, r);
+      r
+    }
+  }
+
+  fn invalidate_local(&mut self, l: LocalId) {
+    self.vec_root.remove(&l);
+    self.idx_root.remove(&l);
+  }
+
+  /// Returns a cached `data_ptr` local for `vroot`, or emits `i32.load offset=16` into a pool slot.
+  /// Returns `None` if the data cache pool is exhausted (caller falls back to uncached emission).
+  fn get_or_load_data_ptr(&mut self, f: &mut Function, vroot: u32, v_wl: u32) -> Option<u32> {
+    if let Some(&dl) = self.data_cache.get(&vroot) {
+      return Some(dl);
+    }
+    if self.next_data_slot >= self.data_pool.len() {
+      return None;
+    }
+    let dl = self.data_pool[self.next_data_slot];
+    self.next_data_slot += 1;
+    f.instruction(&Instruction::LocalGet(v_wl));
+    f.instruction(&Instruction::I32Load(ma(16, 2)));
+    f.instruction(&Instruction::LocalSet(dl));
+    self.data_cache.insert(vroot, dl);
+    Some(dl)
+  }
+
+  /// Returns a cached `row_ptr` local for `(vroot, iroot, struct_id)`, or emits
+  /// `data_ptr + idx_i32 * stride` into a pool slot (falling back to `scratch_out` if either pool is full).
+  #[allow(clippy::too_many_arguments)]
+  fn get_or_compute_row_ptr(
+    &mut self,
+    f: &mut Function,
+    vroot: u32,
+    iroot: u32,
+    struct_id: StructId,
+    v_wl: u32,
+    idx_i32_wl: u32,
+    stride: u32,
+    scratch_out: u32,
+  ) -> u32 {
+    let key = (vroot, iroot, struct_id);
+    if let Some(&rl) = self.row_cache.get(&key) {
+      return rl;
+    }
+    let data_wl_opt = self.get_or_load_data_ptr(f, vroot, v_wl);
+    if let Some(rl) = (self.next_row_slot < self.row_pool.len()).then(|| self.row_pool[self.next_row_slot]) {
+      self.next_row_slot += 1;
+      if let Some(data_wl) = data_wl_opt {
+        f.instruction(&Instruction::LocalGet(data_wl));
+      } else {
+        f.instruction(&Instruction::LocalGet(v_wl));
+        f.instruction(&Instruction::I32Load(ma(16, 2)));
+      }
+      f.instruction(&Instruction::LocalGet(idx_i32_wl));
+      f.instruction(&Instruction::I32Const(stride as i32));
+      f.instruction(&Instruction::I32Mul);
+      f.instruction(&Instruction::I32Add);
+      f.instruction(&Instruction::LocalSet(rl));
+      self.row_cache.insert(key, rl);
+      rl
+    } else {
+      if let Some(data_wl) = data_wl_opt {
+        f.instruction(&Instruction::LocalGet(data_wl));
+      } else {
+        f.instruction(&Instruction::LocalGet(v_wl));
+        f.instruction(&Instruction::I32Load(ma(16, 2)));
+      }
+      f.instruction(&Instruction::LocalGet(idx_i32_wl));
+      f.instruction(&Instruction::I32Const(stride as i32));
+      f.instruction(&Instruction::I32Mul);
+      f.instruction(&Instruction::I32Add);
+      f.instruction(&Instruction::LocalSet(scratch_out));
+      scratch_out
+    }
+  }
+}
+
+/// Conservative check: returns `true` for any instruction that may call user/runtime code,
+/// reallocate/free heap memory, mutate a `GobVec` header, or expose a raw pointer.
+fn may_invalidate_wasm_vec_cache(inst: &IrInst) -> bool {
+  matches!(
+    inst,
+    IrInst::Call { .. }
+      | IrInst::CallIndirect { .. }
+      | IrInst::DictCall { .. }
+      | IrInst::EffectCall { .. }
+      | IrInst::ExternCall { .. }
+      | IrInst::HostCall { .. }
+      | IrInst::AsyncAllCall { .. }
+      | IrInst::AsyncRaceCall { .. }
+      | IrInst::AsyncOffloadCall { .. }
+      | IrInst::AsyncTimeoutCall { .. }
+      | IrInst::VecSet { .. }
+      | IrInst::VecPush { .. }
+      | IrInst::VecPop { .. }
+      | IrInst::VecReverse { .. }
+      | IrInst::VecEnsureUnique { .. }
+      | IrInst::VecSwap { .. }
+      | IrInst::VecAppend { .. }
+      | IrInst::VecTruncate { .. }
+      | IrInst::VecDropElems { .. }
+      | IrInst::SliceViewSet { .. }
+      | IrInst::StructSetInPlace { .. }
+      | IrInst::InlineArraySet { .. }
+      | IrInst::InlineArrayDropElems { .. }
+      | IrInst::RcDec { .. }
+      | IrInst::RcInc { .. }
+      | IrInst::FfiFreeCStr { .. }
+      | IrInst::FfiVecDataPtr { .. }
+      | IrInst::FfiReadOut { .. }
+      | IrInst::FfiManage { .. }
+      | IrInst::DequePush { .. }
+      | IrInst::DequePop { .. }
+      | IrInst::MapInsert { .. }
+      | IrInst::MapRemove { .. }
+      | IrInst::SortedMapInsert { .. }
+      | IrInst::HeapPush { .. }
+      | IrInst::HeapPop { .. }
+      | IrInst::GridSet { .. }
+      | IrInst::BitSetInsert { .. }
+      | IrInst::BitSetRemove { .. }
+      | IrInst::Assert { .. }
+  )
+}
+
+/// Pre-scans `ir_fn.blocks` to count the max `data_ptr` and `row_ptr` cache slots needed
+/// inside any single basic block (capped at `MAX_VEC_DATA_CACHE_SLOTS` / `MAX_VEC_ROW_CACHE_SLOTS`).
+fn count_max_vec_cache_slots(ir_fn: &IrFunction) -> (usize, usize) {
+  let mut max_data = 0usize;
+  let mut max_row = 0usize;
+  for bb in &ir_fn.blocks {
+    let mut vecs: std::collections::HashSet<LocalId> = std::collections::HashSet::new();
+    let mut rows: std::collections::HashSet<(LocalId, LocalId, StructId)> = std::collections::HashSet::new();
+    let mut copy_root: HashMap<LocalId, LocalId> = HashMap::new();
+    for inst in &bb.insts {
+      match *inst {
+        IrInst::Copy { dst, src } => {
+          let r = copy_root.get(&src).copied().unwrap_or(src);
+          copy_root.insert(dst, r);
+        }
+        IrInst::VecFieldGet {
+          dst,
+          vec,
+          index,
+          struct_id,
+          ..
+        } => {
+          let vr = copy_root.get(&vec).copied().unwrap_or(vec);
+          let ir = copy_root.get(&index).copied().unwrap_or(index);
+          vecs.insert(vr);
+          rows.insert((vr, ir, struct_id));
+          copy_root.remove(&dst);
+        }
+        IrInst::VecSetFields {
+          dst,
+          vec,
+          index,
+          struct_id,
+          assume_unique,
+          ref fields,
+          ..
+        } => {
+          if assume_unique && fields.iter().any(|f| f.is_some()) {
+            let vr = copy_root.get(&vec).copied().unwrap_or(vec);
+            let ir = copy_root.get(&index).copied().unwrap_or(index);
+            vecs.insert(vr);
+            rows.insert((vr, ir, struct_id));
+            copy_root.insert(dst, vr);
+          } else {
+            copy_root.remove(&dst);
+          }
+        }
+        _ => {
+          for d in gobln_ir::effects::inst_defs(inst) {
+            copy_root.remove(&d);
+          }
+        }
+      }
+    }
+    max_data = max_data.max(vecs.len());
+    max_row = max_row.max(rows.len());
+  }
+  (
+    max_data.min(MAX_VEC_DATA_CACHE_SLOTS),
+    max_row.min(MAX_VEC_ROW_CACHE_SLOTS),
+  )
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum HostImport {
   WasiFdWrite,
@@ -2525,6 +2777,21 @@ impl<'a> WasmEmitter<'a> {
     extra_locals.push((1, ValType::I64));
     next_wasm_local += 4;
 
+    // Allocate dedicated block-local `i32` pool locals for `Vec[POD]` `data_ptr` and `row_ptr` caching
+    // (0 extra locals for functions without `VecFieldGet` / `VecSetFields`).
+    let (data_slots, row_slots) = count_max_vec_cache_slots(ir_fn);
+    let data_pool: Vec<u32> = (0..data_slots).map(|i| next_wasm_local + i as u32).collect();
+    if data_slots > 0 {
+      extra_locals.push((data_slots as u32, ValType::I32));
+      next_wasm_local += data_slots as u32;
+    }
+    let row_pool: Vec<u32> = (0..row_slots).map(|i| next_wasm_local + i as u32).collect();
+    if row_slots > 0 {
+      extra_locals.push((row_slots as u32, ValType::I32));
+      next_wasm_local += row_slots as u32;
+    }
+    let mut vec_cache = VecPtrCache::new(data_pool, row_pool);
+
     // Save/restore shadow stack pointer on entry/exit if return type cannot hold a stack-allocated InlineArray.
     let restore_sp_local = if can_reclaim_shadow_stack(ir_fn.ret_type) {
       let idx = next_wasm_local;
@@ -2716,8 +2983,9 @@ impl<'a> WasmEmitter<'a> {
 
     if !multi_block {
       if let Some(bb) = ir_fn.blocks.first() {
+        vec_cache.reset();
         for (idx, inst) in bb.insts.iter().enumerate() {
-          self.emit_inst(&mut f, ir_fn, inst, bb.inst_loc(idx), &local_map, &scratch, &stack_arr_slots);
+          self.emit_inst(&mut f, ir_fn, inst, bb.inst_loc(idx), &local_map, &scratch, &stack_arr_slots, &mut vec_cache);
         }
         match &bb.term {
           Terminator::Return { value } => {
@@ -2765,8 +3033,9 @@ impl<'a> WasmEmitter<'a> {
         let bb = &ir_fn.blocks[bb_idx];
         let next_bb = plan.order.get(i + 1).copied();
 
+        vec_cache.reset();
         for (idx, inst) in bb.insts.iter().enumerate() {
-          self.emit_inst(&mut f, ir_fn, inst, bb.inst_loc(idx), &local_map, &scratch, &stack_arr_slots);
+          self.emit_inst(&mut f, ir_fn, inst, bb.inst_loc(idx), &local_map, &scratch, &stack_arr_slots, &mut vec_cache);
         }
 
         match &bb.term {
@@ -2887,6 +3156,7 @@ impl<'a> WasmEmitter<'a> {
       restore_sp_local,
       bb_local.expect("flat fallback function has $bb local"),
       &stack_arr_slots,
+      &mut vec_cache,
     )
   }
 
@@ -2900,6 +3170,7 @@ impl<'a> WasmEmitter<'a> {
     restore_sp_local: Option<u32>,
     bb_var: u32,
     stack_arr_slots: &HashMap<LocalId, u32>,
+    vec_cache: &mut VecPtrCache,
   ) -> Function {
     let n = ir_fn.blocks.len();
 
@@ -2918,8 +3189,9 @@ impl<'a> WasmEmitter<'a> {
     for (k, bb) in ir_fn.blocks.iter().enumerate() {
       f.instruction(&Instruction::End);
 
+      vec_cache.reset();
       for (idx, inst) in bb.insts.iter().enumerate() {
-        self.emit_inst(&mut f, ir_fn, inst, bb.inst_loc(idx), local_map, scratch, stack_arr_slots);
+        self.emit_inst(&mut f, ir_fn, inst, bb.inst_loc(idx), local_map, scratch, stack_arr_slots, vec_cache);
       }
 
       let depth_to_loop = (n - 1 - k) as u32;
@@ -3102,6 +3374,7 @@ impl<'a> WasmEmitter<'a> {
   }
 
   #[allow(clippy::too_many_arguments)]
+  #[allow(clippy::too_many_arguments)]
   fn emit_inst(
     &self,
     f: &mut Function,
@@ -3111,8 +3384,11 @@ impl<'a> WasmEmitter<'a> {
     local_map: &[Option<u32>],
     scratch: &ScratchLocals,
     stack_arr_slots: &HashMap<LocalId, u32>,
+    vec_cache: &mut VecPtrCache,
   ) {
     let get = |id: LocalId| local_map[id.0 as usize];
+    // Update block-local `Vec[POD]` pointer cache after emitting unless handled explicitly.
+    let mut cache_handled = false;
     match inst {
       IrInst::ConstI32 { dst, val } => {
         if let Some(d) = get(*dst) {
@@ -3180,6 +3456,16 @@ impl<'a> WasmEmitter<'a> {
           f.instruction(&Instruction::LocalGet(s));
           f.instruction(&Instruction::LocalSet(d));
         }
+        let src_vr = vec_cache.vec_root.get(src).copied();
+        let src_ir = vec_cache.idx_root.get(src).copied();
+        vec_cache.invalidate_local(*dst);
+        if let Some(r) = src_vr {
+          vec_cache.vec_root.insert(*dst, r);
+        }
+        if let Some(r) = src_ir {
+          vec_cache.idx_root.insert(*dst, r);
+        }
+        cache_handled = true;
       }
       IrInst::Bitcast {
         dst,
@@ -4929,32 +5215,45 @@ impl<'a> WasmEmitter<'a> {
         field_idx,
         check_bounds,
       } => {
+        cache_handled = true;
         let v = get(*vec).expect("vec");
         let pod = gobln_ir::pod_vec_elem_layout(&self.ir.structs, *struct_id, gobln_ir::PodTarget::Wasm32)
           .expect("wasm pod layout");
         let f_ty = self.ir.structs[struct_id.0 as usize].fields[*field_idx].ty;
-        emit_index_as_i32(f, get(*index).expect("idx"), *index_ty);
-        f.instruction(&Instruction::LocalTee(scratch.s0));
+        let vroot = vec_cache.get_or_alloc_vec_root(*vec);
+        let iroot = vec_cache.get_or_alloc_idx_root(*index);
+        let dst_wl = get(*dst);
+        let have_row = dst_wl.is_some()
+          && vec_cache.row_cache.contains_key(&(vroot, iroot, *struct_id));
+        if *check_bounds || (dst_wl.is_some() && !have_row) {
+          emit_index_as_i32(f, get(*index).expect("idx"), *index_ty);
+          f.instruction(&Instruction::LocalSet(scratch.s0));
+        }
         if *check_bounds {
+          f.instruction(&Instruction::LocalGet(scratch.s0));
           f.instruction(&Instruction::LocalGet(v));
           f.instruction(&Instruction::I32Load(ma(4, 2)));
           f.instruction(&Instruction::I32GeU);
           f.instruction(&Instruction::If(BlockType::Empty));
           self.emit_trap_call(f, "index out of bounds", loc);
           f.instruction(&Instruction::End);
-          f.instruction(&Instruction::LocalGet(scratch.s0));
         }
-        if let Some(d) = get(*dst) {
-          f.instruction(&Instruction::I32Const(pod.stride as i32));
-          f.instruction(&Instruction::I32Mul);
-          f.instruction(&Instruction::LocalGet(v));
-          f.instruction(&Instruction::I32Load(ma(16, 2)));
-          f.instruction(&Instruction::I32Add);
+        if let Some(d) = dst_wl {
+          let row_wl = vec_cache.get_or_compute_row_ptr(
+            f,
+            vroot,
+            iroot,
+            *struct_id,
+            v,
+            scratch.s0,
+            pod.stride as u32,
+            scratch.s2,
+          );
+          f.instruction(&Instruction::LocalGet(row_wl));
           emit_wasm_pod_load_field(f, f_ty, pod.field_offsets[*field_idx] as u32);
           f.instruction(&Instruction::LocalSet(d));
-        } else {
-          f.instruction(&Instruction::Drop);
         }
+        vec_cache.invalidate_local(*dst);
       }
       IrInst::VecGetOpt {
         dst,
@@ -5127,6 +5426,7 @@ impl<'a> WasmEmitter<'a> {
         check_bounds,
         assume_unique,
       } => {
+        cache_handled = true;
         let Some(d) = get(*dst) else {
           return;
         };
@@ -5135,7 +5435,12 @@ impl<'a> WasmEmitter<'a> {
           .expect("wasm pod layout");
         let sl = &self.ir.structs[struct_id.0 as usize];
         let has_writes = fields.iter().any(|fl| fl.is_some());
-        if *check_bounds || has_writes {
+        let old_vroot = vec_cache.get_or_alloc_vec_root(*vec);
+        let old_iroot = vec_cache.get_or_alloc_idx_root(*index);
+        let have_row = has_writes
+          && *assume_unique
+          && vec_cache.row_cache.contains_key(&(old_vroot, old_iroot, *struct_id));
+        if *check_bounds || (has_writes && !have_row) {
           emit_index_as_i32(f, get(*index).expect("idx"), *index_ty);
           f.instruction(&Instruction::LocalSet(scratch.s0));
         }
@@ -5151,13 +5456,38 @@ impl<'a> WasmEmitter<'a> {
         if !has_writes {
           f.instruction(&Instruction::LocalGet(v));
           f.instruction(&Instruction::LocalSet(d));
+          vec_cache.invalidate_local(*dst);
+          vec_cache.vec_root.insert(*dst, old_vroot);
           return;
         }
         if *assume_unique {
+          let row_wl = vec_cache.get_or_compute_row_ptr(
+            f,
+            old_vroot,
+            old_iroot,
+            *struct_id,
+            v,
+            scratch.s0,
+            pod.stride as u32,
+            scratch.s2,
+          );
+          for (fi, fl_opt) in fields.iter().enumerate() {
+            if let Some(fl_id) = *fl_opt
+              && let Some(fv) = get(fl_id)
+            {
+              f.instruction(&Instruction::LocalGet(row_wl));
+              f.instruction(&Instruction::LocalGet(fv));
+              emit_wasm_pod_store_field(f, sl.fields[fi].ty, pod.field_offsets[fi] as u32);
+            }
+          }
           f.instruction(&Instruction::LocalGet(v));
-          f.instruction(&Instruction::LocalSet(scratch.s1));
+          f.instruction(&Instruction::LocalSet(d));
+          // Invalidate `dst` first, then propagate `old_vroot` (safe even if `dst == vec` or `dst == index`).
+          vec_cache.invalidate_local(*dst);
+          vec_cache.vec_root.insert(*dst, old_vroot);
         } else {
           // Fast path when rc == 1; cold CoW ensure_unique when rc > 1 (zero temp heap alloc).
+          // Do NOT reuse any pre-CoW cached `data_ptr`/`row_ptr`; clear cache after computing from `scratch.s1`.
           f.instruction(&Instruction::LocalGet(v));
           f.instruction(&Instruction::I32Load(ma(0, 2)));
           f.instruction(&Instruction::I32Const(1));
@@ -5171,25 +5501,26 @@ impl<'a> WasmEmitter<'a> {
           f.instruction(&Instruction::Call(self.rt(RT_VEC_ENSURE_UNIQUE)));
           f.instruction(&Instruction::LocalSet(scratch.s1));
           f.instruction(&Instruction::End);
-        }
-        f.instruction(&Instruction::LocalGet(scratch.s1));
-        f.instruction(&Instruction::I32Load(ma(16, 2)));
-        f.instruction(&Instruction::LocalGet(scratch.s0));
-        f.instruction(&Instruction::I32Const(pod.stride as i32));
-        f.instruction(&Instruction::I32Mul);
-        f.instruction(&Instruction::I32Add);
-        f.instruction(&Instruction::LocalSet(scratch.s2));
-        for (fi, fl_opt) in fields.iter().enumerate() {
-          if let Some(fl_id) = *fl_opt
-            && let Some(fv) = get(fl_id)
-          {
-            f.instruction(&Instruction::LocalGet(scratch.s2));
-            f.instruction(&Instruction::LocalGet(fv));
-            emit_wasm_pod_store_field(f, sl.fields[fi].ty, pod.field_offsets[fi] as u32);
+          f.instruction(&Instruction::LocalGet(scratch.s1));
+          f.instruction(&Instruction::I32Load(ma(16, 2)));
+          f.instruction(&Instruction::LocalGet(scratch.s0));
+          f.instruction(&Instruction::I32Const(pod.stride as i32));
+          f.instruction(&Instruction::I32Mul);
+          f.instruction(&Instruction::I32Add);
+          f.instruction(&Instruction::LocalSet(scratch.s2));
+          for (fi, fl_opt) in fields.iter().enumerate() {
+            if let Some(fl_id) = *fl_opt
+              && let Some(fv) = get(fl_id)
+            {
+              f.instruction(&Instruction::LocalGet(scratch.s2));
+              f.instruction(&Instruction::LocalGet(fv));
+              emit_wasm_pod_store_field(f, sl.fields[fi].ty, pod.field_offsets[fi] as u32);
+            }
           }
+          f.instruction(&Instruction::LocalGet(scratch.s1));
+          f.instruction(&Instruction::LocalSet(d));
+          vec_cache.reset();
         }
-        f.instruction(&Instruction::LocalGet(scratch.s1));
-        f.instruction(&Instruction::LocalSet(d));
       }
       IrInst::VecReverse { dst, vec, .. } => {
         let Some(d) = get(*dst) else {
@@ -7113,6 +7444,15 @@ impl<'a> WasmEmitter<'a> {
         f.instruction(&Instruction::LocalSet(val_l));
         f.instruction(&Instruction::LocalGet(scratch.s2));
         f.instruction(&Instruction::GlobalSet(GLOBAL_STACK_PTR));
+      }
+    }
+    if !cache_handled {
+      if may_invalidate_wasm_vec_cache(inst) {
+        vec_cache.reset();
+      } else {
+        for d in gobln_ir::effects::inst_defs(inst) {
+          vec_cache.invalidate_local(d);
+        }
       }
     }
   }
