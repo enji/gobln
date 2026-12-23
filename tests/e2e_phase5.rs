@@ -251,7 +251,7 @@ fn transient_work() -> i64 {
   let bs = BitSet.new(16usize).(BitSet.set)(3usize).(BitSet.set)(7usize);
 
   let extra_lens = len(st) + len(sm) + len(dq) + len(hp) + BitSet.count_ones(bs);
-  read_point(p) + sum_vec_borrowed(v2) + s_len + mv + (extra_lens as i64) + (grid.rows(gr) as i64)
+  read_point(p) + sum_vec_borrowed(v2) + s_len + mv + (extra_lens as i64) + (grid.height(gr) as i64)
 }
 
 fn main() with(Ffi) {

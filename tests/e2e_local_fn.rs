@@ -64,33 +64,33 @@ use std.collections.grid.{self, Grid};
 use std.error.{self, catch, Error, ErrorKind};
 
 fn p11_like() -> u64 {
-  fn prod4_at(g: Grid[u64], i: usize, j: usize, h: usize, w: usize) -> u64 {
-    let right = if j + 3usize < w {
-      g.get_or(i, j, 0u64)
-        * g.get_or(i, j + 1usize, 0u64)
-        * g.get_or(i, j + 2usize, 0u64)
-        * g.get_or(i, j + 3usize, 0u64)
+  fn prod4_at(g: Grid[u64], x: usize, y: usize, w: usize, h: usize) -> u64 {
+    let right = if x + 3usize < w {
+      g.get_or(x, y, 0u64)
+        * g.get_or(x + 1usize, y, 0u64)
+        * g.get_or(x + 2usize, y, 0u64)
+        * g.get_or(x + 3usize, y, 0u64)
     } else {
       0u64
     };
-    let down = if i + 3usize < h {
-      g.get_or(i, j, 0u64)
-        * g.get_or(i + 1usize, j, 0u64)
-        * g.get_or(i + 2usize, j, 0u64)
-        * g.get_or(i + 3usize, j, 0u64)
+    let down = if y + 3usize < h {
+      g.get_or(x, y, 0u64)
+        * g.get_or(x, y + 1usize, 0u64)
+        * g.get_or(x, y + 2usize, 0u64)
+        * g.get_or(x, y + 3usize, 0u64)
     } else {
       0u64
     };
     if right >= down { right } else { down }
   }
 
-  let h = 4usize;
   let w = 4usize;
-  let g0 = grid.new[u64](h, w, 1u64);
-  let g = g0.set(1usize, 0usize, 2u64).set(1usize, 1usize, 3u64).set(1usize, 2usize, 4u64).set(1usize, 3usize, 5u64);
-  (0usize..h).fold(0u64, |best_r, i| {
-    (0usize..w).fold(best_r, |best, j| {
-      let p = prod4_at(g, i, j, h, w);
+  let h = 4usize;
+  let g0 = grid.new[u64](w, h, 1u64);
+  let g = g0.set(0usize, 1usize, 2u64).set(1usize, 1usize, 3u64).set(2usize, 1usize, 4u64).set(3usize, 1usize, 5u64);
+  (0usize..h).fold(0u64, |best_r, y| {
+    (0usize..w).fold(best_r, |best, x| {
+      let p = prod4_at(g, x, y, w, h);
       if p > best { p } else { best }
     })
   })

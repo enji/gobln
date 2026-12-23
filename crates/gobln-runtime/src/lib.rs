@@ -1681,19 +1681,19 @@ pub extern "C" fn gob_heap_pop(h: *mut u8, out_val: *mut i64, out_has: *mut i32)
 #[repr(C)]
 struct GobGrid {
   rc: i64,
-  rows: i64,
-  cols: i64,
+  width: i64,
+  height: i64,
   elem_size: i64,
   data: *mut u8,
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn gob_grid_new(rows: i64, cols: i64, fill: i64, elem_size: i64) -> *mut u8 {
-  let r = rows as u64 as usize;
-  let c = cols as u64 as usize;
+pub extern "C" fn gob_grid_new(width: i64, height: i64, fill: i64, elem_size: i64) -> *mut u8 {
+  let w = width as u64 as usize;
+  let h = height as u64 as usize;
   let es = elem_size.max(4) as usize;
-  let total = r
-    .checked_mul(c)
+  let total = w
+    .checked_mul(h)
     .unwrap_or_else(|| {
       let msg = "grid dimensions overflow usize";
       gob_contract_trap(msg.as_ptr(), msg.len() as i64)
@@ -1717,8 +1717,8 @@ pub extern "C" fn gob_grid_new(rows: i64, cols: i64, fill: i64, elem_size: i64) 
       }
     }
     (*g).rc = 1;
-    (*g).rows = r as i64;
-    (*g).cols = c as i64;
+    (*g).width = w as i64;
+    (*g).height = h as i64;
     (*g).elem_size = es as i64;
     (*g).data = data;
   }
@@ -1726,25 +1726,26 @@ pub extern "C" fn gob_grid_new(rows: i64, cols: i64, fill: i64, elem_size: i64) 
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn gob_grid_rows(g: *const u8) -> i64 {
-  unsafe { (*(g as *const GobGrid)).rows }
+pub extern "C" fn gob_grid_width(g: *const u8) -> i64 {
+  unsafe { (*(g as *const GobGrid)).width }
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn gob_grid_cols(g: *const u8) -> i64 {
-  unsafe { (*(g as *const GobGrid)).cols }
+pub extern "C" fn gob_grid_height(g: *const u8) -> i64 {
+  unsafe { (*(g as *const GobGrid)).height }
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn gob_grid_get(g: *const u8, r: i64, c: i64, out_val: *mut i64) -> i32 {
+pub extern "C" fn gob_grid_get(g: *const u8, x: i64, y: i64, out_val: *mut i64) -> i32 {
   unsafe {
     let gg = g as *const GobGrid;
-    let ru = r as u64;
-    let cu = c as u64;
-    if ru >= (*gg).rows as u64 || cu >= (*gg).cols as u64 {
+    let xu = x as u64;
+    let yu = y as u64;
+    if xu >= (*gg).width as u64 || yu >= (*gg).height as u64 {
       return 0;
     }
-    let idx = (ru * ((*gg).cols as u64) + cu) as usize;
+    // Row-major layout: index = y * width + x
+    let idx = (yu * ((*gg).width as u64) + xu) as usize;
     let es = (*gg).elem_size as usize;
     let p = (*gg).data.add(idx * es);
     *out_val = if es == 8 { *(p as *const i64) } else { (*(p as *const u32)) as i64 };
@@ -1753,17 +1754,17 @@ pub extern "C" fn gob_grid_get(g: *const u8, r: i64, c: i64, out_val: *mut i64) 
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn gob_grid_set(g: *mut u8, r: i64, c: i64, val: i64) -> *mut u8 {
+pub extern "C" fn gob_grid_set(g: *mut u8, x: i64, y: i64, val: i64) -> *mut u8 {
   unsafe {
     let old = g as *mut GobGrid;
-    let ru = r as u64;
-    let cu = c as u64;
-    if ru >= (*old).rows as u64 || cu >= (*old).cols as u64 {
+    let xu = x as u64;
+    let yu = y as u64;
+    if xu >= (*old).width as u64 || yu >= (*old).height as u64 {
       let msg = "grid index out of bounds";
       gob_contract_trap(msg.as_ptr(), msg.len() as i64);
     }
     let es = (*old).elem_size as usize;
-    let total = ((*old).rows as u64 * (*old).cols as u64) as usize;
+    let total = ((*old).width as u64 * (*old).height as u64) as usize;
     let gg = if (*old).rc == 1 {
       old
     } else {
@@ -1771,14 +1772,15 @@ pub extern "C" fn gob_grid_set(g: *mut u8, r: i64, c: i64, val: i64) -> *mut u8 
       let nd = gob_alloc(total.max(1) * es);
       ptr::copy_nonoverlapping((*old).data, nd, total * es);
       (*ng).rc = 1;
-      (*ng).rows = (*old).rows;
-      (*ng).cols = (*old).cols;
+      (*ng).width = (*old).width;
+      (*ng).height = (*old).height;
       (*ng).elem_size = es as i64;
       (*ng).data = nd;
       gob_rc_dec(g, 1);
       ng
     };
-    let idx = (r * (*gg).cols + c) as usize;
+    // Row-major layout: index = y * width + x
+    let idx = (y * (*gg).width + x) as usize;
     let p = (*gg).data.add(idx * es);
     if es == 8 {
       *(p as *mut i64) = val;

@@ -214,18 +214,18 @@ fn main() with(Console) {
 - `fn get_or[T](dq: Deque[T], idx: usize, default: T) -> T`
 
 ### `std.collections.grid`
-- `grid.new[T](rows: usize, cols: usize, fill: T) -> Grid[T]`
-- `grid.rows[T](g: Grid[T]) -> usize`
-- `grid.cols[T](g: Grid[T]) -> usize`
-- `grid.get[T](g: Grid[T], r: usize, c: usize) -> Option[T]`
-- `grid.set[T](g: Grid[T], r: usize, c: usize, val: T) -> Grid[T]`
+- `grid.new[T](width: usize, height: usize, fill: T) -> Grid[T]`
+- `grid.width[T](g: Grid[T]) -> usize`
+- `grid.height[T](g: Grid[T]) -> usize`
+- `grid.get[T](g: Grid[T], x: usize, y: usize) -> Option[T]`
+- `grid.set[T](g: Grid[T], x: usize, y: usize, val: T) -> Grid[T]`
 - `fn len[T](g: Grid[T]) -> usize`
 - `fn is_empty[T](g: Grid[T]) -> bool`
-- `fn in_bounds[T](g: Grid[T], r: usize, c: usize) -> bool`
-- `fn get_or[T](g: Grid[T], r: usize, c: usize, default: T) -> T`
-- `fn row[T](g: Grid[T], r: usize) -> Option[Vec[T]]`
-- `fn col[T](g: Grid[T], c: usize) -> Option[Vec[T]]`
-- `fn swap[T](g: Grid[T], r1: usize, c1: usize, r2: usize, c2: usize) -> Grid[T]`
+- `fn in_bounds[T](g: Grid[T], x: usize, y: usize) -> bool`
+- `fn get_or[T](g: Grid[T], x: usize, y: usize, default: T) -> T`
+- `fn row[T](g: Grid[T], y: usize) -> Option[Vec[T]]`
+- `fn col[T](g: Grid[T], x: usize) -> Option[Vec[T]]`
+- `fn swap[T](g: Grid[T], x1: usize, y1: usize, x2: usize, y2: usize) -> Grid[T]`
 - `fn fill[T](g: Grid[T], val: T) -> Grid[T]`
 
 ### `std.collections.heap`

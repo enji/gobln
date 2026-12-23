@@ -2877,15 +2877,15 @@ fn fn_heap_pop_inplace(off: u32) -> Function {
   f
 }
 
-/// `Grid[T]` header (24B): `[rc(+0), rows(+4), cols(+8), elem_size(+12), data_ptr(+16)]`
+/// `Grid[T]` header (24B): `[rc(+0), width(+4), height(+8), elem_size(+12), data_ptr(+16)]`
 fn fn_grid_new(off: u32) -> Function {
-  // params: 0=rows, 1=cols, 2=fill(i64), 3=elem_size
+  // params: 0=width, 1=height, 2=fill(i64), 3=elem_size
   // locals: 4=g, 5=total, 6=data, 7=i, 8=addr
   let mut f = Function::new([(5, ValType::I32)]);
   f.instruction(&Instruction::I32Const(24));
   f.instruction(&Instruction::Call(off + RT_ALLOC));
   f.instruction(&Instruction::LocalSet(4));
-  // Guard unsigned `rows * cols` and `total * elem_size` against overflowing i32 linear-memory bounds.
+  // Guard unsigned `width * height` and `total * elem_size` against overflowing i32 linear-memory bounds.
   f.instruction(&Instruction::LocalGet(1));
   f.instruction(&Instruction::If(BlockType::Empty));
   f.instruction(&Instruction::LocalGet(0));
@@ -2970,10 +2970,10 @@ fn fn_grid_new(off: u32) -> Function {
   f
 }
 
-/// FBIP `$grid_set(g: i32, r: i32, c: i32, val: i64) -> i32`.
+/// FBIP `$grid_set(g: i32, x: i32, y: i32, val: i64) -> i32` (row-major: `index = y * width + x`).
 fn fn_grid_set(off: u32) -> Function {
-  // params: 0=g, 1=r, 2=c, 3=val(i64)
-  // locals: 4=u, 5=rows, 6=cols, 7=esize, 8=bytes, 9=ndata, 10=addr
+  // params: 0=g, 1=x, 2=y, 3=val(i64)
+  // locals: 4=u, 5=width, 6=height, 7=esize, 8=bytes, 9=ndata, 10=addr
   let mut f = Function::new([(7, ValType::I32)]);
   f.instruction(&Instruction::LocalGet(0));
   f.instruction(&Instruction::I32Load(ma(4, 2)));
@@ -3037,13 +3037,13 @@ fn fn_grid_set(off: u32) -> Function {
   f.instruction(&Instruction::Call(off + RT_RC_DEC));
   f.instruction(&Instruction::End);
 
-  // addr = data + (r * cols + c) * esize
+  // addr = data + (y * width + x) * esize
   f.instruction(&Instruction::LocalGet(4));
   f.instruction(&Instruction::I32Load(ma(16, 2)));
-  f.instruction(&Instruction::LocalGet(1));
-  f.instruction(&Instruction::LocalGet(6));
-  f.instruction(&Instruction::I32Mul);
   f.instruction(&Instruction::LocalGet(2));
+  f.instruction(&Instruction::LocalGet(5));
+  f.instruction(&Instruction::I32Mul);
+  f.instruction(&Instruction::LocalGet(1));
   f.instruction(&Instruction::I32Add);
   f.instruction(&Instruction::LocalGet(7));
   f.instruction(&Instruction::I32Mul);

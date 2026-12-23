@@ -132,7 +132,7 @@ fn fixture_unused_internal(x: i64) -> i64 {
       let empty_bonus = if string_is_empty("") { 5 } else { 0 };
       let non_empty_bonus = if string_is_empty("gobln") { 100 } else { 1 };
       let area = fixture_used(3, 4);
-      let g = grid.new[u32](3, 4, 0);
+      let g = grid.new[u32](4, 3, 0);
       assert(len(g) == area);
       // 60 + (1+2+3+4=10) + (1+2+3+4=10) + 5 + 1 = 86
       assert(s1 + s2 + s3 + empty_bonus + non_empty_bonus == 86);
@@ -484,12 +484,12 @@ fn e2e_arena_cyclic_graph_grid_nonempty_and_bitset() {
       };
       // w_cycle = 25 + 10 = 35, arena.len = 2
 
-      // 2. Grid[i64] 2D flat array
-      let g = grid.new(3, 4, 1)
-        .(grid.set)(1, 2, 17);
-      let g_hit = match grid.get(g, 1, 2) { Option.Some(x) -> x, Option.None -> 0 };
-      let g_oob = match grid.get(g, 5, 0) { Option.Some(_) -> 100, Option.None -> 1 };
-      let g_dims = (grid.rows(g) + grid.cols(g)) as i64;
+      // 2. Grid[i64] 2D flat array (width=4, height=3, row-major)
+      let g = grid.new(4, 3, 1)
+        .(grid.set)(2, 1, 17);
+      let g_hit = match grid.get(g, 2, 1) { Option.Some(x) -> x, Option.None -> 0 };
+      let g_oob = match grid.get(g, 0, 5) { Option.Some(_) -> 100, Option.None -> 1 };
+      let g_dims = (grid.width(g) + grid.height(g)) as i64;
       // 17 + 1 + 7 = 25
 
       // 3. NonEmpty[i64]

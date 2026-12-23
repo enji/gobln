@@ -6309,36 +6309,36 @@ impl<'m> FnBuilder<'m> {
 
       // ===== Grid[T] =====
       IntrinsicOp::GridNew => {
-        let rows = self.lower_expr(&args[0]).expect("rows");
-        let cols = self.lower_expr(&args[1]).expect("cols");
+        let width = self.lower_expr(&args[0]).expect("width");
+        let height = self.lower_expr(&args[1]).expect("height");
         let elem_ty = self.module.lower_ty(&args[2].ty);
         let fill = self.lower_expr(&args[2]).expect("fill");
         let dst = self.new_local(IrType::GridPtr);
         self.emit(IrInst::GridNew {
           dst,
-          rows,
-          cols,
+          width,
+          height,
           fill,
           elem_ty,
         });
         Some(dst)
       }
-      IntrinsicOp::GridRows => {
+      IntrinsicOp::GridWidth => {
         let grid = self.lower_expr(&args[0]).expect("grid");
         let dst = self.new_local(IrType::Usize);
-        self.emit(IrInst::GridRows { dst, grid });
+        self.emit(IrInst::GridWidth { dst, grid });
         Some(dst)
       }
-      IntrinsicOp::GridCols => {
+      IntrinsicOp::GridHeight => {
         let grid = self.lower_expr(&args[0]).expect("grid");
         let dst = self.new_local(IrType::Usize);
-        self.emit(IrInst::GridCols { dst, grid });
+        self.emit(IrInst::GridHeight { dst, grid });
         Some(dst)
       }
       IntrinsicOp::GridGet => {
         let grid = self.lower_expr(&args[0]).expect("grid");
-        let r = self.lower_expr(&args[1]).expect("r");
-        let c = self.lower_expr(&args[2]).expect("c");
+        let x = self.lower_expr(&args[1]).expect("x");
+        let y = self.lower_expr(&args[2]).expect("y");
         let elem_ty = match res_ty {
           Ty::Option(t) => self.module.lower_ty(t),
           _ => IrType::I64,
@@ -6348,8 +6348,8 @@ impl<'m> FnBuilder<'m> {
         self.emit(IrInst::GridGet {
           dst,
           grid,
-          r,
-          c,
+          x,
+          y,
           elem_ty,
           opt_enum_id,
         });
@@ -6357,16 +6357,16 @@ impl<'m> FnBuilder<'m> {
       }
       IntrinsicOp::GridSet => {
         let grid = self.lower_expr(&args[0]).expect("grid");
-        let r = self.lower_expr(&args[1]).expect("r");
-        let c = self.lower_expr(&args[2]).expect("c");
+        let x = self.lower_expr(&args[1]).expect("x");
+        let y = self.lower_expr(&args[2]).expect("y");
         let elem_ty = self.module.lower_ty(&args[3].ty);
         let val = self.lower_expr(&args[3]).expect("val");
         let dst = self.new_local(IrType::GridPtr);
         self.emit(IrInst::GridSet {
           dst,
           grid,
-          r,
-          c,
+          x,
+          y,
           val,
           elem_ty,
         });

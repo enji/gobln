@@ -2,29 +2,31 @@
 //!
 //! Import with `use std.collections.grid.{self, Grid};` or `use std.collections.grid.Grid;`
 //! (type positions also accept `grid.Grid[T]` once imported).
-//! Dimensions and coordinates (`rows`, `cols`, `r`, `c`) are `usize`.
+//! Dimensions and coordinates follow `(width, height)` / `(x, y)` order, where `x` is the
+//! horizontal index (`0..width`) and `y` is the vertical index (`0..height`), all typed as `usize`.
+//! Backing storage is row-major (`index = y * width + x`) for cache locality.
 //! All receiver operations also work via Controlled First-Argument ADL.
 //!
 //! Intrinsic operations:
-//! - `grid.new[T](rows: usize, cols: usize, fill: T) -> Grid[T]` (traps if dimensions or byte size overflow)
-//! - `grid.rows[T](g: Grid[T]) -> usize`
-//! - `grid.cols[T](g: Grid[T]) -> usize`
-//! - `grid.get[T](g: Grid[T], r: usize, c: usize) -> Option[T]` (returns `None` if out of bounds)
-//! - `grid.set[T](g: Grid[T], r: usize, c: usize, val: T) -> Grid[T]` (FBIP in-place when `rc == 1`; traps if out of bounds)
+//! - `grid.new[T](width: usize, height: usize, fill: T) -> Grid[T]` (row-major `width * height` cells; traps if dimensions or byte size overflow)
+//! - `grid.width[T](g: Grid[T]) -> usize` (horizontal extent)
+//! - `grid.height[T](g: Grid[T]) -> usize` (vertical extent)
+//! - `grid.get[T](g: Grid[T], x: usize, y: usize) -> Option[T]` (`x` in `0..width`, `y` in `0..height`, row-major `y * width + x`; returns `None` if out of bounds)
+//! - `grid.set[T](g: Grid[T], x: usize, y: usize, val: T) -> Grid[T]` (`x` in `0..width`, `y` in `0..height`, row-major `y * width + x`; FBIP in-place when `rc == 1`; traps if out of bounds)
 
-/// Returns the total number of cells (`g.rows() * g.cols()`) in `g`.
+/// Returns the total number of cells (`g.width() * g.height()`) in `g`.
 ///
 /// # Examples
 /// ```gobln
 /// use std.collections.grid.{self, Grid};
-/// let g = grid.new[u32](3, 4, 0);
+/// let g = grid.new[u32](4, 3, 0);
 /// assert_eq(g.len(), 12);
 /// ```
 fn len[T](g: Grid[T]) -> usize {
-  g.rows() * g.cols()
+  g.width() * g.height()
 }
 
-/// Returns `true` if `g` has zero rows or zero columns.
+/// Returns `true` if `g` has zero width or zero height.
 ///
 /// # Examples
 /// ```gobln
@@ -33,54 +35,63 @@ fn len[T](g: Grid[T]) -> usize {
 /// assert(!grid.new[i64](2, 2, 0).is_empty());
 /// ```
 fn is_empty[T](g: Grid[T]) -> bool {
-  g.rows() == 0 || g.cols() == 0
+  g.width() == 0 || g.height() == 0
 }
 
-/// Returns `true` if coordinate `(r, c)` lies within the bounds of `g`.
+/// Returns `true` if coordinate `(x, y)` lies within `x < width && y < height`.
+///
+/// `x` is the horizontal index (`0..width`) and `y` is the vertical index (`0..height`),
+/// matching row-major storage (`index = y * width + x`).
 ///
 /// # Examples
 /// ```gobln
 /// use std.collections.grid.{self, Grid};
-/// let g = grid.new[i64](2, 3, 0);
-/// assert(g.in_bounds(1, 2));
-/// assert(!g.in_bounds(2, 0));
+/// let g = grid.new[i64](3, 2, 0);
+/// assert(g.in_bounds(2, 1));
+/// assert(!g.in_bounds(3, 0));
+/// assert(!g.in_bounds(0, 2));
 /// ```
-fn in_bounds[T](g: Grid[T], r: usize, c: usize) -> bool {
-  r < g.rows() && c < g.cols()
+fn in_bounds[T](g: Grid[T], x: usize, y: usize) -> bool {
+  x < g.width() && y < g.height()
 }
 
-/// Returns the value at `(r, c)` if in bounds, or `default` otherwise.
+/// Returns the value at `(x, y)` if in bounds, or `default` otherwise.
+///
+/// `x` is horizontal (`0..width`), `y` is vertical (`0..height`),
+/// backed by row-major storage (`index = y * width + x`).
 ///
 /// # Examples
 /// ```gobln
 /// use std.collections.grid.{self, Grid};
-/// let g = grid.new[i64](2, 2, 5).set(0, 1, 9);
-/// assert_eq(g.get_or(0, 1, 0), 9);
-/// assert_eq(g.get_or(5, 0, -1), -1);
+/// let g = grid.new[i64](2, 2, 5).set(1, 0, 9);
+/// assert_eq(g.get_or(1, 0, 0), 9);
+/// assert_eq(g.get_or(0, 5, -1), -1);
 /// ```
-fn get_or[T](g: Grid[T], r: usize, c: usize, default: T) -> T {
-  match g.get(r, c) {
+fn get_or[T](g: Grid[T], x: usize, y: usize, default: T) -> T {
+  match g.get(x, y) {
     Some(v) -> v,
     None -> default,
   }
 }
 
-/// Returns row `r` as `Some(Vec[T])`, or `None` if `r >= g.rows()`.
+/// Returns horizontal row `y` as `Some(Vec[T])`, or `None` if `y >= g.height()`.
+///
+/// Length is `width`; elements are read row-major across `x` in `0..width` (`index = y * width + x`).
 ///
 /// # Examples
 /// ```gobln
 /// use std.collections.grid.{self, Grid};
-/// let g = grid.new[i64](2, 3, 0).set(1, 0, 7).set(1, 2, 9);
+/// let g = grid.new[i64](3, 2, 0).set(0, 1, 7).set(2, 1, 9);
 /// assert_eq(g.row(1), Some([7, 0, 9]));
 /// assert_eq(g.row(2), None);
 /// ```
-fn row[T](g: Grid[T], r: usize) -> Option[Vec[T]] {
-  if r >= g.rows() {
+fn row[T](g: Grid[T], y: usize) -> Option[Vec[T]] {
+  if y >= g.height() {
     None
   } else {
-    let init: Vec[T] = vec.with_capacity(g.cols());
-    let out = (0usize..g.cols()).fold(init, |acc, c| {
-      match g.get(r, c) {
+    let init: Vec[T] = vec.with_capacity(g.width());
+    let out = (0usize..g.width()).fold(init, |acc, x| {
+      match g.get(x, y) {
         Some(v) -> acc.push(v),
         None -> acc,
       }
@@ -89,22 +100,24 @@ fn row[T](g: Grid[T], r: usize) -> Option[Vec[T]] {
   }
 }
 
-/// Returns column `c` as `Some(Vec[T])`, or `None` if `c >= g.cols()`.
+/// Returns vertical column `x` as `Some(Vec[T])`, or `None` if `x >= g.width()`.
+///
+/// Length is `height`; elements are collected across `y` in `0..height` (`index = y * width + x`).
 ///
 /// # Examples
 /// ```gobln
 /// use std.collections.grid.{self, Grid};
-/// let g = grid.new[i64](3, 2, 0).set(0, 1, 4).set(2, 1, 8);
+/// let g = grid.new[i64](2, 3, 0).set(1, 0, 4).set(1, 2, 8);
 /// assert_eq(g.col(1), Some([4, 0, 8]));
 /// assert_eq(g.col(2), None);
 /// ```
-fn col[T](g: Grid[T], c: usize) -> Option[Vec[T]] {
-  if c >= g.cols() {
+fn col[T](g: Grid[T], x: usize) -> Option[Vec[T]] {
+  if x >= g.width() {
     None
   } else {
-    let init: Vec[T] = vec.with_capacity(g.rows());
-    let out = (0usize..g.rows()).fold(init, |acc, r| {
-      match g.get(r, c) {
+    let init: Vec[T] = vec.with_capacity(g.height());
+    let out = (0usize..g.height()).fold(init, |acc, y| {
+      match g.get(x, y) {
         Some(v) -> acc.push(v),
         None -> acc,
       }
@@ -113,7 +126,7 @@ fn col[T](g: Grid[T], c: usize) -> Option[Vec[T]] {
   }
 }
 
-/// Swaps the elements at `(r1, c1)` and `(r2, c2)`.
+/// Swaps the elements at `(x1, y1)` and `(x2, y2)`.
 ///
 /// Returns `g` unchanged if either coordinate is out of bounds or both refer to the same cell.
 /// Updates in-place via FBIP when `g` is uniquely owned (`rc == 1`).
@@ -125,12 +138,12 @@ fn col[T](g: Grid[T], c: usize) -> Option[Vec[T]] {
 /// assert_eq(g.get(0, 0), Some(2));
 /// assert_eq(g.get(1, 1), Some(1));
 /// ```
-fn swap[T](g: Grid[T], r1: usize, c1: usize, r2: usize, c2: usize) -> Grid[T] {
-  if !in_bounds(g, r1, c1) || !in_bounds(g, r2, c2) || (r1 == r2 && c1 == c2) {
+fn swap[T](g: Grid[T], x1: usize, y1: usize, x2: usize, y2: usize) -> Grid[T] {
+  if !in_bounds(g, x1, y1) || !in_bounds(g, x2, y2) || (x1 == x2 && y1 == y2) {
     g
   } else {
-    match (g.get(r1, c1), g.get(r2, c2)) {
-      (Some(a), Some(b)) -> g.set(r1, c1, b).set(r2, c2, a),
+    match (g.get(x1, y1), g.get(x2, y2)) {
+      (Some(a), Some(b)) -> g.set(x1, y1, b).set(x2, y2, a),
       _ -> g,
     }
   }
@@ -138,12 +151,14 @@ fn swap[T](g: Grid[T], r1: usize, c1: usize, r2: usize, c2: usize) -> Grid[T] {
 
 /// Returns a new grid with the same dimensions as `g`, filled with `val`.
 ///
+/// Preserves `(width, height)` and row-major layout (`index = y * width + x`).
+///
 /// # Examples
 /// ```gobln
 /// use std.collections.grid.{self, Grid};
-/// let g = grid.new[i64](2, 3, 1).fill(7);
-/// assert_eq(g.get(1, 2), Some(7));
+/// let g = grid.new[i64](3, 2, 1).fill(7);
+/// assert_eq(g.get(2, 1), Some(7));
 /// ```
 fn fill[T](g: Grid[T], val: T) -> Grid[T] {
-  grid.new(g.rows(), g.cols(), val)
+  grid.new(g.width(), g.height(), val)
 }

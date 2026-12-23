@@ -439,8 +439,8 @@ pub(crate) fn inst_def(inst: &IrInst) -> Option<LocalId> {
     | IrInst::HeapPeek { dst, .. }
     | IrInst::HeapPop { dst, .. }
     | IrInst::GridNew { dst, .. }
-    | IrInst::GridRows { dst, .. }
-    | IrInst::GridCols { dst, .. }
+    | IrInst::GridWidth { dst, .. }
+    | IrInst::GridHeight { dst, .. }
     | IrInst::GridGet { dst, .. }
     | IrInst::GridSet { dst, .. }
     | IrInst::BitSetNew { dst }
@@ -621,10 +621,10 @@ fn inst_borrowed_uses(inst: &IrInst, callee_borrows: &[Vec<bool>]) -> Vec<LocalI
     IrInst::SortedMapGet { map, key, .. } => vec![*map, *key],
     IrInst::SortedMapEntryKey { map, idx, .. } | IrInst::SortedMapEntryVal { map, idx, .. } => vec![*map, *idx],
     IrInst::HeapLen { heap, .. } | IrInst::HeapPeek { heap, .. } => vec![*heap],
-    IrInst::GridNew { rows, cols, .. } => vec![*rows, *cols],
-    IrInst::GridRows { grid, .. } | IrInst::GridCols { grid, .. } => vec![*grid],
-    IrInst::GridGet { grid, r, c, .. } => vec![*grid, *r, *c],
-    IrInst::GridSet { r, c, .. } => vec![*r, *c],
+    IrInst::GridNew { width, height, .. } => vec![*width, *height],
+    IrInst::GridWidth { grid, .. } | IrInst::GridHeight { grid, .. } => vec![*grid],
+    IrInst::GridGet { grid, x, y, .. } => vec![*grid, *x, *y],
+    IrInst::GridSet { x, y, .. } => vec![*x, *y],
     IrInst::BitSetInsert { bit, .. } | IrInst::BitSetRemove { bit, .. } => vec![*bit],
     IrInst::BitSetContains { bs, bit, .. } => vec![*bs, *bit],
     IrInst::BitSetLen { bs, .. } => vec![*bs],

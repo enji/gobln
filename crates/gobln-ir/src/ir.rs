@@ -973,32 +973,32 @@ pub enum IrInst {
   // ===== Grid[T] =====
   GridNew {
     dst: LocalId,
-    rows: LocalId,
-    cols: LocalId,
+    width: LocalId,
+    height: LocalId,
     fill: LocalId,
     elem_ty: IrType,
   },
-  GridRows {
+  GridWidth {
     dst: LocalId,
     grid: LocalId,
   },
-  GridCols {
+  GridHeight {
     dst: LocalId,
     grid: LocalId,
   },
   GridGet {
     dst: LocalId,
     grid: LocalId,
-    r: LocalId,
-    c: LocalId,
+    x: LocalId,
+    y: LocalId,
     elem_ty: IrType,
     opt_enum_id: EnumId,
   },
   GridSet {
     dst: LocalId,
     grid: LocalId,
-    r: LocalId,
-    c: LocalId,
+    x: LocalId,
+    y: LocalId,
     val: LocalId,
     elem_ty: IrType,
   },

@@ -262,8 +262,8 @@ declare ptr @gob_smap_keys(ptr readonly, i64)
 declare ptr @gob_heap_push(ptr, i64)
 declare ptr @gob_heap_pop(ptr, ptr, ptr)
 declare ptr @gob_grid_new(i64, i64, i64, i64)
-declare i64 @gob_grid_rows(ptr readonly)
-declare i64 @gob_grid_cols(ptr readonly)
+declare i64 @gob_grid_width(ptr readonly)
+declare i64 @gob_grid_height(ptr readonly)
 declare i32 @gob_grid_get(ptr readonly, i64, i64, ptr)
 declare ptr @gob_grid_set(ptr, i64, i64, i64)
 declare ptr @gob_bitset_new()
@@ -2521,52 +2521,52 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
       }
       IrInst::GridNew {
         dst,
-        rows,
-        cols,
+        width,
+        height,
         fill,
         elem_ty,
       } => {
-        let r = self.load_as_i64(ir_fn, *rows);
-        let c = self.load_as_i64(ir_fn, *cols);
+        let w = self.load_as_i64(ir_fn, *width);
+        let h = self.load_as_i64(ir_fn, *height);
         let fv = self.load_local(ir_fn, *fill);
         let fp = self.pack_to_i64(&fv, *elem_ty);
         let esz = native_size(*elem_ty).max(4);
         let t = self.tmp();
         let _ = writeln!(
           self.out,
-          "  {t} = call ptr @gob_grid_new(i64 {r}, i64 {c}, i64 {fp}, i64 {esz})"
+          "  {t} = call ptr @gob_grid_new(i64 {w}, i64 {h}, i64 {fp}, i64 {esz})"
         );
         self.store_local(ir_fn, *dst, &t);
       }
-      IrInst::GridRows { dst, grid } => {
+      IrInst::GridWidth { dst, grid } => {
         let gp = self.load_local(ir_fn, *grid);
         let t = self.tmp();
-        let _ = writeln!(self.out, "  {t} = call i64 @gob_grid_rows(ptr {gp})");
+        let _ = writeln!(self.out, "  {t} = call i64 @gob_grid_width(ptr {gp})");
         self.store_local(ir_fn, *dst, &t);
       }
-      IrInst::GridCols { dst, grid } => {
+      IrInst::GridHeight { dst, grid } => {
         let gp = self.load_local(ir_fn, *grid);
         let t = self.tmp();
-        let _ = writeln!(self.out, "  {t} = call i64 @gob_grid_cols(ptr {gp})");
+        let _ = writeln!(self.out, "  {t} = call i64 @gob_grid_height(ptr {gp})");
         self.store_local(ir_fn, *dst, &t);
       }
       IrInst::GridGet {
         dst,
         grid,
-        r,
-        c,
+        x,
+        y,
         elem_ty,
         opt_enum_id,
       } => {
         let gp = self.load_local(ir_fn, *grid);
-        let rv = self.load_as_i64(ir_fn, *r);
-        let cv = self.load_as_i64(ir_fn, *c);
+        let xv = self.load_as_i64(ir_fn, *x);
+        let yv = self.load_as_i64(ir_fn, *y);
         let ov = self.tmp();
         let _ = writeln!(self.out, "  {ov} = alloca i64, align 8");
         let ok = self.tmp();
         let _ = writeln!(
           self.out,
-          "  {ok} = call i32 @gob_grid_get(ptr {gp}, i64 {rv}, i64 {cv}, ptr {ov})"
+          "  {ok} = call i32 @gob_grid_get(ptr {gp}, i64 {xv}, i64 {yv}, ptr {ov})"
         );
         let oh = self.tmp();
         let _ = writeln!(self.out, "  {oh} = alloca i32, align 4");
@@ -2577,20 +2577,20 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
       IrInst::GridSet {
         dst,
         grid,
-        r,
-        c,
+        x,
+        y,
         val,
         elem_ty,
       } => {
         let gp = self.load_local(ir_fn, *grid);
-        let rv = self.load_as_i64(ir_fn, *r);
-        let cv = self.load_as_i64(ir_fn, *c);
+        let xv = self.load_as_i64(ir_fn, *x);
+        let yv = self.load_as_i64(ir_fn, *y);
         let vv = self.load_local(ir_fn, *val);
         let vp = self.pack_to_i64(&vv, *elem_ty);
         let t = self.tmp();
         let _ = writeln!(
           self.out,
-          "  {t} = call ptr @gob_grid_set(ptr {gp}, i64 {rv}, i64 {cv}, i64 {vp})"
+          "  {t} = call ptr @gob_grid_set(ptr {gp}, i64 {xv}, i64 {yv}, i64 {vp})"
         );
         self.store_local(ir_fn, *dst, &t);
       }

@@ -178,10 +178,10 @@ fn main() with(Console) {
   assert(bs.get(9usize));
   assert_eq(bs.count_ones(), 1usize);
 
-  let g = grid.new(2, 3, 0).set(1, 2, 42);
-  assert_eq(g.rows(), 2usize);
-  assert_eq(g.cols(), 3usize);
-  assert_eq(g.get(1, 2), Some(42));
+  let g = grid.new(3, 2, 0).set(2, 1, 42);
+  assert_eq(g.width(), 3usize);
+  assert_eq(g.height(), 2usize);
+  assert_eq(g.get(2, 1), Some(42));
 
   let ne = nonempty.new(11, [22]).push(33);
   assert_eq(ne.head(), 11);

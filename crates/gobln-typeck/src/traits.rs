@@ -620,13 +620,13 @@ impl<'a> TypeChecker<'a> {
           ty: ty.clone(),
           span,
         };
-        let rows = intrinsic1(IntrinsicOp::GridRows, gvar.clone(), Ty::Usize, span);
-        let cols = intrinsic1(IntrinsicOp::GridCols, gvar, Ty::Usize, span);
+        let width = intrinsic1(IntrinsicOp::GridWidth, gvar.clone(), Ty::Usize, span);
+        let height = intrinsic1(IntrinsicOp::GridHeight, gvar, Ty::Usize, span);
         let prod = TypedExpr {
           kind: TypedExprKind::Binary {
             op: BinaryOp::Mul,
-            lhs: Box::new(rows),
-            rhs: Box::new(cols),
+            lhs: Box::new(width),
+            rhs: Box::new(height),
           },
           ty: Ty::Usize,
           span,

@@ -208,23 +208,25 @@ Deterministic, GC-free FBIP rectangular 2D grid (`Grid[T]`).
 
 Import with `use std.collections.grid.{self, Grid};` or `use std.collections.grid.Grid;`
 (type positions also accept `grid.Grid[T]` once imported).
-Dimensions and coordinates (`rows`, `cols`, `r`, `c`) are `usize`.
+Dimensions and coordinates follow `(width, height)` / `(x, y)` order, where `x` is the
+horizontal index (`0..width`) and `y` is the vertical index (`0..height`), all typed as `usize`.
+Backing storage is row-major (`index = y * width + x`) for cache locality.
 All receiver operations also work via Controlled First-Argument ADL.
 
 Intrinsic operations:
-- `grid.new[T](rows: usize, cols: usize, fill: T) -> Grid[T]` (traps if dimensions or byte size overflow)
-- `grid.rows[T](g: Grid[T]) -> usize`
-- `grid.cols[T](g: Grid[T]) -> usize`
-- `grid.get[T](g: Grid[T], r: usize, c: usize) -> Option[T]` (returns `None` if out of bounds)
-- `grid.set[T](g: Grid[T], r: usize, c: usize, val: T) -> Grid[T]` (FBIP in-place when `rc == 1`; traps if out of bounds)
+- `grid.new[T](width: usize, height: usize, fill: T) -> Grid[T]` (row-major `width * height` cells; traps if dimensions or byte size overflow)
+- `grid.width[T](g: Grid[T]) -> usize` (horizontal extent)
+- `grid.height[T](g: Grid[T]) -> usize` (vertical extent)
+- `grid.get[T](g: Grid[T], x: usize, y: usize) -> Option[T]` (`x` in `0..width`, `y` in `0..height`, row-major `y * width + x`; returns `None` if out of bounds)
+- `grid.set[T](g: Grid[T], x: usize, y: usize, val: T) -> Grid[T]` (`x` in `0..width`, `y` in `0..height`, row-major `y * width + x`; FBIP in-place when `rc == 1`; traps if out of bounds)
 
-- `fn len[T](g: Grid[T]) -> usize` — Returns the total number of cells (`g.rows() * g.cols()`) in `g`.
-- `fn is_empty[T](g: Grid[T]) -> bool` — Returns `true` if `g` has zero rows or zero columns.
-- `fn in_bounds[T](g: Grid[T], r: usize, c: usize) -> bool` — Returns `true` if coordinate `(r, c)` lies within the bounds of `g`.
-- `fn get_or[T](g: Grid[T], r: usize, c: usize, default: T) -> T` — Returns the value at `(r, c)` if in bounds, or `default` otherwise.
-- `fn row[T](g: Grid[T], r: usize) -> Option[Vec[T]]` — Returns row `r` as `Some(Vec[T])`, or `None` if `r >= g.rows()`.
-- `fn col[T](g: Grid[T], c: usize) -> Option[Vec[T]]` — Returns column `c` as `Some(Vec[T])`, or `None` if `c >= g.cols()`.
-- `fn swap[T](g: Grid[T], r1: usize, c1: usize, r2: usize, c2: usize) -> Grid[T]` — Swaps the elements at `(r1, c1)` and `(r2, c2)`.
+- `fn len[T](g: Grid[T]) -> usize` — Returns the total number of cells (`g.width() * g.height()`) in `g`.
+- `fn is_empty[T](g: Grid[T]) -> bool` — Returns `true` if `g` has zero width or zero height.
+- `fn in_bounds[T](g: Grid[T], x: usize, y: usize) -> bool` — Returns `true` if coordinate `(x, y)` lies within `x < width && y < height`.
+- `fn get_or[T](g: Grid[T], x: usize, y: usize, default: T) -> T` — Returns the value at `(x, y)` if in bounds, or `default` otherwise.
+- `fn row[T](g: Grid[T], y: usize) -> Option[Vec[T]]` — Returns horizontal row `y` as `Some(Vec[T])`, or `None` if `y >= g.height()`.
+- `fn col[T](g: Grid[T], x: usize) -> Option[Vec[T]]` — Returns vertical column `x` as `Some(Vec[T])`, or `None` if `x >= g.width()`.
+- `fn swap[T](g: Grid[T], x1: usize, y1: usize, x2: usize, y2: usize) -> Grid[T]` — Swaps the elements at `(x1, y1)` and `(x2, y2)`.
 - `fn fill[T](g: Grid[T], val: T) -> Grid[T]` — Returns a new grid with the same dimensions as `g`, filled with `val`.
 
 ## `std.collections.heap`

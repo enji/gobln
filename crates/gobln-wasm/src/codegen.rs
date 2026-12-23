@@ -4500,22 +4500,22 @@ impl<'a> WasmEmitter<'a> {
       // ===== Grid[T] =====
       IrInst::GridNew {
         dst,
-        rows,
-        cols,
+        width,
+        height,
         fill,
         elem_ty,
       } => {
         let Some(d) = get(*dst) else {
           return;
         };
-        emit_local_as_i32(f, ir_fn, local_map, *rows);
-        emit_local_as_i32(f, ir_fn, local_map, *cols);
+        emit_local_as_i32(f, ir_fn, local_map, *width);
+        emit_local_as_i32(f, ir_fn, local_map, *height);
         emit_pack_to_i64(f, get(*fill), *elem_ty, false);
         f.instruction(&Instruction::I32Const(elem_ty.storage_size().max(4) as i32));
         f.instruction(&Instruction::Call(self.rt(RT_GRID_NEW)));
         f.instruction(&Instruction::LocalSet(d));
       }
-      IrInst::GridRows { dst, grid } => {
+      IrInst::GridWidth { dst, grid } => {
         let Some(d) = get(*dst) else {
           return;
         };
@@ -4524,7 +4524,7 @@ impl<'a> WasmEmitter<'a> {
         f.instruction(&Instruction::I64ExtendI32U);
         f.instruction(&Instruction::LocalSet(d));
       }
-      IrInst::GridCols { dst, grid } => {
+      IrInst::GridHeight { dst, grid } => {
         let Some(d) = get(*dst) else {
           return;
         };
@@ -4536,8 +4536,8 @@ impl<'a> WasmEmitter<'a> {
       IrInst::GridGet {
         dst,
         grid,
-        r,
-        c,
+        x,
+        y,
         elem_ty,
         opt_enum_id,
       } => {
@@ -4546,12 +4546,12 @@ impl<'a> WasmEmitter<'a> {
         };
         let g = get(*grid).expect("grid");
         let esize = elem_ty.storage_size().max(4);
-        emit_local_as_i32(f, ir_fn, local_map, *r);
+        emit_local_as_i32(f, ir_fn, local_map, *x);
         f.instruction(&Instruction::LocalSet(scratch.s0));
-        emit_local_as_i32(f, ir_fn, local_map, *c);
+        emit_local_as_i32(f, ir_fn, local_map, *y);
         f.instruction(&Instruction::LocalSet(scratch.s1));
 
-        // r <u rows && c <u cols
+        // x <u width (+4) && y <u height (+8)
         f.instruction(&Instruction::LocalGet(scratch.s0));
         f.instruction(&Instruction::LocalGet(g));
         f.instruction(&Instruction::I32Load(ma(4, 2)));
@@ -4563,13 +4563,14 @@ impl<'a> WasmEmitter<'a> {
         f.instruction(&Instruction::I32And);
         f.instruction(&Instruction::If(BlockType::Empty));
 
+        // Row-major: data + (y * width + x) * esize
         f.instruction(&Instruction::LocalGet(g));
         f.instruction(&Instruction::I32Load(ma(16, 2)));
-        f.instruction(&Instruction::LocalGet(scratch.s0));
-        f.instruction(&Instruction::LocalGet(g));
-        f.instruction(&Instruction::I32Load(ma(8, 2)));
-        f.instruction(&Instruction::I32Mul);
         f.instruction(&Instruction::LocalGet(scratch.s1));
+        f.instruction(&Instruction::LocalGet(g));
+        f.instruction(&Instruction::I32Load(ma(4, 2)));
+        f.instruction(&Instruction::I32Mul);
+        f.instruction(&Instruction::LocalGet(scratch.s0));
         f.instruction(&Instruction::I32Add);
         f.instruction(&Instruction::I32Const(esize as i32));
         f.instruction(&Instruction::I32Mul);
@@ -4591,8 +4592,8 @@ impl<'a> WasmEmitter<'a> {
       IrInst::GridSet {
         dst,
         grid,
-        r,
-        c,
+        x,
+        y,
         val,
         elem_ty,
       } => {
@@ -4600,8 +4601,8 @@ impl<'a> WasmEmitter<'a> {
           return;
         };
         f.instruction(&Instruction::LocalGet(get(*grid).expect("grid")));
-        emit_local_as_i32(f, ir_fn, local_map, *r);
-        emit_local_as_i32(f, ir_fn, local_map, *c);
+        emit_local_as_i32(f, ir_fn, local_map, *x);
+        emit_local_as_i32(f, ir_fn, local_map, *y);
         emit_pack_to_i64(f, get(*val), *elem_ty, false);
         f.instruction(&Instruction::Call(self.rt(RT_GRID_SET)));
         f.instruction(&Instruction::LocalSet(d));

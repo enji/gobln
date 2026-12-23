@@ -1624,7 +1624,7 @@ fn main() with(Console) {
   let dq = deque.new[i64]().(deque.push_back)(1).(deque.push_front)(2);
   let m = map.new[String, i64]().(map.insert)("a", 1).(map.insert)("b", 2);
   let st = set.new[i64]().(set.insert)(9);
-  let g = grid.new[i64](2, 3, 0);
+  let g = grid.new[i64](3, 2, 0);
   let s = "hello";
   let empty_v = vec.new[i64]();
   let cb1: CustomBuf = (5, 1);
