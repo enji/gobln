@@ -3946,9 +3946,15 @@ fn find_stack_promotable_allocs(ir_fn: &IrFunction, layouts: &NativeLayouts) -> 
   for (bi, bb) in ir_fn.blocks.iter().enumerate() {
     let in_potential_loop = back_edge_targets.contains(&(bi as u32));
     for inst in &bb.insts {
+      // Count ALL definitions of every local (not just StructNew/EnumNew) so a local
+      // defined by both a StructNew/EnumNew and another instruction (e.g. Copy on a
+      // sibling branch) is never misclassified as stack-promotable (which would elide
+      // RcDec on heap values flowing in along the other branch).
+      for d in gobln_ir::effects::inst_defs(inst) {
+        *def_count.entry(d).or_insert(0) += 1;
+      }
       match inst {
         IrInst::StructNew { dst, struct_id, .. } => {
-          *def_count.entry(*dst).or_insert(0) += 1;
           let has_rc_fields = ir_fn
             .locals
             .get(dst.0 as usize)
@@ -3960,7 +3966,6 @@ fn find_stack_promotable_allocs(ir_fn: &IrFunction, layouts: &NativeLayouts) -> 
           }
         }
         IrInst::EnumNew { dst, enum_id, tag, .. } => {
-          *def_count.entry(*dst).or_insert(0) += 1;
           if !in_potential_loop && !layouts.enums[enum_id.0 as usize].is_unit_only {
             candidates.insert(*dst, layouts.enums[enum_id.0 as usize].variants[*tag as usize].total_size);
           } else {

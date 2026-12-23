@@ -174,14 +174,41 @@ fn fixture_unused_internal(x: i64) -> i64 {
   let _ = std::fs::remove_dir_all(&tmp);
   assert_eq!(exit_code, 0);
 
-  // Reachability DCE MUST prune unused stdlib functions, unused imported module fns, and dead local functions.
+  // Verify reachability DCE directly (with pre-RC inlining disabled so tiny called helpers stay distinct)
+  // AND verify the full optimized pipeline (where those tiny helpers may be inlined into `main`).
+  let mut ir_no_inline = gobln_ir::lower_program_raw(&typed);
+  gobln_ir::optimize_pre_rc(
+    &mut ir_no_inline,
+    &gobln_ir::OptOptions {
+      inline: false,
+      ..gobln_ir::OptOptions::default()
+    },
+  );
+  gobln_ir::infer_borrows(&mut ir_no_inline);
+  gobln_ir::insert_reference_counting(&mut ir_no_inline);
+  gobln_ir::eliminate_dead_code(&mut ir_no_inline, false);
+  let no_inline_names: Vec<&str> = ir_no_inline.functions.iter().map(|f| f.name.as_str()).collect();
+  assert!(no_inline_names.contains(&"main"));
+  assert!(no_inline_names.contains(&"vec_sum_i64"));
+  assert!(no_inline_names.contains(&"range_sum"));
+  assert!(no_inline_names.contains(&"range_sum_inclusive"));
+  assert!(no_inline_names.contains(&"string_is_empty"));
+  assert!(no_inline_names.contains(&"fixture_used"));
+  assert!(!no_inline_names.contains(&"dead_local_helper"), "dead local fn must be pruned");
+  assert!(!no_inline_names.contains(&"unused_stdlib_helper"), "unused stdlib fn must be pruned");
+  assert!(!no_inline_names.contains(&"vec_product_i64"), "unused stdlib fn must be pruned");
+  assert!(
+    !no_inline_names.iter().any(|n| n.contains("fixture_unused_imported")),
+    "unused imported fn must be pruned"
+  );
+  assert!(
+    !no_inline_names.iter().any(|n| n.contains("fixture_unused_internal")),
+    "unused internal module fn must be pruned"
+  );
+
+  // Reachability DCE MUST also prune unused stdlib/imported/local functions in the full optimized pipeline.
   let fn_names: Vec<&str> = ir.functions.iter().map(|f| f.name.as_str()).collect();
   assert!(fn_names.contains(&"main"));
-  assert!(fn_names.contains(&"vec_sum_i64"));
-  assert!(fn_names.contains(&"range_sum"));
-  assert!(fn_names.contains(&"range_sum_inclusive"));
-  assert!(fn_names.contains(&"string_is_empty"));
-  assert!(fn_names.contains(&"fixture_used"));
   assert!(!fn_names.contains(&"dead_local_helper"), "dead local fn must be pruned");
   assert!(!fn_names.contains(&"unused_stdlib_helper"), "unused stdlib fn must be pruned");
   assert!(!fn_names.contains(&"vec_product_i64"), "unused stdlib fn must be pruned");

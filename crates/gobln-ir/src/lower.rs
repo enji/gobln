@@ -9,6 +9,8 @@ use gobln_typeck::{
 
 use crate::borrow::infer_borrows;
 use crate::dce::{compute_required_runtime_features, eliminate_dead_code};
+use crate::effects::FnEffectFlags;
+use crate::opt::{OptOptions, optimize_pre_rc};
 use crate::ir::{
   ArrayLayoutId, BasicBlock, BlockId, DictId, EnumId, EnumLayout, FuncId, HostOp, InlineArrayLayout, IrBigIntBinaryOp,
   IrBigIntUnaryOp, IrBinOp, IrBitUnaryOp, IrExternFn, IrFunction, IrInst, IrMathF64BinaryOp, IrMathF64UnaryOp, IrModule,
@@ -33,6 +35,7 @@ pub const STEP_TAG_STOP: u32 = 1;
 /// 3. Run Reachability DCE strictly from `main` (eliminating all `test` blocks and unused stdlib/traits)
 pub fn lower_program(program: &TypedProgram) -> IrModule {
   let mut ir = lower_program_raw(program);
+  optimize_pre_rc(&mut ir, &OptOptions::default());
   infer_borrows(&mut ir);
   insert_reference_counting(&mut ir);
   eliminate_dead_code(&mut ir, false);
@@ -43,6 +46,7 @@ pub fn lower_program(program: &TypedProgram) -> IrModule {
 /// Keeps all `test "..." { ... }` roots and prunes everything unreachable from tests / `main`.
 pub fn lower_program_for_tests(program: &TypedProgram) -> IrModule {
   let mut ir = lower_program_raw(program);
+  optimize_pre_rc(&mut ir, &OptOptions::default());
   infer_borrows(&mut ir);
   insert_reference_counting(&mut ir);
   eliminate_dead_code(&mut ir, true);
@@ -200,6 +204,7 @@ pub fn lower_program_for_reactor(program: &TypedProgram, export_names: &[String]
         inst_locs: Vec::new(),
         term: Terminator::Return { value: ret_val },
       }],
+      effects: FnEffectFlags::empty(),
     });
     exports.push((name, wrapper_id));
   }
@@ -211,6 +216,7 @@ pub fn lower_program_for_reactor(program: &TypedProgram, export_names: &[String]
   ir.functions.sort_by_key(|f| f.id.0);
   ir.exports = exports;
 
+  optimize_pre_rc(&mut ir, &OptOptions::default());
   infer_borrows(&mut ir);
   insert_reference_counting(&mut ir);
   eliminate_dead_code(&mut ir, false);
@@ -949,6 +955,7 @@ impl ModuleLowerer {
         inst_locs: Vec::new(),
         term: Terminator::Return { value: dst },
       }],
+      effects: FnEffectFlags::empty(),
     });
     id
   }
@@ -1109,6 +1116,7 @@ impl ModuleLowerer {
       ret_type: IrType::EnumPtr(out_eid),
       locals,
       blocks: vec![bb0, bb1, bb2],
+      effects: FnEffectFlags::empty(),
     });
     id
   }
@@ -1333,6 +1341,7 @@ impl ModuleLowerer {
       ret_type: IrType::EnumPtr(out_eid),
       locals,
       blocks: vec![bb0, bb1, bb2, bb3, bb4, bb5],
+      effects: FnEffectFlags::empty(),
     });
     id
   }
@@ -1543,6 +1552,7 @@ impl ModuleLowerer {
       ret_type: main_ok_ret,
       locals,
       blocks,
+      effects: FnEffectFlags::empty(),
     });
     wrapper_id
   }
@@ -1600,6 +1610,7 @@ impl ModuleLowerer {
         inst_locs: Vec::new(),
         term: Terminator::Return { value: dst },
       }],
+      effects: FnEffectFlags::empty(),
     });
     Some(wrapper_id)
   }
@@ -1699,6 +1710,7 @@ impl ModuleLowerer {
       ret_type: ir_ret_type,
       locals: fb.locals,
       blocks: fb.blocks,
+      effects: FnEffectFlags::empty(),
     }
   }
 }
@@ -2420,6 +2432,7 @@ impl<'m> FnBuilder<'m> {
         ret_type: ret_ir,
         locals: hfb.locals,
         blocks: hfb.blocks,
+        effects: FnEffectFlags::empty(),
       };
       self.module.extra_functions.push(hfn);
       op_funcs.push(handler_fid);

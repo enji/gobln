@@ -1,12 +1,15 @@
 pub mod borrow;
 pub mod dce;
+pub mod effects;
 pub mod ir;
 pub mod layout;
 pub mod lower;
+pub mod opt;
 pub mod rc;
 
 pub use borrow::infer_borrows;
 pub use dce::{compute_required_runtime_features, eliminate_dead_code};
+pub use effects::{CallGraphSccs, FnEffectFlags, compute_call_graph_sccs, compute_fn_effect_flags};
 pub use ir::{
   ArrayLayoutId, BasicBlock, BlockId, DictId, EnumId, EnumLayout, FieldLayout, FuncId, HostOp, InlineArrayLayout,
   IrBigIntBinaryOp, IrBigIntUnaryOp, IrBinOp, IrBitUnaryOp, IrExternFn, IrFunction, IrInst, IrMathF64BinaryOp,
@@ -17,6 +20,7 @@ pub use lower::{
   OPTION_TAG_NONE, OPTION_TAG_SOME, RESULT_TAG_ERR, RESULT_TAG_OK, STEP_TAG_CONTINUE, STEP_TAG_STOP, lower_program,
   lower_program_for_reactor, lower_program_for_tests, lower_program_raw,
 };
+pub use opt::{OptOptions, optimize_pre_rc, total_ir_ops};
 pub use rc::insert_reference_counting;
 
 #[cfg(test)]
@@ -234,7 +238,7 @@ mod tests {
               Step.Continue((next_acc, b, a + b))
             }
           });
-        let _ = total;
+        assert(total >= 0);
       }
     "#;
     let ast = parse_source("euler2_ir.gob", src).expect("parse ok");
@@ -331,7 +335,7 @@ mod tests {
     let unique_src = r#"
       fn main() {
         let v: Vec[i64] = [1, 2, 3].(vec.push)(4).(vec.push)(5);
-        let _ = vec.len(v);
+        assert(vec.len(v) == 5usize);
       }
     "#;
     let ast = parse_source("unique.gob", unique_src).expect("parse ok");
@@ -360,7 +364,7 @@ mod tests {
       fn main() {
         let v1: Vec[i64] = [1, 2, 3];
         let v2 = vec.push(v1, 4);
-        let _ = vec.len(v1) + vec.len(v2);
+        assert(vec.len(v1) + vec.len(v2) == 7usize);
       }
     "#;
     let ast2 = parse_source("shared.gob", shared_src).expect("parse ok");
@@ -395,7 +399,17 @@ mod tests {
     "#;
     let ast = parse_source("rev_fuse.gob", zero_alloc_src).expect("parse ok");
     let typed = check_program("rev_fuse.gob", zero_alloc_src, &ast).expect("typeck ok");
-    let ir = lower_program(&typed);
+    let mut ir = lower_program_raw(&typed);
+    optimize_pre_rc(
+      &mut ir,
+      &OptOptions {
+        inline: false,
+        ..OptOptions::default()
+      },
+    );
+    infer_borrows(&mut ir);
+    insert_reference_counting(&mut ir);
+    eliminate_dead_code(&mut ir, false);
     for name in ["rev_range_sum", "rev_arr_sum", "rev_vec_sum"] {
       let f = ir.functions.iter().find(|f| f.name == name).expect(name);
       let has_vec_alloc = f.blocks.iter().flat_map(|b| &b.insts).any(|i| {
@@ -415,7 +429,7 @@ mod tests {
       fn main() {
         let v: Vec[i64] = [1, 2, 3, 4];
         let r = rev(v);
-        let _ = vec.len(r);
+        assert(vec.len(r) == 4usize);
       }
     "#;
     let ast2 = parse_source("rev_fbip.gob", fbip_src).expect("parse ok");

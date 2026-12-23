@@ -1,0 +1,1023 @@
+//! Phase 1 pre-RC IR optimization pipeline.
+//!
+//! Runs strictly **after** IR lowering and **before** Perceus borrow/RC insertion
+//! (`borrow.rs` / `rc.rs`) so both Core Wasm and LLVM share identical optimized IR:
+//! 1. `compute_fn_effect_flags` (bottom-up SCC + fixed point)
+//! 2. Up to `max_rounds` (default 2, early exit on no change):
+//!    - `copy_prop` + `const_fold` (including constant `Branch`/`Switch` folding)
+//!    - `inline` (bounded, non-recursive, single-evaluation argument binding, multi-exit join)
+//!    - `copy_prop` + `const_fold`
+//!    - `dce` (dead pure values/allocations + unreachable block pruning)
+//! 3. Final `compute_fn_effect_flags` recomputation.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+
+use crate::effects::{
+  CallGraphSccs, FnEffectFlags, compute_fn_effect_flags, inst_defs, inst_effect_flags, inst_uses, term_successors,
+  visit_inst_locals_mut, visit_term_targets_mut, visit_term_uses_mut,
+};
+use crate::ir::{BasicBlock, BlockId, FuncId, IrBinOp, IrFunction, IrInst, IrModule, IrType, IrUnOp, LocalId, Terminator};
+
+/// Tunable configuration for the pre-RC IR optimization pipeline.
+#[derive(Debug, Clone)]
+pub struct OptOptions {
+  pub inline: bool,
+  pub const_fold: bool,
+  pub copy_prop: bool,
+  pub dce: bool,
+  pub max_rounds: usize,
+  pub inline_max_ops: usize,
+  pub inline_max_depth: usize,
+  pub inline_max_caller_ops: usize,
+}
+
+impl Default for OptOptions {
+  fn default() -> Self {
+    Self {
+      inline: true,
+      const_fold: true,
+      copy_prop: true,
+      dce: true,
+      max_rounds: 2,
+      inline_max_ops: 32,
+      inline_max_depth: 3,
+      inline_max_caller_ops: 512,
+    }
+  }
+}
+
+impl OptOptions {
+  /// Disables all Phase 1 optimizations (useful for before/after IR unit tests).
+  pub fn none() -> Self {
+    Self {
+      inline: false,
+      const_fold: false,
+      copy_prop: false,
+      dce: false,
+      max_rounds: 0,
+      inline_max_ops: 0,
+      inline_max_depth: 0,
+      inline_max_caller_ops: 0,
+    }
+  }
+}
+
+/// Counts total IR instructions across all basic blocks of `func`.
+pub fn total_ir_ops(func: &IrFunction) -> usize {
+  func.blocks.iter().map(|b| b.insts.len()).sum()
+}
+
+/// Runs the Phase 1 pre-RC optimization pipeline on `module`.
+pub fn optimize_pre_rc(module: &mut IrModule, opts: &OptOptions) {
+  let _ = compute_fn_effect_flags(module);
+  if opts.max_rounds == 0 || (!opts.inline && !opts.const_fold && !opts.copy_prop && !opts.dce) {
+    return;
+  }
+
+  for _round in 0..opts.max_rounds {
+    let mut changed = false;
+    if opts.copy_prop || opts.const_fold {
+      changed |= run_copy_prop_and_const_fold(module, opts);
+    }
+    if opts.inline {
+      let sccs = compute_fn_effect_flags(module);
+      changed |= run_inliner(module, opts, &sccs);
+    }
+    if opts.copy_prop || opts.const_fold {
+      changed |= run_copy_prop_and_const_fold(module, opts);
+    }
+    if opts.dce {
+      let _ = compute_fn_effect_flags(module);
+      changed |= run_intra_dce(module);
+    }
+    if !changed {
+      break;
+    }
+  }
+
+  let _ = compute_fn_effect_flags(module);
+}
+
+// ============================================================================
+// Scalar Constant Representation & Folding
+// ============================================================================
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum ConstVal {
+  I32(i32),
+  I64(i64),
+  U8(u8),
+  U16(u16),
+  U32(u32),
+  U64(u64),
+  Usize(u64),
+  F32(f32),
+  F64(f64),
+  Bool(bool),
+}
+
+impl ConstVal {
+  fn from_inst(inst: &IrInst) -> Option<(LocalId, Self)> {
+    match *inst {
+      IrInst::ConstI32 { dst, val } => Some((dst, Self::I32(val))),
+      IrInst::ConstI64 { dst, val } => Some((dst, Self::I64(val))),
+      IrInst::ConstU8 { dst, val } => Some((dst, Self::U8(val))),
+      IrInst::ConstU16 { dst, val } => Some((dst, Self::U16(val))),
+      IrInst::ConstU32 { dst, val } => Some((dst, Self::U32(val))),
+      IrInst::ConstU64 { dst, val } => Some((dst, Self::U64(val))),
+      IrInst::ConstUsize { dst, val } => Some((dst, Self::Usize(val))),
+      IrInst::ConstF32 { dst, val } => Some((dst, Self::F32(val))),
+      IrInst::ConstF64 { dst, val } => Some((dst, Self::F64(val))),
+      IrInst::ConstBool { dst, val } => Some((dst, Self::Bool(val))),
+      _ => None,
+    }
+  }
+
+  fn into_inst(self, dst: LocalId) -> IrInst {
+    match self {
+      Self::I32(val) => IrInst::ConstI32 { dst, val },
+      Self::I64(val) => IrInst::ConstI64 { dst, val },
+      Self::U8(val) => IrInst::ConstU8 { dst, val },
+      Self::U16(val) => IrInst::ConstU16 { dst, val },
+      Self::U32(val) => IrInst::ConstU32 { dst, val },
+      Self::U64(val) => IrInst::ConstU64 { dst, val },
+      Self::Usize(val) => IrInst::ConstUsize { dst, val },
+      Self::F32(val) => IrInst::ConstF32 { dst, val },
+      Self::F64(val) => IrInst::ConstF64 { dst, val },
+      Self::Bool(val) => IrInst::ConstBool { dst, val },
+    }
+  }
+
+  fn is_zero(self) -> bool {
+    match self {
+      Self::I32(0) | Self::I64(0) | Self::U8(0) | Self::U16(0) | Self::U32(0) | Self::U64(0) | Self::Usize(0) => true,
+      _ => false,
+    }
+  }
+
+  fn is_one(self) -> bool {
+    match self {
+      Self::I32(1) | Self::I64(1) | Self::U8(1) | Self::U16(1) | Self::U32(1) | Self::U64(1) | Self::Usize(1) => true,
+      _ => false,
+    }
+  }
+
+  fn as_switch_i64(self) -> Option<i64> {
+    match self {
+      Self::I32(v) => Some(v as i64),
+      Self::I64(v) => Some(v),
+      Self::U8(v) => Some(v as i64),
+      Self::U16(v) => Some(v as i64),
+      Self::U32(v) => Some(v as i64),
+      Self::U64(v) => i64::try_from(v).ok(),
+      Self::Usize(v) => (v <= i32::MAX as u64).then_some(v as i64),
+      Self::Bool(b) => Some(i64::from(b)),
+      Self::F32(_) | Self::F64(_) => None,
+    }
+  }
+}
+
+fn fold_binop_consts(op: IrBinOp, operand_ty: IrType, lhs: ConstVal, rhs: ConstVal) -> Option<ConstVal> {
+  match (operand_ty, lhs, rhs) {
+    (IrType::I32, ConstVal::I32(l), ConstVal::I32(r)) => match op {
+      IrBinOp::Add => Some(ConstVal::I32(l.wrapping_add(r))),
+      IrBinOp::Sub => Some(ConstVal::I32(l.wrapping_sub(r))),
+      IrBinOp::Mul => Some(ConstVal::I32(l.wrapping_mul(r))),
+      IrBinOp::Div if r != 0 && !(l == i32::MIN && r == -1) => Some(ConstVal::I32(l / r)),
+      IrBinOp::Rem if r != 0 && !(l == i32::MIN && r == -1) => Some(ConstVal::I32(l % r)),
+      IrBinOp::BitAnd => Some(ConstVal::I32(l & r)),
+      IrBinOp::BitOr => Some(ConstVal::I32(l | r)),
+      IrBinOp::BitXor => Some(ConstVal::I32(l ^ r)),
+      IrBinOp::Shl if (0..32).contains(&r) => Some(ConstVal::I32(l.wrapping_shl(r as u32))),
+      IrBinOp::Shr if (0..32).contains(&r) => Some(ConstVal::I32(l.wrapping_shr(r as u32))),
+      IrBinOp::Eq => Some(ConstVal::Bool(l == r)),
+      IrBinOp::Ne => Some(ConstVal::Bool(l != r)),
+      IrBinOp::Lt => Some(ConstVal::Bool(l < r)),
+      IrBinOp::Le => Some(ConstVal::Bool(l <= r)),
+      IrBinOp::Gt => Some(ConstVal::Bool(l > r)),
+      IrBinOp::Ge => Some(ConstVal::Bool(l >= r)),
+      _ => None,
+    },
+    (IrType::I64, ConstVal::I64(l), ConstVal::I64(r)) => match op {
+      IrBinOp::Add => Some(ConstVal::I64(l.wrapping_add(r))),
+      IrBinOp::Sub => Some(ConstVal::I64(l.wrapping_sub(r))),
+      IrBinOp::Mul => Some(ConstVal::I64(l.wrapping_mul(r))),
+      IrBinOp::Div if r != 0 && !(l == i64::MIN && r == -1) => Some(ConstVal::I64(l / r)),
+      IrBinOp::Rem if r != 0 && !(l == i64::MIN && r == -1) => Some(ConstVal::I64(l % r)),
+      IrBinOp::BitAnd => Some(ConstVal::I64(l & r)),
+      IrBinOp::BitOr => Some(ConstVal::I64(l | r)),
+      IrBinOp::BitXor => Some(ConstVal::I64(l ^ r)),
+      IrBinOp::Shl if (0..64).contains(&r) => Some(ConstVal::I64(l.wrapping_shl(r as u32))),
+      IrBinOp::Shr if (0..64).contains(&r) => Some(ConstVal::I64(l.wrapping_shr(r as u32))),
+      IrBinOp::Eq => Some(ConstVal::Bool(l == r)),
+      IrBinOp::Ne => Some(ConstVal::Bool(l != r)),
+      IrBinOp::Lt => Some(ConstVal::Bool(l < r)),
+      IrBinOp::Le => Some(ConstVal::Bool(l <= r)),
+      IrBinOp::Gt => Some(ConstVal::Bool(l > r)),
+      IrBinOp::Ge => Some(ConstVal::Bool(l >= r)),
+      _ => None,
+    },
+    (IrType::U8, ConstVal::U8(l), ConstVal::U8(r)) => fold_unsigned_u64(op, l as u64, r as u64, 8).map(|c| match c {
+      ConstVal::U64(v) => ConstVal::U8(v as u8),
+      other => other,
+    }),
+    (IrType::U16, ConstVal::U16(l), ConstVal::U16(r)) => fold_unsigned_u64(op, l as u64, r as u64, 16).map(|c| match c {
+      ConstVal::U64(v) => ConstVal::U16(v as u16),
+      other => other,
+    }),
+    (IrType::U32, ConstVal::U32(l), ConstVal::U32(r)) => fold_unsigned_u64(op, l as u64, r as u64, 32).map(|c| match c {
+      ConstVal::U64(v) => ConstVal::U32(v as u32),
+      other => other,
+    }),
+    (IrType::U64, ConstVal::U64(l), ConstVal::U64(r)) => fold_unsigned_u64(op, l, r, 64),
+    // Portable `usize` folding (safe across both 32-bit `wasm32` and 64-bit LLVM):
+    // only fold values fitting in `0..=i32::MAX` with non-overflowing results.
+    (IrType::Usize, ConstVal::Usize(l), ConstVal::Usize(r)) if l <= i32::MAX as u64 && r <= i32::MAX as u64 => {
+      let max31 = i32::MAX as u64;
+      match op {
+        IrBinOp::Add => l.checked_add(r).filter(|&v| v <= max31).map(ConstVal::Usize),
+        IrBinOp::Sub => l.checked_sub(r).map(ConstVal::Usize),
+        IrBinOp::Mul => l.checked_mul(r).filter(|&v| v <= max31).map(ConstVal::Usize),
+        IrBinOp::Div | IrBinOp::Udiv if r != 0 => Some(ConstVal::Usize(l / r)),
+        IrBinOp::Rem | IrBinOp::Urem if r != 0 => Some(ConstVal::Usize(l % r)),
+        IrBinOp::BitAnd => Some(ConstVal::Usize(l & r)),
+        IrBinOp::BitOr => Some(ConstVal::Usize(l | r)),
+        IrBinOp::BitXor => Some(ConstVal::Usize(l ^ r)),
+        IrBinOp::Shl if r < 31 => l.checked_shl(r as u32).filter(|&v| v <= max31).map(ConstVal::Usize),
+        IrBinOp::Lshr | IrBinOp::Shr if r < 32 => Some(ConstVal::Usize(l >> r)),
+        IrBinOp::Eq => Some(ConstVal::Bool(l == r)),
+        IrBinOp::Ne => Some(ConstVal::Bool(l != r)),
+        IrBinOp::Lt | IrBinOp::Ult => Some(ConstVal::Bool(l < r)),
+        IrBinOp::Le | IrBinOp::Ule => Some(ConstVal::Bool(l <= r)),
+        IrBinOp::Gt | IrBinOp::Ugt => Some(ConstVal::Bool(l > r)),
+        IrBinOp::Ge | IrBinOp::Uge => Some(ConstVal::Bool(l >= r)),
+        _ => None,
+      }
+    }
+    (IrType::Bool, ConstVal::Bool(l), ConstVal::Bool(r)) => match op {
+      IrBinOp::BitAnd => Some(ConstVal::Bool(l & r)),
+      IrBinOp::BitOr => Some(ConstVal::Bool(l | r)),
+      IrBinOp::BitXor => Some(ConstVal::Bool(l ^ r)),
+      IrBinOp::Eq => Some(ConstVal::Bool(l == r)),
+      IrBinOp::Ne => Some(ConstVal::Bool(l != r)),
+      _ => None,
+    },
+    // Strict IEEE 754 float folding: only fold finite non-zero operands whose result
+    // is finite (never fold NaN, Inf, or signed-zero edge cases, and never fold float
+    // total-order comparisons on NaN / -0.0).
+    (IrType::F32, ConstVal::F32(l), ConstVal::F32(r)) if l.is_finite() && r.is_finite() && l != 0.0 && r != 0.0 => {
+      let res = match op {
+        IrBinOp::Add => Some(l + r),
+        IrBinOp::Sub => Some(l - r),
+        IrBinOp::Mul => Some(l * r),
+        IrBinOp::Div => Some(l / r),
+        _ => None,
+      };
+      res.filter(|v| v.is_finite() && *v != 0.0).map(ConstVal::F32)
+    }
+    (IrType::F64, ConstVal::F64(l), ConstVal::F64(r)) if l.is_finite() && r.is_finite() && l != 0.0 && r != 0.0 => {
+      let res = match op {
+        IrBinOp::Add => Some(l + r),
+        IrBinOp::Sub => Some(l - r),
+        IrBinOp::Mul => Some(l * r),
+        IrBinOp::Div => Some(l / r),
+        _ => None,
+      };
+      res.filter(|v| v.is_finite() && *v != 0.0).map(ConstVal::F64)
+    }
+    _ => None,
+  }
+}
+
+fn fold_unsigned_u64(op: IrBinOp, l: u64, r: u64, bits: u32) -> Option<ConstVal> {
+  let max = if bits == 64 { u64::MAX } else { (1u64 << bits) - 1 };
+  match op {
+    // Unsigned Add/Sub/Mul trap on overflow/underflow in both Wasm and LLVM: only fold when in-range.
+    IrBinOp::Add => l.checked_add(r).filter(|&v| v <= max).map(ConstVal::U64),
+    IrBinOp::Sub => l.checked_sub(r).map(ConstVal::U64),
+    IrBinOp::Mul => l.checked_mul(r).filter(|&v| v <= max).map(ConstVal::U64),
+    IrBinOp::Div | IrBinOp::Udiv if r != 0 => Some(ConstVal::U64(l / r)),
+    IrBinOp::Rem | IrBinOp::Urem if r != 0 => Some(ConstVal::U64(l % r)),
+    IrBinOp::BitAnd => Some(ConstVal::U64(l & r)),
+    IrBinOp::BitOr => Some(ConstVal::U64(l | r)),
+    IrBinOp::BitXor => Some(ConstVal::U64(l ^ r)),
+    IrBinOp::Shl if r < bits as u64 => Some(ConstVal::U64((l << r) & max)),
+    IrBinOp::Lshr | IrBinOp::Shr if r < bits as u64 => Some(ConstVal::U64(l >> r)),
+    IrBinOp::Eq => Some(ConstVal::Bool(l == r)),
+    IrBinOp::Ne => Some(ConstVal::Bool(l != r)),
+    IrBinOp::Lt | IrBinOp::Ult => Some(ConstVal::Bool(l < r)),
+    IrBinOp::Le | IrBinOp::Ule => Some(ConstVal::Bool(l <= r)),
+    IrBinOp::Gt | IrBinOp::Ugt => Some(ConstVal::Bool(l > r)),
+    IrBinOp::Ge | IrBinOp::Uge => Some(ConstVal::Bool(l >= r)),
+    _ => None,
+  }
+}
+
+fn fold_unop_const(op: IrUnOp, operand_ty: IrType, val: ConstVal) -> Option<ConstVal> {
+  match (op, operand_ty, val) {
+    (IrUnOp::Not, IrType::Bool, ConstVal::Bool(b)) => Some(ConstVal::Bool(!b)),
+    (IrUnOp::Neg, IrType::I32, ConstVal::I32(v)) if v != i32::MIN => Some(ConstVal::I32(-v)),
+    (IrUnOp::Neg, IrType::I64, ConstVal::I64(v)) if v != i64::MIN => Some(ConstVal::I64(-v)),
+    (IrUnOp::BitNot, IrType::I32, ConstVal::I32(v)) => Some(ConstVal::I32(!v)),
+    (IrUnOp::BitNot, IrType::I64, ConstVal::I64(v)) => Some(ConstVal::I64(!v)),
+    (IrUnOp::BitNot, IrType::U8, ConstVal::U8(v)) => Some(ConstVal::U8(!v)),
+    (IrUnOp::BitNot, IrType::U16, ConstVal::U16(v)) => Some(ConstVal::U16(!v)),
+    (IrUnOp::BitNot, IrType::U32, ConstVal::U32(v)) => Some(ConstVal::U32(!v)),
+    (IrUnOp::BitNot, IrType::U64, ConstVal::U64(v)) => Some(ConstVal::U64(!v)),
+    (IrUnOp::Neg, IrType::F32, ConstVal::F32(v)) if v.is_finite() => Some(ConstVal::F32(-v)),
+    (IrUnOp::Neg, IrType::F64, ConstVal::F64(v)) if v.is_finite() => Some(ConstVal::F64(-v)),
+    _ => None,
+  }
+}
+
+/// Safe algebraic identity for integer/bool `BinOp` with non-trapping semantics.
+/// Never applies algebraic identities to floats!
+fn simplify_algebraic_binop(
+  dst: LocalId,
+  op: IrBinOp,
+  operand_ty: IrType,
+  lhs: LocalId,
+  rhs: LocalId,
+  lc: Option<ConstVal>,
+  rc: Option<ConstVal>,
+) -> Option<IrInst> {
+  let is_int = matches!(
+    operand_ty,
+    IrType::I32 | IrType::I64 | IrType::U8 | IrType::U16 | IrType::U32 | IrType::U64 | IrType::Usize
+  );
+  if is_int {
+    let zero_const = || match operand_ty {
+      IrType::I32 => ConstVal::I32(0),
+      IrType::I64 => ConstVal::I64(0),
+      IrType::U8 => ConstVal::U8(0),
+      IrType::U16 => ConstVal::U16(0),
+      IrType::U32 => ConstVal::U32(0),
+      IrType::U64 => ConstVal::U64(0),
+      IrType::Usize => ConstVal::Usize(0),
+      _ => unreachable!(),
+    };
+    match op {
+      IrBinOp::Add => {
+        if rc.is_some_and(ConstVal::is_zero) {
+          return Some(IrInst::Copy { dst, src: lhs });
+        }
+        if lc.is_some_and(ConstVal::is_zero) {
+          return Some(IrInst::Copy { dst, src: rhs });
+        }
+      }
+      IrBinOp::Sub => {
+        if rc.is_some_and(ConstVal::is_zero) {
+          return Some(IrInst::Copy { dst, src: lhs });
+        }
+      }
+      IrBinOp::Mul => {
+        if rc.is_some_and(ConstVal::is_one) {
+          return Some(IrInst::Copy { dst, src: lhs });
+        }
+        if lc.is_some_and(ConstVal::is_one) {
+          return Some(IrInst::Copy { dst, src: rhs });
+        }
+        if rc.is_some_and(ConstVal::is_zero) || lc.is_some_and(ConstVal::is_zero) {
+          return Some(zero_const().into_inst(dst));
+        }
+      }
+      IrBinOp::BitAnd => {
+        if rc.is_some_and(ConstVal::is_zero) || lc.is_some_and(ConstVal::is_zero) {
+          return Some(zero_const().into_inst(dst));
+        }
+      }
+      IrBinOp::BitOr | IrBinOp::BitXor => {
+        if rc.is_some_and(ConstVal::is_zero) {
+          return Some(IrInst::Copy { dst, src: lhs });
+        }
+        if lc.is_some_and(ConstVal::is_zero) {
+          return Some(IrInst::Copy { dst, src: rhs });
+        }
+      }
+      _ => {}
+    }
+  } else if operand_ty == IrType::Bool {
+    match op {
+      IrBinOp::BitAnd => {
+        if matches!(rc, Some(ConstVal::Bool(true))) {
+          return Some(IrInst::Copy { dst, src: lhs });
+        }
+        if matches!(lc, Some(ConstVal::Bool(true))) {
+          return Some(IrInst::Copy { dst, src: rhs });
+        }
+        if matches!(rc, Some(ConstVal::Bool(false))) || matches!(lc, Some(ConstVal::Bool(false))) {
+          return Some(ConstVal::Bool(false).into_inst(dst));
+        }
+      }
+      IrBinOp::BitOr => {
+        if matches!(rc, Some(ConstVal::Bool(false))) {
+          return Some(IrInst::Copy { dst, src: lhs });
+        }
+        if matches!(lc, Some(ConstVal::Bool(false))) {
+          return Some(IrInst::Copy { dst, src: rhs });
+        }
+        if matches!(rc, Some(ConstVal::Bool(true))) || matches!(lc, Some(ConstVal::Bool(true))) {
+          return Some(ConstVal::Bool(true).into_inst(dst));
+        }
+      }
+      _ => {}
+    }
+  }
+  None
+}
+
+// ============================================================================
+// Copy Propagation & Constant Folding Pass
+// ============================================================================
+
+fn run_copy_prop_and_const_fold(module: &mut IrModule, opts: &OptOptions) -> bool {
+  let mut any_changed = false;
+  for func in &mut module.functions {
+    any_changed |= copy_prop_and_fold_fn(func, opts);
+  }
+  any_changed
+}
+
+fn copy_prop_and_fold_fn(func: &mut IrFunction, opts: &OptOptions) -> bool {
+  let mut changed = false;
+  let num_blocks = func.blocks.len();
+  if num_blocks == 0 {
+    return false;
+  }
+
+  // Count definitions per local so multi-def locals (loop counters/accumulators) are
+  // never propagated across block boundaries.
+  let mut def_count: HashMap<LocalId, usize> = HashMap::new();
+  for (pid, _, _) in &func.params {
+    *def_count.entry(*pid).or_insert(0) += 1;
+  }
+  for bb in &func.blocks {
+    for inst in &bb.insts {
+      for d in inst_defs(inst) {
+        *def_count.entry(d).or_insert(0) += 1;
+      }
+    }
+  }
+
+  // Build predecessor lists so we only propagate forward across safe single-predecessor
+  // non-backedge edges (conservatively clearing at merge points and loop headers).
+  let mut preds: Vec<Vec<usize>> = vec![Vec::new(); num_blocks];
+  for (bi, bb) in func.blocks.iter().enumerate() {
+    for succ in term_successors(&bb.term) {
+      let si = succ.0 as usize;
+      if si < num_blocks && !preds[si].contains(&bi) {
+        preds[si].push(bi);
+      }
+    }
+  }
+
+  let mut out_aliases: Vec<HashMap<LocalId, LocalId>> = vec![HashMap::new(); num_blocks];
+  let mut out_consts: Vec<HashMap<LocalId, ConstVal>> = vec![HashMap::new(); num_blocks];
+  let mut out_not_of: Vec<HashMap<LocalId, LocalId>> = vec![HashMap::new(); num_blocks];
+
+  let invalidate = |d: LocalId,
+                    aliases: &mut HashMap<LocalId, LocalId>,
+                    consts: &mut HashMap<LocalId, ConstVal>,
+                    not_of: &mut HashMap<LocalId, LocalId>| {
+    aliases.remove(&d);
+    consts.remove(&d);
+    not_of.remove(&d);
+    aliases.retain(|_, &mut v| v != d);
+    not_of.retain(|_, &mut v| v != d);
+  };
+
+  for bi in 0..num_blocks {
+    let (mut aliases, mut consts, mut not_of) = if bi > 0 && preds[bi].len() == 1 && preds[bi][0] < bi {
+      let p = preds[bi][0];
+      // Carry forward only single-def mappings whose values are also single-def.
+      let a: HashMap<LocalId, LocalId> = out_aliases[p]
+        .iter()
+        .filter(|(k, v)| def_count.get(k).copied().unwrap_or(0) == 1 && def_count.get(v).copied().unwrap_or(0) == 1)
+        .map(|(&k, &v)| (k, v))
+        .collect();
+      let c: HashMap<LocalId, ConstVal> = out_consts[p]
+        .iter()
+        .filter(|(k, _)| def_count.get(k).copied().unwrap_or(0) == 1)
+        .map(|(&k, &v)| (k, v))
+        .collect();
+      let n: HashMap<LocalId, LocalId> = out_not_of[p]
+        .iter()
+        .filter(|(k, v)| def_count.get(k).copied().unwrap_or(0) == 1 && def_count.get(v).copied().unwrap_or(0) == 1)
+        .map(|(&k, &v)| (k, v))
+        .collect();
+      (a, c, n)
+    } else {
+      (HashMap::new(), HashMap::new(), HashMap::new())
+    };
+
+    let bb = &mut func.blocks[bi];
+    for inst in &mut bb.insts {
+      // 1. Apply copy propagation to all read operands of `inst`.
+      // Soundness guard for Perceus `rc.rs`: never fold a heap-RC alias `old_acc = acc` into an
+      // instruction that overwrites `acc` itself (e.g. `BigIntBinary { dst: acc, lhs: old_acc }`),
+      // because `rc.rs` relies on `old_acc` remaining distinct to `RcDec` the overwritten value.
+      if opts.copy_prop {
+        let defs_here = inst_defs(inst);
+        visit_inst_locals_mut(inst, |id, is_def| {
+          if !is_def
+            && let Some(&canon) = aliases.get(id)
+            && canon != *id
+            && func.locals.get(canon.0 as usize) == func.locals.get(id.0 as usize)
+            && !(defs_here.contains(&canon) && func.locals.get(canon.0 as usize).copied().is_some_and(IrType::is_heap_rc))
+          {
+            *id = canon;
+            changed = true;
+          }
+        });
+      }
+
+      // 2. Try constant folding & safe algebraic simplification.
+      let mut replacement: Option<IrInst> = None;
+      if opts.const_fold {
+        match *inst {
+          IrInst::Copy { dst, src } => {
+            if let Some(&cv) = consts.get(&src)
+              && func.locals.get(dst.0 as usize) == func.locals.get(src.0 as usize)
+            {
+              // Replace copy of scalar constant with the constant itself (keeps copy_prop + DCE crisp).
+              replacement = Some(cv.into_inst(dst));
+            }
+          }
+          IrInst::BinOp {
+            dst,
+            op,
+            operand_ty,
+            lhs,
+            rhs,
+          } => {
+            let lc = consts.get(&lhs).copied();
+            let rc = consts.get(&rhs).copied();
+            if let (Some(l), Some(r)) = (lc, rc)
+              && let Some(folded) = fold_binop_consts(op, operand_ty, l, r)
+            {
+              replacement = Some(folded.into_inst(dst));
+            } else {
+              replacement = simplify_algebraic_binop(dst, op, operand_ty, lhs, rhs, lc, rc);
+            }
+          }
+          IrInst::UnOp {
+            dst,
+            op,
+            operand_ty,
+            operand,
+          } => {
+            if let Some(&cv) = consts.get(&operand)
+              && let Some(folded) = fold_unop_const(op, operand_ty, cv)
+            {
+              replacement = Some(folded.into_inst(dst));
+            } else if op == IrUnOp::Not
+              && operand_ty == IrType::Bool
+              && let Some(&inner) = not_of.get(&operand)
+            {
+              replacement = Some(IrInst::Copy { dst, src: inner });
+            }
+          }
+          _ => {}
+        }
+      }
+
+      if let Some(new_inst) = replacement {
+        *inst = new_inst;
+        changed = true;
+      }
+
+      // 3. Invalidate redefined locals and record new facts.
+      let defs = inst_defs(inst);
+      for d in &defs {
+        invalidate(*d, &mut aliases, &mut consts, &mut not_of);
+      }
+      if let Some((dst, cv)) = ConstVal::from_inst(inst) {
+        consts.insert(dst, cv);
+      } else if let IrInst::Copy { dst, src } = *inst {
+        if dst != src && func.locals.get(dst.0 as usize) == func.locals.get(src.0 as usize) {
+          let canon = aliases.get(&src).copied().unwrap_or(src);
+          aliases.insert(dst, canon);
+        }
+      } else if let IrInst::UnOp {
+        dst,
+        op: IrUnOp::Not,
+        operand_ty: IrType::Bool,
+        operand,
+      } = *inst
+      {
+        not_of.insert(dst, operand);
+      }
+    }
+
+    // 4. Propagate aliases into terminator uses and fold constant Branch / Switch.
+    if opts.copy_prop {
+      visit_term_uses_mut(&mut bb.term, |id| {
+        if let Some(&canon) = aliases.get(id)
+          && canon != *id
+          && func.locals.get(canon.0 as usize) == func.locals.get(id.0 as usize)
+        {
+          *id = canon;
+          changed = true;
+        }
+      });
+    }
+    if opts.const_fold {
+      let new_term = match &bb.term {
+        Terminator::Branch { cond, then_bb, else_bb } => match consts.get(cond) {
+          Some(ConstVal::Bool(true)) => Some(Terminator::Jump { target: *then_bb }),
+          Some(ConstVal::Bool(false)) => Some(Terminator::Jump { target: *else_bb }),
+          _ => None,
+        },
+        Terminator::Switch {
+          scrutinee,
+          cases,
+          default,
+          ..
+        } => consts.get(scrutinee).copied().and_then(ConstVal::as_switch_i64).map(|sv| {
+          let target = cases
+            .iter()
+            .find(|(cv, _)| *cv == sv)
+            .map(|(_, b)| *b)
+            .unwrap_or(*default);
+          Terminator::Jump { target }
+        }),
+        _ => None,
+      };
+      if let Some(nt) = new_term {
+        bb.term = nt;
+        changed = true;
+      }
+    }
+
+    out_aliases[bi] = aliases;
+    out_consts[bi] = consts;
+    out_not_of[bi] = not_of;
+  }
+
+  changed
+}
+
+// ============================================================================
+// Bounded Pre-RC Inliner
+// ============================================================================
+
+fn callee_has_forbidden_inline_op(callee: &IrFunction) -> bool {
+  for bb in &callee.blocks {
+    for inst in &bb.insts {
+      if matches!(
+        inst,
+        IrInst::EffectCall { .. }
+          | IrInst::DictCall { .. }
+          | IrInst::EffectDictNew { .. }
+          | IrInst::HostCall { .. }
+          | IrInst::ExternCall { .. }
+          | IrInst::AsyncOffloadCall { .. }
+          | IrInst::AsyncAllCall { .. }
+          | IrInst::AsyncRaceCall { .. }
+          | IrInst::AsyncTimeoutCall { .. }
+          | IrInst::RcInc { .. }
+          | IrInst::RcDec { .. }
+      ) {
+        return true;
+      }
+    }
+  }
+  false
+}
+
+fn run_inliner(module: &mut IrModule, opts: &OptOptions, sccs: &CallGraphSccs) -> bool {
+  let mut id_to_idx: HashMap<FuncId, usize> = HashMap::new();
+  for (i, f) in module.functions.iter().enumerate() {
+    id_to_idx.insert(f.id, i);
+  }
+
+  // Snapshot eligible callee bodies so each caller can inline cleanly with zero borrow conflicts.
+  let eligible: HashMap<FuncId, IrFunction> = module
+    .functions
+    .iter()
+    .filter(|f| {
+      !f.blocks.is_empty()
+        && !sccs.is_recursive(f.id)
+        && total_ir_ops(f) <= opts.inline_max_ops
+        && !callee_has_forbidden_inline_op(f)
+    })
+    .map(|f| (f.id, f.clone()))
+    .collect();
+
+  if eligible.is_empty() {
+    return false;
+  }
+
+  let mut any_changed = false;
+  let num_fns = module.functions.len();
+  // Track inline expansion depth per function across rounds (bounded by `inline_max_depth`).
+  for fidx in 0..num_fns {
+    let caller_id = module.functions[fidx].id;
+    let mut depth = 0usize;
+    let mut func_changed = false;
+
+    while depth < opts.inline_max_depth {
+      let mut caller_ops = total_ir_ops(&module.functions[fidx]);
+      let mut inlined_this_pass = false;
+      let num_blocks = module.functions[fidx].blocks.len();
+
+      for bi in 0..num_blocks {
+        let Some(call_pos) = module.functions[fidx].blocks[bi].insts.iter().position(|inst| {
+          if let IrInst::Call { func: callee_id, .. } = inst
+            && *callee_id != caller_id
+            && !sccs.in_same_scc(caller_id, *callee_id)
+            && let Some(callee) = eligible.get(callee_id)
+          {
+            let callee_ops = total_ir_ops(callee);
+            caller_ops + callee_ops <= opts.inline_max_caller_ops
+          } else {
+            false
+          }
+        }) else {
+          continue;
+        };
+
+        let call_inst = module.functions[fidx].blocks[bi].insts[call_pos].clone();
+        let call_loc = module.functions[fidx].blocks[bi].inst_loc(call_pos);
+        let IrInst::Call { dst, func: callee_id, args } = call_inst else {
+          unreachable!();
+        };
+        let callee = eligible[&callee_id].clone();
+        let callee_ops = total_ir_ops(&callee);
+
+        // Guard against type/arity mismatch if any malformed synthetic call exists.
+        let non_unit_params: Vec<(LocalId, IrType)> = callee
+          .params
+          .iter()
+          .filter(|(_, ty, _)| *ty != IrType::Unit)
+          .map(|(id, ty, _)| (*id, *ty))
+          .collect();
+        if non_unit_params.len() != args.len() {
+          continue;
+        }
+        if let Some(d) = dst
+          && module.functions[fidx].locals.get(d.0 as usize).copied() != Some(callee.ret_type)
+        {
+          continue;
+        }
+
+        // Split caller block `bi` into `prefix` -> remapped callee blocks -> `cont_bb` (`suffix`).
+        let caller = &mut module.functions[fidx];
+        let orig_term = caller.blocks[bi].term.clone();
+        let suffix_insts = caller.blocks[bi].insts.split_off(call_pos + 1);
+        let suffix_locs = if caller.blocks[bi].inst_locs.len() > call_pos + 1 {
+          caller.blocks[bi].inst_locs.split_off(call_pos + 1)
+        } else {
+          Vec::new()
+        };
+        // Pop the `Call` instruction itself.
+        caller.blocks[bi].insts.pop();
+        if !caller.blocks[bi].inst_locs.is_empty() {
+          caller.blocks[bi].inst_locs.pop();
+        }
+
+        // Allocate fresh LocalIds for every local in the callee.
+        let local_base = caller.locals.len() as u32;
+        caller.locals.extend(callee.locals.iter().copied());
+        let map_local = |l: LocalId| LocalId(local_base + l.0);
+
+        // Single-evaluation argument binding: bind each caller arg into the remapped param once,
+        // left-to-right, before jumping into the callee entry block.
+        for ((param_id, _), arg_local) in non_unit_params.iter().zip(args.iter()) {
+          caller.blocks[bi].insts.push(IrInst::Copy {
+            dst: map_local(*param_id),
+            src: *arg_local,
+          });
+          caller.blocks[bi].inst_locs.push(call_loc);
+        }
+
+        // Allocate fresh BlockIds for every callee block and a fresh join block `cont_bb`.
+        let block_base = caller.blocks.len() as u32;
+        let map_block = |b: BlockId| BlockId(block_base + b.0);
+        let cont_bb = BlockId(block_base + callee.blocks.len() as u32);
+        caller.blocks[bi].term = Terminator::Jump { target: map_block(BlockId(0)) };
+
+        for cbb in &callee.blocks {
+          let new_id = map_block(cbb.id);
+          let mut new_insts = Vec::with_capacity(cbb.insts.len() + 1);
+          let mut new_locs = Vec::with_capacity(cbb.insts.len() + 1);
+          for (idx, inst) in cbb.insts.iter().enumerate() {
+            let mut remapped = inst.clone();
+            visit_inst_locals_mut(&mut remapped, |l, _| *l = map_local(*l));
+            new_insts.push(remapped);
+            new_locs.push(cbb.inst_loc(idx).or(call_loc));
+          }
+          let new_term = match &cbb.term {
+            Terminator::Return { value } => {
+              if let (Some(d), Some(v)) = (dst, value) {
+                new_insts.push(IrInst::Copy {
+                  dst: d,
+                  src: map_local(*v),
+                });
+                new_locs.push(call_loc);
+              }
+              Terminator::Jump { target: cont_bb }
+            }
+            other => {
+              let mut t = other.clone();
+              visit_term_uses_mut(&mut t, |l| *l = map_local(*l));
+              visit_term_targets_mut(&mut t, |b| *b = map_block(*b));
+              t
+            }
+          };
+          caller.blocks.push(BasicBlock {
+            id: new_id,
+            insts: new_insts,
+            inst_locs: new_locs,
+            term: new_term,
+          });
+        }
+
+        caller.blocks.push(BasicBlock {
+          id: cont_bb,
+          insts: suffix_insts,
+          inst_locs: suffix_locs,
+          term: orig_term,
+        });
+
+        caller_ops += callee_ops;
+        inlined_this_pass = true;
+        func_changed = true;
+        break; // Re-scan blocks safely after splitting
+      }
+
+      if !inlined_this_pass {
+        break;
+      }
+      depth += 1;
+    }
+
+    any_changed |= func_changed;
+  }
+
+  any_changed
+}
+
+// ============================================================================
+// Intra-Procedural Pre-RC Dead Code Elimination (DCE)
+// ============================================================================
+
+fn run_intra_dce(module: &mut IrModule) -> bool {
+  let fn_flags: HashMap<FuncId, FnEffectFlags> = module.functions.iter().map(|f| (f.id, f.effects)).collect();
+  let mut any_changed = false;
+  for func in &mut module.functions {
+    any_changed |= prune_unreachable_blocks(func);
+    any_changed |= eliminate_dead_pure_insts(func, &fn_flags);
+  }
+  any_changed
+}
+
+fn prune_unreachable_blocks(func: &mut IrFunction) -> bool {
+  let n = func.blocks.len();
+  if n == 0 {
+    return false;
+  }
+  let mut reachable = vec![false; n];
+  let mut queue = VecDeque::new();
+  reachable[0] = true;
+  queue.push_back(0usize);
+
+  while let Some(bi) = queue.pop_front() {
+    for succ in term_successors(&func.blocks[bi].term) {
+      let si = succ.0 as usize;
+      if si < n && !reachable[si] {
+        reachable[si] = true;
+        queue.push_back(si);
+      }
+    }
+  }
+
+  let all_reachable = reachable.iter().all(|&r| r);
+  if !all_reachable {
+    let mut old_to_new: Vec<Option<BlockId>> = vec![None; n];
+    let mut next_id = 0u32;
+    for (i, &is_reach) in reachable.iter().enumerate() {
+      if is_reach {
+        old_to_new[i] = Some(BlockId(next_id));
+        next_id += 1;
+      }
+    }
+
+    let old_blocks = std::mem::take(&mut func.blocks);
+    let mut new_blocks = Vec::with_capacity(next_id as usize);
+    for (i, mut bb) in old_blocks.into_iter().enumerate() {
+      let Some(nid) = old_to_new[i] else {
+        continue;
+      };
+      bb.id = nid;
+      visit_term_targets_mut(&mut bb.term, |b| {
+        if let Some(nb) = old_to_new.get(b.0 as usize).copied().flatten() {
+          *b = nb;
+        }
+      });
+      new_blocks.push(bb);
+    }
+    func.blocks = new_blocks;
+  }
+
+  // Merge trivial single-predecessor linear jump chains (`bb -> succ` where `preds[succ] == [bb]`).
+  let mut merged_any = false;
+  loop {
+    let nb = func.blocks.len();
+    let mut preds_cnt = vec![0usize; nb];
+    for bb in &func.blocks {
+      for s in term_successors(&bb.term) {
+        if let Some(c) = preds_cnt.get_mut(s.0 as usize) {
+          *c += 1;
+        }
+      }
+    }
+    let mut merge_pair: Option<(usize, usize)> = None;
+    for (bi, bb) in func.blocks.iter().enumerate() {
+      if let Terminator::Jump { target } = bb.term {
+        let ti = target.0 as usize;
+        if ti != bi && ti != 0 && ti < nb && preds_cnt[ti] == 1 {
+          merge_pair = Some((bi, ti));
+          break;
+        }
+      }
+    }
+    let Some((bi, ti)) = merge_pair else {
+      break;
+    };
+    let succ_insts = std::mem::take(&mut func.blocks[ti].insts);
+    let succ_locs = std::mem::take(&mut func.blocks[ti].inst_locs);
+    let succ_term = func.blocks[ti].term.clone();
+    func.blocks[bi].insts.extend(succ_insts);
+    func.blocks[bi].inst_locs.extend(succ_locs);
+    func.blocks[bi].term = succ_term;
+    func.blocks[ti].term = Terminator::Unreachable;
+    // Remove now-unreachable `ti` and compact IDs.
+    let mut map = vec![None; nb];
+    let mut nid = 0u32;
+    for i in 0..nb {
+      if i != ti {
+        map[i] = Some(BlockId(nid));
+        nid += 1;
+      }
+    }
+    let old = std::mem::take(&mut func.blocks);
+    for (i, mut bb) in old.into_iter().enumerate() {
+      let Some(id) = map[i] else { continue };
+      bb.id = id;
+      visit_term_targets_mut(&mut bb.term, |b| {
+        if let Some(m) = map.get(b.0 as usize).copied().flatten() {
+          *b = m;
+        }
+      });
+      func.blocks.push(bb);
+    }
+    merged_any = true;
+  }
+
+  !reachable.iter().all(|&r| r) || merged_any
+}
+
+fn eliminate_dead_pure_insts(func: &mut IrFunction, fn_flags: &HashMap<FuncId, FnEffectFlags>) -> bool {
+  let mut any_changed = false;
+  loop {
+    let mut used: HashSet<LocalId> = HashSet::new();
+    for bb in &func.blocks {
+      let mut term = bb.term.clone();
+      visit_term_uses_mut(&mut term, |l| {
+        used.insert(*l);
+      });
+      for inst in &bb.insts {
+        for u in inst_uses(inst) {
+          used.insert(u);
+        }
+      }
+    }
+
+    let mut removed = false;
+    for bb in &mut func.blocks {
+      let mut new_insts = Vec::with_capacity(bb.insts.len());
+      let mut new_locs = Vec::with_capacity(bb.inst_locs.len());
+      for (idx, inst) in bb.insts.drain(..).enumerate() {
+        let loc = bb.inst_locs.get(idx).copied().flatten();
+        let flags = inst_effect_flags(&inst, fn_flags);
+        let defs = inst_defs(&inst);
+        let is_dead = flags.is_pure_total() && defs.iter().all(|d| !used.contains(d));
+        if is_dead {
+          removed = true;
+          any_changed = true;
+        } else {
+          new_insts.push(inst);
+          new_locs.push(loc);
+        }
+      }
+      bb.insts = new_insts;
+      bb.inst_locs = new_locs;
+    }
+
+    if !removed {
+      break;
+    }
+  }
+  any_changed
+}

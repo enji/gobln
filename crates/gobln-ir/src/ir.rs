@@ -1324,6 +1324,8 @@ pub struct IrFunction {
   /// Type of every local indexed by `LocalId.0` (parameters come first).
   pub locals: Vec<IrType>,
   pub blocks: Vec<BasicBlock>,
+  /// Conservative purity / effect summary computed by `effects::compute_fn_effect_flags`.
+  pub effects: crate::effects::FnEffectFlags,
 }
 
 #[derive(Debug, Clone)]
@@ -1389,7 +1391,15 @@ impl IrModule {
       );
     }
     for f in &self.functions {
-      let _ = writeln!(out, "fn #{} {}({:?}) -> {:?} {{", f.id.0, f.name, f.params, f.ret_type);
+      let _ = writeln!(
+        out,
+        "fn #{} {}({:?}) -> {:?} [{}] {{",
+        f.id.0,
+        f.name,
+        f.params,
+        f.ret_type,
+        f.effects.format_short()
+      );
       for bb in &f.blocks {
         let _ = writeln!(out, "  bb{}:", bb.id.0);
         for inst in &bb.insts {

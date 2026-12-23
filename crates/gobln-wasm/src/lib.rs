@@ -53,6 +53,7 @@ mod tests {
           inst_locs: vec![],
           term: Terminator::Return { value: Some(LocalId(2)) },
         }],
+        effects: gobln_ir::FnEffectFlags::empty(),
       }],
       entry_func: Some(FuncId(0)),
       exports: vec![],
@@ -102,6 +103,7 @@ mod tests {
             inst_locs: vec![Some(SourceLocId(0))],
             term: Terminator::Return { value: Some(LocalId(2)) },
           }],
+          effects: gobln_ir::FnEffectFlags::empty(),
         },
         IrFunction {
           id: FuncId(1),
@@ -129,6 +131,7 @@ mod tests {
             inst_locs: vec![None, None, Some(SourceLocId(0))],
             term: Terminator::Return { value: None },
           }],
+          effects: gobln_ir::FnEffectFlags::empty(),
         },
       ],
       entry_func: Some(FuncId(1)),

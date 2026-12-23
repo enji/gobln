@@ -134,6 +134,7 @@ mod tests {
           inst_locs: vec![],
           term: Terminator::Return { value: Some(LocalId(2)) },
         }],
+        effects: gobln_ir::FnEffectFlags::empty(),
       }],
       entry_func: Some(FuncId(0)),
       exports: vec![],

@@ -264,10 +264,22 @@ fn main() with(Ffi) {
 "#;
 
   // 1. Inspect Borrow Inference in Typed IR & LLVM IR attributes (`readonly`, `noalias`).
+  // Disable pre-RC inlining so small helper functions remain distinct for signature inspection
+  // (the native binary execution step below still runs the full default optimized pipeline).
   let (ir, raw_ll) = {
     let ast = gobln::parse_source("borrow.gob", src).expect("parse");
     let typed = gobln::check_program("borrow.gob", src, &ast).expect("typeck");
-    let ir = gobln::lower_program(&typed);
+    let mut ir = gobln_ir::lower_program_raw(&typed);
+    gobln_ir::optimize_pre_rc(
+      &mut ir,
+      &gobln_ir::OptOptions {
+        inline: false,
+        ..gobln_ir::OptOptions::default()
+      },
+    );
+    gobln_ir::infer_borrows(&mut ir);
+    gobln_ir::insert_reference_counting(&mut ir);
+    gobln_ir::eliminate_dead_code(&mut ir, false);
     let raw = gobln::emit_llvm_ir(&ir, gobln::EmitMode::Executable);
     (ir, raw)
   };
