@@ -13541,11 +13541,7 @@ impl<'a> TypeChecker<'a> {
         }
       }
       ConvKind::Widen => {
-        let valid = matches!(
-          (&inner.ty, &target_ty),
-          (Ty::I32, Ty::I64) | (Ty::F32, Ty::F64) | (Ty::I32, Ty::F64)
-        );
-        if valid {
+        if is_lossless_widen(&inner.ty, &target_ty) {
           TypedExpr {
             kind: TypedExprKind::Widen { expr: Box::new(inner) },
             ty: target_ty,
@@ -13554,6 +13550,7 @@ impl<'a> TypeChecker<'a> {
         } else {
           let src_s = self.ty_str(&inner.ty);
           let dst_s = self.ty_str(&target_ty);
+          let hint = widen_rejection_hint(&inner.ty, &target_ty, &src_s, &dst_s);
           self.diagnostics.push(
             self
               .diag(
@@ -13561,9 +13558,9 @@ impl<'a> TypeChecker<'a> {
                 format!("invalid lossless widening `widen[{dst_s}]` from `{src_s}`"),
                 span,
               )
-              .with_expected("`i32 -> i64`, `f32 -> f64`, or `i32 -> f64`")
+              .with_expected(WIDEN_EXPECTED_DESC)
               .with_actual(format!("{src_s} -> {dst_s}"))
-              .with_hint(format!("Use `narrow[{dst_s}](expr)` for checked narrowing conversions.")),
+              .with_hint(hint),
           );
           TypedExpr {
             kind: TypedExprKind::Error,
@@ -15141,4 +15138,101 @@ fn collect_std_module_exports(
   }
 
   (all, builtins, attr_variants)
+}
+
+const WIDEN_EXPECTED_DESC: &str = "target-independent lossless widening (`u8->u16/u32/u64/usize/i32/i64/f32/f64`, `u16->u32/u64/usize/i32/i64/f32/f64`, `u32->u64/usize/i64/f64`, `usize->u64`, `i32->i64/f64`, or `f32->f64`)";
+
+fn is_lossless_widen(from: &Ty, to: &Ty) -> bool {
+  matches!(
+    (from, to),
+    // Unsigned -> wider unsigned (zext)
+    (Ty::U8, Ty::U16 | Ty::U32 | Ty::U64)
+      | (Ty::U16, Ty::U32 | Ty::U64)
+      | (Ty::U32, Ty::U64)
+      // Signed -> wider signed (sext)
+      | (Ty::I32, Ty::I64)
+      // Unsigned -> strictly wider signed (zext)
+      | (Ty::U8, Ty::I32 | Ty::I64)
+      | (Ty::U16, Ty::I32 | Ty::I64)
+      | (Ty::U32, Ty::I64)
+      // Target-independent `usize` widenings (zext; `usize` is 32-bit on wasm32, 64-bit on native LLVM)
+      | (Ty::U8 | Ty::U16 | Ty::U32, Ty::Usize)
+      | (Ty::Usize, Ty::U64)
+      // Exact integer -> IEEE 754 float (binary32: 24-bit, binary64: 53-bit significand)
+      | (Ty::U8 | Ty::U16, Ty::F32)
+      | (Ty::U8 | Ty::U16 | Ty::U32 | Ty::I32, Ty::F64)
+      // Float -> wider float (fpext)
+      | (Ty::F32, Ty::F64)
+  )
+}
+
+fn is_numeric_prim(ty: &Ty) -> bool {
+  matches!(
+    ty,
+    Ty::U8 | Ty::U16 | Ty::U32 | Ty::U64 | Ty::Usize | Ty::I32 | Ty::I64 | Ty::F32 | Ty::F64
+  )
+}
+
+fn numeric_fixed_width(ty: &Ty) -> Option<u32> {
+  match ty {
+    Ty::U8 => Some(8),
+    Ty::U16 => Some(16),
+    Ty::U32 | Ty::I32 | Ty::F32 => Some(32),
+    Ty::U64 | Ty::I64 | Ty::F64 => Some(64),
+    _ => None,
+  }
+}
+
+fn widen_rejection_hint(from: &Ty, to: &Ty, src_s: &str, dst_s: &str) -> String {
+  if !is_numeric_prim(from) || !is_numeric_prim(to) {
+    return "`widen[T]` only supports primitive numeric types.".to_string();
+  }
+  if from == to {
+    return format!("Source and target types are both `{src_s}`; remove `widen[{dst_s}]`.");
+  }
+  // Platform-width `usize` cases (32-bit on wasm32, 64-bit on native LLVM)
+  if *from == Ty::Usize || *to == Ty::Usize {
+    return match (from, to) {
+      (Ty::Usize, Ty::I64) => {
+        "`usize` is 32-bit on `wasm32` and 64-bit on native LLVM, so `usize -> i64` can exceed `i64::MAX`. Use `narrow[i64](widen[u64](expr))` for a checked conversion.".to_string()
+      }
+      _ => format!(
+        "`usize` is 32-bit on `wasm32` and 64-bit on native LLVM, so `{src_s} -> {dst_s}` is not lossless across targets."
+      ),
+    };
+  }
+  let is_float = |t: &Ty| matches!(t, Ty::F32 | Ty::F64);
+  let is_signed = |t: &Ty| matches!(t, Ty::I32 | Ty::I64);
+  let is_unsigned = |t: &Ty| matches!(t, Ty::U8 | Ty::U16 | Ty::U32 | Ty::U64);
+  // Int <-> Float lossy precision/range conversions
+  if is_float(from) && !is_float(to) {
+    return format!(
+      "Converting float `{src_s}` to integer `{dst_s}` can lose fractional precision or overflow; use `narrow[{dst_s}](expr)` if supported."
+    );
+  }
+  if !is_float(from) && is_float(to) {
+    return format!(
+      "`{src_s}` values can exceed `{dst_s}`'s exact integer significand precision, so `{src_s} -> {dst_s}` is not lossless."
+    );
+  }
+  // Signedness flips
+  if is_signed(from) && is_unsigned(to) {
+    return if numeric_fixed_width(from) == numeric_fixed_width(to) {
+      format!("Negative `{src_s}` values do not fit losslessly in unsigned `{dst_s}`. Use `narrow[{dst_s}](expr)` for checked conversion or `bitcast[{dst_s}](expr)` to reinterpret bits.")
+    } else {
+      format!("Negative `{src_s}` values do not fit losslessly in unsigned `{dst_s}`.")
+    };
+  }
+  if is_unsigned(from) && is_signed(to) && numeric_fixed_width(from) == numeric_fixed_width(to) {
+    return format!(
+      "High `{src_s}` values can exceed `{dst_s}::MAX`, so `{src_s} -> {dst_s}` is not lossless. Use `narrow[{dst_s}](expr)` for checked conversion or `bitcast[{dst_s}](expr)` to reinterpret bits."
+    );
+  }
+  // Narrowing (`src` strictly wider than `dst`)
+  if let (Some(sw), Some(dw)) = (numeric_fixed_width(from), numeric_fixed_width(to))
+    && sw > dw
+  {
+    return format!("`{src_s}` is wider than `{dst_s}`; use `narrow[{dst_s}](expr)` for checked narrowing conversions.");
+  }
+  format!("`{src_s} -> {dst_s}` is not a target-independent lossless widening conversion.")
 }

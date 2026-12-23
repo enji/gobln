@@ -11,7 +11,7 @@ Concise reference for writing valid `.gob` code.
 - Other primitives: `bool` (`true`, `false`), `char` (`'a'`, `'\n'`), `String`, `()` (unit), `!` (bottom/diverging type; coerces into any expected branch type such as `if bad { Sys.exit(1i32) } else { 42 }`, supports 0-arm `match x {}`, and rejects non-diverging paths in `-> !` functions).
 - Conversions (implicit conversions are forbidden):
   - Primitive numeric casts use explicit functions (`x as T` in expressions is forbidden): `widen[T](x)`, `narrow[T](x)`, `bitcast[T](x)`, `retag[T](x)`.
-  - Lossless widening uses `widen[T](x)` (`i32 -> i64`, `f32 -> f64`, `i32 -> f64`), returning `T`.
+  - Lossless target-independent widening uses `widen[T](x)` (`u8->u16/u32/u64/usize/i32/i64/f32/f64`, `u16->u32/u64/usize/i32/i64/f32/f64`, `u32->u64/usize/i64/f64`, `usize->u64`, `i32->i64/f64`, `f32->f64`), returning `T`. `usize -> i64` and lossy pairs (`i64/u64 -> f64`, `i32/u32 -> f32`, `i* -> u*`) are rejected (`E0209_INVALID_CONVERSION`).
   - Checked narrowing uses `narrow[T](x)` (`i64 -> i32`, `f64 -> i64`, etc.), returning `Option[T]`.
   - Same-bit-width primitive bit reinterpretation uses `bitcast[T](x)` (`i32 <-> u32`, `f32 <-> u32`/`i32`, `i64 <-> u64`, `f64 <-> u64`/`i64`).
   - Zero-cost nominal-wrapper / phantom-type / identical-layout retagging uses `retag[Target](x)` (e.g., `Id[User] -> Id[Admin]`, `Point -> Velocity`, `Point -> (i64, i64)`). Both `bitcast` and `retag` also work as dot calls (`x.bitcast[u64]()`, `id.retag[Id[Admin]]()`).

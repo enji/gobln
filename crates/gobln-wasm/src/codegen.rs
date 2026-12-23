@@ -2503,14 +2503,64 @@ impl<'a> WasmEmitter<'a> {
         let s = get(*src).expect("widen src");
         f.instruction(&Instruction::LocalGet(s));
         match (from_ty, to_ty) {
+          // Signed integer widening (sext)
           (IrType::I32, IrType::I64) => {
             f.instruction(&Instruction::I64ExtendI32S);
           }
-          (IrType::F32, IrType::F64) => {
-            f.instruction(&Instruction::F64PromoteF32);
+          // Sub-32-bit unsigned zero-extension (defensive mask for u8/u16)
+          (IrType::U8, IrType::U16 | IrType::U32 | IrType::I32) => {
+            f.instruction(&Instruction::I32Const(0xFF));
+            f.instruction(&Instruction::I32And);
+          }
+          (IrType::U16, IrType::U32 | IrType::I32) => {
+            f.instruction(&Instruction::I32Const(0xFFFF));
+            f.instruction(&Instruction::I32And);
+          }
+          (IrType::U8, IrType::U64 | IrType::I64 | IrType::Usize) => {
+            f.instruction(&Instruction::I32Const(0xFF));
+            f.instruction(&Instruction::I32And);
+            f.instruction(&Instruction::I64ExtendI32U);
+          }
+          (IrType::U16, IrType::U64 | IrType::I64 | IrType::Usize) => {
+            f.instruction(&Instruction::I32Const(0xFFFF));
+            f.instruction(&Instruction::I32And);
+            f.instruction(&Instruction::I64ExtendI32U);
+          }
+          (IrType::U32, IrType::U64 | IrType::I64 | IrType::Usize) => {
+            f.instruction(&Instruction::I64ExtendI32U);
+          }
+          // `usize` is represented as `i64` in Wasm locals -> `usize -> u64` is a no-op copy.
+          (IrType::Usize, IrType::U64) => {}
+          // Exact integer -> IEEE 754 float
+          (IrType::U8, IrType::F32) => {
+            f.instruction(&Instruction::I32Const(0xFF));
+            f.instruction(&Instruction::I32And);
+            f.instruction(&Instruction::F32ConvertI32U);
+          }
+          (IrType::U16, IrType::F32) => {
+            f.instruction(&Instruction::I32Const(0xFFFF));
+            f.instruction(&Instruction::I32And);
+            f.instruction(&Instruction::F32ConvertI32U);
+          }
+          (IrType::U8, IrType::F64) => {
+            f.instruction(&Instruction::I32Const(0xFF));
+            f.instruction(&Instruction::I32And);
+            f.instruction(&Instruction::F64ConvertI32U);
+          }
+          (IrType::U16, IrType::F64) => {
+            f.instruction(&Instruction::I32Const(0xFFFF));
+            f.instruction(&Instruction::I32And);
+            f.instruction(&Instruction::F64ConvertI32U);
+          }
+          (IrType::U32, IrType::F64) => {
+            f.instruction(&Instruction::F64ConvertI32U);
           }
           (IrType::I32, IrType::F64) => {
             f.instruction(&Instruction::F64ConvertI32S);
+          }
+          // Float widening (fpext)
+          (IrType::F32, IrType::F64) => {
+            f.instruction(&Instruction::F64PromoteF32);
           }
           _ => {
             f.instruction(&Instruction::Unreachable);

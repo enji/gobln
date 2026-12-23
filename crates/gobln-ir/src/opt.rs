@@ -352,6 +352,40 @@ fn fold_unop_const(op: IrUnOp, operand_ty: IrType, val: ConstVal) -> Option<Cons
   }
 }
 
+fn fold_widen_const(from_ty: IrType, to_ty: IrType, val: ConstVal) -> Option<ConstVal> {
+  match (from_ty, to_ty, val) {
+    // Unsigned -> wider unsigned (zext)
+    (IrType::U8, IrType::U16, ConstVal::U8(v)) => Some(ConstVal::U16(u16::from(v))),
+    (IrType::U8, IrType::U32, ConstVal::U8(v)) => Some(ConstVal::U32(u32::from(v))),
+    (IrType::U8, IrType::U64, ConstVal::U8(v)) => Some(ConstVal::U64(u64::from(v))),
+    (IrType::U8, IrType::Usize, ConstVal::U8(v)) => Some(ConstVal::Usize(u64::from(v))),
+    (IrType::U16, IrType::U32, ConstVal::U16(v)) => Some(ConstVal::U32(u32::from(v))),
+    (IrType::U16, IrType::U64, ConstVal::U16(v)) => Some(ConstVal::U64(u64::from(v))),
+    (IrType::U16, IrType::Usize, ConstVal::U16(v)) => Some(ConstVal::Usize(u64::from(v))),
+    (IrType::U32, IrType::U64, ConstVal::U32(v)) => Some(ConstVal::U64(u64::from(v))),
+    (IrType::U32, IrType::Usize, ConstVal::U32(v)) => Some(ConstVal::Usize(u64::from(v))),
+    (IrType::Usize, IrType::U64, ConstVal::Usize(v)) => Some(ConstVal::U64(v)),
+    // Signed -> wider signed (sext)
+    (IrType::I32, IrType::I64, ConstVal::I32(v)) => Some(ConstVal::I64(i64::from(v))),
+    // Unsigned -> strictly wider signed (zext)
+    (IrType::U8, IrType::I32, ConstVal::U8(v)) => Some(ConstVal::I32(i32::from(v))),
+    (IrType::U8, IrType::I64, ConstVal::U8(v)) => Some(ConstVal::I64(i64::from(v))),
+    (IrType::U16, IrType::I32, ConstVal::U16(v)) => Some(ConstVal::I32(i32::from(v))),
+    (IrType::U16, IrType::I64, ConstVal::U16(v)) => Some(ConstVal::I64(i64::from(v))),
+    (IrType::U32, IrType::I64, ConstVal::U32(v)) => Some(ConstVal::I64(i64::from(v))),
+    // Exact integer -> IEEE 754 float
+    (IrType::U8, IrType::F32, ConstVal::U8(v)) => Some(ConstVal::F32(f32::from(v))),
+    (IrType::U16, IrType::F32, ConstVal::U16(v)) => Some(ConstVal::F32(f32::from(v))),
+    (IrType::U8, IrType::F64, ConstVal::U8(v)) => Some(ConstVal::F64(f64::from(v))),
+    (IrType::U16, IrType::F64, ConstVal::U16(v)) => Some(ConstVal::F64(f64::from(v))),
+    (IrType::U32, IrType::F64, ConstVal::U32(v)) => Some(ConstVal::F64(f64::from(v))),
+    (IrType::I32, IrType::F64, ConstVal::I32(v)) => Some(ConstVal::F64(f64::from(v))),
+    // Float -> wider float (fpext)
+    (IrType::F32, IrType::F64, ConstVal::F32(v)) => Some(ConstVal::F64(f64::from(v))),
+    _ => None,
+  }
+}
+
 /// Safe algebraic identity for integer/bool `BinOp` with non-trapping semantics.
 /// Never applies algebraic identities to floats!
 fn simplify_algebraic_binop(
@@ -597,6 +631,18 @@ fn copy_prop_and_fold_fn(func: &mut IrFunction, opts: &OptOptions) -> bool {
               && let Some(&inner) = not_of.get(&operand)
             {
               replacement = Some(IrInst::Copy { dst, src: inner });
+            }
+          }
+          IrInst::Widen {
+            dst,
+            src,
+            from_ty,
+            to_ty,
+          } => {
+            if let Some(&cv) = consts.get(&src)
+              && let Some(folded) = fold_widen_const(from_ty, to_ty, cv)
+            {
+              replacement = Some(folded.into_inst(dst));
             }
           }
           _ => {}

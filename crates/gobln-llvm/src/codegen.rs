@@ -850,18 +850,34 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
       } => {
         let v = self.load_local(ir_fn, *src);
         let t = self.tmp();
+        let ft = llvm_ty(*from_ty);
+        let tt = llvm_ty(*to_ty);
         match (*from_ty, *to_ty) {
+          // Signed integer widening (sext)
           (IrType::I32, IrType::I64) => {
             let _ = writeln!(self.out, "  {t} = sext i32 {v} to i64");
           }
+          // Unsigned integer widening (zext), including unsigned -> strictly wider signed & `u* -> usize`
+          (IrType::U8, IrType::U16 | IrType::U32 | IrType::I32 | IrType::U64 | IrType::I64 | IrType::Usize)
+          | (IrType::U16, IrType::U32 | IrType::I32 | IrType::U64 | IrType::I64 | IrType::Usize)
+          | (IrType::U32, IrType::U64 | IrType::I64 | IrType::Usize) => {
+            let _ = writeln!(self.out, "  {t} = zext {ft} {v} to {tt}");
+          }
+          // `usize` is 64-bit on Native LLVM -> `usize -> u64` is a no-op copy.
+          (IrType::Usize, IrType::U64) => {
+            self.store_local(ir_fn, *dst, &v);
+            return;
+          }
+          // Exact integer -> IEEE 754 float
+          (IrType::U8 | IrType::U16, IrType::F32) | (IrType::U8 | IrType::U16 | IrType::U32, IrType::F64) => {
+            let _ = writeln!(self.out, "  {t} = uitofp {ft} {v} to {tt}");
+          }
+          (IrType::I32, IrType::F64) | (IrType::I64, IrType::F64) => {
+            let _ = writeln!(self.out, "  {t} = sitofp {ft} {v} to {tt}");
+          }
+          // Float widening (fpext)
           (IrType::F32, IrType::F64) => {
             let _ = writeln!(self.out, "  {t} = fpext float {v} to double");
-          }
-          (IrType::I32, IrType::F64) => {
-            let _ = writeln!(self.out, "  {t} = sitofp i32 {v} to double");
-          }
-          (IrType::I64, IrType::F64) => {
-            let _ = writeln!(self.out, "  {t} = sitofp i64 {v} to double");
           }
           _ => {
             self.store_local(ir_fn, *dst, &v);

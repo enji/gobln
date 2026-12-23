@@ -132,7 +132,10 @@ fn slice_weighted_sum(xs: Vec[i64]) -> i64 {
   let mid: Slice[i64] = vec.slice(xs, 1, len(xs));
   mid
     .zip_with_index()
-    .map(|(val, idx)| val * (widen[i64](idx) + 1))
+    .map(|(val, idx)| {
+      let i = narrow[i64](widen[u64](idx)).get_or(0);
+      val * (i + 1)
+    })
     .sum()
 }
 
@@ -160,8 +163,8 @@ type Velocity = (dx: i64, dy: i64);
 fn main() with(Console) {
   let bits: u32 = 1.0f32.bitcast[u32]();
   let v: Velocity = (3, 4).retag[Velocity]();
-  let arena: Arena[User] = arena.new[User]();
-  let (_, user_id) = arena.alloc(arena, ("alice",));
+  let a: Arena[User] = arena.new[User]();
+  let (_, user_id) = a.alloc(User(name: "alice"));
   let admin_id: Id[Admin] = user_id.retag[Id[Admin]]();
   let back: Id[User] = retag[Id[User]](admin_id);
   Console.println("bits={bits} vx={v.dx} same={back == user_id}");
@@ -206,7 +209,7 @@ fn main() with(Console) {
 Construct nominal `type` records positionally or by declaration-order field labels, overload helper functions by distinct first-argument types in dot-call chains, render `std.html` with stack-allocated `Array[Attr, N]`, and compare floats with unified total order (`Ordering` / `float.ieee_eq`):
 
 ```gobln
-use std.float.Float;
+use std.float;
 use std.html.{Attr, Class, Data, Html, div, h2, text};
 
 type Vec3 = (x: f64, y: f64, z: f64) derive(Eq, Show);
