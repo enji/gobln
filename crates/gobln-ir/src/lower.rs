@@ -6346,19 +6346,27 @@ impl<'m> FnBuilder<'m> {
 
       // ===== SortedMap[K, V] =====
       IntrinsicOp::SortedMapNew => {
-        let key_ty = match res_ty {
-          Ty::SortedMap(k, _) => Some(k.as_ref()),
-          _ => None,
+        let (key_ty_ast, val_ty_ast) = match res_ty {
+          Ty::SortedMap(k, v) => (Some(k.as_ref()), Some(v.as_ref())),
+          _ => (None, None),
         };
-        let key_is_str = matches!(key_ty, Some(Ty::String));
-        let cmp_fn = match key_ty {
+        let key_is_str = matches!(key_ty_ast, Some(Ty::String));
+        let key_ty = key_ty_ast.map_or(IrType::I64, |t| self.module.lower_ty(t));
+        let val_ty = val_ty_ast.map_or(IrType::I64, |t| self.module.lower_ty(t));
+        let cmp_fn = match key_ty_ast {
           Some(k @ (Ty::Struct(_) | Ty::Enum(_) | Ty::F32 | Ty::F64 | Ty::BigInt)) => {
             self.module.find_trait_method_fn("Ord", k, "cmp")
           }
           _ => None,
         };
         let dst = self.new_local(IrType::SortedMapPtr);
-        self.emit(IrInst::SortedMapNew { dst, key_is_str, cmp_fn });
+        self.emit(IrInst::SortedMapNew {
+          dst,
+          key_is_str,
+          key_ty,
+          val_ty,
+          cmp_fn,
+        });
         Some(dst)
       }
       IntrinsicOp::SortedMapLen => {

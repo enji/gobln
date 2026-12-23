@@ -6932,6 +6932,8 @@ impl<'a> TypeChecker<'a> {
         self.require_trait(k_ty, "Hash", span, "`collect` into `Map[K, V]` key");
         self.require_trait(k_ty, "Eq", span, "`collect` into `Map[K, V]` key");
         self.ensure_float_map_trait_impls(k_ty, span);
+        self.reject_fn_ty_in_map(k_ty, "Map", "key", span);
+        self.reject_fn_ty_in_map(v_ty, "Map", "value", span);
         let init = TypedExpr {
           kind: TypedExprKind::IntrinsicCall {
             op: IntrinsicOp::MapNew,
@@ -10826,12 +10828,16 @@ impl<'a> TypeChecker<'a> {
           let vv = self.fresh_ty_var(span, crate::infer::TyVarOrigin::CollectionNew("map.new"));
           Ty::Map(Box::new(kv), Box::new(vv))
         };
-        if let Ty::Map(k, _) = &ty
-          && !matches!(k.as_ref(), Ty::Var(_))
-        {
-          self.require_trait(k, "Eq", span, "`Map` key");
-          self.require_trait(k, "Hash", span, "`Map` key");
-          self.ensure_float_map_trait_impls(k, span);
+        if let Ty::Map(k, v) = &ty {
+          if !matches!(k.as_ref(), Ty::Var(_)) {
+            self.require_trait(k, "Eq", span, "`Map` key");
+            self.require_trait(k, "Hash", span, "`Map` key");
+            self.ensure_float_map_trait_impls(k, span);
+            self.reject_fn_ty_in_map(k, "Map", "key", span);
+          }
+          if !matches!(v.as_ref(), Ty::Var(_)) {
+            self.reject_fn_ty_in_map(v, "Map", "value", span);
+          }
         }
         Some(TypedExpr {
           kind: TypedExprKind::IntrinsicCall {
@@ -10884,6 +10890,8 @@ impl<'a> TypeChecker<'a> {
             self.require_trait(&rk, "Hash", span, "`Map` key");
           }
           self.ensure_float_map_trait_impls(&rk, span);
+          self.reject_fn_ty_in_map(&rk, "Map", "key", k.span);
+          self.reject_fn_ty_in_map(&rv, "Map", "value", v.span);
           Some(TypedExpr {
             kind: TypedExprKind::IntrinsicCall {
               op: IntrinsicOp::MapInsert,
@@ -11183,11 +11191,15 @@ impl<'a> TypeChecker<'a> {
           let vv = self.fresh_ty_var(span, crate::infer::TyVarOrigin::CollectionNew("sorted_map.new"));
           Ty::SortedMap(Box::new(kv), Box::new(vv))
         };
-        if let Ty::SortedMap(k, _) = &ty
-          && !matches!(k.as_ref(), Ty::Var(_))
-        {
-          self.require_trait(k, "Ord", span, "`SortedMap` key");
-          self.ensure_float_map_trait_impls(k, span);
+        if let Ty::SortedMap(k, v) = &ty {
+          if !matches!(k.as_ref(), Ty::Var(_)) {
+            self.require_trait(k, "Ord", span, "`SortedMap` key");
+            self.ensure_float_map_trait_impls(k, span);
+            self.reject_fn_ty_in_map(k, "SortedMap", "key", span);
+          }
+          if !matches!(v.as_ref(), Ty::Var(_)) {
+            self.reject_fn_ty_in_map(v, "SortedMap", "value", span);
+          }
         }
         Some(TypedExpr {
           kind: TypedExprKind::IntrinsicCall {
@@ -11230,7 +11242,10 @@ impl<'a> TypeChecker<'a> {
           self.expect_ty_match(&kty, &k.ty, k.span, "`sorted_map.insert` key");
           self.expect_ty_match(&vty, &v.ty, v.span, "`sorted_map.insert` value");
           let rk = self.resolve_ty(&kty);
+          let rv = self.resolve_ty(&vty);
           self.ensure_float_map_trait_impls(&rk, span);
+          self.reject_fn_ty_in_map(&rk, "SortedMap", "key", k.span);
+          self.reject_fn_ty_in_map(&rv, "SortedMap", "value", v.span);
           Some(TypedExpr {
             kind: TypedExprKind::IntrinsicCall {
               op: IntrinsicOp::SortedMapInsert,
@@ -11876,6 +11891,26 @@ impl<'a> TypeChecker<'a> {
       false
     } else {
       true
+    }
+  }
+
+  fn reject_fn_ty_in_map(&mut self, ty: &Ty, container: &str, role: &str, span: Span) {
+    let resolved = self.resolve_ty(ty);
+    if matches!(resolved, Ty::Fn { .. }) {
+      self.diagnostics.push(
+        self
+          .diag(
+            E0208_INVALID_OPERATION,
+            format!(
+              "function value `{}` cannot be used as a `{container}` {role}",
+              self.ty_str(&resolved)
+            ),
+            span,
+          )
+          .with_hint(
+            "Wrap the function in a `type` or `enum`, or store it in a `Vec[fn(...)]` instead.".to_string(),
+          ),
+      );
     }
   }
 

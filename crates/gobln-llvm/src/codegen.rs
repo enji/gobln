@@ -283,6 +283,7 @@ declare i64 @gob_deque_get_raw(ptr readonly, i64)
 declare ptr @gob_deque_push64(ptr, i64, i32)
 declare ptr @gob_deque_pop64(ptr, i32, ptr, ptr)
 declare ptr @gob_map_new(i64, i64, i64)
+declare void @gob_map_set_drop_fns(ptr, ptr, ptr)
 declare i64 @gob_map_len(ptr readonly)
 declare i64 @gob_map_used_entries(ptr readonly)
 declare i32 @gob_map_entry_live(ptr readonly, i64)
@@ -293,6 +294,7 @@ declare ptr @gob_map_insert(ptr, i64, i64)
 declare ptr @gob_map_remove(ptr, i64)
 declare ptr @gob_map_keys_or_vals(ptr readonly, i32, i64)
 declare ptr @gob_smap_new(i64, i64)
+declare void @gob_smap_set_drop_fns(ptr, ptr, ptr)
 declare i64 @gob_smap_len(ptr readonly)
 declare i64 @gob_smap_bsearch(ptr readonly, i64)
 declare i64 @gob_smap_entry_key(ptr readonly, i64)
@@ -2308,22 +2310,17 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
         } else {
           (0i64, "0".to_string(), "0".to_string())
         };
-        let k_tag = match key_ty {
-          IrType::StringPtr => (3i64 + 1) << 8,
-          IrType::BigIntPtr => (8i64 + 1) << 8,
-          _ => 0,
-        };
-        let v_tag = match val_ty {
-          IrType::StringPtr => (3i64 + 1) << 16,
-          IrType::BigIntPtr => (8i64 + 1) << 16,
-          _ => 0,
-        };
-        let kk_meta = kk | k_tag | v_tag;
+        let (k_tag, k_drop) = self.native_map_rc_tag_and_drop(*key_ty);
+        let (v_tag, v_drop) = self.native_map_rc_tag_and_drop(*val_ty);
+        let kk_meta = kk | (k_tag << 8) | (v_tag << 16);
         let t = self.tmp();
         let _ = writeln!(
           self.out,
           "  {t} = call ptr @gob_map_new(i64 {kk_meta}, i64 {hf_i64}, i64 {ef_i64})"
         );
+        if k_drop != "null" || v_drop != "null" {
+          let _ = writeln!(self.out, "  call void @gob_map_set_drop_fns(ptr {t}, ptr {k_drop}, ptr {v_drop})");
+        }
         self.store_local(ir_fn, *dst, &t);
       }
       IrInst::MapLen { dst, map } => {
@@ -2456,7 +2453,13 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
       }
 
       // ===== SortedMap[K, V] =====
-      IrInst::SortedMapNew { dst, key_is_str, cmp_fn } => {
+      IrInst::SortedMapNew {
+        dst,
+        key_is_str,
+        key_ty,
+        val_ty,
+        cmp_fn,
+      } => {
         let (kk, cf_i64) = if let Some(cf) = cmp_fn {
           let cname = self.thunk_names[&(*cf, true)].clone();
           let ct = self.tmp();
@@ -2467,8 +2470,14 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
         } else {
           (0i64, "0".to_string())
         };
+        let (k_tag, k_drop) = self.native_map_rc_tag_and_drop(*key_ty);
+        let (v_tag, v_drop) = self.native_map_rc_tag_and_drop(*val_ty);
+        let kk_meta = kk | (k_tag << 8) | (v_tag << 16);
         let t = self.tmp();
-        let _ = writeln!(self.out, "  {t} = call ptr @gob_smap_new(i64 {kk}, i64 {cf_i64})");
+        let _ = writeln!(self.out, "  {t} = call ptr @gob_smap_new(i64 {kk_meta}, i64 {cf_i64})");
+        if k_drop != "null" || v_drop != "null" {
+          let _ = writeln!(self.out, "  call void @gob_smap_set_drop_fns(ptr {t}, ptr {k_drop}, ptr {v_drop})");
+        }
         self.store_local(ir_fn, *dst, &t);
       }
       IrInst::SortedMapLen { dst, map } => {
@@ -2518,6 +2527,9 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
         let raw = self.tmp();
         let _ = writeln!(self.out, "  {raw} = call i64 @gob_smap_entry_val(ptr {mp}, i64 {pos})");
         let vv = self.unpack_from_i64(&raw, *val_ty);
+        if val_ty.is_heap_rc() {
+          let _ = writeln!(self.out, "  call void @gob_rc_inc(ptr {vv})");
+        }
         let some_v = self.emit_alloc_enum(*opt_enum_id, OPTION_TAG_SOME, Some((&vv, *val_ty)));
         self.store_local(ir_fn, *dst, &some_v);
         let _ = writeln!(self.out, "  br label %{done_l}");
@@ -2547,6 +2559,9 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
         let raw = self.tmp();
         let _ = writeln!(self.out, "  {raw} = call i64 @gob_smap_entry_key(ptr {mp}, i64 0)");
         let kv = self.unpack_from_i64(&raw, *key_ty);
+        if key_ty.is_heap_rc() {
+          let _ = writeln!(self.out, "  call void @gob_rc_inc(ptr {kv})");
+        }
         let some_v = self.emit_alloc_enum(*opt_enum_id, OPTION_TAG_SOME, Some((&kv, *key_ty)));
         self.store_local(ir_fn, *dst, &some_v);
         let _ = writeln!(self.out, "  br label %{done_l}");
@@ -3984,6 +3999,22 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
     enum_has_rc_payloads_in(&self.ir.enums, eid)
   }
 
+  fn native_map_rc_tag_and_drop(&self, ty: IrType) -> (i64, String) {
+    let tag = native_vec_elem_meta(ty, &self.ir.structs, &self.ir.enums) >> 32;
+    let drop_fn = match ty {
+      IrType::StructPtr(sid)
+        if !self.ir.structs[sid.0 as usize].is_closure_env && self.struct_has_rc_fields(sid) =>
+      {
+        format!("@__gob_drop_struct_{}", sid.0)
+      }
+      IrType::EnumPtr(eid) if self.enum_has_rc_payloads(eid) => {
+        format!("@__gob_drop_enum_{}", eid.0)
+      }
+      _ => "null".to_string(),
+    };
+    (tag, drop_fn)
+  }
+
   fn emit_set_vec_drop_fn(&mut self, vec_ptr: &str, elem_ty: IrType) {
     match elem_ty {
       IrType::StructPtr(sid)
@@ -4483,6 +4514,7 @@ fn rc_kind_code(kind: RcKind) -> i32 {
     RcKind::Slice => 7,
     RcKind::BigInt => 8,
     RcKind::ClosureEnv => 9,
+    RcKind::SortedMap => 10,
   }
 }
 
@@ -4527,14 +4559,14 @@ fn native_vec_elem_meta(
       if structs[sid.0 as usize].is_closure_env {
         base | ((9i64 + 1) << 32)
       } else if struct_has_rc_fields_in(structs, sid) {
-        base | (11i64 << 32)
+        base | (12i64 << 32)
       } else {
         base | ((0i64 + 1) << 32)
       }
     }
     IrType::EnumPtr(eid) => {
       if enum_has_rc_payloads_in(enums, eid) {
-        base | (11i64 << 32)
+        base | (12i64 << 32)
       } else {
         base | ((0i64 + 1) << 32)
       }

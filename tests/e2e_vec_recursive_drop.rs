@@ -471,35 +471,221 @@ fn check_map_keys_vals() -> i64 {
   (kl as i64) + eg + sv
 }
 
-fn main() with(Console) {
+fn run_all() with(Console) {
   let r = check_map_keys_vals();
   assert(r == 25);
   Console.println("map_smap_uaf_ok");
 }
 "#;
-  let (wcode, wout, _wlive) = run_wasm_checked(&format!("{uses}\n{src}"));
-  assert_eq!(wcode, 0, "wasm failed:\n{wout}");
-  assert_eq!(wout, "map_smap_uaf_ok\n");
+  verify_llvm_and_run_native("map_smap_uaf", uses, src, "map_smap_uaf_ok\n");
+}
 
-  let ir = compile_ir(&format!("{uses}\n{src}"));
-  let raw_ll = emit_llvm_ir(&ir, EmitMode::Executable);
-  let _ = optimize_llvm_ir(&raw_ll, OptLevel::O2).expect("LLVM opt -O2 verifier must pass");
+#[test]
+fn map_lifecycle_rc_drop_overwrite_remove_cow_and_nesting() {
+  let uses = "use std.testing.assert;";
+  let src = r#"
+type Holder = (name: String, nums: Vec[i64]);
 
-  let bin = gob_binary();
-  let dir = fresh_temp_dir("map_smap_uaf");
-  let file = dir.join("map_smap_uaf.gob");
-  fs::write(&file, format!("{uses}\n{src}")).expect("write source");
-  let out = Command::new(bin)
-    .args(["run", "--no-cache", "--target", "native"])
-    .arg(&file)
-    .output()
-    .expect("run gob native");
-  assert!(
-    out.status.success(),
-    "native failed:\nstdout:\n{}\nstderr:\n{}",
-    String::from_utf8_lossy(&out.stdout),
-    String::from_utf8_lossy(&out.stderr)
-  );
-  assert_eq!(String::from_utf8_lossy(&out.stdout), "map_smap_uaf_ok\n");
-  let _ = fs::remove_dir_all(&dir);
+fn make_holder(tag: String, k: i64) -> Holder {
+  Holder(name: tag, nums: [k, k + 1, k + 2])
+}
+
+fn run_all() with(Console) {
+  // 1. 105+ entries forcing multiple rehashes & grows (mixed static/heap literals)
+  let m0 = map.insert(map.new[String, String](), "static_k", "static_v");
+  let big = (0..105).fold(m0, |m, i| map.insert(m, "mk_{i}", "mv_{i}_payload"));
+  assert(len(big) == 106);
+
+  // 2. Distinct equal heap key overwrite, distinct heap val overwrite, and self-overwrite
+  let k_dup = "mk_{42}";
+  let ov1 = map.insert(big, k_dup, "OVERWRITTEN_{42}");
+  assert(len(ov1) == 106);
+  let same_v = "self_val_{7}";
+  let ov2 = map.insert(ov1, "mk_{7}", same_v);
+  let ov3 = map.insert(ov2, "mk_{7}", same_v);
+  assert(same_v == "self_val_7");
+  assert(match map.get(ov3, "mk_42") { Some(v) -> v, None -> "" } == "OVERWRITTEN_42");
+  assert(match map.get(ov3, "mk_7") { Some(v) -> v, None -> "" } == "self_val_7");
+
+  // 3. Remove present keys (tombstones), remove missing key, remove all & reinsert
+  let rm1 = map.remove(ov3, "mk_10");
+  let rm2 = map.remove(rm1, "mk_11");
+  let rm3 = map.remove(rm2, "missing_key_{999}");
+  assert(len(rm3) == 104);
+  assert(match map.get(rm3, "mk_10") { Some(_) -> false, None -> true });
+
+  let small0 = map.insert(map.insert(map.new[String, String](), "a_{1}", "va_{1}"), "b_{2}", "vb_{2}");
+  let emptied = map.remove(map.remove(small0, "a_1"), "b_2");
+  assert(len(emptied) == 0);
+  let refilled = map.insert(emptied, "c_{3}", "vc_{3}");
+  assert(len(refilled) == 1 && match map.get(refilled, "c_3") { Some(v) -> v, None -> "" } == "vc_3");
+
+  // 4. CoW branch (rc > 1) on insert and remove — original stays intact!
+  let base = map.insert(map.insert(map.new[String, String](), "x_{1}", "vx_{1}"), "y_{2}", "vy_{2}");
+  let br_ins = map.insert(base, "x_{1}", "vx_new_{9}");
+  let br_rm = map.remove(base, "y_2");
+  assert(match map.get(base, "x_1") { Some(v) -> v, None -> "" } == "vx_1");
+  assert(match map.get(base, "y_2") { Some(v) -> v, None -> "" } == "vy_2");
+  assert(match map.get(br_ins, "x_1") { Some(v) -> v, None -> "" } == "vx_new_9");
+  assert(len(br_rm) == 1);
+
+  // 5. RC value varieties: Vec[i64], Holder (StructPtr), Option[String] (EnumPtr)
+  let mv = (0..25).fold(map.new[String, Vec[i64]](), |m, i| map.insert(m, "vk_{i}", [i, i + 1]));
+  let mh = (0..25).fold(map.new[String, Holder](), |m, i| map.insert(m, "hk_{i}", make_holder("h_{i}", i)));
+  let me = (0..25).fold(map.new[String, Option[String]](), |m, i| {
+    let v: Option[String] = if i % 2 == 0 { Some("ev_{i}") } else { None };
+    map.insert(m, "ek_{i}", v)
+  });
+  let mh2 = map.insert(mh, "hk_{5}", make_holder("h_new_{5}", 55));
+  let me2 = map.insert(me, "ek_{4}", None);
+  assert(len(mv) == 25 && len(mh2) == 25 && len(me2) == 25);
+
+  // 6. Nested Map[String, Map[String, String]] and Vec[Map[String, String]]
+  let outer = (0..10).fold(map.new[String, Map[String, String]](), |m, i| {
+    let inner = map.insert(map.insert(map.new[String, String](), "ik_{i}_a", "iv_{i}_a"), "ik_{i}_b", "iv_{i}_b");
+    map.insert(m, "ok_{i}", inner)
+  });
+  let outer2 = map.remove(outer, "ok_3");
+  assert(len(outer2) == 9);
+  let vmaps: Vec[Map[String, String]] = (0..8).map(|i| {
+    map.insert(map.new[String, String](), "vm_{i}", "vv_{i}")
+  }).collect();
+  assert(len(vmaps) == 8);
+
+  // 7. keys()/values() dropped after Map drops
+  let (dks, dvs) = {
+    let tmp = map.insert(map.insert(map.new[String, String](), "tk_{1}", "tv_{1}"), "tk_{2}", "tv_{2}");
+    (map.keys(tmp), map.values(tmp))
+  };
+  assert(len(dks) == 2 && len(dvs) == 2 && dks[0] == "tk_1" && dvs[1] == "tv_2");
+
+  // 8. Primitive Map[i64, i64] with pointer-like integers (tag == 0, never rc_dec'd)
+  let pm = map.insert(map.insert(map.insert(map.new[i64, i64](), 16, 1024), -1, 4096), 0, 2048);
+  let pm2 = map.remove(pm, 16);
+  assert(len(pm2) == 2);
+
+  Console.println("map_lifecycle_ok");
+}
+"#;
+  verify_llvm_and_run_native("map_lifecycle", uses, src, "map_lifecycle_ok\n");
+}
+
+#[test]
+fn sorted_map_lifecycle_rc_drop_overwrite_cow_nesting_and_withdata12() {
+  let uses = "use std.collections.sorted_map;\nuse std.collections.bitset;\nuse std.testing.assert;";
+  let src = r#"
+type Holder = (name: String, nums: Vec[i64]);
+
+fn make_holder(tag: String, k: i64) -> Holder {
+  Holder(name: tag, nums: [k, k + 1, k + 2])
+}
+
+fn run_all() with(Console) {
+  // 1. 105+ entries forcing grows and shifts (mixed static/heap literals)
+  let sm0 = sorted_map.insert(sorted_map.new[String, String](), "static_k", "static_v");
+  let big = (0..105).fold(sm0, |m, i| sorted_map.insert(m, "sk_{i}", "sv_{i}_payload"));
+  assert(len(big) == 106);
+
+  // 2. Distinct equal heap key overwrite, distinct heap val overwrite, and self-overwrite
+  let ov1 = sorted_map.insert(big, "sk_{42}", "OVERWRITTEN_{42}");
+  let same_v = "sm_self_{7}";
+  let ov2 = sorted_map.insert(ov1, "sk_{7}", same_v);
+  let ov3 = sorted_map.insert(ov2, "sk_{7}", same_v);
+  assert(len(ov3) == 106 && same_v == "sm_self_7");
+  assert(match sorted_map.get(ov3, "sk_42") { Some(v) -> v, None -> "" } == "OVERWRITTEN_42");
+  assert(match sorted_map.get(ov3, "sk_7") { Some(v) -> v, None -> "" } == "sm_self_7");
+
+  // 3. CoW branch (rc > 1) — original stays intact!
+  let base = sorted_map.insert(sorted_map.insert(sorted_map.new[String, String](), "a_{1}", "va_{1}"), "b_{2}", "vb_{2}");
+  let br = sorted_map.insert(base, "a_{1}", "va_new_{9}");
+  assert(match sorted_map.get(base, "a_1") { Some(v) -> v, None -> "" } == "va_1");
+  assert(match sorted_map.get(br, "a_1") { Some(v) -> v, None -> "" } == "va_new_9");
+
+  // 4. RC value varieties: Vec[i64], Holder (StructPtr), Option[String] (EnumPtr)
+  let smv = (0..20).fold(sorted_map.new[String, Vec[i64]](), |m, i| sorted_map.insert(m, "vk_{i}", [i, i + 1]));
+  let smh = (0..20).fold(sorted_map.new[String, Holder](), |m, i| sorted_map.insert(m, "hk_{i}", make_holder("h_{i}", i)));
+  let sme = (0..20).fold(sorted_map.new[String, Option[String]](), |m, i| {
+    let v: Option[String] = if i % 2 == 0 { Some("ev_{i}") } else { None };
+    sorted_map.insert(m, "ek_{i}", v)
+  });
+  let smh2 = sorted_map.insert(smh, "hk_{5}", make_holder("h_new_{5}", 55));
+  let sme2 = sorted_map.insert(sme, "ek_{4}", None);
+  assert(len(smv) == 20 && len(smh2) == 20 && len(sme2) == 20);
+
+  // 5. Nested SortedMap, Vec[SortedMap], and Map[String, SortedMap]
+  let outer = (0..8).fold(sorted_map.new[String, sorted_map.SortedMap[String, String]](), |m, i| {
+    let inner = sorted_map.insert(sorted_map.new[String, String](), "ik_{i}", "iv_{i}");
+    sorted_map.insert(m, "ok_{i}", inner)
+  });
+  assert(len(outer) == 8);
+  let vsmaps: Vec[sorted_map.SortedMap[String, String]] = (0..6).map(|i| {
+    sorted_map.insert(sorted_map.new[String, String](), "vs_{i}", "vv_{i}")
+  }).collect();
+  assert(len(vsmaps) == 6);
+  let msmap = (0..6).fold(map.new[String, sorted_map.SortedMap[String, String]](), |m, i| {
+    let inner = sorted_map.insert(sorted_map.new[String, String](), "mi_{i}", "mv_{i}");
+    map.insert(m, "mk_{i}", inner)
+  });
+  assert(len(msmap) == 6);
+
+  // 6. keys() and min_key() retained past SortedMap drop
+  let (dks, dmk) = {
+    let tmp = sorted_map.insert(sorted_map.insert(sorted_map.new[String, String](), "z_{2}", "vz_{2}"), "a_{1}", "va_{1}");
+    (sorted_map.keys(tmp), sorted_map.min_key(tmp))
+  };
+  assert(len(dks) == 2 && dks[0] == "a_1");
+  assert(match dmk { Some(k) -> k, None -> "" } == "a_1");
+
+  // 7. Primitive SortedMap[i64, i64] with pointer-like integers
+  let psm = sorted_map.insert(sorted_map.insert(sorted_map.new[i64, i64](), 16, 1024), -1, 4096);
+  assert(len(psm) == 2);
+
+  // 8. Heavy interleaved String / BitSet / SortedMap alloc-free cycles (WithDataAt12 isolation)
+  let total = (0..60).fold(0usize, |acc, i| {
+    let s = "cycle_str_{i}_padding";
+    let bs = bitset.new(32usize).set((i % 32) as usize);
+    let sm = sorted_map.insert(sorted_map.new[String, String](), "ck_{i}", s);
+    let ok = if bs.get((i % 32) as usize) { 1usize } else { 0usize };
+    acc + len(sm) + ok
+  });
+  assert(total == 120usize);
+
+  Console.println("smap_lifecycle_ok");
+}
+"#;
+  verify_llvm_and_run_native("smap_lifecycle", uses, src, "smap_lifecycle_ok\n");
+}
+
+#[test]
+fn map_and_sorted_map_reject_fn_values() {
+  let cases = [
+    (
+      "map_new_fn_val",
+      "fn main() { let _m = map.new[String, fn(i64) -> i64](); }",
+      gobln_syntax::diagnostic::E0208_INVALID_OPERATION,
+    ),
+    (
+      "smap_new_fn_val",
+      "use std.collections.sorted_map;\nfn main() { let _m = sorted_map.new[String, fn(i64) -> i64](); }",
+      gobln_syntax::diagnostic::E0208_INVALID_OPERATION,
+    ),
+    (
+      "map_insert_fn_val",
+      "fn f(x: i64) -> i64 { x + 1 }\nfn main() { let m = map.new(); let _m2 = map.insert(m, \"k\", f); }",
+      gobln_syntax::diagnostic::E0208_INVALID_OPERATION,
+    ),
+    (
+      "smap_insert_fn_val",
+      "use std.collections.sorted_map;\nfn f(x: i64) -> i64 { x + 1 }\nfn main() { let m = sorted_map.new(); let _m2 = sorted_map.insert(m, \"k\", f); }",
+      gobln_syntax::diagnostic::E0208_INVALID_OPERATION,
+    ),
+  ];
+  for (name, src, expected_code) in cases {
+    let ast = parse_source("neg_map_fn.gob", src).expect("parse ok");
+    let errs = check_program("neg_map_fn.gob", src, &ast).expect_err(&format!("case `{name}` must fail"));
+    assert!(
+      errs.iter().any(|d| d.error_code == expected_code),
+      "case `{name}` expected {expected_code}, got {errs:?}"
+    );
+  }
 }

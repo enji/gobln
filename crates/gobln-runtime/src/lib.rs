@@ -22,7 +22,7 @@ static LIVE_ALLOCS: AtomicI64 = AtomicI64::new(0);
 static MONOTONIC_EPOCH: OnceLock<Instant> = OnceLock::new();
 static SYS_ARGS: OnceLock<Vec<Vec<u8>>> = OnceLock::new();
 
-const VEC_DROP_FN_TAG: i64 = 11;
+const VEC_DROP_FN_TAG: i64 = 12;
 
 #[inline]
 fn vec_elem_size(raw: i64) -> usize {
@@ -206,27 +206,24 @@ pub extern "C" fn gob_rc_dec(ptr: *mut u8, kind: i32) {
         gob_free(data);
       }
       4 => {
-        let entries = *(ptr.add(32) as *const *mut MapEntry);
-        let buckets = *(ptr.add(40) as *const *mut u8);
-        let used = (*(ptr.add(16) as *const i64)).max(0) as usize;
-        let key_kind = *(ptr.add(56) as *const i64);
-        let k_rc = map_key_rc_kind(key_kind);
-        let v_rc = map_val_rc_kind(key_kind);
-        if (k_rc.is_some() || v_rc.is_some()) && !entries.is_null() {
+        let gm = ptr as *const GobMap;
+        let entries = (*gm).entries;
+        let buckets = (*gm).buckets;
+        let used = (*gm).used_entries.max(0) as usize;
+        let key_kind = (*gm).key_kind;
+        let k_tag = map_key_rc_tag(key_kind);
+        let v_tag = map_val_rc_tag(key_kind);
+        if (k_tag > 0 || v_tag > 0) && !entries.is_null() {
           for slot in 0..used {
             let e = *entries.add(slot);
             if e.live != 0 {
-              if let Some(rk) = k_rc {
-                gob_rc_dec(e.key as *mut u8, rk);
-              }
-              if let Some(rv) = v_rc {
-                gob_rc_dec(e.val as *mut u8, rv);
-              }
+              drop_tagged_i64(e.key, k_tag, (*gm).key_drop_fn);
+              drop_tagged_i64(e.val, v_tag, (*gm).val_drop_fn);
             }
           }
         }
         gob_free(entries as *mut u8);
-        gob_free(buckets);
+        gob_free(buckets as *mut u8);
       }
       5 => {
         let env_ptr = *(ptr.add(16) as *const *mut u8);
@@ -257,6 +254,23 @@ pub extern "C" fn gob_rc_dec(ptr: *mut u8, kind: i32) {
           let drop_fn: extern "C" fn(*mut u8) = std::mem::transmute(drop_fn_raw);
           drop_fn(ptr);
         }
+      }
+      10 => {
+        // SortedMap: drop live keys/values in 0..len BEFORE freeing data buffer and header.
+        let sm = ptr as *const GobSortedMap;
+        let data = (*sm).data;
+        let len = (*sm).len.max(0) as usize;
+        let key_kind = (*sm).key_kind;
+        let k_tag = map_key_rc_tag(key_kind);
+        let v_tag = map_val_rc_tag(key_kind);
+        if (k_tag > 0 || v_tag > 0) && !data.is_null() {
+          for i in 0..len {
+            let e = *data.add(i);
+            drop_tagged_i64(e.key, k_tag, (*sm).key_drop_fn);
+            drop_tagged_i64(e.val, v_tag, (*sm).val_drop_fn);
+          }
+        }
+        gob_free(data as *mut u8);
       }
       _ => {}
     }
@@ -1332,6 +1346,8 @@ struct GobMap {
   key_kind: i64,
   hash_fn: usize,
   eq_fn: usize,
+  key_drop_fn: usize,
+  val_drop_fn: usize,
 }
 
 #[inline]
@@ -1340,15 +1356,38 @@ fn map_key_mode(key_kind: i64) -> i64 {
 }
 
 #[inline]
-fn map_key_rc_kind(key_kind: i64) -> Option<i32> {
-  let tag = (key_kind >> 8) & 0xFF;
-  if tag > 0 { Some((tag - 1) as i32) } else { None }
+fn map_key_rc_tag(key_kind: i64) -> i64 {
+  (key_kind >> 8) & 0xFF
 }
 
 #[inline]
-fn map_val_rc_kind(key_kind: i64) -> Option<i32> {
-  let tag = (key_kind >> 16) & 0xFF;
-  if tag > 0 { Some((tag - 1) as i32) } else { None }
+fn map_val_rc_tag(key_kind: i64) -> i64 {
+  (key_kind >> 16) & 0xFF
+}
+
+#[inline]
+unsafe fn drop_tagged_i64(val: i64, tag: i64, drop_fn_raw: usize) {
+  if tag <= 0 {
+    return;
+  }
+  unsafe {
+    let p = val as *mut u8;
+    if tag == VEC_DROP_FN_TAG {
+      if !p.is_null() && drop_fn_raw != 0 {
+        let drop_fn: extern "C" fn(*mut u8) = std::mem::transmute(drop_fn_raw);
+        drop_fn(p);
+      }
+    } else if tag > 0 && tag < VEC_DROP_FN_TAG {
+      gob_rc_dec(p, (tag - 1) as i32);
+    }
+  }
+}
+
+#[inline]
+fn inc_tagged_i64(val: i64, tag: i64) {
+  if tag > 0 && tag != 10 {
+    gob_rc_inc(val as *mut u8);
+  }
 }
 
 fn map_hash_key(m: &GobMap, key: i64) -> u64 {
@@ -1421,8 +1460,22 @@ pub extern "C" fn gob_map_new(key_kind: i64, hash_fn: usize, eq_fn: usize) -> *m
     (*m).key_kind = key_kind;
     (*m).hash_fn = hash_fn;
     (*m).eq_fn = eq_fn;
+    (*m).key_drop_fn = 0;
+    (*m).val_drop_fn = 0;
   }
   m as *mut u8
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_map_set_drop_fns(m: *mut u8, key_drop: usize, val_drop: usize) {
+  if m.is_null() {
+    return;
+  }
+  unsafe {
+    let gm = m as *mut GobMap;
+    (*gm).key_drop_fn = key_drop;
+    (*gm).val_drop_fn = val_drop;
+  }
 }
 
 #[unsafe(no_mangle)]
@@ -1484,19 +1537,17 @@ unsafe fn map_ensure_unique(m: *mut u8) -> *mut GobMap {
       return gm;
     }
     let key_kind = (*gm).key_kind;
-    let k_rc = map_key_rc_kind(key_kind);
-    let v_rc = map_val_rc_kind(key_kind);
+    let k_tag = map_key_rc_tag(key_kind);
+    let v_tag = map_val_rc_tag(key_kind);
     let nm = gob_map_new(key_kind, (*gm).hash_fn, (*gm).eq_fn) as *mut GobMap;
+    (*nm).key_drop_fn = (*gm).key_drop_fn;
+    (*nm).val_drop_fn = (*gm).val_drop_fn;
     let used = (*gm).used_entries as usize;
     for slot in 0..used {
       let e = *(*gm).entries.add(slot);
       if e.live != 0 {
-        if k_rc.is_some() {
-          gob_rc_inc(e.key as *mut u8);
-        }
-        if v_rc.is_some() {
-          gob_rc_inc(e.val as *mut u8);
-        }
+        inc_tagged_i64(e.key, k_tag);
+        inc_tagged_i64(e.val, v_tag);
         gob_map_insert(nm as *mut u8, e.key, e.val);
       }
     }
@@ -1513,19 +1564,14 @@ pub extern "C" fn gob_map_insert(m: *mut u8, key: i64, val: i64) -> *mut u8 {
     let existing = gob_map_find_slot(gm as *const u8, key);
     if existing >= 0 {
       let entry = (*gm).entries.add(existing as usize);
-      if let Some(rk) = map_key_rc_kind(key_kind) {
-        // Key already stored in entry; drop the newly passed duplicate owned key.
-        gob_rc_dec(key as *mut u8, rk);
-      }
-      if let Some(rv) = map_val_rc_kind(key_kind) {
-        let old_val = (*entry).val;
-        if old_val != val {
-          gob_rc_dec(old_val as *mut u8, rv);
-        } else {
-          gob_rc_dec(old_val as *mut u8, rv);
-        }
-      }
+      let k_tag = map_key_rc_tag(key_kind);
+      let v_tag = map_val_rc_tag(key_kind);
+      // Key already stored in entry; drop the newly passed duplicate owned key.
+      drop_tagged_i64(key, k_tag, (*gm).key_drop_fn);
+      // Store new val before dropping displaced old val (safe even under self-overwrite with rc >= 2).
+      let old_val = (*entry).val;
       (*entry).val = val;
+      drop_tagged_i64(old_val, v_tag, (*gm).val_drop_fn);
       return gm as *mut u8;
     }
     let used = (*gm).used_entries as usize;
@@ -1569,15 +1615,13 @@ pub extern "C" fn gob_map_remove(m: *mut u8, key: i64) -> *mut u8 {
       if slot >= 0 {
         let e = (*gm).entries.add(slot as usize);
         if (*e).live != 0 && map_keys_eq(&*gm, (*e).key, key) {
+          let dead_key = (*e).key;
+          let dead_val = (*e).val;
           (*e).live = 0;
-          if let Some(rk) = map_key_rc_kind(key_kind) {
-            gob_rc_dec((*e).key as *mut u8, rk);
-          }
-          if let Some(rv) = map_val_rc_kind(key_kind) {
-            gob_rc_dec((*e).val as *mut u8, rv);
-          }
           *(*gm).buckets.add(idx) = -2; // tombstone
           (*gm).len -= 1;
+          drop_tagged_i64(dead_key, map_key_rc_tag(key_kind), (*gm).key_drop_fn);
+          drop_tagged_i64(dead_val, map_val_rc_tag(key_kind), (*gm).val_drop_fn);
           break;
         }
       }
@@ -1595,13 +1639,13 @@ pub extern "C" fn gob_map_keys_or_vals(m: *const u8, take_vals: i32, elem_size: 
     let (meta, inc_elem) = if passed_tag > 0 {
       (elem_size, passed_tag != 10)
     } else {
-      let rc_kind = if take_vals != 0 {
-        map_val_rc_kind((*gm).key_kind)
+      let tag = if take_vals != 0 {
+        map_val_rc_tag((*gm).key_kind)
       } else {
-        map_key_rc_kind((*gm).key_kind)
+        map_key_rc_tag((*gm).key_kind)
       };
-      if let Some(rk) = rc_kind {
-        ((vec_elem_size(elem_size) as i64) | (((rk as i64) + 1) << 32), true)
+      if tag > 0 && tag < VEC_DROP_FN_TAG {
+        ((vec_elem_size(elem_size) as i64) | (tag << 32), tag != 10)
       } else {
         (elem_size, false)
       }
@@ -1640,10 +1684,12 @@ struct GobSortedMap {
   data: *mut SMapPair,
   key_kind: i64,
   cmp_fn: usize,
+  key_drop_fn: usize,
+  val_drop_fn: usize,
 }
 
 fn smap_cmp(sm: &GobSortedMap, a: i64, b: i64) -> i64 {
-  match sm.key_kind {
+  match map_key_mode(sm.key_kind) {
     1 => gob_str_cmp(a as *const u8, b as *const u8),
     2 if sm.cmp_fn != 0 => unsafe {
       let f: extern "C" fn(i64, i64) -> i64 = std::mem::transmute(sm.cmp_fn);
@@ -1665,8 +1711,22 @@ pub extern "C" fn gob_smap_new(key_kind: i64, cmp_fn: usize) -> *mut u8 {
     (*sm).data = data;
     (*sm).key_kind = key_kind;
     (*sm).cmp_fn = cmp_fn;
+    (*sm).key_drop_fn = 0;
+    (*sm).val_drop_fn = 0;
   }
   sm as *mut u8
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_smap_set_drop_fns(m: *mut u8, key_drop: usize, val_drop: usize) {
+  if m.is_null() {
+    return;
+  }
+  unsafe {
+    let sm = m as *mut GobSortedMap;
+    (*sm).key_drop_fn = key_drop;
+    (*sm).val_drop_fn = val_drop;
+  }
 }
 
 #[unsafe(no_mangle)]
@@ -1721,22 +1781,42 @@ pub extern "C" fn gob_smap_insert(m: *mut u8, key: i64, val: i64) -> *mut u8 {
       let new_cap = (len + 1).max(8);
       let ns = gob_alloc(std::mem::size_of::<GobSortedMap>()) as *mut GobSortedMap;
       let nd = gob_alloc(new_cap * std::mem::size_of::<SMapPair>()) as *mut SMapPair;
+      let key_kind = (*old).key_kind;
+      let k_tag = map_key_rc_tag(key_kind);
+      let v_tag = map_val_rc_tag(key_kind);
       if len > 0 {
         ptr::copy_nonoverlapping((*old).data, nd, len);
+        if k_tag > 0 || v_tag > 0 {
+          for i in 0..len {
+            let e = *nd.add(i);
+            inc_tagged_i64(e.key, k_tag);
+            inc_tagged_i64(e.val, v_tag);
+          }
+        }
       }
       (*ns).rc = 1;
       (*ns).len = len as i64;
       (*ns).cap = new_cap as i64;
       (*ns).data = nd;
-      (*ns).key_kind = (*old).key_kind;
+      (*ns).key_kind = key_kind;
       (*ns).cmp_fn = (*old).cmp_fn;
-      gob_rc_dec(m, 3);
+      (*ns).key_drop_fn = (*old).key_drop_fn;
+      (*ns).val_drop_fn = (*old).val_drop_fn;
+      gob_rc_dec(m, 10);
       ns
     };
 
     let pos = gob_smap_bsearch(sm as *const u8, key);
     if pos >= 0 {
-      (*(*sm).data.add(pos as usize)).val = val;
+      let key_kind = (*sm).key_kind;
+      let k_tag = map_key_rc_tag(key_kind);
+      let v_tag = map_val_rc_tag(key_kind);
+      // Key already stored in entry; drop duplicate incoming owned key.
+      drop_tagged_i64(key, k_tag, (*sm).key_drop_fn);
+      let slot = (*sm).data.add(pos as usize);
+      let old_val = (*slot).val;
+      (*slot).val = val;
+      drop_tagged_i64(old_val, v_tag, (*sm).val_drop_fn);
     } else {
       let ins = (-pos - 1) as usize;
       if ins < len {

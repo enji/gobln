@@ -52,7 +52,7 @@ pub enum RcKind {
   WithDataAt16,
   /// Header + `data_ptr` at offset +20 (`DequePtr`).
   WithDataAt20,
-  /// Header + `data_ptr` at offset +12 (`SortedMapPtr`, `BitSetPtr`).
+  /// Header + `data_ptr` at offset +12 (`StringPtr`, `BitSetPtr`).
   WithDataAt12,
   /// Flat hash map/set header + `entries_ptr` (+16) + `buckets_ptr` (+20).
   Map,
@@ -67,6 +67,8 @@ pub enum RcKind {
   BigInt,
   /// Tier 2 closure environment block (`[rc, drop_fn, captured_fields...]`, code `9`).
   ClosureEnv,
+  /// Sorted contiguous map header + `data_ptr` + key/val RC drop tags (code `10`).
+  SortedMap,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -145,7 +147,8 @@ impl IrType {
       Self::StructPtr(_) | Self::EnumPtr(_) => Some(RcKind::Simple),
       Self::VecPtr | Self::HeapPtr | Self::GridPtr => Some(RcKind::WithDataAt16),
       Self::DequePtr => Some(RcKind::WithDataAt20),
-      Self::StringPtr | Self::SortedMapPtr | Self::BitSetPtr => Some(RcKind::WithDataAt12),
+      Self::StringPtr | Self::BitSetPtr => Some(RcKind::WithDataAt12),
+      Self::SortedMapPtr => Some(RcKind::SortedMap),
       Self::MapPtr => Some(RcKind::Map),
       Self::EffectDictPtr => Some(RcKind::EffectDict),
       Self::ManagedPtr => Some(RcKind::ManagedPtr),
@@ -904,6 +907,8 @@ pub enum IrInst {
   SortedMapNew {
     dst: LocalId,
     key_is_str: bool,
+    key_ty: IrType,
+    val_ty: IrType,
     cmp_fn: Option<FuncId>,
   },
   SortedMapLen {

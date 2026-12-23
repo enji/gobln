@@ -917,6 +917,11 @@ impl<'a> WasmEmitter<'a> {
               let et = ir.inline_arrays[layout_id.0 as usize].elem_ty;
               enqueue_ty(et, &mut drop_work_s, &mut drop_work_e, &mut seen_drop_s, &mut seen_drop_e);
             }
+            IrInst::MapNew { key_ty, val_ty, .. }
+            | IrInst::SortedMapNew { key_ty, val_ty, .. } => {
+              enqueue_ty(*key_ty, &mut drop_work_s, &mut drop_work_e, &mut seen_drop_s, &mut seen_drop_e);
+              enqueue_ty(*val_ty, &mut drop_work_s, &mut drop_work_e, &mut seen_drop_s, &mut seen_drop_e);
+            }
             IrInst::MapKeys { key_ty, .. } | IrInst::SortedMapKeys { key_ty, .. } => {
               enqueue_ty(*key_ty, &mut drop_work_s, &mut drop_work_e, &mut seen_drop_s, &mut seen_drop_e);
             }
@@ -4739,9 +4744,10 @@ impl<'a> WasmEmitter<'a> {
       IrInst::MapNew {
         dst,
         key_is_str,
+        key_ty,
+        val_ty,
         hash_fn,
         eq_fn,
-        ..
       } => {
         let Some(d) = get(*dst) else {
           return;
@@ -4753,6 +4759,18 @@ impl<'a> WasmEmitter<'a> {
         f.instruction(&Instruction::I32Const(eq_slot));
         f.instruction(&Instruction::Call(self.rt(RT_MAP_NEW)));
         f.instruction(&Instruction::LocalSet(d));
+        let k_tag = self.wasm_vec_elem_tag(*key_ty);
+        if k_tag != 0 {
+          f.instruction(&Instruction::LocalGet(d));
+          f.instruction(&Instruction::I32Const(k_tag));
+          f.instruction(&Instruction::I32Store(ma(40, 2)));
+        }
+        let v_tag = self.wasm_vec_elem_tag(*val_ty);
+        if v_tag != 0 {
+          f.instruction(&Instruction::LocalGet(d));
+          f.instruction(&Instruction::I32Const(v_tag));
+          f.instruction(&Instruction::I32Store(ma(44, 2)));
+        }
       }
       IrInst::MapLen { dst, map } => {
         let Some(d) = get(*dst) else {
@@ -4914,7 +4932,13 @@ impl<'a> WasmEmitter<'a> {
       }
 
       // ===== SortedMap[K, V] =====
-      IrInst::SortedMapNew { dst, key_is_str, cmp_fn } => {
+      IrInst::SortedMapNew {
+        dst,
+        key_is_str,
+        key_ty,
+        val_ty,
+        cmp_fn,
+      } => {
         let Some(d) = get(*dst) else {
           return;
         };
@@ -4923,6 +4947,18 @@ impl<'a> WasmEmitter<'a> {
         f.instruction(&Instruction::I32Const(cmp_slot));
         f.instruction(&Instruction::Call(self.rt(RT_SMAP_NEW)));
         f.instruction(&Instruction::LocalSet(d));
+        let k_tag = self.wasm_vec_elem_tag(*key_ty);
+        if k_tag != 0 {
+          f.instruction(&Instruction::LocalGet(d));
+          f.instruction(&Instruction::I32Const(k_tag));
+          f.instruction(&Instruction::I32Store(ma(24, 2)));
+        }
+        let v_tag = self.wasm_vec_elem_tag(*val_ty);
+        if v_tag != 0 {
+          f.instruction(&Instruction::LocalGet(d));
+          f.instruction(&Instruction::I32Const(v_tag));
+          f.instruction(&Instruction::I32Store(ma(28, 2)));
+        }
       }
       IrInst::SortedMapLen { dst, map } => {
         let Some(d) = get(*dst) else {
@@ -5007,6 +5043,12 @@ impl<'a> WasmEmitter<'a> {
         f.instruction(&Instruction::I32Load(ma(12, 2)));
         f.instruction(&Instruction::I64Load(ma(0, 3)));
         f.instruction(&Instruction::LocalSet(scratch.s64));
+        if key_ty.is_heap_rc() {
+          f.instruction(&Instruction::LocalGet(scratch.s64));
+          f.instruction(&Instruction::I32WrapI64);
+          f.instruction(&Instruction::LocalSet(scratch.s1));
+          self.emit_rc_inc_i32_local(f, scratch.s1);
+        }
         self.emit_option_some_from_i64(f, *opt_enum_id, *key_ty, scratch.s64, d);
         f.instruction(&Instruction::Else);
         self.emit_option_none(f, *opt_enum_id, d);
@@ -6675,6 +6717,7 @@ fn rc_kind_to_i32(kind: RcKind) -> i32 {
     RcKind::EffectDict => 5,
     RcKind::Slice => 7,
     RcKind::ClosureEnv => 9,
+    RcKind::SortedMap => 10,
   }
 }
 
