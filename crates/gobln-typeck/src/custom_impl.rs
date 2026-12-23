@@ -166,7 +166,7 @@ impl<'a> TypeChecker<'a> {
           )
           .with_expected("one of `Eq`, `Ord`, `Hash`, `Show`, `Numeric`, `Parse`, `ParseRadix`, `AsPath`")
           .with_actual(format!("`{trait_name}`"))
-          .with_hint("Custom `impl` is only allowed for the 8 closed built-in traits (excluding `AsPath`)."),
+          .with_hint("Custom `impl` is only allowed for the closed built-in traits (excluding `AsPath`)."),
       );
       return;
     }

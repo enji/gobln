@@ -329,7 +329,7 @@ fn gob_doc_includes_std_path_and_as_path() {
   assert!(stdlib.module("std.path").is_some(), "std.path must be embedded in stdlib");
 
   let md = render_ai_markdown(&stdlib);
-  assert!(md.contains("closed set of 8 first-order built-in traits"));
+  assert!(md.contains("closed set of first-order built-in traits"));
   assert!(md.contains("`AsPath`"));
   assert!(md.contains("## `std.path`"));
 }

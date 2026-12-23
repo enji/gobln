@@ -1289,7 +1289,7 @@ impl<'a> Parser<'a> {
         )
         .with_expected(format!("`impl <BuiltinTrait> for {first_name} {{ ... }}`"))
         .with_hint(
-          "Define methods as top-level functions (callable with dot-call sugar `x.foo()`), or use `impl <BuiltinTrait> for <Type>` for the 7 closed built-in traits.",
+          "Define methods as top-level functions (callable with dot-call sugar `x.foo()`), or use `impl <BuiltinTrait> for <Type>` for the closed built-in traits (excluding built-in-only `AsPath`).",
         );
       self.diagnostics.push(diag);
       while !self.at(&TokenKind::RBrace) && !self.at(&TokenKind::Eof) {
