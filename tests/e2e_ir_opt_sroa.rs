@@ -559,10 +559,9 @@ fn main() {
 
   let (wcode, wout, wlive) = run_wasm_checked(src);
   assert_eq!(wcode, 0);
-  // Pre-existing non-SROA runtime drop limitation: `Vec[StructPtr]` (`store_in_vec`, +1) and
-  // `EffectDict` captured `env_ptr` (`cross_handle`, +1) do shallow frees on boxed StructPtrs.
-  // Verify exact output and zero unexpected extra leaks beyond those 2 boxed escapes.
-  assert_eq!(wlive, 2);
+  // `Vec[StructPtr]` (`store_in_vec`) is now freed cleanly (0 leak); only `EffectDict`
+  // captured `env_ptr` (`cross_handle`, +1) still does a shallow free on boxed StructPtrs.
+  assert_eq!(wlive, 1);
   // t=7, o=11, r1=15, r2=11, r3=100, r4=10, r5=12+6+16=34
   assert_eq!(wout, "7,11,15,11,100,10,34\n");
   verify_llvm_opt(src);

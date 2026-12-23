@@ -609,11 +609,79 @@ fn fn_memcpy(_off: u32) -> Function {
   f
 }
 
+/// Element RC tag value stored at `GobVec + 20` on Wasm for `Vec[FnPtr]` (`ClosureEnv = 9`, stored as `9 + 1`).
+pub const VEC_TAG_FN_PTR: i32 = 10;
+/// High bit set on `GobVec + 20` when it encodes a `funcref` table index (`type 2: (i32) -> ()`) for dropping elements.
+pub const VEC_TAG_DROP_FN_BIT: i32 = 0x4000_0000;
+
+/// Emits Wasm instructions to drop one RC-managed element at `data_local + idx_local * es_local`
+/// using the non-zero `tag_local` stored at `GobVec + 20`.
+fn emit_drop_vec_elem_at_data(
+  f: &mut Function,
+  off: u32,
+  tag_local: u32,
+  data_local: u32,
+  es_local: u32,
+  idx_local: u32,
+  tmp_local: u32,
+) {
+  // if tag == 10 (FnPtr): rc_dec([data + idx*8 + 4], 9)
+  f.instruction(&Instruction::LocalGet(tag_local));
+  f.instruction(&Instruction::I32Const(VEC_TAG_FN_PTR));
+  f.instruction(&Instruction::I32Eq);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::LocalGet(data_local));
+  f.instruction(&Instruction::LocalGet(idx_local));
+  f.instruction(&Instruction::I32Const(8));
+  f.instruction(&Instruction::I32Mul);
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::I32Load(ma(4, 2)));
+  f.instruction(&Instruction::I32Const(9));
+  f.instruction(&Instruction::Call(off + RT_RC_DEC));
+  f.instruction(&Instruction::Else);
+  // else if (tag & VEC_TAG_DROP_FN_BIT) != 0: elem = [data + idx*es]; if elem != 0 { call_indirect type 2 (elem, tag & 0x3FFF_FFFF) }
+  f.instruction(&Instruction::LocalGet(tag_local));
+  f.instruction(&Instruction::I32Const(VEC_TAG_DROP_FN_BIT));
+  f.instruction(&Instruction::I32And);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::LocalGet(data_local));
+  f.instruction(&Instruction::LocalGet(idx_local));
+  f.instruction(&Instruction::LocalGet(es_local));
+  f.instruction(&Instruction::I32Mul);
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::I32Load(ma(0, 2)));
+  f.instruction(&Instruction::LocalTee(tmp_local));
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::LocalGet(tmp_local));
+  f.instruction(&Instruction::LocalGet(tag_local));
+  f.instruction(&Instruction::I32Const(0x3FFF_FFFF));
+  f.instruction(&Instruction::I32And);
+  f.instruction(&Instruction::CallIndirect {
+    type_index: 2,
+    table_index: 0,
+  });
+  f.instruction(&Instruction::End);
+  f.instruction(&Instruction::Else);
+  // else (1..=9): rc_dec([data + idx*es], tag - 1)
+  f.instruction(&Instruction::LocalGet(data_local));
+  f.instruction(&Instruction::LocalGet(idx_local));
+  f.instruction(&Instruction::LocalGet(es_local));
+  f.instruction(&Instruction::I32Mul);
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::I32Load(ma(0, 2)));
+  f.instruction(&Instruction::LocalGet(tag_local));
+  f.instruction(&Instruction::I32Const(1));
+  f.instruction(&Instruction::I32Sub);
+  f.instruction(&Instruction::Call(off + RT_RC_DEC));
+  f.instruction(&Instruction::End);
+  f.instruction(&Instruction::End);
+}
+
 /// Perceus RC decrement & deterministic deallocation `$rc_dec(ptr: i32, kind: i32)`.
 /// kind: 0=Simple, 1=WithDataAt16, 2=WithDataAt20, 3=WithDataAt12, 4=Map(16+20)
 fn fn_rc_dec(off: u32) -> Function {
-  // params: 0=ptr, 1=kind; locals: 2=rc/tmp, 3=i, 4=data_ptr
-  let mut f = Function::new([(3, ValType::I32)]);
+  // params: 0=ptr, 1=kind; locals: 2=rc/tmp, 3=i, 4=data_ptr, 5=tag, 6=es
+  let mut f = Function::new([(5, ValType::I32)]);
   f.instruction(&Instruction::LocalGet(0));
   f.instruction(&Instruction::I32Eqz);
   f.instruction(&Instruction::If(BlockType::Empty));
@@ -640,7 +708,7 @@ fn fn_rc_dec(off: u32) -> Function {
 
   f.instruction(&Instruction::I32Eqz);
   f.instruction(&Instruction::If(BlockType::Empty));
-  // kind == 1 -> Vec: if [ptr+20]==9 (Vec[FnPtr]), rc_dec each element's env_ptr ([data+i*8+4], 9); then free([ptr+16])
+  // kind == 1 -> Vec: if [ptr+20] != 0, drop each element in 0..len BEFORE freeing data buffer and header.
   f.instruction(&Instruction::LocalGet(1));
   f.instruction(&Instruction::I32Const(1));
   f.instruction(&Instruction::I32Eq);
@@ -650,30 +718,29 @@ fn fn_rc_dec(off: u32) -> Function {
   f.instruction(&Instruction::LocalSet(4));
   f.instruction(&Instruction::LocalGet(0));
   f.instruction(&Instruction::I32Load(ma(20, 2)));
-  f.instruction(&Instruction::I32Const(9));
-  f.instruction(&Instruction::I32Eq);
+  f.instruction(&Instruction::LocalTee(5));
   f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::LocalGet(4));
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::LocalGet(0));
+  f.instruction(&Instruction::I32Load(ma(12, 2)));
+  f.instruction(&Instruction::LocalSet(6));
   f.instruction(&Instruction::I32Const(0));
   f.instruction(&Instruction::LocalSet(3));
+  f.instruction(&Instruction::Block(BlockType::Empty));
   f.instruction(&Instruction::Loop(BlockType::Empty));
   f.instruction(&Instruction::LocalGet(3));
   f.instruction(&Instruction::LocalGet(0));
   f.instruction(&Instruction::I32Load(ma(4, 2)));
-  f.instruction(&Instruction::I32LtU);
-  f.instruction(&Instruction::If(BlockType::Empty));
-  f.instruction(&Instruction::LocalGet(4));
-  f.instruction(&Instruction::LocalGet(3));
-  f.instruction(&Instruction::I32Const(8));
-  f.instruction(&Instruction::I32Mul);
-  f.instruction(&Instruction::I32Add);
-  f.instruction(&Instruction::I32Load(ma(4, 2)));
-  f.instruction(&Instruction::I32Const(9));
-  f.instruction(&Instruction::Call(off + RT_RC_DEC));
+  f.instruction(&Instruction::I32GeU);
+  f.instruction(&Instruction::BrIf(1));
+  emit_drop_vec_elem_at_data(&mut f, off, 5, 4, 6, 3, 2);
   f.instruction(&Instruction::LocalGet(3));
   f.instruction(&Instruction::I32Const(1));
   f.instruction(&Instruction::I32Add);
   f.instruction(&Instruction::LocalSet(3));
-  f.instruction(&Instruction::Br(1));
+  f.instruction(&Instruction::Br(0));
+  f.instruction(&Instruction::End);
   f.instruction(&Instruction::End);
   f.instruction(&Instruction::End);
   f.instruction(&Instruction::End);
@@ -1057,8 +1124,8 @@ fn fn_vec_new(off: u32) -> Function {
 /// When `rc == 1`, mutates/grows in-place; when `rc > 1`, performs CoW clone + `$rc_dec(v, 1)`.
 fn fn_vec_ensure_unique(off: u32) -> Function {
   // params: 0=v, 1=extra
-  // locals: 2=len, 3=cap, 4=elem_size, 5=old_data, 6=new_cap, 7=new_data, 8=new_v, 9=i, 10=ep
-  let mut f = Function::new([(9, ValType::I32)]);
+  // locals: 2=len, 3=cap, 4=elem_size, 5=old_data, 6=new_cap, 7=new_data, 8=new_v, 9=i, 10=ep, 11=tag
+  let mut f = Function::new([(10, ValType::I32)]);
   f.instruction(&Instruction::LocalGet(0));
   f.instruction(&Instruction::I32Load(ma(4, 2)));
   f.instruction(&Instruction::LocalSet(2));
@@ -1180,18 +1247,22 @@ fn fn_vec_ensure_unique(off: u32) -> Function {
   f.instruction(&Instruction::LocalGet(4));
   f.instruction(&Instruction::I32Mul);
   f.instruction(&Instruction::Call(off + RT_MEMCPY));
-  // If Vec[FnPtr] ([v+20] == 9), RcInc each element's non-zero env_ptr ([data+i*8+4]).
+  // If element RC tag ([v+20]) != 0, RcInc each copied element in 0..len.
   f.instruction(&Instruction::LocalGet(0));
   f.instruction(&Instruction::I32Load(ma(20, 2)));
-  f.instruction(&Instruction::I32Const(9));
-  f.instruction(&Instruction::I32Eq);
+  f.instruction(&Instruction::LocalTee(11));
   f.instruction(&Instruction::If(BlockType::Empty));
   f.instruction(&Instruction::I32Const(0));
   f.instruction(&Instruction::LocalSet(9));
+  f.instruction(&Instruction::Block(BlockType::Empty));
   f.instruction(&Instruction::Loop(BlockType::Empty));
   f.instruction(&Instruction::LocalGet(9));
   f.instruction(&Instruction::LocalGet(2));
-  f.instruction(&Instruction::I32LtU);
+  f.instruction(&Instruction::I32GeU);
+  f.instruction(&Instruction::BrIf(1));
+  f.instruction(&Instruction::LocalGet(11));
+  f.instruction(&Instruction::I32Const(VEC_TAG_FN_PTR));
+  f.instruction(&Instruction::I32Eq);
   f.instruction(&Instruction::If(BlockType::Empty));
   f.instruction(&Instruction::LocalGet(7));
   f.instruction(&Instruction::LocalGet(9));
@@ -1199,7 +1270,17 @@ fn fn_vec_ensure_unique(off: u32) -> Function {
   f.instruction(&Instruction::I32Mul);
   f.instruction(&Instruction::I32Add);
   f.instruction(&Instruction::I32Load(ma(4, 2)));
-  f.instruction(&Instruction::LocalTee(10));
+  f.instruction(&Instruction::LocalSet(10));
+  f.instruction(&Instruction::Else);
+  f.instruction(&Instruction::LocalGet(7));
+  f.instruction(&Instruction::LocalGet(9));
+  f.instruction(&Instruction::LocalGet(4));
+  f.instruction(&Instruction::I32Mul);
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::I32Load(ma(0, 2)));
+  f.instruction(&Instruction::LocalSet(10));
+  f.instruction(&Instruction::End);
+  f.instruction(&Instruction::LocalGet(10));
   f.instruction(&Instruction::I32Const(0));
   f.instruction(&Instruction::I32Ne);
   f.instruction(&Instruction::If(BlockType::Empty));
@@ -1220,7 +1301,7 @@ fn fn_vec_ensure_unique(off: u32) -> Function {
   f.instruction(&Instruction::I32Const(1));
   f.instruction(&Instruction::I32Add);
   f.instruction(&Instruction::LocalSet(9));
-  f.instruction(&Instruction::Br(1));
+  f.instruction(&Instruction::Br(0));
   f.instruction(&Instruction::End);
   f.instruction(&Instruction::End);
   f.instruction(&Instruction::End);
@@ -1284,8 +1365,8 @@ fn fn_vec_push64(off: u32) -> Function {
 
 /// FBIP `$vec_set64(v: i32, idx: i32, val: i64) -> i32`.
 fn fn_vec_set64(off: u32) -> Function {
-  // params: 0=v, 1=idx, 2=val(i64); locals: 3=u, 4=esize, 5=addr
-  let mut f = Function::new([(3, ValType::I32)]);
+  // params: 0=v, 1=idx, 2=val(i64); locals: 3=u, 4=esize, 5=addr/data, 6=tag, 7=tmp
+  let mut f = Function::new([(5, ValType::I32)]);
   f.instruction(&Instruction::LocalGet(1));
   f.instruction(&Instruction::LocalGet(0));
   f.instruction(&Instruction::I32Load(ma(4, 2)));
@@ -1303,6 +1384,17 @@ fn fn_vec_set64(off: u32) -> Function {
 
   f.instruction(&Instruction::LocalGet(3));
   f.instruction(&Instruction::I32Load(ma(16, 2)));
+  f.instruction(&Instruction::LocalSet(5));
+
+  // Drop displaced RC element before overwriting slot `idx`.
+  f.instruction(&Instruction::LocalGet(3));
+  f.instruction(&Instruction::I32Load(ma(20, 2)));
+  f.instruction(&Instruction::LocalTee(6));
+  f.instruction(&Instruction::If(BlockType::Empty));
+  emit_drop_vec_elem_at_data(&mut f, off, 6, 5, 4, 1, 7);
+  f.instruction(&Instruction::End);
+
+  f.instruction(&Instruction::LocalGet(5));
   f.instruction(&Instruction::LocalGet(1));
   f.instruction(&Instruction::LocalGet(4));
   f.instruction(&Instruction::I32Mul);
@@ -3070,6 +3162,10 @@ fn fn_grid_new(off: u32) -> Function {
   f.instruction(&Instruction::LocalGet(4));
   f.instruction(&Instruction::LocalGet(6));
   f.instruction(&Instruction::I32Store(ma(16, 2)));
+  // Zero trailing word (+20) so shared `RT_RC_DEC` kind == 1 never treats stale free-list bytes as a Vec elem tag.
+  f.instruction(&Instruction::LocalGet(4));
+  f.instruction(&Instruction::I32Const(0));
+  f.instruction(&Instruction::I32Store(ma(20, 2)));
   f.instruction(&Instruction::LocalGet(4));
   f.instruction(&Instruction::End);
   f
@@ -4255,11 +4351,13 @@ fn fn_str_lines(off: u32) -> Function {
   f.instruction(&Instruction::LocalGet(0));
   f.instruction(&Instruction::Call(off + RT_STR_DATA_PTR));
   f.instruction(&Instruction::LocalSet(2));
-  // out_vec = RT_VEC_NEW(elem_size=4, cap=4)
+  // out_vec = RT_VEC_NEW(elem_size=4, cap=4); tag = StringPtr (WithDataAt12 + 1 = 4)
   f.instruction(&Instruction::I32Const(4));
   f.instruction(&Instruction::I32Const(4));
   f.instruction(&Instruction::Call(off + RT_VEC_NEW));
-  f.instruction(&Instruction::LocalSet(3));
+  f.instruction(&Instruction::LocalTee(3));
+  f.instruction(&Instruction::I32Const(4));
+  f.instruction(&Instruction::I32Store(ma(20, 2)));
   // pos = 0
   f.instruction(&Instruction::I32Const(0));
   f.instruction(&Instruction::LocalSet(4));
@@ -4830,8 +4928,8 @@ fn fn_slice_from_slice(off: u32) -> Function {
 /// `$slice_to_vec(slice: i32, is_rc: i32) -> i32`
 fn fn_slice_to_vec(off: u32) -> Function {
   // params: 0 = slice, 1 = is_rc
-  // locals: 2 = backing, 3 = es, 4 = len, 5 = out, 6 = i, 7 = elem, 8 = rc
-  let mut f = Function::new([(7, ValType::I32)]);
+  // locals: 2 = backing, 3 = es, 4 = len, 5 = out, 6 = i, 7 = elem, 8 = rc, 9 = tag
+  let mut f = Function::new([(8, ValType::I32)]);
 
   f.instruction(&Instruction::LocalGet(0));
   f.instruction(&Instruction::I32Load(ma(4, 2)));
@@ -4852,7 +4950,11 @@ fn fn_slice_to_vec(off: u32) -> Function {
   f.instruction(&Instruction::I32GtU);
   f.instruction(&Instruction::Select);
   f.instruction(&Instruction::Call(off + RT_VEC_NEW));
-  f.instruction(&Instruction::LocalSet(5));
+  f.instruction(&Instruction::LocalTee(5));
+  f.instruction(&Instruction::LocalGet(2));
+  f.instruction(&Instruction::I32Load(ma(20, 2)));
+  f.instruction(&Instruction::LocalTee(9));
+  f.instruction(&Instruction::I32Store(ma(20, 2)));
 
   // if len > 0
   f.instruction(&Instruction::LocalGet(4));
@@ -4875,8 +4977,10 @@ fn fn_slice_to_vec(off: u32) -> Function {
   f.instruction(&Instruction::I32Mul);
   f.instruction(&Instruction::Call(off + RT_MEMCPY));
 
-  // if is_rc != 0: rc_inc every element pointer
+  // if is_rc != 0 || tag != 0: rc_inc every element pointer (or env_ptr at +4 for FnPtr)
   f.instruction(&Instruction::LocalGet(1));
+  f.instruction(&Instruction::LocalGet(9));
+  f.instruction(&Instruction::I32Or);
   f.instruction(&Instruction::If(BlockType::Empty));
   f.instruction(&Instruction::I32Const(0));
   f.instruction(&Instruction::LocalSet(6));
@@ -4887,6 +4991,19 @@ fn fn_slice_to_vec(off: u32) -> Function {
   f.instruction(&Instruction::I32GeU);
   f.instruction(&Instruction::BrIf(1));
 
+  f.instruction(&Instruction::LocalGet(9));
+  f.instruction(&Instruction::I32Const(VEC_TAG_FN_PTR));
+  f.instruction(&Instruction::I32Eq);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::LocalGet(5));
+  f.instruction(&Instruction::I32Load(ma(16, 2)));
+  f.instruction(&Instruction::LocalGet(6));
+  f.instruction(&Instruction::I32Const(8));
+  f.instruction(&Instruction::I32Mul);
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::I32Load(ma(4, 2)));
+  f.instruction(&Instruction::LocalSet(7));
+  f.instruction(&Instruction::Else);
   f.instruction(&Instruction::LocalGet(5));
   f.instruction(&Instruction::I32Load(ma(16, 2)));
   f.instruction(&Instruction::LocalGet(6));
@@ -4894,7 +5011,10 @@ fn fn_slice_to_vec(off: u32) -> Function {
   f.instruction(&Instruction::I32Mul);
   f.instruction(&Instruction::I32Add);
   f.instruction(&Instruction::I32Load(ma(0, 2)));
-  f.instruction(&Instruction::LocalTee(7));
+  f.instruction(&Instruction::LocalSet(7));
+  f.instruction(&Instruction::End);
+
+  f.instruction(&Instruction::LocalGet(7));
   f.instruction(&Instruction::If(BlockType::Empty));
   f.instruction(&Instruction::LocalGet(7));
   f.instruction(&Instruction::I32Load(ma(0, 2)));
@@ -5001,8 +5121,8 @@ fn fn_vec_swap(off: u32) -> Function {
 /// `$vec_append(xs: i32, ys: i32, is_rc: i32) -> i32` (FBIP buffer reuse when xs.rc == 1; consumes both).
 fn fn_vec_append(off: u32) -> Function {
   // params: 0=xs, 1=ys, 2=is_rc
-  // locals (i32): 3=ys_len, 4=ys_shared, 5=xs_len, 6=u, 7=es, 8=dst_base, 9=k, 10=elem, 11=rc
-  let mut f = Function::new([(9, ValType::I32)]);
+  // locals (i32): 3=ys_len, 4=ys_shared, 5=xs_len, 6=u, 7=es, 8=dst_base, 9=k, 10=elem, 11=rc, 12=tag
+  let mut f = Function::new([(10, ValType::I32)]);
 
   f.instruction(&Instruction::LocalGet(1));
   f.instruction(&Instruction::I32Load(ma(4, 2)));
@@ -5051,8 +5171,13 @@ fn fn_vec_append(off: u32) -> Function {
   f.instruction(&Instruction::I32Mul);
   f.instruction(&Instruction::Call(off + RT_MEMCPY));
 
-  // if is_rc && ys_shared: rc_inc every copied element
+  // if (is_rc || tag != 0) && ys_shared: rc_inc every copied element (env_ptr at +4 for FnPtr)
+  f.instruction(&Instruction::LocalGet(6));
+  f.instruction(&Instruction::I32Load(ma(20, 2)));
+  f.instruction(&Instruction::LocalSet(12));
   f.instruction(&Instruction::LocalGet(2));
+  f.instruction(&Instruction::LocalGet(12));
+  f.instruction(&Instruction::I32Or);
   f.instruction(&Instruction::LocalGet(4));
   f.instruction(&Instruction::I32And);
   f.instruction(&Instruction::If(BlockType::Empty));
@@ -5065,13 +5190,28 @@ fn fn_vec_append(off: u32) -> Function {
   f.instruction(&Instruction::I32GeU);
   f.instruction(&Instruction::BrIf(1));
 
+  f.instruction(&Instruction::LocalGet(12));
+  f.instruction(&Instruction::I32Const(VEC_TAG_FN_PTR));
+  f.instruction(&Instruction::I32Eq);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::LocalGet(8));
+  f.instruction(&Instruction::LocalGet(9));
+  f.instruction(&Instruction::I32Const(8));
+  f.instruction(&Instruction::I32Mul);
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::I32Load(ma(4, 2)));
+  f.instruction(&Instruction::LocalSet(10));
+  f.instruction(&Instruction::Else);
   f.instruction(&Instruction::LocalGet(8));
   f.instruction(&Instruction::LocalGet(9));
   f.instruction(&Instruction::LocalGet(7));
   f.instruction(&Instruction::I32Mul);
   f.instruction(&Instruction::I32Add);
   f.instruction(&Instruction::I32Load(ma(0, 2)));
-  f.instruction(&Instruction::LocalTee(10));
+  f.instruction(&Instruction::LocalSet(10));
+  f.instruction(&Instruction::End);
+
+  f.instruction(&Instruction::LocalGet(10));
   f.instruction(&Instruction::If(BlockType::Empty));
   f.instruction(&Instruction::LocalGet(10));
   f.instruction(&Instruction::I32Load(ma(0, 2)));
@@ -5103,6 +5243,16 @@ fn fn_vec_append(off: u32) -> Function {
   f.instruction(&Instruction::I32Add);
   f.instruction(&Instruction::I32Store(ma(4, 2)));
 
+  // If !ys_shared, ownership moved out of unique `ys` -> zero `ys.len` before `rc_dec(ys, 1)`
+  // so moved elements are not double-dropped.
+  f.instruction(&Instruction::LocalGet(4));
+  f.instruction(&Instruction::I32Eqz);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::LocalGet(1));
+  f.instruction(&Instruction::I32Const(0));
+  f.instruction(&Instruction::I32Store(ma(4, 2)));
+  f.instruction(&Instruction::End);
+
   // rc_dec(ys, 1)
   f.instruction(&Instruction::LocalGet(1));
   f.instruction(&Instruction::I32Const(1));
@@ -5115,8 +5265,8 @@ fn fn_vec_append(off: u32) -> Function {
 
 /// `$vec_truncate(v: i32, new_len: i32) -> i32`
 fn fn_vec_truncate(off: u32) -> Function {
-  // params: 0=v, 1=new_len; locals: 2=old_len, 3=clamped, 4=u
-  let mut f = Function::new([(3, ValType::I32)]);
+  // params: 0=v, 1=new_len; locals: 2=old_len, 3=clamped, 4=u, 5=tag, 6=es, 7=data, 8=i, 9=tmp
+  let mut f = Function::new([(8, ValType::I32)]);
   f.instruction(&Instruction::LocalGet(0));
   f.instruction(&Instruction::I32Load(ma(4, 2)));
   f.instruction(&Instruction::LocalSet(2));
@@ -5153,6 +5303,34 @@ fn fn_vec_truncate(off: u32) -> Function {
   f.instruction(&Instruction::I32Const(0));
   f.instruction(&Instruction::Call(off + RT_VEC_ENSURE_UNIQUE));
   f.instruction(&Instruction::LocalTee(4));
+  // Drop truncated RC elements in clamped..old_len before updating len.
+  f.instruction(&Instruction::I32Load(ma(20, 2)));
+  f.instruction(&Instruction::LocalTee(5));
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::LocalGet(4));
+  f.instruction(&Instruction::I32Load(ma(12, 2)));
+  f.instruction(&Instruction::LocalSet(6));
+  f.instruction(&Instruction::LocalGet(4));
+  f.instruction(&Instruction::I32Load(ma(16, 2)));
+  f.instruction(&Instruction::LocalSet(7));
+  f.instruction(&Instruction::LocalGet(3));
+  f.instruction(&Instruction::LocalSet(8));
+  f.instruction(&Instruction::Block(BlockType::Empty));
+  f.instruction(&Instruction::Loop(BlockType::Empty));
+  f.instruction(&Instruction::LocalGet(8));
+  f.instruction(&Instruction::LocalGet(2));
+  f.instruction(&Instruction::I32GeU);
+  f.instruction(&Instruction::BrIf(1));
+  emit_drop_vec_elem_at_data(&mut f, off, 5, 7, 6, 8, 9);
+  f.instruction(&Instruction::LocalGet(8));
+  f.instruction(&Instruction::I32Const(1));
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::LocalSet(8));
+  f.instruction(&Instruction::Br(0));
+  f.instruction(&Instruction::End);
+  f.instruction(&Instruction::End);
+  f.instruction(&Instruction::End);
+  f.instruction(&Instruction::LocalGet(4));
   f.instruction(&Instruction::LocalGet(3));
   f.instruction(&Instruction::I32Store(ma(4, 2)));
 

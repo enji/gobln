@@ -430,17 +430,13 @@ fn main() with(Console) {
   assert(fs == [2, 6]);
   assert(sf == [6, 10]);
 
-  // 7. Bounded `scan` with `.rev().collect()`? Verify `grid.entries().filter(...)` result too.
-  // Note: `fn_rc_dec` for `Vec` (`WithDataAt16`) currently does not recursively drop `StructPtr`
-  // or `String` elements (pre-existing runtime limitation), so we assert `ge_filt_sum` in a
-  // separate parity test below without weakening the `live_allocs == 0` check here.
-
+  // 7. Verify `grid.entries().filter(...)` (`Vec[(usize, usize, i64)]`) also drops cleanly with 0 leaks.
   Console.println("parity_ok");
 }
 "#;
   run_both_targets("unfold_parity", src, "parity_ok\n");
 
-  // Bound `grid.entries().filter(...)` functional parity on both Wasm and Native.
+  // Bound `grid.entries().filter(...)` strict zero-leak parity on both Wasm and Native.
   let ge_filt_src = r#"
 use std.collections.grid;
 use std.testing.assert;
@@ -453,11 +449,7 @@ fn main() with(Console) {
   Console.println("ge_ok");
 }
 "#;
-  let (code, wasm_out, _live) = run_wasm_checked(ge_filt_src);
-  assert_eq!(code, 0);
-  assert_eq!(wasm_out, "ge_ok\n");
-  verify_llvm_opt(ge_filt_src);
-  assert_eq!(run_native("ge_filt", ge_filt_src), "ge_ok\n");
+  run_both_targets("ge_filt", ge_filt_src, "ge_ok\n");
 }
 
 #[test]
@@ -612,16 +604,14 @@ fn main() {
 
 #[test]
 fn e2e_perceus_rc_stress_wasm_and_native() {
-  // Uses static `Vec[String]` sources where a `Vec[String]` is formed, while exercising
-  // heap-allocated interpolated `String` state, items, and Tier 1 captures through `unfold`,
-  // `scan`, and unconsumed affine recipes — verifying EXACTLY 0 leaked allocations (`live == 0`).
-  // (Pre-existing gap: `fn_rc_dec` for `WithDataAt16` only frees the Vec buffer and does not
-  // recursively drop heap `String` / `StructPtr` elements stored inside a `Vec`.)
+  // Exercises heap-allocated interpolated `String` state, items, `Vec[String]` sources,
+  // `.collect()`ed `Vec[String]`s, and Tier 1 captures through `unfold`, `scan`, and unconsumed
+  // affine recipes — verifying EXACTLY 0 leaked allocations (`live == 0`).
   let src = r#"
 use std.testing.assert;
 
 fn unconsumed_rc_once(i: i64) -> i64 {
-  let v: Vec[String] = ["alpha", "beta", "gamma"];
+  let v: Vec[String] = ["alpha_{i}", "beta_{i}", "gamma_{i}"];
   let owned_seed = "seed_{i}_payload";
   let cap = "cap_{i}_payload";
   let _r1 = v.scan(owned_seed, |acc, s| "{acc}-{s}-{cap}");
@@ -630,7 +620,8 @@ fn unconsumed_rc_once(i: i64) -> i64 {
 }
 
 fn scan_rc_once(i: i64) -> usize {
-  let src: Vec[String] = ["a", "bb", "ccc"];
+  let src: Vec[String] = ["a{i}", "bb{i}", "ccc{i}"];
+  let owned = src.scan("s{i}".to_string(), |acc, s| "{acc}+{s}").collect();
   let borrowed_len = src.scan("b{i}".to_string(), |acc, s| "{acc}+{s}")
     .fold(0usize, |n, s| n + len(s));
   let early = src.scan("e{i}".to_string(), |acc, s| "{acc}+{s}")
@@ -641,19 +632,19 @@ fn scan_rc_once(i: i64) -> usize {
   };
   let fb = src.scan("f{i}".to_string(), |acc, s| "{acc}+{s}")
     .foldb(0usize, |n, s| if len(s) >= 6 { Stop(n + len(s)) } else { Continue(n + len(s)) });
-  borrowed_len + early_len + fb
+  len(owned) + borrowed_len + early_len + fb
 }
 
 fn unfold_rc_once(i: i64) -> usize {
   let cap = "k{i}";
-  // None exit (heap String state + item + capture)
+  // None exit (heap String state + item + capture -> Vec[String])
   let u1 = unfold((0, "init_{i}"), |(n, st)| {
     if n >= 5 { None } else { Some(("{st}:{cap}", (n + 1, "{st}x"))) }
-  }).fold(0usize, |n, s| n + len(s));
-  // take(20) + filter drop (heap String state + item + capture)
+  }).collect();
+  // take(20) + filter drop (heap String state + item + capture -> Vec[String])
   let u2 = unfold((0, "t_{i}"), |(n, st)| {
     Some(("{st}:{cap}", (n + 1, "{st}y")))
-  }).filter(|s| len(s) % 2 == 0).take(20).fold(0usize, |n, s| n + len(s));
+  }).filter(|s| len(s) % 2 == 0).take(20).collect();
   // find_map Some exit (heap String state + item + capture)
   let u3 = unfold((0, "m_{i}"), |(n, st)| {
     Some(("{st}:{cap}", (n + 1, "{st}z")))
@@ -662,7 +653,7 @@ fn unfold_rc_once(i: i64) -> usize {
     Some(s) -> len(s),
     None -> 0usize,
   };
-  u1 + u2 + u3_len
+  len(u1) + len(u2) + u3_len
 }
 
 fn main() with(Console) {

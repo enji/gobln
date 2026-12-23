@@ -243,6 +243,10 @@ fn fn_bi_alloc(rt_off: u32) -> Function {
   f.instruction(&Instruction::LocalGet(2));
   f.instruction(&Instruction::LocalGet(3));
   f.instruction(&Instruction::I32Store(ma(16, 2)));
+  // Zero trailing word (+20) so shared `RT_RC_DEC` kind == 1 never treats stale free-list bytes as a Vec elem tag.
+  f.instruction(&Instruction::LocalGet(2));
+  f.instruction(&Instruction::I32Const(0));
+  f.instruction(&Instruction::I32Store(ma(20, 2)));
 
   f.instruction(&Instruction::LocalGet(2));
   f.instruction(&Instruction::End);

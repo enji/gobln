@@ -22,6 +22,8 @@ static LIVE_ALLOCS: AtomicI64 = AtomicI64::new(0);
 static MONOTONIC_EPOCH: OnceLock<Instant> = OnceLock::new();
 static SYS_ARGS: OnceLock<Vec<Vec<u8>>> = OnceLock::new();
 
+const VEC_DROP_FN_TAG: i64 = 11;
+
 #[inline]
 fn vec_elem_size(raw: i64) -> usize {
   (raw & 0xFFFF) as usize
@@ -30,7 +32,52 @@ fn vec_elem_size(raw: i64) -> usize {
 #[inline]
 fn vec_elem_rc_kind(raw: i64) -> Option<i32> {
   let tag = raw >> 32;
-  if tag > 0 { Some((tag - 1) as i32) } else { None }
+  if tag > 0 && tag < VEC_DROP_FN_TAG { Some((tag - 1) as i32) } else { None }
+}
+
+#[inline]
+fn vec_elem_has_rc(raw: i64) -> bool {
+  (raw >> 32) > 0
+}
+
+#[inline]
+unsafe fn drop_vec_elem_at(gv: *const GobVec, idx: usize) {
+  unsafe {
+    let meta = (*gv).elem_size;
+    let tag = meta >> 32;
+    if tag <= 0 {
+      return;
+    }
+    let data = (*gv).data;
+    if data.is_null() {
+      return;
+    }
+    let es = vec_elem_size(meta);
+    if tag == VEC_DROP_FN_TAG {
+      let elem_ptr = if es == 8 {
+        *(data.add(idx * 8) as *const *mut u8)
+      } else {
+        *(data.add(idx * es) as *const usize) as *mut u8
+      };
+      let drop_fn_raw = (*gv).drop_fn;
+      if !elem_ptr.is_null() && drop_fn_raw != 0 {
+        let drop_fn: extern "C" fn(*mut u8) = std::mem::transmute(drop_fn_raw);
+        drop_fn(elem_ptr);
+      }
+    } else if let Some(elem_kind) = vec_elem_rc_kind(meta) {
+      if es == 16 && elem_kind == 9 {
+        let env_ptr = *(data.add(idx * 16 + 8) as *const *mut u8);
+        gob_rc_dec(env_ptr, 9);
+      } else {
+        let elem_ptr = if es == 8 {
+          *(data.add(idx * 8) as *const *mut u8)
+        } else {
+          *(data.add(idx * es) as *const usize) as *mut u8
+        };
+        gob_rc_dec(elem_ptr, elem_kind);
+      }
+    }
+  }
 }
 
 const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
@@ -139,25 +186,13 @@ pub extern "C" fn gob_rc_dec(ptr: *mut u8, kind: i32) {
     }
     match kind {
       1 => {
-        let meta = *(ptr.add(24) as *const i64);
-        let data = *(ptr.add(32) as *const *mut u8);
-        if let Some(elem_kind) = vec_elem_rc_kind(meta)
-          && !data.is_null()
-        {
-          let len = (*(ptr.add(8) as *const i64)).max(0) as usize;
-          let es = vec_elem_size(meta);
+        let gv = ptr as *const GobVec;
+        let meta = (*gv).elem_size;
+        let data = (*gv).data;
+        if vec_elem_has_rc(meta) && !data.is_null() {
+          let len = (*gv).len.max(0) as usize;
           for i in 0..len {
-            if es == 16 && elem_kind == 9 {
-              let env_ptr = *(data.add(i * 16 + 8) as *const *mut u8);
-              gob_rc_dec(env_ptr, 9);
-            } else {
-              let elem_ptr = if es == 8 {
-                *(data.add(i * 8) as *const *mut u8)
-              } else {
-                *(data.add(i * es) as *const usize) as *mut u8
-              };
-              gob_rc_dec(elem_ptr, elem_kind);
-            }
+            drop_vec_elem_at(gv, i);
           }
         }
         gob_free(data);
@@ -419,7 +454,7 @@ pub extern "C" fn gob_str_join(vec_ptr: *const u8, sep: *const u8) -> *mut u8 {
 pub extern "C" fn gob_str_lines(s: *const u8) -> *mut u8 {
   let bytes = unsafe { str_slice(s) };
   let text = String::from_utf8_lossy(bytes);
-  let mut v = gob_vec_new(8, 4);
+  let mut v = gob_vec_new(8 | ((3i64 + 1) << 32), 4);
   for line in text.lines() {
     let line_ptr = alloc_string_from_bytes(line.as_bytes());
     v = gob_vec_push64(v, line_ptr as usize as i64);
@@ -649,6 +684,17 @@ struct GobVec {
   cap: i64,
   elem_size: i64,
   data: *mut u8,
+  drop_fn: usize,
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_vec_set_drop_fn(v: *mut u8, drop_fn: usize) {
+  if v.is_null() {
+    return;
+  }
+  unsafe {
+    (*(v as *mut GobVec)).drop_fn = drop_fn;
+  }
 }
 
 #[unsafe(no_mangle)]
@@ -663,6 +709,7 @@ pub extern "C" fn gob_vec_new(elem_size: i64, cap: i64) -> *mut u8 {
     (*v).cap = c as i64;
     (*v).elem_size = (es as i64) | (elem_size & !0xFFFF);
     (*v).data = data;
+    (*v).drop_fn = 0;
   }
   v as *mut u8
 }
@@ -776,12 +823,20 @@ pub extern "C" fn gob_slice_to_vec(slice: *const u8, is_rc: i32) -> *mut u8 {
     let es = vec_elem_size((*backing).elem_size);
     let len = (*gs).len as usize;
     let out = gob_vec_new((*backing).elem_size, len.max(4) as i64) as *mut GobVec;
+    (*out).drop_fn = (*backing).drop_fn;
     if len > 0 {
       ptr::copy_nonoverlapping((*gs).data_ptr, (*out).data, len * es);
       (*out).len = len as i64;
-      if is_rc != 0 {
+      if is_rc != 0 || vec_elem_has_rc((*backing).elem_size) {
+        let is_fn_ptr = es == 16 && vec_elem_rc_kind((*backing).elem_size) == Some(9);
         for i in 0..len {
-          let elem = *((*out).data.add(i * es) as *const *mut u8);
+          let elem = if is_fn_ptr {
+            *((*out).data.add(i * 16 + 8) as *const *mut u8)
+          } else if es == 8 {
+            *((*out).data.add(i * 8) as *const *mut u8)
+          } else {
+            *((*out).data.add(i * es) as *const usize) as *mut u8
+          };
           gob_rc_inc(elem);
         }
       }
@@ -830,12 +885,14 @@ unsafe fn vec_ensure_unique(v: *mut u8, needed_cap: usize) -> *mut GobVec {
     let new_cap = ((*gv).cap as usize).max(needed_cap);
     let nv = gob_vec_new(es as i64, new_cap as i64) as *mut GobVec;
     (*nv).elem_size = raw_es;
+    (*nv).drop_fn = (*gv).drop_fn;
     let len = (*gv).len as usize;
     if len > 0 {
       ptr::copy_nonoverlapping((*gv).data, (*nv).data, len * es);
-      if let Some(elem_kind) = vec_elem_rc_kind(raw_es) {
+      if vec_elem_has_rc(raw_es) {
+        let is_fn_ptr = es == 16 && vec_elem_rc_kind(raw_es) == Some(9);
         for i in 0..len {
-          let elem_ptr = if es == 16 && elem_kind == 9 {
+          let elem_ptr = if is_fn_ptr {
             *((*nv).data.add(i * 16 + 8) as *const *mut u8)
           } else if es == 8 {
             *((*nv).data.add(i * 8) as *const *mut u8)
@@ -876,6 +933,7 @@ pub extern "C" fn gob_vec_set64(v: *mut u8, idx: i64, val: i64) -> *mut u8 {
     let gv = vec_ensure_unique(v, len);
     let i = idx as usize;
     if i < len {
+      drop_vec_elem_at(gv, i);
       let es = vec_elem_size((*gv).elem_size);
       let p = (*gv).data.add(i * es);
       if es == 8 {
@@ -908,6 +966,7 @@ pub extern "C" fn gob_vec_set128(v: *mut u8, idx: i64, code: *mut u8, env: *mut 
     let gv = vec_ensure_unique(v, len);
     let i = idx as usize;
     if i < len {
+      drop_vec_elem_at(gv, i);
       let p = (*gv).data.add(i * 16) as *mut *mut u8;
       *p = code;
       *p.add(1) = env;
@@ -1034,13 +1093,25 @@ pub extern "C" fn gob_vec_append(xs: *mut u8, ys: *mut u8, is_rc: i32) -> *mut u
     let es = vec_elem_size((*gv).elem_size);
     let ys_data = (*ys_gv).data;
     ptr::copy_nonoverlapping(ys_data, (*gv).data.add(xs_len * es), ys_len * es);
-    if is_rc != 0 && ys_shared {
+    if (is_rc != 0 || vec_elem_has_rc((*gv).elem_size)) && ys_shared {
+      let is_fn_ptr = es == 16 && vec_elem_rc_kind((*gv).elem_size) == Some(9);
       for k in 0..ys_len {
-        let elem = *((*gv).data.add((xs_len + k) * es) as *const *mut u8);
+        let elem = if is_fn_ptr {
+          *((*gv).data.add((xs_len + k) * 16 + 8) as *const *mut u8)
+        } else if es == 8 {
+          *((*gv).data.add((xs_len + k) * 8) as *const *mut u8)
+        } else {
+          *((*gv).data.add((xs_len + k) * es) as *const usize) as *mut u8
+        };
         gob_rc_inc(elem);
       }
     }
     (*gv).len = (xs_len + ys_len) as i64;
+    if !ys_shared {
+      // Ownership of moved elements transferred into `gv`; clear `ys.len` so `gob_rc_dec(ys, 1)`
+      // does not double-drop elements now owned by `gv`.
+      (*(ys as *mut GobVec)).len = 0;
+    }
     gob_rc_dec(ys, 1);
     gv as *mut u8
   }
@@ -1055,6 +1126,11 @@ pub extern "C" fn gob_vec_truncate(v: *mut u8, new_len: i64) -> *mut u8 {
       return v;
     }
     let gv = vec_ensure_unique(v, clamped as usize);
+    if vec_elem_has_rc((*gv).elem_size) {
+      for i in (clamped as usize)..(old_len as usize) {
+        drop_vec_elem_at(gv, i);
+      }
+    }
     (*gv).len = clamped;
     gv as *mut u8
   }
@@ -1514,7 +1590,12 @@ pub extern "C" fn gob_map_keys_or_vals(m: *const u8, take_vals: i32, elem_size: 
     } else {
       map_key_rc_kind((*gm).key_kind)
     };
-    let mut v = gob_vec_new(elem_size, (*gm).len.max(4));
+    let meta = if let Some(rk) = rc_kind {
+      (vec_elem_size(elem_size) as i64) | (((rk as i64) + 1) << 32)
+    } else {
+      elem_size
+    };
+    let mut v = gob_vec_new(meta, (*gm).len.max(4));
     for slot in 0..((*gm).used_entries as usize) {
       let e = *(*gm).entries.add(slot);
       if e.live != 0 {
@@ -2212,7 +2293,7 @@ pub extern "C" fn gob_fs_read_dir(path: *const u8, out_ptr: *mut *mut u8) -> i32
         }
       }
       entries.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
-      let mut v = gob_vec_new(8, (entries.len() * 2).max(1) as i64);
+      let mut v = gob_vec_new(8 | ((3i64 + 1) << 32), (entries.len() * 2).max(1) as i64);
       for (full, fname) in entries {
         let p_str = alloc_string_from_bytes(full.as_bytes());
         let f_str = alloc_string_from_bytes(fname.as_bytes());

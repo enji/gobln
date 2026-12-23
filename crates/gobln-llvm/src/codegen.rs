@@ -196,6 +196,7 @@ impl<'a> LlvmEmitter<'a> {
       self.emit_function(f);
     }
     self.emit_struct_drop_helpers();
+    self.emit_enum_drop_helpers();
     self.emit_env_drop_helpers();
     for &(fid, retain) in &self.thunks.clone() {
       self.emit_thunk(fid, retain);
@@ -269,6 +270,7 @@ declare ptr @gob_vec_swap(ptr, i64, i64)
 declare ptr @gob_vec_append(ptr, ptr, i32)
 declare ptr @gob_vec_truncate(ptr, i64)
 declare void @gob_vec_drop_elems(ptr, i32)
+declare void @gob_vec_set_drop_fn(ptr, ptr)
 declare ptr @gob_slice_from_vec(ptr, i64, i64)
 declare ptr @gob_slice_from_slice(ptr readonly, i64, i64)
 declare i64 @gob_slice_len(ptr readonly)
@@ -1797,23 +1799,26 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
 
       // ===== Vec[T] =====
       IrInst::VecNew { dst, elem_ty } => {
-        let esz = native_vec_elem_meta(*elem_ty);
+        let esz = native_vec_elem_meta(*elem_ty, &self.ir.structs, &self.ir.enums);
         let t = self.tmp();
         let _ = writeln!(self.out, "  {t} = call ptr @gob_vec_new(i64 {esz}, i64 4)");
+        self.emit_set_vec_drop_fn(&t, *elem_ty);
         self.store_local(ir_fn, *dst, &t);
       }
       IrInst::VecWithCapacity { dst, elem_ty, cap } => {
-        let esz = native_vec_elem_meta(*elem_ty);
+        let esz = native_vec_elem_meta(*elem_ty, &self.ir.structs, &self.ir.enums);
         let cv = self.load_as_i64(ir_fn, *cap);
         let t = self.tmp();
         let _ = writeln!(self.out, "  {t} = call ptr @gob_vec_new(i64 {esz}, i64 {cv})");
+        self.emit_set_vec_drop_fn(&t, *elem_ty);
         self.store_local(ir_fn, *dst, &t);
       }
       IrInst::VecFromElems { dst, elem_ty, elems } => {
-        let esz = native_vec_elem_meta(*elem_ty);
+        let esz = native_vec_elem_meta(*elem_ty, &self.ir.structs, &self.ir.enums);
         let cap = elems.len().max(4);
         let mut cur = self.tmp();
         let _ = writeln!(self.out, "  {cur} = call ptr @gob_vec_new(i64 {esz}, i64 {cap})");
+        self.emit_set_vec_drop_fn(&cur, *elem_ty);
         for &e in elems {
           let ev = self.load_local(ir_fn, e);
           let nxt = self.tmp();
@@ -1834,10 +1839,11 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
       IrInst::VecFromInlineArray { dst, arr, layout_id } => {
         let al = self.ir.inline_arrays[layout_id.0 as usize].clone();
         let esz = native_size(al.elem_ty).max(4);
-        let meta = native_vec_elem_meta(al.elem_ty);
+        let meta = native_vec_elem_meta(al.elem_ty, &self.ir.structs, &self.ir.enums);
         let ap = self.load_local(ir_fn, *arr);
         let mut cur = self.tmp();
         let _ = writeln!(self.out, "  {cur} = call ptr @gob_vec_new(i64 {meta}, i64 {})", al.len);
+        self.emit_set_vec_drop_fn(&cur, al.elem_ty);
         for i in 0..al.len {
           let ev = self.load_mem_at(&ap, (i as u64) * esz, al.elem_ty);
           let p = self.pack_to_i64(&ev, al.elem_ty);
@@ -3936,11 +3942,122 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
   }
 
   fn struct_has_rc_fields(&self, sid: StructId) -> bool {
-    self
-      .ir
-      .structs
-      .get(sid.0 as usize)
-      .is_some_and(|s| s.fields.iter().any(|f| f.ty.is_heap_rc()))
+    struct_has_rc_fields_in(&self.ir.structs, sid)
+  }
+
+  fn enum_has_rc_payloads(&self, eid: EnumId) -> bool {
+    enum_has_rc_payloads_in(&self.ir.enums, eid)
+  }
+
+  fn emit_set_vec_drop_fn(&mut self, vec_ptr: &str, elem_ty: IrType) {
+    match elem_ty {
+      IrType::StructPtr(sid)
+        if !self.ir.structs[sid.0 as usize].is_closure_env && self.struct_has_rc_fields(sid) =>
+      {
+        let _ = writeln!(
+          self.out,
+          "  call void @gob_vec_set_drop_fn(ptr {vec_ptr}, ptr @__gob_drop_struct_{})",
+          sid.0
+        );
+      }
+      IrType::EnumPtr(eid) if self.enum_has_rc_payloads(eid) => {
+        let _ = writeln!(
+          self.out,
+          "  call void @gob_vec_set_drop_fn(ptr {vec_ptr}, ptr @__gob_drop_enum_{})",
+          eid.0
+        );
+      }
+      _ => {}
+    }
+  }
+
+  fn emit_enum_drop_helpers(&mut self) {
+    for eid_idx in 0..self.ir.enums.len() {
+      let eid = EnumId(eid_idx as u32);
+      if !self.enum_has_rc_payloads(eid) {
+        continue;
+      }
+      let el = &self.ir.enums[eid_idx];
+      if el.is_unit_only {
+        continue;
+      }
+      let rc_variants: Vec<(u32, Vec<(u64, IrType)>)> = el
+        .variants
+        .iter()
+        .enumerate()
+        .filter_map(|(vi, v)| {
+          let fields: Vec<(u64, IrType)> = v
+            .payloads
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.ty.is_heap_rc())
+            .map(|(pi, p)| (self.layouts.enums[eid_idx].variants[vi].payload_offsets[pi], p.ty))
+            .collect();
+          if fields.is_empty() { None } else { Some((v.tag, fields)) }
+        })
+        .collect();
+      let _ = writeln!(self.out, "define internal void @__gob_drop_enum_{eid_idx}(ptr %p) {{");
+      let _ = writeln!(self.out, "entry:");
+      let _ = writeln!(self.out, "  %is_null = icmp eq ptr %p, null");
+      let _ = writeln!(self.out, "  br i1 %is_null, label %done, label %check");
+      let _ = writeln!(self.out, "check:");
+      let _ = writeln!(self.out, "  %rc = load i64, ptr %p");
+      let _ = writeln!(self.out, "  %immortal = icmp sle i64 %rc, 0");
+      let _ = writeln!(self.out, "  br i1 %immortal, label %done, label %dec");
+      let _ = writeln!(self.out, "dec:");
+      let _ = writeln!(self.out, "  %next = sub i64 %rc, 1");
+      let _ = writeln!(self.out, "  store i64 %next, ptr %p");
+      let _ = writeln!(self.out, "  %is_zero = icmp eq i64 %next, 0");
+      let _ = writeln!(self.out, "  br i1 %is_zero, label %drop_tag, label %done");
+      let _ = writeln!(self.out, "drop_tag:");
+      let _ = writeln!(self.out, "  %tp = getelementptr i8, ptr %p, i64 8");
+      let _ = writeln!(self.out, "  %tag = load i64, ptr %tp");
+      let _ = writeln!(self.out, "  switch i64 %tag, label %free_box [");
+      for (tag, _) in &rc_variants {
+        let _ = writeln!(self.out, "    i64 {tag}, label %v_{tag}");
+      }
+      let _ = writeln!(self.out, "  ]");
+      for (tag, fields) in rc_variants {
+        let _ = writeln!(self.out, "v_{tag}:");
+        for (fi, (off, fty)) in fields.into_iter().enumerate() {
+          if fty == IrType::FnPtr {
+            let _ = writeln!(self.out, "  %efp_{tag}_{fi} = getelementptr i8, ptr %p, i64 {}", off + 8);
+            let _ = writeln!(self.out, "  %efv_{tag}_{fi} = load ptr, ptr %efp_{tag}_{fi}");
+            let _ = writeln!(self.out, "  call void @gob_rc_dec(ptr %efv_{tag}_{fi}, i32 9)");
+          } else if let IrType::StructPtr(child_sid) = fty
+            && self.ir.structs[child_sid.0 as usize].is_closure_env
+          {
+            let _ = writeln!(self.out, "  %efp_{tag}_{fi} = getelementptr i8, ptr %p, i64 {off}");
+            let _ = writeln!(self.out, "  %efv_{tag}_{fi} = load ptr, ptr %efp_{tag}_{fi}");
+            let _ = writeln!(self.out, "  call void @gob_rc_dec(ptr %efv_{tag}_{fi}, i32 9)");
+          } else if let IrType::StructPtr(child_sid) = fty
+            && self.struct_has_rc_fields(child_sid)
+          {
+            let _ = writeln!(self.out, "  %efp_{tag}_{fi} = getelementptr i8, ptr %p, i64 {off}");
+            let _ = writeln!(self.out, "  %efv_{tag}_{fi} = load ptr, ptr %efp_{tag}_{fi}");
+            let _ = writeln!(self.out, "  call void @__gob_drop_struct_{}(ptr %efv_{tag}_{fi})", child_sid.0);
+          } else if let IrType::EnumPtr(child_eid) = fty
+            && self.enum_has_rc_payloads(child_eid)
+          {
+            let _ = writeln!(self.out, "  %efp_{tag}_{fi} = getelementptr i8, ptr %p, i64 {off}");
+            let _ = writeln!(self.out, "  %efv_{tag}_{fi} = load ptr, ptr %efp_{tag}_{fi}");
+            let _ = writeln!(self.out, "  call void @__gob_drop_enum_{}(ptr %efv_{tag}_{fi})", child_eid.0);
+          } else if let Some(kind) = fty.rc_kind() {
+            let k = rc_kind_code(kind);
+            let _ = writeln!(self.out, "  %efp_{tag}_{fi} = getelementptr i8, ptr %p, i64 {off}");
+            let _ = writeln!(self.out, "  %efv_{tag}_{fi} = load ptr, ptr %efp_{tag}_{fi}");
+            let _ = writeln!(self.out, "  call void @gob_rc_dec(ptr %efv_{tag}_{fi}, i32 {k})");
+          }
+        }
+        let _ = writeln!(self.out, "  br label %free_box");
+      }
+      let _ = writeln!(self.out, "free_box:");
+      let _ = writeln!(self.out, "  call void @gob_free(ptr %p)");
+      let _ = writeln!(self.out, "  br label %done");
+      let _ = writeln!(self.out, "done:");
+      let _ = writeln!(self.out, "  ret void");
+      let _ = writeln!(self.out, "}}\n");
+    }
   }
 
   fn emit_struct_drop_helpers(&mut self) {
@@ -3987,6 +4104,12 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
           let _ = writeln!(self.out, "  %fp_{fi} = getelementptr i8, ptr %p, i64 {off}");
           let _ = writeln!(self.out, "  %fv_{fi} = load ptr, ptr %fp_{fi}");
           let _ = writeln!(self.out, "  call void @__gob_drop_struct_{}(ptr %fv_{fi})", child_sid.0);
+        } else if let IrType::EnumPtr(child_eid) = fty
+          && self.enum_has_rc_payloads(child_eid)
+        {
+          let _ = writeln!(self.out, "  %fp_{fi} = getelementptr i8, ptr %p, i64 {off}");
+          let _ = writeln!(self.out, "  %fv_{fi} = load ptr, ptr %fp_{fi}");
+          let _ = writeln!(self.out, "  call void @__gob_drop_enum_{}(ptr %fv_{fi})", child_eid.0);
         } else if let Some(kind) = fty.rc_kind() {
           let k = rc_kind_code(kind);
           let _ = writeln!(self.out, "  %fp_{fi} = getelementptr i8, ptr %p, i64 {off}");
@@ -4032,6 +4155,12 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
           let _ = writeln!(self.out, "  %fp_{fi} = getelementptr i8, ptr %p, i64 {off}");
           let _ = writeln!(self.out, "  %fv_{fi} = load ptr, ptr %fp_{fi}");
           let _ = writeln!(self.out, "  call void @__gob_drop_struct_{}(ptr %fv_{fi})", child_sid.0);
+        } else if let IrType::EnumPtr(child_eid) = fty
+          && self.enum_has_rc_payloads(child_eid)
+        {
+          let _ = writeln!(self.out, "  %fp_{fi} = getelementptr i8, ptr %p, i64 {off}");
+          let _ = writeln!(self.out, "  %fv_{fi} = load ptr, ptr %fp_{fi}");
+          let _ = writeln!(self.out, "  call void @__gob_drop_enum_{}(ptr %fv_{fi})", child_eid.0);
         } else if let Some(kind) = fty.rc_kind() {
           let k = rc_kind_code(kind);
           let _ = writeln!(self.out, "  %fp_{fi} = getelementptr i8, ptr %p, i64 {off}");
@@ -4340,13 +4469,49 @@ fn zero_literal(ty: IrType) -> &'static str {
   }
 }
 
-fn native_vec_elem_meta(elem_ty: IrType) -> i64 {
+fn struct_has_rc_fields_in(structs: &[gobln_ir::StructLayout], sid: StructId) -> bool {
+  structs
+    .get(sid.0 as usize)
+    .is_some_and(|s| s.fields.iter().any(|f| f.ty.is_heap_rc()))
+}
+
+fn enum_has_rc_payloads_in(enums: &[gobln_ir::EnumLayout], eid: EnumId) -> bool {
+  enums
+    .get(eid.0 as usize)
+    .is_some_and(|e| !e.is_unit_only && e.variants.iter().any(|v| v.payloads.iter().any(|p| p.ty.is_heap_rc())))
+}
+
+fn native_vec_elem_meta(
+  elem_ty: IrType,
+  structs: &[gobln_ir::StructLayout],
+  enums: &[gobln_ir::EnumLayout],
+) -> i64 {
   let base = native_size(elem_ty).max(4) as i64;
   match elem_ty {
-    IrType::StringPtr => base | ((3i64 + 1) << 32),
-    IrType::BigIntPtr => base | ((8i64 + 1) << 32),
-    IrType::FnPtr => base | ((9i64 + 1) << 32),
-    _ => base,
+    IrType::StructPtr(sid) => {
+      if structs[sid.0 as usize].is_closure_env {
+        base | ((9i64 + 1) << 32)
+      } else if struct_has_rc_fields_in(structs, sid) {
+        base | (11i64 << 32)
+      } else {
+        base | ((0i64 + 1) << 32)
+      }
+    }
+    IrType::EnumPtr(eid) => {
+      if enum_has_rc_payloads_in(enums, eid) {
+        base | (11i64 << 32)
+      } else {
+        base | ((0i64 + 1) << 32)
+      }
+    }
+    _ => {
+      if let Some(kind) = elem_ty.rc_kind() {
+        let k = rc_kind_code(kind) as i64;
+        base | ((k + 1) << 32)
+      } else {
+        base
+      }
+    }
   }
 }
 

@@ -28,8 +28,8 @@ use crate::runtime::{
   RT_STR_DECODE_CHAR, RT_STR_EQ, RT_STR_FROM_F64, RT_STR_FROM_I64, RT_STR_JOIN, RT_STR_LINES, RT_STR_PARSE_F64,
   RT_STR_PUSH_CHAR, RT_STR_TRY_PARSE_I64, RT_STR_WITH_CAP, RT_VEC_APPEND, RT_VEC_DROP_ELEMS, RT_VEC_ENSURE_UNIQUE, RT_VEC_NEW, RT_VEC_PUSH64,
   RT_VEC_REVERSE, RT_VEC_SET64, RT_VEC_SWAP, RT_VEC_TRUNCATE, RUNTIME_FUNC_NAMES, TYPE_START, TYPE_THUNK_1, TYPE_THUNK_2,
-  TYPE_THUNK_3, TYPE_THUNK_4, USER_FUNC_BASE, USER_TYPE_BASE, emit_runtime_bodies, emit_runtime_func_decls,
-  emit_runtime_types, ma,
+  TYPE_THUNK_3, TYPE_THUNK_4, USER_FUNC_BASE, USER_TYPE_BASE, VEC_TAG_DROP_FN_BIT, VEC_TAG_FN_PTR, emit_runtime_bodies,
+  emit_runtime_func_decls, emit_runtime_types, ma,
 };
 
 const STATIC_DATA_BASE: u32 = 0x0100;
@@ -89,6 +89,8 @@ enum TableSlot {
   ClosureThunk(usize),
   ClosureBody(FuncId),
   EnvDrop(usize),
+  VecStructDrop(usize),
+  VecEnumDrop(usize),
 }
 
 struct WasmEmitter<'a> {
@@ -112,6 +114,10 @@ struct WasmEmitter<'a> {
   closure_body_slot: HashMap<FuncId, u32>,
   env_drop_structs: Vec<StructId>,
   env_drop_slot: HashMap<StructId, u32>,
+  vec_drop_structs: Vec<StructId>,
+  vec_drop_struct_slot: HashMap<StructId, u32>,
+  vec_drop_enums: Vec<EnumId>,
+  vec_drop_enum_slot: HashMap<EnumId, u32>,
   table_entries: Vec<TableSlot>,
   indirect_sigs: Vec<(Vec<ValType>, Option<ValType>)>,
   indirect_sig_idx: HashMap<(Vec<ValType>, Option<ValType>), u32>,
@@ -421,7 +427,9 @@ impl<'a> WasmEmitter<'a> {
     f.instruction(&Instruction::I32Const(4));
     f.instruction(&Instruction::End);
     f.instruction(&Instruction::Call(self.rt(RT_VEC_NEW)));
-    f.instruction(&Instruction::LocalSet(5));
+    f.instruction(&Instruction::LocalTee(5));
+    f.instruction(&Instruction::I32Const(4)); // StringPtr = WithDataAt12 (3) + 1
+    f.instruction(&Instruction::I32Store(ma(20, 2)));
 
     // if argc > 0
     f.instruction(&Instruction::LocalGet(1));
@@ -787,6 +795,10 @@ impl<'a> WasmEmitter<'a> {
     let mut closure_body_slot: HashMap<FuncId, u32> = HashMap::new();
     let mut env_drop_structs: Vec<StructId> = Vec::new();
     let mut env_drop_slot: HashMap<StructId, u32> = HashMap::new();
+    let mut vec_drop_structs: Vec<StructId> = Vec::new();
+    let mut vec_drop_struct_slot: HashMap<StructId, u32> = HashMap::new();
+    let mut vec_drop_enums: Vec<EnumId> = Vec::new();
+    let mut vec_drop_enum_slot: HashMap<EnumId, u32> = HashMap::new();
     let mut table_entries: Vec<TableSlot> = Vec::new();
     let mut indirect_sigs: Vec<(Vec<ValType>, Option<ValType>)> = Vec::new();
     let mut indirect_sig_idx: HashMap<(Vec<ValType>, Option<ValType>), u32> = HashMap::new();
@@ -825,6 +837,24 @@ impl<'a> WasmEmitter<'a> {
         slot
       });
     };
+    let mut register_vec_drop_struct = |sid: StructId, entries: &mut Vec<TableSlot>| {
+      vec_drop_struct_slot.entry(sid).or_insert_with(|| {
+        let idx = vec_drop_structs.len();
+        vec_drop_structs.push(sid);
+        let slot = (entries.len() + 1) as u32;
+        entries.push(TableSlot::VecStructDrop(idx));
+        slot
+      });
+    };
+    let mut register_vec_drop_enum = |eid: EnumId, entries: &mut Vec<TableSlot>| {
+      vec_drop_enum_slot.entry(eid).or_insert_with(|| {
+        let idx = vec_drop_enums.len();
+        vec_drop_enums.push(eid);
+        let slot = (entries.len() + 1) as u32;
+        entries.push(TableSlot::VecEnumDrop(idx));
+        slot
+      });
+    };
     let mut register_indirect_sig = |arg_tys: &[IrType], ret_ty: IrType| {
       let mut params = Vec::with_capacity(1 + arg_tys.len());
       params.push(ValType::I32);
@@ -844,6 +874,71 @@ impl<'a> WasmEmitter<'a> {
     for s in &ir.structs {
       if s.is_closure_env && s.fields.iter().any(|fl| fl.ty.is_heap_rc()) {
         register_env_drop(s.id, &mut table_entries);
+      }
+    }
+    // Register recursive drop thunks for any StructPtr / EnumPtr with RC fields/payloads
+    // reachable as a `Vec` element or nested inside one.
+    let mut drop_work_s: Vec<StructId> = Vec::new();
+    let mut drop_work_e: Vec<EnumId> = Vec::new();
+    let mut seen_drop_s = vec![false; ir.structs.len()];
+    let mut seen_drop_e = vec![false; ir.enums.len()];
+    let enqueue_ty = |ty: IrType, ws: &mut Vec<StructId>, we: &mut Vec<EnumId>, ss: &mut [bool], se: &mut [bool]| {
+      match ty {
+        IrType::StructPtr(sid) => {
+          let s = &ir.structs[sid.0 as usize];
+          if !s.is_closure_env && !ss[sid.0 as usize] && s.fields.iter().any(|fl| fl.ty.is_heap_rc()) {
+            ss[sid.0 as usize] = true;
+            ws.push(sid);
+          }
+        }
+        IrType::EnumPtr(eid) => {
+          let e = &ir.enums[eid.0 as usize];
+          if !e.is_unit_only
+            && !se[eid.0 as usize]
+            && e.variants.iter().any(|v| v.payloads.iter().any(|p| p.ty.is_heap_rc()))
+          {
+            se[eid.0 as usize] = true;
+            we.push(eid);
+          }
+        }
+        _ => {}
+      }
+    };
+    for f in &ir.functions {
+      for bb in &f.blocks {
+        for inst in &bb.insts {
+          match inst {
+            IrInst::VecNew { elem_ty, .. }
+            | IrInst::VecWithCapacity { elem_ty, .. }
+            | IrInst::VecFromElems { elem_ty, .. } => {
+              enqueue_ty(*elem_ty, &mut drop_work_s, &mut drop_work_e, &mut seen_drop_s, &mut seen_drop_e);
+            }
+            IrInst::VecFromInlineArray { layout_id, .. } => {
+              let et = ir.inline_arrays[layout_id.0 as usize].elem_ty;
+              enqueue_ty(et, &mut drop_work_s, &mut drop_work_e, &mut seen_drop_s, &mut seen_drop_e);
+            }
+            IrInst::SortedMapKeys { key_ty, .. } => {
+              enqueue_ty(*key_ty, &mut drop_work_s, &mut drop_work_e, &mut seen_drop_s, &mut seen_drop_e);
+            }
+            _ => {}
+          }
+        }
+      }
+    }
+    while !drop_work_s.is_empty() || !drop_work_e.is_empty() {
+      while let Some(sid) = drop_work_s.pop() {
+        register_vec_drop_struct(sid, &mut table_entries);
+        for fl in &ir.structs[sid.0 as usize].fields {
+          enqueue_ty(fl.ty, &mut drop_work_s, &mut drop_work_e, &mut seen_drop_s, &mut seen_drop_e);
+        }
+      }
+      while let Some(eid) = drop_work_e.pop() {
+        register_vec_drop_enum(eid, &mut table_entries);
+        for v in &ir.enums[eid.0 as usize].variants {
+          for p in &v.payloads {
+            enqueue_ty(p.ty, &mut drop_work_s, &mut drop_work_e, &mut seen_drop_s, &mut seen_drop_e);
+          }
+        }
       }
     }
     for dict in &ir.dicts {
@@ -1057,8 +1152,12 @@ impl<'a> WasmEmitter<'a> {
     let uses_wasi_env = host_import_idx.contains_key(&HostImport::WasiEnvironSizesGet);
     let uses_wasi_read_line = host_import_idx.contains_key(&HostImport::WasiFdRead);
     let thunk_func_base = extra_imports + USER_FUNC_BASE + ir.functions.len() as u32;
-    let mut next_extra_fn =
-      thunk_func_base + thunk_funcs.len() as u32 + closure_thunks.len() as u32 + env_drop_structs.len() as u32;
+    let mut next_extra_fn = thunk_func_base
+      + thunk_funcs.len() as u32
+      + closure_thunks.len() as u32
+      + env_drop_structs.len() as u32
+      + vec_drop_structs.len() as u32
+      + vec_drop_enums.len() as u32;
     let trap_fn_idx = if uses_trap {
       let idx = next_extra_fn;
       next_extra_fn += 1;
@@ -1121,6 +1220,10 @@ impl<'a> WasmEmitter<'a> {
       closure_body_slot,
       env_drop_structs,
       env_drop_slot,
+      vec_drop_structs,
+      vec_drop_struct_slot,
+      vec_drop_enums,
+      vec_drop_enum_slot,
       table_entries,
       indirect_sigs,
       indirect_sig_idx,
@@ -1353,7 +1456,18 @@ impl<'a> WasmEmitter<'a> {
     for _ in &self.env_drop_structs {
       funcs.function(2); // RT_FREE type index: (i32) -> ()
     }
-    let tier2_extra_funcs = (self.closure_thunks.len() + self.env_drop_structs.len()) as u32;
+    let vec_drop_struct_func_base = env_drop_func_base + self.env_drop_structs.len() as u32;
+    for _ in &self.vec_drop_structs {
+      funcs.function(2); // (i32) -> ()
+    }
+    let vec_drop_enum_func_base = vec_drop_struct_func_base + self.vec_drop_structs.len() as u32;
+    for _ in &self.vec_drop_enums {
+      funcs.function(2); // (i32) -> ()
+    }
+    let tier2_extra_funcs = (self.closure_thunks.len()
+      + self.env_drop_structs.len()
+      + self.vec_drop_structs.len()
+      + self.vec_drop_enums.len()) as u32;
     if let Some(tty) = trap_type_idx {
       funcs.function(tty);
     }
@@ -1476,6 +1590,8 @@ impl<'a> WasmEmitter<'a> {
           TableSlot::ClosureThunk(i) => closure_thunk_func_base + i as u32,
           TableSlot::ClosureBody(fid) => self.user_fn(fid),
           TableSlot::EnvDrop(i) => env_drop_func_base + i as u32,
+          TableSlot::VecStructDrop(i) => vec_drop_struct_func_base + i as u32,
+          TableSlot::VecEnumDrop(i) => vec_drop_enum_func_base + i as u32,
         })
         .collect();
       elements.active(
@@ -1500,6 +1616,12 @@ impl<'a> WasmEmitter<'a> {
     }
     for &sid in &self.env_drop_structs {
       codes.function(&self.emit_env_drop_fn(sid));
+    }
+    for &sid in &self.vec_drop_structs {
+      codes.function(&self.emit_vec_struct_drop_fn(sid));
+    }
+    for &eid in &self.vec_drop_enums {
+      codes.function(&self.emit_vec_enum_drop_fn(eid));
     }
     if self.uses_trap {
       codes.function(&self.emit_trap_fn());
@@ -1600,6 +1722,14 @@ impl<'a> WasmEmitter<'a> {
     }
     for &sid in &self.env_drop_structs {
       func_names.append(fn_idx, &format!("__drop_env_{}", sid.0));
+      fn_idx += 1;
+    }
+    for &sid in &self.vec_drop_structs {
+      func_names.append(fn_idx, &format!("__drop_elem_struct_{}", sid.0));
+      fn_idx += 1;
+    }
+    for &eid in &self.vec_drop_enums {
+      func_names.append(fn_idx, &format!("__drop_elem_enum_{}", eid.0));
       fn_idx += 1;
     }
     if let Some(tidx) = self.trap_fn_idx {
@@ -1783,6 +1913,182 @@ impl<'a> WasmEmitter<'a> {
     }
     f.instruction(&Instruction::End);
     f
+  }
+
+  fn emit_drop_field_value(&self, f: &mut Function, base_local: u32, off: u32, fty: IrType, tmp_local: u32) {
+    if fty == IrType::FnPtr {
+      f.instruction(&Instruction::LocalGet(base_local));
+      f.instruction(&Instruction::I32Load(ma(off + 4, 2)));
+      f.instruction(&Instruction::I32Const(9));
+      f.instruction(&Instruction::Call(self.rt(RT_RC_DEC)));
+    } else if let IrType::StructPtr(child_sid) = fty
+      && self.ir.structs[child_sid.0 as usize].is_closure_env
+    {
+      f.instruction(&Instruction::LocalGet(base_local));
+      f.instruction(&Instruction::I32Load(ma(off, 2)));
+      f.instruction(&Instruction::I32Const(9));
+      f.instruction(&Instruction::Call(self.rt(RT_RC_DEC)));
+    } else if let IrType::StructPtr(child_sid) = fty
+      && let Some(&slot) = self.vec_drop_struct_slot.get(&child_sid)
+    {
+      f.instruction(&Instruction::LocalGet(base_local));
+      f.instruction(&Instruction::I32Load(ma(off, 2)));
+      f.instruction(&Instruction::LocalTee(tmp_local));
+      f.instruction(&Instruction::If(BlockType::Empty));
+      f.instruction(&Instruction::LocalGet(tmp_local));
+      f.instruction(&Instruction::I32Const(slot as i32));
+      f.instruction(&Instruction::CallIndirect {
+        type_index: 2,
+        table_index: 0,
+      });
+      f.instruction(&Instruction::End);
+    } else if let IrType::EnumPtr(child_eid) = fty
+      && let Some(&slot) = self.vec_drop_enum_slot.get(&child_eid)
+    {
+      f.instruction(&Instruction::LocalGet(base_local));
+      f.instruction(&Instruction::I32Load(ma(off, 2)));
+      f.instruction(&Instruction::LocalTee(tmp_local));
+      f.instruction(&Instruction::If(BlockType::Empty));
+      f.instruction(&Instruction::LocalGet(tmp_local));
+      f.instruction(&Instruction::I32Const(slot as i32));
+      f.instruction(&Instruction::CallIndirect {
+        type_index: 2,
+        table_index: 0,
+      });
+      f.instruction(&Instruction::End);
+    } else if let Some(kind) = fty.rc_kind() {
+      f.instruction(&Instruction::LocalGet(base_local));
+      f.instruction(&Instruction::I32Load(ma(off, 2)));
+      f.instruction(&Instruction::I32Const(rc_kind_to_i32(kind)));
+      f.instruction(&Instruction::Call(self.rt(RT_RC_DEC)));
+    }
+  }
+
+  fn emit_vec_struct_drop_fn(&self, sid: StructId) -> Function {
+    // param: 0=ptr; locals: 1=rc, 2=tmp
+    let mut f = Function::new([(2, ValType::I32)]);
+    f.instruction(&Instruction::LocalGet(0));
+    f.instruction(&Instruction::I32Eqz);
+    f.instruction(&Instruction::If(BlockType::Empty));
+    f.instruction(&Instruction::Return);
+    f.instruction(&Instruction::End);
+    f.instruction(&Instruction::LocalGet(0));
+    f.instruction(&Instruction::I32Load(ma(0, 2)));
+    f.instruction(&Instruction::LocalTee(1));
+    f.instruction(&Instruction::I32Const(0));
+    f.instruction(&Instruction::I32LeS);
+    f.instruction(&Instruction::If(BlockType::Empty));
+    f.instruction(&Instruction::Return);
+    f.instruction(&Instruction::End);
+    f.instruction(&Instruction::LocalGet(1));
+    f.instruction(&Instruction::I32Const(1));
+    f.instruction(&Instruction::I32Sub);
+    f.instruction(&Instruction::LocalTee(1));
+    f.instruction(&Instruction::LocalGet(0));
+    f.instruction(&Instruction::LocalGet(1));
+    f.instruction(&Instruction::I32Store(ma(0, 2)));
+    f.instruction(&Instruction::I32Eqz);
+    f.instruction(&Instruction::If(BlockType::Empty));
+    let fields: Vec<(u32, IrType)> = self.ir.structs[sid.0 as usize]
+      .fields
+      .iter()
+      .filter(|fl| fl.ty.is_heap_rc())
+      .map(|fl| (fl.offset, fl.ty))
+      .collect();
+    for (off, fty) in fields {
+      self.emit_drop_field_value(&mut f, 0, off, fty, 2);
+    }
+    f.instruction(&Instruction::LocalGet(0));
+    f.instruction(&Instruction::Call(self.rt(RT_FREE)));
+    f.instruction(&Instruction::End);
+    f.instruction(&Instruction::End);
+    f
+  }
+
+  fn emit_vec_enum_drop_fn(&self, eid: EnumId) -> Function {
+    // param: 0=ptr; locals: 1=rc/tag, 2=tmp
+    let mut f = Function::new([(2, ValType::I32)]);
+    f.instruction(&Instruction::LocalGet(0));
+    f.instruction(&Instruction::I32Eqz);
+    f.instruction(&Instruction::If(BlockType::Empty));
+    f.instruction(&Instruction::Return);
+    f.instruction(&Instruction::End);
+    f.instruction(&Instruction::LocalGet(0));
+    f.instruction(&Instruction::I32Load(ma(0, 2)));
+    f.instruction(&Instruction::LocalTee(1));
+    f.instruction(&Instruction::I32Const(0));
+    f.instruction(&Instruction::I32LeS);
+    f.instruction(&Instruction::If(BlockType::Empty));
+    f.instruction(&Instruction::Return);
+    f.instruction(&Instruction::End);
+    f.instruction(&Instruction::LocalGet(1));
+    f.instruction(&Instruction::I32Const(1));
+    f.instruction(&Instruction::I32Sub);
+    f.instruction(&Instruction::LocalTee(1));
+    f.instruction(&Instruction::LocalGet(0));
+    f.instruction(&Instruction::LocalGet(1));
+    f.instruction(&Instruction::I32Store(ma(0, 2)));
+    f.instruction(&Instruction::I32Eqz);
+    f.instruction(&Instruction::If(BlockType::Empty));
+    f.instruction(&Instruction::LocalGet(0));
+    f.instruction(&Instruction::I32Load(ma(4, 2)));
+    f.instruction(&Instruction::LocalSet(1));
+    for v in &self.ir.enums[eid.0 as usize].variants {
+      let rc_payloads: Vec<(u32, IrType)> = v
+        .payloads
+        .iter()
+        .filter(|p| p.ty.is_heap_rc())
+        .map(|p| (p.offset, p.ty))
+        .collect();
+      if rc_payloads.is_empty() {
+        continue;
+      }
+      f.instruction(&Instruction::LocalGet(1));
+      f.instruction(&Instruction::I32Const(v.tag as i32));
+      f.instruction(&Instruction::I32Eq);
+      f.instruction(&Instruction::If(BlockType::Empty));
+      for (off, pty) in rc_payloads {
+        self.emit_drop_field_value(&mut f, 0, off, pty, 2);
+      }
+      f.instruction(&Instruction::End);
+    }
+    f.instruction(&Instruction::LocalGet(0));
+    f.instruction(&Instruction::Call(self.rt(RT_FREE)));
+    f.instruction(&Instruction::End);
+    f.instruction(&Instruction::End);
+    f
+  }
+
+  fn wasm_vec_elem_tag(&self, elem_ty: IrType) -> i32 {
+    match elem_ty {
+      IrType::FnPtr => VEC_TAG_FN_PTR,
+      IrType::StructPtr(sid) => {
+        if self.ir.structs[sid.0 as usize].is_closure_env {
+          VEC_TAG_FN_PTR
+        } else if let Some(&slot) = self.vec_drop_struct_slot.get(&sid) {
+          (slot as i32) | VEC_TAG_DROP_FN_BIT
+        } else {
+          rc_kind_to_i32(RcKind::Simple) + 1
+        }
+      }
+      IrType::EnumPtr(eid) => {
+        if let Some(&slot) = self.vec_drop_enum_slot.get(&eid) {
+          (slot as i32) | VEC_TAG_DROP_FN_BIT
+        } else {
+          rc_kind_to_i32(RcKind::Simple) + 1
+        }
+      }
+      _ => elem_ty.rc_kind().map_or(0, |k| rc_kind_to_i32(k) + 1),
+    }
+  }
+
+  fn emit_set_vec_elem_tag(&self, f: &mut Function, vec_local: u32, elem_ty: IrType) {
+    let tag = self.wasm_vec_elem_tag(elem_ty);
+    if tag != 0 {
+      f.instruction(&Instruction::LocalGet(vec_local));
+      f.instruction(&Instruction::I32Const(tag));
+      f.instruction(&Instruction::I32Store(ma(20, 2)));
+    }
   }
 
   fn emit_user_fn(&self, ir_fn: &IrFunction) -> Function {
@@ -3607,11 +3913,7 @@ impl<'a> WasmEmitter<'a> {
         f.instruction(&Instruction::I32Const(0));
         f.instruction(&Instruction::Call(self.rt(RT_VEC_NEW)));
         f.instruction(&Instruction::LocalSet(d));
-        if *elem_ty == IrType::FnPtr {
-          f.instruction(&Instruction::LocalGet(d));
-          f.instruction(&Instruction::I32Const(9));
-          f.instruction(&Instruction::I32Store(ma(20, 2)));
-        }
+        self.emit_set_vec_elem_tag(f, d, *elem_ty);
       }
       IrInst::VecWithCapacity { dst, elem_ty, cap } => {
         let Some(d) = get(*dst) else {
@@ -3624,11 +3926,7 @@ impl<'a> WasmEmitter<'a> {
         f.instruction(&Instruction::I32WrapI64);
         f.instruction(&Instruction::Call(self.rt(RT_VEC_NEW)));
         f.instruction(&Instruction::LocalSet(d));
-        if *elem_ty == IrType::FnPtr {
-          f.instruction(&Instruction::LocalGet(d));
-          f.instruction(&Instruction::I32Const(9));
-          f.instruction(&Instruction::I32Store(ma(20, 2)));
-        }
+        self.emit_set_vec_elem_tag(f, d, *elem_ty);
       }
       IrInst::VecFromElems { dst, elem_ty, elems } => {
         let Some(d) = get(*dst) else {
@@ -3639,11 +3937,7 @@ impl<'a> WasmEmitter<'a> {
         f.instruction(&Instruction::I32Const(elems.len() as i32));
         f.instruction(&Instruction::Call(self.rt(RT_VEC_NEW)));
         f.instruction(&Instruction::LocalSet(d));
-        if *elem_ty == IrType::FnPtr {
-          f.instruction(&Instruction::LocalGet(d));
-          f.instruction(&Instruction::I32Const(9));
-          f.instruction(&Instruction::I32Store(ma(20, 2)));
-        }
+        self.emit_set_vec_elem_tag(f, d, *elem_ty);
         if !elems.is_empty() {
           f.instruction(&Instruction::LocalGet(d));
           f.instruction(&Instruction::I32Const(elems.len() as i32));
@@ -3671,6 +3965,7 @@ impl<'a> WasmEmitter<'a> {
         f.instruction(&Instruction::I32Const(layout.len as i32));
         f.instruction(&Instruction::Call(self.rt(RT_VEC_NEW)));
         f.instruction(&Instruction::LocalSet(d));
+        self.emit_set_vec_elem_tag(f, d, layout.elem_ty);
         if layout.len > 0 {
           f.instruction(&Instruction::LocalGet(d));
           f.instruction(&Instruction::I32Const(layout.len as i32));
@@ -3748,7 +4043,14 @@ impl<'a> WasmEmitter<'a> {
         f.instruction(&Instruction::I32Add);
         emit_load_packed_i64(f, *elem_ty);
         f.instruction(&Instruction::LocalSet(scratch.s64));
-        if elem_ty.is_heap_rc() {
+        if *elem_ty == IrType::FnPtr {
+          f.instruction(&Instruction::LocalGet(scratch.s64));
+          f.instruction(&Instruction::I64Const(32));
+          f.instruction(&Instruction::I64ShrU);
+          f.instruction(&Instruction::I32WrapI64);
+          f.instruction(&Instruction::LocalSet(scratch.s1));
+          self.emit_rc_inc_i32_local(f, scratch.s1);
+        } else if elem_ty.is_heap_rc() {
           f.instruction(&Instruction::LocalGet(scratch.s64));
           f.instruction(&Instruction::I32WrapI64);
           f.instruction(&Instruction::LocalSet(scratch.s1));
@@ -4036,7 +4338,14 @@ impl<'a> WasmEmitter<'a> {
         f.instruction(&Instruction::I32Add);
         emit_load_packed_i64(f, *elem_ty);
         f.instruction(&Instruction::LocalSet(scratch.s64));
-        if elem_ty.is_heap_rc() {
+        if *elem_ty == IrType::FnPtr {
+          f.instruction(&Instruction::LocalGet(scratch.s64));
+          f.instruction(&Instruction::I64Const(32));
+          f.instruction(&Instruction::I64ShrU);
+          f.instruction(&Instruction::I32WrapI64);
+          f.instruction(&Instruction::LocalSet(scratch.s1));
+          self.emit_rc_inc_i32_local(f, scratch.s1);
+        } else if elem_ty.is_heap_rc() {
           f.instruction(&Instruction::LocalGet(scratch.s64));
           f.instruction(&Instruction::I32WrapI64);
           f.instruction(&Instruction::LocalSet(scratch.s1));
@@ -4287,7 +4596,14 @@ impl<'a> WasmEmitter<'a> {
         f.instruction(&Instruction::I32Add);
         emit_load_packed_i64(f, *elem_ty);
         f.instruction(&Instruction::LocalSet(scratch.s64));
-        if elem_ty.is_heap_rc() {
+        if *elem_ty == IrType::FnPtr {
+          f.instruction(&Instruction::LocalGet(scratch.s64));
+          f.instruction(&Instruction::I64Const(32));
+          f.instruction(&Instruction::I64ShrU);
+          f.instruction(&Instruction::I32WrapI64);
+          f.instruction(&Instruction::LocalSet(scratch.s1));
+          self.emit_rc_inc_i32_local(f, scratch.s1);
+        } else if elem_ty.is_heap_rc() {
           f.instruction(&Instruction::LocalGet(scratch.s64));
           f.instruction(&Instruction::I32WrapI64);
           f.instruction(&Instruction::LocalSet(scratch.s1));
@@ -4587,6 +4903,7 @@ impl<'a> WasmEmitter<'a> {
         f.instruction(&Instruction::LocalGet(scratch.s2));
         f.instruction(&Instruction::Call(self.rt(RT_VEC_NEW)));
         f.instruction(&Instruction::LocalSet(scratch.s0));
+        self.emit_set_vec_elem_tag(f, scratch.s0, *key_ty);
         // s1 = i = 0
         f.instruction(&Instruction::I32Const(0));
         f.instruction(&Instruction::LocalSet(scratch.s1));
@@ -4815,7 +5132,14 @@ impl<'a> WasmEmitter<'a> {
         f.instruction(&Instruction::I32Add);
         emit_load_packed_i64(f, *elem_ty);
         f.instruction(&Instruction::LocalSet(scratch.s64));
-        if elem_ty.is_heap_rc() {
+        if *elem_ty == IrType::FnPtr {
+          f.instruction(&Instruction::LocalGet(scratch.s64));
+          f.instruction(&Instruction::I64Const(32));
+          f.instruction(&Instruction::I64ShrU);
+          f.instruction(&Instruction::I32WrapI64);
+          f.instruction(&Instruction::LocalSet(scratch.s1));
+          self.emit_rc_inc_i32_local(f, scratch.s1);
+        } else if elem_ty.is_heap_rc() {
           f.instruction(&Instruction::LocalGet(scratch.s64));
           f.instruction(&Instruction::I32WrapI64);
           f.instruction(&Instruction::LocalSet(scratch.s1));
