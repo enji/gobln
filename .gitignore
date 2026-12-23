@@ -1,6 +1,7 @@
-/target
-/playground
-/.gob-cache
-/.agents
-/.ruby-lsp
+.gob-cache/
+.ruby-lsp/
+/target/
+/playground/
+/benchmark/
+/.agents/
 Cargo.lock
