@@ -1,0 +1,561 @@
+//! Focused IR, Core Wasm, and Native LLVM tests for Commit 1 (`VecSetFields` partial stores &
+//! dominated bounds-check elimination) and Commit 2 (preheader `VecEnsureUnique` hoisting).
+
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use gobln::{check_program, parse_source};
+use gobln_ir::{
+  BasicBlock, BlockId, FuncId, IrFunction, IrInst, IrModule, IrType, LocalId, Ownership, StructId, Terminator,
+  layout::build_struct_layout, lower_program, optimize_vec_set_fields_and_bounds,
+};
+use gobln_llvm::{EmitMode, OptLevel, emit_llvm_ir, optimize_llvm_ir};
+use gobln_wasm::emit_wasm;
+use wasmtime::{Caller, Engine, Linker, Module, Store};
+
+static TMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
+static GOB_BIN: OnceLock<PathBuf> = OnceLock::new();
+
+#[derive(Debug)]
+struct ProcExit(i32);
+
+impl std::fmt::Display for ProcExit {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    write!(f, "proc_exit({})", self.0)
+  }
+}
+
+impl std::error::Error for ProcExit {}
+
+fn fresh_temp_dir(tag: &str) -> PathBuf {
+  let id = TMP_COUNTER.fetch_add(1, Ordering::SeqCst);
+  let dir = std::env::temp_dir().join(format!("gobln_vec_pod_opt_{tag}_{}_{id}", std::process::id()));
+  let _ = fs::remove_dir_all(&dir);
+  fs::create_dir_all(&dir).expect("create temp dir");
+  dir
+}
+
+fn gob_binary() -> &'static PathBuf {
+  GOB_BIN.get_or_init(|| {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let rt_status = Command::new("cargo")
+      .args(["build", "--offline", "-p", "gobln-runtime"])
+      .current_dir(&manifest_dir)
+      .status()
+      .expect("build gobln-runtime");
+    assert!(rt_status.success());
+    let cli_status = Command::new("cargo")
+      .args(["build", "--offline", "-p", "gobln-cli", "--bin", "gob"])
+      .current_dir(&manifest_dir)
+      .status()
+      .expect("build gob");
+    assert!(cli_status.success());
+    manifest_dir.join("target/debug/gob")
+  })
+}
+
+fn compile_ir(src: &str) -> IrModule {
+  let ast = parse_source("test.gob", src).expect("parse ok");
+  let typed = check_program("test.gob", src, &ast).unwrap_or_else(|e| panic!("typeck failed: {e:?}"));
+  lower_program(&typed)
+}
+
+fn run_wasm_checked(src: &str) -> Result<(i32, String, i32), wasmtime::Error> {
+  let ir = compile_ir(src);
+  let wasm_bytes = emit_wasm(&ir);
+  wasmparser::Validator::new()
+    .validate_all(&wasm_bytes)
+    .expect("emitted .wasm must pass wasmparser validation");
+
+  let engine = Engine::default();
+  let module = Module::new(&engine, &wasm_bytes).expect("wasmtime load");
+  let mut linker = Linker::new(&engine);
+  linker
+    .func_wrap(
+      "wasi_snapshot_preview1",
+      "proc_exit",
+      |_caller: Caller<'_, Vec<u8>>, code: i32| -> Result<(), wasmtime::Error> {
+        Err(wasmtime::Error::new(ProcExit(code)))
+      },
+    )
+    .expect("proc_exit");
+  linker
+    .func_wrap(
+      "wasi_snapshot_preview1",
+      "fd_write",
+      |mut caller: Caller<'_, Vec<u8>>, _fd: i32, iovs: i32, iovs_len: i32, nwritten: i32| -> i32 {
+        let mem = caller.get_export("memory").and_then(|e| e.into_memory()).unwrap();
+        let mut total = 0u32;
+        for i in 0..iovs_len {
+          let base = (iovs + i * 8) as usize;
+          let mut buf = [0u8; 8];
+          mem.read(&caller, base, &mut buf).unwrap();
+          let ptr = u32::from_le_bytes(buf[0..4].try_into().unwrap()) as usize;
+          let len = u32::from_le_bytes(buf[4..8].try_into().unwrap()) as usize;
+          let mut data = vec![0u8; len];
+          mem.read(&caller, ptr, &mut data).unwrap();
+          caller.data_mut().extend_from_slice(&data);
+          total += len as u32;
+        }
+        mem.write(&mut caller, nwritten as usize, &total.to_le_bytes()).unwrap();
+        0
+      },
+    )
+    .expect("fd_write");
+
+  let mut store = Store::new(&engine, Vec::new());
+  let instance = linker.instantiate(&mut store, &module).expect("instantiate");
+  let start = instance.get_typed_func::<(), ()>(&mut store, "_start").expect("_start");
+  let live_fn = instance
+    .get_typed_func::<(), i32>(&mut store, "__gob_live_allocs")
+    .expect("__gob_live_allocs");
+  let code = match start.call(&mut store, ()) {
+    Ok(()) => 0,
+    Err(err) => match err.downcast_ref::<ProcExit>() {
+      Some(ProcExit(c)) => *c,
+      None => return Err(err),
+    },
+  };
+  let live = live_fn.call(&mut store, ()).expect("live_allocs");
+  let stdout = String::from_utf8(store.into_data()).expect("utf8 stdout");
+  Ok((code, stdout, live))
+}
+
+fn verify_dual_backend(tag: &str, uses: &str, body_and_helpers: &str, expected_stdout: &str) {
+  let wasm_src = format!("{uses}\n{body_and_helpers}\nfn main() with(Console) {{ run_all(); }}\n");
+  let (code, wasm_out, live) = run_wasm_checked(&wasm_src).expect("wasm must not trap");
+  assert_eq!(code, 0, "`{tag}` wasm exited with {code}, stdout:\n{wasm_out}");
+  assert_eq!(wasm_out, expected_stdout, "`{tag}` wasm stdout mismatch");
+  assert_eq!(live, 0, "`{tag}` wasm leaked {live} allocations");
+
+  let ir = compile_ir(&wasm_src);
+  let raw_ll = emit_llvm_ir(&ir, EmitMode::Executable);
+  let _ = optimize_llvm_ir(&raw_ll, OptLevel::O2).expect("LLVM opt -O2 verifier must pass");
+
+  let native_src = format!(
+    r#"{uses}
+extern "C" {{
+  fn gob_alloc_telemetry_enabled() -> i32;
+  fn gob_get_live_allocs() -> i64;
+}}
+{body_and_helpers}
+fn main() with(Console, Ffi) {{
+  if gob_alloc_telemetry_enabled() != 1i32 {{
+    Console.println("TELEMETRY_DISABLED");
+  }} else {{
+    let before = gob_get_live_allocs();
+    run_all();
+    let after = gob_get_live_allocs();
+    if after != before {{
+      Console.println("NATIVE_LEAK={{after - before}}");
+    }} else {{
+      Console.println("NATIVE_ZERO_LEAK");
+    }}
+  }}
+}}
+"#
+  );
+  let bin = gob_binary();
+  let dir = fresh_temp_dir(tag);
+  let file = dir.join(format!("{tag}.gob"));
+  fs::write(&file, &native_src).expect("write source");
+  let out = Command::new(bin)
+    .args(["run", "--no-cache", "--target", "native"])
+    .arg(&file)
+    .output()
+    .expect("run gob native");
+  let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+  let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+  assert!(
+    out.status.success(),
+    "native `{tag}` failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+  );
+  let expected_native = format!("{expected_stdout}NATIVE_ZERO_LEAK\n");
+  assert_eq!(stdout, expected_native, "`{tag}` native stdout/leak mismatch");
+  let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn nbody_partial_vec_set_fields_and_bounds_elision() {
+  let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+  let path = manifest_dir.join("bench/gob/nbody.gob");
+  let src = fs::read_to_string(&path).expect("read nbody.gob");
+  let ast = parse_source("nbody.gob", &src).expect("parse nbody");
+  let typed = check_program("nbody.gob", &src, &ast).expect("typeck nbody");
+  let ir = lower_program(&typed);
+
+  let main_fn = ir.functions.iter().find(|f| f.name == "main").expect("main fn");
+  let mut sets = Vec::new();
+  let mut checked_gets = 0usize;
+  let mut unchecked_gets = 0usize;
+  for bb in &main_fn.blocks {
+    for inst in &bb.insts {
+      match inst {
+        IrInst::VecSetFields {
+          fields, check_bounds, ..
+        } => sets.push((fields.iter().map(|f| f.is_some()).collect::<Vec<_>>(), *check_bounds)),
+        IrInst::VecFieldGet { check_bounds: true, .. } => checked_gets += 1,
+        IrInst::VecFieldGet {
+          check_bounds: false, ..
+        } => unchecked_gets += 1,
+        _ => {}
+      }
+    }
+  }
+  assert_eq!(sets.len(), 3, "expected 3 VecSetFields in nbody main (2 in bb14, 1 in bb20)");
+  // All 3 VecSetFields are dominated by VecFieldGet(check_bounds: true).
+  for (mask, cb) in &sets {
+    assert!(!cb, "VecSetFields bounds check should be elided in nbody: {sets:?}");
+    assert_eq!(mask.len(), 7);
+  }
+  // bb14 updates only vx,vy,vz (fields 3,4,5); bb20 updates only x,y,z (fields 0,1,2).
+  assert_eq!(sets[0].0, vec![false, false, false, true, true, true, false]);
+  assert_eq!(sets[1].0, vec![false, false, false, true, true, true, false]);
+  assert_eq!(sets[2].0, vec![true, true, true, false, false, false, false]);
+  // 2 checked VecFieldGets in bb14 (bi.x, bj.x) + 1 in bb20 (b.x).
+  assert_eq!(checked_gets, 3, "expected exactly 3 checked VecFieldGets");
+  // Dead pass-through reads (8 in bb14 + 4 in bb20) must be swept.
+  // Remaining unchecked reads in bb14: bi.{y,z,vx,vy,vz,m,m,m} (8) + bj.{y,z,vx,vy,vz,m,m,m} (8) = 16;
+  // in bb20: b.{y,z,vx,vy,vz} (5) -> total 21.
+  assert_eq!(unchecked_gets, 21, "expected 21 live unchecked VecFieldGets after sweep");
+}
+
+#[test]
+fn aliasing_i_eq_j_does_not_skip_overwritten_field() {
+  let uses = "use std.testing.assert;";
+  let src = r#"
+type Pair = (x: i64, y: i64, z: i64);
+
+fn update_pair(xs: Vec[Pair], i: usize, j: usize) -> Vec[Pair] {
+  let a = xs[i];
+  let b = xs[j];
+  // Force `b` fields to be read before `xs1` is created (matches nbody's fused read order).
+  let bx = b.x;
+  let by = b.y;
+  let bz = b.z;
+  let ax = a.x + 100i64;
+  let ay = a.y;
+  let az = a.z;
+  let xs1 = vec.set(xs, i, Pair(x: ax, y: ay, z: az));
+  // `bx` was read BEFORE xs1 wrote field 0! When i == j, field 0 MUST NOT be skipped;
+  // field 2 (z) was NOT written by xs1, so it IS safely skipped.
+  vec.set(xs1, j, Pair(x: bx, y: by + 10i64, z: bz))
+}
+
+fn run_all() with(Console) {
+  let xs: Vec[Pair] = [Pair(x: 1i64, y: 2i64, z: 3i64), Pair(x: 4i64, y: 5i64, z: 6i64)];
+  let same = update_pair(xs, 0usize, 0usize);
+  assert(same[0usize].x == 1i64 && same[0usize].y == 12i64 && same[0usize].z == 3i64);
+  let diff = update_pair(xs, 0usize, 1usize);
+  assert(diff[0usize].x == 101i64 && diff[0usize].y == 2i64 && diff[0usize].z == 3i64);
+  assert(diff[1usize].x == 4i64 && diff[1usize].y == 15i64 && diff[1usize].z == 6i64);
+  Console.println("ok_alias_i_eq_j");
+}
+"#;
+  verify_dual_backend("alias_i_eq_j", uses, src, "ok_alias_i_eq_j\n");
+
+  let ir = compile_ir(&format!("{uses}\n{src}\nfn main() with(Console) {{ run_all(); }}\n"));
+  let sets: Vec<_> = ir
+    .functions
+    .iter()
+    .filter(|f| f.name.contains("update_pair") || f.name.contains("run_all") || f.name == "main")
+    .flat_map(|f| &f.blocks)
+    .flat_map(|b| &b.insts)
+    .filter_map(|i| match i {
+      IrInst::VecSetFields { fields, .. } => Some(fields.iter().map(|x| x.is_some()).collect::<Vec<_>>()),
+      _ => None,
+    })
+    .collect();
+  assert!(
+    sets.len() >= 2 && sets.len() % 2 == 0,
+    "expected pairs of VecSetFields in {:?}: {sets:?}",
+    ir.functions.iter().map(|f| &f.name).collect::<Vec<_>>()
+  );
+  // Each pair: first writes only x (0); second MUST write both x (0) AND y (1), skipping only z (2).
+  for pair in sets.chunks_exact(2) {
+    assert_eq!(pair[0], vec![true, false, false]);
+    assert_eq!(pair[1], vec![true, true, false]);
+  }
+}
+
+#[test]
+fn cow_partial_vec_set_fields_and_bounds_check_after_push_pop() {
+  let uses = "use std.testing.assert;";
+  let src = r#"
+type Pair = (x: i64, y: i64, z: i64);
+
+fn bump_y_after_push(xs: Vec[Pair], i: usize) -> Vec[Pair] {
+  let a = xs[i];
+  let xs1 = vec.push(xs, Pair(x: 9i64, y: 9i64, z: 9i64));
+  let (xs2, _popped) = vec.pop(xs1);
+  vec.set(xs2, i, Pair(x: a.x, y: a.y + 1i64, z: a.z))
+}
+
+fn cow_partial(xs: Vec[Pair]) -> (Vec[Pair], Vec[Pair]) {
+  let a = xs[0usize];
+  let ys = vec.set(xs, 0usize, Pair(x: a.x, y: a.y + 50i64, z: a.z));
+  (xs, ys)
+}
+
+fn run_all() with(Console) {
+  let xs: Vec[Pair] = [Pair(x: 1i64, y: 2i64, z: 3i64)];
+  let (orig, upd) = cow_partial(xs);
+  assert(orig[0usize].x == 1i64 && orig[0usize].y == 2i64 && orig[0usize].z == 3i64);
+  assert(upd[0usize].x == 1i64 && upd[0usize].y == 52i64 && upd[0usize].z == 3i64);
+  let bp = bump_y_after_push(orig, 0usize);
+  assert(bp[0usize].x == 1i64 && bp[0usize].y == 3i64 && bp[0usize].z == 3i64);
+  Console.println("ok_cow_push_pop");
+}
+"#;
+  verify_dual_backend("cow_push_pop", uses, src, "ok_cow_push_pop\n");
+
+  let ir = compile_ir(&format!("{uses}\n{src}\nfn main() with(Console) {{ run_all(); }}\n"));
+  let all_insts: Vec<_> = ir
+    .functions
+    .iter()
+    .filter(|f| f.name.contains("bump_y_after_push") || f.name.contains("run_all") || f.name == "main")
+    .flat_map(|f| &f.blocks)
+    .flat_map(|b| &b.insts)
+    .collect();
+  let pop_pos = all_insts
+    .iter()
+    .position(|i| matches!(i, IrInst::VecPop { .. }))
+    .unwrap_or_else(|| panic!("VecPop not found in {:?}", ir.functions.iter().map(|f| &f.name).collect::<Vec<_>>()));
+  let set = all_insts[pop_pos + 1..]
+    .iter()
+    .find_map(|i| match i {
+      IrInst::VecSetFields {
+        fields, check_bounds, ..
+      } => Some((fields.iter().map(|x| x.is_some()).collect::<Vec<_>>(), *check_bounds)),
+      _ => None,
+    })
+    .expect("VecSetFields after VecPop");
+  // push/pop invalidates both `checked_groups` and `field_origin`!
+  assert!(set.1, "VecSetFields after push/pop must keep check_bounds: true");
+  assert_eq!(set.0, vec![true, true, true]);
+}
+
+#[test]
+fn oob_vec_set_fields_traps_on_wasm() {
+  let src = r#"
+type Pair = (x: i64, y: i64);
+fn main() with(Console) {
+  let xs: Vec[Pair] = [Pair(x: 1i64, y: 2i64)];
+  let ys = vec.set(xs, 5usize, Pair(x: 3i64, y: 4i64));
+  Console.println("{len(ys)}");
+}
+"#;
+  let res = run_wasm_checked(src);
+  assert!(res.is_err(), "OOB VecSetFields must trap on Wasm");
+}
+
+#[test]
+fn swap_reverse_and_reassigned_index_invalidate_origins() {
+  let sid = StructId(0);
+  let sl = build_struct_layout(sid, "Pair".into(), vec![("x".into(), IrType::I64), ("y".into(), IrType::I64)]);
+  let mk_module = |insts: Vec<IrInst>| IrModule {
+    functions: vec![IrFunction {
+      id: FuncId(0),
+      name: "test".into(),
+      params: vec![
+        (LocalId(0), IrType::VecPtr, Ownership::Owned),
+        (LocalId(1), IrType::Usize, Ownership::Borrowed),
+        (LocalId(2), IrType::Usize, Ownership::Borrowed),
+      ],
+      ret_type: IrType::VecPtr,
+      locals: vec![
+        IrType::VecPtr, // 0: v
+        IrType::Usize,  // 1: i
+        IrType::Usize,  // 2: j
+        IrType::I64,    // 3: f0
+        IrType::I64,    // 4: f1
+        IrType::VecPtr, // 5: v1
+        IrType::VecPtr, // 6: v2
+      ],
+      blocks: vec![BasicBlock {
+        id: BlockId(0),
+        insts,
+        inst_locs: Vec::new(),
+        term: Terminator::Return { value: Some(LocalId(6)) },
+      }],
+      effects: gobln_ir::FnEffectFlags::empty(),
+    }],
+    module_name: None,
+    source_locs: Vec::new(),
+    structs: vec![sl.clone()],
+    enums: Vec::new(),
+    inline_arrays: Vec::new(),
+    dicts: Vec::new(),
+    extern_fns: Vec::new(),
+    strings: Vec::new(),
+    entry_func: None,
+    exports: Vec::new(),
+    tests: Vec::new(),
+    required_runtime_features: Default::default(),
+  };
+
+  // Case 1: VecSwap invalidates field_origin but preserves len (check_bounds -> false).
+  let mut m_swap = mk_module(vec![
+    IrInst::VecFieldGet {
+      dst: LocalId(3),
+      vec: LocalId(0),
+      index: LocalId(1),
+      index_ty: IrType::Usize,
+      struct_id: sid,
+      field_idx: 0,
+      check_bounds: true,
+    },
+    IrInst::VecFieldGet {
+      dst: LocalId(4),
+      vec: LocalId(0),
+      index: LocalId(1),
+      index_ty: IrType::Usize,
+      struct_id: sid,
+      field_idx: 1,
+      check_bounds: false,
+    },
+    IrInst::VecSwap {
+      dst: LocalId(5),
+      vec: LocalId(0),
+      i: LocalId(1),
+      j: LocalId(2),
+      elem_ty: IrType::StructPtr(sid),
+    },
+    IrInst::VecSetFields {
+      dst: LocalId(6),
+      vec: LocalId(5),
+      index: LocalId(1),
+      index_ty: IrType::Usize,
+      struct_id: sid,
+      fields: vec![Some(LocalId(3)), Some(LocalId(4))],
+      check_bounds: true,
+      assume_unique: false,
+    },
+  ]);
+  optimize_vec_set_fields_and_bounds(&mut m_swap);
+  match &m_swap.functions[0].blocks[0].insts[3] {
+    IrInst::VecSetFields {
+      fields, check_bounds, ..
+    } => {
+      assert_eq!(*fields, vec![Some(LocalId(3)), Some(LocalId(4))]);
+      assert!(!*check_bounds, "VecSwap preserves len so bounds check stays elided");
+    }
+    other => panic!("unexpected inst: {other:?}"),
+  }
+
+  // Case 2: VecReverse invalidates field_origin but preserves len (check_bounds -> false).
+  let mut m_rev = mk_module(vec![
+    IrInst::VecFieldGet {
+      dst: LocalId(3),
+      vec: LocalId(0),
+      index: LocalId(1),
+      index_ty: IrType::Usize,
+      struct_id: sid,
+      field_idx: 0,
+      check_bounds: true,
+    },
+    IrInst::VecReverse {
+      dst: LocalId(5),
+      vec: LocalId(0),
+      elem_ty: IrType::StructPtr(sid),
+    },
+    IrInst::VecSetFields {
+      dst: LocalId(6),
+      vec: LocalId(5),
+      index: LocalId(1),
+      index_ty: IrType::Usize,
+      struct_id: sid,
+      fields: vec![Some(LocalId(3)), None],
+      check_bounds: true,
+      assume_unique: false,
+    },
+  ]);
+  optimize_vec_set_fields_and_bounds(&mut m_rev);
+  match &m_rev.functions[0].blocks[0].insts[2] {
+    IrInst::VecSetFields {
+      fields, check_bounds, ..
+    } => {
+      assert_eq!(fields[0], Some(LocalId(3)));
+      assert!(!*check_bounds);
+    }
+    other => panic!("unexpected inst: {other:?}"),
+  }
+
+  // Case 3: Reassigned index invalidates both field_origin and checked_groups.
+  let mut m_reidx = mk_module(vec![
+    IrInst::VecFieldGet {
+      dst: LocalId(3),
+      vec: LocalId(0),
+      index: LocalId(1),
+      index_ty: IrType::Usize,
+      struct_id: sid,
+      field_idx: 0,
+      check_bounds: true,
+    },
+    IrInst::Copy {
+      dst: LocalId(1),
+      src: LocalId(2),
+    },
+    IrInst::VecSetFields {
+      dst: LocalId(6),
+      vec: LocalId(0),
+      index: LocalId(1),
+      index_ty: IrType::Usize,
+      struct_id: sid,
+      fields: vec![Some(LocalId(3)), None],
+      check_bounds: true,
+      assume_unique: false,
+    },
+  ]);
+  optimize_vec_set_fields_and_bounds(&mut m_reidx);
+  match &m_reidx.functions[0].blocks[0].insts[2] {
+    IrInst::VecSetFields {
+      fields, check_bounds, ..
+    } => {
+      assert_eq!(fields[0], Some(LocalId(3)));
+      assert!(*check_bounds, "reassigned index must keep check_bounds: true");
+    }
+    other => panic!("unexpected inst: {other:?}"),
+  }
+
+  // Case 4: All-unchanged VecSetFields with check_bounds: false becomes Copy; with check_bounds: true stays.
+  let mut m_noop = mk_module(vec![
+    IrInst::VecFieldGet {
+      dst: LocalId(3),
+      vec: LocalId(0),
+      index: LocalId(1),
+      index_ty: IrType::Usize,
+      struct_id: sid,
+      field_idx: 0,
+      check_bounds: true,
+    },
+    IrInst::VecFieldGet {
+      dst: LocalId(4),
+      vec: LocalId(0),
+      index: LocalId(1),
+      index_ty: IrType::Usize,
+      struct_id: sid,
+      field_idx: 1,
+      check_bounds: false,
+    },
+    IrInst::VecSetFields {
+      dst: LocalId(6),
+      vec: LocalId(0),
+      index: LocalId(1),
+      index_ty: IrType::Usize,
+      struct_id: sid,
+      fields: vec![Some(LocalId(3)), Some(LocalId(4))],
+      check_bounds: true,
+      assume_unique: false,
+    },
+  ]);
+  optimize_vec_set_fields_and_bounds(&mut m_noop);
+  assert!(
+    matches!(m_noop.functions[0].blocks[0].insts[1], IrInst::Copy { dst: LocalId(6), src: LocalId(0) }),
+    "all-unchanged dominated VecSetFields should become Copy, got {:?}",
+    m_noop.functions[0].blocks[0].insts
+  );
+}

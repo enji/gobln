@@ -2502,6 +2502,8 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
         index,
         struct_id,
         fields,
+        check_bounds,
+        assume_unique,
         ..
       } => {
         let vp = self.load_local(ir_fn, *vec);
@@ -2509,48 +2511,67 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
         let pod = gobln_ir::pod_vec_elem_layout(&self.ir.structs, *struct_id, gobln_ir::PodTarget::Native64)
           .expect("pod layout");
         let sl = self.ir.structs[struct_id.0 as usize].clone();
-        // Pre-load all field values before any potential mutation or CoW.
-        let field_vals: Vec<String> = fields.iter().map(|&fl| self.load_local(ir_fn, fl)).collect();
-        let len_p = self.tmp();
-        let len = self.tmp();
-        let oob = self.tmp();
-        let l_trap = self.tmp();
-        let l_ok = self.tmp();
-        let l_cow = self.tmp();
-        let l_write = self.tmp();
-        let (trap_l, ok_l, cow_l, write_l) = (&l_trap[1..], &l_ok[1..], &l_cow[1..], &l_write[1..]);
-        let _ = writeln!(self.out, "  {len_p} = getelementptr i8, ptr {vp}, i64 8");
-        let _ = writeln!(self.out, "  {len} = load i64, ptr {len_p}, align 8");
-        let _ = writeln!(self.out, "  {oob} = icmp uge i64 {idx}, {len}");
-        let _ = writeln!(self.out, "  br i1 {oob}, label %{trap_l}, label %{ok_l}");
-        let _ = writeln!(self.out, "{trap_l}:");
-        let _ = writeln!(self.out, "  call void @llvm.trap()");
-        let _ = writeln!(self.out, "  unreachable");
-        let _ = writeln!(self.out, "{ok_l}:");
-        let rc = self.tmp();
-        let is_uniq = self.tmp();
-        let _ = writeln!(self.out, "  {rc} = load i64, ptr {vp}, align 8");
-        let _ = writeln!(self.out, "  {is_uniq} = icmp eq i64 {rc}, 1");
-        let _ = writeln!(self.out, "  br i1 {is_uniq}, label %{write_l}, label %{cow_l}");
-        let _ = writeln!(self.out, "{cow_l}:");
-        let cow_v = self.tmp();
-        let _ = writeln!(self.out, "  {cow_v} = call ptr @gob_vec_ensure_unique(ptr {vp}, i64 0)");
-        let _ = writeln!(self.out, "  br label %{write_l}");
-        let _ = writeln!(self.out, "{write_l}:");
-        let u = self.tmp();
-        let _ = writeln!(self.out, "  {u} = phi ptr [ {vp}, %{ok_l} ], [ {cow_v}, %{cow_l} ]");
-        let dp = self.tmp();
-        let data = self.tmp();
-        let off = self.tmp();
-        let ep = self.tmp();
-        let _ = writeln!(self.out, "  {dp} = getelementptr i8, ptr {u}, i64 32");
-        let _ = writeln!(self.out, "  {data} = load ptr, ptr {dp}, align 8");
-        let _ = writeln!(self.out, "  {off} = mul i64 {idx}, {}", pod.stride);
-        let _ = writeln!(self.out, "  {ep} = getelementptr i8, ptr {data}, i64 {off}");
-        for (fi, fval) in field_vals.iter().enumerate() {
-          self.store_mem_at(&ep, pod.field_offsets[fi] as u64, sl.fields[fi].ty, fval);
+        // Pre-load only modified field values before any potential mutation or CoW.
+        let field_vals: Vec<(usize, String)> = fields
+          .iter()
+          .enumerate()
+          .filter_map(|(fi, fl_opt)| fl_opt.map(|fl| (fi, self.load_local(ir_fn, fl))))
+          .collect();
+        if *check_bounds {
+          let len_p = self.tmp();
+          let len = self.tmp();
+          let oob = self.tmp();
+          let l_trap = self.tmp();
+          let l_ok = self.tmp();
+          let (trap_l, ok_l) = (&l_trap[1..], &l_ok[1..]);
+          let _ = writeln!(self.out, "  {len_p} = getelementptr i8, ptr {vp}, i64 8");
+          let _ = writeln!(self.out, "  {len} = load i64, ptr {len_p}, align 8");
+          let _ = writeln!(self.out, "  {oob} = icmp uge i64 {idx}, {len}");
+          let _ = writeln!(self.out, "  br i1 {oob}, label %{trap_l}, label %{ok_l}");
+          let _ = writeln!(self.out, "{trap_l}:");
+          let _ = writeln!(self.out, "  call void @llvm.trap()");
+          let _ = writeln!(self.out, "  unreachable");
+          let _ = writeln!(self.out, "{ok_l}:");
         }
-        self.store_local(ir_fn, *dst, &u);
+        if field_vals.is_empty() {
+          self.store_local(ir_fn, *dst, &vp);
+        } else {
+          let u = if *assume_unique {
+            vp.clone()
+          } else {
+            let l_cow = self.tmp();
+            let l_write = self.tmp();
+            let l_from = self.tmp();
+            let (cow_l, write_l, from_l) = (&l_cow[1..], &l_write[1..], &l_from[1..]);
+            let _ = writeln!(self.out, "  br label %{from_l}");
+            let _ = writeln!(self.out, "{from_l}:");
+            let rc = self.tmp();
+            let is_uniq = self.tmp();
+            let _ = writeln!(self.out, "  {rc} = load i64, ptr {vp}, align 8");
+            let _ = writeln!(self.out, "  {is_uniq} = icmp eq i64 {rc}, 1");
+            let _ = writeln!(self.out, "  br i1 {is_uniq}, label %{write_l}, label %{cow_l}");
+            let _ = writeln!(self.out, "{cow_l}:");
+            let cow_v = self.tmp();
+            let _ = writeln!(self.out, "  {cow_v} = call ptr @gob_vec_ensure_unique(ptr {vp}, i64 0)");
+            let _ = writeln!(self.out, "  br label %{write_l}");
+            let _ = writeln!(self.out, "{write_l}:");
+            let u = self.tmp();
+            let _ = writeln!(self.out, "  {u} = phi ptr [ {vp}, %{from_l} ], [ {cow_v}, %{cow_l} ]");
+            u
+          };
+          let dp = self.tmp();
+          let data = self.tmp();
+          let off = self.tmp();
+          let ep = self.tmp();
+          let _ = writeln!(self.out, "  {dp} = getelementptr i8, ptr {u}, i64 32");
+          let _ = writeln!(self.out, "  {data} = load ptr, ptr {dp}, align 8");
+          let _ = writeln!(self.out, "  {off} = mul i64 {idx}, {}", pod.stride);
+          let _ = writeln!(self.out, "  {ep} = getelementptr i8, ptr {data}, i64 {off}");
+          for (fi, fval) in &field_vals {
+            self.store_mem_at(&ep, pod.field_offsets[*fi] as u64, sl.fields[*fi].ty, fval);
+          }
+          self.store_local(ir_fn, *dst, &u);
+        }
       }
       IrInst::VecPop {
         dst,

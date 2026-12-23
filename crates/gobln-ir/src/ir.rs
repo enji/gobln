@@ -728,7 +728,12 @@ pub enum IrInst {
     index: LocalId,
     index_ty: IrType,
     struct_id: StructId,
-    fields: Vec<LocalId>,
+    /// `None` entries are proven unchanged from the same `(vec, index)` cell and skipped by backends.
+    fields: Vec<Option<LocalId>>,
+    /// When `false`, strictly dominated by a bounds check on the same length-equivalent `(vec, index)`.
+    check_bounds: bool,
+    /// When `true`, uniqueness (`rc == 1`) is guaranteed by a hoisted preheader `VecEnsureUnique`.
+    assume_unique: bool,
   },
   /// FBIP: mutates in-place when `rc == 1`, CoW when `rc > 1`. Returns `(Vec[T], Option[T])`.
   VecPop {

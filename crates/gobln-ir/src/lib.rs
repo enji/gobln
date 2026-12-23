@@ -24,7 +24,7 @@ pub use lower::{
   OPTION_TAG_NONE, OPTION_TAG_SOME, RESULT_TAG_ERR, RESULT_TAG_OK, STEP_TAG_CONTINUE, STEP_TAG_STOP, lower_program,
   lower_program_for_reactor, lower_program_for_tests, lower_program_raw,
 };
-pub use opt::{OptOptions, fuse_pod_vec_accesses, optimize_pre_rc, total_ir_ops};
+pub use opt::{OptOptions, fuse_pod_vec_accesses, optimize_pre_rc, optimize_vec_set_fields_and_bounds, total_ir_ops};
 pub use rc::{inline_array_elem_needs_drop, insert_reference_counting, promote_escaping_inline_arrays};
 pub use sroa::run_sroa;
 

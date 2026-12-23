@@ -1363,7 +1363,9 @@ pub fn fuse_pod_vec_accesses(module: &mut IrModule) {
             index,
             index_ty,
             struct_id,
-            fields,
+            fields: fields.into_iter().map(Some).collect(),
+            check_bounds: true,
+            assume_unique: false,
           },
         );
       }
@@ -1381,6 +1383,239 @@ pub fn fuse_pod_vec_accesses(module: &mut IrModule) {
           } else {
             new_insts.push(inst);
           }
+          new_locs.push(loc);
+        }
+        bb.insts = new_insts;
+        bb.inst_locs = new_locs;
+      }
+    }
+  }
+}
+
+/// Optimizes `VecSetFields` by:
+/// 1. Skipping stores for fields proven unchanged from the same `(len_root, index, struct_id, field_idx)`
+///    cell with no intervening write to that field (conservatively across *all* indices so `i == j` stays sound)
+///    and no intervening value-invalidating op (`VecSwap`, `VecReverse`, `VecSet`, calls, etc.).
+/// 2. Eliminating redundant `VecSetFields` / `VecFieldGet` bounds checks when strictly dominated within the
+///    same basic block by a checked access on the same `(len_root, index)`.
+/// 3. Turning all-unchanged `VecSetFields { check_bounds: false }` into `Copy`, and sweeping now-unused
+///    `VecFieldGet { check_bounds: false }` instructions.
+pub fn optimize_vec_set_fields_and_bounds(module: &mut IrModule) {
+  for func in &mut module.functions {
+    let mut any_changed = false;
+
+    for bb in &mut func.blocks {
+      let mut next_root: u32 = 1;
+      let mut len_root: HashMap<LocalId, u32> = HashMap::new();
+      let mut checked_groups: HashSet<(u32, LocalId)> = HashSet::new();
+      // Maps a field value local to (len_root, index_local, struct_id, field_idx).
+      let mut field_origin: HashMap<LocalId, (u32, LocalId, crate::ir::StructId, usize)> = HashMap::new();
+      // Bitmask of field indices overwritten by any VecSetFields on (len_root, struct_id).
+      let mut written_fields: HashMap<(u32, crate::ir::StructId), u32> = HashMap::new();
+
+      let get_or_alloc_root = |l: LocalId, len_root: &mut HashMap<LocalId, u32>, next_root: &mut u32| -> u32 {
+        *len_root.entry(l).or_insert_with(|| {
+          let id = *next_root;
+          *next_root += 1;
+          id
+        })
+      };
+
+      let invalidate_redef = |d: LocalId,
+                              len_root: &mut HashMap<LocalId, u32>,
+                              checked_groups: &mut HashSet<(u32, LocalId)>,
+                              field_origin: &mut HashMap<LocalId, (u32, LocalId, crate::ir::StructId, usize)>| {
+        len_root.remove(&d);
+        checked_groups.retain(|&(_, idx)| idx != d);
+        field_origin.remove(&d);
+        field_origin.retain(|_, &mut (_, idx, _, _)| idx != d);
+      };
+
+      for idx in 0..bb.insts.len() {
+        let mut replacement: Option<IrInst> = None;
+
+        match bb.insts[idx].clone() {
+          IrInst::Copy { dst, src } => {
+            let src_root = len_root.get(&src).copied();
+            invalidate_redef(dst, &mut len_root, &mut checked_groups, &mut field_origin);
+            if let Some(r) = src_root {
+              len_root.insert(dst, r);
+            }
+          }
+          IrInst::VecFieldGet {
+            dst,
+            vec,
+            index,
+            index_ty,
+            struct_id,
+            field_idx,
+            check_bounds,
+          } => {
+            let root = get_or_alloc_root(vec, &mut len_root, &mut next_root);
+            let new_check = if check_bounds {
+              if checked_groups.contains(&(root, index)) {
+                false
+              } else {
+                checked_groups.insert((root, index));
+                true
+              }
+            } else {
+              false
+            };
+            if new_check != check_bounds {
+              replacement = Some(IrInst::VecFieldGet {
+                dst,
+                vec,
+                index,
+                index_ty,
+                struct_id,
+                field_idx,
+                check_bounds: new_check,
+              });
+              any_changed = true;
+            }
+            // Invalidate old bindings of `dst` before recording its field origin.
+            // Only record origin if `dst` didn't alias `vec` or `index`.
+            invalidate_redef(dst, &mut len_root, &mut checked_groups, &mut field_origin);
+            if dst != vec && dst != index {
+              field_origin.insert(dst, (root, index, struct_id, field_idx));
+            }
+          }
+          IrInst::VecSetFields {
+            dst,
+            vec,
+            index,
+            index_ty,
+            struct_id,
+            fields,
+            check_bounds,
+            assume_unique,
+          } => {
+            let root = get_or_alloc_root(vec, &mut len_root, &mut next_root);
+            let prior_written = written_fields.get(&(root, struct_id)).copied().unwrap_or(0);
+
+            // Evaluate ALL fields before updating `written_fields` (safe under `i == j`).
+            let mut new_fields = fields.clone();
+            let mut new_write_mask: u32 = 0;
+            let mut fields_changed = false;
+            for (fi, slot) in new_fields.iter_mut().enumerate() {
+              debug_assert!(fi < 32, "VecSetFields bitmask only supports up to 32 fields");
+              if let Some(fl_id) = *slot {
+                let unchanged = field_origin
+                  .get(&fl_id)
+                  .is_some_and(|&(or, oidx, osid, ofi)| or == root && oidx == index && osid == struct_id && ofi == fi)
+                  && (prior_written & (1u32 << fi)) == 0;
+                if unchanged {
+                  *slot = None;
+                  fields_changed = true;
+                } else {
+                  new_write_mask |= 1u32 << fi;
+                }
+              }
+            }
+
+            let new_check = if check_bounds {
+              if checked_groups.contains(&(root, index)) {
+                false
+              } else {
+                checked_groups.insert((root, index));
+                true
+              }
+            } else {
+              false
+            };
+
+            if new_write_mask == 0 && !new_check {
+              replacement = Some(IrInst::Copy { dst, src: vec });
+              any_changed = true;
+            } else if fields_changed || new_check != check_bounds {
+              replacement = Some(IrInst::VecSetFields {
+                dst,
+                vec,
+                index,
+                index_ty,
+                struct_id,
+                fields: new_fields,
+                check_bounds: new_check,
+                assume_unique,
+              });
+              any_changed = true;
+            }
+
+            invalidate_redef(dst, &mut len_root, &mut checked_groups, &mut field_origin);
+            // Length is preserved across VecSetFields; values are overwritten only for bits in `new_write_mask`.
+            len_root.insert(dst, root);
+            if new_write_mask != 0 {
+              *written_fields.entry((root, struct_id)).or_insert(0) |= new_write_mask;
+            }
+          }
+          // Length-preserving, value-preserving uniqueness op.
+          IrInst::VecEnsureUnique { dst, vec, .. } => {
+            let root = get_or_alloc_root(vec, &mut len_root, &mut next_root);
+            invalidate_redef(dst, &mut len_root, &mut checked_groups, &mut field_origin);
+            len_root.insert(dst, root);
+          }
+          // Length-preserving, value-mutating ops: keep `len_root` & `checked_groups`,
+          // but invalidate `field_origin` and `written_fields` for that `len_root`.
+          IrInst::VecSet { dst, vec, .. }
+          | IrInst::VecSwap { dst, vec, .. }
+          | IrInst::VecReverse { dst, vec, .. } => {
+            let root = get_or_alloc_root(vec, &mut len_root, &mut next_root);
+            field_origin.retain(|_, &mut (r, _, _, _)| r != root);
+            written_fields.retain(|&(r, _), _| r != root);
+            invalidate_redef(dst, &mut len_root, &mut checked_groups, &mut field_origin);
+            len_root.insert(dst, root);
+          }
+          other => {
+            if may_mutate_vec_or_alias(&other) {
+              checked_groups.clear();
+              field_origin.clear();
+              written_fields.clear();
+              len_root.clear();
+            } else {
+              for d in inst_defs(&other) {
+                invalidate_redef(d, &mut len_root, &mut checked_groups, &mut field_origin);
+              }
+            }
+          }
+        }
+
+        if let Some(rep) = replacement {
+          bb.insts[idx] = rep;
+        }
+      }
+    }
+
+    if any_changed {
+      // Sweep unused `VecFieldGet { check_bounds: false }` (never drop trapping `check_bounds: true`).
+      let mut total_uses: HashMap<LocalId, usize> = HashMap::new();
+      for bb in &func.blocks {
+        for inst in &bb.insts {
+          for u in inst_uses(inst) {
+            *total_uses.entry(u).or_insert(0) += 1;
+          }
+        }
+        let mut term = bb.term.clone();
+        visit_term_uses_mut(&mut term, |l| {
+          *total_uses.entry(*l).or_insert(0) += 1;
+        });
+      }
+
+      for bb in &mut func.blocks {
+        let mut new_insts = Vec::with_capacity(bb.insts.len());
+        let mut new_locs = Vec::with_capacity(bb.inst_locs.len());
+        for (idx, inst) in bb.insts.drain(..).enumerate() {
+          let loc = bb.inst_locs.get(idx).copied().flatten();
+          if let IrInst::VecFieldGet {
+            dst,
+            check_bounds: false,
+            ..
+          } = inst
+            && total_uses.get(&dst).copied().unwrap_or(0) == 0
+          {
+            continue;
+          }
+          new_insts.push(inst);
           new_locs.push(loc);
         }
         bb.insts = new_insts;

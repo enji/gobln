@@ -375,9 +375,22 @@ pub fn inst_local_effect_flags(inst: &IrInst) -> FnEffectFlags {
     IrInst::VecFieldGet { check_bounds, .. } | IrInst::SliceFieldGet { check_bounds, .. } => {
       if *check_bounds { t } else { FnEffectFlags::empty() }
     }
+    IrInst::VecSetFields {
+      check_bounds,
+      assume_unique,
+      ..
+    } => {
+      let mut flags = FnEffectFlags::empty();
+      if *check_bounds {
+        flags = flags.union(t);
+      }
+      if !*assume_unique {
+        flags = flags.union(a);
+      }
+      flags
+    }
     IrInst::InlineArraySet { .. }
     | IrInst::VecSet { .. }
-    | IrInst::VecSetFields { .. }
     | IrInst::VecSwap { .. }
     | IrInst::SliceFromVec { .. }
     | IrInst::SliceFromSlice { .. }
@@ -710,7 +723,7 @@ pub fn visit_inst_locals_mut(inst: &mut IrInst, mut f: impl FnMut(&mut LocalId, 
     } => {
       f(vec, false);
       f(index, false);
-      for fl in fields {
+      for fl in fields.iter_mut().flatten() {
         f(fl, false);
       }
       f(dst, true);

@@ -999,7 +999,7 @@ fn inst_borrowed_uses(inst: &IrInst, callee_borrows: &[Vec<bool>]) -> Vec<LocalI
     IrInst::VecSetFields { index, fields, .. } => {
       let mut out = Vec::with_capacity(1 + fields.len());
       out.push(*index);
-      out.extend_from_slice(fields);
+      out.extend(fields.iter().copied().flatten());
       out
     }
     IrInst::VecEnsureUnique { extra_cap, .. } => vec![*extra_cap],

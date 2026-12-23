@@ -1231,7 +1231,7 @@ impl<'a> WasmEmitter<'a> {
             | IrInst::VecGetRaw { .. }
             | IrInst::VecFieldGet { check_bounds: true, .. }
             | IrInst::VecSet { .. }
-            | IrInst::VecSetFields { .. }
+            | IrInst::VecSetFields { check_bounds: true, .. }
             | IrInst::VecSwap { .. }
             | IrInst::SliceGetRaw { .. }
             | IrInst::SliceFieldGet { check_bounds: true, .. }
@@ -5124,6 +5124,8 @@ impl<'a> WasmEmitter<'a> {
         index_ty,
         struct_id,
         fields,
+        check_bounds,
+        assume_unique,
       } => {
         let Some(d) = get(*dst) else {
           return;
@@ -5132,28 +5134,44 @@ impl<'a> WasmEmitter<'a> {
         let pod = gobln_ir::pod_vec_elem_layout(&self.ir.structs, *struct_id, gobln_ir::PodTarget::Wasm32)
           .expect("wasm pod layout");
         let sl = &self.ir.structs[struct_id.0 as usize];
-        emit_index_as_i32(f, get(*index).expect("idx"), *index_ty);
-        f.instruction(&Instruction::LocalTee(scratch.s0));
-        f.instruction(&Instruction::LocalGet(v));
-        f.instruction(&Instruction::I32Load(ma(4, 2)));
-        f.instruction(&Instruction::I32GeU);
-        f.instruction(&Instruction::If(BlockType::Empty));
-        self.emit_trap_call(f, "index out of bounds", loc);
-        f.instruction(&Instruction::End);
-        // Fast path when rc == 1; cold CoW ensure_unique when rc > 1 (zero temp heap alloc).
-        f.instruction(&Instruction::LocalGet(v));
-        f.instruction(&Instruction::I32Load(ma(0, 2)));
-        f.instruction(&Instruction::I32Const(1));
-        f.instruction(&Instruction::I32Eq);
-        f.instruction(&Instruction::If(BlockType::Empty));
-        f.instruction(&Instruction::LocalGet(v));
-        f.instruction(&Instruction::LocalSet(scratch.s1));
-        f.instruction(&Instruction::Else);
-        f.instruction(&Instruction::LocalGet(v));
-        f.instruction(&Instruction::I32Const(0));
-        f.instruction(&Instruction::Call(self.rt(RT_VEC_ENSURE_UNIQUE)));
-        f.instruction(&Instruction::LocalSet(scratch.s1));
-        f.instruction(&Instruction::End);
+        let has_writes = fields.iter().any(|fl| fl.is_some());
+        if *check_bounds || has_writes {
+          emit_index_as_i32(f, get(*index).expect("idx"), *index_ty);
+          f.instruction(&Instruction::LocalSet(scratch.s0));
+        }
+        if *check_bounds {
+          f.instruction(&Instruction::LocalGet(scratch.s0));
+          f.instruction(&Instruction::LocalGet(v));
+          f.instruction(&Instruction::I32Load(ma(4, 2)));
+          f.instruction(&Instruction::I32GeU);
+          f.instruction(&Instruction::If(BlockType::Empty));
+          self.emit_trap_call(f, "index out of bounds", loc);
+          f.instruction(&Instruction::End);
+        }
+        if !has_writes {
+          f.instruction(&Instruction::LocalGet(v));
+          f.instruction(&Instruction::LocalSet(d));
+          return;
+        }
+        if *assume_unique {
+          f.instruction(&Instruction::LocalGet(v));
+          f.instruction(&Instruction::LocalSet(scratch.s1));
+        } else {
+          // Fast path when rc == 1; cold CoW ensure_unique when rc > 1 (zero temp heap alloc).
+          f.instruction(&Instruction::LocalGet(v));
+          f.instruction(&Instruction::I32Load(ma(0, 2)));
+          f.instruction(&Instruction::I32Const(1));
+          f.instruction(&Instruction::I32Eq);
+          f.instruction(&Instruction::If(BlockType::Empty));
+          f.instruction(&Instruction::LocalGet(v));
+          f.instruction(&Instruction::LocalSet(scratch.s1));
+          f.instruction(&Instruction::Else);
+          f.instruction(&Instruction::LocalGet(v));
+          f.instruction(&Instruction::I32Const(0));
+          f.instruction(&Instruction::Call(self.rt(RT_VEC_ENSURE_UNIQUE)));
+          f.instruction(&Instruction::LocalSet(scratch.s1));
+          f.instruction(&Instruction::End);
+        }
         f.instruction(&Instruction::LocalGet(scratch.s1));
         f.instruction(&Instruction::I32Load(ma(16, 2)));
         f.instruction(&Instruction::LocalGet(scratch.s0));
@@ -5161,8 +5179,10 @@ impl<'a> WasmEmitter<'a> {
         f.instruction(&Instruction::I32Mul);
         f.instruction(&Instruction::I32Add);
         f.instruction(&Instruction::LocalSet(scratch.s2));
-        for (fi, &fl_id) in fields.iter().enumerate() {
-          if let Some(fv) = get(fl_id) {
+        for (fi, fl_opt) in fields.iter().enumerate() {
+          if let Some(fl_id) = *fl_opt
+            && let Some(fv) = get(fl_id)
+          {
             f.instruction(&Instruction::LocalGet(scratch.s2));
             f.instruction(&Instruction::LocalGet(fv));
             emit_wasm_pod_store_field(f, sl.fields[fi].ty, pod.field_offsets[fi] as u32);
