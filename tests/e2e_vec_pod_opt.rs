@@ -1156,3 +1156,156 @@ fn run_all() with(Console) {
 "#;
   verify_dual_backend("wasm_rowptr", uses, src, "ok_wasm_rowptr\n");
 }
+
+#[test]
+fn llvm_emits_target_header_tbaa_and_inlines_vec_len_zero_warnings() {
+  let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+  let path = manifest_dir.join("bench/gob/nbody.gob");
+  let src = fs::read_to_string(&path).expect("read nbody.gob");
+  let ast = parse_source("nbody.gob", &src).expect("parse nbody");
+  let typed = check_program("nbody.gob", &src, &ast).expect("typeck nbody");
+  let ir = lower_program(&typed);
+
+  let raw_ll = emit_llvm_ir(&ir, EmitMode::Executable);
+  if gobln_llvm::host_target_header().is_some() {
+    assert!(raw_ll.contains("target datalayout = \""), "missing target datalayout");
+    assert!(raw_ll.contains("target triple = \""), "missing target triple");
+  }
+  assert!(raw_ll.contains("\"gob_vec_hdr\""), "missing gob_vec_hdr TBAA node");
+  assert!(raw_ll.contains("\"gob_vec_pod_payload\""), "missing gob_vec_pod_payload TBAA node");
+  assert!(!raw_ll.contains("@gob_vec_len"), "gob_vec_len should be fully inlined and undeclared");
+
+  let dir = fresh_temp_dir("llvm_tbaa");
+  let raw_path = dir.join("nbody.raw.ll");
+  let opt_path = dir.join("nbody.opt.ll");
+  let obj_path = dir.join("nbody.o");
+  fs::write(&raw_path, &raw_ll).expect("write raw ll");
+
+  let opt_out = Command::new("opt")
+    .args(["-S", "-passes=default<O2>"])
+    .arg(&raw_path)
+    .args(["-o"])
+    .arg(&opt_path)
+    .output()
+    .expect("run opt");
+  assert!(opt_out.status.success(), "opt failed:\n{}", String::from_utf8_lossy(&opt_out.stderr));
+  assert!(
+    opt_out.stderr.is_empty(),
+    "opt emitted warnings:\n{}",
+    String::from_utf8_lossy(&opt_out.stderr)
+  );
+
+  let llc_out = Command::new("llc")
+    .args(["-filetype=obj", "-relocation-model=pic", "-O2"])
+    .arg(&opt_path)
+    .args(["-o"])
+    .arg(&obj_path)
+    .output()
+    .expect("run llc");
+  assert!(llc_out.status.success(), "llc failed:\n{}", String::from_utf8_lossy(&llc_out.stderr));
+  assert!(
+    llc_out.stderr.is_empty(),
+    "llc emitted warnings:\n{}",
+    String::from_utf8_lossy(&llc_out.stderr)
+  );
+
+  // Confirm zero `u.data` `load ptr` reloads remain inside nbody's bb14..bb20 loops.
+  let opt_ll = fs::read_to_string(&opt_path).expect("read opt ll");
+  let mut in_hot = false;
+  let mut hot_load_ptrs = Vec::new();
+  for line in opt_ll.lines() {
+    if line.starts_with("bb14:") {
+      in_hot = true;
+    } else if in_hot && line.starts_with("bb21:") {
+      break;
+    }
+    if in_hot && line.contains("load ptr, ptr") {
+      hot_load_ptrs.push(line.to_string());
+    }
+  }
+  assert!(
+    hot_load_ptrs.is_empty(),
+    "expected zero u.data load ptr reloads inside bb14..bb20, found: {hot_load_ptrs:?}"
+  );
+
+  // Verify untagged loads/stores still conservatively MayAlias both TBAA subtrees.
+  let probe_path = dir.join("tbaa_probe.ll");
+  let hdr = gobln_llvm::host_target_header().unwrap_or("");
+  let probe = format!(
+    r#"{hdr}
+define void @probe(ptr %p, ptr %q) {{
+  %a = load i64, ptr %p, align 8, !tbaa !13
+  %b = load double, ptr %q, align 8, !tbaa !18
+  %c = load i64, ptr %p, align 8
+  store i64 %a, ptr %p, align 8
+  store double %b, ptr %q, align 8, !tbaa !18
+  ret void
+}}
+!0 = !{{!"gob_tbaa_root"}}
+!1 = !{{!"gob_vec_hdr", !0, i64 0}}
+!3 = !{{!"gob_vec_len", !1, i64 0}}
+!8 = !{{!"gob_vec_pod_payload", !0, i64 0}}
+!13 = !{{!3, !3, i64 0}}
+!18 = !{{!8, !8, i64 0}}
+"#
+  );
+  fs::write(&probe_path, probe).expect("write probe");
+  let aa_out = Command::new("opt")
+    .args(["-passes=print<alias-sets>", "-aa-pipeline=basic-aa,tbaa", "-disable-output"])
+    .arg(&probe_path)
+    .output()
+    .expect("run opt alias-sets");
+  assert!(aa_out.status.success());
+  let aa_txt = String::from_utf8_lossy(&aa_out.stderr);
+  assert!(
+    aa_txt.contains("1 alias sets") && aa_txt.contains("may alias"),
+    "expected untagged load/store to merge TBAA subtrees into 1 may-alias set, got:\n{aa_txt}"
+  );
+
+  let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn llvm_inline_vec_len_and_containers_safety_dual_backend() {
+  let uses = r#"
+use std.testing.assert;
+use std.collections.deque;
+use std.collections.grid;
+use std.collections.slice;
+use std.collections.heap;
+"#;
+  let src = r#"
+type Pair = (x: i64, y: i64);
+
+fn run_all() with(Console) {
+  let empty: Vec[Pair] = [];
+  assert(len(empty) == 0usize);
+  assert(match vec.get(empty, 0usize) { Some(_) -> false, None -> true });
+
+  let xs: Vec[Pair] = [Pair(x: 1i64, y: 2i64), Pair(x: 3i64, y: 4i64)];
+  assert(len(xs) == 2usize);
+  let ys = vec.set(xs, 0usize, Pair(x: 10i64, y: xs[0usize].y));
+  assert(xs[0usize].x == 1i64 && ys[0usize].x == 10i64 && ys[0usize].y == 2i64);
+
+  let grown = (0i64..20i64).fold(ys, |acc, k| vec.push(acc, Pair(x: k, y: k * 2i64)));
+  assert(len(grown) == 22usize && grown[21usize].y == 38i64);
+
+  // Verify Slice, Grid, Deque, and Heap (which uses inline len without Vec TBAA) stay unaffected.
+  let sl = vec.slice(grown, 0usize, 2usize);
+  assert(len(sl) == 2usize && sl[0usize].x == 10i64);
+
+  let g = grid.new(2usize, 3usize, 5i64);
+  let g2 = grid.set(g, 1usize, 2usize, 42i64);
+  assert(grid.get(g, 1usize, 2usize) == 5i64 && grid.get(g2, 1usize, 2usize) == 42i64);
+
+  let d = deque.push_back(deque.new[i64](), 7i64);
+  assert(deque.len(d) == 1usize);
+
+  let h = heap.push(heap.new[i64](), 11i64);
+  assert(heap.len(h) == 1usize && match heap.peek(h) { Some(v) -> v == 11i64, None -> false });
+
+  Console.println("ok_llvm_tbaa_containers");
+}
+"#;
+  verify_dual_backend("llvm_tbaa_containers", uses, src, "ok_llvm_tbaa_containers\n");
+}

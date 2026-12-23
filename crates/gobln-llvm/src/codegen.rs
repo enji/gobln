@@ -9,6 +9,29 @@ use gobln_ir::{
 
 use crate::layout::{NATIVE_HDR_SIZE, NativeLayouts, is_ptr_ty, llvm_mem_ty, llvm_ty, native_size};
 
+const TBAA_VEC_RC: &str = "!12";
+const TBAA_VEC_LEN: &str = "!13";
+const TBAA_VEC_DATA: &str = "!16";
+const TBAA_VEC_POD_PAYLOAD: &str = "!18";
+
+const TBAA_METADATA_DEFS: &str = "\n\
+!0 = !{!\"gob_tbaa_root\"}\n\
+!1 = !{!\"gob_vec_hdr\", !0, i64 0}\n\
+!2 = !{!\"gob_vec_rc\", !1, i64 0}\n\
+!3 = !{!\"gob_vec_len\", !1, i64 0}\n\
+!4 = !{!\"gob_vec_cap\", !1, i64 0}\n\
+!5 = !{!\"gob_vec_elem_size\", !1, i64 0}\n\
+!6 = !{!\"gob_vec_data\", !1, i64 0}\n\
+!7 = !{!\"gob_vec_drop_fn\", !1, i64 0}\n\
+!8 = !{!\"gob_vec_pod_payload\", !0, i64 0}\n\
+!12 = !{!2, !2, i64 0}\n\
+!13 = !{!3, !3, i64 0}\n\
+!14 = !{!4, !4, i64 0}\n\
+!15 = !{!5, !5, i64 0}\n\
+!16 = !{!6, !6, i64 0}\n\
+!17 = !{!7, !7, i64 0}\n\
+!18 = !{!8, !8, i64 0}\n";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EmitMode {
   Executable,
@@ -186,6 +209,10 @@ impl<'a> LlvmEmitter<'a> {
 
   fn emit(&mut self) -> String {
     self.out.push_str("; Gobln Native LLVM IR (generated strictly from Typed IR)\n");
+    if let Some(hdr) = crate::host_target_header() {
+      self.out.push_str(hdr);
+      self.out.push('\n');
+    }
     self.emit_crepr_types();
     self.emit_runtime_decls();
     self.emit_extern_decls();
@@ -212,6 +239,7 @@ impl<'a> LlvmEmitter<'a> {
       self.emit_async1_wrapper(fid);
     }
     self.emit_c_main();
+    self.out.push_str(TBAA_METADATA_DEFS);
 
     std::mem::take(&mut self.out)
   }
@@ -258,7 +286,6 @@ declare i64 @gob_hash_bytes(ptr readonly)
 declare i64 @gob_hash_i64(i64)
 declare i64 @gob_hash_combine(i64, i64)
 declare ptr @gob_vec_new(i64, i64)
-declare i64 @gob_vec_len(ptr readonly)
 declare ptr @gob_vec_data_ptr(ptr readonly)
 declare i64 @gob_vec_get_raw(ptr readonly, i64)
 declare ptr @gob_vec_push64(ptr, i64)
@@ -796,38 +823,77 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
     }
   }
 
+  /// Inlines `gob_vec_len(vp)` matching `gobln-runtime`'s exact `null` guard:
+  /// `if vp.is_null() { 0 } else { (*(vp as *const GobVec)).len }` (offset `+8`, 16B-aligned alloc).
+  /// `tag_vec_tbaa` attaches `!tbaa !gob_vec_len` strictly on `GobVec` sites (never on `Heap`, etc.).
+  fn emit_vec_len_inline(&mut self, vp: &str, tag_vec_tbaa: bool) -> String {
+    let is_null = self.tmp();
+    let l_null = self.tmp();
+    let l_load = self.tmp();
+    let l_join = self.tmp();
+    let lp = self.tmp();
+    let lv = self.tmp();
+    let res = self.tmp();
+    let (null_l, load_l, join_l) = (&l_null[1..], &l_load[1..], &l_join[1..]);
+    let _ = writeln!(self.out, "  {is_null} = icmp eq ptr {vp}, null");
+    let _ = writeln!(self.out, "  br i1 {is_null}, label %{null_l}, label %{load_l}");
+    let _ = writeln!(self.out, "{null_l}:");
+    let _ = writeln!(self.out, "  br label %{join_l}");
+    let _ = writeln!(self.out, "{load_l}:");
+    let _ = writeln!(self.out, "  {lp} = getelementptr i8, ptr {vp}, i64 8");
+    if tag_vec_tbaa {
+      let _ = writeln!(self.out, "  {lv} = load i64, ptr {lp}, align 8, !tbaa {TBAA_VEC_LEN}");
+    } else {
+      let _ = writeln!(self.out, "  {lv} = load i64, ptr {lp}, align 8");
+    }
+    let _ = writeln!(self.out, "  br label %{join_l}");
+    let _ = writeln!(self.out, "{join_l}:");
+    let _ = writeln!(self.out, "  {res} = phi i64 [ 0, %{null_l} ], [ {lv}, %{load_l} ]");
+    res
+  }
+
   fn store_mem_at(&mut self, base_ptr: &str, offset: u64, ty: IrType, val: &str) {
+    self.store_mem_at_tbaa(base_ptr, offset, ty, val, None);
+  }
+
+  fn store_mem_at_tbaa(&mut self, base_ptr: &str, offset: u64, ty: IrType, val: &str, tbaa: Option<&str>) {
     if ty == IrType::Unit {
       return;
     }
     let gep = self.tmp();
     let _ = writeln!(self.out, "  {gep} = getelementptr i8, ptr {base_ptr}, i64 {offset}");
+    let tb = tbaa.map(|t| format!(", !tbaa {t}")).unwrap_or_default();
     if ty == IrType::Bool {
       let z = self.tmp();
       let _ = writeln!(self.out, "  {z} = zext i1 {val} to i32");
-      let _ = writeln!(self.out, "  store i32 {z}, ptr {gep}");
+      let _ = writeln!(self.out, "  store i32 {z}, ptr {gep}{tb}");
     } else {
       let mt = llvm_mem_ty(ty);
-      let _ = writeln!(self.out, "  store {mt} {val}, ptr {gep}");
+      let _ = writeln!(self.out, "  store {mt} {val}, ptr {gep}{tb}");
     }
   }
 
   fn load_mem_at(&mut self, base_ptr: &str, offset: u64, ty: IrType) -> String {
+    self.load_mem_at_tbaa(base_ptr, offset, ty, None)
+  }
+
+  fn load_mem_at_tbaa(&mut self, base_ptr: &str, offset: u64, ty: IrType, tbaa: Option<&str>) -> String {
     if ty == IrType::Unit {
       return String::new();
     }
     let gep = self.tmp();
     let _ = writeln!(self.out, "  {gep} = getelementptr i8, ptr {base_ptr}, i64 {offset}");
+    let tb = tbaa.map(|t| format!(", !tbaa {t}")).unwrap_or_default();
     if ty == IrType::Bool {
       let raw = self.tmp();
       let b = self.tmp();
-      let _ = writeln!(self.out, "  {raw} = load i32, ptr {gep}");
+      let _ = writeln!(self.out, "  {raw} = load i32, ptr {gep}{tb}");
       let _ = writeln!(self.out, "  {b} = icmp ne i32 {raw}, 0");
       b
     } else {
       let mt = llvm_mem_ty(ty);
       let v = self.tmp();
-      let _ = writeln!(self.out, "  {v} = load {mt}, ptr {gep}");
+      let _ = writeln!(self.out, "  {v} = load {mt}, ptr {gep}{tb}");
       v
     }
   }
@@ -1622,9 +1688,8 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
         let al = self.ir.inline_arrays[layout_id.0 as usize].clone();
         let esz = native_size(al.elem_ty).max(4);
         let vp = self.load_local(ir_fn, *vec);
-        let len = self.tmp();
+        let len = self.emit_vec_len_inline(&vp, true);
         let eq = self.tmp();
-        let _ = writeln!(self.out, "  {len} = call i64 @gob_vec_len(ptr {vp})");
         let _ = writeln!(self.out, "  {eq} = icmp eq i64 {len}, {}", al.len);
         let ok_lbl = self.tmp();
         let no_lbl = self.tmp();
@@ -2073,8 +2138,7 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
       }
       IrInst::VecLen { dst, vec } => {
         let vp = self.load_local(ir_fn, *vec);
-        let t = self.tmp();
-        let _ = writeln!(self.out, "  {t} = call i64 @gob_vec_len(ptr {vp})");
+        let t = self.emit_vec_len_inline(&vp, true);
         self.store_local(ir_fn, *dst, &t);
       }
       IrInst::VecGetRaw {
@@ -2175,7 +2239,7 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
           let l_ok = self.tmp();
           let (trap_l, ok_l) = (&l_trap[1..], &l_ok[1..]);
           let _ = writeln!(self.out, "  {len_p} = getelementptr i8, ptr {vp}, i64 8");
-          let _ = writeln!(self.out, "  {len} = load i64, ptr {len_p}, align 8");
+          let _ = writeln!(self.out, "  {len} = load i64, ptr {len_p}, align 8, !tbaa {TBAA_VEC_LEN}");
           let _ = writeln!(self.out, "  {oob} = icmp uge i64 {idx}, {len}");
           let _ = writeln!(self.out, "  br i1 {oob}, label %{trap_l}, label %{ok_l}");
           let _ = writeln!(self.out, "{trap_l}:");
@@ -2188,10 +2252,10 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
         let off = self.tmp();
         let ep = self.tmp();
         let _ = writeln!(self.out, "  {dp} = getelementptr i8, ptr {vp}, i64 32");
-        let _ = writeln!(self.out, "  {data} = load ptr, ptr {dp}, align 8");
+        let _ = writeln!(self.out, "  {data} = load ptr, ptr {dp}, align 8, !tbaa {TBAA_VEC_DATA}");
         let _ = writeln!(self.out, "  {off} = mul i64 {idx}, {}", pod.stride);
         let _ = writeln!(self.out, "  {ep} = getelementptr i8, ptr {data}, i64 {off}");
-        let v = self.load_mem_at(&ep, pod.field_offsets[*field_idx] as u64, f_ty);
+        let v = self.load_mem_at_tbaa(&ep, pod.field_offsets[*field_idx] as u64, f_ty, Some(TBAA_VEC_POD_PAYLOAD));
         self.store_local(ir_fn, *dst, &v);
       }
       IrInst::SliceFieldGet {
@@ -2245,11 +2309,10 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
       } => {
         let vp = self.load_local(ir_fn, *vec);
         let idx = self.load_as_i64(ir_fn, *index);
-        let len = self.tmp();
+        let len = self.emit_vec_len_inline(&vp, true);
         let ge0 = self.tmp();
         let ltl = self.tmp();
         let inb = self.tmp();
-        let _ = writeln!(self.out, "  {len} = call i64 @gob_vec_len(ptr {vp})");
         let _ = writeln!(self.out, "  {ge0} = icmp sge i64 {idx}, 0");
         let _ = writeln!(self.out, "  {ltl} = icmp slt i64 {idx}, {len}");
         let _ = writeln!(self.out, "  {inb} = and i1 {ge0}, {ltl}");
@@ -2525,7 +2588,7 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
           let l_ok = self.tmp();
           let (trap_l, ok_l) = (&l_trap[1..], &l_ok[1..]);
           let _ = writeln!(self.out, "  {len_p} = getelementptr i8, ptr {vp}, i64 8");
-          let _ = writeln!(self.out, "  {len} = load i64, ptr {len_p}, align 8");
+          let _ = writeln!(self.out, "  {len} = load i64, ptr {len_p}, align 8, !tbaa {TBAA_VEC_LEN}");
           let _ = writeln!(self.out, "  {oob} = icmp uge i64 {idx}, {len}");
           let _ = writeln!(self.out, "  br i1 {oob}, label %{trap_l}, label %{ok_l}");
           let _ = writeln!(self.out, "{trap_l}:");
@@ -2547,7 +2610,7 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
             let _ = writeln!(self.out, "{from_l}:");
             let rc = self.tmp();
             let is_uniq = self.tmp();
-            let _ = writeln!(self.out, "  {rc} = load i64, ptr {vp}, align 8");
+            let _ = writeln!(self.out, "  {rc} = load i64, ptr {vp}, align 8, !tbaa {TBAA_VEC_RC}");
             let _ = writeln!(self.out, "  {is_uniq} = icmp eq i64 {rc}, 1");
             let _ = writeln!(self.out, "  br i1 {is_uniq}, label %{write_l}, label %{cow_l}");
             let _ = writeln!(self.out, "{cow_l}:");
@@ -2564,11 +2627,11 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
           let off = self.tmp();
           let ep = self.tmp();
           let _ = writeln!(self.out, "  {dp} = getelementptr i8, ptr {u}, i64 32");
-          let _ = writeln!(self.out, "  {data} = load ptr, ptr {dp}, align 8");
+          let _ = writeln!(self.out, "  {data} = load ptr, ptr {dp}, align 8, !tbaa {TBAA_VEC_DATA}");
           let _ = writeln!(self.out, "  {off} = mul i64 {idx}, {}", pod.stride);
           let _ = writeln!(self.out, "  {ep} = getelementptr i8, ptr {data}, i64 {off}");
           for (fi, fval) in &field_vals {
-            self.store_mem_at(&ep, pod.field_offsets[*fi] as u64, sl.fields[*fi].ty, fval);
+            self.store_mem_at_tbaa(&ep, pod.field_offsets[*fi] as u64, sl.fields[*fi].ty, fval, Some(TBAA_VEC_POD_PAYLOAD));
           }
           self.store_local(ir_fn, *dst, &u);
         }
@@ -3317,8 +3380,7 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
       }
       IrInst::HeapLen { dst, heap } => {
         let hp = self.load_local(ir_fn, *heap);
-        let t = self.tmp();
-        let _ = writeln!(self.out, "  {t} = call i64 @gob_vec_len(ptr {hp})");
+        let t = self.emit_vec_len_inline(&hp, false);
         self.store_local(ir_fn, *dst, &t);
       }
       IrInst::HeapPush { dst, heap, val, elem_ty } => {
@@ -3342,9 +3404,8 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
         opt_enum_id,
       } => {
         let hp = self.load_local(ir_fn, *heap);
-        let len = self.tmp();
+        let len = self.emit_vec_len_inline(&hp, false);
         let has = self.tmp();
-        let _ = writeln!(self.out, "  {len} = call i64 @gob_vec_len(ptr {hp})");
         let _ = writeln!(self.out, "  {has} = icmp sgt i64 {len}, 0");
         let ok_lbl = self.tmp();
         let no_lbl = self.tmp();

@@ -5,6 +5,7 @@ pub mod runtime_link;
 use std::io::Write as _;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::OnceLock;
 
 pub use codegen::{EmitMode, emit_llvm_ir};
 use gobln_ir::IrModule;
@@ -12,6 +13,49 @@ pub use runtime_link::{
   RUNTIME_FEATURE_SPECS, RuntimeFeatureSpec, find_feature_spec, find_or_build_feature_runtime_lib,
   resolve_runtime_feature_libs,
 };
+
+/// Returns cached host `target datalayout` + `target triple` lines probed once from `clang`,
+/// or `None` if `clang` is unavailable, exits non-zero, or emits unexpected output.
+pub fn host_target_header() -> Option<&'static str> {
+  static CACHE: OnceLock<Option<String>> = OnceLock::new();
+  CACHE
+    .get_or_init(|| {
+      let mut child = Command::new("clang")
+        .args(["-x", "c", "-", "-S", "-emit-llvm", "-o", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+      // Close stdin immediately (empty EOF) so clang never blocks waiting for input.
+      drop(child.stdin.take());
+      let output = child.wait_with_output().ok()?;
+      if !output.status.success() {
+        return None;
+      }
+      let text = String::from_utf8(output.stdout).ok()?;
+      let mut datalayout: Option<String> = None;
+      let mut triple: Option<String> = None;
+      let is_valid_quoted = |rest: &str| rest.len() >= 2 && rest.starts_with('"') && rest.ends_with('"') && rest.len() > 2;
+      for raw_line in text.lines() {
+        let line = raw_line.trim_end_matches('\r');
+        if let Some(rest) = line.strip_prefix("target datalayout = ")
+          && is_valid_quoted(rest)
+        {
+          datalayout = Some(line.to_string());
+        } else if let Some(rest) = line.strip_prefix("target triple = ")
+          && is_valid_quoted(rest)
+        {
+          triple = Some(line.to_string());
+        }
+      }
+      match (datalayout, triple) {
+        (Some(dl), Some(tr)) => Some(format!("{dl}\n{tr}\n")),
+        _ => None,
+      }
+    })
+    .as_deref()
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum OptLevel {
