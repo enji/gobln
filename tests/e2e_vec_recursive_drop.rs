@@ -142,17 +142,22 @@ fn verify_llvm_and_run_native(tag: &str, uses: &str, body_and_helpers: &str, exp
   let native_src = format!(
     r#"{uses}
 extern "C" {{
+  fn gob_alloc_telemetry_enabled() -> i32;
   fn gob_get_live_allocs() -> i64;
 }}
 {body_and_helpers}
 fn main() with(Console, Ffi) {{
-  let before = gob_get_live_allocs();
-  run_all();
-  let after = gob_get_live_allocs();
-  if after != before {{
-    Console.println("NATIVE_LEAK={{after - before}}");
+  if gob_alloc_telemetry_enabled() != 1i32 {{
+    Console.println("TELEMETRY_DISABLED");
   }} else {{
-    Console.println("NATIVE_ZERO_LEAK");
+    let before = gob_get_live_allocs();
+    run_all();
+    let after = gob_get_live_allocs();
+    if after != before {{
+      Console.println("NATIVE_LEAK={{after - before}}");
+    }} else {{
+      Console.println("NATIVE_ZERO_LEAK");
+    }}
   }}
 }}
 "#
@@ -845,4 +850,53 @@ fn deque_rejects_fn_values() {
       "case `{name}` expected {expected_code}, got {errs:?}"
     );
   }
+}
+
+#[test]
+fn non_telemetry_release_runtime_returns_disabled_sentinel() {
+  let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+  let build_rt = Command::new("cargo")
+    .args(["build", "--offline", "--release", "-p", "gobln-runtime"])
+    .current_dir(&manifest_dir)
+    .status()
+    .expect("build release gobln-runtime");
+  assert!(build_rt.success());
+  let rt_lib = manifest_dir.join("target/release/libgobln_runtime.a");
+  assert!(rt_lib.is_file());
+
+  let src = r#"
+extern "C" {
+  fn gob_alloc_telemetry_enabled() -> i32;
+  fn gob_get_live_allocs() -> i64;
+  fn gob_get_alloc_count() -> i64;
+}
+
+type Pair = (a: i64, b: i64);
+
+fn main() with(Console, Ffi) {
+  let p = Pair(a: 20i64, b: 22i64);
+  let sum = p.a + p.b;
+  let en = gob_alloc_telemetry_enabled();
+  let live = gob_get_live_allocs();
+  let cnt = gob_get_alloc_count();
+  Console.println("{sum}|{en}|{live}|{cnt}");
+}
+"#;
+  let bin = gob_binary();
+  let dir = fresh_temp_dir("non_telemetry_release");
+  let file = dir.join("check.gob");
+  fs::write(&file, src).expect("write source");
+  let out = Command::new(bin)
+    .args(["run", "--no-cache", "--target", "native"])
+    .arg(&file)
+    .env("GOBLN_RUNTIME_LIB", &rt_lib)
+    .output()
+    .expect("run native non-telemetry");
+  assert!(
+    out.status.success(),
+    "non-telemetry run failed: stderr={}",
+    String::from_utf8_lossy(&out.stderr)
+  );
+  let stdout = String::from_utf8_lossy(&out.stdout);
+  assert_eq!(stdout.trim(), "42|0|-1|-1");
 }

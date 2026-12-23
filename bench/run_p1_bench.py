@@ -36,6 +36,8 @@ RESULTS_DIR = BENCH_DIR / "results"
 
 GOB_BIN = ROOT / "target" / "release" / "gob"
 RUNTIME_LIB = ROOT / "target" / "release" / "libgobln_runtime.a"
+RUNTIME_TELEMETRY_TARGET = ROOT / "target" / "rt-telemetry"
+RUNTIME_TELEMETRY_LIB = RUNTIME_TELEMETRY_TARGET / "release" / "libgobln_runtime.a"
 
 WORKLOADS = [
     {
@@ -175,21 +177,22 @@ def build_native_leak_gate(src_gob: Path, out_bin: Path, tmp_gob: Path) -> None:
     body = "\n".join(rest_lines).replace(marker, "fn bench_entry() with(Console) {", 1)
     wrapped = (
         "\n".join(use_lines)
-        + '\nextern "C" {\n  fn gob_get_live_allocs() -> i64;\n}\n\n'
+        + '\nextern "C" {\n  fn gob_alloc_telemetry_enabled() -> i32;\n  fn gob_get_live_allocs() -> i64;\n}\n\n'
         + body
         + """
 fn main() with(Console, Ffi) {
+  let en = gob_alloc_telemetry_enabled();
   let before = gob_get_live_allocs();
   bench_entry();
   let after = gob_get_live_allocs();
-  Console.println("\\nLIVE_DELTA={after - before}");
+  Console.println("\\nTELEMETRY={en} LIVE_DELTA={after - before}");
 }
 """
     )
     tmp_gob.write_text(wrapped)
     run(
         [str(GOB_BIN), "build", "--target", "native", str(tmp_gob), "-o", str(out_bin)],
-        env={"GOBLN_RUNTIME_LIB": str(RUNTIME_LIB)},
+        env={"GOBLN_RUNTIME_LIB": str(RUNTIME_TELEMETRY_LIB)},
     )
 
 
@@ -214,8 +217,14 @@ def main() -> int:
     wat_path = BUILD_DIR / "live_check.wat"
     wat_path.write_text(LIVE_CHECK_WAT)
 
-    print("==> Building release gob, gobln-runtime, and Rust baseline...")
+    print("==> Building release gob, gobln-runtime (default + alloc-telemetry), and Rust baseline...")
     run(["cargo", "build", "--offline", "--release", "-p", "gobln-runtime", "--quiet"])
+    run([
+        "cargo", "build", "--offline", "--release", "-p", "gobln-runtime",
+        "--features", "alloc-telemetry",
+        "--target-dir", str(RUNTIME_TELEMETRY_TARGET),
+        "--quiet",
+    ])
     run(["cargo", "build", "--offline", "--release", "-p", "gobln-cli", "--bin", "gob", "--quiet"])
     run(["cargo", "build", "--offline", "--release", "--manifest-path", str(RUST_DIR / "Cargo.toml"), "--quiet"])
 
@@ -233,7 +242,7 @@ def main() -> int:
             if "LLVM version" in line or "Host CPU" in line
         ),
         "hyperfine": first_line(["hyperfine", "--version"]),
-        "gob_native_flags": "gob build --target native (OptLevel::O2, release libgobln_runtime.a)",
+        "gob_native_flags": "gob build --target native (OptLevel::O2, default non-telemetry release libgobln_runtime.a; Phase A links --features alloc-telemetry)",
         "gob_wasm_flags": "gob build --target wasi + wasmtime compile (.cwasm)",
         "rust_flags": "cargo build --release (Cargo defaults: opt-level=3, lto=false, codegen-units=16)",
         "cwasm_runner": "wasmtime run --allow-precompiled <file>.cwasm (includes subprocess + engine startup)",
@@ -321,10 +330,12 @@ def main() -> int:
         nat_gate_gob = BUILD_DIR / f"{name}_gate.gob"
         build_native_leak_gate(gate_src, nat_gate_bin, nat_gate_gob)
         nat_gate_out = run([str(nat_gate_bin)], capture=True).stdout
-        m = re.search(r"LIVE_DELTA=(-?\d+)", nat_gate_out)
+        m = re.search(r"TELEMETRY=(\d+)\s+LIVE_DELTA=(-?\d+)", nat_gate_out)
         if not m:
-            raise AssertionError(f"missing LIVE_DELTA for {name}: {nat_gate_out!r}")
-        nat_live = int(m.group(1))
+            raise AssertionError(f"missing TELEMETRY/LIVE_DELTA for {name}: {nat_gate_out!r}")
+        if int(m.group(1)) != 1:
+            raise AssertionError(f"Phase A native gate ran WITHOUT alloc-telemetry for {name}: {nat_gate_out!r}")
+        nat_live = int(m.group(2))
 
         if wasm_live != 0 or nat_live != 0:
             raise AssertionError(f"LEAK DETECTED in {name}: wasm_live={wasm_live}, native_live={nat_live}")

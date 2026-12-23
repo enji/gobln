@@ -9,16 +9,34 @@
 
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 use std::alloc::{Layout, alloc, alloc_zeroed, dealloc, realloc};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use std::alloc::{Layout, alloc, dealloc};
 use std::io::Write as _;
 use std::process::Command;
+#[cfg(any(feature = "alloc-telemetry", debug_assertions))]
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{OnceLock, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{ptr, thread};
 
+#[cfg(any(feature = "alloc-telemetry", debug_assertions))]
 static ALLOC_COUNT: AtomicI64 = AtomicI64::new(0);
+#[cfg(any(feature = "alloc-telemetry", debug_assertions))]
 static LIVE_ALLOCS: AtomicI64 = AtomicI64::new(0);
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+unsafe extern "C" {
+  #[link_name = "malloc"]
+  fn c_malloc(size: usize) -> *mut core::ffi::c_void;
+  #[link_name = "calloc"]
+  fn c_calloc(nmemb: usize, size: usize) -> *mut core::ffi::c_void;
+  #[link_name = "realloc"]
+  fn c_realloc(ptr: *mut core::ffi::c_void, size: usize) -> *mut core::ffi::c_void;
+  #[link_name = "free"]
+  fn c_free(ptr: *mut core::ffi::c_void);
+}
 static MONOTONIC_EPOCH: OnceLock<Instant> = OnceLock::new();
 static SYS_ARGS: OnceLock<Vec<Vec<u8>>> = OnceLock::new();
 
@@ -84,33 +102,110 @@ const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
 const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
 
 // Every system allocation prepends a 16-byte hidden size header `[alloc_size: usize, _pad: usize]`
-// so `gob_free(ptr)` knows the exact `Layout` required by Rust's global allocator.
+// preserving alignment and matching `gob_free` / `gob_realloc_raw` across all allocation paths.
 const META_HDR: usize = 16;
+
+/// Sentinel returned by `gob_get_alloc_count()` / `gob_get_live_allocs()` when
+/// allocation telemetry is disabled (release builds without `--features alloc-telemetry`).
+pub const TELEMETRY_DISABLED_SENTINEL: i64 = -1;
+
+/// Returns `1` when allocation telemetry is enabled (`debug_assertions` or `alloc-telemetry`), else `0`.
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_alloc_telemetry_enabled() -> i32 {
+  if cfg!(any(feature = "alloc-telemetry", debug_assertions)) { 1 } else { 0 }
+}
 
 #[unsafe(no_mangle)]
 pub extern "C" fn gob_get_alloc_count() -> i64 {
-  ALLOC_COUNT.load(Ordering::Relaxed)
+  #[cfg(any(feature = "alloc-telemetry", debug_assertions))]
+  {
+    ALLOC_COUNT.load(Ordering::Relaxed)
+  }
+  #[cfg(not(any(feature = "alloc-telemetry", debug_assertions)))]
+  {
+    TELEMETRY_DISABLED_SENTINEL
+  }
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn gob_get_live_allocs() -> i64 {
-  LIVE_ALLOCS.load(Ordering::Relaxed)
+  #[cfg(any(feature = "alloc-telemetry", debug_assertions))]
+  {
+    LIVE_ALLOCS.load(Ordering::Relaxed)
+  }
+  #[cfg(not(any(feature = "alloc-telemetry", debug_assertions)))]
+  {
+    TELEMETRY_DISABLED_SENTINEL
+  }
+}
+
+#[inline(always)]
+fn telemetry_on_alloc() {
+  #[cfg(any(feature = "alloc-telemetry", debug_assertions))]
+  {
+    ALLOC_COUNT.fetch_add(1, Ordering::Relaxed);
+    LIVE_ALLOCS.fetch_add(1, Ordering::Relaxed);
+  }
+}
+
+#[inline(always)]
+fn telemetry_on_free() {
+  #[cfg(any(feature = "alloc-telemetry", debug_assertions))]
+  {
+    LIVE_ALLOCS.fetch_sub(1, Ordering::Relaxed);
+  }
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn gob_alloc(size: usize) -> *mut u8 {
   let req = size.max(16);
   let total = META_HDR + ((req + 15) & !15);
-  let layout = Layout::from_size_align(total, 16).expect("valid alloc layout");
-  let raw = unsafe { alloc_zeroed(layout) };
+  let raw = {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    unsafe {
+      c_calloc(total, 1).cast::<u8>()
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+      let layout = Layout::from_size_align(total, 16).expect("valid alloc layout");
+      unsafe { alloc_zeroed(layout) }
+    }
+  };
   if raw.is_null() {
     std::process::abort();
   }
   unsafe {
     *(raw as *mut usize) = total;
   }
-  ALLOC_COUNT.fetch_add(1, Ordering::Relaxed);
-  LIVE_ALLOCS.fetch_add(1, Ordering::Relaxed);
+  telemetry_on_alloc();
+  unsafe { raw.add(META_HDR) }
+}
+
+/// Uninitialized counterpart to `gob_alloc` for sites (like `StructNew`) that immediately
+/// overwrite `rc`, header metadata, and every non-`Unit` field before any read or escape.
+/// Paired with the exact same `META_HDR`, alignment, OOM abort, telemetry, and `gob_free` contract.
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_alloc_uninit(size: usize) -> *mut u8 {
+  let req = size.max(16);
+  let total = META_HDR + ((req + 15) & !15);
+  let raw = {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    unsafe {
+      c_malloc(total).cast::<u8>()
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+      let layout = Layout::from_size_align(total, 16).expect("valid alloc layout");
+      unsafe { alloc(layout) }
+    }
+  };
+  if raw.is_null() {
+    std::process::abort();
+  }
+  unsafe {
+    *(raw as *mut usize) = total;
+  }
+  telemetry_on_alloc();
   unsafe { raw.add(META_HDR) }
 }
 
@@ -121,11 +216,18 @@ pub extern "C" fn gob_free(ptr: *mut u8) {
   }
   unsafe {
     let raw = ptr.sub(META_HDR);
-    let total = *(raw as *const usize);
-    let layout = Layout::from_size_align(total, 16).expect("valid free layout");
-    dealloc(raw, layout);
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+      c_free(raw.cast::<core::ffi::c_void>());
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+      let total = *(raw as *const usize);
+      let layout = Layout::from_size_align(total, 16).expect("valid free layout");
+      dealloc(raw, layout);
+    }
   }
-  LIVE_ALLOCS.fetch_sub(1, Ordering::Relaxed);
+  telemetry_on_free();
 }
 
 unsafe fn gob_realloc_raw(ptr: *mut u8, new_size: usize) -> *mut u8 {
@@ -136,9 +238,14 @@ unsafe fn gob_realloc_raw(ptr: *mut u8, new_size: usize) -> *mut u8 {
   let new_total = META_HDR + ((req + 15) & !15);
   unsafe {
     let old_raw = ptr.sub(META_HDR);
-    let old_total = *(old_raw as *const usize);
-    let old_layout = Layout::from_size_align(old_total, 16).expect("valid realloc layout");
-    let new_raw = realloc(old_raw, old_layout, new_total);
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let new_raw = c_realloc(old_raw.cast::<core::ffi::c_void>(), new_total).cast::<u8>();
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let new_raw = {
+      let old_total = *(old_raw as *const usize);
+      let old_layout = Layout::from_size_align(old_total, 16).expect("valid realloc layout");
+      realloc(old_raw, old_layout, new_total)
+    };
     if new_raw.is_null() {
       std::process::abort();
     }

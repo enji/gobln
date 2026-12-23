@@ -5,3 +5,7 @@ edition.workspace = true
 
 [lib]
 crate-type = ["staticlib", "rlib"]
+
+[features]
+default = []
+alloc-telemetry = []

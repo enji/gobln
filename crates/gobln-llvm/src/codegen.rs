@@ -229,9 +229,11 @@ impl<'a> LlvmEmitter<'a> {
   fn emit_runtime_decls(&mut self) {
     self.out.push_str(
       r#"declare noalias ptr @gob_alloc(i64)
+declare noalias ptr @gob_alloc_uninit(i64)
 declare void @gob_free(ptr)
 declare void @gob_rc_inc(ptr)
 declare void @gob_rc_dec(ptr, i32)
+declare i32 @gob_alloc_telemetry_enabled()
 declare i64 @gob_get_alloc_count()
 declare i64 @gob_get_live_allocs()
 declare i64 @gob_str_len(ptr readonly)
@@ -597,6 +599,99 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
     let t = self.tmp();
     let _ = writeln!(self.out, "  {t} = load {lt}, ptr %l{}", lid.0);
     t
+  }
+
+  fn emit_inline_rc_inc(&mut self, p: &str) {
+    let nn = self.tmp();
+    let l_chk = self.tmp();
+    let l_inc = self.tmp();
+    let l_done = self.tmp();
+    let (chk_l, inc_l, done_l) = (&l_chk[1..], &l_inc[1..], &l_done[1..]);
+    let _ = writeln!(self.out, "  {nn} = icmp ne ptr {p}, null");
+    let _ = writeln!(self.out, "  br i1 {nn}, label %{chk_l}, label %{done_l}");
+    let _ = writeln!(self.out, "{chk_l}:");
+    let rc = self.tmp();
+    let pos = self.tmp();
+    let _ = writeln!(self.out, "  {rc} = load i64, ptr {p}, align 8");
+    let _ = writeln!(self.out, "  {pos} = icmp sgt i64 {rc}, 0");
+    let _ = writeln!(self.out, "  br i1 {pos}, label %{inc_l}, label %{done_l}");
+    let _ = writeln!(self.out, "{inc_l}:");
+    let rc2 = self.tmp();
+    let _ = writeln!(self.out, "  {rc2} = add i64 {rc}, 1");
+    let _ = writeln!(self.out, "  store i64 {rc2}, ptr {p}, align 8");
+    let _ = writeln!(self.out, "  br label %{done_l}");
+    let _ = writeln!(self.out, "{done_l}:");
+  }
+
+  /// Inline `RcDec` for shallow `Simple` (`kind == 0`) objects with zero recursive children:
+  /// decrements `rc` in-place when `rc > 0`, and calls `@gob_free(p)` only when `rc` hits `0`.
+  /// Returns the label name (without leading `%`) of the exit basic block.
+  fn emit_inline_rc_dec_simple(&mut self, p: &str) -> String {
+    let nn = self.tmp();
+    let l_chk = self.tmp();
+    let l_dec = self.tmp();
+    let l_free = self.tmp();
+    let l_done = self.tmp();
+    let (chk_l, dec_l, free_l, done_l) = (&l_chk[1..], &l_dec[1..], &l_free[1..], &l_done[1..]);
+    let _ = writeln!(self.out, "  {nn} = icmp ne ptr {p}, null");
+    let _ = writeln!(self.out, "  br i1 {nn}, label %{chk_l}, label %{done_l}");
+    let _ = writeln!(self.out, "{chk_l}:");
+    let rc = self.tmp();
+    let pos = self.tmp();
+    let _ = writeln!(self.out, "  {rc} = load i64, ptr {p}, align 8");
+    let _ = writeln!(self.out, "  {pos} = icmp sgt i64 {rc}, 0");
+    let _ = writeln!(self.out, "  br i1 {pos}, label %{dec_l}, label %{done_l}");
+    let _ = writeln!(self.out, "{dec_l}:");
+    let next = self.tmp();
+    let is_zero = self.tmp();
+    let _ = writeln!(self.out, "  {next} = sub i64 {rc}, 1");
+    let _ = writeln!(self.out, "  store i64 {next}, ptr {p}, align 8");
+    let _ = writeln!(self.out, "  {is_zero} = icmp eq i64 {next}, 0");
+    let _ = writeln!(self.out, "  br i1 {is_zero}, label %{free_l}, label %{done_l}");
+    let _ = writeln!(self.out, "{free_l}:");
+    let _ = writeln!(self.out, "  call void @gob_free(ptr {p})");
+    let _ = writeln!(self.out, "  br label %{done_l}");
+    let _ = writeln!(self.out, "{done_l}:");
+    done_l.to_string()
+  }
+
+  /// Inline `RcDec` fast path for containers and recursive drop thunks:
+  /// decrements `rc` in-place when `rc > 1`, and invokes `slow_call` untouched when `rc == 1`.
+  fn emit_inline_rc_dec_with_slow(&mut self, p: &str, slow_call: &str) {
+    let nn = self.tmp();
+    let l_chk = self.tmp();
+    let l_dec = self.tmp();
+    let l_slow_chk = self.tmp();
+    let l_slow = self.tmp();
+    let l_done = self.tmp();
+    let (chk_l, dec_l, slowchk_l, slow_l, done_l) = (
+      &l_chk[1..],
+      &l_dec[1..],
+      &l_slow_chk[1..],
+      &l_slow[1..],
+      &l_done[1..],
+    );
+    let _ = writeln!(self.out, "  {nn} = icmp ne ptr {p}, null");
+    let _ = writeln!(self.out, "  br i1 {nn}, label %{chk_l}, label %{done_l}");
+    let _ = writeln!(self.out, "{chk_l}:");
+    let rc = self.tmp();
+    let gt1 = self.tmp();
+    let _ = writeln!(self.out, "  {rc} = load i64, ptr {p}, align 8");
+    let _ = writeln!(self.out, "  {gt1} = icmp sgt i64 {rc}, 1");
+    let _ = writeln!(self.out, "  br i1 {gt1}, label %{dec_l}, label %{slowchk_l}");
+    let _ = writeln!(self.out, "{dec_l}:");
+    let next = self.tmp();
+    let _ = writeln!(self.out, "  {next} = sub i64 {rc}, 1");
+    let _ = writeln!(self.out, "  store i64 {next}, ptr {p}, align 8");
+    let _ = writeln!(self.out, "  br label %{done_l}");
+    let _ = writeln!(self.out, "{slowchk_l}:");
+    let eq1 = self.tmp();
+    let _ = writeln!(self.out, "  {eq1} = icmp eq i64 {rc}, 1");
+    let _ = writeln!(self.out, "  br i1 {eq1}, label %{slow_l}, label %{done_l}");
+    let _ = writeln!(self.out, "{slow_l}:");
+    let _ = writeln!(self.out, "  {slow_call}");
+    let _ = writeln!(self.out, "  br label %{done_l}");
+    let _ = writeln!(self.out, "{done_l}:");
   }
 
   fn store_local(&mut self, ir_fn: &IrFunction, lid: LocalId, val: &str) {
@@ -1283,7 +1378,8 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
           (format!("%obj_stk_{}", dst.0), -1i64)
         } else {
           let p = self.tmp();
-          let _ = writeln!(self.out, "  {p} = call ptr @gob_alloc(i64 {})", nl.total_size);
+          // `StructNew` immediately writes `rc`, header size/drop_fn, and every non-`Unit` field.
+          let _ = writeln!(self.out, "  {p} = call noalias ptr @gob_alloc_uninit(i64 {})", nl.total_size);
           (p, 1i64)
         };
         let _ = writeln!(self.out, "  store i64 {rc_init}, ptr {ptr_sym}");
@@ -1903,8 +1999,41 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
           let _ = writeln!(self.out, "  {p2} = insertvalue {{ ptr, ptr }} {p1}, ptr {ep}, 1");
           self.store_local(ir_fn, *dst, &p2);
         } else {
+          // Inline `gob_vec_get_raw`: load `elem_size` low 16 bits, `data` at +32, index, and load element.
+          let meta_p = self.tmp();
+          let meta = self.tmp();
+          let es = self.tmp();
+          let data_p = self.tmp();
+          let data = self.tmp();
+          let off = self.tmp();
+          let elem_p = self.tmp();
+          let is8 = self.tmp();
+          let l8 = self.tmp();
+          let l4 = self.tmp();
+          let ld = self.tmp();
+          let (l8_l, l4_l, ld_l) = (&l8[1..], &l4[1..], &ld[1..]);
+          let _ = writeln!(self.out, "  {meta_p} = getelementptr i8, ptr {vp}, i64 24");
+          let _ = writeln!(self.out, "  {meta} = load i64, ptr {meta_p}, align 8");
+          let _ = writeln!(self.out, "  {es} = and i64 {meta}, 65535");
+          let _ = writeln!(self.out, "  {data_p} = getelementptr i8, ptr {vp}, i64 32");
+          let _ = writeln!(self.out, "  {data} = load ptr, ptr {data_p}, align 8");
+          let _ = writeln!(self.out, "  {off} = mul i64 {idx}, {es}");
+          let _ = writeln!(self.out, "  {elem_p} = getelementptr i8, ptr {data}, i64 {off}");
+          let _ = writeln!(self.out, "  {is8} = icmp eq i64 {es}, 8");
+          let _ = writeln!(self.out, "  br i1 {is8}, label %{l8_l}, label %{l4_l}");
+          let _ = writeln!(self.out, "{l8_l}:");
+          let v8 = self.tmp();
+          let _ = writeln!(self.out, "  {v8} = load i64, ptr {elem_p}, align 8");
+          let _ = writeln!(self.out, "  br label %{ld_l}");
+          let _ = writeln!(self.out, "{l4_l}:");
+          let v4 = self.tmp();
+          let v4z = self.tmp();
+          let _ = writeln!(self.out, "  {v4} = load i32, ptr {elem_p}, align 4");
+          let _ = writeln!(self.out, "  {v4z} = zext i32 {v4} to i64");
+          let _ = writeln!(self.out, "  br label %{ld_l}");
+          let _ = writeln!(self.out, "{ld_l}:");
           let raw = self.tmp();
-          let _ = writeln!(self.out, "  {raw} = call i64 @gob_vec_get_raw(ptr {vp}, i64 {idx})");
+          let _ = writeln!(self.out, "  {raw} = phi i64 [ {v8}, %{l8_l} ], [ {v4z}, %{l4_l} ]");
           let v = self.unpack_from_i64(&raw, *elem_ty);
           self.store_local(ir_fn, *dst, &v);
         }
@@ -2003,7 +2132,134 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
           let _ = writeln!(self.out, "  {t} = call ptr @gob_vec_set128(ptr {vp}, i64 {idx}, ptr {c}, ptr {ep})");
         } else {
           let p = self.pack_to_i64(&vv, *elem_ty);
-          let _ = writeln!(self.out, "  {t} = call ptr @gob_vec_set64(ptr {vp}, i64 {idx}, i64 {p})");
+          // Fast path when `vec.rc == 1 && idx < len` (unsigned check enforces `idx >= 0`):
+          // - tag == 0 (primitive/non-RC): overwrite slot directly
+          // - tag == 1 (shallow Simple StructPtr/EnumPtr, kind == 0): store-new-before-drop-old + inline rc_dec
+          // - tag > 1 (containers / FnPtr / drop_fn thunk) or shared/OOB: cold fallback to `@gob_vec_set64`
+          let rc = self.tmp();
+          let is_uniq = self.tmp();
+          let len_p = self.tmp();
+          let len = self.tmp();
+          let inb = self.tmp();
+          let ok_fast = self.tmp();
+          let l_fast = self.tmp();
+          let l_tag0 = self.tmp();
+          let l_tag1 = self.tmp();
+          let l_tag_chk = self.tmp();
+          let l_slow = self.tmp();
+          let l_done = self.tmp();
+          let (fast_l, tag0_l, tag1_l, tagchk_l, slow_l, done_l) = (
+            &l_fast[1..],
+            &l_tag0[1..],
+            &l_tag1[1..],
+            &l_tag_chk[1..],
+            &l_slow[1..],
+            &l_done[1..],
+          );
+          let _ = writeln!(self.out, "  {rc} = load i64, ptr {vp}, align 8");
+          let _ = writeln!(self.out, "  {is_uniq} = icmp eq i64 {rc}, 1");
+          let _ = writeln!(self.out, "  {len_p} = getelementptr i8, ptr {vp}, i64 8");
+          let _ = writeln!(self.out, "  {len} = load i64, ptr {len_p}, align 8");
+          let _ = writeln!(self.out, "  {inb} = icmp ult i64 {idx}, {len}");
+          let _ = writeln!(self.out, "  {ok_fast} = and i1 {is_uniq}, {inb}");
+          let _ = writeln!(self.out, "  br i1 {ok_fast}, label %{fast_l}, label %{slow_l}");
+
+          let _ = writeln!(self.out, "{fast_l}:");
+          let meta_p = self.tmp();
+          let meta = self.tmp();
+          let tag = self.tmp();
+          let is_t0 = self.tmp();
+          let _ = writeln!(self.out, "  {meta_p} = getelementptr i8, ptr {vp}, i64 24");
+          let _ = writeln!(self.out, "  {meta} = load i64, ptr {meta_p}, align 8");
+          let _ = writeln!(self.out, "  {tag} = ashr i64 {meta}, 32");
+          let _ = writeln!(self.out, "  {is_t0} = icmp eq i64 {tag}, 0");
+          let _ = writeln!(self.out, "  br i1 {is_t0}, label %{tag0_l}, label %{tagchk_l}");
+
+          let _ = writeln!(self.out, "{tagchk_l}:");
+          let is_t1 = self.tmp();
+          let _ = writeln!(self.out, "  {is_t1} = icmp eq i64 {tag}, 1");
+          let _ = writeln!(self.out, "  br i1 {is_t1}, label %{tag1_l}, label %{slow_l}");
+
+          // Fast path: non-RC element (`tag == 0`).
+          let _ = writeln!(self.out, "{tag0_l}:");
+          let es0 = self.tmp();
+          let dp0 = self.tmp();
+          let d0 = self.tmp();
+          let off0 = self.tmp();
+          let ep0 = self.tmp();
+          let is80 = self.tmp();
+          let l0_8 = self.tmp();
+          let l0_4 = self.tmp();
+          let (l08, l04) = (&l0_8[1..], &l0_4[1..]);
+          let _ = writeln!(self.out, "  {es0} = and i64 {meta}, 65535");
+          let _ = writeln!(self.out, "  {dp0} = getelementptr i8, ptr {vp}, i64 32");
+          let _ = writeln!(self.out, "  {d0} = load ptr, ptr {dp0}, align 8");
+          let _ = writeln!(self.out, "  {off0} = mul i64 {idx}, {es0}");
+          let _ = writeln!(self.out, "  {ep0} = getelementptr i8, ptr {d0}, i64 {off0}");
+          let _ = writeln!(self.out, "  {is80} = icmp eq i64 {es0}, 8");
+          let _ = writeln!(self.out, "  br i1 {is80}, label %{l08}, label %{l04}");
+          let _ = writeln!(self.out, "{l08}:");
+          let _ = writeln!(self.out, "  store i64 {p}, ptr {ep0}, align 8");
+          let _ = writeln!(self.out, "  br label %{done_l}");
+          let _ = writeln!(self.out, "{l04}:");
+          let p32_0 = self.tmp();
+          let _ = writeln!(self.out, "  {p32_0} = trunc i64 {p} to i32");
+          let _ = writeln!(self.out, "  store i32 {p32_0}, ptr {ep0}, align 4");
+          let _ = writeln!(self.out, "  br label %{done_l}");
+
+          // Fast path: shallow Simple RC element (`tag == 1`, `kind == 0`).
+          // Store new value BEFORE dropping old value (safe under self-overwrite).
+          let _ = writeln!(self.out, "{tag1_l}:");
+          let es1 = self.tmp();
+          let dp1 = self.tmp();
+          let d1 = self.tmp();
+          let off1 = self.tmp();
+          let ep1 = self.tmp();
+          let is81 = self.tmp();
+          let l1_8 = self.tmp();
+          let l1_4 = self.tmp();
+          let l1_dec = self.tmp();
+          let (l18, l14, l1d) = (&l1_8[1..], &l1_4[1..], &l1_dec[1..]);
+          let _ = writeln!(self.out, "  {es1} = and i64 {meta}, 65535");
+          let _ = writeln!(self.out, "  {dp1} = getelementptr i8, ptr {vp}, i64 32");
+          let _ = writeln!(self.out, "  {d1} = load ptr, ptr {dp1}, align 8");
+          let _ = writeln!(self.out, "  {off1} = mul i64 {idx}, {es1}");
+          let _ = writeln!(self.out, "  {ep1} = getelementptr i8, ptr {d1}, i64 {off1}");
+          let _ = writeln!(self.out, "  {is81} = icmp eq i64 {es1}, 8");
+          let _ = writeln!(self.out, "  br i1 {is81}, label %{l18}, label %{l14}");
+          let _ = writeln!(self.out, "{l18}:");
+          let old8 = self.tmp();
+          let _ = writeln!(self.out, "  {old8} = load i64, ptr {ep1}, align 8");
+          let _ = writeln!(self.out, "  store i64 {p}, ptr {ep1}, align 8");
+          let _ = writeln!(self.out, "  br label %{l1d}");
+          let _ = writeln!(self.out, "{l14}:");
+          let old4 = self.tmp();
+          let old4z = self.tmp();
+          let p32_1 = self.tmp();
+          let _ = writeln!(self.out, "  {old4} = load i32, ptr {ep1}, align 4");
+          let _ = writeln!(self.out, "  {old4z} = zext i32 {old4} to i64");
+          let _ = writeln!(self.out, "  {p32_1} = trunc i64 {p} to i32");
+          let _ = writeln!(self.out, "  store i32 {p32_1}, ptr {ep1}, align 4");
+          let _ = writeln!(self.out, "  br label %{l1d}");
+          let _ = writeln!(self.out, "{l1d}:");
+          let old_i = self.tmp();
+          let old_p = self.tmp();
+          let _ = writeln!(self.out, "  {old_i} = phi i64 [ {old8}, %{l18} ], [ {old4z}, %{l14} ]");
+          let _ = writeln!(self.out, "  {old_p} = inttoptr i64 {old_i} to ptr");
+          let l1_end = self.emit_inline_rc_dec_simple(&old_p);
+          let _ = writeln!(self.out, "  br label %{done_l}");
+
+          // Cold path: shared CoW clone, OOB, or container/drop_fn element drop.
+          let _ = writeln!(self.out, "{slow_l}:");
+          let slow_v = self.tmp();
+          let _ = writeln!(self.out, "  {slow_v} = call ptr @gob_vec_set64(ptr {vp}, i64 {idx}, i64 {p})");
+          let _ = writeln!(self.out, "  br label %{done_l}");
+
+          let _ = writeln!(self.out, "{done_l}:");
+          let _ = writeln!(
+            self.out,
+            "  {t} = phi ptr [ {vp}, %{l08} ], [ {vp}, %{l04} ], [ {vp}, %{l1_end} ], [ {slow_v}, %{slow_l} ]"
+          );
         }
         self.store_local(ir_fn, *dst, &t);
       }
@@ -2810,9 +3066,9 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
         if ir_fn.locals[ptr.0 as usize] == IrType::FnPtr {
           let ep = self.tmp();
           let _ = writeln!(self.out, "  {ep} = extractvalue {{ ptr, ptr }} {p}, 1");
-          let _ = writeln!(self.out, "  call void @gob_rc_inc(ptr {ep})");
+          self.emit_inline_rc_inc(&ep);
         } else {
-          let _ = writeln!(self.out, "  call void @gob_rc_inc(ptr {p})");
+          self.emit_inline_rc_inc(&p);
         }
       }
       IrInst::RcDec { ptr, kind } => {
@@ -2824,22 +3080,31 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
         if ty == IrType::FnPtr {
           let ep = self.tmp();
           let _ = writeln!(self.out, "  {ep} = extractvalue {{ ptr, ptr }} {p}, 1");
-          let _ = writeln!(self.out, "  call void @gob_rc_dec(ptr {ep}, i32 9)");
+          let slow_call = format!("call void @gob_rc_dec(ptr {ep}, i32 9)");
+          self.emit_inline_rc_dec_with_slow(&ep, &slow_call);
         } else if let IrType::StructPtr(sid) = ty
           && self.ir.structs[sid.0 as usize].is_closure_env
         {
-          let _ = writeln!(self.out, "  call void @gob_rc_dec(ptr {p}, i32 9)");
+          let slow_call = format!("call void @gob_rc_dec(ptr {p}, i32 9)");
+          self.emit_inline_rc_dec_with_slow(&p, &slow_call);
         } else if let IrType::StructPtr(sid) = ty
           && self.struct_has_rc_fields(sid)
         {
-          let _ = writeln!(self.out, "  call void @__gob_drop_struct_{}(ptr {p})", sid.0);
+          let slow_call = format!("call void @__gob_drop_struct_{}(ptr {p})", sid.0);
+          self.emit_inline_rc_dec_with_slow(&p, &slow_call);
         } else if let IrType::EnumPtr(eid) = ty
           && self.enum_has_rc_payloads(eid)
         {
-          let _ = writeln!(self.out, "  call void @__gob_drop_enum_{}(ptr {p})", eid.0);
+          let slow_call = format!("call void @__gob_drop_enum_{}(ptr {p})", eid.0);
+          self.emit_inline_rc_dec_with_slow(&p, &slow_call);
         } else {
           let k = rc_kind_code(*kind);
-          let _ = writeln!(self.out, "  call void @gob_rc_dec(ptr {p}, i32 {k})");
+          if k == 0 {
+            let _ = self.emit_inline_rc_dec_simple(&p);
+          } else {
+            let slow_call = format!("call void @gob_rc_dec(ptr {p}, i32 {k})");
+            self.emit_inline_rc_dec_with_slow(&p, &slow_call);
+          }
         }
       }
       IrInst::RcIsUnique { dst, ptr } => {
