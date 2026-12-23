@@ -215,6 +215,9 @@ Dimensions and coordinates follow `(width, height)` / `(x, y)` order, where `x` 
 horizontal index (`0..width`) and `y` is the vertical index (`0..height`), all typed as `usize`.
 Backing storage is row-major (`index = y * width + x`) for cache locality.
 All receiver operations also work via Controlled First-Argument ADL.
+Direct `fn(...)` elements are rejected on `grid.new` and `grid.set` with
+`E0208_INVALID_OPERATION` (wrapping structs holding `fn(...)` remain allowed
+and drop via `drop_fn`).
 
 Intrinsic operations:
 - `grid.new[T](width: usize, height: usize, fill: T) -> Grid[T]` (row-major `width * height` cells; traps if dimensions or byte size overflow)
@@ -241,8 +244,11 @@ Deterministic, GC-free FBIP binary min-heap (`Heap[T]`).
 Import with `use std.collections.heap.{self, Heap};` or `use std.collections.heap.Heap;`
 (type positions also accept `heap.Heap[T]` once imported).
 Lengths are `usize`. All receiver operations also work via Controlled First-Argument ADL.
-Compares scalar element values directly (intended for numeric/primitive `T`; use
-`std.collections.priority_queue.PriorityQueue[T]` for generic `T: Ord` including `String`).
+Compares scalar element values directly. `heap.new` and `heap.push` enforce
+`E0208_INVALID_OPERATION` allowing only signed-`i64`-safe scalar `Ord` types
+(`i32`, `i64`, `u8`, `u16`, `u32`, `bool`, `char`). For `String`, `u64`,
+`f64`, `usize`, `fn(...)`, structs, enums, or generic `Ord`, use
+`std.collections.priority_queue.PriorityQueue[T]`.
 
 Intrinsic operations:
 - `heap.new[T]() -> Heap[T]`

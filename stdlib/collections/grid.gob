@@ -6,6 +6,9 @@
 //! horizontal index (`0..width`) and `y` is the vertical index (`0..height`), all typed as `usize`.
 //! Backing storage is row-major (`index = y * width + x`) for cache locality.
 //! All receiver operations also work via Controlled First-Argument ADL.
+//! Direct `fn(...)` elements are rejected on `grid.new` and `grid.set` with
+//! `E0208_INVALID_OPERATION` (wrapping structs holding `fn(...)` remain allowed
+//! and drop via `drop_fn`).
 //!
 //! Intrinsic operations:
 //! - `grid.new[T](width: usize, height: usize, fill: T) -> Grid[T]` (row-major `width * height` cells; traps if dimensions or byte size overflow)

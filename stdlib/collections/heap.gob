@@ -3,8 +3,11 @@
 //! Import with `use std.collections.heap.{self, Heap};` or `use std.collections.heap.Heap;`
 //! (type positions also accept `heap.Heap[T]` once imported).
 //! Lengths are `usize`. All receiver operations also work via Controlled First-Argument ADL.
-//! Compares scalar element values directly (intended for numeric/primitive `T`; use
-//! `std.collections.priority_queue.PriorityQueue[T]` for generic `T: Ord` including `String`).
+//! Compares scalar element values directly. `heap.new` and `heap.push` enforce
+//! `E0208_INVALID_OPERATION` allowing only signed-`i64`-safe scalar `Ord` types
+//! (`i32`, `i64`, `u8`, `u16`, `u32`, `bool`, `char`). For `String`, `u64`,
+//! `f64`, `usize`, `fn(...)`, structs, enums, or generic `Ord`, use
+//! `std.collections.priority_queue.PriorityQueue[T]`.
 //!
 //! Intrinsic operations:
 //! - `heap.new[T]() -> Heap[T]`
