@@ -10,7 +10,7 @@ use gobln_typeck::{
 use crate::borrow::infer_borrows;
 use crate::dce::{compute_required_runtime_features, eliminate_dead_code};
 use crate::effects::FnEffectFlags;
-use crate::opt::{OptOptions, optimize_pre_rc};
+use crate::opt::{OptOptions, fuse_pod_vec_accesses, optimize_pre_rc};
 use crate::ir::{
   ArrayLayoutId, BasicBlock, BlockId, DictId, EnumId, EnumLayout, FuncId, HostOp, InlineArrayLayout, IrBigIntBinaryOp,
   IrBigIntUnaryOp, IrBinOp, IrBitUnaryOp, IrExternFn, IrFunction, IrInst, IrMathF64BinaryOp, IrMathF64UnaryOp, IrModule,
@@ -36,6 +36,7 @@ pub const STEP_TAG_STOP: u32 = 1;
 pub fn lower_program(program: &TypedProgram) -> IrModule {
   let mut ir = lower_program_raw(program);
   optimize_pre_rc(&mut ir, &OptOptions::default());
+  fuse_pod_vec_accesses(&mut ir);
   infer_borrows(&mut ir);
   insert_reference_counting(&mut ir);
   eliminate_dead_code(&mut ir, false);
@@ -47,6 +48,7 @@ pub fn lower_program(program: &TypedProgram) -> IrModule {
 pub fn lower_program_for_tests(program: &TypedProgram) -> IrModule {
   let mut ir = lower_program_raw(program);
   optimize_pre_rc(&mut ir, &OptOptions::default());
+  fuse_pod_vec_accesses(&mut ir);
   infer_borrows(&mut ir);
   insert_reference_counting(&mut ir);
   eliminate_dead_code(&mut ir, true);
@@ -217,6 +219,7 @@ pub fn lower_program_for_reactor(program: &TypedProgram, export_names: &[String]
   ir.exports = exports;
 
   optimize_pre_rc(&mut ir, &OptOptions::default());
+  fuse_pod_vec_accesses(&mut ir);
   infer_borrows(&mut ir);
   insert_reference_counting(&mut ir);
   eliminate_dead_code(&mut ir, false);
@@ -10097,7 +10100,9 @@ impl<'m> FnBuilder<'m> {
 
     // Step 3: Cleanly drop all computed heap-RC keys K before permuting `xs`.
     self.cur_bb = pass_done;
-    if let Some(k_kind) = k_ty.rc_kind() {
+    if let Some(k_kind) = k_ty.rc_kind()
+      && crate::layout::is_inline_pod_struct(&self.module.structs, k_ty).is_none()
+    {
       self.emit(IrInst::VecDropElems {
         vec: keys,
         elem_kind: k_kind,

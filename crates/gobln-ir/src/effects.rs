@@ -372,8 +372,12 @@ pub fn inst_local_effect_flags(inst: &IrInst) -> FnEffectFlags {
     | IrInst::DequeGetRaw { .. }
     | IrInst::StringByteAt { .. }
     | IrInst::StringDecodeChar { .. } => t,
+    IrInst::VecFieldGet { check_bounds, .. } | IrInst::SliceFieldGet { check_bounds, .. } => {
+      if *check_bounds { t } else { FnEffectFlags::empty() }
+    }
     IrInst::InlineArraySet { .. }
     | IrInst::VecSet { .. }
+    | IrInst::VecSetFields { .. }
     | IrInst::VecSwap { .. }
     | IrInst::SliceFromVec { .. }
     | IrInst::SliceFromSlice { .. }
@@ -643,12 +647,14 @@ pub fn visit_inst_locals_mut(inst: &mut IrInst, mut f: impl FnMut(&mut LocalId, 
     | IrInst::StringDecodeChar { dst, s: a, pos: b }
     | IrInst::HashCombine { dst, h1: a, h2: b }
     | IrInst::VecGetRaw { dst, vec: a, index: b, .. }
+    | IrInst::VecFieldGet { dst, vec: a, index: b, .. }
     | IrInst::VecGetOpt { dst, vec: a, index: b, .. }
     | IrInst::VecPush { dst, vec: a, val: b, .. }
     | IrInst::VecEnsureUnique { dst, vec: a, extra_cap: b, .. }
     | IrInst::VecAppend { dst, xs: a, ys: b, .. }
     | IrInst::VecTruncate { dst, vec: a, new_len: b, .. }
     | IrInst::SliceGetRaw { dst, slice: a, index: b, .. }
+    | IrInst::SliceFieldGet { dst, slice: a, index: b, .. }
     | IrInst::SliceGetOpt { dst, slice: a, index: b, .. }
     | IrInst::DequePush { dst, deque: a, val: b, .. }
     | IrInst::DequeGetRaw { dst, deque: a, index: b, .. }
@@ -689,6 +695,21 @@ pub fn visit_inst_locals_mut(inst: &mut IrInst, mut f: impl FnMut(&mut LocalId, 
       f(a, false);
       f(b, false);
       f(c, false);
+      f(dst, true);
+    }
+
+    IrInst::VecSetFields {
+      dst,
+      vec,
+      index,
+      fields,
+      ..
+    } => {
+      f(vec, false);
+      f(index, false);
+      for fl in fields {
+        f(fl, false);
+      }
       f(dst, true);
     }
 

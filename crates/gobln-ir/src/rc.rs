@@ -261,7 +261,7 @@ fn insert_rc_for_fn(func: &mut IrFunction, structs: &[StructLayout], callee_borr
 
       // Both `StructPtr` and `EnumPtr` `RcDec` recursively drop heap-RC fields/payloads when `rc`
       // reaches 0, so `StructGet` and `EnumPayloadGet` always retain (`RcInc`) extracted children.
-      let extracts_borrowed_child = inst_extracts_child_ptr(&inst);
+      let extracts_borrowed_child = inst_extracts_child_ptr(&inst, structs);
       new_insts.push(inst);
       new_locs.push(inst_loc);
 
@@ -392,9 +392,11 @@ pub(crate) fn inst_def(inst: &IrInst) -> Option<LocalId> {
     | IrInst::VecFromInlineArray { dst, .. }
     | IrInst::VecLen { dst, .. }
     | IrInst::VecGetRaw { dst, .. }
+    | IrInst::VecFieldGet { dst, .. }
     | IrInst::VecGetOpt { dst, .. }
     | IrInst::VecPush { dst, .. }
     | IrInst::VecSet { dst, .. }
+    | IrInst::VecSetFields { dst, .. }
     | IrInst::VecPop { dst, .. }
     | IrInst::VecReverse { dst, .. }
     | IrInst::VecEnsureUnique { dst, .. }
@@ -405,6 +407,7 @@ pub(crate) fn inst_def(inst: &IrInst) -> Option<LocalId> {
     | IrInst::SliceFromSlice { dst, .. }
     | IrInst::SliceLen { dst, .. }
     | IrInst::SliceGetRaw { dst, .. }
+    | IrInst::SliceFieldGet { dst, .. }
     | IrInst::SliceGetOpt { dst, .. }
     | IrInst::SliceToVec { dst, .. }
     | IrInst::SliceViewAlloc { dst }
@@ -507,6 +510,7 @@ pub(crate) fn inst_consumed_uses_non_call(inst: &IrInst) -> Vec<LocalId> {
     IrInst::VecFromElems { elems, .. } => elems.clone(),
     IrInst::VecPush { vec, val, .. } => vec![*vec, *val],
     IrInst::VecSet { vec, val, .. } => vec![*vec, *val],
+    IrInst::VecSetFields { vec, .. } => vec![*vec],
     IrInst::VecPop { vec, .. }
     | IrInst::VecReverse { vec, .. }
     | IrInst::VecEnsureUnique { vec, .. }
@@ -598,15 +602,25 @@ fn inst_borrowed_uses(inst: &IrInst, callee_borrows: &[Vec<bool>]) -> Vec<LocalI
     IrInst::FromStrPrim { s, .. } => vec![*s],
     IrInst::VecFromInlineArray { arr, .. } => vec![*arr],
     IrInst::VecLen { vec, .. } | IrInst::VecDropElems { vec, .. } => vec![*vec],
-    IrInst::VecGetRaw { vec, index, .. } | IrInst::VecGetOpt { vec, index, .. } => vec![*vec, *index],
+    IrInst::VecGetRaw { vec, index, .. }
+    | IrInst::VecFieldGet { vec, index, .. }
+    | IrInst::VecGetOpt { vec, index, .. } => vec![*vec, *index],
     IrInst::VecSet { index, .. } => vec![*index],
+    IrInst::VecSetFields { index, fields, .. } => {
+      let mut out = Vec::with_capacity(1 + fields.len());
+      out.push(*index);
+      out.extend_from_slice(fields);
+      out
+    }
     IrInst::VecEnsureUnique { extra_cap, .. } => vec![*extra_cap],
     IrInst::VecSwap { i, j, .. } => vec![*i, *j],
     IrInst::VecTruncate { new_len, .. } => vec![*new_len],
     IrInst::SliceFromVec { vec, start, end, .. } => vec![*vec, *start, *end],
     IrInst::SliceFromSlice { slice, start, end, .. } => vec![*slice, *start, *end],
     IrInst::SliceLen { slice, .. } | IrInst::SliceToVec { slice, .. } => vec![*slice],
-    IrInst::SliceGetRaw { slice, index, .. } | IrInst::SliceGetOpt { slice, index, .. } => vec![*slice, *index],
+    IrInst::SliceGetRaw { slice, index, .. }
+    | IrInst::SliceFieldGet { slice, index, .. }
+    | IrInst::SliceGetOpt { slice, index, .. } => vec![*slice, *index],
     IrInst::SliceViewSet {
       view, src, start, len, ..
     } => vec![*view, *src, *start, *len],
@@ -657,20 +671,21 @@ fn inst_all_uses(inst: &IrInst, callee_borrows: &[Vec<bool>]) -> Vec<LocalId> {
   all
 }
 
-fn inst_extracts_child_ptr(inst: &IrInst) -> bool {
-  matches!(
-    inst,
+fn inst_extracts_child_ptr(inst: &IrInst, structs: &[StructLayout]) -> bool {
+  match inst {
+    IrInst::VecGetRaw { elem_ty, .. } | IrInst::SliceGetRaw { elem_ty, .. } => {
+      crate::layout::is_inline_pod_struct(structs, *elem_ty).is_none()
+    }
     IrInst::StructGet { .. }
-      | IrInst::EnumPayloadGet { .. }
-      | IrInst::InlineArrayGetConst { .. }
-      | IrInst::InlineArrayGetDyn { .. }
-      | IrInst::VecGetRaw { .. }
-      | IrInst::GridGetRaw { .. }
-      | IrInst::SliceGetRaw { .. }
-      | IrInst::DequeGetRaw { .. }
-      | IrInst::MapEntryKey { .. }
-      | IrInst::MapEntryVal { .. }
-      | IrInst::SortedMapEntryKey { .. }
-      | IrInst::SortedMapEntryVal { .. }
-  )
+    | IrInst::EnumPayloadGet { .. }
+    | IrInst::InlineArrayGetConst { .. }
+    | IrInst::InlineArrayGetDyn { .. }
+    | IrInst::GridGetRaw { .. }
+    | IrInst::DequeGetRaw { .. }
+    | IrInst::MapEntryKey { .. }
+    | IrInst::MapEntryVal { .. }
+    | IrInst::SortedMapEntryKey { .. }
+    | IrInst::SortedMapEntryVal { .. } => true,
+    _ => false,
+  }
 }

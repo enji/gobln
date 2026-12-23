@@ -1089,3 +1089,303 @@ fn eliminate_dead_pure_insts(func: &mut IrFunction, fn_flags: &HashMap<FuncId, F
   }
   any_changed
 }
+
+fn may_mutate_vec_or_alias(inst: &IrInst) -> bool {
+  matches!(
+    inst,
+    IrInst::VecSet { .. }
+      | IrInst::VecSetFields { .. }
+      | IrInst::VecPush { .. }
+      | IrInst::VecPop { .. }
+      | IrInst::VecReverse { .. }
+      | IrInst::VecEnsureUnique { .. }
+      | IrInst::VecSwap { .. }
+      | IrInst::VecAppend { .. }
+      | IrInst::VecTruncate { .. }
+      | IrInst::VecDropElems { .. }
+      | IrInst::SliceViewSet { .. }
+      | IrInst::Call { .. }
+      | IrInst::CallIndirect { .. }
+      | IrInst::DictCall { .. }
+      | IrInst::EffectCall { .. }
+      | IrInst::ExternCall { .. }
+      | IrInst::HostCall { .. }
+      | IrInst::AsyncOffloadCall { .. }
+      | IrInst::AsyncTimeoutCall { .. }
+      | IrInst::AsyncRaceCall { .. }
+      | IrInst::StructSetInPlace { .. }
+      | IrInst::InlineArraySet { .. }
+  )
+}
+
+/// Fuses pure-scalar POD `Vec`/`Slice` element reads (`VecGetRaw`/`SliceGetRaw` -> `StructGet`)
+/// and writes (`StructNew` -> `VecSet`) into inline field accesses (`VecFieldGet`, `SliceFieldGet`,
+/// `VecSetFields`) strictly before Perceus borrow/RC insertion.
+///
+/// Safety invariants:
+/// - Read fusion only fires when every use of the fetched `StructPtr` is a `StructGet` inside the
+///   same basic block with no intervening mutation/call or redefinition of the container/index.
+/// - Bounds checks are emitted once per unchanged `(is_slice, container, index)` group within the
+///   block (cleared on any mutation/call or redefinition).
+/// - Write fusion replaces `VecSet` at its original position (after all prior reads), requiring
+///   that `StructNew`'s result has no other uses and none of its field locals are redefined in between.
+pub fn fuse_pod_vec_accesses(module: &mut IrModule) {
+  let structs = module.structs.clone();
+  for func in &mut module.functions {
+    // Count total uses of every local across the entire function.
+    let mut total_uses: HashMap<LocalId, usize> = HashMap::new();
+    for bb in &func.blocks {
+      for inst in &bb.insts {
+        for u in inst_uses(inst) {
+          *total_uses.entry(u).or_insert(0) += 1;
+        }
+      }
+      let mut term = bb.term.clone();
+      visit_term_uses_mut(&mut term, |l| {
+        *total_uses.entry(*l).or_insert(0) += 1;
+      });
+    }
+
+    for bb in &mut func.blocks {
+      // Pass A: Read fusion (`VecGetRaw` / `SliceGetRaw` -> `StructGet`).
+      let mut read_remove: HashSet<usize> = HashSet::new();
+      let mut replacements: HashMap<usize, IrInst> = HashMap::new();
+      let mut checked_groups: HashSet<(bool, LocalId, LocalId)> = HashSet::new();
+
+      // Track planned read fusions per `StructGet` index, plus whether `i` is safe to remove.
+      let mut planned_reads: HashMap<usize, (usize, bool, LocalId, LocalId, IrType, crate::ir::StructId, usize)> =
+        HashMap::new();
+      for i in 0..bb.insts.len() {
+        let (base, is_slice, container, index, index_ty, elem_ty) = match bb.insts[i] {
+          IrInst::VecGetRaw {
+            dst,
+            vec,
+            index,
+            index_ty,
+            elem_ty,
+          } => (dst, false, vec, index, index_ty, elem_ty),
+          IrInst::SliceGetRaw {
+            dst,
+            slice,
+            index,
+            index_ty,
+            elem_ty,
+          } => (dst, true, slice, index, index_ty, elem_ty),
+          _ => continue,
+        };
+        let Some(sid) = crate::layout::is_inline_pod_struct(&structs, elem_ty) else {
+          continue;
+        };
+        let Some(&expected_uses) = total_uses.get(&base) else {
+          continue;
+        };
+        if expected_uses == 0 {
+          continue;
+        }
+
+        let mut matched_indices = Vec::new();
+        let mut ok = true;
+        for j in (i + 1)..bb.insts.len() {
+          let cur = &bb.insts[j];
+          if matched_indices.len() < expected_uses && may_mutate_vec_or_alias(cur) {
+            ok = false;
+            break;
+          }
+          if matched_indices.len() < expected_uses {
+            let defs = inst_defs(cur);
+            if defs.contains(&base) || defs.contains(&container) || defs.contains(&index) {
+              ok = false;
+              break;
+            }
+          }
+          let uses = inst_uses(cur);
+          if uses.contains(&base) {
+            if let IrInst::StructGet {
+              dst: f_dst,
+              base: b,
+              struct_id,
+              field_idx,
+            } = *cur
+              && b == base
+              && struct_id == sid
+              && f_dst != container
+              && f_dst != index
+              && f_dst != base
+            {
+              matched_indices.push((j, f_dst, field_idx));
+            } else {
+              ok = false;
+              break;
+            }
+          }
+        }
+        if ok && matched_indices.len() == expected_uses {
+          read_remove.insert(i);
+          for (j, f_dst, field_idx) in matched_indices {
+            planned_reads.insert(j, (i, is_slice, container, index, index_ty, sid, field_idx));
+            let _ = f_dst;
+          }
+        }
+      }
+
+      for j in 0..bb.insts.len() {
+        if let Some(&(_, is_slice, container, index, index_ty, sid, field_idx)) = planned_reads.get(&j) {
+          let f_dst = match bb.insts[j] {
+            IrInst::StructGet { dst, .. } => dst,
+            _ => unreachable!(),
+          };
+          let key = (is_slice, container, index);
+          let check_bounds = checked_groups.insert(key);
+          let fused = if is_slice {
+            IrInst::SliceFieldGet {
+              dst: f_dst,
+              slice: container,
+              index,
+              index_ty,
+              struct_id: sid,
+              field_idx,
+              check_bounds,
+            }
+          } else {
+            IrInst::VecFieldGet {
+              dst: f_dst,
+              vec: container,
+              index,
+              index_ty,
+              struct_id: sid,
+              field_idx,
+              check_bounds,
+            }
+          };
+          replacements.insert(j, fused);
+        } else {
+          let cur = &bb.insts[j];
+          if may_mutate_vec_or_alias(cur) {
+            checked_groups.clear();
+          } else {
+            let defs = inst_defs(cur);
+            if !defs.is_empty() {
+              checked_groups.retain(|&(_, c, idx)| !defs.contains(&c) && !defs.contains(&idx));
+            }
+          }
+        }
+      }
+
+      if !read_remove.is_empty() {
+        let mut new_insts = Vec::with_capacity(bb.insts.len() - read_remove.len());
+        let mut new_locs = Vec::with_capacity(bb.inst_locs.len());
+        for (idx, inst) in bb.insts.drain(..).enumerate() {
+          let loc = bb.inst_locs.get(idx).copied().flatten();
+          if read_remove.contains(&idx) {
+            continue;
+          }
+          if let Some(rep) = replacements.remove(&idx) {
+            new_insts.push(rep);
+          } else {
+            new_insts.push(inst);
+          }
+          new_locs.push(loc);
+        }
+        bb.insts = new_insts;
+        bb.inst_locs = new_locs;
+      }
+
+      // Pass B: Write fusion (`StructNew` -> `VecSet`).
+      let mut write_remove: HashSet<usize> = HashSet::new();
+      let mut write_replace: HashMap<usize, IrInst> = HashMap::new();
+      for j in 0..bb.insts.len() {
+        let (dst, vec, index, index_ty, val, elem_ty) = match bb.insts[j] {
+          IrInst::VecSet {
+            dst,
+            vec,
+            index,
+            index_ty,
+            val,
+            elem_ty,
+          } => (dst, vec, index, index_ty, val, elem_ty),
+          _ => continue,
+        };
+        let Some(sid) = crate::layout::is_inline_pod_struct(&structs, elem_ty) else {
+          continue;
+        };
+        if vec == val || index == val {
+          continue;
+        }
+        if total_uses.get(&val).copied().unwrap_or(0) != 1 {
+          continue;
+        }
+        let mut def_idx = None;
+        for i in (0..j).rev() {
+          if write_remove.contains(&i) {
+            continue;
+          }
+          if inst_defs(&bb.insts[i]).contains(&val) {
+            def_idx = Some(i);
+            break;
+          }
+        }
+        let Some(i) = def_idx else {
+          continue;
+        };
+        let (struct_id, fields) = match &bb.insts[i] {
+          IrInst::StructNew {
+            dst: sdst,
+            struct_id,
+            fields,
+          } if *sdst == val && *struct_id == sid => (*struct_id, fields.clone()),
+          _ => continue,
+        };
+        let field_set: HashSet<LocalId> = fields.iter().copied().collect();
+        let mut clobbered = false;
+        for k in (i + 1)..j {
+          if write_remove.contains(&k) {
+            continue;
+          }
+          for d in inst_defs(&bb.insts[k]) {
+            if d == val || field_set.contains(&d) {
+              clobbered = true;
+              break;
+            }
+          }
+          if clobbered {
+            break;
+          }
+        }
+        if clobbered {
+          continue;
+        }
+        write_remove.insert(i);
+        write_replace.insert(
+          j,
+          IrInst::VecSetFields {
+            dst,
+            vec,
+            index,
+            index_ty,
+            struct_id,
+            fields,
+          },
+        );
+      }
+
+      if !write_remove.is_empty() {
+        let mut new_insts = Vec::with_capacity(bb.insts.len() - write_remove.len());
+        let mut new_locs = Vec::with_capacity(bb.inst_locs.len());
+        for (idx, inst) in bb.insts.drain(..).enumerate() {
+          let loc = bb.inst_locs.get(idx).copied().flatten();
+          if write_remove.contains(&idx) {
+            continue;
+          }
+          if let Some(rep) = write_replace.remove(&idx) {
+            new_insts.push(rep);
+          } else {
+            new_insts.push(inst);
+          }
+          new_locs.push(loc);
+        }
+        bb.insts = new_insts;
+        bb.inst_locs = new_locs;
+      }
+    }
+  }
+}

@@ -27,7 +27,7 @@ use crate::runtime::{
   RT_SMAP_BSEARCH, RT_SMAP_INSERT, RT_SMAP_NEW, RT_STACK_ALLOC, RT_STR_APPEND, RT_STR_CMP, RT_STR_CONCAT, RT_STR_DATA_PTR,
   RT_STR_DECODE_CHAR, RT_STR_EQ, RT_STR_FROM_F64, RT_STR_FROM_I64, RT_STR_JOIN, RT_STR_LINES, RT_STR_PARSE_F64,
   RT_STR_PUSH_CHAR, RT_STR_TRY_PARSE_I64, RT_STR_WITH_CAP, RT_VEC_APPEND, RT_VEC_DROP_ELEMS, RT_VEC_ENSURE_UNIQUE, RT_VEC_NEW, RT_VEC_PUSH64,
-  RT_VEC_REVERSE, RT_VEC_SET64, RT_VEC_SWAP, RT_VEC_TRUNCATE, RUNTIME_FUNC_NAMES, TYPE_START, TYPE_THUNK_1, TYPE_THUNK_2,
+  RT_VEC_PUSH_BYTES, RT_VEC_REVERSE, RT_VEC_SET64, RT_VEC_SET_BYTES, RT_VEC_SWAP, RT_VEC_TRUNCATE, RUNTIME_FUNC_NAMES, TYPE_START, TYPE_THUNK_1, TYPE_THUNK_2,
   TYPE_THUNK_3, TYPE_THUNK_4, USER_FUNC_BASE, USER_TYPE_BASE, VEC_TAG_DROP_FN_BIT, VEC_TAG_FN_PTR, emit_runtime_bodies,
   emit_runtime_func_decls, emit_runtime_types, ma,
 };
@@ -1088,9 +1088,12 @@ impl<'a> WasmEmitter<'a> {
             IrInst::InlineArrayGetDyn { .. }
             | IrInst::InlineArraySet { .. }
             | IrInst::VecGetRaw { .. }
+            | IrInst::VecFieldGet { check_bounds: true, .. }
             | IrInst::VecSet { .. }
+            | IrInst::VecSetFields { .. }
             | IrInst::VecSwap { .. }
             | IrInst::SliceGetRaw { .. }
+            | IrInst::SliceFieldGet { check_bounds: true, .. }
             | IrInst::DequeGetRaw { .. } => {
               record_trap("index out of bounds", loc);
             }
@@ -2088,12 +2091,85 @@ impl<'a> WasmEmitter<'a> {
     f
   }
 
+  fn wasm_vec_elem_size(&self, elem_ty: IrType) -> u32 {
+    if let Some(pod_sid) = gobln_ir::is_inline_pod_struct(&self.ir.structs, elem_ty)
+      && let Some(pod) = gobln_ir::pod_vec_elem_layout(&self.ir.structs, pod_sid, gobln_ir::PodTarget::Wasm32)
+    {
+      return pod.stride as u32;
+    }
+    elem_ty.storage_size().max(4)
+  }
+
+  fn emit_wasm_pod_copy_to_inline(
+    &self,
+    f: &mut Function,
+    pod_sid: StructId,
+    dst_inline: u32,
+    src_boxed: u32,
+  ) {
+    let sl = &self.ir.structs[pod_sid.0 as usize];
+    let pod = gobln_ir::pod_vec_elem_layout(&self.ir.structs, pod_sid, gobln_ir::PodTarget::Wasm32)
+      .expect("wasm pod layout");
+    if wasm_pod_matches_boxed(sl) {
+      f.instruction(&Instruction::LocalGet(dst_inline));
+      f.instruction(&Instruction::LocalGet(src_boxed));
+      f.instruction(&Instruction::I32Const(8));
+      f.instruction(&Instruction::I32Add);
+      f.instruction(&Instruction::I32Const(pod.size as i32));
+      f.instruction(&Instruction::Call(self.rt(RT_MEMCPY)));
+    } else {
+      for (fi, fl) in sl.fields.iter().enumerate() {
+        f.instruction(&Instruction::LocalGet(dst_inline));
+        f.instruction(&Instruction::LocalGet(src_boxed));
+        emit_load(f, fl.ty, fl.offset);
+        emit_wasm_pod_store_field(f, fl.ty, pod.field_offsets[fi] as u32);
+      }
+    }
+  }
+
+  fn emit_wasm_pod_alloc_and_copy_to_boxed(
+    &self,
+    f: &mut Function,
+    pod_sid: StructId,
+    dst_boxed: u32,
+    src_inline: u32,
+  ) {
+    let sl = &self.ir.structs[pod_sid.0 as usize];
+    let pod = gobln_ir::pod_vec_elem_layout(&self.ir.structs, pod_sid, gobln_ir::PodTarget::Wasm32)
+      .expect("wasm pod layout");
+    f.instruction(&Instruction::I32Const(sl.total_size as i32));
+    f.instruction(&Instruction::Call(self.rt(RT_ALLOC)));
+    f.instruction(&Instruction::LocalTee(dst_boxed));
+    f.instruction(&Instruction::I32Const(1));
+    f.instruction(&Instruction::I32Store(ma(0, 2)));
+    f.instruction(&Instruction::LocalGet(dst_boxed));
+    f.instruction(&Instruction::I32Const(sl.total_size as i32));
+    f.instruction(&Instruction::I32Store(ma(4, 2)));
+    if wasm_pod_matches_boxed(sl) {
+      f.instruction(&Instruction::LocalGet(dst_boxed));
+      f.instruction(&Instruction::I32Const(8));
+      f.instruction(&Instruction::I32Add);
+      f.instruction(&Instruction::LocalGet(src_inline));
+      f.instruction(&Instruction::I32Const(pod.size as i32));
+      f.instruction(&Instruction::Call(self.rt(RT_MEMCPY)));
+    } else {
+      for (fi, fl) in sl.fields.iter().enumerate() {
+        f.instruction(&Instruction::LocalGet(dst_boxed));
+        f.instruction(&Instruction::LocalGet(src_inline));
+        emit_wasm_pod_load_field(f, fl.ty, pod.field_offsets[fi] as u32);
+        emit_store(f, fl.ty, fl.offset);
+      }
+    }
+  }
+
   fn wasm_vec_elem_tag(&self, elem_ty: IrType) -> i32 {
     match elem_ty {
       IrType::FnPtr => VEC_TAG_FN_PTR,
       IrType::StructPtr(sid) => {
         if self.ir.structs[sid.0 as usize].is_closure_env {
           VEC_TAG_FN_PTR
+        } else if gobln_ir::is_inline_pod_struct(&self.ir.structs, elem_ty).is_some() {
+          0
         } else if let Some(&slot) = self.vec_drop_struct_slot.get(&sid) {
           (slot as i32) | VEC_TAG_DROP_FN_BIT
         } else {
@@ -3800,17 +3876,37 @@ impl<'a> WasmEmitter<'a> {
         f.instruction(&Instruction::I32Const(layout.len as i32));
         f.instruction(&Instruction::I32Eq);
         f.instruction(&Instruction::If(BlockType::Empty));
-        f.instruction(&Instruction::I32Const(layout.total_size.max(8) as i32));
-        f.instruction(&Instruction::Call(self.rt(RT_STACK_ALLOC)));
-        f.instruction(&Instruction::LocalSet(scratch.s0));
-        if layout.total_size > 0 {
-          f.instruction(&Instruction::LocalGet(scratch.s0));
-          f.instruction(&Instruction::LocalGet(v));
-          f.instruction(&Instruction::I32Load(ma(16, 2)));
-          f.instruction(&Instruction::I32Const(layout.total_size as i32));
-          f.instruction(&Instruction::Call(self.rt(RT_MEMCPY)));
+        if let Some(pod_sid) = gobln_ir::is_inline_pod_struct(&self.ir.structs, layout.elem_ty) {
+          let pod = gobln_ir::pod_vec_elem_layout(&self.ir.structs, pod_sid, gobln_ir::PodTarget::Wasm32)
+            .expect("wasm pod layout");
+          f.instruction(&Instruction::I32Const(layout.total_size.max(8) as i32));
+          f.instruction(&Instruction::Call(self.rt(RT_STACK_ALLOC)));
+          f.instruction(&Instruction::LocalSet(scratch.s0));
+          for i in 0..layout.len {
+            f.instruction(&Instruction::LocalGet(v));
+            f.instruction(&Instruction::I32Load(ma(16, 2)));
+            f.instruction(&Instruction::I32Const((i as i32) * (pod.stride as i32)));
+            f.instruction(&Instruction::I32Add);
+            f.instruction(&Instruction::LocalSet(scratch.s2));
+            self.emit_wasm_pod_alloc_and_copy_to_boxed(f, pod_sid, scratch.s1, scratch.s2);
+            f.instruction(&Instruction::LocalGet(scratch.s0));
+            f.instruction(&Instruction::LocalGet(scratch.s1));
+            f.instruction(&Instruction::I32Store(ma(i * 4, 2)));
+          }
+          self.emit_option_some_from_i32_local(f, *opt_enum_id, scratch.s0, d);
+        } else {
+          f.instruction(&Instruction::I32Const(layout.total_size.max(8) as i32));
+          f.instruction(&Instruction::Call(self.rt(RT_STACK_ALLOC)));
+          f.instruction(&Instruction::LocalSet(scratch.s0));
+          if layout.total_size > 0 {
+            f.instruction(&Instruction::LocalGet(scratch.s0));
+            f.instruction(&Instruction::LocalGet(v));
+            f.instruction(&Instruction::I32Load(ma(16, 2)));
+            f.instruction(&Instruction::I32Const(layout.total_size as i32));
+            f.instruction(&Instruction::Call(self.rt(RT_MEMCPY)));
+          }
+          self.emit_option_some_from_i32_local(f, *opt_enum_id, scratch.s0, d);
         }
-        self.emit_option_some_from_i32_local(f, *opt_enum_id, scratch.s0, d);
         f.instruction(&Instruction::Else);
         self.emit_option_none(f, *opt_enum_id, d);
         f.instruction(&Instruction::End);
@@ -4192,7 +4288,7 @@ impl<'a> WasmEmitter<'a> {
         let Some(d) = get(*dst) else {
           return;
         };
-        let esize = elem_ty.storage_size().max(4);
+        let esize = self.wasm_vec_elem_size(*elem_ty);
         f.instruction(&Instruction::I32Const(esize as i32));
         f.instruction(&Instruction::I32Const(0));
         f.instruction(&Instruction::Call(self.rt(RT_VEC_NEW)));
@@ -4203,7 +4299,7 @@ impl<'a> WasmEmitter<'a> {
         let Some(d) = get(*dst) else {
           return;
         };
-        let esize = elem_ty.storage_size().max(4);
+        let esize = self.wasm_vec_elem_size(*elem_ty);
         f.instruction(&Instruction::I32Const(esize as i32));
         let cap_l = get(*cap).expect("vec capacity");
         f.instruction(&Instruction::LocalGet(cap_l));
@@ -4216,7 +4312,7 @@ impl<'a> WasmEmitter<'a> {
         let Some(d) = get(*dst) else {
           return;
         };
-        let esize = elem_ty.storage_size().max(4);
+        let esize = self.wasm_vec_elem_size(*elem_ty);
         f.instruction(&Instruction::I32Const(esize as i32));
         f.instruction(&Instruction::I32Const(elems.len() as i32));
         f.instruction(&Instruction::Call(self.rt(RT_VEC_NEW)));
@@ -4229,11 +4325,26 @@ impl<'a> WasmEmitter<'a> {
           f.instruction(&Instruction::LocalGet(d));
           f.instruction(&Instruction::I32Load(ma(16, 2)));
           f.instruction(&Instruction::LocalSet(scratch.s0));
-          for (i, &el) in elems.iter().enumerate() {
-            if let Some(vl) = get(el) {
-              f.instruction(&Instruction::LocalGet(scratch.s0));
-              f.instruction(&Instruction::LocalGet(vl));
-              emit_store(f, *elem_ty, (i as u32) * esize);
+          if let Some(pod_sid) = gobln_ir::is_inline_pod_struct(&self.ir.structs, *elem_ty) {
+            for (i, &el) in elems.iter().enumerate() {
+              if let Some(vl) = get(el) {
+                f.instruction(&Instruction::LocalGet(scratch.s0));
+                f.instruction(&Instruction::I32Const(((i as u32) * esize) as i32));
+                f.instruction(&Instruction::I32Add);
+                f.instruction(&Instruction::LocalSet(scratch.s1));
+                self.emit_wasm_pod_copy_to_inline(f, pod_sid, scratch.s1, vl);
+                f.instruction(&Instruction::LocalGet(vl));
+                f.instruction(&Instruction::I32Const(0));
+                f.instruction(&Instruction::Call(self.rt(RT_RC_DEC)));
+              }
+            }
+          } else {
+            for (i, &el) in elems.iter().enumerate() {
+              if let Some(vl) = get(el) {
+                f.instruction(&Instruction::LocalGet(scratch.s0));
+                f.instruction(&Instruction::LocalGet(vl));
+                emit_store(f, *elem_ty, (i as u32) * esize);
+              }
             }
           }
         }
@@ -4244,22 +4355,50 @@ impl<'a> WasmEmitter<'a> {
         };
         let a = get(*arr).expect("arr");
         let layout = &self.ir.inline_arrays[layout_id.0 as usize];
-        let esize = layout.elem_size.max(4);
-        f.instruction(&Instruction::I32Const(esize as i32));
-        f.instruction(&Instruction::I32Const(layout.len as i32));
-        f.instruction(&Instruction::Call(self.rt(RT_VEC_NEW)));
-        f.instruction(&Instruction::LocalSet(d));
-        self.emit_set_vec_elem_tag(f, d, layout.elem_ty);
-        if layout.len > 0 {
-          f.instruction(&Instruction::LocalGet(d));
+        if let Some(pod_sid) = gobln_ir::is_inline_pod_struct(&self.ir.structs, layout.elem_ty) {
+          let pod = gobln_ir::pod_vec_elem_layout(&self.ir.structs, pod_sid, gobln_ir::PodTarget::Wasm32)
+            .expect("wasm pod layout");
+          let esize = pod.stride as u32;
+          f.instruction(&Instruction::I32Const(esize as i32));
           f.instruction(&Instruction::I32Const(layout.len as i32));
-          f.instruction(&Instruction::I32Store(ma(4, 2)));
-          if layout.total_size > 0 {
+          f.instruction(&Instruction::Call(self.rt(RT_VEC_NEW)));
+          f.instruction(&Instruction::LocalSet(d));
+          if layout.len > 0 {
+            f.instruction(&Instruction::LocalGet(d));
+            f.instruction(&Instruction::I32Const(layout.len as i32));
+            f.instruction(&Instruction::I32Store(ma(4, 2)));
             f.instruction(&Instruction::LocalGet(d));
             f.instruction(&Instruction::I32Load(ma(16, 2)));
-            f.instruction(&Instruction::LocalGet(a));
-            f.instruction(&Instruction::I32Const(layout.total_size as i32));
-            f.instruction(&Instruction::Call(self.rt(RT_MEMCPY)));
+            f.instruction(&Instruction::LocalSet(scratch.s0));
+            for i in 0..layout.len {
+              f.instruction(&Instruction::LocalGet(a));
+              f.instruction(&Instruction::I32Load(ma(i * 4, 2)));
+              f.instruction(&Instruction::LocalSet(scratch.s2));
+              f.instruction(&Instruction::LocalGet(scratch.s0));
+              f.instruction(&Instruction::I32Const((i * esize) as i32));
+              f.instruction(&Instruction::I32Add);
+              f.instruction(&Instruction::LocalSet(scratch.s1));
+              self.emit_wasm_pod_copy_to_inline(f, pod_sid, scratch.s1, scratch.s2);
+            }
+          }
+        } else {
+          let esize = layout.elem_size.max(4);
+          f.instruction(&Instruction::I32Const(esize as i32));
+          f.instruction(&Instruction::I32Const(layout.len as i32));
+          f.instruction(&Instruction::Call(self.rt(RT_VEC_NEW)));
+          f.instruction(&Instruction::LocalSet(d));
+          self.emit_set_vec_elem_tag(f, d, layout.elem_ty);
+          if layout.len > 0 {
+            f.instruction(&Instruction::LocalGet(d));
+            f.instruction(&Instruction::I32Const(layout.len as i32));
+            f.instruction(&Instruction::I32Store(ma(4, 2)));
+            if layout.total_size > 0 {
+              f.instruction(&Instruction::LocalGet(d));
+              f.instruction(&Instruction::I32Load(ma(16, 2)));
+              f.instruction(&Instruction::LocalGet(a));
+              f.instruction(&Instruction::I32Const(layout.total_size as i32));
+              f.instruction(&Instruction::Call(self.rt(RT_MEMCPY)));
+            }
           }
         }
       }
@@ -4280,7 +4419,7 @@ impl<'a> WasmEmitter<'a> {
         elem_ty,
       } => {
         let v = get(*vec).expect("vec");
-        let esize = elem_ty.storage_size().max(4);
+        let esize = self.wasm_vec_elem_size(*elem_ty);
         emit_index_as_i32(f, get(*index).expect("idx"), *index_ty);
         f.instruction(&Instruction::LocalTee(scratch.s0));
         f.instruction(&Instruction::LocalGet(v));
@@ -4290,14 +4429,61 @@ impl<'a> WasmEmitter<'a> {
         self.emit_trap_call(f, "index out of bounds", loc);
         f.instruction(&Instruction::End);
         if let Some(d) = get(*dst) {
+          if let Some(pod_sid) = gobln_ir::is_inline_pod_struct(&self.ir.structs, *elem_ty) {
+            f.instruction(&Instruction::LocalGet(v));
+            f.instruction(&Instruction::I32Load(ma(16, 2)));
+            f.instruction(&Instruction::LocalGet(scratch.s0));
+            f.instruction(&Instruction::I32Const(esize as i32));
+            f.instruction(&Instruction::I32Mul);
+            f.instruction(&Instruction::I32Add);
+            f.instruction(&Instruction::LocalSet(scratch.s1));
+            self.emit_wasm_pod_alloc_and_copy_to_boxed(f, pod_sid, d, scratch.s1);
+          } else {
+            f.instruction(&Instruction::LocalGet(v));
+            f.instruction(&Instruction::I32Load(ma(16, 2)));
+            f.instruction(&Instruction::LocalGet(scratch.s0));
+            f.instruction(&Instruction::I32Const(esize as i32));
+            f.instruction(&Instruction::I32Mul);
+            f.instruction(&Instruction::I32Add);
+            emit_load(f, *elem_ty, 0);
+            f.instruction(&Instruction::LocalSet(d));
+          }
+        }
+      }
+      IrInst::VecFieldGet {
+        dst,
+        vec,
+        index,
+        index_ty,
+        struct_id,
+        field_idx,
+        check_bounds,
+      } => {
+        let v = get(*vec).expect("vec");
+        let pod = gobln_ir::pod_vec_elem_layout(&self.ir.structs, *struct_id, gobln_ir::PodTarget::Wasm32)
+          .expect("wasm pod layout");
+        let f_ty = self.ir.structs[struct_id.0 as usize].fields[*field_idx].ty;
+        emit_index_as_i32(f, get(*index).expect("idx"), *index_ty);
+        f.instruction(&Instruction::LocalTee(scratch.s0));
+        if *check_bounds {
+          f.instruction(&Instruction::LocalGet(v));
+          f.instruction(&Instruction::I32Load(ma(4, 2)));
+          f.instruction(&Instruction::I32GeU);
+          f.instruction(&Instruction::If(BlockType::Empty));
+          self.emit_trap_call(f, "index out of bounds", loc);
+          f.instruction(&Instruction::End);
+          f.instruction(&Instruction::LocalGet(scratch.s0));
+        }
+        if let Some(d) = get(*dst) {
+          f.instruction(&Instruction::I32Const(pod.stride as i32));
+          f.instruction(&Instruction::I32Mul);
           f.instruction(&Instruction::LocalGet(v));
           f.instruction(&Instruction::I32Load(ma(16, 2)));
-          f.instruction(&Instruction::LocalGet(scratch.s0));
-          f.instruction(&Instruction::I32Const(esize as i32));
-          f.instruction(&Instruction::I32Mul);
           f.instruction(&Instruction::I32Add);
-          emit_load(f, *elem_ty, 0);
+          emit_wasm_pod_load_field(f, f_ty, pod.field_offsets[*field_idx] as u32);
           f.instruction(&Instruction::LocalSet(d));
+        } else {
+          f.instruction(&Instruction::Drop);
         }
       }
       IrInst::VecGetOpt {
@@ -4312,35 +4498,47 @@ impl<'a> WasmEmitter<'a> {
           return;
         };
         let v = get(*vec).expect("vec");
-        let esize = elem_ty.storage_size().max(4);
+        let esize = self.wasm_vec_elem_size(*elem_ty);
         emit_index_as_i32(f, get(*index).expect("idx"), *index_ty);
         f.instruction(&Instruction::LocalTee(scratch.s0));
         f.instruction(&Instruction::LocalGet(v));
         f.instruction(&Instruction::I32Load(ma(4, 2)));
         f.instruction(&Instruction::I32LtU);
         f.instruction(&Instruction::If(BlockType::Empty));
-        f.instruction(&Instruction::LocalGet(v));
-        f.instruction(&Instruction::I32Load(ma(16, 2)));
-        f.instruction(&Instruction::LocalGet(scratch.s0));
-        f.instruction(&Instruction::I32Const(esize as i32));
-        f.instruction(&Instruction::I32Mul);
-        f.instruction(&Instruction::I32Add);
-        emit_load_packed_i64(f, *elem_ty);
-        f.instruction(&Instruction::LocalSet(scratch.s64));
-        if *elem_ty == IrType::FnPtr {
-          f.instruction(&Instruction::LocalGet(scratch.s64));
-          f.instruction(&Instruction::I64Const(32));
-          f.instruction(&Instruction::I64ShrU);
-          f.instruction(&Instruction::I32WrapI64);
-          f.instruction(&Instruction::LocalSet(scratch.s1));
-          self.emit_rc_inc_i32_local(f, scratch.s1);
-        } else if elem_ty.is_heap_rc() {
-          f.instruction(&Instruction::LocalGet(scratch.s64));
-          f.instruction(&Instruction::I32WrapI64);
-          f.instruction(&Instruction::LocalSet(scratch.s1));
-          self.emit_rc_inc_i32_local(f, scratch.s1);
+        if let Some(pod_sid) = gobln_ir::is_inline_pod_struct(&self.ir.structs, *elem_ty) {
+          f.instruction(&Instruction::LocalGet(v));
+          f.instruction(&Instruction::I32Load(ma(16, 2)));
+          f.instruction(&Instruction::LocalGet(scratch.s0));
+          f.instruction(&Instruction::I32Const(esize as i32));
+          f.instruction(&Instruction::I32Mul);
+          f.instruction(&Instruction::I32Add);
+          f.instruction(&Instruction::LocalSet(scratch.s2));
+          self.emit_wasm_pod_alloc_and_copy_to_boxed(f, pod_sid, scratch.s1, scratch.s2);
+          self.emit_option_some_from_i32_local(f, *opt_enum_id, scratch.s1, d);
+        } else {
+          f.instruction(&Instruction::LocalGet(v));
+          f.instruction(&Instruction::I32Load(ma(16, 2)));
+          f.instruction(&Instruction::LocalGet(scratch.s0));
+          f.instruction(&Instruction::I32Const(esize as i32));
+          f.instruction(&Instruction::I32Mul);
+          f.instruction(&Instruction::I32Add);
+          emit_load_packed_i64(f, *elem_ty);
+          f.instruction(&Instruction::LocalSet(scratch.s64));
+          if *elem_ty == IrType::FnPtr {
+            f.instruction(&Instruction::LocalGet(scratch.s64));
+            f.instruction(&Instruction::I64Const(32));
+            f.instruction(&Instruction::I64ShrU);
+            f.instruction(&Instruction::I32WrapI64);
+            f.instruction(&Instruction::LocalSet(scratch.s1));
+            self.emit_rc_inc_i32_local(f, scratch.s1);
+          } else if elem_ty.is_heap_rc() {
+            f.instruction(&Instruction::LocalGet(scratch.s64));
+            f.instruction(&Instruction::I32WrapI64);
+            f.instruction(&Instruction::LocalSet(scratch.s1));
+            self.emit_rc_inc_i32_local(f, scratch.s1);
+          }
+          self.emit_option_some_from_i64(f, *opt_enum_id, *elem_ty, scratch.s64, d);
         }
-        self.emit_option_some_from_i64(f, *opt_enum_id, *elem_ty, scratch.s64, d);
         f.instruction(&Instruction::Else);
         self.emit_option_none(f, *opt_enum_id, d);
         f.instruction(&Instruction::End);
@@ -4349,10 +4547,48 @@ impl<'a> WasmEmitter<'a> {
         let Some(d) = get(*dst) else {
           return;
         };
-        f.instruction(&Instruction::LocalGet(get(*vec).expect("vec")));
-        emit_pack_to_i64(f, get(*val), *elem_ty, false);
-        f.instruction(&Instruction::Call(self.rt(RT_VEC_PUSH64)));
-        f.instruction(&Instruction::LocalSet(d));
+        let v = get(*vec).expect("vec");
+        if let Some(pod_sid) = gobln_ir::is_inline_pod_struct(&self.ir.structs, *elem_ty) {
+          let vl = get(*val).expect("pod val");
+          let sl = &self.ir.structs[pod_sid.0 as usize];
+          if wasm_pod_matches_boxed(sl) {
+            f.instruction(&Instruction::LocalGet(v));
+            f.instruction(&Instruction::LocalGet(vl));
+            f.instruction(&Instruction::I32Const(8));
+            f.instruction(&Instruction::I32Add);
+            f.instruction(&Instruction::Call(self.rt(RT_VEC_PUSH_BYTES)));
+            f.instruction(&Instruction::LocalSet(d));
+          } else {
+            let pod = gobln_ir::pod_vec_elem_layout(&self.ir.structs, pod_sid, gobln_ir::PodTarget::Wasm32)
+              .expect("wasm pod layout");
+            f.instruction(&Instruction::LocalGet(v));
+            f.instruction(&Instruction::I32Const(1));
+            f.instruction(&Instruction::Call(self.rt(RT_VEC_ENSURE_UNIQUE)));
+            f.instruction(&Instruction::LocalTee(d));
+            f.instruction(&Instruction::I32Load(ma(4, 2)));
+            f.instruction(&Instruction::LocalTee(scratch.s0)); // old_len
+            f.instruction(&Instruction::I32Const(pod.stride as i32));
+            f.instruction(&Instruction::I32Mul);
+            f.instruction(&Instruction::LocalGet(d));
+            f.instruction(&Instruction::I32Load(ma(16, 2)));
+            f.instruction(&Instruction::I32Add);
+            f.instruction(&Instruction::LocalSet(scratch.s1));
+            self.emit_wasm_pod_copy_to_inline(f, pod_sid, scratch.s1, vl);
+            f.instruction(&Instruction::LocalGet(d));
+            f.instruction(&Instruction::LocalGet(scratch.s0));
+            f.instruction(&Instruction::I32Const(1));
+            f.instruction(&Instruction::I32Add);
+            f.instruction(&Instruction::I32Store(ma(4, 2)));
+          }
+          f.instruction(&Instruction::LocalGet(vl));
+          f.instruction(&Instruction::I32Const(0));
+          f.instruction(&Instruction::Call(self.rt(RT_RC_DEC)));
+        } else {
+          f.instruction(&Instruction::LocalGet(v));
+          emit_pack_to_i64(f, get(*val), *elem_ty, false);
+          f.instruction(&Instruction::Call(self.rt(RT_VEC_PUSH64)));
+          f.instruction(&Instruction::LocalSet(d));
+        }
       }
       IrInst::VecSet {
         dst,
@@ -4374,10 +4610,95 @@ impl<'a> WasmEmitter<'a> {
         f.instruction(&Instruction::If(BlockType::Empty));
         self.emit_trap_call(f, "index out of bounds", loc);
         f.instruction(&Instruction::End);
+        if let Some(pod_sid) = gobln_ir::is_inline_pod_struct(&self.ir.structs, *elem_ty) {
+          let vl = get(*val).expect("pod val");
+          let sl = &self.ir.structs[pod_sid.0 as usize];
+          if wasm_pod_matches_boxed(sl) {
+            f.instruction(&Instruction::LocalGet(v));
+            f.instruction(&Instruction::LocalGet(scratch.s0));
+            f.instruction(&Instruction::LocalGet(vl));
+            f.instruction(&Instruction::I32Const(8));
+            f.instruction(&Instruction::I32Add);
+            f.instruction(&Instruction::Call(self.rt(RT_VEC_SET_BYTES)));
+            f.instruction(&Instruction::LocalSet(d));
+          } else {
+            let pod = gobln_ir::pod_vec_elem_layout(&self.ir.structs, pod_sid, gobln_ir::PodTarget::Wasm32)
+              .expect("wasm pod layout");
+            f.instruction(&Instruction::LocalGet(v));
+            f.instruction(&Instruction::I32Const(0));
+            f.instruction(&Instruction::Call(self.rt(RT_VEC_ENSURE_UNIQUE)));
+            f.instruction(&Instruction::LocalTee(d));
+            f.instruction(&Instruction::I32Load(ma(16, 2)));
+            f.instruction(&Instruction::LocalGet(scratch.s0));
+            f.instruction(&Instruction::I32Const(pod.stride as i32));
+            f.instruction(&Instruction::I32Mul);
+            f.instruction(&Instruction::I32Add);
+            f.instruction(&Instruction::LocalSet(scratch.s1));
+            self.emit_wasm_pod_copy_to_inline(f, pod_sid, scratch.s1, vl);
+          }
+          f.instruction(&Instruction::LocalGet(vl));
+          f.instruction(&Instruction::I32Const(0));
+          f.instruction(&Instruction::Call(self.rt(RT_RC_DEC)));
+        } else {
+          f.instruction(&Instruction::LocalGet(v));
+          f.instruction(&Instruction::LocalGet(scratch.s0));
+          emit_pack_to_i64(f, get(*val), *elem_ty, false);
+          f.instruction(&Instruction::Call(self.rt(RT_VEC_SET64)));
+          f.instruction(&Instruction::LocalSet(d));
+        }
+      }
+      IrInst::VecSetFields {
+        dst,
+        vec,
+        index,
+        index_ty,
+        struct_id,
+        fields,
+      } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        let v = get(*vec).expect("vec");
+        let pod = gobln_ir::pod_vec_elem_layout(&self.ir.structs, *struct_id, gobln_ir::PodTarget::Wasm32)
+          .expect("wasm pod layout");
+        let sl = &self.ir.structs[struct_id.0 as usize];
+        emit_index_as_i32(f, get(*index).expect("idx"), *index_ty);
+        f.instruction(&Instruction::LocalTee(scratch.s0));
         f.instruction(&Instruction::LocalGet(v));
+        f.instruction(&Instruction::I32Load(ma(4, 2)));
+        f.instruction(&Instruction::I32GeU);
+        f.instruction(&Instruction::If(BlockType::Empty));
+        self.emit_trap_call(f, "index out of bounds", loc);
+        f.instruction(&Instruction::End);
+        // Fast path when rc == 1; cold CoW ensure_unique when rc > 1 (zero temp heap alloc).
+        f.instruction(&Instruction::LocalGet(v));
+        f.instruction(&Instruction::I32Load(ma(0, 2)));
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32Eq);
+        f.instruction(&Instruction::If(BlockType::Empty));
+        f.instruction(&Instruction::LocalGet(v));
+        f.instruction(&Instruction::LocalSet(scratch.s1));
+        f.instruction(&Instruction::Else);
+        f.instruction(&Instruction::LocalGet(v));
+        f.instruction(&Instruction::I32Const(0));
+        f.instruction(&Instruction::Call(self.rt(RT_VEC_ENSURE_UNIQUE)));
+        f.instruction(&Instruction::LocalSet(scratch.s1));
+        f.instruction(&Instruction::End);
+        f.instruction(&Instruction::LocalGet(scratch.s1));
+        f.instruction(&Instruction::I32Load(ma(16, 2)));
         f.instruction(&Instruction::LocalGet(scratch.s0));
-        emit_pack_to_i64(f, get(*val), *elem_ty, false);
-        f.instruction(&Instruction::Call(self.rt(RT_VEC_SET64)));
+        f.instruction(&Instruction::I32Const(pod.stride as i32));
+        f.instruction(&Instruction::I32Mul);
+        f.instruction(&Instruction::I32Add);
+        f.instruction(&Instruction::LocalSet(scratch.s2));
+        for (fi, &fl_id) in fields.iter().enumerate() {
+          if let Some(fv) = get(fl_id) {
+            f.instruction(&Instruction::LocalGet(scratch.s2));
+            f.instruction(&Instruction::LocalGet(fv));
+            emit_wasm_pod_store_field(f, sl.fields[fi].ty, pod.field_offsets[fi] as u32);
+          }
+        }
+        f.instruction(&Instruction::LocalGet(scratch.s1));
         f.instruction(&Instruction::LocalSet(d));
       }
       IrInst::VecReverse { dst, vec, .. } => {
@@ -4433,9 +4754,11 @@ impl<'a> WasmEmitter<'a> {
         let Some(d) = get(*dst) else {
           return;
         };
+        let is_rc =
+          i32::from(elem_ty.is_heap_rc() && gobln_ir::is_inline_pod_struct(&self.ir.structs, *elem_ty).is_none());
         f.instruction(&Instruction::LocalGet(get(*xs).expect("xs")));
         f.instruction(&Instruction::LocalGet(get(*ys).expect("ys")));
-        f.instruction(&Instruction::I32Const(i32::from(elem_ty.is_heap_rc())));
+        f.instruction(&Instruction::I32Const(is_rc));
         f.instruction(&Instruction::Call(self.rt(RT_VEC_APPEND)));
         f.instruction(&Instruction::LocalSet(d));
       }
@@ -4463,7 +4786,7 @@ impl<'a> WasmEmitter<'a> {
         let Some(d) = get(*dst) else {
           return;
         };
-        let esize = elem_ty.storage_size().max(4);
+        let esize = self.wasm_vec_elem_size(*elem_ty);
         f.instruction(&Instruction::LocalGet(get(*vec).expect("vec")));
         f.instruction(&Instruction::I32Const(0));
         f.instruction(&Instruction::Call(self.rt(RT_VEC_ENSURE_UNIQUE)));
@@ -4480,15 +4803,27 @@ impl<'a> WasmEmitter<'a> {
         f.instruction(&Instruction::LocalGet(scratch.s0));
         f.instruction(&Instruction::LocalGet(scratch.s1));
         f.instruction(&Instruction::I32Store(ma(4, 2)));
-        f.instruction(&Instruction::LocalGet(scratch.s0));
-        f.instruction(&Instruction::I32Load(ma(16, 2)));
-        f.instruction(&Instruction::LocalGet(scratch.s1));
-        f.instruction(&Instruction::I32Const(esize as i32));
-        f.instruction(&Instruction::I32Mul);
-        f.instruction(&Instruction::I32Add);
-        emit_load_packed_i64(f, *elem_ty);
-        f.instruction(&Instruction::LocalSet(scratch.s64));
-        self.emit_option_some_from_i64(f, *opt_enum_id, *elem_ty, scratch.s64, scratch.s2);
+        if let Some(pod_sid) = gobln_ir::is_inline_pod_struct(&self.ir.structs, *elem_ty) {
+          f.instruction(&Instruction::LocalGet(scratch.s0));
+          f.instruction(&Instruction::I32Load(ma(16, 2)));
+          f.instruction(&Instruction::LocalGet(scratch.s1));
+          f.instruction(&Instruction::I32Const(esize as i32));
+          f.instruction(&Instruction::I32Mul);
+          f.instruction(&Instruction::I32Add);
+          f.instruction(&Instruction::LocalSet(scratch.s2));
+          self.emit_wasm_pod_alloc_and_copy_to_boxed(f, pod_sid, scratch.s1, scratch.s2);
+          self.emit_option_some_from_i32_local(f, *opt_enum_id, scratch.s1, scratch.s2);
+        } else {
+          f.instruction(&Instruction::LocalGet(scratch.s0));
+          f.instruction(&Instruction::I32Load(ma(16, 2)));
+          f.instruction(&Instruction::LocalGet(scratch.s1));
+          f.instruction(&Instruction::I32Const(esize as i32));
+          f.instruction(&Instruction::I32Mul);
+          f.instruction(&Instruction::I32Add);
+          emit_load_packed_i64(f, *elem_ty);
+          f.instruction(&Instruction::LocalSet(scratch.s64));
+          self.emit_option_some_from_i64(f, *opt_enum_id, *elem_ty, scratch.s64, scratch.s2);
+        }
         f.instruction(&Instruction::Else);
         self.emit_option_none(f, *opt_enum_id, scratch.s2);
         f.instruction(&Instruction::End);
@@ -4575,7 +4910,7 @@ impl<'a> WasmEmitter<'a> {
         elem_ty,
       } => {
         let s = get(*slice).expect("slice");
-        let esize = elem_ty.storage_size().max(4);
+        let esize = self.wasm_vec_elem_size(*elem_ty);
         emit_index_as_i32(f, get(*index).expect("idx"), *index_ty);
         f.instruction(&Instruction::LocalTee(scratch.s0));
         f.instruction(&Instruction::LocalGet(s));
@@ -4585,14 +4920,61 @@ impl<'a> WasmEmitter<'a> {
         self.emit_trap_call(f, "index out of bounds", loc);
         f.instruction(&Instruction::End);
         if let Some(d) = get(*dst) {
+          if let Some(pod_sid) = gobln_ir::is_inline_pod_struct(&self.ir.structs, *elem_ty) {
+            f.instruction(&Instruction::LocalGet(s));
+            f.instruction(&Instruction::I32Load(ma(8, 2)));
+            f.instruction(&Instruction::LocalGet(scratch.s0));
+            f.instruction(&Instruction::I32Const(esize as i32));
+            f.instruction(&Instruction::I32Mul);
+            f.instruction(&Instruction::I32Add);
+            f.instruction(&Instruction::LocalSet(scratch.s1));
+            self.emit_wasm_pod_alloc_and_copy_to_boxed(f, pod_sid, d, scratch.s1);
+          } else {
+            f.instruction(&Instruction::LocalGet(s));
+            f.instruction(&Instruction::I32Load(ma(8, 2)));
+            f.instruction(&Instruction::LocalGet(scratch.s0));
+            f.instruction(&Instruction::I32Const(esize as i32));
+            f.instruction(&Instruction::I32Mul);
+            f.instruction(&Instruction::I32Add);
+            emit_load(f, *elem_ty, 0);
+            f.instruction(&Instruction::LocalSet(d));
+          }
+        }
+      }
+      IrInst::SliceFieldGet {
+        dst,
+        slice,
+        index,
+        index_ty,
+        struct_id,
+        field_idx,
+        check_bounds,
+      } => {
+        let s = get(*slice).expect("slice");
+        let pod = gobln_ir::pod_vec_elem_layout(&self.ir.structs, *struct_id, gobln_ir::PodTarget::Wasm32)
+          .expect("wasm pod layout");
+        let f_ty = self.ir.structs[struct_id.0 as usize].fields[*field_idx].ty;
+        emit_index_as_i32(f, get(*index).expect("idx"), *index_ty);
+        f.instruction(&Instruction::LocalTee(scratch.s0));
+        if *check_bounds {
+          f.instruction(&Instruction::LocalGet(s));
+          f.instruction(&Instruction::I32Load(ma(12, 2)));
+          f.instruction(&Instruction::I32GeU);
+          f.instruction(&Instruction::If(BlockType::Empty));
+          self.emit_trap_call(f, "index out of bounds", loc);
+          f.instruction(&Instruction::End);
+          f.instruction(&Instruction::LocalGet(scratch.s0));
+        }
+        if let Some(d) = get(*dst) {
+          f.instruction(&Instruction::I32Const(pod.stride as i32));
+          f.instruction(&Instruction::I32Mul);
           f.instruction(&Instruction::LocalGet(s));
           f.instruction(&Instruction::I32Load(ma(8, 2)));
-          f.instruction(&Instruction::LocalGet(scratch.s0));
-          f.instruction(&Instruction::I32Const(esize as i32));
-          f.instruction(&Instruction::I32Mul);
           f.instruction(&Instruction::I32Add);
-          emit_load(f, *elem_ty, 0);
+          emit_wasm_pod_load_field(f, f_ty, pod.field_offsets[*field_idx] as u32);
           f.instruction(&Instruction::LocalSet(d));
+        } else {
+          f.instruction(&Instruction::Drop);
         }
       }
       IrInst::SliceGetOpt {
@@ -4607,35 +4989,47 @@ impl<'a> WasmEmitter<'a> {
           return;
         };
         let s = get(*slice).expect("slice");
-        let esize = elem_ty.storage_size().max(4);
+        let esize = self.wasm_vec_elem_size(*elem_ty);
         emit_index_as_i32(f, get(*index).expect("idx"), *index_ty);
         f.instruction(&Instruction::LocalTee(scratch.s0));
         f.instruction(&Instruction::LocalGet(s));
         f.instruction(&Instruction::I32Load(ma(12, 2)));
         f.instruction(&Instruction::I32LtU);
         f.instruction(&Instruction::If(BlockType::Empty));
-        f.instruction(&Instruction::LocalGet(s));
-        f.instruction(&Instruction::I32Load(ma(8, 2)));
-        f.instruction(&Instruction::LocalGet(scratch.s0));
-        f.instruction(&Instruction::I32Const(esize as i32));
-        f.instruction(&Instruction::I32Mul);
-        f.instruction(&Instruction::I32Add);
-        emit_load_packed_i64(f, *elem_ty);
-        f.instruction(&Instruction::LocalSet(scratch.s64));
-        if *elem_ty == IrType::FnPtr {
-          f.instruction(&Instruction::LocalGet(scratch.s64));
-          f.instruction(&Instruction::I64Const(32));
-          f.instruction(&Instruction::I64ShrU);
-          f.instruction(&Instruction::I32WrapI64);
-          f.instruction(&Instruction::LocalSet(scratch.s1));
-          self.emit_rc_inc_i32_local(f, scratch.s1);
-        } else if elem_ty.is_heap_rc() {
-          f.instruction(&Instruction::LocalGet(scratch.s64));
-          f.instruction(&Instruction::I32WrapI64);
-          f.instruction(&Instruction::LocalSet(scratch.s1));
-          self.emit_rc_inc_i32_local(f, scratch.s1);
+        if let Some(pod_sid) = gobln_ir::is_inline_pod_struct(&self.ir.structs, *elem_ty) {
+          f.instruction(&Instruction::LocalGet(s));
+          f.instruction(&Instruction::I32Load(ma(8, 2)));
+          f.instruction(&Instruction::LocalGet(scratch.s0));
+          f.instruction(&Instruction::I32Const(esize as i32));
+          f.instruction(&Instruction::I32Mul);
+          f.instruction(&Instruction::I32Add);
+          f.instruction(&Instruction::LocalSet(scratch.s2));
+          self.emit_wasm_pod_alloc_and_copy_to_boxed(f, pod_sid, scratch.s1, scratch.s2);
+          self.emit_option_some_from_i32_local(f, *opt_enum_id, scratch.s1, d);
+        } else {
+          f.instruction(&Instruction::LocalGet(s));
+          f.instruction(&Instruction::I32Load(ma(8, 2)));
+          f.instruction(&Instruction::LocalGet(scratch.s0));
+          f.instruction(&Instruction::I32Const(esize as i32));
+          f.instruction(&Instruction::I32Mul);
+          f.instruction(&Instruction::I32Add);
+          emit_load_packed_i64(f, *elem_ty);
+          f.instruction(&Instruction::LocalSet(scratch.s64));
+          if *elem_ty == IrType::FnPtr {
+            f.instruction(&Instruction::LocalGet(scratch.s64));
+            f.instruction(&Instruction::I64Const(32));
+            f.instruction(&Instruction::I64ShrU);
+            f.instruction(&Instruction::I32WrapI64);
+            f.instruction(&Instruction::LocalSet(scratch.s1));
+            self.emit_rc_inc_i32_local(f, scratch.s1);
+          } else if elem_ty.is_heap_rc() {
+            f.instruction(&Instruction::LocalGet(scratch.s64));
+            f.instruction(&Instruction::I32WrapI64);
+            f.instruction(&Instruction::LocalSet(scratch.s1));
+            self.emit_rc_inc_i32_local(f, scratch.s1);
+          }
+          self.emit_option_some_from_i64(f, *opt_enum_id, *elem_ty, scratch.s64, d);
         }
-        self.emit_option_some_from_i64(f, *opt_enum_id, *elem_ty, scratch.s64, d);
         f.instruction(&Instruction::Else);
         self.emit_option_none(f, *opt_enum_id, d);
         f.instruction(&Instruction::End);
@@ -4644,8 +5038,10 @@ impl<'a> WasmEmitter<'a> {
         let Some(d) = get(*dst) else {
           return;
         };
+        let is_rc =
+          i32::from(elem_ty.is_heap_rc() && gobln_ir::is_inline_pod_struct(&self.ir.structs, *elem_ty).is_none());
         f.instruction(&Instruction::LocalGet(get(*slice).expect("slice")));
-        f.instruction(&Instruction::I32Const(i32::from(elem_ty.is_heap_rc())));
+        f.instruction(&Instruction::I32Const(is_rc));
         f.instruction(&Instruction::Call(self.rt(RT_SLICE_TO_VEC)));
         f.instruction(&Instruction::LocalSet(d));
       }
@@ -7028,6 +7424,66 @@ fn emit_load_packed_i64(f: &mut Function, ty: IrType) {
       f.instruction(&Instruction::I32Load(mem_arg(0, 2)));
       f.instruction(&Instruction::I64ExtendI32U);
     }
+  }
+}
+
+fn wasm_pod_matches_boxed(sl: &gobln_ir::StructLayout) -> bool {
+  !sl.fields.iter().any(|f| matches!(f.ty, IrType::U8 | IrType::U16 | IrType::Usize))
+}
+
+fn emit_wasm_pod_store_field(f: &mut Function, ty: IrType, offset: u32) {
+  match ty {
+    IrType::U8 => {
+      f.instruction(&Instruction::I32Store8(mem_arg(offset, 0)));
+    }
+    IrType::U16 => {
+      f.instruction(&Instruction::I32Store16(mem_arg(offset, 1)));
+    }
+    IrType::I32 | IrType::U32 | IrType::Bool | IrType::EnumScalar(_) => {
+      f.instruction(&Instruction::I32Store(mem_arg(offset, 2)));
+    }
+    IrType::Usize => {
+      f.instruction(&Instruction::I32WrapI64);
+      f.instruction(&Instruction::I32Store(mem_arg(offset, 2)));
+    }
+    IrType::F32 => {
+      f.instruction(&Instruction::F32Store(mem_arg(offset, 2)));
+    }
+    IrType::I64 | IrType::U64 => {
+      f.instruction(&Instruction::I64Store(mem_arg(offset, 3)));
+    }
+    IrType::F64 => {
+      f.instruction(&Instruction::F64Store(mem_arg(offset, 3)));
+    }
+    _ => panic!("unexpected non-POD field type in emit_wasm_pod_store_field: {ty:?}"),
+  }
+}
+
+fn emit_wasm_pod_load_field(f: &mut Function, ty: IrType, offset: u32) {
+  match ty {
+    IrType::U8 => {
+      f.instruction(&Instruction::I32Load8U(mem_arg(offset, 0)));
+    }
+    IrType::U16 => {
+      f.instruction(&Instruction::I32Load16U(mem_arg(offset, 1)));
+    }
+    IrType::I32 | IrType::U32 | IrType::Bool | IrType::EnumScalar(_) => {
+      f.instruction(&Instruction::I32Load(mem_arg(offset, 2)));
+    }
+    IrType::Usize => {
+      f.instruction(&Instruction::I32Load(mem_arg(offset, 2)));
+      f.instruction(&Instruction::I64ExtendI32U);
+    }
+    IrType::F32 => {
+      f.instruction(&Instruction::F32Load(mem_arg(offset, 2)));
+    }
+    IrType::I64 | IrType::U64 => {
+      f.instruction(&Instruction::I64Load(mem_arg(offset, 3)));
+    }
+    IrType::F64 => {
+      f.instruction(&Instruction::F64Load(mem_arg(offset, 3)));
+    }
+    _ => panic!("unexpected non-POD field type in emit_wasm_pod_load_field: {ty:?}"),
   }
 }
 

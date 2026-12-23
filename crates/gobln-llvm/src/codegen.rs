@@ -266,6 +266,10 @@ declare ptr @gob_vec_push128(ptr, ptr, ptr)
 declare ptr @gob_vec_set128(ptr, i64, ptr, ptr)
 declare void @gob_vec_get128(ptr readonly, i64, ptr, ptr)
 declare ptr @gob_vec_pop64(ptr, ptr, ptr)
+declare ptr @gob_vec_push_bytes(ptr, ptr readonly)
+declare ptr @gob_vec_set_bytes(ptr, i64, ptr readonly)
+declare ptr @gob_vec_pop_bytes(ptr, ptr, ptr)
+declare void @gob_vec_get_bytes(ptr readonly, i64, ptr)
 declare ptr @gob_vec_reverse(ptr)
 declare ptr @gob_vec_ensure_unique(ptr, i64)
 declare ptr @gob_vec_swap(ptr, i64, i64)
@@ -1588,23 +1592,54 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
         let done_l = &done_lbl[1..];
         let _ = writeln!(self.out, "  br i1 {eq}, label %{ok_l}, label %{no_l}");
         let _ = writeln!(self.out, "{ok_l}:");
-        let bytes = (al.len as u64 * esz).max(16);
-        let arr_buf = self.tmp();
-        let _ = writeln!(self.out, "  {arr_buf} = call ptr @gob_alloc(i64 {bytes})");
-        for i in 0..al.len {
-          let raw = self.tmp();
-          let _ = writeln!(self.out, "  {raw} = call i64 @gob_vec_get_raw(ptr {vp}, i64 {i})");
-          let ev = self.unpack_from_i64(&raw, al.elem_ty);
-          self.store_mem_at(&arr_buf, (i as u64) * esz, al.elem_ty, &ev);
+        if let Some(pod_sid) = gobln_ir::is_inline_pod_struct(&self.ir.structs, al.elem_ty) {
+          let pod = gobln_ir::pod_vec_elem_layout(&self.ir.structs, pod_sid, gobln_ir::PodTarget::Native64)
+            .expect("pod layout");
+          let nl = self.layouts.structs[pod_sid.0 as usize].clone();
+          let sl = self.ir.structs[pod_sid.0 as usize].clone();
+          let bytes = (al.len as u64 * esz).max(16);
+          let arr_buf = self.tmp();
+          let _ = writeln!(self.out, "  {arr_buf} = call ptr @gob_alloc(i64 {bytes})");
+          for i in 0..al.len {
+            let p = self.tmp();
+            let sz_p = self.tmp();
+            let payload_p = self.tmp();
+            let _ = writeln!(self.out, "  {p} = call noalias ptr @gob_alloc_uninit(i64 {})", nl.total_size);
+            let _ = writeln!(self.out, "  store i64 1, ptr {p}");
+            let _ = writeln!(self.out, "  {sz_p} = getelementptr i8, ptr {p}, i64 8");
+            let _ = writeln!(self.out, "  store i64 {}, ptr {sz_p}", nl.total_size);
+            let _ = writeln!(self.out, "  {payload_p} = getelementptr i8, ptr {p}, i64 16");
+            let _ = writeln!(self.out, "  call void @gob_vec_get_bytes(ptr {vp}, i64 {i}, ptr {payload_p})");
+            let _ = (pod.stride, sl.fields.len());
+            self.store_mem_at(&arr_buf, (i as u64) * esz, al.elem_ty, &p);
+          }
+          let some_v = self.emit_alloc_enum(*opt_enum_id, OPTION_TAG_SOME, Some((&arr_buf, IrType::RawPtr)));
+          self.store_local(ir_fn, *dst, &some_v);
+          let _ = writeln!(self.out, "  br label %{done_l}");
+          let _ = writeln!(self.out, "{no_l}:");
+          let none_v = self.emit_alloc_enum(*opt_enum_id, OPTION_TAG_NONE, None);
+          self.store_local(ir_fn, *dst, &none_v);
+          let _ = writeln!(self.out, "  br label %{done_l}");
+          let _ = writeln!(self.out, "{done_l}:");
+        } else {
+          let bytes = (al.len as u64 * esz).max(16);
+          let arr_buf = self.tmp();
+          let _ = writeln!(self.out, "  {arr_buf} = call ptr @gob_alloc(i64 {bytes})");
+          for i in 0..al.len {
+            let raw = self.tmp();
+            let _ = writeln!(self.out, "  {raw} = call i64 @gob_vec_get_raw(ptr {vp}, i64 {i})");
+            let ev = self.unpack_from_i64(&raw, al.elem_ty);
+            self.store_mem_at(&arr_buf, (i as u64) * esz, al.elem_ty, &ev);
+          }
+          let some_v = self.emit_alloc_enum(*opt_enum_id, OPTION_TAG_SOME, Some((&arr_buf, IrType::RawPtr)));
+          self.store_local(ir_fn, *dst, &some_v);
+          let _ = writeln!(self.out, "  br label %{done_l}");
+          let _ = writeln!(self.out, "{no_l}:");
+          let none_v = self.emit_alloc_enum(*opt_enum_id, OPTION_TAG_NONE, None);
+          self.store_local(ir_fn, *dst, &none_v);
+          let _ = writeln!(self.out, "  br label %{done_l}");
+          let _ = writeln!(self.out, "{done_l}:");
         }
-        let some_v = self.emit_alloc_enum(*opt_enum_id, OPTION_TAG_SOME, Some((&arr_buf, IrType::RawPtr)));
-        self.store_local(ir_fn, *dst, &some_v);
-        let _ = writeln!(self.out, "  br label %{done_l}");
-        let _ = writeln!(self.out, "{no_l}:");
-        let none_v = self.emit_alloc_enum(*opt_enum_id, OPTION_TAG_NONE, None);
-        self.store_local(ir_fn, *dst, &none_v);
-        let _ = writeln!(self.out, "  br label %{done_l}");
-        let _ = writeln!(self.out, "{done_l}:");
       }
 
       // ===== Strings =====
@@ -1937,7 +1972,12 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
         for &e in elems {
           let ev = self.load_local(ir_fn, e);
           let nxt = self.tmp();
-          if *elem_ty == IrType::FnPtr {
+          if gobln_ir::is_inline_pod_struct(&self.ir.structs, *elem_ty).is_some() {
+            let payload_p = self.tmp();
+            let _ = writeln!(self.out, "  {payload_p} = getelementptr i8, ptr {ev}, i64 16");
+            let _ = writeln!(self.out, "  {nxt} = call ptr @gob_vec_push_bytes(ptr {cur}, ptr {payload_p})");
+            let _ = writeln!(self.out, "  call void @gob_rc_dec(ptr {ev}, i32 0)");
+          } else if *elem_ty == IrType::FnPtr {
             let c = self.tmp();
             let ep = self.tmp();
             let _ = writeln!(self.out, "  {c} = extractvalue {{ ptr, ptr }} {ev}, 0");
@@ -1959,11 +1999,18 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
         let mut cur = self.tmp();
         let _ = writeln!(self.out, "  {cur} = call ptr @gob_vec_new(i64 {meta}, i64 {})", al.len);
         self.emit_set_vec_drop_fn(&cur, al.elem_ty);
+        let is_pod = gobln_ir::is_inline_pod_struct(&self.ir.structs, al.elem_ty).is_some();
         for i in 0..al.len {
           let ev = self.load_mem_at(&ap, (i as u64) * esz, al.elem_ty);
-          let p = self.pack_to_i64(&ev, al.elem_ty);
           let nxt = self.tmp();
-          let _ = writeln!(self.out, "  {nxt} = call ptr @gob_vec_push64(ptr {cur}, i64 {p})");
+          if is_pod {
+            let payload_p = self.tmp();
+            let _ = writeln!(self.out, "  {payload_p} = getelementptr i8, ptr {ev}, i64 16");
+            let _ = writeln!(self.out, "  {nxt} = call ptr @gob_vec_push_bytes(ptr {cur}, ptr {payload_p})");
+          } else {
+            let p = self.pack_to_i64(&ev, al.elem_ty);
+            let _ = writeln!(self.out, "  {nxt} = call ptr @gob_vec_push64(ptr {cur}, i64 {p})");
+          }
           cur = nxt;
         }
         self.store_local(ir_fn, *dst, &cur);
@@ -1983,7 +2030,19 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
       } => {
         let vp = self.load_local(ir_fn, *vec);
         let idx = self.load_as_i64(ir_fn, *index);
-        if *elem_ty == IrType::FnPtr {
+        if let Some(pod_sid) = gobln_ir::is_inline_pod_struct(&self.ir.structs, *elem_ty) {
+          let nl = self.layouts.structs[pod_sid.0 as usize].clone();
+          let p = self.tmp();
+          let sz_p = self.tmp();
+          let payload_p = self.tmp();
+          let _ = writeln!(self.out, "  {p} = call noalias ptr @gob_alloc_uninit(i64 {})", nl.total_size);
+          let _ = writeln!(self.out, "  store i64 1, ptr {p}");
+          let _ = writeln!(self.out, "  {sz_p} = getelementptr i8, ptr {p}, i64 8");
+          let _ = writeln!(self.out, "  store i64 {}, ptr {sz_p}", nl.total_size);
+          let _ = writeln!(self.out, "  {payload_p} = getelementptr i8, ptr {p}, i64 16");
+          let _ = writeln!(self.out, "  call void @gob_vec_get_bytes(ptr {vp}, i64 {idx}, ptr {payload_p})");
+          self.store_local(ir_fn, *dst, &p);
+        } else if *elem_ty == IrType::FnPtr {
           let oc = self.tmp();
           let oe = self.tmp();
           let c = self.tmp();
@@ -2038,6 +2097,88 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
           self.store_local(ir_fn, *dst, &v);
         }
       }
+      IrInst::VecFieldGet {
+        dst,
+        vec,
+        index,
+        struct_id,
+        field_idx,
+        check_bounds,
+        ..
+      } => {
+        let vp = self.load_local(ir_fn, *vec);
+        let idx = self.load_as_i64(ir_fn, *index);
+        let pod = gobln_ir::pod_vec_elem_layout(&self.ir.structs, *struct_id, gobln_ir::PodTarget::Native64)
+          .expect("pod layout");
+        let f_ty = self.ir.structs[struct_id.0 as usize].fields[*field_idx].ty;
+        if *check_bounds {
+          let len_p = self.tmp();
+          let len = self.tmp();
+          let oob = self.tmp();
+          let l_trap = self.tmp();
+          let l_ok = self.tmp();
+          let (trap_l, ok_l) = (&l_trap[1..], &l_ok[1..]);
+          let _ = writeln!(self.out, "  {len_p} = getelementptr i8, ptr {vp}, i64 8");
+          let _ = writeln!(self.out, "  {len} = load i64, ptr {len_p}, align 8");
+          let _ = writeln!(self.out, "  {oob} = icmp uge i64 {idx}, {len}");
+          let _ = writeln!(self.out, "  br i1 {oob}, label %{trap_l}, label %{ok_l}");
+          let _ = writeln!(self.out, "{trap_l}:");
+          let _ = writeln!(self.out, "  call void @llvm.trap()");
+          let _ = writeln!(self.out, "  unreachable");
+          let _ = writeln!(self.out, "{ok_l}:");
+        }
+        let dp = self.tmp();
+        let data = self.tmp();
+        let off = self.tmp();
+        let ep = self.tmp();
+        let _ = writeln!(self.out, "  {dp} = getelementptr i8, ptr {vp}, i64 32");
+        let _ = writeln!(self.out, "  {data} = load ptr, ptr {dp}, align 8");
+        let _ = writeln!(self.out, "  {off} = mul i64 {idx}, {}", pod.stride);
+        let _ = writeln!(self.out, "  {ep} = getelementptr i8, ptr {data}, i64 {off}");
+        let v = self.load_mem_at(&ep, pod.field_offsets[*field_idx] as u64, f_ty);
+        self.store_local(ir_fn, *dst, &v);
+      }
+      IrInst::SliceFieldGet {
+        dst,
+        slice,
+        index,
+        struct_id,
+        field_idx,
+        check_bounds,
+        ..
+      } => {
+        let sp = self.load_local(ir_fn, *slice);
+        let idx = self.load_as_i64(ir_fn, *index);
+        let pod = gobln_ir::pod_vec_elem_layout(&self.ir.structs, *struct_id, gobln_ir::PodTarget::Native64)
+          .expect("pod layout");
+        let f_ty = self.ir.structs[struct_id.0 as usize].fields[*field_idx].ty;
+        if *check_bounds {
+          let len_p = self.tmp();
+          let len = self.tmp();
+          let oob = self.tmp();
+          let l_trap = self.tmp();
+          let l_ok = self.tmp();
+          let (trap_l, ok_l) = (&l_trap[1..], &l_ok[1..]);
+          let _ = writeln!(self.out, "  {len_p} = getelementptr i8, ptr {sp}, i64 24");
+          let _ = writeln!(self.out, "  {len} = load i64, ptr {len_p}, align 8");
+          let _ = writeln!(self.out, "  {oob} = icmp uge i64 {idx}, {len}");
+          let _ = writeln!(self.out, "  br i1 {oob}, label %{trap_l}, label %{ok_l}");
+          let _ = writeln!(self.out, "{trap_l}:");
+          let _ = writeln!(self.out, "  call void @llvm.trap()");
+          let _ = writeln!(self.out, "  unreachable");
+          let _ = writeln!(self.out, "{ok_l}:");
+        }
+        let dp = self.tmp();
+        let data = self.tmp();
+        let off = self.tmp();
+        let ep = self.tmp();
+        let _ = writeln!(self.out, "  {dp} = getelementptr i8, ptr {sp}, i64 16");
+        let _ = writeln!(self.out, "  {data} = load ptr, ptr {dp}, align 8");
+        let _ = writeln!(self.out, "  {off} = mul i64 {idx}, {}", pod.stride);
+        let _ = writeln!(self.out, "  {ep} = getelementptr i8, ptr {data}, i64 {off}");
+        let v = self.load_mem_at(&ep, pod.field_offsets[*field_idx] as u64, f_ty);
+        self.store_local(ir_fn, *dst, &v);
+      }
       IrInst::VecGetOpt {
         dst,
         vec,
@@ -2062,7 +2203,19 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
         let (ok_l, no_l, done_l) = (&ok_lbl[1..], &no_lbl[1..], &done_lbl[1..]);
         let _ = writeln!(self.out, "  br i1 {inb}, label %{ok_l}, label %{no_l}");
         let _ = writeln!(self.out, "{ok_l}:");
-        let ev = if *elem_ty == IrType::FnPtr {
+        let ev = if let Some(pod_sid) = gobln_ir::is_inline_pod_struct(&self.ir.structs, *elem_ty) {
+          let nl = self.layouts.structs[pod_sid.0 as usize].clone();
+          let p = self.tmp();
+          let sz_p = self.tmp();
+          let payload_p = self.tmp();
+          let _ = writeln!(self.out, "  {p} = call noalias ptr @gob_alloc_uninit(i64 {})", nl.total_size);
+          let _ = writeln!(self.out, "  store i64 1, ptr {p}");
+          let _ = writeln!(self.out, "  {sz_p} = getelementptr i8, ptr {p}, i64 8");
+          let _ = writeln!(self.out, "  store i64 {}, ptr {sz_p}", nl.total_size);
+          let _ = writeln!(self.out, "  {payload_p} = getelementptr i8, ptr {p}, i64 16");
+          let _ = writeln!(self.out, "  call void @gob_vec_get_bytes(ptr {vp}, i64 {idx}, ptr {payload_p})");
+          p
+        } else if *elem_ty == IrType::FnPtr {
           let oc = self.tmp();
           let oe = self.tmp();
           let c = self.tmp();
@@ -2100,7 +2253,12 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
         let vp = self.load_local(ir_fn, *vec);
         let vv = self.load_local(ir_fn, *val);
         let t = self.tmp();
-        if *elem_ty == IrType::FnPtr {
+        if gobln_ir::is_inline_pod_struct(&self.ir.structs, *elem_ty).is_some() {
+          let payload_p = self.tmp();
+          let _ = writeln!(self.out, "  {payload_p} = getelementptr i8, ptr {vv}, i64 16");
+          let _ = writeln!(self.out, "  {t} = call ptr @gob_vec_push_bytes(ptr {vp}, ptr {payload_p})");
+          let _ = writeln!(self.out, "  call void @gob_rc_dec(ptr {vv}, i32 0)");
+        } else if *elem_ty == IrType::FnPtr {
           let c = self.tmp();
           let ep = self.tmp();
           let _ = writeln!(self.out, "  {c} = extractvalue {{ ptr, ptr }} {vv}, 0");
@@ -2124,7 +2282,26 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
         let idx = self.load_as_i64(ir_fn, *index);
         let vv = self.load_local(ir_fn, *val);
         let t = self.tmp();
-        if *elem_ty == IrType::FnPtr {
+        if gobln_ir::is_inline_pod_struct(&self.ir.structs, *elem_ty).is_some() {
+          let len_p = self.tmp();
+          let len = self.tmp();
+          let oob = self.tmp();
+          let l_trap = self.tmp();
+          let l_ok = self.tmp();
+          let (trap_l, ok_l) = (&l_trap[1..], &l_ok[1..]);
+          let _ = writeln!(self.out, "  {len_p} = getelementptr i8, ptr {vp}, i64 8");
+          let _ = writeln!(self.out, "  {len} = load i64, ptr {len_p}, align 8");
+          let _ = writeln!(self.out, "  {oob} = icmp uge i64 {idx}, {len}");
+          let _ = writeln!(self.out, "  br i1 {oob}, label %{trap_l}, label %{ok_l}");
+          let _ = writeln!(self.out, "{trap_l}:");
+          let _ = writeln!(self.out, "  call void @llvm.trap()");
+          let _ = writeln!(self.out, "  unreachable");
+          let _ = writeln!(self.out, "{ok_l}:");
+          let payload_p = self.tmp();
+          let _ = writeln!(self.out, "  {payload_p} = getelementptr i8, ptr {vv}, i64 16");
+          let _ = writeln!(self.out, "  {t} = call ptr @gob_vec_set_bytes(ptr {vp}, i64 {idx}, ptr {payload_p})");
+          let _ = writeln!(self.out, "  call void @gob_rc_dec(ptr {vv}, i32 0)");
+        } else if *elem_ty == IrType::FnPtr {
           let c = self.tmp();
           let ep = self.tmp();
           let _ = writeln!(self.out, "  {c} = extractvalue {{ ptr, ptr }} {vv}, 0");
@@ -2263,6 +2440,62 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
         }
         self.store_local(ir_fn, *dst, &t);
       }
+      IrInst::VecSetFields {
+        dst,
+        vec,
+        index,
+        struct_id,
+        fields,
+        ..
+      } => {
+        let vp = self.load_local(ir_fn, *vec);
+        let idx = self.load_as_i64(ir_fn, *index);
+        let pod = gobln_ir::pod_vec_elem_layout(&self.ir.structs, *struct_id, gobln_ir::PodTarget::Native64)
+          .expect("pod layout");
+        let sl = self.ir.structs[struct_id.0 as usize].clone();
+        // Pre-load all field values before any potential mutation or CoW.
+        let field_vals: Vec<String> = fields.iter().map(|&fl| self.load_local(ir_fn, fl)).collect();
+        let len_p = self.tmp();
+        let len = self.tmp();
+        let oob = self.tmp();
+        let l_trap = self.tmp();
+        let l_ok = self.tmp();
+        let l_cow = self.tmp();
+        let l_write = self.tmp();
+        let (trap_l, ok_l, cow_l, write_l) = (&l_trap[1..], &l_ok[1..], &l_cow[1..], &l_write[1..]);
+        let _ = writeln!(self.out, "  {len_p} = getelementptr i8, ptr {vp}, i64 8");
+        let _ = writeln!(self.out, "  {len} = load i64, ptr {len_p}, align 8");
+        let _ = writeln!(self.out, "  {oob} = icmp uge i64 {idx}, {len}");
+        let _ = writeln!(self.out, "  br i1 {oob}, label %{trap_l}, label %{ok_l}");
+        let _ = writeln!(self.out, "{trap_l}:");
+        let _ = writeln!(self.out, "  call void @llvm.trap()");
+        let _ = writeln!(self.out, "  unreachable");
+        let _ = writeln!(self.out, "{ok_l}:");
+        let rc = self.tmp();
+        let is_uniq = self.tmp();
+        let _ = writeln!(self.out, "  {rc} = load i64, ptr {vp}, align 8");
+        let _ = writeln!(self.out, "  {is_uniq} = icmp eq i64 {rc}, 1");
+        let _ = writeln!(self.out, "  br i1 {is_uniq}, label %{write_l}, label %{cow_l}");
+        let _ = writeln!(self.out, "{cow_l}:");
+        let cow_v = self.tmp();
+        let _ = writeln!(self.out, "  {cow_v} = call ptr @gob_vec_ensure_unique(ptr {vp}, i64 0)");
+        let _ = writeln!(self.out, "  br label %{write_l}");
+        let _ = writeln!(self.out, "{write_l}:");
+        let u = self.tmp();
+        let _ = writeln!(self.out, "  {u} = phi ptr [ {vp}, %{ok_l} ], [ {cow_v}, %{cow_l} ]");
+        let dp = self.tmp();
+        let data = self.tmp();
+        let off = self.tmp();
+        let ep = self.tmp();
+        let _ = writeln!(self.out, "  {dp} = getelementptr i8, ptr {u}, i64 32");
+        let _ = writeln!(self.out, "  {data} = load ptr, ptr {dp}, align 8");
+        let _ = writeln!(self.out, "  {off} = mul i64 {idx}, {}", pod.stride);
+        let _ = writeln!(self.out, "  {ep} = getelementptr i8, ptr {data}, i64 {off}");
+        for (fi, fval) in field_vals.iter().enumerate() {
+          self.store_mem_at(&ep, pod.field_offsets[fi] as u64, sl.fields[fi].ty, fval);
+        }
+        self.store_local(ir_fn, *dst, &u);
+      }
       IrInst::VecPop {
         dst,
         vec,
@@ -2271,15 +2504,64 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
         opt_enum_id,
       } => {
         let vp = self.load_local(ir_fn, *vec);
-        let ov = self.tmp();
-        let oh = self.tmp();
-        let _ = writeln!(self.out, "  {ov} = alloca i64, align 8");
-        let _ = writeln!(self.out, "  {oh} = alloca i32, align 4");
-        let nv = self.tmp();
-        let _ = writeln!(self.out, "  {nv} = call ptr @gob_vec_pop64(ptr {vp}, ptr {ov}, ptr {oh})");
-        let opt_val = self.emit_pop_option(&ov, &oh, *elem_ty, *opt_enum_id);
-        let tup = self.emit_pair_struct(*tuple_sid, &nv, IrType::VecPtr, &opt_val, IrType::EnumPtr(*opt_enum_id));
-        self.store_local(ir_fn, *dst, &tup);
+        if let Some(pod_sid) = gobln_ir::is_inline_pod_struct(&self.ir.structs, *elem_ty) {
+          let pod = gobln_ir::pod_vec_elem_layout(&self.ir.structs, pod_sid, gobln_ir::PodTarget::Native64)
+            .expect("pod layout");
+          let nl = self.layouts.structs[pod_sid.0 as usize].clone();
+          let sl = self.ir.structs[pod_sid.0 as usize].clone();
+          let ov = self.tmp();
+          let oh = self.tmp();
+          let _ = writeln!(self.out, "  {ov} = alloca [{} x i8], align 8", pod.stride);
+          let _ = writeln!(self.out, "  {oh} = alloca i32, align 4");
+          let nv = self.tmp();
+          let _ = writeln!(self.out, "  {nv} = call ptr @gob_vec_pop_bytes(ptr {vp}, ptr {ov}, ptr {oh})");
+          let res_slot = self.tmp();
+          let _ = writeln!(self.out, "  {res_slot} = alloca ptr, align 8");
+          let has = self.tmp();
+          let cond = self.tmp();
+          let _ = writeln!(self.out, "  {has} = load i32, ptr {oh}");
+          let _ = writeln!(self.out, "  {cond} = icmp ne i32 {has}, 0");
+          let ok_lbl = self.tmp();
+          let no_lbl = self.tmp();
+          let done_lbl = self.tmp();
+          let (ok_l, no_l, done_l) = (&ok_lbl[1..], &no_lbl[1..], &done_lbl[1..]);
+          let _ = writeln!(self.out, "  br i1 {cond}, label %{ok_l}, label %{no_l}");
+          let _ = writeln!(self.out, "{ok_l}:");
+          let p = self.tmp();
+          let sz_p = self.tmp();
+          let payload_p = self.tmp();
+          let _ = writeln!(self.out, "  {p} = call noalias ptr @gob_alloc_uninit(i64 {})", nl.total_size);
+          let _ = writeln!(self.out, "  store i64 1, ptr {p}");
+          let _ = writeln!(self.out, "  {sz_p} = getelementptr i8, ptr {p}, i64 8");
+          let _ = writeln!(self.out, "  store i64 {}, ptr {sz_p}", nl.total_size);
+          let _ = writeln!(self.out, "  {payload_p} = getelementptr i8, ptr {p}, i64 16");
+          for (fi, f) in sl.fields.iter().enumerate() {
+            let fv = self.load_mem_at(&ov, pod.field_offsets[fi] as u64, f.ty);
+            self.store_mem_at(&payload_p, pod.field_offsets[fi] as u64, f.ty, &fv);
+          }
+          let some_v = self.emit_alloc_enum(*opt_enum_id, OPTION_TAG_SOME, Some((&p, *elem_ty)));
+          let _ = writeln!(self.out, "  store ptr {some_v}, ptr {res_slot}");
+          let _ = writeln!(self.out, "  br label %{done_l}");
+          let _ = writeln!(self.out, "{no_l}:");
+          let none_v = self.emit_alloc_enum(*opt_enum_id, OPTION_TAG_NONE, None);
+          let _ = writeln!(self.out, "  store ptr {none_v}, ptr {res_slot}");
+          let _ = writeln!(self.out, "  br label %{done_l}");
+          let _ = writeln!(self.out, "{done_l}:");
+          let opt_val = self.tmp();
+          let _ = writeln!(self.out, "  {opt_val} = load ptr, ptr {res_slot}");
+          let tup = self.emit_pair_struct(*tuple_sid, &nv, IrType::VecPtr, &opt_val, IrType::EnumPtr(*opt_enum_id));
+          self.store_local(ir_fn, *dst, &tup);
+        } else {
+          let ov = self.tmp();
+          let oh = self.tmp();
+          let _ = writeln!(self.out, "  {ov} = alloca i64, align 8");
+          let _ = writeln!(self.out, "  {oh} = alloca i32, align 4");
+          let nv = self.tmp();
+          let _ = writeln!(self.out, "  {nv} = call ptr @gob_vec_pop64(ptr {vp}, ptr {ov}, ptr {oh})");
+          let opt_val = self.emit_pop_option(&ov, &oh, *elem_ty, *opt_enum_id);
+          let tup = self.emit_pair_struct(*tuple_sid, &nv, IrType::VecPtr, &opt_val, IrType::EnumPtr(*opt_enum_id));
+          self.store_local(ir_fn, *dst, &tup);
+        }
       }
       IrInst::VecReverse { dst, vec, .. } => {
         let vp = self.load_local(ir_fn, *vec);
@@ -2310,7 +2592,8 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
       IrInst::VecAppend { dst, xs, ys, elem_ty } => {
         let xp = self.load_local(ir_fn, *xs);
         let yp = self.load_local(ir_fn, *ys);
-        let is_rc = i32::from(elem_ty.is_heap_rc());
+        let is_rc =
+          i32::from(elem_ty.is_heap_rc() && gobln_ir::is_inline_pod_struct(&self.ir.structs, *elem_ty).is_none());
         let t = self.tmp();
         let _ = writeln!(self.out, "  {t} = call ptr @gob_vec_append(ptr {xp}, ptr {yp}, i32 {is_rc})");
         self.store_local(ir_fn, *dst, &t);
@@ -2366,10 +2649,52 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
       } => {
         let sp = self.load_local(ir_fn, *slice);
         let idx = self.load_as_i64(ir_fn, *index);
-        let raw = self.tmp();
-        let _ = writeln!(self.out, "  {raw} = call i64 @gob_slice_get_raw(ptr {sp}, i64 {idx})");
-        let v = self.unpack_from_i64(&raw, *elem_ty);
-        self.store_local(ir_fn, *dst, &v);
+        if let Some(pod_sid) = gobln_ir::is_inline_pod_struct(&self.ir.structs, *elem_ty) {
+          let pod = gobln_ir::pod_vec_elem_layout(&self.ir.structs, pod_sid, gobln_ir::PodTarget::Native64)
+            .expect("pod layout");
+          let nl = self.layouts.structs[pod_sid.0 as usize].clone();
+          let sl = self.ir.structs[pod_sid.0 as usize].clone();
+          let len_p = self.tmp();
+          let len = self.tmp();
+          let oob = self.tmp();
+          let l_trap = self.tmp();
+          let l_ok = self.tmp();
+          let (trap_l, ok_l) = (&l_trap[1..], &l_ok[1..]);
+          let _ = writeln!(self.out, "  {len_p} = getelementptr i8, ptr {sp}, i64 24");
+          let _ = writeln!(self.out, "  {len} = load i64, ptr {len_p}, align 8");
+          let _ = writeln!(self.out, "  {oob} = icmp uge i64 {idx}, {len}");
+          let _ = writeln!(self.out, "  br i1 {oob}, label %{trap_l}, label %{ok_l}");
+          let _ = writeln!(self.out, "{trap_l}:");
+          let _ = writeln!(self.out, "  call void @llvm.trap()");
+          let _ = writeln!(self.out, "  unreachable");
+          let _ = writeln!(self.out, "{ok_l}:");
+          let dp = self.tmp();
+          let data = self.tmp();
+          let off = self.tmp();
+          let ep = self.tmp();
+          let _ = writeln!(self.out, "  {dp} = getelementptr i8, ptr {sp}, i64 16");
+          let _ = writeln!(self.out, "  {data} = load ptr, ptr {dp}, align 8");
+          let _ = writeln!(self.out, "  {off} = mul i64 {idx}, {}", pod.stride);
+          let _ = writeln!(self.out, "  {ep} = getelementptr i8, ptr {data}, i64 {off}");
+          let p = self.tmp();
+          let sz_p = self.tmp();
+          let payload_p = self.tmp();
+          let _ = writeln!(self.out, "  {p} = call noalias ptr @gob_alloc_uninit(i64 {})", nl.total_size);
+          let _ = writeln!(self.out, "  store i64 1, ptr {p}");
+          let _ = writeln!(self.out, "  {sz_p} = getelementptr i8, ptr {p}, i64 8");
+          let _ = writeln!(self.out, "  store i64 {}, ptr {sz_p}", nl.total_size);
+          let _ = writeln!(self.out, "  {payload_p} = getelementptr i8, ptr {p}, i64 16");
+          for (fi, f) in sl.fields.iter().enumerate() {
+            let fv = self.load_mem_at(&ep, pod.field_offsets[fi] as u64, f.ty);
+            self.store_mem_at(&payload_p, pod.field_offsets[fi] as u64, f.ty, &fv);
+          }
+          self.store_local(ir_fn, *dst, &p);
+        } else {
+          let raw = self.tmp();
+          let _ = writeln!(self.out, "  {raw} = call i64 @gob_slice_get_raw(ptr {sp}, i64 {idx})");
+          let v = self.unpack_from_i64(&raw, *elem_ty);
+          self.store_local(ir_fn, *dst, &v);
+        }
       }
       IrInst::SliceGetOpt {
         dst,
@@ -2395,12 +2720,41 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
         let (ok_l, no_l, done_l) = (&ok_lbl[1..], &no_lbl[1..], &done_lbl[1..]);
         let _ = writeln!(self.out, "  br i1 {inb}, label %{ok_l}, label %{no_l}");
         let _ = writeln!(self.out, "{ok_l}:");
-        let raw = self.tmp();
-        let _ = writeln!(self.out, "  {raw} = call i64 @gob_slice_get_raw(ptr {sp}, i64 {idx})");
-        let ev = self.unpack_from_i64(&raw, *elem_ty);
-        if elem_ty.is_heap_rc() {
-          let _ = writeln!(self.out, "  call void @gob_rc_inc(ptr {ev})");
-        }
+        let ev = if let Some(pod_sid) = gobln_ir::is_inline_pod_struct(&self.ir.structs, *elem_ty) {
+          let pod = gobln_ir::pod_vec_elem_layout(&self.ir.structs, pod_sid, gobln_ir::PodTarget::Native64)
+            .expect("pod layout");
+          let nl = self.layouts.structs[pod_sid.0 as usize].clone();
+          let sl = self.ir.structs[pod_sid.0 as usize].clone();
+          let dp = self.tmp();
+          let data = self.tmp();
+          let off = self.tmp();
+          let ep = self.tmp();
+          let _ = writeln!(self.out, "  {dp} = getelementptr i8, ptr {sp}, i64 16");
+          let _ = writeln!(self.out, "  {data} = load ptr, ptr {dp}, align 8");
+          let _ = writeln!(self.out, "  {off} = mul i64 {idx}, {}", pod.stride);
+          let _ = writeln!(self.out, "  {ep} = getelementptr i8, ptr {data}, i64 {off}");
+          let p = self.tmp();
+          let sz_p = self.tmp();
+          let payload_p = self.tmp();
+          let _ = writeln!(self.out, "  {p} = call noalias ptr @gob_alloc_uninit(i64 {})", nl.total_size);
+          let _ = writeln!(self.out, "  store i64 1, ptr {p}");
+          let _ = writeln!(self.out, "  {sz_p} = getelementptr i8, ptr {p}, i64 8");
+          let _ = writeln!(self.out, "  store i64 {}, ptr {sz_p}", nl.total_size);
+          let _ = writeln!(self.out, "  {payload_p} = getelementptr i8, ptr {p}, i64 16");
+          for (fi, f) in sl.fields.iter().enumerate() {
+            let fv = self.load_mem_at(&ep, pod.field_offsets[fi] as u64, f.ty);
+            self.store_mem_at(&payload_p, pod.field_offsets[fi] as u64, f.ty, &fv);
+          }
+          p
+        } else {
+          let raw = self.tmp();
+          let _ = writeln!(self.out, "  {raw} = call i64 @gob_slice_get_raw(ptr {sp}, i64 {idx})");
+          let ev = self.unpack_from_i64(&raw, *elem_ty);
+          if elem_ty.is_heap_rc() {
+            let _ = writeln!(self.out, "  call void @gob_rc_inc(ptr {ev})");
+          }
+          ev
+        };
         let some_v = self.emit_alloc_enum(*opt_enum_id, OPTION_TAG_SOME, Some((&ev, *elem_ty)));
         self.store_local(ir_fn, *dst, &some_v);
         let _ = writeln!(self.out, "  br label %{done_l}");
@@ -2412,7 +2766,8 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
       }
       IrInst::SliceToVec { dst, slice, elem_ty } => {
         let sp = self.load_local(ir_fn, *slice);
-        let is_rc = i32::from(elem_ty.is_heap_rc());
+        let is_rc =
+          i32::from(elem_ty.is_heap_rc() && gobln_ir::is_inline_pod_struct(&self.ir.structs, *elem_ty).is_none());
         let t = self.tmp();
         let _ = writeln!(self.out, "  {t} = call ptr @gob_slice_to_vec(ptr {sp}, i32 {is_rc})");
         self.store_local(ir_fn, *dst, &t);
@@ -4838,6 +5193,8 @@ fn native_vec_elem_meta(
     IrType::StructPtr(sid) => {
       if structs[sid.0 as usize].is_closure_env {
         base | ((9i64 + 1) << 32)
+      } else if let Some(pod) = gobln_ir::pod_vec_elem_layout(structs, sid, gobln_ir::PodTarget::Native64) {
+        pod.stride as i64
       } else if struct_has_rc_fields_in(structs, sid) {
         base | (12i64 << 32)
       } else {

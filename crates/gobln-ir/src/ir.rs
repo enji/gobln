@@ -688,6 +688,35 @@ pub enum IrInst {
     val: LocalId,
     elem_ty: IrType,
   },
+  /// Fused inline field read from a `Vec[POD]` element (avoids boxing a temporary `StructPtr`).
+  VecFieldGet {
+    dst: LocalId,
+    vec: LocalId,
+    index: LocalId,
+    index_ty: IrType,
+    struct_id: StructId,
+    field_idx: usize,
+    check_bounds: bool,
+  },
+  /// Fused inline field read from a `Slice[POD]` element (avoids boxing a temporary `StructPtr`).
+  SliceFieldGet {
+    dst: LocalId,
+    slice: LocalId,
+    index: LocalId,
+    index_ty: IrType,
+    struct_id: StructId,
+    field_idx: usize,
+    check_bounds: bool,
+  },
+  /// Fused inline field write into a `Vec[POD]` element (FBIP in-place when `rc == 1`, CoW when `rc > 1`, zero temp alloc).
+  VecSetFields {
+    dst: LocalId,
+    vec: LocalId,
+    index: LocalId,
+    index_ty: IrType,
+    struct_id: StructId,
+    fields: Vec<LocalId>,
+  },
   /// FBIP: mutates in-place when `rc == 1`, CoW when `rc > 1`. Returns `(Vec[T], Option[T])`.
   VecPop {
     dst: LocalId,
