@@ -1,6 +1,8 @@
 //! Macro-free HTML DSL effect, typed `enum Attr` attributes, and element builders.
 
-/// Typed HTML element attribute passed via stack-allocated `Array[Attr, N]`.
+/// Typed HTML element attribute passed via `Array[Attr, N]`.
+///
+/// Attribute literals remain stack-allocated when non-escaping.
 enum Attr {
   Id(String),
   Class(String),

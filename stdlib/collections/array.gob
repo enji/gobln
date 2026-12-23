@@ -1,7 +1,10 @@
-//! Fixed-size inline stack arrays (`Array[T, N]`, supported by prelude `len` / `is_empty`).
+//! Fixed-size arrays (`Array[T, N]`, supported by prelude `len` / `is_empty`).
 //!
 //! `Array` and the lowercase `array` module namespace are available in the
-//! Prelude without `use`. `Array[T, N]` values remain strictly stack-allocated.
+//! Prelude without `use`. Non-escaping locals stay stack-allocated (`rc = -1`
+//! sentinel; RC elements dropped on scope exit); escaping arrays (including
+//! `array.from_vec` `Some`, with zero allocation on `None`) are heap RC-promoted.
+//! Direct `Array[fn(...) -> ..., N]` is rejected at parse time (`E0101_UNEXPECTED_TOKEN`).
 
 // Intrinsic operations:
 //   len(arr) / array.len(arr)     -> usize (compile-time constant N)

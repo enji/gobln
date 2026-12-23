@@ -18,13 +18,13 @@
 | `x as u64`, `convert[u64](x)` | `widen[u64](x)`, `narrow[T](x)`, `bitcast[T](x)`, `retag[T](x)` |
 | `Vec.push(xs, x)`, `Math.gcd(a, b)`, `x.math.gcd(b)` | Lowercase modules (`vec.push`, `math.gcd`), dot-call `xs.push(x)`, or `x.(math.gcd)(b)` |
 | `use std.io.{Console};` (for single item) | Single item: `use std.io.Console;` / Multi-item: `use std.io.{Console, Fs};` |
-| `trait Foo { ... }`, `impl MyType { ... }`, `self` | No user `trait`, no inherent `impl`, no `self`; custom `impl` only for 7 closed built-in traits |
+| `trait Foo { ... }`, `impl MyType { ... }`, `self` | No user `trait`, no inherent `impl`, no `self`; custom `impl` only for closed built-in traits (excluding built-in-only `AsPath`) |
 | `type V = (x: i64) derive(Numeric);` | `derive(...)` only for `Eq`, `Ord`, `Hash`, `Show`; `Numeric`/`Parse`/`ParseRadix` require manual `impl` |
 | `impl Hash for T { fn hash(x: T) -> u64 { ... } }` | Implement `fn hash_into(x: T, h: Hasher) -> Hasher` (1-arg `Hash.hash(x)` is shorthand) |
 | `0.` / `.5` / `1e-5` / `range(0, 10)` | `0.0` / `0.5` / `1.0e-5` / `0..10` (`0..=10`, unbounded `0..`) |
 | `'9' - '0'`, `/* block comment */`, `with()` | `b'9' - b'0'` on `s.bytes()`, `//` line comments only, omit `with(...)` when pure |
 
-**Closed Built-in Traits (7):**
+**Closed Built-in Traits:**
 - `Eq` (`eq(a: T, b: T) -> bool`) — derivable
 - `Ord` (`cmp(a: T, b: T) -> Ordering`, requires `Eq`) — derivable
 - `Hash` (`hash_into(x: T, h: Hasher) -> Hasher`; 1-arg `Hash.hash(x) -> u64` calls `hash_into(x, hasher.new()).finish()`) — derivable
@@ -32,6 +32,7 @@
 - `Numeric` (`zero`, `one`, `add`, `sub`, `mul`, `div`, `rem`, `neg`) — **no `derive`, no defaults**
 - `Parse` (`parse(s: String) -> Result[T, ParseError]`) — **no `derive`, no defaults**
 - `ParseRadix` (`parse_radix(s: String, radix: u32) -> Result[T, ParseError]`) — **no `derive`, no defaults**
+- `AsPath` (`as_path(p) -> Path`) — built-in only for `Path` and `String`; **no `derive`, no manual `impl`**
 - Custom `impl[T: Bound] Trait for Type` must live in the type's defining module, be strictly pure (no `with(...)`), and must not duplicate `derive(...)` or another `impl` for the same `(Type, Trait)`.
 
 **Imports & Naming:**
@@ -85,7 +86,7 @@ fn main() with(Console) {
 ## 3. Standalone WASI Target Status
 
 - **Standard WASI Preview 1 (zero `gobln_host` imports):** `Console` (`print`, `println`, `eprint`, `eprintln`, `read_line` via `fd_write`/`fd_read`), `Sys` (`args`, `env`, `exit` via `args_*`/`environ_*`/`proc_exit`), `Clock` timestamps (`now_ms`, `monotonic_ns` via `clock_time_get`).
-- **Remaining `gobln_host` imports (emitted only when reachable post-DCE):** `sleep_ms`, 13 `fs_*` ops, `shell_run`, `async_yield`.
+- **Remaining `gobln_host` imports (emitted only when reachable post-DCE):** `sleep_ms`, `fs_*` ops, `shell_run`, `async_yield`.
 
 ## 4. Concise Standard Library Signatures
 
@@ -585,5 +586,5 @@ Before returning Gobln code, verify every item:
 1. **Pure & canonical:** Zero `pub`, `mut`, `for`, `while`, `loop`, `return`, `iter()`, `self`, or `x as T` casts (use `widen`/`narrow`/`bitcast`/`retag`).
 2. **Delimiters & arrows:** Generics use `[...]`, paths use `.` (never `::`), `match` arms use `->` (never `=>`), records use `type Name = (...);` (never braces `{...}`).
 3. **Imports & casing:** Single-item imports use dot paths (`use std.io.Console;`), multi-item imports use braces (`use std.io.{Console, Fs};`), module qualifiers are lowercase (`vec`, `map`, `math`, `string`, `hasher`).
-4. **Traits & effects:** the closed set of built-in traits are implemented via pure same-module `impl` (with `hash_into` for `Hash`, no `derive` for `Numeric`/`Parse`/`ParseRadix`); all called effects appear in `with(...)`.
+4. **Traits & effects:** Only the closed built-in traits are implemented via pure same-module `impl` (with `hash_into` for `Hash`, no `derive` for `Numeric`/`Parse`/`ParseRadix`, excluding built-in-only `AsPath`); all called effects appear in `with(...)`.
 5. **Dot-calls & errors:** Prefer dot-call chaining (`s.trim().parse[T]()`, `x.(mod.fn)(y)`); never apply `?` directly to `Option[T]` (convert via `opt.ok_or(err)?`).
