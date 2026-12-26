@@ -153,8 +153,8 @@ fn run_wasm_checked(src: &str) -> (i32, String, i32) {
 #[test]
 fn ir_fn_effect_flags_classification_and_propagation() {
   let src = r#"
-use std.float;
-use std.io.Console;
+use std::float;
+use std::io::Console;
 
 type Pair = (a: i64, b: i64);
 
@@ -183,7 +183,7 @@ fn mut_b(n: i64) -> i64 with(Diverge) {
 }
 
 fn io_leaf() with(Console) {
-  Console.println("hi");
+  Console::println("hi");
 }
 
 fn io_caller() with(Console) {
@@ -307,10 +307,10 @@ fn m2(n: i64) -> i64 with(Diverge) {
 
   // 5. Effectful callee (`Console.println` / `EffectCall`) is NOT inlined.
   let eff_src = r#"
-use std.float;
-use std.io.Console;
+use std::float;
+use std::io::Console;
 fn eff_fn() with(Console) {
-  Console.println("x");
+  Console::println("x");
 }
 fn call_eff() with(Console) {
   eff_fn();
@@ -362,8 +362,8 @@ fn folded(x: i64) -> i64 {
 
   // 2. Non-foldable dangerous ops & side-effect/trap preservation in DCE.
   let keep_src = r#"
-use std.float;
-use std.io.Console;
+use std::float;
+use std::io::Console;
 
 fn div_zero() -> i64 {
   1 / 0
@@ -387,7 +387,7 @@ fn big_shift() -> i64 {
 
 fn dead_effects_and_traps(x: i64, y: i64) with(Console) {
   let _ = x / y;
-  Console.println("keep");
+  Console::println("keep");
 }
 
 fn usize_wide() -> usize {
@@ -448,15 +448,15 @@ fn compute(x: i64) -> i64 {
 #[test]
 fn e2e_phase1_semantics_rc_parity_wasm_and_llvm() {
   let src = r#"
-use std.float;
-use std.io.Console;
+use std::float;
+use std::io::Console;
 
 fn dup_use(x: i64) -> i64 {
   x + x
 }
 
 fn emit_and_get(v: i64) -> i64 with(Console) {
-  Console.println("bump");
+  Console::println("bump");
   v
 }
 
@@ -493,7 +493,7 @@ fn main() with(Console, Diverge) {
   let nan_val = 0.0 / 0.0;
   let nan_eq = nan_val == nan_val;
   let zero_inf = 0.0 * (1.0 / 0.0);
-  let zero_inf_nan = float.is_nan(zero_inf);
+  let zero_inf_nan = float::is_nan(zero_inf);
 
   // Cast truncation preserved.
   let cast_v = (300i32 as u8) as i64;
@@ -510,7 +510,7 @@ fn main() with(Console, Diverge) {
   }
   let f5 = fact(5);
 
-  Console.println("{single},{safe_branch},{sum_zero},{nan_eq},{zero_inf_nan},{cast_v},{loop_sum},{rc_len},{f5}");
+  Console::println("{single},{safe_branch},{sum_zero},{nan_eq},{zero_inf_nan},{cast_v},{loop_sum},{rc_len},{f5}");
 }
 "#;
   // Note: Gobln uses unified total order on floats (`NaN == NaN` is true).
@@ -549,9 +549,9 @@ fn main() with(Console, Diverge) {
 
   // 3. Explicit native `gob_get_live_allocs()` delta == 0 for 120-iteration inlined RC loop + dead alloc DCE
   let rc_native = r#"
-use std.float;
-use std.io.Console;
-use std.testing.assert;
+use std::float;
+use std::io::Console;
+use std::testing::assert;
 
 extern "C" {
   fn gob_get_live_allocs() -> i64;
@@ -582,7 +582,7 @@ fn main() with(Ffi, Console) {
   let r = work();
   let after = gob_get_live_allocs();
   assert(after == before);
-  Console.println("{r}");
+  Console::println("{r}");
 }
 "#;
   let rc_file = dir.join("rc_native.gob");

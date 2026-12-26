@@ -72,11 +72,11 @@ fn run_both_targets(tag: &str, source: &str, expected_stdout: &str) {
 #[test]
 fn e2e_parse_and_parse_radix_all_types_wasi_and_native() {
   let src = r#"
-use std.testing.{assert, assert_eq};
-use std.float.Float;
+use std::testing::{assert, assert_eq};
+use std::float::Float;
 
 fn parse_with_default[T: Parse](s: String, fallback: T) -> T {
-  match string.parse[T](s) {
+  match string::parse[T](s) {
     Ok(v) -> v,
     Err(_) -> fallback,
   }
@@ -91,48 +91,48 @@ fn parse_hex_with_default[T: ParseRadix](s: String, fallback: T) -> T {
 
 fn main() with(Console) {
   // 1. Expected-type inference & turbofish & ADL
-  let inferred: Result[i64, ParseError] = string.parse("42");
+  let inferred: Result[i64, ParseError] = string::parse("42");
   assert_eq(inferred, Ok(42));
-  assert_eq(string.parse[i64]("+99"), Ok(99));
+  assert_eq(string::parse[i64]("+99"), Ok(99));
   assert_eq("-9223372036854775808".parse[i64](), Ok(-9223372036854775807 - 1));
   assert_eq("9223372036854775807".parse[i64](), Ok(9223372036854775807));
-  assert_eq("9223372036854775808".parse[i64](), Err(ParseError.Overflow));
-  assert_eq("-9223372036854775809".parse[i64](), Err(ParseError.Overflow));
+  assert_eq("9223372036854775808".parse[i64](), Err(ParseError::Overflow));
+  assert_eq("-9223372036854775809".parse[i64](), Err(ParseError::Overflow));
   assert_eq("-0".parse[i64](), Ok(0));
 
   // i32 boundaries
   assert_eq("-2147483648".parse[i32](), Ok(-2147483647i32 - 1i32));
   assert_eq("2147483647".parse[i32](), Ok(2147483647i32));
-  assert_eq("2147483648".parse[i32](), Err(ParseError.Overflow));
-  assert_eq("-2147483649".parse[i32](), Err(ParseError.Overflow));
+  assert_eq("2147483648".parse[i32](), Err(ParseError::Overflow));
+  assert_eq("-2147483649".parse[i32](), Err(ParseError::Overflow));
 
   // Unsigned types (u8, u16, u32, u64, usize)
   assert_eq("0".parse[u8](), Ok(0u8));
   assert_eq("+255".parse[u8](), Ok(255u8));
-  assert_eq("256".parse[u8](), Err(ParseError.Overflow));
-  assert_eq("-1".parse[u8](), Err(ParseError.InvalidDigit));
+  assert_eq("256".parse[u8](), Err(ParseError::Overflow));
+  assert_eq("-1".parse[u8](), Err(ParseError::InvalidDigit));
   assert_eq("65535".parse[u16](), Ok(65535u16));
-  assert_eq("65536".parse[u16](), Err(ParseError.Overflow));
+  assert_eq("65536".parse[u16](), Err(ParseError::Overflow));
   assert_eq("4294967295".parse[u32](), Ok(4294967295u32));
-  assert_eq("4294967296".parse[u32](), Err(ParseError.Overflow));
+  assert_eq("4294967296".parse[u32](), Err(ParseError::Overflow));
   assert_eq("18446744073709551615".parse[u64](), Ok(18446744073709551615u64));
-  assert_eq("18446744073709551616".parse[u64](), Err(ParseError.Overflow));
+  assert_eq("18446744073709551616".parse[u64](), Err(ParseError::Overflow));
   assert_eq("123456".parse[usize](), Ok(123456usize));
 
   // Strictness: no implicit whitespace trimming, no underscores, bare sign rejected
-  assert_eq("".parse[i64](), Err(ParseError.Empty));
-  assert_eq(" 42 ".parse[i64](), Err(ParseError.InvalidDigit));
-  assert_eq("42 ".parse[i64](), Err(ParseError.InvalidDigit));
-  assert_eq("+".parse[i64](), Err(ParseError.InvalidDigit));
-  assert_eq("-".parse[i64](), Err(ParseError.InvalidDigit));
-  assert_eq("1_000".parse[i64](), Err(ParseError.InvalidDigit));
+  assert_eq("".parse[i64](), Err(ParseError::Empty));
+  assert_eq(" 42 ".parse[i64](), Err(ParseError::InvalidDigit));
+  assert_eq("42 ".parse[i64](), Err(ParseError::InvalidDigit));
+  assert_eq("+".parse[i64](), Err(ParseError::InvalidDigit));
+  assert_eq("-".parse[i64](), Err(ParseError::InvalidDigit));
+  assert_eq("1_000".parse[i64](), Err(ParseError::InvalidDigit));
 
   // bool
   assert_eq("true".parse[bool](), Ok(true));
   assert_eq("false".parse[bool](), Ok(false));
-  assert_eq("".parse[bool](), Err(ParseError.Empty));
-  assert_eq("True".parse[bool](), Err(ParseError.InvalidDigit));
-  assert_eq(" true".parse[bool](), Err(ParseError.InvalidDigit));
+  assert_eq("".parse[bool](), Err(ParseError::Empty));
+  assert_eq("True".parse[bool](), Err(ParseError::InvalidDigit));
+  assert_eq(" true".parse[bool](), Err(ParseError::InvalidDigit));
 
   // f64 & f32 (normal, scientific, special values, errors, overflow)
   assert_eq("3.25".parse[f64](), Ok(3.25));
@@ -140,31 +140,31 @@ fn main() with(Console) {
   assert_eq(".25".parse[f64](), Ok(0.25));
   assert_eq("1e3".parse[f64](), Ok(1000.0));
   assert_eq("2.5E-2".parse[f64](), Ok(0.025));
-  assert_eq("".parse[f64](), Err(ParseError.Empty));
-  assert_eq(" 1.0".parse[f64](), Err(ParseError.InvalidDigit));
-  assert_eq(".".parse[f64](), Err(ParseError.InvalidDigit));
-  assert_eq("1e".parse[f64](), Err(ParseError.InvalidDigit));
-  assert_eq("1e+".parse[f64](), Err(ParseError.InvalidDigit));
-  assert_eq("1e309".parse[f64](), Err(ParseError.Overflow));
+  assert_eq("".parse[f64](), Err(ParseError::Empty));
+  assert_eq(" 1.0".parse[f64](), Err(ParseError::InvalidDigit));
+  assert_eq(".".parse[f64](), Err(ParseError::InvalidDigit));
+  assert_eq("1e".parse[f64](), Err(ParseError::InvalidDigit));
+  assert_eq("1e+".parse[f64](), Err(ParseError::InvalidDigit));
+  assert_eq("1e309".parse[f64](), Err(ParseError::Overflow));
 
   match "inf".parse[f64]() {
-    Ok(v) -> assert(!float.is_finite(v) && v > 0.0),
+    Ok(v) -> assert(!float::is_finite(v) && v > 0.0),
     Err(_) -> assert(false),
   };
   match "-Infinity".parse[f64]() {
-    Ok(v) -> assert(!float.is_finite(v) && v < 0.0),
+    Ok(v) -> assert(!float::is_finite(v) && v < 0.0),
     Err(_) -> assert(false),
   };
   match "NaN".parse[f64]() {
-    Ok(v) -> assert(float.is_nan(v)),
+    Ok(v) -> assert(float::is_nan(v)),
     Err(_) -> assert(false),
   };
 
   assert_eq("1.5".parse[f32](), Ok(1.5f32));
   assert_eq("-2.25".parse[f32](), Ok(-2.25f32));
-  assert_eq("1e39".parse[f32](), Err(ParseError.Overflow));
+  assert_eq("1e39".parse[f32](), Err(ParseError::Overflow));
   match "+inf".parse[f32]() {
-    Ok(v) -> assert(!float.is_finite(v) && v > 0.0f32),
+    Ok(v) -> assert(!float::is_finite(v) && v > 0.0f32),
     Err(_) -> assert(false),
   };
 
@@ -174,13 +174,13 @@ fn main() with(Console) {
   assert_eq("-deadBEEF".parse_radix[i64](16u32), Ok(-3735928559));
   assert_eq("zz".parse_radix[u32](36u32), Ok(1295u32));
   assert_eq("ZZ".parse_radix[u16](36u32), Ok(1295u16));
-  assert_eq("8".parse_radix[u32](8u32), Err(ParseError.InvalidDigit));
-  assert_eq("".parse_radix[u32](16u32), Err(ParseError.Empty));
+  assert_eq("8".parse_radix[u32](8u32), Err(ParseError::InvalidDigit));
+  assert_eq("".parse_radix[u32](16u32), Err(ParseError::Empty));
   // InvalidRadix checked BEFORE Empty
-  assert_eq("".parse_radix[u32](1u32), Err(ParseError.InvalidRadix));
-  assert_eq("10".parse_radix[u32](0u32), Err(ParseError.InvalidRadix));
-  assert_eq("10".parse_radix[u32](37u32), Err(ParseError.InvalidRadix));
-  assert_eq("100".parse_radix[u8](16u32), Err(ParseError.Overflow));
+  assert_eq("".parse_radix[u32](1u32), Err(ParseError::InvalidRadix));
+  assert_eq("10".parse_radix[u32](0u32), Err(ParseError::InvalidRadix));
+  assert_eq("10".parse_radix[u32](37u32), Err(ParseError::InvalidRadix));
+  assert_eq("100".parse_radix[u8](16u32), Err(ParseError::Overflow));
 
   // Generic [T: Parse] and [T: ParseRadix] helpers
   assert_eq(parse_with_default("123", 0), 123);
@@ -189,7 +189,7 @@ fn main() with(Console) {
   assert_eq(parse_hex_with_default("ff", 0u32), 255u32);
   assert_eq(parse_hex_with_default("xyz", 9u32), 9u32);
 
-  Console.println("parse_ok");
+  Console::println("parse_ok");
 }
 "#;
   run_both_targets("parse_all", src, "parse_ok\n");
@@ -198,41 +198,41 @@ fn main() with(Console) {
 #[test]
 fn e2e_parse_error_to_error_and_or_fail_wasi_and_native() {
   let src = r#"
-use std.testing.{assert, assert_eq};
+use std::testing::{assert, assert_eq};
 
 fn parse_port(raw: String) -> u16 with(Failed[Error]) {
   raw.trim().parse[u16]().map_err(to_error).or_fail()
 }
 
 fn parse_hex_u32(raw: String) -> u32 with(Failed[Error]) {
-  raw.trim().parse_radix[u32](16u32).map_err(ParseError.to_error).or_fail()
+  raw.trim().parse_radix[u32](16u32).map_err(ParseError::to_error).or_fail()
 }
 
 fn main() with(Console) {
-  // All 5 variants via both ParseError.to_error and ADL `err.to_error()`
-  assert_eq(ParseError.to_error(ParseError.Empty).kind, ErrorKind.InvalidInput);
-  assert_eq((ParseError.InvalidDigit.to_error()).kind, ErrorKind.InvalidData);
-  assert_eq((ParseError.Overflow.to_error()).kind, ErrorKind.InvalidData);
-  assert_eq((ParseError.InvalidRadix.to_error()).kind, ErrorKind.InvalidInput);
-  assert_eq((ParseError.InvalidUtf8.to_error()).kind, ErrorKind.InvalidData);
+  // All 5 variants via both ParseError::to_error and ADL `err.to_error()`
+  assert_eq(ParseError::to_error(ParseError::Empty).kind, ErrorKind::InvalidInput);
+  assert_eq((ParseError::InvalidDigit.to_error()).kind, ErrorKind::InvalidData);
+  assert_eq((ParseError::Overflow.to_error()).kind, ErrorKind::InvalidData);
+  assert_eq((ParseError::InvalidRadix.to_error()).kind, ErrorKind::InvalidInput);
+  assert_eq((ParseError::InvalidUtf8.to_error()).kind, ErrorKind::InvalidData);
 
-  // End-to-end promotion with Failed.catch
-  assert_eq(Failed.catch(|| parse_port("  8080\n")), Ok(8080u16));
-  match Failed.catch(|| parse_port("   ")) {
-    Err(e) -> assert_eq(e.kind, ErrorKind.InvalidInput),
+  // End-to-end promotion with Failed::catch
+  assert_eq(Failed::catch(|| parse_port("  8080\n")), Ok(8080u16));
+  match Failed::catch(|| parse_port("   ")) {
+    Err(e) -> assert_eq(e.kind, ErrorKind::InvalidInput),
     Ok(_) -> assert(false),
   };
-  match Failed.catch(|| parse_port("70000")) {
-    Err(e) -> assert_eq(e.kind, ErrorKind.InvalidData),
+  match Failed::catch(|| parse_port("70000")) {
+    Err(e) -> assert_eq(e.kind, ErrorKind::InvalidData),
     Ok(_) -> assert(false),
   };
-  assert_eq(Failed.catch(|| parse_hex_u32("  CAFE ")), Ok(51966u32));
-  match Failed.catch(|| parse_hex_u32("GGGG")) {
-    Err(e) -> assert_eq(e.kind, ErrorKind.InvalidData),
+  assert_eq(Failed::catch(|| parse_hex_u32("  CAFE ")), Ok(51966u32));
+  match Failed::catch(|| parse_hex_u32("GGGG")) {
+    Err(e) -> assert_eq(e.kind, ErrorKind::InvalidData),
     Ok(_) -> assert(false),
   };
 
-  Console.println("to_error_ok");
+  Console::println("to_error_ok");
 }
 "#;
   run_both_targets("parse_to_error", src, "to_error_ok\n");
@@ -241,13 +241,13 @@ fn main() with(Console) {
 #[test]
 fn e2e_string_ops_fbip_cow_utf8_split_trim_replace_wasi_and_native() {
   let src = r#"
-use std.testing.{assert, assert_eq};
+use std::testing::{assert, assert_eq};
 
 fn main() with(Console) {
   // 1. with_capacity, append, push_char (rc == 1 in-place + rc > 1 CoW + static literal CoW)
-  let e0 = string.with_capacity(0usize);
+  let e0 = string::with_capacity(0usize);
   assert_eq(len(e0), 0usize);
-  let built = string.with_capacity(32usize)
+  let built = string::with_capacity(32usize)
     .append("hi")
     .push_char(' ')
     .push_char('é')
@@ -256,7 +256,7 @@ fn main() with(Console) {
   assert_eq(built, "hi é日🦀");
 
   // CoW isolation when rc > 1
-  let shared = string.with_capacity(16usize).append("base");
+  let shared = string::with_capacity(16usize).append("base");
   let branch_a = shared.append("-a");
   let branch_b = shared.push_char('!');
   assert_eq(shared, "base");
@@ -271,11 +271,11 @@ fn main() with(Console) {
   let sample = "Aé日🦀";
   let bs = sample.bytes();
   assert_eq(len(bs), 10usize);
-  assert_eq(string.from_bytes(bs), Ok("Aé日🦀"));
+  assert_eq(string::from_bytes(bs), Ok("Aé日🦀"));
   let empty_bs: Vec[u8] = [];
-  assert_eq(string.from_bytes(empty_bs), Ok(""));
+  assert_eq(string::from_bytes(empty_bs), Ok(""));
 
-  // Invalid UTF-8 sequences -> Err(ParseError.InvalidUtf8)
+  // Invalid UTF-8 sequences -> Err(ParseError::InvalidUtf8)
   let bad_cont: Vec[u8] = [0x80u8];
   let bad_overlong2: Vec[u8] = [0xC0u8, 0xAFu8];
   let bad_overlong3: Vec[u8] = [0xE0u8, 0x80u8, 0xAFu8];
@@ -283,17 +283,17 @@ fn main() with(Console) {
   let bad_overlong4: Vec[u8] = [0xF0u8, 0x80u8, 0x80u8, 0xAFu8];
   let bad_high: Vec[u8] = [0xF4u8, 0x90u8, 0x80u8, 0x80u8];
   let bad_trunc: Vec[u8] = [0xE2u8, 0x82u8];
-  assert_eq(string.from_bytes(bad_cont), Err(ParseError.InvalidUtf8));
-  assert_eq(string.from_bytes(bad_overlong2), Err(ParseError.InvalidUtf8));
-  assert_eq(string.from_bytes(bad_overlong3), Err(ParseError.InvalidUtf8));
-  assert_eq(string.from_bytes(bad_surrogate), Err(ParseError.InvalidUtf8));
-  assert_eq(string.from_bytes(bad_overlong4), Err(ParseError.InvalidUtf8));
-  assert_eq(string.from_bytes(bad_high), Err(ParseError.InvalidUtf8));
-  assert_eq(string.from_bytes(bad_trunc), Err(ParseError.InvalidUtf8));
+  assert_eq(string::from_bytes(bad_cont), Err(ParseError::InvalidUtf8));
+  assert_eq(string::from_bytes(bad_overlong2), Err(ParseError::InvalidUtf8));
+  assert_eq(string::from_bytes(bad_overlong3), Err(ParseError::InvalidUtf8));
+  assert_eq(string::from_bytes(bad_surrogate), Err(ParseError::InvalidUtf8));
+  assert_eq(string::from_bytes(bad_overlong4), Err(ParseError::InvalidUtf8));
+  assert_eq(string::from_bytes(bad_high), Err(ParseError::InvalidUtf8));
+  assert_eq(string::from_bytes(bad_trunc), Err(ParseError::InvalidUtf8));
 
   let cs = sample.chars();
   assert_eq(len(cs), 4usize);
-  assert_eq(string.from_chars(cs), "Aé日🦀");
+  assert_eq(string::from_chars(cs), "Aé日🦀");
 
   // 3. lines
   let empty_lines: Vec[String] = [];
@@ -346,7 +346,7 @@ fn main() with(Console) {
   assert_eq("a-b-c".replace("-", ""), "abc");
   assert_eq("🦀foo🦀bar".replace("🦀", "日"), "日foo日bar");
 
-  Console.println("string_ops_ok");
+  Console::println("string_ops_ok");
 }
 "#;
   run_both_targets("string_ops", src, "string_ops_ok\n");
@@ -378,9 +378,9 @@ fn typeck_enforces_parse_traits_and_no_stdlib_pub_or_dunder() {
   use gobln_syntax::stdlib::load_stdlib_module_source;
 
   // 1. stdlib/string.gob contains zero `pub` keywords and zero `__` internal helpers.
-  let string_src = load_stdlib_module_source("std.string")
-    .expect("load std.string")
-    .expect("std.string");
+  let string_src = load_stdlib_module_source("std::string")
+    .expect("load std::string")
+    .expect("std::string");
   assert!(
     !string_src.lines().any(|l| l.trim_start().starts_with("pub ")),
     "stdlib/string.gob must not contain `pub`"
@@ -392,11 +392,11 @@ fn typeck_enforces_parse_traits_and_no_stdlib_pub_or_dunder() {
 
   // 2. Reject invalid `Parse` / `ParseRadix` target types and unconstrained inference with E0202.
   for bad in [
-    "fn main() { let _ = string.parse[Vec[i64]](\"1\"); }",
-    "fn main() { let _ = string.parse(\"1\"); }",
+    "fn main() { let _ = string::parse[Vec[i64]](\"1\"); }",
+    "fn main() { let _ = string::parse(\"1\"); }",
     "fn main() { let _ = \"1\".parse(); }",
-    "fn main() { let _ = string.parse_radix[f64](\"1.5\", 10u32); }",
-    "fn main() { let _ = string.parse_radix[bool](\"true\", 10u32); }",
+    "fn main() { let _ = string::parse_radix[f64](\"1.5\", 10u32); }",
+    "fn main() { let _ = string::parse_radix[bool](\"true\", 10u32); }",
     "fn main() { let _ = \"ff\".parse_radix(16u32); }",
   ] {
     let ast = parse_source("bad_parse.gob", bad).expect("parse");
@@ -410,7 +410,7 @@ fn typeck_enforces_parse_traits_and_no_stdlib_pub_or_dunder() {
   // 3. Reject generic `[T: Parse]` call with non-Parse type via E0303_UNSATISFIED_TRAIT_BOUND.
   let bad_gen = r#"
 fn parse_or[T: Parse](s: String, def: T) -> T {
-  match string.parse[T](s) {
+  match string::parse[T](s) {
     Ok(v) -> v,
     Err(_) -> def,
   }
@@ -433,8 +433,8 @@ fn e2e_native_zero_leak_string_fbip() {
   let gob = gob_binary();
   let dir = fresh_temp_dir("native_string_zero_leak");
   let src = r#"
-use std.testing.{assert, assert_eq};
-use std.ffi.Ffi;
+use std::testing::{assert, assert_eq};
+use std::ffi::Ffi;
 
 extern "C" {
   fn gob_get_alloc_count() -> i64;
@@ -442,7 +442,7 @@ extern "C" {
 }
 
 fn exercise_strings() -> i64 {
-  let s = string.with_capacity(16usize)
+  let s = string::with_capacity(16usize)
     .append("alpha")
     .push_char(':')
     .append("β")
@@ -454,17 +454,17 @@ fn exercise_strings() -> i64 {
   assert_eq(s2, "alpha:β🦀2");
 
   let bs = s1.bytes();
-  let rt = match string.from_bytes(bs) {
+  let rt = match string::from_bytes(bs) {
     Ok(v) -> v,
     Err(_) -> "",
   };
   assert_eq(rt, "alpha:β🦀-1");
 
   let bad: Vec[u8] = [0xEDu8, 0xA0u8, 0x80u8];
-  assert_eq(string.from_bytes(bad), Err(ParseError.InvalidUtf8));
+  assert_eq(string::from_bytes(bad), Err(ParseError::InvalidUtf8));
 
   let cs = rt.chars();
-  let rt2 = string.from_chars(cs);
+  let rt2 = string::from_chars(cs);
   assert_eq(rt2, "alpha:β🦀-1");
 
   let ls = "x\r\ny\nz\n".lines();
@@ -493,17 +493,17 @@ fn exercise_strings() -> i64 {
     Ok(v) -> v as i64,
     Err(_) -> 0,
   };
-  let err_ok = match Failed.catch(|| {
+  let err_ok = match Failed::catch(|| {
     "bad".parse[i64]().map_err(to_error).or_fail()
   }) {
-    Err(e) -> if e.kind == ErrorKind.InvalidData { 1 } else { 0 },
+    Err(e) -> if e.kind == ErrorKind::InvalidData { 1 } else { 0 },
     Ok(_) -> 0,
   };
   n + hx + f + err_ok
 }
 
 fn exercise_zero_cap() -> usize {
-  let z = string.with_capacity(0usize);
+  let z = string::with_capacity(0usize);
   len(z)
 }
 

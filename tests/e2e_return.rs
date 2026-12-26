@@ -144,8 +144,8 @@ fn run_wasm_checked(src: &str) -> (i32, String) {
 #[test]
 fn e2e_return_basics_never_closures_fusion_and_failed_both_targets() {
   let src = r#"
-use std.io.Console;
-use std.error.{catch, Error, ErrorKind};
+use std::io::Console;
+use std::error::{catch, Error, ErrorKind};
 
 fn early_guard(x: i64) -> i64 {
   if x < 0 {
@@ -163,8 +163,8 @@ fn only_return() -> i64 {
 
 fn match_early(opt: Option[i64]) -> i64 {
   let v = match opt {
-    Option.Some(n) -> n,
-    Option.None -> return -1,
+    Option::Some(n) -> n,
+    Option::None -> return -1,
   };
   v + 10
 }
@@ -173,7 +173,7 @@ fn bare_unit(flag: bool) with(Console) {
   if flag {
     return;
   }
-  Console.println("not-early");
+  Console::println("not-early");
 }
 
 fn count_divisors(n: i64) -> i64 {
@@ -182,15 +182,15 @@ fn count_divisors(n: i64) -> i64 {
   }
   let r = (1..=n).foldb(0, |acc, d| {
     if d * d > n {
-      return Step.Stop(acc);
+      return Step::Stop(acc);
     }
     if n % d == 0 {
       if d * d == n {
-        return Step.Continue(acc + 1);
+        return Step::Continue(acc + 1);
       }
-      return Step.Continue(acc + 2);
+      return Step::Continue(acc + 2);
     }
-    return Step.Continue(acc);
+    return Step::Continue(acc);
   });
   r
 }
@@ -232,9 +232,9 @@ fn closure_returns(xs: Vec[i64]) -> i64 {
   });
   let found = xs.find_map(|x| {
     if x == 3 {
-      return Option.Some(x * 10);
+      return Option::Some(x * 10);
     }
-    return Option.None;
+    return Option::None;
   });
   let flat = xs.flat_map(|x| {
     if x <= 0 {
@@ -248,11 +248,11 @@ fn closure_returns(xs: Vec[i64]) -> i64 {
       return;
     }
   });
-  let none_i: Option[i64] = Option.None;
+  let none_i: Option[i64] = Option::None;
   let thunk_val = none_i.get_or_else(|| return 5);
   let f_val = match found {
-    Option.Some(v) -> v,
-    Option.None -> 0,
+    Option::Some(v) -> v,
+    Option::None -> 0,
   };
   mapped.sum() + f_val + flat + thunk_val
 }
@@ -271,7 +271,7 @@ fn may_fail(flag: bool) -> i64 with(Failed[Error]) {
   if flag {
     return 7;
   }
-  let res: Result[i64, Error] = Result.Ok(20);
+  let res: Result[i64, Error] = Result::Ok(20);
   let v = res?;
   v + 1
 }
@@ -284,17 +284,17 @@ fn handle_with_nested_fn(x: i64) -> i64 {
       }
       v + 1
     }
-    let none_i: Option[i64] = Option.None;
+    let none_i: Option[i64] = Option::None;
     let from_cb = none_i.get_or_else(|| {
       return 10;
     });
     helper(x) + from_cb
   } {
-    Console.println(s) -> resume(()),
-    Console.print(s) -> resume(()),
-    Console.eprintln(s) -> resume(()),
-    Console.eprint(s) -> resume(()),
-    Console.read_line() -> resume(""),
+    Console::println(s) -> resume(()),
+    Console::print(s) -> resume(()),
+    Console::eprintln(s) -> resume(()),
+    Console::eprint(s) -> resume(()),
+    Console::read_line() -> resume(""),
   }
 }
 
@@ -306,8 +306,8 @@ fn main() with(Console) {
   let r2 = early_guard(0);
   let r3 = early_guard(4);
   let r4 = only_return();
-  let r5 = match_early(Option.Some(5));
-  let r6 = match_early(Option.None);
+  let r5 = match_early(Option::Some(5));
+  let r6 = match_early(Option::None);
   let r7 = count_divisors(12);
   let r8 = count_divisors(0);
   let r9 = count_divisors(9);
@@ -318,15 +318,15 @@ fn main() with(Console) {
   let r14 = closure_returns(xs);
   let r15 = outer_local_fn(-3);
   let r16 = match catch(|| may_fail(true)) {
-    Result.Ok(v) -> v,
-    Result.Err(_) -> -1,
+    Result::Ok(v) -> v,
+    Result::Err(_) -> -1,
   };
   let r17 = match catch(|| may_fail(false)) {
-    Result.Ok(v) -> v,
-    Result.Err(_) -> -1,
+    Result::Ok(v) -> v,
+    Result::Err(_) -> -1,
   };
   let r18 = handle_with_nested_fn(5);
-  Console.println("{r1},{r2},{r3},{r4},{r5},{r6},{r7},{r8},{r9},{r10},{r11},{r12},{r13},{r14},{r15},{r16},{r17},{r18}");
+  Console::println("{r1},{r2},{r3},{r4},{r5},{r6},{r7},{r8},{r9},{r10},{r11},{r12},{r13},{r14},{r15},{r16},{r17},{r18}");
 }
 "#;
 
@@ -360,14 +360,14 @@ fn e2e_return_rc_cleanup_zero_leaks_wasm_and_native() {
   // `return`), so the Wasm zero-leak check uses `String`, `Path`, and `Vec[i64]`, while the
   // native LLVM check also verifies `Vec[String]` (`gob_get_live_allocs() == 0`).
   let wasm_src = r#"
-use std.io.Console;
-use std.path.{self, Path};
+use std::io::Console;
+use std::path::{self, Path};
 
 fn early_return_drops(flag: bool) -> i64 {
   let s1 = "hello".append("-world");
   let s2 = "extra".append("-heap");
   let xs: Vec[i64] = [1, 2, 3];
-  let p: Path = path.new("dir".append("/file.txt"));
+  let p: Path = path::new("dir".append("/file.txt"));
   if flag {
     return (len(s1) as i64);
     let dead = "never".append("-seen");
@@ -387,7 +387,7 @@ fn return_owned_drop_other(flag: bool) -> String {
 
 fn return_derived(flag: bool) -> usize {
   let s = "gobln".append("-lang");
-  let p: Path = path.new("a/b".append("/c"));
+  let p: Path = path::new("a/b".append("/c"));
   if flag {
     return s.bytes().len();
   }
@@ -400,12 +400,12 @@ fn foldb_rc_loop(n: i64) -> i64 {
     let tmp_s = "item".append("-{i}");
     let tmp_v: Vec[i64] = [i, i + 1];
     if i >= 120 {
-      return Step.Stop(acc + (len(outer) as i64));
+      return Step::Stop(acc + (len(outer) as i64));
     }
     if i % 2 == 0 {
-      return Step.Continue(acc + (tmp_v.len() as i64) + (len(tmp_s) as i64) - (len(tmp_s) as i64));
+      return Step::Continue(acc + (tmp_v.len() as i64) + (len(tmp_s) as i64) - (len(tmp_s) as i64));
     }
-    return Step.Continue(acc + 1);
+    return Step::Continue(acc + 1);
   });
   sum + (len(outer) as i64)
 }
@@ -418,7 +418,7 @@ fn main() with(Console) {
   let e = return_derived(true);
   let f = return_derived(false);
   let g = foldb_rc_loop(200);
-  Console.println("{a},{b},{c},{d},{e},{f},{g}");
+  Console::println("{a},{b},{c},{d},{e},{f},{g}");
 }
 "#;
 
@@ -429,9 +429,9 @@ fn main() with(Console) {
 
   // Native LLVM leak check via gob_get_live_allocs() (also covers Vec[String])
   let native_src = r#"
-use std.testing.assert;
-use std.io.Console;
-use std.path.{self, Path};
+use std::testing::assert;
+use std::io::Console;
+use std::path::{self, Path};
 
 extern "C" {
   fn gob_get_live_allocs() -> i64;
@@ -441,7 +441,7 @@ fn early_return_drops(flag: bool) -> i64 {
   let s1 = "hello".append("-world");
   let s2 = "extra".append("-heap");
   let xs: Vec[String] = ["a".append("1"), "b".append("2"), "c".append("3")];
-  let p: Path = path.new("dir".append("/file.txt"));
+  let p: Path = path::new("dir".append("/file.txt"));
   if flag {
     return (len(s1) as i64);
     let dead = "never".append("-seen");
@@ -461,7 +461,7 @@ fn return_owned_drop_other(flag: bool) -> String {
 
 fn return_derived(flag: bool) -> usize {
   let s = "gobln".append("-lang");
-  let p: Path = path.new("a/b".append("/c"));
+  let p: Path = path::new("a/b".append("/c"));
   if flag {
     return s.bytes().len();
   }
@@ -474,12 +474,12 @@ fn foldb_rc_loop(n: i64) -> i64 {
     let tmp_s = "item".append("-{i}");
     let tmp_v: Vec[String] = [tmp_s, "x".append("-y")];
     if i >= 120 {
-      return Step.Stop(acc + (len(outer) as i64));
+      return Step::Stop(acc + (len(outer) as i64));
     }
     if i % 2 == 0 {
-      return Step.Continue(acc + (tmp_v.len() as i64));
+      return Step::Continue(acc + (tmp_v.len() as i64));
     }
-    return Step.Continue(acc + 1);
+    return Step::Continue(acc + 1);
   });
   sum + (len(outer) as i64)
 }
@@ -498,7 +498,7 @@ fn work() -> String {
 fn main() with(Ffi, Console) {
   let before = gob_get_live_allocs();
   let res = work();
-  Console.println(res);
+  Console::println(res);
   let after = gob_get_live_allocs();
   assert(after == before);
 }
@@ -562,7 +562,7 @@ fn f(n: i64) -> i64 {
     if i == 3 {
       return acc * 2;
     }
-    Step.Continue(acc + 1)
+    Step::Continue(acc + 1)
   })
 }
 "#,
@@ -573,17 +573,17 @@ fn f(n: i64) -> i64 {
   // Return crossing handle body boundary
   assert_check_err(
     r#"
-use std.io.Console;
+use std::io::Console;
 
 fn f() -> i64 {
   handle {
     return 1;
   } {
-    Console.println(s) -> resume(()),
-    Console.print(s) -> resume(()),
-    Console.eprintln(s) -> resume(()),
-    Console.eprint(s) -> resume(()),
-    Console.read_line() -> resume(""),
+    Console::println(s) -> resume(()),
+    Console::print(s) -> resume(()),
+    Console::eprintln(s) -> resume(()),
+    Console::eprint(s) -> resume(()),
+    Console::read_line() -> resume(""),
   }
 }
 "#,
@@ -594,18 +594,18 @@ fn f() -> i64 {
   // Return crossing handle arm boundary
   assert_check_err(
     r#"
-use std.io.Console;
+use std::io::Console;
 
 fn f() -> i64 {
   handle {
-    Console.println("hi");
+    Console::println("hi");
     0
   } {
-    Console.println(s) -> return 1,
-    Console.print(s) -> resume(()),
-    Console.eprintln(s) -> resume(()),
-    Console.eprint(s) -> resume(()),
-    Console.read_line() -> resume(""),
+    Console::println(s) -> return 1,
+    Console::print(s) -> resume(()),
+    Console::eprintln(s) -> resume(()),
+    Console::eprint(s) -> resume(()),
+    Console::read_line() -> resume(""),
   }
 }
 "#,

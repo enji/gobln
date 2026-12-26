@@ -1,5 +1,5 @@
-use std.io.Console;
-use std.sys.Sys;
+use std::io::Console;
+use std::sys::Sys;
 
 fn score(base: i64, bonus: i64) -> i64 {
   if bonus <= 0 {
@@ -17,7 +17,7 @@ fn handle_event(payload: String) -> String with(Console) {
 
 fn check_code(code: i32) -> i32 with(Sys) {
   if code != 0i32 {
-    Sys.exit(code)
+    Sys::exit(code)
   } else {
     0i32
   }

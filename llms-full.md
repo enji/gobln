@@ -12,22 +12,22 @@
 | `for`, `while`, `loop`, `break`, `continue`, `return` | `fold`, `foldb`, `map`, `filter`, `find`, `find_map`, `each`, `eachb`; tail expression returns |
 | `iter()`, `enumerate()`, `sliding(xs, n)` | Direct dot-call/pipeline on collections/ranges; `zip_with_index()`, `windows(xs, n)` |
 | `Vec<T>`, `Result<T, E>`, `f::<T>()` | Square brackets: `Vec[T]`, `Result[T, E]`, `f[T]()` |
-| `Option::Some`, `Fs::read_to_string` | Dot separator: `Some` / `Option.Some`, `Fs.read_to_string` |
+| `Option.Some`, `Fs.read_to_string` | `::` separator for static paths: `Some` / `Option::Some`, `Fs::read_to_string` (`.` is value-only) |
 | `match x { Some(v) => v }` | Arrow `->`: `match x { Some(v) -> v, None -> 0 }` |
 | `struct P { x: i64 }`, `P { x: 1 }`, `(x: 1)` | `type P = (x: i64);` constructed via `P(1)`, `P(x: 1)`, or `let p: P = (1,);` |
 | `x as u64`, `convert[u64](x)` | `widen[u64](x)`, `narrow[T](x)`, `bitcast[T](x)`, `retag[T](x)` |
-| `Vec.push(xs, x)`, `Math.gcd(a, b)`, `x.math.gcd(b)` | Lowercase modules (`vec.push`, `math.gcd`), dot-call `xs.push(x)`, or `x.(math.gcd)(b)` |
-| `use std.io.{Console};` (for single item) | Single item: `use std.io.Console;` / Multi-item: `use std.io.{Console, Fs};` |
+| `Vec::push(xs, x)`, `Math::gcd(a, b)`, `x.math::gcd(b)` | Lowercase modules (`vec::push`, `math::gcd`), dot-call `xs.push(x)`, or `x.(math::gcd)(b)` |
+| `use std::io::{Console};` (for single item) | Single item: `use std::io::Console;` / Multi-item: `use std::io::{Console, Fs};` |
 | `trait Foo { ... }`, `impl MyType { ... }`, `self` | No user `trait`, no inherent `impl`, no `self`; custom `impl` only for closed built-in traits (excluding built-in-only `AsPath`) |
 | `type V = (x: i64) derive(Numeric);` | `derive(...)` only for `Eq`, `Ord`, `Hash`, `Show`; `Numeric`/`Parse`/`ParseRadix` require manual `impl` |
-| `impl Hash for T { fn hash(x: T) -> u64 { ... } }` | Implement `fn hash_into(x: T, h: Hasher) -> Hasher` (1-arg `Hash.hash(x)` is shorthand) |
+| `impl Hash for T { fn hash(x: T) -> u64 { ... } }` | Implement `fn hash_into(x: T, h: Hasher) -> Hasher` (1-arg `Hash::hash(x)` is shorthand) |
 | `0.` / `.5` / `1e-5` / `range(0, 10)` | `0.0` / `0.5` / `1.0e-5` / `0..10` (`0..=10`, unbounded `0..`) |
 | `'9' - '0'`, `/* block comment */`, `with()` | `b'9' - b'0'` on `s.bytes()`, `//` line comments only, omit `with(...)` when pure |
 
 **Closed Built-in Traits:**
 - `Eq` (`eq(a: T, b: T) -> bool`) — derivable
 - `Ord` (`cmp(a: T, b: T) -> Ordering`, requires `Eq`) — derivable
-- `Hash` (`hash_into(x: T, h: Hasher) -> Hasher`; 1-arg `Hash.hash(x) -> u64` calls `hash_into(x, hasher.new()).finish()`) — derivable
+- `Hash` (`hash_into(x: T, h: Hasher) -> Hasher`; 1-arg `Hash::hash(x) -> u64` calls `hash_into(x, hasher::new()).finish()`) — derivable
 - `Show` (`show(x: T) -> String`) — derivable
 - `Numeric` (`zero`, `one`, `add`, `sub`, `mul`, `div`, `rem`, `neg`) — **no `derive`, no defaults**
 - `Parse` (`parse(s: String) -> Result[T, ParseError]`) — **no `derive`, no defaults**
@@ -36,17 +36,17 @@
 - Custom `impl[T: Bound] Trait for Type` must live in the type's defining module, be strictly pure (no `with(...)`), and must not duplicate `derive(...)` or another `impl` for the same `(Type, Trait)`.
 
 **Imports & Naming:**
-- Single item: `use std.io.Console;`, `use std.sys.Sys;`, `use std.string.ParseError;`
-- Multi-item: `use std.io.{Console, Fs};`
+- Single item: `use std::io::Console;`, `use std::sys::Sys;`, `use std::string::ParseError;`
+- Multi-item: `use std::io::{Console, Fs};`
 - Modules are lowercase (`vec`, `map`, `set`, `slice`, `string`, `math`, `bigint`, `hasher`, `io`). PascalCase is only for effects (`Console`, `Fs`, `Sys`, `Clock`, `Io`), types/enums (`ErrorKind`, `ParseError`, `Option`, `Result`), and traits.
-- Use dot-call chaining (`expr.fn(args)`, `expr.(mod.fn)(args)`, `s.trim().parse[i64]()`); the pipeline operator `|>` is forbidden (`E0109`). Wrap ranges and binary/unary expressions in parens (`(0..10).map(...)`, `(a + b).fn()`).
+- Use dot-call chaining (`expr.fn(args)`, `expr.(mod::fn)(args)`, `s.trim().parse[i64]()`); the pipeline operator `|>` is forbidden (`E0109`). Wrap ranges and binary/unary expressions in parens (`(0..10).map(...)`, `(a + b).fn()`).
 
 ## 2. Canonical Verified Example
 
 ```gobln
-use std.io.Console;
-use std.string.ParseError;
-use std.math;
+use std::io::Console;
+use std::string::ParseError;
+use std::math;
 
 type Item = (name: String, count: i64) derive(Eq, Show);
 
@@ -63,7 +63,7 @@ impl Parse for Item {
         Ok(n) -> Ok(Item(name: name.trim(), count: n)),
         Err(e) -> Err(e),
       },
-      None -> Err(ParseError.InvalidDigit),
+      None -> Err(ParseError::InvalidDigit),
     }
   }
 }
@@ -77,8 +77,8 @@ fn main() with(Console) {
     })
     .collect();
   let total = parsed.map(|it| it.count).sum();
-  let g = 12u64.(math.gcd)(18u64);
-  let h = Hash.hash(Item(name: "ok", count: total));
+  let g = 12u64.(math::gcd)(18u64);
+  let h = Hash::hash(Item(name: "ok", count: total));
   println("count={len(parsed)} total={total} gcd={g} hash_nz={h != 0u64}");
 }
 ```
@@ -90,11 +90,11 @@ fn main() with(Console) {
 
 ## 4. Concise Standard Library Signatures
 
-### `std.async`
+### `std::async`
 - `effect Async`
-  - `Async.yield_now()`
+  - `Async::yield_now()`
 
-### `std.bigint`
+### `std::bigint`
 - `builtin fn from_i64(n: i64) -> BigInt`
 - `builtin fn from_u64(n: u64) -> BigInt`
 - `builtin fn to_i64(n: BigInt) -> Option[i64]`
@@ -114,7 +114,7 @@ fn main() with(Console) {
 - `builtin fn signum(n: BigInt) -> i32`
 - `builtin fn is_zero(n: BigInt) -> bool`
 
-### `std.cmdopt`
+### `std::cmdopt`
 - `enum CliError derive(Eq, Show) { HelpRequested(Vec[String]), VersionRequested(Vec[String]), UnknownFlag(String), UnknownOption(String), UnknownSubcommand(String), MissingValue(String), MissingRequired(String), MissingSubcommand(String), UnexpectedPositional(String), InvalidValue(String, String, ParseError) }`
 - `fn format_cli_error(err: CliError) -> String`
 - `fn to_error(err: CliError) -> Error`
@@ -173,7 +173,7 @@ fn main() with(Console) {
 - `fn run(cmd: Command) -> Matches with(Sys, Io)`
 - `fn unwrap_or_exit[T](cmd: Command, res: Result[T, CliError]) -> T with(Sys, Io)`
 
-### `std.collections.arena`
+### `std::collections::arena`
 - `builtin fn new[T]() -> Arena[T]`
 - `builtin fn len[T](a: Arena[T]) -> usize`
 - `builtin fn alloc[T](a: Arena[T], val: T) -> (Arena[T], Id[T])`
@@ -181,13 +181,13 @@ fn main() with(Console) {
 - `builtin fn set[T](a: Arena[T], id: Id[T], val: T) -> Arena[T]`
 - `fn is_empty[T](a: Arena[T]) -> bool`
 
-### `std.collections.array`
+### `std::collections::array`
 - `builtin fn len[T, N](arr: Array[T, N]) -> usize`
 - `builtin fn get[T, N](arr: Array[T, N], idx: usize) -> T`
 - `builtin fn set[T, N](arr: Array[T, N], idx: usize, val: T) -> Array[T, N]`
 - `builtin fn from_vec[T, N](xs: Vec[T]) -> Option[Array[T, N]]`
 
-### `std.collections.bitset`
+### `std::collections::bitset`
 - `type BitSet = (words: Vec[u64], len: usize)`
 - `fn new(len: usize) -> BitSet`
 - `fn ones(len: usize) -> BitSet`
@@ -204,7 +204,7 @@ fn main() with(Console) {
 - `fn or(a: BitSet, b: BitSet) -> BitSet`
 - `fn xor(a: BitSet, b: BitSet) -> BitSet`
 
-### `std.collections.deque`
+### `std::collections::deque`
 - `builtin fn new[T]() -> Deque[T]`
 - `builtin fn len[T](dq: Deque[T]) -> usize`
 - `builtin fn push_back[T](dq: Deque[T], val: T) -> Deque[T]`
@@ -217,7 +217,7 @@ fn main() with(Console) {
 - `fn back[T](dq: Deque[T]) -> Option[T]`
 - `fn get_or[T](dq: Deque[T], idx: usize, default: T) -> T`
 
-### `std.collections.grid`
+### `std::collections::grid`
 - `builtin fn new[T](width: usize, height: usize, fill: T) -> Grid[T]`
 - `builtin fn width[T](g: Grid[T]) -> usize`
 - `builtin fn height[T](g: Grid[T]) -> usize`
@@ -234,7 +234,7 @@ fn main() with(Console) {
 - `fn swap[T](g: Grid[T], x1: usize, y1: usize, x2: usize, y2: usize) -> Grid[T]`
 - `fn fill[T](g: Grid[T], val: T) -> Grid[T]`
 
-### `std.collections.heap`
+### `std::collections::heap`
 - `builtin fn new[T: Ord]() -> Heap[T]`
 - `builtin fn len[T](h: Heap[T]) -> usize`
 - `builtin fn push[T](h: Heap[T], val: T) -> Heap[T]`
@@ -243,7 +243,7 @@ fn main() with(Console) {
 - `fn is_empty[T](h: Heap[T]) -> bool`
 - `fn peek_or[T](h: Heap[T], default: T) -> T`
 
-### `std.collections.map`
+### `std::collections::map`
 - `builtin fn new[K: Eq + Hash, V]() -> Map[K, V]`
 - `builtin fn len[K, V](m: Map[K, V]) -> usize`
 - `builtin fn insert[K: Eq + Hash, V](m: Map[K, V], k: K, v: V) -> Map[K, V]`
@@ -254,7 +254,7 @@ fn main() with(Console) {
 - `builtin fn values[K, V](m: Map[K, V]) -> Vec[V]`
 - `builtin fn update[K: Eq + Hash, V](m: Map[K, V], k: K, default: V, f: fn(V) -> V) -> Map[K, V]`
 
-### `std.collections.nonempty`
+### `std::collections::nonempty`
 - `builtin fn new[T](head: T, tail: Vec[T]) -> NonEmpty[T]`
 - `builtin fn from_vec[T](xs: Vec[T]) -> Option[NonEmpty[T]]`
 - `builtin fn head[T](ne: NonEmpty[T]) -> T`
@@ -265,7 +265,7 @@ fn main() with(Console) {
 - `fn get_or[T](ne: NonEmpty[T], idx: usize, default: T) -> T`
 - `fn last[T](ne: NonEmpty[T]) -> T`
 
-### `std.collections.priority_queue`
+### `std::collections::priority_queue`
 - `type PriorityQueue[T] = (data: Vec[T])`
 - `fn new[T]() -> PriorityQueue[T]`
 - `fn len[T](pq: PriorityQueue[T]) -> usize`
@@ -273,7 +273,7 @@ fn main() with(Console) {
 - `fn pop[T: Ord](pq: PriorityQueue[T]) -> (PriorityQueue[T], Option[T])`
 - `fn peek[T](pq: PriorityQueue[T]) -> Option[T]`
 
-### `std.collections.set`
+### `std::collections::set`
 - `builtin fn new[T: Eq + Hash]() -> Set[T]`
 - `builtin fn len[T](s: Set[T]) -> usize`
 - `builtin fn insert[T: Eq + Hash](s: Set[T], x: T) -> Set[T]`
@@ -284,7 +284,7 @@ fn main() with(Console) {
 - `builtin fn intersection[T: Eq + Hash](a: Set[T], b: Set[T]) -> Set[T]`
 - `builtin fn difference[T: Eq + Hash](a: Set[T], b: Set[T]) -> Set[T]`
 
-### `std.collections.slice`
+### `std::collections::slice`
 - `builtin fn len[T](s: Slice[T]) -> usize`
 - `builtin fn is_empty[T](s: Slice[T]) -> bool`
 - `builtin fn get[T](s: Slice[T], idx: usize) -> Option[T]`
@@ -292,7 +292,7 @@ fn main() with(Console) {
 - `builtin fn to_vec[T](s: Slice[T]) -> Vec[T]`
 - `fn get_or[T](s: Slice[T], idx: usize, default: T) -> T`
 
-### `std.collections.sorted_map`
+### `std::collections::sorted_map`
 - `builtin fn new[K: Ord, V]() -> SortedMap[K, V]`
 - `builtin fn len[K, V](m: SortedMap[K, V]) -> usize`
 - `builtin fn insert[K, V](m: SortedMap[K, V], k: K, v: V) -> SortedMap[K, V]`
@@ -304,7 +304,7 @@ fn main() with(Console) {
 - `fn get_or[K, V](m: SortedMap[K, V], k: K, default: V) -> V`
 - `fn min_entry[K, V](m: SortedMap[K, V]) -> Option[(K, V)]`
 
-### `std.collections.vec`
+### `std::collections::vec`
 - `builtin fn new[T]() -> Vec[T]`
 - `builtin fn with_capacity[T](cap: usize) -> Vec[T]`
 - `builtin fn repeat[T](val: T, count: usize) -> Vec[T]`
@@ -327,20 +327,20 @@ fn main() with(Console) {
 - `builtin fn slice[T](xs: Vec[T], start: usize, end: usize) -> Slice[T]`
 - `fn unused_stdlib_helper(a: i64, b: i64) -> i64`
 
-### `std.error`
-- `error.with_cause(message: String, cause: String) -> Error`
-- `Failed.fail(err: E) -> ! with(Failed[E])`
-- `Failed.catch(|| { ... }) -> Result[T, E]`
-- `Result.Ok(v: T) / Result.Err(e: E)`
-- `Result.map_err[T, E, F](res: Result[T, E], f: fn(E) -> F) -> Result[T, F]`
-- `Result.or_fail[T, E](res: Result[T, E]) -> T with(Failed[E])`
-- `Result.get_or[T, E](res: Result[T, E], default: T) -> T`
-- `Result.get_or_else[T, E](res: Result[T, E], fallback: fn(E) -> T) -> T`
-- `Result.and_then[T, U, E](res: Result[T, E], f: fn(T) -> Result[U, E]) -> Result[U, E]`
-- `Option.ok_or(opt: Option[T], err: E) -> Result[T, E]`
-- `Option.get_or[T](opt: Option[T], default: T) -> T`
-- `Option.get_or_else[T](opt: Option[T], fallback: fn() -> T) -> T`
-- `Option.and_then[T, U](opt: Option[T], f: fn(T) -> Option[U]) -> Option[U]`
+### `std::error`
+- `error::with_cause(message: String, cause: String) -> Error`
+- `Failed::fail(err: E) -> ! with(Failed[E])`
+- `Failed::catch(|| { ... }) -> Result[T, E]`
+- `Result::Ok(v: T) / Result::Err(e: E)`
+- `Result::map_err[T, E, F](res: Result[T, E], f: fn(E) -> F) -> Result[T, F]`
+- `Result::or_fail[T, E](res: Result[T, E]) -> T with(Failed[E])`
+- `Result::get_or[T, E](res: Result[T, E], default: T) -> T`
+- `Result::get_or_else[T, E](res: Result[T, E], fallback: fn(E) -> T) -> T`
+- `Result::and_then[T, U, E](res: Result[T, E], f: fn(T) -> Result[U, E]) -> Result[U, E]`
+- `Option::ok_or(opt: Option[T], err: E) -> Result[T, E]`
+- `Option::get_or[T](opt: Option[T], default: T) -> T`
+- `Option::get_or_else[T](opt: Option[T], fallback: fn() -> T) -> T`
+- `Option::and_then[T, U](opt: Option[T], f: fn(T) -> Option[U]) -> Option[U]`
 - `expr?`
 - `context(message: String, || { ... }) -> T with(Failed[Error])`
 - `enum ErrorKind derive(Eq, Show) { NotFound, PermissionDenied, AlreadyExists, InvalidInput, InvalidData, UnexpectedEof, TimedOut, Interrupted, Unsupported, Io, Other }`
@@ -352,9 +352,9 @@ fn main() with(Console) {
 - `builtin fn other(message: String) -> Error`
 - `fn with_cause(message: String, cause: String) -> Error`
 
-### `std.ffi`
+### `std::ffi`
 
-### `std.float`
+### `std::float`
 - `builtin fn is_nan(x: f32) -> bool`
 - `builtin fn is_nan(x: f64) -> bool`
 - `builtin fn is_finite(x: f32) -> bool`
@@ -368,7 +368,7 @@ fn main() with(Console) {
 - `builtin fn clamp(x: f32, lo: f32, hi: f32) -> f32`
 - `builtin fn clamp(x: f64, lo: f64, hi: f64) -> f64`
 
-### `std.hasher`
+### `std::hasher`
 - `builtin fn new() -> Hasher`
 - `builtin fn new_seeded(seed: u64) -> Hasher`
 - `builtin fn write_bool(h: Hasher, v: bool) -> Hasher`
@@ -385,13 +385,13 @@ fn main() with(Console) {
 - `builtin fn write_string(h: Hasher, s: String) -> Hasher`
 - `builtin fn finish(h: Hasher) -> u64`
 
-### `std.html`
+### `std::html`
 - `enum Attr { Id(String), Class(String), Style(String), Href(String), Disabled(bool), Data(key: String, value: String), OnClick(fn() -> () with(Html)), OnInput(fn(String) -> () with(Html)) }`
 - `effect Html`
-  - `Html.open_tag(tag: String)`
-  - `Html.attr(a: Attr)`
-  - `Html.close_tag(tag: String)`
-  - `Html.text(content: String)`
+  - `Html::open_tag(tag: String)`
+  - `Html::attr(a: Attr)`
+  - `Html::close_tag(tag: String)`
+  - `Html::text(content: String)`
 - `builtin fn div[C](attrs: C, children: fn() -> () with(Html)) with(Html)`
 - `builtin fn h1[C](attrs: C, children: fn() -> () with(Html)) with(Html)`
 - `builtin fn h2[C](attrs: C, children: fn() -> () with(Html)) with(Html)`
@@ -403,42 +403,42 @@ fn main() with(Console) {
 - `builtin fn li[C](attrs: C, children: fn() -> () with(Html)) with(Html)`
 - `builtin fn text(content: String) with(Html)`
 
-### `std.io`
+### `std::io`
 - `type IoError = (message: String) derive(Eq, Show)`
 - `type DirEntry = (path: String, file_name: String) derive(Eq, Show)`
 - `fn path(entry: DirEntry) -> String`
 - `fn file_name(entry: DirEntry) -> String`
 - `effect Console`
-  - `Console.print(msg: String)`
-  - `Console.println(msg: String)`
-  - `Console.eprint(msg: String)`
-  - `Console.eprintln(msg: String)`
-  - `Console.read_line() -> String`
+  - `Console::print(msg: String)`
+  - `Console::println(msg: String)`
+  - `Console::eprint(msg: String)`
+  - `Console::eprintln(msg: String)`
+  - `Console::read_line() -> String`
 - `effect Fs`
-  - `Fs.read_to_string(path: Path) -> Result[String, IoError]`
-  - `Fs.read(path: Path) -> Result[Vec[u8], IoError]`
-  - `Fs.write(path: Path, contents: Vec[u8]) -> Result[(), IoError]`
-  - `Fs.write_string(path: Path, contents: String) -> Result[(), IoError]`
-  - `Fs.copy(from: Path, to: Path) -> Result[u64, IoError]`
-  - `Fs.rename(from: Path, to: Path) -> Result[(), IoError]`
-  - `Fs.remove_file(path: Path) -> Result[(), IoError]`
-  - `Fs.exists(path: Path) -> Result[bool, IoError]`
-  - `Fs.create_dir(path: Path) -> Result[(), IoError]`
-  - `Fs.create_dir_all(path: Path) -> Result[(), IoError]`
-  - `Fs.remove_dir(path: Path) -> Result[(), IoError]`
-  - `Fs.remove_dir_all(path: Path) -> Result[(), IoError]`
-  - `Fs.read_dir(path: Path) -> Result[Vec[DirEntry], IoError]`
+  - `Fs::read_to_string(path: Path) -> Result[String, IoError]`
+  - `Fs::read(path: Path) -> Result[Vec[u8], IoError]`
+  - `Fs::write(path: Path, contents: Vec[u8]) -> Result[(), IoError]`
+  - `Fs::write_string(path: Path, contents: String) -> Result[(), IoError]`
+  - `Fs::copy(from: Path, to: Path) -> Result[u64, IoError]`
+  - `Fs::rename(from: Path, to: Path) -> Result[(), IoError]`
+  - `Fs::remove_file(path: Path) -> Result[(), IoError]`
+  - `Fs::exists(path: Path) -> Result[bool, IoError]`
+  - `Fs::create_dir(path: Path) -> Result[(), IoError]`
+  - `Fs::create_dir_all(path: Path) -> Result[(), IoError]`
+  - `Fs::remove_dir(path: Path) -> Result[(), IoError]`
+  - `Fs::remove_dir_all(path: Path) -> Result[(), IoError]`
+  - `Fs::read_dir(path: Path) -> Result[Vec[DirEntry], IoError]`
 - `effect Clock`
-  - `Clock.now_ms() -> i64`
-  - `Clock.monotonic_ns() -> i64`
-  - `Clock.sleep_ms(ms: i64)`
+  - `Clock::now_ms() -> i64`
+  - `Clock::monotonic_ns() -> i64`
+  - `Clock::sleep_ms(ms: i64)`
 - `effect Io = Console + Fs`
 - `fn print(s: String) with(Console)`
 - `fn println(s: String) with(Console)`
 - `fn eprint(s: String) with(Console)`
 - `fn eprintln(s: String) with(Console)`
 
-### `std.iter`
+### `std::iter`
 - `enum Ordering derive(Eq, Ord, Hash, Show) { Less, Equal, Greater }`
 - `builtin fn len[C](xs: C) -> usize`
 - `builtin fn is_empty[C](xs: C) -> bool`
@@ -483,7 +483,7 @@ fn main() with(Console) {
 - `builtin fn converge[S](init: S, max_steps: i64, f: fn(S) -> Step[S]) -> Option[S]`
 - `builtin fn event_loop[S](init: S, f: fn(S) -> Step[S]) -> S with(Diverge)`
 
-### `std.math`
+### `std::math`
 - `let const PI: f64`
 - `let const TAU: f64`
 - `let const E: f64`
@@ -528,7 +528,7 @@ fn main() with(Console) {
 - `builtin fn tan(x: f64) -> f64`
 - `builtin fn atan2(y: f64, x: f64) -> f64`
 
-### `std.path`
+### `std::path`
 - `type Path = (raw: String) derive(Eq, Ord, Hash)`
 - `fn new(raw: String) -> Path`
 - `fn to_string(p: Path) -> String`
@@ -539,12 +539,12 @@ fn main() with(Console) {
 - `fn extension(p: Path) -> Option[String]`
 - `fn normalize(p: Path) -> Path`
 
-### `std.shell`
+### `std::shell`
 - `type CmdOutput = (code: i32, stdout: String, stderr: String) derive(Eq, Show)`
 - `effect Shell`
-  - `Shell.run(program: String, args: Vec[String]) -> CmdOutput`
+  - `Shell::run(program: String, args: Vec[String]) -> CmdOutput`
 
-### `std.string`
+### `std::string`
 - `enum ParseError derive(Eq, Show) { Empty, InvalidDigit, Overflow, InvalidRadix, InvalidUtf8 }`
 - `fn to_error(err: ParseError) -> Error`
 - `builtin fn to_string[T: Show](x: T) -> String`
@@ -575,7 +575,7 @@ fn main() with(Console) {
 - `fn trim(s: String) -> String`
 - `fn join(parts: Vec[String], sep: String) -> String`
 
-### `std.sys`
+### `std::sys`
 - `effect Sys`
 - `fn args() -> Vec[String] with(Sys)`
 - `fn env(key: String) -> Option[String] with(Sys)`
@@ -584,7 +584,7 @@ fn main() with(Console) {
 - `fn os() -> String`
 - `fn arch() -> String`
 
-### `std.testing`
+### `std::testing`
 - `builtin fn assert(cond: bool)`
 - `builtin fn assert_eq[T: Eq + Show](actual: T, expected: T)`
 
@@ -592,7 +592,7 @@ fn main() with(Console) {
 
 Before returning Gobln code, verify every item:
 1. **Pure & canonical:** Zero `pub`, `mut`, `for`, `while`, `loop`, `return`, `iter()`, `self`, or `x as T` casts (use `widen`/`narrow`/`bitcast`/`retag`).
-2. **Delimiters & arrows:** Generics use `[...]`, paths use `.` (never `::`), `match` arms use `->` (never `=>`), records use `type Name = (...);` (never braces `{...}`).
-3. **Imports & casing:** Single-item imports use dot paths (`use std.io.Console;`), multi-item imports use braces (`use std.io.{Console, Fs};`), module qualifiers are lowercase (`vec`, `map`, `math`, `string`, `hasher`).
+2. **Delimiters & arrows:** Generics use `[...]`, static paths use `::` (`.` is value-only), `match` arms use `->` (never `=>`), records use `type Name = (...);` (never braces `{...}`).
+3. **Imports & casing:** Single-item imports use `::` paths (`use std::io::Console;`), multi-item imports use braces (`use std::io::{Console, Fs};`), module qualifiers are lowercase (`vec`, `map`, `math`, `string`, `hasher`).
 4. **Traits & effects:** Only the closed built-in traits are implemented via pure same-module `impl` (with `hash_into` for `Hash`, no `derive` for `Numeric`/`Parse`/`ParseRadix`, excluding built-in-only `AsPath`); all called effects appear in `with(...)`.
-5. **Dot-calls & errors:** Prefer dot-call chaining (`s.trim().parse[T]()`, `x.(mod.fn)(y)`); never apply `?` directly to `Option[T]` (convert via `opt.ok_or(err)?`).
+5. **Dot-calls & errors:** Prefer dot-call chaining (`s.trim().parse[T]()`, `x.(mod::fn)(y)`); never apply `?` directly to `Option[T]` (convert via `opt.ok_or(err)?`).

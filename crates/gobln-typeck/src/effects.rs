@@ -524,13 +524,13 @@ impl<'a> TypeChecker<'a> {
           self
             .diag(
               E0202_TYPE_MISMATCH,
-              "`Option[T]` には直接 `?` を適用できません。`Option.ok_or(opt, err)?` でエラー型を指定してください",
+              "`Option[T]` には直接 `?` を適用できません。`Option::ok_or(opt, err)?` でエラー型を指定してください",
               typed_res.span,
             )
             .with_expected("Result[T, E]")
             .with_actual(actual_str)
             .with_hint(
-              "Use `Option.ok_or(opt, err)?` or `opt.(Option.ok_or)(err)?` to convert `Option[T]` to `Result[T, E]` first.",
+              "Use `Option::ok_or(opt, err)?` or `opt.(Option::ok_or)(err)?` to convert `Option[T]` to `Result[T, E]` first.",
             ),
         );
         TypedExpr {
@@ -581,7 +581,7 @@ impl<'a> TypeChecker<'a> {
     span: Span,
   ) -> Option<TypedExpr> {
     // 1. `Failed.raise(err)` / `Failed.fail(err)`
-    if fn_name == "Failed.raise" || fn_name == "Failed.fail" {
+    if fn_name == "Failed::raise" || fn_name == "Failed::fail" {
       if args.len() != 1 {
         self.diagnostics.push(
           self
@@ -617,7 +617,7 @@ impl<'a> TypeChecker<'a> {
     }
 
     // 1b. `error.new(kind: ErrorKind, message: String) -> Error` and `error.other(message: String) -> Error`
-    if fn_name == "error.new" || fn_name == "error.other" {
+    if fn_name == "error::new" || fn_name == "error::other" {
       let Some(&TypeSymbol::Struct(err_sid)) = self.type_names.get("Error") else {
         return None;
       };
@@ -626,13 +626,13 @@ impl<'a> TypeChecker<'a> {
       };
       let kind_ty = Ty::Enum(kind_eid);
       let err_ty = Ty::Struct(err_sid);
-      let (kind_expr, msg_expr) = if fn_name == "error.new" {
+      let (kind_expr, msg_expr) = if fn_name == "error::new" {
         if args.len() != 2 {
           self.diagnostics.push(
             self
               .diag(
                 E0206_ARITY_MISMATCH,
-                format!("`error.new` expects 2 arguments `(kind, message)`, found {}", args.len()),
+                format!("`error::new` expects 2 arguments `(kind, message)`, found {}", args.len()),
                 span,
               )
               .with_expected("2")
@@ -645,9 +645,9 @@ impl<'a> TypeChecker<'a> {
           });
         }
         let k = self.check_expr(&args[0], Some(&kind_ty));
-        self.expect_ty_match(&kind_ty, &k.ty, k.span, "first argument to `error.new`");
+        self.expect_ty_match(&kind_ty, &k.ty, k.span, "first argument to `error::new`");
         let m = self.check_expr(&args[1], Some(&Ty::String));
-        self.expect_ty_match(&Ty::String, &m.ty, m.span, "second argument to `error.new`");
+        self.expect_ty_match(&Ty::String, &m.ty, m.span, "second argument to `error::new`");
         (k, m)
       } else {
         if args.len() != 1 {
@@ -655,7 +655,7 @@ impl<'a> TypeChecker<'a> {
             self
               .diag(
                 E0206_ARITY_MISMATCH,
-                format!("`error.other` expects 1 argument `(message)`, found {}", args.len()),
+                format!("`error::other` expects 1 argument `(message)`, found {}", args.len()),
                 span,
               )
               .with_expected("1")
@@ -683,7 +683,7 @@ impl<'a> TypeChecker<'a> {
           span,
         };
         let m = self.check_expr(&args[0], Some(&Ty::String));
-        self.expect_ty_match(&Ty::String, &m.ty, m.span, "argument to `error.other`");
+        self.expect_ty_match(&Ty::String, &m.ty, m.span, "argument to `error::other`");
         (k, m)
       };
       let none_cause = TypedExpr {
@@ -702,13 +702,13 @@ impl<'a> TypeChecker<'a> {
     }
 
     // 2. `Result.or_fail(res)`
-    if fn_name == "Result.or_fail" {
+    if fn_name == "Result::or_fail" {
       if args.len() != 1 {
         self.diagnostics.push(
           self
             .diag(
               E0206_ARITY_MISMATCH,
-              format!("`Result.or_fail` expects 1 argument, found {}", args.len()),
+              format!("`Result::or_fail` expects 1 argument, found {}", args.len()),
               span,
             )
             .with_expected("1")
@@ -720,17 +720,17 @@ impl<'a> TypeChecker<'a> {
           span,
         });
       }
-      return Some(self.check_result_propagate(&args[0], expected, "Result.or_fail", false, span));
+      return Some(self.check_result_propagate(&args[0], expected, "Result::or_fail", false, span));
     }
 
     // 2b. `Option.ok_or(opt, err) -> Result[T, E]`
-    if fn_name == "Option.ok_or" {
+    if fn_name == "Option::ok_or" {
       if args.len() != 2 {
         self.diagnostics.push(
           self
             .diag(
               E0206_ARITY_MISMATCH,
-              format!("`Option.ok_or` expects 2 arguments `(opt, err)`, found {}", args.len()),
+              format!("`Option::ok_or` expects 2 arguments `(opt, err)`, found {}", args.len()),
               span,
             )
             .with_expected("2")
@@ -780,7 +780,7 @@ impl<'a> TypeChecker<'a> {
               .diag(
                 E0202_TYPE_MISMATCH,
                 format!(
-                  "`Option.ok_or` expects `Option[T]` as first argument, found `{}`",
+                  "`Option::ok_or` expects `Option[T]` as first argument, found `{}`",
                   self.ty_str(&other)
                 ),
                 typed_opt.span,
@@ -806,7 +806,7 @@ impl<'a> TypeChecker<'a> {
     }
 
     // 2d. `Result.map_err(res, f)` -> `Result[T, F]`
-    if fn_name == "Result.map_err" {
+    if fn_name == "Result::map_err" {
       return Some(self.check_result_map_err(args, expected, span));
     }
 
@@ -867,10 +867,10 @@ impl<'a> TypeChecker<'a> {
             self
               .diag(
                 E0203_UNDEFINED_SYMBOL,
-                "`context(...)` requires `std.error.Error` to be in scope",
+                "`context(...)` requires `std::error::Error` to be in scope",
                 span,
               )
-              .with_hint("Add `use std.error.{Error, context};` at the top of the file."),
+              .with_hint("Add `use std::error.{Error, context};` at the top of the file."),
           );
           return Some(TypedExpr {
             kind: TypedExprKind::Error,
@@ -912,7 +912,7 @@ impl<'a> TypeChecker<'a> {
     }
 
     // 4. `catch(|| { ... })` / `Failed.catch(|| { ... })`
-    if fn_name == "catch" || fn_name == "Failed.catch" {
+    if fn_name == "catch" || fn_name == "Failed::catch" {
       if args.len() != 1 {
         self.diagnostics.push(
           self
@@ -1010,12 +1010,12 @@ impl<'a> TypeChecker<'a> {
 
     // 5. Structured concurrency combinators under `with(Async)`:
     //    `Async.all(task_a, task_b)`, `Async.race(task_a, task_b)`, `Async.timeout(ms, || { ... })`
-    if fn_name == "Async.all" {
-      self.require_effect("Async", "Async.all", span);
+    if fn_name == "Async::all" {
+      self.require_effect("Async", "Async::all", span);
       if args.len() != 2 {
         self.diagnostics.push(self.diag(
           E0206_ARITY_MISMATCH,
-          "`Async.all(task_a, task_b)` expects 2 zero-argument function references",
+          "`Async::all(task_a, task_b)` expects 2 zero-argument function references",
           span,
         ));
         return Some(TypedExpr {
@@ -1024,8 +1024,8 @@ impl<'a> TypeChecker<'a> {
           span,
         });
       }
-      let (fa, ty_a) = self.check_async_task_ref(&args[0], "Async.all");
-      let (fb, ty_b) = self.check_async_task_ref(&args[1], "Async.all");
+      let (fa, ty_a) = self.check_async_task_ref(&args[0], "Async::all");
+      let (fb, ty_b) = self.check_async_task_ref(&args[1], "Async::all");
       if let (Some(task_a), Some(task_b)) = (fa, fb) {
         return Some(TypedExpr {
           kind: TypedExprKind::AsyncAll {
@@ -1045,12 +1045,12 @@ impl<'a> TypeChecker<'a> {
       });
     }
 
-    if fn_name == "Async.race" {
-      self.require_effect("Async", "Async.race", span);
+    if fn_name == "Async::race" {
+      self.require_effect("Async", "Async::race", span);
       if args.len() != 2 {
         self.diagnostics.push(self.diag(
           E0206_ARITY_MISMATCH,
-          "`Async.race(task_a, task_b)` expects 2 zero-argument function references",
+          "`Async::race(task_a, task_b)` expects 2 zero-argument function references",
           span,
         ));
         return Some(TypedExpr {
@@ -1059,10 +1059,10 @@ impl<'a> TypeChecker<'a> {
           span,
         });
       }
-      let (fa, ty_a) = self.check_async_task_ref(&args[0], "Async.race");
-      let (fb, ty_b) = self.check_async_task_ref(&args[1], "Async.race");
+      let (fa, ty_a) = self.check_async_task_ref(&args[0], "Async::race");
+      let (fb, ty_b) = self.check_async_task_ref(&args[1], "Async::race");
       if let (Some(task_a), Some(task_b)) = (fa, fb) {
-        self.expect_ty_match(&ty_a, &ty_b, span, "`Async.race` branch types");
+        self.expect_ty_match(&ty_a, &ty_b, span, "`Async::race` branch types");
         return Some(TypedExpr {
           kind: TypedExprKind::AsyncRace { task_a, task_b },
           ty: ty_a,
@@ -1076,12 +1076,12 @@ impl<'a> TypeChecker<'a> {
       });
     }
 
-    if fn_name == "Async.timeout" {
-      self.require_effect("Async", "Async.timeout", span);
+    if fn_name == "Async::timeout" {
+      self.require_effect("Async", "Async::timeout", span);
       if args.len() != 2 {
         self.diagnostics.push(self.diag(
           E0206_ARITY_MISMATCH,
-          "`Async.timeout(ms, || { ... })` expects 1 `i64` duration argument and a zero-parameter lambda",
+          "`Async::timeout(ms, || { ... })` expects 1 `i64` duration argument and a zero-parameter lambda",
           span,
         ));
         return Some(TypedExpr {
@@ -1093,7 +1093,7 @@ impl<'a> TypeChecker<'a> {
       let ExprKind::Lambda(tb) = &args[1].kind else {
         self.diagnostics.push(self.diag(
           E0202_TYPE_MISMATCH,
-          "`Async.timeout(ms, || { ... })` requires a zero-argument lambda as its second argument",
+          "`Async::timeout(ms, || { ... })` requires a zero-argument lambda as its second argument",
           args[1].span,
         ));
         return Some(TypedExpr {
@@ -1105,7 +1105,7 @@ impl<'a> TypeChecker<'a> {
       if !tb.params.is_empty() {
         self.diagnostics.push(self.diag(
           E0206_ARITY_MISMATCH,
-          "`Async.timeout(ms, || { ... })` expects a zero-parameter lambda",
+          "`Async::timeout(ms, || { ... })` expects a zero-parameter lambda",
           tb.span,
         ));
         return Some(TypedExpr {
@@ -1115,7 +1115,7 @@ impl<'a> TypeChecker<'a> {
         });
       }
       let typed_ms = self.check_expr(&args[0], Some(&Ty::I64));
-      self.expect_ty_match(&Ty::I64, &typed_ms.ty, typed_ms.span, "`Async.timeout` duration");
+      self.expect_ty_match(&Ty::I64, &typed_ms.ty, typed_ms.span, "`Async::timeout` duration");
       let exp_inner = match expected {
         Some(Ty::Option(inner)) => Some(inner.as_ref()),
         _ => None,
@@ -1132,12 +1132,12 @@ impl<'a> TypeChecker<'a> {
       });
     }
 
-    if fn_name == "Async.offload" {
-      self.require_effect("Async", "Async.offload", span);
+    if fn_name == "Async::offload" {
+      self.require_effect("Async", "Async::offload", span);
       if args.len() != 1 {
         self.diagnostics.push(self.diag(
           E0206_ARITY_MISMATCH,
-          "`Async.offload` expects 1 argument (zero-argument lambda `|| { ... }` or function reference)",
+          "`Async::offload` expects 1 argument (zero-argument lambda `|| { ... }` or function reference)",
           span,
         ));
         return Some(TypedExpr {
@@ -1150,7 +1150,7 @@ impl<'a> TypeChecker<'a> {
         if !tb.params.is_empty() {
           self.diagnostics.push(self.diag(
             E0206_ARITY_MISMATCH,
-            "`Async.offload(|| { ... })` expects a zero-parameter lambda",
+            "`Async::offload(|| { ... })` expects a zero-parameter lambda",
             tb.span,
           ));
           return Some(TypedExpr {
@@ -1170,7 +1170,7 @@ impl<'a> TypeChecker<'a> {
           span,
         });
       }
-      let (fopt, rty) = self.check_async_task_ref(&args[0], "Async.offload");
+      let (fopt, rty) = self.check_async_task_ref(&args[0], "Async::offload");
       if let Some(fid) = fopt {
         return Some(TypedExpr {
           kind: TypedExprKind::AsyncOffload {
@@ -1189,12 +1189,12 @@ impl<'a> TypeChecker<'a> {
     }
 
     // 5b. `std.ffi` safe C ABI primitives (all require `with(Ffi)`).
-    if fn_name == "Ffi.with_c_str" {
-      self.require_effect("Ffi", "Ffi.with_c_str", span);
+    if fn_name == "Ffi::with_c_str" {
+      self.require_effect("Ffi", "Ffi::with_c_str", span);
       if args.len() != 2 {
         self.diagnostics.push(self.diag(
           E0206_ARITY_MISMATCH,
-          "`Ffi.with_c_str(s, |ptr| { ... })` expects 2 arguments (`String` and 1-parameter lambda)",
+          "`Ffi::with_c_str(s, |ptr| { ... })` expects 2 arguments (`String` and 1-parameter lambda)",
           span,
         ));
         return Some(TypedExpr {
@@ -1206,7 +1206,7 @@ impl<'a> TypeChecker<'a> {
       let ExprKind::Lambda(tb) = &args[1].kind else {
         self.diagnostics.push(self.diag(
           E0202_TYPE_MISMATCH,
-          "`Ffi.with_c_str(s, |ptr| { ... })` requires a 1-parameter lambda as its second argument",
+          "`Ffi::with_c_str(s, |ptr| { ... })` requires a 1-parameter lambda as its second argument",
           args[1].span,
         ));
         return Some(TypedExpr {
@@ -1218,7 +1218,7 @@ impl<'a> TypeChecker<'a> {
       if tb.params.len() != 1 {
         self.diagnostics.push(self.diag(
           E0206_ARITY_MISMATCH,
-          "`Ffi.with_c_str(s, |ptr| { ... })` expects a 1-parameter lambda",
+          "`Ffi::with_c_str(s, |ptr| { ... })` expects a 1-parameter lambda",
           tb.span,
         ));
         return Some(TypedExpr {
@@ -1228,7 +1228,7 @@ impl<'a> TypeChecker<'a> {
         });
       }
       let ts = self.check_expr(&args[0], Some(&Ty::String));
-      self.expect_ty_match(&Ty::String, &ts.ty, ts.span, "`Ffi.with_c_str` string");
+      self.expect_ty_match(&Ty::String, &ts.ty, ts.span, "`Ffi::with_c_str` string");
       let ptr_param = tb.params[0].clone();
       self.push_scope();
       if ptr_param != "_" {
@@ -1248,12 +1248,12 @@ impl<'a> TypeChecker<'a> {
       });
     }
 
-    if fn_name == "Ffi.with_slice" {
-      self.require_effect("Ffi", "Ffi.with_slice", span);
+    if fn_name == "Ffi::with_slice" {
+      self.require_effect("Ffi", "Ffi::with_slice", span);
       if args.len() != 2 {
         self.diagnostics.push(self.diag(
           E0206_ARITY_MISMATCH,
-          "`Ffi.with_slice(v, |ptr, len| { ... })` expects 2 arguments (`Vec[T]` and 2-parameter lambda)",
+          "`Ffi::with_slice(v, |ptr, len| { ... })` expects 2 arguments (`Vec[T]` and 2-parameter lambda)",
           span,
         ));
         return Some(TypedExpr {
@@ -1265,7 +1265,7 @@ impl<'a> TypeChecker<'a> {
       let ExprKind::Lambda(tb) = &args[1].kind else {
         self.diagnostics.push(self.diag(
           E0202_TYPE_MISMATCH,
-          "`Ffi.with_slice(v, |ptr, len| { ... })` requires a 2-parameter lambda as its second argument",
+          "`Ffi::with_slice(v, |ptr, len| { ... })` requires a 2-parameter lambda as its second argument",
           args[1].span,
         ));
         return Some(TypedExpr {
@@ -1277,7 +1277,7 @@ impl<'a> TypeChecker<'a> {
       if tb.params.len() != 2 {
         self.diagnostics.push(self.diag(
           E0206_ARITY_MISMATCH,
-          "`Ffi.with_slice(v, |ptr, len| { ... })` expects a 2-parameter lambda `(ptr, len)`",
+          "`Ffi::with_slice(v, |ptr, len| { ... })` expects a 2-parameter lambda `(ptr, len)`",
           tb.span,
         ));
         return Some(TypedExpr {
@@ -1293,7 +1293,7 @@ impl<'a> TypeChecker<'a> {
         other => {
           self.diagnostics.push(self.diag(
             E0202_TYPE_MISMATCH,
-            format!("`Ffi.with_slice` expects `Vec[T]`, found `{}`", self.ty_str(other)),
+            format!("`Ffi::with_slice` expects `Vec[T]`, found `{}`", self.ty_str(other)),
             tv.span,
           ));
           Ty::Error
@@ -1324,12 +1324,12 @@ impl<'a> TypeChecker<'a> {
       });
     }
 
-    if fn_name == "Ffi.out_ptr" {
-      self.require_effect("Ffi", "Ffi.out_ptr", span);
+    if fn_name == "Ffi::out_ptr" {
+      self.require_effect("Ffi", "Ffi::out_ptr", span);
       if !args.is_empty() {
         self
           .diagnostics
-          .push(self.diag(E0206_ARITY_MISMATCH, "`Ffi.out_ptr[T]()` takes 0 value arguments", span));
+          .push(self.diag(E0206_ARITY_MISMATCH, "`Ffi::out_ptr[T]()` takes 0 value arguments", span));
       }
       let elem_ty = if type_args.len() == 1 {
         self.resolve_type_expr(&type_args[0])
@@ -1338,7 +1338,7 @@ impl<'a> TypeChecker<'a> {
       } else {
         self.diagnostics.push(self.diag(
           E0202_TYPE_MISMATCH,
-          "`Ffi.out_ptr[T]()` requires a type argument `[T]` or `OutBuf[T]` type annotation",
+          "`Ffi::out_ptr[T]()` requires a type argument `[T]` or `OutBuf[T]` type annotation",
           span,
         ));
         Ty::Error
@@ -1347,7 +1347,7 @@ impl<'a> TypeChecker<'a> {
         self.diagnostics.push(self.diag(
           E0214_INVALID_FFI,
           format!(
-            "`Ffi.out_ptr` element type `{}` is not C-ABI compatible",
+            "`Ffi::out_ptr` element type `{}` is not C-ABI compatible",
             self.ty_str(&elem_ty)
           ),
           span,
@@ -1362,12 +1362,12 @@ impl<'a> TypeChecker<'a> {
       });
     }
 
-    if fn_name == "Ffi.read_out" {
-      self.require_effect("Ffi", "Ffi.read_out", span);
+    if fn_name == "Ffi::read_out" {
+      self.require_effect("Ffi", "Ffi::read_out", span);
       if args.len() != 1 {
         self.diagnostics.push(self.diag(
           E0206_ARITY_MISMATCH,
-          "`Ffi.read_out(buf)` expects 1 `OutBuf[T]` argument",
+          "`Ffi::read_out(buf)` expects 1 `OutBuf[T]` argument",
           span,
         ));
         return Some(TypedExpr {
@@ -1383,7 +1383,7 @@ impl<'a> TypeChecker<'a> {
         other => {
           self.diagnostics.push(self.diag(
             E0202_TYPE_MISMATCH,
-            format!("`Ffi.read_out` expects `OutBuf[T]`, found `{}`", self.ty_str(other)),
+            format!("`Ffi::read_out` expects `OutBuf[T]`, found `{}`", self.ty_str(other)),
             tb.span,
           ));
           Ty::Error
@@ -1399,12 +1399,12 @@ impl<'a> TypeChecker<'a> {
       });
     }
 
-    if fn_name == "Ffi.manage" {
-      self.require_effect("Ffi", "Ffi.manage", span);
+    if fn_name == "Ffi::manage" {
+      self.require_effect("Ffi", "Ffi::manage", span);
       if args.len() != 2 {
         self.diagnostics.push(self.diag(
           E0206_ARITY_MISMATCH,
-          "`Ffi.manage(raw_ptr, free_fn)` expects 2 arguments",
+          "`Ffi::manage(raw_ptr, free_fn)` expects 2 arguments",
           span,
         ));
         return Some(TypedExpr {
@@ -1414,11 +1414,11 @@ impl<'a> TypeChecker<'a> {
         });
       }
       let traw = self.check_expr(&args[0], Some(&Ty::RawPtr));
-      self.expect_ty_match(&Ty::RawPtr, &traw.ty, traw.span, "`Ffi.manage` raw pointer");
+      self.expect_ty_match(&Ty::RawPtr, &traw.ty, traw.span, "`Ffi::manage` raw pointer");
       let ExprKind::Var(free_name) = &args[1].kind else {
         self.diagnostics.push(self.diag(
           E0214_INVALID_FFI,
-          "`Ffi.manage` second argument must be an `extern \"C\"` destructor function name",
+          "`Ffi::manage` second argument must be an `extern \"C\"` destructor function name",
           args[1].span,
         ));
         return Some(TypedExpr {
@@ -1430,7 +1430,7 @@ impl<'a> TypeChecker<'a> {
       let Some(&free_extern_id) = self.extern_fn_names.get(free_name) else {
         self.diagnostics.push(self.diag(
           E0203_UNDEFINED_SYMBOL,
-          format!("undefined `extern \"C\"` destructor function `{free_name}` in `Ffi.manage`"),
+          format!("undefined `extern \"C\"` destructor function `{free_name}` in `Ffi::manage`"),
           args[1].span,
         ));
         return Some(TypedExpr {
@@ -1443,7 +1443,7 @@ impl<'a> TypeChecker<'a> {
       if fdef.params.len() != 1 || fdef.params[0].1 != Ty::RawPtr || fdef.ret != Ty::Unit {
         self.diagnostics.push(self.diag(
           E0214_INVALID_FFI,
-          format!("destructor `{free_name}` in `Ffi.manage` must have signature `fn(RawPtr) -> ()`"),
+          format!("destructor `{free_name}` in `Ffi::manage` must have signature `fn(RawPtr) -> ()`"),
           args[1].span,
         ));
       }
@@ -1457,12 +1457,12 @@ impl<'a> TypeChecker<'a> {
       });
     }
 
-    if fn_name == "Ffi.managed_raw" {
-      self.require_effect("Ffi", "Ffi.managed_raw", span);
+    if fn_name == "Ffi::managed_raw" {
+      self.require_effect("Ffi", "Ffi::managed_raw", span);
       if args.len() != 1 {
         self.diagnostics.push(self.diag(
           E0206_ARITY_MISMATCH,
-          "`Ffi.managed_raw(m)` expects 1 `ManagedPtr` argument",
+          "`Ffi::managed_raw(m)` expects 1 `ManagedPtr` argument",
           span,
         ));
         return Some(TypedExpr {
@@ -1472,7 +1472,7 @@ impl<'a> TypeChecker<'a> {
         });
       }
       let tm = self.check_expr(&args[0], Some(&Ty::ManagedPtr));
-      self.expect_ty_match(&Ty::ManagedPtr, &tm.ty, tm.span, "`Ffi.managed_raw` argument");
+      self.expect_ty_match(&Ty::ManagedPtr, &tm.ty, tm.span, "`Ffi::managed_raw` argument");
       return Some(TypedExpr {
         kind: TypedExprKind::FfiManagedRaw { managed: Box::new(tm) },
         ty: Ty::RawPtr,
@@ -1480,12 +1480,12 @@ impl<'a> TypeChecker<'a> {
       });
     }
 
-    if fn_name == "Ffi.ptr_is_null" {
-      self.require_effect("Ffi", "Ffi.ptr_is_null", span);
+    if fn_name == "Ffi::ptr_is_null" {
+      self.require_effect("Ffi", "Ffi::ptr_is_null", span);
       if args.len() != 1 {
         self
           .diagnostics
-          .push(self.diag(E0206_ARITY_MISMATCH, "`Ffi.ptr_is_null(p)` expects 1 `RawPtr` argument", span));
+          .push(self.diag(E0206_ARITY_MISMATCH, "`Ffi::ptr_is_null(p)` expects 1 `RawPtr` argument", span));
         return Some(TypedExpr {
           kind: TypedExprKind::Error,
           ty: Ty::Error,
@@ -1493,7 +1493,7 @@ impl<'a> TypeChecker<'a> {
         });
       }
       let tp = self.check_expr(&args[0], Some(&Ty::RawPtr));
-      self.expect_ty_match(&Ty::RawPtr, &tp.ty, tp.span, "`Ffi.ptr_is_null` argument");
+      self.expect_ty_match(&Ty::RawPtr, &tp.ty, tp.span, "`Ffi::ptr_is_null` argument");
       return Some(TypedExpr {
         kind: TypedExprKind::FfiPtrIsNull { ptr: Box::new(tp) },
         ty: Ty::Bool,
@@ -1502,10 +1502,10 @@ impl<'a> TypeChecker<'a> {
     }
 
     // 5b. Qualified `DirEntry.path(entry)` / `DirEntry.file_name(entry)` helpers.
-    if matches!(fn_name, "DirEntry.path" | "DirEntry.file_name")
+    if matches!(fn_name, "DirEntry::path" | "DirEntry::file_name")
       && let Some(&TypeSymbol::Struct(sid)) = self.type_names.get("DirEntry")
     {
-      let field_idx = if fn_name == "DirEntry.path" { 0 } else { 1 };
+      let field_idx = if fn_name == "DirEntry::path" { 0 } else { 1 };
       if args.len() != 1 {
         self.diagnostics.push(
           self
@@ -1538,7 +1538,7 @@ impl<'a> TypeChecker<'a> {
     }
 
     // 6. Effect operation calls (`EffectName.op_name(args)`)
-    if let Some((eff_name, op_name)) = fn_name.split_once('.')
+    if let Some((eff_name, op_name)) = fn_name.split_once("::")
       && let Some(&effect_id) = self.effect_names.get(eff_name)
       && (!self.effects[effect_id.0].ops.is_empty()
         || !self.qualified_module_fns.contains_key(&(eff_name.to_string(), op_name.to_string())))
@@ -1753,7 +1753,7 @@ impl<'a> TypeChecker<'a> {
         if arm.params.len() != 1 {
           self.diagnostics.push(self.diag(
             E0206_ARITY_MISMATCH,
-            format!("`Failed.raise` handler expects 1 parameter, found {}", arm.params.len()),
+            format!("`Failed::raise` handler expects 1 parameter, found {}", arm.params.len()),
             arm.span,
           ));
           continue;
@@ -1808,7 +1808,7 @@ impl<'a> TypeChecker<'a> {
         if handled_op_map.contains_key(&op_idx) {
           self.diagnostics.push(self.diag(
             E0204_DUPLICATE_DEFINITION,
-            format!("duplicate handler arm for `{eff_name}.{}`", arm.op_name),
+            format!("duplicate handler arm for `{eff_name}::{}`", arm.op_name),
             arm.span,
           ));
           continue;
@@ -1857,7 +1857,7 @@ impl<'a> TypeChecker<'a> {
           &op_sig.ret,
           &typed_arm_body.ty,
           typed_arm_body.span,
-          &format!("`resume(...)` argument in `{eff_name}.{}` handler", arm.op_name),
+          &format!("`resume(...)` argument in `{eff_name}::{}` handler", arm.op_name),
         );
         self.pop_scope();
 
@@ -1889,7 +1889,7 @@ impl<'a> TypeChecker<'a> {
                 ),
                 span,
               )
-              .with_hint(format!("Add a handler arm `{eff_name}.{}(...) -> resume(...)`.", op_sig.name)),
+              .with_hint(format!("Add a handler arm `{eff_name}::{}(...) -> resume(...)`.", op_sig.name)),
           );
         }
       }
@@ -1958,7 +1958,7 @@ impl<'a> TypeChecker<'a> {
     let mut typed_failed_handlers = Vec::new();
     for ((spec_ty, arm), scope) in specific_failed_specs.into_iter().zip(popped_scopes) {
       // Ensure `resume` is NOT used inside an abortive `Failed.raise` arm.
-      self.forbid_resume_in_expr(&arm.body, "Failed.raise");
+      self.forbid_resume_in_expr(&arm.body, "Failed::raise");
 
       let err_ty = match spec_ty {
         Some(t) => t,
@@ -1970,7 +1970,7 @@ impl<'a> TypeChecker<'a> {
                 .diag(
                   E0202_TYPE_MISMATCH,
                   format!(
-                    "ambiguous untyped `Failed.raise` handler: body raises multiple error types ({})",
+                    "ambiguous untyped `Failed::raise` handler: body raises multiple error types ({})",
                     captured.iter().map(|t| self.ty_str(t)).collect::<Vec<_>>().join(", ")
                   ),
                   arm.span,
@@ -2001,7 +2001,7 @@ impl<'a> TypeChecker<'a> {
           &result_ty,
           &typed_fallback.ty,
           typed_fallback.span,
-          "`Failed.raise` handler arm",
+          "`Failed::raise` handler arm",
         );
       }
 
@@ -2043,7 +2043,7 @@ impl<'a> TypeChecker<'a> {
             self
               .diag(
                 E0211_INVALID_CONTINUATION,
-                format!("`resume` in `{eff_name}.{op_name}` handler must be called in tail position (single-shot / tail-resumptive only)"),
+                format!("`resume` in `{eff_name}::{op_name}` handler must be called in tail position (single-shot / tail-resumptive only)"),
                 expr.span,
               )
               .with_hint("Move `resume(...)` to the tail position of the handler arm; multi-shot and non-tail continuations are forbidden."),
@@ -2059,7 +2059,7 @@ impl<'a> TypeChecker<'a> {
           return expr.clone();
         }
         // Check that the argument to `resume(...)` does NOT itself call or reference `resume`!
-        self.forbid_resume_in_expr(&args[0], &format!("{eff_name}.{op_name}"));
+        self.forbid_resume_in_expr(&args[0], &format!("{eff_name}::{op_name}"));
         args[0].clone()
       }
       ExprKind::Var(n) if n == "resume" => {
@@ -2067,7 +2067,7 @@ impl<'a> TypeChecker<'a> {
           self
             .diag(
               E0211_INVALID_CONTINUATION,
-              format!("continuation `resume` cannot escape `{eff_name}.{op_name}` handler as a first-class value"),
+              format!("continuation `resume` cannot escape `{eff_name}::{op_name}` handler as a first-class value"),
               expr.span,
             )
             .with_hint("Call `resume(value)` directly in tail position."),
@@ -2077,7 +2077,7 @@ impl<'a> TypeChecker<'a> {
       ExprKind::Block(b) => {
         for s in &b.stmts {
           match s {
-            Stmt::Let { value, .. } => self.forbid_resume_in_expr(value, &format!("{eff_name}.{op_name}")),
+            Stmt::Let { value, .. } => self.forbid_resume_in_expr(value, &format!("{eff_name}::{op_name}")),
             Stmt::Guard { cond, .. } => self.forbid_resume_in_expr(cond, &format!("{eff_name}.{op_name}")),
             Stmt::Fn(_) => {}
             Stmt::Expr { expr: e, .. } => self.forbid_resume_in_expr(e, &format!("{eff_name}.{op_name}")),
@@ -2091,7 +2091,7 @@ impl<'a> TypeChecker<'a> {
               self
                 .diag(
                   E0211_INVALID_CONTINUATION,
-                  format!("handler arm for `{eff_name}.{op_name}` must end with `resume(value)` in tail position"),
+                  format!("handler arm for `{eff_name}::{op_name}` must end with `resume(value)` in tail position"),
                   b.span,
                 )
                 .with_hint("Add `resume(...)` as the tail expression of this handler arm."),
@@ -2162,7 +2162,7 @@ impl<'a> TypeChecker<'a> {
             self
               .diag(
                 E0211_INVALID_CONTINUATION,
-                format!("handler arm for `{eff_name}.{op_name}` must end with tail `resume(value)`"),
+                format!("handler arm for `{eff_name}::{op_name}` must end with tail `resume(value)`"),
                 expr.span,
               )
               .with_hint("Return a value to the effect caller via `resume(expr)` in tail position."),
@@ -2277,7 +2277,8 @@ impl<'a> TypeChecker<'a> {
       | ExprKind::StringLit(_)
       | ExprKind::UnitLit
       | ExprKind::Hole(_)
-      | ExprKind::Var(_) => {}
+      | ExprKind::Var(_)
+      | ExprKind::Path(_) => {}
     }
   }
 
@@ -2517,7 +2518,8 @@ fn collect_free_vars_expr(expr: &Expr, bound: &HashSet<String>, out: &mut HashSe
     | ExprKind::BoolLit(_)
     | ExprKind::StringLit(_)
     | ExprKind::UnitLit
-    | ExprKind::Hole(_) => {}
+    | ExprKind::Hole(_)
+    | ExprKind::Path(_) => {}
   }
 }
 
@@ -2540,13 +2542,13 @@ impl<'a> TypeChecker<'a> {
       return None;
     }
 
-    if matches!(fn_name, "Option.and_then" | "Result.and_then" | "and_then") {
+    if matches!(fn_name, "Option::and_then" | "Result::and_then" | "and_then") {
       return Some(self.check_and_then_dispatch(fn_name, type_args, args, expected, span));
     }
 
     let is_else = match fn_name {
-      "Option.get_or" | "Result.get_or" | "get_or" => false,
-      "Option.get_or_else" | "Result.get_or_else" | "get_or_else" => true,
+      "Option::get_or" | "Result::get_or" | "get_or" => false,
+      "Option::get_or_else" | "Result::get_or_else" | "get_or_else" => true,
       _ => return None,
     };
 
@@ -2572,7 +2574,7 @@ impl<'a> TypeChecker<'a> {
     let known_expected = expected.filter(|t| !matches!(t, Ty::Unknown | Ty::Error)).cloned();
 
     match fn_name {
-      "Option.get_or" | "Option.get_or_else" => {
+      "Option::get_or" | "Option::get_or_else" => {
         let explicit_t = if type_args.is_empty() {
           None
         } else if type_args.len() == 1 {
@@ -2628,7 +2630,7 @@ impl<'a> TypeChecker<'a> {
           }
         }
       }
-      "Result.get_or" | "Result.get_or_else" => {
+      "Result::get_or" | "Result::get_or_else" => {
         let (explicit_t, explicit_e) = if type_args.is_empty() {
           (None, None)
         } else if type_args.len() == 2 {
@@ -2965,10 +2967,10 @@ impl<'a> TypeChecker<'a> {
     let mut typed_first = self.check_expr(&args[0], None);
     let resolved_first = self.resolve_ty(&typed_first.ty);
     match (fn_name, resolved_first) {
-      ("Option.and_then" | "and_then", Ty::Option(inner)) => {
+      ("Option::and_then" | "and_then", Ty::Option(inner)) => {
         self.finish_option_and_then(fn_name, &mut typed_first, *inner, args, expected, span)
       }
-      ("Result.and_then" | "and_then", Ty::Result(ok, err)) => {
+      ("Result::and_then" | "and_then", Ty::Result(ok, err)) => {
         self.finish_result_and_then(fn_name, &mut typed_first, *ok, *err, args, expected, span)
       }
       (_, Ty::Error) => TypedExpr {
@@ -2976,12 +2978,12 @@ impl<'a> TypeChecker<'a> {
         ty: Ty::Error,
         span,
       },
-      ("Option.and_then", other) => {
+      ("Option::and_then", other) => {
         self.diagnostics.push(
           self
             .diag(
               E0202_TYPE_MISMATCH,
-              format!("`Option.and_then` expects `Option[T]` as first argument, found `{}`", self.ty_str(&other)),
+              format!("`Option::and_then` expects `Option[T]` as first argument, found `{}`", self.ty_str(&other)),
               typed_first.span,
             )
             .with_expected("Option[T]")
@@ -2993,13 +2995,13 @@ impl<'a> TypeChecker<'a> {
           span,
         }
       }
-      ("Result.and_then", other) => {
+      ("Result::and_then", other) => {
         self.diagnostics.push(
           self
             .diag(
               E0202_TYPE_MISMATCH,
               format!(
-                "`Result.and_then` expects `Result[T, E]` as first argument, found `{}`",
+                "`Result::and_then` expects `Result[T, E]` as first argument, found `{}`",
                 self.ty_str(&other)
               ),
               typed_first.span,
@@ -3234,7 +3236,7 @@ impl<'a> TypeChecker<'a> {
         self
           .diag(
             E0206_ARITY_MISMATCH,
-            format!("`Result.map_err` expects 2 arguments `(res, f)`, found {}", args.len()),
+            format!("`Result::map_err` expects 2 arguments `(res, f)`, found {}", args.len()),
             span,
           )
           .with_expected("2")
@@ -3267,7 +3269,7 @@ impl<'a> TypeChecker<'a> {
             .diag(
               E0202_TYPE_MISMATCH,
               format!(
-                "`Result.map_err` expects `Result[T, E]` as first argument, found `{}`",
+                "`Result::map_err` expects `Result[T, E]` as first argument, found `{}`",
                 self.ty_str(&other)
               ),
               typed_res.span,
@@ -3294,7 +3296,7 @@ impl<'a> TypeChecker<'a> {
       vec![err_ty.clone()],
       exp_f_ret.as_ref(),
       false,
-      "Result.map_err",
+      "Result::map_err",
       span,
     ) else {
       return TypedExpr {

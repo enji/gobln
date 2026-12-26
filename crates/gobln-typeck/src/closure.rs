@@ -79,7 +79,7 @@ fn maybe_capture(
   if let Some(ty) = checker.lookup_var(name) {
     seen.insert(name.to_string());
     out.push((name.to_string(), ty));
-  } else if let Some((head, _)) = name.split_once('.')
+  } else if let Some((head, _)) = name.split_once("::")
     && !bound.contains(head)
     && !seen.contains(head)
     && let Some(ty) = checker.lookup_var(head)
@@ -189,6 +189,7 @@ fn collect_expr(
     | ExprKind::FieldAccess { base: inner, .. }
     | ExprKind::TupleIndex { base: inner, .. }
     | ExprKind::Try(inner) => collect_expr(checker, inner, bound, seen, out),
+    ExprKind::Path(_) => {}
     ExprKind::Range { start, end, .. } => {
       collect_expr(checker, start, bound, seen, out);
       collect_expr(checker, end, bound, seen, out);

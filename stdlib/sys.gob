@@ -1,11 +1,11 @@
-//! Process arguments, environment variables, working directory, exit, and target info (`std.sys`).
+//! Process arguments, environment variables, working directory, exit, and target info (`std::sys`).
 //!
 //! Effectful host operations (`args`, `env`, `exit`, `cwd`) require `with(Sys)`, and `cwd`
 //! additionally requires `Failed[Error]` (`with(Sys, Failed[Error])`).
 //! Compile-time target queries (`os`, `arch`) are pure and require no effects.
 //!
-//! Import `Sys` via `use std.sys.Sys;` (calling `Sys.args()`, `Sys.exit(0i32)`, `Sys.os()`, etc.)
-//! or selectively import functions via `use std.sys.{Sys, args, env, exit, cwd, os, arch};`.
+//! Import `Sys` via `use std::sys::Sys;` (calling `Sys::args()`, `Sys::exit(0i32)`, `Sys::os()`, etc.)
+//! or selectively import functions via `use std::sys::{Sys, args, env, exit, cwd, os, arch};`.
 
 /// Host operating system and process control effect (`args`, `env`, `cwd`, `exit`).
 effect Sys {}
@@ -17,13 +17,13 @@ effect Sys {}
 ///
 /// # Examples
 /// ```gobln
-/// use std.sys.Sys;
+/// use std::sys::Sys;
 /// fn main() with(Sys) {
-///   let _ = len(Sys.args());
+///   let _ = len(Sys::args());
 /// }
 /// ```
 fn args() -> Vec[String] with(Sys) {
-  Sys.__args()
+  Sys::__args()
 }
 
 /// Looks up environment variable `key`, returning `Some(val)` or `None`.
@@ -33,54 +33,54 @@ fn args() -> Vec[String] with(Sys) {
 ///
 /// # Examples
 /// ```gobln
-/// use std.sys.Sys;
+/// use std::sys::Sys;
 /// fn main() with(Sys) {
-///   let _ = Sys.env("PATH");
+///   let _ = Sys::env("PATH");
 /// }
 /// ```
 fn env(key: String) -> Option[String] with(Sys) {
-  Sys.__env(key)
+  Sys::__env(key)
 }
 
 /// Terminates the process immediately with exit status `code` (diverging `!`).
 ///
 /// Flushes stdio before exiting on native targets and invokes WASI `proc_exit` on WASI.
-/// Because its return type is the bottom type `!`, calls to `Sys.exit` coerce into any
-/// expected branch type (e.g. `if bad { Sys.exit(1i32) } else { 42 }`).
+/// Because its return type is the bottom type `!`, calls to `Sys::exit` coerce into any
+/// expected branch type (e.g. `if bad { Sys::exit(1i32) } else { 42 }`).
 ///
 /// # Complexity
 /// `O(1)`.
 fn exit(code: i32) -> ! with(Sys) {
-  Sys.__exit(code)
+  Sys::__exit(code)
 }
 
 /// Returns the current working directory, raising `Failed[Error]` on failure.
 ///
-/// On native targets wraps `std::env::current_dir()` and raises `ErrorKind.NotFound`,
-/// `ErrorKind.PermissionDenied`, or `ErrorKind.Io` on OS error. On WASI returns `PWD`
-/// when available or raises `ErrorKind.Unsupported` (`"cwd is not supported on wasi"`).
+/// On native targets wraps `std::env::current_dir()` and raises `ErrorKind::NotFound`,
+/// `ErrorKind::PermissionDenied`, or `ErrorKind::Io` on OS error. On WASI returns `PWD`
+/// when available or raises `ErrorKind::Unsupported` (`"cwd is not supported on wasi"`).
 ///
 /// # Complexity
 /// `O(1)` in path length.
 ///
 /// # Examples
 /// ```gobln
-/// use std.sys.Sys;
+/// use std::sys::Sys;
 /// fn main() with(Sys) {
-///   let _ = Failed.catch(|| Sys.cwd());
+///   let _ = Failed::catch(|| Sys::cwd());
 /// }
 /// ```
 fn cwd() -> String with(Sys, Failed[Error]) {
-  match Sys.__cwd() {
+  match Sys::__cwd() {
     Ok(path) -> path,
     Err((code, msg)) -> {
       let kind = match code {
-        1i32 -> ErrorKind.NotFound,
-        2i32 -> ErrorKind.PermissionDenied,
-        9i32 -> ErrorKind.Unsupported,
-        _ -> ErrorKind.Io,
+        1i32 -> ErrorKind::NotFound,
+        2i32 -> ErrorKind::PermissionDenied,
+        9i32 -> ErrorKind::Unsupported,
+        _ -> ErrorKind::Io,
       };
-      Failed.fail(Error(kind: kind, message: msg))
+      Failed::fail(Error(kind: kind, message: msg))
     },
   }
 }
@@ -94,11 +94,11 @@ fn cwd() -> String with(Sys, Failed[Error]) {
 ///
 /// # Examples
 /// ```gobln
-/// use std.sys.Sys;
-/// assert(!is_empty(Sys.os()));
+/// use std::sys::Sys;
+/// assert(!is_empty(Sys::os()));
 /// ```
 fn os() -> String {
-  Sys.__os()
+  Sys::__os()
 }
 
 /// Returns the target CPU architecture name (`"x86_64"`, `"aarch64"`, `"wasm32"`).
@@ -110,9 +110,9 @@ fn os() -> String {
 ///
 /// # Examples
 /// ```gobln
-/// use std.sys.Sys;
-/// assert(!is_empty(Sys.arch()));
+/// use std::sys::Sys;
+/// assert(!is_empty(Sys::arch()));
 /// ```
 fn arch() -> String {
-  Sys.__arch()
+  Sys::__arch()
 }

@@ -5,14 +5,14 @@
 //! resolution (`canonicalize`) are intentionally out of scope.
 //!
 //! `Path` is re-exported in the Prelude so `Fs` operations work without an
-//! explicit `use std.path;`. Import `use std.path;` for helper functions
-//! (`path.new`, `path.join`, `path.parent`, `path.file_name`, `path.extension`,
-//! `path.normalize`, etc.).
+//! explicit `use std::path;`. Import `use std::path;` for helper functions
+//! (`path::new`, `path::join`, `path::parent`, `path::file_name`, `path::extension`,
+//! `path::normalize`, etc.).
 //!
 //! Note: Outside `[P: AsPath]` generic parameters (and `Fs` operations),
 //! `String` does NOT implicitly coerce to `Path`.
 
-use std.string;
+use std::string;
 
 /// UTF-8 file system path wrapper.
 type Path = (raw: String) derive(Eq, Ord, Hash);
@@ -25,7 +25,7 @@ impl Show for Path {
 
 fn _slice_bytes(bs: Vec[u8], start: usize, end: usize) -> String {
   let view = bs.slice(start, end).to_vec();
-  match string.from_bytes(view) {
+  match string::from_bytes(view) {
     Ok(s) -> s,
     Err(_) -> "",
   }
@@ -65,8 +65,8 @@ fn _last_slash(bs: Vec[u8], end: usize) -> Option[usize] {
 ///
 /// # Examples
 /// ```gobln
-/// use std.path;
-/// let p = path.new("dir/file.gob");
+/// use std::path;
+/// let p = path::new("dir/file.gob");
 /// assert_eq(p.to_string(), "dir/file.gob");
 /// ```
 fn new(raw: String) -> Path {
@@ -77,8 +77,8 @@ fn new(raw: String) -> Path {
 ///
 /// # Examples
 /// ```gobln
-/// use std.path;
-/// assert_eq(path.new("/tmp/a.txt").to_string(), "/tmp/a.txt");
+/// use std::path;
+/// assert_eq(path::new("/tmp/a.txt").to_string(), "/tmp/a.txt");
 /// ```
 fn to_string(p: Path) -> String {
   p.raw
@@ -88,10 +88,10 @@ fn to_string(p: Path) -> String {
 ///
 /// # Examples
 /// ```gobln
-/// use std.path;
-/// assert(path.new("/etc/hosts").is_absolute());
-/// assert(!path.new("a/b").is_absolute());
-/// assert(!path.new("").is_absolute());
+/// use std::path;
+/// assert(path::new("/etc/hosts").is_absolute());
+/// assert(!path::new("a/b").is_absolute());
+/// assert(!path::new("").is_absolute());
 /// ```
 fn is_absolute(p: Path) -> bool {
   p.raw.starts_with("/")
@@ -101,26 +101,26 @@ fn is_absolute(p: Path) -> bool {
 ///
 /// # Examples
 /// ```gobln
-/// use std.path;
-/// let base = path.new("/var/log");
+/// use std::path;
+/// let base = path::new("/var/log");
 /// assert_eq(base.join("app.log").to_string(), "/var/log/app.log");
-/// assert_eq(base.join(path.new("sub/x.log")).to_string(), "/var/log/sub/x.log");
+/// assert_eq(base.join(path::new("sub/x.log")).to_string(), "/var/log/sub/x.log");
 /// assert_eq(base.join("/abs").to_string(), "/abs");
-/// assert_eq(path.new("a/").join("b").to_string(), "a/b");
-/// assert_eq(path.new("").join("b").to_string(), "b");
+/// assert_eq(path::new("a/").join("b").to_string(), "a/b");
+/// assert_eq(path::new("").join("b").to_string(), "b");
 /// ```
 fn join[P: AsPath](base: Path, part: P) -> Path {
   let rhs = part.as_path();
-  if string.starts_with(rhs.raw, "/") {
+  if string::starts_with(rhs.raw, "/") {
     rhs
-  } else if string.bytes(base.raw).len() == 0usize {
+  } else if string::bytes(base.raw).len() == 0usize {
     rhs
-  } else if string.bytes(rhs.raw).len() == 0usize {
+  } else if string::bytes(rhs.raw).len() == 0usize {
     base
-  } else if string.ends_with(base.raw, "/") {
-    Path(raw: string.append(base.raw, rhs.raw))
+  } else if string::ends_with(base.raw, "/") {
+    Path(raw: string::append(base.raw, rhs.raw))
   } else {
-    Path(raw: string.append(string.append(base.raw, "/"), rhs.raw))
+    Path(raw: string::append(string::append(base.raw, "/"), rhs.raw))
   }
 }
 
@@ -128,13 +128,13 @@ fn join[P: AsPath](base: Path, part: P) -> Path {
 ///
 /// # Examples
 /// ```gobln
-/// use std.path;
-/// assert_eq(path.new("/a/b/c").parent(), Some(path.new("/a/b")));
-/// assert_eq(path.new("/a").parent(), Some(path.new("/")));
-/// assert_eq(path.new("/").parent(), None);
-/// assert_eq(path.new("a/b").parent(), Some(path.new("a")));
-/// assert_eq(path.new("a").parent(), None);
-/// assert_eq(path.new("").parent(), None);
+/// use std::path;
+/// assert_eq(path::new("/a/b/c").parent(), Some(path::new("/a/b")));
+/// assert_eq(path::new("/a").parent(), Some(path::new("/")));
+/// assert_eq(path::new("/").parent(), None);
+/// assert_eq(path::new("a/b").parent(), Some(path::new("a")));
+/// assert_eq(path::new("a").parent(), None);
+/// assert_eq(path::new("").parent(), None);
 /// ```
 fn parent(p: Path) -> Option[Path] {
   let bs = p.raw.bytes();
@@ -165,13 +165,13 @@ fn parent(p: Path) -> Option[Path] {
 ///
 /// # Examples
 /// ```gobln
-/// use std.path;
-/// assert_eq(path.new("/a/b.txt").file_name(), Some("b.txt"));
-/// assert_eq(path.new("/a/b/").file_name(), Some("b"));
-/// assert_eq(path.new("/").file_name(), None);
-/// assert_eq(path.new(".").file_name(), None);
-/// assert_eq(path.new("..").file_name(), None);
-/// assert_eq(path.new("").file_name(), None);
+/// use std::path;
+/// assert_eq(path::new("/a/b.txt").file_name(), Some("b.txt"));
+/// assert_eq(path::new("/a/b/").file_name(), Some("b"));
+/// assert_eq(path::new("/").file_name(), None);
+/// assert_eq(path::new(".").file_name(), None);
+/// assert_eq(path::new("..").file_name(), None);
+/// assert_eq(path::new("").file_name(), None);
 /// ```
 fn file_name(p: Path) -> Option[String] {
   let bs = p.raw.bytes();
@@ -198,13 +198,13 @@ fn file_name(p: Path) -> Option[String] {
 ///
 /// # Examples
 /// ```gobln
-/// use std.path;
-/// assert_eq(path.new("foo.gob").extension(), Some("gob"));
-/// assert_eq(path.new("foo.tar.gz").extension(), Some("gz"));
-/// assert_eq(path.new(".bashrc").extension(), None);
-/// assert_eq(path.new(".foo.bar").extension(), Some("bar"));
-/// assert_eq(path.new("dir.d/file").extension(), None);
-/// assert_eq(path.new("").extension(), None);
+/// use std::path;
+/// assert_eq(path::new("foo.gob").extension(), Some("gob"));
+/// assert_eq(path::new("foo.tar.gz").extension(), Some("gz"));
+/// assert_eq(path::new(".bashrc").extension(), None);
+/// assert_eq(path::new(".foo.bar").extension(), Some("bar"));
+/// assert_eq(path::new("dir.d/file").extension(), None);
+/// assert_eq(path::new("").extension(), None);
 /// ```
 fn extension(p: Path) -> Option[String] {
   match file_name(p) {
@@ -240,13 +240,13 @@ fn extension(p: Path) -> Option[String] {
 ///
 /// # Examples
 /// ```gobln
-/// use std.path;
-/// assert_eq(path.new("a//b/./c/../d").normalize().to_string(), "a/b/d");
-/// assert_eq(path.new("/../a").normalize().to_string(), "/a");
-/// assert_eq(path.new("../../a").normalize().to_string(), "../../a");
-/// assert_eq(path.new(".").normalize().to_string(), ".");
-/// assert_eq(path.new("").normalize().to_string(), ".");
-/// assert_eq(path.new("/").normalize().to_string(), "/");
+/// use std::path;
+/// assert_eq(path::new("a//b/./c/../d").normalize().to_string(), "a/b/d");
+/// assert_eq(path::new("/../a").normalize().to_string(), "/a");
+/// assert_eq(path::new("../../a").normalize().to_string(), "../../a");
+/// assert_eq(path::new(".").normalize().to_string(), ".");
+/// assert_eq(path::new("").normalize().to_string(), ".");
+/// assert_eq(path::new("/").normalize().to_string(), "/");
 /// ```
 fn normalize(p: Path) -> Path {
   let abs = p.raw.starts_with("/");
@@ -272,12 +272,12 @@ fn normalize(p: Path) -> Path {
     if stack.len() == 0usize {
       "/"
     } else {
-      string.append("/", string.join(stack, "/"))
+      string::append("/", string::join(stack, "/"))
     }
   } else if stack.len() == 0usize {
     "."
   } else {
-    string.join(stack, "/")
+    string::join(stack, "/")
   };
   Path(raw: out)
 }

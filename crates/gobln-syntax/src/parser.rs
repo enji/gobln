@@ -664,7 +664,7 @@ impl<'a> Parser<'a> {
     Ok(params)
   }
 
-  /// Parses `use std.collections.map.Map;`, `use std.collections.vec.{collect, fold};`, `use net.http.Client as HttpClient;`
+  /// Parses `use std::collections::map::Map;`, `use std::collections::vec::{collect, fold};`, `use net::http::Client as HttpClient;`
   fn parse_use_decl(&mut self) -> Result<UseDecl, ()> {
     let start = self.expect(&TokenKind::Use)?.span;
     self.ast_path.push("use".to_string());
@@ -674,7 +674,21 @@ impl<'a> Parser<'a> {
       path.push(first);
 
       let mut kind = UseKind::Qualified { alias: None };
-      while self.eat(&TokenKind::Dot) {
+      while self.eat(&TokenKind::ColonColon) || self.at(&TokenKind::Dot) {
+        if self.at(&TokenKind::Dot) {
+          let dspan = self.advance().span;
+          let diag = self
+            .error(
+              E0109_FORBIDDEN_CONSTRUCT,
+              "`.` separator in `use` path is not allowed; use `::`",
+              start.merge(dspan),
+            )
+            .with_expected("`::`")
+            .with_actual("`.`")
+            .with_hint("use '::' for module, type, and enum paths");
+          self.diagnostics.push(diag);
+          return Err(());
+        }
         if self.at(&TokenKind::Star) {
           let sspan = self.advance().span;
           let diag = self
@@ -683,7 +697,7 @@ impl<'a> Parser<'a> {
               "wildcard imports (`use ...*`) are strictly forbidden in gobln",
               start.merge(sspan),
             )
-            .with_hint("Use qualified imports (`use mod.Type;`) or explicit selective imports (`use mod.{a, b};`).");
+            .with_hint("Use qualified imports (`use mod::Type;`) or explicit selective imports (`use mod::{a, b};`).");
           self.diagnostics.push(diag);
           return Err(());
         }
@@ -1106,7 +1120,77 @@ impl<'a> Parser<'a> {
   }
 
   fn parse_effect_ref(&mut self) -> Result<EffectRef, ()> {
-    let (name, nspan) = self.expect_upper_ident()?;
+    let cur = self.current().clone();
+    let (name, nspan) = match &cur.kind {
+      TokenKind::UpperIdent(u) => {
+        let u = u.clone();
+        self.advance();
+        if self.at(&TokenKind::Dot) && matches!(self.peek_kind(1), TokenKind::UpperIdent(_) | TokenKind::LowerIdent(_)) {
+          let dspan = self.advance().span;
+          let diag = self
+            .error(
+              E0109_FORBIDDEN_CONSTRUCT,
+              "`.` path separator in effect reference is not allowed; use `::`",
+              cur.span.merge(dspan),
+            )
+            .with_expected("`::`")
+            .with_actual("`.`")
+            .with_hint("use '::' for module, type, and enum paths");
+          self.diagnostics.push(diag);
+          return Err(());
+        }
+        (u, cur.span)
+      }
+      TokenKind::LowerIdent(first) if matches!(self.peek_kind(1), TokenKind::ColonColon | TokenKind::Dot) => {
+        let mut segments = vec![first.clone()];
+        self.advance();
+        if self.at(&TokenKind::Dot) {
+          let dspan = self.advance().span;
+          let diag = self
+            .error(
+              E0109_FORBIDDEN_CONSTRUCT,
+              "`.` path separator in effect reference is not allowed; use `::`",
+              cur.span.merge(dspan),
+            )
+            .with_expected("`::`")
+            .with_actual("`.`")
+            .with_hint("use '::' for module, type, and enum paths");
+          self.diagnostics.push(diag);
+          return Err(());
+        }
+        let mut end = cur.span;
+        while self.eat(&TokenKind::ColonColon) {
+          let next = self.current().clone();
+          match &next.kind {
+            TokenKind::LowerIdent(seg) => {
+              segments.push(seg.clone());
+              end = next.span;
+              self.advance();
+            }
+            TokenKind::UpperIdent(eff_name) => {
+              segments.push(eff_name.clone());
+              end = next.span;
+              self.advance();
+              break;
+            }
+            _ => {
+              let diag = self
+                .error(
+                  E0101_UNEXPECTED_TOKEN,
+                  format!("expected effect name after `::`, found {}", next.kind.description()),
+                  next.span,
+                )
+                .with_expected("effect name")
+                .with_actual(next.kind.description());
+              self.diagnostics.push(diag);
+              return Err(());
+            }
+          }
+        }
+        (segments.last().cloned().unwrap_or_default(), cur.span.merge(end))
+      }
+      _ => self.expect_upper_ident()?,
+    };
     let mut args = Vec::new();
     let mut end = nspan;
     if self.eat(&TokenKind::LBracket) {
@@ -1569,14 +1653,42 @@ impl<'a> Parser<'a> {
       }
       TokenKind::LowerIdent(name) => {
         if *self.peek_kind(1) == TokenKind::Dot {
+          let diag = self
+            .error(
+              E0109_FORBIDDEN_CONSTRUCT,
+              format!("`.` separator in type path `{name}.` is not allowed; use `::`"),
+              cur.span,
+            )
+            .with_expected("`::`")
+            .with_actual("`.`")
+            .with_hint("use '::' for module, type, and enum paths");
+          self.diagnostics.push(diag);
+          self.advance();
+          return Err(());
+        }
+        if *self.peek_kind(1) == TokenKind::ColonColon {
           let mut segments = vec![name.clone()];
           self.advance();
-          while self.eat(&TokenKind::Dot) {
+          while self.eat(&TokenKind::ColonColon) {
             let next = self.current().clone();
             match &next.kind {
-              TokenKind::LowerIdent(seg) if *self.peek_kind(1) == TokenKind::Dot => {
+              TokenKind::LowerIdent(seg) if *self.peek_kind(1) == TokenKind::ColonColon => {
                 segments.push(seg.clone());
                 self.advance();
+              }
+              TokenKind::LowerIdent(seg) if *self.peek_kind(1) == TokenKind::Dot => {
+                let diag = self
+                  .error(
+                    E0109_FORBIDDEN_CONSTRUCT,
+                    format!("`.` separator in type path `{}::{seg}.` is not allowed; use `::`", segments.join("::")),
+                    next.span,
+                  )
+                  .with_expected("`::`")
+                  .with_actual("`.`")
+                  .with_hint("use '::' for module, type, and enum paths");
+                self.diagnostics.push(diag);
+                self.advance();
+                return Err(());
               }
               TokenKind::UpperIdent(type_name) => {
                 segments.push(type_name.clone());
@@ -1594,7 +1706,7 @@ impl<'a> Parser<'a> {
                 }
                 return Ok(TypeExpr {
                   kind: TypeExprKind::Named {
-                    name: segments.join("."),
+                    name: segments.join("::"),
                     args,
                   },
                   span: cur.span.merge(end),
@@ -1612,9 +1724,9 @@ impl<'a> Parser<'a> {
                   .with_expected("`PascalCase` type name")
                   .with_actual(format!("`{bad_tail}`"))
                   .with_hint(format!(
-                    "Types are `PascalCase` in gobln; write `{}.TypeName` instead of `{}.{bad_tail}`.",
-                    segments.join("."),
-                    segments.join(".")
+                    "Types are `PascalCase` in gobln; write `{}::TypeName` instead of `{}::{bad_tail}`.",
+                    segments.join("::"),
+                    segments.join("::")
                   ));
                 self.diagnostics.push(diag);
                 self.advance();
@@ -1625,7 +1737,7 @@ impl<'a> Parser<'a> {
                   .error(
                     E0101_UNEXPECTED_TOKEN,
                     format!(
-                      "expected a `PascalCase` type name or lowercase module segment after `.`, found {}",
+                      "expected a `PascalCase` type name or lowercase module segment after `::`, found {}",
                       next.kind.description()
                     ),
                     next.span,
@@ -1633,15 +1745,15 @@ impl<'a> Parser<'a> {
                   .with_expected("`PascalCase` type name or lowercase module segment")
                   .with_actual(next.kind.description())
                   .with_hint(format!(
-                    "Write a qualified type like `{}.TypeName`.",
-                    segments.join(".")
+                    "Write a qualified type like `{}::TypeName`.",
+                    segments.join("::")
                   ));
                 self.diagnostics.push(diag);
                 return Err(());
               }
             }
           }
-          unreachable!("qualified type loop only enters on Dot and returns on UpperIdent or error");
+          unreachable!("qualified type loop only enters on ColonColon and returns on UpperIdent or error");
         }
         let prim = match name.as_str() {
           "i32" => PrimType::I32,
@@ -2008,7 +2120,7 @@ impl<'a> Parser<'a> {
       // Also recognize refutable enum/literal patterns followed by `->` so we emit E0115 cleanly.
       TokenKind::UpperIdent(_) => {
         *i += 1;
-        if *self.peek_kind(*i) == TokenKind::Dot {
+        if matches!(self.peek_kind(*i), TokenKind::ColonColon | TokenKind::Dot) {
           *i += 1;
           if !matches!(self.peek_kind(*i), TokenKind::UpperIdent(_)) {
             return false;
@@ -2048,14 +2160,10 @@ impl<'a> Parser<'a> {
     }
   }
 
-  /// Returns true when `expr` is a lexical identifier or dotted module-qualified path
-  /// (`ident`, `Type.func`, `mod.func`, `a.b.func`), eligible for explicit generic type arguments.
-  fn is_dotted_path(expr: &Expr) -> bool {
-    match &expr.kind {
-      ExprKind::Var(_) => true,
-      ExprKind::FieldAccess { base, .. } => Self::is_dotted_path(base),
-      _ => false,
-    }
+  /// Returns true when `expr` is a lexical identifier or `::` module-qualified path
+  /// (`ident`, `Type::func`, `mod::func`, `a::b::func`), eligible for explicit generic type arguments.
+  fn is_static_path(expr: &Expr) -> bool {
+    matches!(expr.kind, ExprKind::Var(_) | ExprKind::Path(_))
   }
 
   /// Returns true when `[` (not followed by `(` after its matching `]`) unambiguously starts
@@ -2419,7 +2527,7 @@ impl<'a> Parser<'a> {
     loop {
       let is_generic_call = self.is_generic_call_start();
       let has_generic_call =
-        matches!(expr.kind, ExprKind::Var(_) | ExprKind::FieldAccess { .. }) && is_generic_call;
+        matches!(expr.kind, ExprKind::Var(_) | ExprKind::Path(_) | ExprKind::FieldAccess { .. }) && is_generic_call;
       let is_block_expr = matches!(
         expr.kind,
         ExprKind::If { .. } | ExprKind::Match { .. } | ExprKind::Block(_) | ExprKind::Handle { .. }
@@ -2519,11 +2627,68 @@ impl<'a> Parser<'a> {
           kind: ExprKind::Try(Box::new(expr)),
           span,
         };
+      } else if self.eat(&TokenKind::ColonColon) {
+        let cur = self.current().clone();
+        match cur.kind {
+          TokenKind::LowerIdent(seg) | TokenKind::UpperIdent(seg) => {
+            if !Self::is_static_path(&expr) {
+              let diag = self
+                .error(
+                  E0101_UNEXPECTED_TOKEN,
+                  "`::` can only qualify a module, type, or enum path",
+                  expr.span.merge(cur.span),
+                )
+                .with_expected("static path before `::`")
+                .with_hint("Use `.` for field access or dot-calls on value expressions.");
+              self.diagnostics.push(diag);
+              return Err(());
+            }
+            self.advance();
+            let span = expr.span.merge(cur.span);
+            let mut segments = match expr.kind {
+              ExprKind::Var(v) => vec![v],
+              ExprKind::Path(s) => s,
+              _ => unreachable!(),
+            };
+            segments.push(seg);
+            expr = Expr {
+              kind: ExprKind::Path(segments),
+              span,
+            };
+          }
+          _ => {
+            let diag = self
+              .error(
+                E0101_UNEXPECTED_TOKEN,
+                format!("expected identifier after `::`, found {}", cur.kind.description()),
+                cur.span,
+              )
+              .with_expected("identifier")
+              .with_actual(cur.kind.description());
+            self.diagnostics.push(diag);
+            return Err(());
+          }
+        }
       } else if self.eat(&TokenKind::Dot) {
         let cur = self.current().clone();
         match cur.kind {
           TokenKind::LowerIdent(field) | TokenKind::UpperIdent(field) => {
             self.advance();
+            if self.at(&TokenKind::ColonColon) {
+              let diag = self
+                .error(
+                  E0109_FORBIDDEN_CONSTRUCT,
+                  format!("qualified dot-call `expr.{field}::...` is not allowed in gobln"),
+                  expr.span.merge(self.current().span),
+                )
+                .with_expected(format!("`expr.({field}::fn)(args)` or `{field}::fn(expr, args)`"))
+                .with_actual(format!("`.{field}::`"))
+                .with_hint(format!(
+                  "Use `expr.({field}::fn)(args)` or `{field}::fn(expr, args)`."
+                ));
+              self.diagnostics.push(diag);
+              return Err(());
+            }
             let span = expr.span.merge(cur.span);
             expr = Expr {
               kind: ExprKind::FieldAccess {
@@ -2536,15 +2701,27 @@ impl<'a> Parser<'a> {
           TokenKind::LParen => {
             let lp = self.advance().span;
             let path_expr = self.parse_expr()?;
-            if !Self::is_dotted_path(&path_expr) {
+            if matches!(path_expr.kind, ExprKind::FieldAccess { .. }) {
+              let diag = self
+                .error(
+                  E0109_FORBIDDEN_CONSTRUCT,
+                  "`.` separator in parenthesized dot-call `expr.(...)` is not allowed; use `::`",
+                  lp.merge(path_expr.span),
+                )
+                .with_expected("`::`-qualified function path like `math::gcd` or `string::parse`")
+                .with_hint("use '::' for module, type, and enum paths");
+              self.diagnostics.push(diag);
+              return Err(());
+            }
+            if !Self::is_static_path(&path_expr) {
               let diag = self
                 .error(
                   E0101_UNEXPECTED_TOKEN,
                   "parenthesized dot-call `expr.(...)` requires a function or module-qualified path",
                   lp.merge(path_expr.span),
                 )
-                .with_expected("qualified function path like `math.gcd` or `string.parse`")
-                .with_hint("Use `expr.(mod.fn)(args)` for qualified dot-calls.");
+                .with_expected("qualified function path like `math::gcd` or `string::parse`")
+                .with_hint("Use `expr.(mod::fn)(args)` for qualified dot-calls.");
               self.diagnostics.push(diag);
               return Err(());
             }
@@ -2589,7 +2766,7 @@ impl<'a> Parser<'a> {
                 .error(
                   E0101_UNEXPECTED_TOKEN,
                   format!(
-                    "parenthesized dot-call `expr.(mod.fn)` must be followed by `(args)`, found {}",
+                    "parenthesized dot-call `expr.(mod::fn)` must be followed by `(args)`, found {}",
                     bad_tok.kind.description()
                   ),
                   bad_tok.span,
@@ -2885,7 +3062,7 @@ impl<'a> Parser<'a> {
       }
       TokenKind::UpperIdent(name) => {
         self.advance();
-        if self.eat(&TokenKind::Dot) {
+        if self.eat(&TokenKind::ColonColon) {
           let next = self.current().clone();
           match next.kind {
             TokenKind::UpperIdent(variant_name) => {
@@ -2898,13 +3075,13 @@ impl<'a> Parser<'a> {
                 let diag = self
                   .error(
                     E0109_FORBIDDEN_CONSTRUCT,
-                    format!("brace variant literal `{name}.{variant_name} {{ ... }}` is forbidden"),
+                    format!("brace variant literal `{name}::{variant_name} {{ ... }}` is forbidden"),
                     cur.span.merge(bspan),
                   )
-                  .with_expected(format!("`{name}.{variant_name}(...)`"))
-                  .with_actual(format!("{name}.{variant_name} {{ ... }}"))
+                  .with_expected(format!("`{name}::{variant_name}(...)`"))
+                  .with_actual(format!("{name}::{variant_name} {{ ... }}"))
                   .with_hint(format!(
-                    "`{{ ... }}` is reserved for code blocks. Construct `{name}.{variant_name}` with parentheses, e.g. `{name}.{variant_name}(a, b)` or `{name}.{variant_name}(x: a, y: b)`."
+                    "`{{ ... }}` is reserved for code blocks. Construct `{name}::{variant_name}` with parentheses, e.g. `{name}::{variant_name}(a, b)` or `{name}::{variant_name}(x: a, y: b)`."
                   ));
                 self.diagnostics.push(diag);
                 return Err(());
@@ -2931,7 +3108,7 @@ impl<'a> Parser<'a> {
             TokenKind::LowerIdent(func_name) => {
               self.advance();
               Ok(Expr {
-                kind: ExprKind::Var(format!("{name}.{func_name}")),
+                kind: ExprKind::Var(format!("{name}::{func_name}")),
                 span: cur.span.merge(next.span),
               })
             }
@@ -2940,7 +3117,7 @@ impl<'a> Parser<'a> {
                 .error(
                   E0101_UNEXPECTED_TOKEN,
                   format!(
-                    "expected variant (`PascalCase`) or function (`snake_case`) after `{name}.`, found {}",
+                    "expected variant (`PascalCase`) or function (`snake_case`) after `{name}::`, found {}",
                     next.kind.description()
                   ),
                   next.span,
@@ -3330,7 +3507,21 @@ impl<'a> Parser<'a> {
           }
           self.expect(&TokenKind::RBracket)?;
         }
-        self.expect(&TokenKind::Dot)?;
+        if self.at(&TokenKind::Dot) {
+          let dspan = self.advance().span;
+          let diag = self
+            .error(
+              E0109_FORBIDDEN_CONSTRUCT,
+              format!("`.` separator in `handle` arm `{effect_name}.` is not allowed; use `::`"),
+              eff_span.merge(dspan),
+            )
+            .with_expected("`::`")
+            .with_actual("`.`")
+            .with_hint("use '::' for module, type, and enum paths");
+          self.diagnostics.push(diag);
+          return Err(());
+        }
+        self.expect(&TokenKind::ColonColon)?;
         let (op_name, _) = self.expect_lower_ident()?;
         self.expect(&TokenKind::LParen)?;
         let mut params = Vec::new();
@@ -3525,7 +3716,21 @@ impl<'a> Parser<'a> {
       }
       TokenKind::UpperIdent(name) => {
         self.advance();
-        if self.eat(&TokenKind::Dot) {
+        if self.at(&TokenKind::Dot) {
+          let dspan = self.advance().span;
+          let diag = self
+            .error(
+              E0109_FORBIDDEN_CONSTRUCT,
+              format!("`.` separator in enum pattern `{name}.` is not allowed; use `::`"),
+              cur.span.merge(dspan),
+            )
+            .with_expected("`::`")
+            .with_actual("`.`")
+            .with_hint("use '::' for module, type, and enum paths");
+          self.diagnostics.push(diag);
+          return Err(());
+        }
+        if self.eat(&TokenKind::ColonColon) {
           let (variant_name, vspan) = self.expect_upper_ident()?;
           let mut args = Vec::new();
           let mut end = vspan;
@@ -3604,7 +3809,7 @@ impl<'a> Parser<'a> {
               format!("type-name pattern `{name}` is forbidden for records"),
               cur.span.merge(self.current().span),
             )
-            .with_expected("tuple pattern `(a, b)` or enum variant pattern `Enum.Variant(...)`")
+            .with_expected("tuple pattern `(a, b)` or enum variant pattern `Enum::Variant(...)`")
             .with_hint("Destructure nominal tuple records with anonymous tuple patterns, e.g. `(x, y)`.");
           self.diagnostics.push(diag);
           Err(())

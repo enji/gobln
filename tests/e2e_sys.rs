@@ -68,7 +68,7 @@ fn typeck_bottom_type_and_sys_effect_diagnostics() {
   );
 
   let errs_partial = check_src(
-    "use std.sys.Sys; fn bad(b: bool) -> ! with(Sys) { if b { Sys.exit(1i32) } else { () } }",
+    "use std::sys::Sys; fn bad(b: bool) -> ! with(Sys) { if b { Sys::exit(1i32) } else { () } }",
   )
   .unwrap_err();
   assert!(
@@ -85,15 +85,15 @@ fn typeck_bottom_type_and_sys_effect_diagnostics() {
 
   // 3. Valid diverging `-> !`, 0-arm `match` on `!` and empty enum, and `Result[T, !]`.
   let valid_bottom = r#"
-use std.sys.Sys;
+use std::sys::Sys;
 
 enum Empty {}
 
 fn die(b: bool) -> ! with(Sys) {
   if b {
-    Sys.exit(1i32)
+    Sys::exit(1i32)
   } else {
-    Sys.exit(2i32)
+    Sys::exit(2i32)
   }
 }
 
@@ -112,24 +112,24 @@ fn unwrap_infallible(r: Result[i64, !]) -> i64 {
 }
 
 fn pure_target_info() -> String {
-  "{Sys.os()}/{Sys.arch()}"
+  "{Sys::os()}/{Sys::arch()}"
 }
 "#;
   assert!(
     check_src(valid_bottom).is_ok(),
-    "expected valid `!` / pure Sys.os/arch program to typecheck: {:?}",
+    "expected valid `!` / pure Sys::os/arch program to typecheck: {:?}",
     check_src(valid_bottom)
   );
 
   // 4. Effect enforcement: args, env, cwd, exit fail without `with(Sys)`,
   //    and `Sys.cwd()` additionally fails with `with(Sys)` alone when `Failed[Error]` is missing.
   for call in [
-    "let _ = Sys.args();",
-    "let _ = Sys.env(\"PATH\");",
-    "let _ = Sys.cwd();",
-    "Sys.exit(0i32);",
+    "let _ = Sys::args();",
+    "let _ = Sys::env(\"PATH\");",
+    "let _ = Sys::cwd();",
+    "Sys::exit(0i32);",
   ] {
-    let src = format!("use std.sys.Sys; fn pure_bad() {{ {call} }}");
+    let src = format!("use std::sys::Sys; fn pure_bad() {{ {call} }}");
     let errs = check_src(&src).unwrap_err();
     assert!(
       errs.iter().any(|c| c == E0201_EFFECT_MISMATCH),
@@ -138,27 +138,27 @@ fn pure_target_info() -> String {
   }
 
   let errs_cwd_no_failed =
-    check_src("use std.sys.Sys; fn missing_failed() -> String with(Sys) { Sys.cwd() }").unwrap_err();
+    check_src("use std::sys::Sys; fn missing_failed() -> String with(Sys) { Sys::cwd() }").unwrap_err();
   assert!(
     errs_cwd_no_failed.iter().any(|c| c == E0201_EFFECT_MISMATCH),
-    "expected E0201_EFFECT_MISMATCH for `Sys.cwd()` without `Failed[Error]`, got {errs_cwd_no_failed:?}"
+    "expected E0201_EFFECT_MISMATCH for `Sys::cwd()` without `Failed[Error]`, got {errs_cwd_no_failed:?}"
   );
 
   // 5. `Failed.fail` diverges (`!`), so it is valid in `-> !` functions.
   assert!(
-    check_src("fn always_fail() -> ! with(Failed[Error]) { Failed.fail(error.other(\"boom\")) }").is_ok(),
-    "expected `Failed.fail` in `-> !` function to typecheck"
+    check_src("fn always_fail() -> ! with(Failed[Error]) { Failed::fail(error::other(\"boom\")) }").is_ok(),
+    "expected `Failed::fail` in `-> !` function to typecheck"
   );
 }
 
 #[test]
 fn e2e_bottom_type_branch_coercion_wasi_and_native() {
   let src = r#"
-use std.testing.assert_eq;
-use std.sys.Sys;
+use std::testing::assert_eq;
+use std::sys::Sys;
 
 fn fatal(code: i32) -> ! with(Sys) {
-  Sys.exit(code);
+  Sys::exit(code);
 }
 
 fn pick_if(fail: bool) -> i64 with(Sys) {
@@ -173,14 +173,14 @@ fn pick_if_rev(ok: bool) -> i64 with(Sys) {
   if ok {
     456
   } else {
-    Sys.exit(9i32)
+    Sys::exit(9i32)
   }
 }
 
 fn pick_match(opt: Option[i64]) -> i64 with(Sys) {
   match opt {
     Some(v) -> v,
-    None -> Sys.exit(9i32),
+    None -> Sys::exit(9i32),
   }
 }
 
@@ -204,7 +204,7 @@ fn main() with(Console, Sys) {
     Ok(x) -> x,
   };
   assert_eq(v, 77);
-  Console.println("bottom_ok");
+  Console::println("bottom_ok");
 }
 "#;
   let gob = gob_binary();
@@ -236,11 +236,11 @@ fn e2e_sys_exit_codes_wasi_and_native() {
   for (tag, code) in [("exit0", 0i32), ("exit42", 42i32)] {
     let src = format!(
       r#"
-use std.sys.Sys;
+use std::sys::Sys;
 
 fn main() with(Console, Sys) {{
-  Console.println("before_exit_{code}");
-  Sys.exit({code}i32);
+  Console::println("before_exit_{code}");
+  Sys::exit({code}i32);
 }}
 "#
     );
@@ -263,7 +263,7 @@ fn main() with(Console, Sys) {{
       assert_eq!(
         String::from_utf8_lossy(&out.stdout),
         format!("before_exit_{code}\n"),
-        "expected flushed stdout before Sys.exit({code}) on {target}"
+        "expected flushed stdout before Sys::exit({code}) on {target}"
       );
     }
   }
@@ -273,8 +273,8 @@ fn main() with(Console, Sys) {{
 #[test]
 fn e2e_sys_args_env_cwd_os_arch_wasi_and_native() {
   let src = r#"
-use std.testing.{assert, assert_eq};
-use std.sys.{Sys, args, env, cwd, os, arch};
+use std::testing::{assert, assert_eq};
+use std::sys::{Sys, args, env, cwd, os, arch};
 
 fn pure_info() -> String {
   "{os()}:{arch()}"
@@ -288,18 +288,18 @@ fn main() with(Console, Sys) {
   assert_eq(av[3usize], "123");
 
   assert_eq(env("GOBLN_TASK11_TEST_VAR"), Some("gobln_val_42"));
-  assert_eq(Sys.env("GOBLN_TASK11_UNSET_99999"), None);
+  assert_eq(Sys::env("GOBLN_TASK11_UNSET_99999"), None);
 
-  let cwd_res: Result[String, Error] = Failed.catch(|| cwd());
+  let cwd_res: Result[String, Error] = Failed::catch(|| cwd());
   let cwd_ok = match cwd_res {
     Ok(p) -> !is_empty(p),
-    Err(e) -> e.kind == ErrorKind.Unsupported && !is_empty(e.message),
+    Err(e) -> e.kind == ErrorKind::Unsupported && !is_empty(e.message),
   };
   assert(cwd_ok);
 
-  assert_eq(Sys.os(), os());
-  assert_eq(Sys.arch(), arch());
-  Console.println(pure_info());
+  assert_eq(Sys::os(), os());
+  assert_eq(Sys::arch(), arch());
+  Console::println(pure_info());
 }
 "#;
   let gob = gob_binary();
@@ -345,38 +345,38 @@ fn main() with(Console, Sys) {
 #[test]
 fn e2e_native_zero_leak_sys_fbip() {
   let src = r#"
-use std.testing.{assert, assert_eq};
-use std.sys.Sys;
+use std::testing::{assert, assert_eq};
+use std::sys::Sys;
 
 extern "C" {
   fn gob_get_live_allocs() -> i64;
 }
 
 fn exercise_sys() -> i64 with(Sys) {
-  // 1. Sys.args() returns RC-managed Vec[String]; verify dropping frees all String elements too.
-  let argv = Sys.args();
+  // 1. Sys::args() returns RC-managed Vec[String]; verify dropping frees all String elements too.
+  let argv = Sys::args();
   let n_args = len(argv) as i64;
 
-  // 2. Sys.env() with both static and dynamically built key strings (present & absent).
-  let dyn_key = string.append("GOBLN_TASK11_", "LEAK_VAR");
-  let found = match Sys.env(dyn_key) {
+  // 2. Sys::env() with both static and dynamically built key strings (present & absent).
+  let dyn_key = string::append("GOBLN_TASK11_", "LEAK_VAR");
+  let found = match Sys::env(dyn_key) {
     Some(v) -> len(v) as i64,
     None -> -1,
   };
-  let missing = match Sys.env("GOBLN_TASK11_ABSENT_XYZ") {
+  let missing = match Sys::env("GOBLN_TASK11_ABSENT_XYZ") {
     Some(_) -> 1,
     None -> 0,
   };
 
-  // 3. Sys.cwd() via direct `with(Sys, Failed[Error])` and `Failed.catch(|| Sys.cwd())`.
-  let cwd_len = match Failed.catch(|| Sys.cwd()) {
+  // 3. Sys::cwd() via direct `with(Sys, Failed[Error])` and `Failed::catch(|| Sys::cwd())`.
+  let cwd_len = match Failed::catch(|| Sys::cwd()) {
     Ok(p) -> len(p) as i64,
     Err(_) -> 0,
   };
 
   // 4. Pure target queries (static immortal strings, zero heap allocation).
-  let o = Sys.os();
-  let a = Sys.arch();
+  let o = Sys::os();
+  let a = Sys::arch();
   assert(!is_empty(o));
   assert(!is_empty(a));
 
@@ -388,27 +388,27 @@ fn exercise_sys() -> i64 with(Sys) {
 }
 
 fn inner_alloc_and_fail(tag: String) -> i64 with(Failed[Error]) {
-  let tmp_s = string.append(tag, "_heap_local_string");
-  let tmp_v: Vec[i64] = [1, 2, 3, 4, 5].(vec.push)(6);
-  let msg = string.append("failed:", tmp_s);
+  let tmp_s = string::append(tag, "_heap_local_string");
+  let tmp_v: Vec[i64] = [1, 2, 3, 4, 5].(vec::push)(6);
+  let msg = string::append("failed:", tmp_s);
   if len(tmp_v) > 0usize {
-    Failed.fail(error.new(ErrorKind.Io, msg))
+    Failed::fail(error::new(ErrorKind::Io, msg))
   } else {
     0
   }
 }
 
 fn middle_alloc_and_propagate() -> i64 with(Failed[Error]) {
-  let mid_v: Vec[i64] = [10, 20, 30].(vec.push)(40);
-  let mid_s = string.append("mid_", "frame_buf");
+  let mid_v: Vec[i64] = [10, 20, 30].(vec::push)(40);
+  let mid_s = string::append("mid_", "frame_buf");
   let x = inner_alloc_and_fail(mid_s);
   x + (len(mid_v) as i64)
 }
 
 fn exercise_failed_unwind() -> bool {
-  match Failed.catch(|| middle_alloc_and_propagate()) {
+  match Failed::catch(|| middle_alloc_and_propagate()) {
     Ok(_) -> false,
-    Err(e) -> e.kind == ErrorKind.Io && e.message == "failed:mid_frame_buf_heap_local_string",
+    Err(e) -> e.kind == ErrorKind::Io && e.message == "failed:mid_frame_buf_heap_local_string",
   }
 }
 
@@ -420,7 +420,7 @@ fn main() with(Console, Sys, Ffi) {
   assert(total > 0);
   assert(unwound);
   assert_eq(after, before);
-  Console.println("zero_leak_sys_ok");
+  Console::println("zero_leak_sys_ok");
 }
 "#;
   let gob = gob_binary();
@@ -456,8 +456,8 @@ fn main() with(Console, Sys, Ffi) {
 #[test]
 fn e2e_error_kind_map_err_or_fail_and_cwd_wasi_unsupported() {
   let src = r#"
-use std.testing.{assert, assert_eq};
-use std.sys.Sys;
+use std::testing::{assert, assert_eq};
+use std::sys::Sys;
 
 enum ParseErr derive(Eq, Show) {
   Empty,
@@ -466,70 +466,70 @@ enum ParseErr derive(Eq, Show) {
 
 fn parse_pos(s: String) -> Result[i64, ParseErr] {
   if is_empty(s) {
-    Err(ParseErr.Empty)
+    Err(ParseErr::Empty)
   } else if s == "42" {
     Ok(42)
   } else {
-    Err(ParseErr.BadDigit(s))
+    Err(ParseErr::BadDigit(s))
   }
 }
 
 fn load_num(s: String) -> i64 with(Failed[Error]) {
   parse_pos(s)
-    .(Result.map_err)(|e| match e {
-      ParseErr.Empty -> error.new(ErrorKind.InvalidInput, "empty input"),
-      ParseErr.BadDigit(raw) -> error.new(ErrorKind.InvalidData, "bad: {raw}"),
+    .(Result::map_err)(|e| match e {
+      ParseErr::Empty -> error::new(ErrorKind::InvalidInput, "empty input"),
+      ParseErr::BadDigit(raw) -> error::new(ErrorKind::InvalidData, "bad: {raw}"),
     })
-    .(Result.or_fail)()
+    .(Result::or_fail)()
 }
 
 fn read_cwd_direct() -> String with(Sys, Failed[Error]) {
-  Sys.cwd()
+  Sys::cwd()
 }
 
 fn main() with(Console, Sys) {
-  // 1. error.new / error.other and ErrorKind equality
-  let e1 = error.new(ErrorKind.NotFound, "missing");
-  let e2 = error.other("misc");
-  assert_eq(e1.kind, ErrorKind.NotFound);
+  // 1. error::new / error::other and ErrorKind equality
+  let e1 = error::new(ErrorKind::NotFound, "missing");
+  let e2 = error::other("misc");
+  assert_eq(e1.kind, ErrorKind::NotFound);
   assert_eq(e1.message, "missing");
-  assert_eq(e2.kind, ErrorKind.Other);
+  assert_eq(e2.kind, ErrorKind::Other);
   assert_eq(e2.message, "misc");
 
-  // 2. Result.map_err + Result.or_fail + Failed.catch promotion
-  assert_eq(Failed.catch(|| load_num("42")), Ok(42));
-  match Failed.catch(|| load_num("")) {
+  // 2. Result::map_err + Result::or_fail + Failed::catch promotion
+  assert_eq(Failed::catch(|| load_num("42")), Ok(42));
+  match Failed::catch(|| load_num("")) {
     Ok(_) -> assert(false),
     Err(e) -> {
-      assert_eq(e.kind, ErrorKind.InvalidInput);
+      assert_eq(e.kind, ErrorKind::InvalidInput);
       assert_eq(e.message, "empty input");
     },
   };
-  match Failed.catch(|| load_num("abc")) {
+  match Failed::catch(|| load_num("abc")) {
     Ok(_) -> assert(false),
     Err(e) -> {
-      assert_eq(e.kind, ErrorKind.InvalidData);
+      assert_eq(e.kind, ErrorKind::InvalidData);
       assert_eq(e.message, "bad: abc");
     },
   };
 
   // 3. ADL `map_err` on Result
-  let mapped = parse_pos("").map_err(|_| error.other("adl"));
+  let mapped = parse_pos("").map_err(|_| error::other("adl"));
   match mapped {
     Ok(_) -> assert(false),
-    Err(e) -> assert_eq(e, error.other("adl")),
+    Err(e) -> assert_eq(e, error::other("adl")),
   };
 
-  // 4. Direct `with(Sys, Failed[Error])` call to `Sys.cwd()`
-  match Failed.catch(|| read_cwd_direct()) {
+  // 4. Direct `with(Sys, Failed[Error])` call to `Sys::cwd()`
+  match Failed::catch(|| read_cwd_direct()) {
     Ok(p) -> assert(!is_empty(p)),
     Err(e) -> {
-      assert_eq(e.kind, ErrorKind.Unsupported);
+      assert_eq(e.kind, ErrorKind::Unsupported);
       assert_eq(e.message, "cwd is not supported on wasi");
     },
   };
 
-  Console.println("error_alignment_ok");
+  Console::println("error_alignment_ok");
 }
 "#;
   let gob = gob_binary();

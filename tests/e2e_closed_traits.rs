@@ -176,10 +176,10 @@ fn rejects_unsatisfied_or_non_closed_trait_bounds_with_e0303() {
   let cases = [
     // Map key missing derive(Hash, Eq)
     r#"
-      use std.collections.map.Map;
+      use std::collections::map::Map;
       type RawKey = (id: i64);
       fn f() -> usize {
-        let m: Map[RawKey, String] = map.new();
+        let m: Map[RawKey, String] = map::new();
         len(m)
       }
     "#,
@@ -232,9 +232,9 @@ fn rejects_unsatisfied_or_non_closed_trait_bounds_with_e0303() {
 #[test]
 fn derive_closed_traits_nested_containers_and_generic_bounds_wasi_and_native() {
   let src = r#"
-use std.collections.map.Map;
-use std.collections.set.Set;
-use std.testing.assert;
+use std::collections::map::Map;
+use std::collections::set::Set;
+use std::testing::assert;
 
 type Point = (x: i64, y: i64) derive(Eq, Ord, Hash, Show);
 
@@ -248,7 +248,7 @@ fn contains[T: Eq](xs: Vec[T], target: T) -> bool {
 }
 
 fn join_show[T: Show](xs: Vec[T], sep: String) -> String {
-  xs.map(|x| to_string(x)).(string.join)(sep)
+  xs.map(|x| to_string(x)).(string::join)(sep)
 }
 
 fn max_pair[T: Ord](a: T, b: T) -> T {
@@ -262,26 +262,26 @@ fn main() with(Console) {
   assert(contains(pts, (3, 4)));
   assert(!contains(pts, (9, 9)));
 
-  let cmds: Vec[Option[Command]] = [Some(Command.Move(p1)), None, Some(Command.Reset)];
-  assert(contains(cmds, Some(Command.Reset)));
+  let cmds: Vec[Option[Command]] = [Some(Command::Move(p1)), None, Some(Command::Reset)];
+  assert(contains(cmds, Some(Command::Reset)));
 
   let arr_a: Array[Point, 2] = [p1, p2];
   let arr_b: Array[Point, 2] = [(1, 2), (3, 4)];
   assert(arr_a == arr_b);
 
-  let m: Map[Point, String] = map.new()
-    .(map.insert)(p1, "origin-ish")
-    .(map.insert)(p2, "target");
-  let label = map.get(m, (3, 4)).get_or("missing");
+  let m: Map[Point, String] = map::new()
+    .(map::insert)(p1, "origin-ish")
+    .(map::insert)(p2, "target");
+  let label = map::get(m, (3, 4)).get_or("missing");
   assert(label == "target");
 
   let top = max_pair(p1, p2);
   assert(top == p2);
 
   let s_pts = join_show(pts, "; ");
-  let s_cmds = join_show([Command.Move(p1), Command.Reset], " | ");
+  let s_cmds = join_show([Command::Move(p1), Command::Reset], " | ");
   let s_arr = to_string(arr_a);
-  Console.println("{s_pts} :: {s_cmds} :: {s_arr} :: {label}");
+  Console::println("{s_pts} :: {s_cmds} :: {s_arr} :: {label}");
 }
 "#;
 
@@ -306,11 +306,11 @@ fn main() with(Console) {
 #[test]
 fn type_directed_prelude_static_dispatch_wasi_native_and_zero_leak() {
   let src = r#"
-use std.collections.deque.Deque;
-use std.collections.grid.{self, Grid};
-use std.collections.map.Map;
-use std.collections.set.Set;
-use std.testing.assert;
+use std::collections::deque::Deque;
+use std::collections::grid::{self, Grid};
+use std::collections::map::Map;
+use std::collections::set::Set;
+use std::testing::assert;
 
 fn parse_pos(n: i64) -> Option[i64] {
   if n > 0 { Some(n) } else { None }
@@ -333,7 +333,7 @@ fn main() with(Console) {
 
   let opt_short = parse_pos(-3)
     .and_then(|x| {
-      Console.println("MUST_NOT_RUN");
+      Console::println("MUST_NOT_RUN");
       Some(x)
     })
     .get_or_else(|| 99);
@@ -348,14 +348,14 @@ fn main() with(Console) {
   let res_err: Result[i64, String] = Err("boom");
   let res_short = res_err
     .and_then(|x| {
-      Console.println("MUST_NOT_RUN");
+      Console::println("MUST_NOT_RUN");
       check_even(x)
     })
     .get_or_else(|e| "caught:{e}");
   assert(res_short == "caught:boom");
 
   // 2. Type-directed len / is_empty across built-in collections including Grid
-  let g = grid.new[i64](4, 3, 1);
+  let g = grid::new[i64](4, 3, 1);
   assert(len(g) == 12 && !is_empty(g));
 
   // 3. Type-directed to_string
@@ -367,13 +367,13 @@ fn main() with(Console) {
   let st: Set[i64] = [1, 2, 2, 3, 3, 3].collect();
   let mp: Map[i64, String] = (1..=3).map(|k| (k, "v{k}")).collect();
   let dq: Deque[i64] = (0..3).collect();
-  let chars_str: String = string.chars("a-b-c").filter(|c| c != '-').collect();
+  let chars_str: String = string::chars("a-b-c").filter(|c| c != '-').collect();
 
   assert(len(v) == 4 && len(st) == 3 && len(mp) == 3 && len(dq) == 3);
-  assert(map.get(mp, 2).get_or("") == "v2");
+  assert(map::get(mp, 2).get_or("") == "v2");
   assert(chars_str == "abc");
 
-  Console.println("{opt_val}:{opt_short}:{res_chained}:{res_short}:{chars_str}");
+  Console::println("{opt_val}:{opt_short}:{res_chained}:{res_short}:{chars_str}");
 }
 "#;
 
@@ -383,11 +383,11 @@ fn main() with(Console) {
   // Dedicated zero-leak RC telemetry check for `and_then` / `get_or_else` / `to_string` / `collect`
   // on heap `String`s and built-in scalar-valued containers.
   let rc_src = r#"
-use std.collections.deque.Deque;
-use std.collections.grid.{self, Grid};
-use std.collections.map.Map;
-use std.collections.set.Set;
-use std.testing.assert;
+use std::collections::deque::Deque;
+use std::collections::grid::{self, Grid};
+use std::collections::map::Map;
+use std::collections::set::Set;
+use std::testing::assert;
 
 fn wrap_str(n: i64) -> Result[String, String] {
   if n > 0 { Ok("ok:{n}") } else { Err("bad:{n}") }
@@ -406,8 +406,8 @@ fn main() {
   let st: Set[i64] = [1, 2, 2, 3].collect();
   let mp: Map[i64, i64] = (1..=3).map(|k| (k, k * 10)).collect();
   let dq: Deque[i64] = (0..3).collect();
-  let g = grid.new[i64](3, 2, 0);
-  let cs: String = string.chars("a-b-c").filter(|ch| ch != '-').collect();
+  let g = grid::new[i64](3, 2, 0);
+  let cs: String = string::chars("a-b-c").filter(|ch| ch != '-').collect();
   assert(len(v) == 4 && len(st) == 3 && len(mp) == 3 && len(dq) == 3 && len(g) == 6 && cs == "abc");
 }
 "#;

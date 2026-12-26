@@ -86,15 +86,15 @@ fn run_source_on_wasi_and_native(tag: &str, source: &str) -> String {
 #[test]
 fn e2e_stdlib_adl_pipelines_wasi_and_native() {
   let src = r#"
-use std.collections.bitset.BitSet;
-use std.collections.deque.Deque;
-use std.collections.grid.{self, Grid};
-use std.collections.heap.Heap;
-use std.collections.map.Map;
-use std.collections.nonempty.NonEmpty;
-use std.collections.set.Set;
-use std.collections.sorted_map.SortedMap;
-use std.testing.{assert, assert_eq};
+use std::collections::bitset::BitSet;
+use std::collections::deque::Deque;
+use std::collections::grid::{self, Grid};
+use std::collections::heap::Heap;
+use std::collections::map::Map;
+use std::collections::nonempty::NonEmpty;
+use std::collections::set::Set;
+use std::collections::sorted_map::SortedMap;
+use std::testing::{assert, assert_eq};
 
 fn reverse_generic[T](xs: Vec[T]) -> Vec[T] {
   xs.reverse()
@@ -147,7 +147,7 @@ fn main() with(Console) {
   assert_eq(sub2.to_vec(), [30, 40]);
 
   // 3. Map & Set & SortedMap ADL
-  let m: Map[String, i64] = map.new().insert("a", 10).insert("b", 20);
+  let m: Map[String, i64] = map::new().insert("a", 10).insert("b", 20);
   assert_eq(m.get("a").get_or(0), 10);
   assert(m.contains("b"));
   let m2 = m.remove("a");
@@ -155,35 +155,35 @@ fn main() with(Console) {
   assert_eq(len(m2.keys()), 1usize);
   assert_eq(len(m2.values()), 1usize);
 
-  let st: Set[i64] = set.new().insert(7).insert(8).remove(7);
+  let st: Set[i64] = set::new().insert(7).insert(8).remove(7);
   assert(st.contains(8));
   assert_eq(st.to_vec(), [8]);
 
-  let sm: SortedMap[i64, String] = sorted_map.new().insert(2, "b").insert(1, "a");
+  let sm: SortedMap[i64, String] = sorted_map::new().insert(2, "b").insert(1, "a");
   assert_eq(sm.get(1), Some("a"));
   assert_eq(sm.min_key(), Some(1));
   assert_eq(sm.keys(), [1, 2]);
 
   // 4. Deque, Heap, BitSet, Grid, NonEmpty ADL
-  let dq: Deque[i64] = deque.new().push_back(2).push_front(1);
+  let dq: Deque[i64] = deque::new().push_back(2).push_front(1);
   assert_eq(dq.get(0usize), Some(1));
   let (_, front_val) = dq.pop_front();
   assert_eq(front_val, Some(1));
 
-  let hp: Heap[i64] = heap.new().push(5).push(2).push(8);
+  let hp: Heap[i64] = heap::new().push(5).push(2).push(8);
   assert_eq(hp.peek(), Some(2));
 
-  let bs = BitSet.new(16usize).set(3usize).set(9usize).clear(3usize);
+  let bs = BitSet::new(16usize).set(3usize).set(9usize).clear(3usize);
   assert(!(bs.get(3usize)));
   assert(bs.get(9usize));
   assert_eq(bs.count_ones(), 1usize);
 
-  let g = grid.new(3, 2, 0).set(2, 1, 42);
+  let g = grid::new(3, 2, 0).set(2, 1, 42);
   assert_eq(g.width(), 3usize);
   assert_eq(g.height(), 2usize);
   assert_eq(g.get(2, 1), Some(42));
 
-  let ne = nonempty.new(11, [22]).push(33);
+  let ne = nonempty::new(11, [22]).push(33);
   assert_eq(ne.head(), 11);
   assert_eq(ne.get(1usize), Some(22));
 
@@ -198,10 +198,10 @@ fn main() with(Console) {
   let arr2 = arr.set(1usize, 250);
   assert_eq(arr2.get(1usize), 250);
 
-  let ok_v = handle { try_opt_adl(Some(77)) } { Failed[String].raise(_) -> 0 };
+  let ok_v = handle { try_opt_adl(Some(77)) } { Failed[String]::raise(_) -> 0 };
   assert_eq(ok_v, 77);
 
-  Console.println("stdlib-adl-ok:{processed}:{ok_v}");
+  Console::println("stdlib-adl-ok:{processed}:{ok_v}");
 }
 "#;
 
@@ -296,8 +296,8 @@ pub fn unwrap_box[T](b: Boxed[T]) -> T {
 
 pub fn toggle(l: Light) -> Light {
   match l {
-    Light.Red -> Light.Green,
-    Light.Green -> Light.Red,
+    Light::Red -> Light::Green,
+    Light::Green -> Light::Red,
   }
 }
 "#,
@@ -305,10 +305,10 @@ pub fn toggle(l: Light) -> Light {
   .expect("write wrap.gob");
 
   let main_src = r#"
-use math.vec3.Vec3;
-use math.vec2.Vec2;
-use math.wrap.{Boxed, Light};
-use std.testing.{assert, assert_eq};
+use math::vec3::Vec3;
+use math::vec2::Vec2;
+use math::wrap::{Boxed, Light};
+use std::testing::{assert, assert_eq};
 
 fn main() with(Console) {
   // Only types were imported; `scale`, `add`, `norm_sq`, `len` (on Vec2), `unwrap_box`, `toggle` resolve via ADL!
@@ -324,11 +324,11 @@ fn main() with(Console) {
   // Generic nominal type + enum ADL
   let bx = Boxed(42);
   let bv = bx.unwrap_box();
-  let next_light = Light.Red.toggle();
+  let next_light = Light::Red.toggle();
 
   // Explicit module-qualified and type-qualified calls also work
-  let mq = math.vec3.scale(Vec3(2.0, 0.0, 0.0), 3.0);
-  let tq = Vec3.scale(Vec3(2.0, 0.0, 0.0), 3.0);
+  let mq = math::vec3::scale(Vec3(2.0, 0.0, 0.0), 3.0);
+  let tq = Vec3::scale(Vec3(2.0, 0.0, 0.0), 3.0);
 
   assert_eq(r3, Vec3(2.0, 5.0, 6.0));
   assert_eq(r2, Vec2(7.0, 8.0));
@@ -336,10 +336,10 @@ fn main() with(Console) {
   assert(l2 == 25.0);
   assert_eq(n_xs, 3usize);
   assert_eq(bv, 42);
-  assert_eq(next_light, Light.Green);
+  assert_eq(next_light, Light::Green);
   assert_eq(mq, tq);
 
-  Console.println("{r3}|{r2}|{n3}|{l2}|{n_xs}|{bv}|{next_light}");
+  Console::println("{r3}|{r2}|{n3}|{l2}|{n_xs}|{bv}|{next_light}");
 }
 "#;
 
@@ -371,12 +371,12 @@ fn main() with(Console) {
   let output = run_file_on_wasi_and_native(&main_path);
   assert_eq!(
     output,
-    "Vec3(x: 2.0, y: 5.0, z: 6.0)|Vec2(x: 7.0, y: 8.0)|9.0|25.0|3|42|Light.Green"
+    "Vec3(x: 2.0, y: 5.0, z: 6.0)|Vec2(x: 7.0, y: 8.0)|9.0|25.0|3|42|Light::Green"
   );
 
   // Private visibility enforcement: private `secret_sum` and `internal_mul` MUST NOT be exposed via ADL.
   let private_adl_src = r#"
-use math.vec3.Vec3;
+use math::vec3::Vec3;
 fn main() {
   let _ = Vec3(1.0, 2.0, 3.0).secret_sum();
 }
@@ -392,9 +392,9 @@ fn main() {
   );
 
   let private_type_qual_src = r#"
-use math.vec3.Vec3;
+use math::vec3::Vec3;
 fn main() {
-  let _ = Vec3.secret_sum(Vec3(1.0, 2.0, 3.0));
+  let _ = Vec3::secret_sum(Vec3(1.0, 2.0, 3.0));
 }
 "#;
   let priv_tq_path = dir.join("priv_tq.gob");
@@ -409,7 +409,7 @@ fn main() {
 
   // Non-first argument must NOT trigger ADL (`add(1.0, Vec3(...))`, `from_scalar(1.0)`).
   let non_first_arg_src = r#"
-use math.vec3.Vec3;
+use math::vec3::Vec3;
 fn main() {
   let _ = add(1.0, Vec3(1.0, 2.0, 3.0));
 }
@@ -426,7 +426,7 @@ fn main() {
 
   // Public fn in defining module whose first param doesn't match `arg0` gives candidate hint.
   let bad_first_param_src = r#"
-use math.vec3.Vec3;
+use math::vec3::Vec3;
 fn main() {
   let _ = Vec3(1.0, 2.0, 3.0).from_scalar();
 }
@@ -439,7 +439,7 @@ fn main() {
   assert!(
     errs_bfp.iter().any(|e| {
       e.error_code == E0202_TYPE_MISMATCH
-        && e.hint.as_deref().unwrap_or("").contains("math.vec3.from_scalar")
+        && e.hint.as_deref().unwrap_or("").contains("math::vec3.from_scalar")
     }),
     "expected E0202 with candidate hint for mismatched first param, got: {errs_bfp:?}"
   );
@@ -470,24 +470,24 @@ pub fn shift(v: Vec3, dx: f64) -> Vec3 {
   .expect("write vec3.gob");
 
   let main_src = r#"
-use math.vec3.Vec3;
-use std.testing.{assert, assert_eq};
+use math::vec3::Vec3;
+use std::testing::{assert, assert_eq};
 
 type LocalBox = (n: i64) derive(Eq, Show);
 type LocalA = (a: i64) derive(Eq, Show);
 type LocalB = (b: i64) derive(Eq, Show);
 
-// 1. Local `scale(Vec3, f64)` MUST take precedence over ADL `math.vec3.scale(Vec3, f64)`.
+// 1. Local `scale(Vec3, f64)` MUST take precedence over ADL `math::vec3.scale(Vec3, f64)`.
 fn scale(v: Vec3, s: f64) -> Vec3 {
   Vec3(v.x * s + 100.0, v.y * s, v.z * s)
 }
 
-// 2. Local `dedup(LocalBox)` does NOT match `Vec[i64]`, so `Vec[i64].dedup()` falls back to ADL `std.collections.vec.dedup`.
+// 2. Local `dedup(LocalBox)` does NOT match `Vec[i64]`, so `Vec[i64].dedup()` falls back to ADL `std::collections::vec::dedup`.
 fn dedup(b: LocalBox) -> LocalBox {
   LocalBox(b.n * 10)
 }
 
-// 3. Multi-overload lexical `push` for `LocalA` and `LocalB` falls back to ADL `std.collections.vec.push` for `Vec[i64]`.
+// 3. Multi-overload lexical `push` for `LocalA` and `LocalB` falls back to ADL `std::collections::vec::push` for `Vec[i64]`.
 fn push(x: LocalA, v: i64) -> LocalA { LocalA(x.a + v) }
 fn push(x: LocalB, v: i64) -> LocalB { LocalB(x.b + v) }
 
@@ -518,7 +518,7 @@ fn main() with(Console) {
   assert_eq(Some(5).get_or(0), 5);
   assert_eq(to_string(42), "42");
 
-  Console.println("prec-ok:{v}:{b}:{v_pushed}:{rev_sum}");
+  Console::println("prec-ok:{v}:{b}:{v_pushed}:{rev_sum}");
 }
 "#;
   let main_path = dir.join("main.gob");
@@ -546,15 +546,15 @@ fn typeck_enforces_adl_non_triggers_and_ambiguity_diagnostics() {
     assert!(
       errs.iter().any(|e| {
         e.error_code == E0203_UNDEFINED_SYMBOL
-          && e.hint.as_deref().unwrap_or("").contains("vec.push")
+          && e.hint.as_deref().unwrap_or("").contains("vec::push")
       }),
-      "expected E0203 with vec.push hint for `{bad_empty}`, got: {errs:?}"
+      "expected E0203 with vec::push hint for `{bad_empty}`, got: {errs:?}"
     );
   }
 
   // Meanwhile `vec.push([], 1)` and typed `let xs: Vec[i64] = []; xs.push(1)` MUST succeed.
   for good_empty in [
-    "fn f() -> Vec[i64] { vec.push([], 1) }",
+    "fn f() -> Vec[i64] { vec::push([], 1) }",
     "fn f() -> Vec[i64] { let xs: Vec[i64] = []; xs.push(1) }",
   ] {
     let ast = parse_source("good_empty.gob", good_empty).unwrap();
@@ -601,7 +601,7 @@ fn f(xs: Vec[i64]) -> Vec[Vec[i64]] {
 "#;
   let ast_ca = parse_source("ctor_adl.gob", bad_ctor_adl).unwrap();
   let errs_ca = check_program("ctor_adl.gob", bad_ctor_adl, &ast_ca)
-    .expect_err("vec.repeat constructor must not trigger ADL");
+    .expect_err("vec::repeat constructor must not trigger ADL");
   assert!(
     errs_ca.iter().any(|e| e.error_code == E0203_UNDEFINED_SYMBOL),
     "expected E0203 for constructor non-ADL, got: {errs_ca:?}"
@@ -629,7 +629,7 @@ pub fn process[T](x: T) -> i64 {
   .expect("write ambig.gob");
 
   let ambig_main = r#"
-use math.ambig.Token;
+use math::ambig::Token;
 fn main() {
   let _ = Token(7).process();
 }
@@ -643,9 +643,9 @@ fn main() {
     errs_am.iter().any(|e| {
       e.error_code == E0202_TYPE_MISMATCH
         && e.message.contains("ambiguous")
-        && e.hint.as_deref().unwrap_or("").contains("math.ambig.process")
+        && e.hint.as_deref().unwrap_or("").contains("math::ambig.process")
     }),
-    "expected ambiguity E0202 suggesting math.ambig.process, got: {errs_am:?}"
+    "expected ambiguity E0202 suggesting math::ambig.process, got: {errs_am:?}"
   );
 
   let _ = fs::remove_dir_all(&dir);

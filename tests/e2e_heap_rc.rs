@@ -129,7 +129,7 @@ fn heap_scalar_ordering_cow_and_zero_leak_dual_backend() {
   let body = r#"
 fn run_all() with(Console) {
   // i64 ordering + CoW + pop/peek
-  let h0: Heap[i64] = heap.new();
+  let h0: Heap[i64] = heap::new();
   let h1 = h0.push(40).push(-5).push(12).push(0).push(7);
   let h_alias = h1.push(-100);
   let p1 = h1.peek().get_or(999);
@@ -142,26 +142,26 @@ fn run_all() with(Console) {
   let v3 = m3.get_or(999);
 
   // i32 negative ordering (verifies sext on Native LLVM, not zext)
-  let hi32 = heap.new[i32]().push(5i32).push(-1i32).push(-100i32).push(0i32);
+  let hi32 = heap::new[i32]().push(5i32).push(-1i32).push(-100i32).push(0i32);
   let (hi32_2, i1) = hi32.pop();
   let (_, i2) = hi32_2.pop();
 
   // u32 full range (verifies zext on Wasm, not sext)
-  let hu32 = heap.new[u32]().push(4294967295u32).push(10u32).push(0u32).push(42u32);
+  let hu32 = heap::new[u32]().push(4294967295u32).push(10u32).push(0u32).push(42u32);
   let (hu32_2, u1) = hu32.pop();
   let (_, u2) = hu32_2.pop();
 
   // u8, u16, bool, char
-  let hb = heap.new[bool]().push(true).push(false).peek().get_or(true);
-  let hc = heap.new[char]().push('z').push('a').peek().get_or('?');
-  let hu8 = heap.new[u8]().push(250u8).push(3u8).peek().get_or(0u8);
-  let hu16 = heap.new[u16]().push(60000u16).push(7u16).peek().get_or(0u16);
+  let hb = heap::new[bool]().push(true).push(false).peek().get_or(true);
+  let hc = heap::new[char]().push('z').push('a').peek().get_or('?');
+  let hu8 = heap::new[u8]().push(250u8).push(3u8).peek().get_or(0u8);
+  let hu16 = heap::new[u16]().push(60000u16).push(7u16).peek().get_or(0u16);
 
-  Console.println("{p1},{p_alias},{v1},{v2},{v3},{len(h4)}|{i1.get_or(0i32)},{i2.get_or(0i32)}|{u1.get_or(0u32)},{u2.get_or(0u32)}|{hb},{hc},{hu8},{hu16}");
+  Console::println("{p1},{p_alias},{v1},{v2},{v3},{len(h4)}|{i1.get_or(0i32)},{i2.get_or(0i32)}|{u1.get_or(0u32)},{u2.get_or(0u32)}|{hb},{hc},{hu8},{hu16}");
 }
 "#;
   let expected = "-5,-100,-5,0,7,2|-100,-1|0,10|false,a,3,7\n";
-  let wasm_src = format!("use std.collections.heap.{{self, Heap}};\n{body}\nfn main() with(Console) {{ run_all(); }}\n");
+  let wasm_src = format!("use std::collections::heap::{{self, Heap}};\n{body}\nfn main() with(Console) {{ run_all(); }}\n");
   let (wcode, wout, wlive) = run_wasm_checked(&wasm_src);
   assert_eq!(wcode, 0);
   assert_eq!(wout, expected);
@@ -174,7 +174,7 @@ fn run_all() with(Console) {
   let _ = optimize_llvm_ir(&raw_ll, OptLevel::O2).expect("LLVM opt -O2 must pass");
 
   let native_src = format!(
-    r#"use std.collections.heap.{{self, Heap}};
+    r#"use std::collections::heap::{{self, Heap}};
 extern "C" {{
   fn gob_alloc_telemetry_enabled() -> i32;
   fn gob_get_live_allocs() -> i64;
@@ -211,13 +211,13 @@ fn main() with(Console, Ffi) {{
 #[test]
 fn heap_rejects_non_scalar_types_with_e0208() {
   let cases = [
-    ("string_explicit", "use std.collections.heap;\nfn main() { let _h = heap.new[String](); }"),
-    ("string_inferred", "use std.collections.heap;\nfn main() { let _h = heap.new().push(\"hi\"); }"),
-    ("u64_explicit", "use std.collections.heap;\nfn main() { let _h = heap.new[u64](); }"),
-    ("f64_explicit", "use std.collections.heap;\nfn main() { let _h = heap.new[f64](); }"),
-    ("usize_explicit", "use std.collections.heap;\nfn main() { let _h = heap.new[usize](); }"),
-    ("fn_explicit", "use std.collections.heap;\nfn main() { let _h = heap.new[fn(i64) -> i64](); }"),
-    ("vec_explicit", "use std.collections.heap;\nfn main() { let _h = heap.new[Vec[i64]](); }"),
+    ("string_explicit", "use std::collections::heap;\nfn main() { let _h = heap::new[String](); }"),
+    ("string_inferred", "use std::collections::heap;\nfn main() { let _h = heap::new().push(\"hi\"); }"),
+    ("u64_explicit", "use std::collections::heap;\nfn main() { let _h = heap::new[u64](); }"),
+    ("f64_explicit", "use std::collections::heap;\nfn main() { let _h = heap::new[f64](); }"),
+    ("usize_explicit", "use std::collections::heap;\nfn main() { let _h = heap::new[usize](); }"),
+    ("fn_explicit", "use std::collections::heap;\nfn main() { let _h = heap::new[fn(i64) -> i64](); }"),
+    ("vec_explicit", "use std::collections::heap;\nfn main() { let _h = heap::new[Vec[i64]](); }"),
   ];
   for (name, src) in cases {
     let ast = parse_source("neg_heap.gob", src).expect("parse ok");

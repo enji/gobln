@@ -168,7 +168,7 @@ fn assert_traps_on_both_targets(name: &str, src: &str) {
 #[test]
 fn e2e_short_circuit_consumers_find_map_position_nth_wasi_and_native() {
   let src = r#"
-use std.testing.{assert, assert_eq};
+use std::testing::{assert, assert_eq};
 
 effect Trace {
   fn visit(x: i64);
@@ -176,14 +176,14 @@ effect Trace {
 
 fn find_first_even_doubled(xs: Vec[i64]) -> Option[i64] with(Trace) {
   xs.find_map(|x| {
-    Trace.visit(x);
-    if x % 2 == 0 { Option.Some(x * 2) } else { Option.None }
+    Trace::visit(x);
+    if x % 2 == 0 { Option::Some(x * 2) } else { Option::None }
   })
 }
 
 fn find_pos_with_trace(xs: Vec[i64], target: i64) -> Option[usize] with(Trace) {
   xs.position(|x| {
-    Trace.visit(x);
+    Trace::visit(x);
     x == target
   })
 }
@@ -192,13 +192,13 @@ fn main() with(Console) {
   // 1. find_map on bounded inputs: finds first Some, stops early without visiting remaining elements
   let mut_visits_log = handle {
     let found = find_first_even_doubled([1, 3, 4, 6, 8]);
-    assert_eq(found, Option.Some(8));
+    assert_eq(found, Option::Some(8));
     let none = find_first_even_doubled([1, 3, 5]);
-    assert_eq(none, Option.None);
+    assert_eq(none, Option::None);
     "done"
   } {
-    Trace.visit(x) -> {
-      Console.println("v:{x}");
+    Trace::visit(x) -> {
+      Console::println("v:{x}");
       resume(())
     }
   };
@@ -206,49 +206,49 @@ fn main() with(Console) {
 
   // 2. find_map on unbounded RangeFrom `0..`
   let first_sq_over_20 = (0..).find_map(|n| {
-    if n * n > 20 { Option.Some(n * n) } else { Option.None }
+    if n * n > 20 { Option::Some(n * n) } else { Option::None }
   });
-  assert_eq(first_sq_over_20, Option.Some(25));
+  assert_eq(first_sq_over_20, Option::Some(25));
 
   // 3. find_map returning heap-allocated String
   let found_str = ["a", "bb", "ccc", "dddd"].find_map(|s| {
-    if len(s) == 3usize { Option.Some("hit:{s}") } else { Option.None }
+    if len(s) == 3usize { Option::Some("hit:{s}") } else { Option::None }
   });
-  assert_eq(found_str, Option.Some("hit:ccc"));
+  assert_eq(found_str, Option::Some("hit:ccc"));
 
   // 4. position on bounded inputs and `0..` + effect propagation & early exit
   let _ = handle {
     let p1 = find_pos_with_trace([10, 20, 30, 40], 30);
-    assert_eq(p1, Option.Some(2usize));
+    assert_eq(p1, Option::Some(2usize));
     let p2 = find_pos_with_trace([10, 20], 99);
-    assert_eq(p2, Option.None);
+    assert_eq(p2, Option::None);
   } {
-    Trace.visit(x) -> {
-      Console.println("p:{x}");
+    Trace::visit(x) -> {
+      Console::println("p:{x}");
       resume(())
     }
   };
   let p_inf = (0..).position(|x| x == 7);
-  assert_eq(p_inf, Option.Some(7usize));
+  assert_eq(p_inf, Option::Some(7usize));
   let p_filtered = (10..).filter(|x| x % 3 == 0).position(|x| x == 21);
   // 12 (0), 15 (1), 18 (2), 21 (3)
-  assert_eq(p_filtered, Option.Some(3usize));
+  assert_eq(p_filtered, Option::Some(3usize));
 
   // 5. nth on bounded inputs and `0..`
   let n0 = [100, 200, 300].nth(0usize);
   let n2 = [100, 200, 300].nth(2usize);
   let n3 = [100, 200, 300].nth(3usize);
-  assert_eq(n0, Option.Some(100));
-  assert_eq(n2, Option.Some(300));
-  assert_eq(n3, Option.None);
+  assert_eq(n0, Option::Some(100));
+  assert_eq(n2, Option::Some(300));
+  assert_eq(n3, Option::None);
 
   let n_inf = (0..).nth(10usize);
-  assert_eq(n_inf, Option.Some(10));
+  assert_eq(n_inf, Option::Some(10));
   let n_pipe = (0..).filter(|x| x % 2 == 1).nth(4usize);
   // 1, 3, 5, 7, 9
-  assert_eq(n_pipe, Option.Some(9));
+  assert_eq(n_pipe, Option::Some(9));
 
-  Console.println("short-circuit-ok");
+  Console::println("short-circuit-ok");
 }
 "#;
   let expected = "v:1\nv:3\nv:4\nv:1\nv:3\nv:5\np:10\np:20\np:30\np:10\np:20\nshort-circuit-ok\n";
@@ -257,7 +257,7 @@ fn main() with(Console) {
   // Verify O(1) / zero per-step heap allocations for `(0..).nth(n)` on Wasm telemetry:
   // `nth(5)` and `nth(1000)` perform the exact same allocation count (just 1 for the returned `Option.Some`).
   let nth_small_src = r#"
-use std.testing.assert;
+use std::testing::assert;
 
 fn main() {
   let x = (0..).nth(5usize).get_or(-1);
@@ -265,7 +265,7 @@ fn main() {
 }
 "#;
   let nth_large_src = r#"
-use std.testing.assert;
+use std::testing::assert;
 
 fn main() {
   let x = (0..).nth(1000usize).get_or(-1);
@@ -294,14 +294,14 @@ fn main() {
 #[test]
 fn e2e_fused_transformers_flat_map_flatten_step_by_chain_zip_wasi_and_native() {
   let src = r#"
-use std.testing.{assert, assert_eq};
+use std::testing::{assert, assert_eq};
 
 effect Logger {
   fn log(n: i64);
 }
 
 fn expand_logged(n: i64) -> Vec[i64] with(Logger) {
-  Logger.log(n);
+  Logger::log(n);
   [n, n * 10]
 }
 
@@ -319,14 +319,14 @@ fn main() with(Console) {
   let fm_inf = (1..).flat_map(|n| 0..n).take(6usize);
   assert_eq(fm_inf, [0, 0, 1, 0, 1, 2]);
   let fm_inf_nth = (1..).flat_map(|n| 0..n).nth(5usize);
-  assert_eq(fm_inf_nth, Option.Some(2));
+  assert_eq(fm_inf_nth, Option::Some(2));
 
   // 3. flat_map with Vec-returning closure & effect propagation
   let fm_eff = handle {
     [1, 2, 3].flat_map(|n| expand_logged(n)).take(4usize)
   } {
-    Logger.log(n) -> {
-      Console.println("fm:{n}");
+    Logger::log(n) -> {
+      Console::println("fm:{n}");
       resume(())
     }
   };
@@ -399,7 +399,7 @@ fn main() with(Console) {
   assert_eq(zwi[2].0, 12);
   assert_eq(zwi[2].1, 2usize);
 
-  Console.println("transformers-ok");
+  Console::println("transformers-ok");
 }
 "#;
   // Note: `expand_logged(1)` yields 1, 10 (2 elems), `expand_logged(2)` yields 2, 20 (4 elems),
@@ -411,7 +411,7 @@ fn main() with(Console) {
 
   // Verify nested `flat_map(|n| 0..n).sum()` performs ZERO heap allocations (fused inner range loop!).
   let fused_flat_map_src = r#"
-use std.testing.assert;
+use std::testing::assert;
 
 fn main() {
   let s1 = (0..10).flat_map(|n| 0..n).sum();
@@ -434,8 +434,8 @@ fn main() {
 #[test]
 fn e2e_chunks_and_windows_vec_slice_cow_and_stack_view_wasi_and_native() {
   let src = r#"
-use std.collections.vec.Vec;
-use std.testing.{assert, assert_eq};
+use std::collections::vec::Vec;
+use std::testing::{assert, assert_eq};
 
 fn main() with(Console) {
   // 1. chunks([1, 2, 3, 4, 5], 2) -> [[1, 2], [3, 4], [5]]
@@ -464,7 +464,7 @@ fn main() with(Console) {
   assert_eq(len(short_wins), 0usize);
 
   // 3. Slice[T] inputs to both `windows` and `chunks` (type-directed static dispatch)
-  let sl: Slice[i64] = vec.slice(xs, 1usize, 5usize); // [2, 3, 4, 5]
+  let sl: Slice[i64] = vec::slice(xs, 1usize, 5usize); // [2, 3, 4, 5]
   let sl_chunk_sums = sl.chunks(3usize).map(|c| c.sum());
   assert_eq(sl_chunk_sums, [9, 5]);
   let sl_win_sums = sl.windows(2usize).map(|w| w[0] + w[1]);
@@ -479,7 +479,7 @@ fn main() with(Console) {
   assert_eq(rev_lens, [1usize, 2usize, 2usize]);
 
   // 6. CoW safety when mutating original Vec while `chunks` slices are live
-  let xs_pushed = vec.push(xs, 99);
+  let xs_pushed = vec::push(xs, 99);
   assert_eq(len(xs_pushed), 6usize);
   assert_eq(xs_pushed[5], 99);
   // Live slices in `cs` still see the immutable pre-mutation elements.
@@ -487,14 +487,14 @@ fn main() with(Console) {
   assert_eq(cs[2][0], 5);
   assert_eq(cs[0][0], 1);
 
-  Console.println("chunks-ok");
+  Console::println("chunks-ok");
 }
 "#;
   run_both_targets("chunks_windows", src, "chunks-ok\n");
 
   // Verify stack-view elision for non-escaping fused `chunks` consumer (0 Slice header heap allocs!).
   let stack_view_src = r#"
-use std.testing.assert;
+use std::testing::assert;
 
 fn main() {
   let xs: Vec[i64] = [1, 2, 3, 4, 5, 6, 7];
@@ -518,8 +518,8 @@ fn main() {
 #[test]
 fn e2e_native_zero_leak_rc_across_all_new_combinators() {
   let src = r#"
-use std.collections.vec.Vec;
-use std.testing.assert;
+use std::collections::vec::Vec;
+use std::testing::assert;
 
 extern "C" {
   fn gob_get_live_allocs() -> i64;
@@ -527,8 +527,8 @@ extern "C" {
 
 fn make_pair_vec(n: i64) -> Vec[i64] {
   let v0: Vec[i64] = [];
-  let v1 = vec.push(v0, n);
-  vec.push(v1, n * 10)
+  let v1 = vec::push(v0, n);
+  vec::push(v1, n * 10)
 }
 
 fn work() -> i64 {
@@ -536,10 +536,10 @@ fn work() -> i64 {
   let nums: Vec[i64] = [1, 2, 3, 4, 5];
 
   // 1. find_map with early exit on dynamic String Option
-  let fm = words.find_map(|w| if len(w) == 5usize { Option.Some("ok:{w}") } else { Option.None });
+  let fm = words.find_map(|w| if len(w) == 5usize { Option::Some("ok:{w}") } else { Option::None });
   let fm_len = match fm {
-    Option.Some(s) -> len(s),
-    Option.None -> 0usize,
+    Option::Some(s) -> len(s),
+    Option::None -> 0usize,
   };
 
   // 2. position & nth on String Vec
@@ -566,10 +566,10 @@ fn work() -> i64 {
   let win_sum = nums.windows(2usize).map(|w| w[0] + w[1]).sum();
   let chunk_sum = nums.chunks(2usize).map(|c| c.sum()).sum();
   let c0 = nums.chunks(2usize).nth(0usize);
-  let nums2 = vec.push(nums, 99);
+  let nums2 = vec::push(nums, 99);
   let c0_val = match c0 {
-    Option.Some(s) -> s[0],
-    Option.None -> 0,
+    Option::Some(s) -> s[0],
+    Option::None -> 0,
   };
 
   ((fm_len + pos + third_len + za + zb + zinf) as i64) + fm_sum + flat_sum + zfm + zwi_sum + win_sum + chunk_sum + c0_val + nums2[5]
@@ -580,7 +580,7 @@ fn main() with(Ffi, Console) {
   let res = work();
   let after = gob_get_live_allocs();
   assert(after == before);
-  Console.println("leak-free:{res}");
+  Console::println("leak-free:{res}");
 }
 "#;
   let bin = gob_binary();

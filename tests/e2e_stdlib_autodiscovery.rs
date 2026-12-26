@@ -55,21 +55,21 @@ fn embedded_stdlib_registry_is_sorted_and_discovers_cmdopt() {
     "STDLIB_MODULES must be strictly sorted lexicographically"
   );
   assert!(
-    STDLIB_MODULES.iter().any(|&(p, _)| p == "std.cmdopt"),
-    "stdlib/cmdopt.gob must be auto-discovered as std.cmdopt"
+    STDLIB_MODULES.iter().any(|&(p, _)| p == "std::cmdopt"),
+    "stdlib/cmdopt.gob must be auto-discovered as std::cmdopt"
   );
   assert!(
-    STDLIB_MODULES.iter().all(|&(p, _)| p != "prelude" && p != "std.prelude"),
+    STDLIB_MODULES.iter().all(|&(p, _)| p != "prelude" && p != "std::prelude"),
     "prelude.gob must be separated into STDLIB_PRELUDE, not STDLIB_MODULES"
   );
   assert!(
-    load_stdlib_module_source("std.cmdopt")
-      .expect("load std.cmdopt")
+    load_stdlib_module_source("std::cmdopt")
+      .expect("load std::cmdopt")
       .is_some()
   );
   assert!(
-    load_stdlib_module_source("std.nonexistent")
-      .expect("load std.nonexistent")
+    load_stdlib_module_source("std::nonexistent")
+      .expect("load std::nonexistent")
       .is_none()
   );
 }
@@ -80,32 +80,32 @@ fn e2e_pure_gob_stdlib_cmdopt_imports_dce_and_self_test_wasi_and_native() {
   let gob = gob_binary();
 
   let src = r#"
-use std.cmdopt;
-use std.cmdopt as cli;
-use std.cmdopt.{command, flag, opt, pos, parse_argv, require_opt};
-use std.io;
-use std.testing.{assert, assert_eq};
+use std::cmdopt;
+use std::cmdopt as cli;
+use std::cmdopt::{command, flag, opt, pos, parse_argv, require_opt};
+use std::io;
+use std::testing::{assert, assert_eq};
 
 fn main() with(Io) {
   let app = command("demo")
-    .(cmdopt.version)("1.2.3")
-    .(cli.add_flag)(flag("verbose").(cmdopt.short)('v'))
-    .(cli.add_opt)(opt("port").(cmdopt.short)('p').(cmdopt.default_val)("8080"))
-    .(cli.add_pos)(pos("file").(cmdopt.required)());
+    .(cmdopt::version)("1.2.3")
+    .(cli::add_flag)(flag("verbose").(cmdopt::short)('v'))
+    .(cli::add_opt)(opt("port").(cmdopt::short)('p').(cmdopt::default_val)("8080"))
+    .(cli::add_pos)(pos("file").(cmdopt::required)());
 
   let argv: Vec[String] = ["demo", "-v", "--port=9090", "input.gob"];
   match parse_argv(app, argv) {
     Err(e) -> {
-      io.eprintln(cmdopt.format_cli_error(e));
+      io::eprintln(cmdopt::format_cli_error(e));
       assert(false);
     },
     Ok(m) -> {
-      assert(cmdopt.has_flag(m, "verbose"));
+      assert(cmdopt::has_flag(m, "verbose"));
       let port = require_opt[u16](m, "port");
-      let file = cli.require_pos[String](m, "file");
+      let file = cli::require_pos[String](m, "file");
       assert_eq(port, Ok(9090u16));
       assert_eq(file, Ok("input.gob"));
-      io.println("cmdopt-ok:{port}:{file}");
+      io::println("cmdopt-ok:{port}:{file}");
     },
   }
 }
@@ -122,7 +122,7 @@ fn main() with(Io) {
   let ir = lower_program(&typed);
   assert!(
     !ir.functions.iter().any(|f| f.name.contains("_test_cli") || f.name.contains("render_help")),
-    "unused functions from std.cmdopt must be eliminated by post-IR DCE"
+    "unused functions from std::cmdopt must be eliminated by post-IR DCE"
   );
 
   for target in ["wasi", "native"] {
@@ -138,7 +138,7 @@ fn main() with(Io) {
     );
     assert_eq!(
       String::from_utf8_lossy(&out.stdout).trim(),
-      "cmdopt-ok:Result.Ok(9090):Result.Ok(input.gob)"
+      "cmdopt-ok:Result::Ok(9090):Result::Ok(input.gob)"
     );
   }
 
@@ -163,16 +163,16 @@ fn main() with(Io) {
 #[test]
 fn rejects_unknown_std_module_with_e0203() {
   for src in [
-    "use std.nonexistent;\nfn main() {}\n",
-    "use std.nonexistent.{foo};\nfn main() {}\n",
-    "use std.nonexistent.Foo;\nfn main() {}\n",
+    "use std::nonexistent;\nfn main() {}\n",
+    "use std::nonexistent::{foo};\nfn main() {}\n",
+    "use std::nonexistent::Foo;\nfn main() {}\n",
   ] {
     let ast = parse_source("unknown_std.gob", src).expect("parse");
     let errs = check_program("unknown_std.gob", src, &ast).expect_err("unknown std module must fail");
     assert!(
       errs
         .iter()
-        .any(|d| d.error_code == E0203_UNDEFINED_SYMBOL && d.message.contains("std.nonexistent")),
+        .any(|d| d.error_code == E0203_UNDEFINED_SYMBOL && d.message.contains("std::nonexistent")),
       "expected E0203 for unknown std module `{src}`, got: {errs:?}"
     );
   }
@@ -203,9 +203,9 @@ fn e2e_gob_stdlib_dir_override_nested_module_cycle_and_doc() {
     nested_dir.join("helper.gob"),
     r#"//! Extra nested stdlib helper module.
 
-use std.collections.array.array_override_magic;
+use std::collections::array::array_override_magic;
 
-/// Applies the overridden `std.collections.array` helper and adds `offset`.
+/// Applies the overridden `std::collections::array` helper and adds `offset`.
 fn compute(x: i64, offset: i64) -> i64 {
   array_override_magic(x) + offset
 }
@@ -217,14 +217,14 @@ fn compute(x: i64, offset: i64) -> i64 {
   fs::write(
     &app_path,
     r#"
-use std.extra.helper;
-use std.extra.helper as eh;
-use std.io;
+use std::extra::helper;
+use std::extra::helper as eh;
+use std::io;
 
 fn main() with(Io) {
-  let a = std.extra.helper.compute(20, 3);
-  let b = eh.compute(10, 5);
-  io.println("override={a}:{b}");
+  let a = std::extra::helper::compute(20, 3);
+  let b = eh::compute(10, 5);
+  io::println("override={a}:{b}");
 }
 "#,
   )
@@ -260,15 +260,15 @@ fn main() with(Io) {
     String::from_utf8_lossy(&doc_res.stderr)
   );
   let generated_md = fs::read_to_string(&doc_out).expect("read generated_stdlib.md");
-  let pos_cmdopt = generated_md.find("## `std.cmdopt`").expect("must contain std.cmdopt");
+  let pos_cmdopt = generated_md.find("## `std::cmdopt`").expect("must contain std::cmdopt");
   let pos_array = generated_md
-    .find("## `std.collections.array`")
-    .expect("must contain std.collections.array");
-  let pos_error = generated_md.find("## `std.error`").expect("must contain std.error");
+    .find("## `std::collections::array`")
+    .expect("must contain std::collections::array");
+  let pos_error = generated_md.find("## `std::error`").expect("must contain std::error");
   let pos_extra = generated_md
-    .find("## `std.extra.helper`")
-    .expect("must contain std.extra.helper");
-  let pos_ffi = generated_md.find("## `std.ffi`").expect("must contain std.ffi");
+    .find("## `std::extra::helper`")
+    .expect("must contain std::extra::helper");
+  let pos_ffi = generated_md.find("## `std::ffi`").expect("must contain std::ffi");
   assert!(
     pos_cmdopt < pos_array && pos_array < pos_error && pos_error < pos_extra && pos_extra < pos_ffi,
     "gob doc sections must follow deterministic sorted order of STDLIB_MODULES"
@@ -281,10 +281,10 @@ fn main() with(Io) {
   // 4. Verify cyclic `std.*` import detection.
   let cyc_dir = dir.join("cycle_stdlib");
   fs::create_dir_all(&cyc_dir).expect("create cycle_stdlib");
-  fs::write(cyc_dir.join("cycle_a.gob"), "use std.cycle_b;\nfn a() -> i64 { 1 }\n").expect("write cycle_a");
-  fs::write(cyc_dir.join("cycle_b.gob"), "use std.cycle_a;\nfn b() -> i64 { 2 }\n").expect("write cycle_b");
+  fs::write(cyc_dir.join("cycle_a.gob"), "use std::cycle_b;\nfn a() -> i64 { 1 }\n").expect("write cycle_a");
+  fs::write(cyc_dir.join("cycle_b.gob"), "use std::cycle_a;\nfn b() -> i64 { 2 }\n").expect("write cycle_b");
   let cyc_app = dir.join("cyc_app.gob");
-  fs::write(&cyc_app, "use std.cycle_a;\nfn main() {}\n").expect("write cyc_app");
+  fs::write(&cyc_app, "use std::cycle_a;\nfn main() {}\n").expect("write cyc_app");
 
   let cyc_res = Command::new(gob)
     .env(GOB_STDLIB_DIR_ENV, &cyc_dir)
@@ -294,7 +294,7 @@ fn main() with(Io) {
   assert!(!cyc_res.status.success(), "cyclic stdlib import must fail");
   let cyc_stderr = String::from_utf8_lossy(&cyc_res.stderr);
   assert!(
-    cyc_stderr.contains(E0208_INVALID_OPERATION) && cyc_stderr.contains("std.cycle_a -> std.cycle_b -> std.cycle_a"),
+    cyc_stderr.contains(E0208_INVALID_OPERATION) && cyc_stderr.contains("std::cycle_a -> std::cycle_b -> std::cycle_a"),
     "expected cyclic import diagnostic ({E0208_INVALID_OPERATION}), got:\n{cyc_stderr}"
   );
 

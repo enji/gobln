@@ -1,7 +1,7 @@
 //! Deterministic, GC-free FBIP double-ended queue (`Deque[T]`).
 //!
-//! Import with `use std.collections.deque.{self, Deque};` or `use std.collections.deque.Deque;`
-//! (type positions also accept `deque.Deque[T]` once imported;
+//! Import with `use std::collections::deque::{self, Deque};` or `use std::collections::deque::Deque;`
+//! (type positions also accept `deque::Deque[T]` once imported;
 //! `len(dq)` also works as a Prelude free function).
 //! Lengths and indices are `usize`. All receiver operations also work via Controlled First-Argument ADL.
 
@@ -63,9 +63,9 @@ builtin fn get[T](dq: Deque[T], idx: usize) -> Option[T];
 ///
 /// # Examples
 /// ```gobln
-/// use std.collections.deque.{self, Deque};
-/// assert(deque.new[i64]().is_empty());
-/// assert(!deque.new[i64]().push_back(1).is_empty());
+/// use std::collections::deque::{self, Deque};
+/// assert(deque::new[i64]().is_empty());
+/// assert(!deque::new[i64]().push_back(1).is_empty());
 /// ```
 fn is_empty[T](dq: Deque[T]) -> bool {
   dq.len() == 0
@@ -75,9 +75,9 @@ fn is_empty[T](dq: Deque[T]) -> bool {
 ///
 /// # Examples
 /// ```gobln
-/// use std.collections.deque.{self, Deque};
-/// assert_eq(deque.new[i64]().front(), None);
-/// assert_eq(deque.new[i64]().push_back(10).push_back(20).front(), Some(10));
+/// use std::collections::deque::{self, Deque};
+/// assert_eq(deque::new[i64]().front(), None);
+/// assert_eq(deque::new[i64]().push_back(10).push_back(20).front(), Some(10));
 /// ```
 fn front[T](dq: Deque[T]) -> Option[T] {
   dq.get(0)
@@ -87,9 +87,9 @@ fn front[T](dq: Deque[T]) -> Option[T] {
 ///
 /// # Examples
 /// ```gobln
-/// use std.collections.deque.{self, Deque};
-/// assert_eq(deque.new[i64]().back(), None);
-/// assert_eq(deque.new[i64]().push_back(10).push_back(20).back(), Some(20));
+/// use std::collections::deque::{self, Deque};
+/// assert_eq(deque::new[i64]().back(), None);
+/// assert_eq(deque::new[i64]().push_back(10).push_back(20).back(), Some(20));
 /// ```
 fn back[T](dq: Deque[T]) -> Option[T] {
   let n = dq.len();
@@ -104,8 +104,8 @@ fn back[T](dq: Deque[T]) -> Option[T] {
 ///
 /// # Examples
 /// ```gobln
-/// use std.collections.deque.{self, Deque};
-/// let dq = deque.new[i64]().push_back(7).push_back(9);
+/// use std::collections::deque::{self, Deque};
+/// let dq = deque::new[i64]().push_back(7).push_back(9);
 /// assert_eq(dq.get_or(1, -1), 9);
 /// assert_eq(dq.get_or(5, -1), -1);
 /// ```

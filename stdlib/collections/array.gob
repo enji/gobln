@@ -3,7 +3,7 @@
 //! `Array` and the lowercase `array` module namespace are available in the
 //! Prelude without `use`. Non-escaping locals stay stack-allocated (`rc = -1`
 //! sentinel; RC elements dropped on scope exit); escaping arrays (including
-//! `array.from_vec` `Some`, with zero allocation on `None`) are heap RC-promoted.
+//! `array::from_vec` `Some`, with zero allocation on `None`) are heap RC-promoted.
 //! Direct `Array[fn(...) -> ..., N]` is rejected at parse time (`E0101_UNEXPECTED_TOKEN`).
 
 /// Returns the fixed length `N` of `arr` (same as Prelude `len(arr)`).
@@ -33,6 +33,6 @@ builtin fn set[T, N](arr: Array[T, N], idx: usize, val: T) -> Array[T, N];
 /// Converts `xs` into `Some(Array[T, N])` if `len(xs) == N`, else `None`.
 ///
 /// # Notes
-/// Call with a const length (`array.from_vec[3](xs)`). Performs zero heap
+/// Call with a const length (`array::from_vec[3](xs)`). Performs zero heap
 /// allocation on `None`; `N` is a placeholder generic until `const N: usize`.
 builtin fn from_vec[T, N](xs: Vec[T]) -> Option[Array[T, N]];

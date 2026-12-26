@@ -84,7 +84,7 @@ fn run_source_on_wasi_and_native(tag: &str, source: &str) -> String {
 #[test]
 fn nominal_record_constructors_named_variants_and_diagnostics() {
   let src = r#"
-use std.testing.assert;
+use std::testing::assert;
 
 type Vec3 = (x: f64, y: f64, z: f64) derive(Eq, Show);
 type ParseErr = (msg: String) derive(Eq, Show);
@@ -113,8 +113,8 @@ fn main() with(Console) {
   let v_tup: Vec3 = (1.0, 2.0, 3.0);
 
   // 4. Named-field enum variant (both positional and declaration-order named)
-  let c1 = Command.Move(3, 4);
-  let c2 = Command.Move(x: 3, y: 4);
+  let c1 = Command::Move(3, 4);
+  let c2 = Command::Move(x: 3, y: 4);
 
   assert(v == v_named && v == v_tup);
   assert(e.msg == "invalid");
@@ -123,7 +123,7 @@ fn main() with(Console) {
   assert(p1.first == p3.first && p1.second == p3.second && p2.first == 2);
   assert(c1 == c2);
 
-  Console.println("{v}|{e.msg}|{o2.help}|{p1.second}|{c2}");
+  Console::println("{v}|{e.msg}|{o2.help}|{p1.second}|{c2}");
 }
 "#;
 
@@ -150,7 +150,7 @@ fn main() with(Console) {
   for bad_syntax in [
     "fn f() -> i64 { let _p = (x: 1, y: 2); 0 }",
     "type Point = (x: i64, y: i64);\nfn f() -> Point { Point { x: 1, y: 2 } }",
-    "enum Cmd { Move(x: i64, y: i64) }\nfn f() -> Cmd { Cmd.Move { x: 1, y: 2 } }",
+    "enum Cmd { Move(x: i64, y: i64) }\nfn f() -> Cmd { Cmd::Move { x: 1, y: 2 } }",
   ] {
     let errs = parse_source("bad_ctor.gob", bad_syntax).expect_err(&format!("must fail parse: {bad_syntax}"));
     assert!(
@@ -174,7 +174,7 @@ fn main() with(Console) {
     // Named argument on unnamed enum variant
     "fn f() -> Result[i64, String] { Err(err: \"invalid\") }",
     // Out-of-order named field on enum variant
-    "enum Cmd { Move(x: i64, y: i64) }\nfn f() -> Cmd { Cmd.Move(y: 2, x: 1) }",
+    "enum Cmd { Move(x: i64, y: i64) }\nfn f() -> Cmd { Cmd::Move(y: 2, x: 1) }",
     // Named argument on regular function call
     "fn foo(x: i64) -> i64 { x }\nfn f() -> i64 { foo(x: 1) }",
   ];
@@ -227,19 +227,19 @@ fn add(a: Vec2, b: Vec2) -> Vec2 {
   .expect("write vec2.gob");
 
   let main_src = r#"
-use math.vec3.{Vec3, scale, add};
-use math.vec2.{Vec2, scale, add};
-use std.testing.assert;
+use math::vec3::{Vec3, scale, add};
+use math::vec2::{Vec2, scale, add};
+use std::testing::assert;
 
 fn main() with(Console) {
   let r3 = Vec3(1.0, 2.0, 3.0).scale(2.0).add(Vec3(0.0, 1.0, 0.0));
   let r2 = Vec2(1.0, 2.0).scale(3.0).add(Vec2(4.0, 5.0));
-  let q3 = Vec3.scale(Vec3(2.0, 3.0, 4.0), 0.5);
+  let q3 = Vec3::scale(Vec3(2.0, 3.0, 4.0), 0.5);
 
   assert(r3 == Vec3(2.0, 5.0, 6.0));
   assert(r2 == Vec2(7.0, 11.0));
   assert(q3 == Vec3(1.0, 1.5, 2.0));
-  Console.println("{r3}|{r2}|{q3}");
+  Console::println("{r3}|{r2}|{q3}");
 }
 "#;
   let main_path = dir.join("main.gob");
@@ -297,7 +297,7 @@ fn main() with(Console) {
 #[test]
 fn html_dsl_enum_attr_stack_array_wasi_and_native() {
   let src = r#"
-use std.html.{Attr, Class, Data, Html, OnClick, div, h2, text};
+use std::html::{Attr, Class, Data, Html, OnClick, div, h2, text};
 
 fn render_card(title: String) with(Html) {
   div([Class("card"), Data("id", "1"), OnClick(|| text("click"))], || {
@@ -307,29 +307,29 @@ fn render_card(title: String) with(Html) {
 
 fn main() with(Console) {
   handle { render_card("Hello") } {
-    Html.open_tag(tag) -> {
-      Console.print("<{tag}");
+    Html::open_tag(tag) -> {
+      Console::print("<{tag}");
       resume(())
     },
-    Html.attr(a) -> {
+    Html::attr(a) -> {
       match a {
-        Attr.Class(c) -> Console.print(" class={c}"),
-        Attr.Data(k, v) -> Console.print(" data-{k}={v}"),
-        Attr.OnClick(_) -> Console.print(" onclick=fn"),
+        Attr::Class(c) -> Console::print(" class={c}"),
+        Attr::Data(k, v) -> Console::print(" data-{k}={v}"),
+        Attr::OnClick(_) -> Console::print(" onclick=fn"),
         _ -> (),
       };
       resume(())
     },
-    Html.close_tag(tag) -> {
-      Console.print("</{tag}>");
+    Html::close_tag(tag) -> {
+      Console::print("</{tag}>");
       resume(())
     },
-    Html.text(s) -> {
-      Console.print(">{s}");
+    Html::text(s) -> {
+      Console::print(">{s}");
       resume(())
     },
   };
-  Console.println("");
+  Console::println("");
 }
 "#;
 
@@ -360,11 +360,11 @@ fn main() with(Console) {
 #[test]
 fn numeric_rem_and_float_total_order_map_set_wasi_and_native() {
   let src = r#"
-use std.collections.map.Map;
-use std.collections.set.Set;
-use std.collections.sorted_map.SortedMap;
-use std.float.Float;
-use std.testing.assert;
+use std::collections::map::Map;
+use std::collections::set::Set;
+use std::collections::sorted_map::SortedMap;
+use std::float::Float;
+use std::testing::assert;
 
 fn rem_num[T: Numeric](a: T, b: T) -> T {
   a % b
@@ -385,13 +385,13 @@ fn main() with(Console) {
   let nan2: f64 = bitcast[f64](0x7ff8_0000_0000_0042u64);
 
   assert(neg_zero == pos_zero);
-  assert(Ord.cmp(neg_zero, pos_zero) == Ordering.Equal);
-  assert(Hash.hash(neg_zero) == Hash.hash(pos_zero));
+  assert(Ord::cmp(neg_zero, pos_zero) == Ordering::Equal);
+  assert(Hash::hash(neg_zero) == Hash::hash(pos_zero));
 
   assert(nan1 == nan2);
   assert(!(nan1 != nan2));
-  assert(Ord.cmp(nan1, nan2) == Ordering.Equal);
-  assert(Hash.hash(nan1) == Hash.hash(nan2));
+  assert(Ord::cmp(nan1, nan2) == Ordering::Equal);
+  assert(Hash::hash(nan1) == Hash::hash(nan2));
 
   // Total order: -Inf < -1.0 < -0.0 == +0.0 < 1.0 < +Inf < NaN
   assert(neg_inf < -1.0);
@@ -400,51 +400,51 @@ fn main() with(Console) {
   assert(1.0 < pos_inf);
   assert(pos_inf < nan1);
   assert(nan1 > pos_inf);
-  assert(Ord.cmp(pos_inf, nan1) == Ordering.Less);
-  assert(Ord.cmp(nan1, pos_inf) == Ordering.Greater);
+  assert(Ord::cmp(pos_inf, nan1) == Ordering::Less);
+  assert(Ord::cmp(nan1, pos_inf) == Ordering::Greater);
 
   // Same total order on f32
   let f32_nz: f32 = bitcast[f32](0x8000_0000u32);
   let f32_nan1: f32 = bitcast[f32](0x7fc0_0001u32);
   let f32_nan2: f32 = bitcast[f32](0x7fc0_0099u32);
   let f32_inf: f32 = 1.0f32 / 0.0f32;
-  assert(f32_nz == 0.0f32 && Ord.cmp(f32_nz, 0.0f32) == Ordering.Equal);
-  assert(f32_nan1 == f32_nan2 && Hash.hash(f32_nan1) == Hash.hash(f32_nan2));
+  assert(f32_nz == 0.0f32 && Ord::cmp(f32_nz, 0.0f32) == Ordering::Equal);
+  assert(f32_nan1 == f32_nan2 && Hash::hash(f32_nan1) == Hash::hash(f32_nan2));
   assert(f32_inf < f32_nan1);
 
-  // 3. Explicit IEEE 754 helpers in `std.float`
-  assert(float.is_nan(nan1) && !float.is_nan(pos_inf) && !float.is_nan(0.0));
-  assert(float.is_finite(1.5) && float.is_finite(neg_zero) && !float.is_finite(pos_inf) && !float.is_finite(nan1));
-  assert(float.ieee_eq(neg_zero, pos_zero));
-  assert(!float.ieee_eq(nan1, nan2));
+  // 3. Explicit IEEE 754 helpers in `std::float`
+  assert(float::is_nan(nan1) && !float::is_nan(pos_inf) && !float::is_nan(0.0));
+  assert(float::is_finite(1.5) && float::is_finite(neg_zero) && !float::is_finite(pos_inf) && !float::is_finite(nan1));
+  assert(float::ieee_eq(neg_zero, pos_zero));
+  assert(!float::ieee_eq(nan1, nan2));
 
   // 4. Map[f64, String], Set[f64], and SortedMap[f64, String] consistency
-  let m: Map[f64, String] = map.new()
-    .(map.insert)(neg_zero, "zero")
-    .(map.insert)(nan1, "not-a-number");
-  assert(map.get(m, pos_zero).get_or("") == "zero");
-  assert(map.get(m, nan2).get_or("") == "not-a-number");
+  let m: Map[f64, String] = map::new()
+    .(map::insert)(neg_zero, "zero")
+    .(map::insert)(nan1, "not-a-number");
+  assert(map::get(m, pos_zero).get_or("") == "zero");
+  assert(map::get(m, nan2).get_or("") == "not-a-number");
   assert(len(m) == 2);
 
-  let s: Set[f64] = set.new()
-    .(set.insert)(neg_zero)
-    .(set.insert)(pos_zero)
-    .(set.insert)(nan1)
-    .(set.insert)(nan2);
+  let s: Set[f64] = set::new()
+    .(set::insert)(neg_zero)
+    .(set::insert)(pos_zero)
+    .(set::insert)(nan1)
+    .(set::insert)(nan2);
   assert(len(s) == 2);
-  assert(set.contains(s, pos_zero) && set.contains(s, nan2));
+  assert(set::contains(s, pos_zero) && set::contains(s, nan2));
 
-  let sm: SortedMap[f64, String] = sorted_map.new()
-    .(sorted_map.insert)(nan1, "nan")
-    .(sorted_map.insert)(pos_inf, "inf")
-    .(sorted_map.insert)(neg_inf, "ninf")
-    .(sorted_map.insert)(pos_zero, "zero");
-  let min_k = sorted_map.min_key(sm).get_or(0.0);
+  let sm: SortedMap[f64, String] = sorted_map::new()
+    .(sorted_map::insert)(nan1, "nan")
+    .(sorted_map::insert)(pos_inf, "inf")
+    .(sorted_map::insert)(neg_inf, "ninf")
+    .(sorted_map::insert)(pos_zero, "zero");
+  let min_k = sorted_map::min_key(sm).get_or(0.0);
   assert(min_k == neg_inf);
-  assert(sorted_map.get(sm, neg_zero).get_or("") == "zero");
-  assert(sorted_map.get(sm, nan2).get_or("") == "nan");
+  assert(sorted_map::get(sm, neg_zero).get_or("") == "zero");
+  assert(sorted_map::get(sm, nan2).get_or("") == "nan");
 
-  Console.println("float_total_order_ok");
+  Console::println("float_total_order_ok");
 }
 "#;
 

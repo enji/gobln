@@ -43,8 +43,8 @@ fn e2e_ord_max_min_clamp_primitives_floats_strings_generics_and_ties() {
   let dir = fresh_temp_dir("main");
   let file = dir.join("ord_cmp_test.gob");
   let src = r#"
-use std.float;
-use std.testing.{assert, assert_eq};
+use std::float;
+use std::testing::{assert, assert_eq};
 
 // Custom Ord comparing only `key`, allowing tie-breaking verification via `tag`.
 type Keyed = (key: i64, tag: String) derive(Eq);
@@ -52,11 +52,11 @@ type Keyed = (key: i64, tag: String) derive(Eq);
 impl Ord for Keyed {
   fn cmp(a: Keyed, b: Keyed) -> Ordering {
     if a.key < b.key {
-      Ordering.Less
+      Ordering::Less
     } else if a.key > b.key {
-      Ordering.Greater
+      Ordering::Greater
     } else {
-      Ordering.Equal
+      Ordering::Equal
     }
   }
 }
@@ -85,12 +85,12 @@ test "Ord qualified, unqualified, dot-call, and chained dispatch with no std.cmp
   assert_eq(10.max(prod4_at(6, 7)), 42);
   assert_eq(horiz.min(vert).min(diag_r).min(diag_l), 12);
 
-  assert_eq(Ord.max(3, 5), 5);
-  assert_eq(Ord.min(3, 5), 3);
+  assert_eq(Ord::max(3, 5), 5);
+  assert_eq(Ord::min(3, 5), 3);
   assert_eq(max(3, 5), 5);
   assert_eq(min(3, 5), 3);
-  assert_eq(Ord.max(-10, -2), -2);
-  assert_eq(Ord.min(-10, -2), -10);
+  assert_eq(Ord::max(-10, -2), -2);
+  assert_eq(Ord::min(-10, -2), -10);
 
   let big1 = 10_000_000_000_000_000_000u64;
   let big2 = 10_000_000_000_000_000_001u64;
@@ -103,7 +103,7 @@ test "Ord qualified, unqualified, dot-call, and chained dispatch with no std.cmp
   assert_eq('a'.min('z'), 'a');
 
   // clamp forms and boundaries (including degenerate lo == hi)
-  assert_eq(Ord.clamp(-5, 0, 10), 0);
+  assert_eq(Ord::clamp(-5, 0, 10), 0);
   assert_eq(clamp(0, 0, 10), 0);
   assert_eq(5.clamp(0, 10), 5);
   assert_eq(10.clamp(0, 10), 10);
@@ -139,18 +139,18 @@ test "Ord float total order and -0.0 / +0.0 left-bias" {
   let nan64 = 0.0 / 0.0;
   let pinf64 = 1.0 / 0.0;
   let ninf64 = -1.0 / 0.0;
-  assert(float.is_nan(Ord.max(1.0, nan64)));
-  assert_eq(Ord.min(1.0, nan64), 1.0);
+  assert(float::is_nan(Ord::max(1.0, nan64)));
+  assert_eq(Ord::min(1.0, nan64), 1.0);
   // In Gobln's total order, NaN > 1.0, so clamp(NaN, 0.0, 1.0) returns hi (1.0).
-  assert_eq(Ord.clamp(nan64, 0.0, 1.0), 1.0);
+  assert_eq(Ord::clamp(nan64, 0.0, 1.0), 1.0);
   assert_eq(nan64.clamp(0.0, 1.0), 1.0);
-  assert_eq(Ord.max(ninf64, pinf64), pinf64);
-  assert_eq(Ord.min(ninf64, pinf64), ninf64);
+  assert_eq(Ord::max(ninf64, pinf64), pinf64);
+  assert_eq(Ord::min(ninf64, pinf64), ninf64);
 
   let nan32 = 0.0f32 / 0.0f32;
-  assert(float.is_nan(Ord.max(1.0f32, nan32)));
-  assert_eq(Ord.min(1.0f32, nan32), 1.0f32);
-  assert_eq(Ord.clamp(nan32, 0.0f32, 1.0f32), 1.0f32);
+  assert(float::is_nan(Ord::max(1.0f32, nan32)));
+  assert_eq(Ord::min(1.0f32, nan32), 1.0f32);
+  assert_eq(Ord::clamp(nan32, 0.0f32, 1.0f32), 1.0f32);
 
   // Left-bias on equal -0.0 and +0.0: verify sign bit via 1.0 / x
   let mz = (-0.0).max(0.0);
@@ -220,7 +220,7 @@ fn main() with(Console) {
     assert_eq!(
       String::from_utf8_lossy(&run.stdout),
       "XLHok\n",
-      "each Ord.clamp argument must evaluate exactly once on target `{target}`"
+      "each Ord::clamp argument must evaluate exactly once on target `{target}`"
     );
   }
   let _ = fs::remove_dir_all(&dir);
@@ -231,7 +231,7 @@ fn e2e_user_defined_max_and_clamp_are_not_shadowed() {
   let dir = fresh_temp_dir("user_shadow");
   let file = dir.join("user_shadow.gob");
   let src = r#"
-use std.testing.assert_eq;
+use std::testing::assert_eq;
 
 fn max(a: i64, b: i64) -> i64 {
   a + b + 100
@@ -247,8 +247,8 @@ test "user-defined max and clamp win over Ord max and clamp" {
   assert_eq(clamp(1, 2, 3), 1006);
   assert_eq(1.clamp(2, 3), 1006);
   // Explicit Ord.* still works directly
-  assert_eq(Ord.max(2, 3), 3);
-  assert_eq(Ord.clamp(12, 0, 10), 10);
+  assert_eq(Ord::max(2, 3), 3);
+  assert_eq(Ord::clamp(12, 0, 10), 10);
 }
 "#;
   fs::write(&file, src).expect("write user_shadow.gob");
@@ -302,11 +302,11 @@ fn bad_clamp(x: NoOrd, lo: NoOrd, hi: NoOrd) -> NoOrd {
 
   // Wrong arities rejected with E0206_ARITY_MISMATCH
   for bad in [
-    "fn bad() { let _ = Ord.clamp(1, 2); }",
+    "fn bad() { let _ = Ord::clamp(1, 2); }",
     "fn bad() { let _ = clamp(1, 2); }",
     "fn bad() { let _ = max(1, 2, 3); }",
-    "fn bad() { let _ = std.iter.max([1, 2], [3, 4]); }",
-    "fn bad() { let _ = std.iter.min([1, 2], [3, 4]); }",
+    "fn bad() { let _ = std::iter::max([1, 2], [3, 4]); }",
+    "fn bad() { let _ = std::iter::min([1, 2], [3, 4]); }",
   ] {
     let ast = parse_source("arity.gob", bad).expect("parse ok");
     let errs = check_program("arity.gob", bad, &ast).expect_err(&format!("expected arity error for `{bad}`"));
@@ -317,7 +317,7 @@ fn bad_clamp(x: NoOrd, lo: NoOrd, hi: NoOrd) -> NoOrd {
   }
 
   // `use std.cmp;` and `use std.cmp.max;` fail as missing module
-  for bad in ["use std.cmp;", "use std.cmp.max;"] {
+  for bad in ["use std::cmp;", "use std::cmp::max;"] {
     let ast = parse_source("missing_cmp.gob", bad).expect("parse ok");
     let errs = check_program("missing_cmp.gob", bad, &ast).expect_err(&format!("`{bad}` must fail"));
     assert!(!errs.is_empty(), "`{bad}` must emit missing-module error");
@@ -336,9 +336,9 @@ fn gob_doc_removes_std_cmp_and_documents_ord_clamp() {
     })
     .collect();
   let stdlib = extract_stdlib(&root, &files).expect("extract_stdlib ok");
-  assert!(stdlib.module("std.cmp").is_none(), "std.cmp must be removed from stdlib");
+  assert!(stdlib.module("std::cmp").is_none(), "std::cmp must be removed from stdlib");
 
   let md = render_ai_markdown(&stdlib);
-  assert!(!md.contains("## `std.cmp`"), "rendered stdlib.md must not contain std.cmp");
-  assert!(md.contains("`Ord.clamp`"), "rendered stdlib.md must document Ord.clamp");
+  assert!(!md.contains("## `std::cmp`"), "rendered stdlib.md must not contain std::cmp");
+  assert!(md.contains("`Ord::clamp`"), "rendered stdlib.md must document Ord::clamp");
 }

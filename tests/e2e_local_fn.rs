@@ -60,8 +60,8 @@ fn e2e_local_fn_grid_fold_recursion_hoisting_effects_and_rc() {
   let dir = fresh_temp_dir("full_e2e");
   let file = dir.join("app.gob");
   let src = r#"
-use std.collections.grid.{self, Grid};
-use std.error.{self, catch, Error, ErrorKind};
+use std::collections::grid::{self, Grid};
+use std::error::{self, catch, Error, ErrorKind};
 
 fn p11_like() -> u64 {
   fn prod4_at(g: Grid[u64], x: usize, y: usize, w: usize, h: usize) -> u64 {
@@ -86,7 +86,7 @@ fn p11_like() -> u64 {
 
   let w = 4usize;
   let h = 4usize;
-  let g0 = grid.new[u64](w, h, 1u64);
+  let g0 = grid::new[u64](w, h, 1u64);
   let g = g0.set(0usize, 1usize, 2u64).set(1usize, 1usize, 3u64).set(2usize, 1usize, 4u64).set(3usize, 1usize, 5u64);
   (0usize..h).fold(0u64, |best_r, y| {
     (0usize..w).fold(best_r, |best, x| {
@@ -155,7 +155,7 @@ fn effectful_local(ok: bool) -> i64 {
     if flag {
       42
     } else {
-      Failed.fail(error.new(ErrorKind.InvalidInput, "boom"))
+      Failed::fail(error::new(ErrorKind::InvalidInput, "boom"))
     }
   }
   match catch(|| checked(ok)) {
@@ -383,7 +383,7 @@ fn main() with(Console) {
     }],
   )
   .expect("extract_stdlib");
-  let doc_mod = stdlib.module("std.local_doc_test").expect("doc module exists");
+  let doc_mod = stdlib.module("std::local_doc_test").expect("doc module exists");
   assert!(
     doc_mod.items.iter().all(|it| !it.name.contains("local")),
     "local fn must not appear in gob doc output: {:?}",

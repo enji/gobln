@@ -47,8 +47,8 @@ impl std::error::Error for GuestExit {}
 #[test]
 fn reactor_mode_exports_helpers_repeated_strings_console_and_exit() {
   let src = r#"
-use std.io.Console;
-use std.sys.Sys;
+use std::io::Console;
+use std::sys::Sys;
 
 fn add(a: i64, b: i64) -> i64 {
   a + b
@@ -67,7 +67,7 @@ fn log_msg(msg: String) with(Console) {
 }
 
 fn bail(code: i32) with(Sys) {
-  Sys.exit(code);
+  Sys::exit(code);
 }
 
 fn unused_dead_fn() -> i64 {

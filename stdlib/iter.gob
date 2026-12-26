@@ -1,6 +1,6 @@
 //! Bounded collection traversals, fusible pipeline transformers, and loop primitives.
 
-/// Result of a total-order comparison (`Ord.cmp`).
+/// Result of a total-order comparison (`Ord::cmp`).
 enum Ordering derive(Eq, Ord, Hash, Show) {
   Less,
   Equal,
@@ -107,7 +107,7 @@ builtin fn rev[T, C](xs: C) -> Vec[T];
 /// Runs side-effecting callback `f` once for each element of `xs`.
 builtin fn each[T, C](xs: C, f: fn(T) -> ());
 
-/// Runs callback `f` over `xs` with early termination via `Step.Stop(())`.
+/// Runs callback `f` over `xs` with early termination via `Step::Stop(())`.
 builtin fn eachb[T, C](xs: C, f: fn(T) -> Step[()]);
 
 /// Folds `xs` from left to right starting from `init`.
@@ -119,13 +119,13 @@ builtin fn eachb[T, C](xs: C, f: fn(T) -> Step[()]);
 /// ```
 builtin fn fold[T, A, C](xs: C, init: A, f: fn(A, T) -> A) -> A;
 
-/// Folds `xs` with early exit when `f` returns `Step.Stop(acc)`.
+/// Folds `xs` with early exit when `f` returns `Step::Stop(acc)`.
 builtin fn foldb[T, A, C](xs: C, init: A, f: fn(A, T) -> Step[A]) -> A;
 
 /// Generates a lazy fused sequence from `seed` by repeatedly calling `step`.
 ///
-/// Yields `item` while `step(state)` returns `Option.Some((item, next_state))`,
-/// stopping cleanly on `Option.None`. Classified as `MayTerminate` (propagates
+/// Yields `item` while `step(state)` returns `Option::Some((item, next_state))`,
+/// stopping cleanly on `Option::None`. Classified as `MayTerminate` (propagates
 /// `MAY_DIVERGE`); accepted by both full-scan and short-circuiting consumers.
 /// Materialize into a `Vec` with `.collect()`.
 builtin fn unfold[S, T](seed: S, step: fn(S) -> Option[(T, S)]) -> Vec[T];
@@ -137,7 +137,7 @@ builtin fn unfold[S, T](seed: S, step: fn(S) -> Option[(T, S)]) -> Vec[T];
 /// boundedness; materialize into a `Vec` with `.collect()`.
 builtin fn scan[T, S, C](xs: C, init: S, f: fn(S, T) -> S) -> Vec[S];
 
-/// Like `scan`, terminating early when `f` returns `Step.Stop(last_state)`.
+/// Like `scan`, terminating early when `f` returns `Step::Stop(last_state)`.
 ///
 /// Includes `last_state` before stopping. Classified as `MayTerminate`;
 /// materialize into a `Vec` with `.collect()`.
@@ -160,25 +160,25 @@ builtin fn sum[T: Numeric, C](xs: C) -> T;
 /// Multiplies all numeric elements of `xs` (`1` on empty; traps on overflow).
 builtin fn product[T: Numeric, C](xs: C) -> T;
 
-/// Returns the maximum element of `xs`, or `Option.None` if empty.
+/// Returns the maximum element of `xs`, or `Option::None` if empty.
 builtin fn max[T: Ord, C](xs: C) -> Option[T];
 
-/// Returns the minimum element of `xs`, or `Option.None` if empty.
+/// Returns the minimum element of `xs`, or `Option::None` if empty.
 builtin fn min[T: Ord, C](xs: C) -> Option[T];
 
 /// Counts the number of elements produced by `xs`.
 builtin fn count[T, C](xs: C) -> usize;
 
-/// Returns the first element of `xs` matching `pred`, or `Option.None`.
+/// Returns the first element of `xs` matching `pred`, or `Option::None`.
 builtin fn find[T, C](xs: C, pred: fn(T) -> bool) -> Option[T];
 
-/// Applies `f` and returns the first `Option.Some` result (short-circuits).
+/// Applies `f` and returns the first `Option::Some` result (short-circuits).
 builtin fn find_map[T, U, C](xs: C, f: fn(T) -> Option[U]) -> Option[U];
 
 /// Returns the index of the first element matching `pred` (short-circuits).
 builtin fn position[T, C](xs: C, pred: fn(T) -> bool) -> Option[usize];
 
-/// Returns the `n`-th zero-based element of `xs`, or `Option.None` if shorter.
+/// Returns the `n`-th zero-based element of `xs`, or `Option::None` if shorter.
 builtin fn nth[T, C](xs: C, n: usize) -> Option[T];
 
 /// Returns `true` if any element of `xs` satisfies `pred` (short-circuits).
@@ -187,8 +187,8 @@ builtin fn any[T, C](xs: C, pred: fn(T) -> bool) -> bool;
 /// Returns `true` if every element of `xs` satisfies `pred` (short-circuits).
 builtin fn all[T, C](xs: C, pred: fn(T) -> bool) -> bool;
 
-/// Iterates `f` from `init` for at most `max_steps` until `Step.Stop(s)`.
+/// Iterates `f` from `init` for at most `max_steps` until `Step::Stop(s)`.
 builtin fn converge[S](init: S, max_steps: i64, f: fn(S) -> Step[S]) -> Option[S];
 
-/// Repeats `f` until `Step.Stop(s)`, requiring the `Diverge` effect.
+/// Repeats `f` until `Step::Stop(s)`, requiring the `Diverge` effect.
 builtin fn event_loop[S](init: S, f: fn(S) -> Step[S]) -> S with(Diverge);

@@ -144,15 +144,15 @@ extern "C" {{
 {body_and_helpers}
 fn main() with(Console, Ffi) {{
   if gob_alloc_telemetry_enabled() != 1i32 {{
-    Console.println("TELEMETRY_DISABLED");
+    Console::println("TELEMETRY_DISABLED");
   }} else {{
     let before = gob_get_live_allocs();
     run_all();
     let after = gob_get_live_allocs();
     if after != before {{
-      Console.println("NATIVE_LEAK={{after - before}}");
+      Console::println("NATIVE_LEAK={{after - before}}");
     }} else {{
-      Console.println("NATIVE_ZERO_LEAK");
+      Console::println("NATIVE_ZERO_LEAK");
     }}
   }}
 }}
@@ -225,7 +225,7 @@ fn nbody_partial_vec_set_fields_and_bounds_elision() {
 
 #[test]
 fn aliasing_i_eq_j_does_not_skip_overwritten_field() {
-  let uses = "use std.testing.assert;";
+  let uses = "use std::testing::assert;";
   let src = r#"
 type Pair = (x: i64, y: i64, z: i64);
 
@@ -239,10 +239,10 @@ fn update_pair(xs: Vec[Pair], i: usize, j: usize) -> Vec[Pair] {
   let ax = a.x + 100i64;
   let ay = a.y;
   let az = a.z;
-  let xs1 = vec.set(xs, i, Pair(x: ax, y: ay, z: az));
+  let xs1 = vec::set(xs, i, Pair(x: ax, y: ay, z: az));
   // `bx` was read BEFORE xs1 wrote field 0! When i == j, field 0 MUST NOT be skipped;
   // field 2 (z) was NOT written by xs1, so it IS safely skipped.
-  vec.set(xs1, j, Pair(x: bx, y: by + 10i64, z: bz))
+  vec::set(xs1, j, Pair(x: bx, y: by + 10i64, z: bz))
 }
 
 fn run_all() with(Console) {
@@ -252,7 +252,7 @@ fn run_all() with(Console) {
   let diff = update_pair(xs, 0usize, 1usize);
   assert(diff[0usize].x == 101i64 && diff[0usize].y == 2i64 && diff[0usize].z == 3i64);
   assert(diff[1usize].x == 4i64 && diff[1usize].y == 15i64 && diff[1usize].z == 6i64);
-  Console.println("ok_alias_i_eq_j");
+  Console::println("ok_alias_i_eq_j");
 }
 "#;
   verify_dual_backend("alias_i_eq_j", uses, src, "ok_alias_i_eq_j\n");
@@ -283,20 +283,20 @@ fn run_all() with(Console) {
 
 #[test]
 fn cow_partial_vec_set_fields_and_bounds_check_after_push_pop() {
-  let uses = "use std.testing.assert;";
+  let uses = "use std::testing::assert;";
   let src = r#"
 type Pair = (x: i64, y: i64, z: i64);
 
 fn bump_y_after_push(xs: Vec[Pair], i: usize) -> Vec[Pair] {
   let a = xs[i];
-  let xs1 = vec.push(xs, Pair(x: 9i64, y: 9i64, z: 9i64));
-  let (xs2, _popped) = vec.pop(xs1);
-  vec.set(xs2, i, Pair(x: a.x, y: a.y + 1i64, z: a.z))
+  let xs1 = vec::push(xs, Pair(x: 9i64, y: 9i64, z: 9i64));
+  let (xs2, _popped) = vec::pop(xs1);
+  vec::set(xs2, i, Pair(x: a.x, y: a.y + 1i64, z: a.z))
 }
 
 fn cow_partial(xs: Vec[Pair]) -> (Vec[Pair], Vec[Pair]) {
   let a = xs[0usize];
-  let ys = vec.set(xs, 0usize, Pair(x: a.x, y: a.y + 50i64, z: a.z));
+  let ys = vec::set(xs, 0usize, Pair(x: a.x, y: a.y + 50i64, z: a.z));
   (xs, ys)
 }
 
@@ -307,7 +307,7 @@ fn run_all() with(Console) {
   assert(upd[0usize].x == 1i64 && upd[0usize].y == 52i64 && upd[0usize].z == 3i64);
   let bp = bump_y_after_push(orig, 0usize);
   assert(bp[0usize].x == 1i64 && bp[0usize].y == 3i64 && bp[0usize].z == 3i64);
-  Console.println("ok_cow_push_pop");
+  Console::println("ok_cow_push_pop");
 }
 "#;
   verify_dual_backend("cow_push_pop", uses, src, "ok_cow_push_pop\n");
@@ -344,8 +344,8 @@ fn oob_vec_set_fields_traps_on_wasm() {
 type Pair = (x: i64, y: i64);
 fn main() with(Console) {
   let xs: Vec[Pair] = [Pair(x: 1i64, y: 2i64)];
-  let ys = vec.set(xs, 5usize, Pair(x: 3i64, y: 4i64));
-  Console.println("{len(ys)}");
+  let ys = vec::set(xs, 5usize, Pair(x: 3i64, y: 4i64));
+  Console::println("{len(ys)}");
 }
 "#;
   let res = run_wasm_checked(src);
@@ -600,21 +600,21 @@ fn nbody_hoists_vec_ensure_unique_to_outer_preheader() {
 
 #[test]
 fn hoisted_cow_empty_and_rc_vec_dual_backend() {
-  let uses = "use std.testing.assert;";
+  let uses = "use std::testing::assert;";
   let src = r#"
 type Pair = (x: i64, y: i64);
 
 fn bump_all(xs: Vec[Pair]) -> Vec[Pair] {
   (0usize..len(xs)).fold(xs, |acc, i| {
     let p = acc[i];
-    vec.set(acc, i, Pair(x: p.x + 10i64, y: p.y))
+    vec::set(acc, i, Pair(x: p.x + 10i64, y: p.y))
   })
 }
 
 fn bump_n(xs: Vec[Pair], n: usize) -> Vec[Pair] {
   (0usize..n).fold(xs, |acc, i| {
     let p = acc[i];
-    vec.set(acc, i, Pair(x: p.x + 1i64, y: p.y))
+    vec::set(acc, i, Pair(x: p.x + 1i64, y: p.y))
   })
 }
 
@@ -622,7 +622,7 @@ fn bump_if(xs: Vec[Pair], flag: bool) -> Vec[Pair] {
   (0usize..len(xs)).fold(xs, |acc, i| {
     if flag {
       let p = acc[i];
-      vec.set(acc, i, Pair(x: p.x + 5i64, y: p.y))
+      vec::set(acc, i, Pair(x: p.x + 5i64, y: p.y))
     } else {
       acc
     }
@@ -632,17 +632,17 @@ fn bump_if(xs: Vec[Pair], flag: bool) -> Vec[Pair] {
 fn bump_stop(xs: Vec[Pair], stop_at: usize) -> Vec[Pair] {
   (0usize..len(xs)).foldb(xs, |acc, i| {
     if i == stop_at {
-      Step.Stop(acc)
+      Step::Stop(acc)
     } else {
       let p = acc[i];
-      Step.Continue(vec.set(acc, i, Pair(x: p.x + 2i64, y: p.y)))
+      Step::Continue(vec::set(acc, i, Pair(x: p.x + 2i64, y: p.y)))
     }
   })
 }
 
 fn bump_rc_vec(xs: Vec[String]) -> Vec[String] {
   (0usize..len(xs)).fold(xs, |acc, i| {
-    vec.set(acc, i, "{acc[i]}!")
+    vec::set(acc, i, "{acc[i]}!")
   })
 }
 
@@ -668,7 +668,7 @@ fn run_all() with(Console) {
   let c1 = bump_if(xs, true);
   assert(c0[0usize].x == 1i64 && c1[0usize].x == 6i64 && xs[0usize].x == 1i64);
 
-  // Early exit via Step.Stop.
+  // Early exit via Step::Stop.
   let s1 = bump_stop(xs, 1usize);
   assert(s1[0usize].x == 3i64 && s1[1usize].x == 3i64 && xs[0usize].x == 1i64);
 
@@ -677,7 +677,7 @@ fn run_all() with(Console) {
   let ss2 = bump_rc_vec(ss);
   assert(ss[0usize] == "a" && ss2[0usize] == "a!" && ss2[1usize] == "b!");
 
-  Console.println("ok_hoist_all");
+  Console::println("ok_hoist_all");
 }
 "#;
   verify_dual_backend("hoist_all", uses, src, "ok_hoist_all\n");
@@ -714,7 +714,7 @@ fn run_all() with(Console) {
   assert_eq!(
     check_standalone(
       "",
-      "(0usize..len(xs)).fold(xs, |acc, i| { let p = acc[i]; vec.set(acc, i, Pair(x: p.x + 10i64, y: p.y)) })"
+      "(0usize..len(xs)).fold(xs, |acc, i| { let p = acc[i]; vec::set(acc, i, Pair(x: p.x + 10i64, y: p.y)) })"
     ),
     (1, vec![true]),
     "0..len(xs) unconditional loop must hoist VecEnsureUnique"
@@ -722,7 +722,7 @@ fn run_all() with(Console) {
   assert_eq!(
     check_standalone(
       "",
-      "(0usize..n).fold(xs, |acc, i| { let p = acc[i]; vec.set(acc, i, Pair(x: p.x + 1i64, y: p.y)) })"
+      "(0usize..n).fold(xs, |acc, i| { let p = acc[i]; vec::set(acc, i, Pair(x: p.x + 1i64, y: p.y)) })"
     ),
     (0, vec![false]),
     "runtime 0-trip 0..n loop must NOT hoist"
@@ -730,7 +730,7 @@ fn run_all() with(Console) {
   assert_eq!(
     check_standalone(
       "",
-      "(0usize..len(xs)).fold(xs, |acc, i| { if flag { let p = acc[i]; vec.set(acc, i, Pair(x: p.x + 5i64, y: p.y)) } else { acc } })"
+      "(0usize..len(xs)).fold(xs, |acc, i| { if flag { let p = acc[i]; vec::set(acc, i, Pair(x: p.x + 5i64, y: p.y)) } else { acc } })"
     ),
     (0, vec![false]),
     "conditional write loop must NOT hoist"
@@ -738,7 +738,7 @@ fn run_all() with(Console) {
   assert_eq!(
     check_standalone(
       "",
-      "(0usize..len(xs)).foldb(xs, |acc, i| { if i == stop_at { Step.Stop(acc) } else { let p = acc[i]; Step.Continue(vec.set(acc, i, Pair(x: p.x + 2i64, y: p.y))) } })"
+      "(0usize..len(xs)).foldb(xs, |acc, i| { if i == stop_at { Step::Stop(acc) } else { let p = acc[i]; Step::Continue(vec::set(acc, i, Pair(x: p.x + 2i64, y: p.y))) } })"
     ),
     (0, vec![false]),
     "early-exit foldb loop must NOT hoist"
@@ -747,7 +747,7 @@ fn run_all() with(Console) {
 
 #[test]
 fn hoist_negative_opaque_call_and_escape_stay_false() {
-  let uses = "use std.testing.assert;";
+  let uses = "use std::testing::assert;";
   let src = r#"
 type Pair = (x: i64, y: i64);
 
@@ -759,7 +759,7 @@ fn mutate_with_call(xs: Vec[Pair]) -> Vec[Pair] {
   (0usize..len(xs)).fold(xs, |acc, i| {
     let _o = observe(acc);
     let p = acc[i];
-    vec.set(acc, i, Pair(x: p.x + 1i64, y: p.y))
+    vec::set(acc, i, Pair(x: p.x + 1i64, y: p.y))
   })
 }
 
@@ -767,7 +767,7 @@ fn run_all() with(Console) {
   let xs: Vec[Pair] = [Pair(x: 1i64, y: 2i64), Pair(x: 3i64, y: 4i64)];
   let ys = mutate_with_call(xs);
   assert(xs[0usize].x == 1i64 && ys[0usize].x == 2i64 && ys[1usize].x == 4i64);
-  Console.println("ok_neg_hoist");
+  Console::println("ok_neg_hoist");
 }
 "#;
   verify_dual_backend("neg_hoist", uses, src, "ok_neg_hoist\n");
@@ -776,9 +776,9 @@ fn run_all() with(Console) {
 type Pair = (x: i64, y: i64);
 fn work(xs: Vec[Pair]) -> Vec[Pair] with(Console) {
   (0usize..len(xs)).fold(xs, |acc, i| {
-    Console.println("{acc[0usize].x}");
+    Console::println("{acc[0usize].x}");
     let p = acc[i];
-    vec.set(acc, i, Pair(x: p.x + 1i64, y: p.y))
+    vec::set(acc, i, Pair(x: p.x + 1i64, y: p.y))
   })
 }
 fn main() { }
@@ -986,14 +986,14 @@ fn vec_field_get_cse_aliasing_invalidation_and_cross_block_copy() {
 
 #[test]
 fn vec_field_get_cse_runtime_dual_backend() {
-  let uses = "use std.testing.assert;";
+  let uses = "use std::testing::assert;";
   let src = r#"
 type Pair = (x: i64, y: i64);
 
 fn read_twice_and_mutate(xs: Vec[Pair], i: usize, j: usize) -> i64 {
   let a0 = xs[j].x;
   let a1 = xs[j].y;
-  let xs1 = vec.set(xs, i, Pair(x: 99i64, y: a1));
+  let xs1 = vec::set(xs, i, Pair(x: 99i64, y: a1));
   let b0 = xs1[j].x;
   let b1 = xs1[j].y;
   a0 * 1000i64 + b0 * 10i64 + b1
@@ -1005,7 +1005,7 @@ fn run_all() with(Console) {
   assert(read_twice_and_mutate(xs, 0usize, 0usize) == 1992i64);
   // i != j: a0=3, b0=3, b1=4 -> 3034
   assert(read_twice_and_mutate(xs, 0usize, 1usize) == 3034i64);
-  Console.println("ok_cse_rt");
+  Console::println("ok_cse_rt");
 }
 "#;
   verify_dual_backend("cse_rt", uses, src, "ok_cse_rt\n");
@@ -1094,7 +1094,7 @@ fn wasm_nbody_caches_data_ptr_and_row_ptr_with_zero_br_table() {
 
 #[test]
 fn wasm_cache_invalidation_cow_push_call_swap_and_mixed_pod() {
-  let uses = "use std.testing.assert;";
+  let uses = "use std::testing::assert;";
   let src = r#"
 type Mixed = (a: u8, b: u16, c: usize, d: i32, e: f64);
 
@@ -1108,19 +1108,19 @@ fn check_mixed_and_cow() {
   assert(sum0 == 313i64 && m0.e == 1.5);
 
   // CoW (`rc == 2`) partial VecSetFields (`assume_unique: false`): alias stays intact.
-  let ys = vec.set(xs, 0usize, Mixed(a: m0.a, b: m0.b, c: m0.c, d: 99i32, e: 9.5));
+  let ys = vec::set(xs, 0usize, Mixed(a: m0.a, b: m0.b, c: m0.c, d: 99i32, e: 9.5));
   assert(xs[0usize].d == -5i32 && xs[0usize].e == 1.5);
   assert(ys[0usize].a == 7u8 && ys[0usize].b == 300u16 && ys[0usize].c == 11usize);
   assert(ys[0usize].d == 99i32 && ys[0usize].e == 9.5);
 
   // Swap invalidates cached row_ptr / data_ptr.
-  let zs = vec.swap(ys, 0usize, 1usize);
+  let zs = vec::swap(ys, 0usize, 1usize);
   assert(zs[0usize].d == 13i32 && zs[1usize].d == 99i32 && zs[1usize].e == 9.5);
 
   // Push growth reallocates backing buffer; reads before and after growth must match new buffer.
   let g0 = zs[0usize].d;
   let grown = (0i32..40i32).fold(zs, |acc, k| {
-    vec.push(acc, Mixed(a: 1u8, b: 2u16, c: 3usize, d: k, e: 0.25))
+    vec::push(acc, Mixed(a: 1u8, b: 2u16, c: 3usize, d: k, e: 0.25))
   });
   assert(g0 == 13i32 && grown[0usize].d == 13i32 && grown[1usize].d == 99i32);
   assert(grown[41usize].d == 39i32 && grown[41usize].e == 0.25);
@@ -1135,7 +1135,7 @@ fn check_call_and_branch_invalidation(flag: bool) {
   let d0 = xs[0usize].d;
   let _o = observe_d(xs);
   let xs2 = if flag {
-    vec.set(xs, 0usize, Mixed(a: 1u8, b: 2u16, c: 3usize, d: 77i32, e: 3.0))
+    vec::set(xs, 0usize, Mixed(a: 1u8, b: 2u16, c: 3usize, d: 77i32, e: 3.0))
   } else {
     xs
   };
@@ -1151,7 +1151,7 @@ fn run_all() with(Console) {
   check_mixed_and_cow();
   check_call_and_branch_invalidation(true);
   check_call_and_branch_invalidation(false);
-  Console.println("ok_wasm_rowptr");
+  Console::println("ok_wasm_rowptr");
 }
 "#;
   verify_dual_backend("wasm_rowptr", uses, src, "ok_wasm_rowptr\n");
@@ -1268,11 +1268,11 @@ define void @probe(ptr %p, ptr %q) {{
 #[test]
 fn llvm_inline_vec_len_and_containers_safety_dual_backend() {
   let uses = r#"
-use std.testing.assert;
-use std.collections.deque;
-use std.collections.grid;
-use std.collections.slice;
-use std.collections.heap;
+use std::testing::assert;
+use std::collections::deque;
+use std::collections::grid;
+use std::collections::slice;
+use std::collections::heap;
 "#;
   let src = r#"
 type Pair = (x: i64, y: i64);
@@ -1280,31 +1280,31 @@ type Pair = (x: i64, y: i64);
 fn run_all() with(Console) {
   let empty: Vec[Pair] = [];
   assert(len(empty) == 0usize);
-  assert(match vec.get(empty, 0usize) { Some(_) -> false, None -> true });
+  assert(match vec::get(empty, 0usize) { Some(_) -> false, None -> true });
 
   let xs: Vec[Pair] = [Pair(x: 1i64, y: 2i64), Pair(x: 3i64, y: 4i64)];
   assert(len(xs) == 2usize);
-  let ys = vec.set(xs, 0usize, Pair(x: 10i64, y: xs[0usize].y));
+  let ys = vec::set(xs, 0usize, Pair(x: 10i64, y: xs[0usize].y));
   assert(xs[0usize].x == 1i64 && ys[0usize].x == 10i64 && ys[0usize].y == 2i64);
 
-  let grown = (0i64..20i64).fold(ys, |acc, k| vec.push(acc, Pair(x: k, y: k * 2i64)));
+  let grown = (0i64..20i64).fold(ys, |acc, k| vec::push(acc, Pair(x: k, y: k * 2i64)));
   assert(len(grown) == 22usize && grown[21usize].y == 38i64);
 
   // Verify Slice, Grid, Deque, and Heap (which uses inline len without Vec TBAA) stay unaffected.
-  let sl = vec.slice(grown, 0usize, 2usize);
+  let sl = vec::slice(grown, 0usize, 2usize);
   assert(len(sl) == 2usize && sl[0usize].x == 10i64);
 
-  let g = grid.new(2usize, 3usize, 5i64);
-  let g2 = grid.set(g, 1usize, 2usize, 42i64);
-  assert(grid.get(g, 1usize, 2usize) == 5i64 && grid.get(g2, 1usize, 2usize) == 42i64);
+  let g = grid::new(2usize, 3usize, 5i64);
+  let g2 = grid::set(g, 1usize, 2usize, 42i64);
+  assert(grid::get(g, 1usize, 2usize) == 5i64 && grid::get(g2, 1usize, 2usize) == 42i64);
 
-  let d = deque.push_back(deque.new[i64](), 7i64);
-  assert(deque.len(d) == 1usize);
+  let d = deque::push_back(deque::new[i64](), 7i64);
+  assert(deque::len(d) == 1usize);
 
-  let h = heap.push(heap.new[i64](), 11i64);
-  assert(heap.len(h) == 1usize && match heap.peek(h) { Some(v) -> v == 11i64, None -> false });
+  let h = heap::push(heap::new[i64](), 11i64);
+  assert(heap::len(h) == 1usize && match heap::peek(h) { Some(v) -> v == 11i64, None -> false });
 
-  Console.println("ok_llvm_tbaa_containers");
+  Console::println("ok_llvm_tbaa_containers");
 }
 "#;
   verify_dual_backend("llvm_tbaa_containers", uses, src, "ok_llvm_tbaa_containers\n");

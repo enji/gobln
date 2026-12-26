@@ -10,11 +10,11 @@ This specification defines the single-source-of-truth rules for documenting the 
   builtin fn fold[T, A, C](xs: C, init: A, f: fn(A, T) -> A) -> A;
   ```
 - **Restriction:** `builtin fn` is valid **only** when parsing files under `stdlib/`. Using `builtin fn` in user code is a compile error (`E0109_FORBIDDEN_CONSTRUCT`). `builtin` is contextual (only special when immediately followed by `fn` at item level), so it remains valid as a local identifier.
-- **Namespace mapping:** File paths under `stdlib/` (or `stdlib/std/`) determine canonical module paths (`stdlib/iter.gob` → `std.iter`, `stdlib/collections/bitset.gob` → `std.collections.bitset`).
+- **Namespace mapping:** File paths under `stdlib/` (or `stdlib/std/`) determine canonical module paths (`stdlib/iter.gob` → `std::iter`, `stdlib/collections/bitset.gob` → `std::collections::bitset`).
 - **Visibility:** Every top-level declaration (`fn`, `builtin fn`, `type`, `enum`, `effect`, effect alias) whose name does **not** start with `_` is public API and documented. (User `trait` and `impl` declarations do not exist; `gob doc` documents the closed built-in traits `Eq`, `Ord`, `Hash`, `Show`, `Numeric` and derive-only markers `Discriminant`, `CRepr` in a dedicated `## Built-in Traits` section.)
 
 ### 1.2 Prelude via `stdlib/prelude.gob`
-- `stdlib/prelude.gob` (or `stdlib/std/prelude.gob`) declares the exact set of symbols automatically brought into scope for every Gobln module via `use std.*` re-exports.
+- `stdlib/prelude.gob` (or `stdlib/std/prelude.gob`) declares the exact set of symbols automatically brought into scope for every Gobln module via `use std::*` re-exports.
 - `gob doc` reads `stdlib/prelude.gob` to mark **Prelude** items and generate the `## Prelude` index (no `@prelude` tag is needed in doc comments).
 
 ### 1.3 Rustdoc-Style Comments
@@ -65,7 +65,7 @@ The checker parses all `stdlib/**/*.gob` files, collects every `builtin fn` sign
    - Return type and `with(...)` effect set match.
 4. **Prelude consistency:** Every symbol listed in `stdlib/prelude.gob` must resolve to an existing public declaration under `stdlib/` and match `gobln_typeck::prelude_symbols()`.
 
-> Note: Qualified intrinsic namespaces (`Vec.*`, `Slice.*`, `Array.*`, `String.*`, `Map.*`, `Set.*`, `Deque.*`, `Async.*`, `Ffi.*`, `Failed.*`) and block forms (`context`, `catch`) are not yet expressible as top-level `builtin fn` stubs and will be migrated incrementally in later tasks.
+> Note: Qualified intrinsic namespaces (`Vec::*`, `Slice::*`, `Array::*`, `String::*`, `Map::*`, `Set::*`, `Deque::*`, `Async::*`, `Ffi::*`, `Failed::*`) and block forms (`context`, `catch`) are not yet expressible as top-level `builtin fn` stubs and will be migrated incrementally in later tasks.
 
 ## 3. Generated Outputs & CLI
 
@@ -73,10 +73,11 @@ The checker parses all `stdlib/**/*.gob` files, collects every `builtin fn` sign
 |---|---|
 | `gob doc` (default: `--format ai-md -o doc/ai/stdlib.md`) | Generates the compact AI reference (Prelude overview, `## Built-in Traits` summary, canonical signatures + 1st-line summaries; marks Prelude items from `stdlib/prelude.gob`). Synced to `templates/project/doc/ai/gobln-stdlib.md` via `rake docs:sync_templates`. |
 | `gob doc --format md -o docs/api/stdlib` | Generates full human-readable Markdown per module (`std.<mod>.md` + `index.md`, with full `///` Markdown bodies). |
+| `gob doc --format list [-o <file>]` | Emits a deterministic, headerless 7-column TSV (`origin`, `kind`, `module`, `name`, `signature`, `location`, `summary`) to stdout (or `-o <file>`), sorted deterministically for symbol audits and parity diffs. |
 | `gob doc --test` | Extracts all ` ```gobln ` blocks from `///` comments, hoists `use` statements to top-level, wraps the body in `fn main() with(Io)`, and compiles + runs them on the WASI target. |
 | `gob doc --check` | Runs all quality, sync, doctest, and drift gates without modifying any files (exits `0` on success, non-zero on failure; supports `--error-format=json` and `--stdlib-dir <dir>`). |
 
-Generated signatures follow canonical Gobln form: `[]` generics, `.` paths, unit return `-> ()` omitted on declarations, and `with(...)` omitted when pure.
+Generated signatures follow canonical Gobln form: `[]` generics, `::` static paths, `.` value operations, unit return `-> ()` omitted on declarations, and `with(...)` omitted when pure.
 
 ## 4. CI Quality Gates & Diagnostics (`gob doc --check`)
 

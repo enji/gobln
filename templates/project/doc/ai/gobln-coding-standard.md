@@ -13,14 +13,14 @@ Gobln follows **Canonical Form**—one canonical representation per concept. Fol
 | `pub fn`, `pub type`, `trait Foo`, `impl MyType { ... }` | No `pub` keyword, no user `trait`, no inherent `impl`; use `_` prefix for private helpers. Custom `impl Trait for Type` is allowed **only** for the closed built-in traits (`Eq`, `Ord`, `Hash`, `Show`, `Numeric`, `Parse`, `ParseRadix`, `AsPath` — excluding built-in-only `AsPath`) |
 | `struct Foo { x: i64 }`, `Foo { x: 1 }`, `(x: 1)` | `type Foo = (x: i64);` constructed via `Foo(1)`, `Foo(x: 1)`, or `let f: Foo = (1,);` |
 | `Vec<i64>`, `Result<T, E>` | `Vec[i64]`, `Result[T, E]` |
-| `Fs::read_to_string`, `Option::Some` | `Fs.read_to_string`, `Some` (or `Option.Some`) |
-| `Vec.push(xs, x)`, `Math.gcd(a, b)`, `x.math.gcd(b)`, `xs \|> push(x)` | Lowercase module qualifiers (`vec.push`, `math.gcd`) or dot-call sugar (`xs.push(x)`, `x.(math.gcd)(b)`) |
+| `Fs.read_to_string`, `Option.Some` | `Fs::read_to_string`, `Some` (or `Option::Some`) |
+| `Vec::push(xs, x)`, `Math::gcd(a, b)`, `x.math::gcd(b)`, `xs \|> push(x)` | Lowercase module qualifiers (`vec::push`, `math::gcd`) or dot-call sugar (`xs.push(x)`, `x.(math::gcd)(b)`) |
 | `let mut x = 0;` | Immutable `let` only (transform via `fold` / `foldb`) |
 | `for`, `while`, `loop`, `return` | `fold`, `foldb`, `each`, `eachb`, `find`, `find_map` |
 | `async` / `await` | Synchronous code only (concurrency lives in the host) |
 | `enumerate()` | `zip_with_index()` — yields `(item, index: usize)` |
 | `sliding(xs, n)` | `windows(xs, n)` |
-| `'9' - '0'` (`char` arithmetic) | `string.bytes()` with `b'0'` (`u8` arithmetic) |
+| `'9' - '0'` (`char` arithmetic) | `string::bytes()` with `b'0'` (`u8` arithmetic) |
 | `let x: u64 = 1i64;` / `x as u64` | Explicit conversion functions only: `widen[T](x)`, `narrow[T](x)`, `bitcast[T](x)`, `retag[T](x)` |
 | `__helper` (double underscore prefix) | Reserved for compiler internals; forbidden in user code |
 
@@ -59,7 +59,7 @@ Gobln follows **Canonical Form**—one canonical representation per concept. Fol
 - For multi-line dot-call chains at statement level (including `let` bindings and block return expressions), indent each continuation `.` by 2 spaces and wrap range/binary/unary receivers in parentheses (`(0..10)`, `(a + b)`):
   ```gob
   let digits = input
-    .(string.bytes)()
+    .(string::bytes)()
     .filter(|b| b'0' <= b && b <= b'9')
     .map(|b| widen[u64](b - b'0'))
     .collect();
@@ -80,7 +80,7 @@ Gobln follows **Canonical Form**—one canonical representation per concept. Fol
   ```gob
   match maybe_input {
     Some(text) -> text
-      .(string.bytes)()
+      .(string::bytes)()
       .collect(),
     None -> [],
   }
@@ -92,7 +92,7 @@ A function signature has up to four clauses after `fn <name>`: type parameters `
 - **Stage 0 (Single line):** Keep the entire signature and opening `{` on one line if it fits within 120 characters:
   ```gob
   fn read_text(path: String) -> Result[String, IoError] with(Fs) {
-    Fs.read_to_string(path)
+    Fs::read_to_string(path)
   }
   ```
 - **Multi-line brace rule:** Whenever a function signature spans multiple lines, place the opening `{` on its own line at the declaration's column (0 extra indent). For bodyless declarations (`effect` operations or `stdlib/` `builtin fn` stubs), terminate the final clause line with `;`.
@@ -152,7 +152,7 @@ A function signature has up to four clauses after `fn <name>`: type parameters `
 ## 4. Canonical Idioms
 
 ### 4.1 Empty `Vec` Initialization
-Default to the empty literal `[]` instead of `vec.new[T]()`.
+Default to the empty literal `[]` instead of `vec::new[T]()`.
 - Annotate the `let` binding when the element type cannot be inferred:
   ```gob
   let init: Vec[i64] = [];
@@ -161,7 +161,7 @@ Default to the empty literal `[]` instead of `vec.new[T]()`.
   ```gob
   let collected = xs.fold([], |acc, x| acc.push(x));
   ```
-- Use `vec.new[T]()` only when an inline expression cannot infer `[]` without an awkward temporary `let`.
+- Use `vec::new[T]()` only when an inline expression cannot infer `[]` without an awkward temporary `let`.
 
 ### 4.2 Function Calls vs. Dot-Call Chains
 - Use normal function calls for single-argument queries and predicates: `len(xs)`, `is_empty(xs)`.
@@ -180,7 +180,7 @@ Default to the empty literal `[]` instead of `vec.new[T]()`.
 | Find first matching element or transformed value | `find` / `find_map` | `Option[T]` |
 | Iterate with 0-based index | `zip_with_index` | yields `(item, index: usize)` |
 | Aggregate numeric sum / product | `sum` / `product` | `T` |
-| Aggregate collection maximum / minimum | `max` / `min` | `Option[T]` (2-arg: `a.max(b)` / `Ord.max(a, b)`; 3-arg clamp: `x.clamp(lo, hi)` / `Ord.clamp(x, lo, hi)`) |
+| Aggregate collection maximum / minimum | `max` / `min` | `Option[T]` (2-arg: `a.max(b)` / `Ord::max(a, b)`; 3-arg clamp: `x.clamp(lo, hi)` / `Ord::clamp(x, lo, hi)`) |
 
 Prefer `find_map` over nested `foldb` / `eachb` for multi-level early-exit searches so inner `Option[T]` values propagate without intermediate `match` wrappers:
 ```gob
@@ -201,26 +201,26 @@ fn p9() -> Option[u64] {
 - `Fs.*` functions return `Result[T, IoError] with(Fs)`. Use postfix `?` to propagate errors as `Failed[IoError]`:
   ```gob
   fn load_digits(path: String) -> Vec[u64] with(Fs, Failed[IoError]) {
-    Fs.read_to_string(path)?
-      .(string.bytes)()
+    Fs::read_to_string(path)?
+      .(string::bytes)()
       .filter(|b| b'0' <= b && b <= b'9')
       .map(|b| widen[u64](b - b'0'))
       .collect()
   }
   ```
-- Never apply `?` directly to `Option[T]`. Convert explicitly via `Option.ok_or(opt, err)?`.
+- Never apply `?` directly to `Option[T]`. Convert explicitly via `Option::ok_or(opt, err)?`.
 
 ### 4.5 FBIP (Functional But In-Place) & Memory Hygiene
-- When updating a `Vec` in place inside a `fold`, bind any value read from the `Vec` to a local `let` **before** passing the `Vec` to `vec.set`, so the reference count stays `1` and avoids copy-on-write:
+- When updating a `Vec` in place inside a `fold`, bind any value read from the `Vec` to a local `let` **before** passing the `Vec` to `vec::set`, so the reference count stays `1` and avoids copy-on-write:
   ```gob
   fn _set_bit(bits: Vec[u64], idx: usize) -> Vec[u64] {
     let word_idx = idx / 64;
-    let word = vec.get(bits, word_idx);
+    let word = vec::get(bits, word_idx);
     let mask = 1u64 << widen[u64](idx % 64usize);
-    bits.(vec.set)(word_idx, word | mask)
+    bits.(vec::set)(word_idx, word | mask)
   }
   ```
-- When keeping a small `Slice[T]` extracted from a large `Vec[T]` beyond a short scope, detach it with `slice.to_vec(s)` so the large backing buffer can be freed.
+- When keeping a small `Slice[T]` extracted from a large `Vec[T]` beyond a short scope, detach it with `slice::to_vec(s)` so the large backing buffer can be freed.
 
 ### 4.6 Literals & Multi-Line Strings
 - Integer literals default to `i64`; add suffixes (`0u64`, `13usize`) or binding annotations for unsigned values.

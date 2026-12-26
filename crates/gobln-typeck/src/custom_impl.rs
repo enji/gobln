@@ -73,7 +73,7 @@ fn is_builtin_or_compiler_owned_type_expr(te: &TypeExpr) -> bool {
     | TypeExprKind::ConstInt(_)
     | TypeExprKind::Fn { .. } => true,
     TypeExprKind::Named { name, .. } => {
-      let short = name.rsplit('.').next().unwrap_or(name.as_str());
+      let short = name.rsplit("::").next().unwrap_or(name.as_str());
       matches!(
         short,
         "i32"
@@ -455,7 +455,7 @@ impl<'a> TypeChecker<'a> {
       let fn_id = FnId(self.fn_sigs.len());
       let clean_ty = ty_label.replace(['[', ']', ',', ' '], "_");
       let fn_name = match owner_mod {
-        Some(m) => format!("__impl_{}__{trait_name}_{clean_ty}_{}__m{}", m.replace('.', "__"), mdecl.name, fn_id.0),
+        Some(m) => format!("__impl_{}__{trait_name}_{clean_ty}_{}__m{}", m.replace("::", "__"), mdecl.name, fn_id.0),
         None => format!("__impl_{trait_name}_{clean_ty}_{}", mdecl.name),
       };
       self.fn_sigs.push(FnSig {
@@ -549,7 +549,7 @@ impl<'a> TypeChecker<'a> {
             )
             .with_expected("`fn hash_into(x: T, h: Hasher) -> Hasher`")
             .with_actual("`fn hash(...)`")
-            .with_hint("Use `fn hash_into(x: T, h: Hasher) -> Hasher`. `Hash.hash(x)` is automatically provided as `Hash.hash_into(x, hasher.new()).finish()`."),
+            .with_hint("Use `fn hash_into(x: T, h: Hasher) -> Hasher`. `Hash::hash(x)` is automatically provided as `Hash::hash_into(x, hasher::new()).finish()`."),
         );
         ok = false;
         continue;
@@ -827,7 +827,7 @@ impl<'a> TypeChecker<'a> {
       let fn_id = FnId(self.fn_sigs.len());
       let clean_ty = ty_label.replace(['[', ']', ',', ' '], "_");
       let fn_name = match tmpl.owner_mod.as_deref() {
-        Some(m) => format!("__impl_{}__{trait_name}_{clean_ty}_{}__m{}", m.replace('.', "__"), mdecl.name, fn_id.0),
+        Some(m) => format!("__impl_{}__{trait_name}_{clean_ty}_{}__m{}", m.replace("::", "__"), mdecl.name, fn_id.0),
         None => format!("__impl_{trait_name}_{clean_ty}_{}", mdecl.name),
       };
       self.fn_sigs.push(FnSig {
@@ -1080,8 +1080,8 @@ impl<'a> TypeChecker<'a> {
 
   pub(crate) fn try_check_hasher_intrinsic(&mut self, name: &str, args: &[Expr], span: Span) -> Option<TypedExpr> {
     let bare = name
-      .strip_prefix("std.hasher.")
-      .or_else(|| name.strip_prefix("hasher."))?;
+      .strip_prefix("std::hasher::")
+      .or_else(|| name.strip_prefix("hasher::"))?;
     match bare {
       "new" => {
         if !self.check_arity(name, args, 0, span) {
@@ -1098,7 +1098,7 @@ impl<'a> TypeChecker<'a> {
           return Some(self.err_expr(span));
         }
         let seed = self.check_expr(&args[0], Some(&Ty::U64));
-        self.expect_ty_match(&Ty::U64, &seed.ty, seed.span, "`hasher.new_seeded` seed");
+        self.expect_ty_match(&Ty::U64, &seed.ty, seed.span, "`hasher::new_seeded` seed");
         let base = TypedExpr {
           kind: TypedExprKind::IntLit(FNV_OFFSET_I64),
           ty: Ty::Hasher,
@@ -1119,7 +1119,7 @@ impl<'a> TypeChecker<'a> {
           return Some(self.err_expr(span));
         }
         let h = self.check_expr(&args[0], Some(&Ty::Hasher));
-        self.expect_ty_match(&Ty::Hasher, &h.ty, h.span, "`hasher.finish` hasher");
+        self.expect_ty_match(&Ty::Hasher, &h.ty, h.span, "`hasher::finish` hasher");
         Some(self.build_hasher_finish(h, span))
       }
       "write_bool" | "write_char" | "write_i32" | "write_i64" | "write_u8" | "write_u16" | "write_u32"

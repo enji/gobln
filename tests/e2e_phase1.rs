@@ -64,10 +64,10 @@ fn compile_and_run_wasmtime(source: &str) -> i32 {
 #[test]
 fn e2e_shebang_use_bidirectional_tuples_convert_and_match() {
   let src = r#"#!/usr/bin/env -S gob run
-    use std.collections.map.Map;
-    use std.collections.vec.{collect, fold};
-    use std.sys.Sys;
-    use net.http.Client as HttpClient;
+    use std::collections::map::Map;
+    use std::collections::vec::{collect, fold};
+    use std::sys::Sys;
+    use net::http::Client as HttpClient;
 
     type Point = (x: i64, y: i64) derive(Eq, Ord, Show);
     type Velocity = (dx: i64, dy: i64) derive(Eq, Show);
@@ -88,9 +88,9 @@ fn e2e_shebang_use_bidirectional_tuples_convert_and_match() {
 
     fn eval(cmd: Command) -> i64 {
       match cmd {
-        Command.Quit -> 0,
-        Command.Move(dx, dy) -> dx + dy,
-        Command.Jump((x, y)) -> x * 2 + y,
+        Command::Quit -> 0,
+        Command::Move(dx, dy) -> dx + dy,
+        Command::Jump((x, y)) -> x * 2 + y,
       }
     }
 
@@ -100,13 +100,13 @@ fn e2e_shebang_use_bidirectional_tuples_convert_and_match() {
       let moved = shift((10, 5), vel);
       let raw: (i64, i64) = retag[(i64, i64)](moved);
       let o = origin();
-      let a = eval(Command.Jump((raw.0, raw.1)));
-      let b = eval(Command.Move(o.0, o.1));
-      let c = eval(Command.Quit);
+      let a = eval(Command::Jump((raw.0, raw.1)));
+      let b = eval(Command::Move(o.0, o.1));
+      let c = eval(Command::Quit);
       let total = a + b + c + 4;
       match narrow[i32](total) {
-        Option.Some(code) -> Sys.exit(code),
-        Option.None -> Sys.exit(1),
+        Option::Some(code) -> Sys::exit(code),
+        Option::None -> Sys::exit(1),
       }
     }
   "#;
@@ -118,7 +118,7 @@ fn e2e_shebang_use_bidirectional_tuples_convert_and_match() {
 #[test]
 fn e2e_defaults_option_auto_lift_arrays_and_pipeline() {
   let src = r#"
-    use std.sys.Sys;
+    use std::sys::Sys;
 
     type OptSpec = (short: Option[char] = None, weight: i64 = 10);
 
@@ -132,8 +132,8 @@ fn e2e_defaults_option_auto_lift_arrays_and_pipeline() {
 
     fn get_or_default(o: Option[i64], fallback: i64) -> i64 {
       match o {
-        Option.Some(v) -> v,
-        Option.None -> fallback,
+        Option::Some(v) -> v,
+        Option::None -> fallback,
       }
     }
 
@@ -150,8 +150,8 @@ fn e2e_defaults_option_auto_lift_arrays_and_pipeline() {
       };
       let total = get_or_default(lifted, 0).add(arr[2]).double().add(vec[1]).add(s1.weight).add(flag_bonus);
       match narrow[i32](total) {
-        Option.Some(code) -> Sys.exit(code),
-        Option.None -> Sys.exit(1),
+        Option::Some(code) -> Sys::exit(code),
+        Option::None -> Sys::exit(1),
       }
     }
   "#;
@@ -162,19 +162,19 @@ fn e2e_defaults_option_auto_lift_arrays_and_pipeline() {
 #[test]
 fn e2e_widen_and_narrow_primitives() {
   let src = r#"
-    use std.sys.Sys;
+    use std::sys::Sys;
 
     fn narrow_i32_or(x: i64, fallback: i32) -> i32 {
       match narrow[i32](x) {
-        Option.Some(v) -> v,
-        Option.None -> fallback,
+        Option::Some(v) -> v,
+        Option::None -> fallback,
       }
     }
 
     fn narrow_f64_or(x: f64, fallback: i64) -> i64 {
       match narrow[i64](x) {
-        Option.Some(v) -> v,
-        Option.None -> fallback,
+        Option::Some(v) -> v,
+        Option::None -> fallback,
       }
     }
 
@@ -186,7 +186,7 @@ fn e2e_widen_and_narrow_primitives() {
       let ok_f64: i64 = narrow_f64_or(w2, 0);
       let oob_f64: i64 = narrow_f64_or(1.0e30, 0);
       let res = w1 + widen[i64](ok_i32) + widen[i64](oob_i32) + ok_f64 + oob_f64 - 12;
-      Sys.exit(narrow_i32_or(res, 1i32))
+      Sys::exit(narrow_i32_or(res, 1i32))
     }
   "#;
   // w1=15, w2=12.5 -> ok_f64=12, ok_i32=20, oob_i32=7, oob_f64=0 -> 15+20+7+12+0-12 = 42
@@ -196,7 +196,7 @@ fn e2e_widen_and_narrow_primitives() {
 #[test]
 fn e2e_zero_payload_enum_and_ranges() {
   let src = r#"
-    use std.sys.Sys;
+    use std::sys::Sys;
 
     enum Direction derive(Eq, Show, Discriminant) {
       North,
@@ -207,23 +207,23 @@ fn e2e_zero_payload_enum_and_ranges() {
 
     fn step_value(d: Direction) -> i64 {
       match d {
-        Direction.North -> 10,
-        Direction.South -> 20,
-        Direction.East -> 5,
-        Direction.West -> 7,
+        Direction::North -> 10,
+        Direction::South -> 20,
+        Direction::East -> 5,
+        Direction::West -> 7,
       }
     }
 
     fn main() with(Sys) {
       let r1 = 0..10;
       let r2 = 1..=5;
-      let total = step_value(Direction.North)
-        + step_value(Direction.South)
-        + step_value(Direction.East)
-        + step_value(Direction.West);
+      let total = step_value(Direction::North)
+        + step_value(Direction::South)
+        + step_value(Direction::East)
+        + step_value(Direction::West);
       match narrow[i32](total) {
-        Option.Some(code) -> Sys.exit(code),
-        Option.None -> Sys.exit(1),
+        Option::Some(code) -> Sys::exit(code),
+        Option::None -> Sys::exit(1),
       }
     }
   "#;
@@ -233,7 +233,7 @@ fn e2e_zero_payload_enum_and_ranges() {
 #[test]
 fn e2e_recursive_enum_and_f32_f64() {
   let src = r#"
-    use std.sys.Sys;
+    use std::sys::Sys;
 
     enum List {
       Cons(head: i64, tail: List),
@@ -242,20 +242,20 @@ fn e2e_recursive_enum_and_f32_f64() {
 
     fn sum_list(xs: List) -> i64 {
       match xs {
-        List.Nil -> 0,
-        List.Cons(head, tail) -> head + sum_list(tail),
+        List::Nil -> 0,
+        List::Cons(head, tail) -> head + sum_list(tail),
       }
     }
 
     fn main() with(Sys) {
-      let xs = List.Cons(10, List.Cons(20, List.Cons(12, List.Nil)));
+      let xs = List::Cons(10, List::Cons(20, List::Cons(12, List::Nil)));
       let s = sum_list(xs);
       let f: f32 = 1.5 + 2.5;
       let d: f64 = widen[f64](f);
       let res = if d == 4.0 && !(s < 0) { s } else { 0 };
       match narrow[i32](res) {
-        Option.Some(code) -> Sys.exit(code),
-        Option.None -> Sys.exit(1),
+        Option::Some(code) -> Sys::exit(code),
+        Option::None -> Sys::exit(1),
       }
     }
   "#;
@@ -266,11 +266,11 @@ fn e2e_recursive_enum_and_f32_f64() {
 fn e2e_json_diagnostics_for_gobln_spec() {
   let forbidden_cases = [
     (
-      "enum Color { Red } fn f() -> i64 { Color.Red as i64 }",
+      "enum Color { Red } fn f() -> i64 { Color::Red as i64 }",
       E0209_INVALID_CONVERSION,
     ),
-    ("fn f() -> i64 { Option::Some(1) }", E0109_FORBIDDEN_CONSTRUCT),
-    ("use std.collections.vec.*;", E0109_FORBIDDEN_CONSTRUCT),
+    ("fn f() -> i64 { Option.Some(1) }", E0109_FORBIDDEN_CONSTRUCT),
+    ("use std::collections::vec.*;", E0109_FORBIDDEN_CONSTRUCT),
     ("fn f() -> i64 { range(0, 10) }", E0109_FORBIDDEN_CONSTRUCT),
     (
       "type P = (x: i64, y: i64); fn f() -> P { P { x: 1, y: 2 } }",
@@ -324,13 +324,13 @@ fn e2e_json_diagnostics_for_gobln_spec() {
   let src_opt = r#"
     fn f(x: i64) -> i32 {
       match narrow[i32](x) {
-        Option.Some(v) -> v,
+        Option::Some(v) -> v,
       }
     }
   "#;
   let err_opt = compile_to_wasm("opt.gob", src_opt).unwrap_err();
   assert_eq!(err_opt[0].error_code, E0205_NON_EXHAUSTIVE_MATCH);
-  assert!(err_opt[0].hint.as_deref().unwrap().contains("Option.None"));
+  assert!(err_opt[0].hint.as_deref().unwrap().contains("Option::None"));
 
   // Typed hole
   let src_hole = r#"

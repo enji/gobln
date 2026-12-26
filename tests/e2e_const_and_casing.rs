@@ -49,17 +49,17 @@ fn e2e_const_casing_dot_calls_and_match_m2_wasm_and_llvm() {
   let dir = fresh_temp_dir("main");
   let file = dir.join("const_casing.gob");
   let src = r#"
-use std.math.{self, floor};
-use std.path;
-use std.testing.{assert, assert_eq};
+use std::math::{self, floor};
+use std::path;
+use std::testing::{assert, assert_eq};
 
-const A_BASE: Path = path.new("a");
+const A_BASE: Path = path::new("a");
 const FWD: i64 = BASE_NUM + 2;
 const BASE_NUM: i64 = 40;
 const LIMIT: i64 = 10;
 
 mod cfg {
-  const ROOT: Path = path.new("cfg");
+  const ROOT: Path = path::new("cfg");
   const TAG: String = "v1";
 }
 
@@ -93,15 +93,15 @@ test "const, pure heap const RC, forward ref, inline mod const, and math.PI.floo
   assert_eq(A_BASE.join("b").to_string(), "a/b");
   assert_eq(A_BASE.join("c").to_string(), "a/c");
   assert_eq(FWD, 42);
-  assert_eq(cfg.ROOT.join("app.toml").to_string(), "cfg/app.toml");
-  assert_eq(cfg.TAG, "v1");
-  assert_eq(math.PI.floor(), 3.0);
-  assert_eq(math.TAU.floor(), 6.0);
-  assert_eq(math.E.floor(), 2.0);
+  assert_eq(cfg::ROOT.join("app.toml").to_string(), "cfg/app.toml");
+  assert_eq(cfg::TAG, "v1");
+  assert_eq(math::PI.floor(), 3.0);
+  assert_eq(math::TAU.floor(), 6.0);
+  assert_eq(math::E.floor(), 2.0);
 }
 
 test "case-independent local let, params, closures, rebinding, and lowercase mod shadow" {
-  let A: Path = path.new("a");
+  let A: Path = path::new("a");
   let b = A.join("b");
   assert_eq(b.to_string(), "a/b");
   assert_eq(A.raw, "a");
@@ -121,14 +121,14 @@ test "case-independent local let, params, closures, rebinding, and lowercase mod
   assert_eq(out, [2, 4, 6]);
 
   // Lowercase module name shadowed by value binding: value wins on LHS of `.`
-  let path = path.new("local");
+  let path = path::new("local");
   assert_eq(path.join("sub").to_string(), "local/sub");
 
   // Qualified calls still work unchanged
-  assert_eq(Ord.max(1, 2), 2);
-  let opt: Option[i64] = Option.Some(7);
+  assert_eq(Ord::max(1, 2), 2);
+  let opt: Option[i64] = Option::Some(7);
   assert_eq(match opt { None -> 0, Some(v) -> v }, 7);
-  assert_eq(match opt { Option.None -> 0, Option.Some(v) -> v }, 7);
+  assert_eq(match opt { Option::None -> 0, Option::Some(v) -> v }, 7);
 }
 
 test "match Rule M2 with guards and uppercase variable bindings" {
@@ -180,7 +180,7 @@ fn const_and_top_level_let_diagnostics() {
   );
 
   // Effectful `const` rejected
-  let errs = check_src(r#"const S: Result[String, IoError] = Fs.read_to_string("a");"#)
+  let errs = check_src(r#"const S: Result[String, IoError] = Fs::read_to_string("a");"#)
     .expect_err("effectful const must fail");
   assert!(
     errs.iter().any(|d| d.error_code == E0201_EFFECT_MISMATCH),
@@ -276,7 +276,7 @@ fn gob_doc_renders_const_with_type() {
     }],
   )
   .expect("extract_stdlib");
-  let m = stdlib.module("std.sample_const").expect("module present");
+  let m = stdlib.module("std::sample_const").expect("module present");
   let item = m.items.iter().find(|it| it.name == "ANSWER").expect("ANSWER present");
   assert_eq!(item.signature, "const ANSWER: i64");
 }

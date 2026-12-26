@@ -215,7 +215,7 @@ fn hof_alias_capture(k: i64) -> i64 {
 
 fn effectful_capture(k: i64) -> i64 with(Console) {
   let f = |x: i64| {
-    Console.println("eff:{x + k}");
+    Console::println("eff:{x + k}");
     x + k
   };
   f(3)
@@ -229,9 +229,9 @@ fn trapping_capture(d: i64) -> i64 {
 fn strip_factor(n: i64, factor: i64) -> (i64, i64) {
   foldb(0.., (n, 0), |(rem, exp), _| {
     if rem % factor == 0 {
-      Step.Continue((rem / factor, exp + 1))
+      Step::Continue((rem / factor, exp + 1))
     } else {
-      Step.Stop((rem, exp))
+      Step::Stop((rem, exp))
     }
   })
 }
@@ -243,14 +243,14 @@ fn count_divisors(n: i64) -> i64 {
     if rem / divisor >= divisor {
       if rem % divisor == 0 {
         let (next_rem, exp) = strip_factor(rem, divisor);
-        Step.Continue((next_rem, divisor + 2, total * (exp + 1)))
+        Step::Continue((next_rem, divisor + 2, total * (exp + 1)))
       } else {
-        Step.Continue((rem, divisor + 2, total))
+        Step::Continue((rem, divisor + 2, total))
       }
     } else if rem > 1 {
-      Step.Stop((rem, divisor, total * 2))
+      Step::Stop((rem, divisor, total * 2))
     } else {
-      Step.Stop((rem, divisor, total))
+      Step::Stop((rem, divisor, total))
     }
   });
   total
@@ -260,9 +260,9 @@ fn first_triangle_with_divisors_over(min_divisors: i64) -> Option[i64] {
   (1..).find_map(|k| {
     let (left, right) = if k % 2 == 0 { (k / 2, k + 1) } else { (k, (k + 1) / 2) };
     if count_divisors(left) * count_divisors(right) > min_divisors {
-      Option.Some(left * right)
+      Option::Some(left * right)
     } else {
-      Option.None
+      Option::None
     }
   })
 }
@@ -280,7 +280,7 @@ fn main() with(Console) {
   // Non-capturing lambda check (zero env struct).
   let nc = |x: i64| x + 1;
   let r8 = apply(41, nc);
-  Console.println("{r1},{r2},{r3},{r4},{r5},{r6},{r7},{r8}");
+  Console::println("{r1},{r2},{r3},{r4},{r5},{r6},{r7},{r8}");
 }
 "#;
 
@@ -325,7 +325,7 @@ fn main() with(Console) {
 #[test]
 fn tier1_parity_nested_shadowing_loops_return_and_handle() {
   let src = r#"
-use std.collections.grid.{self, Grid};
+use std::collections::grid::{self, Grid};
 
 effect Ask {
   fn get() -> i64;
@@ -368,10 +368,10 @@ fn local_return_in_closure(k: i64, x: i64) -> i64 {
 
 fn handle_and_closure(k: i64) -> i64 {
   let inside = handle {
-    let f = |x: i64| x + k + Ask.get();
+    let f = |x: i64| x + k + Ask::get();
     f(10)
   } {
-    Ask.get() -> {
+    Ask::get() -> {
       let g = |y: i64| y + k;
       resume(g(20))
     }
@@ -388,9 +388,9 @@ fn fused_sources_with_capture(bias: i64) -> i64 {
     x * 2
   }).sum();
   let fd = xs.find(|x| x == bias + 1).get_or(0);
-  let fm = xs.find_map(|x| if x == bias + 2 { Option.Some(x * 10) } else { Option.None }).get_or(0);
+  let fm = xs.find_map(|x| if x == bias + 2 { Option::Some(x * 10) } else { Option::None }).get_or(0);
   let sc = xs.scan(0, |acc, x| acc + x + bias).sum();
-  let g = grid.new[i64](2usize, 2usize, 3);
+  let g = grid::new[i64](2usize, 2usize, 3);
   let ge = g.entries().map(|(_, _, v)| v + bias).sum();
   let cp = cartesian(0..2, 0..3).map(|(a, b)| a + b + bias).sum();
   m + flt + col + fd + fm + sc + ge + cp
@@ -422,7 +422,7 @@ fn main() with(Console) {
   let e = handle_and_closure(7);
   let f = fused_sources_with_capture(2);
   let g = scalar_captures(true);
-  Console.println("{a},{b},{c},{d},{e},{f},{g}");
+  Console::println("{a},{b},{c},{d},{e},{f},{g}");
 }
 "#;
 
@@ -445,7 +445,7 @@ fn main() with(Console) {
 #[test]
 fn tier1_perceus_rc_move_borrow_dup_on_escape_zero_call_and_loops() {
   let src = r#"
-use std.testing.assert;
+use std::testing::assert;
 
 extern "C" {
   fn gob_get_live_allocs() -> i64;
@@ -484,13 +484,13 @@ fn rc_work() -> i64 {
   let s_loop = "loop_".append("token");
   let v_loop: Vec[i64] = [10, 20, 30];
   let r5 = foldb(0..150, 0, |acc, i| {
-    Step.Continue(acc + (len(s_loop) as i64) + v_loop[0] + (if i == 149 { 1 } else { 0 }))
+    Step::Continue(acc + (len(s_loop) as i64) + v_loop[0] + (if i == 149 { 1 } else { 0 }))
   });
   let r6 = foldb(0..150, 0, |acc, i| {
     if i == 50 {
-      Step.Stop(acc + (len(s_loop) as i64))
+      Step::Stop(acc + (len(s_loop) as i64))
     } else {
-      Step.Continue(acc + 1 + v_loop[1])
+      Step::Continue(acc + 1 + v_loop[1])
     }
   });
 
@@ -509,7 +509,7 @@ fn main() with(Ffi, Console) {
   let ans = rc_work();
   let after = gob_get_live_allocs();
   assert(after == before);
-  Console.println("rc-ok:{ans}");
+  Console::println("rc-ok:{ans}");
 }
 "#;
 
@@ -531,11 +531,11 @@ fn main() with(Ffi, Console) {
   let ans = rc_work();
   let after = gob_get_live_allocs();
   assert(after == before);
-  Console.println("rc-ok:{ans}");
+  Console::println("rc-ok:{ans}");
 }"#,
       r#"fn main() with(Console) {
   let ans = rc_work();
-  Console.println("rc-ok:{ans}");
+  Console::println("rc-ok:{ans}");
 }"#,
     );
   let (wcode, wout, wlive) = run_wasm_checked(&wasm_src);
@@ -559,7 +559,7 @@ fn tier1_rejects_local_fn_captures_and_extern_closures_while_tier2_accepts_escap
     ),
     (
       "store_in_option",
-      "fn f(k: i64) { let _o = Option.Some(|x: i64| x + k); }",
+      "fn f(k: i64) { let _o = Option::Some(|x: i64| x + k); }",
     ),
     (
       "store_in_tuple",
@@ -622,7 +622,7 @@ effect Ask { fn get() -> i64; }
 fn main() {
   let k = 5;
   let f = |x: i64| {
-    handle { return x + k; } { Ask.get() -> resume(0) }
+    handle { return x + k; } { Ask::get() -> resume(0) }
   };
   let _ = f(1);
 }

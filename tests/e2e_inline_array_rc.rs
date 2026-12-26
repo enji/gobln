@@ -142,15 +142,15 @@ extern "C" {{
 {body_and_helpers}
 fn main() with(Console, Ffi) {{
   if gob_alloc_telemetry_enabled() != 1i32 {{
-    Console.println("TELEMETRY_DISABLED");
+    Console::println("TELEMETRY_DISABLED");
   }} else {{
     let before = gob_get_live_allocs();
     run_all();
     let after = gob_get_live_allocs();
     if after != before {{
-      Console.println("NATIVE_LEAK={{after - before}}");
+      Console::println("NATIVE_LEAK={{after - before}}");
     }} else {{
-      Console.println("NATIVE_ZERO_LEAK");
+      Console::println("NATIVE_ZERO_LEAK");
     }}
   }}
 }}
@@ -178,7 +178,7 @@ fn main() with(Console, Ffi) {{
 
 #[test]
 fn inline_array_structs_containers_and_nested_zero_leak() {
-  let uses = "use std.testing.assert;\nuse std.collections.deque.{self, Deque};";
+  let uses = "use std::testing::assert;\nuse std::collections::deque::{self, Deque};";
   let src = r#"
 type Named = (label: String, nums: Vec[i64]);
 type Holder = (inner: Named, tag: String);
@@ -205,12 +205,12 @@ fn run_all() with(Console) {
   assert(vecs[0usize][2usize] == 3);
   let opts: Array[Option[String], 2] = [Some("opt_{9}"), None];
   assert(match opts[0usize] { Some(s) -> s == "opt_9", None -> false });
-  let m0 = map.insert(map.new[String, String](), "k_{1}", "v_{1}");
-  let m1 = map.insert(map.new[String, String](), "k_{2}", "v_{2}");
+  let m0 = map::insert(map::new[String, String](), "k_{1}", "v_{1}");
+  let m1 = map::insert(map::new[String, String](), "k_{2}", "v_{2}");
   let maps: Array[Map[String, String], 2] = [m0, m1];
-  assert(match map.get(maps[1usize], "k_2") { Some(v) -> v == "v_2", None -> false });
-  let d0 = deque.push_back(deque.new[String](), "d_{1}");
-  let d1 = deque.push_back(deque.new[String](), "d_{2}");
+  assert(match map::get(maps[1usize], "k_2") { Some(v) -> v == "v_2", None -> false });
+  let d0 = deque::push_back(deque::new[String](), "d_{1}");
+  let d1 = deque::push_back(deque::new[String](), "d_{2}");
   let deqs: Array[Deque[String], 2] = [d0, d1];
   assert(len(deqs[0usize]) == 1usize);
 
@@ -219,11 +219,11 @@ fn run_all() with(Console) {
     Body(x: 1.0, y: 2.0, z: 3.0, vx: 0.0, vy: 0.0, vz: 0.0, mass: 10.0),
     Body(x: 4.0, y: 5.0, z: 6.0, vx: 0.0, vy: 0.0, vz: 0.0, mass: 20.0),
   ];
-  let bv = vec.from_array(bodies);
+  let bv = vec::from_array(bodies);
   assert(len(bv) == 2usize && bv[1usize].mass == 20.0 && bodies[0usize].mass == 10.0);
 
   // 4. Non-POD VecFromInlineArray must rc_inc copied elements (both survive independently)
-  let nv = vec.from_array(named);
+  let nv = vec::from_array(named);
   assert(nv[0usize].label == "alpha_1" && named[1usize].label == "beta_2");
 
   // 5. Nested InlineArray[InlineArray[Named, 2], 2]
@@ -236,7 +236,7 @@ fn run_all() with(Console) {
   // 6. Primitive pointer-like integers (must emit zero RC drops, never crash)
   let ints: Array[i64, 4] = [4096, 9223372036854775807, -1, 65536];
   assert(ints[0usize] == 4096 && ints[2usize] == -1);
-  Console.println("ok_arr_containers");
+  Console::println("ok_arr_containers");
 }
 "#;
   verify_dual_backend("arr_containers", uses, src, "ok_arr_containers\n");
@@ -244,7 +244,7 @@ fn run_all() with(Console) {
 
 #[test]
 fn inline_array_escape_read_set_borrow_control_flow_and_large_n() {
-  let uses = "use std.testing.assert;\nuse std.collections.array;";
+  let uses = "use std::testing::assert;\nuse std::collections::array;";
   let src = r#"
 type Named = (label: String, score: i64);
 
@@ -272,10 +272,10 @@ fn run_all() with(Console) {
   };
   assert(esc_label == "esc_2");
 
-  // 2. array.set overwrite & self-overwrite (no UAF, no double-free, no leak)
+  // 2. array::set overwrite & self-overwrite (no UAF, no double-free, no leak)
   let a0: Array[Named, 2] = [Named(label: "orig_{0}", score: 1), Named(label: "orig_{1}", score: 2)];
-  let a1 = array.set(a0, 0usize, Named(label: "new_{9}", score: 9));
-  let a2 = array.set(a1, 1usize, a1[1usize]);
+  let a1 = array::set(a0, 0usize, Named(label: "new_{9}", score: 9));
+  let a2 = array::set(a1, 1usize, a1[1usize]);
   assert(a0[0usize].label == "orig_0" && a1[0usize].label == "new_9" && a2[1usize].label == "orig_1");
 
   // 3. Borrowed call argument (called multiple times, scalar & String returns)
@@ -307,14 +307,14 @@ fn run_all() with(Console) {
   });
   assert(stop_val == 4);
 
-  // 5. Larger N (> 8 exercises loop drop & loop rc_inc in array.set)
+  // 5. Larger N (> 8 exercises loop drop & loop rc_inc in array::set)
   let big0: Array[String, 16] = [
     "b_{0}", "b_{1}", "b_{2}", "b_{3}", "b_{4}", "b_{5}", "b_{6}", "b_{7}",
     "b_{8}", "b_{9}", "b_{10}", "b_{11}", "b_{12}", "b_{13}", "b_{14}", "b_{15}",
   ];
-  let big1 = array.set(big0, 10usize, "updated_{10}");
+  let big1 = array::set(big0, 10usize, "updated_{10}");
   assert(big0[10usize] == "b_10" && big1[10usize] == "updated_10" && big1[15usize] == "b_15");
-  Console.println("ok_arr_ctrl");
+  Console::println("ok_arr_ctrl");
 }
 "#;
   verify_dual_backend("arr_ctrl_large", uses, src, "ok_arr_ctrl\n");
@@ -322,7 +322,7 @@ fn run_all() with(Console) {
 
 #[test]
 fn option_b1_escaping_returns_structs_enums_containers_and_closures() {
-  let uses = "use std.testing.assert;\nuse std.collections.array;\nuse std.collections.deque.{self, Deque};";
+  let uses = "use std::testing::assert;\nuse std::collections::array;\nuse std::collections::deque::{self, Deque};";
   let src = r#"
 type Point = (x: f64, y: f64, z: f64) derive(Eq);
 type Named = (label: String, nums: Vec[i64]);
@@ -395,7 +395,7 @@ fn match_ret(k: i64) -> Array[i64, 4] {
 
 fn shared_set_ret() -> (Array[Named, 2], Array[Named, 2]) {
   let a: Array[Named, 2] = [Named(label: "sh0_{1}", nums: [1]), Named(label: "sh1_{2}", nums: [2])];
-  let b = array.set(a, 0usize, Named(label: "sh0_new_{9}", nums: [9]));
+  let b = array::set(a, 0usize, Named(label: "sh0_new_{9}", nums: [9]));
   (a, b)
 }
 
@@ -416,7 +416,7 @@ fn make_box_named(tag: String) -> BoxNamed {
 }
 
 fn make_wrap_named(flag: bool, tag: String) -> WrapNamed {
-  if flag { WrapNamed.Has(make_named_arr(tag)) } else { WrapNamed.Empty }
+  if flag { WrapNamed::Has(make_named_arr(tag)) } else { WrapNamed::Empty }
 }
 
 fn make_closure_capturing_arr(tag: String) -> fn(usize) -> String {
@@ -462,11 +462,11 @@ fn run_all() with(Console) {
   };
   assert(esc_from_box[1usize].label == "b_esc");
 
-  let wi = WrapI64.Has(make_big_i64(30));
+  let wi = WrapI64::Has(make_big_i64(30));
   let wn = make_wrap_named(true, "wr");
   let _ = make_wrap_named(false, "no");
-  assert(match wi { WrapI64.Has(arr) -> arr[2usize] == 33, WrapI64.Empty -> false });
-  assert(match wn { WrapNamed.Has(arr) -> arr[1usize].label == "b_wr", WrapNamed.Empty -> false });
+  assert(match wi { WrapI64::Has(arr) -> arr[2usize] == 33, WrapI64::Empty -> false });
+  assert(match wn { WrapNamed::Has(arr) -> arr[1usize].label == "b_wr", WrapNamed::Empty -> false });
 
   // 4. Vec[BoxArr], Vec[Option[Array[T, N]]], Map, SortedMap, Deque
   let vb: Vec[BoxNamed] = [make_box_named("v0"), make_box_named("v1")];
@@ -474,18 +474,18 @@ fn run_all() with(Console) {
   let vo: Vec[Option[Array[Named, 2]]] = [Some(make_named_arr("vo0")), None, Some(make_named_arr("vo2"))];
   assert(match vo[2usize] { Some(x) -> x[1usize].label == "b_vo2", None -> false });
 
-  let m0 = map.insert(map.new[String, Array[Named, 2]](), "k1_{1}", make_named_arr("m1"));
-  let m1 = map.insert(m0, "k1_{1}", make_named_arr("m2"));
-  assert(match map.get(m1, "k1_1") { Some(x) -> x[0usize].label == "a_m2", None -> false });
+  let m0 = map::insert(map::new[String, Array[Named, 2]](), "k1_{1}", make_named_arr("m1"));
+  let m1 = map::insert(m0, "k1_{1}", make_named_arr("m2"));
+  assert(match map::get(m1, "k1_1") { Some(x) -> x[0usize].label == "a_m2", None -> false });
 
-  let sm0 = sorted_map.insert(sorted_map.new[String, Array[i64, 4]](), "z_{1}", make_big_i64(100));
-  assert(match sorted_map.get(sm0, "z_1") { Some(x) -> x[0usize] == 101, None -> false });
+  let sm0 = sorted_map::insert(sorted_map::new[String, Array[i64, 4]](), "z_{1}", make_big_i64(100));
+  assert(match sorted_map::get(sm0, "z_1") { Some(x) -> x[0usize] == 101, None -> false });
 
-  let d0 = deque.push_back(deque.new[Array[Named, 2]](), make_named_arr("d0"));
-  let d1 = deque.push_front(d0, make_named_arr("d1"));
+  let d0 = deque::push_back(deque::new[Array[Named, 2]](), make_named_arr("d0"));
+  let d1 = deque::push_front(d0, make_named_arr("d1"));
   assert(len(d1) == 2usize);
 
-  // 5. Conditional / match returns, copy alias, shared array.set, closure capture
+  // 5. Conditional / match returns, copy alias, shared array::set, closure capture
   let p_true = pick_arr(true);
   let p_alias = p_true;
   assert(p_true[0usize].label == "t0_1" && p_alias[1usize].label == "t1_2");
@@ -497,17 +497,17 @@ fn run_all() with(Console) {
   let cl = make_closure_capturing_arr("cl");
   assert(cl(0usize) == "a_cl" && cl(1usize) == "b_cl");
 
-  // 6. array.from_vec Some/None for i64, Point, Named
-  let fv_i_some = array.from_vec[4]([1, 2, 3, 4]);
-  let fv_i_none = array.from_vec[4]([1, 2]);
+  // 6. array::from_vec Some/None for i64, Point, Named
+  let fv_i_some = array::from_vec[4]([1, 2, 3, 4]);
+  let fv_i_none = array::from_vec[4]([1, 2]);
   assert(match fv_i_some { Some(x) -> x[3usize] == 4, None -> false });
   assert(match fv_i_none { None -> true, Some(_) -> false });
-  let fv_p_some = array.from_vec[2]([Point(x: 1.0, y: 2.0, z: 3.0), Point(x: 4.0, y: 5.0, z: 6.0)]);
+  let fv_p_some = array::from_vec[2]([Point(x: 1.0, y: 2.0, z: 3.0), Point(x: 4.0, y: 5.0, z: 6.0)]);
   assert(match fv_p_some { Some(x) -> x[1usize].z == 6.0, None -> false });
-  let fv_n_some = array.from_vec[2]([Named(label: "fn0_{1}", nums: [7]), Named(label: "fn1_{2}", nums: [8])]);
+  let fv_n_some = array::from_vec[2]([Named(label: "fn0_{1}", nums: [7]), Named(label: "fn1_{2}", nums: [8])]);
   assert(match fv_n_some { Some(x) -> x[0usize].label == "fn0_1" && x[1usize].nums[0usize] == 8, None -> false });
 
-  Console.println("ok_b1_all");
+  Console::println("ok_b1_all");
 }
 "#;
   verify_dual_backend("arr_b1_all", uses, src, "ok_b1_all\n");
@@ -517,7 +517,7 @@ fn run_all() with(Console) {
 fn option_b1_loop_stress_no_leak_and_no_shadow_stack_trap() {
   // 5000 iterations of `array.from_vec[4]` (> 160 KB if leaked to 64 KB Wasm shadow stack)
   // plus 5000 iterations of non-inlined `make_big_i64` must stay strictly leak-free and trap-free.
-  let uses = "use std.testing.assert;\nuse std.collections.array;";
+  let uses = "use std::testing::assert;\nuse std::collections::array;";
   let src = r#"
 fn make_big_i64(k: i64) -> Array[i64, 4] {
   [k, k + 1, k + 2, k + 3]
@@ -526,13 +526,13 @@ fn make_big_i64(k: i64) -> Array[i64, 4] {
 fn run_all() with(Console) {
   let acc1 = (0..5000).fold(0, |acc, i| {
     let v: Vec[i64] = [i, i + 1, i + 2, i + 3];
-    let opt = array.from_vec[4](v);
+    let opt = array::from_vec[4](v);
     let hit = match opt {
       Some(a) -> a[3usize],
       None -> -1,
     };
     let short_v: Vec[i64] = [i, i + 1];
-    let miss = match array.from_vec[4](short_v) {
+    let miss = match array::from_vec[4](short_v) {
       Some(_) -> 1,
       None -> 0,
     };
@@ -543,7 +543,7 @@ fn run_all() with(Console) {
     acc + a[0usize] + a[3usize]
   });
   assert(acc1 == 12512500 && acc2 == 25010000);
-  Console.println("ok_b1_loop");
+  Console::println("ok_b1_loop");
 }
 "#;
   verify_dual_backend("arr_b1_loop", uses, src, "ok_b1_loop\n");

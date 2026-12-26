@@ -56,10 +56,10 @@ fn e2e_phase5_native_build_run_cache_test_and_dce() {
   fs::write(dir.join("gob.toml"), toml).unwrap();
 
   let src = r#"
-use std.io.Console;
-use std.sys.Sys;
-use std.collections.vec.{collect, fold};
-use std.testing.assert;
+use std::io::Console;
+use std::sys::Sys;
+use std::collections::vec::{collect, fold};
+use std::testing::assert;
 
 type Pair = (a: i64, b: i64) derive(Eq, Show);
 
@@ -86,10 +86,10 @@ fn compute(n: i64) -> i64 {
 fn main() with(Console, Sys) {
   let p: Pair = (10, 32);
   let res = compute(5);
-  Console.println("pair={p}, res={res}");
+  Console::println("pair={p}, res={res}");
   match narrow[i32](res) {
-    Option.Some(code) -> Sys.exit(code),
-    Option.None -> Sys.exit(1),
+    Option::Some(code) -> Sys::exit(code),
+    Option::None -> Sys::exit(1),
   }
 }
 
@@ -184,16 +184,16 @@ test "pair derived eq and show" {
 #[test]
 fn e2e_phase5_native_fbip_rc_and_borrow_inference() {
   let src = r#"
-use std.collections.vec.Vec;
-use std.collections.bitset.BitSet;
-use std.collections.deque.Deque;
-use std.collections.grid.{self, Grid};
-use std.collections.heap.Heap;
-use std.collections.map.Map;
-use std.collections.set.Set;
-use std.collections.sorted_map.SortedMap;
-use std.string.String;
-use std.testing.assert;
+use std::collections::vec::Vec;
+use std::collections::bitset::BitSet;
+use std::collections::deque::Deque;
+use std::collections::grid::{self, Grid};
+use std::collections::heap::Heap;
+use std::collections::map::Map;
+use std::collections::set::Set;
+use std::collections::sorted_map::SortedMap;
+use std::string::String;
+use std::testing::assert;
 
 type Point = (x: i64, y: i64);
 
@@ -207,11 +207,11 @@ fn read_point(p: Point) -> i64 {
 
 fn sum_vec_borrowed(xs: Vec[i64]) -> i64 {
   let n = len(xs);
-  let a = match vec.get(xs, 0) {
+  let a = match vec::get(xs, 0) {
     Some(v) -> v,
     None -> 0,
   };
-  let b = match vec.get(xs, n - 1) {
+  let b = match vec::get(xs, n - 1) {
     Some(v) -> v,
     None -> 0,
   };
@@ -220,38 +220,38 @@ fn sum_vec_borrowed(xs: Vec[i64]) -> i64 {
 
 fn transient_work() -> i64 {
   // Unique FBIP String building + Vec in-place push + CoW fork
-  let s = string.with_capacity(64)
-    .(string.append)("hello")
-    .(string.push_char)(' ')
-    .(string.append)("native");
-  let v0: Vec[i64] = vec.new();
-  let v1 = v0.(vec.push)(10).(vec.push)(20).(vec.push)(30);
+  let s = string::with_capacity(64)
+    .(string::append)("hello")
+    .(string::push_char)(' ')
+    .(string::append)("native");
+  let v0: Vec[i64] = vec::new();
+  let v1 = v0.(vec::push)(10).(vec::push)(20).(vec::push)(30);
   // Shared reference triggers CoW while v1 remains intact
-  let v2 = vec.push(v1, 40);
-  let v3 = vec.set(v1, 0, 99);
+  let v2 = vec::push(v1, 40);
+  let v3 = vec::set(v1, 0, 99);
   let p: Point = (len(v2) as i64, len(v3) as i64);
   let s_len = len(s) as i64;
 
   // Exercise Map, Set, SortedMap, Deque, Heap, Grid, BitSet natively
-  let m0: Map[String, i64] = map.new();
-  let m = m0.(map.insert)("k", 7);
-  let mv = match map.get(m, "k") {
+  let m0: Map[String, i64] = map::new();
+  let m = m0.(map::insert)("k", 7);
+  let mv = match map::get(m, "k") {
     Some(v) -> v,
     None -> 0,
   };
-  let st0: Set[i64] = set.new();
-  let st = st0.(set.insert)(1).(set.insert)(2);
-  let sm0: SortedMap[i64, i64] = sorted_map.new();
-  let sm = sm0.(sorted_map.insert)(3, 30).(sorted_map.insert)(1, 10);
-  let dq0: Deque[i64] = deque.new();
-  let dq = dq0.(deque.push_back)(5).(deque.push_front)(2);
-  let hp0: Heap[i64] = heap.new();
-  let hp = hp0.(heap.push)(9).(heap.push)(4);
-  let gr = grid.new(2, 2, 1).(grid.set)(1, 1, 8);
-  let bs = BitSet.new(16usize).(BitSet.set)(3usize).(BitSet.set)(7usize);
+  let st0: Set[i64] = set::new();
+  let st = st0.(set::insert)(1).(set::insert)(2);
+  let sm0: SortedMap[i64, i64] = sorted_map::new();
+  let sm = sm0.(sorted_map::insert)(3, 30).(sorted_map::insert)(1, 10);
+  let dq0: Deque[i64] = deque::new();
+  let dq = dq0.(deque::push_back)(5).(deque::push_front)(2);
+  let hp0: Heap[i64] = heap::new();
+  let hp = hp0.(heap::push)(9).(heap::push)(4);
+  let gr = grid::new(2, 2, 1).(grid::set)(1, 1, 8);
+  let bs = BitSet::new(16usize).(BitSet::set)(3usize).(BitSet::set)(7usize);
 
-  let extra_lens = len(st) + len(sm) + len(dq) + len(hp) + BitSet.count_ones(bs);
-  read_point(p) + sum_vec_borrowed(v2) + s_len + mv + (extra_lens as i64) + (grid.height(gr) as i64)
+  let extra_lens = len(st) + len(sm) + len(dq) + len(hp) + BitSet::count_ones(bs);
+  read_point(p) + sum_vec_borrowed(v2) + s_len + mv + (extra_lens as i64) + (grid::height(gr) as i64)
 }
 
 fn main() with(Ffi) {
@@ -347,29 +347,29 @@ fn e2e_phase5_native_io_and_multithreaded_async() {
 
   let src = format!(
     r#"
-use std.io.{{Console, Fs, Clock}};
-use std.shell.{{Shell, CmdOutput}};
-use std.sys.Sys;
-use std.async.Async;
-use std.error.{{Error, catch}};
+use std::io::{{Console, Fs, Clock}};
+use std::shell::{{Shell, CmdOutput}};
+use std::sys::Sys;
+use std::async::Async;
+use std::error::{{Error, catch}};
 
 fn task_a() -> i64 with(Clock) {{
-  Clock.sleep_ms(60);
+  Clock::sleep_ms(60);
   19
 }}
 
 fn task_b() -> i64 with(Clock) {{
-  Clock.sleep_ms(60);
+  Clock::sleep_ms(60);
   23
 }}
 
 fn slow_racer() -> i64 with(Clock) {{
-  Clock.sleep_ms(300);
+  Clock::sleep_ms(300);
   99
 }}
 
 fn fast_racer() -> i64 with(Clock) {{
-  Clock.sleep_ms(5);
+  Clock::sleep_ms(5);
   7
 }}
 
@@ -386,7 +386,7 @@ fn guarded_div(a: i64, b: i64) -> i64
 
 fn may_fail(flag: bool) -> i64 with(Failed[String]) {{
   if flag {{
-    Failed.raise("boom")
+    Failed::raise("boom")
   }} else {{
     10
   }}
@@ -395,66 +395,66 @@ fn may_fail(flag: bool) -> i64 with(Failed[String]) {{
 fn main() with(Console, Fs, Clock, Shell, Sys, Async) {{
   // 1. Fs write_string/exists/read_to_string
   let path = "{tmp_file_str}";
-  let wr = Fs.write_string(path, "gobln-native-io");
-  let exists = match Fs.exists(path) {{
-    Result.Ok(b) -> b,
-    Result.Err(_) -> false,
+  let wr = Fs::write_string(path, "gobln-native-io");
+  let exists = match Fs::exists(path) {{
+    Result::Ok(b) -> b,
+    Result::Err(_) -> false,
   }};
-  let rd = Fs.read_to_string(path);
+  let rd = Fs::read_to_string(path);
   let fs_ok = match rd {{
-    Result.Ok(s) -> s == "gobln-native-io",
-    Result.Err(_) -> false,
+    Result::Ok(s) -> s == "gobln-native-io",
+    Result::Err(_) -> false,
   }};
 
-  // 2. Unified Shell.run(program, args) -> CmdOutput
-  let sh1: CmdOutput = Shell.run("sh", ["-c", "printf ok"]);
-  let sh2: CmdOutput = Shell.run("printf", ["hello"]);
+  // 2. Unified Shell::run(program, args) -> CmdOutput
+  let sh1: CmdOutput = Shell::run("sh", ["-c", "printf ok"]);
+  let sh2: CmdOutput = Shell::run("printf", ["hello"]);
 
-  // 3. True multi-threaded Async.all: two 60ms tasks must finish in parallel (< 115ms)
-  let t0 = Clock.monotonic_ns();
-  let (a, b) = Async.all(task_a, task_b);
-  let t1 = Clock.monotonic_ns();
+  // 3. True multi-threaded Async::all: two 60ms tasks must finish in parallel (< 115ms)
+  let t0 = Clock::monotonic_ns();
+  let (a, b) = Async::all(task_a, task_b);
+  let t1 = Clock::monotonic_ns();
   let all_ms = (t1 - t0) / 1000000;
 
-  // 4. Multi-threaded Async.race: 5ms fast_racer beats 300ms slow_racer
-  let r0 = Clock.monotonic_ns();
-  let winner = Async.race(slow_racer, fast_racer);
-  let r1 = Clock.monotonic_ns();
+  // 4. Multi-threaded Async::race: 5ms fast_racer beats 300ms slow_racer
+  let r0 = Clock::monotonic_ns();
+  let winner = Async::race(slow_racer, fast_racer);
+  let r1 = Clock::monotonic_ns();
   let race_ms = (r1 - r0) / 1000000;
 
-  // 5. Async.timeout + Async.offload
-  let fast_to = Async.timeout(200, || 55);
-  let slow_to = Async.timeout(5, || {{
-    Clock.sleep_ms(25);
+  // 5. Async::timeout + Async::offload
+  let fast_to = Async::timeout(200, || 55);
+  let slow_to = Async::timeout(5, || {{
+    Clock::sleep_ms(25);
     88
   }});
-  let off = Async.offload(heavy_cpu);
+  let off = Async::offload(heavy_cpu);
 
   // 6. Contracts & catch
   let q = guarded_div(20, 4);
   let caught = catch(|| may_fail(true));
   let err_ok = match caught {{
-    Result.Ok(_) -> false,
-    Result.Err(msg) -> msg == "boom",
+    Result::Ok(_) -> false,
+    Result::Err(msg) -> msg == "boom",
   }};
 
   let fast_ok = match fast_to {{
-    Option.Some(v) -> v == 55,
-    Option.None -> false,
+    Option::Some(v) -> v == 55,
+    Option::None -> false,
   }};
   let slow_ok = match slow_to {{
-    Option.Some(_) -> false,
-    Option.None -> true,
+    Option::Some(_) -> false,
+    Option::None -> true,
   }};
   let wr_ok = match wr {{
-    Result.Ok(_) -> true,
-    Result.Err(_) -> false,
+    Result::Ok(_) -> true,
+    Result::Err(_) -> false,
   }};
 
-  Console.println("all_ms={{all_ms}} race_ms={{race_ms}} winner={{winner}} off={{off}}");
+  Console::println("all_ms={{all_ms}} race_ms={{race_ms}} winner={{winner}} off={{off}}");
   if wr_ok && exists && fs_ok && sh1.code == 0 && sh1.stdout == "ok" && sh2.code == 0 && sh2.stdout == "hello" && (a + b) == 42 && all_ms < 115 && winner == 7 && race_ms < 200 && fast_ok && slow_ok && off == 1234 && q == 5 && err_ok {{
   }} else {{
-    Sys.exit(1)
+    Sys::exit(1)
   }}
 }}
 "#
@@ -478,7 +478,7 @@ fn main() with(Console, Fs, Clock, Shell, Sys, Async) {{
   let fail_main_path = dir.join("fail_main.gob");
   fs::write(
     &fail_main_path,
-    "fn main() with(Failed[String]) {\n  Failed.raise(\"native-fatal-boom\")\n}\n",
+    "fn main() with(Failed[String]) {\n  Failed::raise(\"native-fatal-boom\")\n}\n",
   )
   .unwrap();
   let fail_out = Command::new(gob_binary())
@@ -639,9 +639,9 @@ links = ["gobext"]
 
   // 4. Write Gobln program exercising all C ABI FFI features.
   let gob_src = r#"
-use std.ffi.Ffi;
-use std.sys.Sys;
-use std.collections.vec.Vec;
+use std::ffi::Ffi;
+use std::sys::Sys;
+use std::collections::vec::Vec;
 
 type CPoint = (x: i64, y: i64) derive(CRepr);
 
@@ -666,9 +666,9 @@ extern "C" {
 
 fn use_managed_handle() -> i64 with(Ffi) {
   let raw = c_handle_new(77);
-  let managed = Ffi.manage(raw, c_handle_free);
-  let inner = Ffi.managed_raw(managed);
-  if Ffi.ptr_is_null(inner) {
+  let managed = Ffi::manage(raw, c_handle_free);
+  let inner = Ffi::managed_raw(managed);
+  if Ffi::ptr_is_null(inner) {
     0
   } else {
     c_handle_read(inner)
@@ -685,34 +685,34 @@ fn main() with(Ffi, Sys) {
   let p3 = c_add_points(p1, p2); // (15, 27)
 
   // 3. Zero-payload enum passed to C
-  let m_val = c_apply_mode(CMode.Mul, 6, 7); // 42
+  let m_val = c_apply_mode(CMode::Mul, 6, 7); // 42
 
-  // 4. Ffi.with_c_str
-  let slen = Ffi.with_c_str("gobln-c-abi", |ptr| c_str_len(ptr)); // 11
+  // 4. Ffi::with_c_str
+  let slen = Ffi::with_c_str("gobln-c-abi", |ptr| c_str_len(ptr)); // 11
 
-  // 5. Ffi.with_slice
+  // 5. Ffi::with_slice
   let nums: Vec[i64] = [10, 20, 30, 40];
-  let vsum = Ffi.with_slice(nums, |ptr, len| c_sum_i64(ptr, len)); // 100
+  let vsum = Ffi::with_slice(nums, |ptr, len| c_sum_i64(ptr, len)); // 100
 
-  // 6. Ffi.out_ptr + Ffi.read_out for CRepr struct
-  let buf = Ffi.out_ptr[CPoint]();
+  // 6. Ffi::out_ptr + Ffi::read_out for CRepr struct
+  let buf = Ffi::out_ptr[CPoint]();
   c_fill_point(11, 22, buf);
-  let filled = Ffi.read_out(buf); // (11, 22)
+  let filled = Ffi::read_out(buf); // (11, 22)
 
-  // 7. Ffi.manage automatic destructor when RC drops to 0
+  // 7. Ffi::manage automatic destructor when RC drops to 0
   let before_free = c_freed_count();
   let hval = use_managed_handle();
   let after_free = c_freed_count();
 
-  if t != 42 { Sys.exit(10) }
-  else if p3.x != 15 || p3.y != 27 { Sys.exit(11) }
-  else if m_val != 42 { Sys.exit(12) }
-  else if slen != 11 { Sys.exit(13) }
-  else if vsum != 100 { Sys.exit(14) }
-  else if filled.x != 11 || filled.y != 22 { Sys.exit(15) }
-  else if before_free != 0 { Sys.exit(16) }
-  else if hval != 77 { Sys.exit(17) }
-  else if after_free != 1 { Sys.exit(18) }
+  if t != 42 { Sys::exit(10) }
+  else if p3.x != 15 || p3.y != 27 { Sys::exit(11) }
+  else if m_val != 42 { Sys::exit(12) }
+  else if slen != 11 { Sys::exit(13) }
+  else if vsum != 100 { Sys::exit(14) }
+  else if filled.x != 11 || filled.y != 22 { Sys::exit(15) }
+  else if before_free != 0 { Sys::exit(16) }
+  else if hval != 77 { Sys::exit(17) }
+  else if after_free != 1 { Sys::exit(18) }
   else { }
 }
 "#;
@@ -738,19 +738,19 @@ fn main() with(Ffi, Sys) {
 #[test]
 fn e2e_phase5_llvm_sroa_unboxing_and_fused_pipeline() {
   let src = r#"
-use std.collections.array.Array;
-use std.sys.Sys;
-use std.collections.vec.{collect, fold};
+use std::collections::array::Array;
+use std::sys::Sys;
+use std::collections::vec::{collect, fold};
 
 type Vec2 = (x: i64, y: i64);
 
 fn non_escaping_sroa(a: i64, b: i64) -> i64 {
   let v: Vec2 = (a + 1, b + 2);
   let arr: Array[i64, 4] = [v.x, v.y, a * 2, b * 3];
-  let opt: Option[i64] = array.get(arr, 0) + array.get(arr, 1) + array.get(arr, 2) + array.get(arr, 3);
+  let opt: Option[i64] = array::get(arr, 0) + array::get(arr, 1) + array::get(arr, 2) + array::get(arr, 3);
   match opt {
-    Option.Some(total) -> total,
-    Option.None -> 0,
+    Option::Some(total) -> total,
+    Option::None -> 0,
   }
 }
 
@@ -767,8 +767,8 @@ fn main() with(Sys) {
   );
   // evens: 2,4,6 -> +1 => 3,5,7 -> sum = 15; 28 + 15 = 43
   match narrow[i32](s + fused) {
-    Option.Some(code) -> Sys.exit(code),
-    Option.None -> Sys.exit(1),
+    Option::Some(code) -> Sys::exit(code),
+    Option::None -> Sys::exit(1),
   }
 }
 "#;
@@ -816,8 +816,8 @@ fn add_generic[T: Numeric](a: T, b: T) -> T {
 
 fn check_error(flag: bool) -> i64 with(Failed[Error]) {
   if flag {
-    let e: Error = (ErrorKind.Other, "prelude-fail", None);
-    Failed.raise(e)
+    let e: Error = (ErrorKind::Other, "prelude-fail", None);
+    Failed::raise(e)
   } else {
     10
   }
@@ -838,14 +838,14 @@ fn main() with(Console, Diverge, Failed[Error]) {
 
   // 2. Vec, String, Map, Set + derived Eq/Ord/Hash/Show + Numeric generic bound
   let xs: Vec[i64] = [1, 2, 3];
-  let m0: Map[BoxedNum, i64] = map.new();
-  let m = m0.(map.insert)((rv,), add_generic(10, 20));
-  let mv = match map.get(m, (7,)) {
+  let m0: Map[BoxedNum, i64] = map::new();
+  let m = m0.(map::insert)((rv,), add_generic(10, 20));
+  let mv = match map::get(m, (7,)) {
     Some(v) -> v,
     None -> 0,
   };
-  let st0: Set[i64] = set.new();
-  let st = st0.(set.insert)(1).(set.insert)(2);
+  let st0: Set[i64] = set::new();
+  let st = st0.(set::insert)(1).(set::insert)(2);
 
   // 3. Traversal primitives: collect, each, eachb, fold, foldb, scan, scanb, converge, event_loop
   let doubled = collect(xs, |x| x * 2);
@@ -870,10 +870,10 @@ fn main() with(Console, Diverge, Failed[Error]) {
   // 4. Error & Failed[Error]
   let ok_v = check_error(false);
 
-  // 5. Qualified Console (Console.print / Console.println / Console.read_line)
-  let line = Console.read_line();
-  Console.print("echo:");
-  Console.println("{line}|mv={mv}|sum={sum}|scan={scan_sum}|fu={fuv}|conv={conv_v}|ev={ev}|set={set.len(st)}|ok={ok_v}");
+  // 5. Qualified Console (Console::print / Console::println / Console::read_line)
+  let line = Console::read_line();
+  Console::print("echo:");
+  Console::println("{line}|mv={mv}|sum={sum}|scan={scan_sum}|fu={fuv}|conv={conv_v}|ev={ev}|set={set::len(st)}|ok={ok_v}");
 }
 "#;
 
@@ -948,12 +948,12 @@ fn e2e_fs_api_and_effect_composition_wasi_and_native() {
 effect AppIo = Console + Fs;
 
 fn write_and_log(p: String, body: String) -> bool with(Io) {{
-  let ok = match Fs.write_string(p, body) {{
+  let ok = match Fs::write_string(p, body) {{
     Ok(_) -> true,
     Err(_) -> false,
   }};
-  Console.print("wrote:");
-  Console.println(body);
+  Console::print("wrote:");
+  Console::println(body);
   ok
 }}
 
@@ -973,46 +973,46 @@ fn run_fs_suite() -> i64 with(AppIo) {{
   let missing = "{base_str}/does_not_exist.txt";
 
   // 1. create_dir_all + create_dir + remove_dir
-  let mk1 = match Fs.create_dir_all(sub) {{ Ok(_) -> 1, Err(_) -> 0 }};
-  let mk2 = match Fs.create_dir(empty_dir) {{ Ok(_) -> 1, Err(_) -> 0 }};
-  let ex_empty_before = match Fs.exists(empty_dir) {{ Ok(b) -> if b {{ 1 }} else {{ 0 }}, Err(_) -> 0 }};
-  let rm_empty = match Fs.remove_dir(empty_dir) {{ Ok(_) -> 1, Err(_) -> 0 }};
-  let ex_empty_after = match Fs.exists(empty_dir) {{ Ok(b) -> if !b {{ 1 }} else {{ 0 }}, Err(_) -> 0 }};
+  let mk1 = match Fs::create_dir_all(sub) {{ Ok(_) -> 1, Err(_) -> 0 }};
+  let mk2 = match Fs::create_dir(empty_dir) {{ Ok(_) -> 1, Err(_) -> 0 }};
+  let ex_empty_before = match Fs::exists(empty_dir) {{ Ok(b) -> if b {{ 1 }} else {{ 0 }}, Err(_) -> 0 }};
+  let rm_empty = match Fs::remove_dir(empty_dir) {{ Ok(_) -> 1, Err(_) -> 0 }};
+  let ex_empty_after = match Fs::exists(empty_dir) {{ Ok(b) -> if !b {{ 1 }} else {{ 0 }}, Err(_) -> 0 }};
 
   // 2. write_string (via Io & Console+Fs interop) + exists + read_to_string
   let w_ok = if check_explicit_pair(f1) {{ 1 }} else {{ 0 }};
-  let ex1 = match Fs.exists(f1) {{ Ok(b) -> if b {{ 1 }} else {{ 0 }}, Err(_) -> 0 }};
-  let rd1 = match Fs.read_to_string(f1) {{
+  let ex1 = match Fs::exists(f1) {{ Ok(b) -> if b {{ 1 }} else {{ 0 }}, Err(_) -> 0 }};
+  let rd1 = match Fs::read_to_string(f1) {{
     Ok(s) -> if s == "hello-fs" {{ 1 }} else {{ 0 }},
     Err(_) -> 0,
   }};
 
   // 3. copy + rename
-  let cp_ok = match Fs.copy(f1, f2) {{
+  let cp_ok = match Fs::copy(f1, f2) {{
     Ok(n) -> if n == 8u64 {{ 1 }} else {{ 0 }},
     Err(_) -> 0,
   }};
-  let rn_ok = match Fs.rename(f2, f3) {{ Ok(_) -> 1, Err(_) -> 0 }};
-  let f2_gone = match Fs.exists(f2) {{ Ok(b) -> if !b {{ 1 }} else {{ 0 }}, Err(_) -> 0 }};
-  let f3_ok = match Fs.read_to_string(f3) {{
+  let rn_ok = match Fs::rename(f2, f3) {{ Ok(_) -> 1, Err(_) -> 0 }};
+  let f2_gone = match Fs::exists(f2) {{ Ok(b) -> if !b {{ 1 }} else {{ 0 }}, Err(_) -> 0 }};
+  let f3_ok = match Fs::read_to_string(f3) {{
     Ok(s) -> if s == "hello-fs" {{ 1 }} else {{ 0 }},
     Err(_) -> 0,
   }};
 
   // 4. binary Vec[u8] write + read round-trip
   let raw_bytes: Vec[u8] = [0u8, 1u8, 42u8, 127u8, 255u8];
-  let bw_ok = match Fs.write(bin_file, raw_bytes) {{ Ok(_) -> 1, Err(_) -> 0 }};
-  let br_ok = match Fs.read(bin_file) {{
+  let bw_ok = match Fs::write(bin_file, raw_bytes) {{ Ok(_) -> 1, Err(_) -> 0 }};
+  let br_ok = match Fs::read(bin_file) {{
     Ok(bs) -> if len(bs) == 5 && bs[0] == 0u8 && bs[2] == 42u8 && bs[4] == 255u8 {{ 1 }} else {{ 0 }},
     Err(_) -> 0,
   }};
 
-  // 5. read_dir + DirEntry (`path`, `file_name`, `DirEntry.file_name`, field access)
-  let rd_dir_ok = match Fs.read_dir(sub) {{
+  // 5. read_dir + DirEntry (`path`, `file_name`, `DirEntry::file_name`, field access)
+  let rd_dir_ok = match Fs::read_dir(sub) {{
     Ok(entries) -> {{
       let cnt_ok = len(entries) == 3;
       let n0 = file_name(entries[0]);
-      let n1 = DirEntry.file_name(entries[1]);
+      let n1 = DirEntry::file_name(entries[1]);
       let n2 = entries[2].file_name;
       let p0 = path(entries[0]);
       if cnt_ok && n0 == "a.txt" && n1 == "bytes.bin" && n2 == "c.txt" && p0 == f1 {{ 1 }} else {{ 0 }}
@@ -1021,16 +1021,16 @@ fn run_fs_suite() -> i64 with(AppIo) {{
   }};
 
   // 6. nonexistent path must return Err(IoError)
-  let err_ok = match Fs.read_to_string(missing) {{
+  let err_ok = match Fs::read_to_string(missing) {{
     Ok(_) -> 0,
     Err(e) -> if len(e.message) > 0 {{ 1 }} else {{ 0 }},
   }};
 
   // 7. remove_file + remove_dir_all
-  let rmf_ok = match Fs.remove_file(f3) {{ Ok(_) -> 1, Err(_) -> 0 }};
-  let f3_gone = match Fs.exists(f3) {{ Ok(b) -> if !b {{ 1 }} else {{ 0 }}, Err(_) -> 0 }};
-  let rma_ok = match Fs.remove_dir_all(root) {{ Ok(_) -> 1, Err(_) -> 0 }};
-  let root_gone = match Fs.exists(root) {{ Ok(b) -> if !b {{ 1 }} else {{ 0 }}, Err(_) -> 0 }};
+  let rmf_ok = match Fs::remove_file(f3) {{ Ok(_) -> 1, Err(_) -> 0 }};
+  let f3_gone = match Fs::exists(f3) {{ Ok(b) -> if !b {{ 1 }} else {{ 0 }}, Err(_) -> 0 }};
+  let rma_ok = match Fs::remove_dir_all(root) {{ Ok(_) -> 1, Err(_) -> 0 }};
+  let root_gone = match Fs::exists(root) {{ Ok(b) -> if !b {{ 1 }} else {{ 0 }}, Err(_) -> 0 }};
 
   mk1 + mk2 + ex_empty_before + rm_empty + ex_empty_after
     + w_ok + ex1 + rd1 + cp_ok + rn_ok + f2_gone + f3_ok
@@ -1039,7 +1039,7 @@ fn run_fs_suite() -> i64 with(AppIo) {{
 
 fn main() with(Io) {{
   let score = run_fs_suite();
-  Console.println("score={{score}}");
+  Console::println("score={{score}}");
 }}
 "#
     );
@@ -1127,9 +1127,9 @@ fn main() with(Console) {
   let ok_interp = interpolated == expected_interp;
 
   if ok_dedent && ok_cont && ok_quotes && ok_post_escape && ok_raw_ml && ok_raw_single && ok_interp {
-    Console.println("multiline-all-ok");
+    Console::println("multiline-all-ok");
   } else {
-    Console.println("FAIL");
+    Console::println("FAIL");
   };
 }
 "####;
@@ -1169,8 +1169,8 @@ fn e2e_try_operator_multi_failed_fusion_and_fbip_wasi_and_native() {
 
   let src = format!(
     r#"
-use std.error.catch;
-use std.testing.assert;
+use std::error::catch;
+use std::testing::assert;
 
 type NumParseError = (reason: String) derive(Eq, Show);
 
@@ -1182,7 +1182,7 @@ fn parse_pos(s: String) -> Result[i64, NumParseError] {{
   }} else if s == "30" {{
     Ok(30)
   }} else {{
-    Err(("bad:".(string.append)(s),))
+    Err(("bad:".(string::append)(s),))
   }}
 }}
 
@@ -1194,17 +1194,17 @@ fn err_val(msg: String) -> Result[i64, NumParseError] {{
   Err((msg,))
 }}
 
-// 1. Basic `?`, `a()? + b()?`, `Fs.read_to_string(p)?.(string.lines)()`, `p.(Fs.read_to_string)()?`,
-//    `Result.or_fail`, `Option.ok_or`, and multi-Failed union `with(Fs, Failed[IoError], Failed[NumParseError])`.
+// 1. Basic `?`, `a()? + b()?`, `Fs::read_to_string(p)?.(string::lines)()`, `p.(Fs::read_to_string)()?`,
+//    `Result::or_fail`, `Option::ok_or`, and multi-Failed union `with(Fs, Failed[IoError], Failed[NumParseError])`.
 fn sum_file_and_opt(p: String, opt: Option[i64]) -> i64 with(Fs, Failed[IoError], Failed[NumParseError]) {{
-  let lines = Fs.read_to_string(p)?.(string.lines)();
-  let raw_again = p.(Fs.read_to_string)()?;
-  let raw_or_fail = Fs.read_to_string(p).(Result.or_fail)();
+  let lines = Fs::read_to_string(p)?.(string::lines)();
+  let raw_again = p.(Fs::read_to_string)()?;
+  let raw_or_fail = Fs::read_to_string(p).(Result::or_fail)();
   assert(raw_again == raw_or_fail);
   let pair_sum = parse_pos(lines[0])? + parse_pos(lines[1])?;
   let third = parse_pos(lines[2])?;
   let miss: NumParseError = ("missing-opt",);
-  let bonus = opt.(Option.ok_or)(miss)?;
+  let bonus = opt.(Option::ok_or)(miss)?;
   pair_sum + third + bonus
 }}
 
@@ -1212,18 +1212,18 @@ fn sum_file_and_opt(p: String, opt: Option[i64]) -> i64 with(Fs, Failed[IoError]
 fn short_circuit_check() -> i64 with(Console, Failed[NumParseError]) {{
   let a = ok_val(7)?;
   let b = err_val("early-stop")?;
-  Console.println("MUST-NOT-PRINT");
+  Console::println("MUST-NOT-PRINT");
   a + b
 }}
 
 // 3. Fused `map.collect` and `map.fold` with `?` failing at 3rd element (4th+ NEVER evaluated!).
 fn step_with_log(x: i64) -> Result[String, NumParseError] with(Console) {{
-  Console.print("v={{x}};");
+  Console::print("v={{x}};");
   if x == 3 {{
     Err(("fail-3",))
   }} else {{
-    let s = string.with_capacity(16).(string.append)("k-");
-    Ok(string.append(s, Show.show(x)))
+    let s = string::with_capacity(16).(string::append)("k-");
+    Ok(string::append(s, Show::show(x)))
   }}
 }}
 
@@ -1232,31 +1232,31 @@ fn fused_collect_fail() -> Vec[String] with(Console, Failed[NumParseError]) {{
 }}
 
 fn fused_fold_fail() -> String with(Console, Failed[NumParseError]) {{
-  let init = string.with_capacity(32);
+  let init = string::with_capacity(32);
   (1..=5)
     .map(|x| step_with_log(x)?)
-    .fold(init, |acc, s| string.append(acc, s))
+    .fold(init, |acc, s| string::append(acc, s))
 }}
 
 fn main() with(Io) {{
   // Happy path: 10 + 20 + 30 + 5 = 65
   let r_ok = handle {{ sum_file_and_opt("{data_path}", Some(5)) }} {{
-    Failed[IoError].raise(_) -> -1,
-    Failed[NumParseError].raise(_) -> -2,
+    Failed[IoError]::raise(_) -> -1,
+    Failed[NumParseError]::raise(_) -> -2,
   }};
   assert(r_ok == 65);
 
   // Missing file propagates Failed[IoError]
   let r_io_err = handle {{ sum_file_and_opt("{missing_path}", Some(5)) }} {{
-    Failed[IoError].raise(e) -> if len(e.message) > 0 {{ 101 }} else {{ 0 }},
-    Failed[NumParseError].raise(_) -> -2,
+    Failed[IoError]::raise(e) -> if len(e.message) > 0 {{ 101 }} else {{ 0 }},
+    Failed[NumParseError]::raise(_) -> -2,
   }};
   assert(r_io_err == 101);
 
-  // None.(Option.ok_or)(...)? propagates Failed[NumParseError]
+  // None.(Option::ok_or)(...)? propagates Failed[NumParseError]
   let r_opt_err = handle {{ sum_file_and_opt("{data_path}", None) }} {{
-    Failed[IoError].raise(_) -> -1,
-    Failed[NumParseError].raise(e) -> if e.reason == "missing-opt" {{ 202 }} else {{ 0 }},
+    Failed[IoError]::raise(_) -> -1,
+    Failed[NumParseError]::raise(e) -> if e.reason == "missing-opt" {{ 202 }} else {{ 0 }},
   }};
   assert(r_opt_err == 202);
 
@@ -1283,7 +1283,7 @@ fn main() with(Io) {{
   }};
   assert(ff_ok);
 
-  Console.println("try-e2e-ok");
+  Console::println("try-e2e-ok");
 }}
 "#
   );

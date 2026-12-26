@@ -166,7 +166,7 @@ fn e2e_gob_init_non_destructive_and_force() {
   fs::create_dir_all(proj_dir.join("src")).unwrap();
 
   let custom_main = r#"fn main() with(Console) {
-  Console.println("custom-main-preserved");
+  Console::println("custom-main-preserved");
 }
 "#;
   fs::write(proj_dir.join("src/main.gob"), custom_main).unwrap();

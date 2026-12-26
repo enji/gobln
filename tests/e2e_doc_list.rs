@@ -114,20 +114,20 @@ fn doc_list_schema_determinism_and_reconciliation() {
     prev_key = Some(key);
     *counts.entry((origin, kind)).or_default() += 1;
 
-    if module == "std.collections.heap" {
+    if module == "std::collections::heap" {
       has_heap = true;
     }
-    if module == "std.collections.grid" {
+    if module == "std::collections::grid" {
       has_grid = true;
     }
-    if module == "std.string" {
+    if module == "std::string" {
       has_string = true;
     }
   }
 
-  assert!(has_heap, "expected symbols from std.collections.heap");
-  assert!(has_grid, "expected symbols from std.collections.grid");
-  assert!(has_string, "expected symbols from std.string");
+  assert!(has_heap, "expected symbols from std::collections::heap");
+  assert!(has_grid, "expected symbols from std::collections::grid");
+  assert!(has_string, "expected symbols from std::string");
 
   // Reconcile dynamically against gobln-doc's extracted Stdlib model (count-free).
   let (root, files) = load_stdlib_sources(None).expect("load stdlib sources");

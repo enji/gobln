@@ -83,6 +83,7 @@ pub enum TokenKind {
   DotDotEq, // ..=
 
   // Delimiters & punctuation
+  ColonColon, // ::
   Colon,
   Semi,
   Comma,
@@ -163,6 +164,7 @@ impl TokenKind {
       Self::FatArrow => "`=>`",
       Self::DotDot => "`..`",
       Self::DotDotEq => "`..=`",
+      Self::ColonColon => "`::`",
       Self::Colon => "`:`",
       Self::Semi => "`;`",
       Self::Comma => "`,`",

@@ -279,7 +279,7 @@ pub fn check_prelude_sync(stdlib: &Stdlib, expected: &[PreludeSymbol]) -> Vec<Di
         stdlib
           .diag(
             E0605_PRELUDE_MISMATCH,
-            format!("duplicate Prelude entry `{}.{}` in `{}`", entry.module, entry.name, prelude.file),
+            format!("duplicate Prelude entry `{}::{}` in `{}`", entry.module, entry.name, prelude.file),
             &prelude.file,
             entry.span,
             "module/prelude",
@@ -306,7 +306,7 @@ pub fn check_prelude_sync(stdlib: &Stdlib, expected: &[PreludeSymbol]) -> Vec<Di
           .diag(
             E0605_PRELUDE_MISMATCH,
             format!(
-              "Prelude symbol `{}.{}` does not resolve to any public declaration in `{}`",
+              "Prelude symbol `{}::{}` does not resolve to any public declaration in `{}`",
               entry.module, entry.name, entry.module
             ),
             &prelude.file,
@@ -330,14 +330,14 @@ pub fn check_prelude_sync(stdlib: &Stdlib, expected: &[PreludeSymbol]) -> Vec<Di
         .diag(
           E0605_PRELUDE_MISMATCH,
           format!(
-            "compiler Prelude binding `{module}.{name}` is missing from `{}`",
+            "compiler Prelude binding `{module}::{name}` is missing from `{}`",
             prelude.file
           ),
           &prelude.file,
           Span::new(0, 0),
           "module/prelude",
         )
-        .with_expected(format!("use {module}.{name};"))
+        .with_expected(format!("use {module}::{name};"))
         .with_hint(format!("Add `{name}` from `{module}` to `{}`.", prelude.file)),
     );
   }
@@ -354,7 +354,7 @@ pub fn check_prelude_sync(stdlib: &Stdlib, expected: &[PreludeSymbol]) -> Vec<Di
         .diag(
           E0605_PRELUDE_MISMATCH,
           format!(
-            "`{module}.{name}` is listed in `{}` but is not a default Prelude binding in `gobln-typeck`",
+            "`{module}::{name}` is listed in `{}` but is not a default Prelude binding in `gobln-typeck`",
             prelude.file
           ),
           &prelude.file,

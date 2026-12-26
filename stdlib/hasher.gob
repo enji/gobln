@@ -1,7 +1,7 @@
-//! Deterministic streaming `Hasher` for custom `impl Hash` implementations (`std.hasher`).
+//! Deterministic streaming `Hasher` for custom `impl Hash` implementations (`std::hasher`).
 //!
 //! `Hasher` is a pure, fixed-size value type (re-exported in Prelude) with zero heap allocation.
-//! Construct one with `hasher.new()` (fixed default seed) or `hasher.new_seeded(seed)`,
+//! Construct one with `hasher::new()` (fixed default seed) or `hasher::new_seeded(seed)`,
 //! chain `write_*` calls via dot-call sugar, and finalize with `finish()`.
 
 /// Creates a deterministic `Hasher` initialized with the fixed default seed.
@@ -9,8 +9,8 @@
 /// # Examples
 /// ```gobln
 /// fn main() {
-///   let h = hasher.new().write_i64(42);
-///   assert_eq(h.finish(), hasher.new().write_i64(42).finish());
+///   let h = hasher::new().write_i64(42);
+///   assert_eq(h.finish(), hasher::new().write_i64(42).finish());
 /// }
 /// ```
 builtin fn new() -> Hasher;
@@ -20,8 +20,8 @@ builtin fn new() -> Hasher;
 /// # Examples
 /// ```gobln
 /// fn main() {
-///   let a = hasher.new_seeded(1u64).write_i64(7).finish();
-///   let b = hasher.new_seeded(2u64).write_i64(7).finish();
+///   let a = hasher::new_seeded(1u64).write_i64(7).finish();
+///   let b = hasher::new_seeded(2u64).write_i64(7).finish();
 ///   assert(a != b);
 /// }
 /// ```
@@ -32,7 +32,7 @@ builtin fn new_seeded(seed: u64) -> Hasher;
 /// # Examples
 /// ```gobln
 /// fn main() {
-///   assert(hasher.new().write_bool(true).finish() != hasher.new().write_bool(false).finish());
+///   assert(hasher::new().write_bool(true).finish() != hasher::new().write_bool(false).finish());
 /// }
 /// ```
 builtin fn write_bool(h: Hasher, v: bool) -> Hasher;
@@ -42,7 +42,7 @@ builtin fn write_bool(h: Hasher, v: bool) -> Hasher;
 /// # Examples
 /// ```gobln
 /// fn main() {
-///   assert(hasher.new().write_char('a').finish() != hasher.new().write_char('b').finish());
+///   assert(hasher::new().write_char('a').finish() != hasher::new().write_char('b').finish());
 /// }
 /// ```
 builtin fn write_char(h: Hasher, v: char) -> Hasher;
@@ -52,7 +52,7 @@ builtin fn write_char(h: Hasher, v: char) -> Hasher;
 /// # Examples
 /// ```gobln
 /// fn main() {
-///   assert(hasher.new().write_i32(1i32).finish() != hasher.new().write_i32(2i32).finish());
+///   assert(hasher::new().write_i32(1i32).finish() != hasher::new().write_i32(2i32).finish());
 /// }
 /// ```
 builtin fn write_i32(h: Hasher, v: i32) -> Hasher;
@@ -62,8 +62,8 @@ builtin fn write_i32(h: Hasher, v: i32) -> Hasher;
 /// # Examples
 /// ```gobln
 /// fn main() {
-///   let h1 = hasher.new().write_i64(1).write_i64(2).finish();
-///   let h2 = hasher.new().write_i64(2).write_i64(1).finish();
+///   let h1 = hasher::new().write_i64(1).write_i64(2).finish();
+///   let h2 = hasher::new().write_i64(2).write_i64(1).finish();
 ///   assert(h1 != h2);
 /// }
 /// ```
@@ -74,7 +74,7 @@ builtin fn write_i64(h: Hasher, v: i64) -> Hasher;
 /// # Examples
 /// ```gobln
 /// fn main() {
-///   assert(hasher.new().write_u8(1u8).finish() != hasher.new().write_u8(2u8).finish());
+///   assert(hasher::new().write_u8(1u8).finish() != hasher::new().write_u8(2u8).finish());
 /// }
 /// ```
 builtin fn write_u8(h: Hasher, v: u8) -> Hasher;
@@ -84,7 +84,7 @@ builtin fn write_u8(h: Hasher, v: u8) -> Hasher;
 /// # Examples
 /// ```gobln
 /// fn main() {
-///   assert(hasher.new().write_u16(1u16).finish() != hasher.new().write_u16(2u16).finish());
+///   assert(hasher::new().write_u16(1u16).finish() != hasher::new().write_u16(2u16).finish());
 /// }
 /// ```
 builtin fn write_u16(h: Hasher, v: u16) -> Hasher;
@@ -94,7 +94,7 @@ builtin fn write_u16(h: Hasher, v: u16) -> Hasher;
 /// # Examples
 /// ```gobln
 /// fn main() {
-///   assert(hasher.new().write_u32(1u32).finish() != hasher.new().write_u32(2u32).finish());
+///   assert(hasher::new().write_u32(1u32).finish() != hasher::new().write_u32(2u32).finish());
 /// }
 /// ```
 builtin fn write_u32(h: Hasher, v: u32) -> Hasher;
@@ -104,7 +104,7 @@ builtin fn write_u32(h: Hasher, v: u32) -> Hasher;
 /// # Examples
 /// ```gobln
 /// fn main() {
-///   assert(hasher.new().write_u64(1u64).finish() != hasher.new().write_u64(2u64).finish());
+///   assert(hasher::new().write_u64(1u64).finish() != hasher::new().write_u64(2u64).finish());
 /// }
 /// ```
 builtin fn write_u64(h: Hasher, v: u64) -> Hasher;
@@ -114,7 +114,7 @@ builtin fn write_u64(h: Hasher, v: u64) -> Hasher;
 /// # Examples
 /// ```gobln
 /// fn main() {
-///   assert(hasher.new().write_usize(1usize).finish() != hasher.new().write_usize(2usize).finish());
+///   assert(hasher::new().write_usize(1usize).finish() != hasher::new().write_usize(2usize).finish());
 /// }
 /// ```
 builtin fn write_usize(h: Hasher, v: usize) -> Hasher;
@@ -127,7 +127,7 @@ builtin fn write_usize(h: Hasher, v: usize) -> Hasher;
 /// ```gobln
 /// fn main() {
 ///   let nz: f32 = bitcast[f32](0x8000_0000u32);
-///   assert_eq(hasher.new().write_f32(nz).finish(), hasher.new().write_f32(0.0f32).finish());
+///   assert_eq(hasher::new().write_f32(nz).finish(), hasher::new().write_f32(0.0f32).finish());
 /// }
 /// ```
 builtin fn write_f32(h: Hasher, v: f32) -> Hasher;
@@ -140,7 +140,7 @@ builtin fn write_f32(h: Hasher, v: f32) -> Hasher;
 /// ```gobln
 /// fn main() {
 ///   let nz: f64 = bitcast[f64](0x8000_0000_0000_0000u64);
-///   assert_eq(hasher.new().write_f64(nz).finish(), hasher.new().write_f64(0.0).finish());
+///   assert_eq(hasher::new().write_f64(nz).finish(), hasher::new().write_f64(0.0).finish());
 /// }
 /// ```
 builtin fn write_f64(h: Hasher, v: f64) -> Hasher;
@@ -152,8 +152,8 @@ builtin fn write_f64(h: Hasher, v: f64) -> Hasher;
 /// # Examples
 /// ```gobln
 /// fn main() {
-///   let h1 = hasher.new().write_string("ab").write_string("c").finish();
-///   let h2 = hasher.new().write_string("a").write_string("bc").finish();
+///   let h1 = hasher::new().write_string("ab").write_string("c").finish();
+///   let h2 = hasher::new().write_string("a").write_string("bc").finish();
 ///   assert(h1 != h2);
 /// }
 /// ```
@@ -164,8 +164,8 @@ builtin fn write_string(h: Hasher, s: String) -> Hasher;
 /// # Examples
 /// ```gobln
 /// fn main() {
-///   let digest: u64 = hasher.new().write_i64(99).finish();
-///   assert_eq(digest, hasher.new().write_i64(99).finish());
+///   let digest: u64 = hasher::new().write_i64(99).finish();
+///   assert_eq(digest, hasher::new().write_i64(99).finish());
 /// }
 /// ```
 builtin fn finish(h: Hasher) -> u64;

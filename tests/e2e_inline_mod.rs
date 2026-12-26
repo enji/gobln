@@ -46,7 +46,7 @@ fn e2e_inline_mod_same_file_dot_calls_qualified_types_and_nested() {
   let dir = fresh_temp_dir("same_file");
   let file = dir.join("app.gob");
   let src = r#"
-use std.testing.assert_eq;
+use std::testing::assert_eq;
 
 mod helper {
   type Pair = (left: i64, right: i64) derive(Eq, Show);
@@ -72,23 +72,23 @@ mod outer {
   }
 }
 
-fn unwrap_pair_sum(opt: Option[helper.Pair]) -> i64 {
+fn unwrap_pair_sum(opt: Option[helper::Pair]) -> i64 {
   match opt {
-    Some(p) -> helper.sum(p),
+    Some(p) -> helper::sum(p),
     None -> 0,
   }
 }
 
 test "same-file inline mod dot calls, nested mods, and qualified types" {
-  let p: helper.Pair = helper.make(3, 4);
+  let p: helper::Pair = helper::make(3, 4);
   assert_eq(p.left, 3);
   assert_eq(p.right, 4);
-  assert_eq(helper.sum(p), 7);
-  assert_eq(p.(helper.sum)(), 7);
-  assert_eq(helper.double(5), 10);
-  assert_eq(5.(helper.double)(), 10);
-  assert_eq(outer.inner.triple(4), 12);
-  assert_eq(4.(outer.inner.triple)(), 12);
+  assert_eq(helper::sum(p), 7);
+  assert_eq(p.(helper::sum)(), 7);
+  assert_eq(helper::double(5), 10);
+  assert_eq(5.(helper::double)(), 10);
+  assert_eq(outer::inner::triple(4), 12);
+  assert_eq(4.(outer::inner::triple)(), 12);
   assert_eq(unwrap_pair_sum(Some(p)), 7);
   assert_eq(unwrap_pair_sum(None), 0);
 }
@@ -138,16 +138,16 @@ mod helper {
   fs::write(
     &main1,
     r#"
-use app.helper;
-use app.helper.add_one;
-use app.helper.Pair;
-use std.testing.assert_eq;
+use app::helper;
+use app::helper::add_one;
+use app::helper::Pair;
+use std::testing::assert_eq;
 
 test "cross-file inline mod qualified + item imports" {
-  let p: Pair = helper.make(10, 20);
-  let p2: helper.Pair = Pair(left: 1, right: 2);
-  assert_eq(helper.sum(p), 30);
-  assert_eq(p2.(helper.sum)(), 3);
+  let p: Pair = helper::make(10, 20);
+  let p2: helper::Pair = Pair(left: 1, right: 2);
+  assert_eq(helper::sum(p), 30);
+  assert_eq(p2.(helper::sum)(), 3);
   assert_eq(add_one(41), 42);
 }
 "#,
@@ -159,12 +159,12 @@ test "cross-file inline mod qualified + item imports" {
   fs::write(
     &main2,
     r#"
-use app.helper.{self, Pair};
-use std.testing.assert_eq;
+use app::helper::{self, Pair};
+use std::testing::assert_eq;
 
 test "cross-file inline mod use with contextual self" {
-  let p: Pair = helper.make(5, 6);
-  assert_eq(p.(helper.sum)(), 11);
+  let p: Pair = helper::make(5, 6);
+  assert_eq(p.(helper::sum)(), 11);
 }
 "#,
   )
@@ -175,8 +175,8 @@ test "cross-file inline mod use with contextual self" {
   fs::write(
     &main3,
     r#"
-use app.helper.{make, sum};
-use std.testing.assert_eq;
+use app::helper::{make, sum};
+use std::testing::assert_eq;
 
 test "cross-file inline mod braced item imports" {
   let p = make(7, 8);
@@ -207,8 +207,8 @@ fn e2e_inline_mod_lexical_inheritance_shadowing_and_mutual_calls() {
   let dir = fresh_temp_dir("lexical");
   let file = dir.join("app.gob");
   let src = r#"
-use std.math;
-use std.testing.assert_eq;
+use std::math;
+use std::testing::assert_eq;
 
 type Tag = (code: i64);
 
@@ -221,7 +221,7 @@ fn val() -> i64 {
 }
 
 fn call_child() -> i64 {
-  helper.from_parent() + 5
+  helper::from_parent() + 5
 }
 
 mod other {
@@ -232,7 +232,7 @@ mod other {
 
 mod helper {
   fn from_parent() -> i64 {
-    base_value() + other.bonus() + math.gcd(12, 18) as i64
+    base_value() + other::bonus() + math::gcd(12, 18) as i64
   }
 
   fn wrap_tag(c: i64) -> Tag {
@@ -250,10 +250,10 @@ mod helper {
 
 test "lexical inheritance, shadowing, and parent-child mutual calls" {
   assert_eq(val(), 1);
-  assert_eq(helper.val(), 2);
-  assert_eq(helper.inner_val(), 2);
+  assert_eq(helper::val(), 2);
+  assert_eq(helper::inner_val(), 2);
   assert_eq(call_child(), 121);
-  let t: Tag = helper.wrap_tag(7);
+  let t: Tag = helper::wrap_tag(7);
   assert_eq(t.code, 7);
 }
 "#;
@@ -301,9 +301,9 @@ mod inner {
 }
 
 fn main() with(Console) {
-  let ia: a.Item = a.new(3);
-  let ib: b.Item = b.new(4);
-  let total = ia.val + ib.val + inner.main();
+  let ia: a::Item = a::new(3);
+  let ib: b::Item = b::new(4);
+  let total = ia.val + ib.val + inner::main();
   println(total.to_string());
 }
 "#;
@@ -334,7 +334,7 @@ fn e2e_inline_mod_custom_impl_and_no_use_leak() {
   fs::write(
     &file,
     r#"
-use std.testing.assert_eq;
+use std::testing::assert_eq;
 
 mod a {
   type Item = (val: i64);
@@ -361,8 +361,8 @@ mod b {
 }
 
 test "independent manual impl Show in sibling inline modules" {
-  let x: a.Item = a.make(1);
-  let y: b.Item = b.make(2);
+  let x: a::Item = a::make(1);
+  let y: b::Item = b::make(2);
   assert_eq(x.to_string(), "a:1");
   assert_eq(y.to_string(), "b:2");
 }
@@ -388,7 +388,7 @@ test "independent manual impl Show in sibling inline modules" {
     &leak,
     r#"
 mod inner {
-  use std.math as m;
+  use std::math as m;
   fn ok() -> u64 {
     m.gcd(12, 18)
   }
@@ -400,7 +400,7 @@ fn bad() -> u64 {
 "#,
   )
   .unwrap();
-  let errs = check_file(&leak).expect_err("inner `use std.math as m;` must not leak to outer scope");
+  let errs = check_file(&leak).expect_err("inner `use std::math as m;` must not leak to outer scope");
   assert!(!errs.is_empty(), "expected error when accessing leaked alias `m`");
 
   let _ = fs::remove_dir_all(&dir);
@@ -433,7 +433,7 @@ fn inline_mod_collisions_and_foo_self_child_ok() {
   );
 
   let consumer = dir.join("main.gob");
-  fs::write(&consumer, "use app.helper;\nfn main() { let _ = helper.f(); }\n").unwrap();
+  fs::write(&consumer, "use app::helper;\nfn main() { let _ = helper::f(); }\n").unwrap();
   let errs_consumer = check_file(&consumer).expect_err("importing colliding app.helper must error");
   assert!(
     errs_consumer.iter().any(|e| e.error_code == E0204_DUPLICATE_DEFINITION
@@ -446,7 +446,7 @@ fn inline_mod_collisions_and_foo_self_child_ok() {
   let other = dir.join("other.gob");
   let clash_use = dir.join("clash_use.gob");
   fs::write(&other, "fn g() -> i64 { 1 }\n").unwrap();
-  fs::write(&clash_use, "use other.helper;\nmod helper { fn f() -> i64 { 1 } }\n").unwrap();
+  fs::write(&clash_use, "use other::helper;\nmod helper { fn f() -> i64 { 1 } }\n").unwrap();
   let errs_use = check_file(&clash_use).expect_err("inline mod colliding with use binding must error");
   assert!(
     errs_use.iter().any(|e| e.error_code == E0204_DUPLICATE_DEFINITION),
@@ -455,7 +455,7 @@ fn inline_mod_collisions_and_foo_self_child_ok() {
 
   // 4. `foo.gob` containing `mod foo {}` is ALLOWED when `foo/foo.gob` does NOT exist.
   let foo = dir.join("foo.gob");
-  fs::write(&foo, "mod foo { fn ok() -> i64 { 42 } }\nfn check() -> i64 { foo.ok() }\n").unwrap();
+  fs::write(&foo, "mod foo { fn ok() -> i64 { 42 } }\nfn check() -> i64 { foo::ok() }\n").unwrap();
   check_file(&foo).expect("foo.gob containing mod foo must succeed when foo/foo.gob is absent");
 
   let _ = fs::remove_dir_all(&dir);
@@ -482,12 +482,12 @@ mod helper {
   }];
   let stdlib = extract_stdlib("stdlib", &files).expect("extract_stdlib must succeed");
   let child = stdlib
-    .module("std.sample.helper")
-    .expect("expected std.sample.helper DocModule");
+    .module("std::sample::helper")
+    .expect("expected std::sample::helper DocModule");
   assert_eq!(child.module_doc.as_deref(), Some("Helper inline module inner doc."));
   assert!(
     child.items.iter().any(|it| it.name == "double" && it.doc.as_deref() == Some("Doubles `x`.")),
-    "expected `double` in std.sample.helper items, got {:?}",
+    "expected `double` in std::sample::helper items, got {:?}",
     child.items
   );
 }

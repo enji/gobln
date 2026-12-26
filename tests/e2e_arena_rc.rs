@@ -126,12 +126,12 @@ fn run_wasm_checked(src: &str) -> (i32, String, i32) {
 
 #[test]
 fn arena_rc_lifecycle_cow_escaping_get_and_empty_drop_dual_backend() {
-  let uses = "use std.collections.arena.{self, Arena, Id};";
+  let uses = "use std::collections::arena::{self, Arena, Id};";
   let body = r#"
 type Named = (label: String, xs: Vec[i64]);
 
 fn escape_arena_get(i: i64) -> String {
-  let a0: Arena[String] = arena.new();
+  let a0: Arena[String] = arena::new();
   let (a1, id0) = a0.alloc("esc-{i}");
   let (a2, _) = a1.alloc("other-{i}");
   a2.get(id0)
@@ -139,12 +139,12 @@ fn escape_arena_get(i: i64) -> String {
 
 fn run_all() with(Console) {
   // 1. Empty arena drop.
-  let empty_s: Arena[String] = arena.new();
-  let empty_n: Arena[Named] = arena.new();
+  let empty_s: Arena[String] = arena::new();
+  let empty_n: Arena[Named] = arena::new();
   let e_ok = empty_s.is_empty() && empty_n.is_empty();
 
   // 2. Arena[String]: alloc, get, set overwrite, self-overwrite, CoW shared alias.
-  let a0: Arena[String] = arena.new();
+  let a0: Arena[String] = arena::new();
   let (a1, id0) = a0.alloc("s0-{1}");
   let (a2, id1) = a1.alloc("s1-{2}");
   let alias = a2;
@@ -155,44 +155,44 @@ fn run_all() with(Console) {
   let s_new = a4.get(id0);
   let s_self = a4.get(id1);
 
-  // 3. Escaping arena.get held past arena drop.
+  // 3. Escaping arena::get held past arena drop.
   let esc = escape_arena_get(77);
 
   // 4. Arena[Named] (String + Vec[i64]) with overwrite & CoW.
-  let n0: Arena[Named] = arena.new();
-  let (n1, nid0) = n0.alloc(Named(label: "n0-{1}", xs: vec.from_array([1, 2])));
-  let (n2, nid1) = n1.alloc(Named(label: "n1-{2}", xs: vec.from_array([3, 4])));
+  let n0: Arena[Named] = arena::new();
+  let (n1, nid0) = n0.alloc(Named(label: "n0-{1}", xs: vec::from_array([1, 2])));
+  let (n2, nid1) = n1.alloc(Named(label: "n1-{2}", xs: vec::from_array([3, 4])));
   let n_alias = n2;
-  let n3 = n2.set(nid0, Named(label: "n0-upd-{3}", xs: vec.from_array([5, 6, 7])));
+  let n3 = n2.set(nid0, Named(label: "n0-upd-{3}", xs: vec::from_array([5, 6, 7])));
   let n_a = n_alias.get(nid0).label;
   let n_b = n3.get(nid0).label;
   let n_len = n3.get(nid1).xs.len();
 
   // 5. Arena[Option[String]].
-  let o0: Arena[Option[String]] = arena.new();
-  let (o1, oid0) = o0.alloc(Option.Some("opt-{1}"));
-  let (o2, _) = o1.alloc(Option.None);
-  let o3 = o2.set(oid0, Option.Some("opt-{2}"));
+  let o0: Arena[Option[String]] = arena::new();
+  let (o1, oid0) = o0.alloc(Option::Some("opt-{1}"));
+  let (o2, _) = o1.alloc(Option::None);
+  let o3 = o2.set(oid0, Option::Some("opt-{2}"));
   let o_s = match o3.get(oid0) {
-    Option.Some(s) -> s,
-    Option.None -> "bad",
+    Option::Some(s) -> s,
+    Option::None -> "bad",
   };
 
   // 6. Arena[Array[Named, 2]] (heap RC-promoted escaping InlineArray).
   let p0: Array[Named, 2] = [
-    Named(label: "a0-{1}", xs: vec.from_array([1])),
-    Named(label: "a1-{2}", xs: vec.from_array([2])),
+    Named(label: "a0-{1}", xs: vec::from_array([1])),
+    Named(label: "a1-{2}", xs: vec::from_array([2])),
   ];
   let p1: Array[Named, 2] = [
-    Named(label: "b0-{3}", xs: vec.from_array([3])),
-    Named(label: "b1-{4}", xs: vec.from_array([4])),
+    Named(label: "b0-{3}", xs: vec::from_array([3])),
+    Named(label: "b1-{4}", xs: vec::from_array([4])),
   ];
-  let arr0: Arena[Array[Named, 2]] = arena.new();
+  let arr0: Arena[Array[Named, 2]] = arena::new();
   let (arr1, aid0) = arr0.alloc(p0);
   let arr2 = arr1.set(aid0, p1);
   let arr_l = arr2.len();
 
-  Console.println("{e_ok}|{s_alias}|{s_new}|{s_self}|{esc}|{n_a}|{n_b}|{n_len}|{o_s}|{arr_l}");
+  Console::println("{e_ok}|{s_alias}|{s_new}|{s_self}|{esc}|{n_a}|{n_b}|{n_len}|{o_s}|{arr_l}");
 }
 "#;
   let expected = "true|s0-1|s0-new-3|s1-2|esc-77|n0-1|n0-upd-3|2|opt-2|1\n";
@@ -221,9 +221,9 @@ fn main() with(Console, Ffi) {{
   run_all();
   let after = gob_get_live_allocs();
   if after != before {{
-    Console.println("NATIVE_LEAK={{after - before}}");
+    Console::println("NATIVE_LEAK={{after - before}}");
   }} else {{
-    Console.println("NATIVE_ZERO_LEAK");
+    Console::println("NATIVE_ZERO_LEAK");
   }}
 }}
 "#

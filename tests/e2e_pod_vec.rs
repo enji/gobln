@@ -144,15 +144,15 @@ extern "C" {{
 {body_and_helpers}
 fn main() with(Console, Ffi) {{
   if gob_alloc_telemetry_enabled() != 1i32 {{
-    Console.println("TELEMETRY_DISABLED");
+    Console::println("TELEMETRY_DISABLED");
   }} else {{
     let before = gob_get_live_allocs();
     run_all();
     let after = gob_get_live_allocs();
     if after != before {{
-      Console.println("NATIVE_LEAK={{after - before}}");
+      Console::println("NATIVE_LEAK={{after - before}}");
     }} else {{
-      Console.println("NATIVE_ZERO_LEAK");
+      Console::println("NATIVE_ZERO_LEAK");
     }}
   }}
 }}
@@ -180,7 +180,7 @@ fn main() with(Console, Ffi) {{
 
 #[test]
 fn vec_body_full_ops_cow_and_aliasing() {
-  let uses = "use std.testing.assert;";
+  let uses = "use std::testing::assert;";
   let src = r#"
 type Body = (
   x: f64,
@@ -201,8 +201,8 @@ fn pair_update(bs: Vec[Body], i: usize, j: usize, delta: f64) -> Vec[Body] {
   let bj = bs[j];
   let ni = Body(x: bi.x, y: bi.y, z: bi.z, vx: bi.vx + bj.mass * delta, vy: bi.vy, vz: bi.vz, mass: bi.mass);
   let nj = Body(x: bj.x, y: bj.y, z: bj.z, vx: bj.vx - bi.mass * delta, vy: bj.vy, vz: bj.vz, mass: bj.mass);
-  let bs1 = vec.set(bs, i, ni);
-  vec.set(bs1, j, nj)
+  let bs1 = vec::set(bs, i, ni);
+  vec::set(bs1, j, nj)
 }
 
 fn run_all() with(Console) {
@@ -215,47 +215,47 @@ fn run_all() with(Console) {
   };
   assert(escaped.mass == 13.0);
 
-  // 2. vec.get escaping past Vec drop + out-of-bounds None
+  // 2. vec::get escaping past Vec drop + out-of-bounds None
   let escaped_opt = {
     let v: Vec[Body] = [mk_body(5.0)];
-    assert(match vec.get(v, 1usize) { None -> true, Some(_) -> false });
-    vec.get(v, 0usize)
+    assert(match vec::get(v, 1usize) { None -> true, Some(_) -> false });
+    vec::get(v, 0usize)
   };
   assert(match escaped_opt { Some(b) -> b.y == 6.0, None -> false });
 
   // 3. new + with_capacity + push across multiple grows
-  let empty = vec.new[Body]();
-  let (e2, popped_none) = vec.pop(empty);
+  let empty = vec::new[Body]();
+  let (e2, popped_none) = vec::pop(empty);
   assert(len(e2) == 0usize);
   assert(match popped_none { None -> true, Some(_) -> false });
-  let r0 = vec.reverse(e2);
+  let r0 = vec::reverse(e2);
   assert(len(r0) == 0usize);
 
-  let xs = (0usize..10usize).fold(vec.with_capacity[Body](2usize), |acc, i| {
+  let xs = (0usize..10usize).fold(vec::with_capacity[Body](2usize), |acc, i| {
     let i32v = match narrow[i32](match narrow[i64](widen[u64](i)) { Some(v) -> v, None -> 0 }) {
       Some(v) -> v,
       None -> 0i32,
     };
-    vec.push(acc, mk_body(widen[f64](i32v)))
+    vec::push(acc, mk_body(widen[f64](i32v)))
   });
   assert(len(xs) == 10usize);
   assert(xs[9usize].vz == 36.0);
 
   // 4. Reverse even/odd/1 + swap normal and self-swap
-  let r1 = vec.reverse([mk_body(7.0)]);
+  let r1 = vec::reverse([mk_body(7.0)]);
   assert(r1[0usize].x == 7.0);
-  let s1 = vec.swap(vec.swap(xs, 1usize, 8usize), 4usize, 4usize);
+  let s1 = vec::swap(vec::swap(xs, 1usize, 8usize), 4usize, 4usize);
   assert(s1[1usize].x == 8.0);
   assert(s1[8usize].x == 1.0);
   assert(s1[4usize].x == 4.0);
 
   // 5. CoW on set, push, pop, swap, reverse (original remains intact)
   let base: Vec[Body] = [mk_body(1.0), mk_body(2.0), mk_body(3.0), mk_body(4.0)];
-  let c_set = vec.set(base, 1usize, mk_body(99.0));
-  let c_push = vec.push(base, mk_body(50.0));
-  let (c_pop_v, c_pop_el) = vec.pop(base);
-  let c_swap = vec.swap(base, 0usize, 3usize);
-  let c_rev = vec.reverse(base);
+  let c_set = vec::set(base, 1usize, mk_body(99.0));
+  let c_push = vec::push(base, mk_body(50.0));
+  let (c_pop_v, c_pop_el) = vec::pop(base);
+  let c_swap = vec::swap(base, 0usize, 3usize);
+  let c_rev = vec::reverse(base);
   assert(len(base) == 4usize);
   assert(base[0usize].x == 1.0);
   assert(base[1usize].x == 2.0);
@@ -270,7 +270,7 @@ fn run_all() with(Console) {
   // 6. Self-update + pair update (i != j, i == j, and shared CoW!)
   let self_v: Vec[Body] = [mk_body(2.0), mk_body(3.0)];
   let cur = self_v[0usize];
-  let self_v2 = vec.set(self_v, 0usize, Body(x: cur.x, y: cur.y, z: cur.z, vx: cur.vx + 10.0, vy: cur.vy, vz: cur.vz, mass: cur.mass));
+  let self_v2 = vec::set(self_v, 0usize, Body(x: cur.x, y: cur.y, z: cur.z, vx: cur.vx + 10.0, vy: cur.vy, vz: cur.vz, mass: cur.mass));
   assert(self_v2[0usize].vx == 14.0);
 
   let shared: Vec[Body] = [mk_body(1.0), mk_body(2.0)];
@@ -285,11 +285,11 @@ fn run_all() with(Console) {
   // 7. Append (unique & shared) + truncate
   let a: Vec[Body] = [mk_body(1.0), mk_body(2.0)];
   let b: Vec[Body] = [mk_body(3.0), mk_body(4.0)];
-  let ab = vec.append(a, b);
+  let ab = vec::append(a, b);
   assert(len(ab) == 4usize && ab[3usize].x == 4.0);
   let t = ab.filter(|b| b.x <= 2.0);
   assert(len(t) == 2usize && t[1usize].x == 2.0);
-  Console.println("ok_body");
+  Console::println("ok_body");
 }
 "#;
   verify_dual_backend("vec_body_ops", uses, src, "ok_body\n");
@@ -297,7 +297,7 @@ fn run_all() with(Console) {
 
 #[test]
 fn vec_mixed_u8_u16_usize_enum_bool_packing_and_boundaries() {
-  let uses = "use std.testing.assert;\nuse std.collections.slice;";
+  let uses = "use std::testing::assert;\nuse std::collections::slice;";
   let src = r#"
 enum Dir derive(Eq) {
   North,
@@ -328,10 +328,10 @@ type BigBoxed = (
 fn mk_mixed(k: usize) -> Mixed {
   let k64 = match narrow[i64](widen[u64](k)) { Some(v) -> v, None -> 0 };
   let dir = match k64 % 4 {
-    0 -> Dir.North,
-    1 -> Dir.East,
-    2 -> Dir.South,
-    _ -> Dir.West,
+    0 -> Dir::North,
+    1 -> Dir::East,
+    2 -> Dir::South,
+    _ -> Dir::West,
   };
   Mixed(
     a: match k64 {
@@ -360,33 +360,33 @@ fn mk_mixed(k: usize) -> Mixed {
 }
 
 fn run_all() with(Console) {
-  let mv = (0usize..6usize).fold(vec.new[Mixed](), |acc, i| vec.push(acc, mk_mixed(i)));
+  let mv = (0usize..6usize).fold(vec::new[Mixed](), |acc, i| vec::push(acc, mk_mixed(i)));
   assert(len(mv) == 6usize);
   let m3 = mv[3usize];
-  assert(m3.a == 54u8 && m3.b == -999999999979 && m3.c == 3032u16 && !m3.d && m3.e == Dir.West && m3.f == 3042usize);
+  assert(m3.a == 54u8 && m3.b == -999999999979 && m3.c == 3032u16 && !m3.d && m3.e == Dir::West && m3.f == 3042usize);
 
   // CoW set, swap, reverse, pop, slice, to_vec
-  let mv_s = vec.set(mv, 2usize, mk_mixed(9usize));
-  let mv_r = vec.swap(vec.reverse(mv_s), 0usize, 5usize);
+  let mv_s = vec::set(mv, 2usize, mk_mixed(9usize));
+  let mv_r = vec::swap(vec::reverse(mv_s), 0usize, 5usize);
   assert(mv[2usize] == mk_mixed(2usize));
   assert(mv_r[0usize] == mk_mixed(0usize));
   assert(mv_r[3usize] == mk_mixed(9usize));
 
-  let sl = vec.slice(mv_s, 1usize, 4usize);
-  let sub = slice.slice(sl, 1usize, 3usize);
+  let sl = vec::slice(mv_s, 1usize, 4usize);
+  let sub = slice::slice(sl, 1usize, 3usize);
   assert(len(sub) == 2usize);
   let esc_sub = sub[0usize];
-  let owned = slice.to_vec(sub);
+  let owned = slice::to_vec(sub);
   assert(esc_sub == mk_mixed(9usize));
   assert(len(owned) == 2usize && owned[1usize] == mk_mixed(3usize));
-  let (mv_p, p_opt) = vec.pop(mv_s);
+  let (mv_p, p_opt) = vec::pop(mv_s);
   assert(len(mv_p) == 5usize);
   assert(match p_opt { Some(x) -> x == mk_mixed(5usize), None -> false });
 
   // Small POD structs (stride floored at 4B)
-  let fv = vec.reverse([TinyFlag(flag: true), TinyFlag(flag: false)]);
+  let fv = vec::reverse([TinyFlag(flag: true), TinyFlag(flag: false)]);
   assert(!fv[0usize].flag && fv[1usize].flag);
-  let bv = vec.swap([TinyByte(b: 7u8), TinyByte(b: 250u8)], 0usize, 1usize);
+  let bv = vec::swap([TinyByte(b: 7u8), TinyByte(b: 250u8)], 0usize, 1usize);
   assert(bv[0usize].b == 250u8 && bv[1usize].b == 7u8);
 
   // >128B struct fallback stays boxed and zero-leak
@@ -396,9 +396,9 @@ fn run_all() with(Console) {
     f12: 13.0, f13: 14.0, f14: 15.0, f15: 16.0, f16: 17.5,
   );
   let big_init: Vec[BigBoxed] = [big0];
-  let bigv = vec.push(big_init, big0);
+  let bigv = vec::push(big_init, big0);
   assert(len(bigv) == 2usize && bigv[1usize].f16 == 17.5);
-  Console.println("ok_mixed");
+  Console::println("ok_mixed");
 }
 "#;
   verify_dual_backend("vec_mixed_pod", uses, src, "ok_mixed\n");
@@ -406,14 +406,14 @@ fn run_all() with(Console) {
 
 #[test]
 fn slice_pod_generics_nested_and_non_pod_fallback() {
-  let uses = "use std.testing.assert;\nuse std.collections.slice;";
+  let uses = "use std::testing::assert;\nuse std::collections::slice;";
   let src = r#"
 type Point = (x: f64, y: f64, z: f64) derive(Eq);
 type Named = (label: String, score: i64) derive(Eq);
 type Nested = (inner: Point, id: i64) derive(Eq);
 
 fn first_generic[T](xs: Vec[T]) -> Option[T] {
-  vec.get(xs, 0usize)
+  vec::get(xs, 0usize)
 }
 
 fn transform_points(xs: Vec[Point]) -> Vec[Point] {
@@ -428,9 +428,9 @@ fn run_all() with(Console) {
       Point(x: 4.0, y: 5.0, z: 6.0),
       Point(x: 7.0, y: 8.0, z: 9.0),
     ];
-    let s1 = vec.slice(pv, 1usize, 3usize);
-    let s2 = slice.slice(s1, 0usize, 2usize);
-    assert(match slice.get(s2, 2usize) { None -> true, Some(_) -> false });
+    let s1 = vec::slice(pv, 1usize, 3usize);
+    let s2 = slice::slice(s1, 0usize, 2usize);
+    assert(match slice::get(s2, 2usize) { None -> true, Some(_) -> false });
     s2[1usize]
   };
   assert(esc_p == Point(x: 7.0, y: 8.0, z: 9.0));
@@ -456,7 +456,7 @@ fn run_all() with(Console) {
   assert(named[0usize].score == 1 && named[1usize].label == "beta_2");
   let nested: Vec[Nested] = [Nested(inner: Point(x: 3.0, y: 4.0, z: 5.0), id: 9)];
   assert(nested[0usize].inner.y == 4.0 && nested[0usize].id == 9);
-  Console.println("ok_slice_misc");
+  Console::println("ok_slice_misc");
 }
 "#;
   verify_dual_backend("slice_pod_misc", uses, src, "ok_slice_misc\n");
@@ -464,13 +464,13 @@ fn run_all() with(Console) {
 
 #[test]
 fn priority_queue_sort_by_and_vec_eq_pod() {
-  let uses = "use std.testing.assert;\nuse std.collections.priority_queue.{self, PriorityQueue};";
+  let uses = "use std::testing::assert;\nuse std::collections::priority_queue::{self, PriorityQueue};";
   let src = r#"
 type Score = (v: i64, id: u16) derive(Eq, Ord);
 type Item = (k: Score, w: f64);
 
 fn run_all() with(Console) {
-  let pq0: PriorityQueue[Score] = priority_queue.new();
+  let pq0: PriorityQueue[Score] = priority_queue::new();
   let pq1 = pq0.push(Score(v: 10, id: 1u16)).push(Score(v: 50, id: 2u16)).push(Score(v: 25, id: 3u16));
   let (pq2, p1) = pq1.pop();
   let (pq3, p2) = pq2.pop();
@@ -493,7 +493,7 @@ fn run_all() with(Console) {
   let b: Vec[Score] = [Score(v: 1, id: 2u16), Score(v: 3, id: 4u16)];
   let c: Vec[Score] = [Score(v: 1, id: 9u16), Score(v: 3, id: 4u16)];
   assert(a == b && a != c);
-  Console.println("ok_pq_sort_eq");
+  Console::println("ok_pq_sort_eq");
 }
 "#;
   verify_dual_backend("pq_sort_eq_pod", uses, src, "ok_pq_sort_eq\n");
@@ -503,19 +503,19 @@ fn run_all() with(Console) {
 fn inline_array_and_vec_pod_roundtrip() {
   // Under Option B1, escaping `Option[Array[Point, 2]]` is heap RC-promoted so both
   // Core Wasm (`live == 0`) and Native LLVM (`TELEMETRY=1`, `delta == 0`) are strictly leak-free.
-  let uses = "use std.testing.assert;\nuse std.collections.array;";
+  let uses = "use std::testing::assert;\nuse std::collections::array;";
   let src = r#"
 type Point = (x: f64, y: f64, z: f64) derive(Eq);
 fn run_all() with(Console) {
   let arr: Array[Point, 2] = [Point(x: 10.0, y: 20.0, z: 30.0), Point(x: 40.0, y: 50.0, z: 60.0)];
-  let v_from_arr = vec.from_array(arr);
+  let v_from_arr = vec::from_array(arr);
   assert(len(v_from_arr) == 2usize && v_from_arr[1usize].y == 50.0);
-  let arr_opt = array.from_vec[2](v_from_arr);
+  let arr_opt = array::from_vec[2](v_from_arr);
   assert(match arr_opt {
-    Some(a2) -> array.get(a2, 0usize).x == 10.0 && array.get(a2, 1usize).z == 60.0,
+    Some(a2) -> array::get(a2, 0usize).x == 10.0 && array::get(a2, 1usize).z == 60.0,
     None -> false,
   });
-  Console.println("ok_arr_rt");
+  Console::println("ok_arr_rt");
 }
 "#;
   verify_dual_backend("arr_pod_rt", uses, src, "ok_arr_rt\n");

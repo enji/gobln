@@ -41,32 +41,32 @@ fn e2e_normalized_modules_and_pure_helpers() {
   let dir = fresh_temp_dir("helpers");
   let file = dir.join("norm_test.gob");
   let src = r#"
-use std.collections.arena.{self, Arena, Id};
-use std.collections.deque.{self, Deque};
-use std.collections.heap.{self, Heap};
-use std.collections.priority_queue.{self, PriorityQueue};
-use std.collections.nonempty.{self, NonEmpty};
-use std.collections.sorted_map.{self, SortedMap};
-use std.collections.slice.{self, Slice};
-use std.error;
-use std.float;
-use std.testing.{assert, assert_eq};
+use std::collections::arena::{self, Arena, Id};
+use std::collections::deque::{self, Deque};
+use std::collections::heap::{self, Heap};
+use std::collections::priority_queue::{self, PriorityQueue};
+use std::collections::nonempty::{self, NonEmpty};
+use std::collections::sorted_map::{self, SortedMap};
+use std::collections::slice::{self, Slice};
+use std::error;
+use std::float;
+use std::testing::{assert, assert_eq};
 
 test "arena helpers with primitives and strings" {
-  let a0: arena.Arena[i64] = arena.new();
+  let a0: arena::Arena[i64] = arena::new();
   assert(a0.is_empty());
   let (a1, id0) = a0.alloc(10);
   let (a2, id1) = a1.alloc(42);
   assert(!a2.is_empty());
-  assert_eq(arena.len(a2), 2);
+  assert_eq(arena::len(a2), 2);
   assert_eq(a2.get(id0), 10);
   assert_eq(a2.get(id1), 42);
-  let (sa, sid) = arena.new[String]().alloc("hi");
+  let (sa, sid) = arena::new[String]().alloc("hi");
   assert_eq(sa.get(sid), "hi");
 }
 
 test "deque helpers and empty/oob edge cases" {
-  let empty: deque.Deque[i64] = deque.new();
+  let empty: deque::Deque[i64] = deque::new();
   assert(empty.is_empty());
   assert_eq(empty.front(), None);
   assert_eq(empty.back(), None);
@@ -80,14 +80,14 @@ test "deque helpers and empty/oob edge cases" {
   assert_eq(dq.get_or(1, -1), 10);
   assert_eq(dq.get_or(9, -1), -1);
 
-  let sdq = deque.new[String]().push_back("a").push_back("b");
+  let sdq = deque::new[String]().push_back("a").push_back("b");
   assert_eq(sdq.front(), Some("a"));
   assert_eq(sdq.back(), Some("b"));
   assert_eq(sdq.get_or(0, ""), "a");
 }
 
 test "heap helpers" {
-  let h0: heap.Heap[i64] = heap.new();
+  let h0: heap::Heap[i64] = heap::new();
   assert(h0.is_empty());
   assert_eq(h0.peek_or(-1), -1);
 
@@ -95,33 +95,33 @@ test "heap helpers" {
   assert(!h1.is_empty());
   assert_eq(h1.peek_or(-1), 2);
 
-  let hu = heap.new[u32]().push(9u32).push(3u32);
+  let hu = heap::new[u32]().push(9u32).push(3u32);
   assert_eq(hu.peek_or(0u32), 3u32);
 
-  let sh = priority_queue.new[String]().push("only");
+  let sh = priority_queue::new[String]().push("only");
   assert_eq(sh.len(), 1);
   assert_eq(sh.peek(), Some("only"));
 }
 
 test "nonempty helpers" {
-  let s = nonempty.singleton(7);
+  let s = nonempty::singleton(7);
   assert_eq(s.len(), 1);
   assert_eq(s.head(), 7);
   assert_eq(s.last(), 7);
   assert_eq(s.get_or(0, -1), 7);
   assert_eq(s.get_or(1, -1), -1);
 
-  let ne = nonempty.new(1, [2, 3]);
+  let ne = nonempty::new(1, [2, 3]);
   assert_eq(ne.len(), 3);
   assert_eq(ne.last(), 3);
 
-  let sne = nonempty.singleton("only");
+  let sne = nonempty::singleton("only");
   assert_eq(sne.last(), "only");
   assert_eq(sne.get_or(2, "miss"), "miss");
 }
 
 test "sorted_map helpers" {
-  let m0: sorted_map.SortedMap[i64, String] = sorted_map.new();
+  let m0: sorted_map::SortedMap[i64, String] = sorted_map::new();
   assert(m0.is_empty());
   assert(!m0.contains_key(1));
   assert_eq(m0.get_or(1, "miss"), "miss");
@@ -138,22 +138,22 @@ test "sorted_map helpers" {
 
 test "slice module path and get_or" {
   let xs: Vec[i64] = [10, 20, 30, 40];
-  let s: slice.Slice[i64] = xs.slice(1usize, 3usize);
-  assert_eq(slice.len(s), 2);
+  let s: slice::Slice[i64] = xs.slice(1usize, 3usize);
+  assert_eq(slice::len(s), 2);
   assert_eq(s.get_or(0, -1), 20);
   assert_eq(s.get_or(5, -1), -1);
 }
 
 test "error constructors and Option/Result built-ins" {
-  let e1 = error.new(ErrorKind.NotFound, "missing");
-  let e2 = error.other("misc");
-  let e3 = error.with_cause("load failed", "io error");
-  assert_eq(e1.kind, ErrorKind.NotFound);
+  let e1 = error::new(ErrorKind::NotFound, "missing");
+  let e2 = error::other("misc");
+  let e3 = error::with_cause("load failed", "io error");
+  assert_eq(e1.kind, ErrorKind::NotFound);
   assert_eq(e1.message, "missing");
   assert_eq(e1.cause, None);
-  assert_eq(e2.kind, ErrorKind.Other);
+  assert_eq(e2.kind, ErrorKind::Other);
   assert_eq(e2.message, "misc");
-  assert_eq(e3.kind, ErrorKind.Other);
+  assert_eq(e3.kind, ErrorKind::Other);
   assert_eq(e3.cause, Some("io error"));
   let none_i: Option[i64] = None;
   assert_eq(none_i.get_or(7), 7);
@@ -164,22 +164,22 @@ test "error constructors and Option/Result built-ins" {
 test "float lowercase and ADL helpers for f32 and f64" {
   let nan64 = 0.0 / 0.0;
   let inf64 = 1.0 / 0.0;
-  assert(float.is_nan(nan64));
+  assert(float::is_nan(nan64));
   assert(nan64.is_nan());
-  assert(!float.is_finite(inf64));
+  assert(!float::is_finite(inf64));
   assert(!inf64.is_finite());
-  assert(float.is_finite(1.5));
-  assert(float.ieee_eq(-0.0, 0.0));
-  assert(!float.ieee_eq(nan64, nan64));
+  assert(float::is_finite(1.5));
+  assert(float::ieee_eq(-0.0, 0.0));
+  assert(!float::ieee_eq(nan64, nan64));
   assert(!nan64.ieee_eq(nan64));
 
   let nan32 = 0.0f32 / 0.0f32;
   let inf32 = 1.0f32 / 0.0f32;
-  assert(float.is_nan(nan32));
-  assert(!float.is_finite(inf32));
-  assert(float.is_finite(1.5f32));
-  assert(float.ieee_eq(-0.0f32, 0.0f32));
-  assert(!float.ieee_eq(nan32, nan32));
+  assert(float::is_nan(nan32));
+  assert(!float::is_finite(inf32));
+  assert(float::is_finite(1.5f32));
+  assert(float::ieee_eq(-0.0f32, 0.0f32));
+  assert(!float::ieee_eq(nan32, nan32));
 }
 "#;
   fs::write(&file, src).expect("write norm_test.gob");
@@ -202,17 +202,17 @@ test "float lowercase and ADL helpers for f32 and f64" {
 #[test]
 fn rejects_legacy_pascal_module_calls_and_i64_indices() {
   for (code, expected_lower) in [
-    ("use std.collections.arena.Arena;\nfn f() { let _ = Arena.new[i64](); }", "arena.new"),
-    ("use std.collections.deque.Deque;\nfn f() { let _ = Deque.new[i64](); }", "deque.new"),
-    ("use std.collections.heap.Heap;\nfn f() { let _ = Heap.new[i64](); }", "heap.new"),
-    ("use std.collections.nonempty.NonEmpty;\nfn f() { let _ = NonEmpty.new(1, []); }", "nonempty.new"),
+    ("use std::collections::arena::Arena;\nfn f() { let _ = Arena::new[i64](); }", "arena::new"),
+    ("use std::collections::deque::Deque;\nfn f() { let _ = Deque::new[i64](); }", "deque::new"),
+    ("use std::collections::heap::Heap;\nfn f() { let _ = Heap::new[i64](); }", "heap::new"),
+    ("use std::collections::nonempty::NonEmpty;\nfn f() { let _ = NonEmpty::new(1, []); }", "nonempty::new"),
     (
-      "use std.collections.sorted_map.SortedMap;\nfn f() { let _ = SortedMap.new[i64, i64](); }",
-      "sorted_map.new",
+      "use std::collections::sorted_map::SortedMap;\nfn f() { let _ = SortedMap::new[i64, i64](); }",
+      "sorted_map::new",
     ),
-    ("use std.collections.slice.Slice;\nfn f(s: Slice[i64]) { let _ = Slice.len(s); }", "slice.len"),
-    ("use std.float;\nfn f(x: f64) { let _ = Float.is_nan(x); }", "float.is_nan"),
-    ("fn f() { let _ = Error.other(\"x\"); }", "error.other"),
+    ("use std::collections::slice::Slice;\nfn f(s: Slice[i64]) { let _ = Slice::len(s); }", "slice::len"),
+    ("use std::float;\nfn f(x: f64) { let _ = Float::is_nan(x); }", "float::is_nan"),
+    ("fn f() { let _ = Error::other(\"x\"); }", "error::other"),
   ] {
     let ast = parse_source("legacy.gob", code).expect("parse ok");
     let errs = check_program("legacy.gob", code, &ast).expect_err(&format!("expected rejection for `{code}`"));
@@ -225,15 +225,15 @@ fn rejects_legacy_pascal_module_calls_and_i64_indices() {
   }
 
   // Old `std.slice` path must fail.
-  let old_slice = "use std.slice.Slice;\nfn f(s: Slice[i64]) -> usize { slice.len(s) }\n";
+  let old_slice = "use std::slice::Slice;\nfn f(s: Slice[i64]) -> usize { slice::len(s) }\n";
   let ast = parse_source("old_slice.gob", old_slice).expect("parse ok");
   assert!(check_program("old_slice.gob", old_slice, &ast).is_err());
 
   // `i64` index variables must fail where `usize` is required.
   let bad_idx = r#"
-use std.collections.deque.{self, Deque};
-use std.collections.nonempty.{self, NonEmpty};
-use std.collections.slice.{self, Slice};
+use std::collections::deque::{self, Deque};
+use std::collections::nonempty::{self, NonEmpty};
+use std::collections::slice::{self, Slice};
 fn f(i: i64, dq: Deque[i64], ne: NonEmpty[i64], s: Slice[i64]) {
   let _ = dq.get(i);
   let _ = ne.get(i);
@@ -258,18 +258,18 @@ fn gob_doc_checks_moved_slice_and_cleaned_modules() {
     })
     .collect();
   let stdlib = extract_stdlib(&root, &files).expect("extract_stdlib ok");
-  assert!(stdlib.module("std.slice").is_none(), "std.slice must be gone");
-  assert!(stdlib.module("std.collections.slice").is_some(), "std.collections.slice must exist");
+  assert!(stdlib.module("std::slice").is_none(), "std::slice must be gone");
+  assert!(stdlib.module("std::collections::slice").is_some(), "std::collections::slice must exist");
 
-  let err_mod = stdlib.module("std.error").expect("std.error exists");
+  let err_mod = stdlib.module("std::error").expect("std::error exists");
   let err_names: Vec<&str> = err_mod.items.iter().map(|i| i.name.as_str()).collect();
   assert!(!err_names.contains(&"error_new"), "error_new must be removed");
   assert!(!err_names.contains(&"error_with_cause"), "error_with_cause must be renamed");
   assert!(err_names.contains(&"with_cause"), "with_cause must exist");
 
   let md = render_ai_markdown(&stdlib);
-  assert!(md.contains("std.collections.slice"));
-  assert!(md.contains("float.is_nan"));
+  assert!(md.contains("std::collections::slice"));
+  assert!(md.contains("float::is_nan"));
   assert!(!md.contains("Float.is_nan"));
   assert!(!md.contains("Arena.new"));
   assert!(!md.contains("Deque.new"));

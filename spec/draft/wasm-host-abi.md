@@ -44,12 +44,12 @@ Gobln locks the **minimal `wasi_snapshot_preview1` output/exit pair** (avoiding 
 
 | Module | Name | Wasm Signature | Gobln Origin | Notes |
 | :--- | :--- | :--- | :--- | :--- |
-| `wasi_snapshot_preview1` | `fd_read` | `(fd: i32, iovs: i32, iovs_len: i32, nread: i32) -> i32` | `Console.read_line()` | Blocking stdin read (`fd == 0`). **Do NOT polyfill in browsers.** |
-| `wasi_snapshot_preview1` | `clock_time_get` | `(id: i32, precision: i64, ret_ptr: i32) -> i32` | `Clock.now_ms`, `Clock.monotonic_ns` | Writes `u64` nanoseconds to `ret_ptr`, returns `0`. |
-| `wasi_snapshot_preview1` | `args_sizes_get` | `(argc_ptr: i32, buf_size_ptr: i32) -> i32` | `Sys.args()` | Standard WASI Preview 1. |
-| `wasi_snapshot_preview1` | `args_get` | `(argv_ptr: i32, buf_ptr: i32) -> i32` | `Sys.args()` | Standard WASI Preview 1. |
-| `wasi_snapshot_preview1` | `environ_sizes_get` | `(count_ptr: i32, buf_size_ptr: i32) -> i32` | `Sys.env()`, `Sys.cwd()` | Standard WASI Preview 1. |
-| `wasi_snapshot_preview1` | `environ_get` | `(environ_ptr: i32, buf_ptr: i32) -> i32` | `Sys.env()`, `Sys.cwd()` | Standard WASI Preview 1. |
+| `wasi_snapshot_preview1` | `fd_read` | `(fd: i32, iovs: i32, iovs_len: i32, nread: i32) -> i32` | `Console::read_line()` | Blocking stdin read (`fd == 0`). **Do NOT polyfill in browsers.** |
+| `wasi_snapshot_preview1` | `clock_time_get` | `(id: i32, precision: i64, ret_ptr: i32) -> i32` | `Clock::now_ms`, `Clock::monotonic_ns` | Writes `u64` nanoseconds to `ret_ptr`, returns `0`. |
+| `wasi_snapshot_preview1` | `args_sizes_get` | `(argc_ptr: i32, buf_size_ptr: i32) -> i32` | `Sys::args()` | Standard WASI Preview 1. |
+| `wasi_snapshot_preview1` | `args_get` | `(argv_ptr: i32, buf_ptr: i32) -> i32` | `Sys::args()` | Standard WASI Preview 1. |
+| `wasi_snapshot_preview1` | `environ_sizes_get` | `(count_ptr: i32, buf_size_ptr: i32) -> i32` | `Sys::env()`, `Sys::cwd()` | Standard WASI Preview 1. |
+| `wasi_snapshot_preview1` | `environ_get` | `(environ_ptr: i32, buf_ptr: i32) -> i32` | `Sys::env()`, `Sys::cwd()` | Standard WASI Preview 1. |
 
 ### 3.3 CLI-Only Synchronous `gobln_host` Imports (Exact 16 Ops)
 
@@ -57,30 +57,30 @@ Web frontends MUST NOT polyfill these blocking/OS operations; sandboxed embedded
 
 | Module | Name | Wasm Signature | Gobln Origin |
 | :--- | :--- | :--- | :--- |
-| `gobln_host` | `sleep_ms` | `(ms: i64) -> ()` | `Clock.sleep_ms` |
-| `gobln_host` | `fs_read_to_string` | `(p_ptr: i32, p_len: i32, out: i32) -> i32` | `Fs.read_to_string` |
-| `gobln_host` | `fs_read` | `(p_ptr: i32, p_len: i32, out: i32) -> i32` | `Fs.read` |
-| `gobln_host` | `fs_write` | `(p_ptr: i32, p_len: i32, d_ptr: i32, d_len: i32) -> i32` | `Fs.write` |
-| `gobln_host` | `fs_write_string` | `(p_ptr: i32, p_len: i32, s_ptr: i32, s_len: i32, out: i32) -> i32` | `Fs.write_string` |
-| `gobln_host` | `fs_copy` | `(a_ptr: i32, a_len: i32, b_ptr: i32, b_len: i32, out: i32) -> i32` | `Fs.copy` |
-| `gobln_host` | `fs_rename` | `(a_ptr: i32, a_len: i32, b_ptr: i32, b_len: i32, out: i32) -> i32` | `Fs.rename` |
-| `gobln_host` | `fs_remove_file` | `(p_ptr: i32, p_len: i32, out: i32) -> i32` | `Fs.remove_file` |
-| `gobln_host` | `fs_exists` | `(p_ptr: i32, p_len: i32, out: i32) -> i32` | `Fs.exists` |
-| `gobln_host` | `fs_create_dir` | `(p_ptr: i32, p_len: i32, out: i32) -> i32` | `Fs.create_dir` |
-| `gobln_host` | `fs_create_dir_all` | `(p_ptr: i32, p_len: i32, out: i32) -> i32` | `Fs.create_dir_all` |
-| `gobln_host` | `fs_remove_dir` | `(p_ptr: i32, p_len: i32, out: i32) -> i32` | `Fs.remove_dir` |
-| `gobln_host` | `fs_remove_dir_all` | `(p_ptr: i32, p_len: i32, out: i32) -> i32` | `Fs.remove_dir_all` |
-| `gobln_host` | `fs_read_dir` | `(p_ptr: i32, p_len: i32, out: i32) -> i32` | `Fs.read_dir` |
-| `gobln_host` | `shell_run` | `(prog_ptr: i32, prog_len: i32, args_vec: i32, out: i32) -> ()` | `Shell.run` |
-| `gobln_host` | `async_yield` | `() -> ()` | `Async.yield_now` |
+| `gobln_host` | `sleep_ms` | `(ms: i64) -> ()` | `Clock::sleep_ms` |
+| `gobln_host` | `fs_read_to_string` | `(p_ptr: i32, p_len: i32, out: i32) -> i32` | `Fs::read_to_string` |
+| `gobln_host` | `fs_read` | `(p_ptr: i32, p_len: i32, out: i32) -> i32` | `Fs::read` |
+| `gobln_host` | `fs_write` | `(p_ptr: i32, p_len: i32, d_ptr: i32, d_len: i32) -> i32` | `Fs::write` |
+| `gobln_host` | `fs_write_string` | `(p_ptr: i32, p_len: i32, s_ptr: i32, s_len: i32, out: i32) -> i32` | `Fs::write_string` |
+| `gobln_host` | `fs_copy` | `(a_ptr: i32, a_len: i32, b_ptr: i32, b_len: i32, out: i32) -> i32` | `Fs::copy` |
+| `gobln_host` | `fs_rename` | `(a_ptr: i32, a_len: i32, b_ptr: i32, b_len: i32, out: i32) -> i32` | `Fs::rename` |
+| `gobln_host` | `fs_remove_file` | `(p_ptr: i32, p_len: i32, out: i32) -> i32` | `Fs::remove_file` |
+| `gobln_host` | `fs_exists` | `(p_ptr: i32, p_len: i32, out: i32) -> i32` | `Fs::exists` |
+| `gobln_host` | `fs_create_dir` | `(p_ptr: i32, p_len: i32, out: i32) -> i32` | `Fs::create_dir` |
+| `gobln_host` | `fs_create_dir_all` | `(p_ptr: i32, p_len: i32, out: i32) -> i32` | `Fs::create_dir_all` |
+| `gobln_host` | `fs_remove_dir` | `(p_ptr: i32, p_len: i32, out: i32) -> i32` | `Fs::remove_dir` |
+| `gobln_host` | `fs_remove_dir_all` | `(p_ptr: i32, p_len: i32, out: i32) -> i32` | `Fs::remove_dir_all` |
+| `gobln_host` | `fs_read_dir` | `(p_ptr: i32, p_len: i32, out: i32) -> i32` | `Fs::read_dir` |
+| `gobln_host` | `shell_run` | `(prog_ptr: i32, prog_len: i32, args_vec: i32, out: i32) -> ()` | `Shell::run` |
+| `gobln_host` | `async_yield` | `() -> ()` | `Async::yield_now` |
 
 *(Note: `console_read_line` was migrated to `wasi_snapshot_preview1::fd_read` in commit `36a59e3` and is no longer a `gobln_host` import.)*
 
 ---
 
-## 4. Exit Trapping Semantics (`Sys.exit`)
+## 4. Exit Trapping Semantics (`Sys::exit`)
 
-`Sys.exit(code: i32) -> ! with(Sys)` lowers to `wasi_snapshot_preview1::proc_exit(code)` followed by `unreachable`:
+`Sys::exit(code: i32) -> ! with(Sys)` lowers to `wasi_snapshot_preview1::proc_exit(code)` followed by `unreachable`:
 
 - **CLI (`gob run --target wasi`):** Catches the exit error and exits `gob` with status `code`.
 - **Web frontend (JS shim):** Throws a typed exception (`GoblnExitError` with `.code = code`) so event handlers catch it without crashing the page.
@@ -171,7 +171,7 @@ Compile-time `--export` validation (enforced by `lower_program_for_reactor`):
 | Concern | CLI (`gob run --target wasi`) | Web Frontend (JS Shim) | Embedded Host (Rust / C++) |
 | :--- | :--- | :--- | :--- |
 | Output import | `fd_write` → stdout/stderr | `fd_write` → `console.log` / UI callback | `fd_write` → captured ring/buffer |
-| `Sys.exit(code)` | Process exit code | Throw `GoblnExitError(code)` | Return downcastable exit trap with `code` |
+| `Sys::exit(code)` | Process exit code | Throw `GoblnExitError(code)` | Return downcastable exit trap with `code` |
 | Sync OS imports (`fs_*`, `fd_read`, `sleep_ms`, `shell_run`) | Enabled | Not provided | Disabled by default (grant selectively) |
 | Resource limits | OS defaults | Browser heap/tab limits | `StoreLimits` + `consume_fuel(true)` |
 | Invocation pattern | Single `main()` | Event-driven Reactor exports | Repeated hook/tick Reactor exports |

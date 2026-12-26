@@ -98,11 +98,11 @@ fn intercepted() -> String {
     eprintln("eln1");
     "done"
   } {
-    Console.print(_) -> resume(()),
-    Console.println(_) -> resume(()),
-    Console.eprint(_) -> resume(()),
-    Console.eprintln(_) -> resume(()),
-    Console.read_line() -> resume(""),
+    Console::print(_) -> resume(()),
+    Console::println(_) -> resume(()),
+    Console::eprint(_) -> resume(()),
+    Console::eprintln(_) -> resume(()),
+    Console::read_line() -> resume(""),
   }
 }
 
@@ -123,40 +123,40 @@ fn main() with(Console) {
 #[test]
 fn e2e_lowercase_module_qualifiers_and_koka_dot_calls_wasi_and_native() {
   let src = r#"
-use std.math;
-use std.bigint;
-use std.bigint.BigInt;
+use std::math;
+use std::bigint;
+use std::bigint::BigInt;
 
 type Entry = (path: String);
 
 fn main() with(Console) {
   // 1. Lowercase module qualifiers
-  let g = math.gcd(12u64, 18u64);
-  let r = math.sqrt(9.0);
-  let pi_ok = math.PI > 3.14 && math.PI < 3.15;
+  let g = math::gcd(12u64, 18u64);
+  let r = math::sqrt(9.0);
+  let pi_ok = math::PI > 3.14 && math::PI < 3.15;
 
-  let v0 = vec.new[i64]();
+  let v0 = vec::new[i64]();
   let v1 = v0.push(10).push(20).push(30);
-  let v_cap = vec.with_capacity[i64](4usize).push(7);
+  let v_cap = vec::with_capacity[i64](4usize).push(7);
   let s_view = v1.slice(0usize, 2usize);
-  assert_eq(slice.len(s_view), 2usize);
+  assert_eq(slice::len(s_view), 2usize);
 
-  let arr = array.from_vec[3]([1, 2, 3]);
+  let arr = array::from_vec[3]([1, 2, 3]);
   assert(match arr { Some(_) -> true, None -> false });
 
-  let m = map.new[String, i64]().insert("a", 1).insert("b", 2);
-  let st = set.new[i64]().insert(1).insert(2);
+  let m = map::new[String, i64]().insert("a", 1).insert("b", 2);
+  let st = set::new[i64]().insert(1).insert(2);
   assert_eq(m.get("b"), Some(2));
   assert(st.contains(2));
 
   // Local variable shadowing lowercase module name still works for dot-calls!
-  let map = map.new[String, i64]();
+  let map = map::new[String, i64]();
   let map = map.insert("shadow", 99);
   assert_eq(map.get("shadow"), Some(99));
 
   // String & BigInt lowercase modules + chained Koka dot calls + generic dot calls
   let bytes_v: Vec[u8] = [b'o', b'k'];
-  let from_b = match string.from_bytes(bytes_v) {
+  let from_b = match string::from_bytes(bytes_v) {
     Ok(s) -> s,
     Err(_) -> "",
   };
@@ -171,17 +171,17 @@ fn main() with(Console) {
   let entry = Entry(path: "src/main.gob");
   assert_eq(entry.path.strip_suffix(".gob"), Some("src/main"));
 
-  let big_a = bigint.from_i64(2);
-  let big_e = bigint.from_i64(3);
-  let big_m = bigint.from_i64(1000);
+  let big_a = bigint::from_i64(2);
+  let big_e = bigint::from_i64(3);
+  let big_m = bigint::from_i64(1000);
   let big_res = big_a.pow(10u32).mod_pow(big_e, big_m);
   // 2^10 = 1024; 1024^3 mod 1000 = 24^3 mod 1000 = 13824 mod 1000 = 824
   assert_eq(big_res.to_i64(), Some(824));
 
-  // 2. Parenthesized qualified dot calls: `expr.(mod.fn)(args)` and `expr.(mod.fn)[T](args)`
+  // 2. Parenthesized qualified dot calls: `expr.(mod::fn)(args)` and `expr.(mod::fn)[T](args)`
   let x = 12u64;
-  let g2 = x.(math.gcd)(18u64);
-  let p2 = "123".(string.parse)[i64]();
+  let g2 = x.(math::gcd)(18u64);
+  let p2 = "123".(string::parse)[i64]();
   assert_eq(g2, 6u64);
   assert_eq(p2, Ok(123));
 
@@ -192,7 +192,7 @@ fn main() with(Console) {
   let doubled_sum = items.filter(|n| n > 0).map(|n| n * 2).sum();
   assert_eq(doubled_sum, 12);
 
-  io.println("g={g} r={r} pi={pi_ok} v_cap={len(v_cap)} sum={doubled_sum}");
+  io::println("g={g} r={r} pi={pi_ok} v_cap={len(v_cap)} sum={doubled_sum}");
 }
 "#;
   run_both_targets_streams(
@@ -222,16 +222,16 @@ fn typeck_rejects_pascal_modules_unparenthesized_mod_dot_and_field_collision() {
 
   // 2. Abolished PascalCase module qualifiers must be rejected with E0203_UNDEFINED_SYMBOL.
   let pascal_cases = [
-    ("use std.math; fn main() { let _ = Math.gcd(12u64, 18u64); }", "math.gcd"),
-    ("use std.math; fn main() { let _ = Math.PI; }", "math.PI"),
-    ("fn main() { let _ = Vec.new[i64](); }", "vec.new"),
-    ("fn main() { let s = [1, 2].slice(0usize, 1usize); let _ = Slice.len(s); }", "slice.len"),
-    ("fn main() { let _ = Array.from_vec[2]([1, 2]); }", "array.from_vec"),
-    ("fn main() { let _ = String.from_bytes([b'a']); }", "string.from_bytes"),
-    ("use std.bigint; fn main() { let _ = BigInt.from_i64(1); }", "bigint.from_i64"),
-    ("fn main() with(Console) { Io.println(\"x\"); }", "println"),
-    ("fn main() { let _ = Map.new[String, i64](); }", "map.new"),
-    ("fn main() { let _ = Set.new[i64](); }", "set.new"),
+    ("use std::math; fn main() { let _ = Math::gcd(12u64, 18u64); }", "math::gcd"),
+    ("use std::math; fn main() { let _ = Math::PI; }", "math::PI"),
+    ("fn main() { let _ = Vec::new[i64](); }", "vec::new"),
+    ("fn main() { let s = [1, 2].slice(0usize, 1usize); let _ = Slice::len(s); }", "slice::len"),
+    ("fn main() { let _ = Array::from_vec[2]([1, 2]); }", "array::from_vec"),
+    ("fn main() { let _ = String::from_bytes([b'a']); }", "string::from_bytes"),
+    ("use std::bigint; fn main() { let _ = BigInt::from_i64(1); }", "bigint::from_i64"),
+    ("fn main() with(Console) { Io::println(\"x\"); }", "println"),
+    ("fn main() { let _ = Map::new[String, i64](); }", "map::new"),
+    ("fn main() { let _ = Set::new[i64](); }", "set::new"),
   ];
   for (src, expected_hint) in pascal_cases {
     let ast = gobln::parse_source("pascal_mod.gob", src).expect("parse");
@@ -251,7 +251,7 @@ fn typeck_rejects_pascal_modules_unparenthesized_mod_dot_and_field_collision() {
 
   // 3. Unparenthesized `x.math.gcd(18u64)` is rejected as unknown field `math`, NOT resolved as a module call.
   let unparen_src = r#"
-use std.math;
+use std::math;
 fn main() {
   let x = 12u64;
   let _ = x.math.gcd(18u64);
@@ -267,7 +267,7 @@ fn main() {
   assert!(
     errs
       .iter()
-      .any(|e| e.hint.as_deref().unwrap_or("").contains("expr.(math.gcd)")),
+      .any(|e| e.hint.as_deref().unwrap_or("").contains("expr.(math::gcd)")),
     "expected parenthesized dot-call hint, got: {errs:?}"
   );
 
@@ -299,33 +299,33 @@ fn invoke(b: Boxed) -> i64 {
 #[test]
 fn e2e_native_zero_rc_leaks_for_dot_calls_and_pipelines() {
   let src = r#"
-use std.math;
+use std::math;
 
 extern "C" {
   fn gob_get_live_allocs() -> i64;
 }
 
 fn work_pure() {
-  let v = vec.new[i64]().push(1).push(2).push(3).push(2).dedup().reverse();
+  let v = vec::new[i64]().push(1).push(2).push(3).push(2).dedup().reverse();
   let items = v.filter(|x| x > 1).collect();
   assert_eq(len(items), 3usize);
 
-  let s = string.with_capacity(16usize).append("  hello=world  ").trim();
+  let s = string::with_capacity(16usize).append("  hello=world  ").trim();
   let pair = s.split_once("=");
   assert_eq(pair, Some(("hello", "world")));
 
-  let parts: Vec[String] = [string.append("a", "1"), string.append("b", "2")];
+  let parts: Vec[String] = [string::append("a", "1"), string::append("b", "2")];
   let joined = parts.join("-");
   assert_eq(joined, "a1-b2");
 
-  let g = 18u64.(math.gcd)(24u64);
+  let g = 18u64.(math::gcd)(24u64);
   assert_eq(g, 6u64);
 }
 
 fn main() with(Console, Ffi) {
   let before = gob_get_live_allocs();
   work_pure();
-  println(string.append("zero-", "leak"));
+  println(string::append("zero-", "leak"));
   let after = gob_get_live_allocs();
   assert_eq(after - before, 0);
 }

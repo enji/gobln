@@ -342,8 +342,8 @@ fn main() {}
 #[test]
 fn e2e_unfold_and_recipes_parity_wasm_and_native() {
   let src = r#"
-use std.collections.grid;
-use std.testing.assert;
+use std::collections::grid;
+use std::testing::assert;
 
 fn count_divisors(n: i64) -> i64 {
   (1..).take_while(|d| d * d <= n).fold(0, |acc, d| {
@@ -372,7 +372,7 @@ fn main() with(Console) {
 
   // Immediate None
   let empty_u: Vec[i64] = unfold(0, |_| None).collect();
-  assert(vec.len(empty_u) == 0);
+  assert(vec::len(empty_u) == 0);
 
   // unfold with fold, sum, find, find_map, any, all
   let u_fold = unfold(1, |n| if n > 4 { None } else { Some((n, n + 1)) }).fold(0, |a, x| a + x);
@@ -404,8 +404,8 @@ fn main() with(Console) {
   assert(find_triangle_over(5) == 28);
   assert(find_triangle_over(50) == 25200);
 
-  // 4. Bound grid.entries() and cartesian(0..3, 0..2).map(...)
-  let g = grid.new(3, 2, 0).(grid.set)(1, 0, 5).(grid.set)(2, 1, 7);
+  // 4. Bound grid::entries() and cartesian(0..3, 0..2).map(...)
+  let g = grid::new(3, 2, 0).(grid::set)(1, 0, 5).(grid::set)(2, 1, 7);
   let ge_sum = g.entries().fold(0, |acc, (x, y, v)| {
     if v > 0 { acc + ((x + y) as i64) + v } else { acc }
   });
@@ -430,23 +430,23 @@ fn main() with(Console) {
   assert(fs == [2, 6]);
   assert(sf == [6, 10]);
 
-  // 7. Verify `grid.entries().filter(...)` (`Vec[(usize, usize, i64)]`) also drops cleanly with 0 leaks.
-  Console.println("parity_ok");
+  // 7. Verify `grid::entries().filter(...)` (`Vec[(usize, usize, i64)]`) also drops cleanly with 0 leaks.
+  Console::println("parity_ok");
 }
 "#;
   run_both_targets("unfold_parity", src, "parity_ok\n");
 
   // Bound `grid.entries().filter(...)` strict zero-leak parity on both Wasm and Native.
   let ge_filt_src = r#"
-use std.collections.grid;
-use std.testing.assert;
+use std::collections::grid;
+use std::testing::assert;
 
 fn main() with(Console) {
-  let g = grid.new(3, 2, 0).(grid.set)(1, 0, 5).(grid.set)(2, 1, 7);
+  let g = grid::new(3, 2, 0).(grid::set)(1, 0, 5).(grid::set)(2, 1, 7);
   let ge = g.entries().filter(|(_, _, v)| v > 0);
   let ge_sum = ge.fold(0, |acc, (x, y, v)| acc + ((x + y) as i64) + v);
   assert(ge_sum == 16);
-  Console.println("ge_ok");
+  Console::println("ge_ok");
 }
 "#;
   run_both_targets("ge_filt", ge_filt_src, "ge_ok\n");
@@ -455,14 +455,14 @@ fn main() with(Console) {
 #[test]
 fn e2e_eval_order_take_before_step_and_local_return_guard() {
   let src = r#"
-use std.testing.assert;
+use std::testing::assert;
 
 effect Log {
   fn emit(s: String);
 }
 
 fn mark(s: String) -> i64 with(Log) {
-  Log.emit(s);
+  Log::emit(s);
   0
 }
 
@@ -476,13 +476,13 @@ fn main() with(Console) {
     let _ = mark("mid");
     s.take(2).collect()
   } {
-    Log.emit(msg) -> {
-      Console.print("{msg},");
+    Log::emit(msg) -> {
+      Console::print("{msg},");
       resume(())
     },
   };
   assert(trace == [1, 3]);
-  Console.print("|");
+  Console::print("|");
 
   // 2. Unconsumed recipe runs eager init_bump() and NOT delayed step_bump()
   handle {
@@ -496,12 +496,12 @@ fn main() with(Console) {
     });
     ()
   } {
-    Log.emit(msg) -> {
-      Console.print("{msg},");
+    Log::emit(msg) -> {
+      Console::print("{msg},");
       resume(())
     },
   };
-  Console.print("|");
+  Console::print("|");
 
   // 3. take(0) runs 0 steps; take(5) runs at most 5 steps (NOT 6!)
   handle {
@@ -509,7 +509,7 @@ fn main() with(Console) {
       let _ = mark("bad0");
       Some((n, n + 1))
     }).take(0).collect();
-    assert(vec.len(z) == 0);
+    assert(vec::len(z) == 0);
 
     let f5 = unfold(0, |n| {
       let _ = mark("u");
@@ -521,7 +521,7 @@ fn main() with(Console) {
       let _ = mark("bads0");
       acc + k
     }).take(0).collect();
-    assert(vec.len(s0) == 0);
+    assert(vec::len(s0) == 0);
 
     let s5 = (1..).scan(0, |acc, k| {
       let _ = mark("s");
@@ -529,12 +529,12 @@ fn main() with(Console) {
     }).take(5).collect();
     assert(s5 == [1, 3, 6, 10, 15]);
   } {
-    Log.emit(msg) -> {
-      Console.print("{msg}");
+    Log::emit(msg) -> {
+      Console::print("{msg}");
       resume(())
     },
   };
-  Console.print("|");
+  Console::print("|");
 
   // 4. Local `return` inside `unfold` step exits ONLY `step`, not `main`; `guard` works inside filter/scan
   let early_ret = unfold(0, |n| {
@@ -557,7 +557,7 @@ fn main() with(Console) {
   }).collect();
   assert(guarded == [1, 101, 104, 109, 115]);
 
-  Console.println("ok");
+  Console::println("ok");
 }
 "#;
   // Note: 3 `handle` blocks share 1 lazily-initialized singleton effect-handler frame (live == 1,
@@ -575,7 +575,7 @@ fn main() with(Console) {
 
   // Strict zero-leak check for local `return` + `guard` inside `unfold` / `scan` without `handle`.
   let ret_guard_src = r#"
-use std.testing.assert;
+use std::testing::assert;
 
 fn main() {
   let early_ret = unfold(0, |n| {
@@ -608,7 +608,7 @@ fn e2e_perceus_rc_stress_wasm_and_native() {
   // `.collect()`ed `Vec[String]`s, and Tier 1 captures through `unfold`, `scan`, and unconsumed
   // affine recipes — verifying EXACTLY 0 leaked allocations (`live == 0`).
   let src = r#"
-use std.testing.assert;
+use std::testing::assert;
 
 fn unconsumed_rc_once(i: i64) -> i64 {
   let v: Vec[String] = ["alpha_{i}", "beta_{i}", "gamma_{i}"];
@@ -662,10 +662,10 @@ fn main() with(Console) {
     acc + scan_rc_once(i) + unfold_rc_once(i)
   });
   assert(total > 0usize);
-  Console.println("rc_ok");
+  Console::println("rc_ok");
 }
 "#;
-  let native_src = r#"use std.testing.assert;
+  let native_src = r#"use std::testing::assert;
 
 extern "C" {
   fn gob_get_live_allocs() -> i64;
@@ -727,9 +727,9 @@ fn main() with(Console, Ffi) {
   let after = gob_get_live_allocs();
   assert(total > 0usize);
   if after != before {
-    Console.println("NATIVE_LEAK={after - before}");
+    Console::println("NATIVE_LEAK={after - before}");
   } else {
-    Console.println("rc_ok");
+    Console::println("rc_ok");
   }
 }
 "#;
@@ -856,7 +856,7 @@ fn negative_affine_recipe_and_cartesian_diagnostics() {
         let _ = handle {
           s.take(2).sum()
         } {
-          E.ping() -> resume(0),
+          E::ping() -> resume(0),
         };
       }"#,
     ),
@@ -867,9 +867,9 @@ fn negative_affine_recipe_and_cartesian_diagnostics() {
       fn main() {
         let s = (1..).scan(0, |a, k| a + k);
         let _ = handle {
-          E.ping()
+          E::ping()
         } {
-          E.ping() -> resume(s.take(2).sum()),
+          E::ping() -> resume(s.take(2).sum()),
         };
       }"#,
     ),

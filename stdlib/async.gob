@@ -1,10 +1,10 @@
 //! Direct-style structured concurrency effect and runtime hooks (no `.await`).
 
 // Built-in polymorphic combinators under `with(Async)`:
-//   Async.all(task_a, task_b) -> (A, B) with(Async)
-//   Async.race(task_a, task_b) -> T with(Async)
-//   Async.timeout(ms, || expr) -> Option[T] with(Async)
-//   Async.offload(task_fn) / Async.offload(|| expr) -> T with(Async)
+//   Async::all(task_a, task_b) -> (A, B) with(Async)
+//   Async::race(task_a, task_b) -> T with(Async)
+//   Async::timeout(ms, || expr) -> Option[T] with(Async)
+//   Async::offload(task_fn) / Async::offload(|| expr) -> T with(Async)
 
 /// Structured concurrency effect for cooperative multitasking.
 effect Async {

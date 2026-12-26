@@ -31,7 +31,7 @@ fn collect_stdlib_files(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)
 fn module_path_for_rel(rel_unix: &str) -> String {
   let stem = rel_unix.strip_suffix(".gob").unwrap_or(rel_unix);
   let stem = stem.strip_prefix("std/").unwrap_or(stem);
-  format!("std.{}", stem.replace('/', "."))
+  format!("std::{}", stem.replace('/', "::"))
 }
 
 fn main() {

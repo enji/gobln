@@ -56,19 +56,19 @@ mod tests {
 
       fn score(s: Shape, d: Dir) -> i64 {
         let bonus = match d {
-          Dir.North -> 1,
-          Dir.South -> 2,
+          Dir::North -> 1,
+          Dir::South -> 2,
         };
         match s {
-          Shape.Circle(r) -> r * r + bonus,
-          Shape.Rect((w, h)) -> w * h + bonus,
+          Shape::Circle(r) -> r * r + bonus,
+          Shape::Rect((w, h)) -> w * h + bonus,
         }
       }
 
       fn main() {
         let p: Point = (6, 7);
         let v = retag[Velocity](p);
-        let _ = score(Shape.Rect((v.dx, v.dy)), Dir.North);
+        let _ = score(Shape::Rect((v.dx, v.dy)), Dir::North);
       }
     "#;
     let ast = parse_source("test.gob", src).expect("parse ok");
@@ -88,7 +88,7 @@ mod tests {
   #[test]
   fn loop_fusion_eliminates_all_intermediate_vecs_and_dce_prunes_unused_stdlib() {
     let src = r#"
-      use std.collections.vec.{collect, fold, skip_while, take_while};
+      use std::collections::vec::{collect, fold, skip_while, take_while};
 
       fn main() {
         let _ = (0..100)
@@ -240,10 +240,10 @@ mod tests {
         let (total, _, _) = (0..)
           .foldb((0, 1, 2), |(acc, a, b), _| {
             if b > 4000000 {
-              Step.Stop((acc, a, b))
+              Step::Stop((acc, a, b))
             } else {
               let next_acc = if b % 2 == 0 { acc + b } else { acc };
-              Step.Continue((next_acc, b, a + b))
+              Step::Continue((next_acc, b, a + b))
             }
           });
         assert(total >= 0);
@@ -313,11 +313,11 @@ mod tests {
     let break_src = r#"
       fn main() {
         (0..).eachb(|x| {
-          if x >= 5 { Step.Stop(()) } else { Step.Continue(()) }
+          if x >= 5 { Step::Stop(()) } else { Step::Continue(()) }
         });
         let _ = (0..).scanb(0, |s, x| {
           let ns = s + x;
-          if ns >= 10 { Step.Stop(ns) } else { Step.Continue(ns) }
+          if ns >= 10 { Step::Stop(ns) } else { Step::Continue(ns) }
         }).collect();
       }
     "#;
@@ -342,8 +342,8 @@ mod tests {
     // Unique pipeline: `v` consumed at last use -> ZERO RcInc on VecPush!
     let unique_src = r#"
       fn main() {
-        let v: Vec[i64] = [1, 2, 3].(vec.push)(4).(vec.push)(5);
-        assert(vec.len(v) == 5usize);
+        let v: Vec[i64] = [1, 2, 3].(vec::push)(4).(vec::push)(5);
+        assert(vec::len(v) == 5usize);
       }
     "#;
     let ast = parse_source("unique.gob", unique_src).expect("parse ok");
@@ -371,8 +371,8 @@ mod tests {
     let shared_src = r#"
       fn main() {
         let v1: Vec[i64] = [1, 2, 3];
-        let v2 = vec.push(v1, 4);
-        assert(vec.len(v1) + vec.len(v2) == 7usize);
+        let v2 = vec::push(v1, 4);
+        assert(vec::len(v1) + vec::len(v2) == 7usize);
       }
     "#;
     let ast2 = parse_source("shared.gob", shared_src).expect("parse ok");
@@ -384,7 +384,7 @@ mod tests {
       .flat_map(|b| &b.insts)
       .filter(|i| matches!(i, IrInst::RcInc { .. }))
       .count();
-    assert!(rc_incs2 >= 1, "shared Vec must emit RcInc before vec.push to trigger CoW");
+    assert!(rc_incs2 >= 1, "shared Vec must emit RcInc before vec::push to trigger CoW");
   }
 
   #[test]
@@ -437,7 +437,7 @@ mod tests {
       fn main() {
         let v: Vec[i64] = [1, 2, 3, 4];
         let r = rev(v);
-        assert(vec.len(r) == 4usize);
+        assert(vec::len(r) == 4usize);
       }
     "#;
     let ast2 = parse_source("rev_fbip.gob", fbip_src).expect("parse ok");

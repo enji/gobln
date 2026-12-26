@@ -2,7 +2,7 @@
 //!
 //! `build.rs` scans `stdlib/**/*.gob` deterministically and generates:
 //! - [`STDLIB_PRELUDE`]: contents of `stdlib/prelude.gob`
-//! - [`STDLIB_MODULES`]: lexicographically sorted `("std.<module>", source)` table
+//! - [`STDLIB_MODULES`]: lexicographically sorted `("std::<module>", source)` table
 //!
 //! All compiler stages (`gobln-typeck`, `gobln-doc`, `gobln-cli`) load standard
 //! library sources through [`load_prelude_source`], [`load_stdlib_module_source`],
@@ -26,7 +26,7 @@ pub struct StdlibSource {
   pub display_path: String,
   /// Path relative to the stdlib root using `/` separators (e.g. `iter.gob`, `net/http.gob`).
   pub rel_path: String,
-  /// Canonical module path (`None` for `prelude.gob`, `Some("std.<...>")` otherwise).
+  /// Canonical module path (`None` for `prelude.gob`, `Some("std::<...>")` otherwise).
   pub module_path: Option<String>,
   pub source: String,
 }
@@ -40,18 +40,18 @@ pub fn stdlib_dir_override() -> Option<PathBuf> {
   Some(PathBuf::from(val))
 }
 
-/// Maps a canonical stdlib module path (`"prelude"` or `"std.a.b"`) to its
+/// Maps a canonical stdlib module path (`"prelude"` or `"std::a::b"`) to its
 /// stdlib-relative Unix file path (`"prelude.gob"` or `"a/b.gob"`).
 pub fn stdlib_rel_path_for_module(module_path: &str) -> Option<String> {
-  if module_path == "prelude" || module_path == "std.prelude" {
+  if module_path == "prelude" || module_path == "std::prelude" {
     return Some("prelude.gob".to_string());
   }
-  let rest = module_path.strip_prefix("std.")?;
+  let rest = module_path.strip_prefix("std::")?;
   if rest.is_empty() {
     return None;
   }
   let mut parts = Vec::new();
-  for seg in rest.split('.') {
+  for seg in rest.split("::") {
     if seg.is_empty() || seg == "." || seg == ".." || seg.contains('/') || seg.contains('\\') {
       return None;
     }
@@ -61,15 +61,15 @@ pub fn stdlib_rel_path_for_module(module_path: &str) -> Option<String> {
 }
 
 /// Maps a stdlib-relative Unix path (`"iter.gob"`, `"net/http.gob"`) to its
-/// canonical module path (`"std.iter"`, `"std.net.http"`).
+/// canonical module path (`"std::iter"`, `"std::net::http"`).
 pub fn stdlib_module_path_for_rel(rel_unix: &str) -> String {
   let stem = rel_unix.strip_suffix(".gob").unwrap_or(rel_unix);
   let stem = stem.strip_prefix("std/").unwrap_or(stem);
-  format!("std.{}", stem.replace('/', "."))
+  format!("std::{}", stem.replace('/', "::"))
 }
 
 /// If `file_path` refers to a `.gob` file inside `GOB_STDLIB_DIR` or a `stdlib/`
-/// directory, returns its canonical stdlib module path (`"prelude"` or `"std.<...>"`).
+/// directory, returns its canonical stdlib module path (`"prelude"` or `"std::<...>"`).
 pub fn stdlib_module_path_for_file(file_path: &str) -> Option<String> {
   let p = Path::new(file_path);
   if p.extension().and_then(|e| e.to_str()) != Some("gob") {
@@ -126,7 +126,7 @@ pub fn load_prelude_source() -> Result<String, String> {
   Ok(STDLIB_PRELUDE.to_string())
 }
 
-/// Loads a `std.*` module source by canonical module path (e.g. `"std.cmdopt"`, `"std.a.b"`).
+/// Loads a `std::*` module source by canonical module path (e.g. `"std::cmdopt"`, `"std::a::b"`).
 ///
 /// Resolution priority:
 /// 1. If `GOB_STDLIB_DIR` is set and non-empty, checks `<GOB_STDLIB_DIR>/<rel>.gob` on disk,
@@ -134,7 +134,7 @@ pub fn load_prelude_source() -> Result<String, String> {
 ///    the file does not exist on disk.
 /// 2. Otherwise looks up `module_path` via binary search in the sorted embedded [`STDLIB_MODULES`].
 pub fn load_stdlib_module_source(module_path: &str) -> Result<Option<String>, String> {
-  if module_path == "prelude" || module_path == "std.prelude" {
+  if module_path == "prelude" || module_path == "std::prelude" {
     return load_prelude_source().map(Some);
   }
   let Some(rel) = stdlib_rel_path_for_module(module_path) else {

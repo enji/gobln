@@ -199,7 +199,7 @@ fn sroa_tuples_structs_unit_merges_and_effect_preservation() {
 type Point = (x: i64, y: i64);
 
 fn bump() -> i64 with(Console) {
-  Console.println("bump");
+  Console::println("bump");
   7
 }
 
@@ -219,7 +219,7 @@ fn branch_tuple(c: bool, x: i64, y: i64) -> i64 {
 }
 
 fn swap_loop(x: i64, y: i64, n: i64) -> i64 {
-  let (a, b) = foldb(0..n, (x, y), |p, _| Step.Continue((p.1, p.0)));
+  let (a, b) = foldb(0..n, (x, y), |p, _| Step::Continue((p.1, p.0)));
   a * 10 + b
 }
 
@@ -240,7 +240,7 @@ fn main() with(Console) {
   let r4 = swap_loop(1, 3, 5);
   let r5 = unit_tuple(7);
   let r6 = effect_tuple(42);
-  Console.println("{r1},{r2},{r3},{r4},{r5},{r6}");
+  Console::println("{r1},{r2},{r3},{r4},{r5},{r6}");
 }
 "#;
 
@@ -286,29 +286,29 @@ fn helper_pair(a: i64, b: i64) -> (i64, i64) {
 }
 
 fn helper_opt(x: i64) -> Option[i64] {
-  if x > 0 { Option.Some(x * 2) } else { Option.None }
+  if x > 0 { Option::Some(x * 2) } else { Option::None }
 }
 
 fn opt_known(x: i64) -> i64 {
-  match Option.Some(x + 1) {
-    Option.Some(v) -> v * 3,
-    Option.None -> -1,
+  match Option::Some(x + 1) {
+    Option::Some(v) -> v * 3,
+    Option::None -> -1,
   }
 }
 
 fn opt_dynamic(c: bool, x: i64) -> i64 {
-  let o = if c { Option.Some(x) } else { Option.None };
+  let o = if c { Option::Some(x) } else { Option::None };
   match o {
-    Option.Some(v) -> v + 10,
-    Option.None -> 0,
+    Option::Some(v) -> v + 10,
+    Option::None -> 0,
   }
 }
 
 fn result_dynamic(c: bool, x: i64) -> i64 {
-  let r: Result[i64, i64] = if c { Result.Ok(x) } else { Result.Err(x + 100) };
+  let r: Result[i64, i64] = if c { Result::Ok(x) } else { Result::Err(x + 100) };
   match r {
-    Result.Ok(v) -> v,
-    Result.Err(e) -> e,
+    Result::Ok(v) -> v,
+    Result::Err(e) -> e,
   }
 }
 
@@ -319,10 +319,10 @@ fn nested_tuple(a: i64, b: i64, c: i64) -> i64 {
 }
 
 fn opt_nested_pair(c: bool, x: i64, y: i64) -> i64 {
-  let o: Option[(i64, i64)] = if c { Option.Some((x, y)) } else { Option.None };
+  let o: Option[(i64, i64)] = if c { Option::Some((x, y)) } else { Option::None };
   match o {
-    Option.Some((a, b)) -> a * 100 + b,
-    Option.None -> -1,
+    Option::Some((a, b)) -> a * 100 + b,
+    Option::None -> -1,
   }
 }
 
@@ -333,17 +333,17 @@ fn inline_pair_caller(a: i64, b: i64) -> i64 {
 
 fn inline_opt_caller(x: i64) -> i64 {
   match helper_opt(x) {
-    Option.Some(v) -> v + 1,
-    Option.None -> 0,
+    Option::Some(v) -> v + 1,
+    Option::None -> 0,
   }
 }
 
 fn strip_factor(n: i64, factor: i64) -> (i64, i64) {
   let (rem, exp, _) = foldb(0.., (n, 0, factor), |(rem, exp, f), _| {
     if rem % f == 0 {
-      Step.Continue((rem / f, exp + 1, f))
+      Step::Continue((rem / f, exp + 1, f))
     } else {
-      Step.Stop((rem, exp, f))
+      Step::Stop((rem, exp, f))
     }
   });
   (rem, exp)
@@ -356,14 +356,14 @@ fn count_divisors(n: i64) -> i64 {
     if rem / divisor >= divisor {
       if rem % divisor == 0 {
         let (next_rem, exp) = strip_factor(rem, divisor);
-        Step.Continue((next_rem, divisor + 2, total * (exp + 1)))
+        Step::Continue((next_rem, divisor + 2, total * (exp + 1)))
       } else {
-        Step.Continue((rem, divisor + 2, total))
+        Step::Continue((rem, divisor + 2, total))
       }
     } else if rem > 1 {
-      Step.Stop((rem, divisor, total * 2))
+      Step::Stop((rem, divisor, total * 2))
     } else {
-      Step.Stop((rem, divisor, total))
+      Step::Stop((rem, divisor, total))
     }
   });
   total
@@ -378,7 +378,7 @@ fn main() with(Console) {
   let f = inline_pair_caller(9, 4);
   let g = inline_opt_caller(6) + inline_opt_caller(-1);
   let h = count_divisors(28) + count_divisors(360);
-  Console.println("{a},{b},{c},{d},{e},{f},{g},{h}");
+  Console::println("{a},{b},{c},{d},{e},{f},{g},{h}");
 }
 "#;
 
@@ -449,7 +449,7 @@ fn ret_tuple(x: i64, y: i64) -> (i64, i64) {
 }
 
 fn ret_opt(c: bool, x: i64) -> Option[i64] {
-  if c { Option.Some(x) } else { Option.None }
+  if c { Option::Some(x) } else { Option::None }
 }
 
 fn consume_pair_rec(p: (i64, i64), n: i64) -> i64 {
@@ -468,14 +468,14 @@ fn store_in_vec(x: i64) -> i64 {
 }
 
 fn ret_opt_rec(c: bool, x: i64, n: i64) -> Option[i64] {
-  if n > 0 { ret_opt_rec(c, x + 1, n - 1) } else if c { Option.Some(x) } else { Option.None }
+  if n > 0 { ret_opt_rec(c, x + 1, n - 1) } else if c { Option::Some(x) } else { Option::None }
 }
 
 fn merge_with_call(c: bool, x: i64) -> i64 {
-  let o = if c { Option.Some(x) } else { ret_opt_rec(true, 99, 1) };
+  let o = if c { Option::Some(x) } else { ret_opt_rec(true, 99, 1) };
   match o {
-    Option.Some(v) -> v,
-    Option.None -> 0,
+    Option::Some(v) -> v,
+    Option::None -> 0,
   }
 }
 
@@ -487,10 +487,10 @@ fn over_field_limit(x: i64) -> i64 {
 fn cross_handle(x: i64) -> i64 {
   let p = (x, x + 10);
   handle {
-    let a = Ask.get();
+    let a = Ask::get();
     a + p.0 + p.1
   } {
-    Ask.get() -> resume(p.0 * 2)
+    Ask::get() -> resume(p.0 * 2)
   }
 }
 
@@ -502,7 +502,7 @@ fn main() with(Console) {
   let r3 = merge_with_call(false, 7);
   let r4 = over_field_limit(2);
   let r5 = cross_handle(6);
-  Console.println("{t.0 + t.1},{o},{r1},{r2},{r3},{r4},{r5}");
+  Console::println("{t.0 + t.1},{o},{r1},{r2},{r3},{r4},{r5}");
 }
 "#;
 
@@ -536,12 +536,12 @@ fn main() with(Console) {
   };
   let opt_limit_src = r#"
 fn opt_dyn(c: bool, x: i64) -> i64 {
-  let o = if c { Option.Some(x) } else { Option.None };
-  match o { Option.Some(v) -> v, Option.None -> 0 }
+  let o = if c { Option::Some(x) } else { Option::None };
+  match o { Option::Some(v) -> v, Option::None -> 0 }
 }
 fn opt_pair(c: bool, x: i64, y: i64) -> i64 {
-  let o: Option[(i64, i64)] = if c { Option.Some((x, y)) } else { Option.None };
-  match o { Option.Some((a, b)) -> a + b, Option.None -> 0 }
+  let o: Option[(i64, i64)] = if c { Option::Some((x, y)) } else { Option::None };
+  match o { Option::Some((a, b)) -> a + b, Option::None -> 0 }
 }
 fn main() {
   let _ = opt_dyn(true, 1) + opt_pair(true, 2, 3);
@@ -572,7 +572,7 @@ fn main() {
 #[test]
 fn sroa_scalar_widths_float_sign_nan_and_perceus_rc_safety() {
   let src = r#"
-use std.testing.assert;
+use std::testing::assert;
 
 extern "C" {
   fn gob_get_live_allocs() -> i64;
@@ -580,10 +580,10 @@ extern "C" {
 
 fn scalar_mix(c: bool) -> i64 {
   let p = (true, 7u8, 42u32, 9usize, 123i64, -0.0f64, 0.0f32 / 0.0f32);
-  let o: Option[f64] = if c { Option.Some(p.5) } else { Option.None };
+  let o: Option[f64] = if c { Option::Some(p.5) } else { Option::None };
   let bits = match o {
-    Option.Some(f) -> bitcast[u64](f),
-    Option.None -> 0u64,
+    Option::Some(f) -> bitcast[u64](f),
+    Option::None -> 0u64,
   };
   let is_neg_zero = bits == 9223372036854775808u64;
   // In Gobln's unified total order, NaN == NaN; verify NaN exponent bits via bitcast[u32].
@@ -612,32 +612,32 @@ fn rc_work() -> i64 {
   let v3 = (len(t3.0) as i64) + (len(t3.1) as i64);
 
   // 3. Straight-line known-tag Option[String]
-  let o_known = Option.Some("single_tag_owned");
+  let o_known = Option::Some("single_tag_owned");
   let v4 = match o_known {
-    Option.Some(s) -> len(s) as i64,
-    Option.None -> 0,
+    Option::Some(s) -> len(s) as i64,
+    Option::None -> 0,
   };
 
   // 4. Dynamic-tag Option[String] & Result[String, String] across 150 iterations
   //    (conservatively kept boxed because rc.rs has no tag-guarded drops).
   let v5 = fold(0..150, 0, |acc, i| {
     let o: Option[String] = if i % 2 == 0 {
-      Option.Some("even:{i}")
+      Option::Some("even:{i}")
     } else {
-      Option.None
+      Option::None
     };
     let r: Result[String, String] = if i % 3 == 0 {
-      Result.Ok("ok:{i}")
+      Result::Ok("ok:{i}")
     } else {
-      Result.Err("err:{i}")
+      Result::Err("err:{i}")
     };
     let lo = match o {
-      Option.Some(s) -> len(s) as i64,
-      Option.None -> 0,
+      Option::Some(s) -> len(s) as i64,
+      Option::None -> 0,
     };
     let lr = match r {
-      Result.Ok(s) -> len(s) as i64,
-      Result.Err(e) -> len(e) as i64,
+      Result::Ok(s) -> len(s) as i64,
+      Result::Err(e) -> len(e) as i64,
     };
     acc + (if lo > 0 { 1 } else { 0 }) + (if lr > 0 { 1 } else { 0 })
   });
@@ -645,13 +645,13 @@ fn rc_work() -> i64 {
   // 5. foldb loop (150 iterations) with tuple state mixing i64 and String (full + early Stop).
   let (c1, st1) = foldb(0..150, (0, "init"), |(cnt, s), i| {
     let next_s = if i % 2 == 0 { "a:{i}" } else { s };
-    Step.Continue((cnt + 1, next_s))
+    Step::Continue((cnt + 1, next_s))
   });
   let (c2, st2) = foldb(0..150, (0, "start"), |(cnt, s), i| {
     if i == 50 {
-      Step.Stop((cnt, s))
+      Step::Stop((cnt, s))
     } else {
-      Step.Continue((cnt + 1, "b:{i}"))
+      Step::Continue((cnt + 1, "b:{i}"))
     }
   });
 
@@ -664,17 +664,17 @@ fn main() with(Ffi, Console) {
   let rc = rc_work();
   let after = gob_get_live_allocs();
   assert(after == before);
-  Console.println("sroa-rc-ok:{sc}:{rc}");
+  Console::println("sroa-rc-ok:{sc}:{rc}");
 }
 "#;
 
   // Verify dynamic-tag Option[String] stays boxed conservatively (rc.rs contract).
   let rc_only_src = r#"
 fn dyn_opt_str(c: bool, s: String) -> usize {
-  let o: Option[String] = if c { Option.Some(s) } else { Option.None };
+  let o: Option[String] = if c { Option::Some(s) } else { Option::None };
   match o {
-    Option.Some(v) -> len(v),
-    Option.None -> 0usize,
+    Option::Some(v) -> len(v),
+    Option::None -> 0usize,
   }
 }
 fn main() {
@@ -711,12 +711,12 @@ fn main() {
   let rc = rc_work();
   let after = gob_get_live_allocs();
   assert(after == before);
-  Console.println("sroa-rc-ok:{sc}:{rc}");
+  Console::println("sroa-rc-ok:{sc}:{rc}");
 }"#,
       r#"fn main() with(Console) {
   let sc = scalar_mix(true);
   let rc = rc_work();
-  Console.println("sroa-rc-ok:{sc}:{rc}");
+  Console::println("sroa-rc-ok:{sc}:{rc}");
 }"#,
     );
   let (wcode, wout, wlive) = run_wasm_checked(&wasm_src);

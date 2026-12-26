@@ -185,7 +185,7 @@ pub fn load_stdlib_dir(dir: &Path) -> Result<Vec<SourceFile>, String> {
 pub fn module_path_for(rel: &str) -> String {
   let stem = rel.strip_suffix(".gob").unwrap_or(rel);
   let stem = stem.strip_prefix("std/").unwrap_or(stem);
-  format!("std.{}", stem.replace('/', "."))
+  format!("std::{}", stem.replace('/', "::"))
 }
 
 /// Extracts the leading `//!` module documentation block of `source` (after an optional shebang).
@@ -248,7 +248,7 @@ pub fn extract_stdlib(root: &str, files: &[SourceFile]) -> Result<Stdlib, Vec<Di
             UseKind::Selective(_) => &u.path[..],
             UseKind::Qualified { .. } => &u.path[..u.path.len().saturating_sub(1)],
           };
-          let module = module_segments.join(".");
+          let module = module_segments.join("::");
           for name in names {
             entries.push(PreludeEntry {
               module: module.clone(),
@@ -387,7 +387,7 @@ fn extract_module_recursive(
         prelude: false,
       }),
       Item::Mod(m) => {
-        let child_path = format!("{path}.{}", m.name);
+        let child_path = format!("{path}::{}", m.name);
         let child_doc = m.inner_doc.clone().or_else(|| m.doc.clone());
         extract_module_recursive(&child_path, file_path, child_doc, &m.items, modules, stubs);
         None
@@ -435,7 +435,7 @@ impl Stdlib {
     self
       .module(module)
       .map(|m| m.file.clone())
-      .unwrap_or_else(|| format!("{}/{}.gob", self.root, module.strip_prefix("std.").unwrap_or(module).replace('.', "/")))
+      .unwrap_or_else(|| format!("{}/{}.gob", self.root, module.strip_prefix("std::").unwrap_or(module).replace("::", "/")))
   }
 }
 
@@ -512,7 +512,7 @@ pub fn check_doc_comments(stdlib: &Stdlib) -> Vec<Diagnostic> {
   for m in &stdlib.modules {
     for it in &m.items {
       let ast_path = format!("module/{}:{}", it.kind.keyword().replace(' ', "_"), it.name);
-      let what = format!("`{}.{}`", m.path, it.name);
+      let what = format!("`{}::{}`", m.path, it.name);
       match &it.doc {
         None => out.push(
           stdlib
@@ -529,7 +529,7 @@ pub fn check_doc_comments(stdlib: &Stdlib) -> Vec<Diagnostic> {
       }
       for member in &it.members {
         if let Some(doc) = &member.doc {
-          let what = format!("`{}.{}`", it.name, member.name);
+          let what = format!("`{}::{}`", it.name, member.name);
           check_doc_block(stdlib, &m.file, member.span, &format!("{ast_path}/fn:{}", member.name), &what, doc, &mut out);
         }
       }
@@ -559,7 +559,7 @@ pub fn extract_doctests(stdlib: &Stdlib) -> Vec<DocTest> {
       }
       for member in &it.members {
         if let Some(doc) = &member.doc {
-          docs.push((format!("{}.{}.{}", m.path, it.name, member.name), doc, member.span));
+          docs.push((format!("{}::{}::{}", m.path, it.name, member.name), doc, member.span));
         }
       }
       for (item, doc, span) in docs {
@@ -772,17 +772,17 @@ fn good_fn(x: i64) -> i64 {{
   fn builtin_sync_detects_missing_ghost_signature_and_effect_drift() {
     let registry = [
       BuiltinFnSpec {
-        module: "std.iter",
+        module: "std::iter",
         name: "fold",
         signature: "fold[T, A, C](xs: C, init: A, f: fn(A, T) -> A) -> A",
       },
       BuiltinFnSpec {
-        module: "std.iter",
+        module: "std::iter",
         name: "event_loop",
         signature: "event_loop[S](init: S, f: fn(S) -> Step[S]) -> S with(Diverge)",
       },
       BuiltinFnSpec {
-        module: "std.iter",
+        module: "std::iter",
         name: "missing_one",
         signature: "missing_one(x: i64) -> i64",
       },
@@ -839,12 +839,12 @@ builtin fn future_op(x: i64) -> i64;
   fn prelude_sync_detects_missing_extra_and_unresolved_symbols() {
     let expected = [
       PreludeSymbol {
-        module: "std.demo",
+        module: "std::demo",
         name: "alpha",
         kind: PreludeKind::Fn,
       },
       PreludeSymbol {
-        module: "std.demo",
+        module: "std::demo",
         name: "Beta",
         kind: PreludeKind::Type,
       },
@@ -855,7 +855,7 @@ builtin fn future_op(x: i64) -> i64;
         "demo.gob",
         "//! Demo.\n\n/// Alpha.\nfn alpha() {}\n\n/// Beta.\ntype Beta = (x: i64);\n",
       ),
-      ("prelude.gob", "//! Prelude.\nuse std.demo.{Beta, alpha};\n"),
+      ("prelude.gob", "//! Prelude.\nuse std::demo::{Beta, alpha};\n"),
     ]);
     assert!(check_prelude_sync(&ok, &expected).is_empty());
     assert!(ok.modules[0].items.iter().all(|i| i.prelude));
@@ -865,12 +865,12 @@ builtin fn future_op(x: i64) -> i64;
         "demo.gob",
         "//! Demo.\n\n/// Alpha.\nfn alpha() {}\n\n/// Beta.\ntype Beta = (x: i64);\n\n/// Gamma.\nfn gamma() {}\n",
       ),
-      ("prelude.gob", "//! Prelude.\nuse std.demo.{alpha, gamma, does_not_exist};\n"),
+      ("prelude.gob", "//! Prelude.\nuse std::demo::{alpha, gamma, does_not_exist};\n"),
     ]);
     let diags = check_prelude_sync(&bad, &expected);
     assert!(diags.iter().all(|d| d.error_code == E0605_PRELUDE_MISMATCH));
-    assert!(diags.iter().any(|d| d.message.contains("std.demo.Beta") && d.message.contains("missing")));
-    assert!(diags.iter().any(|d| d.message.contains("std.demo.gamma") && d.message.contains("not a default Prelude")));
+    assert!(diags.iter().any(|d| d.message.contains("std::demo::Beta") && d.message.contains("missing")));
+    assert!(diags.iter().any(|d| d.message.contains("std::demo::gamma") && d.message.contains("not a default Prelude")));
     assert!(diags.iter().any(|d| d.message.contains("does_not_exist") && d.message.contains("does not resolve")));
   }
 
@@ -888,7 +888,7 @@ builtin fn noop(x: i64);
 builtin fn run[T: Eq + Show](x: T) -> bool with(Diverge);
 "#,
       ),
-      ("prelude.gob", "//! Prelude.\nuse std.demo.noop;\n"),
+      ("prelude.gob", "//! Prelude.\nuse std::demo::noop;\n"),
     ]);
     let ai_md = render_ai_markdown(&stdlib);
     assert!(ai_md.contains("- `builtin fn noop(x: i64)` *(prelude)* — Pure unit function"));
@@ -901,7 +901,7 @@ builtin fn run[T: Eq + Show](x: T) -> bool with(Diverge);
 
     let pages = render_md_outputs(&stdlib);
     assert_eq!(pages.len(), 2);
-    assert!(pages.iter().any(|(name, body)| name == "index.md" && body.contains("std.demo")));
+    assert!(pages.iter().any(|(name, body)| name == "index.md" && body.contains("std::demo")));
     assert!(pages.iter().any(|(name, body)| name == "std.demo.md" && body.contains("builtin fn noop(x: i64);")));
   }
 }

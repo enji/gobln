@@ -120,7 +120,7 @@ fn run_wasm_telemetry(source: &str) -> RunStats {
 fn e2e_fusion_zero_alloc_sum_and_presized_collect_and_scan_telemetry() {
   // 1. (1..1000).filter.map.take(10).sum() -> ZERO heap allocations!
   let src_sum = r#"
-use std.testing.assert;
+use std::testing::assert;
 
 fn main() {
   let ans = (1..1000)
@@ -143,7 +143,7 @@ fn main() {
   // 2. (0..100).drop(10).map.take(50).collect() -> exact pre-sized VecWithCapacity!
   //    Allocation count must be EXACTLY 2 (1 Vec header + 1 exact 50-element buffer, ZERO growth reallocations).
   let src_collect = r#"
-use std.testing.assert;
+use std::testing::assert;
 
 fn main() {
   let v = (0..100)
@@ -151,7 +151,7 @@ fn main() {
     .map(|x| x * 3)
     .take(50)
     .collect();
-  assert(vec.len(v) == 50 && sum(v) == 5175);
+  assert(vec::len(v) == 50 && sum(v) == 5175);
 }
 "#;
   let st2 = run_wasm_telemetry(src_collect);
@@ -173,11 +173,11 @@ fn main() {
 
   // 3. Exact-size `scan` also pre-sizes output Vec with `VecWithCapacity` (ONLY 2 allocs, ZERO reallocs!)
   let src_scan = r#"
-use std.testing.assert;
+use std::testing::assert;
 
 fn main() {
   let scanned = (1..=50).scan(0, |s, x| s + x).collect();
-  assert(vec.len(scanned) == 50 && sum(scanned) == 22100);
+  assert(vec::len(scanned) == 50 && sum(scanned) == 22100);
 }
 "#;
   let st_scan = run_wasm_telemetry(src_scan);
@@ -191,7 +191,7 @@ fn main() {
 
   // 4. RC-managed elements through filter_map + zip_with_index + fold must leave ZERO live allocations!
   let src_rc = r#"
-use std.testing.assert;
+use std::testing::assert;
 
 fn main() {
   let words: Vec[String] = ["a", "bb", "ccc", "dddd"];
@@ -222,7 +222,7 @@ fn main() {
 fn e2e_fusion_all_16_ops_equivalence_wasi_and_native() {
   let dir = fresh_temp_dir("equiv_16_ops");
   let src = r#"
-use std.testing.assert;
+use std::testing::assert;
 
 fn is_even(x: i64) -> bool {
   x % 2 == 0
@@ -253,13 +253,13 @@ fn main() with(Console) {
   let base: Vec[i64] = [1, 2, 3, 4, 5, 6];
   let s1 = filter(base, |x| x % 2 == 0);
   let s2 = map(s1, |x| x * 10);
-  each(s2, |x| Console.print("{x},"));
-  Console.print("|");
+  each(s2, |x| Console::print("{x},"));
+  Console::print("|");
   base
     .filter(|x| x % 2 == 0)
     .map(|x| x * 10)
-    .each(|x| Console.print("{x},"));
-  Console.println("");
+    .each(|x| Console::print("{x},"));
+  Console::println("");
 }
 
 test "map, filter, filter_map, zip_with_index, collect, fold, sum, count equivalence" {
@@ -373,7 +373,7 @@ test "edge cases: empty range, take(0), drop exceeding len, f64 sum, Array sourc
   // Empty range
   assert(((5..5).map(double).sum()) == 0);
   assert(((5..5).filter(is_even).count()) == 0);
-  assert(((5..5).collect().(vec.len)()) == 0);
+  assert(((5..5).collect().(vec::len)()) == 0);
   assert(!((5..5).any(|x| x == 5)));
   assert((5..5).all(|x| x == 5));
   assert(((5..5).find(|x| x == 5)) == None);
@@ -381,13 +381,13 @@ test "edge cases: empty range, take(0), drop exceeding len, f64 sum, Array sourc
   // take(0)
   let t0_fused = (0..50).map(double).take(0).collect();
   let t0_standalone = take(map(collect(0..50), double), 0);
-  assert(t0_fused == t0_standalone && vec.len(t0_fused) == 0);
+  assert(t0_fused == t0_standalone && vec::len(t0_fused) == 0);
   assert(((0..50).filter(is_even).take(0).sum()) == 0);
 
   // drop exceeding length
   let d_fused = (0..5).drop(100).map(double).collect();
   let d_standalone = map(drop(collect(0..5), 100), double);
-  assert(d_fused == d_standalone && vec.len(d_fused) == 0);
+  assert(d_fused == d_standalone && vec::len(d_fused) == 0);
   assert(((0..5).drop(100).count()) == 0);
 
   // drop_while dropping everything & take_while taking nothing
@@ -453,7 +453,7 @@ test "edge cases: empty range, take(0), drop exceeding len, f64 sum, Array sourc
 fn e2e_project_euler_problem_1_wasi_and_native() {
   let dir = fresh_temp_dir("euler_1");
   let src = r#"
-use std.testing.assert;
+use std::testing::assert;
 
 fn euler1() -> i64 {
   (1..1000)
@@ -463,7 +463,7 @@ fn euler1() -> i64 {
 
 fn main() with(Console) {
   let ans = euler1();
-  Console.println("{ans}");
+  Console::println("{ans}");
 }
 
 test "Project Euler Problem 1 equals 233168" {
@@ -509,7 +509,7 @@ fn e2e_param_tuple_destructuring_and_refutable_pattern_errors() {
   // 1. Valid destructuring in top-level `fn` and Rust-style lambdas (flat, nested, 1-element tuple, wildcard, typed)
   let dir = fresh_temp_dir("param_destructure");
   let src = r#"
-use std.testing.assert;
+use std::testing::assert;
 
 fn dot((x1, y1): (f64, f64), (x2, y2): (f64, f64)) -> f64 {
   x1 * x2 + y1 * y2
@@ -527,7 +527,7 @@ fn main() with(Console) {
   let d = dot((2.0, 3.0), (4.0, 5.0));
   let n = nested_sum(((1, 2), 3), true);
   let u = unwrap_singleton((42,));
-  Console.println("{d}|{n}|{u}");
+  Console::println("{d}|{n}|{u}");
 }
 
 test "top-level fn tuple destructuring: flat, nested, singleton, wildcard" {
@@ -593,10 +593,10 @@ test "lambda parameter tuple destructuring with zip_with_index, nested tuples, s
 
   // 2. Reject refutable enum patterns in fn and lambda parameters (guide user to `match`)
   let bad_cases = [
-    "fn bad(Option.Some(x): Option[i64]) -> i64 { x }\nfn main() {}",
+    "fn bad(Option::Some(x): Option[i64]) -> i64 { x }\nfn main() {}",
     "fn bad(Some(x): Option[i64]) -> i64 { x }\nfn main() {}",
-    "fn bad((Option.Some(x), y): (Option[i64], i64)) -> i64 { x + y }\nfn main() {}",
-    "fn main() { let xs: Vec[Option[i64]] = [Some(1)]; let _ = xs.map(|Option.Some(x)| x); }",
+    "fn bad((Option::Some(x), y): (Option[i64], i64)) -> i64 { x + y }\nfn main() {}",
+    "fn main() { let xs: Vec[Option[i64]] = [Some(1)]; let _ = xs.map(|Option::Some(x)| x); }",
     "fn main() { let xs: Vec[Option[i64]] = [Some(1)]; let _ = xs.map(|Some(x)| x); }",
   ];
   for bad in bad_cases {
@@ -649,57 +649,57 @@ fn e2e_six_iter_ops_and_range_from_rules_wasi_and_native() {
   //    and fused vs standalone equivalence on BOTH `--target wasi` and `--target native`!
   let dir = fresh_temp_dir("six_iter_ops");
   let src = r#"
-use std.testing.assert;
+use std::testing::assert;
 
 fn step_add_cap(acc: i64, x: i64) -> Step[i64] {
   if acc + x > 20 {
-    Step.Stop(acc)
+    Step::Stop(acc)
   } else {
-    Step.Continue(acc + x)
+    Step::Continue(acc + x)
   }
 }
 
 fn main() with(Console) {
   // eachb on unbounded `0..`: stops immediately after printing 0,1,2,3!
   (0..).eachb(|x| {
-    Console.print("{x},");
+    Console::print("{x},");
     if x == 3 {
-      Step.Stop(())
+      Step::Stop(())
     } else {
-      Step.Continue(())
+      Step::Continue(())
     }
   });
-  Console.print("|");
+  Console::print("|");
 
   // foldb early stop side-effect check: stops at x == 3 without visiting 4..9!
   let res = (1..10).foldb(0, |acc, x| {
-    Console.print("{x},");
+    Console::print("{x},");
     if x == 3 {
-      Step.Stop(acc + x)
+      Step::Stop(acc + x)
     } else {
-      Step.Continue(acc + x)
+      Step::Continue(acc + x)
     }
   });
-  Console.println("={res}");
+  Console::println("={res}");
 }
 
 test "Step[T] derives Eq and Show" {
-  let c1: Step[i64] = Step.Continue(10);
+  let c1: Step[i64] = Step::Continue(10);
   let c2: Step[i64] = Continue(10);
-  let s1: Step[i64] = Step.Stop(10);
+  let s1: Step[i64] = Step::Stop(10);
   assert(c1 == c2);
   assert(c1 != s1);
-  assert("{c1}" == "Step.Continue(10)");
-  assert("{s1}" == "Step.Stop(10)");
+  assert("{c1}" == "Step::Continue(10)");
+  assert("{s1}" == "Step::Stop(10)");
 }
 
 test "foldb: early Stop, full Continue, empty, filter/map pipeline, named fn, RangeFrom 0.., fused vs standalone" {
   let base: Vec[i64] = collect(1..20);
   let standalone_stop = foldb(base, 0, |acc, x| {
-    if acc + x > 20 { Step.Stop(acc) } else { Step.Continue(acc + x) }
+    if acc + x > 20 { Step::Stop(acc) } else { Step::Continue(acc + x) }
   });
   let fused_stop = (1..20).foldb(0, |acc, x| {
-    if acc + x > 20 { Step.Stop(acc) } else { Step.Continue(acc + x) }
+    if acc + x > 20 { Step::Stop(acc) } else { Step::Continue(acc + x) }
   });
   let named_stop = (1..20).foldb(0, step_add_cap);
   // 1+2+3+4+5 = 15 (next +6=21 > 20 -> Stop(15))
@@ -709,7 +709,7 @@ test "foldb: early Stop, full Continue, empty, filter/map pipeline, named fn, Ra
 
   // Unbounded `0..` piped directly into `filter` + `foldb`
   let inf_foldb = (1..).filter(|x| x % 2 == 1).foldb(0, |acc, x| {
-    if x > 9 { Step.Stop(acc) } else { Step.Continue(acc + x) }
+    if x > 9 { Step::Stop(acc) } else { Step::Continue(acc + x) }
   });
   // 1 + 3 + 5 + 7 + 9 = 25
   assert(inf_foldb == 25);
@@ -720,23 +720,23 @@ test "foldb: early Stop, full Continue, empty, filter/map pipeline, named fn, Ra
   assert(bounded_fold == 30);
 
   // Full Continue to end (never stops -> returns final acc)
-  let standalone_full = foldb(collect(1..=5), 0, |acc, x| Step.Continue(acc + x));
-  let fused_full = (1..=5).foldb(0, |acc, x| Step.Continue(acc + x));
+  let standalone_full = foldb(collect(1..=5), 0, |acc, x| Step::Continue(acc + x));
+  let fused_full = (1..=5).foldb(0, |acc, x| Step::Continue(acc + x));
   assert(standalone_full == 15 && fused_full == standalone_full);
 
   // Empty collection / empty range -> returns init unchanged
   let empty_vec: Vec[i64] = [];
-  assert(foldb(empty_vec, 77, |acc, x| Step.Stop(acc + x)) == 77);
-  assert(((5..5).foldb(88, |acc, x| Step.Stop(acc + x))) == 88);
+  assert(foldb(empty_vec, 77, |acc, x| Step::Stop(acc + x)) == 77);
+  assert(((5..5).foldb(88, |acc, x| Step::Stop(acc + x))) == 88);
 
   // Pipeline with filter + map + foldb (fused vs standalone)
   let s1 = filter(base, |x| x % 2 == 0);
   let s2 = map(s1, |x| x * 3);
   let standalone_pipe = foldb(s2, (0, 0), |(sum_acc, cnt), x| {
     if cnt >= 4 {
-      Step.Stop((sum_acc, cnt))
+      Step::Stop((sum_acc, cnt))
     } else {
-      Step.Continue((sum_acc + x, cnt + 1))
+      Step::Continue((sum_acc + x, cnt + 1))
     }
   });
   let fused_pipe = (1..20)
@@ -744,9 +744,9 @@ test "foldb: early Stop, full Continue, empty, filter/map pipeline, named fn, Ra
     .map(|x| x * 3)
     .foldb((0, 0), |(sum_acc, cnt), x| {
       if cnt >= 4 {
-        Step.Stop((sum_acc, cnt))
+        Step::Stop((sum_acc, cnt))
       } else {
-        Step.Continue((sum_acc + x, cnt + 1))
+        Step::Continue((sum_acc + x, cnt + 1))
       }
     });
   assert(standalone_pipe == (60, 4));
@@ -755,7 +755,7 @@ test "foldb: early Stop, full Continue, empty, filter/map pipeline, named fn, Ra
   // Inline Array[T, N] source with foldb
   let arr: Array[i64, 5] = [5, 10, 15, 20, 25];
   let arr_res = arr.foldb(0, |acc, x| {
-    if x >= 20 { Step.Stop(acc) } else { Step.Continue(acc + x) }
+    if x >= 20 { Step::Stop(acc) } else { Step::Continue(acc + x) }
   });
   assert(arr_res == 30);
 }
@@ -772,21 +772,21 @@ test "scan and scanb: standalone vs fused equivalence, empty, Step.Stop includes
 
   // scan on empty collection -> []
   let empty: Vec[i64] = [];
-  assert(vec.len(scan(empty, 10, |s, x| s + x).collect()) == 0);
-  assert(vec.len((5..5).scan(10, |s, x| s + x).collect()) == 0);
+  assert(vec::len(scan(empty, 10, |s, x| s + x).collect()) == 0);
+  assert(vec::len((5..5).scan(10, |s, x| s + x).collect()) == 0);
 
   // scanb: Stop(last_state) MUST append `last_state` and break immediately!
   let scanb_standalone = scanb(base, 0, |s, x| {
     let ns = s + x;
-    if ns >= 6 { Step.Stop(ns) } else { Step.Continue(ns) }
+    if ns >= 6 { Step::Stop(ns) } else { Step::Continue(ns) }
   }).collect();
   let scanb_fused = (1..=5).scanb(0, |s, x| {
     let ns = s + x;
-    if ns >= 6 { Step.Stop(ns) } else { Step.Continue(ns) }
+    if ns >= 6 { Step::Stop(ns) } else { Step::Continue(ns) }
   }).collect();
   let scanb_inf = (1..).scanb(0, |s, x| {
     let ns = s + x;
-    if ns >= 6 { Step.Stop(ns) } else { Step.Continue(ns) }
+    if ns >= 6 { Step::Stop(ns) } else { Step::Continue(ns) }
   }).collect();
   let expected_scanb: Vec[i64] = [1, 3, 6];
   assert(scanb_standalone == expected_scanb);
@@ -794,12 +794,12 @@ test "scan and scanb: standalone vs fused equivalence, empty, Step.Stop includes
   assert(scanb_inf == expected_scanb);
 
   // scanb full Continue (never stops) matches scan
-  let scanb_full = (1..=5).scanb(0, |s, x| Step.Continue(s + x)).collect();
+  let scanb_full = (1..=5).scanb(0, |s, x| Step::Continue(s + x)).collect();
   assert(scanb_full == expected_scan);
 
   // scanb on empty collection -> []
-  assert(vec.len(scanb(empty, 0, |s, x| Step.Stop(s + x)).collect()) == 0);
-  assert(vec.len((5..5).scanb(0, |s, x| Step.Stop(s + x)).collect()) == 0);
+  assert(vec::len(scanb(empty, 0, |s, x| Step::Stop(s + x)).collect()) == 0);
+  assert(vec::len((5..5).scanb(0, |s, x| Step::Stop(s + x)).collect()) == 0);
 
   // scanb with upstream filter + map on `0..`
   let scanb_pipe = (1..)
@@ -807,7 +807,7 @@ test "scan and scanb: standalone vs fused equivalence, empty, Step.Stop includes
     .map(|x| x * 10)
     .scanb(0, |s, x| {
       let ns = s + x;
-      if ns >= 60 { Step.Stop(ns) } else { Step.Continue(ns) }
+      if ns >= 60 { Step::Stop(ns) } else { Step::Continue(ns) }
     })
     .collect();
   // evens: 2->20, 4->40 => prefix sums: [20, 60] (stops after appending 60)
@@ -815,8 +815,8 @@ test "scan and scanb: standalone vs fused equivalence, empty, Step.Stop includes
   assert(scanb_pipe == expected_pipe);
 
   // eachb on empty & full completion
-  eachb(empty, |_| Step.Stop(()));
-  eachb(1..4, |_| Step.Continue(()));
+  eachb(empty, |_| Step::Stop(()));
+  eachb(1..4, |_| Step::Continue(()));
 }
 "#;
   let path = dir.join("six_iter_ops.gob");
@@ -857,10 +857,10 @@ fn euler2() -> i64 {
   let (total, _, _) = (0..)
     .foldb((0, 1, 2), |(acc, a, b), _| {
       if b > 4000000 {
-        Step.Stop((acc, a, b))
+        Step::Stop((acc, a, b))
       } else {
         let next_acc = if b % 2 == 0 { acc + b } else { acc };
-        Step.Continue((next_acc, b, a + b))
+        Step::Continue((next_acc, b, a + b))
       }
     });
   total
@@ -878,16 +878,16 @@ fn main() {
 
   // 2. Verify Wasm telemetry: ZERO heap allocations inside the loop (only 1 post-loop tuple freed immediately)
   let tel_src = r#"
-use std.testing.assert;
+use std::testing::assert;
 
 fn main() {
   let (total, _, _) = (0..)
     .foldb((0, 1, 2), |(acc, a, b), _| {
       if b > 4000000 {
-        Step.Stop((acc, a, b))
+        Step::Stop((acc, a, b))
       } else {
         let next_acc = if b % 2 == 0 { acc + b } else { acc };
-        Step.Continue((next_acc, b, a + b))
+        Step::Continue((next_acc, b, a + b))
       }
     });
   assert(total == 4613732);
@@ -905,16 +905,16 @@ fn main() {
   // 3. Project Euler #2 executed via `gob run` and `gob test` on BOTH `--target wasi` and `--target native`
   let dir = fresh_temp_dir("euler_2");
   let src = r#"
-use std.testing.assert;
+use std::testing::assert;
 
 fn euler2() -> i64 {
   let (total, _, _) = (0..)
     .foldb((0, 1, 2), |(acc, a, b), _| {
       if b > 4000000 {
-        Step.Stop((acc, a, b))
+        Step::Stop((acc, a, b))
       } else {
         let next_acc = if b % 2 == 0 { acc + b } else { acc };
-        Step.Continue((next_acc, b, a + b))
+        Step::Continue((next_acc, b, a + b))
       }
     });
   total
@@ -922,7 +922,7 @@ fn euler2() -> i64 {
 
 fn main() with(Console) {
   let total = euler2();
-  Console.println("{total}");
+  Console::println("{total}");
 }
 
 test "Project Euler Problem 2 equals 4613732" {
@@ -968,7 +968,7 @@ fn e2e_rev_fusion_fbip_and_edge_cases_wasi_and_native() {
   // 1. Wasm telemetry proof: `(0..100).rev().map(...).sum()` and `[...].rev().fold(...)`
   //    must execute with ZERO heap allocations (`alloc_count == 0`, `live_allocs == 0`)!
   let zero_alloc_src = r#"
-use std.testing.assert;
+use std::testing::assert;
 
 fn main() {
   let s1 = (0..100).rev().map(|x| x * 2).sum();
@@ -987,7 +987,7 @@ fn main() {
   // 2. Wasm telemetry proof: standalone `rev(v)` on a unique `Vec` reverses IN-PLACE via FBIP
   //    (only the initial 2 allocations for `[1, 2, 3, 4]` header + buffer; 0 extra allocs for `rev`!).
   let fbip_unique_src = r#"
-use std.testing.assert;
+use std::testing::assert;
 
 fn main() {
   let v: Vec[i64] = [1, 2, 3, 4];
@@ -1006,7 +1006,7 @@ fn main() {
 
   // 3. Shared `rev(v)` must trigger CoW leaving original `v` untouched and free everything cleanly!
   let fbip_shared_src = r#"
-use std.testing.assert;
+use std::testing::assert;
 
 fn main() {
   let v: Vec[i64] = [1, 2, 3, 4];
@@ -1022,7 +1022,7 @@ fn main() {
 
   // 4. Post-filter `rev()` (`filter -> rev -> map -> fold`) must leak 0 blocks!
   let post_filter_src = r#"
-use std.testing.assert;
+use std::testing::assert;
 
 fn main() {
   let res = (1..=10)
@@ -1042,7 +1042,7 @@ fn main() {
   //    empty collections, dynamic Range vars, post-filter rev, bounded RangeFrom, double rev, and standalone rev!
   let dir = fresh_temp_dir("rev_all");
   let src = r#"
-use std.testing.assert;
+use std::testing::assert;
 
 fn main() with(Console) {
   let r_half = (0..5).rev().fold(0, |a, x| a * 10 + x);
@@ -1067,10 +1067,10 @@ fn main() with(Console) {
 
   // Inline Array, empty Vec, unique & shared Vec, post-filter rev, bounded RangeFrom, double rev
   let arr_r = [1, 2, 3, 4].rev().fold(0, |a, x| a * 10 + x);
-  let empty_v: Vec[i64] = vec.new();
+  let empty_v: Vec[i64] = vec::new();
   let ev_cnt = empty_v.rev().count();
-  let empty_v2: Vec[i64] = vec.new();
-  let ev_standalone = vec.len(rev(empty_v2));
+  let empty_v2: Vec[i64] = vec::new();
+  let ev_standalone = vec::len(rev(empty_v2));
 
   let base: Vec[i64] = [1, 2, 3, 4];
   let base_rev = rev(base);
@@ -1093,7 +1093,7 @@ fn main() with(Console) {
   assert(arr_r == 4321 && ev_cnt == 0 && ev_standalone == 0);
   assert(orig_sig == 1234 && cow_sig == 4321 && uniq_sig == 987);
   assert(filt_rev == 4321 && bounded_inf == 43210 && dbl_rev == 1234);
-  Console.println("rev-ok");
+  Console::println("rev-ok");
 }
 "#;
   let path = dir.join("rev_all.gob");
@@ -1119,7 +1119,7 @@ fn main() with(Console) {
 fn e2e_bitwise_operators_all_int_types_wasi_and_native() {
   let dir = fresh_temp_dir("bitwise_all");
   let src = r#"
-use std.testing.assert;
+use std::testing::assert;
 
 fn main() with(Console) {
   // i32 bitwise ops (arithmetic right shift on negative!)
@@ -1170,7 +1170,7 @@ fn main() with(Console) {
   let zero_arg_or = (0..1).map(|_| 3 | 4).sum();
   assert(zero_arg_or == 7);
 
-  Console.println("bitwise-ok");
+  Console::println("bitwise-ok");
 }
 "#;
   let path = dir.join("bitwise_all.gob");
@@ -1196,7 +1196,7 @@ fn main() with(Console) {
 fn e2e_arithmetic_termination_and_euler_4_5_wasi_and_native() {
   let dir = fresh_temp_dir("arith_term_euler45");
   let src = r#"
-use std.testing.assert;
+use std::testing::assert;
 
 // 1. Constant division shrinking (`n / 10` guarded by `n == 0 -> else`)
 fn reverse_num(n: i64, acc: i64) -> i64 {
@@ -1263,11 +1263,11 @@ fn euler4() -> i64 {
           .foldb(best, |cur_best, j| {
             let prod = i * j;
             if prod <= cur_best {
-              Step.Stop(cur_best)
+              Step::Stop(cur_best)
             } else if is_palindrome(prod) {
-              Step.Stop(prod)
+              Step::Stop(prod)
             } else {
-              Step.Continue(cur_best)
+              Step::Continue(cur_best)
             }
           })
       }
@@ -1294,7 +1294,7 @@ fn main() with(Console) {
 
   let e4 = euler4();
   let e5 = euler5();
-  Console.println("{e4},{e5}");
+  Console::println("{e4},{e5}");
 }
 
 test "Project Euler 4 and 5 without Diverge" {
@@ -1340,49 +1340,49 @@ test "Project Euler 4 and 5 without Diverge" {
 fn e2e_bidirectional_empty_array_and_explicit_type_args_wasi_and_native() {
   // 1. Wasm telemetry check: `foldb((2, []), ...)` and `vec.new[T]()` with ZERO leaks!
   let tel_src = r#"
-use std.testing.assert;
+use std::testing::assert;
 
 fn main() {
   let (last, primes) = (2..)
     .foldb((2, []), |(last, primes), p| {
       let is_p = primes.foldb(true, |_, d| {
         if d * d > p {
-          Step.Stop(true)
+          Step::Stop(true)
         } else if p % d == 0 {
-          Step.Stop(false)
+          Step::Stop(false)
         } else {
-          Step.Continue(true)
+          Step::Continue(true)
         }
       });
       if is_p {
-        let next = vec.push(primes, p);
-        if vec.len(next) == 10 {
-          Step.Stop((p, next))
+        let next = vec::push(primes, p);
+        if vec::len(next) == 10 {
+          Step::Stop((p, next))
         } else {
-          Step.Continue((p, next))
+          Step::Continue((p, next))
         }
       } else {
-        Step.Continue((last, primes))
+        Step::Continue((last, primes))
       }
     });
-  let v = vec.new[i64]().(vec.push)(10).(vec.push)(20);
+  let v = vec::new[i64]().(vec::push)(10).(vec::push)(20);
   // 10th prime is 29, len(primes)=10, sum(v)=30
-  assert(last == 29 && vec.len(primes) == 10 && sum(v) == 30);
+  assert(last == 29 && vec::len(primes) == 10 && sum(v) == 30);
 }
 "#;
   let stats = run_wasm_telemetry(tel_src);
   assert_eq!(stats.exit_code, 0);
   assert_eq!(
     stats.live_allocs, 0,
-    "empty `[]` / `vec.new[T]()` must free deterministically"
+    "empty `[]` / `vec::new[T]()` must free deterministically"
   );
 
   // 2. Full WASI + Native CLI test: prime finder (`foldb((2, []), ...)` with zero annotation on `[]`),
   //    `fold`/`scan`/`scanb` with `[]`, `vec.new[T]()`, `deque.new[T]()`, `deque.new()`, and `func[T](args)`.
   let dir = fresh_temp_dir("bidir_empty_targs");
   let src = r#"
-use std.collections.deque.Deque;
-use std.testing.assert;
+use std::collections::deque::Deque;
+use std::testing::assert;
 
 fn id[T](x: T) -> T {
   x
@@ -1404,7 +1404,7 @@ fn nth_prime(target: usize) -> i64 {
   let (last, _) = (2..)
     .foldb((2, []), |(last, primes), p| {
       if is_prime(p, primes) {
-        let next = vec.push(primes, p);
+        let next = vec::push(primes, p);
         if len(next) == target {
           Stop((p, next))
         } else {
@@ -1422,18 +1422,18 @@ fn main() with(Console) {
   let p100 = nth_prime(100); // 541
 
   // `fold` / `scan` / `scanb` inferring `[]` from closure push without annotation
-  let evens = (1..=6).filter(|x| x % 2 == 0).fold([], |acc, x| vec.push(acc, x));
-  let prefixes = (1..=3).scan([], |acc, x| vec.push(acc, x)).collect();
+  let evens = (1..=6).filter(|x| x % 2 == 0).fold([], |acc, x| vec::push(acc, x));
+  let prefixes = (1..=3).scan([], |acc, x| vec::push(acc, x)).collect();
   let prefix_stop = (1..=5).scanb([], |acc, x| {
-    let next = vec.push(acc, x);
+    let next = vec::push(acc, x);
     if x == 2 { Stop(next) } else { Continue(next) }
   }).collect();
 
-  // Explicit type args `vec.new[T]()`, `deque.new[T]()`, `id[T](x)` + inferred `deque.new()`
-  let v_exp = vec.new[i64]().(vec.push)(1).(vec.push)(2).(vec.push)(3);
-  let d_exp = deque.new[u64]().(deque.push_back)(10u64).(deque.push_front)(5u64);
-  let d_inf = deque.new().(deque.push_back)(42);
-  let (_, d_pop) = deque.pop_front(d_inf);
+  // Explicit type args `vec::new[T]()`, `deque::new[T]()`, `id[T](x)` + inferred `deque::new()`
+  let v_exp = vec::new[i64]().(vec::push)(1).(vec::push)(2).(vec::push)(3);
+  let d_exp = deque::new[u64]().(deque::push_back)(10u64).(deque::push_front)(5u64);
+  let d_inf = deque::new().(deque::push_back)(42);
+  let (_, d_pop) = deque::pop_front(d_inf);
   let d_val = match d_pop {
     Some(x) -> x,
     None -> 0,
@@ -1443,13 +1443,13 @@ fn main() with(Console) {
   assert(p25 == 97 && p100 == 541);
   assert(sum(evens) == 12 && len(prefixes) == 3 && len(prefix_stop) == 2);
   assert(via_id == 6 && len(d_exp) == 2 && d_val == 42);
-  Console.println("{p25},{p100},{via_id}");
+  Console::println("{p25},{p100},{via_id}");
 }
 
 test "bidirectional empty array and explicit type args" {
   assert(nth_prime(10) == 29);
   assert(nth_prime(100) == 541);
-  let empty_i64 = vec.new[i64]();
+  let empty_i64 = vec::new[i64]();
   assert(is_empty(empty_i64));
 }
 "#;
@@ -1490,7 +1490,7 @@ test "bidirectional empty array and explicit type args" {
 fn e2e_unsigned_types_ops_saturating_sub_and_traps_wasi_and_native() {
   let dir = fresh_temp_dir("unsigned_ops");
   let src = r#"
-use std.testing.assert;
+use std::testing::assert;
 
 fn main() with(Console) {
   // 1. Unsigned arithmetic across u8, u16, u32, u64, usize
@@ -1539,7 +1539,7 @@ fn main() with(Console) {
   let u8_sum = (0u8..=255u8).fold(0usize, |acc, x| acc + (x as usize));
   assert(u8_cnt == 256 && u8_sum == 32640);
 
-  Console.println("ok:{widened}:{u8_sum}");
+  Console::println("ok:{widened}:{u8_sum}");
 }
 "#;
   let path = dir.join("unsigned_ops.gob");
@@ -1599,11 +1599,11 @@ fn main() {
 fn e2e_static_len_and_prelude_variants_wasi_and_native() {
   let dir = fresh_temp_dir("len_variants");
   let src = r#"
-use std.collections.deque.Deque;
-use std.collections.grid.{self, Grid};
-use std.collections.map.Map;
-use std.collections.set.Set;
-use std.testing.assert;
+use std::collections::deque::Deque;
+use std::collections::grid::{self, Grid};
+use std::collections::map::Map;
+use std::collections::set::Set;
+use std::testing::assert;
 
 type CustomBuf = (count: usize, tag: i64);
 
@@ -1622,12 +1622,12 @@ fn parse_even(n: i64) -> Result[i64, String] {
 fn main() with(Console) {
   let v: Vec[i64] = [10, 20, 30];
   let arr = [1, 2, 3, 4];
-  let dq = deque.new[i64]().(deque.push_back)(1).(deque.push_front)(2);
-  let m = map.new[String, i64]().(map.insert)("a", 1).(map.insert)("b", 2);
-  let st = set.new[i64]().(set.insert)(9);
-  let g = grid.new[i64](3, 2, 0);
+  let dq = deque::new[i64]().(deque::push_back)(1).(deque::push_front)(2);
+  let m = map::new[String, i64]().(map::insert)("a", 1).(map::insert)("b", 2);
+  let st = set::new[i64]().(set::insert)(9);
+  let g = grid::new[i64](3, 2, 0);
   let s = "hello";
-  let empty_v = vec.new[i64]();
+  let empty_v = vec::new[i64]();
   let cb1: CustomBuf = (5, 1);
   let cb2: CustomBuf = (0, 2);
 
@@ -1647,11 +1647,11 @@ fn main() with(Console) {
   // Unqualified + qualified Option, Result, Step variants
   let o1: Option[i64] = Some(42);
   let o2: Option[i64] = None;
-  let ov = match o1 { Some(x) -> x, None -> 0 } + match o2 { Option.Some(x) -> x, Option.None -> 8 };
+  let ov = match o1 { Some(x) -> x, None -> 0 } + match o2 { Option::Some(x) -> x, Option::None -> 8 };
   assert(ov == 50);
 
   let r1 = match parse_even(10) { Ok(v) -> v, Err(_) -> 0 };
-  let r2 = match parse_even(7) { Result.Ok(v) -> v, Result.Err(_) -> 99 };
+  let r2 = match parse_even(7) { Result::Ok(v) -> v, Result::Err(_) -> 99 };
   assert(r1 == 5 && r2 == 99);
 
   let step_sum = (1..100).foldb(0, |acc, x| {
@@ -1663,7 +1663,7 @@ fn main() with(Console) {
   });
   assert(step_sum == 15);
 
-  Console.println("len_ok:{ov}:{step_sum}");
+  Console::println("len_ok:{ov}:{step_sum}");
 }
 "#;
   let path = dir.join("len_variants.gob");
@@ -1671,7 +1671,7 @@ fn main() with(Console) {
 
   // Verify `len(v)` inlines directly to `IrInst::VecLen` with zero helper call overhead.
   let inline_src = r#"
-    use std.testing.assert;
+    use std::testing::assert;
     fn main() {
       let v: Vec[i64] = [1, 2, 3, 4];
       let s = (0..len(v)).fold(0, |acc, i| acc + v[i]);
@@ -1713,22 +1713,22 @@ fn main() with(Console) {
 fn e2e_bfs_and_euler7_usize_len_variants_wasi_and_native() {
   let dir = fresh_temp_dir("bfs_euler7");
   let src = r#"
-use std.collections.deque.Deque;
-use std.testing.assert;
+use std::collections::deque::Deque;
+use std::testing::assert;
 
 fn bfs_distances(adj: Vec[Vec[usize]], start: usize) -> Vec[Option[usize]] {
   let n = len(adj);
   let init_dist: Vec[Option[usize]] = (0..n)
     .map(|i| if i == start { Some(0) } else { None })
     .collect();
-  let init_q = deque.new[usize]().(deque.push_back)(start);
+  let init_q = deque::new[usize]().(deque::push_back)(start);
 
   let (final_dist, _) = (0usize..)
     .foldb((init_dist, init_q), |(dist, q), _| {
       if is_empty(q) {
         Stop((dist, q))
       } else {
-        let (q1, popped) = deque.pop_front(q);
+        let (q1, popped) = deque::pop_front(q);
         match popped {
           None -> Stop((dist, q1)),
           Some(u) -> {
@@ -1742,7 +1742,7 @@ fn bfs_distances(adj: Vec[Vec[usize]], start: usize) -> Vec[Option[usize]] {
                 let v = neighbors[idx];
                 match d_acc[v] {
                   Some(_) -> (d_acc, q_acc),
-                  None -> (vec.set(d_acc, v, Some(du + 1)), deque.push_back(q_acc, v)),
+                  None -> (vec::set(d_acc, v, Some(du + 1)), deque::push_back(q_acc, v)),
                 }
               });
             Continue((dist2, q2))
@@ -1769,7 +1769,7 @@ fn nth_prime(target: usize) -> usize {
   let (last, _) = (2usize..)
     .foldb((2usize, []), |(last, primes), p| {
       if is_prime(p, primes) {
-        let next = vec.push(primes, p);
+        let next = vec::push(primes, p);
         if len(next) == target {
           Stop((p, next))
         } else {
@@ -1793,7 +1793,7 @@ fn main() with(Console) {
     [0, 3],
     [1, 2, 4],
     [3],
-    vec.new[usize](),
+    vec::new[usize](),
   ];
   let dist = bfs_distances(adj, 0);
   assert(len(dist) == 6);
@@ -1810,7 +1810,7 @@ fn main() with(Console) {
   assert(p6 == 13);
   assert(p10001 == 104743);
 
-  Console.println("bfs_ok:{p6}:{p10001}");
+  Console::println("bfs_ok:{p6}:{p10001}");
 }
 "#;
   let path = dir.join("bfs_euler7.gob");
@@ -1838,15 +1838,15 @@ fn main() with(Console) {
 #[test]
 fn e2e_try_in_fused_pipeline_short_circuits_with_zero_leaks() {
   let src = r#"
-use std.error.catch;
-use std.testing.assert;
+use std::error::catch;
+use std::testing::assert;
 
 fn make_item(x: i64) -> Result[String, String] {
   if x == 3 {
     Err("stop-at-3")
   } else {
-    let s = string.with_capacity(16).(string.append)("item-");
-    Ok(string.append(s, Show.show(x)))
+    let s = string::with_capacity(16).(string::append)("item-");
+    Ok(string::append(s, Show::show(x)))
   }
 }
 
@@ -1855,10 +1855,10 @@ fn collect_until_err() -> Vec[String] with(Failed[String]) {
 }
 
 fn fold_until_err() -> String with(Failed[String]) {
-  let init = string.with_capacity(32);
+  let init = string::with_capacity(32);
   (1..=5)
     .map(|x| make_item(x)?)
-    .fold(init, |acc, s| string.append(acc, s))
+    .fold(init, |acc, s| string::append(acc, s))
 }
 
 fn main() {
@@ -1880,7 +1880,7 @@ fn main() {
   assert_eq!(st.exit_code, 0, "fused try short-circuit program must exit 0");
   assert_eq!(
     st.live_allocs, 0,
-    "early `?` exit inside fused `map.collect` / `map.fold` MUST NOT leak heap Strings or Vecs (live_allocs={})",
+    "early `?` exit inside fused `map::collect` / `map::fold` MUST NOT leak heap Strings or Vecs (live_allocs={})",
     st.live_allocs
   );
 }

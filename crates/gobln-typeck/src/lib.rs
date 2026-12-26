@@ -36,7 +36,7 @@ mod tests {
   #[test]
   fn checks_bidirectional_tuples_arrays_option_lift_defaults_and_pipes() {
     let src = r#"
-      use std.collections.map.Map;
+      use std::collections::map::Map;
 
       type Point = (x: i64, y: i64) derive(Eq, Ord, Show);
       type Velocity = (dx: i64, dy: i64) derive(Eq, Show);
@@ -66,13 +66,13 @@ mod tests {
         let vec: Vec[i64] = [10, 20];
         let piped = 5.add(arr[2]).add(vec[1]);
         let n = match opt_lifted {
-          Option.Some(x) -> x,
-          Option.None -> 0,
+          Option::Some(x) -> x,
+          Option::None -> 0,
         };
         match cmd {
-          Command.Quit -> origin().x + v.dx + n + piped,
-          Command.Move(x, y) -> x + y,
-          Command.Target((a, b)) -> a + b,
+          Command::Quit -> origin().x + v.dx + n + piped,
+          Command::Move(x, y) -> x + y,
+          Command::Target((a, b)) -> a + b,
         }
       }
     "#;
@@ -91,15 +91,15 @@ mod tests {
   #[test]
   fn checks_phase2_collections_traversals_and_static_array_bounds() {
     let src = r#"
-      use std.collections.map.Map;
-      use std.collections.set.Set;
-      use std.collections.vec.{collect, fold, take_while, find, any, all};
+      use std::collections::map::Map;
+      use std::collections::set::Set;
+      use std::collections::vec::{collect, fold, take_while, find, any, all};
 
       fn demo() -> i64 {
         let a = [10, 20, 30];
-        let v: Vec[i64] = vec.from_array(a);
-        let m: Map[i64, i64] = map.new().(map.insert)(1, 100);
-        let s: Set[i64] = set.new().(set.insert)(1);
+        let v: Vec[i64] = vec::from_array(a);
+        let m: Map[i64, i64] = map::new().(map::insert)(1, 100);
+        let s: Set[i64] = set::new().(set::insert)(1);
         let sum = (0..10)
           .collect(|x| { guard x % 2 == 0; x * 2 })
           .take_while(|y| y < 12)
@@ -109,8 +109,8 @@ mod tests {
         let conv = converge(1, 10, |st| {
           if st >= 8 { Stop(st) } else { Continue(st * 2) }
         });
-        if ok && set.contains(s, 1) {
-          sum + array.get(a, 2) + (len(m) as i64)
+        if ok && set::contains(s, 1) {
+          sum + array::get(a, 2) + (len(m) as i64)
         } else {
           0
         }
@@ -175,15 +175,15 @@ mod tests {
       enum Color { Red, Green, Blue }
       fn code(c: Color) -> i64 {
         match c {
-          Color.Red -> 1,
-          Color.Green -> 2,
+          Color::Red -> 1,
+          Color::Green -> 2,
         }
       }
     "#;
     let ast = parse_source("test.gob", src).expect("parse ok");
     let errs = check_program("test.gob", src, &ast).expect_err("should fail exhaustiveness");
     assert_eq!(errs[0].error_code, E0205_NON_EXHAUSTIVE_MATCH);
-    assert!(errs[0].hint.as_deref().unwrap_or("").contains("Color.Blue"));
+    assert!(errs[0].hint.as_deref().unwrap_or("").contains("Color::Blue"));
   }
 
   #[test]
@@ -251,8 +251,8 @@ mod tests {
   #[test]
   fn checks_phase4_effects_ffi_totality_and_contracts() {
     let ok_src = r#"
-      use std.error.{Error, Result, context, catch};
-      use std.io.{Console};
+      use std::error::{Error, Result, context, catch};
+      use std::io::{Console};
 
       type CPoint = (x: i32, y: i32) derive(CRepr, Eq);
       extern "C" {
@@ -270,22 +270,22 @@ mod tests {
 
       fn tree_sum(t: Tree) -> i64 {
         match t {
-          Tree.Leaf(v) -> v,
-          Tree.Node(l, r) -> tree_sum(l) + tree_sum(r),
+          Tree::Leaf(v) -> v,
+          Tree::Node(l, r) -> tree_sum(l) + tree_sum(r),
         }
       }
 
       fn mutual_a(t: Tree) -> i64 {
         match t {
-          Tree.Leaf(v) -> v,
-          Tree.Node(l, r) -> mutual_b(l) + mutual_b(r),
+          Tree::Leaf(v) -> v,
+          Tree::Node(l, r) -> mutual_b(l) + mutual_b(r),
         }
       }
 
       fn mutual_b(t: Tree) -> i64 {
         match t {
-          Tree.Leaf(v) -> v + 1,
-          Tree.Node(l, r) -> mutual_a(l) + mutual_a(r),
+          Tree::Leaf(v) -> v + 1,
+          Tree::Node(l, r) -> mutual_a(l) + mutual_a(r),
         }
       }
 
@@ -302,8 +302,8 @@ mod tests {
 
       fn run_all() -> i64 {
         let base = 10;
-        let x = handle { Store.read(5) } {
-          Store.read(k) -> resume(k + base),
+        let x = handle { Store::read(5) } {
+          Store::read(k) -> resume(k + base),
         };
         x + safe_div(20, 4)
       }
@@ -313,20 +313,20 @@ mod tests {
 
     let bad_cases = [
       // Unhandled effect
-      ("effect E { fn op() -> i64; } fn f() -> i64 { E.op() }", E0201_EFFECT_MISMATCH),
+      ("effect E { fn op() -> i64; } fn f() -> i64 { E::op() }", E0201_EFFECT_MISMATCH),
       // Multi-shot resume
       (
-        "effect E { fn op() -> i64; } fn f() -> i64 { handle { E.op() } { E.op() -> resume(1) + resume(2) } }",
+        "effect E { fn op() -> i64; } fn f() -> i64 { handle { E::op() } { E::op() -> resume(1) + resume(2) } }",
         E0211_INVALID_CONTINUATION,
       ),
       // Non-tail resume
       (
-        "effect E { fn op() -> i64; } fn f() -> i64 { handle { E.op() } { E.op() -> { let a = resume(1); a + 1 } } }",
+        "effect E { fn op() -> i64; } fn f() -> i64 { handle { E::op() } { E::op() -> { let a = resume(1); a + 1 } } }",
         E0211_INVALID_CONTINUATION,
       ),
       // Escaping resume
       (
-        "effect E { fn op() -> i64; } fn f() -> i64 { handle { E.op() } { E.op() -> { let f = resume; 1 } } }",
+        "effect E { fn op() -> i64; } fn f() -> i64 { handle { E::op() } { E::op() -> { let f = resume; 1 } } }",
         E0211_INVALID_CONTINUATION,
       ),
       // Missing with(Ffi) on extern "C" call
@@ -351,7 +351,7 @@ mod tests {
       ),
       // Effectful contract
       (
-        "effect E { fn op() -> bool; } fn f(x: i64) -> i64 requires E.op() { x }",
+        "effect E { fn op() -> bool; } fn f(x: i64) -> i64 requires E::op() { x }",
         E0213_INVALID_CONTRACT,
       ),
       // Non-bool contract
@@ -509,11 +509,11 @@ mod tests {
   #[test]
   fn checks_bidirectional_empty_array_unification_and_explicit_type_args() {
     let ok_src = r#"
-      use std.collections.deque.Deque;
-      use std.collections.map.Map;
+      use std::collections::deque::Deque;
+      use std::collections::map::Map;
 
       fn id[T](x: T) -> T { x }
-      fn push_one[T](xs: Vec[T], x: T) -> Vec[T] { vec.push(xs, x) }
+      fn push_one[T](xs: Vec[T], x: T) -> Vec[T] { vec::push(xs, x) }
 
       fn demo() -> i64 {
         // 1. Cross-arg unification in `foldb` (no annotation on `[]`!)
@@ -521,30 +521,30 @@ mod tests {
           if p > 10 {
             Stop((last, primes))
           } else {
-            Continue((p, vec.push(primes, p)))
+            Continue((p, vec::push(primes, p)))
           }
         });
 
         // 2. Cross-arg unification in `fold`, `scan`, `scanb`
-        let f_vec = (1..4).fold([], |acc, x| vec.push(acc, x));
-        let s_vec = (1..3).scan([], |acc, x| vec.push(acc, x)).collect();
+        let f_vec = (1..4).fold([], |acc, x| vec::push(acc, x));
+        let s_vec = (1..3).scan([], |acc, x| vec::push(acc, x)).collect();
         let sb_vec = (1..5).scanb([], |acc, x| {
-          let next = vec.push(acc, x);
+          let next = vec::push(acc, x);
           if x >= 2 { Stop(next) } else { Continue(next) }
         }).collect();
 
         // 3. Deferred unification across `let` + generic calls
         let empty = [];
         let pushed = push_one(empty, 99);
-        let v_inferred = vec.new();
-        let v_inferred2 = vec.push(v_inferred, 7);
-        let d_inferred = deque.new();
-        let d_inferred2 = deque.push_back(d_inferred, 5u64);
+        let v_inferred = vec::new();
+        let v_inferred2 = vec::push(v_inferred, 7);
+        let d_inferred = deque::new();
+        let d_inferred2 = deque::push_back(d_inferred, 5u64);
 
-        // 4. Explicit type args on `vec.new[T]()`, `deque.new[T]()`, `map.new[K, V]()`, `id[T](x)`
-        let v_exp = vec.new[i64]();
-        let d_exp = deque.new[u64]();
-        let m_exp = map.new[String, i64]();
+        // 4. Explicit type args on `vec::new[T]()`, `deque::new[T]()`, `map::new[K, V]()`, `id[T](x)`
+        let v_exp = vec::new[i64]();
+        let d_exp = deque::new[u64]();
+        let m_exp = map::new[String, i64]();
         let x = id[i64](last);
 
         let total_len = len(primes) + len(f_vec) + len(s_vec) + len(sb_vec)
@@ -557,7 +557,7 @@ mod tests {
     check_program("bidir_ok.gob", ok_src, &ast).expect("bidirectional unification and explicit type args must pass");
 
     // Unconstrained empty `[]` or `vec.new()` must report clear E0202 at function end.
-    for bad in ["fn f() { let _xs = []; }", "fn f() { let _v = vec.new(); }"] {
+    for bad in ["fn f() { let _xs = []; }", "fn f() { let _v = vec::new(); }"] {
       let ast = parse_source("unconstrained.gob", bad).expect("parse ok");
       let errs = check_program("unconstrained.gob", bad, &ast).expect_err(&format!("expected error for `{bad}`"));
       assert!(
@@ -568,9 +568,9 @@ mod tests {
 
     // Type argument arity mismatches must fail with E0206_ARITY_MISMATCH.
     let arity_bad = [
-      "fn f() { let _ = vec.new[i64, i32](); }",
-      "use std.collections.deque.Deque; fn f() { let _ = deque.new[i64, i32](); }",
-      "fn f() { let _ = map.new[i64](); }",
+      "fn f() { let _ = vec::new[i64, i32](); }",
+      "use std::collections::deque::Deque; fn f() { let _ = deque::new[i64, i32](); }",
+      "fn f() { let _ = map::new[i64](); }",
       "fn id[T](x: T) -> T { x } fn f() -> i64 { id[i64, i32](1) }",
       "fn plain(x: i64) -> i64 { x } fn f() -> i64 { plain[i64](1) }",
     ];
@@ -587,9 +587,9 @@ mod tests {
   #[test]
   fn checks_unsigned_types_static_len_and_prelude_variant_typo_errors() {
     let ok_src = r#"
-      use std.collections.deque.Deque;
-      use std.collections.map.Map;
-      use std.collections.set.Set;
+      use std::collections::deque::Deque;
+      use std::collections::map::Map;
+      use std::collections::set::Set;
 
       type RingBuf = (size: usize);
 
@@ -649,7 +649,7 @@ mod tests {
       ("fn f() -> u8 { 256 }", "E0103_INVALID_LITERAL"),
       ("fn f() -> u16 { 70000 }", "E0103_INVALID_LITERAL"),
       (
-        "enum Color { Red } fn f() -> usize { Color.Red as usize }",
+        "enum Color { Red } fn f() -> usize { Color::Red as usize }",
         "E0209_INVALID_CONVERSION",
       ),
     ];
@@ -696,11 +696,11 @@ mod tests {
       effect SuperIo = Io + Clock;
 
       fn helper_fs(p: String) -> Result[String, IoError] with(Fs) {
-        Fs.read_to_string(p)
+        Fs::read_to_string(p)
       }
 
       fn helper_console(s: String) with(Console) {
-        Console.println(s);
+        Console::println(s);
       }
 
       fn uses_explicit_pair(p: String) with(Console, Fs) {
@@ -710,15 +710,15 @@ mod tests {
       fn uses_prelude_io(p: String) with(Io) {
         match helper_fs(p) {
           Ok(s) -> helper_console(s),
-          Err(e) -> helper_console(Show.show(e)),
+          Err(e) -> helper_console(Show::show(e)),
         };
       }
 
       fn uses_app_io(p: String) with(AppIo, Diverge) {
-        let _b = CustomNet.ping(p);
-        let _t = Clock.now_ms();
-        let _r = Fs.exists(p);
-        let _rd = Fs.read_dir(p);
+        let _b = CustomNet::ping(p);
+        let _t = Clock::now_ms();
+        let _r = Fs::exists(p);
+        let _rd = Fs::read_dir(p);
       }
 
       fn uses_dir_entry(e: DirEntry) -> String {
@@ -726,14 +726,14 @@ mod tests {
         let _b = e.file_name;
         let _c = path(e);
         let _d = file_name(e);
-        let _e = DirEntry.path(e);
-        DirEntry.file_name(e)
+        let _e = DirEntry::path(e);
+        DirEntry::file_name(e)
       }
 
       fn uses_super_io(p: String) with(SuperIo) {
         uses_explicit_pair(p);
         uses_prelude_io(p);
-        let _t = Clock.now_ms();
+        let _t = Clock::now_ms();
       }
     "#;
     let ast = parse_source("fs_alias.gob", src).expect("parse ok");
@@ -761,7 +761,7 @@ mod tests {
     // Pure function calling Fs.* must fail with E0201_EFFECT_MISMATCH.
     let pure_bad = r#"
       fn bad(p: String) -> Result[bool, IoError] {
-        Fs.exists(p)
+        Fs::exists(p)
       }
     "#;
     let ast_bad = parse_source("pure_fs.gob", pure_bad).expect("parse ok");
@@ -773,7 +773,7 @@ mod tests {
       effect A = B + Console;
       effect B = A;
       fn f() with(A) {
-        Console.println("x");
+        Console::println("x");
       }
     "#;
     let ast_cyc = parse_source("cyc.gob", cyc).expect("parse ok");
@@ -787,7 +787,7 @@ mod tests {
     let undef = r#"
       effect Bad = Fs + DoesNotExist;
       fn f() with(Bad) {
-        let _ = Fs.exists("a");
+        let _ = Fs::exists("a");
       }
     "#;
     let ast_undef = parse_source("undef.gob", undef).expect("parse ok");
@@ -808,12 +808,12 @@ mod tests {
       }
 
       fn read_and_parse(path: String, opt: Option[i64]) -> i64 with(Fs, Failed[IoError], Failed[NumParseError]) {
-        let lines = Fs.read_to_string(path)?.(string.lines)();
-        let _raw = path.(Fs.read_to_string)()?;
-        let _or_fail = Fs.read_to_string(path).(Result.or_fail)();
+        let lines = Fs::read_to_string(path)?.(string::lines)();
+        let _raw = path.(Fs::read_to_string)()?;
+        let _or_fail = Fs::read_to_string(path).(Result::or_fail)();
         let a = parse_num(lines[0])?;
         let miss: NumParseError = ("missing",);
-        let b = opt.(Option.ok_or)(miss)?;
+        let b = opt.(Option::ok_or)(miss)?;
         a + b
       }
     "#;
@@ -843,7 +843,7 @@ mod tests {
     assert!(
       errs2
         .iter()
-        .any(|e| e.error_code == "E0202_TYPE_MISMATCH" && e.message.contains("Option.ok_or(opt, err)?")),
+        .any(|e| e.error_code == "E0202_TYPE_MISMATCH" && e.message.contains("Option::ok_or(opt, err)?")),
       "got {errs2:?}"
     );
 
@@ -905,10 +905,10 @@ mod tests {
   fn typechecks_get_or_get_or_else_hints_effects_and_zip_with_index_range_from() {
     // 1. Removed `unwrap_or` / `unwrap_or_else` emit helpful `get_or` / `get_or_else` hints.
     for (bad, expected_hint) in [
-      ("fn bad(o: Option[i64]) -> i64 { Option.unwrap_or(o, 0) }", "get_or"),
-      ("fn bad(r: Result[i64, String]) -> i64 { Result.unwrap_or(r, 0) }", "get_or"),
+      ("fn bad(o: Option[i64]) -> i64 { Option::unwrap_or(o, 0) }", "get_or"),
+      ("fn bad(r: Result[i64, String]) -> i64 { Result::unwrap_or(r, 0) }", "get_or"),
       ("fn bad(o: Option[i64]) -> i64 { unwrap_or(o, 0) }", "get_or"),
-      ("fn bad(o: Option[i64]) -> i64 { Option.unwrap_or_else(o, || 0) }", "get_or_else"),
+      ("fn bad(o: Option[i64]) -> i64 { Option::unwrap_or_else(o, || 0) }", "get_or_else"),
       ("fn bad(o: Option[i64]) -> i64 { unwrap_or_else(o, || 0) }", "get_or_else"),
     ] {
       let ast = parse_source("bad_unwrap.gob", bad).expect("parse ok");
@@ -932,7 +932,7 @@ mod tests {
     let unhandled_eff = r#"
       fn pure_bad(o: Option[i64]) -> i64 {
         o.get_or_else(|| {
-          Console.println("missing");
+          Console::println("missing");
           0
         })
       }
@@ -969,5 +969,56 @@ mod tests {
       errs.iter().any(|e| e.error_code == "E0202_TYPE_MISMATCH"),
       "index of zip_with_index must be strict usize, got {errs:?}"
     );
+  }
+
+  #[test]
+  fn rejects_static_dot_paths_and_qualified_dot_calls_and_keeps_value_dots() {
+    // 1. Parse-time rejections (`use std.string;`, `x: std.path.Path`, `x.mod::foo(y)`).
+    for (src, hint_needle) in [
+      ("use std.string;", "use '::' for module, type, and enum paths"),
+      ("fn f(x: std.path.Path) {}", "use '::' for module, type, and enum paths"),
+      ("fn f(x: i64) -> i64 { x.my_mod::foo(1) }", "expr.(my_mod::fn)(args)"),
+      ("fn f(x: i64) -> i64 { x |> foo(1) }", "expr.(mod::fn)(args)"),
+    ] {
+      let errs = parse_source("bad_sep.gob", src).expect_err(&format!("expected parse error for `{src}`"));
+      assert!(
+        errs.iter().any(|e| e.error_code == "E0109_FORBIDDEN_CONSTRUCT"
+          && e.hint.as_deref().is_some_and(|h| h.contains(hint_needle))),
+        "for `{src}`, expected E0109 with hint containing `{hint_needle}`, got {errs:?}"
+      );
+    }
+
+    // 2. Typeck-time rejections (`heap.new[i64]()`, `Option.Some(1)`).
+    for src in [
+      "use std::collections::heap; fn f() { let _ = heap.new[i64](); }",
+      "fn f() -> Option[i64] { Option.Some(1) }",
+    ] {
+      let ast = parse_source("bad_dot.gob", src).expect("parse ok");
+      let errs = check_program("bad_dot.gob", src, &ast).expect_err(&format!("expected typeck error for `{src}`"));
+      assert!(
+        errs.iter().any(|e| e.error_code == "E0109_FORBIDDEN_CONSTRUCT"
+          && e.hint.as_deref().is_some_and(|h| h.contains("use '::' for module, type, and enum paths"))),
+        "for `{src}`, expected E0109 with `::` hint, got {errs:?}"
+      );
+    }
+
+    // 3. Valid `.` value operations, `:`, named args, floats, ranges, and `::` static paths still pass.
+    let ok_src = r#"
+      use std::collections::heap;
+      type Body = (mass: f64);
+      fn check_ok(x: i64, xs: Vec[i64], b: Body) -> usize {
+        let _h = heap::new[i64]();
+        let _opt: Option[i64] = Option::Some(x);
+        let _b2 = Body(mass: 1.0);
+        let _m = b.mass;
+        let _n = "  hi  ".(string::trim)();
+        let _r1 = (0..5).sum();
+        let _r2 = (0..=5).sum();
+        let _ = _m + _b2.mass + widen[f64](narrow[i32](_r1 + _r2).get_or(0));
+        xs.len()
+      }
+    "#;
+    let ast = parse_source("ok_dots.gob", ok_src).expect("valid dots and :: must parse");
+    check_program("ok_dots.gob", ok_src, &ast).expect("valid dots and :: must typecheck");
   }
 }

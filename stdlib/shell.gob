@@ -1,6 +1,6 @@
 //! Direct-style subprocess execution without implicit shell string interpolation.
 
-/// Output returned by `Shell.run`.
+/// Output returned by `Shell::run`.
 type CmdOutput = (
   code: i32,
   stdout: String,

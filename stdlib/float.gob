@@ -1,16 +1,16 @@
-//! Explicit IEEE 754 floating-point helpers (`float.is_nan`, `float.is_finite`, `float.ieee_eq`, `float.minimum`, `float.maximum`, `float.clamp`).
+//! Explicit IEEE 754 floating-point helpers (`float::is_nan`, `float::is_finite`, `float::ieee_eq`, `float::minimum`, `float::maximum`, `float::clamp`).
 //!
-//! Import with `use std.float;` (not re-exported in Prelude). Predicates and binary
+//! Import with `use std::float;` (not re-exported in Prelude). Predicates and binary
 //! ops also work via Controlled First-Argument ADL (e.g., `x.is_nan()`,
 //! `x.is_finite()`, `a.ieee_eq(b)`, `a.minimum(b)`, `a.maximum(b)`).
-//! Call `float.clamp(x, lo, hi)` qualified; unqualified `x.clamp(lo, hi)` dispatches
-//! to total-order `Ord.clamp`.
+//! Call `float::clamp(x, lo, hi)` qualified; unqualified `x.clamp(lo, hi)` dispatches
+//! to total-order `Ord::clamp`.
 //!
-//! Note: Standard `==`, `!=`, `<`, `<=`, `>`, `>=`, `Ord.cmp`, `Ord.min`, `Ord.max`, `Ord.clamp`, and `Hash`
+//! Note: Standard `==`, `!=`, `<`, `<=`, `>`, `>=`, `Ord::cmp`, `Ord::min`, `Ord::max`, `Ord::clamp`, and `Hash`
 //! on `f32`/`f64` use Gobln's unified total order (`-Inf < finite < +Inf < NaN`, with `-0.0 == +0.0` and
-//! all NaN payloads normalized into a single equivalence class), so `Ord.clamp(NaN, 0.0, 1.0)` returns `1.0`
-//! whereas `float.clamp(NaN, 0.0, 1.0)` returns `NaN`. If `lo > hi`, `float.clamp` evaluates
-//! `float.minimum(float.maximum(x, lo), hi)` (e.g., `float.clamp(0.5, 1.0, 0.0)` returns `0.0`).
+//! all NaN payloads normalized into a single equivalence class), so `Ord::clamp(NaN, 0.0, 1.0)` returns `1.0`
+//! whereas `float::clamp(NaN, 0.0, 1.0)` returns `NaN`. If `lo > hi`, `float::clamp` evaluates
+//! `float::minimum(float::maximum(x, lo), hi)` (e.g., `float::clamp(0.5, 1.0, 0.0)` returns `0.0`).
 
 /// Returns `true` iff `x` (`f32`) is IEEE 754 `NaN`.
 builtin fn is_nan(x: f32) -> bool;
@@ -45,11 +45,11 @@ builtin fn maximum(a: f64, b: f64) -> f64;
 /// IEEE 754-2019 clamp on `f32` (propagates `NaN`, orders `-0.0 < +0.0`).
 ///
 /// # Notes
-/// Evaluates `float.minimum(float.maximum(x, lo), hi)`; expects `lo <= hi`.
+/// Evaluates `float::minimum(float::maximum(x, lo), hi)`; expects `lo <= hi`.
 builtin fn clamp(x: f32, lo: f32, hi: f32) -> f32;
 
 /// IEEE 754-2019 clamp on `f64` (propagates `NaN`, orders `-0.0 < +0.0`).
 ///
 /// # Notes
-/// Evaluates `float.minimum(float.maximum(x, lo), hi)`; expects `lo <= hi`.
+/// Evaluates `float::minimum(float::maximum(x, lo), hi)`; expects `lo <= hi`.
 builtin fn clamp(x: f64, lo: f64, hi: f64) -> f64;

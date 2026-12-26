@@ -94,9 +94,9 @@ fn compile_and_run_with_telemetry(source: &str) -> RunStats {
 #[test]
 fn e2e_phase3_derive_traits_and_map_sorted_map_keys() {
   let src = r#"#!/usr/bin/env -S gob run
-use std.collections.map.Map;
-use std.collections.sorted_map.SortedMap;
-use std.testing.assert;
+use std::collections::map::Map;
+use std::collections::sorted_map::SortedMap;
+use std::testing::assert;
 
 /// 2D integer coordinate with full derived element traits.
 type Point = (x: i64, y: i64) derive(Eq, Ord, Hash, Show);
@@ -116,37 +116,37 @@ fn main() {
 
   // Derived Eq & Ord
   let eq_ok = if p1 == p2 && p1 != p3 { 1 } else { 0 };
-  let ord_ok = if p1 < p3 && p3 < p4 && Color.Red < Color.Blue { 2 } else { 0 };
+  let ord_ok = if p1 < p3 && p3 < p4 && Color::Red < Color::Blue { 2 } else { 0 };
 
-  // Derived Discriminant & Show (`Show.show` and prelude `to_string`)
-  let disc = Discriminant.discriminant(Color.Blue); // 2
-  let show_ok = if to_string(p1) == "Point(x: 1, y: 2)" && Show.show(Color.Red) == "Color.Red" { 5 } else { 0 };
+  // Derived Discriminant & Show (`Show::show` and prelude `to_string`)
+  let disc = Discriminant::discriminant(Color::Blue); // 2
+  let show_ok = if to_string(p1) == "Point(x: 1, y: 2)" && Show::show(Color::Red) == "Color::Red" { 5 } else { 0 };
 
   // Derived Hash + Eq used as `Map[Point, i64]` key (distinct heap tuple `(1, 2)` must match!)
-  let m: Map[Point, i64] = map.new()
-    .(map.insert)((1, 2), 10)
-    .(map.insert)((3, 0), 20);
-  let m_hit = match map.get(m, (1, 2)) {
-    Option.Some(v) -> v,
-    Option.None -> 0,
+  let m: Map[Point, i64] = map::new()
+    .(map::insert)((1, 2), 10)
+    .(map::insert)((3, 0), 20);
+  let m_hit = match map::get(m, (1, 2)) {
+    Option::Some(v) -> v,
+    Option::None -> 0,
   };
-  let m_miss = match map.get(m, (9, 9)) {
-    Option.Some(_) -> 100,
-    Option.None -> 1,
+  let m_miss = match map::get(m, (9, 9)) {
+    Option::Some(_) -> 100,
+    Option::None -> 1,
   };
 
   // Derived Ord used as `SortedMap[Point, i64]` key
-  let sm: SortedMap[Point, i64] = sorted_map.new()
-    .(sorted_map.insert)((3, 0), 30)
-    .(sorted_map.insert)((1, 5), 15)
-    .(sorted_map.insert)((1, 2), 12);
-  let sm_min = match sorted_map.min_key(sm) {
-    Option.Some(min_p) -> min_p.x + min_p.y, // 1 + 2 = 3
-    Option.None -> 0,
+  let sm: SortedMap[Point, i64] = sorted_map::new()
+    .(sorted_map::insert)((3, 0), 30)
+    .(sorted_map::insert)((1, 5), 15)
+    .(sorted_map::insert)((1, 2), 12);
+  let sm_min = match sorted_map::min_key(sm) {
+    Option::Some(min_p) -> min_p.x + min_p.y, // 1 + 2 = 3
+    Option::None -> 0,
   };
-  let sm_15 = match sorted_map.get(sm, (1, 5)) {
-    Option.Some(v) -> v, // 15
-    Option.None -> 0,
+  let sm_15 = match sorted_map::get(sm, (1, 5)) {
+    Option::Some(v) -> v, // 15
+    Option::None -> 0,
   };
 
   // 1 + 2 + 2 + 5 + 10 + 1 + 3 + 15 = 39
@@ -162,11 +162,11 @@ fn main() {
 #[test]
 fn e2e_phase3_static_dispatch_collect_and_zero_dict_calls() {
   let src = r#"
-use std.collections.deque.Deque;
-use std.collections.map.Map;
-use std.collections.set.Set;
-use std.iter.{collect, fold};
-use std.testing.assert;
+use std::collections::deque::Deque;
+use std::collections::map::Map;
+use std::collections::set::Set;
+use std::iter::{collect, fold};
+use std::testing::assert;
 
 /// Recursive binary tree of integers.
 enum IntTree derive(Eq, Show) {
@@ -179,8 +179,8 @@ type SumBag = (items: Vec[i64]) derive(Eq, Show);
 
 fn tree_append(t: IntTree, out: Vec[i64]) -> Vec[i64] {
   match t {
-    IntTree.Leaf(v) -> vec.push(out, v),
-    IntTree.Branch(l, r) -> {
+    IntTree::Leaf(v) -> vec::push(out, v),
+    IntTree::Branch(l, r) -> {
       let out1 = tree_append(l, out);
       tree_append(r, out1)
     },
@@ -188,7 +188,7 @@ fn tree_append(t: IntTree, out: Vec[i64]) -> Vec[i64] {
 }
 
 fn tree_to_vec(t: IntTree) -> Vec[i64] {
-  let empty: Vec[i64] = vec.new();
+  let empty: Vec[i64] = vec::new();
   tree_append(t, empty)
 }
 
@@ -197,9 +197,9 @@ fn bag_weight(b: SumBag) -> i64 {
 }
 
 fn main() {
-  let tree = IntTree.Branch(
-    IntTree.Branch(IntTree.Leaf(2), IntTree.Leaf(3)),
-    IntTree.Leaf(5),
+  let tree = IntTree::Branch(
+    IntTree::Branch(IntTree::Leaf(2), IntTree::Leaf(3)),
+    IntTree::Leaf(5),
   );
   // Chain custom helper into built-in `collect` with `guard` and static dispatch into Set/Deque/Map!
   let filtered: Vec[i64] = tree.tree_to_vec().collect(|x| {
@@ -211,9 +211,9 @@ fn main() {
   let s: Set[i64] = [1, 2, 2, 3].collect();
   let dq: Deque[i64] = [10, 20].collect();
   let m: Map[i64, i64] = [1, 2].map(|x| (x, x * 10)).collect();
-  // bag_weight(bag) = 9 + 15 = 24; bag_weight(bag2) = 6; len(s) = 3; len(dq) = 2; map.get(m, 2) = 20
+  // bag_weight(bag) = 9 + 15 = 24; bag_weight(bag2) = 6; len(s) = 3; len(dq) = 2; map::get(m, 2) = 20
   assert(bag_weight(bag) * 2 + bag_weight(bag2) == 54);
-  assert(len(s) == 3 && len(dq) == 2 && map.get(m, 2).get_or(0) == 20);
+  assert(len(s) == 3 && len(dq) == 2 && map::get(m, 2).get_or(0) == 20);
 }
 "#;
   let stats = compile_and_run_with_telemetry(src);
@@ -237,7 +237,7 @@ fn main() {
 fn e2e_phase3_string_interpolation_and_fbip_string_building() {
   // Part A: Interpolation + Show + escapes + string.push_char + string.join
   let src = r#"
-use std.testing.assert;
+use std::testing::assert;
 
 type Item = (id: i64, active: bool) derive(Show);
 
@@ -247,14 +247,14 @@ fn main() {
   let expected = "Item \{ok\}: Item(id: 7, active: true) score=15";
   let interp_ok = if msg == expected { 10 } else { 0 };
 
-  let pushed = string.with_capacity(16)
-    .(string.push_char)('g')
-    .(string.push_char)('o')
-    .(string.push_char)('b');
+  let pushed = string::with_capacity(16)
+    .(string::push_char)('g')
+    .(string::push_char)('o')
+    .(string::push_char)('b');
   let push_ok = if pushed == "gob" { 20 } else { 0 };
 
-  let joined = string.join(["a", "b", "c"], "-");
-  let std_joined = string.join(["x", "y"], "+");
+  let joined = string::join(["a", "b", "c"], "-");
+  let std_joined = string::join(["x", "y"], "+");
   let join_ok = if joined == "a-b-c" && std_joined == "x+y" { 30 } else { 0 };
 
   // 10 + 20 + 30 = 60
@@ -268,18 +268,18 @@ fn main() {
   // Pre-allocating capacity 64 and appending 10 chunks of "ab" (20 bytes total)
   // MUST perform ONLY 2 total heap allocations (16B header + 64B data buffer) with ZERO realloc/CoW!
   let fbip_str_src = r#"
-use std.testing.assert;
+use std::testing::assert;
 
 fn main() {
-  let built = fold(0..10, string.with_capacity(64), |acc, _| string.append(acc, "ab"));
-  assert(string.len(built) == 20);
+  let built = fold(0..10, string::with_capacity(64), |acc, _| string::append(acc, "ab"));
+  assert(string::len(built) == 20);
 }
 "#;
   let fbip_stats = compile_and_run_with_telemetry(fbip_str_src);
   assert_eq!(fbip_stats.exit_code, 0);
   assert_eq!(
     fbip_stats.alloc_count, 2,
-    "10 unique string.append calls inside fold must mutate in-place with ONLY 2 total allocs (header + buffer)"
+    "10 unique string::append calls inside fold must mutate in-place with ONLY 2 total allocs (header + buffer)"
   );
   assert_eq!(fbip_stats.live_allocs, 0, "dynamic String must be deterministically freed");
 }
@@ -339,7 +339,7 @@ fn compute(base: Point, n: i64) -> Point {
 /// AND `gob build` / `lower_program` completely eliminates `test` code via Reachability DCE!
 #[test]
 fn e2e_phase3_gob_test_cli_and_test_dce_in_build() {
-  let src = r#"use std.testing.{assert, assert_eq};
+  let src = r#"use std::testing::{assert, assert_eq};
 
 type Counter = (n: i64) derive(Eq, Show);
 
@@ -430,7 +430,7 @@ test "string interpolation assertion" {
   let fail_file = tmp_dir.join("fail_suite.gob");
   fs::write(
     &fail_file,
-    "use std.testing.{assert_eq};\ntest \"intentional fail\" { assert_eq(1, 2); }\n",
+    "use std::testing::{assert_eq};\ntest \"intentional fail\" { assert_eq(1, 2); }\n",
   )
   .expect("write fail file");
   let fail_out = Command::new(&gob_bin)
@@ -447,12 +447,12 @@ test "string interpolation assertion" {
   let _ = fs::create_dir_all(&dir_discover);
   fs::write(
     dir_discover.join("ok.gob"),
-    "use std.testing.{assert_eq};\ntest \"discovered gob\" { assert_eq(1, 1); }\n",
+    "use std::testing::{assert_eq};\ntest \"discovered gob\" { assert_eq(1, 1); }\n",
   )
   .expect("write ok.gob");
   fs::write(
     dir_discover.join("ignored.gobln"),
-    "use std.testing.{assert_eq};\ntest \"ignored gobln\" { assert_eq(1, 2); }\n",
+    "use std::testing::{assert_eq};\ntest \"ignored gobln\" { assert_eq(1, 2); }\n",
   )
   .expect("write ignored.gobln");
   let dir_out = Command::new(&gob_bin)
@@ -493,8 +493,8 @@ fn inc(x: i64) -> i64 {
 
   let parse_error_cases = [
     ("/* block comment */ fn f() -> i64 { 0 }", E0109_FORBIDDEN_CONSTRUCT),
-    ("fn f() -> i64 { use std.collections.vec.{fold}; 0 }", E0113_MISPLACED_USE),
-    ("fn f() -> i64 { 0 }\nuse std.collections.vec.{fold};", E0113_MISPLACED_USE),
+    ("fn f() -> i64 { use std::collections::vec::{fold}; 0 }", E0113_MISPLACED_USE),
+    ("fn f() -> i64 { 0 }\nuse std::collections::vec::{fold};", E0113_MISPLACED_USE),
     ("fn f() -> i64 { let x = 1; x = 2; x }", E0109_FORBIDDEN_CONSTRUCT),
     ("fn f() -> i64 { mut x = 1; x }", E0109_FORBIDDEN_CONSTRUCT),
     ("trait Foo { fn bar(x: Self) -> i64; }", E0109_FORBIDDEN_CONSTRUCT),
@@ -513,7 +513,7 @@ fn inc(x: i64) -> i64 {
 
   let type_error_cases = [
     (
-      "use std.collections.map.Map;\ntype Raw = (x: i64);\nfn f() -> usize { let m: Map[Raw, i64] = map.new(); len(m) }",
+      "use std::collections::map::Map;\ntype Raw = (x: i64);\nfn f() -> usize { let m: Map[Raw, i64] = map::new(); len(m) }",
       E0303_UNSATISFIED_TRAIT_BOUND,
     ),
     (

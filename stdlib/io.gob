@@ -1,11 +1,11 @@
 //! Direct-style I/O effects backed by WASI Preview 1 and native runtime bindings.
 
-use std.path.Path;
+use std::path::Path;
 
 /// Standard I/O error returned by `Fs` operations.
 type IoError = (message: String) derive(Eq, Show);
 
-/// Directory entry returned by `Fs.read_dir`.
+/// Directory entry returned by `Fs::read_dir`.
 type DirEntry = (path: String, file_name: String) derive(Eq, Show);
 
 /// Returns the full path of a directory entry.
@@ -88,7 +88,7 @@ effect Io = Console + Fs;
 /// }
 /// ```
 fn print(s: String) with(Console) {
-  Console.print(s)
+  Console::print(s)
 }
 
 /// Writes `s` followed by a newline to standard output.
@@ -100,7 +100,7 @@ fn print(s: String) with(Console) {
 /// }
 /// ```
 fn println(s: String) with(Console) {
-  Console.println(s)
+  Console::println(s)
 }
 
 /// Writes `s` to standard error without a trailing newline.
@@ -113,7 +113,7 @@ fn println(s: String) with(Console) {
 /// }
 /// ```
 fn eprint(s: String) with(Console) {
-  Console.eprint(s)
+  Console::eprint(s)
 }
 
 /// Writes `s` followed by a newline to standard error.
@@ -125,5 +125,5 @@ fn eprint(s: String) with(Console) {
 /// }
 /// ```
 fn eprintln(s: String) with(Console) {
-  Console.eprintln(s)
+  Console::eprintln(s)
 }

@@ -113,11 +113,11 @@ fn fixture_unused_internal(x: i64) -> i64 {
   )
   .expect("write fixture");
   let src = r#"#!/usr/bin/env -S gob run
-    use std.math.{gcd};
-    use std.collections.grid.{self, Grid};
-    use std.string.{trim};
-    use dce_fixture.{fixture_used, fixture_unused_imported};
-    use std.testing.assert;
+    use std::math::{gcd};
+    use std::collections::grid::{self, Grid};
+    use std::string::{trim};
+    use dce_fixture::{fixture_used, fixture_unused_imported};
+    use std::testing::assert;
 
     fn dead_local_helper(x: i64) -> i64 {
       x * 999
@@ -125,8 +125,8 @@ fn fixture_unused_internal(x: i64) -> i64 {
 
     fn main() {
       let s1 = gcd(48u64, 18u64) as i64;
-      let g = grid.new[u32](4, 3, 0);
-      let s2 = if grid.in_bounds(g, 1usize, 1usize) { 10 } else { 0 };
+      let g = grid::new[u32](4, 3, 0);
+      let s2 = if grid::in_bounds(g, 1usize, 1usize) { 10 } else { 0 };
       let s3 = if trim("  gobln  ") == "gobln" { 5 } else { 0 };
       let area = fixture_used(3, 4);
       assert(len(g) == area);
@@ -188,7 +188,7 @@ fn fixture_unused_internal(x: i64) -> i64 {
   assert!(no_inline_names.contains(&"gcd"));
   assert!(
     no_inline_names.iter().any(|n| n.contains("in_bounds")),
-    "expected grid.in_bounds to survive no-inline DCE, got: {no_inline_names:?}"
+    "expected grid::in_bounds to survive no-inline DCE, got: {no_inline_names:?}"
   );
   assert!(no_inline_names.contains(&"trim"));
   assert!(no_inline_names.contains(&"fixture_used"));
@@ -223,14 +223,14 @@ fn fixture_unused_internal(x: i64) -> i64 {
 fn e2e_inline_array_zero_heap_allocations_and_conversions() {
   // Pure inline Array[i64, 4] operations MUST perform ZERO heap allocations!
   let zero_heap_src = r#"
-    use std.testing.assert;
+    use std::testing::assert;
 
     fn dot4(a: Array[i64, 4], b: Array[i64, 4]) -> i64 {
-      let a2 = array.set(a, 1, 10);
-      let s = array.get(a2, 0) * array.get(b, 0)
-        + array.get(a2, 1) * array.get(b, 1)
-        + array.get(a2, 2) * array.get(b, 2)
-        + array.get(a2, 3) * array.get(b, 3);
+      let a2 = array::set(a, 1, 10);
+      let s = array::get(a2, 0) * array::get(b, 0)
+        + array::get(a2, 1) * array::get(b, 1)
+        + array::get(a2, 2) * array::get(b, 2)
+        + array::get(a2, 3) * array::get(b, 3);
       s + (len(a2) as i64)
     }
 
@@ -240,7 +240,7 @@ fn e2e_inline_array_zero_heap_allocations_and_conversions() {
       let idx: usize = 2;
       // dot4: 1*2 + 10*3 + 3*4 + 4*5 + 4 = 2 + 30 + 12 + 20 + 4 = 68
       // dynamic get a[idx] = 3 -> total 71
-      assert(dot4(a, b) + array.get(a, idx) == 71);
+      assert(dot4(a, b) + array::get(a, idx) == 71);
     }
   "#;
   let zero_stats = compile_and_run_with_telemetry(zero_heap_src);
@@ -253,18 +253,18 @@ fn e2e_inline_array_zero_heap_allocations_and_conversions() {
 
   // Bidirectional vec.from_array and checked array.from_vec[N] -> Option[Array[T, N]]
   let conv_src = r#"
-    use std.testing.assert;
+    use std::testing::assert;
 
     fn main() {
       let arr = [5, 10, 15];
-      let v = vec.from_array(arr);
-      let ok = match array.from_vec[3](v) {
-        Option.Some(a) -> array.get(a, 0) + array.get(a, 1) + array.get(a, 2),
-        Option.None -> 0,
+      let v = vec::from_array(arr);
+      let ok = match array::from_vec[3](v) {
+        Option::Some(a) -> array::get(a, 0) + array::get(a, 1) + array::get(a, 2),
+        Option::None -> 0,
       };
-      let mismatch = match array.from_vec[4](v) {
-        Option.Some(_) -> 99,
-        Option.None -> 7,
+      let mismatch = match array::from_vec[4](v) {
+        Option::Some(_) -> 99,
+        Option::None -> 7,
       };
       // 30 + 7 = 37
       assert(ok + mismatch == 37);
@@ -279,23 +279,23 @@ fn e2e_fbip_vec_in_place_reuse_vs_cow_and_deterministic_free() {
   // 1. Unique chain: [1, 2, 3].(vec.push)(4).(vec.push)(5).(vec.set)(0, 10)
   // Must execute in-place with NO RcInc and free deterministically (live_allocs == 0)!
   let unique_src = r#"
-    use std.testing.assert;
+    use std::testing::assert;
 
     fn main() {
       let v: Vec[i64] = [1, 2, 3]
-        .(vec.push)(4)
-        .(vec.push)(5)
-        .(vec.set)(0, 10);
-      let (v2, popped) = vec.pop(v);
+        .(vec::push)(4)
+        .(vec::push)(5)
+        .(vec::set)(0, 10);
+      let (v2, popped) = vec::pop(v);
       let p = match popped {
         Some(x) -> x,
         None -> 0,
       };
-      let head = match vec.get(v2, 0) {
+      let head = match vec::get(v2, 0) {
         Some(x) -> x,
         None -> 0,
       };
-      let oob = match vec.get(v2, 99) {
+      let oob = match vec::get(v2, 99) {
         Some(_) -> 100,
         None -> 1,
       };
@@ -312,17 +312,17 @@ fn e2e_fbip_vec_in_place_reuse_vs_cow_and_deterministic_free() {
 
   // 2. Shared Vec CoW: mutating v1 into v2 while v1 is still live MUST preserve v1 untouched!
   let cow_src = r#"
-    use std.testing.assert;
+    use std::testing::assert;
 
     fn main() {
       let v1: Vec[i64] = [10, 20, 30];
-      let v2 = vec.push(v1, 40);
-      let v3 = vec.set(v2, 0, 99);
-      let a = match vec.get(v1, 0) {
+      let v2 = vec::push(v1, 40);
+      let v3 = vec::set(v2, 0, 99);
+      let a = match vec::get(v1, 0) {
         Some(x) -> x,
         None -> 0,
       };
-      let b = match vec.get(v3, 0) {
+      let b = match vec::get(v3, 0) {
         Some(x) -> x,
         None -> 0,
       };
@@ -337,15 +337,15 @@ fn e2e_fbip_vec_in_place_reuse_vs_cow_and_deterministic_free() {
   // 3. Direct proof of FBIP in-place reuse: 5 consecutive `vec.set` updates on a unique `Vec`
   //    MUST perform ONLY the initial 2 allocations (header + data buffer) with ZERO CoW copies!
   let inplace_set_src = r#"
-    use std.testing.assert;
+    use std::testing::assert;
 
     fn main() {
       let v: Vec[i64] = [1, 2, 3, 4]
-        .(vec.set)(0, 10)
-        .(vec.set)(1, 20)
-        .(vec.set)(2, 30)
-        .(vec.set)(3, 40)
-        .(vec.set)(0, 11);
+        .(vec::set)(0, 10)
+        .(vec::set)(1, 20)
+        .(vec::set)(2, 30)
+        .(vec::set)(3, 40)
+        .(vec::set)(0, 11);
       assert(fold(v, 0, |acc, x| acc + x) == 101);
     }
   "#;
@@ -353,7 +353,7 @@ fn e2e_fbip_vec_in_place_reuse_vs_cow_and_deterministic_free() {
   assert_eq!(ip_stats.exit_code, 0);
   assert_eq!(
     ip_stats.alloc_count, 2,
-    "5 unique vec.set mutations must reuse the exact same header + data buffer (only 2 total allocs)"
+    "5 unique vec::set mutations must reuse the exact same header + data buffer (only 2 total allocs)"
   );
   assert_eq!(ip_stats.live_allocs, 0);
 }
@@ -361,53 +361,53 @@ fn e2e_fbip_vec_in_place_reuse_vs_cow_and_deterministic_free() {
 #[test]
 fn e2e_deterministic_fixed_seed_map_set_and_string_keys() {
   let src = r#"
-    use std.collections.map.Map;
-    use std.collections.set.Set;
-    use std.testing.assert;
+    use std::collections::map::Map;
+    use std::collections::set::Set;
+    use std::testing::assert;
 
     fn main() {
       // Deterministic insertion-order Map[String, i64] with overwrite preserving order & FBIP CoW
-      let m1: Map[String, i64] = map.new()
-        .(map.insert)("beta", 20)
-        .(map.insert)("alpha", 10)
-        .(map.insert)("gamma", 30)
-        .(map.insert)("alpha", 15);
+      let m1: Map[String, i64] = map::new()
+        .(map::insert)("beta", 20)
+        .(map::insert)("alpha", 10)
+        .(map::insert)("gamma", 30)
+        .(map::insert)("alpha", 15);
       // Shared alias CoW test: removing "beta" from m2 must NOT affect m1!
-      let m2 = map.remove(m1, "beta");
+      let m2 = map::remove(m1, "beta");
 
-      let m1_beta = match map.get(m1, "beta") {
-        Option.Some(v) -> v,
-        Option.None -> 0,
+      let m1_beta = match map::get(m1, "beta") {
+        Option::Some(v) -> v,
+        Option::None -> 0,
       };
-      let m2_beta = match map.get(m2, "beta") {
-        Option.Some(v) -> v,
-        Option.None -> 1,
+      let m2_beta = match map::get(m2, "beta") {
+        Option::Some(v) -> v,
+        Option::None -> 1,
       };
 
       // Verify deterministic insertion order of values in m1: [20, 15, 30]
-      let vals = map.values(m1);
-      let v0 = match vec.get(vals, 0) { Option.Some(x) -> x, Option.None -> 0 };
-      let v1 = match vec.get(vals, 1) { Option.Some(x) -> x, Option.None -> 0 };
-      let v2 = match vec.get(vals, 2) { Option.Some(x) -> x, Option.None -> 0 };
+      let vals = map::values(m1);
+      let v0 = match vec::get(vals, 0) { Option::Some(x) -> x, Option::None -> 0 };
+      let v1 = match vec::get(vals, 1) { Option::Some(x) -> x, Option::None -> 0 };
+      let v2 = match vec::get(vals, 2) { Option::Some(x) -> x, Option::None -> 0 };
       // Weighted order check: v0*1 + v1*2 + v2*3 = 20 + 30 + 90 = 140
       let order_sig = v0 + v1 * 2 + v2 * 3;
 
       // String concat + equality
-      let joined = string.concat("gob", "ln");
+      let joined = string::concat("gob", "ln");
       let str_ok = if joined == "gobln" { len(joined) as i64 } else { 0 };
 
       // Deterministic insertion-order Set[i64]
-      let s: Set[i64] = set.new()
-        .(set.insert)(7)
-        .(set.insert)(3)
-        .(set.insert)(7)
-        .(set.insert)(9)
-        .(set.remove)(3);
-      let s_vec = set.to_vec(s);
-      let s0 = match vec.get(s_vec, 0) { Some(x) -> x, None -> 0 };
-      let s1 = match vec.get(s_vec, 1) { Some(x) -> x, None -> 0 };
-      let has9 = if set.contains(s, 9) { 1 } else { 0 };
-      let has3 = if set.contains(s, 3) { 100 } else { 0 };
+      let s: Set[i64] = set::new()
+        .(set::insert)(7)
+        .(set::insert)(3)
+        .(set::insert)(7)
+        .(set::insert)(9)
+        .(set::remove)(3);
+      let s_vec = set::to_vec(s);
+      let s0 = match vec::get(s_vec, 0) { Some(x) -> x, None -> 0 };
+      let s1 = match vec::get(s_vec, 1) { Some(x) -> x, None -> 0 };
+      let has9 = if set::contains(s, 9) { 1 } else { 0 };
+      let has3 = if set::contains(s, 3) { 100 } else { 0 };
 
       // m1_beta(20) + m2_beta(1) + order_sig(140) + str_ok(5) + s0(7) + s1(9) + has9(1) + has3(0) + len(s)(2)
       // = 20 + 1 + 140 + 5 + 7 + 9 + 1 + 0 + 2 = 185
@@ -421,50 +421,50 @@ fn e2e_deterministic_fixed_seed_map_set_and_string_keys() {
 #[test]
 fn e2e_deque_sorted_map_and_min_heap() {
   let src = r#"
-    use std.collections.deque.Deque;
-    use std.collections.heap.Heap;
-    use std.collections.sorted_map.SortedMap;
-    use std.testing.assert;
+    use std::collections::deque::Deque;
+    use std::collections::heap::Heap;
+    use std::collections::sorted_map::SortedMap;
+    use std::testing::assert;
 
     fn main() {
       // Deque ring-buffer wraparound (push_front + push_back + pop_front + pop_back)
-      let d: Deque[i64] = deque.new()
-        .(deque.push_back)(20)
-        .(deque.push_front)(10)
-        .(deque.push_back)(30)
-        .(deque.push_front)(5);
+      let d: Deque[i64] = deque::new()
+        .(deque::push_back)(20)
+        .(deque::push_front)(10)
+        .(deque::push_back)(30)
+        .(deque::push_front)(5);
       // Logical order: [5, 10, 20, 30]
-      let (d2, front_v) = deque.pop_front(d);
-      let (d3, back_v) = deque.pop_back(d2);
-      let fv = match front_v { Option.Some(x) -> x, Option.None -> 0 };
-      let bv = match back_v { Option.Some(x) -> x, Option.None -> 0 };
-      let mid = match deque.get(d3, 0) { Option.Some(x) -> x, Option.None -> 0 };
+      let (d2, front_v) = deque::pop_front(d);
+      let (d3, back_v) = deque::pop_back(d2);
+      let fv = match front_v { Option::Some(x) -> x, Option::None -> 0 };
+      let bv = match back_v { Option::Some(x) -> x, Option::None -> 0 };
+      let mid = match deque::get(d3, 0) { Option::Some(x) -> x, Option::None -> 0 };
       // fv(5) + bv(30) + mid(10) + len(2) = 47
 
       // SortedMap O(log N) lookup + sorted key order + min_key
-      let sm: SortedMap[i64, i64] = sorted_map.new()
-        .(sorted_map.insert)(30, 3)
-        .(sorted_map.insert)(10, 1)
-        .(sorted_map.insert)(20, 2)
-        .(sorted_map.insert)(10, 11);
-      let sm_min = match sorted_map.min_key(sm) { Option.Some(k) -> k, Option.None -> 0 };
-      let sm_10 = match sorted_map.get(sm, 10) { Option.Some(v) -> v, Option.None -> 0 };
-      let sm_keys = sorted_map.keys(sm);
-      let k1 = match vec.get(sm_keys, 1) { Option.Some(k) -> k, Option.None -> 0 };
+      let sm: SortedMap[i64, i64] = sorted_map::new()
+        .(sorted_map::insert)(30, 3)
+        .(sorted_map::insert)(10, 1)
+        .(sorted_map::insert)(20, 2)
+        .(sorted_map::insert)(10, 11);
+      let sm_min = match sorted_map::min_key(sm) { Option::Some(k) -> k, Option::None -> 0 };
+      let sm_10 = match sorted_map::get(sm, 10) { Option::Some(v) -> v, Option::None -> 0 };
+      let sm_keys = sorted_map::keys(sm);
+      let k1 = match vec::get(sm_keys, 1) { Option::Some(k) -> k, Option::None -> 0 };
       // sm_min(10) + sm_10(11) + k1(20) = 41
 
       // Binary min-heap Heap[i64]
-      let h: Heap[i64] = heap.new()
-        .(heap.push)(40)
-        .(heap.push)(12)
-        .(heap.push)(25)
-        .(heap.push)(7);
-      let pk = match heap.peek(h) { Option.Some(x) -> x, Option.None -> 0 };
-      let (h2, m1) = heap.pop(h);
-      let (h3, m2) = heap.pop(h2);
-      let p1 = match m1 { Option.Some(x) -> x, Option.None -> 0 };
-      let p2 = match m2 { Option.Some(x) -> x, Option.None -> 0 };
-      // pk(7) + p1(7) + p2(12) + heap.len(h3)(2) = 28
+      let h: Heap[i64] = heap::new()
+        .(heap::push)(40)
+        .(heap::push)(12)
+        .(heap::push)(25)
+        .(heap::push)(7);
+      let pk = match heap::peek(h) { Option::Some(x) -> x, Option::None -> 0 };
+      let (h2, m1) = heap::pop(h);
+      let (h3, m2) = heap::pop(h2);
+      let p1 = match m1 { Option::Some(x) -> x, Option::None -> 0 };
+      let p2 = match m2 { Option::Some(x) -> x, Option::None -> 0 };
+      // pk(7) + p1(7) + p2(12) + heap::len(h3)(2) = 28
 
       // 47 + 41 + 28 = 116
       assert(fv + bv + mid + (len(d3) as i64) + sm_min + sm_10 + k1 + pk + p1 + p2 + (len(h3) as i64) == 116);
@@ -477,72 +477,72 @@ fn e2e_deque_sorted_map_and_min_heap() {
 #[test]
 fn e2e_arena_cyclic_graph_grid_nonempty_and_bitset() {
   let src = r#"
-    use std.collections.arena.{Arena, Id};
-    use std.collections.bitset.BitSet;
-    use std.collections.grid.{self, Grid};
-    use std.collections.nonempty.NonEmpty;
-    use std.testing.assert;
+    use std::collections::arena::{Arena, Id};
+    use std::collections::bitset::BitSet;
+    use std::collections::grid::{self, Grid};
+    use std::collections::nonempty::NonEmpty;
+    use std::testing::assert;
 
     // Cyclic graph nodes stored without GC via Arena[Node] + typed index Id[Node]!
     type Node = (weight: i64, next: Option[Id[Node]]);
 
     fn main() {
       // 1. Arena + Id cyclic 2-node graph (a <-> b)
-      let a0: Arena[Node] = arena.new();
-      let (a1, id0) = arena.alloc(a0, (10, Option.None));
-      let (a2, id1) = arena.alloc(a1, (25, id0));
-      let a3 = arena.set(a2, id0, (10, id1));
+      let a0: Arena[Node] = arena::new();
+      let (a1, id0) = arena::alloc(a0, (10, Option::None));
+      let (a2, id1) = arena::alloc(a1, (25, id0));
+      let a3 = arena::set(a2, id0, (10, id1));
       // Follow id0 -> next (id1) -> weight (25), and id1 -> next (id0) -> weight (10)
-      let n0 = arena.get(a3, id0);
+      let n0 = arena::get(a3, id0);
       let w_cycle = match n0.next {
-        Option.Some(next_id) -> {
-          let n1 = arena.get(a3, next_id);
+        Option::Some(next_id) -> {
+          let n1 = arena::get(a3, next_id);
           let back_w = match n1.next {
-            Option.Some(back_id) -> arena.get(a3, back_id).weight,
-            Option.None -> 0,
+            Option::Some(back_id) -> arena::get(a3, back_id).weight,
+            Option::None -> 0,
           };
           n1.weight + back_w
         },
-        Option.None -> 0,
+        Option::None -> 0,
       };
-      // w_cycle = 25 + 10 = 35, arena.len = 2
+      // w_cycle = 25 + 10 = 35, arena::len = 2
 
       // 2. Grid[i64] 2D flat array (width=4, height=3, row-major)
-      let g = grid.new(4, 3, 1)
-        .(grid.set)(2, 1, 17);
-      let g_hit = match grid.get(g, 2, 1) { Option.Some(x) -> x, Option.None -> 0 };
-      let g_oob = match grid.get(g, 0, 5) { Option.Some(_) -> 100, Option.None -> 1 };
-      let g_dims = (grid.width(g) + grid.height(g)) as i64;
+      let g = grid::new(4, 3, 1)
+        .(grid::set)(2, 1, 17);
+      let g_hit = match grid::get(g, 2, 1) { Option::Some(x) -> x, Option::None -> 0 };
+      let g_oob = match grid::get(g, 0, 5) { Option::Some(_) -> 100, Option::None -> 1 };
+      let g_dims = (grid::width(g) + grid::height(g)) as i64;
       // 17 + 1 + 7 = 25
 
       // 3. NonEmpty[i64]
-      let ne_sum = match nonempty.from_vec([8, 9]) {
+      let ne_sum = match nonempty::from_vec([8, 9]) {
         Some(ne) -> {
-          let ne2 = nonempty.push(ne, 10);
-          nonempty.head(ne2) + (len(ne2) as i64)
+          let ne2 = nonempty::push(ne, 10);
+          nonempty::head(ne2) + (len(ne2) as i64)
         },
         None -> 0,
       };
-      let empty_v: Vec[i64] = vec.new();
-      let ne_none = match nonempty.from_vec(empty_v) {
+      let empty_v: Vec[i64] = vec::new();
+      let ne_none = match nonempty::from_vec(empty_v) {
         Some(_) -> 100,
         None -> 2,
       };
       // 8 + 3 + 2 = 13
 
       // 4. BitSet (including bit > 128 across multiple u64 words)
-      let bs = BitSet.new(256usize)
-        .(BitSet.set)(3usize)
-        .(BitSet.set)(65usize)
-        .(BitSet.set)(200usize)
-        .(BitSet.set)(200usize)
-        .(BitSet.clear)(65usize);
-      let has200 = if BitSet.get(bs, 200usize) { 10 } else { 0 };
-      let has65 = if BitSet.get(bs, 65usize) { 100 } else { 0 };
+      let bs = BitSet::new(256usize)
+        .(BitSet::set)(3usize)
+        .(BitSet::set)(65usize)
+        .(BitSet::set)(200usize)
+        .(BitSet::set)(200usize)
+        .(BitSet::clear)(65usize);
+      let has200 = if BitSet::get(bs, 200usize) { 10 } else { 0 };
+      let has65 = if BitSet::get(bs, 65usize) { 100 } else { 0 };
       // has200(10) + has65(0) + count_ones(bs)(2) = 12
 
       // 35 + 2 + 25 + 13 + 12 = 87
-      assert(w_cycle + (len(a3) as i64) + g_hit + g_oob + g_dims + ne_sum + ne_none + has200 + has65 + (BitSet.count_ones(bs) as i64) == 87);
+      assert(w_cycle + (len(a3) as i64) + g_hit + g_oob + g_dims + ne_sum + ne_none + has200 + has65 + (BitSet::count_ones(bs) as i64) == 87);
     }
   "#;
   let stats = compile_and_run_with_telemetry(src);
@@ -553,7 +553,7 @@ fn e2e_arena_cyclic_graph_grid_nonempty_and_bitset() {
 fn e2e_bounded_traversals_guard_converge_and_zero_alloc_loop_fusion() {
   // 1. 4-stage fused pipeline over Range: ZERO heap allocations (`alloc_count == 0`)!
   let fused_src = r#"
-    use std.testing.assert;
+    use std::testing::assert;
 
     fn main() {
       let total = (1..100)
@@ -589,9 +589,9 @@ fn e2e_bounded_traversals_guard_converge_and_zero_alloc_loop_fusion() {
   // 2. Full traversal suite: scan, each, foldb, take, drop, find, any, all, converge,
   //    plus traversing Array[T, N], Map[K, V], and SortedMap[K, V].
   let all_trav_src = r#"
-    use std.collections.map.Map;
-    use std.collections.sorted_map.SortedMap;
-    use std.testing.assert;
+    use std::collections::map::Map;
+    use std::collections::sorted_map::SortedMap;
+    use std::testing::assert;
 
     fn main() {
       // scan + drop + take fused into Vec
@@ -602,20 +602,20 @@ fn e2e_bounded_traversals_guard_converge_and_zero_alloc_loop_fusion() {
       // prefix sums: [1, 3, 6, 10, 15] -> drop(1) [3, 6, 10, 15] -> take(3) [3, 6, 10] -> sum = 19
       let s_sum = fold(scanned, 0, |acc, x| acc + x);
 
-      // foldb with Step.Continue / Step.Stop (returns Acc directly)
+      // foldb with Step::Continue / Step::Stop (returns Acc directly)
       let early = foldb(1..20, 0, |acc, x| {
         if acc + x > 15 {
-          Step.Stop(acc)
+          Step::Stop(acc)
         } else {
-          Step.Continue(acc + x)
+          Step::Continue(acc + x)
         }
       });
       // 1+2+3+4+5 = 15 (next +6=21 > 15 -> Stop(15))
 
       // find / any / all
       let found = match find(1..10, |x| x * x > 20) {
-        Option.Some(x) -> x,
-        Option.None -> 0,
+        Option::Some(x) -> x,
+        Option::None -> 0,
       };
       // found = 5
       let has_big = if any([1, 4, 9], |x| x > 8) { 1 } else { 0 };
@@ -627,26 +627,26 @@ fn e2e_bounded_traversals_guard_converge_and_zero_alloc_loop_fusion() {
       // Bounded converge: halve 64 until <= 5 -> 64 -> 32 -> 16 -> 8 -> 4
       let conv_opt = converge(64, 10, |x| {
         if x <= 5 {
-          Step.Stop(x)
+          Step::Stop(x)
         } else {
-          Step.Continue(x / 2)
+          Step::Continue(x / 2)
         }
       });
       let conv = match conv_opt {
-        Option.Some(x) -> x,
-        Option.None -> 0,
+        Option::Some(x) -> x,
+        Option::None -> 0,
       };
 
       // Traverse Map[i64, i64] and SortedMap[i64, i64] directly in fold
-      let m: Map[i64, i64] = map.new()
-        .(map.insert)(1, 10)
-        .(map.insert)(2, 20);
+      let m: Map[i64, i64] = map::new()
+        .(map::insert)(1, 10)
+        .(map::insert)(2, 20);
       let m_sum = fold(m, 0, |acc, kv| acc + kv.0 + kv.1);
       // 1+10+2+20 = 33
 
-      let sm: SortedMap[i64, i64] = sorted_map.new()
-        .(sorted_map.insert)(5, 5)
-        .(sorted_map.insert)(2, 3);
+      let sm: SortedMap[i64, i64] = sorted_map::new()
+        .(sorted_map::insert)(5, 5)
+        .(sorted_map::insert)(2, 3);
       let sm_sum = fold(sm, 0, |acc, kv| acc + kv.0 + kv.1);
       // 2+3+5+5 = 15
 
@@ -661,7 +661,7 @@ fn e2e_bounded_traversals_guard_converge_and_zero_alloc_loop_fusion() {
 #[test]
 fn e2e_phase2_json_diagnostics() {
   // 1. Static Array[T, N] out-of-bounds error
-  let oob_src = "fn f() -> i64 { let a = [1, 2, 3]; array.get(a, 5) }";
+  let oob_src = "fn f() -> i64 { let a = [1, 2, 3]; array::get(a, 5) }";
   let ast = parse_source("oob.gob", oob_src).unwrap();
   let diags = check_program("oob.gob", oob_src, &ast).unwrap_err();
   assert_eq!(diags[0].error_code, E0208_INVALID_OPERATION);
@@ -680,12 +680,12 @@ fn e2e_phase2_json_diagnostics() {
   assert_eq!(diags[0].error_code, E0109_FORBIDDEN_CONSTRUCT);
 
   // 4. Non-canonical `|()| ...` lambda
-  let unit_lambda = "fn f() -> i64 { converge(1, 3, |()| Step.Stop(1)) }";
+  let unit_lambda = "fn f() -> i64 { converge(1, 3, |()| Step::Stop(1)) }";
   let diags = parse_source("unit.gob", unit_lambda).unwrap_err();
   assert_eq!(diags[0].error_code, E0111_NON_CANONICAL_UNIT_PARAM);
 
   // 5. Unresolved embedded stdlib symbol
-  let bad_use = "use std.collections.vec.{does_not_exist}; fn main() { }";
+  let bad_use = "use std::collections::vec::{does_not_exist}; fn main() { }";
   let ast = parse_source("bad_use.gob", bad_use).unwrap();
   let diags = check_program("bad_use.gob", bad_use, &ast).unwrap_err();
   assert_eq!(diags[0].error_code, E0203_UNDEFINED_SYMBOL);
@@ -694,10 +694,10 @@ fn e2e_phase2_json_diagnostics() {
   let bad_step = r#"
     fn f(s: Step[i64]) -> i64 {
       match s {
-        Step.Continue(x) -> x,
+        Step::Continue(x) -> x,
       }
     }
-    fn main() { let _ = f(Step.Continue(1)); }
+    fn main() { let _ = f(Step::Continue(1)); }
   "#;
   let ast = parse_source("step.gob", bad_step).unwrap();
   let diags = check_program("step.gob", bad_step, &ast).unwrap_err();

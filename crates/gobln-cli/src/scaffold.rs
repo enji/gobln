@@ -12,7 +12,7 @@ pub const TEMPLATE_IDIOMS_MD: &str = include_str!("../../../templates/project/do
 pub const TEMPLATE_CODING_STANDARD_MD: &str = include_str!("../../../templates/project/doc/ai/gobln-coding-standard.md");
 
 pub const STARTER_MAIN_GOB: &str = r#"fn main() with(Console) {
-  Console.println("Hello, gobln!");
+  Console::println("Hello, gobln!");
 }
 "#;
 

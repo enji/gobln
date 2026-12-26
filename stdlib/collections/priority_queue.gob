@@ -7,9 +7,9 @@
 ///
 /// # Examples
 /// ```gobln
-/// use std.collections.priority_queue;
-/// use std.collections.priority_queue.PriorityQueue;
-/// let pq = priority_queue.new[i64]().push(3).push(10).push(5);
+/// use std::collections::priority_queue;
+/// use std::collections::priority_queue::PriorityQueue;
+/// let pq = priority_queue::new[i64]().push(3).push(10).push(5);
 /// assert_eq(pq.peek(), Some(10));
 /// let (pq2, top) = pq.pop();
 /// assert_eq(top, Some(10));
@@ -31,7 +31,7 @@ fn new[T]() -> PriorityQueue[T] {
 /// # Complexity
 /// `O(1)`.
 fn len[T](pq: PriorityQueue[T]) -> usize {
-  vec.len(pq.data)
+  vec::len(pq.data)
 }
 
 /// Inserts `val` into max-heap `pq` under `T: Ord`.
@@ -43,8 +43,8 @@ fn len[T](pq: PriorityQueue[T]) -> usize {
 /// Updates the backing `Vec[T]` in-place when `pq` is uniquely owned (`rc == 1`).
 fn push[T: Ord](pq: PriorityQueue[T], val: T) -> PriorityQueue[T] {
   let d0 = pq.data;
-  let pushed = vec.push(d0, val);
-  let n = vec.len(pushed);
+  let pushed = vec::push(d0, val);
+  let n = vec::len(pushed);
   let last = n - 1usize;
   let (heaped, _) = (0usize..n).foldb((pushed, last), |(d, cur), _| {
     if cur == 0usize {
@@ -52,7 +52,7 @@ fn push[T: Ord](pq: PriorityQueue[T], val: T) -> PriorityQueue[T] {
     } else {
       let parent = (cur - 1usize) / 2usize;
       if d[parent] < d[cur] {
-        Continue((vec.swap(d, parent, cur), parent))
+        Continue((vec::swap(d, parent, cur), parent))
       } else {
         Stop((d, cur))
       }
@@ -70,13 +70,13 @@ fn push[T: Ord](pq: PriorityQueue[T], val: T) -> PriorityQueue[T] {
 /// Sifts down in-place when `pq` is uniquely owned (`rc == 1`).
 fn pop[T: Ord](pq: PriorityQueue[T]) -> (PriorityQueue[T], Option[T]) {
   let d = pq.data;
-  let n = vec.len(d);
+  let n = vec::len(d);
   if n == 0usize {
-    (PriorityQueue(data: d), Option.None)
+    (PriorityQueue(data: d), Option::None)
   } else {
-    let swapped = vec.swap(d, 0usize, n - 1usize);
-    let (rest, max_opt) = vec.pop(swapped);
-    let m = vec.len(rest);
+    let swapped = vec::swap(d, 0usize, n - 1usize);
+    let (rest, max_opt) = vec::pop(swapped);
+    let m = vec::len(rest);
     let (heaped, _) = (0usize..m).foldb((rest, 0usize), |(v, cur), _| {
       let left = cur * 2usize + 1usize;
       if left >= m {
@@ -85,7 +85,7 @@ fn pop[T: Ord](pq: PriorityQueue[T]) -> (PriorityQueue[T], Option[T]) {
         let right = left + 1usize;
         let best = if right < m && v[left] < v[right] { right } else { left };
         if v[cur] < v[best] {
-          Continue((vec.swap(v, cur, best), best))
+          Continue((vec::swap(v, cur, best), best))
         } else {
           Stop((v, cur))
         }
@@ -100,5 +100,5 @@ fn pop[T: Ord](pq: PriorityQueue[T]) -> (PriorityQueue[T], Option[T]) {
 /// # Complexity
 /// `O(1)`.
 fn peek[T](pq: PriorityQueue[T]) -> Option[T] {
-  vec.get(pq.data, 0usize)
+  vec::get(pq.data, 0usize)
 }

@@ -30,5 +30,5 @@ fn main() with(Console) {
     let ans = solve_once(TARGET);
     (ans, sum + ans)
   });
-  Console.println("{last} {total}");
+  Console::println("{last} {total}");
 }

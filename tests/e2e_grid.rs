@@ -50,10 +50,10 @@ fn e2e_grid_width_height_xy_nonsquare_helpers_and_string_elems() {
   let dir = fresh_temp_dir("main");
   let file = dir.join("grid_test.gob");
   let src = r#"
-use std.collections.grid.{self, Grid};
-use std.testing.{assert, assert_eq};
+use std::collections::grid::{self, Grid};
+use std::testing::{assert, assert_eq};
 
-fn sum_grid(g: grid.Grid[u32]) -> u32 {
+fn sum_grid(g: grid::Grid[u32]) -> u32 {
   (0..g.height()).fold(0u32, |acc, y| {
     (0..g.width()).fold(acc, |inner, x| {
       inner + g.get_or(x, y, 0u32)
@@ -64,7 +64,7 @@ fn sum_grid(g: grid.Grid[u32]) -> u32 {
 test "grid casing, qualified type, usize interop, and explicit type arg" {
   let w: usize = 20;
   let h: usize = 12;
-  let g0: grid.Grid[u32] = grid.new[u32](w, h, 0);
+  let g0: grid::Grid[u32] = grid::new[u32](w, h, 0);
   assert_eq(g0.width(), w);
   assert_eq(g0.height(), h);
   assert_eq(g0.len(), 240);
@@ -82,7 +82,7 @@ test "grid casing, qualified type, usize interop, and explicit type arg" {
 }
 
 test "non-square grid (width=3, height=2) asymmetric coordinates, row, col, swap, and CoW" {
-  let g0 = grid.new[i64](3, 2, 0);
+  let g0 = grid::new[i64](3, 2, 0);
   assert_eq(g0.width(), 3);
   assert_eq(g0.height(), 2);
   assert_eq(g0.len(), 6);
@@ -140,9 +140,9 @@ test "non-square grid (width=3, height=2) asymmetric coordinates, row, col, swap
 }
 
 test "grid zero-sized dimensions" {
-  let z00 = grid.new[i64](0, 0, 1);
-  let z03 = grid.new[i64](0, 3, 1);
-  let z30 = grid.new[i64](3, 0, 1);
+  let z00 = grid::new[i64](0, 0, 1);
+  let z03 = grid::new[i64](0, 3, 1);
+  let z30 = grid::new[i64](3, 0, 1);
   assert_eq(z00.len(), 0);
   assert_eq(z03.len(), 0);
   assert_eq(z30.len(), 0);
@@ -164,7 +164,7 @@ test "grid zero-sized dimensions" {
 }
 
 test "grid helpers with String elements" {
-  let g = grid.new[String](3, 2, "x")
+  let g = grid::new[String](3, 2, "x")
     .set(2, 0, "c")
     .set(0, 1, "b")
     .swap(2, 0, 0, 1);
@@ -205,10 +205,10 @@ fn e2e_grid_set_oob_traps_on_wasi_and_native() {
   fs::write(
     &file_x,
     r#"
-use std.collections.grid.{self, Grid};
+use std::collections::grid::{self, Grid};
 
 fn main() {
-  let g = grid.new[i64](3, 2, 0);
+  let g = grid::new[i64](3, 2, 0);
   let _ = g.set(3, 0, 1);
 }
 "#,
@@ -217,10 +217,10 @@ fn main() {
   fs::write(
     &file_y,
     r#"
-use std.collections.grid.{self, Grid};
+use std::collections::grid::{self, Grid};
 
 fn main() {
-  let g = grid.new[i64](3, 2, 0);
+  let g = grid::new[i64](3, 2, 0);
   let _ = g.set(0, 2, 1);
 }
 "#,
@@ -235,7 +235,7 @@ fn main() {
         .expect("run gob run");
       assert!(
         !out.status.success(),
-        "expected OOB grid.set ({}) to trap on --target {target}, but exited 0",
+        "expected OOB grid::set ({}) to trap on --target {target}, but exited 0",
         file.display()
       );
     }
@@ -247,23 +247,23 @@ fn main() {
 fn grid_rejects_removed_rows_cols_i64_indices_and_legacy_pascal_module_calls() {
   // 1. Legacy `Grid.new` fails with E0203 and lowercase migration hint.
   let leg = r#"
-use std.collections.grid.Grid;
+use std::collections::grid::Grid;
 fn bad() -> Grid[i64] {
-  Grid.new(2, 2, 0)
+  Grid::new(2, 2, 0)
 }
 "#;
   let ast = parse_source("legacy_grid.gob", leg).expect("parse ok");
   let errs = check_program("legacy_grid.gob", leg, &ast).expect_err("Grid.new must be rejected");
   assert!(
-    errs.iter().any(|e| e.error_code == E0203_UNDEFINED_SYMBOL && e.message.contains("grid.new")),
-    "expected E0203 mentioning grid.new, got {errs:?}"
+    errs.iter().any(|e| e.error_code == E0203_UNDEFINED_SYMBOL && e.message.contains("grid::new")),
+    "expected E0203 mentioning grid::new, got {errs:?}"
   );
 
   // 2. Removed `rows` / `cols` aliases fail with E0203 (no stale wrapper aliases).
   let old_methods = r#"
-use std.collections.grid.{self, Grid};
+use std::collections::grid::{self, Grid};
 fn bad_dims(g: Grid[i64]) -> usize {
-  g.rows() + g.cols() + grid.rows(g) + grid.cols(g)
+  g.rows() + g.cols() + grid::rows(g) + grid::cols(g)
 }
 "#;
   let ast_old = parse_source("old_grid_methods.gob", old_methods).expect("parse ok");
@@ -276,9 +276,9 @@ fn bad_dims(g: Grid[i64]) -> usize {
 
   // 3. Explicit `i64` variables rejected for `width`, `height`, `x`, `y` (expect `usize`).
   let bad_ty = r#"
-use std.collections.grid.{self, Grid};
+use std::collections::grid::{self, Grid};
 fn bad(n: i64) -> Option[i64] {
-  let g = grid.new[i64](n, n, 0);
+  let g = grid::new[i64](n, n, 0);
   let g2 = g.set(n, 0, 1);
   g2.get(0, n)
 }
@@ -304,10 +304,10 @@ fn gob_doc_for_grid_uses_width_height_xy_and_row_major() {
     })
     .collect();
   let stdlib = extract_stdlib(&root, &files).expect("extract_stdlib ok");
-  let grid_mod = stdlib.module("std.collections.grid").expect("std.collections.grid exists");
+  let grid_mod = stdlib.module("std::collections::grid").expect("std::collections::grid exists");
   let names: Vec<&str> = grid_mod.items.iter().map(|i| i.name.as_str()).collect();
   for expected in ["len", "is_empty", "in_bounds", "get_or", "row", "col", "swap", "fill"] {
-    assert!(names.contains(&expected), "missing `{expected}` in std.collections.grid docs: {names:?}");
+    assert!(names.contains(&expected), "missing `{expected}` in std::collections::grid docs: {names:?}");
   }
   assert!(!names.contains(&"grid_area"), "grid_area must be removed");
   assert!(!names.contains(&"unused_collections_helper"), "unused_collections_helper must be removed");
@@ -317,8 +317,8 @@ fn gob_doc_for_grid_uses_width_height_xy_and_row_major() {
   assert!(md.contains("builtin fn width[T](g: Grid[T]) -> usize"));
   assert!(md.contains("builtin fn height[T](g: Grid[T]) -> usize"));
   assert!(md.contains("y * width + x"));
-  assert!(!md.contains("grid.rows"));
-  assert!(!md.contains("grid.cols"));
+  assert!(!md.contains("grid::rows"));
+  assert!(!md.contains("grid::cols"));
   assert!(!md.contains("Grid.new"));
 }
 
@@ -426,9 +426,9 @@ fn main() with(Console, Ffi) {{
   run_all();
   let after = gob_get_live_allocs();
   if after != before {{
-    Console.println("NATIVE_LEAK={{after - before}}");
+    Console::println("NATIVE_LEAK={{after - before}}");
   }} else {{
-    Console.println("NATIVE_ZERO_LEAK");
+    Console::println("NATIVE_ZERO_LEAK");
   }}
 }}
 "#
@@ -455,27 +455,27 @@ fn main() with(Console, Ffi) {{
 
 #[test]
 fn grid_rc_lifecycle_cow_zero_dims_escaping_get_and_entries_dual_backend() {
-  let uses = "use std.collections.grid.{self, Grid};";
+  let uses = "use std::collections::grid::{self, Grid};";
   let body = r#"
 type Named = (label: String, xs: Vec[i64]);
 type Body = (x: f64, y: f64, z: f64);
 type FnWrap = (f: fn(i64) -> i64);
 
 fn escape_get_string(i: i64) -> Option[String] {
-  let g = grid.new(2, 2, "esc-{i}");
+  let g = grid::new(2, 2, "esc-{i}");
   let g2 = g.set(1, 0, "hit-{i}");
   g2.get(1, 0)
 }
 
 fn run_all() with(Console) {
   // 1. Grid[String]: drop, overwrite, self-overwrite, CoW, immortal static literal.
-  let g_str = grid.new(2, 2, "fill-{1}");
+  let g_str = grid::new(2, 2, "fill-{1}");
   let g_str2 = g_str.set(0, 0, "new-{2}");
   let alias_s = g_str2;
   let g_str3 = g_str2.set(1, 1, "cow-{3}");
   let self_val = g_str3.get(0, 0).get_or("none");
   let g_str4 = g_str3.set(0, 0, self_val);
-  let g_static = grid.new(2, 2, "static-imm").set(0, 1, "static-new");
+  let g_static = grid::new(2, 2, "static-imm").set(0, 1, "static-new");
   let s_a = alias_s.get(1, 1).get_or("");
   let s_b = g_str4.get(0, 0).get_or("");
   let s_c = g_str4.get(1, 1).get_or("");
@@ -483,60 +483,60 @@ fn run_all() with(Console) {
   let str_check = "{s_a}|{s_b}|{s_c}|{s_d}";
 
   // 2. 0x0, 0x3, and 3x0 grids with heap-RC fill (fill must drop exactly once).
-  let z0 = grid.new(0, 0, "z0-{1}");
-  let z1 = grid.new(0, 3, Named(label: "z1-{2}", xs: vec.from_array([1, 2])));
-  let z2 = grid.new(3, 0, vec.from_array([10, 20, 30]));
+  let z0 = grid::new(0, 0, "z0-{1}");
+  let z1 = grid::new(0, 3, Named(label: "z1-{2}", xs: vec::from_array([1, 2])));
+  let z2 = grid::new(3, 0, vec::from_array([10, 20, 30]));
   let z_sum = z0.len() + z1.len() + z2.len();
 
   // 3. Escaping GridGet held past grid drop.
   let esc = escape_get_string(42).get_or("miss");
 
   // 4. Grid[Named] CoW + overwrite.
-  let gn0 = grid.new(2, 2, Named(label: "n0-{1}", xs: vec.from_array([1, 2])));
-  let gn1 = gn0.set(1, 0, Named(label: "n1-{2}", xs: vec.from_array([3, 4])));
+  let gn0 = grid::new(2, 2, Named(label: "n0-{1}", xs: vec::from_array([1, 2])));
+  let gn1 = gn0.set(1, 0, Named(label: "n1-{2}", xs: vec::from_array([3, 4])));
   let gn_alias = gn1;
-  let gn2 = gn1.set(0, 1, Named(label: "n2-{3}", xs: vec.from_array([5, 6])));
-  let empty_named = Named(label: "", xs: vec.new());
+  let gn2 = gn1.set(0, 1, Named(label: "n2-{3}", xs: vec::from_array([5, 6])));
+  let empty_named = Named(label: "", xs: vec::new());
   let n_a = gn_alias.get(0, 1).get_or(empty_named).label;
-  let n_b = gn2.get(0, 1).get_or(Named(label: "", xs: vec.new())).label;
+  let n_b = gn2.get(0, 1).get_or(Named(label: "", xs: vec::new())).label;
   let named_ok = "{n_a}|{n_b}";
 
   // 5. Grid[Option[String]], Grid[Vec[i64]], Grid[InlineArray[Named, 2]], Grid[Body] (boxed POD).
-  let go: Grid[Option[String]] = grid.new(2, 2, Option.Some("opt-{1}")).set(0, 0, Option.None);
-  let gv: Grid[Vec[i64]] = grid.new(2, 1, vec.from_array([7, 8])).set(1, 0, vec.from_array([9]));
-  let pair0: Array[Named, 2] = [Named(label: "p0-{1}", xs: vec.from_array([1])), Named(label: "p1-{2}", xs: vec.from_array([2]))];
-  let pair1: Array[Named, 2] = [Named(label: "q0-{3}", xs: vec.from_array([3])), Named(label: "q1-{4}", xs: vec.from_array([4]))];
-  let ga = grid.new(2, 1, pair0).set(1, 0, pair1);
-  let gb = grid.new(2, 2, Body(x: 1.0, y: 2.0, z: 3.0)).set(1, 1, Body(x: 4.0, y: 5.0, z: 6.0));
+  let go: Grid[Option[String]] = grid::new(2, 2, Option::Some("opt-{1}")).set(0, 0, Option::None);
+  let gv: Grid[Vec[i64]] = grid::new(2, 1, vec::from_array([7, 8])).set(1, 0, vec::from_array([9]));
+  let pair0: Array[Named, 2] = [Named(label: "p0-{1}", xs: vec::from_array([1])), Named(label: "p1-{2}", xs: vec::from_array([2]))];
+  let pair1: Array[Named, 2] = [Named(label: "q0-{3}", xs: vec::from_array([3])), Named(label: "q1-{4}", xs: vec::from_array([4]))];
+  let ga = grid::new(2, 1, pair0).set(1, 0, pair1);
+  let gb = grid::new(2, 2, Body(x: 1.0, y: 2.0, z: 3.0)).set(1, 1, Body(x: 4.0, y: 5.0, z: 6.0));
   let gb_x = gb.get(1, 1).get_or(Body(x: 0.0, y: 0.0, z: 0.0)).x;
 
   // 6. Vec[Grid[String]] (validates RcKind::Grid = 11 -> Vec tag = 12 < VEC_DROP_FN_TAG = 13).
-  let vg = vec.from_array([
-    grid.new(2, 1, "vg0-{1}"),
-    grid.new(1, 2, "vg1-{2}").set(0, 1, "vg2-{3}"),
+  let vg = vec::from_array([
+    grid::new(2, 1, "vg0-{1}"),
+    grid::new(1, 2, "vg1-{2}").set(0, 1, "vg2-{3}"),
   ]);
-  let vg_s = vg.get(1).get_or(grid.new(0, 0, "")).get(0, 1).get_or("");
+  let vg_s = vg.get(1).get_or(grid::new(0, 0, "")).get(0, 1).get_or("");
 
-  // 7. grid.entries() with RC String elements (must leave 0 live allocs).
-  let ge = grid.new(2, 2, "ent-{1}").set(1, 0, "ent-{2}");
+  // 7. grid::entries() with RC String elements (must leave 0 live allocs).
+  let ge = grid::new(2, 2, "ent-{1}").set(1, 0, "ent-{2}");
   let ent_len = ge.entries().fold(0 as usize, |acc, (_, _, s)| acc + s.len());
 
   // 8. Grid wrapping a struct holding a capturing closure (drops via drop_fn).
   let k = 10;
-  let fw0 = grid.new(2, 1, FnWrap(f: |x| x + k));
+  let fw0 = grid::new(2, 1, FnWrap(f: |x| x + k));
   let fw1 = fw0.set(1, 0, FnWrap(f: |x| x + k + 5));
   let fw_v = match fw1.get(1, 0) {
-    Option.Some(w) -> w.f(2),
-    Option.None -> 0,
+    Option::Some(w) -> w.f(2),
+    Option::None -> 0,
   };
 
   let go_s = match go.get(1, 1) {
-    Option.Some(Option.Some(s)) -> s,
+    Option::Some(Option::Some(s)) -> s,
     _ -> "bad",
   };
-  let gv_l = gv.get(1, 0).get_or(vec.new()).len();
+  let gv_l = gv.get(1, 0).get_or(vec::new()).len();
   let ga_l = ga.len();
-  Console.println("{str_check}|{z_sum}|{esc}|{named_ok}|{go_s}|{gv_l}|{ga_l}|{gb_x}|{vg_s}|{ent_len}|{fw_v}");
+  Console::println("{str_check}|{z_sum}|{esc}|{named_ok}|{go_s}|{gv_l}|{ga_l}|{gb_x}|{vg_s}|{ent_len}|{fw_v}");
 }
 "#;
   verify_grid_dual_backend(
@@ -552,11 +552,11 @@ fn grid_rejects_direct_fn_elements_with_e0208() {
   let cases = [
     (
       "grid_new_explicit_fn",
-      "use std.collections.grid;\nfn f(x: i64) -> i64 { x }\nfn main() { let _g = grid.new[fn(i64) -> i64](2, 2, f); }",
+      "use std::collections::grid;\nfn f(x: i64) -> i64 { x }\nfn main() { let _g = grid::new[fn(i64) -> i64](2, 2, f); }",
     ),
     (
       "grid_new_inferred_fn",
-      "use std.collections.grid;\nfn f(x: i64) -> i64 { x }\nfn main() { let _g = grid.new(2, 2, f); }",
+      "use std::collections::grid;\nfn f(x: i64) -> i64 { x }\nfn main() { let _g = grid::new(2, 2, f); }",
     ),
   ];
   for (name, src) in cases {

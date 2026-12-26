@@ -90,13 +90,13 @@ fn new_sub(entries: Map[String, String]) -> SubArgs {
 }
 
 fn _lookup_raw(sub: SubArgs, key: String) -> Option[String] {
-  map.get(sub.entries, key)
+  map::get(sub.entries, key)
 }
 
 fn require_pos[T: Parse](sub: SubArgs, key: String) -> Result[T, String] {
   match _lookup_raw(sub, key) {
     None -> Err("missing:{key}"),
-    Some(raw) -> match string.parse[T](raw) {
+    Some(raw) -> match string::parse[T](raw) {
       Ok(v) -> Ok(v),
       Err(_) -> Err("bad:{key}"),
     },
@@ -148,35 +148,35 @@ pub fn non_generic(x: i64) -> i64 {
 
   let main_src = r#"
 use cmdopt;
-use a.b;
-use a.b as ab_alias;
-use std.string as str_mod;
-use std.testing.assert_eq;
+use a::b;
+use a::b as ab_alias;
+use std::string as str_mod;
+use std::testing::assert_eq;
 
 fn main() with(Console) {
-  let m: Map[String, String] = map.new().insert("port", "8080").insert("flag", "true");
-  let sub = cmdopt.new_sub(m);
+  let m: Map[String, String] = map::new().insert("port", "8080").insert("flag", "true");
+  let sub = cmdopt::new_sub(m);
 
   // 1. Single-segment module-qualified generic calls: `mod.func[T](args)` and `mod.func[T, U](args)`.
-  let port = cmdopt.require_pos[i64](sub, "port");
-  let flag = cmdopt.require_pos[bool](sub, "flag");
-  let picked = cmdopt.pick_or[String](Some("config.toml"), "default.toml");
-  let pair = cmdopt.make_pair[i64, String](42, "ok");
+  let port = cmdopt::require_pos[i64](sub, "port");
+  let flag = cmdopt::require_pos[bool](sub, "flag");
+  let picked = cmdopt::pick_or[String](Some("config.toml"), "default.toml");
+  let pair = cmdopt::make_pair[i64, String](42, "ok");
 
-  // 2. Parenthesized dot-call module-qualified generic calls: `x.(mod.func)[T](...)`.
-  let port_piped = sub.(cmdopt.require_pos)[i64]("port");
+  // 2. Parenthesized dot-call module-qualified generic calls: `x.(mod::func)[T](...)`.
+  let port_piped = sub.(cmdopt::require_pos)[i64]("port");
 
   // 3. Nested module-qualified generic calls: `a.b.func[T](...)`, short `b.func[T](...)`, alias `ab_alias.func[T, U](...)`.
-  let h1 = a.b.wrap[String]("hello");
-  let v1 = a.b.unwrap[String](h1);
-  let h2 = b.wrap[i64](99);
-  let v2 = h2.(b.unwrap)[i64]();
-  let zp = ab_alias.zip_pair[String, i64]("age", 7);
+  let h1 = a::b::wrap[String]("hello");
+  let v1 = a::b::unwrap[String](h1);
+  let h2 = b::wrap[i64](99);
+  let v2 = h2.(b::unwrap)[i64]();
+  let zp = ab_alias::zip_pair[String, i64]("age", 7);
 
   // 4. Stdlib lowercase module-qualified generic calls.
-  let p1 = std.string.parse[i64]("123");
-  let p2 = string.parse[u32]("45");
-  let p3 = str_mod.parse[bool]("false");
+  let p1 = std::string::parse[i64]("123");
+  let p2 = string::parse[u32]("45");
+  let p3 = str_mod::parse[bool]("false");
 
   assert_eq(port, Ok(8080));
   assert_eq(flag, Ok(true));
@@ -192,7 +192,7 @@ fn main() with(Console) {
   assert_eq(p2, Ok(45u32));
   assert_eq(p3, Ok(false));
 
-  Console.println("mod-generic-ok:{picked}:{v1}:{v2}:{zp.0}:{zp.1}");
+  Console::println("mod-generic-ok:{picked}:{v1}:{v2}:{zp.0}:{zp.1}");
 }
 "#;
 
@@ -212,7 +212,7 @@ fn main() with(Console) {
   let bad_arity_src = r#"
 use cmdopt;
 fn main() {
-  let _ = cmdopt.make_pair[i64](1, "two");
+  let _ = cmdopt::make_pair[i64](1, "two");
 }
 "#;
   let bad_arity_path = dir.join("bad_arity.gob");
@@ -229,9 +229,9 @@ fn main() {
   let bad_bound_src = r#"
 use cmdopt;
 fn main() {
-  let m: Map[String, String] = map.new();
-  let sub = cmdopt.new_sub(m);
-  let _ = cmdopt.require_pos[Vec[i64]](sub, "xs");
+  let m: Map[String, String] = map::new();
+  let sub = cmdopt::new_sub(m);
+  let _ = cmdopt::require_pos[Vec[i64]](sub, "xs");
 }
 "#;
   let bad_bound_path = dir.join("bad_bound.gob");
@@ -246,9 +246,9 @@ fn main() {
 
   // C. Private generic function in an explicit-`pub` module must not be callable (`E0203_UNDEFINED_SYMBOL`).
   let priv_src = r#"
-use a.b;
+use a::b;
 fn main() {
-  let _ = a.b.secret_generic[i64](42);
+  let _ = a::b::secret_generic[i64](42);
 }
 "#;
   let priv_path = dir.join("priv_generic.gob");
@@ -263,9 +263,9 @@ fn main() {
 
   // D. Calling a non-generic module-qualified function with type arguments (`E0206_ARITY_MISMATCH`).
   let nongen_src = r#"
-use a.b;
+use a::b;
 fn main() {
-  let _ = a.b.non_generic[i64](1);
+  let _ = a::b::non_generic[i64](1);
 }
 "#;
   let nongen_path = dir.join("nongen.gob");
@@ -282,7 +282,7 @@ fn main() {
   let non_call_src = r#"
 use cmdopt;
 fn main() {
-  let _ = cmdopt.require_pos[String];
+  let _ = cmdopt::require_pos[String];
 }
 "#;
   let errs = parse_source("non_call.gob", non_call_src).expect_err("non-call postfix [String] must fail");

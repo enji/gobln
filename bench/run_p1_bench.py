@@ -185,7 +185,7 @@ fn main() with(Console, Ffi) {
   let before = gob_get_live_allocs();
   bench_entry();
   let after = gob_get_live_allocs();
-  Console.println("\\nTELEMETRY={en} LIVE_DELTA={after - before}");
+  Console::println("\\nTELEMETRY={en} LIVE_DELTA={after - before}");
 }
 """
     )

@@ -79,57 +79,57 @@ fn run_both_targets_streams(tag: &str, source: &str, expected_stdout: &str, expe
 #[test]
 fn e2e_string_split_once_strip_and_join_wasi_and_native() {
   let src = r#"
-use std.testing.{assert, assert_eq};
+use std::testing::{assert, assert_eq};
 
 fn main() with(Io) {
   // 1. split_once: multiple separators, start/end, absent, empty sep, UTF-8, ADL
-  assert_eq("--env=FOO=BAR".split_once("="), Option.Some(("--env", "FOO=BAR")));
-  assert_eq("=value".split_once("="), Option.Some(("", "value")));
-  assert_eq("key=".split_once("="), Option.Some(("key", "")));
-  assert_eq("no_sep".split_once("="), Option.None);
-  assert_eq("abc".split_once(""), Option.Some(("", "abc")));
-  assert_eq("".split_once(""), Option.Some(("", "")));
-  assert_eq("".split_once("="), Option.None);
-  assert_eq("キー=値=余".split_once("="), Option.Some(("キー", "値=余")));
-  assert_eq("a::b::c".split_once("::"), Option.Some(("a", "b::c")));
+  assert_eq("--env=FOO=BAR".split_once("="), Option::Some(("--env", "FOO=BAR")));
+  assert_eq("=value".split_once("="), Option::Some(("", "value")));
+  assert_eq("key=".split_once("="), Option::Some(("key", "")));
+  assert_eq("no_sep".split_once("="), Option::None);
+  assert_eq("abc".split_once(""), Option::Some(("", "abc")));
+  assert_eq("".split_once(""), Option::Some(("", "")));
+  assert_eq("".split_once("="), Option::None);
+  assert_eq("キー=値=余".split_once("="), Option::Some(("キー", "値=余")));
+  assert_eq("a::b::c".split_once("::"), Option::Some(("a", "b::c")));
 
   // 2. strip_prefix & strip_suffix: match, non-match, empty, full match, UTF-8, ADL
-  assert_eq("--output".strip_prefix("--"), Option.Some("output"));
-  assert_eq("-o".strip_prefix("--"), Option.None);
-  assert_eq("abc".strip_prefix(""), Option.Some("abc"));
-  assert_eq("exact".strip_prefix("exact"), Option.Some(""));
-  assert_eq("short".strip_prefix("longer_prefix"), Option.None);
-  assert_eq("日本語.gob".strip_prefix("日本"), Option.Some("語.gob"));
+  assert_eq("--output".strip_prefix("--"), Option::Some("output"));
+  assert_eq("-o".strip_prefix("--"), Option::None);
+  assert_eq("abc".strip_prefix(""), Option::Some("abc"));
+  assert_eq("exact".strip_prefix("exact"), Option::Some(""));
+  assert_eq("short".strip_prefix("longer_prefix"), Option::None);
+  assert_eq("日本語.gob".strip_prefix("日本"), Option::Some("語.gob"));
 
-  assert_eq("日本語.gob".strip_suffix(".gob"), Option.Some("日本語"));
-  assert_eq("main.rs".strip_suffix(".gob"), Option.None);
-  assert_eq("abc".strip_suffix(""), Option.Some("abc"));
-  assert_eq("exact".strip_suffix("exact"), Option.Some(""));
-  assert_eq("short".strip_suffix("longer_suffix"), Option.None);
+  assert_eq("日本語.gob".strip_suffix(".gob"), Option::Some("日本語"));
+  assert_eq("main.rs".strip_suffix(".gob"), Option::None);
+  assert_eq("abc".strip_suffix(""), Option::Some("abc"));
+  assert_eq("exact".strip_suffix("exact"), Option::Some(""));
+  assert_eq("short".strip_suffix("longer_suffix"), Option::None);
 
   // Chained CLI-style parsing via ADL
   let flag = "--target=wasi"
     .strip_prefix("--")
     .and_then(|rest| rest.split_once("="));
   match flag {
-    Option.Some((k, v)) -> {
+    Option::Some((k, v)) -> {
       assert_eq(k, "target");
       assert_eq(v, "wasi");
     },
-    Option.None -> assert(false),
+    Option::None -> assert(false),
   };
 
-  // 3. join (pure .gob, string.join and Vec[String] ADL)
+  // 3. join (pure .gob, string::join and Vec[String] ADL)
   let empty: Vec[String] = [];
   assert_eq(empty.join(","), "");
   let single: Vec[String] = ["only"];
   assert_eq(single.join(", "), "only");
   let parts: Vec[String] = ["a", "b", "c"];
-  assert_eq(string.join(parts, ", "), "a, b, c");
+  assert_eq(string::join(parts, ", "), "a, b, c");
   assert_eq(parts.join(""), "abc");
   assert_eq(parts.join("・"), "a・b・c");
 
-  io.println("string_cli_ok");
+  io::println("string_cli_ok");
 }
 "#;
   run_both_targets_streams("string_cli", src, "string_cli_ok\n", "");
@@ -138,17 +138,17 @@ fn main() with(Io) {
 #[test]
 fn e2e_std_io_stdout_stderr_separation_wasi_and_native() {
   let src = r#"
-use std.io.{print, println, eprint, eprintln};
+use std::io::{print, println, eprint, eprintln};
 
 fn main() with(Io) {
-  io.print("out1:");
+  io::print("out1:");
   print("out2");
-  io.println("!");
+  io::println("!");
   println("line2");
 
-  io.eprint("err1:");
+  io::eprint("err1:");
   eprint("err2");
-  io.eprintln("!");
+  io::eprintln("!");
   eprintln("eline2");
 }
 "#;
@@ -164,23 +164,23 @@ fn main() with(Io) {
 fn e2e_std_io_console_delegation_minimal_effect_and_handler_interception() {
   // 1. Minimal `with(Console)` permission (without `Fs` or `Io`) and composed `with(Io)` alongside `Fs`.
   let src_effects = r#"
-use std.io.{print, println, eprint, eprintln};
-use std.testing.assert;
+use std::io::{print, println, eprint, eprintln};
+use std::testing::assert;
 
 fn console_only() with(Console) {
-  io.print("c1:");
+  io::print("c1:");
   print("c2");
-  io.println("!");
+  io::println("!");
   println("c3");
-  io.eprint("e1:");
+  io::eprint("e1:");
   eprint("e2");
-  io.eprintln("!");
+  io::eprintln("!");
   eprintln("e3");
 }
 
 fn composed_io() with(Io) {
-  let _ = Fs.exists("/nonexistent_gobln_14b_probe_path");
-  io.println("io-ok");
+  let _ = Fs::exists("/nonexistent_gobln_14b_probe_path");
+  io::println("io-ok");
 }
 
 fn main() with(Io) {
@@ -199,17 +199,17 @@ fn main() with(Io) {
   // 2. Custom `Console` effect handler intercepts `io.print`/`println`/`eprint`/`eprintln`
   //    (and selectively imported `print`/`println`/`eprint`/`eprintln`) without writing to host stdio.
   let src_intercept = r#"
-use std.io.{print, println, eprint, eprintln};
-use std.testing.assert_eq;
+use std::io::{print, println, eprint, eprintln};
+use std::testing::assert_eq;
 
 fn emit_via_io() with(Console) {
-  io.print("p1");
+  io::print("p1");
   print("p2");
-  io.println("ln1");
+  io::println("ln1");
   println("ln2");
-  io.eprint("ep1");
+  io::eprint("ep1");
   eprint("ep2");
-  io.eprintln("eln1");
+  io::eprintln("eln1");
   eprintln("eln2");
 }
 
@@ -218,25 +218,25 @@ fn main() with(Console) {
     emit_via_io();
     "done"
   } {
-    Console.print(msg) -> {
+    Console::print(msg) -> {
       assert_eq(msg == "p1" || msg == "p2", true);
       resume(())
     },
-    Console.println(msg) -> {
+    Console::println(msg) -> {
       assert_eq(msg == "ln1" || msg == "ln2", true);
       resume(())
     },
-    Console.eprint(msg) -> {
+    Console::eprint(msg) -> {
       assert_eq(msg == "ep1" || msg == "ep2", true);
       resume(())
     },
-    Console.eprintln(msg) -> {
+    Console::eprintln(msg) -> {
       assert_eq(msg == "eln1" || msg == "eln2", true);
       resume(())
     },
-    Console.read_line() -> resume(""),
+    Console::read_line() -> resume(""),
   };
-  Console.println("intercepted:{result}");
+  Console::println("intercepted:{result}");
 }
 "#;
   // Because `emit_via_io()` is intercepted by the custom `Console` handler, ONLY `"intercepted:done\n"`
@@ -249,26 +249,26 @@ fn typeck_rejects_std_io_without_with_io_effect() {
   let cases = [
     r#"
 fn pure_print() {
-  io.print("nope");
+  io::print("nope");
 }
 "#,
     r#"
 fn pure_println() {
-  io.println("nope");
+  io::println("nope");
 }
 "#,
     r#"
 fn pure_eprint() {
-  io.eprint("nope");
+  io::eprint("nope");
 }
 "#,
     r#"
 fn pure_eprintln() {
-  io.eprintln("nope");
+  io::eprintln("nope");
 }
 "#,
     r#"
-use std.io.println;
+use std::io::println;
 fn pure_imported() {
   println("nope");
 }
@@ -312,52 +312,52 @@ fn e2e_native_zero_rc_leaks_and_stdlib_conventions() {
 
   // 2. Native zero-leak check: dynamic strings across split_once, strip_prefix, strip_suffix, join, and Io.
   let src = r#"
-use std.testing.{assert, assert_eq};
+use std::testing::{assert, assert_eq};
 
 extern "C" {
   fn gob_get_live_allocs() -> i64;
 }
 
 fn work_pure() {
-  let dyn_arg = string.append("--env=", "FOO=BAR");
+  let dyn_arg = string::append("--env=", "FOO=BAR");
   match dyn_arg.strip_prefix("--") {
-    Option.Some(rest) -> match rest.split_once("=") {
-      Option.Some((k, v)) -> {
+    Option::Some(rest) -> match rest.split_once("=") {
+      Option::Some((k, v)) -> {
         assert_eq(k, "env");
         assert_eq(v, "FOO=BAR");
       },
-      Option.None -> assert(false),
+      Option::None -> assert(false),
     },
-    Option.None -> assert(false),
+    Option::None -> assert(false),
   };
 
-  let empty_split_in = string.append("hello", "_world");
+  let empty_split_in = string::append("hello", "_world");
   match empty_split_in.split_once("") {
-    Option.Some((a, b)) -> {
+    Option::Some((a, b)) -> {
       assert_eq(a, "");
       assert_eq(b, "hello_world");
     },
-    Option.None -> assert(false),
+    Option::None -> assert(false),
   };
 
-  let miss = string.append("no_match", "_here");
+  let miss = string::append("no_match", "_here");
   match miss.split_once("=") {
-    Option.None -> (),
-    Option.Some(_) -> assert(false),
+    Option::None -> (),
+    Option::Some(_) -> assert(false),
   };
 
-  let fname = string.append("日本語", ".gob");
+  let fname = string::append("日本語", ".gob");
   match fname.strip_suffix(".gob") {
-    Option.Some(stem) -> assert_eq(stem, "日本語"),
-    Option.None -> assert(false),
+    Option::Some(stem) -> assert_eq(stem, "日本語"),
+    Option::None -> assert(false),
   };
 
   let parts: Vec[String] = [
-    string.append("one", "1"),
-    string.append("two", "2"),
-    string.append("three", "3")
+    string::append("one", "1"),
+    string::append("two", "2"),
+    string::append("three", "3")
   ];
-  let sep = string.append("-", "-");
+  let sep = string::append("-", "-");
   let joined = parts.join(sep);
   assert_eq(joined, "one1--two2--three3");
 }
@@ -384,31 +384,31 @@ fn main() with(Ffi) {
 
   // Also verify io.print / println / eprint / eprintln drop dynamic String arguments with 0 delta leaks.
   let io_leak_src = r#"
-use std.testing.assert_eq;
+use std::testing::assert_eq;
 
 extern "C" {
   fn gob_get_live_allocs() -> i64;
 }
 
 fn emit_dynamic() with(Console) {
-  io.print(string.append("a", "b"));
-  io.println(string.append("c", "d"));
-  io.eprint(string.append("e", "f"));
-  io.eprintln(string.append("g", "h"));
+  io::print(string::append("a", "b"));
+  io::println(string::append("c", "d"));
+  io::eprint(string::append("e", "f"));
+  io::eprintln(string::append("g", "h"));
 }
 
 fn emit_intercepted() {
   let _ = handle {
-    io.print(string.append("x", "1"));
-    io.println(string.append("x", "2"));
-    io.eprint(string.append("y", "1"));
-    io.eprintln(string.append("y", "2"));
+    io::print(string::append("x", "1"));
+    io::println(string::append("x", "2"));
+    io::eprint(string::append("y", "1"));
+    io::eprintln(string::append("y", "2"));
   } {
-    Console.print(_) -> resume(()),
-    Console.println(_) -> resume(()),
-    Console.eprint(_) -> resume(()),
-    Console.eprintln(_) -> resume(()),
-    Console.read_line() -> resume(""),
+    Console::print(_) -> resume(()),
+    Console::println(_) -> resume(()),
+    Console::eprint(_) -> resume(()),
+    Console::eprintln(_) -> resume(()),
+    Console::read_line() -> resume(""),
   };
 }
 
@@ -537,13 +537,13 @@ fn e2e_wasi_console_read_line_uses_fd_read_with_zero_gobln_host_imports() {
 
   let src = r#"
 fn main() with(Console) {
-  let l1 = Console.read_line();
-  let l2 = Console.read_line();
-  let l3 = Console.read_line();
-  let l4 = Console.read_line();
-  let l5 = Console.read_line();
-  let l6 = Console.read_line();
-  let l7 = Console.read_line();
+  let l1 = Console::read_line();
+  let l2 = Console::read_line();
+  let l3 = Console::read_line();
+  let l4 = Console::read_line();
+  let l5 = Console::read_line();
+  let l6 = Console::read_line();
+  let l7 = Console::read_line();
   println("[{l1}]");
   println("[{l2}]");
   println("[{l3}]");
@@ -581,7 +581,7 @@ fn main() with(Console) {
     .collect();
   assert!(
     host_imports.is_empty(),
-    "Console.read_line WASI module must not import gobln_host functions, found: {host_imports:?}"
+    "Console::read_line WASI module must not import gobln_host functions, found: {host_imports:?}"
   );
   assert!(
     module
@@ -684,7 +684,7 @@ fn main() with(Console) {
   let (stdout, live_allocs) = run_with_stdin(input.as_bytes(), 0).expect("run with valid stdin");
   let expected = format!("[first]\n[second]\n[]\n[]\n[{long_line}]\n[trailing-no-nl]\n[]\n");
   assert_eq!(stdout, expected);
-  assert_eq!(live_allocs, 0, "Console.read_line must not leak Wasm heap allocations");
+  assert_eq!(live_allocs, 0, "Console::read_line must not leak Wasm heap allocations");
 
   // Nonzero fd_read errno must trap cleanly
   let err_res = run_with_stdin(b"ignored\n", 29);
@@ -788,7 +788,7 @@ fn e2e_wasi_fs_read_to_string_imports_only_used_host_op() {
   let wasm_path = dir.join("read_file.wasm");
   fs::write(&data_path, "from-fs-ok").expect("write sample");
   let src = format!(
-    "use std.io.{{Console, Fs}};\nfn main() with(Console, Fs) {{\n  match Fs.read_to_string(\"{}\") {{\n    Ok(s) -> println(s),\n    Err(e) -> println(\"err:{{e.message}}\"),\n  }}\n}}\n",
+    "use std::io::{{Console, Fs}};\nfn main() with(Console, Fs) {{\n  match Fs::read_to_string(\"{}\") {{\n    Ok(s) -> println(s),\n    Err(e) -> println(\"err:{{e.message}}\"),\n  }}\n}}\n",
     data_path.display()
   );
   fs::write(&gob_path, src).expect("write gob");

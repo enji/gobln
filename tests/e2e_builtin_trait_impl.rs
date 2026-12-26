@@ -168,7 +168,7 @@ fn run_on_wasi_and_native(tag: &str, source: &str) -> String {
   let mut outputs = Vec::new();
   for target in ["wasi", "native"] {
     let out = Command::new(gob)
-      .args(["run", "--target", target, path.to_str().unwrap()])
+      .args(["run", "--no-cache", "--target", target, path.to_str().unwrap()])
       .output()
       .unwrap_or_else(|e| panic!("gob run --target {target} failed to launch: {e}"));
     assert!(
@@ -212,18 +212,18 @@ fn check_err_code(source: &str, expected_code: &str) -> String {
 #[test]
 fn positive_mixed_derive_and_custom_reversed_ord() {
   let src = r#"
-    use std.io.Console;
+    use std::io::Console;
 
     type Score = (val: i64) derive(Eq, Hash, Show);
 
     impl Ord for Score {
       fn cmp(a: Score, b: Score) -> Ordering {
         if a.val > b.val {
-          Ordering.Less
+          Ordering::Less
         } else if a.val < b.val {
-          Ordering.Greater
+          Ordering::Greater
         } else {
-          Ordering.Equal
+          Ordering::Equal
         }
       }
     }
@@ -232,15 +232,15 @@ fn positive_mixed_derive_and_custom_reversed_ord() {
       let hi = Score(val: 100);
       let lo = Score(val: 10);
       let same = Score(val: 100);
-      let c1 = match Ord.cmp(hi, lo) {
-        Ordering.Less -> "L",
-        Ordering.Equal -> "E",
-        Ordering.Greater -> "G",
+      let c1 = match Ord::cmp(hi, lo) {
+        Ordering::Less -> "L",
+        Ordering::Equal -> "E",
+        Ordering::Greater -> "G",
       };
-      let c2 = match Ord.cmp(hi, same) {
-        Ordering.Less -> "L",
-        Ordering.Equal -> "E",
-        Ordering.Greater -> "G",
+      let c2 = match Ord::cmp(hi, same) {
+        Ordering::Less -> "L",
+        Ordering::Equal -> "E",
+        Ordering::Greater -> "G",
       };
       println("{c1}:{c2}:{hi < lo}:{hi <= same}:{lo > hi}:{hi >= same}");
     }
@@ -253,9 +253,9 @@ fn positive_mixed_derive_and_custom_reversed_ord() {
 #[test]
 fn positive_custom_eq_and_hash_in_map_and_set() {
   let src = r#"
-    use std.io.Console;
-    use std.collections.map.Map;
-    use std.collections.set.Set;
+    use std::io::Console;
+    use std::collections::map::Map;
+    use std::collections::set::Set;
 
     type ModKey = (raw: i64);
 
@@ -272,14 +272,14 @@ fn positive_custom_eq_and_hash_in_map_and_set() {
     }
 
     fn main() with(Console) {
-      let m: Map[ModKey, String] = map.new();
+      let m: Map[ModKey, String] = map::new();
       let m = m.insert(ModKey(raw: 13), "thirteen");
       let m = m.insert(ModKey(raw: 23), "twenty-three");
       let v = match m.get(ModKey(raw: 3)) {
-        Option.Some(s) -> s,
-        Option.None -> "missing",
+        Option::Some(s) -> s,
+        Option::None -> "missing",
       };
-      let s: Set[ModKey] = set.new();
+      let s: Set[ModKey] = set::new();
       let s = s.insert(ModKey(raw: 7)).insert(ModKey(raw: 17)).insert(ModKey(raw: 27));
       println("{m.len()}:{v}:{s.len()}:{s.contains(ModKey(raw: 37))}");
     }
@@ -294,7 +294,7 @@ fn positive_custom_eq_and_hash_in_map_and_set() {
 #[test]
 fn positive_hasher_non_commutative_domain_sep_and_seeds() {
   let src = r#"
-    use std.io.Console;
+    use std::io::Console;
 
     type Point = (x: i64, y: i64);
     type PairStr = (a: String, b: String);
@@ -314,16 +314,16 @@ fn positive_hasher_non_commutative_domain_sep_and_seeds() {
     fn main() with(Console) {
       let p1 = Point(x: 1, y: 2);
       let p2 = Point(x: 2, y: 1);
-      let h1 = Hash.hash(p1);
-      let h2 = Hash.hash(p2);
-      let h1_stream = Hash.hash_into(p1, hasher.new()).finish();
+      let h1 = Hash::hash(p1);
+      let h2 = Hash::hash(p2);
+      let h1_stream = Hash::hash_into(p1, hasher::new()).finish();
 
-      let s1 = Hash.hash(PairStr(a: "ab", b: "c"));
-      let s2 = Hash.hash(PairStr(a: "a", b: "bc"));
+      let s1 = Hash::hash(PairStr(a: "ab", b: "c"));
+      let s2 = Hash::hash(PairStr(a: "a", b: "bc"));
 
-      let seed_a1 = hasher.new_seeded(42u64).write_i64(99).finish();
-      let seed_a2 = hasher.new_seeded(42u64).write_i64(99).finish();
-      let seed_b = hasher.new_seeded(43u64).write_i64(99).finish();
+      let seed_a1 = hasher::new_seeded(42u64).write_i64(99).finish();
+      let seed_a2 = hasher::new_seeded(42u64).write_i64(99).finish();
+      let seed_b = hasher::new_seeded(43u64).write_i64(99).finish();
 
       println("{h1 != h2}:{h1 == h1_stream}:{s1 != s2}:{seed_a1 == seed_a2}:{seed_a1 != seed_b}");
     }
@@ -336,8 +336,8 @@ fn positive_hasher_non_commutative_domain_sep_and_seeds() {
 #[test]
 fn positive_generic_impl_eq_and_hash_with_state_threading() {
   let src = r#"
-    use std.io.Console;
-    use std.collections.map.Map;
+    use std::io::Console;
+    use std::collections::map::Map;
 
     type Inner = (v: i64);
     type Wrapper[T] = (tag: u32, value: T);
@@ -362,23 +362,23 @@ fn positive_generic_impl_eq_and_hash_with_state_threading() {
 
     impl[T: Hash] Hash for Wrapper[T] {
       fn hash_into(w: Wrapper[T], h: Hasher) -> Hasher {
-        Hash.hash_into(w.value, h.write_u32(w.tag))
+        Hash::hash_into(w.value, h.write_u32(w.tag))
       }
     }
 
     fn main() with(Console) {
       let wi_eq = Wrapper(tag: 1u32, value: 10) == Wrapper(tag: 1u32, value: 10);
       let ws_eq = Wrapper(tag: 2u32, value: "hi") == Wrapper(tag: 2u32, value: "hi");
-      let m: Map[Wrapper[Inner], String] = map.new();
+      let m: Map[Wrapper[Inner], String] = map::new();
       let m = m.insert(Wrapper(tag: 3u32, value: Inner(v: 12)), "found");
       let hit = match m.get(Wrapper(tag: 3u32, value: Inner(v: 2))) {
-        Option.Some(s) -> s,
-        Option.None -> "miss",
+        Option::Some(s) -> s,
+        Option::None -> "miss",
       };
-      let h_str_a = Hash.hash(Wrapper(tag: 7u32, value: "alpha"));
-      let h_str_b = Hash.hash(Wrapper(tag: 7u32, value: "beta"));
-      let h_i64 = Hash.hash(Wrapper(tag: 1u32, value: 42));
-      let h_i64_manual = hasher.new().write_u32(1u32).write_i64(42).finish();
+      let h_str_a = Hash::hash(Wrapper(tag: 7u32, value: "alpha"));
+      let h_str_b = Hash::hash(Wrapper(tag: 7u32, value: "beta"));
+      let h_i64 = Hash::hash(Wrapper(tag: 1u32, value: 42));
+      let h_i64_manual = hasher::new().write_u32(1u32).write_i64(42).finish();
       println("{wi_eq}:{ws_eq}:{hit}:{h_str_a != h_str_b}:{h_i64 == h_i64_manual}");
     }
   "#;
@@ -390,7 +390,7 @@ fn positive_generic_impl_eq_and_hash_with_state_threading() {
 #[test]
 fn positive_custom_show_does_not_consume() {
   let src = r#"
-    use std.io.Console;
+    use std::io::Console;
 
     type Tag = (label: String, count: i64);
 
@@ -415,7 +415,7 @@ fn positive_custom_show_does_not_consume() {
 #[test]
 fn positive_custom_numeric_operators_and_sum_product() {
   let src = r#"
-    use std.io.Console;
+    use std::io::Console;
 
     type Vec2 = (x: i64, y: i64) derive(Eq, Show);
 
@@ -440,7 +440,7 @@ fn positive_custom_numeric_operators_and_sum_product() {
       let xs = [Vec2(x: 2, y: 3), Vec2(x: 4, y: 5)];
       let s = xs.sum();
       let p = xs.product();
-      let empty: Vec[Vec2] = vec.new();
+      let empty: Vec[Vec2] = vec::new();
       let es = empty.sum();
       let ep = empty.product();
       println("{c.x},{c.y}|{d.x},{d.y}|{e.x},{e.y}|{f.x},{f.y}|{s.x},{s.y}|{p.x},{p.y}|{es.x},{es.y}|{ep.x},{ep.y}");
@@ -454,8 +454,8 @@ fn positive_custom_numeric_operators_and_sum_product() {
 #[test]
 fn positive_custom_parse_and_parse_radix() {
   let src = r#"
-    use std.io.Console;
-    use std.string.ParseError;
+    use std::io::Console;
+    use std::string::ParseError;
 
     enum UserId {
       Id(u64),
@@ -464,8 +464,8 @@ fn positive_custom_parse_and_parse_radix() {
     impl Parse for UserId {
       fn parse(s: String) -> Result[UserId, ParseError] {
         match s.parse[u64]() {
-          Result.Ok(n) -> Result.Ok(UserId.Id(n)),
-          Result.Err(e) -> Result.Err(e),
+          Result::Ok(n) -> Result::Ok(UserId::Id(n)),
+          Result::Err(e) -> Result::Err(e),
         }
       }
     }
@@ -473,18 +473,18 @@ fn positive_custom_parse_and_parse_radix() {
     impl ParseRadix for UserId {
       fn parse_radix(s: String, radix: u32) -> Result[UserId, ParseError] {
         match s.parse_radix[u64](radix) {
-          Result.Ok(n) -> Result.Ok(UserId.Id(n)),
-          Result.Err(e) -> Result.Err(e),
+          Result::Ok(n) -> Result::Ok(UserId::Id(n)),
+          Result::Err(e) -> Result::Err(e),
         }
       }
     }
 
     fn show_res(r: Result[UserId, ParseError]) -> String {
       match r {
-        Result.Ok(u) -> match u {
-          UserId.Id(n) -> "ok:{n}",
+        Result::Ok(u) -> match u {
+          UserId::Id(n) -> "ok:{n}",
         },
-        Result.Err(e) -> "err:{e}",
+        Result::Err(e) -> "err:{e}",
       }
     }
 
@@ -498,15 +498,15 @@ fn positive_custom_parse_and_parse_radix() {
     }
   "#;
   let out = run_on_wasi_and_native("custom_parse", src);
-  assert_eq!(out, "ok:42|ok:42|err:ParseError.InvalidDigit|ok:255|err:ParseError.InvalidRadix");
+  assert_eq!(out, "ok:42|ok:42|err:ParseError::InvalidDigit|ok:255|err:ParseError::InvalidRadix");
   let _ = run_wasm_validate_and_exit(src);
 }
 
 #[test]
 fn positive_perceus_soundness_with_heap_fields_in_loops() {
   let src = r#"
-    use std.io.Console;
-    use std.string.ParseError;
+    use std::io::Console;
+    use std::string::ParseError;
 
     type NamedVal = (name: String, n: i64);
 
@@ -524,7 +524,7 @@ fn positive_perceus_soundness_with_heap_fields_in_loops() {
 
     impl Parse for NamedVal {
       fn parse(s: String) -> Result[NamedVal, ParseError] {
-        Result.Ok(NamedVal(name: s, n: 1))
+        Result::Ok(NamedVal(name: s, n: 1))
       }
     }
 
@@ -543,8 +543,8 @@ fn positive_perceus_soundness_with_heap_fields_in_loops() {
       let base = NamedVal(name: "item", n: 0);
       let acc = (0..10).fold(base, |cur, i| {
         let parsed = match "item".parse[NamedVal]() {
-          Result.Ok(v) -> v,
-          Result.Err(_) -> cur,
+          Result::Ok(v) -> v,
+          Result::Err(_) -> cur,
         };
         let _eq = cur == parsed;
         let _shown = "{parsed}";
@@ -646,7 +646,7 @@ fn negative_orphan_supertrait_purity_and_signatures() {
   fs::write(&mod_path, "type Foreign = (x: i64);\n").expect("write other_mod");
   let main_path = dir.join("main.gob");
   let main_src = r#"
-    use other_mod.Foreign;
+    use other_mod::Foreign;
     impl Eq for Foreign {
       fn eq(a: Foreign, b: Foreign) -> bool { a.x == b.x }
     }
@@ -667,7 +667,7 @@ fn negative_orphan_supertrait_purity_and_signatures() {
     r#"
       type NoEq = (x: i64);
       impl Ord for NoEq {
-        fn cmp(a: NoEq, b: NoEq) -> Ordering { Ordering.Equal }
+        fn cmp(a: NoEq, b: NoEq) -> Ordering { Ordering::Equal }
       }
     "#,
     E0303_UNSATISFIED_TRAIT_BOUND,
@@ -676,7 +676,7 @@ fn negative_orphan_supertrait_purity_and_signatures() {
   // Effectful `impl` method (with(...) clause & body call)
   check_err_code(
     r#"
-      use std.io.Console;
+      use std::io::Console;
       type A = (x: i64);
       impl Show for A {
         fn show(a: A) -> String with(Console) {
@@ -689,7 +689,7 @@ fn negative_orphan_supertrait_purity_and_signatures() {
   );
   check_err_code(
     r#"
-      use std.io.Console;
+      use std::io::Console;
       type A = (x: i64);
       impl Show for A {
         fn show(a: A) -> String {

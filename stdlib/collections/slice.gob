@@ -1,6 +1,6 @@
 //! Immutable RC-backed slice view `Slice[T]` over a contiguous `Vec[T]` buffer.
 //!
-//! Import with `use std.collections.slice.{self, Slice};` or `use std.collections.slice.Slice;`
+//! Import with `use std::collections::slice::{self, Slice};` or `use std::collections::slice::Slice;`
 //! (`Slice[T]` and the lowercase `slice` namespace are also available in the Prelude;
 //! `len(s)` and `is_empty(s)` also work as Prelude free functions).
 //! Lengths and indices are `usize`. All receiver operations also work via Controlled First-Argument ADL.
@@ -39,7 +39,7 @@ builtin fn to_vec[T](s: Slice[T]) -> Vec[T];
 ///
 /// # Examples
 /// ```gobln
-/// use std.collections.slice.{self, Slice};
+/// use std::collections::slice::{self, Slice};
 /// let xs: Vec[i64] = [10, 20, 30];
 /// let s = xs.slice(1usize, 3usize);
 /// assert_eq(s.get_or(0, -1), 20);

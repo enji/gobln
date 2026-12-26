@@ -1,5 +1,5 @@
-use std.io.Console;
-use std.sys.Sys;
+use std::io::Console;
+use std::sys::Sys;
 
 fn sum_squares(n: i64) -> i64 {
   if n <= 0 {
@@ -24,7 +24,7 @@ fn log_event(msg: String) with(Console) {
 
 fn check_code(code: i32) -> i32 with(Sys) {
   if code != 0i32 {
-    Sys.exit(code)
+    Sys::exit(code)
   } else {
     0i32
   }

@@ -91,8 +91,8 @@ fn assert_traps_on_both_targets(tag: &str, source: &str) {
 #[test]
 fn e2e_math_integer_and_modular_wasi_and_native() {
   let src = r#"
-use std.testing.{assert, assert_eq};
-use std.math.{
+use std::testing::{assert, assert_eq};
+use std::math::{
   abs_i64, gcd, lcm, extended_gcd, mod_inv, mod_pow, pow_u64, isqrt, icbrt, binomial
 };
 
@@ -210,7 +210,7 @@ fn main() with(Console) {
   assert_eq(binomial(66u64, 33u64), 7219428434016265740u64);
   assert_eq(binomial(67u64, 33u64), 14226520737620288370u64);
 
-  Console.println("int_math_ok");
+  Console::println("int_math_ok");
 }
 "#;
   run_both_targets("int_math", src, "int_math_ok\n");
@@ -219,20 +219,20 @@ fn main() with(Console) {
 #[test]
 fn e2e_math_bit_intrinsics_wasi_and_native() {
   let src = r#"
-use std.testing.assert_eq;
-use std.math.{popcount, leading_zeros, trailing_zeros, next_power_of_two};
+use std::testing::assert_eq;
+use std::math::{popcount, leading_zeros, trailing_zeros, next_power_of_two};
 
 fn main() with(Console) {
   // u32 overloads (unqualified, qualified Math.*, and pipeline)
   assert_eq(popcount(0u32), 0u32);
   assert_eq(popcount(0b101101u32), 4u32);
-  assert_eq(math.popcount(4294967295u32), 32u32);
+  assert_eq(math::popcount(4294967295u32), 32u32);
   assert_eq(0b111000u32.popcount(), 3u32);
 
   assert_eq(leading_zeros(0u32), 32u32);
   assert_eq(leading_zeros(1u32), 31u32);
-  assert_eq(math.leading_zeros(2147483648u32), 0u32);
-  assert_eq(16u32.(math.leading_zeros)(), 27u32);
+  assert_eq(math::leading_zeros(2147483648u32), 0u32);
+  assert_eq(16u32.(math::leading_zeros)(), 27u32);
 
   assert_eq(trailing_zeros(0u32), 32u32);
   assert_eq(trailing_zeros(1u32), 0u32);
@@ -282,7 +282,7 @@ fn main() with(Console) {
   assert_eq(next_power_of_two(17usize), 32usize);
   assert_eq(next_power_of_two(9223372036854775808usize), 9223372036854775808usize);
 
-  Console.println("bit_intrinsics_ok");
+  Console::println("bit_intrinsics_ok");
 }
 "#;
   run_both_targets("bit_intrinsics", src, "bit_intrinsics_ok\n");
@@ -291,8 +291,8 @@ fn main() with(Console) {
 #[test]
 fn e2e_math_f64_wasi_and_native() {
   let src = r#"
-use std.testing.{assert, assert_eq};
-use std.math.{
+use std::testing::{assert, assert_eq};
+use std::math::{
   PI, TAU, E, sqrt, cbrt, hypot, lerp, to_radians, to_degrees,
   floor, ceil, round, abs, ln, log2, log10, exp, sin, cos, tan, atan2
 };
@@ -306,9 +306,9 @@ fn main() with(Console) {
   assert(approx(PI, 3.141592653589793, 1.0e-15));
   assert(approx(TAU, 2.0 * PI, 1.0e-15));
   assert(approx(E, 2.718281828459045, 1.0e-15));
-  assert_eq(math.PI, PI);
-  assert_eq(math.TAU, TAU);
-  assert_eq(math.E, E);
+  assert_eq(math::PI, PI);
+  assert_eq(math::TAU, TAU);
+  assert_eq(math::E, E);
 
   // sqrt, cbrt, hypot, lerp, angle conversion
   assert_eq(sqrt(9.0), 3.0);
@@ -383,7 +383,7 @@ fn main() with(Console) {
   assert(approx(atan2(0.0, -1.0), PI, 1.0e-14));
   assert(approx(atan2(0.0, 1.0), 0.0, 1.0e-15));
 
-  Console.println("f64_math_ok");
+  Console::println("f64_math_ok");
 }
 "#;
   run_both_targets("f64_math", src, "f64_math_ok\n");
@@ -394,39 +394,39 @@ fn e2e_math_traps_wasi_and_native() {
   let cases: &[(&str, &str)] = &[
     (
       "abs_i64_min",
-      "use std.math.abs_i64; fn main() { let _ = abs_i64(-9223372036854775807 - 1); }",
+      "use std::math::abs_i64; fn main() { let _ = abs_i64(-9223372036854775807 - 1); }",
     ),
     (
       "lcm_overflow",
-      "use std.math.lcm; fn main() { let _ = lcm(9223372036854775808u64, 3u64); }",
+      "use std::math::lcm; fn main() { let _ = lcm(9223372036854775808u64, 3u64); }",
     ),
     (
       "mod_inv_zero",
-      "use std.math.mod_inv; fn main() { let _ = mod_inv(3u64, 0u64); }",
+      "use std::math::mod_inv; fn main() { let _ = mod_inv(3u64, 0u64); }",
     ),
     (
       "mod_pow_zero",
-      "use std.math.mod_pow; fn main() { let _ = mod_pow(2u64, 3u64, 0u64); }",
+      "use std::math::mod_pow; fn main() { let _ = mod_pow(2u64, 3u64, 0u64); }",
     ),
     (
       "pow_u64_overflow",
-      "use std.math.pow_u64; fn main() { let _ = pow_u64(2u64, 64u32); }",
+      "use std::math::pow_u64; fn main() { let _ = pow_u64(2u64, 64u32); }",
     ),
     (
       "binomial_overflow",
-      "use std.math.binomial; fn main() { let _ = binomial(68u64, 34u64); }",
+      "use std::math::binomial; fn main() { let _ = binomial(68u64, 34u64); }",
     ),
     (
       "next_pow2_u32_overflow",
-      "use std.math.next_power_of_two; fn main() { let _ = next_power_of_two(2147483649u32); }",
+      "use std::math::next_power_of_two; fn main() { let _ = next_power_of_two(2147483649u32); }",
     ),
     (
       "next_pow2_u64_overflow",
-      "use std.math.next_power_of_two; fn main() { let _ = next_power_of_two(9223372036854775809u64); }",
+      "use std::math::next_power_of_two; fn main() { let _ = next_power_of_two(9223372036854775809u64); }",
     ),
     (
       "next_pow2_usize_overflow",
-      "use std.math.next_power_of_two; fn main() { let _ = next_power_of_two(9223372036854775809usize); }",
+      "use std::math::next_power_of_two; fn main() { let _ = next_power_of_two(9223372036854775809usize); }",
     ),
   ];
 
@@ -438,19 +438,19 @@ fn e2e_math_traps_wasi_and_native() {
 #[test]
 fn e2e_math_module_and_multi_imports_wasi_and_native() {
   let src = r#"
-use std.testing.assert_eq;
-use std.math.gcd;
-use std.math.lcm;
-use std.math.PI;
+use std::testing::assert_eq;
+use std::math::gcd;
+use std::math::lcm;
+use std::math::PI;
 
 fn main() with(Console) {
   assert_eq(gcd(24u64, 36u64), 12u64);
   assert_eq(lcm(4u64, 6u64), 12u64);
-  assert_eq(math.gcd(15u64, 25u64), 5u64);
-  assert_eq(math.popcount(0b1011u32), 3u32);
-  assert_eq(math.PI, PI);
-  assert_eq(math.round(-2.5), -3.0);
-  Console.println("imports_ok");
+  assert_eq(math::gcd(15u64, 25u64), 5u64);
+  assert_eq(math::popcount(0b1011u32), 3u32);
+  assert_eq(math::PI, PI);
+  assert_eq(math::round(-2.5), -3.0);
+  Console::println("imports_ok");
 }
 "#;
   run_both_targets("math_imports", src, "imports_ok\n");
@@ -478,7 +478,7 @@ fn regression_no_stdlib_pub_no_math_dunder_and_direct_builtin_ir() {
         line_no + 1
       );
     }
-    if mod_path == "std.math" {
+    if mod_path == "std::math" {
       assert!(
         !source.contains("__"),
         "stdlib/math.gob must not declare or call internal `__*` helpers"
@@ -496,10 +496,10 @@ fn regression_no_stdlib_pub_no_math_dunder_and_direct_builtin_ir() {
   //    builtins must not leak into Prelude; wrong operand type on overloaded bit intrinsics
   //    must fail with E0202_TYPE_MISMATCH.
   for bad_call in [
-    "use std.math; fn main() { let _ = math.__popcount_u64(1u64); }",
-    "use std.math; fn main() { let _ = math.__leading_zeros_u32(1u32); }",
-    "use std.math; fn main() { let _ = math.__sqrt(4.0); }",
-    "use std.math; fn main() { let _ = math.__mul_mod_u64(2u64, 3u64, 5u64); }",
+    "use std::math; fn main() { let _ = math::__popcount_u64(1u64); }",
+    "use std::math; fn main() { let _ = math::__leading_zeros_u32(1u32); }",
+    "use std::math; fn main() { let _ = math::__sqrt(4.0); }",
+    "use std::math; fn main() { let _ = math::__mul_mod_u64(2u64, 3u64, 5u64); }",
     "fn main() { let _ = sqrt(4.0); }",
     "fn main() { let _ = popcount(1u32); }",
   ] {
@@ -511,7 +511,7 @@ fn regression_no_stdlib_pub_no_math_dunder_and_direct_builtin_ir() {
     );
   }
 
-  let wrong_ty = "use std.math.popcount; fn main() { let _ = popcount(42); }";
+  let wrong_ty = "use std::math::popcount; fn main() { let _ = popcount(42); }";
   let ast = parse_source("wrong_ty.gob", wrong_ty).expect("parse");
   let errs = gobln::check_program("wrong_ty.gob", wrong_ty, &ast).expect_err("must reject i64");
   assert!(
@@ -522,7 +522,7 @@ fn regression_no_stdlib_pub_no_math_dunder_and_direct_builtin_ir() {
   // 3. Direct overloaded `builtin fn` calls must lower directly to typed IR intrinsics with
   //    ZERO wrapper `IrInst::Call` instructions.
   let direct_src = r#"
-use std.math.{popcount, leading_zeros, trailing_zeros, sqrt, atan2};
+use std::math::{popcount, leading_zeros, trailing_zeros, sqrt, atan2};
 
 fn demo(a: u32, b: u64, c: usize, x: f64, y: f64) -> f64 {
   let p = popcount(a);
@@ -539,7 +539,7 @@ fn demo(a: u32, b: u64, c: usize, x: f64, y: f64) -> f64 {
   let insts: Vec<&IrInst> = demo_fn.blocks.iter().flat_map(|b| b.insts.iter()).collect();
   assert!(
     !insts.iter().any(|i| matches!(i, IrInst::Call { .. })),
-    "direct `std.math` builtin calls must not emit wrapper `IrInst::Call`: {insts:?}"
+    "direct `std::math` builtin calls must not emit wrapper `IrInst::Call`: {insts:?}"
   );
   assert!(insts.iter().any(|i| matches!(
     i,

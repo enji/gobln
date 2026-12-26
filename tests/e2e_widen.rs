@@ -125,7 +125,7 @@ fn run_wasm_checked(src: &str) -> (i32, String, i32) {
 #[test]
 fn widen_all_lossless_pairs_wasm_and_llvm_parity() {
   let src = r#"
-use std.testing.assert;
+use std::testing::assert;
 
 fn check_runtime(a8: u8, a16: u16, a32: u32, s32: i32, uz: usize, f: f32, negz: f32) {
   // Unsigned -> wider unsigned (zext: 255u8 MUST NOT sign-extend!)
@@ -187,7 +187,7 @@ fn main() with(Console) {
   let negz = bitcast[f32](0x8000_0000u32);
   check_runtime(255u8, 65535u16, 4294967295u32, -2147483648i32, 4294967295usize, 2.5f32, negz);
   check_const_folded();
-  Console.println("widen_ok");
+  Console::println("widen_ok");
 }
 "#;
   let (code, wout, live) = run_wasm_checked(src);

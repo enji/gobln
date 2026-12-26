@@ -1,6 +1,6 @@
 //! Dense fixed-length bitset backed by `Vec[u64]` with zero-masked trailing bits.
 //!
-//! `bitset.len(bs)` returns the fixed bit width (distinct from `bitset.count_ones(bs)`).
+//! `bitset::len(bs)` returns the fixed bit width (distinct from `bitset::count_ones(bs)`).
 //! All `BitSet` operations also work via Controlled First-Argument ADL
 //! (e.g., `bs.set(3usize).count_ones()`).
 
@@ -8,9 +8,9 @@
 ///
 /// # Examples
 /// ```gobln
-/// use std.collections.bitset;
-/// use std.collections.bitset.BitSet;
-/// let bs = bitset.new(65usize).set(0usize).set(64usize);
+/// use std::collections::bitset;
+/// use std::collections::bitset::BitSet;
+/// let bs = bitset::new(65usize).set(0usize).set(64usize);
 /// assert_eq(bs.len(), 65usize);
 /// assert_eq(bs.count_ones(), 2usize);
 /// assert_eq(bs.next_set_bit(1usize), Some(64usize));
@@ -46,7 +46,7 @@ fn new(len: usize) -> BitSet {
     BitSet(words: empty, len: 0usize)
   } else {
     let num_words = (len + 63usize) / 64usize;
-    BitSet(words: vec.repeat(0u64, num_words), len: len)
+    BitSet(words: vec::repeat(0u64, num_words), len: len)
   }
 }
 
@@ -62,12 +62,12 @@ fn ones(len: usize) -> BitSet {
   } else {
     let num_words = (len + 63usize) / 64usize;
     let rem = len % 64usize;
-    let full = vec.repeat(~0u64, num_words);
+    let full = vec::repeat(~0u64, num_words);
     if rem == 0usize {
       BitSet(words: full, len: len)
     } else {
       let tail_mask = (1u64 << (rem as u64)) - 1u64;
-      BitSet(words: vec.set(full, num_words - 1usize, tail_mask), len: len)
+      BitSet(words: vec::set(full, num_words - 1usize, tail_mask), len: len)
     }
   }
 }
@@ -83,7 +83,7 @@ fn len(bs: BitSet) -> usize {
 /// Returns the bit value at `idx`.
 ///
 /// # Traps
-/// Traps at runtime if `idx >= BitSet.len(bs)`.
+/// Traps at runtime if `idx >= BitSet::len(bs)`.
 fn get(bs: BitSet, idx: usize) -> bool
   requires idx < bs.len
 {
@@ -94,7 +94,7 @@ fn get(bs: BitSet, idx: usize) -> bool
 /// Sets bit `idx` to `1`.
 ///
 /// # Traps
-/// Traps at runtime if `idx >= BitSet.len(bs)`.
+/// Traps at runtime if `idx >= BitSet::len(bs)`.
 ///
 /// # FBIP
 /// Mutates the backing `Vec[u64]` word in-place when `bs` is uniquely owned (`rc == 1`).
@@ -105,13 +105,13 @@ fn set(bs: BitSet, idx: usize) -> BitSet
   let w = bs.words;
   let wi = idx / 64usize;
   let mask = 1u64 << ((idx % 64usize) as u64);
-  BitSet(words: vec.update(w, wi, |word| word | mask), len: n)
+  BitSet(words: vec::update(w, wi, |word| word | mask), len: n)
 }
 
 /// Clears bit `idx` to `0`.
 ///
 /// # Traps
-/// Traps at runtime if `idx >= BitSet.len(bs)`.
+/// Traps at runtime if `idx >= BitSet::len(bs)`.
 ///
 /// # FBIP
 /// Mutates the backing `Vec[u64]` word in-place when `bs` is uniquely owned (`rc == 1`).
@@ -122,13 +122,13 @@ fn clear(bs: BitSet, idx: usize) -> BitSet
   let w = bs.words;
   let wi = idx / 64usize;
   let mask = ~(1u64 << ((idx % 64usize) as u64));
-  BitSet(words: vec.update(w, wi, |word| word & mask), len: n)
+  BitSet(words: vec::update(w, wi, |word| word & mask), len: n)
 }
 
 /// Flips bit `idx`.
 ///
 /// # Traps
-/// Traps at runtime if `idx >= BitSet.len(bs)`.
+/// Traps at runtime if `idx >= BitSet::len(bs)`.
 ///
 /// # FBIP
 /// Mutates the backing `Vec[u64]` word in-place when `bs` is uniquely owned (`rc == 1`).
@@ -139,7 +139,7 @@ fn toggle(bs: BitSet, idx: usize) -> BitSet
   let w = bs.words;
   let wi = idx / 64usize;
   let mask = 1u64 << ((idx % 64usize) as u64);
-  BitSet(words: vec.update(w, wi, |word| word ^ mask), len: n)
+  BitSet(words: vec::update(w, wi, |word| word ^ mask), len: n)
 }
 
 /// Counts the number of `1` bits in `bs`.
@@ -164,18 +164,18 @@ fn count_zeros(bs: BitSet) -> usize {
 /// `O((len - from) / 64)` scanning full `u64` words.
 fn next_set_bit(bs: BitSet, from: usize) -> Option[usize] {
   if from >= bs.len {
-    Option.None
+    Option::None
   } else {
     let start_word = from / 64usize;
     let start_bit = from % 64usize;
     let first_mask = ~0u64 << (start_bit as u64);
-    let nwords = vec.len(bs.words);
-    let none: Option[usize] = Option.None;
+    let nwords = vec::len(bs.words);
+    let none: Option[usize] = Option::None;
     (start_word..nwords).foldb(none, |_, wi| {
       let w0 = bs.words[wi];
       let w = if wi == start_word { w0 & first_mask } else { w0 };
       if w != 0u64 {
-        Stop(Option.Some(wi * 64usize + _ctz_u64(w)))
+        Stop(Option::Some(wi * 64usize + _ctz_u64(w)))
       } else {
         Continue(none)
       }
@@ -189,20 +189,20 @@ fn next_set_bit(bs: BitSet, from: usize) -> Option[usize] {
 /// `O((len - from) / 64)` scanning inverted `u64` words.
 fn next_clear_bit(bs: BitSet, from: usize) -> Option[usize] {
   if from >= bs.len {
-    Option.None
+    Option::None
   } else {
     let start_word = from / 64usize;
     let start_bit = from % 64usize;
     let first_mask = ~0u64 << (start_bit as u64);
-    let nwords = vec.len(bs.words);
-    let none: Option[usize] = Option.None;
+    let nwords = vec::len(bs.words);
+    let none: Option[usize] = Option::None;
     (start_word..nwords).foldb(none, |_, wi| {
       let inv = ~bs.words[wi];
       let w = if wi == start_word { inv & first_mask } else { inv };
       if w != 0u64 {
         let idx = wi * 64usize + _ctz_u64(w);
         if idx < bs.len {
-          Stop(Option.Some(idx))
+          Stop(Option::Some(idx))
         } else {
           Stop(none)
         }
@@ -216,7 +216,7 @@ fn next_clear_bit(bs: BitSet, from: usize) -> Option[usize] {
 /// Computes the bitwise AND of equal-length bitsets `a` and `b`.
 ///
 /// # Traps
-/// Traps at runtime if `BitSet.len(a) != BitSet.len(b)`.
+/// Traps at runtime if `BitSet::len(a) != BitSet::len(b)`.
 ///
 /// # FBIP
 /// Updates `a`'s backing `Vec[u64]` in-place when `a` is uniquely owned (`rc == 1`).
@@ -226,15 +226,15 @@ fn and(a: BitSet, b: BitSet) -> BitSet
   let n = a.len;
   let aw = a.words;
   let bw = b.words;
-  let nwords = vec.len(bw);
-  let res = (0usize..nwords).fold(aw, |acc, i| vec.update(acc, i, |w| w & bw[i]));
+  let nwords = vec::len(bw);
+  let res = (0usize..nwords).fold(aw, |acc, i| vec::update(acc, i, |w| w & bw[i]));
   BitSet(words: res, len: n)
 }
 
 /// Computes the bitwise OR of equal-length bitsets `a` and `b`.
 ///
 /// # Traps
-/// Traps at runtime if `BitSet.len(a) != BitSet.len(b)`.
+/// Traps at runtime if `BitSet::len(a) != BitSet::len(b)`.
 ///
 /// # FBIP
 /// Updates `a`'s backing `Vec[u64]` in-place when `a` is uniquely owned (`rc == 1`).
@@ -244,15 +244,15 @@ fn or(a: BitSet, b: BitSet) -> BitSet
   let n = a.len;
   let aw = a.words;
   let bw = b.words;
-  let nwords = vec.len(bw);
-  let res = (0usize..nwords).fold(aw, |acc, i| vec.update(acc, i, |w| w | bw[i]));
+  let nwords = vec::len(bw);
+  let res = (0usize..nwords).fold(aw, |acc, i| vec::update(acc, i, |w| w | bw[i]));
   BitSet(words: res, len: n)
 }
 
 /// Computes the bitwise XOR of equal-length bitsets `a` and `b`.
 ///
 /// # Traps
-/// Traps at runtime if `BitSet.len(a) != BitSet.len(b)`.
+/// Traps at runtime if `BitSet::len(a) != BitSet::len(b)`.
 ///
 /// # FBIP
 /// Updates `a`'s backing `Vec[u64]` in-place when `a` is uniquely owned (`rc == 1`).
@@ -262,7 +262,7 @@ fn xor(a: BitSet, b: BitSet) -> BitSet
   let n = a.len;
   let aw = a.words;
   let bw = b.words;
-  let nwords = vec.len(bw);
-  let res = (0usize..nwords).fold(aw, |acc, i| vec.update(acc, i, |w| w ^ bw[i]));
+  let nwords = vec::len(bw);
+  let res = (0usize..nwords).fold(aw, |acc, i| vec::update(acc, i, |w| w ^ bw[i]));
   BitSet(words: res, len: n)
 }

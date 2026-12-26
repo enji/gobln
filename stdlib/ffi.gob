@@ -4,10 +4,10 @@
 //   RawPtr                                (opaque C pointer)
 //   OutBuf[T]                             (C out-parameter pointer slot `T*`)
 //   ManagedPtr                            (FBIP RC-managed C handle with automatic C destructor)
-//   Ffi.with_c_str(s, |ptr| { ... })      (scoped NUL-terminated C string)
-//   Ffi.with_slice(v, |ptr, len| { ... }) (zero-copy Vec[T] pointer + length)
-//   Ffi.out_ptr[T]() -> OutBuf[T]
-//   Ffi.read_out(buf: OutBuf[T]) -> T
-//   Ffi.manage(raw: RawPtr, free_fn) -> ManagedPtr
-//   Ffi.managed_raw(m: ManagedPtr) -> RawPtr
-//   Ffi.ptr_is_null(p: RawPtr) -> bool
+//   Ffi::with_c_str(s, |ptr| { ... })      (scoped NUL-terminated C string)
+//   Ffi::with_slice(v, |ptr, len| { ... }) (zero-copy Vec[T] pointer + length)
+//   Ffi::out_ptr[T]() -> OutBuf[T]
+//   Ffi::read_out(buf: OutBuf[T]) -> T
+//   Ffi::manage(raw: RawPtr, free_fn) -> ManagedPtr
+//   Ffi::managed_raw(m: ManagedPtr) -> RawPtr
+//   Ffi::ptr_is_null(p: RawPtr) -> bool

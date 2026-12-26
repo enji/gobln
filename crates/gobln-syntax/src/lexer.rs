@@ -353,7 +353,7 @@ impl<'a> Lexer<'a> {
             "lexer",
           )
           .with_hint(
-            "Use dot-call chaining instead: `expr.fn(args)` or `expr.(mod.fn)(args)` for module-qualified functions.",
+            "Use dot-call chaining instead: `expr.fn(args)` or `expr.(mod::fn)(args)` for module-qualified functions.",
           ),
         );
         return None;
@@ -400,24 +400,10 @@ impl<'a> Lexer<'a> {
       b':' => {
         if self.peek() == Some(b':') {
           self.pos += 1;
-          self.diagnostics.push(
-            Diagnostic::new(
-              E0109_FORBIDDEN_CONSTRUCT,
-              "`::` path separator is forbidden in gobln",
-              self.file,
-              self.span(start, self.pos),
-              self.line_index,
-              "lexer",
-            )
-            .with_expected("`.`")
-            .with_actual("`::`")
-            .with_hint(
-              "Use unified `.` path separator with case-based resolution, e.g. `Color.Red`, `Option.Some(v)`, or `vec.push`.",
-            ),
-          );
-          return None;
+          TokenKind::ColonColon
+        } else {
+          TokenKind::Colon
         }
-        TokenKind::Colon
       }
       b'.' => {
         if self.peek() == Some(b'.') {

@@ -498,6 +498,8 @@ pub enum ExprKind {
     base: Box<Expr>,
     field: String,
   },
+  /// Static `::`-separated path (e.g. `vec::push`, `std::math::PI`, `math::gcd`).
+  Path(Vec<String>),
   TupleIndex {
     base: Box<Expr>,
     index: usize,

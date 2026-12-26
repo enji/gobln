@@ -146,22 +146,22 @@ fn run_wasm_checked(src: &str) -> (i32, String, i32) {
 #[test]
 fn e2e_grid_coords_entries_and_cartesian_both_targets() {
   let src = r#"
-use std.collections.grid.{self, Grid};
-use std.testing.{assert, assert_eq};
+use std::collections::grid::{self, Grid};
+use std::testing::{assert, assert_eq};
 
 test "grid.coords non-square row-major (x, y), empty, guard, foldb, count, any, all" {
-  let g = grid.new[i64](3, 2, 0);
+  let g = grid::new[i64](3, 2, 0);
 
   let cs = g.coords().collect(|p| p);
   assert_eq(cs, [(0, 0), (1, 0), (2, 0), (0, 1), (1, 1), (2, 1)]);
 
-  let cs_mod = grid.coords(g).collect(|p| p);
+  let cs_mod = grid::coords(g).collect(|p| p);
   assert_eq(cs_mod, cs);
 
   // Empty grids
-  assert_eq(grid.new[i64](0, 0, 0).coords().collect(|p| p), []);
-  assert_eq(grid.new[i64](0, 3, 0).coords().collect(|p| p), []);
-  assert_eq(grid.new[i64](3, 0, 0).coords().collect(|p| p), []);
+  assert_eq(grid::new[i64](0, 0, 0).coords().collect(|p| p), []);
+  assert_eq(grid::new[i64](0, 3, 0).coords().collect(|p| p), []);
+  assert_eq(grid::new[i64](3, 0, 0).coords().collect(|p| p), []);
 
   // guard(cond);
   let filtered = g.coords().collect(|(x, y)| {
@@ -185,7 +185,7 @@ test "grid.coords non-square row-major (x, y), empty, guard, foldb, count, any, 
 }
 
 test "grid.entries non-square row-major (x, y, val), find_map, empty, guard, local return" {
-  let g0 = grid.new[i64](3, 2, 0);
+  let g0 = grid::new[i64](3, 2, 0);
   let g = g0.coords().fold(g0, |acc, (x, y)| {
     acc.set(x, y, (10 * y + x) as i64)
   });
@@ -199,7 +199,7 @@ test "grid.entries non-square row-major (x, y, val), find_map, empty, guard, loc
     (1, 1, 11),
     (2, 1, 12),
   ]);
-  assert_eq(grid.entries(g).collect(|e| e), es);
+  assert_eq(grid::entries(g).collect(|e| e), es);
 
   // Proves row-major (x=1, y=0) is visited before (x=0, y=1)
   let hit = g.entries().find_map(|(x, y, v)| {
@@ -211,9 +211,9 @@ test "grid.entries non-square row-major (x, y, val), find_map, empty, guard, loc
   assert_eq(hit, Some((1, 0)));
 
   // Empty grids
-  assert_eq(grid.new[i64](0, 0, 0).entries().collect(|e| e), []);
-  assert_eq(grid.new[i64](0, 3, 0).entries().collect(|e| e), []);
-  assert_eq(grid.new[i64](3, 0, 0).entries().collect(|e| e), []);
+  assert_eq(grid::new[i64](0, 0, 0).entries().collect(|e| e), []);
+  assert_eq(grid::new[i64](0, 3, 0).entries().collect(|e| e), []);
+  assert_eq(grid::new[i64](3, 0, 0).entries().collect(|e| e), []);
 
   // guard(cond);
   let evens = g.entries().collect(|(x, y, v)| {
@@ -328,8 +328,8 @@ fn e2e_cartesian_and_grid_entries_rc_safety_wasm_and_native() {
   // 1. Core Wasm: verify cartesian over Vec[String] x Vec[String] (full scan, early exit, empty-inner skip)
   // and Grid[i64] entries/coords leak ZERO allocations on Wasmtime!
   let wasm_src = r#"
-use std.collections.grid.{self, Grid};
-use std.io.Console;
+use std::collections::grid::{self, Grid};
+use std::io::Console;
 
 fn cart_rc_work() -> usize {
   let xs: Vec[String] = ["alpha".append("-1"), "beta".append("-2"), "gamma".append("-3")];
@@ -367,7 +367,7 @@ fn cart_rc_work() -> usize {
 }
 
 fn grid_rc_work() -> i64 {
-  let g0 = grid.new[i64](10, 12, 0);
+  let g0 = grid::new[i64](10, 12, 0);
   let g = g0.coords().fold(g0, |acc, (x, y)| acc.set(x, y, (y * 10 + x) as i64));
   let s1 = g.entries().fold(0, |acc, (_, _, v)| acc + v);
   let s2 = match g.entries().find_map(|(x, y, v)| if v == 55 { Some((x + y) as i64) } else { None }) {
@@ -381,7 +381,7 @@ fn grid_rc_work() -> i64 {
 fn main() with(Console) {
   let a = cart_rc_work();
   let b = grid_rc_work();
-  Console.println("{a},{b}");
+  Console::println("{a},{b}");
 }
 "#;
   let (code, stdout, live) = run_wasm_checked(wasm_src);
@@ -396,11 +396,11 @@ fn main() with(Console) {
 
   // Also confirm ZERO Wasm RC leaks for scalar cartesian + grid.coords + grid.entries!
   let wasm_scalar_rc = r#"
-use std.collections.grid.{self, Grid};
-use std.io.Console;
+use std::collections::grid::{self, Grid};
+use std::io::Console;
 
 fn main() with(Console) {
-  let g0 = grid.new[i64](10, 12, 0);
+  let g0 = grid::new[i64](10, 12, 0);
   let g = g0.coords().fold(g0, |acc, (x, y)| acc.set(x, y, (y * 10 + x) as i64));
   let s1 = g.entries().fold(0, |acc, (_, _, v)| acc + v);
   let s2 = match g.entries().find_map(|(x, y, v)| if v == 55 { Some((x + y) as i64) } else { None }) {
@@ -411,7 +411,7 @@ fn main() with(Console) {
     if a == 3 && b == 2 { Stop(acc) } else { Continue(acc + a + b) }
   });
   let s4 = match cartesian(0.., 0..0).find(|_| true) { Some(_) -> 1, None -> 0 };
-  Console.println("{s1},{s2},{s3},{s4}");
+  Console::println("{s1},{s2},{s3},{s4}");
 }
 "#;
   let (c2, out2, live2) = run_wasm_checked(wasm_scalar_rc);
@@ -421,9 +421,9 @@ fn main() with(Console) {
 
   // 2. Native LLVM: verify ZERO RC leaks across Vec[String] x Vec[String] AND 120-cell Grid[String].entries()!
   let native_src = r#"
-use std.collections.grid.{self, Grid};
-use std.io.Console;
-use std.testing.assert;
+use std::collections::grid::{self, Grid};
+use std::io::Console;
+use std::testing::assert;
 
 extern "C" {
   fn gob_get_live_allocs() -> i64;
@@ -474,14 +474,14 @@ fn main() with(Ffi, Console) {
   let b1 = gob_get_live_allocs();
   assert(b1 == b0);
 
-  let g0 = grid.new[String](10, 12, "init");
+  let g0 = grid::new[String](10, 12, "init");
   let g = g0.coords().fold(g0, |acc, (x, y)| acc.set(x, y, "c-{x}-{y}"));
   let gb0 = gob_get_live_allocs();
   let b = grid_string_entries_work(g);
   let gb1 = gob_get_live_allocs();
   assert(g.width() == 10 && gb1 == gb0);
 
-  Console.println("{a},{b}");
+  Console::println("{a},{b}");
 }
 "#;
   let dir = fresh_temp_dir("rc_native");
@@ -560,10 +560,10 @@ fn gob_doc_renders_coords_entries_and_cartesian() {
     })
     .collect();
   let stdlib = extract_stdlib(&root, &files).expect("extract_stdlib ok");
-  let iter_mod = stdlib.module("std.iter").expect("std.iter exists");
+  let iter_mod = stdlib.module("std::iter").expect("std::iter exists");
   assert!(
     iter_mod.items.iter().any(|i| i.name == "cartesian"),
-    "missing `cartesian` in std.iter docs"
+    "missing `cartesian` in std::iter docs"
   );
   let md = render_ai_markdown(&stdlib);
   assert!(md.contains("builtin fn coords[T](g: Grid[T]) -> Vec[(usize, usize)]"));

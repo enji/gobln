@@ -22,9 +22,9 @@ mod tests {
   #[test]
   fn parses_shebang_use_defaults_dot_paths_ranges_and_pipeline() {
     let src = r#"#!/usr/bin/env -S gob run
-      use std.collections.map.Map;
-      use std.collections.vec.{collect, fold};
-      use net.http.Client as HttpClient;
+      use std::collections::map::Map;
+      use std::collections::vec::{collect, fold};
+      use net::http::Client as HttpClient;
 
       type Point = (x: i64, y: i64) derive(Eq, Ord, Show);
       type OptSpec = (short: Option[char] = None, help: String = "");
@@ -43,9 +43,9 @@ mod tests {
         let x = 5.add(3);
         let f = 0.5;
         match cmd {
-          Command.Quit -> p.x + arr[0] + x,
-          Command.Move(mx, my) -> mx + my,
-          Command.Echo(_) -> 0,
+          Command::Quit -> p.x + arr[0] + x,
+          Command::Move(mx, my) -> mx + my,
+          Command::Echo(_) -> 0,
         }
       }
     "#;
@@ -59,13 +59,13 @@ mod tests {
       ("fn main() -> i64 { while true { 1 } }", E0109_FORBIDDEN_CONSTRUCT),
       ("fn main() -> i64 { break }", E0109_FORBIDDEN_CONSTRUCT),
       ("fn main() -> i64 { continue }", E0109_FORBIDDEN_CONSTRUCT),
-      ("fn main() -> i64 { Option::Some(1) }", E0109_FORBIDDEN_CONSTRUCT),
-      ("use std.collections.vec.*;", E0109_FORBIDDEN_CONSTRUCT),
+      ("use std.string;", E0109_FORBIDDEN_CONSTRUCT),
+      ("use std::collections::vec.*;", E0109_FORBIDDEN_CONSTRUCT),
       ("fn main() -> i64 { range(0, 10) }", E0109_FORBIDDEN_CONSTRUCT),
       ("type Point { x: i64, y: i64 }", E0109_FORBIDDEN_CONSTRUCT),
       ("enum Bad { Move { x: i64, y: i64 } }", E0109_FORBIDDEN_CONSTRUCT),
       ("fn f() -> i64 { Point { x: 1, y: 2 } }", E0109_FORBIDDEN_CONSTRUCT),
-      ("fn f() -> i64 { Command.Move { x: 1, y: 2 } }", E0109_FORBIDDEN_CONSTRUCT),
+      ("fn f() -> i64 { Command::Move { x: 1, y: 2 } }", E0109_FORBIDDEN_CONSTRUCT),
       ("fn f() -> i64 { let p = (x: 1, y: 2); 0 }", E0109_FORBIDDEN_CONSTRUCT),
       ("fn f() -> i64 with() { 1 }", E0110_EMPTY_EFFECT_CLAUSE),
       ("fn f() -> i64 with { Console } { 1 }", E0109_FORBIDDEN_CONSTRUCT),
@@ -98,7 +98,7 @@ mod tests {
         let mask = 1 | 2;
         let inf = 0..;
         let _ = inf.foldb(0, |acc: i64, x: i64| -> Step[i64] {
-          if x > 5 { Step.Stop(acc) } else { Step.Continue(acc + x) }
+          if x > 5 { Step::Stop(acc) } else { Step::Continue(acc + x) }
         });
         if any(xs, |x| x > 0 || x == mask) {
           xs.collect(|x| { guard x > 0; x * 2 }).fold(0, |acc, y| acc + y)
@@ -127,7 +127,7 @@ mod tests {
 
   #[test]
   fn parses_phase3_derives_doc_comments_interpolation_and_tests() {
-    let src = r#"use std.testing.{assert, assert_eq};
+    let src = r#"use std::testing::{assert, assert_eq};
 
 /// A 2D point.
 /// Supports ordering and hashing.
@@ -164,8 +164,8 @@ test "point sum and describe" {
       ("fn main() -> i64 { var x = 1; x }", E0109_FORBIDDEN_CONSTRUCT),
       ("fn main() -> i64 { const x = 1; x }", E0109_FORBIDDEN_CONSTRUCT),
       ("fn main() -> i64 { let x = 1; x = 2; x }", E0109_FORBIDDEN_CONSTRUCT),
-      ("fn main() -> i64 { use std.collections.vec.{collect}; 0 }", E0113_MISPLACED_USE),
-      ("fn main() -> i64 { 0 }\nuse std.collections.vec.{collect};", E0113_MISPLACED_USE),
+      ("fn main() -> i64 { use std::collections::vec::{collect}; 0 }", E0113_MISPLACED_USE),
+      ("fn main() -> i64 { 0 }\nuse std::collections::vec::{collect};", E0113_MISPLACED_USE),
       ("/// floating doc\n\nfn main() -> i64 { 0 }", E0112_MISPLACED_DOC_COMMENT),
       ("fn main() -> i64 {\n  /// inside fn\n  0\n}", E0112_MISPLACED_DOC_COMMENT),
       ("/// trailing doc at eof", E0112_MISPLACED_DOC_COMMENT),
@@ -217,9 +217,9 @@ test "point sum and describe" {
   #[test]
   fn parses_phase4_effects_handle_extern_contracts_and_error_stdlib() {
     let src = r#"
-use std.error.{Error, Result, context, catch};
-use std.io.{Console, Fs, Clock, Shell};
-use std.async.Async;
+use std::error::{Error, Result, context, catch};
+use std::io::{Console, Fs, Clock, Shell};
+use std::async::Async;
 
 type CPoint = (x: i32, y: i32) derive(CRepr, Eq);
 
@@ -241,18 +241,18 @@ fn clamp_pos(x: i64) -> i64
 fn run_demo() -> i64 with(KvStore, Failed[Error]) {
   let r = catch(|| {
     context("loading", || {
-      match KvStore.get("a") {
-        Option.Some(v) -> v,
-        Option.None -> Failed.raise("missing"),
+      match KvStore::get("a") {
+        Option::Some(v) -> v,
+        Option::None -> Failed::raise("missing"),
       }
     })
   });
-  let v = handle { KvStore.get("k") } {
-    KvStore.get(k) -> resume(Option.Some(42)),
+  let v = handle { KvStore::get("k") } {
+    KvStore::get(k) -> resume(Option::Some(42)),
   };
   match v {
-    Option.Some(n) -> n,
-    Option.None -> 0,
+    Option::Some(n) -> n,
+    Option::None -> 0,
   }
 }
 "#;
@@ -402,7 +402,7 @@ fn run_demo() -> i64 with(KvStore, Failed[Error]) {
       pub effect Io = Console + Fs;
       effect AppIo = Fs + Clock;
       fn run() with(AppIo, Diverge) {
-        Console.println("hi");
+        Console::println("hi");
       }
     "#;
     let prog = parse_source("effect_alias.gob", src).expect("effect aliases must parse");
@@ -416,9 +416,9 @@ fn run_demo() -> i64 with(KvStore, Failed[Error]) {
       }
       other => panic!("expected EffectAlias, got {other:?}"),
     }
-    let std_io_src = stdlib::load_stdlib_module_source("std.io")
-      .expect("load std.io")
-      .expect("std.io must exist");
+    let std_io_src = stdlib::load_stdlib_module_source("std::io")
+      .expect("load std::io")
+      .expect("std::io must exist");
     let parsed_io = parse_stdlib_source("stdlib/io.gob", &std_io_src).expect("stdlib/io.gob must parse cleanly");
     assert!(
       parsed_io
@@ -529,8 +529,8 @@ fn run_demo() -> i64 with(KvStore, Failed[Error]) {
   fn parses_postfix_try_operator_chaining_dot_calls_and_preserves_holes() {
     let src = r#"
       fn demo(path: String, x: i64, y: i64) -> i64 with(Fs, Failed[IoError]) {
-        let _lines = Fs.read_to_string(path)?.(string.lines)();
-        let _txt = path.(Fs.read_to_string)()?;
+        let _lines = Fs::read_to_string(path)?.(string::lines)();
+        let _txt = path.(Fs::read_to_string)()?;
         let _chain = get_config()?.parse()?;
         let _field = get_config()?.port;
         let _idx = get_vec()?[0];
@@ -709,7 +709,7 @@ effect LogAll = Log;
       // Floating `///` at EOF
       "fn f() -> i64 { 1 }\n/// trailing\n",
       // `///` before `use`
-      "/// bad\nuse std.io.Io;\nfn f() -> i64 { 1 }\n",
+      "/// bad\nuse std::io.Io;\nfn f() -> i64 { 1 }\n",
       // `///` before `test`
       "/// bad\ntest \"t\" { assert(true); }\n",
       // `///` inside a function block
@@ -736,15 +736,15 @@ effect LogAll = Log;
   fn parses_explicit_type_args_on_module_qualified_calls_and_rejects_invalid_postfix() {
     let src = r#"
       use cmdopt;
-      use a.b;
+      use a::b;
 
       fn demo(sub: Matches) {
-        let _file = cmdopt.require_pos[String](sub, "file");
-        let _pair = cmdopt.make_pair[i64, String](1, "two");
-        let _nested = a.b.parse_val[Vec[i64]](sub);
-        let _piped = sub.(cmdopt.require_pos)[String]("file");
-        let _piped_nested = sub.(a.b.parse_val)[i64, String]("k");
-        let _trailing_comma = cmdopt.make_pair[i64, String,](1, "two");
+        let _file = cmdopt::require_pos[String](sub, "file");
+        let _pair = cmdopt::make_pair[i64, String](1, "two");
+        let _nested = a::b::parse_val[Vec[i64]](sub);
+        let _piped = sub.(cmdopt::require_pos)[String]("file");
+        let _piped_nested = sub.(a::b::parse_val)[i64, String]("k");
+        let _trailing_comma = cmdopt::make_pair[i64, String,](1, "two");
       }
     "#;
     let prog = parse_source("mod_generic.gob", src).expect("module-qualified generic calls must parse cleanly");
@@ -753,7 +753,7 @@ effect LogAll = Log;
     };
     assert_eq!(f.body.stmts.len(), 6);
 
-    // 1. `cmdopt.require_pos[String](sub, "file")`
+    // 1. `cmdopt::require_pos[String](sub, "file")`
     let ast::Stmt::Let { value: v0, .. } = &f.body.stmts[0] else {
       panic!("expected let");
     };
@@ -769,8 +769,7 @@ effect LogAll = Log;
     assert!(
       matches!(
         &callee.kind,
-        ast::ExprKind::FieldAccess { base, field }
-          if matches!(&base.kind, ast::ExprKind::Var(m) if m == "cmdopt") && field == "require_pos"
+        ast::ExprKind::Path(segs) if segs == &["cmdopt", "require_pos"]
       ),
       "unexpected callee: {:?}",
       callee.kind
@@ -778,7 +777,7 @@ effect LogAll = Log;
     assert_eq!(type_args.len(), 1);
     assert_eq!(args.len(), 2);
 
-    // 2. `cmdopt.make_pair[i64, String](1, "two")`
+    // 2. `cmdopt::make_pair[i64, String](1, "two")`
     let ast::Stmt::Let { value: v1, .. } = &f.body.stmts[1] else {
       panic!("expected let");
     };
@@ -787,7 +786,7 @@ effect LogAll = Log;
     };
     assert_eq!(ta1.len(), 2);
 
-    // 3. Nested `a.b.parse_val[Vec[i64]](sub)`
+    // 3. Nested `a::b::parse_val[Vec[i64]](sub)`
     let ast::Stmt::Let { value: v2, .. } = &f.body.stmts[2] else {
       panic!("expected let");
     };
@@ -802,13 +801,7 @@ effect LogAll = Log;
     assert!(
       matches!(
         &c2.kind,
-        ast::ExprKind::FieldAccess { base, field }
-          if field == "parse_val"
-            && matches!(
-              &base.kind,
-              ast::ExprKind::FieldAccess { base: b0, field: f0 }
-                if matches!(&b0.kind, ast::ExprKind::Var(a) if a == "a") && f0 == "b"
-            )
+        ast::ExprKind::Path(segs) if segs == &["a", "b", "parse_val"]
       ),
       "unexpected nested callee: {:?}",
       c2.kind
@@ -817,11 +810,11 @@ effect LogAll = Log;
 
     // Invalid postfix `[...]` forms must be rejected with clear E0101 diagnostics.
     let invalid_cases = [
-      ("fn bad() { let _ = cmdopt.require_pos[](1); }", "cannot be empty"),
+      ("fn bad() { let _ = cmdopt::require_pos[](1); }", "cannot be empty"),
       ("fn bad() { let _ = (1 + 2)[i64](3); }", "only valid on function or module-qualified calls"),
       ("fn bad() { let _ = get_fn()[String](1); }", "only valid on function or module-qualified calls"),
-      ("fn bad() { let _ = cmdopt.require_pos[String]; }", "must be followed by a call"),
-      ("fn bad() { let _ = a.b.func[i64, String]; }", "must be followed by a call"),
+      ("fn bad() { let _ = cmdopt::require_pos[String]; }", "must be followed by a call"),
+      ("fn bad() { let _ = a::b::func[i64, String]; }", "must be followed by a call"),
     ];
     for (bad_src, expected_substr) in invalid_cases {
       let errs = parse_source("bad_generic_call.gob", bad_src)
@@ -836,15 +829,15 @@ effect LogAll = Log;
   #[test]
   fn parses_lowercase_module_consts_and_koka_dot_calls() {
     let src = r#"
-      use std.math;
+      use std::math;
 
       fn demo(s: String, x: u64) -> i64 {
-        let _pi = math.PI;
-        let _tau = std.math.TAU;
+        let _pi = math::PI;
+        let _tau = std::math::TAU;
         let _parsed = s.trim().parse[i64]();
-        let _g = x.(math.gcd)(18u64);
-        let _q = s.(string.parse)[i64]();
-        let _chain = x.(std.math.gcd)(12u64).to_string();
+        let _g = x.(math::gcd)(18u64);
+        let _q = s.(string::parse)[i64]();
+        let _chain = x.(std::math::gcd)(12u64).to_string();
         0
       }
     "#;
@@ -859,8 +852,7 @@ effect LogAll = Log;
     };
     assert!(matches!(
       &v_pi.kind,
-      ast::ExprKind::FieldAccess { base, field }
-        if matches!(&base.kind, ast::ExprKind::Var(m) if m == "math") && field == "PI"
+      ast::ExprKind::Path(segs) if segs == &["math", "PI"]
     ));
 
     let ast::Stmt::Let { value: v_parse, .. } = &f.body.stmts[2] else {
@@ -883,8 +875,7 @@ effect LogAll = Log;
     assert!(matches!(&gcd_args[0].kind, ast::ExprKind::Var(v) if v == "x"));
     assert!(matches!(
       &gcd_callee.kind,
-      ast::ExprKind::FieldAccess { base, field }
-        if matches!(&base.kind, ast::ExprKind::Var(m) if m == "math") && field == "gcd"
+      ast::ExprKind::Path(segs) if segs == &["math", "gcd"]
     ));
 
     let ast::Stmt::Let { value: v_qp, .. } = &f.body.stmts[4] else {
@@ -895,11 +886,11 @@ effect LogAll = Log;
     };
     assert_eq!(qp_ta.len(), 1);
     assert_eq!(qp_args.len(), 1);
-    assert!(matches!(&qp_callee.kind, ast::ExprKind::FieldAccess { field, .. } if field == "parse"));
+    assert!(matches!(&qp_callee.kind, ast::ExprKind::Path(segs) if segs.last().map(String::as_str) == Some("parse")));
 
     for bad in [
-      "fn bad(x: u64) { let _ = x.(math.gcd)[](); }",
-      "fn bad(x: u64) { let _ = x.(math.gcd); }",
+      "fn bad(x: u64) { let _ = x.(math::gcd)[](); }",
+      "fn bad(x: u64) { let _ = x.(math::gcd); }",
       "fn bad(x: u64) { let _ = x.(1 + 2)(3); }",
     ] {
       let errs = parse_source("bad_koka.gob", bad).expect_err(&format!("expected error for `{bad}`"));
@@ -922,14 +913,14 @@ effect LogAll = Log;
       "expected E0109 with dot-call hint, got {errs1:?}"
     );
 
-    let errs2 = parse_source("pipe2.gob", "fn f(x: i64) -> i64 { x |> mod.f(1) }")
+    let errs2 = parse_source("pipe2.gob", "fn f(x: i64) -> i64 { x |> mod::f(1) }")
       .expect_err("`|>` with module call must be rejected");
     assert!(
       errs2.iter().any(|e| {
         e.error_code == E0109_FORBIDDEN_CONSTRUCT
-          && e.hint.as_deref().is_some_and(|h| h.contains(".(mod.fn)(args)"))
+          && e.hint.as_deref().is_some_and(|h| h.contains(".(mod::fn)(args)"))
       }),
-      "expected E0109 with .(mod.fn)(args) hint, got {errs2:?}"
+      "expected E0109 with .(mod::fn)(args) hint, got {errs2:?}"
     );
 
     // Closures `|x|`, logical OR `||`, enum variants, `>`, `>=`, parenthesized binary/range dot calls,
@@ -945,10 +936,10 @@ effect LogAll = Log;
           .filter(|n| n > 2 || n >= 5)
           .sum();
         let _m = match k {
-          Kind.A -> xs
+          Kind::A -> xs
             .map(|n| n + 1)
             .sum(),
-          Kind.B -> 0,
+          Kind::B -> 0,
         };
         a > 0 || b >= 0
       }
@@ -959,24 +950,24 @@ effect LogAll = Log;
   #[test]
   fn parses_qualified_type_paths_as_lookahead_and_rejects_malformed_tails() {
     let ok_src = r#"
-      use std.collections.bitset;
+      use std::collections::bitset;
 
-      type Sieve = (bits: bitset.BitSet);
+      type Sieve = (bits: bitset::BitSet);
       enum Holder {
-        Pos(bitset.BitSet),
-        Named(b: bitset.BitSet),
+        Pos(bitset::BitSet),
+        Named(b: bitset::BitSet),
       }
 
-      fn demo(b: bitset.BitSet, f: fn(bitset.BitSet) -> bool) -> Option[bitset.BitSet] {
-        let _r: Result[bitset.BitSet, Error] = Ok(b);
-        let _v: Vec[bitset.BitSet] = [b];
-        let _full: std.collections.bitset.BitSet = b;
-        let _gen: pkg.Wrap[i64] = x as pkg.Wrap[i64];
-        let _cast = b as bitset.BitSet;
-        let _cast_call = (b as bitset.BitSet).count_ones();
+      fn demo(b: bitset::BitSet, f: fn(bitset::BitSet) -> bool) -> Option[bitset::BitSet] {
+        let _r: Result[bitset::BitSet, Error] = Ok(b);
+        let _v: Vec[bitset::BitSet] = [b];
+        let _full: std::collections::bitset::BitSet = b;
+        let _gen: pkg::Wrap[i64] = x as pkg::Wrap[i64];
+        let _cast = b as bitset::BitSet;
+        let _cast_call = (b as bitset::BitSet).count_ones();
         let _cast_foo = (b as Foo).to_string();
-        let _cast_gen_call = (b as pkg.Type[i64]).len();
-        let _cl = |x: bitset.BitSet| -> bool { f(x) };
+        let _cast_gen_call = (b as pkg::Type[i64]).len();
+        let _cl = |x: bitset::BitSet| -> bool { f(x) };
         Some(b)
       }
     "#;
@@ -986,9 +977,9 @@ effect LogAll = Log;
     // `as` cast lookahead stops at `Type` / `Type[i64]` so trailing `.method()` stays outside the type.
     for bad_after_as in [
       "fn f(x: i64) { let _ = x as Foo.to_string(); }",
-      "fn f(x: i64) { let _ = x as pkg.Type.to_string(); }",
-      "fn f(x: i64) { let _ = x as pkg.Type.(other.fn)(); }",
-      "fn f(x: i64) { let _ = x as pkg.Type[i64].len(); }",
+      "fn f(x: i64) { let _ = x as pkg::Type.to_string(); }",
+      "fn f(x: i64) { let _ = x as pkg::Type.(other::fn)(); }",
+      "fn f(x: i64) { let _ = x as pkg::Type[i64].len(); }",
       "fn f(x: i64) { let _ = x as Foo.Bar; }",
     ] {
       let errs = parse_source("bad_as.gob", bad_after_as)
@@ -1003,11 +994,22 @@ effect LogAll = Log;
       );
     }
 
-    // Malformed qualified type tails (`bitset.new`, `bitset.`) fail with clear E0101 expecting PascalCase.
+    // Static `.` in type position fails with E0109_FORBIDDEN_CONSTRUCT pointing to `::`.
+    for dot_type in ["fn f(x: std.path.Path) {}", "fn f(x: bitset.BitSet) {}"] {
+      let errs = parse_source("dot_type.gob", dot_type)
+        .expect_err(&format!("static `.` in type position must fail: `{dot_type}`"));
+      assert!(
+        errs.iter().any(|e| e.error_code == E0109_FORBIDDEN_CONSTRUCT
+          && e.hint.as_deref().is_some_and(|h| h.contains("::"))),
+        "for `{dot_type}`, expected E0109 with `::` hint, got {errs:?}"
+      );
+    }
+
+    // Malformed qualified type tails (`bitset::new`, `bitset::`) fail with clear E0101 expecting PascalCase.
     for bad_qual in [
-      "fn f(x: bitset.new) {}",
-      "fn f(x: bitset.) {}",
-      "fn f(x: a.b.lower) {}",
+      "fn f(x: bitset::new) {}",
+      "fn f(x: bitset::) {}",
+      "fn f(x: a::b::lower) {}",
     ] {
       let errs = parse_source("bad_qual.gob", bad_qual)
         .expect_err(&format!("malformed qualified type must fail: `{bad_qual}`"));
@@ -1031,13 +1033,13 @@ effect LogAll = Log;
   #[test]
   fn parses_contextual_self_in_braced_use_and_keeps_self_unreserved() {
     let src = r#"
-      use std.collections.bitset.{self, BitSet};
-      use std.collections.bitset.{BitSet, self};
-      use std.collections.bitset.{self, BitSet,};
-      use std.collections.bitset.{self};
-      use std.collections.bitset.{self,};
-      use self.foo;
-      use foo.self;
+      use std::collections::bitset::{self, BitSet};
+      use std::collections::bitset::{BitSet, self};
+      use std::collections::bitset::{self, BitSet,};
+      use std::collections::bitset::{self};
+      use std::collections::bitset::{self,};
+      use self::foo;
+      use foo::self;
 
       type Wrap = (self: i64);
 
@@ -1047,7 +1049,7 @@ effect LogAll = Log;
       }
     "#;
     let prog = parse_source("use_self.gob", src).expect("contextual self imports and identifiers must parse");
-    // Verify `use std.collections.bitset.{self, BitSet};` produces [SelfModule, Named("BitSet")] with exact `self` span.
+    // Verify `use std::collections::bitset::{self, BitSet};` produces [SelfModule, Named("BitSet")] with exact `self` span.
     let ast::Item::Use(u0) = &prog.items[0] else {
       panic!("expected Use item");
     };
@@ -1061,7 +1063,7 @@ effect LogAll = Log;
     }
     assert!(matches!(&items0[1], ast::UseItem::Named { name, .. } if name == "BitSet"));
 
-    // Outside braces, `use self.foo;` and `use foo.self;` stay plain Qualified paths.
+    // Outside braces, `use self::foo;` and `use foo::self;` stay plain Qualified paths.
     for idx in [5, 6] {
       let ast::Item::Use(u) = &prog.items[idx] else {
         panic!("expected Use item");
@@ -1070,7 +1072,7 @@ effect LogAll = Log;
     }
 
     // Aliasing `self` inside braces (`self as bs`) is rejected cleanly.
-    let errs = parse_source("bad_alias.gob", "use std.collections.bitset.{self as bs};\n")
+    let errs = parse_source("bad_alias.gob", "use std::collections::bitset::{self as bs};\n")
       .expect_err("`self as bs` inside braced use must fail");
     assert!(
       errs.iter().any(|e| e.error_code == E0101_UNEXPECTED_TOKEN),
@@ -1084,7 +1086,7 @@ effect LogAll = Log;
       /// Outer module doc.
       mod helper {
         //! Inner module doc.
-        use std.math;
+        use std::math;
 
         type Pair = (left: i64, right: i64);
 
@@ -1137,7 +1139,7 @@ effect LogAll = Log;
     );
 
     // `use` after non-`use` inside `mod` is rejected (E0113).
-    let use_errs = parse_source("app.gob", "mod h { fn f() {} use std.math; }")
+    let use_errs = parse_source("app.gob", "mod h { fn f() {} use std::math; }")
       .expect_err("misplaced `use` inside `mod` must be rejected");
     assert!(
       use_errs.iter().any(|e| e.error_code == "E0113_MISPLACED_USE"),

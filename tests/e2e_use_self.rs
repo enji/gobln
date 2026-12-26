@@ -36,9 +36,9 @@ fn gob_binary() -> &'static PathBuf {
 #[test]
 fn e2e_use_self_module_items_dot_calls_qualified_types_and_unreserved_self() {
   let src = r#"
-use std.collections.bitset.{self, ones, BitSet};
-use std.collections.vec.{self, Vec};
-use std.testing.{assert, assert_eq};
+use std::collections::bitset::{self, ones, BitSet};
+use std::collections::vec::{self, Vec};
+use std::testing::{assert, assert_eq};
 
 type Wrap = (self: i64);
 
@@ -48,13 +48,13 @@ fn identity(self: i64) -> i64 {
 }
 
 fn main() with(Io) {
-  let b1: BitSet = bitset.new(16usize).set(3usize).set(7usize);
-  let b2: bitset.BitSet = ones(8usize);
-  assert(b1.(bitset.get)(3usize));
+  let b1: BitSet = bitset::new(16usize).set(3usize).set(7usize);
+  let b2: bitset::BitSet = ones(8usize);
+  assert(b1.(bitset::get)(3usize));
   assert_eq(b1.count_ones(), 2usize);
   assert_eq(b2.count_ones(), 8usize);
 
-  let xs: Vec[i64] = vec.new().push(10).push(20);
+  let xs: Vec[i64] = vec::new().push(10).push(20);
   assert_eq(xs.len(), 2usize);
 
   let self = 42;
@@ -91,27 +91,27 @@ fn typeck_use_self_standalone_duplicates_order_and_negative_cases() {
   for (label, src) in [
     (
       "standalone",
-      "use std.collections.bitset.{self};\nfn f() -> usize { bitset.new(4usize).len() }\n",
+      "use std::collections::bitset::{self};\nfn f() -> usize { bitset::new(4usize).len() }\n",
     ),
     (
       "standalone_comma",
-      "use std.collections.bitset.{self,};\nfn f() -> usize { bitset.new(4usize).len() }\n",
+      "use std::collections::bitset::{self,};\nfn f() -> usize { bitset::new(4usize).len() }\n",
     ),
     (
       "reversed",
-      "use std.collections.bitset.{BitSet, self};\nfn f() -> BitSet { bitset.new(4usize) }\n",
+      "use std::collections::bitset::{BitSet, self};\nfn f() -> BitSet { bitset::new(4usize) }\n",
     ),
     (
       "trailing_comma",
-      "use std.collections.bitset.{self, BitSet,};\nfn f() -> BitSet { bitset.new(4usize) }\n",
+      "use std::collections::bitset::{self, BitSet,};\nfn f() -> BitSet { bitset::new(4usize) }\n",
     ),
     (
       "dup_self",
-      "use std.collections.bitset.{self, self, BitSet};\nfn f() -> BitSet { bitset.new(4usize) }\n",
+      "use std::collections::bitset::{self, self, BitSet};\nfn f() -> BitSet { bitset::new(4usize) }\n",
     ),
     (
       "overlap",
-      "use std.collections.bitset;\nuse std.collections.bitset.{self, BitSet};\nfn f() -> BitSet { bitset.new(4usize) }\n",
+      "use std::collections::bitset;\nuse std::collections::bitset::{self, BitSet};\nfn f() -> BitSet { bitset::new(4usize) }\n",
     ),
   ] {
     let ast = parse_source(label, src).unwrap_or_else(|e| panic!("{label} parse failed: {e:?}"));
@@ -120,7 +120,7 @@ fn typeck_use_self_standalone_duplicates_order_and_negative_cases() {
   }
 
   // 2. Missing module `use std.no_such.{self, Foo};` emits a single clean E0203 (no cascading errors).
-  let missing_mod = "use std.no_such.{self, Foo};\nfn main() {}\n";
+  let missing_mod = "use std::no_such::{self, Foo};\nfn main() {}\n";
   let ast_m = parse_source("missing_mod.gob", missing_mod).expect("parse ok");
   let errs_m = check_program("missing_mod.gob", missing_mod, &ast_m).expect_err("missing module must fail");
   assert_eq!(
@@ -130,10 +130,10 @@ fn typeck_use_self_standalone_duplicates_order_and_negative_cases() {
     format_diagnostics_json(&errs_m)
   );
   assert_eq!(errs_m[0].error_code, E0203_UNDEFINED_SYMBOL);
-  assert!(errs_m[0].message.contains("std.no_such"));
+  assert!(errs_m[0].message.contains("std::no_such"));
 
   // 3. `use self.foo;` and `use foo.self;` are NOT treated as relative imports or module-self aliases.
-  for bad_rel in ["use self.foo;\nfn main() {}\n", "use foo.self;\nfn main() {}\n"] {
+  for bad_rel in ["use self::foo;\nfn main() {}\n", "use foo::self;\nfn main() {}\n"] {
     let ast = parse_source("bad_rel.gob", bad_rel).expect("parse ok");
     let diags = check_program("bad_rel.gob", bad_rel, &ast);
     // Note: local module imports silently ignore missing local files unless referenced;
@@ -141,10 +141,10 @@ fn typeck_use_self_standalone_duplicates_order_and_negative_cases() {
     let _ = diags;
   }
 
-  let bad_foo_self = "use foo.self;\nfn main() { let _ = foo.bar(); }\n";
+  let bad_foo_self = "use foo::self;\nfn main() { let _ = foo::bar(); }\n";
   let ast_fs = parse_source("bad_foo_self.gob", bad_foo_self).expect("parse ok");
   let errs_fs = check_program("bad_foo_self.gob", bad_foo_self, &ast_fs)
-    .expect_err("`use foo.self;` must not alias module `foo`");
+    .expect_err("`use foo::self;` must not alias module `foo`");
   assert!(
     errs_fs.iter().any(|e| e.error_code == E0203_UNDEFINED_SYMBOL),
     "expected E0203_UNDEFINED_SYMBOL, got: {}",
@@ -152,7 +152,7 @@ fn typeck_use_self_standalone_duplicates_order_and_negative_cases() {
   );
 
   // 4. `self as bs` inside braces is rejected with E0101.
-  let errs_al = parse_source("bad_alias.gob", "use std.collections.bitset.{self as bs};\n")
+  let errs_al = parse_source("bad_alias.gob", "use std::collections::bitset::{self as bs};\n")
     .expect_err("`self as bs` must fail");
   assert!(errs_al.iter().any(|e| e.error_code == E0101_UNEXPECTED_TOKEN));
 }

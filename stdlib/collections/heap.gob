@@ -1,14 +1,14 @@
 //! Deterministic, GC-free FBIP binary min-heap (`Heap[T]`).
 //!
-//! Import with `use std.collections.heap.{self, Heap};` or `use std.collections.heap.Heap;`
-//! (type positions also accept `heap.Heap[T]` once imported;
+//! Import with `use std::collections::heap::{self, Heap};` or `use std::collections::heap::Heap;`
+//! (type positions also accept `heap::Heap[T]` once imported;
 //! `len(h)` also works as a Prelude free function).
 //! Lengths are `usize`. All receiver operations also work via Controlled First-Argument ADL.
-//! Compares scalar element values directly. `heap.new` and `heap.push` enforce
+//! Compares scalar element values directly. `heap::new` and `heap::push` enforce
 //! `E0208_INVALID_OPERATION` allowing only signed-`i64`-safe scalar `Ord` types
 //! (`i32`, `i64`, `u8`, `u16`, `u32`, `bool`, `char`). For `String`, `u64`,
 //! `f64`, `usize`, `fn(...)`, structs, enums, or generic `Ord`, use
-//! `std.collections.priority_queue.PriorityQueue[T]`.
+//! `std::collections::priority_queue::PriorityQueue[T]`.
 
 /// Creates an empty binary min-heap for signed-`i64`-safe scalar `Ord` types.
 ///
@@ -50,9 +50,9 @@ builtin fn pop[T](h: Heap[T]) -> (Heap[T], Option[T]);
 ///
 /// # Examples
 /// ```gobln
-/// use std.collections.heap.{self, Heap};
-/// assert(heap.new[i64]().is_empty());
-/// assert(!heap.new[i64]().push(3).is_empty());
+/// use std::collections::heap::{self, Heap};
+/// assert(heap::new[i64]().is_empty());
+/// assert(!heap::new[i64]().push(3).is_empty());
 /// ```
 fn is_empty[T](h: Heap[T]) -> bool {
   h.len() == 0
@@ -62,9 +62,9 @@ fn is_empty[T](h: Heap[T]) -> bool {
 ///
 /// # Examples
 /// ```gobln
-/// use std.collections.heap.{self, Heap};
-/// assert_eq(heap.new[i64]().peek_or(-1), -1);
-/// assert_eq(heap.new[i64]().push(5).push(2).peek_or(-1), 2);
+/// use std::collections::heap::{self, Heap};
+/// assert_eq(heap::new[i64]().peek_or(-1), -1);
+/// assert_eq(heap::new[i64]().push(5).push(2).peek_or(-1), 2);
 /// ```
 fn peek_or[T](h: Heap[T], default: T) -> T {
   match h.peek() {

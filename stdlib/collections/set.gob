@@ -2,7 +2,7 @@
 //!
 //! `set.*` operations are available in the implicit Prelude and via Controlled
 //! First-Argument ADL on `Set[T]`. Import the type with
-//! `use std.collections.set.Set;`. `len(s)` and `is_empty(s)` also work as
+//! `use std::collections::set::Set;`. `len(s)` and `is_empty(s)` also work as
 //! Prelude free functions.
 
 /// Creates an empty hash set requiring `T: Eq + Hash`.

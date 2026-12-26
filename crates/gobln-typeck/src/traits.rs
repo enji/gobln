@@ -704,7 +704,7 @@ impl<'a> TypeChecker<'a> {
       Ty::Unit => intrinsic1(IntrinsicOp::ShowUnit, expr, Ty::String, span),
       Ty::BigInt => intrinsic1(IntrinsicOp::BigIntToString, expr, Ty::String, span),
       Ty::TypeParam(_) => {
-        self.require_trait(&ty, "Show", span, "`Show.show`");
+        self.require_trait(&ty, "Show", span, "`Show::show`");
         TypedExpr {
           kind: TypedExprKind::StringLit(String::new()),
           ty: Ty::String,
@@ -712,7 +712,7 @@ impl<'a> TypeChecker<'a> {
         }
       }
       Ty::Option(inner) => {
-        if !self.require_trait(inner, "Show", span, "`Show.show` on `Option`") {
+        if !self.require_trait(inner, "Show", span, "`Show::show` on `Option`") {
           return self.err_expr(span);
         }
         let inner_var = TypedExpr {
@@ -732,7 +732,7 @@ impl<'a> TypeChecker<'a> {
                   span,
                 },
                 body: TypedExpr {
-                  kind: TypedExprKind::StringLit("Option.None".to_string()),
+                  kind: TypedExprKind::StringLit("Option::None".to_string()),
                   ty: Ty::String,
                   span,
                 },
@@ -751,7 +751,7 @@ impl<'a> TypeChecker<'a> {
                 body: TypedExpr {
                   kind: TypedExprKind::StringInterp {
                     parts: vec![
-                      TypedInterpPart::Literal("Option.Some(".to_string()),
+                      TypedInterpPart::Literal("Option::Some(".to_string()),
                       TypedInterpPart::ShowExpr(Box::new(shown_inner)),
                       TypedInterpPart::Literal(")".to_string()),
                     ],
@@ -768,7 +768,7 @@ impl<'a> TypeChecker<'a> {
         }
       }
       Ty::Step(inner) => {
-        if !self.require_trait(inner, "Show", span, "`Show.show` on `Step`") {
+        if !self.require_trait(inner, "Show", span, "`Show::show` on `Step`") {
           return self.err_expr(span);
         }
         let inner_ty = (**inner).clone();
@@ -805,7 +805,7 @@ impl<'a> TypeChecker<'a> {
                 body: TypedExpr {
                   kind: TypedExprKind::StringInterp {
                     parts: vec![
-                      TypedInterpPart::Literal("Step.Continue(".to_string()),
+                      TypedInterpPart::Literal("Step::Continue(".to_string()),
                       TypedInterpPart::ShowExpr(Box::new(cont_show)),
                       TypedInterpPart::Literal(")".to_string()),
                     ],
@@ -828,7 +828,7 @@ impl<'a> TypeChecker<'a> {
                 body: TypedExpr {
                   kind: TypedExprKind::StringInterp {
                     parts: vec![
-                      TypedInterpPart::Literal("Step.Stop(".to_string()),
+                      TypedInterpPart::Literal("Step::Stop(".to_string()),
                       TypedInterpPart::ShowExpr(Box::new(stop_show)),
                       TypedInterpPart::Literal(")".to_string()),
                     ],
@@ -845,8 +845,8 @@ impl<'a> TypeChecker<'a> {
         }
       }
       Ty::Result(ok_ty, err_ty) => {
-        if !self.require_trait(ok_ty, "Show", span, "`Show.show` on `Result` Ok")
-          || !self.require_trait(err_ty, "Show", span, "`Show.show` on `Result` Err")
+        if !self.require_trait(ok_ty, "Show", span, "`Show::show` on `Result` Ok")
+          || !self.require_trait(err_ty, "Show", span, "`Show::show` on `Result` Err")
         {
           return self.err_expr(span);
         }
@@ -879,7 +879,7 @@ impl<'a> TypeChecker<'a> {
                 body: TypedExpr {
                   kind: TypedExprKind::StringInterp {
                     parts: vec![
-                      TypedInterpPart::Literal("Result.Ok(".to_string()),
+                      TypedInterpPart::Literal("Result::Ok(".to_string()),
                       TypedInterpPart::ShowExpr(Box::new(shown_ok)),
                       TypedInterpPart::Literal(")".to_string()),
                     ],
@@ -902,7 +902,7 @@ impl<'a> TypeChecker<'a> {
                 body: TypedExpr {
                   kind: TypedExprKind::StringInterp {
                     parts: vec![
-                      TypedInterpPart::Literal("Result.Err(".to_string()),
+                      TypedInterpPart::Literal("Result::Err(".to_string()),
                       TypedInterpPart::ShowExpr(Box::new(shown_err)),
                       TypedInterpPart::Literal(")".to_string()),
                     ],
@@ -1023,7 +1023,7 @@ impl<'a> TypeChecker<'a> {
         }
       }
       _ => {
-        self.require_trait(&ty, "Show", span, "`Show.show`");
+        self.require_trait(&ty, "Show", span, "`Show::show`");
         self.err_expr(span)
       }
     }
@@ -1178,7 +1178,7 @@ impl<'a> TypeChecker<'a> {
         }
       }
       Ty::TypeParam(_) => {
-        self.require_trait(&ty, "Eq", span, "`Eq.eq`");
+        self.require_trait(&ty, "Eq", span, "`Eq::eq`");
         TypedExpr {
           kind: TypedExprKind::BoolLit(true),
           ty: Ty::Bool,
@@ -1186,7 +1186,7 @@ impl<'a> TypeChecker<'a> {
         }
       }
       Ty::Option(inner) => {
-        if !self.require_trait(inner, "Eq", span, "`Eq.eq` on `Option`") {
+        if !self.require_trait(inner, "Eq", span, "`Eq::eq` on `Option`") {
           return self.err_expr(span);
         }
         let inner_ty = (**inner).clone();
@@ -1302,7 +1302,7 @@ impl<'a> TypeChecker<'a> {
         }
       }
       Ty::Step(inner) => {
-        if !self.require_trait(inner, "Eq", span, "`Eq.eq` on `Step`") {
+        if !self.require_trait(inner, "Eq", span, "`Eq::eq` on `Step`") {
           return self.err_expr(span);
         }
         let inner_ty = (**inner).clone();
@@ -1437,8 +1437,8 @@ impl<'a> TypeChecker<'a> {
         }
       }
       Ty::Result(ok_ty, err_ty) => {
-        if !self.require_trait(ok_ty, "Eq", span, "`Eq.eq` on `Result` Ok")
-          || !self.require_trait(err_ty, "Eq", span, "`Eq.eq` on `Result` Err")
+        if !self.require_trait(ok_ty, "Eq", span, "`Eq::eq` on `Result` Ok")
+          || !self.require_trait(err_ty, "Eq", span, "`Eq::eq` on `Result` Err")
         {
           return self.err_expr(span);
         }
@@ -1576,7 +1576,7 @@ impl<'a> TypeChecker<'a> {
       }
       Ty::Tuple(elems) => {
         for e in elems {
-          if !self.require_trait(e, "Eq", span, "`Eq.eq` on tuple") {
+          if !self.require_trait(e, "Eq", span, "`Eq::eq` on tuple") {
             return self.err_expr(span);
           }
         }
@@ -1621,7 +1621,7 @@ impl<'a> TypeChecker<'a> {
       }
       Ty::Vec(inner) | Ty::Slice(inner) => {
         let is_slice = matches!(&ty, Ty::Slice(_));
-        let kind_name = if is_slice { "`Eq.eq` on `Slice`" } else { "`Eq.eq` on `Vec`" };
+        let kind_name = if is_slice { "`Eq::eq` on `Slice`" } else { "`Eq::eq` on `Vec`" };
         if !self.require_trait(inner, "Eq", span, kind_name) {
           return self.err_expr(span);
         }
@@ -1777,7 +1777,7 @@ impl<'a> TypeChecker<'a> {
         }
       }
       Ty::Array(inner, n) => {
-        if !self.require_trait(inner, "Eq", span, "`Eq.eq` on `Array`") {
+        if !self.require_trait(inner, "Eq", span, "`Eq::eq` on `Array`") {
           return self.err_expr(span);
         }
         let n = *n;
@@ -1847,7 +1847,7 @@ impl<'a> TypeChecker<'a> {
         }
       }
       Ty::Set(inner) => {
-        if !self.require_trait(inner, "Eq", span, "`Eq.eq` on `Set`") {
+        if !self.require_trait(inner, "Eq", span, "`Eq::eq` on `Set`") {
           return self.err_expr(span);
         }
         let aname = format!("__seq_a_{}", span.start);
@@ -1943,8 +1943,8 @@ impl<'a> TypeChecker<'a> {
         }
       }
       Ty::Map(k_ty, v_ty) => {
-        if !self.require_trait(k_ty, "Eq", span, "`Eq.eq` on `Map` key")
-          || !self.require_trait(v_ty, "Eq", span, "`Eq.eq` on `Map` value")
+        if !self.require_trait(k_ty, "Eq", span, "`Eq::eq` on `Map` key")
+          || !self.require_trait(v_ty, "Eq", span, "`Eq::eq` on `Map` value")
         {
           return self.err_expr(span);
         }
@@ -2065,7 +2065,7 @@ impl<'a> TypeChecker<'a> {
         }
       }
       _ => {
-        self.require_trait(&ty, "Eq", span, "`Eq.eq`");
+        self.require_trait(&ty, "Eq", span, "`Eq::eq`");
         self.err_expr(span)
       }
     }
@@ -2082,9 +2082,9 @@ impl<'a> TypeChecker<'a> {
 
   fn is_std_path_struct(&self, sid: TypeId) -> bool {
     self.structs[sid.0].name == "Path"
-      && self.struct_defining_module.get(&sid).is_none_or(|m| m == "std.path")
-      && (self.type_defining_module.get("Path").map(String::as_str) == Some("std.path")
-        || self.struct_defining_module.get(&sid).map(String::as_str) == Some("std.path"))
+      && self.struct_defining_module.get(&sid).is_none_or(|m| m == "std::path")
+      && (self.type_defining_module.get("Path").map(String::as_str) == Some("std::path")
+        || self.struct_defining_module.get(&sid).map(String::as_str) == Some("std::path"))
   }
 
   pub(crate) fn is_path_ty(&self, ty: &Ty) -> bool {
@@ -2104,7 +2104,7 @@ impl<'a> TypeChecker<'a> {
     let Some(path_sid) = self.path_struct_id() else {
       self.diagnostics.push(self.diag(
         E0203_UNDEFINED_SYMBOL,
-        "built-in `Path` type (`std.path.Path`) is not loaded",
+        "built-in `Path` type (`std::path::Path`) is not loaded",
         span,
       ));
       return self.err_expr(span);
@@ -2484,7 +2484,7 @@ impl<'a> TypeChecker<'a> {
         }
       }
       Ty::Option(inner) => {
-        if !self.require_trait(inner, "Ord", span, "`Ord.cmp` on `Option`") {
+        if !self.require_trait(inner, "Ord", span, "`Ord::cmp` on `Option`") {
           return self.err_expr(span);
         }
         let inner_ty = (**inner).clone();
@@ -2601,7 +2601,7 @@ impl<'a> TypeChecker<'a> {
       }
       Ty::Tuple(elems) => {
         for e in elems {
-          if !self.require_trait(e, "Ord", span, "`Ord.cmp` on tuple") {
+          if !self.require_trait(e, "Ord", span, "`Ord::cmp` on tuple") {
             return self.err_expr(span);
           }
         }
@@ -2721,7 +2721,7 @@ impl<'a> TypeChecker<'a> {
         }
       }
       Ty::TypeParam(_) => {
-        self.require_trait(&ty, "Ord", span, "`Ord.cmp`");
+        self.require_trait(&ty, "Ord", span, "`Ord::cmp`");
         TypedExpr {
           kind: TypedExprKind::IntLit(0),
           ty: Ty::I64,
@@ -2729,7 +2729,7 @@ impl<'a> TypeChecker<'a> {
         }
       }
       _ => {
-        self.require_trait(&ty, "Ord", span, "`Ord.cmp`");
+        self.require_trait(&ty, "Ord", span, "`Ord::cmp`");
         self.err_expr(span)
       }
     }
@@ -2813,7 +2813,7 @@ impl<'a> TypeChecker<'a> {
         }
       }
       Ty::Option(inner) => {
-        if !self.require_trait(inner, "Hash", span, "`Hash.hash_into` on `Option`") {
+        if !self.require_trait(inner, "Hash", span, "`Hash::hash_into` on `Option`") {
           return self.err_expr(span);
         }
         let inner_ty = (**inner).clone();
@@ -2900,7 +2900,7 @@ impl<'a> TypeChecker<'a> {
       }
       Ty::Tuple(elems) => {
         for e in elems {
-          if !self.require_trait(e, "Hash", span, "`Hash.hash_into` on tuple") {
+          if !self.require_trait(e, "Hash", span, "`Hash::hash_into` on tuple") {
             return self.err_expr(span);
           }
         }
@@ -2942,7 +2942,7 @@ impl<'a> TypeChecker<'a> {
         }
       }
       Ty::TypeParam(_) => {
-        self.require_trait(&ty, "Hash", span, "`Hash.hash_into`");
+        self.require_trait(&ty, "Hash", span, "`Hash::hash_into`");
         hasher_expr
       }
       Ty::I32
@@ -2962,7 +2962,7 @@ impl<'a> TypeChecker<'a> {
         self.build_hasher_combine(hasher_expr, part, span)
       }
       _ => {
-        self.require_trait(&ty, "Hash", span, "`Hash.hash_into`");
+        self.require_trait(&ty, "Hash", span, "`Hash::hash_into`");
         self.err_expr(span)
       }
     }
@@ -3168,7 +3168,7 @@ impl<'a> TypeChecker<'a> {
         }
       }
       Ty::Option(inner) => {
-        if !self.require_trait(inner, "Hash", span, "`Hash.hash` on `Option`") {
+        if !self.require_trait(inner, "Hash", span, "`Hash::hash` on `Option`") {
           return self.err_expr(span);
         }
         let inner_ty = (**inner).clone();
@@ -3231,7 +3231,7 @@ impl<'a> TypeChecker<'a> {
       }
       Ty::Tuple(elems) => {
         for e in elems {
-          if !self.require_trait(e, "Hash", span, "`Hash.hash` on tuple") {
+          if !self.require_trait(e, "Hash", span, "`Hash::hash` on tuple") {
             return self.err_expr(span);
           }
         }
@@ -3285,7 +3285,7 @@ impl<'a> TypeChecker<'a> {
         }
       }
       Ty::TypeParam(_) => {
-        self.require_trait(&ty, "Hash", span, "`Hash.hash`");
+        self.require_trait(&ty, "Hash", span, "`Hash::hash`");
         TypedExpr {
           kind: TypedExprKind::IntLit(0),
           ty: Ty::U64,
@@ -3293,7 +3293,7 @@ impl<'a> TypeChecker<'a> {
         }
       }
       _ => {
-        self.require_trait(&ty, "Hash", span, "`Hash.hash`");
+        self.require_trait(&ty, "Hash", span, "`Hash::hash`");
         self.err_expr(span)
       }
     }
@@ -3629,7 +3629,7 @@ impl<'a> TypeChecker<'a> {
         span,
       };
       for (i, pty) in v.payloads.iter().enumerate() {
-        self.require_trait(pty, "Eq", span, &format!("`derive(Eq)` on `{}.{}`", edef.name, v.name));
+        self.require_trait(pty, "Eq", span, &format!("`derive(Eq)` on `{}::{}`", edef.name, v.name));
         let an = format!("__a_{}_{i}", v.tag);
         let bn = format!("__b_{}_{i}", v.tag);
         a_pats.push(TypedPattern {
@@ -3758,7 +3758,7 @@ impl<'a> TypeChecker<'a> {
     for va in &edef.variants {
       let mut a_pats = Vec::new();
       for (i, pty) in va.payloads.iter().enumerate() {
-        self.require_trait(pty, "Ord", span, &format!("`derive(Ord)` on `{}.{}`", edef.name, va.name));
+        self.require_trait(pty, "Ord", span, &format!("`derive(Ord)` on `{}::{}`", edef.name, va.name));
         a_pats.push(TypedPattern {
           kind: TypedPatternKind::Var(format!("__a_{}_{i}", va.tag)),
           ty: pty.clone(),
@@ -3983,7 +3983,7 @@ impl<'a> TypeChecker<'a> {
         span,
       );
       for (i, pty) in v.payloads.iter().enumerate() {
-        self.require_trait(pty, "Hash", span, &format!("`derive(Hash)` on `{}.{}`", edef.name, v.name));
+        self.require_trait(pty, "Hash", span, &format!("`derive(Hash)` on `{}::{}`", edef.name, v.name));
         let pn = format!("__h_{}_{i}", v.tag);
         pats.push(TypedPattern {
           kind: TypedPatternKind::Var(pn.clone()),
@@ -4060,7 +4060,7 @@ impl<'a> TypeChecker<'a> {
             span,
           },
           body: TypedExpr {
-            kind: TypedExprKind::StringLit(format!("{}.{}", edef.name, v.name)),
+            kind: TypedExprKind::StringLit(format!("{}::{}", edef.name, v.name)),
             ty: Ty::String,
             span,
           },
@@ -4068,9 +4068,9 @@ impl<'a> TypeChecker<'a> {
         });
       } else {
         let mut pats = Vec::new();
-        let mut parts = vec![TypedInterpPart::Literal(format!("{}.{}(", edef.name, v.name))];
+        let mut parts = vec![TypedInterpPart::Literal(format!("{}::{}(", edef.name, v.name))];
         for (i, pty) in v.payloads.iter().enumerate() {
-          self.require_trait(pty, "Show", span, &format!("`derive(Show)` on `{}.{}`", edef.name, v.name));
+          self.require_trait(pty, "Show", span, &format!("`derive(Show)` on `{}::{}`", edef.name, v.name));
           if i > 0 {
             parts.push(TypedInterpPart::Literal(", ".to_string()));
           }
@@ -4264,7 +4264,7 @@ impl<'a> TypeChecker<'a> {
 
     // 1b. Explicit IEEE 754 float helpers (`float.is_nan`, `float.is_finite`, `float.ieee_eq`,
     //     `float.minimum`, `float.maximum`, `float.clamp`).
-    if let Some(("float" | "std.float", method)) = name.rsplit_once('.') {
+    if let Some(("float" | "std::float", method)) = name.rsplit_once("::") {
       match method {
         "is_nan" => {
           if !self.check_arity(name, args, 1, span) {
@@ -4277,7 +4277,7 @@ impl<'a> TypeChecker<'a> {
               self
                 .diag(
                   E0208_INVALID_OPERATION,
-                  format!("`float.is_nan` requires `f32` or `f64`, found `{}`", self.ty_str(&ty)),
+                  format!("`float::is_nan` requires `f32` or `f64`, found `{}`", self.ty_str(&ty)),
                   x.span,
                 )
                 .with_expected("`f32` or `f64`")
@@ -4335,7 +4335,7 @@ impl<'a> TypeChecker<'a> {
               self
                 .diag(
                   E0208_INVALID_OPERATION,
-                  format!("`float.is_finite` requires `f32` or `f64`, found `{}`", self.ty_str(&ty)),
+                  format!("`float::is_finite` requires `f32` or `f64`, found `{}`", self.ty_str(&ty)),
                   x.span,
                 )
                 .with_expected("`f32` or `f64`")
@@ -4402,14 +4402,14 @@ impl<'a> TypeChecker<'a> {
           let a = self.check_expr(&args[0], None);
           let b_exp = if a.ty != Ty::Error { Some(&a.ty) } else { None };
           let b = self.check_expr(&args[1], b_exp);
-          self.expect_ty_match(&a.ty, &b.ty, b.span, "`float.ieee_eq` second argument");
+          self.expect_ty_match(&a.ty, &b.ty, b.span, "`float::ieee_eq` second argument");
           let ty = self.resolve_ty(&a.ty);
           if !matches!(ty, Ty::F32 | Ty::F64 | Ty::Error) {
             self.diagnostics.push(
               self
                 .diag(
                   E0208_INVALID_OPERATION,
-                  format!("`float.ieee_eq` requires `f32` or `f64`, found `{}`", self.ty_str(&ty)),
+                  format!("`float::ieee_eq` requires `f32` or `f64`, found `{}`", self.ty_str(&ty)),
                   a.span,
                 )
                 .with_expected("`f32` or `f64`")
@@ -4438,14 +4438,14 @@ impl<'a> TypeChecker<'a> {
             a_exp
           };
           let b = self.check_expr(&args[1], b_exp);
-          self.expect_ty_match(&a.ty, &b.ty, b.span, &format!("`float.{method}` second argument"));
+          self.expect_ty_match(&a.ty, &b.ty, b.span, &format!("`float::{method}` second argument"));
           let ty = self.resolve_ty(&a.ty);
           if !matches!(ty, Ty::F32 | Ty::F64 | Ty::Error) {
             self.diagnostics.push(
               self
                 .diag(
                   E0208_INVALID_OPERATION,
-                  format!("`float.{method}` requires `f32` or `f64`, found `{}`", self.ty_str(&ty)),
+                  format!("`float::{method}` requires `f32` or `f64`, found `{}`", self.ty_str(&ty)),
                   a.span,
                 )
                 .with_expected("`f32` or `f64`")
@@ -4481,16 +4481,16 @@ impl<'a> TypeChecker<'a> {
             x_exp
           };
           let lo = self.check_expr(&args[1], bound_exp);
-          self.expect_ty_match(&x.ty, &lo.ty, lo.span, "`float.clamp` lower bound");
+          self.expect_ty_match(&x.ty, &lo.ty, lo.span, "`float::clamp` lower bound");
           let hi = self.check_expr(&args[2], bound_exp);
-          self.expect_ty_match(&x.ty, &hi.ty, hi.span, "`float.clamp` upper bound");
+          self.expect_ty_match(&x.ty, &hi.ty, hi.span, "`float::clamp` upper bound");
           let ty = self.resolve_ty(&x.ty);
           if !matches!(ty, Ty::F32 | Ty::F64 | Ty::Error) {
             self.diagnostics.push(
               self
                 .diag(
                   E0208_INVALID_OPERATION,
-                  format!("`float.clamp` requires `f32` or `f64`, found `{}`", self.ty_str(&ty)),
+                  format!("`float::clamp` requires `f32` or `f64`, found `{}`", self.ty_str(&ty)),
                   x.span,
                 )
                 .with_expected("`f32` or `f64`")
@@ -4587,7 +4587,7 @@ impl<'a> TypeChecker<'a> {
     }
 
     // 2. Qualified built-in trait calls (`Show.show`, `Eq.eq`, `Ord.cmp`/`Ord.max`/`Ord.min`/`Ord.clamp`, `Hash.hash`, `Discriminant.discriminant`)
-    let (trait_name, method_name) = name.split_once('.')?;
+    let (trait_name, method_name) = name.split_once("::")?;
     if !self.trait_names.contains_key(trait_name) {
       return None;
     }
@@ -4607,7 +4607,7 @@ impl<'a> TypeChecker<'a> {
         let a = self.check_expr(&args[0], None);
         let b_exp = if a.ty != Ty::Error { Some(&a.ty) } else { None };
         let b = self.check_expr(&args[1], b_exp);
-        self.expect_ty_match(&a.ty, &b.ty, b.span, "`Eq.eq` second argument");
+        self.expect_ty_match(&a.ty, &b.ty, b.span, "`Eq::eq` second argument");
         return Some(self.build_eq_expr(a, b, span));
       }
       ("Ord", "cmp") => {
@@ -4617,7 +4617,7 @@ impl<'a> TypeChecker<'a> {
         let a = self.check_expr(&args[0], None);
         let b_exp = if a.ty != Ty::Error { Some(&a.ty) } else { None };
         let b = self.check_expr(&args[1], b_exp);
-        self.expect_ty_match(&a.ty, &b.ty, b.span, "`Ord.cmp` second argument");
+        self.expect_ty_match(&a.ty, &b.ty, b.span, "`Ord::cmp` second argument");
         let a_ty = self.resolve_ty(&a.ty);
         if matches!(a_ty, Ty::Struct(_) | Ty::Enum(_))
           && let Some(imp) = self.find_or_instantiate_impl("Ord", &a_ty)
@@ -4743,12 +4743,12 @@ impl<'a> TypeChecker<'a> {
         let a = self.check_expr(&args[0], expected);
         let b_exp = if a.ty != Ty::Error && !matches!(a.ty, Ty::Var(_)) { Some(&a.ty) } else { expected };
         let b = self.check_expr(&args[1], b_exp);
-        self.expect_ty_match(&a.ty, &b.ty, b.span, &format!("`Ord.{method_name}` second argument"));
+        self.expect_ty_match(&a.ty, &b.ty, b.span, &format!("`Ord::{method_name}` second argument"));
         let res_ty = self.resolve_ty(&a.ty);
         if res_ty == Ty::Error {
           return Some(self.err_expr(span));
         }
-        if !self.require_trait(&res_ty, "Ord", span, &format!("`Ord.{method_name}`")) {
+        if !self.require_trait(&res_ty, "Ord", span, &format!("`Ord::{method_name}`")) {
           return Some(self.err_expr(span));
         }
         let tmp_id = self.fresh_ord_tmp_id();
@@ -4842,14 +4842,14 @@ impl<'a> TypeChecker<'a> {
           expected
         };
         let lo = self.check_expr(&args[1], bound_exp);
-        self.expect_ty_match(&x.ty, &lo.ty, lo.span, "`Ord.clamp` lower bound");
+        self.expect_ty_match(&x.ty, &lo.ty, lo.span, "`Ord::clamp` lower bound");
         let hi = self.check_expr(&args[2], bound_exp);
-        self.expect_ty_match(&x.ty, &hi.ty, hi.span, "`Ord.clamp` upper bound");
+        self.expect_ty_match(&x.ty, &hi.ty, hi.span, "`Ord::clamp` upper bound");
         let res_ty = self.resolve_ty(&x.ty);
         if res_ty == Ty::Error {
           return Some(self.err_expr(span));
         }
-        if !self.require_trait(&res_ty, "Ord", span, "`Ord.clamp`") {
+        if !self.require_trait(&res_ty, "Ord", span, "`Ord::clamp`") {
           return Some(self.err_expr(span));
         }
         let tmp_id = self.fresh_ord_tmp_id();
@@ -4997,7 +4997,7 @@ impl<'a> TypeChecker<'a> {
         }
         let a = self.check_expr(&args[0], None);
         let h = self.check_expr(&args[1], Some(&Ty::Hasher));
-        self.expect_ty_match(&Ty::Hasher, &h.ty, h.span, "`Hash.hash_into` hasher");
+        self.expect_ty_match(&Ty::Hasher, &h.ty, h.span, "`Hash::hash_into` hasher");
         return Some(self.build_hash_into_expr(a, h, span));
       }
       ("AsPath", "as_path") => {
@@ -5005,7 +5005,7 @@ impl<'a> TypeChecker<'a> {
           return Some(self.err_expr(span));
         }
         let a = self.check_expr(&args[0], None);
-        return Some(self.build_as_path_expr(a, span, "`AsPath.as_path`"));
+        return Some(self.build_as_path_expr(a, span, "`AsPath::as_path`"));
       }
       ("Numeric", m @ ("zero" | "one")) => {
         if !self.check_arity(name, args, 0, span) {

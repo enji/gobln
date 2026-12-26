@@ -1,4 +1,4 @@
-use std.math;
+use std::math;
 
 const PI: f64 = 3.141592653589793;
 const SOLAR_MASS: f64 = 4.0 * PI * PI;
@@ -73,7 +73,7 @@ fn offset_momentum(bodies: Vec[Body]) -> Vec[Body] {
     vz: -pz / SOLAR_MASS,
     mass: sun.mass,
   );
-  vec.set(bodies, 0usize, sun2)
+  vec::set(bodies, 0usize, sun2)
 }
 
 fn energy(bodies: Vec[Body]) -> f64 {
@@ -86,7 +86,7 @@ fn energy(bodies: Vec[Body]) -> f64 {
       let dx = bi.x - bj.x;
       let dy = bi.y - bj.y;
       let dz = bi.z - bj.z;
-      let dist = math.sqrt(dx * dx + dy * dy + dz * dz);
+      let dist = math::sqrt(dx * dx + dy * dy + dz * dz);
       e2 - (bi.mass * bj.mass) / dist
     })
   })
@@ -102,7 +102,7 @@ fn advance_once(bodies: Vec[Body], dt: f64) -> Vec[Body] {
       let dy = bi.y - bj.y;
       let dz = bi.z - bj.z;
       let dsq = dx * dx + dy * dy + dz * dz;
-      let dist = math.sqrt(dsq);
+      let dist = math::sqrt(dsq);
       let mag = dt / (dsq * dist);
       let bi2 = Body(
         x: bi.x,
@@ -122,8 +122,8 @@ fn advance_once(bodies: Vec[Body], dt: f64) -> Vec[Body] {
         vz: bj.vz + dz * bi.mass * mag,
         mass: bj.mass,
       );
-      let bs1 = vec.set(bs, i, bi2);
-      vec.set(bs1, j, bj2)
+      let bs1 = vec::set(bs, i, bi2);
+      vec::set(bs1, j, bj2)
     })
   });
   (0usize..n).fold(v_updated, |bs, i| {
@@ -137,7 +137,7 @@ fn advance_once(bodies: Vec[Body], dt: f64) -> Vec[Body] {
       vz: b.vz,
       mass: b.mass,
     );
-    vec.set(bs, i, b2)
+    vec::set(bs, i, b2)
   })
 }
 
@@ -151,7 +151,7 @@ fn fmt9(x: f64) -> String {
   let whole = scaled / 1000000000i64;
   let frac = scaled % 1000000000i64;
   let frac_s = to_string(frac);
-  let pad = (len(frac_s)..9usize).fold("".to_string(), |s, _| string.append(s, "0"));
+  let pad = (len(frac_s)..9usize).fold("".to_string(), |s, _| string::append(s, "0"));
   let sign = if neg { "-" } else { "" };
   "{sign}{whole}.{pad}{frac_s}"
 }
@@ -161,6 +161,6 @@ fn main() with(Console) {
   let e0 = energy(b0);
   let bf = (0i64..STEPS).fold(b0, |bs, _| advance_once(bs, DT));
   let e1 = energy(bf);
-  Console.println(fmt9(e0));
-  Console.println(fmt9(e1));
+  Console::println(fmt9(e0));
+  Console::println(fmt9(e1));
 }

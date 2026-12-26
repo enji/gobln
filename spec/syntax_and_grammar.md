@@ -1,6 +1,6 @@
 # Gobln Language Specification: Lexical Rules, Modules, Grammar, and Desugaring (`syntax_and_grammar.md`)
 
-This document defines the lexical structure, shebang handling, dot-unified path resolution, `use` import syntax, EBNF grammar, desugaring rules for pipelines, Rust-style lambdas, and `guard`, as well as machine-readable diagnostic codes for the AI-native functional programming language **Gobln** (source extension `.gob`, CLI toolchain `gob`).
+This document defines the lexical structure, shebang handling, `::` static path / `.` value operation resolution, `use` import syntax, EBNF grammar, desugaring rules for dot calls, Rust-style lambdas, and `guard`, as well as machine-readable diagnostic codes for the AI-native functional programming language **Gobln** (source extension `.gob`, CLI toolchain `gob`).
 
 ---
 
@@ -12,20 +12,21 @@ Gobln's grammar enforces **a single valid syntactic representation** for every s
 2. **Strict Delimiter Roles:**
 
 - `{ ... }` is restricted to **executable code blocks** (`fn` bodies, `test` bodies, block lambda bodies, `if`/`else`, `match`, `handle`). There are no off-side (indentation-sensitive) rules.
-- `| ... |` introduces the parameter list of **Rust-style lambda expressions** (`|x| expr`, `|x, y| { ... }`, zero-arg `|| expr` / `|| { ... }`, typed `|x: i64| -> i64 { ... }`, tuple destructuring `|(acc, a, b), _| { ... }`). Legacy `{ x -> ... }` and trailing block syntax are forbidden (`E0109_FORBIDDEN_CONSTRUCT`). In binary operator position, `|` is bitwise OR and `||` is logical OR (tokenized via maximal munch). The pipeline operator `|>` is **removed / forbidden** (`E0109_FORBIDDEN_CONSTRUCT`); use dot-call chaining (`expr.fn(args)` or `expr.(mod.fn)(args)`).
+- `| ... |` introduces the parameter list of **Rust-style lambda expressions** (`|x| expr`, `|x, y| { ... }`, zero-arg `|| expr` / `|| { ... }`, typed `|x: i64| -> i64 { ... }`, tuple destructuring `|(acc, a, b), _| { ... }`). Legacy `{ x -> ... }` and trailing block syntax are forbidden (`E0109_FORBIDDEN_CONSTRUCT`). In binary operator position, `|` is bitwise OR and `||` is logical OR (tokenized via maximal munch). The pipeline operator `|>` is **removed / forbidden** (`E0109_FORBIDDEN_CONSTRUCT`); use dot-call chaining (`expr.fn(args)` or `expr.(mod::fn)(args)`).
 - `( ... )` is used for **tuple literals, tuple types, function parameter/argument lists, and metadata attributes (`derive(...)`, `with(...)`)**.
-- `[ ... ]` is used for **generic type arguments (`Vec[T]`, `Array[T, N]`, `foo[T]()`, `Type.func[T]()`, `mod.func[T]()`, `a.b.func[T]()`)** and **array/collection literals (`[1, 2, 3]`)**. Explicit type arguments `[T, ...]` are only valid directly before a call `(...)` on an identifier, type-qualified path, or lowercase module-qualified path.
+- `[ ... ]` is used for **generic type arguments (`Vec[T]`, `Array[T, N]`, `foo[T]()`, `Type::func[T]()`, `mod::func[T]()`, `a::b::func[T]()`)** and **array/collection literals (`[1, 2, 3]`)**. Explicit type arguments `[T, ...]` are only valid directly before a call `(...)` on an identifier, type-qualified path, or lowercase module-qualified path.
 
-3. **Dot-Unified Path Resolution and Case Conventions (`::` Forbidden):**
+3. **Separator Split (`::` Static Paths, `.` Value Operations):**
 
-- All qualified paths use `.` exclusively (`::` is forbidden: `E0109_FORBIDDEN_CONSTRUCT`).
-- `PascalCase` identifiers: types, `enum` variants, traits, and effects (e.g., `Color.Red`, `Option.Some(v)`, `Fs.read_to_string`, `Console.println`, `Sys.args`, `ErrorKind.NotFound`).
-- `snake_case` identifiers: modules, variables, functions, and tuple fields (e.g., `math.gcd`, `math.PI`, `vec.new()`, `string.from_bytes`, `bigint.from_i64`, `io.println`, `point.x`). Automatic PascalCase module aliases (`Math.*`, `Vec.*`, `String.*`, `BigInt.*`, `Io.*`, `Map.*`, `Set.*`, `Slice.*`, `Array.*`) are disallowed (`E0203_UNDEFINED_SYMBOL`).
+- Static module, `use`, type, trait, effect, and enum paths use `::` exclusively (static `.` paths are rejected with `E0109_FORBIDDEN_CONSTRUCT`, hint: `use '::' for module, type, and enum paths`).
+- Value-level operations (field access, tuple index, dot-call sugar / first-argument ADL, float literals, `..`, `..=`) use `.` exclusively.
+- `PascalCase` identifiers: types, `enum` variants, traits, and effects (e.g., `Color::Red`, `Option::Some(v)`, `Fs::read_to_string`, `Console::println`, `Sys::args`, `ErrorKind::NotFound`).
+- `snake_case` identifiers: modules, variables, functions, and tuple fields (e.g., `math::gcd`, `math::PI`, `vec::new()`, `string::from_bytes`, `bigint::from_i64`, `io::println`, `point.x`). Automatic PascalCase module aliases (`Math::*`, `Vec::*`, `String::*`, `BigInt::*`, `Io::*`, `Map::*`, `Set::*`, `Slice::*`, `Array::*`) are disallowed (`E0203_UNDEFINED_SYMBOL`).
 
 4. **Forbidden Constructs and Type Conversion Policy:**
 
-- **Forbidden constructs:** macros, custom infix operators, implicit operator precedence changes, `::` path separators, `null`/`nil`, `as` casts in expressions (only `use ... as Alias` is allowed), `while`/`loop`/`for`/`break`/`continue`/`goto`, `do` notation, wildcard imports (`use mod.*;`), user-defined `trait` declarations and inherent `impl Type { ... }` blocks (custom `impl Trait for Type` is allowed **only** for the closed built-in traits — excluding built-in-only `AsPath` — on user-defined nominal types in their defining module, with pure methods and no duplicates), `range(a, b)` calls, anonymous named tuples `(x: 1, y: 2)`, brace-delimited records/variants (`Point { x: 1, y: 2 }`), empty `with()`, and compound assignment operators (`+=`, `-=`, `&=`, `|=`, `^=`, `<<=`, `>>=`, etc.).
-- **Type conversions:** `x as T` in expressions is forbidden (`E0109_FORBIDDEN_CONSTRUCT`); use explicit conversion functions (`bitcast[T](x)`, `retag[T](x)`, `widen[T](x)`, `narrow[T](x)`) or `String.parse[T]` instead. Legacy `convert[T](x)` is removed (`E0109_FORBIDDEN_CONSTRUCT`).
+- **Forbidden constructs:** macros, custom infix operators, implicit operator precedence changes, static `.` namespace paths, `null`/`nil`, `as` casts in expressions (only `use ... as Alias` is allowed), `while`/`loop`/`for`/`break`/`continue`/`goto`, `do` notation, wildcard imports (`use mod::*;`), user-defined `trait` declarations and inherent `impl Type { ... }` blocks (custom `impl Trait for Type` is allowed **only** for the closed built-in traits — excluding built-in-only `AsPath` — on user-defined nominal types in their defining module, with pure methods and no duplicates), `range(a, b)` calls, anonymous named tuples `(x: 1, y: 2)`, brace-delimited records/variants (`Point { x: 1, y: 2 }`), empty `with()`, and compound assignment operators (`+=`, `-=`, `&=`, `|=`, `^=`, `<<=`, `>>=`, etc.).
+- **Type conversions:** `x as T` in expressions is forbidden (`E0109_FORBIDDEN_CONSTRUCT`); use explicit conversion functions (`bitcast[T](x)`, `retag[T](x)`, `widen[T](x)`, `narrow[T](x)`) or `String::parse[T]` instead. Legacy `convert[T](x)` is removed (`E0109_FORBIDDEN_CONSTRUCT`).
 
 ---
 
@@ -58,7 +59,7 @@ mod     test    requires ensures true   false   bitcast retag
 widen   narrow
 ```
 
-- `as` is permitted **only** for import aliases (`use path.Item as Alias;`). `x as i32` in expressions triggers `E0109_FORBIDDEN_CONSTRUCT`.
+- `as` is permitted **only** for import aliases (`use path::Item as Alias;`). `x as i32` in expressions triggers `E0109_FORBIDDEN_CONSTRUCT`.
 - `impl` and `for` are permitted **only** in custom built-in trait implementations (`impl[T: Bound] Trait for Type { fn ... }`). Inherent `impl MyType { ... }`, `for` loops, and stray `for` expressions are forbidden (`E0109_FORBIDDEN_CONSTRUCT`).
 - `trait`, `while`, `loop`, `break`, `continue`, `goto`, `null`, `nil`, `do`, `mut`, `var` are unconditionally forbidden (`E0109_FORBIDDEN_CONSTRUCT`).
 - `return` exits strictly the innermost `fn` or closure (no non-local return). Bare `return` (no operand) is allowed only when the innermost `fn` or closure returns `()`. `if` may omit `else` (yielding `()`), and block-ended expressions (`if`, `match`, `handle`, `{ ... }`) do not require a trailing `;` in statement position when followed by another statement.
@@ -79,7 +80,7 @@ widen   narrow
 - **ASCII byte literals (`u8`):** `b'a'`, `b'\n'`, `b'\r'`, `b'\t'`, `b'\\'`, `b'\''`, `b'\0'`, `b'\xNN'` (ASCII `0x00`–`0x7F` only). Have strict type `u8`; non-ASCII characters inside `b'...'` are rejected at lex time (`E0103_INVALID_LITERAL`).
 - **Boolean literals (`bool`):** `true`, `false`.
 - **String literals, multiline strings, and interpolation (`String`):**
-  - **Single-line (`"..."`) / Raw single-line (`r"..."`):** Cannot span newlines (unterminated triggers `E0102_UNTERMINATED_STRING`). Standard strings support `{expr}` interpolation (desugaring to `Show.show(expr)`) and escapes (`\\`, `\"`, `\'`, `\n`, `\r`, `\t`, `\0`, `\{`, `\}`, `{{`, `}}`). `r"..."` performs no escaping or interpolation.
+  - **Single-line (`"..."`) / Raw single-line (`r"..."`):** Cannot span newlines (unterminated triggers `E0102_UNTERMINATED_STRING`). Standard strings support `{expr}` interpolation (desugaring to `Show::show(expr)`) and escapes (`\\`, `\"`, `\'`, `\n`, `\r`, `\t`, `\0`, `\{`, `\}`, `{{`, `}}`). `r"..."` performs no escaping or interpolation.
   - **Multiline (`""" ... """`) / Raw multiline (`r""" ... """`):** Uses Swift / C# 11 style automatic dedentation:
     - Strip one trailing newline immediately after opening `"""` (including whitespace-only remainder on that line up to `\n`/`\r\n`).
     - Leading whitespace (spaces or tabs) before the closing `"""` on its line defines the baseline indentation (non-whitespace before closing `"""` on that line triggers `E0103_INVALID_LITERAL`).
@@ -92,41 +93,41 @@ widen   narrow
 ## 3. Modules, Imports (`use`), and Standard Prelude
 
 ```gobln
-use std.collections.map.Map;           // Qualified import (default) -> map.get(...)
-use std.collections.vec.{collect, fold}; // Explicit selective import for traversals
-use net.http.Client as HttpClient;     // Alias
-// use std.collections.vec.*;          // Forbidden (E0109_FORBIDDEN_CONSTRUCT)
+use std::collections::map::Map;           // Qualified import (default) -> map::get(...)
+use std::collections::vec::{collect, fold}; // Explicit selective import for traversals
+use net::http::Client as HttpClient;     // Alias
+// use std::collections::vec::*;          // Forbidden (E0109_FORBIDDEN_CONSTRUCT)
 ```
 
-- Qualified import (`use a.b.Type;`) is the default.
+- Qualified import (`use a::b::Type;`) is the default.
 - **`use` placement:** Allowed only at the top of a file before any top-level declarations. Placing `use` after declarations or inside functions/blocks triggers `E0113_MISPLACED_USE`.
-- Explicit grouped imports (`use a.b.{f, g};`) are allowed. Contextual `self` inside braces (`use std.collections.bitset.{self, BitSet};`) binds both the leaf module namespace (`bitset`) and the listed items (`BitSet`).
-  - `self` is contextual **only inside `{...}`** (not globally reserved; `use self.foo;`, `use foo.self;`, and `self as bs` are not special forms).
-  - Prefer `use path;` over standalone `use path.{self};` (both bind the module equivalently, with silent deduplication for `{self, self}` and overlap with `use path;`).
+- Explicit grouped imports (`use a::b::{f, g};`) are allowed. Contextual `self` inside braces (`use std::collections::bitset::{self, BitSet};`) binds both the leaf module namespace (`bitset`) and the listed items (`BitSet`).
+  - `self` is contextual **only inside `{...}`** (not globally reserved; `use self::foo;`, `use foo::self;`, and `self as bs` are not special forms).
+  - Prefer `use path;` over standalone `use path::{self};` (both bind the module equivalently, with silent deduplication for `{self, self}` and overlap with `use path;`).
 - Wildcard imports (`*`) are forbidden.
 - **Inline child modules (`mod name { ... }`):**
   - `mod` is a hard keyword; `name` must be lowercase (`snake_ident`). `PascalCase` names fail with `E0101_UNEXPECTED_TOKEN`, and `pub mod` is forbidden (`E0101_UNEXPECTED_TOKEN`).
   - Body accepts top-of-block `use` imports (`E0113_MISPLACED_USE` if after non-`use` declarations), `fn`, `type`, `enum`, `impl`, `let`, `effect`, `//!` inner module doc comments, and nested `mod` blocks. Outer `///` doc comments attach directly above `mod`.
   - External declarations `mod foo;` (without `{ ... }`) are forbidden (`E0109_FORBIDDEN_CONSTRUCT`); external submodules are discovered automatically from `<stem>/<name>.gob`.
-  - Inside module `M` (`app.gob` -> `app`, `pkg/app.gob` -> `pkg.app`, or nested `M.outer`), `mod helper { ... }` defines canonical child module `M.helper` (never placed in the global top-level namespace). Inside `foo.gob`, `mod foo { ... }` defines `foo.foo` (colliding only with `foo/foo.gob`, not `foo.gob`).
+  - Inside module `M` (`app.gob` -> `app`, `pkg/app.gob` -> `pkg::app`, or nested `M::outer`), `mod helper { ... }` defines canonical child module `M::helper` (never placed in the global top-level namespace). Inside `foo.gob`, `mod foo { ... }` defines `foo.foo` (colliding only with `foo/foo.gob`, not `foo.gob`).
   - **Bidirectional collision errors (`E0204_DUPLICATE_DEFINITION`):**
     - Duplicate inline `mod helper` blocks inside the same parent `M`.
-    - Inline `mod helper` in `M` **and** external file `<stem>/helper.gob` (including nested paths and stdlib / `GOB_STDLIB_DIR`), checked both when compiling `M` directly and when a consumer imports `use M.helper;` / `use M.helper.Item;` / `use M.helper.{self, Item};`.
+    - Inline `mod helper` in `M` **and** external file `<stem>/helper.gob` (including nested paths and stdlib / `GOB_STDLIB_DIR`), checked both when compiling `M` directly and when a consumer imports `use M::helper;` / `use M::helper::Item;` / `use M::helper::{self, Item};`.
     - Inline `mod helper` colliding with an explicit `use` module binding of the same name in `M`.
   - **Lexical parent-scope inheritance:** Inside `mod helper`, code lexically inherits its enclosing module's Prelude, `use` imports, types, functions, constants, sibling inline modules, and trait `impl`s without `use super::*;`. Inner `use` imports and declarations shadow inherited names locally without leaking outward. Parent-child mutual calls within the same file do not cause false import cycles.
-  - Inline modules integrate with qualified dot calls (`x.(helper.fn)()`, `x.(outer.inner.fn)()`), type-position `helper.Type` / `Option[helper.Type]`, cross-file `use app.helper;`, `use app.helper.Item;`, `use app.helper.{self, Item};`, canonical symbol mangling (`app__helper__new__m<id>`), and `gob doc` under their canonical path.
+  - Inline modules integrate with qualified dot calls (`x.(helper::fn)()`, `x.(outer::inner::fn)()`), type-position `helper::Type` / `Option[helper::Type]`, cross-file `use app::helper;`, `use app::helper::Item;`, `use app::helper::{self, Item};`, canonical symbol mangling (`app__helper__new__m<id>`), and `gob doc` under their canonical path.
 - **Implicit Standard Prelude (`stdlib/prelude.gob`):** Automatically available in every `.gob` file without an explicit `use` statement:
-  - **Types & variants:** `Option` (`Some`, `None`), `Result` (`Ok`, `Err`), `Step` (`Continue`, `Stop`), `Ordering` (`Ordering.Less`, `Ordering.Equal`, `Ordering.Greater`), `ParseError` (`Empty`, `InvalidDigit`, `Overflow`, `InvalidRadix`, `InvalidUtf8`, from `std.string`), `Array` and `array` namespace (`std.collections.array`, stack-allocated for non-escaping locals and heap RC-promoted when escaping; direct `Array[fn(...) -> ..., N]` is rejected at parse time with `E0101_UNEXPECTED_TOKEN`), `Vec` and `vec` namespace (`std.collections.vec`), `Slice` (`std.collections.slice`), `String` (`std.string`), `RangeFrom`. Unqualified `Some`/`None`/`Ok`/`Err`/`Continue`/`Stop` work in both expressions and `match` patterns (qualified forms remain valid; lowercase typo patterns `some`/`none`/`ok`/`err`/`continue`/`stop` in `match` arms are compile errors). Other `std.collections.*` types (`Map`, `Set`, `Deque`, `SortedMap`, `Heap`, `Arena`, `Id`, `Grid`, `NonEmpty`, `PriorityQueue`, `BitSet`) require explicit `use std.collections.<name>...;` imports.
-  - **Standard collections (`std.collections.*`, `stdlib/collections/*.gob`):** Each collection lives in its own lowercase submodule: `std.collections.map` (`Map`, `map.*` re-exported in Prelude), `std.collections.set` (`Set`, `set.*` re-exported in Prelude), `std.collections.priority_queue` (`PriorityQueue[T]`: `new[T]()`, `len`, `push`, `pop`, `peek`), `std.collections.bitset` (`BitSet`: fixed-length `new(len: usize)`, `ones(len: usize)`, bit-width `len`, `get`, `set`, `clear`, `toggle`, `count_ones`, `count_zeros`, `next_set_bit`, `next_clear_bit`, `and`, `or`, `xor`), `std.collections.deque` (`Deque`, `deque.*`, plus `is_empty`, `front`, `back`, `get_or`), `std.collections.sorted_map` (`SortedMap`, `sorted_map.*`, plus `is_empty`, `contains_key`, `get_or`, `min_entry`), `std.collections.heap` (`Heap`, `heap.*`, plus `is_empty`, `peek_or`), `std.collections.arena` (`Arena`, `Id`, `arena.*`, `get -> T`, plus `is_empty`), `std.collections.grid` (`Grid`, `grid.new(width, height, fill)`/`width`/`height`/`get(g, x, y)`/`set(g, x, y, val)` with `usize` dimensions/indices and row-major backing storage `y * width + x`, fused row-major sources `coords()` yielding `(x, y)` and `entries()` yielding `(x, y, T)` with outer `y`/inner `x`, plus `len`, `is_empty`, `in_bounds`, `get_or`, `row`, `col`, `swap`, `fill`), `std.collections.slice` (`Slice`, `slice.*`, plus `get_or`), and `std.collections.nonempty` (`NonEmpty`, `nonempty.*`, plus `singleton`, `get_or`, `last`).
-  - **Opt-in standard math (`std.math`, `stdlib/math.gob`):** Imported via `use std.math.{...};` or `use std.math;` (qualified `math.*`). Provides constants (`PI`, `TAU`, `E`), integer/modular math (`abs_i64`, `gcd`, `lcm`, `extended_gcd`, `mod_inv`, `mod_pow`, `pow_u64`, `isqrt`, `icbrt`, `binomial`), bit intrinsics overloaded via first-argument static dispatch across `u32`/`u64`/`usize` (`popcount`, `leading_zeros`, `trailing_zeros`, `next_power_of_two`), and portable `f64` math (`sqrt`, `cbrt`, `hypot`, `lerp`, `to_radians`, `to_degrees`, `floor`, `ceil`, `round`, `abs`, `ln`, `log2`, `log10`, `exp`, `sin`, `cos`, `tan`, `atan2`).
-  - **Comparison & clamping (`Ord.{max, min, clamp}`):** Built into `Ord` with no `use` import needed: 1-arg `xs.max()` / `xs.min()` / `std.iter.max(xs)` returns `Option[T]`; 2-arg `a.max(b)` / `a.min(b)` / `max(a, b)` / `min(a, b)` / `Ord.max(a, b)` / `Ord.min(a, b)` returns `T` (left-biased on ties); 3-arg `x.clamp(lo, hi)` / `clamp(x, lo, hi)` / `Ord.clamp(x, lo, hi)` returns `T` (expects `lo <= hi`, returns `x` on boundary ties). Floats follow Gobln's unified total order (`-Inf < finite < +Inf < NaN`, `-0.0 == +0.0`), so `clamp(NaN, lo, hi)` returns `hi`.
-  - **Opt-in arbitrary-precision integers (`std.bigint`, `stdlib/bigint.gob`):** Imported via `use std.bigint.BigInt;` or `use std.bigint.{BigInt, ...};` (qualified `BigInt.*`, with Controlled First-Argument ADL on `BigInt` receivers). Provides `from_i64`, `from_u64`, checked narrowing `to_i64`/`to_u64`, `to_f64`, `add`, `sub`, `mul`, `div`, `rem`, `neg`, `abs`, `pow`, `gcd`, `mod_pow`, `bit_len`, `signum`, `is_zero`, and closed built-in traits `Eq`, `Ord`, `Hash`, `Show`, `Numeric`, `Parse`, and `ParseRadix`. Backed by an optional conditional runtime crate (`gobln-rt-bigint` on native / conditional Wasm runtime on `--target wasi`) that is linked/emitted only when `BigInt` operations are reachable post-DCE.
-  - **Opt-in system & host interface (`std.sys`, `stdlib/sys.gob`):** Imported via `use std.sys.Sys;` or `use std.sys.{Sys, args, env, exit, cwd, os, arch};`. Provides the `Sys` effect and effectful host operations `Sys.args() -> Vec[String] with(Sys)`, `Sys.env(key: String) -> Option[String] with(Sys)`, `Sys.exit(code: i32) -> ! with(Sys)`, `Sys.cwd() -> String with(Sys, Failed[Error])`, plus pure compile-time target queries `Sys.os() -> String` and `Sys.arch() -> String`.
-  - **Built-in `Vec`, `Array` & `Slice` module operations (`std.collections.vec` / `std.collections.array` / `std.collections.slice`):** `vec.new`, `vec.with_capacity`, `vec.repeat`, `vec.from_array`, `vec.len`, `vec.get`, `vec.push`, `vec.set`, `vec.pop`, `vec.update`, `vec.swap`, `vec.append`, `vec.reverse`, `vec.sort_by_key`, `vec.dedup`, `vec.binary_search`, `vec.permutations`, `vec.combinations`, `vec.next_permutation`, `vec.slice`; `array.len`, `array.get`, `array.set`, `array.from_vec` (`Some` allocates a heap RC-promoted `Array[T, N]`; `None` allocates nothing); and `slice.len`, `slice.is_empty`, `slice.get`, `slice.slice`, `slice.to_vec`.
-  - **Built-in `String` & `ParseError` operations (`std.string`, `stdlib/string.gob`):** `string.parse[T: Parse]`, `string.parse_radix[T: ParseRadix]`, `string.with_capacity`, `string.append`, `string.push_char`, `string.from_bytes`, `string.from_chars`, `string.bytes`, `string.chars`, `string.lines`, `string.split` (traps if `sep == ""`), `string.split_once`, `string.split_whitespace`, `string.strip_prefix`, `string.strip_suffix`, `string.trim`, `string.trim_start`, `string.trim_end`, `string.contains`, `string.starts_with`, `string.ends_with`, `string.replace`, `string.join` (pre-sized FBIP join on `Vec[String]`, also via ADL `parts.join(sep)`), `string.len`, `string.concat`, `string.eq`; plus `ParseError` and `ParseError.to_error(err: ParseError) -> Error` (all receiver operations also work via Controlled First-Argument ADL).
-  - **Closed built-in traits:** `Eq`, `Ord` (`Ord.cmp`, `Ord.max`, `Ord.min`, `Ord.clamp`), `Hash`, `Show`, `Numeric`, `Parse`, `ParseRadix` (plus derive-only `Discriminant` on `enum` and `CRepr` on `type`).
-  - **Error, formatting, length, arithmetic & traversal/collection primitives (type-directed static dispatch):** `Failed` (`Failed.fail` / `Failed.raise`, `Failed.catch` / `catch`), `ErrorKind` (`NotFound`, `PermissionDenied`, `AlreadyExists`, `InvalidInput`, `InvalidData`, `UnexpectedEof`, `TimedOut`, `Interrupted`, `Unsupported`, `Io`, `Other`), `Error` (`error.new`, `error.other`), `Result.map_err`, `Result.or_fail`, `get_or`, `get_or_else`, `and_then` (statically dispatched for `Option[T]` and `Result[T, E]`; `unwrap_or` / `unwrap_or_else` are removed), `to_string` (dispatched for `Show` types), `len`, `is_empty`, `saturating_sub`, `collect`, `each`, `eachb`, `fold`, `foldb`, `scan`, `scanb`, `converge`, `event_loop`, `map`, `filter`, `filter_map`, `flat_map`, `flatten`, `step_by`, `chain`, `zip`, `zip_with_index` (yields `(T, usize)`; `enumerate` is removed), `windows`, `chunks`, `take`, `take_while`, `drop`, `drop_while`, `skip_while`, `rev`, `sum`, `product`, `max`, `min`, `count`, `any`, `all`, `find`, `find_map`, `position`, `nth`.
-  - **Qualified I/O effects, types, minimal stdio & aliases (`std.io`, `stdlib/io.gob`):** `Console` (`Console.println`, `Console.print`, `Console.eprint`, `Console.eprintln`, `Console.read_line`), `Fs` (Rust `std::fs`-aligned file & directory operations), `IoError`, `DirEntry` (`path`, `file_name`), `Io` (`effect Io = Console + Fs;`), and delegating stdio helpers `print`, `println`, `eprint`, `eprintln` (all `with(Console)`, delegating to `Console.*`, re-exported directly in Prelude, and also callable qualified as `io.print` / `io.println` / `io.eprint` / `io.eprintln`).
+  - **Types & variants:** `Option` (`Some`, `None`), `Result` (`Ok`, `Err`), `Step` (`Continue`, `Stop`), `Ordering` (`Ordering::Less`, `Ordering::Equal`, `Ordering::Greater`), `ParseError` (`Empty`, `InvalidDigit`, `Overflow`, `InvalidRadix`, `InvalidUtf8`, from `std::string`), `Array` and `array` namespace (`std::collections::array`, stack-allocated for non-escaping locals and heap RC-promoted when escaping; direct `Array[fn(...) -> ..., N]` is rejected at parse time with `E0101_UNEXPECTED_TOKEN`), `Vec` and `vec` namespace (`std::collections::vec`), `Slice` (`std::collections::slice`), `String` (`std::string`), `RangeFrom`. Unqualified `Some`/`None`/`Ok`/`Err`/`Continue`/`Stop` work in both expressions and `match` patterns (qualified forms remain valid; lowercase typo patterns `some`/`none`/`ok`/`err`/`continue`/`stop` in `match` arms are compile errors). Other `std::collections::*` types (`Map`, `Set`, `Deque`, `SortedMap`, `Heap`, `Arena`, `Id`, `Grid`, `NonEmpty`, `PriorityQueue`, `BitSet`) require explicit `use std::collections.<name>...;` imports.
+  - **Standard collections (`std::collections::*`, `stdlib/collections/*.gob`):** Each collection lives in its own lowercase submodule: `std::collections::map` (`Map`, `map::*` re-exported in Prelude), `std::collections::set` (`Set`, `set::*` re-exported in Prelude), `std::collections::priority_queue` (`PriorityQueue[T]`: `new[T]()`, `len`, `push`, `pop`, `peek`), `std::collections::bitset` (`BitSet`: fixed-length `new(len: usize)`, `ones(len: usize)`, bit-width `len`, `get`, `set`, `clear`, `toggle`, `count_ones`, `count_zeros`, `next_set_bit`, `next_clear_bit`, `and`, `or`, `xor`), `std::collections::deque` (`Deque`, `deque::*`, plus `is_empty`, `front`, `back`, `get_or`), `std::collections::sorted_map` (`SortedMap`, `sorted_map::*`, plus `is_empty`, `contains_key`, `get_or`, `min_entry`), `std::collections::heap` (`Heap`, `heap::*`, plus `is_empty`, `peek_or`), `std::collections::arena` (`Arena`, `Id`, `arena::*`, `get -> T`, plus `is_empty`), `std::collections::grid` (`Grid`, `grid::new(width, height, fill)`/`width`/`height`/`get(g, x, y)`/`set(g, x, y, val)` with `usize` dimensions/indices and row-major backing storage `y * width + x`, fused row-major sources `coords()` yielding `(x, y)` and `entries()` yielding `(x, y, T)` with outer `y`/inner `x`, plus `len`, `is_empty`, `in_bounds`, `get_or`, `row`, `col`, `swap`, `fill`), `std::collections::slice` (`Slice`, `slice::*`, plus `get_or`), and `std::collections::nonempty` (`NonEmpty`, `nonempty::*`, plus `singleton`, `get_or`, `last`).
+  - **Opt-in standard math (`std::math`, `stdlib/math.gob`):** Imported via `use std::math::{::::::};` or `use std::math;` (qualified `math::*`). Provides constants (`PI`, `TAU`, `E`), integer/modular math (`abs_i64`, `gcd`, `lcm`, `extended_gcd`, `mod_inv`, `mod_pow`, `pow_u64`, `isqrt`, `icbrt`, `binomial`), bit intrinsics overloaded via first-argument static dispatch across `u32`/`u64`/`usize` (`popcount`, `leading_zeros`, `trailing_zeros`, `next_power_of_two`), and portable `f64` math (`sqrt`, `cbrt`, `hypot`, `lerp`, `to_radians`, `to_degrees`, `floor`, `ceil`, `round`, `abs`, `ln`, `log2`, `log10`, `exp`, `sin`, `cos`, `tan`, `atan2`).
+  - **Comparison & clamping (`Ord.{max, min, clamp}`):** Built into `Ord` with no `use` import needed: 1-arg `xs.max()` / `xs.min()` / `std::iter::max(xs)` returns `Option[T]`; 2-arg `a.max(b)` / `a.min(b)` / `max(a, b)` / `min(a, b)` / `Ord::max(a, b)` / `Ord::min(a, b)` returns `T` (left-biased on ties); 3-arg `x.clamp(lo, hi)` / `clamp(x, lo, hi)` / `Ord::clamp(x, lo, hi)` returns `T` (expects `lo <= hi`, returns `x` on boundary ties). Floats follow Gobln's unified total order (`-Inf < finite < +Inf < NaN`, `-0.0 == +0.0`), so `clamp(NaN, lo, hi)` returns `hi`.
+  - **Opt-in arbitrary-precision integers (`std::bigint`, `stdlib/bigint.gob`):** Imported via `use std::bigint::BigInt;` or `use std::bigint::{BigInt, ::::::};` (qualified `BigInt::*`, with Controlled First-Argument ADL on `BigInt` receivers). Provides `from_i64`, `from_u64`, checked narrowing `to_i64`/`to_u64`, `to_f64`, `add`, `sub`, `mul`, `div`, `rem`, `neg`, `abs`, `pow`, `gcd`, `mod_pow`, `bit_len`, `signum`, `is_zero`, and closed built-in traits `Eq`, `Ord`, `Hash`, `Show`, `Numeric`, `Parse`, and `ParseRadix`. Backed by an optional conditional runtime crate (`gobln-rt-bigint` on native / conditional Wasm runtime on `--target wasi`) that is linked/emitted only when `BigInt` operations are reachable post-DCE.
+  - **Opt-in system & host interface (`std::sys`, `stdlib/sys.gob`):** Imported via `use std::sys::Sys;` or `use std::sys::{Sys, args, env, exit, cwd, os, arch};`. Provides the `Sys` effect and effectful host operations `Sys::args() -> Vec[String] with(Sys)`, `Sys::env(key: String) -> Option[String] with(Sys)`, `Sys::exit(code: i32) -> ! with(Sys)`, `Sys::cwd() -> String with(Sys, Failed[Error])`, plus pure compile-time target queries `Sys::os() -> String` and `Sys::arch() -> String`.
+  - **Built-in `Vec`, `Array` & `Slice` module operations (`std::collections::vec` / `std::collections::array` / `std::collections::slice`):** `vec::new`, `vec::with_capacity`, `vec::repeat`, `vec::from_array`, `vec::len`, `vec::get`, `vec::push`, `vec::set`, `vec::pop`, `vec::update`, `vec::swap`, `vec::append`, `vec::reverse`, `vec::sort_by_key`, `vec::dedup`, `vec::binary_search`, `vec::permutations`, `vec::combinations`, `vec::next_permutation`, `vec::slice`; `array::len`, `array::get`, `array::set`, `array::from_vec` (`Some` allocates a heap RC-promoted `Array[T, N]`; `None` allocates nothing); and `slice::len`, `slice::is_empty`, `slice::get`, `slice::slice`, `slice::to_vec`.
+  - **Built-in `String` & `ParseError` operations (`std::string`, `stdlib/string.gob`):** `string::parse[T: Parse]`, `string::parse_radix[T: ParseRadix]`, `string::with_capacity`, `string::append`, `string::push_char`, `string::from_bytes`, `string::from_chars`, `string::bytes`, `string::chars`, `string::lines`, `string::split` (traps if `sep == ""`), `string::split_once`, `string::split_whitespace`, `string::strip_prefix`, `string::strip_suffix`, `string::trim`, `string::trim_start`, `string::trim_end`, `string::contains`, `string::starts_with`, `string::ends_with`, `string::replace`, `string::join` (pre-sized FBIP join on `Vec[String]`, also via ADL `parts.join(sep)`), `string::len`, `string::concat`, `string::eq`; plus `ParseError` and `ParseError::to_error(err: ParseError) -> Error` (all receiver operations also work via Controlled First-Argument ADL).
+  - **Closed built-in traits:** `Eq`, `Ord` (`Ord::cmp`, `Ord::max`, `Ord::min`, `Ord::clamp`), `Hash`, `Show`, `Numeric`, `Parse`, `ParseRadix` (plus derive-only `Discriminant` on `enum` and `CRepr` on `type`).
+  - **Error, formatting, length, arithmetic & traversal/collection primitives (type-directed static dispatch):** `Failed` (`Failed::fail` / `Failed::raise`, `Failed::catch` / `catch`), `ErrorKind` (`NotFound`, `PermissionDenied`, `AlreadyExists`, `InvalidInput`, `InvalidData`, `UnexpectedEof`, `TimedOut`, `Interrupted`, `Unsupported`, `Io`, `Other`), `Error` (`error::new`, `error::other`), `Result::map_err`, `Result::or_fail`, `get_or`, `get_or_else`, `and_then` (statically dispatched for `Option[T]` and `Result[T, E]`; `unwrap_or` / `unwrap_or_else` are removed), `to_string` (dispatched for `Show` types), `len`, `is_empty`, `saturating_sub`, `collect`, `each`, `eachb`, `fold`, `foldb`, `scan`, `scanb`, `converge`, `event_loop`, `map`, `filter`, `filter_map`, `flat_map`, `flatten`, `step_by`, `chain`, `zip`, `zip_with_index` (yields `(T, usize)`; `enumerate` is removed), `windows`, `chunks`, `take`, `take_while`, `drop`, `drop_while`, `skip_while`, `rev`, `sum`, `product`, `max`, `min`, `count`, `any`, `all`, `find`, `find_map`, `position`, `nth`.
+  - **Qualified I/O effects, types, minimal stdio & aliases (`std::io`, `stdlib/io.gob`):** `Console` (`Console::println`, `Console::print`, `Console::eprint`, `Console::eprintln`, `Console::read_line`), `Fs` (Rust `std::fs`-aligned file & directory operations), `IoError`, `DirEntry` (`path`, `file_name`), `Io` (`effect Io = Console + Fs;`), and delegating stdio helpers `print`, `println`, `eprint`, `eprintln` (all `with(Console)`, delegating to `Console::*`, re-exported directly in Prelude, and also callable qualified as `io::print` / `io::println` / `io::eprint` / `io::eprintln`).
 
 ---
 
@@ -143,14 +144,14 @@ Zero-argument functions conceptually have argument type `()`, but syntax is cano
 | 0-arg lambda        | `\|\| expr` / `\|\| { ... }`                                  | `\|()\| expr` / `{ -> expr }` (`E0109`)                                                                         |
 | Unit return decl    | `fn log(msg: String) with(Console)`                           | `fn log(msg: String) -> () with(Console)` (`E0114_NON_CANONICAL_UNIT_RETURN`)                                   |
 | Function type       | `cb: fn(i64) -> ()`                                           | `cb: fn(i64)` (`-> ()` is required in function types)                                                           |
-| Param destructuring | `fn dot((x1, y1): (f64, f64))` / `\|(acc, a, b), _\| { ... }` | `fn bad((x1: f64, y1: f64))` (`E0109`), `fn bad(Option.Some(x): Option[i64])` (`E0115_REFUTABLE_PARAM_PATTERN`) |
+| Param destructuring | `fn dot((x1, y1): (f64, f64))` / `\|(acc, a, b), _\| { ... }` | `fn bad((x1: f64, y1: f64))` (`E0109`), `fn bad(Option::Some(x): Option[i64])` (`E0115_REFUTABLE_PARAM_PATTERN`) |
 
 - **Parameter tuple destructuring desugaring:** In top-level `fn` and `|params| body` lambdas, parameter positions accept only irrefutable patterns (identifiers, `_`, and tuple patterns including nested or 1-element `(x,)`), with type annotations written once outside the tuple pattern. The parser desugars them into a fresh parameter (`__param0`, etc.) plus a leading `let <pattern> = __param0;` in the body. Refutable patterns (`enum` variants, literals) trigger `E0115_REFUTABLE_PARAM_PATTERN`.
 
 ### 4.2 Program Entrypoint (`main`) and Exit Codes
 
 - `main` MUST be `fn main()` or `fn main() with(...)` (no parameters, Unit return; `fn main() -> i64` is forbidden).
-- Normal return exits with code `0`; unhandled `with(Failed[E])` prints the error to `stderr` and exits with code `1`; `Sys.exit(code: i32) -> ! with(Sys)` (`use std.sys.Sys;`) exits immediately with `code` (identical on `--target wasi` and `--target native`).
+- Normal return exits with code `0`; unhandled `with(Failed[E])` prints the error to `stderr` and exits with code `1`; `Sys::exit(code: i32) -> ! with(Sys)` (`use std::sys::Sys;`) exits immediately with `code` (identical on `--target wasi` and `--target native`).
 
 ### 4.3 In-File Unit Tests (`test`)
 
@@ -197,8 +198,8 @@ item            = [ doc_comments ] ( fn_decl | builtin_fn_decl | const_decl | ty
 test_decl       = 'test' string_lit block_expr ;
 
 (* Import *)
-use_decl        = 'use' path_segment { '.' path_segment }
-                  [ '.' '{' use_item_list '}' | 'as' pascal_ident ] ';' ;
+use_decl        = 'use' path_segment { '::' path_segment }
+                  [ '::' '{' use_item_list '}' | 'as' pascal_ident ] ';' ;
 path_segment    = snake_ident | pascal_ident ;
 use_item_list   = use_item { ',' use_item } [ ',' ] ;
 use_item        = 'self' | path_segment ;  (* 'self' is contextual only inside '{...}' *)
@@ -246,7 +247,7 @@ type_expr       = '(' ')'
                 | '(' type_expr ',' type_expr { ',' type_expr } [ ',' ] ')'
                 | 'fn' '(' [ type_list ] ')' '->' type_expr [ effect_clause ]
                 | prim_type
-                | [ snake_ident '.' { snake_ident '.' } ] pascal_ident [ type_args ] ;
+                | [ snake_ident '::' { snake_ident '::' } ] pascal_ident [ type_args ] ;
 prim_type       = 'i32' | 'i64' | 'u8' | 'u16' | 'u32' | 'u64' | 'usize'
                 | 'f32' | 'f64' | 'bool' | 'char' | 'String' ;
 type_args       = '[' type_arg { ',' type_arg } [ ',' ] ']' ;
@@ -274,10 +275,9 @@ mul_expr        = unary_expr { ( '*' | '/' | '%' ) unary_expr } ;
 unary_expr      = ( '-' | '!' | '~' ) unary_expr | postfix_expr ;
 
 postfix_expr    = primary_expr { postfix_op } ;
-postfix_op      = [ type_args ] '(' [ arg_list ] ')'  (* type_args valid only on ident, Type.func, or mod.func / a.b.func / expr.fn paths *)
+postfix_op      = [ type_args ] '(' [ arg_list ] ')'  (* type_args valid only on ident, Type::func, or mod::func / a::b::func / expr.fn paths *)
                 | '.' snake_ident
-                | '.' pascal_ident  (* constants on dotted module paths, e.g. math.PI *)
-                | '.' '(' dotted_path ')' [ type_args ] '(' [ arg_list ] ')'  (* parenthesized Koka dot-call *)
+                | '.' '(' static_path ')' [ type_args ] '(' [ arg_list ] ')'  (* parenthesized Koka dot-call *)
                 | '.' int_lit
                 | '[' expr ']'
                 | '?' ;
@@ -299,25 +299,25 @@ primary_expr    = int_lit | float_lit | char_lit | byte_lit | bool_lit | string_
 conv_expr        = ( 'bitcast' | 'retag' | 'widen' | 'narrow' ) '[' type_expr ']' '(' [ expr ] ')' ;
 call_arg         = [ snake_ident ':' ] expr ;
 call_arg_list    = call_arg { ',' call_arg } [ ',' ] ;
-pascal_path_expr = pascal_ident { '.' pascal_ident } [ '.' snake_ident ] [ [ type_args ] '(' [ call_arg_list ] ')' ] ;
+static_path_expr = ident { '::' ident } [ [ type_args ] '(' [ call_arg_list ] ')' ] ;
 
 if_expr         = 'if' expr block_expr 'else' ( if_expr | block_expr ) ;
 match_expr      = 'match' expr '{' [ match_arm { ',' match_arm } [ ',' ] ] '}' ;
 match_arm       = pattern [ 'if' expr ] '->' expr ;
 handle_expr     = 'handle' expr '{' [ handler_arm { ',' handler_arm } [ ',' ] ] '}' ;
-handler_arm     = pascal_ident [ type_args ] '.' snake_ident '(' [ ident_list ] ')' '->' expr ;
+handler_arm     = pascal_ident [ type_args ] '::' snake_ident '(' [ ident_list ] ')' '->' expr ;
 
 (* Patterns *)
 pattern         = '_' | int_lit | '-' int_lit | char_lit | byte_lit | bool_lit | string_lit
                 | '(' ')' | '(' pattern ',' [ pattern_list ] ')'
-                | ident [ '.' ident ] [ '(' [ pattern_list ] ')' ] ;  (* case-independent; unit variants vs shadowing vs binding resolved in typeck *)
+                | ident [ '::' ident ] [ '(' [ pattern_list ] ')' ] ;  (* case-independent; unit variants vs shadowing vs binding resolved in typeck *)
 ```
 
 ---
 
 ## 7. Desugaring Rules
 
-### 7.1 Koka-Style Dot-Call Sugar (`.` and `.(mod.fn)`)
+### 7.1 Koka-Style Dot-Call Sugar (`.` and `.(mod::fn)`)
 
 Instead of OOP method syntax (`impl Type { fn ... }`) or a separate pipeline operator (`|>`, removed and rejected with `E0109_FORBIDDEN_CONSTRUCT`), Gobln unifies method-like chaining on Koka-style dot calls:
 
@@ -328,27 +328,27 @@ Instead of OOP method syntax (`impl Type { fn ... }`) or a separate pipeline ope
     - `expr.ident[T1, T2](a)` → `ident[T1, T2](expr, a)`
     - `x.filter(|y| y > 0).fold(0, |acc, y| acc + y)` → `fold(filter(x, |y| y > 0), 0, |acc, y| acc + y)`
   - Wrap range, binary, or unary receivers in parentheses: `(0..10).map(|x| x * 2)`, `(0..).take(5)`, `(a + b).f()`.
-  - Parenthesized qualified dot calls: `expr.(mod.fn)(a)` → `mod.fn(expr, a)` and `expr.(mod.fn)[T](a)` → `mod.fn[T](expr, a)`.
-  - Unparenthesized `expr.mod.fn(a)` is parsed as field access `(expr.mod).fn(a)` and rejected with `E0207_INVALID_FIELD` if `expr` has no field `mod`.
-  - Integer literals followed immediately by `.` and an identifier or `(` lex as dot calls (`5.add(3)`, `12.(math.gcd)(18)`), while trailing-dot float literals (`0.`) remain `E0103_INVALID_LITERAL`.
+  - Parenthesized qualified dot calls: `expr.(mod::fn)(a)` → `mod::fn(expr, a)` and `expr.(mod::fn)[T](a)` → `mod::fn[T](expr, a)`.
+  - Unparenthesized `expr.mod::fn(a)` is rejected with `E0109_FORBIDDEN_CONSTRUCT` (hint: `expr.(mod::fn)(args)` or `mod::fn(expr, args)`).
+  - Integer literals followed immediately by `.` and an identifier or `(` lex as dot calls (`5.add(3)`, `12.(math::gcd)(18)`), while trailing-dot float literals (`0.`) remain `E0103_INVALID_LITERAL`.
 
 ### 7.2 Rust-Style Lambdas, `guard`, and the 6 Iteration Functions
 
 - Lambdas are passed directly as arguments inside `(...)` (e.g., `collect(xs, |x| ...)`, `fold(xs, 0, |acc, x| acc + x)`, `transaction(|| { ... })`). Trailing blocks and `{ x -> ... }` are forbidden.
 - `guard cond; rest` is valid only inside permitted traversal lambdas (`collect`, `fold`, or `Option`-returning blocks):
-  - `collect`: `if cond { Option.Some(rest) } else { Option.None }`
+  - `collect`: `if cond { Option::Some(rest) } else { Option::None }`
   - `fold`: `if cond { rest } else { acc }`
 - Iteration is standardized around 6 functions: full-traversal `each`, `fold`, `scan` and short-circuiting `eachb`, `foldb`, `scanb`, plus `unfold`:
-  - `each(xs, |x| ...)` / `eachb(xs, |x| Step.Continue(()) | Step.Stop(()))`
-  - `fold(xs, init, |acc, x| next_acc)` / `foldb(xs, init, |acc, x| Step.Continue(next) | Step.Stop(final))`
-  - `scan(xs, init, |state, x| next_state)` / `scanb(xs, init, |state, x| Step.Continue(next) | Step.Stop(last_state))` — lazy **fused recipes** emitting `next_state` after each step (Rust `scan` order; does not emit `init` before step 0; empty input yields empty; `scanb` emits `last_state` on `Step.Stop(last_state)` before terminating). Append `.collect()` to materialize into `Vec[State]`.
-  - `unfold(seed, |state| Option.Some((item, next_state)) | Option.None)` — lazy `MayTerminate` fused source (single canonical API; no `unfold_forever`).
+  - `each(xs, |x| ...)` / `eachb(xs, |x| Step::Continue(()) | Step::Stop(()))`
+  - `fold(xs, init, |acc, x| next_acc)` / `foldb(xs, init, |acc, x| Step::Continue(next) | Step::Stop(final))`
+  - `scan(xs, init, |state, x| next_state)` / `scanb(xs, init, |state, x| Step::Continue(next) | Step::Stop(last_state))` — lazy **fused recipes** emitting `next_state` after each step (Rust `scan` order; does not emit `init` before step 0; empty input yields empty; `scanb` emits `last_state` on `Step::Stop(last_state)` before terminating). Append `.collect()` to materialize into `Vec[State]`.
+  - `unfold(seed, |state| Option::Some((item, next_state)) | Option::None)` — lazy `MayTerminate` fused source (single canonical API; no `unfold_forever`).
   - **Affine local recipe bindings:** A fused recipe may be bound to a single-use immutable local `let` variable (e.g., `let triangles = (1..).scan(0, |acc, k| acc + k); let ans = triangles.find(...);`) and consumed at most once in the same scope; there are no first-class `Stream` or `Iterator` types.
 
 ### 7.3 String Interpolation and FBIP String Construction
 
 - `"Prefix {a} mid {b}"` (with `\{` / `\}` escaping literal braces) requires `Show` on each interpolated expression and lowers to sequential appends into a single output `String` buffer to avoid intermediate `String` allocations.
-- There is no `StringBuilder`; `String.with_capacity(cap)`, `String.append(s, other)`, `String.push_char(s, ch)`, and `String.join(xs, sep)` build strings in `O(N)` via FBIP (`rc == 1` in-place growth).
+- There is no `StringBuilder`; `String::with_capacity(cap)`, `String::append(s, other)`, `String::push_char(s, ch)`, and `String::join(xs, sep)` build strings in `O(N)` via FBIP (`rc == 1` in-place growth).
 
 ---
 

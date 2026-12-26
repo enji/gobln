@@ -193,7 +193,7 @@ fn main() with(Console, Ffi) {{
   run_work();
   let after = gob_get_live_allocs();
   assert(after == before);
-  Console.println("NATIVE_ZERO_LEAK");
+  Console::println("NATIVE_ZERO_LEAK");
 }}
 "#
   );
@@ -220,7 +220,7 @@ fn main() with(Console, Ffi) {{
 #[test]
 fn e2e_byte_literals_and_string_bytes_chars_wasi_and_native() {
   let src = r#"
-use std.testing.assert;
+use std::testing::assert;
 
 fn main() with(Console) {
   // Task 1: Byte literals (strict u8) + escapes + match patterns
@@ -243,16 +243,16 @@ fn main() with(Console) {
   };
   assert(matched == 55);
 
-  // Task 2: string.bytes and string.chars on ASCII, multi-byte UTF-8, and empty string
+  // Task 2: string::bytes and string::chars on ASCII, multi-byte UTF-8, and empty string
   let empty = "";
-  assert((empty.(string.bytes)().count()) == 0);
-  assert((empty.(string.chars)().count()) == 0);
-  assert(len(string.bytes(empty)) == 0);
-  assert(len(string.chars(empty)) == 0);
+  assert((empty.(string::bytes)().count()) == 0);
+  assert((empty.(string::chars)().count()) == 0);
+  assert(len(string::bytes(empty)) == 0);
+  assert(len(string::chars(empty)) == 0);
 
   let ascii = "a09z";
   let digit_sum = ascii
-    .(string.bytes)()
+    .(string::bytes)()
     .filter(|b| b'0' <= b && b <= b'9')
     .map(|b| (b - b'0') as u64)
     .sum();
@@ -260,12 +260,12 @@ fn main() with(Console) {
 
   // 1-byte ('a'), 2-byte ('é'), 3-byte ('あ'), 4-byte ('🦀') = 10 UTF-8 bytes, 4 chars!
   let utf8 = "aéあ🦀";
-  let byte_cnt = utf8.(string.bytes)().count();
-  let char_cnt = utf8.(string.chars)().count();
+  let byte_cnt = utf8.(string::bytes)().count();
+  let char_cnt = utf8.(string::chars)().count();
   assert(byte_cnt == 10);
   assert(char_cnt == 4);
 
-  let chars = utf8.(string.chars)().collect();
+  let chars = utf8.(string::chars)().collect();
   assert(len(chars) == 4);
   assert(chars[0] == 'a');
   assert(chars[1] == 'é');
@@ -273,36 +273,36 @@ fn main() with(Console) {
   assert(chars[3] == '🦀');
 
   // Reversed bytes & chars
-  let rev_bytes = "ABC".(string.bytes)().rev();
+  let rev_bytes = "ABC".(string::bytes)().rev();
   assert(len(rev_bytes) == 3);
   assert(rev_bytes[0] == b'C' && rev_bytes[1] == b'B' && rev_bytes[2] == b'A');
-  let rev_chars = "aéあ🦀".(string.chars)().rev();
+  let rev_chars = "aéあ🦀".(string::chars)().rev();
   assert(rev_chars[0] == '🦀' && rev_chars[1] == 'あ' && rev_chars[2] == 'é' && rev_chars[3] == 'a');
 
-  Console.println("bytes={byte_cnt} chars={char_cnt} sum={digit_sum}");
+  Console::println("bytes={byte_cnt} chars={char_cnt} sum={digit_sum}");
 }
 "#;
   run_both_targets("bytes_chars", src, "bytes=10 chars=4 sum=9\n");
 
   // Verify ZERO heap allocations when string.bytes / string.chars fuse into fold / count!
   let zero_alloc_src = r#"
-use std.testing.assert;
+use std::testing::assert;
 
 fn main() {
   let s = "hello 12345 world aéあ🦀";
   let digit_sum = s
-    .(string.bytes)()
+    .(string::bytes)()
     .filter(|b| b'0' <= b && b <= b'9')
     .map(|b| (b - b'0') as i64)
     .sum();
-  let c_cnt = s.(string.chars)().count();
+  let c_cnt = s.(string::chars)().count();
   assert(digit_sum == 15);
   assert(c_cnt == 22);
 }
 "#;
   let st = run_wasm_telemetry(zero_alloc_src);
   assert_eq!(st.exit_code, 0);
-  assert_eq!(st.alloc_count, 0, "fused string.bytes / string.chars must do 0 heap allocs");
+  assert_eq!(st.alloc_count, 0, "fused string::bytes / string::chars must do 0 heap allocs");
   assert_eq!(st.live_allocs, 0, "must leave 0 live allocs");
   assert_native_zero_leak(
     "bytes_chars_zero_alloc",
@@ -313,7 +313,7 @@ fn main() {
 #[test]
 fn e2e_zip_with_index_aggregations_ord_helpers_and_overflow_traps() {
   let src = r#"
-use std.testing.assert;
+use std::testing::assert;
 
 type Score = (pts: i64) derive(Eq, Ord, Show);
 
@@ -372,22 +372,22 @@ fn main() with(Console) {
   assert((scores.max()) == Some(s2));
   assert((scores.min()) == Some(s3));
 
-  // Ord.max and Ord.min binary helpers
-  assert(Ord.max(3, 9) == 9);
-  assert(Ord.min(3, 9) == 3);
-  assert(Ord.max(-10, -2) == -2);
-  assert(Ord.min(-10, -2) == -10);
-  assert(Ord.max("cat", "dog") == "dog");
-  assert(Ord.min("cat", "dog") == "cat");
+  // Ord::max and Ord::min binary helpers
+  assert(Ord::max(3, 9) == 9);
+  assert(Ord::min(3, 9) == 3);
+  assert(Ord::max(-10, -2) == -2);
+  assert(Ord::min(-10, -2) == -10);
+  assert(Ord::max("cat", "dog") == "dog");
+  assert(Ord::min("cat", "dog") == "cat");
 
-  // Option.get_or and unqualified get_or
+  // Option::get_or and unqualified get_or
   let none_i: Option[i64] = None;
-  assert(Option.get_or(Some(99), 0) == 99);
-  assert(Option.get_or(none_i, 77) == 77);
+  assert(Option::get_or(Some(99), 0) == 99);
+  assert(Option::get_or(none_i, 77) == 77);
   assert((Some(99).get_or(0)) == 99);
   assert((none_i.get_or(77)) == 77);
 
-  Console.println("ok zscore={zscore}");
+  Console::println("ok zscore={zscore}");
 }
 "#;
   run_both_targets("agg_ord", src, "ok zscore=14\n");
@@ -414,7 +414,7 @@ fn main() with(Console) {
 #[test]
 fn e2e_slice_fbip_cow_traversals_and_bounds_traps() {
   let src = r#"
-use std.testing.assert;
+use std::testing::assert;
 
 fn sum_slice(s: Slice[i64]) -> i64 {
   s.sum()
@@ -422,25 +422,25 @@ fn sum_slice(s: Slice[i64]) -> i64 {
 
 fn main() with(Console) {
   let xs: Vec[i64] = [10, 20, 30, 40, 50];
-  let s = vec.slice(xs, 1, 4); // [20, 30, 40]
+  let s = vec::slice(xs, 1, 4); // [20, 30, 40]
   assert(len(s) == 3);
   assert(!is_empty(s));
   assert(s[0] == 20 && s[1] == 30 && s[2] == 40);
-  assert(slice.get(s, 1) == Some(30));
-  assert(slice.get(s, 3) == None);
+  assert(slice::get(s, 1) == Some(30));
+  assert(slice::get(s, 3) == None);
 
   // FBIP CoW: mutating original Vec after slicing MUST NOT alter the Slice!
-  let xs2 = vec.push(xs, 60);
-  let xs3 = vec.set(xs2, 1, 999);
+  let xs2 = vec::push(xs, 60);
+  let xs3 = vec::set(xs2, 1, 999);
   assert(xs3[1] == 999 && len(xs3) == 6);
   assert(s[0] == 20 && s[1] == 30 && s[2] == 40);
 
-  // Sub-slice and slice.to_vec
-  let sub = slice.slice(s, 1, 3); // [30, 40]
+  // Sub-slice and slice::to_vec
+  let sub = slice::slice(s, 1, 3); // [30, 40]
   assert(len(sub) == 2 && sub[0] == 30 && sub[1] == 40);
-  let empty_s = slice.slice(s, 2, 2);
+  let empty_s = slice::slice(s, 2, 2);
   assert(len(empty_s) == 0 && is_empty(empty_s));
-  let detached = slice.to_vec(sub);
+  let detached = slice::to_vec(sub);
   assert(len(detached) == 2 && detached[0] == 30 && detached[1] == 40);
 
   // Unified traversal primitives over Slice[T]
@@ -459,27 +459,27 @@ fn main() with(Console) {
   let fb = s.foldb(0, |acc, x| if x == 30 { Stop(acc) } else { Continue(acc + x) });
   assert(fb == 20);
 
-  Console.println("slice_ok");
+  Console::println("slice_ok");
 }
 "#;
   run_both_targets("slice_cow", src, "slice_ok\n");
 
   // Verify ZERO leaked allocations after Slice creation + CoW mutation + slice.to_vec!
   let leak_src = r#"
-use std.testing.assert;
+use std::testing::assert;
 
 fn main() {
   let xs: Vec[i64] = [1, 2, 3, 4, 5];
-  let s = vec.slice(xs, 1, 4);
-  let xs2 = vec.push(xs, 6);
-  let sub = slice.slice(s, 1, 3);
-  let v = slice.to_vec(sub);
+  let s = vec::slice(xs, 1, 4);
+  let xs2 = vec::push(xs, 6);
+  let sub = slice::slice(s, 1, 3);
+  let v = slice::to_vec(sub);
   assert(s[0] == 2 && xs2[5] == 6 && v[0] == 3 && v[1] == 4);
 }
 "#;
   let st = run_wasm_telemetry(leak_src);
   assert_eq!(st.exit_code, 0);
-  assert_eq!(st.live_allocs, 0, "Slice + CoW + slice.to_vec must leave 0 live allocs");
+  assert_eq!(st.live_allocs, 0, "Slice + CoW + slice::to_vec must leave 0 live allocs");
   assert_native_zero_leak(
     "slice_cow_leak",
     &leak_src.replace("fn main()", "fn run_work()"),
@@ -488,15 +488,15 @@ fn main() {
   // Bounds-check traps on BOTH WASI and Native:
   assert_traps_on_both_targets(
     "slice_oob_idx",
-    "fn main() { let xs: Vec[i64] = [1, 2, 3]; let s = vec.slice(xs, 1, 3); let _ = s[2]; }",
+    "fn main() { let xs: Vec[i64] = [1, 2, 3]; let s = vec::slice(xs, 1, 3); let _ = s[2]; }",
   );
   assert_traps_on_both_targets(
     "slice_oob_range",
-    "fn main() { let xs: Vec[i64] = [1, 2, 3]; let _ = vec.slice(xs, 2, 1); }",
+    "fn main() { let xs: Vec[i64] = [1, 2, 3]; let _ = vec::slice(xs, 2, 1); }",
   );
   assert_traps_on_both_targets(
     "slice_oob_end",
-    "fn main() { let xs: Vec[i64] = [1, 2, 3]; let _ = vec.slice(xs, 0, 4); }",
+    "fn main() { let xs: Vec[i64] = [1, 2, 3]; let _ = vec::slice(xs, 0, 4); }",
   );
 }
 
@@ -504,11 +504,11 @@ fn main() {
 fn e2e_windows_edge_cases_early_exit_and_project_euler_8_wasi_and_native() {
   // Full Project Euler #8 (1000-digit series) using the EXACT acceptance-criterion function!
   let euler8_src = r#"
-use std.testing.assert;
+use std::testing::assert;
 
 fn max_adjacent_product(input: String, width: usize) -> u64 {
   input
-    .(string.bytes)()
+    .(string::bytes)()
     .filter(|b| b'0' <= b && b <= b'9')
     .map(|b| (b - b'0') as u64)
     .collect()
@@ -524,7 +524,7 @@ fn early_fail_windows(xs: Vec[i64]) -> i64 with(Failed[String]) {
     .map(|w| {
       let s = w.sum();
       if s > 10 {
-        Failed.raise("too big")
+        Failed::raise("too big")
       } else {
         s
       }
@@ -564,7 +564,7 @@ fn main() with(Console) {
 
   // Edge cases: size > len (0 windows), size == len (1 window), 1000-element Vec windows(13) == 988
   let digits = series
-    .(string.bytes)()
+    .(string::bytes)()
     .filter(|b| b'0' <= b && b <= b'9')
     .map(|b| (b - b'0') as u64)
     .collect();
@@ -574,7 +574,7 @@ fn main() with(Console) {
   assert((digits.windows(1001).count()) == 0);
 
   // windows on Slice[T]
-  let sub = vec.slice(digits, 0, 5); // [7, 3, 1, 6, 7]
+  let sub = vec::slice(digits, 0, 5); // [7, 3, 1, 6, 7]
   let sub_sums = sub.windows(2).map(|w| w.sum()).collect();
   assert(len(sub_sums) == 4);
   assert(sub_sums[0] == 10u64 && sub_sums[1] == 4u64 && sub_sums[2] == 7u64 && sub_sums[3] == 13u64);
@@ -598,22 +598,22 @@ fn main() with(Console) {
   assert(fb == 8);
 
   let handled = handle { early_fail_windows([1, 2, 3, 4, 5]) } {
-    Failed[String].raise(_) -> -1,
+    Failed[String]::raise(_) -> -1,
   };
   assert(handled == -1);
 
-  Console.println("euler8 p4={p4} p13={p13}");
+  Console::println("euler8 p4={p4} p13={p13}");
 }
 "#;
   run_both_targets("euler8_windows", euler8_src, "euler8 p4=5832 p13=23514624000\n");
 
   // Verify ZERO per-window heap allocations AND ZERO leaks on Project Euler #8 (988 windows) + early exit!
   let euler8_tel = r#"
-use std.testing.assert;
+use std::testing::assert;
 
 fn max_adjacent_product(input: String, width: usize) -> u64 {
   input
-    .(string.bytes)()
+    .(string::bytes)()
     .filter(|b| b'0' <= b && b <= b'9')
     .map(|b| (b - b'0') as u64)
     .collect()
@@ -629,7 +629,7 @@ fn early_fail_windows(xs: Vec[i64]) -> i64 with(Failed[String]) {
     .map(|w| {
       let s = w.sum();
       if s > 10 {
-        Failed.raise("too big")
+        Failed::raise("too big")
       } else {
         s
       }
@@ -663,7 +663,7 @@ fn main() {
       """;
   assert(max_adjacent_product(series, 13) == 23514624000u64);
   let r = handle { early_fail_windows([1, 2, 3, 4, 5]) } {
-    Failed[String].raise(_) -> -1,
+    Failed[String]::raise(_) -> -1,
   };
   assert(r == -1);
 }
@@ -703,12 +703,12 @@ fn err_len(e: String) -> usize {
 }
 
 fn noisy_opt_fallback() -> i64 with(Console) {
-  Console.println("opt-fallback-ran");
+  Console::println("opt-fallback-ran");
   -1
 }
 
 fn noisy_res_fallback(e: String) -> i64 with(Console) {
-  Console.println("res-fallback-ran:{e}");
+  Console::println("res-fallback-ran:{e}");
   -2
 }
 
@@ -725,7 +725,7 @@ fn main() with(Console) {
   // (10+0) + (11+1) + (12+2) + (13+3) = 52
   assert(rf_sum == 52);
 
-  // zip_with_index on Array, Range, string.bytes
+  // zip_with_index on Array, Range, string::bytes
   let arr_sum = [100, 200, 300]
     .zip_with_index()
     .map(|(v, i)| v + (i as i64))
@@ -733,43 +733,43 @@ fn main() with(Console) {
   assert(arr_sum == 603);
 
   let byte_idx = "abc"
-    .(string.bytes)()
+    .(string::bytes)()
     .zip_with_index()
     .fold(0usize, |acc, (_, i)| acc + i);
   assert(byte_idx == 3usize);
 
-  // 2. Option.get_or / Option.get_or_else / unqualified get_or / get_or_else
+  // 2. Option::get_or / Option::get_or_else / unqualified get_or / get_or_else
   let some_v: Option[i64] = Some(10);
   let none_v: Option[i64] = None;
-  assert(Option.get_or(some_v, 99) == 10);
-  assert(Option.get_or(none_v, 99) == 99);
+  assert(Option::get_or(some_v, 99) == 10);
+  assert(Option::get_or(none_v, 99) == 99);
   assert(get_or(some_v, 99) == 10);
   assert(get_or(none_v, 99) == 99);
   assert((some_v.get_or(99)) == 10);
   assert((none_v.get_or(99)) == 99);
 
-  assert(Option.get_or_else(some_v, || 99) == 10);
-  assert(Option.get_or_else(none_v, || 99) == 99);
-  assert(Option.get_or_else(none_v, fallback_zero) == 42);
+  assert(Option::get_or_else(some_v, || 99) == 10);
+  assert(Option::get_or_else(none_v, || 99) == 99);
+  assert(Option::get_or_else(none_v, fallback_zero) == 42);
   assert((some_v.get_or_else(|| 99)) == 10);
   assert((none_v.get_or_else(|| 99)) == 99);
 
-  // 3. Result.get_or / Result.get_or_else / unqualified get_or / get_or_else
+  // 3. Result::get_or / Result::get_or_else / unqualified get_or / get_or_else
   let ok_v: Result[i64, String] = Ok(25);
   let err_v: Result[i64, String] = Err("boom");
-  assert(Result.get_or(ok_v, 7) == 25);
-  assert(Result.get_or(err_v, 7) == 7);
+  assert(Result::get_or(ok_v, 7) == 25);
+  assert(Result::get_or(err_v, 7) == 7);
   assert(get_or(ok_v, 7) == 25);
   assert(get_or(err_v, 7) == 7);
   assert((ok_v.get_or(7)) == 25);
   assert((err_v.get_or(7)) == 7);
 
-  assert(Result.get_or_else(ok_v, |e| len(e) as i64) == 25);
-  assert(Result.get_or_else(err_v, |e| len(e) as i64) == 4);
+  assert(Result::get_or_else(ok_v, |e| len(e) as i64) == 25);
+  assert(Result::get_or_else(err_v, |e| len(e) as i64) == 4);
   assert((ok_v.get_or_else(|e| len(e) as i64)) == 25);
   assert((err_v.get_or_else(|e| len(e) as i64)) == 4);
   let err_u: Result[usize, String] = Err("hello");
-  assert(Result.get_or_else(err_u, err_len) == 5usize);
+  assert(Result::get_or_else(err_u, err_len) == 5usize);
 
   // 4. Short-circuit laziness + effect propagation:
   //    Side effects MUST NOT run on Some/Ok, and MUST run on None/Err.
@@ -781,20 +781,20 @@ fn main() with(Console) {
   let d = err_v.get_or_else(noisy_res_fallback);
   assert(c == -1 && d == -2);
 
-  // Also test lazy `Failed.raise` inside `get_or_else`: must NOT raise on Some/Ok.
+  // Also test lazy `Failed::raise` inside `get_or_else`: must NOT raise on Some/Ok.
   let no_fail = handle {
-    let x = some_v.get_or_else(|| Failed.raise("should-not-happen"));
-    let y = ok_v.get_or_else(|e| Failed.raise(e));
+    let x = some_v.get_or_else(|| Failed::raise("should-not-happen"));
+    let y = ok_v.get_or_else(|e| Failed::raise(e));
     x + y
   } {
-    Failed[String].raise(_) -> -999,
+    Failed[String]::raise(_) -> -999,
   };
   assert(no_fail == 35);
 
   let did_fail = handle {
-    err_v.get_or_else(|e| Failed.raise(e))
+    err_v.get_or_else(|e| Failed::raise(e))
   } {
-    Failed[String].raise(e) -> len(e) as i64,
+    Failed[String]::raise(e) -> len(e) as i64,
   };
   assert(did_fail == 4);
 
@@ -804,9 +804,9 @@ fn main() with(Console) {
   assert((os.get_or("def")) == "kept");
   assert((ns.get_or_else(|| "lazy")) == "lazy");
   let rs: Result[String, String] = Err("err");
-  assert((rs.get_or_else(|e| string.concat("got:", e))) == "got:err");
+  assert((rs.get_or_else(|e| string::concat("got:", e))) == "got:err");
 
-  Console.println("all-ok");
+  Console::println("all-ok");
 }
 "#;
   // Notice: `noisy_opt_fallback` and `noisy_res_fallback` must ONLY print for `none_v` and `err_v` (never for `some_v`/`ok_v`)!
@@ -822,18 +822,18 @@ fn main() {
   let rf = (0..).zip_with_index().take(10).map(|(v, i)| v + (i as i64)).sum();
   assert(rf == 90);
 
-  let s1 = string.concat("hel", "lo");
+  let s1 = string::concat("hel", "lo");
   let o1: Option[String] = Some(s1);
-  let r1 = o1.get_or_else(|| string.concat("fall", "back"));
+  let r1 = o1.get_or_else(|| string::concat("fall", "back"));
   assert(r1 == "hello");
 
   let o2: Option[String] = None;
-  let r2 = o2.get_or_else(|| string.concat("fall", "back"));
+  let r2 = o2.get_or_else(|| string::concat("fall", "back"));
   assert(r2 == "fallback");
 
-  let e1 = string.concat("er", "r!");
+  let e1 = string::concat("er", "r!");
   let res1: Result[String, String] = Err(e1);
-  let r3 = res1.get_or_else(|e| string.concat("handled:", e));
+  let r3 = res1.get_or_else(|e| string::concat("handled:", e));
   assert(r3 == "handled:err!");
 }
 "#;
@@ -856,7 +856,7 @@ fn wasm_loop_slice_view_and_host_op_stack_alloc_no_overflow() {
   // nested `windows(3)` -> `windows(2)` (must not alias slots), and 10,000 `Console.print` calls.
   let wasm_src = r#"
 fn main() with(Console) {
-  let xs = vec.from_array([1, 2, 3, 4, 5, 6, 7, 8]);
+  let xs = vec::from_array([1, 2, 3, 4, 5, 6, 7, 8]);
   let acc = (0..10000).fold(0 as usize, |sum, _| {
     sum + xs.windows(2).fold(0 as usize, |a, w| a + w.len())
   });
@@ -878,7 +878,7 @@ fn main() with(Console) {
   assert(nested == 75000);
 
   let i = (0..10000).fold(0, |c, _| {
-    Console.print("x");
+    Console::print("x");
     c + 1
   });
   assert(i == 10000);
@@ -888,7 +888,7 @@ fn main() with(Console) {
   assert_eq!(st.exit_code, 0);
   assert_eq!(
     st.live_allocs, 0,
-    "10k-iter windows/nested-windows/Console.print must leave 0 live allocs (got {})",
+    "10k-iter windows/nested-windows/Console::print must leave 0 live allocs (got {})",
     st.live_allocs
   );
 
@@ -900,7 +900,7 @@ extern "C" {
 }
 
 fn work() -> i64 {
-  let xs = vec.from_array([1, 2, 3, 4, 5, 6, 7, 8]);
+  let xs = vec::from_array([1, 2, 3, 4, 5, 6, 7, 8]);
   let acc = (0..1000).fold(0 as usize, |sum, _| {
     sum + xs.windows(2).fold(0 as usize, |a, w| a + w.len())
   });
@@ -918,7 +918,7 @@ fn main() with(Console, Ffi) {
   let before = gob_get_live_allocs();
   let res = work();
   let after = gob_get_live_allocs();
-  Console.println("en={en} res={res} delta={after - before}");
+  Console::println("en={en} res={res} delta={after - before}");
 }
 "#;
   let bin = gob_binary();

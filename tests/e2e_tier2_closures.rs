@@ -224,10 +224,10 @@ fn run_all() -> String {
   let fns: Vec[fn(i64) -> i64] = [add10, double_it, make_adder(100), |x| x - 1];
   let r3 = fns.fold(0, |acc, f| acc + f(4));
 
-  let opt_f: Option[fn(i64) -> i64] = Option.Some(make_adder(7));
+  let opt_f: Option[fn(i64) -> i64] = Option::Some(make_adder(7));
   let r4 = match opt_f {
-    Option.Some(f) -> f(3),
-    Option.None -> -1,
+    Option::Some(f) -> f(3),
+    Option::None -> -1,
   };
 
   let h = Holder(make_adder(20));
@@ -274,7 +274,7 @@ fn run_all() -> String {
 }
 
 fn main() with(Console) {
-  Console.println(run_all());
+  Console::println(run_all());
 }
 "#;
 
@@ -289,7 +289,7 @@ fn main() with(Console) {
 fn main() with(Console, Ffi) {{
   let before = gob_get_live_allocs();
   let res = run_all();
-  Console.println(res);
+  Console::println(res);
   let after = gob_get_live_allocs();
   assert(after == before);
 }}
@@ -320,11 +320,11 @@ fn make_shared_adder(tag: String) -> (fn() -> String, fn() -> String, fn() -> St
 }
 
 fn build_closures(n: usize) -> Vec[fn(i64) -> i64] {
-  let empty: Vec[fn(i64) -> i64] = vec.new();
+  let empty: Vec[fn(i64) -> i64] = vec::new();
   (0..n).fold(empty, |acc, i| {
     let msg = "iter-{i}";
     let f: fn(i64) -> i64 = |x| x + (i as i64) + (msg.len() as i64);
-    vec.push(acc, f)
+    vec::push(acc, f)
   })
 }
 
@@ -340,7 +340,7 @@ fn work() -> String {
 
   // Vec[fn] CoW clone: pushing onto a shared Vec must RcInc element env_ptrs cleanly!
   let v1 = build_closures(150);
-  let v2 = vec.push(v1, |x| x + 1000);
+  let v2 = vec::push(v1, |x| x + 1000);
   let s1 = v1.fold(0, |acc, f| acc + f(1));
   let s2 = v2.fold(0, |acc, f| acc + f(1));
 
@@ -348,7 +348,7 @@ fn work() -> String {
 }
 
 fn main() with(Console) {
-  Console.println(work());
+  Console::println(work());
 }
 "#;
 
@@ -363,7 +363,7 @@ fn main() with(Console) {
 fn main() with(Console, Ffi) {{
   let before = gob_get_live_allocs();
   let res = work();
-  Console.println(res);
+  Console::println(res);
   let after = gob_get_live_allocs();
   assert(after == before);
 }}
@@ -384,7 +384,7 @@ fn main() {
   let k = 10;
   let f = |x: i64| x + k;
   let _ = helper(f(5));
-  let _ = foldb(0..10usize, 0i64, |acc, i| Step.Continue(acc + (i as i64) + k));
+  let _ = foldb(0..10usize, 0i64, |acc, i| Step::Continue(acc + (i as i64) + k));
 }
 "#;
   let ir_direct = compile_ir(pure_direct);
@@ -403,7 +403,7 @@ fn main() with(Console) {
   let a: fn(i64) -> i64 = inc;
   let b: fn(i64) -> i64 = inc;
   let c: fn(i64) -> i64 = inc;
-  Console.println("{a(1) + b(2) + c(3)}");
+  Console::println("{a(1) + b(2) + c(3)}");
 }
 "#;
   let (wcode, wout, wlive) = run_wasm_checked(dedup_src);
@@ -416,7 +416,7 @@ fn main() with(Console) {
 fn main() with(Console) {
   let k = 1;
   let _f: fn(i64) -> i64 = |x| {
-    Console.println("{x + k}");
+    Console::println("{x + k}");
     x
   };
 }
@@ -461,37 +461,37 @@ type L4 = (inner: L3);
 
 fn make_opt_str_closure(i: i64) -> fn() -> i64 {
   let o: Option[String] = if i % 2 == 0 {
-    Option.Some("opt-{i}")
+    Option::Some("opt-{i}")
   } else {
-    Option.None
+    Option::None
   };
   || match o {
-    Option.Some(s) -> s.len() as i64,
-    Option.None -> 0,
+    Option::Some(s) -> s.len() as i64,
+    Option::None -> 0,
   }
 }
 
 fn make_opt_vec_closure(i: i64) -> fn() -> i64 {
-  let ov: Option[Vec[i64]] = Option.Some(vec.from_array([i, i + 1, i + 2]));
+  let ov: Option[Vec[i64]] = Option::Some(vec::from_array([i, i + 1, i + 2]));
   || match ov {
-    Option.Some(v) -> v.fold(0, |a, x| a + x),
-    Option.None -> 0,
+    Option::Some(v) -> v.fold(0, |a, x| a + x),
+    Option::None -> 0,
   }
 }
 
 fn make_payload_closure(i: i64) -> fn() -> i64 {
-  let n0 = Named(label: "p-{i}", nums: vec.from_array([1, 2, i]));
-  let n1 = Named(label: "a-{i}", nums: vec.from_array([i, 3]));
-  let n2 = Named(label: "b-{i}", nums: vec.from_array([4, i]));
-  let p = Payload.Rich(BoxNamed(item: n0, pair: [n1, n2]));
+  let n0 = Named(label: "p-{i}", nums: vec::from_array([1, 2, i]));
+  let n1 = Named(label: "a-{i}", nums: vec::from_array([i, 3]));
+  let n2 = Named(label: "b-{i}", nums: vec::from_array([4, i]));
+  let p = Payload::Rich(BoxNamed(item: n0, pair: [n1, n2]));
   || match p {
-    Payload.Empty -> 0,
-    Payload.Rich(b) -> (b.item.label.len() as i64) + b.item.nums.fold(0, |a, x| a + x),
+    Payload::Empty -> 0,
+    Payload::Rich(b) -> (b.item.label.len() as i64) + b.item.nums.fold(0, |a, x| a + x),
   }
 }
 
 fn make_deep_struct_closure(i: i64) -> fn() -> i64 {
-  let d = L4(inner: L3(inner: L2(inner: L1(tag: "deep-{i}", xs: vec.from_array([i, i + 10])))));
+  let d = L4(inner: L3(inner: L2(inner: L1(tag: "deep-{i}", xs: vec::from_array([i, i + 10])))));
   || (d.inner.inner.inner.tag.len() as i64) + d.inner.inner.inner.xs.fold(0, |a, x| a + x)
 }
 
@@ -511,7 +511,7 @@ fn run_all() -> String {
   let _unused_deep = make_deep_struct_closure(7);
 
   // 3. Closures capturing EnumPtr and 4-level StructPtr stored inside Vec[fn() -> i64].
-  let empty: Vec[fn() -> i64] = vec.new();
+  let empty: Vec[fn() -> i64] = vec::new();
   let fns = (0..12).fold(empty, |acc, i| {
     let f: fn() -> i64 = if i % 4 == 0 {
       make_opt_str_closure(i)
@@ -522,7 +522,7 @@ fn run_all() -> String {
     } else {
       make_deep_struct_closure(i)
     };
-    vec.push(acc, f)
+    vec::push(acc, f)
   });
   let sum_fns = fns.fold(0, |acc, f| acc + f());
 
@@ -534,7 +534,7 @@ fn run_all() -> String {
 }
 
 fn main() with(Console) {
-  Console.println(run_all());
+  Console::println(run_all());
 }
 "#;
 
@@ -553,7 +553,7 @@ fn main() with(Console, Ffi) {{
   assert(gob_alloc_telemetry_enabled() == 1i32);
   let before = gob_get_live_allocs();
   let res = run_all();
-  Console.println(res);
+  Console::println(res);
   let after = gob_get_live_allocs();
   assert(after == before);
 }}

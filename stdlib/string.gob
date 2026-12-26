@@ -22,16 +22,16 @@ enum ParseError derive(Eq, Show) {
 ///
 /// # Examples
 /// ```gobln
-/// let err = ParseError.to_error(ParseError.Empty);
-/// assert_eq(err.kind, ErrorKind.InvalidInput);
+/// let err = ParseError::to_error(ParseError::Empty);
+/// assert_eq(err.kind, ErrorKind::InvalidInput);
 /// ```
 fn to_error(err: ParseError) -> Error {
   match err {
-    ParseError.Empty -> Error(kind: ErrorKind.InvalidInput, message: "empty input"),
-    ParseError.InvalidDigit -> Error(kind: ErrorKind.InvalidData, message: "invalid digit or format"),
-    ParseError.Overflow -> Error(kind: ErrorKind.InvalidData, message: "numeric overflow"),
-    ParseError.InvalidRadix -> Error(kind: ErrorKind.InvalidInput, message: "radix must be between 2 and 36"),
-    ParseError.InvalidUtf8 -> Error(kind: ErrorKind.InvalidData, message: "invalid UTF-8 sequence"),
+    ParseError::Empty -> Error(kind: ErrorKind::InvalidInput, message: "empty input"),
+    ParseError::InvalidDigit -> Error(kind: ErrorKind::InvalidData, message: "invalid digit or format"),
+    ParseError::Overflow -> Error(kind: ErrorKind::InvalidData, message: "numeric overflow"),
+    ParseError::InvalidRadix -> Error(kind: ErrorKind::InvalidInput, message: "radix must be between 2 and 36"),
+    ParseError::InvalidUtf8 -> Error(kind: ErrorKind::InvalidData, message: "invalid UTF-8 sequence"),
   }
 }
 
@@ -57,7 +57,7 @@ builtin fn parse[T: Parse](s: String) -> Result[T, ParseError];
 
 /// Parses `s` in base `radix` (`2u32..=36u32`) into integer type `T: ParseRadix`.
 ///
-/// Returns `Err(ParseError.InvalidRadix)` when `radix < 2u32 || radix > 36u32`.
+/// Returns `Err(ParseError::InvalidRadix)` when `radix < 2u32 || radix > 36u32`.
 ///
 /// # Examples
 /// ```gobln
@@ -99,7 +99,7 @@ builtin fn push_char(s: String, c: char) -> String;
 /// Validates strict UTF-8 bytes `bs` and constructs an owned `String`.
 ///
 /// Rejects invalid continuations, overlong sequences, surrogates, and values `> 0x10FFFF`
-/// with `Err(ParseError.InvalidUtf8)`.
+/// with `Err(ParseError::InvalidUtf8)`.
 builtin fn from_bytes(bs: Vec[u8]) -> Result[String, ParseError];
 
 /// Encodes a `Vec[char]` of Unicode scalar values into an owned UTF-8 `String`.
@@ -148,30 +148,30 @@ builtin fn replace(s: String, from: String, to: String) -> String;
 
 /// Splits `s` on the first occurrence of `sep` into `(before, after)`.
 ///
-/// If `sep == ""`, returns `Option.Some(("", s))`. Returns `Option.None` if `sep` is absent.
+/// If `sep == ""`, returns `Option::Some(("", s))`. Returns `Option::None` if `sep` is absent.
 ///
 /// # Examples
 /// ```gobln
-/// assert_eq("--env=FOO=BAR".split_once("="), Option.Some(("--env", "FOO=BAR")));
-/// assert_eq("abc".split_once(":"), Option.None);
+/// assert_eq("--env=FOO=BAR".split_once("="), Option::Some(("--env", "FOO=BAR")));
+/// assert_eq("abc".split_once(":"), Option::None);
 /// ```
 builtin fn split_once(s: String, sep: String) -> Option[(String, String)];
 
-/// Strips a leading `prefix` from `s`, returning `Option.None` if absent.
+/// Strips a leading `prefix` from `s`, returning `Option::None` if absent.
 ///
 /// # Examples
 /// ```gobln
-/// assert_eq("--flag".strip_prefix("--"), Option.Some("flag"));
-/// assert_eq("flag".strip_prefix("--"), Option.None);
+/// assert_eq("--flag".strip_prefix("--"), Option::Some("flag"));
+/// assert_eq("flag".strip_prefix("--"), Option::None);
 /// ```
 builtin fn strip_prefix(s: String, prefix: String) -> Option[String];
 
-/// Strips a trailing `suffix` from `s`, returning `Option.None` if absent.
+/// Strips a trailing `suffix` from `s`, returning `Option::None` if absent.
 ///
 /// # Examples
 /// ```gobln
-/// assert_eq("main.gob".strip_suffix(".gob"), Option.Some("main"));
-/// assert_eq("main.rs".strip_suffix(".gob"), Option.None);
+/// assert_eq("main.gob".strip_suffix(".gob"), Option::Some("main"));
+/// assert_eq("main.rs".strip_suffix(".gob"), Option::None);
 /// ```
 builtin fn strip_suffix(s: String, suffix: String) -> Option[String];
 
@@ -198,8 +198,8 @@ fn _is_whitespace(c: char) -> bool {
 }
 
 fn _slice_bytes_to_string(bs: Vec[u8], start: usize, end: usize) -> String {
-  let sub = vec.slice(bs, start, end).to_vec();
-  match string.from_bytes(sub) {
+  let sub = vec::slice(bs, start, end).to_vec();
+  match string::from_bytes(sub) {
     Ok(part) -> part,
     Err(_) -> "",
   }
@@ -214,27 +214,27 @@ fn _slice_bytes_to_string(bs: Vec[u8], start: usize, end: usize) -> String {
 /// assert_eq("a\nb\r\n".lines(), ["a", "b"]);
 /// ```
 fn lines(s: String) -> Vec[String] {
-  let cs = string.chars(s);
+  let cs = string::chars(s);
   let n = len(cs);
   if n == 0usize {
     let empty: Vec[String] = [];
     empty
   } else {
     let init_out: Vec[String] = [];
-    let (out, cur) = (0usize..n).fold((init_out, string.with_capacity(0usize)), |(acc, line), i| {
+    let (out, cur) = (0usize..n).fold((init_out, string::with_capacity(0usize)), |(acc, line), i| {
       let c = cs[i];
       if c == '\n' {
-        (vec.push(acc, line), string.with_capacity(0usize))
+        (vec::push(acc, line), string::with_capacity(0usize))
       } else if c == '\r' && i + 1usize < n && cs[i + 1usize] == '\n' {
         (acc, line)
       } else {
-        (acc, string.push_char(line, c))
+        (acc, string::push_char(line, c))
       }
     });
     if cs[n - 1usize] == '\n' {
       out
     } else {
-      vec.push(out, cur)
+      vec::push(out, cur)
     }
   }
 }
@@ -251,15 +251,15 @@ fn lines(s: String) -> Vec[String] {
 fn split(s: String, sep: String) -> Vec[String]
   requires len(sep) > 0usize
 {
-  let sb = string.bytes(s);
-  let pb = string.bytes(sep);
+  let sb = string::bytes(s);
+  let pb = string::bytes(sep);
   let slen = len(sb);
   let plen = len(pb);
   let init_out: Vec[String] = [];
   let (out, _, _) = (0usize..(slen + 1usize)).foldb((init_out, 0usize, 0usize), |(acc, pos, seg_start), _| {
     if pos + plen > slen {
       let tail = _slice_bytes_to_string(sb, seg_start, slen);
-      Stop((vec.push(acc, tail), slen, slen))
+      Stop((vec::push(acc, tail), slen, slen))
     } else {
       let matched = (0usize..plen).foldb(true, |_, j| {
         if sb[pos + j] == pb[j] {
@@ -271,7 +271,7 @@ fn split(s: String, sep: String) -> Vec[String]
       if matched {
         let part = _slice_bytes_to_string(sb, seg_start, pos);
         let next_pos = pos + plen;
-        Continue((vec.push(acc, part), next_pos, next_pos))
+        Continue((vec::push(acc, part), next_pos, next_pos))
       } else {
         Continue((acc, pos + 1usize, seg_start))
       }
@@ -287,23 +287,23 @@ fn split(s: String, sep: String) -> Vec[String]
 /// assert_eq("  one\t\ntwo  ".split_whitespace(), ["one", "two"]);
 /// ```
 fn split_whitespace(s: String) -> Vec[String] {
-  let cs = string.chars(s);
+  let cs = string::chars(s);
   let n = len(cs);
   let init_out: Vec[String] = [];
-  let (out, cur, in_word) = (0usize..n).fold((init_out, string.with_capacity(0usize), false), |(acc, word, active), i| {
+  let (out, cur, in_word) = (0usize..n).fold((init_out, string::with_capacity(0usize), false), |(acc, word, active), i| {
     let c = cs[i];
     if _is_whitespace(c) {
       if active {
-        (vec.push(acc, word), string.with_capacity(0usize), false)
+        (vec::push(acc, word), string::with_capacity(0usize), false)
       } else {
         (acc, word, false)
       }
     } else {
-      (acc, string.push_char(word, c), true)
+      (acc, string::push_char(word, c), true)
     }
   });
   if in_word {
-    vec.push(out, cur)
+    vec::push(out, cur)
   } else {
     out
   }
@@ -316,7 +316,7 @@ fn split_whitespace(s: String) -> Vec[String] {
 /// assert_eq("  hi  ".trim_start(), "hi  ");
 /// ```
 fn trim_start(s: String) -> String {
-  let cs = string.chars(s);
+  let cs = string::chars(s);
   let n = len(cs);
   let start = (0usize..n).foldb(n, |_, i| {
     if _is_whitespace(cs[i]) {
@@ -330,8 +330,8 @@ fn trim_start(s: String) -> String {
   } else if start == n {
     ""
   } else {
-    let out = vec.slice(cs, start, n).to_vec();
-    string.from_chars(out)
+    let out = vec::slice(cs, start, n).to_vec();
+    string::from_chars(out)
   }
 }
 
@@ -342,7 +342,7 @@ fn trim_start(s: String) -> String {
 /// assert_eq("  hi  ".trim_end(), "  hi");
 /// ```
 fn trim_end(s: String) -> String {
-  let cs = string.chars(s);
+  let cs = string::chars(s);
   let n = len(cs);
   let end = (0usize..n).foldb(0usize, |_, k| {
     let idx = n - 1usize - k;
@@ -357,8 +357,8 @@ fn trim_end(s: String) -> String {
   } else if end == 0usize {
     ""
   } else {
-    let out = vec.slice(cs, 0usize, end).to_vec();
-    string.from_chars(out)
+    let out = vec::slice(cs, 0usize, end).to_vec();
+    string::from_chars(out)
   }
 }
 
@@ -369,7 +369,7 @@ fn trim_end(s: String) -> String {
 /// assert_eq(" \t42\n ".trim(), "42");
 /// ```
 fn trim(s: String) -> String {
-  let cs = string.chars(s);
+  let cs = string::chars(s);
   let n = len(cs);
   let start = (0usize..n).foldb(n, |_, i| {
     if _is_whitespace(cs[i]) {
@@ -392,8 +392,8 @@ fn trim(s: String) -> String {
     if start == 0usize && end == n {
       s
     } else {
-      let out = vec.slice(cs, start, end).to_vec();
-      string.from_chars(out)
+      let out = vec::slice(cs, start, end).to_vec();
+      string::from_chars(out)
     }
   }
 }
@@ -401,27 +401,27 @@ fn trim(s: String) -> String {
 /// Joins `parts` with `sep` into a single `String` using pre-sized FBIP appends.
 ///
 /// # FBIP
-/// Pre-computes exact byte capacity via `string.with_capacity` so `string.append` runs in-place when `rc == 1`.
+/// Pre-computes exact byte capacity via `string::with_capacity` so `string::append` runs in-place when `rc == 1`.
 ///
 /// # Examples
 /// ```gobln
 /// let parts: Vec[String] = ["a", "b", "c"];
-/// assert_eq(string.join(parts, ", "), "a, b, c");
+/// assert_eq(string::join(parts, ", "), "a, b, c");
 /// ```
 fn join(parts: Vec[String], sep: String) -> String {
-  let n = vec.len(parts);
+  let n = vec::len(parts);
   if n == 0usize {
     ""
   } else {
     let total_elems = fold(parts, 0usize, |acc, p| acc + len(p));
     let total_cap = total_elems + len(sep) * (n - 1usize);
-    let init = string.with_capacity(total_cap);
+    let init = string::with_capacity(total_cap);
     (0usize..n).fold(init, |buf, i| {
       if i == 0usize {
-        string.append(buf, parts[i])
+        string::append(buf, parts[i])
       } else {
-        let buf1 = string.append(buf, sep);
-        string.append(buf1, parts[i])
+        let buf1 = string::append(buf, sep);
+        string::append(buf1, parts[i])
       }
     })
   }

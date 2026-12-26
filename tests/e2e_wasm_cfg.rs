@@ -147,7 +147,7 @@ fn main() with(Console) {
   let a = search(35i64);
   let b = search(9999i64);
   let c = classify(0i64) + classify(2i64) + classify(4i64) + classify(7i64);
-  Console.println("{a}|{b}|{c}");
+  Console::println("{a}|{b}|{c}");
 }
 "#;
   let wasm = compile_wasm(src);

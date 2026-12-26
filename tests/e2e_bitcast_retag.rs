@@ -168,7 +168,7 @@ fn main() with(Console) {
   assert(neg1_u64 == 0xFFFF_FFFF_FFFF_FFFFu64);
   assert(neg1_u64.bitcast[i64]() == -1);
 
-  Console.println("bitcast-ok");
+  Console::println("bitcast-ok");
 }
 "#;
   run_both_targets("bitcast_all", src, "bitcast-ok\n");
@@ -184,7 +184,7 @@ fn main() with(Console) {
 #[test]
 fn e2e_retag_nominal_phantom_and_fbip_uniqueness_wasi_and_native() {
   let src = r#"
-use std.collections.arena.{Arena, Id};
+use std::collections::arena::{Arena, Id};
 
 type User = (name: String);
 type Admin = (name: String);
@@ -208,8 +208,8 @@ type BufB = (title: String, nums: Vec[i64]);
 
 fn read_authed_fd(c: Conn[Auth]) -> i64 {
   match c {
-    Conn.Open(fd) -> fd,
-    Conn.Closed -> -1,
+    Conn::Open(fd) -> fd,
+    Conn::Closed -> -1,
   }
 }
 
@@ -229,27 +229,27 @@ fn main() with(Console) {
   assert(raw.0 == 3 && raw.1 == 4);
 
   // 2. Phantom-typed `Id[User]` -> `Id[Admin]` via pipeline
-  let a0: Arena[User] = arena.new[User]();
-  let (_, user_id) = arena.alloc(a0, ("alice",));
+  let a0: Arena[User] = arena::new[User]();
+  let (_, user_id) = arena::alloc(a0, ("alice",));
   let admin_id: Id[Admin] = accept_admin_id(user_id.retag[Id[Admin]]());
   let round_trip: Id[User] = retag[Id[User]](admin_id);
   assert(round_trip == user_id);
 
   // 3. Phantom-typed generic enum `Conn[Unauth]` -> `Conn[Auth]`
-  let c0: Conn[Unauth] = Conn.Open(77);
+  let c0: Conn[Unauth] = Conn::Open(77);
   let c1: Conn[Auth] = c0.retag[Conn[Auth]]();
   assert(read_authed_fd(c1) == 77);
-  let closed0: Conn[Unauth] = Conn.Closed;
+  let closed0: Conn[Unauth] = Conn::Closed;
   let closed1: Conn[Auth] = retag[Conn[Auth]](closed0);
   assert(read_authed_fd(closed1) == -1);
 
   // 4. Heap-backed payloads (`String` + `Vec[i64]`) preserved through `retag`
-  let a: BufA = (string.concat("hel", "lo"), vec.push([1, 2], 3));
+  let a: BufA = (string::concat("hel", "lo"), vec::push([1, 2], 3));
   let b: BufB = a.retag[BufB]();
   assert(b.title == "hello");
   assert(b.nums.sum() == 6);
 
-  Console.println("retag-ok");
+  Console::println("retag-ok");
 }
 "#;
   run_both_targets("retag_all", src, "retag-ok\n");
@@ -261,11 +261,11 @@ type WrapA = (label: String, xs: Vec[i64]);
 type WrapB = (title: String, ys: Vec[i64]);
 
 fn main() {
-  let s = string.concat("fb", "ip");
-  let xs: Vec[i64] = vec.push(vec.push([], 10), 20);
+  let s = string::concat("fb", "ip");
+  let xs: Vec[i64] = vec::push(vec::push([], 10), 20);
   let a: WrapA = (s, xs);
   let b: WrapB = a.retag[WrapB]();
-  let ys2 = vec.push(b.ys, 30);
+  let ys2 = vec::push(b.ys, 30);
   assert(b.title == "fbip");
   assert(ys2.sum() == 60);
 }
@@ -330,9 +330,9 @@ fn e2e_bitcast_retag_and_legacy_convert_diagnostics() {
 type Unauth = ();
 type Auth = ();
 enum Conn[S] { Open(fd: i64) }
-fn need_auth(c: Conn[Auth]) -> i64 { match c { Conn.Open(fd) -> fd } }
+fn need_auth(c: Conn[Auth]) -> i64 { match c { Conn::Open(fd) -> fd } }
 fn bad() -> i64 {
-  let c: Conn[Unauth] = Conn.Open(1);
+  let c: Conn[Unauth] = Conn::Open(1);
   need_auth(c)
 }
 "#;
