@@ -1,3 +1,4 @@
+use std::float;
 use std::math;
 
 const PI: f64 = 3.141592653589793;
@@ -59,11 +60,11 @@ fn initial_bodies() -> Vec[Body] {
 }
 
 fn offset_momentum(bodies: Vec[Body]) -> Vec[Body] {
-  let (px, py, pz) = (0usize..5usize).fold((0.0, 0.0, 0.0), |(ax, ay, az), i| {
+  let (px, py, pz) = (0..5).fold((0.0, 0.0, 0.0), |(ax, ay, az), i| {
     let b = bodies[i];
     (ax + b.vx * b.mass, ay + b.vy * b.mass, az + b.vz * b.mass)
   });
-  let sun = bodies[0usize];
+  let sun = bodies[0];
   let sun2 = Body(
     x: sun.x,
     y: sun.y,
@@ -73,15 +74,15 @@ fn offset_momentum(bodies: Vec[Body]) -> Vec[Body] {
     vz: -pz / SOLAR_MASS,
     mass: sun.mass,
   );
-  vec::set(bodies, 0usize, sun2)
+  vec::set(bodies, 0, sun2)
 }
 
 fn energy(bodies: Vec[Body]) -> f64 {
   let n = len(bodies);
-  (0usize..n).fold(0.0, |e0, i| {
+  (0..n).fold(0.0, |e0, i| {
     let bi = bodies[i];
     let e1 = e0 + 0.5 * bi.mass * (bi.vx * bi.vx + bi.vy * bi.vy + bi.vz * bi.vz);
-    ((i + 1usize)..n).fold(e1, |e2, j| {
+    ((i + 1)..n).fold(e1, |e2, j| {
       let bj = bodies[j];
       let dx = bi.x - bj.x;
       let dy = bi.y - bj.y;
@@ -94,8 +95,8 @@ fn energy(bodies: Vec[Body]) -> f64 {
 
 fn advance_once(bodies: Vec[Body], dt: f64) -> Vec[Body] {
   let n = len(bodies);
-  let v_updated = (0usize..n).fold(bodies, |bs0, i| {
-    ((i + 1usize)..n).fold(bs0, |bs, j| {
+  let v_updated = (0..n).fold(bodies, |bs0, i| {
+    ((i + 1)..n).fold(bs0, |bs, j| {
       let bi = bs[i];
       let bj = bs[j];
       let dx = bi.x - bj.x;
@@ -126,7 +127,7 @@ fn advance_once(bodies: Vec[Body], dt: f64) -> Vec[Body] {
       vec::set(bs1, j, bj2)
     })
   });
-  (0usize..n).fold(v_updated, |bs, i| {
+  (0..n).fold(v_updated, |bs, i| {
     let b = bs[i];
     let b2 = Body(
       x: b.x + dt * b.vx,
@@ -141,26 +142,11 @@ fn advance_once(bodies: Vec[Body], dt: f64) -> Vec[Body] {
   })
 }
 
-fn fmt9(x: f64) -> String {
-  let neg = x < 0.0;
-  let ax = if neg { -x } else { x };
-  let scaled = match narrow[i64](ax * 1000000000.0 + 0.5) {
-    Some(v) -> v,
-    None -> 0i64,
-  };
-  let whole = scaled / 1000000000i64;
-  let frac = scaled % 1000000000i64;
-  let frac_s = to_string(frac);
-  let pad = (len(frac_s)..9usize).fold("".to_string(), |s, _| string::append(s, "0"));
-  let sign = if neg { "-" } else { "" };
-  "{sign}{whole}.{pad}{frac_s}"
-}
-
 fn main() with(Console) {
   let b0 = offset_momentum(initial_bodies());
   let e0 = energy(b0);
   let bf = (0i64..STEPS).fold(b0, |bs, _| advance_once(bs, DT));
   let e1 = energy(bf);
-  Console::println(fmt9(e0));
-  Console::println(fmt9(e1));
+  Console::println(float::format_fixed(e0, 9));
+  Console::println(float::format_fixed(e1, 9));
 }
