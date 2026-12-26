@@ -20,7 +20,7 @@ use gobln_syntax::{Diagnostic, LineIndex, Span, parse_stdlib_source};
 use gobln_typeck::{BUILTIN_FNS, prelude_symbols};
 
 pub use render::{
-  render_ai_markdown, render_fn_signature, render_generics, render_module_markdown, render_type_expr,
+  render_ai_markdown, render_fn_signature, render_generics, render_list, render_module_markdown, render_type_expr,
 };
 pub use sync::{check_builtin_sync, check_prelude_sync};
 

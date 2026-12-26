@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use gobln_syntax::LineIndex;
 use gobln_syntax::ast::{EffectRef, EnumDecl, GenericParam, Param, TraitBound, TypeDecl, TypeExpr, TypeExprKind};
 
 use crate::{DocItem, DocItemKind, DocModule, Stdlib, doc_summary};
@@ -329,4 +330,190 @@ pub fn render_module_markdown(stdlib: &Stdlib) -> Vec<(String, String)> {
   pages.push(("index.md".to_string(), index));
   pages.sort_by(|a, b| a.0.cmp(&b.0));
   pages
+}
+
+fn list_origin_and_kind(kind: DocItemKind) -> (&'static str, &'static str) {
+  match kind {
+    DocItemKind::BuiltinFn => ("builtin", "fn"),
+    DocItemKind::Fn => ("stdlib", "fn"),
+    DocItemKind::Type => ("stdlib", "type"),
+    DocItemKind::Enum => ("stdlib", "enum"),
+    DocItemKind::Effect | DocItemKind::EffectAlias => ("stdlib", "effect"),
+    DocItemKind::Const => ("stdlib", "const"),
+  }
+}
+
+/// Renders a deterministic, headerless, single-line-per-symbol TSV table (`--format list`).
+///
+/// Columns (7, tab-separated, LF-terminated, trailing newline when non-empty):
+/// `origin\tkind\tmodule\tname\tsignature\tlocation\tsummary`
+///
+/// Sorted bytewise (UTF-8) by `(origin, module, kind, name, signature)` — excluding `location`
+/// line numbers from the sort key.
+pub fn render_list(stdlib: &Stdlib) -> String {
+  let mut line_indices: BTreeMap<&str, LineIndex> = BTreeMap::new();
+  let mut rows: Vec<(&'static str, &'static str, String, String, String, String, String)> = Vec::new();
+
+  for m in &stdlib.modules {
+    for it in &m.items {
+      let (origin, kind) = list_origin_and_kind(it.kind);
+      let module = one_line(&m.path);
+      let name = one_line(&it.name);
+      let signature = one_line(&it.signature);
+      let location = if m.file.is_empty() {
+        "-".to_string()
+      } else {
+        match stdlib.sources.get(&m.file) {
+          Some(src) => {
+            let idx = line_indices.entry(m.file.as_str()).or_insert_with(|| LineIndex::new(src));
+            let (line, _) = idx.line_col(it.span.start);
+            one_line(&format!("{}:{line}", m.file))
+          }
+          None => "-".to_string(),
+        }
+      };
+      let summary = it
+        .doc
+        .as_deref()
+        .and_then(doc_summary)
+        .map(one_line)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "-".to_string());
+      rows.push((origin, kind, module, name, signature, location, summary));
+    }
+  }
+
+  rows.sort_by(|a, b| (&a.0, &a.2, &a.1, &a.3, &a.4).cmp(&(&b.0, &b.2, &b.1, &b.3, &b.4)));
+
+  let mut out = String::new();
+  for (origin, kind, module, name, signature, location, summary) in rows {
+    out.push_str(origin);
+    out.push('\t');
+    out.push_str(kind);
+    out.push('\t');
+    out.push_str(&module);
+    out.push('\t');
+    out.push_str(&name);
+    out.push('\t');
+    out.push_str(&signature);
+    out.push('\t');
+    out.push_str(&location);
+    out.push('\t');
+    out.push_str(&summary);
+    out.push('\n');
+  }
+  out
+}
+
+#[cfg(test)]
+mod tests {
+  use gobln_syntax::Span;
+
+  use super::*;
+  use crate::{DocItem, DocItemKind, DocModule, Stdlib};
+
+  fn mk_item(kind: DocItemKind, name: &str, signature: &str, doc: Option<&str>, start: usize) -> DocItem {
+    DocItem {
+      kind,
+      name: name.to_string(),
+      signature: signature.to_string(),
+      doc: doc.map(str::to_string),
+      members: Vec::new(),
+      span: Span::new(start, start + 1),
+      prelude: false,
+    }
+  }
+
+  #[test]
+  fn render_list_sanitizes_delimiters_and_sorts_deterministically() {
+    let alpha_src = "line1\nline2\nline3\nline4\n";
+    let zeta_src = "z1\nz2\n";
+    let mut sources = BTreeMap::new();
+    sources.insert("stdlib/alpha.gob".to_string(), alpha_src.to_string());
+    sources.insert("stdlib/zeta.gob".to_string(), zeta_src.to_string());
+
+    let stdlib = Stdlib {
+      modules: vec![
+        DocModule {
+          path: "std.zeta".to_string(),
+          file: "stdlib/zeta.gob".to_string(),
+          module_doc: None,
+          items: vec![
+            mk_item(
+              DocItemKind::Fn,
+              "zap",
+              "zap(a: i64,\tb: i64)\r\n-> i64",
+              Some("Summary\twith   extra\rspaces.\nSecond line ignored."),
+              3, // line 2
+            ),
+            mk_item(DocItemKind::BuiltinFn, "raw", "raw(x: i64) -> i64", None, 0),
+          ],
+        },
+        DocModule {
+          path: "std.alpha".to_string(),
+          file: "stdlib/alpha.gob".to_string(),
+          module_doc: None,
+          items: vec![
+            mk_item(DocItemKind::Const, "PI", "const PI: f64", Some("  Circle constant  "), 18), // line 4
+            mk_item(DocItemKind::Effect, "Io", "Io", Some("Combined effect."), 6),               // line 2
+            mk_item(DocItemKind::EffectAlias, "AllIo", "AllIo = Io", Some("Alias."), 12),        // line 3
+            mk_item(DocItemKind::Enum, "Opt", "Opt { A, B }", Some("Enum doc."), 0),             // line 1
+            mk_item(DocItemKind::Type, "Pair", "Pair = (a: i64)", Some("Type doc."), 6),         // line 2
+            mk_item(DocItemKind::BuiltinFn, "b_two", "b_two() -> i64", Some("Builtin."), 12),    // line 3
+            mk_item(DocItemKind::Fn, "a_fn", "a_fn(x: i64) -> i64", Some("   \t  "), 6),         // line 2
+          ],
+        },
+        DocModule {
+          path: "std.noloc".to_string(),
+          file: "stdlib/missing.gob".to_string(),
+          module_doc: None,
+          items: vec![mk_item(DocItemKind::Fn, "ghost", "ghost()", Some("No source."), 0)],
+        },
+      ],
+      stubs: Vec::new(),
+      prelude: None,
+      root: "stdlib".to_string(),
+      sources,
+    };
+
+    let tsv = render_list(&stdlib);
+    assert!(!tsv.contains('\r'));
+    assert!(tsv.ends_with('\n'));
+
+    let lines: Vec<&str> = tsv.lines().collect();
+    assert_eq!(lines.len(), 10);
+    for line in &lines {
+      assert_eq!(line.matches('\t').count(), 6, "expected 7 columns in: {line:?}");
+    }
+
+    let expected = [
+      "builtin\tfn\tstd.alpha\tb_two\tb_two() -> i64\tstdlib/alpha.gob:3\tBuiltin.",
+      "builtin\tfn\tstd.zeta\traw\traw(x: i64) -> i64\tstdlib/zeta.gob:1\t-",
+      "stdlib\tconst\tstd.alpha\tPI\tconst PI: f64\tstdlib/alpha.gob:4\tCircle constant",
+      "stdlib\teffect\tstd.alpha\tAllIo\tAllIo = Io\tstdlib/alpha.gob:3\tAlias.",
+      "stdlib\teffect\tstd.alpha\tIo\tIo\tstdlib/alpha.gob:2\tCombined effect.",
+      "stdlib\tenum\tstd.alpha\tOpt\tOpt { A, B }\tstdlib/alpha.gob:1\tEnum doc.",
+      "stdlib\tfn\tstd.alpha\ta_fn\ta_fn(x: i64) -> i64\tstdlib/alpha.gob:2\t-",
+      "stdlib\ttype\tstd.alpha\tPair\tPair = (a: i64)\tstdlib/alpha.gob:2\tType doc.",
+      "stdlib\tfn\tstd.noloc\tghost\tghost()\t-\tNo source.",
+      "stdlib\tfn\tstd.zeta\tzap\tzap(a: i64, b: i64) -> i64\tstdlib/zeta.gob:2\tSummary with extra spaces.",
+    ];
+    assert_eq!(lines, expected);
+
+    // Changing span line numbers must not alter sort order.
+    let mut moved = stdlib.clone();
+    moved.modules[1].items[0].span = Span::new(0, 1);
+    moved.modules[1].items[5].span = Span::new(18, 19);
+    let moved_tsv = render_list(&moved);
+    let strip_loc = |s: &str| {
+      s.lines()
+        .map(|l| {
+          let mut cols: Vec<&str> = l.split('\t').collect();
+          cols[5] = "-";
+          cols.join("\t")
+        })
+        .collect::<Vec<_>>()
+    };
+    assert_eq!(strip_loc(&tsv), strip_loc(&moved_tsv));
+  }
 }

@@ -120,10 +120,10 @@ enum Command {
   },
   /// Generate or verify standard library documentation from `stdlib/` (`spec/docgen.md`).
   Doc {
-    /// Output format (`ai-md` for compact AI reference, `md` for per-module human docs).
+    /// Output format (`ai-md` for compact AI reference, `md` for per-module human docs, `list` for TSV symbol table).
     #[arg(long, value_enum)]
     format: Option<DocFormat>,
-    /// Output file (`--format ai-md`) or directory (`--format md`).
+    /// Output file (`--format ai-md` or `--format list`) or directory (`--format md`).
     #[arg(short, long)]
     output: Option<PathBuf>,
     /// Standard library source directory (defaults to `stdlib`).

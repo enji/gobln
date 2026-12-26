@@ -5,7 +5,7 @@ use std::process::ExitCode;
 use clap::ValueEnum;
 use gobln_doc::{
   DEFAULT_AI_MD_OUTPUT, DEFAULT_MD_OUTPUT_DIR, DocTest, Stdlib, check_stdlib, compare_generated, extract_doctests,
-  extract_stdlib, load_stdlib_sources, render_ai_markdown, render_md_outputs,
+  extract_stdlib, load_stdlib_sources, render_ai_markdown, render_list, render_md_outputs,
 };
 use gobln_syntax::Diagnostic;
 use gobln_syntax::diagnostic::E0607_DOCTEST_FAILED;
@@ -22,6 +22,9 @@ pub enum DocFormat {
   /// Full human-readable Markdown pages (one per stdlib module + `index.md`).
   #[value(name = "md")]
   Md,
+  /// Deterministic single-line TSV symbol table (`origin\tkind\tmodule\tname\tsignature\tlocation\tsummary`).
+  #[value(name = "list")]
+  List,
 }
 
 pub struct DocArgs {
@@ -80,6 +83,11 @@ pub fn run_doc_command(args: DocArgs) -> ExitCode {
         let out_dir = args.output.clone().unwrap_or_else(|| PathBuf::from(DEFAULT_MD_OUTPUT_DIR));
         check_md_directory(&out_dir, &stdlib, &mut diags);
       }
+      DocFormat::List => {
+        if let Some(out_path) = &args.output {
+          check_single_file(out_path, &render_list(&stdlib), &mut diags);
+        }
+      }
     }
 
     if !diags.is_empty() {
@@ -136,6 +144,25 @@ pub fn run_doc_command(args: DocArgs) -> ExitCode {
         }
       }
       println!("generated: {} ({} files)", out_dir.display(), pages.len());
+    }
+    DocFormat::List => {
+      let content = render_list(&stdlib);
+      match args.output {
+        Some(out_path) => {
+          if let Some(parent) = out_path.parent()
+            && !parent.as_os_str().is_empty()
+            && let Err(e) = fs::create_dir_all(parent)
+          {
+            eprintln!("failed to create `{}`: {e}", parent.display());
+            return ExitCode::FAILURE;
+          }
+          if let Err(e) = fs::write(&out_path, content) {
+            eprintln!("failed to write `{}`: {e}", out_path.display());
+            return ExitCode::FAILURE;
+          }
+        }
+        None => print!("{content}"),
+      }
     }
   }
   ExitCode::SUCCESS
