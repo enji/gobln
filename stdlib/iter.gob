@@ -192,13 +192,3 @@ builtin fn converge[S](init: S, max_steps: i64, f: fn(S) -> Step[S]) -> Option[S
 
 /// Repeats `f` until `Step.Stop(s)`, requiring the `Diverge` effect.
 builtin fn event_loop[S](init: S, f: fn(S) -> Step[S]) -> S with(Diverge);
-
-/// Sums the half-open integer range `start..end`.
-fn range_sum(start: i64, end: i64) -> i64 {
-  fold(start..end, 0, |acc, x| acc + x)
-}
-
-/// Sums the inclusive integer range `start..=end`.
-fn range_sum_inclusive(start: i64, end: i64) -> i64 {
-  fold(start..=end, 0, |acc, x| acc + x)
-}

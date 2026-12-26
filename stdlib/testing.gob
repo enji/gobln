@@ -10,8 +10,3 @@ builtin fn assert(cond: bool);
 /// assert_eq(2 + 2, 4);
 /// ```
 builtin fn assert_eq[T: Eq + Show](actual: T, expected: T);
-
-/// Helper returning `true` when two `i64` values are equal.
-fn testing_i64_eq(a: i64, b: i64) -> bool {
-  a == b
-}

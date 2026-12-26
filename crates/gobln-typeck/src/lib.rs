@@ -81,10 +81,10 @@ mod tests {
     // 3 user functions + 0 non-generic functions in `std.collections.map`
     // + 7 derived trait impl fns + 4 prelude `ErrorKind`/`Error` derives + 4 prelude `IoError`/`DirEntry` derives
     // + 6 `std.io` fns (`path`, `file_name`, `print`, `println`, `eprint`, `eprintln`)
-    // + 5 prelude `Ordering` derives (`eq`, `cmp`, `hash_into`, `__hash_wrap`, `show`) + 2 prelude `ParseError` derives + 11 `std.string` fns
+    // + 5 prelude `Ordering` derives (`eq`, `cmp`, `hash_into`, `__hash_wrap`, `show`) + 2 prelude `ParseError` derives + 9 `std.string` fns
     // + 15 prelude `std.path` fns & `Path` derives/impl (`Eq`, `Ord`, `Hash`, `Show`)
     // (all unused functions are pruned later by IR Reachability DCE)
-    assert_eq!(typed.functions.len(), 58);
+    assert_eq!(typed.functions.len(), 56);
     assert!(typed.functions.iter().any(|f| f.name == "eval"));
   }
 

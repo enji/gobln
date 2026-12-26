@@ -272,7 +272,7 @@ fn main() with(Console) {
 Use `vec.with_capacity`, `vec.repeat`, `vec.update`, `vec.swap`, `vec.append`, `vec.reverse`, `vec.sort_by_key`, `vec.dedup`, `vec.binary_search`, `vec.permutations`, `vec.combinations`, `vec.next_permutation`, and `std.collections.slice` (`slice.slice`, `slice.to_vec`) with zero-copy FBIP in-place updates when uniquely owned:
 
 ```gobln
-use std.collections.slice.{Slice, slice_sum_i64};
+use std.collections.slice.Slice;
 
 fn main() with(Console) {
   let v = vec.with_capacity[i64](4usize)
@@ -296,7 +296,7 @@ fn main() with(Console) {
     Some(p) -> len(p),
     None -> 0usize,
   };
-  Console.println("found={found} mid={slice_sum_i64(mid)} perms={len(perms)} combs={len(combs)} nxt={nxt_len}");
+  Console.println("found={found} mid={mid.sum()} perms={len(perms)} combs={len(combs)} nxt={nxt_len}");
 }
 ```
 

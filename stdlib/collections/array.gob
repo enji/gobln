@@ -36,8 +36,3 @@ builtin fn set[T, N](arr: Array[T, N], idx: usize, val: T) -> Array[T, N];
 /// Call with a const length (`array.from_vec[3](xs)`). Performs zero heap
 /// allocation on `None`; `N` is a placeholder generic until `const N: usize`.
 builtin fn from_vec[T, N](xs: Vec[T]) -> Option[Array[T, N]];
-
-/// Returns `true` when an array length `n` is zero.
-fn array_is_empty_len(n: usize) -> bool {
-  n == 0
-}

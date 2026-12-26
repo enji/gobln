@@ -113,10 +113,9 @@ fn fixture_unused_internal(x: i64) -> i64 {
   )
   .expect("write fixture");
   let src = r#"#!/usr/bin/env -S gob run
-    use std.collections.vec.{vec_sum_i64};
-    use std.iter.{range_sum, range_sum_inclusive};
+    use std.math.{gcd};
     use std.collections.grid.{self, Grid};
-    use std.string.{string_is_empty};
+    use std.string.{trim};
     use dce_fixture.{fixture_used, fixture_unused_imported};
     use std.testing.assert;
 
@@ -125,17 +124,14 @@ fn fixture_unused_internal(x: i64) -> i64 {
     }
 
     fn main() {
-      let xs: Vec[i64] = [10, 20, 30];
-      let s1 = vec_sum_i64(xs);
-      let s2 = range_sum(1, 5);
-      let s3 = range_sum_inclusive(1, 4);
-      let empty_bonus = if string_is_empty("") { 5 } else { 0 };
-      let non_empty_bonus = if string_is_empty("gobln") { 100 } else { 1 };
-      let area = fixture_used(3, 4);
+      let s1 = gcd(48u64, 18u64) as i64;
       let g = grid.new[u32](4, 3, 0);
+      let s2 = if grid.in_bounds(g, 1usize, 1usize) { 10 } else { 0 };
+      let s3 = if trim("  gobln  ") == "gobln" { 5 } else { 0 };
+      let area = fixture_used(3, 4);
       assert(len(g) == area);
-      // 60 + (1+2+3+4=10) + (1+2+3+4=10) + 5 + 1 = 86
-      assert(s1 + s2 + s3 + empty_bonus + non_empty_bonus == 86);
+      // 6 + 10 + 5 = 21
+      assert(s1 + s2 + s3 == 21);
     }
   "#;
   std::fs::write(&main_path, src).expect("write main");
@@ -189,14 +185,15 @@ fn fixture_unused_internal(x: i64) -> i64 {
   gobln_ir::eliminate_dead_code(&mut ir_no_inline, false);
   let no_inline_names: Vec<&str> = ir_no_inline.functions.iter().map(|f| f.name.as_str()).collect();
   assert!(no_inline_names.contains(&"main"));
-  assert!(no_inline_names.contains(&"vec_sum_i64"));
-  assert!(no_inline_names.contains(&"range_sum"));
-  assert!(no_inline_names.contains(&"range_sum_inclusive"));
-  assert!(no_inline_names.contains(&"string_is_empty"));
+  assert!(no_inline_names.contains(&"gcd"));
+  assert!(
+    no_inline_names.iter().any(|n| n.contains("in_bounds")),
+    "expected grid.in_bounds to survive no-inline DCE, got: {no_inline_names:?}"
+  );
+  assert!(no_inline_names.contains(&"trim"));
   assert!(no_inline_names.contains(&"fixture_used"));
   assert!(!no_inline_names.contains(&"dead_local_helper"), "dead local fn must be pruned");
   assert!(!no_inline_names.contains(&"unused_stdlib_helper"), "unused stdlib fn must be pruned");
-  assert!(!no_inline_names.contains(&"vec_product_i64"), "unused stdlib fn must be pruned");
   assert!(
     !no_inline_names.iter().any(|n| n.contains("fixture_unused_imported")),
     "unused imported fn must be pruned"
@@ -211,7 +208,6 @@ fn fixture_unused_internal(x: i64) -> i64 {
   assert!(fn_names.contains(&"main"));
   assert!(!fn_names.contains(&"dead_local_helper"), "dead local fn must be pruned");
   assert!(!fn_names.contains(&"unused_stdlib_helper"), "unused stdlib fn must be pruned");
-  assert!(!fn_names.contains(&"vec_product_i64"), "unused stdlib fn must be pruned");
   assert!(
     !fn_names.iter().any(|n| n.contains("fixture_unused_imported")),
     "unused imported fn must be pruned"

@@ -35,20 +35,6 @@ builtin fn slice[T](s: Slice[T], start: usize, end: usize) -> Slice[T];
 /// `O(len(s))` (increments RC on each copied RC-managed element).
 builtin fn to_vec[T](s: Slice[T]) -> Vec[T];
 
-/// Returns the sum of all `i64` elements in a slice `s`.
-///
-/// # Examples
-/// ```gobln
-/// use std.collections.slice.{self, Slice, slice_sum_i64};
-/// let xs: Vec[i64] = [10, 20, 30, 40];
-/// let mid = vec.slice(xs, 1usize, 3usize);
-/// assert_eq(slice_sum_i64(mid), 50);
-/// assert_eq(slice.to_vec(slice.slice(mid, 0usize, 1usize)), [20]);
-/// ```
-fn slice_sum_i64(s: Slice[i64]) -> i64 {
-  fold(s, 0, |acc, x| acc + x)
-}
-
 /// Returns the element at `idx`, or `default` if out of bounds.
 ///
 /// # Examples

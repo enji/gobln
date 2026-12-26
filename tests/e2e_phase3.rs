@@ -237,7 +237,6 @@ fn main() {
 fn e2e_phase3_string_interpolation_and_fbip_string_building() {
   // Part A: Interpolation + Show + escapes + string.push_char + string.join
   let src = r#"
-use std.string.{string_join};
 use std.testing.assert;
 
 type Item = (id: i64, active: bool) derive(Show);
@@ -255,7 +254,7 @@ fn main() {
   let push_ok = if pushed == "gob" { 20 } else { 0 };
 
   let joined = string.join(["a", "b", "c"], "-");
-  let std_joined = string_join(["x", "y"], "+");
+  let std_joined = string.join(["x", "y"], "+");
   let join_ok = if joined == "a-b-c" && std_joined == "x+y" { 30 } else { 0 };
 
   // 10 + 20 + 30 = 60

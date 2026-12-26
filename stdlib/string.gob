@@ -398,11 +398,6 @@ fn trim(s: String) -> String {
   }
 }
 
-/// Returns `true` if `s` has zero UTF-8 bytes.
-fn string_is_empty(s: String) -> bool {
-  is_empty(s)
-}
-
 /// Joins `parts` with `sep` into a single `String` using pre-sized FBIP appends.
 ///
 /// # FBIP
@@ -430,12 +425,4 @@ fn join(parts: Vec[String], sep: String) -> String {
       }
     })
   }
-}
-
-/// Joins a `Vec[String]` using FBIP in-place `string.append`.
-///
-/// # FBIP
-/// Reuses the accumulator string buffer in-place when uniquely owned (`rc == 1`).
-fn string_join(xs: Vec[String], sep: String) -> String {
-  join(xs, sep)
 }

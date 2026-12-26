@@ -186,7 +186,6 @@ fn main() with(Console) {
 - `builtin fn get[T, N](arr: Array[T, N], idx: usize) -> T`
 - `builtin fn set[T, N](arr: Array[T, N], idx: usize, val: T) -> Array[T, N]`
 - `builtin fn from_vec[T, N](xs: Vec[T]) -> Option[Array[T, N]]`
-- `fn array_is_empty_len(n: usize) -> bool`
 
 ### `std.collections.bitset`
 - `type BitSet = (words: Vec[u64], len: usize)`
@@ -291,7 +290,6 @@ fn main() with(Console) {
 - `builtin fn get[T](s: Slice[T], idx: usize) -> Option[T]`
 - `builtin fn slice[T](s: Slice[T], start: usize, end: usize) -> Slice[T]`
 - `builtin fn to_vec[T](s: Slice[T]) -> Vec[T]`
-- `fn slice_sum_i64(s: Slice[i64]) -> i64`
 - `fn get_or[T](s: Slice[T], idx: usize, default: T) -> T`
 
 ### `std.collections.sorted_map`
@@ -327,9 +325,6 @@ fn main() with(Console) {
 - `builtin fn combinations[T](xs: Vec[T], k: usize) -> Vec[Vec[T]]`
 - `builtin fn next_permutation[T: Ord](xs: Vec[T]) -> Option[Vec[T]]`
 - `builtin fn slice[T](xs: Vec[T], start: usize, end: usize) -> Slice[T]`
-- `fn vec_sum_i64(xs: Vec[i64]) -> i64`
-- `fn vec_product_i64(xs: Vec[i64]) -> i64`
-- `fn vec_count_positive(xs: Vec[i64]) -> i64`
 - `fn unused_stdlib_helper(a: i64, b: i64) -> i64`
 
 ### `std.error`
@@ -487,8 +482,6 @@ fn main() with(Console) {
 - `builtin fn all[T, C](xs: C, pred: fn(T) -> bool) -> bool`
 - `builtin fn converge[S](init: S, max_steps: i64, f: fn(S) -> Step[S]) -> Option[S]`
 - `builtin fn event_loop[S](init: S, f: fn(S) -> Step[S]) -> S with(Diverge)`
-- `fn range_sum(start: i64, end: i64) -> i64`
-- `fn range_sum_inclusive(start: i64, end: i64) -> i64`
 
 ### `std.math`
 - `let const PI: f64`
@@ -580,9 +573,7 @@ fn main() with(Console) {
 - `fn trim_start(s: String) -> String`
 - `fn trim_end(s: String) -> String`
 - `fn trim(s: String) -> String`
-- `fn string_is_empty(s: String) -> bool`
 - `fn join(parts: Vec[String], sep: String) -> String`
-- `fn string_join(xs: Vec[String], sep: String) -> String`
 
 ### `std.sys`
 - `effect Sys`
@@ -596,7 +587,6 @@ fn main() with(Console) {
 ### `std.testing`
 - `builtin fn assert(cond: bool)`
 - `builtin fn assert_eq[T: Eq + Show](actual: T, expected: T)`
-- `fn testing_i64_eq(a: i64, b: i64) -> bool`
 
 ## 5. Mandatory 5-Item Output Self-Check Checklist
 

@@ -160,7 +160,6 @@ Direct `Array[fn(...) -> ..., N]` is rejected at parse time (`E0101_UNEXPECTED_T
 - `builtin fn get[T, N](arr: Array[T, N], idx: usize) -> T` — Returns the element at `idx` (elides bounds check for constant `idx < N`).
 - `builtin fn set[T, N](arr: Array[T, N], idx: usize, val: T) -> Array[T, N]` — Returns an `Array[T, N]` with index `idx` replaced by `val`.
 - `builtin fn from_vec[T, N](xs: Vec[T]) -> Option[Array[T, N]]` — Converts `xs` into `Some(Array[T, N])` if `len(xs) == N`, else `None`.
-- `fn array_is_empty_len(n: usize) -> bool` — Returns `true` when an array length `n` is zero.
 
 ## `std.collections.bitset`
 
@@ -344,7 +343,6 @@ Lengths and indices are `usize`. All receiver operations also work via Controlle
 - `builtin fn get[T](s: Slice[T], idx: usize) -> Option[T]` — Returns the element at `idx`, or `None` if `idx >= len(s)`.
 - `builtin fn slice[T](s: Slice[T], start: usize, end: usize) -> Slice[T]` — Returns a sub-slice `s[start..end]` sharing `s`'s backing `Vec[T]`.
 - `builtin fn to_vec[T](s: Slice[T]) -> Vec[T]` — Materializes an owned `Vec[T]` containing copies of all elements in `s`.
-- `fn slice_sum_i64(s: Slice[i64]) -> i64` — Returns the sum of all `i64` elements in a slice `s`.
 - `fn get_or[T](s: Slice[T], idx: usize, default: T) -> T` — Returns the element at `idx`, or `default` if out of bounds.
 
 ## `std.collections.sorted_map`
@@ -396,9 +394,6 @@ also available as Prelude free functions).
 - `builtin fn combinations[T](xs: Vec[T], k: usize) -> Vec[Vec[T]]` — Returns all `k`-element combinations of `xs` in input order.
 - `builtin fn next_permutation[T: Ord](xs: Vec[T]) -> Option[Vec[T]]` — Advances `xs` to the next lexicographical permutation, or `None` if last.
 - `builtin fn slice[T](xs: Vec[T], start: usize, end: usize) -> Slice[T]` — Returns a zero-copy `Slice[T]` view over `xs[start..end]`.
-- `fn vec_sum_i64(xs: Vec[i64]) -> i64` — Returns the sum of all `i64` elements in `xs`.
-- `fn vec_product_i64(xs: Vec[i64]) -> i64` — Returns the product of all `i64` elements in `xs`.
-- `fn vec_count_positive(xs: Vec[i64]) -> i64` — Counts strictly positive (`> 0`) elements in `xs`.
 - `fn unused_stdlib_helper(a: i64, b: i64) -> i64` — Internal arithmetic helper retained for reachability DCE verification.
 
 ## `std.error`
@@ -602,8 +597,6 @@ Bounded collection traversals, fusible pipeline transformers, and loop primitive
 - `builtin fn all[T, C](xs: C, pred: fn(T) -> bool) -> bool` *(prelude)* — Returns `true` if every element of `xs` satisfies `pred` (short-circuits).
 - `builtin fn converge[S](init: S, max_steps: i64, f: fn(S) -> Step[S]) -> Option[S]` *(prelude)* — Iterates `f` from `init` for at most `max_steps` until `Step.Stop(s)`.
 - `builtin fn event_loop[S](init: S, f: fn(S) -> Step[S]) -> S with(Diverge)` *(prelude)* — Repeats `f` until `Step.Stop(s)`, requiring the `Diverge` effect.
-- `fn range_sum(start: i64, end: i64) -> i64` — Sums the half-open integer range `start..end`.
-- `fn range_sum_inclusive(start: i64, end: i64) -> i64` — Sums the inclusive integer range `start..=end`.
 
 ## `std.math`
 
@@ -731,9 +724,7 @@ available in the implicit Prelude. Controlled First-Argument ADL resolves `Strin
 - `fn trim_start(s: String) -> String` — Removes leading Unicode whitespace from `s`.
 - `fn trim_end(s: String) -> String` — Removes trailing Unicode whitespace from `s`.
 - `fn trim(s: String) -> String` — Removes leading and trailing Unicode whitespace from `s`.
-- `fn string_is_empty(s: String) -> bool` — Returns `true` if `s` has zero UTF-8 bytes.
 - `fn join(parts: Vec[String], sep: String) -> String` — Joins `parts` with `sep` into a single `String` using pre-sized FBIP appends.
-- `fn string_join(xs: Vec[String], sep: String) -> String` — Joins a `Vec[String]` using FBIP in-place `string.append`.
 
 ## `std.sys`
 
@@ -760,4 +751,3 @@ Built-in assertion primitives for `test "..." { ... }` blocks and `gob test`.
 
 - `builtin fn assert(cond: bool)` *(prelude)* — Traps with a diagnostic if `cond` evaluates to `false`.
 - `builtin fn assert_eq[T: Eq + Show](actual: T, expected: T)` *(prelude)* — Traps if `actual != expected`, printing both values via `Show`.
-- `fn testing_i64_eq(a: i64, b: i64) -> bool` — Helper returning `true` when two `i64` values are equal.

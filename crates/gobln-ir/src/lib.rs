@@ -88,7 +88,7 @@ mod tests {
   #[test]
   fn loop_fusion_eliminates_all_intermediate_vecs_and_dce_prunes_unused_stdlib() {
     let src = r#"
-      use std.collections.vec.{collect, fold, skip_while, take_while, vec_sum_i64};
+      use std.collections.vec.{collect, fold, skip_while, take_while};
 
       fn main() {
         let _ = (0..100)
@@ -100,7 +100,7 @@ mod tests {
     "#;
     let ast = parse_source("fusion.gob", src).expect("parse ok");
     let typed = check_program("fusion.gob", src, &ast).expect("typeck ok");
-    // Before DCE, std.collections.vec functions (`vec_sum_i64`, `unused_stdlib_helper`, etc.) are present:
+    // Before DCE, std.collections.vec functions (`unused_stdlib_helper`, etc.) are present:
     assert!(typed.functions.len() > 1);
 
     let ir = lower_program(&typed);

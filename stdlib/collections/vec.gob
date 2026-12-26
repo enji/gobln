@@ -142,30 +142,6 @@ builtin fn next_permutation[T: Ord](xs: Vec[T]) -> Option[Vec[T]];
 /// Traps at runtime if `start > end || end > len(xs)`.
 builtin fn slice[T](xs: Vec[T], start: usize, end: usize) -> Slice[T];
 
-/// Returns the sum of all `i64` elements in `xs`.
-///
-/// # Examples
-/// ```gobln
-/// use std.collections.vec.vec_sum_i64;
-/// assert_eq(vec_sum_i64([1, 2, 3]), 6);
-/// ```
-fn vec_sum_i64(xs: Vec[i64]) -> i64 {
-  fold(xs, 0, |acc, x| acc + x)
-}
-
-/// Returns the product of all `i64` elements in `xs`.
-fn vec_product_i64(xs: Vec[i64]) -> i64 {
-  fold(xs, 1, |acc, x| acc * x)
-}
-
-/// Counts strictly positive (`> 0`) elements in `xs`.
-fn vec_count_positive(xs: Vec[i64]) -> i64 {
-  fold(xs, 0, |acc, x| {
-    guard x > 0;
-    acc + 1
-  })
-}
-
 /// Internal arithmetic helper retained for reachability DCE verification.
 fn unused_stdlib_helper(a: i64, b: i64) -> i64 {
   a * 31 + b * 17

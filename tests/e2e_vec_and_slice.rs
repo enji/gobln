@@ -168,7 +168,7 @@ fn assert_traps_on_both_targets(name: &str, src: &str) {
 #[test]
 fn e2e_std_slice_module_subslicing_cow_and_to_vec_wasi_and_native() {
   let src = r#"
-use std.collections.slice.{Slice, slice_sum_i64};
+use std.collections.slice.Slice;
 use std.testing.{assert, assert_eq};
 
 fn main() with(Console) {
@@ -178,7 +178,7 @@ fn main() with(Console) {
   assert(!slice.is_empty(s));
   assert_eq(slice.get(s, 0usize), Option.Some(20));
   assert_eq(slice.get(s, 4usize), Option.None);
-  assert_eq(slice_sum_i64(s), 140);
+  assert_eq(s.sum(), 140);
 
   let sub = slice.slice(s, 1usize, 3usize); // [30, 40]
   assert_eq(slice.len(sub), 2usize);
@@ -541,7 +541,7 @@ fn main() with(Console) {
 #[test]
 fn e2e_native_zero_leak_vec_and_slice_operations() {
   let src = r#"
-use std.collections.slice.{Slice, slice_sum_i64};
+use std.collections.slice.Slice;
 use std.testing.assert;
 
 extern "C" {
@@ -555,7 +555,7 @@ fn work() -> i64 {
   let sub = slice.slice(sl, 1usize, 3usize);
   let copied = slice.to_vec(sub);
   let base2 = vec.set(base, 0usize, 99);
-  let s1 = slice_sum_i64(sub) + copied.sum() + base2[0];
+  let s1 = sub.sum() + copied.sum() + base2[0];
 
   // 2. with_capacity + repeat (count == 0 dropping dynamic String!) + from_array
   let w0: Vec[i64] = vec.with_capacity(0usize);
