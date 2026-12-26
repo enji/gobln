@@ -1,7 +1,8 @@
 use std::collections::HashSet;
 
 use gobln_syntax::Span;
-use gobln_syntax::diagnostic::E0202_TYPE_MISMATCH;
+use gobln_syntax::ast::UnaryOp;
+use gobln_syntax::diagnostic::{E0103_INVALID_LITERAL, E0202_TYPE_MISMATCH};
 
 use crate::checker::TypeChecker;
 use crate::typed_ast::{
@@ -14,6 +15,14 @@ use crate::types::Ty;
 pub(crate) enum TyVarOrigin {
   EmptyArrayLit,
   CollectionNew(&'static str),
+  /// Deferred unsuffixed integer literal (merges both positive and negative extremes
+  /// across union-find merges; defaults deterministically to `Ty::I64` in `zonk_fn`).
+  IntLit {
+    max_pos: Option<u64>,
+    max_pos_span: Option<Span>,
+    max_neg_abs: Option<u64>,
+    max_neg_span: Option<Span>,
+  },
 }
 
 #[derive(Debug, Clone)]
@@ -33,6 +42,227 @@ impl<'a> TypeChecker<'a> {
       origin,
     });
     Ty::Var(id)
+  }
+
+  /// Creates a fresh deferred integer-literal type variable.
+  pub(crate) fn fresh_int_var(
+    &mut self,
+    max_pos: Option<u64>,
+    max_pos_span: Option<Span>,
+    max_neg_abs: Option<u64>,
+    max_neg_span: Option<Span>,
+    span: Span,
+  ) -> Ty {
+    self.fresh_ty_var(
+      span,
+      TyVarOrigin::IntLit {
+        max_pos,
+        max_pos_span,
+        max_neg_abs,
+        max_neg_span,
+      },
+    )
+  }
+
+  /// Returns `true` when `ty` resolves at head to an unbound `TyVarOrigin::IntLit` variable.
+  pub(crate) fn is_int_lit_var(&self, ty: &Ty) -> bool {
+    let head = self.resolve_head(ty);
+    if let Ty::Var(id) = head {
+      matches!(
+        self.ty_vars.get(id as usize).map(|e| &e.origin),
+        Some(TyVarOrigin::IntLit { .. })
+      )
+    } else {
+      false
+    }
+  }
+
+  /// Returns `true` for concrete integer types and unbound `TyVarOrigin::IntLit` variables.
+  pub(crate) fn is_integer_or_int_var(&self, ty: &Ty) -> bool {
+    let head = self.resolve_head(ty);
+    head.is_integer() || self.is_int_lit_var(&head)
+  }
+
+  /// Returns `true` for concrete numeric types and unbound `TyVarOrigin::IntLit` variables.
+  pub(crate) fn is_numeric_or_int_var(&self, ty: &Ty) -> bool {
+    let head = self.resolve_head(ty);
+    head.is_numeric() || self.is_int_lit_var(&head)
+  }
+
+  /// Validates an `IntLit` variable's merged positive and negative extremes against `target`.
+  pub(crate) fn validate_int_bounds(
+    &mut self,
+    target: &Ty,
+    max_pos: Option<u64>,
+    max_pos_span: Option<Span>,
+    max_neg_abs: Option<u64>,
+    max_neg_span: Option<Span>,
+    fallback_span: Span,
+  ) {
+    let max_desc = match target {
+      Ty::U8 => "0..=255",
+      Ty::U16 => "0..=65535",
+      Ty::U32 => "0..=4294967295",
+      Ty::U64 | Ty::Usize => "0..=18446744073709551615",
+      Ty::I32 => "-2147483648..=2147483647",
+      Ty::I64 => "-9223372036854775808..=9223372036854775807",
+      _ => return,
+    };
+    if let Some(v) = max_pos {
+      let ok = match target {
+        Ty::U8 => v <= u8::MAX as u64,
+        Ty::U16 => v <= u16::MAX as u64,
+        Ty::U32 => v <= u32::MAX as u64,
+        Ty::U64 | Ty::Usize => true,
+        Ty::I32 => v <= i32::MAX as u64,
+        Ty::I64 => v <= i64::MAX as u64,
+        _ => true,
+      };
+      if !ok {
+        let sp = max_pos_span.unwrap_or(fallback_span);
+        self.diagnostics.push(
+          self
+            .diag(
+              E0103_INVALID_LITERAL,
+              format!("integer literal `{v}` is out of range for `{}`", self.ty_str(target)),
+              sp,
+            )
+            .with_expected(format!("value in `{max_desc}`"))
+            .with_actual(v.to_string()),
+        );
+      }
+    }
+    if let Some(mag) = max_neg_abs
+      && mag > 0
+    {
+      let ok = match target {
+        Ty::I32 => mag <= (i32::MAX as u64) + 1,
+        Ty::I64 => mag <= (i64::MAX as u64) + 1,
+        Ty::U8 | Ty::U16 | Ty::U32 | Ty::U64 | Ty::Usize => false,
+        _ => true,
+      };
+      if !ok {
+        let sp = max_neg_span.unwrap_or(fallback_span);
+        self.diagnostics.push(
+          self
+            .diag(
+              E0103_INVALID_LITERAL,
+              format!("integer literal `-{mag}` is out of range for `{}`", self.ty_str(target)),
+              sp,
+            )
+            .with_expected(format!("value in `{max_desc}`"))
+            .with_actual(format!("-{mag}")),
+        );
+      }
+    }
+  }
+
+  /// Forces an unbound `IntLit` variable to default to `Ty::I64` immediately (e.g. for `as` casts).
+  pub(crate) fn default_int_var_to_i64(&mut self, ty: &Ty) -> Ty {
+    let head = self.resolve_head(ty);
+    if let Ty::Var(id) = head
+      && let Some(entry) = self.ty_vars.get(id as usize).cloned()
+      && let TyVarOrigin::IntLit {
+        max_pos,
+        max_pos_span,
+        max_neg_abs,
+        max_neg_span,
+      } = entry.origin
+    {
+      self.ty_vars[id as usize].resolved = Some(Ty::I64);
+      self.validate_int_bounds(&Ty::I64, max_pos, max_pos_span, max_neg_abs, max_neg_span, entry.span);
+      return Ty::I64;
+    }
+    head
+  }
+
+  /// Recursively resolves `ty` and defaults any unbound `IntLit` variables within it to `Ty::I64`.
+  /// Leaves non-`IntLit` variables (`EmptyArrayLit`, `CollectionNew`) untouched.
+  pub(crate) fn default_int_vars_deep(&mut self, ty: &Ty) -> Ty {
+    let head = self.default_int_var_to_i64(ty);
+    match head {
+      Ty::Tuple(ts) => Ty::Tuple(ts.iter().map(|t| self.default_int_vars_deep(t)).collect()),
+      Ty::Array(t, n) => Ty::Array(Box::new(self.default_int_vars_deep(&t)), n),
+      Ty::Vec(t) => Ty::Vec(Box::new(self.default_int_vars_deep(&t))),
+      Ty::Slice(t) => Ty::Slice(Box::new(self.default_int_vars_deep(&t))),
+      Ty::Deque(t) => Ty::Deque(Box::new(self.default_int_vars_deep(&t))),
+      Ty::Map(k, v) => Ty::Map(
+        Box::new(self.default_int_vars_deep(&k)),
+        Box::new(self.default_int_vars_deep(&v)),
+      ),
+      Ty::Set(t) => Ty::Set(Box::new(self.default_int_vars_deep(&t))),
+      Ty::SortedMap(k, v) => Ty::SortedMap(
+        Box::new(self.default_int_vars_deep(&k)),
+        Box::new(self.default_int_vars_deep(&v)),
+      ),
+      Ty::Heap(t) => Ty::Heap(Box::new(self.default_int_vars_deep(&t))),
+      Ty::Arena(t) => Ty::Arena(Box::new(self.default_int_vars_deep(&t))),
+      Ty::Id(t) => Ty::Id(Box::new(self.default_int_vars_deep(&t))),
+      Ty::Grid(t) => Ty::Grid(Box::new(self.default_int_vars_deep(&t))),
+      Ty::NonEmpty(t) => Ty::NonEmpty(Box::new(self.default_int_vars_deep(&t))),
+      Ty::Range(t) => Ty::Range(Box::new(self.default_int_vars_deep(&t))),
+      Ty::RangeFrom(t) => Ty::RangeFrom(Box::new(self.default_int_vars_deep(&t))),
+      Ty::Option(t) => Ty::Option(Box::new(self.default_int_vars_deep(&t))),
+      Ty::Result(ok, err) => Ty::Result(
+        Box::new(self.default_int_vars_deep(&ok)),
+        Box::new(self.default_int_vars_deep(&err)),
+      ),
+      Ty::Step(t) => Ty::Step(Box::new(self.default_int_vars_deep(&t))),
+      Ty::OutBuf(t) => Ty::OutBuf(Box::new(self.default_int_vars_deep(&t))),
+      Ty::Fn { params, ret, effects } => Ty::Fn {
+        params: params.iter().map(|p| self.default_int_vars_deep(p)).collect(),
+        ret: Box::new(self.default_int_vars_deep(&ret)),
+        effects,
+      },
+      Ty::Closure(mut c) => {
+        c.params = c.params.iter().map(|p| self.default_int_vars_deep(p)).collect();
+        c.ret = self.default_int_vars_deep(&c.ret);
+        Ty::Closure(c)
+      }
+      Ty::FusedRecipe(mut r) => {
+        r.elem_ty = self.default_int_vars_deep(&r.elem_ty);
+        Ty::FusedRecipe(r)
+      }
+      other => other,
+    }
+  }
+
+  /// Resolves all remaining type variables across `self.structs`, `self.enums`, and `self.fn_sigs`
+  /// after `zonk_fn` so closure envs, generic structs, enums, and signatures never leak `Ty::Var` into IR.
+  pub(crate) fn zonk_tables(&mut self) {
+    let mut reported = HashSet::new();
+    for s in 0..self.structs.len() {
+      let fields = self.structs[s].fields.clone();
+      let mut new_fields = Vec::with_capacity(fields.len());
+      for (name, mut ty) in fields {
+        self.zonk_ty(&mut ty, &mut reported);
+        new_fields.push((name, ty));
+      }
+      self.structs[s].fields = new_fields;
+    }
+    for e in 0..self.enums.len() {
+      let variants = self.enums[e].variants.clone();
+      let mut new_variants = Vec::with_capacity(variants.len());
+      for mut v in variants {
+        for pty in &mut v.payloads {
+          self.zonk_ty(pty, &mut reported);
+        }
+        new_variants.push(v);
+      }
+      self.enums[e].variants = new_variants;
+    }
+    for i in 0..self.fn_sigs.len() {
+      let params = self.fn_sigs[i].params.clone();
+      let mut new_params = Vec::with_capacity(params.len());
+      for (name, mut ty) in params {
+        self.zonk_ty(&mut ty, &mut reported);
+        new_params.push((name, ty));
+      }
+      self.fn_sigs[i].params = new_params;
+      let mut ret = self.fn_sigs[i].ret.clone();
+      self.zonk_ty(&mut ret, &mut reported);
+      self.fn_sigs[i].ret = ret;
+    }
   }
 
   /// Resolves the outermost `Ty::Var` chain without recursing into child types.
@@ -137,6 +367,80 @@ impl<'a> TypeChecker<'a> {
         if self.occurs_in(id, &other) {
           return None;
         }
+        let id_int_origin = self.ty_vars.get(id as usize).and_then(|e| match e.origin {
+          TyVarOrigin::IntLit {
+            max_pos,
+            max_pos_span,
+            max_neg_abs,
+            max_neg_span,
+          } => Some((max_pos, max_pos_span, max_neg_abs, max_neg_span, e.span)),
+          _ => None,
+        });
+        if let Some((pos_a, pos_sp_a, neg_a, neg_sp_a, span_a)) = id_int_origin {
+          if let Ty::Var(other_id) = other {
+            let other_int_origin = self.ty_vars.get(other_id as usize).and_then(|e| match e.origin {
+              TyVarOrigin::IntLit {
+                max_pos,
+                max_pos_span,
+                max_neg_abs,
+                max_neg_span,
+              } => Some((max_pos, max_pos_span, max_neg_abs, max_neg_span)),
+              _ => None,
+            });
+            if let Some((pos_b, pos_sp_b, neg_b, neg_sp_b)) = other_int_origin {
+              let (merged_pos, merged_pos_sp) = match (pos_a, pos_b) {
+                (Some(va), Some(vb)) => {
+                  if vb > va {
+                    (Some(vb), pos_sp_b)
+                  } else {
+                    (Some(va), pos_sp_a)
+                  }
+                }
+                (Some(va), None) => (Some(va), pos_sp_a),
+                (None, Some(vb)) => (Some(vb), pos_sp_b),
+                (None, None) => (None, None),
+              };
+              let (merged_neg, merged_neg_sp) = match (neg_a, neg_b) {
+                (Some(va), Some(vb)) => {
+                  if vb > va {
+                    (Some(vb), neg_sp_b)
+                  } else {
+                    (Some(va), neg_sp_a)
+                  }
+                }
+                (Some(va), None) => (Some(va), neg_sp_a),
+                (None, Some(vb)) => (Some(vb), neg_sp_b),
+                (None, None) => (None, None),
+              };
+              if let Some(ea) = self.ty_vars.get_mut(id as usize) {
+                ea.origin = TyVarOrigin::IntLit {
+                  max_pos: merged_pos,
+                  max_pos_span: merged_pos_sp,
+                  max_neg_abs: merged_neg,
+                  max_neg_span: merged_neg_sp,
+                };
+              }
+              if let Some(eb) = self.ty_vars.get_mut(other_id as usize) {
+                eb.resolved = Some(Ty::Var(id));
+              }
+              return Some(Ty::Var(id));
+            }
+            // Bind the non-IntLit variable (e.g. EmptyArrayLit / CollectionNew) to the IntLit var
+            // so the element type stays flexible until constrained or defaulted to `i64`.
+            if let Some(eb) = self.ty_vars.get_mut(other_id as usize) {
+              eb.resolved = Some(Ty::Var(id));
+            }
+            return Some(Ty::Var(id));
+          }
+          if !other.is_integer() {
+            return None;
+          }
+          if let Some(entry) = self.ty_vars.get_mut(id as usize) {
+            entry.resolved = Some(other.clone());
+          }
+          self.validate_int_bounds(&other, pos_a, pos_sp_a, neg_a, neg_sp_a, span_a);
+          return Some(self.resolve_ty(&other));
+        }
         if let Some(entry) = self.ty_vars.get_mut(id as usize) {
           entry.resolved = Some(other.clone());
         }
@@ -215,6 +519,20 @@ impl<'a> TypeChecker<'a> {
   fn replace_unresolved_vars(&mut self, ty: Ty, reported: &mut HashSet<u32>) -> Ty {
     match ty {
       Ty::Var(id) => {
+        if let Some(entry) = self.ty_vars.get(id as usize).cloned()
+          && let TyVarOrigin::IntLit {
+            max_pos,
+            max_pos_span,
+            max_neg_abs,
+            max_neg_span,
+          } = entry.origin
+        {
+          if let Some(e) = self.ty_vars.get_mut(id as usize) {
+            e.resolved = Some(Ty::I64);
+          }
+          self.validate_int_bounds(&Ty::I64, max_pos, max_pos_span, max_neg_abs, max_neg_span, entry.span);
+          return Ty::I64;
+        }
         if reported.insert(id)
           && let Some(entry) = self.ty_vars.get(id as usize).cloned()
         {
@@ -227,6 +545,7 @@ impl<'a> TypeChecker<'a> {
               format!("cannot infer type argument of `{ctor}()`"),
               format!("Add a type annotation or specify an explicit type argument like `{ctor}[i64]()`."),
             ),
+            TyVarOrigin::IntLit { .. } => unreachable!("handled above"),
           };
           self.diagnostics.push(self.diag(E0202_TYPE_MISMATCH, msg, entry.span).with_hint(hint));
         }
@@ -452,8 +771,21 @@ impl<'a> TypeChecker<'a> {
         self.zonk_ty(elem_ty, reported);
         self.zonk_expr(operand, reported);
       }
-      TypedExprKind::Unary { operand, .. }
-      | TypedExprKind::OptionSome(operand)
+      TypedExprKind::Unary { op, operand } => {
+        self.zonk_expr(operand, reported);
+        // Fold deferred signed MIN literals (`-2147483648` -> `i32::MIN`, `-9223372036854775808` -> `i64::MIN`)
+        // so Core Wasm's trapping `IrUnOp::Neg` never runs on signed MIN.
+        if matches!(op, UnaryOp::Neg)
+          && let TypedExprKind::IntLit(raw) = operand.kind
+        {
+          if expr.ty == Ty::I32 && raw == ((i32::MAX as u64) + 1) as i64 {
+            expr.kind = TypedExprKind::IntLit(i32::MIN as i64);
+          } else if expr.ty == Ty::I64 && raw == ((i64::MAX as u64) + 1) as i64 {
+            expr.kind = TypedExprKind::IntLit(i64::MIN);
+          }
+        }
+      }
+      TypedExprKind::OptionSome(operand)
       | TypedExprKind::ResultOk(operand)
       | TypedExprKind::ResultErr(operand)
       | TypedExprKind::StepContinue(operand)

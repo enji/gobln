@@ -5,7 +5,7 @@ use gobln_syntax::ast::{
   PatternKind, PrimType, Program, Stmt, TestDecl, TypeDecl, TypeExpr, TypeExprKind, UnaryOp, UseDecl, UseItem, UseKind,
 };
 use gobln_syntax::diagnostic::{
-  Diagnostic, E0103_INVALID_LITERAL, E0106_INVALID_GUARD_CONTEXT, E0109_FORBIDDEN_CONSTRUCT,
+  Diagnostic, E0106_INVALID_GUARD_CONTEXT, E0109_FORBIDDEN_CONSTRUCT,
   E0111_NON_CANONICAL_UNIT_PARAM, E0202_TYPE_MISMATCH, E0203_UNDEFINED_SYMBOL, E0204_DUPLICATE_DEFINITION,
   E0205_NON_EXHAUSTIVE_MATCH, E0206_ARITY_MISMATCH, E0207_INVALID_FIELD, E0208_INVALID_OPERATION,
   E0209_INVALID_CONVERSION, E0303_UNSATISFIED_TRAIT_BOUND, E0501_TYPED_HOLE,
@@ -2960,6 +2960,7 @@ impl<'a> TypeChecker<'a> {
       self.zonk_fn(f);
       self.ast_path.pop();
     }
+    self.zonk_tables();
 
     // Pass 3: Static totality / structural recursion verification (self & mutual recursion).
     self.check_totality(&functions);
@@ -3995,43 +3996,30 @@ impl<'a> TypeChecker<'a> {
     let span = expr.span;
     match &expr.kind {
       ExprKind::IntLit(v, suffix) => {
-        let ty = match suffix {
-          Some(p) => Ty::from_prim(*p),
-          None => match expected {
-            Some(Ty::I32) => Ty::I32,
-            Some(Ty::I64) => Ty::I64,
-            Some(Ty::U8) => Ty::U8,
-            Some(Ty::U16) => Ty::U16,
-            Some(Ty::U32) => Ty::U32,
-            Some(Ty::U64) => Ty::U64,
-            Some(Ty::Usize) => Ty::Usize,
-            _ => Ty::I64,
-          },
-        };
-        let (in_range, max_desc) = match ty {
-          Ty::U8 => (*v <= u8::MAX as u64, "0..=255"),
-          Ty::U16 => (*v <= u16::MAX as u64, "0..=65535"),
-          Ty::U32 => (*v <= u32::MAX as u64, "0..=4294967295"),
-          Ty::U64 | Ty::Usize => (true, "0..=18446744073709551615"),
-          Ty::I32 => (*v <= i32::MAX as u64, "-2147483648..=2147483647"),
-          Ty::I64 => (*v <= i64::MAX as u64, "-9223372036854775808..=9223372036854775807"),
-          _ => (true, ""),
-        };
-        if !in_range {
-          self.diagnostics.push(
-            self
-              .diag(
-                E0103_INVALID_LITERAL,
-                format!("integer literal `{v}` is out of range for `{}`", self.ty_str(&ty)),
-                span,
-              )
-              .with_expected(format!("value in `{max_desc}`"))
-              .with_actual(v.to_string()),
-          );
+        if let Some(p) = suffix {
+          let ty = Ty::from_prim(*p);
+          self.validate_int_bounds(&ty, Some(*v), Some(span), None, None, span);
+          return TypedExpr {
+            kind: TypedExprKind::IntLit(*v as i64),
+            ty,
+            span,
+          };
         }
+        let exp_head = expected.map(|t| self.resolve_head(t));
+        if let Some(ref exp_ty) = exp_head
+          && exp_ty.is_integer()
+        {
+          self.validate_int_bounds(exp_ty, Some(*v), Some(span), None, None, span);
+          return TypedExpr {
+            kind: TypedExprKind::IntLit(*v as i64),
+            ty: exp_ty.clone(),
+            span,
+          };
+        }
+        let var_ty = self.fresh_int_var(Some(*v), Some(span), None, None, span);
         TypedExpr {
           kind: TypedExprKind::IntLit(*v as i64),
-          ty,
+          ty: var_ty,
           span,
         }
       }
@@ -4519,25 +4507,18 @@ impl<'a> TypeChecker<'a> {
         }
       }
       ExprKind::Range { start, end, inclusive } => {
-        let exp_elem = match expected {
-          Some(Ty::Range(t)) if t.is_integer() => Some(t.as_ref()),
+        let exp_elem = match expected.map(|t| self.resolve_head(t)) {
+          Some(Ty::Range(t)) if self.is_integer_or_int_var(&t) => Some((*t).clone()),
           _ => None,
         };
-        let (ts, te) = if exp_elem.is_none()
-          && matches!(start.kind, ExprKind::IntLit(_, None))
-          && !matches!(end.kind, ExprKind::IntLit(_, None))
-        {
-          let te = self.check_expr(end, None);
-          let exp_start = if te.ty.is_integer() { Some(&te.ty) } else { None };
-          let ts = self.check_expr(start, exp_start);
-          (ts, te)
+        let ts = self.check_expr(start, exp_elem.as_ref());
+        let exp_end = if self.is_integer_or_int_var(&ts.ty) {
+          Some(ts.ty.clone())
         } else {
-          let ts = self.check_expr(start, exp_elem);
-          let exp_end = if ts.ty.is_integer() { Some(&ts.ty) } else { exp_elem };
-          let te = self.check_expr(end, exp_end);
-          (ts, te)
+          exp_elem
         };
-        if ts.ty != Ty::Error && !ts.ty.is_integer() {
+        let te = self.check_expr(end, exp_end.as_ref());
+        if ts.ty != Ty::Error && !self.is_integer_or_int_var(&ts.ty) {
           self.diagnostics.push(
             self
               .diag(
@@ -4550,7 +4531,7 @@ impl<'a> TypeChecker<'a> {
           );
         }
         self.expect_ty_match(&ts.ty, &te.ty, te.span, "range end bound");
-        let elem_ty = ts.ty.clone();
+        let elem_ty = self.resolve_head(&ts.ty);
         TypedExpr {
           kind: TypedExprKind::Range {
             start: Box::new(ts),
@@ -4562,12 +4543,12 @@ impl<'a> TypeChecker<'a> {
         }
       }
       ExprKind::RangeFrom { start } => {
-        let exp_elem = match expected {
-          Some(Ty::RangeFrom(t)) if t.is_integer() => Some(t.as_ref()),
+        let exp_elem = match expected.map(|t| self.resolve_head(t)) {
+          Some(Ty::RangeFrom(t)) if self.is_integer_or_int_var(&t) => Some((*t).clone()),
           _ => None,
         };
-        let ts = self.check_expr(start, exp_elem);
-        if ts.ty != Ty::Error && !ts.ty.is_integer() {
+        let ts = self.check_expr(start, exp_elem.as_ref());
+        if ts.ty != Ty::Error && !self.is_integer_or_int_var(&ts.ty) {
           self.diagnostics.push(
             self
               .diag(
@@ -4582,7 +4563,7 @@ impl<'a> TypeChecker<'a> {
               .with_actual(self.ty_str(&ts.ty)),
           );
         }
-        let elem_ty = ts.ty.clone();
+        let elem_ty = self.resolve_head(&ts.ty);
         TypedExpr {
           kind: TypedExprKind::RangeFrom { start: Box::new(ts) },
           ty: Ty::RangeFrom(Box::new(elem_ty)),
@@ -4650,7 +4631,7 @@ impl<'a> TypeChecker<'a> {
       ExprKind::Cast { expr, target } => {
         let target_ty = self.resolve_type_expr(target);
         let inner = self.check_expr(expr, None);
-        let from_ty = self.resolve_ty(&inner.ty);
+        let from_ty = self.default_int_var_to_i64(&inner.ty);
         if from_ty == Ty::Error || target_ty == Ty::Error {
           return TypedExpr {
             kind: TypedExprKind::Error,
@@ -4694,30 +4675,80 @@ impl<'a> TypeChecker<'a> {
       }
       ExprKind::Unary { op, operand } => match op {
         UnaryOp::Neg => {
-          // Handle signed MIN literals cleanly (`-2147483648i32`, `-9223372036854775808i64`).
+          // Handle signed MIN literals cleanly (`-2147483648i32`, `-9223372036854775808i64`)
+          // and defer unsuffixed negated literals (`-v`) with exact inner/outer `Ty::Var` consistency.
           if let ExprKind::IntLit(v, suffix) = &operand.kind {
-            let ty = match suffix {
-              Some(p) => Ty::from_prim(*p),
-              None => match expected {
-                Some(Ty::I32) => Ty::I32,
-                Some(Ty::I64) => Ty::I64,
-                Some(t) if t.is_unsigned_integer() => t.clone(),
-                _ => Ty::I64,
-              },
-            };
-            if ty == Ty::I32 && *v == (i32::MAX as u64) + 1 {
-              return TypedExpr {
-                kind: TypedExprKind::IntLit(i32::MIN as i64),
-                ty: Ty::I32,
-                span,
-              };
-            }
-            if ty == Ty::I64 && *v == (i64::MAX as u64) + 1 {
-              return TypedExpr {
-                kind: TypedExprKind::IntLit(i64::MIN),
-                ty: Ty::I64,
-                span,
-              };
+            if let Some(p) = suffix {
+              let ty = Ty::from_prim(*p);
+              if ty == Ty::I32 && *v == (i32::MAX as u64) + 1 {
+                return TypedExpr {
+                  kind: TypedExprKind::IntLit(i32::MIN as i64),
+                  ty: Ty::I32,
+                  span,
+                };
+              }
+              if ty == Ty::I64 && *v == (i64::MAX as u64) + 1 {
+                return TypedExpr {
+                  kind: TypedExprKind::IntLit(i64::MIN),
+                  ty: Ty::I64,
+                  span,
+                };
+              }
+            } else {
+              let exp_head = expected.map(|t| self.resolve_head(t));
+              if let Some(ref exp_ty) = exp_head
+                && exp_ty.is_integer()
+              {
+                if *exp_ty == Ty::I32 && *v == (i32::MAX as u64) + 1 {
+                  return TypedExpr {
+                    kind: TypedExprKind::IntLit(i32::MIN as i64),
+                    ty: Ty::I32,
+                    span,
+                  };
+                }
+                if *exp_ty == Ty::I64 && *v == (i64::MAX as u64) + 1 {
+                  return TypedExpr {
+                    kind: TypedExprKind::IntLit(i64::MIN),
+                    ty: Ty::I64,
+                    span,
+                  };
+                }
+                if exp_ty.is_unsigned_integer() {
+                  if *v == 0 {
+                    return TypedExpr {
+                      kind: TypedExprKind::IntLit(0),
+                      ty: exp_ty.clone(),
+                      span,
+                    };
+                  }
+                  self.validate_int_bounds(exp_ty, None, None, Some(*v), Some(span), span);
+                  return TypedExpr {
+                    kind: TypedExprKind::Error,
+                    ty: exp_ty.clone(),
+                    span,
+                  };
+                }
+              } else {
+                // Treat `-0` as non-negative (`max_pos: Some(0)`); positive magnitude tracks `max_neg_abs`.
+                let int_var = if *v == 0 {
+                  self.fresh_int_var(Some(0), Some(span), None, None, span)
+                } else {
+                  self.fresh_int_var(None, None, Some(*v), Some(span), span)
+                };
+                let inner_expr = TypedExpr {
+                  kind: TypedExprKind::IntLit(*v as i64),
+                  ty: int_var.clone(),
+                  span: operand.span,
+                };
+                return TypedExpr {
+                  kind: TypedExprKind::Unary {
+                    op: UnaryOp::Neg,
+                    operand: Box::new(inner_expr),
+                  },
+                  ty: int_var,
+                  span,
+                };
+              }
             }
           }
           let op_expr = self.check_expr(operand, expected);
@@ -4727,7 +4758,7 @@ impl<'a> TypeChecker<'a> {
           {
             return call;
           }
-          if op_expr.ty != Ty::Error && !op_expr.ty.is_signed_numeric() {
+          if op_expr.ty != Ty::Error && !op_expr.ty.is_signed_numeric() && !self.is_int_lit_var(&op_expr.ty) {
             self.diagnostics.push(
               self
                 .diag(
@@ -4762,9 +4793,9 @@ impl<'a> TypeChecker<'a> {
           }
         }
         UnaryOp::BitNot => {
-          let int_exp = expected.filter(|t| t.is_integer());
+          let int_exp = expected.filter(|t| self.is_integer_or_int_var(t));
           let op_expr = self.check_expr(operand, int_exp);
-          if op_expr.ty != Ty::Error && !op_expr.ty.is_integer() {
+          if op_expr.ty != Ty::Error && !self.is_integer_or_int_var(&op_expr.ty) {
             let hint = if op_expr.ty == Ty::Bool {
               "Use `!` for boolean negation; `~` is bitwise NOT for integer types."
             } else {
@@ -5880,7 +5911,7 @@ impl<'a> TypeChecker<'a> {
           // First probe `base` to (a) surface unknown-field diagnostics on unparenthesized `x.mod.fn(...)`
           // and (b) enforce record function-field precedence over dot-call sugar.
           let diag_snap = self.diagnostics.len();
-          let tv_snap = self.ty_vars.len();
+          let tv_snap = self.ty_vars.clone();
           let recipe_snap = self.recipe_binding_scopes.clone();
           let recipe_id_snap = self.next_recipe_id;
           let probed_base = self.check_expr(base, None);
@@ -5910,7 +5941,7 @@ impl<'a> TypeChecker<'a> {
             None
           };
           self.diagnostics.truncate(diag_snap);
-          self.ty_vars.truncate(tv_snap);
+          self.ty_vars = tv_snap;
           self.recipe_binding_scopes = recipe_snap;
           self.next_recipe_id = recipe_id_snap;
 
@@ -6255,13 +6286,13 @@ impl<'a> TypeChecker<'a> {
       // unify with arg0, allow Controlled First-Argument ADL to resolve on arg0's defining module.
       if !fn_name.contains('.') && !args.is_empty() && !gdecl.params.is_empty() {
         let diag_snap = self.diagnostics.len();
-        let tv_snap = self.ty_vars.len();
+        let tv_snap = self.ty_vars.clone();
         let recipe_snap = self.recipe_binding_scopes.clone();
         let recipe_id_snap = self.next_recipe_id;
         let probe0 = self.check_expr(&args[0], None);
         let arg0_ty = self.resolve_ty(&probe0.ty);
         self.diagnostics.truncate(diag_snap);
-        self.ty_vars.truncate(tv_snap);
+        self.ty_vars = tv_snap;
         self.recipe_binding_scopes = recipe_snap;
         self.next_recipe_id = recipe_id_snap;
         if arg0_ty != Ty::Error && !self.generic_first_param_matches(&gdecl, &arg0_ty)
@@ -6330,14 +6361,14 @@ impl<'a> TypeChecker<'a> {
             }
           } else {
             let diag_snap = self.diagnostics.len();
-            let tv_snap = self.ty_vars.len();
+            let tv_snap = self.ty_vars.clone();
             let recipe_snap = self.recipe_binding_scopes.clone();
             let recipe_id_snap = self.next_recipe_id;
             let probe0 = self.check_expr(&args[0], Some(&sig.params[0].1));
             let p0_resolved = self.resolve_ty(&probe0.ty);
             let matches_lex = p0_resolved == Ty::Error || self.unify_tys(&sig.params[0].1, &p0_resolved).is_some();
             self.diagnostics.truncate(diag_snap);
-            self.ty_vars.truncate(tv_snap);
+            self.ty_vars = tv_snap;
             self.recipe_binding_scopes = recipe_snap;
             self.next_recipe_id = recipe_id_snap;
             if !matches_lex {
@@ -6617,7 +6648,7 @@ impl<'a> TypeChecker<'a> {
         ));
         return self.err_expr(span);
       };
-      let cty = self.resolve_ty(&raw_cty);
+      let cty = self.default_int_vars_deep(&raw_cty);
       subst.insert(gp.name.clone(), cty.clone());
       for bound in &gp.bounds {
         self.require_trait(&cty, &bound.name, span, &format!("generic function `{}`", gdecl.name));
@@ -7267,7 +7298,7 @@ impl<'a> TypeChecker<'a> {
           return Some(self.err_expr(span));
         }
         let diag_snap = self.diagnostics.len();
-        let tv_snap = self.ty_vars.len();
+        let tv_snap = self.ty_vars.clone();
         let recipe_snap = self.recipe_binding_scopes.clone();
         let recipe_id_snap = self.next_recipe_id;
         let probe = self.check_expr(&args[0], None);
@@ -7275,7 +7306,7 @@ impl<'a> TypeChecker<'a> {
         let use_adl_len = !is_builtin_len_ty(&probe_ty) && self.has_user_or_adl_fn_for("len", &probe_ty);
         if use_adl_len {
           self.diagnostics.truncate(diag_snap);
-          self.ty_vars.truncate(tv_snap);
+          self.ty_vars = tv_snap;
           self.recipe_binding_scopes = recipe_snap;
           self.next_recipe_id = recipe_id_snap;
           let len_call = Expr {
@@ -7324,21 +7355,14 @@ impl<'a> TypeChecker<'a> {
         if !self.check_arity("saturating_sub", args, 2, span) {
           return Some(self.err_expr(span));
         }
-        let int_exp = expected.filter(|t| t.is_integer());
-        let (tl, tr) = if int_exp.is_none()
-          && matches!(args[0].kind, ExprKind::IntLit(_, None))
-          && !matches!(args[1].kind, ExprKind::IntLit(_, None))
-        {
-          let tr = self.check_expr(&args[1], None);
-          let lhs_exp = if tr.ty.is_integer() { Some(&tr.ty) } else { None };
-          let tl = self.check_expr(&args[0], lhs_exp);
-          (tl, tr)
+        let int_exp = expected.filter(|t| self.is_integer_or_int_var(t));
+        let tl = self.check_expr(&args[0], int_exp);
+        let rhs_exp = if self.is_integer_or_int_var(&tl.ty) {
+          Some(&tl.ty)
         } else {
-          let tl = self.check_expr(&args[0], int_exp);
-          let rhs_exp = if tl.ty.is_integer() { Some(&tl.ty) } else { int_exp };
-          let tr = self.check_expr(&args[1], rhs_exp);
-          (tl, tr)
+          int_exp
         };
+        let tr = self.check_expr(&args[1], rhs_exp);
         self.expect_ty_match(&tl.ty, &tr.ty, tr.span, "second argument of `saturating_sub`");
         let resolved_ty = self.resolve_ty(&tl.ty);
         if resolved_ty != Ty::Error && !matches!(resolved_ty, Ty::Var(_)) && !resolved_ty.is_integer() {
@@ -12741,13 +12765,13 @@ impl<'a> TypeChecker<'a> {
   #[inline(never)]
   pub(crate) fn should_defer_prelude_to_user_or_adl(&mut self, name: &str, arg0: &Expr, is_len_op: bool) -> bool {
     let diag_snap = self.diagnostics.len();
-    let tv_snap = self.ty_vars.len();
+    let tv_snap = self.ty_vars.clone();
     let recipe_snap = self.recipe_binding_scopes.clone();
     let recipe_id_snap = self.next_recipe_id;
     let probe = self.check_expr(arg0, None);
     let arg0_ty = self.resolve_ty(&probe.ty);
     self.diagnostics.truncate(diag_snap);
-    self.ty_vars.truncate(tv_snap);
+    self.ty_vars = tv_snap;
     self.recipe_binding_scopes = recipe_snap;
     self.next_recipe_id = recipe_id_snap;
 
@@ -12828,7 +12852,7 @@ impl<'a> TypeChecker<'a> {
     }
 
     let diag_snap = self.diagnostics.len();
-    let tv_snap = self.ty_vars.len();
+    let tv_snap = self.ty_vars.clone();
     let recipe_snap = self.recipe_binding_scopes.clone();
     let recipe_id_snap = self.next_recipe_id;
     let probed_arg0: Option<TypedExpr> = if prechecked_arg0.is_some() {
@@ -12842,7 +12866,7 @@ impl<'a> TypeChecker<'a> {
     let rollback = |this: &mut Self, had_probe: bool| {
       if had_probe {
         this.diagnostics.truncate(diag_snap);
-        this.ty_vars.truncate(tv_snap);
+        this.ty_vars = tv_snap;
         this.recipe_binding_scopes = recipe_snap.clone();
         this.next_recipe_id = recipe_id_snap;
       }
@@ -13616,7 +13640,8 @@ impl<'a> TypeChecker<'a> {
 
   fn check_conv(&mut self, kind: ConvKind, target: &TypeExpr, expr: &Expr, span: Span) -> TypedExpr {
     let target_ty = self.resolve_type_expr(target);
-    let inner = self.check_expr(expr, None);
+    let mut inner = self.check_expr(expr, None);
+    inner.ty = self.default_int_vars_deep(&inner.ty);
     if target_ty == Ty::Error || inner.ty == Ty::Error {
       return TypedExpr {
         kind: TypedExprKind::Error,
@@ -13804,21 +13829,14 @@ impl<'a> TypeChecker<'a> {
         }
       }
       BinaryOp::BitAnd | BinaryOp::BitXor | BinaryOp::BitOr | BinaryOp::Shl | BinaryOp::Shr => {
-        let int_exp = expected.filter(|t| t.is_integer());
-        let (tl, tr) = if int_exp.is_none()
-          && matches!(lhs.kind, ExprKind::IntLit(_, None))
-          && !matches!(rhs.kind, ExprKind::IntLit(_, None))
-        {
-          let tr = self.check_expr(rhs, None);
-          let lhs_exp = if tr.ty.is_integer() { Some(&tr.ty) } else { None };
-          let tl = self.check_expr(lhs, lhs_exp);
-          (tl, tr)
+        let int_exp = expected.filter(|t| self.is_integer_or_int_var(t));
+        let tl = self.check_expr(lhs, int_exp);
+        let rhs_exp = if self.is_integer_or_int_var(&tl.ty) {
+          Some(&tl.ty)
         } else {
-          let tl = self.check_expr(lhs, int_exp);
-          let rhs_exp = if tl.ty.is_integer() { Some(&tl.ty) } else { int_exp };
-          let tr = self.check_expr(rhs, rhs_exp);
-          (tl, tr)
+          int_exp
         };
+        let tr = self.check_expr(rhs, rhs_exp);
         self.expect_ty_match(&tl.ty, &tr.ty, tr.span, &format!("right operand of `{}`", op.symbol()));
         let resolved_ty = self.resolve_ty(&tl.ty);
 
@@ -13845,21 +13863,14 @@ impl<'a> TypeChecker<'a> {
         }
       }
       BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem => {
-        let num_exp = expected.filter(|t| t.is_numeric() || self.satisfies_trait(t, "Numeric"));
-        let (tl, tr) = if num_exp.is_none()
-          && matches!(lhs.kind, ExprKind::IntLit(_, None))
-          && !matches!(rhs.kind, ExprKind::IntLit(_, None))
-        {
-          let tr = self.check_expr(rhs, None);
-          let lhs_exp = if tr.ty.is_numeric() || self.satisfies_trait(&tr.ty, "Numeric") { Some(&tr.ty) } else { None };
-          let tl = self.check_expr(lhs, lhs_exp);
-          (tl, tr)
+        let num_exp = expected.filter(|t| self.is_numeric_or_int_var(t) || self.satisfies_trait(t, "Numeric"));
+        let tl = self.check_expr(lhs, num_exp);
+        let rhs_exp = if self.is_numeric_or_int_var(&tl.ty) || self.satisfies_trait(&tl.ty, "Numeric") {
+          Some(&tl.ty)
         } else {
-          let tl = self.check_expr(lhs, num_exp);
-          let rhs_exp = if tl.ty.is_numeric() || self.satisfies_trait(&tl.ty, "Numeric") { Some(&tl.ty) } else { num_exp };
-          let tr = self.check_expr(rhs, rhs_exp);
-          (tl, tr)
+          num_exp
         };
+        let tr = self.check_expr(rhs, rhs_exp);
         self.expect_ty_match(&tl.ty, &tr.ty, tr.span, &format!("right operand of `{}`", op.symbol()));
         let resolved_ty = self.resolve_ty(&tl.ty);
 
@@ -13903,19 +13914,16 @@ impl<'a> TypeChecker<'a> {
         }
       }
       BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge => {
-        let (mut tl, mut tr) =
-          if matches!(lhs.kind, ExprKind::IntLit(_, None)) && !matches!(rhs.kind, ExprKind::IntLit(_, None)) {
-            let tr = self.check_expr(rhs, None);
-            let lhs_exp = if tr.ty != Ty::Error && !matches!(tr.ty, Ty::Var(_)) { Some(&tr.ty) } else { None };
-            let tl = self.check_expr(lhs, lhs_exp);
-            (tl, tr)
-          } else {
-            let tl = self.check_expr(lhs, None);
-            let rhs_exp = if tl.ty != Ty::Error && !matches!(tl.ty, Ty::Var(_)) { Some(&tl.ty) } else { None };
-            let tr = self.check_expr(rhs, rhs_exp);
-            (tl, tr)
-          };
+        let tl = self.check_expr(lhs, None);
+        let rhs_exp = if tl.ty != Ty::Error && (!matches!(tl.ty, Ty::Var(_)) || self.is_int_lit_var(&tl.ty)) {
+          Some(&tl.ty)
+        } else {
+          None
+        };
+        let tr = self.check_expr(rhs, rhs_exp);
         self.expect_ty_match(&tl.ty, &tr.ty, tr.span, &format!("right operand of `{}`", op.symbol()));
+        let mut tl = tl;
+        let mut tr = tr;
         tl.ty = self.resolve_ty(&tl.ty);
         tr.ty = self.resolve_ty(&tr.ty);
 
@@ -13924,8 +13932,8 @@ impl<'a> TypeChecker<'a> {
         }
 
         // Primitive fast paths (floats go through `build_eq_expr` / `build_cmp_expr` for unified total order)
-        let is_prim_eq = tl.ty.is_integer() || matches!(tl.ty, Ty::Bool | Ty::Char | Ty::Id(_));
-        let is_prim_ord = tl.ty.is_integer() || tl.ty == Ty::Char;
+        let is_prim_eq = self.is_integer_or_int_var(&tl.ty) || matches!(tl.ty, Ty::Bool | Ty::Char | Ty::Id(_));
+        let is_prim_ord = self.is_integer_or_int_var(&tl.ty) || tl.ty == Ty::Char;
 
         if matches!(op, BinaryOp::Eq | BinaryOp::Ne) {
           if is_prim_eq {
@@ -14054,7 +14062,7 @@ impl<'a> TypeChecker<'a> {
         }
       }
       PatternKind::IntLit(v) => {
-        if *expected_ty != Ty::Error && !expected_ty.is_integer() {
+        if *expected_ty != Ty::Error && !self.is_integer_or_int_var(expected_ty) {
           self.expect_ty_match(expected_ty, &Ty::I64, span, "integer pattern");
         }
         TypedPattern {

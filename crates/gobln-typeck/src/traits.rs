@@ -431,6 +431,8 @@ impl<'a> TypeChecker<'a> {
   }
 
   pub(crate) fn satisfies_trait(&self, ty: &Ty, trait_name: &str) -> bool {
+    let resolved_head = self.resolve_head(ty);
+    let ty = &resolved_head;
     if *ty == Ty::Error || *ty == Ty::Unknown {
       return true;
     }
@@ -443,6 +445,12 @@ impl<'a> TypeChecker<'a> {
             || (trait_name == "Parse" && b == "ParseRadix")
         })
       });
+    }
+    if self.is_int_lit_var(ty) {
+      return matches!(
+        trait_name,
+        "Eq" | "Ord" | "Hash" | "Show" | "Numeric" | "Parse" | "ParseRadix"
+      );
     }
     if self.find_impl(trait_name, ty).is_some() || self.can_satisfy_generic_impl(trait_name, ty) {
       return true;
@@ -670,7 +678,7 @@ impl<'a> TypeChecker<'a> {
 
   /// Synthesizes a `TypedExpr` of type `String` calling `Show.show` on `expr`.
   pub(crate) fn build_show_expr(&mut self, expr: TypedExpr, span: Span) -> TypedExpr {
-    let ty = expr.ty.clone();
+    let ty = self.resolve_ty(&expr.ty);
     if ty == Ty::Error {
       return self.err_expr(span);
     }
@@ -687,6 +695,10 @@ impl<'a> TypeChecker<'a> {
         ty: Ty::String,
         span,
       };
+    }
+    if self.is_int_lit_var(&ty) {
+      // `gobln-ir/src/lower.rs` selects `ShowPrim.val_ty` from `args[0].ty` after `zonk_fn`.
+      return intrinsic1(IntrinsicOp::ShowI64, expr, Ty::String, span);
     }
     match &ty {
       Ty::String => expr,
@@ -1031,7 +1043,7 @@ impl<'a> TypeChecker<'a> {
 
   /// Synthesizes a `TypedExpr` of type `bool` checking equality via `Eq.eq`.
   pub(crate) fn build_eq_expr(&mut self, lhs: TypedExpr, rhs: TypedExpr, span: Span) -> TypedExpr {
-    let ty = lhs.ty.clone();
+    let ty = self.resolve_ty(&lhs.ty);
     if ty == Ty::Error || rhs.ty == Ty::Error {
       return self.err_expr(span);
     }
@@ -1082,6 +1094,15 @@ impl<'a> TypeChecker<'a> {
       | Ty::Bool
       | Ty::Char
       | Ty::Id(_) => TypedExpr {
+        kind: TypedExprKind::Binary {
+          op: BinaryOp::Eq,
+          lhs: Box::new(lhs),
+          rhs: Box::new(rhs),
+        },
+        ty: Ty::Bool,
+        span,
+      },
+      _ if self.is_int_lit_var(&ty) => TypedExpr {
         kind: TypedExprKind::Binary {
           op: BinaryOp::Eq,
           lhs: Box::new(lhs),
@@ -2146,7 +2167,7 @@ impl<'a> TypeChecker<'a> {
 
   /// Synthesizes a `TypedExpr` of type `i64` (-1 / 0 / 1) comparing two values via `Ord.cmp`.
   pub(crate) fn build_cmp_expr(&mut self, lhs: TypedExpr, rhs: TypedExpr, span: Span) -> TypedExpr {
-    let ty = lhs.ty.clone();
+    let ty = self.default_int_vars_deep(&lhs.ty);
     if ty == Ty::Error || rhs.ty == Ty::Error {
       return self.err_expr(span);
     }
@@ -2752,7 +2773,7 @@ impl<'a> TypeChecker<'a> {
 
   /// Threads a streaming `Hasher` through `expr` via `Hash.hash_into(borrow expr, own h) -> Hasher`.
   pub(crate) fn build_hash_into_expr(&mut self, expr: TypedExpr, hasher_expr: TypedExpr, span: Span) -> TypedExpr {
-    let ty = expr.ty.clone();
+    let ty = self.default_int_vars_deep(&expr.ty);
     if ty == Ty::Error {
       return self.err_expr(span);
     }
@@ -2970,7 +2991,7 @@ impl<'a> TypeChecker<'a> {
 
   /// Computes a canonical `u64` hash digest for a primitive or `BigInt` value.
   pub(crate) fn build_prim_hash_u64(&mut self, expr: TypedExpr, span: Span) -> TypedExpr {
-    let ty = expr.ty.clone();
+    let ty = self.resolve_ty(&expr.ty);
     if ty == Ty::Error {
       return self.err_expr(span);
     }
