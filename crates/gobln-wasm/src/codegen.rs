@@ -7474,6 +7474,68 @@ impl<'a> WasmEmitter<'a> {
     }
   }
 
+  /// Loops `wasi_snapshot_preview1::fd_write(fd, iov, 1, iov + 8)` until `[iov + 4]` reaches 0.
+  ///
+  /// Uses `iov` in-place for `(ptr, len)` and `nwritten` at `iov + 8`. Traps on nonzero `errno`,
+  /// zero-byte progress (`n == 0`), or out-of-range `n >u len`.
+  fn emit_wasi_write_all(&self, f: &mut Function, fd: i32, iov: u32, scratch_n: u32) {
+    let fd_write_idx = self.host_import_idx[&HostImport::WasiFdWrite];
+    f.instruction(&Instruction::Block(BlockType::Empty));
+    f.instruction(&Instruction::Loop(BlockType::Empty));
+    // Break once remaining len == 0 (`print("")` makes 0 `fd_write` calls).
+    f.instruction(&Instruction::LocalGet(iov));
+    f.instruction(&Instruction::I32Load(ma(4, 2)));
+    f.instruction(&Instruction::I32Eqz);
+    f.instruction(&Instruction::BrIf(1));
+
+    // fd_write(fd, iov, 1, iov + 8)
+    f.instruction(&Instruction::I32Const(fd));
+    f.instruction(&Instruction::LocalGet(iov));
+    f.instruction(&Instruction::I32Const(1));
+    f.instruction(&Instruction::LocalGet(iov));
+    f.instruction(&Instruction::I32Const(8));
+    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::Call(fd_write_idx));
+    f.instruction(&Instruction::I32Const(0));
+    f.instruction(&Instruction::I32Ne);
+    f.instruction(&Instruction::If(BlockType::Empty));
+    f.instruction(&Instruction::Unreachable);
+    f.instruction(&Instruction::End);
+
+    // n = [iov + 8]; trap if n == 0 || n >u len
+    f.instruction(&Instruction::LocalGet(iov));
+    f.instruction(&Instruction::I32Load(ma(8, 2)));
+    f.instruction(&Instruction::LocalTee(scratch_n));
+    f.instruction(&Instruction::I32Eqz);
+    f.instruction(&Instruction::LocalGet(scratch_n));
+    f.instruction(&Instruction::LocalGet(iov));
+    f.instruction(&Instruction::I32Load(ma(4, 2)));
+    f.instruction(&Instruction::I32GtU);
+    f.instruction(&Instruction::I32Or);
+    f.instruction(&Instruction::If(BlockType::Empty));
+    f.instruction(&Instruction::Unreachable);
+    f.instruction(&Instruction::End);
+
+    // ptr += n; len -= n
+    f.instruction(&Instruction::LocalGet(iov));
+    f.instruction(&Instruction::LocalGet(iov));
+    f.instruction(&Instruction::I32Load(ma(0, 2)));
+    f.instruction(&Instruction::LocalGet(scratch_n));
+    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::I32Store(ma(0, 2)));
+
+    f.instruction(&Instruction::LocalGet(iov));
+    f.instruction(&Instruction::LocalGet(iov));
+    f.instruction(&Instruction::I32Load(ma(4, 2)));
+    f.instruction(&Instruction::LocalGet(scratch_n));
+    f.instruction(&Instruction::I32Sub);
+    f.instruction(&Instruction::I32Store(ma(4, 2)));
+
+    f.instruction(&Instruction::Br(0));
+    f.instruction(&Instruction::End);
+    f.instruction(&Instruction::End);
+  }
+
   #[allow(clippy::too_many_arguments)]
   fn emit_host_call(
     &self,
@@ -7492,39 +7554,32 @@ impl<'a> WasmEmitter<'a> {
         let fd = if matches!(op, HostOp::ConsoleEprint | HostOp::ConsoleEprintln) { 2 } else { 1 };
         let with_nl = matches!(op, HostOp::ConsolePrintln | HostOp::ConsoleEprintln);
         let sl = get(args[0]).expect("console msg");
-        // Allocate 24B on shadow stack: iov[0] (0..8), iov[1] (8..16), nwritten (16..20)
+        // Allocate 16B on shadow stack: iov (0..8), nwritten (8..12), pad (12..16).
         f.instruction(&Instruction::GlobalGet(GLOBAL_STACK_PTR));
         f.instruction(&Instruction::LocalSet(scratch.s2));
-        f.instruction(&Instruction::I32Const(24));
+        f.instruction(&Instruction::I32Const(16));
         f.instruction(&Instruction::Call(self.rt(RT_STACK_ALLOC)));
         f.instruction(&Instruction::LocalSet(scratch.s0));
-        // iov[0].buf = RT_STR_DATA_PTR(sl)
+        // Write payload via single-iovec loop (handles WASI short writes).
         f.instruction(&Instruction::LocalGet(scratch.s0));
         f.instruction(&Instruction::LocalGet(sl));
         f.instruction(&Instruction::Call(self.rt(RT_STR_DATA_PTR)));
         f.instruction(&Instruction::I32Store(ma(0, 2)));
-        // iov[0].len = [sl + 4]
         f.instruction(&Instruction::LocalGet(scratch.s0));
         f.instruction(&Instruction::LocalGet(sl));
         f.instruction(&Instruction::I32Load(ma(4, 2)));
         f.instruction(&Instruction::I32Store(ma(4, 2)));
+        self.emit_wasi_write_all(f, fd, scratch.s0, scratch.s1);
         if with_nl {
-          // iov[1].buf = str_newline_off + 8, iov[1].len = 1
+          // Separate single-iovec call for "\n" so hosts that write 1 iovec per fd_write never drop it.
           f.instruction(&Instruction::LocalGet(scratch.s0));
           f.instruction(&Instruction::I32Const((self.str_newline_off + 8) as i32));
-          f.instruction(&Instruction::I32Store(ma(8, 2)));
+          f.instruction(&Instruction::I32Store(ma(0, 2)));
           f.instruction(&Instruction::LocalGet(scratch.s0));
           f.instruction(&Instruction::I32Const(1));
-          f.instruction(&Instruction::I32Store(ma(12, 2)));
+          f.instruction(&Instruction::I32Store(ma(4, 2)));
+          self.emit_wasi_write_all(f, fd, scratch.s0, scratch.s1);
         }
-        f.instruction(&Instruction::I32Const(fd));
-        f.instruction(&Instruction::LocalGet(scratch.s0));
-        f.instruction(&Instruction::I32Const(if with_nl { 2 } else { 1 }));
-        f.instruction(&Instruction::LocalGet(scratch.s0));
-        f.instruction(&Instruction::I32Const(16));
-        f.instruction(&Instruction::I32Add);
-        f.instruction(&Instruction::Call(self.host_import_idx[&HostImport::WasiFdWrite]));
-        f.instruction(&Instruction::Drop);
         f.instruction(&Instruction::LocalGet(scratch.s2));
         f.instruction(&Instruction::GlobalSet(GLOBAL_STACK_PTR));
       }
