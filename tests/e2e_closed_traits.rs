@@ -100,7 +100,18 @@ fn run_wasm_telemetry(source: &str) -> WasmStats {
     .func_wrap(
       "wasi_snapshot_preview1",
       "fd_write",
-      |_caller: Caller<'_, ()>, _fd: i32, _iovs: i32, _iovs_len: i32, _nwritten: i32| -> i32 { 0 },
+      |mut caller: Caller<'_, ()>, _fd: i32, iovs: i32, iovs_len: i32, nwritten: i32| -> i32 {
+        let mem = caller.get_export("memory").and_then(|e| e.into_memory()).unwrap();
+        let data = mem.data_mut(&mut caller);
+        let mut total = 0u32;
+        for i in 0..iovs_len as usize {
+          let base = iovs as usize + i * 8;
+          let len = u32::from_le_bytes(data[base + 4..base + 8].try_into().unwrap());
+          total += len;
+        }
+        data[nwritten as usize..nwritten as usize + 4].copy_from_slice(&total.to_le_bytes());
+        0
+      },
     )
     .expect("register fd_write");
 

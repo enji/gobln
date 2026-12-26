@@ -392,7 +392,7 @@ pub fn emit_runtime_bodies(codes: &mut CodeSection, off: u32) {
   codes.function(&fn_str_join(off));
   codes.function(&fn_str_cmp(off));
   codes.function(&fn_str_from_i64(off));
-  codes.function(&fn_str_from_f64(off));
+  codes.function(&math_rt::fn_str_from_f64(off));
   codes.function(&fn_str_try_parse_i64(off));
   codes.function(&fn_vec_reverse(off));
   codes.function(&fn_str_lines(off));
@@ -4817,102 +4817,6 @@ fn fn_str_from_i64(off: u32) -> Function {
   f.instruction(&Instruction::LocalGet(5));
   f.instruction(&Instruction::I32Store(ma(4, 2)));
   f.instruction(&Instruction::LocalGet(2));
-  f.instruction(&Instruction::End);
-  f
-}
-
-/// Simple decimal formatting `$str_from_f64(x: f64) -> i32` (integer + `.` + fractional digit(s)).
-fn fn_str_from_f64(off: u32) -> Function {
-  // param 0: x(f64)
-  // locals: 1=out(i32), 2=tmp(i32), 3=i_part(i64), 4=frac_digits(i64), 5=ax(f64)
-  let mut f = Function::new([(2, ValType::I32), (2, ValType::I64), (1, ValType::F64)]);
-  f.instruction(&Instruction::I32Const(24));
-  f.instruction(&Instruction::Call(off + RT_STR_WITH_CAP));
-  f.instruction(&Instruction::LocalSet(1));
-
-  f.instruction(&Instruction::LocalGet(0));
-  f.instruction(&Instruction::F64Const(0.0.into()));
-  f.instruction(&Instruction::F64Lt);
-  f.instruction(&Instruction::If(BlockType::Empty));
-  f.instruction(&Instruction::LocalGet(1));
-  f.instruction(&Instruction::I32Const(b'-' as i32));
-  f.instruction(&Instruction::Call(off + RT_STR_PUSH_CHAR));
-  f.instruction(&Instruction::LocalSet(1));
-  f.instruction(&Instruction::LocalGet(0));
-  f.instruction(&Instruction::F64Neg);
-  f.instruction(&Instruction::LocalSet(5));
-  f.instruction(&Instruction::Else);
-  f.instruction(&Instruction::LocalGet(0));
-  f.instruction(&Instruction::LocalSet(5));
-  f.instruction(&Instruction::End);
-
-  // i_part = trunc(ax); frac = round((ax - i_part) * 100)
-  f.instruction(&Instruction::LocalGet(5));
-  f.instruction(&Instruction::I64TruncF64S);
-  f.instruction(&Instruction::LocalSet(3));
-
-  f.instruction(&Instruction::LocalGet(3));
-  f.instruction(&Instruction::I32Const(0));
-  f.instruction(&Instruction::Call(off + RT_STR_FROM_I64));
-  f.instruction(&Instruction::LocalSet(2));
-  f.instruction(&Instruction::LocalGet(1));
-  f.instruction(&Instruction::LocalGet(2));
-  f.instruction(&Instruction::Call(off + RT_STR_APPEND));
-  f.instruction(&Instruction::LocalSet(1));
-  f.instruction(&Instruction::LocalGet(2));
-  f.instruction(&Instruction::I32Const(3));
-  f.instruction(&Instruction::Call(off + RT_RC_DEC));
-
-  f.instruction(&Instruction::LocalGet(1));
-  f.instruction(&Instruction::I32Const(b'.' as i32));
-  f.instruction(&Instruction::Call(off + RT_STR_PUSH_CHAR));
-  f.instruction(&Instruction::LocalSet(1));
-
-  f.instruction(&Instruction::LocalGet(5));
-  f.instruction(&Instruction::LocalGet(3));
-  f.instruction(&Instruction::F64ConvertI64S);
-  f.instruction(&Instruction::F64Sub);
-  f.instruction(&Instruction::F64Const(100.0.into()));
-  f.instruction(&Instruction::F64Mul);
-  f.instruction(&Instruction::F64Const(0.5.into()));
-  f.instruction(&Instruction::F64Add);
-  f.instruction(&Instruction::I64TruncF64S);
-  f.instruction(&Instruction::LocalSet(4));
-
-  f.instruction(&Instruction::LocalGet(4));
-  f.instruction(&Instruction::I64Const(10));
-  f.instruction(&Instruction::I64RemS);
-  f.instruction(&Instruction::I64Eqz);
-  f.instruction(&Instruction::If(BlockType::Empty));
-  f.instruction(&Instruction::LocalGet(4));
-  f.instruction(&Instruction::I64Const(10));
-  f.instruction(&Instruction::I64DivS);
-  f.instruction(&Instruction::LocalSet(4));
-  f.instruction(&Instruction::Else);
-  f.instruction(&Instruction::LocalGet(4));
-  f.instruction(&Instruction::I64Const(10));
-  f.instruction(&Instruction::I64LtS);
-  f.instruction(&Instruction::If(BlockType::Empty));
-  f.instruction(&Instruction::LocalGet(1));
-  f.instruction(&Instruction::I32Const(b'0' as i32));
-  f.instruction(&Instruction::Call(off + RT_STR_PUSH_CHAR));
-  f.instruction(&Instruction::LocalSet(1));
-  f.instruction(&Instruction::End);
-  f.instruction(&Instruction::End);
-
-  f.instruction(&Instruction::LocalGet(4));
-  f.instruction(&Instruction::I32Const(0));
-  f.instruction(&Instruction::Call(off + RT_STR_FROM_I64));
-  f.instruction(&Instruction::LocalSet(2));
-  f.instruction(&Instruction::LocalGet(1));
-  f.instruction(&Instruction::LocalGet(2));
-  f.instruction(&Instruction::Call(off + RT_STR_APPEND));
-  f.instruction(&Instruction::LocalSet(1));
-  f.instruction(&Instruction::LocalGet(2));
-  f.instruction(&Instruction::I32Const(3));
-  f.instruction(&Instruction::Call(off + RT_RC_DEC));
-
-  f.instruction(&Instruction::LocalGet(1));
   f.instruction(&Instruction::End);
   f
 }
