@@ -12,6 +12,8 @@ pub enum Item {
   Fn(FnDecl),
   /// Bodyless `builtin fn name[T](..) -> R with(E);` stub (only valid under `stdlib/`).
   BuiltinFn(FnSig),
+  /// Documentation-only `builtin trait Name { ... }` stub (only valid under `stdlib/`).
+  BuiltinTrait(BuiltinTraitDecl),
   Type(TypeDecl),
   Enum(EnumDecl),
   Mod(ModDecl),
@@ -52,6 +54,14 @@ pub struct FnSig {
   pub params: Vec<Param>,
   pub ret_type: TypeExpr,
   pub effects: Vec<EffectRef>,
+  pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct BuiltinTraitDecl {
+  pub doc: Option<String>,
+  pub name: String,
+  pub methods: Vec<FnSig>,
   pub span: Span,
 }
 

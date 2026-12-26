@@ -1159,4 +1159,37 @@ effect LogAll = Log;
     assert!(expected.contains("or `const`"), "expected `or \\`const\\``, got {expected:?}");
     assert!(!expected.contains("or `let`"), "unexpected `or \\`let\\`` in {expected:?}");
   }
+
+  #[test]
+  fn builtin_trait_allowed_only_in_stdlib_and_embedded_traits_parse() {
+    let ok = parse_stdlib_source(
+      "stdlib/traits.gob",
+      "//! Built-in traits.\n/// Marker.\nbuiltin trait Empty {}\n/// Eq.\nbuiltin trait MyEq {\n  /// Compare.\n  fn eq(a: Self, b: Self) -> bool;\n}\n",
+    )
+    .expect("builtin trait must parse in stdlib mode");
+    assert_eq!(ok.items.len(), 2);
+    assert!(matches!(&ok.items[0], ast::Item::BuiltinTrait(t) if t.name == "Empty" && t.methods.is_empty()));
+    assert!(matches!(&ok.items[1], ast::Item::BuiltinTrait(t) if t.name == "MyEq" && t.methods.len() == 1));
+
+    let user_err = parse_source("app.gob", "builtin trait Foo {}")
+      .expect_err("builtin trait must fail in user code");
+    assert!(user_err.iter().any(|e| e.error_code == E0109_FORBIDDEN_CONSTRUCT));
+
+    let bare_stdlib_err = parse_stdlib_source("stdlib/sample.gob", "trait Foo {}")
+      .expect_err("plain trait must fail in stdlib mode");
+    assert!(bare_stdlib_err.iter().any(|e| e.error_code == E0109_FORBIDDEN_CONSTRUCT));
+
+    let pub_err = parse_stdlib_source("stdlib/sample.gob", "pub builtin trait Foo {}")
+      .expect_err("pub builtin trait must fail in stdlib mode");
+    assert!(pub_err.iter().any(|e| e.error_code == E0101_UNEXPECTED_TOKEN));
+
+    let traits_src = stdlib::load_traits_source().expect("load_traits_source");
+    let parsed = parse_stdlib_source("stdlib/traits.gob", &traits_src).expect("stdlib/traits.gob must parse");
+    assert_eq!(parsed.items.len(), 8);
+    assert!(
+      stdlib::STDLIB_MODULES.iter().all(|&(m, _)| m != "traits" && m != "std::traits"),
+      "traits.gob must be separated into STDLIB_TRAITS, not STDLIB_MODULES"
+    );
+    assert!(matches!(stdlib::load_stdlib_module_source("std::traits"), Ok(None)));
+  }
 }

@@ -2,12 +2,14 @@
 //!
 //! `build.rs` scans `stdlib/**/*.gob` deterministically and generates:
 //! - [`STDLIB_PRELUDE`]: contents of `stdlib/prelude.gob`
+//! - [`STDLIB_TRAITS`]: contents of `stdlib/traits.gob`
 //! - [`STDLIB_MODULES`]: lexicographically sorted `("std::<module>", source)` table
 //!
 //! All compiler stages (`gobln-typeck`, `gobln-doc`, `gobln-cli`) load standard
-//! library sources through [`load_prelude_source`], [`load_stdlib_module_source`],
-//! and [`load_all_stdlib_sources`], honoring the optional `GOB_STDLIB_DIR`
-//! environment variable for development overrides without rebuilding the compiler.
+//! library sources through [`load_prelude_source`], [`load_traits_source`],
+//! [`load_stdlib_module_source`], and [`load_all_stdlib_sources`], honoring the
+//! optional `GOB_STDLIB_DIR` environment variable for development overrides
+//! without rebuilding the compiler.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -45,6 +47,9 @@ pub fn stdlib_dir_override() -> Option<PathBuf> {
 pub fn stdlib_rel_path_for_module(module_path: &str) -> Option<String> {
   if module_path == "prelude" || module_path == "std::prelude" {
     return Some("prelude.gob".to_string());
+  }
+  if module_path == "traits" || module_path == "std::traits" {
+    return None;
   }
   let rest = module_path.strip_prefix("std::")?;
   if rest.is_empty() {
@@ -126,6 +131,20 @@ pub fn load_prelude_source() -> Result<String, String> {
   Ok(STDLIB_PRELUDE.to_string())
 }
 
+/// Loads `traits.gob` from `GOB_STDLIB_DIR` (if set and present on disk) or
+/// falls back to the build-time embedded [`STDLIB_TRAITS`].
+pub fn load_traits_source() -> Result<String, String> {
+  if let Some(dir) = stdlib_dir_override() {
+    let path = dir.join("traits.gob");
+    match fs::read_to_string(&path) {
+      Ok(src) => return Ok(src),
+      Err(e) if e.kind() == ErrorKind::NotFound => {}
+      Err(e) => return Err(format!("failed to read `{}`: {e}", path.display())),
+    }
+  }
+  Ok(STDLIB_TRAITS.to_string())
+}
+
 /// Loads a `std::*` module source by canonical module path (e.g. `"std::cmdopt"`, `"std::a::b"`).
 ///
 /// Resolution priority:
@@ -136,6 +155,9 @@ pub fn load_prelude_source() -> Result<String, String> {
 pub fn load_stdlib_module_source(module_path: &str) -> Result<Option<String>, String> {
   if module_path == "prelude" || module_path == "std::prelude" {
     return load_prelude_source().map(Some);
+  }
+  if module_path == "traits" || module_path == "std::traits" {
+    return Ok(None);
   }
   let Some(rel) = stdlib_rel_path_for_module(module_path) else {
     return Ok(None);
@@ -195,13 +217,16 @@ pub fn load_all_stdlib_sources(explicit_dir: Option<&Path>) -> Result<(String, V
       let full = dir.join(&rel);
       let source = fs::read_to_string(&full).map_err(|e| format!("failed to read `{}`: {e}", full.display()))?;
       let is_prelude = rel == "prelude.gob" || rel == "std/prelude.gob";
-      let mod_path = if is_prelude {
+      let is_traits = rel == "traits.gob" || rel == "std/traits.gob";
+      let mod_path = if is_prelude || is_traits {
         None
       } else {
         Some(stdlib_module_path_for_rel(&rel))
       };
       let sort_key = if is_prelude {
         (0u8, String::new())
+      } else if is_traits {
+        (0u8, "traits".to_string())
       } else {
         (1u8, mod_path.clone().unwrap_or_default())
       };
@@ -226,6 +251,15 @@ pub fn load_all_stdlib_sources(explicit_dir: Option<&Path>) -> Result<(String, V
       rel_path: "prelude.gob".to_string(),
       module_path: None,
       source: STDLIB_PRELUDE.to_string(),
+    },
+  );
+  by_key.insert(
+    (0u8, "traits".to_string()),
+    StdlibSource {
+      display_path: "stdlib/traits.gob".to_string(),
+      rel_path: "traits.gob".to_string(),
+      module_path: None,
+      source: STDLIB_TRAITS.to_string(),
     },
   );
   for &(mod_path, source) in STDLIB_MODULES {
@@ -258,13 +292,16 @@ pub fn load_all_stdlib_sources(explicit_dir: Option<&Path>) -> Result<(String, V
       let full = dir.join(&rel);
       let source = fs::read_to_string(&full).map_err(|e| format!("failed to read `{}`: {e}", full.display()))?;
       let is_prelude = rel == "prelude.gob" || rel == "std/prelude.gob";
-      let mod_path = if is_prelude {
+      let is_traits = rel == "traits.gob" || rel == "std/traits.gob";
+      let mod_path = if is_prelude || is_traits {
         None
       } else {
         Some(stdlib_module_path_for_rel(&rel))
       };
       let sort_key = if is_prelude {
         (0u8, String::new())
+      } else if is_traits {
+        (0u8, "traits".to_string())
       } else {
         (1u8, mod_path.clone().unwrap_or_default())
       };

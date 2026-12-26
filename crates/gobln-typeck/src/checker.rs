@@ -2144,7 +2144,7 @@ impl<'a> TypeChecker<'a> {
       // Register all declarations of this stdlib module (skipping `Item::Test` blocks).
       for it in parsed.items {
         match it {
-          Item::Use(_) | Item::Test(_) | Item::BuiltinFn(_) => {}
+          Item::Use(_) | Item::Test(_) | Item::BuiltinFn(_) | Item::BuiltinTrait(_) => {}
           Item::Mod(_) => {
             // Check inline child module collision against `stdlib/<path>/<name>.gob` when loaded via `use std.*`.
             if let Item::Mod(m) = &it {
@@ -2365,8 +2365,9 @@ impl<'a> TypeChecker<'a> {
         | Item::Test(_)
         | Item::Use(_)
         | Item::Mod(_)
-        // `builtin fn` stubs are documentation-only; their typing lives in the intrinsic dispatcher.
+        // `builtin fn` and `builtin trait` stubs are documentation-only; their typing lives in typeck.
         | Item::BuiltinFn(_)
+        | Item::BuiltinTrait(_)
         | Item::Impl(_)
         | Item::Fn(_) => {}
       }
@@ -2682,6 +2683,7 @@ impl<'a> TypeChecker<'a> {
         | Item::Use(_)
         | Item::Mod(_)
         | Item::BuiltinFn(_)
+        | Item::BuiltinTrait(_)
         | Item::Impl(_)
         | Item::Test(_) => {}
       }
@@ -15186,6 +15188,7 @@ fn item_decl_name(item: &Item) -> Option<&str> {
     Item::Fn(f) => Some(&f.name),
     Item::Const(c) => Some(&c.name),
     Item::BuiltinFn(b) => Some(&b.name),
+    Item::BuiltinTrait(t) => Some(&t.name),
     Item::Mod(m) => Some(&m.name),
     Item::Use(_) | Item::Extern(_) | Item::Test(_) | Item::Impl(_) => None,
   }

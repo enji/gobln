@@ -9,7 +9,7 @@ use gobln_syntax::{Diagnostic, Span, parse_stdlib_source};
 use gobln_typeck::{BuiltinFnSpec, PreludeSymbol};
 
 use crate::render::{Subst, render_bound_with, render_effect_ref_with, render_type_with};
-use crate::{BuiltinStub, PRELUDE_FILE, Stdlib};
+use crate::{BuiltinStub, PRELUDE_FILE, Stdlib, TRAITS_FILE};
 
 /// Alpha-normalized signature used to compare a `stdlib/` stub against a `gobln-typeck` spec
 /// independently of generic type parameter names (e.g. `A` vs `Acc`) and parameter labels.
@@ -363,6 +363,78 @@ pub fn check_prelude_sync(stdlib: &Stdlib, expected: &[PreludeSymbol]) -> Vec<Di
         )
         .with_hint("Remove it from `prelude.gob` or register it in `gobln_typeck::builtins::PRELUDE_SYMBOLS`."),
     );
+  }
+
+  out
+}
+
+/// Checks bidirectional synchronization between `builtin trait` stubs in `stdlib/traits.gob`
+/// and `gobln_typeck::traits::CLOSED_BOUND_TRAITS` (reusing `E0604_BUILTIN_STUB_MISMATCH`).
+pub fn check_trait_sync(stdlib: &Stdlib, expected: &[&str]) -> Vec<Diagnostic> {
+  let mut out = Vec::new();
+  let Some(td) = &stdlib.traits else {
+    let path = format!("{}/{TRAITS_FILE}", stdlib.root);
+    out.push(
+      stdlib
+        .diag(
+          E0604_BUILTIN_STUB_MISMATCH,
+          format!("missing `{path}` declaring `builtin trait` stubs for `CLOSED_BOUND_TRAITS`"),
+          &path,
+          Span::new(0, 0),
+          "traits",
+        )
+        .with_hint(format!("Create `{path}` declaring all traits in `CLOSED_BOUND_TRAITS`.")),
+    );
+    return out;
+  };
+
+  let mut declared: BTreeSet<&str> = BTreeSet::new();
+  for tr in &td.traits {
+    if !declared.insert(tr.name.as_str()) {
+      out.push(
+        stdlib
+          .diag(
+            E0604_BUILTIN_STUB_MISMATCH,
+            format!("duplicate `builtin trait {}` stub in `{}`", tr.name, td.file),
+            &td.file,
+            tr.span,
+            &format!("traits/trait:{}", tr.name),
+          )
+          .with_hint("Keep exactly one `builtin trait` stub per closed built-in trait."),
+      );
+    }
+  }
+
+  let expected_set: BTreeSet<&str> = expected.iter().copied().collect();
+  for name in expected_set.difference(&declared) {
+    out.push(
+      stdlib
+        .diag(
+          E0604_BUILTIN_STUB_MISMATCH,
+          format!("closed built-in trait `{name}` has no `builtin trait` stub in `{}`", td.file),
+          &td.file,
+          Span::new(0, 0),
+          &format!("traits/trait:{name}"),
+        )
+        .with_expected(format!("builtin trait {name} {{ ... }}"))
+        .with_hint(format!("Add `builtin trait {name}` to `{}` or remove it from `CLOSED_BOUND_TRAITS`.", td.file)),
+    );
+  }
+
+  for tr in &td.traits {
+    if !expected_set.contains(tr.name.as_str()) {
+      out.push(
+        stdlib
+          .diag(
+            E0604_BUILTIN_STUB_MISMATCH,
+            format!("`builtin trait {}` in `{}` is not in `CLOSED_BOUND_TRAITS`", tr.name, td.file),
+            &td.file,
+            tr.span,
+            &format!("traits/trait:{}", tr.name),
+          )
+          .with_hint("Remove the extra stub or register it in `gobln_typeck::traits::CLOSED_BOUND_TRAITS`."),
+      );
+    }
   }
 
   out

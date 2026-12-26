@@ -17,12 +17,13 @@ use gobln_syntax::diagnostic::{
 };
 use gobln_syntax::stdlib::load_all_stdlib_sources;
 use gobln_syntax::{Diagnostic, LineIndex, Span, parse_stdlib_source};
+use gobln_typeck::traits::CLOSED_BOUND_TRAITS;
 use gobln_typeck::{BUILTIN_FNS, prelude_symbols};
 
 pub use render::{
   render_ai_markdown, render_fn_signature, render_generics, render_list, render_module_markdown, render_type_expr,
 };
-pub use sync::{check_builtin_sync, check_prelude_sync};
+pub use sync::{check_builtin_sync, check_prelude_sync, check_trait_sync};
 
 /// Default stdlib source directory (relative to the repository root).
 pub const DEFAULT_STDLIB_DIR: &str = "stdlib";
@@ -32,6 +33,8 @@ pub const DEFAULT_AI_MD_OUTPUT: &str = "doc/ai/stdlib.md";
 pub const DEFAULT_MD_OUTPUT_DIR: &str = "docs/api/stdlib";
 /// Prelude declaration file inside the stdlib directory.
 pub const PRELUDE_FILE: &str = "prelude.gob";
+/// Built-in trait stub declaration file inside the stdlib directory.
+pub const TRAITS_FILE: &str = "traits.gob";
 /// The only Markdown headings permitted inside `///` blocks.
 pub const ALLOWED_DOC_HEADINGS: [&str; 5] = ["Complexity", "Traps", "FBIP", "Examples", "Notes"];
 /// Maximum length (in characters) of the first-line summary of a `///` block.
@@ -138,12 +141,29 @@ pub struct PreludeDecl {
   pub entries: Vec<PreludeEntry>,
 }
 
+/// A `builtin trait` stub extracted from `stdlib/traits.gob`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BuiltinTraitDoc {
+  pub name: String,
+  pub doc: Option<String>,
+  pub methods: Vec<DocMember>,
+  pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TraitsDecl {
+  pub file: String,
+  pub module_doc: Option<String>,
+  pub traits: Vec<BuiltinTraitDoc>,
+}
+
 /// Fully extracted stdlib documentation model.
 #[derive(Debug, Clone)]
 pub struct Stdlib {
   pub modules: Vec<DocModule>,
   pub stubs: Vec<BuiltinStub>,
   pub prelude: Option<PreludeDecl>,
+  pub traits: Option<TraitsDecl>,
   /// Root directory display name used in generated banners and diagnostics (e.g. `stdlib`).
   pub root: String,
   sources: BTreeMap<String, String>,
@@ -218,6 +238,7 @@ pub fn extract_stdlib(root: &str, files: &[SourceFile]) -> Result<Stdlib, Vec<Di
   let mut modules = Vec::new();
   let mut stubs = Vec::new();
   let mut prelude = None;
+  let mut traits = None;
   let mut sources = BTreeMap::new();
 
   for file in files {
@@ -265,6 +286,26 @@ pub fn extract_stdlib(root: &str, files: &[SourceFile]) -> Result<Stdlib, Vec<Di
       continue;
     }
 
+    if file.rel == TRAITS_FILE || file.rel == format!("std/{TRAITS_FILE}") {
+      let mut trait_docs = Vec::new();
+      for item in &program.items {
+        if let Item::BuiltinTrait(t) = item {
+          trait_docs.push(BuiltinTraitDoc {
+            name: t.name.clone(),
+            doc: t.doc.clone(),
+            methods: t.methods.iter().map(member_of).collect(),
+            span: t.span,
+          });
+        }
+      }
+      traits = Some(TraitsDecl {
+        file: file.path.clone(),
+        module_doc: program.doc,
+        traits: trait_docs,
+      });
+      continue;
+    }
+
     let path = module_path_for(&file.rel);
     extract_module_recursive(
       &path,
@@ -296,6 +337,7 @@ pub fn extract_stdlib(root: &str, files: &[SourceFile]) -> Result<Stdlib, Vec<Di
     modules,
     stubs,
     prelude,
+    traits,
     root: root.trim_end_matches('/').to_string(),
     sources,
   })
@@ -392,7 +434,7 @@ fn extract_module_recursive(
         extract_module_recursive(&child_path, file_path, child_doc, &m.items, modules, stubs);
         None
       }
-      Item::Use(_) | Item::Extern(_) | Item::Test(_) | Item::Impl(_) => None,
+      Item::Use(_) | Item::Extern(_) | Item::Test(_) | Item::Impl(_) | Item::BuiltinTrait(_) => None,
     };
     if let Some(it) = extracted
       && is_public(&it.name)
@@ -535,14 +577,41 @@ pub fn check_doc_comments(stdlib: &Stdlib) -> Vec<Diagnostic> {
       }
     }
   }
+  if let Some(td) = &stdlib.traits {
+    for tr in &td.traits {
+      let ast_path = format!("traits/trait:{}", tr.name);
+      let what = format!("`{}`", tr.name);
+      match &tr.doc {
+        None => out.push(
+          stdlib
+            .diag(
+              E0601_MISSING_DOC_COMMENT,
+              format!("built-in trait {what} has no `///` doc comment"),
+              &td.file,
+              tr.span,
+              &ast_path,
+            )
+            .with_hint("Add a `///` block directly above the `builtin trait` declaration."),
+        ),
+        Some(doc) => check_doc_block(stdlib, &td.file, tr.span, &ast_path, &what, doc, &mut out),
+      }
+      for member in &tr.methods {
+        if let Some(doc) = &member.doc {
+          let mwhat = format!("`{}::{}`", tr.name, member.name);
+          check_doc_block(stdlib, &td.file, member.span, &format!("{ast_path}/fn:{}", member.name), &mwhat, doc, &mut out);
+        }
+      }
+    }
+  }
   out
 }
 
 /// Runs every static gate of `gob doc --check` against the compiler registries
-/// (doc comments, `builtin fn` sync with `gobln-typeck`, Prelude consistency).
+/// (doc comments, `builtin fn` sync with `gobln-typeck`, `builtin trait` sync, Prelude consistency).
 pub fn check_stdlib(stdlib: &Stdlib) -> Vec<Diagnostic> {
   let mut out = check_doc_comments(stdlib);
   out.extend(check_builtin_sync(stdlib, BUILTIN_FNS, PLANNED_BUILTINS));
+  out.extend(check_trait_sync(stdlib, CLOSED_BOUND_TRAITS));
   out.extend(check_prelude_sync(stdlib, &prelude_symbols()));
   out
 }
@@ -551,6 +620,30 @@ pub fn check_stdlib(stdlib: &Stdlib) -> Vec<Diagnostic> {
 /// `use` lines are hoisted to the top level and the rest becomes the body of `fn main() with(Io)`.
 pub fn extract_doctests(stdlib: &Stdlib) -> Vec<DocTest> {
   let mut tests = Vec::new();
+  if let Some(td) = &stdlib.traits {
+    for tr in &td.traits {
+      let mut docs: Vec<(String, &str, Span)> = Vec::new();
+      if let Some(doc) = &tr.doc {
+        docs.push((format!("traits::{}", tr.name), doc, tr.span));
+      }
+      for member in &tr.methods {
+        if let Some(doc) = &member.doc {
+          docs.push((format!("traits::{}::{}", tr.name, member.name), doc, member.span));
+        }
+      }
+      for (item, doc, span) in docs {
+        for (index, code) in gobln_blocks(doc).into_iter().enumerate() {
+          tests.push(DocTest {
+            file: td.file.clone(),
+            item: item.clone(),
+            index,
+            span,
+            program: wrap_doctest(&code),
+          });
+        }
+      }
+    }
+  }
   for m in &stdlib.modules {
     for it in &m.items {
       let mut docs: Vec<(String, &str, Span)> = Vec::new();
@@ -903,5 +996,50 @@ builtin fn run[T: Eq + Show](x: T) -> bool with(Diverge);
     assert_eq!(pages.len(), 2);
     assert!(pages.iter().any(|(name, body)| name == "index.md" && body.contains("std::demo")));
     assert!(pages.iter().any(|(name, body)| name == "std.demo.md" && body.contains("builtin fn noop(x: i64);")));
+  }
+
+  #[test]
+  fn trait_sync_detects_missing_extra_and_duplicate_traits() {
+    let expected = ["Eq", "Ord"];
+
+    let ok = extract(&[(
+      "traits.gob",
+      "//! Traits.\n\n/// Equality.\nbuiltin trait Eq {}\n\n/// Ordering.\nbuiltin trait Ord {}\n",
+    )]);
+    assert!(check_trait_sync(&ok, &expected).is_empty());
+
+    let missing_and_extra = extract(&[(
+      "traits.gob",
+      "//! Traits.\n\n/// Equality.\nbuiltin trait Eq {}\n\n/// Extra.\nbuiltin trait Bogus {}\n",
+    )]);
+    let diags = check_trait_sync(&missing_and_extra, &expected);
+    assert!(diags.iter().all(|d| d.error_code == E0604_BUILTIN_STUB_MISMATCH));
+    assert!(diags.iter().any(|d| d.message.contains("Ord") && d.message.contains("no `builtin trait` stub")));
+    assert!(diags.iter().any(|d| d.message.contains("Bogus") && d.message.contains("not in `CLOSED_BOUND_TRAITS`")));
+
+    let dup = extract(&[(
+      "traits.gob",
+      "//! Traits.\n\n/// Eq 1.\nbuiltin trait Eq {}\n\n/// Eq 2.\nbuiltin trait Eq {}\n\n/// Ord.\nbuiltin trait Ord {}\n",
+    )]);
+    let dup_diags = check_trait_sync(&dup, &expected);
+    assert!(dup_diags.iter().all(|d| d.error_code == E0604_BUILTIN_STUB_MISMATCH));
+    assert!(dup_diags.iter().any(|d| d.message.contains("duplicate `builtin trait Eq`")));
+
+    let missing_file = extract(&[("demo.gob", "//! Demo.\n")]);
+    let mf_diags = check_trait_sync(&missing_file, &expected);
+    assert!(mf_diags.iter().all(|d| d.error_code == E0604_BUILTIN_STUB_MISMATCH));
+    assert!(mf_diags.iter().any(|d| d.message.contains("traits.gob")));
+  }
+
+  #[test]
+  fn extract_doctests_collects_trait_and_method_examples() {
+    let stdlib = extract(&[(
+      "traits.gob",
+      "//! Traits.\n\n/// Equality.\n///\n/// # Examples\n/// ```gobln\n/// assert(1 == 1);\n/// ```\nbuiltin trait Eq {\n  /// Compare.\n  ///\n  /// # Examples\n  /// ```gobln\n  /// assert(Eq::eq(1, 1));\n  /// ```\n  fn eq(a: Self, b: Self) -> bool;\n}\n",
+    )]);
+    let dts = extract_doctests(&stdlib);
+    assert_eq!(dts.len(), 2);
+    assert_eq!(dts[0].item, "traits::Eq");
+    assert_eq!(dts[1].item, "traits::Eq::eq");
   }
 }

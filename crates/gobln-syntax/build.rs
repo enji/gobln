@@ -52,16 +52,20 @@ fn main() {
   collect_stdlib_files(&stdlib_dir, &stdlib_dir, &mut discovered);
 
   let mut prelude_path: Option<PathBuf> = None;
+  let mut traits_path: Option<PathBuf> = None;
   let mut modules: Vec<(String, PathBuf)> = Vec::new();
   for (rel_unix, abs_path) in discovered {
     if rel_unix == "prelude.gob" || rel_unix == "std/prelude.gob" {
       prelude_path = Some(abs_path);
+    } else if rel_unix == "traits.gob" || rel_unix == "std/traits.gob" {
+      traits_path = Some(abs_path);
     } else {
       modules.push((module_path_for_rel(&rel_unix), abs_path));
     }
   }
 
   let prelude_path = prelude_path.expect("stdlib/prelude.gob must exist");
+  let traits_path = traits_path.expect("stdlib/traits.gob must exist");
   modules.sort_by(|a, b| a.0.cmp(&b.0));
 
   let mut generated = String::new();
@@ -70,6 +74,11 @@ fn main() {
   let _ = writeln!(
     generated,
     "pub const STDLIB_PRELUDE: &str = include_str!({prelude_str:?});"
+  );
+  let traits_str = traits_path.to_string_lossy();
+  let _ = writeln!(
+    generated,
+    "pub const STDLIB_TRAITS: &str = include_str!({traits_str:?});"
   );
   generated.push_str("\npub const STDLIB_MODULES: &[(&str, &str)] = &[\n");
   for (mod_path, abs_path) in &modules {

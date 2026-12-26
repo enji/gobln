@@ -1,5 +1,5 @@
 use crate::ast::{
-  BinaryOp, Block, ConstDecl, ConvKind, EffectAliasDecl, EffectDecl, EffectRef, EnumDecl, Expr, ExprKind, ExternBlock,
+  BinaryOp, Block, BuiltinTraitDecl, ConstDecl, ConvKind, EffectAliasDecl, EffectDecl, EffectRef, EnumDecl, Expr, ExprKind, ExternBlock,
   FieldDecl, FnDecl, FnSig, GenericParam, HandleArm, ImplDecl, InterpPart, Item, Lambda, MatchArm, ModDecl, Param, Pattern, PatternKind, PrimType,
   Program, Stmt, TestDecl, TraitBound, TypeDecl, TypeExpr, TypeExprKind, UnaryOp, UseDecl, UseItem, UseKind,
   VariantDecl, VariantField,
@@ -86,6 +86,10 @@ impl<'a> Parser<'a> {
   /// `builtin` is a contextual keyword: it is only special when directly followed by `fn` at item level.
   fn at_builtin_fn(&self) -> bool {
     matches!(&self.current().kind, TokenKind::LowerIdent(s) if s == "builtin") && *self.peek_kind(1) == TokenKind::Fn
+  }
+
+  fn at_builtin_trait(&self) -> bool {
+    matches!(&self.current().kind, TokenKind::LowerIdent(s) if s == "builtin") && *self.peek_kind(1) == TokenKind::Trait
   }
 
   fn current_path(&self) -> String {
@@ -218,6 +222,7 @@ impl<'a> Parser<'a> {
       let attached_doc = if let (Some(text), Some(dspan), Some(last_line)) = (doc, doc_span, doc_last_line) {
         let (next_line, _) = self.line_index.line_col(self.current().span.start);
         let valid_target = self.at_builtin_fn()
+          || self.at_builtin_trait()
           || matches!(
             self.current().kind,
             TokenKind::Pub
@@ -384,6 +389,7 @@ impl<'a> Parser<'a> {
 
   fn sync_to_next_item(&mut self) {
     while !self.at_builtin_fn()
+      && !self.at_builtin_trait()
       && !matches!(
       self.current().kind,
       TokenKind::Eof
@@ -393,6 +399,7 @@ impl<'a> Parser<'a> {
         | TokenKind::Type
         | TokenKind::Enum
         | TokenKind::Impl
+        | TokenKind::Trait
         | TokenKind::Effect
         | TokenKind::Extern
         | TokenKind::Test
@@ -405,6 +412,9 @@ impl<'a> Parser<'a> {
   fn parse_item(&mut self, doc: Option<String>) -> Result<Item, ()> {
     if self.at_builtin_fn() {
       return self.parse_builtin_fn(doc).map(Item::BuiltinFn);
+    }
+    if self.at_builtin_trait() {
+      return self.parse_builtin_trait(doc).map(Item::BuiltinTrait);
     }
     if self.allow_builtin && self.current().kind == TokenKind::Pub {
       let span = self.current().span;
@@ -448,6 +458,20 @@ impl<'a> Parser<'a> {
             sp,
           )
           .with_hint("Write `impl Trait for Type { ... }` without `pub`.");
+        self.diagnostics.push(diag);
+        Err(())
+      }
+      TokenKind::Trait => {
+        let sp = self.advance().span;
+        let diag = self
+          .error(
+            E0109_FORBIDDEN_CONSTRUCT,
+            "forbidden construct `trait` is not allowed in gobln",
+            sp,
+          )
+          .with_hint(
+            "User-defined `trait` declarations are not supported in gobln. Use `derive(...)` or `impl <BuiltinTrait> for <Type>` for the closed built-in traits (`Eq`, `Ord`, `Hash`, `Show`, `Numeric`, `Parse`, `ParseRadix`, `AsPath`).",
+          );
         self.diagnostics.push(diag);
         Err(())
       }
@@ -574,6 +598,43 @@ impl<'a> Parser<'a> {
     let mut sig = self.parse_fn_sig(doc)?;
     sig.span = builtin_span.merge(sig.span);
     Ok(sig)
+  }
+
+  /// Parses `builtin trait Name { fn method(...); ... }` (documentation-only stdlib stub).
+  fn parse_builtin_trait(&mut self, doc: Option<String>) -> Result<BuiltinTraitDecl, ()> {
+    let builtin_span = self.advance().span;
+    let trait_span = self.expect(&TokenKind::Trait)?.span;
+    if !self.allow_builtin {
+      let diag = self
+        .error(
+          E0109_FORBIDDEN_CONSTRUCT,
+          "`builtin trait` declarations are only allowed in `stdlib/traits.gob`",
+          builtin_span.merge(trait_span),
+        )
+        .with_expected("closed built-in trait bound or `impl <BuiltinTrait> for <Type>`")
+        .with_actual("`builtin trait`")
+        .with_hint(
+          "User-defined `trait` declarations are not supported in gobln. Use `derive(...)` or `impl <BuiltinTrait> for <Type>` for the closed built-in traits (`Eq`, `Ord`, `Hash`, `Show`, `Numeric`, `Parse`, `ParseRadix`, `AsPath`).",
+        );
+      self.diagnostics.push(diag);
+    }
+    let (name, _) = self.expect_upper_ident()?;
+    self.expect(&TokenKind::LBrace)?;
+    let mut methods = Vec::new();
+    while !self.at(&TokenKind::RBrace) && !self.at(&TokenKind::Eof) {
+      let mdoc = self.collect_member_doc_comments("trait");
+      if self.at(&TokenKind::RBrace) {
+        break;
+      }
+      methods.push(self.parse_fn_sig(mdoc)?);
+    }
+    let end = self.expect(&TokenKind::RBrace)?.span;
+    Ok(BuiltinTraitDecl {
+      doc,
+      name,
+      methods,
+      span: builtin_span.merge(end),
+    })
   }
 
   fn parse_extern_block(&mut self) -> Result<ExternBlock, ()> {
@@ -2855,6 +2916,20 @@ impl<'a> Parser<'a> {
   fn parse_primary(&mut self) -> Result<Expr, ()> {
     let cur = self.current().clone();
     match cur.kind {
+      TokenKind::Trait => {
+        let sp = self.advance().span;
+        let diag = self
+          .error(
+            E0109_FORBIDDEN_CONSTRUCT,
+            "forbidden construct `trait` is not allowed in gobln",
+            sp,
+          )
+          .with_hint(
+            "User-defined `trait` declarations are not supported in gobln. Use `derive(...)` or `impl <BuiltinTrait> for <Type>` for the closed built-in traits (`Eq`, `Ord`, `Hash`, `Show`, `Numeric`, `Parse`, `ParseRadix`, `AsPath`).",
+          );
+        self.diagnostics.push(diag);
+        Err(())
+      }
       TokenKind::For => {
         self.advance();
         let diag = self

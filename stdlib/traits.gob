@@ -1,0 +1,123 @@
+//! Closed set of first-order built-in traits recognized by `gobln-typeck`.
+//!
+//! These declaration stubs document the closed trait contract; user code cannot
+//! declare custom traits or inherit from them. Use `[T: Eq + Show]` directly
+//! in generic bounds without `use std::traits;`.
+//!
+//! Derive-only markers (not generic bounds): `derive(Discriminant)` on `enum`,
+//! `derive(CRepr)` on `type` records.
+
+/// Total equality (`==`, `!=`, `Eq::eq`); derivable via `derive(Eq)`.
+///
+/// # Notes
+/// Floats use unified total order (`-0.0 == +0.0` and one canonical `NaN`
+/// equivalence class). Supports `vec::dedup`, `derive(Eq)`, and pure manual
+/// `impl Eq for Type`.
+builtin trait Eq {
+  /// Returns `true` when `a` and `b` are equal under total equality.
+  fn eq(a: Self, b: Self) -> bool;
+}
+
+/// Total ordering (`<`, `<=`, `>`, `>=`, `Ord::cmp`, `max`, `min`, `clamp`).
+///
+/// # Notes
+/// Requires `Eq`. Floats follow `-Inf < finite < +Inf < NaN` with
+/// `-0.0 == +0.0`, so `Ord::clamp(NaN, lo, hi)` returns `hi`. Supports
+/// `derive(Ord)` and pure manual `impl Ord for Type`.
+///
+/// # Examples
+/// ```gobln
+/// let nan = bitcast[f64](0x7ff8_0000_0000_0000u64);
+/// let nz = bitcast[f64](0x8000_0000_0000_0000u64);
+/// assert(Ord::cmp(nz, 0.0) == Ordering::Equal);
+/// assert_eq(Ord::clamp(nan, 0.0, 1.0), 1.0);
+/// ```
+builtin trait Ord {
+  /// Compares `a` and `b`, returning `Ordering::Less`, `Equal`, or `Greater`.
+  fn cmp(a: Self, b: Self) -> Ordering;
+}
+
+/// Deterministic streaming hashing for `Map[K, V]` and `Set[T]` keys.
+///
+/// # Notes
+/// Requires `Eq`. Floats normalize `-0.0` to `+0.0` and canonicalize `NaN`.
+/// Convenience `Hash::hash(x) -> u64` delegates to
+/// `Hash::hash_into(x, hasher::new()).finish()`. Supports `derive(Hash)` and
+/// pure manual `impl Hash for Type`.
+builtin trait Hash {
+  /// Feeds `x` into `h` and returns the updated `Hasher`.
+  fn hash_into(x: Self, h: Hasher) -> Hasher;
+}
+
+/// String formatting via `to_string(x)` and `"{x}"` interpolation.
+///
+/// # Notes
+/// Floats match Native shortest round-trip decimal formatting (Dragon4 on
+/// Core Wasm). Built-in support excludes `Id[_]`, `Map`, and `Set`. Supports
+/// `derive(Show)` and pure manual `impl Show for Type`.
+builtin trait Show {
+  /// Formats `x` as a `String`.
+  fn show(x: Self) -> String;
+}
+
+/// Arithmetic trait for `+`, `-`, `*`, `/`, `%`, `sum`, and `product`.
+///
+/// # Notes
+/// Built-in for all numeric primitives and `BigInt` (`saturating_sub` applies
+/// to fixed-width integers). No `derive` and no default bodies; manual
+/// `impl Numeric for Type` must define all 8 required methods.
+builtin trait Numeric {
+  /// Returns the additive identity.
+  fn zero() -> Self;
+  /// Returns the multiplicative identity.
+  fn one() -> Self;
+  /// Returns `a + b`.
+  fn add(a: Self, b: Self) -> Self;
+  /// Returns `a - b`.
+  fn sub(a: Self, b: Self) -> Self;
+  /// Returns `a * b`.
+  fn mul(a: Self, b: Self) -> Self;
+  /// Returns `a / b`.
+  fn div(a: Self, b: Self) -> Self;
+  /// Returns `a % b`.
+  fn rem(a: Self, b: Self) -> Self;
+  /// Returns `-a`.
+  fn neg(a: Self) -> Self;
+}
+
+/// Strict string parsing via `string::parse[T](s)` (no trimming).
+///
+/// # Notes
+/// Built-in for `i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `usize`, `f32`,
+/// `f64`, `bool`, `String`, and `BigInt`. No `derive`; supports pure manual
+/// `impl Parse for Type`.
+builtin trait Parse {
+  /// Parses `s` strictly into `Self` without trimming whitespace.
+  fn parse(s: String) -> Result[Self, ParseError];
+}
+
+/// Strict radix string parsing (`2..=36`) via `string::parse_radix[T]`.
+///
+/// # Notes
+/// Requires `Parse`. Built-in for integer primitives and `BigInt`. No
+/// `derive`; supports pure manual `impl ParseRadix for Type`.
+///
+/// # Examples
+/// ```gobln
+/// assert_eq("ff".parse_radix[u32](16u32), Ok(255u32));
+/// assert_eq("1010".parse_radix[i64](2u32), Ok(10));
+/// ```
+builtin trait ParseRadix {
+  /// Parses `s` strictly in base `radix` (`2..=36`) without trimming.
+  fn parse_radix(s: String, radix: u32) -> Result[Self, ParseError];
+}
+
+/// Zero-copy path normalization via `AsPath::as_path(p) -> Path`.
+///
+/// # Notes
+/// Built-in only for `Path` (identity) and `String` (UTF-8 wrap into `Path`).
+/// No `derive` and no manual `impl`.
+builtin trait AsPath {
+  /// Converts `p` into a `Path` without copying.
+  fn as_path(p: Self) -> Path;
+}
