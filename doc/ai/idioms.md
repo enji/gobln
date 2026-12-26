@@ -252,8 +252,8 @@ Compose `flat_map`, `flatten`, `step_by`, `chain`, `zip`, `chunks`, and short-ci
 ```gobln
 fn main() with(Console) {
   let first_sq = (0..).find_map(|n| if n * n > 20 { Some(n * n) } else { None }).get_or(0);
-  let pos = (10..).filter(|x| x % 3 == 0).position(|x| x == 21).get_or(0usize);
-  let tenth = (0..).step_by(2usize).nth(5usize).get_or(0);
+  let pos = (10..).filter(|x| x % 3 == 0).position(|x| x == 21).get_or(0);
+  let tenth = (0..).step_by(2).nth(5).get_or(0);
 
   let tri = (1..=4).flat_map(|n| 0..n).sum();
   let nested: Vec[Vec[i64]] = [[1, 2], [], [3, 4]];
@@ -262,7 +262,7 @@ fn main() with(Console) {
   let labeled = zip(0.., ["a", "b", "c"]).map(|(i, s)| "{i}:{s}").join(",");
 
   let xs: Vec[i64] = [1, 2, 3, 4, 5];
-  let chunk_sums = xs.chunks(2usize).map(|c| c.sum()).collect();
+  let chunk_sums = xs.chunks(2).map(|c| c.sum()).collect();
   Console::println("sq={first_sq} pos={pos} tenth={tenth} tri={tri} flat={flat} joined={joined} labeled={labeled} chunks={len(chunk_sums)}");
 }
 ```
@@ -275,13 +275,13 @@ Use `vec::with_capacity`, `vec::repeat`, `vec::update`, `vec::swap`, `vec::appen
 use std::collections::slice::Slice;
 
 fn main() with(Console) {
-  let v = vec::with_capacity[i64](4usize)
+  let v = vec::with_capacity[i64](4)
     .(vec::push)(3)
     .(vec::push)(1)
     .(vec::push)(2)
-    .(vec::update)(0usize, |x| x + 1)
-    .(vec::swap)(0usize, 2usize)
-    .(vec::append)(vec::repeat(2, 2usize))
+    .(vec::update)(0, |x| x + 1)
+    .(vec::swap)(0, 2)
+    .(vec::append)(vec::repeat(2, 2))
     .(vec::sort_by_key)(|x| x)
     .(vec::dedup)();
 
@@ -289,12 +289,12 @@ fn main() with(Console) {
     Ok(idx) -> idx,
     Err(ins) -> ins,
   };
-  let mid: Slice[i64] = vec::slice(v, 0usize, len(v)).(slice::slice)(0usize, 2usize);
+  let mid: Slice[i64] = vec::slice(v, 0, len(v)).(slice::slice)(0, 2);
   let perms = vec::permutations(slice::to_vec(mid));
-  let combs = vec::combinations(v, 2usize);
+  let combs = vec::combinations(v, 2);
   let nxt_len = match vec::next_permutation(vec::reverse(v)) {
     Some(p) -> len(p),
-    None -> 0usize,
+    None -> 0,
   };
   Console::println("found={found} mid={mid.sum()} perms={len(perms)} combs={len(combs)} nxt={nxt_len}");
 }
@@ -315,8 +315,8 @@ fn main() with(Console) {
     .reverse();
 
   let sub_vec = cleaned
-    .slice(0usize, 2usize)
-    .slice(0usize, 1usize)
+    .slice(0, 2)
+    .slice(0, 1)
     .to_vec();
 
   let scores: Map[String, i64] = map::new()
@@ -350,10 +350,10 @@ fn main() with(Console) {
   let pq = priority_queue::new[i64]().push(5).push(20).push(12);
   let (_, top) = pq.pop();
 
-  let bs = bitset::new(65usize).set(1usize).set(64usize);
-  let mask = bitset::ones(65usize).clear(1usize);
+  let bs = bitset::new(65).set(1).set(64);
+  let mask = bitset::ones(65).clear(1);
   let both = bs.and(mask);
-  let next_bit = both.next_set_bit(0usize).get_or(0usize);
+  let next_bit = both.next_set_bit(0).get_or(0);
 
   let go_cnt = counts.get("go").get_or(0);
   let top_val = top.get_or(0);
@@ -363,7 +363,7 @@ fn main() with(Console) {
 
 ## 12. `std::math`: Integer/Modular Math, Bit Intrinsics, and `f64` Functions
 
-Import opt-in `std::math` selectively (`use std::math::{::::::};`) or as `use std::math;` (for `math::*`). Bit intrinsics dispatch statically across `u32`, `u64`, and `usize`, `mod_pow` uses overflow-free 128-bit modular multiplication, and `f64` math has identical behavior across `--target wasi` and `--target native`:
+Import opt-in `std::math` selectively (`use std::math::{...};`) or as `use std::math;` (for `math::*`). Bit intrinsics dispatch statically across `u32`, `u64`, and `usize`, `mod_pow` uses overflow-free 128-bit modular multiplication, and `f64` math has identical behavior across `--target wasi` and `--target native`:
 
 ```gobln
 use std::math::{

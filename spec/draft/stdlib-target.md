@@ -320,7 +320,7 @@ Regex::split(re: Regex, text: String) -> Vec[String]
 
 ---
 
-## Structured Data (`std::data`, `std.json`, `std.toml`, `std::csv`, `std::msgpack`)
+## Structured Data (`std::data`, `std::json`, `std::toml`, `std::csv`, `std::msgpack`)
 
 Tree formats (`json`, `toml`, `msgpack`) share a single `Value` representation so decoding helpers work identically across formats.
 
@@ -367,12 +367,12 @@ Value::opt_bytes(v: Value, key: String) -> Result[Option[Vec[u8]], Error]
 Value::opt_vec[T](v: Value, key: String, decode: fn(Value) -> Result[T, Error]) -> Result[Option[Vec[T]], Error]
 Value::opt_with[T](v: Value, key: String, decode: fn(Value) -> Result[T, Error]) -> Result[Option[T], Error]
 
-// JSON (`use std.json;` — `Bytes` fails on stringify)
+// JSON (`use std::json;` — `Bytes` fails on stringify)
 Json::parse(src: String) -> Result[Value, Error]
 Json::stringify(v: Value) -> Result[String, Error]
 Json::stringify_pretty(v: Value) -> Result[String, Error]
 
-// TOML (`use std.toml;` — root must be Object; `Null`/`Bytes` fail on stringify)
+// TOML (`use std::toml;` — root must be Object; `Null`/`Bytes` fail on stringify)
 Toml::parse(src: String) -> Result[Value, Error]
 Toml::stringify(v: Value) -> Result[String, Error]
 

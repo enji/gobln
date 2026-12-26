@@ -11,10 +11,10 @@ This specification defines the single-source-of-truth rules for documenting the 
   ```
 - **Restriction:** `builtin fn` is valid **only** when parsing files under `stdlib/`. Using `builtin fn` in user code is a compile error (`E0109_FORBIDDEN_CONSTRUCT`). `builtin` is contextual (only special when immediately followed by `fn` at item level), so it remains valid as a local identifier.
 - **Namespace mapping:** File paths under `stdlib/` (or `stdlib/std/`) determine canonical module paths (`stdlib/iter.gob` → `std::iter`, `stdlib/collections/bitset.gob` → `std::collections::bitset`).
-- **Visibility:** Every top-level declaration (`fn`, `builtin fn`, `type`, `enum`, `effect`, effect alias) whose name does **not** start with `_` is public API and documented. (User `trait` and `impl` declarations do not exist; `gob doc` documents the closed built-in traits `Eq`, `Ord`, `Hash`, `Show`, `Numeric` and derive-only markers `Discriminant`, `CRepr` in a dedicated `## Built-in Traits` section.)
+- **Visibility:** Every top-level declaration (`fn`, `builtin fn`, `type`, `enum`, `effect`, effect alias) whose name does **not** start with `_` is public API and documented. (User `trait` and inherent `impl` declarations do not exist; `gob doc` documents the closed built-in traits `Eq`, `Ord`, `Hash`, `Show`, `Numeric`, `Parse`, `ParseRadix`, `AsPath` and derive-only markers `Discriminant`, `CRepr` in a dedicated `## Built-in Traits` section.)
 
 ### 1.2 Prelude via `stdlib/prelude.gob`
-- `stdlib/prelude.gob` (or `stdlib/std/prelude.gob`) declares the exact set of symbols automatically brought into scope for every Gobln module via `use std::*` re-exports.
+- `stdlib/prelude.gob` (or `stdlib/std/prelude.gob`) declares the exact set of symbols automatically brought into scope for every Gobln module via explicit `use std::...;` re-exports (no wildcard `use`).
 - `gob doc` reads `stdlib/prelude.gob` to mark **Prelude** items and generate the `## Prelude` index (no `@prelude` tag is needed in doc comments).
 
 ### 1.3 Rustdoc-Style Comments
@@ -65,7 +65,7 @@ The checker parses all `stdlib/**/*.gob` files, collects every `builtin fn` sign
    - Return type and `with(...)` effect set match.
 4. **Prelude consistency:** Every symbol listed in `stdlib/prelude.gob` must resolve to an existing public declaration under `stdlib/` and match `gobln_typeck::prelude_symbols()`.
 
-> Note: Qualified intrinsic namespaces (`Vec::*`, `Slice::*`, `Array::*`, `String::*`, `Map::*`, `Set::*`, `Deque::*`, `Async::*`, `Ffi::*`, `Failed::*`) and block forms (`context`, `catch`) are not yet expressible as top-level `builtin fn` stubs and will be migrated incrementally in later tasks.
+> Note: Lowercase collection/string modules (`vec::*`, `slice::*`, `array::*`, `string::*`, `map::*`, `set::*`, `deque::*`, etc.) already have `builtin fn` stubs in `stdlib/`. Only `Async::*`, `Ffi::*`, `Failed::*`, and block forms (`context`, `catch`) remain without top-level `builtin fn` stubs.
 
 ## 3. Generated Outputs & CLI
 

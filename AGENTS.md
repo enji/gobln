@@ -23,7 +23,7 @@ When modifying compiler internals or writing `.gob` standard library/test files,
     └─> [2. Resolver & Typeck]   -> Typed AST (Bidirectional Inference, Traits, Effects, Totality, Contracts)
     └─> [3. IR Lowering]         -> Typed IR (Flat basic blocks, Dict-passing, Fused loops, FBIP, No-GC)
           ├─> [4a. Wasm Backend] -> .wasm binary (via `wasm-encoder` + WASI/Web) [PRIMARY TARGET]
-          └─> [4b. LLVM Backend] -> Native binary (via `inkwell`) [SECONDARY TARGET]
+          └─> [4b. LLVM Backend] -> Native binary (LLVM IR text + `opt` + `llc`) [SECONDARY TARGET]
   ```
 - **Forbidden Rust Runtime Constructs:** Do NOT use `Box`, `Rc`, `Arc`, `Cell`, `RefCell`, `Mutex`, `&[T]`, `&str`, `Cow`, `LinkedList`, random-seeded `HashMap`, or raw pointers for Gobln runtime representations.
 - **CLI Target Consistency:** `gob build`, `gob run`, and `gob test` MUST share the exact same `--target` default (`wasi`, overridable via `--target web`, `--target native`, or `gob.toml`). Diagnostics MUST support `--error-format=json` emitting `error_code`, `span`, `ast_path`, `expected`, `actual`, `hint`, and (for `?hole`) `suggestions`.
@@ -34,7 +34,7 @@ When modifying compiler internals or writing `.gob` standard library/test files,
 ## 3. Repository Layout
 - `spec/` — Compiler and language specifications.
 - `.agents/` — Agent execution procedures, review checklists, and workflows.
-- `src/` — Compiler and runtime source code (Rust workspace).
+- `crates/` — Compiler and runtime source code (Rust workspace).
 - `tests/` — Compiler and integration tests.
 - `doc/ai/` — Reference guides for agents when writing `.gob` code.
 - `templates/` — Template files auto-generated when scaffolding a new project via `gob init` or `gob new`.
@@ -73,4 +73,13 @@ After modifying compiler code, standard library stubs/implementations, `spec/`, 
 cargo test
 gob doc --check
 rake docs:check_templates
+```
+
+When modifying `crates/gobln-runtime`, rebuild `libgobln_runtime.a` explicitly (`cargo build --offline -p gobln-cli --bin gob` does not rebuild it):
+
+```sh
+cargo build --offline -p gobln-runtime
+cargo build --offline --release -p gobln-runtime   # benchmarks: no alloc-telemetry
+# Telemetry gates only (isolated target dir, matching bench/run_p1_bench.py):
+cargo build --offline --release -p gobln-runtime --features alloc-telemetry --target-dir target/rt-telemetry
 ```

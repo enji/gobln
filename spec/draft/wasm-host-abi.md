@@ -12,7 +12,7 @@ Gobln compiles to conservative Core WebAssembly (MVP-compatible baseline with Pe
 
 ### Non-Goals
 
-- Standalone WASI CLI execution (`wasmtime app.wasm`, `wasmer run app.wasm`) is **not** a target requirement.
+- Standalone WASI CLI execution (`wasmtime app.wasm`, `wasmer run app.wasm`) is **not** a primary contract requirement, though standalone `wasmtime` works after `b05b5b2` (looped `fd_write` newline output) and `161cd67` (Dragon4 `RT_STR_FROM_F64`).
 - Wasm-GC, Component Model, WIT, Asyncify, and JSPI are **not** required by this ABI.
 - `--target wasi` and `--target web` emit the same Core Wasm ABI; no new language keywords (`@export`, `borrow`, `own`) are introduced.
 
@@ -38,7 +38,7 @@ Gobln locks the **minimal `wasi_snapshot_preview1` output/exit pair** (avoiding 
 | Module | Name | Wasm Signature | Always / On-Demand | Contract |
 | :--- | :--- | :--- | :--- | :--- |
 | `wasi_snapshot_preview1` | `proc_exit` | `(code: i32) -> ()` | Always (func idx `0`) | Terminates the current guest invocation and unwinds `code` to the host via trap/exception. MUST NOT terminate the parent process or browser tab. |
-| `wasi_snapshot_preview1` | `fd_write` | `(fd: i32, iovs: i32, iovs_len: i32, nwritten: i32) -> i32` | On-demand (`Console` output / traps) | Reads `iovs_len` `(ptr: u32, len: u32)` pairs for `fd == 1` (stdout) or `fd == 2` (stderr), writes total byte count to `memory[nwritten..nwritten+4]`, and returns `0`. No full FD table required for minimal hosts. |
+| `wasi_snapshot_preview1` | `fd_write` | `(fd: i32, iovs: i32, iovs_len: i32, nwritten: i32) -> i32` | On-demand (`Console` output / traps) | Reads `iovs_len` `(ptr: u32, len: u32)` pairs for `fd == 1` (stdout) or `fd == 2` (stderr), writes total byte count to `memory[nwritten..nwritten+4]`, and returns `0`. The guest emits `iovs_len = 1` in a `write_all` loop (trapping on `errno != 0`, `n == 0`, or `n >u len`). No full FD table required for minimal hosts. |
 
 ### 3.2 Additional On-Demand WASI Preview 1 Imports
 

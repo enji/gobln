@@ -61,7 +61,8 @@ This document lists common syntax traps, forbidden constructs, and code-generati
 - **Numeric types, conversions, and floats:**
   - Indices and lengths use `usize`. Do not mix `usize` and `i64` (or other numeric types) without an explicit conversion (`widen[T](x)`, `narrow[T](x)`, `bitcast[T](x)`, or primitive numeric `as`; non-numeric `as` casts and legacy `convert[T](x)` are forbidden).
   - Use `bitcast[T](x)` only for same-bit-width numeric bit reinterpretation (`f32 <-> u32`/`i32`, `f64 <-> u64`/`i64`, `i32 <-> u32`, `i64 <-> u64`), and `retag[T](x)` only for zero-cost identical-layout/identical-RC nominal or phantom types (`Id[User] -> Id[Admin]`, `Point -> Velocity`).
-  - Float literals require digits on both sides of `.`: write `0.0` or `0.5`, never `0.` or `.5`. Standard `==`/`<`/`Ord::cmp`/`Hash` on `f32`/`f64` use unified total order (`-0.0 == +0.0`, `NaN == NaN`, `+Inf < NaN`); use `float::is_nan`, `float::is_finite`, and `float::ieee_eq` from `std::float` when raw IEEE 754 behavior is needed.
+  - Float literals require digits on both sides of `.`: write `0.0` or `0.5`, never `0.` or `.5`. Standard `==`/`<`/`Ord::cmp`/`Hash` on `f32`/`f64` use unified total order (`-0.0 == +0.0`, `NaN == NaN`, `+Inf < NaN`); use `std::float` (`float::is_nan`, `float::is_finite`, `float::ieee_eq`, `float::minimum`, `float::maximum`, `float::clamp`) when raw IEEE 754-2019 behavior is needed.
+  - `float::format_fixed(x, digits: usize) -> String` (`f32`/`f64`, also `x.format_fixed(digits)` via ADL; lossless `f32 -> f64` widening) uses round-half-to-even and traps when `digits > 1024`.
   - Byte literals `b'...'` have type `u8`. Avoid `char` arithmetic; iterate with `string::bytes` or `string::chars`.
 - **Comments and multi-line strings:**
   - Use `//` only (`/* ... */` is forbidden). Place `///` doc comments directly above top-level `fn`, `type`, `enum`, or `effect` with no blank line.
