@@ -414,7 +414,7 @@ impl<'a> Parser<'a> {
           "`pub` is not allowed in `stdlib/*.gob`; top-level stdlib items are public unless prefixed with `_`",
           span,
         )
-        .with_expected("`fn`, `builtin fn`, `type`, `enum`, `effect`, or `let`")
+        .with_expected("`fn`, `builtin fn`, `type`, `enum`, `effect`, or `const`")
         .with_actual("`pub`");
       self.diagnostics.push(diag);
       self.advance();

@@ -1146,4 +1146,17 @@ effect LogAll = Log;
       "expected E0113 for misplaced `use` inside `mod`, got {use_errs:?}"
     );
   }
+
+  #[test]
+  fn stdlib_pub_error_mentions_const_not_let() {
+    let errs = parse_stdlib_source("stdlib/sample.gob", "pub fn f() {}")
+      .expect_err("`pub` in stdlib must be rejected");
+    let diag = errs
+      .iter()
+      .find(|e| e.error_code == E0101_UNEXPECTED_TOKEN)
+      .expect("expected E0101_UNEXPECTED_TOKEN");
+    let expected = diag.expected.as_deref().expect("expected field");
+    assert!(expected.contains("or `const`"), "expected `or \\`const\\``, got {expected:?}");
+    assert!(!expected.contains("or `let`"), "unexpected `or \\`let\\`` in {expected:?}");
+  }
 }

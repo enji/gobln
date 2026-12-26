@@ -215,7 +215,7 @@ fn p9() -> Option[u64] {
   ```gob
   fn _set_bit(bits: Vec[u64], idx: usize) -> Vec[u64] {
     let word_idx = idx / 64;
-    let word = vec::get(bits, word_idx);
+    let word = vec::get(bits, word_idx).get_or(0);
     let mask = 1u64 << widen[u64](idx % 64);
     bits.(vec::set)(word_idx, word | mask)
   }
