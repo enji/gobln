@@ -1,15 +1,39 @@
 //! Immutable RC-backed slice view `Slice[T]` over a contiguous `Vec[T]` buffer.
 //!
 //! Import with `use std.collections.slice.{self, Slice};` or `use std.collections.slice.Slice;`
-//! (`Slice[T]` and the lowercase `slice` namespace are also available in the Prelude).
+//! (`Slice[T]` and the lowercase `slice` namespace are also available in the Prelude;
+//! `len(s)` and `is_empty(s)` also work as Prelude free functions).
 //! Lengths and indices are `usize`. All receiver operations also work via Controlled First-Argument ADL.
-//!
-//! Intrinsic operations:
-//! - `len(s)` / `slice.len(s)` -> `usize`
-//! - `is_empty(s)` / `slice.is_empty(s)` -> `bool`
-//! - `slice.get(s, idx: usize)` -> `Option[T]` (returns `None` if out of bounds)
-//! - `slice.slice(s, start: usize, end: usize)` -> `Slice[T]` (shares `backing_vec` with `RcInc`; traps if `start > end || end > len(s)`)
-//! - `slice.to_vec(s)` -> `Vec[T]` (materializes an owned `Vec[T]` with `RcInc` per copied element)
+
+/// Returns the number of elements in `s` (same as Prelude `len(s)`).
+///
+/// # Complexity
+/// `O(1)`.
+builtin fn len[T](s: Slice[T]) -> usize;
+
+/// Returns `true` if `s` contains zero elements (same as Prelude `is_empty(s)`).
+///
+/// # Complexity
+/// `O(1)`.
+builtin fn is_empty[T](s: Slice[T]) -> bool;
+
+/// Returns the element at `idx`, or `None` if `idx >= len(s)`.
+///
+/// # Complexity
+/// `O(1)`.
+builtin fn get[T](s: Slice[T], idx: usize) -> Option[T];
+
+/// Returns a sub-slice `s[start..end]` sharing `s`'s backing `Vec[T]`.
+///
+/// # Traps
+/// Traps at runtime if `start > end || end > len(s)`.
+builtin fn slice[T](s: Slice[T], start: usize, end: usize) -> Slice[T];
+
+/// Materializes an owned `Vec[T]` containing copies of all elements in `s`.
+///
+/// # Complexity
+/// `O(len(s))` (increments RC on each copied RC-managed element).
+builtin fn to_vec[T](s: Slice[T]) -> Vec[T];
 
 /// Returns the sum of all `i64` elements in a slice `s`.
 ///

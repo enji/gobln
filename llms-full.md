@@ -95,24 +95,24 @@ fn main() with(Console) {
   - `Async.yield_now()`
 
 ### `std.bigint`
-- `fn from_i64(n: i64) -> BigInt`
-- `fn from_u64(n: u64) -> BigInt`
-- `fn to_i64(n: BigInt) -> Option[i64]`
-- `fn to_u64(n: BigInt) -> Option[u64]`
-- `fn to_f64(n: BigInt) -> f64`
-- `fn add(a: BigInt, b: BigInt) -> BigInt`
-- `fn sub(a: BigInt, b: BigInt) -> BigInt`
-- `fn mul(a: BigInt, b: BigInt) -> BigInt`
-- `fn div(a: BigInt, b: BigInt) -> BigInt`
-- `fn rem(a: BigInt, b: BigInt) -> BigInt`
-- `fn neg(a: BigInt) -> BigInt`
-- `fn abs(a: BigInt) -> BigInt`
-- `fn pow(base: BigInt, exp: u32) -> BigInt`
-- `fn gcd(a: BigInt, b: BigInt) -> BigInt`
-- `fn mod_pow(base: BigInt, exp: BigInt, modulus: BigInt) -> BigInt`
-- `fn bit_len(n: BigInt) -> u64`
-- `fn signum(n: BigInt) -> i32`
-- `fn is_zero(n: BigInt) -> bool`
+- `builtin fn from_i64(n: i64) -> BigInt`
+- `builtin fn from_u64(n: u64) -> BigInt`
+- `builtin fn to_i64(n: BigInt) -> Option[i64]`
+- `builtin fn to_u64(n: BigInt) -> Option[u64]`
+- `builtin fn to_f64(n: BigInt) -> f64`
+- `builtin fn add(a: BigInt, b: BigInt) -> BigInt`
+- `builtin fn sub(a: BigInt, b: BigInt) -> BigInt`
+- `builtin fn mul(a: BigInt, b: BigInt) -> BigInt`
+- `builtin fn div(a: BigInt, b: BigInt) -> BigInt`
+- `builtin fn rem(a: BigInt, b: BigInt) -> BigInt`
+- `builtin fn neg(a: BigInt) -> BigInt`
+- `builtin fn abs(a: BigInt) -> BigInt`
+- `builtin fn pow(base: BigInt, exp: u32) -> BigInt`
+- `builtin fn gcd(a: BigInt, b: BigInt) -> BigInt`
+- `builtin fn mod_pow(base: BigInt, exp: BigInt, modulus: BigInt) -> BigInt`
+- `builtin fn bit_len(n: BigInt) -> u64`
+- `builtin fn signum(n: BigInt) -> i32`
+- `builtin fn is_zero(n: BigInt) -> bool`
 
 ### `std.cmdopt`
 - `enum CliError derive(Eq, Show) { HelpRequested(Vec[String]), VersionRequested(Vec[String]), UnknownFlag(String), UnknownOption(String), UnknownSubcommand(String), MissingValue(String), MissingRequired(String), MissingSubcommand(String), UnexpectedPositional(String), InvalidValue(String, String, ParseError) }`
@@ -174,14 +174,18 @@ fn main() with(Console) {
 - `fn unwrap_or_exit[T](cmd: Command, res: Result[T, CliError]) -> T with(Sys, Io)`
 
 ### `std.collections.arena`
-- `arena.new[T]() -> Arena[T]`
-- `arena.len[T](a: Arena[T]) -> usize`
-- `arena.alloc[T](a: Arena[T], val: T) -> (Arena[T], Id[T])`
-- `arena.get[T](a: Arena[T], id: Id[T]) -> T`
-- `arena.set[T](a: Arena[T], id: Id[T], val: T) -> Arena[T]`
+- `builtin fn new[T]() -> Arena[T]`
+- `builtin fn len[T](a: Arena[T]) -> usize`
+- `builtin fn alloc[T](a: Arena[T], val: T) -> (Arena[T], Id[T])`
+- `builtin fn get[T](a: Arena[T], id: Id[T]) -> T`
+- `builtin fn set[T](a: Arena[T], id: Id[T], val: T) -> Arena[T]`
 - `fn is_empty[T](a: Arena[T]) -> bool`
 
 ### `std.collections.array`
+- `builtin fn len[T, N](arr: Array[T, N]) -> usize`
+- `builtin fn get[T, N](arr: Array[T, N], idx: usize) -> T`
+- `builtin fn set[T, N](arr: Array[T, N], idx: usize, val: T) -> Array[T, N]`
+- `builtin fn from_vec[T, N](xs: Vec[T]) -> Option[Array[T, N]]`
 - `fn array_is_empty_len(n: usize) -> bool`
 
 ### `std.collections.bitset`
@@ -202,26 +206,26 @@ fn main() with(Console) {
 - `fn xor(a: BitSet, b: BitSet) -> BitSet`
 
 ### `std.collections.deque`
-- `deque.new[T]() -> Deque[T]`
-- `deque.len[T](dq: Deque[T]) -> usize`
-- `deque.push_back[T](dq: Deque[T], val: T) -> Deque[T]`
-- `deque.push_front[T](dq: Deque[T], val: T) -> Deque[T]`
-- `deque.pop_front[T](dq: Deque[T]) -> (Deque[T], Option[T])`
-- `deque.pop_back[T](dq: Deque[T]) -> (Deque[T], Option[T])`
-- `deque.get[T](dq: Deque[T], idx: usize) -> Option[T]`
+- `builtin fn new[T]() -> Deque[T]`
+- `builtin fn len[T](dq: Deque[T]) -> usize`
+- `builtin fn push_back[T](dq: Deque[T], val: T) -> Deque[T]`
+- `builtin fn push_front[T](dq: Deque[T], val: T) -> Deque[T]`
+- `builtin fn pop_front[T](dq: Deque[T]) -> (Deque[T], Option[T])`
+- `builtin fn pop_back[T](dq: Deque[T]) -> (Deque[T], Option[T])`
+- `builtin fn get[T](dq: Deque[T], idx: usize) -> Option[T]`
 - `fn is_empty[T](dq: Deque[T]) -> bool`
 - `fn front[T](dq: Deque[T]) -> Option[T]`
 - `fn back[T](dq: Deque[T]) -> Option[T]`
 - `fn get_or[T](dq: Deque[T], idx: usize, default: T) -> T`
 
 ### `std.collections.grid`
-- `grid.new[T](width: usize, height: usize, fill: T) -> Grid[T]`
-- `grid.width[T](g: Grid[T]) -> usize`
-- `grid.height[T](g: Grid[T]) -> usize`
-- `grid.get[T](g: Grid[T], x: usize, y: usize) -> Option[T]`
-- `grid.set[T](g: Grid[T], x: usize, y: usize, val: T) -> Grid[T]`
-- `grid.coords[T](g: Grid[T]) -> Vec[(usize, usize)]`
-- `grid.entries[T](g: Grid[T]) -> Vec[(usize, usize, T)]`
+- `builtin fn new[T](width: usize, height: usize, fill: T) -> Grid[T]`
+- `builtin fn width[T](g: Grid[T]) -> usize`
+- `builtin fn height[T](g: Grid[T]) -> usize`
+- `builtin fn get[T](g: Grid[T], x: usize, y: usize) -> Option[T]`
+- `builtin fn set[T](g: Grid[T], x: usize, y: usize, val: T) -> Grid[T]`
+- `builtin fn coords[T](g: Grid[T]) -> Vec[(usize, usize)]`
+- `builtin fn entries[T](g: Grid[T]) -> Vec[(usize, usize, T)]`
 - `fn len[T](g: Grid[T]) -> usize`
 - `fn is_empty[T](g: Grid[T]) -> bool`
 - `fn in_bounds[T](g: Grid[T], x: usize, y: usize) -> bool`
@@ -232,32 +236,32 @@ fn main() with(Console) {
 - `fn fill[T](g: Grid[T], val: T) -> Grid[T]`
 
 ### `std.collections.heap`
-- `heap.new[T]() -> Heap[T]`
-- `heap.len[T](h: Heap[T]) -> usize`
-- `heap.push[T](h: Heap[T], val: T) -> Heap[T]`
-- `heap.peek[T](h: Heap[T]) -> Option[T]`
-- `heap.pop[T](h: Heap[T]) -> (Heap[T], Option[T])`
+- `builtin fn new[T: Ord]() -> Heap[T]`
+- `builtin fn len[T](h: Heap[T]) -> usize`
+- `builtin fn push[T](h: Heap[T], val: T) -> Heap[T]`
+- `builtin fn peek[T](h: Heap[T]) -> Option[T]`
+- `builtin fn pop[T](h: Heap[T]) -> (Heap[T], Option[T])`
 - `fn is_empty[T](h: Heap[T]) -> bool`
 - `fn peek_or[T](h: Heap[T], default: T) -> T`
 
 ### `std.collections.map`
-- `map.new[K, V]()`
-- `map.len(m)`
-- `map.insert(m, k, v)`
-- `map.get(m, k)`
-- `map.contains(m, k)`
-- `map.remove(m, k)`
-- `map.keys(m)`
-- `map.values(m)`
-- `map.update(m, k, default, f: fn(V) -> V)`
+- `builtin fn new[K: Eq + Hash, V]() -> Map[K, V]`
+- `builtin fn len[K, V](m: Map[K, V]) -> usize`
+- `builtin fn insert[K: Eq + Hash, V](m: Map[K, V], k: K, v: V) -> Map[K, V]`
+- `builtin fn get[K, V](m: Map[K, V], k: K) -> Option[V]`
+- `builtin fn contains[K, V](m: Map[K, V], k: K) -> bool`
+- `builtin fn remove[K, V](m: Map[K, V], k: K) -> Map[K, V]`
+- `builtin fn keys[K, V](m: Map[K, V]) -> Vec[K]`
+- `builtin fn values[K, V](m: Map[K, V]) -> Vec[V]`
+- `builtin fn update[K: Eq + Hash, V](m: Map[K, V], k: K, default: V, f: fn(V) -> V) -> Map[K, V]`
 
 ### `std.collections.nonempty`
-- `nonempty.new[T](head: T, tail: Vec[T]) -> NonEmpty[T]`
-- `nonempty.from_vec[T](xs: Vec[T]) -> Option[NonEmpty[T]]`
-- `nonempty.head[T](ne: NonEmpty[T]) -> T`
-- `nonempty.len[T](ne: NonEmpty[T]) -> usize`
-- `nonempty.push[T](ne: NonEmpty[T], val: T) -> NonEmpty[T]`
-- `nonempty.get[T](ne: NonEmpty[T], idx: usize) -> Option[T]`
+- `builtin fn new[T](head: T, tail: Vec[T]) -> NonEmpty[T]`
+- `builtin fn from_vec[T](xs: Vec[T]) -> Option[NonEmpty[T]]`
+- `builtin fn head[T](ne: NonEmpty[T]) -> T`
+- `builtin fn len[T](ne: NonEmpty[T]) -> usize`
+- `builtin fn push[T](ne: NonEmpty[T], val: T) -> NonEmpty[T]`
+- `builtin fn get[T](ne: NonEmpty[T], idx: usize) -> Option[T]`
 - `fn singleton[T](val: T) -> NonEmpty[T]`
 - `fn get_or[T](ne: NonEmpty[T], idx: usize, default: T) -> T`
 - `fn last[T](ne: NonEmpty[T]) -> T`
@@ -271,61 +275,64 @@ fn main() with(Console) {
 - `fn peek[T](pq: PriorityQueue[T]) -> Option[T]`
 
 ### `std.collections.set`
-- `set.new[T]()`
-- `set.len(s)`
-- `set.insert(s, x)`
-- `set.contains(s, x)`
-- `set.remove(s, x)`
-- `set.to_vec(s)`
-- `set.union(a, b)`
-- `set.intersection(a, b)`
-- `set.difference(a, b)`
+- `builtin fn new[T: Eq + Hash]() -> Set[T]`
+- `builtin fn len[T](s: Set[T]) -> usize`
+- `builtin fn insert[T: Eq + Hash](s: Set[T], x: T) -> Set[T]`
+- `builtin fn contains[T](s: Set[T], x: T) -> bool`
+- `builtin fn remove[T](s: Set[T], x: T) -> Set[T]`
+- `builtin fn to_vec[T](s: Set[T]) -> Vec[T]`
+- `builtin fn union[T: Eq + Hash](a: Set[T], b: Set[T]) -> Set[T]`
+- `builtin fn intersection[T: Eq + Hash](a: Set[T], b: Set[T]) -> Set[T]`
+- `builtin fn difference[T: Eq + Hash](a: Set[T], b: Set[T]) -> Set[T]`
 
 ### `std.collections.slice`
-- `len(s)`
-- `is_empty(s)`
-- `slice.get(s, idx: usize)`
-- `slice.slice(s, start: usize, end: usize)`
-- `slice.to_vec(s)`
+- `builtin fn len[T](s: Slice[T]) -> usize`
+- `builtin fn is_empty[T](s: Slice[T]) -> bool`
+- `builtin fn get[T](s: Slice[T], idx: usize) -> Option[T]`
+- `builtin fn slice[T](s: Slice[T], start: usize, end: usize) -> Slice[T]`
+- `builtin fn to_vec[T](s: Slice[T]) -> Vec[T]`
 - `fn slice_sum_i64(s: Slice[i64]) -> i64`
 - `fn get_or[T](s: Slice[T], idx: usize, default: T) -> T`
 
 ### `std.collections.sorted_map`
-- `sorted_map.new[K, V]() -> SortedMap[K, V]`
-- `sorted_map.len[K, V](m: SortedMap[K, V]) -> usize`
-- `sorted_map.insert[K, V](m: SortedMap[K, V], k: K, v: V) -> SortedMap[K, V]`
-- `sorted_map.get[K, V](m: SortedMap[K, V], k: K) -> Option[V]`
-- `sorted_map.min_key[K, V](m: SortedMap[K, V]) -> Option[K]`
-- `sorted_map.keys[K, V](m: SortedMap[K, V]) -> Vec[K]`
+- `builtin fn new[K: Ord, V]() -> SortedMap[K, V]`
+- `builtin fn len[K, V](m: SortedMap[K, V]) -> usize`
+- `builtin fn insert[K, V](m: SortedMap[K, V], k: K, v: V) -> SortedMap[K, V]`
+- `builtin fn get[K, V](m: SortedMap[K, V], k: K) -> Option[V]`
+- `builtin fn min_key[K, V](m: SortedMap[K, V]) -> Option[K]`
+- `builtin fn keys[K, V](m: SortedMap[K, V]) -> Vec[K]`
 - `fn is_empty[K, V](m: SortedMap[K, V]) -> bool`
 - `fn contains_key[K, V](m: SortedMap[K, V], k: K) -> bool`
 - `fn get_or[K, V](m: SortedMap[K, V], k: K, default: V) -> V`
 - `fn min_entry[K, V](m: SortedMap[K, V]) -> Option[(K, V)]`
 
 ### `std.collections.vec`
-- `vec.new[T]()`
-- `vec.repeat[T](val: T, count: usize)`
-- `vec.from_array[T, N](arr: Array[T, N])`
-- `len(v)`
-- `vec.get(v, idx: usize)`
-- `vec.push(v, elem)`
-- `vec.update(xs, idx: usize, f: fn(T) -> T)`
-- `vec.swap(xs, i: usize, j: usize)`
-- `vec.append(xs, ys)`
-- `vec.sort_by_key[T, K: Ord](xs, key: fn(T) -> K)`
-- `vec.dedup[T: Eq](xs)`
-- `vec.binary_search[T: Ord](xs, target: T)`
-- `vec.permutations[T](xs)`
-- `vec.next_permutation[T: Ord](xs)`
-- `vec.slice(v, start: usize, end: usize)`
+- `builtin fn new[T]() -> Vec[T]`
+- `builtin fn with_capacity[T](cap: usize) -> Vec[T]`
+- `builtin fn repeat[T](val: T, count: usize) -> Vec[T]`
+- `builtin fn from_array[T, N](arr: Array[T, N]) -> Vec[T]`
+- `builtin fn len[T](xs: Vec[T]) -> usize`
+- `builtin fn get[T](xs: Vec[T], idx: usize) -> Option[T]`
+- `builtin fn push[T](xs: Vec[T], elem: T) -> Vec[T]`
+- `builtin fn set[T](xs: Vec[T], idx: usize, elem: T) -> Vec[T]`
+- `builtin fn pop[T](xs: Vec[T]) -> (Vec[T], Option[T])`
+- `builtin fn update[T](xs: Vec[T], idx: usize, f: fn(T) -> T) -> Vec[T]`
+- `builtin fn swap[T](xs: Vec[T], i: usize, j: usize) -> Vec[T]`
+- `builtin fn append[T](xs: Vec[T], ys: Vec[T]) -> Vec[T]`
+- `builtin fn reverse[T](xs: Vec[T]) -> Vec[T]`
+- `builtin fn sort_by_key[T, K: Ord](xs: Vec[T], key: fn(T) -> K) -> Vec[T]`
+- `builtin fn dedup[T: Eq](xs: Vec[T]) -> Vec[T]`
+- `builtin fn binary_search[T: Ord](xs: Vec[T], target: T) -> Result[usize, usize]`
+- `builtin fn permutations[T](xs: Vec[T]) -> Vec[Vec[T]]`
+- `builtin fn combinations[T](xs: Vec[T], k: usize) -> Vec[Vec[T]]`
+- `builtin fn next_permutation[T: Ord](xs: Vec[T]) -> Option[Vec[T]]`
+- `builtin fn slice[T](xs: Vec[T], start: usize, end: usize) -> Slice[T]`
 - `fn vec_sum_i64(xs: Vec[i64]) -> i64`
 - `fn vec_product_i64(xs: Vec[i64]) -> i64`
 - `fn vec_count_positive(xs: Vec[i64]) -> i64`
 - `fn unused_stdlib_helper(a: i64, b: i64) -> i64`
 
 ### `std.error`
-- `error.new(kind: ErrorKind, message: String) -> Error`
-- `error.other(message: String) -> Error`
 - `error.with_cause(message: String, cause: String) -> Error`
 - `Failed.fail(err: E) -> ! with(Failed[E])`
 - `Failed.catch(|| { ... }) -> Result[T, E]`
@@ -343,37 +350,45 @@ fn main() with(Console) {
 - `context(message: String, || { ... }) -> T with(Failed[Error])`
 - `enum ErrorKind derive(Eq, Show) { NotFound, PermissionDenied, AlreadyExists, InvalidInput, InvalidData, UnexpectedEof, TimedOut, Interrupted, Unsupported, Io, Other }`
 - `type Error = (kind: ErrorKind, message: String, cause: Option[String] = ...) derive(Eq, Show)`
-- `fn get_or[C, T](x: C, default: T) -> T`
-- `fn get_or_else[C, F, T](x: C, fallback: F) -> T`
-- `fn and_then[C, F, R](x: C, f: F) -> R`
+- `builtin fn get_or[C, T](x: C, default: T) -> T`
+- `builtin fn get_or_else[C, F, T](x: C, fallback: F) -> T`
+- `builtin fn and_then[C, F, R](x: C, f: F) -> R`
+- `builtin fn new(kind: ErrorKind, message: String) -> Error`
+- `builtin fn other(message: String) -> Error`
 - `fn with_cause(message: String, cause: String) -> Error`
 
 ### `std.ffi`
 
 ### `std.float`
-- `float.is_nan(x) -> bool`
-- `float.is_finite(x) -> bool`
-- `float.ieee_eq(a, b) -> bool`
-- `float.minimum(a, b) -> T`
-- `float.maximum(a, b) -> T`
-- `float.clamp(x, lo, hi) -> T`
+- `builtin fn is_nan(x: f32) -> bool`
+- `builtin fn is_nan(x: f64) -> bool`
+- `builtin fn is_finite(x: f32) -> bool`
+- `builtin fn is_finite(x: f64) -> bool`
+- `builtin fn ieee_eq(a: f32, b: f32) -> bool`
+- `builtin fn ieee_eq(a: f64, b: f64) -> bool`
+- `builtin fn minimum(a: f32, b: f32) -> f32`
+- `builtin fn minimum(a: f64, b: f64) -> f64`
+- `builtin fn maximum(a: f32, b: f32) -> f32`
+- `builtin fn maximum(a: f64, b: f64) -> f64`
+- `builtin fn clamp(x: f32, lo: f32, hi: f32) -> f32`
+- `builtin fn clamp(x: f64, lo: f64, hi: f64) -> f64`
 
 ### `std.hasher`
-- `fn new() -> Hasher`
-- `fn new_seeded(seed: u64) -> Hasher`
-- `fn write_bool(h: Hasher, v: bool) -> Hasher`
-- `fn write_char(h: Hasher, v: char) -> Hasher`
-- `fn write_i32(h: Hasher, v: i32) -> Hasher`
-- `fn write_i64(h: Hasher, v: i64) -> Hasher`
-- `fn write_u8(h: Hasher, v: u8) -> Hasher`
-- `fn write_u16(h: Hasher, v: u16) -> Hasher`
-- `fn write_u32(h: Hasher, v: u32) -> Hasher`
-- `fn write_u64(h: Hasher, v: u64) -> Hasher`
-- `fn write_usize(h: Hasher, v: usize) -> Hasher`
-- `fn write_f32(h: Hasher, v: f32) -> Hasher`
-- `fn write_f64(h: Hasher, v: f64) -> Hasher`
-- `fn write_string(h: Hasher, s: String) -> Hasher`
-- `fn finish(h: Hasher) -> u64`
+- `builtin fn new() -> Hasher`
+- `builtin fn new_seeded(seed: u64) -> Hasher`
+- `builtin fn write_bool(h: Hasher, v: bool) -> Hasher`
+- `builtin fn write_char(h: Hasher, v: char) -> Hasher`
+- `builtin fn write_i32(h: Hasher, v: i32) -> Hasher`
+- `builtin fn write_i64(h: Hasher, v: i64) -> Hasher`
+- `builtin fn write_u8(h: Hasher, v: u8) -> Hasher`
+- `builtin fn write_u16(h: Hasher, v: u16) -> Hasher`
+- `builtin fn write_u32(h: Hasher, v: u32) -> Hasher`
+- `builtin fn write_u64(h: Hasher, v: u64) -> Hasher`
+- `builtin fn write_usize(h: Hasher, v: usize) -> Hasher`
+- `builtin fn write_f32(h: Hasher, v: f32) -> Hasher`
+- `builtin fn write_f64(h: Hasher, v: f64) -> Hasher`
+- `builtin fn write_string(h: Hasher, s: String) -> Hasher`
+- `builtin fn finish(h: Hasher) -> u64`
 
 ### `std.html`
 - `enum Attr { Id(String), Class(String), Style(String), Href(String), Disabled(bool), Data(key: String, value: String), OnClick(fn() -> () with(Html)), OnInput(fn(String) -> () with(Html)) }`
@@ -382,16 +397,16 @@ fn main() with(Console) {
   - `Html.attr(a: Attr)`
   - `Html.close_tag(tag: String)`
   - `Html.text(content: String)`
-- `fn div[C](attrs: C, children: fn() -> () with(Html)) with(Html)`
-- `fn h1[C](attrs: C, children: fn() -> () with(Html)) with(Html)`
-- `fn h2[C](attrs: C, children: fn() -> () with(Html)) with(Html)`
-- `fn p[C](attrs: C, children: fn() -> () with(Html)) with(Html)`
-- `fn span[C](attrs: C, children: fn() -> () with(Html)) with(Html)`
-- `fn button[C](attrs: C, children: fn() -> () with(Html)) with(Html)`
-- `fn a[C](attrs: C, children: fn() -> () with(Html)) with(Html)`
-- `fn ul[C](attrs: C, children: fn() -> () with(Html)) with(Html)`
-- `fn li[C](attrs: C, children: fn() -> () with(Html)) with(Html)`
-- `fn text(content: String) with(Html)`
+- `builtin fn div[C](attrs: C, children: fn() -> () with(Html)) with(Html)`
+- `builtin fn h1[C](attrs: C, children: fn() -> () with(Html)) with(Html)`
+- `builtin fn h2[C](attrs: C, children: fn() -> () with(Html)) with(Html)`
+- `builtin fn p[C](attrs: C, children: fn() -> () with(Html)) with(Html)`
+- `builtin fn span[C](attrs: C, children: fn() -> () with(Html)) with(Html)`
+- `builtin fn button[C](attrs: C, children: fn() -> () with(Html)) with(Html)`
+- `builtin fn a[C](attrs: C, children: fn() -> () with(Html)) with(Html)`
+- `builtin fn ul[C](attrs: C, children: fn() -> () with(Html)) with(Html)`
+- `builtin fn li[C](attrs: C, children: fn() -> () with(Html)) with(Html)`
+- `builtin fn text(content: String) with(Html)`
 
 ### `std.io`
 - `type IoError = (message: String) derive(Eq, Show)`
@@ -430,48 +445,48 @@ fn main() with(Console) {
 
 ### `std.iter`
 - `enum Ordering derive(Eq, Ord, Hash, Show) { Less, Equal, Greater }`
-- `fn len[C](xs: C) -> usize`
-- `fn is_empty[C](xs: C) -> bool`
-- `fn saturating_sub[T: Numeric](a: T, b: T) -> T`
-- `fn map[T, U, C](xs: C, f: fn(T) -> U) -> Vec[U]`
-- `fn filter[T, C](xs: C, pred: fn(T) -> bool) -> Vec[T]`
-- `fn filter_map[T, U, C](xs: C, f: fn(T) -> Option[U]) -> Vec[U]`
-- `fn flat_map[T, U, C, I](xs: C, f: fn(T) -> I) -> Vec[U]`
-- `fn flatten[T, C](xs: C) -> Vec[T]`
-- `fn step_by[T, C](xs: C, step: usize) -> Vec[T]`
-- `fn chain[T, C1, C2](xs: C1, ys: C2) -> Vec[T]`
-- `fn zip[T, U, C1, C2](xs: C1, ys: C2) -> Vec[(T, U)]`
-- `fn cartesian[T, U, C1, C2](xs: C1, ys: C2) -> Vec[(T, U)]`
-- `fn zip_with_index[T, C](xs: C) -> Vec[(T, usize)]`
-- `fn windows[T, C](xs: C, size: usize) -> Vec[Slice[T]]`
-- `fn chunks[T, C](xs: C, size: usize) -> Vec[Slice[T]]`
-- `fn take[T, C](xs: C, n: usize) -> Vec[T]`
-- `fn drop[T, C](xs: C, n: usize) -> Vec[T]`
-- `fn take_while[T, C](xs: C, pred: fn(T) -> bool) -> Vec[T]`
-- `fn drop_while[T, C](xs: C, pred: fn(T) -> bool) -> Vec[T]`
-- `fn skip_while[T, C](xs: C, pred: fn(T) -> bool) -> Vec[T]`
-- `fn rev[T, C](xs: C) -> Vec[T]`
-- `fn each[T, C](xs: C, f: fn(T) -> ())`
-- `fn eachb[T, C](xs: C, f: fn(T) -> Step[()])`
-- `fn fold[T, A, C](xs: C, init: A, f: fn(A, T) -> A) -> A`
-- `fn foldb[T, A, C](xs: C, init: A, f: fn(A, T) -> Step[A]) -> A`
-- `fn unfold[S, T](seed: S, step: fn(S) -> Option[(T, S)]) -> Vec[T]`
-- `fn scan[T, S, C](xs: C, init: S, f: fn(S, T) -> S) -> Vec[S]`
-- `fn scanb[T, S, C](xs: C, init: S, f: fn(S, T) -> Step[S]) -> Vec[S]`
-- `fn collect[T, C](xs: C) -> Vec[T]`
-- `fn sum[T: Numeric, C](xs: C) -> T`
-- `fn product[T: Numeric, C](xs: C) -> T`
-- `fn max[T: Ord, C](xs: C) -> Option[T]`
-- `fn min[T: Ord, C](xs: C) -> Option[T]`
-- `fn count[T, C](xs: C) -> usize`
-- `fn find[T, C](xs: C, pred: fn(T) -> bool) -> Option[T]`
-- `fn find_map[T, U, C](xs: C, f: fn(T) -> Option[U]) -> Option[U]`
-- `fn position[T, C](xs: C, pred: fn(T) -> bool) -> Option[usize]`
-- `fn nth[T, C](xs: C, n: usize) -> Option[T]`
-- `fn any[T, C](xs: C, pred: fn(T) -> bool) -> bool`
-- `fn all[T, C](xs: C, pred: fn(T) -> bool) -> bool`
-- `fn converge[S](init: S, max_steps: i64, f: fn(S) -> Step[S]) -> Option[S]`
-- `fn event_loop[S](init: S, f: fn(S) -> Step[S]) -> S with(Diverge)`
+- `builtin fn len[C](xs: C) -> usize`
+- `builtin fn is_empty[C](xs: C) -> bool`
+- `builtin fn saturating_sub[T: Numeric](a: T, b: T) -> T`
+- `builtin fn map[T, U, C](xs: C, f: fn(T) -> U) -> Vec[U]`
+- `builtin fn filter[T, C](xs: C, pred: fn(T) -> bool) -> Vec[T]`
+- `builtin fn filter_map[T, U, C](xs: C, f: fn(T) -> Option[U]) -> Vec[U]`
+- `builtin fn flat_map[T, U, C, I](xs: C, f: fn(T) -> I) -> Vec[U]`
+- `builtin fn flatten[T, C](xs: C) -> Vec[T]`
+- `builtin fn step_by[T, C](xs: C, step: usize) -> Vec[T]`
+- `builtin fn chain[T, C1, C2](xs: C1, ys: C2) -> Vec[T]`
+- `builtin fn zip[T, U, C1, C2](xs: C1, ys: C2) -> Vec[(T, U)]`
+- `builtin fn cartesian[T, U, C1, C2](xs: C1, ys: C2) -> Vec[(T, U)]`
+- `builtin fn zip_with_index[T, C](xs: C) -> Vec[(T, usize)]`
+- `builtin fn windows[T, C](xs: C, size: usize) -> Vec[Slice[T]]`
+- `builtin fn chunks[T, C](xs: C, size: usize) -> Vec[Slice[T]]`
+- `builtin fn take[T, C](xs: C, n: usize) -> Vec[T]`
+- `builtin fn drop[T, C](xs: C, n: usize) -> Vec[T]`
+- `builtin fn take_while[T, C](xs: C, pred: fn(T) -> bool) -> Vec[T]`
+- `builtin fn drop_while[T, C](xs: C, pred: fn(T) -> bool) -> Vec[T]`
+- `builtin fn skip_while[T, C](xs: C, pred: fn(T) -> bool) -> Vec[T]`
+- `builtin fn rev[T, C](xs: C) -> Vec[T]`
+- `builtin fn each[T, C](xs: C, f: fn(T) -> ())`
+- `builtin fn eachb[T, C](xs: C, f: fn(T) -> Step[()])`
+- `builtin fn fold[T, A, C](xs: C, init: A, f: fn(A, T) -> A) -> A`
+- `builtin fn foldb[T, A, C](xs: C, init: A, f: fn(A, T) -> Step[A]) -> A`
+- `builtin fn unfold[S, T](seed: S, step: fn(S) -> Option[(T, S)]) -> Vec[T]`
+- `builtin fn scan[T, S, C](xs: C, init: S, f: fn(S, T) -> S) -> Vec[S]`
+- `builtin fn scanb[T, S, C](xs: C, init: S, f: fn(S, T) -> Step[S]) -> Vec[S]`
+- `builtin fn collect[T, C](xs: C) -> Vec[T]`
+- `builtin fn sum[T: Numeric, C](xs: C) -> T`
+- `builtin fn product[T: Numeric, C](xs: C) -> T`
+- `builtin fn max[T: Ord, C](xs: C) -> Option[T]`
+- `builtin fn min[T: Ord, C](xs: C) -> Option[T]`
+- `builtin fn count[T, C](xs: C) -> usize`
+- `builtin fn find[T, C](xs: C, pred: fn(T) -> bool) -> Option[T]`
+- `builtin fn find_map[T, U, C](xs: C, f: fn(T) -> Option[U]) -> Option[U]`
+- `builtin fn position[T, C](xs: C, pred: fn(T) -> bool) -> Option[usize]`
+- `builtin fn nth[T, C](xs: C, n: usize) -> Option[T]`
+- `builtin fn any[T, C](xs: C, pred: fn(T) -> bool) -> bool`
+- `builtin fn all[T, C](xs: C, pred: fn(T) -> bool) -> bool`
+- `builtin fn converge[S](init: S, max_steps: i64, f: fn(S) -> Step[S]) -> Option[S]`
+- `builtin fn event_loop[S](init: S, f: fn(S) -> Step[S]) -> S with(Diverge)`
 - `fn range_sum(start: i64, end: i64) -> i64`
 - `fn range_sum_inclusive(start: i64, end: i64) -> i64`
 
@@ -489,36 +504,36 @@ fn main() with(Console) {
 - `fn isqrt(n: u64) -> u64`
 - `fn icbrt(n: u64) -> u64`
 - `fn binomial(n: u64, k: u64) -> u64`
-- `fn popcount(x: u32) -> u32`
-- `fn popcount(x: u64) -> u32`
-- `fn popcount(x: usize) -> u32`
-- `fn leading_zeros(x: u32) -> u32`
-- `fn leading_zeros(x: u64) -> u32`
-- `fn leading_zeros(x: usize) -> u32`
-- `fn trailing_zeros(x: u32) -> u32`
-- `fn trailing_zeros(x: u64) -> u32`
-- `fn trailing_zeros(x: usize) -> u32`
+- `builtin fn popcount(x: u32) -> u32`
+- `builtin fn popcount(x: u64) -> u32`
+- `builtin fn popcount(x: usize) -> u32`
+- `builtin fn leading_zeros(x: u32) -> u32`
+- `builtin fn leading_zeros(x: u64) -> u32`
+- `builtin fn leading_zeros(x: usize) -> u32`
+- `builtin fn trailing_zeros(x: u32) -> u32`
+- `builtin fn trailing_zeros(x: u64) -> u32`
+- `builtin fn trailing_zeros(x: usize) -> u32`
 - `fn next_power_of_two(x: u32) -> u32`
 - `fn next_power_of_two(x: u64) -> u64`
 - `fn next_power_of_two(x: usize) -> usize`
-- `fn sqrt(x: f64) -> f64`
-- `fn cbrt(x: f64) -> f64`
-- `fn hypot(x: f64, y: f64) -> f64`
+- `builtin fn sqrt(x: f64) -> f64`
+- `builtin fn cbrt(x: f64) -> f64`
+- `builtin fn hypot(x: f64, y: f64) -> f64`
 - `fn lerp(a: f64, b: f64, t: f64) -> f64`
 - `fn to_radians(deg: f64) -> f64`
 - `fn to_degrees(rad: f64) -> f64`
-- `fn floor(x: f64) -> f64`
-- `fn ceil(x: f64) -> f64`
-- `fn round(x: f64) -> f64`
-- `fn abs(x: f64) -> f64`
-- `fn ln(x: f64) -> f64`
-- `fn log2(x: f64) -> f64`
-- `fn log10(x: f64) -> f64`
-- `fn exp(x: f64) -> f64`
-- `fn sin(x: f64) -> f64`
-- `fn cos(x: f64) -> f64`
-- `fn tan(x: f64) -> f64`
-- `fn atan2(y: f64, x: f64) -> f64`
+- `builtin fn floor(x: f64) -> f64`
+- `builtin fn ceil(x: f64) -> f64`
+- `builtin fn round(x: f64) -> f64`
+- `builtin fn abs(x: f64) -> f64`
+- `builtin fn ln(x: f64) -> f64`
+- `builtin fn log2(x: f64) -> f64`
+- `builtin fn log10(x: f64) -> f64`
+- `builtin fn exp(x: f64) -> f64`
+- `builtin fn sin(x: f64) -> f64`
+- `builtin fn cos(x: f64) -> f64`
+- `builtin fn tan(x: f64) -> f64`
+- `builtin fn atan2(y: f64, x: f64) -> f64`
 
 ### `std.path`
 - `type Path = (raw: String) derive(Eq, Ord, Hash)`
@@ -539,23 +554,26 @@ fn main() with(Console) {
 ### `std.string`
 - `enum ParseError derive(Eq, Show) { Empty, InvalidDigit, Overflow, InvalidRadix, InvalidUtf8 }`
 - `fn to_error(err: ParseError) -> Error`
-- `fn to_string[T: Show](x: T) -> String`
-- `fn parse[T: Parse](s: String) -> Result[T, ParseError]`
-- `fn parse_radix[T: ParseRadix](s: String, radix: u32) -> Result[T, ParseError]`
-- `fn with_capacity(cap: usize) -> String`
-- `fn append(s: String, other: String) -> String`
-- `fn push_char(s: String, c: char) -> String`
-- `fn from_bytes(bs: Vec[u8]) -> Result[String, ParseError]`
-- `fn from_chars(cs: Vec[char]) -> String`
-- `fn bytes(s: String) -> Vec[u8]`
-- `fn chars(s: String) -> Vec[char]`
-- `fn contains(s: String, pat: String) -> bool`
-- `fn starts_with(s: String, prefix: String) -> bool`
-- `fn ends_with(s: String, suffix: String) -> bool`
-- `fn replace(s: String, from: String, to: String) -> String`
-- `fn split_once(s: String, sep: String) -> Option[(String, String)]`
-- `fn strip_prefix(s: String, prefix: String) -> Option[String]`
-- `fn strip_suffix(s: String, suffix: String) -> Option[String]`
+- `builtin fn to_string[T: Show](x: T) -> String`
+- `builtin fn parse[T: Parse](s: String) -> Result[T, ParseError]`
+- `builtin fn parse_radix[T: ParseRadix](s: String, radix: u32) -> Result[T, ParseError]`
+- `builtin fn with_capacity(cap: usize) -> String`
+- `builtin fn len(s: String) -> usize`
+- `builtin fn concat(a: String, b: String) -> String`
+- `builtin fn eq(a: String, b: String) -> bool`
+- `builtin fn append(s: String, other: String) -> String`
+- `builtin fn push_char(s: String, c: char) -> String`
+- `builtin fn from_bytes(bs: Vec[u8]) -> Result[String, ParseError]`
+- `builtin fn from_chars(cs: Vec[char]) -> String`
+- `builtin fn bytes(s: String) -> Vec[u8]`
+- `builtin fn chars(s: String) -> Vec[char]`
+- `builtin fn contains(s: String, pat: String) -> bool`
+- `builtin fn starts_with(s: String, prefix: String) -> bool`
+- `builtin fn ends_with(s: String, suffix: String) -> bool`
+- `builtin fn replace(s: String, from: String, to: String) -> String`
+- `builtin fn split_once(s: String, sep: String) -> Option[(String, String)]`
+- `builtin fn strip_prefix(s: String, prefix: String) -> Option[String]`
+- `builtin fn strip_suffix(s: String, suffix: String) -> Option[String]`
 - `fn lines(s: String) -> Vec[String]`
 - `fn split(s: String, sep: String) -> Vec[String]`
 - `fn split_whitespace(s: String) -> Vec[String]`
@@ -576,8 +594,8 @@ fn main() with(Console) {
 - `fn arch() -> String`
 
 ### `std.testing`
-- `fn assert(cond: bool)`
-- `fn assert_eq[T: Eq + Show](actual: T, expected: T)`
+- `builtin fn assert(cond: bool)`
+- `builtin fn assert_eq[T: Eq + Show](actual: T, expected: T)`
 - `fn testing_i64_eq(a: i64, b: i64) -> bool`
 
 ## 5. Mandatory 5-Item Output Self-Check Checklist

@@ -566,7 +566,7 @@ fn gob_doc_renders_coords_entries_and_cartesian() {
     "missing `cartesian` in std.iter docs"
   );
   let md = render_ai_markdown(&stdlib);
-  assert!(md.contains("grid.coords[T](g: Grid[T]) -> Vec[(usize, usize)]"));
-  assert!(md.contains("grid.entries[T](g: Grid[T]) -> Vec[(usize, usize, T)]"));
-  assert!(md.contains("fn cartesian["));
+  assert!(md.contains("builtin fn coords[T](g: Grid[T]) -> Vec[(usize, usize)]"));
+  assert!(md.contains("builtin fn entries[T](g: Grid[T]) -> Vec[(usize, usize, T)]"));
+  assert!(md.contains("builtin fn cartesian["));
 }

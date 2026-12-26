@@ -1,20 +1,50 @@
 //! Deterministic, GC-free FBIP binary min-heap (`Heap[T]`).
 //!
 //! Import with `use std.collections.heap.{self, Heap};` or `use std.collections.heap.Heap;`
-//! (type positions also accept `heap.Heap[T]` once imported).
+//! (type positions also accept `heap.Heap[T]` once imported;
+//! `len(h)` also works as a Prelude free function).
 //! Lengths are `usize`. All receiver operations also work via Controlled First-Argument ADL.
 //! Compares scalar element values directly. `heap.new` and `heap.push` enforce
 //! `E0208_INVALID_OPERATION` allowing only signed-`i64`-safe scalar `Ord` types
 //! (`i32`, `i64`, `u8`, `u16`, `u32`, `bool`, `char`). For `String`, `u64`,
 //! `f64`, `usize`, `fn(...)`, structs, enums, or generic `Ord`, use
 //! `std.collections.priority_queue.PriorityQueue[T]`.
-//!
-//! Intrinsic operations:
-//! - `heap.new[T]() -> Heap[T]`
-//! - `heap.len[T](h: Heap[T]) -> usize` (or `len(h)`)
-//! - `heap.push[T](h: Heap[T], val: T) -> Heap[T]`
-//! - `heap.peek[T](h: Heap[T]) -> Option[T]`
-//! - `heap.pop[T](h: Heap[T]) -> (Heap[T], Option[T])`
+
+/// Creates an empty binary min-heap for signed-`i64`-safe scalar `Ord` types.
+///
+/// # Complexity
+/// `O(1)`.
+builtin fn new[T: Ord]() -> Heap[T];
+
+/// Returns the number of elements in `h` (same as Prelude `len(h)`).
+///
+/// # Complexity
+/// `O(1)`.
+builtin fn len[T](h: Heap[T]) -> usize;
+
+/// Inserts `val` into min-heap `h`.
+///
+/// # Complexity
+/// `O(log(len(h)))`.
+///
+/// # FBIP
+/// Updates in-place when `h` is uniquely owned (`rc == 1`).
+builtin fn push[T](h: Heap[T], val: T) -> Heap[T];
+
+/// Returns the minimum element in `h` without removing it, or `None` if empty.
+///
+/// # Complexity
+/// `O(1)`.
+builtin fn peek[T](h: Heap[T]) -> Option[T];
+
+/// Removes and returns the minimum element in `h`, or `None` if empty.
+///
+/// # Complexity
+/// `O(log(len(h)))`.
+///
+/// # FBIP
+/// Updates in-place when `h` is uniquely owned (`rc == 1`).
+builtin fn pop[T](h: Heap[T]) -> (Heap[T], Option[T]);
 
 /// Returns `true` if `h` contains no elements.
 ///

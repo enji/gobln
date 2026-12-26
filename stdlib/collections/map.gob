@@ -2,15 +2,69 @@
 //!
 //! `map.*` operations are available in the implicit Prelude and via Controlled
 //! First-Argument ADL on `Map[K, V]`. Import the type with
-//! `use std.collections.map.Map;`.
-//!
-//! Intrinsic operations:
-//! - `map.new[K, V]()` -> `Map[K, V]`
-//! - `map.len(m)` / `len(m)` -> `usize`
-//! - `map.insert(m, k, v)` -> `Map[K, V]`
-//! - `map.get(m, k)` -> `Option[V]`
-//! - `map.contains(m, k)` -> `bool`
-//! - `map.remove(m, k)` -> `Map[K, V]`
-//! - `map.keys(m)` -> `Vec[K]`
-//! - `map.values(m)` -> `Vec[V]`
-//! - `map.update(m, k, default, f: fn(V) -> V)` -> `Map[K, V]` (inserts `default` when absent without calling `f`; replaces existing `v` with `f(v)` and drops `default` when present; propagates effects on `f`; FBIP in-place when `rc == 1`)
+//! `use std.collections.map.Map;`. `len(m)` and `is_empty(m)` also work as
+//! Prelude free functions.
+
+/// Creates an empty hash map requiring `K: Eq + Hash`.
+///
+/// # Complexity
+/// `O(1)`; performs zero heap allocation until the first insert.
+builtin fn new[K: Eq + Hash, V]() -> Map[K, V];
+
+/// Returns the number of entries in `m` (same as Prelude `len(m)`).
+///
+/// # Complexity
+/// `O(1)`.
+builtin fn len[K, V](m: Map[K, V]) -> usize;
+
+/// Inserts or overwrites `(k, v)` in `m`.
+///
+/// # Complexity
+/// Amortized `O(1)`.
+///
+/// # FBIP
+/// Updates in-place when `m` is uniquely owned (`rc == 1`).
+builtin fn insert[K: Eq + Hash, V](m: Map[K, V], k: K, v: V) -> Map[K, V];
+
+/// Returns the value associated with `k`, or `None` if absent.
+///
+/// # Complexity
+/// Average `O(1)`.
+builtin fn get[K, V](m: Map[K, V], k: K) -> Option[V];
+
+/// Returns `true` if `m` contains an entry for `k`.
+///
+/// # Complexity
+/// Average `O(1)`.
+builtin fn contains[K, V](m: Map[K, V], k: K) -> bool;
+
+/// Removes the entry for `k` if present.
+///
+/// # Complexity
+/// Average `O(1)`.
+///
+/// # FBIP
+/// Updates in-place when `m` is uniquely owned (`rc == 1`).
+builtin fn remove[K, V](m: Map[K, V], k: K) -> Map[K, V];
+
+/// Returns all keys of `m` in deterministic insertion order.
+///
+/// # Complexity
+/// `O(len(m))`.
+builtin fn keys[K, V](m: Map[K, V]) -> Vec[K];
+
+/// Returns all values of `m` in deterministic insertion order.
+///
+/// # Complexity
+/// `O(len(m))`.
+builtin fn values[K, V](m: Map[K, V]) -> Vec[V];
+
+/// Inserts `default` if `k` is absent, or replaces value `v` with `f(v)`.
+///
+/// # Notes
+/// Does not call `f` when `k` is absent; drops `default` when `k` is present
+/// and propagates any effects on `f`.
+///
+/// # FBIP
+/// Updates in-place when `m` is uniquely owned (`rc == 1`).
+builtin fn update[K: Eq + Hash, V](m: Map[K, V], k: K, default: V, f: fn(V) -> V) -> Map[K, V];

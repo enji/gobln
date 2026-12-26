@@ -1,17 +1,34 @@
 //! Deterministic, GC-free FBIP ordered map (`SortedMap[K, V]`).
 //!
 //! Import with `use std.collections.sorted_map.{self, SortedMap};` or `use std.collections.sorted_map.SortedMap;`
-//! (type positions also accept `sorted_map.SortedMap[K, V]` once imported).
+//! (type positions also accept `sorted_map.SortedMap[K, V]` once imported;
+//! `len(m)` also works as a Prelude free function).
 //! Lengths are `usize`. All receiver operations also work via Controlled First-Argument ADL.
 //! Keys are ordered by Gobln's built-in total order (including canonical float ordering).
-//!
-//! Intrinsic operations:
-//! - `sorted_map.new[K, V]() -> SortedMap[K, V]`
-//! - `sorted_map.len[K, V](m: SortedMap[K, V]) -> usize` (or `len(m)`)
-//! - `sorted_map.insert[K, V](m: SortedMap[K, V], k: K, v: V) -> SortedMap[K, V]`
-//! - `sorted_map.get[K, V](m: SortedMap[K, V], k: K) -> Option[V]`
-//! - `sorted_map.min_key[K, V](m: SortedMap[K, V]) -> Option[K]`
-//! - `sorted_map.keys[K, V](m: SortedMap[K, V]) -> Vec[K]`
+
+/// Creates an empty ordered map requiring `K: Ord`.
+builtin fn new[K: Ord, V]() -> SortedMap[K, V];
+
+/// Returns the number of entries in `m` (same as Prelude `len(m)`).
+///
+/// # Complexity
+/// `O(1)`.
+builtin fn len[K, V](m: SortedMap[K, V]) -> usize;
+
+/// Inserts or overwrites `(k, v)` in `m`, maintaining sorted key order.
+///
+/// # FBIP
+/// Updates in-place when `m` is uniquely owned (`rc == 1`).
+builtin fn insert[K, V](m: SortedMap[K, V], k: K, v: V) -> SortedMap[K, V];
+
+/// Returns the value associated with `k`, or `None` if absent.
+builtin fn get[K, V](m: SortedMap[K, V], k: K) -> Option[V];
+
+/// Returns the smallest key in `m`, or `None` if `m` is empty.
+builtin fn min_key[K, V](m: SortedMap[K, V]) -> Option[K];
+
+/// Returns all keys of `m` in ascending total order.
+builtin fn keys[K, V](m: SortedMap[K, V]) -> Vec[K];
 
 /// Returns `true` if `m` contains no entries.
 ///

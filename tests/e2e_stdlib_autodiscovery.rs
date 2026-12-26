@@ -187,16 +187,14 @@ fn e2e_gob_stdlib_dir_override_nested_module_cycle_and_doc() {
   fs::create_dir_all(&nested_dir).expect("create custom_stdlib/extra");
   fs::create_dir_all(&coll_dir).expect("create custom_stdlib/collections");
 
-  // 1. Override an existing embedded stdlib module (`std.collections.array`).
+  // 1. Override an existing embedded stdlib module (`std.collections.array`), keeping its builtin stubs.
+  let base_array =
+    fs::read_to_string(workspace_root().join("stdlib/collections/array.gob")).expect("read stdlib/collections/array.gob");
   fs::write(
     coll_dir.join("array.gob"),
-    r#"//! Overridden std.collections.array module for GOB_STDLIB_DIR test.
-
-/// Overridden helper returning `x + 700` to verify `GOB_STDLIB_DIR`.
-fn array_override_magic(x: i64) -> i64 {
-  x + 700
-}
-"#,
+    format!(
+      "{base_array}\n/// Overridden helper returning `x + 700` to verify `GOB_STDLIB_DIR`.\nfn array_override_magic(x: i64) -> i64 {{\n  x + 700\n}}\n"
+    ),
   )
   .expect("write overridden collections/array.gob");
 

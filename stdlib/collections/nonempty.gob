@@ -1,16 +1,42 @@
 //! Non-empty vector (`NonEmpty[T]`) guaranteeing at least one element.
 //!
 //! Import with `use std.collections.nonempty.{self, NonEmpty};` or `use std.collections.nonempty.NonEmpty;`
-//! (type positions also accept `nonempty.NonEmpty[T]` once imported).
+//! (type positions also accept `nonempty.NonEmpty[T]` once imported;
+//! `len(ne)` also works as a Prelude free function).
 //! Lengths and indices are `usize`. All receiver operations also work via Controlled First-Argument ADL.
-//!
-//! Intrinsic operations:
-//! - `nonempty.new[T](head: T, tail: Vec[T]) -> NonEmpty[T]`
-//! - `nonempty.from_vec[T](xs: Vec[T]) -> Option[NonEmpty[T]]`
-//! - `nonempty.head[T](ne: NonEmpty[T]) -> T`
-//! - `nonempty.len[T](ne: NonEmpty[T]) -> usize` (or `len(ne)`)
-//! - `nonempty.push[T](ne: NonEmpty[T], val: T) -> NonEmpty[T]`
-//! - `nonempty.get[T](ne: NonEmpty[T], idx: usize) -> Option[T]` (returns `None` if out of bounds)
+
+/// Constructs a `NonEmpty[T]` from a `head` element and `tail` vector.
+builtin fn new[T](head: T, tail: Vec[T]) -> NonEmpty[T];
+
+/// Wraps `xs` as `Some(NonEmpty[T])` when non-empty, or `None` if empty.
+builtin fn from_vec[T](xs: Vec[T]) -> Option[NonEmpty[T]];
+
+/// Returns the guaranteed first element of `ne`.
+///
+/// # Complexity
+/// `O(1)`.
+builtin fn head[T](ne: NonEmpty[T]) -> T;
+
+/// Returns the total element count of `ne` (same as Prelude `len(ne)`).
+///
+/// # Complexity
+/// `O(1)`.
+builtin fn len[T](ne: NonEmpty[T]) -> usize;
+
+/// Appends `val` to the tail of `ne`.
+///
+/// # Complexity
+/// Amortized `O(1)`.
+///
+/// # FBIP
+/// Updates in-place when `ne` is uniquely owned (`rc == 1`).
+builtin fn push[T](ne: NonEmpty[T], val: T) -> NonEmpty[T];
+
+/// Returns the element at `idx`, or `None` if `idx >= len(ne)`.
+///
+/// # Complexity
+/// `O(1)`.
+builtin fn get[T](ne: NonEmpty[T], idx: usize) -> Option[T];
 
 /// Constructs a single-element `NonEmpty[T]` containing `val`.
 ///

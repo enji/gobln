@@ -5,8 +5,6 @@
 //! - OS/I/O operations raise `with(Failed[Error])` directly via `Failed.fail(err)` / `Failed.raise(err)` and are caught via `Failed.catch(|| ...)` / `catch(|| ...)`.
 //!
 //! Module constructors (`std.error`, lowercase `error.*` — import `use std.error;` or `use std.error.with_cause;`):
-//! - `error.new(kind: ErrorKind, message: String) -> Error`
-//! - `error.other(message: String) -> Error`
 //! - `error.with_cause(message: String, cause: String) -> Error`
 //!
 //! Built-in type/effect namespaces (PascalCase):
@@ -92,6 +90,12 @@ builtin fn get_or_else[C, F, T](x: C, fallback: F) -> T;
 /// assert_eq(chained, 15);
 /// ```
 builtin fn and_then[C, F, R](x: C, f: F) -> R;
+
+/// Constructs an `Error` with the given `ErrorKind` and message.
+builtin fn new(kind: ErrorKind, message: String) -> Error;
+
+/// Constructs an `Error` with `ErrorKind.Other` and the given message.
+builtin fn other(message: String) -> Error;
 
 /// Constructs an `Error` with `ErrorKind.Other` and an underlying cause.
 ///

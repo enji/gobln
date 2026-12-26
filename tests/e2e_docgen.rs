@@ -127,9 +127,9 @@ fn e2e_gob_doc_generates_ai_md_and_md_and_detects_stale_files() {
   assert!(gen_ai.status.success(), "stderr={}", String::from_utf8_lossy(&gen_ai.stderr));
   let generated = fs::read_to_string(&ai_out).expect("read generated stdlib.md");
   assert!(generated.contains("## Prelude"));
-  assert!(generated.contains("`fn assert(cond: bool)` *(prelude)*"));
+  assert!(generated.contains("`builtin fn assert(cond: bool)` *(prelude)*"));
   assert!(!generated.contains("assert(cond: bool) -> ()"));
-  assert!(generated.contains("`fn event_loop[S](init: S, f: fn(S) -> Step[S]) -> S with(Diverge)` *(prelude)*"));
+  assert!(generated.contains("`builtin fn event_loop[S](init: S, f: fn(S) -> Step[S]) -> S with(Diverge)` *(prelude)*"));
 
   // `--check` passes on clean generated file.
   let chk_ok = Command::new(gob)

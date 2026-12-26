@@ -1,24 +1,146 @@
 //! FBIP-managed contiguous array `Vec[T]` and helpers.
 //!
 //! `Vec` and the lowercase `vec` module namespace are available in the Prelude
-//! without `use`.
-//!
-//! Intrinsic operations:
-//! - `vec.new[T]()` / `vec.with_capacity[T](cap: usize)` -> `Vec[T]` (prefer `[]` / `let xs: Vec[T] = [];`)
-//! - `vec.repeat[T](val: T, count: usize)` -> `Vec[T]`
-//! - `vec.from_array[T, N](arr: Array[T, N])` -> `Vec[T]`
-//! - `len(v)` / `vec.len(v)` -> `usize`, `is_empty(v)` -> `bool`
-//! - `vec.get(v, idx: usize)` -> `Option[T]`
-//! - `vec.push(v, elem)` / `vec.set(v, idx: usize, elem)` / `vec.pop(v)` -> `(Vec[T], Option[T])`
-//! - `vec.update(xs, idx: usize, f: fn(T) -> T)` -> `Vec[T]` (FBIP in-place when `rc == 1`; traps if out of bounds)
-//! - `vec.swap(xs, i: usize, j: usize)` -> `Vec[T]` (FBIP in-place when `rc == 1`; traps if out of bounds)
-//! - `vec.append(xs, ys)` / `vec.reverse(xs)` -> `Vec[T]` (FBIP in-place when `rc == 1`)
-//! - `vec.sort_by_key[T, K: Ord](xs, key: fn(T) -> K)` -> `Vec[T]` (stable sort; FBIP in-place when `rc == 1`)
-//! - `vec.dedup[T: Eq](xs)` -> `Vec[T]` (removes consecutive duplicates; FBIP in-place when `rc == 1`)
-//! - `vec.binary_search[T: Ord](xs, target: T)` -> `Result[usize, usize]`
-//! - `vec.permutations[T](xs)` / `vec.combinations[T](xs, k: usize)` -> `Vec[Vec[T]]`
-//! - `vec.next_permutation[T: Ord](xs)` -> `Option[Vec[T]]` (FBIP in-place when `rc == 1`)
-//! - `vec.slice(v, start: usize, end: usize)` -> `Slice[T]` (see `std.collections.slice`)
+//! without `use` (prefer `[]` for empty vectors; `len(v)` and `is_empty(v)` are
+//! also available as Prelude free functions).
+
+/// Creates an empty `Vec[T]` (prefer `[]` literal syntax).
+///
+/// # Complexity
+/// `O(1)`; performs zero heap allocation until the first push.
+builtin fn new[T]() -> Vec[T];
+
+/// Creates an empty `Vec[T]` with capacity reserved for at least `cap` elements.
+///
+/// # Complexity
+/// `O(1)`; `cap == 0usize` performs zero heap allocation.
+builtin fn with_capacity[T](cap: usize) -> Vec[T];
+
+/// Creates a `Vec[T]` containing `count` copies of `val`.
+///
+/// # Complexity
+/// `O(count)`.
+builtin fn repeat[T](val: T, count: usize) -> Vec[T];
+
+/// Copies fixed-size `Array[T, N]` elements into a newly allocated `Vec[T]`.
+///
+/// # Notes
+/// `N` represents the array length (placeholder generic until `const N: usize`).
+builtin fn from_array[T, N](arr: Array[T, N]) -> Vec[T];
+
+/// Returns the number of elements in `xs` (same as Prelude `len(xs)`).
+///
+/// # Complexity
+/// `O(1)`.
+builtin fn len[T](xs: Vec[T]) -> usize;
+
+/// Returns the element at `idx`, or `None` if `idx >= len(xs)`.
+///
+/// # Complexity
+/// `O(1)`.
+builtin fn get[T](xs: Vec[T], idx: usize) -> Option[T];
+
+/// Appends `elem` to the end of `xs`.
+///
+/// # Complexity
+/// Amortized `O(1)`.
+///
+/// # FBIP
+/// Mutates in-place when `xs` is uniquely owned (`rc == 1`).
+builtin fn push[T](xs: Vec[T], elem: T) -> Vec[T];
+
+/// Replaces the element at `idx` with `elem`.
+///
+/// # Traps
+/// Traps at runtime if `idx >= len(xs)`.
+///
+/// # FBIP
+/// Mutates in-place when `xs` is uniquely owned (`rc == 1`).
+builtin fn set[T](xs: Vec[T], idx: usize, elem: T) -> Vec[T];
+
+/// Removes and returns the last element of `xs`, or `None` if empty.
+///
+/// # Complexity
+/// `O(1)`.
+///
+/// # FBIP
+/// Mutates in-place when `xs` is uniquely owned (`rc == 1`).
+builtin fn pop[T](xs: Vec[T]) -> (Vec[T], Option[T]);
+
+/// Replaces element `xs[idx]` with `f(xs[idx])`.
+///
+/// # Traps
+/// Traps at runtime if `idx >= len(xs)`.
+///
+/// # FBIP
+/// Updates in-place when `xs` is uniquely owned (`rc == 1`).
+builtin fn update[T](xs: Vec[T], idx: usize, f: fn(T) -> T) -> Vec[T];
+
+/// Swaps elements at indices `i` and `j`.
+///
+/// # Traps
+/// Traps at runtime if `i >= len(xs)` or `j >= len(xs)`.
+///
+/// # FBIP
+/// Mutates in-place when `xs` is uniquely owned (`rc == 1`).
+builtin fn swap[T](xs: Vec[T], i: usize, j: usize) -> Vec[T];
+
+/// Appends all elements of `ys` onto the end of `xs`.
+///
+/// # Complexity
+/// `O(len(ys))` amortized.
+///
+/// # FBIP
+/// Extends `xs` in-place when uniquely owned (`rc == 1`).
+builtin fn append[T](xs: Vec[T], ys: Vec[T]) -> Vec[T];
+
+/// Reverses the element order of `xs`.
+///
+/// # Complexity
+/// `O(len(xs))`.
+///
+/// # FBIP
+/// Reverses in-place when `xs` is uniquely owned (`rc == 1`).
+builtin fn reverse[T](xs: Vec[T]) -> Vec[T];
+
+/// Performs a stable sort of `xs` by ascending `key(elem)` under `K: Ord`.
+///
+/// # FBIP
+/// Updates in-place when `xs` is uniquely owned (`rc == 1`).
+builtin fn sort_by_key[T, K: Ord](xs: Vec[T], key: fn(T) -> K) -> Vec[T];
+
+/// Removes consecutive duplicate elements under `T: Eq`.
+///
+/// # Complexity
+/// `O(len(xs))`.
+///
+/// # FBIP
+/// Compacts in-place when `xs` is uniquely owned (`rc == 1`).
+builtin fn dedup[T: Eq](xs: Vec[T]) -> Vec[T];
+
+/// Binary-searches sorted `xs` for `target`, returning `Ok(idx)` or `Err(ins)`.
+///
+/// # Complexity
+/// `O(log(len(xs)))`.
+builtin fn binary_search[T: Ord](xs: Vec[T], target: T) -> Result[usize, usize];
+
+/// Returns all permutations of `xs` as a `Vec[Vec[T]]`.
+builtin fn permutations[T](xs: Vec[T]) -> Vec[Vec[T]];
+
+/// Returns all `k`-element combinations of `xs` in input order.
+builtin fn combinations[T](xs: Vec[T], k: usize) -> Vec[Vec[T]];
+
+/// Advances `xs` to the next lexicographical permutation, or `None` if last.
+///
+/// # FBIP
+/// Permutes in-place when `xs` is uniquely owned (`rc == 1`).
+builtin fn next_permutation[T: Ord](xs: Vec[T]) -> Option[Vec[T]];
+
+/// Returns a zero-copy `Slice[T]` view over `xs[start..end]`.
+///
+/// # Traps
+/// Traps at runtime if `start > end || end > len(xs)`.
+builtin fn slice[T](xs: Vec[T], start: usize, end: usize) -> Slice[T];
 
 /// Returns the sum of all `i64` elements in `xs`.
 ///

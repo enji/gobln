@@ -313,9 +313,9 @@ fn gob_doc_for_grid_uses_width_height_xy_and_row_major() {
   assert!(!names.contains(&"unused_collections_helper"), "unused_collections_helper must be removed");
 
   let md = render_ai_markdown(&stdlib);
-  assert!(md.contains("grid.new[T](width: usize, height: usize, fill: T) -> Grid[T]"));
-  assert!(md.contains("grid.width[T](g: Grid[T]) -> usize"));
-  assert!(md.contains("grid.height[T](g: Grid[T]) -> usize"));
+  assert!(md.contains("builtin fn new[T](width: usize, height: usize, fill: T) -> Grid[T]"));
+  assert!(md.contains("builtin fn width[T](g: Grid[T]) -> usize"));
+  assert!(md.contains("builtin fn height[T](g: Grid[T]) -> usize"));
   assert!(md.contains("y * width + x"));
   assert!(!md.contains("grid.rows"));
   assert!(!md.contains("grid.cols"));

@@ -161,13 +161,9 @@ pub(crate) fn render_enum_decl(e: &EnumDecl) -> String {
   )
 }
 
-/// User-facing declaration line (`builtin fn` is shown as `fn`: call sites are identical).
+/// User-facing declaration line (retaining `builtin fn` to distinguish compiler stubs from pure `.gob` functions).
 fn display_decl(it: &DocItem) -> String {
-  let kw = match it.kind {
-    DocItemKind::BuiltinFn => "fn",
-    other => other.keyword(),
-  };
-  format!("{kw} {}", it.signature)
+  format!("{} {}", it.kind.keyword(), it.signature)
 }
 
 /// Escapes characters that would break a Markdown table-free bullet summary (none needed today,

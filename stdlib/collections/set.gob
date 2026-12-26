@@ -2,15 +2,65 @@
 //!
 //! `set.*` operations are available in the implicit Prelude and via Controlled
 //! First-Argument ADL on `Set[T]`. Import the type with
-//! `use std.collections.set.Set;`.
-//!
-//! Intrinsic operations:
-//! - `set.new[T]()` -> `Set[T]`
-//! - `set.len(s)` / `len(s)` -> `usize`
-//! - `set.insert(s, x)` -> `Set[T]`
-//! - `set.contains(s, x)` -> `bool`
-//! - `set.remove(s, x)` -> `Set[T]`
-//! - `set.to_vec(s)` -> `Vec[T]`
-//! - `set.union(a, b)` -> `Set[T]` (reuses `a` in-place via FBIP when `rc == 1`)
-//! - `set.intersection(a, b)` -> `Set[T]` (`O(min(|a|, |b|))`)
-//! - `set.difference(a, b)` -> `Set[T]` (reuses `a` in-place via FBIP when `rc == 1`)
+//! `use std.collections.set.Set;`. `len(s)` and `is_empty(s)` also work as
+//! Prelude free functions.
+
+/// Creates an empty hash set requiring `T: Eq + Hash`.
+///
+/// # Complexity
+/// `O(1)`; performs zero heap allocation until the first insert.
+builtin fn new[T: Eq + Hash]() -> Set[T];
+
+/// Returns the number of elements in `s` (same as Prelude `len(s)`).
+///
+/// # Complexity
+/// `O(1)`.
+builtin fn len[T](s: Set[T]) -> usize;
+
+/// Inserts `x` into `s` if not already present.
+///
+/// # Complexity
+/// Amortized `O(1)`.
+///
+/// # FBIP
+/// Updates in-place when `s` is uniquely owned (`rc == 1`).
+builtin fn insert[T: Eq + Hash](s: Set[T], x: T) -> Set[T];
+
+/// Returns `true` if `s` contains `x`.
+///
+/// # Complexity
+/// Average `O(1)`.
+builtin fn contains[T](s: Set[T], x: T) -> bool;
+
+/// Removes `x` from `s` if present.
+///
+/// # Complexity
+/// Average `O(1)`.
+///
+/// # FBIP
+/// Updates in-place when `s` is uniquely owned (`rc == 1`).
+builtin fn remove[T](s: Set[T], x: T) -> Set[T];
+
+/// Returns all elements of `s` as a `Vec[T]` in deterministic order.
+///
+/// # Complexity
+/// `O(len(s))`.
+builtin fn to_vec[T](s: Set[T]) -> Vec[T];
+
+/// Returns the union of sets `a` and `b`.
+///
+/// # FBIP
+/// Reuses `a` in-place when uniquely owned (`rc == 1`).
+builtin fn union[T: Eq + Hash](a: Set[T], b: Set[T]) -> Set[T];
+
+/// Returns the intersection of sets `a` and `b`.
+///
+/// # Complexity
+/// `O(min(|a|, |b|))` average.
+builtin fn intersection[T: Eq + Hash](a: Set[T], b: Set[T]) -> Set[T];
+
+/// Returns the elements in `a` that are not present in `b`.
+///
+/// # FBIP
+/// Reuses `a` in-place when uniquely owned (`rc == 1`).
+builtin fn difference[T: Eq + Hash](a: Set[T], b: Set[T]) -> Set[T];

@@ -106,13 +106,123 @@ pub const BUILTIN_FNS: &[BuiltinFnSpec] = &[
   spec("std.string", "starts_with", "starts_with(s: String, prefix: String) -> bool"),
   spec("std.string", "ends_with", "ends_with(s: String, suffix: String) -> bool"),
   spec("std.string", "replace", "replace(s: String, from: String, to: String) -> String"),
-  spec(
-    "std.string",
-    "split_once",
-    "split_once(s: String, sep: String) -> Option[(String, String)]",
-  ),
+  spec("std.string", "len", "len(s: String) -> usize"),
+  spec("std.string", "concat", "concat(a: String, b: String) -> String"),
+  spec("std.string", "eq", "eq(a: String, b: String) -> bool"),
+  spec("std.string", "split_once", "split_once(s: String, sep: String) -> Option[(String, String)]"),
   spec("std.string", "strip_prefix", "strip_prefix(s: String, prefix: String) -> Option[String]"),
   spec("std.string", "strip_suffix", "strip_suffix(s: String, suffix: String) -> Option[String]"),
+  // Module-qualified error constructors (`std.error`, not in Prelude).
+  spec("std.error", "new", "new(kind: ErrorKind, message: String) -> Error"),
+  spec("std.error", "other", "other(message: String) -> Error"),
+  // Explicit IEEE 754 floating-point intrinsics (`std.float`, overloaded on `f32`/`f64`, not in Prelude).
+  spec("std.float", "is_nan", "is_nan(x: f32) -> bool"),
+  spec("std.float", "is_nan", "is_nan(x: f64) -> bool"),
+  spec("std.float", "is_finite", "is_finite(x: f32) -> bool"),
+  spec("std.float", "is_finite", "is_finite(x: f64) -> bool"),
+  spec("std.float", "ieee_eq", "ieee_eq(a: f32, b: f32) -> bool"),
+  spec("std.float", "ieee_eq", "ieee_eq(a: f64, b: f64) -> bool"),
+  spec("std.float", "minimum", "minimum(a: f32, b: f32) -> f32"),
+  spec("std.float", "minimum", "minimum(a: f64, b: f64) -> f64"),
+  spec("std.float", "maximum", "maximum(a: f32, b: f32) -> f32"),
+  spec("std.float", "maximum", "maximum(a: f64, b: f64) -> f64"),
+  spec("std.float", "clamp", "clamp(x: f32, lo: f32, hi: f32) -> f32"),
+  spec("std.float", "clamp", "clamp(x: f64, lo: f64, hi: f64) -> f64"),
+  // Collection intrinsics (`std.collections.*`, module-qualified; not added as Prelude free functions).
+  // `std.collections.vec`:
+  spec("std.collections.vec", "new", "new[T]() -> Vec[T]"),
+  spec("std.collections.vec", "with_capacity", "with_capacity[T](cap: usize) -> Vec[T]"),
+  spec("std.collections.vec", "repeat", "repeat[T](val: T, count: usize) -> Vec[T]"),
+  spec("std.collections.vec", "from_array", "from_array[T, N](arr: Array[T, N]) -> Vec[T]"),
+  spec("std.collections.vec", "len", "len[T](xs: Vec[T]) -> usize"),
+  spec("std.collections.vec", "get", "get[T](xs: Vec[T], idx: usize) -> Option[T]"),
+  spec("std.collections.vec", "push", "push[T](xs: Vec[T], elem: T) -> Vec[T]"),
+  spec("std.collections.vec", "set", "set[T](xs: Vec[T], idx: usize, elem: T) -> Vec[T]"),
+  spec("std.collections.vec", "pop", "pop[T](xs: Vec[T]) -> (Vec[T], Option[T])"),
+  spec("std.collections.vec", "update", "update[T](xs: Vec[T], idx: usize, f: fn(T) -> T) -> Vec[T]"),
+  spec("std.collections.vec", "swap", "swap[T](xs: Vec[T], i: usize, j: usize) -> Vec[T]"),
+  spec("std.collections.vec", "append", "append[T](xs: Vec[T], ys: Vec[T]) -> Vec[T]"),
+  spec("std.collections.vec", "reverse", "reverse[T](xs: Vec[T]) -> Vec[T]"),
+  spec("std.collections.vec", "sort_by_key", "sort_by_key[T, K: Ord](xs: Vec[T], key: fn(T) -> K) -> Vec[T]"),
+  spec("std.collections.vec", "dedup", "dedup[T: Eq](xs: Vec[T]) -> Vec[T]"),
+  spec("std.collections.vec", "binary_search", "binary_search[T: Ord](xs: Vec[T], target: T) -> Result[usize, usize]"),
+  spec("std.collections.vec", "permutations", "permutations[T](xs: Vec[T]) -> Vec[Vec[T]]"),
+  spec("std.collections.vec", "combinations", "combinations[T](xs: Vec[T], k: usize) -> Vec[Vec[T]]"),
+  spec("std.collections.vec", "next_permutation", "next_permutation[T: Ord](xs: Vec[T]) -> Option[Vec[T]]"),
+  spec("std.collections.vec", "slice", "slice[T](xs: Vec[T], start: usize, end: usize) -> Slice[T]"),
+  // `std.collections.slice`:
+  spec("std.collections.slice", "len", "len[T](s: Slice[T]) -> usize"),
+  spec("std.collections.slice", "is_empty", "is_empty[T](s: Slice[T]) -> bool"),
+  spec("std.collections.slice", "get", "get[T](s: Slice[T], idx: usize) -> Option[T]"),
+  spec("std.collections.slice", "slice", "slice[T](s: Slice[T], start: usize, end: usize) -> Slice[T]"),
+  spec("std.collections.slice", "to_vec", "to_vec[T](s: Slice[T]) -> Vec[T]"),
+  // `std.collections.array`:
+  spec("std.collections.array", "len", "len[T, N](arr: Array[T, N]) -> usize"),
+  spec("std.collections.array", "get", "get[T, N](arr: Array[T, N], idx: usize) -> T"),
+  spec("std.collections.array", "set", "set[T, N](arr: Array[T, N], idx: usize, val: T) -> Array[T, N]"),
+  spec("std.collections.array", "from_vec", "from_vec[T, N](xs: Vec[T]) -> Option[Array[T, N]]"),
+  // `std.collections.map`:
+  spec("std.collections.map", "new", "new[K: Eq + Hash, V]() -> Map[K, V]"),
+  spec("std.collections.map", "len", "len[K, V](m: Map[K, V]) -> usize"),
+  spec("std.collections.map", "insert", "insert[K: Eq + Hash, V](m: Map[K, V], k: K, v: V) -> Map[K, V]"),
+  spec("std.collections.map", "get", "get[K, V](m: Map[K, V], k: K) -> Option[V]"),
+  spec("std.collections.map", "contains", "contains[K, V](m: Map[K, V], k: K) -> bool"),
+  spec("std.collections.map", "remove", "remove[K, V](m: Map[K, V], k: K) -> Map[K, V]"),
+  spec("std.collections.map", "keys", "keys[K, V](m: Map[K, V]) -> Vec[K]"),
+  spec("std.collections.map", "values", "values[K, V](m: Map[K, V]) -> Vec[V]"),
+  spec("std.collections.map", "update", "update[K: Eq + Hash, V](m: Map[K, V], k: K, default: V, f: fn(V) -> V) -> Map[K, V]"),
+  // `std.collections.set`:
+  spec("std.collections.set", "new", "new[T: Eq + Hash]() -> Set[T]"),
+  spec("std.collections.set", "len", "len[T](s: Set[T]) -> usize"),
+  spec("std.collections.set", "insert", "insert[T: Eq + Hash](s: Set[T], x: T) -> Set[T]"),
+  spec("std.collections.set", "contains", "contains[T](s: Set[T], x: T) -> bool"),
+  spec("std.collections.set", "remove", "remove[T](s: Set[T], x: T) -> Set[T]"),
+  spec("std.collections.set", "to_vec", "to_vec[T](s: Set[T]) -> Vec[T]"),
+  spec("std.collections.set", "union", "union[T: Eq + Hash](a: Set[T], b: Set[T]) -> Set[T]"),
+  spec("std.collections.set", "intersection", "intersection[T: Eq + Hash](a: Set[T], b: Set[T]) -> Set[T]"),
+  spec("std.collections.set", "difference", "difference[T: Eq + Hash](a: Set[T], b: Set[T]) -> Set[T]"),
+  // `std.collections.sorted_map`:
+  spec("std.collections.sorted_map", "new", "new[K: Ord, V]() -> SortedMap[K, V]"),
+  spec("std.collections.sorted_map", "len", "len[K, V](m: SortedMap[K, V]) -> usize"),
+  spec("std.collections.sorted_map", "insert", "insert[K, V](m: SortedMap[K, V], k: K, v: V) -> SortedMap[K, V]"),
+  spec("std.collections.sorted_map", "get", "get[K, V](m: SortedMap[K, V], k: K) -> Option[V]"),
+  spec("std.collections.sorted_map", "min_key", "min_key[K, V](m: SortedMap[K, V]) -> Option[K]"),
+  spec("std.collections.sorted_map", "keys", "keys[K, V](m: SortedMap[K, V]) -> Vec[K]"),
+  // `std.collections.deque`:
+  spec("std.collections.deque", "new", "new[T]() -> Deque[T]"),
+  spec("std.collections.deque", "len", "len[T](dq: Deque[T]) -> usize"),
+  spec("std.collections.deque", "push_back", "push_back[T](dq: Deque[T], val: T) -> Deque[T]"),
+  spec("std.collections.deque", "push_front", "push_front[T](dq: Deque[T], val: T) -> Deque[T]"),
+  spec("std.collections.deque", "pop_front", "pop_front[T](dq: Deque[T]) -> (Deque[T], Option[T])"),
+  spec("std.collections.deque", "pop_back", "pop_back[T](dq: Deque[T]) -> (Deque[T], Option[T])"),
+  spec("std.collections.deque", "get", "get[T](dq: Deque[T], idx: usize) -> Option[T]"),
+  // `std.collections.heap`:
+  spec("std.collections.heap", "new", "new[T: Ord]() -> Heap[T]"),
+  spec("std.collections.heap", "len", "len[T](h: Heap[T]) -> usize"),
+  spec("std.collections.heap", "push", "push[T](h: Heap[T], val: T) -> Heap[T]"),
+  spec("std.collections.heap", "peek", "peek[T](h: Heap[T]) -> Option[T]"),
+  spec("std.collections.heap", "pop", "pop[T](h: Heap[T]) -> (Heap[T], Option[T])"),
+  // `std.collections.grid`:
+  spec("std.collections.grid", "new", "new[T](width: usize, height: usize, fill: T) -> Grid[T]"),
+  spec("std.collections.grid", "width", "width[T](g: Grid[T]) -> usize"),
+  spec("std.collections.grid", "height", "height[T](g: Grid[T]) -> usize"),
+  spec("std.collections.grid", "get", "get[T](g: Grid[T], x: usize, y: usize) -> Option[T]"),
+  spec("std.collections.grid", "set", "set[T](g: Grid[T], x: usize, y: usize, val: T) -> Grid[T]"),
+  spec("std.collections.grid", "coords", "coords[T](g: Grid[T]) -> Vec[(usize, usize)]"),
+  spec("std.collections.grid", "entries", "entries[T](g: Grid[T]) -> Vec[(usize, usize, T)]"),
+  // `std.collections.arena`:
+  spec("std.collections.arena", "new", "new[T]() -> Arena[T]"),
+  spec("std.collections.arena", "len", "len[T](a: Arena[T]) -> usize"),
+  spec("std.collections.arena", "alloc", "alloc[T](a: Arena[T], val: T) -> (Arena[T], Id[T])"),
+  spec("std.collections.arena", "get", "get[T](a: Arena[T], id: Id[T]) -> T"),
+  spec("std.collections.arena", "set", "set[T](a: Arena[T], id: Id[T], val: T) -> Arena[T]"),
+  // `std.collections.nonempty`:
+  spec("std.collections.nonempty", "new", "new[T](head: T, tail: Vec[T]) -> NonEmpty[T]"),
+  spec("std.collections.nonempty", "from_vec", "from_vec[T](xs: Vec[T]) -> Option[NonEmpty[T]]"),
+  spec("std.collections.nonempty", "head", "head[T](ne: NonEmpty[T]) -> T"),
+  spec("std.collections.nonempty", "len", "len[T](ne: NonEmpty[T]) -> usize"),
+  spec("std.collections.nonempty", "push", "push[T](ne: NonEmpty[T], val: T) -> NonEmpty[T]"),
+  spec("std.collections.nonempty", "get", "get[T](ne: NonEmpty[T], idx: usize) -> Option[T]"),
   // HTML DSL element builders (imported via `use std.html.{...}`, not in Prelude).
   spec("std.html", "div", "div[C](attrs: C, children: fn() -> () with(Html)) with(Html)"),
   spec("std.html", "h1", "h1[C](attrs: C, children: fn() -> () with(Html)) with(Html)"),
@@ -251,7 +361,10 @@ pub fn prelude_symbols() -> Vec<PreludeSymbol> {
           && b.module != "std.math"
           && b.module != "std.bigint"
           && b.module != "std.hasher"
+          && b.module != "std.float"
+          && !b.module.starts_with("std.collections.")
           && !(b.module == "std.string" && b.name != "to_string")
+          && !(b.module == "std.error" && matches!(b.name, "new" | "other"))
       })
       .map(|b| prelude(b.module, b.name, PreludeKind::Fn)),
   );
@@ -320,8 +433,18 @@ mod tests {
         format!("use std.bigint.{{BigInt, {}}};\nfn probe() {{\n  let _x = {}();\n}}\n", b.name, b.name)
       } else if b.module == "std.hasher" {
         format!("fn probe() {{\n  let _x = hasher.{}();\n}}\n", b.name)
+      } else if b.module == "std.float" {
+        format!("use std.float;\nfn probe() {{\n  let _x = float.{}();\n}}\n", b.name)
+      } else if b.module == "std.error" && matches!(b.name, "new" | "other") {
+        format!("use std.error;\nfn probe() {{\n  let _x = error.{}();\n}}\n", b.name)
       } else if b.module == "std.string" && b.name != "to_string" {
-        format!("use std.string.{};\nfn probe() {{\n  let _x = {}();\n}}\n", b.name, b.name)
+        if matches!(b.name, "len" | "concat" | "eq") {
+          format!("use std.string;\nfn probe() {{\n  let _x = string.{}();\n}}\n", b.name)
+        } else {
+          format!("use std.string.{};\nfn probe() {{\n  let _x = {}();\n}}\n", b.name, b.name)
+        }
+      } else if let Some(sub) = b.module.strip_prefix("std.collections.") {
+        format!("use {};\nfn probe() {{\n  let _x = {sub}.{}();\n}}\n", b.module, b.name)
       } else {
         format!("fn probe() with(Diverge) {{\n  let _x = {}();\n}}\n", b.name)
       };

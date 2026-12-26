@@ -6,11 +6,36 @@
 //! `array.from_vec` `Some`, with zero allocation on `None`) are heap RC-promoted.
 //! Direct `Array[fn(...) -> ..., N]` is rejected at parse time (`E0101_UNEXPECTED_TOKEN`).
 
-// Intrinsic operations:
-//   len(arr) / array.len(arr)     -> usize (compile-time constant N)
-//   array.get(arr, idx: usize)    -> T     (static bounds check elision for const idx)
-//   array.set(arr, idx: usize, v) -> Array[T, N]
-//   array.from_vec[N](vec)        -> Option[Array[T, N]]
+/// Returns the fixed length `N` of `arr` (same as Prelude `len(arr)`).
+///
+/// # Notes
+/// `N` represents the array length (placeholder generic until `const N: usize`).
+builtin fn len[T, N](arr: Array[T, N]) -> usize;
+
+/// Returns the element at `idx` (elides bounds check for constant `idx < N`).
+///
+/// # Traps
+/// Traps at runtime if `idx >= N`.
+///
+/// # Notes
+/// `N` represents the array length (placeholder generic until `const N: usize`).
+builtin fn get[T, N](arr: Array[T, N], idx: usize) -> T;
+
+/// Returns an `Array[T, N]` with index `idx` replaced by `val`.
+///
+/// # Traps
+/// Traps at runtime if `idx >= N`.
+///
+/// # Notes
+/// `N` represents the array length (placeholder generic until `const N: usize`).
+builtin fn set[T, N](arr: Array[T, N], idx: usize, val: T) -> Array[T, N];
+
+/// Converts `xs` into `Some(Array[T, N])` if `len(xs) == N`, else `None`.
+///
+/// # Notes
+/// Call with a const length (`array.from_vec[3](xs)`). Performs zero heap
+/// allocation on `None`; `N` is a placeholder generic until `const N: usize`.
+builtin fn from_vec[T, N](xs: Vec[T]) -> Option[Array[T, N]];
 
 /// Returns `true` when an array length `n` is zero.
 fn array_is_empty_len(n: usize) -> bool {

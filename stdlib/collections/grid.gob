@@ -9,15 +9,51 @@
 //! Direct `fn(...)` elements are rejected on `grid.new` and `grid.set` with
 //! `E0208_INVALID_OPERATION` (wrapping structs holding `fn(...)` remain allowed
 //! and drop via `drop_fn`).
-//!
-//! Intrinsic operations:
-//! - `grid.new[T](width: usize, height: usize, fill: T) -> Grid[T]` (row-major `width * height` cells; traps if dimensions or byte size overflow)
-//! - `grid.width[T](g: Grid[T]) -> usize` (horizontal extent)
-//! - `grid.height[T](g: Grid[T]) -> usize` (vertical extent)
-//! - `grid.get[T](g: Grid[T], x: usize, y: usize) -> Option[T]` (`x` in `0..width`, `y` in `0..height`, row-major `y * width + x`; returns `None` if out of bounds)
-//! - `grid.set[T](g: Grid[T], x: usize, y: usize, val: T) -> Grid[T]` (`x` in `0..width`, `y` in `0..height`, row-major `y * width + x`; FBIP in-place when `rc == 1`; traps if out of bounds)
-//! - `grid.coords[T](g: Grid[T]) -> Vec[(usize, usize)]` (zero-allocation fused source yielding `(x, y)` tuples in row-major order: outer `y` in `0..height`, inner `x` in `0..width`)
-//! - `grid.entries[T](g: Grid[T]) -> Vec[(usize, usize, T)]` (zero-allocation fused source yielding `(x, y, val)` triples in a single row-major pass without per-cell bounds checks)
+
+/// Creates a row-major `width * height` grid filled with `fill`.
+///
+/// # Traps
+/// Traps at runtime if `width * height` or the backing byte size overflows.
+builtin fn new[T](width: usize, height: usize, fill: T) -> Grid[T];
+
+/// Returns the horizontal extent (`width`) of `g`.
+///
+/// # Complexity
+/// `O(1)`.
+builtin fn width[T](g: Grid[T]) -> usize;
+
+/// Returns the vertical extent (`height`) of `g`.
+///
+/// # Complexity
+/// `O(1)`.
+builtin fn height[T](g: Grid[T]) -> usize;
+
+/// Returns the cell at `(x, y)`, or `None` if out of bounds.
+///
+/// # Notes
+/// Uses row-major layout (`index = y * width + x`) with `x < width`, `y < height`.
+builtin fn get[T](g: Grid[T], x: usize, y: usize) -> Option[T];
+
+/// Replaces cell `(x, y)` with `val`.
+///
+/// # Traps
+/// Traps at runtime if `x >= width` or `y >= height`.
+///
+/// # FBIP
+/// Mutates in-place when `g` is uniquely owned (`rc == 1`).
+builtin fn set[T](g: Grid[T], x: usize, y: usize, val: T) -> Grid[T];
+
+/// Yields `(x, y)` coordinates in row-major order (fuses without allocation).
+///
+/// # Notes
+/// Outer loop iterates `y` in `0..height`; inner loop iterates `x` in `0..width`.
+builtin fn coords[T](g: Grid[T]) -> Vec[(usize, usize)];
+
+/// Yields `(x, y, val)` triples in row-major order without bounds checks.
+///
+/// # Notes
+/// Zero-allocation fused iteration source scanning backing storage directly.
+builtin fn entries[T](g: Grid[T]) -> Vec[(usize, usize, T)];
 
 /// Returns the total number of cells (`g.width() * g.height()`) in `g`.
 ///

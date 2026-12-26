@@ -47,24 +47,24 @@ Its runtime archive (`libgobln_rt_bigint.a` on native, or conditional Wasm helpe
 `BigInt` implements Gobln's closed built-in traits: `Eq`, `Ord`, `Hash`, `Show`, `Numeric`
 (`+`, `-`, `*`, `/`, `%`, unary `-`, `sum`, `product`), `Parse`, and `ParseRadix`.
 
-- `fn from_i64(n: i64) -> BigInt` — Converts a signed 64-bit integer into an arbitrary-precision `BigInt`.
-- `fn from_u64(n: u64) -> BigInt` — Converts an unsigned 64-bit integer into an arbitrary-precision `BigInt`.
-- `fn to_i64(n: BigInt) -> Option[i64]` — Narrowing conversion to `i64`, returning `None` if out of `i64` range.
-- `fn to_u64(n: BigInt) -> Option[u64]` — Narrowing conversion to `u64`, returning `None` if negative or `> u64::MAX`.
-- `fn to_f64(n: BigInt) -> f64` — Converts `n` to the nearest IEEE 754 `f64` (returning `±Inf` on overflow).
-- `fn add(a: BigInt, b: BigInt) -> BigInt` — Returns the arbitrary-precision sum `a + b`.
-- `fn sub(a: BigInt, b: BigInt) -> BigInt` — Returns the arbitrary-precision difference `a - b`.
-- `fn mul(a: BigInt, b: BigInt) -> BigInt` — Returns the arbitrary-precision product `a * b`.
-- `fn div(a: BigInt, b: BigInt) -> BigInt` — Returns the truncated integer quotient `a / b` (rounded toward zero).
-- `fn rem(a: BigInt, b: BigInt) -> BigInt` — Returns the truncated integer remainder `a % b`.
-- `fn neg(a: BigInt) -> BigInt` — Returns the arithmetic negation `-a`.
-- `fn abs(a: BigInt) -> BigInt` — Returns the absolute value `|a|`.
-- `fn pow(base: BigInt, exp: u32) -> BigInt` — Raises `base` to the unsigned 32-bit exponent `exp` (`0^0 == 1`).
-- `fn gcd(a: BigInt, b: BigInt) -> BigInt` — Returns the non-negative greatest common divisor of `a` and `b`.
-- `fn mod_pow(base: BigInt, exp: BigInt, modulus: BigInt) -> BigInt` — Computes `base^exp mod modulus` in `[0, modulus)` via binary exponentiation.
-- `fn bit_len(n: BigInt) -> u64` — Returns the minimum number of bits needed to represent `|n|` (`0u64` for zero).
-- `fn signum(n: BigInt) -> i32` — Returns the sign of `n`: `-1i32`, `0i32`, or `1i32`.
-- `fn is_zero(n: BigInt) -> bool` — Returns `true` if `n` is equal to zero.
+- `builtin fn from_i64(n: i64) -> BigInt` — Converts a signed 64-bit integer into an arbitrary-precision `BigInt`.
+- `builtin fn from_u64(n: u64) -> BigInt` — Converts an unsigned 64-bit integer into an arbitrary-precision `BigInt`.
+- `builtin fn to_i64(n: BigInt) -> Option[i64]` — Narrowing conversion to `i64`, returning `None` if out of `i64` range.
+- `builtin fn to_u64(n: BigInt) -> Option[u64]` — Narrowing conversion to `u64`, returning `None` if negative or `> u64::MAX`.
+- `builtin fn to_f64(n: BigInt) -> f64` — Converts `n` to the nearest IEEE 754 `f64` (returning `±Inf` on overflow).
+- `builtin fn add(a: BigInt, b: BigInt) -> BigInt` — Returns the arbitrary-precision sum `a + b`.
+- `builtin fn sub(a: BigInt, b: BigInt) -> BigInt` — Returns the arbitrary-precision difference `a - b`.
+- `builtin fn mul(a: BigInt, b: BigInt) -> BigInt` — Returns the arbitrary-precision product `a * b`.
+- `builtin fn div(a: BigInt, b: BigInt) -> BigInt` — Returns the truncated integer quotient `a / b` (rounded toward zero).
+- `builtin fn rem(a: BigInt, b: BigInt) -> BigInt` — Returns the truncated integer remainder `a % b`.
+- `builtin fn neg(a: BigInt) -> BigInt` — Returns the arithmetic negation `-a`.
+- `builtin fn abs(a: BigInt) -> BigInt` — Returns the absolute value `|a|`.
+- `builtin fn pow(base: BigInt, exp: u32) -> BigInt` — Raises `base` to the unsigned 32-bit exponent `exp` (`0^0 == 1`).
+- `builtin fn gcd(a: BigInt, b: BigInt) -> BigInt` — Returns the non-negative greatest common divisor of `a` and `b`.
+- `builtin fn mod_pow(base: BigInt, exp: BigInt, modulus: BigInt) -> BigInt` — Computes `base^exp mod modulus` in `[0, modulus)` via binary exponentiation.
+- `builtin fn bit_len(n: BigInt) -> u64` — Returns the minimum number of bits needed to represent `|n|` (`0u64` for zero).
+- `builtin fn signum(n: BigInt) -> i32` — Returns the sign of `n`: `-1i32`, `0i32`, or `1i32`.
+- `builtin fn is_zero(n: BigInt) -> bool` — Returns `true` if `n` is equal to zero.
 
 ## `std.cmdopt`
 
@@ -133,18 +133,17 @@ Declarative command-line argument, option, flag, and subcommand parser.
 Deterministic append-only generational arena (`Arena[T]`) and typed handle (`Id[T]`).
 
 Import with `use std.collections.arena.{self, Arena, Id};` or `use std.collections.arena.{Arena, Id};`
-(type positions also accept `arena.Arena[T]` and `arena.Id[T]` once imported).
+(type positions also accept `arena.Arena[T]` and `arena.Id[T]` once imported;
+`len(a)` also works as a Prelude free function).
 Lengths are `usize`. All receiver operations also work via Controlled First-Argument ADL.
 Because `Arena[T]` is append-only (no `remove`), `arena.get` returns `T` directly rather than `Option[T]`.
 (`contains` and `get_or` are omitted because handles remain valid and `get` is infallible for live handles.)
 
-Intrinsic operations:
-- `arena.new[T]() -> Arena[T]`
-- `arena.len[T](a: Arena[T]) -> usize` (or `len(a)`)
-- `arena.alloc[T](a: Arena[T], val: T) -> (Arena[T], Id[T])`
-- `arena.get[T](a: Arena[T], id: Id[T]) -> T`
-- `arena.set[T](a: Arena[T], id: Id[T], val: T) -> Arena[T]`
-
+- `builtin fn new[T]() -> Arena[T]` — Creates an empty append-only generational arena.
+- `builtin fn len[T](a: Arena[T]) -> usize` — Returns the number of allocated slots in `a` (same as Prelude `len(a)`).
+- `builtin fn alloc[T](a: Arena[T], val: T) -> (Arena[T], Id[T])` — Appends `val` to `a`, returning the updated arena and its handle `Id[T]`.
+- `builtin fn get[T](a: Arena[T], id: Id[T]) -> T` — Returns the value stored at live handle `id`.
+- `builtin fn set[T](a: Arena[T], id: Id[T], val: T) -> Arena[T]` — Replaces the value stored at handle `id` with `val`.
 - `fn is_empty[T](a: Arena[T]) -> bool` — Returns `true` if `a` contains no allocated slots.
 
 ## `std.collections.array`
@@ -157,6 +156,10 @@ sentinel; RC elements dropped on scope exit); escaping arrays (including
 `array.from_vec` `Some`, with zero allocation on `None`) are heap RC-promoted.
 Direct `Array[fn(...) -> ..., N]` is rejected at parse time (`E0101_UNEXPECTED_TOKEN`).
 
+- `builtin fn len[T, N](arr: Array[T, N]) -> usize` — Returns the fixed length `N` of `arr` (same as Prelude `len(arr)`).
+- `builtin fn get[T, N](arr: Array[T, N], idx: usize) -> T` — Returns the element at `idx` (elides bounds check for constant `idx < N`).
+- `builtin fn set[T, N](arr: Array[T, N], idx: usize, val: T) -> Array[T, N]` — Returns an `Array[T, N]` with index `idx` replaced by `val`.
+- `builtin fn from_vec[T, N](xs: Vec[T]) -> Option[Array[T, N]]` — Converts `xs` into `Some(Array[T, N])` if `len(xs) == N`, else `None`.
 - `fn array_is_empty_len(n: usize) -> bool` — Returns `true` when an array length `n` is zero.
 
 ## `std.collections.bitset`
@@ -188,18 +191,17 @@ All `BitSet` operations also work via Controlled First-Argument ADL
 Deterministic, GC-free FBIP double-ended queue (`Deque[T]`).
 
 Import with `use std.collections.deque.{self, Deque};` or `use std.collections.deque.Deque;`
-(type positions also accept `deque.Deque[T]` once imported).
+(type positions also accept `deque.Deque[T]` once imported;
+`len(dq)` also works as a Prelude free function).
 Lengths and indices are `usize`. All receiver operations also work via Controlled First-Argument ADL.
 
-Intrinsic operations:
-- `deque.new[T]() -> Deque[T]`
-- `deque.len[T](dq: Deque[T]) -> usize` (or `len(dq)`)
-- `deque.push_back[T](dq: Deque[T], val: T) -> Deque[T]`
-- `deque.push_front[T](dq: Deque[T], val: T) -> Deque[T]`
-- `deque.pop_front[T](dq: Deque[T]) -> (Deque[T], Option[T])`
-- `deque.pop_back[T](dq: Deque[T]) -> (Deque[T], Option[T])`
-- `deque.get[T](dq: Deque[T], idx: usize) -> Option[T]` (returns `None` if out of bounds)
-
+- `builtin fn new[T]() -> Deque[T]` — Creates an empty double-ended queue.
+- `builtin fn len[T](dq: Deque[T]) -> usize` — Returns the number of elements in `dq` (same as Prelude `len(dq)`).
+- `builtin fn push_back[T](dq: Deque[T], val: T) -> Deque[T]` — Appends `val` to the back of `dq`.
+- `builtin fn push_front[T](dq: Deque[T], val: T) -> Deque[T]` — Prepends `val` to the front of `dq`.
+- `builtin fn pop_front[T](dq: Deque[T]) -> (Deque[T], Option[T])` — Removes and returns the front element of `dq`, or `None` if empty.
+- `builtin fn pop_back[T](dq: Deque[T]) -> (Deque[T], Option[T])` — Removes and returns the back element of `dq`, or `None` if empty.
+- `builtin fn get[T](dq: Deque[T], idx: usize) -> Option[T]` — Returns the element at index `idx`, or `None` if `idx >= len(dq)`.
 - `fn is_empty[T](dq: Deque[T]) -> bool` — Returns `true` if `dq` contains no elements.
 - `fn front[T](dq: Deque[T]) -> Option[T]` — Returns the first element of `dq`, or `None` if empty.
 - `fn back[T](dq: Deque[T]) -> Option[T]` — Returns the last element of `dq`, or `None` if empty.
@@ -219,15 +221,13 @@ Direct `fn(...)` elements are rejected on `grid.new` and `grid.set` with
 `E0208_INVALID_OPERATION` (wrapping structs holding `fn(...)` remain allowed
 and drop via `drop_fn`).
 
-Intrinsic operations:
-- `grid.new[T](width: usize, height: usize, fill: T) -> Grid[T]` (row-major `width * height` cells; traps if dimensions or byte size overflow)
-- `grid.width[T](g: Grid[T]) -> usize` (horizontal extent)
-- `grid.height[T](g: Grid[T]) -> usize` (vertical extent)
-- `grid.get[T](g: Grid[T], x: usize, y: usize) -> Option[T]` (`x` in `0..width`, `y` in `0..height`, row-major `y * width + x`; returns `None` if out of bounds)
-- `grid.set[T](g: Grid[T], x: usize, y: usize, val: T) -> Grid[T]` (`x` in `0..width`, `y` in `0..height`, row-major `y * width + x`; FBIP in-place when `rc == 1`; traps if out of bounds)
-- `grid.coords[T](g: Grid[T]) -> Vec[(usize, usize)]` (zero-allocation fused source yielding `(x, y)` tuples in row-major order: outer `y` in `0..height`, inner `x` in `0..width`)
-- `grid.entries[T](g: Grid[T]) -> Vec[(usize, usize, T)]` (zero-allocation fused source yielding `(x, y, val)` triples in a single row-major pass without per-cell bounds checks)
-
+- `builtin fn new[T](width: usize, height: usize, fill: T) -> Grid[T]` — Creates a row-major `width * height` grid filled with `fill`.
+- `builtin fn width[T](g: Grid[T]) -> usize` — Returns the horizontal extent (`width`) of `g`.
+- `builtin fn height[T](g: Grid[T]) -> usize` — Returns the vertical extent (`height`) of `g`.
+- `builtin fn get[T](g: Grid[T], x: usize, y: usize) -> Option[T]` — Returns the cell at `(x, y)`, or `None` if out of bounds.
+- `builtin fn set[T](g: Grid[T], x: usize, y: usize, val: T) -> Grid[T]` — Replaces cell `(x, y)` with `val`.
+- `builtin fn coords[T](g: Grid[T]) -> Vec[(usize, usize)]` — Yields `(x, y)` coordinates in row-major order (fuses without allocation).
+- `builtin fn entries[T](g: Grid[T]) -> Vec[(usize, usize, T)]` — Yields `(x, y, val)` triples in row-major order without bounds checks.
 - `fn len[T](g: Grid[T]) -> usize` — Returns the total number of cells (`g.width() * g.height()`) in `g`.
 - `fn is_empty[T](g: Grid[T]) -> bool` — Returns `true` if `g` has zero width or zero height.
 - `fn in_bounds[T](g: Grid[T], x: usize, y: usize) -> bool` — Returns `true` if coordinate `(x, y)` lies within `x < width && y < height`.
@@ -242,7 +242,8 @@ Intrinsic operations:
 Deterministic, GC-free FBIP binary min-heap (`Heap[T]`).
 
 Import with `use std.collections.heap.{self, Heap};` or `use std.collections.heap.Heap;`
-(type positions also accept `heap.Heap[T]` once imported).
+(type positions also accept `heap.Heap[T]` once imported;
+`len(h)` also works as a Prelude free function).
 Lengths are `usize`. All receiver operations also work via Controlled First-Argument ADL.
 Compares scalar element values directly. `heap.new` and `heap.push` enforce
 `E0208_INVALID_OPERATION` allowing only signed-`i64`-safe scalar `Ord` types
@@ -250,13 +251,11 @@ Compares scalar element values directly. `heap.new` and `heap.push` enforce
 `f64`, `usize`, `fn(...)`, structs, enums, or generic `Ord`, use
 `std.collections.priority_queue.PriorityQueue[T]`.
 
-Intrinsic operations:
-- `heap.new[T]() -> Heap[T]`
-- `heap.len[T](h: Heap[T]) -> usize` (or `len(h)`)
-- `heap.push[T](h: Heap[T], val: T) -> Heap[T]`
-- `heap.peek[T](h: Heap[T]) -> Option[T]`
-- `heap.pop[T](h: Heap[T]) -> (Heap[T], Option[T])`
-
+- `builtin fn new[T: Ord]() -> Heap[T]` — Creates an empty binary min-heap for signed-`i64`-safe scalar `Ord` types.
+- `builtin fn len[T](h: Heap[T]) -> usize` — Returns the number of elements in `h` (same as Prelude `len(h)`).
+- `builtin fn push[T](h: Heap[T], val: T) -> Heap[T]` — Inserts `val` into min-heap `h`.
+- `builtin fn peek[T](h: Heap[T]) -> Option[T]` — Returns the minimum element in `h` without removing it, or `None` if empty.
+- `builtin fn pop[T](h: Heap[T]) -> (Heap[T], Option[T])` — Removes and returns the minimum element in `h`, or `None` if empty.
 - `fn is_empty[T](h: Heap[T]) -> bool` — Returns `true` if `h` contains no elements.
 - `fn peek_or[T](h: Heap[T], default: T) -> T` — Returns the minimum element in `h`, or `default` if `h` is empty.
 
@@ -266,37 +265,34 @@ Deterministic, GC-free FBIP flat hash map (`Map[K, V]`).
 
 `map.*` operations are available in the implicit Prelude and via Controlled
 First-Argument ADL on `Map[K, V]`. Import the type with
-`use std.collections.map.Map;`.
+`use std.collections.map.Map;`. `len(m)` and `is_empty(m)` also work as
+Prelude free functions.
 
-Intrinsic operations:
-- `map.new[K, V]()` -> `Map[K, V]`
-- `map.len(m)` / `len(m)` -> `usize`
-- `map.insert(m, k, v)` -> `Map[K, V]`
-- `map.get(m, k)` -> `Option[V]`
-- `map.contains(m, k)` -> `bool`
-- `map.remove(m, k)` -> `Map[K, V]`
-- `map.keys(m)` -> `Vec[K]`
-- `map.values(m)` -> `Vec[V]`
-- `map.update(m, k, default, f: fn(V) -> V)` -> `Map[K, V]` (inserts `default` when absent without calling `f`; replaces existing `v` with `f(v)` and drops `default` when present; propagates effects on `f`; FBIP in-place when `rc == 1`)
-
-_No documented declarations._
+- `builtin fn new[K: Eq + Hash, V]() -> Map[K, V]` — Creates an empty hash map requiring `K: Eq + Hash`.
+- `builtin fn len[K, V](m: Map[K, V]) -> usize` — Returns the number of entries in `m` (same as Prelude `len(m)`).
+- `builtin fn insert[K: Eq + Hash, V](m: Map[K, V], k: K, v: V) -> Map[K, V]` — Inserts or overwrites `(k, v)` in `m`.
+- `builtin fn get[K, V](m: Map[K, V], k: K) -> Option[V]` — Returns the value associated with `k`, or `None` if absent.
+- `builtin fn contains[K, V](m: Map[K, V], k: K) -> bool` — Returns `true` if `m` contains an entry for `k`.
+- `builtin fn remove[K, V](m: Map[K, V], k: K) -> Map[K, V]` — Removes the entry for `k` if present.
+- `builtin fn keys[K, V](m: Map[K, V]) -> Vec[K]` — Returns all keys of `m` in deterministic insertion order.
+- `builtin fn values[K, V](m: Map[K, V]) -> Vec[V]` — Returns all values of `m` in deterministic insertion order.
+- `builtin fn update[K: Eq + Hash, V](m: Map[K, V], k: K, default: V, f: fn(V) -> V) -> Map[K, V]` — Inserts `default` if `k` is absent, or replaces value `v` with `f(v)`.
 
 ## `std.collections.nonempty`
 
 Non-empty vector (`NonEmpty[T]`) guaranteeing at least one element.
 
 Import with `use std.collections.nonempty.{self, NonEmpty};` or `use std.collections.nonempty.NonEmpty;`
-(type positions also accept `nonempty.NonEmpty[T]` once imported).
+(type positions also accept `nonempty.NonEmpty[T]` once imported;
+`len(ne)` also works as a Prelude free function).
 Lengths and indices are `usize`. All receiver operations also work via Controlled First-Argument ADL.
 
-Intrinsic operations:
-- `nonempty.new[T](head: T, tail: Vec[T]) -> NonEmpty[T]`
-- `nonempty.from_vec[T](xs: Vec[T]) -> Option[NonEmpty[T]]`
-- `nonempty.head[T](ne: NonEmpty[T]) -> T`
-- `nonempty.len[T](ne: NonEmpty[T]) -> usize` (or `len(ne)`)
-- `nonempty.push[T](ne: NonEmpty[T], val: T) -> NonEmpty[T]`
-- `nonempty.get[T](ne: NonEmpty[T], idx: usize) -> Option[T]` (returns `None` if out of bounds)
-
+- `builtin fn new[T](head: T, tail: Vec[T]) -> NonEmpty[T]` — Constructs a `NonEmpty[T]` from a `head` element and `tail` vector.
+- `builtin fn from_vec[T](xs: Vec[T]) -> Option[NonEmpty[T]]` — Wraps `xs` as `Some(NonEmpty[T])` when non-empty, or `None` if empty.
+- `builtin fn head[T](ne: NonEmpty[T]) -> T` — Returns the guaranteed first element of `ne`.
+- `builtin fn len[T](ne: NonEmpty[T]) -> usize` — Returns the total element count of `ne` (same as Prelude `len(ne)`).
+- `builtin fn push[T](ne: NonEmpty[T], val: T) -> NonEmpty[T]` — Appends `val` to the tail of `ne`.
+- `builtin fn get[T](ne: NonEmpty[T], idx: usize) -> Option[T]` — Returns the element at `idx`, or `None` if `idx >= len(ne)`.
 - `fn singleton[T](val: T) -> NonEmpty[T]` — Constructs a single-element `NonEmpty[T]` containing `val`.
 - `fn get_or[T](ne: NonEmpty[T], idx: usize, default: T) -> T` — Returns the element at `idx`, or `default` if out of bounds.
 - `fn last[T](ne: NonEmpty[T]) -> T` — Returns the last element of `ne`.
@@ -321,36 +317,33 @@ Deterministic, GC-free FBIP flat hash set (`Set[T]`).
 
 `set.*` operations are available in the implicit Prelude and via Controlled
 First-Argument ADL on `Set[T]`. Import the type with
-`use std.collections.set.Set;`.
+`use std.collections.set.Set;`. `len(s)` and `is_empty(s)` also work as
+Prelude free functions.
 
-Intrinsic operations:
-- `set.new[T]()` -> `Set[T]`
-- `set.len(s)` / `len(s)` -> `usize`
-- `set.insert(s, x)` -> `Set[T]`
-- `set.contains(s, x)` -> `bool`
-- `set.remove(s, x)` -> `Set[T]`
-- `set.to_vec(s)` -> `Vec[T]`
-- `set.union(a, b)` -> `Set[T]` (reuses `a` in-place via FBIP when `rc == 1`)
-- `set.intersection(a, b)` -> `Set[T]` (`O(min(|a|, |b|))`)
-- `set.difference(a, b)` -> `Set[T]` (reuses `a` in-place via FBIP when `rc == 1`)
-
-_No documented declarations._
+- `builtin fn new[T: Eq + Hash]() -> Set[T]` — Creates an empty hash set requiring `T: Eq + Hash`.
+- `builtin fn len[T](s: Set[T]) -> usize` — Returns the number of elements in `s` (same as Prelude `len(s)`).
+- `builtin fn insert[T: Eq + Hash](s: Set[T], x: T) -> Set[T]` — Inserts `x` into `s` if not already present.
+- `builtin fn contains[T](s: Set[T], x: T) -> bool` — Returns `true` if `s` contains `x`.
+- `builtin fn remove[T](s: Set[T], x: T) -> Set[T]` — Removes `x` from `s` if present.
+- `builtin fn to_vec[T](s: Set[T]) -> Vec[T]` — Returns all elements of `s` as a `Vec[T]` in deterministic order.
+- `builtin fn union[T: Eq + Hash](a: Set[T], b: Set[T]) -> Set[T]` — Returns the union of sets `a` and `b`.
+- `builtin fn intersection[T: Eq + Hash](a: Set[T], b: Set[T]) -> Set[T]` — Returns the intersection of sets `a` and `b`.
+- `builtin fn difference[T: Eq + Hash](a: Set[T], b: Set[T]) -> Set[T]` — Returns the elements in `a` that are not present in `b`.
 
 ## `std.collections.slice`
 
 Immutable RC-backed slice view `Slice[T]` over a contiguous `Vec[T]` buffer.
 
 Import with `use std.collections.slice.{self, Slice};` or `use std.collections.slice.Slice;`
-(`Slice[T]` and the lowercase `slice` namespace are also available in the Prelude).
+(`Slice[T]` and the lowercase `slice` namespace are also available in the Prelude;
+`len(s)` and `is_empty(s)` also work as Prelude free functions).
 Lengths and indices are `usize`. All receiver operations also work via Controlled First-Argument ADL.
 
-Intrinsic operations:
-- `len(s)` / `slice.len(s)` -> `usize`
-- `is_empty(s)` / `slice.is_empty(s)` -> `bool`
-- `slice.get(s, idx: usize)` -> `Option[T]` (returns `None` if out of bounds)
-- `slice.slice(s, start: usize, end: usize)` -> `Slice[T]` (shares `backing_vec` with `RcInc`; traps if `start > end || end > len(s)`)
-- `slice.to_vec(s)` -> `Vec[T]` (materializes an owned `Vec[T]` with `RcInc` per copied element)
-
+- `builtin fn len[T](s: Slice[T]) -> usize` — Returns the number of elements in `s` (same as Prelude `len(s)`).
+- `builtin fn is_empty[T](s: Slice[T]) -> bool` — Returns `true` if `s` contains zero elements (same as Prelude `is_empty(s)`).
+- `builtin fn get[T](s: Slice[T], idx: usize) -> Option[T]` — Returns the element at `idx`, or `None` if `idx >= len(s)`.
+- `builtin fn slice[T](s: Slice[T], start: usize, end: usize) -> Slice[T]` — Returns a sub-slice `s[start..end]` sharing `s`'s backing `Vec[T]`.
+- `builtin fn to_vec[T](s: Slice[T]) -> Vec[T]` — Materializes an owned `Vec[T]` containing copies of all elements in `s`.
 - `fn slice_sum_i64(s: Slice[i64]) -> i64` — Returns the sum of all `i64` elements in a slice `s`.
 - `fn get_or[T](s: Slice[T], idx: usize, default: T) -> T` — Returns the element at `idx`, or `default` if out of bounds.
 
@@ -359,18 +352,17 @@ Intrinsic operations:
 Deterministic, GC-free FBIP ordered map (`SortedMap[K, V]`).
 
 Import with `use std.collections.sorted_map.{self, SortedMap};` or `use std.collections.sorted_map.SortedMap;`
-(type positions also accept `sorted_map.SortedMap[K, V]` once imported).
+(type positions also accept `sorted_map.SortedMap[K, V]` once imported;
+`len(m)` also works as a Prelude free function).
 Lengths are `usize`. All receiver operations also work via Controlled First-Argument ADL.
 Keys are ordered by Gobln's built-in total order (including canonical float ordering).
 
-Intrinsic operations:
-- `sorted_map.new[K, V]() -> SortedMap[K, V]`
-- `sorted_map.len[K, V](m: SortedMap[K, V]) -> usize` (or `len(m)`)
-- `sorted_map.insert[K, V](m: SortedMap[K, V], k: K, v: V) -> SortedMap[K, V]`
-- `sorted_map.get[K, V](m: SortedMap[K, V], k: K) -> Option[V]`
-- `sorted_map.min_key[K, V](m: SortedMap[K, V]) -> Option[K]`
-- `sorted_map.keys[K, V](m: SortedMap[K, V]) -> Vec[K]`
-
+- `builtin fn new[K: Ord, V]() -> SortedMap[K, V]` — Creates an empty ordered map requiring `K: Ord`.
+- `builtin fn len[K, V](m: SortedMap[K, V]) -> usize` — Returns the number of entries in `m` (same as Prelude `len(m)`).
+- `builtin fn insert[K, V](m: SortedMap[K, V], k: K, v: V) -> SortedMap[K, V]` — Inserts or overwrites `(k, v)` in `m`, maintaining sorted key order.
+- `builtin fn get[K, V](m: SortedMap[K, V], k: K) -> Option[V]` — Returns the value associated with `k`, or `None` if absent.
+- `builtin fn min_key[K, V](m: SortedMap[K, V]) -> Option[K]` — Returns the smallest key in `m`, or `None` if `m` is empty.
+- `builtin fn keys[K, V](m: SortedMap[K, V]) -> Vec[K]` — Returns all keys of `m` in ascending total order.
 - `fn is_empty[K, V](m: SortedMap[K, V]) -> bool` — Returns `true` if `m` contains no entries.
 - `fn contains_key[K, V](m: SortedMap[K, V], k: K) -> bool` — Returns `true` if `m` contains an entry for `k`.
 - `fn get_or[K, V](m: SortedMap[K, V], k: K, default: V) -> V` — Returns the value associated with `k`, or `default` if absent.
@@ -381,25 +373,29 @@ Intrinsic operations:
 FBIP-managed contiguous array `Vec[T]` and helpers.
 
 `Vec` and the lowercase `vec` module namespace are available in the Prelude
-without `use`.
+without `use` (prefer `[]` for empty vectors; `len(v)` and `is_empty(v)` are
+also available as Prelude free functions).
 
-Intrinsic operations:
-- `vec.new[T]()` / `vec.with_capacity[T](cap: usize)` -> `Vec[T]` (prefer `[]` / `let xs: Vec[T] = [];`)
-- `vec.repeat[T](val: T, count: usize)` -> `Vec[T]`
-- `vec.from_array[T, N](arr: Array[T, N])` -> `Vec[T]`
-- `len(v)` / `vec.len(v)` -> `usize`, `is_empty(v)` -> `bool`
-- `vec.get(v, idx: usize)` -> `Option[T]`
-- `vec.push(v, elem)` / `vec.set(v, idx: usize, elem)` / `vec.pop(v)` -> `(Vec[T], Option[T])`
-- `vec.update(xs, idx: usize, f: fn(T) -> T)` -> `Vec[T]` (FBIP in-place when `rc == 1`; traps if out of bounds)
-- `vec.swap(xs, i: usize, j: usize)` -> `Vec[T]` (FBIP in-place when `rc == 1`; traps if out of bounds)
-- `vec.append(xs, ys)` / `vec.reverse(xs)` -> `Vec[T]` (FBIP in-place when `rc == 1`)
-- `vec.sort_by_key[T, K: Ord](xs, key: fn(T) -> K)` -> `Vec[T]` (stable sort; FBIP in-place when `rc == 1`)
-- `vec.dedup[T: Eq](xs)` -> `Vec[T]` (removes consecutive duplicates; FBIP in-place when `rc == 1`)
-- `vec.binary_search[T: Ord](xs, target: T)` -> `Result[usize, usize]`
-- `vec.permutations[T](xs)` / `vec.combinations[T](xs, k: usize)` -> `Vec[Vec[T]]`
-- `vec.next_permutation[T: Ord](xs)` -> `Option[Vec[T]]` (FBIP in-place when `rc == 1`)
-- `vec.slice(v, start: usize, end: usize)` -> `Slice[T]` (see `std.collections.slice`)
-
+- `builtin fn new[T]() -> Vec[T]` — Creates an empty `Vec[T]` (prefer `[]` literal syntax).
+- `builtin fn with_capacity[T](cap: usize) -> Vec[T]` — Creates an empty `Vec[T]` with capacity reserved for at least `cap` elements.
+- `builtin fn repeat[T](val: T, count: usize) -> Vec[T]` — Creates a `Vec[T]` containing `count` copies of `val`.
+- `builtin fn from_array[T, N](arr: Array[T, N]) -> Vec[T]` — Copies fixed-size `Array[T, N]` elements into a newly allocated `Vec[T]`.
+- `builtin fn len[T](xs: Vec[T]) -> usize` — Returns the number of elements in `xs` (same as Prelude `len(xs)`).
+- `builtin fn get[T](xs: Vec[T], idx: usize) -> Option[T]` — Returns the element at `idx`, or `None` if `idx >= len(xs)`.
+- `builtin fn push[T](xs: Vec[T], elem: T) -> Vec[T]` — Appends `elem` to the end of `xs`.
+- `builtin fn set[T](xs: Vec[T], idx: usize, elem: T) -> Vec[T]` — Replaces the element at `idx` with `elem`.
+- `builtin fn pop[T](xs: Vec[T]) -> (Vec[T], Option[T])` — Removes and returns the last element of `xs`, or `None` if empty.
+- `builtin fn update[T](xs: Vec[T], idx: usize, f: fn(T) -> T) -> Vec[T]` — Replaces element `xs[idx]` with `f(xs[idx])`.
+- `builtin fn swap[T](xs: Vec[T], i: usize, j: usize) -> Vec[T]` — Swaps elements at indices `i` and `j`.
+- `builtin fn append[T](xs: Vec[T], ys: Vec[T]) -> Vec[T]` — Appends all elements of `ys` onto the end of `xs`.
+- `builtin fn reverse[T](xs: Vec[T]) -> Vec[T]` — Reverses the element order of `xs`.
+- `builtin fn sort_by_key[T, K: Ord](xs: Vec[T], key: fn(T) -> K) -> Vec[T]` — Performs a stable sort of `xs` by ascending `key(elem)` under `K: Ord`.
+- `builtin fn dedup[T: Eq](xs: Vec[T]) -> Vec[T]` — Removes consecutive duplicate elements under `T: Eq`.
+- `builtin fn binary_search[T: Ord](xs: Vec[T], target: T) -> Result[usize, usize]` — Binary-searches sorted `xs` for `target`, returning `Ok(idx)` or `Err(ins)`.
+- `builtin fn permutations[T](xs: Vec[T]) -> Vec[Vec[T]]` — Returns all permutations of `xs` as a `Vec[Vec[T]]`.
+- `builtin fn combinations[T](xs: Vec[T], k: usize) -> Vec[Vec[T]]` — Returns all `k`-element combinations of `xs` in input order.
+- `builtin fn next_permutation[T: Ord](xs: Vec[T]) -> Option[Vec[T]]` — Advances `xs` to the next lexicographical permutation, or `None` if last.
+- `builtin fn slice[T](xs: Vec[T], start: usize, end: usize) -> Slice[T]` — Returns a zero-copy `Slice[T]` view over `xs[start..end]`.
 - `fn vec_sum_i64(xs: Vec[i64]) -> i64` — Returns the sum of all `i64` elements in `xs`.
 - `fn vec_product_i64(xs: Vec[i64]) -> i64` — Returns the product of all `i64` elements in `xs`.
 - `fn vec_count_positive(xs: Vec[i64]) -> i64` — Counts strictly positive (`> 0`) elements in `xs`.
@@ -414,8 +410,6 @@ Two-tier error convention:
 - OS/I/O operations raise `with(Failed[Error])` directly via `Failed.fail(err)` / `Failed.raise(err)` and are caught via `Failed.catch(|| ...)` / `catch(|| ...)`.
 
 Module constructors (`std.error`, lowercase `error.*` — import `use std.error;` or `use std.error.with_cause;`):
-- `error.new(kind: ErrorKind, message: String) -> Error`
-- `error.other(message: String) -> Error`
 - `error.with_cause(message: String, cause: String) -> Error`
 
 Built-in type/effect namespaces (PascalCase):
@@ -436,9 +430,11 @@ Built-in type/effect namespaces (PascalCase):
 
 - `enum ErrorKind derive(Eq, Show) { NotFound, PermissionDenied, AlreadyExists, InvalidInput, InvalidData, UnexpectedEof, TimedOut, Interrupted, Unsupported, Io, Other }` *(prelude)* — Category classifying an OS, I/O, or runtime `Error`.
 - `type Error = (kind: ErrorKind, message: String, cause: Option[String] = ...) derive(Eq, Show)` *(prelude)* — Standard structured error used by `with(Failed[Error])` and `context`.
-- `fn get_or[C, T](x: C, default: T) -> T` *(prelude)* — Extracts `Option[T]` / `Result[T, E]` or returns `default`.
-- `fn get_or_else[C, F, T](x: C, fallback: F) -> T` *(prelude)* — Extracts `Option[T]` / `Result[T, E]` or lazily evaluates `fallback`.
-- `fn and_then[C, F, R](x: C, f: F) -> R` *(prelude)* — Chains a fallible or optional computation on `Option[T]` or `Result[T, E]`.
+- `builtin fn get_or[C, T](x: C, default: T) -> T` *(prelude)* — Extracts `Option[T]` / `Result[T, E]` or returns `default`.
+- `builtin fn get_or_else[C, F, T](x: C, fallback: F) -> T` *(prelude)* — Extracts `Option[T]` / `Result[T, E]` or lazily evaluates `fallback`.
+- `builtin fn and_then[C, F, R](x: C, f: F) -> R` *(prelude)* — Chains a fallible or optional computation on `Option[T]` or `Result[T, E]`.
+- `builtin fn new(kind: ErrorKind, message: String) -> Error` — Constructs an `Error` with the given `ErrorKind` and message.
+- `builtin fn other(message: String) -> Error` — Constructs an `Error` with `ErrorKind.Other` and the given message.
 - `fn with_cause(message: String, cause: String) -> Error` — Constructs an `Error` with `ErrorKind.Other` and an underlying cause.
 
 ## `std.ffi`
@@ -451,17 +447,11 @@ _No documented declarations._
 
 Explicit IEEE 754 floating-point helpers (`float.is_nan`, `float.is_finite`, `float.ieee_eq`, `float.minimum`, `float.maximum`, `float.clamp`).
 
-Import with `use std.float;`. Predicates and binary ops also work via Controlled First-Argument ADL
-(e.g., `x.is_nan()`, `x.is_finite()`, `a.ieee_eq(b)`, `a.minimum(b)`, `a.maximum(b)`).
-Call `float.clamp(x, lo, hi)` qualified; unqualified `x.clamp(lo, hi)` dispatches to total-order `Ord.clamp`.
-
-Intrinsic operations (available for both `f32` and `f64`, not re-exported in Prelude):
-- `float.is_nan(x) -> bool` (true iff `x` is NaN)
-- `float.is_finite(x) -> bool` (true iff `x` is neither NaN nor +/-Inf)
-- `float.ieee_eq(a, b) -> bool` (raw IEEE 754 equality where `NaN != NaN` and `-0.0 == +0.0`)
-- `float.minimum(a, b) -> T` (IEEE 754-2019 `minimum`: propagates `NaN`, orders `-0.0 < +0.0`)
-- `float.maximum(a, b) -> T` (IEEE 754-2019 `maximum`: propagates `NaN`, orders `-0.0 < +0.0`)
-- `float.clamp(x, lo, hi) -> T` (`float.minimum(float.maximum(x, lo), hi)`; propagates `NaN`, orders `-0.0 < +0.0`, expects `lo <= hi`)
+Import with `use std.float;` (not re-exported in Prelude). Predicates and binary
+ops also work via Controlled First-Argument ADL (e.g., `x.is_nan()`,
+`x.is_finite()`, `a.ieee_eq(b)`, `a.minimum(b)`, `a.maximum(b)`).
+Call `float.clamp(x, lo, hi)` qualified; unqualified `x.clamp(lo, hi)` dispatches
+to total-order `Ord.clamp`.
 
 Note: Standard `==`, `!=`, `<`, `<=`, `>`, `>=`, `Ord.cmp`, `Ord.min`, `Ord.max`, `Ord.clamp`, and `Hash`
 on `f32`/`f64` use Gobln's unified total order (`-Inf < finite < +Inf < NaN`, with `-0.0 == +0.0` and
@@ -469,7 +459,18 @@ all NaN payloads normalized into a single equivalence class), so `Ord.clamp(NaN,
 whereas `float.clamp(NaN, 0.0, 1.0)` returns `NaN`. If `lo > hi`, `float.clamp` evaluates
 `float.minimum(float.maximum(x, lo), hi)` (e.g., `float.clamp(0.5, 1.0, 0.0)` returns `0.0`).
 
-_No documented declarations._
+- `builtin fn is_nan(x: f32) -> bool` — Returns `true` iff `x` (`f32`) is IEEE 754 `NaN`.
+- `builtin fn is_nan(x: f64) -> bool` — Returns `true` iff `x` (`f64`) is IEEE 754 `NaN`.
+- `builtin fn is_finite(x: f32) -> bool` — Returns `true` iff `x` (`f32`) is neither `NaN` nor `+/-Inf`.
+- `builtin fn is_finite(x: f64) -> bool` — Returns `true` iff `x` (`f64`) is neither `NaN` nor `+/-Inf`.
+- `builtin fn ieee_eq(a: f32, b: f32) -> bool` — Raw IEEE 754 `f32` equality (`NaN != NaN` and `-0.0 == +0.0`).
+- `builtin fn ieee_eq(a: f64, b: f64) -> bool` — Raw IEEE 754 `f64` equality (`NaN != NaN` and `-0.0 == +0.0`).
+- `builtin fn minimum(a: f32, b: f32) -> f32` — IEEE 754-2019 `minimum` on `f32` (propagates `NaN`, orders `-0.0 < +0.0`).
+- `builtin fn minimum(a: f64, b: f64) -> f64` — IEEE 754-2019 `minimum` on `f64` (propagates `NaN`, orders `-0.0 < +0.0`).
+- `builtin fn maximum(a: f32, b: f32) -> f32` — IEEE 754-2019 `maximum` on `f32` (propagates `NaN`, orders `-0.0 < +0.0`).
+- `builtin fn maximum(a: f64, b: f64) -> f64` — IEEE 754-2019 `maximum` on `f64` (propagates `NaN`, orders `-0.0 < +0.0`).
+- `builtin fn clamp(x: f32, lo: f32, hi: f32) -> f32` — IEEE 754-2019 clamp on `f32` (propagates `NaN`, orders `-0.0 < +0.0`).
+- `builtin fn clamp(x: f64, lo: f64, hi: f64) -> f64` — IEEE 754-2019 clamp on `f64` (propagates `NaN`, orders `-0.0 < +0.0`).
 
 ## `std.hasher`
 
@@ -479,21 +480,21 @@ Deterministic streaming `Hasher` for custom `impl Hash` implementations (`std.ha
 Construct one with `hasher.new()` (fixed default seed) or `hasher.new_seeded(seed)`,
 chain `write_*` calls via dot-call sugar, and finalize with `finish()`.
 
-- `fn new() -> Hasher` — Creates a deterministic `Hasher` initialized with the fixed default seed.
-- `fn new_seeded(seed: u64) -> Hasher` — Creates a deterministic `Hasher` initialized from an explicit `u64` seed.
-- `fn write_bool(h: Hasher, v: bool) -> Hasher` — Feeds a `bool` into the hasher state and returns the updated `Hasher`.
-- `fn write_char(h: Hasher, v: char) -> Hasher` — Feeds a `char` into the hasher state and returns the updated `Hasher`.
-- `fn write_i32(h: Hasher, v: i32) -> Hasher` — Feeds an `i32` into the hasher state and returns the updated `Hasher`.
-- `fn write_i64(h: Hasher, v: i64) -> Hasher` — Feeds an `i64` into the hasher state and returns the updated `Hasher`.
-- `fn write_u8(h: Hasher, v: u8) -> Hasher` — Feeds a `u8` into the hasher state and returns the updated `Hasher`.
-- `fn write_u16(h: Hasher, v: u16) -> Hasher` — Feeds a `u16` into the hasher state and returns the updated `Hasher`.
-- `fn write_u32(h: Hasher, v: u32) -> Hasher` — Feeds a `u32` into the hasher state and returns the updated `Hasher`.
-- `fn write_u64(h: Hasher, v: u64) -> Hasher` — Feeds a `u64` into the hasher state and returns the updated `Hasher`.
-- `fn write_usize(h: Hasher, v: usize) -> Hasher` — Feeds a `usize` into the hasher state and returns the updated `Hasher`.
-- `fn write_f32(h: Hasher, v: f32) -> Hasher` — Feeds a canonicalized `f32` into the hasher state.
-- `fn write_f64(h: Hasher, v: f64) -> Hasher` — Feeds a canonicalized `f64` into the hasher state.
-- `fn write_string(h: Hasher, s: String) -> Hasher` — Feeds a length-prefixed UTF-8 `String` into the hasher state.
-- `fn finish(h: Hasher) -> u64` — Finalizes the `Hasher` state into a deterministic `u64` digest.
+- `builtin fn new() -> Hasher` — Creates a deterministic `Hasher` initialized with the fixed default seed.
+- `builtin fn new_seeded(seed: u64) -> Hasher` — Creates a deterministic `Hasher` initialized from an explicit `u64` seed.
+- `builtin fn write_bool(h: Hasher, v: bool) -> Hasher` — Feeds a `bool` into the hasher state and returns the updated `Hasher`.
+- `builtin fn write_char(h: Hasher, v: char) -> Hasher` — Feeds a `char` into the hasher state and returns the updated `Hasher`.
+- `builtin fn write_i32(h: Hasher, v: i32) -> Hasher` — Feeds an `i32` into the hasher state and returns the updated `Hasher`.
+- `builtin fn write_i64(h: Hasher, v: i64) -> Hasher` — Feeds an `i64` into the hasher state and returns the updated `Hasher`.
+- `builtin fn write_u8(h: Hasher, v: u8) -> Hasher` — Feeds a `u8` into the hasher state and returns the updated `Hasher`.
+- `builtin fn write_u16(h: Hasher, v: u16) -> Hasher` — Feeds a `u16` into the hasher state and returns the updated `Hasher`.
+- `builtin fn write_u32(h: Hasher, v: u32) -> Hasher` — Feeds a `u32` into the hasher state and returns the updated `Hasher`.
+- `builtin fn write_u64(h: Hasher, v: u64) -> Hasher` — Feeds a `u64` into the hasher state and returns the updated `Hasher`.
+- `builtin fn write_usize(h: Hasher, v: usize) -> Hasher` — Feeds a `usize` into the hasher state and returns the updated `Hasher`.
+- `builtin fn write_f32(h: Hasher, v: f32) -> Hasher` — Feeds a canonicalized `f32` into the hasher state.
+- `builtin fn write_f64(h: Hasher, v: f64) -> Hasher` — Feeds a canonicalized `f64` into the hasher state.
+- `builtin fn write_string(h: Hasher, s: String) -> Hasher` — Feeds a length-prefixed UTF-8 `String` into the hasher state.
+- `builtin fn finish(h: Hasher) -> u64` — Finalizes the `Hasher` state into a deterministic `u64` digest.
 
 ## `std.html`
 
@@ -505,16 +506,16 @@ Macro-free HTML DSL effect, typed `enum Attr` attributes, and element builders.
   - `Html.attr(a: Attr)` — Emits a typed attribute on the currently open HTML element.
   - `Html.close_tag(tag: String)` — Closes an HTML element tag.
   - `Html.text(content: String)` — Emits plain text content.
-- `fn div[C](attrs: C, children: fn() -> () with(Html)) with(Html)` — Renders an HTML `<div>` element with typed attributes and child body.
-- `fn h1[C](attrs: C, children: fn() -> () with(Html)) with(Html)` — Renders an HTML `<h1>` heading element with typed attributes and child body.
-- `fn h2[C](attrs: C, children: fn() -> () with(Html)) with(Html)` — Renders an HTML `<h2>` heading element with typed attributes and child body.
-- `fn p[C](attrs: C, children: fn() -> () with(Html)) with(Html)` — Renders an HTML `<p>` paragraph element with typed attributes and child body.
-- `fn span[C](attrs: C, children: fn() -> () with(Html)) with(Html)` — Renders an HTML `<span>` inline element with typed attributes and child body.
-- `fn button[C](attrs: C, children: fn() -> () with(Html)) with(Html)` — Renders an HTML `<button>` element with typed attributes and child body.
-- `fn a[C](attrs: C, children: fn() -> () with(Html)) with(Html)` — Renders an HTML `<a>` anchor element with typed attributes and child body.
-- `fn ul[C](attrs: C, children: fn() -> () with(Html)) with(Html)` — Renders an HTML `<ul>` list element with typed attributes and child body.
-- `fn li[C](attrs: C, children: fn() -> () with(Html)) with(Html)` — Renders an HTML `<li>` list item element with typed attributes and child body.
-- `fn text(content: String) with(Html)` — Emits escaped plain text content inside an `Html` block.
+- `builtin fn div[C](attrs: C, children: fn() -> () with(Html)) with(Html)` — Renders an HTML `<div>` element with typed attributes and child body.
+- `builtin fn h1[C](attrs: C, children: fn() -> () with(Html)) with(Html)` — Renders an HTML `<h1>` heading element with typed attributes and child body.
+- `builtin fn h2[C](attrs: C, children: fn() -> () with(Html)) with(Html)` — Renders an HTML `<h2>` heading element with typed attributes and child body.
+- `builtin fn p[C](attrs: C, children: fn() -> () with(Html)) with(Html)` — Renders an HTML `<p>` paragraph element with typed attributes and child body.
+- `builtin fn span[C](attrs: C, children: fn() -> () with(Html)) with(Html)` — Renders an HTML `<span>` inline element with typed attributes and child body.
+- `builtin fn button[C](attrs: C, children: fn() -> () with(Html)) with(Html)` — Renders an HTML `<button>` element with typed attributes and child body.
+- `builtin fn a[C](attrs: C, children: fn() -> () with(Html)) with(Html)` — Renders an HTML `<a>` anchor element with typed attributes and child body.
+- `builtin fn ul[C](attrs: C, children: fn() -> () with(Html)) with(Html)` — Renders an HTML `<ul>` list element with typed attributes and child body.
+- `builtin fn li[C](attrs: C, children: fn() -> () with(Html)) with(Html)` — Renders an HTML `<li>` list item element with typed attributes and child body.
+- `builtin fn text(content: String) with(Html)` — Emits escaped plain text content inside an `Html` block.
 
 ## `std.io`
 
@@ -559,48 +560,48 @@ Direct-style I/O effects backed by WASI Preview 1 and native runtime bindings.
 Bounded collection traversals, fusible pipeline transformers, and loop primitives.
 
 - `enum Ordering derive(Eq, Ord, Hash, Show) { Less, Equal, Greater }` *(prelude)* — Result of a total-order comparison (`Ord.cmp`).
-- `fn len[C](xs: C) -> usize` *(prelude)* — Returns the number of elements in `xs`.
-- `fn is_empty[C](xs: C) -> bool` *(prelude)* — Returns `true` if `xs` contains zero elements.
-- `fn saturating_sub[T: Numeric](a: T, b: T) -> T` *(prelude)* — Computes `a - b`, saturating at the numeric lower bound instead of trapping.
-- `fn map[T, U, C](xs: C, f: fn(T) -> U) -> Vec[U]` *(prelude)* — Transforms every element of `xs` with `f` (fuses into a single-pass loop).
-- `fn filter[T, C](xs: C, pred: fn(T) -> bool) -> Vec[T]` *(prelude)* — Keeps only elements of `xs` for which `pred` returns `true`.
-- `fn filter_map[T, U, C](xs: C, f: fn(T) -> Option[U]) -> Vec[U]` *(prelude)* — Maps each element to `Option[U]` and keeps only the `Some` values.
-- `fn flat_map[T, U, C, I](xs: C, f: fn(T) -> I) -> Vec[U]` *(prelude)* — Maps each element to an iterable and flattens all yielded items into one stream.
-- `fn flatten[T, C](xs: C) -> Vec[T]` *(prelude)* — Flattens one level of nested iterables into a single sequence.
-- `fn step_by[T, C](xs: C, step: usize) -> Vec[T]` *(prelude)* — Yields every `step`-th element of `xs` from index 0 (traps if `step == 0`).
-- `fn chain[T, C1, C2](xs: C1, ys: C2) -> Vec[T]` *(prelude)* — Concatenates two iterables `xs` and `ys` in order into a single stream.
-- `fn zip[T, U, C1, C2](xs: C1, ys: C2) -> Vec[(T, U)]` *(prelude)* — Pairs elements from `xs` and `ys`, stopping at the shorter input.
-- `fn cartesian[T, U, C1, C2](xs: C1, ys: C2) -> Vec[(T, U)]` *(prelude)* — Yields `(a, b)` pairs in lexicographic order (outer `xs`, inner `ys`).
-- `fn zip_with_index[T, C](xs: C) -> Vec[(T, usize)]` *(prelude)* — Pairs every element of `xs` with its zero-based `usize` index.
-- `fn windows[T, C](xs: C, size: usize) -> Vec[Slice[T]]` *(prelude)* — Yields contiguous overlapping slices of length `size` (traps if `size == 0`).
-- `fn chunks[T, C](xs: C, size: usize) -> Vec[Slice[T]]` *(prelude)* — Splits `xs` into non-overlapping slices of up to `size` (traps if `size == 0`).
-- `fn take[T, C](xs: C, n: usize) -> Vec[T]` *(prelude)* — Takes at most the first `n` elements of `xs` (bounds unbounded `a..` ranges).
-- `fn drop[T, C](xs: C, n: usize) -> Vec[T]` *(prelude)* — Skips the first `n` elements of `xs` and yields the remainder.
-- `fn take_while[T, C](xs: C, pred: fn(T) -> bool) -> Vec[T]` *(prelude)* — Yields elements from `xs` while `pred` holds, then stops immediately.
-- `fn drop_while[T, C](xs: C, pred: fn(T) -> bool) -> Vec[T]` *(prelude)* — Skips leading elements of `xs` while `pred` holds, then yields the rest.
-- `fn skip_while[T, C](xs: C, pred: fn(T) -> bool) -> Vec[T]` *(prelude)* — Alias for `drop_while`: skips leading elements while `pred` holds.
-- `fn rev[T, C](xs: C) -> Vec[T]` *(prelude)* — Reverses a bounded iterable `xs` (rejects unbounded `RangeFrom`).
-- `fn each[T, C](xs: C, f: fn(T) -> ())` *(prelude)* — Runs side-effecting callback `f` once for each element of `xs`.
-- `fn eachb[T, C](xs: C, f: fn(T) -> Step[()])` *(prelude)* — Runs callback `f` over `xs` with early termination via `Step.Stop(())`.
-- `fn fold[T, A, C](xs: C, init: A, f: fn(A, T) -> A) -> A` *(prelude)* — Folds `xs` from left to right starting from `init`.
-- `fn foldb[T, A, C](xs: C, init: A, f: fn(A, T) -> Step[A]) -> A` *(prelude)* — Folds `xs` with early exit when `f` returns `Step.Stop(acc)`.
-- `fn unfold[S, T](seed: S, step: fn(S) -> Option[(T, S)]) -> Vec[T]` *(prelude)* — Generates a lazy fused sequence from `seed` by repeatedly calling `step`.
-- `fn scan[T, S, C](xs: C, init: S, f: fn(S, T) -> S) -> Vec[S]` *(prelude)* — Like `fold`, producing a lazy fused sequence of each updated accumulator state.
-- `fn scanb[T, S, C](xs: C, init: S, f: fn(S, T) -> Step[S]) -> Vec[S]` *(prelude)* — Like `scan`, terminating early when `f` returns `Step.Stop(last_state)`.
-- `fn collect[T, C](xs: C) -> Vec[T]` *(prelude)* — Materializes an iterable pipeline into a target collection.
-- `fn sum[T: Numeric, C](xs: C) -> T` *(prelude)* — Sums all numeric elements of `xs` (`0` on empty; traps on integer overflow).
-- `fn product[T: Numeric, C](xs: C) -> T` *(prelude)* — Multiplies all numeric elements of `xs` (`1` on empty; traps on overflow).
-- `fn max[T: Ord, C](xs: C) -> Option[T]` *(prelude)* — Returns the maximum element of `xs`, or `Option.None` if empty.
-- `fn min[T: Ord, C](xs: C) -> Option[T]` *(prelude)* — Returns the minimum element of `xs`, or `Option.None` if empty.
-- `fn count[T, C](xs: C) -> usize` *(prelude)* — Counts the number of elements produced by `xs`.
-- `fn find[T, C](xs: C, pred: fn(T) -> bool) -> Option[T]` *(prelude)* — Returns the first element of `xs` matching `pred`, or `Option.None`.
-- `fn find_map[T, U, C](xs: C, f: fn(T) -> Option[U]) -> Option[U]` *(prelude)* — Applies `f` and returns the first `Option.Some` result (short-circuits).
-- `fn position[T, C](xs: C, pred: fn(T) -> bool) -> Option[usize]` *(prelude)* — Returns the index of the first element matching `pred` (short-circuits).
-- `fn nth[T, C](xs: C, n: usize) -> Option[T]` *(prelude)* — Returns the `n`-th zero-based element of `xs`, or `Option.None` if shorter.
-- `fn any[T, C](xs: C, pred: fn(T) -> bool) -> bool` *(prelude)* — Returns `true` if any element of `xs` satisfies `pred` (short-circuits).
-- `fn all[T, C](xs: C, pred: fn(T) -> bool) -> bool` *(prelude)* — Returns `true` if every element of `xs` satisfies `pred` (short-circuits).
-- `fn converge[S](init: S, max_steps: i64, f: fn(S) -> Step[S]) -> Option[S]` *(prelude)* — Iterates `f` from `init` for at most `max_steps` until `Step.Stop(s)`.
-- `fn event_loop[S](init: S, f: fn(S) -> Step[S]) -> S with(Diverge)` *(prelude)* — Repeats `f` until `Step.Stop(s)`, requiring the `Diverge` effect.
+- `builtin fn len[C](xs: C) -> usize` *(prelude)* — Returns the number of elements in `xs`.
+- `builtin fn is_empty[C](xs: C) -> bool` *(prelude)* — Returns `true` if `xs` contains zero elements.
+- `builtin fn saturating_sub[T: Numeric](a: T, b: T) -> T` *(prelude)* — Computes `a - b`, saturating at the numeric lower bound instead of trapping.
+- `builtin fn map[T, U, C](xs: C, f: fn(T) -> U) -> Vec[U]` *(prelude)* — Transforms every element of `xs` with `f` (fuses into a single-pass loop).
+- `builtin fn filter[T, C](xs: C, pred: fn(T) -> bool) -> Vec[T]` *(prelude)* — Keeps only elements of `xs` for which `pred` returns `true`.
+- `builtin fn filter_map[T, U, C](xs: C, f: fn(T) -> Option[U]) -> Vec[U]` *(prelude)* — Maps each element to `Option[U]` and keeps only the `Some` values.
+- `builtin fn flat_map[T, U, C, I](xs: C, f: fn(T) -> I) -> Vec[U]` *(prelude)* — Maps each element to an iterable and flattens all yielded items into one stream.
+- `builtin fn flatten[T, C](xs: C) -> Vec[T]` *(prelude)* — Flattens one level of nested iterables into a single sequence.
+- `builtin fn step_by[T, C](xs: C, step: usize) -> Vec[T]` *(prelude)* — Yields every `step`-th element of `xs` from index 0 (traps if `step == 0`).
+- `builtin fn chain[T, C1, C2](xs: C1, ys: C2) -> Vec[T]` *(prelude)* — Concatenates two iterables `xs` and `ys` in order into a single stream.
+- `builtin fn zip[T, U, C1, C2](xs: C1, ys: C2) -> Vec[(T, U)]` *(prelude)* — Pairs elements from `xs` and `ys`, stopping at the shorter input.
+- `builtin fn cartesian[T, U, C1, C2](xs: C1, ys: C2) -> Vec[(T, U)]` *(prelude)* — Yields `(a, b)` pairs in lexicographic order (outer `xs`, inner `ys`).
+- `builtin fn zip_with_index[T, C](xs: C) -> Vec[(T, usize)]` *(prelude)* — Pairs every element of `xs` with its zero-based `usize` index.
+- `builtin fn windows[T, C](xs: C, size: usize) -> Vec[Slice[T]]` *(prelude)* — Yields contiguous overlapping slices of length `size` (traps if `size == 0`).
+- `builtin fn chunks[T, C](xs: C, size: usize) -> Vec[Slice[T]]` *(prelude)* — Splits `xs` into non-overlapping slices of up to `size` (traps if `size == 0`).
+- `builtin fn take[T, C](xs: C, n: usize) -> Vec[T]` *(prelude)* — Takes at most the first `n` elements of `xs` (bounds unbounded `a..` ranges).
+- `builtin fn drop[T, C](xs: C, n: usize) -> Vec[T]` *(prelude)* — Skips the first `n` elements of `xs` and yields the remainder.
+- `builtin fn take_while[T, C](xs: C, pred: fn(T) -> bool) -> Vec[T]` *(prelude)* — Yields elements from `xs` while `pred` holds, then stops immediately.
+- `builtin fn drop_while[T, C](xs: C, pred: fn(T) -> bool) -> Vec[T]` *(prelude)* — Skips leading elements of `xs` while `pred` holds, then yields the rest.
+- `builtin fn skip_while[T, C](xs: C, pred: fn(T) -> bool) -> Vec[T]` *(prelude)* — Alias for `drop_while`: skips leading elements while `pred` holds.
+- `builtin fn rev[T, C](xs: C) -> Vec[T]` *(prelude)* — Reverses a bounded iterable `xs` (rejects unbounded `RangeFrom`).
+- `builtin fn each[T, C](xs: C, f: fn(T) -> ())` *(prelude)* — Runs side-effecting callback `f` once for each element of `xs`.
+- `builtin fn eachb[T, C](xs: C, f: fn(T) -> Step[()])` *(prelude)* — Runs callback `f` over `xs` with early termination via `Step.Stop(())`.
+- `builtin fn fold[T, A, C](xs: C, init: A, f: fn(A, T) -> A) -> A` *(prelude)* — Folds `xs` from left to right starting from `init`.
+- `builtin fn foldb[T, A, C](xs: C, init: A, f: fn(A, T) -> Step[A]) -> A` *(prelude)* — Folds `xs` with early exit when `f` returns `Step.Stop(acc)`.
+- `builtin fn unfold[S, T](seed: S, step: fn(S) -> Option[(T, S)]) -> Vec[T]` *(prelude)* — Generates a lazy fused sequence from `seed` by repeatedly calling `step`.
+- `builtin fn scan[T, S, C](xs: C, init: S, f: fn(S, T) -> S) -> Vec[S]` *(prelude)* — Like `fold`, producing a lazy fused sequence of each updated accumulator state.
+- `builtin fn scanb[T, S, C](xs: C, init: S, f: fn(S, T) -> Step[S]) -> Vec[S]` *(prelude)* — Like `scan`, terminating early when `f` returns `Step.Stop(last_state)`.
+- `builtin fn collect[T, C](xs: C) -> Vec[T]` *(prelude)* — Materializes an iterable pipeline into a target collection.
+- `builtin fn sum[T: Numeric, C](xs: C) -> T` *(prelude)* — Sums all numeric elements of `xs` (`0` on empty; traps on integer overflow).
+- `builtin fn product[T: Numeric, C](xs: C) -> T` *(prelude)* — Multiplies all numeric elements of `xs` (`1` on empty; traps on overflow).
+- `builtin fn max[T: Ord, C](xs: C) -> Option[T]` *(prelude)* — Returns the maximum element of `xs`, or `Option.None` if empty.
+- `builtin fn min[T: Ord, C](xs: C) -> Option[T]` *(prelude)* — Returns the minimum element of `xs`, or `Option.None` if empty.
+- `builtin fn count[T, C](xs: C) -> usize` *(prelude)* — Counts the number of elements produced by `xs`.
+- `builtin fn find[T, C](xs: C, pred: fn(T) -> bool) -> Option[T]` *(prelude)* — Returns the first element of `xs` matching `pred`, or `Option.None`.
+- `builtin fn find_map[T, U, C](xs: C, f: fn(T) -> Option[U]) -> Option[U]` *(prelude)* — Applies `f` and returns the first `Option.Some` result (short-circuits).
+- `builtin fn position[T, C](xs: C, pred: fn(T) -> bool) -> Option[usize]` *(prelude)* — Returns the index of the first element matching `pred` (short-circuits).
+- `builtin fn nth[T, C](xs: C, n: usize) -> Option[T]` *(prelude)* — Returns the `n`-th zero-based element of `xs`, or `Option.None` if shorter.
+- `builtin fn any[T, C](xs: C, pred: fn(T) -> bool) -> bool` *(prelude)* — Returns `true` if any element of `xs` satisfies `pred` (short-circuits).
+- `builtin fn all[T, C](xs: C, pred: fn(T) -> bool) -> bool` *(prelude)* — Returns `true` if every element of `xs` satisfies `pred` (short-circuits).
+- `builtin fn converge[S](init: S, max_steps: i64, f: fn(S) -> Step[S]) -> Option[S]` *(prelude)* — Iterates `f` from `init` for at most `max_steps` until `Step.Stop(s)`.
+- `builtin fn event_loop[S](init: S, f: fn(S) -> Step[S]) -> S with(Diverge)` *(prelude)* — Repeats `f` until `Step.Stop(s)`, requiring the `Diverge` effect.
 - `fn range_sum(start: i64, end: i64) -> i64` — Sums the half-open integer range `start..end`.
 - `fn range_sum_inclusive(start: i64, end: i64) -> i64` — Sums the inclusive integer range `start..=end`.
 
@@ -629,36 +630,36 @@ or import the module via `use std.math;` and call `math.gcd(...)`, `math.PI`, et
 - `fn isqrt(n: u64) -> u64` — Returns the exact integer floor square root $\lfloor \sqrt{n} \rfloor$.
 - `fn icbrt(n: u64) -> u64` — Returns the exact integer floor cube root $\lfloor \sqrt[3]{n} \rfloor$.
 - `fn binomial(n: u64, k: u64) -> u64` — Computes the binomial coefficient $\binom{n}{k}$.
-- `fn popcount(x: u32) -> u32` — Returns the number of `1` bits in `x` (`u32`).
-- `fn popcount(x: u64) -> u32` — Returns the number of `1` bits in `x` (`u64`).
-- `fn popcount(x: usize) -> u32` — Returns the number of `1` bits in `x` (`usize`).
-- `fn leading_zeros(x: u32) -> u32` — Returns the number of leading `0` bits in `x` (`u32`; `32u32` for `0u32`).
-- `fn leading_zeros(x: u64) -> u32` — Returns the number of leading `0` bits in `x` (`u64`; `64u32` for `0u64`).
-- `fn leading_zeros(x: usize) -> u32` — Returns the number of leading `0` bits in `x` (`usize`; `64u32` for `0usize`).
-- `fn trailing_zeros(x: u32) -> u32` — Returns the number of trailing `0` bits in `x` (`u32`; `32u32` for `0u32`).
-- `fn trailing_zeros(x: u64) -> u32` — Returns the number of trailing `0` bits in `x` (`u64`; `64u32` for `0u64`).
-- `fn trailing_zeros(x: usize) -> u32` — Returns the number of trailing `0` bits in `x` (`usize`; `64u32` for `0usize`).
+- `builtin fn popcount(x: u32) -> u32` — Returns the number of `1` bits in `x` (`u32`).
+- `builtin fn popcount(x: u64) -> u32` — Returns the number of `1` bits in `x` (`u64`).
+- `builtin fn popcount(x: usize) -> u32` — Returns the number of `1` bits in `x` (`usize`).
+- `builtin fn leading_zeros(x: u32) -> u32` — Returns the number of leading `0` bits in `x` (`u32`; `32u32` for `0u32`).
+- `builtin fn leading_zeros(x: u64) -> u32` — Returns the number of leading `0` bits in `x` (`u64`; `64u32` for `0u64`).
+- `builtin fn leading_zeros(x: usize) -> u32` — Returns the number of leading `0` bits in `x` (`usize`; `64u32` for `0usize`).
+- `builtin fn trailing_zeros(x: u32) -> u32` — Returns the number of trailing `0` bits in `x` (`u32`; `32u32` for `0u32`).
+- `builtin fn trailing_zeros(x: u64) -> u32` — Returns the number of trailing `0` bits in `x` (`u64`; `64u32` for `0u64`).
+- `builtin fn trailing_zeros(x: usize) -> u32` — Returns the number of trailing `0` bits in `x` (`usize`; `64u32` for `0usize`).
 - `fn next_power_of_two(x: u32) -> u32` — Returns the smallest power of two greater than or equal to `x` (`u32`).
 - `fn next_power_of_two(x: u64) -> u64` — Returns the smallest power of two greater than or equal to `x` (`u64`).
 - `fn next_power_of_two(x: usize) -> usize` — Returns the smallest power of two greater than or equal to `x` (`usize`).
-- `fn sqrt(x: f64) -> f64` — Returns the square root of `x`.
-- `fn cbrt(x: f64) -> f64` — Returns the real cube root of `x` (preserving the sign of negative inputs).
-- `fn hypot(x: f64, y: f64) -> f64` — Computes $\sqrt{x^2 + y^2}$ without intermediate overflow or underflow.
+- `builtin fn sqrt(x: f64) -> f64` — Returns the square root of `x`.
+- `builtin fn cbrt(x: f64) -> f64` — Returns the real cube root of `x` (preserving the sign of negative inputs).
+- `builtin fn hypot(x: f64, y: f64) -> f64` — Computes $\sqrt{x^2 + y^2}$ without intermediate overflow or underflow.
 - `fn lerp(a: f64, b: f64, t: f64) -> f64` — Linearly interpolates between `a` and `b` by factor `t`.
 - `fn to_radians(deg: f64) -> f64` — Converts an angle from degrees to radians.
 - `fn to_degrees(rad: f64) -> f64` — Converts an angle from radians to degrees.
-- `fn floor(x: f64) -> f64` — Returns the largest integer value less than or equal to `x`.
-- `fn ceil(x: f64) -> f64` — Returns the smallest integer value greater than or equal to `x`.
-- `fn round(x: f64) -> f64` — Rounds `x` to the nearest integer, rounding halfway cases away from zero.
-- `fn abs(x: f64) -> f64` — Returns the absolute value of `x` (`f64`).
-- `fn ln(x: f64) -> f64` — Returns the natural logarithm $\ln(x)$.
-- `fn log2(x: f64) -> f64` — Returns the base-2 logarithm $\log_2(x)$.
-- `fn log10(x: f64) -> f64` — Returns the base-10 logarithm $\log_{10}(x)$.
-- `fn exp(x: f64) -> f64` — Returns the exponential $e^x$.
-- `fn sin(x: f64) -> f64` — Returns the sine $\sin(x)$ for `x` in radians.
-- `fn cos(x: f64) -> f64` — Returns the cosine $\cos(x)$ for `x` in radians.
-- `fn tan(x: f64) -> f64` — Returns the tangent $\tan(x)$ for `x` in radians.
-- `fn atan2(y: f64, x: f64) -> f64` — Returns the four-quadrant arctangent of `y` and `x` in $[-\pi, \pi]$.
+- `builtin fn floor(x: f64) -> f64` — Returns the largest integer value less than or equal to `x`.
+- `builtin fn ceil(x: f64) -> f64` — Returns the smallest integer value greater than or equal to `x`.
+- `builtin fn round(x: f64) -> f64` — Rounds `x` to the nearest integer, rounding halfway cases away from zero.
+- `builtin fn abs(x: f64) -> f64` — Returns the absolute value of `x` (`f64`).
+- `builtin fn ln(x: f64) -> f64` — Returns the natural logarithm $\ln(x)$.
+- `builtin fn log2(x: f64) -> f64` — Returns the base-2 logarithm $\log_2(x)$.
+- `builtin fn log10(x: f64) -> f64` — Returns the base-10 logarithm $\log_{10}(x)$.
+- `builtin fn exp(x: f64) -> f64` — Returns the exponential $e^x$.
+- `builtin fn sin(x: f64) -> f64` — Returns the sine $\sin(x)$ for `x` in radians.
+- `builtin fn cos(x: f64) -> f64` — Returns the cosine $\cos(x)$ for `x` in radians.
+- `builtin fn tan(x: f64) -> f64` — Returns the tangent $\tan(x)$ for `x` in radians.
+- `builtin fn atan2(y: f64, x: f64) -> f64` — Returns the four-quadrant arctangent of `y` and `x` in $[-\pi, \pi]$.
 
 ## `std.path`
 
@@ -704,23 +705,26 @@ available in the implicit Prelude. Controlled First-Argument ADL resolves `Strin
 
 - `enum ParseError derive(Eq, Show) { Empty, InvalidDigit, Overflow, InvalidRadix, InvalidUtf8 }` *(prelude)* — Error returned by strict string parsing and UTF-8 byte decoding.
 - `fn to_error(err: ParseError) -> Error` — Converts a `ParseError` into the Prelude `Error` type for `with(Failed[Error])`.
-- `fn to_string[T: Show](x: T) -> String` *(prelude)* — Formats any value implementing built-in `Show` into a `String`.
-- `fn parse[T: Parse](s: String) -> Result[T, ParseError]` — Strictly parses `s` into target type `T` implementing closed trait `Parse`.
-- `fn parse_radix[T: ParseRadix](s: String, radix: u32) -> Result[T, ParseError]` — Parses `s` in base `radix` (`2u32..=36u32`) into integer type `T: ParseRadix`.
-- `fn with_capacity(cap: usize) -> String` — Allocates an empty `String` with byte capacity at least `cap`.
-- `fn append(s: String, other: String) -> String` — Appends `other` onto `s`, reusing `s`'s buffer in-place when uniquely owned.
-- `fn push_char(s: String, c: char) -> String` — Appends Unicode scalar value `c` encoded as 1..=4 UTF-8 bytes onto `s`.
-- `fn from_bytes(bs: Vec[u8]) -> Result[String, ParseError]` — Validates strict UTF-8 bytes `bs` and constructs an owned `String`.
-- `fn from_chars(cs: Vec[char]) -> String` — Encodes a `Vec[char]` of Unicode scalar values into an owned UTF-8 `String`.
-- `fn bytes(s: String) -> Vec[u8]` — Returns the UTF-8 byte sequence of `s` (fuses lazily in traversal pipelines).
-- `fn chars(s: String) -> Vec[char]` — Returns the Unicode scalar values of `s` (fuses lazily in traversal pipelines).
-- `fn contains(s: String, pat: String) -> bool` — Returns `true` if `pat` occurs anywhere as a substring of `s`.
-- `fn starts_with(s: String, prefix: String) -> bool` — Returns `true` if `s` begins with `prefix`.
-- `fn ends_with(s: String, suffix: String) -> bool` — Returns `true` if `s` ends with `suffix`.
-- `fn replace(s: String, from: String, to: String) -> String` — Replaces all non-overlapping occurrences of `from` in `s` with `to`.
-- `fn split_once(s: String, sep: String) -> Option[(String, String)]` — Splits `s` on the first occurrence of `sep` into `(before, after)`.
-- `fn strip_prefix(s: String, prefix: String) -> Option[String]` — Strips a leading `prefix` from `s`, returning `Option.None` if absent.
-- `fn strip_suffix(s: String, suffix: String) -> Option[String]` — Strips a trailing `suffix` from `s`, returning `Option.None` if absent.
+- `builtin fn to_string[T: Show](x: T) -> String` *(prelude)* — Formats any value implementing built-in `Show` into a `String`.
+- `builtin fn parse[T: Parse](s: String) -> Result[T, ParseError]` — Strictly parses `s` into target type `T` implementing closed trait `Parse`.
+- `builtin fn parse_radix[T: ParseRadix](s: String, radix: u32) -> Result[T, ParseError]` — Parses `s` in base `radix` (`2u32..=36u32`) into integer type `T: ParseRadix`.
+- `builtin fn with_capacity(cap: usize) -> String` — Allocates an empty `String` with byte capacity at least `cap`.
+- `builtin fn len(s: String) -> usize` — Returns the byte length of UTF-8 string `s` (same as Prelude `len(s)`).
+- `builtin fn concat(a: String, b: String) -> String` — Concatenates strings `a` and `b` into a new `String`.
+- `builtin fn eq(a: String, b: String) -> bool` — Returns `true` if strings `a` and `b` contain identical UTF-8 bytes.
+- `builtin fn append(s: String, other: String) -> String` — Appends `other` onto `s`, reusing `s`'s buffer in-place when uniquely owned.
+- `builtin fn push_char(s: String, c: char) -> String` — Appends Unicode scalar value `c` encoded as 1..=4 UTF-8 bytes onto `s`.
+- `builtin fn from_bytes(bs: Vec[u8]) -> Result[String, ParseError]` — Validates strict UTF-8 bytes `bs` and constructs an owned `String`.
+- `builtin fn from_chars(cs: Vec[char]) -> String` — Encodes a `Vec[char]` of Unicode scalar values into an owned UTF-8 `String`.
+- `builtin fn bytes(s: String) -> Vec[u8]` — Returns the UTF-8 byte sequence of `s` (fuses lazily in traversal pipelines).
+- `builtin fn chars(s: String) -> Vec[char]` — Returns the Unicode scalar values of `s` (fuses lazily in traversal pipelines).
+- `builtin fn contains(s: String, pat: String) -> bool` — Returns `true` if `pat` occurs anywhere as a substring of `s`.
+- `builtin fn starts_with(s: String, prefix: String) -> bool` — Returns `true` if `s` begins with `prefix`.
+- `builtin fn ends_with(s: String, suffix: String) -> bool` — Returns `true` if `s` ends with `suffix`.
+- `builtin fn replace(s: String, from: String, to: String) -> String` — Replaces all non-overlapping occurrences of `from` in `s` with `to`.
+- `builtin fn split_once(s: String, sep: String) -> Option[(String, String)]` — Splits `s` on the first occurrence of `sep` into `(before, after)`.
+- `builtin fn strip_prefix(s: String, prefix: String) -> Option[String]` — Strips a leading `prefix` from `s`, returning `Option.None` if absent.
+- `builtin fn strip_suffix(s: String, suffix: String) -> Option[String]` — Strips a trailing `suffix` from `s`, returning `Option.None` if absent.
 - `fn lines(s: String) -> Vec[String]` — Splits `s` into lines on `\n` and `\r\n`, omitting a trailing empty line.
 - `fn split(s: String, sep: String) -> Vec[String]` — Splits `s` on non-overlapping occurrences of non-empty separator `sep`.
 - `fn split_whitespace(s: String) -> Vec[String]` — Splits `s` on runs of Unicode whitespace, omitting empty segments.
@@ -754,6 +758,6 @@ or selectively import functions via `use std.sys.{Sys, args, env, exit, cwd, os,
 
 Built-in assertion primitives for `test "..." { ... }` blocks and `gob test`.
 
-- `fn assert(cond: bool)` *(prelude)* — Traps with a diagnostic if `cond` evaluates to `false`.
-- `fn assert_eq[T: Eq + Show](actual: T, expected: T)` *(prelude)* — Traps if `actual != expected`, printing both values via `Show`.
+- `builtin fn assert(cond: bool)` *(prelude)* — Traps with a diagnostic if `cond` evaluates to `false`.
+- `builtin fn assert_eq[T: Eq + Show](actual: T, expected: T)` *(prelude)* — Traps if `actual != expected`, printing both values via `Show`.
 - `fn testing_i64_eq(a: i64, b: i64) -> bool` — Helper returning `true` when two `i64` values are equal.

@@ -891,9 +891,9 @@ builtin fn run[T: Eq + Show](x: T) -> bool with(Diverge);
       ("prelude.gob", "//! Prelude.\nuse std.demo.noop;\n"),
     ]);
     let ai_md = render_ai_markdown(&stdlib);
-    assert!(ai_md.contains("- `fn noop(x: i64)` *(prelude)* — Pure unit function"));
+    assert!(ai_md.contains("- `builtin fn noop(x: i64)` *(prelude)* — Pure unit function"));
     assert!(!ai_md.contains("noop(x: i64) -> ()"));
-    assert!(ai_md.contains("- `fn run[T: Eq + Show](x: T) -> bool with(Diverge)` — Effectful generic function."));
+    assert!(ai_md.contains("- `builtin fn run[T: Eq + Show](x: T) -> bool with(Diverge)` — Effectful generic function."));
 
     assert!(compare_generated("doc/ai/stdlib.md", &ai_md, Some(&ai_md)).is_none());
     let stale = compare_generated("doc/ai/stdlib.md", &ai_md, Some("# Outdated\n")).expect("must detect drift");

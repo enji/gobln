@@ -1,17 +1,63 @@
 //! Deterministic, GC-free FBIP double-ended queue (`Deque[T]`).
 //!
 //! Import with `use std.collections.deque.{self, Deque};` or `use std.collections.deque.Deque;`
-//! (type positions also accept `deque.Deque[T]` once imported).
+//! (type positions also accept `deque.Deque[T]` once imported;
+//! `len(dq)` also works as a Prelude free function).
 //! Lengths and indices are `usize`. All receiver operations also work via Controlled First-Argument ADL.
-//!
-//! Intrinsic operations:
-//! - `deque.new[T]() -> Deque[T]`
-//! - `deque.len[T](dq: Deque[T]) -> usize` (or `len(dq)`)
-//! - `deque.push_back[T](dq: Deque[T], val: T) -> Deque[T]`
-//! - `deque.push_front[T](dq: Deque[T], val: T) -> Deque[T]`
-//! - `deque.pop_front[T](dq: Deque[T]) -> (Deque[T], Option[T])`
-//! - `deque.pop_back[T](dq: Deque[T]) -> (Deque[T], Option[T])`
-//! - `deque.get[T](dq: Deque[T], idx: usize) -> Option[T]` (returns `None` if out of bounds)
+
+/// Creates an empty double-ended queue.
+///
+/// # Complexity
+/// `O(1)`.
+builtin fn new[T]() -> Deque[T];
+
+/// Returns the number of elements in `dq` (same as Prelude `len(dq)`).
+///
+/// # Complexity
+/// `O(1)`.
+builtin fn len[T](dq: Deque[T]) -> usize;
+
+/// Appends `val` to the back of `dq`.
+///
+/// # Complexity
+/// Amortized `O(1)`.
+///
+/// # FBIP
+/// Updates in-place when `dq` is uniquely owned (`rc == 1`).
+builtin fn push_back[T](dq: Deque[T], val: T) -> Deque[T];
+
+/// Prepends `val` to the front of `dq`.
+///
+/// # Complexity
+/// Amortized `O(1)`.
+///
+/// # FBIP
+/// Updates in-place when `dq` is uniquely owned (`rc == 1`).
+builtin fn push_front[T](dq: Deque[T], val: T) -> Deque[T];
+
+/// Removes and returns the front element of `dq`, or `None` if empty.
+///
+/// # Complexity
+/// `O(1)`.
+///
+/// # FBIP
+/// Updates in-place when `dq` is uniquely owned (`rc == 1`).
+builtin fn pop_front[T](dq: Deque[T]) -> (Deque[T], Option[T]);
+
+/// Removes and returns the back element of `dq`, or `None` if empty.
+///
+/// # Complexity
+/// `O(1)`.
+///
+/// # FBIP
+/// Updates in-place when `dq` is uniquely owned (`rc == 1`).
+builtin fn pop_back[T](dq: Deque[T]) -> (Deque[T], Option[T]);
+
+/// Returns the element at index `idx`, or `None` if `idx >= len(dq)`.
+///
+/// # Complexity
+/// `O(1)`.
+builtin fn get[T](dq: Deque[T], idx: usize) -> Option[T];
 
 /// Returns `true` if `dq` contains no elements.
 ///
