@@ -781,6 +781,244 @@ pub extern "C" fn gob_str_from_f64(val: f64) -> *mut u8 {
   alloc_string_from_bytes(s.as_bytes())
 }
 
+const MAX_FIXED_DIGITS: usize = 1024;
+
+/// Formats `val` in exact fixed-point decimal with `digits` fractional places (round-half-to-even).
+///
+/// Traps when `(digits as u64) > MAX_FIXED_DIGITS` (unsigned comparison).
+/// Uses a division-free shift-and-multiply binary-to-decimal algorithm shared with Core Wasm's `math_rt.rs`.
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_str_format_fixed_f64(val: f64, digits: i64) -> *mut u8 {
+  if (digits as u64) > (MAX_FIXED_DIGITS as u64) {
+    let msg = b"float::format_fixed: digits exceeds maximum of 1024\n";
+    gob_contract_trap(msg.as_ptr(), msg.len() as i64);
+  }
+  let p = digits as usize;
+  let bits = val.to_bits();
+  let sign = (bits >> 63) != 0;
+  let exp_bits = ((bits >> 52) & 0x7ff) as i32;
+  let frac_bits = bits & 0x000f_ffff_ffff_ffff;
+
+  if exp_bits == 0x7ff {
+    let s: &[u8] = if frac_bits != 0 {
+      b"NaN"
+    } else if sign {
+      b"-inf"
+    } else {
+      b"inf"
+    };
+    return alloc_string_from_bytes(s);
+  }
+
+  // Output buffer: [0]='-' slot, [1]=carry '1' slot, [2..int_end]=int digits, [int_end]='.', [int_end+1..]=frac digits.
+  let mut out = [0u8; 2 + 315 + 1 + MAX_FIXED_DIGITS];
+
+  if exp_bits == 0 && frac_bits == 0 {
+    let mut n = 0usize;
+    if sign {
+      out[n] = b'-';
+      n += 1;
+    }
+    out[n] = b'0';
+    n += 1;
+    if p > 0 {
+      out[n] = b'.';
+      n += 1;
+      out[n..n + p].fill(b'0');
+      n += p;
+    }
+    return alloc_string_from_bytes(&out[..n]);
+  }
+
+  let (m, e): (u64, i32) = if exp_bits == 0 {
+    (frac_bits, -1074)
+  } else {
+    ((1u64 << 52) | frac_bits, exp_bits - 1075)
+  };
+
+  let mut int_end = 2usize;
+  let mut int_part_u64 = 0u64;
+
+  if e >= 0 {
+    // Exact `m << e` in base 10^9 (35 limbs = 315 decimal digits >= 309 max f64 digits).
+    const BASE: u64 = 1_000_000_000;
+    let mut limbs = [0u32; 35];
+    limbs[0] = (m % BASE) as u32;
+    let hi = m / BASE;
+    let mut n_limbs = 1usize;
+    if hi != 0 {
+      limbs[1] = hi as u32;
+      n_limbs = 2;
+    }
+    let mut rem_e = e;
+    while rem_e > 0 {
+      let s = rem_e.min(29);
+      let mut carry = 0u64;
+      for limb in &mut limbs[..n_limbs] {
+        let total = ((*limb as u64) << s) + carry;
+        *limb = (total % BASE) as u32;
+        carry = total / BASE;
+      }
+      while carry > 0 {
+        limbs[n_limbs] = (carry % BASE) as u32;
+        carry /= BASE;
+        n_limbs += 1;
+      }
+      rem_e -= s;
+    }
+    // Emit most-significant limb without leading zeros, then remaining limbs zero-padded to 9 digits.
+    let mut tmp = [0u8; 10];
+    let mut tlen = 0usize;
+    let mut v = limbs[n_limbs - 1];
+    if v == 0 {
+      out[int_end] = b'0';
+      int_end += 1;
+    } else {
+      while v > 0 {
+        tmp[tlen] = b'0' + (v % 10) as u8;
+        v /= 10;
+        tlen += 1;
+      }
+      for i in (0..tlen).rev() {
+        out[int_end] = tmp[i];
+        int_end += 1;
+      }
+    }
+    for li in (0..n_limbs - 1).rev() {
+      let mut lv = limbs[li];
+      for j in (0..9).rev() {
+        out[int_end + j] = b'0' + (lv % 10) as u8;
+        lv /= 10;
+      }
+      int_end += 9;
+    }
+    // Exact integer: fractional digits are all zero, no rounding needed.
+    if p > 0 {
+      out[int_end] = b'.';
+      out[int_end + 1..int_end + 1 + p].fill(b'0');
+    }
+  } else {
+    let k = (-e) as u32; // 1..=1074
+    int_part_u64 = if k >= 53 { 0 } else { m >> k };
+    let mut tmp = [0u8; 20];
+    let mut tlen = 0usize;
+    let mut v = int_part_u64;
+    if v == 0 {
+      out[int_end] = b'0';
+      int_end += 1;
+    } else {
+      while v > 0 {
+        tmp[tlen] = b'0' + (v % 10) as u8;
+        v /= 10;
+        tlen += 1;
+      }
+      for i in (0..tlen).rev() {
+        out[int_end] = tmp[i];
+        int_end += 1;
+      }
+    }
+
+    let frac_start = int_end + 1;
+    if p > 0 {
+      out[int_end] = b'.';
+    }
+
+    let word_count = ((k + 31) / 32) as usize; // 1..=34
+    let last = word_count - 1;
+    let top_bits = k - 32 * (last as u32); // 1..=32
+    let mut rem = [0u32; 34];
+    let init = if k >= 53 { m } else { m & ((1u64 << k) - 1) };
+    rem[0] = init as u32;
+    if word_count > 1 {
+      rem[1] = (init >> 32) as u32;
+    }
+
+    for i in 0..p {
+      let mut carry = 0u64;
+      for word in &mut rem[..last] {
+        let prod = (*word as u64) * 10 + carry;
+        *word = prod as u32;
+        carry = prod >> 32;
+      }
+      let prod = (rem[last] as u64) * 10 + carry;
+      let digit = if top_bits == 32 {
+        rem[last] = prod as u32;
+        (prod >> 32) as u32
+      } else {
+        let mask = (1u32 << top_bits) - 1;
+        rem[last] = (prod as u32) & mask;
+        (prod >> top_bits) as u32
+      };
+      out[frac_start + i] = b'0' + (digit as u8);
+    }
+
+    // Round-half-to-even against 2^(k - 1).
+    let half_bit = (k - 1) % 32;
+    let half_mask = 1u32 << half_bit;
+    let round_up = if (rem[last] & half_mask) != 0 {
+      let mut greater = (rem[last] & (half_mask - 1)) != 0;
+      if !greater {
+        for &word in &rem[..last] {
+          if word != 0 {
+            greater = true;
+            break;
+          }
+        }
+      }
+      let last_digit_odd = if p > 0 {
+        ((out[frac_start + p - 1] - b'0') & 1) == 1
+      } else {
+        (int_part_u64 & 1) == 1
+      };
+      greater || last_digit_odd
+    } else {
+      false
+    };
+
+    if round_up {
+      let mut carry = true;
+      for i in (0..p).rev() {
+        let idx = frac_start + i;
+        if out[idx] < b'9' {
+          out[idx] += 1;
+          carry = false;
+          break;
+        }
+        out[idx] = b'0';
+      }
+      if carry {
+        for idx in (2..int_end).rev() {
+          if out[idx] < b'9' {
+            out[idx] += 1;
+            carry = false;
+            break;
+          }
+          out[idx] = b'0';
+        }
+      }
+      if carry {
+        out[1] = b'1';
+        let mut start = 1usize;
+        if sign {
+          out[0] = b'-';
+          start = 0;
+        }
+        let end = if p > 0 { int_end + 1 + p } else { int_end };
+        return alloc_string_from_bytes(&out[start..end]);
+      }
+    }
+  }
+
+  let _ = int_part_u64;
+  let mut start = 2usize;
+  if sign {
+    out[1] = b'-';
+    start = 1;
+  }
+  let end = if p > 0 { int_end + 1 + p } else { int_end };
+  alloc_string_from_bytes(&out[start..end])
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn gob_str_from_char(ch: i32) -> *mut u8 {
   let c = char::from_u32(ch as u32).unwrap_or('\u{FFFD}');
@@ -3084,6 +3322,30 @@ pub extern "C" fn gob_math_atan2(y: f64, x: f64) -> f64 {
 #[cfg(test)]
 mod tests {
   use super::*;
+  use std::sync::atomic::AtomicBool;
+
+  // Serialize unit tests that assert exact deltas on process-global `LIVE_ALLOCS`.
+  static LIVE_ALLOCS_GUARD: AtomicBool = AtomicBool::new(false);
+
+  struct LiveAllocsLock;
+
+  impl LiveAllocsLock {
+    fn acquire() -> Self {
+      while LIVE_ALLOCS_GUARD
+        .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+        .is_err()
+      {
+        std::thread::yield_now();
+      }
+      Self
+    }
+  }
+
+  impl Drop for LiveAllocsLock {
+    fn drop(&mut self) {
+      LIVE_ALLOCS_GUARD.store(false, Ordering::Release);
+    }
+  }
 
   fn pattern(es: usize, seed: u8) -> Vec<u8> {
     (0..es).map(|i| seed.wrapping_mul(31).wrapping_add(i as u8)).collect()
@@ -3091,6 +3353,7 @@ mod tests {
 
   #[test]
   fn pod_vec_byte_stride_helpers_and_cow_zero_leak() {
+    let _lock = LiveAllocsLock::acquire();
     assert_eq!(gob_alloc_telemetry_enabled(), 1, "unit tests must run with telemetry active");
     let before = gob_get_live_allocs();
 
@@ -3179,5 +3442,65 @@ mod tests {
 
     let after = gob_get_live_allocs();
     assert_eq!(after - before, 0, "byte-stride Vec helpers leaked {} allocations", after - before);
+  }
+
+  #[test]
+  fn format_fixed_matches_rust_display_across_edge_cases() {
+    let _lock = LiveAllocsLock::acquire();
+    let before = gob_get_live_allocs();
+    let vals: &[f64] = &[
+      0.0,
+      -0.0,
+      -0.0001,
+      f64::NAN,
+      -f64::NAN,
+      f64::from_bits(0xfff8_0000_0000_1234),
+      f64::INFINITY,
+      f64::NEG_INFINITY,
+      3.14,
+      -0.4,
+      -0.5,
+      0.5,
+      1.5,
+      2.5,
+      -1.5,
+      -2.5,
+      0.15,
+      1.005,
+      9.999,
+      99.999,
+      0.009,
+      1e308,
+      f64::MAX,
+      f64::MIN,
+      f64::MIN_POSITIVE,
+      f64::from_bits(1), // 5e-324
+      f64::from_bits(0x000f_ffff_ffff_ffff), // largest subnormal
+      (0.1f32) as f64,
+      0.1f64,
+      (-0.0f32) as f64,
+      -0.1690751642,
+      -0.1690599071,
+      // Values exercising k = 1, 32, 33, 52, 53, 64, 1074
+      1.5, // k=51
+      1.0 + f64::EPSILON,
+      f64::from_bits((1023 - 32) << 52 | 1), // k=84
+      f64::from_bits((1023 + 20) << 52 | 1), // k=32 (exact boundary: top_bits == 32!)
+      f64::from_bits((1023 + 19) << 52 | 1), // k=33 (exact boundary: top_bits == 1!)
+      f64::from_bits((1023 + 51) << 52 | 1), // k=1
+    ];
+    let digits_list: &[usize] = &[0, 1, 2, 6, 9, 10, 16, 32, 52, 323, 324, 1024];
+
+    for &v in vals {
+      for &d in digits_list {
+        let ptr = gob_str_format_fixed_f64(v, d as i64);
+        let got = unsafe { std::str::from_utf8(str_slice(ptr)).expect("valid utf8").to_string() };
+        gob_rc_dec(ptr, 3);
+        let expected = format!("{v:.d$}");
+        assert_eq!(got, expected, "mismatch for v={v:?} (bits={:#x}) d={d}", v.to_bits());
+      }
+    }
+    let after = gob_get_live_allocs();
+    assert_eq!(after - before, 0, "format_fixed leaked {} allocations", after - before);
   }
 }

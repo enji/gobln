@@ -25,7 +25,7 @@ use crate::runtime::{
   RT_GRID_SET, RT_HASH_KEY, RT_HEAP_POP_INPLACE, RT_HEAP_PUSH, RT_MAP_FIND_SLOT, RT_MAP_INSERT, RT_MAP_KEYS_OR_VALS,
   RT_MAP_NEW, RT_MAP_REMOVE, RT_MEMCPY, RT_MUL_MOD_U64, RT_RC_DEC, RT_SLICE_FROM_SLICE, RT_SLICE_FROM_VEC, RT_SLICE_TO_VEC,
   RT_SMAP_BSEARCH, RT_SMAP_INSERT, RT_SMAP_NEW, RT_STACK_ALLOC, RT_STR_APPEND, RT_STR_CMP, RT_STR_CONCAT, RT_STR_DATA_PTR,
-  RT_STR_DECODE_CHAR, RT_STR_EQ, RT_STR_FROM_F64, RT_STR_FROM_I64, RT_STR_JOIN, RT_STR_LINES, RT_STR_PARSE_F64,
+  RT_STR_DECODE_CHAR, RT_STR_EQ, RT_STR_FORMAT_FIXED_F64, RT_STR_FROM_F64, RT_STR_FROM_I64, RT_STR_JOIN, RT_STR_LINES, RT_STR_PARSE_F64,
   RT_STR_PUSH_CHAR, RT_STR_TRY_PARSE_I64, RT_STR_WITH_CAP, RT_VEC_APPEND, RT_VEC_DROP_ELEMS, RT_VEC_ENSURE_UNIQUE, RT_VEC_NEW, RT_VEC_PUSH64,
   RT_VEC_PUSH_BYTES, RT_VEC_REVERSE, RT_VEC_SET64, RT_VEC_SET_BYTES, RT_VEC_SWAP, RT_VEC_TRUNCATE, RUNTIME_FUNC_NAMES, TYPE_START, TYPE_THUNK_1, TYPE_THUNK_2,
   TYPE_THUNK_3, TYPE_THUNK_4, USER_FUNC_BASE, USER_TYPE_BASE, VEC_TAG_DROP_FN_BIT, VEC_TAG_FN_PTR, emit_runtime_bodies,
@@ -4872,6 +4872,23 @@ impl<'a> WasmEmitter<'a> {
             f.instruction(&Instruction::I32Const(self.str_unit_off as i32));
           }
         }
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::FloatFormatFixed {
+        dst,
+        val,
+        val_ty,
+        digits,
+      } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        f.instruction(&Instruction::LocalGet(get(*val).expect("float")));
+        if *val_ty == IrType::F32 {
+          f.instruction(&Instruction::F64PromoteF32);
+        }
+        f.instruction(&Instruction::LocalGet(get(*digits).expect("digits")));
+        f.instruction(&Instruction::Call(self.rt(RT_STR_FORMAT_FIXED_F64)));
         f.instruction(&Instruction::LocalSet(d));
       }
       IrInst::HashPrim { dst, val, val_ty } => {

@@ -278,6 +278,7 @@ declare i8 @gob_str_byte_at(ptr readonly, i64)
 declare i64 @gob_str_decode_char(ptr readonly, i64)
 declare ptr @gob_str_from_i64(i64, i32)
 declare ptr @gob_str_from_f64(double)
+declare ptr @gob_str_format_fixed_f64(double, i64)
 declare ptr @gob_str_from_char(i32)
 declare i32 @gob_str_try_parse_i64(ptr readonly, i32, ptr)
 declare i32 @gob_str_parse_f64(ptr readonly, ptr)
@@ -1929,6 +1930,25 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
           _ => "@.str.unit".to_string(),
         };
         self.store_local(ir_fn, *dst, &res);
+      }
+      IrInst::FloatFormatFixed {
+        dst,
+        val,
+        val_ty,
+        digits,
+      } => {
+        let v = self.load_local(ir_fn, *val);
+        let fv = if *val_ty == IrType::F32 {
+          let d = self.tmp();
+          let _ = writeln!(self.out, "  {d} = fpext float {v} to double");
+          d
+        } else {
+          v
+        };
+        let dig = self.load_local(ir_fn, *digits);
+        let t = self.tmp();
+        let _ = writeln!(self.out, "  {t} = call ptr @gob_str_format_fixed_f64(double {fv}, i64 {dig})");
+        self.store_local(ir_fn, *dst, &t);
       }
       IrInst::HashPrim { dst, val, val_ty } => {
         let t = self.tmp();

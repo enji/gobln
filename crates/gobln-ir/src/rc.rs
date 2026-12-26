@@ -771,6 +771,7 @@ pub(crate) fn inst_def(inst: &IrInst) -> Option<LocalId> {
     | IrInst::StringByteAt { dst, .. }
     | IrInst::StringDecodeChar { dst, .. }
     | IrInst::ShowPrim { dst, .. }
+    | IrInst::FloatFormatFixed { dst, .. }
     | IrInst::HashPrim { dst, .. }
     | IrInst::HashCombine { dst, .. }
     | IrInst::FromStrPrim { dst, .. }
@@ -989,6 +990,7 @@ fn inst_borrowed_uses(inst: &IrInst, callee_borrows: &[Vec<bool>]) -> Vec<LocalI
     IrInst::StringAppend { suffix, .. } => vec![*suffix],
     IrInst::StringJoin { vec, sep, .. } => vec![*vec, *sep],
     IrInst::ShowPrim { val, .. } | IrInst::HashPrim { val, .. } => vec![*val],
+    IrInst::FloatFormatFixed { val, digits, .. } => vec![*val, *digits],
     IrInst::FromStrPrim { s, .. } => vec![*s],
     IrInst::VecFromInlineArray { arr, .. } => vec![*arr],
     IrInst::VecLen { vec, .. } | IrInst::VecDropElems { vec, .. } => vec![*vec],

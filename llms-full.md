@@ -367,6 +367,8 @@ fn main() with(Console) {
 - `builtin fn maximum(a: f64, b: f64) -> f64`
 - `builtin fn clamp(x: f32, lo: f32, hi: f32) -> f32`
 - `builtin fn clamp(x: f64, lo: f64, hi: f64) -> f64`
+- `builtin fn format_fixed(x: f32, digits: usize) -> String`
+- `builtin fn format_fixed(x: f64, digits: usize) -> String`
 
 ### `std::hasher`
 - `builtin fn new() -> Hasher`

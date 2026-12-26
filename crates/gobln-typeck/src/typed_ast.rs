@@ -191,6 +191,8 @@ pub enum IntrinsicOp {
   FloatMin,
   /// IEEE 754-2019 `maximum` (propagates `NaN`, orders `-0.0 < +0.0`).
   FloatMax,
+  /// Exact fixed-point decimal formatting of `f32`/`f64` (`digits <= 1024`, round-half-to-even).
+  FloatFormatFixed,
   Assert,
 
   // Deterministic Fixed-Seed Flat Hash Map[K, V] (IndexMap layout)

@@ -440,13 +440,13 @@ _No documented declarations._
 
 ## `std::float`
 
-Explicit IEEE 754 floating-point helpers (`float::is_nan`, `float::is_finite`, `float::ieee_eq`, `float::minimum`, `float::maximum`, `float::clamp`).
+Explicit IEEE 754 floating-point helpers (`float::is_nan`, `float::is_finite`, `float::ieee_eq`, `float::minimum`, `float::maximum`, `float::clamp`, `float::format_fixed`).
 
-Import with `use std::float;` (not re-exported in Prelude). Predicates and binary
-ops also work via Controlled First-Argument ADL (e.g., `x.is_nan()`,
-`x.is_finite()`, `a.ieee_eq(b)`, `a.minimum(b)`, `a.maximum(b)`).
+Import with `use std::float;` (not re-exported in Prelude). Predicates, binary
+ops, and formatting also work via Controlled First-Argument ADL (e.g., `x.is_nan()`,
+`x.is_finite()`, `a.ieee_eq(b)`, `a.minimum(b)`, `a.maximum(b)`, `x.format_fixed(digits)`).
 Call `float::clamp(x, lo, hi)` qualified; unqualified `x.clamp(lo, hi)` dispatches
-to total-order `Ord::clamp`.
+to total-order `Ord::clamp`. `float::format_fixed` traps when `digits > 1024`.
 
 Note: Standard `==`, `!=`, `<`, `<=`, `>`, `>=`, `Ord::cmp`, `Ord::min`, `Ord::max`, `Ord::clamp`, and `Hash`
 on `f32`/`f64` use Gobln's unified total order (`-Inf < finite < +Inf < NaN`, with `-0.0 == +0.0` and
@@ -466,6 +466,8 @@ whereas `float::clamp(NaN, 0.0, 1.0)` returns `NaN`. If `lo > hi`, `float::clamp
 - `builtin fn maximum(a: f64, b: f64) -> f64` — IEEE 754-2019 `maximum` on `f64` (propagates `NaN`, orders `-0.0 < +0.0`).
 - `builtin fn clamp(x: f32, lo: f32, hi: f32) -> f32` — IEEE 754-2019 clamp on `f32` (propagates `NaN`, orders `-0.0 < +0.0`).
 - `builtin fn clamp(x: f64, lo: f64, hi: f64) -> f64` — IEEE 754-2019 clamp on `f64` (propagates `NaN`, orders `-0.0 < +0.0`).
+- `builtin fn format_fixed(x: f32, digits: usize) -> String` — Formats `x` (`f32`) in fixed-point decimal with `digits` fractional places.
+- `builtin fn format_fixed(x: f64, digits: usize) -> String` — Formats `x` (`f64`) in fixed-point decimal with `digits` fractional places.
 
 ## `std::hasher`
 

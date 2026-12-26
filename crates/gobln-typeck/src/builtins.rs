@@ -128,6 +128,8 @@ pub const BUILTIN_FNS: &[BuiltinFnSpec] = &[
   spec("std::float", "maximum", "maximum(a: f64, b: f64) -> f64"),
   spec("std::float", "clamp", "clamp(x: f32, lo: f32, hi: f32) -> f32"),
   spec("std::float", "clamp", "clamp(x: f64, lo: f64, hi: f64) -> f64"),
+  spec("std::float", "format_fixed", "format_fixed(x: f32, digits: usize) -> String"),
+  spec("std::float", "format_fixed", "format_fixed(x: f64, digits: usize) -> String"),
   // Collection intrinsics (`std.collections.*`, module-qualified; not added as Prelude free functions).
   // `std.collections.vec`:
   spec("std::collections::vec", "new", "new[T]() -> Vec[T]"),

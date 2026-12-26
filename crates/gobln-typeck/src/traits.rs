@@ -4283,8 +4283,8 @@ impl<'a> TypeChecker<'a> {
       _ => {}
     }
 
-    // 1b. Explicit IEEE 754 float helpers (`float.is_nan`, `float.is_finite`, `float.ieee_eq`,
-    //     `float.minimum`, `float.maximum`, `float.clamp`).
+    // 1b. Explicit IEEE 754 float helpers (`float::is_nan`, `float::is_finite`, `float::ieee_eq`,
+    //     `float::minimum`, `float::maximum`, `float::clamp`, `float::format_fixed`).
     if let Some(("float" | "std::float", method)) = name.rsplit_once("::") {
       match method {
         "is_nan" => {
@@ -4596,10 +4596,45 @@ impl<'a> TypeChecker<'a> {
             span,
           });
         }
+        "format_fixed" => {
+          if !self.check_arity(name, args, 2, span) {
+            return Some(self.err_expr(span));
+          }
+          let x = self.check_expr(&args[0], None);
+          let ty = self.resolve_ty(&x.ty);
+          let d = self.check_expr(&args[1], Some(&Ty::Usize));
+          self.expect_ty_match(&Ty::Usize, &d.ty, d.span, "`float::format_fixed` `digits` argument");
+          if !matches!(ty, Ty::F32 | Ty::F64 | Ty::Error) {
+            self.diagnostics.push(
+              self
+                .diag(
+                  E0208_INVALID_OPERATION,
+                  format!("`float::format_fixed` requires `f32` or `f64`, found `{}`", self.ty_str(&ty)),
+                  x.span,
+                )
+                .with_expected("`f32` or `f64`")
+                .with_actual(self.ty_str(&ty)),
+            );
+            return Some(self.err_expr(span));
+          }
+          if ty == Ty::Error {
+            return Some(self.err_expr(span));
+          }
+          return Some(TypedExpr {
+            kind: TypedExprKind::IntrinsicCall {
+              op: IntrinsicOp::FloatFormatFixed,
+              args: vec![x, d],
+            },
+            ty: Ty::String,
+            span,
+          });
+        }
         _ => {
           self.diagnostics.push(self.diag(
             E0203_UNDEFINED_SYMBOL,
-            format!("`float` has no operation `{method}` (available: `is_nan`, `is_finite`, `ieee_eq`, `minimum`, `maximum`, `clamp`)"),
+            format!(
+              "`float` has no operation `{method}` (available: `is_nan`, `is_finite`, `ieee_eq`, `minimum`, `maximum`, `clamp`, `format_fixed`)"
+            ),
             span,
           ));
           return Some(self.err_expr(span));

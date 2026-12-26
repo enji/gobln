@@ -612,6 +612,13 @@ pub enum IrInst {
     val_ty: IrType,
     is_char: bool,
   },
+  /// Exact fixed-point decimal formatting (`digits <= 1024`, traps if exceeded).
+  FloatFormatFixed {
+    dst: LocalId,
+    val: LocalId,
+    val_ty: IrType,
+    digits: LocalId,
+  },
   HashPrim {
     dst: LocalId,
     val: LocalId,

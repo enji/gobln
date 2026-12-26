@@ -6199,6 +6199,19 @@ impl<'m> FnBuilder<'m> {
         });
         Some(dst)
       }
+      IntrinsicOp::FloatFormatFixed => {
+        let val_ty = self.module.lower_ty(&args[0].ty);
+        let val = self.lower_expr(&args[0]).expect("float format_fixed val");
+        let digits = self.lower_expr(&args[1]).expect("float format_fixed digits");
+        let dst = self.new_local(IrType::StringPtr);
+        self.emit(IrInst::FloatFormatFixed {
+          dst,
+          val,
+          val_ty,
+          digits,
+        });
+        Some(dst)
+      }
       IntrinsicOp::Assert => {
         let cond = self.lower_expr(&args[0]).expect("assert cond");
         self.emit(IrInst::Assert { cond });

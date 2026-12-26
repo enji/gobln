@@ -294,7 +294,7 @@ pub fn inst_local_effect_flags(inst: &IrInst) -> FnEffectFlags {
         FnEffectFlags::empty()
       }
     }
-    IrInst::MulModU64 { .. } => t,
+    IrInst::MulModU64 { .. } | IrInst::FloatFormatFixed { .. } => t,
 
     // Pure heap/RC allocations (safe to eliminate if result is unused pre-RC)
     | IrInst::StructNew { .. }
@@ -690,6 +690,7 @@ pub fn visit_inst_locals_mut(inst: &mut IrInst, mut f: impl FnMut(&mut LocalId, 
     | IrInst::BitSetRemove { dst, bs: a, bit: b }
     | IrInst::BitSetContains { dst, bs: a, bit: b }
     | IrInst::MathF64Binary { dst, lhs: a, rhs: b, .. }
+    | IrInst::FloatFormatFixed { dst, val: a, digits: b, .. }
     | IrInst::BigIntBinary { dst, lhs: a, rhs: b, .. }
     | IrInst::BigIntPow { dst, base: a, exp: b } => {
       f(a, false);

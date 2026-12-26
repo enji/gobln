@@ -5622,7 +5622,10 @@ impl<'a> TypeChecker<'a> {
       }
       "error" | "std::error" if matches!(func_part, "new" | "other") => return true,
       "float" | "std::float"
-        if matches!(func_part, "is_nan" | "is_finite" | "ieee_eq" | "minimum" | "maximum" | "clamp") =>
+        if matches!(
+          func_part,
+          "is_nan" | "is_finite" | "ieee_eq" | "minimum" | "maximum" | "clamp" | "format_fixed"
+        ) =>
       {
         return true;
       }
@@ -15015,7 +15018,11 @@ fn builtin_adl_target(ty: &Ty, fn_name: &str) -> Option<(&'static str, &'static 
     Ty::NonEmpty(_) => matches!(fn_name, "head" | "push" | "get").then_some(("std::collections::nonempty", "nonempty")),
     Ty::Arena(_) => matches!(fn_name, "alloc" | "get" | "set").then_some(("std::collections::arena", "arena")),
     Ty::F32 | Ty::F64 => {
-      matches!(fn_name, "is_nan" | "is_finite" | "ieee_eq" | "minimum" | "maximum").then_some(("std::float", "float"))
+      matches!(
+        fn_name,
+        "is_nan" | "is_finite" | "ieee_eq" | "minimum" | "maximum" | "format_fixed"
+      )
+      .then_some(("std::float", "float"))
     }
     Ty::String => matches!(
       fn_name,

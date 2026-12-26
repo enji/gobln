@@ -80,8 +80,9 @@ pub const RT_VEC_PUSH_BYTES: u32 = 68;
 pub const RT_VEC_SET_BYTES: u32 = 69;
 pub const RT_VEC_POP_BYTES: u32 = 70;
 pub const RT_VEC_GET_BYTES: u32 = 71;
+pub const RT_STR_FORMAT_FIXED_F64: u32 = 72;
 
-pub const USER_FUNC_BASE: u32 = 72;
+pub const USER_FUNC_BASE: u32 = 73;
 
 /// Readable names for every internal Wasm runtime function (`RT_ALLOC..USER_FUNC_BASE`),
 /// emitted into the WebAssembly `name` custom section.
@@ -157,13 +158,14 @@ pub const RUNTIME_FUNC_NAMES: &[&str] = &[
   "__rt_vec_set_bytes",
   "__rt_vec_pop_bytes",
   "__rt_vec_get_bytes",
+  "__rt_str_format_fixed_f64",
 ];
-pub const TYPE_START: u32 = 72;
-pub const TYPE_THUNK_1: u32 = 73;
-pub const TYPE_THUNK_2: u32 = 74;
-pub const TYPE_THUNK_3: u32 = 75;
-pub const TYPE_THUNK_4: u32 = 76;
-pub const USER_TYPE_BASE: u32 = 77;
+pub const TYPE_START: u32 = 73;
+pub const TYPE_THUNK_1: u32 = 74;
+pub const TYPE_THUNK_2: u32 = 75;
+pub const TYPE_THUNK_3: u32 = 76;
+pub const TYPE_THUNK_4: u32 = 77;
+pub const USER_TYPE_BASE: u32 = 78;
 
 pub fn ma(offset: u32, align: u32) -> MemArg {
   MemArg {
@@ -327,15 +329,17 @@ pub fn emit_runtime_types(types: &mut TypeSection) {
     .function([ValType::I32, ValType::I32, ValType::I32], [ValType::I32]);
   // 71: RT_VEC_GET_BYTES (v: i32, idx: i32, out_ptr: i32) -> ()
   types.ty().function([ValType::I32, ValType::I32, ValType::I32], []);
-  // 72: TYPE_START () -> ()
+  // 72: RT_STR_FORMAT_FIXED_F64 (val: f64, digits: i64) -> i32
+  types.ty().function([ValType::F64, ValType::I64], [ValType::I32]);
+  // 73: TYPE_START () -> ()
   types.ty().function([], []);
-  // 73: TYPE_THUNK_1 (i64) -> i64
+  // 74: TYPE_THUNK_1 (i64) -> i64
   types.ty().function([ValType::I64], [ValType::I64]);
-  // 74: TYPE_THUNK_2 (i64, i64) -> i64
+  // 75: TYPE_THUNK_2 (i64, i64) -> i64
   types.ty().function([ValType::I64, ValType::I64], [ValType::I64]);
-  // 75: TYPE_THUNK_3 (i64, i64, i64) -> i64
+  // 76: TYPE_THUNK_3 (i64, i64, i64) -> i64
   types.ty().function([ValType::I64, ValType::I64, ValType::I64], [ValType::I64]);
-  // 76: TYPE_THUNK_4 (i64, i64, i64, i64) -> i64
+  // 77: TYPE_THUNK_4 (i64, i64, i64, i64) -> i64
   types.ty().function([ValType::I64, ValType::I64, ValType::I64, ValType::I64], [ValType::I64]);
 }
 
@@ -417,6 +421,7 @@ pub fn emit_runtime_bodies(codes: &mut CodeSection, off: u32) {
   codes.function(&fn_vec_set_bytes(off));
   codes.function(&fn_vec_pop_bytes(off));
   codes.function(&fn_vec_get_bytes(off));
+  codes.function(&math_rt::fn_str_format_fixed_f64(off));
 }
 
 fn fn_get_global(g: u32) -> Function {
