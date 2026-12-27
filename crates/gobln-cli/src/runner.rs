@@ -1019,7 +1019,12 @@ pub fn run_wasi_tests(file_name: &str, source: &str) -> Result<Vec<TestCaseOutco
 
   let mut outcomes = Vec::with_capacity(ir.tests.len());
   for (idx, test_meta) in ir.tests.iter().enumerate() {
-    let mut store = Store::new(&engine, WasiState::default());
+    let state = WasiState {
+      captured_stderr: Some(Vec::new()),
+      captured_stdout: None,
+      args: Vec::new(),
+    };
+    let mut store = Store::new(&engine, state);
     let instance = match linker.instantiate(&mut store, &module) {
       Ok(inst) => inst,
       Err(e) => {
@@ -1052,12 +1057,24 @@ pub fn run_wasi_tests(file_name: &str, source: &str) -> Result<Vec<TestCaseOutco
         passed: true,
         error: None,
       }),
-      Err(err) => outcomes.push(TestCaseOutcome {
-        file: file_name.to_string(),
-        name: test_meta.name.clone(),
-        passed: false,
-        error: Some(format!("assertion failed / trapped: {err:?}")),
-      }),
+      Err(err) => {
+        let stderr_note = store
+          .data()
+          .captured_stderr
+          .as_deref()
+          .map(|b| String::from_utf8_lossy(b).trim().to_string())
+          .filter(|t| !t.is_empty());
+        let error = match stderr_note {
+          Some(msg) => format!("{msg} ({err})"),
+          None => format!("assertion failed / trapped: {err:?}"),
+        };
+        outcomes.push(TestCaseOutcome {
+          file: file_name.to_string(),
+          name: test_meta.name.clone(),
+          passed: false,
+          error: Some(error),
+        });
+      }
     }
   }
   Ok(outcomes)

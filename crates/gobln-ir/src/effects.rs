@@ -751,7 +751,12 @@ pub fn visit_inst_locals_mut(inst: &mut IrInst, mut f: impl FnMut(&mut LocalId, 
       f(start, false);
       f(len, false);
     }
-    IrInst::Assert { cond } => f(cond, false),
+    IrInst::Assert { cond, msg } => {
+      f(cond, false);
+      if let Some(m) = msg {
+        f(m, false);
+      }
+    }
     IrInst::VecDropElems { vec, .. } => f(vec, false),
     IrInst::RcInc { ptr } | IrInst::RcDec { ptr, .. } | IrInst::FfiFreeCStr { ptr } => f(ptr, false),
     IrInst::ContractTrap { .. } => {}

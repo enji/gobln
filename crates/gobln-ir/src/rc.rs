@@ -994,6 +994,13 @@ fn inst_borrowed_uses(inst: &IrInst, callee_borrows: &[Vec<bool>]) -> Vec<LocalI
     IrInst::FromStrPrim { s, .. } => vec![*s],
     IrInst::VecFromInlineArray { arr, .. } => vec![*arr],
     IrInst::VecLen { vec, .. } | IrInst::VecDropElems { vec, .. } => vec![*vec],
+    IrInst::Assert { cond, msg } => {
+      let mut uses = vec![*cond];
+      if let Some(m) = msg {
+        uses.push(*m);
+      }
+      uses
+    }
     IrInst::VecGetRaw { vec, index, .. }
     | IrInst::VecFieldGet { vec, index, .. }
     | IrInst::VecGetOpt { vec, index, .. } => vec![*vec, *index],

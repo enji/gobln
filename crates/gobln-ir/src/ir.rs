@@ -637,6 +637,7 @@ pub enum IrInst {
   },
   Assert {
     cond: LocalId,
+    msg: Option<LocalId>,
   },
 
   // ===== Trait Dictionary Passing =====

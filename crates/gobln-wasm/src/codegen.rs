@@ -1494,8 +1494,12 @@ impl<'a> WasmEmitter<'a> {
               record_trap("slice range invalid (start > end)", loc);
               record_trap("slice range out of bounds", loc);
             }
-            IrInst::Assert { .. } => {
-              record_trap("assertion failed", loc);
+            IrInst::Assert { msg, .. } => {
+              if msg.is_some() {
+                has_contract_trap = true;
+              } else {
+                record_trap("assertion failed", loc);
+              }
             }
             IrInst::ExternCall { extern_idx, .. } => {
               needed_externs.insert(*extern_idx);
@@ -5003,11 +5007,33 @@ impl<'a> WasmEmitter<'a> {
           f.instruction(&Instruction::GlobalSet(GLOBAL_STACK_PTR));
         }
       }
-      IrInst::Assert { cond } => {
+      IrInst::Assert { cond, msg } => {
         f.instruction(&Instruction::LocalGet(get(*cond).expect("assert cond")));
         f.instruction(&Instruction::I32Eqz);
         f.instruction(&Instruction::If(BlockType::Empty));
-        self.emit_trap_call(f, "assertion failed", loc);
+        if let Some(m) = msg {
+          let ml = get(*m).expect("assert msg");
+          // msg_ptr = if load_i32(m + 0) < 0 { m + 8 } else { load_i32(m + 12) }
+          f.instruction(&Instruction::LocalGet(ml));
+          f.instruction(&Instruction::I32Load(ma(0, 2)));
+          f.instruction(&Instruction::I32Const(0));
+          f.instruction(&Instruction::I32LtS);
+          f.instruction(&Instruction::If(BlockType::Result(ValType::I32)));
+          f.instruction(&Instruction::LocalGet(ml));
+          f.instruction(&Instruction::I32Const(8));
+          f.instruction(&Instruction::I32Add);
+          f.instruction(&Instruction::Else);
+          f.instruction(&Instruction::LocalGet(ml));
+          f.instruction(&Instruction::I32Load(ma(12, 2)));
+          f.instruction(&Instruction::End);
+          // msg_len = load_i32(m + 4)
+          f.instruction(&Instruction::LocalGet(ml));
+          f.instruction(&Instruction::I32Load(ma(4, 2)));
+          f.instruction(&Instruction::Call(self.trap_fn_idx.expect("__gobln_trap")));
+          f.instruction(&Instruction::Unreachable);
+        } else {
+          self.emit_trap_call(f, "assertion failed", loc);
+        }
         f.instruction(&Instruction::End);
       }
       IrInst::DictNew { dst, dict_id } => {

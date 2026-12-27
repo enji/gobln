@@ -2969,6 +2969,16 @@ pub extern "C" fn gob_bitset_mutate(bs: *mut u8, bit: i64, set_on: i32) -> *mut 
 // Assertions & Contract Violations
 // ============================================================================
 
+fn write_stderr_and_exit(msg_ptr: *const u8, msg_len: i64, code: i32) -> ! {
+  if !msg_ptr.is_null() && msg_len > 0 {
+    let bytes = unsafe { std::slice::from_raw_parts(msg_ptr, msg_len as usize) };
+    let mut err = std::io::stderr().lock();
+    let _ = err.write_all(bytes);
+    let _ = err.flush();
+  }
+  std::process::exit(code);
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn gob_assert_fail() -> ! {
   let _ = std::io::stderr().write_all(b"assertion failed\n");
@@ -2976,14 +2986,13 @@ pub extern "C" fn gob_assert_fail() -> ! {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn gob_assert_fail_msg(msg_ptr: *const u8, msg_len: i64) -> ! {
+  write_stderr_and_exit(msg_ptr, msg_len, 101);
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn gob_contract_trap(msg_ptr: *const u8, msg_len: i64) -> ! {
-  if !msg_ptr.is_null() && msg_len > 0 {
-    let bytes = unsafe { std::slice::from_raw_parts(msg_ptr, msg_len as usize) };
-    let mut err = std::io::stderr().lock();
-    let _ = err.write_all(bytes);
-    let _ = err.flush();
-  }
-  std::process::exit(102);
+  write_stderr_and_exit(msg_ptr, msg_len, 102);
 }
 
 // ============================================================================

@@ -350,6 +350,7 @@ declare i64 @gob_bitset_len(ptr readonly)
 declare i32 @gob_bitset_contains(ptr readonly, i64)
 declare ptr @gob_bitset_mutate(ptr, i64, i32)
 declare void @gob_assert_fail() noreturn
+declare void @gob_assert_fail_msg(ptr readonly, i64) noreturn
 declare void @gob_contract_trap(ptr readonly, i64) noreturn
 declare void @gob_console_print(ptr readonly)
 declare void @gob_console_println(ptr readonly)
@@ -2038,14 +2039,42 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
         let _ = writeln!(self.out, "  br label %{done_l}");
         let _ = writeln!(self.out, "{done_l}:");
       }
-      IrInst::Assert { cond } => {
+      IrInst::Assert { cond, msg } => {
         let c = self.load_local(ir_fn, *cond);
         let ok_lbl = self.tmp();
         let fail_lbl = self.tmp();
         let (ok_l, fail_l) = (&ok_lbl[1..], &fail_lbl[1..]);
         let _ = writeln!(self.out, "  br i1 {c}, label %{ok_l}, label %{fail_l}");
         let _ = writeln!(self.out, "{fail_l}:");
-        self.out.push_str("  call void @gob_assert_fail()\n  unreachable\n");
+        if let Some(m) = msg {
+          let sp = self.load_local(ir_fn, *m);
+          let rc_v = self.tmp();
+          let is_static = self.tmp();
+          let len_p = self.tmp();
+          let len_v = self.tmp();
+          let stat_lbl = self.tmp();
+          let dyn_lbl = self.tmp();
+          let (stat_l, dyn_l) = (&stat_lbl[1..], &dyn_lbl[1..]);
+          let _ = writeln!(self.out, "  {rc_v} = load i64, ptr {sp}");
+          let _ = writeln!(self.out, "  {is_static} = icmp slt i64 {rc_v}, 0");
+          let _ = writeln!(self.out, "  {len_p} = getelementptr i8, ptr {sp}, i64 8");
+          let _ = writeln!(self.out, "  {len_v} = load i64, ptr {len_p}");
+          let _ = writeln!(self.out, "  br i1 {is_static}, label %{stat_l}, label %{dyn_l}");
+          let _ = writeln!(self.out, "{stat_l}:");
+          let stat_dp = self.tmp();
+          let _ = writeln!(self.out, "  {stat_dp} = getelementptr i8, ptr {sp}, i64 16");
+          let _ = writeln!(self.out, "  call void @gob_assert_fail_msg(ptr {stat_dp}, i64 {len_v})");
+          self.out.push_str("  unreachable\n");
+          let _ = writeln!(self.out, "{dyn_l}:");
+          let dyn_slot = self.tmp();
+          let dyn_dp = self.tmp();
+          let _ = writeln!(self.out, "  {dyn_slot} = getelementptr i8, ptr {sp}, i64 24");
+          let _ = writeln!(self.out, "  {dyn_dp} = load ptr, ptr {dyn_slot}");
+          let _ = writeln!(self.out, "  call void @gob_assert_fail_msg(ptr {dyn_dp}, i64 {len_v})");
+          self.out.push_str("  unreachable\n");
+        } else {
+          self.out.push_str("  call void @gob_assert_fail()\n  unreachable\n");
+        }
         let _ = writeln!(self.out, "{ok_l}:");
       }
 

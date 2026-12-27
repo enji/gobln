@@ -4254,15 +4254,105 @@ impl<'a> TypeChecker<'a> {
         let b_exp = if a.ty != Ty::Error { Some(&a.ty) } else { None };
         let b = self.check_expr(&args[1], b_exp);
         self.expect_ty_match(&a.ty, &b.ty, b.span, "`assert_eq` second argument");
-        if a.ty != Ty::Error {
-          self.require_trait(&a.ty, "Eq", span, "`assert_eq`");
-          self.require_trait(&a.ty, "Show", span, "`assert_eq`");
+        if a.ty == Ty::Error || b.ty == Ty::Error {
+          return Some(self.err_expr(span));
         }
-        let eq_cond = self.build_eq_expr(a, b, span);
-        return Some(TypedExpr {
+        let has_eq = self.require_trait(&a.ty, "Eq", span, "`assert_eq`");
+        let has_show = self.require_trait(&a.ty, "Show", span, "`assert_eq`");
+        if !has_eq || !has_show {
+          return Some(self.err_expr(span));
+        }
+
+        // Bind `(actual, expected)` once via a tuple match so side-effecting args execute
+        // exactly once, and format `Show` strictly inside the cold failure branch.
+        let elem_ty = a.ty.clone();
+        let b_ty = b.ty.clone();
+        let tmp_id = self.fresh_ord_tmp_id();
+        let var_a_name = format!("__aeq_a_{tmp_id}");
+        let var_b_name = format!("__aeq_b_{tmp_id}");
+        let var_a = TypedExpr {
+          kind: TypedExprKind::Var(var_a_name.clone()),
+          ty: elem_ty.clone(),
+          span,
+        };
+        let var_b = TypedExpr {
+          kind: TypedExprKind::Var(var_b_name.clone()),
+          ty: b_ty.clone(),
+          span,
+        };
+        let eq_cond = self.build_eq_expr(var_a.clone(), var_b.clone(), span);
+        let show_a = self.build_show_expr(var_a, span);
+        let show_b = self.build_show_expr(var_b, span);
+        let msg_expr = TypedExpr {
+          kind: TypedExprKind::StringInterp {
+            parts: vec![
+              TypedInterpPart::Literal("assertion failed: actual != expected\n  actual:   ".to_string()),
+              TypedInterpPart::ShowExpr(Box::new(show_a)),
+              TypedInterpPart::Literal("\n  expected: ".to_string()),
+              TypedInterpPart::ShowExpr(Box::new(show_b)),
+              TypedInterpPart::Literal("\n".to_string()),
+            ],
+          },
+          ty: Ty::String,
+          span,
+        };
+        let fail_assert = TypedExpr {
           kind: TypedExprKind::IntrinsicCall {
             op: IntrinsicOp::Assert,
-            args: vec![eq_cond],
+            args: vec![
+              TypedExpr {
+                kind: TypedExprKind::BoolLit(false),
+                ty: Ty::Bool,
+                span,
+              },
+              msg_expr,
+            ],
+          },
+          ty: Ty::Unit,
+          span,
+        };
+        let if_expr = TypedExpr {
+          kind: TypedExprKind::If {
+            cond: Box::new(eq_cond),
+            then_branch: TypedBlock {
+              stmts: Vec::new(),
+              tail: None,
+              ty: Ty::Unit,
+              span,
+            },
+            else_branch: Box::new(fail_assert),
+          },
+          ty: Ty::Unit,
+          span,
+        };
+        let pair_ty = Ty::Tuple(vec![elem_ty.clone(), b_ty.clone()]);
+        return Some(TypedExpr {
+          kind: TypedExprKind::Match {
+            scrutinee: Box::new(TypedExpr {
+              kind: TypedExprKind::Tuple(vec![a, b]),
+              ty: pair_ty.clone(),
+              span,
+            }),
+            arms: vec![TypedMatchArm {
+              pattern: TypedPattern {
+                kind: TypedPatternKind::Tuple(vec![
+                  TypedPattern {
+                    kind: TypedPatternKind::Var(var_a_name),
+                    ty: elem_ty,
+                    span,
+                  },
+                  TypedPattern {
+                    kind: TypedPatternKind::Var(var_b_name),
+                    ty: b_ty,
+                    span,
+                  },
+                ]),
+                ty: pair_ty,
+                span,
+              },
+              body: if_expr,
+              span,
+            }],
           },
           ty: Ty::Unit,
           span,

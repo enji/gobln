@@ -6214,7 +6214,8 @@ impl<'m> FnBuilder<'m> {
       }
       IntrinsicOp::Assert => {
         let cond = self.lower_expr(&args[0]).expect("assert cond");
-        self.emit(IrInst::Assert { cond });
+        let msg = args.get(1).and_then(|m| self.lower_expr(m));
+        self.emit(IrInst::Assert { cond, msg });
         None
       }
 
