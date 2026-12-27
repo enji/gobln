@@ -1,8 +1,8 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::ir::{
-  ArrayLayoutId, BlockId, InlineArrayLayout, IrFunction, IrInst, IrModule, IrType, LocalId, Ownership, RcKind,
-  StructLayout, Terminator,
+  ArrayLayoutId, BasicBlock, BlockId, InlineArrayLayout, IrFunction, IrInst, IrModule, IrType, LocalId, Ownership,
+  RcKind, StructLayout, Terminator,
 };
 
 fn rc_kind_of(structs: &[StructLayout], ty: IrType) -> Option<RcKind> {
@@ -607,6 +607,7 @@ fn insert_rc_for_fn(
   }
 
   // Rewrite each basic block with precise `RcInc` / `RcDec`.
+  let mut edge_drops: BTreeMap<(usize, usize), Vec<LocalId>> = BTreeMap::new();
   for bi in 0..num_blocks {
     let bb = &func.blocks[bi];
     let old_insts = bb.insts.clone();
@@ -654,24 +655,43 @@ fn insert_rc_for_fn(
       }
     }
 
-    // Edge drops: drop any heap-RC local that is live exiting EVERY predecessor of `bi`
-    // (e.g. used on the other arm of a branch or in a loop body) and is NOT live entering `bi`
-    // (excluding `Borrowed` params owned by caller).
+    // Edge drops: drop any heap-RC local that is NOT live entering `bi` (excluding `Borrowed`
+    // params/children owned elsewhere) when it IS live exiting one or more predecessors of `bi`.
+    // - If live exiting EVERY predecessor, drop directly at the start of `bi` (no extra blocks).
+    // - If live exiting only SOME predecessors (e.g. an early loop exit jumping to a merge block),
+    //   emit the drop in a split trampoline block on each live predecessor's edge to `bi`.
     if !preds[bi].is_empty() {
-      let first_pred = preds[bi][0];
-      let mut dead_on_entry: Vec<LocalId> = live_out[first_pred]
-        .iter()
-        .copied()
-        .filter(|id| {
-          !live_in[bi].contains(id)
-            && !borrowed_params.contains(id)
-            && !borrowed_children.contains(id)
-            && preds[bi][1..].iter().all(|&p| live_out[p].contains(id))
-        })
-        .collect();
-      dead_on_entry.sort_by_key(|l| l.0);
-      for ptr in dead_on_entry {
-        emit_drop_local(&mut new_insts, &mut new_locs, ptr, &func.locals, structs, &owned_inline_arrays);
+      let mut unique_preds: Vec<usize> = preds[bi].clone();
+      unique_preds.sort_unstable();
+      unique_preds.dedup();
+      let mut candidates: Vec<LocalId> = Vec::new();
+      let mut seen_cand: HashSet<LocalId> = HashSet::new();
+      for &p in &unique_preds {
+        for &id in &live_out[p] {
+          if !live_in[bi].contains(&id)
+            && !borrowed_params.contains(&id)
+            && !borrowed_children.contains(&id)
+            && seen_cand.insert(id)
+          {
+            candidates.push(id);
+          }
+        }
+      }
+      candidates.sort_by_key(|l| l.0);
+      for ptr in candidates {
+        let mut live_preds: Vec<usize> = Vec::new();
+        for &p in &unique_preds {
+          if live_out[p].contains(&ptr) {
+            live_preds.push(p);
+          }
+        }
+        if live_preds.len() == unique_preds.len() {
+          emit_drop_local(&mut new_insts, &mut new_locs, ptr, &func.locals, structs, &owned_inline_arrays);
+        } else {
+          for p in live_preds {
+            edge_drops.entry((p, bi)).or_default().push(ptr);
+          }
+        }
       }
     }
 
@@ -801,6 +821,29 @@ fn insert_rc_for_fn(
     func.blocks[bi].inst_locs = new_locs;
   }
 
+  // Materialize trampoline blocks for partial edge drops (splitting `pred -> target`).
+  for ((pred_idx, target_idx), mut ptrs) in edge_drops {
+    ptrs.sort_by_key(|l| l.0);
+    ptrs.dedup();
+    let mut drop_insts = Vec::with_capacity(ptrs.len());
+    let mut drop_locs = Vec::with_capacity(ptrs.len());
+    for ptr in ptrs {
+      emit_drop_local(&mut drop_insts, &mut drop_locs, ptr, &func.locals, structs, &owned_inline_arrays);
+    }
+    if drop_insts.is_empty() {
+      continue;
+    }
+    let old_target = BlockId(target_idx as u32);
+    let drop_bb = BlockId(func.blocks.len() as u32);
+    func.blocks.push(BasicBlock {
+      id: drop_bb,
+      insts: drop_insts,
+      inst_locs: drop_locs,
+      term: Terminator::Jump { target: old_target },
+    });
+    rewrite_term_target(&mut func.blocks[pred_idx].term, old_target, drop_bb);
+  }
+
   #[cfg(debug_assertions)]
   for bb in &func.blocks {
     for inst in &bb.insts {
@@ -812,6 +855,35 @@ fn insert_rc_for_fn(
         );
       }
     }
+  }
+}
+
+fn rewrite_term_target(term: &mut Terminator, from: BlockId, to: BlockId) {
+  match term {
+    Terminator::Jump { target } => {
+      if *target == from {
+        *target = to;
+      }
+    }
+    Terminator::Branch { then_bb, else_bb, .. } => {
+      if *then_bb == from {
+        *then_bb = to;
+      }
+      if *else_bb == from {
+        *else_bb = to;
+      }
+    }
+    Terminator::Switch { cases, default, .. } => {
+      for (_, target) in cases {
+        if *target == from {
+          *target = to;
+        }
+      }
+      if *default == from {
+        *default = to;
+      }
+    }
+    Terminator::Return { .. } | Terminator::ReturnMulti { .. } | Terminator::Trap { .. } | Terminator::Unreachable => {}
   }
 }
 
@@ -2063,5 +2135,117 @@ mod tests {
     insert_reference_counting(&mut m4);
     assert_eq!(count_rc_for(&m4.functions[0], LocalId(2)), (0, 0));
     assert_eq!(count_rc_for(&m4.functions[0], LocalId(3)).0, 1);
+  }
+
+  #[test]
+  fn partial_edge_drops_split_critical_edges_without_splitting_full_joins() {
+    // Models `lower_string_prefix_suffix`:
+    //   bb0: branch cond(1) -> bb2 (early exit) | bb1 (loop header)
+    //   bb1: branch cond(1) -> bb4 (loop body) | bb3 (matched)
+    //   bb4: use StringPtr(0) (StringLen -> 2); branch cond(1) -> bb1 (backedge) | bb2 (mismatch)
+    //   bb3: jump -> bb2 (sole pred bb1 -> drops 0 inside bb3; live_out[bb3] lacks 0)
+    //   bb2: return Unit (preds = [bb0, bb4, bb3]; live_out agrees only partially!)
+    let f = mk_fn(
+      0,
+      "partial_edge_drop",
+      vec![(LocalId(0), IrType::StringPtr, Ownership::Owned), (LocalId(1), IrType::Bool, Ownership::Owned)],
+      vec![IrType::StringPtr, IrType::Bool, IrType::I64],
+      IrType::Unit,
+      vec![
+        bb(
+          0,
+          vec![],
+          Terminator::Branch {
+            cond: LocalId(1),
+            then_bb: BlockId(2),
+            else_bb: BlockId(1),
+          },
+        ),
+        bb(
+          1,
+          vec![],
+          Terminator::Branch {
+            cond: LocalId(1),
+            then_bb: BlockId(4),
+            else_bb: BlockId(3),
+          },
+        ),
+        bb(2, vec![], Terminator::Return { value: None }),
+        bb(3, vec![], Terminator::Jump { target: BlockId(2) }),
+        bb(
+          4,
+          vec![IrInst::StringLen { dst: LocalId(2), s: LocalId(0) }],
+          Terminator::Branch {
+            cond: LocalId(1),
+            then_bb: BlockId(1),
+            else_bb: BlockId(2),
+          },
+        ),
+      ],
+    );
+    let mut m = base_module(vec![f]);
+    insert_reference_counting(&mut m);
+    let out = &m.functions[0];
+    // Original 5 blocks + 2 split trampolines (`bb0 -> bb2`, `bb4 -> bb2`).
+    assert_eq!(out.blocks.len(), 7);
+    assert_eq!(count_rc_for(out, LocalId(0)), (0, 3));
+    // `bb2` must stay empty (drops live on edges, not double-dropped on merge).
+    assert!(out.blocks[2].insts.is_empty());
+    // `bb3` (sole pred bb1) drops LocalId(0) directly.
+    assert!(matches!(out.blocks[3].insts.as_slice(), [IrInst::RcDec { ptr: LocalId(0), .. }]));
+    // Both `bb0`'s then_bb and `bb4`'s else_bb jump to distinct trampolines that drop LocalId(0) and jump to bb2.
+    let Terminator::Branch { then_bb: t0, else_bb: e0, .. } = out.blocks[0].term else { panic!() };
+    let Terminator::Branch { then_bb: t4, else_bb: e4, .. } = out.blocks[4].term else { panic!() };
+    assert_eq!(e0, BlockId(1));
+    assert_eq!(t4, BlockId(1));
+    assert_ne!(t0, BlockId(2));
+    assert_ne!(e4, BlockId(2));
+    assert_ne!(t0, e4);
+    for tramp in [t0, e4] {
+      let tb = &out.blocks[tramp.0 as usize];
+      assert!(matches!(tb.insts.as_slice(), [IrInst::RcDec { ptr: LocalId(0), .. }]));
+      assert!(matches!(tb.term, Terminator::Jump { target: BlockId(2) }));
+    }
+
+    // Full-join fast path: both predecessors of bb2 have LocalId(0) live out -> drop directly in bb2, no split!
+    let full = mk_fn(
+      0,
+      "full_join_no_split",
+      vec![(LocalId(0), IrType::StringPtr, Ownership::Owned), (LocalId(1), IrType::Bool, Ownership::Owned)],
+      vec![IrType::StringPtr, IrType::Bool, IrType::I64],
+      IrType::Unit,
+      vec![
+        bb(
+          0,
+          vec![],
+          Terminator::Branch {
+            cond: LocalId(1),
+            then_bb: BlockId(2),
+            else_bb: BlockId(1),
+          },
+        ),
+        bb(
+          1,
+          vec![],
+          Terminator::Branch {
+            cond: LocalId(1),
+            then_bb: BlockId(3),
+            else_bb: BlockId(2),
+          },
+        ),
+        bb(2, vec![], Terminator::Return { value: None }),
+        bb(
+          3,
+          vec![IrInst::StringLen { dst: LocalId(2), s: LocalId(0) }],
+          Terminator::Return { value: None },
+        ),
+      ],
+    );
+    let mut m_full = base_module(vec![full]);
+    insert_reference_counting(&mut m_full);
+    let out_full = &m_full.functions[0];
+    assert_eq!(out_full.blocks.len(), 4);
+    assert_eq!(count_rc_for(out_full, LocalId(0)), (0, 2));
+    assert!(matches!(out_full.blocks[2].insts.as_slice(), [IrInst::RcDec { ptr: LocalId(0), .. }]));
   }
 }
