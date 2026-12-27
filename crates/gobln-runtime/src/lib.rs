@@ -3508,30 +3508,182 @@ pub extern "C" fn gob_clock_sleep_ms(ms: i64) {
   }
 }
 
+fn read_vec_strings(vec_ptr: *const u8) -> Vec<String> {
+  let n = gob_vec_len(vec_ptr) as usize;
+  let mut out = Vec::with_capacity(n);
+  for i in 0..n {
+    let s_ptr = gob_vec_get_raw(vec_ptr, i as i64) as *const u8;
+    out.push(String::from_utf8_lossy(unsafe { str_slice(s_ptr) }).into_owned());
+  }
+  out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_shell_command(
+  prog_str: &str,
+  args: &[String],
+  cwd: Option<&str>,
+  env_keys: &[String],
+  env_vals: &[String],
+  env_remove: &[String],
+  stdin_bytes: Option<&[u8]>,
+  out_has_code: *mut i32,
+  out_code: *mut i32,
+  out_stdout: *mut *mut u8,
+  out_stderr: *mut *mut u8,
+  out_kind: *mut i32,
+  out_err: *mut *mut u8,
+) -> i32 {
+  use std::process::Stdio;
+  let mut cmd = Command::new(prog_str);
+  cmd.args(args);
+  if let Some(dir) = cwd {
+    cmd.current_dir(dir);
+  }
+  for k in env_remove {
+    cmd.env_remove(k);
+  }
+  for (k, v) in env_keys.iter().zip(env_vals.iter()) {
+    cmd.env(k, v);
+  }
+  let res = match stdin_bytes {
+    None => cmd.stdin(Stdio::null()).output(),
+    Some(input) => {
+      #[cfg(unix)]
+      {
+        // Bare Native binaries lack Rust `std::rt`'s default `SIG_IGN` on `SIGPIPE`, so writing
+        // to an early-exiting child's stdin would kill the parent with signal 13 (exit 141).
+        static IGNORE_SIGPIPE: OnceLock<()> = OnceLock::new();
+        IGNORE_SIGPIPE.get_or_init(|| {
+          const SIGPIPE: i32 = 13;
+          const SIG_IGN: usize = 1;
+          unsafe extern "C" {
+            fn signal(sig: i32, handler: usize) -> usize;
+          }
+          unsafe {
+            signal(SIGPIPE, SIG_IGN);
+          }
+        });
+      }
+      cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .and_then(|mut child| {
+          if let Some(mut child_stdin) = child.stdin.take()
+            && let Err(err) = child_stdin.write_all(input)
+            && err.kind() != std::io::ErrorKind::BrokenPipe
+          {
+            let _ = child.wait();
+            return Err(err);
+          }
+          child.wait_with_output()
+        })
+    }
+  };
+  match res {
+    Ok(out) => {
+      let (has_code, code) = match out.status.code() {
+        Some(c) => (1, c),
+        None => (0, 0),
+      };
+      let stdout = String::from_utf8_lossy(&out.stdout);
+      let stderr = String::from_utf8_lossy(&out.stderr);
+      unsafe {
+        *out_has_code = has_code;
+        *out_code = code;
+        *out_stdout = alloc_string_from_bytes(stdout.as_bytes());
+        *out_stderr = alloc_string_from_bytes(stderr.as_bytes());
+      }
+      0
+    }
+    Err(err) => {
+      write_io_err(out_err, out_kind, &err);
+      1
+    }
+  }
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn gob_shell_run(
   prog: *const u8,
   args_vec: *const u8,
+  out_has_code: *mut i32,
   out_code: *mut i32,
   out_stdout: *mut *mut u8,
   out_stderr: *mut *mut u8,
-) {
+  out_kind: *mut i32,
+  out_err: *mut *mut u8,
+) -> i32 {
   let prog_str = String::from_utf8_lossy(unsafe { str_slice(prog) }).into_owned();
-  let n = gob_vec_len(args_vec) as usize;
-  let mut args = Vec::with_capacity(n);
-  for i in 0..n {
-    let s_ptr = gob_vec_get_raw(args_vec, i as i64) as *const u8;
-    args.push(String::from_utf8_lossy(unsafe { str_slice(s_ptr) }).into_owned());
-  }
-  let (code, stdout, stderr) = match Command::new(&prog_str).args(&args).output() {
-    Ok(out) => (out.status.code().unwrap_or(-1), out.stdout, out.stderr),
-    Err(err) => (-1, Vec::new(), err.to_string().into_bytes()),
+  let args = read_vec_strings(args_vec);
+  run_shell_command(
+    &prog_str,
+    &args,
+    None,
+    &[],
+    &[],
+    &[],
+    None,
+    out_has_code,
+    out_code,
+    out_stdout,
+    out_stderr,
+    out_kind,
+    out_err,
+  )
+}
+
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn gob_shell_run_with(
+  prog: *const u8,
+  args_vec: *const u8,
+  has_cwd: i32,
+  cwd: *const u8,
+  env_keys_vec: *const u8,
+  env_vals_vec: *const u8,
+  env_remove_vec: *const u8,
+  has_stdin: i32,
+  stdin_ptr: *const u8,
+  out_has_code: *mut i32,
+  out_code: *mut i32,
+  out_stdout: *mut *mut u8,
+  out_stderr: *mut *mut u8,
+  out_kind: *mut i32,
+  out_err: *mut *mut u8,
+) -> i32 {
+  let prog_str = String::from_utf8_lossy(unsafe { str_slice(prog) }).into_owned();
+  let args = read_vec_strings(args_vec);
+  let cwd_owned = if has_cwd != 0 {
+    Some(String::from_utf8_lossy(unsafe { str_slice(cwd) }).into_owned())
+  } else {
+    None
   };
-  unsafe {
-    *out_code = code;
-    *out_stdout = alloc_string_from_bytes(&stdout);
-    *out_stderr = alloc_string_from_bytes(&stderr);
-  }
+  let env_keys = read_vec_strings(env_keys_vec);
+  let env_vals = read_vec_strings(env_vals_vec);
+  let env_remove = read_vec_strings(env_remove_vec);
+  let stdin_slice = if has_stdin != 0 {
+    Some(unsafe { str_slice(stdin_ptr) })
+  } else {
+    None
+  };
+  run_shell_command(
+    &prog_str,
+    &args,
+    cwd_owned.as_deref(),
+    &env_keys,
+    &env_vals,
+    &env_remove,
+    stdin_slice,
+    out_has_code,
+    out_code,
+    out_stdout,
+    out_stderr,
+    out_kind,
+    out_err,
+  )
 }
 
 #[unsafe(no_mangle)]

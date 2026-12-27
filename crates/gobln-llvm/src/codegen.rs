@@ -382,7 +382,8 @@ declare i32 @gob_fs_read_dir(ptr readonly, ptr, ptr)
 declare i64 @gob_clock_now_ms()
 declare i64 @gob_clock_monotonic_ns()
 declare void @gob_clock_sleep_ms(i64)
-declare void @gob_shell_run(ptr readonly, ptr readonly, ptr, ptr, ptr)
+declare i32 @gob_shell_run(ptr readonly, ptr readonly, ptr, ptr, ptr, ptr, ptr, ptr)
+declare i32 @gob_shell_run_with(ptr readonly, ptr readonly, i32, ptr readonly, ptr readonly, ptr readonly, ptr readonly, i32, ptr readonly, ptr, ptr, ptr, ptr, ptr, ptr)
 declare void @gob_system_exit(i32) noreturn
 declare void @gob_sys_init_args(i32, ptr)
 declare ptr @gob_sys_args()
@@ -4963,38 +4964,96 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
         let ms = self.load_as_i64(ir_fn, args[0]);
         let _ = writeln!(self.out, "  call void @gob_clock_sleep_ms(i64 {ms})");
       }
-      HostOp::ShellRun => {
+      HostOp::ShellRun | HostOp::ShellRunWith => {
+        let ohas = self.tmp();
         let ocode = self.tmp();
         let oout = self.tmp();
         let oerr = self.tmp();
+        let okind = self.tmp();
+        let omsg = self.tmp();
+        let _ = writeln!(self.out, "  {ohas} = alloca i32, align 4");
+        let _ = writeln!(self.out, "  store i32 0, ptr {ohas}");
         let _ = writeln!(self.out, "  {ocode} = alloca i32, align 4");
+        let _ = writeln!(self.out, "  store i32 0, ptr {ocode}");
         let _ = writeln!(self.out, "  {oout} = alloca ptr, align 8");
+        let _ = writeln!(self.out, "  store ptr null, ptr {oout}");
         let _ = writeln!(self.out, "  {oerr} = alloca ptr, align 8");
+        let _ = writeln!(self.out, "  store ptr null, ptr {oerr}");
+        let _ = writeln!(self.out, "  {okind} = alloca i32, align 4");
+        let _ = writeln!(self.out, "  store i32 9, ptr {okind}");
+        let _ = writeln!(self.out, "  {omsg} = alloca ptr, align 8");
+        let _ = writeln!(self.out, "  store ptr null, ptr {omsg}");
         let prog = self.load_local(ir_fn, args[0]);
         let av = self.load_local(ir_fn, args[1]);
-        let _ = writeln!(
-          self.out,
-          "  call void @gob_shell_run(ptr {prog}, ptr {av}, ptr {ocode}, ptr {oout}, ptr {oerr})"
-        );
-        let sid = aux_struct_id.expect("CmdOutput struct");
-        let nl = self.layouts.structs[sid.0 as usize].clone();
+        let tag = self.tmp();
+        if op == HostOp::ShellRun {
+          let _ = writeln!(
+            self.out,
+            "  {tag} = call i32 @gob_shell_run(ptr {prog}, ptr {av}, ptr {ohas}, ptr {ocode}, ptr {oout}, ptr {oerr}, ptr {okind}, ptr {omsg})"
+          );
+        } else {
+          let has_cwd = self.load_local(ir_fn, args[2]);
+          let cwd = self.load_local(ir_fn, args[3]);
+          let ek = self.load_local(ir_fn, args[4]);
+          let ev = self.load_local(ir_fn, args[5]);
+          let er = self.load_local(ir_fn, args[6]);
+          let has_si = self.load_local(ir_fn, args[7]);
+          let si = self.load_local(ir_fn, args[8]);
+          let _ = writeln!(
+            self.out,
+            "  {tag} = call i32 @gob_shell_run_with(ptr {prog}, ptr {av}, i32 {has_cwd}, ptr {cwd}, ptr {ek}, ptr {ev}, ptr {er}, i32 {has_si}, ptr {si}, ptr {ohas}, ptr {ocode}, ptr {oout}, ptr {oerr}, ptr {okind}, ptr {omsg})"
+          );
+        }
+        let eid = aux_enum_id.expect("Result[raw_ok, (ErrorKind, String)] enum");
+        let sz = self.layouts.enums[eid.0 as usize].max_size;
+        let ep = self.tmp();
+        let _ = writeln!(self.out, "  {ep} = call ptr @gob_alloc(i64 {sz})");
+        let _ = writeln!(self.out, "  store i64 1, ptr {ep}");
+        let tag64 = self.tmp();
+        let _ = writeln!(self.out, "  {tag64} = zext i32 {tag} to i64");
+        let tp = self.tmp();
+        let _ = writeln!(self.out, "  {tp} = getelementptr i8, ptr {ep}, i64 8");
+        let _ = writeln!(self.out, "  store i64 {tag64}, ptr {tp}");
+        let is_ok = self.tmp();
+        let ok_lbl = self.label("shell_ok");
+        let err_lbl = self.label("shell_err");
+        let done_lbl = self.label("shell_done");
+        let _ = writeln!(self.out, "  {is_ok} = icmp eq i32 {tag}, 0");
+        let _ = writeln!(self.out, "  br i1 {is_ok}, label %{ok_lbl}, label %{err_lbl}");
+        let _ = writeln!(self.out, "{ok_lbl}:");
+        let ok_sid = match self.ir.enums[eid.0 as usize].variants[0].payloads[0].ty {
+          IrType::StructPtr(s) => s,
+          _ => panic!("Shell raw ok payload must be StructPtr"),
+        };
+        let ok_nl = self.layouts.structs[ok_sid.0 as usize].clone();
         let sp = self.tmp();
-        let _ = writeln!(self.out, "  {sp} = call ptr @gob_alloc(i64 {})", nl.total_size);
+        let _ = writeln!(self.out, "  {sp} = call noalias ptr @gob_alloc_uninit(i64 {})", ok_nl.total_size);
         let _ = writeln!(self.out, "  store i64 1, ptr {sp}");
         let szp = self.tmp();
         let _ = writeln!(self.out, "  {szp} = getelementptr i8, ptr {sp}, i64 8");
-        let _ = writeln!(self.out, "  store i64 {}, ptr {szp}", nl.total_size);
-        let st = self.tmp();
+        let _ = writeln!(self.out, "  store i64 {}, ptr {szp}", ok_nl.total_size);
+        let sh = self.tmp();
+        let sc = self.tmp();
         let so = self.tmp();
         let se = self.tmp();
-        let _ = writeln!(self.out, "  {st} = load i32, ptr {ocode}");
+        let _ = writeln!(self.out, "  {sh} = load i32, ptr {ohas}");
+        let _ = writeln!(self.out, "  {sc} = load i32, ptr {ocode}");
         let _ = writeln!(self.out, "  {so} = load ptr, ptr {oout}");
         let _ = writeln!(self.out, "  {se} = load ptr, ptr {oerr}");
-        self.store_mem_at(&sp, nl.field_offsets[0], IrType::I32, &st);
-        self.store_mem_at(&sp, nl.field_offsets[1], IrType::StringPtr, &so);
-        self.store_mem_at(&sp, nl.field_offsets[2], IrType::StringPtr, &se);
+        self.store_mem_at(&sp, ok_nl.field_offsets[0], IrType::I32, &sh);
+        self.store_mem_at(&sp, ok_nl.field_offsets[1], IrType::I32, &sc);
+        self.store_mem_at(&sp, ok_nl.field_offsets[2], IrType::StringPtr, &so);
+        self.store_mem_at(&sp, ok_nl.field_offsets[3], IrType::StringPtr, &se);
+        self.store_mem_at(&ep, NATIVE_HDR_SIZE, IrType::StructPtr(ok_sid), &sp);
+        let _ = writeln!(self.out, "  br label %{done_lbl}");
+        let _ = writeln!(self.out, "{err_lbl}:");
+        let eptr = self.tmp();
+        let _ = writeln!(self.out, "  {eptr} = load ptr, ptr {omsg}");
+        self.emit_store_fs_raw_err(eid, &ep, &okind, &eptr);
+        let _ = writeln!(self.out, "  br label %{done_lbl}");
+        let _ = writeln!(self.out, "{done_lbl}:");
         if let Some(d) = dst {
-          self.store_local(ir_fn, d, &sp);
+          self.store_local(ir_fn, d, &ep);
         }
       }
       HostOp::SystemExit => {

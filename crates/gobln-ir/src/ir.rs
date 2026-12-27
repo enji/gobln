@@ -1365,6 +1365,7 @@ pub enum HostOp {
   ClockMonotonicNs,
   ClockSleepMs,
   ShellRun,
+  ShellRunWith,
   SystemExit,
   SysArgs,
   SysEnv,

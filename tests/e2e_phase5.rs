@@ -406,9 +406,15 @@ fn main() with(Console, Fs, Clock, Shell, Sys, Async) {{
     Result::Err(_) -> false,
   }};
 
-  // 2. Unified Shell::run(program, args) -> CmdOutput
-  let sh1: CmdOutput = Shell::run("sh", ["-c", "printf ok"]);
-  let sh2: CmdOutput = Shell::run("printf", ["hello"]);
+  // 2. Unified Shell::run(program, args) -> Result[CmdOutput, IoError]
+  let sh1_ok = match Shell::run("sh", ["-c", "printf ok"]) {{
+    Result::Ok(o) -> o.code == Some(0i32) && o.stdout == "ok",
+    Result::Err(_) -> false,
+  }};
+  let sh2_ok = match Shell::run("printf", ["hello"]) {{
+    Result::Ok(o) -> o.code == Some(0i32) && o.stdout == "hello",
+    Result::Err(_) -> false,
+  }};
 
   // 3. True multi-threaded Async::all: two 60ms tasks must finish in parallel (< 115ms)
   let t0 = Clock::monotonic_ns();
@@ -452,7 +458,7 @@ fn main() with(Console, Fs, Clock, Shell, Sys, Async) {{
   }};
 
   Console::println("all_ms={{all_ms}} race_ms={{race_ms}} winner={{winner}} off={{off}}");
-  if wr_ok && exists && fs_ok && sh1.code == 0 && sh1.stdout == "ok" && sh2.code == 0 && sh2.stdout == "hello" && (a + b) == 42 && all_ms < 115 && winner == 7 && race_ms < 200 && fast_ok && slow_ok && off == 1234 && q == 5 && err_ok {{
+  if wr_ok && exists && fs_ok && sh1_ok && sh2_ok && (a + b) == 42 && all_ms < 115 && winner == 7 && race_ms < 200 && fast_ok && slow_ok && off == 1234 && q == 5 && err_ok {{
   }} else {{
     Sys::exit(1)
   }}

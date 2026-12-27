@@ -749,9 +749,16 @@ Note: Outside `[P: AsPath]` generic parameters (and `Fs` operations),
 
 Direct-style subprocess execution without implicit shell string interpolation.
 
-- `type CmdOutput = (code: i32, stdout: String, stderr: String) derive(Eq, Show)` — Output returned by `Shell::run`.
+On Wasm, `Shell::run` and `Shell::run_with` use custom `gobln_host::*` imports
+(requiring the `gob` runner rather than standalone `wasmtime` CLI).
+
+- `type CmdOutput = (code: Option[i32], stdout: String, stderr: String) derive(Eq, Show)` — Output returned by `Shell::run` and `Shell::run_with`.
+- `type CmdOptions = (cwd: Option[String], env: Vec[(String, String)], env_remove: Vec[String], stdin: Option[String]) derive(Eq, Show)` — Options controlling subprocess execution for `Shell::run_with`.
+- `fn default_options() -> CmdOptions` — Returns empty default options (`cwd: None`, no env overrides, null stdin).
+- `fn success(out: CmdOutput) -> bool` — Returns `true` iff the subprocess exited normally with status code `0`.
 - `effect Shell` *(prelude)* — Subprocess execution effect.
-  - `Shell::run(program: String, args: Vec[String]) -> CmdOutput` — Launches `program` with `args`, waits for exit, and returns its output.
+  - `Shell::run(program: String, args: Vec[String]) -> Result[CmdOutput, IoError]` — Launches `program` with `args`, mapping spawn errors to `Err(IoError)`.
+  - `Shell::run_with(program: String, args: Vec[String], opts: CmdOptions) -> Result[CmdOutput, IoError]` — Launches `program` with `args` and `opts`; spawn errors return `Err(IoError)`.
 
 ## `std::sort`
 

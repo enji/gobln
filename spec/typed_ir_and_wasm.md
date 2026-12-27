@@ -154,7 +154,7 @@ target = "wasi" # "wasi" | "web" | "native"
 ### 6.2 Native Runtime (`gobln-runtime` `staticlib`)
 - Links `libgobln_runtime.a` (zero-dependency pure Rust `staticlib`; rebuild explicitly via `cargo build --offline -p gobln-runtime` / `--release` — not via `--bin gob` — and isolate `alloc-telemetry` in `target/rt-telemetry`) providing:
   - **System-allocator FBIP RC memory management:** 16-byte header `[rc: i64 (+0), meta_or_tag: i64 (+8)]` (`rc = -1` for static literals and stack-promoted objects), `rc == 1` in-place updates, deterministic `rc == 0` teardown (invoking registered C destructors for `RcKind::ManagedPtr`), and optional `alloc-telemetry` counters (`gob_get_alloc_count` / `gob_get_live_allocs`, off by default in release builds).
-  - **Native direct I/O and process control:** Host implementations for `Console`, `Fs`, `Clock`, `Shell` (`Shell::run(program, args) -> CmdOutput`), and `Sys` (`Sys::exit(code)`). Normal `main` exit returns `0`; uncaught `Failed[E]` writes to `stderr` and exits with `1`; `Sys::exit(code)` exits immediately with `code` identically across WASI and Native.
+  - **Native direct I/O and process control:** Host implementations for `Console`, `Fs`, `Clock`, `Shell` (`Shell::run` / `Shell::run_with` returning `Result[CmdOutput, IoError]` with `code: Option[i32]` and lossy UTF-8 stdout/stderr), and `Sys` (`Sys::exit(code)`). Normal `main` exit returns `0`; uncaught `Failed[E]` writes to `stderr` and exits with `1`; `Sys::exit(code)` exits immediately with `code` identically across WASI and Native.
   - **Multi-threaded structured concurrency:** Thread-backed execution for `Async::all`, `Async::race`, `Async::timeout`, and `Async::offload`.
 
 ### 6.3 C ABI FFI (`std::ffi`) and `gob.toml` `[ffi]`

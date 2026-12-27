@@ -51,11 +51,11 @@ Gobln locks the **minimal `wasi_snapshot_preview1` output/exit pair** (avoiding 
 | `wasi_snapshot_preview1` | `environ_sizes_get` | `(count_ptr: i32, buf_size_ptr: i32) -> i32` | `Sys::env()`, `Sys::cwd()` | Standard WASI Preview 1. |
 | `wasi_snapshot_preview1` | `environ_get` | `(environ_ptr: i32, buf_ptr: i32) -> i32` | `Sys::env()`, `Sys::cwd()` | Standard WASI Preview 1. |
 
-### 3.3 CLI-Only Synchronous `gobln_host` Imports (Exact 19 Ops)
+### 3.3 CLI-Only Synchronous `gobln_host` Imports (Exact 20 Ops)
 
 Web frontends MUST NOT polyfill these blocking/OS operations; sandboxed embedded hosts SHOULD leave them unregistered unless explicitly granted.
 
-All `fs_*` imports return `0` on success and `1` on error. On error (`1`), every `fs_*` import writes `kind_tag: i32` (`0..=10`, matching `ErrorKind`) at `[out + 0]` and `err_msg_ptr: i32` at `[out + 4]` (using a `16 B` `out` slot, or `24 B` for `fs_metadata`). `fs_read_dir` packs flat triples `[path, file_name, ftype]` (`"f"`, `"d"`, `"l"`, `"o"`, non-symlink-following). `fs_metadata` writes `[0]=file_type_tag: i32`, `[4]=has_mtime: i32`, `[8]=len: u64`, `[16]=mtime_ms: i64` on success.
+All `fs_*` imports return `0` on success and `1` on error. On error (`1`), every `fs_*` import writes `kind_tag: i32` (`0..=10`, matching `ErrorKind`) at `[out + 0]` and `err_msg_ptr: i32` at `[out + 4]` (using a `16 B` `out` slot, or `24 B` for `fs_metadata`). `fs_read_dir` packs flat triples `[path, file_name, ftype]` (`"f"`, `"d"`, `"l"`, `"o"`, non-symlink-following). `fs_metadata` writes `[0]=file_type_tag: i32`, `[4]=has_mtime: i32`, `[8]=len: u64`, `[16]=mtime_ms: i64` on success. `shell_run` and `shell_run_with` share the same `16 B` error layout on return `1`, and on return `0` write `[0]=has_code: i32`, `[4]=code: i32`, `[8]=stdout_ptr: i32`, `[12]=stderr_ptr: i32`.
 
 | Module | Name | Wasm Signature | Gobln Origin |
 | :--- | :--- | :--- | :--- |
@@ -76,7 +76,8 @@ All `fs_*` imports return `0` on success and `1` on error. On error (`1`), every
 | `gobln_host` | `fs_metadata` | `(p_ptr: i32, p_len: i32, out: i32) -> i32` | `Fs::metadata` |
 | `gobln_host` | `fs_append` | `(p_ptr: i32, p_len: i32, vec_ptr: i32, out: i32) -> i32` | `Fs::append` |
 | `gobln_host` | `fs_append_string` | `(p_ptr: i32, p_len: i32, s_ptr: i32, s_len: i32, out: i32) -> i32` | `Fs::append_string` |
-| `gobln_host` | `shell_run` | `(prog_ptr: i32, prog_len: i32, args_vec: i32, out: i32) -> ()` | `Shell::run` |
+| `gobln_host` | `shell_run` | `(prog_ptr: i32, prog_len: i32, args_vec: i32, out: i32) -> i32` | `Shell::run` |
+| `gobln_host` | `shell_run_with` | `(prog_ptr: i32, prog_len: i32, args_vec: i32, has_cwd: i32, cwd_ptr: i32, cwd_len: i32, env_keys: i32, env_vals: i32, env_remove: i32, has_stdin: i32, stdin_ptr: i32, stdin_len: i32, out: i32) -> i32` | `Shell::run_with` |
 | `gobln_host` | `async_yield` | `() -> ()` | `Async::yield_now` |
 
 *(Note: `console_read_line` was migrated to `wasi_snapshot_preview1::fd_read` in commit `36a59e3` and is no longer a `gobln_host` import.)*

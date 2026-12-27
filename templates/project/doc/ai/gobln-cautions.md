@@ -52,7 +52,7 @@ This document lists common syntax traps, forbidden constructs, and code-generati
   - Avoid `vec::new[T]()` unless type inference cannot resolve `[]` cleanly.
 - **Use canonical standard library names and signatures:**
   - Prelude re-exports `print`, `println`, `eprint`, and `eprintln` (`with(Console)`, delegating to `Console::*`; `Console::read_line` stays qualified). Always use lowercase module qualifiers (`math::gcd`, `math::PI`, `vec::new()`, `string::from_bytes`, `bigint::from_i64`, `map::new()`, `set::new()`); PascalCase is strictly for Effects (`Console`, `Fs`, `Sys`, `Clock`) and Types/Enums (`ErrorKind`, `ParseError`).
-  - Call `Shell::run(program, args)` with two arguments (`Shell::run("sh", ["-c", cmd])`); single-string `Shell::run` and `Shell::exec` do not exist.
+  - Call `Shell::run(program, args)` (returns `Result[CmdOutput, IoError]`, `code: Option[i32]`) or `Shell::run_with(program, args, opts)` (with `CmdOptions` / `shell::default_options()`); single-string `Shell::run` and `Shell::exec` do not exist.
   - Use `zip_with_index(xs)` (yielding `(T, usize)`), not `enumerate`.
   - Use `get_or` / `get_or_else` / `and_then` (or `Option::*` / `Result::*`), not `unwrap_or` / `unwrap_or_else`.
   - Use `to_string(x)` (or `"{x}"`) for any `Show` type, and `derive(Eq, Ord, Hash, Show)` or custom `impl` for the closed built-in traits (excluding built-in-only `AsPath`; no user `trait` or inherent `impl`).

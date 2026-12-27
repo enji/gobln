@@ -526,7 +526,7 @@ fn register_wasi_and_host_bindings(linker: &mut Linker<WasiState>) -> Result<()>
     })
     .context("failed to register async_yield")?;
 
-  let write_guest_io_err = |caller: &mut Caller<'_, WasiState>, out_slot: i32, err: &std::io::Error| -> Result<(), wasmtime::Error> {
+  fn write_guest_io_err(caller: &mut Caller<'_, WasiState>, out_slot: i32, err: &std::io::Error) -> Result<(), wasmtime::Error> {
     let kind_tag = match err.kind() {
       std::io::ErrorKind::NotFound => 0,
       std::io::ErrorKind::PermissionDenied => 1,
@@ -544,7 +544,7 @@ fn register_wasi_and_host_bindings(linker: &mut Linker<WasiState>) -> Result<()>
     write_guest_i32(caller, out_slot, kind_tag)?;
     write_guest_i32(caller, out_slot + 4, e_ptr)?;
     Ok(())
-  };
+  }
 
   linker
     .func_wrap(
@@ -954,59 +954,164 @@ fn register_wasi_and_host_bindings(linker: &mut Linker<WasiState>) -> Result<()>
     )
     .context("failed to register fs_read_dir")?;
 
+  fn read_guest_string_vec(caller: &mut Caller<'_, WasiState>, vec_ptr: i32, ctx: &str) -> Result<Vec<String>, wasmtime::Error> {
+    let mem = caller
+      .get_export("memory")
+      .and_then(|e| e.into_memory())
+      .ok_or_else(|| wasmtime::Error::msg("missing guest memory"))?;
+    let data = mem.data(&*caller);
+    let vp = vec_ptr as usize;
+    if vp + 20 > data.len() {
+      return Err(wasmtime::Error::msg(format!("{ctx} vec header out of bounds")));
+    }
+    let len = i32::from_le_bytes(data[vp + 4..vp + 8].try_into().unwrap()).max(0) as usize;
+    let elem_size = i32::from_le_bytes(data[vp + 12..vp + 16].try_into().unwrap()).max(4) as usize;
+    let data_ptr = i32::from_le_bytes(data[vp + 16..vp + 20].try_into().unwrap()) as usize;
+    let mut out = Vec::with_capacity(len);
+    for i in 0..len {
+      let elem_off = data_ptr + i * elem_size;
+      if elem_off + 4 > data.len() {
+        return Err(wasmtime::Error::msg(format!("{ctx} vec elem out of bounds")));
+      }
+      let s_ptr = i32::from_le_bytes(data[elem_off..elem_off + 4].try_into().unwrap());
+      out.push(read_guest_gobln_string(data, s_ptr)?);
+    }
+    Ok(out)
+  }
+
+  #[allow(clippy::too_many_arguments)]
+  fn exec_guest_shell(
+    caller: &mut Caller<'_, WasiState>,
+    prog: &str,
+    args: &[String],
+    cwd: Option<&str>,
+    env_keys: &[String],
+    env_vals: &[String],
+    env_remove: &[String],
+    stdin_bytes: Option<&[u8]>,
+    out_slot: i32,
+  ) -> Result<i32, wasmtime::Error> {
+    use std::process::Stdio;
+    let mut cmd = Command::new(prog);
+    cmd.args(args);
+    if let Some(dir) = cwd {
+      cmd.current_dir(dir);
+    }
+    for k in env_remove {
+      cmd.env_remove(k);
+    }
+    for (k, v) in env_keys.iter().zip(env_vals.iter()) {
+      cmd.env(k, v);
+    }
+    let res = match stdin_bytes {
+      None => cmd.stdin(Stdio::null()).output(),
+      Some(input) => cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .and_then(|mut child| {
+          if let Some(mut child_stdin) = child.stdin.take()
+            && let Err(err) = child_stdin.write_all(input)
+            && err.kind() != std::io::ErrorKind::BrokenPipe
+          {
+            let _ = child.wait();
+            return Err(err);
+          }
+          child.wait_with_output()
+        }),
+    };
+    match res {
+      Ok(out) => {
+        let (has_code, code) = match out.status.code() {
+          Some(c) => (1, c),
+          None => (0, 0),
+        };
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let out_ptr = alloc_guest_string(caller, &stdout)?;
+        let err_ptr = alloc_guest_string(caller, &stderr)?;
+        write_guest_i32(caller, out_slot, has_code)?;
+        write_guest_i32(caller, out_slot + 4, code)?;
+        write_guest_i32(caller, out_slot + 8, out_ptr)?;
+        write_guest_i32(caller, out_slot + 12, err_ptr)?;
+        Ok(0)
+      }
+      Err(err) => {
+        write_guest_io_err(caller, out_slot, &err)?;
+        Ok(1)
+      }
+    }
+  }
+
   linker
     .func_wrap(
       "gobln_host",
       "shell_run",
-      |mut caller: Caller<'_, WasiState>,
-       prog_ptr: i32,
-       prog_len: i32,
-       args_vec_ptr: i32,
-       out_slot: i32|
-       -> Result<(), wasmtime::Error> {
+      move |mut caller: Caller<'_, WasiState>,
+            prog_ptr: i32,
+            prog_len: i32,
+            args_vec_ptr: i32,
+            out_slot: i32|
+            -> Result<i32, wasmtime::Error> {
         let prog_bytes = read_guest_bytes(&mut caller, prog_ptr, prog_len)?;
         let prog = String::from_utf8_lossy(&prog_bytes).into_owned();
-        let args = {
-          let mem = caller
-            .get_export("memory")
-            .and_then(|e| e.into_memory())
-            .ok_or_else(|| wasmtime::Error::msg("missing guest memory"))?;
-          let data = mem.data(&caller);
-          let vp = args_vec_ptr as usize;
-          if vp + 20 > data.len() {
-            return Err(wasmtime::Error::msg("shell_run args vec header out of bounds"));
-          }
-          let len = i32::from_le_bytes(data[vp + 4..vp + 8].try_into().unwrap()).max(0) as usize;
-          let elem_size = i32::from_le_bytes(data[vp + 12..vp + 16].try_into().unwrap()).max(4) as usize;
-          let data_ptr = i32::from_le_bytes(data[vp + 16..vp + 20].try_into().unwrap()) as usize;
-          let mut out = Vec::with_capacity(len);
-          for i in 0..len {
-            let elem_off = data_ptr + i * elem_size;
-            if elem_off + 4 > data.len() {
-              return Err(wasmtime::Error::msg("shell_run args vec elem out of bounds"));
-            }
-            let s_ptr = i32::from_le_bytes(data[elem_off..elem_off + 4].try_into().unwrap());
-            out.push(read_guest_gobln_string(data, s_ptr)?);
-          }
-          out
-        };
-        let (code, stdout, stderr) = match Command::new(&prog).args(&args).output() {
-          Ok(out) => (
-            out.status.code().unwrap_or(-1),
-            String::from_utf8_lossy(&out.stdout).into_owned(),
-            String::from_utf8_lossy(&out.stderr).into_owned(),
-          ),
-          Err(err) => (-1, String::new(), err.to_string()),
-        };
-        let out_ptr = alloc_guest_string(&mut caller, &stdout)?;
-        let err_ptr = alloc_guest_string(&mut caller, &stderr)?;
-        write_guest_i32(&mut caller, out_slot, code)?;
-        write_guest_i32(&mut caller, out_slot + 4, out_ptr)?;
-        write_guest_i32(&mut caller, out_slot + 8, err_ptr)?;
-        Ok(())
+        let args = read_guest_string_vec(&mut caller, args_vec_ptr, "shell_run args")?;
+        exec_guest_shell(&mut caller, &prog, &args, None, &[], &[], &[], None, out_slot)
       },
     )
     .context("failed to register shell_run")?;
+
+  linker
+    .func_wrap(
+      "gobln_host",
+      "shell_run_with",
+      move |mut caller: Caller<'_, WasiState>,
+            prog_ptr: i32,
+            prog_len: i32,
+            args_vec_ptr: i32,
+            has_cwd: i32,
+            cwd_ptr: i32,
+            cwd_len: i32,
+            env_keys_vec: i32,
+            env_vals_vec: i32,
+            env_remove_vec: i32,
+            has_stdin: i32,
+            stdin_ptr: i32,
+            stdin_len: i32,
+            out_slot: i32|
+            -> Result<i32, wasmtime::Error> {
+        let prog_bytes = read_guest_bytes(&mut caller, prog_ptr, prog_len)?;
+        let prog = String::from_utf8_lossy(&prog_bytes).into_owned();
+        let args = read_guest_string_vec(&mut caller, args_vec_ptr, "shell_run_with args")?;
+        let cwd_owned = if has_cwd != 0 {
+          let cb = read_guest_bytes(&mut caller, cwd_ptr, cwd_len)?;
+          Some(String::from_utf8_lossy(&cb).into_owned())
+        } else {
+          None
+        };
+        let env_keys = read_guest_string_vec(&mut caller, env_keys_vec, "shell_run_with env_keys")?;
+        let env_vals = read_guest_string_vec(&mut caller, env_vals_vec, "shell_run_with env_vals")?;
+        let env_remove = read_guest_string_vec(&mut caller, env_remove_vec, "shell_run_with env_remove")?;
+        let stdin_bytes = if has_stdin != 0 {
+          Some(read_guest_bytes(&mut caller, stdin_ptr, stdin_len)?)
+        } else {
+          None
+        };
+        exec_guest_shell(
+          &mut caller,
+          &prog,
+          &args,
+          cwd_owned.as_deref(),
+          &env_keys,
+          &env_vals,
+          &env_remove,
+          stdin_bytes.as_deref(),
+          out_slot,
+        )
+      },
+    )
+    .context("failed to register shell_run_with")?;
 
   Ok(())
 }

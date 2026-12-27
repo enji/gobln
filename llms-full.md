@@ -590,9 +590,13 @@ fn main() with(Console) {
 - `fn strip_prefix[P: AsPath](p: Path, base: P) -> Option[Path]`
 
 ### `std::shell`
-- `type CmdOutput = (code: i32, stdout: String, stderr: String) derive(Eq, Show)`
+- `type CmdOutput = (code: Option[i32], stdout: String, stderr: String) derive(Eq, Show)`
+- `type CmdOptions = (cwd: Option[String], env: Vec[(String, String)], env_remove: Vec[String], stdin: Option[String]) derive(Eq, Show)`
+- `fn default_options() -> CmdOptions`
+- `fn success(out: CmdOutput) -> bool`
 - `effect Shell`
-  - `Shell::run(program: String, args: Vec[String]) -> CmdOutput`
+  - `Shell::run(program: String, args: Vec[String]) -> Result[CmdOutput, IoError]`
+  - `Shell::run_with(program: String, args: Vec[String], opts: CmdOptions) -> Result[CmdOutput, IoError]`
 
 ### `std::sort`
 - `fn merge_sort[T: Ord](xs: Vec[T]) -> Vec[T]`

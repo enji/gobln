@@ -339,6 +339,7 @@ enum HostImport {
   HostFsAppend,
   HostFsAppendString,
   HostShellRun,
+  HostShellRunWith,
   HostAsyncYield,
 }
 
@@ -2006,6 +2007,7 @@ impl<'a> WasmEmitter<'a> {
                 HostOp::FsAppend => Some(HostImport::HostFsAppend),
                 HostOp::FsAppendString => Some(HostImport::HostFsAppendString),
                 HostOp::ShellRun => Some(HostImport::HostShellRun),
+                HostOp::ShellRunWith => Some(HostImport::HostShellRunWith),
                 HostOp::SystemExit => None, // uses always-imported `wasi_snapshot_preview1::proc_exit`
                 HostOp::SysArgs => {
                   needed_hosts.insert(HostImport::WasiArgsSizesGet);
@@ -2367,7 +2369,27 @@ impl<'a> WasmEmitter<'a> {
           );
         }
         HostImport::HostShellRun => {
-          types.ty().function([ValType::I32, ValType::I32, ValType::I32, ValType::I32], []);
+          types.ty().function([ValType::I32, ValType::I32, ValType::I32, ValType::I32], [ValType::I32]);
+        }
+        HostImport::HostShellRunWith => {
+          types.ty().function(
+            [
+              ValType::I32, // prog_ptr
+              ValType::I32, // prog_len
+              ValType::I32, // args_vec
+              ValType::I32, // has_cwd
+              ValType::I32, // cwd_ptr
+              ValType::I32, // cwd_len
+              ValType::I32, // env_keys_vec
+              ValType::I32, // env_vals_vec
+              ValType::I32, // env_remove_vec
+              ValType::I32, // has_stdin
+              ValType::I32, // stdin_ptr
+              ValType::I32, // stdin_len
+              ValType::I32, // out_slot
+            ],
+            [ValType::I32],
+          );
         }
         HostImport::HostAsyncYield => {
           types.ty().function([], []);
@@ -2529,6 +2551,7 @@ impl<'a> WasmEmitter<'a> {
         HostImport::HostFsAppend => ("gobln_host", "fs_append"),
         HostImport::HostFsAppendString => ("gobln_host", "fs_append_string"),
         HostImport::HostShellRun => ("gobln_host", "shell_run"),
+        HostImport::HostShellRunWith => ("gobln_host", "shell_run_with"),
         HostImport::HostAsyncYield => ("gobln_host", "async_yield"),
       };
       imports.import(mod_name, fn_name, EntityType::Function(ty_idx));
@@ -2840,6 +2863,7 @@ impl<'a> WasmEmitter<'a> {
         HostImport::HostFsAppend => "fs_append",
         HostImport::HostFsAppendString => "fs_append_string",
         HostImport::HostShellRun => "shell_run",
+        HostImport::HostShellRunWith => "shell_run_with",
         HostImport::HostAsyncYield => "async_yield",
       };
       func_names.append(fn_idx, imp_name);
@@ -9171,13 +9195,35 @@ impl<'a> WasmEmitter<'a> {
         f.instruction(&Instruction::LocalGet(scratch.s2));
         f.instruction(&Instruction::GlobalSet(GLOBAL_STACK_PTR));
       }
-      HostOp::ShellRun => {
+      HostOp::ShellRun | HostOp::ShellRunWith => {
         let Some(d) = dst.and_then(get) else {
           return;
         };
-        let sid = aux_struct_id.expect("CmdOutput struct id");
-        let slayout = &self.ir.structs[sid.0 as usize];
-        // out_slot (16B on shadow stack): [0]=code:i32, [4]=stdout:StringPtr, [8]=stderr:StringPtr
+        let eid = aux_enum_id.expect("Result[raw_ok, (ErrorKind, String)] enum id");
+        let layout = &self.ir.enums[eid.0 as usize];
+        let v_size = layout.variants[0].total_size.max(layout.variants[1].total_size);
+        let ok_sid = match layout.variants[0].payloads[0].ty {
+          IrType::StructPtr(s) => s,
+          _ => panic!("Shell raw ok payload must be StructPtr"),
+        };
+        let ok_layout = &self.ir.structs[ok_sid.0 as usize];
+        let (ok_sz, ok_off0, ok_off1, ok_off2, ok_off3) = (
+          ok_layout.total_size,
+          ok_layout.fields[0].offset,
+          ok_layout.fields[1].offset,
+          ok_layout.fields[2].offset,
+          ok_layout.fields[3].offset,
+        );
+        let err_sid = match layout.variants[1].payloads[0].ty {
+          IrType::StructPtr(s) => s,
+          _ => panic!("Shell raw err payload must be StructPtr"),
+        };
+        let err_layout = &self.ir.structs[err_sid.0 as usize];
+        let (err_sz, err_off0, err_off1) =
+          (err_layout.total_size, err_layout.fields[0].offset, err_layout.fields[1].offset);
+        // out_slot (16B on shadow stack):
+        //   Ok:  [0]=has_code:i32, [4]=code:i32, [8]=stdout:StringPtr, [12]=stderr:StringPtr
+        //   Err: [0]=err_kind:i32, [4]=err_msg:StringPtr
         f.instruction(&Instruction::GlobalGet(GLOBAL_STACK_PTR));
         f.instruction(&Instruction::LocalSet(scratch.s2));
         f.instruction(&Instruction::I32Const(16));
@@ -9190,33 +9236,95 @@ impl<'a> WasmEmitter<'a> {
         f.instruction(&Instruction::LocalGet(prog_l));
         f.instruction(&Instruction::I32Load(ma(4, 2)));
         f.instruction(&Instruction::LocalGet(args_vec));
-        f.instruction(&Instruction::LocalGet(scratch.s0));
-        f.instruction(&Instruction::Call(self.host_import_idx[&HostImport::HostShellRun]));
+        if op == HostOp::ShellRun {
+          f.instruction(&Instruction::LocalGet(scratch.s0));
+          f.instruction(&Instruction::Call(self.host_import_idx[&HostImport::HostShellRun]));
+        } else {
+          let has_cwd = get(args[2]).expect("has_cwd");
+          let cwd_l = get(args[3]).expect("cwd");
+          let ek_l = get(args[4]).expect("env_keys");
+          let ev_l = get(args[5]).expect("env_vals");
+          let er_l = get(args[6]).expect("env_remove");
+          let has_si = get(args[7]).expect("has_stdin");
+          let si_l = get(args[8]).expect("stdin");
+          f.instruction(&Instruction::LocalGet(has_cwd));
+          f.instruction(&Instruction::LocalGet(cwd_l));
+          f.instruction(&Instruction::Call(self.rt(RT_STR_DATA_PTR)));
+          f.instruction(&Instruction::LocalGet(cwd_l));
+          f.instruction(&Instruction::I32Load(ma(4, 2)));
+          f.instruction(&Instruction::LocalGet(ek_l));
+          f.instruction(&Instruction::LocalGet(ev_l));
+          f.instruction(&Instruction::LocalGet(er_l));
+          f.instruction(&Instruction::LocalGet(has_si));
+          f.instruction(&Instruction::LocalGet(si_l));
+          f.instruction(&Instruction::Call(self.rt(RT_STR_DATA_PTR)));
+          f.instruction(&Instruction::LocalGet(si_l));
+          f.instruction(&Instruction::I32Load(ma(4, 2)));
+          f.instruction(&Instruction::LocalGet(scratch.s0));
+          f.instruction(&Instruction::Call(self.host_import_idx[&HostImport::HostShellRunWith]));
+        }
+        f.instruction(&Instruction::LocalSet(scratch.s1));
 
-        // Allocate CmdOutput struct [rc=1, size, code, stdout, stderr]
-        f.instruction(&Instruction::I32Const(slayout.total_size as i32));
+        f.instruction(&Instruction::I32Const(v_size as i32));
         f.instruction(&Instruction::Call(self.rt(RT_ALLOC)));
         f.instruction(&Instruction::LocalTee(d));
         f.instruction(&Instruction::I32Const(1));
         f.instruction(&Instruction::I32Store(ma(0, 2)));
         f.instruction(&Instruction::LocalGet(d));
-        f.instruction(&Instruction::I32Const(slayout.total_size as i32));
+        f.instruction(&Instruction::LocalGet(scratch.s1));
         f.instruction(&Instruction::I32Store(ma(4, 2)));
-        // field 0: code (i32)
-        f.instruction(&Instruction::LocalGet(d));
+        f.instruction(&Instruction::LocalGet(scratch.s1));
+        f.instruction(&Instruction::I32Const(RESULT_TAG_OK as i32));
+        f.instruction(&Instruction::I32Eq);
+        f.instruction(&Instruction::If(BlockType::Empty));
+        f.instruction(&Instruction::I32Const(ok_sz as i32));
+        f.instruction(&Instruction::Call(self.rt(RT_ALLOC)));
+        f.instruction(&Instruction::LocalTee(scratch.s1));
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32Store(ma(0, 2)));
+        f.instruction(&Instruction::LocalGet(scratch.s1));
+        f.instruction(&Instruction::I32Const(ok_sz as i32));
+        f.instruction(&Instruction::I32Store(ma(4, 2)));
+        f.instruction(&Instruction::LocalGet(scratch.s1));
         f.instruction(&Instruction::LocalGet(scratch.s0));
         f.instruction(&Instruction::I32Load(ma(0, 2)));
-        f.instruction(&Instruction::I32Store(ma(slayout.fields[0].offset, 2)));
-        // field 1: stdout (StringPtr)
-        f.instruction(&Instruction::LocalGet(d));
+        f.instruction(&Instruction::I32Store(ma(ok_off0, 2)));
+        f.instruction(&Instruction::LocalGet(scratch.s1));
         f.instruction(&Instruction::LocalGet(scratch.s0));
         f.instruction(&Instruction::I32Load(ma(4, 2)));
-        f.instruction(&Instruction::I32Store(ma(slayout.fields[1].offset, 2)));
-        // field 2: stderr (StringPtr)
-        f.instruction(&Instruction::LocalGet(d));
+        f.instruction(&Instruction::I32Store(ma(ok_off1, 2)));
+        f.instruction(&Instruction::LocalGet(scratch.s1));
         f.instruction(&Instruction::LocalGet(scratch.s0));
         f.instruction(&Instruction::I32Load(ma(8, 2)));
-        f.instruction(&Instruction::I32Store(ma(slayout.fields[2].offset, 2)));
+        f.instruction(&Instruction::I32Store(ma(ok_off2, 2)));
+        f.instruction(&Instruction::LocalGet(scratch.s1));
+        f.instruction(&Instruction::LocalGet(scratch.s0));
+        f.instruction(&Instruction::I32Load(ma(12, 2)));
+        f.instruction(&Instruction::I32Store(ma(ok_off3, 2)));
+        f.instruction(&Instruction::LocalGet(d));
+        f.instruction(&Instruction::LocalGet(scratch.s1));
+        f.instruction(&Instruction::I32Store(ma(8, 2)));
+        f.instruction(&Instruction::Else);
+        f.instruction(&Instruction::I32Const(err_sz as i32));
+        f.instruction(&Instruction::Call(self.rt(RT_ALLOC)));
+        f.instruction(&Instruction::LocalTee(scratch.s1));
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32Store(ma(0, 2)));
+        f.instruction(&Instruction::LocalGet(scratch.s1));
+        f.instruction(&Instruction::I32Const(err_sz as i32));
+        f.instruction(&Instruction::I32Store(ma(4, 2)));
+        f.instruction(&Instruction::LocalGet(scratch.s1));
+        f.instruction(&Instruction::LocalGet(scratch.s0));
+        f.instruction(&Instruction::I32Load(ma(0, 2)));
+        f.instruction(&Instruction::I32Store(ma(err_off0, 2)));
+        f.instruction(&Instruction::LocalGet(scratch.s1));
+        f.instruction(&Instruction::LocalGet(scratch.s0));
+        f.instruction(&Instruction::I32Load(ma(4, 2)));
+        f.instruction(&Instruction::I32Store(ma(err_off1, 2)));
+        f.instruction(&Instruction::LocalGet(d));
+        f.instruction(&Instruction::LocalGet(scratch.s1));
+        f.instruction(&Instruction::I32Store(ma(8, 2)));
+        f.instruction(&Instruction::End);
         f.instruction(&Instruction::LocalGet(scratch.s2));
         f.instruction(&Instruction::GlobalSet(GLOBAL_STACK_PTR));
       }

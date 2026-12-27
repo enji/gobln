@@ -465,10 +465,11 @@ effect Fs {
   fn append_string(path: Path, contents: String) -> Result[(), IoError];
 }
 
-// `use std::io::Clock;` / `use std::shell::{Shell, CmdOutput};` / `use std::system::System;`
+// `use std::io::Clock;` / `use std::shell::{Shell, CmdOutput, CmdOptions, default_options, success};` / `use std::sys::Sys;`
 Clock::now_ms() -> i64
 Clock::monotonic_ns() -> i64
 Clock::sleep_ms(ms: i64)
-Shell::run(program: String, args: Vec[String]) -> CmdOutput
-System::exit(code: i32)
+Shell::run(program: String, args: Vec[String]) -> Result[CmdOutput, IoError]
+Shell::run_with(program: String, args: Vec[String], opts: CmdOptions) -> Result[CmdOutput, IoError]
+Sys::exit(code: i32)
 ```

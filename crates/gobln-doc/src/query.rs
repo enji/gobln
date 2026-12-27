@@ -1813,7 +1813,14 @@ mod tests {
     assert!(io_full.contains("    fn sleep_ms(ms: i64)"), "got:\n{io_full}");
 
     let shell_full = format_query_text(&resolve_queries(&stdlib, &["std::shell".into()], true), true);
-    assert!(shell_full.contains("    fn run(program: String, args: Vec[String]) -> CmdOutput"), "got:\n{shell_full}");
+    assert!(
+      shell_full.contains("    fn run(program: String, args: Vec[String]) -> Result[CmdOutput, IoError]"),
+      "got:\n{shell_full}"
+    );
+    assert!(
+      shell_full.contains("    fn run_with(program: String, args: Vec[String], opts: CmdOptions) -> Result[CmdOutput, IoError]"),
+      "got:\n{shell_full}"
+    );
 
     // Non-full module query stays compact without op signatures.
     let io_short = format_query_text(&resolve_queries(&stdlib, &["std::io".into()], false), false);
