@@ -5,12 +5,13 @@
 //! quality gates (doc presence, summary length, allowed headings, `builtin fn` sync with
 //! `gobln-typeck`, Prelude consistency) -> render canonical Markdown.
 
+pub mod project;
 pub mod query;
 mod render;
 mod sync;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use gobln_syntax::ast::{FnSig, Item, UseItem, UseKind};
 use gobln_syntax::diagnostic::{
@@ -156,6 +157,95 @@ pub struct TraitsDecl {
   pub file: String,
   pub module_doc: Option<String>,
   pub traits: Vec<BuiltinTraitDoc>,
+}
+
+/// Origin of a documented symbol or module across stdlib and user projects.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum DocOrigin {
+  Builtin,
+  Stdlib,
+  Project { package: String },
+}
+
+impl DocOrigin {
+  pub fn as_str(&self) -> &'static str {
+    match self {
+      Self::Builtin => "builtin",
+      Self::Stdlib => "stdlib",
+      Self::Project { .. } => "project",
+    }
+  }
+}
+
+/// Non-fatal warning emitted when extracting documentation from a user project's `src/` tree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectDocWarning {
+  /// POSIX-normalized project-relative path (e.g. `src/broken.gob`).
+  pub file: String,
+  pub message: String,
+}
+
+/// Extracted documentation model for a user project (`gob.toml` + `src/**/*.gob`).
+#[derive(Debug, Clone)]
+pub struct ProjectDocs {
+  pub name: String,
+  pub root: PathBuf,
+  pub modules: Vec<DocModule>,
+  pub warnings: Vec<ProjectDocWarning>,
+  pub(crate) sources: BTreeMap<String, String>,
+}
+
+impl ProjectDocs {
+  /// Returns 1-indexed `(line, col)` for `span.start` within `file`, if source text is available.
+  pub fn location_for(&self, file: &str, span: Span) -> Option<(usize, usize)> {
+    let src = self.sources.get(file)?;
+    Some(LineIndex::new(src).line_col(span.start))
+  }
+}
+
+/// Unified documentation corpus spanning stdlib and an optional user project.
+#[derive(Debug, Clone)]
+pub struct DocCorpus {
+  pub stdlib: Stdlib,
+  pub project: Option<ProjectDocs>,
+}
+
+impl DocCorpus {
+  pub fn from_stdlib(stdlib: Stdlib) -> Self {
+    Self { stdlib, project: None }
+  }
+
+  pub fn with_project(stdlib: Stdlib, project: ProjectDocs) -> Self {
+    Self {
+      stdlib,
+      project: Some(project),
+    }
+  }
+
+  /// Resolves 1-indexed `(line, col)` for `span.start` within `file` according to `origin`.
+  pub fn location_for(&self, origin: &DocOrigin, file: &str, span: Span) -> Option<(usize, usize)> {
+    match origin {
+      DocOrigin::Builtin | DocOrigin::Stdlib => self.stdlib.location_for(file, span),
+      DocOrigin::Project { .. } => self.project.as_ref()?.location_for(file, span),
+    }
+  }
+
+  /// Yields `(origin, module)` pairs in deterministic order (project modules first, then stdlib).
+  pub fn iter_modules(&self) -> Vec<(DocOrigin, &DocModule)> {
+    let mut out = Vec::new();
+    if let Some(proj) = &self.project {
+      let origin = DocOrigin::Project {
+        package: proj.name.clone(),
+      };
+      for m in &proj.modules {
+        out.push((origin.clone(), m));
+      }
+    }
+    for m in &self.stdlib.modules {
+      out.push((DocOrigin::Stdlib, m));
+    }
+    out
+  }
 }
 
 /// Fully extracted stdlib documentation model.
@@ -314,7 +404,8 @@ pub fn extract_stdlib(root: &str, files: &[SourceFile]) -> Result<Stdlib, Vec<Di
       program.doc,
       &program.items,
       &mut modules,
-      &mut stubs,
+      Some(&mut stubs),
+      false,
     );
   }
 
@@ -344,13 +435,14 @@ pub fn extract_stdlib(root: &str, files: &[SourceFile]) -> Result<Stdlib, Vec<Di
   })
 }
 
-fn extract_module_recursive(
+pub(crate) fn extract_module_recursive(
   path: &str,
   file_path: &str,
   module_doc: Option<String>,
   raw_items: &[Item],
   modules: &mut Vec<DocModule>,
-  stubs: &mut Vec<BuiltinStub>,
+  mut stubs: Option<&mut Vec<BuiltinStub>>,
+  include_private: bool,
 ) {
   let mut items = Vec::new();
   for item in raw_items {
@@ -365,11 +457,13 @@ fn extract_module_recursive(
         prelude: false,
       }),
       Item::BuiltinFn(sig) => {
-        stubs.push(BuiltinStub {
-          module: path.to_string(),
-          file: file_path.to_string(),
-          sig: sig.clone(),
-        });
+        if let Some(stubs_out) = stubs.as_deref_mut() {
+          stubs_out.push(BuiltinStub {
+            module: path.to_string(),
+            file: file_path.to_string(),
+            sig: sig.clone(),
+          });
+        }
         Some(DocItem {
           kind: DocItemKind::BuiltinFn,
           name: sig.name.clone(),
@@ -432,13 +526,21 @@ fn extract_module_recursive(
       Item::Mod(m) => {
         let child_path = format!("{path}::{}", m.name);
         let child_doc = m.inner_doc.clone().or_else(|| m.doc.clone());
-        extract_module_recursive(&child_path, file_path, child_doc, &m.items, modules, stubs);
+        extract_module_recursive(
+          &child_path,
+          file_path,
+          child_doc,
+          &m.items,
+          modules,
+          stubs.as_deref_mut(),
+          include_private,
+        );
         None
       }
       Item::Use(_) | Item::Extern(_) | Item::Test(_) | Item::Impl(_) | Item::BuiltinTrait(_) => None,
     };
     if let Some(it) = extracted
-      && is_public(&it.name)
+      && (include_private || is_public(&it.name))
     {
       items.push(it);
     }
