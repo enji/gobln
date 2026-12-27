@@ -1,0 +1,273 @@
+{
+  "commit": "867cb47",
+  "date": "2026-12-27",
+  "workload": "nbody",
+  "steps": 50000000,
+  "smoke_steps": 1000,
+  "expected_stdout_smoke": "-0.169075164\n-0.169087605\n",
+  "expected_stdout_full": "-0.169075164\n-0.169059907\n",
+  "methodology": {
+    "warmup_runs_per_variant": 1,
+    "timed_rounds": 5,
+    "interleaved_rotated_start_order": true,
+    "serial_quiet_execution": true,
+    "timer": "Python time.perf_counter() (wall clock including subprocess startup)",
+    "rss_method": "os.wait4(ru_maxrss) in a separate non-timed pass",
+    "rss_caveat": "On Linux, ru_maxrss after fork()+execve() inherits the Python parent high-water mark (~9.7 MB), so native binary RSS values are upper bounds; only gob_cwasm (15200 KB) strictly exceeded it.",
+    "dt_handling": {
+      "gobln": "const DT: f64 = 0.01 (not black-boxed)",
+      "rust": "black_box(DT)",
+      "ocaml": "Sys.opaque_identity dt_default"
+    },
+    "opt_level_caveat": "Gobln Native uses OptLevel::O2 (default). Rust O2 matches O2; Rust O3 is included as a reference row matching cargo build --release."
+  },
+  "environment": {
+    "cpu": "AMD Ryzen 5 5600G with Radeon Graphics (6 cores / 12 threads)",
+    "os": "Linux 7.3.9-arch1-1 x86_64",
+    "rustc": "rustc 1.102.0-nightly (8eb778d04 2026-11-12)",
+    "ocamlopt": "5.5.2 (architecture: amd64, system: linux, flambda: false)",
+    "wasmtime": "wasmtime 52.0.1 (f2806c6e8 2026-12-22)",
+    "gob_release_binary": "target/release/gob (built at 867cb47)",
+    "gob_native_runtime": "target/release/libgobln_runtime.a (verified telemetry-free: gob_alloc_telemetry_enabled = xor %eax,%eax; ret)"
+  },
+  "sources": {
+    "gob_native_o2": {
+      "source": "bench/gob/nbody.gob",
+      "flags": "GOBLN_RUNTIME_LIB=target/release/libgobln_runtime.a gob build --target native (OptLevel::O2)",
+      "style": "immutable Vec[Body] (unboxed POD) + functional bs.set + fold + Perceus FBIP"
+    },
+    "gob_cwasm": {
+      "source": "bench/gob/nbody.gob",
+      "flags": "gob build --target wasi + wasmtime compile -> wasmtime run --allow-precompiled",
+      "style": "immutable Vec[Body] (unboxed POD) + functional bs.set + fold + Perceus FBIP",
+      "wasm_bytes": 29417
+    },
+    "rust_o2": {
+      "source": "bench/rust/src/bin/nbody.rs",
+      "flags": "rustc --edition=2024 -C opt-level=2",
+      "style": "mutable &mut [Body] / Vec<Body> in-place updates"
+    },
+    "rust_o3": {
+      "source": "bench/rust/src/bin/nbody.rs",
+      "flags": "rustc --edition=2024 -C opt-level=3",
+      "style": "mutable &mut [Body] / Vec<Body> in-place updates (reference)"
+    },
+    "ocaml_mut": {
+      "source": "/tmp/gobln-nbody-final/nbody_ocaml_mut.ml",
+      "flags": "ocamlopt -O2 (flambda: false)",
+      "style": "mutable record fields updated in place inside for loops"
+    },
+    "ocaml_hybrid": {
+      "source": "bench/ocaml/nbody.ml",
+      "flags": "ocamlopt -O2 (flambda: false)",
+      "style": "immutable record + mutable array slot (bodies.(i) <- { bi with ... })"
+    },
+    "ocaml_imm_lit": {
+      "source": "/tmp/gobln-nbody-final/nbody_ocaml_imm_lit.ml",
+      "flags": "ocamlopt -O2 (flambda: false)",
+      "style": "pure immutable record + explicit 5-element array literal copy + direct tail-rec loops (no Array.init, no fold closures)"
+    },
+    "ocaml_imm_init_loop": {
+      "source": "/tmp/gobln-nbody-final/nbody_ocaml_imm_init_loop.ml",
+      "flags": "ocamlopt -O2 (flambda: false)",
+      "style": "pure immutable record + Array.init closure + direct tail-rec loops (isolates Array.init from fold_range)"
+    },
+    "ocaml_imm_orig": {
+      "source": "/tmp/gobln-nbody-final/nbody_ocaml_imm.ml",
+      "flags": "ocamlopt -O2 (flambda: false)",
+      "style": "pure immutable record + Array.init closure + nested fold_range closures"
+    }
+  },
+  "results": {
+    "gob_native_o2": {
+      "runs_ms": [2604.23, 2565.77, 2553.9, 2554.43, 2552.92],
+      "min_ms": 2552.92,
+      "median_ms": 2554.43,
+      "max_ms": 2604.23,
+      "vs_rust_o2": 0.97,
+      "vs_rust_o3": 1.24,
+      "vs_gob_native": 1.0,
+      "artifact_bytes": 5746320,
+      "peak_rss_kb": 9736,
+      "stdout_match": true
+    },
+    "gob_cwasm": {
+      "runs_ms": [3218.61, 3202.25, 3192.24, 3222.51, 3193.83],
+      "min_ms": 3192.24,
+      "median_ms": 3202.25,
+      "max_ms": 3222.51,
+      "vs_rust_o2": 1.21,
+      "vs_rust_o3": 1.56,
+      "vs_gob_native": 1.25,
+      "artifact_bytes": 95776,
+      "peak_rss_kb": 15200,
+      "stdout_match": true
+    },
+    "rust_o2": {
+      "runs_ms": [2642.9, 2634.29, 2648.98, 2637.84, 2631.61],
+      "min_ms": 2631.61,
+      "median_ms": 2637.84,
+      "max_ms": 2648.98,
+      "vs_rust_o2": 1.0,
+      "vs_rust_o3": 1.28,
+      "vs_gob_native": 1.03,
+      "artifact_bytes": 4640520,
+      "peak_rss_kb": 9748,
+      "stdout_match": true
+    },
+    "rust_o3": {
+      "runs_ms": [2057.89, 2049.02, 2058.67, 2058.47, 2057.12],
+      "min_ms": 2049.02,
+      "median_ms": 2057.89,
+      "max_ms": 2058.67,
+      "vs_rust_o2": 0.78,
+      "vs_rust_o3": 1.0,
+      "vs_gob_native": 0.81,
+      "artifact_bytes": 4643368,
+      "peak_rss_kb": 9748,
+      "stdout_match": true
+    },
+    "ocaml_mut": {
+      "runs_ms": [2746.95, 2745.14, 2735.57, 2734.49, 2730.74],
+      "min_ms": 2730.74,
+      "median_ms": 2735.57,
+      "max_ms": 2746.95,
+      "vs_rust_o2": 1.04,
+      "vs_rust_o3": 1.33,
+      "vs_gob_native": 1.07,
+      "artifact_bytes": 1226416,
+      "peak_rss_kb": 9732,
+      "stdout_match": true
+    },
+    "ocaml_hybrid": {
+      "runs_ms": [7038.4, 7110.46, 7075.33, 7006.89, 6999.76],
+      "min_ms": 6999.76,
+      "median_ms": 7038.4,
+      "max_ms": 7110.46,
+      "vs_rust_o2": 2.67,
+      "vs_rust_o3": 3.42,
+      "vs_gob_native": 2.76,
+      "artifact_bytes": 1225584,
+      "peak_rss_kb": 9748,
+      "stdout_match": true
+    },
+    "ocaml_imm_lit": {
+      "runs_ms": [16037.63, 16083.45, 16150.56, 16206.43, 16011.48],
+      "min_ms": 16011.48,
+      "median_ms": 16083.45,
+      "max_ms": 16206.43,
+      "vs_rust_o2": 6.1,
+      "vs_rust_o3": 7.82,
+      "vs_gob_native": 6.3,
+      "artifact_bytes": 1233712,
+      "peak_rss_kb": 9748,
+      "stdout_match": true
+    },
+    "ocaml_imm_init_loop": {
+      "runs_ms": [39481.23, 40399.9, 40519.27, 39833.26, 39265.76],
+      "min_ms": 39265.76,
+      "median_ms": 39833.26,
+      "max_ms": 40519.27,
+      "vs_rust_o2": 15.1,
+      "vs_rust_o3": 19.36,
+      "vs_gob_native": 15.59,
+      "artifact_bytes": 1229504,
+      "peak_rss_kb": 9748,
+      "stdout_match": true
+    },
+    "ocaml_imm_orig": {
+      "runs_ms": [44501.99, 44884.43, 45212.33, 45456.58, 45052.26],
+      "min_ms": 44501.99,
+      "median_ms": 45052.26,
+      "max_ms": 45456.58,
+      "vs_rust_o2": 17.08,
+      "vs_rust_o3": 21.89,
+      "vs_gob_native": 17.64,
+      "artifact_bytes": 1228344,
+      "peak_rss_kb": 9748,
+      "stdout_match": true
+    }
+  },
+  "ocaml_gc_diag_5m_steps": {
+    "ocaml_mut": {
+      "steps": 5000000,
+      "minor_words": 0.0,
+      "minor_words_per_step": 0.0,
+      "promoted_words": 0.0,
+      "major_words": 0.0,
+      "minor_collections": 0,
+      "major_collections": 0,
+      "compactions": 0
+    },
+    "ocaml_hybrid": {
+      "steps": 5000000,
+      "minor_words": 999817210.0,
+      "minor_words_per_step": 199.96,
+      "promoted_words": 165078.0,
+      "major_words": 165144.0,
+      "minor_collections": 3815,
+      "major_collections": 2,
+      "compactions": 0
+    },
+    "ocaml_imm_lit": {
+      "steps": 5000000,
+      "minor_words": 1839951352.0,
+      "minor_words_per_step": 367.99,
+      "promoted_words": 410308.0,
+      "major_words": 410308.0,
+      "minor_collections": 7022,
+      "major_collections": 6,
+      "compactions": 0
+    },
+    "ocaml_imm_init_loop": {
+      "steps": 5000000,
+      "minor_words": 2589946747.0,
+      "minor_words_per_step": 517.99,
+      "promoted_words": 711949.0,
+      "major_words": 711929.0,
+      "minor_collections": 9885,
+      "major_collections": 10,
+      "compactions": 0
+    },
+    "ocaml_imm_orig": {
+      "steps": 5000000,
+      "minor_words": 2704882227.0,
+      "minor_words_per_step": 540.98,
+      "promoted_words": 642261.0,
+      "major_words": 642247.0,
+      "minor_collections": 10323,
+      "major_collections": 9,
+      "compactions": 0
+    }
+  },
+  "ocaml_gap_decomposition_vs_rust_o3": [
+    {
+      "transition": "ocaml_mut -> ocaml_hybrid (bench/ocaml/nbody.ml)",
+      "delta_ms": 4302.83,
+      "delta_ratio_vs_rust_o3": 2.09,
+      "delta_minor_words_per_step": 199.96,
+      "cause": "25 immutable 7-float records/step (8 words each) + array write barrier"
+    },
+    {
+      "transition": "ocaml_hybrid -> ocaml_imm_lit (no Array.init, no fold_range)",
+      "delta_ms": 9045.05,
+      "delta_ratio_vs_rust_o3": 4.4,
+      "delta_minor_words_per_step": 168.03,
+      "cause": "25 functional 5-element array literal copies/step (pure CoW without FBIP)"
+    },
+    {
+      "transition": "ocaml_imm_lit -> ocaml_imm_init_loop (adds Array.init)",
+      "delta_ms": 23749.81,
+      "delta_ratio_vs_rust_o3": 11.54,
+      "delta_minor_words_per_step": 150.0,
+      "cause": "Array.init allocates 25 closures/step (6 words each) and performs 125 indirect calls/step"
+    },
+    {
+      "transition": "ocaml_imm_init_loop -> ocaml_imm_orig (adds nested fold_range)",
+      "delta_ms": 5219.0,
+      "delta_ratio_vs_rust_o3": 2.54,
+      "delta_minor_words_per_step": 22.99,
+      "cause": "nested higher-order fold_range closures (flambda: false)"
+    }
+  ]
+}
