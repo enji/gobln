@@ -21,9 +21,9 @@ builtin trait Eq {
 /// Total ordering (`<`, `<=`, `>`, `>=`, `Ord::cmp`, `max`, `min`, `clamp`).
 ///
 /// # Notes
-/// Requires `Eq`. Floats follow `-Inf < finite < +Inf < NaN` with
-/// `-0.0 == +0.0`, so `Ord::clamp(NaN, lo, hi)` returns `hi`. Supports
-/// `derive(Ord)` and pure manual `impl Ord for Type`.
+/// Requires `Eq`; `Ord::cmp` returns `Ordering`. Floats follow
+/// `-Inf < finite < +Inf < NaN` with `-0.0 == +0.0`, so `Ord::clamp(NaN, lo, hi)`
+/// returns `hi`. Supports `derive(Ord)` and pure manual `impl Ord for Type`.
 ///
 /// # Examples
 /// ```gobln
@@ -52,9 +52,9 @@ builtin trait Hash {
 /// String formatting via `to_string(x)` and `"{x}"` interpolation.
 ///
 /// # Notes
-/// Floats match Native shortest round-trip decimal formatting (Dragon4 on
-/// Core Wasm). Built-in support excludes `Id[_]`, `Map`, and `Set`. Supports
-/// `derive(Show)` and pure manual `impl Show for Type`.
+/// Floats use shortest round-trip decimal formatting (Dragon4; exact midpoint
+/// ties round-half-to-even). Built-in support excludes `Id[_]`, `Map`, and
+/// `Set`. Supports `derive(Show)` and pure manual `impl Show for Type`.
 builtin trait Show {
   /// Formats `x` as a `String`.
   fn show(x: Self) -> String;
@@ -63,9 +63,10 @@ builtin trait Show {
 /// Arithmetic trait for `+`, `-`, `*`, `/`, `%`, `sum`, and `product`.
 ///
 /// # Notes
-/// Built-in for all numeric primitives and `BigInt` (`saturating_sub` applies
-/// to fixed-width integers). No `derive` and no default bodies; manual
-/// `impl Numeric for Type` must define all 8 required methods.
+/// Built-in for `i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `usize`, `f32`,
+/// `f64`, and `BigInt` (`saturating_sub` applies to fixed-width integers).
+/// No `derive` and no default bodies; manual `impl Numeric for Type` must
+/// define all 8 required methods.
 builtin trait Numeric {
   /// Returns the additive identity.
   fn zero() -> Self;
@@ -99,8 +100,9 @@ builtin trait Parse {
 /// Strict radix string parsing (`2..=36`) via `string::parse_radix[T]`.
 ///
 /// # Notes
-/// Requires `Parse`. Built-in for integer primitives and `BigInt`. No
-/// `derive`; supports pure manual `impl ParseRadix for Type`.
+/// Requires `Parse`. Built-in for `i32`, `i64`, `u8`, `u16`, `u32`, `u64`,
+/// `usize`, and `BigInt`. No `derive`; supports pure manual
+/// `impl ParseRadix for Type`.
 ///
 /// # Examples
 /// ```gobln

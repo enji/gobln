@@ -172,6 +172,34 @@ fn one_line(s: &str) -> String {
   s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// Extracts the prose lines under `# Notes` (stopping at the next heading or fence), flattened to one line.
+fn doc_notes(doc: &str) -> Option<String> {
+  let mut in_notes = false;
+  let mut in_fence = false;
+  let mut lines = Vec::new();
+  for line in doc.lines() {
+    let trimmed = line.trim();
+    if trimmed.starts_with("```") {
+      in_fence = !in_fence;
+      if in_notes {
+        break;
+      }
+      continue;
+    }
+    if !in_fence && trimmed.starts_with('#') {
+      if in_notes {
+        break;
+      }
+      in_notes = trimmed == "# Notes";
+      continue;
+    }
+    if in_notes && !trimmed.is_empty() {
+      lines.push(trimmed);
+    }
+  }
+  if lines.is_empty() { None } else { Some(lines.join(" ")) }
+}
+
 const AI_MD_HEADER: &str = "# Gobln Standard Library Reference\n";
 
 /// Renders the compact AI reference (`doc/ai/stdlib.md`): signatures + first-line summaries,
@@ -208,8 +236,14 @@ pub fn render_ai_markdown(stdlib: &Stdlib) -> String {
   if let Some(td) = &stdlib.traits {
     for tr in &td.traits {
       let summary = tr.doc.as_deref().and_then(doc_summary).map(one_line).unwrap_or_default();
-      let sep = if summary.is_empty() { "" } else { " — " };
-      out.push_str(&format!("- `{}`{sep}{summary}\n", tr.name));
+      let notes = tr.doc.as_deref().and_then(doc_notes).unwrap_or_default();
+      let body = match (summary.is_empty(), notes.is_empty()) {
+        (true, true) => String::new(),
+        (false, true) => format!(" — {summary}"),
+        (true, false) => format!(" — {notes}"),
+        (false, false) => format!(" — {summary} {notes}"),
+      };
+      out.push_str(&format!("- `{}`{body}\n", tr.name));
     }
   }
   out.push_str("- Derive-only markers (not generic bounds): `derive(Discriminant)` on `enum`, `derive(CRepr)` on `type` records.\n\n");
@@ -449,7 +483,7 @@ mod tests {
           file: "stdlib/alpha.gob".to_string(),
           module_doc: None,
           items: vec![
-            mk_item(DocItemKind::Const, "PI", "const PI: f64", Some("  Circle constant  "), 18), // line 4
+            mk_item(DocItemKind::Const, "PI", "PI: f64", Some("  Circle constant  "), 18), // line 4
             mk_item(DocItemKind::Effect, "Io", "Io", Some("Combined effect."), 6),               // line 2
             mk_item(DocItemKind::EffectAlias, "AllIo", "AllIo = Io", Some("Alias."), 12),        // line 3
             mk_item(DocItemKind::Enum, "Opt", "Opt { A, B }", Some("Enum doc."), 0),             // line 1
@@ -485,7 +519,7 @@ mod tests {
     let expected = [
       "builtin\tfn\tstd::alpha\tb_two\tb_two() -> i64\tstdlib/alpha.gob:3\tBuiltin.",
       "builtin\tfn\tstd::zeta\traw\traw(x: i64) -> i64\tstdlib/zeta.gob:1\t-",
-      "stdlib\tconst\tstd::alpha\tPI\tconst PI: f64\tstdlib/alpha.gob:4\tCircle constant",
+      "stdlib\tconst\tstd::alpha\tPI\tPI: f64\tstdlib/alpha.gob:4\tCircle constant",
       "stdlib\teffect\tstd::alpha\tAllIo\tAllIo = Io\tstdlib/alpha.gob:3\tAlias.",
       "stdlib\teffect\tstd::alpha\tIo\tIo\tstdlib/alpha.gob:2\tCombined effect.",
       "stdlib\tenum\tstd::alpha\tOpt\tOpt { A, B }\tstdlib/alpha.gob:1\tEnum doc.",

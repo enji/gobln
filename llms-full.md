@@ -486,9 +486,9 @@ fn main() with(Console) {
 - `builtin fn event_loop[S](init: S, f: fn(S) -> Step[S]) -> S with(Diverge)`
 
 ### `std::math`
-- `let const PI: f64`
-- `let const TAU: f64`
-- `let const E: f64`
+- `const PI: f64`
+- `const TAU: f64`
+- `const E: f64`
 - `fn abs_i64(x: i64) -> i64`
 - `fn gcd(a: u64, b: u64) -> u64`
 - `fn lcm(a: u64, b: u64) -> u64`

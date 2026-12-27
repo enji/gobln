@@ -19,14 +19,14 @@
 
 Gobln has a closed set of first-order built-in traits (no user-defined `trait` or inherent `impl Type { ... }` blocks). Custom `impl Trait for Type` is allowed on user-defined nominal types in their defining module with pure methods and no duplicate/`derive` conflicts (except `AsPath`, which is built-in only):
 
-- `Eq` — Total equality (`==`, `!=`, `Eq::eq`); derivable via `derive(Eq)`.
-- `Ord` — Total ordering (`<`, `<=`, `>`, `>=`, `Ord::cmp`, `max`, `min`, `clamp`).
-- `Hash` — Deterministic streaming hashing for `Map[K, V]` and `Set[T]` keys.
-- `Show` — String formatting via `to_string(x)` and `"{x}"` interpolation.
-- `Numeric` — Arithmetic trait for `+`, `-`, `*`, `/`, `%`, `sum`, and `product`.
-- `Parse` — Strict string parsing via `string::parse[T](s)` (no trimming).
-- `ParseRadix` — Strict radix string parsing (`2..=36`) via `string::parse_radix[T]`.
-- `AsPath` — Zero-copy path normalization via `AsPath::as_path(p) -> Path`.
+- `Eq` — Total equality (`==`, `!=`, `Eq::eq`); derivable via `derive(Eq)`. Floats use unified total order (`-0.0 == +0.0` and one canonical `NaN` equivalence class). Supports `vec::dedup`, `derive(Eq)`, and pure manual `impl Eq for Type`.
+- `Ord` — Total ordering (`<`, `<=`, `>`, `>=`, `Ord::cmp`, `max`, `min`, `clamp`). Requires `Eq`; `Ord::cmp` returns `Ordering`. Floats follow `-Inf < finite < +Inf < NaN` with `-0.0 == +0.0`, so `Ord::clamp(NaN, lo, hi)` returns `hi`. Supports `derive(Ord)` and pure manual `impl Ord for Type`.
+- `Hash` — Deterministic streaming hashing for `Map[K, V]` and `Set[T]` keys. Requires `Eq`. Floats normalize `-0.0` to `+0.0` and canonicalize `NaN`. Convenience `Hash::hash(x) -> u64` delegates to `Hash::hash_into(x, hasher::new()).finish()`. Supports `derive(Hash)` and pure manual `impl Hash for Type`.
+- `Show` — String formatting via `to_string(x)` and `"{x}"` interpolation. Floats use shortest round-trip decimal formatting (Dragon4; exact midpoint ties round-half-to-even). Built-in support excludes `Id[_]`, `Map`, and `Set`. Supports `derive(Show)` and pure manual `impl Show for Type`.
+- `Numeric` — Arithmetic trait for `+`, `-`, `*`, `/`, `%`, `sum`, and `product`. Built-in for `i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `usize`, `f32`, `f64`, and `BigInt` (`saturating_sub` applies to fixed-width integers). No `derive` and no default bodies; manual `impl Numeric for Type` must define all 8 required methods.
+- `Parse` — Strict string parsing via `string::parse[T](s)` (no trimming). Built-in for `i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `usize`, `f32`, `f64`, `bool`, `String`, and `BigInt`. No `derive`; supports pure manual `impl Parse for Type`.
+- `ParseRadix` — Strict radix string parsing (`2..=36`) via `string::parse_radix[T]`. Requires `Parse`. Built-in for `i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `usize`, and `BigInt`. No `derive`; supports pure manual `impl ParseRadix for Type`.
+- `AsPath` — Zero-copy path normalization via `AsPath::as_path(p) -> Path`. Built-in only for `Path` (identity) and `String` (UTF-8 wrap into `Path`). No `derive` and no manual `impl`.
 - Derive-only markers (not generic bounds): `derive(Discriminant)` on `enum`, `derive(CRepr)` on `type` records.
 
 ## `std::async`
@@ -612,9 +612,9 @@ and portable `f64` math constants and functions with identical behavior on
 Import specific items via `use std::math::{gcd, mod_pow, popcount, PI, sqrt};`
 or import the module via `use std::math;` and call `math::gcd(...)`, `math::PI`, etc.
 
-- `let const PI: f64` — Archimedes' constant $\pi \approx 3.141592653589793$.
-- `let const TAU: f64` — The full circle constant $\tau = 2\pi \approx 6.283185307179586$.
-- `let const E: f64` — Euler's number $e \approx 2.718281828459045$.
+- `const PI: f64` — Archimedes' constant $\pi \approx 3.141592653589793$.
+- `const TAU: f64` — The full circle constant $\tau = 2\pi \approx 6.283185307179586$.
+- `const E: f64` — Euler's number $e \approx 2.718281828459045$.
 - `fn abs_i64(x: i64) -> i64` — Returns the absolute value of `x`.
 - `fn gcd(a: u64, b: u64) -> u64` — Computes the greatest common divisor of `a` and `b` via Euclid's algorithm.
 - `fn lcm(a: u64, b: u64) -> u64` — Computes the least common multiple of `a` and `b`.

@@ -46,7 +46,7 @@ impl<'a> TypeChecker<'a> {
             ("a".to_string(), Ty::TypeParam("Self".to_string())),
             ("b".to_string(), Ty::TypeParam("Self".to_string())),
           ],
-          ret: Ty::I64,
+          ret: self.ordering_enum_id.map(Ty::Enum).unwrap_or(Ty::Error),
           span: sp,
         }],
       ),
@@ -79,7 +79,7 @@ impl<'a> TypeChecker<'a> {
         vec![TraitMethodSig {
           name: "discriminant".to_string(),
           params: vec![("x".to_string(), Ty::TypeParam("Self".to_string()))],
-          ret: Ty::I64,
+          ret: self.ordering_enum_id.map(Ty::Enum).unwrap_or(Ty::Error),
           span: sp,
         }],
       ),
@@ -108,14 +108,16 @@ impl<'a> TypeChecker<'a> {
     if CLOSED_BOUND_TRAITS.contains(&bound_name) {
       return true;
     }
+    let list = CLOSED_BOUND_TRAITS.join(", ");
+    let backticked = CLOSED_BOUND_TRAITS.iter().map(|t| format!("`{t}`")).collect::<Vec<_>>().join(", ");
     let hint = if matches!(bound_name, "Discriminant" | "CRepr") {
-      format!("`{bound_name}` is a derive-only marker, not a generic trait bound. Valid bounds: Eq, Ord, Hash, Show, Numeric.")
+      format!("`{bound_name}` is a derive-only marker, not a generic trait bound. Valid bounds: {list}.")
     } else if matches!(bound_name, "Iterable" | "FromIter" | "Len" | "FromStr") {
       format!(
         "`{bound_name}` is not a trait in gobln; prelude operations (`len`, `is_empty`, `map`, `filter`, `fold`, `collect`, ...) use compile-time type-directed static dispatch."
       )
     } else {
-      "Gobln has a closed set of built-in traits: `Eq`, `Ord`, `Hash`, `Show`, and `Numeric`.".to_string()
+      format!("Gobln has a closed set of built-in traits: {backticked}.")
     };
     self.diagnostics.push(
       self
@@ -124,7 +126,7 @@ impl<'a> TypeChecker<'a> {
           format!("unknown or non-bound trait `{bound_name}` in generic parameter bound"),
           span,
         )
-        .with_expected("`Eq`, `Ord`, `Hash`, `Show`, or `Numeric`")
+        .with_expected(format!("one of {backticked}"))
         .with_actual(format!("`{bound_name}`"))
         .with_hint(hint),
     );

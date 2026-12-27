@@ -81,7 +81,7 @@ impl DocItemKind {
       Self::Type => "type",
       Self::Enum => "enum",
       Self::Effect | Self::EffectAlias => "effect",
-      Self::Const => "let",
+      Self::Const => "const",
     }
   }
 }
@@ -422,7 +422,7 @@ fn extract_module_recursive(
       Item::Const(c) => Some(DocItem {
         kind: DocItemKind::Const,
         name: c.name.clone(),
-        signature: format!("const {}: {}", c.name, render_type_expr(&c.ty)),
+        signature: format!("{}: {}", c.name, render_type_expr(&c.ty)),
         doc: c.doc.clone(),
         members: Vec::new(),
         span: c.span,
@@ -979,14 +979,21 @@ builtin fn noop(x: i64);
 
 /// Effectful generic function.
 builtin fn run[T: Eq + Show](x: T) -> bool with(Diverge);
+
+/// Circle constant.
+const PI: f64 = 3.14;
 "#,
       ),
       ("prelude.gob", "//! Prelude.\nuse std::demo::noop;\n"),
     ]);
+    assert_eq!(DocItemKind::Const.keyword(), "const");
     let ai_md = render_ai_markdown(&stdlib);
     assert!(ai_md.contains("- `builtin fn noop(x: i64)` *(prelude)* — Pure unit function"));
     assert!(!ai_md.contains("noop(x: i64) -> ()"));
     assert!(ai_md.contains("- `builtin fn run[T: Eq + Show](x: T) -> bool with(Diverge)` — Effectful generic function."));
+    assert!(ai_md.contains("- `const PI: f64` — Circle constant."));
+    assert!(!ai_md.contains("let const PI"));
+    assert!(!ai_md.contains("const const PI"));
 
     assert!(compare_generated("doc/ai/stdlib.md", &ai_md, Some(&ai_md)).is_none());
     let stale = compare_generated("doc/ai/stdlib.md", &ai_md, Some("# Outdated\n")).expect("must detect drift");
@@ -996,6 +1003,7 @@ builtin fn run[T: Eq + Show](x: T) -> bool with(Diverge);
     assert_eq!(pages.len(), 2);
     assert!(pages.iter().any(|(name, body)| name == "index.md" && body.contains("std::demo")));
     assert!(pages.iter().any(|(name, body)| name == "std.demo.md" && body.contains("builtin fn noop(x: i64);")));
+    assert!(pages.iter().any(|(name, body)| name == "std.demo.md" && body.contains("const PI: f64;")));
   }
 
   #[test]

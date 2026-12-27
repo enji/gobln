@@ -2293,6 +2293,11 @@ impl<'a> TypeChecker<'a> {
             self.type_names.insert(e.name.clone(), TypeSymbol::Enum(id));
             if e.name == "Ordering" {
               self.ordering_enum_id = Some(id);
+              if let Some(&ord_tid) = self.trait_names.get("Ord")
+                && let Some(m) = self.traits[ord_tid.0].methods.iter_mut().find(|m| m.name == "cmp")
+              {
+                m.ret = Ty::Enum(id);
+              }
             }
             self.enums.push(EnumDef {
               id,
@@ -15423,4 +15428,41 @@ fn widen_rejection_hint(from: &Ty, to: &Ty, src_s: &str, dst_s: &str) -> String 
     return format!("`{src_s}` is wider than `{dst_s}`; use `narrow[{dst_s}](expr)` for checked narrowing conversions.");
   }
   format!("`{src_s} -> {dst_s}` is not a target-independent lossless widening conversion.")
+}
+
+#[cfg(test)]
+mod trait_registration_tests {
+  use super::*;
+  use crate::traits::CLOSED_BOUND_TRAITS;
+
+  #[test]
+  fn ord_cmp_returns_ordering_enum_and_bound_hints_list_all_closed_traits() {
+    let src = "fn ok() {}";
+    let ast = gobln_syntax::parse_source("t.gob", src).expect("parse ok");
+    let li = LineIndex::new(src);
+    let mut checker = TypeChecker::new("t.gob", src, &li);
+    let _ = checker.check(&ast);
+
+    let ord_eid = checker.ordering_enum_id.expect("prelude Ordering enum must be registered");
+    let ord_tid = checker.trait_names["Ord"];
+    let cmp_sig = checker.traits[ord_tid.0]
+      .methods
+      .iter()
+      .find(|m| m.name == "cmp")
+      .expect("Ord::cmp must be registered");
+    assert_eq!(cmp_sig.ret, Ty::Enum(ord_eid));
+
+    let expected_list = CLOSED_BOUND_TRAITS.join(", ");
+    let expected_bt = CLOSED_BOUND_TRAITS.iter().map(|t| format!("`{t}`")).collect::<Vec<_>>().join(", ");
+    assert!(!checker.validate_closed_trait_bound("Discriminant", Span::new(0, 0)));
+    assert!(!checker.validate_closed_trait_bound("Bogus", Span::new(0, 0)));
+
+    let d1 = &checker.diagnostics[checker.diagnostics.len() - 2];
+    assert_eq!(d1.expected.as_deref(), Some(format!("one of {expected_bt}").as_str()));
+    assert!(d1.hint.as_deref().is_some_and(|h| h.contains(&expected_list)));
+
+    let d2 = &checker.diagnostics[checker.diagnostics.len() - 1];
+    assert_eq!(d2.expected.as_deref(), Some(format!("one of {expected_bt}").as_str()));
+    assert!(d2.hint.as_deref().is_some_and(|h| h.contains(&expected_bt)));
+  }
 }
