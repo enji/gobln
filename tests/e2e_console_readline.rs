@@ -581,10 +581,13 @@ fn e2e_console_read_line_effect_checks() {
   gobln::check_program("with_io.gob", with_io, &ast_ok)
     .expect("Console::read_line under with(Io) must typecheck");
 
-  // Stage 1: Console::read_line_opt() and Console::flush() also require Console / Io.
+  // Stage 1 & 2: Console::read_line_opt(), flush(), read_bytes(), read_all_bytes(), read_all() require Console / Io.
   for (name, body) in [
     ("read_line_opt", "fn f() -> Option[String] { Console::read_line_opt() }\nfn main() {}"),
     ("flush", "fn f() { Console::flush(); }\nfn main() {}"),
+    ("read_bytes", "fn f() -> Vec[u8] { Console::read_bytes(4usize) }\nfn main() {}"),
+    ("read_all_bytes", "fn f() -> Vec[u8] { Console::read_all_bytes() }\nfn main() {}"),
+    ("read_all", "fn f() -> String { Console::read_all() }\nfn main() {}"),
   ] {
     let ast = gobln::parse_source(name, body).expect("parse");
     let errs = gobln::check_program(name, body, &ast)
@@ -723,4 +726,155 @@ fn main() with(Console) {
     assert!(String::from_utf8_lossy(&cw.stderr).contains("invalid UTF-8"));
     assert_eq!(cw.live_allocs, 1, "{name} cwasm leaked read_line_opt allocs");
   }
+}
+
+#[test]
+fn e2e_console_stage2_read_bytes_and_read_all() {
+  let dir = TempDirGuard::new("stage2");
+  let gob = gob_binary();
+  let engine = Engine::default();
+
+  // Helper: format Vec[u8] as comma-separated decimals.
+  let mixed_src = r#"
+fn fmt_bytes(bs: Vec[u8]) -> String {
+  bs.fold("", |acc, b| {
+    if acc.len() == 0usize { "{b}" } else { "{acc},{b}" }
+  })
+}
+
+fn main() with(Console) {
+  let hdr = match Console::read_line_opt() {
+    Some(s) -> s,
+    None -> "<eof>",
+  };
+  let mid = Console::read_bytes(4usize);
+  let line = Console::read_line();
+  let rest = Console::read_all_bytes();
+  Console::println("hdr=[{hdr}] mid={mid.len()}:[{fmt_bytes(mid)}] line=[{line}] rest={rest.len()}:[{fmt_bytes(rest)}]");
+}
+"#;
+  let (mx_src, mx_nat, mx_wasm) = build_fixture(dir.path(), "mixed", mixed_src);
+  let (mx_wmod, mx_cmod) = compile_cwasm_module(&engine, &mx_wasm, &dir.path().join("mixed.cwasm"));
+  let mx_in = b"hdr\nABCDrest\n\xff\x01";
+  let mx_exp = b"hdr=[hdr] mid=4:[65,66,67,68] line=[rest] rest=2:[255,1]\n";
+  let (c, o, e) = run_cmd_with_stdin(&mx_nat, &[], mx_in);
+  assert_eq!(c, Some(0), "mixed native stderr={}", String::from_utf8_lossy(&e));
+  assert_eq!(o.as_slice(), mx_exp);
+  let (c, o, e) = run_cmd_with_stdin(gob, &["run", "--target", "wasi", "--no-cache", mx_src.to_str().unwrap()], mx_in);
+  assert_eq!(c, Some(0), "mixed gob wasi stderr={}", String::from_utf8_lossy(&e));
+  assert_eq!(o.as_slice(), mx_exp);
+  let w = run_wasm_with_stdin(&engine, &mx_wmod, mx_in);
+  assert!(w.outcome.is_ok() && w.stdout.as_slice() == mx_exp && w.live_allocs == 0, "mixed wasm: {:?} live={}", w.outcome, w.live_allocs);
+  let cw = run_wasm_with_stdin(&engine, &mx_cmod, mx_in);
+  assert!(cw.outcome.is_ok() && cw.stdout.as_slice() == mx_exp && cw.live_allocs == 0, "mixed cwasm: {:?} live={}", cw.outcome, cw.live_allocs);
+
+  // read_bytes bounds: max = 0 consumes nothing; large max = 10_000_000 caps at 65536 and returns 3 bytes.
+  let bounds_src = r#"
+fn fmt_bytes(bs: Vec[u8]) -> String {
+  bs.fold("", |acc, b| {
+    if acc.len() == 0usize { "{b}" } else { "{acc},{b}" }
+  })
+}
+
+fn main() with(Console) {
+  let z = Console::read_bytes(0usize);
+  let big = Console::read_bytes(10000000usize);
+  let eof = Console::read_bytes(8usize);
+  Console::println("z={z.len()} big={big.len()}:[{fmt_bytes(big)}] eof={eof.len()}");
+}
+"#;
+  let (bd_src, bd_nat, bd_wasm) = build_fixture(dir.path(), "bounds", bounds_src);
+  let (bd_wmod, bd_cmod) = compile_cwasm_module(&engine, &bd_wasm, &dir.path().join("bounds.cwasm"));
+  let bd_in = b"xyz";
+  let bd_exp = b"z=0 big=3:[120,121,122] eof=0\n";
+  let (c, o, e) = run_cmd_with_stdin(&bd_nat, &[], bd_in);
+  assert_eq!(c, Some(0), "bounds native stderr={}", String::from_utf8_lossy(&e));
+  assert_eq!(o.as_slice(), bd_exp);
+  let (c, o, e) = run_cmd_with_stdin(gob, &["run", "--target", "wasi", "--no-cache", bd_src.to_str().unwrap()], bd_in);
+  assert_eq!(c, Some(0), "bounds gob wasi stderr={}", String::from_utf8_lossy(&e));
+  assert_eq!(o.as_slice(), bd_exp);
+  let w = run_wasm_with_stdin(&engine, &bd_wmod, bd_in);
+  assert!(w.outcome.is_ok() && w.stdout.as_slice() == bd_exp && w.live_allocs == 0);
+  let cw = run_wasm_with_stdin(&engine, &bd_cmod, bd_in);
+  assert!(cw.outcome.is_ok() && cw.stdout.as_slice() == bd_exp && cw.live_allocs == 0);
+
+  // read_all: empty, trailing newline preserved, no trailing newline preserved, >8192B multi-chunk UTF-8.
+  let rall_src = r#"
+fn main() with(Console) {
+  let all = Console::read_all();
+  Console::print("len={all.len()}:");
+  Console::print(all);
+  Console::print(":END");
+}
+"#;
+  let (ra_src, ra_nat, ra_wasm) = build_fixture(dir.path(), "read_all", rall_src);
+  let (ra_wmod, ra_cmod) = compile_cwasm_module(&engine, &ra_wasm, &dir.path().join("read_all.cwasm"));
+  let big_utf8 = format!("{}日本語\n{}", "a".repeat(4500), "b".repeat(4500));
+  for (name, input) in [
+    ("empty", b"".as_slice()),
+    ("trailing_nl", b"line1\nline2\n".as_slice()),
+    ("no_trailing_nl", b"line1\r\nline2".as_slice()),
+    ("multichunk_utf8", big_utf8.as_bytes()),
+  ] {
+    let mut exp = format!("len={}:", input.len()).into_bytes();
+    exp.extend_from_slice(input);
+    exp.extend_from_slice(b":END");
+    let (c, o, e) = run_cmd_with_stdin(&ra_nat, &[], input);
+    assert_eq!(c, Some(0), "read_all {name} native stderr={}", String::from_utf8_lossy(&e));
+    assert_eq!(o, exp, "read_all {name} native mismatch");
+    let (c, o, e) = run_cmd_with_stdin(gob, &["run", "--target", "wasi", "--no-cache", ra_src.to_str().unwrap()], input);
+    assert_eq!(c, Some(0), "read_all {name} gob wasi stderr={}", String::from_utf8_lossy(&e));
+    assert_eq!(o, exp, "read_all {name} gob wasi mismatch");
+    let w = run_wasm_with_stdin(&engine, &ra_wmod, input);
+    assert!(w.outcome.is_ok() && w.stdout == exp && w.live_allocs == 0, "read_all {name} wasm live={}", w.live_allocs);
+    let cw = run_wasm_with_stdin(&engine, &ra_cmod, input);
+    assert!(cw.outcome.is_ok() && cw.stdout == exp && cw.live_allocs == 0, "read_all {name} cwasm live={}", cw.live_allocs);
+  }
+
+  // read_all invalid UTF-8: traps with exact live_allocs == 1 (Console EffectDict only).
+  for (name, input) in [
+    ("read_all_invalid", b"ok\n\xff\xfe\n".as_slice()),
+    ("read_all_multichunk_invalid", &[vec![b'a'; 5000], b"\x80tail".to_vec()].concat()[..]),
+  ] {
+    let (c, _, e) = run_cmd_with_stdin(&ra_nat, &[], input);
+    assert_ne!(c, Some(0), "{name} native unexpectedly succeeded");
+    assert!(String::from_utf8_lossy(&e).contains("invalid UTF-8"), "{name} native err={}", String::from_utf8_lossy(&e));
+    let (c, _, e) = run_cmd_with_stdin(gob, &["run", "--target", "wasi", "--no-cache", ra_src.to_str().unwrap()], input);
+    assert_ne!(c, Some(0), "{name} gob wasi unexpectedly succeeded");
+    assert!(String::from_utf8_lossy(&e).contains("invalid UTF-8"), "{name} gob wasi err={}", String::from_utf8_lossy(&e));
+    let w = run_wasm_with_stdin(&engine, &ra_wmod, input);
+    assert!(w.outcome.is_err() && String::from_utf8_lossy(&w.stderr).contains("invalid UTF-8"));
+    assert_eq!(w.live_allocs, 1, "{name} wasm leaked read_all allocs");
+    let cw = run_wasm_with_stdin(&engine, &ra_cmod, input);
+    assert!(cw.outcome.is_err() && String::from_utf8_lossy(&cw.stderr).contains("invalid UTF-8"));
+    assert_eq!(cw.live_allocs, 1, "{name} cwasm leaked read_all allocs");
+  }
+
+  // read_all_bytes: raw binary including NUL + invalid UTF-8 bytes returned verbatim.
+  let rab_src = r#"
+fn fmt_bytes(bs: Vec[u8]) -> String {
+  bs.fold("", |acc, b| {
+    if acc.len() == 0usize { "{b}" } else { "{acc},{b}" }
+  })
+}
+
+fn main() with(Console) {
+  let bs = Console::read_all_bytes();
+  Console::println("{bs.len()}:[{fmt_bytes(bs)}]");
+}
+"#;
+  let (rb_src, rb_nat, rb_wasm) = build_fixture(dir.path(), "rab", rab_src);
+  let (rb_wmod, rb_cmod) = compile_cwasm_module(&engine, &rb_wasm, &dir.path().join("rab.cwasm"));
+  let rb_in = b"\xff\x00\xfe\x80";
+  let rb_exp = b"4:[255,0,254,128]\n";
+  let (c, o, e) = run_cmd_with_stdin(&rb_nat, &[], rb_in);
+  assert_eq!(c, Some(0), "rab native stderr={}", String::from_utf8_lossy(&e));
+  assert_eq!(o.as_slice(), rb_exp);
+  let (c, o, e) = run_cmd_with_stdin(gob, &["run", "--target", "wasi", "--no-cache", rb_src.to_str().unwrap()], rb_in);
+  assert_eq!(c, Some(0), "rab gob wasi stderr={}", String::from_utf8_lossy(&e));
+  assert_eq!(o.as_slice(), rb_exp);
+  let w = run_wasm_with_stdin(&engine, &rb_wmod, rb_in);
+  assert!(w.outcome.is_ok() && w.stdout.as_slice() == rb_exp && w.live_allocs == 0);
+  let cw = run_wasm_with_stdin(&engine, &rb_cmod, rb_in);
+  assert!(cw.outcome.is_ok() && cw.stdout.as_slice() == rb_exp && cw.live_allocs == 0);
 }

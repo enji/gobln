@@ -539,6 +539,9 @@ Direct-style I/O effects backed by WASI Preview 1 and native runtime bindings.
   - `Console::read_line() -> String` — Reads one line from standard input, stripping trailing `\n` or `\r\n`.
   - `Console::read_line_opt() -> Option[String]` — Reads one line from standard input, returning `None` on immediate EOF.
   - `Console::flush()` — Flushes standard output (no-op on unbuffered Core Wasm).
+  - `Console::read_bytes(max: usize) -> Vec[u8]` — Reads up to `max` raw bytes from standard input in a single read.
+  - `Console::read_all_bytes() -> Vec[u8]` — Reads all remaining raw bytes from standard input until EOF.
+  - `Console::read_all() -> String` — Reads all remaining input as UTF-8 text until EOF, preserving newlines.
 - `effect Fs` *(prelude)* — File system access effect aligned with Rust `std::fs`.
   - `Fs::read_to_string(path: Path) -> Result[String, IoError]` — Reads a UTF-8 file at `path` into a `String`.
   - `Fs::read(path: Path) -> Result[Vec[u8], IoError]` — Reads all raw bytes of the file at `path`.

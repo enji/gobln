@@ -38,6 +38,16 @@ effect Console {
   fn read_line_opt() -> Option[String];
   /// Flushes standard output (no-op on unbuffered Core Wasm).
   fn flush();
+  /// Reads up to `max` raw bytes from standard input in a single read.
+  ///
+  /// Short reads are allowed; returns an empty `Vec` on EOF or when `max == 0`.
+  fn read_bytes(max: usize) -> Vec[u8];
+  /// Reads all remaining raw bytes from standard input until EOF.
+  fn read_all_bytes() -> Vec[u8];
+  /// Reads all remaining input as UTF-8 text until EOF, preserving newlines.
+  ///
+  /// Traps on invalid UTF-8.
+  fn read_all() -> String;
 }
 
 /// File system access effect aligned with Rust `std::fs`.

@@ -809,6 +809,30 @@ impl ModuleLowerer {
           None,
           None,
         ),
+        self.make_host_op_fn(
+          "__gob_host_Console_read_bytes",
+          &[IrType::Usize],
+          IrType::VecPtr,
+          HostOp::ConsoleReadBytes,
+          None,
+          None,
+        ),
+        self.make_host_op_fn(
+          "__gob_host_Console_read_all_bytes",
+          &[],
+          IrType::VecPtr,
+          HostOp::ConsoleReadAllBytes,
+          None,
+          None,
+        ),
+        self.make_host_op_fn(
+          "__gob_host_Console_read_all",
+          &[],
+          IrType::StringPtr,
+          HostOp::ConsoleReadAll,
+          None,
+          None,
+        ),
       ],
       "Fs" => {
         let io_err_sid = self.io_error_sid.expect("IoError struct must exist when Fs effect is used");

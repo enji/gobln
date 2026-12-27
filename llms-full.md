@@ -424,6 +424,9 @@ fn main() with(Console) {
   - `Console::read_line() -> String`
   - `Console::read_line_opt() -> Option[String]`
   - `Console::flush()`
+  - `Console::read_bytes(max: usize) -> Vec[u8]`
+  - `Console::read_all_bytes() -> Vec[u8]`
+  - `Console::read_all() -> String`
 - `effect Fs`
   - `Fs::read_to_string(path: Path) -> Result[String, IoError]`
   - `Fs::read(path: Path) -> Result[Vec[u8], IoError]`

@@ -360,6 +360,9 @@ declare void @gob_console_eprintln(ptr readonly)
 declare ptr @gob_console_read_line()
 declare ptr @gob_console_read_line_opt()
 declare void @gob_console_flush()
+declare ptr @gob_console_read_bytes(i64)
+declare ptr @gob_console_read_all_bytes()
+declare ptr @gob_console_read_all()
 declare i32 @gob_fs_read_to_string(ptr readonly, ptr)
 declare i32 @gob_fs_read(ptr readonly, ptr)
 declare i32 @gob_fs_write(ptr readonly, ptr readonly, ptr)
@@ -4564,6 +4567,28 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
       }
       HostOp::ConsoleFlush => {
         let _ = writeln!(self.out, "  call void @gob_console_flush()");
+      }
+      HostOp::ConsoleReadBytes => {
+        let max_v = self.load_as_i64(ir_fn, args[0]);
+        let t = self.tmp();
+        let _ = writeln!(self.out, "  {t} = call ptr @gob_console_read_bytes(i64 {max_v})");
+        if let Some(d) = dst {
+          self.store_local(ir_fn, d, &t);
+        }
+      }
+      HostOp::ConsoleReadAllBytes => {
+        let t = self.tmp();
+        let _ = writeln!(self.out, "  {t} = call ptr @gob_console_read_all_bytes()");
+        if let Some(d) = dst {
+          self.store_local(ir_fn, d, &t);
+        }
+      }
+      HostOp::ConsoleReadAll => {
+        let t = self.tmp();
+        let _ = writeln!(self.out, "  {t} = call ptr @gob_console_read_all()");
+        if let Some(d) = dst {
+          self.store_local(ir_fn, d, &t);
+        }
       }
       HostOp::FsReadToString | HostOp::FsRead | HostOp::FsReadDir => {
         let fn_sym = match op {

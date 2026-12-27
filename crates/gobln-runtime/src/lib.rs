@@ -3080,6 +3080,71 @@ pub extern "C" fn gob_console_flush() {
   let _ = std::io::stdout().lock().flush();
 }
 
+fn read_all_raw_bytes(op_name: &str) -> Vec<u8> {
+  use std::io::Read as _;
+  let mut buf = Vec::new();
+  if let Err(err) = std::io::stdin().lock().read_to_end(&mut buf) {
+    let msg = format!("panic: I/O error in {op_name}: {err}\n");
+    drop(buf);
+    write_stderr_and_exit(msg.as_ptr(), msg.len() as i64, 102);
+  }
+  buf
+}
+
+fn vec_u8_from_bytes(bytes: &[u8]) -> *mut u8 {
+  let v = gob_vec_new(4, bytes.len() as i64);
+  if !bytes.is_empty() {
+    unsafe {
+      let gv = v as *mut GobVec;
+      let data = (*gv).data as *mut u32;
+      for (i, &b) in bytes.iter().enumerate() {
+        *data.add(i) = b as u32;
+      }
+      (*gv).len = bytes.len() as i64;
+    }
+  }
+  v
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_console_read_bytes(max: usize) -> *mut u8 {
+  use std::io::Read as _;
+  if max == 0 {
+    return gob_vec_new(4, 0);
+  }
+  let mut buf = vec![0u8; max.min(65536)];
+  let mut stdin = std::io::stdin().lock();
+  let n = loop {
+    match stdin.read(&mut buf) {
+      Ok(n) => break n,
+      Err(ref err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+      Err(err) => {
+        let msg = format!("panic: I/O error in Console::read_bytes(): {err}\n");
+        drop(buf);
+        write_stderr_and_exit(msg.as_ptr(), msg.len() as i64, 102);
+      }
+    }
+  };
+  vec_u8_from_bytes(&buf[..n])
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_console_read_all_bytes() -> *mut u8 {
+  let buf = read_all_raw_bytes("Console::read_all_bytes()");
+  vec_u8_from_bytes(&buf)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_console_read_all() -> *mut u8 {
+  let buf = read_all_raw_bytes("Console::read_all()");
+  if std::str::from_utf8(&buf).is_err() {
+    drop(buf);
+    let msg = b"panic: invalid UTF-8 in Console::read_all()\n";
+    write_stderr_and_exit(msg.as_ptr(), msg.len() as i64, 102);
+  }
+  alloc_string_from_bytes(&buf)
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn gob_fs_read_to_string(path: *const u8, out_ptr: *mut *mut u8) -> i32 {
   let p = String::from_utf8_lossy(unsafe { str_slice(path) }).into_owned();

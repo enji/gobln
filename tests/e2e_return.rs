@@ -297,6 +297,9 @@ fn handle_with_nested_fn(x: i64) -> i64 {
     Console::read_line() -> resume(""),
     Console::read_line_opt() -> resume(None),
     Console::flush() -> resume(()),
+    Console::read_bytes(_) -> resume([]),
+    Console::read_all_bytes() -> resume([]),
+    Console::read_all() -> resume(""),
   }
 }
 
@@ -588,6 +591,9 @@ fn f() -> i64 {
     Console::read_line() -> resume(""),
     Console::read_line_opt() -> resume(None),
     Console::flush() -> resume(()),
+    Console::read_bytes(_) -> resume([]),
+    Console::read_all_bytes() -> resume([]),
+    Console::read_all() -> resume(""),
   }
 }
 "#,
@@ -612,6 +618,9 @@ fn f() -> i64 {
     Console::read_line() -> resume(""),
     Console::read_line_opt() -> resume(None),
     Console::flush() -> resume(()),
+    Console::read_bytes(_) -> resume([]),
+    Console::read_all_bytes() -> resume([]),
+    Console::read_all() -> resume(""),
   }
 }
 "#,
