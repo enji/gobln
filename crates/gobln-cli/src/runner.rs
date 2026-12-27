@@ -70,6 +70,28 @@ pub fn source_cache_key(target: Target, source: &str) -> String {
   format!("{hash:032x}")
 }
 
+/// Writes `bytes` to `path` with owner-only (`0600`) permissions on Unix (even under `umask 0000`).
+pub(crate) fn write_private_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+  #[cfg(unix)]
+  {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let mut f = fs::OpenOptions::new()
+      .write(true)
+      .create(true)
+      .truncate(true)
+      .mode(0o600)
+      .open(path)?;
+    f.write_all(bytes)?;
+    drop(f);
+    let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+    Ok(())
+  }
+  #[cfg(not(unix))]
+  {
+    fs::write(path, bytes)
+  }
+}
+
 /// Compiles `.gob` source in-memory to `.wasm`, optionally using a source-hash disk cache.
 pub fn compile_cached(
   file_name: &str,
@@ -93,7 +115,7 @@ pub fn compile_cached(
     if let Some(parent) = path.parent() {
       let _ = fs::create_dir_all(parent);
     }
-    let _ = fs::write(path, &wasm);
+    let _ = write_private_file(path, &wasm);
   }
   Ok(wasm)
 }
@@ -915,7 +937,7 @@ impl WasiCapturedRunner {
           let _ = fs::create_dir_all(parent);
         }
         let tmp = path.with_extension(format!("cwasm.{}.{:?}.tmp", std::process::id(), std::thread::current().id()));
-        if fs::write(&tmp, serialized).is_ok() {
+        if write_private_file(&tmp, &serialized).is_ok() {
           let _ = fs::rename(&tmp, path);
         }
         let _ = fs::remove_file(&tmp);

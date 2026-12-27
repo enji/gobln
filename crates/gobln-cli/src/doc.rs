@@ -2,7 +2,8 @@ use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
-use std::time::UNIX_EPOCH;
+use std::sync::OnceLock;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use clap::ValueEnum;
 use gobln_doc::html::{HtmlOptions, render_html_site};
@@ -16,7 +17,7 @@ use gobln_syntax::diagnostic::E0607_DOCTEST_FAILED;
 use gobln_syntax::{Diagnostic, LineIndex};
 
 use crate::config::{Target, find_gob_toml, parse_gob_toml};
-use crate::runner::{WasiCapturedRunner, compile_cached, source_cache_key};
+use crate::runner::{WasiCapturedRunner, compile_cached, source_cache_key, write_private_file};
 use crate::{ErrorFormat, print_diagnostics};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
@@ -413,8 +414,237 @@ fn doctest_cache_fingerprint(files: &[SourceFile]) -> String {
   format!("{hash:032x}")
 }
 
+const DOCTEST_CACHE_MAX_KEEP: usize = 8;
+const DOCTEST_CACHE_MIN_AGE: Duration = Duration::from_secs(600);
+
+#[cfg(unix)]
+fn current_unix_uid() -> Option<u32> {
+  use std::os::unix::fs::MetadataExt;
+  static UID: OnceLock<Option<u32>> = OnceLock::new();
+  *UID.get_or_init(|| {
+    if let Ok(meta) = fs::metadata("/proc/self") {
+      return Some(meta.uid());
+    }
+    let out = Command::new("id").arg("-u").output().ok()?;
+    if !out.status.success() {
+      return None;
+    }
+    String::from_utf8_lossy(&out.stdout).trim().parse::<u32>().ok()
+  })
+}
+
+#[cfg(not(unix))]
+fn current_unix_uid() -> Option<u32> {
+  None
+}
+
+/// Resolves the per-user doctest cache root with strict priority (pure helper for testing):
+/// 1. `$XDG_CACHE_HOME/gobln/doctest` (when non-empty and absolute)
+/// 2. `$HOME/.cache/gobln/doctest` on Unix (when non-empty and absolute)
+/// 3. `%LOCALAPPDATA%\gobln\doctest` on Windows (when non-empty and absolute)
+/// 4. UID-scoped `<temp_dir>/gobln-doctest-<uid>` on Unix (or disabled if UID unavailable)
+fn resolve_doctest_cache_root(
+  xdg_cache_home: Option<&OsStr>,
+  home: Option<&OsStr>,
+  local_app_data: Option<&OsStr>,
+  temp_dir: &Path,
+  unix_uid: Option<u32>,
+) -> Option<PathBuf> {
+  if let Some(p) = xdg_cache_home
+    && !p.is_empty()
+    && Path::new(p).is_absolute()
+  {
+    return Some(Path::new(p).join("gobln").join("doctest"));
+  }
+  #[cfg(not(windows))]
+  {
+    let _ = local_app_data;
+    if let Some(p) = home
+      && !p.is_empty()
+      && Path::new(p).is_absolute()
+    {
+      return Some(Path::new(p).join(".cache").join("gobln").join("doctest"));
+    }
+    unix_uid.map(|uid| temp_dir.join(format!("gobln-doctest-{uid}")))
+  }
+  #[cfg(windows)]
+  {
+    let _ = (home, unix_uid);
+    if let Some(p) = local_app_data
+      && !p.is_empty()
+      && Path::new(p).is_absolute()
+    {
+      return Some(Path::new(p).join("gobln").join("doctest"));
+    }
+    Some(temp_dir.join("gobln-doctest"))
+  }
+}
+
+fn is_hex_fingerprint(name: &str) -> bool {
+  !name.is_empty() && name.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn ensure_safe_dir(dir: &Path, expected_uid: Option<u32>) -> Result<(), String> {
+  match fs::symlink_metadata(dir) {
+    Ok(meta) => {
+      if meta.file_type().is_symlink() {
+        return Err(format!("cache directory `{}` is a symlink", dir.display()));
+      }
+      if !meta.is_dir() {
+        return Err(format!("cache path `{}` is not a directory", dir.display()));
+      }
+      #[cfg(unix)]
+      {
+        use std::os::unix::fs::MetadataExt;
+        if let Some(uid) = expected_uid
+          && meta.uid() != uid
+        {
+          return Err(format!("cache directory `{}` is not owned by current user", dir.display()));
+        }
+        if (meta.mode() & 0o022) != 0 {
+          return Err(format!(
+            "cache directory `{}` has unsafe permissions ({:o})",
+            dir.display(),
+            meta.mode() & 0o777
+          ));
+        }
+      }
+      let _ = expected_uid;
+      Ok(())
+    }
+    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+      if let Some(parent) = dir.parent()
+        && !parent.as_os_str().is_empty()
+        && !parent.exists()
+      {
+        ensure_safe_dir(parent, expected_uid)?;
+      }
+      #[cfg(unix)]
+      {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        fs::DirBuilder::new()
+          .mode(0o700)
+          .create(dir)
+          .or_else(|e| if e.kind() == std::io::ErrorKind::AlreadyExists { Ok(()) } else { Err(e) })
+          .map_err(|e| format!("failed to create cache directory `{}`: {e}", dir.display()))?;
+        let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
+      }
+      #[cfg(not(unix))]
+      {
+        fs::create_dir(dir)
+          .or_else(|e| if e.kind() == std::io::ErrorKind::AlreadyExists { Ok(()) } else { Err(e) })
+          .map_err(|e| format!("failed to create cache directory `{}`: {e}", dir.display()))?;
+      }
+      // Re-verify after creation (handles concurrent creation races).
+      ensure_safe_dir(dir, expected_uid)
+    }
+    Err(err) => Err(format!("failed to inspect cache directory `{}`: {err}", dir.display())),
+  }
+}
+
+fn is_safe_cache_file(path: &Path, expected_uid: Option<u32>) -> bool {
+  let Ok(meta) = fs::symlink_metadata(path) else {
+    return false;
+  };
+  if meta.file_type().is_symlink() || !meta.is_file() {
+    return false;
+  }
+  #[cfg(unix)]
+  {
+    use std::os::unix::fs::MetadataExt;
+    if let Some(uid) = expected_uid
+      && meta.uid() != uid
+    {
+      return false;
+    }
+    if (meta.mode() & 0o022) != 0 {
+      return false;
+    }
+  }
+  let _ = expected_uid;
+  true
+}
+
+fn verify_cache_entries_safe(fp_dir: &Path, expected_uid: Option<u32>) -> Result<(), String> {
+  let entries = fs::read_dir(fp_dir)
+    .map_err(|e| format!("failed to read cache directory `{}`: {e}", fp_dir.display()))?;
+  for entry in entries.flatten() {
+    let p = entry.path();
+    if !is_safe_cache_file(&p, expected_uid) {
+      return Err(format!("cache entry `{}` failed safety validation", p.display()));
+    }
+  }
+  Ok(())
+}
+
+/// Prunes old lowercase-hex fingerprint subdirectories under `cache_root` safely:
+/// never touches `active_fp`, non-hex entries, or symlinks; keeps the newest `max_keep`
+/// (including `active_fp`) and removes older dirs only once past `min_age`.
+fn prune_stale_cache_dirs(cache_root: &Path, active_fp: &str, max_keep: usize, min_age: Duration) {
+  let Ok(entries) = fs::read_dir(cache_root) else {
+    return;
+  };
+  let now = SystemTime::now();
+  let mut candidates: Vec<(SystemTime, PathBuf)> = Vec::new();
+  for entry in entries.flatten() {
+    let name = entry.file_name();
+    let Some(name_str) = name.to_str() else {
+      continue;
+    };
+    if name_str == active_fp || !is_hex_fingerprint(name_str) {
+      continue;
+    }
+    let path = entry.path();
+    let Ok(meta) = fs::symlink_metadata(&path) else {
+      continue;
+    };
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+      continue;
+    }
+    let last_used = fs::metadata(path.join(".last_used"))
+      .and_then(|m| m.modified())
+      .or_else(|_| meta.modified())
+      .unwrap_or(SystemTime::UNIX_EPOCH);
+    candidates.push((last_used, path));
+  }
+  candidates.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+  let keep_others = max_keep.saturating_sub(1);
+  for (last_used, path) in candidates.into_iter().skip(keep_others) {
+    let age = now.duration_since(last_used).unwrap_or_default();
+    if age >= min_age {
+      let _ = fs::remove_dir_all(&path);
+    }
+  }
+}
+
+fn prepare_doctest_cache_dir_at(cache_root: &Path, fingerprint: &str, expected_uid: Option<u32>) -> Result<PathBuf, String> {
+  ensure_safe_dir(cache_root, expected_uid)?;
+  let fp_dir = cache_root.join(fingerprint);
+  ensure_safe_dir(&fp_dir, expected_uid)?;
+  verify_cache_entries_safe(&fp_dir, expected_uid)?;
+  let _ = write_private_file(&fp_dir.join(".last_used"), b"");
+  prune_stale_cache_dirs(cache_root, fingerprint, DOCTEST_CACHE_MAX_KEEP, DOCTEST_CACHE_MIN_AGE);
+  Ok(fp_dir)
+}
+
+fn prepare_doctest_cache_dir(fingerprint: &str) -> Option<PathBuf> {
+  let uid = current_unix_uid();
+  let xdg = std::env::var_os("XDG_CACHE_HOME");
+  let home = std::env::var_os("HOME");
+  let local = std::env::var_os("LOCALAPPDATA");
+  let temp = std::env::temp_dir();
+  let cache_root = resolve_doctest_cache_root(xdg.as_deref(), home.as_deref(), local.as_deref(), &temp, uid)?;
+  match prepare_doctest_cache_dir_at(&cache_root, fingerprint, uid) {
+    Ok(dir) => Some(dir),
+    Err(reason) => {
+      eprintln!("warning: disabling doctest cache ({reason})");
+      None
+    }
+  }
+}
+
 fn doctest_cache_dir(files: &[SourceFile]) -> Option<PathBuf> {
-  Some(std::env::temp_dir().join("gobln-doctest-cache").join(doctest_cache_fingerprint(files)))
+  prepare_doctest_cache_dir(&doctest_cache_fingerprint(files))
 }
 
 /// Distinct 128-bit FNV-1a fingerprint for project doctests covering compiler identity,
@@ -619,11 +849,11 @@ fn run_project_doctests(toml_path: &Path, stdlib_dir: Option<&Path>, error_forma
     }
   };
   let fp = project_doctest_cache_fingerprint(&pkg_name, &raw_toml, &proj, &stdlib_files);
-  let cache_dir = std::env::temp_dir().join("gobln-doctest-cache").join(fp);
+  let cache_dir = prepare_doctest_cache_dir(&fp);
   let empty_li = LineIndex::new("");
   let diags = execute_doctests_with(
     &doctests,
-    Some(&cache_dir),
+    cache_dir.as_deref(),
     |msg| {
       Diagnostic::new(E0607_DOCTEST_FAILED, msg, "gob.toml", gobln_syntax::Span::new(0, 0), &empty_li, "doctest:init")
         .with_hint("Ensure Wasmtime can initialize in this environment.")
@@ -715,6 +945,107 @@ mod tests {
     assert_eq!(def.get_program(), OsStr::new("cmd"));
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     assert_eq!(def.get_program(), OsStr::new("xdg-open"));
+  }
+
+  #[test]
+  fn resolve_doctest_cache_root_respects_priority() {
+    let temp = Path::new("/tmp");
+    assert_eq!(
+      resolve_doctest_cache_root(
+        Some(OsStr::new("/xdg")),
+        Some(OsStr::new("/home/u")),
+        None,
+        temp,
+        Some(1000)
+      ),
+      Some(PathBuf::from("/xdg/gobln/doctest"))
+    );
+    // Relative or empty XDG_CACHE_HOME is ignored.
+    assert_eq!(
+      resolve_doctest_cache_root(
+        Some(OsStr::new("rel/cache")),
+        Some(OsStr::new("/home/u")),
+        None,
+        temp,
+        Some(1000)
+      ),
+      Some(PathBuf::from("/home/u/.cache/gobln/doctest"))
+    );
+    assert_eq!(
+      resolve_doctest_cache_root(Some(OsStr::new("")), Some(OsStr::new("/home/u")), None, temp, Some(1000)),
+      Some(PathBuf::from("/home/u/.cache/gobln/doctest"))
+    );
+    // Falls back to UID-scoped temp dir on Unix, or None if UID is unavailable.
+    assert_eq!(
+      resolve_doctest_cache_root(None, None, None, temp, Some(1000)),
+      Some(PathBuf::from("/tmp/gobln-doctest-1000"))
+    );
+    #[cfg(not(windows))]
+    assert_eq!(resolve_doctest_cache_root(None, None, None, temp, None), None);
+  }
+
+  #[test]
+  fn prune_stale_cache_dirs_keeps_active_max_keep_young_and_non_hex() {
+    let base = std::env::temp_dir().join(format!("gobln_prune_test_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&base);
+    fs::create_dir_all(&base).unwrap();
+
+    let active = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let d1 = "11111111111111111111111111111111";
+    let d2 = "22222222222222222222222222222222";
+    let d3 = "33333333333333333333333333333333";
+    for d in [active, d1, d2, d3, "keep-me-non-hex"] {
+      fs::create_dir_all(base.join(d)).unwrap();
+      fs::write(base.join(d).join(".last_used"), b"").unwrap();
+    }
+
+    // Large min_age keeps all fresh dirs intact.
+    prune_stale_cache_dirs(&base, active, 2, Duration::from_secs(3600));
+    assert!(base.join(d1).is_dir() && base.join(d2).is_dir() && base.join(d3).is_dir());
+
+    // Zero min_age with max_keep=2 keeps `active` + 1 newest other dir + non-hex dir.
+    prune_stale_cache_dirs(&base, active, 2, Duration::from_secs(0));
+    assert!(base.join(active).is_dir());
+    assert!(base.join("keep-me-non-hex").is_dir());
+    let remaining_others = [d1, d2, d3].iter().filter(|d| base.join(d).is_dir()).count();
+    assert_eq!(remaining_others, 1);
+
+    let _ = fs::remove_dir_all(&base);
+  }
+
+  #[cfg(unix)]
+  #[test]
+  fn cache_safety_rejects_symlinks_and_world_writable_dirs_or_files() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let uid = current_unix_uid();
+    let base = std::env::temp_dir().join(format!("gobln_cache_sec_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&base);
+    fs::create_dir_all(&base).unwrap();
+
+    // Symlink cache dir is rejected.
+    let real_dir = base.join("real");
+    fs::create_dir_all(&real_dir).unwrap();
+    let link_dir = base.join("link");
+    symlink(&real_dir, &link_dir).unwrap();
+    assert!(ensure_safe_dir(&link_dir, uid).is_err());
+
+    // Group/world-writable cache dir is rejected.
+    let open_dir = base.join("open");
+    fs::create_dir_all(&open_dir).unwrap();
+    fs::set_permissions(&open_dir, fs::Permissions::from_mode(0o777)).unwrap();
+    assert!(ensure_safe_dir(&open_dir, uid).is_err());
+
+    // Safe 0700 dir passes, but world-writable file inside it fails validation.
+    let safe_dir = base.join("safe");
+    ensure_safe_dir(&safe_dir, uid).expect("0700 safe dir");
+    assert_eq!(fs::metadata(&safe_dir).unwrap().permissions().mode() & 0o777, 0o700);
+    let bad_file = safe_dir.join("evil.cwasm");
+    fs::write(&bad_file, b"junk").unwrap();
+    fs::set_permissions(&bad_file, fs::Permissions::from_mode(0o666)).unwrap();
+    assert!(!is_safe_cache_file(&bad_file, uid));
+    assert!(verify_cache_entries_safe(&safe_dir, uid).is_err());
+
+    let _ = fs::remove_dir_all(&base);
   }
 
   #[test]
