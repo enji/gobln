@@ -556,7 +556,13 @@ Macro-free HTML DSL effect, typed `enum Attr` attributes, and element builders.
 
 ## `std::io`
 
-Direct-style I/O effects backed by WASI Preview 1 and native runtime bindings.
+Direct-style I/O effects for Native and Wasm targets.
+
+On Wasm, `Console` and `Clock::{now_ms, monotonic_ns}` use standard
+`wasi_snapshot_preview1` imports, whereas `Fs::*`, `Clock::sleep_ms`, and
+`Shell::run` use custom `gobln_host::*` imports (requiring the `gob` runner
+rather than standalone `wasmtime` CLI, and bypassing WASI preopen sandboxing
+inside `gob run`).
 
 - `type IoError = (message: String) derive(Eq, Show)` *(prelude)* — Standard I/O error returned by `Fs` operations.
 - `type DirEntry = (path: String, file_name: String) derive(Eq, Show)` *(prelude)* — Directory entry returned by `Fs::read_dir`.

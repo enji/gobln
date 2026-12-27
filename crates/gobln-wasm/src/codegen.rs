@@ -34,6 +34,9 @@ use crate::runtime::{
 
 const STATIC_DATA_BASE: u32 = 0x0100;
 const SHADOW_STACK_SIZE: u32 = 65536;
+const STDIN_BUF_SIZE: u32 = 4096;
+const GLOBAL_STDIN_POS: u32 = 5;
+const GLOBAL_STDIN_LEN: u32 = 6;
 
 pub fn emit_wasm(ir: &IrModule) -> Vec<u8> {
   let mut emitter = WasmEmitter::new(ir, false);
@@ -397,6 +400,7 @@ struct WasmEmitter<'a> {
   trap_scratch_off: u32,
   trap_msgs: HashMap<String, (u32, u32)>,
   static_data: Vec<u8>,
+  stdin_buf_off: Option<u32>,
   stack_base: u32,
   heap_base: u32,
 }
@@ -504,19 +508,18 @@ impl<'a> WasmEmitter<'a> {
   /// invalid RFC 3629 UTF-8 (using the caller-supplied `(trap_msg_ptr, trap_msg_len)`).
   fn emit_wasi_read_line_fn(&self) -> Function {
     // params: 0=trap_msg_ptr, 1=trap_msg_len
-    // locals: 2=scratch(16), 3=buf, 4=len, 5=cap, 6=nread, 7=byte, 8=new_buf, 9=i, 10=shdr, 11=saw_byte
+    // locals: 2=scratch(16), 3=buf, 4=len, 5=cap, 6=nread, 7=byte, 8=new_buf, 9=pos, 10=shdr, 11=saw_byte
+    let stdin_buf_off = self.stdin_buf_off.expect("stdin_buf_off allocated for read_line");
     let mut f = Function::new([(10, ValType::I32)]);
 
-    // scratch = alloc(16); iov.buf = scratch + 12; iov.len = 1
+    // scratch = alloc(16); iov = [stdin_buf_off, STDIN_BUF_SIZE]
     f.instruction(&Instruction::I32Const(16));
     f.instruction(&Instruction::Call(self.rt(RT_ALLOC)));
     f.instruction(&Instruction::LocalTee(2));
-    f.instruction(&Instruction::LocalGet(2));
-    f.instruction(&Instruction::I32Const(12));
-    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::I32Const(stdin_buf_off as i32));
     f.instruction(&Instruction::I32Store(ma(0, 2)));
     f.instruction(&Instruction::LocalGet(2));
-    f.instruction(&Instruction::I32Const(1));
+    f.instruction(&Instruction::I32Const(STDIN_BUF_SIZE as i32));
     f.instruction(&Instruction::I32Store(ma(4, 2)));
 
     // cap = 64; len = 0; saw_byte = 0; buf = alloc(cap)
@@ -530,11 +533,15 @@ impl<'a> WasmEmitter<'a> {
     f.instruction(&Instruction::Call(self.rt(RT_ALLOC)));
     f.instruction(&Instruction::LocalSet(3));
 
-    // loop reading 1 byte at a time until '\n' or EOF
+    // Loop draining static 4096B stdin chunk buffer; refill via fd_read only when empty.
     f.instruction(&Instruction::Block(BlockType::Empty));
     f.instruction(&Instruction::Loop(BlockType::Empty));
 
-    // errno = fd_read(0, scratch, 1, scratch + 8)
+    // if stdin_pos == stdin_len: refill chunk buffer
+    f.instruction(&Instruction::GlobalGet(GLOBAL_STDIN_POS));
+    f.instruction(&Instruction::GlobalGet(GLOBAL_STDIN_LEN));
+    f.instruction(&Instruction::I32Eq);
+    f.instruction(&Instruction::If(BlockType::Empty));
     f.instruction(&Instruction::I32Const(0));
     f.instruction(&Instruction::LocalGet(2));
     f.instruction(&Instruction::I32Const(1));
@@ -556,15 +563,26 @@ impl<'a> WasmEmitter<'a> {
     f.instruction(&Instruction::I32Load(ma(8, 2)));
     f.instruction(&Instruction::LocalTee(6));
     f.instruction(&Instruction::I32Eqz);
-    f.instruction(&Instruction::BrIf(1));
+    f.instruction(&Instruction::BrIf(2));
 
-    // saw_byte = 1
+    f.instruction(&Instruction::I32Const(0));
+    f.instruction(&Instruction::GlobalSet(GLOBAL_STDIN_POS));
+    f.instruction(&Instruction::LocalGet(6));
+    f.instruction(&Instruction::GlobalSet(GLOBAL_STDIN_LEN));
+    f.instruction(&Instruction::End);
+
+    // byte = stdin_buf[stdin_pos]; stdin_pos += 1; saw_byte = 1
     f.instruction(&Instruction::I32Const(1));
     f.instruction(&Instruction::LocalSet(11));
-
-    // byte = i32.load8_u(scratch + 12)
-    f.instruction(&Instruction::LocalGet(2));
-    f.instruction(&Instruction::I32Load8U(ma(12, 0)));
+    f.instruction(&Instruction::GlobalGet(GLOBAL_STDIN_POS));
+    f.instruction(&Instruction::LocalTee(9));
+    f.instruction(&Instruction::I32Const(1));
+    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::GlobalSet(GLOBAL_STDIN_POS));
+    f.instruction(&Instruction::I32Const(stdin_buf_off as i32));
+    f.instruction(&Instruction::LocalGet(9));
+    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::I32Load8U(ma(0, 0)));
     f.instruction(&Instruction::LocalTee(7));
 
     // if byte == '\n' (10): strip optional preceding '\r' (13) and break
@@ -593,7 +611,7 @@ impl<'a> WasmEmitter<'a> {
     f.instruction(&Instruction::Br(2));
     f.instruction(&Instruction::End);
 
-    // if len == cap { grow buffer 2x }
+    // if len == cap { grow buffer 2x via RT_MEMCPY }
     f.instruction(&Instruction::LocalGet(4));
     f.instruction(&Instruction::LocalGet(5));
     f.instruction(&Instruction::I32Eq);
@@ -603,30 +621,10 @@ impl<'a> WasmEmitter<'a> {
     f.instruction(&Instruction::I32Mul);
     f.instruction(&Instruction::LocalTee(5));
     f.instruction(&Instruction::Call(self.rt(RT_ALLOC)));
-    f.instruction(&Instruction::LocalSet(8));
-    f.instruction(&Instruction::I32Const(0));
-    f.instruction(&Instruction::LocalSet(9));
-    f.instruction(&Instruction::Block(BlockType::Empty));
-    f.instruction(&Instruction::Loop(BlockType::Empty));
-    f.instruction(&Instruction::LocalGet(9));
-    f.instruction(&Instruction::LocalGet(4));
-    f.instruction(&Instruction::I32GeS);
-    f.instruction(&Instruction::BrIf(1));
-    f.instruction(&Instruction::LocalGet(8));
-    f.instruction(&Instruction::LocalGet(9));
-    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::LocalTee(8));
     f.instruction(&Instruction::LocalGet(3));
-    f.instruction(&Instruction::LocalGet(9));
-    f.instruction(&Instruction::I32Add);
-    f.instruction(&Instruction::I32Load8U(ma(0, 0)));
-    f.instruction(&Instruction::I32Store8(ma(0, 0)));
-    f.instruction(&Instruction::LocalGet(9));
-    f.instruction(&Instruction::I32Const(1));
-    f.instruction(&Instruction::I32Add);
-    f.instruction(&Instruction::LocalSet(9));
-    f.instruction(&Instruction::Br(0));
-    f.instruction(&Instruction::End);
-    f.instruction(&Instruction::End);
+    f.instruction(&Instruction::LocalGet(4));
+    f.instruction(&Instruction::Call(self.rt(RT_MEMCPY)));
     f.instruction(&Instruction::LocalGet(3));
     f.instruction(&Instruction::Call(self.rt(RT_FREE)));
     f.instruction(&Instruction::LocalGet(8));
@@ -704,19 +702,49 @@ impl<'a> WasmEmitter<'a> {
   /// in chunks (`4096` B initial, `2x` growth using bulk `memory.copy`). Writes `(len, cap)` to
   /// `[out_meta+0]` and `[out_meta+4]` and returns the heap-allocated raw byte buffer `buf`.
   fn emit_wasi_read_all_raw_fn(&self) -> Function {
-    // param 0: out_meta; locals: 1=scratch(16), 2=buf, 3=len, 4=cap, 5=nread, 6=new_cap, 7=new_buf
-    let mut f = Function::new([(7, ValType::I32)]);
+    // param 0: out_meta; locals: 1=scratch(16), 2=buf, 3=len, 4=cap, 5=nread, 6=new_cap, 7=new_buf, 8=rem
+    let stdin_buf_off = self.stdin_buf_off.expect("stdin_buf_off allocated for read_all_raw");
+    let mut f = Function::new([(8, ValType::I32)]);
 
     f.instruction(&Instruction::I32Const(16));
     f.instruction(&Instruction::Call(self.rt(RT_ALLOC)));
     f.instruction(&Instruction::LocalSet(1));
 
+    // rem = stdin_len - stdin_pos; cap = max(rem, 4096)
+    f.instruction(&Instruction::GlobalGet(GLOBAL_STDIN_LEN));
+    f.instruction(&Instruction::GlobalGet(GLOBAL_STDIN_POS));
+    f.instruction(&Instruction::I32Sub);
+    f.instruction(&Instruction::LocalTee(8));
     f.instruction(&Instruction::I32Const(4096));
+    f.instruction(&Instruction::I32GtU);
+    f.instruction(&Instruction::If(BlockType::Result(ValType::I32)));
+    f.instruction(&Instruction::LocalGet(8));
+    f.instruction(&Instruction::Else);
+    f.instruction(&Instruction::I32Const(4096));
+    f.instruction(&Instruction::End);
     f.instruction(&Instruction::LocalTee(4));
     f.instruction(&Instruction::Call(self.rt(RT_ALLOC)));
     f.instruction(&Instruction::LocalSet(2));
+
+    // Seed buffer with any unconsumed bytes from the shared stdin chunk buffer.
+    f.instruction(&Instruction::LocalGet(8));
+    f.instruction(&Instruction::If(BlockType::Empty));
+    f.instruction(&Instruction::LocalGet(2));
+    f.instruction(&Instruction::I32Const(stdin_buf_off as i32));
+    f.instruction(&Instruction::GlobalGet(GLOBAL_STDIN_POS));
+    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::LocalGet(8));
+    f.instruction(&Instruction::Call(self.rt(RT_MEMCPY)));
+    f.instruction(&Instruction::LocalGet(8));
+    f.instruction(&Instruction::LocalSet(3));
+    f.instruction(&Instruction::I32Const(0));
+    f.instruction(&Instruction::GlobalSet(GLOBAL_STDIN_POS));
+    f.instruction(&Instruction::I32Const(0));
+    f.instruction(&Instruction::GlobalSet(GLOBAL_STDIN_LEN));
+    f.instruction(&Instruction::Else);
     f.instruction(&Instruction::I32Const(0));
     f.instruction(&Instruction::LocalSet(3));
+    f.instruction(&Instruction::End);
 
     f.instruction(&Instruction::Block(BlockType::Empty));
     f.instruction(&Instruction::Loop(BlockType::Empty));
@@ -865,14 +893,14 @@ impl<'a> WasmEmitter<'a> {
   }
 
   /// Emits `__gob_wasi_read_bytes(max: i64) -> i32` (`Vec[u8]`, single short read capped at `65536`).
-  /// Returns an empty `Vec[u8]` without calling `fd_read` when `max <= 0`.
+  /// Returns an empty `Vec[u8]` without touching the stdin buffer or calling `fd_read` when `max == 0`.
   fn emit_wasi_read_bytes_fn(&self) -> Function {
-    // param 0: max (i64); locals: 1=req, 2=scratch(16), 3=buf, 4=nread
-    let mut f = Function::new([(4, ValType::I32)]);
+    // param 0: max (u64/usize as i64); locals: 1=req, 2=scratch(16), 3=buf, 4=nread, 5=rem
+    let stdin_buf_off = self.stdin_buf_off.expect("stdin_buf_off allocated for read_bytes");
+    let mut f = Function::new([(5, ValType::I32)]);
 
     f.instruction(&Instruction::LocalGet(0));
-    f.instruction(&Instruction::I64Const(0));
-    f.instruction(&Instruction::I64LeS);
+    f.instruction(&Instruction::I64Eqz);
     f.instruction(&Instruction::If(BlockType::Empty));
     f.instruction(&Instruction::I32Const(4));
     f.instruction(&Instruction::I32Const(0));
@@ -880,7 +908,7 @@ impl<'a> WasmEmitter<'a> {
     f.instruction(&Instruction::Return);
     f.instruction(&Instruction::End);
 
-    // req = min(max, 65536) as i32
+    // req = min(max, 65536) using unsigned comparison
     f.instruction(&Instruction::LocalGet(0));
     f.instruction(&Instruction::I64Const(65536));
     f.instruction(&Instruction::I64GtU);
@@ -891,6 +919,48 @@ impl<'a> WasmEmitter<'a> {
     f.instruction(&Instruction::I32WrapI64);
     f.instruction(&Instruction::End);
     f.instruction(&Instruction::LocalSet(1));
+
+    // If shared stdin buffer has unconsumed bytes, drain min(rem, req) without calling fd_read.
+    f.instruction(&Instruction::GlobalGet(GLOBAL_STDIN_LEN));
+    f.instruction(&Instruction::GlobalGet(GLOBAL_STDIN_POS));
+    f.instruction(&Instruction::I32Sub);
+    f.instruction(&Instruction::LocalTee(5));
+    f.instruction(&Instruction::If(BlockType::Empty));
+    f.instruction(&Instruction::LocalGet(5));
+    f.instruction(&Instruction::LocalGet(1));
+    f.instruction(&Instruction::I32LtU);
+    f.instruction(&Instruction::If(BlockType::Result(ValType::I32)));
+    f.instruction(&Instruction::LocalGet(5));
+    f.instruction(&Instruction::Else);
+    f.instruction(&Instruction::LocalGet(1));
+    f.instruction(&Instruction::End);
+    f.instruction(&Instruction::LocalSet(4));
+    f.instruction(&Instruction::LocalGet(4));
+    f.instruction(&Instruction::Call(self.rt(RT_ALLOC)));
+    f.instruction(&Instruction::LocalTee(3));
+    f.instruction(&Instruction::I32Const(stdin_buf_off as i32));
+    f.instruction(&Instruction::GlobalGet(GLOBAL_STDIN_POS));
+    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::LocalGet(4));
+    f.instruction(&Instruction::Call(self.rt(RT_MEMCPY)));
+    f.instruction(&Instruction::GlobalGet(GLOBAL_STDIN_POS));
+    f.instruction(&Instruction::LocalGet(4));
+    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::GlobalSet(GLOBAL_STDIN_POS));
+    f.instruction(&Instruction::GlobalGet(GLOBAL_STDIN_POS));
+    f.instruction(&Instruction::GlobalGet(GLOBAL_STDIN_LEN));
+    f.instruction(&Instruction::I32Eq);
+    f.instruction(&Instruction::If(BlockType::Empty));
+    f.instruction(&Instruction::I32Const(0));
+    f.instruction(&Instruction::GlobalSet(GLOBAL_STDIN_POS));
+    f.instruction(&Instruction::I32Const(0));
+    f.instruction(&Instruction::GlobalSet(GLOBAL_STDIN_LEN));
+    f.instruction(&Instruction::End);
+    f.instruction(&Instruction::LocalGet(3));
+    f.instruction(&Instruction::LocalGet(4));
+    f.instruction(&Instruction::Call(self.wasi_bytes_to_vec_fn_idx.expect("wasi_bytes_to_vec_fn_idx")));
+    f.instruction(&Instruction::Return);
+    f.instruction(&Instruction::End);
 
     f.instruction(&Instruction::I32Const(16));
     f.instruction(&Instruction::Call(self.rt(RT_ALLOC)));
@@ -2169,7 +2239,10 @@ impl<'a> WasmEmitter<'a> {
     let _ = next_extra_fn;
 
     let raw_end = STATIC_DATA_BASE + static_data.len() as u32;
-    let stack_base = (raw_end + 7) & !7;
+    let uses_stdin_buf = uses_wasi_read_line || uses_wasi_read_all || uses_wasi_read_bytes;
+    let stdin_buf_off = if uses_stdin_buf { Some(raw_end) } else { None };
+    let after_stdin = if uses_stdin_buf { raw_end + STDIN_BUF_SIZE } else { raw_end };
+    let stack_base = (after_stdin + 7) & !7;
     let heap_base = stack_base + SHADOW_STACK_SIZE;
 
     Self {
@@ -2222,6 +2295,7 @@ impl<'a> WasmEmitter<'a> {
       trap_scratch_off,
       trap_msgs,
       static_data,
+      stdin_buf_off,
       stack_base,
       heap_base,
     }
@@ -2587,6 +2661,10 @@ impl<'a> WasmEmitter<'a> {
     globals.global(mut_i32, &ConstExpr::i32_const(self.stack_base as i32)); // GLOBAL_STACK_PTR = 2
     globals.global(mut_i32, &ConstExpr::i32_const(0)); // GLOBAL_ALLOC_COUNT = 3
     globals.global(mut_i32, &ConstExpr::i32_const(0)); // GLOBAL_LIVE_ALLOCS = 4
+    if self.stdin_buf_off.is_some() {
+      globals.global(mut_i32, &ConstExpr::i32_const(0)); // GLOBAL_STDIN_POS = 5
+      globals.global(mut_i32, &ConstExpr::i32_const(0)); // GLOBAL_STDIN_LEN = 6
+    }
     module.section(&globals);
 
     // 7. Export Section
