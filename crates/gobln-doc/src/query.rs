@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use gobln_typeck::checker::builtin_adl_methods;
 
 use crate::render::{doc_examples, doc_extra_sections, doc_notes, list_origin_and_kind, one_line};
-use crate::{DocItem, DocItemKind, DocModule, Stdlib, doc_summary};
+use crate::{DocCorpus, DocItem, DocItemKind, DocModule, ProjectDocs, Stdlib, doc_summary};
 
 const DEFAULT_EXAMPLE_MAX_LINES: usize = 6;
 const DEFAULT_WRAP_WIDTH: usize = 78;
@@ -44,6 +44,7 @@ pub struct QueryBrief {
   pub kind: &'static str,
   pub signature: String,
   pub summary: String,
+  pub location: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -101,6 +102,7 @@ pub struct QueryEntry {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SearchHit {
+  pub origin: &'static str,
   pub fqn: String,
   pub kind: &'static str,
   pub signature: String,
@@ -128,6 +130,7 @@ pub struct ListRow {
 }
 
 struct SearchDoc {
+  origin: &'static str,
   fqn: String,
   kind: &'static str,
   signature: String,
@@ -140,6 +143,18 @@ struct SearchDoc {
   summary_lc: String,
   notes_lc: String,
   adl_lc: String,
+}
+
+fn fmt_location_opt(loc: Option<(usize, usize)>, file: &str, full: bool) -> Option<String> {
+  if file.is_empty() {
+    return None;
+  }
+  let (line, col) = loc?;
+  if full {
+    Some(format!("{file}:{line}:{col}"))
+  } else {
+    Some(format!("{file}:{line}"))
+  }
 }
 
 fn fmt_location(stdlib: &Stdlib, file: &str, span: gobln_syntax::Span, full: bool) -> Option<String> {
@@ -473,7 +488,60 @@ fn build_trait_method_query(
   }
 }
 
-fn build_module_query(m: &DocModule, _full: bool) -> QueryItem {
+fn build_project_item_query(proj: &ProjectDocs, m: &DocModule, it: &DocItem, full: bool) -> QueryItem {
+  let (_, kind) = list_origin_and_kind(it.kind);
+  let fqn = format!("{}::{}", m.path, it.name);
+  let summary = it.doc.as_deref().and_then(doc_summary).map(one_line).unwrap_or_default();
+  let notes = it.doc.as_deref().and_then(doc_notes);
+  let extra_sections = if full {
+    it.doc.as_deref().map(doc_extra_sections).unwrap_or_default()
+  } else {
+    Vec::new()
+  };
+  let all_examples = it.doc.as_deref().map(doc_examples).unwrap_or_default();
+  let (examples, truncated_examples) = if full {
+    (all_examples, 0)
+  } else if all_examples.len() > 1 {
+    (all_examples[..1].to_vec(), all_examples.len() - 1)
+  } else {
+    (all_examples, 0)
+  };
+  let members = it
+    .members
+    .iter()
+    .map(|mb| QueryMember {
+      name: mb.name.clone(),
+      signature: mb.signature.clone(),
+      summary: mb.doc.as_deref().and_then(doc_summary).map(one_line).unwrap_or_default(),
+    })
+    .collect();
+  let display_decl = format!("{} {}::{}", it.kind.keyword(), m.path, it.signature);
+
+  QueryItem {
+    origin: "project",
+    kind,
+    module: m.path.clone(),
+    name: it.name.clone(),
+    fqn,
+    signature: it.signature.clone(),
+    display_decl,
+    prelude: false,
+    dot_call: None,
+    syntax: Vec::new(),
+    traits: None,
+    location: fmt_location_opt(proj.location_for(&m.file, it.span), &m.file, full),
+    summary,
+    notes,
+    extra_sections,
+    examples,
+    truncated_examples,
+    members,
+    methods: Vec::new(),
+    adl_methods: Vec::new(),
+  }
+}
+
+fn build_module_query(m: &DocModule, origin: &'static str, _full: bool) -> QueryItem {
   let summary = m.module_doc.as_deref().and_then(doc_summary).map(one_line).unwrap_or_default();
   let notes = m.module_doc.as_deref().and_then(doc_notes);
   let members = m
@@ -485,14 +553,19 @@ fn build_module_query(m: &DocModule, _full: bool) -> QueryItem {
       summary: it.doc.as_deref().and_then(doc_summary).map(one_line).unwrap_or_default(),
     })
     .collect();
+  let display_decl = if origin == "project" {
+    format!("module {}  (project)", m.path)
+  } else {
+    format!("module {}", m.path)
+  };
   QueryItem {
-    origin: "stdlib",
+    origin,
     kind: "module",
     module: m.path.clone(),
     name: short_mod_name(&m.path).to_string(),
     fqn: m.path.clone(),
     signature: m.path.clone(),
-    display_decl: format!("module {}", m.path),
+    display_decl,
     prelude: false,
     dot_call: None,
     syntax: Vec::new(),
@@ -561,22 +634,67 @@ fn build_type_query(stdlib: &Stdlib, ty_name: &str) -> QueryItem {
   }
 }
 
-fn item_brief(m: &DocModule, it: &DocItem) -> QueryBrief {
+fn item_brief(m: &DocModule, it: &DocItem, location: Option<String>) -> QueryBrief {
   let (_, kind) = list_origin_and_kind(it.kind);
   QueryBrief {
     fqn: format!("{}::{}", m.path, it.name),
     kind,
     signature: it.signature.clone(),
     summary: it.doc.as_deref().and_then(doc_summary).map(one_line).unwrap_or_default(),
+    location,
   }
 }
 
-fn build_search_index(stdlib: &Stdlib) -> Vec<SearchDoc> {
+fn build_search_index(corpus: &DocCorpus) -> Vec<SearchDoc> {
   let mut docs = Vec::new();
+  if let Some(proj) = &corpus.project {
+    for m in &proj.modules {
+      let msum = m.module_doc.as_deref().and_then(doc_summary).map(one_line).unwrap_or_default();
+      let mnotes = m.module_doc.as_deref().and_then(doc_notes).unwrap_or_default();
+      docs.push(SearchDoc {
+        origin: "project",
+        fqn: m.path.clone(),
+        kind: "module",
+        signature: m.path.clone(),
+        location: if m.file.is_empty() { None } else { Some(m.file.clone()) },
+        summary_lc: msum.to_ascii_lowercase(),
+        notes_lc: mnotes.to_ascii_lowercase(),
+        name_lc: short_mod_name(&m.path).to_ascii_lowercase(),
+        fqn_lc: m.path.to_ascii_lowercase(),
+        module_lc: m.path.to_ascii_lowercase(),
+        sig_lc: m.path.to_ascii_lowercase(),
+        adl_lc: String::new(),
+        summary: msum,
+      });
+      for it in &m.items {
+        let (_, kind) = list_origin_and_kind(it.kind);
+        let fqn = format!("{}::{}", m.path, it.name);
+        let sum = it.doc.as_deref().and_then(doc_summary).map(one_line).unwrap_or_default();
+        let notes = it.doc.as_deref().and_then(doc_notes).unwrap_or_default();
+        docs.push(SearchDoc {
+          origin: "project",
+          name_lc: it.name.to_ascii_lowercase(),
+          fqn_lc: fqn.to_ascii_lowercase(),
+          module_lc: m.path.to_ascii_lowercase(),
+          sig_lc: it.signature.to_ascii_lowercase(),
+          summary_lc: sum.to_ascii_lowercase(),
+          notes_lc: notes.to_ascii_lowercase(),
+          adl_lc: String::new(),
+          fqn,
+          kind,
+          signature: it.signature.clone(),
+          location: fmt_location_opt(proj.location_for(&m.file, it.span), &m.file, false),
+          summary: sum,
+        });
+      }
+    }
+  }
+  let stdlib = &corpus.stdlib;
   for m in &stdlib.modules {
     let msum = m.module_doc.as_deref().and_then(doc_summary).map(one_line).unwrap_or_default();
     let mnotes = m.module_doc.as_deref().and_then(doc_notes).unwrap_or_default();
     docs.push(SearchDoc {
+      origin: "stdlib",
       fqn: m.path.clone(),
       kind: "module",
       signature: m.path.clone(),
@@ -591,12 +709,13 @@ fn build_search_index(stdlib: &Stdlib) -> Vec<SearchDoc> {
       summary: msum,
     });
     for it in &m.items {
-      let (_, kind) = list_origin_and_kind(it.kind);
+      let (origin, kind) = list_origin_and_kind(it.kind);
       let fqn = format!("{}::{}", m.path, it.name);
       let sum = it.doc.as_deref().and_then(doc_summary).map(one_line).unwrap_or_default();
       let notes = it.doc.as_deref().and_then(doc_notes).unwrap_or_default();
       let adl_lc = is_adl_method(&m.path, &it.name).unwrap_or("").to_ascii_lowercase();
       docs.push(SearchDoc {
+        origin,
         name_lc: it.name.to_ascii_lowercase(),
         fqn_lc: fqn.to_ascii_lowercase(),
         module_lc: m.path.to_ascii_lowercase(),
@@ -617,6 +736,7 @@ fn build_search_index(stdlib: &Stdlib) -> Vec<SearchDoc> {
       let sum = tr.doc.as_deref().and_then(doc_summary).map(one_line).unwrap_or_default();
       let notes = tr.doc.as_deref().and_then(doc_notes).unwrap_or_default();
       docs.push(SearchDoc {
+        origin: "builtin",
         name_lc: tr.name.to_ascii_lowercase(),
         fqn_lc: tr.name.to_ascii_lowercase(),
         module_lc: "std::traits".into(),
@@ -635,6 +755,7 @@ fn build_search_index(stdlib: &Stdlib) -> Vec<SearchDoc> {
         let msum = mb.doc.as_deref().and_then(doc_summary).map(one_line).unwrap_or_default();
         let mnotes = mb.doc.as_deref().and_then(doc_notes).unwrap_or_default();
         docs.push(SearchDoc {
+          origin: "builtin",
           name_lc: mb.name.to_ascii_lowercase(),
           fqn_lc: fqn.to_ascii_lowercase(),
           module_lc: tr.name.to_ascii_lowercase(),
@@ -657,6 +778,7 @@ fn build_search_index(stdlib: &Stdlib) -> Vec<SearchDoc> {
     let notes = traits.unwrap_or("").to_string();
     let sum = format!("Built-in type `{ty_name}` ({mod_path})");
     docs.push(SearchDoc {
+      origin: "builtin",
       name_lc: ty_name.to_ascii_lowercase(),
       fqn_lc: ty_name.to_ascii_lowercase(),
       module_lc: mod_path.to_ascii_lowercase(),
@@ -720,8 +842,12 @@ fn token_matches(doc: &SearchDoc, tok: &str) -> bool {
     || doc.notes_lc.contains(tok)
 }
 
-/// Deterministic weighted keyword search across all `Stdlib` items, traits, modules, and built-in types.
-pub fn search_stdlib(stdlib: &Stdlib, query: &str, limit: usize) -> SearchReport {
+fn origin_rank(origin: &str) -> u8 {
+  if origin == "project" { 0 } else { 1 }
+}
+
+/// Deterministic weighted keyword search across a [`DocCorpus`] (project + stdlib + built-in types).
+pub fn search_corpus(corpus: &DocCorpus, query: &str, limit: usize) -> SearchReport {
   let full_lc = query.trim().to_ascii_lowercase();
   let tokens = tokenize_query(query);
   if tokens.is_empty() {
@@ -731,7 +857,7 @@ pub fn search_stdlib(stdlib: &Stdlib, query: &str, limit: usize) -> SearchReport
       results: Vec::new(),
     };
   }
-  let docs = build_search_index(stdlib);
+  let docs = build_search_index(corpus);
   let mut and_hits: Vec<SearchHit> = Vec::new();
   let mut or_hits: Vec<SearchHit> = Vec::new();
 
@@ -749,6 +875,7 @@ pub fn search_stdlib(stdlib: &Stdlib, query: &str, limit: usize) -> SearchReport
       score += 20;
     }
     let hit = SearchHit {
+      origin: doc.origin,
       fqn: doc.fqn.clone(),
       kind: doc.kind,
       signature: doc.signature.clone(),
@@ -764,7 +891,13 @@ pub fn search_stdlib(stdlib: &Stdlib, query: &str, limit: usize) -> SearchReport
   }
 
   let mut pool = if !and_hits.is_empty() { and_hits } else { or_hits };
-  pool.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.fqn.cmp(&b.fqn)).then_with(|| a.kind.cmp(b.kind)));
+  pool.sort_by(|a, b| {
+    b.score
+      .cmp(&a.score)
+      .then_with(|| origin_rank(a.origin).cmp(&origin_rank(b.origin)))
+      .then_with(|| a.fqn.cmp(&b.fqn))
+      .then_with(|| a.kind.cmp(b.kind))
+  });
   let total = pool.len();
   pool.truncate(limit);
   SearchReport {
@@ -774,8 +907,13 @@ pub fn search_stdlib(stdlib: &Stdlib, query: &str, limit: usize) -> SearchReport
   }
 }
 
-fn suggest_for(stdlib: &Stdlib, q: &str) -> Vec<QueryBrief> {
-  search_stdlib(stdlib, q, DEFAULT_MAX_SUGGESTIONS)
+/// Deterministic weighted keyword search across all `Stdlib` items, traits, modules, and built-in types.
+pub fn search_stdlib(stdlib: &Stdlib, query: &str, limit: usize) -> SearchReport {
+  search_corpus(&DocCorpus::from_stdlib(stdlib.clone()), query, limit)
+}
+
+fn suggest_for(corpus: &DocCorpus, q: &str) -> Vec<QueryBrief> {
+  search_corpus(corpus, q, DEFAULT_MAX_SUGGESTIONS)
     .results
     .into_iter()
     .map(|h| QueryBrief {
@@ -783,12 +921,62 @@ fn suggest_for(stdlib: &Stdlib, q: &str) -> Vec<QueryBrief> {
       kind: h.kind,
       signature: h.signature,
       summary: h.summary,
+      location: None,
     })
     .collect()
 }
 
-fn resolve_one(stdlib: &Stdlib, q: &str, full: bool) -> QueryOutcome {
-  // 1. Exact FQN match across modules (`std::collections::vec::sort_by_key`, `std::math::PI`) or traits (`Ord::clamp`).
+fn resolve_one(corpus: &DocCorpus, q: &str, full: bool) -> QueryOutcome {
+  let stdlib = &corpus.stdlib;
+
+  // 1. Exact project FQN (handles duplicate `<pkg>` modules from `src/main.gob` + `src/lib.gob`).
+  if let Some(proj) = &corpus.project {
+    let mut p_matches: Vec<(&DocModule, &DocItem)> = Vec::new();
+    for m in &proj.modules {
+      for it in &m.items {
+        if format!("{}::{}", m.path, it.name) == q {
+          p_matches.push((m, it));
+        }
+      }
+    }
+    if p_matches.len() == 1 {
+      return QueryOutcome::Ok(build_project_item_query(proj, p_matches[0].0, p_matches[0].1, full));
+    }
+    if p_matches.len() > 1 {
+      let mut candidates: Vec<QueryBrief> = p_matches
+        .into_iter()
+        .map(|(m, it)| item_brief(m, it, fmt_location_opt(proj.location_for(&m.file, it.span), &m.file, full)))
+        .collect();
+      candidates.sort_by(|a, b| (&a.fqn, &a.location).cmp(&(&b.fqn, &b.location)));
+      return QueryOutcome::Ambiguous { candidates };
+    }
+
+    // 2. Project short module-qualified match (`parser::parse_expr`).
+    if q.contains("::") {
+      let suffix = format!("::{q}");
+      let mut s_matches: Vec<(&DocModule, &DocItem)> = Vec::new();
+      for m in &proj.modules {
+        for it in &m.items {
+          if format!("{}::{}", m.path, it.name).ends_with(&suffix) {
+            s_matches.push((m, it));
+          }
+        }
+      }
+      if s_matches.len() == 1 {
+        return QueryOutcome::Ok(build_project_item_query(proj, s_matches[0].0, s_matches[0].1, full));
+      }
+      if s_matches.len() > 1 {
+        let mut candidates: Vec<QueryBrief> = s_matches
+          .into_iter()
+          .map(|(m, it)| item_brief(m, it, fmt_location_opt(proj.location_for(&m.file, it.span), &m.file, full)))
+          .collect();
+        candidates.sort_by(|a, b| (&a.fqn, &a.location).cmp(&(&b.fqn, &b.location)));
+        return QueryOutcome::Ambiguous { candidates };
+      }
+    }
+  }
+
+  // 3. Exact stdlib FQN (`std::collections::vec::sort_by_key`, `std::math::PI`, `Ord::cmp`).
   for m in &stdlib.modules {
     for it in &m.items {
       if format!("{}::{}", m.path, it.name) == q {
@@ -804,7 +992,7 @@ fn resolve_one(stdlib: &Stdlib, q: &str, full: bool) -> QueryOutcome {
     return QueryOutcome::Ok(build_trait_method_query(stdlib, &td.file, tr, mb, full));
   }
 
-  // 2. Short module-qualified match (`vec::sort_by_key`, `map::update`, `math::PI`).
+  // 4. Stdlib short module-qualified match (`vec::sort_by_key`, `map::update`, `math::PI`).
   if q.contains("::") {
     let mut matches: Vec<(&DocModule, &DocItem)> = Vec::new();
     let suffix = format!("::{q}");
@@ -820,30 +1008,66 @@ fn resolve_one(stdlib: &Stdlib, q: &str, full: bool) -> QueryOutcome {
       return QueryOutcome::Ok(build_item_query(stdlib, matches[0].0, matches[0].1, full));
     }
     if matches.len() > 1 {
-      let mut candidates: Vec<QueryBrief> = matches.into_iter().map(|(m, it)| item_brief(m, it)).collect();
+      let mut candidates: Vec<QueryBrief> = matches.into_iter().map(|(m, it)| item_brief(m, it, None)).collect();
       candidates.sort_by(|a, b| a.fqn.cmp(&b.fqn));
       return QueryOutcome::Ambiguous { candidates };
     }
   }
 
-  // 3. Exact built-in trait, module (`std::math`, `math`), or built-in type (`Vec`, `String`, ...).
+  // 5. Exact project module (wins over colliding stdlib short module name like `math`).
+  if let Some(proj) = &corpus.project {
+    if let Some(m) = proj.modules.iter().find(|m| m.path == q) {
+      return QueryOutcome::Ok(build_module_query(m, "project", full));
+    }
+    let p_short: Vec<&DocModule> = proj.modules.iter().filter(|m| short_mod_name(&m.path) == q).collect();
+    if p_short.len() == 1 {
+      return QueryOutcome::Ok(build_module_query(p_short[0], "project", full));
+    }
+  }
+
+  // 6. Exact stdlib module (`std::math`, `math`).
+  if let Some(m) = stdlib.modules.iter().find(|m| m.path == q) {
+    return QueryOutcome::Ok(build_module_query(m, "stdlib", full));
+  }
+  let mod_short_matches: Vec<&DocModule> = stdlib.modules.iter().filter(|m| short_mod_name(&m.path) == q).collect();
+  if mod_short_matches.len() == 1 {
+    return QueryOutcome::Ok(build_module_query(mod_short_matches[0], "stdlib", full));
+  }
+
+  // 7. Exact built-in trait or built-in type (`Vec`, `String`, ...).
   if let Some(td) = &stdlib.traits
     && let Some(tr) = td.traits.iter().find(|t| t.name == q)
   {
     return QueryOutcome::Ok(build_trait_query(stdlib, &td.file, tr, full));
   }
-  if let Some(m) = stdlib.modules.iter().find(|m| m.path == q) {
-    return QueryOutcome::Ok(build_module_query(m, full));
-  }
-  let mod_short_matches: Vec<&DocModule> = stdlib.modules.iter().filter(|m| short_mod_name(&m.path) == q).collect();
-  if mod_short_matches.len() == 1 {
-    return QueryOutcome::Ok(build_module_query(mod_short_matches[0], full));
-  }
   if BUILTIN_QUERY_TYPES.contains(&q) {
     return QueryOutcome::Ok(build_type_query(stdlib, q));
   }
 
-  // 4. Exact Prelude symbol (`println`, `len`, `to_string`, ...).
+  // 8. Unique unqualified project item name (project wins over Prelude/stdlib).
+  if let Some(proj) = &corpus.project {
+    let mut p_uniq: Vec<(&DocModule, &DocItem)> = Vec::new();
+    for m in &proj.modules {
+      for it in &m.items {
+        if it.name == q {
+          p_uniq.push((m, it));
+        }
+      }
+    }
+    if p_uniq.len() == 1 {
+      return QueryOutcome::Ok(build_project_item_query(proj, p_uniq[0].0, p_uniq[0].1, full));
+    }
+    if p_uniq.len() > 1 {
+      let mut candidates: Vec<QueryBrief> = p_uniq
+        .into_iter()
+        .map(|(m, it)| item_brief(m, it, fmt_location_opt(proj.location_for(&m.file, it.span), &m.file, full)))
+        .collect();
+      candidates.sort_by(|a, b| (&a.fqn, &a.location).cmp(&(&b.fqn, &b.location)));
+      return QueryOutcome::Ambiguous { candidates };
+    }
+  }
+
+  // 9. Exact Prelude symbol (`println`, `len`, `to_string`, ...).
   if let Some(prelude) = &stdlib.prelude
     && let Some(pe) = prelude.entries.iter().find(|e| e.name == q)
     && let Some(m) = stdlib.modules.iter().find(|m| m.path == pe.module)
@@ -852,7 +1076,7 @@ fn resolve_one(stdlib: &Stdlib, q: &str, full: bool) -> QueryOutcome {
     return QueryOutcome::Ok(build_item_query(stdlib, m, it, full));
   }
 
-  // 5. Unique unqualified item name across all modules (otherwise Ambiguous).
+  // 10. Unique unqualified stdlib item name across all modules (otherwise Ambiguous).
   let mut uniq: BTreeMap<String, (&DocModule, &DocItem)> = BTreeMap::new();
   for m in &stdlib.modules {
     for it in &m.items {
@@ -866,25 +1090,75 @@ fn resolve_one(stdlib: &Stdlib, q: &str, full: bool) -> QueryOutcome {
     return QueryOutcome::Ok(build_item_query(stdlib, m, it, full));
   }
   if uniq.len() > 1 {
-    let candidates = uniq.into_values().map(|(m, it)| item_brief(m, it)).collect();
+    let candidates = uniq.into_values().map(|(m, it)| item_brief(m, it, None)).collect();
     return QueryOutcome::Ambiguous { candidates };
   }
 
-  // 6. Not found with top ranked suggestions.
+  // 11. Not found with top ranked suggestions across the full corpus.
   QueryOutcome::NotFound {
-    suggestions: suggest_for(stdlib, q),
+    suggestions: suggest_for(corpus, q),
   }
 }
 
-/// Resolves one or more symbols against `stdlib` in input order.
-pub fn resolve_queries(stdlib: &Stdlib, symbols: &[String], full: bool) -> Vec<QueryEntry> {
+/// Resolves one or more symbols against `corpus` in input order.
+pub fn resolve_corpus_queries(corpus: &DocCorpus, symbols: &[String], full: bool) -> Vec<QueryEntry> {
   symbols
     .iter()
     .map(|s| QueryEntry {
       input: s.clone(),
-      result: resolve_one(stdlib, s, full),
+      result: resolve_one(corpus, s, full),
     })
     .collect()
+}
+
+/// Resolves one or more symbols against `stdlib` in input order.
+pub fn resolve_queries(stdlib: &Stdlib, symbols: &[String], full: bool) -> Vec<QueryEntry> {
+  resolve_corpus_queries(&DocCorpus::from_stdlib(stdlib.clone()), symbols, full)
+}
+
+/// Deterministic sorted rows for project items (sorted by `(module, kind, name, signature, location)`).
+pub fn project_list_rows(proj: &ProjectDocs) -> Vec<ListRow> {
+  let mut rows: Vec<ListRow> = Vec::new();
+  for m in &proj.modules {
+    for it in &m.items {
+      let (_, kind) = list_origin_and_kind(it.kind);
+      let location = if m.file.is_empty() {
+        "-".to_string()
+      } else {
+        match proj.location_for(&m.file, it.span) {
+          Some((line, _)) => one_line(&format!("{}:{line}", m.file)),
+          None => "-".to_string(),
+        }
+      };
+      let summary = it
+        .doc
+        .as_deref()
+        .and_then(doc_summary)
+        .map(one_line)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "-".to_string());
+      rows.push(ListRow {
+        origin: "project",
+        kind,
+        module: one_line(&m.path),
+        name: one_line(&it.name),
+        signature: one_line(&it.signature),
+        location,
+        summary,
+      });
+    }
+  }
+  rows.sort_by(|a, b| {
+    (&a.module, a.kind, &a.name, &a.signature, &a.location).cmp(&(&b.module, b.kind, &b.name, &b.signature, &b.location))
+  });
+  rows
+}
+
+/// Deterministic rows across a [`DocCorpus`]: sorted project rows first, then unchanged stdlib/builtin rows.
+pub fn corpus_list_rows(corpus: &DocCorpus) -> Vec<ListRow> {
+  let mut rows = corpus.project.as_ref().map(project_list_rows).unwrap_or_default();
+  rows.extend(list_rows(&corpus.stdlib));
+  rows
 }
 
 /// Deterministic sorted rows matching `render_list(&stdlib)` byte-for-byte.
@@ -1041,6 +1315,9 @@ fn format_item_text(it: &QueryItem, full: bool) -> String {
   if let Some(loc) = &it.location {
     meta.push(format!("at: {loc}"));
   }
+  if it.origin == "project" {
+    meta.push("origin: project".into());
+  }
   if let Some(dot) = &it.dot_call {
     meta.push(format!("dot: {dot}"));
   }
@@ -1140,10 +1417,11 @@ pub fn format_query_text(entries: &[QueryEntry], full: bool) -> String {
       QueryOutcome::Ambiguous { candidates } => {
         let mut s = format!("{}: ambiguous ({} matches)\n", entry.input, candidates.len());
         for c in candidates {
+          let loc_suffix = c.location.as_deref().map(|l| format!("  ({l})")).unwrap_or_default();
           if c.summary.is_empty() {
-            s.push_str(&format!("  {}  {}\n", c.kind, c.fqn));
+            s.push_str(&format!("  {}  {}{loc_suffix}\n", c.kind, c.fqn));
           } else {
-            s.push_str(&format!("  {}  {}  — {}\n", c.kind, c.fqn, c.summary));
+            s.push_str(&format!("  {}  {}{loc_suffix}  — {}\n", c.kind, c.fqn, c.summary));
           }
         }
         s
@@ -1166,10 +1444,11 @@ pub fn format_search_text(report: &SearchReport) -> String {
     report.results.len()
   );
   for h in &report.results {
+    let origin_tag = if h.origin == "project" { "  [project]" } else { "" };
     if h.summary.is_empty() {
-      out.push_str(&format!("  {}  {}\n", h.kind, h.fqn));
+      out.push_str(&format!("  {}  {}{origin_tag}\n", h.kind, h.fqn));
     } else {
-      out.push_str(&format!("  {}  {}  — {}\n", h.kind, h.fqn, h.summary));
+      out.push_str(&format!("  {}  {}{origin_tag}  — {}\n", h.kind, h.fqn, h.summary));
     }
   }
   out
@@ -1310,5 +1589,163 @@ mod tests {
       ),
       "x.set(idx, elem)  (receiver: Vec)"
     );
+  }
+
+  fn write_file(path: &std::path::Path, content: &str) {
+    if let Some(parent) = path.parent() {
+      std::fs::create_dir_all(parent).expect("create parent dirs");
+    }
+    std::fs::write(path, content).expect("write file");
+  }
+
+  struct TempProject {
+    dir: std::path::PathBuf,
+  }
+
+  impl TempProject {
+    fn new(label: &str) -> Self {
+      let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+      let dir = std::env::temp_dir().join(format!(
+        "gobln_query_unit_{label}_{}_{nanos}",
+        std::process::id()
+      ));
+      let _ = std::fs::remove_dir_all(&dir);
+      std::fs::create_dir_all(&dir).expect("create temp dir");
+      Self { dir }
+    }
+
+    fn write(&self, rel: &str, content: &str) {
+      write_file(&self.dir.join(rel), content);
+    }
+  }
+
+  impl Drop for TempProject {
+    fn drop(&mut self) {
+      let _ = std::fs::remove_dir_all(&self.dir);
+    }
+  }
+
+  #[test]
+  fn corpus_project_first_resolution_and_project_collisions() {
+    use crate::project::{ProjectExtractOptions, extract_project};
+
+    let tmp = TempProject::new("proj_first");
+    tmp.write(
+      "src/math.gob",
+      "//! Project math module.\n\n/// Project `len` shadows prelude `len`.\nfn len(x: i64) -> i64 { x }\n",
+    );
+    tmp.write(
+      "src/a.gob",
+      "/// Helper from module a.\nfn dup_helper(x: i64) -> i64 { x }\n",
+    );
+    tmp.write(
+      "src/b.gob",
+      "/// Helper from module b.\nfn dup_helper(x: i64) -> i64 { x }\n",
+    );
+
+    let proj = extract_project(&tmp.dir, "demo", ProjectExtractOptions::default());
+    let corpus = DocCorpus::with_project(demo_stdlib(), proj);
+
+    // Unqualified item `len` resolves to project before prelude.
+    let res = resolve_corpus_queries(&corpus, &["len".into()], false);
+    match &res[0].result {
+      QueryOutcome::Ok(it) => {
+        assert_eq!(it.origin, "project");
+        assert_eq!(it.fqn, "demo::math::len");
+      }
+      other => panic!("expected project Ok, got {other:?}"),
+    }
+
+    // Short module `math` resolves to project module; `std::math` reaches stdlib.
+    let m_res = resolve_corpus_queries(&corpus, &["math".into(), "std::math".into()], false);
+    assert!(matches!(&m_res[0].result, QueryOutcome::Ok(it) if it.origin == "project" && it.fqn == "demo::math"));
+    assert!(matches!(&m_res[1].result, QueryOutcome::Ok(it) if it.origin == "stdlib" && it.fqn == "std::math"));
+
+    // Two project modules defining `dup_helper` return Ambiguous with sorted FQNs and file:line.
+    let amb = resolve_corpus_queries(&corpus, &["dup_helper".into()], false);
+    match &amb[0].result {
+      QueryOutcome::Ambiguous { candidates } => {
+        let fqns: Vec<&str> = candidates.iter().map(|c| c.fqn.as_str()).collect();
+        assert_eq!(fqns, vec!["demo::a::dup_helper", "demo::b::dup_helper"]);
+        assert!(candidates[0].location.as_deref().is_some_and(|l| l.starts_with("src/a.gob:")));
+        assert!(candidates[1].location.as_deref().is_some_and(|l| l.starts_with("src/b.gob:")));
+      }
+      other => panic!("expected Ambiguous, got {other:?}"),
+    }
+  }
+
+  #[test]
+  fn corpus_duplicate_root_modules_resolve_unique_and_flag_collisions() {
+    use crate::project::{ProjectExtractOptions, extract_project};
+
+    let tmp = TempProject::new("dup_root");
+    tmp.write(
+      "src/lib.gob",
+      "/// Only in lib.\nfn lib_only() -> i64 { 1 }\n\n/// Shared name.\nfn shared() -> i64 { 1 }\n",
+    );
+    tmp.write(
+      "src/main.gob",
+      "/// Only in main.\nfn main_only() -> i64 { 2 }\n\n/// Shared name.\nfn shared() -> i64 { 2 }\n",
+    );
+
+    let proj = extract_project(&tmp.dir, "pkg", ProjectExtractOptions::default());
+    assert!(
+      proj.warnings.iter().any(|w| w.message.contains("duplicate") || w.message.contains("module")),
+      "expected duplicate root warning, got {:?}",
+      proj.warnings
+    );
+    let corpus = DocCorpus::with_project(demo_stdlib(), proj);
+
+    let uniq = resolve_corpus_queries(&corpus, &["pkg::lib_only".into(), "pkg::main_only".into()], false);
+    assert!(matches!(&uniq[0].result, QueryOutcome::Ok(it) if it.location.as_deref().is_some_and(|l| l.starts_with("src/lib.gob:"))));
+    assert!(matches!(&uniq[1].result, QueryOutcome::Ok(it) if it.location.as_deref().is_some_and(|l| l.starts_with("src/main.gob:"))));
+
+    let col = resolve_corpus_queries(&corpus, &["pkg::shared".into()], false);
+    match &col[0].result {
+      QueryOutcome::Ambiguous { candidates } => {
+        let locs: Vec<&str> = candidates.iter().filter_map(|c| c.location.as_deref()).collect();
+        assert_eq!(locs.len(), 2);
+        assert!(locs[0].starts_with("src/lib.gob:"));
+        assert!(locs[1].starts_with("src/main.gob:"));
+      }
+      other => panic!("expected Ambiguous, got {other:?}"),
+    }
+  }
+
+  #[test]
+  fn search_corpus_tie_breaks_project_first_and_corpus_list_rows_orders_project_first() {
+    use crate::project::{ProjectExtractOptions, extract_project};
+
+    let tmp = TempProject::new("search_list");
+    tmp.write(
+      "src/math.gob",
+      "/// Exact PI constant shadow.\nconst PI: f64 = 3.0;\n\nfn undoc_fn(x: i64) -> i64 { x }\n",
+    );
+    let proj = extract_project(&tmp.dir, "demo", ProjectExtractOptions::default());
+    let stdlib = demo_stdlib();
+    let corpus = DocCorpus::with_project(stdlib.clone(), proj);
+
+    // Identical name/score: project `demo::math::PI` sorts before stdlib `std::math::PI`.
+    let report = search_corpus(&corpus, "PI", 10);
+    let pi_hits: Vec<(&str, &str)> = report
+      .results
+      .iter()
+      .filter(|h| h.fqn.ends_with("::PI"))
+      .map(|h| (h.origin, h.fqn.as_str()))
+      .collect();
+    assert_eq!(pi_hits, vec![("project", "demo::math::PI"), ("stdlib", "std::math::PI")]);
+
+    let rows = corpus_list_rows(&corpus);
+    let stdlib_rows = list_rows(&stdlib);
+    assert_eq!(rows.len(), 2 + stdlib_rows.len());
+    assert_eq!(rows[0].origin, "project");
+    assert_eq!(rows[1].origin, "project");
+    assert_eq!(rows[0].name, "PI");
+    assert_eq!(rows[1].name, "undoc_fn");
+    assert_eq!(rows[1].summary, "-");
+    assert_eq!(&rows[2..], stdlib_rows.as_slice());
   }
 }

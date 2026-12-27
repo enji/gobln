@@ -1,13 +1,16 @@
+use std::fs;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use gobln_doc::load_stdlib_sources;
+use gobln_doc::project::{ProjectExtractOptions, extract_project};
 use gobln_doc::query::{
-  QueryOutcome, format_query_text, format_search_text, list_rows, resolve_queries, search_stdlib,
+  QueryOutcome, corpus_list_rows, format_query_text, format_search_text, project_list_rows, resolve_corpus_queries,
+  search_corpus,
 };
-use gobln_doc::{extract_stdlib, render_list};
+use gobln_doc::{DocCorpus, ProjectDocWarning, extract_stdlib, load_stdlib_sources, render_list};
 use serde_json::{Value, json};
 
+use crate::config::{find_gob_toml, parse_gob_toml};
 use crate::{ErrorFormat, print_diagnostics};
 
 pub struct QueryArgs {
@@ -18,6 +21,76 @@ pub struct QueryArgs {
   pub limit: Option<usize>,
   pub list: bool,
   pub stdlib_dir: Option<PathBuf>,
+  pub stdlib_only: bool,
+}
+
+fn load_corpus(args: &QueryArgs, stdlib: gobln_doc::Stdlib) -> (DocCorpus, Vec<ProjectDocWarning>) {
+  if args.stdlib_only {
+    return (DocCorpus::from_stdlib(stdlib), Vec::new());
+  }
+  let Ok(cwd) = std::env::current_dir() else {
+    return (DocCorpus::from_stdlib(stdlib), Vec::new());
+  };
+  let Some(toml_path) = find_gob_toml(&cwd) else {
+    return (DocCorpus::from_stdlib(stdlib), Vec::new());
+  };
+  let Some(root) = toml_path.parent() else {
+    return (DocCorpus::from_stdlib(stdlib), Vec::new());
+  };
+  let content = match fs::read_to_string(&toml_path) {
+    Ok(s) => s,
+    Err(err) => {
+      return (
+        DocCorpus::from_stdlib(stdlib),
+        vec![ProjectDocWarning {
+          file: "gob.toml".to_string(),
+          message: format!("failed to read manifest: {err}"),
+        }],
+      );
+    }
+  };
+  let cfg = match parse_gob_toml(&content) {
+    Ok(c) => c,
+    Err(err) => {
+      return (
+        DocCorpus::from_stdlib(stdlib),
+        vec![ProjectDocWarning {
+          file: "gob.toml".to_string(),
+          message: format!("failed to parse manifest: {err}"),
+        }],
+      );
+    }
+  };
+  let pkg_name = cfg
+    .package
+    .name
+    .filter(|n| !n.trim().is_empty())
+    .unwrap_or_else(|| {
+      root
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("project")
+        .to_string()
+    });
+  let project = extract_project(root, &pkg_name, ProjectExtractOptions::default());
+  let warnings = project.warnings.clone();
+  (DocCorpus::with_project(stdlib, project), warnings)
+}
+
+fn warnings_json(warnings: &[ProjectDocWarning]) -> Value {
+  Value::Array(
+    warnings
+      .iter()
+      .map(|w| json!({ "file": w.file, "message": w.message }))
+      .collect(),
+  )
+}
+
+fn emit_text_warnings(warnings: &[ProjectDocWarning]) {
+  for w in warnings {
+    eprintln!("warning: {}: {}", w.file, w.message);
+  }
 }
 
 pub fn run_query_command(args: QueryArgs) -> ExitCode {
@@ -69,9 +142,14 @@ pub fn run_query_command(args: QueryArgs) -> ExitCode {
     }
   };
 
+  let (corpus, warnings) = load_corpus(&args, stdlib);
+  if !args.json {
+    emit_text_warnings(&warnings);
+  }
+
   if args.list {
     if args.json {
-      let rows = list_rows(&stdlib);
+      let rows = corpus_list_rows(&corpus);
       let results: Vec<Value> = rows
         .into_iter()
         .map(|r| {
@@ -86,45 +164,63 @@ pub fn run_query_command(args: QueryArgs) -> ExitCode {
           })
         })
         .collect();
-      let payload = json!({
+      let mut payload = json!({
         "schema_version": 1,
         "mode": "list",
         "results": results,
       });
+      if !warnings.is_empty() {
+        payload.as_object_mut().unwrap().insert("warnings".into(), warnings_json(&warnings));
+      }
       println!("{}", serde_json::to_string_pretty(&payload).unwrap_or_default());
     } else {
-      // Render canonical 7-column TSV via `gobln_doc::render_list`.
-      print!("{}", render_list(&stdlib));
+      if let Some(proj) = &corpus.project {
+        for r in project_list_rows(proj) {
+          println!(
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            r.origin, r.kind, r.module, r.name, r.signature, r.location, r.summary
+          );
+        }
+      }
+      // Render canonical 7-column stdlib/builtin TSV unchanged via `gobln_doc::render_list`.
+      print!("{}", render_list(&corpus.stdlib));
     }
     return ExitCode::SUCCESS;
   }
 
   if let Some(terms) = args.search {
     let limit = args.limit.unwrap_or(8);
-    let report = search_stdlib(&stdlib, &terms, limit);
+    let report = search_corpus(&corpus, &terms, limit);
     let ok = report.total > 0;
     if args.json {
       let results: Vec<Value> = report
         .results
         .iter()
         .map(|h| {
-          json!({
+          let mut obj = json!({
             "fqn": h.fqn,
             "kind": h.kind,
             "signature": h.signature,
             "location": h.location,
             "summary": h.summary,
             "score": h.score,
-          })
+          });
+          if h.origin == "project" {
+            obj.as_object_mut().unwrap().insert("origin".into(), json!("project"));
+          }
+          obj
         })
         .collect();
-      let payload = json!({
+      let mut payload = json!({
         "schema_version": 1,
         "mode": "search",
         "query": report.query,
         "total": report.total,
         "results": results,
       });
+      if !warnings.is_empty() {
+        payload.as_object_mut().unwrap().insert("warnings".into(), warnings_json(&warnings));
+      }
       println!("{}", serde_json::to_string_pretty(&payload).unwrap_or_default());
     } else {
       print!("{}", format_search_text(&report));
@@ -132,7 +228,7 @@ pub fn run_query_command(args: QueryArgs) -> ExitCode {
     return if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE };
   }
 
-  let entries = resolve_queries(&stdlib, &args.symbols, args.full);
+  let entries = resolve_corpus_queries(&corpus, &args.symbols, args.full);
   let all_ok = entries.iter().all(|e| matches!(e.result, QueryOutcome::Ok(_)));
   if args.json {
     let results: Vec<Value> = entries
@@ -204,7 +300,13 @@ pub fn run_query_command(args: QueryArgs) -> ExitCode {
         QueryOutcome::Ambiguous { candidates } => {
           let cs: Vec<Value> = candidates
             .iter()
-            .map(|c| json!({ "fqn": c.fqn, "kind": c.kind, "signature": c.signature, "summary": c.summary }))
+            .map(|c| {
+              let mut obj = json!({ "fqn": c.fqn, "kind": c.kind, "signature": c.signature, "summary": c.summary });
+              if let Some(loc) = &c.location {
+                obj.as_object_mut().unwrap().insert("location".into(), json!(loc));
+              }
+              obj
+            })
             .collect();
           json!({
             "status": "ambiguous",
@@ -214,12 +316,15 @@ pub fn run_query_command(args: QueryArgs) -> ExitCode {
         }
       })
       .collect();
-    let payload = json!({
+    let mut payload = json!({
       "schema_version": 1,
       "mode": "query",
       "full": args.full,
       "results": results,
     });
+    if !warnings.is_empty() {
+      payload.as_object_mut().unwrap().insert("warnings".into(), warnings_json(&warnings));
+    }
     println!("{}", serde_json::to_string_pretty(&payload).unwrap_or_default());
   } else {
     print!("{}", format_query_text(&entries, args.full));

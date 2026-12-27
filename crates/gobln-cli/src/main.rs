@@ -166,6 +166,9 @@ enum Command {
     /// Standard library source directory (defaults to `stdlib` / `GOB_STDLIB_DIR`).
     #[arg(long)]
     stdlib_dir: Option<PathBuf>,
+    /// Disable `gob.toml` project auto-detection and query stdlib only.
+    #[arg(long)]
+    stdlib_only: bool,
   },
 }
 
@@ -655,6 +658,7 @@ fn main() -> ExitCode {
       limit,
       list,
       stdlib_dir,
+      stdlib_only,
     } => run_query_command(QueryArgs {
       symbols,
       full,
@@ -663,6 +667,7 @@ fn main() -> ExitCode {
       limit,
       list,
       stdlib_dir,
+      stdlib_only,
     }),
   }
 }
