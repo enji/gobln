@@ -1276,7 +1276,7 @@ mod tests {
   #[test]
   fn display_source_path_strips_host_prefix_for_stdlib() {
     assert_eq!(
-      display_source_path("/home/enji/ai/gobln/stdlib/io.gob", true, "/home/enji/ai/gobln/stdlib"),
+      display_source_path("/work/gobln/stdlib/io.gob", true, "/work/gobln/stdlib"),
       "stdlib/io.gob"
     );
     assert_eq!(

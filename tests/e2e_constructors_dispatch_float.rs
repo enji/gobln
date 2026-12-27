@@ -143,7 +143,7 @@ fn main() with(Console) {
   let output = run_source_on_wasi_and_native("nominal_ctors", src);
   assert_eq!(
     output,
-    "Vec3(x: 1.0, y: 2.0, z: 3.0)|invalid|version|a|Command.Move(3, 4)"
+    "Vec3(x: 1.0, y: 2.0, z: 3.0)|invalid|version|a|Command::Move(3, 4)"
   );
 
   // Parse-time rejections (E0109)

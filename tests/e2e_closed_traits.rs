@@ -310,7 +310,7 @@ fn main() with(Console) {
   let output = run_on_wasi_and_native("closed_traits_generic", src);
   assert_eq!(
     output,
-    "Point(x: 1, y: 2); Point(x: 3, y: 4) :: Command.Move(Point(x: 1, y: 2)) | Command.Reset :: [Point(x: 1, y: 2), Point(x: 3, y: 4)] :: target"
+    "Point(x: 1, y: 2); Point(x: 3, y: 4) :: Command::Move(Point(x: 1, y: 2)) | Command::Reset :: [Point(x: 1, y: 2), Point(x: 3, y: 4)] :: target"
   );
 }
 
