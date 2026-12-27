@@ -15346,9 +15346,266 @@ impl<'a> TypeChecker<'a> {
     }
   }
 
+  fn is_uninhabited_ty(&self, ty: &Ty) -> bool {
+    matches!(ty, Ty::Never) || matches!(ty, Ty::Enum(eid) if self.enums[eid.0].variants.is_empty())
+  }
+
+  fn matrix_exhaustive(&self, tys: &[Ty], rows: &[Vec<PatCell<'_>>], depth: usize) -> bool {
+    if rows.is_empty() {
+      return false;
+    }
+    if tys.is_empty() || tys.iter().any(|t| self.is_uninhabited_ty(t)) {
+      return true;
+    }
+    if depth > 16 {
+      return false;
+    }
+    let head_ty = &tys[0];
+    let rest_tys = &tys[1..];
+
+    // Fast path: if every row's leading column is a wildcard/binding, drop column 0 directly.
+    if rows.iter().all(|r| pat_cell_is_any(&r[0])) {
+      let stripped: Vec<Vec<PatCell<'_>>> = rows.iter().map(|r| r[1..].to_vec()).collect();
+      return self.matrix_exhaustive(rest_tys, &stripped, depth + 1);
+    }
+
+    fn push_any_prefix<'a>(out: &mut Vec<Vec<PatCell<'a>>>, arity: usize, tail: &[PatCell<'a>]) {
+      let mut row = Vec::with_capacity(arity + tail.len());
+      row.extend(std::iter::repeat_n(PatCell::Any, arity));
+      row.extend_from_slice(tail);
+      out.push(row);
+    }
+
+    fn push_sub_prefix<'a>(
+      out: &mut Vec<Vec<PatCell<'a>>>,
+      subs: &[&'a TypedPattern],
+      tail: &[PatCell<'a>],
+    ) {
+      let mut row = Vec::with_capacity(subs.len() + tail.len());
+      for &sp in subs {
+        row.push(PatCell::Pat(sp));
+      }
+      row.extend_from_slice(tail);
+      out.push(row);
+    }
+
+    match head_ty {
+      Ty::Bool => {
+        for expected in [false, true] {
+          let mut spec = Vec::new();
+          for r in rows {
+            match r[0] {
+              PatCell::Any => push_any_prefix(&mut spec, 0, &r[1..]),
+              PatCell::Pat(p) if is_irrefutable(p) => push_any_prefix(&mut spec, 0, &r[1..]),
+              PatCell::Pat(p) if matches!(p.kind, TypedPatternKind::BoolLit(b) if b == expected) => {
+                push_sub_prefix(&mut spec, &[], &r[1..]);
+              }
+              _ => {}
+            }
+          }
+          if !self.matrix_exhaustive(rest_tys, &spec, depth + 1) {
+            return false;
+          }
+        }
+        true
+      }
+      Ty::Unit => {
+        let mut spec = Vec::new();
+        for r in rows {
+          match r[0] {
+            PatCell::Any => push_any_prefix(&mut spec, 0, &r[1..]),
+            PatCell::Pat(p) if is_irrefutable(p) || matches!(p.kind, TypedPatternKind::Unit) => {
+              push_sub_prefix(&mut spec, &[], &r[1..]);
+            }
+            _ => {}
+          }
+        }
+        self.matrix_exhaustive(rest_tys, &spec, depth + 1)
+      }
+      Ty::Option(inner) => {
+        let mut none_spec = Vec::new();
+        let mut some_spec = Vec::new();
+        for r in rows {
+          match r[0] {
+            PatCell::Any => {
+              push_any_prefix(&mut none_spec, 0, &r[1..]);
+              push_any_prefix(&mut some_spec, 1, &r[1..]);
+            }
+            PatCell::Pat(p) if is_irrefutable(p) => {
+              push_any_prefix(&mut none_spec, 0, &r[1..]);
+              push_any_prefix(&mut some_spec, 1, &r[1..]);
+            }
+            PatCell::Pat(p) => match &p.kind {
+              TypedPatternKind::OptionNone => push_sub_prefix(&mut none_spec, &[], &r[1..]),
+              TypedPatternKind::OptionSome(sub) => push_sub_prefix(&mut some_spec, &[sub.as_ref()], &r[1..]),
+              _ => {}
+            },
+          }
+        }
+        if !self.matrix_exhaustive(rest_tys, &none_spec, depth + 1) {
+          return false;
+        }
+        let mut some_tys = Vec::with_capacity(1 + rest_tys.len());
+        some_tys.push((**inner).clone());
+        some_tys.extend_from_slice(rest_tys);
+        self.matrix_exhaustive(&some_tys, &some_spec, depth + 1)
+      }
+      Ty::Result(ok_ty, err_ty) => {
+        let mut ok_spec = Vec::new();
+        let mut err_spec = Vec::new();
+        for r in rows {
+          match r[0] {
+            PatCell::Any => {
+              push_any_prefix(&mut ok_spec, 1, &r[1..]);
+              push_any_prefix(&mut err_spec, 1, &r[1..]);
+            }
+            PatCell::Pat(p) if is_irrefutable(p) => {
+              push_any_prefix(&mut ok_spec, 1, &r[1..]);
+              push_any_prefix(&mut err_spec, 1, &r[1..]);
+            }
+            PatCell::Pat(p) => match &p.kind {
+              TypedPatternKind::ResultOk(sub) => push_sub_prefix(&mut ok_spec, &[sub.as_ref()], &r[1..]),
+              TypedPatternKind::ResultErr(sub) => push_sub_prefix(&mut err_spec, &[sub.as_ref()], &r[1..]),
+              _ => {}
+            },
+          }
+        }
+        let mut ok_tys = Vec::with_capacity(1 + rest_tys.len());
+        ok_tys.push((**ok_ty).clone());
+        ok_tys.extend_from_slice(rest_tys);
+        if !self.matrix_exhaustive(&ok_tys, &ok_spec, depth + 1) {
+          return false;
+        }
+        let mut err_tys = Vec::with_capacity(1 + rest_tys.len());
+        err_tys.push((**err_ty).clone());
+        err_tys.extend_from_slice(rest_tys);
+        self.matrix_exhaustive(&err_tys, &err_spec, depth + 1)
+      }
+      Ty::Step(inner) => {
+        let mut cont_spec = Vec::new();
+        let mut stop_spec = Vec::new();
+        for r in rows {
+          match r[0] {
+            PatCell::Any => {
+              push_any_prefix(&mut cont_spec, 1, &r[1..]);
+              push_any_prefix(&mut stop_spec, 1, &r[1..]);
+            }
+            PatCell::Pat(p) if is_irrefutable(p) => {
+              push_any_prefix(&mut cont_spec, 1, &r[1..]);
+              push_any_prefix(&mut stop_spec, 1, &r[1..]);
+            }
+            PatCell::Pat(p) => match &p.kind {
+              TypedPatternKind::StepContinue(sub) => push_sub_prefix(&mut cont_spec, &[sub.as_ref()], &r[1..]),
+              TypedPatternKind::StepStop(sub) => push_sub_prefix(&mut stop_spec, &[sub.as_ref()], &r[1..]),
+              _ => {}
+            },
+          }
+        }
+        let mut sub_tys = Vec::with_capacity(1 + rest_tys.len());
+        sub_tys.push((**inner).clone());
+        sub_tys.extend_from_slice(rest_tys);
+        self.matrix_exhaustive(&sub_tys, &cont_spec, depth + 1)
+          && self.matrix_exhaustive(&sub_tys, &stop_spec, depth + 1)
+      }
+      Ty::Enum(enum_id) => {
+        let variants = &self.enums[enum_id.0].variants;
+        for v in variants {
+          let arity = v.payloads.len();
+          let mut spec = Vec::new();
+          for r in rows {
+            match r[0] {
+              PatCell::Any => push_any_prefix(&mut spec, arity, &r[1..]),
+              PatCell::Pat(p) if is_irrefutable(p) => push_any_prefix(&mut spec, arity, &r[1..]),
+              PatCell::Pat(p) => {
+                if let TypedPatternKind::Enum {
+                  enum_id: peid,
+                  tag,
+                  args,
+                } = &p.kind
+                  && peid == enum_id
+                  && *tag == v.tag
+                  && args.len() == arity
+                {
+                  let refs: Vec<&TypedPattern> = args.iter().collect();
+                  push_sub_prefix(&mut spec, &refs, &r[1..]);
+                }
+              }
+            }
+          }
+          let mut sub_tys = Vec::with_capacity(arity + rest_tys.len());
+          sub_tys.extend_from_slice(&v.payloads);
+          sub_tys.extend_from_slice(rest_tys);
+          if !self.matrix_exhaustive(&sub_tys, &spec, depth + 1) {
+            return false;
+          }
+        }
+        true
+      }
+      Ty::Tuple(elem_tys) => {
+        let arity = elem_tys.len();
+        let mut spec = Vec::new();
+        for r in rows {
+          match r[0] {
+            PatCell::Any => push_any_prefix(&mut spec, arity, &r[1..]),
+            PatCell::Pat(p) => match &p.kind {
+              TypedPatternKind::Wildcard | TypedPatternKind::Var(_) => push_any_prefix(&mut spec, arity, &r[1..]),
+              TypedPatternKind::Tuple(subs) if subs.len() == arity => {
+                let refs: Vec<&TypedPattern> = subs.iter().collect();
+                push_sub_prefix(&mut spec, &refs, &r[1..]);
+              }
+              _ => {}
+            },
+          }
+        }
+        let mut sub_tys = Vec::with_capacity(arity + rest_tys.len());
+        sub_tys.extend_from_slice(elem_tys);
+        sub_tys.extend_from_slice(rest_tys);
+        self.matrix_exhaustive(&sub_tys, &spec, depth + 1)
+      }
+      Ty::Struct(sid) => {
+        let fields = &self.structs[sid.0].fields;
+        let arity = fields.len();
+        let mut spec = Vec::new();
+        for r in rows {
+          match r[0] {
+            PatCell::Any => push_any_prefix(&mut spec, arity, &r[1..]),
+            PatCell::Pat(p) => match &p.kind {
+              TypedPatternKind::Wildcard | TypedPatternKind::Var(_) => push_any_prefix(&mut spec, arity, &r[1..]),
+              TypedPatternKind::Unit if arity == 0 => push_sub_prefix(&mut spec, &[], &r[1..]),
+              TypedPatternKind::NominalTuple { type_id, fields: subs } if type_id == sid && subs.len() == arity => {
+                let refs: Vec<&TypedPattern> = subs.iter().collect();
+                push_sub_prefix(&mut spec, &refs, &r[1..]);
+              }
+              _ => {}
+            },
+          }
+        }
+        let mut sub_tys = Vec::with_capacity(arity + rest_tys.len());
+        for (_, ft) in fields {
+          sub_tys.push(ft.clone());
+        }
+        sub_tys.extend_from_slice(rest_tys);
+        self.matrix_exhaustive(&sub_tys, &spec, depth + 1)
+      }
+      _ => {
+        // Infinite domain (integers, chars, strings, collections, etc.): only wildcards/bindings cover all values.
+        let default_rows: Vec<Vec<PatCell<'_>>> = rows
+          .iter()
+          .filter(|r| pat_cell_is_any(&r[0]))
+          .map(|r| r[1..].to_vec())
+          .collect();
+        self.matrix_exhaustive(rest_tys, &default_rows, depth + 1)
+      }
+    }
+  }
+
   fn check_match_exhaustiveness(&mut self, scrut_ty: &Ty, arms: &[TypedMatchArm], span: Span) {
     let has_catch_all = arms.iter().any(|arm| is_irrefutable(&arm.pattern));
     if has_catch_all {
+      return;
+    }
+    let rows: Vec<Vec<PatCell<'_>>> = arms.iter().map(|arm| vec![PatCell::Pat(&arm.pattern)]).collect();
+    if self.matrix_exhaustive(std::slice::from_ref(scrut_ty), &rows, 0) {
       return;
     }
 
@@ -15541,6 +15798,19 @@ impl<'a> TypeChecker<'a> {
         .with_expected(exp_s)
         .with_actual(act_s),
     );
+  }
+}
+
+#[derive(Clone, Copy)]
+enum PatCell<'a> {
+  Any,
+  Pat(&'a TypedPattern),
+}
+
+fn pat_cell_is_any(cell: &PatCell<'_>) -> bool {
+  match cell {
+    PatCell::Any => true,
+    PatCell::Pat(p) => matches!(p.kind, TypedPatternKind::Wildcard | TypedPatternKind::Var(_)),
   }
 }
 

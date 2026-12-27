@@ -1031,23 +1031,19 @@ mod tests {
           Ok(Some(s)) -> len(s) as i64,
           Ok(None) -> 0,
           Err(_) -> -1,
-          _ -> -2,
         };
         let b = match o {
           Some(Some(x)) -> x,
           Some(None) -> 1,
           None -> 2,
-          _ -> 3,
         };
         let c = match t {
           (x, None) -> x,
           (x, Some(y)) -> x + y,
-          _ -> 0,
         };
         let d = match w {
           (None,) -> 0,
           (Some(x),) -> x,
-          _ -> -1,
         };
         a + b + c + d
       }
@@ -1065,6 +1061,65 @@ mod tests {
       assert!(
         errs.iter().any(|e| e.error_code == gobln_syntax::diagnostic::E0204_DUPLICATE_DEFINITION),
         "{label}: expected E0204_DUPLICATE_DEFINITION, got {errs:?}"
+      );
+    }
+  }
+
+  #[test]
+  fn checks_nested_finite_domain_exhaustiveness() {
+    let ok_src = r#"
+      enum Color { Red, Blue }
+      fn f(
+        rb: Result[bool, String],
+        ob: Option[bool],
+        bt: (bool, bool),
+        rc: Result[Color, String],
+        rt: Result[(bool, Option[i64]), String],
+      ) -> i64 {
+        let a = match rb {
+          Ok(false) -> 0,
+          Ok(true) -> 1,
+          Err(_) -> 2,
+        };
+        let b = match ob {
+          Some(true) -> 1,
+          Some(false) -> 0,
+          None -> 2,
+        };
+        let c = match bt {
+          (true, false) -> 1,
+          (true, true) -> 2,
+          (false, _) -> 3,
+        };
+        let d = match rc {
+          Ok(Color::Red) -> 0,
+          Ok(Color::Blue) -> 1,
+          Err(_) -> 2,
+        };
+        let e = match rt {
+          Ok((true, Some(_))) -> 1,
+          Ok((true, None)) -> 2,
+          Ok((false, _)) -> 3,
+          Err(_) -> 4,
+        };
+        a + b + c + d + e
+      }
+    "#;
+    let ast = parse_source("nested_exh_ok.gob", ok_src).expect("parse ok");
+    check_program("nested_exh_ok.gob", ok_src, &ast).expect("nested finite domains must be exhaustive");
+
+    for (label, bad_src) in [
+      ("ok_true_only", "fn f(r: Result[bool, String]) -> i64 { match r { Ok(true) -> 1, Err(_) -> 0 } }"),
+      ("ok_none_only", "fn f(r: Result[Option[i64], String]) -> i64 { match r { Ok(None) -> 0, Err(_) -> 1 } }"),
+      ("guarded_ok_true", "fn f(r: Result[bool, String], g: bool) -> i64 { match r { Ok(true) if g -> 1, Ok(false) -> 0, Err(_) -> 2 } }"),
+      ("tuple_bool_missing", "fn f(t: (bool, bool)) -> i64 { match t { (true, true) -> 1, (false, false) -> 0 } }"),
+      ("ok_int_lits", "fn f(r: Result[i64, String]) -> i64 { match r { Ok(0) -> 0, Ok(1) -> 1, Err(_) -> 2 } }"),
+    ] {
+      let ast = parse_source("nested_exh_bad.gob", bad_src).expect("parse ok");
+      let errs = check_program("nested_exh_bad.gob", bad_src, &ast).expect_err("must reject non-exhaustive");
+      assert!(
+        errs.iter().any(|e| e.error_code == gobln_syntax::diagnostic::E0205_NON_EXHAUSTIVE_MATCH),
+        "{label}: expected E0205_NON_EXHAUSTIVE_MATCH, got {errs:?}"
       );
     }
   }
