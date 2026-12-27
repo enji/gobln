@@ -125,8 +125,8 @@ Declarative command-line argument, option, flag, and subcommand parser.
 - `fn subcommand_matches(m: Matches) -> Option[Matches]` — Returns the invoked subcommand's `Matches`, if any.
 - `fn render_usage(cmd: Command) -> String` — Renders the usage line for a root `Command`.
 - `fn render_help(cmd: Command) -> String` — Renders the full `--help` output for a root `Command`.
-- `fn run(cmd: Command) -> Matches with(Sys, Io)` — Parses process args and env vars, handling help/version or exiting on error.
-- `fn unwrap_or_exit[T](cmd: Command, res: Result[T, CliError]) -> T with(Sys, Io)` — Unwraps `Result[T, CliError]` or prints the error and exits with code `2`.
+- `fn run(cmd: Command) -> Matches with(Sys, Console)` — Parses process args and env vars, handling help/version or exiting on error.
+- `fn unwrap_or_exit[T](cmd: Command, res: Result[T, CliError]) -> T with(Sys, Console)` — Unwraps `Result[T, CliError]` or prints the error and exits with code `2`.
 
 ## `std::collections::arena`
 

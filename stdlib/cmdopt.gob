@@ -1,7 +1,6 @@
 //! Declarative command-line argument, option, flag, and subcommand parser.
 
-use std::io;
-use std::string::{chars, from_chars, join, parse, split_once, strip_prefix, trim};
+use std::string::{split_once, strip_prefix};
 use std::sys;
 
 /// Error returned when parsing command-line arguments or converting values.
@@ -1124,7 +1123,7 @@ fn _render_help_for(root: Command, path: Vec[String]) -> String {
   } else {
     [header_title]
   };
-  
+
   let with_usage = header
     .push("")
     .push(_render_usage_for(root, path));
@@ -1225,7 +1224,7 @@ fn _collect_all_env_keys(root: Command) -> Vec[String] {
 }
 
 /// Parses process args and env vars, handling help/version or exiting on error.
-fn run(cmd: Command) -> Matches with(Sys, Io) {
+fn run(cmd: Command) -> Matches with(Sys, Console) {
   let argv = Sys::args();
   let env_vars = _collect_all_env_keys(cmd).fold(map::new[String, String](), |acc, key| {
     match Sys::env(key) {
@@ -1255,7 +1254,7 @@ fn run(cmd: Command) -> Matches with(Sys, Io) {
 }
 
 /// Unwraps `Result[T, CliError]` or prints the error and exits with code `2`.
-fn unwrap_or_exit[T](cmd: Command, res: Result[T, CliError]) -> T with(Sys, Io) {
+fn unwrap_or_exit[T](cmd: Command, res: Result[T, CliError]) -> T with(Sys, Console) {
   match res {
     Ok(val) -> val,
     Err(err) -> {
@@ -1370,6 +1369,9 @@ test "cmdopt: subcommand required, subcommand help, and typed parse error" {
     .add_opt(opt("port").short('p').required());
   match parse_argv(num_cli, ["srv", "-p", "abc"]) {
     Err(e) -> assert_eq(format_cli_error(e), ""),
-    Ok(m) -> assert_eq(require_opt[u16](m, "port"), Err(CliError::InvalidValue("--port", "abc", ParseError::InvalidDigit))),
+    Ok(m) -> assert_eq(
+      require_opt[u16](m, "port"),
+      Err(CliError::InvalidValue("--port", "abc", ParseError::InvalidDigit)),
+    ),
   }
 }

@@ -174,8 +174,8 @@ fn main() with(Console) {
 - `fn subcommand_matches(m: Matches) -> Option[Matches]`
 - `fn render_usage(cmd: Command) -> String`
 - `fn render_help(cmd: Command) -> String`
-- `fn run(cmd: Command) -> Matches with(Sys, Io)`
-- `fn unwrap_or_exit[T](cmd: Command, res: Result[T, CliError]) -> T with(Sys, Io)`
+- `fn run(cmd: Command) -> Matches with(Sys, Console)`
+- `fn unwrap_or_exit[T](cmd: Command, res: Result[T, CliError]) -> T with(Sys, Console)`
 
 ### `std::collections::arena`
 - `builtin fn new[T]() -> Arena[T]`
