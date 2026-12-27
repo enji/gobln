@@ -44,7 +44,7 @@ enum ErrorKind derive(Eq, Show) {
 type Error = (
   kind: ErrorKind,
   message: String,
-  cause: Option[String] = Option::None,
+  cause: Option[String] = None,
 ) derive(Eq, Show);
 
 /// Extracts `Option[T]` / `Result[T, E]` or returns `default`.
@@ -109,5 +109,5 @@ builtin fn other(message: String) -> Error;
 /// assert_eq(err.cause, Some("missing file"));
 /// ```
 fn with_cause(message: String, cause: String) -> Error {
-  Error(kind: ErrorKind::Other, message: message, cause: Option::Some(cause))
+  Error(kind: ErrorKind::Other, message: message, cause: Some(cause))
 }

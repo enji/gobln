@@ -7454,7 +7454,7 @@ impl<'m> FnBuilder<'m> {
   }
 
   /// Lowers `String.split_once(s, sep) -> Option[(String, String)]`.
-  /// Empty `sep == ""` returns `Option.Some(("", s))`.
+  /// Empty `sep == ""` returns `Some(("", s))`.
   #[inline(never)]
   fn lower_string_split_once(&mut self, s: LocalId, sep: LocalId, pair_sid: StructId, opt_eid: EnumId) -> LocalId {
     let slen = self.new_local(IrType::I64);
@@ -7485,7 +7485,7 @@ impl<'m> FnBuilder<'m> {
       else_bb: check_fit_bb,
     });
 
-    // sep == "" -> Option.Some(("", s))
+    // sep == "" -> Some(("", s))
     self.cur_bb = empty_sep_bb;
     let empty_sid = self.module.intern_string("");
     let before_empty = self.new_local(IrType::StringPtr);
@@ -17051,7 +17051,7 @@ impl<'m> FnBuilder<'m> {
     }
 
     // 5. `stop_bb`: reached on normal exhaustion or `Take`/`TakeWhile` stop without a sink match.
-    //    For Option-returning short-circuit sinks, initialize `Option.None` here (zero leaked None allocs!).
+    //    For Option-returning short-circuit sinks, initialize `None` here (zero leaked None allocs!).
     self.cur_bb = stop_bb;
     if let FusedSink::Find { opt_ty, .. }
     | FusedSink::FindMap { opt_ty, .. }

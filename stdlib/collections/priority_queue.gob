@@ -72,7 +72,7 @@ fn pop[T: Ord](pq: PriorityQueue[T]) -> (PriorityQueue[T], Option[T]) {
   let d = pq.data;
   let n = vec::len(d);
   if n == 0usize {
-    (PriorityQueue(data: d), Option::None)
+    (PriorityQueue(data: d), None)
   } else {
     let swapped = vec::swap(d, 0usize, n - 1usize);
     let (rest, max_opt) = vec::pop(swapped);

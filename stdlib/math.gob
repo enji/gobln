@@ -174,7 +174,7 @@ fn mod_inv(a: u64, m: u64) -> Option[u64]
   requires m > 0u64
 {
   if m == 1u64 {
-    Option::Some(0u64)
+    Some(0u64)
   } else {
     let (r, _, t, _) = (0..128).foldb((m, a % m, 0u64, 1u64), |(old_r, cur_r, old_t, cur_t), _| {
       if cur_r == 0u64 {
@@ -192,9 +192,9 @@ fn mod_inv(a: u64, m: u64) -> Option[u64]
       }
     });
     if r == 1u64 {
-      Option::Some(t % m)
+      Some(t % m)
     } else {
-      Option::None
+      None
     }
   }
 }

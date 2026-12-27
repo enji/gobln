@@ -147,18 +147,18 @@ fn count_zeros(bs: BitSet) -> usize {
 /// `O((len - from) / 64)` scanning full `u64` words.
 fn next_set_bit(bs: BitSet, from: usize) -> Option[usize] {
   if from >= bs.len {
-    Option::None
+    None
   } else {
     let start_word = from / 64usize;
     let start_bit = from % 64usize;
     let first_mask = ~0u64 << (start_bit as u64);
     let nwords = vec::len(bs.words);
-    let none: Option[usize] = Option::None;
+    let none: Option[usize] = None;
     (start_word..nwords).foldb(none, |_, wi| {
       let w0 = bs.words[wi];
       let w = if wi == start_word { w0 & first_mask } else { w0 };
       if w != 0u64 {
-        Stop(Option::Some(wi * 64usize + (math::trailing_zeros(w) as usize)))
+        Stop(Some(wi * 64usize + (math::trailing_zeros(w) as usize)))
       } else {
         Continue(none)
       }
@@ -172,20 +172,20 @@ fn next_set_bit(bs: BitSet, from: usize) -> Option[usize] {
 /// `O((len - from) / 64)` scanning inverted `u64` words.
 fn next_clear_bit(bs: BitSet, from: usize) -> Option[usize] {
   if from >= bs.len {
-    Option::None
+    None
   } else {
     let start_word = from / 64usize;
     let start_bit = from % 64usize;
     let first_mask = ~0u64 << (start_bit as u64);
     let nwords = vec::len(bs.words);
-    let none: Option[usize] = Option::None;
+    let none: Option[usize] = None;
     (start_word..nwords).foldb(none, |_, wi| {
       let inv = ~bs.words[wi];
       let w = if wi == start_word { inv & first_mask } else { inv };
       if w != 0u64 {
         let idx = wi * 64usize + (math::trailing_zeros(w) as usize);
         if idx < bs.len {
-          Stop(Option::Some(idx))
+          Stop(Some(idx))
         } else {
           Stop(none)
         }
