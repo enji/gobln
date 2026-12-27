@@ -258,7 +258,7 @@ Scalar math and number theory only (linear algebra types such as `Vec2`/`Vec3` a
 // `use std::math;` or selective `use std::math::{gcd, lcm, mod_pow, is_prime, hypot};`
 
 // Integer & modular arithmetic
-math::abs_i64(x: i64) -> i64
+// Integer absolute value uses Prelude closed trait `Signed`: Signed::abs(x: Self) -> Self (i32, i64)
 math::gcd(a: u64, b: u64) -> u64
 math::lcm(a: u64, b: u64) -> u64
 math::extended_gcd(a: i64, b: i64) -> (i64, i64, i64)    // (g, x, y) where a*x + b*y == g

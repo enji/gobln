@@ -47,8 +47,9 @@ This document lists common syntax traps, forbidden constructs, and code-generati
   - Good: `Point(1, 2)`, `Point(x: 1, y: 2)` (declaration order only), `OptSpec(help: "version")` (omitting fields with defaults), `ParseErr("invalid")`, or expected-type `let p: Point = (1, 2);`.
   - Bad: `Point { x: 1, y: 2 }` (brace literal), `(x: 1, y: 2)` (anonymous named tuple), `Point(y: 2, x: 1)` (out-of-order labels), `Point(1, y: 2)` (mixed positional+named), `Err(err: "invalid")` (named arg on unnamed enum variant), or `foo(x: 1)` (named arg on regular function).
 - **First-argument overloading:** Same-named user/imported functions are permitted only when their first parameter types are distinct (e.g., `scale(v: Vec3, s: f64)` and `scale(v: Vec2, s: f64)`). Conflicting first-parameter types fail with `E0204_DUPLICATE_DEFINITION`; disambiguate with `Type::fn(...)` or an explicit annotation.
-- **Prefer `[]` for empty `Vec` literals:**
-  - Good: `let xs: Vec[i64] = [];` or context-inferred `[]` (e.g., `fold([], ...)`).
+- **Prefer `[]` for empty `Vec` literals, and annotate non-empty `Vec` literals:**
+  - Good: `let xs: Vec[i64] = [];` or context-inferred `[]` (e.g., `fold([], ...)`), and `let ys: Vec[i64] = [1, 2, 3];`.
+  - Untyped `[a, b, c]` infers fixed-size `Array[T, N]`, so `Vec` methods like `.append(...)` fail with `E0203_UNDEFINED_SYMBOL` unless annotated as `Vec[T]`.
   - Avoid `vec::new[T]()` unless type inference cannot resolve `[]` cleanly.
 - **Use canonical standard library names and signatures:**
   - Prelude re-exports `print`, `println`, `eprint`, and `eprintln` (`with(Console)`, delegating to `Console::*`; `Console::read_line` stays qualified). Always use lowercase module qualifiers (`math::gcd`, `math::PI`, `vec::new()`, `string::from_bytes`, `bigint::from_i64`, `map::new()`, `set::new()`); PascalCase is strictly for Effects (`Console`, `Fs`, `Sys`, `Clock`) and Types/Enums (`ErrorKind`, `ParseError`).

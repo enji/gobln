@@ -44,8 +44,11 @@ builtin fn set[T, N](arr: Array[T, N], idx: usize, val: T) -> Array[T, N];
 /// Converts `xs` into `Some(Array[T, N])` if `len(xs) == N`, else `None`.
 ///
 /// # Notes
-/// Call with a const length (`array::from_vec[3](xs)`). Performs zero heap
-/// allocation on `None`; `N` is a placeholder generic until `const N: usize`.
+/// Signature uses `[T, N]`, where `T` is inferred from `xs: Vec[T]` (do not
+/// pass `T` explicitly at the call site). Pass only the const length `N`
+/// (`array::from_vec[3](xs)`), or omit it when the expected type is
+/// `Option[Array[T, N]]`. Returns `Some` (heap RC-promoted) on exact length
+/// match, or `None` with zero heap allocation on length mismatch.
 ///
 /// # Examples
 /// ```gobln
