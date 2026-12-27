@@ -185,6 +185,17 @@ fn main() with(Console) {
   println(to_string(-0.0));
   println(to_string(1.0 / 0.0));
 
+  // Exact midpoint ties (round-half-to-even parity between Native and Core Wasm Dragon4)
+  println(to_string(bitcast[f64](0x4310_0000_0000_0001u64)));
+  println(to_string(bitcast[f64](0xc310_0000_0000_0001u64)));
+  println(to_string(bitcast[f64](0x430c_6bf5_2634_0002u64)));
+  println(to_string(bitcast[f64](0xc30c_6bf5_2634_0002u64)));
+  println(to_string(bitcast[f64](0xc087_1b72_a000_0000u64)));
+  println(to_string(bitcast[f64](0x4087_1b72_a000_0000u64)));
+  println(to_string(bitcast[f64](0xc2e9_66ae_8e3b_f994u64)));
+  println(to_string(bitcast[f64](0x42a0_3e7a_49ac_aaa0u64)));
+  println(to_string(bitcast[f64](0xc2d0_0000_0000_0008u64)));
+
   // Shadow-stack stress loop (600 calls)
   let last = (0..600).fold("", |_, i| {
     let v = (i as f64) * 0.1;
@@ -231,6 +242,23 @@ fn main() with(Console) {
   assert_eq!(lines[37], "0.10000000149011612");
   assert_eq!(lines[40], "1.005");
   assert_eq!(lines[41], "9.999");
+
+  // Exact midpoint-tie round-half-to-even assertions
+  let tie_start = lines.iter().position(|&l| l == "1125899906842624.2").expect("midpoint tie output present");
+  assert_eq!(
+    &lines[tie_start..tie_start + 9],
+    &[
+      "1125899906842624.2",
+      "-1125899906842624.2",
+      "1000000000000000.2",
+      "-1000000000000000.2",
+      "-739.4309692382812",
+      "739.4309692382812",
+      "-223430447325132.62",
+      "8930262832725.312",
+      "-70368744177664.12",
+    ]
+  );
 
   // Strict zero-leak check on Core Wasm
   run_wasm_zero_leaks(src);
