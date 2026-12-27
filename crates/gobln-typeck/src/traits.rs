@@ -4266,7 +4266,23 @@ impl<'a> TypeChecker<'a> {
 
     // 1b. Explicit IEEE 754 float helpers (`float::is_nan`, `float::is_finite`, `float::ieee_eq`,
     //     `float::minimum`, `float::maximum`, `float::clamp`, `float::format_fixed`).
-    if let Some(("float" | "std::float", method)) = name.rsplit_once("::") {
+    if let Some((prefix, method)) = name.rsplit_once("::")
+      && matches!(prefix, "float" | "std::float")
+    {
+      let allowed = if prefix == "std::float" {
+        self.is_std_mod_for_direct_call("std::float")
+      } else {
+        self.loaded_module_prefixes.contains_key("float")
+          || self.current_checking_module.as_deref() == Some("std::float")
+          || self
+            .current_checking_module
+            .as_deref()
+            .and_then(|cm| self.module_imports.get(cm))
+            .is_some_and(|s| s.imported_modules.contains("std::float"))
+      };
+      if !allowed {
+        return None;
+      }
       return self.try_check_float_method_call(name, method, args, expected, span);
     }
 

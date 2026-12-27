@@ -145,6 +145,57 @@ pub fn load_traits_source() -> Result<String, String> {
   Ok(STDLIB_TRAITS.to_string())
 }
 
+/// Resolves the longest valid `std::...` module prefix from `segments` against
+/// `GOB_STDLIB_DIR` (if set and non-empty) and the sorted embedded [`STDLIB_MODULES`].
+///
+/// - When `allow_full_module` is `false` (value/type/pattern positions), checks prefix lengths
+///   from `segments.len() - 1` down to `2` so at least one item segment remains.
+/// - When `allow_full_module` is `true` (`use` positions), starts at `segments.len()`.
+/// - Returns `Ok(Some((canonical_mod_path, prefix_len)))` on the first hit, `Ok(None)` if no
+///   prefix matches, or `Err(msg)` if a matching `GOB_STDLIB_DIR` file exists on disk with an
+///   I/O or metadata error (never silently swallowed).
+pub fn resolve_std_module_prefix(segments: &[String], allow_full_module: bool) -> Result<Option<(String, usize)>, String> {
+  if segments.is_empty() || segments[0] != "std" {
+    return Ok(None);
+  }
+  let max_len = if allow_full_module {
+    segments.len()
+  } else {
+    segments.len().saturating_sub(1)
+  };
+  if max_len < 2 {
+    return Ok(None);
+  }
+  let override_dir = stdlib_dir_override();
+  for m in (2..=max_len).rev() {
+    let cand = segments[..m].join("::");
+    if cand == "std::prelude" || cand == "std::traits" {
+      continue;
+    }
+    let Some(rel) = stdlib_rel_path_for_module(&cand) else {
+      continue;
+    };
+    if let Some(ref dir) = override_dir {
+      let path = dir.join(&rel);
+      match fs::metadata(&path) {
+        Ok(meta) if meta.is_file() => return Ok(Some((cand, m))),
+        Ok(_) => {}
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(e) => {
+          return Err(format!(
+            "failed to stat stdlib module `{cand}` at `{}`: {e}",
+            path.display()
+          ));
+        }
+      }
+    }
+    if STDLIB_MODULES.binary_search_by_key(&cand.as_str(), |&(p, _)| p).is_ok() {
+      return Ok(Some((cand, m)));
+    }
+  }
+  Ok(None)
+}
+
 /// Loads a `std::*` module source by canonical module path (e.g. `"std::cmdopt"`, `"std::a::b"`).
 ///
 /// Resolution priority:

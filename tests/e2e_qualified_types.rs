@@ -134,21 +134,29 @@ fn main() with(Io) {
 
 #[test]
 fn typeck_diagnostics_for_unimported_missing_and_impl_qualified_types() {
-  // 1. Unimported full path gives actionable import hint (NOT `unknown primitive type`).
-  let unimported = r#"
+  // 1. Under Option B, `use`-free `std::collections::bitset::BitSet` resolves directly,
+  //    while short `bitset::BitSet` and unqualified `BitSet` stay rejected.
+  let direct_std = r#"
 type Sieve = (bits: std::collections::bitset::BitSet);
 fn main() {}
 "#;
-  let ast = parse_source("unimported.gob", unimported).expect("parse ok");
-  let errs = check_program("unimported.gob", unimported, &ast).expect_err("unimported path must fail");
+  let ast = parse_source("direct_std.gob", direct_std).expect("parse ok");
+  check_program("direct_std.gob", direct_std, &ast).expect("use-free std::collections::bitset::BitSet must resolve under Option B");
+
+  let short_unimp = r#"
+type Sieve = (bits: bitset::BitSet);
+fn main() {}
+"#;
+  let ast_su = parse_source("short_unimp.gob", short_unimp).expect("parse ok");
+  let errs = check_program("short_unimp.gob", short_unimp, &ast_su).expect_err("unimported short bitset::BitSet must fail");
   assert!(
     errs.iter().any(|e| {
       e.error_code == E0203_UNDEFINED_SYMBOL
         && !e.message.contains("unknown primitive type")
         && e.hint.as_deref().is_some_and(|h| {
-          h.contains("use std::collections::bitset;")
+          h.contains("use bitset;")
             && h.contains("bitset::BitSet")
-            && h.contains("use std::collections::bitset::BitSet;")
+            && h.contains("use bitset::BitSet;")
         })
     }),
     "unexpected diagnostic for unimported qualified type: {}",

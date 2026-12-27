@@ -3642,6 +3642,76 @@ impl<'a> Parser<'a> {
     res
   }
 
+  #[inline(never)]
+  fn parse_qualified_lower_pattern(&mut self, first: String, start: Span) -> Result<Pattern, ()> {
+    let mut segments = vec![first];
+    let mut last_span = start;
+    while self.eat(&TokenKind::ColonColon) {
+      let next = self.current().clone();
+      match next.kind {
+        TokenKind::LowerIdent(seg) => {
+          segments.push(seg);
+          last_span = next.span;
+          self.advance();
+        }
+        TokenKind::UpperIdent(seg) => {
+          segments.push(seg);
+          last_span = next.span;
+          self.advance();
+        }
+        _ => {
+          let diag = self
+            .error(
+              E0101_UNEXPECTED_TOKEN,
+              format!("expected identifier after `::` in pattern, found {}", next.kind.description()),
+              next.span,
+            )
+            .with_expected("module segment or `PascalCase` enum variant")
+            .with_actual(next.kind.description());
+          self.diagnostics.push(diag);
+          return Err(());
+        }
+      }
+    }
+    let last = segments.pop().expect("qualified pattern has at least 2 segments");
+    if !last.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
+      let full = format!("{}::{last}", segments.join("::"));
+      let diag = self
+        .error(
+          E0101_UNEXPECTED_TOKEN,
+          format!("expected a `PascalCase` enum variant at the end of pattern path `{full}`"),
+          last_span,
+        )
+        .with_expected("`PascalCase` enum variant")
+        .with_actual(format!("`{last}`"))
+        .with_hint(format!(
+          "Match patterns must end with an enum variant name, e.g. `{}::EnumName::Variant`.",
+          segments.join("::")
+        ));
+      self.diagnostics.push(diag);
+      return Err(());
+    }
+    let mut args = Vec::new();
+    let mut end = last_span;
+    if self.eat(&TokenKind::LParen) {
+      while !self.at(&TokenKind::RParen) && !self.at(&TokenKind::Eof) {
+        args.push(self.parse_pattern()?);
+        if !self.eat(&TokenKind::Comma) {
+          break;
+        }
+      }
+      end = self.expect(&TokenKind::RParen)?.span;
+    }
+    Ok(Pattern {
+      kind: PatternKind::Enum {
+        enum_name: segments.join("::"),
+        variant_name: last,
+        args,
+      },
+      span: start.merge(end),
+    })
+  }
+
   fn parse_pattern(&mut self) -> Result<Pattern, ()> {
     let cur = self.current().clone();
     match cur.kind {
@@ -3654,6 +3724,9 @@ impl<'a> Parser<'a> {
       }
       TokenKind::LowerIdent(name) => {
         self.advance();
+        if self.at(&TokenKind::ColonColon) {
+          return self.parse_qualified_lower_pattern(name, cur.span);
+        }
         Ok(Pattern {
           kind: PatternKind::Var(name),
           span: cur.span,

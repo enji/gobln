@@ -11,7 +11,8 @@ use gobln_syntax::diagnostic::{
   E0209_INVALID_CONVERSION, E0303_UNSATISFIED_TRAIT_BOUND, E0501_TYPED_HOLE,
 };
 use gobln_syntax::stdlib::{
-  load_prelude_source, load_stdlib_module_source, stdlib_display_path_for_module, stdlib_module_path_for_file,
+  load_prelude_source, load_stdlib_module_source, resolve_std_module_prefix, stdlib_display_path_for_module,
+  stdlib_module_path_for_file,
 };
 use gobln_syntax::{LineIndex, Span, parse_stdlib_source};
 
@@ -113,8 +114,13 @@ pub(crate) struct TypeChecker<'a> {
   pub(crate) imported_enum_variants: HashMap<String, (String, String)>,
   /// HTML DSL element builder functions imported from `std.html` (`div`, `h2`, `text`, ...).
   pub(crate) html_imported: HashSet<String>,
-  /// Whether `std.math` has been loaded (enabling `Math.<builtin>` / `math.<builtin>` / `std.math.<builtin>`).
+  /// Whether `std.math` has been loaded via `use` (enabling `math::<builtin>` / `std::math::<builtin>`).
   pub(crate) math_loaded: bool,
+  /// Canonical `std::...` modules lazily loaded for `use`-free direct qualified references (Option B).
+  /// Never exposes short leaf module names, unqualified items, or sibling symbols into user scope.
+  pub(crate) implicit_std_modules: HashSet<String>,
+  /// Spans already diagnosed as unknown `std::` module during pre-scan (prevents duplicate errors).
+  pub(crate) missing_std_spans: HashSet<Span>,
   /// Math `builtin fn` names selectively imported into unqualified lexical scope from `std.math`.
   pub(crate) math_imported: HashSet<String>,
   /// String `builtin fn` names selectively imported into unqualified lexical scope from `std.string`.
@@ -276,6 +282,8 @@ impl<'a> TypeChecker<'a> {
       imported_enum_variants: HashMap::new(),
       html_imported: HashSet::new(),
       math_loaded: false,
+      implicit_std_modules: HashSet::new(),
+      missing_std_spans: HashSet::new(),
       math_imported: HashSet::new(),
       string_imported: HashSet::new(),
       bigint_imported: HashSet::new(),
@@ -555,6 +563,14 @@ impl<'a> TypeChecker<'a> {
   fn check_forbidden_shadow(&mut self, name: &str, binding_kind: &str, span: Span, is_match_pattern: bool) -> bool {
     if name == "_" || name.starts_with("__") {
       return false;
+    }
+    if name == "std" {
+      self.diagnostics.push(self.diag(
+        E0204_DUPLICATE_DEFINITION,
+        format!("{binding_kind} `std` cannot shadow reserved root namespace `std`"),
+        span,
+      ));
+      return true;
     }
     if self.lookup_const_in_scope(name).is_some() {
       let mut d = self.diag(
@@ -1073,6 +1089,14 @@ impl<'a> TypeChecker<'a> {
       let Item::Mod(m) = it else {
         continue;
       };
+      if m.name == "std" {
+        self.diagnostics.push(self.diag(
+          E0204_DUPLICATE_DEFINITION,
+          "module name `std` cannot shadow reserved root namespace `std`".to_string(),
+          m.name_span,
+        ));
+        continue;
+      }
       let canon_mod = format!("{parent_mod}::{}", m.name);
 
       // Collision 1: Duplicate inline `mod <name>` inside the same parent module.
@@ -1394,7 +1418,15 @@ impl<'a> TypeChecker<'a> {
               }
               UseKind::Qualified { alias } => {
                 if let Some(al) = alias {
-                  self.module_aliases.insert(al.clone(), full_mod_path.clone());
+                  if al == "std" {
+                    self.diagnostics.push(self.diag(
+                      E0204_DUPLICATE_DEFINITION,
+                      "import alias `std` cannot shadow reserved root namespace `std`".to_string(),
+                      u.span,
+                    ));
+                  } else {
+                    self.module_aliases.insert(al.clone(), full_mod_path.clone());
+                  }
                 }
                 (true, Vec::new())
               }
@@ -1494,7 +1526,13 @@ impl<'a> TypeChecker<'a> {
           }
         };
         if let UseKind::Qualified { alias: Some(alias) } = &u.kind {
-          if is_module_import {
+          if alias == "std" {
+            self.diagnostics.push(self.diag(
+              E0204_DUPLICATE_DEFINITION,
+              "import alias `std` cannot shadow reserved root namespace `std`".to_string(),
+              u.span,
+            ));
+          } else if is_module_import {
             self.module_aliases.insert(alias.clone(), mod_segments.join("::"));
           } else if let Some(target) = u.path.last() {
             self.type_aliases.insert(alias.clone(), target.clone());
@@ -1724,6 +1762,20 @@ impl<'a> TypeChecker<'a> {
         }
       }
     }
+
+    // 7. Option B: Pre-scan root program, loaded local modules, and inline modules for `use`-free
+    //    `std::...` qualified references, loading matched modules privately into `inline_decls`
+    //    (keyed strictly by canonical `"std::..."` path; no short aliases, no unqualified symbols,
+    //    and `Item::Test(_)` remains skipped).
+    let mut scan_roots: Vec<&[Item]> = vec![&program.items];
+    for im in &inline_decls {
+      scan_roots.push(&im.items);
+    }
+    let mut std_refs: Vec<(Vec<String>, Span)> = Vec::new();
+    for items in scan_roots {
+      Self::collect_std_paths_in_items(items, &mut std_refs);
+    }
+    self.load_implicit_std_modules(&mut state, std_refs, &mut inline_decls, &mut local_module_impls);
 
     local_module_impls.extend(state.local_module_impls);
     (
@@ -2081,7 +2133,13 @@ impl<'a> TypeChecker<'a> {
 
     // Apply aliases and import-scope bindings.
     if let Some(al) = alias_opt {
-      if is_module_import {
+      if al == "std" {
+        self.diagnostics.push(self.diag(
+          E0204_DUPLICATE_DEFINITION,
+          "import alias `std` cannot shadow reserved root namespace `std`".to_string(),
+          u.span,
+        ));
+      } else if is_module_import {
         if importer_mod.is_none() {
           self.module_aliases.insert(al, mod_path.clone());
         }
@@ -2653,6 +2711,14 @@ impl<'a> TypeChecker<'a> {
       match item {
         Item::Extern(ext) => self.register_extern_block(ext),
         Item::Fn(f) => {
+          if f.name == "std" {
+            self.diagnostics.push(self.diag(
+              E0204_DUPLICATE_DEFINITION,
+              "function name `std` cannot shadow reserved root namespace `std`".to_string(),
+              f.span,
+            ));
+            continue;
+          }
           if f.type_params.is_empty() {
             if let Some(id) = self.register_fn_sig(f, false) {
               user_fns_to_check.push((f.clone(), id, None));
@@ -3308,11 +3374,69 @@ impl<'a> TypeChecker<'a> {
     }
   }
 
+  pub(crate) fn is_std_mod_for_direct_call(&self, mod_path: &str) -> bool {
+    matches!(
+      mod_path,
+      "std::collections::vec" | "std::collections::array" | "std::collections::slice" | "std::string" | "std::hasher"
+    ) || self.implicit_std_modules.contains(mod_path)
+      || self.loaded_module_prefixes.get(mod_path).is_some_and(|m| m == mod_path)
+      || self.current_checking_module.as_deref() == Some(mod_path)
+      || self
+        .current_checking_module
+        .as_deref()
+        .and_then(|cm| self.module_imports.get(cm))
+        .is_some_and(|s| s.imported_modules.contains(mod_path))
+  }
+
   pub(crate) fn resolve_qualified_type_target(&mut self, name: &str, span: Span) -> Option<(Option<String>, String)> {
     let Some((raw_mod_part, type_part)) = name.rsplit_once("::") else {
       return Some((None, self.resolve_alias(name).to_string()));
     };
-    let Some(canon_mod) = self.resolve_module_prefix_in_scope(raw_mod_part) else {
+    let resolved_mod = if name.starts_with("std::") {
+      let segs: Vec<String> = name.split("::").map(str::to_string).collect();
+      if segs.len() < 3 {
+        if self.missing_std_spans.insert(span) {
+          self.diagnostics.push(self.diag(
+            E0203_UNDEFINED_SYMBOL,
+            format!("`{name}` is a standard library module, not a type"),
+            span,
+          ));
+        }
+        return None;
+      }
+      match resolve_std_module_prefix(&segs, false) {
+        Ok(Some((cand, m))) if m == segs.len() - 1 && self.is_std_mod_for_direct_call(&cand) => Some(cand),
+        Ok(Some((cand, _))) => {
+          if self.missing_std_spans.insert(span) {
+            self.diagnostics.push(self.diag(
+              E0203_UNDEFINED_SYMBOL,
+              format!("type `{type_part}` was not found in module `{cand}`"),
+              span,
+            ));
+          }
+          return None;
+        }
+        Ok(None) => {
+          if !self.missing_std_spans.contains(&span) {
+            self.diagnostics.push(self.diag(
+              E0203_UNDEFINED_SYMBOL,
+              format!("unknown standard library module `{raw_mod_part}`"),
+              span,
+            ));
+          }
+          return None;
+        }
+        Err(err) => {
+          if !self.missing_std_spans.contains(&span) {
+            self.diagnostics.push(self.diag(E0208_INVALID_OPERATION, err, span));
+          }
+          return None;
+        }
+      }
+    } else {
+      self.resolve_module_prefix_in_scope(raw_mod_part)
+    };
+    let Some(canon_mod) = resolved_mod else {
       let leaf = raw_mod_part.rsplit("::").next().unwrap_or(raw_mod_part);
       self.diagnostics.push(
         self
@@ -3322,7 +3446,7 @@ impl<'a> TypeChecker<'a> {
             span,
           )
           .with_hint(format!(
-            "Import the module first with `use {raw_mod_part};` and write `{leaf}.{type_part}`, or import the type directly with `use {name};` and write `{type_part}`."
+            "Import the module first with `use {raw_mod_part};` and write `{leaf}::{type_part}`, or import the type directly with `use {name};` and write `{type_part}`."
           )),
       );
       return None;
@@ -4895,6 +5019,9 @@ impl<'a> TypeChecker<'a> {
   #[inline(never)]
   fn check_path_expr(&mut self, segments: &[String], span: Span) -> TypedExpr {
     let joined = segments.join("::");
+    if segments.first().map(String::as_str) == Some("std") {
+      return self.check_std_path_expr(segments, &joined, span);
+    }
     if let Some((raw_mod_part, const_name)) = joined.rsplit_once("::") {
       let mod_part = self
         .resolve_inline_module_prefix_in_scope(raw_mod_part)
@@ -5757,7 +5884,7 @@ impl<'a> TypeChecker<'a> {
   }
 
   fn is_known_module_prefix(&self, mod_part: &str) -> bool {
-    self.resolve_module_prefix_in_scope(mod_part).is_some()
+    self.resolve_module_prefix_in_scope(mod_part).is_some() || self.implicit_std_modules.contains(mod_part)
   }
 
   fn is_static_namespace_head(&self, head: &str) -> bool {
@@ -5882,6 +6009,12 @@ impl<'a> TypeChecker<'a> {
         n.clone()
       }
       ExprKind::Path(segments) => {
+        if segments.first().map(String::as_str) == Some("std") {
+          match self.resolve_std_call_callee(segments, type_args, args, arg_labels, expected, callee.span, span) {
+            Ok(name) => name,
+            Err(ret) => return ret,
+          }
+        } else {
         let joined = segments.join("::");
         if let Some((raw_mod_part, func_part)) = joined.rsplit_once("::") {
           let mod_part = self
@@ -5932,6 +6065,7 @@ impl<'a> TypeChecker<'a> {
           }
         } else {
           joined
+        }
         }
       }
       ExprKind::FieldAccess { base, field } => match self.check_call_field_access_callee(callee, base, field, type_args, args, arg_labels, expected, span) {
@@ -6667,6 +6801,10 @@ impl<'a> TypeChecker<'a> {
     let mut typed_args = Vec::with_capacity(args.len());
     for (p, arg) in gdecl.params.iter().zip(args.iter()) {
       let prev_tp = self.current_type_params.clone();
+      let prev_mod = self.current_checking_module.clone();
+      if let Some(m) = owner_mod {
+        self.current_checking_module = Some(m.to_string());
+      }
       for gp in &gdecl.type_params {
         self.current_type_params.insert(
           gp.name.clone(),
@@ -6679,6 +6817,7 @@ impl<'a> TypeChecker<'a> {
       }
       let p_template = self.resolve_type_expr(&p.ty);
       self.current_type_params = prev_tp;
+      self.current_checking_module = prev_mod;
 
       let exp_ty = self.resolve_ty(&p_with_subst);
       let exp_owned = if self.ty_contains_type_param(&exp_ty) {
@@ -6705,6 +6844,10 @@ impl<'a> TypeChecker<'a> {
         }
       }
       let prev_tp2 = self.current_type_params.clone();
+      let prev_mod2 = self.current_checking_module.clone();
+      if let Some(m) = owner_mod {
+        self.current_checking_module = Some(m.to_string());
+      }
       for gp in &gdecl.type_params {
         self.current_type_params.insert(
           gp.name.clone(),
@@ -6713,6 +6856,7 @@ impl<'a> TypeChecker<'a> {
       }
       let concrete_p = self.resolve_type_expr(&p.ty);
       self.current_type_params = prev_tp2;
+      self.current_checking_module = prev_mod2;
       let concrete_p = self.resolve_ty(&concrete_p);
       if !self.ty_contains_type_param(&concrete_p) {
         self.expect_ty_match(
@@ -6730,11 +6874,16 @@ impl<'a> TypeChecker<'a> {
       && gdecl.type_params.iter().any(|gp| !subst.contains_key(&gp.name))
     {
       let prev_tp = self.current_type_params.clone();
+      let prev_mod = self.current_checking_module.clone();
+      if let Some(m) = owner_mod {
+        self.current_checking_module = Some(m.to_string());
+      }
       for gp in &gdecl.type_params {
         self.current_type_params.insert(gp.name.clone(), Ty::TypeParam(gp.name.clone()));
       }
       let ret_template = self.resolve_type_expr(&gdecl.ret_type);
       self.current_type_params = prev_tp;
+      self.current_checking_module = prev_mod;
       let mut inferred_ret = HashMap::new();
       let exp_resolved = self.resolve_ty(exp_ty);
       infer_type_params(&ret_template, &exp_resolved, &self.structs, &self.enums, &mut inferred_ret);
@@ -6971,6 +7120,11 @@ impl<'a> TypeChecker<'a> {
         }
       }
       ExprKind::Path(segments) => {
+        if segments.first().map(String::as_str) == Some("std") {
+          if let Some(lam) = self.try_resolve_std_traversal_callback(segments, &param_tys, expected_ret, fn_arg.span, op_name) {
+            return Some(lam);
+          }
+        }
         let joined = segments.join("::");
         if let Some((prefix, field)) = joined.rsplit_once("::") {
           if let Some(&fid) = self.qualified_type_fns.get(&(prefix.to_string(), field.to_string())) {
@@ -9859,10 +10013,12 @@ impl<'a> TypeChecker<'a> {
 
   #[inline(never)]
   fn try_check_math_intrinsic(&mut self, name: &str, args: &[Expr], span: Span) -> Option<TypedExpr> {
-    let bare = if let Some(rest) = name
-      .strip_prefix("math::")
-      .or_else(|| name.strip_prefix("std::math::"))
-    {
+    let bare = if let Some(rest) = name.strip_prefix("std::math::") {
+      if !self.is_std_mod_for_direct_call("std::math") {
+        return None;
+      }
+      rest
+    } else if let Some(rest) = name.strip_prefix("math::") {
       let mod_imported_math = self
         .current_checking_module
         .as_deref()
@@ -10609,12 +10765,54 @@ impl<'a> TypeChecker<'a> {
       .map(|rest| format!("array::{rest}"))
       .or_else(|| name.strip_prefix("std::collections::vec::").map(|rest| format!("vec::{rest}")))
       .or_else(|| name.strip_prefix("std::collections::slice::").map(|rest| format!("slice::{rest}")))
-      .or_else(|| name.strip_prefix("std::collections::arena::").map(|rest| format!("arena::{rest}")))
-      .or_else(|| name.strip_prefix("std::collections::deque::").map(|rest| format!("deque::{rest}")))
-      .or_else(|| name.strip_prefix("std::collections::heap::").map(|rest| format!("heap::{rest}")))
-      .or_else(|| name.strip_prefix("std::collections::nonempty::").map(|rest| format!("nonempty::{rest}")))
-      .or_else(|| name.strip_prefix("std::collections::sorted_map::").map(|rest| format!("sorted_map::{rest}")))
-      .or_else(|| name.strip_prefix("std::collections::grid::").map(|rest| format!("grid::{rest}")))
+      .or_else(|| {
+        name
+          .strip_prefix("std::collections::arena::")
+          .filter(|_| self.is_std_mod_for_direct_call("std::collections::arena"))
+          .map(|rest| format!("arena::{rest}"))
+      })
+      .or_else(|| {
+        name
+          .strip_prefix("std::collections::deque::")
+          .filter(|_| self.is_std_mod_for_direct_call("std::collections::deque"))
+          .map(|rest| format!("deque::{rest}"))
+      })
+      .or_else(|| {
+        name
+          .strip_prefix("std::collections::heap::")
+          .filter(|_| self.is_std_mod_for_direct_call("std::collections::heap"))
+          .map(|rest| format!("heap::{rest}"))
+      })
+      .or_else(|| {
+        name
+          .strip_prefix("std::collections::nonempty::")
+          .filter(|_| self.is_std_mod_for_direct_call("std::collections::nonempty"))
+          .map(|rest| format!("nonempty::{rest}"))
+      })
+      .or_else(|| {
+        name
+          .strip_prefix("std::collections::sorted_map::")
+          .filter(|_| self.is_std_mod_for_direct_call("std::collections::sorted_map"))
+          .map(|rest| format!("sorted_map::{rest}"))
+      })
+      .or_else(|| {
+        name
+          .strip_prefix("std::collections::grid::")
+          .filter(|_| self.is_std_mod_for_direct_call("std::collections::grid"))
+          .map(|rest| format!("grid::{rest}"))
+      })
+      .or_else(|| {
+        name
+          .strip_prefix("std::collections::map::")
+          .filter(|_| self.is_std_mod_for_direct_call("std::collections::map"))
+          .map(|rest| format!("map::{rest}"))
+      })
+      .or_else(|| {
+        name
+          .strip_prefix("std::collections::set::")
+          .filter(|_| self.is_std_mod_for_direct_call("std::collections::set"))
+          .map(|rest| format!("set::{rest}"))
+      })
       .or_else(|| name.strip_prefix("std::map::").map(|rest| format!("map::{rest}")))
       .or_else(|| name.strip_prefix("std::set::").map(|rest| format!("set::{rest}")));
     let name = normalized_name.as_deref().unwrap_or(name);
@@ -12988,7 +13186,10 @@ impl<'a> TypeChecker<'a> {
     }
 
     let resolved_enum = self.resolve_alias(enum_name).to_string();
-    let enum_id = if let Some(TypeSymbol::Enum(id)) = self.lookup_type_symbol_in_scope(&resolved_enum) {
+    let enum_id = if resolved_enum.starts_with("std::") {
+      let exp_ty = expected.cloned().unwrap_or(Ty::Unknown);
+      self.resolve_std_enum_in_pattern(&resolved_enum, variant_name, &exp_ty, span)
+    } else if let Some(TypeSymbol::Enum(id)) = self.lookup_type_symbol_in_scope(&resolved_enum) {
       Some(id)
     } else if self.lookup_generic_enum_in_scope(&resolved_enum).is_some()
       && let Some(Ty::Enum(eid)) = expected
@@ -12999,9 +13200,11 @@ impl<'a> TypeChecker<'a> {
       None
     };
     let Some(enum_id) = enum_id else {
-      self
-        .diagnostics
-        .push(self.diag(E0203_UNDEFINED_SYMBOL, format!("undefined enum type `{enum_name}`"), span));
+      if !self.missing_std_spans.contains(&span) && !resolved_enum.starts_with("std::") {
+        self
+          .diagnostics
+          .push(self.diag(E0203_UNDEFINED_SYMBOL, format!("undefined enum type `{enum_name}`"), span));
+      }
       return self.err_expr(span);
     };
 
@@ -13265,6 +13468,12 @@ impl<'a> TypeChecker<'a> {
       d = d.with_hint("did you mean `get_or` (or `Option::get_or` / `Result::get_or`)?");
     } else if matches!(fn_name, "unwrap_or_else" | "Option::unwrap_or_else" | "Result::unwrap_or_else") {
       d = d.with_hint("did you mean `get_or_else` (or `Option::get_or_else` / `Result::get_or_else`)?");
+    } else if let Some((mod_prefix, _)) = fn_name.rsplit_once("::")
+      && !fn_name.starts_with("std::")
+    {
+      d = d.with_hint(format!(
+        "Local modules require an explicit import. Try `use {mod_prefix};`."
+      ));
     } else if let Some(m) = adl_module {
       d = d.with_hint(format!(
         "Not found in lexical scope or as a public first-argument operation in `{m}`."
@@ -13380,9 +13589,14 @@ impl<'a> TypeChecker<'a> {
       .get(&def_mod)
       .and_then(|m| m.get(fn_name))
       .cloned()
-      && gdecls.iter().any(|g| self.generic_first_param_matches(g, arg0_ty))
     {
-      return true;
+      let prev_mod = self.current_checking_module.clone();
+      self.current_checking_module = Some(def_mod.clone());
+      let matched = gdecls.iter().any(|g| self.generic_first_param_matches(g, arg0_ty));
+      self.current_checking_module = prev_mod;
+      if matched {
+        return true;
+      }
     }
     false
   }
@@ -13520,11 +13734,14 @@ impl<'a> TypeChecker<'a> {
       .copied()
       .filter(|&fid| self.fn_sigs[fid.0].params.first().is_some_and(|(_, t)| *t == arg0_ty))
       .collect();
+    let prev_mod = self.current_checking_module.clone();
+    self.current_checking_module = Some(def_mod.clone());
     let matched_gen: Vec<FnDecl> = pub_gen_all
       .iter()
       .filter(|g| self.generic_first_param_matches(g, &arg0_ty))
       .cloned()
       .collect();
+    self.current_checking_module = prev_mod;
 
     let total = matched_mono.len() + matched_gen.len();
     if total == 1 {
@@ -14772,7 +14989,9 @@ impl<'a> TypeChecker<'a> {
         if enum_name == "Step" {
           return self.check_step_pattern(variant_name, args, expected_ty, span);
         }
-        let enum_id = if let Some(TypeSymbol::Enum(id)) = self.lookup_type_symbol_in_scope(enum_name) {
+        let enum_id = if enum_name.starts_with("std::") {
+          self.resolve_std_enum_in_pattern(enum_name, variant_name, expected_ty, span)
+        } else if let Some(TypeSymbol::Enum(id)) = self.lookup_type_symbol_in_scope(enum_name) {
           Some(id)
         } else if self.lookup_generic_enum_in_scope(enum_name).is_some()
           && let Ty::Enum(eid) = expected_ty
@@ -14783,11 +15002,13 @@ impl<'a> TypeChecker<'a> {
           None
         };
         let Some(enum_id) = enum_id else {
-          self.diagnostics.push(self.diag(
-            E0203_UNDEFINED_SYMBOL,
-            format!("undefined enum `{enum_name}` in pattern"),
-            span,
-          ));
+          if !self.missing_std_spans.contains(&span) && !enum_name.starts_with("std::") {
+            self.diagnostics.push(self.diag(
+              E0203_UNDEFINED_SYMBOL,
+              format!("undefined enum `{enum_name}` in pattern"),
+              span,
+            ));
+          }
           return TypedPattern {
             kind: TypedPatternKind::Wildcard,
             ty: Ty::Error,
@@ -15659,6 +15880,739 @@ fn builtin_adl_target(ty: &Ty, fn_name: &str) -> Option<(&'static str, &'static 
   methods.contains(&fn_name).then_some((std_mod, prefix))
 }
 
+impl TypeChecker<'_> {
+  // ===== Option B: `use`-free `std::` qualified direct reference helpers =====
+
+  fn collect_std_paths_in_items(items: &[Item], out: &mut Vec<(Vec<String>, Span)>) {
+    for it in items {
+      match it {
+        Item::Fn(f) => {
+          for p in &f.params {
+            Self::collect_std_paths_in_type(&p.ty, out);
+          }
+          Self::collect_std_paths_in_type(&f.ret_type, out);
+          for e in &f.effects {
+            Self::collect_std_paths_in_effect(e, out);
+          }
+          for r in &f.requires {
+            Self::collect_std_paths_in_expr(r, out);
+          }
+          for en in &f.ensures {
+            Self::collect_std_paths_in_expr(en, out);
+          }
+          Self::collect_std_paths_in_block(&f.body, out);
+        }
+        Item::Const(c) => {
+          Self::collect_std_paths_in_type(&c.ty, out);
+          Self::collect_std_paths_in_expr(&c.value, out);
+        }
+        Item::Type(t) => {
+          for f in &t.fields {
+            Self::collect_std_paths_in_type(&f.ty, out);
+            if let Some(d) = &f.default {
+              Self::collect_std_paths_in_expr(d, out);
+            }
+          }
+        }
+        Item::Enum(e) => {
+          for v in &e.variants {
+            for p in &v.payloads {
+              Self::collect_std_paths_in_type(&p.ty, out);
+            }
+          }
+        }
+        Item::Mod(m) => {
+          Self::collect_std_paths_in_items(&m.items, out);
+        }
+        Item::Impl(imp) => {
+          Self::collect_std_paths_in_type(&imp.target_type, out);
+          for m in &imp.methods {
+            for p in &m.params {
+              Self::collect_std_paths_in_type(&p.ty, out);
+            }
+            Self::collect_std_paths_in_type(&m.ret_type, out);
+            for e in &m.effects {
+              Self::collect_std_paths_in_effect(e, out);
+            }
+            Self::collect_std_paths_in_block(&m.body, out);
+          }
+        }
+        Item::Effect(ed) => {
+          for op in &ed.ops {
+            for p in &op.params {
+              Self::collect_std_paths_in_type(&p.ty, out);
+            }
+            Self::collect_std_paths_in_type(&op.ret_type, out);
+            for e in &op.effects {
+              Self::collect_std_paths_in_effect(e, out);
+            }
+          }
+        }
+        Item::EffectAlias(ea) => {
+          for e in &ea.members {
+            Self::collect_std_paths_in_effect(e, out);
+          }
+        }
+        Item::Extern(ext) => {
+          for f in &ext.fns {
+            for p in &f.params {
+              Self::collect_std_paths_in_type(&p.ty, out);
+            }
+            Self::collect_std_paths_in_type(&f.ret_type, out);
+          }
+        }
+        Item::Test(td) => {
+          Self::collect_std_paths_in_block(&td.body, out);
+        }
+        Item::Use(_) | Item::BuiltinFn(_) | Item::BuiltinTrait(_) => {}
+      }
+    }
+  }
+
+  fn collect_std_paths_in_effect(e: &gobln_syntax::ast::EffectRef, out: &mut Vec<(Vec<String>, Span)>) {
+    if e.name.starts_with("std::") {
+      out.push((e.name.split("::").map(str::to_string).collect(), e.span));
+    }
+    for arg in &e.args {
+      Self::collect_std_paths_in_type(arg, out);
+    }
+  }
+
+  fn collect_std_paths_in_type(te: &TypeExpr, out: &mut Vec<(Vec<String>, Span)>) {
+    match &te.kind {
+      TypeExprKind::Named { name, args } => {
+        if name.starts_with("std::") {
+          out.push((name.split("::").map(str::to_string).collect(), te.span));
+        }
+        for a in args {
+          Self::collect_std_paths_in_type(a, out);
+        }
+      }
+      TypeExprKind::Tuple(elems) => {
+        for e in elems {
+          Self::collect_std_paths_in_type(e, out);
+        }
+      }
+      TypeExprKind::Fn { params, ret, effects } => {
+        for p in params {
+          Self::collect_std_paths_in_type(p, out);
+        }
+        Self::collect_std_paths_in_type(ret, out);
+        for ef in effects {
+          Self::collect_std_paths_in_effect(ef, out);
+        }
+      }
+      TypeExprKind::Unit | TypeExprKind::Never | TypeExprKind::Prim(_) | TypeExprKind::ConstInt(_) => {}
+    }
+  }
+
+  fn collect_std_paths_in_pattern(pat: &Pattern, out: &mut Vec<(Vec<String>, Span)>) {
+    match &pat.kind {
+      PatternKind::Tuple(elems) => {
+        for e in elems {
+          Self::collect_std_paths_in_pattern(e, out);
+        }
+      }
+      PatternKind::Enum {
+        enum_name,
+        variant_name,
+        args,
+      } => {
+        if enum_name.starts_with("std::") {
+          let mut segs: Vec<String> = enum_name.split("::").map(str::to_string).collect();
+          segs.push(variant_name.clone());
+          out.push((segs, pat.span));
+        }
+        for a in args {
+          Self::collect_std_paths_in_pattern(a, out);
+        }
+      }
+      _ => {}
+    }
+  }
+
+  fn collect_std_paths_in_block(block: &Block, out: &mut Vec<(Vec<String>, Span)>) {
+    for stmt in &block.stmts {
+      match stmt {
+        Stmt::Let { pattern, ty, value, .. } => {
+          Self::collect_std_paths_in_pattern(pattern, out);
+          if let Some(t) = ty {
+            Self::collect_std_paths_in_type(t, out);
+          }
+          Self::collect_std_paths_in_expr(value, out);
+        }
+        Stmt::Expr { expr, .. } => Self::collect_std_paths_in_expr(expr, out),
+        Stmt::Guard { cond, .. } => Self::collect_std_paths_in_expr(cond, out),
+        Stmt::Fn(f) => {
+          for p in &f.params {
+            Self::collect_std_paths_in_type(&p.ty, out);
+          }
+          Self::collect_std_paths_in_type(&f.ret_type, out);
+          for e in &f.effects {
+            Self::collect_std_paths_in_effect(e, out);
+          }
+          Self::collect_std_paths_in_block(&f.body, out);
+        }
+      }
+    }
+    if let Some(tail) = &block.tail {
+      Self::collect_std_paths_in_expr(tail, out);
+    }
+  }
+
+  fn collect_std_paths_in_expr(expr: &Expr, out: &mut Vec<(Vec<String>, Span)>) {
+    match &expr.kind {
+      ExprKind::Path(segs) => {
+        if segs.first().map(String::as_str) == Some("std") {
+          out.push((segs.clone(), expr.span));
+        }
+      }
+      ExprKind::StringInterp(parts) => {
+        for p in parts {
+          if let InterpPart::Expr(inner) = p {
+            Self::collect_std_paths_in_expr(inner, out);
+          }
+        }
+      }
+      ExprKind::Lambda(lam) => {
+        for t in lam.param_tys.iter().flatten() {
+          Self::collect_std_paths_in_type(t, out);
+        }
+        if let Some(rt) = &lam.ret_type {
+          Self::collect_std_paths_in_type(rt, out);
+        }
+        Self::collect_std_paths_in_block(&lam.body, out);
+      }
+      ExprKind::Tuple(elems) | ExprKind::ArrayLit(elems) => {
+        for e in elems {
+          Self::collect_std_paths_in_expr(e, out);
+        }
+      }
+      ExprKind::Try(inner) | ExprKind::Unary { operand: inner, .. } => {
+        Self::collect_std_paths_in_expr(inner, out);
+      }
+      ExprKind::Return(Some(inner)) => Self::collect_std_paths_in_expr(inner, out),
+      ExprKind::Index { base, index } => {
+        Self::collect_std_paths_in_expr(base, out);
+        Self::collect_std_paths_in_expr(index, out);
+      }
+      ExprKind::Range { start, end, .. } => {
+        Self::collect_std_paths_in_expr(start, out);
+        Self::collect_std_paths_in_expr(end, out);
+      }
+      ExprKind::RangeFrom { start } => Self::collect_std_paths_in_expr(start, out),
+      ExprKind::EnumCtor { args, .. } => {
+        for a in args {
+          Self::collect_std_paths_in_expr(a, out);
+        }
+      }
+      ExprKind::TypeCtor { type_args, args, .. } => {
+        for ta in type_args {
+          Self::collect_std_paths_in_type(ta, out);
+        }
+        for a in args {
+          Self::collect_std_paths_in_expr(a, out);
+        }
+      }
+      ExprKind::Conv { target, expr: inner, .. } | ExprKind::Cast { expr: inner, target } => {
+        Self::collect_std_paths_in_type(target, out);
+        Self::collect_std_paths_in_expr(inner, out);
+      }
+      ExprKind::Binary { lhs, rhs, .. } => {
+        Self::collect_std_paths_in_expr(lhs, out);
+        Self::collect_std_paths_in_expr(rhs, out);
+      }
+      ExprKind::Call { callee, type_args, args, .. } => {
+        Self::collect_std_paths_in_expr(callee, out);
+        for ta in type_args {
+          Self::collect_std_paths_in_type(ta, out);
+        }
+        for a in args {
+          Self::collect_std_paths_in_expr(a, out);
+        }
+      }
+      ExprKind::FieldAccess { base, .. } | ExprKind::TupleIndex { base, .. } => {
+        Self::collect_std_paths_in_expr(base, out);
+      }
+      ExprKind::If { cond, then_branch, else_branch } => {
+        Self::collect_std_paths_in_expr(cond, out);
+        Self::collect_std_paths_in_block(then_branch, out);
+        Self::collect_std_paths_in_expr(else_branch, out);
+      }
+      ExprKind::Match { scrutinee, arms } => {
+        Self::collect_std_paths_in_expr(scrutinee, out);
+        for arm in arms {
+          Self::collect_std_paths_in_pattern(&arm.pattern, out);
+          if let Some(g) = &arm.guard {
+            Self::collect_std_paths_in_expr(g, out);
+          }
+          Self::collect_std_paths_in_expr(&arm.body, out);
+        }
+      }
+      ExprKind::Handle { body, arms } => {
+        Self::collect_std_paths_in_expr(body, out);
+        for arm in arms {
+          Self::collect_std_paths_in_expr(&arm.body, out);
+        }
+      }
+      ExprKind::Block(b) => Self::collect_std_paths_in_block(b, out),
+      ExprKind::IntLit(_, _)
+      | ExprKind::FloatLit(_, _)
+      | ExprKind::CharLit(_)
+      | ExprKind::BoolLit(_)
+      | ExprKind::StringLit(_)
+      | ExprKind::UnitLit
+      | ExprKind::Hole(_)
+      | ExprKind::Var(_)
+      | ExprKind::Return(None) => {}
+    }
+  }
+
+  #[inline(never)]
+  fn load_implicit_std_modules(
+    &mut self,
+    state: &mut StdLoadState,
+    initial_refs: Vec<(Vec<String>, Span)>,
+    inline_decls: &mut Vec<InlineModData>,
+    local_module_impls: &mut Vec<(String, gobln_syntax::ast::ImplDecl)>,
+  ) {
+    let mut queue: std::collections::VecDeque<(Vec<String>, Span)> = initial_refs.into_iter().collect();
+    while let Some((segs, span)) = queue.pop_front() {
+      if segs.len() < 3 || segs[0] != "std" {
+        continue;
+      }
+      let mod_path = match resolve_std_module_prefix(&segs, false) {
+        Ok(Some((m, _))) => m,
+        Ok(None) => {
+          if self.missing_std_spans.insert(span) {
+            let guessed = segs[..segs.len() - 1].join("::");
+            self.diagnostics.push(self.diag(
+              E0203_UNDEFINED_SYMBOL,
+              format!("unknown standard library module `{guessed}`"),
+              span,
+            ));
+          }
+          continue;
+        }
+        Err(err) => {
+          if self.missing_std_spans.insert(span) {
+            self.diagnostics.push(self.diag(E0208_INVALID_OPERATION, err, span));
+          }
+          continue;
+        }
+      };
+      if state.fully_loaded.contains(&mod_path) || !state.implicit_loaded.insert(mod_path.clone()) {
+        continue;
+      }
+      let Some(parsed) = self.load_std_module_parsed(state, &mod_path, span) else {
+        continue;
+      };
+      // Register strictly under canonical `std::...` path (no short leaf alias, no unqualified items).
+      self.implicit_std_modules.insert(mod_path.clone());
+      self.inline_modules.insert(mod_path.clone());
+      for it in &parsed.items {
+        if let Item::BuiltinFn(sig) = it {
+          self
+            .std_module_builtins
+            .entry(mod_path.clone())
+            .or_default()
+            .insert(sig.name.clone());
+        }
+      }
+
+      // Handle explicit `use std::...` inside this implicitly loaded stdlib module (scoped to `mod_path`).
+      for it in &parsed.items {
+        if let Item::Use(inner_u) = it
+          && inner_u.path.first().map(String::as_str) == Some("std")
+        {
+          self.resolve_std_use(state, inner_u, Some(&mod_path));
+        }
+      }
+
+      // Scan this stdlib module for transitive `use`-free `std::...` references.
+      let mut nested_refs = Vec::new();
+      Self::collect_std_paths_in_items(&parsed.items, &mut nested_refs);
+      for nr in nested_refs {
+        queue.push_back(nr);
+      }
+
+      // Collect items for `inline_decls` (skipping `Use`, `Test`, `BuiltinFn`, `BuiltinTrait`).
+      // Pragmatic trait-impl policy: `Item::Impl` blocks declared inside `std::mod` are for the
+      // module's own types (verified: `stdlib/path.gob:20` is the sole `impl` in `stdlib/`).
+      let mut scoped_items = Vec::new();
+      for it in parsed.items {
+        match it {
+          Item::Use(_) | Item::Test(_) | Item::BuiltinFn(_) | Item::BuiltinTrait(_) | Item::Mod(_) => {}
+          Item::Impl(imp) => {
+            local_module_impls.push((mod_path.clone(), imp));
+          }
+          other => scoped_items.push(other),
+        }
+      }
+      inline_decls.push(InlineModData {
+        canon_mod: mod_path,
+        items: scoped_items,
+      });
+    }
+  }
+
+  #[inline(never)]
+  fn check_std_path_expr(&mut self, segments: &[String], joined: &str, span: Span) -> TypedExpr {
+    if segments.len() < 3 {
+      if self.missing_std_spans.insert(span) {
+        self.diagnostics.push(self.diag(
+          E0203_UNDEFINED_SYMBOL,
+          format!("`{joined}` is a standard library module, not a value"),
+          span,
+        ));
+      }
+      return self.err_expr(span);
+    }
+    let (mod_part, prefix_len) = match resolve_std_module_prefix(segments, false) {
+      Ok(Some(res)) => res,
+      Ok(None) => {
+        if !self.missing_std_spans.contains(&span) {
+          let guessed = segments[..segments.len() - 1].join("::");
+          self.diagnostics.push(self.diag(
+            E0203_UNDEFINED_SYMBOL,
+            format!("unknown standard library module `{guessed}`"),
+            span,
+          ));
+        }
+        return self.err_expr(span);
+      }
+      Err(err) => {
+        if !self.missing_std_spans.contains(&span) {
+          self.diagnostics.push(self.diag(E0208_INVALID_OPERATION, err, span));
+        }
+        return self.err_expr(span);
+      }
+    };
+    let tail = &segments[prefix_len..];
+    if tail.len() == 1 {
+      let item_name = &tail[0];
+      if let Some(c_expr) = self.qualified_consts.get(&(mod_part.clone(), item_name.clone())) {
+        let mut out = c_expr.clone();
+        out.span = span;
+        return out;
+      }
+      if let Some(fids) = self.qualified_module_fns.get(&(mod_part.clone(), item_name.clone()))
+        && let Some(&fn_id) = fids.first()
+      {
+        let sig = &self.fn_sigs[fn_id.0];
+        let ty = Ty::Fn {
+          params: sig.params.iter().map(|(_, t)| t.clone()).collect(),
+          ret: Box::new(sig.ret.clone()),
+          effects: sig.effects.clone(),
+        };
+        return TypedExpr {
+          kind: TypedExprKind::FnRef(fn_id),
+          ty,
+          span,
+        };
+      }
+      let is_priv_const = self
+        .module_all_consts
+        .get(&mod_part)
+        .is_some_and(|m| m.contains_key(item_name))
+        && item_name.starts_with('_');
+      let is_priv_fn = self
+        .module_all_fns
+        .get(&mod_part)
+        .is_some_and(|m| m.contains_key(item_name))
+        && item_name.starts_with('_');
+      let msg = if is_priv_const {
+        format!("constant `{item_name}` in module `{mod_part}` is private")
+      } else if is_priv_fn {
+        format!("function `{item_name}` in module `{mod_part}` is private")
+      } else {
+        format!("module `{mod_part}` has no item `{item_name}`")
+      };
+      self.diagnostics.push(self.diag(E0203_UNDEFINED_SYMBOL, msg, span));
+      return self.err_expr(span);
+    }
+    if tail.len() == 2 {
+      let enum_key = format!("{mod_part}::{}", tail[0]);
+      if matches!(
+        self.inline_mod_types.get(&(mod_part.clone(), tail[0].clone())),
+        Some(TypeSymbol::Enum(_))
+      ) || self
+        .inline_mod_generic_enums
+        .contains_key(&(mod_part.clone(), tail[0].clone()))
+        || (self.type_defining_module.get(&tail[0]).map(String::as_str) == Some(mod_part.as_str())
+          && matches!(self.type_names.get(&tail[0]), Some(TypeSymbol::Enum(_))))
+      {
+        return self.check_enum_ctor_expr(&enum_key, &tail[1], &[], &[], None, span);
+      }
+    }
+    self.diagnostics.push(self.diag(
+      E0203_UNDEFINED_SYMBOL,
+      format!("undefined path `{joined}`"),
+      span,
+    ));
+    self.err_expr(span)
+  }
+
+  #[inline(never)]
+  fn resolve_std_call_callee(
+    &mut self,
+    segments: &[String],
+    _type_args: &[TypeExpr],
+    args: &[Expr],
+    arg_labels: &[Option<(String, Span)>],
+    expected: Option<&Ty>,
+    callee_span: Span,
+    call_span: Span,
+  ) -> Result<String, TypedExpr> {
+    if segments.len() < 3 {
+      let joined = segments.join("::");
+      if self.missing_std_spans.insert(callee_span) {
+        self.diagnostics.push(self.diag(
+          E0203_UNDEFINED_SYMBOL,
+          format!("`{joined}` is a standard library module, not a function"),
+          callee_span,
+        ));
+      }
+      return Err(self.err_expr(call_span));
+    }
+    let (mod_part, prefix_len) = match resolve_std_module_prefix(segments, false) {
+      Ok(Some(res)) => res,
+      Ok(None) => {
+        if !self.missing_std_spans.contains(&callee_span) {
+          let guessed = segments[..segments.len() - 1].join("::");
+          self.diagnostics.push(self.diag(
+            E0203_UNDEFINED_SYMBOL,
+            format!("unknown standard library module `{guessed}`"),
+            callee_span,
+          ));
+        }
+        return Err(self.err_expr(call_span));
+      }
+      Err(err) => {
+        if !self.missing_std_spans.contains(&callee_span) {
+          self.diagnostics.push(self.diag(E0208_INVALID_OPERATION, err, callee_span));
+        }
+        return Err(self.err_expr(call_span));
+      }
+    };
+    let tail = &segments[prefix_len..];
+    if tail.len() == 2 {
+      let type_name = &tail[0];
+      let member = &tail[1];
+      let is_enum = matches!(
+        self.inline_mod_types.get(&(mod_part.clone(), type_name.clone())),
+        Some(TypeSymbol::Enum(_))
+      ) || self
+        .inline_mod_generic_enums
+        .contains_key(&(mod_part.clone(), type_name.clone()))
+        || (self.type_defining_module.get(type_name).map(String::as_str) == Some(mod_part.as_str())
+          && matches!(self.type_names.get(type_name), Some(TypeSymbol::Enum(_))));
+      if is_enum {
+        let enum_key = format!("{mod_part}::{type_name}");
+        return Err(self.check_enum_ctor_expr(&enum_key, member, args, arg_labels, expected, call_span));
+      }
+      if self
+        .qualified_type_fns
+        .contains_key(&(type_name.clone(), member.clone()))
+        || self
+          .qualified_generic_type_fns
+          .contains_key(&(type_name.clone(), member.clone()))
+      {
+        return Ok(format!("{type_name}::{member}"));
+      }
+      self.diagnostics.push(self.diag(
+        E0203_UNDEFINED_SYMBOL,
+        format!("type `{mod_part}::{type_name}` has no associated function `{member}`"),
+        callee_span,
+      ));
+      return Err(self.err_expr(call_span));
+    }
+    if tail.len() == 1 {
+      let func_part = &tail[0];
+      let has_fn = self.qualified_module_fns.contains_key(&(mod_part.clone(), func_part.clone()))
+        || self
+          .qualified_module_generic_fns
+          .contains_key(&(mod_part.clone(), func_part.clone()))
+        || self
+          .module_pub_generic_fns
+          .get(&mod_part)
+          .is_some_and(|m| m.contains_key(func_part))
+        || self.is_std_builtin_module_call(&mod_part, func_part)
+        || self
+          .std_module_builtins
+          .get(&mod_part)
+          .is_some_and(|b| b.contains(func_part))
+        || (mod_part == "std::float"
+          && matches!(
+            func_part.as_str(),
+            "is_nan" | "is_finite" | "ieee_eq" | "minimum" | "maximum" | "clamp" | "format_fixed"
+          ));
+      if has_fn {
+        return Ok(format!("{mod_part}::{func_part}"));
+      }
+      let is_private = self
+        .module_all_fns
+        .get(&mod_part)
+        .is_some_and(|m| m.contains_key(func_part))
+        || self
+          .module_all_generic_fns
+          .get(&mod_part)
+          .is_some_and(|m| m.contains_key(func_part));
+      let msg = if is_private {
+        format!("function `{func_part}` in module `{mod_part}` is private")
+      } else {
+        format!("module `{mod_part}` has no function `{func_part}`")
+      };
+      self.diagnostics.push(self.diag(E0203_UNDEFINED_SYMBOL, msg, callee_span));
+      return Err(self.err_expr(call_span));
+    }
+    let joined = segments.join("::");
+    self.diagnostics.push(self.diag(
+      E0203_UNDEFINED_SYMBOL,
+      format!("undefined function `{joined}`"),
+      callee_span,
+    ));
+    Err(self.err_expr(call_span))
+  }
+
+  #[inline(never)]
+  fn try_resolve_std_traversal_callback(
+    &mut self,
+    segments: &[String],
+    param_tys: &[Ty],
+    expected_ret: Option<&Ty>,
+    span: Span,
+    _op_name: &str,
+  ) -> Option<TypedLambda> {
+    if segments.len() < 3 {
+      return None;
+    }
+    let (mod_part, prefix_len) = resolve_std_module_prefix(segments, false).ok()??;
+    let tail = &segments[prefix_len..];
+    if tail.len() != 1 {
+      return None;
+    }
+    let func_part = &tail[0];
+    // Regular functions are handled cleanly by the caller's `named_fn_candidates` path.
+    if self.qualified_module_fns.contains_key(&(mod_part.clone(), func_part.clone())) {
+      return None;
+    }
+    // Synthesize a thin lambda wrapper for `std::` builtin intrinsics (e.g., `map(xs, std::math::sqrt)`).
+    let canon_name = format!("{mod_part}::{func_part}");
+    let is_builtin = self.is_std_builtin_module_call(&mod_part, func_part)
+      || self
+        .std_module_builtins
+        .get(&mod_part)
+        .is_some_and(|b| b.contains(func_part))
+      || (mod_part == "std::float"
+        && matches!(
+          func_part.as_str(),
+          "is_nan" | "is_finite" | "ieee_eq" | "minimum" | "maximum" | "clamp" | "format_fixed"
+        ));
+    if !is_builtin {
+      return None;
+    }
+    let diag_snap = self.diagnostics.len();
+    let tv_snap = self.ty_vars.clone();
+    self.push_scope();
+    let mut synth_params = Vec::with_capacity(param_tys.len());
+    let mut synth_args = Vec::with_capacity(param_tys.len());
+    for (i, pty) in param_tys.iter().enumerate() {
+      let pname = format!("__fn_arg_{i}");
+      self.define_var(pname.clone(), pty.clone());
+      synth_params.push((pname.clone(), pty.clone()));
+      synth_args.push(Expr {
+        kind: ExprKind::Var(pname),
+        span,
+      });
+    }
+    let call_res = self
+      .try_check_intrinsic(&canon_name, &[], &synth_args, expected_ret, span)
+      .or_else(|| self.try_check_trait_or_test_call(&canon_name, &[], &synth_args, expected_ret, span));
+    self.pop_scope();
+    if let Some(call_expr) = call_res {
+      let ret_ty = call_expr.ty.clone();
+      if let Some(exp_r) = expected_ret {
+        self.expect_ty_match(exp_r, &ret_ty, span, &format!("return type of `{canon_name}`"));
+      }
+      return Some(TypedLambda {
+        params: synth_params,
+        body: TypedBlock {
+          stmts: Vec::new(),
+          tail: Some(Box::new(call_expr)),
+          ty: ret_ty,
+          span,
+        },
+        span,
+      });
+    }
+    self.diagnostics.truncate(diag_snap);
+    self.ty_vars = tv_snap;
+    None
+  }
+
+  #[inline(never)]
+  fn resolve_std_enum_in_pattern(
+    &mut self,
+    enum_name: &str,
+    variant_name: &str,
+    expected_ty: &Ty,
+    span: Span,
+  ) -> Option<EnumId> {
+    let mut segs: Vec<String> = enum_name.split("::").map(str::to_string).collect();
+    segs.push(variant_name.to_string());
+    let (mod_part, prefix_len) = match resolve_std_module_prefix(&segs, false) {
+      Ok(Some(res)) => res,
+      Ok(None) => {
+        if !self.missing_std_spans.contains(&span) {
+          self.diagnostics.push(self.diag(
+            E0203_UNDEFINED_SYMBOL,
+            format!("unknown standard library module `{enum_name}`"),
+            span,
+          ));
+        }
+        return None;
+      }
+      Err(err) => {
+        if !self.missing_std_spans.contains(&span) {
+          self.diagnostics.push(self.diag(E0208_INVALID_OPERATION, err, span));
+        }
+        return None;
+      }
+    };
+    let tail = &segs[prefix_len..];
+    if tail.len() != 2 {
+      self.diagnostics.push(self.diag(
+        E0203_UNDEFINED_SYMBOL,
+        format!("undefined enum `{enum_name}` in pattern"),
+        span,
+      ));
+      return None;
+    }
+    let ename = &tail[0];
+    if let Some(&TypeSymbol::Enum(id)) = self.inline_mod_types.get(&(mod_part.clone(), ename.clone())) {
+      return Some(id);
+    }
+    if self.inline_mod_generic_enums.contains_key(&(mod_part.clone(), ename.clone()))
+      && let Ty::Enum(eid) = expected_ty
+      && self.enums[eid.0].name.starts_with(&format!("{ename}["))
+    {
+      return Some(*eid);
+    }
+    if self.type_defining_module.get(ename).map(String::as_str) == Some(mod_part.as_str())
+      && let Some(&TypeSymbol::Enum(id)) = self.type_names.get(ename)
+    {
+      return Some(id);
+    }
+    self.diagnostics.push(self.diag(
+      E0203_UNDEFINED_SYMBOL,
+      format!("enum `{ename}` was not found in module `{mod_part}`"),
+      span,
+    ));
+    None
+  }
+}
+
 #[derive(Default)]
 struct StdLoadState {
   /// Parsed stdlib ASTs cached by canonical module path (parsed at most once per compilation).
@@ -15667,6 +16621,8 @@ struct StdLoadState {
   fully_loaded: HashSet<String>,
   /// Active DFS import stack for cycle detection.
   loading_stack: Vec<String>,
+  /// Canonical `std::...` modules already loaded implicitly (prevents re-loading/cycles).
+  implicit_loaded: HashSet<String>,
   /// Already-reported cycle chains to avoid duplicate diagnostics.
   reported_cycles: HashSet<String>,
   /// Tracks `(mod_path, item_name)` already added to `std_items` so partial Prelude + full loads never duplicate.
