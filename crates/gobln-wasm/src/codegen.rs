@@ -360,6 +360,7 @@ struct WasmEmitter<'a> {
   str_sys_pwd_off: u32,
   str_sys_cwd_err_off: u32,
   dict_offsets: Vec<u32>,
+  enum_sentinel_offsets: HashMap<(EnumId, u32), u32>,
   thunk_funcs: Vec<(FuncId, bool)>,
   thunk_table_slot: HashMap<(FuncId, bool), u32>,
   closure_thunks: Vec<FuncId>,
@@ -425,6 +426,16 @@ impl<'a> WasmEmitter<'a> {
     while !static_data.len().is_multiple_of(8) {
       static_data.push(0);
     }
+    offset
+  }
+
+  fn push_enum_sentinel(static_data: &mut Vec<u8>, tag: u32) -> u32 {
+    while !static_data.len().is_multiple_of(8) {
+      static_data.push(0);
+    }
+    let offset = STATIC_DATA_BASE + static_data.len() as u32;
+    static_data.extend_from_slice(&(-1i32).to_le_bytes());
+    static_data.extend_from_slice(&tag.to_le_bytes());
     offset
   }
 
@@ -1563,6 +1574,19 @@ impl<'a> WasmEmitter<'a> {
       }
     }
 
+    let mut enum_sentinel_offsets: HashMap<(EnumId, u32), u32> = HashMap::new();
+    for el in &ir.enums {
+      if el.is_unit_only {
+        continue;
+      }
+      for v in &el.variants {
+        if v.payloads.iter().all(|p| p.ty == IrType::Unit) {
+          let off = Self::push_enum_sentinel(&mut static_data, v.tag);
+          enum_sentinel_offsets.insert((el.id, v.tag), off);
+        }
+      }
+    }
+
     // Reserve fixed 16-byte static scratch buffer for `__gobln_trap` `fd_write` ciovec + nwritten,
     // and pre-intern all formatted panic messages as raw UTF-8 bytes (zero runtime allocation).
     let mut trap_msgs = HashMap::with_capacity(needed_trap_msgs.len());
@@ -1643,6 +1667,7 @@ impl<'a> WasmEmitter<'a> {
       str_sys_pwd_off,
       str_sys_cwd_err_off,
       dict_offsets,
+      enum_sentinel_offsets,
       thunk_funcs,
       thunk_table_slot,
       closure_thunks,
@@ -3279,6 +3304,11 @@ impl<'a> WasmEmitter<'a> {
       f.instruction(&Instruction::LocalSet(dst));
       return;
     }
+    if let Some(&off) = self.enum_sentinel_offsets.get(&(opt_enum_id, 0)) {
+      f.instruction(&Instruction::I32Const(off as i32));
+      f.instruction(&Instruction::LocalSet(dst));
+      return;
+    }
     let total_size = layout.variants[0].total_size;
     f.instruction(&Instruction::I32Const(total_size as i32));
     f.instruction(&Instruction::Call(self.rt(RT_ALLOC)));
@@ -4409,6 +4439,11 @@ impl<'a> WasmEmitter<'a> {
         let enum_layout = &self.ir.enums[enum_id.0 as usize];
         if enum_layout.is_unit_only {
           f.instruction(&Instruction::I32Const(*tag as i32));
+          f.instruction(&Instruction::LocalSet(d));
+          return;
+        }
+        if let Some(&off) = self.enum_sentinel_offsets.get(&(*enum_id, *tag)) {
+          f.instruction(&Instruction::I32Const(off as i32));
           f.instruction(&Instruction::LocalSet(d));
           return;
         }

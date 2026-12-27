@@ -218,6 +218,7 @@ impl<'a> LlvmEmitter<'a> {
     self.emit_extern_decls();
     self.emit_static_strings();
     self.emit_static_trait_dicts();
+    self.emit_static_enum_sentinels();
 
     for f in &self.ir.functions {
       self.emit_function(f);
@@ -528,6 +529,28 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
       );
     }
     if !self.ir.dicts.is_empty() {
+      self.out.push('\n');
+    }
+  }
+
+  fn emit_static_enum_sentinels(&mut self) {
+    let mut emitted = false;
+    for (eid_idx, el) in self.ir.enums.iter().enumerate() {
+      if el.is_unit_only {
+        continue;
+      }
+      for v in &el.variants {
+        if v.payloads.iter().all(|p| p.ty == IrType::Unit) {
+          let _ = writeln!(
+            self.out,
+            "@.gob_enum_sentinel.{eid_idx}.{} = private unnamed_addr constant {{ i64, i64 }} {{ i64 -1, i64 {} }}, align 16",
+            v.tag, v.tag
+          );
+          emitted = true;
+        }
+      }
+    }
+    if emitted {
       self.out.push('\n');
     }
   }
@@ -932,6 +955,14 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
     let el = &self.layouts.enums[eid.0 as usize];
     if el.is_unit_only {
       return format!("{tag}");
+    }
+    if payload_val.is_none()
+      && self.ir.enums[eid.0 as usize].variants[tag as usize]
+        .payloads
+        .iter()
+        .all(|p| p.ty == IrType::Unit)
+    {
+      return format!("@.gob_enum_sentinel.{}.{tag}", eid.0);
     }
     let sz = el.max_size;
     let p = self.tmp();
@@ -1518,6 +1549,10 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
         }
         let el = self.ir.enums[enum_id.0 as usize].clone();
         let vl = &el.variants[*tag as usize];
+        if vl.payloads.iter().all(|p| p.ty == IrType::Unit) {
+          self.store_local(ir_fn, *dst, &format!("@.gob_enum_sentinel.{}.{tag}", enum_id.0));
+          return;
+        }
         let nvl = &nel.variants[*tag as usize];
         let (ptr_sym, rc_init) = if stack_promotable.contains_key(dst) {
           (format!("%obj_stk_{}", dst.0), -1i64)
@@ -5542,8 +5577,8 @@ fn find_stack_promotable_allocs(ir_fn: &IrFunction, layouts: &NativeLayouts) -> 
             disqualified.insert(*dst);
           }
         }
-        IrInst::EnumNew { dst, enum_id, tag, .. } => {
-          if !in_potential_loop && !layouts.enums[enum_id.0 as usize].is_unit_only {
+        IrInst::EnumNew { dst, enum_id, tag, payloads } => {
+          if !in_potential_loop && !layouts.enums[enum_id.0 as usize].is_unit_only && !payloads.is_empty() {
             candidates.insert(*dst, layouts.enums[enum_id.0 as usize].variants[*tag as usize].total_size);
           } else {
             disqualified.insert(*dst);
