@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Cross-language P1 benchmark runner extending `1e1c7d2` with Koka, OCaml, and GHC.
+"""Cross-language P1 benchmark runner comparing Gobln, Rust (naive AoS), Koka, OCaml, and GHC.
 
-Reuses Gobln (`.cwasm`, Native LLVM) and Rust (naive AoS) numbers directly from
-`bench/results/p1_baseline_20261223.json` without modifying that baseline file.
+Reuses Gobln (`.cwasm`, Native LLVM) and Rust (naive AoS) numbers from a P1 JSON
+baseline (`--baseline <path>`, defaulting to the latest `bench/results/p1_after_*.json`
+or `p1_baseline_*.json`) without modifying that baseline file.
 
 Workloads:
   - `p12_scan`   (REPEAT=10, TARGET=500): Koka, OCaml, GHC + reused Gobln/Rust
@@ -10,13 +11,12 @@ Workloads:
   - `nbody`      (STEPS=50_000_000):      Koka, OCaml + reused Gobln/Rust (GHC EXCLUDED)
   - `rc_stress`  (ROUNDS=2000):           Gobln/Rust reference note only
 
-Writes:
-  - `bench/results/p1_cross_lang_<YYYYMMDD>.json`
-  - `bench/results/p1_cross_lang_<YYYYMMDD>.md`
+Writes JSON and Markdown reports under `--output-dir` (default: `bench/results/`).
 """
 
 from __future__ import annotations
 
+import argparse
 import datetime as dt
 import json
 import os
@@ -32,7 +32,8 @@ ROOT = Path(__file__).resolve().parent.parent
 BENCH_DIR = ROOT / "bench"
 BUILD_DIR = BENCH_DIR / "build" / "cross"
 RESULTS_DIR = BENCH_DIR / "results"
-BASELINE_JSON = RESULTS_DIR / "p1_baseline_20261223.json"
+REQUIRED_BASELINE_KEYS = ("env", "workloads", "ir_metrics", "sizes", "leak_gate", "timings")
+REQUIRED_WORKLOADS = ("p12_scan", "p12_unfold", "nbody", "rc_stress")
 
 KOKA_DIR = BENCH_DIR / "koka"
 KOKA_SRC_STAGE = BUILD_DIR / "koka-src"
@@ -196,22 +197,89 @@ def inspect_koka_nbody_reuse() -> dict[str, object]:
     }
 
 
+def _baseline_sort_key(path: Path) -> tuple[str, str]:
+    m = re.search(r"(\d{8})\.json$", path.name)
+    return (m.group(1) if m else "", path.name)
+
+
+def resolve_baseline_path(explicit: str | None) -> Path:
+    if explicit:
+        p = Path(explicit)
+        if not p.is_absolute():
+            p = (ROOT / p).resolve()
+        if not p.is_file():
+            raise FileNotFoundError(f"baseline JSON not found: {p}")
+        return p
+    after = sorted(RESULTS_DIR.glob("p1_after_*.json"), key=_baseline_sort_key)
+    if after:
+        return after[-1]
+    base = sorted(RESULTS_DIR.glob("p1_baseline_*.json"), key=_baseline_sort_key)
+    if base:
+        return base[-1]
+    raise FileNotFoundError(f"no p1_after_*.json or p1_baseline_*.json found under {RESULTS_DIR}")
+
+
+def validate_baseline(data: dict[str, object], path: Path) -> None:
+    missing = [k for k in REQUIRED_BASELINE_KEYS if k not in data]
+    if missing:
+        raise ValueError(f"baseline JSON {path} missing required keys: {', '.join(missing)}")
+    workloads = data["workloads"]
+    timings = data["timings"]
+    if not isinstance(workloads, dict) or not isinstance(timings, dict):
+        raise ValueError(f"baseline JSON {path} has invalid workloads/timings structure")
+    for w in REQUIRED_WORKLOADS:
+        if w not in workloads or w not in timings:
+            raise ValueError(f"baseline JSON {path} missing required workload `{w}`")
+
+
 def main() -> int:
-    if not BASELINE_JSON.exists():
-        print(f"ERROR: missing baseline JSON {BASELINE_JSON}", file=sys.stderr)
+    parser = argparse.ArgumentParser(description="Cross-language P1 benchmark runner")
+    parser.add_argument(
+        "--baseline",
+        default=None,
+        help="Path to P1 baseline JSON (default: latest bench/results/p1_after_*.json, else p1_baseline_*.json)",
+    )
+    parser.add_argument(
+        "--output-dir",
+        default=str(RESULTS_DIR),
+        help="Directory for generated cross-language JSON/MD reports (default: bench/results)",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Resolve and validate --baseline without compiling or running benchmarks",
+    )
+    args = parser.parse_args()
+
+    try:
+        baseline_path = resolve_baseline_path(args.baseline)
+        baseline = json.loads(baseline_path.read_text())
+        validate_baseline(baseline, baseline_path)
+    except (FileNotFoundError, ValueError, json.JSONDecodeError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 
-    baseline = json.loads(BASELINE_JSON.read_text())
+    try:
+        baseline_rel = str(baseline_path.relative_to(ROOT))
+    except ValueError:
+        baseline_rel = str(baseline_path)
+    base_env = baseline["env"]
+    base_commit = base_env["git_head"]
+    out_dir = Path(args.output_dir)
+
+    print(f"==> Selected baseline: {baseline_rel} (Gobln commit: {base_commit})")
+    if args.dry_run:
+        return 0
+
     BUILD_DIR.mkdir(parents=True, exist_ok=True)
     KOKA_SRC_STAGE.mkdir(parents=True, exist_ok=True)
     KOKA_BUILD_DIR.mkdir(parents=True, exist_ok=True)
     GHC_BUILD_DIR.mkdir(parents=True, exist_ok=True)
-    RESULTS_DIR.mkdir(parents=True, exist_ok=True)
+    out_dir.mkdir(parents=True, exist_ok=True)
 
     cur_cpu = cpu_model()
     cur_nproc = os.cpu_count() or 0
     cur_os = f"{platform.system()} {platform.release()} {platform.machine()}"
-    base_env = baseline["env"]
     host_match = (
         cur_cpu == base_env["cpu"]
         and cur_nproc == base_env["nproc"]
@@ -221,9 +289,8 @@ def main() -> int:
 
     env_meta = {
         "date": dt.date.today().isoformat(),
-        "baseline_ref": "1e1c7d2",
-        "baseline_json": str(BASELINE_JSON.relative_to(ROOT)),
-        "baseline_gob_commit": base_env["git_head"],
+        "baseline_json": baseline_rel,
+        "baseline_gob_commit": base_commit,
         "cpu": cur_cpu,
         "nproc": cur_nproc,
         "os": cur_os,
@@ -239,7 +306,7 @@ def main() -> int:
         "baseline_env": base_env,
     }
 
-    print(f"==> Host check vs 1e1c7d2: match={host_match} ({cur_cpu}, {cur_nproc}T, {cur_os})")
+    print(f"==> Host check vs {base_commit}: match={host_match} ({cur_cpu}, {cur_nproc}T, {cur_os})")
     print(f"==> Toolchains: {env_meta['koka']} | OCaml {env_meta['ocamlopt']} (flambda={flambda}) | {env_meta['ghc']}")
 
     # Compile Koka (stage hyphenated names because Koka maps `_` -> `/` in module paths)
@@ -379,13 +446,13 @@ def main() -> int:
 
         entries: dict[str, object] = {}
         for tkey, label, note in [
-            ("gobln_cwasm", "Gobln `.cwasm`", "Reused `1e1c7d2`; flat `$bb` `br_table`"),
-            ("gobln_native", "Gobln Native", "Reused `1e1c7d2`; `OptLevel::O2`"),
-            ("rust_aos", "Rust AoS", "Reused `1e1c7d2`; `opt-level=3`"),
+            ("gobln_cwasm", "Gobln `.cwasm`", f"Reused `{base_commit}`"),
+            ("gobln_native", "Gobln Native", f"Reused `{base_commit}`; `OptLevel::O2`"),
+            ("rust_aos", "Rust AoS", f"Reused `{base_commit}`; `opt-level=3`"),
         ]:
             st = dict(base_t[tkey])
             st["label"] = label
-            st["source"] = "1e1c7d2"
+            st["source"] = base_commit
             st["ratio_vs_rust"] = st["mean_ms"] / rust_mean
             st["ratio_vs_gobln_native"] = st["mean_ms"] / gob_nat_mean
             if tkey == "gobln_cwasm":
@@ -447,7 +514,7 @@ def main() -> int:
         "ir_metrics": baseline["ir_metrics"]["rc_stress"],
         "leak_gate": baseline["leak_gate"]["rc_stress"],
         "timings": baseline["timings"]["rc_stress"],
-        "note": "Skipped for Koka, OCaml, and GHC; preserved as Gobln/Rust baseline reference from 1e1c7d2.",
+        "note": f"Skipped for Koka, OCaml, and GHC; preserved as Gobln/Rust baseline reference from {base_commit}.",
     }
 
     summary = {
@@ -465,14 +532,14 @@ def main() -> int:
     }
 
     stamp = dt.date.today().strftime("%Y%m%d")
-    json_out = RESULTS_DIR / f"p1_cross_lang_{stamp}.json"
-    md_out = RESULTS_DIR / f"p1_cross_lang_{stamp}.md"
+    json_out = out_dir / f"p1_cross_lang_{stamp}.json"
+    md_out = out_dir / f"p1_cross_lang_{stamp}.md"
     json_out.write_text(json.dumps(summary, indent=2) + "\n")
 
     lines = [
         f"# P1 Cross-Language Benchmark Results ({env_meta['date']})",
         "",
-        "Extends baseline `1e1c7d2` (`bench/results/p1_baseline_20261223.json`, Gobln commit `fd76242`) with **Koka**, **OCaml**, and **GHC (Haskell)**.",
+        f"Extends baseline `{baseline_rel}` (Gobln commit `{base_commit}`) with **Koka**, **OCaml**, and **GHC (Haskell)**.",
         "",
         "## Environment & Compiler Flags",
         "",
@@ -480,13 +547,13 @@ def main() -> int:
         "| :--- | :--- |",
         f"| **CPU** | `{env_meta['cpu']}` ({env_meta['nproc']} threads) |",
         f"| **OS** | `{env_meta['os']}` |",
-        f"| **Host vs `1e1c7d2`** | `{'MATCH' if host_match else 'MISMATCH'}` |",
+        f"| **Host vs `{base_commit}`** | `{'MATCH' if host_match else 'MISMATCH'}` |",
         f"| **Koka** | `{env_meta['koka']}` (`{env_meta['koka_flags']}`) |",
         f"| **OCaml** | `ocamlopt {env_meta['ocamlopt']}` (`flambda: {flambda}`; `ocamlopt -O2`) |",
         f"| **GHC** | `{env_meta['ghc']}` (`ghc -dynamic -O2`, Arch dynamic base libs) |",
-        f"| **rustc (`1e1c7d2`)** | `{base_env['rustc']}` (`cargo build --release`) |",
-        f"| **wasmtime (`1e1c7d2`)** | `{base_env['wasmtime']}` (`run --allow-precompiled`) |",
-        f"| **LLVM (`1e1c7d2`)** | `{base_env['llvm_opt']}` (`gob build --target native`, `OptLevel::O2`) |",
+        f"| **rustc (`{base_commit}`)** | `{base_env['rustc']}` (`cargo build --release`) |",
+        f"| **wasmtime (`{base_commit}`)** | `{base_env['wasmtime']}` (`run --allow-precompiled`) |",
+        f"| **LLVM (`{base_commit}`)** | `{base_env['llvm_opt']}` (`gob build --target native`, `OptLevel::O2`) |",
         f"| **hyperfine** | `{env_meta['hyperfine']}` |",
         "",
         "## Main Comparison Table",
@@ -518,7 +585,7 @@ def main() -> int:
 
     lines += [
         "",
-        "## Gobln IR & Leak Gate Reference (Preserved from `1e1c7d2`)",
+        f"## Gobln IR & Leak Gate Reference (Preserved from `{base_commit}`)",
         "",
         "| Workload | StructNew | EnumNew | CallIndirect | RcInc / RcDec | Wasm `live_allocs` | Native `live_allocs` delta | Checksum |",
         "| :--- | ---: | ---: | ---: | ---: | :---: | :---: | :--- |",
@@ -534,7 +601,7 @@ def main() -> int:
 
     lines += [
         "",
-        "## `rc_stress` Reference Note (Gobln / Rust Only, `ROUNDS=2000`, `1e1c7d2`)",
+        f"## `rc_stress` Reference Note (Gobln / Rust Only, `ROUNDS=2000`, `{base_commit}`)",
         "",
         f"- Skipped for Koka, OCaml, and GHC. Baseline checksum: `{rc_stress_ref['checksum']}`.",
         f"- Gobln `.cwasm`: `{rc_stress_ref['timings']['gobln_cwasm']['mean_ms']:.2f} ± {rc_stress_ref['timings']['gobln_cwasm']['stddev_ms']:.2f} ms` (`{rc_stress_ref['timings']['gobln_cwasm']['ratio_vs_rust']:.2f}x` vs Rust).",
@@ -561,7 +628,7 @@ def main() -> int:
         "- **OCaml (`nbody`):** Uses naive AoS immutable `type body` record (all-`float` fields) inside `body array` updated via `{ bi with ... }`. OCaml natively uses an unboxed representation for all-`float` records and allocates short-lived updated records on the generational minor heap (bump pointer, no `calloc`/`free`/atomics), which is a real runtime advantage vs boxed heap `StructPtr` in Gobln and Koka.",
         "- **GHC (`p12_scan`, `p12_unfold`):** Uses 64-bit unboxed `Int` with `scanl1 (+) [1..]` and `Data.List.unfoldr` + `Data.List.find`. Reads `target` from an `IORef` inside the `IO` loop so GHC does not float the `NOINLINE` pure `solveOnce target` call out of the `REPEAT=10` loop (initial probe without `IORef` ran in ~95 ms = 1× instead of 10×). Built with `-dynamic` because Arch Linux GHC 9.6.7 provides dynamic `base` libraries only; stripped binary size (~14–18 KB) reflects dynamic linking against `libHSbase`/`libHSrts`.",
         "- **GHC (`nbody`):** Explicitly excluded by user request (lazy AoS overhead / host load risk).",
-        "- **Binary sizes:** Koka statically bundles `kklib` + `mimalloc` (~12 MB unstripped). `p12` warmup=2/runs=5 and `nbody` warmup=1/runs=3 match `1e1c7d2`.",
+        f"- **Binary sizes:** Koka statically bundles `kklib` + `mimalloc` (~12 MB unstripped). `p12` warmup=2/runs=5 and `nbody` warmup=1/runs=3 match `{base_commit}`.",
     ]
     if compile_warnings:
         lines += ["", "## Compiler Warnings Observed", ""]

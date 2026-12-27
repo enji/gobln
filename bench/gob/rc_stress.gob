@@ -1,123 +1,123 @@
 use std::collections::deque;
 use std::collections::sorted_map;
 
-const ROUNDS: i64 = 2000i64;
+const ROUNDS: i64 = 2000;
 
 type Holder = (name: String, nums: Vec[i64]);
 
 fn make_holder(tag: String, k: i64) -> Holder {
-  Holder(name: tag, nums: [k, k + 1i64, k + 2i64])
+  Holder(name: tag, nums: [k, k + 1, k + 2])
 }
 
 fn round_vec(r: i64) -> i64 {
   let sbase: Vec[String] = ["va_{r}", "vb_{r}", "vc_{r}", "vd_{r}"];
-  let srep = vec::set(sbase, 1usize, "VB_NEW_{r}");
-  let sapp = vec::append(vec::push(vec::new[String](), "vh_{r}"), sbase);
-  let sl = vec::slice(srep, 1usize, 3usize);
-  let det = slice::to_vec(sl);
+  let srep = sbase.set(1, "VB_NEW_{r}");
+  let sapp = vec::new[String]().push("vh_{r}").append(sbase);
+  let sl = srep.slice(1, 3);
+  let det = sl.to_vec();
 
-  let hbase: Vec[Holder] = [make_holder("ha_{r}", r), make_holder("hb_{r}", r + 1i64)];
-  let hrep = vec::set(hbase, 0usize, make_holder("HA_NEW_{r}", r + 5i64));
-  let happ = vec::append(hbase, [make_holder("hc_{r}", r + 9i64)]);
+  let hbase: Vec[Holder] = [make_holder("ha_{r}", r), make_holder("hb_{r}", r + 1)];
+  let hrep = hbase.set(0, make_holder("HA_NEW_{r}", r + 5));
+  let happ = hbase.append([make_holder("hc_{r}", r + 9)]);
 
   let ebase: Vec[Option[String]] = [Some("ea_{r}"), None, Some("ec_{r}")];
-  let erep = vec::set(ebase, 0usize, None);
-  let eapp = vec::append(ebase, [Some("ed_{r}")]);
-  let e0 = match erep[2usize] {
-    Some(s) -> len(s),
-    None -> 0usize,
+  let erep = ebase.set(0, None);
+  let eapp = ebase.append([Some("ed_{r}")]);
+  let e0 = match erep[2] {
+    Some(s) -> s.len(),
+    None -> 0,
   };
-  ((len(sapp) + len(det) + len(hrep) + len(happ) + len(eapp) + e0) as i64) + hrep[0usize].nums[1usize]
+  ((sapp.len() + det.len() + hrep.len() + happ.len() + eapp.len() + e0) as i64) + hrep[0].nums[1]
 }
 
 fn round_map(r: i64) -> i64 {
-  let m0 = (0i64..16i64).fold(map::new[String, String](), |m, i| {
-    map::insert(m, "mk_{r}_{i}", "mv_{r}_{i}")
+  let m0 = (0..16).fold(map::new[String, String](), |m, i| {
+    m.insert("mk_{r}_{i}", "mv_{r}_{i}")
   });
-  let m1 = map::insert(m0, "mk_{r}_{3}", "OVER_{r}");
-  let m2 = map::remove(m1, "mk_{r}_5");
-  let mcow = map::insert(m0, "mk_{r}_{0}", "COW_{r}");
-  let mks = map::keys(m2);
-  let mvs = map::values(m2);
-  let ml = len(mks) + len(mvs) + len(mcow);
+  let m1 = m0.insert("mk_{r}_{3}", "OVER_{r}");
+  let m2 = m1.remove("mk_{r}_5");
+  let mcow = m0.insert("mk_{r}_{0}", "COW_{r}");
+  let mks = m2.keys();
+  let mvs = m2.values();
+  let ml = mks.len() + mvs.len() + mcow.len();
 
-  let mh0 = (0i64..8i64).fold(map::new[String, Holder](), |m, i| {
-    map::insert(m, "hk_{r}_{i}", make_holder("hv_{r}_{i}", r + i))
+  let mh0 = (0..8).fold(map::new[String, Holder](), |m, i| {
+    m.insert("hk_{r}_{i}", make_holder("hv_{r}_{i}", r + i))
   });
-  let mh1 = map::insert(mh0, "hk_{r}_{2}", make_holder("hv_new_{r}", r + 40i64));
-  let mh2 = map::remove(mh1, "hk_{r}_4");
-  let mh_cow = map::insert(mh0, "hk_{r}_{1}", make_holder("hv_cow_{r}", r + 90i64));
-  let hval = match map::get(mh2, "hk_{r}_2") {
-    Some(h) -> h.nums[0usize],
-    None -> 0i64,
+  let mh1 = mh0.insert("hk_{r}_{2}", make_holder("hv_new_{r}", r + 40));
+  let mh2 = mh1.remove("hk_{r}_4");
+  let mh_cow = mh0.insert("hk_{r}_{1}", make_holder("hv_cow_{r}", r + 90));
+  let hval = match mh2.get("hk_{r}_2") {
+    Some(h) -> h.nums[0],
+    None -> 0,
   };
-  (ml as i64) + (len(mh_cow) as i64) + hval
+  (ml as i64) + (mh_cow.len() as i64) + hval
 }
 
 fn round_smap(r: i64) -> i64 {
-  let sm0 = (0i64..16i64).fold(sorted_map::new[String, String](), |m, i| {
-    sorted_map::insert(m, "sk_{r}_{i}", "sv_{r}_{i}")
+  let sm0 = (0..16).fold(sorted_map::new[String, String](), |m, i| {
+    m.insert("sk_{r}_{i}", "sv_{r}_{i}")
   });
-  let sm1 = sorted_map::insert(sm0, "sk_{r}_{3}", "SOVER_{r}");
-  let smcow = sorted_map::insert(sm0, "sk_{r}_{0}", "SCOW_{r}");
-  let sks = sorted_map::keys(sm1);
-  let smk = match sorted_map::min_key(sm1) {
-    Some(k) -> len(k),
-    None -> 0usize,
+  let sm1 = sm0.insert("sk_{r}_{3}", "SOVER_{r}");
+  let smcow = sm0.insert("sk_{r}_{0}", "SCOW_{r}");
+  let sks = sm1.keys();
+  let smk = match sm1.min_key() {
+    Some(k) -> k.len(),
+    None -> 0,
   };
 
-  let sh0 = (0i64..8i64).fold(sorted_map::new[String, Holder](), |m, i| {
-    sorted_map::insert(m, "sh_{r}_{i}", make_holder("shv_{r}_{i}", r + i))
+  let sh0 = (0..8).fold(sorted_map::new[String, Holder](), |m, i| {
+    m.insert("sh_{r}_{i}", make_holder("shv_{r}_{i}", r + i))
   });
-  let sh1 = sorted_map::insert(sh0, "sh_{r}_{2}", make_holder("shv_new_{r}", r + 30i64));
-  let sh_cow = sorted_map::insert(sh0, "sh_{r}_{1}", make_holder("shv_cow_{r}", r + 70i64));
-  let sval = match sorted_map::get(sh1, "sh_{r}_2") {
-    Some(h) -> h.nums[0usize],
-    None -> 0i64,
+  let sh1 = sh0.insert("sh_{r}_{2}", make_holder("shv_new_{r}", r + 30));
+  let sh_cow = sh0.insert("sh_{r}_{1}", make_holder("shv_cow_{r}", r + 70));
+  let sval = match sh1.get("sh_{r}_2") {
+    Some(h) -> h.nums[0],
+    None -> 0,
   };
-  ((len(sks) + smk + len(smcow) + len(sh_cow)) as i64) + sval
+  ((sks.len() + smk + smcow.len() + sh_cow.len()) as i64) + sval
 }
 
 fn round_deque(r: i64) -> i64 {
-  let d0 = deque::push_back(deque::new[String](), "ds_{r}");
-  let d1 = (0i64..16i64).fold(d0, |d, i| {
-    let p = deque::push_back(d, "db_{r}_{i}");
-    let (q, _) = deque::pop_front(p);
+  let d0 = deque::new[String]().push_back("ds_{r}");
+  let d1 = (0..16).fold(d0, |d, i| {
+    let p = d.push_back("db_{r}_{i}");
+    let (q, _) = p.pop_front();
     q
   });
-  let d2 = (0i64..16i64).fold(d1, |d, i| deque::push_back(d, "dg_{r}_{i}"));
-  let d_cow = deque::push_front(d2, "df_{r}");
+  let d2 = (0..16).fold(d1, |d, i| d.push_back("dg_{r}_{i}"));
+  let d_cow = d2.push_front("df_{r}");
   let df = match d_cow.front() {
-    Some(s) -> len(s),
-    None -> 0usize,
+    Some(s) -> s.len(),
+    None -> 0,
   };
   let db = match d_cow.back() {
-    Some(s) -> len(s),
-    None -> 0usize,
+    Some(s) -> s.len(),
+    None -> 0,
   };
-  let dm = match d2.get(3usize) {
-    Some(s) -> len(s),
-    None -> 0usize,
+  let dm = match d2.get(3) {
+    Some(s) -> s.len(),
+    None -> 0,
   };
 
-  let o0 = (0i64..12i64).fold(deque::new[Option[String]](), |d, i| {
-    let v: Option[String] = if i % 2i64 == 0i64 { Some("do_{r}_{i}") } else { None };
-    deque::push_front(d, v)
+  let o0 = (0..12).fold(deque::new[Option[String]](), |d, i| {
+    let v: Option[String] = if i % 2 == 0 { Some("do_{r}_{i}") } else { None };
+    d.push_front(v)
   });
-  let (o1, op) = deque::pop_back(o0);
+  let (o1, op) = o0.pop_back();
   let ol = match op {
     Some(opt) -> match opt {
-      Some(s) -> len(s),
-      None -> 0usize,
+      Some(s) -> s.len(),
+      None -> 0,
     },
-    None -> 0usize,
+    None -> 0,
   };
-  (len(d2) + len(d_cow) + df + db + dm + len(o1) + ol) as i64
+  (d2.len() + d_cow.len() + df + db + dm + o1.len() + ol) as i64
 }
 
 fn main() with(Console) {
-  let checksum = (0i64..ROUNDS).fold(0i64, |acc, r| {
+  let checksum = (0..ROUNDS).fold(0, |acc, r| {
     acc + round_vec(r) + round_map(r) + round_smap(r) + round_deque(r)
   });
-  Console::println("{checksum}");
+  println("{checksum}");
 }
