@@ -9,7 +9,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use gobln::{check_program, parse_source};
-use gobln_doc::{SourceFile, extract_stdlib};
+use gobln_doc::{DocItemKind, SourceFile, extract_stdlib, render_ai_markdown};
 use gobln_syntax::diagnostic::{
   E0101_UNEXPECTED_TOKEN, E0109_FORBIDDEN_CONSTRUCT, E0201_EFFECT_MISMATCH, E0204_DUPLICATE_DEFINITION,
   E0205_NON_EXHAUSTIVE_MATCH, E0208_INVALID_OPERATION,
@@ -278,5 +278,11 @@ fn gob_doc_renders_const_with_type() {
   .expect("extract_stdlib");
   let m = stdlib.module("std::sample_const").expect("module present");
   let item = m.items.iter().find(|it| it.name == "ANSWER").expect("ANSWER present");
-  assert_eq!(item.signature, "const ANSWER: i64");
+  assert_eq!(item.kind, DocItemKind::Const);
+  assert_eq!(item.signature, "ANSWER: i64");
+  let ai_md = render_ai_markdown(&stdlib);
+  assert!(
+    ai_md.contains("- `const ANSWER: i64` — Answer constant."),
+    "expected rendered const declaration in ai_md, got:\n{ai_md}"
+  );
 }

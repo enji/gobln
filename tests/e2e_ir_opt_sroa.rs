@@ -448,6 +448,10 @@ fn ret_tuple(x: i64, y: i64) -> (i64, i64) {
   (x, y)
 }
 
+fn ret_triple(x: i64, y: i64, z: i64) -> (i64, i64, i64) {
+  (x, y, z)
+}
+
 fn ret_opt(c: bool, x: i64) -> Option[i64] {
   if c { Option::Some(x) } else { Option::None }
 }
@@ -496,20 +500,26 @@ fn cross_handle(x: i64) -> i64 {
 
 fn main() with(Console) {
   let t = ret_tuple(3, 4);
+  let t3 = ret_triple(1, 2, 3);
   let o = ret_opt(true, 11).get_or(0);
   let r1 = pass_to_rec(10);
   let r2 = store_in_vec(5);
   let r3 = merge_with_call(false, 7);
   let r4 = over_field_limit(2);
   let r5 = cross_handle(6);
-  Console::println("{t.0 + t.1},{o},{r1},{r2},{r3},{r4},{r5}");
+  Console::println("{t.0 + t.1},{o},{r1},{r2},{r3},{r4},{r5},{t3.0 + t3.1 + t3.2}");
 }
 "#;
 
   let with_sroa = OptOptions::default();
   let ir = opt_ir(src, &with_sroa);
 
-  assert!(count_struct_new(find_fn(&ir, "ret_tuple")) >= 1, "returned tuple must stay boxed");
+  // Direct-call 2-tuple returns are legitimately unboxed by `unbox_direct_2tuple_returns` (`f44fdbf`)
+  // after `run_sroa` finishes inside `optimize_pre_rc`; 3-tuple returns must stay boxed.
+  let rt = find_fn(&ir, "ret_tuple");
+  assert!(rt.ret_multi_types(&ir.structs).is_some(), "direct-call 2-tuple return should use multi-value ABI");
+  assert_eq!(count_struct_new(rt), 0, "unboxed direct-call 2-tuple return must have 0 StructNew");
+  assert!(count_struct_new(find_fn(&ir, "ret_triple")) >= 1, "returned 3-tuple must stay boxed");
   assert!(count_enum_new(find_fn(&ir, "ret_opt")) >= 1, "returned Option must stay boxed");
   assert!(
     count_struct_new(find_fn(&ir, "pass_to_rec")) >= 1,
@@ -562,8 +572,8 @@ fn main() {
   // Both `Vec[StructPtr]` (`store_in_vec`) and `EffectDict` captured `env_ptr` (`cross_handle`)
   // are now freed recursively with zero leaked allocations.
   assert_eq!(wlive, 0);
-  // t=7, o=11, r1=15, r2=11, r3=100, r4=10, r5=12+6+16=34
-  assert_eq!(wout, "7,11,15,11,100,10,34\n");
+  // t=7, o=11, r1=15, r2=11, r3=100, r4=10, r5=12+6+16=34, t3=6
+  assert_eq!(wout, "7,11,15,11,100,10,34,6\n");
   verify_llvm_opt(src);
   let (_, nout) = run_native("sroa_negative", src);
   assert_eq!(nout, wout);
