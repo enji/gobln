@@ -635,6 +635,9 @@ impl<'a> WasmEmitter<'a> {
     f.instruction(&Instruction::End);
     f.instruction(&Instruction::End);
 
+    // free(buf) and free(scratch) and trap on invalid RFC 3629 UTF-8.
+    self.emit_utf8_validate_and_trap(&mut f, 0, 1, 2, 5, 4, 6, 8, 7);
+
     // free(scratch)
     f.instruction(&Instruction::LocalGet(0));
     f.instruction(&Instruction::Call(self.rt(RT_FREE)));
@@ -658,6 +661,201 @@ impl<'a> WasmEmitter<'a> {
     f.instruction(&Instruction::LocalGet(8));
     f.instruction(&Instruction::End);
     f
+  }
+
+  /// Validates `buf[0..len]` as strict RFC 3629 UTF-8.
+  /// On invalid input, frees `buf` and `scratch` and traps via `__gobln_trap`.
+  #[allow(clippy::too_many_arguments)]
+  fn emit_utf8_validate_and_trap(
+    &self,
+    f: &mut Function,
+    scratch: u32,
+    buf: u32,
+    len: u32,
+    b0: u32,
+    b1: u32,
+    b2: u32,
+    b3: u32,
+    idx: u32,
+  ) {
+    // helper: emit `if (load8_u(buf + idx + off) & 0xC0) != 0x80 { br invalid_depth }`
+    let load_byte = |f: &mut Function, off: i32, dst: u32| {
+      f.instruction(&Instruction::LocalGet(buf));
+      f.instruction(&Instruction::LocalGet(idx));
+      f.instruction(&Instruction::I32Add);
+      if off != 0 {
+        f.instruction(&Instruction::I32Const(off));
+        f.instruction(&Instruction::I32Add);
+      }
+      f.instruction(&Instruction::I32Load8U(ma(0, 0)));
+      f.instruction(&Instruction::LocalSet(dst));
+    };
+    let check_cont = |f: &mut Function, reg: u32, br_invalid: u32| {
+      f.instruction(&Instruction::LocalGet(reg));
+      f.instruction(&Instruction::I32Const(0xC0));
+      f.instruction(&Instruction::I32And);
+      f.instruction(&Instruction::I32Const(0x80));
+      f.instruction(&Instruction::I32Ne);
+      f.instruction(&Instruction::If(BlockType::Empty));
+      f.instruction(&Instruction::Br(br_invalid));
+      f.instruction(&Instruction::End);
+    };
+    let check_rem = |f: &mut Function, need: i32, br_invalid: u32| {
+      f.instruction(&Instruction::LocalGet(len));
+      f.instruction(&Instruction::LocalGet(idx));
+      f.instruction(&Instruction::I32Sub);
+      f.instruction(&Instruction::I32Const(need));
+      f.instruction(&Instruction::I32LtS);
+      f.instruction(&Instruction::If(BlockType::Empty));
+      f.instruction(&Instruction::Br(br_invalid));
+      f.instruction(&Instruction::End);
+    };
+    let advance_and_continue = |f: &mut Function, step: i32| {
+      f.instruction(&Instruction::LocalGet(idx));
+      f.instruction(&Instruction::I32Const(step));
+      f.instruction(&Instruction::I32Add);
+      f.instruction(&Instruction::LocalSet(idx));
+      f.instruction(&Instruction::Br(1));
+    };
+
+    // block $utf8_done {
+    //   block $utf8_invalid {
+    //     idx = 0
+    //     loop $utf8_loop {
+    f.instruction(&Instruction::Block(BlockType::Empty));
+    f.instruction(&Instruction::Block(BlockType::Empty));
+    f.instruction(&Instruction::I32Const(0));
+    f.instruction(&Instruction::LocalSet(idx));
+    f.instruction(&Instruction::Loop(BlockType::Empty));
+
+    // if idx >= len { br $utf8_done } (loop=0, invalid=1, done=2)
+    f.instruction(&Instruction::LocalGet(idx));
+    f.instruction(&Instruction::LocalGet(len));
+    f.instruction(&Instruction::I32GeS);
+    f.instruction(&Instruction::If(BlockType::Empty));
+    f.instruction(&Instruction::Br(3));
+    f.instruction(&Instruction::End);
+
+    // b0 = buf[idx]
+    load_byte(f, 0, b0);
+
+    // 1-byte ASCII: b0 < 0x80
+    f.instruction(&Instruction::LocalGet(b0));
+    f.instruction(&Instruction::I32Const(0x80));
+    f.instruction(&Instruction::I32LtU);
+    f.instruction(&Instruction::If(BlockType::Empty));
+    advance_and_continue(f, 1);
+    f.instruction(&Instruction::End);
+
+    // Reject lone continuation bytes (0x80..=0xBF) and overlong 2-byte leads (0xC0..=0xC1).
+    f.instruction(&Instruction::LocalGet(b0));
+    f.instruction(&Instruction::I32Const(0xC2));
+    f.instruction(&Instruction::I32LtU);
+    f.instruction(&Instruction::If(BlockType::Empty));
+    f.instruction(&Instruction::Br(2));
+    f.instruction(&Instruction::End);
+
+    // 2-byte sequence: 0xC2..=0xDF
+    f.instruction(&Instruction::LocalGet(b0));
+    f.instruction(&Instruction::I32Const(0xE0));
+    f.instruction(&Instruction::I32LtU);
+    f.instruction(&Instruction::If(BlockType::Empty));
+    check_rem(f, 2, 3);
+    load_byte(f, 1, b1);
+    check_cont(f, b1, 3);
+    advance_and_continue(f, 2);
+    f.instruction(&Instruction::End);
+
+    // 3-byte sequence: 0xE0..=0xEF
+    f.instruction(&Instruction::LocalGet(b0));
+    f.instruction(&Instruction::I32Const(0xF0));
+    f.instruction(&Instruction::I32LtU);
+    f.instruction(&Instruction::If(BlockType::Empty));
+    check_rem(f, 3, 3);
+    load_byte(f, 1, b1);
+    load_byte(f, 2, b2);
+    check_cont(f, b1, 3);
+    check_cont(f, b2, 3);
+    // Reject overlong 3-byte (0xE0 with b1 < 0xA0).
+    f.instruction(&Instruction::LocalGet(b0));
+    f.instruction(&Instruction::I32Const(0xE0));
+    f.instruction(&Instruction::I32Eq);
+    f.instruction(&Instruction::If(BlockType::Empty));
+    f.instruction(&Instruction::LocalGet(b1));
+    f.instruction(&Instruction::I32Const(0xA0));
+    f.instruction(&Instruction::I32LtU);
+    f.instruction(&Instruction::If(BlockType::Empty));
+    f.instruction(&Instruction::Br(4));
+    f.instruction(&Instruction::End);
+    f.instruction(&Instruction::End);
+    // Reject UTF-16 surrogates (0xED with b1 > 0x9F).
+    f.instruction(&Instruction::LocalGet(b0));
+    f.instruction(&Instruction::I32Const(0xED));
+    f.instruction(&Instruction::I32Eq);
+    f.instruction(&Instruction::If(BlockType::Empty));
+    f.instruction(&Instruction::LocalGet(b1));
+    f.instruction(&Instruction::I32Const(0x9F));
+    f.instruction(&Instruction::I32GtU);
+    f.instruction(&Instruction::If(BlockType::Empty));
+    f.instruction(&Instruction::Br(4));
+    f.instruction(&Instruction::End);
+    f.instruction(&Instruction::End);
+    advance_and_continue(f, 3);
+    f.instruction(&Instruction::End);
+
+    // 4-byte sequence: 0xF0..=0xF4
+    f.instruction(&Instruction::LocalGet(b0));
+    f.instruction(&Instruction::I32Const(0xF5));
+    f.instruction(&Instruction::I32LtU);
+    f.instruction(&Instruction::If(BlockType::Empty));
+    check_rem(f, 4, 3);
+    load_byte(f, 1, b1);
+    load_byte(f, 2, b2);
+    load_byte(f, 3, b3);
+    check_cont(f, b1, 3);
+    check_cont(f, b2, 3);
+    check_cont(f, b3, 3);
+    // Reject overlong 4-byte (0xF0 with b1 < 0x90).
+    f.instruction(&Instruction::LocalGet(b0));
+    f.instruction(&Instruction::I32Const(0xF0));
+    f.instruction(&Instruction::I32Eq);
+    f.instruction(&Instruction::If(BlockType::Empty));
+    f.instruction(&Instruction::LocalGet(b1));
+    f.instruction(&Instruction::I32Const(0x90));
+    f.instruction(&Instruction::I32LtU);
+    f.instruction(&Instruction::If(BlockType::Empty));
+    f.instruction(&Instruction::Br(4));
+    f.instruction(&Instruction::End);
+    f.instruction(&Instruction::End);
+    // Reject code points above U+10FFFF (0xF4 with b1 > 0x8F).
+    f.instruction(&Instruction::LocalGet(b0));
+    f.instruction(&Instruction::I32Const(0xF4));
+    f.instruction(&Instruction::I32Eq);
+    f.instruction(&Instruction::If(BlockType::Empty));
+    f.instruction(&Instruction::LocalGet(b1));
+    f.instruction(&Instruction::I32Const(0x8F));
+    f.instruction(&Instruction::I32GtU);
+    f.instruction(&Instruction::If(BlockType::Empty));
+    f.instruction(&Instruction::Br(4));
+    f.instruction(&Instruction::End);
+    f.instruction(&Instruction::End);
+    advance_and_continue(f, 4);
+    f.instruction(&Instruction::End);
+
+    // 0xF5..=0xFF: always invalid.
+    f.instruction(&Instruction::Br(1));
+
+    f.instruction(&Instruction::End); // end $utf8_loop
+    f.instruction(&Instruction::End); // end $utf8_invalid
+
+    // Invalid UTF-8: free both buffers cleanly before trapping.
+    f.instruction(&Instruction::LocalGet(buf));
+    f.instruction(&Instruction::Call(self.rt(RT_FREE)));
+    f.instruction(&Instruction::LocalGet(scratch));
+    f.instruction(&Instruction::Call(self.rt(RT_FREE)));
+    self.emit_trap_call(f, "invalid UTF-8 in Console::read_line()", None);
+
+    f.instruction(&Instruction::End); // end $utf8_done
   }
 
   fn emit_wasi_args_fn(&self) -> Function {
@@ -1422,7 +1620,10 @@ impl<'a> WasmEmitter<'a> {
                 HostOp::ConsolePrint | HostOp::ConsolePrintln | HostOp::ConsoleEprint | HostOp::ConsoleEprintln => {
                   Some(HostImport::WasiFdWrite)
                 }
-                HostOp::ConsoleReadLine => Some(HostImport::WasiFdRead),
+                HostOp::ConsoleReadLine => {
+                  record_trap("invalid UTF-8 in Console::read_line()", None);
+                  Some(HostImport::WasiFdRead)
+                }
                 HostOp::ClockNowMs | HostOp::ClockMonotonicNs => Some(HostImport::WasiClockTimeGet),
                 HostOp::ClockSleepMs => Some(HostImport::HostSleepMs),
                 HostOp::FsReadToString => Some(HostImport::HostFsReadToString),

@@ -3034,15 +3034,25 @@ pub extern "C" fn gob_console_eprintln(s: *const u8) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn gob_console_read_line() -> *mut u8 {
-  let mut line = String::new();
-  let _ = std::io::stdin().read_line(&mut line);
-  if line.ends_with('\n') {
-    line.pop();
-    if line.ends_with('\r') {
-      line.pop();
+  use std::io::BufRead as _;
+  let mut buf = Vec::new();
+  if let Err(err) = std::io::stdin().lock().read_until(b'\n', &mut buf) {
+    let msg = format!("panic: I/O error in Console::read_line(): {err}\n");
+    drop(buf);
+    write_stderr_and_exit(msg.as_ptr(), msg.len() as i64, 102);
+  }
+  if buf.last() == Some(&b'\n') {
+    buf.pop();
+    if buf.last() == Some(&b'\r') {
+      buf.pop();
     }
   }
-  alloc_string_from_bytes(line.as_bytes())
+  if std::str::from_utf8(&buf).is_err() {
+    drop(buf);
+    let msg = b"panic: invalid UTF-8 in Console::read_line()\n";
+    write_stderr_and_exit(msg.as_ptr(), msg.len() as i64, 102);
+  }
+  alloc_string_from_bytes(&buf)
 }
 
 #[unsafe(no_mangle)]
