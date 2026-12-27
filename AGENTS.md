@@ -61,7 +61,7 @@ These files are the source of truth for user-project AI documentation and are sy
 ---
 
 ## 4. Template Sync Rules
-- Never edit `templates/project/doc/ai/gobln-*.md` directly; edit the source files in `doc/ai/` (or run `gob doc` for `doc/ai/stdlib.md`) and run `rake docs:sync_templates`.
+- Never edit `templates/project/doc/ai/gobln-*.md` directly; edit the source files in `doc/ai/` (or run `gob doc --format ai-md -o doc/ai/stdlib.md` for `doc/ai/stdlib.md`) and run `rake docs:sync_templates`. Bare `gob doc` builds offline project HTML docs in `target/doc/` inside a `gob.toml` project.
 - Syncing copies selected files from `doc/ai/` to `templates/project/doc/ai/gobln-<name>.md` and rewrites cross-document links outside code fences (`doc/ai/<name>.md` -> `doc/ai/gobln-<name>.md`).
 - User-project rules live in [`templates/project/AGENTS.md`](templates/project/AGENTS.md).
 

@@ -4,19 +4,24 @@ use std::process::ExitCode;
 use std::time::UNIX_EPOCH;
 
 use clap::ValueEnum;
+use gobln_doc::html::{HtmlOptions, render_html_site};
+use gobln_doc::project::{ProjectExtractOptions, extract_project};
 use gobln_doc::{
-  DEFAULT_AI_MD_OUTPUT, DEFAULT_MD_OUTPUT_DIR, DocTest, SourceFile, Stdlib, check_stdlib, compare_generated,
+  DEFAULT_AI_MD_OUTPUT, DEFAULT_MD_OUTPUT_DIR, DocCorpus, DocTest, SourceFile, Stdlib, check_stdlib, compare_generated,
   extract_doctests, extract_stdlib, load_stdlib_sources, render_ai_markdown, render_md_outputs,
 };
 use gobln_syntax::Diagnostic;
 use gobln_syntax::diagnostic::E0607_DOCTEST_FAILED;
 
-use crate::config::Target;
+use crate::config::{Target, find_gob_toml, parse_gob_toml};
 use crate::runner::{WasiCapturedRunner, compile_cached, source_cache_key};
 use crate::{ErrorFormat, print_diagnostics};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub enum DocFormat {
+  /// Offline `file://`-safe HTML documentation site (`target/doc/` by default).
+  #[value(name = "html")]
+  Html,
   /// Compact AI reference (signatures + first-line summaries; marks Prelude items).
   #[value(name = "ai-md")]
   AiMd,
@@ -29,13 +34,160 @@ pub struct DocArgs {
   pub format: Option<DocFormat>,
   pub output: Option<PathBuf>,
   pub stdlib_dir: Option<PathBuf>,
+  pub stdlib: bool,
+  pub no_stdlib: bool,
   pub check: bool,
   pub test: bool,
   pub skip_doctests: bool,
   pub error_format: ErrorFormat,
 }
 
+fn exit_usage(msg: &str) -> ExitCode {
+  eprintln!("error: {msg}");
+  ExitCode::from(2)
+}
+
+fn run_html_mode(args: DocArgs) -> ExitCode {
+  let cwd = match std::env::current_dir() {
+    Ok(d) => d,
+    Err(e) => {
+      eprintln!("error: failed to determine current directory: {e}");
+      return ExitCode::FAILURE;
+    }
+  };
+  let found_toml = find_gob_toml(&cwd);
+
+  if args.no_stdlib && found_toml.is_none() {
+    return exit_usage("`--no-stdlib` requires a Gobln project with `gob.toml`.");
+  }
+  if found_toml.is_none() && !args.stdlib {
+    eprintln!(
+      "error: no `gob.toml` found in the current directory or its ancestors.\n\
+       usage:\n  \
+       gob doc --stdlib [-o <dir>]                  # build offline HTML docs for stdlib\n  \
+       gob doc --format ai-md -o doc/ai/stdlib.md   # generate compact AI reference\n  \
+       gob doc --format md [-o <dir>]               # generate per-module Markdown\n  \
+       gob doc --check [--skip-doctests]            # verify stdlib docs and sync gates"
+    );
+    return ExitCode::from(2);
+  }
+
+  let (project, default_out) = if let Some(toml_path) = found_toml {
+    let root = match toml_path.parent() {
+      Some(p) => p.to_path_buf(),
+      None => {
+        eprintln!("error: invalid manifest path `{}`", toml_path.display());
+        return ExitCode::FAILURE;
+      }
+    };
+    let content = match fs::read_to_string(&toml_path) {
+      Ok(s) => s,
+      Err(e) => {
+        eprintln!("error: failed to read `{}`: {e}", toml_path.display());
+        return ExitCode::FAILURE;
+      }
+    };
+    let cfg = match parse_gob_toml(&content) {
+      Ok(c) => c,
+      Err(e) => {
+        eprintln!("error: failed to parse `{}`: {e}", toml_path.display());
+        return ExitCode::FAILURE;
+      }
+    };
+    let pkg_name = cfg
+      .package
+      .name
+      .filter(|n| !n.trim().is_empty())
+      .unwrap_or_else(|| {
+        root
+          .file_name()
+          .and_then(|n| n.to_str())
+          .filter(|s| !s.is_empty())
+          .unwrap_or("project")
+          .to_string()
+      });
+    let proj = extract_project(&root, &pkg_name, ProjectExtractOptions::default());
+    for w in &proj.warnings {
+      eprintln!("warning: {}: {}", w.file, w.message);
+    }
+    let out = root.join("target").join("doc");
+    (Some(proj), out)
+  } else {
+    (None, PathBuf::from("target/doc"))
+  };
+
+  let stdlib = if args.no_stdlib {
+    match extract_stdlib("stdlib", &[]) {
+      Ok(s) => s,
+      Err(diags) => {
+        print_diagnostics(&diags, args.error_format);
+        return ExitCode::FAILURE;
+      }
+    }
+  } else {
+    let (root_display, files) = match load_stdlib_sources(args.stdlib_dir.as_deref()) {
+      Ok(res) => res,
+      Err(e) => {
+        eprintln!("error: {e}");
+        return ExitCode::FAILURE;
+      }
+    };
+    match extract_stdlib(&root_display, &files) {
+      Ok(s) => s,
+      Err(diags) => {
+        print_diagnostics(&diags, args.error_format);
+        return ExitCode::FAILURE;
+      }
+    }
+  };
+
+  let corpus = match project {
+    Some(proj) => DocCorpus::with_project(stdlib, proj),
+    None => DocCorpus::from_stdlib(stdlib),
+  };
+  let out_dir = args.output.unwrap_or(default_out);
+  let options = HtmlOptions {
+    include_stdlib: !args.no_stdlib,
+  };
+  match render_html_site(&corpus, &out_dir, options) {
+    Ok(stats) => {
+      println!(
+        "Generated HTML docs: {}/index.html ({} project, {} stdlib modules)",
+        out_dir.display(),
+        stats.project_modules,
+        stats.stdlib_modules
+      );
+      ExitCode::SUCCESS
+    }
+    Err(e) => {
+      eprintln!("error: failed to write HTML docs to `{}`: {e}", out_dir.display());
+      ExitCode::FAILURE
+    }
+  }
+}
+
 pub fn run_doc_command(args: DocArgs) -> ExitCode {
+  // Validate mutually exclusive / mode-restricted flags before loading any sources.
+  if args.stdlib && args.no_stdlib {
+    return exit_usage("`--stdlib` and `--no-stdlib` cannot be combined.");
+  }
+  if args.skip_doctests && !args.check {
+    return exit_usage("`--skip-doctests` requires `--check`.");
+  }
+  if (args.stdlib || args.no_stdlib)
+    && (args.check || args.test || matches!(args.format, Some(DocFormat::AiMd | DocFormat::Md)))
+  {
+    return exit_usage("`--stdlib` and `--no-stdlib` are only valid in HTML documentation mode.");
+  }
+  if (args.check || args.test) && args.format == Some(DocFormat::Html) {
+    return exit_usage("`--format html` cannot be combined with `--check` or `--test`.");
+  }
+
+  let is_html_mode = args.format == Some(DocFormat::Html) || (args.format.is_none() && !args.check && !args.test);
+  if is_html_mode {
+    return run_html_mode(args);
+  }
+
   let (root_display, files) = match load_stdlib_sources(args.stdlib_dir.as_deref()) {
     Ok(res) => res,
     Err(e) => {
@@ -88,6 +240,7 @@ pub fn run_doc_command(args: DocArgs) -> ExitCode {
         let out_dir = args.output.clone().unwrap_or_else(|| PathBuf::from(DEFAULT_MD_OUTPUT_DIR));
         check_md_directory(&out_dir, &stdlib, &mut diags);
       }
+      DocFormat::Html => unreachable!("validated before stdlib check"),
     }
 
     if !diags.is_empty() {
@@ -153,6 +306,7 @@ pub fn run_doc_command(args: DocArgs) -> ExitCode {
       }
       println!("generated: {} ({} files)", out_dir.display(), pages.len());
     }
+    DocFormat::Html => unreachable!("dispatched before stdlib generation"),
   }
   ExitCode::SUCCESS
 }

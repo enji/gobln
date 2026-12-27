@@ -5,6 +5,7 @@
 //! quality gates (doc presence, summary length, allowed headings, `builtin fn` sync with
 //! `gobln-typeck`, Prelude consistency) -> render canonical Markdown.
 
+pub mod html;
 pub mod project;
 pub mod query;
 mod render;
@@ -29,7 +30,7 @@ pub use sync::{check_builtin_sync, check_prelude_sync, check_trait_sync};
 
 /// Default stdlib source directory (relative to the repository root).
 pub const DEFAULT_STDLIB_DIR: &str = "stdlib";
-/// Default output of `gob doc` (`--format ai-md`).
+/// Default output of `gob doc --format ai-md`.
 pub const DEFAULT_AI_MD_OUTPUT: &str = "doc/ai/stdlib.md";
 /// Default output directory of `gob doc --format md`.
 pub const DEFAULT_MD_OUTPUT_DIR: &str = "docs/api/stdlib";
@@ -835,7 +836,7 @@ pub fn compare_generated(path: &str, expected: &str, actual: Option<&str>) -> Op
         &empty_index,
         "doc",
       )
-      .with_hint("Run `gob doc` to generate it."),
+      .with_hint("Run `gob doc --format ai-md -o doc/ai/stdlib.md` to generate it."),
     ),
     Some(actual) if actual == expected => None,
     Some(actual) => {
@@ -864,7 +865,7 @@ pub fn compare_generated(path: &str, expected: &str, actual: Option<&str>) -> Op
         )
         .with_expected(format!("`{}`", exp_line.trim_end()))
         .with_actual(format!("`{}`", act_line.trim_end()))
-        .with_hint("Run `gob doc` to regenerate it from `stdlib/`, then sync templates with `rake docs:sync_templates`."),
+        .with_hint("Run `gob doc --format ai-md -o doc/ai/stdlib.md` to regenerate it from `stdlib/`, then sync templates with `rake docs:sync_templates`."),
       )
     }
   }

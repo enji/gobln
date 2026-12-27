@@ -120,17 +120,23 @@ enum Command {
     #[arg(long, value_enum, default_value_t = ErrorFormat::Human)]
     error_format: ErrorFormat,
   },
-  /// Generate or verify standard library documentation from `stdlib/` (use `gob query` for lookup/search/list).
+  /// Build offline HTML docs for a project (`target/doc/`), or generate/verify stdlib docs.
   Doc {
-    /// Output format (`ai-md` for compact AI reference `doc/ai/stdlib.md`, `md` for per-module human docs).
+    /// Output format (`html` for offline HTML site, `ai-md` for `doc/ai/stdlib.md`, `md` for per-module Markdown).
     #[arg(long, value_enum)]
     format: Option<DocFormat>,
-    /// Output file (`--format ai-md`) or directory (`--format md`).
+    /// Output file (`--format ai-md`) or directory (`--format html` / `--format md`).
     #[arg(short, long)]
     output: Option<PathBuf>,
     /// Standard library source directory (defaults to `stdlib`).
     #[arg(long)]
     stdlib_dir: Option<PathBuf>,
+    /// Include stdlib docs in HTML mode (allows HTML generation outside a `gob.toml` project).
+    #[arg(long)]
+    stdlib: bool,
+    /// Omit stdlib docs in HTML mode (project-only HTML; requires `gob.toml`).
+    #[arg(long)]
+    no_stdlib: bool,
     /// Run all quality/sync/drift checks without modifying any files.
     #[arg(long)]
     check: bool,
@@ -637,6 +643,8 @@ fn main() -> ExitCode {
       format,
       output,
       stdlib_dir,
+      stdlib,
+      no_stdlib,
       check,
       test,
       skip_doctests,
@@ -645,6 +653,8 @@ fn main() -> ExitCode {
       format,
       output,
       stdlib_dir,
+      stdlib,
+      no_stdlib,
       check,
       test,
       skip_doctests,
