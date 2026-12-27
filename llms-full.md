@@ -576,6 +576,9 @@ fn main() with(Console) {
 - `fn file_name(p: Path) -> Option[String]`
 - `fn extension(p: Path) -> Option[String]`
 - `fn normalize(p: Path) -> Path`
+- `fn file_stem(p: Path) -> Option[String]`
+- `fn with_extension(p: Path, ext: String) -> Path`
+- `fn strip_prefix[P: AsPath](p: Path, base: P) -> Option[Path]`
 
 ### `std::shell`
 - `type CmdOutput = (code: i32, stdout: String, stderr: String) derive(Eq, Show)`
@@ -619,6 +622,9 @@ fn main() with(Console) {
 - `fn trim_end(s: String) -> String`
 - `fn trim(s: String) -> String`
 - `fn join(parts: Vec[String], sep: String) -> String`
+- `fn rsplit_once(s: String, sep: String) -> Option[(String, String)]`
+- `fn to_ascii_lowercase(s: String) -> String`
+- `fn to_ascii_uppercase(s: String) -> String`
 
 ### `std::sys`
 - `effect Sys`

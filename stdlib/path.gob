@@ -282,3 +282,136 @@ fn normalize(p: Path) -> Path {
   };
   Path(raw: out)
 }
+
+/// Returns the non-extension stem of `p`'s file name, or `None`.
+///
+/// Mirrors Rust `Path::file_stem`: returns `None` when `file_name(p)` is `None`,
+/// keeps single-leading-dot names intact (`.gitignore` -> `Some(".gitignore")`),
+/// and agrees with `extension` on trailing dots (`"foo."` -> `Some("foo")`).
+///
+/// # Examples
+/// ```gobln
+/// use std::path;
+/// assert_eq(path::new("foo.tar.gz").file_stem(), Some("foo.tar"));
+/// assert_eq(path::new(".gitignore").file_stem(), Some(".gitignore"));
+/// assert_eq(path::new(".foo.txt").file_stem(), Some(".foo"));
+/// assert_eq(path::new("/").file_stem(), None);
+/// ```
+fn file_stem(p: Path) -> Option[String] {
+  match file_name(p) {
+    None -> None,
+    Some(name) -> match string::rsplit_once(name, ".") {
+      None -> Some(name),
+      Some((before, _)) -> {
+        if before == "" {
+          Some(name)
+        } else {
+          Some(before)
+        }
+      },
+    },
+  }
+}
+
+/// Returns a new `Path` with `p`'s file extension replaced by `ext`.
+///
+/// Returns `p` unchanged when `file_name(p)` is `None` (`/`, `.`, `..`, `""`).
+/// Strips a single optional leading `.` from `ext`; if the resulting extension
+/// is empty, removes the current extension.
+///
+/// # Examples
+/// ```gobln
+/// use std::path;
+/// assert_eq(path::new("a/b.txt").with_extension("md").to_string(), "a/b.md");
+/// assert_eq(path::new("a/b.txt").with_extension("").to_string(), "a/b");
+/// assert_eq(path::new("a/b.txt").with_extension(".rs").to_string(), "a/b.rs");
+/// assert_eq(path::new(".gitignore").with_extension("bak").to_string(), ".gitignore.bak");
+/// ```
+fn with_extension(p: Path, ext: String) -> Path {
+  match file_stem(p) {
+    None -> p,
+    Some(stem) -> {
+      let clean_ext = match string::strip_prefix(ext, ".") {
+        Some(rest) -> rest,
+        None -> ext,
+      };
+      let new_name = if clean_ext == "" {
+        stem
+      } else {
+        string::append(string::append(stem, "."), clean_ext)
+      };
+      let bs = p.raw.bytes();
+      let end = _trimmed_len(bs);
+      match _last_slash(bs, end) {
+        None -> Path(raw: new_name),
+        Some(idx) -> Path(raw: string::append(_slice_bytes(bs, 0usize, idx + 1usize), new_name)),
+      }
+    },
+  }
+}
+
+fn _norm_components(p: Path) -> (bool, Vec[String]) {
+  let abs = p.raw.starts_with("/");
+  let empty: Vec[String] = [];
+  let comps = p.raw.split("/").fold(empty, |acc, seg| {
+    if seg == "" || seg == "." {
+      acc
+    } else if seg == ".." {
+      let n = acc.len();
+      if n > 0usize && acc.get(n - 1usize) != Some("..") {
+        let (rest, _) = acc.pop();
+        rest
+      } else if abs {
+        acc
+      } else {
+        acc.push("..")
+      }
+    } else {
+      acc.push(seg)
+    }
+  });
+  (abs, comps)
+}
+
+/// Strips lexical path prefix `base` from `p` by normalized path components.
+///
+/// Matches normalized components (never raw string prefixes), returns `None` on
+/// absolute/relative mismatch or component mismatch, and returns `Some(Path(""))`
+/// when `p` and `base` normalize to the same path.
+///
+/// # Examples
+/// ```gobln
+/// use std::path;
+/// assert_eq(path::new("/a/b/c").strip_prefix("/a/b/"), Some(path::new("c")));
+/// assert_eq(path::new("/a/b").strip_prefix("/a/b"), Some(path::new("")));
+/// assert_eq(path::new("/foo/barbaz").strip_prefix("/foo/bar"), None);
+/// ```
+fn strip_prefix[P: AsPath](p: Path, base: P) -> Option[Path] {
+  let (p_abs, p_parts) = _norm_components(p);
+  let (b_abs, b_parts) = _norm_components(base.as_path());
+  if p_abs != b_abs {
+    None
+  } else {
+    let plen = p_parts.len();
+    let blen = b_parts.len();
+    if blen > plen {
+      None
+    } else {
+      let ok = (0usize..blen).foldb(true, |_, i| {
+        if p_parts.get(i) == b_parts.get(i) {
+          Continue(true)
+        } else {
+          Stop(false)
+        }
+      });
+      if !ok {
+        None
+      } else if blen == plen {
+        Some(Path(raw: ""))
+      } else {
+        let rest = p_parts.slice(blen, plen).to_vec();
+        Some(Path(raw: string::join(rest, "/")))
+      }
+    }
+  }
+}

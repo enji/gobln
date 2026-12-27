@@ -732,6 +732,9 @@ Note: Outside `[P: AsPath]` generic parameters (and `Fs` operations),
 - `fn file_name(p: Path) -> Option[String]` — Returns the final normal component of `p`, or `None`.
 - `fn extension(p: Path) -> Option[String]` — Returns the extension of `p`'s file name (without the leading `.`), or `None`.
 - `fn normalize(p: Path) -> Path` — Performs pure lexical normalization of `.`, `..`, and redundant `/` segments.
+- `fn file_stem(p: Path) -> Option[String]` — Returns the non-extension stem of `p`'s file name, or `None`.
+- `fn with_extension(p: Path, ext: String) -> Path` — Returns a new `Path` with `p`'s file extension replaced by `ext`.
+- `fn strip_prefix[P: AsPath](p: Path, base: P) -> Option[Path]` — Strips lexical path prefix `base` from `p` by normalized path components.
 
 ## `std::shell`
 
@@ -796,6 +799,9 @@ available in the implicit Prelude. Controlled First-Argument ADL resolves `Strin
 - `fn trim_end(s: String) -> String` — Removes trailing Unicode whitespace from `s`.
 - `fn trim(s: String) -> String` — Removes leading and trailing Unicode whitespace from `s`.
 - `fn join(parts: Vec[String], sep: String) -> String` — Joins `parts` with `sep` into a single `String` using pre-sized FBIP appends.
+- `fn rsplit_once(s: String, sep: String) -> Option[(String, String)]` — Splits `s` on the last occurrence of `sep` into `(before, after)`.
+- `fn to_ascii_lowercase(s: String) -> String` — Converts ASCII `'A'..='Z'` to `'a'..='z'`, leaving all other bytes intact.
+- `fn to_ascii_uppercase(s: String) -> String` — Converts ASCII `'a'..='z'` to `'A'..='Z'`, leaving all other bytes intact.
 
 ## `std::sys`
 

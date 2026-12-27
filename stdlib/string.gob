@@ -426,3 +426,97 @@ fn join(parts: Vec[String], sep: String) -> String {
     })
   }
 }
+
+/// Splits `s` on the last occurrence of `sep` into `(before, after)`.
+///
+/// If `sep == ""`, returns `Some((s, ""))`. Returns `None` if `sep` is absent.
+/// Safe on UTF-8 inputs because matching byte slices align on code-point boundaries.
+///
+/// # Examples
+/// ```gobln
+/// assert_eq("a/b/c".rsplit_once("/"), Some(("a/b", "c")));
+/// assert_eq("aaa".rsplit_once("aa"), Some(("a", "")));
+/// assert_eq("abc".rsplit_once(":"), None);
+/// ```
+fn rsplit_once(s: String, sep: String) -> Option[(String, String)] {
+  let sb = string::bytes(s);
+  let pb = string::bytes(sep);
+  let slen = len(sb);
+  let plen = len(pb);
+  if plen == 0usize {
+    Some((s, ""))
+  } else if plen > slen {
+    None
+  } else {
+    let attempts = slen - plen + 1usize;
+    let init: Option[usize] = None;
+    let found = (0usize..attempts).foldb(init, |_, k| {
+      let pos = slen - plen - k;
+      let matched = (0usize..plen).foldb(true, |_, j| {
+        if sb[pos + j] == pb[j] {
+          Continue(true)
+        } else {
+          Stop(false)
+        }
+      });
+      if matched {
+        Stop(Some(pos))
+      } else {
+        Continue(init)
+      }
+    });
+    match found {
+      Some(pos) -> Some((
+        _slice_bytes_to_string(sb, 0usize, pos),
+        _slice_bytes_to_string(sb, pos + plen, slen),
+      )),
+      None -> None,
+    }
+  }
+}
+
+/// Converts ASCII `'A'..='Z'` to `'a'..='z'`, leaving all other bytes intact.
+///
+/// Strictly preserves non-ASCII UTF-8 sequences because all non-ASCII bytes are `>= 0x80`.
+///
+/// # Examples
+/// ```gobln
+/// assert_eq("GobLN-日本語!".to_ascii_lowercase(), "gobln-日本語!");
+/// ```
+fn to_ascii_lowercase(s: String) -> String {
+  let bs = string::bytes(s);
+  let out = bs.map(|b| {
+    if b >= 65u8 && b <= 90u8 {
+      b + 32u8
+    } else {
+      b
+    }
+  });
+  match string::from_bytes(out) {
+    Ok(res) -> res,
+    Err(_) -> s,
+  }
+}
+
+/// Converts ASCII `'a'..='z'` to `'A'..='Z'`, leaving all other bytes intact.
+///
+/// Strictly preserves non-ASCII UTF-8 sequences because all non-ASCII bytes are `>= 0x80`.
+///
+/// # Examples
+/// ```gobln
+/// assert_eq("GobLN-日本語!".to_ascii_uppercase(), "GOBLN-日本語!");
+/// ```
+fn to_ascii_uppercase(s: String) -> String {
+  let bs = string::bytes(s);
+  let out = bs.map(|b| {
+    if b >= 97u8 && b <= 122u8 {
+      b - 32u8
+    } else {
+      b
+    }
+  });
+  match string::from_bytes(out) {
+    Ok(res) -> res,
+    Err(_) -> s,
+  }
+}
