@@ -1,0 +1,56 @@
+use std::collections::arena::{self, Arena, Id};
+
+const MIN_DEPTH: i64 = 4;
+const MAX_DEPTH: i64 = 18;
+
+enum Node {
+  Leaf,
+  Branch(Id[Node], Id[Node]),
+}
+
+fn make_tree(a: Arena[Node], depth: i64) -> (Arena[Node], Id[Node]) {
+  if depth <= 0 {
+    a.alloc(Node::Leaf)
+  } else {
+    let (a1, left) = make_tree(a, depth - 1);
+    let (a2, right) = make_tree(a1, depth - 1);
+    a2.alloc(Node::Branch(left, right))
+  }
+}
+
+fn check_tree(a: Arena[Node], id: Id[Node]) -> i64 with(Diverge) {
+  match a.get(id) {
+    Node::Leaf -> 1,
+    Node::Branch(left, right) -> 1 + check_tree(a, left) + check_tree(a, right),
+  }
+}
+
+fn pow2(exp: i64) -> i64 {
+  (0..exp).fold(1, |acc, _| acc * 2)
+}
+
+fn build_and_check(depth: i64) -> i64 with(Diverge) {
+  let a0: Arena[Node] = arena::new();
+  let (a1, root) = make_tree(a0, depth);
+  check_tree(a1, root)
+}
+
+fn main() with(Console, Diverge) {
+  let max_depth = MAX_DEPTH;
+  let stretch_depth = max_depth + 1;
+  let stretch_check = build_and_check(stretch_depth);
+  println("stretch tree of depth {stretch_depth}\t check: {stretch_check}");
+
+  let long_a0: Arena[Node] = arena::new();
+  let (long_arena, long_root) = make_tree(long_a0, max_depth);
+  let steps = (max_depth - MIN_DEPTH) / 2 + 1;
+  (0..steps).each(|s| {
+    let depth = MIN_DEPTH + s * 2;
+    let iterations = pow2(max_depth - depth + MIN_DEPTH);
+    let total = (0..iterations).fold(0, |acc, _| acc + build_and_check(depth));
+    println("{iterations}\t trees of depth {depth}\t check: {total}");
+  });
+
+  let long_check = check_tree(long_arena, long_root);
+  println("long lived tree of depth {max_depth}\t check: {long_check}");
+}
