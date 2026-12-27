@@ -14810,7 +14810,7 @@ impl<'a> TypeChecker<'a> {
       },
       PatternKind::Var(name) => {
         if is_match_pattern && name == "None" {
-          return self.check_option_pattern("None", &[], expected_ty, span);
+          return self.check_option_pattern("None", &[], expected_ty, span, true);
         }
         if is_match_pattern
           && let Some((enum_name, variant_name)) = self.imported_enum_variants.get(name).cloned()
@@ -14919,7 +14919,7 @@ impl<'a> TypeChecker<'a> {
             .enumerate()
             .map(|(i, p)| {
               let ety = elem_tys.get(i).cloned().unwrap_or(Ty::Error);
-              self.check_pattern(p, &ety)
+              self.check_pattern_in_mode(p, &ety, is_match_pattern)
             })
             .collect();
           TypedPattern {
@@ -14953,7 +14953,7 @@ impl<'a> TypeChecker<'a> {
             .enumerate()
             .map(|(i, p)| {
               let fty = def.fields.get(i).map(|(_, t)| t.clone()).unwrap_or(Ty::Error);
-              self.check_pattern(p, &fty)
+              self.check_pattern_in_mode(p, &fty, is_match_pattern)
             })
             .collect();
           TypedPattern {
@@ -14994,13 +14994,13 @@ impl<'a> TypeChecker<'a> {
         args,
       } => {
         if enum_name == "Option" {
-          return self.check_option_pattern(variant_name, args, expected_ty, span);
+          return self.check_option_pattern(variant_name, args, expected_ty, span, is_match_pattern);
         }
         if enum_name == "Result" {
-          return self.check_result_pattern(variant_name, args, expected_ty, span);
+          return self.check_result_pattern(variant_name, args, expected_ty, span, is_match_pattern);
         }
         if enum_name == "Step" {
-          return self.check_step_pattern(variant_name, args, expected_ty, span);
+          return self.check_step_pattern(variant_name, args, expected_ty, span, is_match_pattern);
         }
         let enum_id = if enum_name.starts_with("std::") {
           self.resolve_std_enum_in_pattern(enum_name, variant_name, expected_ty, span)
@@ -15064,7 +15064,7 @@ impl<'a> TypeChecker<'a> {
           .enumerate()
           .map(|(i, p)| {
             let pty = variant.payloads.get(i).cloned().unwrap_or(Ty::Error);
-            self.check_pattern(p, &pty)
+            self.check_pattern_in_mode(p, &pty, is_match_pattern)
           })
           .collect();
 
@@ -15081,7 +15081,14 @@ impl<'a> TypeChecker<'a> {
     }
   }
 
-  fn check_option_pattern(&mut self, variant_name: &str, args: &[Pattern], expected_ty: &Ty, span: Span) -> TypedPattern {
+  fn check_option_pattern(
+    &mut self,
+    variant_name: &str,
+    args: &[Pattern],
+    expected_ty: &Ty,
+    span: Span,
+    is_match_pattern: bool,
+  ) -> TypedPattern {
     let inner_ty = match expected_ty {
       Ty::Option(inner) => inner.as_ref().clone(),
       Ty::Error => Ty::Error,
@@ -15123,7 +15130,7 @@ impl<'a> TypeChecker<'a> {
             span,
           };
         }
-        let sub = self.check_pattern(&args[0], &inner_ty);
+        let sub = self.check_pattern_in_mode(&args[0], &inner_ty, is_match_pattern);
         TypedPattern {
           kind: TypedPatternKind::OptionSome(Box::new(sub)),
           ty: expected_ty.clone(),
@@ -15164,7 +15171,14 @@ impl<'a> TypeChecker<'a> {
     }
   }
 
-  fn check_result_pattern(&mut self, variant_name: &str, args: &[Pattern], expected_ty: &Ty, span: Span) -> TypedPattern {
+  fn check_result_pattern(
+    &mut self,
+    variant_name: &str,
+    args: &[Pattern],
+    expected_ty: &Ty,
+    span: Span,
+    is_match_pattern: bool,
+  ) -> TypedPattern {
     let (ok_ty, err_ty) = match expected_ty {
       Ty::Result(ok, err) => ((**ok).clone(), (**err).clone()),
       Ty::Error => (Ty::Error, Ty::Error),
@@ -15204,7 +15218,7 @@ impl<'a> TypeChecker<'a> {
             span,
           };
         }
-        let sub = self.check_pattern(&args[0], &ok_ty);
+        let sub = self.check_pattern_in_mode(&args[0], &ok_ty, is_match_pattern);
         TypedPattern {
           kind: TypedPatternKind::ResultOk(Box::new(sub)),
           ty: expected_ty.clone(),
@@ -15224,7 +15238,7 @@ impl<'a> TypeChecker<'a> {
             span,
           };
         }
-        let sub = self.check_pattern(&args[0], &err_ty);
+        let sub = self.check_pattern_in_mode(&args[0], &err_ty, is_match_pattern);
         TypedPattern {
           kind: TypedPatternKind::ResultErr(Box::new(sub)),
           ty: expected_ty.clone(),
@@ -15246,7 +15260,14 @@ impl<'a> TypeChecker<'a> {
     }
   }
 
-  fn check_step_pattern(&mut self, variant_name: &str, args: &[Pattern], expected_ty: &Ty, span: Span) -> TypedPattern {
+  fn check_step_pattern(
+    &mut self,
+    variant_name: &str,
+    args: &[Pattern],
+    expected_ty: &Ty,
+    span: Span,
+    is_match_pattern: bool,
+  ) -> TypedPattern {
     let inner_ty = match expected_ty {
       Ty::Step(t) => t.as_ref().clone(),
       Ty::Error => Ty::Error,
@@ -15283,7 +15304,7 @@ impl<'a> TypeChecker<'a> {
             span,
           };
         }
-        let sub = self.check_pattern(&args[0], &inner_ty);
+        let sub = self.check_pattern_in_mode(&args[0], &inner_ty, is_match_pattern);
         TypedPattern {
           kind: TypedPatternKind::StepContinue(Box::new(sub)),
           ty: expected_ty.clone(),
@@ -15303,7 +15324,7 @@ impl<'a> TypeChecker<'a> {
             span,
           };
         }
-        let sub = self.check_pattern(&args[0], &inner_ty);
+        let sub = self.check_pattern_in_mode(&args[0], &inner_ty, is_match_pattern);
         TypedPattern {
           kind: TypedPatternKind::StepStop(Box::new(sub)),
           ty: expected_ty.clone(),

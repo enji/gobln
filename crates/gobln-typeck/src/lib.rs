@@ -1021,4 +1021,51 @@ mod tests {
     let ast = parse_source("ok_dots.gob", ok_src).expect("valid dots and :: must parse");
     check_program("ok_dots.gob", ok_src, &ast).expect("valid dots and :: must typecheck");
   }
+
+  #[test]
+  fn resolves_nested_nullary_variants_and_keeps_let_shadowing_rejected() {
+    let ok_src = r#"
+      type Wrap = (opt: Option[i64]);
+      fn f(r: Result[Option[String], String], o: Option[Option[i64]], t: (i64, Option[i64]), w: Wrap) -> i64 {
+        let a = match r {
+          Ok(Some(s)) -> len(s) as i64,
+          Ok(None) -> 0,
+          Err(_) -> -1,
+          _ -> -2,
+        };
+        let b = match o {
+          Some(Some(x)) -> x,
+          Some(None) -> 1,
+          None -> 2,
+          _ -> 3,
+        };
+        let c = match t {
+          (x, None) -> x,
+          (x, Some(y)) -> x + y,
+          _ -> 0,
+        };
+        let d = match w {
+          (None,) -> 0,
+          (Some(x),) -> x,
+          _ -> -1,
+        };
+        a + b + c + d
+      }
+    "#;
+    let ast = parse_source("nested_none.gob", ok_src).expect("parse ok");
+    check_program("nested_none.gob", ok_src, &ast).expect("nested None patterns must not trigger E0204");
+
+    // Genuine shadowing in `let` / tuple `let` must still fail with E0204.
+    for (label, bad_src) in [
+      ("let_none", "fn f(x: Option[i64]) { let None = x; () }"),
+      ("let_tuple_none", "fn f(x: (i64, Option[i64])) { let (_, None) = x; () }"),
+    ] {
+      let ast = parse_source("bad_shadow.gob", bad_src).expect("parse ok");
+      let errs = check_program("bad_shadow.gob", bad_src, &ast).expect_err("must reject shadowing");
+      assert!(
+        errs.iter().any(|e| e.error_code == gobln_syntax::diagnostic::E0204_DUPLICATE_DEFINITION),
+        "{label}: expected E0204_DUPLICATE_DEFINITION, got {errs:?}"
+      );
+    }
+  }
 }
