@@ -2,6 +2,10 @@
 name = "embed-rust"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Minimal Rust host example embedding a Gobln Wasm module"
 publish = false
 
 [dependencies]

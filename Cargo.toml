@@ -17,6 +17,10 @@ default-members = [".", "crates/gobln-cli"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
+license = "MIT"
+authors = ["enji"]
+repository = "https://github.com/enji/gobln"
+readme = "README.md"
 
 [workspace.dependencies]
 anyhow = "1.0"
@@ -37,6 +41,11 @@ wasmtime = { version = "51", default-features = false, features = ["cranelift", 
 name = "gobln"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+readme.workspace = true
+description = "AI-native, statically verified, purely functional programming language compiler"
 
 [dependencies]
 gobln-doc.workspace = true

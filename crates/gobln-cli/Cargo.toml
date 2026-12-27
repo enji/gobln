@@ -2,6 +2,10 @@
 name = "gobln-cli"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "CLI toolchain (gob) for the Gobln programming language"
 
 [[bin]]
 name = "gob"

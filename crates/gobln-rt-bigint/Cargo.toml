@@ -2,6 +2,10 @@
 name = "gobln-rt-bigint"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Optional arbitrary-precision BigInt native runtime for Gobln"
 
 [lib]
 crate-type = ["staticlib", "rlib"]
