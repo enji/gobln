@@ -181,22 +181,25 @@ fn query_search_json_list_parity_and_exit_codes() {
   assert_eq!(js["schema_version"], 1);
   assert_eq!(js["mode"], "search");
 
+  // Byte-for-byte TSV parity directly against `gobln_doc::render_list`, and confirm removed flag exits 2.
+  let (root, files) = gobln::gobln_doc::load_stdlib_sources(None).expect("load stdlib");
+  let stdlib = gobln::gobln_doc::extract_stdlib(&root, &files).expect("extract stdlib");
+  let expected_tsv = gobln::gobln_doc::render_list(&stdlib);
+  let expected_count = expected_tsv.lines().count();
+  assert!(expected_count >= 400, "unexpected stdlib list shrink: {expected_count}");
+
   let j_l = Command::new(gob).args(["query", "--list", "--json"]).current_dir(workspace_root()).output().unwrap();
   assert!(j_l.status.success());
   let jl: serde_json::Value = serde_json::from_slice(&j_l.stdout).expect("valid JSON");
   assert_eq!(jl["schema_version"], 1);
   assert_eq!(jl["mode"], "list");
-  assert_eq!(jl["results"].as_array().unwrap().len(), 400);
+  assert_eq!(jl["results"].as_array().unwrap().len(), expected_count);
 
-  // Byte-for-byte TSV parity directly against `gobln_doc::render_list`, and confirm removed flag exits 2.
-  let (root, files) = gobln::gobln_doc::load_stdlib_sources(None).expect("load stdlib");
-  let stdlib = gobln::gobln_doc::extract_stdlib(&root, &files).expect("extract stdlib");
-  let expected_tsv = gobln::gobln_doc::render_list(&stdlib);
   let query_list = Command::new(gob).args(["query", "--list"]).current_dir(workspace_root()).output().unwrap();
   assert!(query_list.status.success());
   let query_tsv = String::from_utf8(query_list.stdout).unwrap();
   assert_eq!(query_tsv, expected_tsv, "TSV parity mismatch vs gobln_doc::render_list");
-  assert_eq!(query_tsv.lines().count(), 400);
+  assert_eq!(query_tsv.lines().count(), expected_count);
 
   let removed = Command::new(gob).args(["doc", "--format", "list"]).current_dir(workspace_root()).output().unwrap();
   assert_eq!(removed.status.code(), Some(2), "`gob doc --format list` must fail with exit 2");
@@ -463,22 +466,28 @@ fn query_project_list_search_and_json_modes() {
   let (root, files) = gobln::gobln_doc::load_stdlib_sources(Some(&stdlib_dir)).expect("load stdlib");
   let stdlib = gobln::gobln_doc::extract_stdlib(&root, &files).expect("extract stdlib");
   let expected_stdlib_tsv = gobln::gobln_doc::render_list(&stdlib);
+  let expected_stdlib_count = expected_stdlib_tsv.lines().count();
+  assert!(expected_stdlib_count >= 400, "unexpected stdlib list shrink: {expected_stdlib_count}");
 
-  // `--stdlib-only --list` inside a project matches stdlib 400-row TSV byte-for-byte.
+  // `--stdlib-only --list` inside a project matches stdlib TSV byte-for-byte.
   let std_list = run_gob(&proj.dir, &["query", "--stdlib-only", "--list"]);
   assert!(std_list.status.success());
   assert!(std_list.stderr.is_empty());
   let sl_out = String::from_utf8(std_list.stdout).unwrap();
   assert_eq!(sl_out, expected_stdlib_tsv);
-  assert_eq!(sl_out.lines().count(), 400);
+  assert_eq!(sl_out.lines().count(), expected_stdlib_count);
 
-  // Default `--list` inside a project prepends 7-column `project` rows before 400 stdlib/builtin rows.
+  // Default `--list` inside a project prepends 7-column `project` rows before stdlib/builtin rows.
   let full_list = run_gob(&proj.dir, &["query", "--list"]);
   assert!(full_list.status.success());
   assert!(full_list.stderr.is_empty());
   let fl_out = String::from_utf8(full_list.stdout).unwrap();
   let fl_lines: Vec<&str> = fl_out.lines().collect();
-  assert_eq!(fl_lines.len(), 402, "expected 2 project + 400 stdlib rows:\n{fl_out}");
+  assert_eq!(
+    fl_lines.len(),
+    expected_stdlib_count + 2,
+    "expected 2 project + {expected_stdlib_count} stdlib rows:\n{fl_out}"
+  );
   assert!(fl_lines.iter().all(|l| l.matches('\t').count() == 6), "every TSV row must have 7 columns");
   assert!(fl_lines[0].starts_with("project\t"));
   assert!(fl_lines[1].starts_with("project\t"));
@@ -491,7 +500,7 @@ fn query_project_list_search_and_json_modes() {
   assert_eq!(lj["mode"], "list");
   assert!(lj.get("warnings").is_none());
   let l_results = lj["results"].as_array().unwrap();
-  assert_eq!(l_results.len(), 402);
+  assert_eq!(l_results.len(), expected_stdlib_count + 2);
   assert_eq!(l_results[0]["origin"], "project");
 
   // `--search` finds project items, ranks project before stdlib on tie, and tags `[project]` / `"origin": "project"`.
