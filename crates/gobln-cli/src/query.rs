@@ -247,6 +247,7 @@ pub fn run_query_command(args: QueryArgs) -> ExitCode {
             "display_decl": it.display_decl,
             "prelude": it.prelude,
             "dot_call": it.dot_call,
+            "receiver": it.receiver,
             "location": it.location,
             "summary": it.summary,
             "notes": it.notes,

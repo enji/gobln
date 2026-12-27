@@ -1,17 +1,19 @@
+use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
+use std::process::{Command, ExitCode};
 use std::time::UNIX_EPOCH;
 
 use clap::ValueEnum;
 use gobln_doc::html::{HtmlOptions, render_html_site};
 use gobln_doc::project::{ProjectExtractOptions, extract_project};
 use gobln_doc::{
-  DEFAULT_AI_MD_OUTPUT, DEFAULT_MD_OUTPUT_DIR, DocCorpus, DocTest, SourceFile, Stdlib, check_stdlib, compare_generated,
-  extract_doctests, extract_stdlib, load_stdlib_sources, render_ai_markdown, render_md_outputs,
+  DEFAULT_AI_MD_OUTPUT, DEFAULT_MD_OUTPUT_DIR, DocCorpus, DocTest, ProjectDocs, SourceFile, Stdlib, check_stdlib,
+  compare_generated, extract_doctests, extract_project_doctests, extract_stdlib, load_stdlib_sources,
+  render_ai_markdown, render_md_outputs,
 };
-use gobln_syntax::Diagnostic;
 use gobln_syntax::diagnostic::E0607_DOCTEST_FAILED;
+use gobln_syntax::{Diagnostic, LineIndex};
 
 use crate::config::{Target, find_gob_toml, parse_gob_toml};
 use crate::runner::{WasiCapturedRunner, compile_cached, source_cache_key};
@@ -36,6 +38,7 @@ pub struct DocArgs {
   pub stdlib_dir: Option<PathBuf>,
   pub stdlib: bool,
   pub no_stdlib: bool,
+  pub open: bool,
   pub check: bool,
   pub test: bool,
   pub skip_doctests: bool,
@@ -45,6 +48,35 @@ pub struct DocArgs {
 fn exit_usage(msg: &str) -> ExitCode {
   eprintln!("error: {msg}");
   ExitCode::from(2)
+}
+
+/// Builds the browser-launch command for `gob doc --open` (pure helper for testing).
+fn build_open_command(path: &Path, browser_override: Option<&OsStr>) -> Command {
+  if let Some(browser) = browser_override
+    && !browser.is_empty()
+  {
+    let mut cmd = Command::new(browser);
+    cmd.arg(path);
+    return cmd;
+  }
+  #[cfg(target_os = "macos")]
+  {
+    let mut cmd = Command::new("open");
+    cmd.arg(path);
+    cmd
+  }
+  #[cfg(target_os = "windows")]
+  {
+    let mut cmd = Command::new("cmd");
+    cmd.args(["/C", "start", ""]).arg(path);
+    cmd
+  }
+  #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+  {
+    let mut cmd = Command::new("xdg-open");
+    cmd.arg(path);
+    cmd
+  }
 }
 
 fn run_html_mode(args: DocArgs) -> ExitCode {
@@ -157,6 +189,15 @@ fn run_html_mode(args: DocArgs) -> ExitCode {
         stats.project_modules,
         stats.stdlib_modules
       );
+      if args.open {
+        let index_path = out_dir.join("index.html");
+        let browser = std::env::var_os("BROWSER");
+        let mut cmd = build_open_command(&index_path, browser.as_deref());
+        if let Err(e) = cmd.spawn() {
+          eprintln!("error: failed to open `{}`: {e}", index_path.display());
+          return ExitCode::FAILURE;
+        }
+      }
       ExitCode::SUCCESS
     }
     Err(e) => {
@@ -174,10 +215,14 @@ pub fn run_doc_command(args: DocArgs) -> ExitCode {
   if args.skip_doctests && !args.check {
     return exit_usage("`--skip-doctests` requires `--check`.");
   }
-  if (args.stdlib || args.no_stdlib)
-    && (args.check || args.test || matches!(args.format, Some(DocFormat::AiMd | DocFormat::Md)))
-  {
-    return exit_usage("`--stdlib` and `--no-stdlib` are only valid in HTML documentation mode.");
+  if args.open && (args.check || args.test || matches!(args.format, Some(DocFormat::AiMd | DocFormat::Md))) {
+    return exit_usage("`--open` is only valid in HTML documentation mode.");
+  }
+  if args.no_stdlib && args.test {
+    return exit_usage("`--no-stdlib` cannot be combined with `--test`.");
+  }
+  if (args.stdlib || args.no_stdlib) && (args.check || matches!(args.format, Some(DocFormat::AiMd | DocFormat::Md))) {
+    return exit_usage("`--stdlib` and `--no-stdlib` are only valid in HTML documentation mode (or `--test --stdlib`).");
   }
   if (args.check || args.test) && args.format == Some(DocFormat::Html) {
     return exit_usage("`--format html` cannot be combined with `--check` or `--test`.");
@@ -186,6 +231,15 @@ pub fn run_doc_command(args: DocArgs) -> ExitCode {
   let is_html_mode = args.format == Some(DocFormat::Html) || (args.format.is_none() && !args.check && !args.test);
   if is_html_mode {
     return run_html_mode(args);
+  }
+
+  // Inside a `gob.toml` project, `gob doc --test` runs project `src/` doctests unless `--stdlib` is given.
+  if args.test && !args.check && !args.stdlib {
+    if let Ok(cwd) = std::env::current_dir()
+      && let Some(toml_path) = find_gob_toml(&cwd)
+    {
+      return run_project_doctests(&toml_path, args.stdlib_dir.as_deref(), args.error_format);
+    }
   }
 
   let (root_display, files) = match load_stdlib_sources(args.stdlib_dir.as_deref()) {
@@ -363,73 +417,96 @@ fn doctest_cache_dir(files: &[SourceFile]) -> Option<PathBuf> {
   Some(std::env::temp_dir().join("gobln-doctest-cache").join(doctest_cache_fingerprint(files)))
 }
 
-fn execute_doctests(stdlib: &Stdlib, doctests: &[DocTest], cache_dir: Option<&Path>) -> Vec<Diagnostic> {
+/// Distinct 128-bit FNV-1a fingerprint for project doctests covering compiler identity,
+/// package manifest, every sorted project source `(rel_path, source)`, and every stdlib source.
+fn project_doctest_cache_fingerprint(
+  pkg_name: &str,
+  raw_toml: &str,
+  project: &ProjectDocs,
+  stdlib_files: &[SourceFile],
+) -> String {
+  const FNV_OFFSET: u128 = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d;
+  const FNV_PRIME: u128 = 0x0000_0000_0100_0000_0000_0000_0000_013b;
+  let feed = |h: &mut u128, bytes: &[u8]| {
+    for &b in bytes {
+      *h ^= u128::from(b);
+      *h = h.wrapping_mul(FNV_PRIME);
+    }
+    *h ^= 0xff;
+    *h = h.wrapping_mul(FNV_PRIME);
+  };
+
+  let mut hash = FNV_OFFSET;
+  feed(&mut hash, b"project-doctest-cache-v1");
+  feed(&mut hash, env!("CARGO_PKG_VERSION").as_bytes());
+  if let Ok(exe) = std::env::current_exe()
+    && let Ok(meta) = fs::metadata(&exe)
+  {
+    feed(&mut hash, &meta.len().to_le_bytes());
+    if let Ok(mtime) = meta.modified()
+      && let Ok(dur) = mtime.duration_since(UNIX_EPOCH)
+    {
+      feed(&mut hash, &dur.as_nanos().to_le_bytes());
+    }
+  }
+  feed(&mut hash, pkg_name.as_bytes());
+  feed(&mut hash, raw_toml.as_bytes());
+  for (rel_path, source) in project.sources() {
+    feed(&mut hash, rel_path.as_bytes());
+    feed(&mut hash, source.as_bytes());
+  }
+  for f in stdlib_files {
+    feed(&mut hash, f.path.as_bytes());
+    feed(&mut hash, f.source.as_bytes());
+  }
+  format!("{hash:032x}")
+}
+
+fn execute_doctests_with(
+  doctests: &[DocTest],
+  cache_dir: Option<&Path>,
+  init_diag: impl Fn(String) -> Diagnostic,
+  virtual_file_fn: impl Fn(&DocTest) -> String + Sync,
+  make_diag: impl Fn(&DocTest, String, &'static str) -> Diagnostic + Sync,
+) -> Vec<Diagnostic> {
   if doctests.is_empty() {
     return Vec::new();
   }
   let runner = match WasiCapturedRunner::new() {
     Ok(r) => r,
     Err(err) => {
-      return vec![
-        stdlib
-          .diag(
-            E0607_DOCTEST_FAILED,
-            format!("failed to initialize Wasmtime runner for doctests: {err}"),
-            &stdlib.root,
-            gobln_syntax::Span::new(0, 0),
-            "doctest:init",
-          )
-          .with_hint("Ensure Wasmtime can initialize in this environment."),
-      ];
+      return vec![init_diag(format!("failed to initialize Wasmtime runner for doctests: {err}"))];
     }
   };
 
   let run_one = |dt: &DocTest| -> Option<Diagnostic> {
-    let virtual_file = format!("{}#{}[{}]", dt.file, dt.item, dt.index);
+    let virtual_file = virtual_file_fn(dt);
     match compile_cached(&virtual_file, &dt.program, Target::Wasi, cache_dir) {
       Err(compile_diags) => {
         let first = compile_diags
           .first()
           .map(|d| format!("[{}] {}", d.error_code, d.message))
           .unwrap_or_else(|| "compilation failed".to_string());
-        Some(
-          stdlib
-            .diag(
-              E0607_DOCTEST_FAILED,
-              format!("doctest #{} for `{}` failed to compile: {first}", dt.index, dt.item),
-              &dt.file,
-              dt.span,
-              &format!("doctest:{}:{}", dt.item, dt.index),
-            )
-            .with_hint("Fix the ` ```gobln ` example inside this `///` comment so it typechecks cleanly."),
-        )
+        Some(make_diag(
+          dt,
+          format!("doctest #{} for `{}` failed to compile: {first}", dt.index, dt.item),
+          "Fix the ` ```gobln ` example inside this `///` comment so it typechecks cleanly.",
+        ))
       }
       Ok(wasm) => {
         let cwasm_path = cache_dir.map(|d| d.join(format!("{}.cwasm", source_cache_key(Target::Wasi, &dt.program))));
         match runner.run_captured_cached(&wasm, cwasm_path.as_deref()) {
           Ok(0) => None,
-          Ok(code) => Some(
-            stdlib
-              .diag(
-                E0607_DOCTEST_FAILED,
-                format!("doctest #{} for `{}` exited with non-zero status {code}", dt.index, dt.item),
-                &dt.file,
-                dt.span,
-                &format!("doctest:{}:{}", dt.item, dt.index),
-              )
-              .with_hint("Ensure the doctest completes cleanly with exit code 0."),
-          ),
-          Err(err) => Some(
-            stdlib
-              .diag(
-                E0607_DOCTEST_FAILED,
-                format!("doctest #{} for `{}` trapped at runtime: {err}", dt.index, dt.item),
-                &dt.file,
-                dt.span,
-                &format!("doctest:{}:{}", dt.item, dt.index),
-              )
-              .with_hint("Fix the assertion or runtime error in this ` ```gobln ` example."),
-          ),
+          Ok(code) => Some(make_diag(
+            dt,
+            format!("doctest #{} for `{}` exited with non-zero status {code}", dt.index, dt.item),
+            "Ensure the doctest completes cleanly with exit code 0.",
+          )),
+          Err(err) => Some(make_diag(
+            dt,
+            format!("doctest #{} for `{}` trapped at runtime: {err}", dt.index, dt.item),
+            "Fix the assertion or runtime error in this ` ```gobln ` example.",
+          )),
         }
       }
     }
@@ -467,6 +544,128 @@ fn execute_doctests(stdlib: &Stdlib, doctests: &[DocTest], cache_dir: Option<&Pa
   indexed_diags.into_iter().map(|(_, d)| d).collect()
 }
 
+fn execute_doctests(stdlib: &Stdlib, doctests: &[DocTest], cache_dir: Option<&Path>) -> Vec<Diagnostic> {
+  execute_doctests_with(
+    doctests,
+    cache_dir,
+    |msg| {
+      stdlib
+        .diag(E0607_DOCTEST_FAILED, msg, &stdlib.root, gobln_syntax::Span::new(0, 0), "doctest:init")
+        .with_hint("Ensure Wasmtime can initialize in this environment.")
+    },
+    |dt| format!("{}#{}[{}]", dt.file, dt.item, dt.index),
+    |dt, msg, hint| {
+      stdlib
+        .diag(E0607_DOCTEST_FAILED, msg, &dt.file, dt.span, &format!("doctest:{}:{}", dt.item, dt.index))
+        .with_hint(hint)
+    },
+  )
+}
+
+fn run_project_doctests(toml_path: &Path, stdlib_dir: Option<&Path>, error_format: ErrorFormat) -> ExitCode {
+  let Some(root) = toml_path.parent() else {
+    eprintln!("error: invalid manifest path `{}`", toml_path.display());
+    return ExitCode::FAILURE;
+  };
+  let raw_toml = match fs::read_to_string(toml_path) {
+    Ok(s) => s,
+    Err(e) => {
+      eprintln!("error: failed to read `{}`: {e}", toml_path.display());
+      return ExitCode::FAILURE;
+    }
+  };
+  let cfg = match parse_gob_toml(&raw_toml) {
+    Ok(c) => c,
+    Err(e) => {
+      eprintln!("error: failed to parse `{}`: {e}", toml_path.display());
+      return ExitCode::FAILURE;
+    }
+  };
+  let pkg_name = cfg
+    .package
+    .name
+    .filter(|n| !n.trim().is_empty())
+    .unwrap_or_else(|| {
+      root
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("project")
+        .to_string()
+    });
+  let proj = extract_project(root, &pkg_name, ProjectExtractOptions::default());
+  for w in &proj.warnings {
+    eprintln!("warning: {}: {}", w.file, w.message);
+  }
+  let doctests = extract_project_doctests(&proj);
+  if doctests.is_empty() {
+    match error_format {
+      ErrorFormat::Json => {
+        let report = serde_json::json!({ "passed": 0, "failed": 0, "total": 0 });
+        println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
+      }
+      ErrorFormat::Human => {
+        println!("OK: 0 project doctests verified");
+      }
+    }
+    return ExitCode::SUCCESS;
+  }
+
+  let (_root_display, stdlib_files) = match load_stdlib_sources(stdlib_dir) {
+    Ok(res) => res,
+    Err(e) => {
+      eprintln!("error: {e}");
+      return ExitCode::FAILURE;
+    }
+  };
+  let fp = project_doctest_cache_fingerprint(&pkg_name, &raw_toml, &proj, &stdlib_files);
+  let cache_dir = std::env::temp_dir().join("gobln-doctest-cache").join(fp);
+  let empty_li = LineIndex::new("");
+  let diags = execute_doctests_with(
+    &doctests,
+    Some(&cache_dir),
+    |msg| {
+      Diagnostic::new(E0607_DOCTEST_FAILED, msg, "gob.toml", gobln_syntax::Span::new(0, 0), &empty_li, "doctest:init")
+        .with_hint("Ensure Wasmtime can initialize in this environment.")
+    },
+    |dt| root.join(format!("{}#{}[{}]", dt.file, dt.item, dt.index)).to_string_lossy().into_owned(),
+    |dt, msg, hint| {
+      let li = proj.sources().get(&dt.file).map(|s| LineIndex::new(s));
+      let idx_ref = li.as_ref().unwrap_or(&empty_li);
+      Diagnostic::new(
+        E0607_DOCTEST_FAILED,
+        msg,
+        &dt.file,
+        dt.span,
+        idx_ref,
+        &format!("doctest:{}:{}", dt.item, dt.index),
+      )
+      .with_hint(hint)
+    },
+  );
+  let failed = diags.len();
+  let passed = doctests.len().saturating_sub(failed);
+  if !diags.is_empty() {
+    print_diagnostics(&diags, error_format);
+  }
+  match error_format {
+    ErrorFormat::Json => {
+      if diags.is_empty() {
+        let report = serde_json::json!({
+          "passed": passed,
+          "failed": failed,
+          "total": doctests.len(),
+        });
+        println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
+      }
+    }
+    ErrorFormat::Human => {
+      println!("doctest result: {passed} passed; {failed} failed");
+    }
+  }
+  if failed == 0 { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+}
+
 fn run_doctests_only(stdlib: &Stdlib, cache_dir: Option<&Path>, error_format: ErrorFormat) -> ExitCode {
   let doctests = extract_doctests(stdlib);
   let diags = execute_doctests(stdlib, &doctests, cache_dir);
@@ -498,6 +697,25 @@ fn run_doctests_only(stdlib: &Stdlib, cache_dir: Option<&Path>, error_format: Er
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn build_open_command_honors_browser_override_and_os_default() {
+    let target = Path::new("/tmp/doc/index.html");
+    let custom = build_open_command(target, Some(OsStr::new("my-browser")));
+    assert_eq!(custom.get_program(), OsStr::new("my-browser"));
+    let custom_args: Vec<_> = custom.get_args().collect();
+    assert_eq!(custom_args, vec![target.as_os_str()]);
+
+    let empty = build_open_command(target, Some(OsStr::new("")));
+    let def = build_open_command(target, None);
+    assert_eq!(empty.get_program(), def.get_program());
+    #[cfg(target_os = "macos")]
+    assert_eq!(def.get_program(), OsStr::new("open"));
+    #[cfg(target_os = "windows")]
+    assert_eq!(def.get_program(), OsStr::new("cmd"));
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    assert_eq!(def.get_program(), OsStr::new("xdg-open"));
+  }
 
   #[test]
   fn doctest_cache_fingerprint_changes_on_stdlib_mutation() {

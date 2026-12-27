@@ -46,7 +46,7 @@ fn query_single_multi_partial_and_ambiguous_symbols() {
   assert!(single.status.success(), "stderr={}", String::from_utf8_lossy(&single.stderr));
   let s_out = String::from_utf8(single.stdout).expect("utf8");
   assert!(s_out.contains("std::collections::vec::sort_by_key"));
-  assert!(s_out.contains("dot: x.sort_by_key(key)"), "expected accurate dot hint:\n{s_out}");
+  assert!(s_out.contains("dot: x.sort_by_key(key)  (receiver: Vec)"), "expected accurate dot hint:\n{s_out}");
   assert!(!s_out.contains("\n---\n"));
   let line_count = s_out.lines().count();
   assert!((3..=12).contains(&line_count), "expected concise output, got {line_count} lines:\n{s_out}");
@@ -156,9 +156,9 @@ fn query_search_json_list_parity_and_exit_codes() {
   assert_eq!(s0.status.code(), Some(1));
   assert!(String::from_utf8(s0.stdout).unwrap().contains("(0 hits)"));
 
-  // JSON schema v1 across query, search, list, not_found, ambiguous.
+  // JSON schema v1 across query, search, list, not_found, ambiguous, and split dot_call/receiver.
   let j_q = Command::new(gob)
-    .args(["query", "--json", "std::math::PI", "update", "qqqq_xyzz_wvwv"])
+    .args(["query", "--json", "std::math::PI", "update", "qqqq_xyzz_wvwv", "vec::sort_by_key", "Parse"])
     .current_dir(workspace_root())
     .output()
     .unwrap();
@@ -170,6 +170,10 @@ fn query_search_json_list_parity_and_exit_codes() {
   assert_eq!(jq["results"][0]["signature"], "PI: f64");
   assert_eq!(jq["results"][1]["status"], "ambiguous");
   assert_eq!(jq["results"][2]["status"], "not_found");
+  assert_eq!(jq["results"][3]["dot_call"], "x.sort_by_key(key)");
+  assert_eq!(jq["results"][3]["receiver"], "Vec");
+  assert!(jq["results"][4]["dot_call"].is_null());
+  assert!(jq["results"][4]["receiver"].is_null());
 
   let j_s = Command::new(gob).args(["query", "--search", "parse", "--json"]).current_dir(workspace_root()).output().unwrap();
   assert!(j_s.status.success());

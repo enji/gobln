@@ -74,6 +74,7 @@ pub struct QueryItem {
   pub display_decl: String,
   pub prelude: bool,
   pub dot_call: Option<String>,
+  pub receiver: Option<String>,
   pub syntax: Vec<String>,
   pub traits: Option<String>,
   pub location: Option<String>,
@@ -330,9 +331,17 @@ fn parse_non_receiver_param_names(signature: &str) -> Vec<String> {
     .collect()
 }
 
-fn format_dot_call(name: &str, signature: &str, receiver_ty: &str) -> String {
+struct DotCallHint {
+  call: String,
+  receiver: String,
+}
+
+fn dot_call_hint(name: &str, signature: &str, receiver_ty: &str) -> DotCallHint {
   let rest = parse_non_receiver_param_names(signature);
-  format!("x.{name}({})  (receiver: {receiver_ty})", rest.join(", "))
+  DotCallHint {
+    call: format!("x.{name}({})", rest.join(", ")),
+    receiver: receiver_ty.to_string(),
+  }
 }
 
 fn build_item_query(stdlib: &Stdlib, m: &DocModule, it: &DocItem, full: bool) -> QueryItem {
@@ -353,10 +362,16 @@ fn build_item_query(stdlib: &Stdlib, m: &DocModule, it: &DocItem, full: bool) ->
   } else {
     (all_examples, 0)
   };
-  let dot_call = if matches!(it.kind, DocItemKind::Fn | DocItemKind::BuiltinFn) {
-    is_adl_method(&m.path, &it.name).map(|ty| format_dot_call(&it.name, &it.signature, ty))
+  let (dot_call, receiver) = if matches!(it.kind, DocItemKind::Fn | DocItemKind::BuiltinFn) {
+    match is_adl_method(&m.path, &it.name) {
+      Some(ty) => {
+        let hint = dot_call_hint(&it.name, &it.signature, ty);
+        (Some(hint.call), Some(hint.receiver))
+      }
+      None => (None, None),
+    }
   } else {
-    None
+    (None, None)
   };
   let members = it
     .members
@@ -379,6 +394,7 @@ fn build_item_query(stdlib: &Stdlib, m: &DocModule, it: &DocItem, full: bool) ->
     display_decl,
     prelude: it.prelude,
     dot_call,
+    receiver,
     syntax: Vec::new(),
     traits: None,
     location: fmt_location(stdlib, &m.file, it.span, full),
@@ -428,6 +444,7 @@ fn build_trait_query(stdlib: &Stdlib, file: &str, tr: &crate::BuiltinTraitDoc, f
     display_decl: format!("trait {}  (builtin, closed)", tr.name),
     prelude: true,
     dot_call: None,
+    receiver: None,
     syntax: Vec::new(),
     traits: None,
     location: fmt_location(stdlib, file, tr.span, full),
@@ -474,6 +491,7 @@ fn build_trait_method_query(
     display_decl: format!("fn {}::{}", tr.name, mb.signature),
     prelude: true,
     dot_call: None,
+    receiver: None,
     syntax: Vec::new(),
     traits: None,
     location: fmt_location(stdlib, file, mb.span, full),
@@ -527,6 +545,7 @@ fn build_project_item_query(proj: &ProjectDocs, m: &DocModule, it: &DocItem, ful
     display_decl,
     prelude: false,
     dot_call: None,
+    receiver: None,
     syntax: Vec::new(),
     traits: None,
     location: fmt_location_opt(proj.location_for(&m.file, it.span), &m.file, full),
@@ -568,6 +587,7 @@ fn build_module_query(m: &DocModule, origin: &'static str, _full: bool) -> Query
     display_decl,
     prelude: false,
     dot_call: None,
+    receiver: None,
     syntax: Vec::new(),
     traits: None,
     location: if m.file.is_empty() { None } else { Some(m.file.clone()) },
@@ -620,6 +640,7 @@ fn build_type_query(stdlib: &Stdlib, ty_name: &str) -> QueryItem {
     display_decl: type_display_decl(ty_name),
     prelude,
     dot_call: None,
+    receiver: None,
     syntax,
     traits: traits.map(str::to_string),
     location: doc_mod.map(|m| m.file.clone()).filter(|f| !f.is_empty()),
@@ -1319,7 +1340,11 @@ fn format_item_text(it: &QueryItem, full: bool) -> String {
     meta.push("origin: project".into());
   }
   if let Some(dot) = &it.dot_call {
-    meta.push(format!("dot: {dot}"));
+    if let Some(recv) = &it.receiver {
+      meta.push(format!("dot: {dot}  (receiver: {recv})"));
+    } else {
+      meta.push(format!("dot: {dot}"));
+    }
   }
   meta.push(format!("prelude: {}", if it.prelude { "yes" } else { "no" }));
   lines.push(meta.join("  |  "));
@@ -1518,7 +1543,8 @@ mod tests {
     match &r2[0].result {
       QueryOutcome::Ok(it) => {
         assert_eq!(it.fqn, "std::collections::vec::set");
-        assert!(it.dot_call.is_some());
+        assert_eq!(it.dot_call.as_deref(), Some("x.set(idx, elem)"));
+        assert_eq!(it.receiver.as_deref(), Some("Vec"));
         assert_eq!(it.examples.len(), 1);
       }
       other => panic!("expected Ok, got {other:?}"),
@@ -1561,34 +1587,29 @@ mod tests {
 
   #[test]
   fn dot_call_hint_drops_receiver_and_preserves_remaining_param_names() {
-    assert_eq!(
-      format_dot_call("reverse", "reverse[T](xs: Vec[T]) -> Vec[T]", "Vec"),
-      "x.reverse()  (receiver: Vec)"
+    let h1 = dot_call_hint("reverse", "reverse[T](xs: Vec[T]) -> Vec[T]", "Vec");
+    assert_eq!(h1.call, "x.reverse()");
+    assert_eq!(h1.receiver, "Vec");
+
+    let h2 = dot_call_hint(
+      "sort_by_key",
+      "sort_by_key[T, K: Ord](xs: Vec[T], key: fn(T) -> K) -> Vec[T]",
+      "Vec",
     );
-    assert_eq!(
-      format_dot_call(
-        "sort_by_key",
-        "sort_by_key[T, K: Ord](xs: Vec[T], key: fn(T) -> K) -> Vec[T]",
-        "Vec"
-      ),
-      "x.sort_by_key(key)  (receiver: Vec)"
+    assert_eq!(h2.call, "x.sort_by_key(key)");
+    assert_eq!(h2.receiver, "Vec");
+
+    let h3 = dot_call_hint(
+      "zip_cb",
+      "zip_cb[T, U](xs: Vec[T], cb: fn(T, U) -> Result[T, U], n: usize) -> Vec[T]",
+      "Vec",
     );
-    assert_eq!(
-      format_dot_call(
-        "zip_cb",
-        "zip_cb[T, U](xs: Vec[T], cb: fn(T, U) -> Result[T, U], n: usize) -> Vec[T]",
-        "Vec"
-      ),
-      "x.zip_cb(cb, n)  (receiver: Vec)"
-    );
-    assert_eq!(
-      format_dot_call(
-        "set",
-        "set[T](xs: Vec[T], idx: usize, elem: T) -> Vec[T]",
-        "Vec"
-      ),
-      "x.set(idx, elem)  (receiver: Vec)"
-    );
+    assert_eq!(h3.call, "x.zip_cb(cb, n)");
+    assert_eq!(h3.receiver, "Vec");
+
+    let h4 = dot_call_hint("set", "set[T](xs: Vec[T], idx: usize, elem: T) -> Vec[T]", "Vec");
+    assert_eq!(h4.call, "x.set(idx, elem)");
+    assert_eq!(h4.receiver, "Vec");
   }
 
   fn write_file(path: &std::path::Path, content: &str) {

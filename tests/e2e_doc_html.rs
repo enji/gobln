@@ -306,3 +306,137 @@ fn html_xss_escaping_url_allowlist_and_display_path_hygiene() {
   );
   assert!(std_math.contains("stdlib/math.gob:"));
 }
+
+#[test]
+fn project_doctests_cache_invalidation_privacy_zero_and_stdlib_flag() {
+  let proj = TempDir::new("doctests");
+  proj.write("gob.toml", "[package]\nname = \"dtpkg\"\n");
+  proj.write(
+    "src/math.gob",
+    "//! Math module.\n\n/// Doubles `x`.\nfn double(x: i64) -> i64 { x * 2 }\n\n/// Hidden helper with broken doctest.\n///\n/// # Examples\n/// ```gobln\n/// assert(false);\n/// ```\nfn _broken_priv() -> i64 { 0 }\n",
+  );
+  proj.write(
+    "src/lib.gob",
+    "//! Root module.\n\n/// Uses sibling `math::double`.\n///\n/// # Examples\n/// ```gobln\n/// use math::double;\n/// use std::testing::assert_eq;\n/// assert_eq(double(21), 42);\n/// ```\nfn check_double() -> i64 { 42 }\n",
+  );
+
+  // 1. Cold pass + warm pass (hits `.cwasm` cache).
+  let r1 = run_gob(&proj.dir, &["doc", "--test", "--error-format=json"]);
+  assert!(r1.status.success(), "stdout={} stderr={}", String::from_utf8_lossy(&r1.stdout), String::from_utf8_lossy(&r1.stderr));
+  let j1: serde_json::Value = serde_json::from_slice(&r1.stdout).expect("valid json");
+  assert_eq!(j1["passed"], 1);
+  assert_eq!(j1["failed"], 0);
+  assert_eq!(j1["total"], 1);
+
+  let r2 = run_gob(&proj.dir, &["doc", "--test", "--error-format=json"]);
+  assert!(r2.status.success(), "stderr={}", String::from_utf8_lossy(&r2.stderr));
+
+  // 2. Cache invalidation: mutate `src/math.gob` WITHOUT editing `# Examples` in `src/lib.gob`.
+  proj.write(
+    "src/math.gob",
+    "//! Math module.\n\n/// Doubles `x` (deliberately broken).\nfn double(x: i64) -> i64 { x * 3 }\n\n/// Hidden helper.\n///\n/// # Examples\n/// ```gobln\n/// assert(false);\n/// ```\nfn _broken_priv() -> i64 { 0 }\n",
+  );
+  let r3 = run_gob(&proj.dir, &["doc", "--test"]);
+  assert_eq!(r3.status.code(), Some(1), "mutated helper must invalidate .cwasm cache and fail");
+  let e3 = String::from_utf8_lossy(&r3.stderr);
+  assert!(e3.contains("E0607_DOCTEST_FAILED"), "stderr={e3}");
+
+  // 3. Broken sibling file warns and still runs valid doctests.
+  proj.write("src/math.gob", "/// Restored.\nfn double(x: i64) -> i64 { x * 2 }\n");
+  proj.write("src/bad.gob", "fn broken( { {\n");
+  let r4 = run_gob(&proj.dir, &["doc", "--test"]);
+  assert!(r4.status.success(), "stderr={}", String::from_utf8_lossy(&r4.stderr));
+  assert!(String::from_utf8_lossy(&r4.stderr).contains("warning: src/bad.gob:"));
+
+  // 4. `--test --stdlib` inside a project runs the 127 stdlib doctests.
+  let r_std = run_gob(&proj.dir, &["doc", "--test", "--stdlib", "--error-format=json"]);
+  assert!(r_std.status.success(), "stderr={}", String::from_utf8_lossy(&r_std.stderr));
+  let js: serde_json::Value = serde_json::from_slice(&r_std.stdout).expect("valid json");
+  assert_eq!(js["total"], 127);
+  assert_eq!(js["passed"], 127);
+  assert_eq!(js["failed"], 0);
+
+  // 5. `--test --no-stdlib` exits 2.
+  let r_ns = run_gob(&proj.dir, &["doc", "--test", "--no-stdlib"]);
+  assert_eq!(r_ns.status.code(), Some(2));
+
+  // 6. Zero-doctest project exits 0 cleanly.
+  let zero = TempDir::new("zero_dt");
+  zero.write("gob.toml", "[package]\nname = \"zero\"\n");
+  zero.write("src/lib.gob", "/// No examples here.\nfn noop() {}\n");
+  let rz = run_gob(&zero.dir, &["doc", "--test", "--error-format=json"]);
+  assert!(rz.status.success(), "stderr={}", String::from_utf8_lossy(&rz.stderr));
+  let jz: serde_json::Value = serde_json::from_slice(&rz.stdout).expect("valid json");
+  assert_eq!(jz["passed"], 0);
+  assert_eq!(jz["failed"], 0);
+  assert_eq!(jz["total"], 0);
+
+  // 7. Malformed `gob.toml` exits 1.
+  let bad_toml = TempDir::new("dt_bad_toml");
+  bad_toml.write("gob.toml", "[package]\nname = 123\n");
+  let rb = run_gob(&bad_toml.dir, &["doc", "--test"]);
+  assert_eq!(rb.status.code(), Some(1));
+  assert!(String::from_utf8_lossy(&rb.stderr).contains("failed to parse"));
+}
+
+#[test]
+#[cfg(unix)]
+fn html_open_flag_uses_browser_override_handles_missing_and_rejects_conflicts() {
+  use std::os::unix::fs::PermissionsExt;
+  use std::time::{Duration, Instant};
+
+  let proj = TempDir::new("open_flag");
+  proj.write("gob.toml", "[package]\nname = \"openpkg\"\n");
+  proj.write("src/lib.gob", "/// Entry.\nfn hello() -> i64 { 1 }\n");
+
+  let marker = proj.dir.join("opened.txt");
+  let stub = proj.dir.join("fake-browser.sh");
+  fs::write(&stub, format!("#!/bin/sh\nprintf '%s' \"$1\" > '{}'\n", marker.display())).unwrap();
+  let mut perms = fs::metadata(&stub).unwrap().permissions();
+  perms.set_mode(0o755);
+  fs::set_permissions(&stub, perms).unwrap();
+
+  let stdlib_dir = workspace_root().join("stdlib");
+  let out = Command::new(gob_binary())
+    .args(["doc", "--no-stdlib", "--open"])
+    .env(GOB_STDLIB_DIR_ENV, &stdlib_dir)
+    .env("BROWSER", &stub)
+    .current_dir(&proj.dir)
+    .output()
+    .expect("run gob doc --open");
+  assert!(out.status.success(), "stderr={}", String::from_utf8_lossy(&out.stderr));
+
+  let expected_index = proj.dir.join("target/doc/index.html");
+  assert!(expected_index.is_file());
+  let deadline = Instant::now() + Duration::from_secs(3);
+  while !marker.is_file() && Instant::now() < deadline {
+    std::thread::sleep(Duration::from_millis(20));
+  }
+  let opened_arg = fs::read_to_string(&marker).expect("BROWSER stub must write opened path");
+  assert_eq!(PathBuf::from(opened_arg), expected_index);
+
+  // Missing BROWSER binary exits 1 while leaving index.html intact.
+  let miss = Command::new(gob_binary())
+    .args(["doc", "--no-stdlib", "--open"])
+    .env(GOB_STDLIB_DIR_ENV, &stdlib_dir)
+    .env("BROWSER", proj.dir.join("does-not-exist-browser"))
+    .current_dir(&proj.dir)
+    .output()
+    .expect("run gob doc --open with missing browser");
+  assert_eq!(miss.status.code(), Some(1));
+  assert!(String::from_utf8_lossy(&miss.stderr).contains("index.html"));
+  assert!(expected_index.is_file());
+
+  // Conflicting flags with `--open` exit 2.
+  let empty = TempDir::new("open_empty");
+  for bad in [
+    vec!["doc", "--open"],
+    vec!["doc", "--open", "--check"],
+    vec!["doc", "--open", "--test"],
+    vec!["doc", "--open", "--format", "ai-md"],
+    vec!["doc", "--open", "--format", "md"],
+  ] {
+    let r = run_gob(&empty.dir, &bad);
+    assert_eq!(r.status.code(), Some(2), "expected exit 2 for {bad:?}, got {:?}", r.status.code());
+  }
+}

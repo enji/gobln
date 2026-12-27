@@ -131,16 +131,19 @@ enum Command {
     /// Standard library source directory (defaults to `stdlib`).
     #[arg(long)]
     stdlib_dir: Option<PathBuf>,
-    /// Include stdlib docs in HTML mode (allows HTML generation outside a `gob.toml` project).
+    /// Include stdlib docs in HTML mode (allows HTML generation outside a `gob.toml` project), or run stdlib doctests with `--test`.
     #[arg(long)]
     stdlib: bool,
     /// Omit stdlib docs in HTML mode (project-only HTML; requires `gob.toml`).
     #[arg(long)]
     no_stdlib: bool,
+    /// Open generated `index.html` in the default browser (HTML mode only; `BROWSER` env overrides).
+    #[arg(long)]
+    open: bool,
     /// Run all quality/sync/drift checks without modifying any files.
     #[arg(long)]
     check: bool,
-    /// Compile and run all ` ```gobln ` doctests extracted from `///` comments.
+    /// Compile and run `# Examples` doctests (project `src/` inside a `gob.toml` project, or stdlib outside / with `--stdlib`).
     #[arg(long)]
     test: bool,
     /// Skip Gate 4 doctest execution when running `--check` (for fast drift/sync checks).
@@ -645,6 +648,7 @@ fn main() -> ExitCode {
       stdlib_dir,
       stdlib,
       no_stdlib,
+      open,
       check,
       test,
       skip_doctests,
@@ -655,6 +659,7 @@ fn main() -> ExitCode {
       stdlib_dir,
       stdlib,
       no_stdlib,
+      open,
       check,
       test,
       skip_doctests,

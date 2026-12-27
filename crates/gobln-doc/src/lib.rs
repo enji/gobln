@@ -197,6 +197,11 @@ pub struct ProjectDocs {
 }
 
 impl ProjectDocs {
+  /// Returns the extracted source texts keyed by project-relative POSIX path.
+  pub fn sources(&self) -> &BTreeMap<String, String> {
+    &self.sources
+  }
+
   /// Returns 1-indexed `(line, col)` for `span.start` within `file`, if source text is available.
   pub fn location_for(&self, file: &str, span: Span) -> Option<(usize, usize)> {
     let src = self.sources.get(file)?;
@@ -761,6 +766,54 @@ pub fn extract_doctests(stdlib: &Stdlib) -> Vec<DocTest> {
         docs.push((format!("{}.{}", m.path, it.name), doc, it.span));
       }
       for member in &it.members {
+        if let Some(doc) = &member.doc {
+          docs.push((format!("{}::{}::{}", m.path, it.name, member.name), doc, member.span));
+        }
+      }
+      for (item, doc, span) in docs {
+        for (index, code) in gobln_blocks(doc).into_iter().enumerate() {
+          tests.push(DocTest {
+            file: m.file.clone(),
+            item: item.clone(),
+            index,
+            span,
+            program: wrap_doctest(&code),
+          });
+        }
+      }
+    }
+  }
+  tests
+}
+
+/// Extracts every ` ```gobln ` example from public items (and module docs) in `project`,
+/// reusing [`gobln_blocks`] and [`wrap_doctest`]. Leading-`_` private items are always skipped.
+pub fn extract_project_doctests(project: &ProjectDocs) -> Vec<DocTest> {
+  let mut tests = Vec::new();
+  for m in &project.modules {
+    if let Some(doc) = &m.module_doc {
+      for (index, code) in gobln_blocks(doc).into_iter().enumerate() {
+        tests.push(DocTest {
+          file: m.file.clone(),
+          item: m.path.clone(),
+          index,
+          span: Span::new(0, 0),
+          program: wrap_doctest(&code),
+        });
+      }
+    }
+    for it in &m.items {
+      if it.name.starts_with('_') {
+        continue;
+      }
+      let mut docs: Vec<(String, &str, Span)> = Vec::new();
+      if let Some(doc) = &it.doc {
+        docs.push((format!("{}::{}", m.path, it.name), doc, it.span));
+      }
+      for member in &it.members {
+        if member.name.starts_with('_') {
+          continue;
+        }
         if let Some(doc) = &member.doc {
           docs.push((format!("{}::{}::{}", m.path, it.name, member.name), doc, member.span));
         }
