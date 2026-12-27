@@ -72,7 +72,7 @@ fn succs_of(term: &Terminator, id_to_bb: &BTreeMap<u32, usize>) -> Option<Vec<us
         out.push(db);
       }
     }
-    Terminator::Return { .. } | Terminator::Trap { .. } | Terminator::Unreachable => {}
+    Terminator::Return { .. } | Terminator::ReturnMulti { .. } | Terminator::Trap { .. } | Terminator::Unreachable => {}
   }
   Some(out)
 }
@@ -400,7 +400,7 @@ pub(crate) fn plan_structured_cfg(ir_fn: &IrFunction) -> Option<StructuredCfgPla
         }
         record_target(db, false, &mut forward_min_pred)?;
       }
-      Terminator::Return { .. } | Terminator::Trap { .. } | Terminator::Unreachable => {}
+      Terminator::Return { .. } | Terminator::ReturnMulti { .. } | Terminator::Trap { .. } | Terminator::Unreachable => {}
     }
   }
 
@@ -525,7 +525,7 @@ pub(crate) fn plan_structured_cfg(ir_fn: &IrFunction) -> Option<StructuredCfgPla
             return None;
           }
         }
-        Terminator::Return { .. } | Terminator::Trap { .. } | Terminator::Unreachable => {}
+        Terminator::Return { .. } | Terminator::ReturnMulti { .. } | Terminator::Trap { .. } | Terminator::Unreachable => {}
       }
     }
   }

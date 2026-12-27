@@ -123,7 +123,7 @@ pub fn compute_call_graph_sccs(module: &IrModule) -> CallGraphSccs {
     let mut seen = HashSet::new();
     for bb in &f.blocks {
       for inst in &bb.insts {
-        if let IrInst::Call { func: callee, .. } = inst
+        if let IrInst::Call { func: callee, .. } | IrInst::CallMulti { func: callee, .. } = inst
           && valid_ids.contains(callee)
         {
           if *callee == f.id {
@@ -407,7 +407,7 @@ pub fn inst_local_effect_flags(inst: &IrInst) -> FnEffectFlags {
     IrInst::RcInc { .. } | IrInst::RcDec { .. } => e,
 
     // Direct call resolved via callee flags in caller
-    IrInst::Call { .. } => FnEffectFlags::empty(),
+    IrInst::Call { .. } | IrInst::CallMulti { .. } => FnEffectFlags::empty(),
 
     // Unknown / indirect / effect / host / extern / concurrency / FFI calls
     IrInst::DictCall { .. }
@@ -451,7 +451,7 @@ pub fn compute_fn_effect_flags(module: &mut IrModule) -> CallGraphSccs {
     for bb in &f.blocks {
       for inst in &bb.insts {
         local.insert(inst_local_effect_flags(inst));
-        if let IrInst::Call { func: callee, .. } = inst {
+        if let IrInst::Call { func: callee, .. } | IrInst::CallMulti { func: callee, .. } = inst {
           if id_to_idx.contains_key(callee) {
             direct_callees[idx].push(*callee);
           } else {
@@ -479,7 +479,7 @@ pub fn compute_fn_effect_flags(module: &mut IrModule) -> CallGraphSccs {
             has_backedge = true;
           }
         }
-        Terminator::Return { .. } => {}
+        Terminator::Return { .. } | Terminator::ReturnMulti { .. } => {}
       }
     }
     // Conservatively mark functions containing CFG backedges as potentially non-terminating
@@ -516,7 +516,7 @@ pub fn compute_fn_effect_flags(module: &mut IrModule) -> CallGraphSccs {
 /// Computes effective flags for a single instruction inside a function, consulting
 /// `fn_flags` for direct `IrInst::Call` instructions.
 pub fn inst_effect_flags(inst: &IrInst, fn_flags: &HashMap<FuncId, FnEffectFlags>) -> FnEffectFlags {
-  if let IrInst::Call { func, .. } = inst {
+  if let IrInst::Call { func, .. } | IrInst::CallMulti { func, .. } = inst {
     fn_flags.get(func).copied().unwrap_or_else(|| {
       FnEffectFlags::HAS_SIDE_EFFECT
         .union(FnEffectFlags::MAY_TRAP)
@@ -537,7 +537,7 @@ pub fn term_successors(term: &Terminator) -> Vec<BlockId> {
       out.push(*default);
       out
     }
-    Terminator::Return { .. } | Terminator::Trap { .. } | Terminator::Unreachable => Vec::new(),
+    Terminator::Return { .. } | Terminator::ReturnMulti { .. } | Terminator::Trap { .. } | Terminator::Unreachable => Vec::new(),
   }
 }
 
@@ -554,7 +554,7 @@ pub fn visit_term_targets_mut(term: &mut Terminator, mut f: impl FnMut(&mut Bloc
       }
       f(default);
     }
-    Terminator::Return { .. } | Terminator::Trap { .. } | Terminator::Unreachable => {}
+    Terminator::Return { .. } | Terminator::ReturnMulti { .. } | Terminator::Trap { .. } | Terminator::Unreachable => {}
   }
 }
 
@@ -563,6 +563,11 @@ pub fn visit_term_uses_mut(term: &mut Terminator, mut f: impl FnMut(&mut LocalId
     Terminator::Branch { cond, .. } => f(cond),
     Terminator::Switch { scrutinee, .. } => f(scrutinee),
     Terminator::Return { value: Some(v) } => f(v),
+    Terminator::ReturnMulti { values } => {
+      for v in values {
+        f(v);
+      }
+    }
     Terminator::Jump { .. } | Terminator::Return { value: None } | Terminator::Trap { .. } | Terminator::Unreachable => {}
   }
 }
@@ -793,6 +798,14 @@ pub fn visit_inst_locals_mut(inst: &mut IrInst, mut f: impl FnMut(&mut LocalId, 
         f(a, false);
       }
       if let Some(d) = dst {
+        f(d, true);
+      }
+    }
+    IrInst::CallMulti { dsts, args, .. } => {
+      for a in args {
+        f(a, false);
+      }
+      for d in dsts {
         f(d, true);
       }
     }

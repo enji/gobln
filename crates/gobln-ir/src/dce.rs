@@ -80,7 +80,7 @@ pub fn eliminate_dead_code(module: &mut IrModule, keep_tests: bool) {
     for bb in &func.blocks {
       for inst in &bb.insts {
         match inst {
-          IrInst::Call { func: callee, .. } => {
+          IrInst::Call { func: callee, .. } | IrInst::CallMulti { func: callee, .. } => {
             if reachable.insert(*callee) {
               queue.push_back(*callee);
             }
@@ -226,7 +226,7 @@ pub fn eliminate_dead_code(module: &mut IrModule, keep_tests: bool) {
     for bb in &mut func.blocks {
       for inst in &mut bb.insts {
         match inst {
-          IrInst::Call { func: callee, .. } => {
+          IrInst::Call { func: callee, .. } | IrInst::CallMulti { func: callee, .. } => {
             if let Some(&mapped) = id_remap.get(callee) {
               *callee = mapped;
             }

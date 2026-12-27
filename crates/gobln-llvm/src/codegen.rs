@@ -557,7 +557,11 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
 
   fn emit_function(&mut self, ir_fn: &IrFunction) {
     let sym = self.fn_sym(ir_fn.id);
-    let ret_ty = llvm_ty(ir_fn.ret_type);
+    let ret_ty = if let Some([t0, t1]) = ir_fn.ret_multi_types(&self.ir.structs) {
+      format!("{{ {}, {} }}", llvm_ty(t0), llvm_ty(t1))
+    } else {
+      llvm_ty(ir_fn.ret_type).to_string()
+    };
     let mut param_decls = Vec::new();
     for &(lid, ty, own) in &ir_fn.params {
       if ty == IrType::Unit {
@@ -628,7 +632,13 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
     }
 
     if ir_fn.blocks.is_empty() {
-      if ir_fn.ret_type == IrType::Unit {
+      if let Some([t0, t1]) = ir_fn.ret_multi_types(&self.ir.structs) {
+        let lt0 = llvm_ty(t0);
+        let lt1 = llvm_ty(t1);
+        let z0 = zero_literal(t0);
+        let z1 = zero_literal(t1);
+        let _ = writeln!(self.out, "  ret {ret_ty} {{ {lt0} {z0}, {lt1} {z1} }}\n}}\n");
+      } else if ir_fn.ret_type == IrType::Unit {
         self.out.push_str("  ret void\n}\n\n");
       } else {
         let z = zero_literal(ir_fn.ret_type);
@@ -3845,6 +3855,31 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
           }
         }
       }
+      IrInst::CallMulti { dsts, func, args } => {
+        let target = &self.ir.functions[func.0 as usize];
+        let [t0, t1] = target
+          .ret_multi_types(&self.ir.structs)
+          .expect("CallMulti target must have ret_multi");
+        let callee = self.fn_sym(*func);
+        let mut call_args = Vec::new();
+        for &a in args {
+          let aty = ir_fn.locals[a.0 as usize];
+          if aty == IrType::Unit {
+            continue;
+          }
+          let av = self.load_local(ir_fn, a);
+          call_args.push(format!("{} {av}", llvm_ty(aty)));
+        }
+        let rty = format!("{{ {}, {} }}", llvm_ty(t0), llvm_ty(t1));
+        let t = self.tmp();
+        let _ = writeln!(self.out, "  {t} = call {rty} {callee}({})", call_args.join(", "));
+        let e0 = self.tmp();
+        let _ = writeln!(self.out, "  {e0} = extractvalue {rty} {t}, 0");
+        self.store_local(ir_fn, dsts[0], &e0);
+        let e1 = self.tmp();
+        let _ = writeln!(self.out, "  {e1} = extractvalue {rty} {t}, 1");
+        self.store_local(ir_fn, dsts[1], &e1);
+      }
 
       // ===== Algebraic Effect Dictionaries =====
       // Layout: [rc(+0), n_ops(+8), env_ptr(+16), env_drop_fn(+24), op_0(+32), ...]
@@ -4854,6 +4889,21 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
           let _ = writeln!(self.out, "  ret {} {z}", llvm_ty(ir_fn.ret_type));
         }
       }
+      Terminator::ReturnMulti { values } => {
+        let [t0, t1] = ir_fn
+          .ret_multi_types(&self.ir.structs)
+          .expect("ReturnMulti requires ret_multi");
+        let lt0 = llvm_ty(t0);
+        let lt1 = llvm_ty(t1);
+        let rty = format!("{{ {lt0}, {lt1} }}");
+        let v0 = self.load_local(ir_fn, values[0]);
+        let v1 = self.load_local(ir_fn, values[1]);
+        let agg0 = self.tmp();
+        let agg1 = self.tmp();
+        let _ = writeln!(self.out, "  {agg0} = insertvalue {rty} poison, {lt0} {v0}, 0");
+        let _ = writeln!(self.out, "  {agg1} = insertvalue {rty} {agg0}, {lt1} {v1}, 1");
+        let _ = writeln!(self.out, "  ret {rty} {agg1}");
+      }
       Terminator::Trap { .. } => {
         self.out.push_str("  call void @llvm.trap()\n  unreachable\n");
       }
@@ -5543,7 +5593,7 @@ fn find_stack_promotable_allocs(ir_fn: &IrFunction, layouts: &NativeLayouts) -> 
         }
         add(default.0);
       }
-      Terminator::Return { .. } | Terminator::Trap { .. } | Terminator::Unreachable => {}
+      Terminator::Return { .. } | Terminator::ReturnMulti { .. } | Terminator::Trap { .. } | Terminator::Unreachable => {}
     }
   }
 
@@ -5616,6 +5666,7 @@ fn find_stack_promotable_allocs(ir_fn: &IrFunction, layouts: &NativeLayouts) -> 
           disqualified.insert(*env);
         }
         IrInst::Call { args, .. }
+        | IrInst::CallMulti { args, .. }
         | IrInst::CallIndirect { args, .. }
         | IrInst::DictCall { args, .. }
         | IrInst::EffectCall { args, .. }
@@ -5660,8 +5711,16 @@ fn find_stack_promotable_allocs(ir_fn: &IrFunction, layouts: &NativeLayouts) -> 
         _ => {}
       }
     }
-    if let Terminator::Return { value: Some(v) } = &bb.term {
-      disqualified.insert(*v);
+    match &bb.term {
+      Terminator::Return { value: Some(v) } => {
+        disqualified.insert(*v);
+      }
+      Terminator::ReturnMulti { values } => {
+        for v in values {
+          disqualified.insert(*v);
+        }
+      }
+      _ => {}
     }
   }
 

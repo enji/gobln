@@ -203,6 +203,7 @@ fn may_invalidate_wasm_vec_cache(inst: &IrInst) -> bool {
   matches!(
     inst,
     IrInst::Call { .. }
+      | IrInst::CallMulti { .. }
       | IrInst::CallIndirect { .. }
       | IrInst::DictCall { .. }
       | IrInst::EffectCall { .. }
@@ -1712,7 +1713,11 @@ impl<'a> WasmEmitter<'a> {
     emit_runtime_types(&mut types);
     for f in &self.ir.functions {
       let params: Vec<ValType> = f.params.iter().filter_map(|(_, ty, _)| ir_to_wasm_ty(*ty)).collect();
-      let results: Vec<ValType> = ir_to_wasm_ty(f.ret_type).into_iter().collect();
+      let results: Vec<ValType> = if let Some([t0, t1]) = f.ret_multi_types(&self.ir.structs) {
+        [t0, t1].into_iter().filter_map(ir_to_wasm_ty).collect()
+      } else {
+        ir_to_wasm_ty(f.ret_type).into_iter().collect()
+      };
       types.ty().function(params, results);
     }
     let host_type_base = USER_TYPE_BASE + self.ir.functions.len() as u32;
@@ -3029,6 +3034,18 @@ impl<'a> WasmEmitter<'a> {
             }
             f.instruction(&Instruction::Return);
           }
+          Terminator::ReturnMulti { values } => {
+            if let Some(sp_l) = restore_sp_local {
+              f.instruction(&Instruction::LocalGet(sp_l));
+              f.instruction(&Instruction::GlobalSet(GLOBAL_STACK_PTR));
+            }
+            for v in values {
+              if let Some(wl) = local_map[v.0 as usize] {
+                f.instruction(&Instruction::LocalGet(wl));
+              }
+            }
+            f.instruction(&Instruction::Return);
+          }
           Terminator::Trap { reason, loc } => {
             self.emit_trap_call(&mut f, reason.as_deref().unwrap_or("unreachable"), *loc);
           }
@@ -3158,6 +3175,18 @@ impl<'a> WasmEmitter<'a> {
             }
             f.instruction(&Instruction::Return);
           }
+          Terminator::ReturnMulti { values } => {
+            if let Some(sp_l) = restore_sp_local {
+              f.instruction(&Instruction::LocalGet(sp_l));
+              f.instruction(&Instruction::GlobalSet(GLOBAL_STACK_PTR));
+            }
+            for v in values {
+              if let Some(wl) = local_map[v.0 as usize] {
+                f.instruction(&Instruction::LocalGet(wl));
+              }
+            }
+            f.instruction(&Instruction::Return);
+          }
           Terminator::Trap { reason, loc } => {
             self.emit_trap_call(&mut f, reason.as_deref().unwrap_or("unreachable"), *loc);
           }
@@ -3279,6 +3308,18 @@ impl<'a> WasmEmitter<'a> {
             && let Some(wl) = local_map[v.0 as usize]
           {
             f.instruction(&Instruction::LocalGet(wl));
+          }
+          f.instruction(&Instruction::Return);
+        }
+        Terminator::ReturnMulti { values } => {
+          if let Some(sp_l) = restore_sp_local {
+            f.instruction(&Instruction::LocalGet(sp_l));
+            f.instruction(&Instruction::GlobalSet(GLOBAL_STACK_PTR));
+          }
+          for v in values {
+            if let Some(wl) = local_map[v.0 as usize] {
+              f.instruction(&Instruction::LocalGet(wl));
+            }
           }
           f.instruction(&Instruction::Return);
         }
@@ -7061,6 +7102,19 @@ impl<'a> WasmEmitter<'a> {
           f.instruction(&Instruction::LocalSet(d));
         }
       }
+      IrInst::CallMulti { dsts, func, args } => {
+        for &arg in args {
+          if let Some(al) = get(arg) {
+            f.instruction(&Instruction::LocalGet(al));
+          }
+        }
+        f.instruction(&Instruction::Call(self.user_fn(*func)));
+        for &d_id in dsts.iter().rev() {
+          if let Some(d) = get(d_id) {
+            f.instruction(&Instruction::LocalSet(d));
+          }
+        }
+      }
       // Layout: [rc(+0), n_ops(+4), env_ptr(+8), env_drop_slot(+12), slot_0(+16), ...]
       IrInst::EffectDictNew { dst, env_ptr, op_funcs } => {
         let Some(d) = get(*dst) else {
@@ -8558,7 +8612,7 @@ fn block_succs(term: &Terminator) -> Vec<gobln_ir::BlockId> {
       out.push(*default);
       out
     }
-    Terminator::Return { .. } | Terminator::Trap { .. } | Terminator::Unreachable => vec![],
+    Terminator::Return { .. } | Terminator::ReturnMulti { .. } | Terminator::Trap { .. } | Terminator::Unreachable => vec![],
   }
 }
 
@@ -8686,6 +8740,7 @@ fn inst_uses_for_hoist(inst: &IrInst) -> Vec<LocalId> {
     IrInst::EnumNew { payloads, .. } => payloads.clone(),
     IrInst::EnumTag { base, .. } | IrInst::EnumPayloadGet { base, .. } => vec![*base],
     IrInst::Call { args, .. }
+    | IrInst::CallMulti { args, .. }
     | IrInst::CallIndirect { args, .. }
     | IrInst::DictCall { args, .. }
     | IrInst::EffectCall { args, .. }
@@ -8705,6 +8760,7 @@ fn term_uses_for_hoist(term: &Terminator) -> Vec<LocalId> {
     Terminator::Branch { cond, .. } => vec![*cond],
     Terminator::Switch { scrutinee, .. } => vec![*scrutinee],
     Terminator::Return { value: Some(v) } => vec![*v],
+    Terminator::ReturnMulti { values } => values.clone(),
     _ => vec![],
   }
 }

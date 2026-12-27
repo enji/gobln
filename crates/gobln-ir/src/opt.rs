@@ -117,6 +117,7 @@ pub fn optimize_pre_rc(module: &mut IrModule, opts: &OptOptions) {
     }
   }
 
+  crate::unbox_tuple_ret::unbox_direct_2tuple_returns(module);
   let _ = compute_fn_effect_flags(module);
 }
 
@@ -1105,6 +1106,7 @@ fn may_mutate_vec_or_alias(inst: &IrInst) -> bool {
       | IrInst::VecDropElems { .. }
       | IrInst::SliceViewSet { .. }
       | IrInst::Call { .. }
+      | IrInst::CallMulti { .. }
       | IrInst::CallIndirect { .. }
       | IrInst::DictCall { .. }
       | IrInst::EffectCall { .. }
@@ -1921,6 +1923,7 @@ pub fn hoist_vec_uniqueness_out_of_loops(module: &mut IrModule) {
           for (ii, inst) in func.blocks[bi].insts.iter().enumerate() {
             match inst {
               IrInst::Call { .. }
+              | IrInst::CallMulti { .. }
               | IrInst::CallIndirect { .. }
               | IrInst::DictCall { .. }
               | IrInst::EffectCall { .. }

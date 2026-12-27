@@ -20,6 +20,11 @@ fn rc_kind_of(structs: &[StructLayout], ty: IrType) -> Option<RcKind> {
 /// Non-escaping locals (including `std.html` attribute literals) stay strictly on the stack.
 pub fn promote_escaping_inline_arrays(module: &mut IrModule) {
   let callee_rets: Vec<IrType> = module.functions.iter().map(|f| f.ret_type).collect();
+  let callee_ret_multis: Vec<Option<[IrType; 2]>> = module
+    .functions
+    .iter()
+    .map(|f| f.ret_multi_types(&module.structs))
+    .collect();
   let inline_arrays = &module.inline_arrays;
   let ret_can_hold_arr = |ret_ty: IrType| {
     matches!(
@@ -44,10 +49,20 @@ pub fn promote_escaping_inline_arrays(module: &mut IrModule) {
 
     // Seed direct escape sites.
     for bb in &func.blocks {
-      if let Terminator::Return { value: Some(v) } = bb.term
-        && is_arr(v)
-      {
-        escaping.insert(v);
+      match &bb.term {
+        Terminator::Return { value: Some(v) } => {
+          if is_arr(*v) {
+            escaping.insert(*v);
+          }
+        }
+        Terminator::ReturnMulti { values } => {
+          for v in values {
+            if is_arr(*v) {
+              escaping.insert(*v);
+            }
+          }
+        }
+        _ => {}
       }
       for inst in &bb.insts {
         match inst {
@@ -145,9 +160,17 @@ pub fn promote_escaping_inline_arrays(module: &mut IrModule) {
           }
           IrInst::Call {
             func: callee_id, args, ..
+          }
+          | IrInst::CallMulti {
+            func: callee_id, args, ..
           } => {
-            let ret_ty = callee_rets.get(callee_id.0 as usize).copied().unwrap_or(IrType::Unit);
-            if ret_can_hold_arr(ret_ty) {
+            let can_hold = if let Some([t0, t1]) = callee_ret_multis.get(callee_id.0 as usize).copied().flatten() {
+              ret_can_hold_arr(t0) || ret_can_hold_arr(t1)
+            } else {
+              let ret_ty = callee_rets.get(callee_id.0 as usize).copied().unwrap_or(IrType::Unit);
+              ret_can_hold_arr(ret_ty)
+            };
+            if can_hold {
               for &a in args {
                 if is_arr(a) {
                   escaping.insert(a);
@@ -270,8 +293,9 @@ pub fn insert_reference_counting(module: &mut IrModule) {
   let structs = &module.structs;
   let inline_arrays = &module.inline_arrays;
   let callee_rets: Vec<IrType> = module.functions.iter().map(|f| f.ret_type).collect();
+  let callee_ret_multis: Vec<Option<[IrType; 2]>> = module.functions.iter().map(|f| f.ret_multi_types(structs)).collect();
   for func in &mut module.functions {
-    insert_rc_for_fn(func, structs, inline_arrays, &callee_borrows, &callee_rets);
+    insert_rc_for_fn(func, structs, inline_arrays, &callee_borrows, &callee_rets, &callee_ret_multis);
   }
 }
 
@@ -286,6 +310,7 @@ fn find_owned_inline_arrays(
   func: &IrFunction,
   inline_arrays: &[InlineArrayLayout],
   callee_rets: &[IrType],
+  callee_ret_multis: &[Option<[IrType; 2]>],
 ) -> (HashSet<LocalId>, HashSet<LocalId>) {
   // Track all stack-allocated locals (`heap: false`, `rc = -1`). Heap-promoted arrays (`heap: true`)
   // are managed exclusively via standard `RcInc`/`RcDec` and drop thunks (never `InlineArrayDropElems`).
@@ -349,23 +374,33 @@ fn find_owned_inline_arrays(
         }
         IrInst::Call {
           func: callee_id, args, ..
+        }
+        | IrInst::CallMulti {
+          func: callee_id, args, ..
         } => {
-          let ret_ty = callee_rets.get(callee_id.0 as usize).copied().unwrap_or(IrType::Unit);
-          let ret_can_hold_arr = matches!(
-            ret_ty,
-            IrType::InlineArray(_)
-              | IrType::StructPtr(_)
-              | IrType::EnumPtr(_)
-              | IrType::VecPtr
-              | IrType::MapPtr
-              | IrType::SortedMapPtr
-              | IrType::DequePtr
-              | IrType::SlicePtr
-              | IrType::GridPtr
-              | IrType::HeapPtr
-              | IrType::FnPtr
-          );
-          if ret_can_hold_arr {
+          let ret_can_hold_arr = |ret_ty: IrType| {
+            matches!(
+              ret_ty,
+              IrType::InlineArray(_)
+                | IrType::StructPtr(_)
+                | IrType::EnumPtr(_)
+                | IrType::VecPtr
+                | IrType::MapPtr
+                | IrType::SortedMapPtr
+                | IrType::DequePtr
+                | IrType::SlicePtr
+                | IrType::GridPtr
+                | IrType::HeapPtr
+                | IrType::FnPtr
+            )
+          };
+          let can_hold = if let Some([t0, t1]) = callee_ret_multis.get(callee_id.0 as usize).copied().flatten() {
+            ret_can_hold_arr(t0) || ret_can_hold_arr(t1)
+          } else {
+            let ret_ty = callee_rets.get(callee_id.0 as usize).copied().unwrap_or(IrType::Unit);
+            ret_can_hold_arr(ret_ty)
+          };
+          if can_hold {
             for a in args {
               escaped.insert(*a);
             }
@@ -383,8 +418,16 @@ fn find_owned_inline_arrays(
         _ => {}
       }
     }
-    if let Terminator::Return { value: Some(v) } = bb.term {
-      escaped.insert(v);
+    match &bb.term {
+      Terminator::Return { value: Some(v) } => {
+        escaped.insert(*v);
+      }
+      Terminator::ReturnMulti { values } => {
+        for v in values {
+          escaped.insert(*v);
+        }
+      }
+      _ => {}
     }
   }
 
@@ -421,13 +464,15 @@ fn insert_rc_for_fn(
   inline_arrays: &[InlineArrayLayout],
   callee_borrows: &[Vec<bool>],
   callee_rets: &[IrType],
+  callee_ret_multis: &[Option<[IrType; 2]>],
 ) {
   let num_blocks = func.blocks.len();
   if num_blocks == 0 {
     return;
   }
 
-  let (stack_inline_arrays, owned_inline_arrays) = find_owned_inline_arrays(func, inline_arrays, callee_rets);
+  let (stack_inline_arrays, owned_inline_arrays) =
+    find_owned_inline_arrays(func, inline_arrays, callee_rets, callee_ret_multis);
 
   let borrowed_params: HashSet<LocalId> = func
     .params
@@ -532,7 +577,7 @@ fn insert_rc_for_fn(
         }
       }
       for inst in func.blocks[bi].insts.iter().rev() {
-        if let Some(d) = inst_def(inst) {
+        for d in crate::effects::inst_defs(inst) {
           cur.remove(&d);
         }
         for u in effective_all_uses(inst) {
@@ -567,7 +612,7 @@ fn insert_rc_for_fn(
     }
     for i in (0..old_insts.len()).rev() {
       live_after[i] = cur.clone();
-      if let Some(d) = inst_def(&old_insts[i]) {
+      for d in crate::effects::inst_defs(&old_insts[i]) {
         cur.remove(&d);
       }
       for u in effective_all_uses(&old_insts[i]) {
@@ -633,7 +678,8 @@ fn insert_rc_for_fn(
         }
       }
 
-      let def_local = inst_def(&inst);
+      let defs = crate::effects::inst_defs(&inst);
+      let def_local = if defs.len() == 1 { Some(defs[0]) } else { None };
       // Emit `RcInc` for consumed uses that are still live after, also borrowed by the same
       // instruction (e.g. `f(x_borrowed, x_owned)`), or consumed multiple times.
       // For `Borrowed` handles, callee holds 0 ownership count, so every consumed use needs an `RcInc`.
@@ -643,7 +689,7 @@ fn insert_rc_for_fn(
           count
         } else {
           let also_borrowed = borrowed.contains(&u);
-          let still_live = (after.contains(&u) && def_local != Some(u)) || also_borrowed;
+          let still_live = (after.contains(&u) && !defs.contains(&u)) || also_borrowed;
           count.saturating_sub(1) + usize::from(still_live)
         };
         for _ in 0..extra {
@@ -685,7 +731,7 @@ fn insert_rc_for_fn(
           && !borrowed_params.contains(&u)
           && !borrowed_children.contains(&u)
           && !after.contains(&u)
-          && def_local != Some(u)
+          && !defs.contains(&u)
           && seen.insert(u)
         {
           dead_borrowed.push(u);
@@ -702,12 +748,41 @@ fn insert_rc_for_fn(
       }
 
       // If an allocated/produced heap value or owned InlineArray is immediately unused, drop it.
-      if let Some(d) = def_local
-        && is_tracked(d)
-        && !borrowed_children.contains(&d)
-        && !after.contains(&d)
-      {
+      // Loop over all `defs` so unused RC results from `CallMulti` (e.g. `let (_, id) = ...`) are dropped.
+      let mut dead_defs: Vec<LocalId> = defs
+        .into_iter()
+        .filter(|&d| is_tracked(d) && !borrowed_children.contains(&d) && !after.contains(&d))
+        .collect();
+      dead_defs.sort_by_key(|l| l.0);
+      for d in dead_defs {
         emit_drop_local(&mut new_insts, &mut new_locs, d, &func.locals, structs, &owned_inline_arrays);
+      }
+    }
+
+    // Handle multiplicity and borrowed handles in `Terminator::ReturnMulti` (e.g. `(x, x)` needs
+    // an extra `RcInc(x)` so the caller receives two independent owned references).
+    if let Terminator::ReturnMulti { values } = &term {
+      let mut ret_counts: HashMap<LocalId, usize> = HashMap::new();
+      for &v in values {
+        if is_rc(v) {
+          *ret_counts.entry(v).or_insert(0) += 1;
+        }
+      }
+      let mut ret_incs: Vec<LocalId> = Vec::new();
+      for (&v, &count) in &ret_counts {
+        let extra = if borrowed_params.contains(&v) || borrowed_children.contains(&v) {
+          count
+        } else {
+          count.saturating_sub(1)
+        };
+        for _ in 0..extra {
+          ret_incs.push(v);
+        }
+      }
+      ret_incs.sort_by_key(|l| l.0);
+      for ptr in ret_incs {
+        new_insts.push(IrInst::RcInc { ptr });
+        new_locs.push(None);
       }
     }
 
@@ -738,7 +813,7 @@ fn term_successors(term: &Terminator) -> Vec<BlockId> {
       out.push(*default);
       out
     }
-    Terminator::Return { .. } | Terminator::Trap { .. } | Terminator::Unreachable => Vec::new(),
+    Terminator::Return { .. } | Terminator::ReturnMulti { .. } | Terminator::Trap { .. } | Terminator::Unreachable => Vec::new(),
   }
 }
 
@@ -747,6 +822,7 @@ fn term_uses(term: &Terminator) -> Vec<LocalId> {
     Terminator::Branch { cond, .. } => vec![*cond],
     Terminator::Switch { scrutinee, .. } => vec![*scrutinee],
     Terminator::Return { value: Some(v) } => vec![*v],
+    Terminator::ReturnMulti { values } => values.clone(),
     Terminator::Jump { .. } | Terminator::Return { value: None } | Terminator::Trap { .. } | Terminator::Unreachable => {
       Vec::new()
     }
@@ -901,7 +977,8 @@ pub(crate) fn inst_def(inst: &IrInst) -> Option<LocalId> {
     | IrInst::ExternCall { dst, .. }
     | IrInst::AsyncOffloadCall { dst, .. }
     | IrInst::AsyncRaceCall { dst, .. } => *dst,
-    IrInst::StructSetInPlace { .. }
+    IrInst::CallMulti { .. }
+    | IrInst::StructSetInPlace { .. }
     | IrInst::RcInc { .. }
     | IrInst::RcDec { .. }
     | IrInst::VecDropElems { .. }
@@ -957,7 +1034,7 @@ pub(crate) fn inst_consumed_uses_non_call(inst: &IrInst) -> Vec<LocalId> {
 
 /// Operands whose ownership is consumed (moved into a new aggregate, FBIP mutator, or `Owned` callee param).
 fn inst_consumed_uses(inst: &IrInst, callee_borrows: &[Vec<bool>]) -> Vec<LocalId> {
-  if let IrInst::Call { func, args, .. } = inst {
+  if let IrInst::Call { func, args, .. } | IrInst::CallMulti { func, args, .. } = inst {
     let borrows = callee_borrows.get(func.0 as usize);
     return args
       .iter()
@@ -973,7 +1050,7 @@ fn inst_consumed_uses(inst: &IrInst, callee_borrows: &[Vec<bool>]) -> Vec<LocalI
 
 /// Operands that are only read (borrowed) and NOT consumed by the instruction.
 fn inst_borrowed_uses(inst: &IrInst, callee_borrows: &[Vec<bool>]) -> Vec<LocalId> {
-  if let IrInst::Call { func, args, .. } = inst {
+  if let IrInst::Call { func, args, .. } | IrInst::CallMulti { func, args, .. } = inst {
     let borrows = callee_borrows.get(func.0 as usize);
     return args
       .iter()
@@ -1124,7 +1201,7 @@ fn inst_is_safe_borrowed_child_use(target: LocalId, inst: &IrInst, callee_borrow
     IrInst::EnumTag { base, .. } | IrInst::EnumPayloadGet { base, .. } => *base == target,
     IrInst::StringLen { s, .. } => *s == target,
     IrInst::StringEq { a, b, .. } | IrInst::StringCmp { a, b, .. } => *a == target || *b == target,
-    IrInst::Call { func: callee, args, .. } => {
+    IrInst::Call { func: callee, args, .. } | IrInst::CallMulti { func: callee, args, .. } => {
       let borrows = callee_borrows.get(callee.0 as usize);
       args
         .iter()
@@ -1158,7 +1235,7 @@ fn compute_borrowed_children(
 
   for bb in &func.blocks {
     for inst in &bb.insts {
-      if let Some(d) = inst_def(inst) {
+      for d in crate::effects::inst_defs(inst) {
         *def_counts.entry(d).or_insert(0) += 1;
       }
       match inst {

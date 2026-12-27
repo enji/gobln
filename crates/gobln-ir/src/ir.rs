@@ -1150,6 +1150,12 @@ pub enum IrInst {
     func: FuncId,
     args: Vec<LocalId>,
   },
+  /// Direct call to a function with multi-value return (`ret_multi == Some([t0, t1])`).
+  CallMulti {
+    dsts: Vec<LocalId>,
+    func: FuncId,
+    args: Vec<LocalId>,
+  },
   /// Constructs a 2-word fat pointer `(thunk(func), 0)` for a non-capturing function.
   FnMake {
     dst: LocalId,
@@ -1380,6 +1386,10 @@ pub enum Terminator {
   Return {
     value: Option<LocalId>,
   },
+  /// Multi-value return matching `IrFunction::ret_multi`.
+  ReturnMulti {
+    values: Vec<LocalId>,
+  },
   Trap {
     reason: Option<String>,
     loc: Option<SourceLocId>,
@@ -1414,6 +1424,24 @@ pub struct IrFunction {
   pub blocks: Vec<BasicBlock>,
   /// Conservative purity / effect summary computed by `effects::compute_fn_effect_flags`.
   pub effects: crate::effects::FnEffectFlags,
+}
+
+impl IrFunction {
+  /// Returns `[t0, t1]` if this function has been lowered to a 2-tuple multi-value return.
+  pub fn ret_multi_types(&self, structs: &[StructLayout]) -> Option<[IrType; 2]> {
+    if !self.blocks.iter().any(|b| matches!(b.term, Terminator::ReturnMulti { .. })) {
+      return None;
+    }
+    let IrType::StructPtr(sid) = self.ret_type else {
+      return None;
+    };
+    let sl = structs.get(sid.0 as usize)?;
+    if sl.fields.len() == 2 {
+      Some([sl.fields[0].ty, sl.fields[1].ty])
+    } else {
+      None
+    }
+  }
 }
 
 #[derive(Debug, Clone)]
@@ -1479,13 +1507,17 @@ impl IrModule {
       );
     }
     for f in &self.functions {
+      let ret_str = if let Some([t0, t1]) = f.ret_multi_types(&self.structs) {
+        format!("({t0:?}, {t1:?})")
+      } else {
+        format!("{:?}", f.ret_type)
+      };
       let _ = writeln!(
         out,
-        "fn #{} {}({:?}) -> {:?} [{}] {{",
+        "fn #{} {}({:?}) -> {ret_str} [{}] {{",
         f.id.0,
         f.name,
         f.params,
-        f.ret_type,
         f.effects.format_short()
       );
       for bb in &f.blocks {

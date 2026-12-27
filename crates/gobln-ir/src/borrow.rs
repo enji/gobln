@@ -110,7 +110,7 @@ pub fn infer_borrows(module: &mut IrModule) {
         for inst in &bb.insts {
           // 1. Non-Call consuming instructions (StructNew, EnumNew, VecPush, MapInsert, DictCall, EffectCall, ...)
           //    exclude pure `Copy` (including `retag`) which is tracked through `aliases` instead!
-          if !matches!(inst, IrInst::Copy { .. } | IrInst::Call { .. }) {
+          if !matches!(inst, IrInst::Copy { .. } | IrInst::Call { .. } | IrInst::CallMulti { .. }) {
             for u in inst_consumed_uses_non_call(inst) {
               if let Some(ps) = aliases.get(&u) {
                 for &pidx in ps {
@@ -121,7 +121,7 @@ pub fn infer_borrows(module: &mut IrModule) {
           }
 
           // 2. Direct `Call`: if callee param `j` is NOT borrowed, caller arg `j` must be Owned.
-          if let IrInst::Call { func: callee, args, .. } = inst {
+          if let IrInst::Call { func: callee, args, .. } | IrInst::CallMulti { func: callee, args, .. } = inst {
             let callee_idx = callee.0 as usize;
             let callee_borrows = borrowed.get(callee_idx);
             let callee_params = module.functions.get(callee_idx).map(|cf| &cf.params);
@@ -145,12 +145,24 @@ pub fn infer_borrows(module: &mut IrModule) {
         }
 
         // 3. Returning a parameter (or alias of it) escapes -> must be Owned.
-        if let Terminator::Return { value: Some(v) } = &bb.term
-          && let Some(ps) = aliases.get(v)
-        {
-          for &pidx in ps {
-            must_own[pidx] = true;
+        match &bb.term {
+          Terminator::Return { value: Some(v) } => {
+            if let Some(ps) = aliases.get(v) {
+              for &pidx in ps {
+                must_own[pidx] = true;
+              }
+            }
           }
+          Terminator::ReturnMulti { values } => {
+            for v in values {
+              if let Some(ps) = aliases.get(v) {
+                for &pidx in ps {
+                  must_own[pidx] = true;
+                }
+              }
+            }
+          }
+          _ => {}
         }
       }
 

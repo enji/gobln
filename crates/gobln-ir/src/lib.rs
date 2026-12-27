@@ -7,6 +7,7 @@ pub mod lower;
 pub mod opt;
 pub mod rc;
 pub mod sroa;
+pub mod unbox_tuple_ret;
 
 pub use borrow::infer_borrows;
 pub use dce::{compute_required_runtime_features, eliminate_dead_code};
@@ -30,6 +31,7 @@ pub use opt::{
 };
 pub use rc::{inline_array_elem_needs_drop, insert_reference_counting, promote_escaping_inline_arrays};
 pub use sroa::run_sroa;
+pub use unbox_tuple_ret::unbox_direct_2tuple_returns;
 
 #[cfg(test)]
 mod tests {
@@ -161,7 +163,7 @@ mod tests {
           v.push(default.0 as usize);
           v
         }
-        Terminator::Return { .. } | Terminator::Trap { .. } | Terminator::Unreachable => vec![],
+        Terminator::Return { .. } | Terminator::ReturnMulti { .. } | Terminator::Trap { .. } | Terminator::Unreachable => vec![],
       };
       for s in succs {
         if state[s] == 1 {
