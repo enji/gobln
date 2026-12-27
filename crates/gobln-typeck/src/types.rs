@@ -117,7 +117,7 @@ pub enum Ty {
   TypeParam(String),
   /// Fresh unification type variable (`?T0`, `?T1`, ...) resolved before IR lowering.
   Var(u32),
-  /// Placeholder for partial bidirectional inference (e.g. `Step::Continue(s)` before `Step::Stop(r)` is seen).
+  /// Placeholder for partial bidirectional inference (e.g. `Continue(s)` before `Stop(r)` on `Step`).
   Unknown,
   Error,
 }

@@ -419,7 +419,7 @@ Module constructors (`std::error`, lowercase `error::*` — import `use std::err
 Built-in type/effect namespaces (PascalCase):
 - `Failed::fail(err: E) -> ! with(Failed[E])` / `Failed::raise(err: E) -> ! with(Failed[E])`
 - `Failed::catch(|| { ... }) -> Result[T, E]` / `catch(|| { ... }) -> Result[T, E]`
-- `Result::Ok(v: T) / Result::Err(e: E)`
+- `Ok(v: T) / Err(e: E)`
 - `Result::map_err[T, E, F](res: Result[T, E], f: fn(E) -> F) -> Result[T, F]`
 - `Result::or_fail[T, E](res: Result[T, E]) -> T with(Failed[E])`
 - `Result::get_or[T, E](res: Result[T, E], default: T) -> T`
@@ -588,26 +588,26 @@ Bounded collection traversals, fusible pipeline transformers, and loop primitive
 - `builtin fn skip_while[T, C](xs: C, pred: fn(T) -> bool) -> Vec[T]` *(prelude)* — Alias for `drop_while`: skips leading elements while `pred` holds.
 - `builtin fn rev[T, C](xs: C) -> Vec[T]` *(prelude)* — Reverses a bounded iterable `xs` (rejects unbounded `RangeFrom`).
 - `builtin fn each[T, C](xs: C, f: fn(T) -> ())` *(prelude)* — Runs side-effecting callback `f` once for each element of `xs`.
-- `builtin fn eachb[T, C](xs: C, f: fn(T) -> Step[()])` *(prelude)* — Runs callback `f` over `xs` with early termination via `Step::Stop(())`.
+- `builtin fn eachb[T, C](xs: C, f: fn(T) -> Step[()])` *(prelude)* — Runs callback `f` over `xs` with early termination via `Stop(())`.
 - `builtin fn fold[T, A, C](xs: C, init: A, f: fn(A, T) -> A) -> A` *(prelude)* — Folds `xs` from left to right starting from `init`.
-- `builtin fn foldb[T, A, C](xs: C, init: A, f: fn(A, T) -> Step[A]) -> A` *(prelude)* — Folds `xs` with early exit when `f` returns `Step::Stop(acc)`.
+- `builtin fn foldb[T, A, C](xs: C, init: A, f: fn(A, T) -> Step[A]) -> A` *(prelude)* — Folds `xs` with early exit when `f` returns `Stop(acc)`.
 - `builtin fn unfold[S, T](seed: S, step: fn(S) -> Option[(T, S)]) -> Vec[T]` *(prelude)* — Generates a lazy fused sequence from `seed` by repeatedly calling `step`.
 - `builtin fn scan[T, S, C](xs: C, init: S, f: fn(S, T) -> S) -> Vec[S]` *(prelude)* — Like `fold`, producing a lazy fused sequence of each updated accumulator state.
-- `builtin fn scanb[T, S, C](xs: C, init: S, f: fn(S, T) -> Step[S]) -> Vec[S]` *(prelude)* — Like `scan`, terminating early when `f` returns `Step::Stop(last_state)`.
+- `builtin fn scanb[T, S, C](xs: C, init: S, f: fn(S, T) -> Step[S]) -> Vec[S]` *(prelude)* — Like `scan`, terminating early when `f` returns `Stop(last_state)`.
 - `builtin fn collect[T, C](xs: C) -> Vec[T]` *(prelude)* — Materializes an iterable pipeline into a target collection.
 - `builtin fn sum[T: Numeric, C](xs: C) -> T` *(prelude)* — Sums all numeric elements of `xs` (`0` on empty; traps on integer overflow).
 - `builtin fn product[T: Numeric, C](xs: C) -> T` *(prelude)* — Multiplies all numeric elements of `xs` (`1` on empty; traps on overflow).
-- `builtin fn max[T: Ord, C](xs: C) -> Option[T]` *(prelude)* — Returns the maximum element of `xs`, or `Option::None` if empty.
-- `builtin fn min[T: Ord, C](xs: C) -> Option[T]` *(prelude)* — Returns the minimum element of `xs`, or `Option::None` if empty.
+- `builtin fn max[T: Ord, C](xs: C) -> Option[T]` *(prelude)* — Returns the maximum element of `xs`, or `None` if empty.
+- `builtin fn min[T: Ord, C](xs: C) -> Option[T]` *(prelude)* — Returns the minimum element of `xs`, or `None` if empty.
 - `builtin fn count[T, C](xs: C) -> usize` *(prelude)* — Counts the number of elements produced by `xs`.
-- `builtin fn find[T, C](xs: C, pred: fn(T) -> bool) -> Option[T]` *(prelude)* — Returns the first element of `xs` matching `pred`, or `Option::None`.
-- `builtin fn find_map[T, U, C](xs: C, f: fn(T) -> Option[U]) -> Option[U]` *(prelude)* — Applies `f` and returns the first `Option::Some` result (short-circuits).
+- `builtin fn find[T, C](xs: C, pred: fn(T) -> bool) -> Option[T]` *(prelude)* — Returns the first element of `xs` matching `pred`, or `None`.
+- `builtin fn find_map[T, U, C](xs: C, f: fn(T) -> Option[U]) -> Option[U]` *(prelude)* — Applies `f` and returns the first `Some` result (short-circuits).
 - `builtin fn position[T, C](xs: C, pred: fn(T) -> bool) -> Option[usize]` *(prelude)* — Returns the index of the first element matching `pred` (short-circuits).
-- `builtin fn nth[T, C](xs: C, n: usize) -> Option[T]` *(prelude)* — Returns the `n`-th zero-based element of `xs`, or `Option::None` if shorter.
+- `builtin fn nth[T, C](xs: C, n: usize) -> Option[T]` *(prelude)* — Returns the `n`-th zero-based element of `xs`, or `None` if shorter.
 - `builtin fn any[T, C](xs: C, pred: fn(T) -> bool) -> bool` *(prelude)* — Returns `true` if any element of `xs` satisfies `pred` (short-circuits).
 - `builtin fn all[T, C](xs: C, pred: fn(T) -> bool) -> bool` *(prelude)* — Returns `true` if every element of `xs` satisfies `pred` (short-circuits).
-- `builtin fn converge[S](init: S, max_steps: i64, f: fn(S) -> Step[S]) -> Option[S]` *(prelude)* — Iterates `f` from `init` for at most `max_steps` until `Step::Stop(s)`.
-- `builtin fn event_loop[S](init: S, f: fn(S) -> Step[S]) -> S with(Diverge)` *(prelude)* — Repeats `f` until `Step::Stop(s)`, requiring the `Diverge` effect.
+- `builtin fn converge[S](init: S, max_steps: i64, f: fn(S) -> Step[S]) -> Option[S]` *(prelude)* — Iterates `f` from `init` for at most `max_steps` until `Stop(s)`.
+- `builtin fn event_loop[S](init: S, f: fn(S) -> Step[S]) -> S with(Diverge)` *(prelude)* — Repeats `f` until `Stop(s)`, requiring the `Diverge` effect.
 
 ## `std::math`
 
@@ -728,8 +728,8 @@ available in the implicit Prelude. Controlled First-Argument ADL resolves `Strin
 - `builtin fn ends_with(s: String, suffix: String) -> bool` — Returns `true` if `s` ends with `suffix`.
 - `builtin fn replace(s: String, from: String, to: String) -> String` — Replaces all non-overlapping occurrences of `from` in `s` with `to`.
 - `builtin fn split_once(s: String, sep: String) -> Option[(String, String)]` — Splits `s` on the first occurrence of `sep` into `(before, after)`.
-- `builtin fn strip_prefix(s: String, prefix: String) -> Option[String]` — Strips a leading `prefix` from `s`, returning `Option::None` if absent.
-- `builtin fn strip_suffix(s: String, suffix: String) -> Option[String]` — Strips a trailing `suffix` from `s`, returning `Option::None` if absent.
+- `builtin fn strip_prefix(s: String, prefix: String) -> Option[String]` — Strips a leading `prefix` from `s`, returning `None` if absent.
+- `builtin fn strip_suffix(s: String, suffix: String) -> Option[String]` — Strips a trailing `suffix` from `s`, returning `None` if absent.
 - `fn lines(s: String) -> Vec[String]` — Splits `s` into lines on `\n` and `\r\n`, omitting a trailing empty line.
 - `fn split(s: String, sep: String) -> Vec[String]` — Splits `s` on non-overlapping occurrences of non-empty separator `sep`.
 - `fn split_whitespace(s: String) -> Vec[String]` — Splits `s` on runs of Unicode whitespace, omitting empty segments.

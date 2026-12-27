@@ -537,7 +537,7 @@ fn main() with(Console, Sys) {
   let path = dir.join("err_align.gob");
   fs::write(&path, src).expect("write source");
 
-  // Run WASI with PWD removed (verifying ErrorKind.Unsupported) AND Native (verifying Ok(cwd)).
+  // Run WASI with PWD removed (verifying ErrorKind::Unsupported) AND Native (verifying Ok(cwd)).
   for target in ["wasi", "native"] {
     let mut cmd = Command::new(gob);
     if target == "wasi" {

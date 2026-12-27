@@ -20,7 +20,7 @@ Gobln's grammar enforces **a single valid syntactic representation** for every s
 
 - Static module, `use`, type, trait, effect, and enum paths use `::` exclusively (static `.` paths are rejected with `E0109_FORBIDDEN_CONSTRUCT`, hint: `use '::' for module, type, and enum paths`).
 - Value-level operations (field access, tuple index, dot-call sugar / first-argument ADL, float literals, `..`, `..=`) use `.` exclusively.
-- `PascalCase` identifiers: types, `enum` variants, traits, and effects (e.g., `Color::Red`, `Option::Some(v)`, `Fs::read_to_string`, `Console::println`, `Sys::args`, `ErrorKind::NotFound`).
+- `PascalCase` identifiers: types, `enum` variants, traits, and effects (e.g., `Color::Red`, `Some(v)`, `Fs::read_to_string`, `Console::println`, `Sys::args`, `ErrorKind::NotFound`).
 - `snake_case` identifiers: modules, variables, functions, and tuple fields (e.g., `math::gcd`, `math::PI`, `vec::new()`, `string::from_bytes`, `bigint::from_i64`, `io::println`, `point.x`). Automatic PascalCase module aliases (`Math::*`, `Vec::*`, `String::*`, `BigInt::*`, `Io::*`, `Map::*`, `Set::*`, `Slice::*`, `Array::*`) are disallowed (`E0203_UNDEFINED_SYMBOL`).
 
 4. **Forbidden Constructs and Type Conversion Policy:**
@@ -149,7 +149,7 @@ Zero-argument functions conceptually have argument type `()`, but syntax is cano
 | 0-arg lambda        | `\|\| expr` / `\|\| { ... }`                                  | `\|()\| expr` / `{ -> expr }` (`E0109`)                                                                         |
 | Unit return decl    | `fn log(msg: String) with(Console)`                           | `fn log(msg: String) -> () with(Console)` (`E0114_NON_CANONICAL_UNIT_RETURN`)                                   |
 | Function type       | `cb: fn(i64) -> ()`                                           | `cb: fn(i64)` (`-> ()` is required in function types)                                                           |
-| Param destructuring | `fn dot((x1, y1): (f64, f64))` / `\|(acc, a, b), _\| { ... }` | `fn bad((x1: f64, y1: f64))` (`E0109`), `fn bad(Option::Some(x): Option[i64])` (`E0115_REFUTABLE_PARAM_PATTERN`) |
+| Param destructuring | `fn dot((x1, y1): (f64, f64))` / `\|(acc, a, b), _\| { ... }` | `fn bad((x1: f64, y1: f64))` (`E0109`), `fn bad(Some(x): Option[i64])` (`E0115_REFUTABLE_PARAM_PATTERN`) |
 
 - **Parameter tuple destructuring desugaring:** In top-level `fn` and `|params| body` lambdas, parameter positions accept only irrefutable patterns (identifiers, `_`, and tuple patterns including nested or 1-element `(x,)`), with type annotations written once outside the tuple pattern. The parser desugars them into a fresh parameter (`__param0`, etc.) plus a leading `let <pattern> = __param0;` in the body. Refutable patterns (`enum` variants, literals) trigger `E0115_REFUTABLE_PARAM_PATTERN`.
 
@@ -341,13 +341,13 @@ Instead of OOP method syntax (`impl Type { fn ... }`) or a separate pipeline ope
 
 - Lambdas are passed directly as arguments inside `(...)` (e.g., `collect(xs, |x| ...)`, `fold(xs, 0, |acc, x| acc + x)`, `transaction(|| { ... })`). Trailing blocks and `{ x -> ... }` are forbidden.
 - `guard cond; rest` is valid only inside permitted traversal lambdas (`collect`, `fold`, or `Option`-returning blocks):
-  - `collect`: `if cond { Option::Some(rest) } else { Option::None }`
+  - `collect`: `if cond { Some(rest) } else { None }`
   - `fold`: `if cond { rest } else { acc }`
 - Iteration is standardized around 6 functions: full-traversal `each`, `fold`, `scan` and short-circuiting `eachb`, `foldb`, `scanb`, plus `unfold`:
-  - `each(xs, |x| ...)` / `eachb(xs, |x| Step::Continue(()) | Step::Stop(()))`
-  - `fold(xs, init, |acc, x| next_acc)` / `foldb(xs, init, |acc, x| Step::Continue(next) | Step::Stop(final))`
-  - `scan(xs, init, |state, x| next_state)` / `scanb(xs, init, |state, x| Step::Continue(next) | Step::Stop(last_state))` — lazy **fused recipes** emitting `next_state` after each step (Rust `scan` order; does not emit `init` before step 0; empty input yields empty; `scanb` emits `last_state` on `Step::Stop(last_state)` before terminating). Append `.collect()` to materialize into `Vec[State]`.
-  - `unfold(seed, |state| Option::Some((item, next_state)) | Option::None)` — lazy `MayTerminate` fused source (single canonical API; no `unfold_forever`).
+  - `each(xs, |x| ...)` / `eachb(xs, |x| Continue(()) | Stop(()))`
+  - `fold(xs, init, |acc, x| next_acc)` / `foldb(xs, init, |acc, x| Continue(next) | Stop(final))`
+  - `scan(xs, init, |state, x| next_state)` / `scanb(xs, init, |state, x| Continue(next) | Stop(last_state))` — lazy **fused recipes** emitting `next_state` after each step (Rust `scan` order; does not emit `init` before step 0; empty input yields empty; `scanb` emits `last_state` on `Stop(last_state)` before terminating). Append `.collect()` to materialize into `Vec[State]`.
+  - `unfold(seed, |state| Some((item, next_state)) | None)` — lazy `MayTerminate` fused source (single canonical API; no `unfold_forever`).
   - **Affine local recipe bindings:** A fused recipe may be bound to a single-use immutable local `let` variable (e.g., `let triangles = (1..).scan(0, |acc, k| acc + k); let ans = triangles.find(...);`) and consumed at most once in the same scope; there are no first-class `Stream` or `Iterator` types.
 
 ### 7.3 String Interpolation and FBIP String Construction

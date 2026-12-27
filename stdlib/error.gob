@@ -12,7 +12,7 @@
 //! Built-in type/effect namespaces (PascalCase):
 //! - `Failed::fail(err: E) -> ! with(Failed[E])` / `Failed::raise(err: E) -> ! with(Failed[E])`
 //! - `Failed::catch(|| { ... }) -> Result[T, E]` / `catch(|| { ... }) -> Result[T, E]`
-//! - `Result::Ok(v: T) / Result::Err(e: E)`
+//! - `Ok(v: T) / Err(e: E)`
 //! - `Result::map_err[T, E, F](res: Result[T, E], f: fn(E) -> F) -> Result[T, F]`
 //! - `Result::or_fail[T, E](res: Result[T, E]) -> T with(Failed[E])`
 //! - `Result::get_or[T, E](res: Result[T, E], default: T) -> T`

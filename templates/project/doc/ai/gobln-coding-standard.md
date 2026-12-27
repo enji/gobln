@@ -13,7 +13,7 @@ Gobln follows **Canonical Form**—one canonical representation per concept. Fol
 | `pub mod`, `pub impl`, `trait Foo`, `impl MyType { ... }` | `pub` is forbidden inside `stdlib/*.gob` and on `mod`/`impl` (accepted on user `fn`/`type`/`enum`/`const`/`effect`; omit unless needed and use `_` prefix for private helpers). No user `trait` or inherent `impl`; custom `impl Trait for Type` is allowed **only** for the closed built-in traits (`Eq`, `Ord`, `Hash`, `Show`, `Numeric`, `Parse`, `ParseRadix`, `AsPath` — excluding built-in-only `AsPath`) |
 | `struct Foo { x: i64 }`, `Foo { x: 1 }`, `(x: 1)` | `type Foo = (x: i64);` constructed via `Foo(1)`, `Foo(x: 1)`, or `let f: Foo = (1,);` |
 | `Vec<i64>`, `Result<T, E>` | `Vec[i64]`, `Result[T, E]` |
-| `Fs.read_to_string`, `Option.Some` | `Fs::read_to_string`, `Some` (or `Option::Some`) |
+| `Fs.read_to_string`, `Option.Some` | `Fs::read_to_string`, `Some` (unqualified in prelude) |
 | `Vec::push(xs, x)`, `Math::gcd(a, b)`, `x.math::gcd(b)`, `xs \|> push(x)` | Lowercase module qualifiers (`vec::push`, `math::gcd`) or dot-call sugar (`xs.push(x)`, `x.(math::gcd)(b)`) |
 | `let mut x = 0;` | Immutable `let` only (transform via `fold` / `foldb`) |
 | `for`, `while`, `loop` | `fold`, `foldb`, `each`, `eachb`, `find`, `find_map` (local `return` is supported for early exits; prefer tail expressions) |

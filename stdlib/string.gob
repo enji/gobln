@@ -148,30 +148,30 @@ builtin fn replace(s: String, from: String, to: String) -> String;
 
 /// Splits `s` on the first occurrence of `sep` into `(before, after)`.
 ///
-/// If `sep == ""`, returns `Option::Some(("", s))`. Returns `Option::None` if `sep` is absent.
+/// If `sep == ""`, returns `Some(("", s))`. Returns `None` if `sep` is absent.
 ///
 /// # Examples
 /// ```gobln
-/// assert_eq("--env=FOO=BAR".split_once("="), Option::Some(("--env", "FOO=BAR")));
-/// assert_eq("abc".split_once(":"), Option::None);
+/// assert_eq("--env=FOO=BAR".split_once("="), Some(("--env", "FOO=BAR")));
+/// assert_eq("abc".split_once(":"), None);
 /// ```
 builtin fn split_once(s: String, sep: String) -> Option[(String, String)];
 
-/// Strips a leading `prefix` from `s`, returning `Option::None` if absent.
+/// Strips a leading `prefix` from `s`, returning `None` if absent.
 ///
 /// # Examples
 /// ```gobln
-/// assert_eq("--flag".strip_prefix("--"), Option::Some("flag"));
-/// assert_eq("flag".strip_prefix("--"), Option::None);
+/// assert_eq("--flag".strip_prefix("--"), Some("flag"));
+/// assert_eq("flag".strip_prefix("--"), None);
 /// ```
 builtin fn strip_prefix(s: String, prefix: String) -> Option[String];
 
-/// Strips a trailing `suffix` from `s`, returning `Option::None` if absent.
+/// Strips a trailing `suffix` from `s`, returning `None` if absent.
 ///
 /// # Examples
 /// ```gobln
-/// assert_eq("main.gob".strip_suffix(".gob"), Option::Some("main"));
-/// assert_eq("main.rs".strip_suffix(".gob"), Option::None);
+/// assert_eq("main.gob".strip_suffix(".gob"), Some("main"));
+/// assert_eq("main.rs".strip_suffix(".gob"), None);
 /// ```
 builtin fn strip_suffix(s: String, suffix: String) -> Option[String];
 

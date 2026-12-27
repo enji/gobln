@@ -472,8 +472,8 @@ fn main() with(Io) {
   let cmd = parts.join(" ");
   println("cmd: {cmd}");
   match parse_flag("--target=wasi") {
-    Option::Some((k, v)) -> println("{k} -> {v}"),
-    Option::None -> eprintln("warning: invalid flag"),
+    Some((k, v)) -> println("{k} -> {v}"),
+    None -> eprintln("warning: invalid flag"),
   };
   let stem = "main.gob".strip_suffix(".gob").get_or("main");
   print("stem=");

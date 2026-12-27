@@ -349,7 +349,7 @@ pub enum TypedTraversal {
     first: Box<TypedExpr>,
     second: Box<TypedExpr>,
   },
-  /// `unfold(seed, |s| Option.Some((item, next_state)) | Option.None)` lazy fused source (`MayTerminate`).
+  /// `unfold(seed, |s| Some((item, next_state)) | None)` lazy fused source (`MayTerminate`).
   Unfold {
     seed: Box<TypedExpr>,
     step: TypedLambda,

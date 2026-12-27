@@ -255,7 +255,7 @@ fn main() with(Console) {
   run_both_targets("short_circuit", src, expected);
 
   // Verify O(1) / zero per-step heap allocations for `(0..).nth(n)` on Wasm telemetry:
-  // `nth(5)` and `nth(1000)` perform the exact same allocation count (just 1 for the returned `Option.Some`).
+  // `nth(5)` and `nth(1000)` perform the exact same allocation count (just 1 for the returned `Some`).
   let nth_small_src = r#"
 use std::testing::assert;
 

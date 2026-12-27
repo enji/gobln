@@ -12,12 +12,12 @@
 | `for`, `while`, `loop`, `break`, `continue`, `return` | `fold`, `foldb`, `map`, `filter`, `find`, `find_map`, `each`, `eachb`; tail expression returns |
 | `iter()`, `enumerate()`, `sliding(xs, n)` | Direct dot-call/pipeline on collections/ranges; `zip_with_index()`, `windows(xs, n)` |
 | `Vec<T>`, `Result<T, E>`, `f::<T>()` | Square brackets: `Vec[T]`, `Result[T, E]`, `f[T]()` |
-| `Option.Some`, `Fs.read_to_string` | `::` separator for static paths: `Some` / `Option::Some`, `Fs::read_to_string` (`.` is value-only) |
+| `Option.Some`, `Fs.read_to_string` | `::` separator for static paths: `Some`, `None`, `Ok`, `Err`, `Continue`, `Stop` (unqualified in prelude), `std::iter::Ordering::Greater`, `Fs::read_to_string` (`.` is value-only) |
 | `match x { Some(v) => v }` | Arrow `->`: `match x { Some(v) -> v, None -> 0 }` |
 | `struct P { x: i64 }`, `P { x: 1 }`, `(x: 1)` | `type P = (x: i64);` constructed via `P(1)`, `P(x: 1)`, or `let p: P = (1,);` |
 | `x as u64`, `convert[u64](x)` | `widen[u64](x)`, `narrow[T](x)`, `bitcast[T](x)`, `retag[T](x)` |
 | `Vec::push(xs, x)`, `Math::gcd(a, b)`, `x.math::gcd(b)` | Lowercase modules (`vec::push`, `math::gcd`), dot-call `xs.push(x)`, or `x.(math::gcd)(b)` |
-| `use std::io::{Console};` (for single item) | Single item: `use std::io::Console;` / Multi-item: `use std::io::{Console, Fs};` |
+| `use std::io::{Console};` (for single item) | Single item: `use std::io::Console;` / Multi-item: `use std::io::{Console, Fs};` / Direct: `std::math::sqrt(x)` |
 | `trait Foo { ... }`, `impl MyType { ... }`, `self` | No user `trait`, no inherent `impl`, no `self`; custom `impl` only for closed built-in traits (excluding built-in-only `AsPath`) |
 | `type V = (x: i64) derive(Numeric);` | `derive(...)` only for `Eq`, `Ord`, `Hash`, `Show`; `Numeric`/`Parse`/`ParseRadix` require manual `impl` |
 | `impl Hash for T { fn hash(x: T) -> u64 { ... } }` | Implement `fn hash_into(x: T, h: Hasher) -> Hasher` (1-arg `Hash::hash(x)` is shorthand) |
@@ -41,8 +41,9 @@ Gobln has a closed set of first-order built-in traits (no user-defined `trait` o
 **Imports & Naming:**
 - Single item: `use std::io::Console;`, `use std::sys::Sys;`, `use std::string::ParseError;`
 - Multi-item: `use std::io::{Console, Fs};`
+- **`use`-free `std::` direct calls (Option B):** Full paths under reserved `std::` (`std` cannot be shadowed: `E0204`) work directly without `use` — e.g., `std::math::sqrt(9.0)`, `std::math::PI`, `16.0.(std::math::sqrt)()`, `[4.0, 25.0].map(std::math::sqrt)`, `std::collections::arena::Arena[Node]`, `std::iter::Ordering::Greater`. `Option`/`Result`/`Step` are compiler built-ins (no `stdlib/option.gob`); write prelude variants unqualified (`Some(v)`, `None`, `Ok(v)`, `Err(e)`, `Continue`, `Stop`). Short prefixes (`math::sqrt`), unqualified items (`sqrt`), and local modules (`foo::bar::baz()`, `foo::Bar`) still require `use`. Module-owned `impl`/`derive` and ADL travel with the type; effects, privacy, and DCE stay enforced.
 - Modules are lowercase (`vec`, `map`, `set`, `slice`, `string`, `math`, `bigint`, `hasher`, `io`). PascalCase is only for effects (`Console`, `Fs`, `Sys`, `Clock`, `Io`), types/enums (`ErrorKind`, `ParseError`, `Option`, `Result`), and traits.
-- Use dot-call chaining (`expr.fn(args)`, `expr.(mod::fn)(args)`, `s.trim().parse[i64]()`); the pipeline operator `|>` is forbidden (`E0109`). Wrap ranges and binary/unary expressions in parens (`(0..10).map(...)`, `(a + b).fn()`).
+- Use dot-call chaining (`expr.fn(args)`, `expr.(mod::fn)(args)`, `expr.(std::mod::fn)(args)`, `s.trim().parse[i64]()`); `|>` and `expr.std::...()` are forbidden (`E0109`). Wrap ranges and binary/unary expressions in parens (`(0..10).map(...)`, `(a + b).fn()`).
 
 ## 2. Canonical Verified Example
 
@@ -336,7 +337,7 @@ fn main() with(Console) {
 - `error::with_cause(message: String, cause: String) -> Error`
 - `Failed::fail(err: E) -> ! with(Failed[E])`
 - `Failed::catch(|| { ... }) -> Result[T, E]`
-- `Result::Ok(v: T) / Result::Err(e: E)`
+- `Ok(v: T) / Err(e: E)`
 - `Result::map_err[T, E, F](res: Result[T, E], f: fn(E) -> F) -> Result[T, F]`
 - `Result::or_fail[T, E](res: Result[T, E]) -> T with(Failed[E])`
 - `Result::get_or[T, E](res: Result[T, E], default: T) -> T`
@@ -600,6 +601,6 @@ fn main() with(Console) {
 Before returning Gobln code, verify every item:
 1. **Pure & canonical:** Zero `pub`, `mut`, `for`, `while`, `loop`, `return`, `iter()`, `self`, or `x as T` casts (use `widen`/`narrow`/`bitcast`/`retag`).
 2. **Delimiters & arrows:** Generics use `[...]`, static paths use `::` (`.` is value-only), `match` arms use `->` (never `=>`), records use `type Name = (...);` (never braces `{...}`).
-3. **Imports & casing:** Single-item imports use `::` paths (`use std::io::Console;`), multi-item imports use braces (`use std::io::{Console, Fs};`), module qualifiers are lowercase (`vec`, `map`, `math`, `string`, `hasher`).
+3. **Imports & casing:** Single-item imports use `::` paths (`use std::io::Console;`), multi-item imports use braces (`use std::io::{Console, Fs};`), or call `std::...` directly without `use` (`std` is reserved, local modules require `use`); write prelude variants unqualified (`Some`, `None`, `Ok`, `Err`, `Continue`, `Stop`); module qualifiers are lowercase (`vec`, `map`, `math`, `string`, `hasher`).
 4. **Traits & effects:** Only the closed built-in traits are implemented via pure same-module `impl` (with `hash_into` for `Hash`, no `derive` for `Numeric`/`Parse`/`ParseRadix`, excluding built-in-only `AsPath`); all called effects appear in `with(...)`.
 5. **Dot-calls & errors:** Prefer dot-call chaining (`s.trim().parse[T]()`, `x.(mod::fn)(y)`); never apply `?` directly to `Option[T]` (convert via `opt.ok_or(err)?`).

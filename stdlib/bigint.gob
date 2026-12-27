@@ -40,8 +40,8 @@ builtin fn from_u64(n: u64) -> BigInt;
 /// use std::bigint::BigInt;
 ///
 /// fn main() {
-///   assert_eq(bigint::from_i64(-99).to_i64(), Option::Some(-99));
-///   assert_eq(bigint::from_u64(18446744073709551615u64).to_i64(), Option::None);
+///   assert_eq(bigint::from_i64(-99).to_i64(), Some(-99));
+///   assert_eq(bigint::from_u64(18446744073709551615u64).to_i64(), None);
 /// }
 /// ```
 builtin fn to_i64(n: BigInt) -> Option[i64];
@@ -53,8 +53,8 @@ builtin fn to_i64(n: BigInt) -> Option[i64];
 /// use std::bigint::BigInt;
 ///
 /// fn main() {
-///   assert_eq(bigint::from_u64(42u64).to_u64(), Option::Some(42u64));
-///   assert_eq(bigint::from_i64(-1).to_u64(), Option::None);
+///   assert_eq(bigint::from_u64(42u64).to_u64(), Some(42u64));
+///   assert_eq(bigint::from_i64(-1).to_u64(), None);
 /// }
 /// ```
 builtin fn to_u64(n: BigInt) -> Option[u64];
