@@ -9,9 +9,9 @@
 
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(not(all(any(target_os = "linux", target_os = "macos"), target_pointer_width = "64")))]
 use std::alloc::{Layout, alloc, alloc_zeroed, dealloc, realloc};
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(all(any(target_os = "linux", target_os = "macos"), target_pointer_width = "64"))]
 use std::alloc::{Layout, alloc, dealloc};
 use std::io::Write as _;
 use std::process::Command;
@@ -26,7 +26,7 @@ static ALLOC_COUNT: AtomicI64 = AtomicI64::new(0);
 #[cfg(any(feature = "alloc-telemetry", debug_assertions))]
 static LIVE_ALLOCS: AtomicI64 = AtomicI64::new(0);
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(all(any(target_os = "linux", target_os = "macos"), target_pointer_width = "64"))]
 unsafe extern "C" {
   #[link_name = "malloc"]
   fn c_malloc(size: usize) -> *mut core::ffi::c_void;
@@ -101,8 +101,10 @@ unsafe fn drop_vec_elem_at(gv: *const GobVec, idx: usize) {
 const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
 const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
 
-// Every system allocation prepends a 16-byte hidden size header `[alloc_size: usize, _pad: usize]`
-// preserving alignment and matching `gob_free` / `gob_realloc_raw` across all allocation paths.
+// 16-byte hidden size header `[alloc_size: usize, _pad: usize]` used by non-Unix64 targets
+// (so `std::alloc::{dealloc, realloc}` can reconstruct the exact `Layout`) and by `gob_ffi_*_cstr`.
+// On 64-bit Linux/macOS, `malloc`/`calloc`/`realloc` return 16-byte aligned pointers and track
+// allocation size internally, so `gob_alloc`/`gob_alloc_uninit`/`gob_free`/`gob_realloc_raw` omit it.
 const META_HDR: usize = 16;
 
 /// Sentinel returned by `gob_get_alloc_count()` / `gob_get_live_allocs()` when
@@ -156,57 +158,47 @@ fn telemetry_on_free() {
   }
 }
 
-#[unsafe(no_mangle)]
-pub extern "C" fn gob_alloc(size: usize) -> *mut u8 {
+fn alloc_raw(size: usize, zeroed: bool) -> *mut u8 {
   let req = size.max(16);
-  let total = META_HDR + ((req + 15) & !15);
-  let raw = {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+  let aligned = (req + 15) & !15;
+  #[cfg(all(any(target_os = "linux", target_os = "macos"), target_pointer_width = "64"))]
+  {
+    let raw = unsafe { if zeroed { c_calloc(aligned, 1) } else { c_malloc(aligned) } }.cast::<u8>();
+    if raw.is_null() {
+      std::process::abort();
+    }
+    raw
+  }
+  #[cfg(not(all(any(target_os = "linux", target_os = "macos"), target_pointer_width = "64")))]
+  {
+    let total = META_HDR + aligned;
+    let layout = Layout::from_size_align(total, 16).expect("valid alloc layout");
+    let raw = unsafe { if zeroed { alloc_zeroed(layout) } else { alloc(layout) } };
+    if raw.is_null() {
+      std::process::abort();
+    }
     unsafe {
-      c_calloc(total, 1).cast::<u8>()
+      *(raw as *mut usize) = total;
+      raw.add(META_HDR)
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    {
-      let layout = Layout::from_size_align(total, 16).expect("valid alloc layout");
-      unsafe { alloc_zeroed(layout) }
-    }
-  };
-  if raw.is_null() {
-    std::process::abort();
   }
-  unsafe {
-    *(raw as *mut usize) = total;
-  }
-  telemetry_on_alloc();
-  unsafe { raw.add(META_HDR) }
 }
 
-/// Uninitialized counterpart to `gob_alloc` for sites (like `StructNew`) that immediately
-/// overwrite `rc`, header metadata, and every non-`Unit` field before any read or escape.
-/// Paired with the exact same `META_HDR`, alignment, OOM abort, telemetry, and `gob_free` contract.
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_alloc(size: usize) -> *mut u8 {
+  let ptr = alloc_raw(size, true);
+  telemetry_on_alloc();
+  ptr
+}
+
+/// Uninitialized counterpart to `gob_alloc` for sites (like `StructNew` and `EnumNew`) that
+/// immediately overwrite `rc`, header metadata/tag, and every non-`Unit` field before any read
+/// or escape. Paired with the exact same alignment, OOM abort, telemetry, and `gob_free` contract.
 #[unsafe(no_mangle)]
 pub extern "C" fn gob_alloc_uninit(size: usize) -> *mut u8 {
-  let req = size.max(16);
-  let total = META_HDR + ((req + 15) & !15);
-  let raw = {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    unsafe {
-      c_malloc(total).cast::<u8>()
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    {
-      let layout = Layout::from_size_align(total, 16).expect("valid alloc layout");
-      unsafe { alloc(layout) }
-    }
-  };
-  if raw.is_null() {
-    std::process::abort();
-  }
-  unsafe {
-    *(raw as *mut usize) = total;
-  }
+  let ptr = alloc_raw(size, false);
   telemetry_on_alloc();
-  unsafe { raw.add(META_HDR) }
+  ptr
 }
 
 #[unsafe(no_mangle)]
@@ -215,13 +207,13 @@ pub extern "C" fn gob_free(ptr: *mut u8) {
     return;
   }
   unsafe {
-    let raw = ptr.sub(META_HDR);
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(all(any(target_os = "linux", target_os = "macos"), target_pointer_width = "64"))]
     {
-      c_free(raw.cast::<core::ffi::c_void>());
+      c_free(ptr.cast::<core::ffi::c_void>());
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(not(all(any(target_os = "linux", target_os = "macos"), target_pointer_width = "64")))]
     {
+      let raw = ptr.sub(META_HDR);
       let total = *(raw as *const usize);
       let layout = Layout::from_size_align(total, 16).expect("valid free layout");
       dealloc(raw, layout);
@@ -235,22 +227,29 @@ unsafe fn gob_realloc_raw(ptr: *mut u8, new_size: usize) -> *mut u8 {
     return gob_alloc(new_size);
   }
   let req = new_size.max(16);
-  let new_total = META_HDR + ((req + 15) & !15);
+  let aligned = (req + 15) & !15;
   unsafe {
-    let old_raw = ptr.sub(META_HDR);
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    let new_raw = c_realloc(old_raw.cast::<core::ffi::c_void>(), new_total).cast::<u8>();
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    let new_raw = {
+    #[cfg(all(any(target_os = "linux", target_os = "macos"), target_pointer_width = "64"))]
+    {
+      let new_raw = c_realloc(ptr.cast::<core::ffi::c_void>(), aligned).cast::<u8>();
+      if new_raw.is_null() {
+        std::process::abort();
+      }
+      new_raw
+    }
+    #[cfg(not(all(any(target_os = "linux", target_os = "macos"), target_pointer_width = "64")))]
+    {
+      let new_total = META_HDR + aligned;
+      let old_raw = ptr.sub(META_HDR);
       let old_total = *(old_raw as *const usize);
       let old_layout = Layout::from_size_align(old_total, 16).expect("valid realloc layout");
-      realloc(old_raw, old_layout, new_total)
-    };
-    if new_raw.is_null() {
-      std::process::abort();
+      let new_raw = realloc(old_raw, old_layout, new_total);
+      if new_raw.is_null() {
+        std::process::abort();
+      }
+      *(new_raw as *mut usize) = new_total;
+      new_raw.add(META_HDR)
     }
-    *(new_raw as *mut usize) = new_total;
-    new_raw.add(META_HDR)
   }
 }
 
@@ -3826,6 +3825,68 @@ mod tests {
     let got = unsafe { std::str::from_utf8(str_slice(ptr)).expect("valid utf8").to_string() };
     gob_rc_dec(ptr, 3);
     assert_eq!(got, "1125899906842624.2");
+    assert_eq!(gob_get_live_allocs() - before, 0);
+  }
+
+  #[test]
+  fn alloc_uninit_realloc_free_and_alignment() {
+    let _lock = LiveAllocsLock::acquire();
+    assert_eq!(gob_alloc_telemetry_enabled(), 1, "unit tests must run with telemetry active");
+    let before = gob_get_live_allocs();
+    let count_before = gob_get_alloc_count();
+
+    // Freeing null must be a safe no-op with zero telemetry delta.
+    gob_free(ptr::null_mut());
+    assert_eq!(gob_get_live_allocs() - before, 0);
+
+    // Zero-filled alloc (including size == 0 floored to 16 B) and 16-byte alignment.
+    for sz in [0usize, 1, 16, 24, 32, 48, 128] {
+      let p = gob_alloc(sz);
+      assert!(!p.is_null());
+      assert_eq!(p as usize % 16, 0, "gob_alloc({sz}) must be 16-byte aligned");
+      let check_len = sz.max(16);
+      let slice = unsafe { std::slice::from_raw_parts(p, check_len) };
+      assert!(slice.iter().all(|&b| b == 0), "gob_alloc({sz}) must be zero-initialized");
+      gob_free(p);
+    }
+
+    // Uninit alloc -> write -> grow -> shrink -> free preserving prefix bytes.
+    let p0 = gob_alloc_uninit(24);
+    assert!(!p0.is_null());
+    assert_eq!(p0 as usize % 16, 0);
+    unsafe {
+      for i in 0..24u8 {
+        *p0.add(i as usize) = i.wrapping_mul(7).wrapping_add(3);
+      }
+      let p1 = gob_realloc_raw(p0, 96);
+      assert!(!p1.is_null());
+      assert_eq!(p1 as usize % 16, 0);
+      for i in 0..24u8 {
+        assert_eq!(*p1.add(i as usize), i.wrapping_mul(7).wrapping_add(3));
+      }
+      for i in 24..96u8 {
+        *p1.add(i as usize) = i ^ 0xA5;
+      }
+      let p2 = gob_realloc_raw(p1, 32);
+      assert!(!p2.is_null());
+      assert_eq!(p2 as usize % 16, 0);
+      for i in 0..24u8 {
+        assert_eq!(*p2.add(i as usize), i.wrapping_mul(7).wrapping_add(3));
+      }
+      for i in 24..32u8 {
+        assert_eq!(*p2.add(i as usize), i ^ 0xA5);
+      }
+      gob_free(p2);
+
+      // realloc(null, sz) delegates to gob_alloc(sz).
+      let p3 = gob_realloc_raw(ptr::null_mut(), 32);
+      assert!(!p3.is_null());
+      assert_eq!(p3 as usize % 16, 0);
+      assert!(std::slice::from_raw_parts(p3, 32).iter().all(|&b| b == 0));
+      gob_free(p3);
+    }
+
+    assert_eq!(gob_get_alloc_count() - count_before, 9);
     assert_eq!(gob_get_live_allocs() - before, 0);
   }
 }

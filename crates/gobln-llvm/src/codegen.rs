@@ -1523,7 +1523,8 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
           (format!("%obj_stk_{}", dst.0), -1i64)
         } else {
           let p = self.tmp();
-          let _ = writeln!(self.out, "  {p} = call ptr @gob_alloc(i64 {})", nvl.total_size);
+          // `EnumNew` immediately writes `rc`, `tag`, and every non-`Unit` payload field.
+          let _ = writeln!(self.out, "  {p} = call noalias ptr @gob_alloc_uninit(i64 {})", nvl.total_size);
           (p, 1i64)
         };
         let _ = writeln!(self.out, "  store i64 {rc_init}, ptr {ptr_sym}");
