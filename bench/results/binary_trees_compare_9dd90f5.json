@@ -1,0 +1,270 @@
+{
+  "env": {
+    "date": "2026-12-27",
+    "git_head": "9dd90f5",
+    "cpu": "AMD Ryzen 5 5600G with Radeon Graphics",
+    "nproc": 12,
+    "os": "Linux 7.3.9-arch1-1 x86_64",
+    "rustc": "rustc 1.102.0-nightly (8eb778d04 2026-11-12)",
+    "ocamlopt": "5.5.2",
+    "ocaml_flambda": "false",
+    "koka": "Koka 3.2.9, 05:27:08 Sep 18 2026 (ghc release version)",
+    "wasmtime": "wasmtime 52.0.1 (f2806c6e8 2026-12-22)",
+    "hyperfine": "hyperfine 2.0.0",
+    "tcmalloc_minimal": "/usr/lib/libtcmalloc_minimal.so.4",
+    "min_depth": 4,
+    "max_depth": 18,
+    "warmup": 1,
+    "runs": 5
+  },
+  "stdout": "stretch tree of depth 19\t check: 1048575\n262144\t trees of depth 4\t check: 8126464\n65536\t trees of depth 6\t check: 8323072\n16384\t trees of depth 8\t check: 8372224\n4096\t trees of depth 10\t check: 8384512\n1024\t trees of depth 12\t check: 8387584\n256\t trees of depth 14\t check: 8388352\n64\t trees of depth 16\t check: 8388544\n16\t trees of depth 18\t check: 8388592\nlong lived tree of depth 18\t check: 524287\n",
+  "timings": {
+    "gobln_native": {
+      "label": "Gobln Native (O2)",
+      "mean_ms": 747.3567590000001,
+      "stddev_ms": 1.942090882277649,
+      "median_ms": 748.552679,
+      "min_ms": 744.764209,
+      "max_ms": 748.918927,
+      "runs_ms": [
+        748.7708630000001,
+        744.764209,
+        745.7771170000001,
+        748.552679,
+        748.918927
+      ],
+      "peak_rss_mib": 26.9609375,
+      "artifact_bytes": 5750576,
+      "allocator": "glibc",
+      "ld_preload": null,
+      "note": "recursive `enum Tree`, Perceus RC, unboxed `Leaf` sentinel"
+    },
+    "gobln_native_tcmalloc": {
+      "label": "Gobln Native (O2, `tcmalloc_min`)",
+      "mean_ms": 493.87479440000004,
+      "stddev_ms": 3.1428317583040197,
+      "median_ms": 493.17217700000003,
+      "min_ms": 491.404844,
+      "max_ms": 499.224692,
+      "runs_ms": [
+        499.224692,
+        493.76680600000003,
+        491.805453,
+        491.404844,
+        493.17217700000003
+      ],
+      "peak_rss_mib": 25.72265625,
+      "artifact_bytes": 5750576,
+      "allocator": "tcmalloc_minimal (/usr/lib/libtcmalloc_minimal.so.4)",
+      "ld_preload": "/usr/lib/libtcmalloc_minimal.so.4",
+      "note": "same binary as Gobln Native (O2), `LD_PRELOAD` `tcmalloc_min`"
+    },
+    "gobln_cwasm": {
+      "label": "Gobln `.cwasm`",
+      "mean_ms": 661.2581766000001,
+      "stddev_ms": 5.000933327780141,
+      "median_ms": 659.2331570000001,
+      "min_ms": 657.1213660000001,
+      "max_ms": 669.596066,
+      "runs_ms": [
+        669.596066,
+        662.0323250000001,
+        658.307969,
+        657.1213660000001,
+        659.2331570000001
+      ],
+      "peak_rss_mib": 26.53125,
+      "artifact_bytes": 95960,
+      "allocator": "wasm_freelist",
+      "ld_preload": null,
+      "note": "WASI + `wasmtime compile`, unboxed `Leaf` sentinel (`.wasm`: 25170 B)"
+    },
+    "rust_o2": {
+      "label": "Rust `Box` (O2)",
+      "mean_ms": 1812.1066084,
+      "stddev_ms": 34.20807688822138,
+      "median_ms": 1799.659105,
+      "min_ms": 1791.176322,
+      "max_ms": 1872.5576150000002,
+      "runs_ms": [
+        1872.5576150000002,
+        1799.659105,
+        1804.3557210000001,
+        1791.176322,
+        1792.7842790000002
+      ],
+      "peak_rss_mib": 34.0234375,
+      "artifact_bytes": 4611808,
+      "allocator": "glibc",
+      "ld_preload": null,
+      "note": "`-C opt-level=2`, `black_box(MAX_DEPTH)`, boxed `Leaf`"
+    },
+    "rust_o3": {
+      "label": "Rust `Box` (O3)",
+      "mean_ms": 1793.406997,
+      "stddev_ms": 6.0919562231893165,
+      "median_ms": 1792.926894,
+      "min_ms": 1787.845941,
+      "max_ms": 1803.0846099999999,
+      "runs_ms": [
+        1792.926894,
+        1788.6712550000002,
+        1794.5062850000002,
+        1803.0846099999999,
+        1787.845941
+      ],
+      "peak_rss_mib": 33.9296875,
+      "artifact_bytes": 4611808,
+      "allocator": "glibc",
+      "ld_preload": null,
+      "note": "`-C opt-level=3`, `black_box(MAX_DEPTH)`, boxed `Leaf`"
+    },
+    "rust_o2_tcmalloc": {
+      "label": "Rust `Box` (O2, `tcmalloc_min`) [ref]",
+      "mean_ms": 841.0394896000001,
+      "stddev_ms": 6.819609037343729,
+      "median_ms": 844.4583040000001,
+      "min_ms": 831.589909,
+      "max_ms": 847.41699,
+      "runs_ms": [
+        845.57318,
+        847.41699,
+        844.4583040000001,
+        831.589909,
+        836.159065
+      ],
+      "peak_rss_mib": 25.1953125,
+      "artifact_bytes": 4611808,
+      "allocator": "tcmalloc_minimal (/usr/lib/libtcmalloc_minimal.so.4)",
+      "ld_preload": "/usr/lib/libtcmalloc_minimal.so.4",
+      "note": "same binary as Rust `Box` (O2), `LD_PRELOAD` `tcmalloc_min` (ref)"
+    },
+    "ocaml": {
+      "label": "OCaml (`-O2`)",
+      "mean_ms": 407.962758,
+      "stddev_ms": 14.714316374074999,
+      "median_ms": 407.296668,
+      "min_ms": 389.708259,
+      "max_ms": 429.128143,
+      "runs_ms": [
+        389.708259,
+        413.238834,
+        407.296668,
+        400.441886,
+        429.128143
+      ],
+      "peak_rss_mib": 25.11328125,
+      "artifact_bytes": 1223256,
+      "allocator": "ocaml_gc",
+      "ld_preload": null,
+      "note": "`flambda: false`, tracing GC minor/major heap"
+    },
+    "koka": {
+      "label": "Koka (`-O2`)",
+      "mean_ms": 257.1964034,
+      "stddev_ms": 3.4152618982032386,
+      "median_ms": 255.75198800000004,
+      "min_ms": 254.735239,
+      "max_ms": 262.98936000000003,
+      "runs_ms": [
+        262.98936000000003,
+        254.99316199999998,
+        257.512268,
+        254.735239,
+        255.75198800000004
+      ],
+      "peak_rss_mib": 15.3828125,
+      "artifact_bytes": 12069096,
+      "allocator": "mimalloc (bundled)",
+      "ld_preload": null,
+      "note": "Perceus RC + `kklib`/`mimalloc`, unboxed `Leaf`, TRMC"
+    }
+  },
+  "baseline_delta": {
+    "baseline_path": "bench/results/binary_trees_compare_ed3cd00.json",
+    "baseline_commit": "ed3cd00",
+    "targets": {
+      "gobln_native": {
+        "label": "Gobln Native (O2)",
+        "before_median_ms": 1543.301662,
+        "after_median_ms": 748.552679,
+        "delta_ms": -794.7489830000001,
+        "delta_pct": -51.49667123212105,
+        "speedup": 2.061714165610514,
+        "before_rss_mib": 58.98046875,
+        "after_rss_mib": 26.9609375,
+        "rss_delta_mib": -32.01953125,
+        "rss_delta_pct": -54.28836346777932
+      },
+      "gobln_cwasm": {
+        "label": "Gobln `.cwasm`",
+        "before_median_ms": 1231.447782,
+        "after_median_ms": 659.2331570000001,
+        "delta_ms": -572.2146249999998,
+        "delta_pct": -46.46682006042217,
+        "speedup": 1.8680003712252595,
+        "before_rss_mib": 34.44921875,
+        "after_rss_mib": 26.53125,
+        "rss_delta_mib": -7.91796875,
+        "rss_delta_pct": -22.984465358884226
+      },
+      "rust_o2": {
+        "label": "Rust `Box` (O2)",
+        "before_median_ms": 1821.122168,
+        "after_median_ms": 1799.659105,
+        "delta_ms": -21.463063000000147,
+        "delta_pct": -1.1785625026777526,
+        "speedup": 1.011926182542221,
+        "before_rss_mib": 34.06640625,
+        "after_rss_mib": 34.0234375,
+        "rss_delta_mib": -0.04296875,
+        "rss_delta_pct": -0.12613232427473914
+      },
+      "rust_o3": {
+        "label": "Rust `Box` (O3)",
+        "before_median_ms": 1832.704506,
+        "after_median_ms": 1792.926894,
+        "delta_ms": -39.77761200000009,
+        "delta_pct": -2.170432378475316,
+        "speedup": 1.0221858527155319,
+        "before_rss_mib": 34.11328125,
+        "after_rss_mib": 33.9296875,
+        "rss_delta_mib": -0.18359375,
+        "rss_delta_pct": -0.538188480476354
+      },
+      "ocaml": {
+        "label": "OCaml (`-O2`)",
+        "before_median_ms": 391.879904,
+        "after_median_ms": 407.296668,
+        "delta_ms": 15.416764,
+        "delta_pct": 3.9340532246328204,
+        "speedup": 0.9621485634152057,
+        "before_rss_mib": 24.98828125,
+        "after_rss_mib": 25.11328125,
+        "rss_delta_mib": 0.125,
+        "rss_delta_pct": 0.5002344849148038
+      },
+      "koka": {
+        "label": "Koka (`-O2`)",
+        "before_median_ms": 243.96899600000003,
+        "after_median_ms": 255.75198800000004,
+        "delta_ms": 11.782992000000007,
+        "delta_pct": 4.829708771683434,
+        "speedup": 0.9539280531418587,
+        "before_rss_mib": 17.21875,
+        "after_rss_mib": 15.3828125,
+        "rss_delta_mib": -1.8359375,
+        "rss_delta_pct": -10.662431941923774
+      }
+    }
+  },
+  "notes": [
+    "Every implementation uses a pure recursive algebraic tree (`enum Tree { Leaf, Node(Tree, Tree) }`, `check(make(d)) == 2^(d+1) - 1`). No `Arena[T]`, `Vec`-index pool, or custom bump allocator is used.",
+    "Mixed-`enum` `Leaf` unboxing asymmetry: since `9dd90f5`, Gobln unboxes nullary variants of mixed `enum`s (`Tree::Leaf`) via static immortal sentinels (`rc = -1`; `.rodata` `16 B` `align 16` on Native LLVM, `8 B` `static_data` on Core Wasm; 0 B heap allocation per `Leaf`). `bench/rust/src/bin/binary_trees.rs` (kept unchanged from `ed3cd00` for historical comparability) still heap-allocates `Box::new(Tree::Leaf)` (`size_of::<Tree>() = 16 B`, `32 B` glibc chunk per `Leaf`). Koka uses unboxed `kk_datatype_from_tag(1)` (0 B heap) with bundled `kklib`/`mimalloc` and TRMC/destructive reuse.",
+    "OCaml uses `ocamlopt 5.5.2` with `flambda: false` and its generational tracing minor/major heap.",
+    "Allocator note: glibc's `brk`/page churn disproportionately penalized Rust's `16 B` `Box` chunks (`ed3cd00` audit context), so both `glibc` and `LD_PRELOAD` `tcmalloc_min` rows are recorded.",
+    "Gobln optimization commits since `ed3cd00`: `49d80ad` (`gob_alloc_uninit` for `EnumNew` + drop redundant Unix64 `16 B` `META_HDR`), `adc32ab` (borrowed-child RC elision in `rc.rs` + `f(x_borrowed, x_owned)` aliasing fix), and `9dd90f5` (static immortal sentinel unboxing for nullary variants of mixed `enum`s).",
+    "Stdout uses exact CLBG tab-separated lines and was verified byte-for-byte identical across all targets (including `LD_PRELOAD` runs)."
+  ],
+  "skipped": []
+}
