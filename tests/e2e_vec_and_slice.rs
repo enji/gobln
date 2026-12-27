@@ -167,45 +167,7 @@ fn assert_traps_on_both_targets(name: &str, src: &str) {
 
 #[test]
 fn e2e_std_slice_module_subslicing_cow_and_to_vec_wasi_and_native() {
-  let src = r#"
-use std::collections::slice::Slice;
-use std::testing::{assert, assert_eq};
-
-fn main() with(Console) {
-  let nums: Vec[i64] = [10, 20, 30, 40, 50];
-  let s: Slice[i64] = vec::slice(nums, 1usize, 5usize); // [20, 30, 40, 50]
-  assert_eq(slice::len(s), 4usize);
-  assert(!slice::is_empty(s));
-  assert_eq(slice::get(s, 0usize), Option::Some(20));
-  assert_eq(slice::get(s, 4usize), Option::None);
-  assert_eq(s.sum(), 140);
-
-  let sub = slice::slice(s, 1usize, 3usize); // [30, 40]
-  assert_eq(slice::len(sub), 2usize);
-  assert_eq(sub[0], 30);
-  assert_eq(sub[1], 40);
-
-  let empty_sub = slice::slice(s, 2usize, 2usize);
-  assert(slice::is_empty(empty_sub));
-  assert_eq(slice::to_vec(empty_sub), []);
-
-  // CoW isolation when mutating original Vec while Slice is live
-  let nums_mut = vec::set(nums, 2usize, 999);
-  assert_eq(nums_mut[2], 999);
-  assert_eq(sub[0], 30);
-  assert_eq(slice::to_vec(sub), [30, 40]);
-
-  // slice::to_vec with heap-allocated String elements
-  let words: Vec[String] = ["alpha", "beta", "gamma", "delta"];
-  let w_slice = vec::slice(words, 1usize, 3usize);
-  let w_vec = slice::to_vec(w_slice);
-  assert_eq(w_vec, ["beta", "gamma"]);
-
-  Console::println("slice-ok");
-}
-"#;
-  run_both_targets("std_slice", src, "slice-ok\n");
-
+  // Pure `slice::*`, CoW, and `to_vec` assertions live in `tests/gob/vec_and_slice.gob`.
   // Bounds traps on slice.slice (`start > end` and `end > len`)
   assert_traps_on_both_targets(
     "slice_slice_start_gt_end",
@@ -231,9 +193,9 @@ fn main() {
 
 #[test]
 fn e2e_vec_alloc_update_swap_append_reverse_fbip_and_cow_wasi_and_native() {
-  let src = r#"
-use std::testing::{assert, assert_eq};
-
+  // Pure `Vec` alloc/update/swap/append/reverse/CoW assertions live in `tests/gob/vec_and_slice.gob`.
+  // Keep stdout callback trace check (`upd:2`), exact Wasm telemetry, and OOB traps in Rust.
+  let audit_src = r#"
 effect Audit {
   fn log(v: i64);
 }
@@ -244,86 +206,18 @@ fn inc_logged(x: i64) -> i64 with(Audit) {
 }
 
 fn main() with(Console) {
-  // 1. vec::with_capacity (cap == 0 and cap > 0)
-  let e0: Vec[i64] = vec::with_capacity(0usize);
-  assert_eq(len(e0), 0usize);
-  let e1 = vec::push(e0, 42);
-  assert_eq(e1, [42]);
-
-  let cap_v = vec::with_capacity[i64](8usize).(vec::push)(1).(vec::push)(2).(vec::push)(3);
-  assert_eq(cap_v, [1, 2, 3]);
-
-  // 2. vec::repeat (count == 0, scalar, and String)
-  let rep0 = vec::repeat("unused", 0usize);
-  assert_eq(len(rep0), 0usize);
-  let rep_n = vec::repeat(7, 4usize);
-  assert_eq(rep_n, [7, 7, 7, 7]);
-  let rep_s = vec::repeat("hi", 3usize);
-  assert_eq(rep_s, ["hi", "hi", "hi"]);
-
-  // 3. vec::from_array (N == 0 and N > 0)
-  let arr0: Array[i64, 0] = [];
-  let v_from0 = vec::from_array(arr0);
-  assert_eq(len(v_from0), 0usize);
-  let arr3 = [10, 20, 30];
-  let v_from3 = vec::from_array(arr3);
-  assert_eq(v_from3, [10, 20, 30]);
-
-  // 4. vec::update: unique (rc == 1), shared CoW (rc > 1), and effect propagation
   let orig: Vec[i64] = [1, 2, 3];
-  let updated = handle {
-    vec::update(orig, 1usize, |x| inc_logged(x))
+  let _updated = handle {
+    vec::update(orig, 1, |x| inc_logged(x))
   } {
     Audit::log(v) -> {
       Console::println("upd:{v}");
       resume(())
     }
   };
-  // `orig` is still live below -> CoW must have preserved `orig`!
-  assert_eq(orig, [1, 2, 3]);
-  assert_eq(updated, [1, 102, 3]);
-
-  // Unique `rc == 1` in-place update chain
-  let u1 = [5, 6, 7].(vec::update)(0usize, |x| x * 2).(vec::update)(2usize, |x| x + 1);
-  assert_eq(u1, [10, 6, 8]);
-
-  // 5. vec::swap: unique (rc == 1), shared CoW (rc > 1), and i == j no-op
-  let s_orig: Vec[String] = ["a", "b", "c", "d"];
-  let s_swapped = vec::swap(s_orig, 0usize, 3usize);
-  assert_eq(s_orig, ["a", "b", "c", "d"]);
-  assert_eq(s_swapped, ["d", "b", "c", "a"]);
-  let s_noop = vec::swap(s_swapped, 2usize, 2usize);
-  assert_eq(s_noop, ["d", "b", "c", "a"]);
-
-  // 6. vec::append: unique + unique, shared + shared, empty, and self-append `vec::append(v, v)`
-  let a1: Vec[String] = ["x", "y"];
-  let a2: Vec[String] = ["z"];
-  let a12 = vec::append(a1, a2);
-  assert_eq(a1, ["x", "y"]); // shared CoW preserved a1
-  assert_eq(a2, ["z"]);      // shared preserved a2
-  assert_eq(a12, ["x", "y", "z"]);
-
-  let self_app = vec::append(["m", "n"], ["m", "n"]);
-  assert_eq(self_app, ["m", "n", "m", "n"]);
-  let v_self: Vec[i64] = [1, 2];
-  let doubled = vec::append(v_self, v_self);
-  assert_eq(doubled, [1, 2, 1, 2]);
-  assert_eq(vec::append([1, 2], []), [1, 2]);
-  let empty_i: Vec[i64] = [];
-  assert_eq(vec::append(empty_i, [3, 4]), [3, 4]);
-
-  // 7. vec::reverse: unique and shared CoW
-  let r_orig: Vec[String] = ["one", "two", "three"];
-  let r_rev = vec::reverse(r_orig);
-  assert_eq(r_orig, ["one", "two", "three"]);
-  assert_eq(r_rev, ["three", "two", "one"]);
-  let r_uniq = vec::reverse([1, 2, 3, 4]);
-  assert_eq(r_uniq, [4, 3, 2, 1]);
-
-  Console::println("vec-ops-ok");
 }
 "#;
-  run_both_targets("vec_fbip_ops", src, "upd:2\nvec-ops-ok\n");
+  run_both_targets("vec_update_audit_stdout", audit_src, "upd:2\n");
 
   // Verify FBIP in-place (`rc == 1`) performs ZERO extra allocations for `vec.update`, `vec.swap`, `vec.reverse`, `vec.with_capacity(0)`!
   let fbip_tel_src = r#"
@@ -374,9 +268,9 @@ fn main() {
 
 #[test]
 fn e2e_vec_sort_by_key_dedup_binary_search_wasi_and_native() {
+  // Pure stability, f64 total order, dedup, and binary_search assertions live in `tests/gob/vec_and_slice.gob`.
+  // Keep exact `KeyTrace` stdout evaluation-order check in Rust.
   let src = r#"
-use std::testing::{assert, assert_eq};
-
 type Item = (id: i64, tag: String, score: f64) derive(Eq, Show);
 
 effect KeyTrace {
@@ -384,14 +278,13 @@ effect KeyTrace {
 }
 
 fn main() with(Console) {
-  // 1. vec::sort_by_key stability + effect propagation + String keys
   let items: Vec[Item] = [
     Item(1, "b", 2.0),
     Item(2, "a", 1.0),
     Item(3, "b", 3.0),
     Item(4, "a", 0.5),
   ];
-  let by_tag = handle {
+  let _by_tag = handle {
     vec::sort_by_key(items, |it| {
       KeyTrace::eval(it.id);
       it.tag
@@ -402,140 +295,9 @@ fn main() with(Console) {
       resume(())
     }
   };
-  // Original `items` preserved via CoW
-  assert_eq(items[0].id, 1);
-  // Sorted stably by tag: ("a": id 2 then id 4), ("b": id 1 then id 3)
-  assert_eq(by_tag[0].id, 2);
-  assert_eq(by_tag[1].id, 4);
-  assert_eq(by_tag[2].id, 1);
-  assert_eq(by_tag[3].id, 3);
-
-  // 2. vec::sort_by_key with f64 keys under unified total order (-Inf < finite < +Inf < NaN)
-  let nan_v: f64 = 0.0 / 0.0;
-  let pos_inf: f64 = 1.0 / 0.0;
-  let neg_inf: f64 = -1.0 / 0.0;
-  let floats: Vec[f64] = [3.5, nan_v, -1.0, pos_inf, neg_inf, 0.0];
-  let sorted_f = vec::sort_by_key(floats, |x| x);
-  assert_eq(sorted_f[0], neg_inf);
-  assert_eq(sorted_f[1], -1.0);
-  assert_eq(sorted_f[2], 0.0);
-  assert_eq(sorted_f[3], 3.5);
-  assert_eq(sorted_f[4], pos_inf);
-  assert_eq(sorted_f[5], nan_v);
-
-  // 3. vec::dedup (removes consecutive duplicates only; CoW when shared)
-  let d_orig: Vec[i64] = [1, 1, 2, 2, 2, 1, 1, 3];
-  let d_res = vec::dedup(d_orig);
-  assert_eq(d_orig, [1, 1, 2, 2, 2, 1, 1, 3]);
-  assert_eq(d_res, [1, 2, 1, 3]);
-  let d_str = vec::dedup(["a", "a", "b", "a", "a"]);
-  assert_eq(d_str, ["a", "b", "a"]);
-  let d_empty: Vec[i64] = [];
-  assert_eq(vec::dedup(d_empty), []);
-
-  // 4. vec::binary_search on empty, single, multi-element, and String vectors
-  let bs_empty: Vec[i64] = [];
-  assert_eq(vec::binary_search(bs_empty, 10), Result::Err(0usize));
-  assert_eq(vec::binary_search([10], 5), Result::Err(0usize));
-  assert_eq(vec::binary_search([10], 10), Result::Ok(0usize));
-  assert_eq(vec::binary_search([10], 15), Result::Err(1usize));
-
-  let sorted: Vec[i64] = [10, 20, 30, 40, 50];
-  assert_eq(vec::binary_search(sorted, 10), Result::Ok(0usize));
-  assert_eq(vec::binary_search(sorted, 30), Result::Ok(2usize));
-  assert_eq(vec::binary_search(sorted, 50), Result::Ok(4usize));
-  assert_eq(vec::binary_search(sorted, 5), Result::Err(0usize));
-  assert_eq(vec::binary_search(sorted, 25), Result::Err(2usize));
-  assert_eq(vec::binary_search(sorted, 99), Result::Err(5usize));
-
-  let s_words: Vec[String] = ["ant", "bee", "cat", "dog"];
-  assert_eq(vec::binary_search(s_words, "cat"), Result::Ok(2usize));
-  assert_eq(vec::binary_search(s_words, "bat"), Result::Err(1usize));
-
-  Console::println("sort-dedup-bs-ok");
 }
 "#;
-  run_both_targets("sort_dedup_bs", src, "k:1\nk:2\nk:3\nk:4\nsort-dedup-bs-ok\n");
-}
-
-#[test]
-fn e2e_vec_combinatorics_permutations_combinations_next_permutation_wasi_and_native() {
-  let src = r#"
-use std::testing::{assert, assert_eq};
-
-fn main() with(Console) {
-  // 1. vec::permutations: [] -> [[]], [1, 2, 3] -> 6 lexicographic permutations, Vec[String]
-  let empty: Vec[i64] = [];
-  let p0 = vec::permutations(empty);
-  assert_eq(len(p0), 1usize);
-  assert_eq(len(p0[0]), 0usize);
-
-  let p3 = vec::permutations([1, 2, 3]);
-  assert_eq(len(p3), 6usize);
-  assert_eq(p3[0], [1, 2, 3]);
-  assert_eq(p3[1], [1, 3, 2]);
-  assert_eq(p3[2], [2, 1, 3]);
-  assert_eq(p3[3], [2, 3, 1]);
-  assert_eq(p3[4], [3, 1, 2]);
-  assert_eq(p3[5], [3, 2, 1]);
-
-  let ps = vec::permutations(["a", "b"]);
-  assert_eq(len(ps), 2usize);
-  assert_eq(ps[0], ["a", "b"]);
-  assert_eq(ps[1], ["b", "a"]);
-
-  // 2. vec::combinations: k == 0 -> [[]], k == 2, k > len -> []
-  let c0 = vec::combinations([1, 2, 3], 0usize);
-  assert_eq(len(c0), 1usize);
-  assert_eq(len(c0[0]), 0usize);
-
-  let c_gt = vec::combinations([1, 2], 3usize);
-  assert_eq(len(c_gt), 0usize);
-
-  let c2 = vec::combinations([1, 2, 3, 4], 2usize);
-  assert_eq(len(c2), 6usize);
-  assert_eq(c2[0], [1, 2]);
-  assert_eq(c2[1], [1, 3]);
-  assert_eq(c2[2], [1, 4]);
-  assert_eq(c2[3], [2, 3]);
-  assert_eq(c2[4], [2, 4]);
-  assert_eq(c2[5], [3, 4]);
-
-  let cs = vec::combinations(["x", "y", "z"], 2usize);
-  assert_eq(len(cs), 3usize);
-  assert_eq(cs[2], ["y", "z"]);
-
-  // 3. vec::next_permutation stepping through all 6 permutations until None
-  let start_perm: Vec[i64] = [1, 2, 3];
-  let step_count = (0..).foldb((0, start_perm), |(cnt, cur), _| {
-    let cnt2 = cnt + 1;
-    match vec::next_permutation(cur) {
-      Option::Some(nxt) -> Continue((cnt2, nxt)),
-      Option::None -> {
-        let done_v: Vec[i64] = [];
-        Stop((cnt2, done_v))
-      }
-    }
-  });
-  assert_eq(step_count.0, 6);
-
-  // Duplicates in next_permutation: [1, 1, 2] -> [1, 2, 1] -> [2, 1, 1] -> None
-  let np1 = vec::next_permutation([1, 1, 2]);
-  assert_eq(np1, Option::Some([1, 2, 1]));
-  let np2 = vec::next_permutation([1, 2, 1]);
-  assert_eq(np2, Option::Some([2, 1, 1]));
-  let np3 = vec::next_permutation([2, 1, 1]);
-  assert_eq(np3, Option::None);
-
-  // Edge cases: empty and single element
-  let e_np: Vec[i64] = [];
-  assert_eq(vec::next_permutation(e_np), Option::None);
-  assert_eq(vec::next_permutation([42]), Option::None);
-
-  Console::println("combinatorics-ok");
-}
-"#;
-  run_both_targets("combinatorics", src, "combinatorics-ok\n");
+  run_both_targets("sort_key_trace", src, "k:1\nk:2\nk:3\nk:4\n");
 }
 
 #[test]
