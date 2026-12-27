@@ -937,7 +937,7 @@ fn render_index_page(
     body.push_str("<h2>Standard Library</h2>\n<table class=\"summary-table\">\n<tbody>\n");
     if sidebar.has_traits {
       body.push_str(
-        "<tr><td class=\"mod-name\"><a href=\"traits.html\">Built-in Traits</a></td><td>Closed first-order built-in traits (`Eq`, `Ord`, `Hash`, `Show`, `Numeric`, `Parse`, `ParseRadix`, `AsPath`, `Float`).</td></tr>\n",
+        "<tr><td class=\"mod-name\"><a href=\"traits.html\">Built-in Traits</a></td><td>Closed first-order built-in traits (`Eq`, `Ord`, `Hash`, `Show`, `Numeric`, `Parse`, `ParseRadix`, `AsPath`, `Float`, `Signed`).</td></tr>\n",
       );
     }
     for g in std_groups {

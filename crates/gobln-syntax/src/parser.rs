@@ -470,7 +470,7 @@ impl<'a> Parser<'a> {
             sp,
           )
           .with_hint(
-            "User-defined `trait` declarations are not supported in gobln. Use `derive(...)` or `impl <BuiltinTrait> for <Type>` for the closed built-in traits (`Eq`, `Ord`, `Hash`, `Show`, `Numeric`, `Parse`, `ParseRadix`, `AsPath`, `Float`).",
+            "User-defined `trait` declarations are not supported in gobln. Use `derive(...)` or `impl <BuiltinTrait> for <Type>` for the closed built-in traits (`Eq`, `Ord`, `Hash`, `Show`, `Numeric`, `Parse`, `ParseRadix`, `AsPath`, `Float`, `Signed`).",
           );
         self.diagnostics.push(diag);
         Err(())
@@ -614,7 +614,7 @@ impl<'a> Parser<'a> {
         .with_expected("closed built-in trait bound or `impl <BuiltinTrait> for <Type>`")
         .with_actual("`builtin trait`")
         .with_hint(
-          "User-defined `trait` declarations are not supported in gobln. Use `derive(...)` or `impl <BuiltinTrait> for <Type>` for the closed built-in traits (`Eq`, `Ord`, `Hash`, `Show`, `Numeric`, `Parse`, `ParseRadix`, `AsPath`, `Float`).",
+          "User-defined `trait` declarations are not supported in gobln. Use `derive(...)` or `impl <BuiltinTrait> for <Type>` for the closed built-in traits (`Eq`, `Ord`, `Hash`, `Show`, `Numeric`, `Parse`, `ParseRadix`, `AsPath`, `Float`, `Signed`).",
         );
       self.diagnostics.push(diag);
     }
@@ -1434,7 +1434,7 @@ impl<'a> Parser<'a> {
         )
         .with_expected(format!("`impl <BuiltinTrait> for {first_name} {{ ... }}`"))
         .with_hint(
-          "Define methods as top-level functions (callable with dot-call sugar `x.foo()`), or use `impl <BuiltinTrait> for <Type>` for the closed built-in traits (excluding built-in-only `AsPath` and `Float`).",
+          "Define methods as top-level functions (callable with dot-call sugar `x.foo()`), or use `impl <BuiltinTrait> for <Type>` for the closed built-in traits (excluding built-in-only `AsPath`, `Float`, and `Signed`).",
         );
       self.diagnostics.push(diag);
       while !self.at(&TokenKind::RBrace) && !self.at(&TokenKind::Eof) {
@@ -2925,7 +2925,7 @@ impl<'a> Parser<'a> {
             sp,
           )
           .with_hint(
-            "User-defined `trait` declarations are not supported in gobln. Use `derive(...)` or `impl <BuiltinTrait> for <Type>` for the closed built-in traits (`Eq`, `Ord`, `Hash`, `Show`, `Numeric`, `Parse`, `ParseRadix`, `AsPath`, `Float`).",
+            "User-defined `trait` declarations are not supported in gobln. Use `derive(...)` or `impl <BuiltinTrait> for <Type>` for the closed built-in traits (`Eq`, `Ord`, `Hash`, `Show`, `Numeric`, `Parse`, `ParseRadix`, `AsPath`, `Float`, `Signed`).",
           );
         self.diagnostics.push(diag);
         Err(())

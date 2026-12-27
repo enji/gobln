@@ -26,7 +26,7 @@
 
 **Closed Built-in Traits:**
 
-Gobln has a closed set of first-order built-in traits (no user-defined `trait` or inherent `impl Type { ... }` blocks). Custom `impl Trait for Type` is allowed on user-defined nominal types in their defining module with pure methods and no duplicate/`derive` conflicts (except `AsPath` and `Float`, which are built-in only):
+Gobln has a closed set of first-order built-in traits (no user-defined `trait` or inherent `impl Type { ... }` blocks). Custom `impl Trait for Type` is allowed on user-defined nominal types in their defining module with pure methods and no duplicate/`derive` conflicts (except `AsPath`, `Float`, and `Signed`, which are built-in only):
 
 - `Eq` — Total equality (`==`, `!=`, `Eq::eq`); derivable via `derive(Eq)`. Floats use unified total order (`-0.0 == +0.0` and one canonical `NaN` equivalence class). Supports `vec::dedup`, `derive(Eq)`, and pure manual `impl Eq for Type`.
 - `Ord` — Total ordering (`<`, `<=`, `>`, `>=`, `Ord::cmp`, `max`, `min`, `clamp`). Requires `Eq`; `Ord::cmp` returns `Ordering`. Floats follow `-Inf < finite < +Inf < NaN` with `-0.0 == +0.0`, so `Ord::clamp(NaN, lo, hi)` returns `hi`. Supports `derive(Ord)` and pure manual `impl Ord for Type`.
@@ -37,6 +37,7 @@ Gobln has a closed set of first-order built-in traits (no user-defined `trait` o
 - `ParseRadix` — Strict radix string parsing (`2..=36`) via `string::parse_radix[T]`. Requires `Parse`. Built-in for `i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `usize`, and `BigInt`. No `derive`; supports pure manual `impl ParseRadix for Type`.
 - `AsPath` — Zero-copy path normalization via `AsPath::as_path(p) -> Path`. Built-in only for `Path` (identity) and `String` (UTF-8 wrap into `Path`). No `derive` and no manual `impl`.
 - `Float` — IEEE 754 floating-point core operations and classification predicates. Built-in only for `f32` and `f64` (no `derive` and no manual `impl`). `round` rounds halfway cases away from zero (matching `math::round`). `is_infinite` evaluates `!is_nan(x) && !is_finite(x)`.
+- `Signed` — Signed integer operations and sign predicates. Built-in only for `i32`, `i64`, and `BigInt` (no `derive` and no manual `impl`). `abs` traps at runtime on `i32::MIN` and `i64::MIN`; `BigInt` is exact. `signum` returns `-1i32`, `0i32`, or `1i32`.
 - Derive-only markers (not generic bounds): `derive(Discriminant)` on `enum`, `derive(CRepr)` on `type` records.
 
 **Imports & Naming:**
@@ -501,7 +502,6 @@ fn main() with(Console) {
 - `const PI: f64`
 - `const TAU: f64`
 - `const E: f64`
-- `fn abs_i64(x: i64) -> i64`
 - `fn gcd(a: u64, b: u64) -> u64`
 - `fn lcm(a: u64, b: u64) -> u64`
 - `fn extended_gcd(a: i64, b: i64) -> (i64, i64, i64)`

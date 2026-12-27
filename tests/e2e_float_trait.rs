@@ -1,5 +1,5 @@
 //! End-to-end and type-check tests for the minimal closed built-in `Float` trait (`f32`/`f64`),
-//! IEEE 754 edge values, negative bounds/impl/derive checks, and `math::abs` / `abs_i64` compat.
+//! IEEE 754 edge values, negative bounds/impl/derive checks, and `math::abs` compat.
 
 use std::fs;
 use std::path::PathBuf;
@@ -152,7 +152,7 @@ fn main() with(Console) {
   Console::println("c32_nan={classify(nan32)}");
   Console::println("c32_pinf={classify(pinf32)}");
   Console::println("c32_ninf={classify(ninf32)}");
-  Console::println("compat={math::abs(-3.5)}|{math::abs_i64(0)}|{math::abs_i64(7)}|{math::abs_i64(-7)}");
+  Console::println("compat={math::abs(-3.5)}|{Signed::abs(0)}|{Signed::abs(7)}|{Signed::abs(-7)}");
 }
 "#;
   let gob = gob_binary();

@@ -199,6 +199,10 @@ pub enum IntrinsicOp {
   FloatRound,
   FloatTrunc,
   FloatSqrt,
+  SignedAbs,
+  SignedIsNegative,
+  SignedIsPositive,
+  SignedSignum,
   Assert,
 
   // Deterministic Fixed-Seed Flat Hash Map[K, V] (IndexMap layout)

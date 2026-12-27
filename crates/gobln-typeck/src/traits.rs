@@ -15,7 +15,18 @@ use crate::typed_ast::{
 use crate::types::{EnumId, FnId, FnSig, ImplId, TraitDef, TraitId, TraitImpl, TraitMethodSig, Ty, TypeId};
 
 /// Closed set of first-order built-in traits valid as generic function bounds (`[T: Eq + Show]`).
-pub const CLOSED_BOUND_TRAITS: &[&str] = &["Eq", "Ord", "Hash", "Show", "Numeric", "Parse", "ParseRadix", "AsPath", "Float"];
+pub const CLOSED_BOUND_TRAITS: &[&str] = &[
+  "Eq",
+  "Ord",
+  "Hash",
+  "Show",
+  "Numeric",
+  "Parse",
+  "ParseRadix",
+  "AsPath",
+  "Float",
+  "Signed",
+];
 
 /// Built-in traits and derive-only markers valid in `derive(...)` clauses.
 const DERIVABLE_TRAITS: &[&str] = &["Eq", "Ord", "Hash", "Show", "Discriminant", "CRepr"];
@@ -88,6 +99,7 @@ impl<'a> TypeChecker<'a> {
       ("ParseRadix", vec![], vec![]),
       ("AsPath", vec![], vec![]),
       ("Float", vec![], vec![]),
+      ("Signed", vec![], vec![]),
     ];
 
     for (name, type_params, methods) in defs {
@@ -187,15 +199,20 @@ impl<'a> TypeChecker<'a> {
   }
 
   fn register_single_derive(&mut self, tr: &str, type_name: &str, target_ty: &Ty, is_enum: bool, span: Span) {
-    if tr == "Float" {
+    if matches!(tr, "Float" | "Signed") {
+      let allowed = if tr == "Float" {
+        "`f32` and `f64`"
+      } else {
+        "`i32`, `i64`, and `BigInt`"
+      };
       self.diagnostics.push(
         self
           .diag(
             E0305_NON_DERIVABLE_TRAIT,
-            format!("`Float` cannot be derived on `{type_name}`; it is a closed built-in trait for `f32` and `f64` only"),
+            format!("`{tr}` cannot be derived on `{type_name}`; it is a closed built-in trait for {allowed} only"),
             span,
           )
-          .with_hint("`Float` has no `derive(...)` or manual `impl` support."),
+          .with_hint(format!("`{tr}` has no `derive(...)` or manual `impl` support.")),
       );
       return;
     }
@@ -464,7 +481,7 @@ impl<'a> TypeChecker<'a> {
     if self.is_int_lit_var(ty) {
       return matches!(
         trait_name,
-        "Eq" | "Ord" | "Hash" | "Show" | "Numeric" | "Parse" | "ParseRadix"
+        "Eq" | "Ord" | "Hash" | "Show" | "Numeric" | "Parse" | "ParseRadix" | "Signed"
       );
     }
     if self.find_impl(trait_name, ty).is_some() || self.can_satisfy_generic_impl(trait_name, ty) {
@@ -556,6 +573,7 @@ impl<'a> TypeChecker<'a> {
       ),
       "AsPath" => matches!(ty, Ty::String) || self.is_path_ty(ty),
       "Float" => matches!(ty, Ty::F32 | Ty::F64),
+      "Signed" => matches!(ty, Ty::I32 | Ty::I64 | Ty::BigInt),
       "Show" => match ty {
         Ty::Unit
         | Ty::I32
@@ -602,6 +620,9 @@ impl<'a> TypeChecker<'a> {
       "`AsPath` is implemented only for `Path` and `String` (built-in only; no `derive` or manual `impl`).".to_string()
     } else if trait_name == "Float" {
       "`Float` is implemented only for `f32` and `f64` (built-in only; no `derive` or manual `impl`).".to_string()
+    } else if trait_name == "Signed" {
+      "`Signed` is implemented only for `i32`, `i64`, and `BigInt` (built-in only; no `derive` or manual `impl`)."
+        .to_string()
     } else {
       format!("Add `derive({trait_name})` to `{ty_s}` (or bound generic parameters with `[T: {trait_name}]`).")
     };
@@ -4413,6 +4434,36 @@ impl<'a> TypeChecker<'a> {
           "is_infinite" => return Some(self.build_float_is_infinite_expr(a, ty, span)),
           _ => unreachable!(),
         }
+      }
+      ("Signed", m @ ("abs" | "is_negative" | "is_positive" | "signum")) => {
+        if !self.check_arity(name, args, 1, span) {
+          return Some(self.err_expr(span));
+        }
+        let exp_arg = if m == "abs" {
+          expected.filter(|t| matches!(t, Ty::I32 | Ty::I64 | Ty::BigInt))
+        } else {
+          None
+        };
+        let a = self.check_expr(&args[0], exp_arg);
+        let ty = self.resolve_ty(&a.ty);
+        if ty == Ty::Error {
+          return Some(self.err_expr(span));
+        }
+        if !self.require_trait(&ty, "Signed", a.span, &format!("`Signed::{m}`")) {
+          return Some(self.err_expr(span));
+        }
+        let (op, ret_ty) = match m {
+          "abs" => (IntrinsicOp::SignedAbs, ty),
+          "is_negative" => (IntrinsicOp::SignedIsNegative, Ty::Bool),
+          "is_positive" => (IntrinsicOp::SignedIsPositive, Ty::Bool),
+          "signum" => (IntrinsicOp::SignedSignum, Ty::I32),
+          _ => unreachable!(),
+        };
+        return Some(TypedExpr {
+          kind: TypedExprKind::IntrinsicCall { op, args: vec![a] },
+          ty: ret_ty,
+          span,
+        });
       }
       ("Numeric", m @ ("zero" | "one")) => {
         if !self.check_arity(name, args, 0, span) {

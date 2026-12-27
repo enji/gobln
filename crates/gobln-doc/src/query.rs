@@ -219,8 +219,9 @@ fn type_metadata(ty_name: &str) -> (bool, Vec<String>, Option<&'static str>) {
     "BitSet" => (false, vec!["bs.len() -> usize".into()], None),
     "Option" => (true, vec!["Option::Some(v) | Option::None".into()], Some("Eq, Ord, Hash, Show (when T implements them)")),
     "Result" => (true, vec!["Result::Ok(v) | Result::Err(e)".into()], Some("Eq, Ord, Hash, Show (when T, E implement them)")),
+    "i32" | "i64" => (true, vec![], Some("Eq, Ord, Hash, Show, Numeric, Parse, ParseRadix, Signed")),
     "f32" | "f64" => (true, vec![], Some("Eq, Ord, Hash, Show, Numeric, Parse, Float")),
-    "BigInt" => (false, vec![], Some("Eq, Ord, Hash, Show, Numeric, Parse, ParseRadix")),
+    "BigInt" => (false, vec![], Some("Eq, Ord, Hash, Show, Numeric, Parse, ParseRadix, Signed")),
     "Hasher" => (false, vec![], None),
     _ => (false, vec![], None),
   }

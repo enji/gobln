@@ -164,18 +164,18 @@ impl<'a> TypeChecker<'a> {
             format!("unknown trait `{trait_name}` in `impl` block"),
             imp.trait_span,
           )
-          .with_expected("one of `Eq`, `Ord`, `Hash`, `Show`, `Numeric`, `Parse`, `ParseRadix`, `AsPath`, `Float`")
+          .with_expected("one of `Eq`, `Ord`, `Hash`, `Show`, `Numeric`, `Parse`, `ParseRadix`, `AsPath`, `Float`, `Signed`")
           .with_actual(format!("`{trait_name}`"))
-          .with_hint("Custom `impl` is only allowed for the closed built-in traits (excluding `AsPath` and `Float`)."),
+          .with_hint("Custom `impl` is only allowed for the closed built-in traits (excluding `AsPath`, `Float`, and `Signed`)."),
       );
       return;
     }
 
-    if matches!(trait_name, "AsPath" | "Float") {
-      let allowed = if trait_name == "AsPath" {
-        "`Path` and `String`"
-      } else {
-        "`f32` and `f64`"
+    if matches!(trait_name, "AsPath" | "Float" | "Signed") {
+      let allowed = match trait_name {
+        "AsPath" => "`Path` and `String`",
+        "Float" => "`f32` and `f64`",
+        _ => "`i32`, `i64`, and `BigInt`",
       };
       self.diagnostics.push(
         self

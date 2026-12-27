@@ -67,8 +67,12 @@ fn assert_traps_on_both_targets(tag: &str, source: &str) {
 fn e2e_math_traps_wasi_and_native() {
   let cases: &[(&str, &str)] = &[
     (
-      "abs_i64_min",
-      "use std::math::abs_i64; fn main() { let _ = abs_i64(-9223372036854775807 - 1); }",
+      "signed_abs_i64_min",
+      "fn main() { let _ = Signed::abs(-9223372036854775807 - 1); }",
+    ),
+    (
+      "signed_abs_i32_min",
+      "fn main() { let _ = Signed::abs(-2147483647i32 - 1i32); }",
     ),
     (
       "lcm_overflow",

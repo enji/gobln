@@ -5919,6 +5919,7 @@ impl<'a> TypeChecker<'a> {
           | "ParseRadix"
           | "AsPath"
           | "Float"
+          | "Signed"
       )
   }
 
@@ -13679,7 +13680,7 @@ impl<'a> TypeChecker<'a> {
       let tstr = self.ty_str(&arg0_ty);
       rollback(self, had_probe);
       return AdlOutcome::Blocked(format!(
-        "Controlled First-Argument ADL does not trigger on generic type parameter `{tstr}`; generic operations on `{tstr}` are restricted to closed built-in traits (`Eq`, `Ord`, `Hash`, `Show`, `Numeric`, `Parse`, `ParseRadix`, `AsPath`, `Float`)."
+        "Controlled First-Argument ADL does not trigger on generic type parameter `{tstr}`; generic operations on `{tstr}` are restricted to closed built-in traits (`Eq`, `Ord`, `Hash`, `Show`, `Numeric`, `Parse`, `ParseRadix`, `AsPath`, `Float`, `Signed`)."
       ));
     }
 

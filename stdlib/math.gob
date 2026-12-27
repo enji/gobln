@@ -50,30 +50,6 @@ fn _mul_mod_u64(a: u64, b: u64, m: u64) -> u64 {
   }
 }
 
-/// Returns the absolute value of `x`.
-///
-/// # Complexity
-/// `O(1)`.
-///
-/// # Traps
-/// Traps at runtime if `x == i64::MIN` (`-9223372036854775808`), whose negation overflows `i64`.
-///
-/// # Examples
-/// ```gobln
-/// use std::math::abs_i64;
-/// assert_eq(abs_i64(-42), 42);
-/// assert_eq(abs_i64(0), 0);
-/// ```
-fn abs_i64(x: i64) -> i64
-  requires x != (-9223372036854775807 - 1)
-{
-  if x < 0 {
-    0 - x
-  } else {
-    x
-  }
-}
-
 /// Computes the greatest common divisor of `a` and `b` via Euclid's algorithm.
 ///
 /// Returns `0u64` when both `a` and `b` are `0u64`.
@@ -704,7 +680,7 @@ fn _float_summary[T: Float](x: T) -> (T, T, T, T, T, bool, bool, bool) {
   )
 }
 
-test "Float trait f32/f64 ops, IEEE edge values, and math::abs/abs_i64 compatibility" {
+test "Float trait f32/f64 ops, IEEE edge values, and math::abs compatibility" {
   // f64 generic + sqrt
   let (a64, fl64, cl64, rd64, tr64, n64, inf64, fin64) = _float_summary(-2.5);
   assert_eq(a64, 2.5);
@@ -740,10 +716,41 @@ test "Float trait f32/f64 ops, IEEE edge values, and math::abs/abs_i64 compatibi
   assert(!Float::is_nan(ninf) && Float::is_infinite(ninf) && !Float::is_finite(ninf));
   assert_eq(Float::abs(ninf), pinf);
 
-  // Backward compatibility: math::abs(f64) and abs_i64
+  // Backward compatibility: math::abs(f64)
   assert_eq(abs(-3.5), 3.5);
   assert_eq(abs(0.0), 0.0);
-  assert_eq(abs_i64(0), 0);
-  assert_eq(abs_i64(42), 42);
-  assert_eq(abs_i64(-42), 42);
+}
+
+fn _signed_summary[T: Signed](x: T) -> (T, bool, bool, i32) {
+  (Signed::abs(x), Signed::is_negative(x), Signed::is_positive(x), Signed::signum(x))
+}
+
+test "Signed trait i32/i64 ops and IntLit inference" {
+  let (a64, n64, p64, s64) = _signed_summary(-42);
+  assert_eq(a64, 42);
+  assert(n64 && !p64);
+  assert_eq(s64, -1i32);
+
+  let (az, nz, pz, sz) = _signed_summary(0);
+  assert_eq(az, 0);
+  assert(!nz && !pz);
+  assert_eq(sz, 0i32);
+
+  let (a32, n32, p32, s32) = _signed_summary(-42i32);
+  assert_eq(a32, 42i32);
+  assert(n32 && !p32);
+  assert_eq(s32, -1i32);
+
+  let (ap32, np32, pp32, sp32) = _signed_summary(7i32);
+  assert_eq(ap32, 7i32);
+  assert(!np32 && pp32);
+  assert_eq(sp32, 1i32);
+
+  // Contextual IntLit inference
+  let lit32: i32 = Signed::abs(-9);
+  assert_eq(lit32, 9i32);
+  assert_eq(Signed::abs(-9) + 1i32, 10i32);
+  assert_eq(Signed::abs(9223372036854775807), 9223372036854775807);
+  assert_eq(Signed::abs(-9223372036854775807), 9223372036854775807);
+  assert_eq(Signed::abs(-2147483647i32), 2147483647i32);
 }

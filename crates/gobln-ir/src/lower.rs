@@ -6280,6 +6280,163 @@ impl<'m> FnBuilder<'m> {
         });
         Some(dst)
       }
+      IntrinsicOp::SignedAbs => {
+        let op_ty = self.module.lower_ty(&args[0].ty);
+        let operand = self.lower_expr(&args[0]).expect("signed abs operand");
+        if op_ty == IrType::BigIntPtr {
+          let dst = self.new_local(IrType::BigIntPtr);
+          self.emit(IrInst::BigIntUnary {
+            dst,
+            op: IrBigIntUnaryOp::Abs,
+            src: operand,
+          });
+          return Some(dst);
+        }
+        let min_val = self.emit_int_const(op_ty, if op_ty == IrType::I32 { i32::MIN as i64 } else { i64::MIN });
+        let not_min = self.new_local(IrType::Bool);
+        self.emit(IrInst::BinOp {
+          dst: not_min,
+          op: IrBinOp::Ne,
+          operand_ty: op_ty,
+          lhs: operand,
+          rhs: min_val,
+        });
+        self.emit(IrInst::Assert {
+          cond: not_min,
+          msg: None,
+        });
+        let zero = self.emit_int_const(op_ty, 0);
+        let is_neg = self.new_local(IrType::Bool);
+        self.emit(IrInst::BinOp {
+          dst: is_neg,
+          op: IrBinOp::Lt,
+          operand_ty: op_ty,
+          lhs: operand,
+          rhs: zero,
+        });
+        let dst = self.new_local(op_ty);
+        let neg_bb = self.new_block();
+        let pos_bb = self.new_block();
+        let done_bb = self.new_block();
+        self.terminate(Terminator::Branch {
+          cond: is_neg,
+          then_bb: neg_bb,
+          else_bb: pos_bb,
+        });
+        self.cur_bb = neg_bb;
+        let neg_v = self.new_local(op_ty);
+        self.emit(IrInst::UnOp {
+          dst: neg_v,
+          op: IrUnOp::Neg,
+          operand_ty: op_ty,
+          operand,
+        });
+        self.emit(IrInst::Copy { dst, src: neg_v });
+        self.terminate(Terminator::Jump { target: done_bb });
+        self.cur_bb = pos_bb;
+        self.emit(IrInst::Copy { dst, src: operand });
+        self.terminate(Terminator::Jump { target: done_bb });
+        self.cur_bb = done_bb;
+        Some(dst)
+      }
+      IntrinsicOp::SignedIsNegative | IntrinsicOp::SignedIsPositive => {
+        let op_ty = self.module.lower_ty(&args[0].ty);
+        let operand = self.lower_expr(&args[0]).expect("signed predicate operand");
+        let cmp_op = if op == IntrinsicOp::SignedIsNegative {
+          IrBinOp::Lt
+        } else {
+          IrBinOp::Gt
+        };
+        if op_ty == IrType::BigIntPtr {
+          let sig = self.new_local(IrType::I32);
+          self.emit(IrInst::BigIntUnary {
+            dst: sig,
+            op: IrBigIntUnaryOp::Signum,
+            src: operand,
+          });
+          let z32 = self.emit_int_const(IrType::I32, 0);
+          let dst = self.new_local(IrType::Bool);
+          self.emit(IrInst::BinOp {
+            dst,
+            op: cmp_op,
+            operand_ty: IrType::I32,
+            lhs: sig,
+            rhs: z32,
+          });
+          return Some(dst);
+        }
+        let zero = self.emit_int_const(op_ty, 0);
+        let dst = self.new_local(IrType::Bool);
+        self.emit(IrInst::BinOp {
+          dst,
+          op: cmp_op,
+          operand_ty: op_ty,
+          lhs: operand,
+          rhs: zero,
+        });
+        Some(dst)
+      }
+      IntrinsicOp::SignedSignum => {
+        let op_ty = self.module.lower_ty(&args[0].ty);
+        let operand = self.lower_expr(&args[0]).expect("signed signum operand");
+        if op_ty == IrType::BigIntPtr {
+          let dst = self.new_local(IrType::I32);
+          self.emit(IrInst::BigIntUnary {
+            dst,
+            op: IrBigIntUnaryOp::Signum,
+            src: operand,
+          });
+          return Some(dst);
+        }
+        let zero = self.emit_int_const(op_ty, 0);
+        let is_neg = self.new_local(IrType::Bool);
+        self.emit(IrInst::BinOp {
+          dst: is_neg,
+          op: IrBinOp::Lt,
+          operand_ty: op_ty,
+          lhs: operand,
+          rhs: zero,
+        });
+        let dst = self.new_local(IrType::I32);
+        let neg_bb = self.new_block();
+        let non_neg_bb = self.new_block();
+        let pos_bb = self.new_block();
+        let zero_bb = self.new_block();
+        let done_bb = self.new_block();
+        self.terminate(Terminator::Branch {
+          cond: is_neg,
+          then_bb: neg_bb,
+          else_bb: non_neg_bb,
+        });
+        self.cur_bb = neg_bb;
+        let m1 = self.emit_int_const(IrType::I32, -1);
+        self.emit(IrInst::Copy { dst, src: m1 });
+        self.terminate(Terminator::Jump { target: done_bb });
+        self.cur_bb = non_neg_bb;
+        let is_pos = self.new_local(IrType::Bool);
+        self.emit(IrInst::BinOp {
+          dst: is_pos,
+          op: IrBinOp::Gt,
+          operand_ty: op_ty,
+          lhs: operand,
+          rhs: zero,
+        });
+        self.terminate(Terminator::Branch {
+          cond: is_pos,
+          then_bb: pos_bb,
+          else_bb: zero_bb,
+        });
+        self.cur_bb = pos_bb;
+        let p1 = self.emit_int_const(IrType::I32, 1);
+        self.emit(IrInst::Copy { dst, src: p1 });
+        self.terminate(Terminator::Jump { target: done_bb });
+        self.cur_bb = zero_bb;
+        let z0 = self.emit_int_const(IrType::I32, 0);
+        self.emit(IrInst::Copy { dst, src: z0 });
+        self.terminate(Terminator::Jump { target: done_bb });
+        self.cur_bb = done_bb;
+        Some(dst)
+      }
       IntrinsicOp::Assert => {
         let cond = self.lower_expr(&args[0]).expect("assert cond");
         let msg = args.get(1).and_then(|m| self.lower_expr(m));

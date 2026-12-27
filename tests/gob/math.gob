@@ -1,6 +1,6 @@
 use std::math;
 use std::math::{
-  E, PI, TAU, abs, abs_i64, atan2, binomial, cbrt, ceil, cos, exp, extended_gcd, floor, gcd, hypot, icbrt, isqrt,
+  E, PI, TAU, abs, atan2, binomial, cbrt, ceil, cos, exp, extended_gcd, floor, gcd, hypot, icbrt, isqrt,
   lcm, leading_zeros, lerp, ln, log2, log10, mod_inv, mod_pow, next_power_of_two, popcount, pow_u64, round, sin, sqrt,
   tan, to_degrees, to_radians, trailing_zeros,
 };
@@ -10,12 +10,12 @@ fn approx(a: f64, b: f64, eps: f64) -> bool {
 }
 
 test "math: integer and modular arithmetic" {
-  // abs_i64
-  assert_eq(abs_i64(0), 0);
-  assert_eq(abs_i64(42), 42);
-  assert_eq(abs_i64(-42), 42);
-  assert_eq(abs_i64(9223372036854775807), 9223372036854775807);
-  assert_eq(abs_i64(-9223372036854775807), 9223372036854775807);
+  // Signed::abs (replacing removed math::abs_i64)
+  assert_eq(Signed::abs(0), 0);
+  assert_eq(Signed::abs(42), 42);
+  assert_eq(Signed::abs(-42), 42);
+  assert_eq(Signed::abs(9223372036854775807), 9223372036854775807);
+  assert_eq(Signed::abs(-9223372036854775807), 9223372036854775807);
 
   // gcd & lcm
   assert_eq(gcd(0u64, 0u64), 0u64);

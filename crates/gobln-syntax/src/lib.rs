@@ -1185,7 +1185,7 @@ effect LogAll = Log;
 
     let traits_src = stdlib::load_traits_source().expect("load_traits_source");
     let parsed = parse_stdlib_source("stdlib/traits.gob", &traits_src).expect("stdlib/traits.gob must parse");
-    assert_eq!(parsed.items.len(), 9);
+    assert_eq!(parsed.items.len(), 10);
     assert!(
       stdlib::STDLIB_MODULES.iter().all(|&(m, _)| m != "traits" && m != "std::traits"),
       "traits.gob must be separated into STDLIB_TRAITS, not STDLIB_MODULES"

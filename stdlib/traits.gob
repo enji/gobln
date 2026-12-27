@@ -158,3 +158,29 @@ builtin trait Float {
   /// Returns `true` iff `x` is neither `NaN` nor `+/-Inf`.
   fn is_finite(x: Self) -> bool;
 }
+
+/// Signed integer operations and sign predicates.
+///
+/// # Notes
+/// Built-in only for `i32`, `i64`, and `BigInt` (no `derive` and no manual
+/// `impl`). `abs` traps at runtime on `i32::MIN` and `i64::MIN`; `BigInt` is
+/// exact. `signum` returns `-1i32`, `0i32`, or `1i32`.
+///
+/// # Examples
+/// ```gobln
+/// assert_eq(Signed::abs(-42), 42);
+/// assert_eq(Signed::abs(-42i32), 42i32);
+/// assert(Signed::is_negative(-1));
+/// assert(Signed::is_positive(1));
+/// assert_eq(Signed::signum(-7), -1i32);
+/// ```
+builtin trait Signed {
+  /// Returns the absolute value of `x` (traps on `i32::MIN` and `i64::MIN`).
+  fn abs(x: Self) -> Self;
+  /// Returns `true` iff `x < 0`.
+  fn is_negative(x: Self) -> bool;
+  /// Returns `true` iff `x > 0`.
+  fn is_positive(x: Self) -> bool;
+  /// Returns `-1i32` if `x < 0`, `0i32` if `x == 0`, or `1i32` if `x > 0`.
+  fn signum(x: Self) -> i32;
+}
