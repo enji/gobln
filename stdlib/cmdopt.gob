@@ -1115,6 +1115,33 @@ fn _render_version_for(root: Command, path: Vec[String]) -> String {
   }
 }
 
+fn _char_width(s: String) -> usize {
+  len(string::chars(s))
+}
+
+fn _spaces(n: usize) -> String {
+  if n == 0usize {
+    ""
+  } else {
+    (0usize..n).fold(string::with_capacity(n), |acc, _| acc.push_char(' '))
+  }
+}
+
+fn _append_aligned_rows(lines: Vec[String], rows: Vec[(String, String)], gap: usize) -> Vec[String] {
+  let max_w = rows.fold(0usize, |acc, (spec, _)| {
+    let w = _char_width(spec);
+    if w > acc { w } else { acc }
+  });
+  rows.fold(lines, |acc, (spec, desc)| {
+    if desc == "" {
+      acc.push("  {spec}")
+    } else {
+      let pad = _spaces((max_w - _char_width(spec)) + gap);
+      acc.push("  {spec}{pad}{desc}")
+    }
+  })
+}
+
 fn _render_help_for(root: Command, path: Vec[String]) -> String {
   let target = _resolve_command_path(root, path);
   let header_title = _render_version_for(root, path);
@@ -1128,14 +1155,14 @@ fn _render_help_for(root: Command, path: Vec[String]) -> String {
     .push("")
     .push(_render_usage_for(root, path));
 
+  let gap = 4usize;
+
   let with_cmds = if !is_empty(target.subcommands) {
     let sec = with_usage
       .push("")
       .push("Commands:");
-
-    target.subcommands.fold(sec, |acc, sub| {
-      acc.push("  {sub.name}    {sub.about}")
-    })
+    let cmd_rows = target.subcommands.map(|sub| (sub.name, sub.about));
+    _append_aligned_rows(sec, cmd_rows, gap)
   } else {
     with_usage
   };
@@ -1144,12 +1171,12 @@ fn _render_help_for(root: Command, path: Vec[String]) -> String {
     let sec = with_cmds
       .push("")
       .push("Arguments:");
-
-    target.positionals.fold(sec, |acc, p| {
+    let arg_rows = target.positionals.map(|p| {
       let dots = if p.multiple { "..." } else { "" };
       let req_tag = if p.required { " (required)" } else { "" };
-      acc.push("  <{p.name}{dots}>    {p.help}{req_tag}")
-    })
+      ("<{p.name}{dots}>", "{p.help}{req_tag}")
+    });
+    _append_aligned_rows(sec, arg_rows, gap)
   } else {
     with_cmds
   };
@@ -1158,15 +1185,15 @@ fn _render_help_for(root: Command, path: Vec[String]) -> String {
     .push("")
     .push("Options:");
 
-  let after_flags = target.flags.fold(opts_sec, |acc, f| {
+  let flag_rows = target.flags.map(|f| {
     let short_col = match f.short {
       Some(ch) -> "-{ch}, ",
       None -> "    ",
     };
-    acc.push("  {short_col}--{f.long}    {f.help}")
+    ("{short_col}--{f.long}", f.help)
   });
 
-  let after_opts = target.opts.fold(after_flags, |acc, o| {
+  let opt_rows = target.opts.map(|o| {
     let short_col = match o.short {
       Some(ch) -> "-{ch}, ",
       None -> "    ",
@@ -1179,13 +1206,15 @@ fn _render_help_for(root: Command, path: Vec[String]) -> String {
       Some(dv) -> " [default: {dv}]",
       None -> if o.required { " (required)" } else { "" },
     };
-    acc.push("  {short_col}--{o.long} <{o.value_name}>    {o.help}{env_note}{def_note}")
+    ("{short_col}--{o.long} <{o.value_name}>", "{o.help}{env_note}{def_note}")
   });
 
-  after_opts
-    .push("  -h, --help    Print help information")
-    .push("  -V, --version    Print version information")
-    .join("\n")
+  let tail_rows: Vec[(String, String)] = [
+    ("-h, --help", "Print help information"),
+    ("-V, --version", "Print version information"),
+  ];
+  let all_opt_rows = flag_rows.append(opt_rows).append(tail_rows);
+  _append_aligned_rows(opts_sec, all_opt_rows, gap).join("\n")
 }
 
 /// Renders the usage line for a root `Command`.
