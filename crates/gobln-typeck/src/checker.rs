@@ -14976,122 +14976,142 @@ fn builtin_defining_module(ty: &Ty) -> Option<&'static str> {
   }
 }
 
+/// Read-only view of built-in ADL receiver methods (`(std_module_path, qualified_prefix, methods)`)
+/// for documentation and query tools. Single source of truth shared with [`builtin_adl_target`].
+pub fn builtin_adl_methods(ty_name: &str) -> Option<(&'static str, &'static str, &'static [&'static str])> {
+  match ty_name {
+    "Vec" => Some((
+      "std::collections::vec",
+      "vec",
+      &[
+        "get",
+        "push",
+        "set",
+        "pop",
+        "slice",
+        "update",
+        "swap",
+        "append",
+        "reverse",
+        "sort_by_key",
+        "dedup",
+        "binary_search",
+        "permutations",
+        "combinations",
+        "next_permutation",
+      ],
+    )),
+    "Slice" => Some(("std::collections::slice", "slice", &["get", "slice", "to_vec"])),
+    "Map" => Some((
+      "std::collections::map",
+      "map",
+      &["insert", "get", "contains", "remove", "keys", "values", "update"],
+    )),
+    "Set" => Some((
+      "std::collections::set",
+      "set",
+      &["insert", "remove", "contains", "to_vec", "union", "intersection", "difference"],
+    )),
+    "SortedMap" => Some(("std::collections::sorted_map", "sorted_map", &["insert", "get", "min_key", "keys"])),
+    "Deque" => Some((
+      "std::collections::deque",
+      "deque",
+      &["push_back", "push_front", "pop_front", "pop_back", "get"],
+    )),
+    "Heap" => Some(("std::collections::heap", "heap", &["push", "peek", "pop"])),
+    "Grid" => Some((
+      "std::collections::grid",
+      "grid",
+      &["width", "height", "get", "set", "coords", "entries"],
+    )),
+    "NonEmpty" => Some(("std::collections::nonempty", "nonempty", &["head", "push", "get"])),
+    "Arena" => Some(("std::collections::arena", "arena", &["alloc", "get", "set"])),
+    "f32" | "f64" => Some((
+      "std::float",
+      "float",
+      &["is_nan", "is_finite", "ieee_eq", "minimum", "maximum", "format_fixed"],
+    )),
+    "String" => Some((
+      "std::string",
+      "string",
+      &[
+        "concat",
+        "eq",
+        "append",
+        "push_char",
+        "bytes",
+        "chars",
+        "parse",
+        "parse_radix",
+        "contains",
+        "starts_with",
+        "ends_with",
+        "replace",
+        "split_once",
+        "strip_prefix",
+        "strip_suffix",
+      ],
+    )),
+    "Array" => Some(("std::collections::array", "array", &["get", "set"])),
+    "BigInt" => Some((
+      "std::bigint",
+      "bigint",
+      &[
+        "to_i64", "to_u64", "to_f64", "add", "sub", "mul", "div", "rem", "neg", "abs", "pow", "gcd", "mod_pow",
+        "bit_len", "signum", "is_zero",
+      ],
+    )),
+    "Option" => Some(("std::error", "Option", &["ok_or"])),
+    "Result" => Some(("std::error", "Result", &["or_fail", "map_err"])),
+    "Hasher" => Some((
+      "std::hasher",
+      "hasher",
+      &[
+        "write_bool",
+        "write_char",
+        "write_i32",
+        "write_i64",
+        "write_u8",
+        "write_u16",
+        "write_u32",
+        "write_u64",
+        "write_usize",
+        "write_f32",
+        "write_f64",
+        "write_string",
+        "finish",
+      ],
+    )),
+    _ => None,
+  }
+}
+
 /// Maps a concrete built-in nominal type to `(std_module_path, qualified_prefix)`
 /// when `fn_name` is an ADL-eligible receiver method whose first parameter has type `ty`.
 fn builtin_adl_target(ty: &Ty, fn_name: &str) -> Option<(&'static str, &'static str)> {
-  match ty {
-    Ty::Vec(_) => matches!(
-      fn_name,
-      "get"
-        | "push"
-        | "set"
-        | "pop"
-        | "slice"
-        | "update"
-        | "swap"
-        | "append"
-        | "reverse"
-        | "sort_by_key"
-        | "dedup"
-        | "binary_search"
-        | "permutations"
-        | "combinations"
-        | "next_permutation"
-    )
-    .then_some(("std::collections::vec", "vec")),
-    Ty::Slice(_) => matches!(fn_name, "get" | "slice" | "to_vec").then_some(("std::collections::slice", "slice")),
-    Ty::Map(_, _) => matches!(
-      fn_name,
-      "insert" | "get" | "contains" | "remove" | "keys" | "values" | "update"
-    )
-    .then_some(("std::collections::map", "map")),
-    Ty::Set(_) => matches!(
-      fn_name,
-      "insert" | "remove" | "contains" | "to_vec" | "union" | "intersection" | "difference"
-    )
-    .then_some(("std::collections::set", "set")),
-    Ty::SortedMap(_, _) => {
-      matches!(fn_name, "insert" | "get" | "min_key" | "keys").then_some(("std::collections::sorted_map", "sorted_map"))
-    }
-    Ty::Deque(_) => {
-      matches!(fn_name, "push_back" | "push_front" | "pop_front" | "pop_back" | "get")
-        .then_some(("std::collections::deque", "deque"))
-    }
-    Ty::Heap(_) => matches!(fn_name, "push" | "peek" | "pop").then_some(("std::collections::heap", "heap")),
-    Ty::Grid(_) => {
-      matches!(fn_name, "width" | "height" | "get" | "set" | "coords" | "entries")
-        .then_some(("std::collections::grid", "grid"))
-    }
-    Ty::NonEmpty(_) => matches!(fn_name, "head" | "push" | "get").then_some(("std::collections::nonempty", "nonempty")),
-    Ty::Arena(_) => matches!(fn_name, "alloc" | "get" | "set").then_some(("std::collections::arena", "arena")),
-    Ty::F32 | Ty::F64 => {
-      matches!(
-        fn_name,
-        "is_nan" | "is_finite" | "ieee_eq" | "minimum" | "maximum" | "format_fixed"
-      )
-      .then_some(("std::float", "float"))
-    }
-    Ty::String => matches!(
-      fn_name,
-      "concat"
-        | "eq"
-        | "append"
-        | "push_char"
-        | "bytes"
-        | "chars"
-        | "parse"
-        | "parse_radix"
-        | "contains"
-        | "starts_with"
-        | "ends_with"
-        | "replace"
-        | "split_once"
-        | "strip_prefix"
-        | "strip_suffix"
-    )
-    .then_some(("std::string", "string")),
-    Ty::Array(_, _) => matches!(fn_name, "get" | "set").then_some(("std::collections::array", "array")),
-    Ty::BigInt => matches!(
-      fn_name,
-      "to_i64"
-        | "to_u64"
-        | "to_f64"
-        | "add"
-        | "sub"
-        | "mul"
-        | "div"
-        | "rem"
-        | "neg"
-        | "abs"
-        | "pow"
-        | "gcd"
-        | "mod_pow"
-        | "bit_len"
-        | "signum"
-        | "is_zero"
-    )
-    .then_some(("std::bigint", "bigint")),
-    Ty::Option(_) => (fn_name == "ok_or").then_some(("std::error", "Option")),
-    Ty::Result(_, _) => matches!(fn_name, "or_fail" | "map_err").then_some(("std::error", "Result")),
-    Ty::Hasher => matches!(
-      fn_name,
-      "write_bool"
-        | "write_char"
-        | "write_i32"
-        | "write_i64"
-        | "write_u8"
-        | "write_u16"
-        | "write_u32"
-        | "write_u64"
-        | "write_usize"
-        | "write_f32"
-        | "write_f64"
-        | "write_string"
-        | "finish"
-    )
-    .then_some(("std::hasher", "hasher")),
-    _ => None,
-  }
+  let ty_name = match ty {
+    Ty::Vec(_) => "Vec",
+    Ty::Slice(_) => "Slice",
+    Ty::Map(_, _) => "Map",
+    Ty::Set(_) => "Set",
+    Ty::SortedMap(_, _) => "SortedMap",
+    Ty::Deque(_) => "Deque",
+    Ty::Heap(_) => "Heap",
+    Ty::Grid(_) => "Grid",
+    Ty::NonEmpty(_) => "NonEmpty",
+    Ty::Arena(_) => "Arena",
+    Ty::F32 => "f32",
+    Ty::F64 => "f64",
+    Ty::String => "String",
+    Ty::Array(_, _) => "Array",
+    Ty::BigInt => "BigInt",
+    Ty::Option(_) => "Option",
+    Ty::Result(_, _) => "Result",
+    Ty::Hasher => "Hasher",
+    _ => return None,
+  };
+  let (std_mod, prefix, methods) = builtin_adl_methods(ty_name)?;
+  methods.contains(&fn_name).then_some((std_mod, prefix))
 }
 
 #[derive(Default)]

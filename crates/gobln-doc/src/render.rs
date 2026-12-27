@@ -162,18 +162,18 @@ pub(crate) fn render_enum_decl(e: &EnumDecl) -> String {
 }
 
 /// User-facing declaration line (retaining `builtin fn` to distinguish compiler stubs from pure `.gob` functions).
-fn display_decl(it: &DocItem) -> String {
+pub(crate) fn display_decl(it: &DocItem) -> String {
   format!("{} {}", it.kind.keyword(), it.signature)
 }
 
 /// Escapes characters that would break a Markdown table-free bullet summary (none needed today,
 /// but keep summaries on a single line).
-fn one_line(s: &str) -> String {
+pub(crate) fn one_line(s: &str) -> String {
   s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Extracts the prose lines under `# Notes` (stopping at the next heading or fence), flattened to one line.
-fn doc_notes(doc: &str) -> Option<String> {
+pub(crate) fn doc_notes(doc: &str) -> Option<String> {
   let mut in_notes = false;
   let mut in_fence = false;
   let mut lines = Vec::new();
@@ -198,6 +198,79 @@ fn doc_notes(doc: &str) -> Option<String> {
     }
   }
   if lines.is_empty() { None } else { Some(lines.join(" ")) }
+}
+
+/// Extracts fenced code block contents under `# Examples` (without the surrounding fences).
+pub(crate) fn doc_examples(doc: &str) -> Vec<String> {
+  let mut in_examples = false;
+  let mut in_fence = false;
+  let mut cur = Vec::new();
+  let mut out = Vec::new();
+  for line in doc.lines() {
+    let trimmed = line.trim();
+    if trimmed.starts_with("```") {
+      if in_fence {
+        if in_examples && !cur.is_empty() {
+          out.push(cur.join("\n"));
+        }
+        cur.clear();
+        in_fence = false;
+      } else {
+        in_fence = true;
+      }
+      continue;
+    }
+    if in_fence {
+      if in_examples {
+        cur.push(line.to_string());
+      }
+      continue;
+    }
+    if trimmed.starts_with('#') {
+      in_examples = trimmed == "# Examples";
+    }
+  }
+  out
+}
+
+/// Extracts prose sections under `# Heading` other than `# Notes` and `# Examples` (for `--full`).
+pub(crate) fn doc_extra_sections(doc: &str) -> Vec<(String, String)> {
+  let mut sections: Vec<(String, String)> = Vec::new();
+  let mut current: Option<(String, Vec<String>)> = None;
+  let mut in_fence = false;
+  for line in doc.lines() {
+    let trimmed = line.trim();
+    if trimmed.starts_with("```") {
+      in_fence = !in_fence;
+      if let Some((_, ref mut body)) = current {
+        body.push(line.to_string());
+      }
+      continue;
+    }
+    if !in_fence && let Some(heading) = trimmed.strip_prefix("# ") {
+      if let Some((h, body)) = current.take() {
+        let text = body.join("\n").trim().to_string();
+        if !text.is_empty() {
+          sections.push((h, text));
+        }
+      }
+      let h = heading.trim();
+      if h != "Notes" && h != "Examples" {
+        current = Some((h.to_string(), Vec::new()));
+      }
+      continue;
+    }
+    if let Some((_, ref mut body)) = current {
+      body.push(line.to_string());
+    }
+  }
+  if let Some((h, body)) = current {
+    let text = body.join("\n").trim().to_string();
+    if !text.is_empty() {
+      sections.push((h, text));
+    }
+  }
+  sections
 }
 
 const AI_MD_HEADER: &str = "# Gobln Standard Library Reference\n";
@@ -361,7 +434,7 @@ pub fn render_module_markdown(stdlib: &Stdlib) -> Vec<(String, String)> {
   pages
 }
 
-fn list_origin_and_kind(kind: DocItemKind) -> (&'static str, &'static str) {
+pub(crate) fn list_origin_and_kind(kind: DocItemKind) -> (&'static str, &'static str) {
   match kind {
     DocItemKind::BuiltinFn => ("builtin", "fn"),
     DocItemKind::Fn => ("stdlib", "fn"),

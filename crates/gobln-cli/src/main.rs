@@ -1,6 +1,7 @@
 mod config;
 mod doc;
 mod native;
+mod query;
 mod runner;
 mod scaffold;
 
@@ -12,6 +13,7 @@ use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
 use config::{Target, find_gob_toml, resolve_config};
 use doc::{DocArgs, DocFormat, run_doc_command};
+use query::{QueryArgs, run_query_command};
 use gobln_ir::{lower_program, lower_program_for_reactor};
 use gobln_llvm::{EmitMode, OptLevel};
 use gobln_syntax::stdlib::{stdlib_dir_override, stdlib_module_path_for_file};
@@ -141,6 +143,29 @@ enum Command {
     /// Diagnostic output format.
     #[arg(long, value_enum, default_value_t = ErrorFormat::Human)]
     error_format: ErrorFormat,
+  },
+  /// Look up stdlib symbols, built-in traits/types, modules, or search docs (read-only).
+  Query {
+    /// One or more symbol, trait, type, or module names to inspect.
+    symbols: Vec<String>,
+    /// Show full notes, extra sections, all examples, `file:line:col`, and full method signatures.
+    #[arg(long)]
+    full: bool,
+    /// Emit structured JSON output (schema version 1).
+    #[arg(long)]
+    json: bool,
+    /// Deterministic weighted keyword search across stdlib docs, traits, and built-in types.
+    #[arg(long)]
+    search: Option<String>,
+    /// Maximum number of search results to show (requires `--search`, default 8).
+    #[arg(long)]
+    limit: Option<usize>,
+    /// Emit deterministic 7-column TSV symbol table (or JSON array with `--json`).
+    #[arg(long)]
+    list: bool,
+    /// Standard library source directory (defaults to `stdlib` / `GOB_STDLIB_DIR`).
+    #[arg(long)]
+    stdlib_dir: Option<PathBuf>,
   },
 }
 
@@ -621,6 +646,23 @@ fn main() -> ExitCode {
       test,
       skip_doctests,
       error_format,
+    }),
+    Command::Query {
+      symbols,
+      full,
+      json,
+      search,
+      limit,
+      list,
+      stdlib_dir,
+    } => run_query_command(QueryArgs {
+      symbols,
+      full,
+      json,
+      search,
+      limit,
+      list,
+      stdlib_dir,
     }),
   }
 }

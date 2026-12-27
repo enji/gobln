@@ -5,6 +5,7 @@
 //! quality gates (doc presence, summary length, allowed headings, `builtin fn` sync with
 //! `gobln-typeck`, Prelude consistency) -> render canonical Markdown.
 
+pub mod query;
 mod render;
 mod sync;
 
@@ -470,6 +471,12 @@ impl Stdlib {
   /// Looks up the module that declares `path` (e.g. `std.iter`).
   pub fn module(&self, path: &str) -> Option<&DocModule> {
     self.modules.iter().find(|m| m.path == path)
+  }
+
+  /// Returns 1-indexed `(line, col)` for `span.start` within `file`, if source text is available.
+  pub fn location_for(&self, file: &str, span: Span) -> Option<(usize, usize)> {
+    let src = self.sources.get(file)?;
+    Some(LineIndex::new(src).line_col(span.start))
   }
 
   /// Display path of the file that defines (or would define) `module`.
