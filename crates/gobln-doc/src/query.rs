@@ -245,6 +245,81 @@ fn type_module_for(ty_name: &str) -> &'static str {
   }
 }
 
+/// Parses the top-level parameter list of a canonical `fn` signature, drops the first (receiver)
+/// parameter, and returns the remaining parameter names (respecting nested `()`, `[]`, `{}`).
+fn parse_non_receiver_param_names(signature: &str) -> Vec<String> {
+  let mut bracket_depth = 0usize;
+  let mut open_idx = None;
+  for (i, ch) in signature.char_indices() {
+    match ch {
+      '[' => bracket_depth += 1,
+      ']' => bracket_depth = bracket_depth.saturating_sub(1),
+      '(' if bracket_depth == 0 => {
+        open_idx = Some(i);
+        break;
+      }
+      _ => {}
+    }
+  }
+  let Some(open) = open_idx else {
+    return Vec::new();
+  };
+  let mut paren_depth = 0usize;
+  let mut close_idx = None;
+  for (i, ch) in signature[open..].char_indices() {
+    match ch {
+      '(' => paren_depth += 1,
+      ')' => {
+        paren_depth -= 1;
+        if paren_depth == 0 {
+          close_idx = Some(open + i);
+          break;
+        }
+      }
+      _ => {}
+    }
+  }
+  let Some(close) = close_idx else {
+    return Vec::new();
+  };
+  let inner = signature[open + 1..close].trim();
+  if inner.is_empty() {
+    return Vec::new();
+  }
+  let mut params = Vec::new();
+  let mut start = 0usize;
+  let (mut p_depth, mut b_depth, mut c_depth) = (0usize, 0usize, 0usize);
+  for (i, ch) in inner.char_indices() {
+    match ch {
+      '(' => p_depth += 1,
+      ')' => p_depth = p_depth.saturating_sub(1),
+      '[' => b_depth += 1,
+      ']' => b_depth = b_depth.saturating_sub(1),
+      '{' => c_depth += 1,
+      '}' => c_depth = c_depth.saturating_sub(1),
+      ',' if p_depth == 0 && b_depth == 0 && c_depth == 0 => {
+        params.push(inner[start..i].trim());
+        start = i + 1;
+      }
+      _ => {}
+    }
+  }
+  params.push(inner[start..].trim());
+  params
+    .into_iter()
+    .skip(1)
+    .filter_map(|p| {
+      let pname = p.split(':').next()?.trim();
+      if pname.is_empty() { None } else { Some(pname.to_string()) }
+    })
+    .collect()
+}
+
+fn format_dot_call(name: &str, signature: &str, receiver_ty: &str) -> String {
+  let rest = parse_non_receiver_param_names(signature);
+  format!("x.{name}({})  (receiver: {receiver_ty})", rest.join(", "))
+}
+
 fn build_item_query(stdlib: &Stdlib, m: &DocModule, it: &DocItem, full: bool) -> QueryItem {
   let (origin, kind) = list_origin_and_kind(it.kind);
   let fqn = format!("{}::{}", m.path, it.name);
@@ -264,7 +339,7 @@ fn build_item_query(stdlib: &Stdlib, m: &DocModule, it: &DocItem, full: bool) ->
     (all_examples, 0)
   };
   let dot_call = if matches!(it.kind, DocItemKind::Fn | DocItemKind::BuiltinFn) {
-    is_adl_method(&m.path, &it.name).map(|ty| format!("x.{}()  (receiver: {ty})", it.name))
+    is_adl_method(&m.path, &it.name).map(|ty| format_dot_call(&it.name, &it.signature, ty))
   } else {
     None
   };
@@ -1203,5 +1278,37 @@ mod tests {
     let empty = search_stdlib(&s, "qqqq_xyzz_wvwv", 8);
     assert_eq!(empty.total, 0);
     assert!(empty.results.is_empty());
+  }
+
+  #[test]
+  fn dot_call_hint_drops_receiver_and_preserves_remaining_param_names() {
+    assert_eq!(
+      format_dot_call("reverse", "reverse[T](xs: Vec[T]) -> Vec[T]", "Vec"),
+      "x.reverse()  (receiver: Vec)"
+    );
+    assert_eq!(
+      format_dot_call(
+        "sort_by_key",
+        "sort_by_key[T, K: Ord](xs: Vec[T], key: fn(T) -> K) -> Vec[T]",
+        "Vec"
+      ),
+      "x.sort_by_key(key)  (receiver: Vec)"
+    );
+    assert_eq!(
+      format_dot_call(
+        "zip_cb",
+        "zip_cb[T, U](xs: Vec[T], cb: fn(T, U) -> Result[T, U], n: usize) -> Vec[T]",
+        "Vec"
+      ),
+      "x.zip_cb(cb, n)  (receiver: Vec)"
+    );
+    assert_eq!(
+      format_dot_call(
+        "set",
+        "set[T](xs: Vec[T], idx: usize, elem: T) -> Vec[T]",
+        "Vec"
+      ),
+      "x.set(idx, elem)  (receiver: Vec)"
+    );
   }
 }

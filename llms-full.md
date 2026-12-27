@@ -25,15 +25,18 @@
 | `'9' - '0'`, `/* block comment */`, `with()` | `b'9' - b'0'` on `s.bytes()`, `//` line comments only, omit `with(...)` when pure |
 
 **Closed Built-in Traits:**
-- `Eq` (`eq(a: T, b: T) -> bool`) — derivable
-- `Ord` (`cmp(a: T, b: T) -> Ordering`, requires `Eq`) — derivable
-- `Hash` (`hash_into(x: T, h: Hasher) -> Hasher`; 1-arg `Hash::hash(x) -> u64` calls `hash_into(x, hasher::new()).finish()`) — derivable
-- `Show` (`show(x: T) -> String`) — derivable
-- `Numeric` (`zero`, `one`, `add`, `sub`, `mul`, `div`, `rem`, `neg`) — **no `derive`, no defaults**
-- `Parse` (`parse(s: String) -> Result[T, ParseError]`) — **no `derive`, no defaults**
-- `ParseRadix` (`parse_radix(s: String, radix: u32) -> Result[T, ParseError]`) — **no `derive`, no defaults**
-- `AsPath` (`as_path(p) -> Path`) — built-in only for `Path` and `String`; **no `derive`, no manual `impl`**
-- Custom `impl[T: Bound] Trait for Type` must live in the type's defining module, be strictly pure (no `with(...)`), and must not duplicate `derive(...)` or another `impl` for the same `(Type, Trait)`.
+
+Gobln has a closed set of first-order built-in traits (no user-defined `trait` or inherent `impl Type { ... }` blocks). Custom `impl Trait for Type` is allowed on user-defined nominal types in their defining module with pure methods and no duplicate/`derive` conflicts (except `AsPath`, which is built-in only):
+
+- `Eq` — Total equality (`==`, `!=`, `Eq::eq`); derivable via `derive(Eq)`. Floats use unified total order (`-0.0 == +0.0` and one canonical `NaN` equivalence class). Supports `vec::dedup`, `derive(Eq)`, and pure manual `impl Eq for Type`.
+- `Ord` — Total ordering (`<`, `<=`, `>`, `>=`, `Ord::cmp`, `max`, `min`, `clamp`). Requires `Eq`; `Ord::cmp` returns `Ordering`. Floats follow `-Inf < finite < +Inf < NaN` with `-0.0 == +0.0`, so `Ord::clamp(NaN, lo, hi)` returns `hi`. Supports `derive(Ord)` and pure manual `impl Ord for Type`.
+- `Hash` — Deterministic streaming hashing for `Map[K, V]` and `Set[T]` keys. Requires `Eq`. Floats normalize `-0.0` to `+0.0` and canonicalize `NaN`. Convenience `Hash::hash(x) -> u64` delegates to `Hash::hash_into(x, hasher::new()).finish()`. Supports `derive(Hash)` and pure manual `impl Hash for Type`.
+- `Show` — String formatting via `to_string(x)` and `"{x}"` interpolation. Floats use shortest round-trip decimal formatting (Dragon4; exact midpoint ties round-half-to-even). Built-in support excludes `Id[_]`, `Map`, and `Set`. Supports `derive(Show)` and pure manual `impl Show for Type`.
+- `Numeric` — Arithmetic trait for `+`, `-`, `*`, `/`, `%`, `sum`, and `product`. Built-in for `i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `usize`, `f32`, `f64`, and `BigInt` (`saturating_sub` applies to fixed-width integers). No `derive` and no default bodies; manual `impl Numeric for Type` must define all 8 required methods.
+- `Parse` — Strict string parsing via `string::parse[T](s)` (no trimming). Built-in for `i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `usize`, `f32`, `f64`, `bool`, `String`, and `BigInt`. No `derive`; supports pure manual `impl Parse for Type`.
+- `ParseRadix` — Strict radix string parsing (`2..=36`) via `string::parse_radix[T]`. Requires `Parse`. Built-in for `i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `usize`, and `BigInt`. No `derive`; supports pure manual `impl ParseRadix for Type`.
+- `AsPath` — Zero-copy path normalization via `AsPath::as_path(p) -> Path`. Built-in only for `Path` (identity) and `String` (UTF-8 wrap into `Path`). No `derive` and no manual `impl`.
+- Derive-only markers (not generic bounds): `derive(Discriminant)` on `enum`, `derive(CRepr)` on `type` records.
 
 **Imports & Naming:**
 - Single item: `use std::io::Console;`, `use std::sys::Sys;`, `use std::string::ParseError;`

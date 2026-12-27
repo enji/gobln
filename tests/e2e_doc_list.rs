@@ -1,13 +1,10 @@
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use gobln::gobln_doc::{DocItemKind, extract_stdlib, load_stdlib_sources};
 
-static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 static GOB_BIN: OnceLock<PathBuf> = OnceLock::new();
 
 fn workspace_root() -> PathBuf {
@@ -26,29 +23,19 @@ fn gob_binary() -> &'static PathBuf {
   })
 }
 
-fn fresh_temp_dir(label: &str) -> PathBuf {
-  let id = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-  let dir = std::env::temp_dir().join(format!("gobln_doc_list_{label}_{}_{id}", std::process::id()));
-  let _ = fs::remove_dir_all(&dir);
-  fs::create_dir_all(&dir).expect("create temp dir");
-  dir
-}
-
 #[test]
 fn doc_list_schema_determinism_and_reconciliation() {
   let gob = gob_binary();
-  let tmp = fresh_temp_dir("schema");
-  let out_file = tmp.join("symbols.tsv");
 
   // Run 1: stdout
   let run1 = Command::new(gob)
-    .args(["doc", "--format", "list"])
+    .args(["query", "--list"])
     .current_dir(workspace_root())
     .output()
-    .expect("run gob doc --format list (1)");
+    .expect("run gob query --list (1)");
   assert!(
     run1.status.success(),
-    "gob doc --format list failed:\nstderr={}",
+    "gob query --list failed:\nstderr={}",
     String::from_utf8_lossy(&run1.stderr)
   );
   assert!(run1.stderr.is_empty(), "expected clean stderr, got: {}", String::from_utf8_lossy(&run1.stderr));
@@ -56,28 +43,13 @@ fn doc_list_schema_determinism_and_reconciliation() {
 
   // Run 2: stdout determinism
   let run2 = Command::new(gob)
-    .args(["doc", "--format", "list"])
+    .args(["query", "--list"])
     .current_dir(workspace_root())
     .output()
-    .expect("run gob doc --format list (2)");
+    .expect("run gob query --list (2)");
   assert!(run2.status.success());
   let stdout2 = String::from_utf8(run2.stdout).expect("UTF-8 stdout");
-  assert_eq!(stdout1, stdout2, "consecutive --format list runs must be byte-identical");
-
-  // Run 3: -o <path> matches stdout byte-for-byte with pure (empty) stdout
-  let run_file = Command::new(gob)
-    .args(["doc", "--format", "list", "-o", out_file.to_str().unwrap()])
-    .current_dir(workspace_root())
-    .output()
-    .expect("run gob doc --format list -o");
-  assert!(
-    run_file.status.success(),
-    "gob doc --format list -o failed:\nstderr={}",
-    String::from_utf8_lossy(&run_file.stderr)
-  );
-  assert!(run_file.stdout.is_empty(), "expected no stdout banner when using -o");
-  let file_content = fs::read_to_string(&out_file).expect("read output TSV");
-  assert_eq!(stdout1, file_content, "-o output must match stdout byte-for-byte");
+  assert_eq!(stdout1, stdout2, "consecutive gob query --list runs must be byte-identical");
 
   // Line-ending & 7-column TSV invariants (no CR, no blank/header lines, trailing LF)
   assert!(!stdout1.contains('\r'), "output must use pure LF line endings");
@@ -156,20 +128,20 @@ fn doc_list_schema_determinism_and_reconciliation() {
   );
   assert!(counts.get(&("stdlib", "fn")).copied().unwrap_or(0) > 0, "expected stdlib fn entries");
   assert!(counts.get(&("builtin", "fn")).copied().unwrap_or(0) > 0, "expected builtin fn entries");
-
-  let _ = fs::remove_dir_all(&tmp);
 }
 
 #[test]
 fn doc_invalid_format_still_fails_cleanly() {
   let gob = gob_binary();
-  let out = Command::new(gob)
-    .args(["doc", "--format", "bogus"])
-    .current_dir(workspace_root())
-    .output()
-    .expect("run gob doc --format bogus");
-  assert!(!out.status.success(), "invalid --format must fail");
-  assert!(out.stdout.is_empty(), "invalid --format must not write to stdout");
-  let stderr = String::from_utf8_lossy(&out.stderr);
-  assert!(stderr.contains("invalid value"), "expected clap invalid value error, got: {stderr}");
+  for bad in ["bogus", "list"] {
+    let out = Command::new(gob)
+      .args(["doc", "--format", bad])
+      .current_dir(workspace_root())
+      .output()
+      .expect("run gob doc --format invalid");
+    assert_eq!(out.status.code(), Some(2), "invalid --format `{bad}` must exit 2");
+    assert!(out.stdout.is_empty(), "invalid --format must not write to stdout");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("invalid value"), "expected clap invalid value error, got: {stderr}");
+  }
 }

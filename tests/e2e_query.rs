@@ -46,6 +46,7 @@ fn query_single_multi_partial_and_ambiguous_symbols() {
   assert!(single.status.success(), "stderr={}", String::from_utf8_lossy(&single.stderr));
   let s_out = String::from_utf8(single.stdout).expect("utf8");
   assert!(s_out.contains("std::collections::vec::sort_by_key"));
+  assert!(s_out.contains("dot: x.sort_by_key(key)"), "expected accurate dot hint:\n{s_out}");
   assert!(!s_out.contains("\n---\n"));
   let line_count = s_out.lines().count();
   assert!((3..=12).contains(&line_count), "expected concise output, got {line_count} lines:\n{s_out}");
@@ -183,12 +184,18 @@ fn query_search_json_list_parity_and_exit_codes() {
   assert_eq!(jl["mode"], "list");
   assert_eq!(jl["results"].as_array().unwrap().len(), 400);
 
-  // Byte-for-byte TSV parity with `gob doc --format list`.
-  let doc_list = Command::new(gob).args(["doc", "--format", "list"]).current_dir(workspace_root()).output().unwrap();
+  // Byte-for-byte TSV parity directly against `gobln_doc::render_list`, and confirm removed flag exits 2.
+  let (root, files) = gobln::gobln_doc::load_stdlib_sources(None).expect("load stdlib");
+  let stdlib = gobln::gobln_doc::extract_stdlib(&root, &files).expect("extract stdlib");
+  let expected_tsv = gobln::gobln_doc::render_list(&stdlib);
   let query_list = Command::new(gob).args(["query", "--list"]).current_dir(workspace_root()).output().unwrap();
-  assert!(doc_list.status.success() && query_list.status.success());
-  assert_eq!(doc_list.stdout, query_list.stdout, "TSV parity mismatch");
-  assert_eq!(String::from_utf8(query_list.stdout).unwrap().lines().count(), 400);
+  assert!(query_list.status.success());
+  let query_tsv = String::from_utf8(query_list.stdout).unwrap();
+  assert_eq!(query_tsv, expected_tsv, "TSV parity mismatch vs gobln_doc::render_list");
+  assert_eq!(query_tsv.lines().count(), 400);
+
+  let removed = Command::new(gob).args(["doc", "--format", "list"]).current_dir(workspace_root()).output().unwrap();
+  assert_eq!(removed.status.code(), Some(2), "`gob doc --format list` must fail with exit 2");
 
   // Exit code 2 on invalid / conflicting flags.
   for bad_args in [

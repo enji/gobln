@@ -445,7 +445,7 @@ pub(crate) fn list_origin_and_kind(kind: DocItemKind) -> (&'static str, &'static
   }
 }
 
-/// Renders a deterministic, headerless, single-line-per-symbol TSV table (`--format list`).
+/// Renders a deterministic, headerless, single-line-per-symbol TSV table (`gob query --list`).
 ///
 /// Columns (7, tab-separated, LF-terminated, trailing newline when non-empty):
 /// `origin\tkind\tmodule\tname\tsignature\tlocation\tsummary`

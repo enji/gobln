@@ -120,12 +120,12 @@ enum Command {
     #[arg(long, value_enum, default_value_t = ErrorFormat::Human)]
     error_format: ErrorFormat,
   },
-  /// Generate or verify standard library documentation from `stdlib/` (`spec/docgen.md`).
+  /// Generate or verify standard library documentation from `stdlib/` (use `gob query` for lookup/search/list).
   Doc {
-    /// Output format (`ai-md` for compact AI reference, `md` for per-module human docs, `list` for TSV symbol table).
+    /// Output format (`ai-md` for compact AI reference `doc/ai/stdlib.md`, `md` for per-module human docs).
     #[arg(long, value_enum)]
     format: Option<DocFormat>,
-    /// Output file (`--format ai-md` or `--format list`) or directory (`--format md`).
+    /// Output file (`--format ai-md`) or directory (`--format md`).
     #[arg(short, long)]
     output: Option<PathBuf>,
     /// Standard library source directory (defaults to `stdlib`).

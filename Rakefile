@@ -108,14 +108,36 @@ namespace(:docs) do
   desc("Generate compact llms-full.md for AI code generation")
   task(:generate_llms_full) do
     stdlib_path = DOC_AI_DIR.join("stdlib.md")
-    raise "Missing #{stdlib_path}; run `gob doc` first" unless stdlib_path.exist?
+    raise "Missing #{stdlib_path}; run `gob doc --format ai-md -o doc/ai/stdlib.md` first" unless stdlib_path.exist?
 
-    stdlib_sigs = extract_compact_stdlib_signatures(File.read(stdlib_path, encoding: "utf-8"))
+    stdlib_md = File.read(stdlib_path, encoding: "utf-8")
+    builtin_traits = extract_builtin_traits_section(stdlib_md)
+    stdlib_sigs = extract_compact_stdlib_signatures(stdlib_md)
     out_path = ROOT_DIR.join("llms-full.md")
-    File.write(out_path, build_llms_full(stdlib_sigs), encoding: "utf-8")
+    File.write(out_path, build_llms_full(builtin_traits, stdlib_sigs), encoding: "utf-8")
     line_count = File.read(out_path, encoding: "utf-8").lines.size
     puts("generated: llms-full.md (#{line_count} lines)")
   end
+end
+
+def extract_builtin_traits_section(stdlib_md)
+  lines = []
+  in_section = false
+
+  stdlib_md.each_line do |raw|
+    line = raw.rstrip
+    if line == "## Built-in Traits"
+      in_section = true
+      next
+    end
+
+    next unless in_section
+    break if line.start_with?("## ")
+
+    lines << line
+  end
+
+  lines.join("\n").strip
 end
 
 def extract_compact_stdlib_signatures(stdlib_md)
@@ -143,7 +165,7 @@ def extract_compact_stdlib_signatures(stdlib_md)
   lines.join("\n").strip
 end
 
-def build_llms_full(stdlib_sigs)
+def build_llms_full(builtin_traits, stdlib_sigs)
   <<~MD
     # Gobln Quick Reference (`llms-full.md`)
 
@@ -172,15 +194,8 @@ def build_llms_full(stdlib_sigs)
     | `'9' - '0'`, `/* block comment */`, `with()` | `b'9' - b'0'` on `s.bytes()`, `//` line comments only, omit `with(...)` when pure |
 
     **Closed Built-in Traits:**
-    - `Eq` (`eq(a: T, b: T) -> bool`) — derivable
-    - `Ord` (`cmp(a: T, b: T) -> Ordering`, requires `Eq`) — derivable
-    - `Hash` (`hash_into(x: T, h: Hasher) -> Hasher`; 1-arg `Hash::hash(x) -> u64` calls `hash_into(x, hasher::new()).finish()`) — derivable
-    - `Show` (`show(x: T) -> String`) — derivable
-    - `Numeric` (`zero`, `one`, `add`, `sub`, `mul`, `div`, `rem`, `neg`) — **no `derive`, no defaults**
-    - `Parse` (`parse(s: String) -> Result[T, ParseError]`) — **no `derive`, no defaults**
-    - `ParseRadix` (`parse_radix(s: String, radix: u32) -> Result[T, ParseError]`) — **no `derive`, no defaults**
-    - `AsPath` (`as_path(p) -> Path`) — built-in only for `Path` and `String`; **no `derive`, no manual `impl`**
-    - Custom `impl[T: Bound] Trait for Type` must live in the type's defining module, be strictly pure (no `with(...)`), and must not duplicate `derive(...)` or another `impl` for the same `(Type, Trait)`.
+
+    #{builtin_traits}
 
     **Imports & Naming:**
     - Single item: `use std::io::Console;`, `use std::sys::Sys;`, `use std::string::ParseError;`

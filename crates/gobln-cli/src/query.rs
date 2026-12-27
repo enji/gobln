@@ -93,7 +93,7 @@ pub fn run_query_command(args: QueryArgs) -> ExitCode {
       });
       println!("{}", serde_json::to_string_pretty(&payload).unwrap_or_default());
     } else {
-      // Exact byte-for-byte parity with `gob doc --format list`.
+      // Render canonical 7-column TSV via `gobln_doc::render_list`.
       print!("{}", render_list(&stdlib));
     }
     return ExitCode::SUCCESS;
