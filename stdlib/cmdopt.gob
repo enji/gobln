@@ -1375,3 +1375,120 @@ test "cmdopt: subcommand required, subcommand help, and typed parse error" {
     ),
   }
 }
+
+fn _assert_parse_err(res: Result[Matches, CliError], expected: CliError) {
+  match res {
+    Err(e) -> assert_eq(e, expected),
+    Ok(_) -> assert(false),
+  }
+}
+
+test "cmdopt: help, short -h precedence, version, and subcommand errors" {
+  let cli = _test_cli();
+  _assert_parse_err(parse_argv(cli, ["gob", "--help"]), CliError::HelpRequested(["gob"]));
+  _assert_parse_err(parse_argv(cli, ["gob", "-h"]), CliError::HelpRequested(["gob"]));
+  _assert_parse_err(parse_argv(cli, ["gob", "build", "-h"]), CliError::HelpRequested(["gob", "build"]));
+  _assert_parse_err(parse_argv(cli, ["gob", "--version"]), CliError::VersionRequested(["gob"]));
+  _assert_parse_err(parse_argv(cli, ["gob", "build", "-V"]), CliError::VersionRequested(["gob", "build"]));
+  _assert_parse_err(parse_argv(cli, ["gob", "unknown"]), CliError::UnknownSubcommand("unknown"));
+
+  // Subcommand owning `-h` overrides short help while `--help` still requests help.
+  let sub_h = command("net")
+    .add_flag(flag("human").short('h'));
+  let root_h = command("tool").add_subcommand(sub_h);
+  match parse_argv(root_h, ["tool", "net", "-h"]) {
+    Err(e) -> assert_eq(format_cli_error(e), ""),
+    Ok(m) -> match subcommand_matches(m) {
+      None -> assert(false),
+      Some(sm) -> assert(has_flag(sm, "human")),
+    },
+  };
+  _assert_parse_err(parse_argv(root_h, ["tool", "net", "--help"]), CliError::HelpRequested(["tool", "net"]));
+}
+
+test "cmdopt: required, unknown options/flags, and flag=value rejection" {
+  let srv = command("srv")
+    .add_flag(flag("verbose").short('v'))
+    .add_opt(opt("port").short('p').required())
+    .add_pos(pos("target").required());
+
+  _assert_parse_err(parse_argv(srv, ["srv", "app"]), CliError::MissingRequired("--port"));
+  _assert_parse_err(parse_argv(srv, ["srv", "--port", "80"]), CliError::MissingRequired("<target>"));
+  _assert_parse_err(parse_argv(srv, ["srv", "--bogus"]), CliError::UnknownOption("--bogus"));
+  _assert_parse_err(parse_argv(srv, ["srv", "-x"]), CliError::UnknownFlag("-x"));
+  _assert_parse_err(parse_argv(srv, ["srv", "--verbose=1"]), CliError::UnknownOption("--verbose"));
+}
+
+test "cmdopt: option value forms, missing value, dash consumption, empty value, and --" {
+  let srv = command("srv")
+    .add_flag(flag("verbose").short('v'))
+    .add_opt(opt("port").short('p'))
+    .add_opt(opt("feature").short('F').multiple())
+    .add_pos(pos("args").multiple());
+
+  let forms: Vec[Vec[String]] = [
+    ["srv", "--port", "8080"],
+    ["srv", "--port=8080"],
+    ["srv", "-p", "8080"],
+    ["srv", "-p8080"],
+  ];
+  forms.each(|argv| {
+    match parse_argv(srv, argv) {
+      Err(e) -> assert_eq(format_cli_error(e), ""),
+      Ok(m) -> assert_eq(require_opt[u16](m, "port"), Ok(8080u16)),
+    }
+  });
+
+  _assert_parse_err(parse_argv(srv, ["srv", "--port"]), CliError::MissingValue("--port"));
+  _assert_parse_err(parse_argv(srv, ["srv", "-p"]), CliError::MissingValue("-p"));
+
+  // `-p --other` consumes `--other` as the option value.
+  match parse_argv(srv, ["srv", "-p", "--other"]) {
+    Err(e) -> assert_eq(format_cli_error(e), ""),
+    Ok(m) -> {
+      assert_eq(require_opt[String](m, "port"), Ok("--other"));
+      assert_eq(
+        require_opt[u16](m, "port"),
+        Err(CliError::InvalidValue("--port", "--other", ParseError::InvalidDigit)),
+      );
+    },
+  };
+
+  // `--port=` records an explicit empty value; `-vv`, `-Fsimd`, and `--` passthrough.
+  match parse_argv(srv, ["srv", "--port=", "-vv", "-Fsimd", "--", "--help", "-v"]) {
+    Err(e) -> assert_eq(format_cli_error(e), ""),
+    Ok(m) -> {
+      assert_eq(require_opt[String](m, "port"), Ok(""));
+      assert_eq(
+        require_opt[u16](m, "port"),
+        Err(CliError::InvalidValue("--port", "", ParseError::Empty)),
+      );
+      assert_eq(flag_count(m, "verbose"), 2usize);
+      assert_eq(get_opts[String](m, "feature"), Ok(["simd"]));
+      assert_eq(get_pos_many[String](m, "args"), Ok(["--help", "-v"]));
+    },
+  }
+}
+
+fn _unwrap_port_helper(cli: Command, res: Result[u16, CliError]) -> u16 with(Sys, Console) {
+  unwrap_or_exit(cli, res)
+}
+
+test "cmdopt: typed extraction, unwrap_or_exit inference, and to_error parity" {
+  let srv = command("srv")
+    .add_opt(opt("port").short('p').required())
+    .add_pos(pos("name").required());
+
+  match parse_argv(srv, ["srv", "-p", "443", "api"]) {
+    Err(e) -> assert_eq(format_cli_error(e), ""),
+    Ok(m) -> {
+      assert_eq(require_opt[u16](m, "port"), Ok(443u16));
+      assert_eq(require_pos[String](m, "name"), Ok("api"));
+    },
+  };
+
+  let overflow = CliError::InvalidValue("--port", "99999", ParseError::Overflow);
+  assert_eq(to_error(overflow), error::new(ErrorKind::InvalidInput, format_cli_error(overflow)));
+  let missing = CliError::MissingRequired("--port");
+  assert_eq(to_error(missing), error::new(ErrorKind::InvalidInput, format_cli_error(missing)));
+}
