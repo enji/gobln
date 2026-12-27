@@ -335,6 +335,9 @@ enum HostImport {
   HostFsRemoveDir,
   HostFsRemoveDirAll,
   HostFsReadDir,
+  HostFsMetadata,
+  HostFsAppend,
+  HostFsAppendString,
   HostShellRun,
   HostAsyncYield,
 }
@@ -1999,6 +2002,9 @@ impl<'a> WasmEmitter<'a> {
                 HostOp::FsRemoveDir => Some(HostImport::HostFsRemoveDir),
                 HostOp::FsRemoveDirAll => Some(HostImport::HostFsRemoveDirAll),
                 HostOp::FsReadDir => Some(HostImport::HostFsReadDir),
+                HostOp::FsMetadata => Some(HostImport::HostFsMetadata),
+                HostOp::FsAppend => Some(HostImport::HostFsAppend),
+                HostOp::FsAppendString => Some(HostImport::HostFsAppendString),
                 HostOp::ShellRun => Some(HostImport::HostShellRun),
                 HostOp::SystemExit => None, // uses always-imported `wasi_snapshot_preview1::proc_exit`
                 HostOp::SysArgs => {
@@ -2344,13 +2350,17 @@ impl<'a> WasmEmitter<'a> {
         | HostImport::HostFsCreateDirAll
         | HostImport::HostFsRemoveDir
         | HostImport::HostFsRemoveDirAll
-        | HostImport::HostFsReadDir => {
+        | HostImport::HostFsReadDir
+        | HostImport::HostFsMetadata => {
           types.ty().function([ValType::I32, ValType::I32, ValType::I32], [ValType::I32]);
         }
-        HostImport::HostFsWrite => {
+        HostImport::HostFsWrite | HostImport::HostFsAppend => {
           types.ty().function([ValType::I32, ValType::I32, ValType::I32, ValType::I32], [ValType::I32]);
         }
-        HostImport::HostFsWriteString | HostImport::HostFsCopy | HostImport::HostFsRename => {
+        HostImport::HostFsWriteString
+        | HostImport::HostFsAppendString
+        | HostImport::HostFsCopy
+        | HostImport::HostFsRename => {
           types.ty().function(
             [ValType::I32, ValType::I32, ValType::I32, ValType::I32, ValType::I32],
             [ValType::I32],
@@ -2515,6 +2525,9 @@ impl<'a> WasmEmitter<'a> {
         HostImport::HostFsRemoveDir => ("gobln_host", "fs_remove_dir"),
         HostImport::HostFsRemoveDirAll => ("gobln_host", "fs_remove_dir_all"),
         HostImport::HostFsReadDir => ("gobln_host", "fs_read_dir"),
+        HostImport::HostFsMetadata => ("gobln_host", "fs_metadata"),
+        HostImport::HostFsAppend => ("gobln_host", "fs_append"),
+        HostImport::HostFsAppendString => ("gobln_host", "fs_append_string"),
         HostImport::HostShellRun => ("gobln_host", "shell_run"),
         HostImport::HostAsyncYield => ("gobln_host", "async_yield"),
       };
@@ -2823,6 +2836,9 @@ impl<'a> WasmEmitter<'a> {
         HostImport::HostFsRemoveDir => "fs_remove_dir",
         HostImport::HostFsRemoveDirAll => "fs_remove_dir_all",
         HostImport::HostFsReadDir => "fs_read_dir",
+        HostImport::HostFsMetadata => "fs_metadata",
+        HostImport::HostFsAppend => "fs_append",
+        HostImport::HostFsAppendString => "fs_append_string",
         HostImport::HostShellRun => "shell_run",
         HostImport::HostAsyncYield => "async_yield",
       };
@@ -8705,12 +8721,18 @@ impl<'a> WasmEmitter<'a> {
           _ => unreachable!(),
         };
         let pl = get(args[0]).expect("path");
-        let eid = aux_enum_id.expect("Result[i32, String] enum id");
+        let eid = aux_enum_id.expect("Result[i32, (ErrorKind, String)] enum id");
         let layout = &self.ir.enums[eid.0 as usize];
         let v_size = layout.variants[0].total_size.max(layout.variants[1].total_size);
+        let err_sid = match layout.variants[1].payloads[0].ty {
+          IrType::StructPtr(s) => s,
+          _ => panic!("Fs raw err payload must be StructPtr"),
+        };
+        let err_layout = &self.ir.structs[err_sid.0 as usize];
+        let (err_sz, err_off0, err_off1) = (err_layout.total_size, err_layout.fields[0].offset, err_layout.fields[1].offset);
         f.instruction(&Instruction::GlobalGet(GLOBAL_STACK_PTR));
         f.instruction(&Instruction::LocalSet(scratch.s2));
-        f.instruction(&Instruction::I32Const(8));
+        f.instruction(&Instruction::I32Const(16));
         f.instruction(&Instruction::Call(self.rt(RT_STACK_ALLOC)));
         f.instruction(&Instruction::LocalSet(scratch.s0));
         f.instruction(&Instruction::LocalGet(pl));
@@ -8721,7 +8743,7 @@ impl<'a> WasmEmitter<'a> {
         f.instruction(&Instruction::Call(self.host_import_idx[&hi]));
         f.instruction(&Instruction::LocalSet(scratch.s1)); // tag: 0=Ok, 1=Err
 
-        // Allocate Result enum [rc=1, tag=s1, payload=[s0+0]]
+        // Allocate Result enum [rc=1, tag=s1, payload=...]
         f.instruction(&Instruction::I32Const(v_size as i32));
         f.instruction(&Instruction::Call(self.rt(RT_ALLOC)));
         f.instruction(&Instruction::LocalTee(d));
@@ -8730,25 +8752,164 @@ impl<'a> WasmEmitter<'a> {
         f.instruction(&Instruction::LocalGet(d));
         f.instruction(&Instruction::LocalGet(scratch.s1));
         f.instruction(&Instruction::I32Store(ma(4, 2)));
+        f.instruction(&Instruction::LocalGet(scratch.s1));
+        f.instruction(&Instruction::I32Const(RESULT_TAG_OK as i32));
+        f.instruction(&Instruction::I32Eq);
+        f.instruction(&Instruction::If(BlockType::Empty));
         f.instruction(&Instruction::LocalGet(d));
         f.instruction(&Instruction::LocalGet(scratch.s0));
         f.instruction(&Instruction::I32Load(ma(0, 2)));
         f.instruction(&Instruction::I32Store(ma(8, 2)));
+        f.instruction(&Instruction::Else);
+        // Allocate raw (ErrorKind, String) struct into scratch.s1
+        f.instruction(&Instruction::I32Const(err_sz as i32));
+        f.instruction(&Instruction::Call(self.rt(RT_ALLOC)));
+        f.instruction(&Instruction::LocalTee(scratch.s1));
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32Store(ma(0, 2)));
+        f.instruction(&Instruction::LocalGet(scratch.s1));
+        f.instruction(&Instruction::I32Const(err_sz as i32));
+        f.instruction(&Instruction::I32Store(ma(4, 2)));
+        f.instruction(&Instruction::LocalGet(scratch.s1));
+        f.instruction(&Instruction::LocalGet(scratch.s0));
+        f.instruction(&Instruction::I32Load(ma(0, 2)));
+        f.instruction(&Instruction::I32Store(ma(err_off0, 2)));
+        f.instruction(&Instruction::LocalGet(scratch.s1));
+        f.instruction(&Instruction::LocalGet(scratch.s0));
+        f.instruction(&Instruction::I32Load(ma(4, 2)));
+        f.instruction(&Instruction::I32Store(ma(err_off1, 2)));
+        f.instruction(&Instruction::LocalGet(d));
+        f.instruction(&Instruction::LocalGet(scratch.s1));
+        f.instruction(&Instruction::I32Store(ma(8, 2)));
+        f.instruction(&Instruction::End);
         f.instruction(&Instruction::LocalGet(scratch.s2));
         f.instruction(&Instruction::GlobalSet(GLOBAL_STACK_PTR));
       }
-      HostOp::FsWrite => {
+      HostOp::FsMetadata => {
         let Some(d) = dst.and_then(get) else {
           return;
         };
         let pl = get(args[0]).expect("path");
-        let vl = get(args[1]).expect("bytes vec");
-        let eid = aux_enum_id.expect("Result[(), String] enum id");
+        let eid = aux_enum_id.expect("Result[raw_meta, (ErrorKind, String)] enum id");
         let layout = &self.ir.enums[eid.0 as usize];
         let v_size = layout.variants[0].total_size.max(layout.variants[1].total_size);
+        let ok_sid = match layout.variants[0].payloads[0].ty {
+          IrType::StructPtr(s) => s,
+          _ => panic!("FsMetadata raw ok payload must be StructPtr"),
+        };
+        let ok_layout = &self.ir.structs[ok_sid.0 as usize];
+        let (ok_sz, ok_off0, ok_off1, ok_off2, ok_off3) = (
+          ok_layout.total_size,
+          ok_layout.fields[0].offset,
+          ok_layout.fields[1].offset,
+          ok_layout.fields[2].offset,
+          ok_layout.fields[3].offset,
+        );
+        let err_sid = match layout.variants[1].payloads[0].ty {
+          IrType::StructPtr(s) => s,
+          _ => panic!("FsMetadata raw err payload must be StructPtr"),
+        };
+        let err_layout = &self.ir.structs[err_sid.0 as usize];
+        let (err_sz, err_off0, err_off1) = (err_layout.total_size, err_layout.fields[0].offset, err_layout.fields[1].offset);
         f.instruction(&Instruction::GlobalGet(GLOBAL_STACK_PTR));
         f.instruction(&Instruction::LocalSet(scratch.s2));
-        f.instruction(&Instruction::I32Const(8));
+        f.instruction(&Instruction::I32Const(24));
+        f.instruction(&Instruction::Call(self.rt(RT_STACK_ALLOC)));
+        f.instruction(&Instruction::LocalSet(scratch.s0));
+        f.instruction(&Instruction::LocalGet(pl));
+        f.instruction(&Instruction::Call(self.rt(RT_STR_DATA_PTR)));
+        f.instruction(&Instruction::LocalGet(pl));
+        f.instruction(&Instruction::I32Load(ma(4, 2)));
+        f.instruction(&Instruction::LocalGet(scratch.s0));
+        f.instruction(&Instruction::Call(self.host_import_idx[&HostImport::HostFsMetadata]));
+        f.instruction(&Instruction::LocalSet(scratch.s1));
+
+        f.instruction(&Instruction::I32Const(v_size as i32));
+        f.instruction(&Instruction::Call(self.rt(RT_ALLOC)));
+        f.instruction(&Instruction::LocalTee(d));
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32Store(ma(0, 2)));
+        f.instruction(&Instruction::LocalGet(d));
+        f.instruction(&Instruction::LocalGet(scratch.s1));
+        f.instruction(&Instruction::I32Store(ma(4, 2)));
+        f.instruction(&Instruction::LocalGet(scratch.s1));
+        f.instruction(&Instruction::I32Const(RESULT_TAG_OK as i32));
+        f.instruction(&Instruction::I32Eq);
+        f.instruction(&Instruction::If(BlockType::Empty));
+        f.instruction(&Instruction::I32Const(ok_sz as i32));
+        f.instruction(&Instruction::Call(self.rt(RT_ALLOC)));
+        f.instruction(&Instruction::LocalTee(scratch.s1));
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32Store(ma(0, 2)));
+        f.instruction(&Instruction::LocalGet(scratch.s1));
+        f.instruction(&Instruction::I32Const(ok_sz as i32));
+        f.instruction(&Instruction::I32Store(ma(4, 2)));
+        f.instruction(&Instruction::LocalGet(scratch.s1));
+        f.instruction(&Instruction::LocalGet(scratch.s0));
+        f.instruction(&Instruction::I32Load(ma(0, 2)));
+        f.instruction(&Instruction::I32Store(ma(ok_off0, 2)));
+        f.instruction(&Instruction::LocalGet(scratch.s1));
+        f.instruction(&Instruction::LocalGet(scratch.s0));
+        f.instruction(&Instruction::I32Load(ma(4, 2)));
+        f.instruction(&Instruction::I32Store(ma(ok_off1, 2)));
+        f.instruction(&Instruction::LocalGet(scratch.s1));
+        f.instruction(&Instruction::LocalGet(scratch.s0));
+        f.instruction(&Instruction::I64Load(ma(8, 3)));
+        f.instruction(&Instruction::I64Store(ma(ok_off2, 3)));
+        f.instruction(&Instruction::LocalGet(scratch.s1));
+        f.instruction(&Instruction::LocalGet(scratch.s0));
+        f.instruction(&Instruction::I64Load(ma(16, 3)));
+        f.instruction(&Instruction::I64Store(ma(ok_off3, 3)));
+        f.instruction(&Instruction::LocalGet(d));
+        f.instruction(&Instruction::LocalGet(scratch.s1));
+        f.instruction(&Instruction::I32Store(ma(8, 2)));
+        f.instruction(&Instruction::Else);
+        f.instruction(&Instruction::I32Const(err_sz as i32));
+        f.instruction(&Instruction::Call(self.rt(RT_ALLOC)));
+        f.instruction(&Instruction::LocalTee(scratch.s1));
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32Store(ma(0, 2)));
+        f.instruction(&Instruction::LocalGet(scratch.s1));
+        f.instruction(&Instruction::I32Const(err_sz as i32));
+        f.instruction(&Instruction::I32Store(ma(4, 2)));
+        f.instruction(&Instruction::LocalGet(scratch.s1));
+        f.instruction(&Instruction::LocalGet(scratch.s0));
+        f.instruction(&Instruction::I32Load(ma(0, 2)));
+        f.instruction(&Instruction::I32Store(ma(err_off0, 2)));
+        f.instruction(&Instruction::LocalGet(scratch.s1));
+        f.instruction(&Instruction::LocalGet(scratch.s0));
+        f.instruction(&Instruction::I32Load(ma(4, 2)));
+        f.instruction(&Instruction::I32Store(ma(err_off1, 2)));
+        f.instruction(&Instruction::LocalGet(d));
+        f.instruction(&Instruction::LocalGet(scratch.s1));
+        f.instruction(&Instruction::I32Store(ma(8, 2)));
+        f.instruction(&Instruction::End);
+        f.instruction(&Instruction::LocalGet(scratch.s2));
+        f.instruction(&Instruction::GlobalSet(GLOBAL_STACK_PTR));
+      }
+      HostOp::FsWrite | HostOp::FsAppend => {
+        let Some(d) = dst.and_then(get) else {
+          return;
+        };
+        let hi = match op {
+          HostOp::FsWrite => HostImport::HostFsWrite,
+          HostOp::FsAppend => HostImport::HostFsAppend,
+          _ => unreachable!(),
+        };
+        let pl = get(args[0]).expect("path");
+        let vl = get(args[1]).expect("bytes vec");
+        let eid = aux_enum_id.expect("Result[(), (ErrorKind, String)] enum id");
+        let layout = &self.ir.enums[eid.0 as usize];
+        let v_size = layout.variants[0].total_size.max(layout.variants[1].total_size);
+        let err_sid = match layout.variants[1].payloads[0].ty {
+          IrType::StructPtr(s) => s,
+          _ => panic!("Fs raw err payload must be StructPtr"),
+        };
+        let err_layout = &self.ir.structs[err_sid.0 as usize];
+        let (err_sz, err_off0, err_off1) = (err_layout.total_size, err_layout.fields[0].offset, err_layout.fields[1].offset);
+        f.instruction(&Instruction::GlobalGet(GLOBAL_STACK_PTR));
+        f.instruction(&Instruction::LocalSet(scratch.s2));
+        f.instruction(&Instruction::I32Const(16));
         f.instruction(&Instruction::Call(self.rt(RT_STACK_ALLOC)));
         f.instruction(&Instruction::LocalSet(scratch.s0));
         f.instruction(&Instruction::LocalGet(pl));
@@ -8757,7 +8918,7 @@ impl<'a> WasmEmitter<'a> {
         f.instruction(&Instruction::I32Load(ma(4, 2)));
         f.instruction(&Instruction::LocalGet(vl));
         f.instruction(&Instruction::LocalGet(scratch.s0));
-        f.instruction(&Instruction::Call(self.host_import_idx[&HostImport::HostFsWrite]));
+        f.instruction(&Instruction::Call(self.host_import_idx[&hi]));
         f.instruction(&Instruction::LocalSet(scratch.s1));
 
         f.instruction(&Instruction::I32Const(v_size as i32));
@@ -8772,31 +8933,53 @@ impl<'a> WasmEmitter<'a> {
         f.instruction(&Instruction::I32Const(RESULT_TAG_ERR as i32));
         f.instruction(&Instruction::I32Eq);
         f.instruction(&Instruction::If(BlockType::Empty));
-        f.instruction(&Instruction::LocalGet(d));
+        f.instruction(&Instruction::I32Const(err_sz as i32));
+        f.instruction(&Instruction::Call(self.rt(RT_ALLOC)));
+        f.instruction(&Instruction::LocalTee(scratch.s1));
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32Store(ma(0, 2)));
+        f.instruction(&Instruction::LocalGet(scratch.s1));
+        f.instruction(&Instruction::I32Const(err_sz as i32));
+        f.instruction(&Instruction::I32Store(ma(4, 2)));
+        f.instruction(&Instruction::LocalGet(scratch.s1));
         f.instruction(&Instruction::LocalGet(scratch.s0));
         f.instruction(&Instruction::I32Load(ma(0, 2)));
+        f.instruction(&Instruction::I32Store(ma(err_off0, 2)));
+        f.instruction(&Instruction::LocalGet(scratch.s1));
+        f.instruction(&Instruction::LocalGet(scratch.s0));
+        f.instruction(&Instruction::I32Load(ma(4, 2)));
+        f.instruction(&Instruction::I32Store(ma(err_off1, 2)));
+        f.instruction(&Instruction::LocalGet(d));
+        f.instruction(&Instruction::LocalGet(scratch.s1));
         f.instruction(&Instruction::I32Store(ma(8, 2)));
         f.instruction(&Instruction::End);
         f.instruction(&Instruction::LocalGet(scratch.s2));
         f.instruction(&Instruction::GlobalSet(GLOBAL_STACK_PTR));
       }
-      HostOp::FsWriteString | HostOp::FsRename => {
+      HostOp::FsWriteString | HostOp::FsAppendString | HostOp::FsRename => {
         let Some(d) = dst.and_then(get) else {
           return;
         };
         let hi = match op {
           HostOp::FsWriteString => HostImport::HostFsWriteString,
+          HostOp::FsAppendString => HostImport::HostFsAppendString,
           HostOp::FsRename => HostImport::HostFsRename,
           _ => unreachable!(),
         };
         let a0 = get(args[0]).expect("arg0");
         let a1 = get(args[1]).expect("arg1");
-        let eid = aux_enum_id.expect("Result[(), String] enum id");
+        let eid = aux_enum_id.expect("Result[(), (ErrorKind, String)] enum id");
         let layout = &self.ir.enums[eid.0 as usize];
         let v_size = layout.variants[0].total_size.max(layout.variants[1].total_size);
+        let err_sid = match layout.variants[1].payloads[0].ty {
+          IrType::StructPtr(s) => s,
+          _ => panic!("Fs raw err payload must be StructPtr"),
+        };
+        let err_layout = &self.ir.structs[err_sid.0 as usize];
+        let (err_sz, err_off0, err_off1) = (err_layout.total_size, err_layout.fields[0].offset, err_layout.fields[1].offset);
         f.instruction(&Instruction::GlobalGet(GLOBAL_STACK_PTR));
         f.instruction(&Instruction::LocalSet(scratch.s2));
-        f.instruction(&Instruction::I32Const(8));
+        f.instruction(&Instruction::I32Const(16));
         f.instruction(&Instruction::Call(self.rt(RT_STACK_ALLOC)));
         f.instruction(&Instruction::LocalSet(scratch.s0));
         f.instruction(&Instruction::LocalGet(a0));
@@ -8823,9 +9006,24 @@ impl<'a> WasmEmitter<'a> {
         f.instruction(&Instruction::I32Const(RESULT_TAG_ERR as i32));
         f.instruction(&Instruction::I32Eq);
         f.instruction(&Instruction::If(BlockType::Empty));
-        f.instruction(&Instruction::LocalGet(d));
+        f.instruction(&Instruction::I32Const(err_sz as i32));
+        f.instruction(&Instruction::Call(self.rt(RT_ALLOC)));
+        f.instruction(&Instruction::LocalTee(scratch.s1));
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32Store(ma(0, 2)));
+        f.instruction(&Instruction::LocalGet(scratch.s1));
+        f.instruction(&Instruction::I32Const(err_sz as i32));
+        f.instruction(&Instruction::I32Store(ma(4, 2)));
+        f.instruction(&Instruction::LocalGet(scratch.s1));
         f.instruction(&Instruction::LocalGet(scratch.s0));
         f.instruction(&Instruction::I32Load(ma(0, 2)));
+        f.instruction(&Instruction::I32Store(ma(err_off0, 2)));
+        f.instruction(&Instruction::LocalGet(scratch.s1));
+        f.instruction(&Instruction::LocalGet(scratch.s0));
+        f.instruction(&Instruction::I32Load(ma(4, 2)));
+        f.instruction(&Instruction::I32Store(ma(err_off1, 2)));
+        f.instruction(&Instruction::LocalGet(d));
+        f.instruction(&Instruction::LocalGet(scratch.s1));
         f.instruction(&Instruction::I32Store(ma(8, 2)));
         f.instruction(&Instruction::End);
         f.instruction(&Instruction::LocalGet(scratch.s2));
@@ -8837,12 +9035,18 @@ impl<'a> WasmEmitter<'a> {
         };
         let a0 = get(args[0]).expect("from");
         let a1 = get(args[1]).expect("to");
-        let eid = aux_enum_id.expect("Result[u64, String] enum id");
+        let eid = aux_enum_id.expect("Result[u64, (ErrorKind, String)] enum id");
         let layout = &self.ir.enums[eid.0 as usize];
         let v_size = layout.variants[0].total_size.max(layout.variants[1].total_size);
+        let err_sid = match layout.variants[1].payloads[0].ty {
+          IrType::StructPtr(s) => s,
+          _ => panic!("Fs raw err payload must be StructPtr"),
+        };
+        let err_layout = &self.ir.structs[err_sid.0 as usize];
+        let (err_sz, err_off0, err_off1) = (err_layout.total_size, err_layout.fields[0].offset, err_layout.fields[1].offset);
         f.instruction(&Instruction::GlobalGet(GLOBAL_STACK_PTR));
         f.instruction(&Instruction::LocalSet(scratch.s2));
-        f.instruction(&Instruction::I32Const(8));
+        f.instruction(&Instruction::I32Const(16));
         f.instruction(&Instruction::Call(self.rt(RT_STACK_ALLOC)));
         f.instruction(&Instruction::LocalSet(scratch.s0));
         f.instruction(&Instruction::LocalGet(a0));
@@ -8874,9 +9078,24 @@ impl<'a> WasmEmitter<'a> {
         f.instruction(&Instruction::I64Load(ma(0, 3)));
         f.instruction(&Instruction::I64Store(ma(8, 3)));
         f.instruction(&Instruction::Else);
-        f.instruction(&Instruction::LocalGet(d));
+        f.instruction(&Instruction::I32Const(err_sz as i32));
+        f.instruction(&Instruction::Call(self.rt(RT_ALLOC)));
+        f.instruction(&Instruction::LocalTee(scratch.s1));
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32Store(ma(0, 2)));
+        f.instruction(&Instruction::LocalGet(scratch.s1));
+        f.instruction(&Instruction::I32Const(err_sz as i32));
+        f.instruction(&Instruction::I32Store(ma(4, 2)));
+        f.instruction(&Instruction::LocalGet(scratch.s1));
         f.instruction(&Instruction::LocalGet(scratch.s0));
         f.instruction(&Instruction::I32Load(ma(0, 2)));
+        f.instruction(&Instruction::I32Store(ma(err_off0, 2)));
+        f.instruction(&Instruction::LocalGet(scratch.s1));
+        f.instruction(&Instruction::LocalGet(scratch.s0));
+        f.instruction(&Instruction::I32Load(ma(4, 2)));
+        f.instruction(&Instruction::I32Store(ma(err_off1, 2)));
+        f.instruction(&Instruction::LocalGet(d));
+        f.instruction(&Instruction::LocalGet(scratch.s1));
         f.instruction(&Instruction::I32Store(ma(8, 2)));
         f.instruction(&Instruction::End);
         f.instruction(&Instruction::LocalGet(scratch.s2));
@@ -8895,12 +9114,18 @@ impl<'a> WasmEmitter<'a> {
           _ => unreachable!(),
         };
         let pl = get(args[0]).expect("path");
-        let eid = aux_enum_id.expect("Result[(), String] enum id");
+        let eid = aux_enum_id.expect("Result[(), (ErrorKind, String)] enum id");
         let layout = &self.ir.enums[eid.0 as usize];
         let v_size = layout.variants[0].total_size.max(layout.variants[1].total_size);
+        let err_sid = match layout.variants[1].payloads[0].ty {
+          IrType::StructPtr(s) => s,
+          _ => panic!("Fs raw err payload must be StructPtr"),
+        };
+        let err_layout = &self.ir.structs[err_sid.0 as usize];
+        let (err_sz, err_off0, err_off1) = (err_layout.total_size, err_layout.fields[0].offset, err_layout.fields[1].offset);
         f.instruction(&Instruction::GlobalGet(GLOBAL_STACK_PTR));
         f.instruction(&Instruction::LocalSet(scratch.s2));
-        f.instruction(&Instruction::I32Const(8));
+        f.instruction(&Instruction::I32Const(16));
         f.instruction(&Instruction::Call(self.rt(RT_STACK_ALLOC)));
         f.instruction(&Instruction::LocalSet(scratch.s0));
         f.instruction(&Instruction::LocalGet(pl));
@@ -8923,9 +9148,24 @@ impl<'a> WasmEmitter<'a> {
         f.instruction(&Instruction::I32Const(RESULT_TAG_ERR as i32));
         f.instruction(&Instruction::I32Eq);
         f.instruction(&Instruction::If(BlockType::Empty));
-        f.instruction(&Instruction::LocalGet(d));
+        f.instruction(&Instruction::I32Const(err_sz as i32));
+        f.instruction(&Instruction::Call(self.rt(RT_ALLOC)));
+        f.instruction(&Instruction::LocalTee(scratch.s1));
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32Store(ma(0, 2)));
+        f.instruction(&Instruction::LocalGet(scratch.s1));
+        f.instruction(&Instruction::I32Const(err_sz as i32));
+        f.instruction(&Instruction::I32Store(ma(4, 2)));
+        f.instruction(&Instruction::LocalGet(scratch.s1));
         f.instruction(&Instruction::LocalGet(scratch.s0));
         f.instruction(&Instruction::I32Load(ma(0, 2)));
+        f.instruction(&Instruction::I32Store(ma(err_off0, 2)));
+        f.instruction(&Instruction::LocalGet(scratch.s1));
+        f.instruction(&Instruction::LocalGet(scratch.s0));
+        f.instruction(&Instruction::I32Load(ma(4, 2)));
+        f.instruction(&Instruction::I32Store(ma(err_off1, 2)));
+        f.instruction(&Instruction::LocalGet(d));
+        f.instruction(&Instruction::LocalGet(scratch.s1));
         f.instruction(&Instruction::I32Store(ma(8, 2)));
         f.instruction(&Instruction::End);
         f.instruction(&Instruction::LocalGet(scratch.s2));

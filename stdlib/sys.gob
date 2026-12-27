@@ -1,11 +1,12 @@
 //! Process arguments, environment variables, working directory, exit, and target info (`std::sys`).
 //!
-//! Effectful host operations (`args`, `env`, `exit`, `cwd`) require `with(Sys)`, and `cwd`
+//! Effectful host operations (`args`, `env`, `exit`, `cwd`, `temp_dir`) require `with(Sys)`, and `cwd`
 //! additionally requires `Failed[Error]` (`with(Sys, Failed[Error])`).
 //! Compile-time target queries (`os`, `arch`) are pure and require no effects.
 //!
 //! Import `Sys` via `use std::sys::Sys;` (calling `Sys::args()`, `Sys::exit(0i32)`, `Sys::os()`, etc.),
-//! selectively import functions via `use std::sys::{Sys, args, env, exit, cwd, os, arch};`, or call directly via `std::sys::*`.
+//! selectively import functions via `use std::sys::{Sys, args, env, exit, cwd, temp_dir, os, arch};`,
+//! or call directly via `std::sys::*`.
 
 /// Host operating system and process control effect (`args`, `env`, `cwd`, `exit`).
 effect Sys {}
@@ -82,6 +83,42 @@ fn cwd() -> String with(Sys, Failed[Error]) {
       };
       Failed::fail(Error(kind: kind, message: msg))
     },
+  }
+}
+
+/// Returns the directory used for temporary files from the environment.
+///
+/// On Windows, checks `TMP`, `TEMP`, then `USERPROFILE` (skipping unset or empty values),
+/// falling back to `"."`. On other targets (Linux, macOS, WASI), checks `TMPDIR` (skipping
+/// unset or empty values), falling back to `"/tmp"`.
+///
+/// # Complexity
+/// `O(e)` in the number of environment entries on WASI; `O(1)` average on native.
+///
+/// # Examples
+/// ```gobln
+/// use std::sys::Sys;
+/// fn main() with(Sys) {
+///   let _ = len(Sys::temp_dir());
+/// }
+/// ```
+fn temp_dir() -> String with(Sys) {
+  if Sys::os() == "windows" {
+    let t1 = match Sys::env("TMP") { Some(v) -> v, None -> "" };
+    if !is_empty(t1) {
+      t1
+    } else {
+      let t2 = match Sys::env("TEMP") { Some(v) -> v, None -> "" };
+      if !is_empty(t2) {
+        t2
+      } else {
+        let t3 = match Sys::env("USERPROFILE") { Some(v) -> v, None -> "" };
+        if !is_empty(t3) { t3 } else { "." }
+      }
+    }
+  } else {
+    let t = match Sys::env("TMPDIR") { Some(v) -> v, None -> "" };
+    if !is_empty(t) { t } else { "/tmp" }
   }
 }
 

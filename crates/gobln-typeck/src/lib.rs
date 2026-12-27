@@ -79,12 +79,12 @@ mod tests {
     let ast = parse_source("test.gob", src).expect("parse ok");
     let typed = check_program("test.gob", src, &ast).expect("typeck ok");
     // 3 user functions + 0 non-generic functions in `std.collections.map`
-    // + 7 derived trait impl fns + 4 prelude `ErrorKind`/`Error` derives + 4 prelude `IoError`/`DirEntry` derives
-    // + 6 `std.io` fns (`path`, `file_name`, `print`, `println`, `eprint`, `eprintln`)
+    // + 7 derived trait impl fns + 4 prelude `ErrorKind`/`Error` derives + 8 prelude `FileType`/`IoError`/`Metadata`/`DirEntry` derives
+    // + 8 `std.io` fns (`path`, `file_name`, `file_type`, `to_error`, `print`, `println`, `eprint`, `eprintln`; generic `is_file`/`is_dir` are per call site)
     // + 5 prelude `Ordering` derives (`eq`, `cmp`, `hash_into`, `__hash_wrap`, `show`) + 2 prelude `ParseError` derives + 12 `std.string` fns
     // + 18 prelude `std.path` fns & `Path` derives/impl (`Eq`, `Ord`, `Hash`, `Show`; generic `strip_prefix` is instantiated per call site)
     // (all unused functions are pruned later by IR Reachability DCE)
-    assert_eq!(typed.functions.len(), 62);
+    assert_eq!(typed.functions.len(), 68);
     assert!(typed.functions.iter().any(|f| f.name == "eval"));
   }
 

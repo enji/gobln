@@ -424,7 +424,7 @@ fn run_demo() -> i64 with(KvStore, Failed[Error]) {
       parsed_io
         .items
         .iter()
-        .any(|it| matches!(it, ast::Item::Effect(e) if e.name == "Fs" && e.ops.len() == 13))
+        .any(|it| matches!(it, ast::Item::Effect(e) if e.name == "Fs" && e.ops.len() == 16))
     );
     assert!(parsed_io.items.iter().any(|it| matches!(it, ast::Item::EffectAlias(ea) if ea.name == "Io")));
   }

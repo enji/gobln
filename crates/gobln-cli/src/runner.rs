@@ -526,11 +526,31 @@ fn register_wasi_and_host_bindings(linker: &mut Linker<WasiState>) -> Result<()>
     })
     .context("failed to register async_yield")?;
 
+  let write_guest_io_err = |caller: &mut Caller<'_, WasiState>, out_slot: i32, err: &std::io::Error| -> Result<(), wasmtime::Error> {
+    let kind_tag = match err.kind() {
+      std::io::ErrorKind::NotFound => 0,
+      std::io::ErrorKind::PermissionDenied => 1,
+      std::io::ErrorKind::AlreadyExists => 2,
+      std::io::ErrorKind::InvalidInput => 3,
+      std::io::ErrorKind::InvalidData => 4,
+      std::io::ErrorKind::UnexpectedEof => 5,
+      std::io::ErrorKind::TimedOut => 6,
+      std::io::ErrorKind::Interrupted => 7,
+      std::io::ErrorKind::Unsupported => 8,
+      std::io::ErrorKind::Other => 10,
+      _ => 9, // ErrorKind::Io
+    };
+    let e_ptr = alloc_guest_string(caller, &err.to_string())?;
+    write_guest_i32(caller, out_slot, kind_tag)?;
+    write_guest_i32(caller, out_slot + 4, e_ptr)?;
+    Ok(())
+  };
+
   linker
     .func_wrap(
       "gobln_host",
       "fs_read_to_string",
-      |mut caller: Caller<'_, WasiState>, path_ptr: i32, path_len: i32, out_slot: i32| -> Result<i32, wasmtime::Error> {
+      move |mut caller: Caller<'_, WasiState>, path_ptr: i32, path_len: i32, out_slot: i32| -> Result<i32, wasmtime::Error> {
         let bytes = read_guest_bytes(&mut caller, path_ptr, path_len)?;
         let path = String::from_utf8_lossy(&bytes).into_owned();
         match fs::read_to_string(&path) {
@@ -540,8 +560,7 @@ fn register_wasi_and_host_bindings(linker: &mut Linker<WasiState>) -> Result<()>
             Ok(0)
           }
           Err(err) => {
-            let e_ptr = alloc_guest_string(&mut caller, &err.to_string())?;
-            write_guest_i32(&mut caller, out_slot, e_ptr)?;
+            write_guest_io_err(&mut caller, out_slot, &err)?;
             Ok(1)
           }
         }
@@ -553,7 +572,7 @@ fn register_wasi_and_host_bindings(linker: &mut Linker<WasiState>) -> Result<()>
     .func_wrap(
       "gobln_host",
       "fs_read",
-      |mut caller: Caller<'_, WasiState>, path_ptr: i32, path_len: i32, out_slot: i32| -> Result<i32, wasmtime::Error> {
+      move |mut caller: Caller<'_, WasiState>, path_ptr: i32, path_len: i32, out_slot: i32| -> Result<i32, wasmtime::Error> {
         let bytes = read_guest_bytes(&mut caller, path_ptr, path_len)?;
         let path = String::from_utf8_lossy(&bytes).into_owned();
         match fs::read(&path) {
@@ -564,8 +583,7 @@ fn register_wasi_and_host_bindings(linker: &mut Linker<WasiState>) -> Result<()>
             Ok(0)
           }
           Err(err) => {
-            let e_ptr = alloc_guest_string(&mut caller, &err.to_string())?;
-            write_guest_i32(&mut caller, out_slot, e_ptr)?;
+            write_guest_io_err(&mut caller, out_slot, &err)?;
             Ok(1)
           }
         }
@@ -577,20 +595,19 @@ fn register_wasi_and_host_bindings(linker: &mut Linker<WasiState>) -> Result<()>
     .func_wrap(
       "gobln_host",
       "fs_write",
-      |mut caller: Caller<'_, WasiState>,
-       path_ptr: i32,
-       path_len: i32,
-       vec_ptr: i32,
-       out_err_slot: i32|
-       -> Result<i32, wasmtime::Error> {
+      move |mut caller: Caller<'_, WasiState>,
+            path_ptr: i32,
+            path_len: i32,
+            vec_ptr: i32,
+            out_err_slot: i32|
+            -> Result<i32, wasmtime::Error> {
         let path_bytes = read_guest_bytes(&mut caller, path_ptr, path_len)?;
         let content_bytes = read_guest_u8_vec(&mut caller, vec_ptr)?;
         let path = String::from_utf8_lossy(&path_bytes).into_owned();
         match fs::write(&path, &content_bytes) {
           Ok(()) => Ok(0),
           Err(err) => {
-            let e_ptr = alloc_guest_string(&mut caller, &err.to_string())?;
-            write_guest_i32(&mut caller, out_err_slot, e_ptr)?;
+            write_guest_io_err(&mut caller, out_err_slot, &err)?;
             Ok(1)
           }
         }
@@ -602,21 +619,20 @@ fn register_wasi_and_host_bindings(linker: &mut Linker<WasiState>) -> Result<()>
     .func_wrap(
       "gobln_host",
       "fs_write_string",
-      |mut caller: Caller<'_, WasiState>,
-       path_ptr: i32,
-       path_len: i32,
-       content_ptr: i32,
-       content_len: i32,
-       out_err_slot: i32|
-       -> Result<i32, wasmtime::Error> {
+      move |mut caller: Caller<'_, WasiState>,
+            path_ptr: i32,
+            path_len: i32,
+            content_ptr: i32,
+            content_len: i32,
+            out_err_slot: i32|
+            -> Result<i32, wasmtime::Error> {
         let path_bytes = read_guest_bytes(&mut caller, path_ptr, path_len)?;
         let content_bytes = read_guest_bytes(&mut caller, content_ptr, content_len)?;
         let path = String::from_utf8_lossy(&path_bytes).into_owned();
         match fs::write(&path, &content_bytes) {
           Ok(()) => Ok(0),
           Err(err) => {
-            let e_ptr = alloc_guest_string(&mut caller, &err.to_string())?;
-            write_guest_i32(&mut caller, out_err_slot, e_ptr)?;
+            write_guest_io_err(&mut caller, out_err_slot, &err)?;
             Ok(1)
           }
         }
@@ -627,14 +643,75 @@ fn register_wasi_and_host_bindings(linker: &mut Linker<WasiState>) -> Result<()>
   linker
     .func_wrap(
       "gobln_host",
+      "fs_append",
+      move |mut caller: Caller<'_, WasiState>,
+            path_ptr: i32,
+            path_len: i32,
+            vec_ptr: i32,
+            out_err_slot: i32|
+            -> Result<i32, wasmtime::Error> {
+        use std::io::Write;
+        let path_bytes = read_guest_bytes(&mut caller, path_ptr, path_len)?;
+        let content_bytes = read_guest_u8_vec(&mut caller, vec_ptr)?;
+        let path = String::from_utf8_lossy(&path_bytes).into_owned();
+        let res = fs::OpenOptions::new()
+          .create(true)
+          .append(true)
+          .open(&path)
+          .and_then(|mut f| f.write_all(&content_bytes));
+        match res {
+          Ok(()) => Ok(0),
+          Err(err) => {
+            write_guest_io_err(&mut caller, out_err_slot, &err)?;
+            Ok(1)
+          }
+        }
+      },
+    )
+    .context("failed to register fs_append")?;
+
+  linker
+    .func_wrap(
+      "gobln_host",
+      "fs_append_string",
+      move |mut caller: Caller<'_, WasiState>,
+            path_ptr: i32,
+            path_len: i32,
+            content_ptr: i32,
+            content_len: i32,
+            out_err_slot: i32|
+            -> Result<i32, wasmtime::Error> {
+        use std::io::Write;
+        let path_bytes = read_guest_bytes(&mut caller, path_ptr, path_len)?;
+        let content_bytes = read_guest_bytes(&mut caller, content_ptr, content_len)?;
+        let path = String::from_utf8_lossy(&path_bytes).into_owned();
+        let res = fs::OpenOptions::new()
+          .create(true)
+          .append(true)
+          .open(&path)
+          .and_then(|mut f| f.write_all(&content_bytes));
+        match res {
+          Ok(()) => Ok(0),
+          Err(err) => {
+            write_guest_io_err(&mut caller, out_err_slot, &err)?;
+            Ok(1)
+          }
+        }
+      },
+    )
+    .context("failed to register fs_append_string")?;
+
+  linker
+    .func_wrap(
+      "gobln_host",
       "fs_copy",
-      |mut caller: Caller<'_, WasiState>,
-       from_ptr: i32,
-       from_len: i32,
-       to_ptr: i32,
-       to_len: i32,
-       out_slot: i32|
-       -> Result<i32, wasmtime::Error> {
+      move |mut caller: Caller<'_, WasiState>,
+            from_ptr: i32,
+            from_len: i32,
+            to_ptr: i32,
+            to_len: i32,
+            out_slot: i32|
+            -> Result<i32, wasmtime::Error> {
         let from_bytes = read_guest_bytes(&mut caller, from_ptr, from_len)?;
         let to_bytes = read_guest_bytes(&mut caller, to_ptr, to_len)?;
         let from = String::from_utf8_lossy(&from_bytes).into_owned();
@@ -645,8 +722,7 @@ fn register_wasi_and_host_bindings(linker: &mut Linker<WasiState>) -> Result<()>
             Ok(0)
           }
           Err(err) => {
-            let e_ptr = alloc_guest_string(&mut caller, &err.to_string())?;
-            write_guest_i32(&mut caller, out_slot, e_ptr)?;
+            write_guest_io_err(&mut caller, out_slot, &err)?;
             Ok(1)
           }
         }
@@ -658,13 +734,13 @@ fn register_wasi_and_host_bindings(linker: &mut Linker<WasiState>) -> Result<()>
     .func_wrap(
       "gobln_host",
       "fs_rename",
-      |mut caller: Caller<'_, WasiState>,
-       from_ptr: i32,
-       from_len: i32,
-       to_ptr: i32,
-       to_len: i32,
-       out_err_slot: i32|
-       -> Result<i32, wasmtime::Error> {
+      move |mut caller: Caller<'_, WasiState>,
+            from_ptr: i32,
+            from_len: i32,
+            to_ptr: i32,
+            to_len: i32,
+            out_err_slot: i32|
+            -> Result<i32, wasmtime::Error> {
         let from_bytes = read_guest_bytes(&mut caller, from_ptr, from_len)?;
         let to_bytes = read_guest_bytes(&mut caller, to_ptr, to_len)?;
         let from = String::from_utf8_lossy(&from_bytes).into_owned();
@@ -672,8 +748,7 @@ fn register_wasi_and_host_bindings(linker: &mut Linker<WasiState>) -> Result<()>
         match fs::rename(&from, &to) {
           Ok(()) => Ok(0),
           Err(err) => {
-            let e_ptr = alloc_guest_string(&mut caller, &err.to_string())?;
-            write_guest_i32(&mut caller, out_err_slot, e_ptr)?;
+            write_guest_io_err(&mut caller, out_err_slot, &err)?;
             Ok(1)
           }
         }
@@ -685,14 +760,13 @@ fn register_wasi_and_host_bindings(linker: &mut Linker<WasiState>) -> Result<()>
     .func_wrap(
       "gobln_host",
       "fs_remove_file",
-      |mut caller: Caller<'_, WasiState>, path_ptr: i32, path_len: i32, out_err_slot: i32| -> Result<i32, wasmtime::Error> {
+      move |mut caller: Caller<'_, WasiState>, path_ptr: i32, path_len: i32, out_err_slot: i32| -> Result<i32, wasmtime::Error> {
         let bytes = read_guest_bytes(&mut caller, path_ptr, path_len)?;
         let path = String::from_utf8_lossy(&bytes).into_owned();
         match fs::remove_file(&path) {
           Ok(()) => Ok(0),
           Err(err) => {
-            let e_ptr = alloc_guest_string(&mut caller, &err.to_string())?;
-            write_guest_i32(&mut caller, out_err_slot, e_ptr)?;
+            write_guest_io_err(&mut caller, out_err_slot, &err)?;
             Ok(1)
           }
         }
@@ -704,7 +778,7 @@ fn register_wasi_and_host_bindings(linker: &mut Linker<WasiState>) -> Result<()>
     .func_wrap(
       "gobln_host",
       "fs_exists",
-      |mut caller: Caller<'_, WasiState>, path_ptr: i32, path_len: i32, out_slot: i32| -> Result<i32, wasmtime::Error> {
+      move |mut caller: Caller<'_, WasiState>, path_ptr: i32, path_len: i32, out_slot: i32| -> Result<i32, wasmtime::Error> {
         let bytes = read_guest_bytes(&mut caller, path_ptr, path_len)?;
         let path = String::from_utf8_lossy(&bytes).into_owned();
         match fs::exists(&path) {
@@ -713,8 +787,7 @@ fn register_wasi_and_host_bindings(linker: &mut Linker<WasiState>) -> Result<()>
             Ok(0)
           }
           Err(err) => {
-            let e_ptr = alloc_guest_string(&mut caller, &err.to_string())?;
-            write_guest_i32(&mut caller, out_slot, e_ptr)?;
+            write_guest_io_err(&mut caller, out_slot, &err)?;
             Ok(1)
           }
         }
@@ -726,14 +799,13 @@ fn register_wasi_and_host_bindings(linker: &mut Linker<WasiState>) -> Result<()>
     .func_wrap(
       "gobln_host",
       "fs_create_dir",
-      |mut caller: Caller<'_, WasiState>, path_ptr: i32, path_len: i32, out_err_slot: i32| -> Result<i32, wasmtime::Error> {
+      move |mut caller: Caller<'_, WasiState>, path_ptr: i32, path_len: i32, out_err_slot: i32| -> Result<i32, wasmtime::Error> {
         let bytes = read_guest_bytes(&mut caller, path_ptr, path_len)?;
         let path = String::from_utf8_lossy(&bytes).into_owned();
         match fs::create_dir(&path) {
           Ok(()) => Ok(0),
           Err(err) => {
-            let e_ptr = alloc_guest_string(&mut caller, &err.to_string())?;
-            write_guest_i32(&mut caller, out_err_slot, e_ptr)?;
+            write_guest_io_err(&mut caller, out_err_slot, &err)?;
             Ok(1)
           }
         }
@@ -745,14 +817,13 @@ fn register_wasi_and_host_bindings(linker: &mut Linker<WasiState>) -> Result<()>
     .func_wrap(
       "gobln_host",
       "fs_create_dir_all",
-      |mut caller: Caller<'_, WasiState>, path_ptr: i32, path_len: i32, out_err_slot: i32| -> Result<i32, wasmtime::Error> {
+      move |mut caller: Caller<'_, WasiState>, path_ptr: i32, path_len: i32, out_err_slot: i32| -> Result<i32, wasmtime::Error> {
         let bytes = read_guest_bytes(&mut caller, path_ptr, path_len)?;
         let path = String::from_utf8_lossy(&bytes).into_owned();
         match fs::create_dir_all(&path) {
           Ok(()) => Ok(0),
           Err(err) => {
-            let e_ptr = alloc_guest_string(&mut caller, &err.to_string())?;
-            write_guest_i32(&mut caller, out_err_slot, e_ptr)?;
+            write_guest_io_err(&mut caller, out_err_slot, &err)?;
             Ok(1)
           }
         }
@@ -764,14 +835,13 @@ fn register_wasi_and_host_bindings(linker: &mut Linker<WasiState>) -> Result<()>
     .func_wrap(
       "gobln_host",
       "fs_remove_dir",
-      |mut caller: Caller<'_, WasiState>, path_ptr: i32, path_len: i32, out_err_slot: i32| -> Result<i32, wasmtime::Error> {
+      move |mut caller: Caller<'_, WasiState>, path_ptr: i32, path_len: i32, out_err_slot: i32| -> Result<i32, wasmtime::Error> {
         let bytes = read_guest_bytes(&mut caller, path_ptr, path_len)?;
         let path = String::from_utf8_lossy(&bytes).into_owned();
         match fs::remove_dir(&path) {
           Ok(()) => Ok(0),
           Err(err) => {
-            let e_ptr = alloc_guest_string(&mut caller, &err.to_string())?;
-            write_guest_i32(&mut caller, out_err_slot, e_ptr)?;
+            write_guest_io_err(&mut caller, out_err_slot, &err)?;
             Ok(1)
           }
         }
@@ -783,14 +853,13 @@ fn register_wasi_and_host_bindings(linker: &mut Linker<WasiState>) -> Result<()>
     .func_wrap(
       "gobln_host",
       "fs_remove_dir_all",
-      |mut caller: Caller<'_, WasiState>, path_ptr: i32, path_len: i32, out_err_slot: i32| -> Result<i32, wasmtime::Error> {
+      move |mut caller: Caller<'_, WasiState>, path_ptr: i32, path_len: i32, out_err_slot: i32| -> Result<i32, wasmtime::Error> {
         let bytes = read_guest_bytes(&mut caller, path_ptr, path_len)?;
         let path = String::from_utf8_lossy(&bytes).into_owned();
         match fs::remove_dir_all(&path) {
           Ok(()) => Ok(0),
           Err(err) => {
-            let e_ptr = alloc_guest_string(&mut caller, &err.to_string())?;
-            write_guest_i32(&mut caller, out_err_slot, e_ptr)?;
+            write_guest_io_err(&mut caller, out_err_slot, &err)?;
             Ok(1)
           }
         }
@@ -801,40 +870,83 @@ fn register_wasi_and_host_bindings(linker: &mut Linker<WasiState>) -> Result<()>
   linker
     .func_wrap(
       "gobln_host",
+      "fs_metadata",
+      move |mut caller: Caller<'_, WasiState>, path_ptr: i32, path_len: i32, out_slot: i32| -> Result<i32, wasmtime::Error> {
+        let bytes = read_guest_bytes(&mut caller, path_ptr, path_len)?;
+        let path = String::from_utf8_lossy(&bytes).into_owned();
+        match fs::metadata(&path) {
+          Ok(meta) => {
+            let ft = meta.file_type();
+            let ft_tag = if ft.is_file() {
+              0
+            } else if ft.is_dir() {
+              1
+            } else if ft.is_symlink() {
+              2
+            } else {
+              3
+            };
+            let (has_mtime, mtime_ms) = match meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()) {
+              Some(dur) => (1, dur.as_millis() as i64),
+              None => (0, 0),
+            };
+            write_guest_i32(&mut caller, out_slot, ft_tag)?;
+            write_guest_i32(&mut caller, out_slot + 4, has_mtime)?;
+            write_guest_u64(&mut caller, out_slot + 8, meta.len())?;
+            write_guest_u64(&mut caller, out_slot + 16, mtime_ms as u64)?;
+            Ok(0)
+          }
+          Err(err) => {
+            write_guest_io_err(&mut caller, out_slot, &err)?;
+            Ok(1)
+          }
+        }
+      },
+    )
+    .context("failed to register fs_metadata")?;
+
+  linker
+    .func_wrap(
+      "gobln_host",
       "fs_read_dir",
-      |mut caller: Caller<'_, WasiState>, path_ptr: i32, path_len: i32, out_slot: i32| -> Result<i32, wasmtime::Error> {
+      move |mut caller: Caller<'_, WasiState>, path_ptr: i32, path_len: i32, out_slot: i32| -> Result<i32, wasmtime::Error> {
         let bytes = read_guest_bytes(&mut caller, path_ptr, path_len)?;
         let path = String::from_utf8_lossy(&bytes).into_owned();
         match fs::read_dir(&path) {
           Ok(rd) => {
-            let mut entries: Vec<(String, String)> = Vec::new();
+            let mut entries: Vec<(String, String, &'static str)> = Vec::new();
             for item in rd {
               match item {
                 Ok(ent) => {
                   let full = ent.path().to_string_lossy().into_owned();
                   let fname = ent.file_name().to_string_lossy().into_owned();
-                  entries.push((full, fname));
+                  let ftype = match ent.file_type() {
+                    Ok(ft) if ft.is_file() => "f",
+                    Ok(ft) if ft.is_dir() => "d",
+                    Ok(ft) if ft.is_symlink() => "l",
+                    _ => "o",
+                  };
+                  entries.push((full, fname, ftype));
                 }
                 Err(err) => {
-                  let e_ptr = alloc_guest_string(&mut caller, &err.to_string())?;
-                  write_guest_i32(&mut caller, out_slot, e_ptr)?;
+                  write_guest_io_err(&mut caller, out_slot, &err)?;
                   return Ok(1);
                 }
               }
             }
             entries.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
-            let mut ptrs = Vec::with_capacity(entries.len() * 2);
-            for (full, fname) in entries {
+            let mut ptrs = Vec::with_capacity(entries.len() * 3);
+            for (full, fname, ftype) in entries {
               ptrs.push(alloc_guest_string(&mut caller, &full)?);
               ptrs.push(alloc_guest_string(&mut caller, &fname)?);
+              ptrs.push(alloc_guest_string(&mut caller, ftype)?);
             }
             let v_ptr = alloc_guest_i32_vec(&mut caller, &ptrs, 4)?;
             write_guest_i32(&mut caller, out_slot, v_ptr)?;
             Ok(0)
           }
           Err(err) => {
-            let e_ptr = alloc_guest_string(&mut caller, &err.to_string())?;
-            write_guest_i32(&mut caller, out_slot, e_ptr)?;
+            write_guest_io_err(&mut caller, out_slot, &err)?;
             Ok(1)
           }
         }

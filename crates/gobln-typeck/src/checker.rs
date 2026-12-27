@@ -1940,6 +1940,9 @@ impl<'a> TypeChecker<'a> {
                 Item::Type(td) if requested.contains(&td.name) && state.mark_item("std::io", Some(&td.name)) => {
                   state.std_items.push(Item::Type(td));
                 }
+                Item::Enum(en) if requested.contains(&en.name) && state.mark_item("std::io", Some(&en.name)) => {
+                  state.std_items.push(Item::Enum(en));
+                }
                 Item::Fn(mut fd) if requested.contains(&fd.name) && state.mark_item("std::io", Some(&fd.name)) => {
                   if !fd.name.starts_with('_') {
                     fd.is_pub = true;
@@ -5899,6 +5902,7 @@ impl<'a> TypeChecker<'a> {
           | "Result"
           | "Step"
           | "ErrorKind"
+          | "FileType"
           | "Ordering"
           | "ParseError"
           | "Console"

@@ -51,16 +51,18 @@ Gobln locks the **minimal `wasi_snapshot_preview1` output/exit pair** (avoiding 
 | `wasi_snapshot_preview1` | `environ_sizes_get` | `(count_ptr: i32, buf_size_ptr: i32) -> i32` | `Sys::env()`, `Sys::cwd()` | Standard WASI Preview 1. |
 | `wasi_snapshot_preview1` | `environ_get` | `(environ_ptr: i32, buf_ptr: i32) -> i32` | `Sys::env()`, `Sys::cwd()` | Standard WASI Preview 1. |
 
-### 3.3 CLI-Only Synchronous `gobln_host` Imports (Exact 16 Ops)
+### 3.3 CLI-Only Synchronous `gobln_host` Imports (Exact 19 Ops)
 
 Web frontends MUST NOT polyfill these blocking/OS operations; sandboxed embedded hosts SHOULD leave them unregistered unless explicitly granted.
+
+All `fs_*` imports return `0` on success and `1` on error. On error (`1`), every `fs_*` import writes `kind_tag: i32` (`0..=10`, matching `ErrorKind`) at `[out + 0]` and `err_msg_ptr: i32` at `[out + 4]` (using a `16 B` `out` slot, or `24 B` for `fs_metadata`). `fs_read_dir` packs flat triples `[path, file_name, ftype]` (`"f"`, `"d"`, `"l"`, `"o"`, non-symlink-following). `fs_metadata` writes `[0]=file_type_tag: i32`, `[4]=has_mtime: i32`, `[8]=len: u64`, `[16]=mtime_ms: i64` on success.
 
 | Module | Name | Wasm Signature | Gobln Origin |
 | :--- | :--- | :--- | :--- |
 | `gobln_host` | `sleep_ms` | `(ms: i64) -> ()` | `Clock::sleep_ms` |
 | `gobln_host` | `fs_read_to_string` | `(p_ptr: i32, p_len: i32, out: i32) -> i32` | `Fs::read_to_string` |
 | `gobln_host` | `fs_read` | `(p_ptr: i32, p_len: i32, out: i32) -> i32` | `Fs::read` |
-| `gobln_host` | `fs_write` | `(p_ptr: i32, p_len: i32, d_ptr: i32, d_len: i32) -> i32` | `Fs::write` |
+| `gobln_host` | `fs_write` | `(p_ptr: i32, p_len: i32, vec_ptr: i32, out: i32) -> i32` | `Fs::write` |
 | `gobln_host` | `fs_write_string` | `(p_ptr: i32, p_len: i32, s_ptr: i32, s_len: i32, out: i32) -> i32` | `Fs::write_string` |
 | `gobln_host` | `fs_copy` | `(a_ptr: i32, a_len: i32, b_ptr: i32, b_len: i32, out: i32) -> i32` | `Fs::copy` |
 | `gobln_host` | `fs_rename` | `(a_ptr: i32, a_len: i32, b_ptr: i32, b_len: i32, out: i32) -> i32` | `Fs::rename` |
@@ -71,6 +73,9 @@ Web frontends MUST NOT polyfill these blocking/OS operations; sandboxed embedded
 | `gobln_host` | `fs_remove_dir` | `(p_ptr: i32, p_len: i32, out: i32) -> i32` | `Fs::remove_dir` |
 | `gobln_host` | `fs_remove_dir_all` | `(p_ptr: i32, p_len: i32, out: i32) -> i32` | `Fs::remove_dir_all` |
 | `gobln_host` | `fs_read_dir` | `(p_ptr: i32, p_len: i32, out: i32) -> i32` | `Fs::read_dir` |
+| `gobln_host` | `fs_metadata` | `(p_ptr: i32, p_len: i32, out: i32) -> i32` | `Fs::metadata` |
+| `gobln_host` | `fs_append` | `(p_ptr: i32, p_len: i32, vec_ptr: i32, out: i32) -> i32` | `Fs::append` |
+| `gobln_host` | `fs_append_string` | `(p_ptr: i32, p_len: i32, s_ptr: i32, s_len: i32, out: i32) -> i32` | `Fs::append_string` |
 | `gobln_host` | `shell_run` | `(prog_ptr: i32, prog_len: i32, args_vec: i32, out: i32) -> ()` | `Shell::run` |
 | `gobln_host` | `async_yield` | `() -> ()` | `Async::yield_now` |
 

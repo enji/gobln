@@ -438,10 +438,14 @@ fn main() with(Console) {
 - `builtin fn text(content: String) with(Html)`
 
 ### `std::io`
-- `type IoError = (message: String) derive(Eq, Show)`
-- `type DirEntry = (path: String, file_name: String) derive(Eq, Show)`
+- `enum FileType derive(Eq, Show) { File, Dir, Symlink, Other }`
+- `type IoError = (kind: ErrorKind, message: String) derive(Eq, Show)`
+- `fn to_error(err: IoError) -> Error`
+- `type Metadata = (file_type: FileType, len: u64, modified_ms: Option[i64]) derive(Eq, Show)`
+- `type DirEntry = (path: String, file_name: String, file_type: FileType) derive(Eq, Show)`
 - `fn path(entry: DirEntry) -> String`
 - `fn file_name(entry: DirEntry) -> String`
+- `fn file_type(entry: DirEntry) -> FileType`
 - `effect Console`
   - `Console::print(msg: String)`
   - `Console::println(msg: String)`
@@ -467,6 +471,11 @@ fn main() with(Console) {
   - `Fs::remove_dir(path: Path) -> Result[(), IoError]`
   - `Fs::remove_dir_all(path: Path) -> Result[(), IoError]`
   - `Fs::read_dir(path: Path) -> Result[Vec[DirEntry], IoError]`
+  - `Fs::metadata(path: Path) -> Result[Metadata, IoError]`
+  - `Fs::append(path: Path, contents: Vec[u8]) -> Result[(), IoError]`
+  - `Fs::append_string(path: Path, contents: String) -> Result[(), IoError]`
+- `fn is_file[P: AsPath](path: P) -> Result[bool, IoError] with(Fs)`
+- `fn is_dir[P: AsPath](path: P) -> Result[bool, IoError] with(Fs)`
 - `effect Clock`
   - `Clock::now_ms() -> i64`
   - `Clock::monotonic_ns() -> i64`
@@ -632,6 +641,7 @@ fn main() with(Console) {
 - `fn env(key: String) -> Option[String] with(Sys)`
 - `fn exit(code: i32) -> ! with(Sys)`
 - `fn cwd() -> String with(Sys, Failed[Error])`
+- `fn temp_dir() -> String with(Sys)`
 - `fn os() -> String`
 - `fn arch() -> String`
 

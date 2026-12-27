@@ -1007,7 +1007,7 @@ fn run_fs_suite() -> i64 with(AppIo) {{
     Err(_) -> 0,
   }};
 
-  // 5. read_dir + DirEntry (`path`, `file_name`, `DirEntry::file_name`, field access)
+  // 5. read_dir + DirEntry (`path`, `file_name`, `file_type`, `DirEntry::file_name`, field access)
   let rd_dir_ok = match Fs::read_dir(sub) {{
     Ok(entries) -> {{
       let cnt_ok = len(entries) == 3;
@@ -1015,15 +1015,16 @@ fn run_fs_suite() -> i64 with(AppIo) {{
       let n1 = DirEntry::file_name(entries[1]);
       let n2 = entries[2].file_name;
       let p0 = path(entries[0]);
-      if cnt_ok && n0 == "a.txt" && n1 == "bytes.bin" && n2 == "c.txt" && p0 == f1 {{ 1 }} else {{ 0 }}
+      let t0 = file_type(entries[0]) == FileType::File && entries[0].file_type == FileType::File;
+      if cnt_ok && n0 == "a.txt" && n1 == "bytes.bin" && n2 == "c.txt" && p0 == f1 && t0 {{ 1 }} else {{ 0 }}
     }},
     Err(_) -> 0,
   }};
 
-  // 6. nonexistent path must return Err(IoError)
+  // 6. nonexistent path must return Err(IoError) with ErrorKind::NotFound
   let err_ok = match Fs::read_to_string(missing) {{
     Ok(_) -> 0,
-    Err(e) -> if len(e.message) > 0 {{ 1 }} else {{ 0 }},
+    Err(e) -> if e.kind == ErrorKind::NotFound && len(e.message) > 0 {{ 1 }} else {{ 0 }},
   }};
 
   // 7. remove_file + remove_dir_all
@@ -1246,9 +1247,9 @@ fn main() with(Io) {{
   }};
   assert(r_ok == 65);
 
-  // Missing file propagates Failed[IoError]
+  // Missing file propagates Failed[IoError] with ErrorKind::NotFound
   let r_io_err = handle {{ sum_file_and_opt("{missing_path}", Some(5)) }} {{
-    Failed[IoError]::raise(e) -> if len(e.message) > 0 {{ 101 }} else {{ 0 }},
+    Failed[IoError]::raise(e) -> if e.kind == ErrorKind::NotFound && len(e.message) > 0 {{ 101 }} else {{ 0 }},
     Failed[NumParseError]::raise(_) -> -2,
   }};
   assert(r_io_err == 101);

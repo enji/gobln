@@ -425,11 +425,18 @@ context[T, E: Show](msg: String, body: fn() -> T with(Failed[E])) -> T with(Fail
 ## I/O Effects (`Console`, `Fs`, `Io`, `Clock`, `Shell`, `System`)
 
 ```text
-// Prelude: Console, Fs, IoError, DirEntry, path, file_name, Io
-type IoError = (message: String) derive(Eq, Show);
-type DirEntry = (path: String, file_name: String) derive(Eq, Show);
+// Prelude: Console, Fs, FileType, IoError, Metadata, DirEntry, path, file_name, file_type, Io
+enum FileType derive(Eq, Show) { File, Dir, Symlink, Other }
+type IoError = (kind: ErrorKind, message: String) derive(Eq, Show);
+type Metadata = (file_type: FileType, len: u64, modified_ms: Option[i64]) derive(Eq, Show);
+type DirEntry = (path: String, file_name: String, file_type: FileType) derive(Eq, Show);
 fn path(entry: DirEntry) -> String;
 fn file_name(entry: DirEntry) -> String;
+fn file_type(entry: DirEntry) -> FileType;
+// Module-only (`std::io`):
+fn to_error(err: IoError) -> Error;
+fn is_file[P: AsPath](path: P) -> Result[bool, IoError] with(Fs);
+fn is_dir[P: AsPath](path: P) -> Result[bool, IoError] with(Fs);
 effect Io = Console + Fs;
 
 effect Console {
@@ -440,19 +447,22 @@ effect Console {
 }
 
 effect Fs {
-  fn read_to_string(path: String) -> Result[String, IoError];
-  fn read(path: String) -> Result[Vec[u8], IoError];
-  fn write(path: String, contents: Vec[u8]) -> Result[(), IoError];
-  fn write_string(path: String, contents: String) -> Result[(), IoError];
-  fn copy(from: String, to: String) -> Result[u64, IoError];
-  fn rename(from: String, to: String) -> Result[(), IoError];
-  fn remove_file(path: String) -> Result[(), IoError];
-  fn exists(path: String) -> Result[bool, IoError];
-  fn create_dir(path: String) -> Result[(), IoError];
-  fn create_dir_all(path: String) -> Result[(), IoError];
-  fn remove_dir(path: String) -> Result[(), IoError];
-  fn remove_dir_all(path: String) -> Result[(), IoError];
-  fn read_dir(path: String) -> Result[Vec[DirEntry], IoError];
+  fn read_to_string(path: Path) -> Result[String, IoError];
+  fn read(path: Path) -> Result[Vec[u8], IoError];
+  fn write(path: Path, contents: Vec[u8]) -> Result[(), IoError];
+  fn write_string(path: Path, contents: String) -> Result[(), IoError];
+  fn copy(from: Path, to: Path) -> Result[u64, IoError];
+  fn rename(from: Path, to: Path) -> Result[(), IoError];
+  fn remove_file(path: Path) -> Result[(), IoError];
+  fn exists(path: Path) -> Result[bool, IoError];
+  fn create_dir(path: Path) -> Result[(), IoError];
+  fn create_dir_all(path: Path) -> Result[(), IoError];
+  fn remove_dir(path: Path) -> Result[(), IoError];
+  fn remove_dir_all(path: Path) -> Result[(), IoError];
+  fn read_dir(path: Path) -> Result[Vec[DirEntry], IoError];
+  fn metadata(path: Path) -> Result[Metadata, IoError];
+  fn append(path: Path, contents: Vec[u8]) -> Result[(), IoError];
+  fn append_string(path: Path, contents: String) -> Result[(), IoError];
 }
 
 // `use std::io::Clock;` / `use std::shell::{Shell, CmdOutput};` / `use std::system::System;`

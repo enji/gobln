@@ -283,7 +283,10 @@ struct ModuleLowerer {
   cmd_output_sid: Option<StructId>,
   io_error_sid: Option<StructId>,
   dir_entry_sid: Option<StructId>,
+  metadata_sid: Option<StructId>,
   path_sid: Option<StructId>,
+  error_kind_eid: Option<EnumId>,
+  file_type_eid: Option<EnumId>,
   /// Pure, contract-free, non-recursive user functions eligible for direct alpha-renamed inlining inside fused loops.
   inlineable_fns: HashMap<gobln_typeck::FnId, TypedFn>,
 }
@@ -294,6 +297,7 @@ impl ModuleLowerer {
     let mut cmd_output_sid = None;
     let mut io_error_sid = None;
     let mut dir_entry_sid = None;
+    let mut metadata_sid = None;
     let mut path_sid = None;
     for s in &program.structs {
       let sid = StructId(s.id.0 as u32);
@@ -301,6 +305,7 @@ impl ModuleLowerer {
         "CmdOutput" => cmd_output_sid = Some(sid),
         "IoError" => io_error_sid = Some(sid),
         "DirEntry" => dir_entry_sid = Some(sid),
+        "Metadata" => metadata_sid = Some(sid),
         "Path" => path_sid = Some(sid),
         _ => {}
       }
@@ -315,11 +320,19 @@ impl ModuleLowerer {
     }
     let mut enums = Vec::with_capacity(program.enums.len());
     let mut enum_unit_only = Vec::with_capacity(program.enums.len());
+    let mut error_kind_eid = None;
+    let mut file_type_eid = None;
     for e in &program.enums {
+      let eid = EnumId(e.id.0 as u32);
+      match e.name.as_str() {
+        "ErrorKind" => error_kind_eid = Some(eid),
+        "FileType" => file_type_eid = Some(eid),
+        _ => {}
+      }
       let is_unit_only = e.variants.iter().all(|v| v.payloads.iter().all(|ty| matches!(ty, Ty::Unit)));
       enum_unit_only.push(is_unit_only);
       enums.push(EnumLayout {
-        id: EnumId(e.id.0 as u32),
+        id: eid,
         name: e.name.clone(),
         is_unit_only,
         variants: Vec::new(),
@@ -351,7 +364,10 @@ impl ModuleLowerer {
       cmd_output_sid,
       io_error_sid,
       dir_entry_sid,
+      metadata_sid,
       path_sid,
+      error_kind_eid,
+      file_type_eid,
       inlineable_fns: program
         .functions
         .iter()
@@ -837,6 +853,9 @@ impl ModuleLowerer {
       "Fs" => {
         let io_err_sid = self.io_error_sid.expect("IoError struct must exist when Fs effect is used");
         let dir_ent_sid = self.dir_entry_sid.expect("DirEntry struct must exist when Fs effect is used");
+        let meta_sid = self.metadata_sid.expect("Metadata struct must exist when Fs effect is used");
+        let error_kind_eid = self.error_kind_eid.expect("ErrorKind enum must exist when Fs effect is used");
+        let file_type_eid = self.file_type_eid.expect("FileType enum must exist when Fs effect is used");
         let path_ty = IrType::StructPtr(self.path_sid.expect("Path struct must exist when Fs effect is used"));
         vec![
           self.make_fs_result_host_op_fn(
@@ -845,6 +864,7 @@ impl ModuleLowerer {
             IrType::StringPtr,
             HostOp::FsReadToString,
             io_err_sid,
+            error_kind_eid,
           ),
           self.make_fs_result_host_op_fn(
             "__gob_host_Fs_read",
@@ -852,6 +872,7 @@ impl ModuleLowerer {
             IrType::VecPtr,
             HostOp::FsRead,
             io_err_sid,
+            error_kind_eid,
           ),
           self.make_fs_result_host_op_fn(
             "__gob_host_Fs_write",
@@ -859,6 +880,7 @@ impl ModuleLowerer {
             IrType::Unit,
             HostOp::FsWrite,
             io_err_sid,
+            error_kind_eid,
           ),
           self.make_fs_result_host_op_fn(
             "__gob_host_Fs_write_string",
@@ -866,6 +888,7 @@ impl ModuleLowerer {
             IrType::Unit,
             HostOp::FsWriteString,
             io_err_sid,
+            error_kind_eid,
           ),
           self.make_fs_result_host_op_fn(
             "__gob_host_Fs_copy",
@@ -873,6 +896,7 @@ impl ModuleLowerer {
             IrType::U64,
             HostOp::FsCopy,
             io_err_sid,
+            error_kind_eid,
           ),
           self.make_fs_result_host_op_fn(
             "__gob_host_Fs_rename",
@@ -880,6 +904,7 @@ impl ModuleLowerer {
             IrType::Unit,
             HostOp::FsRename,
             io_err_sid,
+            error_kind_eid,
           ),
           self.make_fs_result_host_op_fn(
             "__gob_host_Fs_remove_file",
@@ -887,6 +912,7 @@ impl ModuleLowerer {
             IrType::Unit,
             HostOp::FsRemoveFile,
             io_err_sid,
+            error_kind_eid,
           ),
           self.make_fs_result_host_op_fn(
             "__gob_host_Fs_exists",
@@ -894,6 +920,7 @@ impl ModuleLowerer {
             IrType::Bool,
             HostOp::FsExists,
             io_err_sid,
+            error_kind_eid,
           ),
           self.make_fs_result_host_op_fn(
             "__gob_host_Fs_create_dir",
@@ -901,6 +928,7 @@ impl ModuleLowerer {
             IrType::Unit,
             HostOp::FsCreateDir,
             io_err_sid,
+            error_kind_eid,
           ),
           self.make_fs_result_host_op_fn(
             "__gob_host_Fs_create_dir_all",
@@ -908,6 +936,7 @@ impl ModuleLowerer {
             IrType::Unit,
             HostOp::FsCreateDirAll,
             io_err_sid,
+            error_kind_eid,
           ),
           self.make_fs_result_host_op_fn(
             "__gob_host_Fs_remove_dir",
@@ -915,6 +944,7 @@ impl ModuleLowerer {
             IrType::Unit,
             HostOp::FsRemoveDir,
             io_err_sid,
+            error_kind_eid,
           ),
           self.make_fs_result_host_op_fn(
             "__gob_host_Fs_remove_dir_all",
@@ -922,8 +952,38 @@ impl ModuleLowerer {
             IrType::Unit,
             HostOp::FsRemoveDirAll,
             io_err_sid,
+            error_kind_eid,
           ),
-          self.make_fs_read_dir_host_op_fn("__gob_host_Fs_read_dir", io_err_sid, dir_ent_sid),
+          self.make_fs_read_dir_host_op_fn(
+            "__gob_host_Fs_read_dir",
+            io_err_sid,
+            dir_ent_sid,
+            error_kind_eid,
+            file_type_eid,
+          ),
+          self.make_fs_metadata_host_op_fn(
+            "__gob_host_Fs_metadata",
+            meta_sid,
+            io_err_sid,
+            error_kind_eid,
+            file_type_eid,
+          ),
+          self.make_fs_result_host_op_fn(
+            "__gob_host_Fs_append",
+            &[path_ty, IrType::VecPtr],
+            IrType::Unit,
+            HostOp::FsAppend,
+            io_err_sid,
+            error_kind_eid,
+          ),
+          self.make_fs_result_host_op_fn(
+            "__gob_host_Fs_append_string",
+            &[path_ty, IrType::StringPtr],
+            IrType::Unit,
+            HostOp::FsAppendString,
+            io_err_sid,
+            error_kind_eid,
+          ),
         ]
       }
       "Clock" => vec![
@@ -1022,7 +1082,7 @@ impl ModuleLowerer {
   }
 
   /// Synthesizes a host `Fs` operation wrapper that calls the raw `Result[Ok, String]` host op
-  /// and wraps `Err(msg)` into `IoError(msg)` so backends/runtimes never couple to `IoError` struct layout.
+  /// and wraps `Err((kind, msg))` into `IoError(kind, msg)` so backends/runtimes never couple to `IoError` layout.
   fn make_fs_result_host_op_fn(
     &mut self,
     name: &str,
@@ -1030,8 +1090,11 @@ impl ModuleLowerer {
     ok_ty: IrType,
     op: HostOp,
     io_err_sid: StructId,
+    error_kind_eid: EnumId,
   ) -> FuncId {
-    let raw_eid = self.intern_result_enum(ok_ty, IrType::StringPtr);
+    let err_kind_ty = IrType::EnumScalar(error_kind_eid);
+    let raw_err_sid = self.intern_tuple_struct(&[err_kind_ty, IrType::StringPtr]);
+    let raw_eid = self.intern_result_enum(ok_ty, IrType::StructPtr(raw_err_sid));
     let out_eid = self.intern_result_enum(ok_ty, IrType::StructPtr(io_err_sid));
     let id = self.alloc_extra_func_id();
 
@@ -1074,6 +1137,8 @@ impl ModuleLowerer {
     let zero = alloc_local(IrType::I32);
     let is_ok = alloc_local(IrType::Bool);
     let out_res = alloc_local(IrType::EnumPtr(out_eid));
+    let raw_err = alloc_local(IrType::StructPtr(raw_err_sid));
+    let err_kind = alloc_local(err_kind_ty);
     let err_str = alloc_local(IrType::StringPtr);
     let io_err = alloc_local(IrType::StructPtr(io_err_sid));
 
@@ -1148,16 +1213,28 @@ impl ModuleLowerer {
       id: BlockId(2),
       insts: vec![
         IrInst::EnumPayloadGet {
-          dst: err_str,
+          dst: raw_err,
           base: raw_res,
           enum_id: raw_eid,
           tag: RESULT_TAG_ERR,
           field_idx: 0,
         },
+        IrInst::StructGet {
+          dst: err_kind,
+          base: raw_err,
+          struct_id: raw_err_sid,
+          field_idx: 0,
+        },
+        IrInst::StructGet {
+          dst: err_str,
+          base: raw_err,
+          struct_id: raw_err_sid,
+          field_idx: 1,
+        },
         IrInst::StructNew {
           dst: io_err,
           struct_id: io_err_sid,
-          fields: vec![err_str],
+          fields: vec![err_kind, err_str],
         },
         IrInst::EnumNew {
           dst: out_res,
@@ -1182,11 +1259,21 @@ impl ModuleLowerer {
     id
   }
 
-  /// Synthesizes `__gob_host_Fs_read_dir`: calls raw `HostOp::FsReadDir` returning `Result[Vec[String], String]`
-  /// (where `Ok` stores alternating `[path0, file_name0, path1, file_name1, ...]`), builds `Vec[DirEntry]`,
-  /// and wraps `Err(msg)` into `IoError(msg)`.
-  fn make_fs_read_dir_host_op_fn(&mut self, name: &str, io_err_sid: StructId, dir_ent_sid: StructId) -> FuncId {
-    let raw_eid = self.intern_result_enum(IrType::VecPtr, IrType::StringPtr);
+  /// Synthesizes `__gob_host_Fs_read_dir`: calls raw `HostOp::FsReadDir` returning `Result[Vec[String], (ErrorKind, String)]`
+  /// (where `Ok` stores flat triples `[path0, file_name0, ftype0, ...]`), builds `Vec[DirEntry]`,
+  /// and wraps `Err((kind, msg))` into `IoError(kind, msg)`.
+  fn make_fs_read_dir_host_op_fn(
+    &mut self,
+    name: &str,
+    io_err_sid: StructId,
+    dir_ent_sid: StructId,
+    error_kind_eid: EnumId,
+    file_type_eid: EnumId,
+  ) -> FuncId {
+    let err_kind_ty = IrType::EnumScalar(error_kind_eid);
+    let ft_ty = IrType::EnumScalar(file_type_eid);
+    let raw_err_sid = self.intern_tuple_struct(&[err_kind_ty, IrType::StringPtr]);
+    let raw_eid = self.intern_result_enum(IrType::VecPtr, IrType::StructPtr(raw_err_sid));
     let out_eid = self.intern_result_enum(IrType::VecPtr, IrType::StructPtr(io_err_sid));
     let entry_ty = IrType::StructPtr(dir_ent_sid);
     let id = self.alloc_extra_func_id();
@@ -1213,14 +1300,28 @@ impl ModuleLowerer {
     let flat_len = alloc_local(IrType::I64);
     let out_vec = alloc_local(IrType::VecPtr);
     let idx = alloc_local(IrType::I64);
+    let zero_i64 = alloc_local(IrType::I64);
     let one = alloc_local(IrType::I64);
     let two = alloc_local(IrType::I64);
+    let three = alloc_local(IrType::I64);
     let next_i = alloc_local(IrType::I64);
+    let next_i2 = alloc_local(IrType::I64);
     let cond = alloc_local(IrType::Bool);
     let p_str = alloc_local(IrType::StringPtr);
     let f_str = alloc_local(IrType::StringPtr);
+    let ft_str = alloc_local(IrType::StringPtr);
+    let ft_byte = alloc_local(IrType::U8);
+    let c_f = alloc_local(IrType::U8);
+    let c_d = alloc_local(IrType::U8);
+    let c_l = alloc_local(IrType::U8);
+    let is_f = alloc_local(IrType::Bool);
+    let is_d = alloc_local(IrType::Bool);
+    let is_l = alloc_local(IrType::Bool);
+    let ft_val = alloc_local(ft_ty);
     let entry = alloc_local(entry_ty);
     let out_res = alloc_local(IrType::EnumPtr(out_eid));
+    let raw_err = alloc_local(IrType::StructPtr(raw_err_sid));
+    let err_kind = alloc_local(err_kind_ty);
     let err_str = alloc_local(IrType::StringPtr);
     let io_err = alloc_local(IrType::StructPtr(io_err_sid));
 
@@ -1284,8 +1385,13 @@ impl ModuleLowerer {
           elem_ty: entry_ty,
         },
         IrInst::ConstI64 { dst: idx, val: 0 },
+        IrInst::ConstI64 { dst: zero_i64, val: 0 },
         IrInst::ConstI64 { dst: one, val: 1 },
         IrInst::ConstI64 { dst: two, val: 2 },
+        IrInst::ConstI64 { dst: three, val: 3 },
+        IrInst::ConstU8 { dst: c_f, val: b'f' },
+        IrInst::ConstU8 { dst: c_d, val: b'd' },
+        IrInst::ConstU8 { dst: c_l, val: b'l' },
       ],
       inst_locs: Vec::new(),
       term: Terminator::Jump { target: BlockId(2) },
@@ -1295,17 +1401,17 @@ impl ModuleLowerer {
       id: BlockId(2),
       insts: vec![
         IrInst::BinOp {
-          dst: next_i,
+          dst: next_i2,
           op: IrBinOp::Add,
           operand_ty: IrType::I64,
           lhs: idx,
-          rhs: one,
+          rhs: two,
         },
         IrInst::BinOp {
           dst: cond,
           op: IrBinOp::Lt,
           operand_ty: IrType::I64,
-          lhs: next_i,
+          lhs: next_i2,
           rhs: flat_len,
         },
       ],
@@ -1317,9 +1423,17 @@ impl ModuleLowerer {
       },
     };
 
+    // Extract (path, file_name, ftype) and decode first byte of ftype ("f"=0, "d"=1, "l"=2, other=3).
     let bb3 = BasicBlock {
       id: BlockId(3),
       insts: vec![
+        IrInst::BinOp {
+          dst: next_i,
+          op: IrBinOp::Add,
+          operand_ty: IrType::I64,
+          lhs: idx,
+          rhs: one,
+        },
         IrInst::VecGetRaw {
           dst: p_str,
           vec: flat_vec,
@@ -1334,27 +1448,33 @@ impl ModuleLowerer {
           index_ty: IrType::I64,
           elem_ty: IrType::StringPtr,
         },
-        IrInst::StructNew {
-          dst: entry,
-          struct_id: dir_ent_sid,
-          fields: vec![p_str, f_str],
+        IrInst::VecGetRaw {
+          dst: ft_str,
+          vec: flat_vec,
+          index: next_i2,
+          index_ty: IrType::I64,
+          elem_ty: IrType::StringPtr,
         },
-        IrInst::VecPush {
-          dst: out_vec,
-          vec: out_vec,
-          val: entry,
-          elem_ty: entry_ty,
+        IrInst::StringByteAt {
+          dst: ft_byte,
+          s: ft_str,
+          index: zero_i64,
         },
+        IrInst::ConstI32 { dst: ft_val, val: 3 },
         IrInst::BinOp {
-          dst: idx,
-          op: IrBinOp::Add,
-          operand_ty: IrType::I64,
-          lhs: idx,
-          rhs: two,
+          dst: is_f,
+          op: IrBinOp::Eq,
+          operand_ty: IrType::U8,
+          lhs: ft_byte,
+          rhs: c_f,
         },
       ],
       inst_locs: Vec::new(),
-      term: Terminator::Jump { target: BlockId(2) },
+      term: Terminator::Branch {
+        cond: is_f,
+        then_bb: BlockId(6),
+        else_bb: BlockId(7),
+      },
     };
 
     let bb4 = BasicBlock {
@@ -1373,16 +1493,341 @@ impl ModuleLowerer {
       id: BlockId(5),
       insts: vec![
         IrInst::EnumPayloadGet {
-          dst: err_str,
+          dst: raw_err,
           base: raw_res,
           enum_id: raw_eid,
           tag: RESULT_TAG_ERR,
           field_idx: 0,
         },
+        IrInst::StructGet {
+          dst: err_kind,
+          base: raw_err,
+          struct_id: raw_err_sid,
+          field_idx: 0,
+        },
+        IrInst::StructGet {
+          dst: err_str,
+          base: raw_err,
+          struct_id: raw_err_sid,
+          field_idx: 1,
+        },
         IrInst::StructNew {
           dst: io_err,
           struct_id: io_err_sid,
-          fields: vec![err_str],
+          fields: vec![err_kind, err_str],
+        },
+        IrInst::EnumNew {
+          dst: out_res,
+          enum_id: out_eid,
+          tag: RESULT_TAG_ERR,
+          payloads: vec![io_err],
+        },
+      ],
+      inst_locs: Vec::new(),
+      term: Terminator::Return { value: Some(out_res) },
+    };
+
+    let bb6 = BasicBlock {
+      id: BlockId(6),
+      insts: vec![IrInst::ConstI32 { dst: ft_val, val: 0 }],
+      inst_locs: Vec::new(),
+      term: Terminator::Jump { target: BlockId(10) },
+    };
+    let bb7 = BasicBlock {
+      id: BlockId(7),
+      insts: vec![IrInst::BinOp {
+        dst: is_d,
+        op: IrBinOp::Eq,
+        operand_ty: IrType::U8,
+        lhs: ft_byte,
+        rhs: c_d,
+      }],
+      inst_locs: Vec::new(),
+      term: Terminator::Branch {
+        cond: is_d,
+        then_bb: BlockId(8),
+        else_bb: BlockId(9),
+      },
+    };
+    let bb8 = BasicBlock {
+      id: BlockId(8),
+      insts: vec![IrInst::ConstI32 { dst: ft_val, val: 1 }],
+      inst_locs: Vec::new(),
+      term: Terminator::Jump { target: BlockId(10) },
+    };
+    let bb9 = BasicBlock {
+      id: BlockId(9),
+      insts: vec![IrInst::BinOp {
+        dst: is_l,
+        op: IrBinOp::Eq,
+        operand_ty: IrType::U8,
+        lhs: ft_byte,
+        rhs: c_l,
+      }],
+      inst_locs: Vec::new(),
+      term: Terminator::Branch {
+        cond: is_l,
+        then_bb: BlockId(11),
+        else_bb: BlockId(10),
+      },
+    };
+    let bb11 = BasicBlock {
+      id: BlockId(11),
+      insts: vec![IrInst::ConstI32 { dst: ft_val, val: 2 }],
+      inst_locs: Vec::new(),
+      term: Terminator::Jump { target: BlockId(10) },
+    };
+    let bb10 = BasicBlock {
+      id: BlockId(10),
+      insts: vec![
+        IrInst::StructNew {
+          dst: entry,
+          struct_id: dir_ent_sid,
+          fields: vec![p_str, f_str, ft_val],
+        },
+        IrInst::VecPush {
+          dst: out_vec,
+          vec: out_vec,
+          val: entry,
+          elem_ty: entry_ty,
+        },
+        IrInst::BinOp {
+          dst: idx,
+          op: IrBinOp::Add,
+          operand_ty: IrType::I64,
+          lhs: idx,
+          rhs: three,
+        },
+      ],
+      inst_locs: Vec::new(),
+      term: Terminator::Jump { target: BlockId(2) },
+    };
+
+    self.extra_functions.push(IrFunction {
+      id,
+      name: name.to_string(),
+      params,
+      ret_type: IrType::EnumPtr(out_eid),
+      locals,
+      blocks: vec![bb0, bb1, bb2, bb3, bb4, bb5, bb6, bb7, bb8, bb9, bb10, bb11],
+      effects: FnEffectFlags::empty(),
+    });
+    id
+  }
+
+  /// Synthesizes `__gob_host_Fs_metadata`: calls raw `HostOp::FsMetadata` returning
+  /// `Result[(FileType, i32, u64, i64), (ErrorKind, String)]`, builds `Metadata` with
+  /// `Option[i64]` `modified_ms`, and wraps `Err((kind, msg))` into `IoError(kind, msg)`.
+  fn make_fs_metadata_host_op_fn(
+    &mut self,
+    name: &str,
+    meta_sid: StructId,
+    io_err_sid: StructId,
+    error_kind_eid: EnumId,
+    file_type_eid: EnumId,
+  ) -> FuncId {
+    let err_kind_ty = IrType::EnumScalar(error_kind_eid);
+    let ft_ty = IrType::EnumScalar(file_type_eid);
+    let opt_i64_eid = self.intern_option_enum(IrType::I64);
+    let opt_i64_ty = IrType::EnumPtr(opt_i64_eid);
+    let raw_ok_sid = self.intern_tuple_struct(&[ft_ty, IrType::I32, IrType::U64, IrType::I64]);
+    let raw_err_sid = self.intern_tuple_struct(&[err_kind_ty, IrType::StringPtr]);
+    let raw_eid = self.intern_result_enum(IrType::StructPtr(raw_ok_sid), IrType::StructPtr(raw_err_sid));
+    let out_eid = self.intern_result_enum(IrType::StructPtr(meta_sid), IrType::StructPtr(io_err_sid));
+    let id = self.alloc_extra_func_id();
+
+    let path_sid = self.path_sid.expect("Path struct must exist when Fs effect is used");
+    let path_ty = IrType::StructPtr(path_sid);
+    let mut locals = vec![IrType::I32, path_ty];
+    let params = vec![
+      (LocalId(0), IrType::I32, Ownership::Borrowed),
+      (LocalId(1), path_ty, Ownership::Owned),
+    ];
+    let mut alloc_local = |ty: IrType| {
+      let lid = LocalId(locals.len() as u32);
+      locals.push(ty);
+      lid
+    };
+
+    let raw_path = alloc_local(IrType::StringPtr);
+    let raw_res = alloc_local(IrType::EnumPtr(raw_eid));
+    let tag = alloc_local(IrType::I32);
+    let zero = alloc_local(IrType::I32);
+    let is_ok = alloc_local(IrType::Bool);
+    let raw_ok = alloc_local(IrType::StructPtr(raw_ok_sid));
+    let ft_val = alloc_local(ft_ty);
+    let has_mtime = alloc_local(IrType::I32);
+    let has_mtime_b = alloc_local(IrType::Bool);
+    let len_val = alloc_local(IrType::U64);
+    let mtime_val = alloc_local(IrType::I64);
+    let opt_mtime = alloc_local(opt_i64_ty);
+    let meta = alloc_local(IrType::StructPtr(meta_sid));
+    let out_res = alloc_local(IrType::EnumPtr(out_eid));
+    let raw_err = alloc_local(IrType::StructPtr(raw_err_sid));
+    let err_kind = alloc_local(err_kind_ty);
+    let err_str = alloc_local(IrType::StringPtr);
+    let io_err = alloc_local(IrType::StructPtr(io_err_sid));
+
+    let bb0 = BasicBlock {
+      id: BlockId(0),
+      insts: vec![
+        IrInst::StructGet {
+          dst: raw_path,
+          base: LocalId(1),
+          struct_id: path_sid,
+          field_idx: 0,
+        },
+        IrInst::HostCall {
+          dst: Some(raw_res),
+          op: HostOp::FsMetadata,
+          args: vec![raw_path],
+          aux_enum_id: Some(raw_eid),
+          aux_struct_id: None,
+        },
+        IrInst::EnumTag {
+          dst: tag,
+          enum_id: raw_eid,
+          base: raw_res,
+        },
+        IrInst::ConstI32 {
+          dst: zero,
+          val: RESULT_TAG_OK as i32,
+        },
+        IrInst::BinOp {
+          dst: is_ok,
+          op: IrBinOp::Eq,
+          operand_ty: IrType::I32,
+          lhs: tag,
+          rhs: zero,
+        },
+      ],
+      inst_locs: Vec::new(),
+      term: Terminator::Branch {
+        cond: is_ok,
+        then_bb: BlockId(1),
+        else_bb: BlockId(5),
+      },
+    };
+
+    let bb1 = BasicBlock {
+      id: BlockId(1),
+      insts: vec![
+        IrInst::EnumPayloadGet {
+          dst: raw_ok,
+          base: raw_res,
+          enum_id: raw_eid,
+          tag: RESULT_TAG_OK,
+          field_idx: 0,
+        },
+        IrInst::StructGet {
+          dst: ft_val,
+          base: raw_ok,
+          struct_id: raw_ok_sid,
+          field_idx: 0,
+        },
+        IrInst::StructGet {
+          dst: has_mtime,
+          base: raw_ok,
+          struct_id: raw_ok_sid,
+          field_idx: 1,
+        },
+        IrInst::StructGet {
+          dst: len_val,
+          base: raw_ok,
+          struct_id: raw_ok_sid,
+          field_idx: 2,
+        },
+        IrInst::StructGet {
+          dst: mtime_val,
+          base: raw_ok,
+          struct_id: raw_ok_sid,
+          field_idx: 3,
+        },
+        IrInst::BinOp {
+          dst: has_mtime_b,
+          op: IrBinOp::Ne,
+          operand_ty: IrType::I32,
+          lhs: has_mtime,
+          rhs: zero,
+        },
+      ],
+      inst_locs: Vec::new(),
+      term: Terminator::Branch {
+        cond: has_mtime_b,
+        then_bb: BlockId(2),
+        else_bb: BlockId(3),
+      },
+    };
+
+    let bb2 = BasicBlock {
+      id: BlockId(2),
+      insts: vec![IrInst::EnumNew {
+        dst: opt_mtime,
+        enum_id: opt_i64_eid,
+        tag: OPTION_TAG_SOME,
+        payloads: vec![mtime_val],
+      }],
+      inst_locs: Vec::new(),
+      term: Terminator::Jump { target: BlockId(4) },
+    };
+
+    let bb3 = BasicBlock {
+      id: BlockId(3),
+      insts: vec![IrInst::EnumNew {
+        dst: opt_mtime,
+        enum_id: opt_i64_eid,
+        tag: OPTION_TAG_NONE,
+        payloads: Vec::new(),
+      }],
+      inst_locs: Vec::new(),
+      term: Terminator::Jump { target: BlockId(4) },
+    };
+
+    let bb4 = BasicBlock {
+      id: BlockId(4),
+      insts: vec![
+        IrInst::StructNew {
+          dst: meta,
+          struct_id: meta_sid,
+          fields: vec![ft_val, len_val, opt_mtime],
+        },
+        IrInst::EnumNew {
+          dst: out_res,
+          enum_id: out_eid,
+          tag: RESULT_TAG_OK,
+          payloads: vec![meta],
+        },
+      ],
+      inst_locs: Vec::new(),
+      term: Terminator::Return { value: Some(out_res) },
+    };
+
+    let bb5 = BasicBlock {
+      id: BlockId(5),
+      insts: vec![
+        IrInst::EnumPayloadGet {
+          dst: raw_err,
+          base: raw_res,
+          enum_id: raw_eid,
+          tag: RESULT_TAG_ERR,
+          field_idx: 0,
+        },
+        IrInst::StructGet {
+          dst: err_kind,
+          base: raw_err,
+          struct_id: raw_err_sid,
+          field_idx: 0,
+        },
+        IrInst::StructGet {
+          dst: err_str,
+          base: raw_err,
+          struct_id: raw_err_sid,
+          field_idx: 1,
+        },
+        IrInst::StructNew {
+          dst: io_err,
+          struct_id: io_err_sid,
+          fields: vec![err_kind, err_str],
         },
         IrInst::EnumNew {
           dst: out_res,

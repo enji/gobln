@@ -3147,8 +3147,41 @@ pub extern "C" fn gob_console_read_all() -> *mut u8 {
   alloc_string_from_bytes(&buf)
 }
 
+fn io_error_kind_tag(kind: std::io::ErrorKind) -> i32 {
+  use std::io::ErrorKind;
+  match kind {
+    ErrorKind::NotFound => 0,
+    ErrorKind::PermissionDenied => 1,
+    ErrorKind::AlreadyExists => 2,
+    ErrorKind::InvalidInput => 3,
+    ErrorKind::InvalidData => 4,
+    ErrorKind::UnexpectedEof => 5,
+    ErrorKind::TimedOut => 6,
+    ErrorKind::Interrupted => 7,
+    ErrorKind::Unsupported => 8,
+    ErrorKind::Other => 10,
+    _ => 9, // ErrorKind::Io
+  }
+}
+
+fn read_vec_u8(bytes_vec: *const u8) -> Vec<u8> {
+  let n = gob_vec_len(bytes_vec) as usize;
+  let mut buf = Vec::with_capacity(n);
+  for i in 0..n {
+    buf.push((gob_vec_get_raw(bytes_vec, i as i64) & 0xFF) as u8);
+  }
+  buf
+}
+
+fn write_io_err(out_err: *mut *mut u8, out_kind: *mut i32, err: &std::io::Error) {
+  unsafe {
+    *out_err = alloc_string_from_bytes(err.to_string().as_bytes());
+    *out_kind = io_error_kind_tag(err.kind());
+  }
+}
+
 #[unsafe(no_mangle)]
-pub extern "C" fn gob_fs_read_to_string(path: *const u8, out_ptr: *mut *mut u8) -> i32 {
+pub extern "C" fn gob_fs_read_to_string(path: *const u8, out_ptr: *mut *mut u8, out_kind: *mut i32) -> i32 {
   let p = String::from_utf8_lossy(unsafe { str_slice(path) }).into_owned();
   match std::fs::read_to_string(&p) {
     Ok(content) => {
@@ -3156,14 +3189,14 @@ pub extern "C" fn gob_fs_read_to_string(path: *const u8, out_ptr: *mut *mut u8) 
       0
     }
     Err(err) => {
-      unsafe { *out_ptr = alloc_string_from_bytes(err.to_string().as_bytes()) };
+      write_io_err(out_ptr, out_kind, &err);
       1
     }
   }
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn gob_fs_read(path: *const u8, out_ptr: *mut *mut u8) -> i32 {
+pub extern "C" fn gob_fs_read(path: *const u8, out_ptr: *mut *mut u8, out_kind: *mut i32) -> i32 {
   let p = String::from_utf8_lossy(unsafe { str_slice(path) }).into_owned();
   match std::fs::read(&p) {
     Ok(bytes) => {
@@ -3171,44 +3204,104 @@ pub extern "C" fn gob_fs_read(path: *const u8, out_ptr: *mut *mut u8) -> i32 {
       0
     }
     Err(err) => {
-      unsafe { *out_ptr = alloc_string_from_bytes(err.to_string().as_bytes()) };
+      write_io_err(out_ptr, out_kind, &err);
       1
     }
   }
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn gob_fs_write(path: *const u8, bytes_vec: *const u8, out_err: *mut *mut u8) -> i32 {
+pub extern "C" fn gob_fs_write(
+  path: *const u8,
+  bytes_vec: *const u8,
+  out_err: *mut *mut u8,
+  out_kind: *mut i32,
+) -> i32 {
   let p = String::from_utf8_lossy(unsafe { str_slice(path) }).into_owned();
-  let n = gob_vec_len(bytes_vec) as usize;
-  let mut buf = Vec::with_capacity(n);
-  for i in 0..n {
-    buf.push((gob_vec_get_raw(bytes_vec, i as i64) & 0xFF) as u8);
-  }
+  let buf = read_vec_u8(bytes_vec);
   match std::fs::write(&p, &buf) {
     Ok(()) => 0,
     Err(err) => {
-      unsafe { *out_err = alloc_string_from_bytes(err.to_string().as_bytes()) };
+      write_io_err(out_err, out_kind, &err);
       1
     }
   }
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn gob_fs_write_string(path: *const u8, content: *const u8, out_err: *mut *mut u8) -> i32 {
+pub extern "C" fn gob_fs_write_string(
+  path: *const u8,
+  content: *const u8,
+  out_err: *mut *mut u8,
+  out_kind: *mut i32,
+) -> i32 {
   let p = String::from_utf8_lossy(unsafe { str_slice(path) }).into_owned();
   let bytes = unsafe { str_slice(content) };
   match std::fs::write(&p, bytes) {
     Ok(()) => 0,
     Err(err) => {
-      unsafe { *out_err = alloc_string_from_bytes(err.to_string().as_bytes()) };
+      write_io_err(out_err, out_kind, &err);
       1
     }
   }
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn gob_fs_copy(from: *const u8, to: *const u8, out_bytes: *mut u64, out_err: *mut *mut u8) -> i32 {
+pub extern "C" fn gob_fs_append(
+  path: *const u8,
+  bytes_vec: *const u8,
+  out_err: *mut *mut u8,
+  out_kind: *mut i32,
+) -> i32 {
+  use std::io::Write;
+  let p = String::from_utf8_lossy(unsafe { str_slice(path) }).into_owned();
+  let buf = read_vec_u8(bytes_vec);
+  let res = std::fs::OpenOptions::new()
+    .create(true)
+    .append(true)
+    .open(&p)
+    .and_then(|mut f| f.write_all(&buf));
+  match res {
+    Ok(()) => 0,
+    Err(err) => {
+      write_io_err(out_err, out_kind, &err);
+      1
+    }
+  }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_fs_append_string(
+  path: *const u8,
+  content: *const u8,
+  out_err: *mut *mut u8,
+  out_kind: *mut i32,
+) -> i32 {
+  use std::io::Write;
+  let p = String::from_utf8_lossy(unsafe { str_slice(path) }).into_owned();
+  let bytes = unsafe { str_slice(content) };
+  let res = std::fs::OpenOptions::new()
+    .create(true)
+    .append(true)
+    .open(&p)
+    .and_then(|mut f| f.write_all(bytes));
+  match res {
+    Ok(()) => 0,
+    Err(err) => {
+      write_io_err(out_err, out_kind, &err);
+      1
+    }
+  }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_fs_copy(
+  from: *const u8,
+  to: *const u8,
+  out_bytes: *mut u64,
+  out_err: *mut *mut u8,
+  out_kind: *mut i32,
+) -> i32 {
   let f = String::from_utf8_lossy(unsafe { str_slice(from) }).into_owned();
   let t = String::from_utf8_lossy(unsafe { str_slice(to) }).into_owned();
   match std::fs::copy(&f, &t) {
@@ -3217,39 +3310,39 @@ pub extern "C" fn gob_fs_copy(from: *const u8, to: *const u8, out_bytes: *mut u6
       0
     }
     Err(err) => {
-      unsafe { *out_err = alloc_string_from_bytes(err.to_string().as_bytes()) };
+      write_io_err(out_err, out_kind, &err);
       1
     }
   }
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn gob_fs_rename(from: *const u8, to: *const u8, out_err: *mut *mut u8) -> i32 {
+pub extern "C" fn gob_fs_rename(from: *const u8, to: *const u8, out_err: *mut *mut u8, out_kind: *mut i32) -> i32 {
   let f = String::from_utf8_lossy(unsafe { str_slice(from) }).into_owned();
   let t = String::from_utf8_lossy(unsafe { str_slice(to) }).into_owned();
   match std::fs::rename(&f, &t) {
     Ok(()) => 0,
     Err(err) => {
-      unsafe { *out_err = alloc_string_from_bytes(err.to_string().as_bytes()) };
+      write_io_err(out_err, out_kind, &err);
       1
     }
   }
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn gob_fs_remove_file(path: *const u8, out_err: *mut *mut u8) -> i32 {
+pub extern "C" fn gob_fs_remove_file(path: *const u8, out_err: *mut *mut u8, out_kind: *mut i32) -> i32 {
   let p = String::from_utf8_lossy(unsafe { str_slice(path) }).into_owned();
   match std::fs::remove_file(&p) {
     Ok(()) => 0,
     Err(err) => {
-      unsafe { *out_err = alloc_string_from_bytes(err.to_string().as_bytes()) };
+      write_io_err(out_err, out_kind, &err);
       1
     }
   }
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn gob_fs_exists(path: *const u8, out_bool: *mut i32, out_err: *mut *mut u8) -> i32 {
+pub extern "C" fn gob_fs_exists(path: *const u8, out_bool: *mut i32, out_err: *mut *mut u8, out_kind: *mut i32) -> i32 {
   let p = String::from_utf8_lossy(unsafe { str_slice(path) }).into_owned();
   match std::fs::exists(&p) {
     Ok(b) => {
@@ -3257,92 +3350,142 @@ pub extern "C" fn gob_fs_exists(path: *const u8, out_bool: *mut i32, out_err: *m
       0
     }
     Err(err) => {
-      unsafe { *out_err = alloc_string_from_bytes(err.to_string().as_bytes()) };
+      write_io_err(out_err, out_kind, &err);
       1
     }
   }
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn gob_fs_create_dir(path: *const u8, out_err: *mut *mut u8) -> i32 {
+pub extern "C" fn gob_fs_create_dir(path: *const u8, out_err: *mut *mut u8, out_kind: *mut i32) -> i32 {
   let p = String::from_utf8_lossy(unsafe { str_slice(path) }).into_owned();
   match std::fs::create_dir(&p) {
     Ok(()) => 0,
     Err(err) => {
-      unsafe { *out_err = alloc_string_from_bytes(err.to_string().as_bytes()) };
+      write_io_err(out_err, out_kind, &err);
       1
     }
   }
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn gob_fs_create_dir_all(path: *const u8, out_err: *mut *mut u8) -> i32 {
+pub extern "C" fn gob_fs_create_dir_all(path: *const u8, out_err: *mut *mut u8, out_kind: *mut i32) -> i32 {
   let p = String::from_utf8_lossy(unsafe { str_slice(path) }).into_owned();
   match std::fs::create_dir_all(&p) {
     Ok(()) => 0,
     Err(err) => {
-      unsafe { *out_err = alloc_string_from_bytes(err.to_string().as_bytes()) };
+      write_io_err(out_err, out_kind, &err);
       1
     }
   }
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn gob_fs_remove_dir(path: *const u8, out_err: *mut *mut u8) -> i32 {
+pub extern "C" fn gob_fs_remove_dir(path: *const u8, out_err: *mut *mut u8, out_kind: *mut i32) -> i32 {
   let p = String::from_utf8_lossy(unsafe { str_slice(path) }).into_owned();
   match std::fs::remove_dir(&p) {
     Ok(()) => 0,
     Err(err) => {
-      unsafe { *out_err = alloc_string_from_bytes(err.to_string().as_bytes()) };
+      write_io_err(out_err, out_kind, &err);
       1
     }
   }
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn gob_fs_remove_dir_all(path: *const u8, out_err: *mut *mut u8) -> i32 {
+pub extern "C" fn gob_fs_remove_dir_all(path: *const u8, out_err: *mut *mut u8, out_kind: *mut i32) -> i32 {
   let p = String::from_utf8_lossy(unsafe { str_slice(path) }).into_owned();
   match std::fs::remove_dir_all(&p) {
     Ok(()) => 0,
     Err(err) => {
-      unsafe { *out_err = alloc_string_from_bytes(err.to_string().as_bytes()) };
+      write_io_err(out_err, out_kind, &err);
       1
     }
   }
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn gob_fs_read_dir(path: *const u8, out_ptr: *mut *mut u8) -> i32 {
+pub extern "C" fn gob_fs_metadata(
+  path: *const u8,
+  out_ft: *mut i32,
+  out_len: *mut u64,
+  out_has_mtime: *mut i32,
+  out_mtime_ms: *mut i64,
+  out_err: *mut *mut u8,
+  out_kind: *mut i32,
+) -> i32 {
+  let p = String::from_utf8_lossy(unsafe { str_slice(path) }).into_owned();
+  match std::fs::metadata(&p) {
+    Ok(meta) => {
+      let ft = meta.file_type();
+      let ft_tag = if ft.is_file() {
+        0
+      } else if ft.is_dir() {
+        1
+      } else if ft.is_symlink() {
+        2
+      } else {
+        3
+      };
+      let (has_mtime, mtime_ms) = match meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()) {
+        Some(dur) => (1, dur.as_millis() as i64),
+        None => (0, 0),
+      };
+      unsafe {
+        *out_ft = ft_tag;
+        *out_len = meta.len();
+        *out_has_mtime = has_mtime;
+        *out_mtime_ms = mtime_ms;
+      }
+      0
+    }
+    Err(err) => {
+      write_io_err(out_err, out_kind, &err);
+      1
+    }
+  }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_fs_read_dir(path: *const u8, out_ptr: *mut *mut u8, out_kind: *mut i32) -> i32 {
   let p = String::from_utf8_lossy(unsafe { str_slice(path) }).into_owned();
   match std::fs::read_dir(&p) {
     Ok(rd) => {
-      let mut entries: Vec<(String, String)> = Vec::new();
+      let mut entries: Vec<(String, String, &'static str)> = Vec::new();
       for item in rd {
         match item {
           Ok(ent) => {
             let full = ent.path().to_string_lossy().into_owned();
             let fname = ent.file_name().to_string_lossy().into_owned();
-            entries.push((full, fname));
+            let ftype = match ent.file_type() {
+              Ok(ft) if ft.is_file() => "f",
+              Ok(ft) if ft.is_dir() => "d",
+              Ok(ft) if ft.is_symlink() => "l",
+              _ => "o",
+            };
+            entries.push((full, fname, ftype));
           }
           Err(err) => {
-            unsafe { *out_ptr = alloc_string_from_bytes(err.to_string().as_bytes()) };
+            write_io_err(out_ptr, out_kind, &err);
             return 1;
           }
         }
       }
       entries.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
-      let mut v = gob_vec_new(8 | ((3i64 + 1) << 32), (entries.len() * 2).max(1) as i64);
-      for (full, fname) in entries {
+      let mut v = gob_vec_new(8 | ((3i64 + 1) << 32), (entries.len() * 3).max(1) as i64);
+      for (full, fname, ftype) in entries {
         let p_str = alloc_string_from_bytes(full.as_bytes());
         let f_str = alloc_string_from_bytes(fname.as_bytes());
+        let t_str = alloc_string_from_bytes(ftype.as_bytes());
         v = gob_vec_push64(v, p_str as usize as i64);
         v = gob_vec_push64(v, f_str as usize as i64);
+        v = gob_vec_push64(v, t_str as usize as i64);
       }
       unsafe { *out_ptr = v };
       0
     }
     Err(err) => {
-      unsafe { *out_ptr = alloc_string_from_bytes(err.to_string().as_bytes()) };
+      write_io_err(out_ptr, out_kind, &err);
       1
     }
   }
@@ -3824,7 +3967,8 @@ mod tests {
     unsafe {
       // Non-empty file: elem_size == 4, data_ptr uses 4-byte u32 slot stride.
       let mut out = ptr::null_mut();
-      assert_eq!(gob_fs_read(p_data, &mut out), 0);
+      let mut kind = -1i32;
+      assert_eq!(gob_fs_read(p_data, &mut out, &mut kind), 0);
       let gv = out as *const GobVec;
       assert_eq!(vec_elem_size((*gv).elem_size), 4);
       assert_eq!((*gv).len, payload.len() as i64);
@@ -3844,7 +3988,8 @@ mod tests {
 
       // Empty file: Ok with len == 0, cap == 0, elem_size == 4, data == null.
       let mut empty_out = ptr::null_mut();
-      assert_eq!(gob_fs_read(p_empty, &mut empty_out), 0);
+      let mut empty_kind = -1i32;
+      assert_eq!(gob_fs_read(p_empty, &mut empty_out, &mut empty_kind), 0);
       let egv = empty_out as *const GobVec;
       assert_eq!(vec_elem_size((*egv).elem_size), 4);
       assert_eq!((*egv).len, 0);

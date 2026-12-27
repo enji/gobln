@@ -8,11 +8,27 @@
 
 use std::path::Path;
 
+/// Kind of file system entry returned by `Metadata` and `DirEntry`.
+enum FileType derive(Eq, Show) {
+  File,
+  Dir,
+  Symlink,
+  Other,
+}
+
 /// Standard I/O error returned by `Fs` operations.
-type IoError = (message: String) derive(Eq, Show);
+type IoError = (kind: ErrorKind, message: String) derive(Eq, Show);
+
+/// Converts an `IoError` into a standard `Error` (with `cause: None`).
+fn to_error(err: IoError) -> Error {
+  Error(kind: err.kind, message: err.message)
+}
+
+/// Metadata describing a file system entry, returned by `Fs::metadata`.
+type Metadata = (file_type: FileType, len: u64, modified_ms: Option[i64]) derive(Eq, Show);
 
 /// Directory entry returned by `Fs::read_dir`.
-type DirEntry = (path: String, file_name: String) derive(Eq, Show);
+type DirEntry = (path: String, file_name: String, file_type: FileType) derive(Eq, Show);
 
 /// Returns the full path of a directory entry.
 fn path(entry: DirEntry) -> String {
@@ -22,6 +38,11 @@ fn path(entry: DirEntry) -> String {
 /// Returns the file name component of a directory entry.
 fn file_name(entry: DirEntry) -> String {
   entry.file_name
+}
+
+/// Returns the entry's file type without following symlinks.
+fn file_type(entry: DirEntry) -> FileType {
+  entry.file_type
 }
 
 /// Console standard output, error, and input effect.
@@ -86,7 +107,45 @@ effect Fs {
   /// Recursively removes a directory and all of its contents.
   fn remove_dir_all(path: Path) -> Result[(), IoError];
   /// Lists all entries directly inside the directory at `path`.
+  ///
+  /// Each `DirEntry.file_type` is queried without following symlinks.
   fn read_dir(path: Path) -> Result[Vec[DirEntry], IoError];
+  /// Returns metadata for `path`, following symlinks.
+  ///
+  /// `modified_ms` is Unix epoch milliseconds, or `None` if unavailable or pre-epoch.
+  fn metadata(path: Path) -> Result[Metadata, IoError];
+  /// Appends raw bytes `contents` to `path`, creating the file if missing.
+  fn append(path: Path, contents: Vec[u8]) -> Result[(), IoError];
+  /// Appends UTF-8 string `contents` to `path`, creating the file if missing.
+  fn append_string(path: Path, contents: String) -> Result[(), IoError];
+}
+
+/// Returns whether `path` resolves to a regular file (follows symlinks).
+///
+/// Maps `ErrorKind::NotFound` to `Ok(false)`; propagates permission and other I/O errors.
+fn is_file[P: AsPath](path: P) -> Result[bool, IoError] with(Fs) {
+  match Fs::metadata(path) {
+    Ok(m) -> Ok(m.file_type == FileType::File),
+    Err(e) -> if e.kind == ErrorKind::NotFound {
+      Ok(false)
+    } else {
+      Err(e)
+    },
+  }
+}
+
+/// Returns whether `path` resolves to a directory (follows symlinks).
+///
+/// Maps `ErrorKind::NotFound` to `Ok(false)`; propagates permission and other I/O errors.
+fn is_dir[P: AsPath](path: P) -> Result[bool, IoError] with(Fs) {
+  match Fs::metadata(path) {
+    Ok(m) -> Ok(m.file_type == FileType::Dir),
+    Err(e) -> if e.kind == ErrorKind::NotFound {
+      Ok(false)
+    } else {
+      Err(e)
+    },
+  }
 }
 
 /// Wall-clock and monotonic timer effect.

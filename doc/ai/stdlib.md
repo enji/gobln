@@ -9,7 +9,7 @@
 - `std::async`: `Async`
 - `std::error`: `Error`, `ErrorKind`, `and_then`, `get_or`, `get_or_else`
 - `std::path`: `Path`
-- `std::io`: `Clock`, `Console`, `DirEntry`, `Fs`, `Io`, `IoError`, `eprint`, `eprintln`, `file_name`, `path`, `print`, `println`
+- `std::io`: `Clock`, `Console`, `DirEntry`, `FileType`, `Fs`, `Io`, `IoError`, `Metadata`, `eprint`, `eprintln`, `file_name`, `file_type`, `path`, `print`, `println`
 - `std::iter`: `Ordering`, `all`, `any`, `cartesian`, `chain`, `chunks`, `collect`, `converge`, `count`, `drop`, `drop_while`, `each`, `eachb`, `event_loop`, `filter`, `filter_map`, `find`, `find_map`, `flat_map`, `flatten`, `fold`, `foldb`, `is_empty`, `len`, `map`, `max`, `min`, `nth`, `position`, `product`, `rev`, `saturating_sub`, `scan`, `scanb`, `skip_while`, `step_by`, `sum`, `take`, `take_while`, `unfold`, `windows`, `zip`, `zip_with_index`
 - `std::shell`: `Shell`
 - `std::string`: `ParseError`, `to_string`
@@ -564,10 +564,14 @@ On Wasm, `Console` and `Clock::{now_ms, monotonic_ns}` use standard
 rather than standalone `wasmtime` CLI, and bypassing WASI preopen sandboxing
 inside `gob run`).
 
-- `type IoError = (message: String) derive(Eq, Show)` *(prelude)* — Standard I/O error returned by `Fs` operations.
-- `type DirEntry = (path: String, file_name: String) derive(Eq, Show)` *(prelude)* — Directory entry returned by `Fs::read_dir`.
+- `enum FileType derive(Eq, Show) { File, Dir, Symlink, Other }` *(prelude)* — Kind of file system entry returned by `Metadata` and `DirEntry`.
+- `type IoError = (kind: ErrorKind, message: String) derive(Eq, Show)` *(prelude)* — Standard I/O error returned by `Fs` operations.
+- `fn to_error(err: IoError) -> Error` — Converts an `IoError` into a standard `Error` (with `cause: None`).
+- `type Metadata = (file_type: FileType, len: u64, modified_ms: Option[i64]) derive(Eq, Show)` *(prelude)* — Metadata describing a file system entry, returned by `Fs::metadata`.
+- `type DirEntry = (path: String, file_name: String, file_type: FileType) derive(Eq, Show)` *(prelude)* — Directory entry returned by `Fs::read_dir`.
 - `fn path(entry: DirEntry) -> String` *(prelude)* — Returns the full path of a directory entry.
 - `fn file_name(entry: DirEntry) -> String` *(prelude)* — Returns the file name component of a directory entry.
+- `fn file_type(entry: DirEntry) -> FileType` *(prelude)* — Returns the entry's file type without following symlinks.
 - `effect Console` *(prelude)* — Console standard output, error, and input effect.
   - `Console::print(msg: String)` — Writes `msg` to standard output without a trailing newline.
   - `Console::println(msg: String)` — Writes `msg` to standard output followed by a newline.
@@ -593,6 +597,11 @@ inside `gob run`).
   - `Fs::remove_dir(path: Path) -> Result[(), IoError]` — Removes an empty directory at `path`.
   - `Fs::remove_dir_all(path: Path) -> Result[(), IoError]` — Recursively removes a directory and all of its contents.
   - `Fs::read_dir(path: Path) -> Result[Vec[DirEntry], IoError]` — Lists all entries directly inside the directory at `path`.
+  - `Fs::metadata(path: Path) -> Result[Metadata, IoError]` — Returns metadata for `path`, following symlinks.
+  - `Fs::append(path: Path, contents: Vec[u8]) -> Result[(), IoError]` — Appends raw bytes `contents` to `path`, creating the file if missing.
+  - `Fs::append_string(path: Path, contents: String) -> Result[(), IoError]` — Appends UTF-8 string `contents` to `path`, creating the file if missing.
+- `fn is_file[P: AsPath](path: P) -> Result[bool, IoError] with(Fs)` — Returns whether `path` resolves to a regular file (follows symlinks).
+- `fn is_dir[P: AsPath](path: P) -> Result[bool, IoError] with(Fs)` — Returns whether `path` resolves to a directory (follows symlinks).
 - `effect Clock` *(prelude)* — Wall-clock and monotonic timer effect.
   - `Clock::now_ms() -> i64` — Returns current Unix wall-clock time in milliseconds.
   - `Clock::monotonic_ns() -> i64` — Returns a monotonic timestamp in nanoseconds.
@@ -807,18 +816,20 @@ available in the implicit Prelude. Controlled First-Argument ADL resolves `Strin
 
 Process arguments, environment variables, working directory, exit, and target info (`std::sys`).
 
-Effectful host operations (`args`, `env`, `exit`, `cwd`) require `with(Sys)`, and `cwd`
+Effectful host operations (`args`, `env`, `exit`, `cwd`, `temp_dir`) require `with(Sys)`, and `cwd`
 additionally requires `Failed[Error]` (`with(Sys, Failed[Error])`).
 Compile-time target queries (`os`, `arch`) are pure and require no effects.
 
 Import `Sys` via `use std::sys::Sys;` (calling `Sys::args()`, `Sys::exit(0i32)`, `Sys::os()`, etc.),
-selectively import functions via `use std::sys::{Sys, args, env, exit, cwd, os, arch};`, or call directly via `std::sys::*`.
+selectively import functions via `use std::sys::{Sys, args, env, exit, cwd, temp_dir, os, arch};`,
+or call directly via `std::sys::*`.
 
 - `effect Sys` — Host operating system and process control effect (`args`, `env`, `cwd`, `exit`).
 - `fn args() -> Vec[String] with(Sys)` — Returns the command-line arguments passed to the process starting at `argv[0]`.
 - `fn env(key: String) -> Option[String] with(Sys)` — Looks up environment variable `key`, returning `Some(val)` or `None`.
 - `fn exit(code: i32) -> ! with(Sys)` — Terminates the process immediately with exit status `code` (diverging `!`).
 - `fn cwd() -> String with(Sys, Failed[Error])` — Returns the current working directory, raising `Failed[Error]` on failure.
+- `fn temp_dir() -> String with(Sys)` — Returns the directory used for temporary files from the environment.
 - `fn os() -> String` — Returns the target OS name (`"linux"`, `"macos"`, `"windows"`, `"wasi"`).
 - `fn arch() -> String` — Returns the target CPU architecture name (`"x86_64"`, `"aarch64"`, `"wasm32"`).
 
