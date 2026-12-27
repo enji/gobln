@@ -431,12 +431,57 @@ fn fn_get_global(g: u32) -> Function {
   f
 }
 
-/// Free-list + bump linear-memory allocator `$alloc(size: i32) -> i32` (8-byte aligned, no WasmGC).
-/// Every block stores `[block_size: i32, next_free: i32]` in the 8 bytes immediately preceding `ptr`.
+/// Two-tier segregated free-list + bump linear-memory allocator (8-byte aligned, no WasmGC).
+///
+/// Header invariant: every allocated or free block stores its exact **payload size** (multiple of 8,
+/// `>= 8`, no flag bits) at `[ptr - 8]`, and free blocks store `next_free` (payload pointer or `0`)
+/// at `[ptr - 4]`.
+///
+/// Head table (lazily carved from `GLOBAL_HEAP_PTR` on the first allocation without affecting
+/// `GLOBAL_ALLOC_COUNT` / `GLOBAL_LIVE_ALLOCS`, never freed, anchored at `GLOBAL_FREE_LIST`):
+/// - `[table + 0]`: address-ordered large free list (`payload > 256`), with splitting,
+///   forward+backward coalescing, and bump-tail reclaim.
+/// - `[table + 4..132]`: 32 exact-size small bins (`payload = 8, 16, ..., 256`), O(1) LIFO,
+///   indexed directly as `[table + (payload >> 1)]` (since `payload` is a multiple of 8).
+/// - `[table + 132]`: `init_heap_floor` (saved `GLOBAL_HEAP_PTR` immediately after table init).
+const ALLOC_MAX_SMALL: i32 = 256;
+const ALLOC_LARGE_HEAD_OFF: i32 = 0;
+const ALLOC_HEAP_FLOOR_OFF: i32 = 132;
+const ALLOC_TABLE_BYTES: i32 = 144; // rounded up to a multiple of 8
+
+fn emit_grow_memory_for(f: &mut Function, end_local: u32, cur_bytes_local: u32) {
+  f.instruction(&Instruction::MemorySize(0));
+  f.instruction(&Instruction::I32Const(65536));
+  f.instruction(&Instruction::I32Mul);
+  f.instruction(&Instruction::LocalSet(cur_bytes_local));
+
+  f.instruction(&Instruction::LocalGet(end_local));
+  f.instruction(&Instruction::LocalGet(cur_bytes_local));
+  f.instruction(&Instruction::I32GtU);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  // pages = ((end - cur_bytes) - 1) / 65536 + 1 (overflow-safe since end > cur_bytes)
+  f.instruction(&Instruction::LocalGet(end_local));
+  f.instruction(&Instruction::LocalGet(cur_bytes_local));
+  f.instruction(&Instruction::I32Sub);
+  f.instruction(&Instruction::I32Const(1));
+  f.instruction(&Instruction::I32Sub);
+  f.instruction(&Instruction::I32Const(16));
+  f.instruction(&Instruction::I32ShrU);
+  f.instruction(&Instruction::I32Const(1));
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::MemoryGrow(0));
+  f.instruction(&Instruction::I32Const(-1));
+  f.instruction(&Instruction::I32Eq);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::Unreachable);
+  f.instruction(&Instruction::End);
+  f.instruction(&Instruction::End);
+}
+
 fn fn_alloc(_off: u32) -> Function {
   // param 0: size
-  // locals: 1=req, 2=prev, 3=cur, 4=next, 5=ptr, 6=end, 7=cur_bytes
-  let mut f = Function::new([(7, ValType::I32)]);
+  // locals: 1=req, 2=prev, 3=cur, 4=next, 5=ptr/rem_total, 6=end/rem_ptr, 7=cur_bytes, 8=tbl, 9=slot_or_sz
+  let mut f = Function::new([(9, ValType::I32)]);
 
   // req = max(8, (size + 7) & -8)
   f.instruction(&Instruction::LocalGet(0));
@@ -463,39 +508,153 @@ fn fn_alloc(_off: u32) -> Function {
   f.instruction(&Instruction::I32Add);
   f.instruction(&Instruction::GlobalSet(GLOBAL_LIVE_ALLOCS));
 
-  // Search free_list for first-fit block with block_size >= req
+  // Lazily allocate & zero-initialize the segregated head table (excluded from telemetry).
+  f.instruction(&Instruction::GlobalGet(GLOBAL_FREE_LIST));
+  f.instruction(&Instruction::LocalTee(8));
+  f.instruction(&Instruction::I32Eqz);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  // Align table start upward to 8 B: tbl = (heap_ptr + 7) & -8
+  f.instruction(&Instruction::GlobalGet(GLOBAL_HEAP_PTR));
+  f.instruction(&Instruction::I32Const(7));
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::I32Const(-8));
+  f.instruction(&Instruction::I32And);
+  f.instruction(&Instruction::LocalTee(8));
+  f.instruction(&Instruction::I32Const(ALLOC_TABLE_BYTES));
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::LocalTee(6));
+  f.instruction(&Instruction::LocalGet(8));
+  f.instruction(&Instruction::I32LtU);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::Unreachable);
+  f.instruction(&Instruction::End);
+  emit_grow_memory_for(&mut f, 6, 7);
+  f.instruction(&Instruction::LocalGet(8));
+  f.instruction(&Instruction::I32Const(0));
+  f.instruction(&Instruction::I32Const(ALLOC_TABLE_BYTES));
+  f.instruction(&Instruction::MemoryFill(0));
+  f.instruction(&Instruction::LocalGet(8));
+  f.instruction(&Instruction::LocalGet(6));
+  f.instruction(&Instruction::I32Store(ma(ALLOC_HEAP_FLOOR_OFF as u32, 2)));
+  f.instruction(&Instruction::LocalGet(6));
+  f.instruction(&Instruction::GlobalSet(GLOBAL_HEAP_PTR));
+  f.instruction(&Instruction::LocalGet(8));
+  f.instruction(&Instruction::GlobalSet(GLOBAL_FREE_LIST));
+  f.instruction(&Instruction::End);
+
+  // Tier A: exact-size small bins (payload 8..=256), O(1) LIFO pop; miss falls through to bump.
+  // slot_addr = tbl + (req >> 1)  (maps 8->+4, 16->+8, ..., 256->+128)
+  f.instruction(&Instruction::LocalGet(1));
+  f.instruction(&Instruction::I32Const(ALLOC_MAX_SMALL));
+  f.instruction(&Instruction::I32LeU);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::LocalGet(8));
+  f.instruction(&Instruction::LocalGet(1));
+  f.instruction(&Instruction::I32Const(1));
+  f.instruction(&Instruction::I32ShrU);
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::LocalTee(9));
+  f.instruction(&Instruction::I32Load(ma(0, 2)));
+  f.instruction(&Instruction::LocalTee(3));
+  f.instruction(&Instruction::If(BlockType::Empty));
+  // Pop cur: [slot_addr] = [cur - 4]; return cur
+  f.instruction(&Instruction::LocalGet(9));
+  f.instruction(&Instruction::LocalGet(3));
+  f.instruction(&Instruction::I32Const(4));
+  f.instruction(&Instruction::I32Sub);
+  f.instruction(&Instruction::I32Load(ma(0, 2)));
+  f.instruction(&Instruction::I32Store(ma(0, 2)));
+  f.instruction(&Instruction::LocalGet(3));
+  f.instruction(&Instruction::Return);
+  f.instruction(&Instruction::End);
+  f.instruction(&Instruction::Else);
+  // Tier B: large free list (payload > 256), first-fit with splitting.
   f.instruction(&Instruction::I32Const(0));
   f.instruction(&Instruction::LocalSet(2)); // prev = 0
-  f.instruction(&Instruction::GlobalGet(GLOBAL_FREE_LIST));
-  f.instruction(&Instruction::LocalSet(3)); // cur = $free_list
+  f.instruction(&Instruction::LocalGet(8));
+  f.instruction(&Instruction::I32Load(ma(ALLOC_LARGE_HEAD_OFF as u32, 2)));
+  f.instruction(&Instruction::LocalSet(3)); // cur = large_head
 
   f.instruction(&Instruction::Block(BlockType::Empty));
   f.instruction(&Instruction::Loop(BlockType::Empty));
   f.instruction(&Instruction::LocalGet(3));
   f.instruction(&Instruction::I32Eqz);
-  f.instruction(&Instruction::BrIf(1)); // break if cur == 0
+  f.instruction(&Instruction::BrIf(1));
 
-  // load next = [cur - 4]
+  // next = [cur - 4]; cur_sz = [cur - 8]
   f.instruction(&Instruction::LocalGet(3));
   f.instruction(&Instruction::I32Const(4));
   f.instruction(&Instruction::I32Sub);
   f.instruction(&Instruction::I32Load(ma(0, 2)));
   f.instruction(&Instruction::LocalSet(4));
 
-  // check [cur - 8] >= req
   f.instruction(&Instruction::LocalGet(3));
   f.instruction(&Instruction::I32Const(8));
   f.instruction(&Instruction::I32Sub);
   f.instruction(&Instruction::I32Load(ma(0, 2)));
+  f.instruction(&Instruction::LocalTee(9));
   f.instruction(&Instruction::LocalGet(1));
   f.instruction(&Instruction::I32GeU);
   f.instruction(&Instruction::If(BlockType::Empty));
-  // Unlink cur
+  // rem_total (local 5) = cur_sz - req. Split only when remainder payload (rem_total - 8) > ALLOC_MAX_SMALL.
+  f.instruction(&Instruction::LocalGet(9));
+  f.instruction(&Instruction::LocalGet(1));
+  f.instruction(&Instruction::I32Sub);
+  f.instruction(&Instruction::LocalTee(5));
+  f.instruction(&Instruction::I32Const(8 + ALLOC_MAX_SMALL));
+  f.instruction(&Instruction::I32GtU);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  // rem_ptr (local 6) = cur + req + 8; [rem_ptr - 8] = rem_total - 8; [rem_ptr - 4] = next
+  f.instruction(&Instruction::LocalGet(3));
+  f.instruction(&Instruction::LocalGet(1));
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::I32Const(8));
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::LocalTee(6));
+  f.instruction(&Instruction::I32Const(8));
+  f.instruction(&Instruction::I32Sub);
+  f.instruction(&Instruction::LocalGet(5));
+  f.instruction(&Instruction::I32Const(8));
+  f.instruction(&Instruction::I32Sub);
+  f.instruction(&Instruction::I32Store(ma(0, 2)));
+
+  f.instruction(&Instruction::LocalGet(6));
+  f.instruction(&Instruction::I32Const(4));
+  f.instruction(&Instruction::I32Sub);
+  f.instruction(&Instruction::LocalGet(4));
+  f.instruction(&Instruction::I32Store(ma(0, 2)));
+
+  // Replace cur with rem_ptr in list
   f.instruction(&Instruction::LocalGet(2));
   f.instruction(&Instruction::I32Eqz);
   f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::LocalGet(8));
+  f.instruction(&Instruction::LocalGet(6));
+  f.instruction(&Instruction::I32Store(ma(ALLOC_LARGE_HEAD_OFF as u32, 2)));
+  f.instruction(&Instruction::Else);
+  f.instruction(&Instruction::LocalGet(2));
+  f.instruction(&Instruction::I32Const(4));
+  f.instruction(&Instruction::I32Sub);
+  f.instruction(&Instruction::LocalGet(6));
+  f.instruction(&Instruction::I32Store(ma(0, 2)));
+  f.instruction(&Instruction::End);
+
+  // Shrink allocated block header to exact req
+  f.instruction(&Instruction::LocalGet(3));
+  f.instruction(&Instruction::I32Const(8));
+  f.instruction(&Instruction::I32Sub);
+  f.instruction(&Instruction::LocalGet(1));
+  f.instruction(&Instruction::I32Store(ma(0, 2)));
+  f.instruction(&Instruction::LocalGet(3));
+  f.instruction(&Instruction::Return);
+  f.instruction(&Instruction::Else);
+  // Hand out whole block without splitting (header keeps full cur_sz)
+  f.instruction(&Instruction::LocalGet(2));
+  f.instruction(&Instruction::I32Eqz);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::LocalGet(8));
   f.instruction(&Instruction::LocalGet(4));
-  f.instruction(&Instruction::GlobalSet(GLOBAL_FREE_LIST));
+  f.instruction(&Instruction::I32Store(ma(ALLOC_LARGE_HEAD_OFF as u32, 2)));
   f.instruction(&Instruction::Else);
   f.instruction(&Instruction::LocalGet(2));
   f.instruction(&Instruction::I32Const(4));
@@ -506,6 +665,7 @@ fn fn_alloc(_off: u32) -> Function {
   f.instruction(&Instruction::LocalGet(3));
   f.instruction(&Instruction::Return);
   f.instruction(&Instruction::End);
+  f.instruction(&Instruction::End);
 
   f.instruction(&Instruction::LocalGet(3));
   f.instruction(&Instruction::LocalSet(2));
@@ -514,42 +674,32 @@ fn fn_alloc(_off: u32) -> Function {
   f.instruction(&Instruction::Br(0));
   f.instruction(&Instruction::End);
   f.instruction(&Instruction::End);
+  f.instruction(&Instruction::End);
 
-  // Bump allocate: ptr = $heap_ptr + 8; end = ptr + req
+  // Bump allocate: ptr = $heap_ptr + 8; end = ptr + req (with unsigned overflow checks)
   f.instruction(&Instruction::GlobalGet(GLOBAL_HEAP_PTR));
   f.instruction(&Instruction::I32Const(8));
   f.instruction(&Instruction::I32Add);
   f.instruction(&Instruction::LocalTee(5));
-  f.instruction(&Instruction::LocalGet(1));
-  f.instruction(&Instruction::I32Add);
-  f.instruction(&Instruction::LocalSet(6));
-
-  // cur_bytes = memory.size * 65536
-  f.instruction(&Instruction::MemorySize(0));
-  f.instruction(&Instruction::I32Const(65536));
-  f.instruction(&Instruction::I32Mul);
-  f.instruction(&Instruction::LocalSet(7));
-
-  f.instruction(&Instruction::LocalGet(6));
-  f.instruction(&Instruction::LocalGet(7));
-  f.instruction(&Instruction::I32GtU);
-  f.instruction(&Instruction::If(BlockType::Empty));
-  f.instruction(&Instruction::LocalGet(6));
-  f.instruction(&Instruction::LocalGet(7));
-  f.instruction(&Instruction::I32Sub);
-  f.instruction(&Instruction::I32Const(65535));
-  f.instruction(&Instruction::I32Add);
-  f.instruction(&Instruction::I32Const(16));
-  f.instruction(&Instruction::I32ShrU);
-  f.instruction(&Instruction::MemoryGrow(0));
-  f.instruction(&Instruction::I32Const(-1));
-  f.instruction(&Instruction::I32Eq);
+  f.instruction(&Instruction::I32Const(8));
+  f.instruction(&Instruction::I32LtU);
   f.instruction(&Instruction::If(BlockType::Empty));
   f.instruction(&Instruction::Unreachable);
   f.instruction(&Instruction::End);
+
+  f.instruction(&Instruction::LocalGet(5));
+  f.instruction(&Instruction::LocalGet(1));
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::LocalTee(6));
+  f.instruction(&Instruction::LocalGet(5));
+  f.instruction(&Instruction::I32LtU);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::Unreachable);
   f.instruction(&Instruction::End);
 
-  // Store block_size at [ptr - 8]
+  emit_grow_memory_for(&mut f, 6, 7);
+
+  // Store payload size at [ptr - 8]
   f.instruction(&Instruction::LocalGet(5));
   f.instruction(&Instruction::I32Const(8));
   f.instruction(&Instruction::I32Sub);
@@ -563,9 +713,15 @@ fn fn_alloc(_off: u32) -> Function {
   f
 }
 
-/// Deterministic free `$free(ptr: i32)` pushing block onto `$free_list`.
+/// Deterministic free `$free(ptr: i32)`.
+/// Small blocks (`payload <= 256`) push onto their exact-size bin in O(1).
+/// Large blocks (`payload > 256`) insert into the address-ordered large list with forward +
+/// backward adjacent coalescing and bump-tail reclaim.
 fn fn_free(_off: u32) -> Function {
-  let mut f = Function::new([]);
+  // param 0: ptr
+  // locals:
+  //   1=tbl, 2=sz, 3=slot_addr, 4=prev_prev, 5=prev, 6=cur, 7=merged, 8=merged_sz, 9=merged_next, 10=unlink_pred
+  let mut f = Function::new([(10, ValType::I32)]);
   f.instruction(&Instruction::LocalGet(0));
   f.instruction(&Instruction::I32Eqz);
   f.instruction(&Instruction::If(BlockType::Empty));
@@ -577,15 +733,211 @@ fn fn_free(_off: u32) -> Function {
   f.instruction(&Instruction::I32Sub);
   f.instruction(&Instruction::GlobalSet(GLOBAL_LIVE_ALLOCS));
 
-  // [ptr - 4] = $free_list; $free_list = ptr
+  f.instruction(&Instruction::GlobalGet(GLOBAL_FREE_LIST));
+  f.instruction(&Instruction::LocalSet(1));
+
+  // sz = [ptr - 8]
+  f.instruction(&Instruction::LocalGet(0));
+  f.instruction(&Instruction::I32Const(8));
+  f.instruction(&Instruction::I32Sub);
+  f.instruction(&Instruction::I32Load(ma(0, 2)));
+  f.instruction(&Instruction::LocalTee(2));
+
+  // Tier A: small exact-size bin LIFO push (O(1)): slot_addr = tbl + (sz >> 1)
+  f.instruction(&Instruction::I32Const(ALLOC_MAX_SMALL));
+  f.instruction(&Instruction::I32LeU);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::LocalGet(1));
+  f.instruction(&Instruction::LocalGet(2));
+  f.instruction(&Instruction::I32Const(1));
+  f.instruction(&Instruction::I32ShrU);
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::LocalTee(3));
+  f.instruction(&Instruction::I32Load(ma(0, 2)));
+  f.instruction(&Instruction::LocalSet(6));
+
   f.instruction(&Instruction::LocalGet(0));
   f.instruction(&Instruction::I32Const(4));
   f.instruction(&Instruction::I32Sub);
-  f.instruction(&Instruction::GlobalGet(GLOBAL_FREE_LIST));
+  f.instruction(&Instruction::LocalGet(6));
   f.instruction(&Instruction::I32Store(ma(0, 2)));
 
+  f.instruction(&Instruction::LocalGet(3));
   f.instruction(&Instruction::LocalGet(0));
-  f.instruction(&Instruction::GlobalSet(GLOBAL_FREE_LIST));
+  f.instruction(&Instruction::I32Store(ma(0, 2)));
+  f.instruction(&Instruction::Return);
+  f.instruction(&Instruction::End);
+
+  // Tier B: walk address-ordered large free list until cur == 0 || cur >= ptr
+  f.instruction(&Instruction::I32Const(0));
+  f.instruction(&Instruction::LocalSet(4)); // prev_prev = 0
+  f.instruction(&Instruction::I32Const(0));
+  f.instruction(&Instruction::LocalSet(5)); // prev = 0
+  f.instruction(&Instruction::LocalGet(1));
+  f.instruction(&Instruction::I32Load(ma(ALLOC_LARGE_HEAD_OFF as u32, 2)));
+  f.instruction(&Instruction::LocalSet(6)); // cur = large_head
+
+  f.instruction(&Instruction::Block(BlockType::Empty));
+  f.instruction(&Instruction::Loop(BlockType::Empty));
+  f.instruction(&Instruction::LocalGet(6));
+  f.instruction(&Instruction::I32Eqz);
+  f.instruction(&Instruction::BrIf(1));
+  f.instruction(&Instruction::LocalGet(6));
+  f.instruction(&Instruction::LocalGet(0));
+  f.instruction(&Instruction::I32GeU);
+  f.instruction(&Instruction::BrIf(1));
+  f.instruction(&Instruction::LocalGet(5));
+  f.instruction(&Instruction::LocalSet(4)); // prev_prev = prev
+  f.instruction(&Instruction::LocalGet(6));
+  f.instruction(&Instruction::LocalSet(5)); // prev = cur
+  f.instruction(&Instruction::LocalGet(6));
+  f.instruction(&Instruction::I32Const(4));
+  f.instruction(&Instruction::I32Sub);
+  f.instruction(&Instruction::I32Load(ma(0, 2)));
+  f.instruction(&Instruction::LocalSet(6)); // cur = [cur - 4]
+  f.instruction(&Instruction::Br(0));
+  f.instruction(&Instruction::End);
+  f.instruction(&Instruction::End);
+
+  // Step 1: Forward coalesce with cur if ptr + sz + 8 == cur
+  f.instruction(&Instruction::LocalGet(6));
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::LocalGet(0));
+  f.instruction(&Instruction::LocalGet(2));
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::I32Const(8));
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::LocalGet(6));
+  f.instruction(&Instruction::I32Eq);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::LocalGet(2));
+  f.instruction(&Instruction::I32Const(8));
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::LocalGet(6));
+  f.instruction(&Instruction::I32Const(8));
+  f.instruction(&Instruction::I32Sub);
+  f.instruction(&Instruction::I32Load(ma(0, 2)));
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::LocalSet(2));
+  // [ptr - 8] = sz
+  f.instruction(&Instruction::LocalGet(0));
+  f.instruction(&Instruction::I32Const(8));
+  f.instruction(&Instruction::I32Sub);
+  f.instruction(&Instruction::LocalGet(2));
+  f.instruction(&Instruction::I32Store(ma(0, 2)));
+  // cur = [cur - 4]
+  f.instruction(&Instruction::LocalGet(6));
+  f.instruction(&Instruction::I32Const(4));
+  f.instruction(&Instruction::I32Sub);
+  f.instruction(&Instruction::I32Load(ma(0, 2)));
+  f.instruction(&Instruction::LocalSet(6));
+  f.instruction(&Instruction::End);
+  f.instruction(&Instruction::End);
+
+  // Step 2: Backward coalesce with prev if prev != 0 && prev + [prev - 8] + 8 == ptr
+  f.instruction(&Instruction::LocalGet(0));
+  f.instruction(&Instruction::LocalSet(7)); // merged = ptr
+  f.instruction(&Instruction::LocalGet(2));
+  f.instruction(&Instruction::LocalSet(8)); // merged_sz = sz
+  f.instruction(&Instruction::LocalGet(6));
+  f.instruction(&Instruction::LocalSet(9)); // merged_next = cur
+  f.instruction(&Instruction::LocalGet(5));
+  f.instruction(&Instruction::LocalSet(10)); // unlink_pred = prev
+
+  f.instruction(&Instruction::LocalGet(5));
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::LocalGet(5));
+  f.instruction(&Instruction::LocalGet(5));
+  f.instruction(&Instruction::I32Const(8));
+  f.instruction(&Instruction::I32Sub);
+  f.instruction(&Instruction::I32Load(ma(0, 2)));
+  f.instruction(&Instruction::LocalTee(3));
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::I32Const(8));
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::LocalGet(0));
+  f.instruction(&Instruction::I32Eq);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  // Merge into prev
+  f.instruction(&Instruction::LocalGet(3));
+  f.instruction(&Instruction::I32Const(8));
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::LocalGet(2));
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::LocalTee(8));
+  f.instruction(&Instruction::LocalSet(3));
+  f.instruction(&Instruction::LocalGet(5));
+  f.instruction(&Instruction::I32Const(8));
+  f.instruction(&Instruction::I32Sub);
+  f.instruction(&Instruction::LocalGet(8));
+  f.instruction(&Instruction::I32Store(ma(0, 2)));
+  f.instruction(&Instruction::LocalGet(5));
+  f.instruction(&Instruction::I32Const(4));
+  f.instruction(&Instruction::I32Sub);
+  f.instruction(&Instruction::LocalGet(6));
+  f.instruction(&Instruction::I32Store(ma(0, 2)));
+  f.instruction(&Instruction::LocalGet(5));
+  f.instruction(&Instruction::LocalSet(7)); // merged = prev
+  f.instruction(&Instruction::LocalGet(4));
+  f.instruction(&Instruction::LocalSet(10)); // unlink_pred = prev_prev
+  f.instruction(&Instruction::Else);
+  // Link ptr after prev
+  f.instruction(&Instruction::LocalGet(0));
+  f.instruction(&Instruction::I32Const(4));
+  f.instruction(&Instruction::I32Sub);
+  f.instruction(&Instruction::LocalGet(6));
+  f.instruction(&Instruction::I32Store(ma(0, 2)));
+  f.instruction(&Instruction::LocalGet(5));
+  f.instruction(&Instruction::I32Const(4));
+  f.instruction(&Instruction::I32Sub);
+  f.instruction(&Instruction::LocalGet(0));
+  f.instruction(&Instruction::I32Store(ma(0, 2)));
+  f.instruction(&Instruction::End);
+  f.instruction(&Instruction::Else);
+  // Link ptr at head
+  f.instruction(&Instruction::LocalGet(0));
+  f.instruction(&Instruction::I32Const(4));
+  f.instruction(&Instruction::I32Sub);
+  f.instruction(&Instruction::LocalGet(6));
+  f.instruction(&Instruction::I32Store(ma(0, 2)));
+  f.instruction(&Instruction::LocalGet(1));
+  f.instruction(&Instruction::LocalGet(0));
+  f.instruction(&Instruction::I32Store(ma(ALLOC_LARGE_HEAD_OFF as u32, 2)));
+  f.instruction(&Instruction::End);
+
+  // Step 3: Bump-tail reclaim if merged block ends exactly at GLOBAL_HEAP_PTR
+  f.instruction(&Instruction::LocalGet(7));
+  f.instruction(&Instruction::LocalGet(8));
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::GlobalGet(GLOBAL_HEAP_PTR));
+  f.instruction(&Instruction::I32Eq);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::LocalGet(7));
+  f.instruction(&Instruction::I32Const(8));
+  f.instruction(&Instruction::I32Sub);
+  f.instruction(&Instruction::LocalTee(3)); // new_heap = merged - 8
+  f.instruction(&Instruction::LocalGet(1));
+  f.instruction(&Instruction::I32Load(ma(ALLOC_HEAP_FLOOR_OFF as u32, 2)));
+  f.instruction(&Instruction::I32GeU);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::LocalGet(10));
+  f.instruction(&Instruction::I32Eqz);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::LocalGet(1));
+  f.instruction(&Instruction::LocalGet(9));
+  f.instruction(&Instruction::I32Store(ma(ALLOC_LARGE_HEAD_OFF as u32, 2)));
+  f.instruction(&Instruction::Else);
+  f.instruction(&Instruction::LocalGet(10));
+  f.instruction(&Instruction::I32Const(4));
+  f.instruction(&Instruction::I32Sub);
+  f.instruction(&Instruction::LocalGet(9));
+  f.instruction(&Instruction::I32Store(ma(0, 2)));
+  f.instruction(&Instruction::End);
+  f.instruction(&Instruction::LocalGet(3));
+  f.instruction(&Instruction::GlobalSet(GLOBAL_HEAP_PTR));
+  f.instruction(&Instruction::End);
+  f.instruction(&Instruction::End);
+
   f.instruction(&Instruction::End);
   f
 }
@@ -608,34 +960,19 @@ fn fn_stack_alloc(_off: u32) -> Function {
   f
 }
 
-/// Byte copy `$memcpy(dst: i32, src: i32, len: i32)`.
+/// Bulk memory copy `$memcpy(dst: i32, src: i32, len: i32)` via Wasm `memory.copy`.
 fn fn_memcpy(_off: u32) -> Function {
-  // params: 0=dst, 1=src, 2=len; local 3=i
-  let mut f = Function::new([(1, ValType::I32)]);
-  f.instruction(&Instruction::I32Const(0));
-  f.instruction(&Instruction::LocalSet(3));
-  f.instruction(&Instruction::Block(BlockType::Empty));
-  f.instruction(&Instruction::Loop(BlockType::Empty));
-  f.instruction(&Instruction::LocalGet(3));
+  // params: 0=dst, 1=src, 2=len
+  let mut f = Function::new([]);
   f.instruction(&Instruction::LocalGet(2));
-  f.instruction(&Instruction::I32GeU);
-  f.instruction(&Instruction::BrIf(1));
-
+  f.instruction(&Instruction::If(BlockType::Empty));
   f.instruction(&Instruction::LocalGet(0));
-  f.instruction(&Instruction::LocalGet(3));
-  f.instruction(&Instruction::I32Add);
   f.instruction(&Instruction::LocalGet(1));
-  f.instruction(&Instruction::LocalGet(3));
-  f.instruction(&Instruction::I32Add);
-  f.instruction(&Instruction::I32Load8U(ma(0, 0)));
-  f.instruction(&Instruction::I32Store8(ma(0, 0)));
-
-  f.instruction(&Instruction::LocalGet(3));
-  f.instruction(&Instruction::I32Const(1));
-  f.instruction(&Instruction::I32Add);
-  f.instruction(&Instruction::LocalSet(3));
-  f.instruction(&Instruction::Br(0));
-  f.instruction(&Instruction::End);
+  f.instruction(&Instruction::LocalGet(2));
+  f.instruction(&Instruction::MemoryCopy {
+    src_mem: 0,
+    dst_mem: 0,
+  });
   f.instruction(&Instruction::End);
   f.instruction(&Instruction::End);
   f
