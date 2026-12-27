@@ -358,6 +358,8 @@ declare void @gob_console_println(ptr readonly)
 declare void @gob_console_eprint(ptr readonly)
 declare void @gob_console_eprintln(ptr readonly)
 declare ptr @gob_console_read_line()
+declare ptr @gob_console_read_line_opt()
+declare void @gob_console_flush()
 declare i32 @gob_fs_read_to_string(ptr readonly, ptr)
 declare i32 @gob_fs_read(ptr readonly, ptr)
 declare i32 @gob_fs_write(ptr readonly, ptr readonly, ptr)
@@ -4532,6 +4534,36 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
         if let Some(d) = dst {
           self.store_local(ir_fn, d, &t);
         }
+      }
+      HostOp::ConsoleReadLineOpt => {
+        let s = self.tmp();
+        let _ = writeln!(self.out, "  {s} = call ptr @gob_console_read_line_opt()");
+        let eid = aux_enum_id.expect("Option[String] enum");
+        let is_null = self.tmp();
+        let none_lbl = self.label("readline_none");
+        let some_lbl = self.label("readline_some");
+        let done_lbl = self.label("readline_done");
+        let res_alloca = self.tmp();
+        let _ = writeln!(self.out, "  {res_alloca} = alloca ptr, align 8");
+        let _ = writeln!(self.out, "  {is_null} = icmp eq ptr {s}, null");
+        let _ = writeln!(self.out, "  br i1 {is_null}, label %{none_lbl}, label %{some_lbl}");
+        let _ = writeln!(self.out, "{none_lbl}:");
+        let none_v = self.emit_alloc_enum(eid, OPTION_TAG_NONE, None);
+        let _ = writeln!(self.out, "  store ptr {none_v}, ptr {res_alloca}");
+        let _ = writeln!(self.out, "  br label %{done_lbl}");
+        let _ = writeln!(self.out, "{some_lbl}:");
+        let some_v = self.emit_alloc_enum(eid, OPTION_TAG_SOME, Some((&s, IrType::StringPtr)));
+        let _ = writeln!(self.out, "  store ptr {some_v}, ptr {res_alloca}");
+        let _ = writeln!(self.out, "  br label %{done_lbl}");
+        let _ = writeln!(self.out, "{done_lbl}:");
+        if let Some(d) = dst {
+          let r = self.tmp();
+          let _ = writeln!(self.out, "  {r} = load ptr, ptr {res_alloca}");
+          self.store_local(ir_fn, d, &r);
+        }
+      }
+      HostOp::ConsoleFlush => {
+        let _ = writeln!(self.out, "  call void @gob_console_flush()");
       }
       HostOp::FsReadToString | HostOp::FsRead | HostOp::FsReadDir => {
         let fn_sym = match op {

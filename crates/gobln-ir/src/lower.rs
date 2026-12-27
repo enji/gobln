@@ -790,6 +790,25 @@ impl ModuleLowerer {
           None,
           None,
         ),
+        {
+          let opt_str_eid = self.intern_option_enum(IrType::StringPtr);
+          self.make_host_op_fn(
+            "__gob_host_Console_read_line_opt",
+            &[],
+            IrType::EnumPtr(opt_str_eid),
+            HostOp::ConsoleReadLineOpt,
+            Some(opt_str_eid),
+            None,
+          )
+        },
+        self.make_host_op_fn(
+          "__gob_host_Console_flush",
+          &[],
+          IrType::Unit,
+          HostOp::ConsoleFlush,
+          None,
+          None,
+        ),
       ],
       "Fs" => {
         let io_err_sid = self.io_error_sid.expect("IoError struct must exist when Fs effect is used");

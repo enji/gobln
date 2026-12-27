@@ -536,7 +536,9 @@ Direct-style I/O effects backed by WASI Preview 1 and native runtime bindings.
   - `Console::println(msg: String)` — Writes `msg` to standard output followed by a newline.
   - `Console::eprint(msg: String)` — Writes `msg` to standard error without a trailing newline.
   - `Console::eprintln(msg: String)` — Writes `msg` to standard error followed by a newline.
-  - `Console::read_line() -> String` — Reads one line from standard input.
+  - `Console::read_line() -> String` — Reads one line from standard input, stripping trailing `\n` or `\r\n`.
+  - `Console::read_line_opt() -> Option[String]` — Reads one line from standard input, returning `None` on immediate EOF.
+  - `Console::flush()` — Flushes standard output (no-op on unbuffered Core Wasm).
 - `effect Fs` *(prelude)* — File system access effect aligned with Rust `std::fs`.
   - `Fs::read_to_string(path: Path) -> Result[String, IoError]` — Reads a UTF-8 file at `path` into a `String`.
   - `Fs::read(path: Path) -> Result[Vec[u8], IoError]` — Reads all raw bytes of the file at `path`.

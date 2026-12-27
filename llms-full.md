@@ -422,6 +422,8 @@ fn main() with(Console) {
   - `Console::eprint(msg: String)`
   - `Console::eprintln(msg: String)`
   - `Console::read_line() -> String`
+  - `Console::read_line_opt() -> Option[String]`
+  - `Console::flush()`
 - `effect Fs`
   - `Fs::read_to_string(path: Path) -> Result[String, IoError]`
   - `Fs::read(path: Path) -> Result[Vec[u8], IoError]`

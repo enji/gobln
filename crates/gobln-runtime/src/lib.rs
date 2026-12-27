@@ -3032,27 +3032,52 @@ pub extern "C" fn gob_console_eprintln(s: *const u8) {
   let _ = err.flush();
 }
 
-#[unsafe(no_mangle)]
-pub extern "C" fn gob_console_read_line() -> *mut u8 {
+fn read_line_raw_bytes(op_name: &str) -> Option<Vec<u8>> {
   use std::io::BufRead as _;
   let mut buf = Vec::new();
-  if let Err(err) = std::io::stdin().lock().read_until(b'\n', &mut buf) {
-    let msg = format!("panic: I/O error in Console::read_line(): {err}\n");
-    drop(buf);
-    write_stderr_and_exit(msg.as_ptr(), msg.len() as i64, 102);
-  }
-  if buf.last() == Some(&b'\n') {
-    buf.pop();
-    if buf.last() == Some(&b'\r') {
-      buf.pop();
+  match std::io::stdin().lock().read_until(b'\n', &mut buf) {
+    Ok(0) => None,
+    Ok(_) => {
+      if buf.last() == Some(&b'\n') {
+        buf.pop();
+        if buf.last() == Some(&b'\r') {
+          buf.pop();
+        }
+      }
+      if std::str::from_utf8(&buf).is_err() {
+        drop(buf);
+        let msg = format!("panic: invalid UTF-8 in {op_name}\n");
+        write_stderr_and_exit(msg.as_ptr(), msg.len() as i64, 102);
+      }
+      Some(buf)
+    }
+    Err(err) => {
+      let msg = format!("panic: I/O error in {op_name}: {err}\n");
+      drop(buf);
+      write_stderr_and_exit(msg.as_ptr(), msg.len() as i64, 102);
     }
   }
-  if std::str::from_utf8(&buf).is_err() {
-    drop(buf);
-    let msg = b"panic: invalid UTF-8 in Console::read_line()\n";
-    write_stderr_and_exit(msg.as_ptr(), msg.len() as i64, 102);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_console_read_line() -> *mut u8 {
+  match read_line_raw_bytes("Console::read_line()") {
+    Some(buf) => alloc_string_from_bytes(&buf),
+    None => alloc_string_from_bytes(&[]),
   }
-  alloc_string_from_bytes(&buf)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_console_read_line_opt() -> *mut u8 {
+  match read_line_raw_bytes("Console::read_line_opt()") {
+    Some(buf) => alloc_string_from_bytes(&buf),
+    None => ptr::null_mut(),
+  }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_console_flush() {
+  let _ = std::io::stdout().lock().flush();
 }
 
 #[unsafe(no_mangle)]

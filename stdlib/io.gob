@@ -28,8 +28,16 @@ effect Console {
   fn eprint(msg: String);
   /// Writes `msg` to standard error followed by a newline.
   fn eprintln(msg: String);
-  /// Reads one line from standard input.
+  /// Reads one line from standard input, stripping trailing `\n` or `\r\n`.
+  ///
+  /// Returns `""` on EOF and traps on invalid UTF-8.
   fn read_line() -> String;
+  /// Reads one line from standard input, returning `None` on immediate EOF.
+  ///
+  /// Returns `Some("")` for an empty line, strips trailing `\n` or `\r\n`, and traps on invalid UTF-8.
+  fn read_line_opt() -> Option[String];
+  /// Flushes standard output (no-op on unbuffered Core Wasm).
+  fn flush();
 }
 
 /// File system access effect aligned with Rust `std::fs`.

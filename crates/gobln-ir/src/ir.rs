@@ -1334,6 +1334,8 @@ pub enum HostOp {
   ConsoleEprint,
   ConsoleEprintln,
   ConsoleReadLine,
+  ConsoleReadLineOpt,
+  ConsoleFlush,
   FsReadToString,
   FsRead,
   FsWrite,

@@ -235,6 +235,8 @@ fn main() with(Console) {
       resume(())
     },
     Console::read_line() -> resume(""),
+    Console::read_line_opt() -> resume(None),
+    Console::flush() -> resume(()),
   };
   Console::println("intercepted:{result}");
 }
@@ -409,6 +411,8 @@ fn emit_intercepted() {
     Console::eprint(_) -> resume(()),
     Console::eprintln(_) -> resume(()),
     Console::read_line() -> resume(""),
+    Console::read_line_opt() -> resume(None),
+    Console::flush() -> resume(()),
   };
 }
 

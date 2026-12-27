@@ -580,4 +580,147 @@ fn e2e_console_read_line_effect_checks() {
   let ast_ok = gobln::parse_source("with_io.gob", with_io).expect("parse");
   gobln::check_program("with_io.gob", with_io, &ast_ok)
     .expect("Console::read_line under with(Io) must typecheck");
+
+  // Stage 1: Console::read_line_opt() and Console::flush() also require Console / Io.
+  for (name, body) in [
+    ("read_line_opt", "fn f() -> Option[String] { Console::read_line_opt() }\nfn main() {}"),
+    ("flush", "fn f() { Console::flush(); }\nfn main() {}"),
+  ] {
+    let ast = gobln::parse_source(name, body).expect("parse");
+    let errs = gobln::check_program(name, body, &ast)
+      .expect_err(&format!("{name} without Console/Io must fail"));
+    assert!(
+      errs.iter().any(|e| e.error_code == E0201_EFFECT_MISMATCH),
+      "{name} expected E0201_EFFECT_MISMATCH, got: {errs:?}"
+    );
+  }
+}
+
+#[test]
+fn e2e_console_read_line_opt_and_flush_all_runners() {
+  let dir = TempDirGuard::new("opt_and_flush");
+  let src = r#"
+fn fmt_opt(o: Option[String]) -> String {
+  match o {
+    Some(s) -> "Some({s.len()}:[{s}])",
+    None -> "None",
+  }
+}
+
+fn main() with(Console) {
+  Console::print("p> ");
+  Console::flush();
+  let o1 = Console::read_line_opt();
+  let o2 = Console::read_line_opt();
+  let o3 = Console::read_line_opt();
+  let o4 = Console::read_line_opt();
+  Console::println("{fmt_opt(o1)}|{fmt_opt(o2)}|{fmt_opt(o3)}|{fmt_opt(o4)}");
+}
+"#;
+  let (src_path, native_path, wasm_path) = build_fixture(dir.path(), "opt_shapes", src);
+  let gob = gob_binary();
+  let engine = Engine::default();
+  let (wasm_mod, cwasm_mod) = compile_cwasm_module(&engine, &wasm_path, &dir.path().join("opt_shapes.cwasm"));
+
+  let cases: [(&str, &[u8], &[u8]); 3] = [
+    ("immediate_eof", b"", b"p> None|None|None|None\n"),
+    ("empty_line_then_eof", b"\n", b"p> Some(0:[])|None|None|None\n"),
+    ("crlf_empty_last_eof", b"a\r\n\r\nlast", b"p> Some(1:[a])|Some(0:[])|Some(4:[last])|None\n"),
+  ];
+  for (name, input, expected) in cases {
+    let (c, o, e) = run_cmd_with_stdin(&native_path, &[], input);
+    assert_eq!(c, Some(0), "{name} native stderr={}", String::from_utf8_lossy(&e));
+    assert_eq!(o.as_slice(), expected, "{name} native stdout mismatch");
+    assert!(e.is_empty());
+
+    let (c, o, e) = run_cmd_with_stdin(gob, &["run", "--target", "wasi", "--no-cache", src_path.to_str().unwrap()], input);
+    assert_eq!(c, Some(0), "{name} gob wasi stderr={}", String::from_utf8_lossy(&e));
+    assert_eq!(o.as_slice(), expected, "{name} gob wasi stdout mismatch");
+    assert!(e.is_empty());
+
+    let w = run_wasm_with_stdin(&engine, &wasm_mod, input);
+    assert!(w.outcome.is_ok(), "{name} wasm trapped: {:?}", w.outcome);
+    assert_eq!(w.stdout.as_slice(), expected, "{name} wasm stdout mismatch");
+    assert!(w.stderr.is_empty());
+    assert_eq!(w.live_allocs, 0, "{name} wasm leaked allocs");
+
+    let cw = run_wasm_with_stdin(&engine, &cwasm_mod, input);
+    assert!(cw.outcome.is_ok(), "{name} cwasm trapped: {:?}", cw.outcome);
+    assert_eq!(cw.stdout.as_slice(), expected, "{name} cwasm stdout mismatch");
+    assert!(cw.stderr.is_empty());
+    assert_eq!(cw.live_allocs, 0, "{name} cwasm leaked allocs");
+  }
+
+  // Interleaving: print("prompt: ") -> Console::flush() -> read_line_opt() -> read_line().
+  let mix_src = r#"
+fn main() with(Console) {
+  Console::print("prompt: ");
+  Console::flush();
+  let first = match Console::read_line_opt() {
+    Some(s) -> s,
+    None -> "<eof>",
+  };
+  let second = Console::read_line();
+  Console::println("1=[{first}] 2=[{second}]");
+}
+"#;
+  let (m_src, m_nat, m_wasm) = build_fixture(dir.path(), "opt_mix", mix_src);
+  let (m_wmod, m_cmod) = compile_cwasm_module(&engine, &m_wasm, &dir.path().join("opt_mix.cwasm"));
+  let m_in = b"hello\nworld\n";
+  let m_exp = b"prompt: 1=[hello] 2=[world]\n";
+  let (c, o, e) = run_cmd_with_stdin(&m_nat, &[], m_in);
+  assert_eq!(c, Some(0), "opt_mix native stderr={}", String::from_utf8_lossy(&e));
+  assert_eq!(o.as_slice(), m_exp);
+  let (c, o, e) = run_cmd_with_stdin(gob, &["run", "--target", "wasi", "--no-cache", m_src.to_str().unwrap()], m_in);
+  assert_eq!(c, Some(0), "opt_mix gob wasi stderr={}", String::from_utf8_lossy(&e));
+  assert_eq!(o.as_slice(), m_exp);
+  let mw = run_wasm_with_stdin(&engine, &m_wmod, m_in);
+  assert!(mw.outcome.is_ok() && mw.stdout.as_slice() == m_exp && mw.live_allocs == 0);
+  let mcw = run_wasm_with_stdin(&engine, &m_cmod, m_in);
+  assert!(mcw.outcome.is_ok() && mcw.stdout.as_slice() == m_exp && mcw.live_allocs == 0);
+
+  // Invalid UTF-8 via Console::read_line_opt() (mid-line AND after dropping valid line 1).
+  let bad_src = r#"
+fn read_first_len() -> usize with(Console) {
+  match Console::read_line_opt() {
+    Some(s) -> s.len(),
+    None -> 0usize,
+  }
+}
+
+fn main() with(Console) {
+  let n = read_first_len();
+  Console::println("first_len={n}");
+  let _ = Console::read_line_opt();
+}
+"#;
+  let (b_src, b_nat, b_wasm) = build_fixture(dir.path(), "opt_bad", bad_src);
+  let (b_wmod, b_cmod) = compile_cwasm_module(&engine, &b_wasm, &dir.path().join("opt_bad.cwasm"));
+
+  for (name, input, exp_out) in [
+    ("opt_mid_line_invalid", b"ab\x80cd\n".as_slice(), b"".as_slice()),
+    ("opt_second_line_invalid", b"ok\n\xff\xfe\n".as_slice(), b"first_len=2\n".as_slice()),
+  ] {
+    let (code, out, err) = run_cmd_with_stdin(&b_nat, &[], input);
+    assert_ne!(code, Some(0), "{name} native unexpectedly succeeded");
+    assert_eq!(out.as_slice(), exp_out);
+    assert!(String::from_utf8_lossy(&err).contains("invalid UTF-8"), "{name} native err={}", String::from_utf8_lossy(&err));
+
+    let (code, out, err) = run_cmd_with_stdin(gob, &["run", "--target", "wasi", "--no-cache", b_src.to_str().unwrap()], input);
+    assert_ne!(code, Some(0), "{name} gob wasi unexpectedly succeeded");
+    assert_eq!(out.as_slice(), exp_out);
+    assert!(String::from_utf8_lossy(&err).contains("invalid UTF-8"), "{name} gob wasi err={}", String::from_utf8_lossy(&err));
+
+    let w = run_wasm_with_stdin(&engine, &b_wmod, input);
+    assert!(w.outcome.is_err(), "{name} wasm unexpectedly succeeded");
+    assert_eq!(w.stdout.as_slice(), exp_out);
+    assert!(String::from_utf8_lossy(&w.stderr).contains("invalid UTF-8"));
+    assert_eq!(w.live_allocs, 1, "{name} wasm leaked read_line_opt allocs");
+
+    let cw = run_wasm_with_stdin(&engine, &b_cmod, input);
+    assert!(cw.outcome.is_err(), "{name} cwasm unexpectedly succeeded");
+    assert_eq!(cw.stdout.as_slice(), exp_out);
+    assert!(String::from_utf8_lossy(&cw.stderr).contains("invalid UTF-8"));
+    assert_eq!(cw.live_allocs, 1, "{name} cwasm leaked read_line_opt allocs");
+  }
 }

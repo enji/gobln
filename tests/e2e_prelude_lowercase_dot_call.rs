@@ -103,6 +103,8 @@ fn intercepted() -> String {
     Console::eprint(_) -> resume(()),
     Console::eprintln(_) -> resume(()),
     Console::read_line() -> resume(""),
+    Console::read_line_opt() -> resume(None),
+    Console::flush() -> resume(()),
   }
 }
 
