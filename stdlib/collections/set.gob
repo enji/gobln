@@ -1,6 +1,6 @@
 //! Deterministic, GC-free FBIP flat hash set (`Set[T]`).
 //!
-//! `set.*` operations are available in the implicit Prelude and via Controlled
+//! `set::*` operations are available in the implicit Prelude and via Controlled
 //! First-Argument ADL on `Set[T]`. Import the type with
 //! `use std::collections::set::Set;`. `len(s)` and `is_empty(s)` also work as
 //! Prelude free functions.
@@ -24,6 +24,13 @@ builtin fn len[T](s: Set[T]) -> usize;
 ///
 /// # FBIP
 /// Updates in-place when `s` is uniquely owned (`rc == 1`).
+///
+/// # Examples
+/// ```gobln
+/// let s = set::new[i64]().insert(1).insert(1).insert(2);
+/// assert_eq(s.len(), 2usize);
+/// assert(s.contains(2));
+/// ```
 builtin fn insert[T: Eq + Hash](s: Set[T], x: T) -> Set[T];
 
 /// Returns `true` if `s` contains `x`.
@@ -51,16 +58,37 @@ builtin fn to_vec[T](s: Set[T]) -> Vec[T];
 ///
 /// # FBIP
 /// Reuses `a` in-place when uniquely owned (`rc == 1`).
+///
+/// # Examples
+/// ```gobln
+/// let a = set::new[i64]().insert(1);
+/// let b = set::new[i64]().insert(2);
+/// assert_eq(a.union(b).len(), 2usize);
+/// ```
 builtin fn union[T: Eq + Hash](a: Set[T], b: Set[T]) -> Set[T];
 
 /// Returns the intersection of sets `a` and `b`.
 ///
 /// # Complexity
 /// `O(min(|a|, |b|))` average.
+///
+/// # Examples
+/// ```gobln
+/// let a = set::new[i64]().insert(1).insert(2);
+/// let b = set::new[i64]().insert(2).insert(3);
+/// assert_eq(a.intersection(b).to_vec(), [2]);
+/// ```
 builtin fn intersection[T: Eq + Hash](a: Set[T], b: Set[T]) -> Set[T];
 
 /// Returns the elements in `a` that are not present in `b`.
 ///
 /// # FBIP
 /// Reuses `a` in-place when uniquely owned (`rc == 1`).
+///
+/// # Examples
+/// ```gobln
+/// let a = set::new[i64]().insert(1).insert(2);
+/// let b = set::new[i64]().insert(2).insert(3);
+/// assert_eq(a.difference(b).to_vec(), [1]);
+/// ```
 builtin fn difference[T: Eq + Hash](a: Set[T], b: Set[T]) -> Set[T];

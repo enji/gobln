@@ -4,6 +4,8 @@
 //! All `BitSet` operations also work via Controlled First-Argument ADL
 //! (e.g., `bs.set(3usize).count_ones()`).
 
+use std::math;
+
 /// Dense fixed-length bitset backed by `Vec[u64]` with zero-masked trailing bits.
 ///
 /// # Examples
@@ -16,25 +18,6 @@
 /// assert_eq(bs.next_set_bit(1usize), Some(64usize));
 /// ```
 type BitSet = (words: Vec[u64], len: usize);
-
-fn _popcount_u64(x: u64) -> usize {
-  let a = x - ((x >> 1u64) & 0x5555_5555_5555_5555u64);
-  let b = (a & 0x3333_3333_3333_3333u64) + ((a >> 2u64) & 0x3333_3333_3333_3333u64);
-  let c = (b + (b >> 4u64)) & 0x0F0F_0F0F_0F0F_0F0Fu64;
-  let d = c + (c >> 8u64);
-  let e = d + (d >> 16u64);
-  let f = e + (e >> 32u64);
-  (f & 0x7Fu64) as usize
-}
-
-fn _ctz_u64(x: u64) -> usize {
-  let (v1, n1) = if (x & 0x0000_0000_FFFF_FFFFu64) == 0u64 { (x >> 32u64, 32usize) } else { (x, 0usize) };
-  let (v2, n2) = if (v1 & 0x0000_0000_0000_FFFFu64) == 0u64 { (v1 >> 16u64, n1 + 16usize) } else { (v1, n1) };
-  let (v3, n3) = if (v2 & 0x0000_0000_0000_00FFu64) == 0u64 { (v2 >> 8u64, n2 + 8usize) } else { (v2, n2) };
-  let (v4, n4) = if (v3 & 0x0000_0000_0000_000Fu64) == 0u64 { (v3 >> 4u64, n3 + 4usize) } else { (v3, n3) };
-  let (v5, n5) = if (v4 & 0x0000_0000_0000_0003u64) == 0u64 { (v4 >> 2u64, n4 + 2usize) } else { (v4, n4) };
-  if (v5 & 1u64) == 0u64 { n5 + 1usize } else { n5 }
-}
 
 /// Allocates a zero-initialized fixed-length `BitSet` of bit width `len`.
 ///
@@ -145,9 +128,9 @@ fn toggle(bs: BitSet, idx: usize) -> BitSet
 /// Counts the number of `1` bits in `bs`.
 ///
 /// # Complexity
-/// `O(len / 64)` using SWAR `u64` popcount.
+/// `O(len / 64)` using hardware `math::popcount`.
 fn count_ones(bs: BitSet) -> usize {
-  bs.words.fold(0usize, |acc, w| acc + _popcount_u64(w))
+  bs.words.fold(0usize, |acc, w| acc + (math::popcount(w) as usize))
 }
 
 /// Counts the number of `0` bits in `bs`.
@@ -175,7 +158,7 @@ fn next_set_bit(bs: BitSet, from: usize) -> Option[usize] {
       let w0 = bs.words[wi];
       let w = if wi == start_word { w0 & first_mask } else { w0 };
       if w != 0u64 {
-        Stop(Option::Some(wi * 64usize + _ctz_u64(w)))
+        Stop(Option::Some(wi * 64usize + (math::trailing_zeros(w) as usize)))
       } else {
         Continue(none)
       }
@@ -200,7 +183,7 @@ fn next_clear_bit(bs: BitSet, from: usize) -> Option[usize] {
       let inv = ~bs.words[wi];
       let w = if wi == start_word { inv & first_mask } else { inv };
       if w != 0u64 {
-        let idx = wi * 64usize + _ctz_u64(w);
+        let idx = wi * 64usize + (math::trailing_zeros(w) as usize);
         if idx < bs.len {
           Stop(Option::Some(idx))
         } else {

@@ -47,6 +47,12 @@ builtin fn get[T](xs: Vec[T], idx: usize) -> Option[T];
 ///
 /// # FBIP
 /// Mutates in-place when `xs` is uniquely owned (`rc == 1`).
+///
+/// # Examples
+/// ```gobln
+/// let xs: Vec[i64] = [1, 2];
+/// assert_eq(xs.push(3), [1, 2, 3]);
+/// ```
 builtin fn push[T](xs: Vec[T], elem: T) -> Vec[T];
 
 /// Replaces the element at `idx` with `elem`.
@@ -101,12 +107,24 @@ builtin fn append[T](xs: Vec[T], ys: Vec[T]) -> Vec[T];
 ///
 /// # FBIP
 /// Reverses in-place when `xs` is uniquely owned (`rc == 1`).
+///
+/// # Examples
+/// ```gobln
+/// let xs: Vec[i64] = [1, 2, 3];
+/// assert_eq(xs.reverse(), [3, 2, 1]);
+/// ```
 builtin fn reverse[T](xs: Vec[T]) -> Vec[T];
 
 /// Performs a stable sort of `xs` by ascending `key(elem)` under `K: Ord`.
 ///
 /// # FBIP
 /// Updates in-place when `xs` is uniquely owned (`rc == 1`).
+///
+/// # Examples
+/// ```gobln
+/// let xs: Vec[i64] = [3, 1, 2];
+/// assert_eq(xs.sort_by_key(|x| x), [1, 2, 3]);
+/// ```
 builtin fn sort_by_key[T, K: Ord](xs: Vec[T], key: fn(T) -> K) -> Vec[T];
 
 /// Removes consecutive duplicate elements under `T: Eq`.
@@ -116,12 +134,25 @@ builtin fn sort_by_key[T, K: Ord](xs: Vec[T], key: fn(T) -> K) -> Vec[T];
 ///
 /// # FBIP
 /// Compacts in-place when `xs` is uniquely owned (`rc == 1`).
+///
+/// # Examples
+/// ```gobln
+/// let xs: Vec[i64] = [1, 1, 2, 2, 1];
+/// assert_eq(xs.dedup(), [1, 2, 1]);
+/// ```
 builtin fn dedup[T: Eq](xs: Vec[T]) -> Vec[T];
 
 /// Binary-searches sorted `xs` for `target`, returning `Ok(idx)` or `Err(ins)`.
 ///
 /// # Complexity
 /// `O(log(len(xs)))`.
+///
+/// # Examples
+/// ```gobln
+/// let xs: Vec[i64] = [10, 20, 30];
+/// assert_eq(xs.binary_search(20), Ok(1usize));
+/// assert_eq(xs.binary_search(25), Err(2usize));
+/// ```
 builtin fn binary_search[T: Ord](xs: Vec[T], target: T) -> Result[usize, usize];
 
 /// Returns all permutations of `xs` as a `Vec[Vec[T]]`.

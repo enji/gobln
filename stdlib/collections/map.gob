@@ -1,6 +1,6 @@
 //! Deterministic, GC-free FBIP flat hash map (`Map[K, V]`).
 //!
-//! `map.*` operations are available in the implicit Prelude and via Controlled
+//! `map::*` operations are available in the implicit Prelude and via Controlled
 //! First-Argument ADL on `Map[K, V]`. Import the type with
 //! `use std::collections::map::Map;`. `len(m)` and `is_empty(m)` also work as
 //! Prelude free functions.
@@ -24,6 +24,12 @@ builtin fn len[K, V](m: Map[K, V]) -> usize;
 ///
 /// # FBIP
 /// Updates in-place when `m` is uniquely owned (`rc == 1`).
+///
+/// # Examples
+/// ```gobln
+/// let m = map::new[String, i64]().insert("a", 1).insert("b", 2);
+/// assert_eq(m.get("a"), Some(1));
+/// ```
 builtin fn insert[K: Eq + Hash, V](m: Map[K, V], k: K, v: V) -> Map[K, V];
 
 /// Returns the value associated with `k`, or `None` if absent.
@@ -45,12 +51,24 @@ builtin fn contains[K, V](m: Map[K, V], k: K) -> bool;
 ///
 /// # FBIP
 /// Updates in-place when `m` is uniquely owned (`rc == 1`).
+///
+/// # Examples
+/// ```gobln
+/// let m = map::new[String, i64]().insert("a", 1).remove("a");
+/// assert(!m.contains("a"));
+/// ```
 builtin fn remove[K, V](m: Map[K, V], k: K) -> Map[K, V];
 
 /// Returns all keys of `m` in deterministic insertion order.
 ///
 /// # Complexity
 /// `O(len(m))`.
+///
+/// # Examples
+/// ```gobln
+/// let m = map::new[String, i64]().insert("x", 1).insert("y", 2);
+/// assert_eq(m.keys(), ["x", "y"]);
+/// ```
 builtin fn keys[K, V](m: Map[K, V]) -> Vec[K];
 
 /// Returns all values of `m` in deterministic insertion order.
@@ -67,4 +85,10 @@ builtin fn values[K, V](m: Map[K, V]) -> Vec[V];
 ///
 /// # FBIP
 /// Updates in-place when `m` is uniquely owned (`rc == 1`).
+///
+/// # Examples
+/// ```gobln
+/// let m = map::new[String, i64]().insert("a", 1).update("a", 0, |v| v + 10);
+/// assert_eq(m.get("a"), Some(11));
+/// ```
 builtin fn update[K: Eq + Hash, V](m: Map[K, V], k: K, default: V, f: fn(V) -> V) -> Map[K, V];

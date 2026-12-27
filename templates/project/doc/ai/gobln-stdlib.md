@@ -262,7 +262,7 @@ Compares scalar element values directly. `heap::new` and `heap::push` enforce
 
 Deterministic, GC-free FBIP flat hash map (`Map[K, V]`).
 
-`map.*` operations are available in the implicit Prelude and via Controlled
+`map::*` operations are available in the implicit Prelude and via Controlled
 First-Argument ADL on `Map[K, V]`. Import the type with
 `use std::collections::map::Map;`. `len(m)` and `is_empty(m)` also work as
 Prelude free functions.
@@ -314,7 +314,7 @@ All `PriorityQueue` operations also work via Controlled First-Argument ADL
 
 Deterministic, GC-free FBIP flat hash set (`Set[T]`).
 
-`set.*` operations are available in the implicit Prelude and via Controlled
+`set::*` operations are available in the implicit Prelude and via Controlled
 First-Argument ADL on `Set[T]`. Import the type with
 `use std::collections::set::Set;`. `len(s)` and `is_empty(s)` also work as
 Prelude free functions.
@@ -404,7 +404,9 @@ Two-tier error convention:
 - Pure parsers and domain validators return `Result[T, ParseError]` (promotable via `Result::map_err` + `Result::or_fail` / `?`).
 - OS/I/O operations raise `with(Failed[Error])` directly via `Failed::fail(err)` / `Failed::raise(err)` and are caught via `Failed::catch(|| ...)` / `catch(|| ...)`.
 
-Module constructors (`std::error`, lowercase `error.*` — import `use std::error;` or `use std::error::with_cause;`):
+Module constructors (`std::error`, lowercase `error::*` — import `use std::error;` or `use std::error::with_cause;`):
+- `error::new(kind: ErrorKind, message: String) -> Error`
+- `error::other(message: String) -> Error`
 - `error::with_cause(message: String, cause: String) -> Error`
 
 Built-in type/effect namespaces (PascalCase):

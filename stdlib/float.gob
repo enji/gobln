@@ -16,18 +16,41 @@
 builtin fn is_nan(x: f32) -> bool;
 
 /// Returns `true` iff `x` (`f64`) is IEEE 754 `NaN`.
+///
+/// # Examples
+/// ```gobln
+/// use std::float;
+/// let nan = 0.0 / 0.0;
+/// assert(nan.is_nan());
+/// assert(!1.5.is_nan());
+/// ```
 builtin fn is_nan(x: f64) -> bool;
 
 /// Returns `true` iff `x` (`f32`) is neither `NaN` nor `+/-Inf`.
 builtin fn is_finite(x: f32) -> bool;
 
 /// Returns `true` iff `x` (`f64`) is neither `NaN` nor `+/-Inf`.
+///
+/// # Examples
+/// ```gobln
+/// use std::float;
+/// assert(1.5.is_finite());
+/// assert(!(1.0 / 0.0).is_finite());
+/// ```
 builtin fn is_finite(x: f64) -> bool;
 
 /// Raw IEEE 754 `f32` equality (`NaN != NaN` and `-0.0 == +0.0`).
 builtin fn ieee_eq(a: f32, b: f32) -> bool;
 
 /// Raw IEEE 754 `f64` equality (`NaN != NaN` and `-0.0 == +0.0`).
+///
+/// # Examples
+/// ```gobln
+/// use std::float;
+/// let nan = 0.0 / 0.0;
+/// assert(!nan.ieee_eq(nan));
+/// assert((-0.0).ieee_eq(0.0));
+/// ```
 builtin fn ieee_eq(a: f64, b: f64) -> bool;
 
 /// IEEE 754-2019 `minimum` on `f32` (propagates `NaN`, orders `-0.0 < +0.0`).
@@ -52,10 +75,24 @@ builtin fn clamp(x: f32, lo: f32, hi: f32) -> f32;
 ///
 /// # Notes
 /// Evaluates `float::minimum(float::maximum(x, lo), hi)`; expects `lo <= hi`.
+///
+/// # Examples
+/// ```gobln
+/// use std::float;
+/// let nan = 0.0 / 0.0;
+/// assert_eq(float::clamp(5.0, 0.0, 1.0), 1.0);
+/// assert(float::clamp(nan, 0.0, 1.0).is_nan());
+/// ```
 builtin fn clamp(x: f64, lo: f64, hi: f64) -> f64;
 
 /// Formats `x` (`f32`) in fixed-point decimal with `digits` fractional places.
 builtin fn format_fixed(x: f32, digits: usize) -> String;
 
 /// Formats `x` (`f64`) in fixed-point decimal with `digits` fractional places.
+///
+/// # Examples
+/// ```gobln
+/// use std::float;
+/// assert_eq(3.14159.format_fixed(2usize), "3.14");
+/// ```
 builtin fn format_fixed(x: f64, digits: usize) -> String;

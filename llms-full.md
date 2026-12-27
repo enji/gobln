@@ -331,6 +331,8 @@ fn main() with(Console) {
 - `fn unused_stdlib_helper(a: i64, b: i64) -> i64`
 
 ### `std::error`
+- `error::new(kind: ErrorKind, message: String) -> Error`
+- `error::other(message: String) -> Error`
 - `error::with_cause(message: String, cause: String) -> Error`
 - `Failed::fail(err: E) -> ! with(Failed[E])`
 - `Failed::catch(|| { ... }) -> Result[T, E]`

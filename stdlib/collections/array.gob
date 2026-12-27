@@ -28,6 +28,12 @@ builtin fn get[T, N](arr: Array[T, N], idx: usize) -> T;
 ///
 /// # Notes
 /// `N` represents the array length (placeholder generic until `const N: usize`).
+///
+/// # Examples
+/// ```gobln
+/// let a: Array[i64, 3] = [1, 2, 3];
+/// assert_eq(a.set(1usize, 9).get(1usize), 9);
+/// ```
 builtin fn set[T, N](arr: Array[T, N], idx: usize, val: T) -> Array[T, N];
 
 /// Converts `xs` into `Some(Array[T, N])` if `len(xs) == N`, else `None`.
@@ -35,4 +41,10 @@ builtin fn set[T, N](arr: Array[T, N], idx: usize, val: T) -> Array[T, N];
 /// # Notes
 /// Call with a const length (`array::from_vec[3](xs)`). Performs zero heap
 /// allocation on `None`; `N` is a placeholder generic until `const N: usize`.
+///
+/// # Examples
+/// ```gobln
+/// assert_eq(array::from_vec[3]([10, 20, 30]), Some([10, 20, 30]));
+/// assert_eq(array::from_vec[3]([10, 20]), None);
+/// ```
 builtin fn from_vec[T, N](xs: Vec[T]) -> Option[Array[T, N]];
