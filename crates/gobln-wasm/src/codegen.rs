@@ -28,8 +28,8 @@ use crate::runtime::{
   RT_STR_DECODE_CHAR, RT_STR_EQ, RT_STR_FORMAT_FIXED_F64, RT_STR_FROM_F64, RT_STR_FROM_I64, RT_STR_JOIN, RT_STR_LINES, RT_STR_PARSE_F64,
   RT_STR_PUSH_CHAR, RT_STR_TRY_PARSE_I64, RT_STR_WITH_CAP, RT_VEC_APPEND, RT_VEC_DROP_ELEMS, RT_VEC_ENSURE_UNIQUE, RT_VEC_NEW, RT_VEC_PUSH64,
   RT_VEC_PUSH_BYTES, RT_VEC_REVERSE, RT_VEC_SET64, RT_VEC_SET_BYTES, RT_VEC_SWAP, RT_VEC_TRUNCATE, RUNTIME_FUNC_NAMES, TYPE_START, TYPE_THUNK_1, TYPE_THUNK_2,
-  TYPE_THUNK_3, TYPE_THUNK_4, USER_FUNC_BASE, USER_TYPE_BASE, VEC_TAG_DROP_FN_BIT, VEC_TAG_FN_PTR, emit_runtime_bodies,
-  emit_runtime_func_decls, emit_runtime_types, ma,
+  TYPE_THUNK_3, TYPE_THUNK_4, USER_FUNC_BASE, USER_TYPE_BASE, VEC_TAG_DROP_FN_BIT, VEC_TAG_FN_PTR,
+  emit_runtime_bodies_with_heap_floor, emit_runtime_func_decls, emit_runtime_types, ma,
 };
 
 const STATIC_DATA_BASE: u32 = 0x0100;
@@ -2072,7 +2072,7 @@ impl<'a> WasmEmitter<'a> {
 
     // 9. Code Section
     let mut codes = CodeSection::new();
-    emit_runtime_bodies(&mut codes, self.extra_imports);
+    emit_runtime_bodies_with_heap_floor(&mut codes, self.extra_imports, self.heap_base);
     for f in &self.ir.functions {
       codes.function(&self.emit_user_fn(f));
     }
@@ -2826,16 +2826,6 @@ impl<'a> WasmEmitter<'a> {
     }
     let mut vec_cache = VecPtrCache::new(data_pool, row_pool);
 
-    // Save/restore shadow stack pointer on entry/exit if return type cannot hold a stack-allocated InlineArray.
-    let restore_sp_local = if can_reclaim_shadow_stack(ir_fn.ret_type) {
-      let idx = next_wasm_local;
-      extra_locals.push((1, ValType::I32));
-      next_wasm_local += 1;
-      Some(idx)
-    } else {
-      None
-    };
-
     let multi_block = ir_fn.blocks.len() > 1;
     // Hoist shadow-stack slots for non-loop-carried `heap: false` InlineArrays into the prologue
     // so loops reuse a single fixed slot (matching LLVM entry `alloca`) instead of overflowing the
@@ -2990,6 +2980,19 @@ impl<'a> WasmEmitter<'a> {
         }
       }
     }
+    // Save/restore shadow stack pointer only when this function can actually call `RT_STACK_ALLOC`.
+    let restore_sp_local = if can_reclaim_shadow_stack(ir_fn.ret_type)
+      && fn_uses_shadow_stack(ir_fn, !hoisted_arr_defs.is_empty())
+    {
+      let idx = next_wasm_local;
+      extra_locals.push((1, ValType::I32));
+      next_wasm_local += 1;
+      Some(idx)
+    } else {
+      None
+    };
+    let def_counts = compute_local_def_counts(ir_fn);
+
     let structured_plan = if multi_block {
       crate::cfg::plan_structured_cfg(ir_fn)
     } else {
@@ -3018,8 +3021,20 @@ impl<'a> WasmEmitter<'a> {
     if !multi_block {
       if let Some(bb) = ir_fn.blocks.first() {
         vec_cache.reset();
+        let mut tag_cache: HashMap<(LocalId, EnumId), u32> = HashMap::new();
         for (idx, inst) in bb.insts.iter().enumerate() {
-          self.emit_inst(&mut f, ir_fn, inst, bb.inst_loc(idx), &local_map, &scratch, &stack_arr_slots, &mut vec_cache);
+          self.emit_inst(
+            &mut f,
+            ir_fn,
+            inst,
+            bb.inst_loc(idx),
+            &local_map,
+            &scratch,
+            &stack_arr_slots,
+            &mut vec_cache,
+            &mut tag_cache,
+            &def_counts,
+          );
         }
         match &bb.term {
           Terminator::Return { value } => {
@@ -3060,6 +3075,15 @@ impl<'a> WasmEmitter<'a> {
 
     if let Some(plan) = structured_plan {
       let m = plan.order.len();
+      let mut preds: Vec<Vec<usize>> = vec![Vec::new(); ir_fn.blocks.len()];
+      for (bi, bb) in ir_fn.blocks.iter().enumerate() {
+        for s in block_succs(&bb.term) {
+          if let Some(&ti) = plan.id_to_bb.get(&s.0) {
+            preds[ti].push(bi);
+          }
+        }
+      }
+      let mut block_tag_caches: Vec<Option<HashMap<(LocalId, EnumId), u32>>> = vec![None; ir_fn.blocks.len()];
       let mut ctrl_stack: Vec<crate::cfg::FrameEvent> = Vec::new();
       for i in 0..m {
         for &ev in &plan.close_at[i] {
@@ -3079,10 +3103,38 @@ impl<'a> WasmEmitter<'a> {
         let bb = &ir_fn.blocks[bb_idx];
         let next_bb = plan.order.get(i + 1).copied();
 
+        // Inherit `EnumTag` cache strictly along single-predecessor, non-loop-header edges whose
+        // predecessor was already emitted (dominates this block in structured Wasm emission).
+        let mut tag_cache: HashMap<(LocalId, EnumId), u32> = if bb_idx != 0
+          && preds[bb_idx].len() == 1
+          && !plan.loops.contains_key(&bb_idx)
+        {
+          let p = preds[bb_idx][0];
+          if plan.bb_to_pos.get(&p).copied().is_some_and(|pos| pos < i) {
+            block_tag_caches[p].clone().unwrap_or_default()
+          } else {
+            HashMap::new()
+          }
+        } else {
+          HashMap::new()
+        };
+
         vec_cache.reset();
         for (idx, inst) in bb.insts.iter().enumerate() {
-          self.emit_inst(&mut f, ir_fn, inst, bb.inst_loc(idx), &local_map, &scratch, &stack_arr_slots, &mut vec_cache);
+          self.emit_inst(
+            &mut f,
+            ir_fn,
+            inst,
+            bb.inst_loc(idx),
+            &local_map,
+            &scratch,
+            &stack_arr_slots,
+            &mut vec_cache,
+            &mut tag_cache,
+            &def_counts,
+          );
         }
+        block_tag_caches[bb_idx] = Some(tag_cache);
 
         match &bb.term {
           Terminator::Jump { target } => {
@@ -3248,8 +3300,21 @@ impl<'a> WasmEmitter<'a> {
       f.instruction(&Instruction::End);
 
       vec_cache.reset();
+      let mut tag_cache: HashMap<(LocalId, EnumId), u32> = HashMap::new();
+      let empty_defs: HashMap<LocalId, usize> = HashMap::new();
       for (idx, inst) in bb.insts.iter().enumerate() {
-        self.emit_inst(&mut f, ir_fn, inst, bb.inst_loc(idx), local_map, scratch, stack_arr_slots, vec_cache);
+        self.emit_inst(
+          &mut f,
+          ir_fn,
+          inst,
+          bb.inst_loc(idx),
+          local_map,
+          scratch,
+          stack_arr_slots,
+          vec_cache,
+          &mut tag_cache,
+          &empty_defs,
+        );
       }
 
       let depth_to_loop = (n - 1 - k) as u32;
@@ -3460,8 +3525,22 @@ impl<'a> WasmEmitter<'a> {
     scratch: &ScratchLocals,
     stack_arr_slots: &HashMap<LocalId, u32>,
     vec_cache: &mut VecPtrCache,
+    tag_cache: &mut HashMap<(LocalId, EnumId), u32>,
+    def_counts: &HashMap<LocalId, usize>,
   ) {
     let get = |id: LocalId| local_map[id.0 as usize];
+    match inst {
+      IrInst::RcDec { ptr, .. } => {
+        tag_cache.retain(|&(b, _), _| b != *ptr);
+      }
+      IrInst::StructSetInPlace { base, .. } => {
+        tag_cache.retain(|&(b, _), _| b != *base);
+      }
+      _ => {}
+    }
+    for d in gobln_ir::effects::inst_defs(inst) {
+      tag_cache.retain(|&(b, _), _| b != d);
+    }
     // Update block-local `Vec[POD]` pointer cache after emitting unless handled explicitly.
     let mut cache_handled = false;
     match inst {
@@ -4514,6 +4593,11 @@ impl<'a> WasmEmitter<'a> {
         let Some(d) = get(*dst) else {
           return;
         };
+        if let Some(&cached_wl) = tag_cache.get(&(*base, *enum_id)) {
+          f.instruction(&Instruction::LocalGet(cached_wl));
+          f.instruction(&Instruction::LocalSet(d));
+          return;
+        }
         let b = get(*base).expect("enum base");
         let enum_layout = &self.ir.enums[enum_id.0 as usize];
         f.instruction(&Instruction::LocalGet(b));
@@ -4521,6 +4605,9 @@ impl<'a> WasmEmitter<'a> {
           f.instruction(&Instruction::I32Load(ma(4, 2)));
         }
         f.instruction(&Instruction::LocalSet(d));
+        if def_counts.get(base).copied().unwrap_or(0) <= 1 && def_counts.get(dst).copied().unwrap_or(0) == 1 {
+          tag_cache.insert((*base, *enum_id), d);
+        }
       }
       IrInst::EnumPayloadGet {
         dst,
@@ -8769,6 +8856,46 @@ fn can_reclaim_shadow_stack(_ret_ty: IrType) -> bool {
   // Option B1 heap RC-promotes all escaping `InlineArray`s and `array.from_vec` results,
   // so no shadow-stack pointer ever escapes a function frame.
   true
+}
+
+/// Conservatively returns `true` if `ir_fn` can invoke `RT_STACK_ALLOC` directly.
+/// Callees that allocate on the shadow stack save/restore `GLOBAL_STACK_PTR` themselves.
+fn fn_uses_shadow_stack(ir_fn: &IrFunction, has_hoisted_arr_defs: bool) -> bool {
+  if has_hoisted_arr_defs {
+    return true;
+  }
+  for bb in &ir_fn.blocks {
+    for inst in &bb.insts {
+      if matches!(
+        inst,
+        IrInst::InlineArrayNew { heap: false, .. }
+          | IrInst::InlineArraySet { heap: false, .. }
+          | IrInst::StringParseFloat { .. }
+          | IrInst::FromStrPrim { .. }
+          | IrInst::SliceViewAlloc { .. }
+          | IrInst::FfiOutPtr { .. }
+          | IrInst::BigIntToI64 { .. }
+          | IrInst::BigIntToU64 { .. }
+          | IrInst::BigIntParseRadix { .. }
+          | IrInst::HostCall { .. }
+      ) {
+        return true;
+      }
+    }
+  }
+  false
+}
+
+fn compute_local_def_counts(ir_fn: &IrFunction) -> HashMap<LocalId, usize> {
+  let mut counts: HashMap<LocalId, usize> = HashMap::new();
+  for bb in &ir_fn.blocks {
+    for inst in &bb.insts {
+      for d in gobln_ir::effects::inst_defs(inst) {
+        *counts.entry(d).or_insert(0) += 1;
+      }
+    }
+  }
+  counts
 }
 
 fn rc_kind_to_i32(kind: RcKind) -> i32 {
