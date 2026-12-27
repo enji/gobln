@@ -4246,118 +4246,7 @@ impl<'a> TypeChecker<'a> {
           span,
         });
       }
-      "assert_eq" => {
-        if !self.check_arity(name, args, 2, span) {
-          return Some(self.err_expr(span));
-        }
-        let a = self.check_expr(&args[0], None);
-        let b_exp = if a.ty != Ty::Error { Some(&a.ty) } else { None };
-        let b = self.check_expr(&args[1], b_exp);
-        self.expect_ty_match(&a.ty, &b.ty, b.span, "`assert_eq` second argument");
-        if a.ty == Ty::Error || b.ty == Ty::Error {
-          return Some(self.err_expr(span));
-        }
-        let has_eq = self.require_trait(&a.ty, "Eq", span, "`assert_eq`");
-        let has_show = self.require_trait(&a.ty, "Show", span, "`assert_eq`");
-        if !has_eq || !has_show {
-          return Some(self.err_expr(span));
-        }
-
-        // Bind `(actual, expected)` once via a tuple match so side-effecting args execute
-        // exactly once, and format `Show` strictly inside the cold failure branch.
-        let elem_ty = a.ty.clone();
-        let b_ty = b.ty.clone();
-        let tmp_id = self.fresh_ord_tmp_id();
-        let var_a_name = format!("__aeq_a_{tmp_id}");
-        let var_b_name = format!("__aeq_b_{tmp_id}");
-        let var_a = TypedExpr {
-          kind: TypedExprKind::Var(var_a_name.clone()),
-          ty: elem_ty.clone(),
-          span,
-        };
-        let var_b = TypedExpr {
-          kind: TypedExprKind::Var(var_b_name.clone()),
-          ty: b_ty.clone(),
-          span,
-        };
-        let eq_cond = self.build_eq_expr(var_a.clone(), var_b.clone(), span);
-        let show_a = self.build_show_expr(var_a, span);
-        let show_b = self.build_show_expr(var_b, span);
-        let msg_expr = TypedExpr {
-          kind: TypedExprKind::StringInterp {
-            parts: vec![
-              TypedInterpPart::Literal("assertion failed: actual != expected\n  actual:   ".to_string()),
-              TypedInterpPart::ShowExpr(Box::new(show_a)),
-              TypedInterpPart::Literal("\n  expected: ".to_string()),
-              TypedInterpPart::ShowExpr(Box::new(show_b)),
-              TypedInterpPart::Literal("\n".to_string()),
-            ],
-          },
-          ty: Ty::String,
-          span,
-        };
-        let fail_assert = TypedExpr {
-          kind: TypedExprKind::IntrinsicCall {
-            op: IntrinsicOp::Assert,
-            args: vec![
-              TypedExpr {
-                kind: TypedExprKind::BoolLit(false),
-                ty: Ty::Bool,
-                span,
-              },
-              msg_expr,
-            ],
-          },
-          ty: Ty::Unit,
-          span,
-        };
-        let if_expr = TypedExpr {
-          kind: TypedExprKind::If {
-            cond: Box::new(eq_cond),
-            then_branch: TypedBlock {
-              stmts: Vec::new(),
-              tail: None,
-              ty: Ty::Unit,
-              span,
-            },
-            else_branch: Box::new(fail_assert),
-          },
-          ty: Ty::Unit,
-          span,
-        };
-        let pair_ty = Ty::Tuple(vec![elem_ty.clone(), b_ty.clone()]);
-        return Some(TypedExpr {
-          kind: TypedExprKind::Match {
-            scrutinee: Box::new(TypedExpr {
-              kind: TypedExprKind::Tuple(vec![a, b]),
-              ty: pair_ty.clone(),
-              span,
-            }),
-            arms: vec![TypedMatchArm {
-              pattern: TypedPattern {
-                kind: TypedPatternKind::Tuple(vec![
-                  TypedPattern {
-                    kind: TypedPatternKind::Var(var_a_name),
-                    ty: elem_ty,
-                    span,
-                  },
-                  TypedPattern {
-                    kind: TypedPatternKind::Var(var_b_name),
-                    ty: b_ty,
-                    span,
-                  },
-                ]),
-                ty: pair_ty,
-                span,
-              },
-              body: if_expr,
-              span,
-            }],
-          },
-          ty: Ty::Unit,
-          span,
-        });
-      }
+      "assert_eq" => return self.check_assert_eq_call(name, args, span),
       "to_string" => {
         if !self.check_arity(name, args, 1, span) {
           return Some(self.err_expr(span));
@@ -4378,360 +4267,7 @@ impl<'a> TypeChecker<'a> {
     // 1b. Explicit IEEE 754 float helpers (`float::is_nan`, `float::is_finite`, `float::ieee_eq`,
     //     `float::minimum`, `float::maximum`, `float::clamp`, `float::format_fixed`).
     if let Some(("float" | "std::float", method)) = name.rsplit_once("::") {
-      match method {
-        "is_nan" => {
-          if !self.check_arity(name, args, 1, span) {
-            return Some(self.err_expr(span));
-          }
-          let x = self.check_expr(&args[0], None);
-          let ty = self.resolve_ty(&x.ty);
-          if !matches!(ty, Ty::F32 | Ty::F64 | Ty::Error) {
-            self.diagnostics.push(
-              self
-                .diag(
-                  E0208_INVALID_OPERATION,
-                  format!("`float::is_nan` requires `f32` or `f64`, found `{}`", self.ty_str(&ty)),
-                  x.span,
-                )
-                .with_expected("`f32` or `f64`")
-                .with_actual(self.ty_str(&ty)),
-            );
-            return Some(self.err_expr(span));
-          }
-          if ty == Ty::Error {
-            return Some(self.err_expr(span));
-          }
-          let vname = format!("__isnan_{}", span.start);
-          let vref = TypedExpr {
-            kind: TypedExprKind::Var(vname.clone()),
-            ty: ty.clone(),
-            span,
-          };
-          let not_eq = self.negate_bool(
-            TypedExpr {
-              kind: TypedExprKind::IntrinsicCall {
-                op: IntrinsicOp::FloatIeeeEq,
-                args: vec![vref.clone(), vref],
-              },
-              ty: Ty::Bool,
-              span,
-            },
-            span,
-          );
-          return Some(TypedExpr {
-            kind: TypedExprKind::Block(TypedBlock {
-              stmts: vec![TypedStmt::Let {
-                pattern: TypedPattern {
-                  kind: TypedPatternKind::Var(vname),
-                  ty,
-                  span,
-                },
-                value: x,
-                span,
-              }],
-              tail: Some(Box::new(not_eq)),
-              ty: Ty::Bool,
-              span,
-            }),
-            ty: Ty::Bool,
-            span,
-          });
-        }
-        "is_finite" => {
-          if !self.check_arity(name, args, 1, span) {
-            return Some(self.err_expr(span));
-          }
-          let x = self.check_expr(&args[0], None);
-          let ty = self.resolve_ty(&x.ty);
-          if !matches!(ty, Ty::F32 | Ty::F64 | Ty::Error) {
-            self.diagnostics.push(
-              self
-                .diag(
-                  E0208_INVALID_OPERATION,
-                  format!("`float::is_finite` requires `f32` or `f64`, found `{}`", self.ty_str(&ty)),
-                  x.span,
-                )
-                .with_expected("`f32` or `f64`")
-                .with_actual(self.ty_str(&ty)),
-            );
-            return Some(self.err_expr(span));
-          }
-          if ty == Ty::Error {
-            return Some(self.err_expr(span));
-          }
-          let vname = format!("__isfin_{}", span.start);
-          let vref = TypedExpr {
-            kind: TypedExprKind::Var(vname.clone()),
-            ty: ty.clone(),
-            span,
-          };
-          let diff = TypedExpr {
-            kind: TypedExprKind::Binary {
-              op: BinaryOp::Sub,
-              lhs: Box::new(vref.clone()),
-              rhs: Box::new(vref),
-            },
-            ty: ty.clone(),
-            span,
-          };
-          let eq_zero = TypedExpr {
-            kind: TypedExprKind::IntrinsicCall {
-              op: IntrinsicOp::FloatIeeeEq,
-              args: vec![
-                diff,
-                TypedExpr {
-                  kind: TypedExprKind::FloatLit(0.0),
-                  ty: ty.clone(),
-                  span,
-                },
-              ],
-            },
-            ty: Ty::Bool,
-            span,
-          };
-          return Some(TypedExpr {
-            kind: TypedExprKind::Block(TypedBlock {
-              stmts: vec![TypedStmt::Let {
-                pattern: TypedPattern {
-                  kind: TypedPatternKind::Var(vname),
-                  ty,
-                  span,
-                },
-                value: x,
-                span,
-              }],
-              tail: Some(Box::new(eq_zero)),
-              ty: Ty::Bool,
-              span,
-            }),
-            ty: Ty::Bool,
-            span,
-          });
-        }
-        "ieee_eq" => {
-          if !self.check_arity(name, args, 2, span) {
-            return Some(self.err_expr(span));
-          }
-          let a = self.check_expr(&args[0], None);
-          let b_exp = if a.ty != Ty::Error { Some(&a.ty) } else { None };
-          let b = self.check_expr(&args[1], b_exp);
-          self.expect_ty_match(&a.ty, &b.ty, b.span, "`float::ieee_eq` second argument");
-          let ty = self.resolve_ty(&a.ty);
-          if !matches!(ty, Ty::F32 | Ty::F64 | Ty::Error) {
-            self.diagnostics.push(
-              self
-                .diag(
-                  E0208_INVALID_OPERATION,
-                  format!("`float::ieee_eq` requires `f32` or `f64`, found `{}`", self.ty_str(&ty)),
-                  a.span,
-                )
-                .with_expected("`f32` or `f64`")
-                .with_actual(self.ty_str(&ty)),
-            );
-            return Some(self.err_expr(span));
-          }
-          return Some(TypedExpr {
-            kind: TypedExprKind::IntrinsicCall {
-              op: IntrinsicOp::FloatIeeeEq,
-              args: vec![a, b],
-            },
-            ty: Ty::Bool,
-            span,
-          });
-        }
-        "minimum" | "maximum" => {
-          if !self.check_arity(name, args, 2, span) {
-            return Some(self.err_expr(span));
-          }
-          let a_exp = expected.filter(|t| matches!(t, Ty::F32 | Ty::F64));
-          let a = self.check_expr(&args[0], a_exp);
-          let b_exp = if matches!(a.ty, Ty::F32 | Ty::F64) {
-            Some(&a.ty)
-          } else {
-            a_exp
-          };
-          let b = self.check_expr(&args[1], b_exp);
-          self.expect_ty_match(&a.ty, &b.ty, b.span, &format!("`float::{method}` second argument"));
-          let ty = self.resolve_ty(&a.ty);
-          if !matches!(ty, Ty::F32 | Ty::F64 | Ty::Error) {
-            self.diagnostics.push(
-              self
-                .diag(
-                  E0208_INVALID_OPERATION,
-                  format!("`float::{method}` requires `f32` or `f64`, found `{}`", self.ty_str(&ty)),
-                  a.span,
-                )
-                .with_expected("`f32` or `f64`")
-                .with_actual(self.ty_str(&ty)),
-            );
-            return Some(self.err_expr(span));
-          }
-          if ty == Ty::Error {
-            return Some(self.err_expr(span));
-          }
-          return Some(TypedExpr {
-            kind: TypedExprKind::IntrinsicCall {
-              op: if method == "minimum" {
-                IntrinsicOp::FloatMin
-              } else {
-                IntrinsicOp::FloatMax
-              },
-              args: vec![a, b],
-            },
-            ty,
-            span,
-          });
-        }
-        "clamp" => {
-          if !self.check_arity(name, args, 3, span) {
-            return Some(self.err_expr(span));
-          }
-          let x_exp = expected.filter(|t| matches!(t, Ty::F32 | Ty::F64));
-          let x = self.check_expr(&args[0], x_exp);
-          let bound_exp = if matches!(x.ty, Ty::F32 | Ty::F64) {
-            Some(&x.ty)
-          } else {
-            x_exp
-          };
-          let lo = self.check_expr(&args[1], bound_exp);
-          self.expect_ty_match(&x.ty, &lo.ty, lo.span, "`float::clamp` lower bound");
-          let hi = self.check_expr(&args[2], bound_exp);
-          self.expect_ty_match(&x.ty, &hi.ty, hi.span, "`float::clamp` upper bound");
-          let ty = self.resolve_ty(&x.ty);
-          if !matches!(ty, Ty::F32 | Ty::F64 | Ty::Error) {
-            self.diagnostics.push(
-              self
-                .diag(
-                  E0208_INVALID_OPERATION,
-                  format!("`float::clamp` requires `f32` or `f64`, found `{}`", self.ty_str(&ty)),
-                  x.span,
-                )
-                .with_expected("`f32` or `f64`")
-                .with_actual(self.ty_str(&ty)),
-            );
-            return Some(self.err_expr(span));
-          }
-          if ty == Ty::Error {
-            return Some(self.err_expr(span));
-          }
-          let tmp_id = self.fresh_ord_tmp_id();
-          let x_name = format!("__fclamp_x_{tmp_id}");
-          let lo_name = format!("__fclamp_lo_{tmp_id}");
-          let hi_name = format!("__fclamp_hi_{tmp_id}");
-          let vx = TypedExpr {
-            kind: TypedExprKind::Var(x_name.clone()),
-            ty: ty.clone(),
-            span,
-          };
-          let vlo = TypedExpr {
-            kind: TypedExprKind::Var(lo_name.clone()),
-            ty: ty.clone(),
-            span,
-          };
-          let vhi = TypedExpr {
-            kind: TypedExprKind::Var(hi_name.clone()),
-            ty: ty.clone(),
-            span,
-          };
-          let clamped_lo = TypedExpr {
-            kind: TypedExprKind::IntrinsicCall {
-              op: IntrinsicOp::FloatMax,
-              args: vec![vx, vlo],
-            },
-            ty: ty.clone(),
-            span,
-          };
-          let clamped = TypedExpr {
-            kind: TypedExprKind::IntrinsicCall {
-              op: IntrinsicOp::FloatMin,
-              args: vec![clamped_lo, vhi],
-            },
-            ty: ty.clone(),
-            span,
-          };
-          return Some(TypedExpr {
-            kind: TypedExprKind::Block(TypedBlock {
-              stmts: vec![
-                TypedStmt::Let {
-                  pattern: TypedPattern {
-                    kind: TypedPatternKind::Var(x_name),
-                    ty: ty.clone(),
-                    span: x.span,
-                  },
-                  value: x,
-                  span,
-                },
-                TypedStmt::Let {
-                  pattern: TypedPattern {
-                    kind: TypedPatternKind::Var(lo_name),
-                    ty: ty.clone(),
-                    span: lo.span,
-                  },
-                  value: lo,
-                  span,
-                },
-                TypedStmt::Let {
-                  pattern: TypedPattern {
-                    kind: TypedPatternKind::Var(hi_name),
-                    ty: ty.clone(),
-                    span: hi.span,
-                  },
-                  value: hi,
-                  span,
-                },
-              ],
-              tail: Some(Box::new(clamped)),
-              ty: ty.clone(),
-              span,
-            }),
-            ty,
-            span,
-          });
-        }
-        "format_fixed" => {
-          if !self.check_arity(name, args, 2, span) {
-            return Some(self.err_expr(span));
-          }
-          let x = self.check_expr(&args[0], None);
-          let ty = self.resolve_ty(&x.ty);
-          let d = self.check_expr(&args[1], Some(&Ty::Usize));
-          self.expect_ty_match(&Ty::Usize, &d.ty, d.span, "`float::format_fixed` `digits` argument");
-          if !matches!(ty, Ty::F32 | Ty::F64 | Ty::Error) {
-            self.diagnostics.push(
-              self
-                .diag(
-                  E0208_INVALID_OPERATION,
-                  format!("`float::format_fixed` requires `f32` or `f64`, found `{}`", self.ty_str(&ty)),
-                  x.span,
-                )
-                .with_expected("`f32` or `f64`")
-                .with_actual(self.ty_str(&ty)),
-            );
-            return Some(self.err_expr(span));
-          }
-          if ty == Ty::Error {
-            return Some(self.err_expr(span));
-          }
-          return Some(TypedExpr {
-            kind: TypedExprKind::IntrinsicCall {
-              op: IntrinsicOp::FloatFormatFixed,
-              args: vec![x, d],
-            },
-            ty: Ty::String,
-            span,
-          });
-        }
-        _ => {
-          self.diagnostics.push(self.diag(
-            E0203_UNDEFINED_SYMBOL,
-            format!(
-              "`float` has no operation `{method}` (available: `is_nan`, `is_finite`, `ieee_eq`, `minimum`, `maximum`, `clamp`, `format_fixed`)"
-            ),
-            span,
-          ));
-          return Some(self.err_expr(span));
-        }
-      }
+      return self.try_check_float_method_call(name, method, args, expected, span);
     }
 
     // 2. Qualified built-in trait calls (`Show.show`, `Eq.eq`, `Ord.cmp`/`Ord.max`/`Ord.min`/`Ord.clamp`, `Hash.hash`, `Discriminant.discriminant`)
@@ -4758,380 +4294,9 @@ impl<'a> TypeChecker<'a> {
         self.expect_ty_match(&a.ty, &b.ty, b.span, "`Eq::eq` second argument");
         return Some(self.build_eq_expr(a, b, span));
       }
-      ("Ord", "cmp") => {
-        if !self.check_arity(name, args, 2, span) {
-          return Some(self.err_expr(span));
-        }
-        let a = self.check_expr(&args[0], None);
-        let b_exp = if a.ty != Ty::Error { Some(&a.ty) } else { None };
-        let b = self.check_expr(&args[1], b_exp);
-        self.expect_ty_match(&a.ty, &b.ty, b.span, "`Ord::cmp` second argument");
-        let a_ty = self.resolve_ty(&a.ty);
-        if matches!(a_ty, Ty::Struct(_) | Ty::Enum(_))
-          && let Some(imp) = self.find_or_instantiate_impl("Ord", &a_ty)
-          && let Some((_, cmp_ord_fn)) = imp.methods.iter().find(|(n, _)| n == "cmp_ord").cloned()
-          && let Some(ord_eid) = self.ordering_enum_id
-        {
-          return Some(TypedExpr {
-            kind: TypedExprKind::Call {
-              func: cmp_ord_fn,
-              args: vec![a, b],
-            },
-            ty: Ty::Enum(ord_eid),
-            span,
-          });
-        }
-        let cmp_i64 = self.build_cmp_expr(a, b, span);
-        if let Some(ord_eid) = self.ordering_enum_id {
-          let cname = format!("__ord_cmp_{}", span.start);
-          let cvar = TypedExpr {
-            kind: TypedExprKind::Var(cname.clone()),
-            ty: Ty::I64,
-            span,
-          };
-          let ord_ty = Ty::Enum(ord_eid);
-          let less = TypedExpr {
-            kind: TypedExprKind::EnumCtor {
-              enum_id: ord_eid,
-              tag: 0,
-              args: vec![],
-            },
-            ty: ord_ty.clone(),
-            span,
-          };
-          let equal = TypedExpr {
-            kind: TypedExprKind::EnumCtor {
-              enum_id: ord_eid,
-              tag: 1,
-              args: vec![],
-            },
-            ty: ord_ty.clone(),
-            span,
-          };
-          let greater = TypedExpr {
-            kind: TypedExprKind::EnumCtor {
-              enum_id: ord_eid,
-              tag: 2,
-              args: vec![],
-            },
-            ty: ord_ty.clone(),
-            span,
-          };
-          let branch = TypedExpr {
-            kind: TypedExprKind::If {
-              cond: Box::new(TypedExpr {
-                kind: TypedExprKind::Binary {
-                  op: BinaryOp::Lt,
-                  lhs: Box::new(cvar.clone()),
-                  rhs: Box::new(TypedExpr {
-                    kind: TypedExprKind::IntLit(0),
-                    ty: Ty::I64,
-                    span,
-                  }),
-                },
-                ty: Ty::Bool,
-                span,
-              }),
-              then_branch: single_expr_block(less, span),
-              else_branch: Box::new(TypedExpr {
-                kind: TypedExprKind::If {
-                  cond: Box::new(TypedExpr {
-                    kind: TypedExprKind::Binary {
-                      op: BinaryOp::Gt,
-                      lhs: Box::new(cvar),
-                      rhs: Box::new(TypedExpr {
-                        kind: TypedExprKind::IntLit(0),
-                        ty: Ty::I64,
-                        span,
-                      }),
-                    },
-                    ty: Ty::Bool,
-                    span,
-                  }),
-                  then_branch: single_expr_block(greater, span),
-                  else_branch: Box::new(TypedExpr {
-                    kind: TypedExprKind::Block(single_expr_block(equal, span)),
-                    ty: ord_ty.clone(),
-                    span,
-                  }),
-                },
-                ty: ord_ty.clone(),
-                span,
-              }),
-            },
-            ty: ord_ty.clone(),
-            span,
-          };
-          return Some(TypedExpr {
-            kind: TypedExprKind::Block(TypedBlock {
-              stmts: vec![TypedStmt::Let {
-                pattern: TypedPattern {
-                  kind: TypedPatternKind::Var(cname),
-                  ty: Ty::I64,
-                  span,
-                },
-                value: cmp_i64,
-                span,
-              }],
-              tail: Some(Box::new(branch)),
-              ty: ord_ty.clone(),
-              span,
-            }),
-            ty: ord_ty,
-            span,
-          });
-        }
-        return Some(cmp_i64);
-      }
-      ("Ord", "max" | "min") => {
-        if !self.check_arity(name, args, 2, span) {
-          return Some(self.err_expr(span));
-        }
-        let is_max = method_name == "max";
-        let a = self.check_expr(&args[0], expected);
-        let b_exp = if a.ty != Ty::Error && !matches!(a.ty, Ty::Var(_)) { Some(&a.ty) } else { expected };
-        let b = self.check_expr(&args[1], b_exp);
-        self.expect_ty_match(&a.ty, &b.ty, b.span, &format!("`Ord::{method_name}` second argument"));
-        let res_ty = self.resolve_ty(&a.ty);
-        if res_ty == Ty::Error {
-          return Some(self.err_expr(span));
-        }
-        if !self.require_trait(&res_ty, "Ord", span, &format!("`Ord::{method_name}`")) {
-          return Some(self.err_expr(span));
-        }
-        let tmp_id = self.fresh_ord_tmp_id();
-        let a_name = format!("__ord_a_{tmp_id}");
-        let b_name = format!("__ord_b_{tmp_id}");
-        let va = TypedExpr {
-          kind: TypedExprKind::Var(a_name.clone()),
-          ty: res_ty.clone(),
-          span,
-        };
-        let vb = TypedExpr {
-          kind: TypedExprKind::Var(b_name.clone()),
-          ty: res_ty.clone(),
-          span,
-        };
-        let cmp_expr = self.build_cmp_expr(va.clone(), vb.clone(), span);
-        let cond = TypedExpr {
-          kind: TypedExprKind::Binary {
-            op: if is_max { BinaryOp::Ge } else { BinaryOp::Le },
-            lhs: Box::new(cmp_expr),
-            rhs: Box::new(TypedExpr {
-              kind: TypedExprKind::IntLit(0),
-              ty: Ty::I64,
-              span,
-            }),
-          },
-          ty: Ty::Bool,
-          span,
-        };
-        let choose = TypedExpr {
-          kind: TypedExprKind::If {
-            cond: Box::new(cond),
-            then_branch: TypedBlock {
-              stmts: vec![],
-              tail: Some(Box::new(va)),
-              ty: res_ty.clone(),
-              span,
-            },
-            else_branch: Box::new(TypedExpr {
-              kind: TypedExprKind::Block(TypedBlock {
-                stmts: vec![],
-                tail: Some(Box::new(vb)),
-                ty: res_ty.clone(),
-                span,
-              }),
-              ty: res_ty.clone(),
-              span,
-            }),
-          },
-          ty: res_ty.clone(),
-          span,
-        };
-        return Some(TypedExpr {
-          kind: TypedExprKind::Block(TypedBlock {
-            stmts: vec![
-              TypedStmt::Let {
-                pattern: TypedPattern {
-                  kind: TypedPatternKind::Var(a_name),
-                  ty: res_ty.clone(),
-                  span: a.span,
-                },
-                value: a,
-                span,
-              },
-              TypedStmt::Let {
-                pattern: TypedPattern {
-                  kind: TypedPatternKind::Var(b_name),
-                  ty: res_ty.clone(),
-                  span: b.span,
-                },
-                value: b,
-                span,
-              },
-            ],
-            tail: Some(Box::new(choose)),
-            ty: res_ty.clone(),
-            span,
-          }),
-          ty: res_ty,
-          span,
-        });
-      }
-      ("Ord", "clamp") => {
-        if !self.check_arity(name, args, 3, span) {
-          return Some(self.err_expr(span));
-        }
-        let x = self.check_expr(&args[0], expected);
-        let bound_exp = if x.ty != Ty::Error && !matches!(x.ty, Ty::Var(_)) {
-          Some(&x.ty)
-        } else {
-          expected
-        };
-        let lo = self.check_expr(&args[1], bound_exp);
-        self.expect_ty_match(&x.ty, &lo.ty, lo.span, "`Ord::clamp` lower bound");
-        let hi = self.check_expr(&args[2], bound_exp);
-        self.expect_ty_match(&x.ty, &hi.ty, hi.span, "`Ord::clamp` upper bound");
-        let res_ty = self.resolve_ty(&x.ty);
-        if res_ty == Ty::Error {
-          return Some(self.err_expr(span));
-        }
-        if !self.require_trait(&res_ty, "Ord", span, "`Ord::clamp`") {
-          return Some(self.err_expr(span));
-        }
-        let tmp_id = self.fresh_ord_tmp_id();
-        let x_name = format!("__ord_x_{tmp_id}");
-        let lo_name = format!("__ord_lo_{tmp_id}");
-        let hi_name = format!("__ord_hi_{tmp_id}");
-        let vx = TypedExpr {
-          kind: TypedExprKind::Var(x_name.clone()),
-          ty: res_ty.clone(),
-          span,
-        };
-        let vlo = TypedExpr {
-          kind: TypedExprKind::Var(lo_name.clone()),
-          ty: res_ty.clone(),
-          span,
-        };
-        let vhi = TypedExpr {
-          kind: TypedExprKind::Var(hi_name.clone()),
-          ty: res_ty.clone(),
-          span,
-        };
-        let cmp_lo = self.build_cmp_expr(vx.clone(), vlo.clone(), span);
-        let cond_lo = TypedExpr {
-          kind: TypedExprKind::Binary {
-            op: BinaryOp::Lt,
-            lhs: Box::new(cmp_lo),
-            rhs: Box::new(TypedExpr {
-              kind: TypedExprKind::IntLit(0),
-              ty: Ty::I64,
-              span,
-            }),
-          },
-          ty: Ty::Bool,
-          span,
-        };
-        let cmp_hi = self.build_cmp_expr(vx.clone(), vhi.clone(), span);
-        let cond_hi = TypedExpr {
-          kind: TypedExprKind::Binary {
-            op: BinaryOp::Gt,
-            lhs: Box::new(cmp_hi),
-            rhs: Box::new(TypedExpr {
-              kind: TypedExprKind::IntLit(0),
-              ty: Ty::I64,
-              span,
-            }),
-          },
-          ty: Ty::Bool,
-          span,
-        };
-        let hi_branch = TypedExpr {
-          kind: TypedExprKind::If {
-            cond: Box::new(cond_hi),
-            then_branch: TypedBlock {
-              stmts: vec![],
-              tail: Some(Box::new(vhi)),
-              ty: res_ty.clone(),
-              span,
-            },
-            else_branch: Box::new(TypedExpr {
-              kind: TypedExprKind::Block(TypedBlock {
-                stmts: vec![],
-                tail: Some(Box::new(vx)),
-                ty: res_ty.clone(),
-                span,
-              }),
-              ty: res_ty.clone(),
-              span,
-            }),
-          },
-          ty: res_ty.clone(),
-          span,
-        };
-        let choose = TypedExpr {
-          kind: TypedExprKind::If {
-            cond: Box::new(cond_lo),
-            then_branch: TypedBlock {
-              stmts: vec![],
-              tail: Some(Box::new(vlo)),
-              ty: res_ty.clone(),
-              span,
-            },
-            else_branch: Box::new(TypedExpr {
-              kind: TypedExprKind::Block(TypedBlock {
-                stmts: vec![],
-                tail: Some(Box::new(hi_branch)),
-                ty: res_ty.clone(),
-                span,
-              }),
-              ty: res_ty.clone(),
-              span,
-            }),
-          },
-          ty: res_ty.clone(),
-          span,
-        };
-        return Some(TypedExpr {
-          kind: TypedExprKind::Block(TypedBlock {
-            stmts: vec![
-              TypedStmt::Let {
-                pattern: TypedPattern {
-                  kind: TypedPatternKind::Var(x_name),
-                  ty: res_ty.clone(),
-                  span: x.span,
-                },
-                value: x,
-                span,
-              },
-              TypedStmt::Let {
-                pattern: TypedPattern {
-                  kind: TypedPatternKind::Var(lo_name),
-                  ty: res_ty.clone(),
-                  span: lo.span,
-                },
-                value: lo,
-                span,
-              },
-              TypedStmt::Let {
-                pattern: TypedPattern {
-                  kind: TypedPatternKind::Var(hi_name),
-                  ty: res_ty.clone(),
-                  span: hi.span,
-                },
-                value: hi,
-                span,
-              },
-            ],
-            tail: Some(Box::new(choose)),
-            ty: res_ty.clone(),
-            span,
-          }),
-          ty: res_ty,
-          span,
-        });
-      }
+      ("Ord", "cmp") => return self.check_ord_cmp_call(name, args, span),
+      ("Ord", "max" | "min") => return self.check_ord_max_min_call(name, method_name, args, expected, span),
+      ("Ord", "clamp") => return self.check_ord_clamp_call(name, args, expected, span),
       ("Hash", "hash") => {
         if !self.check_arity(name, args, 1, span) {
           return Some(self.err_expr(span));
@@ -5226,6 +4391,876 @@ impl<'a> TypeChecker<'a> {
         return Some(self.err_expr(span));
       }
     }
+  }
+
+  #[inline(never)]
+  fn check_assert_eq_call(&mut self, name: &str, args: &[Expr], span: Span) -> Option<TypedExpr> {
+    if !self.check_arity(name, args, 2, span) {
+      return Some(self.err_expr(span));
+    }
+    let a = self.check_expr(&args[0], None);
+    let b_exp = if a.ty != Ty::Error { Some(&a.ty) } else { None };
+    let b = self.check_expr(&args[1], b_exp);
+    self.expect_ty_match(&a.ty, &b.ty, b.span, "`assert_eq` second argument");
+    if a.ty == Ty::Error || b.ty == Ty::Error {
+      return Some(self.err_expr(span));
+    }
+    let has_eq = self.require_trait(&a.ty, "Eq", span, "`assert_eq`");
+    let has_show = self.require_trait(&a.ty, "Show", span, "`assert_eq`");
+    if !has_eq || !has_show {
+      return Some(self.err_expr(span));
+    }
+
+    // Bind `(actual, expected)` once via a tuple match so side-effecting args execute
+    // exactly once, and format `Show` strictly inside the cold failure branch.
+    let elem_ty = a.ty.clone();
+    let b_ty = b.ty.clone();
+    let tmp_id = self.fresh_ord_tmp_id();
+    let var_a_name = format!("__aeq_a_{tmp_id}");
+    let var_b_name = format!("__aeq_b_{tmp_id}");
+    let var_a = TypedExpr {
+      kind: TypedExprKind::Var(var_a_name.clone()),
+      ty: elem_ty.clone(),
+      span,
+    };
+    let var_b = TypedExpr {
+      kind: TypedExprKind::Var(var_b_name.clone()),
+      ty: b_ty.clone(),
+      span,
+    };
+    let eq_cond = self.build_eq_expr(var_a.clone(), var_b.clone(), span);
+    let show_a = self.build_show_expr(var_a, span);
+    let show_b = self.build_show_expr(var_b, span);
+    let msg_expr = TypedExpr {
+      kind: TypedExprKind::StringInterp {
+        parts: vec![
+          TypedInterpPart::Literal("assertion failed: actual != expected\n  actual:   ".to_string()),
+          TypedInterpPart::ShowExpr(Box::new(show_a)),
+          TypedInterpPart::Literal("\n  expected: ".to_string()),
+          TypedInterpPart::ShowExpr(Box::new(show_b)),
+          TypedInterpPart::Literal("\n".to_string()),
+        ],
+      },
+      ty: Ty::String,
+      span,
+    };
+    let fail_assert = TypedExpr {
+      kind: TypedExprKind::IntrinsicCall {
+        op: IntrinsicOp::Assert,
+        args: vec![
+          TypedExpr {
+            kind: TypedExprKind::BoolLit(false),
+            ty: Ty::Bool,
+            span,
+          },
+          msg_expr,
+        ],
+      },
+      ty: Ty::Unit,
+      span,
+    };
+    let if_expr = TypedExpr {
+      kind: TypedExprKind::If {
+        cond: Box::new(eq_cond),
+        then_branch: TypedBlock {
+          stmts: Vec::new(),
+          tail: None,
+          ty: Ty::Unit,
+          span,
+        },
+        else_branch: Box::new(fail_assert),
+      },
+      ty: Ty::Unit,
+      span,
+    };
+    let pair_ty = Ty::Tuple(vec![elem_ty.clone(), b_ty.clone()]);
+    return Some(TypedExpr {
+      kind: TypedExprKind::Match {
+        scrutinee: Box::new(TypedExpr {
+          kind: TypedExprKind::Tuple(vec![a, b]),
+          ty: pair_ty.clone(),
+          span,
+        }),
+        arms: vec![TypedMatchArm {
+          pattern: TypedPattern {
+            kind: TypedPatternKind::Tuple(vec![
+              TypedPattern {
+                kind: TypedPatternKind::Var(var_a_name),
+                ty: elem_ty,
+                span,
+              },
+              TypedPattern {
+                kind: TypedPatternKind::Var(var_b_name),
+                ty: b_ty,
+                span,
+              },
+            ]),
+            ty: pair_ty,
+            span,
+          },
+          body: if_expr,
+          span,
+        }],
+      },
+      ty: Ty::Unit,
+      span,
+    });
+  }
+
+  #[inline(never)]
+  fn try_check_float_is_nan(&mut self, name: &str, args: &[Expr], span: Span) -> Option<TypedExpr> {
+    if !self.check_arity(name, args, 1, span) {
+      return Some(self.err_expr(span));
+    }
+    let x = self.check_expr(&args[0], None);
+    let ty = self.resolve_ty(&x.ty);
+    if !matches!(ty, Ty::F32 | Ty::F64 | Ty::Error) {
+      self.diagnostics.push(
+        self
+          .diag(
+            E0208_INVALID_OPERATION,
+            format!("`float::is_nan` requires `f32` or `f64`, found `{}`", self.ty_str(&ty)),
+            x.span,
+          )
+          .with_expected("`f32` or `f64`")
+          .with_actual(self.ty_str(&ty)),
+      );
+      return Some(self.err_expr(span));
+    }
+    if ty == Ty::Error {
+      return Some(self.err_expr(span));
+    }
+    let vname = format!("__isnan_{}", span.start);
+    let vref = TypedExpr {
+      kind: TypedExprKind::Var(vname.clone()),
+      ty: ty.clone(),
+      span,
+    };
+    let not_eq = self.negate_bool(
+      TypedExpr {
+        kind: TypedExprKind::IntrinsicCall {
+          op: IntrinsicOp::FloatIeeeEq,
+          args: vec![vref.clone(), vref],
+        },
+        ty: Ty::Bool,
+        span,
+      },
+      span,
+    );
+    return Some(TypedExpr {
+      kind: TypedExprKind::Block(TypedBlock {
+        stmts: vec![TypedStmt::Let {
+          pattern: TypedPattern {
+            kind: TypedPatternKind::Var(vname),
+            ty,
+            span,
+          },
+          value: x,
+          span,
+        }],
+        tail: Some(Box::new(not_eq)),
+        ty: Ty::Bool,
+        span,
+      }),
+      ty: Ty::Bool,
+      span,
+    });
+  }
+
+  #[inline(never)]
+  fn try_check_float_is_finite(&mut self, name: &str, args: &[Expr], span: Span) -> Option<TypedExpr> {
+    if !self.check_arity(name, args, 1, span) {
+      return Some(self.err_expr(span));
+    }
+    let x = self.check_expr(&args[0], None);
+    let ty = self.resolve_ty(&x.ty);
+    if !matches!(ty, Ty::F32 | Ty::F64 | Ty::Error) {
+      self.diagnostics.push(
+        self
+          .diag(
+            E0208_INVALID_OPERATION,
+            format!("`float::is_finite` requires `f32` or `f64`, found `{}`", self.ty_str(&ty)),
+            x.span,
+          )
+          .with_expected("`f32` or `f64`")
+          .with_actual(self.ty_str(&ty)),
+      );
+      return Some(self.err_expr(span));
+    }
+    if ty == Ty::Error {
+      return Some(self.err_expr(span));
+    }
+    let vname = format!("__isfin_{}", span.start);
+    let vref = TypedExpr {
+      kind: TypedExprKind::Var(vname.clone()),
+      ty: ty.clone(),
+      span,
+    };
+    let diff = TypedExpr {
+      kind: TypedExprKind::Binary {
+        op: BinaryOp::Sub,
+        lhs: Box::new(vref.clone()),
+        rhs: Box::new(vref),
+      },
+      ty: ty.clone(),
+      span,
+    };
+    let eq_zero = TypedExpr {
+      kind: TypedExprKind::IntrinsicCall {
+        op: IntrinsicOp::FloatIeeeEq,
+        args: vec![
+          diff,
+          TypedExpr {
+            kind: TypedExprKind::FloatLit(0.0),
+            ty: ty.clone(),
+            span,
+          },
+        ],
+      },
+      ty: Ty::Bool,
+      span,
+    };
+    return Some(TypedExpr {
+      kind: TypedExprKind::Block(TypedBlock {
+        stmts: vec![TypedStmt::Let {
+          pattern: TypedPattern {
+            kind: TypedPatternKind::Var(vname),
+            ty,
+            span,
+          },
+          value: x,
+          span,
+        }],
+        tail: Some(Box::new(eq_zero)),
+        ty: Ty::Bool,
+        span,
+      }),
+      ty: Ty::Bool,
+      span,
+    });
+  }
+
+  #[inline(never)]
+  fn try_check_float_ieee_eq(&mut self, name: &str, args: &[Expr], span: Span) -> Option<TypedExpr> {
+    if !self.check_arity(name, args, 2, span) {
+      return Some(self.err_expr(span));
+    }
+    let a = self.check_expr(&args[0], None);
+    let b_exp = if a.ty != Ty::Error { Some(&a.ty) } else { None };
+    let b = self.check_expr(&args[1], b_exp);
+    self.expect_ty_match(&a.ty, &b.ty, b.span, "`float::ieee_eq` second argument");
+    let ty = self.resolve_ty(&a.ty);
+    if !matches!(ty, Ty::F32 | Ty::F64 | Ty::Error) {
+      self.diagnostics.push(
+        self
+          .diag(
+            E0208_INVALID_OPERATION,
+            format!("`float::ieee_eq` requires `f32` or `f64`, found `{}`", self.ty_str(&ty)),
+            a.span,
+          )
+          .with_expected("`f32` or `f64`")
+          .with_actual(self.ty_str(&ty)),
+      );
+      return Some(self.err_expr(span));
+    }
+    return Some(TypedExpr {
+      kind: TypedExprKind::IntrinsicCall {
+        op: IntrinsicOp::FloatIeeeEq,
+        args: vec![a, b],
+      },
+      ty: Ty::Bool,
+      span,
+    });
+  }
+
+  #[inline(never)]
+  fn try_check_float_minimum_maximum(&mut self, name: &str, method: &str, args: &[Expr], expected: Option<&Ty>, span: Span) -> Option<TypedExpr> {
+    if !self.check_arity(name, args, 2, span) {
+      return Some(self.err_expr(span));
+    }
+    let a_exp = expected.filter(|t| matches!(t, Ty::F32 | Ty::F64));
+    let a = self.check_expr(&args[0], a_exp);
+    let b_exp = if matches!(a.ty, Ty::F32 | Ty::F64) {
+      Some(&a.ty)
+    } else {
+      a_exp
+    };
+    let b = self.check_expr(&args[1], b_exp);
+    self.expect_ty_match(&a.ty, &b.ty, b.span, &format!("`float::{method}` second argument"));
+    let ty = self.resolve_ty(&a.ty);
+    if !matches!(ty, Ty::F32 | Ty::F64 | Ty::Error) {
+      self.diagnostics.push(
+        self
+          .diag(
+            E0208_INVALID_OPERATION,
+            format!("`float::{method}` requires `f32` or `f64`, found `{}`", self.ty_str(&ty)),
+            a.span,
+          )
+          .with_expected("`f32` or `f64`")
+          .with_actual(self.ty_str(&ty)),
+      );
+      return Some(self.err_expr(span));
+    }
+    if ty == Ty::Error {
+      return Some(self.err_expr(span));
+    }
+    return Some(TypedExpr {
+      kind: TypedExprKind::IntrinsicCall {
+        op: if method == "minimum" {
+          IntrinsicOp::FloatMin
+        } else {
+          IntrinsicOp::FloatMax
+        },
+        args: vec![a, b],
+      },
+      ty,
+      span,
+    });
+  }
+
+  #[inline(never)]
+  fn try_check_float_clamp(&mut self, name: &str, args: &[Expr], expected: Option<&Ty>, span: Span) -> Option<TypedExpr> {
+    if !self.check_arity(name, args, 3, span) {
+      return Some(self.err_expr(span));
+    }
+    let x_exp = expected.filter(|t| matches!(t, Ty::F32 | Ty::F64));
+    let x = self.check_expr(&args[0], x_exp);
+    let bound_exp = if matches!(x.ty, Ty::F32 | Ty::F64) {
+      Some(&x.ty)
+    } else {
+      x_exp
+    };
+    let lo = self.check_expr(&args[1], bound_exp);
+    self.expect_ty_match(&x.ty, &lo.ty, lo.span, "`float::clamp` lower bound");
+    let hi = self.check_expr(&args[2], bound_exp);
+    self.expect_ty_match(&x.ty, &hi.ty, hi.span, "`float::clamp` upper bound");
+    let ty = self.resolve_ty(&x.ty);
+    if !matches!(ty, Ty::F32 | Ty::F64 | Ty::Error) {
+      self.diagnostics.push(
+        self
+          .diag(
+            E0208_INVALID_OPERATION,
+            format!("`float::clamp` requires `f32` or `f64`, found `{}`", self.ty_str(&ty)),
+            x.span,
+          )
+          .with_expected("`f32` or `f64`")
+          .with_actual(self.ty_str(&ty)),
+      );
+      return Some(self.err_expr(span));
+    }
+    if ty == Ty::Error {
+      return Some(self.err_expr(span));
+    }
+    let tmp_id = self.fresh_ord_tmp_id();
+    let x_name = format!("__fclamp_x_{tmp_id}");
+    let lo_name = format!("__fclamp_lo_{tmp_id}");
+    let hi_name = format!("__fclamp_hi_{tmp_id}");
+    let vx = TypedExpr {
+      kind: TypedExprKind::Var(x_name.clone()),
+      ty: ty.clone(),
+      span,
+    };
+    let vlo = TypedExpr {
+      kind: TypedExprKind::Var(lo_name.clone()),
+      ty: ty.clone(),
+      span,
+    };
+    let vhi = TypedExpr {
+      kind: TypedExprKind::Var(hi_name.clone()),
+      ty: ty.clone(),
+      span,
+    };
+    let clamped_lo = TypedExpr {
+      kind: TypedExprKind::IntrinsicCall {
+        op: IntrinsicOp::FloatMax,
+        args: vec![vx, vlo],
+      },
+      ty: ty.clone(),
+      span,
+    };
+    let clamped = TypedExpr {
+      kind: TypedExprKind::IntrinsicCall {
+        op: IntrinsicOp::FloatMin,
+        args: vec![clamped_lo, vhi],
+      },
+      ty: ty.clone(),
+      span,
+    };
+    return Some(TypedExpr {
+      kind: TypedExprKind::Block(TypedBlock {
+        stmts: vec![
+          TypedStmt::Let {
+            pattern: TypedPattern {
+              kind: TypedPatternKind::Var(x_name),
+              ty: ty.clone(),
+              span: x.span,
+            },
+            value: x,
+            span,
+          },
+          TypedStmt::Let {
+            pattern: TypedPattern {
+              kind: TypedPatternKind::Var(lo_name),
+              ty: ty.clone(),
+              span: lo.span,
+            },
+            value: lo,
+            span,
+          },
+          TypedStmt::Let {
+            pattern: TypedPattern {
+              kind: TypedPatternKind::Var(hi_name),
+              ty: ty.clone(),
+              span: hi.span,
+            },
+            value: hi,
+            span,
+          },
+        ],
+        tail: Some(Box::new(clamped)),
+        ty: ty.clone(),
+        span,
+      }),
+      ty,
+      span,
+    });
+  }
+
+  #[inline(never)]
+  fn try_check_float_format_fixed(&mut self, name: &str, args: &[Expr], span: Span) -> Option<TypedExpr> {
+    if !self.check_arity(name, args, 2, span) {
+      return Some(self.err_expr(span));
+    }
+    let x = self.check_expr(&args[0], None);
+    let ty = self.resolve_ty(&x.ty);
+    let d = self.check_expr(&args[1], Some(&Ty::Usize));
+    self.expect_ty_match(&Ty::Usize, &d.ty, d.span, "`float::format_fixed` `digits` argument");
+    if !matches!(ty, Ty::F32 | Ty::F64 | Ty::Error) {
+      self.diagnostics.push(
+        self
+          .diag(
+            E0208_INVALID_OPERATION,
+            format!("`float::format_fixed` requires `f32` or `f64`, found `{}`", self.ty_str(&ty)),
+            x.span,
+          )
+          .with_expected("`f32` or `f64`")
+          .with_actual(self.ty_str(&ty)),
+      );
+      return Some(self.err_expr(span));
+    }
+    if ty == Ty::Error {
+      return Some(self.err_expr(span));
+    }
+    return Some(TypedExpr {
+      kind: TypedExprKind::IntrinsicCall {
+        op: IntrinsicOp::FloatFormatFixed,
+        args: vec![x, d],
+      },
+      ty: Ty::String,
+      span,
+    });
+  }
+
+  #[inline(never)]
+  fn try_check_float_method_call(&mut self, name: &str, method: &str, args: &[Expr], expected: Option<&Ty>, span: Span) -> Option<TypedExpr> {
+    match method {
+      "is_nan" => return self.try_check_float_is_nan(name, args, span),
+      "is_finite" => return self.try_check_float_is_finite(name, args, span),
+      "ieee_eq" => return self.try_check_float_ieee_eq(name, args, span),
+      "minimum" | "maximum" => return self.try_check_float_minimum_maximum(name, method, args, expected, span),
+      "clamp" => return self.try_check_float_clamp(name, args, expected, span),
+      "format_fixed" => return self.try_check_float_format_fixed(name, args, span),
+      _ => {
+        self.diagnostics.push(self.diag(
+          E0203_UNDEFINED_SYMBOL,
+          format!(
+            "`float` has no operation `{method}` (available: `is_nan`, `is_finite`, `ieee_eq`, `minimum`, `maximum`, `clamp`, `format_fixed`)"
+          ),
+          span,
+        ));
+        return Some(self.err_expr(span));
+      }
+    }
+  }
+
+  #[inline(never)]
+  fn check_ord_cmp_call(&mut self, name: &str, args: &[Expr], span: Span) -> Option<TypedExpr> {
+    if !self.check_arity(name, args, 2, span) {
+      return Some(self.err_expr(span));
+    }
+    let a = self.check_expr(&args[0], None);
+    let b_exp = if a.ty != Ty::Error { Some(&a.ty) } else { None };
+    let b = self.check_expr(&args[1], b_exp);
+    self.expect_ty_match(&a.ty, &b.ty, b.span, "`Ord::cmp` second argument");
+    let a_ty = self.resolve_ty(&a.ty);
+    if matches!(a_ty, Ty::Struct(_) | Ty::Enum(_))
+      && let Some(imp) = self.find_or_instantiate_impl("Ord", &a_ty)
+      && let Some((_, cmp_ord_fn)) = imp.methods.iter().find(|(n, _)| n == "cmp_ord").cloned()
+      && let Some(ord_eid) = self.ordering_enum_id
+    {
+      return Some(TypedExpr {
+        kind: TypedExprKind::Call {
+          func: cmp_ord_fn,
+          args: vec![a, b],
+        },
+        ty: Ty::Enum(ord_eid),
+        span,
+      });
+    }
+    let cmp_i64 = self.build_cmp_expr(a, b, span);
+    if let Some(ord_eid) = self.ordering_enum_id {
+      let cname = format!("__ord_cmp_{}", span.start);
+      let cvar = TypedExpr {
+        kind: TypedExprKind::Var(cname.clone()),
+        ty: Ty::I64,
+        span,
+      };
+      let ord_ty = Ty::Enum(ord_eid);
+      let less = TypedExpr {
+        kind: TypedExprKind::EnumCtor {
+          enum_id: ord_eid,
+          tag: 0,
+          args: vec![],
+        },
+        ty: ord_ty.clone(),
+        span,
+      };
+      let equal = TypedExpr {
+        kind: TypedExprKind::EnumCtor {
+          enum_id: ord_eid,
+          tag: 1,
+          args: vec![],
+        },
+        ty: ord_ty.clone(),
+        span,
+      };
+      let greater = TypedExpr {
+        kind: TypedExprKind::EnumCtor {
+          enum_id: ord_eid,
+          tag: 2,
+          args: vec![],
+        },
+        ty: ord_ty.clone(),
+        span,
+      };
+      let branch = TypedExpr {
+        kind: TypedExprKind::If {
+          cond: Box::new(TypedExpr {
+            kind: TypedExprKind::Binary {
+              op: BinaryOp::Lt,
+              lhs: Box::new(cvar.clone()),
+              rhs: Box::new(TypedExpr {
+                kind: TypedExprKind::IntLit(0),
+                ty: Ty::I64,
+                span,
+              }),
+            },
+            ty: Ty::Bool,
+            span,
+          }),
+          then_branch: single_expr_block(less, span),
+          else_branch: Box::new(TypedExpr {
+            kind: TypedExprKind::If {
+              cond: Box::new(TypedExpr {
+                kind: TypedExprKind::Binary {
+                  op: BinaryOp::Gt,
+                  lhs: Box::new(cvar),
+                  rhs: Box::new(TypedExpr {
+                    kind: TypedExprKind::IntLit(0),
+                    ty: Ty::I64,
+                    span,
+                  }),
+                },
+                ty: Ty::Bool,
+                span,
+              }),
+              then_branch: single_expr_block(greater, span),
+              else_branch: Box::new(TypedExpr {
+                kind: TypedExprKind::Block(single_expr_block(equal, span)),
+                ty: ord_ty.clone(),
+                span,
+              }),
+            },
+            ty: ord_ty.clone(),
+            span,
+          }),
+        },
+        ty: ord_ty.clone(),
+        span,
+      };
+      return Some(TypedExpr {
+        kind: TypedExprKind::Block(TypedBlock {
+          stmts: vec![TypedStmt::Let {
+            pattern: TypedPattern {
+              kind: TypedPatternKind::Var(cname),
+              ty: Ty::I64,
+              span,
+            },
+            value: cmp_i64,
+            span,
+          }],
+          tail: Some(Box::new(branch)),
+          ty: ord_ty.clone(),
+          span,
+        }),
+        ty: ord_ty,
+        span,
+      });
+    }
+    return Some(cmp_i64);
+  }
+
+  #[inline(never)]
+  fn check_ord_max_min_call(&mut self, name: &str, method_name: &str, args: &[Expr], expected: Option<&Ty>, span: Span) -> Option<TypedExpr> {
+    if !self.check_arity(name, args, 2, span) {
+      return Some(self.err_expr(span));
+    }
+    let is_max = method_name == "max";
+    let a = self.check_expr(&args[0], expected);
+    let b_exp = if a.ty != Ty::Error && !matches!(a.ty, Ty::Var(_)) { Some(&a.ty) } else { expected };
+    let b = self.check_expr(&args[1], b_exp);
+    self.expect_ty_match(&a.ty, &b.ty, b.span, &format!("`Ord::{method_name}` second argument"));
+    let res_ty = self.resolve_ty(&a.ty);
+    if res_ty == Ty::Error {
+      return Some(self.err_expr(span));
+    }
+    if !self.require_trait(&res_ty, "Ord", span, &format!("`Ord::{method_name}`")) {
+      return Some(self.err_expr(span));
+    }
+    let tmp_id = self.fresh_ord_tmp_id();
+    let a_name = format!("__ord_a_{tmp_id}");
+    let b_name = format!("__ord_b_{tmp_id}");
+    let va = TypedExpr {
+      kind: TypedExprKind::Var(a_name.clone()),
+      ty: res_ty.clone(),
+      span,
+    };
+    let vb = TypedExpr {
+      kind: TypedExprKind::Var(b_name.clone()),
+      ty: res_ty.clone(),
+      span,
+    };
+    let cmp_expr = self.build_cmp_expr(va.clone(), vb.clone(), span);
+    let cond = TypedExpr {
+      kind: TypedExprKind::Binary {
+        op: if is_max { BinaryOp::Ge } else { BinaryOp::Le },
+        lhs: Box::new(cmp_expr),
+        rhs: Box::new(TypedExpr {
+          kind: TypedExprKind::IntLit(0),
+          ty: Ty::I64,
+          span,
+        }),
+      },
+      ty: Ty::Bool,
+      span,
+    };
+    let choose = TypedExpr {
+      kind: TypedExprKind::If {
+        cond: Box::new(cond),
+        then_branch: TypedBlock {
+          stmts: vec![],
+          tail: Some(Box::new(va)),
+          ty: res_ty.clone(),
+          span,
+        },
+        else_branch: Box::new(TypedExpr {
+          kind: TypedExprKind::Block(TypedBlock {
+            stmts: vec![],
+            tail: Some(Box::new(vb)),
+            ty: res_ty.clone(),
+            span,
+          }),
+          ty: res_ty.clone(),
+          span,
+        }),
+      },
+      ty: res_ty.clone(),
+      span,
+    };
+    return Some(TypedExpr {
+      kind: TypedExprKind::Block(TypedBlock {
+        stmts: vec![
+          TypedStmt::Let {
+            pattern: TypedPattern {
+              kind: TypedPatternKind::Var(a_name),
+              ty: res_ty.clone(),
+              span: a.span,
+            },
+            value: a,
+            span,
+          },
+          TypedStmt::Let {
+            pattern: TypedPattern {
+              kind: TypedPatternKind::Var(b_name),
+              ty: res_ty.clone(),
+              span: b.span,
+            },
+            value: b,
+            span,
+          },
+        ],
+        tail: Some(Box::new(choose)),
+        ty: res_ty.clone(),
+        span,
+      }),
+      ty: res_ty,
+      span,
+    });
+  }
+
+  #[inline(never)]
+  fn check_ord_clamp_call(&mut self, name: &str, args: &[Expr], expected: Option<&Ty>, span: Span) -> Option<TypedExpr> {
+    if !self.check_arity(name, args, 3, span) {
+      return Some(self.err_expr(span));
+    }
+    let x = self.check_expr(&args[0], expected);
+    let bound_exp = if x.ty != Ty::Error && !matches!(x.ty, Ty::Var(_)) {
+      Some(&x.ty)
+    } else {
+      expected
+    };
+    let lo = self.check_expr(&args[1], bound_exp);
+    self.expect_ty_match(&x.ty, &lo.ty, lo.span, "`Ord::clamp` lower bound");
+    let hi = self.check_expr(&args[2], bound_exp);
+    self.expect_ty_match(&x.ty, &hi.ty, hi.span, "`Ord::clamp` upper bound");
+    let res_ty = self.resolve_ty(&x.ty);
+    if res_ty == Ty::Error {
+      return Some(self.err_expr(span));
+    }
+    if !self.require_trait(&res_ty, "Ord", span, "`Ord::clamp`") {
+      return Some(self.err_expr(span));
+    }
+    let tmp_id = self.fresh_ord_tmp_id();
+    let x_name = format!("__ord_x_{tmp_id}");
+    let lo_name = format!("__ord_lo_{tmp_id}");
+    let hi_name = format!("__ord_hi_{tmp_id}");
+    let vx = TypedExpr {
+      kind: TypedExprKind::Var(x_name.clone()),
+      ty: res_ty.clone(),
+      span,
+    };
+    let vlo = TypedExpr {
+      kind: TypedExprKind::Var(lo_name.clone()),
+      ty: res_ty.clone(),
+      span,
+    };
+    let vhi = TypedExpr {
+      kind: TypedExprKind::Var(hi_name.clone()),
+      ty: res_ty.clone(),
+      span,
+    };
+    let cmp_lo = self.build_cmp_expr(vx.clone(), vlo.clone(), span);
+    let cond_lo = TypedExpr {
+      kind: TypedExprKind::Binary {
+        op: BinaryOp::Lt,
+        lhs: Box::new(cmp_lo),
+        rhs: Box::new(TypedExpr {
+          kind: TypedExprKind::IntLit(0),
+          ty: Ty::I64,
+          span,
+        }),
+      },
+      ty: Ty::Bool,
+      span,
+    };
+    let cmp_hi = self.build_cmp_expr(vx.clone(), vhi.clone(), span);
+    let cond_hi = TypedExpr {
+      kind: TypedExprKind::Binary {
+        op: BinaryOp::Gt,
+        lhs: Box::new(cmp_hi),
+        rhs: Box::new(TypedExpr {
+          kind: TypedExprKind::IntLit(0),
+          ty: Ty::I64,
+          span,
+        }),
+      },
+      ty: Ty::Bool,
+      span,
+    };
+    let hi_branch = TypedExpr {
+      kind: TypedExprKind::If {
+        cond: Box::new(cond_hi),
+        then_branch: TypedBlock {
+          stmts: vec![],
+          tail: Some(Box::new(vhi)),
+          ty: res_ty.clone(),
+          span,
+        },
+        else_branch: Box::new(TypedExpr {
+          kind: TypedExprKind::Block(TypedBlock {
+            stmts: vec![],
+            tail: Some(Box::new(vx)),
+            ty: res_ty.clone(),
+            span,
+          }),
+          ty: res_ty.clone(),
+          span,
+        }),
+      },
+      ty: res_ty.clone(),
+      span,
+    };
+    let choose = TypedExpr {
+      kind: TypedExprKind::If {
+        cond: Box::new(cond_lo),
+        then_branch: TypedBlock {
+          stmts: vec![],
+          tail: Some(Box::new(vlo)),
+          ty: res_ty.clone(),
+          span,
+        },
+        else_branch: Box::new(TypedExpr {
+          kind: TypedExprKind::Block(TypedBlock {
+            stmts: vec![],
+            tail: Some(Box::new(hi_branch)),
+            ty: res_ty.clone(),
+            span,
+          }),
+          ty: res_ty.clone(),
+          span,
+        }),
+      },
+      ty: res_ty.clone(),
+      span,
+    };
+    return Some(TypedExpr {
+      kind: TypedExprKind::Block(TypedBlock {
+        stmts: vec![
+          TypedStmt::Let {
+            pattern: TypedPattern {
+              kind: TypedPatternKind::Var(x_name),
+              ty: res_ty.clone(),
+              span: x.span,
+            },
+            value: x,
+            span,
+          },
+          TypedStmt::Let {
+            pattern: TypedPattern {
+              kind: TypedPatternKind::Var(lo_name),
+              ty: res_ty.clone(),
+              span: lo.span,
+            },
+            value: lo,
+            span,
+          },
+          TypedStmt::Let {
+            pattern: TypedPattern {
+              kind: TypedPatternKind::Var(hi_name),
+              ty: res_ty.clone(),
+              span: hi.span,
+            },
+            value: hi,
+            span,
+          },
+        ],
+        tail: Some(Box::new(choose)),
+        ty: res_ty.clone(),
+        span,
+      }),
+      ty: res_ty,
+      span,
+    });
   }
 
   /// Collects in-scope variable and function candidates matching the expected type of a `?hole`.
