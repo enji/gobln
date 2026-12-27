@@ -294,8 +294,18 @@ pub fn insert_reference_counting(module: &mut IrModule) {
   let inline_arrays = &module.inline_arrays;
   let callee_rets: Vec<IrType> = module.functions.iter().map(|f| f.ret_type).collect();
   let callee_ret_multis: Vec<Option<[IrType; 2]>> = module.functions.iter().map(|f| f.ret_multi_types(structs)).collect();
-  for func in &mut module.functions {
-    insert_rc_for_fn(func, structs, inline_arrays, &callee_borrows, &callee_rets, &callee_ret_multis);
+  let readonly_vec_params = compute_readonly_vec_params(module, &callee_borrows);
+  for (fi, func) in module.functions.iter_mut().enumerate() {
+    let ro_vec_locals = readonly_vec_locals_for_fn(func, &readonly_vec_params[fi]);
+    insert_rc_for_fn(
+      func,
+      structs,
+      inline_arrays,
+      &callee_borrows,
+      &callee_rets,
+      &callee_ret_multis,
+      &ro_vec_locals,
+    );
   }
 }
 
@@ -465,6 +475,7 @@ fn insert_rc_for_fn(
   callee_borrows: &[Vec<bool>],
   callee_rets: &[IrType],
   callee_ret_multis: &[Option<[IrType; 2]>],
+  readonly_vec_params: &HashSet<LocalId>,
 ) {
   let num_blocks = func.blocks.len();
   if num_blocks == 0 {
@@ -493,10 +504,10 @@ fn insert_rc_for_fn(
   };
   let is_tracked = |id: LocalId| -> bool { is_rc(id) || owned_inline_arrays.contains(&id) };
 
-  // Borrowed-only children extracted from immutable `EnumPtr` chains rooted at `Borrowed` params
-  // need neither extraction `RcInc` nor `RcDec`, because the caller keeps the root alive across
-  // the entire call and `enum` payloads are immutable after construction.
-  let borrowed_children = compute_borrowed_children(func, &borrowed_params, callee_borrows, is_rc);
+  // Borrowed-only children extracted from immutable `EnumPtr` chains rooted at `Borrowed` params,
+  // or from `VecGetRaw(EnumPtr)` on interprocedurally proven-unmutated `Borrowed` `VecPtr` params,
+  // need neither extraction `RcInc` nor `RcDec`.
+  let borrowed_children = compute_borrowed_children(func, &borrowed_params, readonly_vec_params, callee_borrows, is_rc);
 
   // Track raw pointers (`FfiManagedRaw`, `FfiVecDataPtr`) back to their owning RC handle so the
   // handle stays alive across every use of the derived raw pointer (preventing premature RC=0 free).
@@ -1212,20 +1223,140 @@ fn inst_is_safe_borrowed_child_use(target: LocalId, inst: &IrInst, callee_borrow
   }
 }
 
+/// Returns true iff `inst` is a strictly read-only use of a `Borrowed` `VecPtr` parameter `pid`
+/// (whitelist only — every other instruction, including `Copy`, `CallMulti`, `CallIndirect`,
+/// `DictCall`, `EffectCall`, `HostCall`, `ExternCall`, `VecGetOpt`, and all `Vec` mutators,
+/// immediately disqualifies `pid`).
+fn inst_is_readonly_vec_use(
+  pid: LocalId,
+  inst: &IrInst,
+  callee_borrows: &[Vec<bool>],
+  readonly_vec_params: &[Vec<bool>],
+  id_to_idx: &HashMap<crate::ir::FuncId, usize>,
+) -> bool {
+  match inst {
+    IrInst::VecLen { vec, .. } => *vec == pid,
+    IrInst::VecGetRaw { vec, index, .. } => *vec == pid && *index != pid,
+    IrInst::Call { func: callee, args, .. } => {
+      let Some(&cidx) = id_to_idx.get(callee) else {
+        return false;
+      };
+      let borrows = &callee_borrows[cidx];
+      let ro = &readonly_vec_params[cidx];
+      args.iter().enumerate().all(|(slot, &arg)| {
+        arg != pid
+          || (borrows.get(slot).copied().unwrap_or(false) && ro.get(slot).copied().unwrap_or(false))
+      })
+    }
+    _ => false,
+  }
+}
+
+/// Computes an interprocedural shrinking fixed point of non-unit parameter slots that are
+/// `IrType::VecPtr`, `Ownership::Borrowed`, never reassigned, never used in any terminator, and
+/// used strictly by read-only `Vec` inspections (`VecLen`, `VecGetRaw`) or forwarded to other
+/// proven-read-only direct-`Call` `VecPtr` slots across all blocks (including dead blocks).
+fn compute_readonly_vec_params(module: &IrModule, callee_borrows: &[Vec<bool>]) -> Vec<Vec<bool>> {
+  let id_to_idx: HashMap<crate::ir::FuncId, usize> = module
+    .functions
+    .iter()
+    .enumerate()
+    .map(|(i, f)| (f.id, i))
+    .collect();
+
+  // Seed optimistically: every non-unit `Borrowed` `VecPtr` param with zero re-definitions.
+  let mut ro: Vec<Vec<bool>> = Vec::with_capacity(module.functions.len());
+  let mut slot_locals: Vec<Vec<LocalId>> = Vec::with_capacity(module.functions.len());
+  for func in &module.functions {
+    let mut def_counts: HashMap<LocalId, usize> = HashMap::new();
+    for bb in &func.blocks {
+      for inst in &bb.insts {
+        for d in crate::effects::inst_defs(inst) {
+          *def_counts.entry(d).or_insert(0) += 1;
+        }
+      }
+    }
+    let mut flags = Vec::new();
+    let mut locals = Vec::new();
+    for &(lid, ty, own) in &func.params {
+      if ty == IrType::Unit {
+        continue;
+      }
+      let eligible = ty == IrType::VecPtr
+        && own == Ownership::Borrowed
+        && def_counts.get(&lid).copied().unwrap_or(0) == 0;
+      flags.push(eligible);
+      locals.push(lid);
+    }
+    ro.push(flags);
+    slot_locals.push(locals);
+  }
+
+  let mut changed = true;
+  while changed {
+    changed = false;
+    for (fi, func) in module.functions.iter().enumerate() {
+      for slot in 0..ro[fi].len() {
+        if !ro[fi][slot] {
+          continue;
+        }
+        let pid = slot_locals[fi][slot];
+        let mut ok = true;
+        'outer: for bb in &func.blocks {
+          if term_uses(&bb.term).contains(&pid) {
+            ok = false;
+            break;
+          }
+          for inst in &bb.insts {
+            if inst_all_uses(inst, callee_borrows).contains(&pid)
+              && !inst_is_readonly_vec_use(pid, inst, callee_borrows, &ro, &id_to_idx)
+            {
+              ok = false;
+              break 'outer;
+            }
+          }
+        }
+        if !ok {
+          ro[fi][slot] = false;
+          changed = true;
+        }
+      }
+    }
+  }
+
+  ro
+}
+
+fn readonly_vec_locals_for_fn(func: &IrFunction, flags: &[bool]) -> HashSet<LocalId> {
+  let mut out = HashSet::new();
+  let mut slot = 0usize;
+  for &(lid, ty, _) in &func.params {
+    if ty == IrType::Unit {
+      continue;
+    }
+    if flags.get(slot).copied().unwrap_or(false) {
+      out.insert(lid);
+    }
+    slot += 1;
+  }
+  out
+}
+
 /// Computes the maximal conservative set of single-def locals extracted via immutable
-/// `EnumPayloadGet` chains rooted at `Borrowed` parameters that are used strictly by read-only
-/// or `Borrowed` direct-call operations across the entire function (including dead blocks).
+/// `EnumPayloadGet` chains rooted at `Borrowed` `EnumPtr` parameters, or via `VecGetRaw`
+/// (`elem_ty: IrType::EnumPtr(_)`) rooted at interprocedurally proven-unmutated `Borrowed`
+/// `VecPtr` parameters, that are used strictly by read-only or `Borrowed` direct-call
+/// operations across the entire function (including dead blocks).
 ///
-/// Resizable/CoW containers (`Vec`, `Map`, `Deque`, `Slice`, `SortedMap`, `Grid`, `InlineArray`)
-/// and `StructGet` (since `StructSetInPlace` exists) are intentionally excluded.
 /// Locals in the returned set skip both extraction `RcInc` and all `RcDec` drops.
 fn compute_borrowed_children(
   func: &IrFunction,
   borrowed_params: &HashSet<LocalId>,
+  readonly_vec_params: &HashSet<LocalId>,
   callee_borrows: &[Vec<bool>],
   is_rc: impl Fn(LocalId) -> bool,
 ) -> HashSet<LocalId> {
-  if borrowed_params.is_empty() {
+  if borrowed_params.is_empty() && readonly_vec_params.is_empty() {
     return HashSet::new();
   }
 
@@ -1250,25 +1381,46 @@ fn compute_borrowed_children(
     }
   }
 
-  let valid_roots: HashSet<LocalId> = borrowed_params
+  let valid_enum_roots: HashSet<LocalId> = borrowed_params
     .iter()
     .copied()
     .filter(|p| def_counts.get(p).copied().unwrap_or(0) == 0 && !invalidated_roots.contains(p))
     .collect();
-  if valid_roots.is_empty() {
+  let valid_vec_roots: HashSet<LocalId> = readonly_vec_params
+    .iter()
+    .copied()
+    .filter(|p| def_counts.get(p).copied().unwrap_or(0) == 0 && !invalidated_roots.contains(p))
+    .collect();
+  if valid_enum_roots.is_empty() && valid_vec_roots.is_empty() {
     return HashSet::new();
   }
 
-  // Collect single-def `EnumPayloadGet` candidates mapping `dst -> base`.
-  let mut parent: HashMap<LocalId, LocalId> = HashMap::new();
+  // Collect single-def candidates: `EnumPayloadGet` (rooted at enum roots or other safe children)
+  // and `VecGetRaw` loading `IrType::EnumPtr(_)` strictly from proven-unmutated `VecPtr` roots.
+  let mut parent: HashMap<LocalId, (LocalId, bool)> = HashMap::new();
   for bb in &func.blocks {
     for inst in &bb.insts {
-      if let IrInst::EnumPayloadGet { dst, base, .. } = *inst
-        && is_rc(dst)
-        && def_counts.get(&dst).copied().unwrap_or(0) == 1
-        && !param_ids.contains(&dst)
-      {
-        parent.insert(dst, base);
+      match *inst {
+        IrInst::EnumPayloadGet { dst, base, .. }
+          if is_rc(dst)
+            && def_counts.get(&dst).copied().unwrap_or(0) == 1
+            && !param_ids.contains(&dst) =>
+        {
+          parent.insert(dst, (base, false));
+        }
+        IrInst::VecGetRaw {
+          dst,
+          vec,
+          elem_ty: IrType::EnumPtr(_),
+          ..
+        } if is_rc(dst)
+          && def_counts.get(&dst).copied().unwrap_or(0) == 1
+          && !param_ids.contains(&dst)
+          && valid_vec_roots.contains(&vec) =>
+        {
+          parent.insert(dst, (vec, true));
+        }
+        _ => {}
       }
     }
   }
@@ -1299,8 +1451,12 @@ fn compute_borrowed_children(
       .iter()
       .copied()
       .filter(|c| {
-        let p = parent[c];
-        !valid_roots.contains(&p) && !safe.contains(&p)
+        let (p, from_vec) = parent[c];
+        if from_vec {
+          !valid_vec_roots.contains(&p)
+        } else {
+          !valid_enum_roots.contains(&p) && !safe.contains(&p)
+        }
       })
       .collect();
     changed = !to_remove.is_empty();
@@ -1663,5 +1819,249 @@ mod tests {
     let mut m = base_module(vec![caller, callee]);
     insert_reference_counting(&mut m);
     assert_eq!(count_rc_for(&m.functions[0], LocalId(0)), (1, 1));
+  }
+
+  #[test]
+  fn vec_get_raw_check_tree_shape_elides_all_rc() {
+    let t = IrType::EnumPtr(EnumId(0));
+    let f = mk_fn(
+      0,
+      "check_arena",
+      vec![(LocalId(0), IrType::VecPtr, Ownership::Borrowed), (LocalId(1), IrType::I64, Ownership::Owned)],
+      vec![IrType::VecPtr, IrType::I64, t, IrType::I32, t, IrType::I64],
+      IrType::I64,
+      vec![
+        bb(
+          0,
+          vec![
+            IrInst::VecGetRaw { dst: LocalId(2), vec: LocalId(0), index: LocalId(1), index_ty: IrType::I64, elem_ty: t },
+            IrInst::EnumTag { dst: LocalId(3), enum_id: EnumId(0), base: LocalId(2) },
+          ],
+          Terminator::Switch { scrutinee: LocalId(3), scrutinee_ty: IrType::I32, cases: vec![(0, BlockId(1))], default: BlockId(2) },
+        ),
+        bb(1, vec![IrInst::ConstI64 { dst: LocalId(5), val: 1 }], Terminator::Return { value: Some(LocalId(5)) }),
+        bb(
+          2,
+          vec![
+            IrInst::EnumPayloadGet { dst: LocalId(4), base: LocalId(2), enum_id: EnumId(0), tag: 1, field_idx: 0 },
+            IrInst::EnumTag { dst: LocalId(3), enum_id: EnumId(0), base: LocalId(4) },
+            IrInst::Call { dst: Some(LocalId(5)), func: FuncId(0), args: vec![LocalId(0), LocalId(1)] },
+          ],
+          Terminator::Return { value: Some(LocalId(5)) },
+        ),
+      ],
+    );
+    let mut m = base_module(vec![f]);
+    insert_reference_counting(&mut m);
+    assert_eq!(count_rc_for(&m.functions[0], LocalId(0)), (0, 0));
+    assert_eq!(count_rc_for(&m.functions[0], LocalId(2)), (0, 0));
+    // Transitive VecGetRaw(EnumPtr) -> EnumPayloadGet(EnumPtr) also elides RC!
+    assert_eq!(count_rc_for(&m.functions[0], LocalId(4)), (0, 0));
+  }
+
+  #[test]
+  fn mutated_vec_param_disqualifies_readonly_even_in_other_branch() {
+    let t = IrType::EnumPtr(EnumId(0));
+    let f = mk_fn(
+      0,
+      "mut_vec",
+      vec![
+        (LocalId(0), IrType::VecPtr, Ownership::Borrowed),
+        (LocalId(1), IrType::I64, Ownership::Owned),
+        (LocalId(2), IrType::Bool, Ownership::Owned),
+      ],
+      vec![IrType::VecPtr, IrType::I64, IrType::Bool, t, IrType::I32, IrType::VecPtr],
+      IrType::I32,
+      vec![
+        bb(
+          0,
+          vec![IrInst::VecGetRaw { dst: LocalId(3), vec: LocalId(0), index: LocalId(1), index_ty: IrType::I64, elem_ty: t }],
+          Terminator::Branch { cond: LocalId(2), then_bb: BlockId(1), else_bb: BlockId(2) },
+        ),
+        bb(
+          1,
+          vec![IrInst::VecPush { dst: LocalId(5), vec: LocalId(0), val: LocalId(1), elem_ty: IrType::I64 }],
+          Terminator::Jump { target: BlockId(2) },
+        ),
+        bb(
+          2,
+          vec![IrInst::EnumTag { dst: LocalId(4), enum_id: EnumId(0), base: LocalId(3) }],
+          Terminator::Return { value: Some(LocalId(4)) },
+        ),
+      ],
+    );
+    let mut m = base_module(vec![f]);
+    insert_reference_counting(&mut m);
+    assert_eq!(count_rc_for(&m.functions[0], LocalId(3)), (1, 1));
+  }
+
+  #[test]
+  fn transitive_helper_mutation_disqualifies_caller_vec_param() {
+    let t = IrType::EnumPtr(EnumId(0));
+    let helper = mk_fn(
+      1,
+      "mut_helper",
+      vec![(LocalId(0), IrType::VecPtr, Ownership::Borrowed), (LocalId(1), IrType::I64, Ownership::Owned)],
+      vec![IrType::VecPtr, IrType::I64, IrType::VecPtr],
+      IrType::I64,
+      vec![bb(
+        0,
+        vec![IrInst::VecPush { dst: LocalId(2), vec: LocalId(0), val: LocalId(1), elem_ty: IrType::I64 }],
+        Terminator::Return { value: Some(LocalId(1)) },
+      )],
+    );
+    let caller = mk_fn(
+      0,
+      "outer",
+      vec![(LocalId(0), IrType::VecPtr, Ownership::Borrowed), (LocalId(1), IrType::I64, Ownership::Owned)],
+      vec![IrType::VecPtr, IrType::I64, t, IrType::I64, IrType::I32],
+      IrType::I32,
+      vec![bb(
+        0,
+        vec![
+          IrInst::VecGetRaw { dst: LocalId(2), vec: LocalId(0), index: LocalId(1), index_ty: IrType::I64, elem_ty: t },
+          IrInst::Call { dst: Some(LocalId(3)), func: FuncId(1), args: vec![LocalId(0), LocalId(1)] },
+          IrInst::EnumTag { dst: LocalId(4), enum_id: EnumId(0), base: LocalId(2) },
+        ],
+        Terminator::Return { value: Some(LocalId(4)) },
+      )],
+    );
+    let mut m = base_module(vec![caller, helper]);
+    insert_reference_counting(&mut m);
+    assert_eq!(count_rc_for(&m.functions[0], LocalId(2)), (1, 1));
+  }
+
+  #[test]
+  fn self_aliased_vec_call_disqualifies_when_second_slot_not_readonly() {
+    let t = IrType::EnumPtr(EnumId(0));
+    let callee = mk_fn(
+      1,
+      "aliased",
+      vec![
+        (LocalId(0), IrType::VecPtr, Ownership::Borrowed),
+        (LocalId(1), IrType::VecPtr, Ownership::Owned),
+        (LocalId(2), IrType::I64, Ownership::Owned),
+      ],
+      vec![IrType::VecPtr, IrType::VecPtr, IrType::I64, t, IrType::I32],
+      IrType::I32,
+      vec![bb(
+        0,
+        vec![
+          IrInst::VecGetRaw { dst: LocalId(3), vec: LocalId(0), index: LocalId(2), index_ty: IrType::I64, elem_ty: t },
+          IrInst::EnumTag { dst: LocalId(4), enum_id: EnumId(0), base: LocalId(3) },
+        ],
+        Terminator::Return { value: Some(LocalId(4)) },
+      )],
+    );
+    let caller = mk_fn(
+      0,
+      "caller",
+      vec![(LocalId(0), IrType::VecPtr, Ownership::Borrowed), (LocalId(1), IrType::I64, Ownership::Owned)],
+      vec![IrType::VecPtr, IrType::I64, t, IrType::I32],
+      IrType::I32,
+      vec![bb(
+        0,
+        vec![
+          IrInst::VecGetRaw { dst: LocalId(2), vec: LocalId(0), index: LocalId(1), index_ty: IrType::I64, elem_ty: t },
+          IrInst::Call { dst: Some(LocalId(3)), func: FuncId(1), args: vec![LocalId(0), LocalId(0), LocalId(1)] },
+          IrInst::EnumTag { dst: LocalId(3), enum_id: EnumId(0), base: LocalId(2) },
+        ],
+        Terminator::Return { value: Some(LocalId(3)) },
+      )],
+    );
+    let mut m = base_module(vec![caller, callee]);
+    insert_reference_counting(&mut m);
+    // Callee's param 0 is read-only, so its load elides RC; caller passes `(v, v)` with slot 1 Owned, so caller keeps RC!
+    assert_eq!(count_rc_for(&m.functions[1], LocalId(3)), (0, 0));
+    assert_eq!(count_rc_for(&m.functions[0], LocalId(2)), (1, 1));
+    assert!(count_rc_for(&m.functions[0], LocalId(0)).0 >= 1);
+  }
+
+  #[test]
+  fn non_enum_vec_get_raw_copy_reassigned_and_mixed_elems() {
+    let t = IrType::EnumPtr(EnumId(0));
+    // 1. Non-EnumPtr (VecPtr) must NOT be seeded as borrowed child.
+    let non_enum = mk_fn(
+      0,
+      "non_enum",
+      vec![(LocalId(0), IrType::VecPtr, Ownership::Borrowed), (LocalId(1), IrType::I64, Ownership::Owned)],
+      vec![IrType::VecPtr, IrType::I64, IrType::VecPtr, IrType::I64],
+      IrType::I64,
+      vec![bb(
+        0,
+        vec![
+          IrInst::VecGetRaw { dst: LocalId(2), vec: LocalId(0), index: LocalId(1), index_ty: IrType::I64, elem_ty: IrType::VecPtr },
+          IrInst::VecLen { dst: LocalId(3), vec: LocalId(2) },
+        ],
+        Terminator::Return { value: Some(LocalId(3)) },
+      )],
+    );
+    let mut m1 = base_module(vec![non_enum]);
+    insert_reference_counting(&mut m1);
+    assert_eq!(count_rc_for(&m1.functions[0], LocalId(2)), (1, 1));
+
+    // 2. Copy(v) alias disqualifies readonly_vec_params.
+    let aliased_copy = mk_fn(
+      0,
+      "copy_v",
+      vec![(LocalId(0), IrType::VecPtr, Ownership::Borrowed), (LocalId(1), IrType::I64, Ownership::Owned)],
+      vec![IrType::VecPtr, IrType::I64, IrType::VecPtr, t, IrType::I32],
+      IrType::I32,
+      vec![bb(
+        0,
+        vec![
+          IrInst::Copy { dst: LocalId(2), src: LocalId(0) },
+          IrInst::VecGetRaw { dst: LocalId(3), vec: LocalId(0), index: LocalId(1), index_ty: IrType::I64, elem_ty: t },
+          IrInst::EnumTag { dst: LocalId(4), enum_id: EnumId(0), base: LocalId(3) },
+        ],
+        Terminator::Return { value: Some(LocalId(4)) },
+      )],
+    );
+    let mut m2 = base_module(vec![aliased_copy]);
+    insert_reference_counting(&mut m2);
+    assert_eq!(count_rc_for(&m2.functions[0], LocalId(3)), (1, 1));
+
+    // 3. Reassigned VecPtr param disqualifies readonly_vec_params.
+    let reassigned_v = mk_fn(
+      0,
+      "reassigned_v",
+      vec![(LocalId(0), IrType::VecPtr, Ownership::Borrowed), (LocalId(1), IrType::I64, Ownership::Owned)],
+      vec![IrType::VecPtr, IrType::I64, t, IrType::I32],
+      IrType::I32,
+      vec![bb(
+        0,
+        vec![
+          IrInst::VecNew { dst: LocalId(0), elem_ty: t },
+          IrInst::VecGetRaw { dst: LocalId(2), vec: LocalId(0), index: LocalId(1), index_ty: IrType::I64, elem_ty: t },
+          IrInst::EnumTag { dst: LocalId(3), enum_id: EnumId(0), base: LocalId(2) },
+        ],
+        Terminator::Return { value: Some(LocalId(3)) },
+      )],
+    );
+    let mut m3 = base_module(vec![reassigned_v]);
+    insert_reference_counting(&mut m3);
+    assert_eq!(count_rc_for(&m3.functions[0], LocalId(2)), (1, 1));
+
+    // 4. Mixed elements: e1 borrowed-only elides RC, e2 returned keeps RC!
+    let mixed = mk_fn(
+      0,
+      "mixed_elems",
+      vec![(LocalId(0), IrType::VecPtr, Ownership::Borrowed), (LocalId(1), IrType::I64, Ownership::Owned)],
+      vec![IrType::VecPtr, IrType::I64, t, t, IrType::I32],
+      t,
+      vec![bb(
+        0,
+        vec![
+          IrInst::VecGetRaw { dst: LocalId(2), vec: LocalId(0), index: LocalId(1), index_ty: IrType::I64, elem_ty: t },
+          IrInst::EnumTag { dst: LocalId(4), enum_id: EnumId(0), base: LocalId(2) },
+          IrInst::VecGetRaw { dst: LocalId(3), vec: LocalId(0), index: LocalId(1), index_ty: IrType::I64, elem_ty: t },
+        ],
+        Terminator::Return { value: Some(LocalId(3)) },
+      )],
+    );
+    let mut m4 = base_module(vec![mixed]);
+    insert_reference_counting(&mut m4);
+    assert_eq!(count_rc_for(&m4.functions[0], LocalId(2)), (0, 0));
+    assert_eq!(count_rc_for(&m4.functions[0], LocalId(3)).0, 1);
   }
 }
