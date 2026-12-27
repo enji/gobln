@@ -80,7 +80,7 @@ widen   narrow
 - **ASCII byte literals (`u8`):** `b'a'`, `b'\n'`, `b'\r'`, `b'\t'`, `b'\\'`, `b'\''`, `b'\0'`, `b'\xNN'` (ASCII `0x00`–`0x7F` only). Have strict type `u8`; non-ASCII characters inside `b'...'` are rejected at lex time (`E0103_INVALID_LITERAL`).
 - **Boolean literals (`bool`):** `true`, `false`.
 - **String literals, multiline strings, and interpolation (`String`):**
-  - **Single-line (`"..."`) / Raw single-line (`r"..."`):** Cannot span newlines (unterminated triggers `E0102_UNTERMINATED_STRING`). Standard strings support `{expr}` interpolation (desugaring to `Show::show(expr)`) and escapes (`\\`, `\"`, `\'`, `\n`, `\r`, `\t`, `\0`, `\{`, `\}`, `{{`, `}}`). `r"..."` performs no escaping or interpolation.
+  - **Single-line (`"..."`) / Raw single-line (`r"..."`):** Cannot span newlines (unterminated triggers `E0102_UNTERMINATED_STRING`). Standard strings support `{expr}` interpolation (desugaring to `Show::show(expr)`) and escapes (`\\`, `\"`, `\'`, `\n`, `\r`, `\t`, `\0`, `\{`, `\}`, `{{`, `}}`). `{expr}` contains verbatim Gobln expression source, so nested string/char literals inside `{...}` use normal unescaped quotes (`"..."`, `r"..."`, `"""..."""`, `'...'`) — escaped `\"` is not valid outside a nested string literal. Literal braces in standard strings are escaped via `{{`/`}}` or `\{`/`\}` (both emit literal `{`/`}`, with `{{` checked before opening interpolation). `r"..."` performs no escaping or interpolation.
   - **Multiline (`""" ... """`) / Raw multiline (`r""" ... """`):** Uses Swift / C# 11 style automatic dedentation:
     - Strip one trailing newline immediately after opening `"""` (including whitespace-only remainder on that line up to `\n`/`\r\n`).
     - Leading whitespace (spaces or tabs) before the closing `"""` on its line defines the baseline indentation (non-whitespace before closing `"""` on that line triggers `E0103_INVALID_LITERAL`).
@@ -352,7 +352,7 @@ Instead of OOP method syntax (`impl Type { fn ... }`) or a separate pipeline ope
 
 ### 7.3 String Interpolation and FBIP String Construction
 
-- `"Prefix {a} mid {b}"` (with `\{` / `\}` escaping literal braces) requires `Show` on each interpolated expression and lowers to sequential appends into a single output `String` buffer to avoid intermediate `String` allocations.
+- `"Prefix {a} mid {b}"` (with `{{`/`}}` or `\{`/`\}` escaping literal braces, and normal unescaped quotes inside `{expr}` such as `"{string::join(xs, "\n")}"`) requires `Show` on each interpolated expression and lowers to sequential appends into a single output `String` buffer to avoid intermediate `String` allocations.
 - There is no `StringBuilder`; `string::with_capacity(cap)`, `string::append(s, other)`, `string::push_char(s, ch)`, and `string::join(xs, sep)` build strings in `O(N)` via FBIP (`rc == 1` in-place growth).
 
 ---

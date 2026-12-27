@@ -1192,4 +1192,35 @@ effect LogAll = Log;
     );
     assert!(matches!(stdlib::load_stdlib_module_source("std::traits"), Ok(None)));
   }
+
+  #[test]
+  fn lexes_raw_quotes_and_escaped_braces_in_interpolation_and_rejects_unterminated() {
+    let ok_src = r#"
+      use std::string;
+      fn fmt(xs: Vec[String], a: String) -> String {
+        let s1 = "{string::join(xs, "\n")}\n";
+        let s2 = "eq={a == "\u{FFFD}\u{FFFD}"}";
+        let s3 = "brace=${{VAR:-unset}}";
+        let s4 = "{{literal}}";
+        let s5 = "raw={r"a\nb"}";
+        "{s1}{s2}|{s3}|{s4}|{s5}"
+      }
+    "#;
+    let prog = parse_source("interp_quotes.gob", ok_src)
+      .expect("raw unescaped quotes and doubled braces inside interpolation must parse");
+    assert_eq!(prog.items.len(), 2);
+
+    // Genuine unterminated string literals still fail with E0102_UNTERMINATED_STRING.
+    for bad in [
+      "fn f() -> String { \"hello\nworld\" }\n",
+      "fn f(foo: i64) -> String { \"x={foo\" }\n",
+    ] {
+      let errs = parse_source("bad_str.gob", bad)
+        .expect_err(&format!("expected unterminated string error for `{bad}`"));
+      assert!(
+        errs.iter().any(|e| e.error_code == "E0102_UNTERMINATED_STRING"),
+        "for `{bad}`, expected E0102_UNTERMINATED_STRING, got {errs:?}"
+      );
+    }
+  }
 }

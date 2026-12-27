@@ -110,7 +110,7 @@ Concise reference for writing valid `.gob` code.
 
 ## 5. Strings & Multi-Line String Literals
 
-- Single-line `"..."`: no unescaped newlines; supports `{expr}` interpolation (`Show`) and escapes `\\`, `\"`, `\'`, `\n`, `\r`, `\t`, `\0`, `\u{HEX}`, `\{`, `\}`, `{{`, `}}`. Use prelude `to_string(x)` to convert any `Show` value to `String`.
+- Single-line `"..."`: no unescaped newlines; supports `{expr}` interpolation (`Show`) and escapes `\\`, `\"`, `\'`, `\n`, `\r`, `\t`, `\0`, `\u{HEX}`, `\{`, `\}`, `{{`, `}}`. Inside `{expr}`, write normal unescaped Gobln quotes (e.g. `"{string::join(xs, "\n")}"`, not `\"`). Use prelude `to_string(x)` to convert any `Show` value to `String`.
 - Single-line raw `r"..."`: no escapes, no interpolation, no newlines.
 - Multi-line `""" ... """` and raw `r""" ... """` (Swift / C# 11 rules):
   - Opening newline (and optional spaces/tabs on the opening line) is stripped.
