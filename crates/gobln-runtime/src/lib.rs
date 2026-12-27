@@ -1871,6 +1871,8 @@ pub extern "C" fn gob_vec_append(xs: *mut u8, ys: *mut u8, is_rc: i32) -> *mut u
     let xs_len = (*(xs as *const GobVec)).len as usize;
     let gv = vec_ensure_unique(xs, xs_len + ys_len);
     let es = vec_elem_size((*gv).elem_size);
+    let ys_es = vec_elem_size((*ys_gv).elem_size);
+    debug_assert_eq!(es, ys_es, "gob_vec_append elem_size mismatch: xs={es}, ys={ys_es}");
     let ys_data = (*ys_gv).data;
     ptr::copy_nonoverlapping(ys_data, (*gv).data.add(xs_len * es), ys_len * es);
     if (is_rc != 0 || vec_elem_has_rc((*gv).elem_size)) && ys_shared {
@@ -3165,11 +3167,7 @@ pub extern "C" fn gob_fs_read(path: *const u8, out_ptr: *mut *mut u8) -> i32 {
   let p = String::from_utf8_lossy(unsafe { str_slice(path) }).into_owned();
   match std::fs::read(&p) {
     Ok(bytes) => {
-      let mut v = gob_vec_new(8, bytes.len().max(1) as i64);
-      for b in bytes {
-        v = gob_vec_push64(v, b as i64);
-      }
-      unsafe { *out_ptr = v };
+      unsafe { *out_ptr = vec_u8_from_bytes(&bytes) };
       0
     }
     Err(err) => {
@@ -3804,6 +3802,63 @@ mod tests {
 
     let after = gob_get_live_allocs();
     assert_eq!(after - before, 0, "byte-stride Vec helpers leaked {} allocations", after - before);
+  }
+
+  #[test]
+  fn fs_read_uses_elem_size_4_u32_slots_and_zero_leaks() {
+    let _lock = LiveAllocsLock::acquire();
+    let before = gob_get_live_allocs();
+
+    let base = std::env::temp_dir().join(format!("gobln_rt_fs_read_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).expect("create temp dir");
+    let data_path = base.join("data.bin");
+    let empty_path = base.join("empty.bin");
+    let payload: Vec<u8> = vec![0x00, 0x01, 0x2A, 0x7F, 0x80, 0xFE, 0xFF];
+    std::fs::write(&data_path, &payload).expect("write data");
+    std::fs::write(&empty_path, []).expect("write empty");
+
+    let p_data = alloc_string_from_bytes(data_path.to_str().unwrap().as_bytes());
+    let p_empty = alloc_string_from_bytes(empty_path.to_str().unwrap().as_bytes());
+
+    unsafe {
+      // Non-empty file: elem_size == 4, data_ptr uses 4-byte u32 slot stride.
+      let mut out = ptr::null_mut();
+      assert_eq!(gob_fs_read(p_data, &mut out), 0);
+      let gv = out as *const GobVec;
+      assert_eq!(vec_elem_size((*gv).elem_size), 4);
+      assert_eq!((*gv).len, payload.len() as i64);
+      let dp = gob_vec_data_ptr(out) as *const u32;
+      assert!(!dp.is_null());
+      for (i, &b) in payload.iter().enumerate() {
+        assert_eq!(*dp.add(i), b as u32, "u32 slot mismatch at index {i}");
+      }
+
+      // Append compatibility with es=4 Vec[u8] in both orders.
+      let tail = vec_u8_from_bytes(&[10, 20]);
+      let appended = gob_vec_append(out, tail, 0);
+      assert_eq!(gob_vec_len(appended), (payload.len() + 2) as i64);
+      assert_eq!(gob_vec_get_raw(appended, payload.len() as i64), 10);
+      assert_eq!(gob_vec_get_raw(appended, payload.len() as i64 + 1), 20);
+      gob_rc_dec(appended, 1);
+
+      // Empty file: Ok with len == 0, cap == 0, elem_size == 4, data == null.
+      let mut empty_out = ptr::null_mut();
+      assert_eq!(gob_fs_read(p_empty, &mut empty_out), 0);
+      let egv = empty_out as *const GobVec;
+      assert_eq!(vec_elem_size((*egv).elem_size), 4);
+      assert_eq!((*egv).len, 0);
+      assert_eq!((*egv).cap, 0);
+      assert!(gob_vec_data_ptr(empty_out).is_null());
+      gob_rc_dec(empty_out, 1);
+
+      gob_rc_dec(p_data, 3);
+      gob_rc_dec(p_empty, 3);
+    }
+
+    let _ = std::fs::remove_dir_all(&base);
+    let after = gob_get_live_allocs();
+    assert_eq!(after - before, 0, "gob_fs_read leaked {} allocations", after - before);
   }
 
   #[test]
