@@ -1,8 +1,7 @@
 use std::float;
 use std::math;
 
-const PI: f64 = 3.141592653589793;
-const SOLAR_MASS: f64 = 4.0 * PI * PI;
+const SOLAR_MASS: f64 = 4.0 * math::PI * math::PI;
 const DAYS_PER_YEAR: f64 = 365.24;
 const DT: f64 = 0.01;
 const STEPS: i64 = 50000000i64;
@@ -74,11 +73,11 @@ fn offset_momentum(bodies: Vec[Body]) -> Vec[Body] {
     vz: -pz / SOLAR_MASS,
     mass: sun.mass,
   );
-  vec::set(bodies, 0, sun2)
+  bodies.set(0, sun2)
 }
 
 fn energy(bodies: Vec[Body]) -> f64 {
-  let n = len(bodies);
+  let n = bodies.len();
   (0..n).fold(0.0, |e0, i| {
     let bi = bodies[i];
     let e1 = e0 + 0.5 * bi.mass * (bi.vx * bi.vx + bi.vy * bi.vy + bi.vz * bi.vz);
@@ -94,7 +93,7 @@ fn energy(bodies: Vec[Body]) -> f64 {
 }
 
 fn advance_once(bodies: Vec[Body], dt: f64) -> Vec[Body] {
-  let n = len(bodies);
+  let n = bodies.len();
   let v_updated = (0..n).fold(bodies, |bs0, i| {
     ((i + 1)..n).fold(bs0, |bs, j| {
       let bi = bs[i];
@@ -123,8 +122,8 @@ fn advance_once(bodies: Vec[Body], dt: f64) -> Vec[Body] {
         vz: bj.vz + dz * bi.mass * mag,
         mass: bj.mass,
       );
-      let bs1 = vec::set(bs, i, bi2);
-      vec::set(bs1, j, bj2)
+      let bs1 = bs.set(i, bi2);
+      bs1.set(j, bj2)
     })
   });
   (0..n).fold(v_updated, |bs, i| {
@@ -138,7 +137,7 @@ fn advance_once(bodies: Vec[Body], dt: f64) -> Vec[Body] {
       vz: b.vz,
       mass: b.mass,
     );
-    vec::set(bs, i, b2)
+    bs.set(i, b2)
   })
 }
 
@@ -147,6 +146,6 @@ fn main() with(Console) {
   let e0 = energy(b0);
   let bf = (0i64..STEPS).fold(b0, |bs, _| advance_once(bs, DT));
   let e1 = energy(bf);
-  Console::println(float::format_fixed(e0, 9));
-  Console::println(float::format_fixed(e1, 9));
+  println(float::format_fixed(e0, 9));
+  println(float::format_fixed(e1, 9));
 }
