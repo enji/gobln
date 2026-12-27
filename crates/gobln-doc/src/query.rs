@@ -52,6 +52,7 @@ pub struct QueryMember {
   pub name: String,
   pub signature: String,
   pub summary: String,
+  pub ops: Vec<QueryMember>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -381,6 +382,7 @@ fn build_item_query(stdlib: &Stdlib, m: &DocModule, it: &DocItem, full: bool) ->
       name: mb.name.clone(),
       signature: mb.signature.clone(),
       summary: mb.doc.as_deref().and_then(doc_summary).map(one_line).unwrap_or_default(),
+      ops: Vec::new(),
     })
     .collect();
   let display_decl = format!("{} {}::{}", it.kind.keyword(), m.path, it.signature);
@@ -433,6 +435,7 @@ fn build_trait_query(stdlib: &Stdlib, file: &str, tr: &crate::BuiltinTraitDoc, f
       name: mb.name.clone(),
       signature: mb.signature.clone(),
       summary: mb.doc.as_deref().and_then(doc_summary).map(one_line).unwrap_or_default(),
+      ops: Vec::new(),
     })
     .collect();
   QueryItem {
@@ -532,6 +535,7 @@ fn build_project_item_query(proj: &ProjectDocs, m: &DocModule, it: &DocItem, ful
       name: mb.name.clone(),
       signature: mb.signature.clone(),
       summary: mb.doc.as_deref().and_then(doc_summary).map(one_line).unwrap_or_default(),
+      ops: Vec::new(),
     })
     .collect();
   let display_decl = format!("{} {}::{}", it.kind.keyword(), m.path, it.signature);
@@ -567,10 +571,26 @@ fn build_module_query(m: &DocModule, origin: &'static str, _full: bool) -> Query
   let members = m
     .items
     .iter()
-    .map(|it| QueryMember {
-      name: it.name.clone(),
-      signature: it.signature.clone(),
-      summary: it.doc.as_deref().and_then(doc_summary).map(one_line).unwrap_or_default(),
+    .map(|it| {
+      let ops = if it.kind == crate::DocItemKind::Effect {
+        it.members
+          .iter()
+          .map(|mb| QueryMember {
+            name: mb.name.clone(),
+            signature: mb.signature.clone(),
+            summary: mb.doc.as_deref().and_then(doc_summary).map(one_line).unwrap_or_default(),
+            ops: Vec::new(),
+          })
+          .collect()
+      } else {
+        Vec::new()
+      };
+      QueryMember {
+        name: it.name.clone(),
+        signature: it.signature.clone(),
+        summary: it.doc.as_deref().and_then(doc_summary).map(one_line).unwrap_or_default(),
+        ops,
+      }
     })
     .collect();
   let display_decl = if origin == "project" {
@@ -1316,6 +1336,13 @@ fn format_item_text(it: &QueryItem, full: bool) -> String {
         } else {
           lines.push(format!("  {}  — {}", mb.signature, mb.summary));
         }
+        for op in &mb.ops {
+          if op.summary.is_empty() {
+            lines.push(format!("    fn {}", op.signature));
+          } else {
+            lines.push(format!("    fn {}  — {}", op.signature, op.summary));
+          }
+        }
       }
     } else if !it.members.is_empty() {
       let names: Vec<String> = it.members.iter().map(|m| m.name.clone()).collect();
@@ -1769,5 +1796,34 @@ mod tests {
     assert_eq!(rows[1].name, "undoc_fn");
     assert_eq!(rows[1].summary, "-");
     assert_eq!(&rows[2..], stdlib_rows.as_slice());
+  }
+
+  #[test]
+  fn full_module_query_includes_effect_ops_and_keeps_list_compact() {
+    let (root, files) = crate::load_stdlib_sources(None).expect("load stdlib sources");
+    let stdlib = crate::extract_stdlib(&root, &files).expect("extract stdlib");
+
+    let io_full = format_query_text(&resolve_queries(&stdlib, &["std::io".into()], true), true);
+    assert!(io_full.contains("    fn read_line() -> String"), "got:\n{io_full}");
+    assert!(io_full.contains("    fn read_all() -> String"), "got:\n{io_full}");
+    assert!(io_full.contains("    fn read_to_string(path: Path) -> Result[String, IoError]"), "got:\n{io_full}");
+    assert!(io_full.contains("    fn read_dir(path: Path) -> Result[Vec[DirEntry], IoError]"), "got:\n{io_full}");
+    assert!(io_full.contains("    fn now_ms() -> i64"), "got:\n{io_full}");
+    assert!(io_full.contains("    fn monotonic_ns() -> i64"), "got:\n{io_full}");
+    assert!(io_full.contains("    fn sleep_ms(ms: i64)"), "got:\n{io_full}");
+
+    let shell_full = format_query_text(&resolve_queries(&stdlib, &["std::shell".into()], true), true);
+    assert!(shell_full.contains("    fn run(program: String, args: Vec[String]) -> CmdOutput"), "got:\n{shell_full}");
+
+    // Non-full module query stays compact without op signatures.
+    let io_short = format_query_text(&resolve_queries(&stdlib, &["std::io".into()], false), false);
+    assert!(!io_short.contains("    fn read_line()"), "got:\n{io_short}");
+
+    // List rows stay strictly 1-line-per-symbol (no expanded effect ops).
+    let list_lines = crate::render::render_list(&stdlib);
+    assert!(
+      list_lines.lines().all(|l| !l.contains("    fn ")),
+      "render_list must stay compact 1-line TSV"
+    );
   }
 }
