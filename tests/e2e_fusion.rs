@@ -645,7 +645,7 @@ fn e2e_six_iter_ops_and_range_from_rules_wasi_and_native() {
   }
 
   // 2. Verify all 6 iteration ops (`each`, `eachb`, `fold`, `foldb`, `scan`, `scanb`),
-  //    empty collections, early `Step.Stop`, `0..` RangeFrom (with breakable ops & bounded via `take`),
+  //    empty collections, early `Step::Stop`, `0..` RangeFrom (with breakable ops & bounded via `take`),
   //    and fused vs standalone equivalence on BOTH `--target wasi` and `--target native`!
   let dir = fresh_temp_dir("six_iter_ops");
   let src = r#"
@@ -760,7 +760,7 @@ test "foldb: early Stop, full Continue, empty, filter/map pipeline, named fn, Ra
   assert(arr_res == 30);
 }
 
-test "scan and scanb: standalone vs fused equivalence, empty, Step.Stop includes last_state, RangeFrom 0.." {
+test "scan and scanb: standalone vs fused equivalence, empty, Step::Stop includes last_state, RangeFrom 0.." {
   let base: Vec[i64] = [1, 2, 3, 4, 5];
   let expected_scan: Vec[i64] = [1, 3, 6, 10, 15];
 

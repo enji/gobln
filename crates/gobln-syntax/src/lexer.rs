@@ -1876,7 +1876,7 @@ fn forbidden_keyword_hint(word: &str) -> Option<&'static str> {
       "Imperative loops are forbidden. Use `collect`, `each`, `eachb`, `fold`, `foldb`, `scan`, `scanb`, or `converge(init, max_steps, |s| ...)`.",
     ),
     "break" | "continue" => Some(
-      "`break` and `continue` are forbidden. Use `guard cond;` to skip elements or `eachb`/`foldb`/`scanb` with `Step.Stop(...)` for early exit.",
+      "`break` and `continue` are forbidden. Use `guard cond;` to skip elements or `eachb`/`foldb`/`scanb` with `Step::Stop(...)` for early exit.",
     ),
     "goto" => Some("`goto` is forbidden. Use structured expressions (`if`, `match`, or `converge`)."),
     "null" | "nil" => Some("Null values are forbidden. Use `Option.None` and `Option.Some(v)` instead."),

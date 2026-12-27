@@ -1,6 +1,7 @@
 //! Deterministic, GC-free FBIP rectangular 2D grid (`Grid[T]`).
 //!
-//! Import with `use std::collections::grid::{self, Grid};` or `use std::collections::grid::Grid;`
+//! Import with `use std::collections::grid::{self, Grid};` or `use std::collections::grid::Grid;`,
+//! or reference directly via `std::collections::grid::*`
 //! (type positions also accept `grid::Grid[T]` once imported).
 //! Dimensions and coordinates follow `(width, height)` / `(x, y)` order, where `x` is the
 //! horizontal index (`0..width`) and `y` is the vertical index (`0..height`), all typed as `usize`.

@@ -1,6 +1,7 @@
 //! Deterministic, GC-free FBIP double-ended queue (`Deque[T]`).
 //!
-//! Import with `use std::collections::deque::{self, Deque};` or `use std::collections::deque::Deque;`
+//! Import with `use std::collections::deque::{self, Deque};` or `use std::collections::deque::Deque;`,
+//! or reference directly via `std::collections::deque::*`
 //! (type positions also accept `deque::Deque[T]` once imported;
 //! `len(dq)` also works as a Prelude free function).
 //! Lengths and indices are `usize`. All receiver operations also work via Controlled First-Argument ADL.

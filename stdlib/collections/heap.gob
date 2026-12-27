@@ -1,6 +1,7 @@
 //! Deterministic, GC-free FBIP binary min-heap (`Heap[T]`).
 //!
-//! Import with `use std::collections::heap::{self, Heap};` or `use std::collections::heap::Heap;`
+//! Import with `use std::collections::heap::{self, Heap};` or `use std::collections::heap::Heap;`,
+//! or reference directly via `std::collections::heap::*`
 //! (type positions also accept `heap::Heap[T]` once imported;
 //! `len(h)` also works as a Prelude free function).
 //! Lengths are `usize`. All receiver operations also work via Controlled First-Argument ADL.

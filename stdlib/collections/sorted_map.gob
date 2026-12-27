@@ -1,6 +1,7 @@
 //! Deterministic, GC-free FBIP ordered map (`SortedMap[K, V]`).
 //!
-//! Import with `use std::collections::sorted_map::{self, SortedMap};` or `use std::collections::sorted_map::SortedMap;`
+//! Import with `use std::collections::sorted_map::{self, SortedMap};` or `use std::collections::sorted_map::SortedMap;`,
+//! or reference directly via `std::collections::sorted_map::*`
 //! (type positions also accept `sorted_map::SortedMap[K, V]` once imported;
 //! `len(m)` also works as a Prelude free function).
 //! Lengths are `usize`. All receiver operations also work via Controlled First-Argument ADL.

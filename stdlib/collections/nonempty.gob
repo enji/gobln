@@ -1,6 +1,7 @@
 //! Non-empty vector (`NonEmpty[T]`) guaranteeing at least one element.
 //!
-//! Import with `use std::collections::nonempty::{self, NonEmpty};` or `use std::collections::nonempty::NonEmpty;`
+//! Import with `use std::collections::nonempty::{self, NonEmpty};` or `use std::collections::nonempty::NonEmpty;`,
+//! or reference directly via `std::collections::nonempty::*`
 //! (type positions also accept `nonempty::NonEmpty[T]` once imported;
 //! `len(ne)` also works as a Prelude free function).
 //! Lengths and indices are `usize`. All receiver operations also work via Controlled First-Argument ADL.

@@ -5,7 +5,8 @@
 //! resolution (`canonicalize`) are intentionally out of scope.
 //!
 //! `Path` is re-exported in the Prelude so `Fs` operations work without an
-//! explicit `use std::path;`. Import `use std::path;` for helper functions
+//! explicit `use std::path;`. Call `std::path::*` directly without `use` or
+//! import `use std::path;` for short `path::*` helper functions
 //! (`path::new`, `path::join`, `path::parent`, `path::file_name`, `path::extension`,
 //! `path::normalize`, etc.).
 //!

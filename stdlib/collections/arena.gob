@@ -1,6 +1,7 @@
 //! Deterministic append-only generational arena (`Arena[T]`) and typed handle (`Id[T]`).
 //!
-//! Import with `use std::collections::arena::{self, Arena, Id};` or `use std::collections::arena::{Arena, Id};`
+//! Import with `use std::collections::arena::{self, Arena, Id};` or `use std::collections::arena::{Arena, Id};`,
+//! or reference directly via `std::collections::arena::*`
 //! (type positions also accept `arena::Arena[T]` and `arena::Id[T]` once imported;
 //! `len(a)` also works as a Prelude free function).
 //! Lengths are `usize`. All receiver operations also work via Controlled First-Argument ADL.

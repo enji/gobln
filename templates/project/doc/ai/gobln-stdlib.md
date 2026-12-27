@@ -40,7 +40,7 @@ Direct-style structured concurrency effect and runtime hooks (no `.await`).
 
 Arbitrary-precision signed integers (`BigInt`) backed by an optional runtime crate.
 
-`std::bigint` is opt-in (`use std::bigint::BigInt;` or `use std::bigint::{BigInt, ...};`).
+`std::bigint` is not in Prelude (use `use std::bigint::BigInt;` / `use std::bigint::{BigInt, ...};`, or direct `std::bigint::*`).
 Its runtime archive (`libgobln_rt_bigint.a` on native, or conditional Wasm helpers on
 `--target wasi`) is linked/emitted only when `BigInt` operations remain reachable after DCE.
 
@@ -132,7 +132,8 @@ Declarative command-line argument, option, flag, and subcommand parser.
 
 Deterministic append-only generational arena (`Arena[T]`) and typed handle (`Id[T]`).
 
-Import with `use std::collections::arena::{self, Arena, Id};` or `use std::collections::arena::{Arena, Id};`
+Import with `use std::collections::arena::{self, Arena, Id};` or `use std::collections::arena::{Arena, Id};`,
+or reference directly via `std::collections::arena::*`
 (type positions also accept `arena::Arena[T]` and `arena::Id[T]` once imported;
 `len(a)` also works as a Prelude free function).
 Lengths are `usize`. All receiver operations also work via Controlled First-Argument ADL.
@@ -189,7 +190,8 @@ All `BitSet` operations also work via Controlled First-Argument ADL
 
 Deterministic, GC-free FBIP double-ended queue (`Deque[T]`).
 
-Import with `use std::collections::deque::{self, Deque};` or `use std::collections::deque::Deque;`
+Import with `use std::collections::deque::{self, Deque};` or `use std::collections::deque::Deque;`,
+or reference directly via `std::collections::deque::*`
 (type positions also accept `deque::Deque[T]` once imported;
 `len(dq)` also works as a Prelude free function).
 Lengths and indices are `usize`. All receiver operations also work via Controlled First-Argument ADL.
@@ -210,7 +212,8 @@ Lengths and indices are `usize`. All receiver operations also work via Controlle
 
 Deterministic, GC-free FBIP rectangular 2D grid (`Grid[T]`).
 
-Import with `use std::collections::grid::{self, Grid};` or `use std::collections::grid::Grid;`
+Import with `use std::collections::grid::{self, Grid};` or `use std::collections::grid::Grid;`,
+or reference directly via `std::collections::grid::*`
 (type positions also accept `grid::Grid[T]` once imported).
 Dimensions and coordinates follow `(width, height)` / `(x, y)` order, where `x` is the
 horizontal index (`0..width`) and `y` is the vertical index (`0..height`), all typed as `usize`.
@@ -240,7 +243,8 @@ and drop via `drop_fn`).
 
 Deterministic, GC-free FBIP binary min-heap (`Heap[T]`).
 
-Import with `use std::collections::heap::{self, Heap};` or `use std::collections::heap::Heap;`
+Import with `use std::collections::heap::{self, Heap};` or `use std::collections::heap::Heap;`,
+or reference directly via `std::collections::heap::*`
 (type positions also accept `heap::Heap[T]` once imported;
 `len(h)` also works as a Prelude free function).
 Lengths are `usize`. All receiver operations also work via Controlled First-Argument ADL.
@@ -264,7 +268,7 @@ Deterministic, GC-free FBIP flat hash map (`Map[K, V]`).
 
 `map::*` operations are available in the implicit Prelude and via Controlled
 First-Argument ADL on `Map[K, V]`. Import the type with
-`use std::collections::map::Map;`. `len(m)` and `is_empty(m)` also work as
+`use std::collections::map::Map;` (or reference `std::collections::map::Map`). `len(m)` and `is_empty(m)` also work as
 Prelude free functions.
 
 - `builtin fn new[K: Eq + Hash, V]() -> Map[K, V]` — Creates an empty hash map requiring `K: Eq + Hash`.
@@ -281,7 +285,8 @@ Prelude free functions.
 
 Non-empty vector (`NonEmpty[T]`) guaranteeing at least one element.
 
-Import with `use std::collections::nonempty::{self, NonEmpty};` or `use std::collections::nonempty::NonEmpty;`
+Import with `use std::collections::nonempty::{self, NonEmpty};` or `use std::collections::nonempty::NonEmpty;`,
+or reference directly via `std::collections::nonempty::*`
 (type positions also accept `nonempty::NonEmpty[T]` once imported;
 `len(ne)` also works as a Prelude free function).
 Lengths and indices are `usize`. All receiver operations also work via Controlled First-Argument ADL.
@@ -316,7 +321,7 @@ Deterministic, GC-free FBIP flat hash set (`Set[T]`).
 
 `set::*` operations are available in the implicit Prelude and via Controlled
 First-Argument ADL on `Set[T]`. Import the type with
-`use std::collections::set::Set;`. `len(s)` and `is_empty(s)` also work as
+`use std::collections::set::Set;` (or reference `std::collections::set::Set`). `len(s)` and `is_empty(s)` also work as
 Prelude free functions.
 
 - `builtin fn new[T: Eq + Hash]() -> Set[T]` — Creates an empty hash set requiring `T: Eq + Hash`.
@@ -333,7 +338,8 @@ Prelude free functions.
 
 Immutable RC-backed slice view `Slice[T]` over a contiguous `Vec[T]` buffer.
 
-Import with `use std::collections::slice::{self, Slice};` or `use std::collections::slice::Slice;`
+Import with `use std::collections::slice::{self, Slice};` or `use std::collections::slice::Slice;`,
+or reference directly via `std::collections::slice::*`
 (`Slice[T]` and the lowercase `slice` namespace are also available in the Prelude;
 `len(s)` and `is_empty(s)` also work as Prelude free functions).
 Lengths and indices are `usize`. All receiver operations also work via Controlled First-Argument ADL.
@@ -349,7 +355,8 @@ Lengths and indices are `usize`. All receiver operations also work via Controlle
 
 Deterministic, GC-free FBIP ordered map (`SortedMap[K, V]`).
 
-Import with `use std::collections::sorted_map::{self, SortedMap};` or `use std::collections::sorted_map::SortedMap;`
+Import with `use std::collections::sorted_map::{self, SortedMap};` or `use std::collections::sorted_map::SortedMap;`,
+or reference directly via `std::collections::sorted_map::*`
 (type positions also accept `sorted_map::SortedMap[K, V]` once imported;
 `len(m)` also works as a Prelude free function).
 Lengths are `usize`. All receiver operations also work via Controlled First-Argument ADL.
@@ -404,7 +411,7 @@ Two-tier error convention:
 - Pure parsers and domain validators return `Result[T, ParseError]` (promotable via `Result::map_err` + `Result::or_fail` / `?`).
 - OS/I/O operations raise `with(Failed[Error])` directly via `Failed::fail(err)` / `Failed::raise(err)` and are caught via `Failed::catch(|| ...)` / `catch(|| ...)`.
 
-Module constructors (`std::error`, lowercase `error::*` — import `use std::error;` or `use std::error::with_cause;`):
+Module constructors (`std::error`, lowercase `error::*` — import `use std::error;`, `use std::error::with_cause;`, or call `std::error::*`):
 - `error::new(kind: ErrorKind, message: String) -> Error`
 - `error::other(message: String) -> Error`
 - `error::with_cause(message: String, cause: String) -> Error`
@@ -444,7 +451,7 @@ _No documented declarations._
 
 Explicit IEEE 754 floating-point helpers (`float::is_nan`, `float::is_finite`, `float::ieee_eq`, `float::minimum`, `float::maximum`, `float::clamp`, `float::format_fixed`).
 
-Import with `use std::float;` (not re-exported in Prelude). Predicates, binary
+Import with `use std::float;` (or call directly via `std::float::*`; not re-exported in Prelude). Predicates, binary
 ops, and formatting also work via Controlled First-Argument ADL (e.g., `x.is_nan()`,
 `x.is_finite()`, `a.ieee_eq(b)`, `a.minimum(b)`, `a.maximum(b)`, `x.format_fixed(digits)`).
 Call `float::clamp(x, lo, hi)` qualified; unqualified `x.clamp(lo, hi)` dispatches
@@ -611,8 +618,8 @@ hardware-accelerated bit intrinsics overloaded across `u32`, `u64`, and `usize`,
 and portable `f64` math constants and functions with identical behavior on
 `--target wasi` and `--target native`.
 
-Import specific items via `use std::math::{gcd, mod_pow, popcount, PI, sqrt};`
-or import the module via `use std::math;` and call `math::gcd(...)`, `math::PI`, etc.
+Import specific items via `use std::math::{gcd, mod_pow, popcount, PI, sqrt};`,
+import the module via `use std::math;` for `math::*`, or call directly via `std::math::*`.
 
 - `const PI: f64` — Archimedes' constant $\pi \approx 3.141592653589793$.
 - `const TAU: f64` — The full circle constant $\tau = 2\pi \approx 6.283185307179586$.
@@ -667,7 +674,8 @@ Non-UTF-8 raw OS byte paths (`OsString` / WTF-16) and filesystem symlink
 resolution (`canonicalize`) are intentionally out of scope.
 
 `Path` is re-exported in the Prelude so `Fs` operations work without an
-explicit `use std::path;`. Import `use std::path;` for helper functions
+explicit `use std::path;`. Call `std::path::*` directly without `use` or
+import `use std::path;` for short `path::*` helper functions
 (`path::new`, `path::join`, `path::parent`, `path::file_name`, `path::extension`,
 `path::normalize`, etc.).
 
@@ -738,8 +746,8 @@ Effectful host operations (`args`, `env`, `exit`, `cwd`) require `with(Sys)`, an
 additionally requires `Failed[Error]` (`with(Sys, Failed[Error])`).
 Compile-time target queries (`os`, `arch`) are pure and require no effects.
 
-Import `Sys` via `use std::sys::Sys;` (calling `Sys::args()`, `Sys::exit(0i32)`, `Sys::os()`, etc.)
-or selectively import functions via `use std::sys::{Sys, args, env, exit, cwd, os, arch};`.
+Import `Sys` via `use std::sys::Sys;` (calling `Sys::args()`, `Sys::exit(0i32)`, `Sys::os()`, etc.),
+selectively import functions via `use std::sys::{Sys, args, env, exit, cwd, os, arch};`, or call directly via `std::sys::*`.
 
 - `effect Sys` — Host operating system and process control effect (`args`, `env`, `cwd`, `exit`).
 - `fn args() -> Vec[String] with(Sys)` — Returns the command-line arguments passed to the process starting at `argv[0]`.

@@ -4,7 +4,7 @@
 //! - Pure parsers and domain validators return `Result[T, ParseError]` (promotable via `Result::map_err` + `Result::or_fail` / `?`).
 //! - OS/I/O operations raise `with(Failed[Error])` directly via `Failed::fail(err)` / `Failed::raise(err)` and are caught via `Failed::catch(|| ...)` / `catch(|| ...)`.
 //!
-//! Module constructors (`std::error`, lowercase `error::*` — import `use std::error;` or `use std::error::with_cause;`):
+//! Module constructors (`std::error`, lowercase `error::*` — import `use std::error;`, `use std::error::with_cause;`, or call `std::error::*`):
 //! - `error::new(kind: ErrorKind, message: String) -> Error`
 //! - `error::other(message: String) -> Error`
 //! - `error::with_cause(message: String, cause: String) -> Error`

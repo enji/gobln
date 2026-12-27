@@ -4,8 +4,8 @@
 //! additionally requires `Failed[Error]` (`with(Sys, Failed[Error])`).
 //! Compile-time target queries (`os`, `arch`) are pure and require no effects.
 //!
-//! Import `Sys` via `use std::sys::Sys;` (calling `Sys::args()`, `Sys::exit(0i32)`, `Sys::os()`, etc.)
-//! or selectively import functions via `use std::sys::{Sys, args, env, exit, cwd, os, arch};`.
+//! Import `Sys` via `use std::sys::Sys;` (calling `Sys::args()`, `Sys::exit(0i32)`, `Sys::os()`, etc.),
+//! selectively import functions via `use std::sys::{Sys, args, env, exit, cwd, os, arch};`, or call directly via `std::sys::*`.
 
 /// Host operating system and process control effect (`args`, `env`, `cwd`, `exit`).
 effect Sys {}

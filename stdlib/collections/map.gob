@@ -2,7 +2,7 @@
 //!
 //! `map::*` operations are available in the implicit Prelude and via Controlled
 //! First-Argument ADL on `Map[K, V]`. Import the type with
-//! `use std::collections::map::Map;`. `len(m)` and `is_empty(m)` also work as
+//! `use std::collections::map::Map;` (or reference `std::collections::map::Map`). `len(m)` and `is_empty(m)` also work as
 //! Prelude free functions.
 
 /// Creates an empty hash map requiring `K: Eq + Hash`.
