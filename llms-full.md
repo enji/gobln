@@ -222,6 +222,11 @@ fn main() with(Console) {
 - `fn front[T](dq: Deque[T]) -> Option[T]`
 - `fn back[T](dq: Deque[T]) -> Option[T]`
 - `fn get_or[T](dq: Deque[T], idx: usize, default: T) -> T`
+- `fn sort[T: Ord](dq: Deque[T]) -> Deque[T]`
+- `fn sort_by[T](dq: Deque[T], cmp: fn(T, T) -> Ordering) -> Deque[T]`
+- `fn sort_by_key[T, K: Ord](dq: Deque[T], key: fn(T) -> K) -> Deque[T]`
+- `fn is_sorted[T: Ord](dq: Deque[T]) -> bool`
+- `fn is_sorted_by[T](dq: Deque[T], cmp: fn(T, T) -> Ordering) -> bool`
 
 ### `std::collections::grid`
 - `builtin fn new[T](width: usize, height: usize, fill: T) -> Grid[T]`
@@ -248,6 +253,7 @@ fn main() with(Console) {
 - `builtin fn pop[T](h: Heap[T]) -> (Heap[T], Option[T])`
 - `fn is_empty[T](h: Heap[T]) -> bool`
 - `fn peek_or[T](h: Heap[T], default: T) -> T`
+- `fn to_sorted_vec[T: Ord](h: Heap[T]) -> Vec[T]`
 
 ### `std::collections::map`
 - `builtin fn new[K: Eq + Hash, V]() -> Map[K, V]`
@@ -259,6 +265,8 @@ fn main() with(Console) {
 - `builtin fn keys[K, V](m: Map[K, V]) -> Vec[K]`
 - `builtin fn values[K, V](m: Map[K, V]) -> Vec[V]`
 - `builtin fn update[K: Eq + Hash, V](m: Map[K, V], k: K, default: V, f: fn(V) -> V) -> Map[K, V]`
+- `fn sorted_keys[K: Ord, V](m: Map[K, V]) -> Vec[K]`
+- `fn sorted_entries[K: Ord, V](m: Map[K, V]) -> Vec[(K, V)]`
 
 ### `std::collections::nonempty`
 - `builtin fn new[T](head: T, tail: Vec[T]) -> NonEmpty[T]`
@@ -270,6 +278,11 @@ fn main() with(Console) {
 - `fn singleton[T](val: T) -> NonEmpty[T]`
 - `fn get_or[T](ne: NonEmpty[T], idx: usize, default: T) -> T`
 - `fn last[T](ne: NonEmpty[T]) -> T`
+- `fn sort[T: Ord](ne: NonEmpty[T]) -> NonEmpty[T]`
+- `fn sort_by[T](ne: NonEmpty[T], cmp: fn(T, T) -> Ordering) -> NonEmpty[T]`
+- `fn sort_by_key[T, K: Ord](ne: NonEmpty[T], key: fn(T) -> K) -> NonEmpty[T]`
+- `fn is_sorted[T: Ord](ne: NonEmpty[T]) -> bool`
+- `fn is_sorted_by[T](ne: NonEmpty[T], cmp: fn(T, T) -> Ordering) -> bool`
 
 ### `std::collections::priority_queue`
 - `type PriorityQueue[T] = (data: Vec[T])`
@@ -278,6 +291,7 @@ fn main() with(Console) {
 - `fn push[T: Ord](pq: PriorityQueue[T], val: T) -> PriorityQueue[T]`
 - `fn pop[T: Ord](pq: PriorityQueue[T]) -> (PriorityQueue[T], Option[T])`
 - `fn peek[T](pq: PriorityQueue[T]) -> Option[T]`
+- `fn to_sorted_vec[T: Ord](pq: PriorityQueue[T]) -> Vec[T]`
 
 ### `std::collections::set`
 - `builtin fn new[T: Eq + Hash]() -> Set[T]`
@@ -289,6 +303,7 @@ fn main() with(Console) {
 - `builtin fn union[T: Eq + Hash](a: Set[T], b: Set[T]) -> Set[T]`
 - `builtin fn intersection[T: Eq + Hash](a: Set[T], b: Set[T]) -> Set[T]`
 - `builtin fn difference[T: Eq + Hash](a: Set[T], b: Set[T]) -> Set[T]`
+- `fn to_sorted_vec[T: Ord](s: Set[T]) -> Vec[T]`
 
 ### `std::collections::slice`
 - `builtin fn len[T](s: Slice[T]) -> usize`
@@ -297,6 +312,11 @@ fn main() with(Console) {
 - `builtin fn slice[T](s: Slice[T], start: usize, end: usize) -> Slice[T]`
 - `builtin fn to_vec[T](s: Slice[T]) -> Vec[T]`
 - `fn get_or[T](s: Slice[T], idx: usize, default: T) -> T`
+- `fn sort[T: Ord](s: Slice[T]) -> Slice[T]`
+- `fn sort_by[T](s: Slice[T], cmp: fn(T, T) -> Ordering) -> Slice[T]`
+- `fn sort_by_key[T, K: Ord](s: Slice[T], key: fn(T) -> K) -> Slice[T]`
+- `fn is_sorted[T: Ord](s: Slice[T]) -> bool`
+- `fn is_sorted_by[T](s: Slice[T], cmp: fn(T, T) -> Ordering) -> bool`
 
 ### `std::collections::sorted_map`
 - `builtin fn new[K: Ord, V]() -> SortedMap[K, V]`
@@ -332,6 +352,10 @@ fn main() with(Console) {
 - `builtin fn next_permutation[T: Ord](xs: Vec[T]) -> Option[Vec[T]]`
 - `builtin fn slice[T](xs: Vec[T], start: usize, end: usize) -> Slice[T]`
 - `fn unused_stdlib_helper(a: i64, b: i64) -> i64`
+- `fn sort[T: Ord](xs: Vec[T]) -> Vec[T]`
+- `fn sort_by[T](xs: Vec[T], cmp: fn(T, T) -> Ordering) -> Vec[T]`
+- `fn is_sorted[T: Ord](xs: Vec[T]) -> bool`
+- `fn is_sorted_by[T](xs: Vec[T], cmp: fn(T, T) -> Ordering) -> bool`
 
 ### `std::error`
 - `error::new(kind: ErrorKind, message: String) -> Error`
@@ -557,6 +581,13 @@ fn main() with(Console) {
 - `type CmdOutput = (code: i32, stdout: String, stderr: String) derive(Eq, Show)`
 - `effect Shell`
   - `Shell::run(program: String, args: Vec[String]) -> CmdOutput`
+
+### `std::sort`
+- `fn merge_sort[T: Ord](xs: Vec[T]) -> Vec[T]`
+- `fn merge_sort_by[T](xs: Vec[T], cmp: fn(T, T) -> Ordering) -> Vec[T]`
+- `fn merge_sort_by_key[T, K: Ord](xs: Vec[T], key: fn(T) -> K) -> Vec[T]`
+- `fn is_sorted[T: Ord](xs: Vec[T]) -> bool`
+- `fn is_sorted_by[T](xs: Vec[T], cmp: fn(T, T) -> Ordering) -> bool`
 
 ### `std::string`
 - `enum ParseError derive(Eq, Show) { Empty, InvalidDigit, Overflow, InvalidRadix, InvalidUtf8 }`

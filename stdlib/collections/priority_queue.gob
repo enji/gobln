@@ -3,6 +3,8 @@
 //! All `PriorityQueue` operations also work via Controlled First-Argument ADL
 //! (e.g., `pq.push(10).peek()`).
 
+use std::sort;
+
 /// Max-heap priority queue backed by `Vec[T]` with FBIP in-place updates.
 ///
 /// # Examples
@@ -101,4 +103,21 @@ fn pop[T: Ord](pq: PriorityQueue[T]) -> (PriorityQueue[T], Option[T]) {
 /// `O(1)`.
 fn peek[T](pq: PriorityQueue[T]) -> Option[T] {
   vec::get(pq.data, 0usize)
+}
+
+/// Returns all elements of `pq` sorted in ascending total order under `T: Ord`.
+///
+/// # Notes
+/// Delegates to `std::sort::merge_sort`; leaves `pq`'s heap invariant intact.
+fn to_sorted_vec[T: Ord](pq: PriorityQueue[T]) -> Vec[T] {
+  sort::merge_sort(pq.data)
+}
+
+test "priority_queue: to_sorted_vec" {
+  let empty = new[i64]();
+  assert_eq(empty.to_sorted_vec(), []);
+
+  let pq = new[i64]().push(5).push(-1).push(3).push(5).push(0);
+  assert_eq(pq.to_sorted_vec(), [-1, 0, 3, 5, 5]);
+  assert_eq(pq.peek(), Some(5));
 }

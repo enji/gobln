@@ -6,6 +6,8 @@
 //! `len(ne)` also works as a Prelude free function).
 //! Lengths and indices are `usize`. All receiver operations also work via Controlled First-Argument ADL.
 
+use std::sort;
+
 /// Constructs a `NonEmpty[T]` from a `head` element and `tail` vector.
 builtin fn new[T](head: T, tail: Vec[T]) -> NonEmpty[T];
 
@@ -80,4 +82,79 @@ fn get_or[T](ne: NonEmpty[T], idx: usize, default: T) -> T {
 fn last[T](ne: NonEmpty[T]) -> T {
   let n = ne.len();
   ne.get(n - 1).get_or(ne.head())
+}
+
+fn _to_vec[T](ne: NonEmpty[T]) -> Vec[T] {
+  let n = ne.len();
+  let init: Vec[T] = vec::with_capacity(n);
+  (0usize..n).fold(init, |acc, i| {
+    match ne.get(i) {
+      Some(v) -> acc.push(v),
+      None -> acc,
+    }
+  })
+}
+
+/// Stably sorts `ne` in ascending total order under `T: Ord`.
+///
+/// # Notes
+/// Delegates to `std::sort::merge_sort`.
+fn sort[T: Ord](ne: NonEmpty[T]) -> NonEmpty[T] {
+  let sorted = sort::merge_sort(_to_vec(ne));
+  match nonempty::from_vec(sorted) {
+    Some(res) -> res,
+    None -> ne,
+  }
+}
+
+/// Stably sorts `ne` using comparator `cmp(a, b) -> Ordering`.
+///
+/// # Notes
+/// Delegates to `std::sort::merge_sort_by`.
+fn sort_by[T](ne: NonEmpty[T], cmp: fn(T, T) -> Ordering) -> NonEmpty[T] {
+  let sorted = sort::merge_sort_by(_to_vec(ne), cmp);
+  match nonempty::from_vec(sorted) {
+    Some(res) -> res,
+    None -> ne,
+  }
+}
+
+/// Stably sorts `ne` by ascending `key(elem)` under `K: Ord`.
+///
+/// # Notes
+/// Delegates to `std::sort::merge_sort_by_key`.
+fn sort_by_key[T, K: Ord](ne: NonEmpty[T], key: fn(T) -> K) -> NonEmpty[T] {
+  let sorted = sort::merge_sort_by_key[T, K](_to_vec(ne), key);
+  match nonempty::from_vec(sorted) {
+    Some(res) -> res,
+    None -> ne,
+  }
+}
+
+/// Returns `true` iff `ne` is sorted in non-decreasing order under `T: Ord`.
+fn is_sorted[T: Ord](ne: NonEmpty[T]) -> bool {
+  sort::is_sorted(_to_vec(ne))
+}
+
+/// Returns `true` iff every adjacent pair in `ne` satisfies `cmp(a, b) != Greater`.
+fn is_sorted_by[T](ne: NonEmpty[T], cmp: fn(T, T) -> Ordering) -> bool {
+  sort::is_sorted_by(_to_vec(ne), cmp)
+}
+
+test "nonempty: sort, sort_by, sort_by_key, is_sorted" {
+  let single = singleton(7);
+  assert(single.is_sorted());
+  assert_eq(_to_vec(single.sort()), [7]);
+
+  let ne = nonempty::new(3, [-1, 2, -1, 0]);
+  assert(!ne.is_sorted());
+  let sne = ne.sort();
+  assert(sne.is_sorted());
+  assert_eq(_to_vec(sne), [-1, -1, 0, 2, 3]);
+  let desc = ne.sort_by(|a: i64, b: i64| Ord::cmp(b, a));
+  assert_eq(_to_vec(desc), [3, 2, 0, -1, -1]);
+  assert(desc.is_sorted_by(|a: i64, b: i64| Ord::cmp(b, a)));
+
+  let pairs = nonempty::new((2, "a"), [(1, "b"), (2, "c")]);
+  assert_eq(_to_vec(pairs.sort_by_key[(i64, String), i64](|p: (i64, String)| p.0)), [(1, "b"), (2, "a"), (2, "c")]);
 }

@@ -209,6 +209,11 @@ Lengths and indices are `usize`. All receiver operations also work via Controlle
 - `fn front[T](dq: Deque[T]) -> Option[T]` — Returns the first element of `dq`, or `None` if empty.
 - `fn back[T](dq: Deque[T]) -> Option[T]` — Returns the last element of `dq`, or `None` if empty.
 - `fn get_or[T](dq: Deque[T], idx: usize, default: T) -> T` — Returns the element at `idx`, or `default` if out of bounds.
+- `fn sort[T: Ord](dq: Deque[T]) -> Deque[T]` — Stably sorts `dq` in ascending total order under `T: Ord`.
+- `fn sort_by[T](dq: Deque[T], cmp: fn(T, T) -> Ordering) -> Deque[T]` — Stably sorts `dq` using comparator `cmp(a, b) -> Ordering`.
+- `fn sort_by_key[T, K: Ord](dq: Deque[T], key: fn(T) -> K) -> Deque[T]` — Stably sorts `dq` by ascending `key(elem)` under `K: Ord`.
+- `fn is_sorted[T: Ord](dq: Deque[T]) -> bool` — Returns `true` iff `dq` is sorted in non-decreasing order under `T: Ord`.
+- `fn is_sorted_by[T](dq: Deque[T], cmp: fn(T, T) -> Ordering) -> bool` — Returns `true` iff every adjacent pair in `dq` satisfies `cmp(a, b) != Greater`.
 
 ## `std::collections::grid`
 
@@ -263,6 +268,7 @@ Compares scalar element values directly. `heap::new` and `heap::push` enforce
 - `builtin fn pop[T](h: Heap[T]) -> (Heap[T], Option[T])` — Removes and returns the minimum element in `h`, or `None` if empty.
 - `fn is_empty[T](h: Heap[T]) -> bool` — Returns `true` if `h` contains no elements.
 - `fn peek_or[T](h: Heap[T], default: T) -> T` — Returns the minimum element in `h`, or `default` if `h` is empty.
+- `fn to_sorted_vec[T: Ord](h: Heap[T]) -> Vec[T]` — Returns all elements of min-heap `h` sorted ascending in natural pop order.
 
 ## `std::collections::map`
 
@@ -282,6 +288,8 @@ Prelude free functions.
 - `builtin fn keys[K, V](m: Map[K, V]) -> Vec[K]` — Returns all keys of `m` in deterministic insertion order.
 - `builtin fn values[K, V](m: Map[K, V]) -> Vec[V]` — Returns all values of `m` in deterministic insertion order.
 - `builtin fn update[K: Eq + Hash, V](m: Map[K, V], k: K, default: V, f: fn(V) -> V) -> Map[K, V]` — Inserts `default` if `k` is absent, or replaces value `v` with `f(v)`.
+- `fn sorted_keys[K: Ord, V](m: Map[K, V]) -> Vec[K]` — Returns all keys of `m` sorted in ascending total order under `K: Ord`.
+- `fn sorted_entries[K: Ord, V](m: Map[K, V]) -> Vec[(K, V)]` — Returns all `(key, value)` entries of `m` sorted ascending by `K: Ord`.
 
 ## `std::collections::nonempty`
 
@@ -302,6 +310,11 @@ Lengths and indices are `usize`. All receiver operations also work via Controlle
 - `fn singleton[T](val: T) -> NonEmpty[T]` — Constructs a single-element `NonEmpty[T]` containing `val`.
 - `fn get_or[T](ne: NonEmpty[T], idx: usize, default: T) -> T` — Returns the element at `idx`, or `default` if out of bounds.
 - `fn last[T](ne: NonEmpty[T]) -> T` — Returns the last element of `ne`.
+- `fn sort[T: Ord](ne: NonEmpty[T]) -> NonEmpty[T]` — Stably sorts `ne` in ascending total order under `T: Ord`.
+- `fn sort_by[T](ne: NonEmpty[T], cmp: fn(T, T) -> Ordering) -> NonEmpty[T]` — Stably sorts `ne` using comparator `cmp(a, b) -> Ordering`.
+- `fn sort_by_key[T, K: Ord](ne: NonEmpty[T], key: fn(T) -> K) -> NonEmpty[T]` — Stably sorts `ne` by ascending `key(elem)` under `K: Ord`.
+- `fn is_sorted[T: Ord](ne: NonEmpty[T]) -> bool` — Returns `true` iff `ne` is sorted in non-decreasing order under `T: Ord`.
+- `fn is_sorted_by[T](ne: NonEmpty[T], cmp: fn(T, T) -> Ordering) -> bool` — Returns `true` iff every adjacent pair in `ne` satisfies `cmp(a, b) != Greater`.
 
 ## `std::collections::priority_queue`
 
@@ -316,6 +329,7 @@ All `PriorityQueue` operations also work via Controlled First-Argument ADL
 - `fn push[T: Ord](pq: PriorityQueue[T], val: T) -> PriorityQueue[T]` — Inserts `val` into max-heap `pq` under `T: Ord`.
 - `fn pop[T: Ord](pq: PriorityQueue[T]) -> (PriorityQueue[T], Option[T])` — Removes and returns the maximum element of `pq` under `T: Ord`.
 - `fn peek[T](pq: PriorityQueue[T]) -> Option[T]` — Returns the maximum element of `pq` without removing it, or `None` if empty.
+- `fn to_sorted_vec[T: Ord](pq: PriorityQueue[T]) -> Vec[T]` — Returns all elements of `pq` sorted in ascending total order under `T: Ord`.
 
 ## `std::collections::set`
 
@@ -335,6 +349,7 @@ Prelude free functions.
 - `builtin fn union[T: Eq + Hash](a: Set[T], b: Set[T]) -> Set[T]` — Returns the union of sets `a` and `b`.
 - `builtin fn intersection[T: Eq + Hash](a: Set[T], b: Set[T]) -> Set[T]` — Returns the intersection of sets `a` and `b`.
 - `builtin fn difference[T: Eq + Hash](a: Set[T], b: Set[T]) -> Set[T]` — Returns the elements in `a` that are not present in `b`.
+- `fn to_sorted_vec[T: Ord](s: Set[T]) -> Vec[T]` — Returns all elements of `s` sorted in ascending total order under `T: Ord`.
 
 ## `std::collections::slice`
 
@@ -352,6 +367,11 @@ Lengths and indices are `usize`. All receiver operations also work via Controlle
 - `builtin fn slice[T](s: Slice[T], start: usize, end: usize) -> Slice[T]` — Returns a sub-slice `s[start..end]` sharing `s`'s backing `Vec[T]`.
 - `builtin fn to_vec[T](s: Slice[T]) -> Vec[T]` — Materializes an owned `Vec[T]` containing copies of all elements in `s`.
 - `fn get_or[T](s: Slice[T], idx: usize, default: T) -> T` — Returns the element at `idx`, or `default` if out of bounds.
+- `fn sort[T: Ord](s: Slice[T]) -> Slice[T]` — Returns a new `Slice[T]` with elements stably sorted ascending under `T: Ord`.
+- `fn sort_by[T](s: Slice[T], cmp: fn(T, T) -> Ordering) -> Slice[T]` — Returns a new `Slice[T]` stably sorted using comparator `cmp(a, b) -> Ordering`.
+- `fn sort_by_key[T, K: Ord](s: Slice[T], key: fn(T) -> K) -> Slice[T]` — Returns a new `Slice[T]` stably sorted by ascending `key(elem)` under `K: Ord`.
+- `fn is_sorted[T: Ord](s: Slice[T]) -> bool` — Returns `true` iff `s` is sorted in non-decreasing order under `T: Ord`.
+- `fn is_sorted_by[T](s: Slice[T], cmp: fn(T, T) -> Ordering) -> bool` — Returns `true` iff every adjacent pair in `s` satisfies `cmp(a, b) != Greater`.
 
 ## `std::collections::sorted_map`
 
@@ -404,6 +424,10 @@ also available as Prelude free functions).
 - `builtin fn next_permutation[T: Ord](xs: Vec[T]) -> Option[Vec[T]]` — Advances `xs` to the next lexicographical permutation, or `None` if last.
 - `builtin fn slice[T](xs: Vec[T], start: usize, end: usize) -> Slice[T]` — Returns a zero-copy `Slice[T]` view over `xs[start..end]`.
 - `fn unused_stdlib_helper(a: i64, b: i64) -> i64` — Internal arithmetic helper retained for reachability DCE verification.
+- `fn sort[T: Ord](xs: Vec[T]) -> Vec[T]` — Stably sorts `xs` in ascending total order under `T: Ord`.
+- `fn sort_by[T](xs: Vec[T], cmp: fn(T, T) -> Ordering) -> Vec[T]` — Stably sorts `xs` using comparator `cmp(a, b) -> Ordering`.
+- `fn is_sorted[T: Ord](xs: Vec[T]) -> bool` — Returns `true` iff `xs` is sorted in non-decreasing order under `T: Ord`.
+- `fn is_sorted_by[T](xs: Vec[T], cmp: fn(T, T) -> Ordering) -> bool` — Returns `true` iff every adjacent pair in `xs` satisfies `cmp(a, b) != Greater`.
 
 ## `std::error`
 
@@ -705,6 +729,24 @@ Direct-style subprocess execution without implicit shell string interpolation.
 - `type CmdOutput = (code: i32, stdout: String, stderr: String) derive(Eq, Show)` — Output returned by `Shell::run`.
 - `effect Shell` *(prelude)* — Subprocess execution effect.
   - `Shell::run(program: String, args: Vec[String]) -> CmdOutput` — Launches `program` with `args`, waits for exit, and returns its output.
+
+## `std::sort`
+
+Shared stable sorting and sortedness-check algorithms (`std::sort`).
+
+Uses iterative bottom-up merge sort (zero recursion, worst-case `O(n log n)`
+time, `O(n)` auxiliary buffer) so large inputs never overflow the call stack
+on either `--target wasi` or `--target native`. Equal elements always retain
+their original relative order (stable sort).
+
+Comparators follow Gobln's built-in `Ord::cmp` convention
+(`fn(T, T) -> Ordering`, where `Ordering` is in the Prelude).
+
+- `fn merge_sort[T: Ord](xs: Vec[T]) -> Vec[T]` — Stably sorts `xs` in ascending total order under `T: Ord` via merge sort.
+- `fn merge_sort_by[T](xs: Vec[T], cmp: fn(T, T) -> Ordering) -> Vec[T]` — Stably sorts `xs` using comparator `cmp(a, b) -> Ordering` via merge sort.
+- `fn merge_sort_by_key[T, K: Ord](xs: Vec[T], key: fn(T) -> K) -> Vec[T]` — Stably sorts `xs` by ascending `key(elem)` under `K: Ord` via merge sort.
+- `fn is_sorted[T: Ord](xs: Vec[T]) -> bool` — Returns `true` iff `xs` is sorted in non-decreasing order under `T: Ord`.
+- `fn is_sorted_by[T](xs: Vec[T], cmp: fn(T, T) -> Ordering) -> bool` — Returns `true` iff every adjacent pair in `xs` satisfies `cmp(a, b) != Greater`.
 
 ## `std::string`
 

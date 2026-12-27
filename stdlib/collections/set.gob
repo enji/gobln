@@ -5,6 +5,8 @@
 //! `use std::collections::set::Set;` (or reference `std::collections::set::Set`). `len(s)` and `is_empty(s)` also work as
 //! Prelude free functions.
 
+use std::sort;
+
 /// Creates an empty hash set requiring `T: Eq + Hash`.
 ///
 /// # Complexity
@@ -92,3 +94,19 @@ builtin fn intersection[T: Eq + Hash](a: Set[T], b: Set[T]) -> Set[T];
 /// assert_eq(a.difference(b).to_vec(), [1]);
 /// ```
 builtin fn difference[T: Eq + Hash](a: Set[T], b: Set[T]) -> Set[T];
+
+/// Returns all elements of `s` sorted in ascending total order under `T: Ord`.
+///
+/// # Notes
+/// Delegates to `std::sort::merge_sort`; leaves `s` unchanged.
+fn to_sorted_vec[T: Ord](s: Set[T]) -> Vec[T] {
+  sort::merge_sort(s.to_vec())
+}
+
+test "set: to_sorted_vec" {
+  let empty = set::new[i64]();
+  assert_eq(to_sorted_vec(empty), []);
+
+  let s = set::new[i64]().insert(5).insert(-2).insert(3).insert(-2).insert(0);
+  assert_eq(to_sorted_vec(s), [-2, 0, 3, 5]);
+}

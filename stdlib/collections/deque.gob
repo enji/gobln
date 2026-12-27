@@ -6,6 +6,8 @@
 //! `len(dq)` also works as a Prelude free function).
 //! Lengths and indices are `usize`. All receiver operations also work via Controlled First-Argument ADL.
 
+use std::sort;
+
 /// Creates an empty double-ended queue.
 ///
 /// # Complexity
@@ -115,4 +117,74 @@ fn get_or[T](dq: Deque[T], idx: usize, default: T) -> T {
     Some(v) -> v,
     None -> default,
   }
+}
+
+fn _to_vec[T](dq: Deque[T]) -> Vec[T] {
+  let n = dq.len();
+  let init: Vec[T] = vec::with_capacity(n);
+  (0usize..n).fold(init, |acc, i| {
+    match dq.get(i) {
+      Some(v) -> acc.push(v),
+      None -> acc,
+    }
+  })
+}
+
+fn _from_vec[T](xs: Vec[T]) -> Deque[T] {
+  xs.fold(deque::new[T](), |acc, x| acc.push_back(x))
+}
+
+/// Stably sorts `dq` in ascending total order under `T: Ord`.
+///
+/// # Notes
+/// Delegates to `std::sort::merge_sort`.
+fn sort[T: Ord](dq: Deque[T]) -> Deque[T] {
+  _from_vec(sort::merge_sort(_to_vec(dq)))
+}
+
+/// Stably sorts `dq` using comparator `cmp(a, b) -> Ordering`.
+///
+/// # Notes
+/// Delegates to `std::sort::merge_sort_by`.
+fn sort_by[T](dq: Deque[T], cmp: fn(T, T) -> Ordering) -> Deque[T] {
+  _from_vec(sort::merge_sort_by(_to_vec(dq), cmp))
+}
+
+/// Stably sorts `dq` by ascending `key(elem)` under `K: Ord`.
+///
+/// # Notes
+/// Delegates to `std::sort::merge_sort_by_key`.
+fn sort_by_key[T, K: Ord](dq: Deque[T], key: fn(T) -> K) -> Deque[T] {
+  _from_vec(sort::merge_sort_by_key[T, K](_to_vec(dq), key))
+}
+
+/// Returns `true` iff `dq` is sorted in non-decreasing order under `T: Ord`.
+fn is_sorted[T: Ord](dq: Deque[T]) -> bool {
+  sort::is_sorted(_to_vec(dq))
+}
+
+/// Returns `true` iff every adjacent pair in `dq` satisfies `cmp(a, b) != Greater`.
+fn is_sorted_by[T](dq: Deque[T], cmp: fn(T, T) -> Ordering) -> bool {
+  sort::is_sorted_by(_to_vec(dq), cmp)
+}
+
+test "deque: sort, sort_by, sort_by_key, is_sorted" {
+  let empty = deque::new[i64]();
+  assert(empty.is_sorted());
+  assert_eq(empty.sort().len(), 0usize);
+
+  let dq = deque::new[i64]().push_back(3).push_front(-1).push_back(2).push_back(-1);
+  assert(!dq.is_sorted());
+  let sdq = dq.sort();
+  assert(sdq.is_sorted());
+  assert_eq(_to_vec(sdq), [-1, -1, 2, 3]);
+  let desc = dq.sort_by(|a: i64, b: i64| Ord::cmp(b, a));
+  assert_eq(_to_vec(desc), [3, 2, -1, -1]);
+  assert(desc.is_sorted_by(|a: i64, b: i64| Ord::cmp(b, a)));
+
+  let pairs = deque::new[(i64, String)]()
+    .push_back((2, "a"))
+    .push_back((1, "b"))
+    .push_back((2, "c"));
+  assert_eq(_to_vec(pairs.sort_by_key[(i64, String), i64](|p: (i64, String)| p.0)), [(1, "b"), (2, "a"), (2, "c")]);
 }

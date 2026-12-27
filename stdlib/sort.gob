@@ -1,0 +1,221 @@
+//! Shared stable sorting and sortedness-check algorithms (`std::sort`).
+//!
+//! Uses iterative bottom-up merge sort (zero recursion, worst-case `O(n log n)`
+//! time, `O(n)` auxiliary buffer) so large inputs never overflow the call stack
+//! on either `--target wasi` or `--target native`. Equal elements always retain
+//! their original relative order (stable sort).
+//!
+//! Comparators follow Gobln's built-in `Ord::cmp` convention
+//! (`fn(T, T) -> Ordering`, where `Ordering` is in the Prelude).
+
+/// Stably sorts `xs` in ascending total order under `T: Ord` via merge sort.
+///
+/// # Complexity
+/// Worst-case `O(n log n)` time, `O(n)` auxiliary space; zero allocations when `len(xs) <= 1`.
+///
+/// # Notes
+/// Floats implement `Ord` with unified total order (`-Inf < finite < +Inf < NaN`, `-0.0 == +0.0`).
+///
+/// # Examples
+/// ```gobln
+/// use std::sort;
+/// let xs: Vec[i64] = [3, 1, 2, 1];
+/// assert_eq(sort::merge_sort(xs), [1, 1, 2, 3]);
+/// ```
+fn merge_sort[T: Ord](xs: Vec[T]) -> Vec[T] {
+  merge_sort_by(xs, |a: T, b: T| Ord::cmp(a, b))
+}
+
+/// Stably sorts `xs` using comparator `cmp(a, b) -> Ordering` via merge sort.
+///
+/// # Complexity
+/// Worst-case `O(n log n)` time, `O(n)` auxiliary space; zero allocations when `len(xs) <= 1`.
+///
+/// # Examples
+/// ```gobln
+/// use std::sort;
+/// let xs: Vec[i64] = [1, 3, 2];
+/// let desc = sort::merge_sort_by(xs, |a: i64, b: i64| Ord::cmp(b, a));
+/// assert_eq(desc, [3, 2, 1]);
+/// ```
+fn merge_sort_by[T](xs: Vec[T], cmp: fn(T, T) -> Ordering) -> Vec[T] {
+  let n = vec::len(xs);
+  if n <= 1usize {
+    xs
+  } else {
+    let init_buf: Vec[T] = vec::with_capacity(n);
+    let buf = (0usize..n).fold(init_buf, |acc, i| acc.push(xs[i]));
+    let (sorted, _, _) = (0usize..65usize).foldb((xs, buf, 1usize), |(src, dst, width), _| {
+      if width >= n {
+        Stop((src, dst, width))
+      } else {
+        let (next_dst, _) = (0usize..n).foldb((dst, 0usize), |(d_acc, start), _| {
+          if start >= n {
+            Stop((d_acc, start))
+          } else {
+            let rem = n - start;
+            let mid = if rem > width { start + width } else { n };
+            let rem_mid = n - mid;
+            let end = if rem_mid > width { mid + width } else { n };
+            let merged = if mid >= end {
+              (start..end).fold(d_acc, |out, k| out.set(k, src[k]))
+            } else {
+              let span = end - start;
+              let (out, _, _) = (0usize..span).fold((d_acc, start, mid), |(o, i, j), off| {
+                let k = start + off;
+                if i >= mid {
+                  (o.set(k, src[j]), i, j + 1usize)
+                } else if j >= end {
+                  (o.set(k, src[i]), i + 1usize, j)
+                } else {
+                  let lv = src[i];
+                  let rv = src[j];
+                  match cmp(lv, rv) {
+                    Ordering::Greater -> (o.set(k, rv), i, j + 1usize),
+                    _ -> (o.set(k, lv), i + 1usize, j),
+                  }
+                }
+              });
+              out
+            };
+            let next_start = end;
+            if next_start >= n {
+              Stop((merged, next_start))
+            } else {
+              Continue((merged, next_start))
+            }
+          }
+        });
+        let next_width = if width > n / 2usize { n } else { width * 2usize };
+        Continue((next_dst, src, next_width))
+      }
+    });
+    sorted
+  }
+}
+
+/// Stably sorts `xs` by ascending `key(elem)` under `K: Ord` via merge sort.
+///
+/// # Complexity
+/// Worst-case `O(n log n)` comparisons, `O(n)` calls to `key`, `O(n)` auxiliary space.
+///
+/// # Examples
+/// ```gobln
+/// use std::sort;
+/// let pairs: Vec[(i64, String)] = [(2, "a"), (1, "b"), (2, "c")];
+/// assert_eq(sort::merge_sort_by_key[(i64, String), i64](pairs, |p: (i64, String)| p.0), [(1, "b"), (2, "a"), (2, "c")]);
+/// ```
+fn merge_sort_by_key[T, K: Ord](xs: Vec[T], key: fn(T) -> K) -> Vec[T] {
+  let n = vec::len(xs);
+  if n <= 1usize {
+    xs
+  } else {
+    let keyed = xs.map(|x| (key(x), x));
+    let sorted = merge_sort_by(keyed, |a: (K, T), b: (K, T)| Ord::cmp(a.0, b.0));
+    sorted.map(|pair| pair.1)
+  }
+}
+
+/// Returns `true` iff `xs` is sorted in non-decreasing order under `T: Ord`.
+///
+/// # Complexity
+/// `O(n)` worst case; short-circuits on the first out-of-order pair.
+///
+/// # Examples
+/// ```gobln
+/// use std::sort;
+/// let ok: Vec[i64] = [1, 1, 2, 3];
+/// let bad: Vec[i64] = [1, 3, 2];
+/// assert(sort::is_sorted(ok));
+/// assert(!sort::is_sorted(bad));
+/// ```
+fn is_sorted[T: Ord](xs: Vec[T]) -> bool {
+  is_sorted_by(xs, |a: T, b: T| Ord::cmp(a, b))
+}
+
+/// Returns `true` iff every adjacent pair in `xs` satisfies `cmp(a, b) != Greater`.
+///
+/// # Complexity
+/// `O(n)` worst case; short-circuits on the first out-of-order pair.
+///
+/// # Examples
+/// ```gobln
+/// use std::sort;
+/// let ok: Vec[i64] = [3, 2, 2, 1];
+/// let bad: Vec[i64] = [3, 1, 2];
+/// assert(sort::is_sorted_by(ok, |a: i64, b: i64| Ord::cmp(b, a)));
+/// assert(!sort::is_sorted_by(bad, |a: i64, b: i64| Ord::cmp(b, a)));
+/// ```
+fn is_sorted_by[T](xs: Vec[T], cmp: fn(T, T) -> Ordering) -> bool {
+  let n = vec::len(xs);
+  if n <= 1usize {
+    true
+  } else {
+    (0usize..(n - 1usize)).foldb(true, |_, i| {
+      match cmp(xs[i], xs[i + 1usize]) {
+        Ordering::Greater -> Stop(false),
+        _ -> Continue(true),
+      }
+    })
+  }
+}
+
+test "sort: empty, singleton, sorted, reverse, duplicates, negatives, strings" {
+  let empty: Vec[i64] = [];
+  assert_eq(merge_sort(empty), empty);
+  assert(is_sorted(empty));
+
+  let one: Vec[i64] = [42];
+  assert_eq(merge_sort(one), one);
+  assert(is_sorted(one));
+
+  let asc: Vec[i64] = [1, 2, 3, 4];
+  let rev_in: Vec[i64] = [5, 4, 3, 2, 1];
+  let rev_out: Vec[i64] = [1, 2, 3, 4, 5];
+  let mixed_in: Vec[i64] = [3, -1, 0, -5, 3, -1, 2];
+  let mixed_out: Vec[i64] = [-5, -1, -1, 0, 2, 3, 3];
+  let unsorted: Vec[i64] = [1, 3, 2];
+  assert_eq(merge_sort(asc), asc);
+  assert_eq(merge_sort(rev_in), rev_out);
+  assert_eq(merge_sort(mixed_in), mixed_out);
+  assert(is_sorted(mixed_out));
+  assert(!is_sorted(unsorted));
+
+  let words: Vec[String] = ["pear", "apple", "orange", "apple", "banana"];
+  let words_out: Vec[String] = ["apple", "apple", "banana", "orange", "pear"];
+  assert_eq(merge_sort(words), words_out);
+}
+
+test "sort: stability, sort_by descending, and sort_by_key" {
+  let items: Vec[(i64, String)] = [(2, "a"), (1, "b"), (2, "c"), (1, "d"), (3, "e"), (2, "f")];
+  let exp_asc: Vec[(i64, String)] = [(1, "b"), (1, "d"), (2, "a"), (2, "c"), (2, "f"), (3, "e")];
+  let by_k = merge_sort_by_key[(i64, String), i64](items, |p: (i64, String)| p.0);
+  assert_eq(by_k, exp_asc);
+
+  let by_cmp = merge_sort_by(items, |a: (i64, String), b: (i64, String)| Ord::cmp(a.0, b.0));
+  assert_eq(by_cmp, by_k);
+
+  let raw: Vec[i64] = [1, 4, 2, 4, 3];
+  let exp_desc: Vec[i64] = [4, 4, 3, 2, 1];
+  let desc = merge_sort_by(raw, |a: i64, b: i64| Ord::cmp(b, a));
+  assert_eq(desc, exp_desc);
+  assert(is_sorted_by(desc, |a: i64, b: i64| Ord::cmp(b, a)));
+  let bad_desc: Vec[i64] = [1, 2, 3];
+  assert(!is_sorted_by(bad_desc, |a: i64, b: i64| Ord::cmp(b, a)));
+
+  let exp_dp: Vec[(i64, String)] = [(3, "e"), (2, "a"), (2, "c"), (2, "f"), (1, "b"), (1, "d")];
+  let desc_pairs = merge_sort_by(items, |a: (i64, String), b: (i64, String)| Ord::cmp(b.0, a.0));
+  assert_eq(desc_pairs, exp_dp);
+}
+
+test "sort: Float total ordering (NaN, -Inf, +Inf, -0.0)" {
+  let nan = 0.0 / 0.0;
+  let pinf = 1.0 / 0.0;
+  let ninf = -1.0 / 0.0;
+  let nz = bitcast[f64](0x8000_0000_0000_0000u64);
+  let fin: Vec[f64] = [nan, 2.0, pinf, -3.5, ninf, nz, 0.0];
+  let fout: Vec[f64] = [ninf, -3.5, nz, 0.0, 2.0, pinf, nan];
+  let sorted = merge_sort(fin);
+  assert_eq(sorted, fout);
+  assert(is_sorted(sorted));
+}

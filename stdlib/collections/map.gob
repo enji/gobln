@@ -5,6 +5,8 @@
 //! `use std::collections::map::Map;` (or reference `std::collections::map::Map`). `len(m)` and `is_empty(m)` also work as
 //! Prelude free functions.
 
+use std::sort;
+
 /// Creates an empty hash map requiring `K: Eq + Hash`.
 ///
 /// # Complexity
@@ -92,3 +94,37 @@ builtin fn values[K, V](m: Map[K, V]) -> Vec[V];
 /// assert_eq(m.get("a"), Some(11));
 /// ```
 builtin fn update[K: Eq + Hash, V](m: Map[K, V], k: K, default: V, f: fn(V) -> V) -> Map[K, V];
+
+/// Returns all keys of `m` sorted in ascending total order under `K: Ord`.
+///
+/// # Notes
+/// Delegates to `std::sort::merge_sort`; leaves `m` unchanged.
+fn sorted_keys[K: Ord, V](m: Map[K, V]) -> Vec[K] {
+  sort::merge_sort(m.keys())
+}
+
+/// Returns all `(key, value)` entries of `m` sorted ascending by `K: Ord`.
+///
+/// # Notes
+/// Delegates to `std::sort::merge_sort`; leaves `m` unchanged.
+fn sorted_entries[K: Ord, V](m: Map[K, V]) -> Vec[(K, V)] {
+  sort::merge_sort(m.keys()).filter_map(|k| {
+    match m.get(k) {
+      Some(v) -> Some((k, v)),
+      None -> None,
+    }
+  })
+}
+
+test "map: sorted_keys and sorted_entries" {
+  let empty = map::new[String, i64]();
+  assert_eq(sorted_keys(empty), []);
+  assert_eq(sorted_entries(empty), []);
+
+  let m = map::new[String, i64]()
+    .insert("pear", 3)
+    .insert("apple", 1)
+    .insert("orange", 2);
+  assert_eq(sorted_keys(m), ["apple", "orange", "pear"]);
+  assert_eq(sorted_entries(m), [("apple", 1), ("orange", 2), ("pear", 3)]);
+}

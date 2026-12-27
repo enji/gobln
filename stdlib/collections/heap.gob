@@ -73,3 +73,29 @@ fn peek_or[T](h: Heap[T], default: T) -> T {
     None -> default,
   }
 }
+
+/// Returns all elements of min-heap `h` sorted ascending in natural pop order.
+///
+/// # Complexity
+/// `O(n log n)` worst case; drains a copy when `h` is shared.
+fn to_sorted_vec[T: Ord](h: Heap[T]) -> Vec[T] {
+  let n = h.len();
+  let init: Vec[T] = vec::with_capacity(n);
+  let (_, out) = (0usize..n).foldb((h, init), |(cur, acc), _| {
+    let (next, opt) = cur.pop();
+    match opt {
+      Some(v) -> Continue((next, acc.push(v))),
+      None -> Stop((next, acc)),
+    }
+  });
+  out
+}
+
+test "heap: to_sorted_vec" {
+  let empty = heap::new[i64]();
+  assert_eq(empty.to_sorted_vec(), []);
+
+  let h = heap::new[i64]().push(5).push(-1).push(3).push(5).push(0);
+  assert_eq(h.to_sorted_vec(), [-1, 0, 3, 5, 5]);
+  assert_eq(h.peek(), Some(-1));
+}
