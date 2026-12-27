@@ -75,7 +75,7 @@ The checker parses all `stdlib/**/*.gob` files, collects every `builtin fn` sign
 | `gob doc --format md -o docs/api/stdlib` | Generates full human-readable Markdown per module (`std.<mod>.md` + `index.md`, with full `///` Markdown bodies). |
 | `gob doc --format list [-o <file>]` | Emits a deterministic, headerless 7-column TSV (`origin`, `kind`, `module`, `name`, `signature`, `location`, `summary`) to stdout (or `-o <file>`), sorted deterministically for symbol audits and parity diffs. |
 | `gob doc --test` | Extracts all ` ```gobln ` blocks from `///` comments, hoists `use` statements to top-level, wraps the body in `fn main() with(Io)`, and compiles + runs them on the WASI target. |
-| `gob doc --check` | Runs all quality, sync, doctest, and drift gates without modifying any files (exits `0` on success, non-zero on failure; supports `--error-format=json` and `--stdlib-dir <dir>`). |
+| `gob doc --check` | Runs all quality, sync, doctest, and drift gates without modifying any files (exits `0` on success, non-zero on failure; supports `--error-format=json`, `--stdlib-dir <dir>`, and `--skip-doctests` for fast sync/drift-only checks). Gate 4 (doctests) short-circuits automatically when Gates 1–3 (`E0601`–`E0605`) already failed. |
 
 Generated signatures follow canonical Gobln form: `[]` generics, `::` static paths, `.` value operations, unit return `-> ()` omitted on declarations, and `with(...)` omitted when pure.
 

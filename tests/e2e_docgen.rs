@@ -131,9 +131,9 @@ fn e2e_gob_doc_generates_ai_md_and_md_and_detects_stale_files() {
   assert!(!generated.contains("assert(cond: bool) -> ()"));
   assert!(generated.contains("`builtin fn event_loop[S](init: S, f: fn(S) -> Step[S]) -> S with(Diverge)` *(prelude)*"));
 
-  // `--check` passes on clean generated file.
+  // `--check` passes on clean generated file (skip doctests here; full sweep covered above).
   let chk_ok = Command::new(gob)
-    .args(["doc", "--check", "--format", "ai-md", "-o", ai_out.to_str().unwrap()])
+    .args(["doc", "--check", "--skip-doctests", "--format", "ai-md", "-o", ai_out.to_str().unwrap()])
     .current_dir(&ws)
     .output()
     .expect("run gob doc --check clean");
@@ -146,6 +146,7 @@ fn e2e_gob_doc_generates_ai_md_and_md_and_detects_stale_files() {
     .args([
       "doc",
       "--check",
+      "--skip-doctests",
       "--format",
       "ai-md",
       "-o",
@@ -185,7 +186,7 @@ fn e2e_gob_doc_generates_ai_md_and_md_and_detects_stale_files() {
   assert!(md_dir.join("std.iter.md").is_file());
 
   let chk_md_ok = Command::new(gob)
-    .args(["doc", "--check", "--format", "md", "-o", md_dir.to_str().unwrap()])
+    .args(["doc", "--check", "--skip-doctests", "--format", "md", "-o", md_dir.to_str().unwrap()])
     .current_dir(&ws)
     .output()
     .expect("run gob doc --check --format md");
@@ -194,7 +195,7 @@ fn e2e_gob_doc_generates_ai_md_and_md_and_detects_stale_files() {
   // Mutate one generated module page -> `--check` must fail.
   fs::write(md_dir.join("std.iter.md"), "# Drift\n").expect("corrupt std.iter.md");
   let chk_md_bad = Command::new(gob)
-    .args(["doc", "--check", "--format", "md", "-o", md_dir.to_str().unwrap()])
+    .args(["doc", "--check", "--skip-doctests", "--format", "md", "-o", md_dir.to_str().unwrap()])
     .current_dir(&ws)
     .output()
     .expect("run gob doc --check --format md stale");

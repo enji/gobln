@@ -135,6 +135,9 @@ enum Command {
     /// Compile and run all ` ```gobln ` doctests extracted from `///` comments.
     #[arg(long)]
     test: bool,
+    /// Skip Gate 4 doctest execution when running `--check` (for fast drift/sync checks).
+    #[arg(long)]
+    skip_doctests: bool,
     /// Diagnostic output format.
     #[arg(long, value_enum, default_value_t = ErrorFormat::Human)]
     error_format: ErrorFormat,
@@ -608,6 +611,7 @@ fn main() -> ExitCode {
       stdlib_dir,
       check,
       test,
+      skip_doctests,
       error_format,
     } => run_doc_command(DocArgs {
       format,
@@ -615,6 +619,7 @@ fn main() -> ExitCode {
       stdlib_dir,
       check,
       test,
+      skip_doctests,
       error_format,
     }),
   }

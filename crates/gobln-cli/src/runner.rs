@@ -883,6 +883,60 @@ fn wasi_engine() -> Result<Engine> {
   Engine::new(&config).context("failed to create Wasmtime engine").map_err(anyhow::Error::from)
 }
 
+/// Reusable Wasmtime `Engine` + `Linker` for executing many isolated captured WASI modules
+/// (such as `gob doc` doctests) without paying per-invocation engine/linker setup cost.
+pub struct WasiCapturedRunner {
+  engine: Engine,
+  linker: Linker<WasiState>,
+}
+
+impl WasiCapturedRunner {
+  pub fn new() -> Result<Self> {
+    let engine = wasi_engine()?;
+    let mut linker = Linker::new(&engine);
+    register_wasi_and_host_bindings(&mut linker)?;
+    Ok(Self { engine, linker })
+  }
+
+  /// Compiles `wasm_bytes` into a Wasmtime `Module`, optionally caching serialized `.cwasm` bytes
+  /// at `cwasm_cache_path` (caller MUST scope the path to the exact compiler/stdlib fingerprint).
+  pub fn run_captured_cached(&self, wasm_bytes: &[u8], cwasm_cache_path: Option<&Path>) -> Result<i32> {
+    let module = if let Some(path) = cwasm_cache_path
+      && path.is_file()
+      && let Ok(module) = unsafe { Module::deserialize_file(&self.engine, path) }
+    {
+      module
+    } else {
+      let module = Module::new(&self.engine, wasm_bytes).context("failed to load Wasm module")?;
+      if let Some(path) = cwasm_cache_path
+        && let Ok(serialized) = module.serialize()
+      {
+        if let Some(parent) = path.parent() {
+          let _ = fs::create_dir_all(parent);
+        }
+        let tmp = path.with_extension(format!("cwasm.{}.{:?}.tmp", std::process::id(), std::thread::current().id()));
+        if fs::write(&tmp, serialized).is_ok() {
+          let _ = fs::rename(&tmp, path);
+        }
+        let _ = fs::remove_file(&tmp);
+      }
+      module
+    };
+    let state = WasiState {
+      captured_stderr: Some(Vec::new()),
+      captured_stdout: Some(Vec::new()),
+      args: Vec::new(),
+    };
+    exec_wasi_module(&self.engine, &self.linker, &module, state)
+  }
+
+  /// Executes `wasm_bytes` inside a fresh `Store` with fresh memory and stdout/stderr capture buffers.
+  #[cfg(test)]
+  pub fn run_captured(&self, wasm_bytes: &[u8]) -> Result<i32> {
+    self.run_captured_cached(wasm_bytes, None)
+  }
+}
+
 /// Executes a WASI Preview 1 `.wasm` binary in-memory via `wasmtime` with CLI `args` and returns its exit code.
 pub fn run_wasi_wasm_with_args(wasm_bytes: &[u8], args: &[String]) -> Result<i32> {
   let state = WasiState {
@@ -890,27 +944,13 @@ pub fn run_wasi_wasm_with_args(wasm_bytes: &[u8], args: &[String]) -> Result<i32
     captured_stdout: None,
     args: args.to_vec(),
   };
-  run_wasi_wasm_with_state(wasm_bytes, state)
+  let runner = WasiCapturedRunner::new()?;
+  let module = Module::new(&runner.engine, wasm_bytes).context("failed to load Wasm module")?;
+  exec_wasi_module(&runner.engine, &runner.linker, &module, state)
 }
 
-/// Executes a WASI `.wasm` binary while capturing guest stdout/stderr so doctests never pollute
-/// structured CLI output (such as `--error-format=json`).
-pub fn run_wasi_wasm_captured(wasm_bytes: &[u8]) -> Result<i32> {
-  let state = WasiState {
-    captured_stderr: Some(Vec::new()),
-    captured_stdout: Some(Vec::new()),
-    args: Vec::new(),
-  };
-  run_wasi_wasm_with_state(wasm_bytes, state)
-}
-
-fn run_wasi_wasm_with_state(wasm_bytes: &[u8], state: WasiState) -> Result<i32> {
-  let engine = wasi_engine()?;
-  let module = Module::new(&engine, wasm_bytes).context("failed to load Wasm module")?;
-  let mut linker = Linker::new(&engine);
-  register_wasi_and_host_bindings(&mut linker)?;
-
-  let mut store = Store::new(&engine, state);
+fn exec_wasi_module(engine: &Engine, linker: &Linker<WasiState>, module: &Module, state: WasiState) -> Result<i32> {
+  let mut store = Store::new(engine, state);
   let instance = linker.instantiate(&mut store, &module).context("failed to instantiate Wasm module")?;
   let start = instance
     .get_typed_func::<(), ()>(&mut store, "_start")
