@@ -1,0 +1,45 @@
+const MIN_DEPTH: i64 = 4;
+const MAX_DEPTH: i64 = 18;
+
+enum Tree {
+  Leaf,
+  Node(Tree, Tree),
+}
+
+fn make_tree(depth: i64) -> Tree {
+  if depth <= 0 {
+    Tree::Leaf
+  } else {
+    Tree::Node(make_tree(depth - 1), make_tree(depth - 1))
+  }
+}
+
+fn check_tree(t: Tree) -> i64 {
+  match t {
+    Tree::Leaf -> 1,
+    Tree::Node(left, right) -> 1 + check_tree(left) + check_tree(right),
+  }
+}
+
+fn pow2(exp: i64) -> i64 {
+  (0..exp).fold(1, |acc, _| acc * 2)
+}
+
+fn main() with(Console) {
+  let max_depth = MAX_DEPTH;
+  let stretch_depth = max_depth + 1;
+  let stretch_check = check_tree(make_tree(stretch_depth));
+  println("stretch tree of depth {stretch_depth}\t check: {stretch_check}");
+
+  let long_lived_tree = make_tree(max_depth);
+  let steps = (max_depth - MIN_DEPTH) / 2 + 1;
+  (0..steps).each(|s| {
+    let depth = MIN_DEPTH + s * 2;
+    let iterations = pow2(max_depth - depth + MIN_DEPTH);
+    let total = (0..iterations).fold(0, |acc, _| acc + check_tree(make_tree(depth)));
+    println("{iterations}\t trees of depth {depth}\t check: {total}");
+  });
+
+  let long_check = check_tree(long_lived_tree);
+  println("long lived tree of depth {max_depth}\t check: {long_check}");
+}
