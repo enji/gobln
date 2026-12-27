@@ -153,7 +153,8 @@ fn sort_by[T](dq: Deque[T], cmp: fn(T, T) -> Ordering) -> Deque[T] {
 /// Stably sorts `dq` by ascending `key(elem)` under `K: Ord`.
 ///
 /// # Notes
-/// Delegates to `std::sort::merge_sort_by_key`.
+/// Delegates to `std::sort::merge_sort_by_key`. Requires explicit `[T, K]` type
+/// arguments and typed lambda parameters (unlike builtin `vec::sort_by_key`).
 fn sort_by_key[T, K: Ord](dq: Deque[T], key: fn(T) -> K) -> Deque[T] {
   _from_vec(sort::merge_sort_by_key[T, K](_to_vec(dq), key))
 }

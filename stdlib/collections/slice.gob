@@ -58,7 +58,8 @@ fn get_or[T](s: Slice[T], idx: usize, default: T) -> T {
 /// Returns a new `Slice[T]` with elements stably sorted ascending under `T: Ord`.
 ///
 /// # Notes
-/// Delegates to `std::sort::merge_sort`.
+/// Delegates to `std::sort::merge_sort`; allocates a fresh backing `Vec[T]` and
+/// leaves the original slice's backing buffer untouched.
 fn sort[T: Ord](s: Slice[T]) -> Slice[T] {
   let sorted = sort::merge_sort(s.to_vec());
   sorted.slice(0usize, vec::len(sorted))
@@ -67,7 +68,8 @@ fn sort[T: Ord](s: Slice[T]) -> Slice[T] {
 /// Returns a new `Slice[T]` stably sorted using comparator `cmp(a, b) -> Ordering`.
 ///
 /// # Notes
-/// Delegates to `std::sort::merge_sort_by`.
+/// Delegates to `std::sort::merge_sort_by`; allocates a fresh backing `Vec[T]` and
+/// leaves the original slice's backing buffer untouched.
 fn sort_by[T](s: Slice[T], cmp: fn(T, T) -> Ordering) -> Slice[T] {
   let sorted = sort::merge_sort_by(s.to_vec(), cmp);
   sorted.slice(0usize, vec::len(sorted))
@@ -76,7 +78,9 @@ fn sort_by[T](s: Slice[T], cmp: fn(T, T) -> Ordering) -> Slice[T] {
 /// Returns a new `Slice[T]` stably sorted by ascending `key(elem)` under `K: Ord`.
 ///
 /// # Notes
-/// Delegates to `std::sort::merge_sort_by_key`.
+/// Delegates to `std::sort::merge_sort_by_key`; allocates a fresh backing `Vec[T]`
+/// without mutating the original buffer. Requires explicit `[T, K]` type arguments
+/// and typed lambda parameters (unlike builtin `vec::sort_by_key`).
 fn sort_by_key[T, K: Ord](s: Slice[T], key: fn(T) -> K) -> Slice[T] {
   let sorted = sort::merge_sort_by_key[T, K](s.to_vec(), key);
   sorted.slice(0usize, vec::len(sorted))

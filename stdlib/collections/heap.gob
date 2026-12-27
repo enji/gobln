@@ -76,6 +76,10 @@ fn peek_or[T](h: Heap[T], default: T) -> T {
 
 /// Returns all elements of min-heap `h` sorted ascending in natural pop order.
 ///
+/// # Notes
+/// `Heap` is an opaque min-heap restricted to `i64`-safe scalar `Ord` keys
+/// (unlike `PriorityQueue`, which is a max-heap backed by `Vec[T]`).
+///
 /// # Complexity
 /// `O(n log n)` worst case; drains a copy when `h` is shared.
 fn to_sorted_vec[T: Ord](h: Heap[T]) -> Vec[T] {

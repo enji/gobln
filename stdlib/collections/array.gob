@@ -5,6 +5,11 @@
 //! sentinel; RC elements dropped on scope exit); escaping arrays (including
 //! `array::from_vec` `Some`, with zero allocation on `None`) are heap RC-promoted.
 //! Direct `Array[fn(...) -> ..., N]` is rejected at parse time (`E0101_UNEXPECTED_TOKEN`).
+//!
+//! Sorting helpers (`array::sort*`) are not provided directly because Gobln does not yet
+//! support `const N: usize` generics for pure-Gobln functions, and closure/trait-taking
+//! intrinsics would diverge from `array::from_vec`. Sort via `std::sort`:
+//! `let sorted = array::from_vec[N](std::sort::merge_sort(vec::from_array(arr)));`.
 
 /// Returns the fixed length `N` of `arr` (same as Prelude `len(arr)`).
 ///

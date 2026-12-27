@@ -99,11 +99,16 @@ fn merge_sort_by[T](xs: Vec[T], cmp: fn(T, T) -> Ordering) -> Vec[T] {
 /// # Complexity
 /// Worst-case `O(n log n)` comparisons, `O(n)` calls to `key`, `O(n)` auxiliary space.
 ///
+/// # Notes
+/// Pure-Gobln `merge_sort_by_key` requires explicit `[T, K]` type arguments and
+/// typed lambda parameters (whereas builtin `vec::sort_by_key` infers both).
+///
 /// # Examples
 /// ```gobln
 /// use std::sort;
 /// let pairs: Vec[(i64, String)] = [(2, "a"), (1, "b"), (2, "c")];
-/// assert_eq(sort::merge_sort_by_key[(i64, String), i64](pairs, |p: (i64, String)| p.0), [(1, "b"), (2, "a"), (2, "c")]);
+/// let sorted = sort::merge_sort_by_key[(i64, String), i64](pairs, |p: (i64, String)| p.0);
+/// assert_eq(sorted, [(1, "b"), (2, "a"), (2, "c")]);
 /// ```
 fn merge_sort_by_key[T, K: Ord](xs: Vec[T], key: fn(T) -> K) -> Vec[T] {
   let n = vec::len(xs);

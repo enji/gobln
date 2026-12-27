@@ -108,7 +108,8 @@ fn peek[T](pq: PriorityQueue[T]) -> Option[T] {
 /// Returns all elements of `pq` sorted in ascending total order under `T: Ord`.
 ///
 /// # Notes
-/// Delegates to `std::sort::merge_sort`; leaves `pq`'s heap invariant intact.
+/// `PriorityQueue` is a max-heap backed by `Vec[T]` (unlike opaque min-heap `Heap`).
+/// Delegates to `std::sort::merge_sort`; returns ascending order and keeps `pq` intact.
 fn to_sorted_vec[T: Ord](pq: PriorityQueue[T]) -> Vec[T] {
   sort::merge_sort(pq.data)
 }

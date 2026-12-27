@@ -141,11 +141,46 @@ fn main() with(Console) {
   let big_first = big_s.get(0usize).get_or(-1);
   let big_last = big_s.get(1499usize).get_or(-1);
 
+  // Parity: builtin `vec::sort_by_key` vs `std::sort::merge_sort_by_key`
+  let empty_p: Vec[(i64, String)] = [];
+  let one_p: Vec[(i64, String)] = [(7, "only")];
+  let neg_p: Vec[(i64, String)] = [(-1, "a"), (-5, "b"), (0, "c"), (-1, "d"), (2, "e"), (-5, "f")];
+  let str_p: Vec[(String, i64)] = [("b", 1), ("a", 2), ("b", 3), ("a", 4), ("c", 5)];
+  let f64_p: Vec[(f64, String)] = [
+    (0.0 / 0.0, "nan1"),
+    (1.0 / 0.0, "pinf"),
+    (0.0, "pz"),
+    (-1.0 / 0.0, "ninf"),
+    (bitcast[f64](0x8000_0000_0000_0000u64), "nz"),
+    (0.0 / 0.0, "nan2"),
+    (-2.5, "neg"),
+  ];
+  let f32_p: Vec[(f32, String)] = [
+    (0.0f32 / 0.0f32, "nan1"),
+    (1.0f32 / 0.0f32, "pinf"),
+    (0.0f32, "pz"),
+    (-1.0f32 / 0.0f32, "ninf"),
+    (bitcast[f32](0x8000_0000u32), "nz"),
+    (-1.5f32, "neg"),
+  ];
+  let pe_empty = vec::sort_by_key(empty_p, |p| p.0) == sort::merge_sort_by_key[(i64, String), i64](empty_p, |p: (i64, String)| p.0);
+  let pe_one = vec::sort_by_key(one_p, |p| p.0) == sort::merge_sort_by_key[(i64, String), i64](one_p, |p: (i64, String)| p.0);
+  let pe_neg = vec::sort_by_key(neg_p, |p| p.0) == sort::merge_sort_by_key[(i64, String), i64](neg_p, |p: (i64, String)| p.0);
+  let pe_str = vec::sort_by_key(str_p, |p| p.0) == sort::merge_sort_by_key[(String, i64), String](str_p, |p: (String, i64)| p.0);
+  let pe_f64 = vec::sort_by_key(f64_p, |p| p.0) == sort::merge_sort_by_key[(f64, String), f64](f64_p, |p: (f64, String)| p.0);
+  let pe_f32 = vec::sort_by_key(f32_p, |p| p.0) == sort::merge_sort_by_key[(f32, String), f32](f32_p, |p: (f32, String)| p.0);
+  let f64_ties = sort::merge_sort_by_key[(f64, String), f64](f64_p, |p: (f64, String)| p.0).map(|p| p.1);
+
+  // Slice sort leaves original backing buffer untouched
+  let sl_orig: Vec[i64] = [9, 3, 1, 2];
+  let sl_sorted = sl_orig.slice(1usize, 4usize).sort().to_vec();
+
   Console::println("stable={stable}");
   Console::println("desc={desc}|{sort::is_sorted_by(desc, |a: i64, b: i64| Ord::cmp(b, a))}");
   Console::println("fsorted={fsorted}|{sort::is_sorted(fsorted)}");
   Console::println("vec={v}|{vec::is_sorted(v)}");
   Console::println("slice={sl}");
+  Console::println("slice_imm={sl_orig}|{sl_sorted}");
   Console::println("array={arr_s}|{sort::is_sorted(arr_s)}");
   Console::println("deque={dq_s.get_or(0usize, 0)},{dq_s.get_or(1usize, 0)},{dq_s.get_or(2usize, 0)},{dq_s.get_or(3usize, 0)}|{dq_s.is_sorted()}");
   Console::println("nonempty={ne.get_or(0usize, 0)},{ne.get_or(1usize, 0)},{ne.get_or(2usize, 0)},{ne.get_or(3usize, 0)}|{ne.is_sorted()}");
@@ -154,6 +189,8 @@ fn main() with(Console) {
   Console::println("pq={pqv}|{pq.peek()}");
   Console::println("heap={hv}|{h.peek()}");
   Console::println("big={big_ok}|{big_first}|{big_last}");
+  Console::println("parity={pe_empty}|{pe_one}|{pe_neg}|{pe_str}|{pe_f64}|{pe_f32}");
+  Console::println("f64_ties={f64_ties}");
 }
 "#;
   let gob = gob_binary();
@@ -245,6 +282,9 @@ fn main() with(Console) {
   }
 
   assert!(expected.contains("big=true|0|1499\n"), "got:\n{expected}");
+  assert!(expected.contains("slice_imm=[9, 3, 1, 2]|[1, 2, 3]\n"), "got:\n{expected}");
+  assert!(expected.contains("parity=true|true|true|true|true|true\n"), "got:\n{expected}");
+  assert!(expected.contains("f64_ties=[ninf, neg, pz, nz, pinf, nan1, nan2]\n"), "got:\n{expected}");
   assert!(expected.contains("vec=[-2, -2, 0, 3, 5]|true\n"), "got:\n{expected}");
   assert!(expected.contains("slice=[1, 2, 3, 4]\n"), "got:\n{expected}");
   assert!(expected.contains("array=[-1, -1, 2, 4]|true\n"), "got:\n{expected}");
