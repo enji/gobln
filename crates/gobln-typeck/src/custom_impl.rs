@@ -164,22 +164,27 @@ impl<'a> TypeChecker<'a> {
             format!("unknown trait `{trait_name}` in `impl` block"),
             imp.trait_span,
           )
-          .with_expected("one of `Eq`, `Ord`, `Hash`, `Show`, `Numeric`, `Parse`, `ParseRadix`, `AsPath`")
+          .with_expected("one of `Eq`, `Ord`, `Hash`, `Show`, `Numeric`, `Parse`, `ParseRadix`, `AsPath`, `Float`")
           .with_actual(format!("`{trait_name}`"))
-          .with_hint("Custom `impl` is only allowed for the closed built-in traits (excluding `AsPath`)."),
+          .with_hint("Custom `impl` is only allowed for the closed built-in traits (excluding `AsPath` and `Float`)."),
       );
       return;
     }
 
-    if trait_name == "AsPath" {
+    if matches!(trait_name, "AsPath" | "Float") {
+      let allowed = if trait_name == "AsPath" {
+        "`Path` and `String`"
+      } else {
+        "`f32` and `f64`"
+      };
       self.diagnostics.push(
         self
           .diag(
             E0306_BUILTIN_IMPL_TARGET,
-            format!("custom `impl AsPath` is not allowed for `{}`", imp.target_type.display_raw()),
+            format!("custom `impl {trait_name}` is not allowed for `{}`", imp.target_type.display_raw()),
             imp.trait_span,
           )
-          .with_hint("`AsPath` is a closed built-in trait implemented only for `Path` and `String`."),
+          .with_hint(format!("`{trait_name}` is a closed built-in trait implemented only for {allowed}.")),
       );
       return;
     }

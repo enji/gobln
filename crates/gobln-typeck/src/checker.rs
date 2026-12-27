@@ -5918,6 +5918,7 @@ impl<'a> TypeChecker<'a> {
           | "Parse"
           | "ParseRadix"
           | "AsPath"
+          | "Float"
       )
   }
 
@@ -5941,7 +5942,14 @@ impl<'a> TypeChecker<'a> {
       "Heap" => "heap",
       "NonEmpty" => "nonempty",
       "SortedMap" => "sorted_map",
-      "Float" => "float",
+      "Float"
+        if !matches!(
+          member,
+          "abs" | "floor" | "ceil" | "round" | "trunc" | "sqrt" | "is_nan" | "is_infinite" | "is_finite"
+        ) =>
+      {
+        "float"
+      }
       "Error" => "error",
       _ => return false,
     };
@@ -13671,7 +13679,7 @@ impl<'a> TypeChecker<'a> {
       let tstr = self.ty_str(&arg0_ty);
       rollback(self, had_probe);
       return AdlOutcome::Blocked(format!(
-        "Controlled First-Argument ADL does not trigger on generic type parameter `{tstr}`; generic operations on `{tstr}` are restricted to closed built-in traits (`Eq`, `Ord`, `Hash`, `Show`, `Numeric`, `Parse`, `ParseRadix`, `AsPath`)."
+        "Controlled First-Argument ADL does not trigger on generic type parameter `{tstr}`; generic operations on `{tstr}` are restricted to closed built-in traits (`Eq`, `Ord`, `Hash`, `Show`, `Numeric`, `Parse`, `ParseRadix`, `AsPath`, `Float`)."
       ));
     }
 

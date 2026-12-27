@@ -193,6 +193,12 @@ pub enum IntrinsicOp {
   FloatMax,
   /// Exact fixed-point decimal formatting of `f32`/`f64` (`digits <= 1024`, round-half-to-even).
   FloatFormatFixed,
+  FloatAbs,
+  FloatFloor,
+  FloatCeil,
+  FloatRound,
+  FloatTrunc,
+  FloatSqrt,
   Assert,
 
   // Deterministic Fixed-Seed Flat Hash Map[K, V] (IndexMap layout)

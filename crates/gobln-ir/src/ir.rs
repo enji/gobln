@@ -358,6 +358,12 @@ pub enum IrUnOp {
   Neg,
   Not,
   BitNot,
+  FloatAbs,
+  FloatFloor,
+  FloatCeil,
+  FloatRound,
+  FloatTrunc,
+  FloatSqrt,
 }
 
 #[derive(Debug, Clone)]

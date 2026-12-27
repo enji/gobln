@@ -432,10 +432,17 @@ declare i32 @llvm.ctlz.i32(i32, i1 immarg)
 declare i64 @llvm.ctlz.i64(i64, i1 immarg)
 declare i32 @llvm.cttz.i32(i32, i1 immarg)
 declare i64 @llvm.cttz.i64(i64, i1 immarg)
+declare float @llvm.sqrt.f32(float)
+declare float @llvm.floor.f32(float)
+declare float @llvm.ceil.f32(float)
+declare float @llvm.round.f32(float)
+declare float @llvm.trunc.f32(float)
+declare float @llvm.fabs.f32(float)
 declare double @llvm.sqrt.f64(double)
 declare double @llvm.floor.f64(double)
 declare double @llvm.ceil.f64(double)
 declare double @llvm.round.f64(double)
+declare double @llvm.trunc.f64(double)
 declare double @llvm.fabs.f64(double)
 declare float @llvm.minimum.f32(float, float)
 declare double @llvm.minimum.f64(double, double)
@@ -1399,6 +1406,29 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
           }
           IrUnOp::BitNot => {
             let _ = writeln!(self.out, "  {t} = xor {lt} {v}, -1");
+          }
+          IrUnOp::FloatAbs
+          | IrUnOp::FloatFloor
+          | IrUnOp::FloatCeil
+          | IrUnOp::FloatRound
+          | IrUnOp::FloatTrunc
+          | IrUnOp::FloatSqrt => {
+            let intr = match (op, operand_ty) {
+              (IrUnOp::FloatAbs, IrType::F32) => "@llvm.fabs.f32",
+              (IrUnOp::FloatAbs, IrType::F64) => "@llvm.fabs.f64",
+              (IrUnOp::FloatFloor, IrType::F32) => "@llvm.floor.f32",
+              (IrUnOp::FloatFloor, IrType::F64) => "@llvm.floor.f64",
+              (IrUnOp::FloatCeil, IrType::F32) => "@llvm.ceil.f32",
+              (IrUnOp::FloatCeil, IrType::F64) => "@llvm.ceil.f64",
+              (IrUnOp::FloatRound, IrType::F32) => "@llvm.round.f32",
+              (IrUnOp::FloatRound, IrType::F64) => "@llvm.round.f64",
+              (IrUnOp::FloatTrunc, IrType::F32) => "@llvm.trunc.f32",
+              (IrUnOp::FloatTrunc, IrType::F64) => "@llvm.trunc.f64",
+              (IrUnOp::FloatSqrt, IrType::F32) => "@llvm.sqrt.f32",
+              (IrUnOp::FloatSqrt, IrType::F64) => "@llvm.sqrt.f64",
+              _ => unreachable!("Float unary op requires f32 or f64"),
+            };
+            let _ = writeln!(self.out, "  {t} = call {lt} {intr}({lt} {v})");
           }
         }
         self.store_local(ir_fn, *dst, &t);

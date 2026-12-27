@@ -26,7 +26,7 @@
 
 **Closed Built-in Traits:**
 
-Gobln has a closed set of first-order built-in traits (no user-defined `trait` or inherent `impl Type { ... }` blocks). Custom `impl Trait for Type` is allowed on user-defined nominal types in their defining module with pure methods and no duplicate/`derive` conflicts (except `AsPath`, which is built-in only):
+Gobln has a closed set of first-order built-in traits (no user-defined `trait` or inherent `impl Type { ... }` blocks). Custom `impl Trait for Type` is allowed on user-defined nominal types in their defining module with pure methods and no duplicate/`derive` conflicts (except `AsPath` and `Float`, which are built-in only):
 
 - `Eq` — Total equality (`==`, `!=`, `Eq::eq`); derivable via `derive(Eq)`. Floats use unified total order (`-0.0 == +0.0` and one canonical `NaN` equivalence class). Supports `vec::dedup`, `derive(Eq)`, and pure manual `impl Eq for Type`.
 - `Ord` — Total ordering (`<`, `<=`, `>`, `>=`, `Ord::cmp`, `max`, `min`, `clamp`). Requires `Eq`; `Ord::cmp` returns `Ordering`. Floats follow `-Inf < finite < +Inf < NaN` with `-0.0 == +0.0`, so `Ord::clamp(NaN, lo, hi)` returns `hi`. Supports `derive(Ord)` and pure manual `impl Ord for Type`.
@@ -36,6 +36,7 @@ Gobln has a closed set of first-order built-in traits (no user-defined `trait` o
 - `Parse` — Strict string parsing via `string::parse[T](s)` (no trimming). Built-in for `i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `usize`, `f32`, `f64`, `bool`, `String`, and `BigInt`. No `derive`; supports pure manual `impl Parse for Type`.
 - `ParseRadix` — Strict radix string parsing (`2..=36`) via `string::parse_radix[T]`. Requires `Parse`. Built-in for `i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `usize`, and `BigInt`. No `derive`; supports pure manual `impl ParseRadix for Type`.
 - `AsPath` — Zero-copy path normalization via `AsPath::as_path(p) -> Path`. Built-in only for `Path` (identity) and `String` (UTF-8 wrap into `Path`). No `derive` and no manual `impl`.
+- `Float` — IEEE 754 floating-point core operations and classification predicates. Built-in only for `f32` and `f64` (no `derive` and no manual `impl`). `round` rounds halfway cases away from zero (matching `math::round`). `is_infinite` evaluates `!is_nan(x) && !is_finite(x)`.
 - Derive-only markers (not generic bounds): `derive(Discriminant)` on `enum`, `derive(CRepr)` on `type` records.
 
 **Imports & Naming:**

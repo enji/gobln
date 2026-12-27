@@ -305,7 +305,7 @@ pub fn render_ai_markdown(stdlib: &Stdlib) -> String {
   }
 
   out.push_str("## Built-in Traits\n\n");
-  out.push_str("Gobln has a closed set of first-order built-in traits (no user-defined `trait` or inherent `impl Type { ... }` blocks). Custom `impl Trait for Type` is allowed on user-defined nominal types in their defining module with pure methods and no duplicate/`derive` conflicts (except `AsPath`, which is built-in only):\n\n");
+  out.push_str("Gobln has a closed set of first-order built-in traits (no user-defined `trait` or inherent `impl Type { ... }` blocks). Custom `impl Trait for Type` is allowed on user-defined nominal types in their defining module with pure methods and no duplicate/`derive` conflicts (except `AsPath` and `Float`, which are built-in only):\n\n");
   if let Some(td) = &stdlib.traits {
     for tr in &td.traits {
       let summary = tr.doc.as_deref().and_then(doc_summary).map(one_line).unwrap_or_default();

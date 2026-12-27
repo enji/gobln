@@ -690,3 +690,60 @@ builtin fn tan(x: f64) -> f64;
 /// # Complexity
 /// `O(1)`.
 builtin fn atan2(y: f64, x: f64) -> f64;
+
+fn _float_summary[T: Float](x: T) -> (T, T, T, T, T, bool, bool, bool) {
+  (
+    Float::abs(x),
+    Float::floor(x),
+    Float::ceil(x),
+    Float::round(x),
+    Float::trunc(x),
+    Float::is_nan(x),
+    Float::is_infinite(x),
+    Float::is_finite(x),
+  )
+}
+
+test "Float trait f32/f64 ops, IEEE edge values, and math::abs/abs_i64 compatibility" {
+  // f64 generic + sqrt
+  let (a64, fl64, cl64, rd64, tr64, n64, inf64, fin64) = _float_summary(-2.5);
+  assert_eq(a64, 2.5);
+  assert_eq(fl64, -3.0);
+  assert_eq(cl64, -2.0);
+  assert_eq(rd64, -3.0);
+  assert_eq(tr64, -2.0);
+  assert(!n64 && !inf64 && fin64);
+  assert_eq(Float::sqrt(9.0), 3.0);
+
+  // f32 generic + sqrt + signed zero bit check
+  let (a32, fl32, cl32, rd32, tr32, n32, inf32, fin32) = _float_summary(-2.5f32);
+  assert_eq(a32, 2.5f32);
+  assert_eq(fl32, -3.0f32);
+  assert_eq(cl32, -2.0f32);
+  assert_eq(rd32, -3.0f32);
+  assert_eq(tr32, -2.0f32);
+  assert(!n32 && !inf32 && fin32);
+  assert_eq(Float::sqrt(9.0f32), 3.0f32);
+  assert_eq(bitcast[u32](Float::abs(bitcast[f32](0x8000_0000u32))), 0u32);
+
+  // IEEE 754 edge values: -0.0, +0.0, NaN, +inf, -inf
+  let nz = bitcast[f64](0x8000_0000_0000_0000u64);
+  let nan = 0.0 / 0.0;
+  let pinf = 1.0 / 0.0;
+  let ninf = -1.0 / 0.0;
+  assert_eq(bitcast[u64](Float::abs(nz)), 0u64);
+  assert_eq(bitcast[u64](Float::abs(0.0)), 0u64);
+  assert(!Float::is_nan(nz) && !Float::is_infinite(nz) && Float::is_finite(nz));
+  assert(Float::is_nan(nan) && !Float::is_infinite(nan) && !Float::is_finite(nan));
+  assert(Float::is_nan(Float::abs(nan)));
+  assert(!Float::is_nan(pinf) && Float::is_infinite(pinf) && !Float::is_finite(pinf));
+  assert(!Float::is_nan(ninf) && Float::is_infinite(ninf) && !Float::is_finite(ninf));
+  assert_eq(Float::abs(ninf), pinf);
+
+  // Backward compatibility: math::abs(f64) and abs_i64
+  assert_eq(abs(-3.5), 3.5);
+  assert_eq(abs(0.0), 0.0);
+  assert_eq(abs_i64(0), 0);
+  assert_eq(abs_i64(42), 42);
+  assert_eq(abs_i64(-42), 42);
+}

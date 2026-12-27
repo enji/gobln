@@ -15,7 +15,7 @@ use crate::typed_ast::{
 use crate::types::{EnumId, FnId, FnSig, ImplId, TraitDef, TraitId, TraitImpl, TraitMethodSig, Ty, TypeId};
 
 /// Closed set of first-order built-in traits valid as generic function bounds (`[T: Eq + Show]`).
-pub const CLOSED_BOUND_TRAITS: &[&str] = &["Eq", "Ord", "Hash", "Show", "Numeric", "Parse", "ParseRadix", "AsPath"];
+pub const CLOSED_BOUND_TRAITS: &[&str] = &["Eq", "Ord", "Hash", "Show", "Numeric", "Parse", "ParseRadix", "AsPath", "Float"];
 
 /// Built-in traits and derive-only markers valid in `derive(...)` clauses.
 const DERIVABLE_TRAITS: &[&str] = &["Eq", "Ord", "Hash", "Show", "Discriminant", "CRepr"];
@@ -87,6 +87,7 @@ impl<'a> TypeChecker<'a> {
       ("Parse", vec![], vec![]),
       ("ParseRadix", vec![], vec![]),
       ("AsPath", vec![], vec![]),
+      ("Float", vec![], vec![]),
     ];
 
     for (name, type_params, methods) in defs {
@@ -186,6 +187,18 @@ impl<'a> TypeChecker<'a> {
   }
 
   fn register_single_derive(&mut self, tr: &str, type_name: &str, target_ty: &Ty, is_enum: bool, span: Span) {
+    if tr == "Float" {
+      self.diagnostics.push(
+        self
+          .diag(
+            E0305_NON_DERIVABLE_TRAIT,
+            format!("`Float` cannot be derived on `{type_name}`; it is a closed built-in trait for `f32` and `f64` only"),
+            span,
+          )
+          .with_hint("`Float` has no `derive(...)` or manual `impl` support."),
+      );
+      return;
+    }
     if matches!(tr, "Numeric" | "Parse" | "ParseRadix") {
       self.diagnostics.push(
         self
@@ -542,6 +555,7 @@ impl<'a> TypeChecker<'a> {
         Ty::I32 | Ty::I64 | Ty::U8 | Ty::U16 | Ty::U32 | Ty::U64 | Ty::Usize | Ty::BigInt
       ),
       "AsPath" => matches!(ty, Ty::String) || self.is_path_ty(ty),
+      "Float" => matches!(ty, Ty::F32 | Ty::F64),
       "Show" => match ty {
         Ty::Unit
         | Ty::I32
@@ -586,6 +600,8 @@ impl<'a> TypeChecker<'a> {
       "`ParseRadix` is implemented only for `i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `usize`, and `BigInt`.".to_string()
     } else if trait_name == "AsPath" {
       "`AsPath` is implemented only for `Path` and `String` (built-in only; no `derive` or manual `impl`).".to_string()
+    } else if trait_name == "Float" {
+      "`Float` is implemented only for `f32` and `f64` (built-in only; no `derive` or manual `impl`).".to_string()
     } else {
       format!("Add `derive({trait_name})` to `{ty_s}` (or bound generic parameters with `[T: {trait_name}]`).")
     };
@@ -4336,6 +4352,68 @@ impl<'a> TypeChecker<'a> {
         let a = self.check_expr(&args[0], None);
         return Some(self.build_as_path_expr(a, span, "`AsPath::as_path`"));
       }
+      ("Float", m @ ("abs" | "floor" | "ceil" | "round" | "trunc" | "sqrt" | "is_nan" | "is_infinite" | "is_finite")) => {
+        if !self.check_arity(name, args, 1, span) {
+          return Some(self.err_expr(span));
+        }
+        let a = self.check_expr(&args[0], expected.filter(|t| matches!(t, Ty::F32 | Ty::F64)));
+        let ty = self.resolve_ty(&a.ty);
+        if ty == Ty::Error {
+          return Some(self.err_expr(span));
+        }
+        if !self.require_trait(&ty, "Float", a.span, &format!("`Float::{m}`")) {
+          return Some(self.err_expr(span));
+        }
+        let is_pred = matches!(m, "is_nan" | "is_infinite" | "is_finite");
+        if matches!(ty, Ty::TypeParam(_)) {
+          return Some(if is_pred {
+            TypedExpr {
+              kind: TypedExprKind::BoolLit(false),
+              ty: Ty::Bool,
+              span,
+            }
+          } else {
+            TypedExpr {
+              kind: TypedExprKind::IntrinsicCall {
+                op: match m {
+                  "abs" => IntrinsicOp::FloatAbs,
+                  "floor" => IntrinsicOp::FloatFloor,
+                  "ceil" => IntrinsicOp::FloatCeil,
+                  "round" => IntrinsicOp::FloatRound,
+                  "trunc" => IntrinsicOp::FloatTrunc,
+                  "sqrt" => IntrinsicOp::FloatSqrt,
+                  _ => unreachable!(),
+                },
+                args: vec![a],
+              },
+              ty,
+              span,
+            }
+          });
+        }
+        match m {
+          "abs" | "floor" | "ceil" | "round" | "trunc" | "sqrt" => {
+            let op = match m {
+              "abs" => IntrinsicOp::FloatAbs,
+              "floor" => IntrinsicOp::FloatFloor,
+              "ceil" => IntrinsicOp::FloatCeil,
+              "round" => IntrinsicOp::FloatRound,
+              "trunc" => IntrinsicOp::FloatTrunc,
+              "sqrt" => IntrinsicOp::FloatSqrt,
+              _ => unreachable!(),
+            };
+            return Some(TypedExpr {
+              kind: TypedExprKind::IntrinsicCall { op, args: vec![a] },
+              ty,
+              span,
+            });
+          }
+          "is_nan" => return Some(self.build_float_is_nan_expr(a, ty, span)),
+          "is_finite" => return Some(self.build_float_is_finite_expr(a, ty, span)),
+          "is_infinite" => return Some(self.build_float_is_infinite_expr(a, ty, span)),
+          _ => unreachable!(),
+        }
+      }
       ("Numeric", m @ ("zero" | "one")) => {
         if !self.check_arity(name, args, 0, span) {
           return Some(self.err_expr(span));
@@ -4523,29 +4601,7 @@ impl<'a> TypeChecker<'a> {
     });
   }
 
-  #[inline(never)]
-  fn try_check_float_is_nan(&mut self, name: &str, args: &[Expr], span: Span) -> Option<TypedExpr> {
-    if !self.check_arity(name, args, 1, span) {
-      return Some(self.err_expr(span));
-    }
-    let x = self.check_expr(&args[0], None);
-    let ty = self.resolve_ty(&x.ty);
-    if !matches!(ty, Ty::F32 | Ty::F64 | Ty::Error) {
-      self.diagnostics.push(
-        self
-          .diag(
-            E0208_INVALID_OPERATION,
-            format!("`float::is_nan` requires `f32` or `f64`, found `{}`", self.ty_str(&ty)),
-            x.span,
-          )
-          .with_expected("`f32` or `f64`")
-          .with_actual(self.ty_str(&ty)),
-      );
-      return Some(self.err_expr(span));
-    }
-    if ty == Ty::Error {
-      return Some(self.err_expr(span));
-    }
+  fn build_float_is_nan_expr(&mut self, x: TypedExpr, ty: Ty, span: Span) -> TypedExpr {
     let vname = format!("__isnan_{}", span.start);
     let vref = TypedExpr {
       kind: TypedExprKind::Var(vname.clone()),
@@ -4563,7 +4619,7 @@ impl<'a> TypeChecker<'a> {
       },
       span,
     );
-    return Some(TypedExpr {
+    TypedExpr {
       kind: TypedExprKind::Block(TypedBlock {
         stmts: vec![TypedStmt::Let {
           pattern: TypedPattern {
@@ -4580,32 +4636,10 @@ impl<'a> TypeChecker<'a> {
       }),
       ty: Ty::Bool,
       span,
-    });
+    }
   }
 
-  #[inline(never)]
-  fn try_check_float_is_finite(&mut self, name: &str, args: &[Expr], span: Span) -> Option<TypedExpr> {
-    if !self.check_arity(name, args, 1, span) {
-      return Some(self.err_expr(span));
-    }
-    let x = self.check_expr(&args[0], None);
-    let ty = self.resolve_ty(&x.ty);
-    if !matches!(ty, Ty::F32 | Ty::F64 | Ty::Error) {
-      self.diagnostics.push(
-        self
-          .diag(
-            E0208_INVALID_OPERATION,
-            format!("`float::is_finite` requires `f32` or `f64`, found `{}`", self.ty_str(&ty)),
-            x.span,
-          )
-          .with_expected("`f32` or `f64`")
-          .with_actual(self.ty_str(&ty)),
-      );
-      return Some(self.err_expr(span));
-    }
-    if ty == Ty::Error {
-      return Some(self.err_expr(span));
-    }
+  fn build_float_is_finite_expr(&mut self, x: TypedExpr, ty: Ty, span: Span) -> TypedExpr {
     let vname = format!("__isfin_{}", span.start);
     let vref = TypedExpr {
       kind: TypedExprKind::Var(vname.clone()),
@@ -4636,7 +4670,7 @@ impl<'a> TypeChecker<'a> {
       ty: Ty::Bool,
       span,
     };
-    return Some(TypedExpr {
+    TypedExpr {
       kind: TypedExprKind::Block(TypedBlock {
         stmts: vec![TypedStmt::Let {
           pattern: TypedPattern {
@@ -4653,7 +4687,130 @@ impl<'a> TypeChecker<'a> {
       }),
       ty: Ty::Bool,
       span,
-    });
+    }
+  }
+
+  fn build_float_is_infinite_expr(&mut self, x: TypedExpr, ty: Ty, span: Span) -> TypedExpr {
+    let vname = format!("__isinf_{}", span.start);
+    let vref = TypedExpr {
+      kind: TypedExprKind::Var(vname.clone()),
+      ty: ty.clone(),
+      span,
+    };
+    let not_nan = TypedExpr {
+      kind: TypedExprKind::IntrinsicCall {
+        op: IntrinsicOp::FloatIeeeEq,
+        args: vec![vref.clone(), vref.clone()],
+      },
+      ty: Ty::Bool,
+      span,
+    };
+    let diff = TypedExpr {
+      kind: TypedExprKind::Binary {
+        op: BinaryOp::Sub,
+        lhs: Box::new(vref.clone()),
+        rhs: Box::new(vref),
+      },
+      ty: ty.clone(),
+      span,
+    };
+    let not_fin = self.negate_bool(
+      TypedExpr {
+        kind: TypedExprKind::IntrinsicCall {
+          op: IntrinsicOp::FloatIeeeEq,
+          args: vec![
+            diff,
+            TypedExpr {
+              kind: TypedExprKind::FloatLit(0.0),
+              ty: ty.clone(),
+              span,
+            },
+          ],
+        },
+        ty: Ty::Bool,
+        span,
+      },
+      span,
+    );
+    let both = TypedExpr {
+      kind: TypedExprKind::Binary {
+        op: BinaryOp::And,
+        lhs: Box::new(not_nan),
+        rhs: Box::new(not_fin),
+      },
+      ty: Ty::Bool,
+      span,
+    };
+    TypedExpr {
+      kind: TypedExprKind::Block(TypedBlock {
+        stmts: vec![TypedStmt::Let {
+          pattern: TypedPattern {
+            kind: TypedPatternKind::Var(vname),
+            ty,
+            span,
+          },
+          value: x,
+          span,
+        }],
+        tail: Some(Box::new(both)),
+        ty: Ty::Bool,
+        span,
+      }),
+      ty: Ty::Bool,
+      span,
+    }
+  }
+
+  #[inline(never)]
+  fn try_check_float_is_nan(&mut self, name: &str, args: &[Expr], span: Span) -> Option<TypedExpr> {
+    if !self.check_arity(name, args, 1, span) {
+      return Some(self.err_expr(span));
+    }
+    let x = self.check_expr(&args[0], None);
+    let ty = self.resolve_ty(&x.ty);
+    if !matches!(ty, Ty::F32 | Ty::F64 | Ty::Error) {
+      self.diagnostics.push(
+        self
+          .diag(
+            E0208_INVALID_OPERATION,
+            format!("`float::is_nan` requires `f32` or `f64`, found `{}`", self.ty_str(&ty)),
+            x.span,
+          )
+          .with_expected("`f32` or `f64`")
+          .with_actual(self.ty_str(&ty)),
+      );
+      return Some(self.err_expr(span));
+    }
+    if ty == Ty::Error {
+      return Some(self.err_expr(span));
+    }
+    Some(self.build_float_is_nan_expr(x, ty, span))
+  }
+
+  #[inline(never)]
+  fn try_check_float_is_finite(&mut self, name: &str, args: &[Expr], span: Span) -> Option<TypedExpr> {
+    if !self.check_arity(name, args, 1, span) {
+      return Some(self.err_expr(span));
+    }
+    let x = self.check_expr(&args[0], None);
+    let ty = self.resolve_ty(&x.ty);
+    if !matches!(ty, Ty::F32 | Ty::F64 | Ty::Error) {
+      self.diagnostics.push(
+        self
+          .diag(
+            E0208_INVALID_OPERATION,
+            format!("`float::is_finite` requires `f32` or `f64`, found `{}`", self.ty_str(&ty)),
+            x.span,
+          )
+          .with_expected("`f32` or `f64`")
+          .with_actual(self.ty_str(&ty)),
+      );
+      return Some(self.err_expr(span));
+    }
+    if ty == Ty::Error {
+      return Some(self.err_expr(span));
+    }
+    Some(self.build_float_is_finite_expr(x, ty, span))
   }
 
   #[inline(never)]

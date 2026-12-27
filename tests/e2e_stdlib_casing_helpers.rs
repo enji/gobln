@@ -211,7 +211,7 @@ fn rejects_legacy_pascal_module_calls_and_i64_indices() {
       "sorted_map::new",
     ),
     ("use std::collections::slice::Slice;\nfn f(s: Slice[i64]) { let _ = Slice::len(s); }", "slice::len"),
-    ("use std::float;\nfn f(x: f64) { let _ = Float::is_nan(x); }", "float::is_nan"),
+    ("use std::float;\nfn f(x: f64) { let _ = Float::ieee_eq(x, x); }", "float::ieee_eq"),
     ("fn f() { let _ = Error::other(\"x\"); }", "error::other"),
   ] {
     let ast = parse_source("legacy.gob", code).expect("parse ok");

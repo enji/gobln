@@ -4960,6 +4960,57 @@ impl<'a> WasmEmitter<'a> {
             f.instruction(&Instruction::I32Const(0xFF));
             f.instruction(&Instruction::I32Xor);
           }
+          (IrUnOp::FloatAbs, IrType::F32) => {
+            f.instruction(&Instruction::LocalGet(src));
+            f.instruction(&Instruction::F32Abs);
+          }
+          (IrUnOp::FloatAbs, IrType::F64) => {
+            f.instruction(&Instruction::LocalGet(src));
+            f.instruction(&Instruction::F64Abs);
+          }
+          (IrUnOp::FloatFloor, IrType::F32) => {
+            f.instruction(&Instruction::LocalGet(src));
+            f.instruction(&Instruction::F32Floor);
+          }
+          (IrUnOp::FloatFloor, IrType::F64) => {
+            f.instruction(&Instruction::LocalGet(src));
+            f.instruction(&Instruction::F64Floor);
+          }
+          (IrUnOp::FloatCeil, IrType::F32) => {
+            f.instruction(&Instruction::LocalGet(src));
+            f.instruction(&Instruction::F32Ceil);
+          }
+          (IrUnOp::FloatCeil, IrType::F64) => {
+            f.instruction(&Instruction::LocalGet(src));
+            f.instruction(&Instruction::F64Ceil);
+          }
+          (IrUnOp::FloatTrunc, IrType::F32) => {
+            f.instruction(&Instruction::LocalGet(src));
+            f.instruction(&Instruction::F32Trunc);
+          }
+          (IrUnOp::FloatTrunc, IrType::F64) => {
+            f.instruction(&Instruction::LocalGet(src));
+            f.instruction(&Instruction::F64Trunc);
+          }
+          (IrUnOp::FloatSqrt, IrType::F32) => {
+            f.instruction(&Instruction::LocalGet(src));
+            f.instruction(&Instruction::F32Sqrt);
+          }
+          (IrUnOp::FloatSqrt, IrType::F64) => {
+            f.instruction(&Instruction::LocalGet(src));
+            f.instruction(&Instruction::F64Sqrt);
+          }
+          (IrUnOp::FloatRound, IrType::F32) => {
+            // Exact for all IEEE 754 f32 values; preserves half-away-from-zero and signed zero.
+            f.instruction(&Instruction::LocalGet(src));
+            f.instruction(&Instruction::F64PromoteF32);
+            f.instruction(&Instruction::Call(self.rt(RT_F64_ROUND)));
+            f.instruction(&Instruction::F32DemoteF64);
+          }
+          (IrUnOp::FloatRound, IrType::F64) => {
+            f.instruction(&Instruction::LocalGet(src));
+            f.instruction(&Instruction::Call(self.rt(RT_F64_ROUND)));
+          }
           _ => {
             f.instruction(&Instruction::Unreachable);
           }

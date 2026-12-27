@@ -6255,6 +6255,31 @@ impl<'m> FnBuilder<'m> {
         });
         Some(dst)
       }
+      IntrinsicOp::FloatAbs
+      | IntrinsicOp::FloatFloor
+      | IntrinsicOp::FloatCeil
+      | IntrinsicOp::FloatRound
+      | IntrinsicOp::FloatTrunc
+      | IntrinsicOp::FloatSqrt => {
+        let op_ty = self.module.lower_ty(&args[0].ty);
+        let operand = self.lower_expr(&args[0]).expect("float unary operand");
+        let dst = self.new_local(op_ty);
+        self.emit(IrInst::UnOp {
+          dst,
+          op: match op {
+            IntrinsicOp::FloatAbs => IrUnOp::FloatAbs,
+            IntrinsicOp::FloatFloor => IrUnOp::FloatFloor,
+            IntrinsicOp::FloatCeil => IrUnOp::FloatCeil,
+            IntrinsicOp::FloatRound => IrUnOp::FloatRound,
+            IntrinsicOp::FloatTrunc => IrUnOp::FloatTrunc,
+            IntrinsicOp::FloatSqrt => IrUnOp::FloatSqrt,
+            _ => unreachable!(),
+          },
+          operand_ty: op_ty,
+          operand,
+        });
+        Some(dst)
+      }
       IntrinsicOp::Assert => {
         let cond = self.lower_expr(&args[0]).expect("assert cond");
         let msg = args.get(1).and_then(|m| self.lower_expr(m));

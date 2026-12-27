@@ -123,3 +123,38 @@ builtin trait AsPath {
   /// Converts `p` into a `Path` without copying.
   fn as_path(p: Self) -> Path;
 }
+
+/// IEEE 754 floating-point core operations and classification predicates.
+///
+/// # Notes
+/// Built-in only for `f32` and `f64` (no `derive` and no manual `impl`).
+/// `round` rounds halfway cases away from zero (matching `math::round`).
+/// `is_infinite` evaluates `!is_nan(x) && !is_finite(x)`.
+///
+/// # Examples
+/// ```gobln
+/// assert_eq(Float::abs(-3.5), 3.5);
+/// assert_eq(Float::round(2.5), 3.0);
+/// assert_eq(Float::trunc(-2.9), -2.0);
+/// assert(Float::is_infinite(1.0 / 0.0));
+/// ```
+builtin trait Float {
+  /// Returns the absolute value of `x`.
+  fn abs(x: Self) -> Self;
+  /// Returns the largest integer value less than or equal to `x`.
+  fn floor(x: Self) -> Self;
+  /// Returns the smallest integer value greater than or equal to `x`.
+  fn ceil(x: Self) -> Self;
+  /// Rounds `x` to the nearest integer, halfway cases away from zero.
+  fn round(x: Self) -> Self;
+  /// Truncates `x` toward zero to an integer value.
+  fn trunc(x: Self) -> Self;
+  /// Returns the square root of `x`.
+  fn sqrt(x: Self) -> Self;
+  /// Returns `true` iff `x` is IEEE 754 `NaN`.
+  fn is_nan(x: Self) -> bool;
+  /// Returns `true` iff `x` is `+Inf` or `-Inf`.
+  fn is_infinite(x: Self) -> bool;
+  /// Returns `true` iff `x` is neither `NaN` nor `+/-Inf`.
+  fn is_finite(x: Self) -> bool;
+}
