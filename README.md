@@ -16,7 +16,7 @@ Gobln (Gobln's Language) is a performance-oriented, pure functional programming 
 Requires a Rust toolchain (Cargo) and LLVM.
 
 ```sh
-git clone [https://github.com/enji/gobln.git](https://github.com/enji/gobln.git)
+git clone https://github.com/enji/gobln.git
 cd gobln
 cargo install --path crates/gobln-cli
 ```
