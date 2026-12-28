@@ -81,7 +81,17 @@ fn count_nm_regex_symbols(bin: &PathBuf) -> usize {
         .count()
 }
 
-fn count_wasm_regex_imports(wasm_bytes: &[u8]) -> usize {
+fn list_wasm_regex_imports(wasm_bytes: &[u8]) -> Vec<String> {
+    let engine = wasmtime::Engine::default();
+    let module = wasmtime::Module::new(&engine, wasm_bytes).expect("valid wasm module");
+    module
+        .imports()
+        .filter(|imp| imp.name().contains("regex") || imp.module().contains("regex"))
+        .map(|imp| format!("{}::{}", imp.module(), imp.name()))
+        .collect()
+}
+
+fn count_wasm_regex_refs(wasm_bytes: &[u8]) -> usize {
     let text = String::from_utf8_lossy(wasm_bytes);
     text.matches("regex").count()
 }
@@ -161,10 +171,15 @@ fn main() with(Console) {
         );
 
         let wasm = gobln_wasm::emit_wasm(&ir);
+        assert!(
+            list_wasm_regex_imports(&wasm).is_empty(),
+            "{tag}: Wasm must have zero regex_* imports, found: {:?}",
+            list_wasm_regex_imports(&wasm)
+        );
         assert_eq!(
-            count_wasm_regex_imports(&wasm),
+            count_wasm_regex_refs(&wasm),
             0,
-            "{tag}: Wasm must have zero regex references"
+            "{tag}: Wasm must have zero regex helper/name references"
         );
         assert_eq!(gobln_wasm::runtime::USER_FUNC_BASE, 75);
         assert_eq!(gobln_wasm::runtime::USER_TYPE_BASE, 80);
@@ -224,48 +239,7 @@ fn main() with(Console) {
 }
 
 #[test]
-fn reachable_regex_on_wasm_fails_cleanly_without_panic() {
-    let src = r#"
-use std::regex::Regex;
-
-fn main() with(Console) {
-  match std::regex::compile("ab+") {
-    Ok(re) -> Console::println("{std::regex::is_match(re, "abbb")}"),
-    Err(e) -> Console::println(e.message),
-  };
-}
-"#;
-    let gob = gob_binary();
-    let dir = fresh_temp_dir("wasm_err");
-    let src_path = dir.join("wasm_err.gob");
-    fs::write(&src_path, src).expect("write src");
-
-    for sub in [
-        vec!["run", "--no-cache", "--target", "wasi"],
-        vec!["build", "--target", "wasi", "-o", "out.wasm"],
-    ] {
-        let mut cmd = Command::new(gob);
-        cmd.current_dir(&dir);
-        for a in sub {
-            cmd.arg(a);
-        }
-        cmd.arg(&src_path);
-        let out = cmd.output().expect("launch gob");
-        assert!(!out.status.success(), "Wasm target must reject std::regex");
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        assert!(
-            stderr.contains("std::regex")
-                && stderr.contains("WebAssembly")
-                && !stderr.contains("panicked at"),
-            "expected clean std::regex WebAssembly diagnostic without panic, got:\n{stderr}"
-        );
-    }
-
-    let _ = fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn native_regex_functional_matrix() {
+fn native_and_wasi_regex_functional_parity_matrix() {
     let src = r#"
 use std::regex::{Regex, Match};
 use std::testing::assert_eq;
@@ -419,11 +393,14 @@ fn main() with(Console) {
   assert_eq(re_lit.is_match(lit), true);
   assert_eq(re_lit.is_match("axb"), false);
 
-  // Shared Regex aliasing
+  // Shared Regex aliasing (including rc > 1 heap string and passing alias into helper)
+  let shared_heap = string::append("shared-", "42");
+  let shared_heap_alias = shared_heap;
   let alias1 = re_num;
   let alias2 = re_num;
-  assert_eq(alias1.is_match("9"), true);
-  assert_eq(alias2.is_match("9"), true);
+  assert_eq(alias1.is_match(shared_heap), true);
+  assert_eq(alias2.is_match(shared_heap_alias), true);
+  assert_eq(re_num.is_match("9"), true);
 
   Console::println("OK");
 }
@@ -433,23 +410,59 @@ fn main() with(Console) {
     let src_path = dir.join("matrix.gob");
     fs::write(&src_path, src).expect("write matrix.gob");
 
-    let out = Command::new(gob)
+    // Verify active .wasm emits gobln_host::regex_* imports cleanly and passes wasmparser validation.
+    let wasm_path = dir.join("matrix.wasm");
+    let build_wasm = Command::new(gob)
         .args([
-            "run",
-            "--no-cache",
+            "build",
             "--target",
-            "native",
+            "wasi",
+            "-o",
+            wasm_path.to_str().unwrap(),
             src_path.to_str().unwrap(),
         ])
         .output()
-        .expect("run native matrix");
+        .expect("gob build wasi matrix");
     assert!(
-        out.status.success(),
-        "native matrix failed:\nstdout={}\nstderr={}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
+        build_wasm.status.success(),
+        "gob build wasi failed:\nstderr={}",
+        String::from_utf8_lossy(&build_wasm.stderr)
     );
-    assert_eq!(String::from_utf8_lossy(&out.stdout), "OK\n");
+    let wasm_bytes = fs::read(&wasm_path).expect("read matrix.wasm");
+    let imports = list_wasm_regex_imports(&wasm_bytes);
+    assert!(
+        imports.iter().any(|i| i == "gobln_host::regex_compile")
+            && imports.iter().any(|i| i == "gobln_host::regex_drop"),
+        "active regex wasm must import regex_compile & regex_drop, got: {imports:?}"
+    );
+    assert!(
+        !imports.iter().any(|i| i.contains("slice_utf8")),
+        "slice_utf8 must stay pure in-guest Wasm, got: {imports:?}"
+    );
+
+    for target in ["native", "wasi"] {
+        let out = Command::new(gob)
+            .args([
+                "run",
+                "--no-cache",
+                "--target",
+                target,
+                src_path.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap_or_else(|e| panic!("run {target} matrix failed to launch: {e}"));
+        assert!(
+            out.status.success(),
+            "{target} matrix failed:\nstdout={}\nstderr={}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "OK\n",
+            "stdout mismatch on target {target}"
+        );
+    }
 
     let _ = fs::remove_dir_all(&dir);
 }

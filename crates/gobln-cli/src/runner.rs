@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::io::{Read as _, Write as _};
 use std::path::Path;
 use std::process::Command;
@@ -7,8 +8,12 @@ use std::{fmt, fs};
 
 use anyhow::{Result, bail};
 use gobln_ir::{lower_program, lower_program_for_tests};
+use gobln_rt_regex::{
+    Regex, compile_regex, regex_captures_all_flat, regex_captures_flat, regex_escape,
+    regex_find_all_pairs, regex_split,
+};
 use gobln_syntax::stdlib::stdlib_module_path_for_file;
-use gobln_syntax::{Diagnostic, LineIndex, Span, parse_source, parse_stdlib_source};
+use gobln_syntax::{Diagnostic, parse_source, parse_stdlib_source};
 use gobln_typeck::check_program;
 use gobln_wasm::emit_wasm;
 use wasmtime::error::Context as _;
@@ -37,13 +42,62 @@ impl fmt::Display for ProcExit {
 
 impl std::error::Error for ProcExit {}
 
-#[derive(Default)]
 struct WasiState {
     /// When `Some`, captures WASI fd_write output instead of writing directly to process stdout/stderr.
     captured_stderr: Option<Vec<u8>>,
     captured_stdout: Option<Vec<u8>>,
     /// WASI Preview 1 command-line arguments (`argv[0..argc]`).
     args: Vec<String>,
+    /// Per-instance host handle table for compiled `std::regex::Regex` values.
+    /// Handle ID `0` is reserved invalid; IDs advance monotonically without reuse.
+    regex_handles: HashMap<u32, Regex>,
+    next_regex_id: u32,
+}
+
+impl Default for WasiState {
+    fn default() -> Self {
+        Self {
+            captured_stderr: None,
+            captured_stdout: None,
+            args: Vec::new(),
+            regex_handles: HashMap::new(),
+            next_regex_id: 1,
+        }
+    }
+}
+
+impl WasiState {
+    fn insert_regex(&mut self, re: Regex) -> Result<u32, wasmtime::Error> {
+        let id = self.next_regex_id;
+        let next = id
+            .checked_add(1)
+            .ok_or_else(|| wasmtime::Error::msg("regex handle table exhausted"))?;
+        self.next_regex_id = next;
+        self.regex_handles.insert(id, re);
+        Ok(id)
+    }
+
+    fn get_regex(&self, handle: i32) -> Result<&Regex, wasmtime::Error> {
+        if handle <= 0 {
+            return Err(wasmtime::Error::msg(format!(
+                "invalid regex handle `{handle}`"
+            )));
+        }
+        self.regex_handles
+            .get(&(handle as u32))
+            .ok_or_else(|| wasmtime::Error::msg(format!("unknown or dropped regex handle `{handle}`")))
+    }
+
+    fn drop_regex(&mut self, handle: i32) {
+        if handle > 0 {
+            self.regex_handles.remove(&(handle as u32));
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn live_regex_handles(&self) -> usize {
+        self.regex_handles.len()
+    }
 }
 
 /// Deterministic 128-bit FNV-1a hash of `(target, source)` for fast `gob run` caching.
@@ -110,17 +164,6 @@ pub fn compile_cached(
     let ast = parse_source(file_name, source)?;
     let typed = check_program(file_name, source, &ast)?;
     let ir = lower_program(&typed);
-    if ir.required_runtime_features.contains("regex") {
-        let li = LineIndex::new(source);
-        return Err(vec![Diagnostic::new(
-            "E0700_UNSUPPORTED_TARGET",
-            "`std::regex` is not yet supported on WebAssembly targets (PR 2 will add `gobln_host::regex_*`).",
-            file_name,
-            Span::new(0, 0),
-            &li,
-            "target",
-        )]);
-    }
     let wasm = emit_wasm(&ir);
 
     if let Some(ref path) = cache_file {
@@ -169,6 +212,132 @@ fn read_guest_gobln_string(data: &[u8], s_ptr: i32) -> Result<String, wasmtime::
         return Err(wasmtime::Error::msg("string bytes out of bounds"));
     }
     Ok(String::from_utf8_lossy(&data[data_ptr..data_ptr + len]).into_owned())
+}
+
+fn read_guest_utf8_strict(
+    caller: &mut Caller<'_, WasiState>,
+    ptr: i32,
+    len: i32,
+) -> Result<String, wasmtime::Error> {
+    if ptr < 0 || len < 0 {
+        return Err(wasmtime::Error::msg(format!(
+            "regex guest pointer/length negative (ptr={ptr}, len={len})"
+        )));
+    }
+    let mem = caller
+        .get_export("memory")
+        .and_then(|e| e.into_memory())
+        .ok_or_else(|| wasmtime::Error::msg("missing guest `memory` export"))?;
+    let start = ptr as usize;
+    let byte_len = len as usize;
+    let end = start
+        .checked_add(byte_len)
+        .ok_or_else(|| wasmtime::Error::msg("regex guest pointer range overflow"))?;
+    let data = mem.data(&caller);
+    if end > data.len() {
+        return Err(wasmtime::Error::msg("regex guest pointer out of bounds"));
+    }
+    let s = std::str::from_utf8(&data[start..end])
+        .map_err(|e| wasmtime::Error::msg(format!("invalid UTF-8 in regex guest string: {e}")))?;
+    Ok(s.to_owned())
+}
+
+fn write_guest_i32_checked(
+    caller: &mut Caller<'_, WasiState>,
+    ptr: i32,
+    val: i32,
+) -> Result<(), wasmtime::Error> {
+    if ptr < 0 {
+        return Err(wasmtime::Error::msg("write_guest_i32 negative pointer"));
+    }
+    let mem = caller
+        .get_export("memory")
+        .and_then(|e| e.into_memory())
+        .ok_or_else(|| wasmtime::Error::msg("missing guest `memory` export"))?;
+    let p = ptr as usize;
+    let end = p
+        .checked_add(4)
+        .ok_or_else(|| wasmtime::Error::msg("write_guest_i32 pointer overflow"))?;
+    let data = mem.data_mut(caller);
+    if end > data.len() {
+        return Err(wasmtime::Error::msg("write_guest_i32 out of bounds"));
+    }
+    data[p..end].copy_from_slice(&val.to_le_bytes());
+    Ok(())
+}
+
+fn write_guest_i64_checked(
+    caller: &mut Caller<'_, WasiState>,
+    ptr: i32,
+    val: i64,
+) -> Result<(), wasmtime::Error> {
+    if ptr < 0 {
+        return Err(wasmtime::Error::msg("write_guest_i64 negative pointer"));
+    }
+    let mem = caller
+        .get_export("memory")
+        .and_then(|e| e.into_memory())
+        .ok_or_else(|| wasmtime::Error::msg("missing guest `memory` export"))?;
+    let p = ptr as usize;
+    let end = p
+        .checked_add(8)
+        .ok_or_else(|| wasmtime::Error::msg("write_guest_i64 pointer overflow"))?;
+    let data = mem.data_mut(caller);
+    if end > data.len() {
+        return Err(wasmtime::Error::msg("write_guest_i64 out of bounds"));
+    }
+    data[p..end].copy_from_slice(&val.to_le_bytes());
+    Ok(())
+}
+
+fn alloc_guest_i64_vec(
+    caller: &mut Caller<'_, WasiState>,
+    elems: &[i64],
+) -> Result<i32, wasmtime::Error> {
+    let alloc_fn = caller
+        .get_export("__gob_alloc")
+        .and_then(|e| e.into_func())
+        .ok_or_else(|| wasmtime::Error::msg("missing guest `__gob_alloc` export"))?
+        .typed::<i32, i32>(&caller)?;
+
+    let len = i32::try_from(elems.len())
+        .map_err(|_| wasmtime::Error::msg("regex result vector length overflow"))?;
+    let byte_len = len
+        .checked_mul(8)
+        .ok_or_else(|| wasmtime::Error::msg("regex result vector byte size overflow"))?;
+    let hdr_ptr = alloc_fn.call(&mut *caller, 24)?;
+    let data_ptr = if elems.is_empty() {
+        0
+    } else {
+        alloc_fn.call(&mut *caller, byte_len)?
+    };
+
+    let mem = caller
+        .get_export("memory")
+        .and_then(|e| e.into_memory())
+        .ok_or_else(|| wasmtime::Error::msg("missing guest `memory` export"))?;
+    let mem_data = mem.data_mut(caller);
+    let hp = hdr_ptr as usize;
+    mem_data[hp..hp + 4].copy_from_slice(&1i32.to_le_bytes());
+    mem_data[hp + 4..hp + 8].copy_from_slice(&len.to_le_bytes());
+    mem_data[hp + 8..hp + 12].copy_from_slice(&len.to_le_bytes());
+    mem_data[hp + 12..hp + 16].copy_from_slice(&8i32.to_le_bytes());
+    mem_data[hp + 16..hp + 20].copy_from_slice(&data_ptr.to_le_bytes());
+    mem_data[hp + 20..hp + 24].copy_from_slice(&0i32.to_le_bytes());
+    if !elems.is_empty() {
+        let dp = data_ptr as usize;
+        let end = dp
+            .checked_add(byte_len as usize)
+            .filter(|&e| e <= mem_data.len())
+            .ok_or_else(|| wasmtime::Error::msg("regex result vector buffer out of bounds"))?;
+        let mut off = dp;
+        for &val in elems {
+            mem_data[off..off + 8].copy_from_slice(&val.to_le_bytes());
+            off += 8;
+        }
+        debug_assert_eq!(off, end);
+    }
+    Ok(hdr_ptr)
 }
 
 fn alloc_guest_string(
@@ -1293,6 +1462,226 @@ fn register_wasi_and_host_bindings(linker: &mut Linker<WasiState>) -> Result<()>
         )
         .context("failed to register shell_run_with")?;
 
+    linker
+        .func_wrap(
+            "gobln_host",
+            "regex_drop",
+            |mut caller: Caller<'_, WasiState>, handle: i32| {
+                caller.data_mut().drop_regex(handle);
+            },
+        )
+        .context("failed to register regex_drop")?;
+
+    linker
+        .func_wrap(
+            "gobln_host",
+            "regex_compile",
+            |mut caller: Caller<'_, WasiState>,
+             pat_ptr: i32,
+             pat_len: i32,
+             out_slot: i32|
+             -> Result<i32, wasmtime::Error> {
+                let pat = read_guest_utf8_strict(&mut caller, pat_ptr, pat_len)?;
+                match compile_regex(&pat) {
+                    Ok(re) => {
+                        let id = caller.data_mut().insert_regex(re)?;
+                        write_guest_i32_checked(&mut caller, out_slot, id as i32)?;
+                        Ok(1)
+                    }
+                    Err(msg) => {
+                        let err_ptr = alloc_guest_string(&mut caller, &msg)?;
+                        write_guest_i32_checked(&mut caller, out_slot, err_ptr)?;
+                        Ok(0)
+                    }
+                }
+            },
+        )
+        .context("failed to register regex_compile")?;
+
+    linker
+        .func_wrap(
+            "gobln_host",
+            "regex_is_match",
+            |mut caller: Caller<'_, WasiState>,
+             handle: i32,
+             txt_ptr: i32,
+             txt_len: i32|
+             -> Result<i32, wasmtime::Error> {
+                let text = read_guest_utf8_strict(&mut caller, txt_ptr, txt_len)?;
+                let matched = caller.data().get_regex(handle)?.is_match(&text);
+                Ok(i32::from(matched))
+            },
+        )
+        .context("failed to register regex_is_match")?;
+
+    linker
+        .func_wrap(
+            "gobln_host",
+            "regex_find",
+            |mut caller: Caller<'_, WasiState>,
+             handle: i32,
+             txt_ptr: i32,
+             txt_len: i32,
+             out_slot: i32|
+             -> Result<i32, wasmtime::Error> {
+                let text = read_guest_utf8_strict(&mut caller, txt_ptr, txt_len)?;
+                let found = caller
+                    .data()
+                    .get_regex(handle)?
+                    .find(&text)
+                    .map(|m| (m.start() as i64, m.end() as i64));
+                match found {
+                    Some((s, e)) => {
+                        write_guest_i64_checked(&mut caller, out_slot, s)?;
+                        write_guest_i64_checked(&mut caller, out_slot + 8, e)?;
+                        Ok(1)
+                    }
+                    None => {
+                        write_guest_i64_checked(&mut caller, out_slot, 0)?;
+                        write_guest_i64_checked(&mut caller, out_slot + 8, 0)?;
+                        Ok(0)
+                    }
+                }
+            },
+        )
+        .context("failed to register regex_find")?;
+
+    linker
+        .func_wrap(
+            "gobln_host",
+            "regex_find_all_pairs",
+            |mut caller: Caller<'_, WasiState>,
+             handle: i32,
+             txt_ptr: i32,
+             txt_len: i32|
+             -> Result<i32, wasmtime::Error> {
+                let text = read_guest_utf8_strict(&mut caller, txt_ptr, txt_len)?;
+                let pairs = regex_find_all_pairs(caller.data().get_regex(handle)?, &text);
+                alloc_guest_i64_vec(&mut caller, &pairs)
+            },
+        )
+        .context("failed to register regex_find_all_pairs")?;
+
+    linker
+        .func_wrap(
+            "gobln_host",
+            "regex_captures_flat",
+            |mut caller: Caller<'_, WasiState>,
+             handle: i32,
+             txt_ptr: i32,
+             txt_len: i32|
+             -> Result<i32, wasmtime::Error> {
+                let text = read_guest_utf8_strict(&mut caller, txt_ptr, txt_len)?;
+                let flat = regex_captures_flat(caller.data().get_regex(handle)?, &text);
+                alloc_guest_i64_vec(&mut caller, &flat)
+            },
+        )
+        .context("failed to register regex_captures_flat")?;
+
+    linker
+        .func_wrap(
+            "gobln_host",
+            "regex_captures_all_flat",
+            |mut caller: Caller<'_, WasiState>,
+             handle: i32,
+             txt_ptr: i32,
+             txt_len: i32,
+             out_slot: i32|
+             -> Result<i32, wasmtime::Error> {
+                let text = read_guest_utf8_strict(&mut caller, txt_ptr, txt_len)?;
+                let (groups, flat) =
+                    regex_captures_all_flat(caller.data().get_regex(handle)?, &text);
+                let vec_ptr = alloc_guest_i64_vec(&mut caller, &flat)?;
+                write_guest_i64_checked(&mut caller, out_slot, groups as i64)?;
+                Ok(vec_ptr)
+            },
+        )
+        .context("failed to register regex_captures_all_flat")?;
+
+    linker
+        .func_wrap(
+            "gobln_host",
+            "regex_replace",
+            |mut caller: Caller<'_, WasiState>,
+             handle: i32,
+             txt_ptr: i32,
+             txt_len: i32,
+             rep_ptr: i32,
+             rep_len: i32|
+             -> Result<i32, wasmtime::Error> {
+                let text = read_guest_utf8_strict(&mut caller, txt_ptr, txt_len)?;
+                let rep = read_guest_utf8_strict(&mut caller, rep_ptr, rep_len)?;
+                let out = caller
+                    .data()
+                    .get_regex(handle)?
+                    .replace(&text, rep.as_str())
+                    .into_owned();
+                alloc_guest_string(&mut caller, &out)
+            },
+        )
+        .context("failed to register regex_replace")?;
+
+    linker
+        .func_wrap(
+            "gobln_host",
+            "regex_replace_all",
+            |mut caller: Caller<'_, WasiState>,
+             handle: i32,
+             txt_ptr: i32,
+             txt_len: i32,
+             rep_ptr: i32,
+             rep_len: i32|
+             -> Result<i32, wasmtime::Error> {
+                let text = read_guest_utf8_strict(&mut caller, txt_ptr, txt_len)?;
+                let rep = read_guest_utf8_strict(&mut caller, rep_ptr, rep_len)?;
+                let out = caller
+                    .data()
+                    .get_regex(handle)?
+                    .replace_all(&text, rep.as_str())
+                    .into_owned();
+                alloc_guest_string(&mut caller, &out)
+            },
+        )
+        .context("failed to register regex_replace_all")?;
+
+    linker
+        .func_wrap(
+            "gobln_host",
+            "regex_split",
+            |mut caller: Caller<'_, WasiState>,
+             handle: i32,
+             txt_ptr: i32,
+             txt_len: i32|
+             -> Result<i32, wasmtime::Error> {
+                let text = read_guest_utf8_strict(&mut caller, txt_ptr, txt_len)?;
+                let parts: Vec<String> = {
+                    let re = caller.data().get_regex(handle)?;
+                    regex_split(re, &text).into_iter().map(str::to_owned).collect()
+                };
+                let mut ptrs = Vec::with_capacity(parts.len());
+                for part in &parts {
+                    ptrs.push(alloc_guest_string(&mut caller, part)?);
+                }
+                alloc_guest_i32_vec(&mut caller, &ptrs, 4)
+            },
+        )
+        .context("failed to register regex_split")?;
+
+    linker
+        .func_wrap(
+            "gobln_host",
+            "regex_escape",
+            |mut caller: Caller<'_, WasiState>,
+             txt_ptr: i32,
+             txt_len: i32|
+             -> Result<i32, wasmtime::Error> {
+                let text = read_guest_utf8_strict(&mut caller, txt_ptr, txt_len)?;
+                let escaped = regex_escape(&text);
+                alloc_guest_string(&mut caller, &escaped)
+            },
+        )
+        .context("failed to register regex_escape")?;
+
     Ok(())
 }
 
@@ -1356,6 +1745,7 @@ impl WasiCapturedRunner {
             captured_stderr: Some(Vec::new()),
             captured_stdout: Some(Vec::new()),
             args: Vec::new(),
+            ..WasiState::default()
         };
         exec_wasi_module(&self.engine, &self.linker, &module, state)
     }
@@ -1373,6 +1763,7 @@ pub fn run_wasi_wasm_with_args(wasm_bytes: &[u8], args: &[String]) -> Result<i32
         captured_stderr: None,
         captured_stdout: None,
         args: args.to_vec(),
+        ..WasiState::default()
     };
     let runner = WasiCapturedRunner::new()?;
     let module = Module::new(&runner.engine, wasm_bytes).context("failed to load Wasm module")?;
@@ -1428,17 +1819,6 @@ pub fn run_wasi_tests(
     if ir.tests.is_empty() {
         return Ok(Vec::new());
     }
-    if ir.required_runtime_features.contains("regex") {
-        let li = LineIndex::new(source);
-        return Err(vec![Diagnostic::new(
-            "E0700_UNSUPPORTED_TARGET",
-            "`std::regex` is not yet supported on WebAssembly targets (PR 2 will add `gobln_host::regex_*`).",
-            file_name,
-            Span::new(0, 0),
-            &li,
-            "target",
-        )]);
-    }
     let wasm_bytes = emit_wasm(&ir);
 
     let engine = wasi_engine().expect("create Wasmtime engine");
@@ -1453,6 +1833,7 @@ pub fn run_wasi_tests(
             captured_stderr: Some(Vec::new()),
             captured_stdout: None,
             args: Vec::new(),
+            ..WasiState::default()
         };
         let mut store = Store::new(&engine, state);
         let instance = match linker.instantiate(&mut store, &module) {
@@ -1508,4 +1889,150 @@ pub fn run_wasi_tests(
         }
     }
     Ok(outcomes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn regex_host_defensive_boundaries_and_handle_cleanup() {
+        // 1. Handle table: invalid/stale IDs, double-drop, monotonic allocation.
+        let mut st = WasiState::default();
+        assert_eq!(st.live_regex_handles(), 0);
+        assert!(st.get_regex(0).is_err());
+        assert!(st.get_regex(-1).is_err());
+        assert!(st.get_regex(999_999).is_err());
+        st.drop_regex(0);
+        st.drop_regex(999_999);
+        let id = st.insert_regex(compile_regex("a+").unwrap()).unwrap();
+        assert_eq!(id, 1);
+        assert_eq!(st.live_regex_handles(), 1);
+        assert!(st.get_regex(id as i32).unwrap().is_match("aaa"));
+        st.drop_regex(id as i32);
+        st.drop_regex(id as i32);
+        assert_eq!(st.live_regex_handles(), 0);
+        assert!(st.get_regex(id as i32).is_err());
+
+        // 2. Host boundary checks via raw Wasm calls (OOB, overflow, invalid UTF-8, stale handle).
+        // Equivalent WAT (assembled via `wasm-tools parse`):
+        // (module
+        //   (import "gobln_host" "regex_is_match" (func $rm (param i32 i32 i32) (result i32)))
+        //   (import "gobln_host" "regex_drop" (func $rd (param i32)))
+        //   (memory (export "memory") 1)
+        //   (data (i32.const 16) "\ff\fe")
+        //   (func (export "call_match") (param i32 i32 i32) (result i32)
+        //     (call $rm (local.get 0) (local.get 1) (local.get 2)))
+        //   (func (export "call_drop") (param i32)
+        //     (call $rd (local.get 0))))
+        const PROBE_WASM: &[u8] = &[
+            0, 97, 115, 109, 1, 0, 0, 0, 1, 12, 2, 96, 3, 127, 127, 127, 1, 127, 96, 1, 127, 0, 2,
+            53, 2, 10, 103, 111, 98, 108, 110, 95, 104, 111, 115, 116, 14, 114, 101, 103, 101, 120,
+            95, 105, 115, 95, 109, 97, 116, 99, 104, 0, 0, 10, 103, 111, 98, 108, 110, 95, 104,
+            111, 115, 116, 10, 114, 101, 103, 101, 120, 95, 100, 114, 111, 112, 0, 1, 3, 3, 2, 0,
+            1, 5, 3, 1, 0, 1, 7, 35, 3, 6, 109, 101, 109, 111, 114, 121, 2, 0, 10, 99, 97, 108,
+            108, 95, 109, 97, 116, 99, 104, 0, 2, 9, 99, 97, 108, 108, 95, 100, 114, 111, 112, 0,
+            3, 10, 19, 2, 10, 0, 32, 0, 32, 1, 32, 2, 16, 0, 11, 6, 0, 32, 0, 16, 1, 11, 11, 8, 1,
+            0, 65, 16, 11, 2, 255, 254, 0, 16, 4, 110, 97, 109, 101, 1, 9, 2, 0, 2, 114, 109, 1,
+            2, 114, 100,
+        ];
+        let engine = wasi_engine().unwrap();
+        let mut linker = Linker::new(&engine);
+        register_wasi_and_host_bindings(&mut linker).unwrap();
+        let module = Module::new(&engine, PROBE_WASM).unwrap();
+        let mut store = Store::new(&engine, WasiState::default());
+        let inst = linker.instantiate(&mut store, &module).unwrap();
+        let call_match = inst
+            .get_typed_func::<(i32, i32, i32), i32>(&mut store, "call_match")
+            .unwrap();
+        let call_drop = inst
+            .get_typed_func::<i32, ()>(&mut store, "call_drop")
+            .unwrap();
+
+        // Stale/zero handle, negative ptr/len, OOB, ptr+len overflow, invalid UTF-8.
+        assert!(call_match.call(&mut store, (0, 0, 0)).is_err());
+        assert!(call_match.call(&mut store, (999_999, 0, 0)).is_err());
+        assert!(call_match.call(&mut store, (1, -1, 1)).is_err());
+        assert!(call_match.call(&mut store, (1, 0, -5)).is_err());
+        assert!(call_match.call(&mut store, (1, 65535, 10)).is_err());
+        assert!(call_match.call(&mut store, (1, i32::MAX, 16)).is_err());
+        assert!(call_match.call(&mut store, (1, 16, 2)).is_err());
+        call_drop.call(&mut store, 0).unwrap();
+        call_drop.call(&mut store, 999_999).unwrap();
+        assert_eq!(store.data().live_regex_handles(), 0);
+    }
+
+    #[test]
+    fn regex_wasi_1000_iter_stress_zero_allocs_and_zero_host_handles() {
+        let src = r#"
+use std::regex::Regex;
+use std::testing::assert_eq;
+
+fn step(i: i64) {
+  let pat = if (i % 2) == 0 {
+    string::append("([a-z]+)(?:-([0-9]+))?", "")
+  } else if (i % 3) == 0 {
+    string::append("a{{10000000}}", "")
+  } else {
+    string::append("([unclosed", "")
+  };
+  match std::regex::compile(pat) {
+    Ok(re) -> {
+      let r2 = re;
+      let _m1 = re.is_match("abc-123");
+      let _m2 = r2.is_match("xyz");
+      let _f = std::regex::find(re, "abc-123");
+      let _fa = std::regex::find_all(r2, "abc def-42");
+      let _c = std::regex::captures(re, "abc");
+      let _ca = std::regex::captures_all(r2, "abc def-42");
+      let _r = std::regex::replace(re, "abc-1", "$1");
+      let _ra = std::regex::replace_all(r2, "abc-1 def-2", "$1:$$");
+      let _sp = std::regex::split(re, "abc,def-42");
+      let _es = std::regex::escape("a+b*(c)");
+      ()
+    },
+    Err(e) -> {
+      let _ = e.message;
+      ()
+    },
+  };
+}
+
+fn main() {
+  let _ = (0..1000).fold(0, |acc, i| {
+    step(i);
+    acc + 1
+  });
+  assert_eq(1, 1);
+}
+"#;
+        let wasm = compile_cached("stress_regex.gob", src, Target::Wasi, None)
+            .expect("compile stress_regex.gob");
+        let engine = wasi_engine().unwrap();
+        let module = Module::new(&engine, &wasm).unwrap();
+        let mut linker = Linker::new(&engine);
+        register_wasi_and_host_bindings(&mut linker).unwrap();
+        let mut store = Store::new(&engine, WasiState::default());
+        let inst = linker.instantiate(&mut store, &module).unwrap();
+        let start = inst.get_typed_func::<(), ()>(&mut store, "_start").unwrap();
+        match start.call(&mut store, ()) {
+            Ok(()) => {}
+            Err(err) => match err.downcast_ref::<ProcExit>() {
+                Some(ProcExit(0)) => {}
+                _ => panic!("unexpected Wasm error in stress_regex _start: {err:?}"),
+            },
+        }
+        let live_allocs = inst
+            .get_typed_func::<(), i32>(&mut store, "__gob_live_allocs")
+            .unwrap()
+            .call(&mut store, ())
+            .unwrap();
+        assert_eq!(live_allocs, 0, "Wasm leaked {live_allocs} allocations");
+        assert_eq!(
+            store.data().live_regex_handles(),
+            0,
+            "Host leaked {} regex handles",
+            store.data().live_regex_handles()
+        );
+    }
 }

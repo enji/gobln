@@ -469,11 +469,20 @@ pub fn emit_runtime_bodies_with_heap_floor(
     off: u32,
     init_heap_floor: u32,
 ) {
+    emit_runtime_bodies_with_options(codes, off, init_heap_floor, None);
+}
+
+pub fn emit_runtime_bodies_with_options(
+    codes: &mut CodeSection,
+    off: u32,
+    init_heap_floor: u32,
+    regex_drop_fn_idx: Option<u32>,
+) {
     codes.function(&fn_alloc(off));
     codes.function(&fn_free(off, init_heap_floor));
     codes.function(&fn_stack_alloc(off));
     codes.function(&fn_memcpy(off));
-    codes.function(&fn_rc_dec(off));
+    codes.function(&fn_rc_dec(off, regex_drop_fn_idx));
     codes.function(&fn_str_eq(off));
     codes.function(&fn_str_concat(off));
     codes.function(&fn_hash_key(off));
@@ -1463,8 +1472,9 @@ fn emit_inc_i64_ptr(f: &mut Function, val_i64_local: u32, tmp_local: u32) {
 
 /// Perceus RC decrement & deterministic deallocation `$rc_dec(ptr: i32, kind: i32)`.
 /// kind: 0=Simple, 1=WithDataAt16, 2=WithDataAt20, 3=WithDataAt12, 4=Map(16+20),
-///       5=EffectDict, 6=ManagedPtr, 7=Slice, 8=BigInt, 9=ClosureEnv, 10=SortedMap, 11=Grid
-fn fn_rc_dec(off: u32) -> Function {
+///       5=EffectDict, 6=ManagedPtr, 7=Slice, 8=BigInt, 9=ClosureEnv, 10=SortedMap, 11=Grid,
+///       12=Regex (emitted only when `regex_drop_fn_idx` is `Some`).
+fn fn_rc_dec(off: u32, regex_drop_fn_idx: Option<u32>) -> Function {
     // params: 0=ptr, 1=kind; locals: 2=rc/tmp, 3=i, 4=data_ptr, 5=tag, 6=es, 7=val64(i64)
     let mut f = Function::new([(5, ValType::I32), (1, ValType::I64)]);
     f.instruction(&Instruction::LocalGet(0));
@@ -1846,6 +1856,18 @@ fn fn_rc_dec(off: u32) -> Function {
     f.instruction(&Instruction::LocalGet(4));
     f.instruction(&Instruction::Call(off + RT_FREE));
     f.instruction(&Instruction::End);
+
+    // kind == 12 -> Regex: emitted strictly when `regex_drop_fn_idx` is `Some` (post-DCE).
+    if let Some(drop_fn_idx) = regex_drop_fn_idx {
+        f.instruction(&Instruction::LocalGet(1));
+        f.instruction(&Instruction::I32Const(12));
+        f.instruction(&Instruction::I32Eq);
+        f.instruction(&Instruction::If(BlockType::Empty));
+        f.instruction(&Instruction::LocalGet(0));
+        f.instruction(&Instruction::I32Load(ma(4, 2)));
+        f.instruction(&Instruction::Call(drop_fn_idx));
+        f.instruction(&Instruction::End);
+    }
 
     // Free header itself
     f.instruction(&Instruction::LocalGet(0));

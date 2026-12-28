@@ -36,7 +36,7 @@ use crate::runtime::{
     RT_VEC_NEW, RT_VEC_PUSH_BYTES, RT_VEC_PUSH64, RT_VEC_REVERSE, RT_VEC_SET_BYTES, RT_VEC_SET64,
     RT_VEC_SWAP, RT_VEC_TRUNCATE, RUNTIME_FUNC_NAMES, TYPE_START, TYPE_THUNK_1, TYPE_THUNK_2,
     TYPE_THUNK_3, TYPE_THUNK_4, USER_FUNC_BASE, USER_TYPE_BASE, VEC_TAG_DROP_FN_BIT,
-    VEC_TAG_FN_PTR, emit_runtime_bodies_with_heap_floor, emit_runtime_func_decls,
+    VEC_TAG_FN_PTR, emit_runtime_bodies_with_options, emit_runtime_func_decls,
     emit_runtime_types, ma,
 };
 
@@ -226,6 +226,17 @@ fn may_invalidate_wasm_vec_cache(inst: &IrInst) -> bool {
             | IrInst::AsyncRaceCall { .. }
             | IrInst::AsyncOffloadCall { .. }
             | IrInst::AsyncTimeoutCall { .. }
+            | IrInst::RegexCompile { .. }
+            | IrInst::RegexIsMatch { .. }
+            | IrInst::RegexFind { .. }
+            | IrInst::RegexFindAllPairs { .. }
+            | IrInst::RegexCapturesFlat { .. }
+            | IrInst::RegexCapturesAllFlat { .. }
+            | IrInst::RegexReplace { .. }
+            | IrInst::RegexReplaceAll { .. }
+            | IrInst::RegexSplit { .. }
+            | IrInst::RegexEscape { .. }
+            | IrInst::RegexSliceUtf8 { .. }
             | IrInst::VecSet { .. }
             | IrInst::VecSetUnchecked { .. }
             | IrInst::VecPush { .. }
@@ -353,6 +364,17 @@ enum HostImport {
     HostShellRun,
     HostShellRunWith,
     HostAsyncYield,
+    HostRegexDrop,
+    HostRegexCompile,
+    HostRegexIsMatch,
+    HostRegexFind,
+    HostRegexFindAllPairs,
+    HostRegexCapturesFlat,
+    HostRegexCapturesAllFlat,
+    HostRegexReplace,
+    HostRegexReplaceAll,
+    HostRegexSplit,
+    HostRegexEscape,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -2132,6 +2154,39 @@ impl<'a> WasmEmitter<'a> {
                         IrInst::ExternCall { extern_idx, .. } => {
                             needed_externs.insert(*extern_idx);
                         }
+                        IrInst::RegexCompile { .. } => {
+                            needed_hosts.insert(HostImport::HostRegexCompile);
+                        }
+                        IrInst::RegexIsMatch { .. } => {
+                            needed_hosts.insert(HostImport::HostRegexIsMatch);
+                        }
+                        IrInst::RegexFind { .. } => {
+                            needed_hosts.insert(HostImport::HostRegexFind);
+                        }
+                        IrInst::RegexFindAllPairs { .. } => {
+                            needed_hosts.insert(HostImport::HostRegexFindAllPairs);
+                        }
+                        IrInst::RegexCapturesFlat { .. } => {
+                            needed_hosts.insert(HostImport::HostRegexCapturesFlat);
+                        }
+                        IrInst::RegexCapturesAllFlat { .. } => {
+                            needed_hosts.insert(HostImport::HostRegexCapturesAllFlat);
+                        }
+                        IrInst::RegexReplace { .. } => {
+                            needed_hosts.insert(HostImport::HostRegexReplace);
+                        }
+                        IrInst::RegexReplaceAll { .. } => {
+                            needed_hosts.insert(HostImport::HostRegexReplaceAll);
+                        }
+                        IrInst::RegexSplit { .. } => {
+                            needed_hosts.insert(HostImport::HostRegexSplit);
+                        }
+                        IrInst::RegexEscape { .. } => {
+                            needed_hosts.insert(HostImport::HostRegexEscape);
+                        }
+                        IrInst::RegexSliceUtf8 { .. } => {
+                            record_trap("invalid regex slice bounds", None);
+                        }
                         _ => {}
                     }
                 }
@@ -2139,6 +2194,9 @@ impl<'a> WasmEmitter<'a> {
                     record_trap(reason.as_deref().unwrap_or("unreachable"), *loc);
                 }
             }
+        }
+        if ir.required_runtime_features.contains("regex") {
+            needed_hosts.insert(HostImport::HostRegexDrop);
         }
         let uses_trap = has_contract_trap || !needed_trap_msgs.is_empty();
         if uses_trap {
@@ -2471,6 +2529,45 @@ impl<'a> WasmEmitter<'a> {
                 HostImport::HostAsyncYield => {
                     types.ty().function([], []);
                 }
+                HostImport::HostRegexDrop => {
+                    types.ty().function([ValType::I32], []);
+                }
+                HostImport::HostRegexCompile => {
+                    types
+                        .ty()
+                        .function([ValType::I32, ValType::I32, ValType::I32], [ValType::I32]);
+                }
+                HostImport::HostRegexIsMatch
+                | HostImport::HostRegexFindAllPairs
+                | HostImport::HostRegexCapturesFlat
+                | HostImport::HostRegexSplit => {
+                    types
+                        .ty()
+                        .function([ValType::I32, ValType::I32, ValType::I32], [ValType::I32]);
+                }
+                HostImport::HostRegexFind | HostImport::HostRegexCapturesAllFlat => {
+                    types.ty().function(
+                        [ValType::I32, ValType::I32, ValType::I32, ValType::I32],
+                        [ValType::I32],
+                    );
+                }
+                HostImport::HostRegexReplace | HostImport::HostRegexReplaceAll => {
+                    types.ty().function(
+                        [
+                            ValType::I32,
+                            ValType::I32,
+                            ValType::I32,
+                            ValType::I32,
+                            ValType::I32,
+                        ],
+                        [ValType::I32],
+                    );
+                }
+                HostImport::HostRegexEscape => {
+                    types
+                        .ty()
+                        .function([ValType::I32, ValType::I32], [ValType::I32]);
+                }
             }
             host_type_indices.push(next_ty_idx);
             next_ty_idx += 1;
@@ -2644,6 +2741,17 @@ impl<'a> WasmEmitter<'a> {
                 HostImport::HostShellRun => ("gobln_host", "shell_run"),
                 HostImport::HostShellRunWith => ("gobln_host", "shell_run_with"),
                 HostImport::HostAsyncYield => ("gobln_host", "async_yield"),
+                HostImport::HostRegexDrop => ("gobln_host", "regex_drop"),
+                HostImport::HostRegexCompile => ("gobln_host", "regex_compile"),
+                HostImport::HostRegexIsMatch => ("gobln_host", "regex_is_match"),
+                HostImport::HostRegexFind => ("gobln_host", "regex_find"),
+                HostImport::HostRegexFindAllPairs => ("gobln_host", "regex_find_all_pairs"),
+                HostImport::HostRegexCapturesFlat => ("gobln_host", "regex_captures_flat"),
+                HostImport::HostRegexCapturesAllFlat => ("gobln_host", "regex_captures_all_flat"),
+                HostImport::HostRegexReplace => ("gobln_host", "regex_replace"),
+                HostImport::HostRegexReplaceAll => ("gobln_host", "regex_replace_all"),
+                HostImport::HostRegexSplit => ("gobln_host", "regex_split"),
+                HostImport::HostRegexEscape => ("gobln_host", "regex_escape"),
             };
             imports.import(mod_name, fn_name, EntityType::Function(ty_idx));
         }
@@ -2868,7 +2976,13 @@ impl<'a> WasmEmitter<'a> {
 
         // 9. Code Section
         let mut codes = CodeSection::new();
-        emit_runtime_bodies_with_heap_floor(&mut codes, self.extra_imports, self.heap_base);
+        let regex_drop_fn_idx = self.host_import_idx.get(&HostImport::HostRegexDrop).copied();
+        emit_runtime_bodies_with_options(
+            &mut codes,
+            self.extra_imports,
+            self.heap_base,
+            regex_drop_fn_idx,
+        );
         for f in &self.ir.functions {
             codes.function(&self.emit_user_fn(f));
         }
@@ -2977,6 +3091,17 @@ impl<'a> WasmEmitter<'a> {
                 HostImport::HostShellRun => "shell_run",
                 HostImport::HostShellRunWith => "shell_run_with",
                 HostImport::HostAsyncYield => "async_yield",
+                HostImport::HostRegexDrop => "regex_drop",
+                HostImport::HostRegexCompile => "regex_compile",
+                HostImport::HostRegexIsMatch => "regex_is_match",
+                HostImport::HostRegexFind => "regex_find",
+                HostImport::HostRegexFindAllPairs => "regex_find_all_pairs",
+                HostImport::HostRegexCapturesFlat => "regex_captures_flat",
+                HostImport::HostRegexCapturesAllFlat => "regex_captures_all_flat",
+                HostImport::HostRegexReplace => "regex_replace",
+                HostImport::HostRegexReplaceAll => "regex_replace_all",
+                HostImport::HostRegexSplit => "regex_split",
+                HostImport::HostRegexEscape => "regex_escape",
             };
             func_names.append(fn_idx, imp_name);
             fn_idx += 1;
@@ -9141,19 +9266,233 @@ impl<'a> WasmEmitter<'a> {
                 f.instruction(&Instruction::LocalGet(scratch.s2));
                 f.instruction(&Instruction::GlobalSet(GLOBAL_STACK_PTR));
             }
-            IrInst::RegexCompile { .. }
-            | IrInst::RegexIsMatch { .. }
-            | IrInst::RegexFind { .. }
-            | IrInst::RegexFindAllPairs { .. }
-            | IrInst::RegexCapturesFlat { .. }
-            | IrInst::RegexCapturesAllFlat { .. }
-            | IrInst::RegexReplace { .. }
-            | IrInst::RegexReplaceAll { .. }
-            | IrInst::RegexSplit { .. }
-            | IrInst::RegexEscape { .. }
-            | IrInst::RegexSliceUtf8 { .. } => {
-                // CLI rejects reachable `std::regex` on WebAssembly targets in PR 1 before emitting Wasm.
-                f.instruction(&Instruction::Unreachable);
+            IrInst::RegexCompile {
+                dst_err,
+                dst_val,
+                pattern,
+            } => {
+                let pat = get(*pattern).expect("pattern");
+                let err_l = get(*dst_err).expect("dst_err");
+                let val_l = get(*dst_val).expect("dst_val");
+                f.instruction(&Instruction::GlobalGet(GLOBAL_STACK_PTR));
+                f.instruction(&Instruction::LocalSet(scratch.s2));
+                f.instruction(&Instruction::I32Const(8));
+                f.instruction(&Instruction::Call(self.rt(RT_STACK_ALLOC)));
+                f.instruction(&Instruction::LocalSet(scratch.s0));
+                f.instruction(&Instruction::LocalGet(pat));
+                f.instruction(&Instruction::Call(self.rt(RT_STR_DATA_PTR)));
+                f.instruction(&Instruction::LocalGet(pat));
+                f.instruction(&Instruction::I32Load(ma(4, 2)));
+                f.instruction(&Instruction::LocalGet(scratch.s0));
+                f.instruction(&Instruction::Call(
+                    self.host_import_idx[&HostImport::HostRegexCompile],
+                ));
+                f.instruction(&Instruction::If(BlockType::Empty));
+                // Ok: allocate 8 B wrapper [rc=1, handle_id]
+                f.instruction(&Instruction::I32Const(8));
+                f.instruction(&Instruction::Call(self.rt(RT_ALLOC)));
+                f.instruction(&Instruction::LocalTee(val_l));
+                f.instruction(&Instruction::I32Const(1));
+                f.instruction(&Instruction::I32Store(ma(0, 2)));
+                f.instruction(&Instruction::LocalGet(val_l));
+                f.instruction(&Instruction::LocalGet(scratch.s0));
+                f.instruction(&Instruction::I32Load(ma(0, 2)));
+                f.instruction(&Instruction::I32Store(ma(4, 2)));
+                f.instruction(&Instruction::I32Const(0));
+                f.instruction(&Instruction::LocalSet(err_l));
+                f.instruction(&Instruction::Else);
+                // Err: dst_val = 0, dst_err = guest String ptr at [out+0]
+                f.instruction(&Instruction::I32Const(0));
+                f.instruction(&Instruction::LocalSet(val_l));
+                f.instruction(&Instruction::LocalGet(scratch.s0));
+                f.instruction(&Instruction::I32Load(ma(0, 2)));
+                f.instruction(&Instruction::LocalSet(err_l));
+                f.instruction(&Instruction::End);
+                f.instruction(&Instruction::LocalGet(scratch.s2));
+                f.instruction(&Instruction::GlobalSet(GLOBAL_STACK_PTR));
+            }
+            IrInst::RegexIsMatch { dst, re, text } => {
+                let re_l = get(*re).expect("re");
+                let txt = get(*text).expect("text");
+                f.instruction(&Instruction::LocalGet(re_l));
+                f.instruction(&Instruction::I32Load(ma(4, 2)));
+                f.instruction(&Instruction::LocalGet(txt));
+                f.instruction(&Instruction::Call(self.rt(RT_STR_DATA_PTR)));
+                f.instruction(&Instruction::LocalGet(txt));
+                f.instruction(&Instruction::I32Load(ma(4, 2)));
+                f.instruction(&Instruction::Call(
+                    self.host_import_idx[&HostImport::HostRegexIsMatch],
+                ));
+                f.instruction(&Instruction::LocalSet(get(*dst).expect("dst")));
+            }
+            IrInst::RegexFind {
+                dst_found,
+                dst_start,
+                dst_end,
+                re,
+                text,
+            } => {
+                let re_l = get(*re).expect("re");
+                let txt = get(*text).expect("text");
+                f.instruction(&Instruction::GlobalGet(GLOBAL_STACK_PTR));
+                f.instruction(&Instruction::LocalSet(scratch.s2));
+                f.instruction(&Instruction::I32Const(16));
+                f.instruction(&Instruction::Call(self.rt(RT_STACK_ALLOC)));
+                f.instruction(&Instruction::LocalSet(scratch.s0));
+                f.instruction(&Instruction::LocalGet(re_l));
+                f.instruction(&Instruction::I32Load(ma(4, 2)));
+                f.instruction(&Instruction::LocalGet(txt));
+                f.instruction(&Instruction::Call(self.rt(RT_STR_DATA_PTR)));
+                f.instruction(&Instruction::LocalGet(txt));
+                f.instruction(&Instruction::I32Load(ma(4, 2)));
+                f.instruction(&Instruction::LocalGet(scratch.s0));
+                f.instruction(&Instruction::Call(
+                    self.host_import_idx[&HostImport::HostRegexFind],
+                ));
+                f.instruction(&Instruction::LocalSet(get(*dst_found).expect("dst_found")));
+                f.instruction(&Instruction::LocalGet(scratch.s0));
+                f.instruction(&Instruction::I64Load(ma(0, 3)));
+                f.instruction(&Instruction::LocalSet(get(*dst_start).expect("dst_start")));
+                f.instruction(&Instruction::LocalGet(scratch.s0));
+                f.instruction(&Instruction::I64Load(ma(8, 3)));
+                f.instruction(&Instruction::LocalSet(get(*dst_end).expect("dst_end")));
+                f.instruction(&Instruction::LocalGet(scratch.s2));
+                f.instruction(&Instruction::GlobalSet(GLOBAL_STACK_PTR));
+            }
+            IrInst::RegexFindAllPairs { dst, re, text }
+            | IrInst::RegexCapturesFlat { dst, re, text }
+            | IrInst::RegexSplit { dst, re, text } => {
+                let hi = match inst {
+                    IrInst::RegexFindAllPairs { .. } => HostImport::HostRegexFindAllPairs,
+                    IrInst::RegexCapturesFlat { .. } => HostImport::HostRegexCapturesFlat,
+                    IrInst::RegexSplit { .. } => HostImport::HostRegexSplit,
+                    _ => unreachable!(),
+                };
+                let re_l = get(*re).expect("re");
+                let txt = get(*text).expect("text");
+                f.instruction(&Instruction::LocalGet(re_l));
+                f.instruction(&Instruction::I32Load(ma(4, 2)));
+                f.instruction(&Instruction::LocalGet(txt));
+                f.instruction(&Instruction::Call(self.rt(RT_STR_DATA_PTR)));
+                f.instruction(&Instruction::LocalGet(txt));
+                f.instruction(&Instruction::I32Load(ma(4, 2)));
+                f.instruction(&Instruction::Call(self.host_import_idx[&hi]));
+                f.instruction(&Instruction::LocalSet(get(*dst).expect("dst")));
+            }
+            IrInst::RegexCapturesAllFlat {
+                dst_vec,
+                dst_groups,
+                re,
+                text,
+            } => {
+                let re_l = get(*re).expect("re");
+                let txt = get(*text).expect("text");
+                f.instruction(&Instruction::GlobalGet(GLOBAL_STACK_PTR));
+                f.instruction(&Instruction::LocalSet(scratch.s2));
+                f.instruction(&Instruction::I32Const(8));
+                f.instruction(&Instruction::Call(self.rt(RT_STACK_ALLOC)));
+                f.instruction(&Instruction::LocalSet(scratch.s0));
+                f.instruction(&Instruction::LocalGet(re_l));
+                f.instruction(&Instruction::I32Load(ma(4, 2)));
+                f.instruction(&Instruction::LocalGet(txt));
+                f.instruction(&Instruction::Call(self.rt(RT_STR_DATA_PTR)));
+                f.instruction(&Instruction::LocalGet(txt));
+                f.instruction(&Instruction::I32Load(ma(4, 2)));
+                f.instruction(&Instruction::LocalGet(scratch.s0));
+                f.instruction(&Instruction::Call(
+                    self.host_import_idx[&HostImport::HostRegexCapturesAllFlat],
+                ));
+                f.instruction(&Instruction::LocalSet(get(*dst_vec).expect("dst_vec")));
+                f.instruction(&Instruction::LocalGet(scratch.s0));
+                f.instruction(&Instruction::I64Load(ma(0, 3)));
+                f.instruction(&Instruction::LocalSet(
+                    get(*dst_groups).expect("dst_groups"),
+                ));
+                f.instruction(&Instruction::LocalGet(scratch.s2));
+                f.instruction(&Instruction::GlobalSet(GLOBAL_STACK_PTR));
+            }
+            IrInst::RegexReplace { dst, re, text, rep }
+            | IrInst::RegexReplaceAll { dst, re, text, rep } => {
+                let hi = if matches!(inst, IrInst::RegexReplace { .. }) {
+                    HostImport::HostRegexReplace
+                } else {
+                    HostImport::HostRegexReplaceAll
+                };
+                let re_l = get(*re).expect("re");
+                let txt = get(*text).expect("text");
+                let rep_l = get(*rep).expect("rep");
+                f.instruction(&Instruction::LocalGet(re_l));
+                f.instruction(&Instruction::I32Load(ma(4, 2)));
+                f.instruction(&Instruction::LocalGet(txt));
+                f.instruction(&Instruction::Call(self.rt(RT_STR_DATA_PTR)));
+                f.instruction(&Instruction::LocalGet(txt));
+                f.instruction(&Instruction::I32Load(ma(4, 2)));
+                f.instruction(&Instruction::LocalGet(rep_l));
+                f.instruction(&Instruction::Call(self.rt(RT_STR_DATA_PTR)));
+                f.instruction(&Instruction::LocalGet(rep_l));
+                f.instruction(&Instruction::I32Load(ma(4, 2)));
+                f.instruction(&Instruction::Call(self.host_import_idx[&hi]));
+                f.instruction(&Instruction::LocalSet(get(*dst).expect("dst")));
+            }
+            IrInst::RegexEscape { dst, text } => {
+                let txt = get(*text).expect("text");
+                f.instruction(&Instruction::LocalGet(txt));
+                f.instruction(&Instruction::Call(self.rt(RT_STR_DATA_PTR)));
+                f.instruction(&Instruction::LocalGet(txt));
+                f.instruction(&Instruction::I32Load(ma(4, 2)));
+                f.instruction(&Instruction::Call(
+                    self.host_import_idx[&HostImport::HostRegexEscape],
+                ));
+                f.instruction(&Instruction::LocalSet(get(*dst).expect("dst")));
+            }
+            IrInst::RegexSliceUtf8 {
+                dst,
+                text,
+                start,
+                end,
+            } => {
+                let txt = get(*text).expect("text");
+                let st = get(*start).expect("start");
+                let en = get(*end).expect("end");
+                // Bounds check: start >u end || end >u src_len -> trap
+                f.instruction(&Instruction::LocalGet(st));
+                f.instruction(&Instruction::LocalGet(en));
+                f.instruction(&Instruction::I64GtU);
+                f.instruction(&Instruction::LocalGet(en));
+                f.instruction(&Instruction::LocalGet(txt));
+                f.instruction(&Instruction::I32Load(ma(4, 2)));
+                f.instruction(&Instruction::I64ExtendI32U);
+                f.instruction(&Instruction::I64GtU);
+                f.instruction(&Instruction::I32Or);
+                f.instruction(&Instruction::If(BlockType::Empty));
+                self.emit_trap_call(f, "invalid regex slice bounds", None);
+                f.instruction(&Instruction::End);
+                // slice_len = wrap_i64(end - start)
+                f.instruction(&Instruction::LocalGet(en));
+                f.instruction(&Instruction::LocalGet(st));
+                f.instruction(&Instruction::I64Sub);
+                f.instruction(&Instruction::I32WrapI64);
+                f.instruction(&Instruction::LocalTee(scratch.s0));
+                f.instruction(&Instruction::Call(self.rt(RT_STR_WITH_CAP)));
+                f.instruction(&Instruction::LocalTee(scratch.s1));
+                f.instruction(&Instruction::LocalGet(scratch.s0));
+                f.instruction(&Instruction::I32Store(ma(4, 2)));
+                f.instruction(&Instruction::LocalGet(scratch.s0));
+                f.instruction(&Instruction::If(BlockType::Empty));
+                f.instruction(&Instruction::LocalGet(txt));
+                f.instruction(&Instruction::Call(self.rt(RT_STR_DATA_PTR)));
+                f.instruction(&Instruction::LocalGet(st));
+                f.instruction(&Instruction::I32WrapI64);
+                f.instruction(&Instruction::I32Add);
+                f.instruction(&Instruction::LocalSet(scratch.s2));
+                f.instruction(&Instruction::LocalGet(scratch.s1));
+                f.instruction(&Instruction::I32Load(ma(12, 2)));
+                f.instruction(&Instruction::LocalGet(scratch.s2));
+                f.instruction(&Instruction::LocalGet(scratch.s0));
+                f.instruction(&Instruction::Call(self.rt(RT_MEMCPY)));
+                f.instruction(&Instruction::End);
+                f.instruction(&Instruction::LocalGet(scratch.s1));
+                f.instruction(&Instruction::LocalSet(get(*dst).expect("dst")));
             }
         }
         if !cache_handled {
@@ -10968,7 +11307,7 @@ fn rc_kind_to_i32(kind: RcKind) -> i32 {
     match kind {
         RcKind::Simple | RcKind::ManagedPtr => 0,
         RcKind::WithDataAt16 | RcKind::BigInt => 1,
-        RcKind::Regex => 0,
+        RcKind::Regex => 12,
         RcKind::WithDataAt20 => 2,
         RcKind::WithDataAt12 => 3,
         RcKind::Map => 4,

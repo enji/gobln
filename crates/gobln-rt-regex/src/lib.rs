@@ -8,7 +8,8 @@
 
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
-use regex::{Regex, RegexBuilder};
+use regex::RegexBuilder;
+pub use regex::Regex;
 
 /// Maximum compiled NFA/bytecode size accepted by `std::regex::compile`.
 pub const REGEX_SIZE_LIMIT: usize = 10 * 1024 * 1024;
@@ -22,6 +23,69 @@ pub fn compile_regex(pattern: &str) -> Result<Regex, String> {
         .dfa_size_limit(REGEX_DFA_SIZE_LIMIT)
         .build()
         .map_err(|e| e.to_string())
+}
+
+/// Returns flat half-open byte-offset pairs `[s0, e0, s1, e1, ...]` for all non-overlapping matches.
+pub fn regex_find_all_pairs(re: &Regex, text: &str) -> Vec<i64> {
+    let mut out = Vec::new();
+    for m in re.find_iter(text) {
+        out.push(m.start() as i64);
+        out.push(m.end() as i64);
+    }
+    out
+}
+
+/// Returns flat `[s0, e0, s1, e1, ...]` (`-1, -1` for unmatched groups), or empty if no match.
+pub fn regex_captures_flat(re: &Regex, text: &str) -> Vec<i64> {
+    let Some(caps) = re.captures(text) else {
+        return Vec::new();
+    };
+    let n = caps.len();
+    let mut out = Vec::with_capacity(n * 2);
+    for i in 0..n {
+        match caps.get(i) {
+            Some(m) => {
+                out.push(m.start() as i64);
+                out.push(m.end() as i64);
+            }
+            None => {
+                out.push(-1);
+                out.push(-1);
+            }
+        }
+    }
+    out
+}
+
+/// Returns `(groups, flat_pairs)` across all non-overlapping matches (`-1, -1` for unmatched groups).
+pub fn regex_captures_all_flat(re: &Regex, text: &str) -> (usize, Vec<i64>) {
+    let n = re.captures_len();
+    let mut out = Vec::new();
+    for caps in re.captures_iter(text) {
+        for i in 0..n {
+            match caps.get(i) {
+                Some(m) => {
+                    out.push(m.start() as i64);
+                    out.push(m.end() as i64);
+                }
+                None => {
+                    out.push(-1);
+                    out.push(-1);
+                }
+            }
+        }
+    }
+    (n, out)
+}
+
+/// Splits `text` on non-overlapping matches of `re`.
+pub fn regex_split<'a>(re: &Regex, text: &'a str) -> Vec<&'a str> {
+    re.split(text).collect()
+}
+
+/// Escapes all regex metacharacters in `text`.
+pub fn regex_escape(text: &str) -> String {
+    regex::escape(text)
 }
 
 #[cfg(not(test))]
@@ -192,10 +256,10 @@ pub extern "C" fn gob_regex_find(
 pub extern "C" fn gob_regex_find_all_pairs(re: *const u8, text: *const u8) -> *mut u8 {
     let r = unsafe { borrow_regex(re) };
     let hay = unsafe { read_gob_str(text) };
-    let mut v = unsafe { gob_vec_new(8, 0) };
-    for m in r.find_iter(hay) {
-        v = unsafe { gob_vec_push64(v, m.start() as i64) };
-        v = unsafe { gob_vec_push64(v, m.end() as i64) };
+    let pairs = regex_find_all_pairs(r, hay);
+    let mut v = unsafe { gob_vec_new(8, pairs.len() as i64) };
+    for off in pairs {
+        v = unsafe { gob_vec_push64(v, off) };
     }
     v
 }
@@ -206,22 +270,10 @@ pub extern "C" fn gob_regex_find_all_pairs(re: *const u8, text: *const u8) -> *m
 pub extern "C" fn gob_regex_captures_flat(re: *const u8, text: *const u8) -> *mut u8 {
     let r = unsafe { borrow_regex(re) };
     let hay = unsafe { read_gob_str(text) };
-    let Some(caps) = r.captures(hay) else {
-        return unsafe { gob_vec_new(8, 0) };
-    };
-    let n = caps.len();
-    let mut v = unsafe { gob_vec_new(8, (n * 2) as i64) };
-    for i in 0..n {
-        match caps.get(i) {
-            Some(m) => {
-                v = unsafe { gob_vec_push64(v, m.start() as i64) };
-                v = unsafe { gob_vec_push64(v, m.end() as i64) };
-            }
-            None => {
-                v = unsafe { gob_vec_push64(v, -1) };
-                v = unsafe { gob_vec_push64(v, -1) };
-            }
-        }
+    let flat = regex_captures_flat(r, hay);
+    let mut v = unsafe { gob_vec_new(8, flat.len() as i64) };
+    for off in flat {
+        v = unsafe { gob_vec_push64(v, off) };
     }
     v
 }
@@ -236,26 +288,15 @@ pub extern "C" fn gob_regex_captures_all_flat(
 ) -> *mut u8 {
     let r = unsafe { borrow_regex(re) };
     let hay = unsafe { read_gob_str(text) };
-    let n = r.captures_len();
+    let (n, flat) = regex_captures_all_flat(r, hay);
     if !out_groups.is_null() {
         unsafe {
             *out_groups = n;
         }
     }
-    let mut v = unsafe { gob_vec_new(8, 0) };
-    for caps in r.captures_iter(hay) {
-        for i in 0..n {
-            match caps.get(i) {
-                Some(m) => {
-                    v = unsafe { gob_vec_push64(v, m.start() as i64) };
-                    v = unsafe { gob_vec_push64(v, m.end() as i64) };
-                }
-                None => {
-                    v = unsafe { gob_vec_push64(v, -1) };
-                    v = unsafe { gob_vec_push64(v, -1) };
-                }
-            }
-        }
+    let mut v = unsafe { gob_vec_new(8, flat.len() as i64) };
+    for off in flat {
+        v = unsafe { gob_vec_push64(v, off) };
     }
     v
 }
@@ -285,7 +326,7 @@ pub extern "C" fn gob_regex_split(re: *const u8, text: *const u8) -> *mut u8 {
     let r = unsafe { borrow_regex(re) };
     let hay = unsafe { read_gob_str(text) };
     let mut v = unsafe { gob_vec_new(8 | ((3i64 + 1) << 32), 0) };
-    for part in r.split(hay) {
+    for part in regex_split(r, hay) {
         let s = make_gob_str(part);
         v = unsafe { gob_vec_push64(v, s as usize as i64) };
     }
@@ -295,7 +336,7 @@ pub extern "C" fn gob_regex_split(re: *const u8, text: *const u8) -> *mut u8 {
 #[unsafe(no_mangle)]
 pub extern "C" fn gob_regex_escape(text: *const u8) -> *mut u8 {
     let hay = unsafe { read_gob_str(text) };
-    let escaped = regex::escape(hay);
+    let escaped = regex_escape(hay);
     make_gob_str(&escaped)
 }
 

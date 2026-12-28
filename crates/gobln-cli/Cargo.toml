@@ -17,6 +17,7 @@ clap.workspace = true
 gobln-doc.workspace = true
 gobln-ir.workspace = true
 gobln-llvm.workspace = true
+gobln-rt-regex = { path = "../gobln-rt-regex" }
 gobln-syntax.workspace = true
 gobln-typeck.workspace = true
 gobln-wasm.workspace = true
