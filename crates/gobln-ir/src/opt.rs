@@ -3382,6 +3382,342 @@ fn classify_index_expr(
 }
 
 /// Pre-RC inner scalar-`Vec` loop versioning pass:
+const RANGE_OVF_GUARD_MAX: u64 = 0x7FFF_FFFF;
+const RANGE_OVF_MAX_INVARIANTS: usize = 4;
+
+/// Computes checked `Usize | U64` `Add`/`Mul` sites inside `loop_set` that are provably
+/// overflow-free (`<= u64::MAX`, evaluated in `u128`) under unsigned preheader guards
+/// `val <= RANGE_OVF_GUARD_MAX` (`0x7FFF_FFFF`).
+///
+/// Returns `(wrap_sites, guard_locals)` where `guard_locals` lists only the invariants/bound
+/// actually required by the proven non-latch sites (preserving minimal guards on unrelated loops).
+fn collect_u128_range_overflow_sites(
+    func: &IrFunction,
+    dom: &[HashSet<usize>],
+    pre_idx: usize,
+    loop_set: &HashSet<usize>,
+    iv_shape: &LoopIvShape,
+) -> (Vec<(usize, usize)>, Vec<LocalId>) {
+    let (iv, iv_ty, bound_local, iv_is_inclusive, iv_is_pretested) = match *iv_shape {
+        LoopIvShape::PreTested {
+            iv,
+            iv_ty,
+            bound,
+            inclusive,
+            signed,
+        } => {
+            if signed || !matches!(iv_ty, IrType::Usize | IrType::U64) {
+                return (Vec::new(), Vec::new());
+            }
+            (iv, iv_ty, bound, inclusive, true)
+        }
+        LoopIvShape::PostTestedStepBy {
+            iv, iv_ty, limit, ..
+        } => {
+            if !matches!(iv_ty, IrType::Usize | IrType::U64) {
+                return (Vec::new(), Vec::new());
+            }
+            (iv, iv_ty, limit, true, false)
+        }
+    };
+
+    let mut sorted_bis: Vec<usize> = loop_set.iter().copied().collect();
+    sorted_bis.sort_by_key(|&bi| func.blocks[bi].id.0);
+
+    // Collect single-def map inside `loop_set`.
+    let mut loop_defs: HashMap<LocalId, Vec<(usize, usize)>> = HashMap::new();
+    for &bi in &sorted_bis {
+        for (ii, inst) in func.blocks[bi].insts.iter().enumerate() {
+            for d in inst_defs(inst) {
+                loop_defs.entry(d).or_default().push((bi, ii));
+            }
+        }
+    }
+
+    // Collect constant `u64` values dominating `pre_idx` (and not redefined in loop) or inside loop.
+    let mut const_u64: HashMap<LocalId, u64> = HashMap::new();
+    for (bi, bb) in func.blocks.iter().enumerate() {
+        if !dom[pre_idx].contains(&bi) && !loop_set.contains(&bi) {
+            continue;
+        }
+        for inst in &bb.insts {
+            if let Some((d, cv)) = ConstVal::from_inst(inst) {
+                if !loop_set.contains(&bi) && loop_defs.contains_key(&d) {
+                    continue;
+                }
+                if loop_set.contains(&bi)
+                    && loop_defs.get(&d).is_some_and(|v| v.len() != 1)
+                {
+                    continue;
+                }
+                let u = match cv {
+                    ConstVal::Usize(v) | ConstVal::U64(v) => Some(v),
+                    ConstVal::U32(v) => Some(v as u64),
+                    _ => None,
+                };
+                if let Some(val) = u {
+                    const_u64.insert(d, val);
+                }
+            }
+        }
+    }
+
+    let is_u64_ty = |l: LocalId| -> bool {
+        matches!(
+            func.locals.get(l.0 as usize).copied(),
+            Some(IrType::Usize | IrType::U64)
+        )
+    };
+
+    // Guard slot 0 is reserved for `bound_local <= RANGE_OVF_GUARD_MAX` (unless constant <= GUARD_MAX).
+    let mut guard_locals: Vec<LocalId> = vec![bound_local];
+    let bound_is_small_const = const_u64
+        .get(&bound_local)
+        .is_some_and(|&c| c <= RANGE_OVF_GUARD_MAX);
+    let bound_mask: u8 = if bound_is_small_const { 0 } else { 1 };
+    let iv_hi: u128 = if let Some(&c) = const_u64.get(&bound_local)
+        && c <= RANGE_OVF_GUARD_MAX
+    {
+        if iv_is_inclusive {
+            c as u128
+        } else {
+            c.saturating_sub(1) as u128
+        }
+    } else if iv_is_inclusive {
+        RANGE_OVF_GUARD_MAX as u128
+    } else {
+        (RANGE_OVF_GUARD_MAX - 1) as u128
+    };
+
+    // Discover up to `RANGE_OVF_MAX_INVARIANTS` loop-invariant `Usize | U64` operands used by
+    // unsigned integer arithmetic inside `loop_set`.
+    let mut inv_set: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
+    let consider_inv = |l: LocalId, set: &mut std::collections::BTreeSet<u32>| {
+        if l == iv
+            || l == bound_local
+            || const_u64.contains_key(&l)
+            || loop_defs.contains_key(&l)
+            || !is_u64_ty(l)
+        {
+            return;
+        }
+        if def_dominates_block(func, dom, pre_idx, l) {
+            set.insert(l.0);
+        }
+    };
+    for &bi in &sorted_bis {
+        for inst in &func.blocks[bi].insts {
+            if let IrInst::BinOp {
+                op:
+                    IrBinOp::Add
+                    | IrBinOp::Mul
+                    | IrBinOp::Shr
+                    | IrBinOp::Lshr
+                    | IrBinOp::Div
+                    | IrBinOp::Udiv
+                    | IrBinOp::BitAnd,
+                operand_ty: IrType::Usize | IrType::U64,
+                lhs,
+                rhs,
+                ..
+            } = *inst
+            {
+                consider_inv(lhs, &mut inv_set);
+                consider_inv(rhs, &mut inv_set);
+            }
+        }
+    }
+    let mut inv_mask_map: HashMap<LocalId, u8> = HashMap::new();
+    for raw_id in inv_set.into_iter().take(RANGE_OVF_MAX_INVARIANTS) {
+        let lid = LocalId(raw_id);
+        let bit = guard_locals.len();
+        guard_locals.push(lid);
+        inv_mask_map.insert(lid, 1u8 << bit);
+    }
+
+    // Map LocalId -> (upper_bound_u128, required_guard_mask).
+    let mut known: HashMap<LocalId, (u128, u8)> = HashMap::new();
+    for (&l, &c) in &const_u64 {
+        known.insert(l, (c as u128, 0));
+    }
+    if matches!(iv_ty, IrType::Usize | IrType::U64) {
+        known.insert(iv, (iv_hi, bound_mask));
+    }
+    for (&lid, &mask) in &inv_mask_map {
+        known.insert(lid, (RANGE_OVF_GUARD_MAX as u128, mask));
+    }
+    if !bound_is_small_const {
+        known.insert(bound_local, (RANGE_OVF_GUARD_MAX as u128, bound_mask));
+    }
+
+    const U64_MAX_U128: u128 = u64::MAX as u128;
+    // Bounded fixed-point propagation inside `loop_set`.
+    let mut proven_sites: HashMap<(usize, usize), u8> = HashMap::new();
+    let mut latch_site: Option<((usize, usize), u8)> = None;
+    for _ in 0..8 {
+        let mut changed = false;
+        for &bi in &sorted_bis {
+            for (ii, inst) in func.blocks[bi].insts.iter().enumerate() {
+                match *inst {
+                    IrInst::Copy { dst, src } => {
+                        if dst == iv || loop_defs.get(&dst).is_some_and(|v| v.len() != 1) {
+                            continue;
+                        }
+                        if let Some(&entry) = known.get(&src)
+                            && known.get(&dst) != Some(&entry)
+                        {
+                            known.insert(dst, entry);
+                            changed = true;
+                        }
+                    }
+                    IrInst::IntCast {
+                        dst,
+                        src,
+                        from_ty,
+                        to_ty,
+                    } if matches!(to_ty, IrType::Usize | IrType::U64) => {
+                        if dst == iv || loop_defs.get(&dst).is_some_and(|v| v.len() != 1) {
+                            continue;
+                        }
+                        let entry = match from_ty {
+                            IrType::U8 => Some((u8::MAX as u128, 0)),
+                            IrType::U16 => Some((u16::MAX as u128, 0)),
+                            IrType::U32 => Some((u32::MAX as u128, 0)),
+                            IrType::Usize | IrType::U64 => known.get(&src).copied(),
+                            _ => None,
+                        };
+                        if let Some(e) = entry
+                            && known.get(&dst) != Some(&e)
+                        {
+                            known.insert(dst, e);
+                            changed = true;
+                        }
+                    }
+                    IrInst::BinOp {
+                        dst,
+                        op,
+                        operand_ty: IrType::Usize | IrType::U64,
+                        lhs,
+                        rhs,
+                    } => {
+                        // Allow checking the IV latch `iv = iv + 1` without overwriting `iv`'s header bound.
+                        let is_iv_latch = dst == iv && iv_is_pretested;
+                        if !is_iv_latch && loop_defs.get(&dst).is_some_and(|v| v.len() != 1) {
+                            continue;
+                        }
+                        let res = match op {
+                            IrBinOp::Add => {
+                                if let (Some(&(ha, ma)), Some(&(hb, mb))) =
+                                    (known.get(&lhs), known.get(&rhs))
+                                    && let Some(hi) = ha.checked_add(hb)
+                                    && hi <= U64_MAX_U128
+                                {
+                                    Some((hi, ma | mb, true))
+                                } else {
+                                    None
+                                }
+                            }
+                            IrBinOp::Mul => {
+                                if let (Some(&(ha, ma)), Some(&(hb, mb))) =
+                                    (known.get(&lhs), known.get(&rhs))
+                                    && let Some(hi) = ha.checked_mul(hb)
+                                    && hi <= U64_MAX_U128
+                                {
+                                    Some((hi, ma | mb, true))
+                                } else {
+                                    None
+                                }
+                            }
+                            IrBinOp::Shr | IrBinOp::Lshr => {
+                                if let (Some(&(ha, ma)), Some(&shift)) =
+                                    (known.get(&lhs), const_u64.get(&rhs))
+                                    && shift < 64
+                                {
+                                    Some((ha >> shift, ma, false))
+                                } else {
+                                    None
+                                }
+                            }
+                            IrBinOp::Div | IrBinOp::Udiv => {
+                                if let (Some(&(ha, ma)), Some(&d)) =
+                                    (known.get(&lhs), const_u64.get(&rhs))
+                                    && d > 0
+                                {
+                                    Some((ha / (d as u128), ma, false))
+                                } else {
+                                    None
+                                }
+                            }
+                            IrBinOp::BitAnd => {
+                                match (known.get(&lhs), const_u64.get(&rhs), known.get(&rhs), const_u64.get(&lhs)) {
+                                    (Some(&(ha, ma)), Some(&mask), _, _) => {
+                                        Some((ha.min(mask as u128), ma, false))
+                                    }
+                                    (None, Some(&mask), _, _) => Some((mask as u128, 0, false)),
+                                    (_, _, Some(&(hb, mb)), Some(&mask)) => {
+                                        Some((hb.min(mask as u128), mb, false))
+                                    }
+                                    (_, _, None, Some(&mask)) => Some((mask as u128, 0, false)),
+                                    _ => None,
+                                }
+                            }
+                            _ => None,
+                        };
+                        if let Some((hi, mask, is_checked_site)) = res {
+                            if is_iv_latch {
+                                if is_checked_site {
+                                    latch_site = Some(((bi, ii), mask));
+                                }
+                            } else {
+                                if is_checked_site {
+                                    proven_sites.insert((bi, ii), mask);
+                                }
+                                let entry = (hi, mask);
+                                if known.get(&dst) != Some(&entry) {
+                                    known.insert(dst, entry);
+                                    changed = true;
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+
+    // Only emit range guards when at least one non-latch checked Add/Mul site is hoisted.
+    if proven_sites.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+
+    let mut req_mask: u8 = 0;
+    let mut sites: Vec<(usize, usize)> = Vec::with_capacity(proven_sites.len() + 1);
+    let mut sorted_sites: Vec<((usize, usize), u8)> = proven_sites.into_iter().collect();
+    sorted_sites.sort_by_key(|&(pos, _)| pos);
+    for (pos, mask) in sorted_sites {
+        sites.push(pos);
+        req_mask |= mask;
+    }
+    // Include the IV latch too if its guard bit is already required by `req_mask` (or zero-cost).
+    if let Some((lpos, lmask)) = latch_site
+        && (lmask & !req_mask) == 0
+    {
+        sites.push(lpos);
+    }
+
+    let mut needed_guards: Vec<LocalId> = Vec::new();
+    for (bit, &gl) in guard_locals.iter().enumerate() {
+        if (req_mask & (1u8 << bit)) != 0 {
+            needed_guards.push(gl);
+        }
+    }
+    (sites, needed_guards)
+}
+
 ///
 /// For each eligible inner leaf natural loop whose `Vec` accesses are all static non-RC scalars:
 /// - Emits a short-circuiting preheader guard checking (all bounds in 64-bit unsigned `u64`!):
@@ -3708,6 +4044,15 @@ pub fn version_scalar_vec_loops(module: &mut IrModule) {
                     continue;
                 }
 
+                // General unsigned range-interval versioning: hoist proven-safe checked `Usize | U64`
+                // `Add`/`Mul` overflow checks inside this same fast clone under unsigned `<= 0x7FFF_FFFF`
+                // preheader guards (zero extra loop clones, strict IEEE FP & slow-loop traps preserved).
+                let (range_wrap_sites, range_guard_locals) =
+                    collect_u128_range_overflow_sites(func, &cfg.dom, pre_idx, &loop_set, &iv_shape);
+                for site in range_wrap_sites {
+                    wrap_arith_sites.insert(site);
+                }
+
                 // Helper to allocate locals and emit short-circuiting guard blocks jumping to `h_id` on failure.
                 let next_bid = func.blocks.iter().map(|b| b.id.0).max().unwrap_or(0) + 1;
                 let new_local = |locals: &mut Vec<IrType>, ty: IrType| -> LocalId {
@@ -4027,6 +4372,36 @@ pub fn version_scalar_vec_loops(module: &mut IrModule) {
                     }
                 }
 
+                // 4. Unsigned upper-bound guards (`val <= 0x7FFF_FFFF`) for range-interval overflow hoisting.
+                for gl in range_guard_locals {
+                    let g_ty = func.locals[gl.0 as usize];
+                    let g_max = new_local(&mut func.locals, g_ty);
+                    let g_ok = new_local(&mut func.locals, IrType::Bool);
+                    let max_inst = match g_ty {
+                        IrType::U64 => IrInst::ConstU64 {
+                            dst: g_max,
+                            val: RANGE_OVF_GUARD_MAX,
+                        },
+                        _ => IrInst::ConstUsize {
+                            dst: g_max,
+                            val: RANGE_OVF_GUARD_MAX,
+                        },
+                    };
+                    checks.push((
+                        vec![
+                            max_inst,
+                            IrInst::BinOp {
+                                dst: g_ok,
+                                op: IrBinOp::Ule,
+                                operand_ty: g_ty,
+                                lhs: gl,
+                                rhs: g_max,
+                            },
+                        ],
+                        g_ok,
+                    ));
+                }
+
                 // Allocate `fast_pre` and cloned loop block IDs deterministically.
                 let fast_pre_bid = BlockId(next_bid + checks.len() as u32);
                 let mut sorted_loop_bis: Vec<usize> = loop_set.iter().copied().collect();
@@ -4102,7 +4477,7 @@ pub fn version_scalar_vec_loops(module: &mut IrModule) {
                         if wrap_arith_sites.contains(&(bi, ii))
                             && let IrInst::BinOp {
                                 dst,
-                                op: op @ (IrBinOp::Sub | IrBinOp::Add),
+                                op: op @ (IrBinOp::Sub | IrBinOp::Add | IrBinOp::Mul),
                                 operand_ty: ty @ (IrType::Usize | IrType::U64),
                                 lhs,
                                 rhs,

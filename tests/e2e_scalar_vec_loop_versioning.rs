@@ -685,3 +685,168 @@ fn main() with(Console) {
     assert_eq!(stats.live_allocs, 0, "target2 negative cases zero leaks");
     assert_eq!(stats.stdout, n_out);
 }
+
+#[test]
+fn range_interval_versioning_guards_and_trap_preservation() {
+    // 1. spectral_norm: IR/WAT proof + strict IEEE FP (zero `fadd reassoc`) + dual-backend parity.
+    let sn_src = std::fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("bench/gob/spectral_norm.gob"),
+    )
+    .expect("read spectral_norm.gob");
+    let (sn_ir, sn_ll) = lower_and_opt_llvm(&sn_src);
+    assert!(
+        !sn_ll.contains("reassoc"),
+        "range versioning must NOT introduce `reassoc` fast-math flags"
+    );
+    let sn_eval = sn_ir
+        .functions
+        .iter()
+        .find(|f| f.name == "eval_a_times_u")
+        .expect("eval_a_times_u in IR");
+    let fast_has_wrapping_mul = sn_eval.blocks.iter().any(|bb| {
+        bb.insts
+            .iter()
+            .any(|i| matches!(i, IrInst::VecGetUnchecked { .. }))
+            && bb.insts.iter().any(|i| {
+                matches!(
+                    i,
+                    IrInst::BinOp {
+                        op: gobln_ir::IrBinOp::Mul,
+                        operand_ty: gobln_ir::IrType::I64,
+                        ..
+                    }
+                )
+            })
+    });
+    assert!(
+        fast_has_wrapping_mul,
+        "eval_a_times_u fast clone must hoist checked Usize Mul to wrapping I64 Mul"
+    );
+    let (sn_nat, sn_wasi, sn_nc, sn_wc) = run_native_and_wasi("range_sn_parity", &sn_src);
+    assert_eq!(sn_nc, 0);
+    assert_eq!(sn_wc, 0);
+    assert_eq!(sn_nat, "1.274224152\n");
+    assert_eq!(sn_wasi, sn_nat);
+
+    // 2. Small-array guard threshold tests (no large allocation):
+    //    k = 0x7FFF_FFFF (fast path), 0x8000_0000 (slow non-overflowing), u32::MAX (exact max
+    //    where k * (k + 1) fits in u64), len == 0, len == 1.
+    let ok_src = r#"
+fn tri_sum(xs: Vec[usize], k: usize) -> usize {
+  let n = xs.len();
+  (0..n).fold(0usize, |acc, j| {
+    let t = k + j;
+    let p = t * (t + 1usize);
+    acc + (p / 2usize) + xs[j]
+  })
+}
+
+fn main() with(Console) {
+  let xs: Vec[usize] = [3usize, 5usize];
+  let e0: Vec[usize] = vec::new[usize]();
+  let e1: Vec[usize] = [7usize];
+  let r_max_fast = tri_sum(xs, 0x7FFF_FFFFusize);
+  let r_above = tri_sum(xs, 0x8000_0000usize);
+  let r_u32_max = tri_sum(e1, 4_294_967_295usize);
+  let r_empty = tri_sum(e0, 0xFFFF_FFFF_FFFF_FFFFusize);
+  println("{r_max_fast},{r_above},{r_u32_max},{r_empty}");
+}
+"#;
+    let (ok_ir, ok_ll) = lower_and_opt_llvm(ok_src);
+    assert!(
+        ok_ll.contains("icmp ule i64") || ok_ll.contains("2147483647"),
+        "expected unsigned range guard `<= 0x7FFF_FFFF` in LLVM IR"
+    );
+    assert!(
+        ok_ir.functions.iter().any(|f| {
+            f.blocks.iter().any(|bb| {
+                bb.insts
+                    .iter()
+                    .any(|i| matches!(i, IrInst::VecGetUnchecked { .. }))
+            })
+        }),
+        "tri_sum loop must be versioned"
+    );
+    let (ok_nat, ok_wasi, ok_nc, ok_wc) = run_native_and_wasi("range_ok_bounds", ok_src);
+    assert_eq!(ok_nc, 0);
+    assert_eq!(ok_wc, 0);
+    assert_eq!(ok_nat, ok_wasi);
+    let t0 = 0x7FFF_FFFFu128;
+    let exp_fast = (t0 * (t0 + 1) / 2 + 3) + ((t0 + 1) * (t0 + 2) / 2 + 5);
+    let t1 = 0x8000_0000u128;
+    let exp_above = (t1 * (t1 + 1) / 2 + 3) + ((t1 + 1) * (t1 + 2) / 2 + 5);
+    let tm = 4_294_967_295u128;
+    let exp_u32 = tm * (tm + 1) / 2 + 7;
+    assert_eq!(ok_nat, format!("{exp_fast},{exp_above},{exp_u32},0\n"));
+
+    let ok_stats = run_wasm_telemetry(ok_src);
+    assert_eq!(ok_stats.exit_code, 0);
+    assert!(!ok_stats.trapped);
+    assert_eq!(ok_stats.live_allocs, 0, "range boundary test zero leaks");
+
+    // 3. Overflow trap preservation: k = u32::MAX + 1 overflows `k * (k + 1)` -> MUST trap!
+    let trap_u32p1 = r#"
+fn tri_sum(xs: Vec[usize], k: usize) -> usize {
+  let n = xs.len();
+  (0..n).fold(0usize, |acc, j| {
+    let t = k + j;
+    let p = t * (t + 1usize);
+    acc + (p / 2usize) + xs[j]
+  })
+}
+fn main() with(Console) {
+  let xs: Vec[usize] = [1usize, 2usize];
+  println("{tri_sum(xs, 4_294_967_296usize)}");
+}
+"#;
+    let (_, _, n_c1, w_c1) = run_native_and_wasi("range_trap_u32p1", trap_u32p1);
+    assert_ne!(n_c1, 0, "k = u32::MAX + 1 must trap on Native");
+    assert_ne!(w_c1, 0, "k = u32::MAX + 1 must trap on WASI");
+
+    // 4. High-bit unsigned guard test: k = 1 << 63 MUST take slow path (unsigned `<=`), NOT wrap!
+    let trap_hibits = r#"
+fn add_sum(xs: Vec[usize], k: usize) -> usize {
+  let n = xs.len();
+  (0..n).fold(0usize, |acc, j| acc + (k + k) + xs[j])
+}
+fn main() with(Console) {
+  let xs: Vec[usize] = [1usize, 2usize];
+  let big = 1usize << 63usize;
+  println("{add_sum(xs, big)}");
+}
+"#;
+    let (_, _, n_c2, w_c2) = run_native_and_wasi("range_trap_hibit", trap_hibits);
+    assert_ne!(n_c2, 0, "k = 1 << 63 must take slow path and trap on Native");
+    assert_ne!(w_c2, 0, "k = 1 << 63 must take slow path and trap on WASI");
+
+    // 5. Negative check: non-monotonic loop-carried recurrence (`acc = acc * 2 + xs[j]`) must NOT
+    //    emit a pointless `<= 0x7FFF_FFFF` range-overflow guard!
+    let no_guard_src = r#"
+fn rec_sum(xs: Vec[usize]) -> usize {
+  let n = xs.len();
+  (0..n).fold(1usize, |acc, j| acc * 2usize + xs[j])
+}
+fn main() with(Console) {
+  let xs: Vec[usize] = [1usize, 2usize, 3usize];
+  println("{rec_sum(xs)}");
+}
+"#;
+    let (ng_ir, _) = lower_and_opt_llvm(no_guard_src);
+    let has_guard_const = ng_ir.functions.iter().any(|f| {
+        f.blocks.iter().any(|bb| {
+            bb.insts.iter().any(|i| {
+                matches!(
+                    i,
+                    IrInst::ConstUsize {
+                        val: 0x7FFF_FFFF,
+                        ..
+                    }
+                )
+            })
+        })
+    });
+    assert!(
+        !has_guard_const,
+        "loop-carried recurrence with Top operand must NOT emit a 0x7FFF_FFFF range guard"
+    );
+}
