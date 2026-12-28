@@ -91,8 +91,10 @@ fn main() with(Console) {
 
 ## 3. Standalone WASI Target Status
 
-- **Standard WASI Preview 1 (zero `gobln_host` imports):** `Console` (`print`, `println`, `eprint`, `eprintln`, `read_line` via `fd_write`/`fd_read`), `Sys` (`args`, `env`, `exit` via `args_*`/`environ_*`/`proc_exit`), `Clock` timestamps (`now_ms`, `monotonic_ns` via `clock_time_get`).
-- **Remaining `gobln_host` imports (emitted only when reachable post-DCE):** `sleep_ms`, `fs_*` ops, `shell_run`, `async_yield`.
+- **Standard WASI Preview 1 (zero `gobln_host` imports):** `Console` (`print`, `println`, `eprint`, `eprintln`, `read_line`, `read_line_opt`, `flush`, `read_bytes`, `read_all_bytes`, `read_all` via `fd_write`/`fd_read`), `Sys` (`args`, `env`, `exit` via `args_*`/`environ_*`/`proc_exit`), `Clock` timestamps (`now_ms`, `monotonic_ns` via `clock_time_get`). Pure compute `.wasm` modules emit **zero** `gobln_host` imports.
+- **`gobln_host` imports (emitted strictly on demand post-DCE; `31` total):** `20` core ops (`sleep_ms`, `fs_*`, `shell_run`, `shell_run_with`, `async_yield`; `Vec[u8]` packed `elem_size = 1`) + `11` `regex_*` ops (`regex_drop`, `regex_compile`, `regex_is_match`, `regex_find`, `regex_find_all_pairs`, `regex_captures_flat`, `regex_captures_all_flat`, `regex_replace`, `regex_replace_all`, `regex_split`, `regex_escape`; `IrInst::RegexSliceUtf8` stays pure in-guest Wasm).
+- **`std::regex` (explicit import required, excluded from Prelude):** Optional post-DCE Native `libgobln_rt_regex.a` archive via `RUNTIME_FEATURE_SPECS`; WASI delegates to `gobln_host::regex_*` reusing `gobln-rt-regex::compile_regex` (`regex 1.13.2` trimmed UTF-8 features, `size_limit = 10 MiB`, `dfa_size_limit = 2 MiB`, no `.wasm` bundling, half-open UTF-8 byte offsets `[start, end)`).
+- **Runtime & compiler state (`HEAD = 2461c60`):** `31` stdlib modules, `243` builtin stubs, `161` verified doctests, `456` `gob query --list` rows. Includes M2 bi-directional `O(1)` `String` ↔ `Vec[u8]` buffer steal (`365cf87`/`49c57d9`), `u128` range-interval overflow hoisting (`bfa8a02`), unified `Vec`/`InlineArray`/`Deque` overflow & OOB trap parity (`88ec714`/`ed954c4`), and compiler-repo-only `gob doc --check` wording (`d5f8458`).
 
 ## 4. Concise Standard Library Signatures
 
@@ -588,6 +590,20 @@ fn main() with(Console) {
 - `fn file_stem(p: Path) -> Option[String]`
 - `fn with_extension(p: Path, ext: String) -> Path`
 - `fn strip_prefix[P: AsPath](p: Path, base: P) -> Option[Path]`
+
+### `std::regex`
+- `type RegexError = (message: String) derive(Eq, Show)`
+- `type Match = (start: usize, end: usize, text: String) derive(Eq, Show)`
+- `builtin fn compile(pattern: String) -> Result[Regex, RegexError]`
+- `builtin fn is_match(re: Regex, text: String) -> bool`
+- `builtin fn find(re: Regex, text: String) -> Option[Match]`
+- `builtin fn find_all(re: Regex, text: String) -> Vec[Match]`
+- `builtin fn captures(re: Regex, text: String) -> Option[Vec[Option[String]]]`
+- `builtin fn captures_all(re: Regex, text: String) -> Vec[Vec[Option[String]]]`
+- `builtin fn replace(re: Regex, text: String, rep: String) -> String`
+- `builtin fn replace_all(re: Regex, text: String, rep: String) -> String`
+- `builtin fn split(re: Regex, text: String) -> Vec[String]`
+- `builtin fn escape(text: String) -> String`
 
 ### `std::shell`
 - `type CmdOutput = (code: Option[i32], stdout: String, stderr: String) derive(Eq, Show)`

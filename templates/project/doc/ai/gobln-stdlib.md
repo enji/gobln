@@ -745,6 +745,35 @@ Note: Outside `[P: AsPath]` generic parameters (and `Fs` operations),
 - `fn with_extension(p: Path, ext: String) -> Path` — Returns a new `Path` with `p`'s file extension replaced by `ext`.
 - `fn strip_prefix[P: AsPath](p: Path, base: P) -> Option[Path]` — Strips lexical path prefix `base` from `p` by normalized path components.
 
+## `std::regex`
+
+Linear-time UTF-8 regular expressions (`Regex`) backed by an optional runtime crate.
+
+`std::regex` is not in Prelude (use `use std::regex::Regex;` / `use std::regex::{Regex, ...};`, or direct `std::regex::*`).
+Its native runtime archive (`libgobln_rt_regex.a`) is linked **only** when `std::regex`
+operations remain reachable after DCE.
+
+Semantics follow Rust `regex 1.13.2` (linear-time finite automata; no backreferences or
+lookaround). Compile enforces `size_limit = 10 MiB` and `dfa_size_limit = 2 MiB`.
+All `Match.start` / `Match.end` indices are half-open **UTF-8 byte offsets** `[start, end)`,
+matching `stdlib/string.gob`. Replacement strings expand `$1` / `${name}` / `$$`.
+
+Note: WebAssembly targets (`--target wasi` / `web`) are not yet supported in PR 1 and emit
+a clean compile error when `std::regex` is reachable.
+
+- `type RegexError = (message: String) derive(Eq, Show)` — Error returned by `regex::compile` on invalid patterns or size limits.
+- `type Match = (start: usize, end: usize, text: String) derive(Eq, Show)` — A single match returned by `regex::find` / `regex::find_all`.
+- `builtin fn compile(pattern: String) -> Result[Regex, RegexError]` — Compiles `pattern` into an immutable RC-managed `Regex` handle.
+- `builtin fn is_match(re: Regex, text: String) -> bool` — Returns `true` if `re` matches anywhere in `text`.
+- `builtin fn find(re: Regex, text: String) -> Option[Match]` — Returns the leftmost-first match in `text`, or `None`.
+- `builtin fn find_all(re: Regex, text: String) -> Vec[Match]` — Returns all non-overlapping matches in `text`.
+- `builtin fn captures(re: Regex, text: String) -> Option[Vec[Option[String]]]` — Returns capture groups for the leftmost-first match in `text`, or `None`.
+- `builtin fn captures_all(re: Regex, text: String) -> Vec[Vec[Option[String]]]` — Returns capture groups for every non-overlapping match in `text`.
+- `builtin fn replace(re: Regex, text: String, rep: String) -> String` — Replaces the first match of `re` in `text` with `rep`.
+- `builtin fn replace_all(re: Regex, text: String, rep: String) -> String` — Replaces all non-overlapping matches of `re` in `text` with `rep`.
+- `builtin fn split(re: Regex, text: String) -> Vec[String]` — Splits `text` on non-overlapping matches of `re`.
+- `builtin fn escape(text: String) -> String` — Escapes all regex metacharacters in `text` so it matches literally.
+
 ## `std::shell`
 
 Direct-style subprocess execution without implicit shell string interpolation.
