@@ -5932,13 +5932,17 @@ impl<'a> WasmEmitter<'a> {
                     }
                     self.emit_option_some_from_i32_local(f, *opt_enum_id, scratch.s0, d);
                 } else {
-                    if layout.total_size > 0 {
+                    let byte_len = layout
+                        .len
+                        .checked_mul(layout.elem_size)
+                        .expect("inline array byte_len overflow");
+                    if byte_len > 0 {
                         f.instruction(&Instruction::LocalGet(scratch.s0));
                         f.instruction(&Instruction::I32Const(8));
                         f.instruction(&Instruction::I32Add);
                         f.instruction(&Instruction::LocalGet(v));
                         f.instruction(&Instruction::I32Load(ma(16, 2)));
-                        f.instruction(&Instruction::I32Const(layout.total_size as i32));
+                        f.instruction(&Instruction::I32Const(byte_len as i32));
                         f.instruction(&Instruction::Call(self.rt(RT_MEMCPY)));
                     }
                     if gobln_ir::inline_array_elem_needs_drop(*layout_id, &self.ir.inline_arrays) {
