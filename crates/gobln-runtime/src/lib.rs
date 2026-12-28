@@ -323,6 +323,7 @@ pub extern "C" fn gob_rc_inc(ptr: *mut u8) {
 /// 5 = EffectDict (env_ptr at +16)
 /// 6 = ManagedPtr (raw_ptr at +16, free_fn at +24)
 /// 11 = Grid (`GobGrid`: width*height elements with elem_size tag + drop_fn)
+/// 12 = Regex (`GobRegex`: `[rc, pad, payload, drop_fn]`, indirect drop)
 #[unsafe(no_mangle)]
 pub extern "C" fn gob_rc_dec(ptr: *mut u8, kind: i32) {
     if ptr.is_null() {
@@ -411,7 +412,7 @@ pub extern "C" fn gob_rc_dec(ptr: *mut u8, kind: i32) {
                     gob_rc_dec(env_ptr, 0);
                 }
             }
-            6 | 8 => {
+            6 | 8 | 12 => {
                 let raw = *(ptr.add(16) as *const *mut u8);
                 let free_fn_raw = *(ptr.add(24) as *const usize);
                 if !raw.is_null() && free_fn_raw != 0 {

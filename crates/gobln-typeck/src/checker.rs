@@ -137,6 +137,7 @@ pub(crate) struct TypeChecker<'a> {
     /// String `builtin fn` names selectively imported into unqualified lexical scope from `std.string`.
     pub(crate) string_imported: HashSet<String>,
     pub(crate) bigint_imported: HashSet<String>,
+    pub(crate) regex_imported: HashSet<String>,
     /// Cached `EnumId` of prelude `enum Ordering { Less, Equal, Greater }`.
     pub(crate) ordering_enum_id: Option<EnumId>,
     /// Type aliases introduced via `use std.collections.map.Map as Dict;`.
@@ -240,6 +241,7 @@ const RESERVED_TYPES: &[&str] = &[
     "OutBuf",
     "ManagedPtr",
     "BigInt",
+    "Regex",
 ];
 
 impl<'a> TypeChecker<'a> {
@@ -299,6 +301,7 @@ impl<'a> TypeChecker<'a> {
             math_imported: HashSet::new(),
             string_imported: HashSet::new(),
             bigint_imported: HashSet::new(),
+            regex_imported: HashSet::new(),
             ordering_enum_id: None,
             type_aliases: HashMap::new(),
             traits: Vec::new(),
@@ -597,6 +600,7 @@ impl<'a> TypeChecker<'a> {
                 | "BitSet"
                 | "PriorityQueue"
                 | "BigInt"
+                | "Regex"
                 | "Hasher"
         )
     }
@@ -1430,6 +1434,9 @@ impl<'a> TypeChecker<'a> {
                         }
                         "std::bigint" => {
                             self.bigint_imported.insert(sig.name.clone());
+                        }
+                        "std::regex" => {
+                            self.regex_imported.insert(sig.name.clone());
                         }
                         "std::html" => {
                             self.html_imported.insert(sig.name.clone());
@@ -2412,6 +2419,8 @@ impl<'a> TypeChecker<'a> {
                     self.string_imported.insert(sym.clone());
                 } else if mod_path == "std::bigint" && exported_builtins.contains(sym.as_str()) {
                     self.bigint_imported.insert(sym.clone());
+                } else if mod_path == "std::regex" && exported_builtins.contains(sym.as_str()) {
+                    self.regex_imported.insert(sym.clone());
                 }
             }
         }
@@ -3943,6 +3952,16 @@ impl<'a> TypeChecker<'a> {
                             ));
                         }
                         Ty::BigInt
+                    }
+                    "Regex" => {
+                        if !args.is_empty() {
+                            self.diagnostics.push(self.diag(
+                                E0206_ARITY_MISMATCH,
+                                format!("`Regex` takes 0 type arguments, found {}", args.len()),
+                                te.span,
+                            ));
+                        }
+                        Ty::Regex
                     }
                     "Hasher" => {
                         if !args.is_empty() {
@@ -6538,6 +6557,7 @@ impl<'a> TypeChecker<'a> {
                 "std::math"
             }
             "std::bigint" | "bigint" => "std::bigint",
+            "std::regex" | "regex" => "std::regex",
             other => other,
         };
         self.std_module_builtins
@@ -6598,6 +6618,7 @@ impl<'a> TypeChecker<'a> {
             "Array" => "array",
             "String" => "string",
             "BigInt" => "bigint",
+            "Regex" => "regex",
             "Io" => "io",
             "Map" => "map",
             "Set" => "set",
@@ -7117,7 +7138,7 @@ impl<'a> TypeChecker<'a> {
                     field: maybe_mod, ..
                 } = &base.kind
                     && (self.is_known_module_prefix(maybe_mod)
-                        || matches!(maybe_mod.as_str(), "math" | "bigint" | "io"))
+                        || matches!(maybe_mod.as_str(), "math" | "bigint" | "regex" | "io"))
                     && let Some(last_diag) = self.diagnostics.last_mut()
                 {
                     last_diag.hint = Some(format!(
@@ -12476,6 +12497,156 @@ impl<'a> TypeChecker<'a> {
         }
     }
 
+    fn lookup_regex_struct_ty(&self, name: &str) -> Ty {
+        if let Some(TypeSymbol::Struct(sid)) = self.type_names.get(name) {
+            return Ty::Struct(*sid);
+        }
+        if let Some((idx, _)) = self
+            .structs
+            .iter()
+            .enumerate()
+            .find(|(_, s)| s.name == name)
+        {
+            return Ty::Struct(TypeId(idx));
+        }
+        Ty::Error
+    }
+
+    #[inline(never)]
+    fn try_check_regex_intrinsic(
+        &mut self,
+        name: &str,
+        args: &[Expr],
+        span: Span,
+    ) -> Option<TypedExpr> {
+        let bare = if let Some(rest) = name
+            .strip_prefix("std::regex::")
+            .or_else(|| name.strip_prefix("regex::"))
+        {
+            rest
+        } else if !name.contains('.')
+            && (self.regex_imported.contains(name)
+                || self.current_checking_module.as_deref() == Some("std::regex")
+                || self
+                    .current_checking_module
+                    .as_deref()
+                    .and_then(|cm| self.module_imports.get(cm))
+                    .is_some_and(|s| {
+                        s.imported_symbols.get(name).map(String::as_str) == Some("std::regex")
+                    }))
+        {
+            name
+        } else {
+            return None;
+        };
+
+        match bare {
+            "compile" => {
+                if !self.check_arity(name, args, 1, span) {
+                    return Some(self.err_expr(span));
+                }
+                let p = self.check_expr(&args[0], Some(&Ty::String));
+                self.expect_ty_match(&Ty::String, &p.ty, p.span, "`regex::compile` pattern");
+                let err_ty = self.lookup_regex_struct_ty("RegexError");
+                Some(TypedExpr {
+                    kind: TypedExprKind::IntrinsicCall {
+                        op: IntrinsicOp::RegexCompile,
+                        args: vec![p],
+                    },
+                    ty: Ty::Result(Box::new(Ty::Regex), Box::new(err_ty)),
+                    span,
+                })
+            }
+            "escape" => {
+                if !self.check_arity(name, args, 1, span) {
+                    return Some(self.err_expr(span));
+                }
+                let t = self.check_expr(&args[0], Some(&Ty::String));
+                self.expect_ty_match(&Ty::String, &t.ty, t.span, "`regex::escape` text");
+                Some(TypedExpr {
+                    kind: TypedExprKind::IntrinsicCall {
+                        op: IntrinsicOp::RegexEscape,
+                        args: vec![t],
+                    },
+                    ty: Ty::String,
+                    span,
+                })
+            }
+            "is_match" | "find" | "find_all" | "captures" | "captures_all" | "split" => {
+                if !self.check_arity(name, args, 2, span) {
+                    return Some(self.err_expr(span));
+                }
+                let re = self.check_expr(&args[0], Some(&Ty::Regex));
+                let text = self.check_expr(&args[1], Some(&Ty::String));
+                self.expect_ty_match(&Ty::Regex, &re.ty, re.span, &format!("`{name}` regex"));
+                self.expect_ty_match(&Ty::String, &text.ty, text.span, &format!("`{name}` text"));
+                let (op, ret_ty) = match bare {
+                    "is_match" => (IntrinsicOp::RegexIsMatch, Ty::Bool),
+                    "find" => {
+                        let mt = self.lookup_regex_struct_ty("Match");
+                        (IntrinsicOp::RegexFind, Ty::Option(Box::new(mt)))
+                    }
+                    "find_all" => {
+                        let mt = self.lookup_regex_struct_ty("Match");
+                        (IntrinsicOp::RegexFindAll, Ty::Vec(Box::new(mt)))
+                    }
+                    "captures" => (
+                        IntrinsicOp::RegexCaptures,
+                        Ty::Option(Box::new(Ty::Vec(Box::new(Ty::Option(Box::new(
+                            Ty::String,
+                        )))))),
+                    ),
+                    "captures_all" => (
+                        IntrinsicOp::RegexCapturesAll,
+                        Ty::Vec(Box::new(Ty::Vec(Box::new(Ty::Option(Box::new(
+                            Ty::String,
+                        )))))),
+                    ),
+                    "split" => (IntrinsicOp::RegexSplit, Ty::Vec(Box::new(Ty::String))),
+                    _ => unreachable!(),
+                };
+                Some(TypedExpr {
+                    kind: TypedExprKind::IntrinsicCall {
+                        op,
+                        args: vec![re, text],
+                    },
+                    ty: ret_ty,
+                    span,
+                })
+            }
+            "replace" | "replace_all" => {
+                if !self.check_arity(name, args, 3, span) {
+                    return Some(self.err_expr(span));
+                }
+                let re = self.check_expr(&args[0], Some(&Ty::Regex));
+                let text = self.check_expr(&args[1], Some(&Ty::String));
+                let rep = self.check_expr(&args[2], Some(&Ty::String));
+                self.expect_ty_match(&Ty::Regex, &re.ty, re.span, &format!("`{name}` regex"));
+                self.expect_ty_match(&Ty::String, &text.ty, text.span, &format!("`{name}` text"));
+                self.expect_ty_match(
+                    &Ty::String,
+                    &rep.ty,
+                    rep.span,
+                    &format!("`{name}` replacement"),
+                );
+                let op = if bare == "replace" {
+                    IntrinsicOp::RegexReplace
+                } else {
+                    IntrinsicOp::RegexReplaceAll
+                };
+                Some(TypedExpr {
+                    kind: TypedExprKind::IntrinsicCall {
+                        op,
+                        args: vec![re, text, rep],
+                    },
+                    ty: Ty::String,
+                    span,
+                })
+            }
+            _ => None,
+        }
+    }
+
     fn try_check_intrinsic(
         &mut self,
         name: &str,
@@ -12494,6 +12665,9 @@ impl<'a> TypeChecker<'a> {
             return Some(res);
         }
         if let Some(res) = self.try_check_bigint_intrinsic(name, args, span) {
+            return Some(res);
+        }
+        if let Some(res) = self.try_check_regex_intrinsic(name, args, span) {
             return Some(res);
         }
         if let Some(res) = self.try_check_hasher_intrinsic(name, args, span) {
@@ -18521,6 +18695,7 @@ fn builtin_defining_module(ty: &Ty) -> Option<&'static str> {
         Ty::String => Some("std::string"),
         Ty::F32 | Ty::F64 => Some("std::float"),
         Ty::BigInt => Some("std::bigint"),
+        Ty::Regex => Some("std::regex"),
         Ty::Hasher => Some("std::hasher"),
         Ty::Array(_, _) => Some("std::collections::array"),
         Ty::Option(_) | Ty::Result(_, _) => Some("std::error"),
@@ -18644,6 +18819,20 @@ pub fn builtin_adl_methods(
                 "pow", "gcd", "mod_pow", "bit_len", "signum", "is_zero",
             ],
         )),
+        "Regex" => Some((
+            "std::regex",
+            "regex",
+            &[
+                "is_match",
+                "find",
+                "find_all",
+                "captures",
+                "captures_all",
+                "replace",
+                "replace_all",
+                "split",
+            ],
+        )),
         "Option" => Some(("std::error", "Option", &["ok_or"])),
         "Result" => Some(("std::error", "Result", &["or_fail", "map_err"])),
         "Hasher" => Some((
@@ -18688,6 +18877,7 @@ fn builtin_adl_target(ty: &Ty, fn_name: &str) -> Option<(&'static str, &'static 
         Ty::String => "String",
         Ty::Array(_, _) => "Array",
         Ty::BigInt => "BigInt",
+        Ty::Regex => "Regex",
         Ty::Option(_) => "Option",
         Ty::Result(_, _) => "Result",
         Ty::Hasher => "Hasher",
@@ -19690,6 +19880,7 @@ fn intrinsic_std_exports(mod_path: &str) -> (&'static [&'static str], &'static [
         "std::string" => (&["String", "Parse", "ParseRadix"], &[]),
         "std::math" => (&[], &[]),
         "std::bigint" => (&["BigInt"], &[]),
+        "std::regex" => (&["Regex"], &[]),
         "std::hasher" => (&["Hasher"], &[]),
         "std::error" => (&["Option", "Result", "Failed"], &["context", "catch"]),
         "std::ffi" => (&["Ffi", "RawPtr", "OutBuf", "ManagedPtr"], &[]),

@@ -1146,8 +1146,19 @@ pub(crate) fn inst_def(inst: &IrInst) -> Option<LocalId> {
         | IrInst::BigIntUnary { dst, .. }
         | IrInst::BigIntBinary { dst, .. }
         | IrInst::BigIntPow { dst, .. }
-        | IrInst::BigIntModPow { dst, .. } => Some(*dst),
+        | IrInst::BigIntModPow { dst, .. }
+        | IrInst::RegexIsMatch { dst, .. }
+        | IrInst::RegexFindAllPairs { dst, .. }
+        | IrInst::RegexCapturesFlat { dst, .. }
+        | IrInst::RegexReplace { dst, .. }
+        | IrInst::RegexReplaceAll { dst, .. }
+        | IrInst::RegexSplit { dst, .. }
+        | IrInst::RegexEscape { dst, .. }
+        | IrInst::RegexSliceUtf8 { dst, .. } => Some(*dst),
         IrInst::BigIntParseRadix { dst_val, .. } => Some(*dst_val),
+        IrInst::RegexCompile { dst_val, .. } => Some(*dst_val),
+        IrInst::RegexFind { dst_found, .. } => Some(*dst_found),
+        IrInst::RegexCapturesAllFlat { dst_vec, .. } => Some(*dst_vec),
         IrInst::Call { dst, .. }
         | IrInst::CallIndirect { dst, .. }
         | IrInst::DictCall { dst, .. }
@@ -1275,6 +1286,19 @@ fn inst_borrowed_uses(inst: &IrInst, callee_borrows: &[Vec<bool>]) -> Vec<LocalI
             base, exp, modulus, ..
         } => vec![*base, *exp, *modulus],
         IrInst::BigIntParseRadix { s, radix, .. } => vec![*s, *radix],
+        IrInst::RegexCompile { pattern, .. } => vec![*pattern],
+        IrInst::RegexIsMatch { re, text, .. }
+        | IrInst::RegexFind { re, text, .. }
+        | IrInst::RegexFindAllPairs { re, text, .. }
+        | IrInst::RegexCapturesFlat { re, text, .. }
+        | IrInst::RegexCapturesAllFlat { re, text, .. }
+        | IrInst::RegexSplit { re, text, .. } => vec![*re, *text],
+        IrInst::RegexReplace { re, text, rep, .. }
+        | IrInst::RegexReplaceAll { re, text, rep, .. } => vec![*re, *text, *rep],
+        IrInst::RegexEscape { text, .. } => vec![*text],
+        IrInst::RegexSliceUtf8 {
+            text, start, end, ..
+        } => vec![*text, *start, *end],
         IrInst::StringByteAt { s, index, .. } => vec![*s, *index],
         IrInst::StringDecodeChar { s, pos, .. } => vec![*s, *pos],
         IrInst::StringConcat { a, b, .. }

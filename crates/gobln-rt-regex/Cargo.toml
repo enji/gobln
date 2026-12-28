@@ -1,0 +1,21 @@
+[package]
+name = "gobln-rt-regex"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Optional Rust regex-backed std::regex native runtime for Gobln"
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+regex = { version = "1.13.2", default-features = false, features = [
+  "std",
+  "perf-inline",
+  "perf-literal",
+  "unicode-perl",
+  "unicode-case",
+  "unicode-gencat",
+] }

@@ -8,7 +8,7 @@ use std::{fmt, fs};
 use anyhow::{Result, bail};
 use gobln_ir::{lower_program, lower_program_for_tests};
 use gobln_syntax::stdlib::stdlib_module_path_for_file;
-use gobln_syntax::{Diagnostic, parse_source, parse_stdlib_source};
+use gobln_syntax::{Diagnostic, LineIndex, Span, parse_source, parse_stdlib_source};
 use gobln_typeck::check_program;
 use gobln_wasm::emit_wasm;
 use wasmtime::error::Context as _;
@@ -110,6 +110,17 @@ pub fn compile_cached(
     let ast = parse_source(file_name, source)?;
     let typed = check_program(file_name, source, &ast)?;
     let ir = lower_program(&typed);
+    if ir.required_runtime_features.contains("regex") {
+        let li = LineIndex::new(source);
+        return Err(vec![Diagnostic::new(
+            "E0700_UNSUPPORTED_TARGET",
+            "`std::regex` is not yet supported on WebAssembly targets (PR 2 will add `gobln_host::regex_*`).",
+            file_name,
+            Span::new(0, 0),
+            &li,
+            "target",
+        )]);
+    }
     let wasm = emit_wasm(&ir);
 
     if let Some(ref path) = cache_file {
@@ -1416,6 +1427,17 @@ pub fn run_wasi_tests(
     let ir = lower_program_for_tests(&typed);
     if ir.tests.is_empty() {
         return Ok(Vec::new());
+    }
+    if ir.required_runtime_features.contains("regex") {
+        let li = LineIndex::new(source);
+        return Err(vec![Diagnostic::new(
+            "E0700_UNSUPPORTED_TARGET",
+            "`std::regex` is not yet supported on WebAssembly targets (PR 2 will add `gobln_host::regex_*`).",
+            file_name,
+            Span::new(0, 0),
+            &li,
+            "target",
+        )]);
     }
     let wasm_bytes = emit_wasm(&ir);
 

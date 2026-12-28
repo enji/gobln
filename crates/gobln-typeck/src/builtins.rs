@@ -856,6 +856,53 @@ pub const BUILTIN_FNS: &[BuiltinFnSpec] = &[
     spec("std::bigint", "bit_len", "bit_len(n: BigInt) -> u64"),
     spec("std::bigint", "signum", "signum(n: BigInt) -> i32"),
     spec("std::bigint", "is_zero", "is_zero(n: BigInt) -> bool"),
+    // Opt-in linear-time UTF-8 regular expressions (`std::regex`, not in Prelude; runtime feature `"regex"`).
+    spec(
+        "std::regex",
+        "compile",
+        "compile(pattern: String) -> Result[Regex, RegexError]",
+    ),
+    spec(
+        "std::regex",
+        "is_match",
+        "is_match(re: Regex, text: String) -> bool",
+    ),
+    spec(
+        "std::regex",
+        "find",
+        "find(re: Regex, text: String) -> Option[Match]",
+    ),
+    spec(
+        "std::regex",
+        "find_all",
+        "find_all(re: Regex, text: String) -> Vec[Match]",
+    ),
+    spec(
+        "std::regex",
+        "captures",
+        "captures(re: Regex, text: String) -> Option[Vec[Option[String]]]",
+    ),
+    spec(
+        "std::regex",
+        "captures_all",
+        "captures_all(re: Regex, text: String) -> Vec[Vec[Option[String]]]",
+    ),
+    spec(
+        "std::regex",
+        "replace",
+        "replace(re: Regex, text: String, rep: String) -> String",
+    ),
+    spec(
+        "std::regex",
+        "replace_all",
+        "replace_all(re: Regex, text: String, rep: String) -> String",
+    ),
+    spec(
+        "std::regex",
+        "split",
+        "split(re: Regex, text: String) -> Vec[String]",
+    ),
+    spec("std::regex", "escape", "escape(text: String) -> String"),
     // Streaming Hasher (`std.hasher`).
     spec("std::hasher", "new", "new() -> Hasher"),
     spec(
@@ -997,6 +1044,7 @@ pub fn prelude_symbols() -> Vec<PreludeSymbol> {
                 b.module != "std::html"
                     && b.module != "std::math"
                     && b.module != "std::bigint"
+                    && b.module != "std::regex"
                     && b.module != "std::hasher"
                     && b.module != "std::float"
                     && !b.module.starts_with("std::collections::")
@@ -1076,6 +1124,11 @@ mod tests {
             } else if b.module == "std::bigint" {
                 format!(
                     "use std::bigint::{{BigInt, {}}};\nfn probe() {{\n  let _x = {}();\n}}\n",
+                    b.name, b.name
+                )
+            } else if b.module == "std::regex" {
+                format!(
+                    "use std::regex::{{Regex, {}}};\nfn probe() {{\n  let _x = {}();\n}}\n",
                     b.name, b.name
                 )
             } else if b.module == "std::hasher" {

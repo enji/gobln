@@ -103,6 +103,7 @@ fn pod_scalar_size_align(ty: IrType, target: PodTarget) -> Option<(usize, usize)
         | IrType::OutBufPtr
         | IrType::ManagedPtr
         | IrType::BigIntPtr
+        | IrType::RegexPtr
         | IrType::FnPtr => None,
     }
 }

@@ -226,7 +226,18 @@ fn collect_non_call_func_refs(module: &IrModule) -> HashSet<FuncId> {
                     | IrInst::BigIntBinary { .. }
                     | IrInst::BigIntPow { .. }
                     | IrInst::BigIntModPow { .. }
-                    | IrInst::BigIntParseRadix { .. } => {}
+                    | IrInst::BigIntParseRadix { .. }
+                    | IrInst::RegexCompile { .. }
+                    | IrInst::RegexIsMatch { .. }
+                    | IrInst::RegexFind { .. }
+                    | IrInst::RegexFindAllPairs { .. }
+                    | IrInst::RegexCapturesFlat { .. }
+                    | IrInst::RegexCapturesAllFlat { .. }
+                    | IrInst::RegexReplace { .. }
+                    | IrInst::RegexReplaceAll { .. }
+                    | IrInst::RegexSplit { .. }
+                    | IrInst::RegexEscape { .. }
+                    | IrInst::RegexSliceUtf8 { .. } => {}
                 }
             }
         }

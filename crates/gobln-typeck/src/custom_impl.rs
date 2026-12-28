@@ -392,6 +392,7 @@ impl<'a> TypeChecker<'a> {
             target_ty,
             Ty::Hasher
                 | Ty::BigInt
+                | Ty::Regex
                 | Ty::String
                 | Ty::Vec(_)
                 | Ty::Slice(_)

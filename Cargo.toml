@@ -6,6 +6,7 @@ members = [
   "crates/gobln-ir",
   "crates/gobln-llvm",
   "crates/gobln-rt-bigint",
+  "crates/gobln-rt-regex",
   "crates/gobln-runtime",
   "crates/gobln-syntax",
   "crates/gobln-typeck",

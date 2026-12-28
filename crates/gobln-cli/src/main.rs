@@ -393,6 +393,12 @@ fn main() -> ExitCode {
                     }
                 }
             } else {
+                if ir.required_runtime_features.contains("regex") {
+                    eprintln!(
+                        "error: `std::regex` is not yet supported on WebAssembly targets (PR 2 will add `gobln_host::regex_*`)."
+                    );
+                    return ExitCode::FAILURE;
+                }
                 let wasm = if is_reactor {
                     emit_wasm_reactor(&ir)
                 } else {

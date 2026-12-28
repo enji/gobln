@@ -511,6 +511,23 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
 "#,
             );
         }
+        if self.ir.required_runtime_features.contains("regex") {
+            self.out.push_str(
+                r#"declare ptr @gob_regex_compile(ptr readonly, ptr)
+declare i32 @gob_regex_is_match(ptr readonly, ptr readonly)
+declare i32 @gob_regex_find(ptr readonly, ptr readonly, ptr, ptr)
+declare ptr @gob_regex_find_all_pairs(ptr readonly, ptr readonly)
+declare ptr @gob_regex_captures_flat(ptr readonly, ptr readonly)
+declare ptr @gob_regex_captures_all_flat(ptr readonly, ptr readonly, ptr)
+declare ptr @gob_regex_replace(ptr readonly, ptr readonly, ptr readonly)
+declare ptr @gob_regex_replace_all(ptr readonly, ptr readonly, ptr readonly)
+declare ptr @gob_regex_split(ptr readonly, ptr readonly)
+declare ptr @gob_regex_escape(ptr readonly)
+declare ptr @gob_regex_slice_utf8(ptr readonly, i64, i64)
+
+"#,
+            );
+        }
     }
 
     fn emit_extern_decls(&mut self) {
@@ -5739,6 +5756,162 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
                 self.store_local(ir_fn, *dst_err, &err);
                 self.store_local(ir_fn, *dst_val, &val);
             }
+            IrInst::RegexCompile {
+                dst_err,
+                dst_val,
+                pattern,
+            } => {
+                let pv = self.load_local(ir_fn, *pattern);
+                let err_slot = self.tmp();
+                let _ = writeln!(self.out, "  {err_slot} = alloca ptr, align 8");
+                let _ = writeln!(self.out, "  store ptr null, ptr {err_slot}");
+                let val = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {val} = call ptr @gob_regex_compile(ptr {pv}, ptr {err_slot})"
+                );
+                let err = self.tmp();
+                let _ = writeln!(self.out, "  {err} = load ptr, ptr {err_slot}");
+                self.store_local(ir_fn, *dst_err, &err);
+                self.store_local(ir_fn, *dst_val, &val);
+            }
+            IrInst::RegexIsMatch { dst, re, text } => {
+                let rv = self.load_local(ir_fn, *re);
+                let tv = self.load_local(ir_fn, *text);
+                let raw = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {raw} = call i32 @gob_regex_is_match(ptr {rv}, ptr {tv})"
+                );
+                let b = self.tmp();
+                let _ = writeln!(self.out, "  {b} = icmp ne i32 {raw}, 0");
+                self.store_local(ir_fn, *dst, &b);
+            }
+            IrInst::RegexFind {
+                dst_found,
+                dst_start,
+                dst_end,
+                re,
+                text,
+            } => {
+                let rv = self.load_local(ir_fn, *re);
+                let tv = self.load_local(ir_fn, *text);
+                let s_slot = self.tmp();
+                let e_slot = self.tmp();
+                let _ = writeln!(self.out, "  {s_slot} = alloca i64, align 8");
+                let _ = writeln!(self.out, "  {e_slot} = alloca i64, align 8");
+                let _ = writeln!(self.out, "  store i64 0, ptr {s_slot}");
+                let _ = writeln!(self.out, "  store i64 0, ptr {e_slot}");
+                let raw = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {raw} = call i32 @gob_regex_find(ptr {rv}, ptr {tv}, ptr {s_slot}, ptr {e_slot})"
+                );
+                let found = self.tmp();
+                let _ = writeln!(self.out, "  {found} = icmp ne i32 {raw}, 0");
+                let sv = self.tmp();
+                let ev = self.tmp();
+                let _ = writeln!(self.out, "  {sv} = load i64, ptr {s_slot}");
+                let _ = writeln!(self.out, "  {ev} = load i64, ptr {e_slot}");
+                self.store_local(ir_fn, *dst_found, &found);
+                self.store_local(ir_fn, *dst_start, &sv);
+                self.store_local(ir_fn, *dst_end, &ev);
+            }
+            IrInst::RegexFindAllPairs { dst, re, text } => {
+                let rv = self.load_local(ir_fn, *re);
+                let tv = self.load_local(ir_fn, *text);
+                let t = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {t} = call ptr @gob_regex_find_all_pairs(ptr {rv}, ptr {tv})"
+                );
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::RegexCapturesFlat { dst, re, text } => {
+                let rv = self.load_local(ir_fn, *re);
+                let tv = self.load_local(ir_fn, *text);
+                let t = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {t} = call ptr @gob_regex_captures_flat(ptr {rv}, ptr {tv})"
+                );
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::RegexCapturesAllFlat {
+                dst_vec,
+                dst_groups,
+                re,
+                text,
+            } => {
+                let rv = self.load_local(ir_fn, *re);
+                let tv = self.load_local(ir_fn, *text);
+                let g_slot = self.tmp();
+                let _ = writeln!(self.out, "  {g_slot} = alloca i64, align 8");
+                let _ = writeln!(self.out, "  store i64 0, ptr {g_slot}");
+                let vec = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {vec} = call ptr @gob_regex_captures_all_flat(ptr {rv}, ptr {tv}, ptr {g_slot})"
+                );
+                let groups = self.tmp();
+                let _ = writeln!(self.out, "  {groups} = load i64, ptr {g_slot}");
+                self.store_local(ir_fn, *dst_vec, &vec);
+                self.store_local(ir_fn, *dst_groups, &groups);
+            }
+            IrInst::RegexReplace { dst, re, text, rep } => {
+                let rv = self.load_local(ir_fn, *re);
+                let tv = self.load_local(ir_fn, *text);
+                let pv = self.load_local(ir_fn, *rep);
+                let t = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {t} = call ptr @gob_regex_replace(ptr {rv}, ptr {tv}, ptr {pv})"
+                );
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::RegexReplaceAll { dst, re, text, rep } => {
+                let rv = self.load_local(ir_fn, *re);
+                let tv = self.load_local(ir_fn, *text);
+                let pv = self.load_local(ir_fn, *rep);
+                let t = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {t} = call ptr @gob_regex_replace_all(ptr {rv}, ptr {tv}, ptr {pv})"
+                );
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::RegexSplit { dst, re, text } => {
+                let rv = self.load_local(ir_fn, *re);
+                let tv = self.load_local(ir_fn, *text);
+                let t = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {t} = call ptr @gob_regex_split(ptr {rv}, ptr {tv})"
+                );
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::RegexEscape { dst, text } => {
+                let tv = self.load_local(ir_fn, *text);
+                let t = self.tmp();
+                let _ = writeln!(self.out, "  {t} = call ptr @gob_regex_escape(ptr {tv})");
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::RegexSliceUtf8 {
+                dst,
+                text,
+                start,
+                end,
+            } => {
+                let tv = self.load_local(ir_fn, *text);
+                let sv = self.load_local(ir_fn, *start);
+                let ev = self.load_local(ir_fn, *end);
+                let t = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {t} = call ptr @gob_regex_slice_utf8(ptr {tv}, i64 {sv}, i64 {ev})"
+                );
+                self.store_local(ir_fn, *dst, &t);
+            }
         }
     }
 
@@ -7675,6 +7848,7 @@ fn rc_kind_code(kind: RcKind) -> i32 {
         RcKind::ClosureEnv => 9,
         RcKind::SortedMap => 10,
         RcKind::Grid => 11,
+        RcKind::Regex => 12,
     }
 }
 

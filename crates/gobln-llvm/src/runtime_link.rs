@@ -19,12 +19,20 @@ pub struct RuntimeFeatureSpec {
     pub env_override: &'static str,
 }
 
-pub const RUNTIME_FEATURE_SPECS: &[RuntimeFeatureSpec] = &[RuntimeFeatureSpec {
-    feature: "bigint",
-    crate_name: "gobln-rt-bigint",
-    archive_name: "libgobln_rt_bigint.a",
-    env_override: "GOBLN_RT_BIGINT_LIB",
-}];
+pub const RUNTIME_FEATURE_SPECS: &[RuntimeFeatureSpec] = &[
+    RuntimeFeatureSpec {
+        feature: "bigint",
+        crate_name: "gobln-rt-bigint",
+        archive_name: "libgobln_rt_bigint.a",
+        env_override: "GOBLN_RT_BIGINT_LIB",
+    },
+    RuntimeFeatureSpec {
+        feature: "regex",
+        crate_name: "gobln-rt-regex",
+        archive_name: "libgobln_rt_regex.a",
+        env_override: "GOBLN_RT_REGEX_LIB",
+    },
+];
 
 pub fn find_feature_spec(feature: &str) -> Option<&'static RuntimeFeatureSpec> {
     RUNTIME_FEATURE_SPECS.iter().find(|s| s.feature == feature)

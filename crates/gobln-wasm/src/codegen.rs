@@ -9141,6 +9141,20 @@ impl<'a> WasmEmitter<'a> {
                 f.instruction(&Instruction::LocalGet(scratch.s2));
                 f.instruction(&Instruction::GlobalSet(GLOBAL_STACK_PTR));
             }
+            IrInst::RegexCompile { .. }
+            | IrInst::RegexIsMatch { .. }
+            | IrInst::RegexFind { .. }
+            | IrInst::RegexFindAllPairs { .. }
+            | IrInst::RegexCapturesFlat { .. }
+            | IrInst::RegexCapturesAllFlat { .. }
+            | IrInst::RegexReplace { .. }
+            | IrInst::RegexReplaceAll { .. }
+            | IrInst::RegexSplit { .. }
+            | IrInst::RegexEscape { .. }
+            | IrInst::RegexSliceUtf8 { .. } => {
+                // CLI rejects reachable `std::regex` on WebAssembly targets in PR 1 before emitting Wasm.
+                f.instruction(&Instruction::Unreachable);
+            }
         }
         if !cache_handled {
             if may_invalidate_wasm_vec_cache(inst) {
@@ -10926,6 +10940,9 @@ fn fn_uses_shadow_stack(ir_fn: &IrFunction, has_hoisted_arr_defs: bool) -> bool 
                     | IrInst::BigIntToI64 { .. }
                     | IrInst::BigIntToU64 { .. }
                     | IrInst::BigIntParseRadix { .. }
+                    | IrInst::RegexCompile { .. }
+                    | IrInst::RegexFind { .. }
+                    | IrInst::RegexCapturesAllFlat { .. }
                     | IrInst::HostCall { .. }
             ) {
                 return true;
@@ -10951,6 +10968,7 @@ fn rc_kind_to_i32(kind: RcKind) -> i32 {
     match kind {
         RcKind::Simple | RcKind::ManagedPtr => 0,
         RcKind::WithDataAt16 | RcKind::BigInt => 1,
+        RcKind::Regex => 0,
         RcKind::WithDataAt20 => 2,
         RcKind::WithDataAt12 => 3,
         RcKind::Map => 4,
@@ -11008,7 +11026,8 @@ fn ir_to_wasm_ty(ty: IrType) -> Option<ValType> {
         | IrType::RawPtr
         | IrType::OutBufPtr
         | IrType::ManagedPtr
-        | IrType::BigIntPtr => Some(ValType::I32),
+        | IrType::BigIntPtr
+        | IrType::RegexPtr => Some(ValType::I32),
         IrType::F32 => Some(ValType::F32),
         IrType::F64 => Some(ValType::F64),
     }
@@ -11253,7 +11272,8 @@ fn emit_store(f: &mut Function, ty: IrType, offset: u32) {
         | IrType::RawPtr
         | IrType::OutBufPtr
         | IrType::ManagedPtr
-        | IrType::BigIntPtr => {
+        | IrType::BigIntPtr
+        | IrType::RegexPtr => {
             f.instruction(&Instruction::I32Store(mem_arg(offset, 2)));
         }
     }
@@ -11296,7 +11316,8 @@ fn emit_load(f: &mut Function, ty: IrType, offset: u32) {
         | IrType::RawPtr
         | IrType::OutBufPtr
         | IrType::ManagedPtr
-        | IrType::BigIntPtr => {
+        | IrType::BigIntPtr
+        | IrType::RegexPtr => {
             f.instruction(&Instruction::I32Load(mem_arg(offset, 2)));
         }
     }

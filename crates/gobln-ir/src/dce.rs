@@ -12,6 +12,9 @@ pub fn compute_required_runtime_features(module: &IrModule) -> BTreeSet<String> 
         if func.ret_type == IrType::BigIntPtr || func.locals.contains(&IrType::BigIntPtr) {
             features.insert("bigint".to_string());
         }
+        if func.ret_type == IrType::RegexPtr || func.locals.contains(&IrType::RegexPtr) {
+            features.insert("regex".to_string());
+        }
         for bb in &func.blocks {
             for inst in &bb.insts {
                 match inst {
@@ -30,6 +33,23 @@ pub fn compute_required_runtime_features(module: &IrModule) -> BTreeSet<String> 
                         ..
                     } => {
                         features.insert("bigint".to_string());
+                    }
+                    IrInst::RegexCompile { .. }
+                    | IrInst::RegexIsMatch { .. }
+                    | IrInst::RegexFind { .. }
+                    | IrInst::RegexFindAllPairs { .. }
+                    | IrInst::RegexCapturesFlat { .. }
+                    | IrInst::RegexCapturesAllFlat { .. }
+                    | IrInst::RegexReplace { .. }
+                    | IrInst::RegexReplaceAll { .. }
+                    | IrInst::RegexSplit { .. }
+                    | IrInst::RegexEscape { .. }
+                    | IrInst::RegexSliceUtf8 { .. }
+                    | IrInst::RcDec {
+                        kind: RcKind::Regex,
+                        ..
+                    } => {
+                        features.insert("regex".to_string());
                     }
                     _ => {}
                 }

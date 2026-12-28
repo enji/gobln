@@ -518,6 +518,7 @@ impl ModuleLowerer {
             Ty::OutBuf(_) => IrType::OutBufPtr,
             Ty::ManagedPtr => IrType::ManagedPtr,
             Ty::BigInt => IrType::BigIntPtr,
+            Ty::Regex => IrType::RegexPtr,
             Ty::Hasher => IrType::U64,
             Ty::TypeParam(_) => IrType::I64,
         }
@@ -8839,6 +8840,572 @@ impl<'m> FnBuilder<'m> {
                     exp,
                     modulus,
                 });
+                Some(dst)
+            }
+            IntrinsicOp::RegexCompile => {
+                let pattern = self.lower_expr(&args[0]).expect("regex pattern");
+                let res_eid = extract_enum_id(ir_ty);
+                let err_sid = match res_ty {
+                    Ty::Result(_, err_ty) => match self.module.lower_ty(err_ty) {
+                        IrType::StructPtr(sid) => sid,
+                        other => panic!("expected RegexError struct, got {other:?}"),
+                    },
+                    other => panic!("expected Result[Regex, RegexError], got {other:?}"),
+                };
+                let dst_err = self.new_local(IrType::StringPtr);
+                let dst_val = self.new_local(IrType::RegexPtr);
+                self.emit(IrInst::RegexCompile {
+                    dst_err,
+                    dst_val,
+                    pattern,
+                });
+                let is_null = self.new_local(IrType::Bool);
+                self.emit(IrInst::FfiPtrIsNull {
+                    dst: is_null,
+                    ptr: dst_val,
+                });
+                let res = self.new_local(ir_ty);
+                let err_bb = self.new_block();
+                let ok_bb = self.new_block();
+                let exit_bb = self.new_block();
+                self.terminate(Terminator::Branch {
+                    cond: is_null,
+                    then_bb: err_bb,
+                    else_bb: ok_bb,
+                });
+                self.cur_bb = err_bb;
+                let err_obj = self.new_local(IrType::StructPtr(err_sid));
+                self.emit(IrInst::StructNew {
+                    dst: err_obj,
+                    struct_id: err_sid,
+                    fields: vec![dst_err],
+                });
+                self.emit(IrInst::EnumNew {
+                    dst: res,
+                    enum_id: res_eid,
+                    tag: RESULT_TAG_ERR,
+                    payloads: vec![err_obj],
+                });
+                self.terminate(Terminator::Jump { target: exit_bb });
+                self.cur_bb = ok_bb;
+                self.emit(IrInst::EnumNew {
+                    dst: res,
+                    enum_id: res_eid,
+                    tag: RESULT_TAG_OK,
+                    payloads: vec![dst_val],
+                });
+                self.terminate(Terminator::Jump { target: exit_bb });
+                self.cur_bb = exit_bb;
+                Some(res)
+            }
+            IntrinsicOp::RegexIsMatch => {
+                let re = self.lower_expr(&args[0]).expect("regex");
+                let text = self.lower_expr(&args[1]).expect("text");
+                let dst = self.new_local(IrType::Bool);
+                self.emit(IrInst::RegexIsMatch { dst, re, text });
+                Some(dst)
+            }
+            IntrinsicOp::RegexFind => {
+                let re = self.lower_expr(&args[0]).expect("regex");
+                let text = self.lower_expr(&args[1]).expect("text");
+                let opt_eid = extract_enum_id(ir_ty);
+                let match_sid = match res_ty {
+                    Ty::Option(inner) => match self.module.lower_ty(inner) {
+                        IrType::StructPtr(sid) => sid,
+                        other => panic!("expected Match struct, got {other:?}"),
+                    },
+                    other => panic!("expected Option[Match], got {other:?}"),
+                };
+                let dst_found = self.new_local(IrType::Bool);
+                let dst_start = self.new_local(IrType::Usize);
+                let dst_end = self.new_local(IrType::Usize);
+                self.emit(IrInst::RegexFind {
+                    dst_found,
+                    dst_start,
+                    dst_end,
+                    re,
+                    text,
+                });
+                let res = self.new_local(ir_ty);
+                let some_bb = self.new_block();
+                let none_bb = self.new_block();
+                let exit_bb = self.new_block();
+                self.terminate(Terminator::Branch {
+                    cond: dst_found,
+                    then_bb: some_bb,
+                    else_bb: none_bb,
+                });
+                self.cur_bb = some_bb;
+                let m_text = self.new_local(IrType::StringPtr);
+                self.emit(IrInst::RegexSliceUtf8 {
+                    dst: m_text,
+                    text,
+                    start: dst_start,
+                    end: dst_end,
+                });
+                let m_obj = self.new_local(IrType::StructPtr(match_sid));
+                self.emit(IrInst::StructNew {
+                    dst: m_obj,
+                    struct_id: match_sid,
+                    fields: vec![dst_start, dst_end, m_text],
+                });
+                self.emit(IrInst::EnumNew {
+                    dst: res,
+                    enum_id: opt_eid,
+                    tag: OPTION_TAG_SOME,
+                    payloads: vec![m_obj],
+                });
+                self.terminate(Terminator::Jump { target: exit_bb });
+                self.cur_bb = none_bb;
+                self.emit(IrInst::EnumNew {
+                    dst: res,
+                    enum_id: opt_eid,
+                    tag: OPTION_TAG_NONE,
+                    payloads: vec![],
+                });
+                self.terminate(Terminator::Jump { target: exit_bb });
+                self.cur_bb = exit_bb;
+                Some(res)
+            }
+            IntrinsicOp::RegexFindAll => {
+                let re = self.lower_expr(&args[0]).expect("regex");
+                let text = self.lower_expr(&args[1]).expect("text");
+                let match_sid = match res_ty {
+                    Ty::Vec(inner) => match self.module.lower_ty(inner) {
+                        IrType::StructPtr(sid) => sid,
+                        other => panic!("expected Match struct, got {other:?}"),
+                    },
+                    other => panic!("expected Vec[Match], got {other:?}"),
+                };
+                let match_ty = IrType::StructPtr(match_sid);
+                let pairs = self.new_local(IrType::VecPtr);
+                self.emit(IrInst::RegexFindAllPairs {
+                    dst: pairs,
+                    re,
+                    text,
+                });
+                let n = self.new_local(IrType::I64);
+                self.emit(IrInst::VecLen { dst: n, vec: pairs });
+                let out = self.new_local(IrType::VecPtr);
+                self.emit(IrInst::VecNew {
+                    dst: out,
+                    elem_ty: match_ty,
+                });
+                let i = self.emit_c_i64(0);
+                let one = self.emit_c_i64(1);
+                let two = self.emit_c_i64(2);
+
+                let hdr_bb = self.new_block();
+                let body_bb = self.new_block();
+                let exit_bb = self.new_block();
+                self.terminate(Terminator::Jump { target: hdr_bb });
+
+                self.cur_bb = hdr_bb;
+                let cond = self.emit_bin(IrBinOp::Lt, IrType::I64, i, n, IrType::Bool);
+                self.terminate(Terminator::Branch {
+                    cond,
+                    then_bb: body_bb,
+                    else_bb: exit_bb,
+                });
+
+                self.cur_bb = body_bb;
+                let start = self.new_local(IrType::Usize);
+                self.emit(IrInst::VecGetRaw {
+                    dst: start,
+                    vec: pairs,
+                    index: i,
+                    index_ty: IrType::I64,
+                    elem_ty: IrType::Usize,
+                });
+                let i1 = self.emit_bin(IrBinOp::Add, IrType::I64, i, one, IrType::I64);
+                let end = self.new_local(IrType::Usize);
+                self.emit(IrInst::VecGetRaw {
+                    dst: end,
+                    vec: pairs,
+                    index: i1,
+                    index_ty: IrType::I64,
+                    elem_ty: IrType::Usize,
+                });
+                let m_text = self.new_local(IrType::StringPtr);
+                self.emit(IrInst::RegexSliceUtf8 {
+                    dst: m_text,
+                    text,
+                    start,
+                    end,
+                });
+                let m_obj = self.new_local(match_ty);
+                self.emit(IrInst::StructNew {
+                    dst: m_obj,
+                    struct_id: match_sid,
+                    fields: vec![start, end, m_text],
+                });
+                self.emit(IrInst::VecPush {
+                    dst: out,
+                    vec: out,
+                    val: m_obj,
+                    elem_ty: match_ty,
+                });
+                let next_i = self.emit_bin(IrBinOp::Add, IrType::I64, i, two, IrType::I64);
+                self.emit(IrInst::Copy {
+                    dst: i,
+                    src: next_i,
+                });
+                self.terminate(Terminator::Jump { target: hdr_bb });
+
+                self.cur_bb = exit_bb;
+                Some(out)
+            }
+            IntrinsicOp::RegexCaptures => {
+                let re = self.lower_expr(&args[0]).expect("regex");
+                let text = self.lower_expr(&args[1]).expect("text");
+                let opt_outer_eid = extract_enum_id(ir_ty);
+                let opt_str_eid = self.module.intern_option_enum(IrType::StringPtr);
+                let opt_str_ty = IrType::EnumPtr(opt_str_eid);
+
+                let flat = self.new_local(IrType::VecPtr);
+                self.emit(IrInst::RegexCapturesFlat {
+                    dst: flat,
+                    re,
+                    text,
+                });
+                let n = self.new_local(IrType::I64);
+                self.emit(IrInst::VecLen { dst: n, vec: flat });
+                let zero = self.emit_c_i64(0);
+                let is_empty = self.emit_bin(IrBinOp::Eq, IrType::I64, n, zero, IrType::Bool);
+
+                let res = self.new_local(ir_ty);
+                let none_outer_bb = self.new_block();
+                let build_bb = self.new_block();
+                let hdr_bb = self.new_block();
+                let body_bb = self.new_block();
+                let grp_none_bb = self.new_block();
+                let grp_some_bb = self.new_block();
+                let grp_push_bb = self.new_block();
+                let done_bb = self.new_block();
+                let exit_bb = self.new_block();
+                self.terminate(Terminator::Branch {
+                    cond: is_empty,
+                    then_bb: none_outer_bb,
+                    else_bb: build_bb,
+                });
+
+                self.cur_bb = none_outer_bb;
+                self.emit(IrInst::EnumNew {
+                    dst: res,
+                    enum_id: opt_outer_eid,
+                    tag: OPTION_TAG_NONE,
+                    payloads: vec![],
+                });
+                self.terminate(Terminator::Jump { target: exit_bb });
+
+                self.cur_bb = build_bb;
+                let groups = self.new_local(IrType::VecPtr);
+                self.emit(IrInst::VecNew {
+                    dst: groups,
+                    elem_ty: opt_str_ty,
+                });
+                let i = self.emit_c_i64(0);
+                let one = self.emit_c_i64(1);
+                let two = self.emit_c_i64(2);
+                self.terminate(Terminator::Jump { target: hdr_bb });
+
+                self.cur_bb = hdr_bb;
+                let cond = self.emit_bin(IrBinOp::Lt, IrType::I64, i, n, IrType::Bool);
+                self.terminate(Terminator::Branch {
+                    cond,
+                    then_bb: body_bb,
+                    else_bb: done_bb,
+                });
+
+                self.cur_bb = body_bb;
+                let s_i64 = self.new_local(IrType::I64);
+                self.emit(IrInst::VecGetRaw {
+                    dst: s_i64,
+                    vec: flat,
+                    index: i,
+                    index_ty: IrType::I64,
+                    elem_ty: IrType::I64,
+                });
+                let i1 = self.emit_bin(IrBinOp::Add, IrType::I64, i, one, IrType::I64);
+                let e_i64 = self.new_local(IrType::I64);
+                self.emit(IrInst::VecGetRaw {
+                    dst: e_i64,
+                    vec: flat,
+                    index: i1,
+                    index_ty: IrType::I64,
+                    elem_ty: IrType::I64,
+                });
+                let is_miss = self.emit_bin(IrBinOp::Lt, IrType::I64, s_i64, zero, IrType::Bool);
+                let opt_val = self.new_local(opt_str_ty);
+                self.terminate(Terminator::Branch {
+                    cond: is_miss,
+                    then_bb: grp_none_bb,
+                    else_bb: grp_some_bb,
+                });
+
+                self.cur_bb = grp_none_bb;
+                self.emit(IrInst::EnumNew {
+                    dst: opt_val,
+                    enum_id: opt_str_eid,
+                    tag: OPTION_TAG_NONE,
+                    payloads: vec![],
+                });
+                self.terminate(Terminator::Jump { target: grp_push_bb });
+
+                self.cur_bb = grp_some_bb;
+                let s_u = self.new_local(IrType::Usize);
+                self.emit(IrInst::IntCast {
+                    dst: s_u,
+                    src: s_i64,
+                    from_ty: IrType::I64,
+                    to_ty: IrType::Usize,
+                });
+                let e_u = self.new_local(IrType::Usize);
+                self.emit(IrInst::IntCast {
+                    dst: e_u,
+                    src: e_i64,
+                    from_ty: IrType::I64,
+                    to_ty: IrType::Usize,
+                });
+                let g_str = self.new_local(IrType::StringPtr);
+                self.emit(IrInst::RegexSliceUtf8 {
+                    dst: g_str,
+                    text,
+                    start: s_u,
+                    end: e_u,
+                });
+                self.emit(IrInst::EnumNew {
+                    dst: opt_val,
+                    enum_id: opt_str_eid,
+                    tag: OPTION_TAG_SOME,
+                    payloads: vec![g_str],
+                });
+                self.terminate(Terminator::Jump { target: grp_push_bb });
+
+                self.cur_bb = grp_push_bb;
+                self.emit(IrInst::VecPush {
+                    dst: groups,
+                    vec: groups,
+                    val: opt_val,
+                    elem_ty: opt_str_ty,
+                });
+                let next_i = self.emit_bin(IrBinOp::Add, IrType::I64, i, two, IrType::I64);
+                self.emit(IrInst::Copy {
+                    dst: i,
+                    src: next_i,
+                });
+                self.terminate(Terminator::Jump { target: hdr_bb });
+
+                self.cur_bb = done_bb;
+                self.emit(IrInst::EnumNew {
+                    dst: res,
+                    enum_id: opt_outer_eid,
+                    tag: OPTION_TAG_SOME,
+                    payloads: vec![groups],
+                });
+                self.terminate(Terminator::Jump { target: exit_bb });
+
+                self.cur_bb = exit_bb;
+                Some(res)
+            }
+            IntrinsicOp::RegexCapturesAll => {
+                let re = self.lower_expr(&args[0]).expect("regex");
+                let text = self.lower_expr(&args[1]).expect("text");
+                let opt_str_eid = self.module.intern_option_enum(IrType::StringPtr);
+                let opt_str_ty = IrType::EnumPtr(opt_str_eid);
+
+                let flat = self.new_local(IrType::VecPtr);
+                let groups_u = self.new_local(IrType::Usize);
+                self.emit(IrInst::RegexCapturesAllFlat {
+                    dst_vec: flat,
+                    dst_groups: groups_u,
+                    re,
+                    text,
+                });
+                let n = self.new_local(IrType::I64);
+                self.emit(IrInst::VecLen { dst: n, vec: flat });
+                let g_stride_u = self.new_local(IrType::I64);
+                self.emit(IrInst::IntCast {
+                    dst: g_stride_u,
+                    src: groups_u,
+                    from_ty: IrType::Usize,
+                    to_ty: IrType::I64,
+                });
+                let two = self.emit_c_i64(2);
+                let one = self.emit_c_i64(1);
+                let zero = self.emit_c_i64(0);
+                let match_stride =
+                    self.emit_bin(IrBinOp::Mul, IrType::I64, g_stride_u, two, IrType::I64);
+
+                let out = self.new_local(IrType::VecPtr);
+                self.emit(IrInst::VecNew {
+                    dst: out,
+                    elem_ty: IrType::VecPtr,
+                });
+                let base = self.emit_c_i64(0);
+
+                let outer_hdr = self.new_block();
+                let outer_body = self.new_block();
+                let inner_hdr = self.new_block();
+                let inner_body = self.new_block();
+                let grp_none_bb = self.new_block();
+                let grp_some_bb = self.new_block();
+                let grp_push_bb = self.new_block();
+                let outer_push_bb = self.new_block();
+                let exit_bb = self.new_block();
+                self.terminate(Terminator::Jump { target: outer_hdr });
+
+                self.cur_bb = outer_hdr;
+                let outer_cond = self.emit_bin(IrBinOp::Lt, IrType::I64, base, n, IrType::Bool);
+                self.terminate(Terminator::Branch {
+                    cond: outer_cond,
+                    then_bb: outer_body,
+                    else_bb: exit_bb,
+                });
+
+                self.cur_bb = outer_body;
+                let row = self.new_local(IrType::VecPtr);
+                self.emit(IrInst::VecNew {
+                    dst: row,
+                    elem_ty: opt_str_ty,
+                });
+                let off = self.emit_c_i64(0);
+                self.terminate(Terminator::Jump { target: inner_hdr });
+
+                self.cur_bb = inner_hdr;
+                let inner_cond =
+                    self.emit_bin(IrBinOp::Lt, IrType::I64, off, match_stride, IrType::Bool);
+                self.terminate(Terminator::Branch {
+                    cond: inner_cond,
+                    then_bb: inner_body,
+                    else_bb: outer_push_bb,
+                });
+
+                self.cur_bb = inner_body;
+                let idx_s = self.emit_bin(IrBinOp::Add, IrType::I64, base, off, IrType::I64);
+                let idx_e = self.emit_bin(IrBinOp::Add, IrType::I64, idx_s, one, IrType::I64);
+                let s_i64 = self.new_local(IrType::I64);
+                self.emit(IrInst::VecGetRaw {
+                    dst: s_i64,
+                    vec: flat,
+                    index: idx_s,
+                    index_ty: IrType::I64,
+                    elem_ty: IrType::I64,
+                });
+                let e_i64 = self.new_local(IrType::I64);
+                self.emit(IrInst::VecGetRaw {
+                    dst: e_i64,
+                    vec: flat,
+                    index: idx_e,
+                    index_ty: IrType::I64,
+                    elem_ty: IrType::I64,
+                });
+                let is_miss = self.emit_bin(IrBinOp::Lt, IrType::I64, s_i64, zero, IrType::Bool);
+                let opt_val = self.new_local(opt_str_ty);
+                self.terminate(Terminator::Branch {
+                    cond: is_miss,
+                    then_bb: grp_none_bb,
+                    else_bb: grp_some_bb,
+                });
+
+                self.cur_bb = grp_none_bb;
+                self.emit(IrInst::EnumNew {
+                    dst: opt_val,
+                    enum_id: opt_str_eid,
+                    tag: OPTION_TAG_NONE,
+                    payloads: vec![],
+                });
+                self.terminate(Terminator::Jump { target: grp_push_bb });
+
+                self.cur_bb = grp_some_bb;
+                let s_u = self.new_local(IrType::Usize);
+                self.emit(IrInst::IntCast {
+                    dst: s_u,
+                    src: s_i64,
+                    from_ty: IrType::I64,
+                    to_ty: IrType::Usize,
+                });
+                let e_u = self.new_local(IrType::Usize);
+                self.emit(IrInst::IntCast {
+                    dst: e_u,
+                    src: e_i64,
+                    from_ty: IrType::I64,
+                    to_ty: IrType::Usize,
+                });
+                let g_str = self.new_local(IrType::StringPtr);
+                self.emit(IrInst::RegexSliceUtf8 {
+                    dst: g_str,
+                    text,
+                    start: s_u,
+                    end: e_u,
+                });
+                self.emit(IrInst::EnumNew {
+                    dst: opt_val,
+                    enum_id: opt_str_eid,
+                    tag: OPTION_TAG_SOME,
+                    payloads: vec![g_str],
+                });
+                self.terminate(Terminator::Jump { target: grp_push_bb });
+
+                self.cur_bb = grp_push_bb;
+                self.emit(IrInst::VecPush {
+                    dst: row,
+                    vec: row,
+                    val: opt_val,
+                    elem_ty: opt_str_ty,
+                });
+                let next_off = self.emit_bin(IrBinOp::Add, IrType::I64, off, two, IrType::I64);
+                self.emit(IrInst::Copy {
+                    dst: off,
+                    src: next_off,
+                });
+                self.terminate(Terminator::Jump { target: inner_hdr });
+
+                self.cur_bb = outer_push_bb;
+                self.emit(IrInst::VecPush {
+                    dst: out,
+                    vec: out,
+                    val: row,
+                    elem_ty: IrType::VecPtr,
+                });
+                let next_base =
+                    self.emit_bin(IrBinOp::Add, IrType::I64, base, match_stride, IrType::I64);
+                self.emit(IrInst::Copy {
+                    dst: base,
+                    src: next_base,
+                });
+                self.terminate(Terminator::Jump { target: outer_hdr });
+
+                self.cur_bb = exit_bb;
+                Some(out)
+            }
+            IntrinsicOp::RegexReplace => {
+                let re = self.lower_expr(&args[0]).expect("regex");
+                let text = self.lower_expr(&args[1]).expect("text");
+                let rep = self.lower_expr(&args[2]).expect("rep");
+                let dst = self.new_local(IrType::StringPtr);
+                self.emit(IrInst::RegexReplace { dst, re, text, rep });
+                Some(dst)
+            }
+            IntrinsicOp::RegexReplaceAll => {
+                let re = self.lower_expr(&args[0]).expect("regex");
+                let text = self.lower_expr(&args[1]).expect("text");
+                let rep = self.lower_expr(&args[2]).expect("rep");
+                let dst = self.new_local(IrType::StringPtr);
+                self.emit(IrInst::RegexReplaceAll { dst, re, text, rep });
+                Some(dst)
+            }
+            IntrinsicOp::RegexSplit => {
+                let re = self.lower_expr(&args[0]).expect("regex");
+                let text = self.lower_expr(&args[1]).expect("text");
+                let dst = self.new_local(IrType::VecPtr);
+                self.emit(IrInst::RegexSplit { dst, re, text });
+                Some(dst)
+            }
+            IntrinsicOp::RegexEscape => {
+                let text = self.lower_expr(&args[0]).expect("text");
+                let dst = self.new_local(IrType::StringPtr);
+                self.emit(IrInst::RegexEscape { dst, text });
                 Some(dst)
             }
         }

@@ -73,6 +73,8 @@ pub enum RcKind {
     /// - Native (48B): `[rc(+0), width(+8), height(+16), elem_size(+24), data(+32), drop_fn(+40)]`
     /// - Wasm (24B): `[rc(+0), width(+4), height(+8), elem_size(+12), data_ptr(+16), elem_tag(+20)]`
     Grid,
+    /// Compiled immutable `Regex` handle (`[rc, pad, payload, drop_fn]` on native, code `12`).
+    Regex,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -124,6 +126,8 @@ pub enum IrType {
     ManagedPtr,
     /// RC-managed arbitrary-precision signed integer (`std.bigint.BigInt`).
     BigIntPtr,
+    /// RC-managed compiled UTF-8 regular expression handle (`std::regex::Regex`).
+    RegexPtr,
     /// 2-word fat pointer `(code, env_ptr)` for Tier 2 erased `fn(A) -> B` values.
     /// - Wasm (`wasm32`): packed `i64` (`code: u32` low 32, `env_ptr: u32` high 32; `0` = non-capturing).
     /// - LLVM (64-bit): `{ ptr, ptr }` (`code: ptr`, `env_ptr: ptr`; `null` = non-capturing).
@@ -181,6 +185,7 @@ impl IrType {
             Self::ManagedPtr => Some(RcKind::ManagedPtr),
             Self::SlicePtr => Some(RcKind::Slice),
             Self::BigIntPtr => Some(RcKind::BigInt),
+            Self::RegexPtr => Some(RcKind::Regex),
             Self::FnPtr => Some(RcKind::ClosureEnv),
             Self::Unit
             | Self::I32
@@ -230,7 +235,8 @@ impl IrType {
             | Self::RawPtr
             | Self::OutBufPtr
             | Self::ManagedPtr
-            | Self::BigIntPtr => 4,
+            | Self::BigIntPtr
+            | Self::RegexPtr => 4,
         }
     }
 
@@ -1404,6 +1410,68 @@ pub enum IrInst {
         dst_val: LocalId,
         s: LocalId,
         radix: LocalId,
+    },
+
+    // ===== Optional Runtime Feature: Linear-Time UTF-8 Regular Expressions (`"regex"`) =====
+    RegexCompile {
+        dst_err: LocalId,
+        dst_val: LocalId,
+        pattern: LocalId,
+    },
+    RegexIsMatch {
+        dst: LocalId,
+        re: LocalId,
+        text: LocalId,
+    },
+    RegexFind {
+        dst_found: LocalId,
+        dst_start: LocalId,
+        dst_end: LocalId,
+        re: LocalId,
+        text: LocalId,
+    },
+    RegexFindAllPairs {
+        dst: LocalId,
+        re: LocalId,
+        text: LocalId,
+    },
+    RegexCapturesFlat {
+        dst: LocalId,
+        re: LocalId,
+        text: LocalId,
+    },
+    RegexCapturesAllFlat {
+        dst_vec: LocalId,
+        dst_groups: LocalId,
+        re: LocalId,
+        text: LocalId,
+    },
+    RegexReplace {
+        dst: LocalId,
+        re: LocalId,
+        text: LocalId,
+        rep: LocalId,
+    },
+    RegexReplaceAll {
+        dst: LocalId,
+        re: LocalId,
+        text: LocalId,
+        rep: LocalId,
+    },
+    RegexSplit {
+        dst: LocalId,
+        re: LocalId,
+        text: LocalId,
+    },
+    RegexEscape {
+        dst: LocalId,
+        text: LocalId,
+    },
+    RegexSliceUtf8 {
+        dst: LocalId,
+        text: LocalId,
+        start: LocalId,
+        end: LocalId,
     },
 }
 

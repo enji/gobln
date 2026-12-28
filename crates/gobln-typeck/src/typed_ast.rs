@@ -313,6 +313,17 @@ pub enum IntrinsicOp {
     BigIntCmp,
     BigIntHash,
     BigIntToString,
+    // Linear-time UTF-8 regular expressions (`std::regex`, optional runtime feature `"regex"`)
+    RegexCompile,
+    RegexIsMatch,
+    RegexFind,
+    RegexFindAll,
+    RegexCaptures,
+    RegexCapturesAll,
+    RegexReplace,
+    RegexReplaceAll,
+    RegexSplit,
+    RegexEscape,
 }
 
 #[derive(Debug, Clone)]

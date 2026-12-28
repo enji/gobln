@@ -363,6 +363,17 @@ pub fn inst_local_effect_flags(inst: &IrInst) -> FnEffectFlags {
         | IrInst::BigIntUnary { .. }
         | IrInst::BigIntPow { .. }
         | IrInst::BigIntParseRadix { .. }
+        | IrInst::RegexCompile { .. }
+        | IrInst::RegexIsMatch { .. }
+        | IrInst::RegexFind { .. }
+        | IrInst::RegexFindAllPairs { .. }
+        | IrInst::RegexCapturesFlat { .. }
+        | IrInst::RegexCapturesAllFlat { .. }
+        | IrInst::RegexReplace { .. }
+        | IrInst::RegexReplaceAll { .. }
+        | IrInst::RegexSplit { .. }
+        | IrInst::RegexEscape { .. }
+        | IrInst::RegexSliceUtf8 { .. }
         | IrInst::BigIntToI64 { .. }
         | IrInst::BigIntToU64 { .. }
         | IrInst::StringParseFloat { .. }
@@ -1134,6 +1145,69 @@ pub fn visit_inst_locals_mut(inst: &mut IrInst, mut f: impl FnMut(&mut LocalId, 
             f(radix, false);
             f(dst_err, true);
             f(dst_val, true);
+        }
+        IrInst::RegexCompile {
+            dst_err,
+            dst_val,
+            pattern,
+        } => {
+            f(pattern, false);
+            f(dst_err, true);
+            f(dst_val, true);
+        }
+        IrInst::RegexIsMatch { dst, re, text }
+        | IrInst::RegexFindAllPairs { dst, re, text }
+        | IrInst::RegexCapturesFlat { dst, re, text }
+        | IrInst::RegexSplit { dst, re, text } => {
+            f(re, false);
+            f(text, false);
+            f(dst, true);
+        }
+        IrInst::RegexFind {
+            dst_found,
+            dst_start,
+            dst_end,
+            re,
+            text,
+        } => {
+            f(re, false);
+            f(text, false);
+            f(dst_found, true);
+            f(dst_start, true);
+            f(dst_end, true);
+        }
+        IrInst::RegexCapturesAllFlat {
+            dst_vec,
+            dst_groups,
+            re,
+            text,
+        } => {
+            f(re, false);
+            f(text, false);
+            f(dst_vec, true);
+            f(dst_groups, true);
+        }
+        IrInst::RegexReplace { dst, re, text, rep }
+        | IrInst::RegexReplaceAll { dst, re, text, rep } => {
+            f(re, false);
+            f(text, false);
+            f(rep, false);
+            f(dst, true);
+        }
+        IrInst::RegexEscape { dst, text } => {
+            f(text, false);
+            f(dst, true);
+        }
+        IrInst::RegexSliceUtf8 {
+            dst,
+            text,
+            start,
+            end,
+        } => {
+            f(text, false);
+            f(start, false);
+            f(end, false);
+            f(dst, true);
         }
 
         IrInst::StructNew {
