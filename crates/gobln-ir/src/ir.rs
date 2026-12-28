@@ -601,6 +601,14 @@ pub enum IrInst {
         base: LocalId,
         ch: LocalId,
     },
+    /// Consumes a UTF-8-validated `Vec[u8]` (`elem_size = 1`) and returns a `String`.
+    /// Steals `(len, cap, data)` in `O(1)` when `rc == 1`, returns static empty sentinel when
+    /// `len == 0` (calling `rc_dec` on `vec` so `cap > 0` buffers never leak), and falls back to
+    /// `O(N)` `memcpy` + `rc_dec(vec)` when `rc >= 2`.
+    StringFromUtf8Bytes {
+        dst: LocalId,
+        vec: LocalId,
+    },
     StringJoin {
         dst: LocalId,
         vec: LocalId,

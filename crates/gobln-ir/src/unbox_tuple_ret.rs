@@ -183,6 +183,7 @@ fn collect_non_call_func_refs(module: &IrModule) -> HashSet<FuncId> {
                     | IrInst::StringWithCapacity { .. }
                     | IrInst::StringAppend { .. }
                     | IrInst::StringPushChar { .. }
+                    | IrInst::StringFromUtf8Bytes { .. }
                     | IrInst::StringJoin { .. }
                     | IrInst::StringLines { .. }
                     | IrInst::StringByteAt { .. }

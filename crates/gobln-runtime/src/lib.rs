@@ -540,6 +540,52 @@ pub extern "C" fn gob_str_from_utf8_raw(ptr: *const u8, len: usize) -> *mut u8 {
     alloc_string_from_bytes(bytes)
 }
 
+/// Converts a UTF-8-validated `Vec[u8]` (`elem_size = 1`) into a `String`, consuming `v`.
+///
+/// - `len == 0`: decrements `v` via `gob_rc_dec(v, 1)` (freeing any `cap > 0` data buffer)
+///   and returns `STATIC_EMPTY_STR`.
+/// - `rc == 1` (strictly) with non-null `data` and `elem_size == 1`: allocates only the
+///   `GobString` header, steals `(len, cap, data)` in `O(1)`, and frees `v`'s header via
+///   `gob_free(v)` directly (zero `memcpy`, zero net payload alloc/free).
+/// - Otherwise (`rc >= 2`): allocates a fresh `String` via `alloc_string_from_bytes` (`O(N)`
+///   `memcpy`) and calls `gob_rc_dec(v, 1)`.
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_str_from_u8_vec_unchecked(v: *mut u8) -> *mut u8 {
+    if v.is_null() {
+        return (&STATIC_EMPTY_STR as *const StaticEmptyStr) as *mut u8;
+    }
+    unsafe {
+        let gv = v as *const GobVec;
+        let len = (*gv).len;
+        if len <= 0 {
+            gob_rc_dec(v, 1);
+            return (&STATIC_EMPTY_STR as *const StaticEmptyStr) as *mut u8;
+        }
+        let rc = (*gv).rc;
+        let cap = (*gv).cap;
+        let data = (*gv).data;
+        let es = vec_elem_size((*gv).elem_size);
+        if rc == 1 && !data.is_null() && es == 1 {
+            let hdr = gob_alloc(std::mem::size_of::<GobString>()) as *mut GobString;
+            (*hdr).rc = 1;
+            (*hdr).len = len;
+            (*hdr).cap = cap;
+            (*hdr).data = data;
+            gob_free(v);
+            return hdr as *mut u8;
+        }
+        let bytes = if data.is_null() {
+            &[][..]
+        } else {
+            debug_assert_eq!(es, 1, "gob_str_from_u8_vec_unchecked requires elem_size == 1");
+            std::slice::from_raw_parts(data, len as usize)
+        };
+        let out = alloc_string_from_bytes(bytes);
+        gob_rc_dec(v, 1);
+        out
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn gob_str_raw_data(s: *const u8, out_len: *mut usize) -> *const u8 {
     let slice = unsafe { str_slice(s) };

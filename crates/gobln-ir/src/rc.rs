@@ -1042,6 +1042,7 @@ pub(crate) fn inst_def(inst: &IrInst) -> Option<LocalId> {
         | IrInst::StringWithCapacity { dst, .. }
         | IrInst::StringAppend { dst, .. }
         | IrInst::StringPushChar { dst, .. }
+        | IrInst::StringFromUtf8Bytes { dst, .. }
         | IrInst::StringJoin { dst, .. }
         | IrInst::StringLines { dst, .. }
         | IrInst::StringByteAt { dst, .. }
@@ -1200,7 +1201,9 @@ pub(crate) fn inst_consumed_uses_non_call(inst: &IrInst) -> Vec<LocalId> {
         IrInst::GridNew { fill, .. } => vec![*fill],
         IrInst::GridSet { grid, val, .. } => vec![*grid, *val],
         IrInst::BitSetInsert { bs, .. } | IrInst::BitSetRemove { bs, .. } => vec![*bs],
-        IrInst::StringAppend { base, .. } | IrInst::StringPushChar { base, .. } => vec![*base],
+        IrInst::StringAppend { base, .. }
+        | IrInst::StringPushChar { base, .. } => vec![*base],
+        IrInst::StringFromUtf8Bytes { vec, .. } => vec![*vec],
         IrInst::DictCall { args, .. }
         | IrInst::EffectCall { args, .. }
         | IrInst::CallIndirect { args, .. } => args.clone(),

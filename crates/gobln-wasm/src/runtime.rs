@@ -83,8 +83,9 @@ pub const RT_VEC_SET_BYTES: u32 = 69;
 pub const RT_VEC_POP_BYTES: u32 = 70;
 pub const RT_VEC_GET_BYTES: u32 = 71;
 pub const RT_STR_FORMAT_FIXED_F64: u32 = 72;
+pub const RT_STR_FROM_U8_VEC: u32 = 73;
 
-pub const USER_FUNC_BASE: u32 = 73;
+pub const USER_FUNC_BASE: u32 = 74;
 
 /// Readable names for every internal Wasm runtime function (`RT_ALLOC..USER_FUNC_BASE`),
 /// emitted into the WebAssembly `name` custom section.
@@ -161,13 +162,14 @@ pub const RUNTIME_FUNC_NAMES: &[&str] = &[
     "__rt_vec_pop_bytes",
     "__rt_vec_get_bytes",
     "__rt_str_format_fixed_f64",
+    "__rt_str_from_u8_vec",
 ];
-pub const TYPE_START: u32 = 73;
-pub const TYPE_THUNK_1: u32 = 74;
-pub const TYPE_THUNK_2: u32 = 75;
-pub const TYPE_THUNK_3: u32 = 76;
-pub const TYPE_THUNK_4: u32 = 77;
-pub const USER_TYPE_BASE: u32 = 78;
+pub const TYPE_START: u32 = 74;
+pub const TYPE_THUNK_1: u32 = 75;
+pub const TYPE_THUNK_2: u32 = 76;
+pub const TYPE_THUNK_3: u32 = 77;
+pub const TYPE_THUNK_4: u32 = 78;
+pub const USER_TYPE_BASE: u32 = 79;
 
 pub fn ma(offset: u32, align: u32) -> MemArg {
     MemArg {
@@ -425,19 +427,23 @@ pub fn emit_runtime_types(types: &mut TypeSection) {
     types
         .ty()
         .function([ValType::F64, ValType::I64], [ValType::I32]);
-    // 73: TYPE_START () -> ()
+    // 73: RT_STR_FROM_U8_VEC (v: i32, empty_str: i32) -> i32
+    types
+        .ty()
+        .function([ValType::I32, ValType::I32], [ValType::I32]);
+    // 74: TYPE_START () -> ()
     types.ty().function([], []);
-    // 74: TYPE_THUNK_1 (i64) -> i64
+    // 75: TYPE_THUNK_1 (i64) -> i64
     types.ty().function([ValType::I64], [ValType::I64]);
-    // 75: TYPE_THUNK_2 (i64, i64) -> i64
+    // 76: TYPE_THUNK_2 (i64, i64) -> i64
     types
         .ty()
         .function([ValType::I64, ValType::I64], [ValType::I64]);
-    // 76: TYPE_THUNK_3 (i64, i64, i64) -> i64
+    // 77: TYPE_THUNK_3 (i64, i64, i64) -> i64
     types
         .ty()
         .function([ValType::I64, ValType::I64, ValType::I64], [ValType::I64]);
-    // 77: TYPE_THUNK_4 (i64, i64, i64, i64) -> i64
+    // 78: TYPE_THUNK_4 (i64, i64, i64, i64) -> i64
     types.ty().function(
         [ValType::I64, ValType::I64, ValType::I64, ValType::I64],
         [ValType::I64],
@@ -531,6 +537,134 @@ pub fn emit_runtime_bodies_with_heap_floor(
     codes.function(&fn_vec_pop_bytes(off));
     codes.function(&fn_vec_get_bytes(off));
     codes.function(&math_rt::fn_str_format_fixed_f64(off));
+    codes.function(&fn_str_from_u8_vec(off));
+}
+
+/// Consumes a UTF-8-validated `Vec[u8]` (`elem_size = 1`) and returns a `String`.
+/// - `v == 0`: returns `empty_str`.
+/// - `len <= 0`: calls `$rc_dec(v, 1)` (freeing any `cap > 0` data buffer) and returns `empty_str`.
+/// - `rc == 1 && data != 0 && elem_size == 1`: allocates 16 B `String` header, steals
+///   `(len, cap, data)` in `O(1)`, and frees `v`'s 24 B header via `$free(v)`.
+/// - Otherwise (`rc >= 2`): allocates 16 B header + `max(len, 16)` data, copies `len` bytes,
+///   and calls `$rc_dec(v, 1)`.
+fn fn_str_from_u8_vec(off: u32) -> Function {
+    // params: 0=v, 1=empty_str
+    // locals: 2=len, 3=rc, 4=cap, 5=es, 6=data, 7=hdr, 8=new_cap, 9=new_data
+    let mut f = Function::new([(8, ValType::I32)]);
+
+    // if v == 0 { return empty_str }
+    f.instruction(&Instruction::LocalGet(0));
+    f.instruction(&Instruction::I32Eqz);
+    f.instruction(&Instruction::If(BlockType::Empty));
+    f.instruction(&Instruction::LocalGet(1));
+    f.instruction(&Instruction::Return);
+    f.instruction(&Instruction::End);
+
+    // len = [v + 4]
+    f.instruction(&Instruction::LocalGet(0));
+    f.instruction(&Instruction::I32Load(ma(4, 2)));
+    f.instruction(&Instruction::LocalTee(2));
+    f.instruction(&Instruction::I32Const(0));
+    f.instruction(&Instruction::I32LeS);
+    f.instruction(&Instruction::If(BlockType::Empty));
+    f.instruction(&Instruction::LocalGet(0));
+    f.instruction(&Instruction::I32Const(1));
+    f.instruction(&Instruction::Call(off + RT_RC_DEC));
+    f.instruction(&Instruction::LocalGet(1));
+    f.instruction(&Instruction::Return);
+    f.instruction(&Instruction::End);
+
+    // load rc, cap, es, data
+    f.instruction(&Instruction::LocalGet(0));
+    f.instruction(&Instruction::I32Load(ma(0, 2)));
+    f.instruction(&Instruction::LocalSet(3));
+    f.instruction(&Instruction::LocalGet(0));
+    f.instruction(&Instruction::I32Load(ma(8, 2)));
+    f.instruction(&Instruction::LocalSet(4));
+    f.instruction(&Instruction::LocalGet(0));
+    f.instruction(&Instruction::I32Load(ma(12, 2)));
+    f.instruction(&Instruction::LocalSet(5));
+    f.instruction(&Instruction::LocalGet(0));
+    f.instruction(&Instruction::I32Load(ma(16, 2)));
+    f.instruction(&Instruction::LocalSet(6));
+
+    // if rc == 1 && data != 0 && (es & 0xFFFF) == 1 -> O(1) data_ptr steal
+    f.instruction(&Instruction::LocalGet(3));
+    f.instruction(&Instruction::I32Const(1));
+    f.instruction(&Instruction::I32Eq);
+    f.instruction(&Instruction::LocalGet(6));
+    f.instruction(&Instruction::I32Const(0));
+    f.instruction(&Instruction::I32Ne);
+    f.instruction(&Instruction::I32And);
+    f.instruction(&Instruction::LocalGet(5));
+    f.instruction(&Instruction::I32Const(0xFFFF));
+    f.instruction(&Instruction::I32And);
+    f.instruction(&Instruction::I32Const(1));
+    f.instruction(&Instruction::I32Eq);
+    f.instruction(&Instruction::I32And);
+    f.instruction(&Instruction::If(BlockType::Empty));
+    f.instruction(&Instruction::I32Const(16));
+    f.instruction(&Instruction::Call(off + RT_ALLOC));
+    f.instruction(&Instruction::LocalTee(7));
+    f.instruction(&Instruction::I32Const(1));
+    f.instruction(&Instruction::I32Store(ma(0, 2)));
+    f.instruction(&Instruction::LocalGet(7));
+    f.instruction(&Instruction::LocalGet(2));
+    f.instruction(&Instruction::I32Store(ma(4, 2)));
+    f.instruction(&Instruction::LocalGet(7));
+    f.instruction(&Instruction::LocalGet(4));
+    f.instruction(&Instruction::I32Store(ma(8, 2)));
+    f.instruction(&Instruction::LocalGet(7));
+    f.instruction(&Instruction::LocalGet(6));
+    f.instruction(&Instruction::I32Store(ma(12, 2)));
+    f.instruction(&Instruction::LocalGet(0));
+    f.instruction(&Instruction::Call(off + RT_FREE));
+    f.instruction(&Instruction::LocalGet(7));
+    f.instruction(&Instruction::Return);
+    f.instruction(&Instruction::End);
+
+    // Fallback (rc >= 2): allocate header + max(len, 16) data, memcpy, $rc_dec(v, 1)
+    f.instruction(&Instruction::LocalGet(2));
+    f.instruction(&Instruction::I32Const(16));
+    f.instruction(&Instruction::I32LtS);
+    f.instruction(&Instruction::If(BlockType::Empty));
+    f.instruction(&Instruction::I32Const(16));
+    f.instruction(&Instruction::LocalSet(8));
+    f.instruction(&Instruction::Else);
+    f.instruction(&Instruction::LocalGet(2));
+    f.instruction(&Instruction::LocalSet(8));
+    f.instruction(&Instruction::End);
+
+    f.instruction(&Instruction::I32Const(16));
+    f.instruction(&Instruction::Call(off + RT_ALLOC));
+    f.instruction(&Instruction::LocalSet(7));
+    f.instruction(&Instruction::LocalGet(8));
+    f.instruction(&Instruction::Call(off + RT_ALLOC));
+    f.instruction(&Instruction::LocalSet(9));
+    f.instruction(&Instruction::LocalGet(9));
+    f.instruction(&Instruction::LocalGet(6));
+    f.instruction(&Instruction::LocalGet(2));
+    f.instruction(&Instruction::Call(off + RT_MEMCPY));
+
+    f.instruction(&Instruction::LocalGet(7));
+    f.instruction(&Instruction::I32Const(1));
+    f.instruction(&Instruction::I32Store(ma(0, 2)));
+    f.instruction(&Instruction::LocalGet(7));
+    f.instruction(&Instruction::LocalGet(2));
+    f.instruction(&Instruction::I32Store(ma(4, 2)));
+    f.instruction(&Instruction::LocalGet(7));
+    f.instruction(&Instruction::LocalGet(8));
+    f.instruction(&Instruction::I32Store(ma(8, 2)));
+    f.instruction(&Instruction::LocalGet(7));
+    f.instruction(&Instruction::LocalGet(9));
+    f.instruction(&Instruction::I32Store(ma(12, 2)));
+
+    f.instruction(&Instruction::LocalGet(0));
+    f.instruction(&Instruction::I32Const(1));
+    f.instruction(&Instruction::Call(off + RT_RC_DEC));
+    f.instruction(&Instruction::LocalGet(7));
+    f.instruction(&Instruction::End);
+    f
 }
 
 fn fn_get_global(g: u32) -> Function {

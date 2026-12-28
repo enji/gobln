@@ -298,6 +298,7 @@ declare i64 @gob_str_cmp(ptr readonly, ptr readonly)
 declare ptr @gob_str_concat(ptr readonly, ptr readonly)
 declare ptr @gob_str_append(ptr, ptr readonly)
 declare ptr @gob_str_push_char(ptr, i32)
+declare ptr @gob_str_from_u8_vec_unchecked(ptr)
 declare ptr @gob_str_join(ptr readonly, ptr readonly)
 declare ptr @gob_str_lines(ptr readonly)
 declare i8 @gob_str_byte_at(ptr readonly, i64)
@@ -2156,6 +2157,15 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
                 let _ = writeln!(
                     self.out,
                     "  {t} = call ptr @gob_str_push_char(ptr {bp}, i32 {cv})"
+                );
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::StringFromUtf8Bytes { dst, vec } => {
+                let vp = self.load_local(ir_fn, *vec);
+                let t = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {t} = call ptr @gob_str_from_u8_vec_unchecked(ptr {vp})"
                 );
                 self.store_local(ir_fn, *dst, &t);
             }
