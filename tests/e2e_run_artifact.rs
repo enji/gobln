@@ -1,4 +1,4 @@
-//! End-to-end tests for safe `gob run app.wasm` and `gob run --allow-precompiled app.cwasm`.
+//! End-to-end tests for `gob exec <file>`, deprecated `gob run <file>`, and `gob clean`.
 
 use std::fs;
 use std::path::PathBuf;
@@ -113,17 +113,34 @@ fn main() with(Console, Sys) {
     );
 
     let out = Command::new(gob_binary())
-        .args(["run", wasm.to_str().unwrap(), "--", "alpha", "beta"])
+        .args(["exec", wasm.to_str().unwrap(), "--", "alpha", "beta"])
         .output()
-        .expect("run gob run app.wasm");
+        .expect("run gob exec app.wasm");
     assert!(
         out.status.success(),
-        "gob run app.wasm failed:\nstderr={}",
+        "gob exec app.wasm failed:\nstderr={}",
         String::from_utf8_lossy(&out.stderr)
     );
     assert_eq!(
         String::from_utf8_lossy(&out.stdout),
         "sum=5 args=alpha,beta\n"
+    );
+    assert!(
+        !String::from_utf8_lossy(&out.stderr).contains("deprecated"),
+        "gob exec must not print deprecation warning"
+    );
+
+    // Deprecated alias: `gob run <file>` matches stdout/exit and warns on stderr.
+    let compat = Command::new(gob_binary())
+        .args(["run", wasm.to_str().unwrap(), "--", "alpha", "beta"])
+        .output()
+        .expect("run deprecated gob run app.wasm");
+    assert_eq!(compat.status.code(), out.status.code());
+    assert_eq!(compat.stdout, out.stdout);
+    let compat_err = String::from_utf8_lossy(&compat.stderr);
+    assert!(
+        compat_err.contains("deprecated") && compat_err.contains("gob exec"),
+        "expected deprecation warning pointing to `gob exec`, got:\n{compat_err}"
     );
 
     let _ = fs::remove_dir_all(&dir);
@@ -176,18 +193,30 @@ fn main() with(Console, Fs, Sys) {
 
     let arg = data_file.to_str().unwrap();
 
-    // Baseline: run from .gob source
+    // Baseline: exec from .gob source
     let from_gob = Command::new(gob_binary())
-        .args(["run", "--no-cache", src.to_str().unwrap(), "--", arg])
+        .args(["exec", "--no-cache", src.to_str().unwrap(), "--", arg])
         .output()
         .unwrap();
     assert_eq!(from_gob.status.code(), Some(7));
     let expected_stdout = String::from_utf8_lossy(&from_gob.stdout).into_owned();
     assert_eq!(expected_stdout, "10:12:42\n");
 
+    // Deprecated `gob run <file>` matches stdout & exit code with deprecation warning on stderr
+    let compat_gob = Command::new(gob_binary())
+        .args(["run", "--no-cache", src.to_str().unwrap(), "--", arg])
+        .output()
+        .unwrap();
+    assert_eq!(compat_gob.status.code(), Some(7));
+    assert_eq!(String::from_utf8_lossy(&compat_gob.stdout), expected_stdout);
+    assert!(
+        String::from_utf8_lossy(&compat_gob.stderr).contains("gob exec"),
+        "expected deprecation warning on `gob run <file>`"
+    );
+
     // 1. Direct .wasm execution matches stdout & exit code
     let from_wasm = Command::new(gob_binary())
-        .args(["run", wasm.to_str().unwrap(), "--", arg])
+        .args(["exec", wasm.to_str().unwrap(), "--", arg])
         .output()
         .unwrap();
     assert_eq!(from_wasm.status.code(), Some(7));
@@ -195,7 +224,7 @@ fn main() with(Console, Fs, Sys) {
 
     // 2. .cwasm without --allow-precompiled refused before deserialization
     let denied = Command::new(gob_binary())
-        .args(["run", cwasm.to_str().unwrap(), "--", arg])
+        .args(["exec", cwasm.to_str().unwrap(), "--", arg])
         .output()
         .unwrap();
     assert!(!denied.status.success());
@@ -207,7 +236,7 @@ fn main() with(Console, Fs, Sys) {
 
     // 3. .cwasm renamed to fake.wasm without --allow-precompiled refused (content detection)
     let fake_denied = Command::new(gob_binary())
-        .args(["run", fake_wasm.to_str().unwrap(), "--", arg])
+        .args(["exec", fake_wasm.to_str().unwrap(), "--", arg])
         .output()
         .unwrap();
     assert!(!fake_denied.status.success());
@@ -220,7 +249,7 @@ fn main() with(Console, Fs, Sys) {
     // 4. .cwasm with --allow-precompiled succeeds with identical stdout & exit code
     let allowed = Command::new(gob_binary())
         .args([
-            "run",
+            "exec",
             "--allow-precompiled",
             cwasm.to_str().unwrap(),
             "--",
@@ -252,14 +281,14 @@ fn rejects_conflicting_flags_and_corrupt_wasm_cleanly() {
 
     // Conflicting flags
     for (args, expected_needle) in [
-        (vec!["run", "--target", "native", wasm.to_str().unwrap()], "--target"),
-        (vec!["run", "--no-cache", wasm.to_str().unwrap()], "--no-cache"),
+        (vec!["exec", "--target", "native", wasm.to_str().unwrap()], "--target"),
+        (vec!["exec", "--no-cache", wasm.to_str().unwrap()], "--no-cache"),
         (
-            vec!["run", "--allow-precompiled", src.to_str().unwrap()],
+            vec!["exec", "--allow-precompiled", src.to_str().unwrap()],
             "--allow-precompiled",
         ),
         (
-            vec!["run", "--allow-precompiled", wasm.to_str().unwrap()],
+            vec!["exec", "--allow-precompiled", wasm.to_str().unwrap()],
             "--allow-precompiled",
         ),
     ] {
@@ -274,7 +303,7 @@ fn rejects_conflicting_flags_and_corrupt_wasm_cleanly() {
 
     // Corrupt/arbitrary bytes named bad.wasm
     let bad_out = Command::new(gob_binary())
-        .args(["run", bad_wasm.to_str().unwrap()])
+        .args(["exec", bad_wasm.to_str().unwrap()])
         .output()
         .unwrap();
     assert!(!bad_out.status.success());
@@ -294,7 +323,7 @@ fn rejects_conflicting_flags_and_corrupt_wasm_cleanly() {
     bad_abi_bytes[pos..pos + needle.len()].copy_from_slice(b"wasi-abi-v0");
     fs::write(&bad_abi, bad_abi_bytes).unwrap();
     let abi_out = Command::new(gob_binary())
-        .args(["run", bad_abi.to_str().unwrap()])
+        .args(["exec", bad_abi.to_str().unwrap()])
         .output()
         .unwrap();
     assert!(!abi_out.status.success());

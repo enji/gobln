@@ -92,12 +92,33 @@ enum Command {
         #[arg(long, value_delimiter = ',')]
         export: Vec<String>,
     },
-    /// Compile (with source-hash caching) and execute a `.gob` file or project, or run a prebuilt `.wasm`/`.cwasm` artifact.
+    /// Execute the current project (`gob.toml` + `src/main.gob`); passing `<file>` is deprecated in favor of `gob exec <file>`.
+    Run {
+        /// Optional input file (deprecated compatibility alias for `gob exec <file>`).
+        input: Option<PathBuf>,
+        /// Execution target (`llvm`, `native`, `wasi`, or `web`; defaults to `gob.toml` or `llvm`). Compile-only; rejected for `.wasm`/`.cwasm`.
+        #[arg(long, value_enum)]
+        target: Option<Target>,
+        /// Diagnostic output format.
+        #[arg(long, value_enum, default_value_t = ErrorFormat::Human)]
+        error_format: ErrorFormat,
+        /// Bypass the on-disk source-hash artifact cache. Compile-only; rejected for `.wasm`/`.cwasm`.
+        #[arg(long)]
+        no_cache: bool,
+        /// Allow unsafe deserialization of a locally built, trusted Wasmtime `.cwasm` precompiled module (deprecated with `gob run`; use `gob exec`).
+        #[arg(long)]
+        allow_precompiled: bool,
+        /// Arguments forwarded to the executed Gobln program (`Sys.args()`).
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Execute a single `.gob` source file, `.wasm` binary, or trusted `.cwasm` artifact.
     ///
     /// Direct `.wasm`/`.cwasm` execution grants `gobln_host` capabilities with current-user OS permissions for any imported ops.
-    Run {
-        /// Input `.gob` source, `.wasm` binary, or `.cwasm` precompiled module (optional inside a project with `gob.toml` + `src/main.gob`).
-        input: Option<PathBuf>,
+    /// `--allow-precompiled` is only for locally built, trusted Wasmtime `.cwasm` files.
+    Exec {
+        /// Path to a `.gob` source file, `.wasm` binary, or `.cwasm` precompiled module.
+        input: PathBuf,
         /// Execution target (`llvm`, `native`, `wasi`, or `web`; defaults to `gob.toml` or `llvm`). Compile-only; rejected for `.wasm`/`.cwasm`.
         #[arg(long, value_enum)]
         target: Option<Target>,
@@ -310,6 +331,176 @@ fn clean_project_target(cwd: &Path, dry_run: bool) -> Result<()> {
     Ok(())
 }
 
+fn execute_input(
+    input: PathBuf,
+    target: Option<Target>,
+    error_format: ErrorFormat,
+    no_cache: bool,
+    allow_precompiled: bool,
+    args: &[String],
+) -> ExitCode {
+    let file_name = input.display().to_string();
+    let raw_bytes = match fs::read(&input) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("failed to read `{file_name}`: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let prog_args: &[String] = if args.first().map(String::as_str) == Some("--") {
+        &args[1..]
+    } else {
+        args
+    };
+
+    let artifact_kind = detect_artifact_kind(&raw_bytes);
+    if artifact_kind != ArtifactKind::NotWasm {
+        if target.is_some() {
+            eprintln!(
+                "error: `--target` is compile-only and cannot be used with a prebuilt `.wasm`/`.cwasm` artifact"
+            );
+            return ExitCode::FAILURE;
+        }
+        if no_cache {
+            eprintln!(
+                "error: `--no-cache` is compile-only and cannot be used with a prebuilt `.wasm`/`.cwasm` artifact"
+            );
+            return ExitCode::FAILURE;
+        }
+        match artifact_kind {
+            ArtifactKind::Wasm if allow_precompiled => {
+                eprintln!(
+                    "error: `--allow-precompiled` is only for trusted Wasmtime `.cwasm` files (`.wasm` modules are validated safely without it)"
+                );
+                return ExitCode::FAILURE;
+            }
+            ArtifactKind::PrecompiledModule if !allow_precompiled => {
+                eprintln!(
+                    "error: refusing to load precompiled `.cwasm` module `{file_name}` without `--allow-precompiled`; pass `--allow-precompiled` only for locally built, trusted `.cwasm` files"
+                );
+                return ExitCode::FAILURE;
+            }
+            ArtifactKind::PrecompiledComponent => {
+                eprintln!("error: WebAssembly Component binaries are not supported by `gob exec`");
+                return ExitCode::FAILURE;
+            }
+            _ => {}
+        }
+        let mut wasi_args = Vec::with_capacity(1 + prog_args.len());
+        wasi_args.push(file_name);
+        wasi_args.extend(prog_args.iter().cloned());
+        return match run_wasi_artifact_with_args(&raw_bytes, &wasi_args, allow_precompiled) {
+            Ok(code) => ExitCode::from((code & 0xff) as u8),
+            Err(e) => {
+                eprintln!("runtime error: {e:#}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+
+    let is_binary_ext = input
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("wasm") || e.eq_ignore_ascii_case("cwasm"));
+    if is_binary_ext {
+        eprintln!(
+            "error: `{file_name}` is neither a valid WebAssembly binary (`\\0asm`) nor a Wasmtime precompiled `.cwasm` module"
+        );
+        return ExitCode::FAILURE;
+    }
+    if allow_precompiled {
+        eprintln!(
+            "error: `--allow-precompiled` is only valid for trusted Wasmtime `.cwasm` files, not `.gob` source"
+        );
+        return ExitCode::FAILURE;
+    }
+
+    let source = match String::from_utf8(raw_bytes) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("failed to read `{file_name}` as UTF-8: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let start_dir = resolve_start_dir(&input);
+    let resolved = match resolve_config(target, &start_dir) {
+        Ok(cfg) => cfg,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let cache_path =
+        (!no_cache && stdlib_dir_override().is_none()).then(|| default_cache_dir(&start_dir));
+
+    match resolved.target {
+        Target::Wasi => {
+            let wasm = match compile_cached(
+                &file_name,
+                &source,
+                resolved.target,
+                cache_path.as_deref(),
+            ) {
+                Ok(bytes) => bytes,
+                Err(diags) => {
+                    print_diagnostics(&diags, error_format);
+                    return ExitCode::FAILURE;
+                }
+            };
+
+            let mut wasi_args = Vec::with_capacity(1 + prog_args.len());
+            wasi_args.push(file_name.clone());
+            wasi_args.extend(prog_args.iter().cloned());
+            match run_wasi_wasm_with_args(&wasm, &wasi_args) {
+                Ok(code) => ExitCode::from((code & 0xff) as u8),
+                Err(e) => {
+                    eprintln!("runtime error: {e:#}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        Target::Native => {
+            let base_dir = resolved.config_dir.as_deref().unwrap_or(&start_dir);
+            let (bin_path, is_temp) = match compile_native_cached(
+                &file_name,
+                &source,
+                &resolved.ffi,
+                base_dir,
+                cache_path.as_deref(),
+                OptLevel::O2,
+            ) {
+                Ok(res) => res,
+                Err(NativeCompileError::Diagnostics(diags)) => {
+                    print_diagnostics(&diags, error_format);
+                    return ExitCode::FAILURE;
+                }
+                Err(NativeCompileError::Toolchain(e)) => {
+                    eprintln!("error: {e:#}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            let run_res = run_native_binary_with_args(&bin_path, prog_args);
+            if is_temp {
+                let _ = fs::remove_file(&bin_path);
+            }
+            match run_res {
+                Ok(code) => ExitCode::from((code & 0xff) as u8),
+                Err(e) => {
+                    eprintln!("runtime error: {e:#}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        Target::Web => {
+            eprintln!(
+                "error: `gob exec` / `gob run` execute `--target llvm` (`native`) or `--target wasi` directly (resolved target: `{}`).",
+                resolved.target.as_str()
+            );
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     match cli.command {
@@ -485,177 +676,36 @@ fn main() -> ExitCode {
             allow_precompiled,
             args,
         } => {
-            let (input, _) = match resolve_entry_input(input) {
+            if let Some(file) = input {
+                eprintln!(
+                    "warning: `gob run <file>` is deprecated for single-file execution; use `gob exec <file>` instead."
+                );
+                return execute_input(file, target, error_format, no_cache, allow_precompiled, &args);
+            }
+            let (main_gob, _) = match resolve_entry_input(None) {
                 Ok(res) => res,
                 Err(e) => {
                     eprintln!("error: {e}");
                     return ExitCode::FAILURE;
                 }
             };
-            let file_name = input.display().to_string();
-            let raw_bytes = match fs::read(&input) {
-                Ok(b) => b,
-                Err(e) => {
-                    eprintln!("failed to read `{file_name}`: {e}");
-                    return ExitCode::FAILURE;
-                }
-            };
-            let prog_args: &[String] = if args.first().map(String::as_str) == Some("--") {
-                &args[1..]
-            } else {
-                &args
-            };
-
-            let artifact_kind = detect_artifact_kind(&raw_bytes);
-            if artifact_kind != ArtifactKind::NotWasm {
-                if target.is_some() {
-                    eprintln!(
-                        "error: `--target` is compile-only and cannot be used with a prebuilt `.wasm`/`.cwasm` artifact"
-                    );
-                    return ExitCode::FAILURE;
-                }
-                if no_cache {
-                    eprintln!(
-                        "error: `--no-cache` is compile-only and cannot be used with a prebuilt `.wasm`/`.cwasm` artifact"
-                    );
-                    return ExitCode::FAILURE;
-                }
-                match artifact_kind {
-                    ArtifactKind::Wasm if allow_precompiled => {
-                        eprintln!(
-                            "error: `--allow-precompiled` is only for trusted Wasmtime `.cwasm` files (`.wasm` modules are validated safely without it)"
-                        );
-                        return ExitCode::FAILURE;
-                    }
-                    ArtifactKind::PrecompiledModule if !allow_precompiled => {
-                        eprintln!(
-                            "error: refusing to load precompiled `.cwasm` module `{file_name}` without `--allow-precompiled`; pass `--allow-precompiled` only for locally built, trusted `.cwasm` files"
-                        );
-                        return ExitCode::FAILURE;
-                    }
-                    ArtifactKind::PrecompiledComponent => {
-                        eprintln!(
-                            "error: WebAssembly Component binaries are not supported by `gob run`"
-                        );
-                        return ExitCode::FAILURE;
-                    }
-                    _ => {}
-                }
-                let mut wasi_args = Vec::with_capacity(1 + prog_args.len());
-                wasi_args.push(file_name);
-                wasi_args.extend(prog_args.iter().cloned());
-                return match run_wasi_artifact_with_args(&raw_bytes, &wasi_args, allow_precompiled)
-                {
-                    Ok(code) => ExitCode::from((code & 0xff) as u8),
-                    Err(e) => {
-                        eprintln!("runtime error: {e:#}");
-                        ExitCode::FAILURE
-                    }
-                };
-            }
-
-            let is_binary_ext = input
-                .extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| e.eq_ignore_ascii_case("wasm") || e.eq_ignore_ascii_case("cwasm"));
-            if is_binary_ext {
-                eprintln!(
-                    "error: `{file_name}` is neither a valid WebAssembly binary (`\\0asm`) nor a Wasmtime precompiled `.cwasm` module"
-                );
-                return ExitCode::FAILURE;
-            }
-            if allow_precompiled {
-                eprintln!(
-                    "error: `--allow-precompiled` is only valid for trusted Wasmtime `.cwasm` files, not `.gob` source"
-                );
-                return ExitCode::FAILURE;
-            }
-
-            let source = match String::from_utf8(raw_bytes) {
-                Ok(s) => s,
-                Err(e) => {
-                    eprintln!("failed to read `{file_name}` as UTF-8: {e}");
-                    return ExitCode::FAILURE;
-                }
-            };
-            let start_dir = resolve_start_dir(&input);
-            let resolved = match resolve_config(target, &start_dir) {
-                Ok(cfg) => cfg,
-                Err(e) => {
-                    eprintln!("error: {e}");
-                    return ExitCode::FAILURE;
-                }
-            };
-            let cache_path = (!no_cache && stdlib_dir_override().is_none())
-                .then(|| default_cache_dir(&start_dir));
-
-            match resolved.target {
-                Target::Wasi => {
-                    let wasm = match compile_cached(
-                        &file_name,
-                        &source,
-                        resolved.target,
-                        cache_path.as_deref(),
-                    ) {
-                        Ok(bytes) => bytes,
-                        Err(diags) => {
-                            print_diagnostics(&diags, error_format);
-                            return ExitCode::FAILURE;
-                        }
-                    };
-
-                    let mut wasi_args = Vec::with_capacity(1 + prog_args.len());
-                    wasi_args.push(file_name.clone());
-                    wasi_args.extend(prog_args.iter().cloned());
-                    match run_wasi_wasm_with_args(&wasm, &wasi_args) {
-                        Ok(code) => ExitCode::from((code & 0xff) as u8),
-                        Err(e) => {
-                            eprintln!("runtime error: {e:#}");
-                            ExitCode::FAILURE
-                        }
-                    }
-                }
-                Target::Native => {
-                    let base_dir = resolved.config_dir.as_deref().unwrap_or(&start_dir);
-                    let (bin_path, is_temp) = match compile_native_cached(
-                        &file_name,
-                        &source,
-                        &resolved.ffi,
-                        base_dir,
-                        cache_path.as_deref(),
-                        OptLevel::O2,
-                    ) {
-                        Ok(res) => res,
-                        Err(NativeCompileError::Diagnostics(diags)) => {
-                            print_diagnostics(&diags, error_format);
-                            return ExitCode::FAILURE;
-                        }
-                        Err(NativeCompileError::Toolchain(e)) => {
-                            eprintln!("error: {e:#}");
-                            return ExitCode::FAILURE;
-                        }
-                    };
-                    let run_res = run_native_binary_with_args(&bin_path, prog_args);
-                    if is_temp {
-                        let _ = fs::remove_file(&bin_path);
-                    }
-                    match run_res {
-                        Ok(code) => ExitCode::from((code & 0xff) as u8),
-                        Err(e) => {
-                            eprintln!("runtime error: {e:#}");
-                            ExitCode::FAILURE
-                        }
-                    }
-                }
-                Target::Web => {
-                    eprintln!(
-                        "error: `gob run` executes `--target wasi` or `--target native` directly (resolved target: `{}`).",
-                        resolved.target.as_str()
-                    );
-                    ExitCode::FAILURE
-                }
-            }
+            execute_input(
+                main_gob,
+                target,
+                error_format,
+                no_cache,
+                allow_precompiled,
+                &args,
+            )
         }
+        Command::Exec {
+            input,
+            target,
+            error_format,
+            no_cache,
+            allow_precompiled,
+            args,
+        } => execute_input(input, target, error_format, no_cache, allow_precompiled, &args),
         Command::Check {
             input,
             error_format,
