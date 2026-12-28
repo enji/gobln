@@ -9,6 +9,8 @@
   },
   "excludes": [
     "**/*-lock.json",
+    "doc/ai/stdlib.md",
+    "templates/project/doc/ai/**",
     "llms-full.md"
   ],
   "plugins": [

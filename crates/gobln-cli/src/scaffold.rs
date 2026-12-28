@@ -4,7 +4,6 @@ use std::path::Path;
 use anyhow::{Context, Result, anyhow, bail};
 
 pub const TEMPLATE_AGENTS_MD: &str = include_str!("../../../templates/project/AGENTS.md");
-pub const TEMPLATE_CLAUDE_MD: &str = include_str!("../../../templates/project/CLAUDE.md");
 pub const TEMPLATE_CAUTIONS_MD: &str =
     include_str!("../../../templates/project/doc/ai/gobln-cautions.md");
 pub const TEMPLATE_LANGUAGE_MD: &str =
@@ -25,7 +24,6 @@ pub const STARTER_GITIGNORE: &str = "/target\n/.gob-cache\n";
 
 const AI_DOC_FILES: &[(&str, &str)] = &[
     ("AGENTS.md", TEMPLATE_AGENTS_MD),
-    ("CLAUDE.md", TEMPLATE_CLAUDE_MD),
     ("doc/ai/gobln-cautions.md", TEMPLATE_CAUTIONS_MD),
     ("doc/ai/gobln-language.md", TEMPLATE_LANGUAGE_MD),
     ("doc/ai/gobln-stdlib.md", TEMPLATE_STDLIB_MD),
@@ -201,6 +199,5 @@ mod tests {
                 "templates/project/AGENTS.md must reference scaffolded `{rel}`"
             );
         }
-        assert_eq!(TEMPLATE_CLAUDE_MD.trim(), "@AGENTS.md");
     }
 }

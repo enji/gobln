@@ -105,12 +105,7 @@ fn e2e_gob_new_scaffolding_check_build_and_run_wasi_and_native() {
 
     let agents_md = fs::read_to_string(proj_dir.join("AGENTS.md")).expect("AGENTS.md");
     assert!(agents_md.starts_with("# Project AI Agent Guidelines"));
-    assert_eq!(
-        fs::read_to_string(proj_dir.join("CLAUDE.md"))
-            .expect("CLAUDE.md")
-            .trim(),
-        "@AGENTS.md"
-    );
+    assert!(!proj_dir.join("CLAUDE.md").exists());
     for doc in AI_DOCS {
         assert!(
             proj_dir.join(format!("doc/ai/gobln-{doc}.md")).is_file(),
@@ -233,7 +228,7 @@ fn e2e_gob_init_non_destructive_and_force() {
             .contains("name = \"existing_proj\"")
     );
     assert!(proj_dir.join("AGENTS.md").is_file());
-    assert!(proj_dir.join("CLAUDE.md").is_file());
+    assert!(!proj_dir.join("CLAUDE.md").exists());
     for doc in AI_DOCS {
         assert!(
             proj_dir.join(format!("doc/ai/gobln-{doc}.md")).is_file(),
