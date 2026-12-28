@@ -101,8 +101,8 @@ fn main() with(Console, Sys) {
 
     let wasm_bytes = fs::read(&wasm).unwrap();
     assert!(
-        has_gobln_abi_section(&wasm_bytes, b"wasi-abi-v3"),
-        "emitted .wasm must carry gobln_abi=wasi-abi-v3 custom section"
+        has_gobln_abi_section(&wasm_bytes, b"wasi-abi-v4"),
+        "emitted .wasm must carry gobln_abi=wasi-abi-v4 custom section"
     );
 
     let engine = wasmtime::Engine::default();
@@ -315,7 +315,7 @@ fn rejects_conflicting_flags_and_corrupt_wasm_cleanly() {
 
     // Mismatched gobln_abi custom section rejected
     let mut bad_abi_bytes = fs::read(&wasm).unwrap();
-    let needle = b"wasi-abi-v3";
+    let needle = b"wasi-abi-v4";
     let pos = bad_abi_bytes
         .windows(needle.len())
         .position(|w| w == needle)

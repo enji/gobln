@@ -553,6 +553,42 @@ pub fn render_list(stdlib: &Stdlib) -> String {
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| "-".to_string());
             rows.push((origin, kind, module, name, signature, location, summary));
+            if it.kind == DocItemKind::Effect {
+                for mb in &it.members {
+                    let op_name = one_line(&format!("{}::{}", it.name, mb.name));
+                    let op_sig = one_line(&mb.signature);
+                    let op_loc = if m.file.is_empty() {
+                        "-".to_string()
+                    } else {
+                        match stdlib.sources.get(&m.file) {
+                            Some(src) => {
+                                let idx = line_indices
+                                    .entry(m.file.as_str())
+                                    .or_insert_with(|| LineIndex::new(src));
+                                let (line, _) = idx.line_col(mb.span.start);
+                                one_line(&format!("{}:{line}", m.file))
+                            }
+                            None => "-".to_string(),
+                        }
+                    };
+                    let op_sum = mb
+                        .doc
+                        .as_deref()
+                        .and_then(doc_summary)
+                        .map(one_line)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| "-".to_string());
+                    rows.push((
+                        origin,
+                        "effect_op",
+                        one_line(&m.path),
+                        op_name,
+                        op_sig,
+                        op_loc,
+                        op_sum,
+                    ));
+                }
+            }
         }
     }
 

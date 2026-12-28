@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::io::{Read as _, Write as _};
 use std::path::Path;
 use std::process::Command;
-use std::sync::OnceLock;
+use std::sync::{OnceLock, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{fmt, fs};
 
@@ -52,6 +52,59 @@ struct WasiState {
     /// Handle ID `0` is reserved invalid; IDs advance monotonically without reuse.
     regex_handles: HashMap<u32, Regex>,
     next_regex_id: u32,
+    /// Per-instance host handle table for active `Shell::stream` subprocesses.
+    /// Handle ID `0` is reserved invalid; `Drop` kills/waits any surviving child.
+    shell_handles: HashMap<u32, WasiShellStream>,
+    next_shell_id: u32,
+}
+
+enum WasiShellMsg {
+    Stdout(Vec<u8>),
+    Stderr(Vec<u8>),
+    PipeErr(i32, String),
+    PipeEof,
+}
+
+struct WasiShellStream {
+    child: std::process::Child,
+    rx: Option<mpsc::Receiver<WasiShellMsg>>,
+    readers: Vec<std::thread::JoinHandle<()>>,
+    stdin_writer: Option<std::thread::JoinHandle<()>>,
+    open_pipes: u8,
+}
+
+impl WasiShellStream {
+    fn stop_and_reap(mut self) {
+        self.rx.take();
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        for h in self.readers.drain(..) {
+            let _ = h.join();
+        }
+        if let Some(w) = self.stdin_writer.take() {
+            let _ = w.join();
+        }
+    }
+
+    fn finish_and_wait(mut self) -> std::io::Result<std::process::ExitStatus> {
+        self.rx.take();
+        let status = self.child.wait();
+        for h in self.readers.drain(..) {
+            let _ = h.join();
+        }
+        if let Some(w) = self.stdin_writer.take() {
+            let _ = w.join();
+        }
+        status
+    }
+}
+
+impl Drop for WasiState {
+    fn drop(&mut self) {
+        for (_, stream) in self.shell_handles.drain() {
+            stream.stop_and_reap();
+        }
+    }
 }
 
 impl Default for WasiState {
@@ -62,11 +115,31 @@ impl Default for WasiState {
             args: Vec::new(),
             regex_handles: HashMap::new(),
             next_regex_id: 1,
+            shell_handles: HashMap::new(),
+            next_shell_id: 1,
         }
     }
 }
 
 impl WasiState {
+    fn insert_shell_stream(&mut self, s: WasiShellStream) -> Result<u32, wasmtime::Error> {
+        let id = self.next_shell_id;
+        let next = id
+            .checked_add(1)
+            .ok_or_else(|| wasmtime::Error::msg("shell stream handle table exhausted"))?;
+        self.next_shell_id = next;
+        self.shell_handles.insert(id, s);
+        Ok(id)
+    }
+
+    fn stop_shell_stream(&mut self, handle: i64) {
+        if let Ok(id) = u32::try_from(handle)
+            && id > 0
+            && let Some(s) = self.shell_handles.remove(&id)
+        {
+            s.stop_and_reap();
+        }
+    }
     fn insert_regex(&mut self, re: Regex) -> Result<u32, wasmtime::Error> {
         let id = self.next_regex_id;
         let next = id
@@ -100,7 +173,7 @@ impl WasiState {
     }
 }
 
-pub(crate) const WASI_ABI_TAG: &[u8] = b"wasi-abi-v3";
+pub(crate) const WASI_ABI_TAG: &[u8] = b"wasi-abi-v4";
 
 /// Content-based classification of an input artifact passed to `gob run`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1529,6 +1602,265 @@ fn register_wasi_and_host_bindings(linker: &mut Linker<WasiState>) -> Result<()>
         )
         .context("failed to register shell_run_with")?;
 
+    fn io_err_kind_tag(kind: std::io::ErrorKind) -> i32 {
+        match kind {
+            std::io::ErrorKind::NotFound => 0,
+            std::io::ErrorKind::PermissionDenied => 1,
+            std::io::ErrorKind::AlreadyExists => 2,
+            std::io::ErrorKind::InvalidInput => 3,
+            std::io::ErrorKind::InvalidData => 4,
+            std::io::ErrorKind::UnexpectedEof => 5,
+            std::io::ErrorKind::TimedOut => 6,
+            std::io::ErrorKind::Interrupted => 7,
+            std::io::ErrorKind::Unsupported => 8,
+            std::io::ErrorKind::Other => 10,
+            _ => 9,
+        }
+    }
+
+    fn spawn_wasi_pipe_reader<R: std::io::Read + Send + 'static>(
+        mut pipe: R,
+        is_stderr: bool,
+        tx: mpsc::SyncSender<WasiShellMsg>,
+    ) -> std::thread::JoinHandle<()> {
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 8192];
+            loop {
+                match pipe.read(&mut buf) {
+                    Ok(0) => {
+                        let _ = tx.send(WasiShellMsg::PipeEof);
+                        break;
+                    }
+                    Ok(n) => {
+                        let chunk = buf[..n].to_vec();
+                        let msg = if is_stderr {
+                            WasiShellMsg::Stderr(chunk)
+                        } else {
+                            WasiShellMsg::Stdout(chunk)
+                        };
+                        if tx.send(msg).is_err() {
+                            break;
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(e) => {
+                        let _ = tx.send(WasiShellMsg::PipeErr(
+                            io_err_kind_tag(e.kind()),
+                            e.to_string(),
+                        ));
+                        let _ = tx.send(WasiShellMsg::PipeEof);
+                        break;
+                    }
+                }
+            }
+        })
+    }
+
+    linker
+        .func_wrap(
+            "gobln_host",
+            "shell_stream_spawn",
+            move |mut caller: Caller<'_, WasiState>,
+                  prog_ptr: i32,
+                  prog_len: i32,
+                  args_vec_ptr: i32,
+                  has_cwd: i32,
+                  cwd_ptr: i32,
+                  cwd_len: i32,
+                  env_keys_vec: i32,
+                  env_vals_vec: i32,
+                  env_remove_vec: i32,
+                  has_stdin: i32,
+                  stdin_ptr: i32,
+                  stdin_len: i32,
+                  out_slot: i32|
+                  -> Result<i32, wasmtime::Error> {
+                use std::process::Stdio;
+                let prog_bytes = read_guest_bytes(&mut caller, prog_ptr, prog_len)?;
+                let prog = String::from_utf8_lossy(&prog_bytes).into_owned();
+                let args =
+                    read_guest_string_vec(&mut caller, args_vec_ptr, "shell_stream_spawn args")?;
+                let cwd_owned = if has_cwd != 0 {
+                    let cb = read_guest_bytes(&mut caller, cwd_ptr, cwd_len)?;
+                    Some(String::from_utf8_lossy(&cb).into_owned())
+                } else {
+                    None
+                };
+                let env_keys = read_guest_string_vec(
+                    &mut caller,
+                    env_keys_vec,
+                    "shell_stream_spawn env_keys",
+                )?;
+                let env_vals = read_guest_string_vec(
+                    &mut caller,
+                    env_vals_vec,
+                    "shell_stream_spawn env_vals",
+                )?;
+                let env_remove = read_guest_string_vec(
+                    &mut caller,
+                    env_remove_vec,
+                    "shell_stream_spawn env_remove",
+                )?;
+                let stdin_bytes = if has_stdin != 0 {
+                    Some(read_guest_bytes(&mut caller, stdin_ptr, stdin_len)?)
+                } else {
+                    None
+                };
+                let mut cmd = Command::new(&prog);
+                cmd.args(&args);
+                if let Some(dir) = cwd_owned.as_deref() {
+                    cmd.current_dir(dir);
+                }
+                for k in &env_remove {
+                    cmd.env_remove(k);
+                }
+                for (k, v) in env_keys.iter().zip(env_vals.iter()) {
+                    cmd.env(k, v);
+                }
+                if stdin_bytes.is_some() {
+                    cmd.stdin(Stdio::piped());
+                } else {
+                    cmd.stdin(Stdio::null());
+                }
+                cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+                match cmd.spawn() {
+                    Ok(mut child) => {
+                        let stdin_writer = stdin_bytes.and_then(|bytes| {
+                            child.stdin.take().map(|mut w| {
+                                std::thread::spawn(move || {
+                                    let _ = w.write_all(&bytes);
+                                })
+                            })
+                        });
+                        let (tx, rx) = mpsc::sync_channel::<WasiShellMsg>(16);
+                        let mut readers = Vec::with_capacity(2);
+                        let mut open_pipes = 0u8;
+                        if let Some(so) = child.stdout.take() {
+                            readers.push(spawn_wasi_pipe_reader(so, false, tx.clone()));
+                            open_pipes += 1;
+                        }
+                        if let Some(se) = child.stderr.take() {
+                            readers.push(spawn_wasi_pipe_reader(se, true, tx.clone()));
+                            open_pipes += 1;
+                        }
+                        drop(tx);
+                        let id = caller.data_mut().insert_shell_stream(WasiShellStream {
+                            child,
+                            rx: Some(rx),
+                            readers,
+                            stdin_writer,
+                            open_pipes,
+                        })?;
+                        write_guest_i64_checked(&mut caller, out_slot, id as i64)?;
+                        Ok(0)
+                    }
+                    Err(err) => {
+                        write_guest_io_err(&mut caller, out_slot, &err)?;
+                        Ok(1)
+                    }
+                }
+            },
+        )
+        .context("failed to register shell_stream_spawn")?;
+
+    linker
+        .func_wrap(
+            "gobln_host",
+            "shell_stream_poll",
+            move |mut caller: Caller<'_, WasiState>,
+                  handle: i64,
+                  out_slot: i32|
+                  -> Result<i32, wasmtime::Error> {
+                let id_opt = u32::try_from(handle).ok().filter(|&v| v > 0);
+                enum PollOut {
+                    Chunk(bool, Vec<u8>),
+                    Eof(i32, i32),
+                    Err(i32, String),
+                }
+                let outcome = match id_opt.and_then(|id| {
+                    caller
+                        .data_mut()
+                        .shell_handles
+                        .remove(&id)
+                        .map(|s| (id, s))
+                }) {
+                    None => PollOut::Err(
+                        io_err_kind_tag(std::io::ErrorKind::InvalidInput),
+                        "invalid or closed shell stream handle".to_string(),
+                    ),
+                    Some((id, mut stream)) => loop {
+                        if stream.open_pipes == 0 {
+                            break match stream.finish_and_wait() {
+                                Ok(status) => {
+                                    let (hc, c) = match status.code() {
+                                        Some(code) => (1, code),
+                                        None => (0, 0),
+                                    };
+                                    PollOut::Eof(hc, c)
+                                }
+                                Err(err) => {
+                                    PollOut::Err(io_err_kind_tag(err.kind()), err.to_string())
+                                }
+                            };
+                        }
+                        let next = match stream.rx.as_ref() {
+                            Some(rx) => rx.recv(),
+                            None => Err(mpsc::RecvError),
+                        };
+                        match next {
+                            Ok(WasiShellMsg::Stdout(bytes)) => {
+                                caller.data_mut().shell_handles.insert(id, stream);
+                                break PollOut::Chunk(false, bytes);
+                            }
+                            Ok(WasiShellMsg::Stderr(bytes)) => {
+                                caller.data_mut().shell_handles.insert(id, stream);
+                                break PollOut::Chunk(true, bytes);
+                            }
+                            Ok(WasiShellMsg::PipeEof) => {
+                                stream.open_pipes = stream.open_pipes.saturating_sub(1);
+                            }
+                            Ok(WasiShellMsg::PipeErr(kind, msg)) => {
+                                stream.stop_and_reap();
+                                break PollOut::Err(kind, msg);
+                            }
+                            Err(_) => {
+                                stream.open_pipes = 0;
+                            }
+                        }
+                    },
+                };
+                match outcome {
+                    PollOut::Chunk(is_stderr, bytes) => {
+                        let v_ptr = alloc_guest_u8_vec(&mut caller, &bytes)?;
+                        write_guest_i32_checked(&mut caller, out_slot, v_ptr)?;
+                        Ok(i32::from(is_stderr))
+                    }
+                    PollOut::Eof(hc, code) => {
+                        write_guest_i32_checked(&mut caller, out_slot, hc)?;
+                        write_guest_i32_checked(&mut caller, out_slot + 4, code)?;
+                        Ok(2)
+                    }
+                    PollOut::Err(kind, msg) => {
+                        let e_ptr = alloc_guest_string(&mut caller, &msg)?;
+                        write_guest_i32_checked(&mut caller, out_slot, kind)?;
+                        write_guest_i32_checked(&mut caller, out_slot + 4, e_ptr)?;
+                        Ok(3)
+                    }
+                }
+            },
+        )
+        .context("failed to register shell_stream_poll")?;
+
+    linker
+        .func_wrap(
+            "gobln_host",
+            "shell_stream_stop",
+            |mut caller: Caller<'_, WasiState>, handle: i64| {
+                caller.data_mut().stop_shell_stream(handle);
+            },
+        )
+        .context("failed to register shell_stream_stop")?;
+
     linker
         .func_wrap(
             "gobln_host",
@@ -1808,11 +2140,12 @@ impl WasiCapturedRunner {
             }
             module
         };
-        let state = WasiState {
-            captured_stderr: Some(Vec::new()),
-            captured_stdout: Some(Vec::new()),
-            args: Vec::new(),
-            ..WasiState::default()
+        let state = {
+            let mut s = WasiState::default();
+            s.captured_stderr = Some(Vec::new());
+            s.captured_stdout = Some(Vec::new());
+            s.args = Vec::new();
+            s
         };
         exec_wasi_module(&self.engine, &self.linker, &module, state)
     }
@@ -1870,22 +2203,24 @@ pub fn run_wasi_artifact_with_args(
             bail!("input is neither a valid WebAssembly binary nor a Wasmtime precompiled `.cwasm`");
         }
     };
-    let state = WasiState {
-        captured_stderr: None,
-        captured_stdout: None,
-        args: args.to_vec(),
-        ..WasiState::default()
+    let state = {
+        let mut s = WasiState::default();
+        s.captured_stderr = None;
+        s.captured_stdout = None;
+        s.args = args.to_vec();
+        s
     };
     exec_wasi_module(&runner.engine, &runner.linker, &module, state)
 }
 
 /// Executes a WASI Preview 1 `.wasm` binary in-memory via `wasmtime` with CLI `args` and returns its exit code.
 pub fn run_wasi_wasm_with_args(wasm_bytes: &[u8], args: &[String]) -> Result<i32> {
-    let state = WasiState {
-        captured_stderr: None,
-        captured_stdout: None,
-        args: args.to_vec(),
-        ..WasiState::default()
+    let state = {
+        let mut s = WasiState::default();
+        s.captured_stderr = None;
+        s.captured_stdout = None;
+        s.args = args.to_vec();
+        s
     };
     let runner = WasiCapturedRunner::new()?;
     let module = Module::new(&runner.engine, wasm_bytes).context("failed to load Wasm module")?;
@@ -1951,11 +2286,12 @@ pub fn run_wasi_tests(
 
     let mut outcomes = Vec::with_capacity(ir.tests.len());
     for (idx, test_meta) in ir.tests.iter().enumerate() {
-        let state = WasiState {
-            captured_stderr: Some(Vec::new()),
-            captured_stdout: None,
-            args: Vec::new(),
-            ..WasiState::default()
+        let state = {
+            let mut s = WasiState::default();
+            s.captured_stderr = Some(Vec::new());
+            s.captured_stdout = None;
+            s.args = Vec::new();
+            s
         };
         let mut store = Store::new(&engine, state);
         let instance = match linker.instantiate(&mut store, &module) {

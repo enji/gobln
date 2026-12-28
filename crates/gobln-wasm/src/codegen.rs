@@ -363,6 +363,9 @@ enum HostImport {
     HostFsAppendString,
     HostShellRun,
     HostShellRunWith,
+    HostShellStreamSpawn,
+    HostShellStreamPoll,
+    HostShellStreamStop,
     HostAsyncYield,
     HostRegexDrop,
     HostRegexCompile,
@@ -420,6 +423,7 @@ struct WasmEmitter<'a> {
     indirect_sigs: Vec<(Vec<ValType>, Option<ValType>)>,
     indirect_sig_idx: HashMap<(Vec<ValType>, Option<ValType>), u32>,
     indirect_type_base: u32,
+    extra_thunk_types: HashMap<usize, u32>,
     host_imports: Vec<HostImport>,
     host_import_idx: HashMap<HostImport, u32>,
     used_externs: Vec<u32>,
@@ -464,6 +468,17 @@ impl<'a> WasmEmitter<'a> {
             2 => TYPE_THUNK_2,
             3 => TYPE_THUNK_3,
             _ => TYPE_THUNK_4,
+        }
+    }
+
+    fn thunk_type_idx_for(&self, arity: usize) -> u32 {
+        if arity <= 4 {
+            Self::thunk_type_idx(arity)
+        } else {
+            *self
+                .extra_thunk_types
+                .get(&arity)
+                .expect("extra thunk type registered for arity >= 5")
         }
     }
 
@@ -2066,6 +2081,9 @@ impl<'a> WasmEmitter<'a> {
                                 HostOp::FsAppendString => Some(HostImport::HostFsAppendString),
                                 HostOp::ShellRun => Some(HostImport::HostShellRun),
                                 HostOp::ShellRunWith => Some(HostImport::HostShellRunWith),
+                                HostOp::ShellStreamSpawn => Some(HostImport::HostShellStreamSpawn),
+                                HostOp::ShellStreamPoll => Some(HostImport::HostShellStreamPoll),
+                                HostOp::ShellStreamStop => Some(HostImport::HostShellStreamStop),
                                 HostOp::SystemExit => None, // uses always-imported `wasi_snapshot_preview1::proc_exit`
                                 HostOp::SysArgs => {
                                     needed_hosts.insert(HostImport::WasiArgsSizesGet);
@@ -2395,6 +2413,7 @@ impl<'a> WasmEmitter<'a> {
             indirect_sigs,
             indirect_sig_idx,
             indirect_type_base: 0,
+            extra_thunk_types: HashMap::new(),
             host_imports,
             host_import_idx,
             used_externs,
@@ -2506,7 +2525,7 @@ impl<'a> WasmEmitter<'a> {
                         [ValType::I32],
                     );
                 }
-                HostImport::HostShellRunWith => {
+                HostImport::HostShellRunWith | HostImport::HostShellStreamSpawn => {
                     types.ty().function(
                         [
                             ValType::I32, // prog_ptr
@@ -2525,6 +2544,14 @@ impl<'a> WasmEmitter<'a> {
                         ],
                         [ValType::I32],
                     );
+                }
+                HostImport::HostShellStreamPoll => {
+                    types
+                        .ty()
+                        .function([ValType::I64, ValType::I32], [ValType::I32]);
+                }
+                HostImport::HostShellStreamStop => {
+                    types.ty().function([ValType::I64], []);
                 }
                 HostImport::HostAsyncYield => {
                     types.ty().function([], []);
@@ -2702,6 +2729,38 @@ impl<'a> WasmEmitter<'a> {
         } else {
             None
         };
+        let mut extra_arities: Vec<usize> = Vec::new();
+        for &(fid, _) in &self.thunk_funcs {
+            let target = &self.ir.functions[fid.0 as usize];
+            let arity = target
+                .params
+                .iter()
+                .filter(|(_, ty, _)| *ty != IrType::Unit)
+                .count();
+            if arity > 4 && !extra_arities.contains(&arity) {
+                extra_arities.push(arity);
+            }
+        }
+        for func in &self.ir.functions {
+            for bb in &func.blocks {
+                for inst in &bb.insts {
+                    if let IrInst::EffectCall { arg_tys, .. } = inst {
+                        let arity = 1 + arg_tys.iter().filter(|&&t| t != IrType::Unit).count();
+                        if arity > 4 && !extra_arities.contains(&arity) {
+                            extra_arities.push(arity);
+                        }
+                    }
+                }
+            }
+        }
+        extra_arities.sort_unstable();
+        for arity in extra_arities {
+            types
+                .ty()
+                .function(std::iter::repeat_n(ValType::I64, arity), [ValType::I64]);
+            self.extra_thunk_types.insert(arity, next_ty_idx);
+            next_ty_idx += 1;
+        }
         let _ = next_ty_idx;
         module.section(&types);
 
@@ -2740,6 +2799,9 @@ impl<'a> WasmEmitter<'a> {
                 HostImport::HostFsAppendString => ("gobln_host", "fs_append_string"),
                 HostImport::HostShellRun => ("gobln_host", "shell_run"),
                 HostImport::HostShellRunWith => ("gobln_host", "shell_run_with"),
+                HostImport::HostShellStreamSpawn => ("gobln_host", "shell_stream_spawn"),
+                HostImport::HostShellStreamPoll => ("gobln_host", "shell_stream_poll"),
+                HostImport::HostShellStreamStop => ("gobln_host", "shell_stream_stop"),
                 HostImport::HostAsyncYield => ("gobln_host", "async_yield"),
                 HostImport::HostRegexDrop => ("gobln_host", "regex_drop"),
                 HostImport::HostRegexCompile => ("gobln_host", "regex_compile"),
@@ -2775,7 +2837,7 @@ impl<'a> WasmEmitter<'a> {
                 .iter()
                 .filter(|(_, ty, _)| *ty != IrType::Unit)
                 .count();
-            funcs.function(Self::thunk_type_idx(arity));
+            funcs.function(self.thunk_type_idx_for(arity));
         }
         let closure_thunk_func_base = thunk_func_base + self.thunk_funcs.len() as u32;
         for &cty in &closure_thunk_type_indices {
@@ -3090,6 +3152,9 @@ impl<'a> WasmEmitter<'a> {
                 HostImport::HostFsAppendString => "fs_append_string",
                 HostImport::HostShellRun => "shell_run",
                 HostImport::HostShellRunWith => "shell_run_with",
+                HostImport::HostShellStreamSpawn => "shell_stream_spawn",
+                HostImport::HostShellStreamPoll => "shell_stream_poll",
+                HostImport::HostShellStreamStop => "shell_stream_stop",
                 HostImport::HostAsyncYield => "async_yield",
                 HostImport::HostRegexDrop => "regex_drop",
                 HostImport::HostRegexCompile => "regex_compile",
@@ -3225,7 +3290,7 @@ impl<'a> WasmEmitter<'a> {
         // 12. Custom `gobln_abi` Section (lightweight ABI compatibility tag)
         module.section(&CustomSection {
             name: Cow::Borrowed("gobln_abi"),
-            data: Cow::Borrowed(b"wasi-abi-v3"),
+            data: Cow::Borrowed(b"wasi-abi-v4"),
         });
 
         module.finish()
@@ -8865,7 +8930,7 @@ impl<'a> WasmEmitter<'a> {
                 f.instruction(&Instruction::LocalGet(dl));
                 f.instruction(&Instruction::I32Load(ma(16 + 4 * op_idx, 2)));
                 f.instruction(&Instruction::CallIndirect {
-                    type_index: Self::thunk_type_idx(count),
+                    type_index: self.thunk_type_idx_for(count),
                     table_index: 0,
                 });
                 if *ret_ty == IrType::Unit {
@@ -10480,6 +10545,204 @@ impl<'a> WasmEmitter<'a> {
                 f.instruction(&Instruction::End);
                 f.instruction(&Instruction::LocalGet(scratch.s2));
                 f.instruction(&Instruction::GlobalSet(GLOBAL_STACK_PTR));
+            }
+            HostOp::ShellStreamSpawn => {
+                let Some(d) = dst.and_then(get) else {
+                    return;
+                };
+                let eid = aux_enum_id.expect("Result[i64, (ErrorKind, String)] enum id");
+                let layout = &self.ir.enums[eid.0 as usize];
+                let v_size = layout.variants[0]
+                    .total_size
+                    .max(layout.variants[1].total_size);
+                let err_sid = match layout.variants[1].payloads[0].ty {
+                    IrType::StructPtr(s) => s,
+                    _ => panic!("ShellStreamSpawn err payload must be StructPtr"),
+                };
+                let err_layout = &self.ir.structs[err_sid.0 as usize];
+                let (err_sz, err_off0, err_off1) = (
+                    err_layout.total_size,
+                    err_layout.fields[0].offset,
+                    err_layout.fields[1].offset,
+                );
+                // out_slot (8B): Ok: [0]=handle:i64; Err: [0]=err_kind:i32, [4]=err_msg:StringPtr
+                f.instruction(&Instruction::GlobalGet(GLOBAL_STACK_PTR));
+                f.instruction(&Instruction::LocalSet(scratch.s2));
+                f.instruction(&Instruction::I32Const(8));
+                f.instruction(&Instruction::Call(self.rt(RT_STACK_ALLOC)));
+                f.instruction(&Instruction::LocalSet(scratch.s0));
+                let prog_l = get(args[0]).expect("shell program");
+                let args_vec = get(args[1]).expect("shell args vec");
+                let has_cwd = get(args[2]).expect("has_cwd");
+                let cwd_l = get(args[3]).expect("cwd");
+                let ek_l = get(args[4]).expect("env_keys");
+                let ev_l = get(args[5]).expect("env_vals");
+                let er_l = get(args[6]).expect("env_remove");
+                let has_si = get(args[7]).expect("has_stdin");
+                let si_l = get(args[8]).expect("stdin");
+                f.instruction(&Instruction::LocalGet(prog_l));
+                f.instruction(&Instruction::Call(self.rt(RT_STR_DATA_PTR)));
+                f.instruction(&Instruction::LocalGet(prog_l));
+                f.instruction(&Instruction::I32Load(ma(4, 2)));
+                f.instruction(&Instruction::LocalGet(args_vec));
+                f.instruction(&Instruction::LocalGet(has_cwd));
+                f.instruction(&Instruction::LocalGet(cwd_l));
+                f.instruction(&Instruction::Call(self.rt(RT_STR_DATA_PTR)));
+                f.instruction(&Instruction::LocalGet(cwd_l));
+                f.instruction(&Instruction::I32Load(ma(4, 2)));
+                f.instruction(&Instruction::LocalGet(ek_l));
+                f.instruction(&Instruction::LocalGet(ev_l));
+                f.instruction(&Instruction::LocalGet(er_l));
+                f.instruction(&Instruction::LocalGet(has_si));
+                f.instruction(&Instruction::LocalGet(si_l));
+                f.instruction(&Instruction::Call(self.rt(RT_STR_DATA_PTR)));
+                f.instruction(&Instruction::LocalGet(si_l));
+                f.instruction(&Instruction::I32Load(ma(4, 2)));
+                f.instruction(&Instruction::LocalGet(scratch.s0));
+                f.instruction(&Instruction::Call(
+                    self.host_import_idx[&HostImport::HostShellStreamSpawn],
+                ));
+                f.instruction(&Instruction::LocalSet(scratch.s1));
+                f.instruction(&Instruction::I32Const(v_size as i32));
+                f.instruction(&Instruction::Call(self.rt(RT_ALLOC)));
+                f.instruction(&Instruction::LocalTee(d));
+                f.instruction(&Instruction::I32Const(1));
+                f.instruction(&Instruction::I32Store(ma(0, 2)));
+                f.instruction(&Instruction::LocalGet(d));
+                f.instruction(&Instruction::LocalGet(scratch.s1));
+                f.instruction(&Instruction::I32Store(ma(4, 2)));
+                f.instruction(&Instruction::LocalGet(scratch.s1));
+                f.instruction(&Instruction::I32Const(RESULT_TAG_OK as i32));
+                f.instruction(&Instruction::I32Eq);
+                f.instruction(&Instruction::If(BlockType::Empty));
+                f.instruction(&Instruction::LocalGet(d));
+                f.instruction(&Instruction::LocalGet(scratch.s0));
+                f.instruction(&Instruction::I64Load(ma(0, 3)));
+                f.instruction(&Instruction::I64Store(ma(8, 3)));
+                f.instruction(&Instruction::Else);
+                f.instruction(&Instruction::I32Const(err_sz as i32));
+                f.instruction(&Instruction::Call(self.rt(RT_ALLOC)));
+                f.instruction(&Instruction::LocalTee(scratch.s1));
+                f.instruction(&Instruction::I32Const(1));
+                f.instruction(&Instruction::I32Store(ma(0, 2)));
+                f.instruction(&Instruction::LocalGet(scratch.s1));
+                f.instruction(&Instruction::I32Const(err_sz as i32));
+                f.instruction(&Instruction::I32Store(ma(4, 2)));
+                f.instruction(&Instruction::LocalGet(scratch.s1));
+                f.instruction(&Instruction::LocalGet(scratch.s0));
+                f.instruction(&Instruction::I32Load(ma(0, 2)));
+                f.instruction(&Instruction::I32Store(ma(err_off0, 2)));
+                f.instruction(&Instruction::LocalGet(scratch.s1));
+                f.instruction(&Instruction::LocalGet(scratch.s0));
+                f.instruction(&Instruction::I32Load(ma(4, 2)));
+                f.instruction(&Instruction::I32Store(ma(err_off1, 2)));
+                f.instruction(&Instruction::LocalGet(d));
+                f.instruction(&Instruction::LocalGet(scratch.s1));
+                f.instruction(&Instruction::I32Store(ma(8, 2)));
+                f.instruction(&Instruction::End);
+                f.instruction(&Instruction::LocalGet(scratch.s2));
+                f.instruction(&Instruction::GlobalSet(GLOBAL_STACK_PTR));
+            }
+            HostOp::ShellStreamPoll => {
+                let Some(d) = dst.and_then(get) else {
+                    return;
+                };
+                let sid = aux_struct_id.expect("ShellStreamPoll struct");
+                let sl = &self.ir.structs[sid.0 as usize];
+                let (sz, o0, o1, o2, o3, o4, o5) = (
+                    sl.total_size,
+                    sl.fields[0].offset,
+                    sl.fields[1].offset,
+                    sl.fields[2].offset,
+                    sl.fields[3].offset,
+                    sl.fields[4].offset,
+                    sl.fields[5].offset,
+                );
+                // out_slot (16B):
+                //   0/1 (stdout/stderr): [0]=vec_ptr:i32
+                //   2 (eof): [0]=has_code:i32, [4]=code:i32
+                //   3 (err): [0]=err_kind:i32, [4]=err_msg:i32
+                f.instruction(&Instruction::GlobalGet(GLOBAL_STACK_PTR));
+                f.instruction(&Instruction::LocalSet(scratch.s2));
+                f.instruction(&Instruction::I32Const(16));
+                f.instruction(&Instruction::Call(self.rt(RT_STACK_ALLOC)));
+                f.instruction(&Instruction::LocalSet(scratch.s0));
+                let handle_l = get(args[0]).expect("stream handle");
+                f.instruction(&Instruction::LocalGet(handle_l));
+                f.instruction(&Instruction::LocalGet(scratch.s0));
+                f.instruction(&Instruction::Call(
+                    self.host_import_idx[&HostImport::HostShellStreamPoll],
+                ));
+                f.instruction(&Instruction::LocalSet(scratch.s1));
+                f.instruction(&Instruction::I32Const(sz as i32));
+                f.instruction(&Instruction::Call(self.rt(RT_ALLOC)));
+                f.instruction(&Instruction::LocalTee(d));
+                f.instruction(&Instruction::I32Const(1));
+                f.instruction(&Instruction::I32Store(ma(0, 2)));
+                f.instruction(&Instruction::LocalGet(d));
+                f.instruction(&Instruction::I32Const(sz as i32));
+                f.instruction(&Instruction::I32Store(ma(4, 2)));
+                f.instruction(&Instruction::LocalGet(d));
+                f.instruction(&Instruction::LocalGet(scratch.s1));
+                f.instruction(&Instruction::I32Store(ma(o0, 2)));
+                // Zero-init all payload fields cleanly
+                f.instruction(&Instruction::LocalGet(d));
+                f.instruction(&Instruction::I32Const(0));
+                f.instruction(&Instruction::I32Store(ma(o1, 2)));
+                f.instruction(&Instruction::LocalGet(d));
+                f.instruction(&Instruction::I32Const(0));
+                f.instruction(&Instruction::I32Store(ma(o2, 2)));
+                f.instruction(&Instruction::LocalGet(d));
+                f.instruction(&Instruction::I32Const(0));
+                f.instruction(&Instruction::I32Store(ma(o3, 2)));
+                f.instruction(&Instruction::LocalGet(d));
+                f.instruction(&Instruction::I32Const(9));
+                f.instruction(&Instruction::I32Store(ma(o4, 2)));
+                f.instruction(&Instruction::LocalGet(d));
+                f.instruction(&Instruction::I32Const(0));
+                f.instruction(&Instruction::I32Store(ma(o5, 2)));
+                // Fill active fields
+                f.instruction(&Instruction::LocalGet(scratch.s1));
+                f.instruction(&Instruction::I32Const(2));
+                f.instruction(&Instruction::I32LtU);
+                f.instruction(&Instruction::If(BlockType::Empty));
+                f.instruction(&Instruction::LocalGet(d));
+                f.instruction(&Instruction::LocalGet(scratch.s0));
+                f.instruction(&Instruction::I32Load(ma(0, 2)));
+                f.instruction(&Instruction::I32Store(ma(o1, 2)));
+                f.instruction(&Instruction::Else);
+                f.instruction(&Instruction::LocalGet(scratch.s1));
+                f.instruction(&Instruction::I32Const(2));
+                f.instruction(&Instruction::I32Eq);
+                f.instruction(&Instruction::If(BlockType::Empty));
+                f.instruction(&Instruction::LocalGet(d));
+                f.instruction(&Instruction::LocalGet(scratch.s0));
+                f.instruction(&Instruction::I32Load(ma(0, 2)));
+                f.instruction(&Instruction::I32Store(ma(o2, 2)));
+                f.instruction(&Instruction::LocalGet(d));
+                f.instruction(&Instruction::LocalGet(scratch.s0));
+                f.instruction(&Instruction::I32Load(ma(4, 2)));
+                f.instruction(&Instruction::I32Store(ma(o3, 2)));
+                f.instruction(&Instruction::Else);
+                f.instruction(&Instruction::LocalGet(d));
+                f.instruction(&Instruction::LocalGet(scratch.s0));
+                f.instruction(&Instruction::I32Load(ma(0, 2)));
+                f.instruction(&Instruction::I32Store(ma(o4, 2)));
+                f.instruction(&Instruction::LocalGet(d));
+                f.instruction(&Instruction::LocalGet(scratch.s0));
+                f.instruction(&Instruction::I32Load(ma(4, 2)));
+                f.instruction(&Instruction::I32Store(ma(o5, 2)));
+                f.instruction(&Instruction::End);
+                f.instruction(&Instruction::End);
+                f.instruction(&Instruction::LocalGet(scratch.s2));
+                f.instruction(&Instruction::GlobalSet(GLOBAL_STACK_PTR));
+            }
+            HostOp::ShellStreamStop => {
+                let handle_l = get(args[0]).expect("stream handle");
+                f.instruction(&Instruction::LocalGet(handle_l));
+                f.instruction(&Instruction::Call(
+                    self.host_import_idx[&HostImport::HostShellStreamStop],
+                ));
             }
             HostOp::SystemExit => {
                 let code_l = get(args[0]).expect("system exit code");

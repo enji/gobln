@@ -787,11 +787,17 @@ On Wasm, `Shell::run` and `Shell::run_with` use custom `gobln_host::*` imports
 
 - `type CmdOutput = (code: Option[i32], stdout: String, stderr: String) derive(Eq, Show)` — Output returned by `Shell::run` and `Shell::run_with`.
 - `type CmdOptions = (cwd: Option[String], env: Vec[(String, String)], env_remove: Vec[String], stdin: Option[String]) derive(Eq, Show)` — Options controlling subprocess execution for `Shell::run_with`.
+- `enum ShellEvent { Stdout(Vec[u8]), Stderr(Vec[u8]), Eof(Option[i32]), Err(IoError) }` — Output stream event emitted while polling a running subprocess.
+- `type ShellStream = (id: i64)` — Opaque handle for an active streaming subprocess.
 - `fn default_options() -> CmdOptions` — Returns empty default options (`cwd: None`, no env overrides, null stdin).
 - `fn success(out: CmdOutput) -> bool` — Returns `true` iff the subprocess exited normally with status code `0`.
 - `effect Shell` *(prelude)* — Subprocess execution effect.
   - `Shell::run(program: String, args: Vec[String]) -> Result[CmdOutput, IoError]` — Launches `program` with `args`, mapping spawn errors to `Err(IoError)`.
   - `Shell::run_with(program: String, args: Vec[String], opts: CmdOptions) -> Result[CmdOutput, IoError]` — Launches `program` with `args` and `opts`; spawn errors return `Err(IoError)`.
+  - `Shell::open(program: String, args: Vec[String], opts: CmdOptions) -> Result[ShellStream, IoError]` — Spawns `program` with `args` and `opts` for incremental output polling.
+  - `Shell::poll(stream: ShellStream) -> ShellEvent` — Reads the next stdout/stderr byte chunk, EOF status, or error.
+  - `Shell::stop(stream: ShellStream)` — Kills and waits on `stream` and closes its handle idempotently.
+- `fn open(program: String, args: Vec[String]) -> Result[ShellStream, IoError] with(Shell)` — Convenience wrapper over `Shell::open` using `default_options()`.
 
 ## `std::sort`
 

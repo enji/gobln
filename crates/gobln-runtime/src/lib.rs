@@ -4051,6 +4051,353 @@ pub extern "C" fn gob_shell_run_with(
     )
 }
 
+enum ShellStreamMsg {
+    Stdout(Vec<u8>),
+    Stderr(Vec<u8>),
+    PipeErr(i32, String),
+    PipeEof,
+}
+
+struct GobShellStream {
+    child: std::process::Child,
+    rx: Option<mpsc::Receiver<ShellStreamMsg>>,
+    readers: Vec<std::thread::JoinHandle<()>>,
+    stdin_writer: Option<std::thread::JoinHandle<()>>,
+    open_pipes: u8,
+}
+
+impl GobShellStream {
+    fn stop_and_reap(mut self) {
+        self.rx.take();
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        for h in self.readers.drain(..) {
+            let _ = h.join();
+        }
+        if let Some(w) = self.stdin_writer.take() {
+            let _ = w.join();
+        }
+    }
+
+    fn finish_and_wait(mut self) -> std::io::Result<std::process::ExitStatus> {
+        self.rx.take();
+        let status = self.child.wait();
+        for h in self.readers.drain(..) {
+            let _ = h.join();
+        }
+        if let Some(w) = self.stdin_writer.take() {
+            let _ = w.join();
+        }
+        status
+    }
+}
+
+fn spawn_pipe_reader<R: std::io::Read + Send + 'static>(
+    mut pipe: R,
+    is_stderr: bool,
+    tx: mpsc::SyncSender<ShellStreamMsg>,
+) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 8192];
+        loop {
+            match pipe.read(&mut buf) {
+                Ok(0) => {
+                    let _ = tx.send(ShellStreamMsg::PipeEof);
+                    break;
+                }
+                Ok(n) => {
+                    let chunk = buf[..n].to_vec();
+                    let msg = if is_stderr {
+                        ShellStreamMsg::Stderr(chunk)
+                    } else {
+                        ShellStreamMsg::Stdout(chunk)
+                    };
+                    if tx.send(msg).is_err() {
+                        break;
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => {
+                    let _ = tx.send(ShellStreamMsg::PipeErr(
+                        io_error_kind_tag(e.kind()),
+                        e.to_string(),
+                    ));
+                    let _ = tx.send(ShellStreamMsg::PipeEof);
+                    break;
+                }
+            }
+        }
+    })
+}
+
+fn shell_stream_table() -> &'static std::sync::Mutex<std::collections::BTreeMap<i64, GobShellStream>> {
+    static TABLE: OnceLock<std::sync::Mutex<std::collections::BTreeMap<i64, GobShellStream>>> =
+        OnceLock::new();
+    TABLE.get_or_init(|| std::sync::Mutex::new(std::collections::BTreeMap::new()))
+}
+
+fn next_shell_stream_id() -> Option<i64> {
+    use std::sync::atomic::{AtomicI64, Ordering};
+    static NEXT_ID: AtomicI64 = AtomicI64::new(1);
+    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+    if id <= 0 { None } else { Some(id) }
+}
+
+/// Spawns a subprocess with piped stdout/stderr and incremental bounded-channel reader threads.
+/// Returns `0` (writing non-zero opaque handle to `*out_handle`) or `1` (writing `IoError`).
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn gob_shell_stream_spawn(
+    prog: *const u8,
+    args_vec: *const u8,
+    has_cwd: i32,
+    cwd: *const u8,
+    env_keys_vec: *const u8,
+    env_vals_vec: *const u8,
+    env_remove_vec: *const u8,
+    has_stdin: i32,
+    stdin_ptr: *const u8,
+    out_handle: *mut i64,
+    out_kind: *mut i32,
+    out_err: *mut *mut u8,
+) -> i32 {
+    use std::process::{Command, Stdio};
+    let prog_str = String::from_utf8_lossy(unsafe { str_slice(prog) }).into_owned();
+    let args = read_vec_strings(args_vec);
+    let cwd_owned = if has_cwd != 0 {
+        Some(String::from_utf8_lossy(unsafe { str_slice(cwd) }).into_owned())
+    } else {
+        None
+    };
+    let env_keys = read_vec_strings(env_keys_vec);
+    let env_vals = read_vec_strings(env_vals_vec);
+    let env_remove = read_vec_strings(env_remove_vec);
+    let stdin_bytes = if has_stdin != 0 {
+        Some(unsafe { str_slice(stdin_ptr) }.to_vec())
+    } else {
+        None
+    };
+
+    let mut cmd = Command::new(&prog_str);
+    cmd.args(&args);
+    if let Some(dir) = cwd_owned.as_deref() {
+        cmd.current_dir(dir);
+    }
+    for k in &env_remove {
+        cmd.env_remove(k);
+    }
+    for (k, v) in env_keys.iter().zip(env_vals.iter()) {
+        cmd.env(k, v);
+    }
+    if stdin_bytes.is_some() {
+        cmd.stdin(Stdio::piped());
+    } else {
+        cmd.stdin(Stdio::null());
+    }
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+
+    match cmd.spawn() {
+        Ok(mut child) => {
+            let stdin_writer = stdin_bytes.and_then(|bytes| {
+                child.stdin.take().map(|mut w| {
+                    std::thread::spawn(move || {
+                        let _ = w.write_all(&bytes);
+                    })
+                })
+            });
+            let (tx, rx) = mpsc::sync_channel::<ShellStreamMsg>(16);
+            let mut readers = Vec::with_capacity(2);
+            let mut open_pipes = 0u8;
+            if let Some(so) = child.stdout.take() {
+                readers.push(spawn_pipe_reader(so, false, tx.clone()));
+                open_pipes += 1;
+            }
+            if let Some(se) = child.stderr.take() {
+                readers.push(spawn_pipe_reader(se, true, tx.clone()));
+                open_pipes += 1;
+            }
+            drop(tx);
+            let stream = GobShellStream {
+                child,
+                rx: Some(rx),
+                readers,
+                stdin_writer,
+                open_pipes,
+            };
+            let Some(id) = next_shell_stream_id() else {
+                stream.stop_and_reap();
+                let msg = "shell stream handle table exhausted";
+                unsafe {
+                    if !out_kind.is_null() {
+                        *out_kind = io_error_kind_tag(std::io::ErrorKind::Other);
+                    }
+                    if !out_err.is_null() {
+                        *out_err = alloc_string_from_bytes(msg.as_bytes());
+                    }
+                }
+                return 1;
+            };
+            if let Ok(mut table) = shell_stream_table().lock() {
+                table.insert(id, stream);
+            } else {
+                stream.stop_and_reap();
+                return 1;
+            }
+            unsafe {
+                if !out_handle.is_null() {
+                    *out_handle = id;
+                }
+            }
+            0
+        }
+        Err(err) => {
+            let msg = err.to_string();
+            unsafe {
+                if !out_kind.is_null() {
+                    *out_kind = io_error_kind_tag(err.kind());
+                }
+                if !out_err.is_null() {
+                    *out_err = alloc_string_from_bytes(msg.as_bytes());
+                }
+            }
+            1
+        }
+    }
+}
+
+/// Polls next incremental event from a `GobShellStream` handle.
+/// Returns: `0` stdout (`*out_vec`), `1` stderr (`*out_vec`), `2` EOF (`*out_has_code`, `*out_code`; closes handle),
+/// `3` pipe/wait/handle error (`*out_kind`, `*out_err`; closes handle if open).
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_shell_stream_poll(
+    handle: i64,
+    out_vec: *mut *mut u8,
+    out_has_code: *mut i32,
+    out_code: *mut i32,
+    out_kind: *mut i32,
+    out_err: *mut *mut u8,
+) -> i32 {
+    let mut stream = if handle > 0 {
+        shell_stream_table()
+            .lock()
+            .ok()
+            .and_then(|mut table| table.remove(&handle))
+    } else {
+        None
+    };
+    let Some(mut s) = stream.take() else {
+        let msg = "invalid or closed shell stream handle";
+        unsafe {
+            if !out_kind.is_null() {
+                *out_kind = io_error_kind_tag(std::io::ErrorKind::InvalidInput);
+            }
+            if !out_err.is_null() {
+                *out_err = alloc_string_from_bytes(msg.as_bytes());
+            }
+        }
+        return 3;
+    };
+    // Poll without holding the global table lock so concurrent streams never deadlock.
+    loop {
+        if s.open_pipes == 0 {
+            return match s.finish_and_wait() {
+                Ok(status) => {
+                    let (hc, c) = match status.code() {
+                        Some(code) => (1, code),
+                        None => (0, 0),
+                    };
+                    unsafe {
+                        if !out_has_code.is_null() {
+                            *out_has_code = hc;
+                        }
+                        if !out_code.is_null() {
+                            *out_code = c;
+                        }
+                    }
+                    2
+                }
+                Err(err) => {
+                    let msg = err.to_string();
+                    unsafe {
+                        if !out_kind.is_null() {
+                            *out_kind = io_error_kind_tag(err.kind());
+                        }
+                        if !out_err.is_null() {
+                            *out_err = alloc_string_from_bytes(msg.as_bytes());
+                        }
+                    }
+                    3
+                }
+            };
+        }
+        let next = match s.rx.as_ref() {
+            Some(rx) => rx.recv(),
+            None => Err(mpsc::RecvError),
+        };
+        match next {
+            Ok(ShellStreamMsg::Stdout(bytes)) => {
+                if let Ok(mut table) = shell_stream_table().lock() {
+                    table.insert(handle, s);
+                } else {
+                    s.stop_and_reap();
+                }
+                unsafe {
+                    if !out_vec.is_null() {
+                        *out_vec = vec_u8_from_bytes(&bytes);
+                    }
+                }
+                return 0;
+            }
+            Ok(ShellStreamMsg::Stderr(bytes)) => {
+                if let Ok(mut table) = shell_stream_table().lock() {
+                    table.insert(handle, s);
+                } else {
+                    s.stop_and_reap();
+                }
+                unsafe {
+                    if !out_vec.is_null() {
+                        *out_vec = vec_u8_from_bytes(&bytes);
+                    }
+                }
+                return 1;
+            }
+            Ok(ShellStreamMsg::PipeEof) => {
+                s.open_pipes = s.open_pipes.saturating_sub(1);
+            }
+            Ok(ShellStreamMsg::PipeErr(kind, msg)) => {
+                s.stop_and_reap();
+                unsafe {
+                    if !out_kind.is_null() {
+                        *out_kind = kind;
+                    }
+                    if !out_err.is_null() {
+                        *out_err = alloc_string_from_bytes(msg.as_bytes());
+                    }
+                }
+                return 3;
+            }
+            Err(_) => {
+                s.open_pipes = 0;
+            }
+        }
+    }
+}
+
+/// Kills and waits on a `GobShellStream` handle (idempotent no-op for `<= 0` or closed handles).
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_shell_stream_stop(handle: i64) {
+    if handle <= 0 {
+        return;
+    }
+    let removed = shell_stream_table()
+        .lock()
+        .ok()
+        .and_then(|mut table| table.remove(&handle));
+    if let Some(owned) = removed {
+        owned.stop_and_reap();
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn gob_system_exit(code: i32) -> ! {
     let _ = std::io::stdout().flush();

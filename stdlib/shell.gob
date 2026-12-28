@@ -24,6 +24,20 @@ type CmdOptions = (
   stdin: Option[String],
 ) derive(Eq, Show);
 
+/// Output stream event emitted while polling a running subprocess.
+enum ShellEvent {
+  Stdout(Vec[u8]),
+  Stderr(Vec[u8]),
+  Eof(Option[i32]),
+  Err(IoError),
+}
+
+/// Opaque handle for an active streaming subprocess.
+///
+/// Drain until `ShellEvent::Eof` or `ShellEvent::Err`, or call `Shell::stop(stream)`,
+/// to reap the child process promptly.
+type ShellStream = (id: i64);
+
 /// Returns empty default options (`cwd: None`, no env overrides, null stdin).
 fn default_options() -> CmdOptions {
   CmdOptions(cwd: None, env: [], env_remove: [], stdin: None)
@@ -43,4 +57,17 @@ effect Shell {
   fn run(program: String, args: Vec[String]) -> Result[CmdOutput, IoError];
   /// Launches `program` with `args` and `opts`; spawn errors return `Err(IoError)`.
   fn run_with(program: String, args: Vec[String], opts: CmdOptions) -> Result[CmdOutput, IoError];
+  /// Spawns `program` with `args` and `opts` for incremental output polling.
+  fn open(program: String, args: Vec[String], opts: CmdOptions) -> Result[ShellStream, IoError];
+  /// Reads the next stdout/stderr byte chunk, EOF status, or error.
+  ///
+  /// The stream handle is closed automatically when `Eof` or `Err` is returned.
+  fn poll(stream: ShellStream) -> ShellEvent;
+  /// Kills and waits on `stream` and closes its handle idempotently.
+  fn stop(stream: ShellStream);
+}
+
+/// Convenience wrapper over `Shell::open` using `default_options()`.
+fn open(program: String, args: Vec[String]) -> Result[ShellStream, IoError] with(Shell) {
+  Shell::open(program, args, default_options())
 }

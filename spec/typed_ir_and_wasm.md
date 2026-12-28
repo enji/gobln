@@ -177,7 +177,7 @@ target = "llvm"
 | `gob run` (project root)                              | `gob.toml` `[build].target` → default `llvm` | Runs `<project>/src/main.gob` with source-hash cache unless `--no-cache` (no deprecation warning).                                                                           |
 | `gob run <file>` _(deprecated)_                       | Delegates to `gob exec <file>`               | Prints deprecation warning to `stderr` pointing to `gob exec <file>` and delegates identically.                                                                              |
 | `gob exec <file.gob>`                                 | `gob.toml` `[build].target` → default `llvm` | Single-file execution; `--target llvm\|wasi` overrides `gob.toml` (`web` is not directly runnable); rejects `--allow-precompiled`.                                           |
-| `gob exec app.wasm`                                   | Fixed `wasi` (`gobln_host`)                  | Content-detected (`\0asm\x01\x00\x00\x00`); rejects `--target`, `--no-cache`, and `--allow-precompiled`. Validates optional `"gobln_abi"` custom section (`b"wasi-abi-v3"`). |
+| `gob exec app.wasm`                                   | Fixed `wasi` (`gobln_host`)                  | Content-detected (`\0asm\x01\x00\x00\x00`); rejects `--target`, `--no-cache`, and `--allow-precompiled`. Validates optional `"gobln_abi"` custom section (`b"wasi-abi-v4"`). |
 | `gob exec --allow-precompiled app.cwasm`              | Fixed `wasi` (`gobln_host`)                  | Content-detected via `Engine::detect_precompiled`; refused without flag, rejects `--target` / `--no-cache`, deserializes from the already-read byte slice to avoid TOCTOU.   |
 | `gob clean [--dry-run]`                               | N/A                                          | Removes only the resolved project's `target/` directory safely.                                                                                                              |
 
@@ -185,7 +185,7 @@ target = "llvm"
 
 1. **Source compilation cache — Wasm (`compile_cached` / `source_cache_key` in `crates/gobln-cli/src/runner.rs`):**
    - Path: `<project_root>/.gob-cache/<hash>.wasm` (or `<temp_dir>/gob-cache/<hash>.wasm` outside a project).
-   - Key: 128-bit FNV-1a over `WASI_ABI_TAG` (`b"wasi-abi-v3"`), `target.as_str()`, and `.gob` source bytes. Note: does **not** include compiler version or binary mtime.
+   - Key: 128-bit FNV-1a over `WASI_ABI_TAG` (`b"wasi-abi-v4"`), `target.as_str()`, and `.gob` source bytes. Note: does **not** include compiler version or binary mtime.
    - `--no-cache` bypasses reading and writing this cache.
 2. **Source compilation cache — Native (`compile_native_cached` / `native_cache_key` in `crates/gobln-cli/src/native.rs`):**
    - Path: `<project_root>/.gob-cache/<hash>.bin` (or `<temp_dir>/gob-cache/<hash>.bin` outside a project), written via `<hash>.<pid>.tmp` atomic rename.
@@ -197,13 +197,13 @@ target = "llvm"
    - Pruning & safety: refuses symlink or wrong-UID directories; prunes old hex fingerprint dirs keeping at most `DOCTEST_CACHE_MAX_KEEP = 8` and skipping entries younger than `DOCTEST_CACHE_MIN_AGE = 600s`. Trusted because the cache is scoped to the per-user dir and exact compiler binary fingerprint.
 4. **Direct `.wasm` / `.cwasm` execution (`run_wasi_artifact_with_args`):**
    - Uses **no** persistent cache (which is why `--no-cache` is rejected as compile-only).
-   - `.wasm` checks the optional `"gobln_abi"` custom section (`b"wasi-abi-v3"` — error with rebuild hint on mismatch, `stderr` warning if absent) before safe `Module::new` validation.
+   - `.wasm` checks the optional `"gobln_abi"` custom section (`b"wasi-abi-v4"` — error with rebuild hint on mismatch, `stderr` warning if absent) before safe `Module::new` validation.
    - `.cwasm` requires `--allow-precompiled` and relies on Wasmtime's own metadata compatibility check during `unsafe Module::deserialize`.
 5. **Cargo & scratch conventions:** Use `$CARGO_HOME` and `$HOME/.cache/` for large scratch builds/artifacts rather than RAM-backed `/tmp`.
 
 - **Structured JSON diagnostics (`--error-format=json`):**
   - Supported across `gob build`, `gob run`, and `gob test`, emitting `error_code`, `span`, `ast_path`, `expected`, `actual`, `hint`, and (for `?hole`) `suggestions`.
-- **In-memory execution for WASI:** On cache miss for WASI, `gob run` builds `.wasm` in memory, writes it to cache, binds standard WASI Preview 1 imports (`proc_exit`, `fd_write`, `fd_read`, `clock_time_get`, `args_sizes_get`, `args_get`, `environ_sizes_get`, `environ_get`) plus remaining `gobln_host` imports only when reachable post-DCE (`20` core ops + `11` on-demand `regex_*` ops = `31` total; see `spec/wasm-host-abi.md`) in the embedded `wasmtime` runtime, runs `_start`, and propagates the exit code to the host process. Standalone `Console`-only modules (`print`, `println`, `eprint`, `eprintln`, `read_line`) emit zero `gobln_host` imports.
+- **In-memory execution for WASI:** On cache miss for WASI, `gob run` builds `.wasm` in memory, writes it to cache, binds standard WASI Preview 1 imports (`proc_exit`, `fd_write`, `fd_read`, `clock_time_get`, `args_sizes_get`, `args_get`, `environ_sizes_get`, `environ_get`) plus remaining `gobln_host` imports only when reachable post-DCE (`23` core ops including `shell_stream_{spawn,poll,stop}` + `11` on-demand `regex_*` ops = `34` total; see `spec/wasm-host-abi.md`) in the embedded `wasmtime` runtime, runs `_start`, and propagates the exit code to the host process. Standalone `Console`-only modules (`print`, `println`, `eprint`, `eprintln`, `read_line`) emit zero `gobln_host` imports.
 
 ---
 
@@ -219,7 +219,7 @@ target = "llvm"
 
 - Links `libgobln_runtime.a` (zero-dependency pure Rust `staticlib`; rebuild explicitly via `cargo build --offline -p gobln-runtime` / `--release` — not via `--bin gob` — and isolate `alloc-telemetry` in `target/rt-telemetry`) providing:
   - **System-allocator FBIP RC memory management:** 16-byte header `[rc: i64 (+0), meta_or_tag: i64 (+8)]` (`rc = -1` for static literals and stack-promoted objects), `rc == 1` in-place updates, deterministic `rc == 0` teardown (invoking registered C destructors for `RcKind::ManagedPtr`), and optional `alloc-telemetry` counters (`gob_get_alloc_count` / `gob_get_live_allocs`, off by default in release builds).
-  - **Native direct I/O and process control:** Host implementations for `Console`, `Fs`, `Clock`, `Shell` (`Shell::run` / `Shell::run_with` returning `Result[CmdOutput, IoError]` with `code: Option[i32]` and lossy UTF-8 stdout/stderr), and `Sys` (`Sys::exit(code)`). Normal `main` exit returns `0`; uncaught `Failed[E]` writes to `stderr` and exits with `1`; `Sys::exit(code)` exits immediately with `code` identically across WASI and Native.
+  - **Native direct I/O and process control:** Host implementations for `Console`, `Fs`, `Clock`, `Shell` (`Shell::run` / `Shell::run_with` returning `Result[CmdOutput, IoError]` with `code: Option[i32]` and lossy UTF-8 stdout/stderr; `Shell::{open, poll, stop}` using re-entrancy-free `spawn`/`poll`/`stop` ops and safe monotonic handle tables emitting packed `Vec[u8]` chunks with `elem_size = 1`), and `Sys` (`Sys::exit(code)`). Normal `main` exit returns `0`; uncaught `Failed[E]` writes to `stderr` and exits with `1`; `Sys::exit(code)` exits immediately with `code` identically across WASI and Native.
   - **Multi-threaded structured concurrency:** Thread-backed execution for `Async::all`, `Async::race`, `Async::timeout`, and `Async::offload`.
 
 ### 6.3 C ABI FFI (`std::ffi`) and `gob.toml` `[ffi]`

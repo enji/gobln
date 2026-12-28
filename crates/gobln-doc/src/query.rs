@@ -544,6 +544,62 @@ fn build_trait_query(
     }
 }
 
+fn build_effect_op_query(
+    origin: &'static str,
+    location: Option<String>,
+    m: &DocModule,
+    eff: &DocItem,
+    mb: &crate::DocMember,
+    full: bool,
+) -> QueryItem {
+    let summary = mb
+        .doc
+        .as_deref()
+        .and_then(doc_summary)
+        .map(one_line)
+        .unwrap_or_default();
+    let notes = mb.doc.as_deref().and_then(doc_notes);
+    let extra_sections = if full {
+        mb.doc
+            .as_deref()
+            .map(doc_extra_sections)
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let all_examples = mb.doc.as_deref().map(doc_examples).unwrap_or_default();
+    let (examples, truncated_examples) = if full {
+        (all_examples, 0)
+    } else if all_examples.len() > 1 {
+        (all_examples[..1].to_vec(), all_examples.len() - 1)
+    } else {
+        (all_examples, 0)
+    };
+    QueryItem {
+        origin,
+        kind: "effect_op",
+        module: m.path.clone(),
+        name: format!("{}::{}", eff.name, mb.name),
+        fqn: format!("{}::{}::{}", m.path, eff.name, mb.name),
+        signature: mb.signature.clone(),
+        display_decl: format!("{}::{}", eff.name, mb.signature),
+        prelude: eff.prelude,
+        dot_call: None,
+        receiver: None,
+        syntax: Vec::new(),
+        traits: None,
+        location,
+        summary,
+        notes,
+        extra_sections,
+        examples,
+        truncated_examples,
+        members: Vec::new(),
+        methods: Vec::new(),
+        adl_methods: Vec::new(),
+    }
+}
+
 fn build_trait_method_query(
     stdlib: &Stdlib,
     file: &str,
@@ -885,6 +941,38 @@ fn build_search_index(corpus: &DocCorpus) -> Vec<SearchDoc> {
                     location: fmt_location_opt(proj.location_for(&m.file, it.span), &m.file, false),
                     summary: sum,
                 });
+                if it.kind == crate::DocItemKind::Effect {
+                    for mb in &it.members {
+                        let op_fqn = format!("{}::{}::{}", m.path, it.name, mb.name);
+                        let op_name = format!("{}::{}", it.name, mb.name);
+                        let op_sum = mb
+                            .doc
+                            .as_deref()
+                            .and_then(doc_summary)
+                            .map(one_line)
+                            .unwrap_or_default();
+                        let op_notes = mb.doc.as_deref().and_then(doc_notes).unwrap_or_default();
+                        docs.push(SearchDoc {
+                            origin: "project",
+                            name_lc: op_name.to_ascii_lowercase(),
+                            fqn_lc: op_fqn.to_ascii_lowercase(),
+                            module_lc: m.path.to_ascii_lowercase(),
+                            sig_lc: mb.signature.to_ascii_lowercase(),
+                            summary_lc: op_sum.to_ascii_lowercase(),
+                            notes_lc: op_notes.to_ascii_lowercase(),
+                            adl_lc: String::new(),
+                            fqn: op_fqn,
+                            kind: "effect_op",
+                            signature: mb.signature.clone(),
+                            location: fmt_location_opt(
+                                proj.location_for(&m.file, mb.span),
+                                &m.file,
+                                false,
+                            ),
+                            summary: op_sum,
+                        });
+                    }
+                }
             }
         }
     }
@@ -948,6 +1036,34 @@ fn build_search_index(corpus: &DocCorpus) -> Vec<SearchDoc> {
                 location: fmt_location(stdlib, &m.file, it.span, false),
                 summary: sum,
             });
+            if it.kind == crate::DocItemKind::Effect {
+                for mb in &it.members {
+                    let op_fqn = format!("{}::{}::{}", m.path, it.name, mb.name);
+                    let op_name = format!("{}::{}", it.name, mb.name);
+                    let op_sum = mb
+                        .doc
+                        .as_deref()
+                        .and_then(doc_summary)
+                        .map(one_line)
+                        .unwrap_or_default();
+                    let op_notes = mb.doc.as_deref().and_then(doc_notes).unwrap_or_default();
+                    docs.push(SearchDoc {
+                        origin,
+                        name_lc: op_name.to_ascii_lowercase(),
+                        fqn_lc: op_fqn.to_ascii_lowercase(),
+                        module_lc: m.path.to_ascii_lowercase(),
+                        sig_lc: mb.signature.to_ascii_lowercase(),
+                        summary_lc: op_sum.to_ascii_lowercase(),
+                        notes_lc: op_notes.to_ascii_lowercase(),
+                        adl_lc: String::new(),
+                        fqn: op_fqn,
+                        kind: "effect_op",
+                        signature: mb.signature.clone(),
+                        location: fmt_location(stdlib, &m.file, mb.span, false),
+                        summary: op_sum,
+                    });
+                }
+            }
         }
     }
     if let Some(td) = &stdlib.traits {
@@ -1235,11 +1351,25 @@ fn resolve_one(corpus: &DocCorpus, q: &str, full: bool) -> QueryOutcome {
         }
     }
 
-    // 3. Exact stdlib FQN (`std::collections::vec::sort_by_key`, `std::math::PI`, `Ord::cmp`).
+    // 3. Exact stdlib FQN (`std::collections::vec::sort_by_key`, `std::math::PI`, `std::shell::Shell::run`, `Ord::cmp`).
     for m in &stdlib.modules {
         for it in &m.items {
             if format!("{}::{}", m.path, it.name) == q {
                 return QueryOutcome::Ok(build_item_query(stdlib, m, it, full));
+            }
+            if it.kind == crate::DocItemKind::Effect {
+                for mb in &it.members {
+                    if format!("{}::{}::{}", m.path, it.name, mb.name) == q {
+                        return QueryOutcome::Ok(build_effect_op_query(
+                            "stdlib",
+                            fmt_location(stdlib, &m.file, mb.span, full),
+                            m,
+                            it,
+                            mb,
+                            full,
+                        ));
+                    }
+                }
             }
         }
     }
@@ -1251,9 +1381,10 @@ fn resolve_one(corpus: &DocCorpus, q: &str, full: bool) -> QueryOutcome {
         return QueryOutcome::Ok(build_trait_method_query(stdlib, &td.file, tr, mb, full));
     }
 
-    // 4. Stdlib short module-qualified match (`vec::sort_by_key`, `map::update`, `math::PI`).
+    // 4. Stdlib short module- or effect-qualified match (`vec::sort_by_key`, `Shell::run`, `Fs::read_to_string`).
     if q.contains("::") {
         let mut matches: Vec<(&DocModule, &DocItem)> = Vec::new();
+        let mut op_matches: Vec<(&DocModule, &DocItem, &crate::DocMember)> = Vec::new();
         let suffix = format!("::{q}");
         for m in &stdlib.modules {
             for it in &m.items {
@@ -1261,16 +1392,49 @@ fn resolve_one(corpus: &DocCorpus, q: &str, full: bool) -> QueryOutcome {
                 if fqn.ends_with(&suffix) {
                     matches.push((m, it));
                 }
+                if it.kind == crate::DocItemKind::Effect {
+                    for mb in &it.members {
+                        let op_fqn = format!("{}::{}::{}", m.path, it.name, mb.name);
+                        if op_fqn.ends_with(&suffix) {
+                            op_matches.push((m, it, mb));
+                        }
+                    }
+                }
             }
         }
-        if matches.len() == 1 {
+        if matches.len() == 1 && op_matches.is_empty() {
             return QueryOutcome::Ok(build_item_query(stdlib, matches[0].0, matches[0].1, full));
         }
-        if matches.len() > 1 {
+        if op_matches.len() == 1 && matches.is_empty() {
+            let (m, eff, mb) = op_matches[0];
+            return QueryOutcome::Ok(build_effect_op_query(
+                "stdlib",
+                fmt_location(stdlib, &m.file, mb.span, full),
+                m,
+                eff,
+                mb,
+                full,
+            ));
+        }
+        if matches.len() + op_matches.len() > 1 {
             let mut candidates: Vec<QueryBrief> = matches
                 .into_iter()
                 .map(|(m, it)| item_brief(m, it, None))
                 .collect();
+            for (m, eff, mb) in op_matches {
+                candidates.push(QueryBrief {
+                    fqn: format!("{}::{}::{}", m.path, eff.name, mb.name),
+                    kind: "effect_op",
+                    signature: mb.signature.clone(),
+                    location: None,
+                    summary: mb
+                        .doc
+                        .as_deref()
+                        .and_then(doc_summary)
+                        .map(one_line)
+                        .unwrap_or_default(),
+                });
+            }
             candidates.sort_by(|a, b| a.fqn.cmp(&b.fqn));
             return QueryOutcome::Ambiguous { candidates };
         }
@@ -1435,6 +1599,34 @@ pub fn project_list_rows(proj: &ProjectDocs) -> Vec<ListRow> {
                 location,
                 summary,
             });
+            if it.kind == DocItemKind::Effect {
+                for op in &it.members {
+                    let op_loc = if m.file.is_empty() {
+                        "-".to_string()
+                    } else {
+                        match proj.location_for(&m.file, op.span) {
+                            Some((line, _)) => one_line(&format!("{}:{line}", m.file)),
+                            None => "-".to_string(),
+                        }
+                    };
+                    let op_summary = op
+                        .doc
+                        .as_deref()
+                        .and_then(doc_summary)
+                        .map(one_line)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| "-".to_string());
+                    rows.push(ListRow {
+                        origin: "project",
+                        kind: "effect_op",
+                        module: one_line(&m.path),
+                        name: one_line(&format!("{}::{}", it.name, op.name)),
+                        signature: one_line(&op.signature),
+                        location: op_loc,
+                        summary: op_summary,
+                    });
+                }
+            }
         }
     }
     rows.sort_by(|a, b| {
@@ -1490,6 +1682,34 @@ pub fn list_rows(stdlib: &Stdlib) -> Vec<ListRow> {
                 location,
                 summary,
             });
+            if it.kind == crate::DocItemKind::Effect {
+                for mb in &it.members {
+                    let op_loc = if m.file.is_empty() {
+                        "-".to_string()
+                    } else {
+                        match stdlib.location_for(&m.file, mb.span) {
+                            Some((line, _)) => one_line(&format!("{}:{line}", m.file)),
+                            None => "-".to_string(),
+                        }
+                    };
+                    let op_sum = mb
+                        .doc
+                        .as_deref()
+                        .and_then(doc_summary)
+                        .map(one_line)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| "-".to_string());
+                    rows.push(ListRow {
+                        origin,
+                        kind: "effect_op",
+                        module: one_line(&m.path),
+                        name: one_line(&format!("{}::{}", it.name, mb.name)),
+                        signature: one_line(&mb.signature),
+                        location: op_loc,
+                        summary: op_sum,
+                    });
+                }
+            }
         }
     }
     rows.sort_by(|a, b| {

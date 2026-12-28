@@ -411,6 +411,9 @@ declare i64 @gob_clock_monotonic_ns()
 declare void @gob_clock_sleep_ms(i64)
 declare i32 @gob_shell_run(ptr readonly, ptr readonly, ptr, ptr, ptr, ptr, ptr, ptr)
 declare i32 @gob_shell_run_with(ptr readonly, ptr readonly, i32, ptr readonly, ptr readonly, ptr readonly, ptr readonly, i32, ptr readonly, ptr, ptr, ptr, ptr, ptr, ptr)
+declare i32 @gob_shell_stream_spawn(ptr readonly, ptr readonly, i32, ptr readonly, ptr readonly, ptr readonly, ptr readonly, i32, ptr readonly, ptr, ptr, ptr)
+declare i32 @gob_shell_stream_poll(i64, ptr, ptr, ptr, ptr, ptr)
+declare void @gob_shell_stream_stop(i64)
 declare void @gob_system_exit(i32) noreturn
 declare void @gob_sys_init_args(i32, ptr)
 declare ptr @gob_sys_args()
@@ -692,6 +695,20 @@ declare ptr @gob_regex_slice_utf8(ptr readonly, i64, i64)
             if slice_view_locals.contains(&(idx as u32)) {
                 let _ = writeln!(self.out, "  %slice_stk_{idx} = alloca [32 x i8], align 8");
             }
+        }
+        // Stack slots for passing fat `IrType::FnPtr` (`{ ptr, ptr }`) args across `EffectCall`
+        // (`i64`-packed effect dict thunks) without growing stack inside loops.
+        let mut max_effect_fn_args = 0usize;
+        for bb in &ir_fn.blocks {
+            for inst in &bb.insts {
+                if let IrInst::EffectCall { arg_tys, .. } = inst {
+                    let count = arg_tys.iter().filter(|&&t| t == IrType::FnPtr).count();
+                    max_effect_fn_args = max_effect_fn_args.max(count);
+                }
+            }
+        }
+        for i in 0..max_effect_fn_args {
+            let _ = writeln!(self.out, "  %_eff_fn_arg_{i} = alloca {{ ptr, ptr }}, align 8");
         }
 
         // Store parameters into their local slots; zero-initialize non-param slots.
@@ -5238,12 +5255,22 @@ declare ptr @gob_regex_slice_utf8(ptr readonly, i64, i64)
                 let _ = writeln!(self.out, "  {ep_ptr} = load ptr, ptr {ep_slot}");
                 let _ = writeln!(self.out, "  {ep_i64} = ptrtoint ptr {ep_ptr} to i64");
                 let mut call_args = vec![format!("i64 {ep_i64}")];
+                let mut fn_arg_slot = 0usize;
                 for (&a, &aty) in args.iter().zip(arg_tys.iter()) {
                     if aty == IrType::Unit {
                         continue;
                     }
                     let av = self.load_local(ir_fn, a);
-                    let p = self.pack_to_i64(&av, aty);
+                    let p = if aty == IrType::FnPtr {
+                        let slot = format!("%_eff_fn_arg_{fn_arg_slot}");
+                        fn_arg_slot += 1;
+                        let _ = writeln!(self.out, "  store {{ ptr, ptr }} {av}, ptr {slot}");
+                        let t = self.tmp();
+                        let _ = writeln!(self.out, "  {t} = ptrtoint ptr {slot} to i64");
+                        t
+                    } else {
+                        self.pack_to_i64(&av, aty)
+                    };
                     call_args.push(format!("i64 {p}"));
                 }
                 let fp_slot = self.tmp();
@@ -6640,6 +6667,122 @@ declare ptr @gob_regex_slice_utf8(ptr readonly, i64, i64)
                     self.store_local(ir_fn, d, &ep);
                 }
             }
+            HostOp::ShellStreamSpawn => {
+                let ohandle = self.tmp();
+                let okind = self.tmp();
+                let omsg = self.tmp();
+                let _ = writeln!(self.out, "  {ohandle} = alloca i64, align 8");
+                let _ = writeln!(self.out, "  store i64 0, ptr {ohandle}");
+                let _ = writeln!(self.out, "  {okind} = alloca i32, align 4");
+                let _ = writeln!(self.out, "  store i32 9, ptr {okind}");
+                let _ = writeln!(self.out, "  {omsg} = alloca ptr, align 8");
+                let _ = writeln!(self.out, "  store ptr null, ptr {omsg}");
+                let prog = self.load_local(ir_fn, args[0]);
+                let av = self.load_local(ir_fn, args[1]);
+                let has_cwd = self.load_local(ir_fn, args[2]);
+                let cwd = self.load_local(ir_fn, args[3]);
+                let ek = self.load_local(ir_fn, args[4]);
+                let ev = self.load_local(ir_fn, args[5]);
+                let er = self.load_local(ir_fn, args[6]);
+                let has_si = self.load_local(ir_fn, args[7]);
+                let si = self.load_local(ir_fn, args[8]);
+                let tag = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {tag} = call i32 @gob_shell_stream_spawn(ptr {prog}, ptr {av}, i32 {has_cwd}, ptr {cwd}, ptr {ek}, ptr {ev}, ptr {er}, i32 {has_si}, ptr {si}, ptr {ohandle}, ptr {okind}, ptr {omsg})"
+                );
+                let eid = aux_enum_id.expect("Result[i64, (ErrorKind, String)] enum");
+                let sz = self.layouts.enums[eid.0 as usize].max_size;
+                let ep = self.tmp();
+                let _ = writeln!(self.out, "  {ep} = call ptr @gob_alloc(i64 {sz})");
+                let _ = writeln!(self.out, "  store i64 1, ptr {ep}");
+                let tag64 = self.tmp();
+                let _ = writeln!(self.out, "  {tag64} = zext i32 {tag} to i64");
+                let tp = self.tmp();
+                let _ = writeln!(self.out, "  {tp} = getelementptr i8, ptr {ep}, i64 8");
+                let _ = writeln!(self.out, "  store i64 {tag64}, ptr {tp}");
+                let is_ok = self.tmp();
+                let ok_lbl = self.label("shell_spawn_ok");
+                let err_lbl = self.label("shell_spawn_err");
+                let done_lbl = self.label("shell_spawn_done");
+                let _ = writeln!(self.out, "  {is_ok} = icmp eq i32 {tag}, 0");
+                let _ = writeln!(
+                    self.out,
+                    "  br i1 {is_ok}, label %{ok_lbl}, label %{err_lbl}"
+                );
+                let _ = writeln!(self.out, "{ok_lbl}:");
+                let hv = self.tmp();
+                let _ = writeln!(self.out, "  {hv} = load i64, ptr {ohandle}");
+                self.store_mem_at(&ep, NATIVE_HDR_SIZE, IrType::I64, &hv);
+                let _ = writeln!(self.out, "  br label %{done_lbl}");
+                let _ = writeln!(self.out, "{err_lbl}:");
+                let eptr = self.tmp();
+                let _ = writeln!(self.out, "  {eptr} = load ptr, ptr {omsg}");
+                self.emit_store_fs_raw_err(eid, &ep, &okind, &eptr);
+                let _ = writeln!(self.out, "  br label %{done_lbl}");
+                let _ = writeln!(self.out, "{done_lbl}:");
+                if let Some(d) = dst {
+                    self.store_local(ir_fn, d, &ep);
+                }
+            }
+            HostOp::ShellStreamPoll => {
+                let ovec = self.tmp();
+                let ohas = self.tmp();
+                let ocode = self.tmp();
+                let okind = self.tmp();
+                let omsg = self.tmp();
+                let _ = writeln!(self.out, "  {ovec} = alloca ptr, align 8");
+                let _ = writeln!(self.out, "  store ptr null, ptr {ovec}");
+                let _ = writeln!(self.out, "  {ohas} = alloca i32, align 4");
+                let _ = writeln!(self.out, "  store i32 0, ptr {ohas}");
+                let _ = writeln!(self.out, "  {ocode} = alloca i32, align 4");
+                let _ = writeln!(self.out, "  store i32 0, ptr {ocode}");
+                let _ = writeln!(self.out, "  {okind} = alloca i32, align 4");
+                let _ = writeln!(self.out, "  store i32 9, ptr {okind}");
+                let _ = writeln!(self.out, "  {omsg} = alloca ptr, align 8");
+                let _ = writeln!(self.out, "  store ptr null, ptr {omsg}");
+                let handle = self.load_as_i64(ir_fn, args[0]);
+                let tag = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {tag} = call i32 @gob_shell_stream_poll(i64 {handle}, ptr {ovec}, ptr {ohas}, ptr {ocode}, ptr {okind}, ptr {omsg})"
+                );
+                let sid = aux_struct_id.expect("ShellStreamPoll struct");
+                let nl = self.layouts.structs[sid.0 as usize].clone();
+                let sp = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {sp} = call noalias ptr @gob_alloc_uninit(i64 {})",
+                    nl.total_size
+                );
+                let _ = writeln!(self.out, "  store i64 1, ptr {sp}");
+                let szp = self.tmp();
+                let _ = writeln!(self.out, "  {szp} = getelementptr i8, ptr {sp}, i64 8");
+                let _ = writeln!(self.out, "  store i64 {}, ptr {szp}", nl.total_size);
+                let vv = self.tmp();
+                let hv = self.tmp();
+                let cv = self.tmp();
+                let kv = self.tmp();
+                let mv = self.tmp();
+                let _ = writeln!(self.out, "  {vv} = load ptr, ptr {ovec}");
+                let _ = writeln!(self.out, "  {hv} = load i32, ptr {ohas}");
+                let _ = writeln!(self.out, "  {cv} = load i32, ptr {ocode}");
+                let _ = writeln!(self.out, "  {kv} = load i32, ptr {okind}");
+                let _ = writeln!(self.out, "  {mv} = load ptr, ptr {omsg}");
+                self.store_mem_at(&sp, nl.field_offsets[0], IrType::I32, &tag);
+                self.store_mem_at(&sp, nl.field_offsets[1], IrType::VecPtr, &vv);
+                self.store_mem_at(&sp, nl.field_offsets[2], IrType::I32, &hv);
+                self.store_mem_at(&sp, nl.field_offsets[3], IrType::I32, &cv);
+                self.store_mem_at(&sp, nl.field_offsets[4], IrType::I32, &kv);
+                self.store_mem_at(&sp, nl.field_offsets[5], IrType::StringPtr, &mv);
+                if let Some(d) = dst {
+                    self.store_local(ir_fn, d, &sp);
+                }
+            }
+            HostOp::ShellStreamStop => {
+                let handle = self.load_as_i64(ir_fn, args[0]);
+                let _ = writeln!(self.out, "  call void @gob_shell_stream_stop(i64 {handle})");
+            }
             HostOp::SystemExit => {
                 let code = self.load_local(ir_fn, args[0]);
                 let _ = writeln!(self.out, "  call void @gob_system_exit(i32 {code})");
@@ -6823,9 +6966,23 @@ declare ptr @gob_regex_slice_utf8(ptr readonly, i64, i64)
         self.out.push_str("entry:\n");
         let mut call_args = Vec::with_capacity(non_unit.len());
         for (i, &ty) in non_unit.iter().enumerate() {
-            let u = self.unpack_from_i64(&format!("%a{i}"), ty);
+            let u = if ty == IrType::FnPtr {
+                let p = self.tmp();
+                let v = self.tmp();
+                let _ = writeln!(self.out, "  {p} = inttoptr i64 %a{i} to ptr");
+                let _ = writeln!(self.out, "  {v} = load {{ ptr, ptr }}, ptr {p}");
+                v
+            } else {
+                self.unpack_from_i64(&format!("%a{i}"), ty)
+            };
             if retain_params && is_rc_or_inline_array(ty) {
-                let _ = writeln!(self.out, "  call void @gob_rc_inc(ptr {u})");
+                if ty == IrType::FnPtr {
+                    let env = self.tmp();
+                    let _ = writeln!(self.out, "  {env} = extractvalue {{ ptr, ptr }} {u}, 1");
+                    let _ = writeln!(self.out, "  call void @gob_rc_inc(ptr {env})");
+                } else {
+                    let _ = writeln!(self.out, "  call void @gob_rc_inc(ptr {u})");
+                }
             }
             call_args.push(format!("{} {u}", llvm_ty(ty)));
         }

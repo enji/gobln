@@ -299,6 +299,8 @@ struct ModuleLowerer {
     path_sid: Option<StructId>,
     error_kind_eid: Option<EnumId>,
     file_type_eid: Option<EnumId>,
+    shell_event_eid: Option<EnumId>,
+    shell_stream_sid: Option<StructId>,
     /// Pure, contract-free, non-recursive user functions eligible for direct alpha-renamed inlining inside fused loops.
     inlineable_fns: HashMap<gobln_typeck::FnId, TypedFn>,
 }
@@ -312,6 +314,7 @@ impl ModuleLowerer {
         let mut dir_entry_sid = None;
         let mut metadata_sid = None;
         let mut path_sid = None;
+        let mut shell_stream_sid = None;
         for s in &program.structs {
             let sid = StructId(s.id.0 as u32);
             match s.name.as_str() {
@@ -321,6 +324,7 @@ impl ModuleLowerer {
                 "DirEntry" => dir_entry_sid = Some(sid),
                 "Metadata" => metadata_sid = Some(sid),
                 "Path" => path_sid = Some(sid),
+                "ShellStream" => shell_stream_sid = Some(sid),
                 _ => {}
             }
             structs.push(StructLayout {
@@ -336,11 +340,13 @@ impl ModuleLowerer {
         let mut enum_unit_only = Vec::with_capacity(program.enums.len());
         let mut error_kind_eid = None;
         let mut file_type_eid = None;
+        let mut shell_event_eid = None;
         for e in &program.enums {
             let eid = EnumId(e.id.0 as u32);
             match e.name.as_str() {
                 "ErrorKind" => error_kind_eid = Some(eid),
                 "FileType" => file_type_eid = Some(eid),
+                "ShellEvent" => shell_event_eid = Some(eid),
                 _ => {}
             }
             let is_unit_only = e
@@ -386,6 +392,8 @@ impl ModuleLowerer {
             path_sid,
             error_kind_eid,
             file_type_eid,
+            shell_event_eid,
+            shell_stream_sid,
             inlineable_fns: program
                 .functions
                 .iter()
@@ -1110,7 +1118,7 @@ impl ModuleLowerer {
                 let error_kind_eid = self
                     .error_kind_eid
                     .expect("ErrorKind enum must exist when Shell effect is used");
-                vec![
+                let mut ops = vec![
                     self.make_shell_run_host_op_fn(
                         "__gob_host_Shell_run",
                         co_sid,
@@ -1124,7 +1132,27 @@ impl ModuleLowerer {
                         io_err_sid,
                         error_kind_eid,
                     ),
-                ]
+                ];
+                if let (Some(event_eid), Some(stream_sid)) =
+                    (self.shell_event_eid, self.shell_stream_sid)
+                {
+                    ops.push(self.make_shell_open_host_op_fn(
+                        "__gob_host_Shell_open",
+                        opts_sid,
+                        stream_sid,
+                        io_err_sid,
+                        error_kind_eid,
+                    ));
+                    ops.push(self.make_shell_poll_host_op_fn(
+                        "__gob_host_Shell_poll",
+                        stream_sid,
+                        event_eid,
+                        io_err_sid,
+                        error_kind_eid,
+                    ));
+                    ops.push(self.make_shell_stop_host_op_fn("__gob_host_Shell_stop", stream_sid));
+                }
+                ops
             }
             "Async" => vec![self.make_host_op_fn(
                 "__gob_host_Async_yield_now",
@@ -1264,6 +1292,7 @@ impl ModuleLowerer {
         });
         id
     }
+
 
     /// Synthesizes `__gob_host_Shell_run_with`: unpacks `CmdOptions` into flat host args
     /// (`has_cwd, cwd, env_keys, env_vals, env_remove, has_stdin, stdin`) so runtimes never
@@ -1622,6 +1651,408 @@ impl ModuleLowerer {
         });
         id
     }
+
+    /// Synthesizes `__gob_host_Shell_open`: unpacks `CmdOptions`, calls `HostOp::ShellStreamSpawn`,
+    /// and returns `Result[ShellStream, IoError]`.
+    fn make_shell_open_host_op_fn(
+        &mut self,
+        name: &str,
+        opts_sid: StructId,
+        stream_sid: StructId,
+        io_err_sid: StructId,
+        error_kind_eid: EnumId,
+    ) -> FuncId {
+        let err_kind_ty = IrType::EnumScalar(error_kind_eid);
+        let opt_str_eid = self.intern_option_enum(IrType::StringPtr);
+        let opt_str_ty = IrType::EnumPtr(opt_str_eid);
+        let pair_sid = self.intern_tuple_struct(&[IrType::StringPtr, IrType::StringPtr]);
+        let raw_err_sid = self.intern_tuple_struct(&[err_kind_ty, IrType::StringPtr]);
+        let spawn_eid = self.intern_result_enum(IrType::I64, IrType::StructPtr(raw_err_sid));
+        let out_eid = self.intern_result_enum(IrType::StructPtr(stream_sid), IrType::StructPtr(io_err_sid));
+        let empty_str_id = self.intern_string("");
+        let id = self.alloc_extra_func_id();
+
+        let opts_ty = IrType::StructPtr(opts_sid);
+        let mut locals = vec![IrType::I32, IrType::StringPtr, IrType::VecPtr, opts_ty];
+        let params = vec![
+            (LocalId(0), IrType::I32, Ownership::Borrowed),
+            (LocalId(1), IrType::StringPtr, Ownership::Owned),
+            (LocalId(2), IrType::VecPtr, Ownership::Owned),
+            (LocalId(3), opts_ty, Ownership::Owned),
+        ];
+        let mut alloc_local = |ty: IrType| {
+            let lid = LocalId(locals.len() as u32);
+            locals.push(ty);
+            lid
+        };
+
+        let cwd_opt = alloc_local(opt_str_ty);
+        let cwd_tag = alloc_local(IrType::I32);
+        let some_i32 = alloc_local(IrType::I32);
+        let cwd_is_some = alloc_local(IrType::Bool);
+        let has_cwd = alloc_local(IrType::I32);
+        let cwd_str = alloc_local(IrType::StringPtr);
+        let env_pairs = alloc_local(IrType::VecPtr);
+        let env_len = alloc_local(IrType::I64);
+        let env_keys = alloc_local(IrType::VecPtr);
+        let env_vals = alloc_local(IrType::VecPtr);
+        let idx = alloc_local(IrType::I64);
+        let one_i64 = alloc_local(IrType::I64);
+        let cond = alloc_local(IrType::Bool);
+        let pair = alloc_local(IrType::StructPtr(pair_sid));
+        let k_str = alloc_local(IrType::StringPtr);
+        let v_str = alloc_local(IrType::StringPtr);
+        let env_remove = alloc_local(IrType::VecPtr);
+        let stdin_opt = alloc_local(opt_str_ty);
+        let stdin_tag = alloc_local(IrType::I32);
+        let stdin_is_some = alloc_local(IrType::Bool);
+        let has_stdin = alloc_local(IrType::I32);
+        let stdin_str = alloc_local(IrType::StringPtr);
+        let spawn_res = alloc_local(IrType::EnumPtr(spawn_eid));
+        let spawn_tag = alloc_local(IrType::I32);
+        let zero_i32 = alloc_local(IrType::I32);
+        let spawn_ok = alloc_local(IrType::Bool);
+        let handle = alloc_local(IrType::I64);
+        let stream_val = alloc_local(IrType::StructPtr(stream_sid));
+        let raw_err = alloc_local(IrType::StructPtr(raw_err_sid));
+        let err_kind = alloc_local(err_kind_ty);
+        let err_msg = alloc_local(IrType::StringPtr);
+        let io_err = alloc_local(IrType::StructPtr(io_err_sid));
+        let ret_val = alloc_local(IrType::EnumPtr(out_eid));
+
+        let bb0 = BasicBlock {
+            id: BlockId(0),
+            insts: vec![
+                IrInst::StructGet { dst: cwd_opt, base: LocalId(3), struct_id: opts_sid, field_idx: 0 },
+                IrInst::EnumTag { dst: cwd_tag, enum_id: opt_str_eid, base: cwd_opt },
+                IrInst::ConstI32 { dst: some_i32, val: OPTION_TAG_SOME as i32 },
+                IrInst::BinOp { dst: cwd_is_some, op: IrBinOp::Eq, operand_ty: IrType::I32, lhs: cwd_tag, rhs: some_i32 },
+            ],
+            inst_locs: Vec::new(),
+            term: Terminator::Branch { cond: cwd_is_some, then_bb: BlockId(1), else_bb: BlockId(2) },
+        };
+        let bb1 = BasicBlock {
+            id: BlockId(1),
+            insts: vec![
+                IrInst::ConstI32 { dst: has_cwd, val: 1 },
+                IrInst::EnumPayloadGet { dst: cwd_str, base: cwd_opt, enum_id: opt_str_eid, tag: OPTION_TAG_SOME, field_idx: 0 },
+            ],
+            inst_locs: Vec::new(),
+            term: Terminator::Jump { target: BlockId(3) },
+        };
+        let bb2 = BasicBlock {
+            id: BlockId(2),
+            insts: vec![
+                IrInst::ConstI32 { dst: has_cwd, val: 0 },
+                IrInst::ConstStr { dst: cwd_str, str_id: empty_str_id },
+            ],
+            inst_locs: Vec::new(),
+            term: Terminator::Jump { target: BlockId(3) },
+        };
+        let bb3 = BasicBlock {
+            id: BlockId(3),
+            insts: vec![
+                IrInst::StructGet { dst: env_pairs, base: LocalId(3), struct_id: opts_sid, field_idx: 1 },
+                IrInst::VecLen { dst: env_len, vec: env_pairs },
+                IrInst::VecNew { dst: env_keys, elem_ty: IrType::StringPtr },
+                IrInst::VecNew { dst: env_vals, elem_ty: IrType::StringPtr },
+                IrInst::ConstI64 { dst: idx, val: 0 },
+                IrInst::ConstI64 { dst: one_i64, val: 1 },
+            ],
+            inst_locs: Vec::new(),
+            term: Terminator::Jump { target: BlockId(4) },
+        };
+        let bb4 = BasicBlock {
+            id: BlockId(4),
+            insts: vec![IrInst::BinOp { dst: cond, op: IrBinOp::Lt, operand_ty: IrType::I64, lhs: idx, rhs: env_len }],
+            inst_locs: Vec::new(),
+            term: Terminator::Branch { cond, then_bb: BlockId(5), else_bb: BlockId(6) },
+        };
+        let bb5 = BasicBlock {
+            id: BlockId(5),
+            insts: vec![
+                IrInst::VecGetRaw { dst: pair, vec: env_pairs, index: idx, index_ty: IrType::I64, elem_ty: IrType::StructPtr(pair_sid) },
+                IrInst::StructGet { dst: k_str, base: pair, struct_id: pair_sid, field_idx: 0 },
+                IrInst::StructGet { dst: v_str, base: pair, struct_id: pair_sid, field_idx: 1 },
+                IrInst::VecPush { dst: env_keys, vec: env_keys, val: k_str, elem_ty: IrType::StringPtr },
+                IrInst::VecPush { dst: env_vals, vec: env_vals, val: v_str, elem_ty: IrType::StringPtr },
+                IrInst::BinOp { dst: idx, op: IrBinOp::Add, operand_ty: IrType::I64, lhs: idx, rhs: one_i64 },
+            ],
+            inst_locs: Vec::new(),
+            term: Terminator::Jump { target: BlockId(4) },
+        };
+        let bb6 = BasicBlock {
+            id: BlockId(6),
+            insts: vec![
+                IrInst::StructGet { dst: env_remove, base: LocalId(3), struct_id: opts_sid, field_idx: 2 },
+                IrInst::StructGet { dst: stdin_opt, base: LocalId(3), struct_id: opts_sid, field_idx: 3 },
+                IrInst::EnumTag { dst: stdin_tag, enum_id: opt_str_eid, base: stdin_opt },
+                IrInst::BinOp { dst: stdin_is_some, op: IrBinOp::Eq, operand_ty: IrType::I32, lhs: stdin_tag, rhs: some_i32 },
+            ],
+            inst_locs: Vec::new(),
+            term: Terminator::Branch { cond: stdin_is_some, then_bb: BlockId(7), else_bb: BlockId(8) },
+        };
+        let bb7 = BasicBlock {
+            id: BlockId(7),
+            insts: vec![
+                IrInst::ConstI32 { dst: has_stdin, val: 1 },
+                IrInst::EnumPayloadGet { dst: stdin_str, base: stdin_opt, enum_id: opt_str_eid, tag: OPTION_TAG_SOME, field_idx: 0 },
+            ],
+            inst_locs: Vec::new(),
+            term: Terminator::Jump { target: BlockId(9) },
+        };
+        let bb8 = BasicBlock {
+            id: BlockId(8),
+            insts: vec![
+                IrInst::ConstI32 { dst: has_stdin, val: 0 },
+                IrInst::ConstStr { dst: stdin_str, str_id: empty_str_id },
+            ],
+            inst_locs: Vec::new(),
+            term: Terminator::Jump { target: BlockId(9) },
+        };
+        let bb9 = BasicBlock {
+            id: BlockId(9),
+            insts: vec![
+                IrInst::HostCall {
+                    dst: Some(spawn_res),
+                    op: HostOp::ShellStreamSpawn,
+                    args: vec![LocalId(1), LocalId(2), has_cwd, cwd_str, env_keys, env_vals, env_remove, has_stdin, stdin_str],
+                    aux_enum_id: Some(spawn_eid),
+                    aux_struct_id: Some(raw_err_sid),
+                },
+                IrInst::EnumTag { dst: spawn_tag, enum_id: spawn_eid, base: spawn_res },
+                IrInst::ConstI32 { dst: zero_i32, val: RESULT_TAG_OK as i32 },
+                IrInst::BinOp { dst: spawn_ok, op: IrBinOp::Eq, operand_ty: IrType::I32, lhs: spawn_tag, rhs: zero_i32 },
+            ],
+            inst_locs: Vec::new(),
+            term: Terminator::Branch { cond: spawn_ok, then_bb: BlockId(10), else_bb: BlockId(11) },
+        };
+        let bb10 = BasicBlock {
+            id: BlockId(10),
+            insts: vec![
+                IrInst::EnumPayloadGet { dst: handle, base: spawn_res, enum_id: spawn_eid, tag: RESULT_TAG_OK, field_idx: 0 },
+                IrInst::StructNew { dst: stream_val, struct_id: stream_sid, fields: vec![handle] },
+                IrInst::EnumNew { dst: ret_val, enum_id: out_eid, tag: RESULT_TAG_OK, payloads: vec![stream_val] },
+            ],
+            inst_locs: Vec::new(),
+            term: Terminator::Return { value: Some(ret_val) },
+        };
+        let bb11 = BasicBlock {
+            id: BlockId(11),
+            insts: vec![
+                IrInst::EnumPayloadGet { dst: raw_err, base: spawn_res, enum_id: spawn_eid, tag: RESULT_TAG_ERR, field_idx: 0 },
+                IrInst::StructGet { dst: err_kind, base: raw_err, struct_id: raw_err_sid, field_idx: 0 },
+                IrInst::StructGet { dst: err_msg, base: raw_err, struct_id: raw_err_sid, field_idx: 1 },
+                IrInst::StructNew { dst: io_err, struct_id: io_err_sid, fields: vec![err_kind, err_msg] },
+                IrInst::EnumNew { dst: ret_val, enum_id: out_eid, tag: RESULT_TAG_ERR, payloads: vec![io_err] },
+            ],
+            inst_locs: Vec::new(),
+            term: Terminator::Return { value: Some(ret_val) },
+        };
+
+        self.extra_functions.push(IrFunction {
+            id,
+            name: name.to_string(),
+            params,
+            ret_type: IrType::EnumPtr(out_eid),
+            locals,
+            blocks: vec![bb0, bb1, bb2, bb3, bb4, bb5, bb6, bb7, bb8, bb9, bb10, bb11],
+            effects: FnEffectFlags::empty(),
+        });
+        id
+    }
+
+    /// Synthesizes `__gob_host_Shell_poll`: calls `HostOp::ShellStreamPoll` and constructs
+    /// `ShellEvent::{Stdout(Vec[u8]), Stderr(Vec[u8]), Eof(Option[i32]), Err(IoError)}`.
+    fn make_shell_poll_host_op_fn(
+        &mut self,
+        name: &str,
+        stream_sid: StructId,
+        event_eid: EnumId,
+        io_err_sid: StructId,
+        error_kind_eid: EnumId,
+    ) -> FuncId {
+        let err_kind_ty = IrType::EnumScalar(error_kind_eid);
+        let opt_i32_eid = self.intern_option_enum(IrType::I32);
+        let opt_i32_ty = IrType::EnumPtr(opt_i32_eid);
+        let poll_sid = self.intern_tuple_struct(&[
+            IrType::I32,       // 0: tag (0=stdout, 1=stderr, 2=eof, 3=err)
+            IrType::VecPtr,    // 1: chunk Vec[u8] (elem_size=1) or null
+            IrType::I32,       // 2: has_code
+            IrType::I32,       // 3: code
+            err_kind_ty,       // 4: err_kind
+            IrType::StringPtr, // 5: err_msg or null
+        ]);
+        let id = self.alloc_extra_func_id();
+        let stream_ty = IrType::StructPtr(stream_sid);
+        let event_ty = IrType::EnumPtr(event_eid);
+        let mut locals = vec![IrType::I32, stream_ty];
+        let params = vec![
+            (LocalId(0), IrType::I32, Ownership::Borrowed),
+            (LocalId(1), stream_ty, Ownership::Owned),
+        ];
+        let mut alloc_local = |ty: IrType| {
+            let lid = LocalId(locals.len() as u32);
+            locals.push(ty);
+            lid
+        };
+        let handle = alloc_local(IrType::I64);
+        let poll_res = alloc_local(IrType::StructPtr(poll_sid));
+        let poll_tag = alloc_local(IrType::I32);
+        let zero_i32 = alloc_local(IrType::I32);
+        let one_i32 = alloc_local(IrType::I32);
+        let two_i32 = alloc_local(IrType::I32);
+        let is_stdout = alloc_local(IrType::Bool);
+        let is_stderr = alloc_local(IrType::Bool);
+        let is_eof = alloc_local(IrType::Bool);
+        let vec_chunk = alloc_local(IrType::VecPtr);
+        let has_code = alloc_local(IrType::I32);
+        let has_code_b = alloc_local(IrType::Bool);
+        let code_val = alloc_local(IrType::I32);
+        let opt_code = alloc_local(opt_i32_ty);
+        let err_kind = alloc_local(err_kind_ty);
+        let err_msg = alloc_local(IrType::StringPtr);
+        let io_err = alloc_local(IrType::StructPtr(io_err_sid));
+        let ret_val = alloc_local(event_ty);
+
+        let bb0 = BasicBlock {
+            id: BlockId(0),
+            insts: vec![
+                IrInst::StructGet { dst: handle, base: LocalId(1), struct_id: stream_sid, field_idx: 0 },
+                IrInst::HostCall {
+                    dst: Some(poll_res),
+                    op: HostOp::ShellStreamPoll,
+                    args: vec![handle],
+                    aux_enum_id: None,
+                    aux_struct_id: Some(poll_sid),
+                },
+                IrInst::StructGet { dst: poll_tag, base: poll_res, struct_id: poll_sid, field_idx: 0 },
+                IrInst::ConstI32 { dst: zero_i32, val: 0 },
+                IrInst::ConstI32 { dst: one_i32, val: 1 },
+                IrInst::ConstI32 { dst: two_i32, val: 2 },
+                IrInst::BinOp { dst: is_stdout, op: IrBinOp::Eq, operand_ty: IrType::I32, lhs: poll_tag, rhs: zero_i32 },
+            ],
+            inst_locs: Vec::new(),
+            term: Terminator::Branch { cond: is_stdout, then_bb: BlockId(1), else_bb: BlockId(2) },
+        };
+        let bb1 = BasicBlock {
+            id: BlockId(1),
+            insts: vec![
+                IrInst::StructGet { dst: vec_chunk, base: poll_res, struct_id: poll_sid, field_idx: 1 },
+                IrInst::EnumNew { dst: ret_val, enum_id: event_eid, tag: 0, payloads: vec![vec_chunk] },
+            ],
+            inst_locs: Vec::new(),
+            term: Terminator::Return { value: Some(ret_val) },
+        };
+        let bb2 = BasicBlock {
+            id: BlockId(2),
+            insts: vec![IrInst::BinOp { dst: is_stderr, op: IrBinOp::Eq, operand_ty: IrType::I32, lhs: poll_tag, rhs: one_i32 }],
+            inst_locs: Vec::new(),
+            term: Terminator::Branch { cond: is_stderr, then_bb: BlockId(3), else_bb: BlockId(4) },
+        };
+        let bb3 = BasicBlock {
+            id: BlockId(3),
+            insts: vec![
+                IrInst::StructGet { dst: vec_chunk, base: poll_res, struct_id: poll_sid, field_idx: 1 },
+                IrInst::EnumNew { dst: ret_val, enum_id: event_eid, tag: 1, payloads: vec![vec_chunk] },
+            ],
+            inst_locs: Vec::new(),
+            term: Terminator::Return { value: Some(ret_val) },
+        };
+        let bb4 = BasicBlock {
+            id: BlockId(4),
+            insts: vec![IrInst::BinOp { dst: is_eof, op: IrBinOp::Eq, operand_ty: IrType::I32, lhs: poll_tag, rhs: two_i32 }],
+            inst_locs: Vec::new(),
+            term: Terminator::Branch { cond: is_eof, then_bb: BlockId(5), else_bb: BlockId(8) },
+        };
+        let bb5 = BasicBlock {
+            id: BlockId(5),
+            insts: vec![
+                IrInst::StructGet { dst: has_code, base: poll_res, struct_id: poll_sid, field_idx: 2 },
+                IrInst::BinOp { dst: has_code_b, op: IrBinOp::Ne, operand_ty: IrType::I32, lhs: has_code, rhs: zero_i32 },
+            ],
+            inst_locs: Vec::new(),
+            term: Terminator::Branch { cond: has_code_b, then_bb: BlockId(6), else_bb: BlockId(7) },
+        };
+        let bb6 = BasicBlock {
+            id: BlockId(6),
+            insts: vec![
+                IrInst::StructGet { dst: code_val, base: poll_res, struct_id: poll_sid, field_idx: 3 },
+                IrInst::EnumNew { dst: opt_code, enum_id: opt_i32_eid, tag: OPTION_TAG_SOME, payloads: vec![code_val] },
+                IrInst::EnumNew { dst: ret_val, enum_id: event_eid, tag: 2, payloads: vec![opt_code] },
+            ],
+            inst_locs: Vec::new(),
+            term: Terminator::Return { value: Some(ret_val) },
+        };
+        let bb7 = BasicBlock {
+            id: BlockId(7),
+            insts: vec![
+                IrInst::EnumNew { dst: opt_code, enum_id: opt_i32_eid, tag: OPTION_TAG_NONE, payloads: vec![] },
+                IrInst::EnumNew { dst: ret_val, enum_id: event_eid, tag: 2, payloads: vec![opt_code] },
+            ],
+            inst_locs: Vec::new(),
+            term: Terminator::Return { value: Some(ret_val) },
+        };
+        let bb8 = BasicBlock {
+            id: BlockId(8),
+            insts: vec![
+                IrInst::StructGet { dst: err_kind, base: poll_res, struct_id: poll_sid, field_idx: 4 },
+                IrInst::StructGet { dst: err_msg, base: poll_res, struct_id: poll_sid, field_idx: 5 },
+                IrInst::StructNew { dst: io_err, struct_id: io_err_sid, fields: vec![err_kind, err_msg] },
+                IrInst::EnumNew { dst: ret_val, enum_id: event_eid, tag: 3, payloads: vec![io_err] },
+            ],
+            inst_locs: Vec::new(),
+            term: Terminator::Return { value: Some(ret_val) },
+        };
+
+        self.extra_functions.push(IrFunction {
+            id,
+            name: name.to_string(),
+            params,
+            ret_type: event_ty,
+            locals,
+            blocks: vec![bb0, bb1, bb2, bb3, bb4, bb5, bb6, bb7, bb8],
+            effects: FnEffectFlags::empty(),
+        });
+        id
+    }
+
+    /// Synthesizes `__gob_host_Shell_stop`: extracts `stream.id` and calls `HostOp::ShellStreamStop`.
+    fn make_shell_stop_host_op_fn(&mut self, name: &str, stream_sid: StructId) -> FuncId {
+        let id = self.alloc_extra_func_id();
+        let stream_ty = IrType::StructPtr(stream_sid);
+        let locals = vec![IrType::I32, stream_ty, IrType::I64];
+        let params = vec![
+            (LocalId(0), IrType::I32, Ownership::Borrowed),
+            (LocalId(1), stream_ty, Ownership::Owned),
+        ];
+        let bb0 = BasicBlock {
+            id: BlockId(0),
+            insts: vec![
+                IrInst::StructGet { dst: LocalId(2), base: LocalId(1), struct_id: stream_sid, field_idx: 0 },
+                IrInst::HostCall {
+                    dst: None,
+                    op: HostOp::ShellStreamStop,
+                    args: vec![LocalId(2)],
+                    aux_enum_id: None,
+                    aux_struct_id: None,
+                },
+            ],
+            inst_locs: Vec::new(),
+            term: Terminator::Return { value: None },
+        };
+        self.extra_functions.push(IrFunction {
+            id,
+            name: name.to_string(),
+            params,
+            ret_type: IrType::Unit,
+            locals,
+            blocks: vec![bb0],
+            effects: FnEffectFlags::empty(),
+        });
+        id
+    }
+
 
     #[allow(clippy::too_many_arguments)]
     fn append_shell_result_blocks(
