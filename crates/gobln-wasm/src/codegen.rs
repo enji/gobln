@@ -8,10 +8,10 @@ use gobln_ir::{
     RcKind, SourceLocId, StructId, Terminator,
 };
 use wasm_encoder::{
-    BlockType, CodeSection, ConstExpr, DataSection, ElementSection, Elements, EntityType,
-    ExportKind, ExportSection, Function, FunctionSection, GlobalSection, GlobalType, ImportSection,
-    Instruction, MemArg, MemorySection, MemoryType, Module, NameMap, NameSection, RefType,
-    TableSection, TableType, TypeSection, ValType,
+    BlockType, CodeSection, ConstExpr, CustomSection, DataSection, ElementSection, Elements,
+    EntityType, ExportKind, ExportSection, Function, FunctionSection, GlobalSection, GlobalType,
+    ImportSection, Instruction, MemArg, MemorySection, MemoryType, Module, NameMap, NameSection,
+    RefType, TableSection, TableType, TypeSection, ValType,
 };
 
 use crate::bigint_rt::{
@@ -3221,6 +3221,12 @@ impl<'a> WasmEmitter<'a> {
         }
         name_section.functions(&func_names);
         module.section(&name_section);
+
+        // 12. Custom `gobln_abi` Section (lightweight ABI compatibility tag)
+        module.section(&CustomSection {
+            name: Cow::Borrowed("gobln_abi"),
+            data: Cow::Borrowed(b"wasi-abi-v3"),
+        });
 
         module.finish()
     }

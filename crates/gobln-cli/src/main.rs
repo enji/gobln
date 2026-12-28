@@ -24,7 +24,10 @@ use native::{
     run_native_binary_with_args, run_native_tests,
 };
 use query::{QueryArgs, run_query_command};
-use runner::{compile_cached, run_wasi_tests, run_wasi_wasm_with_args};
+use runner::{
+    ArtifactKind, compile_cached, detect_artifact_kind, run_wasi_artifact_with_args,
+    run_wasi_tests, run_wasi_wasm_with_args,
+};
 use scaffold::{scaffold_init, scaffold_new};
 
 #[derive(Parser)]
@@ -89,19 +92,24 @@ enum Command {
         #[arg(long, value_delimiter = ',')]
         export: Vec<String>,
     },
-    /// Compile (with source-hash caching) and execute a `.gob` file or project immediately.
+    /// Compile (with source-hash caching) and execute a `.gob` file or project, or run a prebuilt `.wasm`/`.cwasm` artifact.
+    ///
+    /// Direct `.wasm`/`.cwasm` execution grants `gobln_host` capabilities with current-user OS permissions for any imported ops.
     Run {
-        /// Input `.gob` script/source file (optional inside a project with `gob.toml` + `src/main.gob`).
+        /// Input `.gob` source, `.wasm` binary, or `.cwasm` precompiled module (optional inside a project with `gob.toml` + `src/main.gob`).
         input: Option<PathBuf>,
-        /// Execution target (`wasi`, `web`, or `native`; defaults to `gob.toml` or `wasi`).
+        /// Execution target (`wasi`, `web`, or `native`; defaults to `gob.toml` or `wasi`). Compile-only; rejected for `.wasm`/`.cwasm`.
         #[arg(long, value_enum)]
         target: Option<Target>,
         /// Diagnostic output format.
         #[arg(long, value_enum, default_value_t = ErrorFormat::Human)]
         error_format: ErrorFormat,
-        /// Bypass the on-disk source-hash artifact cache.
+        /// Bypass the on-disk source-hash artifact cache. Compile-only; rejected for `.wasm`/`.cwasm`.
         #[arg(long)]
         no_cache: bool,
+        /// Allow unsafe deserialization of a locally built, trusted Wasmtime `.cwasm` precompiled module.
+        #[arg(long)]
+        allow_precompiled: bool,
         /// Arguments forwarded to the executed Gobln program (`Sys.args()`).
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
@@ -411,12 +419,99 @@ fn main() -> ExitCode {
             target,
             error_format,
             no_cache,
+            allow_precompiled,
             args,
         } => {
             let (input, _) = match resolve_entry_input(input) {
                 Ok(res) => res,
                 Err(e) => {
                     eprintln!("error: {e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            let file_name = input.display().to_string();
+            let raw_bytes = match fs::read(&input) {
+                Ok(b) => b,
+                Err(e) => {
+                    eprintln!("failed to read `{file_name}`: {e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            let prog_args: &[String] = if args.first().map(String::as_str) == Some("--") {
+                &args[1..]
+            } else {
+                &args
+            };
+
+            let artifact_kind = detect_artifact_kind(&raw_bytes);
+            if artifact_kind != ArtifactKind::NotWasm {
+                if target.is_some() {
+                    eprintln!(
+                        "error: `--target` is compile-only and cannot be used with a prebuilt `.wasm`/`.cwasm` artifact"
+                    );
+                    return ExitCode::FAILURE;
+                }
+                if no_cache {
+                    eprintln!(
+                        "error: `--no-cache` is compile-only and cannot be used with a prebuilt `.wasm`/`.cwasm` artifact"
+                    );
+                    return ExitCode::FAILURE;
+                }
+                match artifact_kind {
+                    ArtifactKind::Wasm if allow_precompiled => {
+                        eprintln!(
+                            "error: `--allow-precompiled` is only for trusted Wasmtime `.cwasm` files (`.wasm` modules are validated safely without it)"
+                        );
+                        return ExitCode::FAILURE;
+                    }
+                    ArtifactKind::PrecompiledModule if !allow_precompiled => {
+                        eprintln!(
+                            "error: refusing to load precompiled `.cwasm` module `{file_name}` without `--allow-precompiled`; pass `--allow-precompiled` only for locally built, trusted `.cwasm` files"
+                        );
+                        return ExitCode::FAILURE;
+                    }
+                    ArtifactKind::PrecompiledComponent => {
+                        eprintln!(
+                            "error: WebAssembly Component binaries are not supported by `gob run`"
+                        );
+                        return ExitCode::FAILURE;
+                    }
+                    _ => {}
+                }
+                let mut wasi_args = Vec::with_capacity(1 + prog_args.len());
+                wasi_args.push(file_name);
+                wasi_args.extend(prog_args.iter().cloned());
+                return match run_wasi_artifact_with_args(&raw_bytes, &wasi_args, allow_precompiled)
+                {
+                    Ok(code) => ExitCode::from((code & 0xff) as u8),
+                    Err(e) => {
+                        eprintln!("runtime error: {e:#}");
+                        ExitCode::FAILURE
+                    }
+                };
+            }
+
+            let is_binary_ext = input
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("wasm") || e.eq_ignore_ascii_case("cwasm"));
+            if is_binary_ext {
+                eprintln!(
+                    "error: `{file_name}` is neither a valid WebAssembly binary (`\\0asm`) nor a Wasmtime precompiled `.cwasm` module"
+                );
+                return ExitCode::FAILURE;
+            }
+            if allow_precompiled {
+                eprintln!(
+                    "error: `--allow-precompiled` is only valid for trusted Wasmtime `.cwasm` files, not `.gob` source"
+                );
+                return ExitCode::FAILURE;
+            }
+
+            let source = match String::from_utf8(raw_bytes) {
+                Ok(s) => s,
+                Err(e) => {
+                    eprintln!("failed to read `{file_name}` as UTF-8: {e}");
                     return ExitCode::FAILURE;
                 }
             };
@@ -428,23 +523,8 @@ fn main() -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             };
-
-            let file_name = input.display().to_string();
-            let source = match fs::read_to_string(&input) {
-                Ok(s) => s,
-                Err(e) => {
-                    eprintln!("failed to read `{file_name}`: {e}");
-                    return ExitCode::FAILURE;
-                }
-            };
-
             let cache_path = (!no_cache && stdlib_dir_override().is_none())
                 .then(|| default_cache_dir(&start_dir));
-            let prog_args: &[String] = if args.first().map(String::as_str) == Some("--") {
-                &args[1..]
-            } else {
-                &args
-            };
 
             match resolved.target {
                 Target::Wasi => {

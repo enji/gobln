@@ -17,7 +17,7 @@ use gobln_syntax::{Diagnostic, parse_source, parse_stdlib_source};
 use gobln_typeck::check_program;
 use gobln_wasm::emit_wasm;
 use wasmtime::error::Context as _;
-use wasmtime::{Caller, Config, Engine, Linker, Module, Store, WasmBacktraceDetails};
+use wasmtime::{Caller, Config, Engine, Linker, Module, Precompiled, Store, WasmBacktraceDetails};
 
 use crate::config::Target;
 
@@ -100,12 +100,79 @@ impl WasiState {
     }
 }
 
+pub(crate) const WASI_ABI_TAG: &[u8] = b"wasi-abi-v3";
+
+/// Content-based classification of an input artifact passed to `gob run`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArtifactKind {
+    Wasm,
+    PrecompiledModule,
+    PrecompiledComponent,
+    NotWasm,
+}
+
+/// Classifies raw input bytes by magic header (never trusting file extension alone).
+pub fn detect_artifact_kind(bytes: &[u8]) -> ArtifactKind {
+    if bytes.starts_with(b"\0asm\x01\x00\x00\x00") {
+        return ArtifactKind::Wasm;
+    }
+    match Engine::detect_precompiled(bytes) {
+        Some(Precompiled::Module) => ArtifactKind::PrecompiledModule,
+        Some(Precompiled::Component) => ArtifactKind::PrecompiledComponent,
+        None => ArtifactKind::NotWasm,
+    }
+}
+
+fn read_leb_u32(bytes: &[u8], pos: &mut usize) -> Option<u32> {
+    let mut result = 0u32;
+    let mut shift = 0u32;
+    loop {
+        let &b = bytes.get(*pos)?;
+        *pos += 1;
+        let low = u32::from(b & 0x7f);
+        if shift >= 32 || (shift == 28 && low > 0x0f) {
+            return None;
+        }
+        result |= low << shift;
+        if b & 0x80 == 0 {
+            return Some(result);
+        }
+        shift += 7;
+    }
+}
+
+/// Scans a Core Wasm binary for the first custom section matching `target_name`.
+fn find_wasm_custom_section<'a>(bytes: &'a [u8], target_name: &str) -> Option<&'a [u8]> {
+    if !bytes.starts_with(b"\0asm\x01\x00\x00\x00") {
+        return None;
+    }
+    let mut pos = 8usize;
+    while pos < bytes.len() {
+        let section_id = *bytes.get(pos)?;
+        pos += 1;
+        let section_size = read_leb_u32(bytes, &mut pos)? as usize;
+        let section_end = pos.checked_add(section_size)?;
+        let payload = bytes.get(pos..section_end)?;
+        if section_id == 0 {
+            let mut inner = 0usize;
+            let name_len = read_leb_u32(payload, &mut inner)? as usize;
+            let name_end = inner.checked_add(name_len)?;
+            let name = payload.get(inner..name_end)?;
+            if name == target_name.as_bytes() {
+                return payload.get(name_end..);
+            }
+        }
+        pos = section_end;
+    }
+    None
+}
+
 /// Deterministic 128-bit FNV-1a hash of `(target, source)` for fast `gob run` caching.
 pub fn source_cache_key(target: Target, source: &str) -> String {
     const FNV_OFFSET: u128 = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d;
     const FNV_PRIME: u128 = 0x0000_0000_0100_0000_0000_0000_0000_013b;
     let mut hash = FNV_OFFSET;
-    for &b in b"wasi-abi-v3" {
+    for &b in WASI_ABI_TAG {
         hash ^= u128::from(b);
         hash = hash.wrapping_mul(FNV_PRIME);
     }
@@ -1755,6 +1822,61 @@ impl WasiCapturedRunner {
     pub fn run_captured(&self, wasm_bytes: &[u8]) -> Result<i32> {
         self.run_captured_cached(wasm_bytes, None)
     }
+}
+
+/// Executes a prebuilt Core Wasm module or (only when `allow_precompiled` is `true`)
+/// a trusted Wasmtime `.cwasm` artifact, forwarding `args` to `Sys::args()`.
+pub fn run_wasi_artifact_with_args(
+    bytes: &[u8],
+    args: &[String],
+    allow_precompiled: bool,
+) -> Result<i32> {
+    let kind = detect_artifact_kind(bytes);
+    let runner = WasiCapturedRunner::new()?;
+    let module = match kind {
+        ArtifactKind::Wasm => {
+            match find_wasm_custom_section(bytes, "gobln_abi") {
+                Some(tag) if tag != WASI_ABI_TAG => {
+                    let found = String::from_utf8_lossy(tag);
+                    let expected = String::from_utf8_lossy(WASI_ABI_TAG);
+                    bail!(
+                        "incompatible `gobln_abi` version `{found}` (expected `{expected}`); rebuild the `.wasm` artifact with the current `gob` compiler"
+                    );
+                }
+                None => {
+                    eprintln!(
+                        "warning: `.wasm` module has no `gobln_abi` custom section; proceeding with Wasmtime validation"
+                    );
+                }
+                Some(_) => {}
+            }
+            Module::new(&runner.engine, bytes).context("failed to load Wasm module")?
+        }
+        ArtifactKind::PrecompiledModule => {
+            if !allow_precompiled {
+                bail!(
+                    "refusing to load precompiled `.cwasm` module without `--allow-precompiled`; pass `--allow-precompiled` only for locally built, trusted `.cwasm` files"
+                );
+            }
+            // SAFETY: user explicitly opted in via `--allow-precompiled`, and we deserialize from
+            // the already-read byte slice to avoid any TOCTOU swap between check and load.
+            unsafe { Module::deserialize(&runner.engine, bytes) }
+                .context("failed to deserialize precompiled `.cwasm` module")?
+        }
+        ArtifactKind::PrecompiledComponent => {
+            bail!("WebAssembly Component binaries are not supported by `gob run`");
+        }
+        ArtifactKind::NotWasm => {
+            bail!("input is neither a valid WebAssembly binary nor a Wasmtime precompiled `.cwasm`");
+        }
+    };
+    let state = WasiState {
+        captured_stderr: None,
+        captured_stdout: None,
+        args: args.to_vec(),
+        ..WasiState::default()
+    };
+    exec_wasi_module(&runner.engine, &runner.linker, &module, state)
 }
 
 /// Executes a WASI Preview 1 `.wasm` binary in-memory via `wasmtime` with CLI `args` and returns its exit code.
