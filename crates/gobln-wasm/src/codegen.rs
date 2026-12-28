@@ -4777,6 +4777,11 @@ impl<'a> WasmEmitter<'a> {
                     ) => {
                         f.instruction(&Instruction::I64ExtendI32U);
                     }
+                    (IrType::Bool, IrType::I64 | IrType::U64 | IrType::Usize) => {
+                        f.instruction(&Instruction::I32Const(0));
+                        f.instruction(&Instruction::I32Ne);
+                        f.instruction(&Instruction::I64ExtendI32U);
+                    }
                     (IrType::I32, IrType::F32) => {
                         f.instruction(&Instruction::F32ConvertI32S);
                     }

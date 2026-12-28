@@ -3229,6 +3229,55 @@ struct FusedSinkState {
     ord_best_state: Option<(LocalId, Option<LocalId>)>,
     pos_counter: Option<LocalId>,
     nth_target: Option<LocalId>,
+    count_wrapping: bool,
+}
+
+/// Returns `true` when a fused traversal pipeline is statically proven unable to invoke
+/// `FusedSink::Count` `2^64` times, making wrapping `I64` increment overflow-free.
+fn count_source_cannot_yield_u64_max(source: &TypedExpr, stages: &[FusedStage<'_>]) -> bool {
+    if stages
+        .iter()
+        .any(|s| matches!(s, FusedStage::FlatMap { .. } | FusedStage::Flatten { .. }))
+    {
+        return false;
+    }
+    let has_step_ge_2 = stages.iter().any(|s| {
+        matches!(
+            s,
+            FusedStage::StepBy { step, .. }
+                if matches!(step.kind, TypedExprKind::IntLit(v) if v >= 2)
+        )
+    });
+    match &source.kind {
+        TypedExprKind::Range {
+            start,
+            end,
+            inclusive,
+        } => {
+            if !*inclusive || has_step_ge_2 {
+                return true;
+            }
+            match start.ty {
+                Ty::U8 | Ty::U16 | Ty::U32 | Ty::I32 => true,
+                Ty::U64 | Ty::Usize => {
+                    matches!(start.kind, TypedExprKind::IntLit(s) if (s as u64) > 0)
+                        || matches!(end.kind, TypedExprKind::IntLit(e) if (e as u64) < u64::MAX)
+                }
+                Ty::I64 => {
+                    matches!(start.kind, TypedExprKind::IntLit(s) if s > i64::MIN)
+                        || matches!(end.kind, TypedExprKind::IntLit(e) if e < i64::MAX)
+                }
+                _ => false,
+            }
+        }
+        TypedExprKind::RangeFrom { .. } => false,
+        TypedExprKind::ArrayLit { .. } => true,
+        TypedExprKind::Traversal(_) => false,
+        _ => matches!(
+            source.ty,
+            Ty::Vec(_) | Ty::Slice(_) | Ty::Deque(_) | Ty::Array(_, _) | Ty::String
+        ),
+    }
 }
 
 #[derive(Clone)]
@@ -16322,15 +16371,35 @@ impl<'m> FnBuilder<'m> {
             }
             FusedSink::Count => {
                 let acc = state.sink_acc.expect("count acc");
-                let one = self.new_local(IrType::Usize);
-                self.emit(IrInst::ConstUsize { dst: one, val: 1 });
-                self.emit(IrInst::BinOp {
-                    dst: acc,
-                    op: IrBinOp::Add,
-                    operand_ty: IrType::Usize,
-                    lhs: acc,
-                    rhs: one,
-                });
+                if state.count_wrapping {
+                    let acc64 = self.emit_as_i64(acc, IrType::Usize);
+                    let one = self.new_local(IrType::I64);
+                    self.emit(IrInst::ConstI64 { dst: one, val: 1 });
+                    let next64 = self.new_local(IrType::I64);
+                    self.emit(IrInst::BinOp {
+                        dst: next64,
+                        op: IrBinOp::Add,
+                        operand_ty: IrType::I64,
+                        lhs: acc64,
+                        rhs: one,
+                    });
+                    self.emit(IrInst::IntCast {
+                        dst: acc,
+                        src: next64,
+                        from_ty: IrType::I64,
+                        to_ty: IrType::Usize,
+                    });
+                } else {
+                    let one = self.new_local(IrType::Usize);
+                    self.emit(IrInst::ConstUsize { dst: one, val: 1 });
+                    self.emit(IrInst::BinOp {
+                        dst: acc,
+                        op: IrBinOp::Add,
+                        operand_ty: IrType::Usize,
+                        lhs: acc,
+                        rhs: one,
+                    });
+                }
                 self.terminate(Terminator::Jump { target: next_bb });
             }
             FusedSink::Each { elem_param, body } => {
@@ -16644,6 +16713,42 @@ impl<'m> FnBuilder<'m> {
 
         for (fi, frame) in frames.iter().enumerate() {
             for (si, (stage, state)) in frame.stages.iter().zip(frame.states.iter()).enumerate() {
+                if sink_state.count_wrapping
+                    && matches!(sink, FusedSink::Count)
+                    && fi + 1 == frames.len()
+                    && si + 1 == frame.stages.len()
+                    && let FusedStage::Filter { param, pred } = stage
+                {
+                    let keep = self
+                        .lower_fused_callback(pred, &[(param, cur_elem)])
+                        .expect("filter pred");
+                    let inc = self.new_local(IrType::I64);
+                    self.emit(IrInst::IntCast {
+                        dst: inc,
+                        src: keep,
+                        from_ty: IrType::Bool,
+                        to_ty: IrType::I64,
+                    });
+                    let acc = sink_state.sink_acc.expect("count acc");
+                    let acc64 = self.emit_as_i64(acc, IrType::Usize);
+                    let next64 = self.new_local(IrType::I64);
+                    self.emit(IrInst::BinOp {
+                        dst: next64,
+                        op: IrBinOp::Add,
+                        operand_ty: IrType::I64,
+                        lhs: acc64,
+                        rhs: inc,
+                    });
+                    self.emit(IrInst::IntCast {
+                        dst: acc,
+                        src: next64,
+                        from_ty: IrType::I64,
+                        to_ty: IrType::Usize,
+                    });
+                    self.terminate(Terminator::Jump { target: next_bb });
+                    self.guard_skip_bb = prev_guard_skip;
+                    return;
+                }
                 match stage {
                     FusedStage::FlatMap { param, body } => {
                         // Remaining downstream frames after this FlatMap stage:
@@ -19020,6 +19125,7 @@ impl<'m> FnBuilder<'m> {
             ord_best_state,
             pos_counter,
             nth_target,
+            count_wrapping: false,
         };
 
         let cond_bb = self.new_block();
@@ -20069,6 +20175,8 @@ impl<'m> FnBuilder<'m> {
             ord_best_state,
             pos_counter,
             nth_target,
+            count_wrapping: matches!(sink, FusedSink::Count)
+                && count_source_cannot_yield_u64_max(source, stages),
         };
 
         // 4. Emit the fused stream into the consumer pipeline.

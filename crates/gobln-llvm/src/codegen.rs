@@ -1264,6 +1264,14 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
                     self.store_local(ir_fn, *dst, &v);
                     return;
                 }
+                if *from_ty == IrType::Bool
+                    && matches!(to_ty, IrType::I64 | IrType::U64 | IrType::Usize)
+                {
+                    let ext = self.tmp();
+                    let _ = writeln!(self.out, "  {ext} = zext i1 {v} to i64");
+                    self.store_local(ir_fn, *dst, &ext);
+                    return;
+                }
                 let from_is_float = matches!(from_ty, IrType::F32 | IrType::F64);
                 let to_is_float = matches!(to_ty, IrType::F32 | IrType::F64);
                 let from_bits: u32 = match from_ty {
