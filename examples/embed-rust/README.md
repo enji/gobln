@@ -28,6 +28,7 @@ cargo run -p embed-rust -- examples/embed-rust/plugin.wasm
 ```
 
 Verifies:
+
 - 200 repeated `score` + `handle_event` calls with stable memory and zero Perceus leaks.
 - Captured stdout log lines via minimal `fd_write`.
 - Clean `Trap::OutOfFuel` catch on `burn_cpu(1_000_000)`.

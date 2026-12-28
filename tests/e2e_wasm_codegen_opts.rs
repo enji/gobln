@@ -12,91 +12,107 @@ use wasmtime::{Caller, Engine, Linker, Module, Store};
 #[derive(Debug)]
 struct ProcExit(i32);
 impl std::fmt::Display for ProcExit {
-  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-    write!(f, "proc_exit({})", self.0)
-  }
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "proc_exit({})", self.0)
+    }
 }
 impl std::error::Error for ProcExit {}
 
 fn compile_gob_wasm(src: &str) -> Vec<u8> {
-  let owned = src.to_string();
-  std::thread::Builder::new()
-    .stack_size(8 * 1024 * 1024)
-    .spawn(move || {
-      let ast = parse_source("wasm_opt_test.gob", &owned).expect("parse ok");
-      let typed = check_program("wasm_opt_test.gob", &owned, &ast).expect("typeck ok");
-      let ir = lower_program(&typed);
-      emit_wasm(&ir)
-    })
-    .unwrap()
-    .join()
-    .unwrap()
+    let owned = src.to_string();
+    std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(move || {
+            let ast = parse_source("wasm_opt_test.gob", &owned).expect("parse ok");
+            let typed = check_program("wasm_opt_test.gob", &owned, &ast).expect("typeck ok");
+            let ir = lower_program(&typed);
+            emit_wasm(&ir)
+        })
+        .unwrap()
+        .join()
+        .unwrap()
 }
 
 fn run_wasm_checked(wasm: &[u8]) -> (i32, String, i32, i32) {
-  wasmparser::Validator::new().validate_all(wasm).expect("valid wasm");
-  let engine = Engine::default();
-  let module = Module::new(&engine, wasm).expect("compile wasm");
-  let mut linker = Linker::new(&engine);
-  linker
-    .func_wrap(
-      "wasi_snapshot_preview1",
-      "fd_write",
-      |mut caller: Caller<'_, Vec<u8>>, fd: i32, iovs: i32, iovs_len: i32, nwritten: i32| -> i32 {
-        if fd != 1 && fd != 2 {
-          return 8;
-        }
-        let mem = caller.get_export("memory").unwrap().into_memory().unwrap();
-        let mut total = 0u32;
-        for i in 0..iovs_len {
-          let base = (iovs + i * 8) as usize;
-          let ptr = u32::from_le_bytes(mem.data(&caller)[base..base + 4].try_into().unwrap()) as usize;
-          let len = u32::from_le_bytes(mem.data(&caller)[base + 4..base + 8].try_into().unwrap()) as usize;
-          if fd == 1 {
-            let bytes = mem.data(&caller)[ptr..ptr + len].to_vec();
-            caller.data_mut().extend_from_slice(&bytes);
-          }
-          total += len as u32;
-        }
-        mem.data_mut(&mut caller)[nwritten as usize..nwritten as usize + 4].copy_from_slice(&total.to_le_bytes());
-        0
-      },
-    )
-    .unwrap();
-  linker
-    .func_wrap(
-      "wasi_snapshot_preview1",
-      "proc_exit",
-      |_caller: Caller<'_, Vec<u8>>, code: i32| -> Result<(), wasmtime::Error> {
-        Err(wasmtime::Error::new(ProcExit(code)))
-      },
-    )
-    .unwrap();
-  let mut store = Store::new(&engine, Vec::new());
-  let instance = linker.instantiate(&mut store, &module).expect("instantiate");
-  let start = instance.get_typed_func::<(), ()>(&mut store, "_start").unwrap();
-  let live_fn = instance
-    .get_typed_func::<(), i32>(&mut store, "__gob_live_allocs")
-    .unwrap();
-  let count_fn = instance
-    .get_typed_func::<(), i32>(&mut store, "__gob_alloc_count")
-    .unwrap();
-  let code = match start.call(&mut store, ()) {
-    Ok(()) => 0,
-    Err(err) => err
-      .downcast_ref::<ProcExit>()
-      .map(|p| p.0)
-      .unwrap_or_else(|| panic!("unexpected trap: {err}")),
-  };
-  let live = live_fn.call(&mut store, ()).unwrap();
-  let count = count_fn.call(&mut store, ()).unwrap();
-  let out = String::from_utf8(store.into_data()).unwrap();
-  (code, out, live, count)
+    wasmparser::Validator::new()
+        .validate_all(wasm)
+        .expect("valid wasm");
+    let engine = Engine::default();
+    let module = Module::new(&engine, wasm).expect("compile wasm");
+    let mut linker = Linker::new(&engine);
+    linker
+        .func_wrap(
+            "wasi_snapshot_preview1",
+            "fd_write",
+            |mut caller: Caller<'_, Vec<u8>>,
+             fd: i32,
+             iovs: i32,
+             iovs_len: i32,
+             nwritten: i32|
+             -> i32 {
+                if fd != 1 && fd != 2 {
+                    return 8;
+                }
+                let mem = caller.get_export("memory").unwrap().into_memory().unwrap();
+                let mut total = 0u32;
+                for i in 0..iovs_len {
+                    let base = (iovs + i * 8) as usize;
+                    let ptr =
+                        u32::from_le_bytes(mem.data(&caller)[base..base + 4].try_into().unwrap())
+                            as usize;
+                    let len = u32::from_le_bytes(
+                        mem.data(&caller)[base + 4..base + 8].try_into().unwrap(),
+                    ) as usize;
+                    if fd == 1 {
+                        let bytes = mem.data(&caller)[ptr..ptr + len].to_vec();
+                        caller.data_mut().extend_from_slice(&bytes);
+                    }
+                    total += len as u32;
+                }
+                mem.data_mut(&mut caller)[nwritten as usize..nwritten as usize + 4]
+                    .copy_from_slice(&total.to_le_bytes());
+                0
+            },
+        )
+        .unwrap();
+    linker
+        .func_wrap(
+            "wasi_snapshot_preview1",
+            "proc_exit",
+            |_caller: Caller<'_, Vec<u8>>, code: i32| -> Result<(), wasmtime::Error> {
+                Err(wasmtime::Error::new(ProcExit(code)))
+            },
+        )
+        .unwrap();
+    let mut store = Store::new(&engine, Vec::new());
+    let instance = linker
+        .instantiate(&mut store, &module)
+        .expect("instantiate");
+    let start = instance
+        .get_typed_func::<(), ()>(&mut store, "_start")
+        .unwrap();
+    let live_fn = instance
+        .get_typed_func::<(), i32>(&mut store, "__gob_live_allocs")
+        .unwrap();
+    let count_fn = instance
+        .get_typed_func::<(), i32>(&mut store, "__gob_alloc_count")
+        .unwrap();
+    let code = match start.call(&mut store, ()) {
+        Ok(()) => 0,
+        Err(err) => err
+            .downcast_ref::<ProcExit>()
+            .map(|p| p.0)
+            .unwrap_or_else(|| panic!("unexpected trap: {err}")),
+    };
+    let live = live_fn.call(&mut store, ()).unwrap();
+    let count = count_fn.call(&mut store, ()).unwrap();
+    let out = String::from_utf8(store.into_data()).unwrap();
+    (code, out, live, count)
 }
 
 #[test]
 fn vec_drop_mixed_sentinels_unique_shared_and_non_pod_zero_leak() {
-  let src = r#"
+    let src = r#"
 use std::collections::vec;
 
 enum Node {
@@ -133,17 +149,17 @@ fn main() with(Console) {
   println("{s_len}|{kept}");
 }
 "#;
-  let wasm = compile_gob_wasm(src);
-  let (code, out, live, count) = run_wasm_checked(&wasm);
-  assert_eq!(code, 0);
-  assert_eq!(out, "5|r:keep-alive:3\n");
-  assert_eq!(live, 0, "must have zero leaks");
-  assert!(count > 0);
+    let wasm = compile_gob_wasm(src);
+    let (code, out, live, count) = run_wasm_checked(&wasm);
+    assert_eq!(code, 0);
+    assert_eq!(out, "5|r:keep-alive:3\n");
+    assert_eq!(live, 0, "must have zero leaks");
+    assert!(count > 0);
 }
 
 #[test]
 fn enum_tag_dedup_negative_cases_loop_reassign_and_merge() {
-  let src = r#"
+    let src = r#"
 enum State {
   A,
   B,
@@ -184,16 +200,16 @@ fn main() with(Console) {
   println("{acc},{f},{m1},{m2}");
 }
 "#;
-  let wasm = compile_gob_wasm(src);
-  let (code, out, live, _count) = run_wasm_checked(&wasm);
-  assert_eq!(code, 0);
-  assert_eq!(out, "54,1,1,52\n");
-  assert_eq!(live, 0, "must have zero leaks");
+    let wasm = compile_gob_wasm(src);
+    let (code, out, live, _count) = run_wasm_checked(&wasm);
+    assert_eq!(code, 0);
+    assert_eq!(out, "54,1,1,52\n");
+    assert_eq!(live, 0, "must have zero leaks");
 }
 
 #[test]
 fn shadow_stack_elision_caller_with_stack_alloc_callee_loop_no_overflow() {
-  let src = r#"
+    let src = r#"
 fn uses_stack_array(n: i64) -> i64 {
   let arr: Array[i64, 8] = [n, n + 1, n + 2, n + 3, n + 4, n + 5, n + 6, n + 7];
   arr[0] + arr[7]
@@ -210,16 +226,16 @@ fn main() with(Console) {
   println("{total}");
 }
 "#;
-  let wasm = compile_gob_wasm(src);
-  let (code, out, live, _count) = run_wasm_checked(&wasm);
-  assert_eq!(code, 0);
-  assert_eq!(out, "4014000\n");
-  assert_eq!(live, 0, "must have zero leaks");
+    let wasm = compile_gob_wasm(src);
+    let (code, out, live, _count) = run_wasm_checked(&wasm);
+    assert_eq!(code, 0);
+    assert_eq!(out, "4014000\n");
+    assert_eq!(live, 0, "must have zero leaks");
 }
 
 #[test]
 fn fixed_alloc_table_does_not_corrupt_static_data_sentinels_or_stdout() {
-  let src = r#"
+    let src = r#"
 use std::collections::vec;
 
 enum Tag {
@@ -254,9 +270,9 @@ fn main() with(Console) {
   println("{msg}:{last}");
 }
 "#;
-  let wasm = compile_gob_wasm(src);
-  let (code, out, live, _count) = run_wasm_checked(&wasm);
-  assert_eq!(code, 0);
-  assert_eq!(out, "static-integrity-check-0123456789:8331667\n");
-  assert_eq!(live, 0, "must have zero leaks");
+    let wasm = compile_gob_wasm(src);
+    let (code, out, live, _count) = run_wasm_checked(&wasm);
+    assert_eq!(code, 0);
+    assert_eq!(out, "static-integrity-check-0123456789:8331667\n");
+    assert_eq!(live, 0, "must have zero leaks");
 }

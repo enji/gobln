@@ -2,9 +2,10 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
 use gobln_ir::{
-  EnumId, FuncId, HostOp, IrBigIntBinaryOp, IrBigIntUnaryOp, IrBinOp, IrBitUnaryOp, IrFunction, IrInst,
-  IrMathF64BinaryOp, IrMathF64UnaryOp, IrModule, IrType, IrUnOp, LocalId, OPTION_TAG_NONE, OPTION_TAG_SOME, Ownership,
-  RESULT_TAG_ERR, RESULT_TAG_OK, RcKind, StructId, Terminator,
+    EnumId, FuncId, HostOp, IrBigIntBinaryOp, IrBigIntUnaryOp, IrBinOp, IrBitUnaryOp, IrFunction,
+    IrInst, IrMathF64BinaryOp, IrMathF64UnaryOp, IrModule, IrType, IrUnOp, LocalId,
+    OPTION_TAG_NONE, OPTION_TAG_SOME, Ownership, RESULT_TAG_ERR, RESULT_TAG_OK, RcKind, StructId,
+    Terminator,
 };
 
 use crate::layout::{NATIVE_HDR_SIZE, NativeLayouts, is_ptr_ty, llvm_mem_ty, llvm_ty, native_size};
@@ -34,230 +35,251 @@ const TBAA_METADATA_DEFS: &str = "\n\
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EmitMode {
-  Executable,
-  TestRunner,
+    Executable,
+    TestRunner,
 }
 
 pub fn emit_llvm_ir(ir: &IrModule, mode: EmitMode) -> String {
-  let mut emitter = LlvmEmitter::new(ir, mode);
-  emitter.emit()
+    let mut emitter = LlvmEmitter::new(ir, mode);
+    emitter.emit()
 }
 
 struct LlvmEmitter<'a> {
-  ir: &'a IrModule,
-  mode: EmitMode,
-  layouts: NativeLayouts,
-  out: String,
-  tmp_counter: usize,
-  /// Thunks: `(target_fid, retain_params, kind)` -> thunk symbol name.
-  thunks: Vec<(FuncId, bool)>,
-  thunk_names: HashMap<(FuncId, bool), String>,
-  /// Async 0-arg wrappers: `target_fid` -> wrapper symbol name.
-  async0_wrappers: Vec<FuncId>,
-  async0_names: HashMap<FuncId, String>,
-  /// Async 1-arg (`i64 env`) wrappers: `target_fid` -> wrapper symbol name.
-  async1_wrappers: Vec<FuncId>,
-  async1_names: HashMap<FuncId, String>,
-  /// Tier 2 closure thunks: `target_fid` -> `@__gob_cthunk_<fid>(ptr %env, ...)`.
-  closure_thunks: Vec<FuncId>,
-  closure_thunk_names: HashMap<FuncId, String>,
-  /// Tier 2 closure env drop helpers: `sid` -> `@__gob_drop_env_<sid>(ptr %p)`.
-  env_drop_structs: Vec<StructId>,
-  env_drop_names: HashMap<StructId, String>,
+    ir: &'a IrModule,
+    mode: EmitMode,
+    layouts: NativeLayouts,
+    out: String,
+    tmp_counter: usize,
+    /// Thunks: `(target_fid, retain_params, kind)` -> thunk symbol name.
+    thunks: Vec<(FuncId, bool)>,
+    thunk_names: HashMap<(FuncId, bool), String>,
+    /// Async 0-arg wrappers: `target_fid` -> wrapper symbol name.
+    async0_wrappers: Vec<FuncId>,
+    async0_names: HashMap<FuncId, String>,
+    /// Async 1-arg (`i64 env`) wrappers: `target_fid` -> wrapper symbol name.
+    async1_wrappers: Vec<FuncId>,
+    async1_names: HashMap<FuncId, String>,
+    /// Tier 2 closure thunks: `target_fid` -> `@__gob_cthunk_<fid>(ptr %env, ...)`.
+    closure_thunks: Vec<FuncId>,
+    closure_thunk_names: HashMap<FuncId, String>,
+    /// Tier 2 closure env drop helpers: `sid` -> `@__gob_drop_env_<sid>(ptr %p)`.
+    env_drop_structs: Vec<StructId>,
+    env_drop_names: HashMap<StructId, String>,
 }
 
 impl<'a> LlvmEmitter<'a> {
-  fn new(ir: &'a IrModule, mode: EmitMode) -> Self {
-    let layouts = NativeLayouts::compute(ir);
-    let mut thunks = Vec::new();
-    let mut thunk_names = HashMap::new();
-    let mut async0_wrappers = Vec::new();
-    let mut async0_names = HashMap::new();
-    let mut async1_wrappers = Vec::new();
-    let mut async1_names = HashMap::new();
-    let mut closure_thunks = Vec::new();
-    let mut closure_thunk_names = HashMap::new();
-    let mut env_drop_structs = Vec::new();
-    let mut env_drop_names = HashMap::new();
-    let mut reg_cthunk = |fid: FuncId| {
-      closure_thunk_names.entry(fid).or_insert_with(|| {
-        let name = format!("@__gob_cthunk_{}", fid.0);
-        closure_thunks.push(fid);
-        name
-      });
-    };
-    for s in &ir.structs {
-      if s.is_closure_env && layouts.structs[s.id.0 as usize].has_rc_fields {
-        let name = format!("@__gob_drop_env_{}", s.id.0);
-        env_drop_names.insert(s.id, name);
-        env_drop_structs.push(s.id);
-      }
-    }
-
-    let mut reg_thunk = |fid: FuncId, retain: bool| {
-      let key = (fid, retain);
-      thunk_names.entry(key).or_insert_with(|| {
-        let name = format!("@__gob_thunk_{}_{}", fid.0, u8::from(retain));
-        thunks.push(key);
-        name
-      });
-    };
-    let mut reg_async0 = |fid: FuncId| {
-      async0_names.entry(fid).or_insert_with(|| {
-        let name = format!("@__gob_async0_{}", fid.0);
-        async0_wrappers.push(fid);
-        name
-      });
-    };
-    let mut reg_async1 = |fid: FuncId| {
-      async1_names.entry(fid).or_insert_with(|| {
-        let name = format!("@__gob_async1_{}", fid.0);
-        async1_wrappers.push(fid);
-        name
-      });
-    };
-
-    for d in &ir.dicts {
-      for &m in &d.methods {
-        reg_thunk(m, false);
-      }
-    }
-    for f in &ir.functions {
-      for bb in &f.blocks {
-        for inst in &bb.insts {
-          match inst {
-            IrInst::MapNew { hash_fn, eq_fn, .. } => {
-              if let Some(hf) = hash_fn {
-                reg_thunk(*hf, true);
-              }
-              if let Some(ef) = eq_fn {
-                reg_thunk(*ef, true);
-              }
+    fn new(ir: &'a IrModule, mode: EmitMode) -> Self {
+        let layouts = NativeLayouts::compute(ir);
+        let mut thunks = Vec::new();
+        let mut thunk_names = HashMap::new();
+        let mut async0_wrappers = Vec::new();
+        let mut async0_names = HashMap::new();
+        let mut async1_wrappers = Vec::new();
+        let mut async1_names = HashMap::new();
+        let mut closure_thunks = Vec::new();
+        let mut closure_thunk_names = HashMap::new();
+        let mut env_drop_structs = Vec::new();
+        let mut env_drop_names = HashMap::new();
+        let mut reg_cthunk = |fid: FuncId| {
+            closure_thunk_names.entry(fid).or_insert_with(|| {
+                let name = format!("@__gob_cthunk_{}", fid.0);
+                closure_thunks.push(fid);
+                name
+            });
+        };
+        for s in &ir.structs {
+            if s.is_closure_env && layouts.structs[s.id.0 as usize].has_rc_fields {
+                let name = format!("@__gob_drop_env_{}", s.id.0);
+                env_drop_names.insert(s.id, name);
+                env_drop_structs.push(s.id);
             }
-            IrInst::SortedMapNew { cmp_fn: Some(cf), .. } => {
-              reg_thunk(*cf, true);
-            }
-            IrInst::EffectDictNew { op_funcs, .. } => {
-              for &of in op_funcs {
-                reg_thunk(of, false);
-              }
-            }
-            IrInst::AsyncAllCall { fn_a, fn_b, .. } | IrInst::AsyncRaceCall { fn_a, fn_b, .. } => {
-              reg_async0(*fn_a);
-              reg_async0(*fn_b);
-            }
-            IrInst::AsyncTimeoutCall { body_fn, .. } | IrInst::AsyncOffloadCall { body_fn, .. } => {
-              reg_async1(*body_fn);
-            }
-            IrInst::FnMake { func, .. } => {
-              reg_cthunk(*func);
-            }
-            _ => {}
-          }
         }
-      }
+
+        let mut reg_thunk = |fid: FuncId, retain: bool| {
+            let key = (fid, retain);
+            thunk_names.entry(key).or_insert_with(|| {
+                let name = format!("@__gob_thunk_{}_{}", fid.0, u8::from(retain));
+                thunks.push(key);
+                name
+            });
+        };
+        let mut reg_async0 = |fid: FuncId| {
+            async0_names.entry(fid).or_insert_with(|| {
+                let name = format!("@__gob_async0_{}", fid.0);
+                async0_wrappers.push(fid);
+                name
+            });
+        };
+        let mut reg_async1 = |fid: FuncId| {
+            async1_names.entry(fid).or_insert_with(|| {
+                let name = format!("@__gob_async1_{}", fid.0);
+                async1_wrappers.push(fid);
+                name
+            });
+        };
+
+        for d in &ir.dicts {
+            for &m in &d.methods {
+                reg_thunk(m, false);
+            }
+        }
+        for f in &ir.functions {
+            for bb in &f.blocks {
+                for inst in &bb.insts {
+                    match inst {
+                        IrInst::MapNew { hash_fn, eq_fn, .. } => {
+                            if let Some(hf) = hash_fn {
+                                reg_thunk(*hf, true);
+                            }
+                            if let Some(ef) = eq_fn {
+                                reg_thunk(*ef, true);
+                            }
+                        }
+                        IrInst::SortedMapNew {
+                            cmp_fn: Some(cf), ..
+                        } => {
+                            reg_thunk(*cf, true);
+                        }
+                        IrInst::EffectDictNew { op_funcs, .. } => {
+                            for &of in op_funcs {
+                                reg_thunk(of, false);
+                            }
+                        }
+                        IrInst::AsyncAllCall { fn_a, fn_b, .. }
+                        | IrInst::AsyncRaceCall { fn_a, fn_b, .. } => {
+                            reg_async0(*fn_a);
+                            reg_async0(*fn_b);
+                        }
+                        IrInst::AsyncTimeoutCall { body_fn, .. }
+                        | IrInst::AsyncOffloadCall { body_fn, .. } => {
+                            reg_async1(*body_fn);
+                        }
+                        IrInst::FnMake { func, .. } => {
+                            reg_cthunk(*func);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+
+        Self {
+            ir,
+            mode,
+            layouts,
+            out: String::with_capacity(16384),
+            tmp_counter: 0,
+            thunks,
+            thunk_names,
+            async0_wrappers,
+            async0_names,
+            async1_wrappers,
+            async1_names,
+            closure_thunks,
+            closure_thunk_names,
+            env_drop_structs,
+            env_drop_names,
+        }
     }
 
-    Self {
-      ir,
-      mode,
-      layouts,
-      out: String::with_capacity(16384),
-      tmp_counter: 0,
-      thunks,
-      thunk_names,
-      async0_wrappers,
-      async0_names,
-      async1_wrappers,
-      async1_names,
-      closure_thunks,
-      closure_thunk_names,
-      env_drop_structs,
-      env_drop_names,
+    fn tmp(&mut self) -> String {
+        let n = self.tmp_counter;
+        self.tmp_counter += 1;
+        format!("%t{n}")
     }
-  }
 
-  fn tmp(&mut self) -> String {
-    let n = self.tmp_counter;
-    self.tmp_counter += 1;
-    format!("%t{n}")
-  }
-
-  fn label(&mut self, prefix: &str) -> String {
-    let n = self.tmp_counter;
-    self.tmp_counter += 1;
-    format!("{prefix}_{n}")
-  }
-
-  fn fn_sym(&self, fid: FuncId) -> String {
-    let name = &self.ir.functions[fid.0 as usize].name;
-    let clean: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).collect();
-    format!("@__gob_fn_{}_{}", fid.0, clean)
-  }
-
-  fn crepr_ty_name(sid: StructId) -> String {
-    format!("%crepr.{}", sid.0)
-  }
-
-  fn c_abi_ty(&self, ty: IrType) -> String {
-    match ty {
-      IrType::StructPtr(sid) if self.layouts.structs[sid.0 as usize].is_c_repr => Self::crepr_ty_name(sid),
-      IrType::Bool => "i8".to_string(),
-      other => llvm_ty(other).to_string(),
+    fn label(&mut self, prefix: &str) -> String {
+        let n = self.tmp_counter;
+        self.tmp_counter += 1;
+        format!("{prefix}_{n}")
     }
-  }
 
-  fn emit(&mut self) -> String {
-    self.out.push_str("; Gobln Native LLVM IR (generated strictly from Typed IR)\n");
-    if let Some(hdr) = crate::host_target_header() {
-      self.out.push_str(hdr);
-      self.out.push('\n');
+    fn fn_sym(&self, fid: FuncId) -> String {
+        let name = &self.ir.functions[fid.0 as usize].name;
+        let clean: String = name
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '_' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        format!("@__gob_fn_{}_{}", fid.0, clean)
     }
-    self.emit_crepr_types();
-    self.emit_runtime_decls();
-    self.emit_extern_decls();
-    self.emit_static_strings();
-    self.emit_static_trait_dicts();
-    self.emit_static_enum_sentinels();
 
-    for f in &self.ir.functions {
-      self.emit_function(f);
+    fn crepr_ty_name(sid: StructId) -> String {
+        format!("%crepr.{}", sid.0)
     }
-    self.emit_array_drop_helpers();
-    self.emit_struct_drop_helpers();
-    self.emit_enum_drop_helpers();
-    self.emit_env_drop_helpers();
-    for &(fid, retain) in &self.thunks.clone() {
-      self.emit_thunk(fid, retain);
-    }
-    for &fid in &self.closure_thunks.clone() {
-      self.emit_closure_thunk(fid);
-    }
-    for &fid in &self.async0_wrappers.clone() {
-      self.emit_async0_wrapper(fid);
-    }
-    for &fid in &self.async1_wrappers.clone() {
-      self.emit_async1_wrapper(fid);
-    }
-    self.emit_c_main();
-    self.out.push_str(TBAA_METADATA_DEFS);
 
-    std::mem::take(&mut self.out)
-  }
-
-  fn emit_crepr_types(&mut self) {
-    for (idx, s) in self.ir.structs.iter().enumerate() {
-      if !s.is_c_repr {
-        continue;
-      }
-      let fields: Vec<String> = s.fields.iter().filter(|f| f.ty != IrType::Unit).map(|f| self.c_abi_ty(f.ty)).collect();
-      let _ = writeln!(self.out, "%crepr.{idx} = type {{ {} }}", fields.join(", "));
+    fn c_abi_ty(&self, ty: IrType) -> String {
+        match ty {
+            IrType::StructPtr(sid) if self.layouts.structs[sid.0 as usize].is_c_repr => {
+                Self::crepr_ty_name(sid)
+            }
+            IrType::Bool => "i8".to_string(),
+            other => llvm_ty(other).to_string(),
+        }
     }
-    self.out.push('\n');
-  }
 
-  fn emit_runtime_decls(&mut self) {
-    self.out.push_str(
+    fn emit(&mut self) -> String {
+        self.out
+            .push_str("; Gobln Native LLVM IR (generated strictly from Typed IR)\n");
+        if let Some(hdr) = crate::host_target_header() {
+            self.out.push_str(hdr);
+            self.out.push('\n');
+        }
+        self.emit_crepr_types();
+        self.emit_runtime_decls();
+        self.emit_extern_decls();
+        self.emit_static_strings();
+        self.emit_static_trait_dicts();
+        self.emit_static_enum_sentinels();
+
+        for f in &self.ir.functions {
+            self.emit_function(f);
+        }
+        self.emit_array_drop_helpers();
+        self.emit_struct_drop_helpers();
+        self.emit_enum_drop_helpers();
+        self.emit_env_drop_helpers();
+        for &(fid, retain) in &self.thunks.clone() {
+            self.emit_thunk(fid, retain);
+        }
+        for &fid in &self.closure_thunks.clone() {
+            self.emit_closure_thunk(fid);
+        }
+        for &fid in &self.async0_wrappers.clone() {
+            self.emit_async0_wrapper(fid);
+        }
+        for &fid in &self.async1_wrappers.clone() {
+            self.emit_async1_wrapper(fid);
+        }
+        self.emit_c_main();
+        self.out.push_str(TBAA_METADATA_DEFS);
+
+        std::mem::take(&mut self.out)
+    }
+
+    fn emit_crepr_types(&mut self) {
+        for (idx, s) in self.ir.structs.iter().enumerate() {
+            if !s.is_c_repr {
+                continue;
+            }
+            let fields: Vec<String> = s
+                .fields
+                .iter()
+                .filter(|f| f.ty != IrType::Unit)
+                .map(|f| self.c_abi_ty(f.ty))
+                .collect();
+            let _ = writeln!(self.out, "%crepr.{idx} = type {{ {} }}", fields.join(", "));
+        }
+        self.out.push('\n');
+    }
+
+    fn emit_runtime_decls(&mut self) {
+        self.out.push_str(
       r#"declare noalias ptr @gob_alloc(i64)
 declare noalias ptr @gob_alloc_uninit(i64)
 declare void @gob_free(ptr)
@@ -455,9 +477,9 @@ declare double @llvm.maximum.f64(double, double)
 
 "#,
     );
-    if self.ir.required_runtime_features.contains("bigint") {
-      self.out.push_str(
-        r#"declare ptr @gob_bigint_from_i64(i64)
+        if self.ir.required_runtime_features.contains("bigint") {
+            self.out.push_str(
+                r#"declare ptr @gob_bigint_from_i64(i64)
 declare ptr @gob_bigint_from_u64(i64)
 declare i32 @gob_bigint_to_i64(ptr readonly, ptr)
 declare i32 @gob_bigint_to_u64(ptr readonly, ptr)
@@ -482,3188 +504,4848 @@ declare ptr @gob_bigint_to_string(ptr readonly)
 declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
 
 "#,
-      );
+            );
+        }
     }
-  }
 
-  fn emit_extern_decls(&mut self) {
-    let mut seen = HashSet::new();
-    for ef in &self.ir.extern_fns {
-      if ef.name == "atoi" || ef.name.starts_with("gob_") || !seen.insert(ef.name.clone()) {
-        continue;
-      }
-      let ret = self.c_abi_ty(ef.ret_type);
-      let params: Vec<String> = ef.params.iter().filter(|&&t| t != IrType::Unit).map(|&t| self.c_abi_ty(t)).collect();
-      let _ = writeln!(self.out, "declare {ret} @{}({})", ef.name, params.join(", "));
+    fn emit_extern_decls(&mut self) {
+        let mut seen = HashSet::new();
+        for ef in &self.ir.extern_fns {
+            if ef.name == "atoi" || ef.name.starts_with("gob_") || !seen.insert(ef.name.clone()) {
+                continue;
+            }
+            let ret = self.c_abi_ty(ef.ret_type);
+            let params: Vec<String> = ef
+                .params
+                .iter()
+                .filter(|&&t| t != IrType::Unit)
+                .map(|&t| self.c_abi_ty(t))
+                .collect();
+            let _ = writeln!(
+                self.out,
+                "declare {ret} @{}({})",
+                ef.name,
+                params.join(", ")
+            );
+        }
+        if !self.ir.extern_fns.is_empty() {
+            self.out.push('\n');
+        }
     }
-    if !self.ir.extern_fns.is_empty() {
-      self.out.push('\n');
-    }
-  }
 
-  fn emit_static_string_global(&mut self, sym: &str, text: &str) {
-    let bytes = text.as_bytes();
-    let len = bytes.len();
-    let escaped = escape_llvm_bytes(bytes);
-    let _ = writeln!(
-      self.out,
-      "{sym} = private unnamed_addr constant {{ i64, i64, [{len} x i8] }} {{ i64 -1, i64 {len}, [{len} x i8] c\"{escaped}\" }}, align 8"
-    );
-  }
-
-  fn emit_static_strings(&mut self) {
-    for (idx, s) in self.ir.strings.iter().enumerate() {
-      self.emit_static_string_global(&format!("@.str.{idx}"), s);
-    }
-    self.emit_static_string_global("@.str.true", "true");
-    self.emit_static_string_global("@.str.false", "false");
-    self.emit_static_string_global("@.str.unit", "()");
-    self.emit_static_string_global("@.str.sys_os", std::env::consts::OS);
-    self.emit_static_string_global("@.str.sys_arch", std::env::consts::ARCH);
-    self.out.push('\n');
-  }
-
-  fn emit_static_trait_dicts(&mut self) {
-    for d in &self.ir.dicts {
-      let n = d.methods.len().max(1);
-      let elems: Vec<String> = if d.methods.is_empty() {
-        vec!["ptr null".to_string()]
-      } else {
-        d.methods
-          .iter()
-          .map(|m| {
-            let tname = &self.thunk_names[&(*m, false)];
-            format!("ptr {tname}")
-          })
-          .collect()
-      };
-      let _ = writeln!(
-        self.out,
-        "@.dict.{} = private unnamed_addr constant [{n} x ptr] [{}], align 8",
-        d.id.0,
-        elems.join(", ")
-      );
-    }
-    if !self.ir.dicts.is_empty() {
-      self.out.push('\n');
-    }
-  }
-
-  fn emit_static_enum_sentinels(&mut self) {
-    let mut emitted = false;
-    for (eid_idx, el) in self.ir.enums.iter().enumerate() {
-      if el.is_unit_only {
-        continue;
-      }
-      for v in &el.variants {
-        if v.payloads.iter().all(|p| p.ty == IrType::Unit) {
-          let _ = writeln!(
+    fn emit_static_string_global(&mut self, sym: &str, text: &str) {
+        let bytes = text.as_bytes();
+        let len = bytes.len();
+        let escaped = escape_llvm_bytes(bytes);
+        let _ = writeln!(
             self.out,
-            "@.gob_enum_sentinel.{eid_idx}.{} = private unnamed_addr constant {{ i64, i64 }} {{ i64 -1, i64 {} }}, align 16",
-            v.tag, v.tag
-          );
-          emitted = true;
+            "{sym} = private unnamed_addr constant {{ i64, i64, [{len} x i8] }} {{ i64 -1, i64 {len}, [{len} x i8] c\"{escaped}\" }}, align 8"
+        );
+    }
+
+    fn emit_static_strings(&mut self) {
+        for (idx, s) in self.ir.strings.iter().enumerate() {
+            self.emit_static_string_global(&format!("@.str.{idx}"), s);
         }
-      }
-    }
-    if emitted {
-      self.out.push('\n');
-    }
-  }
-
-  fn emit_function(&mut self, ir_fn: &IrFunction) {
-    let sym = self.fn_sym(ir_fn.id);
-    let ret_ty = if let Some([t0, t1]) = ir_fn.ret_multi_types(&self.ir.structs) {
-      format!("{{ {}, {} }}", llvm_ty(t0), llvm_ty(t1))
-    } else {
-      llvm_ty(ir_fn.ret_type).to_string()
-    };
-    let mut param_decls = Vec::new();
-    for &(lid, ty, own) in &ir_fn.params {
-      if ty == IrType::Unit {
-        continue;
-      }
-      let lt = llvm_ty(ty);
-      // Borrow Inference -> LLVM `readonly` attribute on borrowed heap pointers;
-      // InlineArray stack pointers get `noalias` for aggressive LICM/vectorization.
-      let attr = if matches!(ty, IrType::InlineArray(_)) {
-        " noalias"
-      } else if is_ptr_ty(ty) && own == Ownership::Borrowed {
-        " readonly"
-      } else {
-        ""
-      };
-      param_decls.push(format!("{lt}{attr} %p{}", lid.0));
+        self.emit_static_string_global("@.str.true", "true");
+        self.emit_static_string_global("@.str.false", "false");
+        self.emit_static_string_global("@.str.unit", "()");
+        self.emit_static_string_global("@.str.sys_os", std::env::consts::OS);
+        self.emit_static_string_global("@.str.sys_arch", std::env::consts::ARCH);
+        self.out.push('\n');
     }
 
-    let _ = writeln!(self.out, "define {ret_ty} {sym}({}) {{", param_decls.join(", "));
-    self.out.push_str("entry:\n");
-
-    // SROA / Unboxed Stack Promotion: find non-escaping local StructNew/EnumNew allocations
-    // that can live on the stack (with rc=-1) so LLVM SROA promotes them straight into registers!
-    let stack_promotable = find_stack_promotable_allocs(ir_fn, &self.layouts);
-    let mut slice_view_locals: HashSet<u32> = HashSet::new();
-    for bb in &ir_fn.blocks {
-      for inst in &bb.insts {
-        if let IrInst::SliceViewAlloc { dst } = inst {
-          slice_view_locals.insert(dst.0);
-        }
-      }
-    }
-
-    // Emit entry-block stack `alloca` slots for all non-unit locals (Mem2Reg/SROA lifts to SSA).
-    for (idx, &ty) in ir_fn.locals.iter().enumerate() {
-      if ty == IrType::Unit {
-        continue;
-      }
-      let lt = llvm_ty(ty);
-      let _ = writeln!(self.out, "  %l{idx} = alloca {lt}, align 8");
-      if let IrType::InlineArray(aid) = ty {
-        let alayout = &self.ir.inline_arrays[aid.0 as usize];
-        let elem_sz = native_size(alayout.elem_ty).max(4);
-        let bytes = 16 + (alayout.len as u64 * elem_sz).max(16);
-        let _ = writeln!(self.out, "  %arr_stk_{idx} = alloca [{bytes} x i8], align 16");
-      }
-      if let Some(sz) = stack_promotable.get(&LocalId(idx as u32)) {
-        let _ = writeln!(self.out, "  %obj_stk_{idx} = alloca [{sz} x i8], align 16");
-      }
-      if slice_view_locals.contains(&(idx as u32)) {
-        let _ = writeln!(self.out, "  %slice_stk_{idx} = alloca [32 x i8], align 8");
-      }
-    }
-
-    // Store parameters into their local slots; zero-initialize non-param slots.
-    let param_ids: HashSet<u32> = ir_fn.params.iter().map(|(l, _, _)| l.0).collect();
-    for (idx, &ty) in ir_fn.locals.iter().enumerate() {
-      if ty == IrType::Unit {
-        continue;
-      }
-      let lt = llvm_ty(ty);
-      if param_ids.contains(&(idx as u32)) {
-        let _ = writeln!(self.out, "  store {lt} %p{idx}, ptr %l{idx}");
-      } else {
-        let zero = zero_literal(ty);
-        let _ = writeln!(self.out, "  store {lt} {zero}, ptr %l{idx}");
-      }
-    }
-
-    if ir_fn.blocks.is_empty() {
-      if let Some([t0, t1]) = ir_fn.ret_multi_types(&self.ir.structs) {
-        let lt0 = llvm_ty(t0);
-        let lt1 = llvm_ty(t1);
-        let z0 = zero_literal(t0);
-        let z1 = zero_literal(t1);
-        let _ = writeln!(self.out, "  ret {ret_ty} {{ {lt0} {z0}, {lt1} {z1} }}\n}}\n");
-      } else if ir_fn.ret_type == IrType::Unit {
-        self.out.push_str("  ret void\n}\n\n");
-      } else {
-        let z = zero_literal(ir_fn.ret_type);
-        let _ = writeln!(self.out, "  ret {ret_ty} {z}\n}}\n");
-      }
-      return;
-    }
-
-    self.out.push_str("  br label %bb0\n");
-
-    for bb in &ir_fn.blocks {
-      let _ = writeln!(self.out, "bb{}:", bb.id.0);
-      for inst in &bb.insts {
-        self.emit_inst(ir_fn, inst, &stack_promotable);
-      }
-      self.emit_term(ir_fn, &bb.term);
-    }
-
-    self.out.push_str("}\n\n");
-  }
-
-  fn load_local(&mut self, ir_fn: &IrFunction, lid: LocalId) -> String {
-    let ty = ir_fn.locals[lid.0 as usize];
-    let lt = llvm_ty(ty);
-    let t = self.tmp();
-    let _ = writeln!(self.out, "  {t} = load {lt}, ptr %l{}", lid.0);
-    t
-  }
-
-  fn emit_inline_rc_inc(&mut self, p: &str) {
-    let nn = self.tmp();
-    let l_chk = self.tmp();
-    let l_inc = self.tmp();
-    let l_done = self.tmp();
-    let (chk_l, inc_l, done_l) = (&l_chk[1..], &l_inc[1..], &l_done[1..]);
-    let _ = writeln!(self.out, "  {nn} = icmp ne ptr {p}, null");
-    let _ = writeln!(self.out, "  br i1 {nn}, label %{chk_l}, label %{done_l}");
-    let _ = writeln!(self.out, "{chk_l}:");
-    let rc = self.tmp();
-    let pos = self.tmp();
-    let _ = writeln!(self.out, "  {rc} = load i64, ptr {p}, align 8");
-    let _ = writeln!(self.out, "  {pos} = icmp sgt i64 {rc}, 0");
-    let _ = writeln!(self.out, "  br i1 {pos}, label %{inc_l}, label %{done_l}");
-    let _ = writeln!(self.out, "{inc_l}:");
-    let rc2 = self.tmp();
-    let _ = writeln!(self.out, "  {rc2} = add i64 {rc}, 1");
-    let _ = writeln!(self.out, "  store i64 {rc2}, ptr {p}, align 8");
-    let _ = writeln!(self.out, "  br label %{done_l}");
-    let _ = writeln!(self.out, "{done_l}:");
-  }
-
-  /// Inline `RcDec` for shallow `Simple` (`kind == 0`) objects with zero recursive children:
-  /// decrements `rc` in-place when `rc > 0`, and calls `@gob_free(p)` only when `rc` hits `0`.
-  /// Returns the label name (without leading `%`) of the exit basic block.
-  fn emit_inline_rc_dec_simple(&mut self, p: &str) -> String {
-    let nn = self.tmp();
-    let l_chk = self.tmp();
-    let l_dec = self.tmp();
-    let l_free = self.tmp();
-    let l_done = self.tmp();
-    let (chk_l, dec_l, free_l, done_l) = (&l_chk[1..], &l_dec[1..], &l_free[1..], &l_done[1..]);
-    let _ = writeln!(self.out, "  {nn} = icmp ne ptr {p}, null");
-    let _ = writeln!(self.out, "  br i1 {nn}, label %{chk_l}, label %{done_l}");
-    let _ = writeln!(self.out, "{chk_l}:");
-    let rc = self.tmp();
-    let pos = self.tmp();
-    let _ = writeln!(self.out, "  {rc} = load i64, ptr {p}, align 8");
-    let _ = writeln!(self.out, "  {pos} = icmp sgt i64 {rc}, 0");
-    let _ = writeln!(self.out, "  br i1 {pos}, label %{dec_l}, label %{done_l}");
-    let _ = writeln!(self.out, "{dec_l}:");
-    let next = self.tmp();
-    let is_zero = self.tmp();
-    let _ = writeln!(self.out, "  {next} = sub i64 {rc}, 1");
-    let _ = writeln!(self.out, "  store i64 {next}, ptr {p}, align 8");
-    let _ = writeln!(self.out, "  {is_zero} = icmp eq i64 {next}, 0");
-    let _ = writeln!(self.out, "  br i1 {is_zero}, label %{free_l}, label %{done_l}");
-    let _ = writeln!(self.out, "{free_l}:");
-    let _ = writeln!(self.out, "  call void @gob_free(ptr {p})");
-    let _ = writeln!(self.out, "  br label %{done_l}");
-    let _ = writeln!(self.out, "{done_l}:");
-    done_l.to_string()
-  }
-
-  /// Inline `RcDec` fast path for containers and recursive drop thunks:
-  /// decrements `rc` in-place when `rc > 1`, and invokes `slow_call` untouched when `rc == 1`.
-  fn emit_inline_rc_dec_with_slow(&mut self, p: &str, slow_call: &str) {
-    let nn = self.tmp();
-    let l_chk = self.tmp();
-    let l_dec = self.tmp();
-    let l_slow_chk = self.tmp();
-    let l_slow = self.tmp();
-    let l_done = self.tmp();
-    let (chk_l, dec_l, slowchk_l, slow_l, done_l) = (
-      &l_chk[1..],
-      &l_dec[1..],
-      &l_slow_chk[1..],
-      &l_slow[1..],
-      &l_done[1..],
-    );
-    let _ = writeln!(self.out, "  {nn} = icmp ne ptr {p}, null");
-    let _ = writeln!(self.out, "  br i1 {nn}, label %{chk_l}, label %{done_l}");
-    let _ = writeln!(self.out, "{chk_l}:");
-    let rc = self.tmp();
-    let gt1 = self.tmp();
-    let _ = writeln!(self.out, "  {rc} = load i64, ptr {p}, align 8");
-    let _ = writeln!(self.out, "  {gt1} = icmp sgt i64 {rc}, 1");
-    let _ = writeln!(self.out, "  br i1 {gt1}, label %{dec_l}, label %{slowchk_l}");
-    let _ = writeln!(self.out, "{dec_l}:");
-    let next = self.tmp();
-    let _ = writeln!(self.out, "  {next} = sub i64 {rc}, 1");
-    let _ = writeln!(self.out, "  store i64 {next}, ptr {p}, align 8");
-    let _ = writeln!(self.out, "  br label %{done_l}");
-    let _ = writeln!(self.out, "{slowchk_l}:");
-    let eq1 = self.tmp();
-    let _ = writeln!(self.out, "  {eq1} = icmp eq i64 {rc}, 1");
-    let _ = writeln!(self.out, "  br i1 {eq1}, label %{slow_l}, label %{done_l}");
-    let _ = writeln!(self.out, "{slow_l}:");
-    let _ = writeln!(self.out, "  {slow_call}");
-    let _ = writeln!(self.out, "  br label %{done_l}");
-    let _ = writeln!(self.out, "{done_l}:");
-  }
-
-  fn store_local(&mut self, ir_fn: &IrFunction, lid: LocalId, val: &str) {
-    let ty = ir_fn.locals[lid.0 as usize];
-    if ty == IrType::Unit {
-      return;
-    }
-    let lt = llvm_ty(ty);
-    let _ = writeln!(self.out, "  store {lt} {val}, ptr %l{}", lid.0);
-  }
-
-  fn pack_to_i64(&mut self, val: &str, ty: IrType) -> String {
-    match ty {
-      IrType::Unit => "0".to_string(),
-      IrType::I64 | IrType::U64 | IrType::Usize => val.to_string(),
-      IrType::U8 => {
-        let t = self.tmp();
-        let _ = writeln!(self.out, "  {t} = zext i8 {val} to i64");
-        t
-      }
-      IrType::U16 => {
-        let t = self.tmp();
-        let _ = writeln!(self.out, "  {t} = zext i16 {val} to i64");
-        t
-      }
-      IrType::I32 | IrType::U32 | IrType::EnumScalar(_) => {
-        let t = self.tmp();
-        let _ = writeln!(self.out, "  {t} = zext i32 {val} to i64");
-        t
-      }
-      IrType::Bool => {
-        let t = self.tmp();
-        let _ = writeln!(self.out, "  {t} = zext i1 {val} to i64");
-        t
-      }
-      IrType::F64 => {
-        let t = self.tmp();
-        let _ = writeln!(self.out, "  {t} = bitcast double {val} to i64");
-        t
-      }
-      IrType::F32 => {
-        let t1 = self.tmp();
-        let t2 = self.tmp();
-        let _ = writeln!(self.out, "  {t1} = bitcast float {val} to i32");
-        let _ = writeln!(self.out, "  {t2} = zext i32 {t1} to i64");
-        t2
-      }
-      _ => {
-        let t = self.tmp();
-        let _ = writeln!(self.out, "  {t} = ptrtoint ptr {val} to i64");
-        t
-      }
-    }
-  }
-
-  fn unpack_from_i64(&mut self, val: &str, ty: IrType) -> String {
-    match ty {
-      IrType::Unit => String::new(),
-      IrType::I64 | IrType::U64 | IrType::Usize => val.to_string(),
-      IrType::U8 => {
-        let t = self.tmp();
-        let _ = writeln!(self.out, "  {t} = trunc i64 {val} to i8");
-        t
-      }
-      IrType::U16 => {
-        let t = self.tmp();
-        let _ = writeln!(self.out, "  {t} = trunc i64 {val} to i16");
-        t
-      }
-      IrType::I32 | IrType::U32 | IrType::EnumScalar(_) => {
-        let t = self.tmp();
-        let _ = writeln!(self.out, "  {t} = trunc i64 {val} to i32");
-        t
-      }
-      IrType::Bool => {
-        let t = self.tmp();
-        let _ = writeln!(self.out, "  {t} = trunc i64 {val} to i1");
-        t
-      }
-      IrType::F64 => {
-        let t = self.tmp();
-        let _ = writeln!(self.out, "  {t} = bitcast i64 {val} to double");
-        t
-      }
-      IrType::F32 => {
-        let t1 = self.tmp();
-        let t2 = self.tmp();
-        let _ = writeln!(self.out, "  {t1} = trunc i64 {val} to i32");
-        let _ = writeln!(self.out, "  {t2} = bitcast i32 {t1} to float");
-        t2
-      }
-      _ => {
-        let t = self.tmp();
-        let _ = writeln!(self.out, "  {t} = inttoptr i64 {val} to ptr");
-        t
-      }
-    }
-  }
-
-  /// Inlines `gob_vec_len(vp)` matching `gobln-runtime`'s exact `null` guard:
-  /// `if vp.is_null() { 0 } else { (*(vp as *const GobVec)).len }` (offset `+8`, 16B-aligned alloc).
-  /// `tag_vec_tbaa` attaches `!tbaa !gob_vec_len` strictly on `GobVec` sites (never on `Heap`, etc.).
-  fn emit_vec_len_inline(&mut self, vp: &str, tag_vec_tbaa: bool) -> String {
-    let is_null = self.tmp();
-    let l_null = self.tmp();
-    let l_load = self.tmp();
-    let l_join = self.tmp();
-    let lp = self.tmp();
-    let lv = self.tmp();
-    let res = self.tmp();
-    let (null_l, load_l, join_l) = (&l_null[1..], &l_load[1..], &l_join[1..]);
-    let _ = writeln!(self.out, "  {is_null} = icmp eq ptr {vp}, null");
-    let _ = writeln!(self.out, "  br i1 {is_null}, label %{null_l}, label %{load_l}");
-    let _ = writeln!(self.out, "{null_l}:");
-    let _ = writeln!(self.out, "  br label %{join_l}");
-    let _ = writeln!(self.out, "{load_l}:");
-    let _ = writeln!(self.out, "  {lp} = getelementptr i8, ptr {vp}, i64 8");
-    if tag_vec_tbaa {
-      let _ = writeln!(self.out, "  {lv} = load i64, ptr {lp}, align 8, !tbaa {TBAA_VEC_LEN}");
-    } else {
-      let _ = writeln!(self.out, "  {lv} = load i64, ptr {lp}, align 8");
-    }
-    let _ = writeln!(self.out, "  br label %{join_l}");
-    let _ = writeln!(self.out, "{join_l}:");
-    let _ = writeln!(self.out, "  {res} = phi i64 [ 0, %{null_l} ], [ {lv}, %{load_l} ]");
-    res
-  }
-
-  fn store_mem_at(&mut self, base_ptr: &str, offset: u64, ty: IrType, val: &str) {
-    self.store_mem_at_tbaa(base_ptr, offset, ty, val, None);
-  }
-
-  fn store_mem_at_tbaa(&mut self, base_ptr: &str, offset: u64, ty: IrType, val: &str, tbaa: Option<&str>) {
-    if ty == IrType::Unit {
-      return;
-    }
-    let gep = self.tmp();
-    let _ = writeln!(self.out, "  {gep} = getelementptr i8, ptr {base_ptr}, i64 {offset}");
-    let tb = tbaa.map(|t| format!(", !tbaa {t}")).unwrap_or_default();
-    if ty == IrType::Bool {
-      let z = self.tmp();
-      let _ = writeln!(self.out, "  {z} = zext i1 {val} to i32");
-      let _ = writeln!(self.out, "  store i32 {z}, ptr {gep}{tb}");
-    } else {
-      let mt = llvm_mem_ty(ty);
-      let _ = writeln!(self.out, "  store {mt} {val}, ptr {gep}{tb}");
-    }
-  }
-
-  fn load_mem_at(&mut self, base_ptr: &str, offset: u64, ty: IrType) -> String {
-    self.load_mem_at_tbaa(base_ptr, offset, ty, None)
-  }
-
-  fn load_mem_at_tbaa(&mut self, base_ptr: &str, offset: u64, ty: IrType, tbaa: Option<&str>) -> String {
-    if ty == IrType::Unit {
-      return String::new();
-    }
-    let gep = self.tmp();
-    let _ = writeln!(self.out, "  {gep} = getelementptr i8, ptr {base_ptr}, i64 {offset}");
-    let tb = tbaa.map(|t| format!(", !tbaa {t}")).unwrap_or_default();
-    if ty == IrType::Bool {
-      let raw = self.tmp();
-      let b = self.tmp();
-      let _ = writeln!(self.out, "  {raw} = load i32, ptr {gep}{tb}");
-      let _ = writeln!(self.out, "  {b} = icmp ne i32 {raw}, 0");
-      b
-    } else {
-      let mt = llvm_mem_ty(ty);
-      let v = self.tmp();
-      let _ = writeln!(self.out, "  {v} = load {mt}, ptr {gep}{tb}");
-      v
-    }
-  }
-
-  fn load_as_i64(&mut self, ir_fn: &IrFunction, lid: LocalId) -> String {
-    let ty = ir_fn.locals[lid.0 as usize];
-    let v = self.load_local(ir_fn, lid);
-    match ty {
-      IrType::I32 => {
-        let s = self.tmp();
-        let _ = writeln!(self.out, "  {s} = sext i32 {v} to i64");
-        s
-      }
-      IrType::U8 => {
-        let s = self.tmp();
-        let _ = writeln!(self.out, "  {s} = zext i8 {v} to i64");
-        s
-      }
-      IrType::U16 => {
-        let s = self.tmp();
-        let _ = writeln!(self.out, "  {s} = zext i16 {v} to i64");
-        s
-      }
-      IrType::U32 => {
-        let s = self.tmp();
-        let _ = writeln!(self.out, "  {s} = zext i32 {v} to i64");
-        s
-      }
-      _ => v,
-    }
-  }
-
-  fn emit_alloc_enum(&mut self, eid: EnumId, tag: u32, payload_val: Option<(&str, IrType)>) -> String {
-    let el = &self.layouts.enums[eid.0 as usize];
-    if el.is_unit_only {
-      return format!("{tag}");
-    }
-    if payload_val.is_none()
-      && self.ir.enums[eid.0 as usize].variants[tag as usize]
-        .payloads
-        .iter()
-        .all(|p| p.ty == IrType::Unit)
-    {
-      return format!("@.gob_enum_sentinel.{}.{tag}", eid.0);
-    }
-    let sz = el.max_size;
-    let p = self.tmp();
-    let _ = writeln!(self.out, "  {p} = call ptr @gob_alloc(i64 {sz})");
-    let _ = writeln!(self.out, "  store i64 1, ptr {p}");
-    let tptr = self.tmp();
-    let _ = writeln!(self.out, "  {tptr} = getelementptr i8, ptr {p}, i64 8");
-    let _ = writeln!(self.out, "  store i64 {tag}, ptr {tptr}");
-    if let Some((pv, pty)) = payload_val {
-      let off = self.layouts.enums[eid.0 as usize].variants[tag as usize].payload_offsets[0];
-      self.store_mem_at(&p, off, pty, pv);
-    }
-    p
-  }
-
-  fn emit_inst(&mut self, ir_fn: &IrFunction, inst: &IrInst, stack_promotable: &HashMap<LocalId, u64>) {
-    match inst {
-      IrInst::ConstI32 { dst, val } => self.store_local(ir_fn, *dst, &val.to_string()),
-      IrInst::ConstI64 { dst, val } => self.store_local(ir_fn, *dst, &val.to_string()),
-      IrInst::ConstU8 { dst, val } => self.store_local(ir_fn, *dst, &val.to_string()),
-      IrInst::ConstU16 { dst, val } => self.store_local(ir_fn, *dst, &val.to_string()),
-      IrInst::ConstU32 { dst, val } => self.store_local(ir_fn, *dst, &val.to_string()),
-      IrInst::ConstU64 { dst, val } | IrInst::ConstUsize { dst, val } => {
-        self.store_local(ir_fn, *dst, &(*val as i64).to_string())
-      }
-      IrInst::ConstF32 { dst, val } => {
-        let hex = format_llvm_f32(*val);
-        self.store_local(ir_fn, *dst, &hex);
-      }
-      IrInst::ConstF64 { dst, val } => {
-        let hex = format_llvm_f64(*val);
-        self.store_local(ir_fn, *dst, &hex);
-      }
-      IrInst::ConstBool { dst, val } => {
-        self.store_local(ir_fn, *dst, if *val { "true" } else { "false" });
-      }
-      IrInst::ConstStr { dst, str_id } => {
-        self.store_local(ir_fn, *dst, &format!("@.str.{}", str_id.0));
-      }
-      IrInst::Copy { dst, src } => {
-        let ty = ir_fn.locals[dst.0 as usize];
-        if ty != IrType::Unit {
-          let v = self.load_local(ir_fn, *src);
-          self.store_local(ir_fn, *dst, &v);
-        }
-      }
-      IrInst::Bitcast {
-        dst,
-        src,
-        from_ty,
-        to_ty,
-      } => {
-        let v = self.load_local(ir_fn, *src);
-        let t = self.tmp();
-        match (*from_ty, *to_ty) {
-          (IrType::I32 | IrType::U32, IrType::F32) => {
-            let _ = writeln!(self.out, "  {t} = bitcast i32 {v} to float");
-          }
-          (IrType::F32, IrType::I32 | IrType::U32) => {
-            let _ = writeln!(self.out, "  {t} = bitcast float {v} to i32");
-          }
-          (IrType::I64 | IrType::U64, IrType::F64) => {
-            let _ = writeln!(self.out, "  {t} = bitcast i64 {v} to double");
-          }
-          (IrType::F64, IrType::I64 | IrType::U64) => {
-            let _ = writeln!(self.out, "  {t} = bitcast double {v} to i64");
-          }
-          (IrType::I32 | IrType::U32, IrType::I32 | IrType::U32)
-          | (IrType::I64 | IrType::U64, IrType::I64 | IrType::U64)
-          | (IrType::F32, IrType::F32)
-          | (IrType::F64, IrType::F64) => {
-            self.store_local(ir_fn, *dst, &v);
-            return;
-          }
-          _ => {
-            self.store_local(ir_fn, *dst, &v);
-            return;
-          }
-        }
-        self.store_local(ir_fn, *dst, &t);
-      }
-      IrInst::Widen {
-        dst,
-        src,
-        from_ty,
-        to_ty,
-      } => {
-        let v = self.load_local(ir_fn, *src);
-        let t = self.tmp();
-        let ft = llvm_ty(*from_ty);
-        let tt = llvm_ty(*to_ty);
-        match (*from_ty, *to_ty) {
-          // Signed integer widening (sext)
-          (IrType::I32, IrType::I64) => {
-            let _ = writeln!(self.out, "  {t} = sext i32 {v} to i64");
-          }
-          // Unsigned integer widening (zext), including unsigned -> strictly wider signed & `u* -> usize`
-          (IrType::U8, IrType::U16 | IrType::U32 | IrType::I32 | IrType::U64 | IrType::I64 | IrType::Usize)
-          | (IrType::U16, IrType::U32 | IrType::I32 | IrType::U64 | IrType::I64 | IrType::Usize)
-          | (IrType::U32, IrType::U64 | IrType::I64 | IrType::Usize) => {
-            let _ = writeln!(self.out, "  {t} = zext {ft} {v} to {tt}");
-          }
-          // `usize` is 64-bit on Native LLVM -> `usize -> u64` is a no-op copy.
-          (IrType::Usize, IrType::U64) => {
-            self.store_local(ir_fn, *dst, &v);
-            return;
-          }
-          // Exact integer -> IEEE 754 float
-          (IrType::U8 | IrType::U16, IrType::F32) | (IrType::U8 | IrType::U16 | IrType::U32, IrType::F64) => {
-            let _ = writeln!(self.out, "  {t} = uitofp {ft} {v} to {tt}");
-          }
-          (IrType::I32, IrType::F64) | (IrType::I64, IrType::F64) => {
-            let _ = writeln!(self.out, "  {t} = sitofp {ft} {v} to {tt}");
-          }
-          // Float widening (fpext)
-          (IrType::F32, IrType::F64) => {
-            let _ = writeln!(self.out, "  {t} = fpext float {v} to double");
-          }
-          _ => {
-            self.store_local(ir_fn, *dst, &v);
-            return;
-          }
-        }
-        self.store_local(ir_fn, *dst, &t);
-      }
-      IrInst::NarrowCast {
-        dst,
-        src,
-        from_ty,
-        to_ty,
-      } => {
-        let v = self.load_local(ir_fn, *src);
-        let t = self.tmp();
-        match (*from_ty, *to_ty) {
-          (IrType::I64, IrType::I32) | (IrType::U64, IrType::I32) => {
-            let _ = writeln!(self.out, "  {t} = trunc i64 {v} to i32");
-          }
-          (IrType::I64, IrType::U64) | (IrType::U64, IrType::I64) => {
-            self.store_local(ir_fn, *dst, &v);
-            return;
-          }
-          (IrType::F64, IrType::I64) => {
-            let _ = writeln!(self.out, "  {t} = fptosi double {v} to i64");
-          }
-          (IrType::F64, IrType::I32) => {
-            let _ = writeln!(self.out, "  {t} = fptosi double {v} to i32");
-          }
-          (IrType::F64, IrType::F32) => {
-            let _ = writeln!(self.out, "  {t} = fptrunc double {v} to float");
-          }
-          (IrType::F32, IrType::I32) => {
-            let _ = writeln!(self.out, "  {t} = fptosi float {v} to i32");
-          }
-          (IrType::F32, IrType::I64) => {
-            let _ = writeln!(self.out, "  {t} = fptosi float {v} to i64");
-          }
-          _ => {
-            self.store_local(ir_fn, *dst, &v);
-            return;
-          }
-        }
-        self.store_local(ir_fn, *dst, &t);
-      }
-      IrInst::IntCast {
-        dst,
-        src,
-        from_ty,
-        to_ty,
-      } => {
-        let v = self.load_local(ir_fn, *src);
-        let ft = llvm_ty(*from_ty);
-        let tt = llvm_ty(*to_ty);
-        if ft == tt {
-          self.store_local(ir_fn, *dst, &v);
-          return;
-        }
-        let from_is_float = matches!(from_ty, IrType::F32 | IrType::F64);
-        let to_is_float = matches!(to_ty, IrType::F32 | IrType::F64);
-        let from_bits: u32 = match from_ty {
-          IrType::U8 => 8,
-          IrType::U16 => 16,
-          IrType::I32 | IrType::U32 | IrType::F32 => 32,
-          _ => 64,
-        };
-        let to_bits: u32 = match to_ty {
-          IrType::U8 => 8,
-          IrType::U16 => 16,
-          IrType::I32 | IrType::U32 | IrType::F32 => 32,
-          _ => 64,
-        };
-        let op_str = if from_is_float && to_is_float {
-          if from_bits < to_bits { "fpext" } else { "fptrunc" }
-        } else if from_is_float {
-          if to_ty.is_unsigned_int() { "fptoui" } else { "fptosi" }
-        } else if to_is_float {
-          if from_ty.is_unsigned_int() { "uitofp" } else { "sitofp" }
-        } else if from_bits < to_bits {
-          if from_ty.is_unsigned_int() { "zext" } else { "sext" }
-        } else {
-          "trunc"
-        };
-        let t = self.tmp();
-        let _ = writeln!(self.out, "  {t} = {op_str} {ft} {v} to {tt}");
-        self.store_local(ir_fn, *dst, &t);
-      }
-      IrInst::SaturatingSub {
-        dst,
-        operand_ty,
-        lhs,
-        rhs,
-      } => {
-        let l = self.load_local(ir_fn, *lhs);
-        let r = self.load_local(ir_fn, *rhs);
-        let lt = llvm_ty(*operand_ty);
-        let intr = if operand_ty.is_unsigned_int() { "usub" } else { "ssub" };
-        let t = self.tmp();
-        let _ = writeln!(self.out, "  {t} = call {lt} @llvm.{intr}.sat.{lt}({lt} {l}, {lt} {r})");
-        self.store_local(ir_fn, *dst, &t);
-      }
-      IrInst::BinOp {
-        dst,
-        op,
-        operand_ty,
-        lhs,
-        rhs,
-      } => {
-        let l = self.load_local(ir_fn, *lhs);
-        let r = self.load_local(ir_fn, *rhs);
-        let lt = llvm_ty(*operand_ty);
-        let is_float = matches!(operand_ty, IrType::F32 | IrType::F64);
-        let is_unsigned = operand_ty.is_unsigned_int();
-
-        // Checked unsigned Add / Sub / Mul: trap via `@llvm.trap()` on overflow or underflow.
-        if is_unsigned && matches!(op, IrBinOp::Add | IrBinOp::Sub | IrBinOp::Mul) {
-          let intr = match op {
-            IrBinOp::Add => "uadd",
-            IrBinOp::Sub => "usub",
-            IrBinOp::Mul => "umul",
-            _ => unreachable!(),
-          };
-          let pair = self.tmp();
-          let val = self.tmp();
-          let ovf = self.tmp();
-          let trap_lbl = self.tmp();
-          let ok_lbl = self.tmp();
-          let (trap_l, ok_l) = (&trap_lbl[1..], &ok_lbl[1..]);
-          let _ = writeln!(
-            self.out,
-            "  {pair} = call {{ {lt}, i1 }} @llvm.{intr}.with.overflow.{lt}({lt} {l}, {lt} {r})"
-          );
-          let _ = writeln!(self.out, "  {val} = extractvalue {{ {lt}, i1 }} {pair}, 0");
-          let _ = writeln!(self.out, "  {ovf} = extractvalue {{ {lt}, i1 }} {pair}, 1");
-          let _ = writeln!(self.out, "  br i1 {ovf}, label %{trap_l}, label %{ok_l}");
-          let _ = writeln!(self.out, "{trap_l}:");
-          self.out.push_str("  call void @llvm.trap()\n  unreachable\n");
-          let _ = writeln!(self.out, "{ok_l}:");
-          self.store_local(ir_fn, *dst, &val);
-          return;
-        }
-
-        // IEEE 754-2019 `minimum` / `maximum` (no fast-math flags: preserves NaN propagation and -0.0 < +0.0).
-        if is_float && matches!(op, IrBinOp::FloatMin | IrBinOp::FloatMax) {
-          let intr = match op {
-            IrBinOp::FloatMin => "minimum",
-            IrBinOp::FloatMax => "maximum",
-            _ => unreachable!(),
-          };
-          let t = self.tmp();
-          let _ = writeln!(self.out, "  {t} = call {lt} @llvm.{intr}.{lt}({lt} {l}, {lt} {r})");
-          self.store_local(ir_fn, *dst, &t);
-          return;
-        }
-
-        let t = self.tmp();
-        let instr = match op {
-          IrBinOp::Add => {
-            if is_float {
-              "fadd"
+    fn emit_static_trait_dicts(&mut self) {
+        for d in &self.ir.dicts {
+            let n = d.methods.len().max(1);
+            let elems: Vec<String> = if d.methods.is_empty() {
+                vec!["ptr null".to_string()]
             } else {
-              "add"
-            }
-          }
-          IrBinOp::Sub => {
-            if is_float {
-              "fsub"
-            } else {
-              "sub"
-            }
-          }
-          IrBinOp::Mul => {
-            if is_float {
-              "fmul"
-            } else {
-              "mul"
-            }
-          }
-          IrBinOp::Div => {
-            if is_float {
-              "fdiv"
-            } else if is_unsigned {
-              "udiv"
-            } else {
-              "sdiv"
-            }
-          }
-          IrBinOp::Udiv => "udiv",
-          IrBinOp::Rem => {
-            if is_float {
-              "frem"
-            } else if is_unsigned {
-              "urem"
-            } else {
-              "srem"
-            }
-          }
-          IrBinOp::Urem => "urem",
-          IrBinOp::BitAnd => "and",
-          IrBinOp::BitXor => "xor",
-          IrBinOp::BitOr => "or",
-          IrBinOp::Shl => "shl",
-          IrBinOp::Shr => {
-            if is_unsigned {
-              "lshr"
-            } else {
-              "ashr"
-            }
-          }
-          IrBinOp::Lshr => "lshr",
-          IrBinOp::Eq => {
-            if is_float {
-              "fcmp oeq"
-            } else {
-              "icmp eq"
-            }
-          }
-          IrBinOp::Ne => {
-            if is_float {
-              "fcmp une"
-            } else {
-              "icmp ne"
-            }
-          }
-          IrBinOp::Lt => {
-            if is_float {
-              "fcmp olt"
-            } else if is_unsigned {
-              "icmp ult"
-            } else {
-              "icmp slt"
-            }
-          }
-          IrBinOp::Ult => "icmp ult",
-          IrBinOp::Le => {
-            if is_float {
-              "fcmp ole"
-            } else if is_unsigned {
-              "icmp ule"
-            } else {
-              "icmp sle"
-            }
-          }
-          IrBinOp::Ule => "icmp ule",
-          IrBinOp::Gt => {
-            if is_float {
-              "fcmp ogt"
-            } else if is_unsigned {
-              "icmp ugt"
-            } else {
-              "icmp sgt"
-            }
-          }
-          IrBinOp::Ugt => "icmp ugt",
-          IrBinOp::Ge => {
-            if is_float {
-              "fcmp oge"
-            } else if is_unsigned {
-              "icmp uge"
-            } else {
-              "icmp sge"
-            }
-          }
-          IrBinOp::Uge => "icmp uge",
-          IrBinOp::FloatMin | IrBinOp::FloatMax => unreachable!("handled above as LLVM intrinsic call"),
-        };
-        if matches!(op, IrBinOp::Shl | IrBinOp::Shr | IrBinOp::Lshr) {
-          let mask = match operand_ty {
-            IrType::U8 => 7,
-            IrType::U16 => 15,
-            IrType::I32 | IrType::U32 => 31,
-            _ => 63,
-          };
-          let masked = self.tmp();
-          let _ = writeln!(self.out, "  {masked} = and {lt} {r}, {mask}");
-          let _ = writeln!(self.out, "  {t} = {instr} {lt} {l}, {masked}");
-        } else {
-          let _ = writeln!(self.out, "  {t} = {instr} {lt} {l}, {r}");
-        }
-        self.store_local(ir_fn, *dst, &t);
-      }
-      IrInst::UnOp {
-        dst,
-        op,
-        operand_ty,
-        operand,
-      } => {
-        let v = self.load_local(ir_fn, *operand);
-        let t = self.tmp();
-        let lt = llvm_ty(*operand_ty);
-        match op {
-          IrUnOp::Neg => {
-            if matches!(operand_ty, IrType::F32 | IrType::F64) {
-              let _ = writeln!(self.out, "  {t} = fneg {lt} {v}");
-            } else {
-              let _ = writeln!(self.out, "  {t} = sub {lt} 0, {v}");
-            }
-          }
-          IrUnOp::Not => {
-            let _ = writeln!(self.out, "  {t} = xor i1 {v}, true");
-          }
-          IrUnOp::BitNot => {
-            let _ = writeln!(self.out, "  {t} = xor {lt} {v}, -1");
-          }
-          IrUnOp::FloatAbs
-          | IrUnOp::FloatFloor
-          | IrUnOp::FloatCeil
-          | IrUnOp::FloatRound
-          | IrUnOp::FloatTrunc
-          | IrUnOp::FloatSqrt => {
-            let intr = match (op, operand_ty) {
-              (IrUnOp::FloatAbs, IrType::F32) => "@llvm.fabs.f32",
-              (IrUnOp::FloatAbs, IrType::F64) => "@llvm.fabs.f64",
-              (IrUnOp::FloatFloor, IrType::F32) => "@llvm.floor.f32",
-              (IrUnOp::FloatFloor, IrType::F64) => "@llvm.floor.f64",
-              (IrUnOp::FloatCeil, IrType::F32) => "@llvm.ceil.f32",
-              (IrUnOp::FloatCeil, IrType::F64) => "@llvm.ceil.f64",
-              (IrUnOp::FloatRound, IrType::F32) => "@llvm.round.f32",
-              (IrUnOp::FloatRound, IrType::F64) => "@llvm.round.f64",
-              (IrUnOp::FloatTrunc, IrType::F32) => "@llvm.trunc.f32",
-              (IrUnOp::FloatTrunc, IrType::F64) => "@llvm.trunc.f64",
-              (IrUnOp::FloatSqrt, IrType::F32) => "@llvm.sqrt.f32",
-              (IrUnOp::FloatSqrt, IrType::F64) => "@llvm.sqrt.f64",
-              _ => unreachable!("Float unary op requires f32 or f64"),
+                d.methods
+                    .iter()
+                    .map(|m| {
+                        let tname = &self.thunk_names[&(*m, false)];
+                        format!("ptr {tname}")
+                    })
+                    .collect()
             };
-            let _ = writeln!(self.out, "  {t} = call {lt} {intr}({lt} {v})");
-          }
+            let _ = writeln!(
+                self.out,
+                "@.dict.{} = private unnamed_addr constant [{n} x ptr] [{}], align 8",
+                d.id.0,
+                elems.join(", ")
+            );
         }
-        self.store_local(ir_fn, *dst, &t);
-      }
-      IrInst::MulModU64 { dst, a, b, modulus } => {
-        let av = self.load_local(ir_fn, *a);
-        let bv = self.load_local(ir_fn, *b);
-        let mv = self.load_local(ir_fn, *modulus);
+        if !self.ir.dicts.is_empty() {
+            self.out.push('\n');
+        }
+    }
+
+    fn emit_static_enum_sentinels(&mut self) {
+        let mut emitted = false;
+        for (eid_idx, el) in self.ir.enums.iter().enumerate() {
+            if el.is_unit_only {
+                continue;
+            }
+            for v in &el.variants {
+                if v.payloads.iter().all(|p| p.ty == IrType::Unit) {
+                    let _ = writeln!(
+                        self.out,
+                        "@.gob_enum_sentinel.{eid_idx}.{} = private unnamed_addr constant {{ i64, i64 }} {{ i64 -1, i64 {} }}, align 16",
+                        v.tag, v.tag
+                    );
+                    emitted = true;
+                }
+            }
+        }
+        if emitted {
+            self.out.push('\n');
+        }
+    }
+
+    fn emit_function(&mut self, ir_fn: &IrFunction) {
+        let sym = self.fn_sym(ir_fn.id);
+        let ret_ty = if let Some([t0, t1]) = ir_fn.ret_multi_types(&self.ir.structs) {
+            format!("{{ {}, {} }}", llvm_ty(t0), llvm_ty(t1))
+        } else {
+            llvm_ty(ir_fn.ret_type).to_string()
+        };
+        let mut param_decls = Vec::new();
+        for &(lid, ty, own) in &ir_fn.params {
+            if ty == IrType::Unit {
+                continue;
+            }
+            let lt = llvm_ty(ty);
+            // Borrow Inference -> LLVM `readonly` attribute on borrowed heap pointers;
+            // InlineArray stack pointers get `noalias` for aggressive LICM/vectorization.
+            let attr = if matches!(ty, IrType::InlineArray(_)) {
+                " noalias"
+            } else if is_ptr_ty(ty) && own == Ownership::Borrowed {
+                " readonly"
+            } else {
+                ""
+            };
+            param_decls.push(format!("{lt}{attr} %p{}", lid.0));
+        }
+
+        let _ = writeln!(
+            self.out,
+            "define {ret_ty} {sym}({}) {{",
+            param_decls.join(", ")
+        );
+        self.out.push_str("entry:\n");
+
+        // SROA / Unboxed Stack Promotion: find non-escaping local StructNew/EnumNew allocations
+        // that can live on the stack (with rc=-1) so LLVM SROA promotes them straight into registers!
+        let stack_promotable = find_stack_promotable_allocs(ir_fn, &self.layouts);
+        let mut slice_view_locals: HashSet<u32> = HashSet::new();
+        for bb in &ir_fn.blocks {
+            for inst in &bb.insts {
+                if let IrInst::SliceViewAlloc { dst } = inst {
+                    slice_view_locals.insert(dst.0);
+                }
+            }
+        }
+
+        // Emit entry-block stack `alloca` slots for all non-unit locals (Mem2Reg/SROA lifts to SSA).
+        for (idx, &ty) in ir_fn.locals.iter().enumerate() {
+            if ty == IrType::Unit {
+                continue;
+            }
+            let lt = llvm_ty(ty);
+            let _ = writeln!(self.out, "  %l{idx} = alloca {lt}, align 8");
+            if let IrType::InlineArray(aid) = ty {
+                let alayout = &self.ir.inline_arrays[aid.0 as usize];
+                let elem_sz = native_size(alayout.elem_ty).max(4);
+                let bytes = 16 + (alayout.len as u64 * elem_sz).max(16);
+                let _ = writeln!(
+                    self.out,
+                    "  %arr_stk_{idx} = alloca [{bytes} x i8], align 16"
+                );
+            }
+            if let Some(sz) = stack_promotable.get(&LocalId(idx as u32)) {
+                let _ = writeln!(self.out, "  %obj_stk_{idx} = alloca [{sz} x i8], align 16");
+            }
+            if slice_view_locals.contains(&(idx as u32)) {
+                let _ = writeln!(self.out, "  %slice_stk_{idx} = alloca [32 x i8], align 8");
+            }
+        }
+
+        // Store parameters into their local slots; zero-initialize non-param slots.
+        let param_ids: HashSet<u32> = ir_fn.params.iter().map(|(l, _, _)| l.0).collect();
+        for (idx, &ty) in ir_fn.locals.iter().enumerate() {
+            if ty == IrType::Unit {
+                continue;
+            }
+            let lt = llvm_ty(ty);
+            if param_ids.contains(&(idx as u32)) {
+                let _ = writeln!(self.out, "  store {lt} %p{idx}, ptr %l{idx}");
+            } else {
+                let zero = zero_literal(ty);
+                let _ = writeln!(self.out, "  store {lt} {zero}, ptr %l{idx}");
+            }
+        }
+
+        if ir_fn.blocks.is_empty() {
+            if let Some([t0, t1]) = ir_fn.ret_multi_types(&self.ir.structs) {
+                let lt0 = llvm_ty(t0);
+                let lt1 = llvm_ty(t1);
+                let z0 = zero_literal(t0);
+                let z1 = zero_literal(t1);
+                let _ = writeln!(
+                    self.out,
+                    "  ret {ret_ty} {{ {lt0} {z0}, {lt1} {z1} }}\n}}\n"
+                );
+            } else if ir_fn.ret_type == IrType::Unit {
+                self.out.push_str("  ret void\n}\n\n");
+            } else {
+                let z = zero_literal(ir_fn.ret_type);
+                let _ = writeln!(self.out, "  ret {ret_ty} {z}\n}}\n");
+            }
+            return;
+        }
+
+        self.out.push_str("  br label %bb0\n");
+
+        for bb in &ir_fn.blocks {
+            let _ = writeln!(self.out, "bb{}:", bb.id.0);
+            for inst in &bb.insts {
+                self.emit_inst(ir_fn, inst, &stack_promotable);
+            }
+            self.emit_term(ir_fn, &bb.term);
+        }
+
+        self.out.push_str("}\n\n");
+    }
+
+    fn load_local(&mut self, ir_fn: &IrFunction, lid: LocalId) -> String {
+        let ty = ir_fn.locals[lid.0 as usize];
+        let lt = llvm_ty(ty);
+        let t = self.tmp();
+        let _ = writeln!(self.out, "  {t} = load {lt}, ptr %l{}", lid.0);
+        t
+    }
+
+    fn emit_inline_rc_inc(&mut self, p: &str) {
+        let nn = self.tmp();
+        let l_chk = self.tmp();
+        let l_inc = self.tmp();
+        let l_done = self.tmp();
+        let (chk_l, inc_l, done_l) = (&l_chk[1..], &l_inc[1..], &l_done[1..]);
+        let _ = writeln!(self.out, "  {nn} = icmp ne ptr {p}, null");
+        let _ = writeln!(self.out, "  br i1 {nn}, label %{chk_l}, label %{done_l}");
+        let _ = writeln!(self.out, "{chk_l}:");
+        let rc = self.tmp();
+        let pos = self.tmp();
+        let _ = writeln!(self.out, "  {rc} = load i64, ptr {p}, align 8");
+        let _ = writeln!(self.out, "  {pos} = icmp sgt i64 {rc}, 0");
+        let _ = writeln!(self.out, "  br i1 {pos}, label %{inc_l}, label %{done_l}");
+        let _ = writeln!(self.out, "{inc_l}:");
+        let rc2 = self.tmp();
+        let _ = writeln!(self.out, "  {rc2} = add i64 {rc}, 1");
+        let _ = writeln!(self.out, "  store i64 {rc2}, ptr {p}, align 8");
+        let _ = writeln!(self.out, "  br label %{done_l}");
+        let _ = writeln!(self.out, "{done_l}:");
+    }
+
+    /// Inline `RcDec` for shallow `Simple` (`kind == 0`) objects with zero recursive children:
+    /// decrements `rc` in-place when `rc > 0`, and calls `@gob_free(p)` only when `rc` hits `0`.
+    /// Returns the label name (without leading `%`) of the exit basic block.
+    fn emit_inline_rc_dec_simple(&mut self, p: &str) -> String {
+        let nn = self.tmp();
+        let l_chk = self.tmp();
+        let l_dec = self.tmp();
+        let l_free = self.tmp();
+        let l_done = self.tmp();
+        let (chk_l, dec_l, free_l, done_l) = (&l_chk[1..], &l_dec[1..], &l_free[1..], &l_done[1..]);
+        let _ = writeln!(self.out, "  {nn} = icmp ne ptr {p}, null");
+        let _ = writeln!(self.out, "  br i1 {nn}, label %{chk_l}, label %{done_l}");
+        let _ = writeln!(self.out, "{chk_l}:");
+        let rc = self.tmp();
+        let pos = self.tmp();
+        let _ = writeln!(self.out, "  {rc} = load i64, ptr {p}, align 8");
+        let _ = writeln!(self.out, "  {pos} = icmp sgt i64 {rc}, 0");
+        let _ = writeln!(self.out, "  br i1 {pos}, label %{dec_l}, label %{done_l}");
+        let _ = writeln!(self.out, "{dec_l}:");
+        let next = self.tmp();
         let is_zero = self.tmp();
-        let trap_lbl = self.label("mulmod_trap");
-        let ok_lbl = self.label("mulmod_ok");
-        let _ = writeln!(self.out, "  {is_zero} = icmp eq i64 {mv}, 0");
-        let _ = writeln!(self.out, "  br i1 {is_zero}, label %{trap_lbl}, label %{ok_lbl}");
-        let _ = writeln!(self.out, "{trap_lbl}:");
-        self.out.push_str("  call void @llvm.trap()\n  unreachable\n");
-        let _ = writeln!(self.out, "{ok_lbl}:");
-        let a128 = self.tmp();
-        let b128 = self.tmp();
-        let m128 = self.tmp();
-        let prod = self.tmp();
-        let rem = self.tmp();
-        let res = self.tmp();
-        let _ = writeln!(self.out, "  {a128} = zext i64 {av} to i128");
-        let _ = writeln!(self.out, "  {b128} = zext i64 {bv} to i128");
-        let _ = writeln!(self.out, "  {m128} = zext i64 {mv} to i128");
-        let _ = writeln!(self.out, "  {prod} = mul i128 {a128}, {b128}");
-        let _ = writeln!(self.out, "  {rem} = urem i128 {prod}, {m128}");
-        let _ = writeln!(self.out, "  {res} = trunc i128 {rem} to i64");
-        self.store_local(ir_fn, *dst, &res);
-      }
-      IrInst::BitUnary {
-        dst,
-        op,
-        operand_ty,
-        src,
-      } => {
-        let v = self.load_local(ir_fn, *src);
-        let is_32 = matches!(operand_ty, IrType::U32 | IrType::I32);
-        let lt = if is_32 { "i32" } else { "i64" };
-        let raw = self.tmp();
-        match op {
-          IrBitUnaryOp::Popcount => {
-            let _ = writeln!(self.out, "  {raw} = call {lt} @llvm.ctpop.{lt}({lt} {v})");
-          }
-          IrBitUnaryOp::LeadingZeros => {
-            let _ = writeln!(self.out, "  {raw} = call {lt} @llvm.ctlz.{lt}({lt} {v}, i1 false)");
-          }
-          IrBitUnaryOp::TrailingZeros => {
-            let _ = writeln!(self.out, "  {raw} = call {lt} @llvm.cttz.{lt}({lt} {v}, i1 false)");
-          }
-        }
-        if is_32 {
-          self.store_local(ir_fn, *dst, &raw);
-        } else {
-          let tr = self.tmp();
-          let _ = writeln!(self.out, "  {tr} = trunc i64 {raw} to i32");
-          self.store_local(ir_fn, *dst, &tr);
-        }
-      }
-      IrInst::MathF64Unary { dst, op, src } => {
-        let v = self.load_local(ir_fn, *src);
-        let t = self.tmp();
-        let callee = match op {
-          IrMathF64UnaryOp::Sqrt => "@llvm.sqrt.f64",
-          IrMathF64UnaryOp::Cbrt => "@gob_math_cbrt",
-          IrMathF64UnaryOp::Floor => "@llvm.floor.f64",
-          IrMathF64UnaryOp::Ceil => "@llvm.ceil.f64",
-          IrMathF64UnaryOp::Round => "@llvm.round.f64",
-          IrMathF64UnaryOp::Abs => "@llvm.fabs.f64",
-          IrMathF64UnaryOp::Ln => "@gob_math_ln",
-          IrMathF64UnaryOp::Log2 => "@gob_math_log2",
-          IrMathF64UnaryOp::Log10 => "@gob_math_log10",
-          IrMathF64UnaryOp::Exp => "@gob_math_exp",
-          IrMathF64UnaryOp::Sin => "@gob_math_sin",
-          IrMathF64UnaryOp::Cos => "@gob_math_cos",
-          IrMathF64UnaryOp::Tan => "@gob_math_tan",
-        };
-        let _ = writeln!(self.out, "  {t} = call double {callee}(double {v})");
-        self.store_local(ir_fn, *dst, &t);
-      }
-      IrInst::MathF64Binary { dst, op, lhs, rhs } => {
-        let l = self.load_local(ir_fn, *lhs);
-        let r = self.load_local(ir_fn, *rhs);
-        let t = self.tmp();
-        let callee = match op {
-          IrMathF64BinaryOp::Hypot => "@gob_math_hypot",
-          IrMathF64BinaryOp::Atan2 => "@gob_math_atan2",
-        };
-        let _ = writeln!(self.out, "  {t} = call double {callee}(double {l}, double {r})");
-        self.store_local(ir_fn, *dst, &t);
-      }
-      IrInst::StructNew { dst, struct_id, fields } => {
-        let nl = self.layouts.structs[struct_id.0 as usize].clone();
-        let sl = self.ir.structs[struct_id.0 as usize].clone();
-        let (ptr_sym, rc_init) = if stack_promotable.contains_key(dst) {
-          (format!("%obj_stk_{}", dst.0), -1i64)
-        } else {
-          let p = self.tmp();
-          // `StructNew` immediately writes `rc`, header size/drop_fn, and every non-`Unit` field.
-          let _ = writeln!(self.out, "  {p} = call noalias ptr @gob_alloc_uninit(i64 {})", nl.total_size);
-          (p, 1i64)
-        };
-        let _ = writeln!(self.out, "  store i64 {rc_init}, ptr {ptr_sym}");
-        let sz_p = self.tmp();
-        let _ = writeln!(self.out, "  {sz_p} = getelementptr i8, ptr {ptr_sym}, i64 8");
-        if sl.is_closure_env {
-          let drop_sym = self.env_drop_names.get(struct_id).map(String::as_str).unwrap_or("null");
-          let _ = writeln!(self.out, "  store ptr {drop_sym}, ptr {sz_p}");
-        } else {
-          let _ = writeln!(self.out, "  store i64 {}, ptr {sz_p}", nl.total_size);
-        }
-        let mut fi = 0usize;
-        for (idx, f) in sl.fields.iter().enumerate() {
-          if f.ty == IrType::Unit {
-            continue;
-          }
-          let fv = self.load_local(ir_fn, fields[fi]);
-          fi += 1;
-          self.store_mem_at(&ptr_sym, nl.field_offsets[idx], f.ty, &fv);
-        }
-        self.store_local(ir_fn, *dst, &ptr_sym);
-      }
-      IrInst::StructGet {
-        dst,
-        base,
-        struct_id,
-        field_idx,
-      } => {
-        let fty = self.ir.structs[struct_id.0 as usize].fields[*field_idx].ty;
-        if fty == IrType::Unit {
-          return;
-        }
-        let off = self.layouts.structs[struct_id.0 as usize].field_offsets[*field_idx];
-        let bp = self.load_local(ir_fn, *base);
-        let v = self.load_mem_at(&bp, off, fty);
-        self.store_local(ir_fn, *dst, &v);
-      }
-      IrInst::StructSetInPlace {
-        base,
-        struct_id,
-        field_idx,
-        value,
-      } => {
-        let fty = self.ir.structs[struct_id.0 as usize].fields[*field_idx].ty;
-        if fty == IrType::Unit {
-          return;
-        }
-        let off = self.layouts.structs[struct_id.0 as usize].field_offsets[*field_idx];
-        let bp = self.load_local(ir_fn, *base);
-        let v = self.load_local(ir_fn, *value);
-        self.store_mem_at(&bp, off, fty, &v);
-      }
-      IrInst::EnumNew {
-        dst,
-        enum_id,
-        tag,
-        payloads,
-      } => {
-        let nel = self.layouts.enums[enum_id.0 as usize].clone();
-        if nel.is_unit_only {
-          self.store_local(ir_fn, *dst, &tag.to_string());
-          return;
-        }
-        let el = self.ir.enums[enum_id.0 as usize].clone();
-        let vl = &el.variants[*tag as usize];
-        if vl.payloads.iter().all(|p| p.ty == IrType::Unit) {
-          self.store_local(ir_fn, *dst, &format!("@.gob_enum_sentinel.{}.{tag}", enum_id.0));
-          return;
-        }
-        let nvl = &nel.variants[*tag as usize];
-        let (ptr_sym, rc_init) = if stack_promotable.contains_key(dst) {
-          (format!("%obj_stk_{}", dst.0), -1i64)
-        } else {
-          let p = self.tmp();
-          // `EnumNew` immediately writes `rc`, `tag`, and every non-`Unit` payload field.
-          let _ = writeln!(self.out, "  {p} = call noalias ptr @gob_alloc_uninit(i64 {})", nvl.total_size);
-          (p, 1i64)
-        };
-        let _ = writeln!(self.out, "  store i64 {rc_init}, ptr {ptr_sym}");
-        let tp = self.tmp();
-        let _ = writeln!(self.out, "  {tp} = getelementptr i8, ptr {ptr_sym}, i64 8");
-        let _ = writeln!(self.out, "  store i64 {tag}, ptr {tp}");
-        let mut pi = 0usize;
-        for (idx, pf) in vl.payloads.iter().enumerate() {
-          if pf.ty == IrType::Unit {
-            continue;
-          }
-          let pv = self.load_local(ir_fn, payloads[pi]);
-          pi += 1;
-          self.store_mem_at(&ptr_sym, nvl.payload_offsets[idx], pf.ty, &pv);
-        }
-        self.store_local(ir_fn, *dst, &ptr_sym);
-      }
-      IrInst::EnumTag { dst, enum_id, base } => {
-        if self.layouts.enums[enum_id.0 as usize].is_unit_only {
-          let v = self.load_local(ir_fn, *base);
-          self.store_local(ir_fn, *dst, &v);
-        } else {
-          let bp = self.load_local(ir_fn, *base);
-          let tp = self.tmp();
-          let raw = self.tmp();
-          let tr = self.tmp();
-          let _ = writeln!(self.out, "  {tp} = getelementptr i8, ptr {bp}, i64 8");
-          let _ = writeln!(self.out, "  {raw} = load i64, ptr {tp}");
-          let _ = writeln!(self.out, "  {tr} = trunc i64 {raw} to i32");
-          self.store_local(ir_fn, *dst, &tr);
-        }
-      }
-      IrInst::EnumPayloadGet {
-        dst,
-        base,
-        enum_id,
-        tag,
-        field_idx,
-      } => {
-        let pty = self.ir.enums[enum_id.0 as usize].variants[*tag as usize].payloads[*field_idx].ty;
-        if pty == IrType::Unit {
-          return;
-        }
-        let off = self.layouts.enums[enum_id.0 as usize].variants[*tag as usize].payload_offsets[*field_idx];
-        let bp = self.load_local(ir_fn, *base);
-        let v = self.load_mem_at(&bp, off, pty);
-        self.store_local(ir_fn, *dst, &v);
-      }
-
-      // ===== Inline Fixed-Size Array[T, N] (Option B1: Stack `rc=-1`, Heap RC `rc=1` on escape) =====
-      IrInst::InlineArrayNew {
-        dst,
-        layout_id,
-        elems,
-        heap,
-      } => {
-        let al = self.ir.inline_arrays[layout_id.0 as usize].clone();
-        let esz = native_size(al.elem_ty).max(4);
-        let total = 16 + (al.len as u64 * esz).max(16);
-        let (ptr_sym, rc_init) = if *heap {
-          let p = self.tmp();
-          let _ = writeln!(self.out, "  {p} = call noalias ptr @gob_alloc_uninit(i64 {total})");
-          (p, 1i64)
-        } else {
-          (format!("%arr_stk_{}", dst.0), -1i64)
-        };
-        let _ = writeln!(self.out, "  store i64 {rc_init}, ptr {ptr_sym}");
-        let sz_p = self.tmp();
-        let _ = writeln!(self.out, "  {sz_p} = getelementptr i8, ptr {ptr_sym}, i64 8");
-        let _ = writeln!(self.out, "  store i64 {total}, ptr {sz_p}");
-        for (i, &elid) in elems.iter().enumerate() {
-          let v = self.load_local(ir_fn, elid);
-          self.store_mem_at(&ptr_sym, 16 + (i as u64) * esz, al.elem_ty, &v);
-        }
-        self.store_local(ir_fn, *dst, &ptr_sym);
-      }
-      IrInst::InlineArrayGetConst {
-        dst,
-        base,
-        layout_id,
-        idx,
-      } => {
-        let al = self.ir.inline_arrays[layout_id.0 as usize].clone();
-        let esz = native_size(al.elem_ty).max(4);
-        let bp = self.load_local(ir_fn, *base);
-        let v = self.load_mem_at(&bp, 16 + (*idx as u64) * esz, al.elem_ty);
-        self.store_local(ir_fn, *dst, &v);
-      }
-      IrInst::InlineArrayGetDyn {
-        dst,
-        base,
-        layout_id,
-        index,
-        ..
-      } => {
-        let al = self.ir.inline_arrays[layout_id.0 as usize].clone();
-        let esz = native_size(al.elem_ty).max(4);
-        let bp = self.load_local(ir_fn, *base);
-        let idx64 = self.load_as_i64(ir_fn, *index);
-        let off = self.tmp();
-        let gep = self.tmp();
-        let _ = writeln!(self.out, "  {off} = mul i64 {idx64}, {esz}");
-        let _ = writeln!(self.out, "  {gep} = getelementptr i8, ptr {bp}, i64 {off}");
-        let v = self.load_mem_at(&gep, 16, al.elem_ty);
-        self.store_local(ir_fn, *dst, &v);
-      }
-      IrInst::InlineArraySet {
-        dst,
-        base,
-        layout_id,
-        index,
-        value,
-        heap,
-        ..
-      } => {
-        let al = self.ir.inline_arrays[layout_id.0 as usize].clone();
-        let esz = native_size(al.elem_ty).max(4);
-        let data_bytes = al.len as u64 * esz;
-        let total = 16 + data_bytes.max(16);
-        let bp = self.load_local(ir_fn, *base);
-        let (dst_p, rc_init) = if *heap {
-          let p = self.tmp();
-          let _ = writeln!(self.out, "  {p} = call noalias ptr @gob_alloc_uninit(i64 {total})");
-          (p, 1i64)
-        } else {
-          (format!("%arr_stk_{}", dst.0), -1i64)
-        };
-        let _ = writeln!(self.out, "  store i64 {rc_init}, ptr {dst_p}");
-        let sz_p = self.tmp();
-        let _ = writeln!(self.out, "  {sz_p} = getelementptr i8, ptr {dst_p}, i64 8");
-        let _ = writeln!(self.out, "  store i64 {total}, ptr {sz_p}");
-        if data_bytes > 0 {
-          let dst_data = self.tmp();
-          let src_data = self.tmp();
-          let _ = writeln!(self.out, "  {dst_data} = getelementptr i8, ptr {dst_p}, i64 16");
-          let _ = writeln!(self.out, "  {src_data} = getelementptr i8, ptr {bp}, i64 16");
-          let _ = writeln!(
+        let _ = writeln!(self.out, "  {next} = sub i64 {rc}, 1");
+        let _ = writeln!(self.out, "  store i64 {next}, ptr {p}, align 8");
+        let _ = writeln!(self.out, "  {is_zero} = icmp eq i64 {next}, 0");
+        let _ = writeln!(
             self.out,
-            "  call void @llvm.memcpy.p0.p0.i64(ptr {dst_data}, ptr {src_data}, i64 {data_bytes}, i1 false)"
-          );
-        }
-        let idx64 = self.load_as_i64(ir_fn, *index);
-        if gobln_ir::inline_array_elem_needs_drop(*layout_id, &self.ir.inline_arrays) {
-          self.emit_llvm_inline_array_rc_inc_elems(&dst_p, *layout_id, Some(&idx64));
-        }
-        let val = self.load_local(ir_fn, *value);
-        let off = self.tmp();
-        let gep = self.tmp();
-        let _ = writeln!(self.out, "  {off} = mul i64 {idx64}, {esz}");
-        let _ = writeln!(self.out, "  {gep} = getelementptr i8, ptr {dst_p}, i64 {off}");
-        self.store_mem_at(&gep, 16, al.elem_ty, &val);
-        self.store_local(ir_fn, *dst, &dst_p);
-      }
-      IrInst::InlineArrayDropElems { arr, layout_id } => {
-        let ap = self.load_local(ir_fn, *arr);
-        self.emit_llvm_inline_array_drop_elems(&ap, *layout_id);
-      }
-      IrInst::InlineArrayFromVec {
-        dst,
-        vec,
-        layout_id,
-        opt_enum_id,
-      } => {
-        let al = self.ir.inline_arrays[layout_id.0 as usize].clone();
-        let esz = native_size(al.elem_ty).max(4);
-        let vp = self.load_local(ir_fn, *vec);
-        let len = self.emit_vec_len_inline(&vp, true);
-        let eq = self.tmp();
-        let _ = writeln!(self.out, "  {eq} = icmp eq i64 {len}, {}", al.len);
-        let ok_lbl = self.tmp();
-        let no_lbl = self.tmp();
-        let done_lbl = self.tmp();
-        let ok_l = &ok_lbl[1..];
-        let no_l = &no_lbl[1..];
-        let done_l = &done_lbl[1..];
-        let _ = writeln!(self.out, "  br i1 {eq}, label %{ok_l}, label %{no_l}");
-        let _ = writeln!(self.out, "{ok_l}:");
-        if let Some(pod_sid) = gobln_ir::is_inline_pod_struct(&self.ir.structs, al.elem_ty) {
-          let pod = gobln_ir::pod_vec_elem_layout(&self.ir.structs, pod_sid, gobln_ir::PodTarget::Native64)
-            .expect("pod layout");
-          let nl = self.layouts.structs[pod_sid.0 as usize].clone();
-          let sl = self.ir.structs[pod_sid.0 as usize].clone();
-          let bytes = 16 + (al.len as u64 * esz).max(16);
-          let arr_buf = self.tmp();
-          let sz_p = self.tmp();
-          let _ = writeln!(self.out, "  {arr_buf} = call noalias ptr @gob_alloc_uninit(i64 {bytes})");
-          let _ = writeln!(self.out, "  store i64 1, ptr {arr_buf}");
-          let _ = writeln!(self.out, "  {sz_p} = getelementptr i8, ptr {arr_buf}, i64 8");
-          let _ = writeln!(self.out, "  store i64 {bytes}, ptr {sz_p}");
-          for i in 0..al.len {
-            let p = self.tmp();
-            let psz_p = self.tmp();
-            let payload_p = self.tmp();
-            let _ = writeln!(self.out, "  {p} = call noalias ptr @gob_alloc_uninit(i64 {})", nl.total_size);
-            let _ = writeln!(self.out, "  store i64 1, ptr {p}");
-            let _ = writeln!(self.out, "  {psz_p} = getelementptr i8, ptr {p}, i64 8");
-            let _ = writeln!(self.out, "  store i64 {}, ptr {psz_p}", nl.total_size);
-            let _ = writeln!(self.out, "  {payload_p} = getelementptr i8, ptr {p}, i64 16");
-            let _ = writeln!(self.out, "  call void @gob_vec_get_bytes(ptr {vp}, i64 {i}, ptr {payload_p})");
-            let _ = (pod.stride, sl.fields.len());
-            self.store_mem_at(&arr_buf, 16 + (i as u64) * esz, al.elem_ty, &p);
-          }
-          let some_v = self.emit_alloc_enum(*opt_enum_id, OPTION_TAG_SOME, Some((&arr_buf, IrType::RawPtr)));
-          self.store_local(ir_fn, *dst, &some_v);
-          let _ = writeln!(self.out, "  br label %{done_l}");
-          let _ = writeln!(self.out, "{no_l}:");
-          let none_v = self.emit_alloc_enum(*opt_enum_id, OPTION_TAG_NONE, None);
-          self.store_local(ir_fn, *dst, &none_v);
-          let _ = writeln!(self.out, "  br label %{done_l}");
-          let _ = writeln!(self.out, "{done_l}:");
-        } else {
-          let bytes = 16 + (al.len as u64 * esz).max(16);
-          let arr_buf = self.tmp();
-          let sz_p = self.tmp();
-          let _ = writeln!(self.out, "  {arr_buf} = call noalias ptr @gob_alloc_uninit(i64 {bytes})");
-          let _ = writeln!(self.out, "  store i64 1, ptr {arr_buf}");
-          let _ = writeln!(self.out, "  {sz_p} = getelementptr i8, ptr {arr_buf}, i64 8");
-          let _ = writeln!(self.out, "  store i64 {bytes}, ptr {sz_p}");
-          for i in 0..al.len {
-            let raw = self.tmp();
-            let _ = writeln!(self.out, "  {raw} = call i64 @gob_vec_get_raw(ptr {vp}, i64 {i})");
-            let ev = self.unpack_from_i64(&raw, al.elem_ty);
-            if is_rc_or_inline_array(al.elem_ty) && al.elem_ty != IrType::FnPtr {
-              let _ = writeln!(self.out, "  call void @gob_rc_inc(ptr {ev})");
-            }
-            self.store_mem_at(&arr_buf, 16 + (i as u64) * esz, al.elem_ty, &ev);
-          }
-          let some_v = self.emit_alloc_enum(*opt_enum_id, OPTION_TAG_SOME, Some((&arr_buf, IrType::RawPtr)));
-          self.store_local(ir_fn, *dst, &some_v);
-          let _ = writeln!(self.out, "  br label %{done_l}");
-          let _ = writeln!(self.out, "{no_l}:");
-          let none_v = self.emit_alloc_enum(*opt_enum_id, OPTION_TAG_NONE, None);
-          self.store_local(ir_fn, *dst, &none_v);
-          let _ = writeln!(self.out, "  br label %{done_l}");
-          let _ = writeln!(self.out, "{done_l}:");
-        }
-      }
-
-      // ===== Strings =====
-      IrInst::StringLen { dst, s } => {
-        let sp = self.load_local(ir_fn, *s);
-        let t = self.tmp();
-        let _ = writeln!(self.out, "  {t} = call i64 @gob_str_len(ptr {sp})");
-        self.store_local(ir_fn, *dst, &t);
-      }
-      IrInst::StringConcat { dst, a, b } => {
-        let ap = self.load_local(ir_fn, *a);
-        let bp = self.load_local(ir_fn, *b);
-        let t = self.tmp();
-        let _ = writeln!(self.out, "  {t} = call ptr @gob_str_concat(ptr {ap}, ptr {bp})");
-        self.store_local(ir_fn, *dst, &t);
-      }
-      IrInst::StringEq { dst, a, b } => {
-        let ap = self.load_local(ir_fn, *a);
-        let bp = self.load_local(ir_fn, *b);
-        let r = self.tmp();
-        let c = self.tmp();
-        let _ = writeln!(self.out, "  {r} = call i32 @gob_str_eq(ptr {ap}, ptr {bp})");
-        let _ = writeln!(self.out, "  {c} = icmp ne i32 {r}, 0");
-        self.store_local(ir_fn, *dst, &c);
-      }
-      IrInst::StringCmp { dst, a, b } => {
-        let ap = self.load_local(ir_fn, *a);
-        let bp = self.load_local(ir_fn, *b);
-        let r = self.tmp();
-        let _ = writeln!(self.out, "  {r} = call i64 @gob_str_cmp(ptr {ap}, ptr {bp})");
-        self.store_local(ir_fn, *dst, &r);
-      }
-      IrInst::StringWithCapacity { dst, cap } => {
-        let c = self.load_as_i64(ir_fn, *cap);
-        let t = self.tmp();
-        let _ = writeln!(self.out, "  {t} = call ptr @gob_str_with_cap(i64 {c})");
-        self.store_local(ir_fn, *dst, &t);
-      }
-      IrInst::StringAppend { dst, base, suffix } => {
-        let bp = self.load_local(ir_fn, *base);
-        let sp = self.load_local(ir_fn, *suffix);
-        let t = self.tmp();
-        let _ = writeln!(self.out, "  {t} = call ptr @gob_str_append(ptr {bp}, ptr {sp})");
-        self.store_local(ir_fn, *dst, &t);
-      }
-      IrInst::StringPushChar { dst, base, ch } => {
-        let bp = self.load_local(ir_fn, *base);
-        let cv = self.load_local(ir_fn, *ch);
-        let t = self.tmp();
-        let _ = writeln!(self.out, "  {t} = call ptr @gob_str_push_char(ptr {bp}, i32 {cv})");
-        self.store_local(ir_fn, *dst, &t);
-      }
-      IrInst::StringJoin { dst, vec, sep } => {
-        let vp = self.load_local(ir_fn, *vec);
-        let sp = self.load_local(ir_fn, *sep);
-        let t = self.tmp();
-        let _ = writeln!(self.out, "  {t} = call ptr @gob_str_join(ptr {vp}, ptr {sp})");
-        self.store_local(ir_fn, *dst, &t);
-      }
-      IrInst::StringLines { dst, s } => {
-        let sp = self.load_local(ir_fn, *s);
-        let t = self.tmp();
-        let _ = writeln!(self.out, "  {t} = call ptr @gob_str_lines(ptr {sp})");
-        self.store_local(ir_fn, *dst, &t);
-      }
-      IrInst::StringByteAt { dst, s, index } => {
-        let sp = self.load_local(ir_fn, *s);
-        let iv = self.load_as_i64(ir_fn, *index);
-        let t = self.tmp();
-        let _ = writeln!(self.out, "  {t} = call i8 @gob_str_byte_at(ptr {sp}, i64 {iv})");
-        self.store_local(ir_fn, *dst, &t);
-      }
-      IrInst::StringDecodeChar { dst, s, pos } => {
-        let sp = self.load_local(ir_fn, *s);
-        let pv = self.load_as_i64(ir_fn, *pos);
-        let t = self.tmp();
-        let _ = writeln!(self.out, "  {t} = call i64 @gob_str_decode_char(ptr {sp}, i64 {pv})");
-        self.store_local(ir_fn, *dst, &t);
-      }
-      IrInst::StringParseFloat {
-        dst_err,
-        dst_val,
-        s,
-        is_f32,
-      } => {
-        let sp = self.load_local(ir_fn, *s);
-        let out_slot = self.tmp();
-        let err_v = self.tmp();
-        let val_v = self.tmp();
-        if *is_f32 {
-          let _ = writeln!(self.out, "  {out_slot} = alloca float, align 4");
-          let _ = writeln!(self.out, "  store float 0.0, ptr {out_slot}");
-          let _ = writeln!(self.out, "  {err_v} = call i32 @gob_str_parse_f32(ptr {sp}, ptr {out_slot})");
-          let _ = writeln!(self.out, "  {val_v} = load float, ptr {out_slot}");
-        } else {
-          let _ = writeln!(self.out, "  {out_slot} = alloca double, align 8");
-          let _ = writeln!(self.out, "  store double 0.0, ptr {out_slot}");
-          let _ = writeln!(self.out, "  {err_v} = call i32 @gob_str_parse_f64(ptr {sp}, ptr {out_slot})");
-          let _ = writeln!(self.out, "  {val_v} = load double, ptr {out_slot}");
-        }
-        self.store_local(ir_fn, *dst_err, &err_v);
-        self.store_local(ir_fn, *dst_val, &val_v);
-      }
-
-      // ===== Show / Hash / FromStr / Assert =====
-      IrInst::ShowPrim {
-        dst,
-        val,
-        val_ty,
-        is_char,
-      } => {
-        let res = match *val_ty {
-          IrType::Unit => "@.str.unit".to_string(),
-          IrType::Bool => {
-            let b = self.load_local(ir_fn, *val);
-            let s = self.tmp();
-            let _ = writeln!(self.out, "  {s} = select i1 {b}, ptr @.str.true, ptr @.str.false");
-            s
-          }
-          IrType::I32 if *is_char => {
-            let c = self.load_local(ir_fn, *val);
-            let t = self.tmp();
-            let _ = writeln!(self.out, "  {t} = call ptr @gob_str_from_char(i32 {c})");
-            t
-          }
-          IrType::I32 => {
-            let v = self.load_local(ir_fn, *val);
-            let e = self.tmp();
-            let t = self.tmp();
-            let _ = writeln!(self.out, "  {e} = sext i32 {v} to i64");
-            let _ = writeln!(self.out, "  {t} = call ptr @gob_str_from_i64(i64 {e}, i32 0)");
-            t
-          }
-          IrType::I64 => {
-            let v = self.load_local(ir_fn, *val);
-            let t = self.tmp();
-            let _ = writeln!(self.out, "  {t} = call ptr @gob_str_from_i64(i64 {v}, i32 0)");
-            t
-          }
-          IrType::U8 | IrType::U16 | IrType::U32 => {
-            let v = self.load_local(ir_fn, *val);
-            let lt = llvm_ty(*val_ty);
-            let e = self.tmp();
-            let t = self.tmp();
-            let _ = writeln!(self.out, "  {e} = zext {lt} {v} to i64");
-            let _ = writeln!(self.out, "  {t} = call ptr @gob_str_from_i64(i64 {e}, i32 1)");
-            t
-          }
-          IrType::U64 | IrType::Usize => {
-            let v = self.load_local(ir_fn, *val);
-            let t = self.tmp();
-            let _ = writeln!(self.out, "  {t} = call ptr @gob_str_from_i64(i64 {v}, i32 1)");
-            t
-          }
-          IrType::F32 => {
-            let v = self.load_local(ir_fn, *val);
-            let d = self.tmp();
-            let t = self.tmp();
-            let _ = writeln!(self.out, "  {d} = fpext float {v} to double");
-            let _ = writeln!(self.out, "  {t} = call ptr @gob_str_from_f64(double {d})");
-            t
-          }
-          IrType::F64 => {
-            let v = self.load_local(ir_fn, *val);
-            let t = self.tmp();
-            let _ = writeln!(self.out, "  {t} = call ptr @gob_str_from_f64(double {v})");
-            t
-          }
-          _ => "@.str.unit".to_string(),
-        };
-        self.store_local(ir_fn, *dst, &res);
-      }
-      IrInst::FloatFormatFixed {
-        dst,
-        val,
-        val_ty,
-        digits,
-      } => {
-        let v = self.load_local(ir_fn, *val);
-        let fv = if *val_ty == IrType::F32 {
-          let d = self.tmp();
-          let _ = writeln!(self.out, "  {d} = fpext float {v} to double");
-          d
-        } else {
-          v
-        };
-        let dig = self.load_local(ir_fn, *digits);
-        let t = self.tmp();
-        let _ = writeln!(self.out, "  {t} = call ptr @gob_str_format_fixed_f64(double {fv}, i64 {dig})");
-        self.store_local(ir_fn, *dst, &t);
-      }
-      IrInst::HashPrim { dst, val, val_ty } => {
-        let t = self.tmp();
-        if *val_ty == IrType::StringPtr {
-          let sp = self.load_local(ir_fn, *val);
-          let _ = writeln!(self.out, "  {t} = call i64 @gob_hash_bytes(ptr {sp})");
-        } else {
-          let v = self.load_local(ir_fn, *val);
-          let p = self.pack_to_i64(&v, *val_ty);
-          let _ = writeln!(self.out, "  {t} = call i64 @gob_hash_i64(i64 {p})");
-        }
-        self.store_local(ir_fn, *dst, &t);
-      }
-      IrInst::HashCombine { dst, h1, h2 } => {
-        let a = self.load_local(ir_fn, *h1);
-        let b = self.load_local(ir_fn, *h2);
-        let t = self.tmp();
-        let _ = writeln!(self.out, "  {t} = call i64 @gob_hash_combine(i64 {a}, i64 {b})");
-        self.store_local(ir_fn, *dst, &t);
-      }
-      IrInst::FromStrPrim {
-        dst,
-        s,
-        target_ty,
-        opt_enum_id,
-      } => {
-        let sp = self.load_local(ir_fn, *s);
-        let out_slot = self.tmp();
-        let _ = writeln!(self.out, "  {out_slot} = alloca i64, align 8");
-        let is_u = i32::from(target_ty.is_unsigned_int());
-        let ok = self.tmp();
-        if *target_ty == IrType::Bool {
-          let eq_t = self.tmp();
-          let eq_f = self.tmp();
-          let is_t = self.tmp();
-          let is_f = self.tmp();
-          let _ = writeln!(self.out, "  {eq_t} = call i32 @gob_str_eq(ptr {sp}, ptr @.str.true)");
-          let _ = writeln!(self.out, "  {eq_f} = call i32 @gob_str_eq(ptr {sp}, ptr @.str.false)");
-          let _ = writeln!(self.out, "  {is_t} = icmp ne i32 {eq_t}, 0");
-          let _ = writeln!(self.out, "  {is_f} = icmp ne i32 {eq_f}, 0");
-          let bval = self.tmp();
-          let _ = writeln!(self.out, "  {bval} = select i1 {is_t}, i64 1, i64 0");
-          let _ = writeln!(self.out, "  store i64 {bval}, ptr {out_slot}");
-          let any = self.tmp();
-          let _ = writeln!(self.out, "  {any} = or i1 {is_t}, {is_f}");
-          let _ = writeln!(self.out, "  {ok} = zext i1 {any} to i32");
-        } else {
-          let _ = writeln!(
-            self.out,
-            "  {ok} = call i32 @gob_str_try_parse_i64(ptr {sp}, i32 {is_u}, ptr {out_slot})"
-          );
-        }
-        let cond_raw = self.tmp();
-        let _ = writeln!(self.out, "  {cond_raw} = icmp ne i32 {ok}, 0");
-        let cond = if matches!(target_ty, IrType::U8 | IrType::U16 | IrType::U32) {
-          let max_u: u64 = match target_ty {
-            IrType::U8 => u64::from(u8::MAX),
-            IrType::U16 => u64::from(u16::MAX),
-            IrType::U32 => u64::from(u32::MAX),
-            _ => unreachable!(),
-          };
-          let vchk = self.tmp();
-          let inr = self.tmp();
-          let both = self.tmp();
-          let _ = writeln!(self.out, "  {vchk} = load i64, ptr {out_slot}");
-          let _ = writeln!(self.out, "  {inr} = icmp ule i64 {vchk}, {max_u}");
-          let _ = writeln!(self.out, "  {both} = and i1 {cond_raw}, {inr}");
-          both
-        } else {
-          cond_raw
-        };
-        let ok_lbl = self.tmp();
-        let no_lbl = self.tmp();
-        let done_lbl = self.tmp();
-        let (ok_l, no_l, done_l) = (&ok_lbl[1..], &no_lbl[1..], &done_lbl[1..]);
-        let _ = writeln!(self.out, "  br i1 {cond}, label %{ok_l}, label %{no_l}");
-        let _ = writeln!(self.out, "{ok_l}:");
-        let raw = self.tmp();
-        let _ = writeln!(self.out, "  {raw} = load i64, ptr {out_slot}");
-        let unpacked = self.unpack_from_i64(&raw, *target_ty);
-        let some_v = self.emit_alloc_enum(*opt_enum_id, OPTION_TAG_SOME, Some((&unpacked, *target_ty)));
-        self.store_local(ir_fn, *dst, &some_v);
-        let _ = writeln!(self.out, "  br label %{done_l}");
-        let _ = writeln!(self.out, "{no_l}:");
-        let none_v = self.emit_alloc_enum(*opt_enum_id, OPTION_TAG_NONE, None);
-        self.store_local(ir_fn, *dst, &none_v);
+            "  br i1 {is_zero}, label %{free_l}, label %{done_l}"
+        );
+        let _ = writeln!(self.out, "{free_l}:");
+        let _ = writeln!(self.out, "  call void @gob_free(ptr {p})");
         let _ = writeln!(self.out, "  br label %{done_l}");
         let _ = writeln!(self.out, "{done_l}:");
-      }
-      IrInst::Assert { cond, msg } => {
-        let c = self.load_local(ir_fn, *cond);
-        let ok_lbl = self.tmp();
-        let fail_lbl = self.tmp();
-        let (ok_l, fail_l) = (&ok_lbl[1..], &fail_lbl[1..]);
-        let _ = writeln!(self.out, "  br i1 {c}, label %{ok_l}, label %{fail_l}");
-        let _ = writeln!(self.out, "{fail_l}:");
-        if let Some(m) = msg {
-          let sp = self.load_local(ir_fn, *m);
-          let rc_v = self.tmp();
-          let is_static = self.tmp();
-          let len_p = self.tmp();
-          let len_v = self.tmp();
-          let stat_lbl = self.tmp();
-          let dyn_lbl = self.tmp();
-          let (stat_l, dyn_l) = (&stat_lbl[1..], &dyn_lbl[1..]);
-          let _ = writeln!(self.out, "  {rc_v} = load i64, ptr {sp}");
-          let _ = writeln!(self.out, "  {is_static} = icmp slt i64 {rc_v}, 0");
-          let _ = writeln!(self.out, "  {len_p} = getelementptr i8, ptr {sp}, i64 8");
-          let _ = writeln!(self.out, "  {len_v} = load i64, ptr {len_p}");
-          let _ = writeln!(self.out, "  br i1 {is_static}, label %{stat_l}, label %{dyn_l}");
-          let _ = writeln!(self.out, "{stat_l}:");
-          let stat_dp = self.tmp();
-          let _ = writeln!(self.out, "  {stat_dp} = getelementptr i8, ptr {sp}, i64 16");
-          let _ = writeln!(self.out, "  call void @gob_assert_fail_msg(ptr {stat_dp}, i64 {len_v})");
-          self.out.push_str("  unreachable\n");
-          let _ = writeln!(self.out, "{dyn_l}:");
-          let dyn_slot = self.tmp();
-          let dyn_dp = self.tmp();
-          let _ = writeln!(self.out, "  {dyn_slot} = getelementptr i8, ptr {sp}, i64 24");
-          let _ = writeln!(self.out, "  {dyn_dp} = load ptr, ptr {dyn_slot}");
-          let _ = writeln!(self.out, "  call void @gob_assert_fail_msg(ptr {dyn_dp}, i64 {len_v})");
-          self.out.push_str("  unreachable\n");
-        } else {
-          self.out.push_str("  call void @gob_assert_fail()\n  unreachable\n");
-        }
-        let _ = writeln!(self.out, "{ok_l}:");
-      }
+        done_l.to_string()
+    }
 
-      // ===== Trait Dictionaries =====
-      IrInst::DictNew { dst, dict_id } => {
-        self.store_local(ir_fn, *dst, &format!("@.dict.{}", dict_id.0));
-      }
-      IrInst::DictCall {
-        dst,
-        dict,
-        method_idx,
-        args,
-        arg_tys,
-        ret_ty,
-      } => {
-        let dp = self.load_local(ir_fn, *dict);
-        let fp_slot = self.tmp();
-        let fn_ptr = self.tmp();
-        let _ = writeln!(self.out, "  {fp_slot} = getelementptr ptr, ptr {dp}, i64 {method_idx}");
-        let _ = writeln!(self.out, "  {fn_ptr} = load ptr, ptr {fp_slot}");
-        let mut packed = Vec::new();
-        for (&a, &aty) in args.iter().zip(arg_tys.iter()) {
-          if aty == IrType::Unit {
-            continue;
-          }
-          let av = self.load_local(ir_fn, a);
-          let p = self.pack_to_i64(&av, aty);
-          packed.push(format!("i64 {p}"));
-        }
-        let raw_ret = self.tmp();
-        let _ = writeln!(self.out, "  {raw_ret} = call i64 {fn_ptr}({})", packed.join(", "));
-        if *ret_ty != IrType::Unit
-          && let Some(d) = dst
-        {
-          let u = self.unpack_from_i64(&raw_ret, *ret_ty);
-          self.store_local(ir_fn, *d, &u);
-        }
-      }
-
-      // ===== Vec[T] =====
-      IrInst::VecNew { dst, elem_ty } => {
-        let esz = native_vec_elem_meta(*elem_ty, &self.ir.structs, &self.ir.enums, &self.ir.inline_arrays);
-        let t = self.tmp();
-        let _ = writeln!(self.out, "  {t} = call ptr @gob_vec_new(i64 {esz}, i64 4)");
-        self.emit_set_vec_drop_fn(&t, *elem_ty);
-        self.store_local(ir_fn, *dst, &t);
-      }
-      IrInst::VecWithCapacity { dst, elem_ty, cap } => {
-        let esz = native_vec_elem_meta(*elem_ty, &self.ir.structs, &self.ir.enums, &self.ir.inline_arrays);
-        let cv = self.load_as_i64(ir_fn, *cap);
-        let t = self.tmp();
-        let _ = writeln!(self.out, "  {t} = call ptr @gob_vec_new(i64 {esz}, i64 {cv})");
-        self.emit_set_vec_drop_fn(&t, *elem_ty);
-        self.store_local(ir_fn, *dst, &t);
-      }
-      IrInst::VecFromElems { dst, elem_ty, elems } => {
-        let esz = native_vec_elem_meta(*elem_ty, &self.ir.structs, &self.ir.enums, &self.ir.inline_arrays);
-        let cap = elems.len().max(4);
-        let mut cur = self.tmp();
-        let _ = writeln!(self.out, "  {cur} = call ptr @gob_vec_new(i64 {esz}, i64 {cap})");
-        self.emit_set_vec_drop_fn(&cur, *elem_ty);
-        for &e in elems {
-          let ev = self.load_local(ir_fn, e);
-          let nxt = self.tmp();
-          if gobln_ir::is_inline_pod_struct(&self.ir.structs, *elem_ty).is_some() {
-            let payload_p = self.tmp();
-            let _ = writeln!(self.out, "  {payload_p} = getelementptr i8, ptr {ev}, i64 16");
-            let _ = writeln!(self.out, "  {nxt} = call ptr @gob_vec_push_bytes(ptr {cur}, ptr {payload_p})");
-            let _ = writeln!(self.out, "  call void @gob_rc_dec(ptr {ev}, i32 0)");
-          } else if *elem_ty == IrType::FnPtr {
-            let c = self.tmp();
-            let ep = self.tmp();
-            let _ = writeln!(self.out, "  {c} = extractvalue {{ ptr, ptr }} {ev}, 0");
-            let _ = writeln!(self.out, "  {ep} = extractvalue {{ ptr, ptr }} {ev}, 1");
-            let _ = writeln!(self.out, "  {nxt} = call ptr @gob_vec_push128(ptr {cur}, ptr {c}, ptr {ep})");
-          } else {
-            let p = self.pack_to_i64(&ev, *elem_ty);
-            let _ = writeln!(self.out, "  {nxt} = call ptr @gob_vec_push64(ptr {cur}, i64 {p})");
-          }
-          cur = nxt;
-        }
-        self.store_local(ir_fn, *dst, &cur);
-      }
-      IrInst::VecFromInlineArray { dst, arr, layout_id } => {
-        let al = self.ir.inline_arrays[layout_id.0 as usize].clone();
-        let esz = native_size(al.elem_ty).max(4);
-        let meta = native_vec_elem_meta(al.elem_ty, &self.ir.structs, &self.ir.enums, &self.ir.inline_arrays);
-        let ap = self.load_local(ir_fn, *arr);
-        let mut cur = self.tmp();
-        let _ = writeln!(self.out, "  {cur} = call ptr @gob_vec_new(i64 {meta}, i64 {})", al.len);
-        self.emit_set_vec_drop_fn(&cur, al.elem_ty);
-        let is_pod = gobln_ir::is_inline_pod_struct(&self.ir.structs, al.elem_ty).is_some();
-        for i in 0..al.len {
-          let ev = self.load_mem_at(&ap, 16 + (i as u64) * esz, al.elem_ty);
-          let nxt = self.tmp();
-          if is_pod {
-            let payload_p = self.tmp();
-            let _ = writeln!(self.out, "  {payload_p} = getelementptr i8, ptr {ev}, i64 16");
-            let _ = writeln!(self.out, "  {nxt} = call ptr @gob_vec_push_bytes(ptr {cur}, ptr {payload_p})");
-          } else {
-            if is_rc_or_inline_array(al.elem_ty) && al.elem_ty != IrType::FnPtr {
-              let _ = writeln!(self.out, "  call void @gob_rc_inc(ptr {ev})");
-            }
-            let p = self.pack_to_i64(&ev, al.elem_ty);
-            let _ = writeln!(self.out, "  {nxt} = call ptr @gob_vec_push64(ptr {cur}, i64 {p})");
-          }
-          cur = nxt;
-        }
-        self.store_local(ir_fn, *dst, &cur);
-      }
-      IrInst::VecLen { dst, vec } => {
-        let vp = self.load_local(ir_fn, *vec);
-        let t = self.emit_vec_len_inline(&vp, true);
-        self.store_local(ir_fn, *dst, &t);
-      }
-      IrInst::VecGetRaw {
-        dst,
-        vec,
-        index,
-        elem_ty,
-        ..
-      } => {
-        let vp = self.load_local(ir_fn, *vec);
-        let idx = self.load_as_i64(ir_fn, *index);
-        if let Some(pod_sid) = gobln_ir::is_inline_pod_struct(&self.ir.structs, *elem_ty) {
-          let nl = self.layouts.structs[pod_sid.0 as usize].clone();
-          let p = self.tmp();
-          let sz_p = self.tmp();
-          let payload_p = self.tmp();
-          let _ = writeln!(self.out, "  {p} = call noalias ptr @gob_alloc_uninit(i64 {})", nl.total_size);
-          let _ = writeln!(self.out, "  store i64 1, ptr {p}");
-          let _ = writeln!(self.out, "  {sz_p} = getelementptr i8, ptr {p}, i64 8");
-          let _ = writeln!(self.out, "  store i64 {}, ptr {sz_p}", nl.total_size);
-          let _ = writeln!(self.out, "  {payload_p} = getelementptr i8, ptr {p}, i64 16");
-          let _ = writeln!(self.out, "  call void @gob_vec_get_bytes(ptr {vp}, i64 {idx}, ptr {payload_p})");
-          self.store_local(ir_fn, *dst, &p);
-        } else if *elem_ty == IrType::FnPtr {
-          let oc = self.tmp();
-          let oe = self.tmp();
-          let c = self.tmp();
-          let ep = self.tmp();
-          let p1 = self.tmp();
-          let p2 = self.tmp();
-          let _ = writeln!(self.out, "  {oc} = alloca ptr, align 8");
-          let _ = writeln!(self.out, "  {oe} = alloca ptr, align 8");
-          let _ = writeln!(self.out, "  call void @gob_vec_get128(ptr {vp}, i64 {idx}, ptr {oc}, ptr {oe})");
-          let _ = writeln!(self.out, "  {c} = load ptr, ptr {oc}");
-          let _ = writeln!(self.out, "  {ep} = load ptr, ptr {oe}");
-          let _ = writeln!(self.out, "  {p1} = insertvalue {{ ptr, ptr }} undef, ptr {c}, 0");
-          let _ = writeln!(self.out, "  {p2} = insertvalue {{ ptr, ptr }} {p1}, ptr {ep}, 1");
-          self.store_local(ir_fn, *dst, &p2);
-        } else {
-          // Inline `gob_vec_get_raw`: load `elem_size` low 16 bits, `data` at +32, index, and load element.
-          let meta_p = self.tmp();
-          let meta = self.tmp();
-          let es = self.tmp();
-          let data_p = self.tmp();
-          let data = self.tmp();
-          let off = self.tmp();
-          let elem_p = self.tmp();
-          let is8 = self.tmp();
-          let l8 = self.tmp();
-          let l4 = self.tmp();
-          let ld = self.tmp();
-          let (l8_l, l4_l, ld_l) = (&l8[1..], &l4[1..], &ld[1..]);
-          let _ = writeln!(self.out, "  {meta_p} = getelementptr i8, ptr {vp}, i64 24");
-          let _ = writeln!(self.out, "  {meta} = load i64, ptr {meta_p}, align 8");
-          let _ = writeln!(self.out, "  {es} = and i64 {meta}, 65535");
-          let _ = writeln!(self.out, "  {data_p} = getelementptr i8, ptr {vp}, i64 32");
-          let _ = writeln!(self.out, "  {data} = load ptr, ptr {data_p}, align 8");
-          let _ = writeln!(self.out, "  {off} = mul i64 {idx}, {es}");
-          let _ = writeln!(self.out, "  {elem_p} = getelementptr i8, ptr {data}, i64 {off}");
-          let _ = writeln!(self.out, "  {is8} = icmp eq i64 {es}, 8");
-          let _ = writeln!(self.out, "  br i1 {is8}, label %{l8_l}, label %{l4_l}");
-          let _ = writeln!(self.out, "{l8_l}:");
-          let v8 = self.tmp();
-          let _ = writeln!(self.out, "  {v8} = load i64, ptr {elem_p}, align 8");
-          let _ = writeln!(self.out, "  br label %{ld_l}");
-          let _ = writeln!(self.out, "{l4_l}:");
-          let v4 = self.tmp();
-          let v4z = self.tmp();
-          let _ = writeln!(self.out, "  {v4} = load i32, ptr {elem_p}, align 4");
-          let _ = writeln!(self.out, "  {v4z} = zext i32 {v4} to i64");
-          let _ = writeln!(self.out, "  br label %{ld_l}");
-          let _ = writeln!(self.out, "{ld_l}:");
-          let raw = self.tmp();
-          let _ = writeln!(self.out, "  {raw} = phi i64 [ {v8}, %{l8_l} ], [ {v4z}, %{l4_l} ]");
-          let v = self.unpack_from_i64(&raw, *elem_ty);
-          self.store_local(ir_fn, *dst, &v);
-        }
-      }
-      IrInst::VecFieldGet {
-        dst,
-        vec,
-        index,
-        struct_id,
-        field_idx,
-        check_bounds,
-        ..
-      } => {
-        let vp = self.load_local(ir_fn, *vec);
-        let idx = self.load_as_i64(ir_fn, *index);
-        let pod = gobln_ir::pod_vec_elem_layout(&self.ir.structs, *struct_id, gobln_ir::PodTarget::Native64)
-          .expect("pod layout");
-        let f_ty = self.ir.structs[struct_id.0 as usize].fields[*field_idx].ty;
-        if *check_bounds {
-          let len_p = self.tmp();
-          let len = self.tmp();
-          let oob = self.tmp();
-          let l_trap = self.tmp();
-          let l_ok = self.tmp();
-          let (trap_l, ok_l) = (&l_trap[1..], &l_ok[1..]);
-          let _ = writeln!(self.out, "  {len_p} = getelementptr i8, ptr {vp}, i64 8");
-          let _ = writeln!(self.out, "  {len} = load i64, ptr {len_p}, align 8, !tbaa {TBAA_VEC_LEN}");
-          let _ = writeln!(self.out, "  {oob} = icmp uge i64 {idx}, {len}");
-          let _ = writeln!(self.out, "  br i1 {oob}, label %{trap_l}, label %{ok_l}");
-          let _ = writeln!(self.out, "{trap_l}:");
-          let _ = writeln!(self.out, "  call void @llvm.trap()");
-          let _ = writeln!(self.out, "  unreachable");
-          let _ = writeln!(self.out, "{ok_l}:");
-        }
-        let dp = self.tmp();
-        let data = self.tmp();
-        let off = self.tmp();
-        let ep = self.tmp();
-        let _ = writeln!(self.out, "  {dp} = getelementptr i8, ptr {vp}, i64 32");
-        let _ = writeln!(self.out, "  {data} = load ptr, ptr {dp}, align 8, !tbaa {TBAA_VEC_DATA}");
-        let _ = writeln!(self.out, "  {off} = mul i64 {idx}, {}", pod.stride);
-        let _ = writeln!(self.out, "  {ep} = getelementptr i8, ptr {data}, i64 {off}");
-        let v = self.load_mem_at_tbaa(&ep, pod.field_offsets[*field_idx] as u64, f_ty, Some(TBAA_VEC_POD_PAYLOAD));
-        self.store_local(ir_fn, *dst, &v);
-      }
-      IrInst::SliceFieldGet {
-        dst,
-        slice,
-        index,
-        struct_id,
-        field_idx,
-        check_bounds,
-        ..
-      } => {
-        let sp = self.load_local(ir_fn, *slice);
-        let idx = self.load_as_i64(ir_fn, *index);
-        let pod = gobln_ir::pod_vec_elem_layout(&self.ir.structs, *struct_id, gobln_ir::PodTarget::Native64)
-          .expect("pod layout");
-        let f_ty = self.ir.structs[struct_id.0 as usize].fields[*field_idx].ty;
-        if *check_bounds {
-          let len_p = self.tmp();
-          let len = self.tmp();
-          let oob = self.tmp();
-          let l_trap = self.tmp();
-          let l_ok = self.tmp();
-          let (trap_l, ok_l) = (&l_trap[1..], &l_ok[1..]);
-          let _ = writeln!(self.out, "  {len_p} = getelementptr i8, ptr {sp}, i64 24");
-          let _ = writeln!(self.out, "  {len} = load i64, ptr {len_p}, align 8");
-          let _ = writeln!(self.out, "  {oob} = icmp uge i64 {idx}, {len}");
-          let _ = writeln!(self.out, "  br i1 {oob}, label %{trap_l}, label %{ok_l}");
-          let _ = writeln!(self.out, "{trap_l}:");
-          let _ = writeln!(self.out, "  call void @llvm.trap()");
-          let _ = writeln!(self.out, "  unreachable");
-          let _ = writeln!(self.out, "{ok_l}:");
-        }
-        let dp = self.tmp();
-        let data = self.tmp();
-        let off = self.tmp();
-        let ep = self.tmp();
-        let _ = writeln!(self.out, "  {dp} = getelementptr i8, ptr {sp}, i64 16");
-        let _ = writeln!(self.out, "  {data} = load ptr, ptr {dp}, align 8");
-        let _ = writeln!(self.out, "  {off} = mul i64 {idx}, {}", pod.stride);
-        let _ = writeln!(self.out, "  {ep} = getelementptr i8, ptr {data}, i64 {off}");
-        let v = self.load_mem_at(&ep, pod.field_offsets[*field_idx] as u64, f_ty);
-        self.store_local(ir_fn, *dst, &v);
-      }
-      IrInst::VecGetOpt {
-        dst,
-        vec,
-        index,
-        elem_ty,
-        opt_enum_id,
-        ..
-      } => {
-        let vp = self.load_local(ir_fn, *vec);
-        let idx = self.load_as_i64(ir_fn, *index);
-        let len = self.emit_vec_len_inline(&vp, true);
-        let ge0 = self.tmp();
-        let ltl = self.tmp();
-        let inb = self.tmp();
-        let _ = writeln!(self.out, "  {ge0} = icmp sge i64 {idx}, 0");
-        let _ = writeln!(self.out, "  {ltl} = icmp slt i64 {idx}, {len}");
-        let _ = writeln!(self.out, "  {inb} = and i1 {ge0}, {ltl}");
-        let ok_lbl = self.tmp();
-        let no_lbl = self.tmp();
-        let done_lbl = self.tmp();
-        let (ok_l, no_l, done_l) = (&ok_lbl[1..], &no_lbl[1..], &done_lbl[1..]);
-        let _ = writeln!(self.out, "  br i1 {inb}, label %{ok_l}, label %{no_l}");
-        let _ = writeln!(self.out, "{ok_l}:");
-        let ev = if let Some(pod_sid) = gobln_ir::is_inline_pod_struct(&self.ir.structs, *elem_ty) {
-          let nl = self.layouts.structs[pod_sid.0 as usize].clone();
-          let p = self.tmp();
-          let sz_p = self.tmp();
-          let payload_p = self.tmp();
-          let _ = writeln!(self.out, "  {p} = call noalias ptr @gob_alloc_uninit(i64 {})", nl.total_size);
-          let _ = writeln!(self.out, "  store i64 1, ptr {p}");
-          let _ = writeln!(self.out, "  {sz_p} = getelementptr i8, ptr {p}, i64 8");
-          let _ = writeln!(self.out, "  store i64 {}, ptr {sz_p}", nl.total_size);
-          let _ = writeln!(self.out, "  {payload_p} = getelementptr i8, ptr {p}, i64 16");
-          let _ = writeln!(self.out, "  call void @gob_vec_get_bytes(ptr {vp}, i64 {idx}, ptr {payload_p})");
-          p
-        } else if *elem_ty == IrType::FnPtr {
-          let oc = self.tmp();
-          let oe = self.tmp();
-          let c = self.tmp();
-          let ep = self.tmp();
-          let p1 = self.tmp();
-          let p2 = self.tmp();
-          let _ = writeln!(self.out, "  {oc} = alloca ptr, align 8");
-          let _ = writeln!(self.out, "  {oe} = alloca ptr, align 8");
-          let _ = writeln!(self.out, "  call void @gob_vec_get128(ptr {vp}, i64 {idx}, ptr {oc}, ptr {oe})");
-          let _ = writeln!(self.out, "  {c} = load ptr, ptr {oc}");
-          let _ = writeln!(self.out, "  {ep} = load ptr, ptr {oe}");
-          let _ = writeln!(self.out, "  call void @gob_rc_inc(ptr {ep})");
-          let _ = writeln!(self.out, "  {p1} = insertvalue {{ ptr, ptr }} undef, ptr {c}, 0");
-          let _ = writeln!(self.out, "  {p2} = insertvalue {{ ptr, ptr }} {p1}, ptr {ep}, 1");
-          p2
-        } else {
-          let raw = self.tmp();
-          let _ = writeln!(self.out, "  {raw} = call i64 @gob_vec_get_raw(ptr {vp}, i64 {idx})");
-          let v = self.unpack_from_i64(&raw, *elem_ty);
-          if is_rc_or_inline_array(*elem_ty) {
-            let _ = writeln!(self.out, "  call void @gob_rc_inc(ptr {v})");
-          }
-          v
-        };
-        let some_v = self.emit_alloc_enum(*opt_enum_id, OPTION_TAG_SOME, Some((&ev, *elem_ty)));
-        self.store_local(ir_fn, *dst, &some_v);
-        let _ = writeln!(self.out, "  br label %{done_l}");
-        let _ = writeln!(self.out, "{no_l}:");
-        let none_v = self.emit_alloc_enum(*opt_enum_id, OPTION_TAG_NONE, None);
-        self.store_local(ir_fn, *dst, &none_v);
-        let _ = writeln!(self.out, "  br label %{done_l}");
-        let _ = writeln!(self.out, "{done_l}:");
-      }
-      IrInst::VecPush { dst, vec, val, elem_ty } => {
-        let vp = self.load_local(ir_fn, *vec);
-        let vv = self.load_local(ir_fn, *val);
-        let t = self.tmp();
-        if gobln_ir::is_inline_pod_struct(&self.ir.structs, *elem_ty).is_some() {
-          let payload_p = self.tmp();
-          let _ = writeln!(self.out, "  {payload_p} = getelementptr i8, ptr {vv}, i64 16");
-          let _ = writeln!(self.out, "  {t} = call ptr @gob_vec_push_bytes(ptr {vp}, ptr {payload_p})");
-          let _ = writeln!(self.out, "  call void @gob_rc_dec(ptr {vv}, i32 0)");
-        } else if *elem_ty == IrType::FnPtr {
-          let c = self.tmp();
-          let ep = self.tmp();
-          let _ = writeln!(self.out, "  {c} = extractvalue {{ ptr, ptr }} {vv}, 0");
-          let _ = writeln!(self.out, "  {ep} = extractvalue {{ ptr, ptr }} {vv}, 1");
-          let _ = writeln!(self.out, "  {t} = call ptr @gob_vec_push128(ptr {vp}, ptr {c}, ptr {ep})");
-        } else {
-          let p = self.pack_to_i64(&vv, *elem_ty);
-          let _ = writeln!(self.out, "  {t} = call ptr @gob_vec_push64(ptr {vp}, i64 {p})");
-        }
-        self.store_local(ir_fn, *dst, &t);
-      }
-      IrInst::VecSet {
-        dst,
-        vec,
-        index,
-        val,
-        elem_ty,
-        ..
-      } => {
-        let vp = self.load_local(ir_fn, *vec);
-        let idx = self.load_as_i64(ir_fn, *index);
-        let vv = self.load_local(ir_fn, *val);
-        let t = self.tmp();
-        if gobln_ir::is_inline_pod_struct(&self.ir.structs, *elem_ty).is_some() {
-          let len_p = self.tmp();
-          let len = self.tmp();
-          let oob = self.tmp();
-          let l_trap = self.tmp();
-          let l_ok = self.tmp();
-          let (trap_l, ok_l) = (&l_trap[1..], &l_ok[1..]);
-          let _ = writeln!(self.out, "  {len_p} = getelementptr i8, ptr {vp}, i64 8");
-          let _ = writeln!(self.out, "  {len} = load i64, ptr {len_p}, align 8");
-          let _ = writeln!(self.out, "  {oob} = icmp uge i64 {idx}, {len}");
-          let _ = writeln!(self.out, "  br i1 {oob}, label %{trap_l}, label %{ok_l}");
-          let _ = writeln!(self.out, "{trap_l}:");
-          let _ = writeln!(self.out, "  call void @llvm.trap()");
-          let _ = writeln!(self.out, "  unreachable");
-          let _ = writeln!(self.out, "{ok_l}:");
-          let payload_p = self.tmp();
-          let _ = writeln!(self.out, "  {payload_p} = getelementptr i8, ptr {vv}, i64 16");
-          let _ = writeln!(self.out, "  {t} = call ptr @gob_vec_set_bytes(ptr {vp}, i64 {idx}, ptr {payload_p})");
-          let _ = writeln!(self.out, "  call void @gob_rc_dec(ptr {vv}, i32 0)");
-        } else if *elem_ty == IrType::FnPtr {
-          let c = self.tmp();
-          let ep = self.tmp();
-          let _ = writeln!(self.out, "  {c} = extractvalue {{ ptr, ptr }} {vv}, 0");
-          let _ = writeln!(self.out, "  {ep} = extractvalue {{ ptr, ptr }} {vv}, 1");
-          let _ = writeln!(self.out, "  {t} = call ptr @gob_vec_set128(ptr {vp}, i64 {idx}, ptr {c}, ptr {ep})");
-        } else {
-          let p = self.pack_to_i64(&vv, *elem_ty);
-          // Fast path when `vec.rc == 1 && idx < len` (unsigned check enforces `idx >= 0`):
-          // - tag == 0 (primitive/non-RC): overwrite slot directly
-          // - tag == 1 (shallow Simple StructPtr/EnumPtr, kind == 0): store-new-before-drop-old + inline rc_dec
-          // - tag > 1 (containers / FnPtr / drop_fn thunk) or shared/OOB: cold fallback to `@gob_vec_set64`
-          let rc = self.tmp();
-          let is_uniq = self.tmp();
-          let len_p = self.tmp();
-          let len = self.tmp();
-          let inb = self.tmp();
-          let ok_fast = self.tmp();
-          let l_fast = self.tmp();
-          let l_tag0 = self.tmp();
-          let l_tag1 = self.tmp();
-          let l_tag_chk = self.tmp();
-          let l_slow = self.tmp();
-          let l_done = self.tmp();
-          let (fast_l, tag0_l, tag1_l, tagchk_l, slow_l, done_l) = (
-            &l_fast[1..],
-            &l_tag0[1..],
-            &l_tag1[1..],
-            &l_tag_chk[1..],
+    /// Inline `RcDec` fast path for containers and recursive drop thunks:
+    /// decrements `rc` in-place when `rc > 1`, and invokes `slow_call` untouched when `rc == 1`.
+    fn emit_inline_rc_dec_with_slow(&mut self, p: &str, slow_call: &str) {
+        let nn = self.tmp();
+        let l_chk = self.tmp();
+        let l_dec = self.tmp();
+        let l_slow_chk = self.tmp();
+        let l_slow = self.tmp();
+        let l_done = self.tmp();
+        let (chk_l, dec_l, slowchk_l, slow_l, done_l) = (
+            &l_chk[1..],
+            &l_dec[1..],
+            &l_slow_chk[1..],
             &l_slow[1..],
             &l_done[1..],
-          );
-          let _ = writeln!(self.out, "  {rc} = load i64, ptr {vp}, align 8");
-          let _ = writeln!(self.out, "  {is_uniq} = icmp eq i64 {rc}, 1");
-          let _ = writeln!(self.out, "  {len_p} = getelementptr i8, ptr {vp}, i64 8");
-          let _ = writeln!(self.out, "  {len} = load i64, ptr {len_p}, align 8");
-          let _ = writeln!(self.out, "  {inb} = icmp ult i64 {idx}, {len}");
-          let _ = writeln!(self.out, "  {ok_fast} = and i1 {is_uniq}, {inb}");
-          let _ = writeln!(self.out, "  br i1 {ok_fast}, label %{fast_l}, label %{slow_l}");
-
-          let _ = writeln!(self.out, "{fast_l}:");
-          let meta_p = self.tmp();
-          let meta = self.tmp();
-          let tag = self.tmp();
-          let is_t0 = self.tmp();
-          let _ = writeln!(self.out, "  {meta_p} = getelementptr i8, ptr {vp}, i64 24");
-          let _ = writeln!(self.out, "  {meta} = load i64, ptr {meta_p}, align 8");
-          let _ = writeln!(self.out, "  {tag} = ashr i64 {meta}, 32");
-          let _ = writeln!(self.out, "  {is_t0} = icmp eq i64 {tag}, 0");
-          let _ = writeln!(self.out, "  br i1 {is_t0}, label %{tag0_l}, label %{tagchk_l}");
-
-          let _ = writeln!(self.out, "{tagchk_l}:");
-          let is_t1 = self.tmp();
-          let _ = writeln!(self.out, "  {is_t1} = icmp eq i64 {tag}, 1");
-          let _ = writeln!(self.out, "  br i1 {is_t1}, label %{tag1_l}, label %{slow_l}");
-
-          // Fast path: non-RC element (`tag == 0`).
-          let _ = writeln!(self.out, "{tag0_l}:");
-          let es0 = self.tmp();
-          let dp0 = self.tmp();
-          let d0 = self.tmp();
-          let off0 = self.tmp();
-          let ep0 = self.tmp();
-          let is80 = self.tmp();
-          let l0_8 = self.tmp();
-          let l0_4 = self.tmp();
-          let (l08, l04) = (&l0_8[1..], &l0_4[1..]);
-          let _ = writeln!(self.out, "  {es0} = and i64 {meta}, 65535");
-          let _ = writeln!(self.out, "  {dp0} = getelementptr i8, ptr {vp}, i64 32");
-          let _ = writeln!(self.out, "  {d0} = load ptr, ptr {dp0}, align 8");
-          let _ = writeln!(self.out, "  {off0} = mul i64 {idx}, {es0}");
-          let _ = writeln!(self.out, "  {ep0} = getelementptr i8, ptr {d0}, i64 {off0}");
-          let _ = writeln!(self.out, "  {is80} = icmp eq i64 {es0}, 8");
-          let _ = writeln!(self.out, "  br i1 {is80}, label %{l08}, label %{l04}");
-          let _ = writeln!(self.out, "{l08}:");
-          let _ = writeln!(self.out, "  store i64 {p}, ptr {ep0}, align 8");
-          let _ = writeln!(self.out, "  br label %{done_l}");
-          let _ = writeln!(self.out, "{l04}:");
-          let p32_0 = self.tmp();
-          let _ = writeln!(self.out, "  {p32_0} = trunc i64 {p} to i32");
-          let _ = writeln!(self.out, "  store i32 {p32_0}, ptr {ep0}, align 4");
-          let _ = writeln!(self.out, "  br label %{done_l}");
-
-          // Fast path: shallow Simple RC element (`tag == 1`, `kind == 0`).
-          // Store new value BEFORE dropping old value (safe under self-overwrite).
-          let _ = writeln!(self.out, "{tag1_l}:");
-          let es1 = self.tmp();
-          let dp1 = self.tmp();
-          let d1 = self.tmp();
-          let off1 = self.tmp();
-          let ep1 = self.tmp();
-          let is81 = self.tmp();
-          let l1_8 = self.tmp();
-          let l1_4 = self.tmp();
-          let l1_dec = self.tmp();
-          let (l18, l14, l1d) = (&l1_8[1..], &l1_4[1..], &l1_dec[1..]);
-          let _ = writeln!(self.out, "  {es1} = and i64 {meta}, 65535");
-          let _ = writeln!(self.out, "  {dp1} = getelementptr i8, ptr {vp}, i64 32");
-          let _ = writeln!(self.out, "  {d1} = load ptr, ptr {dp1}, align 8");
-          let _ = writeln!(self.out, "  {off1} = mul i64 {idx}, {es1}");
-          let _ = writeln!(self.out, "  {ep1} = getelementptr i8, ptr {d1}, i64 {off1}");
-          let _ = writeln!(self.out, "  {is81} = icmp eq i64 {es1}, 8");
-          let _ = writeln!(self.out, "  br i1 {is81}, label %{l18}, label %{l14}");
-          let _ = writeln!(self.out, "{l18}:");
-          let old8 = self.tmp();
-          let _ = writeln!(self.out, "  {old8} = load i64, ptr {ep1}, align 8");
-          let _ = writeln!(self.out, "  store i64 {p}, ptr {ep1}, align 8");
-          let _ = writeln!(self.out, "  br label %{l1d}");
-          let _ = writeln!(self.out, "{l14}:");
-          let old4 = self.tmp();
-          let old4z = self.tmp();
-          let p32_1 = self.tmp();
-          let _ = writeln!(self.out, "  {old4} = load i32, ptr {ep1}, align 4");
-          let _ = writeln!(self.out, "  {old4z} = zext i32 {old4} to i64");
-          let _ = writeln!(self.out, "  {p32_1} = trunc i64 {p} to i32");
-          let _ = writeln!(self.out, "  store i32 {p32_1}, ptr {ep1}, align 4");
-          let _ = writeln!(self.out, "  br label %{l1d}");
-          let _ = writeln!(self.out, "{l1d}:");
-          let old_i = self.tmp();
-          let old_p = self.tmp();
-          let _ = writeln!(self.out, "  {old_i} = phi i64 [ {old8}, %{l18} ], [ {old4z}, %{l14} ]");
-          let _ = writeln!(self.out, "  {old_p} = inttoptr i64 {old_i} to ptr");
-          let l1_end = self.emit_inline_rc_dec_simple(&old_p);
-          let _ = writeln!(self.out, "  br label %{done_l}");
-
-          // Cold path: shared CoW clone, OOB, or container/drop_fn element drop.
-          let _ = writeln!(self.out, "{slow_l}:");
-          let slow_v = self.tmp();
-          let _ = writeln!(self.out, "  {slow_v} = call ptr @gob_vec_set64(ptr {vp}, i64 {idx}, i64 {p})");
-          let _ = writeln!(self.out, "  br label %{done_l}");
-
-          let _ = writeln!(self.out, "{done_l}:");
-          let _ = writeln!(
+        );
+        let _ = writeln!(self.out, "  {nn} = icmp ne ptr {p}, null");
+        let _ = writeln!(self.out, "  br i1 {nn}, label %{chk_l}, label %{done_l}");
+        let _ = writeln!(self.out, "{chk_l}:");
+        let rc = self.tmp();
+        let gt1 = self.tmp();
+        let _ = writeln!(self.out, "  {rc} = load i64, ptr {p}, align 8");
+        let _ = writeln!(self.out, "  {gt1} = icmp sgt i64 {rc}, 1");
+        let _ = writeln!(
             self.out,
-            "  {t} = phi ptr [ {vp}, %{l08} ], [ {vp}, %{l04} ], [ {vp}, %{l1_end} ], [ {slow_v}, %{slow_l} ]"
-          );
-        }
-        self.store_local(ir_fn, *dst, &t);
-      }
-      IrInst::VecSetFields {
-        dst,
-        vec,
-        index,
-        struct_id,
-        fields,
-        check_bounds,
-        assume_unique,
-        ..
-      } => {
-        let vp = self.load_local(ir_fn, *vec);
-        let idx = self.load_as_i64(ir_fn, *index);
-        let pod = gobln_ir::pod_vec_elem_layout(&self.ir.structs, *struct_id, gobln_ir::PodTarget::Native64)
-          .expect("pod layout");
-        let sl = self.ir.structs[struct_id.0 as usize].clone();
-        // Pre-load only modified field values before any potential mutation or CoW.
-        let field_vals: Vec<(usize, String)> = fields
-          .iter()
-          .enumerate()
-          .filter_map(|(fi, fl_opt)| fl_opt.map(|fl| (fi, self.load_local(ir_fn, fl))))
-          .collect();
-        if *check_bounds {
-          let len_p = self.tmp();
-          let len = self.tmp();
-          let oob = self.tmp();
-          let l_trap = self.tmp();
-          let l_ok = self.tmp();
-          let (trap_l, ok_l) = (&l_trap[1..], &l_ok[1..]);
-          let _ = writeln!(self.out, "  {len_p} = getelementptr i8, ptr {vp}, i64 8");
-          let _ = writeln!(self.out, "  {len} = load i64, ptr {len_p}, align 8, !tbaa {TBAA_VEC_LEN}");
-          let _ = writeln!(self.out, "  {oob} = icmp uge i64 {idx}, {len}");
-          let _ = writeln!(self.out, "  br i1 {oob}, label %{trap_l}, label %{ok_l}");
-          let _ = writeln!(self.out, "{trap_l}:");
-          let _ = writeln!(self.out, "  call void @llvm.trap()");
-          let _ = writeln!(self.out, "  unreachable");
-          let _ = writeln!(self.out, "{ok_l}:");
-        }
-        if field_vals.is_empty() {
-          self.store_local(ir_fn, *dst, &vp);
-        } else {
-          let u = if *assume_unique {
-            vp.clone()
-          } else {
-            let l_cow = self.tmp();
-            let l_write = self.tmp();
-            let l_from = self.tmp();
-            let (cow_l, write_l, from_l) = (&l_cow[1..], &l_write[1..], &l_from[1..]);
-            let _ = writeln!(self.out, "  br label %{from_l}");
-            let _ = writeln!(self.out, "{from_l}:");
-            let rc = self.tmp();
-            let is_uniq = self.tmp();
-            let _ = writeln!(self.out, "  {rc} = load i64, ptr {vp}, align 8, !tbaa {TBAA_VEC_RC}");
-            let _ = writeln!(self.out, "  {is_uniq} = icmp eq i64 {rc}, 1");
-            let _ = writeln!(self.out, "  br i1 {is_uniq}, label %{write_l}, label %{cow_l}");
-            let _ = writeln!(self.out, "{cow_l}:");
-            let cow_v = self.tmp();
-            let _ = writeln!(self.out, "  {cow_v} = call ptr @gob_vec_ensure_unique(ptr {vp}, i64 0)");
-            let _ = writeln!(self.out, "  br label %{write_l}");
-            let _ = writeln!(self.out, "{write_l}:");
-            let u = self.tmp();
-            let _ = writeln!(self.out, "  {u} = phi ptr [ {vp}, %{from_l} ], [ {cow_v}, %{cow_l} ]");
-            u
-          };
-          let dp = self.tmp();
-          let data = self.tmp();
-          let off = self.tmp();
-          let ep = self.tmp();
-          let _ = writeln!(self.out, "  {dp} = getelementptr i8, ptr {u}, i64 32");
-          let _ = writeln!(self.out, "  {data} = load ptr, ptr {dp}, align 8, !tbaa {TBAA_VEC_DATA}");
-          let _ = writeln!(self.out, "  {off} = mul i64 {idx}, {}", pod.stride);
-          let _ = writeln!(self.out, "  {ep} = getelementptr i8, ptr {data}, i64 {off}");
-          for (fi, fval) in &field_vals {
-            self.store_mem_at_tbaa(&ep, pod.field_offsets[*fi] as u64, sl.fields[*fi].ty, fval, Some(TBAA_VEC_POD_PAYLOAD));
-          }
-          self.store_local(ir_fn, *dst, &u);
-        }
-      }
-      IrInst::VecPop {
-        dst,
-        vec,
-        elem_ty,
-        tuple_sid,
-        opt_enum_id,
-      } => {
-        let vp = self.load_local(ir_fn, *vec);
-        if let Some(pod_sid) = gobln_ir::is_inline_pod_struct(&self.ir.structs, *elem_ty) {
-          let pod = gobln_ir::pod_vec_elem_layout(&self.ir.structs, pod_sid, gobln_ir::PodTarget::Native64)
-            .expect("pod layout");
-          let nl = self.layouts.structs[pod_sid.0 as usize].clone();
-          let sl = self.ir.structs[pod_sid.0 as usize].clone();
-          let ov = self.tmp();
-          let oh = self.tmp();
-          let _ = writeln!(self.out, "  {ov} = alloca [{} x i8], align 8", pod.stride);
-          let _ = writeln!(self.out, "  {oh} = alloca i32, align 4");
-          let nv = self.tmp();
-          let _ = writeln!(self.out, "  {nv} = call ptr @gob_vec_pop_bytes(ptr {vp}, ptr {ov}, ptr {oh})");
-          let res_slot = self.tmp();
-          let _ = writeln!(self.out, "  {res_slot} = alloca ptr, align 8");
-          let has = self.tmp();
-          let cond = self.tmp();
-          let _ = writeln!(self.out, "  {has} = load i32, ptr {oh}");
-          let _ = writeln!(self.out, "  {cond} = icmp ne i32 {has}, 0");
-          let ok_lbl = self.tmp();
-          let no_lbl = self.tmp();
-          let done_lbl = self.tmp();
-          let (ok_l, no_l, done_l) = (&ok_lbl[1..], &no_lbl[1..], &done_lbl[1..]);
-          let _ = writeln!(self.out, "  br i1 {cond}, label %{ok_l}, label %{no_l}");
-          let _ = writeln!(self.out, "{ok_l}:");
-          let p = self.tmp();
-          let sz_p = self.tmp();
-          let payload_p = self.tmp();
-          let _ = writeln!(self.out, "  {p} = call noalias ptr @gob_alloc_uninit(i64 {})", nl.total_size);
-          let _ = writeln!(self.out, "  store i64 1, ptr {p}");
-          let _ = writeln!(self.out, "  {sz_p} = getelementptr i8, ptr {p}, i64 8");
-          let _ = writeln!(self.out, "  store i64 {}, ptr {sz_p}", nl.total_size);
-          let _ = writeln!(self.out, "  {payload_p} = getelementptr i8, ptr {p}, i64 16");
-          for (fi, f) in sl.fields.iter().enumerate() {
-            let fv = self.load_mem_at(&ov, pod.field_offsets[fi] as u64, f.ty);
-            self.store_mem_at(&payload_p, pod.field_offsets[fi] as u64, f.ty, &fv);
-          }
-          let some_v = self.emit_alloc_enum(*opt_enum_id, OPTION_TAG_SOME, Some((&p, *elem_ty)));
-          let _ = writeln!(self.out, "  store ptr {some_v}, ptr {res_slot}");
-          let _ = writeln!(self.out, "  br label %{done_l}");
-          let _ = writeln!(self.out, "{no_l}:");
-          let none_v = self.emit_alloc_enum(*opt_enum_id, OPTION_TAG_NONE, None);
-          let _ = writeln!(self.out, "  store ptr {none_v}, ptr {res_slot}");
-          let _ = writeln!(self.out, "  br label %{done_l}");
-          let _ = writeln!(self.out, "{done_l}:");
-          let opt_val = self.tmp();
-          let _ = writeln!(self.out, "  {opt_val} = load ptr, ptr {res_slot}");
-          let tup = self.emit_pair_struct(*tuple_sid, &nv, IrType::VecPtr, &opt_val, IrType::EnumPtr(*opt_enum_id));
-          self.store_local(ir_fn, *dst, &tup);
-        } else {
-          let ov = self.tmp();
-          let oh = self.tmp();
-          let _ = writeln!(self.out, "  {ov} = alloca i64, align 8");
-          let _ = writeln!(self.out, "  {oh} = alloca i32, align 4");
-          let nv = self.tmp();
-          let _ = writeln!(self.out, "  {nv} = call ptr @gob_vec_pop64(ptr {vp}, ptr {ov}, ptr {oh})");
-          let opt_val = self.emit_pop_option(&ov, &oh, *elem_ty, *opt_enum_id);
-          let tup = self.emit_pair_struct(*tuple_sid, &nv, IrType::VecPtr, &opt_val, IrType::EnumPtr(*opt_enum_id));
-          self.store_local(ir_fn, *dst, &tup);
-        }
-      }
-      IrInst::VecReverse { dst, vec, .. } => {
-        let vp = self.load_local(ir_fn, *vec);
-        let t = self.tmp();
-        let _ = writeln!(self.out, "  {t} = call ptr @gob_vec_reverse(ptr {vp})");
-        self.store_local(ir_fn, *dst, &t);
-      }
-      IrInst::VecEnsureUnique {
-        dst,
-        vec,
-        extra_cap,
-        ..
-      } => {
-        let vp = self.load_local(ir_fn, *vec);
-        let ec = self.load_as_i64(ir_fn, *extra_cap);
-        let t = self.tmp();
-        let _ = writeln!(self.out, "  {t} = call ptr @gob_vec_ensure_unique(ptr {vp}, i64 {ec})");
-        self.store_local(ir_fn, *dst, &t);
-      }
-      IrInst::VecSwap { dst, vec, i, j, .. } => {
-        let vp = self.load_local(ir_fn, *vec);
-        let iv = self.load_as_i64(ir_fn, *i);
-        let jv = self.load_as_i64(ir_fn, *j);
-        let t = self.tmp();
-        let _ = writeln!(self.out, "  {t} = call ptr @gob_vec_swap(ptr {vp}, i64 {iv}, i64 {jv})");
-        self.store_local(ir_fn, *dst, &t);
-      }
-      IrInst::VecAppend { dst, xs, ys, elem_ty } => {
-        let xp = self.load_local(ir_fn, *xs);
-        let yp = self.load_local(ir_fn, *ys);
-        let is_rc = i32::from(
-          is_rc_or_inline_array(*elem_ty) && gobln_ir::is_inline_pod_struct(&self.ir.structs, *elem_ty).is_none(),
+            "  br i1 {gt1}, label %{dec_l}, label %{slowchk_l}"
         );
-        let t = self.tmp();
-        let _ = writeln!(self.out, "  {t} = call ptr @gob_vec_append(ptr {xp}, ptr {yp}, i32 {is_rc})");
-        self.store_local(ir_fn, *dst, &t);
-      }
-      IrInst::VecTruncate { dst, vec, new_len, .. } => {
-        let vp = self.load_local(ir_fn, *vec);
-        let nl = self.load_as_i64(ir_fn, *new_len);
-        let t = self.tmp();
-        let _ = writeln!(self.out, "  {t} = call ptr @gob_vec_truncate(ptr {vp}, i64 {nl})");
-        self.store_local(ir_fn, *dst, &t);
-      }
-      IrInst::VecDropElems { vec, elem_kind } => {
-        let vp = self.load_local(ir_fn, *vec);
-        let _ = writeln!(
-          self.out,
-          "  call void @gob_vec_drop_elems(ptr {vp}, i32 {})",
-          rc_kind_code(*elem_kind)
-        );
-      }
+        let _ = writeln!(self.out, "{dec_l}:");
+        let next = self.tmp();
+        let _ = writeln!(self.out, "  {next} = sub i64 {rc}, 1");
+        let _ = writeln!(self.out, "  store i64 {next}, ptr {p}, align 8");
+        let _ = writeln!(self.out, "  br label %{done_l}");
+        let _ = writeln!(self.out, "{slowchk_l}:");
+        let eq1 = self.tmp();
+        let _ = writeln!(self.out, "  {eq1} = icmp eq i64 {rc}, 1");
+        let _ = writeln!(self.out, "  br i1 {eq1}, label %{slow_l}, label %{done_l}");
+        let _ = writeln!(self.out, "{slow_l}:");
+        let _ = writeln!(self.out, "  {slow_call}");
+        let _ = writeln!(self.out, "  br label %{done_l}");
+        let _ = writeln!(self.out, "{done_l}:");
+    }
 
-      // ===== Slice[T] =====
-      IrInst::SliceFromVec { dst, vec, start, end } => {
-        let vp = self.load_local(ir_fn, *vec);
-        let sv = self.load_as_i64(ir_fn, *start);
-        let ev = self.load_as_i64(ir_fn, *end);
-        let t = self.tmp();
-        let _ = writeln!(self.out, "  {t} = call ptr @gob_slice_from_vec(ptr {vp}, i64 {sv}, i64 {ev})");
-        self.store_local(ir_fn, *dst, &t);
-      }
-      IrInst::SliceFromSlice { dst, slice, start, end } => {
-        let sp = self.load_local(ir_fn, *slice);
-        let sv = self.load_as_i64(ir_fn, *start);
-        let ev = self.load_as_i64(ir_fn, *end);
-        let t = self.tmp();
-        let _ = writeln!(
-          self.out,
-          "  {t} = call ptr @gob_slice_from_slice(ptr {sp}, i64 {sv}, i64 {ev})"
-        );
-        self.store_local(ir_fn, *dst, &t);
-      }
-      IrInst::SliceLen { dst, slice } => {
-        let sp = self.load_local(ir_fn, *slice);
-        let t = self.tmp();
-        let _ = writeln!(self.out, "  {t} = call i64 @gob_slice_len(ptr {sp})");
-        self.store_local(ir_fn, *dst, &t);
-      }
-      IrInst::SliceGetRaw {
-        dst,
-        slice,
-        index,
-        elem_ty,
-        ..
-      } => {
-        let sp = self.load_local(ir_fn, *slice);
-        let idx = self.load_as_i64(ir_fn, *index);
-        if let Some(pod_sid) = gobln_ir::is_inline_pod_struct(&self.ir.structs, *elem_ty) {
-          let pod = gobln_ir::pod_vec_elem_layout(&self.ir.structs, pod_sid, gobln_ir::PodTarget::Native64)
-            .expect("pod layout");
-          let nl = self.layouts.structs[pod_sid.0 as usize].clone();
-          let sl = self.ir.structs[pod_sid.0 as usize].clone();
-          let len_p = self.tmp();
-          let len = self.tmp();
-          let oob = self.tmp();
-          let l_trap = self.tmp();
-          let l_ok = self.tmp();
-          let (trap_l, ok_l) = (&l_trap[1..], &l_ok[1..]);
-          let _ = writeln!(self.out, "  {len_p} = getelementptr i8, ptr {sp}, i64 24");
-          let _ = writeln!(self.out, "  {len} = load i64, ptr {len_p}, align 8");
-          let _ = writeln!(self.out, "  {oob} = icmp uge i64 {idx}, {len}");
-          let _ = writeln!(self.out, "  br i1 {oob}, label %{trap_l}, label %{ok_l}");
-          let _ = writeln!(self.out, "{trap_l}:");
-          let _ = writeln!(self.out, "  call void @llvm.trap()");
-          let _ = writeln!(self.out, "  unreachable");
-          let _ = writeln!(self.out, "{ok_l}:");
-          let dp = self.tmp();
-          let data = self.tmp();
-          let off = self.tmp();
-          let ep = self.tmp();
-          let _ = writeln!(self.out, "  {dp} = getelementptr i8, ptr {sp}, i64 16");
-          let _ = writeln!(self.out, "  {data} = load ptr, ptr {dp}, align 8");
-          let _ = writeln!(self.out, "  {off} = mul i64 {idx}, {}", pod.stride);
-          let _ = writeln!(self.out, "  {ep} = getelementptr i8, ptr {data}, i64 {off}");
-          let p = self.tmp();
-          let sz_p = self.tmp();
-          let payload_p = self.tmp();
-          let _ = writeln!(self.out, "  {p} = call noalias ptr @gob_alloc_uninit(i64 {})", nl.total_size);
-          let _ = writeln!(self.out, "  store i64 1, ptr {p}");
-          let _ = writeln!(self.out, "  {sz_p} = getelementptr i8, ptr {p}, i64 8");
-          let _ = writeln!(self.out, "  store i64 {}, ptr {sz_p}", nl.total_size);
-          let _ = writeln!(self.out, "  {payload_p} = getelementptr i8, ptr {p}, i64 16");
-          for (fi, f) in sl.fields.iter().enumerate() {
-            let fv = self.load_mem_at(&ep, pod.field_offsets[fi] as u64, f.ty);
-            self.store_mem_at(&payload_p, pod.field_offsets[fi] as u64, f.ty, &fv);
-          }
-          self.store_local(ir_fn, *dst, &p);
-        } else {
-          let raw = self.tmp();
-          let _ = writeln!(self.out, "  {raw} = call i64 @gob_slice_get_raw(ptr {sp}, i64 {idx})");
-          let v = self.unpack_from_i64(&raw, *elem_ty);
-          self.store_local(ir_fn, *dst, &v);
+    fn store_local(&mut self, ir_fn: &IrFunction, lid: LocalId, val: &str) {
+        let ty = ir_fn.locals[lid.0 as usize];
+        if ty == IrType::Unit {
+            return;
         }
-      }
-      IrInst::SliceGetOpt {
-        dst,
-        slice,
-        index,
-        elem_ty,
-        opt_enum_id,
-        ..
-      } => {
-        let sp = self.load_local(ir_fn, *slice);
-        let idx = self.load_as_i64(ir_fn, *index);
-        let len = self.tmp();
-        let ge0 = self.tmp();
-        let ltl = self.tmp();
-        let inb = self.tmp();
-        let _ = writeln!(self.out, "  {len} = call i64 @gob_slice_len(ptr {sp})");
-        let _ = writeln!(self.out, "  {ge0} = icmp sge i64 {idx}, 0");
-        let _ = writeln!(self.out, "  {ltl} = icmp slt i64 {idx}, {len}");
-        let _ = writeln!(self.out, "  {inb} = and i1 {ge0}, {ltl}");
-        let ok_lbl = self.tmp();
-        let no_lbl = self.tmp();
-        let done_lbl = self.tmp();
-        let (ok_l, no_l, done_l) = (&ok_lbl[1..], &no_lbl[1..], &done_lbl[1..]);
-        let _ = writeln!(self.out, "  br i1 {inb}, label %{ok_l}, label %{no_l}");
-        let _ = writeln!(self.out, "{ok_l}:");
-        let ev = if let Some(pod_sid) = gobln_ir::is_inline_pod_struct(&self.ir.structs, *elem_ty) {
-          let pod = gobln_ir::pod_vec_elem_layout(&self.ir.structs, pod_sid, gobln_ir::PodTarget::Native64)
-            .expect("pod layout");
-          let nl = self.layouts.structs[pod_sid.0 as usize].clone();
-          let sl = self.ir.structs[pod_sid.0 as usize].clone();
-          let dp = self.tmp();
-          let data = self.tmp();
-          let off = self.tmp();
-          let ep = self.tmp();
-          let _ = writeln!(self.out, "  {dp} = getelementptr i8, ptr {sp}, i64 16");
-          let _ = writeln!(self.out, "  {data} = load ptr, ptr {dp}, align 8");
-          let _ = writeln!(self.out, "  {off} = mul i64 {idx}, {}", pod.stride);
-          let _ = writeln!(self.out, "  {ep} = getelementptr i8, ptr {data}, i64 {off}");
-          let p = self.tmp();
-          let sz_p = self.tmp();
-          let payload_p = self.tmp();
-          let _ = writeln!(self.out, "  {p} = call noalias ptr @gob_alloc_uninit(i64 {})", nl.total_size);
-          let _ = writeln!(self.out, "  store i64 1, ptr {p}");
-          let _ = writeln!(self.out, "  {sz_p} = getelementptr i8, ptr {p}, i64 8");
-          let _ = writeln!(self.out, "  store i64 {}, ptr {sz_p}", nl.total_size);
-          let _ = writeln!(self.out, "  {payload_p} = getelementptr i8, ptr {p}, i64 16");
-          for (fi, f) in sl.fields.iter().enumerate() {
-            let fv = self.load_mem_at(&ep, pod.field_offsets[fi] as u64, f.ty);
-            self.store_mem_at(&payload_p, pod.field_offsets[fi] as u64, f.ty, &fv);
-          }
-          p
-        } else {
-          let raw = self.tmp();
-          let _ = writeln!(self.out, "  {raw} = call i64 @gob_slice_get_raw(ptr {sp}, i64 {idx})");
-          let ev = self.unpack_from_i64(&raw, *elem_ty);
-          if is_rc_or_inline_array(*elem_ty) {
-            let _ = writeln!(self.out, "  call void @gob_rc_inc(ptr {ev})");
-          }
-          ev
-        };
-        let some_v = self.emit_alloc_enum(*opt_enum_id, OPTION_TAG_SOME, Some((&ev, *elem_ty)));
-        self.store_local(ir_fn, *dst, &some_v);
-        let _ = writeln!(self.out, "  br label %{done_l}");
-        let _ = writeln!(self.out, "{no_l}:");
-        let none_v = self.emit_alloc_enum(*opt_enum_id, OPTION_TAG_NONE, None);
-        self.store_local(ir_fn, *dst, &none_v);
-        let _ = writeln!(self.out, "  br label %{done_l}");
-        let _ = writeln!(self.out, "{done_l}:");
-      }
-      IrInst::SliceToVec { dst, slice, elem_ty } => {
-        let sp = self.load_local(ir_fn, *slice);
-        let is_rc = i32::from(
-          is_rc_or_inline_array(*elem_ty) && gobln_ir::is_inline_pod_struct(&self.ir.structs, *elem_ty).is_none(),
-        );
-        let t = self.tmp();
-        let _ = writeln!(self.out, "  {t} = call ptr @gob_slice_to_vec(ptr {sp}, i32 {is_rc})");
-        self.store_local(ir_fn, *dst, &t);
-      }
-      IrInst::SliceViewAlloc { dst } => {
-        let stk = format!("%slice_stk_{}", dst.0);
-        let _ = writeln!(self.out, "  store i64 -1, ptr {stk}, align 8");
-        self.store_local(ir_fn, *dst, &stk);
-      }
-      IrInst::SliceViewSet {
-        view,
-        src,
-        start,
-        len,
-        from_slice,
-      } => {
-        let vp = self.load_local(ir_fn, *view);
-        let sp = self.load_local(ir_fn, *src);
-        let sv = self.load_as_i64(ir_fn, *start);
-        let lv = self.load_as_i64(ir_fn, *len);
-        let fs = i32::from(*from_slice);
-        let _ = writeln!(
-          self.out,
-          "  call void @gob_slice_view_set(ptr {vp}, ptr {sp}, i64 {sv}, i64 {lv}, i32 {fs})"
-        );
-      }
+        let lt = llvm_ty(ty);
+        let _ = writeln!(self.out, "  store {lt} {val}, ptr %l{}", lid.0);
+    }
 
-      // ===== Deque[T] =====
-      IrInst::DequeNew { dst, elem_ty } => {
-        let esz = native_vec_elem_meta(*elem_ty, &self.ir.structs, &self.ir.enums, &self.ir.inline_arrays);
-        let t = self.tmp();
-        let _ = writeln!(self.out, "  {t} = call ptr @gob_deque_new(i64 {esz})");
-        match elem_ty {
-          IrType::StructPtr(sid)
-            if !self.ir.structs[sid.0 as usize].is_closure_env && self.struct_has_rc_fields(*sid) =>
-          {
-            let _ = writeln!(self.out, "  call void @gob_deque_set_drop_fn(ptr {t}, ptr @__gob_drop_struct_{})", sid.0);
-          }
-          IrType::EnumPtr(eid) if self.enum_has_rc_payloads(*eid) => {
-            let _ = writeln!(self.out, "  call void @gob_deque_set_drop_fn(ptr {t}, ptr @__gob_drop_enum_{})", eid.0);
-          }
-          IrType::InlineArray(aid) if gobln_ir::inline_array_elem_needs_drop(*aid, &self.ir.inline_arrays) => {
-            let _ = writeln!(self.out, "  call void @gob_deque_set_drop_fn(ptr {t}, ptr @__gob_drop_array_{})", aid.0);
-          }
-          _ => {}
+    fn pack_to_i64(&mut self, val: &str, ty: IrType) -> String {
+        match ty {
+            IrType::Unit => "0".to_string(),
+            IrType::I64 | IrType::U64 | IrType::Usize => val.to_string(),
+            IrType::U8 => {
+                let t = self.tmp();
+                let _ = writeln!(self.out, "  {t} = zext i8 {val} to i64");
+                t
+            }
+            IrType::U16 => {
+                let t = self.tmp();
+                let _ = writeln!(self.out, "  {t} = zext i16 {val} to i64");
+                t
+            }
+            IrType::I32 | IrType::U32 | IrType::EnumScalar(_) => {
+                let t = self.tmp();
+                let _ = writeln!(self.out, "  {t} = zext i32 {val} to i64");
+                t
+            }
+            IrType::Bool => {
+                let t = self.tmp();
+                let _ = writeln!(self.out, "  {t} = zext i1 {val} to i64");
+                t
+            }
+            IrType::F64 => {
+                let t = self.tmp();
+                let _ = writeln!(self.out, "  {t} = bitcast double {val} to i64");
+                t
+            }
+            IrType::F32 => {
+                let t1 = self.tmp();
+                let t2 = self.tmp();
+                let _ = writeln!(self.out, "  {t1} = bitcast float {val} to i32");
+                let _ = writeln!(self.out, "  {t2} = zext i32 {t1} to i64");
+                t2
+            }
+            _ => {
+                let t = self.tmp();
+                let _ = writeln!(self.out, "  {t} = ptrtoint ptr {val} to i64");
+                t
+            }
         }
-        self.store_local(ir_fn, *dst, &t);
-      }
-      IrInst::DequeLen { dst, deque } => {
-        let dp = self.load_local(ir_fn, *deque);
-        let t = self.tmp();
-        let _ = writeln!(self.out, "  {t} = call i64 @gob_deque_len(ptr {dp})");
-        self.store_local(ir_fn, *dst, &t);
-      }
-      IrInst::DequePush {
-        dst,
-        deque,
-        val,
-        elem_ty,
-        front,
-      } => {
-        let dp = self.load_local(ir_fn, *deque);
-        let vv = self.load_local(ir_fn, *val);
-        let p = self.pack_to_i64(&vv, *elem_ty);
-        let f_flag = i32::from(*front);
-        let t = self.tmp();
-        let _ = writeln!(
-          self.out,
-          "  {t} = call ptr @gob_deque_push64(ptr {dp}, i64 {p}, i32 {f_flag})"
-        );
-        self.store_local(ir_fn, *dst, &t);
-      }
-      IrInst::DequePop {
-        dst,
-        deque,
-        elem_ty,
-        front,
-        tuple_sid,
-        opt_enum_id,
-      } => {
-        let dp = self.load_local(ir_fn, *deque);
-        let ov = self.tmp();
-        let oh = self.tmp();
-        let _ = writeln!(self.out, "  {ov} = alloca i64, align 8");
-        let _ = writeln!(self.out, "  {oh} = alloca i32, align 4");
-        let f_flag = i32::from(*front);
-        let nd = self.tmp();
-        let _ = writeln!(
-          self.out,
-          "  {nd} = call ptr @gob_deque_pop64(ptr {dp}, i32 {f_flag}, ptr {ov}, ptr {oh})"
-        );
-        let opt_val = self.emit_pop_option(&ov, &oh, *elem_ty, *opt_enum_id);
-        let tup = self.emit_pair_struct(*tuple_sid, &nd, IrType::DequePtr, &opt_val, IrType::EnumPtr(*opt_enum_id));
-        self.store_local(ir_fn, *dst, &tup);
-      }
-      IrInst::DequeGetRaw {
-        dst,
-        deque,
-        index,
-        elem_ty,
-        ..
-      } => {
-        let dp = self.load_local(ir_fn, *deque);
-        let idx = self.load_as_i64(ir_fn, *index);
-        let raw = self.tmp();
-        let _ = writeln!(self.out, "  {raw} = call i64 @gob_deque_get_raw(ptr {dp}, i64 {idx})");
-        let ev = self.unpack_from_i64(&raw, *elem_ty);
-        self.store_local(ir_fn, *dst, &ev);
-      }
-      IrInst::DequeGetOpt {
-        dst,
-        deque,
-        index,
-        elem_ty,
-        opt_enum_id,
-        ..
-      } => {
-        let dp = self.load_local(ir_fn, *deque);
-        let idx = self.load_as_i64(ir_fn, *index);
-        let len = self.tmp();
-        let ge0 = self.tmp();
-        let ltl = self.tmp();
-        let inb = self.tmp();
-        let _ = writeln!(self.out, "  {len} = call i64 @gob_deque_len(ptr {dp})");
-        let _ = writeln!(self.out, "  {ge0} = icmp sge i64 {idx}, 0");
-        let _ = writeln!(self.out, "  {ltl} = icmp slt i64 {idx}, {len}");
-        let _ = writeln!(self.out, "  {inb} = and i1 {ge0}, {ltl}");
-        let ok_lbl = self.tmp();
-        let no_lbl = self.tmp();
-        let done_lbl = self.tmp();
-        let (ok_l, no_l, done_l) = (&ok_lbl[1..], &no_lbl[1..], &done_lbl[1..]);
-        let _ = writeln!(self.out, "  br i1 {inb}, label %{ok_l}, label %{no_l}");
-        let _ = writeln!(self.out, "{ok_l}:");
-        let raw = self.tmp();
-        let _ = writeln!(self.out, "  {raw} = call i64 @gob_deque_get_raw(ptr {dp}, i64 {idx})");
-        let ev = self.unpack_from_i64(&raw, *elem_ty);
-        if is_rc_or_inline_array(*elem_ty) {
-          let _ = writeln!(self.out, "  call void @gob_rc_inc(ptr {ev})");
-        }
-        let some_v = self.emit_alloc_enum(*opt_enum_id, OPTION_TAG_SOME, Some((&ev, *elem_ty)));
-        self.store_local(ir_fn, *dst, &some_v);
-        let _ = writeln!(self.out, "  br label %{done_l}");
-        let _ = writeln!(self.out, "{no_l}:");
-        let none_v = self.emit_alloc_enum(*opt_enum_id, OPTION_TAG_NONE, None);
-        self.store_local(ir_fn, *dst, &none_v);
-        let _ = writeln!(self.out, "  br label %{done_l}");
-        let _ = writeln!(self.out, "{done_l}:");
-      }
+    }
 
-      // ===== Map[K, V] / Set[T] =====
-      IrInst::MapNew {
-        dst,
-        key_is_str,
-        key_ty,
-        val_ty,
-        hash_fn,
-        eq_fn,
-      } => {
-        let (kk, hf_i64, ef_i64) = if let (Some(hf), Some(ef)) = (hash_fn, eq_fn) {
-          let hname = self.thunk_names[&(*hf, true)].clone();
-          let ename = self.thunk_names[&(*ef, true)].clone();
-          let ht = self.tmp();
-          let et = self.tmp();
-          let _ = writeln!(self.out, "  {ht} = ptrtoint ptr {hname} to i64");
-          let _ = writeln!(self.out, "  {et} = ptrtoint ptr {ename} to i64");
-          (2i64, ht, et)
-        } else if *key_is_str {
-          (1i64, "0".to_string(), "0".to_string())
-        } else {
-          (0i64, "0".to_string(), "0".to_string())
-        };
-        let (k_tag, k_drop) = self.native_map_rc_tag_and_drop(*key_ty);
-        let (v_tag, v_drop) = self.native_map_rc_tag_and_drop(*val_ty);
-        let kk_meta = kk | (k_tag << 8) | (v_tag << 16);
-        let t = self.tmp();
-        let _ = writeln!(
-          self.out,
-          "  {t} = call ptr @gob_map_new(i64 {kk_meta}, i64 {hf_i64}, i64 {ef_i64})"
-        );
-        if k_drop != "null" || v_drop != "null" {
-          let _ = writeln!(self.out, "  call void @gob_map_set_drop_fns(ptr {t}, ptr {k_drop}, ptr {v_drop})");
+    fn unpack_from_i64(&mut self, val: &str, ty: IrType) -> String {
+        match ty {
+            IrType::Unit => String::new(),
+            IrType::I64 | IrType::U64 | IrType::Usize => val.to_string(),
+            IrType::U8 => {
+                let t = self.tmp();
+                let _ = writeln!(self.out, "  {t} = trunc i64 {val} to i8");
+                t
+            }
+            IrType::U16 => {
+                let t = self.tmp();
+                let _ = writeln!(self.out, "  {t} = trunc i64 {val} to i16");
+                t
+            }
+            IrType::I32 | IrType::U32 | IrType::EnumScalar(_) => {
+                let t = self.tmp();
+                let _ = writeln!(self.out, "  {t} = trunc i64 {val} to i32");
+                t
+            }
+            IrType::Bool => {
+                let t = self.tmp();
+                let _ = writeln!(self.out, "  {t} = trunc i64 {val} to i1");
+                t
+            }
+            IrType::F64 => {
+                let t = self.tmp();
+                let _ = writeln!(self.out, "  {t} = bitcast i64 {val} to double");
+                t
+            }
+            IrType::F32 => {
+                let t1 = self.tmp();
+                let t2 = self.tmp();
+                let _ = writeln!(self.out, "  {t1} = trunc i64 {val} to i32");
+                let _ = writeln!(self.out, "  {t2} = bitcast i32 {t1} to float");
+                t2
+            }
+            _ => {
+                let t = self.tmp();
+                let _ = writeln!(self.out, "  {t} = inttoptr i64 {val} to ptr");
+                t
+            }
         }
-        self.store_local(ir_fn, *dst, &t);
-      }
-      IrInst::MapLen { dst, map } => {
-        let mp = self.load_local(ir_fn, *map);
-        let t = self.tmp();
-        let _ = writeln!(self.out, "  {t} = call i64 @gob_map_len(ptr {mp})");
-        self.store_local(ir_fn, *dst, &t);
-      }
-      IrInst::MapInsert {
-        dst,
-        map,
-        key,
-        val,
-        key_ty,
-        val_ty,
-      } => {
-        let mp = self.load_local(ir_fn, *map);
-        let kv = self.load_local(ir_fn, *key);
-        let kp = self.pack_to_i64(&kv, *key_ty);
-        let vp = if *val_ty == IrType::Unit {
-          "0".to_string()
-        } else {
-          let vv = self.load_local(ir_fn, *val);
-          self.pack_to_i64(&vv, *val_ty)
-        };
-        let t = self.tmp();
-        let _ = writeln!(self.out, "  {t} = call ptr @gob_map_insert(ptr {mp}, i64 {kp}, i64 {vp})");
-        self.store_local(ir_fn, *dst, &t);
-      }
-      IrInst::MapGet {
-        dst,
-        map,
-        key,
-        key_ty,
-        val_ty,
-        opt_enum_id,
-      } => {
-        let mp = self.load_local(ir_fn, *map);
-        let kv = self.load_local(ir_fn, *key);
-        let kp = self.pack_to_i64(&kv, *key_ty);
-        let slot = self.tmp();
-        let found = self.tmp();
-        let _ = writeln!(self.out, "  {slot} = call i64 @gob_map_find_slot(ptr {mp}, i64 {kp})");
-        let _ = writeln!(self.out, "  {found} = icmp sge i64 {slot}, 0");
-        let ok_lbl = self.tmp();
-        let no_lbl = self.tmp();
-        let done_lbl = self.tmp();
-        let (ok_l, no_l, done_l) = (&ok_lbl[1..], &no_lbl[1..], &done_lbl[1..]);
-        let _ = writeln!(self.out, "  br i1 {found}, label %{ok_l}, label %{no_l}");
-        let _ = writeln!(self.out, "{ok_l}:");
-        let raw = self.tmp();
-        let _ = writeln!(self.out, "  {raw} = call i64 @gob_map_entry_val(ptr {mp}, i64 {slot})");
-        let vv = self.unpack_from_i64(&raw, *val_ty);
-        if is_rc_or_inline_array(*val_ty) {
-          let _ = writeln!(self.out, "  call void @gob_rc_inc(ptr {vv})");
-        }
-        let some_v = self.emit_alloc_enum(*opt_enum_id, OPTION_TAG_SOME, Some((&vv, *val_ty)));
-        self.store_local(ir_fn, *dst, &some_v);
-        let _ = writeln!(self.out, "  br label %{done_l}");
-        let _ = writeln!(self.out, "{no_l}:");
-        let none_v = self.emit_alloc_enum(*opt_enum_id, OPTION_TAG_NONE, None);
-        self.store_local(ir_fn, *dst, &none_v);
-        let _ = writeln!(self.out, "  br label %{done_l}");
-        let _ = writeln!(self.out, "{done_l}:");
-      }
-      IrInst::MapContains { dst, map, key, key_ty } => {
-        let mp = self.load_local(ir_fn, *map);
-        let kv = self.load_local(ir_fn, *key);
-        let kp = self.pack_to_i64(&kv, *key_ty);
-        let slot = self.tmp();
-        let c = self.tmp();
-        let _ = writeln!(self.out, "  {slot} = call i64 @gob_map_find_slot(ptr {mp}, i64 {kp})");
-        let _ = writeln!(self.out, "  {c} = icmp sge i64 {slot}, 0");
-        self.store_local(ir_fn, *dst, &c);
-      }
-      IrInst::MapRemove { dst, map, key, key_ty } => {
-        let mp = self.load_local(ir_fn, *map);
-        let kv = self.load_local(ir_fn, *key);
-        let kp = self.pack_to_i64(&kv, *key_ty);
-        let t = self.tmp();
-        let _ = writeln!(self.out, "  {t} = call ptr @gob_map_remove(ptr {mp}, i64 {kp})");
-        self.store_local(ir_fn, *dst, &t);
-      }
-      IrInst::MapKeys { dst, map, key_ty } => {
-        let mp = self.load_local(ir_fn, *map);
-        let esz = native_vec_elem_meta(*key_ty, &self.ir.structs, &self.ir.enums, &self.ir.inline_arrays);
-        let t = self.tmp();
-        let _ = writeln!(self.out, "  {t} = call ptr @gob_map_keys_or_vals(ptr {mp}, i32 0, i64 {esz})");
-        self.emit_set_vec_drop_fn(&t, *key_ty);
-        self.store_local(ir_fn, *dst, &t);
-      }
-      IrInst::MapValues { dst, map, val_ty } => {
-        let mp = self.load_local(ir_fn, *map);
-        let esz = native_vec_elem_meta(*val_ty, &self.ir.structs, &self.ir.enums, &self.ir.inline_arrays);
-        let t = self.tmp();
-        let _ = writeln!(self.out, "  {t} = call ptr @gob_map_keys_or_vals(ptr {mp}, i32 1, i64 {esz})");
-        self.emit_set_vec_drop_fn(&t, *val_ty);
-        self.store_local(ir_fn, *dst, &t);
-      }
-      IrInst::MapUsedEntries { dst, map } => {
-        let mp = self.load_local(ir_fn, *map);
-        let t = self.tmp();
-        let _ = writeln!(self.out, "  {t} = call i64 @gob_map_used_entries(ptr {mp})");
-        self.store_local(ir_fn, *dst, &t);
-      }
-      IrInst::MapEntryLive { dst, map, slot } => {
-        let mp = self.load_local(ir_fn, *map);
-        let sl = self.load_as_i64(ir_fn, *slot);
-        let r = self.tmp();
-        let c = self.tmp();
-        let _ = writeln!(self.out, "  {r} = call i32 @gob_map_entry_live(ptr {mp}, i64 {sl})");
-        let _ = writeln!(self.out, "  {c} = icmp ne i32 {r}, 0");
-        self.store_local(ir_fn, *dst, &c);
-      }
-      IrInst::MapEntryKey { dst, map, slot, key_ty } => {
-        let mp = self.load_local(ir_fn, *map);
-        let sl = self.load_as_i64(ir_fn, *slot);
-        let raw = self.tmp();
-        let _ = writeln!(self.out, "  {raw} = call i64 @gob_map_entry_key(ptr {mp}, i64 {sl})");
-        let v = self.unpack_from_i64(&raw, *key_ty);
-        self.store_local(ir_fn, *dst, &v);
-      }
-      IrInst::MapEntryVal { dst, map, slot, val_ty } => {
-        let mp = self.load_local(ir_fn, *map);
-        let sl = self.load_as_i64(ir_fn, *slot);
-        let raw = self.tmp();
-        let _ = writeln!(self.out, "  {raw} = call i64 @gob_map_entry_val(ptr {mp}, i64 {sl})");
-        let v = self.unpack_from_i64(&raw, *val_ty);
-        self.store_local(ir_fn, *dst, &v);
-      }
+    }
 
-      // ===== SortedMap[K, V] =====
-      IrInst::SortedMapNew {
-        dst,
-        key_is_str,
-        key_ty,
-        val_ty,
-        cmp_fn,
-      } => {
-        let (kk, cf_i64) = if let Some(cf) = cmp_fn {
-          let cname = self.thunk_names[&(*cf, true)].clone();
-          let ct = self.tmp();
-          let _ = writeln!(self.out, "  {ct} = ptrtoint ptr {cname} to i64");
-          (2i64, ct)
-        } else if *key_is_str {
-          (1i64, "0".to_string())
+    /// Inlines `gob_vec_len(vp)` matching `gobln-runtime`'s exact `null` guard:
+    /// `if vp.is_null() { 0 } else { (*(vp as *const GobVec)).len }` (offset `+8`, 16B-aligned alloc).
+    /// `tag_vec_tbaa` attaches `!tbaa !gob_vec_len` strictly on `GobVec` sites (never on `Heap`, etc.).
+    fn emit_vec_len_inline(&mut self, vp: &str, tag_vec_tbaa: bool) -> String {
+        let is_null = self.tmp();
+        let l_null = self.tmp();
+        let l_load = self.tmp();
+        let l_join = self.tmp();
+        let lp = self.tmp();
+        let lv = self.tmp();
+        let res = self.tmp();
+        let (null_l, load_l, join_l) = (&l_null[1..], &l_load[1..], &l_join[1..]);
+        let _ = writeln!(self.out, "  {is_null} = icmp eq ptr {vp}, null");
+        let _ = writeln!(
+            self.out,
+            "  br i1 {is_null}, label %{null_l}, label %{load_l}"
+        );
+        let _ = writeln!(self.out, "{null_l}:");
+        let _ = writeln!(self.out, "  br label %{join_l}");
+        let _ = writeln!(self.out, "{load_l}:");
+        let _ = writeln!(self.out, "  {lp} = getelementptr i8, ptr {vp}, i64 8");
+        if tag_vec_tbaa {
+            let _ = writeln!(
+                self.out,
+                "  {lv} = load i64, ptr {lp}, align 8, !tbaa {TBAA_VEC_LEN}"
+            );
         } else {
-          (0i64, "0".to_string())
-        };
-        let (k_tag, k_drop) = self.native_map_rc_tag_and_drop(*key_ty);
-        let (v_tag, v_drop) = self.native_map_rc_tag_and_drop(*val_ty);
-        let kk_meta = kk | (k_tag << 8) | (v_tag << 16);
-        let t = self.tmp();
-        let _ = writeln!(self.out, "  {t} = call ptr @gob_smap_new(i64 {kk_meta}, i64 {cf_i64})");
-        if k_drop != "null" || v_drop != "null" {
-          let _ = writeln!(self.out, "  call void @gob_smap_set_drop_fns(ptr {t}, ptr {k_drop}, ptr {v_drop})");
+            let _ = writeln!(self.out, "  {lv} = load i64, ptr {lp}, align 8");
         }
-        self.store_local(ir_fn, *dst, &t);
-      }
-      IrInst::SortedMapLen { dst, map } => {
-        let mp = self.load_local(ir_fn, *map);
-        let t = self.tmp();
-        let _ = writeln!(self.out, "  {t} = call i64 @gob_smap_len(ptr {mp})");
-        self.store_local(ir_fn, *dst, &t);
-      }
-      IrInst::SortedMapInsert {
-        dst,
-        map,
-        key,
-        val,
-        key_ty,
-        val_ty,
-      } => {
-        let mp = self.load_local(ir_fn, *map);
-        let kv = self.load_local(ir_fn, *key);
-        let kp = self.pack_to_i64(&kv, *key_ty);
-        let vv = self.load_local(ir_fn, *val);
-        let vp = self.pack_to_i64(&vv, *val_ty);
-        let t = self.tmp();
-        let _ = writeln!(self.out, "  {t} = call ptr @gob_smap_insert(ptr {mp}, i64 {kp}, i64 {vp})");
-        self.store_local(ir_fn, *dst, &t);
-      }
-      IrInst::SortedMapGet {
-        dst,
-        map,
-        key,
-        key_ty,
-        val_ty,
-        opt_enum_id,
-      } => {
-        let mp = self.load_local(ir_fn, *map);
-        let kv = self.load_local(ir_fn, *key);
-        let kp = self.pack_to_i64(&kv, *key_ty);
-        let pos = self.tmp();
-        let found = self.tmp();
-        let _ = writeln!(self.out, "  {pos} = call i64 @gob_smap_bsearch(ptr {mp}, i64 {kp})");
-        let _ = writeln!(self.out, "  {found} = icmp sge i64 {pos}, 0");
-        let ok_lbl = self.tmp();
-        let no_lbl = self.tmp();
-        let done_lbl = self.tmp();
-        let (ok_l, no_l, done_l) = (&ok_lbl[1..], &no_lbl[1..], &done_lbl[1..]);
-        let _ = writeln!(self.out, "  br i1 {found}, label %{ok_l}, label %{no_l}");
-        let _ = writeln!(self.out, "{ok_l}:");
-        let raw = self.tmp();
-        let _ = writeln!(self.out, "  {raw} = call i64 @gob_smap_entry_val(ptr {mp}, i64 {pos})");
-        let vv = self.unpack_from_i64(&raw, *val_ty);
-        if is_rc_or_inline_array(*val_ty) {
-          let _ = writeln!(self.out, "  call void @gob_rc_inc(ptr {vv})");
-        }
-        let some_v = self.emit_alloc_enum(*opt_enum_id, OPTION_TAG_SOME, Some((&vv, *val_ty)));
-        self.store_local(ir_fn, *dst, &some_v);
-        let _ = writeln!(self.out, "  br label %{done_l}");
-        let _ = writeln!(self.out, "{no_l}:");
-        let none_v = self.emit_alloc_enum(*opt_enum_id, OPTION_TAG_NONE, None);
-        self.store_local(ir_fn, *dst, &none_v);
-        let _ = writeln!(self.out, "  br label %{done_l}");
-        let _ = writeln!(self.out, "{done_l}:");
-      }
-      IrInst::SortedMapMinKey {
-        dst,
-        map,
-        key_ty,
-        opt_enum_id,
-      } => {
-        let mp = self.load_local(ir_fn, *map);
-        let len = self.tmp();
-        let has = self.tmp();
-        let _ = writeln!(self.out, "  {len} = call i64 @gob_smap_len(ptr {mp})");
-        let _ = writeln!(self.out, "  {has} = icmp sgt i64 {len}, 0");
-        let ok_lbl = self.tmp();
-        let no_lbl = self.tmp();
-        let done_lbl = self.tmp();
-        let (ok_l, no_l, done_l) = (&ok_lbl[1..], &no_lbl[1..], &done_lbl[1..]);
-        let _ = writeln!(self.out, "  br i1 {has}, label %{ok_l}, label %{no_l}");
-        let _ = writeln!(self.out, "{ok_l}:");
-        let raw = self.tmp();
-        let _ = writeln!(self.out, "  {raw} = call i64 @gob_smap_entry_key(ptr {mp}, i64 0)");
-        let kv = self.unpack_from_i64(&raw, *key_ty);
-        if is_rc_or_inline_array(*key_ty) {
-          let _ = writeln!(self.out, "  call void @gob_rc_inc(ptr {kv})");
-        }
-        let some_v = self.emit_alloc_enum(*opt_enum_id, OPTION_TAG_SOME, Some((&kv, *key_ty)));
-        self.store_local(ir_fn, *dst, &some_v);
-        let _ = writeln!(self.out, "  br label %{done_l}");
-        let _ = writeln!(self.out, "{no_l}:");
-        let none_v = self.emit_alloc_enum(*opt_enum_id, OPTION_TAG_NONE, None);
-        self.store_local(ir_fn, *dst, &none_v);
-        let _ = writeln!(self.out, "  br label %{done_l}");
-        let _ = writeln!(self.out, "{done_l}:");
-      }
-      IrInst::SortedMapKeys { dst, map, key_ty } => {
-        let mp = self.load_local(ir_fn, *map);
-        let esz = native_vec_elem_meta(*key_ty, &self.ir.structs, &self.ir.enums, &self.ir.inline_arrays);
-        let t = self.tmp();
-        let _ = writeln!(self.out, "  {t} = call ptr @gob_smap_keys(ptr {mp}, i64 {esz})");
-        self.emit_set_vec_drop_fn(&t, *key_ty);
-        self.store_local(ir_fn, *dst, &t);
-      }
-      IrInst::SortedMapEntryKey { dst, map, idx, key_ty } => {
-        let mp = self.load_local(ir_fn, *map);
-        let i = self.load_as_i64(ir_fn, *idx);
-        let raw = self.tmp();
-        let _ = writeln!(self.out, "  {raw} = call i64 @gob_smap_entry_key(ptr {mp}, i64 {i})");
-        let v = self.unpack_from_i64(&raw, *key_ty);
-        self.store_local(ir_fn, *dst, &v);
-      }
-      IrInst::SortedMapEntryVal { dst, map, idx, val_ty } => {
-        let mp = self.load_local(ir_fn, *map);
-        let i = self.load_as_i64(ir_fn, *idx);
-        let raw = self.tmp();
-        let _ = writeln!(self.out, "  {raw} = call i64 @gob_smap_entry_val(ptr {mp}, i64 {i})");
-        let v = self.unpack_from_i64(&raw, *val_ty);
-        self.store_local(ir_fn, *dst, &v);
-      }
+        let _ = writeln!(self.out, "  br label %{join_l}");
+        let _ = writeln!(self.out, "{join_l}:");
+        let _ = writeln!(
+            self.out,
+            "  {res} = phi i64 [ 0, %{null_l} ], [ {lv}, %{load_l} ]"
+        );
+        res
+    }
 
-      // ===== Heap[T], Grid[T], BitSet =====
-      IrInst::HeapNew { dst, elem_ty } => {
-        // Heap always stores 8-byte slots in Vec layout for uniform I64 comparisons,
-        // while retaining the upper-32-bit RC element tag and optional drop_fn.
-        let meta = native_vec_elem_meta(*elem_ty, &self.ir.structs, &self.ir.enums, &self.ir.inline_arrays);
-        let tagged = 8i64 | (meta & !0xFFFF_FFFFi64);
-        let t = self.tmp();
-        let _ = writeln!(self.out, "  {t} = call ptr @gob_vec_new(i64 {tagged}, i64 8)");
-        self.emit_set_vec_drop_fn(&t, *elem_ty);
-        self.store_local(ir_fn, *dst, &t);
-      }
-      IrInst::HeapLen { dst, heap } => {
-        let hp = self.load_local(ir_fn, *heap);
-        let t = self.emit_vec_len_inline(&hp, false);
-        self.store_local(ir_fn, *dst, &t);
-      }
-      IrInst::HeapPush { dst, heap, val, elem_ty } => {
-        let hp = self.load_local(ir_fn, *heap);
-        let vv = self.load_local(ir_fn, *val);
-        let p = if *elem_ty == IrType::I32 {
-          let t = self.tmp();
-          let _ = writeln!(self.out, "  {t} = sext i32 {vv} to i64");
-          t
-        } else {
-          self.pack_to_i64(&vv, *elem_ty)
-        };
-        let t = self.tmp();
-        let _ = writeln!(self.out, "  {t} = call ptr @gob_heap_push(ptr {hp}, i64 {p})");
-        self.store_local(ir_fn, *dst, &t);
-      }
-      IrInst::HeapPeek {
-        dst,
-        heap,
-        elem_ty,
-        opt_enum_id,
-      } => {
-        let hp = self.load_local(ir_fn, *heap);
-        let len = self.emit_vec_len_inline(&hp, false);
-        let has = self.tmp();
-        let _ = writeln!(self.out, "  {has} = icmp sgt i64 {len}, 0");
-        let ok_lbl = self.tmp();
-        let no_lbl = self.tmp();
-        let done_lbl = self.tmp();
-        let (ok_l, no_l, done_l) = (&ok_lbl[1..], &no_lbl[1..], &done_lbl[1..]);
-        let _ = writeln!(self.out, "  br i1 {has}, label %{ok_l}, label %{no_l}");
-        let _ = writeln!(self.out, "{ok_l}:");
-        let raw = self.tmp();
-        let _ = writeln!(self.out, "  {raw} = call i64 @gob_vec_get_raw(ptr {hp}, i64 0)");
-        let ev = self.unpack_from_i64(&raw, *elem_ty);
-        if *elem_ty == IrType::FnPtr {
-          let ep = self.tmp();
-          let _ = writeln!(self.out, "  {ep} = extractvalue {{ ptr, ptr }} {ev}, 1");
-          self.emit_inline_rc_inc(&ep);
-        } else if is_rc_or_inline_array(*elem_ty) {
-          self.emit_inline_rc_inc(&ev);
+    fn store_mem_at(&mut self, base_ptr: &str, offset: u64, ty: IrType, val: &str) {
+        self.store_mem_at_tbaa(base_ptr, offset, ty, val, None);
+    }
+
+    fn store_mem_at_tbaa(
+        &mut self,
+        base_ptr: &str,
+        offset: u64,
+        ty: IrType,
+        val: &str,
+        tbaa: Option<&str>,
+    ) {
+        if ty == IrType::Unit {
+            return;
         }
-        let some_v = self.emit_alloc_enum(*opt_enum_id, OPTION_TAG_SOME, Some((&ev, *elem_ty)));
-        self.store_local(ir_fn, *dst, &some_v);
-        let _ = writeln!(self.out, "  br label %{done_l}");
-        let _ = writeln!(self.out, "{no_l}:");
-        let none_v = self.emit_alloc_enum(*opt_enum_id, OPTION_TAG_NONE, None);
-        self.store_local(ir_fn, *dst, &none_v);
-        let _ = writeln!(self.out, "  br label %{done_l}");
-        let _ = writeln!(self.out, "{done_l}:");
-      }
-      IrInst::HeapPop {
-        dst,
-        heap,
-        elem_ty,
-        tuple_sid,
-        opt_enum_id,
-      } => {
-        let hp = self.load_local(ir_fn, *heap);
-        let ov = self.tmp();
-        let oh = self.tmp();
-        let _ = writeln!(self.out, "  {ov} = alloca i64, align 8");
-        let _ = writeln!(self.out, "  {oh} = alloca i32, align 4");
-        let nh = self.tmp();
-        let _ = writeln!(self.out, "  {nh} = call ptr @gob_heap_pop(ptr {hp}, ptr {ov}, ptr {oh})");
-        let opt_val = self.emit_pop_option(&ov, &oh, *elem_ty, *opt_enum_id);
-        let tup = self.emit_pair_struct(*tuple_sid, &nh, IrType::HeapPtr, &opt_val, IrType::EnumPtr(*opt_enum_id));
-        self.store_local(ir_fn, *dst, &tup);
-      }
-      IrInst::GridNew {
-        dst,
-        width,
-        height,
-        fill,
-        elem_ty,
-      } => {
-        let w = self.load_as_i64(ir_fn, *width);
-        let h = self.load_as_i64(ir_fn, *height);
-        let fv = self.load_local(ir_fn, *fill);
-        let fp = self.pack_to_i64(&fv, *elem_ty);
-        let base_esz = native_size(*elem_ty).max(4) as i64;
-        // Grid keeps POD structs boxed (never hits Vec[POD] inline-stride paths),
-        // so tag boxed POD structs as Simple RC (tag = 1) instead of tag = 0.
-        let tagged = if gobln_ir::is_inline_pod_struct(&self.ir.structs, *elem_ty).is_some() {
-          base_esz | ((0i64 + 1) << 32)
+        let gep = self.tmp();
+        let _ = writeln!(
+            self.out,
+            "  {gep} = getelementptr i8, ptr {base_ptr}, i64 {offset}"
+        );
+        let tb = tbaa.map(|t| format!(", !tbaa {t}")).unwrap_or_default();
+        if ty == IrType::Bool {
+            let z = self.tmp();
+            let _ = writeln!(self.out, "  {z} = zext i1 {val} to i32");
+            let _ = writeln!(self.out, "  store i32 {z}, ptr {gep}{tb}");
         } else {
-          let meta = native_vec_elem_meta(*elem_ty, &self.ir.structs, &self.ir.enums, &self.ir.inline_arrays);
-          base_esz | (meta & !0xFFFF_FFFFi64)
-        };
-        let drop_fn = match *elem_ty {
-          IrType::StructPtr(sid)
-            if !self.ir.structs[sid.0 as usize].is_closure_env
-              && gobln_ir::is_inline_pod_struct(&self.ir.structs, *elem_ty).is_none()
-              && self.struct_has_rc_fields(sid) =>
-          {
-            format!("@__gob_drop_struct_{}", sid.0)
-          }
-          IrType::EnumPtr(eid) if self.enum_has_rc_payloads(eid) => {
-            format!("@__gob_drop_enum_{}", eid.0)
-          }
-          IrType::InlineArray(aid)
-            if gobln_ir::inline_array_elem_needs_drop(aid, &self.ir.inline_arrays) =>
-          {
-            format!("@__gob_drop_array_{}", aid.0)
-          }
-          _ => "null".to_string(),
-        };
-        let t = self.tmp();
+            let mt = llvm_mem_ty(ty);
+            let _ = writeln!(self.out, "  store {mt} {val}, ptr {gep}{tb}");
+        }
+    }
+
+    fn load_mem_at(&mut self, base_ptr: &str, offset: u64, ty: IrType) -> String {
+        self.load_mem_at_tbaa(base_ptr, offset, ty, None)
+    }
+
+    fn load_mem_at_tbaa(
+        &mut self,
+        base_ptr: &str,
+        offset: u64,
+        ty: IrType,
+        tbaa: Option<&str>,
+    ) -> String {
+        if ty == IrType::Unit {
+            return String::new();
+        }
+        let gep = self.tmp();
         let _ = writeln!(
-          self.out,
-          "  {t} = call ptr @gob_grid_new(i64 {w}, i64 {h}, i64 {fp}, i64 {tagged}, ptr {drop_fn})"
+            self.out,
+            "  {gep} = getelementptr i8, ptr {base_ptr}, i64 {offset}"
         );
-        self.store_local(ir_fn, *dst, &t);
-      }
-      IrInst::GridWidth { dst, grid } => {
-        let gp = self.load_local(ir_fn, *grid);
-        let t = self.tmp();
-        let _ = writeln!(self.out, "  {t} = call i64 @gob_grid_width(ptr {gp})");
-        self.store_local(ir_fn, *dst, &t);
-      }
-      IrInst::GridHeight { dst, grid } => {
-        let gp = self.load_local(ir_fn, *grid);
-        let t = self.tmp();
-        let _ = writeln!(self.out, "  {t} = call i64 @gob_grid_height(ptr {gp})");
-        self.store_local(ir_fn, *dst, &t);
-      }
-      IrInst::GridGet {
-        dst,
-        grid,
-        x,
-        y,
-        elem_ty,
-        opt_enum_id,
-      } => {
-        let gp = self.load_local(ir_fn, *grid);
-        let xv = self.load_as_i64(ir_fn, *x);
-        let yv = self.load_as_i64(ir_fn, *y);
-        let ov = self.tmp();
-        let _ = writeln!(self.out, "  {ov} = alloca i64, align 8");
-        let ok = self.tmp();
-        let _ = writeln!(
-          self.out,
-          "  {ok} = call i32 @gob_grid_get(ptr {gp}, i64 {xv}, i64 {yv}, ptr {ov})"
-        );
-        let res_ty = if self.layouts.enums[opt_enum_id.0 as usize].is_unit_only { "i32" } else { "ptr" };
+        let tb = tbaa.map(|t| format!(", !tbaa {t}")).unwrap_or_default();
+        if ty == IrType::Bool {
+            let raw = self.tmp();
+            let b = self.tmp();
+            let _ = writeln!(self.out, "  {raw} = load i32, ptr {gep}{tb}");
+            let _ = writeln!(self.out, "  {b} = icmp ne i32 {raw}, 0");
+            b
+        } else {
+            let mt = llvm_mem_ty(ty);
+            let v = self.tmp();
+            let _ = writeln!(self.out, "  {v} = load {mt}, ptr {gep}{tb}");
+            v
+        }
+    }
+
+    fn load_as_i64(&mut self, ir_fn: &IrFunction, lid: LocalId) -> String {
+        let ty = ir_fn.locals[lid.0 as usize];
+        let v = self.load_local(ir_fn, lid);
+        match ty {
+            IrType::I32 => {
+                let s = self.tmp();
+                let _ = writeln!(self.out, "  {s} = sext i32 {v} to i64");
+                s
+            }
+            IrType::U8 => {
+                let s = self.tmp();
+                let _ = writeln!(self.out, "  {s} = zext i8 {v} to i64");
+                s
+            }
+            IrType::U16 => {
+                let s = self.tmp();
+                let _ = writeln!(self.out, "  {s} = zext i16 {v} to i64");
+                s
+            }
+            IrType::U32 => {
+                let s = self.tmp();
+                let _ = writeln!(self.out, "  {s} = zext i32 {v} to i64");
+                s
+            }
+            _ => v,
+        }
+    }
+
+    fn emit_alloc_enum(
+        &mut self,
+        eid: EnumId,
+        tag: u32,
+        payload_val: Option<(&str, IrType)>,
+    ) -> String {
+        let el = &self.layouts.enums[eid.0 as usize];
+        if el.is_unit_only {
+            return format!("{tag}");
+        }
+        if payload_val.is_none()
+            && self.ir.enums[eid.0 as usize].variants[tag as usize]
+                .payloads
+                .iter()
+                .all(|p| p.ty == IrType::Unit)
+        {
+            return format!("@.gob_enum_sentinel.{}.{tag}", eid.0);
+        }
+        let sz = el.max_size;
+        let p = self.tmp();
+        let _ = writeln!(self.out, "  {p} = call ptr @gob_alloc(i64 {sz})");
+        let _ = writeln!(self.out, "  store i64 1, ptr {p}");
+        let tptr = self.tmp();
+        let _ = writeln!(self.out, "  {tptr} = getelementptr i8, ptr {p}, i64 8");
+        let _ = writeln!(self.out, "  store i64 {tag}, ptr {tptr}");
+        if let Some((pv, pty)) = payload_val {
+            let off = self.layouts.enums[eid.0 as usize].variants[tag as usize].payload_offsets[0];
+            self.store_mem_at(&p, off, pty, pv);
+        }
+        p
+    }
+
+    fn emit_inst(
+        &mut self,
+        ir_fn: &IrFunction,
+        inst: &IrInst,
+        stack_promotable: &HashMap<LocalId, u64>,
+    ) {
+        match inst {
+            IrInst::ConstI32 { dst, val } => self.store_local(ir_fn, *dst, &val.to_string()),
+            IrInst::ConstI64 { dst, val } => self.store_local(ir_fn, *dst, &val.to_string()),
+            IrInst::ConstU8 { dst, val } => self.store_local(ir_fn, *dst, &val.to_string()),
+            IrInst::ConstU16 { dst, val } => self.store_local(ir_fn, *dst, &val.to_string()),
+            IrInst::ConstU32 { dst, val } => self.store_local(ir_fn, *dst, &val.to_string()),
+            IrInst::ConstU64 { dst, val } | IrInst::ConstUsize { dst, val } => {
+                self.store_local(ir_fn, *dst, &(*val as i64).to_string())
+            }
+            IrInst::ConstF32 { dst, val } => {
+                let hex = format_llvm_f32(*val);
+                self.store_local(ir_fn, *dst, &hex);
+            }
+            IrInst::ConstF64 { dst, val } => {
+                let hex = format_llvm_f64(*val);
+                self.store_local(ir_fn, *dst, &hex);
+            }
+            IrInst::ConstBool { dst, val } => {
+                self.store_local(ir_fn, *dst, if *val { "true" } else { "false" });
+            }
+            IrInst::ConstStr { dst, str_id } => {
+                self.store_local(ir_fn, *dst, &format!("@.str.{}", str_id.0));
+            }
+            IrInst::Copy { dst, src } => {
+                let ty = ir_fn.locals[dst.0 as usize];
+                if ty != IrType::Unit {
+                    let v = self.load_local(ir_fn, *src);
+                    self.store_local(ir_fn, *dst, &v);
+                }
+            }
+            IrInst::Bitcast {
+                dst,
+                src,
+                from_ty,
+                to_ty,
+            } => {
+                let v = self.load_local(ir_fn, *src);
+                let t = self.tmp();
+                match (*from_ty, *to_ty) {
+                    (IrType::I32 | IrType::U32, IrType::F32) => {
+                        let _ = writeln!(self.out, "  {t} = bitcast i32 {v} to float");
+                    }
+                    (IrType::F32, IrType::I32 | IrType::U32) => {
+                        let _ = writeln!(self.out, "  {t} = bitcast float {v} to i32");
+                    }
+                    (IrType::I64 | IrType::U64, IrType::F64) => {
+                        let _ = writeln!(self.out, "  {t} = bitcast i64 {v} to double");
+                    }
+                    (IrType::F64, IrType::I64 | IrType::U64) => {
+                        let _ = writeln!(self.out, "  {t} = bitcast double {v} to i64");
+                    }
+                    (IrType::I32 | IrType::U32, IrType::I32 | IrType::U32)
+                    | (IrType::I64 | IrType::U64, IrType::I64 | IrType::U64)
+                    | (IrType::F32, IrType::F32)
+                    | (IrType::F64, IrType::F64) => {
+                        self.store_local(ir_fn, *dst, &v);
+                        return;
+                    }
+                    _ => {
+                        self.store_local(ir_fn, *dst, &v);
+                        return;
+                    }
+                }
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::Widen {
+                dst,
+                src,
+                from_ty,
+                to_ty,
+            } => {
+                let v = self.load_local(ir_fn, *src);
+                let t = self.tmp();
+                let ft = llvm_ty(*from_ty);
+                let tt = llvm_ty(*to_ty);
+                match (*from_ty, *to_ty) {
+                    // Signed integer widening (sext)
+                    (IrType::I32, IrType::I64) => {
+                        let _ = writeln!(self.out, "  {t} = sext i32 {v} to i64");
+                    }
+                    // Unsigned integer widening (zext), including unsigned -> strictly wider signed & `u* -> usize`
+                    (
+                        IrType::U8,
+                        IrType::U16
+                        | IrType::U32
+                        | IrType::I32
+                        | IrType::U64
+                        | IrType::I64
+                        | IrType::Usize,
+                    )
+                    | (
+                        IrType::U16,
+                        IrType::U32 | IrType::I32 | IrType::U64 | IrType::I64 | IrType::Usize,
+                    )
+                    | (IrType::U32, IrType::U64 | IrType::I64 | IrType::Usize) => {
+                        let _ = writeln!(self.out, "  {t} = zext {ft} {v} to {tt}");
+                    }
+                    // `usize` is 64-bit on Native LLVM -> `usize -> u64` is a no-op copy.
+                    (IrType::Usize, IrType::U64) => {
+                        self.store_local(ir_fn, *dst, &v);
+                        return;
+                    }
+                    // Exact integer -> IEEE 754 float
+                    (IrType::U8 | IrType::U16, IrType::F32)
+                    | (IrType::U8 | IrType::U16 | IrType::U32, IrType::F64) => {
+                        let _ = writeln!(self.out, "  {t} = uitofp {ft} {v} to {tt}");
+                    }
+                    (IrType::I32, IrType::F64) | (IrType::I64, IrType::F64) => {
+                        let _ = writeln!(self.out, "  {t} = sitofp {ft} {v} to {tt}");
+                    }
+                    // Float widening (fpext)
+                    (IrType::F32, IrType::F64) => {
+                        let _ = writeln!(self.out, "  {t} = fpext float {v} to double");
+                    }
+                    _ => {
+                        self.store_local(ir_fn, *dst, &v);
+                        return;
+                    }
+                }
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::NarrowCast {
+                dst,
+                src,
+                from_ty,
+                to_ty,
+            } => {
+                let v = self.load_local(ir_fn, *src);
+                let t = self.tmp();
+                match (*from_ty, *to_ty) {
+                    (IrType::I64, IrType::I32) | (IrType::U64, IrType::I32) => {
+                        let _ = writeln!(self.out, "  {t} = trunc i64 {v} to i32");
+                    }
+                    (IrType::I64, IrType::U64) | (IrType::U64, IrType::I64) => {
+                        self.store_local(ir_fn, *dst, &v);
+                        return;
+                    }
+                    (IrType::F64, IrType::I64) => {
+                        let _ = writeln!(self.out, "  {t} = fptosi double {v} to i64");
+                    }
+                    (IrType::F64, IrType::I32) => {
+                        let _ = writeln!(self.out, "  {t} = fptosi double {v} to i32");
+                    }
+                    (IrType::F64, IrType::F32) => {
+                        let _ = writeln!(self.out, "  {t} = fptrunc double {v} to float");
+                    }
+                    (IrType::F32, IrType::I32) => {
+                        let _ = writeln!(self.out, "  {t} = fptosi float {v} to i32");
+                    }
+                    (IrType::F32, IrType::I64) => {
+                        let _ = writeln!(self.out, "  {t} = fptosi float {v} to i64");
+                    }
+                    _ => {
+                        self.store_local(ir_fn, *dst, &v);
+                        return;
+                    }
+                }
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::IntCast {
+                dst,
+                src,
+                from_ty,
+                to_ty,
+            } => {
+                let v = self.load_local(ir_fn, *src);
+                let ft = llvm_ty(*from_ty);
+                let tt = llvm_ty(*to_ty);
+                if ft == tt {
+                    self.store_local(ir_fn, *dst, &v);
+                    return;
+                }
+                let from_is_float = matches!(from_ty, IrType::F32 | IrType::F64);
+                let to_is_float = matches!(to_ty, IrType::F32 | IrType::F64);
+                let from_bits: u32 = match from_ty {
+                    IrType::U8 => 8,
+                    IrType::U16 => 16,
+                    IrType::I32 | IrType::U32 | IrType::F32 => 32,
+                    _ => 64,
+                };
+                let to_bits: u32 = match to_ty {
+                    IrType::U8 => 8,
+                    IrType::U16 => 16,
+                    IrType::I32 | IrType::U32 | IrType::F32 => 32,
+                    _ => 64,
+                };
+                let op_str = if from_is_float && to_is_float {
+                    if from_bits < to_bits {
+                        "fpext"
+                    } else {
+                        "fptrunc"
+                    }
+                } else if from_is_float {
+                    if to_ty.is_unsigned_int() {
+                        "fptoui"
+                    } else {
+                        "fptosi"
+                    }
+                } else if to_is_float {
+                    if from_ty.is_unsigned_int() {
+                        "uitofp"
+                    } else {
+                        "sitofp"
+                    }
+                } else if from_bits < to_bits {
+                    if from_ty.is_unsigned_int() {
+                        "zext"
+                    } else {
+                        "sext"
+                    }
+                } else {
+                    "trunc"
+                };
+                let t = self.tmp();
+                let _ = writeln!(self.out, "  {t} = {op_str} {ft} {v} to {tt}");
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::SaturatingSub {
+                dst,
+                operand_ty,
+                lhs,
+                rhs,
+            } => {
+                let l = self.load_local(ir_fn, *lhs);
+                let r = self.load_local(ir_fn, *rhs);
+                let lt = llvm_ty(*operand_ty);
+                let intr = if operand_ty.is_unsigned_int() {
+                    "usub"
+                } else {
+                    "ssub"
+                };
+                let t = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {t} = call {lt} @llvm.{intr}.sat.{lt}({lt} {l}, {lt} {r})"
+                );
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::BinOp {
+                dst,
+                op,
+                operand_ty,
+                lhs,
+                rhs,
+            } => {
+                let l = self.load_local(ir_fn, *lhs);
+                let r = self.load_local(ir_fn, *rhs);
+                let lt = llvm_ty(*operand_ty);
+                let is_float = matches!(operand_ty, IrType::F32 | IrType::F64);
+                let is_unsigned = operand_ty.is_unsigned_int();
+
+                // Checked unsigned Add / Sub / Mul: trap via `@llvm.trap()` on overflow or underflow.
+                if is_unsigned && matches!(op, IrBinOp::Add | IrBinOp::Sub | IrBinOp::Mul) {
+                    let intr = match op {
+                        IrBinOp::Add => "uadd",
+                        IrBinOp::Sub => "usub",
+                        IrBinOp::Mul => "umul",
+                        _ => unreachable!(),
+                    };
+                    let pair = self.tmp();
+                    let val = self.tmp();
+                    let ovf = self.tmp();
+                    let trap_lbl = self.tmp();
+                    let ok_lbl = self.tmp();
+                    let (trap_l, ok_l) = (&trap_lbl[1..], &ok_lbl[1..]);
+                    let _ = writeln!(
+                        self.out,
+                        "  {pair} = call {{ {lt}, i1 }} @llvm.{intr}.with.overflow.{lt}({lt} {l}, {lt} {r})"
+                    );
+                    let _ = writeln!(self.out, "  {val} = extractvalue {{ {lt}, i1 }} {pair}, 0");
+                    let _ = writeln!(self.out, "  {ovf} = extractvalue {{ {lt}, i1 }} {pair}, 1");
+                    let _ = writeln!(self.out, "  br i1 {ovf}, label %{trap_l}, label %{ok_l}");
+                    let _ = writeln!(self.out, "{trap_l}:");
+                    self.out
+                        .push_str("  call void @llvm.trap()\n  unreachable\n");
+                    let _ = writeln!(self.out, "{ok_l}:");
+                    self.store_local(ir_fn, *dst, &val);
+                    return;
+                }
+
+                // IEEE 754-2019 `minimum` / `maximum` (no fast-math flags: preserves NaN propagation and -0.0 < +0.0).
+                if is_float && matches!(op, IrBinOp::FloatMin | IrBinOp::FloatMax) {
+                    let intr = match op {
+                        IrBinOp::FloatMin => "minimum",
+                        IrBinOp::FloatMax => "maximum",
+                        _ => unreachable!(),
+                    };
+                    let t = self.tmp();
+                    let _ = writeln!(
+                        self.out,
+                        "  {t} = call {lt} @llvm.{intr}.{lt}({lt} {l}, {lt} {r})"
+                    );
+                    self.store_local(ir_fn, *dst, &t);
+                    return;
+                }
+
+                let t = self.tmp();
+                let instr = match op {
+                    IrBinOp::Add => {
+                        if is_float {
+                            "fadd"
+                        } else {
+                            "add"
+                        }
+                    }
+                    IrBinOp::Sub => {
+                        if is_float {
+                            "fsub"
+                        } else {
+                            "sub"
+                        }
+                    }
+                    IrBinOp::Mul => {
+                        if is_float {
+                            "fmul"
+                        } else {
+                            "mul"
+                        }
+                    }
+                    IrBinOp::Div => {
+                        if is_float {
+                            "fdiv"
+                        } else if is_unsigned {
+                            "udiv"
+                        } else {
+                            "sdiv"
+                        }
+                    }
+                    IrBinOp::Udiv => "udiv",
+                    IrBinOp::Rem => {
+                        if is_float {
+                            "frem"
+                        } else if is_unsigned {
+                            "urem"
+                        } else {
+                            "srem"
+                        }
+                    }
+                    IrBinOp::Urem => "urem",
+                    IrBinOp::BitAnd => "and",
+                    IrBinOp::BitXor => "xor",
+                    IrBinOp::BitOr => "or",
+                    IrBinOp::Shl => "shl",
+                    IrBinOp::Shr => {
+                        if is_unsigned {
+                            "lshr"
+                        } else {
+                            "ashr"
+                        }
+                    }
+                    IrBinOp::Lshr => "lshr",
+                    IrBinOp::Eq => {
+                        if is_float {
+                            "fcmp oeq"
+                        } else {
+                            "icmp eq"
+                        }
+                    }
+                    IrBinOp::Ne => {
+                        if is_float {
+                            "fcmp une"
+                        } else {
+                            "icmp ne"
+                        }
+                    }
+                    IrBinOp::Lt => {
+                        if is_float {
+                            "fcmp olt"
+                        } else if is_unsigned {
+                            "icmp ult"
+                        } else {
+                            "icmp slt"
+                        }
+                    }
+                    IrBinOp::Ult => "icmp ult",
+                    IrBinOp::Le => {
+                        if is_float {
+                            "fcmp ole"
+                        } else if is_unsigned {
+                            "icmp ule"
+                        } else {
+                            "icmp sle"
+                        }
+                    }
+                    IrBinOp::Ule => "icmp ule",
+                    IrBinOp::Gt => {
+                        if is_float {
+                            "fcmp ogt"
+                        } else if is_unsigned {
+                            "icmp ugt"
+                        } else {
+                            "icmp sgt"
+                        }
+                    }
+                    IrBinOp::Ugt => "icmp ugt",
+                    IrBinOp::Ge => {
+                        if is_float {
+                            "fcmp oge"
+                        } else if is_unsigned {
+                            "icmp uge"
+                        } else {
+                            "icmp sge"
+                        }
+                    }
+                    IrBinOp::Uge => "icmp uge",
+                    IrBinOp::FloatMin | IrBinOp::FloatMax => {
+                        unreachable!("handled above as LLVM intrinsic call")
+                    }
+                };
+                if matches!(op, IrBinOp::Shl | IrBinOp::Shr | IrBinOp::Lshr) {
+                    let mask = match operand_ty {
+                        IrType::U8 => 7,
+                        IrType::U16 => 15,
+                        IrType::I32 | IrType::U32 => 31,
+                        _ => 63,
+                    };
+                    let masked = self.tmp();
+                    let _ = writeln!(self.out, "  {masked} = and {lt} {r}, {mask}");
+                    let _ = writeln!(self.out, "  {t} = {instr} {lt} {l}, {masked}");
+                } else {
+                    let _ = writeln!(self.out, "  {t} = {instr} {lt} {l}, {r}");
+                }
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::UnOp {
+                dst,
+                op,
+                operand_ty,
+                operand,
+            } => {
+                let v = self.load_local(ir_fn, *operand);
+                let t = self.tmp();
+                let lt = llvm_ty(*operand_ty);
+                match op {
+                    IrUnOp::Neg => {
+                        if matches!(operand_ty, IrType::F32 | IrType::F64) {
+                            let _ = writeln!(self.out, "  {t} = fneg {lt} {v}");
+                        } else {
+                            let _ = writeln!(self.out, "  {t} = sub {lt} 0, {v}");
+                        }
+                    }
+                    IrUnOp::Not => {
+                        let _ = writeln!(self.out, "  {t} = xor i1 {v}, true");
+                    }
+                    IrUnOp::BitNot => {
+                        let _ = writeln!(self.out, "  {t} = xor {lt} {v}, -1");
+                    }
+                    IrUnOp::FloatAbs
+                    | IrUnOp::FloatFloor
+                    | IrUnOp::FloatCeil
+                    | IrUnOp::FloatRound
+                    | IrUnOp::FloatTrunc
+                    | IrUnOp::FloatSqrt => {
+                        let intr = match (op, operand_ty) {
+                            (IrUnOp::FloatAbs, IrType::F32) => "@llvm.fabs.f32",
+                            (IrUnOp::FloatAbs, IrType::F64) => "@llvm.fabs.f64",
+                            (IrUnOp::FloatFloor, IrType::F32) => "@llvm.floor.f32",
+                            (IrUnOp::FloatFloor, IrType::F64) => "@llvm.floor.f64",
+                            (IrUnOp::FloatCeil, IrType::F32) => "@llvm.ceil.f32",
+                            (IrUnOp::FloatCeil, IrType::F64) => "@llvm.ceil.f64",
+                            (IrUnOp::FloatRound, IrType::F32) => "@llvm.round.f32",
+                            (IrUnOp::FloatRound, IrType::F64) => "@llvm.round.f64",
+                            (IrUnOp::FloatTrunc, IrType::F32) => "@llvm.trunc.f32",
+                            (IrUnOp::FloatTrunc, IrType::F64) => "@llvm.trunc.f64",
+                            (IrUnOp::FloatSqrt, IrType::F32) => "@llvm.sqrt.f32",
+                            (IrUnOp::FloatSqrt, IrType::F64) => "@llvm.sqrt.f64",
+                            _ => unreachable!("Float unary op requires f32 or f64"),
+                        };
+                        let _ = writeln!(self.out, "  {t} = call {lt} {intr}({lt} {v})");
+                    }
+                }
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::MulModU64 { dst, a, b, modulus } => {
+                let av = self.load_local(ir_fn, *a);
+                let bv = self.load_local(ir_fn, *b);
+                let mv = self.load_local(ir_fn, *modulus);
+                let is_zero = self.tmp();
+                let trap_lbl = self.label("mulmod_trap");
+                let ok_lbl = self.label("mulmod_ok");
+                let _ = writeln!(self.out, "  {is_zero} = icmp eq i64 {mv}, 0");
+                let _ = writeln!(
+                    self.out,
+                    "  br i1 {is_zero}, label %{trap_lbl}, label %{ok_lbl}"
+                );
+                let _ = writeln!(self.out, "{trap_lbl}:");
+                self.out
+                    .push_str("  call void @llvm.trap()\n  unreachable\n");
+                let _ = writeln!(self.out, "{ok_lbl}:");
+                let a128 = self.tmp();
+                let b128 = self.tmp();
+                let m128 = self.tmp();
+                let prod = self.tmp();
+                let rem = self.tmp();
+                let res = self.tmp();
+                let _ = writeln!(self.out, "  {a128} = zext i64 {av} to i128");
+                let _ = writeln!(self.out, "  {b128} = zext i64 {bv} to i128");
+                let _ = writeln!(self.out, "  {m128} = zext i64 {mv} to i128");
+                let _ = writeln!(self.out, "  {prod} = mul i128 {a128}, {b128}");
+                let _ = writeln!(self.out, "  {rem} = urem i128 {prod}, {m128}");
+                let _ = writeln!(self.out, "  {res} = trunc i128 {rem} to i64");
+                self.store_local(ir_fn, *dst, &res);
+            }
+            IrInst::BitUnary {
+                dst,
+                op,
+                operand_ty,
+                src,
+            } => {
+                let v = self.load_local(ir_fn, *src);
+                let is_32 = matches!(operand_ty, IrType::U32 | IrType::I32);
+                let lt = if is_32 { "i32" } else { "i64" };
+                let raw = self.tmp();
+                match op {
+                    IrBitUnaryOp::Popcount => {
+                        let _ =
+                            writeln!(self.out, "  {raw} = call {lt} @llvm.ctpop.{lt}({lt} {v})");
+                    }
+                    IrBitUnaryOp::LeadingZeros => {
+                        let _ = writeln!(
+                            self.out,
+                            "  {raw} = call {lt} @llvm.ctlz.{lt}({lt} {v}, i1 false)"
+                        );
+                    }
+                    IrBitUnaryOp::TrailingZeros => {
+                        let _ = writeln!(
+                            self.out,
+                            "  {raw} = call {lt} @llvm.cttz.{lt}({lt} {v}, i1 false)"
+                        );
+                    }
+                }
+                if is_32 {
+                    self.store_local(ir_fn, *dst, &raw);
+                } else {
+                    let tr = self.tmp();
+                    let _ = writeln!(self.out, "  {tr} = trunc i64 {raw} to i32");
+                    self.store_local(ir_fn, *dst, &tr);
+                }
+            }
+            IrInst::MathF64Unary { dst, op, src } => {
+                let v = self.load_local(ir_fn, *src);
+                let t = self.tmp();
+                let callee = match op {
+                    IrMathF64UnaryOp::Sqrt => "@llvm.sqrt.f64",
+                    IrMathF64UnaryOp::Cbrt => "@gob_math_cbrt",
+                    IrMathF64UnaryOp::Floor => "@llvm.floor.f64",
+                    IrMathF64UnaryOp::Ceil => "@llvm.ceil.f64",
+                    IrMathF64UnaryOp::Round => "@llvm.round.f64",
+                    IrMathF64UnaryOp::Abs => "@llvm.fabs.f64",
+                    IrMathF64UnaryOp::Ln => "@gob_math_ln",
+                    IrMathF64UnaryOp::Log2 => "@gob_math_log2",
+                    IrMathF64UnaryOp::Log10 => "@gob_math_log10",
+                    IrMathF64UnaryOp::Exp => "@gob_math_exp",
+                    IrMathF64UnaryOp::Sin => "@gob_math_sin",
+                    IrMathF64UnaryOp::Cos => "@gob_math_cos",
+                    IrMathF64UnaryOp::Tan => "@gob_math_tan",
+                };
+                let _ = writeln!(self.out, "  {t} = call double {callee}(double {v})");
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::MathF64Binary { dst, op, lhs, rhs } => {
+                let l = self.load_local(ir_fn, *lhs);
+                let r = self.load_local(ir_fn, *rhs);
+                let t = self.tmp();
+                let callee = match op {
+                    IrMathF64BinaryOp::Hypot => "@gob_math_hypot",
+                    IrMathF64BinaryOp::Atan2 => "@gob_math_atan2",
+                };
+                let _ = writeln!(
+                    self.out,
+                    "  {t} = call double {callee}(double {l}, double {r})"
+                );
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::StructNew {
+                dst,
+                struct_id,
+                fields,
+            } => {
+                let nl = self.layouts.structs[struct_id.0 as usize].clone();
+                let sl = self.ir.structs[struct_id.0 as usize].clone();
+                let (ptr_sym, rc_init) = if stack_promotable.contains_key(dst) {
+                    (format!("%obj_stk_{}", dst.0), -1i64)
+                } else {
+                    let p = self.tmp();
+                    // `StructNew` immediately writes `rc`, header size/drop_fn, and every non-`Unit` field.
+                    let _ = writeln!(
+                        self.out,
+                        "  {p} = call noalias ptr @gob_alloc_uninit(i64 {})",
+                        nl.total_size
+                    );
+                    (p, 1i64)
+                };
+                let _ = writeln!(self.out, "  store i64 {rc_init}, ptr {ptr_sym}");
+                let sz_p = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {sz_p} = getelementptr i8, ptr {ptr_sym}, i64 8"
+                );
+                if sl.is_closure_env {
+                    let drop_sym = self
+                        .env_drop_names
+                        .get(struct_id)
+                        .map(String::as_str)
+                        .unwrap_or("null");
+                    let _ = writeln!(self.out, "  store ptr {drop_sym}, ptr {sz_p}");
+                } else {
+                    let _ = writeln!(self.out, "  store i64 {}, ptr {sz_p}", nl.total_size);
+                }
+                let mut fi = 0usize;
+                for (idx, f) in sl.fields.iter().enumerate() {
+                    if f.ty == IrType::Unit {
+                        continue;
+                    }
+                    let fv = self.load_local(ir_fn, fields[fi]);
+                    fi += 1;
+                    self.store_mem_at(&ptr_sym, nl.field_offsets[idx], f.ty, &fv);
+                }
+                self.store_local(ir_fn, *dst, &ptr_sym);
+            }
+            IrInst::StructGet {
+                dst,
+                base,
+                struct_id,
+                field_idx,
+            } => {
+                let fty = self.ir.structs[struct_id.0 as usize].fields[*field_idx].ty;
+                if fty == IrType::Unit {
+                    return;
+                }
+                let off = self.layouts.structs[struct_id.0 as usize].field_offsets[*field_idx];
+                let bp = self.load_local(ir_fn, *base);
+                let v = self.load_mem_at(&bp, off, fty);
+                self.store_local(ir_fn, *dst, &v);
+            }
+            IrInst::StructSetInPlace {
+                base,
+                struct_id,
+                field_idx,
+                value,
+            } => {
+                let fty = self.ir.structs[struct_id.0 as usize].fields[*field_idx].ty;
+                if fty == IrType::Unit {
+                    return;
+                }
+                let off = self.layouts.structs[struct_id.0 as usize].field_offsets[*field_idx];
+                let bp = self.load_local(ir_fn, *base);
+                let v = self.load_local(ir_fn, *value);
+                self.store_mem_at(&bp, off, fty, &v);
+            }
+            IrInst::EnumNew {
+                dst,
+                enum_id,
+                tag,
+                payloads,
+            } => {
+                let nel = self.layouts.enums[enum_id.0 as usize].clone();
+                if nel.is_unit_only {
+                    self.store_local(ir_fn, *dst, &tag.to_string());
+                    return;
+                }
+                let el = self.ir.enums[enum_id.0 as usize].clone();
+                let vl = &el.variants[*tag as usize];
+                if vl.payloads.iter().all(|p| p.ty == IrType::Unit) {
+                    self.store_local(
+                        ir_fn,
+                        *dst,
+                        &format!("@.gob_enum_sentinel.{}.{tag}", enum_id.0),
+                    );
+                    return;
+                }
+                let nvl = &nel.variants[*tag as usize];
+                let (ptr_sym, rc_init) = if stack_promotable.contains_key(dst) {
+                    (format!("%obj_stk_{}", dst.0), -1i64)
+                } else {
+                    let p = self.tmp();
+                    // `EnumNew` immediately writes `rc`, `tag`, and every non-`Unit` payload field.
+                    let _ = writeln!(
+                        self.out,
+                        "  {p} = call noalias ptr @gob_alloc_uninit(i64 {})",
+                        nvl.total_size
+                    );
+                    (p, 1i64)
+                };
+                let _ = writeln!(self.out, "  store i64 {rc_init}, ptr {ptr_sym}");
+                let tp = self.tmp();
+                let _ = writeln!(self.out, "  {tp} = getelementptr i8, ptr {ptr_sym}, i64 8");
+                let _ = writeln!(self.out, "  store i64 {tag}, ptr {tp}");
+                let mut pi = 0usize;
+                for (idx, pf) in vl.payloads.iter().enumerate() {
+                    if pf.ty == IrType::Unit {
+                        continue;
+                    }
+                    let pv = self.load_local(ir_fn, payloads[pi]);
+                    pi += 1;
+                    self.store_mem_at(&ptr_sym, nvl.payload_offsets[idx], pf.ty, &pv);
+                }
+                self.store_local(ir_fn, *dst, &ptr_sym);
+            }
+            IrInst::EnumTag { dst, enum_id, base } => {
+                if self.layouts.enums[enum_id.0 as usize].is_unit_only {
+                    let v = self.load_local(ir_fn, *base);
+                    self.store_local(ir_fn, *dst, &v);
+                } else {
+                    let bp = self.load_local(ir_fn, *base);
+                    let tp = self.tmp();
+                    let raw = self.tmp();
+                    let tr = self.tmp();
+                    let _ = writeln!(self.out, "  {tp} = getelementptr i8, ptr {bp}, i64 8");
+                    let _ = writeln!(self.out, "  {raw} = load i64, ptr {tp}");
+                    let _ = writeln!(self.out, "  {tr} = trunc i64 {raw} to i32");
+                    self.store_local(ir_fn, *dst, &tr);
+                }
+            }
+            IrInst::EnumPayloadGet {
+                dst,
+                base,
+                enum_id,
+                tag,
+                field_idx,
+            } => {
+                let pty = self.ir.enums[enum_id.0 as usize].variants[*tag as usize].payloads
+                    [*field_idx]
+                    .ty;
+                if pty == IrType::Unit {
+                    return;
+                }
+                let off = self.layouts.enums[enum_id.0 as usize].variants[*tag as usize]
+                    .payload_offsets[*field_idx];
+                let bp = self.load_local(ir_fn, *base);
+                let v = self.load_mem_at(&bp, off, pty);
+                self.store_local(ir_fn, *dst, &v);
+            }
+
+            // ===== Inline Fixed-Size Array[T, N] (Option B1: Stack `rc=-1`, Heap RC `rc=1` on escape) =====
+            IrInst::InlineArrayNew {
+                dst,
+                layout_id,
+                elems,
+                heap,
+            } => {
+                let al = self.ir.inline_arrays[layout_id.0 as usize].clone();
+                let esz = native_size(al.elem_ty).max(4);
+                let total = 16 + (al.len as u64 * esz).max(16);
+                let (ptr_sym, rc_init) = if *heap {
+                    let p = self.tmp();
+                    let _ = writeln!(
+                        self.out,
+                        "  {p} = call noalias ptr @gob_alloc_uninit(i64 {total})"
+                    );
+                    (p, 1i64)
+                } else {
+                    (format!("%arr_stk_{}", dst.0), -1i64)
+                };
+                let _ = writeln!(self.out, "  store i64 {rc_init}, ptr {ptr_sym}");
+                let sz_p = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {sz_p} = getelementptr i8, ptr {ptr_sym}, i64 8"
+                );
+                let _ = writeln!(self.out, "  store i64 {total}, ptr {sz_p}");
+                for (i, &elid) in elems.iter().enumerate() {
+                    let v = self.load_local(ir_fn, elid);
+                    self.store_mem_at(&ptr_sym, 16 + (i as u64) * esz, al.elem_ty, &v);
+                }
+                self.store_local(ir_fn, *dst, &ptr_sym);
+            }
+            IrInst::InlineArrayGetConst {
+                dst,
+                base,
+                layout_id,
+                idx,
+            } => {
+                let al = self.ir.inline_arrays[layout_id.0 as usize].clone();
+                let esz = native_size(al.elem_ty).max(4);
+                let bp = self.load_local(ir_fn, *base);
+                let v = self.load_mem_at(&bp, 16 + (*idx as u64) * esz, al.elem_ty);
+                self.store_local(ir_fn, *dst, &v);
+            }
+            IrInst::InlineArrayGetDyn {
+                dst,
+                base,
+                layout_id,
+                index,
+                ..
+            } => {
+                let al = self.ir.inline_arrays[layout_id.0 as usize].clone();
+                let esz = native_size(al.elem_ty).max(4);
+                let bp = self.load_local(ir_fn, *base);
+                let idx64 = self.load_as_i64(ir_fn, *index);
+                let off = self.tmp();
+                let gep = self.tmp();
+                let _ = writeln!(self.out, "  {off} = mul i64 {idx64}, {esz}");
+                let _ = writeln!(self.out, "  {gep} = getelementptr i8, ptr {bp}, i64 {off}");
+                let v = self.load_mem_at(&gep, 16, al.elem_ty);
+                self.store_local(ir_fn, *dst, &v);
+            }
+            IrInst::InlineArraySet {
+                dst,
+                base,
+                layout_id,
+                index,
+                value,
+                heap,
+                ..
+            } => {
+                let al = self.ir.inline_arrays[layout_id.0 as usize].clone();
+                let esz = native_size(al.elem_ty).max(4);
+                let data_bytes = al.len as u64 * esz;
+                let total = 16 + data_bytes.max(16);
+                let bp = self.load_local(ir_fn, *base);
+                let (dst_p, rc_init) = if *heap {
+                    let p = self.tmp();
+                    let _ = writeln!(
+                        self.out,
+                        "  {p} = call noalias ptr @gob_alloc_uninit(i64 {total})"
+                    );
+                    (p, 1i64)
+                } else {
+                    (format!("%arr_stk_{}", dst.0), -1i64)
+                };
+                let _ = writeln!(self.out, "  store i64 {rc_init}, ptr {dst_p}");
+                let sz_p = self.tmp();
+                let _ = writeln!(self.out, "  {sz_p} = getelementptr i8, ptr {dst_p}, i64 8");
+                let _ = writeln!(self.out, "  store i64 {total}, ptr {sz_p}");
+                if data_bytes > 0 {
+                    let dst_data = self.tmp();
+                    let src_data = self.tmp();
+                    let _ = writeln!(
+                        self.out,
+                        "  {dst_data} = getelementptr i8, ptr {dst_p}, i64 16"
+                    );
+                    let _ = writeln!(
+                        self.out,
+                        "  {src_data} = getelementptr i8, ptr {bp}, i64 16"
+                    );
+                    let _ = writeln!(
+                        self.out,
+                        "  call void @llvm.memcpy.p0.p0.i64(ptr {dst_data}, ptr {src_data}, i64 {data_bytes}, i1 false)"
+                    );
+                }
+                let idx64 = self.load_as_i64(ir_fn, *index);
+                if gobln_ir::inline_array_elem_needs_drop(*layout_id, &self.ir.inline_arrays) {
+                    self.emit_llvm_inline_array_rc_inc_elems(&dst_p, *layout_id, Some(&idx64));
+                }
+                let val = self.load_local(ir_fn, *value);
+                let off = self.tmp();
+                let gep = self.tmp();
+                let _ = writeln!(self.out, "  {off} = mul i64 {idx64}, {esz}");
+                let _ = writeln!(
+                    self.out,
+                    "  {gep} = getelementptr i8, ptr {dst_p}, i64 {off}"
+                );
+                self.store_mem_at(&gep, 16, al.elem_ty, &val);
+                self.store_local(ir_fn, *dst, &dst_p);
+            }
+            IrInst::InlineArrayDropElems { arr, layout_id } => {
+                let ap = self.load_local(ir_fn, *arr);
+                self.emit_llvm_inline_array_drop_elems(&ap, *layout_id);
+            }
+            IrInst::InlineArrayFromVec {
+                dst,
+                vec,
+                layout_id,
+                opt_enum_id,
+            } => {
+                let al = self.ir.inline_arrays[layout_id.0 as usize].clone();
+                let esz = native_size(al.elem_ty).max(4);
+                let vp = self.load_local(ir_fn, *vec);
+                let len = self.emit_vec_len_inline(&vp, true);
+                let eq = self.tmp();
+                let _ = writeln!(self.out, "  {eq} = icmp eq i64 {len}, {}", al.len);
+                let ok_lbl = self.tmp();
+                let no_lbl = self.tmp();
+                let done_lbl = self.tmp();
+                let ok_l = &ok_lbl[1..];
+                let no_l = &no_lbl[1..];
+                let done_l = &done_lbl[1..];
+                let _ = writeln!(self.out, "  br i1 {eq}, label %{ok_l}, label %{no_l}");
+                let _ = writeln!(self.out, "{ok_l}:");
+                if let Some(pod_sid) = gobln_ir::is_inline_pod_struct(&self.ir.structs, al.elem_ty)
+                {
+                    let pod = gobln_ir::pod_vec_elem_layout(
+                        &self.ir.structs,
+                        pod_sid,
+                        gobln_ir::PodTarget::Native64,
+                    )
+                    .expect("pod layout");
+                    let nl = self.layouts.structs[pod_sid.0 as usize].clone();
+                    let sl = self.ir.structs[pod_sid.0 as usize].clone();
+                    let bytes = 16 + (al.len as u64 * esz).max(16);
+                    let arr_buf = self.tmp();
+                    let sz_p = self.tmp();
+                    let _ = writeln!(
+                        self.out,
+                        "  {arr_buf} = call noalias ptr @gob_alloc_uninit(i64 {bytes})"
+                    );
+                    let _ = writeln!(self.out, "  store i64 1, ptr {arr_buf}");
+                    let _ = writeln!(
+                        self.out,
+                        "  {sz_p} = getelementptr i8, ptr {arr_buf}, i64 8"
+                    );
+                    let _ = writeln!(self.out, "  store i64 {bytes}, ptr {sz_p}");
+                    for i in 0..al.len {
+                        let p = self.tmp();
+                        let psz_p = self.tmp();
+                        let payload_p = self.tmp();
+                        let _ = writeln!(
+                            self.out,
+                            "  {p} = call noalias ptr @gob_alloc_uninit(i64 {})",
+                            nl.total_size
+                        );
+                        let _ = writeln!(self.out, "  store i64 1, ptr {p}");
+                        let _ = writeln!(self.out, "  {psz_p} = getelementptr i8, ptr {p}, i64 8");
+                        let _ = writeln!(self.out, "  store i64 {}, ptr {psz_p}", nl.total_size);
+                        let _ = writeln!(
+                            self.out,
+                            "  {payload_p} = getelementptr i8, ptr {p}, i64 16"
+                        );
+                        let _ = writeln!(
+                            self.out,
+                            "  call void @gob_vec_get_bytes(ptr {vp}, i64 {i}, ptr {payload_p})"
+                        );
+                        let _ = (pod.stride, sl.fields.len());
+                        self.store_mem_at(&arr_buf, 16 + (i as u64) * esz, al.elem_ty, &p);
+                    }
+                    let some_v = self.emit_alloc_enum(
+                        *opt_enum_id,
+                        OPTION_TAG_SOME,
+                        Some((&arr_buf, IrType::RawPtr)),
+                    );
+                    self.store_local(ir_fn, *dst, &some_v);
+                    let _ = writeln!(self.out, "  br label %{done_l}");
+                    let _ = writeln!(self.out, "{no_l}:");
+                    let none_v = self.emit_alloc_enum(*opt_enum_id, OPTION_TAG_NONE, None);
+                    self.store_local(ir_fn, *dst, &none_v);
+                    let _ = writeln!(self.out, "  br label %{done_l}");
+                    let _ = writeln!(self.out, "{done_l}:");
+                } else {
+                    let bytes = 16 + (al.len as u64 * esz).max(16);
+                    let arr_buf = self.tmp();
+                    let sz_p = self.tmp();
+                    let _ = writeln!(
+                        self.out,
+                        "  {arr_buf} = call noalias ptr @gob_alloc_uninit(i64 {bytes})"
+                    );
+                    let _ = writeln!(self.out, "  store i64 1, ptr {arr_buf}");
+                    let _ = writeln!(
+                        self.out,
+                        "  {sz_p} = getelementptr i8, ptr {arr_buf}, i64 8"
+                    );
+                    let _ = writeln!(self.out, "  store i64 {bytes}, ptr {sz_p}");
+                    for i in 0..al.len {
+                        let raw = self.tmp();
+                        let _ = writeln!(
+                            self.out,
+                            "  {raw} = call i64 @gob_vec_get_raw(ptr {vp}, i64 {i})"
+                        );
+                        let ev = self.unpack_from_i64(&raw, al.elem_ty);
+                        if is_rc_or_inline_array(al.elem_ty) && al.elem_ty != IrType::FnPtr {
+                            let _ = writeln!(self.out, "  call void @gob_rc_inc(ptr {ev})");
+                        }
+                        self.store_mem_at(&arr_buf, 16 + (i as u64) * esz, al.elem_ty, &ev);
+                    }
+                    let some_v = self.emit_alloc_enum(
+                        *opt_enum_id,
+                        OPTION_TAG_SOME,
+                        Some((&arr_buf, IrType::RawPtr)),
+                    );
+                    self.store_local(ir_fn, *dst, &some_v);
+                    let _ = writeln!(self.out, "  br label %{done_l}");
+                    let _ = writeln!(self.out, "{no_l}:");
+                    let none_v = self.emit_alloc_enum(*opt_enum_id, OPTION_TAG_NONE, None);
+                    self.store_local(ir_fn, *dst, &none_v);
+                    let _ = writeln!(self.out, "  br label %{done_l}");
+                    let _ = writeln!(self.out, "{done_l}:");
+                }
+            }
+
+            // ===== Strings =====
+            IrInst::StringLen { dst, s } => {
+                let sp = self.load_local(ir_fn, *s);
+                let t = self.tmp();
+                let _ = writeln!(self.out, "  {t} = call i64 @gob_str_len(ptr {sp})");
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::StringConcat { dst, a, b } => {
+                let ap = self.load_local(ir_fn, *a);
+                let bp = self.load_local(ir_fn, *b);
+                let t = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {t} = call ptr @gob_str_concat(ptr {ap}, ptr {bp})"
+                );
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::StringEq { dst, a, b } => {
+                let ap = self.load_local(ir_fn, *a);
+                let bp = self.load_local(ir_fn, *b);
+                let r = self.tmp();
+                let c = self.tmp();
+                let _ = writeln!(self.out, "  {r} = call i32 @gob_str_eq(ptr {ap}, ptr {bp})");
+                let _ = writeln!(self.out, "  {c} = icmp ne i32 {r}, 0");
+                self.store_local(ir_fn, *dst, &c);
+            }
+            IrInst::StringCmp { dst, a, b } => {
+                let ap = self.load_local(ir_fn, *a);
+                let bp = self.load_local(ir_fn, *b);
+                let r = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {r} = call i64 @gob_str_cmp(ptr {ap}, ptr {bp})"
+                );
+                self.store_local(ir_fn, *dst, &r);
+            }
+            IrInst::StringWithCapacity { dst, cap } => {
+                let c = self.load_as_i64(ir_fn, *cap);
+                let t = self.tmp();
+                let _ = writeln!(self.out, "  {t} = call ptr @gob_str_with_cap(i64 {c})");
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::StringAppend { dst, base, suffix } => {
+                let bp = self.load_local(ir_fn, *base);
+                let sp = self.load_local(ir_fn, *suffix);
+                let t = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {t} = call ptr @gob_str_append(ptr {bp}, ptr {sp})"
+                );
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::StringPushChar { dst, base, ch } => {
+                let bp = self.load_local(ir_fn, *base);
+                let cv = self.load_local(ir_fn, *ch);
+                let t = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {t} = call ptr @gob_str_push_char(ptr {bp}, i32 {cv})"
+                );
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::StringJoin { dst, vec, sep } => {
+                let vp = self.load_local(ir_fn, *vec);
+                let sp = self.load_local(ir_fn, *sep);
+                let t = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {t} = call ptr @gob_str_join(ptr {vp}, ptr {sp})"
+                );
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::StringLines { dst, s } => {
+                let sp = self.load_local(ir_fn, *s);
+                let t = self.tmp();
+                let _ = writeln!(self.out, "  {t} = call ptr @gob_str_lines(ptr {sp})");
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::StringByteAt { dst, s, index } => {
+                let sp = self.load_local(ir_fn, *s);
+                let iv = self.load_as_i64(ir_fn, *index);
+                let t = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {t} = call i8 @gob_str_byte_at(ptr {sp}, i64 {iv})"
+                );
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::StringDecodeChar { dst, s, pos } => {
+                let sp = self.load_local(ir_fn, *s);
+                let pv = self.load_as_i64(ir_fn, *pos);
+                let t = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {t} = call i64 @gob_str_decode_char(ptr {sp}, i64 {pv})"
+                );
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::StringParseFloat {
+                dst_err,
+                dst_val,
+                s,
+                is_f32,
+            } => {
+                let sp = self.load_local(ir_fn, *s);
+                let out_slot = self.tmp();
+                let err_v = self.tmp();
+                let val_v = self.tmp();
+                if *is_f32 {
+                    let _ = writeln!(self.out, "  {out_slot} = alloca float, align 4");
+                    let _ = writeln!(self.out, "  store float 0.0, ptr {out_slot}");
+                    let _ = writeln!(
+                        self.out,
+                        "  {err_v} = call i32 @gob_str_parse_f32(ptr {sp}, ptr {out_slot})"
+                    );
+                    let _ = writeln!(self.out, "  {val_v} = load float, ptr {out_slot}");
+                } else {
+                    let _ = writeln!(self.out, "  {out_slot} = alloca double, align 8");
+                    let _ = writeln!(self.out, "  store double 0.0, ptr {out_slot}");
+                    let _ = writeln!(
+                        self.out,
+                        "  {err_v} = call i32 @gob_str_parse_f64(ptr {sp}, ptr {out_slot})"
+                    );
+                    let _ = writeln!(self.out, "  {val_v} = load double, ptr {out_slot}");
+                }
+                self.store_local(ir_fn, *dst_err, &err_v);
+                self.store_local(ir_fn, *dst_val, &val_v);
+            }
+
+            // ===== Show / Hash / FromStr / Assert =====
+            IrInst::ShowPrim {
+                dst,
+                val,
+                val_ty,
+                is_char,
+            } => {
+                let res = match *val_ty {
+                    IrType::Unit => "@.str.unit".to_string(),
+                    IrType::Bool => {
+                        let b = self.load_local(ir_fn, *val);
+                        let s = self.tmp();
+                        let _ = writeln!(
+                            self.out,
+                            "  {s} = select i1 {b}, ptr @.str.true, ptr @.str.false"
+                        );
+                        s
+                    }
+                    IrType::I32 if *is_char => {
+                        let c = self.load_local(ir_fn, *val);
+                        let t = self.tmp();
+                        let _ = writeln!(self.out, "  {t} = call ptr @gob_str_from_char(i32 {c})");
+                        t
+                    }
+                    IrType::I32 => {
+                        let v = self.load_local(ir_fn, *val);
+                        let e = self.tmp();
+                        let t = self.tmp();
+                        let _ = writeln!(self.out, "  {e} = sext i32 {v} to i64");
+                        let _ = writeln!(
+                            self.out,
+                            "  {t} = call ptr @gob_str_from_i64(i64 {e}, i32 0)"
+                        );
+                        t
+                    }
+                    IrType::I64 => {
+                        let v = self.load_local(ir_fn, *val);
+                        let t = self.tmp();
+                        let _ = writeln!(
+                            self.out,
+                            "  {t} = call ptr @gob_str_from_i64(i64 {v}, i32 0)"
+                        );
+                        t
+                    }
+                    IrType::U8 | IrType::U16 | IrType::U32 => {
+                        let v = self.load_local(ir_fn, *val);
+                        let lt = llvm_ty(*val_ty);
+                        let e = self.tmp();
+                        let t = self.tmp();
+                        let _ = writeln!(self.out, "  {e} = zext {lt} {v} to i64");
+                        let _ = writeln!(
+                            self.out,
+                            "  {t} = call ptr @gob_str_from_i64(i64 {e}, i32 1)"
+                        );
+                        t
+                    }
+                    IrType::U64 | IrType::Usize => {
+                        let v = self.load_local(ir_fn, *val);
+                        let t = self.tmp();
+                        let _ = writeln!(
+                            self.out,
+                            "  {t} = call ptr @gob_str_from_i64(i64 {v}, i32 1)"
+                        );
+                        t
+                    }
+                    IrType::F32 => {
+                        let v = self.load_local(ir_fn, *val);
+                        let d = self.tmp();
+                        let t = self.tmp();
+                        let _ = writeln!(self.out, "  {d} = fpext float {v} to double");
+                        let _ =
+                            writeln!(self.out, "  {t} = call ptr @gob_str_from_f64(double {d})");
+                        t
+                    }
+                    IrType::F64 => {
+                        let v = self.load_local(ir_fn, *val);
+                        let t = self.tmp();
+                        let _ =
+                            writeln!(self.out, "  {t} = call ptr @gob_str_from_f64(double {v})");
+                        t
+                    }
+                    _ => "@.str.unit".to_string(),
+                };
+                self.store_local(ir_fn, *dst, &res);
+            }
+            IrInst::FloatFormatFixed {
+                dst,
+                val,
+                val_ty,
+                digits,
+            } => {
+                let v = self.load_local(ir_fn, *val);
+                let fv = if *val_ty == IrType::F32 {
+                    let d = self.tmp();
+                    let _ = writeln!(self.out, "  {d} = fpext float {v} to double");
+                    d
+                } else {
+                    v
+                };
+                let dig = self.load_local(ir_fn, *digits);
+                let t = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {t} = call ptr @gob_str_format_fixed_f64(double {fv}, i64 {dig})"
+                );
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::HashPrim { dst, val, val_ty } => {
+                let t = self.tmp();
+                if *val_ty == IrType::StringPtr {
+                    let sp = self.load_local(ir_fn, *val);
+                    let _ = writeln!(self.out, "  {t} = call i64 @gob_hash_bytes(ptr {sp})");
+                } else {
+                    let v = self.load_local(ir_fn, *val);
+                    let p = self.pack_to_i64(&v, *val_ty);
+                    let _ = writeln!(self.out, "  {t} = call i64 @gob_hash_i64(i64 {p})");
+                }
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::HashCombine { dst, h1, h2 } => {
+                let a = self.load_local(ir_fn, *h1);
+                let b = self.load_local(ir_fn, *h2);
+                let t = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {t} = call i64 @gob_hash_combine(i64 {a}, i64 {b})"
+                );
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::FromStrPrim {
+                dst,
+                s,
+                target_ty,
+                opt_enum_id,
+            } => {
+                let sp = self.load_local(ir_fn, *s);
+                let out_slot = self.tmp();
+                let _ = writeln!(self.out, "  {out_slot} = alloca i64, align 8");
+                let is_u = i32::from(target_ty.is_unsigned_int());
+                let ok = self.tmp();
+                if *target_ty == IrType::Bool {
+                    let eq_t = self.tmp();
+                    let eq_f = self.tmp();
+                    let is_t = self.tmp();
+                    let is_f = self.tmp();
+                    let _ = writeln!(
+                        self.out,
+                        "  {eq_t} = call i32 @gob_str_eq(ptr {sp}, ptr @.str.true)"
+                    );
+                    let _ = writeln!(
+                        self.out,
+                        "  {eq_f} = call i32 @gob_str_eq(ptr {sp}, ptr @.str.false)"
+                    );
+                    let _ = writeln!(self.out, "  {is_t} = icmp ne i32 {eq_t}, 0");
+                    let _ = writeln!(self.out, "  {is_f} = icmp ne i32 {eq_f}, 0");
+                    let bval = self.tmp();
+                    let _ = writeln!(self.out, "  {bval} = select i1 {is_t}, i64 1, i64 0");
+                    let _ = writeln!(self.out, "  store i64 {bval}, ptr {out_slot}");
+                    let any = self.tmp();
+                    let _ = writeln!(self.out, "  {any} = or i1 {is_t}, {is_f}");
+                    let _ = writeln!(self.out, "  {ok} = zext i1 {any} to i32");
+                } else {
+                    let _ = writeln!(
+                        self.out,
+                        "  {ok} = call i32 @gob_str_try_parse_i64(ptr {sp}, i32 {is_u}, ptr {out_slot})"
+                    );
+                }
+                let cond_raw = self.tmp();
+                let _ = writeln!(self.out, "  {cond_raw} = icmp ne i32 {ok}, 0");
+                let cond = if matches!(target_ty, IrType::U8 | IrType::U16 | IrType::U32) {
+                    let max_u: u64 = match target_ty {
+                        IrType::U8 => u64::from(u8::MAX),
+                        IrType::U16 => u64::from(u16::MAX),
+                        IrType::U32 => u64::from(u32::MAX),
+                        _ => unreachable!(),
+                    };
+                    let vchk = self.tmp();
+                    let inr = self.tmp();
+                    let both = self.tmp();
+                    let _ = writeln!(self.out, "  {vchk} = load i64, ptr {out_slot}");
+                    let _ = writeln!(self.out, "  {inr} = icmp ule i64 {vchk}, {max_u}");
+                    let _ = writeln!(self.out, "  {both} = and i1 {cond_raw}, {inr}");
+                    both
+                } else {
+                    cond_raw
+                };
+                let ok_lbl = self.tmp();
+                let no_lbl = self.tmp();
+                let done_lbl = self.tmp();
+                let (ok_l, no_l, done_l) = (&ok_lbl[1..], &no_lbl[1..], &done_lbl[1..]);
+                let _ = writeln!(self.out, "  br i1 {cond}, label %{ok_l}, label %{no_l}");
+                let _ = writeln!(self.out, "{ok_l}:");
+                let raw = self.tmp();
+                let _ = writeln!(self.out, "  {raw} = load i64, ptr {out_slot}");
+                let unpacked = self.unpack_from_i64(&raw, *target_ty);
+                let some_v = self.emit_alloc_enum(
+                    *opt_enum_id,
+                    OPTION_TAG_SOME,
+                    Some((&unpacked, *target_ty)),
+                );
+                self.store_local(ir_fn, *dst, &some_v);
+                let _ = writeln!(self.out, "  br label %{done_l}");
+                let _ = writeln!(self.out, "{no_l}:");
+                let none_v = self.emit_alloc_enum(*opt_enum_id, OPTION_TAG_NONE, None);
+                self.store_local(ir_fn, *dst, &none_v);
+                let _ = writeln!(self.out, "  br label %{done_l}");
+                let _ = writeln!(self.out, "{done_l}:");
+            }
+            IrInst::Assert { cond, msg } => {
+                let c = self.load_local(ir_fn, *cond);
+                let ok_lbl = self.tmp();
+                let fail_lbl = self.tmp();
+                let (ok_l, fail_l) = (&ok_lbl[1..], &fail_lbl[1..]);
+                let _ = writeln!(self.out, "  br i1 {c}, label %{ok_l}, label %{fail_l}");
+                let _ = writeln!(self.out, "{fail_l}:");
+                if let Some(m) = msg {
+                    let sp = self.load_local(ir_fn, *m);
+                    let rc_v = self.tmp();
+                    let is_static = self.tmp();
+                    let len_p = self.tmp();
+                    let len_v = self.tmp();
+                    let stat_lbl = self.tmp();
+                    let dyn_lbl = self.tmp();
+                    let (stat_l, dyn_l) = (&stat_lbl[1..], &dyn_lbl[1..]);
+                    let _ = writeln!(self.out, "  {rc_v} = load i64, ptr {sp}");
+                    let _ = writeln!(self.out, "  {is_static} = icmp slt i64 {rc_v}, 0");
+                    let _ = writeln!(self.out, "  {len_p} = getelementptr i8, ptr {sp}, i64 8");
+                    let _ = writeln!(self.out, "  {len_v} = load i64, ptr {len_p}");
+                    let _ = writeln!(
+                        self.out,
+                        "  br i1 {is_static}, label %{stat_l}, label %{dyn_l}"
+                    );
+                    let _ = writeln!(self.out, "{stat_l}:");
+                    let stat_dp = self.tmp();
+                    let _ = writeln!(self.out, "  {stat_dp} = getelementptr i8, ptr {sp}, i64 16");
+                    let _ = writeln!(
+                        self.out,
+                        "  call void @gob_assert_fail_msg(ptr {stat_dp}, i64 {len_v})"
+                    );
+                    self.out.push_str("  unreachable\n");
+                    let _ = writeln!(self.out, "{dyn_l}:");
+                    let dyn_slot = self.tmp();
+                    let dyn_dp = self.tmp();
+                    let _ = writeln!(
+                        self.out,
+                        "  {dyn_slot} = getelementptr i8, ptr {sp}, i64 24"
+                    );
+                    let _ = writeln!(self.out, "  {dyn_dp} = load ptr, ptr {dyn_slot}");
+                    let _ = writeln!(
+                        self.out,
+                        "  call void @gob_assert_fail_msg(ptr {dyn_dp}, i64 {len_v})"
+                    );
+                    self.out.push_str("  unreachable\n");
+                } else {
+                    self.out
+                        .push_str("  call void @gob_assert_fail()\n  unreachable\n");
+                }
+                let _ = writeln!(self.out, "{ok_l}:");
+            }
+
+            // ===== Trait Dictionaries =====
+            IrInst::DictNew { dst, dict_id } => {
+                self.store_local(ir_fn, *dst, &format!("@.dict.{}", dict_id.0));
+            }
+            IrInst::DictCall {
+                dst,
+                dict,
+                method_idx,
+                args,
+                arg_tys,
+                ret_ty,
+            } => {
+                let dp = self.load_local(ir_fn, *dict);
+                let fp_slot = self.tmp();
+                let fn_ptr = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {fp_slot} = getelementptr ptr, ptr {dp}, i64 {method_idx}"
+                );
+                let _ = writeln!(self.out, "  {fn_ptr} = load ptr, ptr {fp_slot}");
+                let mut packed = Vec::new();
+                for (&a, &aty) in args.iter().zip(arg_tys.iter()) {
+                    if aty == IrType::Unit {
+                        continue;
+                    }
+                    let av = self.load_local(ir_fn, a);
+                    let p = self.pack_to_i64(&av, aty);
+                    packed.push(format!("i64 {p}"));
+                }
+                let raw_ret = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {raw_ret} = call i64 {fn_ptr}({})",
+                    packed.join(", ")
+                );
+                if *ret_ty != IrType::Unit
+                    && let Some(d) = dst
+                {
+                    let u = self.unpack_from_i64(&raw_ret, *ret_ty);
+                    self.store_local(ir_fn, *d, &u);
+                }
+            }
+
+            // ===== Vec[T] =====
+            IrInst::VecNew { dst, elem_ty } => {
+                let esz = native_vec_elem_meta(
+                    *elem_ty,
+                    &self.ir.structs,
+                    &self.ir.enums,
+                    &self.ir.inline_arrays,
+                );
+                let t = self.tmp();
+                let _ = writeln!(self.out, "  {t} = call ptr @gob_vec_new(i64 {esz}, i64 4)");
+                self.emit_set_vec_drop_fn(&t, *elem_ty);
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::VecWithCapacity { dst, elem_ty, cap } => {
+                let esz = native_vec_elem_meta(
+                    *elem_ty,
+                    &self.ir.structs,
+                    &self.ir.enums,
+                    &self.ir.inline_arrays,
+                );
+                let cv = self.load_as_i64(ir_fn, *cap);
+                let t = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {t} = call ptr @gob_vec_new(i64 {esz}, i64 {cv})"
+                );
+                self.emit_set_vec_drop_fn(&t, *elem_ty);
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::VecFromElems {
+                dst,
+                elem_ty,
+                elems,
+            } => {
+                let esz = native_vec_elem_meta(
+                    *elem_ty,
+                    &self.ir.structs,
+                    &self.ir.enums,
+                    &self.ir.inline_arrays,
+                );
+                let cap = elems.len().max(4);
+                let mut cur = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {cur} = call ptr @gob_vec_new(i64 {esz}, i64 {cap})"
+                );
+                self.emit_set_vec_drop_fn(&cur, *elem_ty);
+                for &e in elems {
+                    let ev = self.load_local(ir_fn, e);
+                    let nxt = self.tmp();
+                    if gobln_ir::is_inline_pod_struct(&self.ir.structs, *elem_ty).is_some() {
+                        let payload_p = self.tmp();
+                        let _ = writeln!(
+                            self.out,
+                            "  {payload_p} = getelementptr i8, ptr {ev}, i64 16"
+                        );
+                        let _ = writeln!(
+                            self.out,
+                            "  {nxt} = call ptr @gob_vec_push_bytes(ptr {cur}, ptr {payload_p})"
+                        );
+                        let _ = writeln!(self.out, "  call void @gob_rc_dec(ptr {ev}, i32 0)");
+                    } else if *elem_ty == IrType::FnPtr {
+                        let c = self.tmp();
+                        let ep = self.tmp();
+                        let _ = writeln!(self.out, "  {c} = extractvalue {{ ptr, ptr }} {ev}, 0");
+                        let _ = writeln!(self.out, "  {ep} = extractvalue {{ ptr, ptr }} {ev}, 1");
+                        let _ = writeln!(
+                            self.out,
+                            "  {nxt} = call ptr @gob_vec_push128(ptr {cur}, ptr {c}, ptr {ep})"
+                        );
+                    } else {
+                        let p = self.pack_to_i64(&ev, *elem_ty);
+                        let _ = writeln!(
+                            self.out,
+                            "  {nxt} = call ptr @gob_vec_push64(ptr {cur}, i64 {p})"
+                        );
+                    }
+                    cur = nxt;
+                }
+                self.store_local(ir_fn, *dst, &cur);
+            }
+            IrInst::VecFromInlineArray {
+                dst,
+                arr,
+                layout_id,
+            } => {
+                let al = self.ir.inline_arrays[layout_id.0 as usize].clone();
+                let esz = native_size(al.elem_ty).max(4);
+                let meta = native_vec_elem_meta(
+                    al.elem_ty,
+                    &self.ir.structs,
+                    &self.ir.enums,
+                    &self.ir.inline_arrays,
+                );
+                let ap = self.load_local(ir_fn, *arr);
+                let mut cur = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {cur} = call ptr @gob_vec_new(i64 {meta}, i64 {})",
+                    al.len
+                );
+                self.emit_set_vec_drop_fn(&cur, al.elem_ty);
+                let is_pod = gobln_ir::is_inline_pod_struct(&self.ir.structs, al.elem_ty).is_some();
+                for i in 0..al.len {
+                    let ev = self.load_mem_at(&ap, 16 + (i as u64) * esz, al.elem_ty);
+                    let nxt = self.tmp();
+                    if is_pod {
+                        let payload_p = self.tmp();
+                        let _ = writeln!(
+                            self.out,
+                            "  {payload_p} = getelementptr i8, ptr {ev}, i64 16"
+                        );
+                        let _ = writeln!(
+                            self.out,
+                            "  {nxt} = call ptr @gob_vec_push_bytes(ptr {cur}, ptr {payload_p})"
+                        );
+                    } else {
+                        if is_rc_or_inline_array(al.elem_ty) && al.elem_ty != IrType::FnPtr {
+                            let _ = writeln!(self.out, "  call void @gob_rc_inc(ptr {ev})");
+                        }
+                        let p = self.pack_to_i64(&ev, al.elem_ty);
+                        let _ = writeln!(
+                            self.out,
+                            "  {nxt} = call ptr @gob_vec_push64(ptr {cur}, i64 {p})"
+                        );
+                    }
+                    cur = nxt;
+                }
+                self.store_local(ir_fn, *dst, &cur);
+            }
+            IrInst::VecLen { dst, vec } => {
+                let vp = self.load_local(ir_fn, *vec);
+                let t = self.emit_vec_len_inline(&vp, true);
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::VecGetRaw {
+                dst,
+                vec,
+                index,
+                elem_ty,
+                ..
+            } => {
+                let vp = self.load_local(ir_fn, *vec);
+                let idx = self.load_as_i64(ir_fn, *index);
+                if let Some(pod_sid) = gobln_ir::is_inline_pod_struct(&self.ir.structs, *elem_ty) {
+                    let nl = self.layouts.structs[pod_sid.0 as usize].clone();
+                    let p = self.tmp();
+                    let sz_p = self.tmp();
+                    let payload_p = self.tmp();
+                    let _ = writeln!(
+                        self.out,
+                        "  {p} = call noalias ptr @gob_alloc_uninit(i64 {})",
+                        nl.total_size
+                    );
+                    let _ = writeln!(self.out, "  store i64 1, ptr {p}");
+                    let _ = writeln!(self.out, "  {sz_p} = getelementptr i8, ptr {p}, i64 8");
+                    let _ = writeln!(self.out, "  store i64 {}, ptr {sz_p}", nl.total_size);
+                    let _ = writeln!(
+                        self.out,
+                        "  {payload_p} = getelementptr i8, ptr {p}, i64 16"
+                    );
+                    let _ = writeln!(
+                        self.out,
+                        "  call void @gob_vec_get_bytes(ptr {vp}, i64 {idx}, ptr {payload_p})"
+                    );
+                    self.store_local(ir_fn, *dst, &p);
+                } else if *elem_ty == IrType::FnPtr {
+                    let oc = self.tmp();
+                    let oe = self.tmp();
+                    let c = self.tmp();
+                    let ep = self.tmp();
+                    let p1 = self.tmp();
+                    let p2 = self.tmp();
+                    let _ = writeln!(self.out, "  {oc} = alloca ptr, align 8");
+                    let _ = writeln!(self.out, "  {oe} = alloca ptr, align 8");
+                    let _ = writeln!(
+                        self.out,
+                        "  call void @gob_vec_get128(ptr {vp}, i64 {idx}, ptr {oc}, ptr {oe})"
+                    );
+                    let _ = writeln!(self.out, "  {c} = load ptr, ptr {oc}");
+                    let _ = writeln!(self.out, "  {ep} = load ptr, ptr {oe}");
+                    let _ = writeln!(
+                        self.out,
+                        "  {p1} = insertvalue {{ ptr, ptr }} undef, ptr {c}, 0"
+                    );
+                    let _ = writeln!(
+                        self.out,
+                        "  {p2} = insertvalue {{ ptr, ptr }} {p1}, ptr {ep}, 1"
+                    );
+                    self.store_local(ir_fn, *dst, &p2);
+                } else {
+                    // Inline `gob_vec_get_raw`: load `elem_size` low 16 bits, `data` at +32, index, and load element.
+                    let meta_p = self.tmp();
+                    let meta = self.tmp();
+                    let es = self.tmp();
+                    let data_p = self.tmp();
+                    let data = self.tmp();
+                    let off = self.tmp();
+                    let elem_p = self.tmp();
+                    let is8 = self.tmp();
+                    let l8 = self.tmp();
+                    let l4 = self.tmp();
+                    let ld = self.tmp();
+                    let (l8_l, l4_l, ld_l) = (&l8[1..], &l4[1..], &ld[1..]);
+                    let _ = writeln!(self.out, "  {meta_p} = getelementptr i8, ptr {vp}, i64 24");
+                    let _ = writeln!(self.out, "  {meta} = load i64, ptr {meta_p}, align 8");
+                    let _ = writeln!(self.out, "  {es} = and i64 {meta}, 65535");
+                    let _ = writeln!(self.out, "  {data_p} = getelementptr i8, ptr {vp}, i64 32");
+                    let _ = writeln!(self.out, "  {data} = load ptr, ptr {data_p}, align 8");
+                    let _ = writeln!(self.out, "  {off} = mul i64 {idx}, {es}");
+                    let _ = writeln!(
+                        self.out,
+                        "  {elem_p} = getelementptr i8, ptr {data}, i64 {off}"
+                    );
+                    let _ = writeln!(self.out, "  {is8} = icmp eq i64 {es}, 8");
+                    let _ = writeln!(self.out, "  br i1 {is8}, label %{l8_l}, label %{l4_l}");
+                    let _ = writeln!(self.out, "{l8_l}:");
+                    let v8 = self.tmp();
+                    let _ = writeln!(self.out, "  {v8} = load i64, ptr {elem_p}, align 8");
+                    let _ = writeln!(self.out, "  br label %{ld_l}");
+                    let _ = writeln!(self.out, "{l4_l}:");
+                    let v4 = self.tmp();
+                    let v4z = self.tmp();
+                    let _ = writeln!(self.out, "  {v4} = load i32, ptr {elem_p}, align 4");
+                    let _ = writeln!(self.out, "  {v4z} = zext i32 {v4} to i64");
+                    let _ = writeln!(self.out, "  br label %{ld_l}");
+                    let _ = writeln!(self.out, "{ld_l}:");
+                    let raw = self.tmp();
+                    let _ = writeln!(
+                        self.out,
+                        "  {raw} = phi i64 [ {v8}, %{l8_l} ], [ {v4z}, %{l4_l} ]"
+                    );
+                    let v = self.unpack_from_i64(&raw, *elem_ty);
+                    self.store_local(ir_fn, *dst, &v);
+                }
+            }
+            IrInst::VecFieldGet {
+                dst,
+                vec,
+                index,
+                struct_id,
+                field_idx,
+                check_bounds,
+                ..
+            } => {
+                let vp = self.load_local(ir_fn, *vec);
+                let idx = self.load_as_i64(ir_fn, *index);
+                let pod = gobln_ir::pod_vec_elem_layout(
+                    &self.ir.structs,
+                    *struct_id,
+                    gobln_ir::PodTarget::Native64,
+                )
+                .expect("pod layout");
+                let f_ty = self.ir.structs[struct_id.0 as usize].fields[*field_idx].ty;
+                if *check_bounds {
+                    let len_p = self.tmp();
+                    let len = self.tmp();
+                    let oob = self.tmp();
+                    let l_trap = self.tmp();
+                    let l_ok = self.tmp();
+                    let (trap_l, ok_l) = (&l_trap[1..], &l_ok[1..]);
+                    let _ = writeln!(self.out, "  {len_p} = getelementptr i8, ptr {vp}, i64 8");
+                    let _ = writeln!(
+                        self.out,
+                        "  {len} = load i64, ptr {len_p}, align 8, !tbaa {TBAA_VEC_LEN}"
+                    );
+                    let _ = writeln!(self.out, "  {oob} = icmp uge i64 {idx}, {len}");
+                    let _ = writeln!(self.out, "  br i1 {oob}, label %{trap_l}, label %{ok_l}");
+                    let _ = writeln!(self.out, "{trap_l}:");
+                    let _ = writeln!(self.out, "  call void @llvm.trap()");
+                    let _ = writeln!(self.out, "  unreachable");
+                    let _ = writeln!(self.out, "{ok_l}:");
+                }
+                let dp = self.tmp();
+                let data = self.tmp();
+                let off = self.tmp();
+                let ep = self.tmp();
+                let _ = writeln!(self.out, "  {dp} = getelementptr i8, ptr {vp}, i64 32");
+                let _ = writeln!(
+                    self.out,
+                    "  {data} = load ptr, ptr {dp}, align 8, !tbaa {TBAA_VEC_DATA}"
+                );
+                let _ = writeln!(self.out, "  {off} = mul i64 {idx}, {}", pod.stride);
+                let _ = writeln!(self.out, "  {ep} = getelementptr i8, ptr {data}, i64 {off}");
+                let v = self.load_mem_at_tbaa(
+                    &ep,
+                    pod.field_offsets[*field_idx] as u64,
+                    f_ty,
+                    Some(TBAA_VEC_POD_PAYLOAD),
+                );
+                self.store_local(ir_fn, *dst, &v);
+            }
+            IrInst::SliceFieldGet {
+                dst,
+                slice,
+                index,
+                struct_id,
+                field_idx,
+                check_bounds,
+                ..
+            } => {
+                let sp = self.load_local(ir_fn, *slice);
+                let idx = self.load_as_i64(ir_fn, *index);
+                let pod = gobln_ir::pod_vec_elem_layout(
+                    &self.ir.structs,
+                    *struct_id,
+                    gobln_ir::PodTarget::Native64,
+                )
+                .expect("pod layout");
+                let f_ty = self.ir.structs[struct_id.0 as usize].fields[*field_idx].ty;
+                if *check_bounds {
+                    let len_p = self.tmp();
+                    let len = self.tmp();
+                    let oob = self.tmp();
+                    let l_trap = self.tmp();
+                    let l_ok = self.tmp();
+                    let (trap_l, ok_l) = (&l_trap[1..], &l_ok[1..]);
+                    let _ = writeln!(self.out, "  {len_p} = getelementptr i8, ptr {sp}, i64 24");
+                    let _ = writeln!(self.out, "  {len} = load i64, ptr {len_p}, align 8");
+                    let _ = writeln!(self.out, "  {oob} = icmp uge i64 {idx}, {len}");
+                    let _ = writeln!(self.out, "  br i1 {oob}, label %{trap_l}, label %{ok_l}");
+                    let _ = writeln!(self.out, "{trap_l}:");
+                    let _ = writeln!(self.out, "  call void @llvm.trap()");
+                    let _ = writeln!(self.out, "  unreachable");
+                    let _ = writeln!(self.out, "{ok_l}:");
+                }
+                let dp = self.tmp();
+                let data = self.tmp();
+                let off = self.tmp();
+                let ep = self.tmp();
+                let _ = writeln!(self.out, "  {dp} = getelementptr i8, ptr {sp}, i64 16");
+                let _ = writeln!(self.out, "  {data} = load ptr, ptr {dp}, align 8");
+                let _ = writeln!(self.out, "  {off} = mul i64 {idx}, {}", pod.stride);
+                let _ = writeln!(self.out, "  {ep} = getelementptr i8, ptr {data}, i64 {off}");
+                let v = self.load_mem_at(&ep, pod.field_offsets[*field_idx] as u64, f_ty);
+                self.store_local(ir_fn, *dst, &v);
+            }
+            IrInst::VecGetOpt {
+                dst,
+                vec,
+                index,
+                elem_ty,
+                opt_enum_id,
+                ..
+            } => {
+                let vp = self.load_local(ir_fn, *vec);
+                let idx = self.load_as_i64(ir_fn, *index);
+                let len = self.emit_vec_len_inline(&vp, true);
+                let ge0 = self.tmp();
+                let ltl = self.tmp();
+                let inb = self.tmp();
+                let _ = writeln!(self.out, "  {ge0} = icmp sge i64 {idx}, 0");
+                let _ = writeln!(self.out, "  {ltl} = icmp slt i64 {idx}, {len}");
+                let _ = writeln!(self.out, "  {inb} = and i1 {ge0}, {ltl}");
+                let ok_lbl = self.tmp();
+                let no_lbl = self.tmp();
+                let done_lbl = self.tmp();
+                let (ok_l, no_l, done_l) = (&ok_lbl[1..], &no_lbl[1..], &done_lbl[1..]);
+                let _ = writeln!(self.out, "  br i1 {inb}, label %{ok_l}, label %{no_l}");
+                let _ = writeln!(self.out, "{ok_l}:");
+                let ev = if let Some(pod_sid) =
+                    gobln_ir::is_inline_pod_struct(&self.ir.structs, *elem_ty)
+                {
+                    let nl = self.layouts.structs[pod_sid.0 as usize].clone();
+                    let p = self.tmp();
+                    let sz_p = self.tmp();
+                    let payload_p = self.tmp();
+                    let _ = writeln!(
+                        self.out,
+                        "  {p} = call noalias ptr @gob_alloc_uninit(i64 {})",
+                        nl.total_size
+                    );
+                    let _ = writeln!(self.out, "  store i64 1, ptr {p}");
+                    let _ = writeln!(self.out, "  {sz_p} = getelementptr i8, ptr {p}, i64 8");
+                    let _ = writeln!(self.out, "  store i64 {}, ptr {sz_p}", nl.total_size);
+                    let _ = writeln!(
+                        self.out,
+                        "  {payload_p} = getelementptr i8, ptr {p}, i64 16"
+                    );
+                    let _ = writeln!(
+                        self.out,
+                        "  call void @gob_vec_get_bytes(ptr {vp}, i64 {idx}, ptr {payload_p})"
+                    );
+                    p
+                } else if *elem_ty == IrType::FnPtr {
+                    let oc = self.tmp();
+                    let oe = self.tmp();
+                    let c = self.tmp();
+                    let ep = self.tmp();
+                    let p1 = self.tmp();
+                    let p2 = self.tmp();
+                    let _ = writeln!(self.out, "  {oc} = alloca ptr, align 8");
+                    let _ = writeln!(self.out, "  {oe} = alloca ptr, align 8");
+                    let _ = writeln!(
+                        self.out,
+                        "  call void @gob_vec_get128(ptr {vp}, i64 {idx}, ptr {oc}, ptr {oe})"
+                    );
+                    let _ = writeln!(self.out, "  {c} = load ptr, ptr {oc}");
+                    let _ = writeln!(self.out, "  {ep} = load ptr, ptr {oe}");
+                    let _ = writeln!(self.out, "  call void @gob_rc_inc(ptr {ep})");
+                    let _ = writeln!(
+                        self.out,
+                        "  {p1} = insertvalue {{ ptr, ptr }} undef, ptr {c}, 0"
+                    );
+                    let _ = writeln!(
+                        self.out,
+                        "  {p2} = insertvalue {{ ptr, ptr }} {p1}, ptr {ep}, 1"
+                    );
+                    p2
+                } else {
+                    let raw = self.tmp();
+                    let _ = writeln!(
+                        self.out,
+                        "  {raw} = call i64 @gob_vec_get_raw(ptr {vp}, i64 {idx})"
+                    );
+                    let v = self.unpack_from_i64(&raw, *elem_ty);
+                    if is_rc_or_inline_array(*elem_ty) {
+                        let _ = writeln!(self.out, "  call void @gob_rc_inc(ptr {v})");
+                    }
+                    v
+                };
+                let some_v =
+                    self.emit_alloc_enum(*opt_enum_id, OPTION_TAG_SOME, Some((&ev, *elem_ty)));
+                self.store_local(ir_fn, *dst, &some_v);
+                let _ = writeln!(self.out, "  br label %{done_l}");
+                let _ = writeln!(self.out, "{no_l}:");
+                let none_v = self.emit_alloc_enum(*opt_enum_id, OPTION_TAG_NONE, None);
+                self.store_local(ir_fn, *dst, &none_v);
+                let _ = writeln!(self.out, "  br label %{done_l}");
+                let _ = writeln!(self.out, "{done_l}:");
+            }
+            IrInst::VecPush {
+                dst,
+                vec,
+                val,
+                elem_ty,
+            } => {
+                let vp = self.load_local(ir_fn, *vec);
+                let vv = self.load_local(ir_fn, *val);
+                let t = self.tmp();
+                if gobln_ir::is_inline_pod_struct(&self.ir.structs, *elem_ty).is_some() {
+                    let payload_p = self.tmp();
+                    let _ = writeln!(
+                        self.out,
+                        "  {payload_p} = getelementptr i8, ptr {vv}, i64 16"
+                    );
+                    let _ = writeln!(
+                        self.out,
+                        "  {t} = call ptr @gob_vec_push_bytes(ptr {vp}, ptr {payload_p})"
+                    );
+                    let _ = writeln!(self.out, "  call void @gob_rc_dec(ptr {vv}, i32 0)");
+                } else if *elem_ty == IrType::FnPtr {
+                    let c = self.tmp();
+                    let ep = self.tmp();
+                    let _ = writeln!(self.out, "  {c} = extractvalue {{ ptr, ptr }} {vv}, 0");
+                    let _ = writeln!(self.out, "  {ep} = extractvalue {{ ptr, ptr }} {vv}, 1");
+                    let _ = writeln!(
+                        self.out,
+                        "  {t} = call ptr @gob_vec_push128(ptr {vp}, ptr {c}, ptr {ep})"
+                    );
+                } else {
+                    let p = self.pack_to_i64(&vv, *elem_ty);
+                    let _ = writeln!(
+                        self.out,
+                        "  {t} = call ptr @gob_vec_push64(ptr {vp}, i64 {p})"
+                    );
+                }
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::VecSet {
+                dst,
+                vec,
+                index,
+                val,
+                elem_ty,
+                ..
+            } => {
+                let vp = self.load_local(ir_fn, *vec);
+                let idx = self.load_as_i64(ir_fn, *index);
+                let vv = self.load_local(ir_fn, *val);
+                let t = self.tmp();
+                if gobln_ir::is_inline_pod_struct(&self.ir.structs, *elem_ty).is_some() {
+                    let len_p = self.tmp();
+                    let len = self.tmp();
+                    let oob = self.tmp();
+                    let l_trap = self.tmp();
+                    let l_ok = self.tmp();
+                    let (trap_l, ok_l) = (&l_trap[1..], &l_ok[1..]);
+                    let _ = writeln!(self.out, "  {len_p} = getelementptr i8, ptr {vp}, i64 8");
+                    let _ = writeln!(self.out, "  {len} = load i64, ptr {len_p}, align 8");
+                    let _ = writeln!(self.out, "  {oob} = icmp uge i64 {idx}, {len}");
+                    let _ = writeln!(self.out, "  br i1 {oob}, label %{trap_l}, label %{ok_l}");
+                    let _ = writeln!(self.out, "{trap_l}:");
+                    let _ = writeln!(self.out, "  call void @llvm.trap()");
+                    let _ = writeln!(self.out, "  unreachable");
+                    let _ = writeln!(self.out, "{ok_l}:");
+                    let payload_p = self.tmp();
+                    let _ = writeln!(
+                        self.out,
+                        "  {payload_p} = getelementptr i8, ptr {vv}, i64 16"
+                    );
+                    let _ = writeln!(
+                        self.out,
+                        "  {t} = call ptr @gob_vec_set_bytes(ptr {vp}, i64 {idx}, ptr {payload_p})"
+                    );
+                    let _ = writeln!(self.out, "  call void @gob_rc_dec(ptr {vv}, i32 0)");
+                } else if *elem_ty == IrType::FnPtr {
+                    let c = self.tmp();
+                    let ep = self.tmp();
+                    let _ = writeln!(self.out, "  {c} = extractvalue {{ ptr, ptr }} {vv}, 0");
+                    let _ = writeln!(self.out, "  {ep} = extractvalue {{ ptr, ptr }} {vv}, 1");
+                    let _ = writeln!(
+                        self.out,
+                        "  {t} = call ptr @gob_vec_set128(ptr {vp}, i64 {idx}, ptr {c}, ptr {ep})"
+                    );
+                } else {
+                    let p = self.pack_to_i64(&vv, *elem_ty);
+                    // Fast path when `vec.rc == 1 && idx < len` (unsigned check enforces `idx >= 0`):
+                    // - tag == 0 (primitive/non-RC): overwrite slot directly
+                    // - tag == 1 (shallow Simple StructPtr/EnumPtr, kind == 0): store-new-before-drop-old + inline rc_dec
+                    // - tag > 1 (containers / FnPtr / drop_fn thunk) or shared/OOB: cold fallback to `@gob_vec_set64`
+                    let rc = self.tmp();
+                    let is_uniq = self.tmp();
+                    let len_p = self.tmp();
+                    let len = self.tmp();
+                    let inb = self.tmp();
+                    let ok_fast = self.tmp();
+                    let l_fast = self.tmp();
+                    let l_tag0 = self.tmp();
+                    let l_tag1 = self.tmp();
+                    let l_tag_chk = self.tmp();
+                    let l_slow = self.tmp();
+                    let l_done = self.tmp();
+                    let (fast_l, tag0_l, tag1_l, tagchk_l, slow_l, done_l) = (
+                        &l_fast[1..],
+                        &l_tag0[1..],
+                        &l_tag1[1..],
+                        &l_tag_chk[1..],
+                        &l_slow[1..],
+                        &l_done[1..],
+                    );
+                    let _ = writeln!(self.out, "  {rc} = load i64, ptr {vp}, align 8");
+                    let _ = writeln!(self.out, "  {is_uniq} = icmp eq i64 {rc}, 1");
+                    let _ = writeln!(self.out, "  {len_p} = getelementptr i8, ptr {vp}, i64 8");
+                    let _ = writeln!(self.out, "  {len} = load i64, ptr {len_p}, align 8");
+                    let _ = writeln!(self.out, "  {inb} = icmp ult i64 {idx}, {len}");
+                    let _ = writeln!(self.out, "  {ok_fast} = and i1 {is_uniq}, {inb}");
+                    let _ = writeln!(
+                        self.out,
+                        "  br i1 {ok_fast}, label %{fast_l}, label %{slow_l}"
+                    );
+
+                    let _ = writeln!(self.out, "{fast_l}:");
+                    let meta_p = self.tmp();
+                    let meta = self.tmp();
+                    let tag = self.tmp();
+                    let is_t0 = self.tmp();
+                    let _ = writeln!(self.out, "  {meta_p} = getelementptr i8, ptr {vp}, i64 24");
+                    let _ = writeln!(self.out, "  {meta} = load i64, ptr {meta_p}, align 8");
+                    let _ = writeln!(self.out, "  {tag} = ashr i64 {meta}, 32");
+                    let _ = writeln!(self.out, "  {is_t0} = icmp eq i64 {tag}, 0");
+                    let _ = writeln!(
+                        self.out,
+                        "  br i1 {is_t0}, label %{tag0_l}, label %{tagchk_l}"
+                    );
+
+                    let _ = writeln!(self.out, "{tagchk_l}:");
+                    let is_t1 = self.tmp();
+                    let _ = writeln!(self.out, "  {is_t1} = icmp eq i64 {tag}, 1");
+                    let _ = writeln!(
+                        self.out,
+                        "  br i1 {is_t1}, label %{tag1_l}, label %{slow_l}"
+                    );
+
+                    // Fast path: non-RC element (`tag == 0`).
+                    let _ = writeln!(self.out, "{tag0_l}:");
+                    let es0 = self.tmp();
+                    let dp0 = self.tmp();
+                    let d0 = self.tmp();
+                    let off0 = self.tmp();
+                    let ep0 = self.tmp();
+                    let is80 = self.tmp();
+                    let l0_8 = self.tmp();
+                    let l0_4 = self.tmp();
+                    let (l08, l04) = (&l0_8[1..], &l0_4[1..]);
+                    let _ = writeln!(self.out, "  {es0} = and i64 {meta}, 65535");
+                    let _ = writeln!(self.out, "  {dp0} = getelementptr i8, ptr {vp}, i64 32");
+                    let _ = writeln!(self.out, "  {d0} = load ptr, ptr {dp0}, align 8");
+                    let _ = writeln!(self.out, "  {off0} = mul i64 {idx}, {es0}");
+                    let _ = writeln!(self.out, "  {ep0} = getelementptr i8, ptr {d0}, i64 {off0}");
+                    let _ = writeln!(self.out, "  {is80} = icmp eq i64 {es0}, 8");
+                    let _ = writeln!(self.out, "  br i1 {is80}, label %{l08}, label %{l04}");
+                    let _ = writeln!(self.out, "{l08}:");
+                    let _ = writeln!(self.out, "  store i64 {p}, ptr {ep0}, align 8");
+                    let _ = writeln!(self.out, "  br label %{done_l}");
+                    let _ = writeln!(self.out, "{l04}:");
+                    let p32_0 = self.tmp();
+                    let _ = writeln!(self.out, "  {p32_0} = trunc i64 {p} to i32");
+                    let _ = writeln!(self.out, "  store i32 {p32_0}, ptr {ep0}, align 4");
+                    let _ = writeln!(self.out, "  br label %{done_l}");
+
+                    // Fast path: shallow Simple RC element (`tag == 1`, `kind == 0`).
+                    // Store new value BEFORE dropping old value (safe under self-overwrite).
+                    let _ = writeln!(self.out, "{tag1_l}:");
+                    let es1 = self.tmp();
+                    let dp1 = self.tmp();
+                    let d1 = self.tmp();
+                    let off1 = self.tmp();
+                    let ep1 = self.tmp();
+                    let is81 = self.tmp();
+                    let l1_8 = self.tmp();
+                    let l1_4 = self.tmp();
+                    let l1_dec = self.tmp();
+                    let (l18, l14, l1d) = (&l1_8[1..], &l1_4[1..], &l1_dec[1..]);
+                    let _ = writeln!(self.out, "  {es1} = and i64 {meta}, 65535");
+                    let _ = writeln!(self.out, "  {dp1} = getelementptr i8, ptr {vp}, i64 32");
+                    let _ = writeln!(self.out, "  {d1} = load ptr, ptr {dp1}, align 8");
+                    let _ = writeln!(self.out, "  {off1} = mul i64 {idx}, {es1}");
+                    let _ = writeln!(self.out, "  {ep1} = getelementptr i8, ptr {d1}, i64 {off1}");
+                    let _ = writeln!(self.out, "  {is81} = icmp eq i64 {es1}, 8");
+                    let _ = writeln!(self.out, "  br i1 {is81}, label %{l18}, label %{l14}");
+                    let _ = writeln!(self.out, "{l18}:");
+                    let old8 = self.tmp();
+                    let _ = writeln!(self.out, "  {old8} = load i64, ptr {ep1}, align 8");
+                    let _ = writeln!(self.out, "  store i64 {p}, ptr {ep1}, align 8");
+                    let _ = writeln!(self.out, "  br label %{l1d}");
+                    let _ = writeln!(self.out, "{l14}:");
+                    let old4 = self.tmp();
+                    let old4z = self.tmp();
+                    let p32_1 = self.tmp();
+                    let _ = writeln!(self.out, "  {old4} = load i32, ptr {ep1}, align 4");
+                    let _ = writeln!(self.out, "  {old4z} = zext i32 {old4} to i64");
+                    let _ = writeln!(self.out, "  {p32_1} = trunc i64 {p} to i32");
+                    let _ = writeln!(self.out, "  store i32 {p32_1}, ptr {ep1}, align 4");
+                    let _ = writeln!(self.out, "  br label %{l1d}");
+                    let _ = writeln!(self.out, "{l1d}:");
+                    let old_i = self.tmp();
+                    let old_p = self.tmp();
+                    let _ = writeln!(
+                        self.out,
+                        "  {old_i} = phi i64 [ {old8}, %{l18} ], [ {old4z}, %{l14} ]"
+                    );
+                    let _ = writeln!(self.out, "  {old_p} = inttoptr i64 {old_i} to ptr");
+                    let l1_end = self.emit_inline_rc_dec_simple(&old_p);
+                    let _ = writeln!(self.out, "  br label %{done_l}");
+
+                    // Cold path: shared CoW clone, OOB, or container/drop_fn element drop.
+                    let _ = writeln!(self.out, "{slow_l}:");
+                    let slow_v = self.tmp();
+                    let _ = writeln!(
+                        self.out,
+                        "  {slow_v} = call ptr @gob_vec_set64(ptr {vp}, i64 {idx}, i64 {p})"
+                    );
+                    let _ = writeln!(self.out, "  br label %{done_l}");
+
+                    let _ = writeln!(self.out, "{done_l}:");
+                    let _ = writeln!(
+                        self.out,
+                        "  {t} = phi ptr [ {vp}, %{l08} ], [ {vp}, %{l04} ], [ {vp}, %{l1_end} ], [ {slow_v}, %{slow_l} ]"
+                    );
+                }
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::VecSetFields {
+                dst,
+                vec,
+                index,
+                struct_id,
+                fields,
+                check_bounds,
+                assume_unique,
+                ..
+            } => {
+                let vp = self.load_local(ir_fn, *vec);
+                let idx = self.load_as_i64(ir_fn, *index);
+                let pod = gobln_ir::pod_vec_elem_layout(
+                    &self.ir.structs,
+                    *struct_id,
+                    gobln_ir::PodTarget::Native64,
+                )
+                .expect("pod layout");
+                let sl = self.ir.structs[struct_id.0 as usize].clone();
+                // Pre-load only modified field values before any potential mutation or CoW.
+                let field_vals: Vec<(usize, String)> = fields
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(fi, fl_opt)| fl_opt.map(|fl| (fi, self.load_local(ir_fn, fl))))
+                    .collect();
+                if *check_bounds {
+                    let len_p = self.tmp();
+                    let len = self.tmp();
+                    let oob = self.tmp();
+                    let l_trap = self.tmp();
+                    let l_ok = self.tmp();
+                    let (trap_l, ok_l) = (&l_trap[1..], &l_ok[1..]);
+                    let _ = writeln!(self.out, "  {len_p} = getelementptr i8, ptr {vp}, i64 8");
+                    let _ = writeln!(
+                        self.out,
+                        "  {len} = load i64, ptr {len_p}, align 8, !tbaa {TBAA_VEC_LEN}"
+                    );
+                    let _ = writeln!(self.out, "  {oob} = icmp uge i64 {idx}, {len}");
+                    let _ = writeln!(self.out, "  br i1 {oob}, label %{trap_l}, label %{ok_l}");
+                    let _ = writeln!(self.out, "{trap_l}:");
+                    let _ = writeln!(self.out, "  call void @llvm.trap()");
+                    let _ = writeln!(self.out, "  unreachable");
+                    let _ = writeln!(self.out, "{ok_l}:");
+                }
+                if field_vals.is_empty() {
+                    self.store_local(ir_fn, *dst, &vp);
+                } else {
+                    let u = if *assume_unique {
+                        vp.clone()
+                    } else {
+                        let l_cow = self.tmp();
+                        let l_write = self.tmp();
+                        let l_from = self.tmp();
+                        let (cow_l, write_l, from_l) = (&l_cow[1..], &l_write[1..], &l_from[1..]);
+                        let _ = writeln!(self.out, "  br label %{from_l}");
+                        let _ = writeln!(self.out, "{from_l}:");
+                        let rc = self.tmp();
+                        let is_uniq = self.tmp();
+                        let _ = writeln!(
+                            self.out,
+                            "  {rc} = load i64, ptr {vp}, align 8, !tbaa {TBAA_VEC_RC}"
+                        );
+                        let _ = writeln!(self.out, "  {is_uniq} = icmp eq i64 {rc}, 1");
+                        let _ = writeln!(
+                            self.out,
+                            "  br i1 {is_uniq}, label %{write_l}, label %{cow_l}"
+                        );
+                        let _ = writeln!(self.out, "{cow_l}:");
+                        let cow_v = self.tmp();
+                        let _ = writeln!(
+                            self.out,
+                            "  {cow_v} = call ptr @gob_vec_ensure_unique(ptr {vp}, i64 0)"
+                        );
+                        let _ = writeln!(self.out, "  br label %{write_l}");
+                        let _ = writeln!(self.out, "{write_l}:");
+                        let u = self.tmp();
+                        let _ = writeln!(
+                            self.out,
+                            "  {u} = phi ptr [ {vp}, %{from_l} ], [ {cow_v}, %{cow_l} ]"
+                        );
+                        u
+                    };
+                    let dp = self.tmp();
+                    let data = self.tmp();
+                    let off = self.tmp();
+                    let ep = self.tmp();
+                    let _ = writeln!(self.out, "  {dp} = getelementptr i8, ptr {u}, i64 32");
+                    let _ = writeln!(
+                        self.out,
+                        "  {data} = load ptr, ptr {dp}, align 8, !tbaa {TBAA_VEC_DATA}"
+                    );
+                    let _ = writeln!(self.out, "  {off} = mul i64 {idx}, {}", pod.stride);
+                    let _ = writeln!(self.out, "  {ep} = getelementptr i8, ptr {data}, i64 {off}");
+                    for (fi, fval) in &field_vals {
+                        self.store_mem_at_tbaa(
+                            &ep,
+                            pod.field_offsets[*fi] as u64,
+                            sl.fields[*fi].ty,
+                            fval,
+                            Some(TBAA_VEC_POD_PAYLOAD),
+                        );
+                    }
+                    self.store_local(ir_fn, *dst, &u);
+                }
+            }
+            IrInst::VecPop {
+                dst,
+                vec,
+                elem_ty,
+                tuple_sid,
+                opt_enum_id,
+            } => {
+                let vp = self.load_local(ir_fn, *vec);
+                if let Some(pod_sid) = gobln_ir::is_inline_pod_struct(&self.ir.structs, *elem_ty) {
+                    let pod = gobln_ir::pod_vec_elem_layout(
+                        &self.ir.structs,
+                        pod_sid,
+                        gobln_ir::PodTarget::Native64,
+                    )
+                    .expect("pod layout");
+                    let nl = self.layouts.structs[pod_sid.0 as usize].clone();
+                    let sl = self.ir.structs[pod_sid.0 as usize].clone();
+                    let ov = self.tmp();
+                    let oh = self.tmp();
+                    let _ = writeln!(self.out, "  {ov} = alloca [{} x i8], align 8", pod.stride);
+                    let _ = writeln!(self.out, "  {oh} = alloca i32, align 4");
+                    let nv = self.tmp();
+                    let _ = writeln!(
+                        self.out,
+                        "  {nv} = call ptr @gob_vec_pop_bytes(ptr {vp}, ptr {ov}, ptr {oh})"
+                    );
+                    let res_slot = self.tmp();
+                    let _ = writeln!(self.out, "  {res_slot} = alloca ptr, align 8");
+                    let has = self.tmp();
+                    let cond = self.tmp();
+                    let _ = writeln!(self.out, "  {has} = load i32, ptr {oh}");
+                    let _ = writeln!(self.out, "  {cond} = icmp ne i32 {has}, 0");
+                    let ok_lbl = self.tmp();
+                    let no_lbl = self.tmp();
+                    let done_lbl = self.tmp();
+                    let (ok_l, no_l, done_l) = (&ok_lbl[1..], &no_lbl[1..], &done_lbl[1..]);
+                    let _ = writeln!(self.out, "  br i1 {cond}, label %{ok_l}, label %{no_l}");
+                    let _ = writeln!(self.out, "{ok_l}:");
+                    let p = self.tmp();
+                    let sz_p = self.tmp();
+                    let payload_p = self.tmp();
+                    let _ = writeln!(
+                        self.out,
+                        "  {p} = call noalias ptr @gob_alloc_uninit(i64 {})",
+                        nl.total_size
+                    );
+                    let _ = writeln!(self.out, "  store i64 1, ptr {p}");
+                    let _ = writeln!(self.out, "  {sz_p} = getelementptr i8, ptr {p}, i64 8");
+                    let _ = writeln!(self.out, "  store i64 {}, ptr {sz_p}", nl.total_size);
+                    let _ = writeln!(
+                        self.out,
+                        "  {payload_p} = getelementptr i8, ptr {p}, i64 16"
+                    );
+                    for (fi, f) in sl.fields.iter().enumerate() {
+                        let fv = self.load_mem_at(&ov, pod.field_offsets[fi] as u64, f.ty);
+                        self.store_mem_at(&payload_p, pod.field_offsets[fi] as u64, f.ty, &fv);
+                    }
+                    let some_v =
+                        self.emit_alloc_enum(*opt_enum_id, OPTION_TAG_SOME, Some((&p, *elem_ty)));
+                    let _ = writeln!(self.out, "  store ptr {some_v}, ptr {res_slot}");
+                    let _ = writeln!(self.out, "  br label %{done_l}");
+                    let _ = writeln!(self.out, "{no_l}:");
+                    let none_v = self.emit_alloc_enum(*opt_enum_id, OPTION_TAG_NONE, None);
+                    let _ = writeln!(self.out, "  store ptr {none_v}, ptr {res_slot}");
+                    let _ = writeln!(self.out, "  br label %{done_l}");
+                    let _ = writeln!(self.out, "{done_l}:");
+                    let opt_val = self.tmp();
+                    let _ = writeln!(self.out, "  {opt_val} = load ptr, ptr {res_slot}");
+                    let tup = self.emit_pair_struct(
+                        *tuple_sid,
+                        &nv,
+                        IrType::VecPtr,
+                        &opt_val,
+                        IrType::EnumPtr(*opt_enum_id),
+                    );
+                    self.store_local(ir_fn, *dst, &tup);
+                } else {
+                    let ov = self.tmp();
+                    let oh = self.tmp();
+                    let _ = writeln!(self.out, "  {ov} = alloca i64, align 8");
+                    let _ = writeln!(self.out, "  {oh} = alloca i32, align 4");
+                    let nv = self.tmp();
+                    let _ = writeln!(
+                        self.out,
+                        "  {nv} = call ptr @gob_vec_pop64(ptr {vp}, ptr {ov}, ptr {oh})"
+                    );
+                    let opt_val = self.emit_pop_option(&ov, &oh, *elem_ty, *opt_enum_id);
+                    let tup = self.emit_pair_struct(
+                        *tuple_sid,
+                        &nv,
+                        IrType::VecPtr,
+                        &opt_val,
+                        IrType::EnumPtr(*opt_enum_id),
+                    );
+                    self.store_local(ir_fn, *dst, &tup);
+                }
+            }
+            IrInst::VecReverse { dst, vec, .. } => {
+                let vp = self.load_local(ir_fn, *vec);
+                let t = self.tmp();
+                let _ = writeln!(self.out, "  {t} = call ptr @gob_vec_reverse(ptr {vp})");
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::VecEnsureUnique {
+                dst,
+                vec,
+                extra_cap,
+                ..
+            } => {
+                let vp = self.load_local(ir_fn, *vec);
+                let ec = self.load_as_i64(ir_fn, *extra_cap);
+                let t = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {t} = call ptr @gob_vec_ensure_unique(ptr {vp}, i64 {ec})"
+                );
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::VecSwap { dst, vec, i, j, .. } => {
+                let vp = self.load_local(ir_fn, *vec);
+                let iv = self.load_as_i64(ir_fn, *i);
+                let jv = self.load_as_i64(ir_fn, *j);
+                let t = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {t} = call ptr @gob_vec_swap(ptr {vp}, i64 {iv}, i64 {jv})"
+                );
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::VecAppend {
+                dst,
+                xs,
+                ys,
+                elem_ty,
+            } => {
+                let xp = self.load_local(ir_fn, *xs);
+                let yp = self.load_local(ir_fn, *ys);
+                let is_rc = i32::from(
+                    is_rc_or_inline_array(*elem_ty)
+                        && gobln_ir::is_inline_pod_struct(&self.ir.structs, *elem_ty).is_none(),
+                );
+                let t = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {t} = call ptr @gob_vec_append(ptr {xp}, ptr {yp}, i32 {is_rc})"
+                );
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::VecTruncate {
+                dst, vec, new_len, ..
+            } => {
+                let vp = self.load_local(ir_fn, *vec);
+                let nl = self.load_as_i64(ir_fn, *new_len);
+                let t = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {t} = call ptr @gob_vec_truncate(ptr {vp}, i64 {nl})"
+                );
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::VecDropElems { vec, elem_kind } => {
+                let vp = self.load_local(ir_fn, *vec);
+                let _ = writeln!(
+                    self.out,
+                    "  call void @gob_vec_drop_elems(ptr {vp}, i32 {})",
+                    rc_kind_code(*elem_kind)
+                );
+            }
+
+            // ===== Slice[T] =====
+            IrInst::SliceFromVec {
+                dst,
+                vec,
+                start,
+                end,
+            } => {
+                let vp = self.load_local(ir_fn, *vec);
+                let sv = self.load_as_i64(ir_fn, *start);
+                let ev = self.load_as_i64(ir_fn, *end);
+                let t = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {t} = call ptr @gob_slice_from_vec(ptr {vp}, i64 {sv}, i64 {ev})"
+                );
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::SliceFromSlice {
+                dst,
+                slice,
+                start,
+                end,
+            } => {
+                let sp = self.load_local(ir_fn, *slice);
+                let sv = self.load_as_i64(ir_fn, *start);
+                let ev = self.load_as_i64(ir_fn, *end);
+                let t = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {t} = call ptr @gob_slice_from_slice(ptr {sp}, i64 {sv}, i64 {ev})"
+                );
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::SliceLen { dst, slice } => {
+                let sp = self.load_local(ir_fn, *slice);
+                let t = self.tmp();
+                let _ = writeln!(self.out, "  {t} = call i64 @gob_slice_len(ptr {sp})");
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::SliceGetRaw {
+                dst,
+                slice,
+                index,
+                elem_ty,
+                ..
+            } => {
+                let sp = self.load_local(ir_fn, *slice);
+                let idx = self.load_as_i64(ir_fn, *index);
+                if let Some(pod_sid) = gobln_ir::is_inline_pod_struct(&self.ir.structs, *elem_ty) {
+                    let pod = gobln_ir::pod_vec_elem_layout(
+                        &self.ir.structs,
+                        pod_sid,
+                        gobln_ir::PodTarget::Native64,
+                    )
+                    .expect("pod layout");
+                    let nl = self.layouts.structs[pod_sid.0 as usize].clone();
+                    let sl = self.ir.structs[pod_sid.0 as usize].clone();
+                    let len_p = self.tmp();
+                    let len = self.tmp();
+                    let oob = self.tmp();
+                    let l_trap = self.tmp();
+                    let l_ok = self.tmp();
+                    let (trap_l, ok_l) = (&l_trap[1..], &l_ok[1..]);
+                    let _ = writeln!(self.out, "  {len_p} = getelementptr i8, ptr {sp}, i64 24");
+                    let _ = writeln!(self.out, "  {len} = load i64, ptr {len_p}, align 8");
+                    let _ = writeln!(self.out, "  {oob} = icmp uge i64 {idx}, {len}");
+                    let _ = writeln!(self.out, "  br i1 {oob}, label %{trap_l}, label %{ok_l}");
+                    let _ = writeln!(self.out, "{trap_l}:");
+                    let _ = writeln!(self.out, "  call void @llvm.trap()");
+                    let _ = writeln!(self.out, "  unreachable");
+                    let _ = writeln!(self.out, "{ok_l}:");
+                    let dp = self.tmp();
+                    let data = self.tmp();
+                    let off = self.tmp();
+                    let ep = self.tmp();
+                    let _ = writeln!(self.out, "  {dp} = getelementptr i8, ptr {sp}, i64 16");
+                    let _ = writeln!(self.out, "  {data} = load ptr, ptr {dp}, align 8");
+                    let _ = writeln!(self.out, "  {off} = mul i64 {idx}, {}", pod.stride);
+                    let _ = writeln!(self.out, "  {ep} = getelementptr i8, ptr {data}, i64 {off}");
+                    let p = self.tmp();
+                    let sz_p = self.tmp();
+                    let payload_p = self.tmp();
+                    let _ = writeln!(
+                        self.out,
+                        "  {p} = call noalias ptr @gob_alloc_uninit(i64 {})",
+                        nl.total_size
+                    );
+                    let _ = writeln!(self.out, "  store i64 1, ptr {p}");
+                    let _ = writeln!(self.out, "  {sz_p} = getelementptr i8, ptr {p}, i64 8");
+                    let _ = writeln!(self.out, "  store i64 {}, ptr {sz_p}", nl.total_size);
+                    let _ = writeln!(
+                        self.out,
+                        "  {payload_p} = getelementptr i8, ptr {p}, i64 16"
+                    );
+                    for (fi, f) in sl.fields.iter().enumerate() {
+                        let fv = self.load_mem_at(&ep, pod.field_offsets[fi] as u64, f.ty);
+                        self.store_mem_at(&payload_p, pod.field_offsets[fi] as u64, f.ty, &fv);
+                    }
+                    self.store_local(ir_fn, *dst, &p);
+                } else {
+                    let raw = self.tmp();
+                    let _ = writeln!(
+                        self.out,
+                        "  {raw} = call i64 @gob_slice_get_raw(ptr {sp}, i64 {idx})"
+                    );
+                    let v = self.unpack_from_i64(&raw, *elem_ty);
+                    self.store_local(ir_fn, *dst, &v);
+                }
+            }
+            IrInst::SliceGetOpt {
+                dst,
+                slice,
+                index,
+                elem_ty,
+                opt_enum_id,
+                ..
+            } => {
+                let sp = self.load_local(ir_fn, *slice);
+                let idx = self.load_as_i64(ir_fn, *index);
+                let len = self.tmp();
+                let ge0 = self.tmp();
+                let ltl = self.tmp();
+                let inb = self.tmp();
+                let _ = writeln!(self.out, "  {len} = call i64 @gob_slice_len(ptr {sp})");
+                let _ = writeln!(self.out, "  {ge0} = icmp sge i64 {idx}, 0");
+                let _ = writeln!(self.out, "  {ltl} = icmp slt i64 {idx}, {len}");
+                let _ = writeln!(self.out, "  {inb} = and i1 {ge0}, {ltl}");
+                let ok_lbl = self.tmp();
+                let no_lbl = self.tmp();
+                let done_lbl = self.tmp();
+                let (ok_l, no_l, done_l) = (&ok_lbl[1..], &no_lbl[1..], &done_lbl[1..]);
+                let _ = writeln!(self.out, "  br i1 {inb}, label %{ok_l}, label %{no_l}");
+                let _ = writeln!(self.out, "{ok_l}:");
+                let ev = if let Some(pod_sid) =
+                    gobln_ir::is_inline_pod_struct(&self.ir.structs, *elem_ty)
+                {
+                    let pod = gobln_ir::pod_vec_elem_layout(
+                        &self.ir.structs,
+                        pod_sid,
+                        gobln_ir::PodTarget::Native64,
+                    )
+                    .expect("pod layout");
+                    let nl = self.layouts.structs[pod_sid.0 as usize].clone();
+                    let sl = self.ir.structs[pod_sid.0 as usize].clone();
+                    let dp = self.tmp();
+                    let data = self.tmp();
+                    let off = self.tmp();
+                    let ep = self.tmp();
+                    let _ = writeln!(self.out, "  {dp} = getelementptr i8, ptr {sp}, i64 16");
+                    let _ = writeln!(self.out, "  {data} = load ptr, ptr {dp}, align 8");
+                    let _ = writeln!(self.out, "  {off} = mul i64 {idx}, {}", pod.stride);
+                    let _ = writeln!(self.out, "  {ep} = getelementptr i8, ptr {data}, i64 {off}");
+                    let p = self.tmp();
+                    let sz_p = self.tmp();
+                    let payload_p = self.tmp();
+                    let _ = writeln!(
+                        self.out,
+                        "  {p} = call noalias ptr @gob_alloc_uninit(i64 {})",
+                        nl.total_size
+                    );
+                    let _ = writeln!(self.out, "  store i64 1, ptr {p}");
+                    let _ = writeln!(self.out, "  {sz_p} = getelementptr i8, ptr {p}, i64 8");
+                    let _ = writeln!(self.out, "  store i64 {}, ptr {sz_p}", nl.total_size);
+                    let _ = writeln!(
+                        self.out,
+                        "  {payload_p} = getelementptr i8, ptr {p}, i64 16"
+                    );
+                    for (fi, f) in sl.fields.iter().enumerate() {
+                        let fv = self.load_mem_at(&ep, pod.field_offsets[fi] as u64, f.ty);
+                        self.store_mem_at(&payload_p, pod.field_offsets[fi] as u64, f.ty, &fv);
+                    }
+                    p
+                } else {
+                    let raw = self.tmp();
+                    let _ = writeln!(
+                        self.out,
+                        "  {raw} = call i64 @gob_slice_get_raw(ptr {sp}, i64 {idx})"
+                    );
+                    let ev = self.unpack_from_i64(&raw, *elem_ty);
+                    if is_rc_or_inline_array(*elem_ty) {
+                        let _ = writeln!(self.out, "  call void @gob_rc_inc(ptr {ev})");
+                    }
+                    ev
+                };
+                let some_v =
+                    self.emit_alloc_enum(*opt_enum_id, OPTION_TAG_SOME, Some((&ev, *elem_ty)));
+                self.store_local(ir_fn, *dst, &some_v);
+                let _ = writeln!(self.out, "  br label %{done_l}");
+                let _ = writeln!(self.out, "{no_l}:");
+                let none_v = self.emit_alloc_enum(*opt_enum_id, OPTION_TAG_NONE, None);
+                self.store_local(ir_fn, *dst, &none_v);
+                let _ = writeln!(self.out, "  br label %{done_l}");
+                let _ = writeln!(self.out, "{done_l}:");
+            }
+            IrInst::SliceToVec {
+                dst,
+                slice,
+                elem_ty,
+            } => {
+                let sp = self.load_local(ir_fn, *slice);
+                let is_rc = i32::from(
+                    is_rc_or_inline_array(*elem_ty)
+                        && gobln_ir::is_inline_pod_struct(&self.ir.structs, *elem_ty).is_none(),
+                );
+                let t = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {t} = call ptr @gob_slice_to_vec(ptr {sp}, i32 {is_rc})"
+                );
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::SliceViewAlloc { dst } => {
+                let stk = format!("%slice_stk_{}", dst.0);
+                let _ = writeln!(self.out, "  store i64 -1, ptr {stk}, align 8");
+                self.store_local(ir_fn, *dst, &stk);
+            }
+            IrInst::SliceViewSet {
+                view,
+                src,
+                start,
+                len,
+                from_slice,
+            } => {
+                let vp = self.load_local(ir_fn, *view);
+                let sp = self.load_local(ir_fn, *src);
+                let sv = self.load_as_i64(ir_fn, *start);
+                let lv = self.load_as_i64(ir_fn, *len);
+                let fs = i32::from(*from_slice);
+                let _ = writeln!(
+                    self.out,
+                    "  call void @gob_slice_view_set(ptr {vp}, ptr {sp}, i64 {sv}, i64 {lv}, i32 {fs})"
+                );
+            }
+
+            // ===== Deque[T] =====
+            IrInst::DequeNew { dst, elem_ty } => {
+                let esz = native_vec_elem_meta(
+                    *elem_ty,
+                    &self.ir.structs,
+                    &self.ir.enums,
+                    &self.ir.inline_arrays,
+                );
+                let t = self.tmp();
+                let _ = writeln!(self.out, "  {t} = call ptr @gob_deque_new(i64 {esz})");
+                match elem_ty {
+                    IrType::StructPtr(sid)
+                        if !self.ir.structs[sid.0 as usize].is_closure_env
+                            && self.struct_has_rc_fields(*sid) =>
+                    {
+                        let _ = writeln!(
+                            self.out,
+                            "  call void @gob_deque_set_drop_fn(ptr {t}, ptr @__gob_drop_struct_{})",
+                            sid.0
+                        );
+                    }
+                    IrType::EnumPtr(eid) if self.enum_has_rc_payloads(*eid) => {
+                        let _ = writeln!(
+                            self.out,
+                            "  call void @gob_deque_set_drop_fn(ptr {t}, ptr @__gob_drop_enum_{})",
+                            eid.0
+                        );
+                    }
+                    IrType::InlineArray(aid)
+                        if gobln_ir::inline_array_elem_needs_drop(*aid, &self.ir.inline_arrays) =>
+                    {
+                        let _ = writeln!(
+                            self.out,
+                            "  call void @gob_deque_set_drop_fn(ptr {t}, ptr @__gob_drop_array_{})",
+                            aid.0
+                        );
+                    }
+                    _ => {}
+                }
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::DequeLen { dst, deque } => {
+                let dp = self.load_local(ir_fn, *deque);
+                let t = self.tmp();
+                let _ = writeln!(self.out, "  {t} = call i64 @gob_deque_len(ptr {dp})");
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::DequePush {
+                dst,
+                deque,
+                val,
+                elem_ty,
+                front,
+            } => {
+                let dp = self.load_local(ir_fn, *deque);
+                let vv = self.load_local(ir_fn, *val);
+                let p = self.pack_to_i64(&vv, *elem_ty);
+                let f_flag = i32::from(*front);
+                let t = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {t} = call ptr @gob_deque_push64(ptr {dp}, i64 {p}, i32 {f_flag})"
+                );
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::DequePop {
+                dst,
+                deque,
+                elem_ty,
+                front,
+                tuple_sid,
+                opt_enum_id,
+            } => {
+                let dp = self.load_local(ir_fn, *deque);
+                let ov = self.tmp();
+                let oh = self.tmp();
+                let _ = writeln!(self.out, "  {ov} = alloca i64, align 8");
+                let _ = writeln!(self.out, "  {oh} = alloca i32, align 4");
+                let f_flag = i32::from(*front);
+                let nd = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {nd} = call ptr @gob_deque_pop64(ptr {dp}, i32 {f_flag}, ptr {ov}, ptr {oh})"
+                );
+                let opt_val = self.emit_pop_option(&ov, &oh, *elem_ty, *opt_enum_id);
+                let tup = self.emit_pair_struct(
+                    *tuple_sid,
+                    &nd,
+                    IrType::DequePtr,
+                    &opt_val,
+                    IrType::EnumPtr(*opt_enum_id),
+                );
+                self.store_local(ir_fn, *dst, &tup);
+            }
+            IrInst::DequeGetRaw {
+                dst,
+                deque,
+                index,
+                elem_ty,
+                ..
+            } => {
+                let dp = self.load_local(ir_fn, *deque);
+                let idx = self.load_as_i64(ir_fn, *index);
+                let raw = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {raw} = call i64 @gob_deque_get_raw(ptr {dp}, i64 {idx})"
+                );
+                let ev = self.unpack_from_i64(&raw, *elem_ty);
+                self.store_local(ir_fn, *dst, &ev);
+            }
+            IrInst::DequeGetOpt {
+                dst,
+                deque,
+                index,
+                elem_ty,
+                opt_enum_id,
+                ..
+            } => {
+                let dp = self.load_local(ir_fn, *deque);
+                let idx = self.load_as_i64(ir_fn, *index);
+                let len = self.tmp();
+                let ge0 = self.tmp();
+                let ltl = self.tmp();
+                let inb = self.tmp();
+                let _ = writeln!(self.out, "  {len} = call i64 @gob_deque_len(ptr {dp})");
+                let _ = writeln!(self.out, "  {ge0} = icmp sge i64 {idx}, 0");
+                let _ = writeln!(self.out, "  {ltl} = icmp slt i64 {idx}, {len}");
+                let _ = writeln!(self.out, "  {inb} = and i1 {ge0}, {ltl}");
+                let ok_lbl = self.tmp();
+                let no_lbl = self.tmp();
+                let done_lbl = self.tmp();
+                let (ok_l, no_l, done_l) = (&ok_lbl[1..], &no_lbl[1..], &done_lbl[1..]);
+                let _ = writeln!(self.out, "  br i1 {inb}, label %{ok_l}, label %{no_l}");
+                let _ = writeln!(self.out, "{ok_l}:");
+                let raw = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {raw} = call i64 @gob_deque_get_raw(ptr {dp}, i64 {idx})"
+                );
+                let ev = self.unpack_from_i64(&raw, *elem_ty);
+                if is_rc_or_inline_array(*elem_ty) {
+                    let _ = writeln!(self.out, "  call void @gob_rc_inc(ptr {ev})");
+                }
+                let some_v =
+                    self.emit_alloc_enum(*opt_enum_id, OPTION_TAG_SOME, Some((&ev, *elem_ty)));
+                self.store_local(ir_fn, *dst, &some_v);
+                let _ = writeln!(self.out, "  br label %{done_l}");
+                let _ = writeln!(self.out, "{no_l}:");
+                let none_v = self.emit_alloc_enum(*opt_enum_id, OPTION_TAG_NONE, None);
+                self.store_local(ir_fn, *dst, &none_v);
+                let _ = writeln!(self.out, "  br label %{done_l}");
+                let _ = writeln!(self.out, "{done_l}:");
+            }
+
+            // ===== Map[K, V] / Set[T] =====
+            IrInst::MapNew {
+                dst,
+                key_is_str,
+                key_ty,
+                val_ty,
+                hash_fn,
+                eq_fn,
+            } => {
+                let (kk, hf_i64, ef_i64) = if let (Some(hf), Some(ef)) = (hash_fn, eq_fn) {
+                    let hname = self.thunk_names[&(*hf, true)].clone();
+                    let ename = self.thunk_names[&(*ef, true)].clone();
+                    let ht = self.tmp();
+                    let et = self.tmp();
+                    let _ = writeln!(self.out, "  {ht} = ptrtoint ptr {hname} to i64");
+                    let _ = writeln!(self.out, "  {et} = ptrtoint ptr {ename} to i64");
+                    (2i64, ht, et)
+                } else if *key_is_str {
+                    (1i64, "0".to_string(), "0".to_string())
+                } else {
+                    (0i64, "0".to_string(), "0".to_string())
+                };
+                let (k_tag, k_drop) = self.native_map_rc_tag_and_drop(*key_ty);
+                let (v_tag, v_drop) = self.native_map_rc_tag_and_drop(*val_ty);
+                let kk_meta = kk | (k_tag << 8) | (v_tag << 16);
+                let t = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {t} = call ptr @gob_map_new(i64 {kk_meta}, i64 {hf_i64}, i64 {ef_i64})"
+                );
+                if k_drop != "null" || v_drop != "null" {
+                    let _ = writeln!(
+                        self.out,
+                        "  call void @gob_map_set_drop_fns(ptr {t}, ptr {k_drop}, ptr {v_drop})"
+                    );
+                }
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::MapLen { dst, map } => {
+                let mp = self.load_local(ir_fn, *map);
+                let t = self.tmp();
+                let _ = writeln!(self.out, "  {t} = call i64 @gob_map_len(ptr {mp})");
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::MapInsert {
+                dst,
+                map,
+                key,
+                val,
+                key_ty,
+                val_ty,
+            } => {
+                let mp = self.load_local(ir_fn, *map);
+                let kv = self.load_local(ir_fn, *key);
+                let kp = self.pack_to_i64(&kv, *key_ty);
+                let vp = if *val_ty == IrType::Unit {
+                    "0".to_string()
+                } else {
+                    let vv = self.load_local(ir_fn, *val);
+                    self.pack_to_i64(&vv, *val_ty)
+                };
+                let t = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {t} = call ptr @gob_map_insert(ptr {mp}, i64 {kp}, i64 {vp})"
+                );
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::MapGet {
+                dst,
+                map,
+                key,
+                key_ty,
+                val_ty,
+                opt_enum_id,
+            } => {
+                let mp = self.load_local(ir_fn, *map);
+                let kv = self.load_local(ir_fn, *key);
+                let kp = self.pack_to_i64(&kv, *key_ty);
+                let slot = self.tmp();
+                let found = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {slot} = call i64 @gob_map_find_slot(ptr {mp}, i64 {kp})"
+                );
+                let _ = writeln!(self.out, "  {found} = icmp sge i64 {slot}, 0");
+                let ok_lbl = self.tmp();
+                let no_lbl = self.tmp();
+                let done_lbl = self.tmp();
+                let (ok_l, no_l, done_l) = (&ok_lbl[1..], &no_lbl[1..], &done_lbl[1..]);
+                let _ = writeln!(self.out, "  br i1 {found}, label %{ok_l}, label %{no_l}");
+                let _ = writeln!(self.out, "{ok_l}:");
+                let raw = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {raw} = call i64 @gob_map_entry_val(ptr {mp}, i64 {slot})"
+                );
+                let vv = self.unpack_from_i64(&raw, *val_ty);
+                if is_rc_or_inline_array(*val_ty) {
+                    let _ = writeln!(self.out, "  call void @gob_rc_inc(ptr {vv})");
+                }
+                let some_v =
+                    self.emit_alloc_enum(*opt_enum_id, OPTION_TAG_SOME, Some((&vv, *val_ty)));
+                self.store_local(ir_fn, *dst, &some_v);
+                let _ = writeln!(self.out, "  br label %{done_l}");
+                let _ = writeln!(self.out, "{no_l}:");
+                let none_v = self.emit_alloc_enum(*opt_enum_id, OPTION_TAG_NONE, None);
+                self.store_local(ir_fn, *dst, &none_v);
+                let _ = writeln!(self.out, "  br label %{done_l}");
+                let _ = writeln!(self.out, "{done_l}:");
+            }
+            IrInst::MapContains {
+                dst,
+                map,
+                key,
+                key_ty,
+            } => {
+                let mp = self.load_local(ir_fn, *map);
+                let kv = self.load_local(ir_fn, *key);
+                let kp = self.pack_to_i64(&kv, *key_ty);
+                let slot = self.tmp();
+                let c = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {slot} = call i64 @gob_map_find_slot(ptr {mp}, i64 {kp})"
+                );
+                let _ = writeln!(self.out, "  {c} = icmp sge i64 {slot}, 0");
+                self.store_local(ir_fn, *dst, &c);
+            }
+            IrInst::MapRemove {
+                dst,
+                map,
+                key,
+                key_ty,
+            } => {
+                let mp = self.load_local(ir_fn, *map);
+                let kv = self.load_local(ir_fn, *key);
+                let kp = self.pack_to_i64(&kv, *key_ty);
+                let t = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {t} = call ptr @gob_map_remove(ptr {mp}, i64 {kp})"
+                );
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::MapKeys { dst, map, key_ty } => {
+                let mp = self.load_local(ir_fn, *map);
+                let esz = native_vec_elem_meta(
+                    *key_ty,
+                    &self.ir.structs,
+                    &self.ir.enums,
+                    &self.ir.inline_arrays,
+                );
+                let t = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {t} = call ptr @gob_map_keys_or_vals(ptr {mp}, i32 0, i64 {esz})"
+                );
+                self.emit_set_vec_drop_fn(&t, *key_ty);
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::MapValues { dst, map, val_ty } => {
+                let mp = self.load_local(ir_fn, *map);
+                let esz = native_vec_elem_meta(
+                    *val_ty,
+                    &self.ir.structs,
+                    &self.ir.enums,
+                    &self.ir.inline_arrays,
+                );
+                let t = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {t} = call ptr @gob_map_keys_or_vals(ptr {mp}, i32 1, i64 {esz})"
+                );
+                self.emit_set_vec_drop_fn(&t, *val_ty);
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::MapUsedEntries { dst, map } => {
+                let mp = self.load_local(ir_fn, *map);
+                let t = self.tmp();
+                let _ = writeln!(self.out, "  {t} = call i64 @gob_map_used_entries(ptr {mp})");
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::MapEntryLive { dst, map, slot } => {
+                let mp = self.load_local(ir_fn, *map);
+                let sl = self.load_as_i64(ir_fn, *slot);
+                let r = self.tmp();
+                let c = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {r} = call i32 @gob_map_entry_live(ptr {mp}, i64 {sl})"
+                );
+                let _ = writeln!(self.out, "  {c} = icmp ne i32 {r}, 0");
+                self.store_local(ir_fn, *dst, &c);
+            }
+            IrInst::MapEntryKey {
+                dst,
+                map,
+                slot,
+                key_ty,
+            } => {
+                let mp = self.load_local(ir_fn, *map);
+                let sl = self.load_as_i64(ir_fn, *slot);
+                let raw = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {raw} = call i64 @gob_map_entry_key(ptr {mp}, i64 {sl})"
+                );
+                let v = self.unpack_from_i64(&raw, *key_ty);
+                self.store_local(ir_fn, *dst, &v);
+            }
+            IrInst::MapEntryVal {
+                dst,
+                map,
+                slot,
+                val_ty,
+            } => {
+                let mp = self.load_local(ir_fn, *map);
+                let sl = self.load_as_i64(ir_fn, *slot);
+                let raw = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {raw} = call i64 @gob_map_entry_val(ptr {mp}, i64 {sl})"
+                );
+                let v = self.unpack_from_i64(&raw, *val_ty);
+                self.store_local(ir_fn, *dst, &v);
+            }
+
+            // ===== SortedMap[K, V] =====
+            IrInst::SortedMapNew {
+                dst,
+                key_is_str,
+                key_ty,
+                val_ty,
+                cmp_fn,
+            } => {
+                let (kk, cf_i64) = if let Some(cf) = cmp_fn {
+                    let cname = self.thunk_names[&(*cf, true)].clone();
+                    let ct = self.tmp();
+                    let _ = writeln!(self.out, "  {ct} = ptrtoint ptr {cname} to i64");
+                    (2i64, ct)
+                } else if *key_is_str {
+                    (1i64, "0".to_string())
+                } else {
+                    (0i64, "0".to_string())
+                };
+                let (k_tag, k_drop) = self.native_map_rc_tag_and_drop(*key_ty);
+                let (v_tag, v_drop) = self.native_map_rc_tag_and_drop(*val_ty);
+                let kk_meta = kk | (k_tag << 8) | (v_tag << 16);
+                let t = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {t} = call ptr @gob_smap_new(i64 {kk_meta}, i64 {cf_i64})"
+                );
+                if k_drop != "null" || v_drop != "null" {
+                    let _ = writeln!(
+                        self.out,
+                        "  call void @gob_smap_set_drop_fns(ptr {t}, ptr {k_drop}, ptr {v_drop})"
+                    );
+                }
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::SortedMapLen { dst, map } => {
+                let mp = self.load_local(ir_fn, *map);
+                let t = self.tmp();
+                let _ = writeln!(self.out, "  {t} = call i64 @gob_smap_len(ptr {mp})");
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::SortedMapInsert {
+                dst,
+                map,
+                key,
+                val,
+                key_ty,
+                val_ty,
+            } => {
+                let mp = self.load_local(ir_fn, *map);
+                let kv = self.load_local(ir_fn, *key);
+                let kp = self.pack_to_i64(&kv, *key_ty);
+                let vv = self.load_local(ir_fn, *val);
+                let vp = self.pack_to_i64(&vv, *val_ty);
+                let t = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {t} = call ptr @gob_smap_insert(ptr {mp}, i64 {kp}, i64 {vp})"
+                );
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::SortedMapGet {
+                dst,
+                map,
+                key,
+                key_ty,
+                val_ty,
+                opt_enum_id,
+            } => {
+                let mp = self.load_local(ir_fn, *map);
+                let kv = self.load_local(ir_fn, *key);
+                let kp = self.pack_to_i64(&kv, *key_ty);
+                let pos = self.tmp();
+                let found = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {pos} = call i64 @gob_smap_bsearch(ptr {mp}, i64 {kp})"
+                );
+                let _ = writeln!(self.out, "  {found} = icmp sge i64 {pos}, 0");
+                let ok_lbl = self.tmp();
+                let no_lbl = self.tmp();
+                let done_lbl = self.tmp();
+                let (ok_l, no_l, done_l) = (&ok_lbl[1..], &no_lbl[1..], &done_lbl[1..]);
+                let _ = writeln!(self.out, "  br i1 {found}, label %{ok_l}, label %{no_l}");
+                let _ = writeln!(self.out, "{ok_l}:");
+                let raw = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {raw} = call i64 @gob_smap_entry_val(ptr {mp}, i64 {pos})"
+                );
+                let vv = self.unpack_from_i64(&raw, *val_ty);
+                if is_rc_or_inline_array(*val_ty) {
+                    let _ = writeln!(self.out, "  call void @gob_rc_inc(ptr {vv})");
+                }
+                let some_v =
+                    self.emit_alloc_enum(*opt_enum_id, OPTION_TAG_SOME, Some((&vv, *val_ty)));
+                self.store_local(ir_fn, *dst, &some_v);
+                let _ = writeln!(self.out, "  br label %{done_l}");
+                let _ = writeln!(self.out, "{no_l}:");
+                let none_v = self.emit_alloc_enum(*opt_enum_id, OPTION_TAG_NONE, None);
+                self.store_local(ir_fn, *dst, &none_v);
+                let _ = writeln!(self.out, "  br label %{done_l}");
+                let _ = writeln!(self.out, "{done_l}:");
+            }
+            IrInst::SortedMapMinKey {
+                dst,
+                map,
+                key_ty,
+                opt_enum_id,
+            } => {
+                let mp = self.load_local(ir_fn, *map);
+                let len = self.tmp();
+                let has = self.tmp();
+                let _ = writeln!(self.out, "  {len} = call i64 @gob_smap_len(ptr {mp})");
+                let _ = writeln!(self.out, "  {has} = icmp sgt i64 {len}, 0");
+                let ok_lbl = self.tmp();
+                let no_lbl = self.tmp();
+                let done_lbl = self.tmp();
+                let (ok_l, no_l, done_l) = (&ok_lbl[1..], &no_lbl[1..], &done_lbl[1..]);
+                let _ = writeln!(self.out, "  br i1 {has}, label %{ok_l}, label %{no_l}");
+                let _ = writeln!(self.out, "{ok_l}:");
+                let raw = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {raw} = call i64 @gob_smap_entry_key(ptr {mp}, i64 0)"
+                );
+                let kv = self.unpack_from_i64(&raw, *key_ty);
+                if is_rc_or_inline_array(*key_ty) {
+                    let _ = writeln!(self.out, "  call void @gob_rc_inc(ptr {kv})");
+                }
+                let some_v =
+                    self.emit_alloc_enum(*opt_enum_id, OPTION_TAG_SOME, Some((&kv, *key_ty)));
+                self.store_local(ir_fn, *dst, &some_v);
+                let _ = writeln!(self.out, "  br label %{done_l}");
+                let _ = writeln!(self.out, "{no_l}:");
+                let none_v = self.emit_alloc_enum(*opt_enum_id, OPTION_TAG_NONE, None);
+                self.store_local(ir_fn, *dst, &none_v);
+                let _ = writeln!(self.out, "  br label %{done_l}");
+                let _ = writeln!(self.out, "{done_l}:");
+            }
+            IrInst::SortedMapKeys { dst, map, key_ty } => {
+                let mp = self.load_local(ir_fn, *map);
+                let esz = native_vec_elem_meta(
+                    *key_ty,
+                    &self.ir.structs,
+                    &self.ir.enums,
+                    &self.ir.inline_arrays,
+                );
+                let t = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {t} = call ptr @gob_smap_keys(ptr {mp}, i64 {esz})"
+                );
+                self.emit_set_vec_drop_fn(&t, *key_ty);
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::SortedMapEntryKey {
+                dst,
+                map,
+                idx,
+                key_ty,
+            } => {
+                let mp = self.load_local(ir_fn, *map);
+                let i = self.load_as_i64(ir_fn, *idx);
+                let raw = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {raw} = call i64 @gob_smap_entry_key(ptr {mp}, i64 {i})"
+                );
+                let v = self.unpack_from_i64(&raw, *key_ty);
+                self.store_local(ir_fn, *dst, &v);
+            }
+            IrInst::SortedMapEntryVal {
+                dst,
+                map,
+                idx,
+                val_ty,
+            } => {
+                let mp = self.load_local(ir_fn, *map);
+                let i = self.load_as_i64(ir_fn, *idx);
+                let raw = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {raw} = call i64 @gob_smap_entry_val(ptr {mp}, i64 {i})"
+                );
+                let v = self.unpack_from_i64(&raw, *val_ty);
+                self.store_local(ir_fn, *dst, &v);
+            }
+
+            // ===== Heap[T], Grid[T], BitSet =====
+            IrInst::HeapNew { dst, elem_ty } => {
+                // Heap always stores 8-byte slots in Vec layout for uniform I64 comparisons,
+                // while retaining the upper-32-bit RC element tag and optional drop_fn.
+                let meta = native_vec_elem_meta(
+                    *elem_ty,
+                    &self.ir.structs,
+                    &self.ir.enums,
+                    &self.ir.inline_arrays,
+                );
+                let tagged = 8i64 | (meta & !0xFFFF_FFFFi64);
+                let t = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {t} = call ptr @gob_vec_new(i64 {tagged}, i64 8)"
+                );
+                self.emit_set_vec_drop_fn(&t, *elem_ty);
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::HeapLen { dst, heap } => {
+                let hp = self.load_local(ir_fn, *heap);
+                let t = self.emit_vec_len_inline(&hp, false);
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::HeapPush {
+                dst,
+                heap,
+                val,
+                elem_ty,
+            } => {
+                let hp = self.load_local(ir_fn, *heap);
+                let vv = self.load_local(ir_fn, *val);
+                let p = if *elem_ty == IrType::I32 {
+                    let t = self.tmp();
+                    let _ = writeln!(self.out, "  {t} = sext i32 {vv} to i64");
+                    t
+                } else {
+                    self.pack_to_i64(&vv, *elem_ty)
+                };
+                let t = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {t} = call ptr @gob_heap_push(ptr {hp}, i64 {p})"
+                );
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::HeapPeek {
+                dst,
+                heap,
+                elem_ty,
+                opt_enum_id,
+            } => {
+                let hp = self.load_local(ir_fn, *heap);
+                let len = self.emit_vec_len_inline(&hp, false);
+                let has = self.tmp();
+                let _ = writeln!(self.out, "  {has} = icmp sgt i64 {len}, 0");
+                let ok_lbl = self.tmp();
+                let no_lbl = self.tmp();
+                let done_lbl = self.tmp();
+                let (ok_l, no_l, done_l) = (&ok_lbl[1..], &no_lbl[1..], &done_lbl[1..]);
+                let _ = writeln!(self.out, "  br i1 {has}, label %{ok_l}, label %{no_l}");
+                let _ = writeln!(self.out, "{ok_l}:");
+                let raw = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {raw} = call i64 @gob_vec_get_raw(ptr {hp}, i64 0)"
+                );
+                let ev = self.unpack_from_i64(&raw, *elem_ty);
+                if *elem_ty == IrType::FnPtr {
+                    let ep = self.tmp();
+                    let _ = writeln!(self.out, "  {ep} = extractvalue {{ ptr, ptr }} {ev}, 1");
+                    self.emit_inline_rc_inc(&ep);
+                } else if is_rc_or_inline_array(*elem_ty) {
+                    self.emit_inline_rc_inc(&ev);
+                }
+                let some_v =
+                    self.emit_alloc_enum(*opt_enum_id, OPTION_TAG_SOME, Some((&ev, *elem_ty)));
+                self.store_local(ir_fn, *dst, &some_v);
+                let _ = writeln!(self.out, "  br label %{done_l}");
+                let _ = writeln!(self.out, "{no_l}:");
+                let none_v = self.emit_alloc_enum(*opt_enum_id, OPTION_TAG_NONE, None);
+                self.store_local(ir_fn, *dst, &none_v);
+                let _ = writeln!(self.out, "  br label %{done_l}");
+                let _ = writeln!(self.out, "{done_l}:");
+            }
+            IrInst::HeapPop {
+                dst,
+                heap,
+                elem_ty,
+                tuple_sid,
+                opt_enum_id,
+            } => {
+                let hp = self.load_local(ir_fn, *heap);
+                let ov = self.tmp();
+                let oh = self.tmp();
+                let _ = writeln!(self.out, "  {ov} = alloca i64, align 8");
+                let _ = writeln!(self.out, "  {oh} = alloca i32, align 4");
+                let nh = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {nh} = call ptr @gob_heap_pop(ptr {hp}, ptr {ov}, ptr {oh})"
+                );
+                let opt_val = self.emit_pop_option(&ov, &oh, *elem_ty, *opt_enum_id);
+                let tup = self.emit_pair_struct(
+                    *tuple_sid,
+                    &nh,
+                    IrType::HeapPtr,
+                    &opt_val,
+                    IrType::EnumPtr(*opt_enum_id),
+                );
+                self.store_local(ir_fn, *dst, &tup);
+            }
+            IrInst::GridNew {
+                dst,
+                width,
+                height,
+                fill,
+                elem_ty,
+            } => {
+                let w = self.load_as_i64(ir_fn, *width);
+                let h = self.load_as_i64(ir_fn, *height);
+                let fv = self.load_local(ir_fn, *fill);
+                let fp = self.pack_to_i64(&fv, *elem_ty);
+                let base_esz = native_size(*elem_ty).max(4) as i64;
+                // Grid keeps POD structs boxed (never hits Vec[POD] inline-stride paths),
+                // so tag boxed POD structs as Simple RC (tag = 1) instead of tag = 0.
+                let tagged = if gobln_ir::is_inline_pod_struct(&self.ir.structs, *elem_ty).is_some()
+                {
+                    base_esz | ((0i64 + 1) << 32)
+                } else {
+                    let meta = native_vec_elem_meta(
+                        *elem_ty,
+                        &self.ir.structs,
+                        &self.ir.enums,
+                        &self.ir.inline_arrays,
+                    );
+                    base_esz | (meta & !0xFFFF_FFFFi64)
+                };
+                let drop_fn = match *elem_ty {
+                    IrType::StructPtr(sid)
+                        if !self.ir.structs[sid.0 as usize].is_closure_env
+                            && gobln_ir::is_inline_pod_struct(&self.ir.structs, *elem_ty)
+                                .is_none()
+                            && self.struct_has_rc_fields(sid) =>
+                    {
+                        format!("@__gob_drop_struct_{}", sid.0)
+                    }
+                    IrType::EnumPtr(eid) if self.enum_has_rc_payloads(eid) => {
+                        format!("@__gob_drop_enum_{}", eid.0)
+                    }
+                    IrType::InlineArray(aid)
+                        if gobln_ir::inline_array_elem_needs_drop(aid, &self.ir.inline_arrays) =>
+                    {
+                        format!("@__gob_drop_array_{}", aid.0)
+                    }
+                    _ => "null".to_string(),
+                };
+                let t = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {t} = call ptr @gob_grid_new(i64 {w}, i64 {h}, i64 {fp}, i64 {tagged}, ptr {drop_fn})"
+                );
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::GridWidth { dst, grid } => {
+                let gp = self.load_local(ir_fn, *grid);
+                let t = self.tmp();
+                let _ = writeln!(self.out, "  {t} = call i64 @gob_grid_width(ptr {gp})");
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::GridHeight { dst, grid } => {
+                let gp = self.load_local(ir_fn, *grid);
+                let t = self.tmp();
+                let _ = writeln!(self.out, "  {t} = call i64 @gob_grid_height(ptr {gp})");
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::GridGet {
+                dst,
+                grid,
+                x,
+                y,
+                elem_ty,
+                opt_enum_id,
+            } => {
+                let gp = self.load_local(ir_fn, *grid);
+                let xv = self.load_as_i64(ir_fn, *x);
+                let yv = self.load_as_i64(ir_fn, *y);
+                let ov = self.tmp();
+                let _ = writeln!(self.out, "  {ov} = alloca i64, align 8");
+                let ok = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {ok} = call i32 @gob_grid_get(ptr {gp}, i64 {xv}, i64 {yv}, ptr {ov})"
+                );
+                let res_ty = if self.layouts.enums[opt_enum_id.0 as usize].is_unit_only {
+                    "i32"
+                } else {
+                    "ptr"
+                };
+                let res_slot = self.tmp();
+                let _ = writeln!(self.out, "  {res_slot} = alloca {res_ty}, align 8");
+                let cond = self.tmp();
+                let _ = writeln!(self.out, "  {cond} = icmp ne i32 {ok}, 0");
+                let ok_lbl = self.tmp();
+                let no_lbl = self.tmp();
+                let done_lbl = self.tmp();
+                let (ok_l, no_l, done_l) = (&ok_lbl[1..], &no_lbl[1..], &done_lbl[1..]);
+                let _ = writeln!(self.out, "  br i1 {cond}, label %{ok_l}, label %{no_l}");
+                let _ = writeln!(self.out, "{ok_l}:");
+                let raw = self.tmp();
+                let _ = writeln!(self.out, "  {raw} = load i64, ptr {ov}");
+                let ev = self.unpack_from_i64(&raw, *elem_ty);
+                if is_rc_or_inline_array(*elem_ty) {
+                    self.emit_inline_rc_inc(&ev);
+                }
+                let some_v =
+                    self.emit_alloc_enum(*opt_enum_id, OPTION_TAG_SOME, Some((&ev, *elem_ty)));
+                let _ = writeln!(self.out, "  store {res_ty} {some_v}, ptr {res_slot}");
+                let _ = writeln!(self.out, "  br label %{done_l}");
+                let _ = writeln!(self.out, "{no_l}:");
+                let none_v = self.emit_alloc_enum(*opt_enum_id, OPTION_TAG_NONE, None);
+                let _ = writeln!(self.out, "  store {res_ty} {none_v}, ptr {res_slot}");
+                let _ = writeln!(self.out, "  br label %{done_l}");
+                let _ = writeln!(self.out, "{done_l}:");
+                let out = self.tmp();
+                let _ = writeln!(self.out, "  {out} = load {res_ty}, ptr {res_slot}");
+                self.store_local(ir_fn, *dst, &out);
+            }
+            IrInst::GridGetRaw {
+                dst,
+                grid,
+                index,
+                elem_ty,
+            } => {
+                let gp = self.load_local(ir_fn, *grid);
+                let iv = self.load_as_i64(ir_fn, *index);
+                let raw = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {raw} = call i64 @gob_grid_get_raw(ptr {gp}, i64 {iv})"
+                );
+                let unpacked = self.unpack_from_i64(&raw, *elem_ty);
+                self.store_local(ir_fn, *dst, &unpacked);
+            }
+            IrInst::GridSet {
+                dst,
+                grid,
+                x,
+                y,
+                val,
+                elem_ty,
+            } => {
+                let gp = self.load_local(ir_fn, *grid);
+                let xv = self.load_as_i64(ir_fn, *x);
+                let yv = self.load_as_i64(ir_fn, *y);
+                let vv = self.load_local(ir_fn, *val);
+                let vp = self.pack_to_i64(&vv, *elem_ty);
+                let t = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {t} = call ptr @gob_grid_set(ptr {gp}, i64 {xv}, i64 {yv}, i64 {vp})"
+                );
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::BitSetNew { dst } => {
+                let t = self.tmp();
+                let _ = writeln!(self.out, "  {t} = call ptr @gob_bitset_new()");
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::BitSetInsert { dst, bs, bit } => {
+                let bp = self.load_local(ir_fn, *bs);
+                let bv = self.load_as_i64(ir_fn, *bit);
+                let t = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {t} = call ptr @gob_bitset_mutate(ptr {bp}, i64 {bv}, i32 1)"
+                );
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::BitSetRemove { dst, bs, bit } => {
+                let bp = self.load_local(ir_fn, *bs);
+                let bv = self.load_as_i64(ir_fn, *bit);
+                let t = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {t} = call ptr @gob_bitset_mutate(ptr {bp}, i64 {bv}, i32 0)"
+                );
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::BitSetContains { dst, bs, bit } => {
+                let bp = self.load_local(ir_fn, *bs);
+                let bv = self.load_as_i64(ir_fn, *bit);
+                let r = self.tmp();
+                let c = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {r} = call i32 @gob_bitset_contains(ptr {bp}, i64 {bv})"
+                );
+                let _ = writeln!(self.out, "  {c} = icmp ne i32 {r}, 0");
+                self.store_local(ir_fn, *dst, &c);
+            }
+            IrInst::BitSetLen { dst, bs } => {
+                let bp = self.load_local(ir_fn, *bs);
+                let t = self.tmp();
+                let _ = writeln!(self.out, "  {t} = call i64 @gob_bitset_len(ptr {bp})");
+                self.store_local(ir_fn, *dst, &t);
+            }
+
+            // ===== Perceus / FBIP Precise Reference Counting =====
+            IrInst::RcInc { ptr } => {
+                if stack_promotable.contains_key(ptr) {
+                    return; // Stack-promoted SROA object needs zero RC ops!
+                }
+                let p = self.load_local(ir_fn, *ptr);
+                if ir_fn.locals[ptr.0 as usize] == IrType::FnPtr {
+                    let ep = self.tmp();
+                    let _ = writeln!(self.out, "  {ep} = extractvalue {{ ptr, ptr }} {p}, 1");
+                    self.emit_inline_rc_inc(&ep);
+                } else {
+                    self.emit_inline_rc_inc(&p);
+                }
+            }
+            IrInst::RcDec { ptr, kind } => {
+                if stack_promotable.contains_key(ptr) {
+                    return; // Stack-promoted SROA object needs zero RC ops!
+                }
+                let p = self.load_local(ir_fn, *ptr);
+                let ty = ir_fn.locals[ptr.0 as usize];
+                if ty == IrType::FnPtr {
+                    let ep = self.tmp();
+                    let _ = writeln!(self.out, "  {ep} = extractvalue {{ ptr, ptr }} {p}, 1");
+                    let slow_call = format!("call void @gob_rc_dec(ptr {ep}, i32 9)");
+                    self.emit_inline_rc_dec_with_slow(&ep, &slow_call);
+                } else if let IrType::StructPtr(sid) = ty
+                    && self.ir.structs[sid.0 as usize].is_closure_env
+                {
+                    let slow_call = format!("call void @gob_rc_dec(ptr {p}, i32 9)");
+                    self.emit_inline_rc_dec_with_slow(&p, &slow_call);
+                } else if let IrType::StructPtr(sid) = ty
+                    && self.struct_has_rc_fields(sid)
+                {
+                    let slow_call = format!("call void @__gob_drop_struct_{}(ptr {p})", sid.0);
+                    self.emit_inline_rc_dec_with_slow(&p, &slow_call);
+                } else if let IrType::EnumPtr(eid) = ty
+                    && self.enum_has_rc_payloads(eid)
+                {
+                    let slow_call = format!("call void @__gob_drop_enum_{}(ptr {p})", eid.0);
+                    self.emit_inline_rc_dec_with_slow(&p, &slow_call);
+                } else if let IrType::InlineArray(aid) = ty {
+                    if gobln_ir::inline_array_elem_needs_drop(aid, &self.ir.inline_arrays) {
+                        let slow_call = format!("call void @__gob_drop_array_{}(ptr {p})", aid.0);
+                        self.emit_inline_rc_dec_with_slow(&p, &slow_call);
+                    } else {
+                        let _ = self.emit_inline_rc_dec_simple(&p);
+                    }
+                } else {
+                    let k = rc_kind_code(*kind);
+                    if k == 0 {
+                        let _ = self.emit_inline_rc_dec_simple(&p);
+                    } else {
+                        let slow_call = format!("call void @gob_rc_dec(ptr {p}, i32 {k})");
+                        self.emit_inline_rc_dec_with_slow(&p, &slow_call);
+                    }
+                }
+            }
+            IrInst::RcIsUnique { dst, ptr } => {
+                let p = self.load_local(ir_fn, *ptr);
+                let rc = self.tmp();
+                let c = self.tmp();
+                let _ = writeln!(self.out, "  {rc} = load i64, ptr {p}");
+                let _ = writeln!(self.out, "  {c} = icmp eq i64 {rc}, 1");
+                self.store_local(ir_fn, *dst, &c);
+            }
+
+            // ===== Tier 2 Fat Closures =====
+            IrInst::FnMake { dst, func } => {
+                let thunk = self.closure_thunk_names[func].clone();
+                let t = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {t} = insertvalue {{ ptr, ptr }} zeroinitializer, ptr {thunk}, 0"
+                );
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::ClosureMake { dst, func, env } => {
+                let sym = self.fn_sym(*func);
+                let ep = self.load_local(ir_fn, *env);
+                let t1 = self.tmp();
+                let t2 = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {t1} = insertvalue {{ ptr, ptr }} undef, ptr {sym}, 0"
+                );
+                let _ = writeln!(
+                    self.out,
+                    "  {t2} = insertvalue {{ ptr, ptr }} {t1}, ptr {ep}, 1"
+                );
+                self.store_local(ir_fn, *dst, &t2);
+            }
+            IrInst::CallIndirect {
+                dst,
+                callee,
+                args,
+                arg_tys,
+                ret_ty,
+            } => {
+                let cal = self.load_local(ir_fn, *callee);
+                let code = self.tmp();
+                let env = self.tmp();
+                let _ = writeln!(self.out, "  {code} = extractvalue {{ ptr, ptr }} {cal}, 0");
+                let _ = writeln!(self.out, "  {env} = extractvalue {{ ptr, ptr }} {cal}, 1");
+                let mut call_args = vec![format!("ptr {env}")];
+                for (&a, &aty) in args.iter().zip(arg_tys.iter()) {
+                    if aty == IrType::Unit {
+                        continue;
+                    }
+                    let av = self.load_local(ir_fn, a);
+                    call_args.push(format!("{} {av}", llvm_ty(aty)));
+                }
+                let rt = llvm_ty(*ret_ty);
+                if let Some(d) = dst
+                    && *ret_ty != IrType::Unit
+                {
+                    let res = self.tmp();
+                    let _ = writeln!(
+                        self.out,
+                        "  {res} = call {rt} {code}({})",
+                        call_args.join(", ")
+                    );
+                    self.store_local(ir_fn, *d, &res);
+                } else {
+                    let _ = writeln!(self.out, "  call {rt} {code}({})", call_args.join(", "));
+                }
+            }
+
+            // ===== Direct Function Call =====
+            IrInst::Call { dst, func, args } => {
+                let target = &self.ir.functions[func.0 as usize];
+                let callee = self.fn_sym(*func);
+                let mut call_args = Vec::new();
+                for &a in args {
+                    let aty = ir_fn.locals[a.0 as usize];
+                    if aty == IrType::Unit {
+                        continue;
+                    }
+                    let av = self.load_local(ir_fn, a);
+                    call_args.push(format!("{} {av}", llvm_ty(aty)));
+                }
+                let rty = llvm_ty(target.ret_type);
+                if target.ret_type == IrType::Unit {
+                    let _ = writeln!(self.out, "  call void {callee}({})", call_args.join(", "));
+                } else {
+                    let t = self.tmp();
+                    let _ = writeln!(
+                        self.out,
+                        "  {t} = call {rty} {callee}({})",
+                        call_args.join(", ")
+                    );
+                    if let Some(d) = dst {
+                        self.store_local(ir_fn, *d, &t);
+                    }
+                }
+            }
+            IrInst::CallMulti { dsts, func, args } => {
+                let target = &self.ir.functions[func.0 as usize];
+                let [t0, t1] = target
+                    .ret_multi_types(&self.ir.structs)
+                    .expect("CallMulti target must have ret_multi");
+                let callee = self.fn_sym(*func);
+                let mut call_args = Vec::new();
+                for &a in args {
+                    let aty = ir_fn.locals[a.0 as usize];
+                    if aty == IrType::Unit {
+                        continue;
+                    }
+                    let av = self.load_local(ir_fn, a);
+                    call_args.push(format!("{} {av}", llvm_ty(aty)));
+                }
+                let rty = format!("{{ {}, {} }}", llvm_ty(t0), llvm_ty(t1));
+                let t = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {t} = call {rty} {callee}({})",
+                    call_args.join(", ")
+                );
+                let e0 = self.tmp();
+                let _ = writeln!(self.out, "  {e0} = extractvalue {rty} {t}, 0");
+                self.store_local(ir_fn, dsts[0], &e0);
+                let e1 = self.tmp();
+                let _ = writeln!(self.out, "  {e1} = extractvalue {rty} {t}, 1");
+                self.store_local(ir_fn, dsts[1], &e1);
+            }
+
+            // ===== Algebraic Effect Dictionaries =====
+            // Layout: [rc(+0), n_ops(+8), env_ptr(+16), env_drop_fn(+24), op_0(+32), ...]
+            IrInst::EffectDictNew {
+                dst,
+                env_ptr,
+                op_funcs,
+            } => {
+                let total_size = 32 + 8 * op_funcs.len() as u64;
+                let p = self.tmp();
+                let _ = writeln!(self.out, "  {p} = call ptr @gob_alloc(i64 {total_size})");
+                let _ = writeln!(self.out, "  store i64 1, ptr {p}");
+                let np = self.tmp();
+                let _ = writeln!(self.out, "  {np} = getelementptr i8, ptr {p}, i64 8");
+                let _ = writeln!(self.out, "  store i64 {}, ptr {np}", op_funcs.len());
+                let ep_slot = self.tmp();
+                let _ = writeln!(self.out, "  {ep_slot} = getelementptr i8, ptr {p}, i64 16");
+                let df_slot = self.tmp();
+                let _ = writeln!(self.out, "  {df_slot} = getelementptr i8, ptr {p}, i64 24");
+                if let Some(ep) = env_ptr {
+                    let ep_ty = ir_fn.locals[ep.0 as usize];
+                    debug_assert!(
+                        matches!(ep_ty, IrType::StructPtr(sid) if !self.ir.structs[sid.0 as usize].is_closure_env),
+                        "EffectDictNew env_ptr must be a non-closure-env StructPtr, found {ep_ty:?}"
+                    );
+                    let ev = self.load_local(ir_fn, *ep);
+                    let _ = writeln!(self.out, "  store ptr {ev}, ptr {ep_slot}");
+                    if let IrType::StructPtr(sid) = ep_ty
+                        && !self.ir.structs[sid.0 as usize].is_closure_env
+                        && self.struct_has_rc_fields(sid)
+                    {
+                        let _ = writeln!(
+                            self.out,
+                            "  store ptr @__gob_drop_struct_{}, ptr {df_slot}",
+                            sid.0
+                        );
+                    } else {
+                        let _ = writeln!(self.out, "  store ptr null, ptr {df_slot}");
+                    }
+                } else {
+                    let _ = writeln!(self.out, "  store ptr null, ptr {ep_slot}");
+                    let _ = writeln!(self.out, "  store ptr null, ptr {df_slot}");
+                }
+                for (i, &of) in op_funcs.iter().enumerate() {
+                    let tname = self.thunk_names[&(of, false)].clone();
+                    let sp = self.tmp();
+                    let _ = writeln!(
+                        self.out,
+                        "  {sp} = getelementptr i8, ptr {p}, i64 {}",
+                        32 + 8 * i as u64
+                    );
+                    let _ = writeln!(self.out, "  store ptr {tname}, ptr {sp}");
+                }
+                self.store_local(ir_fn, *dst, &p);
+            }
+            IrInst::EffectCall {
+                dst,
+                dict,
+                op_idx,
+                args,
+                arg_tys,
+                ret_ty,
+            } => {
+                let dp = self.load_local(ir_fn, *dict);
+                let ep_slot = self.tmp();
+                let ep_ptr = self.tmp();
+                let ep_i64 = self.tmp();
+                let _ = writeln!(self.out, "  {ep_slot} = getelementptr i8, ptr {dp}, i64 16");
+                let _ = writeln!(self.out, "  {ep_ptr} = load ptr, ptr {ep_slot}");
+                let _ = writeln!(self.out, "  {ep_i64} = ptrtoint ptr {ep_ptr} to i64");
+                let mut call_args = vec![format!("i64 {ep_i64}")];
+                for (&a, &aty) in args.iter().zip(arg_tys.iter()) {
+                    if aty == IrType::Unit {
+                        continue;
+                    }
+                    let av = self.load_local(ir_fn, a);
+                    let p = self.pack_to_i64(&av, aty);
+                    call_args.push(format!("i64 {p}"));
+                }
+                let fp_slot = self.tmp();
+                let fn_ptr = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {fp_slot} = getelementptr i8, ptr {dp}, i64 {}",
+                    32 + 8 * (*op_idx as u64)
+                );
+                let _ = writeln!(self.out, "  {fn_ptr} = load ptr, ptr {fp_slot}");
+                let raw_ret = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {raw_ret} = call i64 {fn_ptr}({})",
+                    call_args.join(", ")
+                );
+                if *ret_ty != IrType::Unit
+                    && let Some(d) = dst
+                {
+                    let u = self.unpack_from_i64(&raw_ret, *ret_ty);
+                    self.store_local(ir_fn, *d, &u);
+                }
+            }
+
+            // ===== Native Direct-Style Host I/O =====
+            IrInst::HostCall {
+                dst,
+                op,
+                args,
+                aux_enum_id,
+                aux_struct_id,
+            } => {
+                self.emit_host_call(ir_fn, *op, args, *dst, *aux_enum_id, *aux_struct_id);
+            }
+
+            // ===== C ABI `extern "C"` Call (with `CRepr` struct conversion) =====
+            IrInst::ExternCall {
+                dst,
+                extern_idx,
+                args,
+            } => {
+                let ef = self.ir.extern_fns[*extern_idx as usize].clone();
+                let mut call_args = Vec::new();
+                let mut ai = 0usize;
+                for &pty in &ef.params {
+                    if pty == IrType::Unit {
+                        continue;
+                    }
+                    let av = self.load_local(ir_fn, args[ai]);
+                    ai += 1;
+                    match pty {
+                        IrType::StructPtr(sid)
+                            if self.layouts.structs[sid.0 as usize].is_c_repr =>
+                        {
+                            let cval = self.pack_gobln_to_crepr(sid, &av);
+                            call_args.push(format!("{} {cval}", Self::crepr_ty_name(sid)));
+                        }
+                        IrType::Bool => {
+                            let b8 = self.tmp();
+                            let _ = writeln!(self.out, "  {b8} = zext i1 {av} to i8");
+                            call_args.push(format!("i8 {b8}"));
+                        }
+                        _ => {
+                            call_args.push(format!("{} {av}", llvm_ty(pty)));
+                        }
+                    }
+                }
+                let ret_c_ty = self.c_abi_ty(ef.ret_type);
+                if ef.ret_type == IrType::Unit {
+                    let _ = writeln!(
+                        self.out,
+                        "  call void @{}({})",
+                        ef.name,
+                        call_args.join(", ")
+                    );
+                } else {
+                    let raw = self.tmp();
+                    let _ = writeln!(
+                        self.out,
+                        "  {raw} = call {ret_c_ty} @{}({})",
+                        ef.name,
+                        call_args.join(", ")
+                    );
+                    if let Some(d) = dst {
+                        match ef.ret_type {
+                            IrType::StructPtr(sid)
+                                if self.layouts.structs[sid.0 as usize].is_c_repr =>
+                            {
+                                let gptr = self.unpack_crepr_to_gobln(sid, &raw);
+                                self.store_local(ir_fn, *d, &gptr);
+                            }
+                            IrType::Bool => {
+                                let b1 = self.tmp();
+                                let _ = writeln!(self.out, "  {b1} = icmp ne i8 {raw}, 0");
+                                self.store_local(ir_fn, *d, &b1);
+                            }
+                            _ => {
+                                self.store_local(ir_fn, *d, &raw);
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ===== Contract Violation Trap =====
+            IrInst::ContractTrap { msg } => {
+                let len = self.ir.strings[msg.0 as usize].len();
+                let bp = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {bp} = getelementptr i8, ptr @.str.{}, i64 16",
+                    msg.0
+                );
+                let _ = writeln!(
+                    self.out,
+                    "  call void @gob_contract_trap(ptr {bp}, i64 {len})"
+                );
+            }
+
+            // ===== Phase 5: C ABI FFI Primitives =====
+            IrInst::FfiStrToCStr { dst, s } => {
+                let sp = self.load_local(ir_fn, *s);
+                let t = self.tmp();
+                let _ = writeln!(self.out, "  {t} = call ptr @gob_ffi_str_to_cstr(ptr {sp})");
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::FfiFreeCStr { ptr } => {
+                let p = self.load_local(ir_fn, *ptr);
+                let _ = writeln!(self.out, "  call void @gob_ffi_free_cstr(ptr {p})");
+            }
+            IrInst::FfiVecDataPtr { dst, vec } => {
+                let vp = self.load_local(ir_fn, *vec);
+                let t = self.tmp();
+                let _ = writeln!(self.out, "  {t} = call ptr @gob_vec_data_ptr(ptr {vp})");
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::FfiOutPtr { dst, elem_ty } => {
+                let sz = match *elem_ty {
+                    IrType::StructPtr(sid) if self.layouts.structs[sid.0 as usize].is_c_repr => {
+                        self.layouts.structs[sid.0 as usize].c_total_size
+                    }
+                    other => native_size(other).max(8),
+                };
+                let buf = self.tmp();
+                let _ = writeln!(self.out, "  {buf} = alloca [{sz} x i8], align 16");
+                let _ = writeln!(
+                    self.out,
+                    "  call void @llvm.memset.p0.i64(ptr {buf}, i8 0, i64 {sz}, i1 false)"
+                );
+                self.store_local(ir_fn, *dst, &buf);
+            }
+            IrInst::FfiReadOut { dst, buf, elem_ty } => {
+                let bp = self.load_local(ir_fn, *buf);
+                match *elem_ty {
+                    IrType::StructPtr(sid) if self.layouts.structs[sid.0 as usize].is_c_repr => {
+                        let cty = Self::crepr_ty_name(sid);
+                        let cv = self.tmp();
+                        let _ = writeln!(self.out, "  {cv} = load {cty}, ptr {bp}");
+                        let gp = self.unpack_crepr_to_gobln(sid, &cv);
+                        self.store_local(ir_fn, *dst, &gp);
+                    }
+                    IrType::Bool => {
+                        let b8 = self.tmp();
+                        let b1 = self.tmp();
+                        let _ = writeln!(self.out, "  {b8} = load i8, ptr {bp}");
+                        let _ = writeln!(self.out, "  {b1} = icmp ne i8 {b8}, 0");
+                        self.store_local(ir_fn, *dst, &b1);
+                    }
+                    other => {
+                        let v = self.load_mem_at(&bp, 0, other);
+                        self.store_local(ir_fn, *dst, &v);
+                    }
+                }
+            }
+            IrInst::FfiManage {
+                dst,
+                raw_ptr,
+                free_extern_idx,
+            } => {
+                let rp = self.load_local(ir_fn, *raw_ptr);
+                let free_name = self.ir.extern_fns[*free_extern_idx as usize].name.clone();
+                let fp = self.tmp();
+                let t = self.tmp();
+                let _ = writeln!(self.out, "  {fp} = ptrtoint ptr @{free_name} to i64");
+                let _ = writeln!(
+                    self.out,
+                    "  {t} = call ptr @gob_ffi_manage(ptr {rp}, i64 {fp})"
+                );
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::FfiManagedRaw { dst, managed } => {
+                let mp = self.load_local(ir_fn, *managed);
+                let t = self.tmp();
+                let _ = writeln!(self.out, "  {t} = call ptr @gob_ffi_managed_raw(ptr {mp})");
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::FfiPtrIsNull { dst, ptr } => {
+                let p = self.load_local(ir_fn, *ptr);
+                let c = self.tmp();
+                let _ = writeln!(self.out, "  {c} = icmp eq ptr {p}, null");
+                self.store_local(ir_fn, *dst, &c);
+            }
+
+            // ===== Phase 5: Multi-Threaded Structured Concurrency =====
+            IrInst::AsyncAllCall {
+                dst,
+                fn_a,
+                fn_b,
+                ty_a,
+                ty_b,
+                tuple_sid,
+            } => {
+                let wa = self.async0_names[fn_a].clone();
+                let wb = self.async0_names[fn_b].clone();
+                let pa = self.tmp();
+                let pb = self.tmp();
+                let oa = self.tmp();
+                let ob = self.tmp();
+                let _ = writeln!(self.out, "  {pa} = ptrtoint ptr {wa} to i64");
+                let _ = writeln!(self.out, "  {pb} = ptrtoint ptr {wb} to i64");
+                let _ = writeln!(self.out, "  {oa} = alloca i64, align 8");
+                let _ = writeln!(self.out, "  {ob} = alloca i64, align 8");
+                let _ = writeln!(
+                    self.out,
+                    "  call void @gob_async_all(i64 {pa}, i64 {pb}, ptr {oa}, ptr {ob})"
+                );
+                let ra = self.tmp();
+                let rb = self.tmp();
+                let _ = writeln!(self.out, "  {ra} = load i64, ptr {oa}");
+                let _ = writeln!(self.out, "  {rb} = load i64, ptr {ob}");
+                let va = self.unpack_from_i64(&ra, *ty_a);
+                let vb = self.unpack_from_i64(&rb, *ty_b);
+                let tup = self.emit_pair_struct(*tuple_sid, &va, *ty_a, &vb, *ty_b);
+                self.store_local(ir_fn, *dst, &tup);
+            }
+            IrInst::AsyncRaceCall {
+                dst,
+                fn_a,
+                fn_b,
+                ret_ty,
+            } => {
+                let wa = self.async0_names[fn_a].clone();
+                let wb = self.async0_names[fn_b].clone();
+                let pa = self.tmp();
+                let pb = self.tmp();
+                let raw = self.tmp();
+                let _ = writeln!(self.out, "  {pa} = ptrtoint ptr {wa} to i64");
+                let _ = writeln!(self.out, "  {pb} = ptrtoint ptr {wb} to i64");
+                let _ = writeln!(
+                    self.out,
+                    "  {raw} = call i64 @gob_async_race(i64 {pa}, i64 {pb})"
+                );
+                if *ret_ty != IrType::Unit
+                    && let Some(d) = dst
+                {
+                    let u = self.unpack_from_i64(&raw, *ret_ty);
+                    self.store_local(ir_fn, *d, &u);
+                }
+            }
+            IrInst::AsyncOffloadCall {
+                dst,
+                body_fn,
+                env_ptr,
+                ret_ty,
+            } => {
+                let w = self.async1_names[body_fn].clone();
+                let pf = self.tmp();
+                let _ = writeln!(self.out, "  {pf} = ptrtoint ptr {w} to i64");
+                let env_i64 = if let Some(ep) = env_ptr {
+                    let ev = self.load_local(ir_fn, *ep);
+                    self.pack_to_i64(&ev, IrType::RawPtr)
+                } else {
+                    "0".to_string()
+                };
+                let raw = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {raw} = call i64 @gob_async_offload(i64 {pf}, i64 {env_i64})"
+                );
+                if *ret_ty != IrType::Unit
+                    && let Some(d) = dst
+                {
+                    let u = self.unpack_from_i64(&raw, *ret_ty);
+                    self.store_local(ir_fn, *d, &u);
+                }
+            }
+            IrInst::AsyncTimeoutCall {
+                dst,
+                ms,
+                body_fn,
+                env_ptr,
+                inner_ty,
+                opt_enum_id,
+            } => {
+                let w = self.async1_names[body_fn].clone();
+                let pf = self.tmp();
+                let _ = writeln!(self.out, "  {pf} = ptrtoint ptr {w} to i64");
+                let msv = self.load_as_i64(ir_fn, *ms);
+                let env_i64 = if let Some(ep) = env_ptr {
+                    let ev = self.load_local(ir_fn, *ep);
+                    self.pack_to_i64(&ev, IrType::RawPtr)
+                } else {
+                    "0".to_string()
+                };
+                let ov = self.tmp();
+                let oh = self.tmp();
+                let _ = writeln!(self.out, "  {ov} = alloca i64, align 8");
+                let _ = writeln!(self.out, "  {oh} = alloca i32, align 4");
+                let ok = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {ok} = call i32 @gob_async_timeout(i64 {msv}, i64 {pf}, i64 {env_i64}, ptr {ov})"
+                );
+                let _ = writeln!(self.out, "  store i32 {ok}, ptr {oh}");
+                let opt_v = self.emit_pop_option(&ov, &oh, *inner_ty, *opt_enum_id);
+                self.store_local(ir_fn, *dst, &opt_v);
+            }
+
+            // ===== Optional Runtime Feature: Arbitrary-Precision BigInt (`"bigint"`) =====
+            IrInst::BigIntFromI64 { dst, val } => {
+                let v = self.load_local(ir_fn, *val);
+                let t = self.tmp();
+                let _ = writeln!(self.out, "  {t} = call ptr @gob_bigint_from_i64(i64 {v})");
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::BigIntFromU64 { dst, val } => {
+                let v = self.load_local(ir_fn, *val);
+                let t = self.tmp();
+                let _ = writeln!(self.out, "  {t} = call ptr @gob_bigint_from_u64(i64 {v})");
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::BigIntToI64 {
+                dst_ok,
+                dst_val,
+                src,
+            } => {
+                let s = self.load_local(ir_fn, *src);
+                let slot = self.tmp();
+                let _ = writeln!(self.out, "  {slot} = alloca i64, align 8");
+                let _ = writeln!(self.out, "  store i64 0, ptr {slot}");
+                let ok32 = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {ok32} = call i32 @gob_bigint_to_i64(ptr {s}, ptr {slot})"
+                );
+                let ok = self.tmp();
+                let _ = writeln!(self.out, "  {ok} = icmp ne i32 {ok32}, 0");
+                let v = self.tmp();
+                let _ = writeln!(self.out, "  {v} = load i64, ptr {slot}");
+                self.store_local(ir_fn, *dst_ok, &ok);
+                self.store_local(ir_fn, *dst_val, &v);
+            }
+            IrInst::BigIntToU64 {
+                dst_ok,
+                dst_val,
+                src,
+            } => {
+                let s = self.load_local(ir_fn, *src);
+                let slot = self.tmp();
+                let _ = writeln!(self.out, "  {slot} = alloca i64, align 8");
+                let _ = writeln!(self.out, "  store i64 0, ptr {slot}");
+                let ok32 = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {ok32} = call i32 @gob_bigint_to_u64(ptr {s}, ptr {slot})"
+                );
+                let ok = self.tmp();
+                let _ = writeln!(self.out, "  {ok} = icmp ne i32 {ok32}, 0");
+                let v = self.tmp();
+                let _ = writeln!(self.out, "  {v} = load i64, ptr {slot}");
+                self.store_local(ir_fn, *dst_ok, &ok);
+                self.store_local(ir_fn, *dst_val, &v);
+            }
+            IrInst::BigIntToF64 { dst, src } => {
+                let s = self.load_local(ir_fn, *src);
+                let t = self.tmp();
+                let _ = writeln!(self.out, "  {t} = call double @gob_bigint_to_f64(ptr {s})");
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::BigIntUnary { dst, op, src } => {
+                let s = self.load_local(ir_fn, *src);
+                match op {
+                    IrBigIntUnaryOp::Neg => {
+                        let t = self.tmp();
+                        let _ = writeln!(self.out, "  {t} = call ptr @gob_bigint_neg(ptr {s})");
+                        self.store_local(ir_fn, *dst, &t);
+                    }
+                    IrBigIntUnaryOp::Abs => {
+                        let t = self.tmp();
+                        let _ = writeln!(self.out, "  {t} = call ptr @gob_bigint_abs(ptr {s})");
+                        self.store_local(ir_fn, *dst, &t);
+                    }
+                    IrBigIntUnaryOp::BitLen => {
+                        let t = self.tmp();
+                        let _ = writeln!(self.out, "  {t} = call i64 @gob_bigint_bit_len(ptr {s})");
+                        self.store_local(ir_fn, *dst, &t);
+                    }
+                    IrBigIntUnaryOp::Signum => {
+                        let t = self.tmp();
+                        let _ = writeln!(self.out, "  {t} = call i32 @gob_bigint_signum(ptr {s})");
+                        self.store_local(ir_fn, *dst, &t);
+                    }
+                    IrBigIntUnaryOp::IsZero => {
+                        let r = self.tmp();
+                        let b = self.tmp();
+                        let _ = writeln!(self.out, "  {r} = call i32 @gob_bigint_is_zero(ptr {s})");
+                        let _ = writeln!(self.out, "  {b} = icmp ne i32 {r}, 0");
+                        self.store_local(ir_fn, *dst, &b);
+                    }
+                    IrBigIntUnaryOp::Hash => {
+                        let t = self.tmp();
+                        let _ = writeln!(self.out, "  {t} = call i64 @gob_bigint_hash(ptr {s})");
+                        self.store_local(ir_fn, *dst, &t);
+                    }
+                    IrBigIntUnaryOp::ToString => {
+                        let t = self.tmp();
+                        let _ =
+                            writeln!(self.out, "  {t} = call ptr @gob_bigint_to_string(ptr {s})");
+                        self.store_local(ir_fn, *dst, &t);
+                    }
+                }
+            }
+            IrInst::BigIntBinary { dst, op, lhs, rhs } => {
+                let a = self.load_local(ir_fn, *lhs);
+                let b = self.load_local(ir_fn, *rhs);
+                match op {
+                    IrBigIntBinaryOp::Add
+                    | IrBigIntBinaryOp::Sub
+                    | IrBigIntBinaryOp::Mul
+                    | IrBigIntBinaryOp::Div
+                    | IrBigIntBinaryOp::Rem
+                    | IrBigIntBinaryOp::Gcd => {
+                        let sym = match op {
+                            IrBigIntBinaryOp::Add => "@gob_bigint_add",
+                            IrBigIntBinaryOp::Sub => "@gob_bigint_sub",
+                            IrBigIntBinaryOp::Mul => "@gob_bigint_mul",
+                            IrBigIntBinaryOp::Div => "@gob_bigint_div",
+                            IrBigIntBinaryOp::Rem => "@gob_bigint_rem",
+                            IrBigIntBinaryOp::Gcd => "@gob_bigint_gcd",
+                            _ => unreachable!(),
+                        };
+                        let t = self.tmp();
+                        let _ = writeln!(self.out, "  {t} = call ptr {sym}(ptr {a}, ptr {b})");
+                        self.store_local(ir_fn, *dst, &t);
+                    }
+                    IrBigIntBinaryOp::Eq => {
+                        let r = self.tmp();
+                        let eq = self.tmp();
+                        let _ = writeln!(
+                            self.out,
+                            "  {r} = call i32 @gob_bigint_eq(ptr {a}, ptr {b})"
+                        );
+                        let _ = writeln!(self.out, "  {eq} = icmp ne i32 {r}, 0");
+                        self.store_local(ir_fn, *dst, &eq);
+                    }
+                    IrBigIntBinaryOp::Cmp => {
+                        let t = self.tmp();
+                        let _ = writeln!(
+                            self.out,
+                            "  {t} = call i64 @gob_bigint_cmp(ptr {a}, ptr {b})"
+                        );
+                        self.store_local(ir_fn, *dst, &t);
+                    }
+                }
+            }
+            IrInst::BigIntPow { dst, base, exp } => {
+                let b = self.load_local(ir_fn, *base);
+                let e = self.load_local(ir_fn, *exp);
+                let t = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {t} = call ptr @gob_bigint_pow(ptr {b}, i32 {e})"
+                );
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::BigIntModPow {
+                dst,
+                base,
+                exp,
+                modulus,
+            } => {
+                let b = self.load_local(ir_fn, *base);
+                let e = self.load_local(ir_fn, *exp);
+                let m = self.load_local(ir_fn, *modulus);
+                let t = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {t} = call ptr @gob_bigint_mod_pow(ptr {b}, ptr {e}, ptr {m})"
+                );
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::BigIntParseRadix {
+                dst_err,
+                dst_val,
+                s,
+                radix,
+            } => {
+                let sv = self.load_local(ir_fn, *s);
+                let rv = self.load_local(ir_fn, *radix);
+                let slot = self.tmp();
+                let _ = writeln!(self.out, "  {slot} = alloca ptr, align 8");
+                let _ = writeln!(self.out, "  store ptr null, ptr {slot}");
+                let err = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {err} = call i32 @gob_bigint_parse_radix(ptr {sv}, i32 {rv}, ptr {slot})"
+                );
+                let val = self.tmp();
+                let _ = writeln!(self.out, "  {val} = load ptr, ptr {slot}");
+                self.store_local(ir_fn, *dst_err, &err);
+                self.store_local(ir_fn, *dst_val, &val);
+            }
+        }
+    }
+
+    fn emit_pop_option(
+        &mut self,
+        ov_ptr: &str,
+        oh_ptr: &str,
+        elem_ty: IrType,
+        opt_enum_id: EnumId,
+    ) -> String {
         let res_slot = self.tmp();
+        let res_ty = if self.layouts.enums[opt_enum_id.0 as usize].is_unit_only {
+            "i32"
+        } else {
+            "ptr"
+        };
         let _ = writeln!(self.out, "  {res_slot} = alloca {res_ty}, align 8");
+        let has = self.tmp();
         let cond = self.tmp();
-        let _ = writeln!(self.out, "  {cond} = icmp ne i32 {ok}, 0");
+        let _ = writeln!(self.out, "  {has} = load i32, ptr {oh_ptr}");
+        let _ = writeln!(self.out, "  {cond} = icmp ne i32 {has}, 0");
         let ok_lbl = self.tmp();
         let no_lbl = self.tmp();
         let done_lbl = self.tmp();
@@ -3671,2469 +5353,2024 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
         let _ = writeln!(self.out, "  br i1 {cond}, label %{ok_l}, label %{no_l}");
         let _ = writeln!(self.out, "{ok_l}:");
         let raw = self.tmp();
-        let _ = writeln!(self.out, "  {raw} = load i64, ptr {ov}");
-        let ev = self.unpack_from_i64(&raw, *elem_ty);
-        if is_rc_or_inline_array(*elem_ty) {
-          self.emit_inline_rc_inc(&ev);
-        }
-        let some_v = self.emit_alloc_enum(*opt_enum_id, OPTION_TAG_SOME, Some((&ev, *elem_ty)));
+        let _ = writeln!(self.out, "  {raw} = load i64, ptr {ov_ptr}");
+        let ev = self.unpack_from_i64(&raw, elem_ty);
+        let some_v = self.emit_alloc_enum(opt_enum_id, OPTION_TAG_SOME, Some((&ev, elem_ty)));
         let _ = writeln!(self.out, "  store {res_ty} {some_v}, ptr {res_slot}");
         let _ = writeln!(self.out, "  br label %{done_l}");
         let _ = writeln!(self.out, "{no_l}:");
-        let none_v = self.emit_alloc_enum(*opt_enum_id, OPTION_TAG_NONE, None);
+        let none_v = self.emit_alloc_enum(opt_enum_id, OPTION_TAG_NONE, None);
         let _ = writeln!(self.out, "  store {res_ty} {none_v}, ptr {res_slot}");
         let _ = writeln!(self.out, "  br label %{done_l}");
         let _ = writeln!(self.out, "{done_l}:");
         let out = self.tmp();
         let _ = writeln!(self.out, "  {out} = load {res_ty}, ptr {res_slot}");
-        self.store_local(ir_fn, *dst, &out);
-      }
-      IrInst::GridGetRaw {
-        dst,
-        grid,
-        index,
-        elem_ty,
-      } => {
-        let gp = self.load_local(ir_fn, *grid);
-        let iv = self.load_as_i64(ir_fn, *index);
-        let raw = self.tmp();
-        let _ = writeln!(self.out, "  {raw} = call i64 @gob_grid_get_raw(ptr {gp}, i64 {iv})");
-        let unpacked = self.unpack_from_i64(&raw, *elem_ty);
-        self.store_local(ir_fn, *dst, &unpacked);
-      }
-      IrInst::GridSet {
-        dst,
-        grid,
-        x,
-        y,
-        val,
-        elem_ty,
-      } => {
-        let gp = self.load_local(ir_fn, *grid);
-        let xv = self.load_as_i64(ir_fn, *x);
-        let yv = self.load_as_i64(ir_fn, *y);
-        let vv = self.load_local(ir_fn, *val);
-        let vp = self.pack_to_i64(&vv, *elem_ty);
-        let t = self.tmp();
-        let _ = writeln!(
-          self.out,
-          "  {t} = call ptr @gob_grid_set(ptr {gp}, i64 {xv}, i64 {yv}, i64 {vp})"
-        );
-        self.store_local(ir_fn, *dst, &t);
-      }
-      IrInst::BitSetNew { dst } => {
-        let t = self.tmp();
-        let _ = writeln!(self.out, "  {t} = call ptr @gob_bitset_new()");
-        self.store_local(ir_fn, *dst, &t);
-      }
-      IrInst::BitSetInsert { dst, bs, bit } => {
-        let bp = self.load_local(ir_fn, *bs);
-        let bv = self.load_as_i64(ir_fn, *bit);
-        let t = self.tmp();
-        let _ = writeln!(self.out, "  {t} = call ptr @gob_bitset_mutate(ptr {bp}, i64 {bv}, i32 1)");
-        self.store_local(ir_fn, *dst, &t);
-      }
-      IrInst::BitSetRemove { dst, bs, bit } => {
-        let bp = self.load_local(ir_fn, *bs);
-        let bv = self.load_as_i64(ir_fn, *bit);
-        let t = self.tmp();
-        let _ = writeln!(self.out, "  {t} = call ptr @gob_bitset_mutate(ptr {bp}, i64 {bv}, i32 0)");
-        self.store_local(ir_fn, *dst, &t);
-      }
-      IrInst::BitSetContains { dst, bs, bit } => {
-        let bp = self.load_local(ir_fn, *bs);
-        let bv = self.load_as_i64(ir_fn, *bit);
-        let r = self.tmp();
-        let c = self.tmp();
-        let _ = writeln!(self.out, "  {r} = call i32 @gob_bitset_contains(ptr {bp}, i64 {bv})");
-        let _ = writeln!(self.out, "  {c} = icmp ne i32 {r}, 0");
-        self.store_local(ir_fn, *dst, &c);
-      }
-      IrInst::BitSetLen { dst, bs } => {
-        let bp = self.load_local(ir_fn, *bs);
-        let t = self.tmp();
-        let _ = writeln!(self.out, "  {t} = call i64 @gob_bitset_len(ptr {bp})");
-        self.store_local(ir_fn, *dst, &t);
-      }
+        out
+    }
 
-      // ===== Perceus / FBIP Precise Reference Counting =====
-      IrInst::RcInc { ptr } => {
-        if stack_promotable.contains_key(ptr) {
-          return; // Stack-promoted SROA object needs zero RC ops!
-        }
-        let p = self.load_local(ir_fn, *ptr);
-        if ir_fn.locals[ptr.0 as usize] == IrType::FnPtr {
-          let ep = self.tmp();
-          let _ = writeln!(self.out, "  {ep} = extractvalue {{ ptr, ptr }} {p}, 1");
-          self.emit_inline_rc_inc(&ep);
-        } else {
-          self.emit_inline_rc_inc(&p);
-        }
-      }
-      IrInst::RcDec { ptr, kind } => {
-        if stack_promotable.contains_key(ptr) {
-          return; // Stack-promoted SROA object needs zero RC ops!
-        }
-        let p = self.load_local(ir_fn, *ptr);
-        let ty = ir_fn.locals[ptr.0 as usize];
-        if ty == IrType::FnPtr {
-          let ep = self.tmp();
-          let _ = writeln!(self.out, "  {ep} = extractvalue {{ ptr, ptr }} {p}, 1");
-          let slow_call = format!("call void @gob_rc_dec(ptr {ep}, i32 9)");
-          self.emit_inline_rc_dec_with_slow(&ep, &slow_call);
-        } else if let IrType::StructPtr(sid) = ty
-          && self.ir.structs[sid.0 as usize].is_closure_env
-        {
-          let slow_call = format!("call void @gob_rc_dec(ptr {p}, i32 9)");
-          self.emit_inline_rc_dec_with_slow(&p, &slow_call);
-        } else if let IrType::StructPtr(sid) = ty
-          && self.struct_has_rc_fields(sid)
-        {
-          let slow_call = format!("call void @__gob_drop_struct_{}(ptr {p})", sid.0);
-          self.emit_inline_rc_dec_with_slow(&p, &slow_call);
-        } else if let IrType::EnumPtr(eid) = ty
-          && self.enum_has_rc_payloads(eid)
-        {
-          let slow_call = format!("call void @__gob_drop_enum_{}(ptr {p})", eid.0);
-          self.emit_inline_rc_dec_with_slow(&p, &slow_call);
-        } else if let IrType::InlineArray(aid) = ty {
-          if gobln_ir::inline_array_elem_needs_drop(aid, &self.ir.inline_arrays) {
-            let slow_call = format!("call void @__gob_drop_array_{}(ptr {p})", aid.0);
-            self.emit_inline_rc_dec_with_slow(&p, &slow_call);
-          } else {
-            let _ = self.emit_inline_rc_dec_simple(&p);
-          }
-        } else {
-          let k = rc_kind_code(*kind);
-          if k == 0 {
-            let _ = self.emit_inline_rc_dec_simple(&p);
-          } else {
-            let slow_call = format!("call void @gob_rc_dec(ptr {p}, i32 {k})");
-            self.emit_inline_rc_dec_with_slow(&p, &slow_call);
-          }
-        }
-      }
-      IrInst::RcIsUnique { dst, ptr } => {
-        let p = self.load_local(ir_fn, *ptr);
-        let rc = self.tmp();
-        let c = self.tmp();
-        let _ = writeln!(self.out, "  {rc} = load i64, ptr {p}");
-        let _ = writeln!(self.out, "  {c} = icmp eq i64 {rc}, 1");
-        self.store_local(ir_fn, *dst, &c);
-      }
-
-      // ===== Tier 2 Fat Closures =====
-      IrInst::FnMake { dst, func } => {
-        let thunk = self.closure_thunk_names[func].clone();
-        let t = self.tmp();
-        let _ = writeln!(self.out, "  {t} = insertvalue {{ ptr, ptr }} zeroinitializer, ptr {thunk}, 0");
-        self.store_local(ir_fn, *dst, &t);
-      }
-      IrInst::ClosureMake { dst, func, env } => {
-        let sym = self.fn_sym(*func);
-        let ep = self.load_local(ir_fn, *env);
-        let t1 = self.tmp();
-        let t2 = self.tmp();
-        let _ = writeln!(self.out, "  {t1} = insertvalue {{ ptr, ptr }} undef, ptr {sym}, 0");
-        let _ = writeln!(self.out, "  {t2} = insertvalue {{ ptr, ptr }} {t1}, ptr {ep}, 1");
-        self.store_local(ir_fn, *dst, &t2);
-      }
-      IrInst::CallIndirect {
-        dst,
-        callee,
-        args,
-        arg_tys,
-        ret_ty,
-      } => {
-        let cal = self.load_local(ir_fn, *callee);
-        let code = self.tmp();
-        let env = self.tmp();
-        let _ = writeln!(self.out, "  {code} = extractvalue {{ ptr, ptr }} {cal}, 0");
-        let _ = writeln!(self.out, "  {env} = extractvalue {{ ptr, ptr }} {cal}, 1");
-        let mut call_args = vec![format!("ptr {env}")];
-        for (&a, &aty) in args.iter().zip(arg_tys.iter()) {
-          if aty == IrType::Unit {
-            continue;
-          }
-          let av = self.load_local(ir_fn, a);
-          call_args.push(format!("{} {av}", llvm_ty(aty)));
-        }
-        let rt = llvm_ty(*ret_ty);
-        if let Some(d) = dst
-          && *ret_ty != IrType::Unit
-        {
-          let res = self.tmp();
-          let _ = writeln!(self.out, "  {res} = call {rt} {code}({})", call_args.join(", "));
-          self.store_local(ir_fn, *d, &res);
-        } else {
-          let _ = writeln!(self.out, "  call {rt} {code}({})", call_args.join(", "));
-        }
-      }
-
-      // ===== Direct Function Call =====
-      IrInst::Call { dst, func, args } => {
-        let target = &self.ir.functions[func.0 as usize];
-        let callee = self.fn_sym(*func);
-        let mut call_args = Vec::new();
-        for &a in args {
-          let aty = ir_fn.locals[a.0 as usize];
-          if aty == IrType::Unit {
-            continue;
-          }
-          let av = self.load_local(ir_fn, a);
-          call_args.push(format!("{} {av}", llvm_ty(aty)));
-        }
-        let rty = llvm_ty(target.ret_type);
-        if target.ret_type == IrType::Unit {
-          let _ = writeln!(self.out, "  call void {callee}({})", call_args.join(", "));
-        } else {
-          let t = self.tmp();
-          let _ = writeln!(self.out, "  {t} = call {rty} {callee}({})", call_args.join(", "));
-          if let Some(d) = dst {
-            self.store_local(ir_fn, *d, &t);
-          }
-        }
-      }
-      IrInst::CallMulti { dsts, func, args } => {
-        let target = &self.ir.functions[func.0 as usize];
-        let [t0, t1] = target
-          .ret_multi_types(&self.ir.structs)
-          .expect("CallMulti target must have ret_multi");
-        let callee = self.fn_sym(*func);
-        let mut call_args = Vec::new();
-        for &a in args {
-          let aty = ir_fn.locals[a.0 as usize];
-          if aty == IrType::Unit {
-            continue;
-          }
-          let av = self.load_local(ir_fn, a);
-          call_args.push(format!("{} {av}", llvm_ty(aty)));
-        }
-        let rty = format!("{{ {}, {} }}", llvm_ty(t0), llvm_ty(t1));
-        let t = self.tmp();
-        let _ = writeln!(self.out, "  {t} = call {rty} {callee}({})", call_args.join(", "));
-        let e0 = self.tmp();
-        let _ = writeln!(self.out, "  {e0} = extractvalue {rty} {t}, 0");
-        self.store_local(ir_fn, dsts[0], &e0);
-        let e1 = self.tmp();
-        let _ = writeln!(self.out, "  {e1} = extractvalue {rty} {t}, 1");
-        self.store_local(ir_fn, dsts[1], &e1);
-      }
-
-      // ===== Algebraic Effect Dictionaries =====
-      // Layout: [rc(+0), n_ops(+8), env_ptr(+16), env_drop_fn(+24), op_0(+32), ...]
-      IrInst::EffectDictNew { dst, env_ptr, op_funcs } => {
-        let total_size = 32 + 8 * op_funcs.len() as u64;
+    fn emit_pair_struct(
+        &mut self,
+        sid: StructId,
+        a: &str,
+        ta: IrType,
+        b: &str,
+        tb: IrType,
+    ) -> String {
+        let nl = self.layouts.structs[sid.0 as usize].clone();
         let p = self.tmp();
-        let _ = writeln!(self.out, "  {p} = call ptr @gob_alloc(i64 {total_size})");
+        let _ = writeln!(
+            self.out,
+            "  {p} = call ptr @gob_alloc(i64 {})",
+            nl.total_size
+        );
         let _ = writeln!(self.out, "  store i64 1, ptr {p}");
-        let np = self.tmp();
-        let _ = writeln!(self.out, "  {np} = getelementptr i8, ptr {p}, i64 8");
-        let _ = writeln!(self.out, "  store i64 {}, ptr {np}", op_funcs.len());
-        let ep_slot = self.tmp();
-        let _ = writeln!(self.out, "  {ep_slot} = getelementptr i8, ptr {p}, i64 16");
-        let df_slot = self.tmp();
-        let _ = writeln!(self.out, "  {df_slot} = getelementptr i8, ptr {p}, i64 24");
-        if let Some(ep) = env_ptr {
-          let ep_ty = ir_fn.locals[ep.0 as usize];
-          debug_assert!(
-            matches!(ep_ty, IrType::StructPtr(sid) if !self.ir.structs[sid.0 as usize].is_closure_env),
-            "EffectDictNew env_ptr must be a non-closure-env StructPtr, found {ep_ty:?}"
-          );
-          let ev = self.load_local(ir_fn, *ep);
-          let _ = writeln!(self.out, "  store ptr {ev}, ptr {ep_slot}");
-          if let IrType::StructPtr(sid) = ep_ty
-            && !self.ir.structs[sid.0 as usize].is_closure_env
-            && self.struct_has_rc_fields(sid)
-          {
-            let _ = writeln!(self.out, "  store ptr @__gob_drop_struct_{}, ptr {df_slot}", sid.0);
-          } else {
-            let _ = writeln!(self.out, "  store ptr null, ptr {df_slot}");
-          }
-        } else {
-          let _ = writeln!(self.out, "  store ptr null, ptr {ep_slot}");
-          let _ = writeln!(self.out, "  store ptr null, ptr {df_slot}");
-        }
-        for (i, &of) in op_funcs.iter().enumerate() {
-          let tname = self.thunk_names[&(of, false)].clone();
-          let sp = self.tmp();
-          let _ = writeln!(self.out, "  {sp} = getelementptr i8, ptr {p}, i64 {}", 32 + 8 * i as u64);
-          let _ = writeln!(self.out, "  store ptr {tname}, ptr {sp}");
-        }
-        self.store_local(ir_fn, *dst, &p);
-      }
-      IrInst::EffectCall {
-        dst,
-        dict,
-        op_idx,
-        args,
-        arg_tys,
-        ret_ty,
-      } => {
-        let dp = self.load_local(ir_fn, *dict);
-        let ep_slot = self.tmp();
-        let ep_ptr = self.tmp();
-        let ep_i64 = self.tmp();
-        let _ = writeln!(self.out, "  {ep_slot} = getelementptr i8, ptr {dp}, i64 16");
-        let _ = writeln!(self.out, "  {ep_ptr} = load ptr, ptr {ep_slot}");
-        let _ = writeln!(self.out, "  {ep_i64} = ptrtoint ptr {ep_ptr} to i64");
-        let mut call_args = vec![format!("i64 {ep_i64}")];
-        for (&a, &aty) in args.iter().zip(arg_tys.iter()) {
-          if aty == IrType::Unit {
-            continue;
-          }
-          let av = self.load_local(ir_fn, a);
-          let p = self.pack_to_i64(&av, aty);
-          call_args.push(format!("i64 {p}"));
-        }
-        let fp_slot = self.tmp();
-        let fn_ptr = self.tmp();
-        let _ = writeln!(
-          self.out,
-          "  {fp_slot} = getelementptr i8, ptr {dp}, i64 {}",
-          32 + 8 * (*op_idx as u64)
-        );
-        let _ = writeln!(self.out, "  {fn_ptr} = load ptr, ptr {fp_slot}");
-        let raw_ret = self.tmp();
-        let _ = writeln!(self.out, "  {raw_ret} = call i64 {fn_ptr}({})", call_args.join(", "));
-        if *ret_ty != IrType::Unit
-          && let Some(d) = dst
-        {
-          let u = self.unpack_from_i64(&raw_ret, *ret_ty);
-          self.store_local(ir_fn, *d, &u);
-        }
-      }
-
-      // ===== Native Direct-Style Host I/O =====
-      IrInst::HostCall {
-        dst,
-        op,
-        args,
-        aux_enum_id,
-        aux_struct_id,
-      } => {
-        self.emit_host_call(ir_fn, *op, args, *dst, *aux_enum_id, *aux_struct_id);
-      }
-
-      // ===== C ABI `extern "C"` Call (with `CRepr` struct conversion) =====
-      IrInst::ExternCall { dst, extern_idx, args } => {
-        let ef = self.ir.extern_fns[*extern_idx as usize].clone();
-        let mut call_args = Vec::new();
-        let mut ai = 0usize;
-        for &pty in &ef.params {
-          if pty == IrType::Unit {
-            continue;
-          }
-          let av = self.load_local(ir_fn, args[ai]);
-          ai += 1;
-          match pty {
-            IrType::StructPtr(sid) if self.layouts.structs[sid.0 as usize].is_c_repr => {
-              let cval = self.pack_gobln_to_crepr(sid, &av);
-              call_args.push(format!("{} {cval}", Self::crepr_ty_name(sid)));
-            }
-            IrType::Bool => {
-              let b8 = self.tmp();
-              let _ = writeln!(self.out, "  {b8} = zext i1 {av} to i8");
-              call_args.push(format!("i8 {b8}"));
-            }
-            _ => {
-              call_args.push(format!("{} {av}", llvm_ty(pty)));
-            }
-          }
-        }
-        let ret_c_ty = self.c_abi_ty(ef.ret_type);
-        if ef.ret_type == IrType::Unit {
-          let _ = writeln!(self.out, "  call void @{}({})", ef.name, call_args.join(", "));
-        } else {
-          let raw = self.tmp();
-          let _ = writeln!(self.out, "  {raw} = call {ret_c_ty} @{}({})", ef.name, call_args.join(", "));
-          if let Some(d) = dst {
-            match ef.ret_type {
-              IrType::StructPtr(sid) if self.layouts.structs[sid.0 as usize].is_c_repr => {
-                let gptr = self.unpack_crepr_to_gobln(sid, &raw);
-                self.store_local(ir_fn, *d, &gptr);
-              }
-              IrType::Bool => {
-                let b1 = self.tmp();
-                let _ = writeln!(self.out, "  {b1} = icmp ne i8 {raw}, 0");
-                self.store_local(ir_fn, *d, &b1);
-              }
-              _ => {
-                self.store_local(ir_fn, *d, &raw);
-              }
-            }
-          }
-        }
-      }
-
-      // ===== Contract Violation Trap =====
-      IrInst::ContractTrap { msg } => {
-        let len = self.ir.strings[msg.0 as usize].len();
-        let bp = self.tmp();
-        let _ = writeln!(self.out, "  {bp} = getelementptr i8, ptr @.str.{}, i64 16", msg.0);
-        let _ = writeln!(self.out, "  call void @gob_contract_trap(ptr {bp}, i64 {len})");
-      }
-
-      // ===== Phase 5: C ABI FFI Primitives =====
-      IrInst::FfiStrToCStr { dst, s } => {
-        let sp = self.load_local(ir_fn, *s);
-        let t = self.tmp();
-        let _ = writeln!(self.out, "  {t} = call ptr @gob_ffi_str_to_cstr(ptr {sp})");
-        self.store_local(ir_fn, *dst, &t);
-      }
-      IrInst::FfiFreeCStr { ptr } => {
-        let p = self.load_local(ir_fn, *ptr);
-        let _ = writeln!(self.out, "  call void @gob_ffi_free_cstr(ptr {p})");
-      }
-      IrInst::FfiVecDataPtr { dst, vec } => {
-        let vp = self.load_local(ir_fn, *vec);
-        let t = self.tmp();
-        let _ = writeln!(self.out, "  {t} = call ptr @gob_vec_data_ptr(ptr {vp})");
-        self.store_local(ir_fn, *dst, &t);
-      }
-      IrInst::FfiOutPtr { dst, elem_ty } => {
-        let sz = match *elem_ty {
-          IrType::StructPtr(sid) if self.layouts.structs[sid.0 as usize].is_c_repr => {
-            self.layouts.structs[sid.0 as usize].c_total_size
-          }
-          other => native_size(other).max(8),
-        };
-        let buf = self.tmp();
-        let _ = writeln!(self.out, "  {buf} = alloca [{sz} x i8], align 16");
-        let _ = writeln!(
-          self.out,
-          "  call void @llvm.memset.p0.i64(ptr {buf}, i8 0, i64 {sz}, i1 false)"
-        );
-        self.store_local(ir_fn, *dst, &buf);
-      }
-      IrInst::FfiReadOut { dst, buf, elem_ty } => {
-        let bp = self.load_local(ir_fn, *buf);
-        match *elem_ty {
-          IrType::StructPtr(sid) if self.layouts.structs[sid.0 as usize].is_c_repr => {
-            let cty = Self::crepr_ty_name(sid);
-            let cv = self.tmp();
-            let _ = writeln!(self.out, "  {cv} = load {cty}, ptr {bp}");
-            let gp = self.unpack_crepr_to_gobln(sid, &cv);
-            self.store_local(ir_fn, *dst, &gp);
-          }
-          IrType::Bool => {
-            let b8 = self.tmp();
-            let b1 = self.tmp();
-            let _ = writeln!(self.out, "  {b8} = load i8, ptr {bp}");
-            let _ = writeln!(self.out, "  {b1} = icmp ne i8 {b8}, 0");
-            self.store_local(ir_fn, *dst, &b1);
-          }
-          other => {
-            let v = self.load_mem_at(&bp, 0, other);
-            self.store_local(ir_fn, *dst, &v);
-          }
-        }
-      }
-      IrInst::FfiManage {
-        dst,
-        raw_ptr,
-        free_extern_idx,
-      } => {
-        let rp = self.load_local(ir_fn, *raw_ptr);
-        let free_name = self.ir.extern_fns[*free_extern_idx as usize].name.clone();
-        let fp = self.tmp();
-        let t = self.tmp();
-        let _ = writeln!(self.out, "  {fp} = ptrtoint ptr @{free_name} to i64");
-        let _ = writeln!(self.out, "  {t} = call ptr @gob_ffi_manage(ptr {rp}, i64 {fp})");
-        self.store_local(ir_fn, *dst, &t);
-      }
-      IrInst::FfiManagedRaw { dst, managed } => {
-        let mp = self.load_local(ir_fn, *managed);
-        let t = self.tmp();
-        let _ = writeln!(self.out, "  {t} = call ptr @gob_ffi_managed_raw(ptr {mp})");
-        self.store_local(ir_fn, *dst, &t);
-      }
-      IrInst::FfiPtrIsNull { dst, ptr } => {
-        let p = self.load_local(ir_fn, *ptr);
-        let c = self.tmp();
-        let _ = writeln!(self.out, "  {c} = icmp eq ptr {p}, null");
-        self.store_local(ir_fn, *dst, &c);
-      }
-
-      // ===== Phase 5: Multi-Threaded Structured Concurrency =====
-      IrInst::AsyncAllCall {
-        dst,
-        fn_a,
-        fn_b,
-        ty_a,
-        ty_b,
-        tuple_sid,
-      } => {
-        let wa = self.async0_names[fn_a].clone();
-        let wb = self.async0_names[fn_b].clone();
-        let pa = self.tmp();
-        let pb = self.tmp();
-        let oa = self.tmp();
-        let ob = self.tmp();
-        let _ = writeln!(self.out, "  {pa} = ptrtoint ptr {wa} to i64");
-        let _ = writeln!(self.out, "  {pb} = ptrtoint ptr {wb} to i64");
-        let _ = writeln!(self.out, "  {oa} = alloca i64, align 8");
-        let _ = writeln!(self.out, "  {ob} = alloca i64, align 8");
-        let _ = writeln!(self.out, "  call void @gob_async_all(i64 {pa}, i64 {pb}, ptr {oa}, ptr {ob})");
-        let ra = self.tmp();
-        let rb = self.tmp();
-        let _ = writeln!(self.out, "  {ra} = load i64, ptr {oa}");
-        let _ = writeln!(self.out, "  {rb} = load i64, ptr {ob}");
-        let va = self.unpack_from_i64(&ra, *ty_a);
-        let vb = self.unpack_from_i64(&rb, *ty_b);
-        let tup = self.emit_pair_struct(*tuple_sid, &va, *ty_a, &vb, *ty_b);
-        self.store_local(ir_fn, *dst, &tup);
-      }
-      IrInst::AsyncRaceCall { dst, fn_a, fn_b, ret_ty } => {
-        let wa = self.async0_names[fn_a].clone();
-        let wb = self.async0_names[fn_b].clone();
-        let pa = self.tmp();
-        let pb = self.tmp();
-        let raw = self.tmp();
-        let _ = writeln!(self.out, "  {pa} = ptrtoint ptr {wa} to i64");
-        let _ = writeln!(self.out, "  {pb} = ptrtoint ptr {wb} to i64");
-        let _ = writeln!(self.out, "  {raw} = call i64 @gob_async_race(i64 {pa}, i64 {pb})");
-        if *ret_ty != IrType::Unit
-          && let Some(d) = dst
-        {
-          let u = self.unpack_from_i64(&raw, *ret_ty);
-          self.store_local(ir_fn, *d, &u);
-        }
-      }
-      IrInst::AsyncOffloadCall {
-        dst,
-        body_fn,
-        env_ptr,
-        ret_ty,
-      } => {
-        let w = self.async1_names[body_fn].clone();
-        let pf = self.tmp();
-        let _ = writeln!(self.out, "  {pf} = ptrtoint ptr {w} to i64");
-        let env_i64 = if let Some(ep) = env_ptr {
-          let ev = self.load_local(ir_fn, *ep);
-          self.pack_to_i64(&ev, IrType::RawPtr)
-        } else {
-          "0".to_string()
-        };
-        let raw = self.tmp();
-        let _ = writeln!(self.out, "  {raw} = call i64 @gob_async_offload(i64 {pf}, i64 {env_i64})");
-        if *ret_ty != IrType::Unit
-          && let Some(d) = dst
-        {
-          let u = self.unpack_from_i64(&raw, *ret_ty);
-          self.store_local(ir_fn, *d, &u);
-        }
-      }
-      IrInst::AsyncTimeoutCall {
-        dst,
-        ms,
-        body_fn,
-        env_ptr,
-        inner_ty,
-        opt_enum_id,
-      } => {
-        let w = self.async1_names[body_fn].clone();
-        let pf = self.tmp();
-        let _ = writeln!(self.out, "  {pf} = ptrtoint ptr {w} to i64");
-        let msv = self.load_as_i64(ir_fn, *ms);
-        let env_i64 = if let Some(ep) = env_ptr {
-          let ev = self.load_local(ir_fn, *ep);
-          self.pack_to_i64(&ev, IrType::RawPtr)
-        } else {
-          "0".to_string()
-        };
-        let ov = self.tmp();
-        let oh = self.tmp();
-        let _ = writeln!(self.out, "  {ov} = alloca i64, align 8");
-        let _ = writeln!(self.out, "  {oh} = alloca i32, align 4");
-        let ok = self.tmp();
-        let _ = writeln!(
-          self.out,
-          "  {ok} = call i32 @gob_async_timeout(i64 {msv}, i64 {pf}, i64 {env_i64}, ptr {ov})"
-        );
-        let _ = writeln!(self.out, "  store i32 {ok}, ptr {oh}");
-        let opt_v = self.emit_pop_option(&ov, &oh, *inner_ty, *opt_enum_id);
-        self.store_local(ir_fn, *dst, &opt_v);
-      }
-
-      // ===== Optional Runtime Feature: Arbitrary-Precision BigInt (`"bigint"`) =====
-      IrInst::BigIntFromI64 { dst, val } => {
-        let v = self.load_local(ir_fn, *val);
-        let t = self.tmp();
-        let _ = writeln!(self.out, "  {t} = call ptr @gob_bigint_from_i64(i64 {v})");
-        self.store_local(ir_fn, *dst, &t);
-      }
-      IrInst::BigIntFromU64 { dst, val } => {
-        let v = self.load_local(ir_fn, *val);
-        let t = self.tmp();
-        let _ = writeln!(self.out, "  {t} = call ptr @gob_bigint_from_u64(i64 {v})");
-        self.store_local(ir_fn, *dst, &t);
-      }
-      IrInst::BigIntToI64 { dst_ok, dst_val, src } => {
-        let s = self.load_local(ir_fn, *src);
-        let slot = self.tmp();
-        let _ = writeln!(self.out, "  {slot} = alloca i64, align 8");
-        let _ = writeln!(self.out, "  store i64 0, ptr {slot}");
-        let ok32 = self.tmp();
-        let _ = writeln!(self.out, "  {ok32} = call i32 @gob_bigint_to_i64(ptr {s}, ptr {slot})");
-        let ok = self.tmp();
-        let _ = writeln!(self.out, "  {ok} = icmp ne i32 {ok32}, 0");
-        let v = self.tmp();
-        let _ = writeln!(self.out, "  {v} = load i64, ptr {slot}");
-        self.store_local(ir_fn, *dst_ok, &ok);
-        self.store_local(ir_fn, *dst_val, &v);
-      }
-      IrInst::BigIntToU64 { dst_ok, dst_val, src } => {
-        let s = self.load_local(ir_fn, *src);
-        let slot = self.tmp();
-        let _ = writeln!(self.out, "  {slot} = alloca i64, align 8");
-        let _ = writeln!(self.out, "  store i64 0, ptr {slot}");
-        let ok32 = self.tmp();
-        let _ = writeln!(self.out, "  {ok32} = call i32 @gob_bigint_to_u64(ptr {s}, ptr {slot})");
-        let ok = self.tmp();
-        let _ = writeln!(self.out, "  {ok} = icmp ne i32 {ok32}, 0");
-        let v = self.tmp();
-        let _ = writeln!(self.out, "  {v} = load i64, ptr {slot}");
-        self.store_local(ir_fn, *dst_ok, &ok);
-        self.store_local(ir_fn, *dst_val, &v);
-      }
-      IrInst::BigIntToF64 { dst, src } => {
-        let s = self.load_local(ir_fn, *src);
-        let t = self.tmp();
-        let _ = writeln!(self.out, "  {t} = call double @gob_bigint_to_f64(ptr {s})");
-        self.store_local(ir_fn, *dst, &t);
-      }
-      IrInst::BigIntUnary { dst, op, src } => {
-        let s = self.load_local(ir_fn, *src);
-        match op {
-          IrBigIntUnaryOp::Neg => {
-            let t = self.tmp();
-            let _ = writeln!(self.out, "  {t} = call ptr @gob_bigint_neg(ptr {s})");
-            self.store_local(ir_fn, *dst, &t);
-          }
-          IrBigIntUnaryOp::Abs => {
-            let t = self.tmp();
-            let _ = writeln!(self.out, "  {t} = call ptr @gob_bigint_abs(ptr {s})");
-            self.store_local(ir_fn, *dst, &t);
-          }
-          IrBigIntUnaryOp::BitLen => {
-            let t = self.tmp();
-            let _ = writeln!(self.out, "  {t} = call i64 @gob_bigint_bit_len(ptr {s})");
-            self.store_local(ir_fn, *dst, &t);
-          }
-          IrBigIntUnaryOp::Signum => {
-            let t = self.tmp();
-            let _ = writeln!(self.out, "  {t} = call i32 @gob_bigint_signum(ptr {s})");
-            self.store_local(ir_fn, *dst, &t);
-          }
-          IrBigIntUnaryOp::IsZero => {
-            let r = self.tmp();
-            let b = self.tmp();
-            let _ = writeln!(self.out, "  {r} = call i32 @gob_bigint_is_zero(ptr {s})");
-            let _ = writeln!(self.out, "  {b} = icmp ne i32 {r}, 0");
-            self.store_local(ir_fn, *dst, &b);
-          }
-          IrBigIntUnaryOp::Hash => {
-            let t = self.tmp();
-            let _ = writeln!(self.out, "  {t} = call i64 @gob_bigint_hash(ptr {s})");
-            self.store_local(ir_fn, *dst, &t);
-          }
-          IrBigIntUnaryOp::ToString => {
-            let t = self.tmp();
-            let _ = writeln!(self.out, "  {t} = call ptr @gob_bigint_to_string(ptr {s})");
-            self.store_local(ir_fn, *dst, &t);
-          }
-        }
-      }
-      IrInst::BigIntBinary { dst, op, lhs, rhs } => {
-        let a = self.load_local(ir_fn, *lhs);
-        let b = self.load_local(ir_fn, *rhs);
-        match op {
-          IrBigIntBinaryOp::Add
-          | IrBigIntBinaryOp::Sub
-          | IrBigIntBinaryOp::Mul
-          | IrBigIntBinaryOp::Div
-          | IrBigIntBinaryOp::Rem
-          | IrBigIntBinaryOp::Gcd => {
-            let sym = match op {
-              IrBigIntBinaryOp::Add => "@gob_bigint_add",
-              IrBigIntBinaryOp::Sub => "@gob_bigint_sub",
-              IrBigIntBinaryOp::Mul => "@gob_bigint_mul",
-              IrBigIntBinaryOp::Div => "@gob_bigint_div",
-              IrBigIntBinaryOp::Rem => "@gob_bigint_rem",
-              IrBigIntBinaryOp::Gcd => "@gob_bigint_gcd",
-              _ => unreachable!(),
-            };
-            let t = self.tmp();
-            let _ = writeln!(self.out, "  {t} = call ptr {sym}(ptr {a}, ptr {b})");
-            self.store_local(ir_fn, *dst, &t);
-          }
-          IrBigIntBinaryOp::Eq => {
-            let r = self.tmp();
-            let eq = self.tmp();
-            let _ = writeln!(self.out, "  {r} = call i32 @gob_bigint_eq(ptr {a}, ptr {b})");
-            let _ = writeln!(self.out, "  {eq} = icmp ne i32 {r}, 0");
-            self.store_local(ir_fn, *dst, &eq);
-          }
-          IrBigIntBinaryOp::Cmp => {
-            let t = self.tmp();
-            let _ = writeln!(self.out, "  {t} = call i64 @gob_bigint_cmp(ptr {a}, ptr {b})");
-            self.store_local(ir_fn, *dst, &t);
-          }
-        }
-      }
-      IrInst::BigIntPow { dst, base, exp } => {
-        let b = self.load_local(ir_fn, *base);
-        let e = self.load_local(ir_fn, *exp);
-        let t = self.tmp();
-        let _ = writeln!(self.out, "  {t} = call ptr @gob_bigint_pow(ptr {b}, i32 {e})");
-        self.store_local(ir_fn, *dst, &t);
-      }
-      IrInst::BigIntModPow {
-        dst,
-        base,
-        exp,
-        modulus,
-      } => {
-        let b = self.load_local(ir_fn, *base);
-        let e = self.load_local(ir_fn, *exp);
-        let m = self.load_local(ir_fn, *modulus);
-        let t = self.tmp();
-        let _ = writeln!(self.out, "  {t} = call ptr @gob_bigint_mod_pow(ptr {b}, ptr {e}, ptr {m})");
-        self.store_local(ir_fn, *dst, &t);
-      }
-      IrInst::BigIntParseRadix {
-        dst_err,
-        dst_val,
-        s,
-        radix,
-      } => {
-        let sv = self.load_local(ir_fn, *s);
-        let rv = self.load_local(ir_fn, *radix);
-        let slot = self.tmp();
-        let _ = writeln!(self.out, "  {slot} = alloca ptr, align 8");
-        let _ = writeln!(self.out, "  store ptr null, ptr {slot}");
-        let err = self.tmp();
-        let _ = writeln!(
-          self.out,
-          "  {err} = call i32 @gob_bigint_parse_radix(ptr {sv}, i32 {rv}, ptr {slot})"
-        );
-        let val = self.tmp();
-        let _ = writeln!(self.out, "  {val} = load ptr, ptr {slot}");
-        self.store_local(ir_fn, *dst_err, &err);
-        self.store_local(ir_fn, *dst_val, &val);
-      }
-    }
-  }
-
-  fn emit_pop_option(&mut self, ov_ptr: &str, oh_ptr: &str, elem_ty: IrType, opt_enum_id: EnumId) -> String {
-    let res_slot = self.tmp();
-    let res_ty = if self.layouts.enums[opt_enum_id.0 as usize].is_unit_only { "i32" } else { "ptr" };
-    let _ = writeln!(self.out, "  {res_slot} = alloca {res_ty}, align 8");
-    let has = self.tmp();
-    let cond = self.tmp();
-    let _ = writeln!(self.out, "  {has} = load i32, ptr {oh_ptr}");
-    let _ = writeln!(self.out, "  {cond} = icmp ne i32 {has}, 0");
-    let ok_lbl = self.tmp();
-    let no_lbl = self.tmp();
-    let done_lbl = self.tmp();
-    let (ok_l, no_l, done_l) = (&ok_lbl[1..], &no_lbl[1..], &done_lbl[1..]);
-    let _ = writeln!(self.out, "  br i1 {cond}, label %{ok_l}, label %{no_l}");
-    let _ = writeln!(self.out, "{ok_l}:");
-    let raw = self.tmp();
-    let _ = writeln!(self.out, "  {raw} = load i64, ptr {ov_ptr}");
-    let ev = self.unpack_from_i64(&raw, elem_ty);
-    let some_v = self.emit_alloc_enum(opt_enum_id, OPTION_TAG_SOME, Some((&ev, elem_ty)));
-    let _ = writeln!(self.out, "  store {res_ty} {some_v}, ptr {res_slot}");
-    let _ = writeln!(self.out, "  br label %{done_l}");
-    let _ = writeln!(self.out, "{no_l}:");
-    let none_v = self.emit_alloc_enum(opt_enum_id, OPTION_TAG_NONE, None);
-    let _ = writeln!(self.out, "  store {res_ty} {none_v}, ptr {res_slot}");
-    let _ = writeln!(self.out, "  br label %{done_l}");
-    let _ = writeln!(self.out, "{done_l}:");
-    let out = self.tmp();
-    let _ = writeln!(self.out, "  {out} = load {res_ty}, ptr {res_slot}");
-    out
-  }
-
-  fn emit_pair_struct(&mut self, sid: StructId, a: &str, ta: IrType, b: &str, tb: IrType) -> String {
-    let nl = self.layouts.structs[sid.0 as usize].clone();
-    let p = self.tmp();
-    let _ = writeln!(self.out, "  {p} = call ptr @gob_alloc(i64 {})", nl.total_size);
-    let _ = writeln!(self.out, "  store i64 1, ptr {p}");
-    let szp = self.tmp();
-    let _ = writeln!(self.out, "  {szp} = getelementptr i8, ptr {p}, i64 8");
-    let _ = writeln!(self.out, "  store i64 {}, ptr {szp}", nl.total_size);
-    let mut fi = 0usize;
-    if ta != IrType::Unit {
-      self.store_mem_at(&p, nl.field_offsets[fi], ta, a);
-      fi += 1;
-    }
-    if tb != IrType::Unit {
-      self.store_mem_at(&p, nl.field_offsets[fi], tb, b);
-    }
-    p
-  }
-
-  fn pack_gobln_to_crepr(&mut self, sid: StructId, gob_ptr: &str) -> String {
-    let nl = self.layouts.structs[sid.0 as usize].clone();
-    let sl = self.ir.structs[sid.0 as usize].clone();
-    let cty = Self::crepr_ty_name(sid);
-    let mut cur = "undef".to_string();
-    let mut ci = 0usize;
-    for (idx, f) in sl.fields.iter().enumerate() {
-      if f.ty == IrType::Unit {
-        continue;
-      }
-      let fv = self.load_mem_at(gob_ptr, nl.field_offsets[idx], f.ty);
-      let (fty_s, fval_s) = match f.ty {
-        IrType::StructPtr(sub_sid) if self.layouts.structs[sub_sid.0 as usize].is_c_repr => {
-          (Self::crepr_ty_name(sub_sid), self.pack_gobln_to_crepr(sub_sid, &fv))
-        }
-        IrType::Bool => {
-          let b8 = self.tmp();
-          let _ = writeln!(self.out, "  {b8} = zext i1 {fv} to i8");
-          ("i8".to_string(), b8)
-        }
-        other => (llvm_ty(other).to_string(), fv),
-      };
-      let nxt = self.tmp();
-      let _ = writeln!(self.out, "  {nxt} = insertvalue {cty} {cur}, {fty_s} {fval_s}, {ci}");
-      cur = nxt;
-      ci += 1;
-    }
-    cur
-  }
-
-  fn unpack_crepr_to_gobln(&mut self, sid: StructId, cval: &str) -> String {
-    let nl = self.layouts.structs[sid.0 as usize].clone();
-    let sl = self.ir.structs[sid.0 as usize].clone();
-    let cty = Self::crepr_ty_name(sid);
-    let p = self.tmp();
-    let _ = writeln!(self.out, "  {p} = call ptr @gob_alloc(i64 {})", nl.total_size);
-    let _ = writeln!(self.out, "  store i64 1, ptr {p}");
-    let szp = self.tmp();
-    let _ = writeln!(self.out, "  {szp} = getelementptr i8, ptr {p}, i64 8");
-    let _ = writeln!(self.out, "  store i64 {}, ptr {szp}", nl.total_size);
-    let mut ci = 0usize;
-    for (idx, f) in sl.fields.iter().enumerate() {
-      if f.ty == IrType::Unit {
-        continue;
-      }
-      let ext = self.tmp();
-      let _ = writeln!(self.out, "  {ext} = extractvalue {cty} {cval}, {ci}");
-      let gval = match f.ty {
-        IrType::StructPtr(sub_sid) if self.layouts.structs[sub_sid.0 as usize].is_c_repr => {
-          self.unpack_crepr_to_gobln(sub_sid, &ext)
-        }
-        IrType::Bool => {
-          let b1 = self.tmp();
-          let _ = writeln!(self.out, "  {b1} = icmp ne i8 {ext}, 0");
-          b1
-        }
-        _ => ext,
-      };
-      self.store_mem_at(&p, nl.field_offsets[idx], f.ty, &gval);
-      ci += 1;
-    }
-    p
-  }
-
-  fn emit_store_fs_raw_err(&mut self, eid: EnumId, ep: &str, okind: &str, eptr: &str) {
-    let err_sid = match self.ir.enums[eid.0 as usize].variants[1].payloads[0].ty {
-      IrType::StructPtr(s) => s,
-      _ => panic!("Fs raw err payload must be StructPtr"),
-    };
-    let err_nl = self.layouts.structs[err_sid.0 as usize].clone();
-    let err_p = self.tmp();
-    let _ = writeln!(self.out, "  {err_p} = call noalias ptr @gob_alloc_uninit(i64 {})", err_nl.total_size);
-    let _ = writeln!(self.out, "  store i64 1, ptr {err_p}");
-    let esz_p = self.tmp();
-    let _ = writeln!(self.out, "  {esz_p} = getelementptr i8, ptr {err_p}, i64 8");
-    let _ = writeln!(self.out, "  store i64 {}, ptr {esz_p}", err_nl.total_size);
-    let kind_v = self.tmp();
-    let _ = writeln!(self.out, "  {kind_v} = load i32, ptr {okind}");
-    self.store_mem_at(&err_p, err_nl.field_offsets[0], IrType::I32, &kind_v);
-    self.store_mem_at(&err_p, err_nl.field_offsets[1], IrType::StringPtr, eptr);
-    self.store_mem_at(ep, NATIVE_HDR_SIZE, IrType::StructPtr(err_sid), &err_p);
-  }
-
-  fn emit_host_call(
-    &mut self,
-    ir_fn: &IrFunction,
-    op: HostOp,
-    args: &[LocalId],
-    dst: Option<LocalId>,
-    aux_enum_id: Option<EnumId>,
-    aux_struct_id: Option<StructId>,
-  ) {
-    match op {
-      HostOp::ConsolePrint => {
-        let s = self.load_local(ir_fn, args[0]);
-        let _ = writeln!(self.out, "  call void @gob_console_print(ptr {s})");
-      }
-      HostOp::ConsolePrintln => {
-        let s = self.load_local(ir_fn, args[0]);
-        let _ = writeln!(self.out, "  call void @gob_console_println(ptr {s})");
-      }
-      HostOp::ConsoleEprint => {
-        let s = self.load_local(ir_fn, args[0]);
-        let _ = writeln!(self.out, "  call void @gob_console_eprint(ptr {s})");
-      }
-      HostOp::ConsoleEprintln => {
-        let s = self.load_local(ir_fn, args[0]);
-        let _ = writeln!(self.out, "  call void @gob_console_eprintln(ptr {s})");
-      }
-      HostOp::ConsoleReadLine => {
-        let t = self.tmp();
-        let _ = writeln!(self.out, "  {t} = call ptr @gob_console_read_line()");
-        if let Some(d) = dst {
-          self.store_local(ir_fn, d, &t);
-        }
-      }
-      HostOp::ConsoleReadLineOpt => {
-        let s = self.tmp();
-        let _ = writeln!(self.out, "  {s} = call ptr @gob_console_read_line_opt()");
-        let eid = aux_enum_id.expect("Option[String] enum");
-        let is_null = self.tmp();
-        let none_lbl = self.label("readline_none");
-        let some_lbl = self.label("readline_some");
-        let done_lbl = self.label("readline_done");
-        let res_alloca = self.tmp();
-        let _ = writeln!(self.out, "  {res_alloca} = alloca ptr, align 8");
-        let _ = writeln!(self.out, "  {is_null} = icmp eq ptr {s}, null");
-        let _ = writeln!(self.out, "  br i1 {is_null}, label %{none_lbl}, label %{some_lbl}");
-        let _ = writeln!(self.out, "{none_lbl}:");
-        let none_v = self.emit_alloc_enum(eid, OPTION_TAG_NONE, None);
-        let _ = writeln!(self.out, "  store ptr {none_v}, ptr {res_alloca}");
-        let _ = writeln!(self.out, "  br label %{done_lbl}");
-        let _ = writeln!(self.out, "{some_lbl}:");
-        let some_v = self.emit_alloc_enum(eid, OPTION_TAG_SOME, Some((&s, IrType::StringPtr)));
-        let _ = writeln!(self.out, "  store ptr {some_v}, ptr {res_alloca}");
-        let _ = writeln!(self.out, "  br label %{done_lbl}");
-        let _ = writeln!(self.out, "{done_lbl}:");
-        if let Some(d) = dst {
-          let r = self.tmp();
-          let _ = writeln!(self.out, "  {r} = load ptr, ptr {res_alloca}");
-          self.store_local(ir_fn, d, &r);
-        }
-      }
-      HostOp::ConsoleFlush => {
-        let _ = writeln!(self.out, "  call void @gob_console_flush()");
-      }
-      HostOp::ConsoleReadBytes => {
-        let max_v = self.load_as_i64(ir_fn, args[0]);
-        let t = self.tmp();
-        let _ = writeln!(self.out, "  {t} = call ptr @gob_console_read_bytes(i64 {max_v})");
-        if let Some(d) = dst {
-          self.store_local(ir_fn, d, &t);
-        }
-      }
-      HostOp::ConsoleReadAllBytes => {
-        let t = self.tmp();
-        let _ = writeln!(self.out, "  {t} = call ptr @gob_console_read_all_bytes()");
-        if let Some(d) = dst {
-          self.store_local(ir_fn, d, &t);
-        }
-      }
-      HostOp::ConsoleReadAll => {
-        let t = self.tmp();
-        let _ = writeln!(self.out, "  {t} = call ptr @gob_console_read_all()");
-        if let Some(d) = dst {
-          self.store_local(ir_fn, d, &t);
-        }
-      }
-      HostOp::FsReadToString | HostOp::FsRead | HostOp::FsReadDir => {
-        let fn_sym = match op {
-          HostOp::FsReadToString => "@gob_fs_read_to_string",
-          HostOp::FsRead => "@gob_fs_read",
-          HostOp::FsReadDir => "@gob_fs_read_dir",
-          _ => unreachable!(),
-        };
-        let p = self.load_local(ir_fn, args[0]);
-        let os = self.tmp();
-        let okind = self.tmp();
-        let _ = writeln!(self.out, "  {os} = alloca ptr, align 8");
-        let _ = writeln!(self.out, "  {okind} = alloca i32, align 4");
-        let _ = writeln!(self.out, "  store i32 9, ptr {okind}");
-        let tag = self.tmp();
-        let _ = writeln!(self.out, "  {tag} = call i32 {fn_sym}(ptr {p}, ptr {os}, ptr {okind})");
-        let res_ptr = self.tmp();
-        let _ = writeln!(self.out, "  {res_ptr} = load ptr, ptr {os}");
-        let eid = aux_enum_id.expect("Result[ptr, (ErrorKind, String)] enum");
-        let sz = self.layouts.enums[eid.0 as usize].max_size;
-        let ep = self.tmp();
-        let _ = writeln!(self.out, "  {ep} = call ptr @gob_alloc(i64 {sz})");
-        let _ = writeln!(self.out, "  store i64 1, ptr {ep}");
-        let tag64 = self.tmp();
-        let _ = writeln!(self.out, "  {tag64} = zext i32 {tag} to i64");
-        let tp = self.tmp();
-        let _ = writeln!(self.out, "  {tp} = getelementptr i8, ptr {ep}, i64 8");
-        let _ = writeln!(self.out, "  store i64 {tag64}, ptr {tp}");
-        let is_ok = self.tmp();
-        let ok_lbl = self.label("fsptr_ok");
-        let err_lbl = self.label("fsptr_err");
-        let done_lbl = self.label("fsptr_done");
-        let _ = writeln!(self.out, "  {is_ok} = icmp eq i32 {tag}, 0");
-        let _ = writeln!(self.out, "  br i1 {is_ok}, label %{ok_lbl}, label %{err_lbl}");
-        let _ = writeln!(self.out, "{ok_lbl}:");
-        self.store_mem_at(&ep, NATIVE_HDR_SIZE, IrType::StringPtr, &res_ptr);
-        let _ = writeln!(self.out, "  br label %{done_lbl}");
-        let _ = writeln!(self.out, "{err_lbl}:");
-        self.emit_store_fs_raw_err(eid, &ep, &okind, &res_ptr);
-        let _ = writeln!(self.out, "  br label %{done_lbl}");
-        let _ = writeln!(self.out, "{done_lbl}:");
-        if let Some(d) = dst {
-          self.store_local(ir_fn, d, &ep);
-        }
-      }
-      HostOp::FsWrite | HostOp::FsWriteString | HostOp::FsAppend | HostOp::FsAppendString | HostOp::FsRename => {
-        let fn_sym = match op {
-          HostOp::FsWrite => "@gob_fs_write",
-          HostOp::FsWriteString => "@gob_fs_write_string",
-          HostOp::FsAppend => "@gob_fs_append",
-          HostOp::FsAppendString => "@gob_fs_append_string",
-          HostOp::FsRename => "@gob_fs_rename",
-          _ => unreachable!(),
-        };
-        let a0 = self.load_local(ir_fn, args[0]);
-        let a1 = self.load_local(ir_fn, args[1]);
-        let oe = self.tmp();
-        let okind = self.tmp();
-        let _ = writeln!(self.out, "  {oe} = alloca ptr, align 8");
-        let _ = writeln!(self.out, "  store ptr null, ptr {oe}");
-        let _ = writeln!(self.out, "  {okind} = alloca i32, align 4");
-        let _ = writeln!(self.out, "  store i32 9, ptr {okind}");
-        let tag = self.tmp();
-        let _ = writeln!(self.out, "  {tag} = call i32 {fn_sym}(ptr {a0}, ptr {a1}, ptr {oe}, ptr {okind})");
-        let eid = aux_enum_id.expect("Result[(), (ErrorKind, String)] enum");
-        let sz = self.layouts.enums[eid.0 as usize].max_size;
-        let ep = self.tmp();
-        let _ = writeln!(self.out, "  {ep} = call ptr @gob_alloc(i64 {sz})");
-        let _ = writeln!(self.out, "  store i64 1, ptr {ep}");
-        let tag64 = self.tmp();
-        let _ = writeln!(self.out, "  {tag64} = zext i32 {tag} to i64");
-        let tp = self.tmp();
-        let _ = writeln!(self.out, "  {tp} = getelementptr i8, ptr {ep}, i64 8");
-        let _ = writeln!(self.out, "  store i64 {tag64}, ptr {tp}");
-        let is_err = self.tmp();
-        let err_lbl = self.label("fsu2_err");
-        let done_lbl = self.label("fsu2_done");
-        let _ = writeln!(self.out, "  {is_err} = icmp ne i32 {tag}, 0");
-        let _ = writeln!(self.out, "  br i1 {is_err}, label %{err_lbl}, label %{done_lbl}");
-        let _ = writeln!(self.out, "{err_lbl}:");
-        let eptr = self.tmp();
-        let _ = writeln!(self.out, "  {eptr} = load ptr, ptr {oe}");
-        self.emit_store_fs_raw_err(eid, &ep, &okind, &eptr);
-        let _ = writeln!(self.out, "  br label %{done_lbl}");
-        let _ = writeln!(self.out, "{done_lbl}:");
-        let _ = (RESULT_TAG_OK, RESULT_TAG_ERR);
-        if let Some(d) = dst {
-          self.store_local(ir_fn, d, &ep);
-        }
-      }
-      HostOp::FsRemoveFile | HostOp::FsCreateDir | HostOp::FsCreateDirAll | HostOp::FsRemoveDir | HostOp::FsRemoveDirAll => {
-        let fn_sym = match op {
-          HostOp::FsRemoveFile => "@gob_fs_remove_file",
-          HostOp::FsCreateDir => "@gob_fs_create_dir",
-          HostOp::FsCreateDirAll => "@gob_fs_create_dir_all",
-          HostOp::FsRemoveDir => "@gob_fs_remove_dir",
-          HostOp::FsRemoveDirAll => "@gob_fs_remove_dir_all",
-          _ => unreachable!(),
-        };
-        let p = self.load_local(ir_fn, args[0]);
-        let oe = self.tmp();
-        let okind = self.tmp();
-        let _ = writeln!(self.out, "  {oe} = alloca ptr, align 8");
-        let _ = writeln!(self.out, "  store ptr null, ptr {oe}");
-        let _ = writeln!(self.out, "  {okind} = alloca i32, align 4");
-        let _ = writeln!(self.out, "  store i32 9, ptr {okind}");
-        let tag = self.tmp();
-        let _ = writeln!(self.out, "  {tag} = call i32 {fn_sym}(ptr {p}, ptr {oe}, ptr {okind})");
-        let eid = aux_enum_id.expect("Result[(), (ErrorKind, String)] enum");
-        let sz = self.layouts.enums[eid.0 as usize].max_size;
-        let ep = self.tmp();
-        let _ = writeln!(self.out, "  {ep} = call ptr @gob_alloc(i64 {sz})");
-        let _ = writeln!(self.out, "  store i64 1, ptr {ep}");
-        let tag64 = self.tmp();
-        let _ = writeln!(self.out, "  {tag64} = zext i32 {tag} to i64");
-        let tp = self.tmp();
-        let _ = writeln!(self.out, "  {tp} = getelementptr i8, ptr {ep}, i64 8");
-        let _ = writeln!(self.out, "  store i64 {tag64}, ptr {tp}");
-        let is_err = self.tmp();
-        let err_lbl = self.label("fsu1_err");
-        let done_lbl = self.label("fsu1_done");
-        let _ = writeln!(self.out, "  {is_err} = icmp ne i32 {tag}, 0");
-        let _ = writeln!(self.out, "  br i1 {is_err}, label %{err_lbl}, label %{done_lbl}");
-        let _ = writeln!(self.out, "{err_lbl}:");
-        let eptr = self.tmp();
-        let _ = writeln!(self.out, "  {eptr} = load ptr, ptr {oe}");
-        self.emit_store_fs_raw_err(eid, &ep, &okind, &eptr);
-        let _ = writeln!(self.out, "  br label %{done_lbl}");
-        let _ = writeln!(self.out, "{done_lbl}:");
-        if let Some(d) = dst {
-          self.store_local(ir_fn, d, &ep);
-        }
-      }
-      HostOp::FsCopy => {
-        let f = self.load_local(ir_fn, args[0]);
-        let t = self.load_local(ir_fn, args[1]);
-        let ob = self.tmp();
-        let oe = self.tmp();
-        let okind = self.tmp();
-        let _ = writeln!(self.out, "  {ob} = alloca i64, align 8");
-        let _ = writeln!(self.out, "  store i64 0, ptr {ob}");
-        let _ = writeln!(self.out, "  {oe} = alloca ptr, align 8");
-        let _ = writeln!(self.out, "  store ptr null, ptr {oe}");
-        let _ = writeln!(self.out, "  {okind} = alloca i32, align 4");
-        let _ = writeln!(self.out, "  store i32 9, ptr {okind}");
-        let tag = self.tmp();
-        let _ = writeln!(
-          self.out,
-          "  {tag} = call i32 @gob_fs_copy(ptr {f}, ptr {t}, ptr {ob}, ptr {oe}, ptr {okind})"
-        );
-        let eid = aux_enum_id.expect("Result[u64, (ErrorKind, String)] enum");
-        let sz = self.layouts.enums[eid.0 as usize].max_size;
-        let ep = self.tmp();
-        let _ = writeln!(self.out, "  {ep} = call ptr @gob_alloc(i64 {sz})");
-        let _ = writeln!(self.out, "  store i64 1, ptr {ep}");
-        let tag64 = self.tmp();
-        let _ = writeln!(self.out, "  {tag64} = zext i32 {tag} to i64");
-        let tp = self.tmp();
-        let _ = writeln!(self.out, "  {tp} = getelementptr i8, ptr {ep}, i64 8");
-        let _ = writeln!(self.out, "  store i64 {tag64}, ptr {tp}");
-        let is_ok = self.tmp();
-        let ok_lbl = self.label("fscopy_ok");
-        let err_lbl = self.label("fscopy_err");
-        let done_lbl = self.label("fscopy_done");
-        let _ = writeln!(self.out, "  {is_ok} = icmp eq i32 {tag}, 0");
-        let _ = writeln!(self.out, "  br i1 {is_ok}, label %{ok_lbl}, label %{err_lbl}");
-        let _ = writeln!(self.out, "{ok_lbl}:");
-        let bytes = self.tmp();
-        let _ = writeln!(self.out, "  {bytes} = load i64, ptr {ob}");
-        self.store_mem_at(&ep, NATIVE_HDR_SIZE, IrType::U64, &bytes);
-        let _ = writeln!(self.out, "  br label %{done_lbl}");
-        let _ = writeln!(self.out, "{err_lbl}:");
-        let eptr = self.tmp();
-        let _ = writeln!(self.out, "  {eptr} = load ptr, ptr {oe}");
-        self.emit_store_fs_raw_err(eid, &ep, &okind, &eptr);
-        let _ = writeln!(self.out, "  br label %{done_lbl}");
-        let _ = writeln!(self.out, "{done_lbl}:");
-        if let Some(d) = dst {
-          self.store_local(ir_fn, d, &ep);
-        }
-      }
-      HostOp::FsExists => {
-        let p = self.load_local(ir_fn, args[0]);
-        let ob = self.tmp();
-        let oe = self.tmp();
-        let okind = self.tmp();
-        let _ = writeln!(self.out, "  {ob} = alloca i32, align 4");
-        let _ = writeln!(self.out, "  store i32 0, ptr {ob}");
-        let _ = writeln!(self.out, "  {oe} = alloca ptr, align 8");
-        let _ = writeln!(self.out, "  store ptr null, ptr {oe}");
-        let _ = writeln!(self.out, "  {okind} = alloca i32, align 4");
-        let _ = writeln!(self.out, "  store i32 9, ptr {okind}");
-        let tag = self.tmp();
-        let _ = writeln!(self.out, "  {tag} = call i32 @gob_fs_exists(ptr {p}, ptr {ob}, ptr {oe}, ptr {okind})");
-        let eid = aux_enum_id.expect("Result[bool, (ErrorKind, String)] enum");
-        let sz = self.layouts.enums[eid.0 as usize].max_size;
-        let ep = self.tmp();
-        let _ = writeln!(self.out, "  {ep} = call ptr @gob_alloc(i64 {sz})");
-        let _ = writeln!(self.out, "  store i64 1, ptr {ep}");
-        let tag64 = self.tmp();
-        let _ = writeln!(self.out, "  {tag64} = zext i32 {tag} to i64");
-        let tp = self.tmp();
-        let _ = writeln!(self.out, "  {tp} = getelementptr i8, ptr {ep}, i64 8");
-        let _ = writeln!(self.out, "  store i64 {tag64}, ptr {tp}");
-        let is_ok = self.tmp();
-        let ok_lbl = self.label("fsexists_ok");
-        let err_lbl = self.label("fsexists_err");
-        let done_lbl = self.label("fsexists_done");
-        let _ = writeln!(self.out, "  {is_ok} = icmp eq i32 {tag}, 0");
-        let _ = writeln!(self.out, "  br i1 {is_ok}, label %{ok_lbl}, label %{err_lbl}");
-        let _ = writeln!(self.out, "{ok_lbl}:");
-        let raw_b = self.tmp();
-        let b1 = self.tmp();
-        let _ = writeln!(self.out, "  {raw_b} = load i32, ptr {ob}");
-        let _ = writeln!(self.out, "  {b1} = icmp ne i32 {raw_b}, 0");
-        self.store_mem_at(&ep, NATIVE_HDR_SIZE, IrType::Bool, &b1);
-        let _ = writeln!(self.out, "  br label %{done_lbl}");
-        let _ = writeln!(self.out, "{err_lbl}:");
-        let eptr = self.tmp();
-        let _ = writeln!(self.out, "  {eptr} = load ptr, ptr {oe}");
-        self.emit_store_fs_raw_err(eid, &ep, &okind, &eptr);
-        let _ = writeln!(self.out, "  br label %{done_lbl}");
-        let _ = writeln!(self.out, "{done_lbl}:");
-        if let Some(d) = dst {
-          self.store_local(ir_fn, d, &ep);
-        }
-      }
-      HostOp::FsMetadata => {
-        let p = self.load_local(ir_fn, args[0]);
-        let oft = self.tmp();
-        let olen = self.tmp();
-        let ohm = self.tmp();
-        let omt = self.tmp();
-        let oe = self.tmp();
-        let okind = self.tmp();
-        let _ = writeln!(self.out, "  {oft} = alloca i32, align 4");
-        let _ = writeln!(self.out, "  store i32 3, ptr {oft}");
-        let _ = writeln!(self.out, "  {olen} = alloca i64, align 8");
-        let _ = writeln!(self.out, "  store i64 0, ptr {olen}");
-        let _ = writeln!(self.out, "  {ohm} = alloca i32, align 4");
-        let _ = writeln!(self.out, "  store i32 0, ptr {ohm}");
-        let _ = writeln!(self.out, "  {omt} = alloca i64, align 8");
-        let _ = writeln!(self.out, "  store i64 0, ptr {omt}");
-        let _ = writeln!(self.out, "  {oe} = alloca ptr, align 8");
-        let _ = writeln!(self.out, "  store ptr null, ptr {oe}");
-        let _ = writeln!(self.out, "  {okind} = alloca i32, align 4");
-        let _ = writeln!(self.out, "  store i32 9, ptr {okind}");
-        let tag = self.tmp();
-        let _ = writeln!(
-          self.out,
-          "  {tag} = call i32 @gob_fs_metadata(ptr {p}, ptr {oft}, ptr {olen}, ptr {ohm}, ptr {omt}, ptr {oe}, ptr {okind})"
-        );
-        let eid = aux_enum_id.expect("Result[raw_meta, (ErrorKind, String)] enum");
-        let sz = self.layouts.enums[eid.0 as usize].max_size;
-        let ep = self.tmp();
-        let _ = writeln!(self.out, "  {ep} = call ptr @gob_alloc(i64 {sz})");
-        let _ = writeln!(self.out, "  store i64 1, ptr {ep}");
-        let tag64 = self.tmp();
-        let _ = writeln!(self.out, "  {tag64} = zext i32 {tag} to i64");
-        let tp = self.tmp();
-        let _ = writeln!(self.out, "  {tp} = getelementptr i8, ptr {ep}, i64 8");
-        let _ = writeln!(self.out, "  store i64 {tag64}, ptr {tp}");
-        let is_ok = self.tmp();
-        let ok_lbl = self.label("fsmeta_ok");
-        let err_lbl = self.label("fsmeta_err");
-        let done_lbl = self.label("fsmeta_done");
-        let _ = writeln!(self.out, "  {is_ok} = icmp eq i32 {tag}, 0");
-        let _ = writeln!(self.out, "  br i1 {is_ok}, label %{ok_lbl}, label %{err_lbl}");
-        let _ = writeln!(self.out, "{ok_lbl}:");
-        let ok_sid = match self.ir.enums[eid.0 as usize].variants[0].payloads[0].ty {
-          IrType::StructPtr(s) => s,
-          _ => panic!("FsMetadata raw ok payload must be StructPtr"),
-        };
-        let ok_nl = self.layouts.structs[ok_sid.0 as usize].clone();
-        let mp = self.tmp();
-        let _ = writeln!(self.out, "  {mp} = call noalias ptr @gob_alloc_uninit(i64 {})", ok_nl.total_size);
-        let _ = writeln!(self.out, "  store i64 1, ptr {mp}");
-        let msz_p = self.tmp();
-        let _ = writeln!(self.out, "  {msz_p} = getelementptr i8, ptr {mp}, i64 8");
-        let _ = writeln!(self.out, "  store i64 {}, ptr {msz_p}", ok_nl.total_size);
-        let ft_v = self.tmp();
-        let hm_v = self.tmp();
-        let len_v = self.tmp();
-        let mt_v = self.tmp();
-        let _ = writeln!(self.out, "  {ft_v} = load i32, ptr {oft}");
-        let _ = writeln!(self.out, "  {hm_v} = load i32, ptr {ohm}");
-        let _ = writeln!(self.out, "  {len_v} = load i64, ptr {olen}");
-        let _ = writeln!(self.out, "  {mt_v} = load i64, ptr {omt}");
-        self.store_mem_at(&mp, ok_nl.field_offsets[0], IrType::I32, &ft_v);
-        self.store_mem_at(&mp, ok_nl.field_offsets[1], IrType::I32, &hm_v);
-        self.store_mem_at(&mp, ok_nl.field_offsets[2], IrType::U64, &len_v);
-        self.store_mem_at(&mp, ok_nl.field_offsets[3], IrType::I64, &mt_v);
-        self.store_mem_at(&ep, NATIVE_HDR_SIZE, IrType::StructPtr(ok_sid), &mp);
-        let _ = writeln!(self.out, "  br label %{done_lbl}");
-        let _ = writeln!(self.out, "{err_lbl}:");
-        let eptr = self.tmp();
-        let _ = writeln!(self.out, "  {eptr} = load ptr, ptr {oe}");
-        self.emit_store_fs_raw_err(eid, &ep, &okind, &eptr);
-        let _ = writeln!(self.out, "  br label %{done_lbl}");
-        let _ = writeln!(self.out, "{done_lbl}:");
-        if let Some(d) = dst {
-          self.store_local(ir_fn, d, &ep);
-        }
-      }
-      HostOp::ClockNowMs => {
-        let t = self.tmp();
-        let _ = writeln!(self.out, "  {t} = call i64 @gob_clock_now_ms()");
-        if let Some(d) = dst {
-          self.store_local(ir_fn, d, &t);
-        }
-      }
-      HostOp::ClockMonotonicNs => {
-        let t = self.tmp();
-        let _ = writeln!(self.out, "  {t} = call i64 @gob_clock_monotonic_ns()");
-        if let Some(d) = dst {
-          self.store_local(ir_fn, d, &t);
-        }
-      }
-      HostOp::ClockSleepMs => {
-        let ms = self.load_as_i64(ir_fn, args[0]);
-        let _ = writeln!(self.out, "  call void @gob_clock_sleep_ms(i64 {ms})");
-      }
-      HostOp::ShellRun | HostOp::ShellRunWith => {
-        let ohas = self.tmp();
-        let ocode = self.tmp();
-        let oout = self.tmp();
-        let oerr = self.tmp();
-        let okind = self.tmp();
-        let omsg = self.tmp();
-        let _ = writeln!(self.out, "  {ohas} = alloca i32, align 4");
-        let _ = writeln!(self.out, "  store i32 0, ptr {ohas}");
-        let _ = writeln!(self.out, "  {ocode} = alloca i32, align 4");
-        let _ = writeln!(self.out, "  store i32 0, ptr {ocode}");
-        let _ = writeln!(self.out, "  {oout} = alloca ptr, align 8");
-        let _ = writeln!(self.out, "  store ptr null, ptr {oout}");
-        let _ = writeln!(self.out, "  {oerr} = alloca ptr, align 8");
-        let _ = writeln!(self.out, "  store ptr null, ptr {oerr}");
-        let _ = writeln!(self.out, "  {okind} = alloca i32, align 4");
-        let _ = writeln!(self.out, "  store i32 9, ptr {okind}");
-        let _ = writeln!(self.out, "  {omsg} = alloca ptr, align 8");
-        let _ = writeln!(self.out, "  store ptr null, ptr {omsg}");
-        let prog = self.load_local(ir_fn, args[0]);
-        let av = self.load_local(ir_fn, args[1]);
-        let tag = self.tmp();
-        if op == HostOp::ShellRun {
-          let _ = writeln!(
-            self.out,
-            "  {tag} = call i32 @gob_shell_run(ptr {prog}, ptr {av}, ptr {ohas}, ptr {ocode}, ptr {oout}, ptr {oerr}, ptr {okind}, ptr {omsg})"
-          );
-        } else {
-          let has_cwd = self.load_local(ir_fn, args[2]);
-          let cwd = self.load_local(ir_fn, args[3]);
-          let ek = self.load_local(ir_fn, args[4]);
-          let ev = self.load_local(ir_fn, args[5]);
-          let er = self.load_local(ir_fn, args[6]);
-          let has_si = self.load_local(ir_fn, args[7]);
-          let si = self.load_local(ir_fn, args[8]);
-          let _ = writeln!(
-            self.out,
-            "  {tag} = call i32 @gob_shell_run_with(ptr {prog}, ptr {av}, i32 {has_cwd}, ptr {cwd}, ptr {ek}, ptr {ev}, ptr {er}, i32 {has_si}, ptr {si}, ptr {ohas}, ptr {ocode}, ptr {oout}, ptr {oerr}, ptr {okind}, ptr {omsg})"
-          );
-        }
-        let eid = aux_enum_id.expect("Result[raw_ok, (ErrorKind, String)] enum");
-        let sz = self.layouts.enums[eid.0 as usize].max_size;
-        let ep = self.tmp();
-        let _ = writeln!(self.out, "  {ep} = call ptr @gob_alloc(i64 {sz})");
-        let _ = writeln!(self.out, "  store i64 1, ptr {ep}");
-        let tag64 = self.tmp();
-        let _ = writeln!(self.out, "  {tag64} = zext i32 {tag} to i64");
-        let tp = self.tmp();
-        let _ = writeln!(self.out, "  {tp} = getelementptr i8, ptr {ep}, i64 8");
-        let _ = writeln!(self.out, "  store i64 {tag64}, ptr {tp}");
-        let is_ok = self.tmp();
-        let ok_lbl = self.label("shell_ok");
-        let err_lbl = self.label("shell_err");
-        let done_lbl = self.label("shell_done");
-        let _ = writeln!(self.out, "  {is_ok} = icmp eq i32 {tag}, 0");
-        let _ = writeln!(self.out, "  br i1 {is_ok}, label %{ok_lbl}, label %{err_lbl}");
-        let _ = writeln!(self.out, "{ok_lbl}:");
-        let ok_sid = match self.ir.enums[eid.0 as usize].variants[0].payloads[0].ty {
-          IrType::StructPtr(s) => s,
-          _ => panic!("Shell raw ok payload must be StructPtr"),
-        };
-        let ok_nl = self.layouts.structs[ok_sid.0 as usize].clone();
-        let sp = self.tmp();
-        let _ = writeln!(self.out, "  {sp} = call noalias ptr @gob_alloc_uninit(i64 {})", ok_nl.total_size);
-        let _ = writeln!(self.out, "  store i64 1, ptr {sp}");
         let szp = self.tmp();
-        let _ = writeln!(self.out, "  {szp} = getelementptr i8, ptr {sp}, i64 8");
-        let _ = writeln!(self.out, "  store i64 {}, ptr {szp}", ok_nl.total_size);
-        let sh = self.tmp();
-        let sc = self.tmp();
-        let so = self.tmp();
-        let se = self.tmp();
-        let _ = writeln!(self.out, "  {sh} = load i32, ptr {ohas}");
-        let _ = writeln!(self.out, "  {sc} = load i32, ptr {ocode}");
-        let _ = writeln!(self.out, "  {so} = load ptr, ptr {oout}");
-        let _ = writeln!(self.out, "  {se} = load ptr, ptr {oerr}");
-        self.store_mem_at(&sp, ok_nl.field_offsets[0], IrType::I32, &sh);
-        self.store_mem_at(&sp, ok_nl.field_offsets[1], IrType::I32, &sc);
-        self.store_mem_at(&sp, ok_nl.field_offsets[2], IrType::StringPtr, &so);
-        self.store_mem_at(&sp, ok_nl.field_offsets[3], IrType::StringPtr, &se);
-        self.store_mem_at(&ep, NATIVE_HDR_SIZE, IrType::StructPtr(ok_sid), &sp);
-        let _ = writeln!(self.out, "  br label %{done_lbl}");
-        let _ = writeln!(self.out, "{err_lbl}:");
-        let eptr = self.tmp();
-        let _ = writeln!(self.out, "  {eptr} = load ptr, ptr {omsg}");
-        self.emit_store_fs_raw_err(eid, &ep, &okind, &eptr);
-        let _ = writeln!(self.out, "  br label %{done_lbl}");
-        let _ = writeln!(self.out, "{done_lbl}:");
-        if let Some(d) = dst {
-          self.store_local(ir_fn, d, &ep);
+        let _ = writeln!(self.out, "  {szp} = getelementptr i8, ptr {p}, i64 8");
+        let _ = writeln!(self.out, "  store i64 {}, ptr {szp}", nl.total_size);
+        let mut fi = 0usize;
+        if ta != IrType::Unit {
+            self.store_mem_at(&p, nl.field_offsets[fi], ta, a);
+            fi += 1;
         }
-      }
-      HostOp::SystemExit => {
-        let code = self.load_local(ir_fn, args[0]);
-        let _ = writeln!(self.out, "  call void @gob_system_exit(i32 {code})");
-      }
-      HostOp::SysArgs => {
-        let t = self.tmp();
-        let _ = writeln!(self.out, "  {t} = call ptr @gob_sys_args()");
-        if let Some(d) = dst {
-          self.store_local(ir_fn, d, &t);
+        if tb != IrType::Unit {
+            self.store_mem_at(&p, nl.field_offsets[fi], tb, b);
         }
-      }
-      HostOp::SysEnv => {
-        let key = self.load_local(ir_fn, args[0]);
-        let ov = self.tmp();
-        let _ = writeln!(self.out, "  {ov} = alloca ptr, align 8");
-        let _ = writeln!(self.out, "  store ptr null, ptr {ov}");
-        let has = self.tmp();
-        let _ = writeln!(self.out, "  {has} = call i32 @gob_sys_env(ptr {key}, ptr {ov})");
-        let eid = aux_enum_id.expect("Option[String] enum");
-        let sz = self.layouts.enums[eid.0 as usize].max_size;
-        let ep = self.tmp();
-        let _ = writeln!(self.out, "  {ep} = call ptr @gob_alloc(i64 {sz})");
-        let _ = writeln!(self.out, "  store i64 1, ptr {ep}");
-        let tag64 = self.tmp();
-        let _ = writeln!(self.out, "  {tag64} = zext i32 {has} to i64");
-        let tp = self.tmp();
-        let _ = writeln!(self.out, "  {tp} = getelementptr i8, ptr {ep}, i64 8");
-        let _ = writeln!(self.out, "  store i64 {tag64}, ptr {tp}");
-        let vptr = self.tmp();
-        let _ = writeln!(self.out, "  {vptr} = load ptr, ptr {ov}");
-        self.store_mem_at(&ep, NATIVE_HDR_SIZE, IrType::StringPtr, &vptr);
-        if let Some(d) = dst {
-          self.store_local(ir_fn, d, &ep);
+        p
+    }
+
+    fn pack_gobln_to_crepr(&mut self, sid: StructId, gob_ptr: &str) -> String {
+        let nl = self.layouts.structs[sid.0 as usize].clone();
+        let sl = self.ir.structs[sid.0 as usize].clone();
+        let cty = Self::crepr_ty_name(sid);
+        let mut cur = "undef".to_string();
+        let mut ci = 0usize;
+        for (idx, f) in sl.fields.iter().enumerate() {
+            if f.ty == IrType::Unit {
+                continue;
+            }
+            let fv = self.load_mem_at(gob_ptr, nl.field_offsets[idx], f.ty);
+            let (fty_s, fval_s) = match f.ty {
+                IrType::StructPtr(sub_sid)
+                    if self.layouts.structs[sub_sid.0 as usize].is_c_repr =>
+                {
+                    (
+                        Self::crepr_ty_name(sub_sid),
+                        self.pack_gobln_to_crepr(sub_sid, &fv),
+                    )
+                }
+                IrType::Bool => {
+                    let b8 = self.tmp();
+                    let _ = writeln!(self.out, "  {b8} = zext i1 {fv} to i8");
+                    ("i8".to_string(), b8)
+                }
+                other => (llvm_ty(other).to_string(), fv),
+            };
+            let nxt = self.tmp();
+            let _ = writeln!(
+                self.out,
+                "  {nxt} = insertvalue {cty} {cur}, {fty_s} {fval_s}, {ci}"
+            );
+            cur = nxt;
+            ci += 1;
         }
-      }
-      HostOp::SysCwd => {
-        let os = self.tmp();
-        let _ = writeln!(self.out, "  {os} = alloca ptr, align 8");
-        let _ = writeln!(self.out, "  store ptr null, ptr {os}");
-        let code = self.tmp();
-        let _ = writeln!(self.out, "  {code} = call i32 @gob_sys_cwd(ptr {os})");
-        let eid = aux_enum_id.expect("Result[String, (i32, String)] enum");
-        let pair_sid = aux_struct_id.expect("(i32, String) tuple struct");
-        let sz = self.layouts.enums[eid.0 as usize].max_size;
-        let ep = self.tmp();
-        let _ = writeln!(self.out, "  {ep} = call ptr @gob_alloc(i64 {sz})");
-        let _ = writeln!(self.out, "  store i64 1, ptr {ep}");
-        let sptr = self.tmp();
-        let _ = writeln!(self.out, "  {sptr} = load ptr, ptr {os}");
-        let is_ok = self.tmp();
-        let ok_lbl = self.label("syscwd_ok");
-        let err_lbl = self.label("syscwd_err");
-        let done_lbl = self.label("syscwd_done");
-        let _ = writeln!(self.out, "  {is_ok} = icmp eq i32 {code}, 0");
-        let _ = writeln!(self.out, "  br i1 {is_ok}, label %{ok_lbl}, label %{err_lbl}");
-        let _ = writeln!(self.out, "{ok_lbl}:");
-        let tp_ok = self.tmp();
-        let _ = writeln!(self.out, "  {tp_ok} = getelementptr i8, ptr {ep}, i64 8");
-        let _ = writeln!(self.out, "  store i64 {}, ptr {tp_ok}", RESULT_TAG_OK);
-        self.store_mem_at(&ep, NATIVE_HDR_SIZE, IrType::StringPtr, &sptr);
-        let _ = writeln!(self.out, "  br label %{done_lbl}");
-        let _ = writeln!(self.out, "{err_lbl}:");
-        let tp_err = self.tmp();
-        let _ = writeln!(self.out, "  {tp_err} = getelementptr i8, ptr {ep}, i64 8");
-        let _ = writeln!(self.out, "  store i64 {}, ptr {tp_err}", RESULT_TAG_ERR);
-        let pair = self.emit_pair_struct(pair_sid, &code, IrType::I32, &sptr, IrType::StringPtr);
-        self.store_mem_at(&ep, NATIVE_HDR_SIZE, IrType::StructPtr(pair_sid), &pair);
-        let _ = writeln!(self.out, "  br label %{done_lbl}");
-        let _ = writeln!(self.out, "{done_lbl}:");
-        if let Some(d) = dst {
-          self.store_local(ir_fn, d, &ep);
+        cur
+    }
+
+    fn unpack_crepr_to_gobln(&mut self, sid: StructId, cval: &str) -> String {
+        let nl = self.layouts.structs[sid.0 as usize].clone();
+        let sl = self.ir.structs[sid.0 as usize].clone();
+        let cty = Self::crepr_ty_name(sid);
+        let p = self.tmp();
+        let _ = writeln!(
+            self.out,
+            "  {p} = call ptr @gob_alloc(i64 {})",
+            nl.total_size
+        );
+        let _ = writeln!(self.out, "  store i64 1, ptr {p}");
+        let szp = self.tmp();
+        let _ = writeln!(self.out, "  {szp} = getelementptr i8, ptr {p}, i64 8");
+        let _ = writeln!(self.out, "  store i64 {}, ptr {szp}", nl.total_size);
+        let mut ci = 0usize;
+        for (idx, f) in sl.fields.iter().enumerate() {
+            if f.ty == IrType::Unit {
+                continue;
+            }
+            let ext = self.tmp();
+            let _ = writeln!(self.out, "  {ext} = extractvalue {cty} {cval}, {ci}");
+            let gval = match f.ty {
+                IrType::StructPtr(sub_sid)
+                    if self.layouts.structs[sub_sid.0 as usize].is_c_repr =>
+                {
+                    self.unpack_crepr_to_gobln(sub_sid, &ext)
+                }
+                IrType::Bool => {
+                    let b1 = self.tmp();
+                    let _ = writeln!(self.out, "  {b1} = icmp ne i8 {ext}, 0");
+                    b1
+                }
+                _ => ext,
+            };
+            self.store_mem_at(&p, nl.field_offsets[idx], f.ty, &gval);
+            ci += 1;
         }
-      }
-      HostOp::SysOs => {
-        if let Some(d) = dst {
-          self.store_local(ir_fn, d, "@.str.sys_os");
-        }
-      }
-      HostOp::SysArch => {
-        if let Some(d) = dst {
-          self.store_local(ir_fn, d, "@.str.sys_arch");
-        }
-      }
-      HostOp::AsyncYield => {
-        self.out.push_str("  call void @gob_async_yield()\n");
-      }
+        p
     }
-  }
 
-  fn emit_term(&mut self, ir_fn: &IrFunction, term: &Terminator) {
-    match term {
-      Terminator::Jump { target } => {
-        let _ = writeln!(self.out, "  br label %bb{}", target.0);
-      }
-      Terminator::Branch { cond, then_bb, else_bb } => {
-        let c = self.load_local(ir_fn, *cond);
-        let _ = writeln!(self.out, "  br i1 {c}, label %bb{}, label %bb{}", then_bb.0, else_bb.0);
-      }
-      Terminator::Switch {
-        scrutinee,
-        scrutinee_ty,
-        cases,
-        default,
-      } => {
-        let sv = self.load_local(ir_fn, *scrutinee);
-        let lt = llvm_ty(*scrutinee_ty);
-        let _ = writeln!(self.out, "  switch {lt} {sv}, label %bb{} [", default.0);
-        for &(val, target) in cases {
-          let _ = writeln!(self.out, "    {lt} {val}, label %bb{}", target.0);
-        }
-        self.out.push_str("  ]\n");
-      }
-      Terminator::Return { value } => {
-        if ir_fn.ret_type == IrType::Unit {
-          self.out.push_str("  ret void\n");
-        } else if let Some(v) = value {
-          let val = self.load_local(ir_fn, *v);
-          let _ = writeln!(self.out, "  ret {} {val}", llvm_ty(ir_fn.ret_type));
-        } else {
-          let z = zero_literal(ir_fn.ret_type);
-          let _ = writeln!(self.out, "  ret {} {z}", llvm_ty(ir_fn.ret_type));
-        }
-      }
-      Terminator::ReturnMulti { values } => {
-        let [t0, t1] = ir_fn
-          .ret_multi_types(&self.ir.structs)
-          .expect("ReturnMulti requires ret_multi");
-        let lt0 = llvm_ty(t0);
-        let lt1 = llvm_ty(t1);
-        let rty = format!("{{ {lt0}, {lt1} }}");
-        let v0 = self.load_local(ir_fn, values[0]);
-        let v1 = self.load_local(ir_fn, values[1]);
-        let agg0 = self.tmp();
-        let agg1 = self.tmp();
-        let _ = writeln!(self.out, "  {agg0} = insertvalue {rty} poison, {lt0} {v0}, 0");
-        let _ = writeln!(self.out, "  {agg1} = insertvalue {rty} {agg0}, {lt1} {v1}, 1");
-        let _ = writeln!(self.out, "  ret {rty} {agg1}");
-      }
-      Terminator::Trap { .. } => {
-        self.out.push_str("  call void @llvm.trap()\n  unreachable\n");
-      }
-      Terminator::Unreachable => {
-        self.out.push_str("  unreachable\n");
-      }
-    }
-  }
-
-  fn emit_thunk(&mut self, fid: FuncId, retain_params: bool) {
-    let target = self.ir.functions[fid.0 as usize].clone();
-    let tname = self.thunk_names[&(fid, retain_params)].clone();
-    let target_sym = self.fn_sym(fid);
-    let non_unit: Vec<IrType> = target.params.iter().map(|(_, t, _)| *t).filter(|&t| t != IrType::Unit).collect();
-    let pdecls: Vec<String> = (0..non_unit.len()).map(|i| format!("i64 %a{i}")).collect();
-    let _ = writeln!(self.out, "define internal i64 {tname}({}) {{", pdecls.join(", "));
-    self.out.push_str("entry:\n");
-    let mut call_args = Vec::with_capacity(non_unit.len());
-    for (i, &ty) in non_unit.iter().enumerate() {
-      let u = self.unpack_from_i64(&format!("%a{i}"), ty);
-      if retain_params && is_rc_or_inline_array(ty) {
-        let _ = writeln!(self.out, "  call void @gob_rc_inc(ptr {u})");
-      }
-      call_args.push(format!("{} {u}", llvm_ty(ty)));
-    }
-    if target.ret_type == IrType::Unit {
-      let _ = writeln!(self.out, "  call void {target_sym}({})", call_args.join(", "));
-      self.out.push_str("  ret i64 0\n}\n\n");
-    } else {
-      let r = self.tmp();
-      let _ = writeln!(
-        self.out,
-        "  {r} = call {} {target_sym}({})",
-        llvm_ty(target.ret_type),
-        call_args.join(", ")
-      );
-      let p = self.pack_to_i64(&r, target.ret_type);
-      let _ = writeln!(self.out, "  ret i64 {p}\n}}\n");
-    }
-  }
-
-  fn emit_async0_wrapper(&mut self, fid: FuncId) {
-    let target = self.ir.functions[fid.0 as usize].clone();
-    let wname = self.async0_names[&fid].clone();
-    let tsym = self.fn_sym(fid);
-    let _ = writeln!(self.out, "define internal i64 {wname}() {{\nentry:");
-    if target.ret_type == IrType::Unit {
-      let _ = writeln!(self.out, "  call void {tsym}()\n  ret i64 0\n}}\n");
-    } else {
-      let r = self.tmp();
-      let _ = writeln!(self.out, "  {r} = call {} {tsym}()", llvm_ty(target.ret_type));
-      let p = self.pack_to_i64(&r, target.ret_type);
-      let _ = writeln!(self.out, "  ret i64 {p}\n}}\n");
-    }
-  }
-
-  fn emit_async1_wrapper(&mut self, fid: FuncId) {
-    let target = self.ir.functions[fid.0 as usize].clone();
-    let wname = self.async1_names[&fid].clone();
-    let tsym = self.fn_sym(fid);
-    let _ = writeln!(self.out, "define internal i64 {wname}(i64 %env) {{\nentry:");
-    let has_param = target.params.iter().any(|(_, t, _)| *t != IrType::Unit);
-    let arg = if has_param {
-      let pty = target.params.iter().find(|(_, t, _)| *t != IrType::Unit).unwrap().1;
-      let u = self.unpack_from_i64("%env", pty);
-      format!("{} {u}", llvm_ty(pty))
-    } else {
-      String::new()
-    };
-    if target.ret_type == IrType::Unit {
-      let _ = writeln!(self.out, "  call void {tsym}({arg})\n  ret i64 0\n}}\n");
-    } else {
-      let r = self.tmp();
-      let _ = writeln!(self.out, "  {r} = call {} {tsym}({arg})", llvm_ty(target.ret_type));
-      let p = self.pack_to_i64(&r, target.ret_type);
-      let _ = writeln!(self.out, "  ret i64 {p}\n}}\n");
-    }
-  }
-
-  fn struct_has_rc_fields(&self, sid: StructId) -> bool {
-    struct_has_rc_fields_in(&self.ir.structs, sid)
-  }
-
-  fn enum_has_rc_payloads(&self, eid: EnumId) -> bool {
-    enum_has_rc_payloads_in(&self.ir.enums, eid)
-  }
-
-  fn native_map_rc_tag_and_drop(&self, ty: IrType) -> (i64, String) {
-    let tag = native_vec_elem_meta(ty, &self.ir.structs, &self.ir.enums, &self.ir.inline_arrays) >> 32;
-    let drop_fn = match ty {
-      IrType::StructPtr(sid)
-        if !self.ir.structs[sid.0 as usize].is_closure_env && self.struct_has_rc_fields(sid) =>
-      {
-        format!("@__gob_drop_struct_{}", sid.0)
-      }
-      IrType::EnumPtr(eid) if self.enum_has_rc_payloads(eid) => {
-        format!("@__gob_drop_enum_{}", eid.0)
-      }
-      IrType::InlineArray(aid) if gobln_ir::inline_array_elem_needs_drop(aid, &self.ir.inline_arrays) => {
-        format!("@__gob_drop_array_{}", aid.0)
-      }
-      _ => "null".to_string(),
-    };
-    (tag, drop_fn)
-  }
-
-  fn emit_llvm_rc_dec_elem(&mut self, val: &str, ty: IrType) {
-    if let IrType::InlineArray(inner_id) = ty {
-      if gobln_ir::inline_array_elem_needs_drop(inner_id, &self.ir.inline_arrays) {
-        let slow_call = format!("call void @__gob_drop_array_{}(ptr {val})", inner_id.0);
-        self.emit_inline_rc_dec_with_slow(val, &slow_call);
-      } else {
-        let _ = self.emit_inline_rc_dec_simple(val);
-      }
-    } else if ty == IrType::FnPtr {
-      let ep = self.tmp();
-      let _ = writeln!(self.out, "  {ep} = extractvalue {{ ptr, ptr }} {val}, 1");
-      let slow_call = format!("call void @gob_rc_dec(ptr {ep}, i32 9)");
-      self.emit_inline_rc_dec_with_slow(&ep, &slow_call);
-    } else if let IrType::StructPtr(sid) = ty
-      && self.ir.structs[sid.0 as usize].is_closure_env
-    {
-      let slow_call = format!("call void @gob_rc_dec(ptr {val}, i32 9)");
-      self.emit_inline_rc_dec_with_slow(val, &slow_call);
-    } else if let IrType::StructPtr(sid) = ty
-      && self.struct_has_rc_fields(sid)
-    {
-      let slow_call = format!("call void @__gob_drop_struct_{}(ptr {val})", sid.0);
-      self.emit_inline_rc_dec_with_slow(val, &slow_call);
-    } else if let IrType::EnumPtr(eid) = ty
-      && self.enum_has_rc_payloads(eid)
-    {
-      let slow_call = format!("call void @__gob_drop_enum_{}(ptr {val})", eid.0);
-      self.emit_inline_rc_dec_with_slow(val, &slow_call);
-    } else if let Some(kind) = ty.rc_kind() {
-      let k = rc_kind_code(kind);
-      if k == 0 {
-        let _ = self.emit_inline_rc_dec_simple(val);
-      } else {
-        let slow_call = format!("call void @gob_rc_dec(ptr {val}, i32 {k})");
-        self.emit_inline_rc_dec_with_slow(val, &slow_call);
-      }
-    }
-  }
-
-  fn emit_llvm_inline_array_drop_elems(&mut self, arr_ptr: &str, layout_id: gobln_ir::ArrayLayoutId) {
-    let al = self.ir.inline_arrays[layout_id.0 as usize].clone();
-    if al.len == 0 || !gobln_ir::inline_array_elem_needs_drop(layout_id, &self.ir.inline_arrays) {
-      return;
-    }
-    let esz = native_size(al.elem_ty).max(4);
-    if al.len <= 8 || matches!(al.elem_ty, IrType::InlineArray(_)) {
-      for i in 0..al.len {
-        let ev = self.load_mem_at(arr_ptr, 16 + (i as u64) * esz, al.elem_ty);
-        self.emit_llvm_rc_dec_elem(&ev, al.elem_ty);
-      }
-    } else {
-      let pre_l = self.tmp();
-      let hdr_l = self.tmp();
-      let body_l = self.tmp();
-      let latch_l = self.tmp();
-      let done_l = self.tmp();
-      let (pre, hdr, body, latch, done) = (&pre_l[1..], &hdr_l[1..], &body_l[1..], &latch_l[1..], &done_l[1..]);
-      let _ = writeln!(self.out, "  br label %{pre}");
-      let _ = writeln!(self.out, "{pre}:");
-      let _ = writeln!(self.out, "  br label %{hdr}");
-      let _ = writeln!(self.out, "{hdr}:");
-      let idx = self.tmp();
-      let next_idx = self.tmp();
-      let cmp = self.tmp();
-      let _ = writeln!(self.out, "  {idx} = phi i64 [ 0, %{pre} ], [ {next_idx}, %{latch} ]");
-      let _ = writeln!(self.out, "  {cmp} = icmp ult i64 {idx}, {}", al.len);
-      let _ = writeln!(self.out, "  br i1 {cmp}, label %{body}, label %{done}");
-      let _ = writeln!(self.out, "{body}:");
-      let off = self.tmp();
-      let gep = self.tmp();
-      let _ = writeln!(self.out, "  {off} = mul i64 {idx}, {esz}");
-      let _ = writeln!(self.out, "  {gep} = getelementptr i8, ptr {arr_ptr}, i64 {off}");
-      let ev = self.load_mem_at(&gep, 16, al.elem_ty);
-      self.emit_llvm_rc_dec_elem(&ev, al.elem_ty);
-      let _ = writeln!(self.out, "  br label %{latch}");
-      let _ = writeln!(self.out, "{latch}:");
-      let _ = writeln!(self.out, "  {next_idx} = add i64 {idx}, 1");
-      let _ = writeln!(self.out, "  br label %{hdr}");
-      let _ = writeln!(self.out, "{done}:");
-    }
-  }
-
-  fn emit_llvm_inline_array_rc_inc_elems(
-    &mut self,
-    arr_ptr: &str,
-    layout_id: gobln_ir::ArrayLayoutId,
-    skip_idx: Option<&str>,
-  ) {
-    let al = self.ir.inline_arrays[layout_id.0 as usize].clone();
-    if al.len == 0 || !gobln_ir::inline_array_elem_needs_drop(layout_id, &self.ir.inline_arrays) {
-      return;
-    }
-    let esz = native_size(al.elem_ty).max(4);
-    if al.len <= 8 || matches!(al.elem_ty, IrType::InlineArray(_)) {
-      for i in 0..al.len {
-        let end_lbl = if let Some(sk) = skip_idx {
-          let is_skip = self.tmp();
-          let do_l = self.tmp();
-          let end_l = self.tmp();
-          let (d_l, e_l) = (&do_l[1..], &end_l[1..]);
-          let _ = writeln!(self.out, "  {is_skip} = icmp eq i64 {sk}, {i}");
-          let _ = writeln!(self.out, "  br i1 {is_skip}, label %{e_l}, label %{d_l}");
-          let _ = writeln!(self.out, "{d_l}:");
-          Some(e_l.to_string())
-        } else {
-          None
+    fn emit_store_fs_raw_err(&mut self, eid: EnumId, ep: &str, okind: &str, eptr: &str) {
+        let err_sid = match self.ir.enums[eid.0 as usize].variants[1].payloads[0].ty {
+            IrType::StructPtr(s) => s,
+            _ => panic!("Fs raw err payload must be StructPtr"),
         };
-        let ev = self.load_mem_at(arr_ptr, 16 + (i as u64) * esz, al.elem_ty);
-        if is_rc_or_inline_array(al.elem_ty) && al.elem_ty != IrType::FnPtr {
-          let _ = writeln!(self.out, "  call void @gob_rc_inc(ptr {ev})");
+        let err_nl = self.layouts.structs[err_sid.0 as usize].clone();
+        let err_p = self.tmp();
+        let _ = writeln!(
+            self.out,
+            "  {err_p} = call noalias ptr @gob_alloc_uninit(i64 {})",
+            err_nl.total_size
+        );
+        let _ = writeln!(self.out, "  store i64 1, ptr {err_p}");
+        let esz_p = self.tmp();
+        let _ = writeln!(self.out, "  {esz_p} = getelementptr i8, ptr {err_p}, i64 8");
+        let _ = writeln!(self.out, "  store i64 {}, ptr {esz_p}", err_nl.total_size);
+        let kind_v = self.tmp();
+        let _ = writeln!(self.out, "  {kind_v} = load i32, ptr {okind}");
+        self.store_mem_at(&err_p, err_nl.field_offsets[0], IrType::I32, &kind_v);
+        self.store_mem_at(&err_p, err_nl.field_offsets[1], IrType::StringPtr, eptr);
+        self.store_mem_at(ep, NATIVE_HDR_SIZE, IrType::StructPtr(err_sid), &err_p);
+    }
+
+    fn emit_host_call(
+        &mut self,
+        ir_fn: &IrFunction,
+        op: HostOp,
+        args: &[LocalId],
+        dst: Option<LocalId>,
+        aux_enum_id: Option<EnumId>,
+        aux_struct_id: Option<StructId>,
+    ) {
+        match op {
+            HostOp::ConsolePrint => {
+                let s = self.load_local(ir_fn, args[0]);
+                let _ = writeln!(self.out, "  call void @gob_console_print(ptr {s})");
+            }
+            HostOp::ConsolePrintln => {
+                let s = self.load_local(ir_fn, args[0]);
+                let _ = writeln!(self.out, "  call void @gob_console_println(ptr {s})");
+            }
+            HostOp::ConsoleEprint => {
+                let s = self.load_local(ir_fn, args[0]);
+                let _ = writeln!(self.out, "  call void @gob_console_eprint(ptr {s})");
+            }
+            HostOp::ConsoleEprintln => {
+                let s = self.load_local(ir_fn, args[0]);
+                let _ = writeln!(self.out, "  call void @gob_console_eprintln(ptr {s})");
+            }
+            HostOp::ConsoleReadLine => {
+                let t = self.tmp();
+                let _ = writeln!(self.out, "  {t} = call ptr @gob_console_read_line()");
+                if let Some(d) = dst {
+                    self.store_local(ir_fn, d, &t);
+                }
+            }
+            HostOp::ConsoleReadLineOpt => {
+                let s = self.tmp();
+                let _ = writeln!(self.out, "  {s} = call ptr @gob_console_read_line_opt()");
+                let eid = aux_enum_id.expect("Option[String] enum");
+                let is_null = self.tmp();
+                let none_lbl = self.label("readline_none");
+                let some_lbl = self.label("readline_some");
+                let done_lbl = self.label("readline_done");
+                let res_alloca = self.tmp();
+                let _ = writeln!(self.out, "  {res_alloca} = alloca ptr, align 8");
+                let _ = writeln!(self.out, "  {is_null} = icmp eq ptr {s}, null");
+                let _ = writeln!(
+                    self.out,
+                    "  br i1 {is_null}, label %{none_lbl}, label %{some_lbl}"
+                );
+                let _ = writeln!(self.out, "{none_lbl}:");
+                let none_v = self.emit_alloc_enum(eid, OPTION_TAG_NONE, None);
+                let _ = writeln!(self.out, "  store ptr {none_v}, ptr {res_alloca}");
+                let _ = writeln!(self.out, "  br label %{done_lbl}");
+                let _ = writeln!(self.out, "{some_lbl}:");
+                let some_v =
+                    self.emit_alloc_enum(eid, OPTION_TAG_SOME, Some((&s, IrType::StringPtr)));
+                let _ = writeln!(self.out, "  store ptr {some_v}, ptr {res_alloca}");
+                let _ = writeln!(self.out, "  br label %{done_lbl}");
+                let _ = writeln!(self.out, "{done_lbl}:");
+                if let Some(d) = dst {
+                    let r = self.tmp();
+                    let _ = writeln!(self.out, "  {r} = load ptr, ptr {res_alloca}");
+                    self.store_local(ir_fn, d, &r);
+                }
+            }
+            HostOp::ConsoleFlush => {
+                let _ = writeln!(self.out, "  call void @gob_console_flush()");
+            }
+            HostOp::ConsoleReadBytes => {
+                let max_v = self.load_as_i64(ir_fn, args[0]);
+                let t = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {t} = call ptr @gob_console_read_bytes(i64 {max_v})"
+                );
+                if let Some(d) = dst {
+                    self.store_local(ir_fn, d, &t);
+                }
+            }
+            HostOp::ConsoleReadAllBytes => {
+                let t = self.tmp();
+                let _ = writeln!(self.out, "  {t} = call ptr @gob_console_read_all_bytes()");
+                if let Some(d) = dst {
+                    self.store_local(ir_fn, d, &t);
+                }
+            }
+            HostOp::ConsoleReadAll => {
+                let t = self.tmp();
+                let _ = writeln!(self.out, "  {t} = call ptr @gob_console_read_all()");
+                if let Some(d) = dst {
+                    self.store_local(ir_fn, d, &t);
+                }
+            }
+            HostOp::FsReadToString | HostOp::FsRead | HostOp::FsReadDir => {
+                let fn_sym = match op {
+                    HostOp::FsReadToString => "@gob_fs_read_to_string",
+                    HostOp::FsRead => "@gob_fs_read",
+                    HostOp::FsReadDir => "@gob_fs_read_dir",
+                    _ => unreachable!(),
+                };
+                let p = self.load_local(ir_fn, args[0]);
+                let os = self.tmp();
+                let okind = self.tmp();
+                let _ = writeln!(self.out, "  {os} = alloca ptr, align 8");
+                let _ = writeln!(self.out, "  {okind} = alloca i32, align 4");
+                let _ = writeln!(self.out, "  store i32 9, ptr {okind}");
+                let tag = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {tag} = call i32 {fn_sym}(ptr {p}, ptr {os}, ptr {okind})"
+                );
+                let res_ptr = self.tmp();
+                let _ = writeln!(self.out, "  {res_ptr} = load ptr, ptr {os}");
+                let eid = aux_enum_id.expect("Result[ptr, (ErrorKind, String)] enum");
+                let sz = self.layouts.enums[eid.0 as usize].max_size;
+                let ep = self.tmp();
+                let _ = writeln!(self.out, "  {ep} = call ptr @gob_alloc(i64 {sz})");
+                let _ = writeln!(self.out, "  store i64 1, ptr {ep}");
+                let tag64 = self.tmp();
+                let _ = writeln!(self.out, "  {tag64} = zext i32 {tag} to i64");
+                let tp = self.tmp();
+                let _ = writeln!(self.out, "  {tp} = getelementptr i8, ptr {ep}, i64 8");
+                let _ = writeln!(self.out, "  store i64 {tag64}, ptr {tp}");
+                let is_ok = self.tmp();
+                let ok_lbl = self.label("fsptr_ok");
+                let err_lbl = self.label("fsptr_err");
+                let done_lbl = self.label("fsptr_done");
+                let _ = writeln!(self.out, "  {is_ok} = icmp eq i32 {tag}, 0");
+                let _ = writeln!(
+                    self.out,
+                    "  br i1 {is_ok}, label %{ok_lbl}, label %{err_lbl}"
+                );
+                let _ = writeln!(self.out, "{ok_lbl}:");
+                self.store_mem_at(&ep, NATIVE_HDR_SIZE, IrType::StringPtr, &res_ptr);
+                let _ = writeln!(self.out, "  br label %{done_lbl}");
+                let _ = writeln!(self.out, "{err_lbl}:");
+                self.emit_store_fs_raw_err(eid, &ep, &okind, &res_ptr);
+                let _ = writeln!(self.out, "  br label %{done_lbl}");
+                let _ = writeln!(self.out, "{done_lbl}:");
+                if let Some(d) = dst {
+                    self.store_local(ir_fn, d, &ep);
+                }
+            }
+            HostOp::FsWrite
+            | HostOp::FsWriteString
+            | HostOp::FsAppend
+            | HostOp::FsAppendString
+            | HostOp::FsRename => {
+                let fn_sym = match op {
+                    HostOp::FsWrite => "@gob_fs_write",
+                    HostOp::FsWriteString => "@gob_fs_write_string",
+                    HostOp::FsAppend => "@gob_fs_append",
+                    HostOp::FsAppendString => "@gob_fs_append_string",
+                    HostOp::FsRename => "@gob_fs_rename",
+                    _ => unreachable!(),
+                };
+                let a0 = self.load_local(ir_fn, args[0]);
+                let a1 = self.load_local(ir_fn, args[1]);
+                let oe = self.tmp();
+                let okind = self.tmp();
+                let _ = writeln!(self.out, "  {oe} = alloca ptr, align 8");
+                let _ = writeln!(self.out, "  store ptr null, ptr {oe}");
+                let _ = writeln!(self.out, "  {okind} = alloca i32, align 4");
+                let _ = writeln!(self.out, "  store i32 9, ptr {okind}");
+                let tag = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {tag} = call i32 {fn_sym}(ptr {a0}, ptr {a1}, ptr {oe}, ptr {okind})"
+                );
+                let eid = aux_enum_id.expect("Result[(), (ErrorKind, String)] enum");
+                let sz = self.layouts.enums[eid.0 as usize].max_size;
+                let ep = self.tmp();
+                let _ = writeln!(self.out, "  {ep} = call ptr @gob_alloc(i64 {sz})");
+                let _ = writeln!(self.out, "  store i64 1, ptr {ep}");
+                let tag64 = self.tmp();
+                let _ = writeln!(self.out, "  {tag64} = zext i32 {tag} to i64");
+                let tp = self.tmp();
+                let _ = writeln!(self.out, "  {tp} = getelementptr i8, ptr {ep}, i64 8");
+                let _ = writeln!(self.out, "  store i64 {tag64}, ptr {tp}");
+                let is_err = self.tmp();
+                let err_lbl = self.label("fsu2_err");
+                let done_lbl = self.label("fsu2_done");
+                let _ = writeln!(self.out, "  {is_err} = icmp ne i32 {tag}, 0");
+                let _ = writeln!(
+                    self.out,
+                    "  br i1 {is_err}, label %{err_lbl}, label %{done_lbl}"
+                );
+                let _ = writeln!(self.out, "{err_lbl}:");
+                let eptr = self.tmp();
+                let _ = writeln!(self.out, "  {eptr} = load ptr, ptr {oe}");
+                self.emit_store_fs_raw_err(eid, &ep, &okind, &eptr);
+                let _ = writeln!(self.out, "  br label %{done_lbl}");
+                let _ = writeln!(self.out, "{done_lbl}:");
+                let _ = (RESULT_TAG_OK, RESULT_TAG_ERR);
+                if let Some(d) = dst {
+                    self.store_local(ir_fn, d, &ep);
+                }
+            }
+            HostOp::FsRemoveFile
+            | HostOp::FsCreateDir
+            | HostOp::FsCreateDirAll
+            | HostOp::FsRemoveDir
+            | HostOp::FsRemoveDirAll => {
+                let fn_sym = match op {
+                    HostOp::FsRemoveFile => "@gob_fs_remove_file",
+                    HostOp::FsCreateDir => "@gob_fs_create_dir",
+                    HostOp::FsCreateDirAll => "@gob_fs_create_dir_all",
+                    HostOp::FsRemoveDir => "@gob_fs_remove_dir",
+                    HostOp::FsRemoveDirAll => "@gob_fs_remove_dir_all",
+                    _ => unreachable!(),
+                };
+                let p = self.load_local(ir_fn, args[0]);
+                let oe = self.tmp();
+                let okind = self.tmp();
+                let _ = writeln!(self.out, "  {oe} = alloca ptr, align 8");
+                let _ = writeln!(self.out, "  store ptr null, ptr {oe}");
+                let _ = writeln!(self.out, "  {okind} = alloca i32, align 4");
+                let _ = writeln!(self.out, "  store i32 9, ptr {okind}");
+                let tag = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {tag} = call i32 {fn_sym}(ptr {p}, ptr {oe}, ptr {okind})"
+                );
+                let eid = aux_enum_id.expect("Result[(), (ErrorKind, String)] enum");
+                let sz = self.layouts.enums[eid.0 as usize].max_size;
+                let ep = self.tmp();
+                let _ = writeln!(self.out, "  {ep} = call ptr @gob_alloc(i64 {sz})");
+                let _ = writeln!(self.out, "  store i64 1, ptr {ep}");
+                let tag64 = self.tmp();
+                let _ = writeln!(self.out, "  {tag64} = zext i32 {tag} to i64");
+                let tp = self.tmp();
+                let _ = writeln!(self.out, "  {tp} = getelementptr i8, ptr {ep}, i64 8");
+                let _ = writeln!(self.out, "  store i64 {tag64}, ptr {tp}");
+                let is_err = self.tmp();
+                let err_lbl = self.label("fsu1_err");
+                let done_lbl = self.label("fsu1_done");
+                let _ = writeln!(self.out, "  {is_err} = icmp ne i32 {tag}, 0");
+                let _ = writeln!(
+                    self.out,
+                    "  br i1 {is_err}, label %{err_lbl}, label %{done_lbl}"
+                );
+                let _ = writeln!(self.out, "{err_lbl}:");
+                let eptr = self.tmp();
+                let _ = writeln!(self.out, "  {eptr} = load ptr, ptr {oe}");
+                self.emit_store_fs_raw_err(eid, &ep, &okind, &eptr);
+                let _ = writeln!(self.out, "  br label %{done_lbl}");
+                let _ = writeln!(self.out, "{done_lbl}:");
+                if let Some(d) = dst {
+                    self.store_local(ir_fn, d, &ep);
+                }
+            }
+            HostOp::FsCopy => {
+                let f = self.load_local(ir_fn, args[0]);
+                let t = self.load_local(ir_fn, args[1]);
+                let ob = self.tmp();
+                let oe = self.tmp();
+                let okind = self.tmp();
+                let _ = writeln!(self.out, "  {ob} = alloca i64, align 8");
+                let _ = writeln!(self.out, "  store i64 0, ptr {ob}");
+                let _ = writeln!(self.out, "  {oe} = alloca ptr, align 8");
+                let _ = writeln!(self.out, "  store ptr null, ptr {oe}");
+                let _ = writeln!(self.out, "  {okind} = alloca i32, align 4");
+                let _ = writeln!(self.out, "  store i32 9, ptr {okind}");
+                let tag = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {tag} = call i32 @gob_fs_copy(ptr {f}, ptr {t}, ptr {ob}, ptr {oe}, ptr {okind})"
+                );
+                let eid = aux_enum_id.expect("Result[u64, (ErrorKind, String)] enum");
+                let sz = self.layouts.enums[eid.0 as usize].max_size;
+                let ep = self.tmp();
+                let _ = writeln!(self.out, "  {ep} = call ptr @gob_alloc(i64 {sz})");
+                let _ = writeln!(self.out, "  store i64 1, ptr {ep}");
+                let tag64 = self.tmp();
+                let _ = writeln!(self.out, "  {tag64} = zext i32 {tag} to i64");
+                let tp = self.tmp();
+                let _ = writeln!(self.out, "  {tp} = getelementptr i8, ptr {ep}, i64 8");
+                let _ = writeln!(self.out, "  store i64 {tag64}, ptr {tp}");
+                let is_ok = self.tmp();
+                let ok_lbl = self.label("fscopy_ok");
+                let err_lbl = self.label("fscopy_err");
+                let done_lbl = self.label("fscopy_done");
+                let _ = writeln!(self.out, "  {is_ok} = icmp eq i32 {tag}, 0");
+                let _ = writeln!(
+                    self.out,
+                    "  br i1 {is_ok}, label %{ok_lbl}, label %{err_lbl}"
+                );
+                let _ = writeln!(self.out, "{ok_lbl}:");
+                let bytes = self.tmp();
+                let _ = writeln!(self.out, "  {bytes} = load i64, ptr {ob}");
+                self.store_mem_at(&ep, NATIVE_HDR_SIZE, IrType::U64, &bytes);
+                let _ = writeln!(self.out, "  br label %{done_lbl}");
+                let _ = writeln!(self.out, "{err_lbl}:");
+                let eptr = self.tmp();
+                let _ = writeln!(self.out, "  {eptr} = load ptr, ptr {oe}");
+                self.emit_store_fs_raw_err(eid, &ep, &okind, &eptr);
+                let _ = writeln!(self.out, "  br label %{done_lbl}");
+                let _ = writeln!(self.out, "{done_lbl}:");
+                if let Some(d) = dst {
+                    self.store_local(ir_fn, d, &ep);
+                }
+            }
+            HostOp::FsExists => {
+                let p = self.load_local(ir_fn, args[0]);
+                let ob = self.tmp();
+                let oe = self.tmp();
+                let okind = self.tmp();
+                let _ = writeln!(self.out, "  {ob} = alloca i32, align 4");
+                let _ = writeln!(self.out, "  store i32 0, ptr {ob}");
+                let _ = writeln!(self.out, "  {oe} = alloca ptr, align 8");
+                let _ = writeln!(self.out, "  store ptr null, ptr {oe}");
+                let _ = writeln!(self.out, "  {okind} = alloca i32, align 4");
+                let _ = writeln!(self.out, "  store i32 9, ptr {okind}");
+                let tag = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {tag} = call i32 @gob_fs_exists(ptr {p}, ptr {ob}, ptr {oe}, ptr {okind})"
+                );
+                let eid = aux_enum_id.expect("Result[bool, (ErrorKind, String)] enum");
+                let sz = self.layouts.enums[eid.0 as usize].max_size;
+                let ep = self.tmp();
+                let _ = writeln!(self.out, "  {ep} = call ptr @gob_alloc(i64 {sz})");
+                let _ = writeln!(self.out, "  store i64 1, ptr {ep}");
+                let tag64 = self.tmp();
+                let _ = writeln!(self.out, "  {tag64} = zext i32 {tag} to i64");
+                let tp = self.tmp();
+                let _ = writeln!(self.out, "  {tp} = getelementptr i8, ptr {ep}, i64 8");
+                let _ = writeln!(self.out, "  store i64 {tag64}, ptr {tp}");
+                let is_ok = self.tmp();
+                let ok_lbl = self.label("fsexists_ok");
+                let err_lbl = self.label("fsexists_err");
+                let done_lbl = self.label("fsexists_done");
+                let _ = writeln!(self.out, "  {is_ok} = icmp eq i32 {tag}, 0");
+                let _ = writeln!(
+                    self.out,
+                    "  br i1 {is_ok}, label %{ok_lbl}, label %{err_lbl}"
+                );
+                let _ = writeln!(self.out, "{ok_lbl}:");
+                let raw_b = self.tmp();
+                let b1 = self.tmp();
+                let _ = writeln!(self.out, "  {raw_b} = load i32, ptr {ob}");
+                let _ = writeln!(self.out, "  {b1} = icmp ne i32 {raw_b}, 0");
+                self.store_mem_at(&ep, NATIVE_HDR_SIZE, IrType::Bool, &b1);
+                let _ = writeln!(self.out, "  br label %{done_lbl}");
+                let _ = writeln!(self.out, "{err_lbl}:");
+                let eptr = self.tmp();
+                let _ = writeln!(self.out, "  {eptr} = load ptr, ptr {oe}");
+                self.emit_store_fs_raw_err(eid, &ep, &okind, &eptr);
+                let _ = writeln!(self.out, "  br label %{done_lbl}");
+                let _ = writeln!(self.out, "{done_lbl}:");
+                if let Some(d) = dst {
+                    self.store_local(ir_fn, d, &ep);
+                }
+            }
+            HostOp::FsMetadata => {
+                let p = self.load_local(ir_fn, args[0]);
+                let oft = self.tmp();
+                let olen = self.tmp();
+                let ohm = self.tmp();
+                let omt = self.tmp();
+                let oe = self.tmp();
+                let okind = self.tmp();
+                let _ = writeln!(self.out, "  {oft} = alloca i32, align 4");
+                let _ = writeln!(self.out, "  store i32 3, ptr {oft}");
+                let _ = writeln!(self.out, "  {olen} = alloca i64, align 8");
+                let _ = writeln!(self.out, "  store i64 0, ptr {olen}");
+                let _ = writeln!(self.out, "  {ohm} = alloca i32, align 4");
+                let _ = writeln!(self.out, "  store i32 0, ptr {ohm}");
+                let _ = writeln!(self.out, "  {omt} = alloca i64, align 8");
+                let _ = writeln!(self.out, "  store i64 0, ptr {omt}");
+                let _ = writeln!(self.out, "  {oe} = alloca ptr, align 8");
+                let _ = writeln!(self.out, "  store ptr null, ptr {oe}");
+                let _ = writeln!(self.out, "  {okind} = alloca i32, align 4");
+                let _ = writeln!(self.out, "  store i32 9, ptr {okind}");
+                let tag = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {tag} = call i32 @gob_fs_metadata(ptr {p}, ptr {oft}, ptr {olen}, ptr {ohm}, ptr {omt}, ptr {oe}, ptr {okind})"
+                );
+                let eid = aux_enum_id.expect("Result[raw_meta, (ErrorKind, String)] enum");
+                let sz = self.layouts.enums[eid.0 as usize].max_size;
+                let ep = self.tmp();
+                let _ = writeln!(self.out, "  {ep} = call ptr @gob_alloc(i64 {sz})");
+                let _ = writeln!(self.out, "  store i64 1, ptr {ep}");
+                let tag64 = self.tmp();
+                let _ = writeln!(self.out, "  {tag64} = zext i32 {tag} to i64");
+                let tp = self.tmp();
+                let _ = writeln!(self.out, "  {tp} = getelementptr i8, ptr {ep}, i64 8");
+                let _ = writeln!(self.out, "  store i64 {tag64}, ptr {tp}");
+                let is_ok = self.tmp();
+                let ok_lbl = self.label("fsmeta_ok");
+                let err_lbl = self.label("fsmeta_err");
+                let done_lbl = self.label("fsmeta_done");
+                let _ = writeln!(self.out, "  {is_ok} = icmp eq i32 {tag}, 0");
+                let _ = writeln!(
+                    self.out,
+                    "  br i1 {is_ok}, label %{ok_lbl}, label %{err_lbl}"
+                );
+                let _ = writeln!(self.out, "{ok_lbl}:");
+                let ok_sid = match self.ir.enums[eid.0 as usize].variants[0].payloads[0].ty {
+                    IrType::StructPtr(s) => s,
+                    _ => panic!("FsMetadata raw ok payload must be StructPtr"),
+                };
+                let ok_nl = self.layouts.structs[ok_sid.0 as usize].clone();
+                let mp = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {mp} = call noalias ptr @gob_alloc_uninit(i64 {})",
+                    ok_nl.total_size
+                );
+                let _ = writeln!(self.out, "  store i64 1, ptr {mp}");
+                let msz_p = self.tmp();
+                let _ = writeln!(self.out, "  {msz_p} = getelementptr i8, ptr {mp}, i64 8");
+                let _ = writeln!(self.out, "  store i64 {}, ptr {msz_p}", ok_nl.total_size);
+                let ft_v = self.tmp();
+                let hm_v = self.tmp();
+                let len_v = self.tmp();
+                let mt_v = self.tmp();
+                let _ = writeln!(self.out, "  {ft_v} = load i32, ptr {oft}");
+                let _ = writeln!(self.out, "  {hm_v} = load i32, ptr {ohm}");
+                let _ = writeln!(self.out, "  {len_v} = load i64, ptr {olen}");
+                let _ = writeln!(self.out, "  {mt_v} = load i64, ptr {omt}");
+                self.store_mem_at(&mp, ok_nl.field_offsets[0], IrType::I32, &ft_v);
+                self.store_mem_at(&mp, ok_nl.field_offsets[1], IrType::I32, &hm_v);
+                self.store_mem_at(&mp, ok_nl.field_offsets[2], IrType::U64, &len_v);
+                self.store_mem_at(&mp, ok_nl.field_offsets[3], IrType::I64, &mt_v);
+                self.store_mem_at(&ep, NATIVE_HDR_SIZE, IrType::StructPtr(ok_sid), &mp);
+                let _ = writeln!(self.out, "  br label %{done_lbl}");
+                let _ = writeln!(self.out, "{err_lbl}:");
+                let eptr = self.tmp();
+                let _ = writeln!(self.out, "  {eptr} = load ptr, ptr {oe}");
+                self.emit_store_fs_raw_err(eid, &ep, &okind, &eptr);
+                let _ = writeln!(self.out, "  br label %{done_lbl}");
+                let _ = writeln!(self.out, "{done_lbl}:");
+                if let Some(d) = dst {
+                    self.store_local(ir_fn, d, &ep);
+                }
+            }
+            HostOp::ClockNowMs => {
+                let t = self.tmp();
+                let _ = writeln!(self.out, "  {t} = call i64 @gob_clock_now_ms()");
+                if let Some(d) = dst {
+                    self.store_local(ir_fn, d, &t);
+                }
+            }
+            HostOp::ClockMonotonicNs => {
+                let t = self.tmp();
+                let _ = writeln!(self.out, "  {t} = call i64 @gob_clock_monotonic_ns()");
+                if let Some(d) = dst {
+                    self.store_local(ir_fn, d, &t);
+                }
+            }
+            HostOp::ClockSleepMs => {
+                let ms = self.load_as_i64(ir_fn, args[0]);
+                let _ = writeln!(self.out, "  call void @gob_clock_sleep_ms(i64 {ms})");
+            }
+            HostOp::ShellRun | HostOp::ShellRunWith => {
+                let ohas = self.tmp();
+                let ocode = self.tmp();
+                let oout = self.tmp();
+                let oerr = self.tmp();
+                let okind = self.tmp();
+                let omsg = self.tmp();
+                let _ = writeln!(self.out, "  {ohas} = alloca i32, align 4");
+                let _ = writeln!(self.out, "  store i32 0, ptr {ohas}");
+                let _ = writeln!(self.out, "  {ocode} = alloca i32, align 4");
+                let _ = writeln!(self.out, "  store i32 0, ptr {ocode}");
+                let _ = writeln!(self.out, "  {oout} = alloca ptr, align 8");
+                let _ = writeln!(self.out, "  store ptr null, ptr {oout}");
+                let _ = writeln!(self.out, "  {oerr} = alloca ptr, align 8");
+                let _ = writeln!(self.out, "  store ptr null, ptr {oerr}");
+                let _ = writeln!(self.out, "  {okind} = alloca i32, align 4");
+                let _ = writeln!(self.out, "  store i32 9, ptr {okind}");
+                let _ = writeln!(self.out, "  {omsg} = alloca ptr, align 8");
+                let _ = writeln!(self.out, "  store ptr null, ptr {omsg}");
+                let prog = self.load_local(ir_fn, args[0]);
+                let av = self.load_local(ir_fn, args[1]);
+                let tag = self.tmp();
+                if op == HostOp::ShellRun {
+                    let _ = writeln!(
+                        self.out,
+                        "  {tag} = call i32 @gob_shell_run(ptr {prog}, ptr {av}, ptr {ohas}, ptr {ocode}, ptr {oout}, ptr {oerr}, ptr {okind}, ptr {omsg})"
+                    );
+                } else {
+                    let has_cwd = self.load_local(ir_fn, args[2]);
+                    let cwd = self.load_local(ir_fn, args[3]);
+                    let ek = self.load_local(ir_fn, args[4]);
+                    let ev = self.load_local(ir_fn, args[5]);
+                    let er = self.load_local(ir_fn, args[6]);
+                    let has_si = self.load_local(ir_fn, args[7]);
+                    let si = self.load_local(ir_fn, args[8]);
+                    let _ = writeln!(
+                        self.out,
+                        "  {tag} = call i32 @gob_shell_run_with(ptr {prog}, ptr {av}, i32 {has_cwd}, ptr {cwd}, ptr {ek}, ptr {ev}, ptr {er}, i32 {has_si}, ptr {si}, ptr {ohas}, ptr {ocode}, ptr {oout}, ptr {oerr}, ptr {okind}, ptr {omsg})"
+                    );
+                }
+                let eid = aux_enum_id.expect("Result[raw_ok, (ErrorKind, String)] enum");
+                let sz = self.layouts.enums[eid.0 as usize].max_size;
+                let ep = self.tmp();
+                let _ = writeln!(self.out, "  {ep} = call ptr @gob_alloc(i64 {sz})");
+                let _ = writeln!(self.out, "  store i64 1, ptr {ep}");
+                let tag64 = self.tmp();
+                let _ = writeln!(self.out, "  {tag64} = zext i32 {tag} to i64");
+                let tp = self.tmp();
+                let _ = writeln!(self.out, "  {tp} = getelementptr i8, ptr {ep}, i64 8");
+                let _ = writeln!(self.out, "  store i64 {tag64}, ptr {tp}");
+                let is_ok = self.tmp();
+                let ok_lbl = self.label("shell_ok");
+                let err_lbl = self.label("shell_err");
+                let done_lbl = self.label("shell_done");
+                let _ = writeln!(self.out, "  {is_ok} = icmp eq i32 {tag}, 0");
+                let _ = writeln!(
+                    self.out,
+                    "  br i1 {is_ok}, label %{ok_lbl}, label %{err_lbl}"
+                );
+                let _ = writeln!(self.out, "{ok_lbl}:");
+                let ok_sid = match self.ir.enums[eid.0 as usize].variants[0].payloads[0].ty {
+                    IrType::StructPtr(s) => s,
+                    _ => panic!("Shell raw ok payload must be StructPtr"),
+                };
+                let ok_nl = self.layouts.structs[ok_sid.0 as usize].clone();
+                let sp = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {sp} = call noalias ptr @gob_alloc_uninit(i64 {})",
+                    ok_nl.total_size
+                );
+                let _ = writeln!(self.out, "  store i64 1, ptr {sp}");
+                let szp = self.tmp();
+                let _ = writeln!(self.out, "  {szp} = getelementptr i8, ptr {sp}, i64 8");
+                let _ = writeln!(self.out, "  store i64 {}, ptr {szp}", ok_nl.total_size);
+                let sh = self.tmp();
+                let sc = self.tmp();
+                let so = self.tmp();
+                let se = self.tmp();
+                let _ = writeln!(self.out, "  {sh} = load i32, ptr {ohas}");
+                let _ = writeln!(self.out, "  {sc} = load i32, ptr {ocode}");
+                let _ = writeln!(self.out, "  {so} = load ptr, ptr {oout}");
+                let _ = writeln!(self.out, "  {se} = load ptr, ptr {oerr}");
+                self.store_mem_at(&sp, ok_nl.field_offsets[0], IrType::I32, &sh);
+                self.store_mem_at(&sp, ok_nl.field_offsets[1], IrType::I32, &sc);
+                self.store_mem_at(&sp, ok_nl.field_offsets[2], IrType::StringPtr, &so);
+                self.store_mem_at(&sp, ok_nl.field_offsets[3], IrType::StringPtr, &se);
+                self.store_mem_at(&ep, NATIVE_HDR_SIZE, IrType::StructPtr(ok_sid), &sp);
+                let _ = writeln!(self.out, "  br label %{done_lbl}");
+                let _ = writeln!(self.out, "{err_lbl}:");
+                let eptr = self.tmp();
+                let _ = writeln!(self.out, "  {eptr} = load ptr, ptr {omsg}");
+                self.emit_store_fs_raw_err(eid, &ep, &okind, &eptr);
+                let _ = writeln!(self.out, "  br label %{done_lbl}");
+                let _ = writeln!(self.out, "{done_lbl}:");
+                if let Some(d) = dst {
+                    self.store_local(ir_fn, d, &ep);
+                }
+            }
+            HostOp::SystemExit => {
+                let code = self.load_local(ir_fn, args[0]);
+                let _ = writeln!(self.out, "  call void @gob_system_exit(i32 {code})");
+            }
+            HostOp::SysArgs => {
+                let t = self.tmp();
+                let _ = writeln!(self.out, "  {t} = call ptr @gob_sys_args()");
+                if let Some(d) = dst {
+                    self.store_local(ir_fn, d, &t);
+                }
+            }
+            HostOp::SysEnv => {
+                let key = self.load_local(ir_fn, args[0]);
+                let ov = self.tmp();
+                let _ = writeln!(self.out, "  {ov} = alloca ptr, align 8");
+                let _ = writeln!(self.out, "  store ptr null, ptr {ov}");
+                let has = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {has} = call i32 @gob_sys_env(ptr {key}, ptr {ov})"
+                );
+                let eid = aux_enum_id.expect("Option[String] enum");
+                let sz = self.layouts.enums[eid.0 as usize].max_size;
+                let ep = self.tmp();
+                let _ = writeln!(self.out, "  {ep} = call ptr @gob_alloc(i64 {sz})");
+                let _ = writeln!(self.out, "  store i64 1, ptr {ep}");
+                let tag64 = self.tmp();
+                let _ = writeln!(self.out, "  {tag64} = zext i32 {has} to i64");
+                let tp = self.tmp();
+                let _ = writeln!(self.out, "  {tp} = getelementptr i8, ptr {ep}, i64 8");
+                let _ = writeln!(self.out, "  store i64 {tag64}, ptr {tp}");
+                let vptr = self.tmp();
+                let _ = writeln!(self.out, "  {vptr} = load ptr, ptr {ov}");
+                self.store_mem_at(&ep, NATIVE_HDR_SIZE, IrType::StringPtr, &vptr);
+                if let Some(d) = dst {
+                    self.store_local(ir_fn, d, &ep);
+                }
+            }
+            HostOp::SysCwd => {
+                let os = self.tmp();
+                let _ = writeln!(self.out, "  {os} = alloca ptr, align 8");
+                let _ = writeln!(self.out, "  store ptr null, ptr {os}");
+                let code = self.tmp();
+                let _ = writeln!(self.out, "  {code} = call i32 @gob_sys_cwd(ptr {os})");
+                let eid = aux_enum_id.expect("Result[String, (i32, String)] enum");
+                let pair_sid = aux_struct_id.expect("(i32, String) tuple struct");
+                let sz = self.layouts.enums[eid.0 as usize].max_size;
+                let ep = self.tmp();
+                let _ = writeln!(self.out, "  {ep} = call ptr @gob_alloc(i64 {sz})");
+                let _ = writeln!(self.out, "  store i64 1, ptr {ep}");
+                let sptr = self.tmp();
+                let _ = writeln!(self.out, "  {sptr} = load ptr, ptr {os}");
+                let is_ok = self.tmp();
+                let ok_lbl = self.label("syscwd_ok");
+                let err_lbl = self.label("syscwd_err");
+                let done_lbl = self.label("syscwd_done");
+                let _ = writeln!(self.out, "  {is_ok} = icmp eq i32 {code}, 0");
+                let _ = writeln!(
+                    self.out,
+                    "  br i1 {is_ok}, label %{ok_lbl}, label %{err_lbl}"
+                );
+                let _ = writeln!(self.out, "{ok_lbl}:");
+                let tp_ok = self.tmp();
+                let _ = writeln!(self.out, "  {tp_ok} = getelementptr i8, ptr {ep}, i64 8");
+                let _ = writeln!(self.out, "  store i64 {}, ptr {tp_ok}", RESULT_TAG_OK);
+                self.store_mem_at(&ep, NATIVE_HDR_SIZE, IrType::StringPtr, &sptr);
+                let _ = writeln!(self.out, "  br label %{done_lbl}");
+                let _ = writeln!(self.out, "{err_lbl}:");
+                let tp_err = self.tmp();
+                let _ = writeln!(self.out, "  {tp_err} = getelementptr i8, ptr {ep}, i64 8");
+                let _ = writeln!(self.out, "  store i64 {}, ptr {tp_err}", RESULT_TAG_ERR);
+                let pair =
+                    self.emit_pair_struct(pair_sid, &code, IrType::I32, &sptr, IrType::StringPtr);
+                self.store_mem_at(&ep, NATIVE_HDR_SIZE, IrType::StructPtr(pair_sid), &pair);
+                let _ = writeln!(self.out, "  br label %{done_lbl}");
+                let _ = writeln!(self.out, "{done_lbl}:");
+                if let Some(d) = dst {
+                    self.store_local(ir_fn, d, &ep);
+                }
+            }
+            HostOp::SysOs => {
+                if let Some(d) = dst {
+                    self.store_local(ir_fn, d, "@.str.sys_os");
+                }
+            }
+            HostOp::SysArch => {
+                if let Some(d) = dst {
+                    self.store_local(ir_fn, d, "@.str.sys_arch");
+                }
+            }
+            HostOp::AsyncYield => {
+                self.out.push_str("  call void @gob_async_yield()\n");
+            }
         }
-        if let Some(e_l) = end_lbl {
-          let _ = writeln!(self.out, "  br label %{e_l}");
-          let _ = writeln!(self.out, "{e_l}:");
+    }
+
+    fn emit_term(&mut self, ir_fn: &IrFunction, term: &Terminator) {
+        match term {
+            Terminator::Jump { target } => {
+                let _ = writeln!(self.out, "  br label %bb{}", target.0);
+            }
+            Terminator::Branch {
+                cond,
+                then_bb,
+                else_bb,
+            } => {
+                let c = self.load_local(ir_fn, *cond);
+                let _ = writeln!(
+                    self.out,
+                    "  br i1 {c}, label %bb{}, label %bb{}",
+                    then_bb.0, else_bb.0
+                );
+            }
+            Terminator::Switch {
+                scrutinee,
+                scrutinee_ty,
+                cases,
+                default,
+            } => {
+                let sv = self.load_local(ir_fn, *scrutinee);
+                let lt = llvm_ty(*scrutinee_ty);
+                let _ = writeln!(self.out, "  switch {lt} {sv}, label %bb{} [", default.0);
+                for &(val, target) in cases {
+                    let _ = writeln!(self.out, "    {lt} {val}, label %bb{}", target.0);
+                }
+                self.out.push_str("  ]\n");
+            }
+            Terminator::Return { value } => {
+                if ir_fn.ret_type == IrType::Unit {
+                    self.out.push_str("  ret void\n");
+                } else if let Some(v) = value {
+                    let val = self.load_local(ir_fn, *v);
+                    let _ = writeln!(self.out, "  ret {} {val}", llvm_ty(ir_fn.ret_type));
+                } else {
+                    let z = zero_literal(ir_fn.ret_type);
+                    let _ = writeln!(self.out, "  ret {} {z}", llvm_ty(ir_fn.ret_type));
+                }
+            }
+            Terminator::ReturnMulti { values } => {
+                let [t0, t1] = ir_fn
+                    .ret_multi_types(&self.ir.structs)
+                    .expect("ReturnMulti requires ret_multi");
+                let lt0 = llvm_ty(t0);
+                let lt1 = llvm_ty(t1);
+                let rty = format!("{{ {lt0}, {lt1} }}");
+                let v0 = self.load_local(ir_fn, values[0]);
+                let v1 = self.load_local(ir_fn, values[1]);
+                let agg0 = self.tmp();
+                let agg1 = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {agg0} = insertvalue {rty} poison, {lt0} {v0}, 0"
+                );
+                let _ = writeln!(
+                    self.out,
+                    "  {agg1} = insertvalue {rty} {agg0}, {lt1} {v1}, 1"
+                );
+                let _ = writeln!(self.out, "  ret {rty} {agg1}");
+            }
+            Terminator::Trap { .. } => {
+                self.out
+                    .push_str("  call void @llvm.trap()\n  unreachable\n");
+            }
+            Terminator::Unreachable => {
+                self.out.push_str("  unreachable\n");
+            }
         }
-      }
-    } else {
-      let pre_l = self.tmp();
-      let hdr_l = self.tmp();
-      let body_l = self.tmp();
-      let do_l = self.tmp();
-      let latch_l = self.tmp();
-      let done_l = self.tmp();
-      let (pre, hdr, body, dol, latch, done) = (
-        &pre_l[1..],
-        &hdr_l[1..],
-        &body_l[1..],
-        &do_l[1..],
-        &latch_l[1..],
-        &done_l[1..],
-      );
-      let _ = writeln!(self.out, "  br label %{pre}");
-      let _ = writeln!(self.out, "{pre}:");
-      let _ = writeln!(self.out, "  br label %{hdr}");
-      let _ = writeln!(self.out, "{hdr}:");
-      let idx = self.tmp();
-      let next_idx = self.tmp();
-      let cmp = self.tmp();
-      let _ = writeln!(self.out, "  {idx} = phi i64 [ 0, %{pre} ], [ {next_idx}, %{latch} ]");
-      let _ = writeln!(self.out, "  {cmp} = icmp ult i64 {idx}, {}", al.len);
-      let _ = writeln!(self.out, "  br i1 {cmp}, label %{body}, label %{done}");
-      let _ = writeln!(self.out, "{body}:");
-      if let Some(sk) = skip_idx {
-        let is_skip = self.tmp();
-        let _ = writeln!(self.out, "  {is_skip} = icmp eq i64 {idx}, {sk}");
-        let _ = writeln!(self.out, "  br i1 {is_skip}, label %{latch}, label %{dol}");
-        let _ = writeln!(self.out, "{dol}:");
-      }
-      let off = self.tmp();
-      let gep = self.tmp();
-      let _ = writeln!(self.out, "  {off} = mul i64 {idx}, {esz}");
-      let _ = writeln!(self.out, "  {gep} = getelementptr i8, ptr {arr_ptr}, i64 {off}");
-      let ev = self.load_mem_at(&gep, 16, al.elem_ty);
-      if is_rc_or_inline_array(al.elem_ty) && al.elem_ty != IrType::FnPtr {
-        let _ = writeln!(self.out, "  call void @gob_rc_inc(ptr {ev})");
-      }
-      let _ = writeln!(self.out, "  br label %{latch}");
-      let _ = writeln!(self.out, "{latch}:");
-      let _ = writeln!(self.out, "  {next_idx} = add i64 {idx}, 1");
-      let _ = writeln!(self.out, "  br label %{hdr}");
-      let _ = writeln!(self.out, "{done}:");
     }
-  }
 
-  fn emit_set_vec_drop_fn(&mut self, vec_ptr: &str, elem_ty: IrType) {
-    match elem_ty {
-      IrType::StructPtr(sid)
-        if !self.ir.structs[sid.0 as usize].is_closure_env && self.struct_has_rc_fields(sid) =>
-      {
-        let _ = writeln!(
-          self.out,
-          "  call void @gob_vec_set_drop_fn(ptr {vec_ptr}, ptr @__gob_drop_struct_{})",
-          sid.0
-        );
-      }
-      IrType::EnumPtr(eid) if self.enum_has_rc_payloads(eid) => {
-        let _ = writeln!(
-          self.out,
-          "  call void @gob_vec_set_drop_fn(ptr {vec_ptr}, ptr @__gob_drop_enum_{})",
-          eid.0
-        );
-      }
-      IrType::InlineArray(aid) if gobln_ir::inline_array_elem_needs_drop(aid, &self.ir.inline_arrays) => {
-        let _ = writeln!(
-          self.out,
-          "  call void @gob_vec_set_drop_fn(ptr {vec_ptr}, ptr @__gob_drop_array_{})",
-          aid.0
-        );
-      }
-      _ => {}
-    }
-  }
-
-  fn emit_array_drop_helpers(&mut self) {
-    for aid_idx in 0..self.ir.inline_arrays.len() {
-      let aid = gobln_ir::ArrayLayoutId(aid_idx as u32);
-      if !gobln_ir::inline_array_elem_needs_drop(aid, &self.ir.inline_arrays) {
-        continue;
-      }
-      let _ = writeln!(self.out, "define internal void @__gob_drop_array_{aid_idx}(ptr %p) {{");
-      let _ = writeln!(self.out, "entry:");
-      let _ = writeln!(self.out, "  %is_null = icmp eq ptr %p, null");
-      let _ = writeln!(self.out, "  br i1 %is_null, label %done, label %check");
-      let _ = writeln!(self.out, "check:");
-      let _ = writeln!(self.out, "  %rc = load i64, ptr %p");
-      let _ = writeln!(self.out, "  %immortal = icmp sle i64 %rc, 0");
-      let _ = writeln!(self.out, "  br i1 %immortal, label %done, label %dec");
-      let _ = writeln!(self.out, "dec:");
-      let _ = writeln!(self.out, "  %next = sub i64 %rc, 1");
-      let _ = writeln!(self.out, "  store i64 %next, ptr %p");
-      let _ = writeln!(self.out, "  %is_zero = icmp eq i64 %next, 0");
-      let _ = writeln!(self.out, "  br i1 %is_zero, label %drop_elems, label %done");
-      let _ = writeln!(self.out, "drop_elems:");
-      self.emit_llvm_inline_array_drop_elems("%p", aid);
-      let _ = writeln!(self.out, "  call void @gob_free(ptr %p)");
-      let _ = writeln!(self.out, "  br label %done");
-      let _ = writeln!(self.out, "done:");
-      let _ = writeln!(self.out, "  ret void");
-      let _ = writeln!(self.out, "}}\n");
-    }
-  }
-
-  fn emit_enum_drop_helpers(&mut self) {
-    for eid_idx in 0..self.ir.enums.len() {
-      let eid = EnumId(eid_idx as u32);
-      if !self.enum_has_rc_payloads(eid) {
-        continue;
-      }
-      let el = &self.ir.enums[eid_idx];
-      if el.is_unit_only {
-        continue;
-      }
-      let rc_variants: Vec<(u32, Vec<(u64, IrType)>)> = el
-        .variants
-        .iter()
-        .enumerate()
-        .filter_map(|(vi, v)| {
-          let fields: Vec<(u64, IrType)> = v
-            .payloads
+    fn emit_thunk(&mut self, fid: FuncId, retain_params: bool) {
+        let target = self.ir.functions[fid.0 as usize].clone();
+        let tname = self.thunk_names[&(fid, retain_params)].clone();
+        let target_sym = self.fn_sym(fid);
+        let non_unit: Vec<IrType> = target
+            .params
             .iter()
-            .enumerate()
-            .filter(|(_, p)| is_rc_or_inline_array(p.ty))
-            .map(|(pi, p)| (self.layouts.enums[eid_idx].variants[vi].payload_offsets[pi], p.ty))
+            .map(|(_, t, _)| *t)
+            .filter(|&t| t != IrType::Unit)
             .collect();
-          if fields.is_empty() { None } else { Some((v.tag, fields)) }
-        })
-        .collect();
-      let _ = writeln!(self.out, "define internal void @__gob_drop_enum_{eid_idx}(ptr %p) {{");
-      let _ = writeln!(self.out, "entry:");
-      let _ = writeln!(self.out, "  %is_null = icmp eq ptr %p, null");
-      let _ = writeln!(self.out, "  br i1 %is_null, label %done, label %check");
-      let _ = writeln!(self.out, "check:");
-      let _ = writeln!(self.out, "  %rc = load i64, ptr %p");
-      let _ = writeln!(self.out, "  %immortal = icmp sle i64 %rc, 0");
-      let _ = writeln!(self.out, "  br i1 %immortal, label %done, label %dec");
-      let _ = writeln!(self.out, "dec:");
-      let _ = writeln!(self.out, "  %next = sub i64 %rc, 1");
-      let _ = writeln!(self.out, "  store i64 %next, ptr %p");
-      let _ = writeln!(self.out, "  %is_zero = icmp eq i64 %next, 0");
-      let _ = writeln!(self.out, "  br i1 %is_zero, label %drop_tag, label %done");
-      let _ = writeln!(self.out, "drop_tag:");
-      let _ = writeln!(self.out, "  %tp = getelementptr i8, ptr %p, i64 8");
-      let _ = writeln!(self.out, "  %tag = load i64, ptr %tp");
-      let _ = writeln!(self.out, "  switch i64 %tag, label %free_box [");
-      for (tag, _) in &rc_variants {
-        let _ = writeln!(self.out, "    i64 {tag}, label %v_{tag}");
-      }
-      let _ = writeln!(self.out, "  ]");
-      for (tag, fields) in rc_variants {
-        let _ = writeln!(self.out, "v_{tag}:");
-        for (fi, (off, fty)) in fields.into_iter().enumerate() {
-          if fty == IrType::FnPtr {
-            let _ = writeln!(self.out, "  %efp_{tag}_{fi} = getelementptr i8, ptr %p, i64 {}", off + 8);
-            let _ = writeln!(self.out, "  %efv_{tag}_{fi} = load ptr, ptr %efp_{tag}_{fi}");
-            let _ = writeln!(self.out, "  call void @gob_rc_dec(ptr %efv_{tag}_{fi}, i32 9)");
-          } else if let IrType::StructPtr(child_sid) = fty
-            && self.ir.structs[child_sid.0 as usize].is_closure_env
-          {
-            let _ = writeln!(self.out, "  %efp_{tag}_{fi} = getelementptr i8, ptr %p, i64 {off}");
-            let _ = writeln!(self.out, "  %efv_{tag}_{fi} = load ptr, ptr %efp_{tag}_{fi}");
-            let _ = writeln!(self.out, "  call void @gob_rc_dec(ptr %efv_{tag}_{fi}, i32 9)");
-          } else if let IrType::StructPtr(child_sid) = fty
-            && self.struct_has_rc_fields(child_sid)
-          {
-            let _ = writeln!(self.out, "  %efp_{tag}_{fi} = getelementptr i8, ptr %p, i64 {off}");
-            let _ = writeln!(self.out, "  %efv_{tag}_{fi} = load ptr, ptr %efp_{tag}_{fi}");
-            let _ = writeln!(self.out, "  call void @__gob_drop_struct_{}(ptr %efv_{tag}_{fi})", child_sid.0);
-          } else if let IrType::EnumPtr(child_eid) = fty
-            && self.enum_has_rc_payloads(child_eid)
-          {
-            let _ = writeln!(self.out, "  %efp_{tag}_{fi} = getelementptr i8, ptr %p, i64 {off}");
-            let _ = writeln!(self.out, "  %efv_{tag}_{fi} = load ptr, ptr %efp_{tag}_{fi}");
-            let _ = writeln!(self.out, "  call void @__gob_drop_enum_{}(ptr %efv_{tag}_{fi})", child_eid.0);
-          } else if let IrType::InlineArray(child_aid) = fty {
-            let _ = writeln!(self.out, "  %efp_{tag}_{fi} = getelementptr i8, ptr %p, i64 {off}");
-            let _ = writeln!(self.out, "  %efv_{tag}_{fi} = load ptr, ptr %efp_{tag}_{fi}");
-            if gobln_ir::inline_array_elem_needs_drop(child_aid, &self.ir.inline_arrays) {
-              let _ = writeln!(self.out, "  call void @__gob_drop_array_{}(ptr %efv_{tag}_{fi})", child_aid.0);
-            } else {
-              let _ = writeln!(self.out, "  call void @gob_rc_dec(ptr %efv_{tag}_{fi}, i32 0)");
+        let pdecls: Vec<String> = (0..non_unit.len()).map(|i| format!("i64 %a{i}")).collect();
+        let _ = writeln!(
+            self.out,
+            "define internal i64 {tname}({}) {{",
+            pdecls.join(", ")
+        );
+        self.out.push_str("entry:\n");
+        let mut call_args = Vec::with_capacity(non_unit.len());
+        for (i, &ty) in non_unit.iter().enumerate() {
+            let u = self.unpack_from_i64(&format!("%a{i}"), ty);
+            if retain_params && is_rc_or_inline_array(ty) {
+                let _ = writeln!(self.out, "  call void @gob_rc_inc(ptr {u})");
             }
-          } else if let Some(kind) = fty.rc_kind() {
-            let k = rc_kind_code(kind);
-            let _ = writeln!(self.out, "  %efp_{tag}_{fi} = getelementptr i8, ptr %p, i64 {off}");
-            let _ = writeln!(self.out, "  %efv_{tag}_{fi} = load ptr, ptr %efp_{tag}_{fi}");
-            let _ = writeln!(self.out, "  call void @gob_rc_dec(ptr %efv_{tag}_{fi}, i32 {k})");
-          }
+            call_args.push(format!("{} {u}", llvm_ty(ty)));
         }
-        let _ = writeln!(self.out, "  br label %free_box");
-      }
-      let _ = writeln!(self.out, "free_box:");
-      let _ = writeln!(self.out, "  call void @gob_free(ptr %p)");
-      let _ = writeln!(self.out, "  br label %done");
-      let _ = writeln!(self.out, "done:");
-      let _ = writeln!(self.out, "  ret void");
-      let _ = writeln!(self.out, "}}\n");
-    }
-  }
-
-  fn emit_struct_drop_helpers(&mut self) {
-    for sid_idx in 0..self.ir.structs.len() {
-      let sid = StructId(sid_idx as u32);
-      if !self.struct_has_rc_fields(sid) {
-        continue;
-      }
-      let fields: Vec<(u64, IrType)> = self.ir.structs[sid_idx]
-        .fields
-        .iter()
-        .enumerate()
-        .filter(|(_, f)| is_rc_or_inline_array(f.ty))
-        .map(|(i, f)| (self.layouts.structs[sid_idx].field_offsets[i], f.ty))
-        .collect();
-      let _ = writeln!(self.out, "define internal void @__gob_drop_struct_{sid_idx}(ptr %p) {{");
-      let _ = writeln!(self.out, "entry:");
-      let _ = writeln!(self.out, "  %is_null = icmp eq ptr %p, null");
-      let _ = writeln!(self.out, "  br i1 %is_null, label %done, label %check");
-      let _ = writeln!(self.out, "check:");
-      let _ = writeln!(self.out, "  %rc = load i64, ptr %p");
-      let _ = writeln!(self.out, "  %immortal = icmp sle i64 %rc, 0");
-      let _ = writeln!(self.out, "  br i1 %immortal, label %done, label %dec");
-      let _ = writeln!(self.out, "dec:");
-      let _ = writeln!(self.out, "  %next = sub i64 %rc, 1");
-      let _ = writeln!(self.out, "  store i64 %next, ptr %p");
-      let _ = writeln!(self.out, "  %is_zero = icmp eq i64 %next, 0");
-      let _ = writeln!(self.out, "  br i1 %is_zero, label %drop_fields, label %done");
-      let _ = writeln!(self.out, "drop_fields:");
-      for (fi, (off, fty)) in fields.into_iter().enumerate() {
-        if fty == IrType::FnPtr {
-          let _ = writeln!(self.out, "  %fp_{fi} = getelementptr i8, ptr %p, i64 {}", off + 8);
-          let _ = writeln!(self.out, "  %fv_{fi} = load ptr, ptr %fp_{fi}");
-          let _ = writeln!(self.out, "  call void @gob_rc_dec(ptr %fv_{fi}, i32 9)");
-        } else if let IrType::StructPtr(child_sid) = fty
-          && self.ir.structs[child_sid.0 as usize].is_closure_env
-        {
-          let _ = writeln!(self.out, "  %fp_{fi} = getelementptr i8, ptr %p, i64 {off}");
-          let _ = writeln!(self.out, "  %fv_{fi} = load ptr, ptr %fp_{fi}");
-          let _ = writeln!(self.out, "  call void @gob_rc_dec(ptr %fv_{fi}, i32 9)");
-        } else if let IrType::StructPtr(child_sid) = fty
-          && self.struct_has_rc_fields(child_sid)
-        {
-          let _ = writeln!(self.out, "  %fp_{fi} = getelementptr i8, ptr %p, i64 {off}");
-          let _ = writeln!(self.out, "  %fv_{fi} = load ptr, ptr %fp_{fi}");
-          let _ = writeln!(self.out, "  call void @__gob_drop_struct_{}(ptr %fv_{fi})", child_sid.0);
-        } else if let IrType::EnumPtr(child_eid) = fty
-          && self.enum_has_rc_payloads(child_eid)
-        {
-          let _ = writeln!(self.out, "  %fp_{fi} = getelementptr i8, ptr %p, i64 {off}");
-          let _ = writeln!(self.out, "  %fv_{fi} = load ptr, ptr %fp_{fi}");
-          let _ = writeln!(self.out, "  call void @__gob_drop_enum_{}(ptr %fv_{fi})", child_eid.0);
-        } else if let IrType::InlineArray(child_aid) = fty {
-          let _ = writeln!(self.out, "  %fp_{fi} = getelementptr i8, ptr %p, i64 {off}");
-          let _ = writeln!(self.out, "  %fv_{fi} = load ptr, ptr %fp_{fi}");
-          if gobln_ir::inline_array_elem_needs_drop(child_aid, &self.ir.inline_arrays) {
-            let _ = writeln!(self.out, "  call void @__gob_drop_array_{}(ptr %fv_{fi})", child_aid.0);
-          } else {
-            let _ = writeln!(self.out, "  call void @gob_rc_dec(ptr %fv_{fi}, i32 0)");
-          }
-        } else if let Some(kind) = fty.rc_kind() {
-          let k = rc_kind_code(kind);
-          let _ = writeln!(self.out, "  %fp_{fi} = getelementptr i8, ptr %p, i64 {off}");
-          let _ = writeln!(self.out, "  %fv_{fi} = load ptr, ptr %fp_{fi}");
-          let _ = writeln!(self.out, "  call void @gob_rc_dec(ptr %fv_{fi}, i32 {k})");
-        }
-      }
-      let _ = writeln!(self.out, "  call void @gob_free(ptr %p)");
-      let _ = writeln!(self.out, "  br label %done");
-      let _ = writeln!(self.out, "done:");
-      let _ = writeln!(self.out, "  ret void");
-      let _ = writeln!(self.out, "}}\n");
-    }
-  }
-
-  fn emit_env_drop_helpers(&mut self) {
-    for &sid in &self.env_drop_structs.clone() {
-      let sid_idx = sid.0 as usize;
-      let sym = self.env_drop_names[&sid].clone();
-      let fields: Vec<(u64, IrType)> = self.ir.structs[sid_idx]
-        .fields
-        .iter()
-        .enumerate()
-        .filter(|(_, f)| is_rc_or_inline_array(f.ty))
-        .map(|(i, f)| (self.layouts.structs[sid_idx].field_offsets[i], f.ty))
-        .collect();
-      let _ = writeln!(self.out, "define internal void {sym}(ptr %p) {{");
-      let _ = writeln!(self.out, "entry:");
-      for (fi, (off, fty)) in fields.into_iter().enumerate() {
-        if fty == IrType::FnPtr {
-          let _ = writeln!(self.out, "  %fp_{fi} = getelementptr i8, ptr %p, i64 {}", off + 8);
-          let _ = writeln!(self.out, "  %fv_{fi} = load ptr, ptr %fp_{fi}");
-          let _ = writeln!(self.out, "  call void @gob_rc_dec(ptr %fv_{fi}, i32 9)");
-        } else if let IrType::StructPtr(child_sid) = fty
-          && self.ir.structs[child_sid.0 as usize].is_closure_env
-        {
-          let _ = writeln!(self.out, "  %fp_{fi} = getelementptr i8, ptr %p, i64 {off}");
-          let _ = writeln!(self.out, "  %fv_{fi} = load ptr, ptr %fp_{fi}");
-          let _ = writeln!(self.out, "  call void @gob_rc_dec(ptr %fv_{fi}, i32 9)");
-        } else if let IrType::StructPtr(child_sid) = fty
-          && self.struct_has_rc_fields(child_sid)
-        {
-          let _ = writeln!(self.out, "  %fp_{fi} = getelementptr i8, ptr %p, i64 {off}");
-          let _ = writeln!(self.out, "  %fv_{fi} = load ptr, ptr %fp_{fi}");
-          let _ = writeln!(self.out, "  call void @__gob_drop_struct_{}(ptr %fv_{fi})", child_sid.0);
-        } else if let IrType::EnumPtr(child_eid) = fty
-          && self.enum_has_rc_payloads(child_eid)
-        {
-          let _ = writeln!(self.out, "  %fp_{fi} = getelementptr i8, ptr %p, i64 {off}");
-          let _ = writeln!(self.out, "  %fv_{fi} = load ptr, ptr %fp_{fi}");
-          let _ = writeln!(self.out, "  call void @__gob_drop_enum_{}(ptr %fv_{fi})", child_eid.0);
-        } else if let IrType::InlineArray(child_aid) = fty {
-          let _ = writeln!(self.out, "  %fp_{fi} = getelementptr i8, ptr %p, i64 {off}");
-          let _ = writeln!(self.out, "  %fv_{fi} = load ptr, ptr %fp_{fi}");
-          if gobln_ir::inline_array_elem_needs_drop(child_aid, &self.ir.inline_arrays) {
-            let _ = writeln!(self.out, "  call void @__gob_drop_array_{}(ptr %fv_{fi})", child_aid.0);
-          } else {
-            let _ = writeln!(self.out, "  call void @gob_rc_dec(ptr %fv_{fi}, i32 0)");
-          }
-        } else if let Some(kind) = fty.rc_kind() {
-          let k = rc_kind_code(kind);
-          let _ = writeln!(self.out, "  %fp_{fi} = getelementptr i8, ptr %p, i64 {off}");
-          let _ = writeln!(self.out, "  %fv_{fi} = load ptr, ptr %fp_{fi}");
-          let _ = writeln!(self.out, "  call void @gob_rc_dec(ptr %fv_{fi}, i32 {k})");
-        }
-      }
-      let _ = writeln!(self.out, "  ret void");
-      let _ = writeln!(self.out, "}}\n");
-    }
-  }
-
-  fn emit_closure_thunk(&mut self, fid: FuncId) {
-    let target = &self.ir.functions[fid.0 as usize];
-    let sym = self.fn_sym(fid);
-    let tsym = self.closure_thunk_names[&fid].clone();
-    let mut param_sigs = vec!["ptr %_env".to_string()];
-    let mut call_args = Vec::new();
-    for (idx, &(_, ty, _)) in target.params.iter().enumerate() {
-      if ty == IrType::Unit {
-        continue;
-      }
-      let lt = llvm_ty(ty);
-      param_sigs.push(format!("{lt} %a{idx}"));
-      call_args.push(format!("{lt} %a{idx}"));
-    }
-    let rt = llvm_ty(target.ret_type);
-    let _ = writeln!(self.out, "define internal {rt} {tsym}({}) {{", param_sigs.join(", "));
-    let _ = writeln!(self.out, "entry:");
-    if target.ret_type == IrType::Unit {
-      let _ = writeln!(self.out, "  call void {sym}({})", call_args.join(", "));
-      let _ = writeln!(self.out, "  ret void");
-    } else {
-      let _ = writeln!(self.out, "  %r = call {rt} {sym}({})", call_args.join(", "));
-      let _ = writeln!(self.out, "  ret {rt} %r");
-    }
-    let _ = writeln!(self.out, "}}\n");
-  }
-
-  fn emit_c_main(&mut self) {
-    match self.mode {
-      EmitMode::Executable => {
-        self.out.push_str("define i32 @main(i32 %argc, ptr %argv) {\nentry:\n");
-        self.out.push_str("  call void @gob_sys_init_args(i32 %argc, ptr %argv)\n");
-        if let Some(entry_id) = self.ir.entry_func {
-          let ret_ty = self.ir.functions[entry_id.0 as usize].ret_type;
-          let sym = self.fn_sym(entry_id);
-          match ret_ty {
-            IrType::Unit => {
-              let _ = writeln!(self.out, "  call void {sym}()\n  ret i32 0");
-            }
-            IrType::I32 | IrType::U32 | IrType::EnumScalar(_) => {
-              let _ = writeln!(self.out, "  %rv = call i32 {sym}()\n  ret i32 %rv");
-            }
-            IrType::U8 => {
-              let _ = writeln!(self.out, "  %rv = call i8 {sym}()\n  %c = zext i8 %rv to i32\n  ret i32 %c");
-            }
-            IrType::U16 => {
-              let _ = writeln!(self.out, "  %rv = call i16 {sym}()\n  %c = zext i16 %rv to i32\n  ret i32 %c");
-            }
-            IrType::Bool => {
-              let _ = writeln!(self.out, "  %rv = call i1 {sym}()\n  %c = zext i1 %rv to i32\n  ret i32 %c");
-            }
-            IrType::I64 | IrType::U64 | IrType::Usize => {
-              let _ = writeln!(
+        if target.ret_type == IrType::Unit {
+            let _ = writeln!(
                 self.out,
-                "  %rv = call i64 {sym}()\n  %c = trunc i64 %rv to i32\n  ret i32 %c"
-              );
-            }
-            IrType::F32 => {
-              let _ = writeln!(
-                self.out,
-                "  %rv = call float {sym}()\n  %c = fptosi float %rv to i32\n  ret i32 %c"
-              );
-            }
-            IrType::F64 => {
-              let _ = writeln!(
-                self.out,
-                "  %rv = call double {sym}()\n  %c = fptosi double %rv to i32\n  ret i32 %c"
-              );
-            }
-            _ => {
-              let _ = writeln!(self.out, "  %_ = call ptr {sym}()\n  ret i32 0");
-            }
-          }
+                "  call void {target_sym}({})",
+                call_args.join(", ")
+            );
+            self.out.push_str("  ret i64 0\n}\n\n");
         } else {
-          self.out.push_str("  ret i32 0\n");
+            let r = self.tmp();
+            let _ = writeln!(
+                self.out,
+                "  {r} = call {} {target_sym}({})",
+                llvm_ty(target.ret_type),
+                call_args.join(", ")
+            );
+            let p = self.pack_to_i64(&r, target.ret_type);
+            let _ = writeln!(self.out, "  ret i64 {p}\n}}\n");
         }
-        self.out.push_str("}\n");
-      }
-      EmitMode::TestRunner => {
-        self.out.push_str("define i32 @main(i32 %argc, ptr %argv) {\nentry:\n");
-        self.out.push_str("  call void @gob_sys_init_args(i32 %argc, ptr %argv)\n");
-        self.out.push_str("  %has_arg = icmp sgt i32 %argc, 1\n");
-        self.out.push_str("  br i1 %has_arg, label %run_one, label %run_all\n");
-        self.out.push_str("run_one:\n");
-        self.out.push_str("  %arg1_slot = getelementptr ptr, ptr %argv, i64 1\n");
-        self.out.push_str("  %arg1 = load ptr, ptr %arg1_slot\n");
-        self.out.push_str("  %idx = call i32 @atoi(ptr %arg1)\n");
-        self.out.push_str("  switch i32 %idx, label %bad_idx [\n");
-        for (i, _) in self.ir.tests.iter().enumerate() {
-          let _ = writeln!(self.out, "    i32 {i}, label %test_{i}");
-        }
-        self.out.push_str("  ]\n");
-        for (i, t) in self.ir.tests.iter().enumerate() {
-          let sym = self.fn_sym(t.func);
-          let _ = writeln!(self.out, "test_{i}:\n  call void {sym}()\n  ret i32 0");
-        }
-        self.out.push_str("bad_idx:\n  ret i32 1\n");
-        self.out.push_str("run_all:\n");
-        for t in &self.ir.tests {
-          let sym = self.fn_sym(t.func);
-          let _ = writeln!(self.out, "  call void {sym}()");
-        }
-        self.out.push_str("  ret i32 0\n}\n");
-      }
     }
-  }
+
+    fn emit_async0_wrapper(&mut self, fid: FuncId) {
+        let target = self.ir.functions[fid.0 as usize].clone();
+        let wname = self.async0_names[&fid].clone();
+        let tsym = self.fn_sym(fid);
+        let _ = writeln!(self.out, "define internal i64 {wname}() {{\nentry:");
+        if target.ret_type == IrType::Unit {
+            let _ = writeln!(self.out, "  call void {tsym}()\n  ret i64 0\n}}\n");
+        } else {
+            let r = self.tmp();
+            let _ = writeln!(
+                self.out,
+                "  {r} = call {} {tsym}()",
+                llvm_ty(target.ret_type)
+            );
+            let p = self.pack_to_i64(&r, target.ret_type);
+            let _ = writeln!(self.out, "  ret i64 {p}\n}}\n");
+        }
+    }
+
+    fn emit_async1_wrapper(&mut self, fid: FuncId) {
+        let target = self.ir.functions[fid.0 as usize].clone();
+        let wname = self.async1_names[&fid].clone();
+        let tsym = self.fn_sym(fid);
+        let _ = writeln!(self.out, "define internal i64 {wname}(i64 %env) {{\nentry:");
+        let has_param = target.params.iter().any(|(_, t, _)| *t != IrType::Unit);
+        let arg = if has_param {
+            let pty = target
+                .params
+                .iter()
+                .find(|(_, t, _)| *t != IrType::Unit)
+                .unwrap()
+                .1;
+            let u = self.unpack_from_i64("%env", pty);
+            format!("{} {u}", llvm_ty(pty))
+        } else {
+            String::new()
+        };
+        if target.ret_type == IrType::Unit {
+            let _ = writeln!(self.out, "  call void {tsym}({arg})\n  ret i64 0\n}}\n");
+        } else {
+            let r = self.tmp();
+            let _ = writeln!(
+                self.out,
+                "  {r} = call {} {tsym}({arg})",
+                llvm_ty(target.ret_type)
+            );
+            let p = self.pack_to_i64(&r, target.ret_type);
+            let _ = writeln!(self.out, "  ret i64 {p}\n}}\n");
+        }
+    }
+
+    fn struct_has_rc_fields(&self, sid: StructId) -> bool {
+        struct_has_rc_fields_in(&self.ir.structs, sid)
+    }
+
+    fn enum_has_rc_payloads(&self, eid: EnumId) -> bool {
+        enum_has_rc_payloads_in(&self.ir.enums, eid)
+    }
+
+    fn native_map_rc_tag_and_drop(&self, ty: IrType) -> (i64, String) {
+        let tag =
+            native_vec_elem_meta(ty, &self.ir.structs, &self.ir.enums, &self.ir.inline_arrays)
+                >> 32;
+        let drop_fn = match ty {
+            IrType::StructPtr(sid)
+                if !self.ir.structs[sid.0 as usize].is_closure_env
+                    && self.struct_has_rc_fields(sid) =>
+            {
+                format!("@__gob_drop_struct_{}", sid.0)
+            }
+            IrType::EnumPtr(eid) if self.enum_has_rc_payloads(eid) => {
+                format!("@__gob_drop_enum_{}", eid.0)
+            }
+            IrType::InlineArray(aid)
+                if gobln_ir::inline_array_elem_needs_drop(aid, &self.ir.inline_arrays) =>
+            {
+                format!("@__gob_drop_array_{}", aid.0)
+            }
+            _ => "null".to_string(),
+        };
+        (tag, drop_fn)
+    }
+
+    fn emit_llvm_rc_dec_elem(&mut self, val: &str, ty: IrType) {
+        if let IrType::InlineArray(inner_id) = ty {
+            if gobln_ir::inline_array_elem_needs_drop(inner_id, &self.ir.inline_arrays) {
+                let slow_call = format!("call void @__gob_drop_array_{}(ptr {val})", inner_id.0);
+                self.emit_inline_rc_dec_with_slow(val, &slow_call);
+            } else {
+                let _ = self.emit_inline_rc_dec_simple(val);
+            }
+        } else if ty == IrType::FnPtr {
+            let ep = self.tmp();
+            let _ = writeln!(self.out, "  {ep} = extractvalue {{ ptr, ptr }} {val}, 1");
+            let slow_call = format!("call void @gob_rc_dec(ptr {ep}, i32 9)");
+            self.emit_inline_rc_dec_with_slow(&ep, &slow_call);
+        } else if let IrType::StructPtr(sid) = ty
+            && self.ir.structs[sid.0 as usize].is_closure_env
+        {
+            let slow_call = format!("call void @gob_rc_dec(ptr {val}, i32 9)");
+            self.emit_inline_rc_dec_with_slow(val, &slow_call);
+        } else if let IrType::StructPtr(sid) = ty
+            && self.struct_has_rc_fields(sid)
+        {
+            let slow_call = format!("call void @__gob_drop_struct_{}(ptr {val})", sid.0);
+            self.emit_inline_rc_dec_with_slow(val, &slow_call);
+        } else if let IrType::EnumPtr(eid) = ty
+            && self.enum_has_rc_payloads(eid)
+        {
+            let slow_call = format!("call void @__gob_drop_enum_{}(ptr {val})", eid.0);
+            self.emit_inline_rc_dec_with_slow(val, &slow_call);
+        } else if let Some(kind) = ty.rc_kind() {
+            let k = rc_kind_code(kind);
+            if k == 0 {
+                let _ = self.emit_inline_rc_dec_simple(val);
+            } else {
+                let slow_call = format!("call void @gob_rc_dec(ptr {val}, i32 {k})");
+                self.emit_inline_rc_dec_with_slow(val, &slow_call);
+            }
+        }
+    }
+
+    fn emit_llvm_inline_array_drop_elems(
+        &mut self,
+        arr_ptr: &str,
+        layout_id: gobln_ir::ArrayLayoutId,
+    ) {
+        let al = self.ir.inline_arrays[layout_id.0 as usize].clone();
+        if al.len == 0 || !gobln_ir::inline_array_elem_needs_drop(layout_id, &self.ir.inline_arrays)
+        {
+            return;
+        }
+        let esz = native_size(al.elem_ty).max(4);
+        if al.len <= 8 || matches!(al.elem_ty, IrType::InlineArray(_)) {
+            for i in 0..al.len {
+                let ev = self.load_mem_at(arr_ptr, 16 + (i as u64) * esz, al.elem_ty);
+                self.emit_llvm_rc_dec_elem(&ev, al.elem_ty);
+            }
+        } else {
+            let pre_l = self.tmp();
+            let hdr_l = self.tmp();
+            let body_l = self.tmp();
+            let latch_l = self.tmp();
+            let done_l = self.tmp();
+            let (pre, hdr, body, latch, done) = (
+                &pre_l[1..],
+                &hdr_l[1..],
+                &body_l[1..],
+                &latch_l[1..],
+                &done_l[1..],
+            );
+            let _ = writeln!(self.out, "  br label %{pre}");
+            let _ = writeln!(self.out, "{pre}:");
+            let _ = writeln!(self.out, "  br label %{hdr}");
+            let _ = writeln!(self.out, "{hdr}:");
+            let idx = self.tmp();
+            let next_idx = self.tmp();
+            let cmp = self.tmp();
+            let _ = writeln!(
+                self.out,
+                "  {idx} = phi i64 [ 0, %{pre} ], [ {next_idx}, %{latch} ]"
+            );
+            let _ = writeln!(self.out, "  {cmp} = icmp ult i64 {idx}, {}", al.len);
+            let _ = writeln!(self.out, "  br i1 {cmp}, label %{body}, label %{done}");
+            let _ = writeln!(self.out, "{body}:");
+            let off = self.tmp();
+            let gep = self.tmp();
+            let _ = writeln!(self.out, "  {off} = mul i64 {idx}, {esz}");
+            let _ = writeln!(
+                self.out,
+                "  {gep} = getelementptr i8, ptr {arr_ptr}, i64 {off}"
+            );
+            let ev = self.load_mem_at(&gep, 16, al.elem_ty);
+            self.emit_llvm_rc_dec_elem(&ev, al.elem_ty);
+            let _ = writeln!(self.out, "  br label %{latch}");
+            let _ = writeln!(self.out, "{latch}:");
+            let _ = writeln!(self.out, "  {next_idx} = add i64 {idx}, 1");
+            let _ = writeln!(self.out, "  br label %{hdr}");
+            let _ = writeln!(self.out, "{done}:");
+        }
+    }
+
+    fn emit_llvm_inline_array_rc_inc_elems(
+        &mut self,
+        arr_ptr: &str,
+        layout_id: gobln_ir::ArrayLayoutId,
+        skip_idx: Option<&str>,
+    ) {
+        let al = self.ir.inline_arrays[layout_id.0 as usize].clone();
+        if al.len == 0 || !gobln_ir::inline_array_elem_needs_drop(layout_id, &self.ir.inline_arrays)
+        {
+            return;
+        }
+        let esz = native_size(al.elem_ty).max(4);
+        if al.len <= 8 || matches!(al.elem_ty, IrType::InlineArray(_)) {
+            for i in 0..al.len {
+                let end_lbl = if let Some(sk) = skip_idx {
+                    let is_skip = self.tmp();
+                    let do_l = self.tmp();
+                    let end_l = self.tmp();
+                    let (d_l, e_l) = (&do_l[1..], &end_l[1..]);
+                    let _ = writeln!(self.out, "  {is_skip} = icmp eq i64 {sk}, {i}");
+                    let _ = writeln!(self.out, "  br i1 {is_skip}, label %{e_l}, label %{d_l}");
+                    let _ = writeln!(self.out, "{d_l}:");
+                    Some(e_l.to_string())
+                } else {
+                    None
+                };
+                let ev = self.load_mem_at(arr_ptr, 16 + (i as u64) * esz, al.elem_ty);
+                if is_rc_or_inline_array(al.elem_ty) && al.elem_ty != IrType::FnPtr {
+                    let _ = writeln!(self.out, "  call void @gob_rc_inc(ptr {ev})");
+                }
+                if let Some(e_l) = end_lbl {
+                    let _ = writeln!(self.out, "  br label %{e_l}");
+                    let _ = writeln!(self.out, "{e_l}:");
+                }
+            }
+        } else {
+            let pre_l = self.tmp();
+            let hdr_l = self.tmp();
+            let body_l = self.tmp();
+            let do_l = self.tmp();
+            let latch_l = self.tmp();
+            let done_l = self.tmp();
+            let (pre, hdr, body, dol, latch, done) = (
+                &pre_l[1..],
+                &hdr_l[1..],
+                &body_l[1..],
+                &do_l[1..],
+                &latch_l[1..],
+                &done_l[1..],
+            );
+            let _ = writeln!(self.out, "  br label %{pre}");
+            let _ = writeln!(self.out, "{pre}:");
+            let _ = writeln!(self.out, "  br label %{hdr}");
+            let _ = writeln!(self.out, "{hdr}:");
+            let idx = self.tmp();
+            let next_idx = self.tmp();
+            let cmp = self.tmp();
+            let _ = writeln!(
+                self.out,
+                "  {idx} = phi i64 [ 0, %{pre} ], [ {next_idx}, %{latch} ]"
+            );
+            let _ = writeln!(self.out, "  {cmp} = icmp ult i64 {idx}, {}", al.len);
+            let _ = writeln!(self.out, "  br i1 {cmp}, label %{body}, label %{done}");
+            let _ = writeln!(self.out, "{body}:");
+            if let Some(sk) = skip_idx {
+                let is_skip = self.tmp();
+                let _ = writeln!(self.out, "  {is_skip} = icmp eq i64 {idx}, {sk}");
+                let _ = writeln!(self.out, "  br i1 {is_skip}, label %{latch}, label %{dol}");
+                let _ = writeln!(self.out, "{dol}:");
+            }
+            let off = self.tmp();
+            let gep = self.tmp();
+            let _ = writeln!(self.out, "  {off} = mul i64 {idx}, {esz}");
+            let _ = writeln!(
+                self.out,
+                "  {gep} = getelementptr i8, ptr {arr_ptr}, i64 {off}"
+            );
+            let ev = self.load_mem_at(&gep, 16, al.elem_ty);
+            if is_rc_or_inline_array(al.elem_ty) && al.elem_ty != IrType::FnPtr {
+                let _ = writeln!(self.out, "  call void @gob_rc_inc(ptr {ev})");
+            }
+            let _ = writeln!(self.out, "  br label %{latch}");
+            let _ = writeln!(self.out, "{latch}:");
+            let _ = writeln!(self.out, "  {next_idx} = add i64 {idx}, 1");
+            let _ = writeln!(self.out, "  br label %{hdr}");
+            let _ = writeln!(self.out, "{done}:");
+        }
+    }
+
+    fn emit_set_vec_drop_fn(&mut self, vec_ptr: &str, elem_ty: IrType) {
+        match elem_ty {
+            IrType::StructPtr(sid)
+                if !self.ir.structs[sid.0 as usize].is_closure_env
+                    && self.struct_has_rc_fields(sid) =>
+            {
+                let _ = writeln!(
+                    self.out,
+                    "  call void @gob_vec_set_drop_fn(ptr {vec_ptr}, ptr @__gob_drop_struct_{})",
+                    sid.0
+                );
+            }
+            IrType::EnumPtr(eid) if self.enum_has_rc_payloads(eid) => {
+                let _ = writeln!(
+                    self.out,
+                    "  call void @gob_vec_set_drop_fn(ptr {vec_ptr}, ptr @__gob_drop_enum_{})",
+                    eid.0
+                );
+            }
+            IrType::InlineArray(aid)
+                if gobln_ir::inline_array_elem_needs_drop(aid, &self.ir.inline_arrays) =>
+            {
+                let _ = writeln!(
+                    self.out,
+                    "  call void @gob_vec_set_drop_fn(ptr {vec_ptr}, ptr @__gob_drop_array_{})",
+                    aid.0
+                );
+            }
+            _ => {}
+        }
+    }
+
+    fn emit_array_drop_helpers(&mut self) {
+        for aid_idx in 0..self.ir.inline_arrays.len() {
+            let aid = gobln_ir::ArrayLayoutId(aid_idx as u32);
+            if !gobln_ir::inline_array_elem_needs_drop(aid, &self.ir.inline_arrays) {
+                continue;
+            }
+            let _ = writeln!(
+                self.out,
+                "define internal void @__gob_drop_array_{aid_idx}(ptr %p) {{"
+            );
+            let _ = writeln!(self.out, "entry:");
+            let _ = writeln!(self.out, "  %is_null = icmp eq ptr %p, null");
+            let _ = writeln!(self.out, "  br i1 %is_null, label %done, label %check");
+            let _ = writeln!(self.out, "check:");
+            let _ = writeln!(self.out, "  %rc = load i64, ptr %p");
+            let _ = writeln!(self.out, "  %immortal = icmp sle i64 %rc, 0");
+            let _ = writeln!(self.out, "  br i1 %immortal, label %done, label %dec");
+            let _ = writeln!(self.out, "dec:");
+            let _ = writeln!(self.out, "  %next = sub i64 %rc, 1");
+            let _ = writeln!(self.out, "  store i64 %next, ptr %p");
+            let _ = writeln!(self.out, "  %is_zero = icmp eq i64 %next, 0");
+            let _ = writeln!(self.out, "  br i1 %is_zero, label %drop_elems, label %done");
+            let _ = writeln!(self.out, "drop_elems:");
+            self.emit_llvm_inline_array_drop_elems("%p", aid);
+            let _ = writeln!(self.out, "  call void @gob_free(ptr %p)");
+            let _ = writeln!(self.out, "  br label %done");
+            let _ = writeln!(self.out, "done:");
+            let _ = writeln!(self.out, "  ret void");
+            let _ = writeln!(self.out, "}}\n");
+        }
+    }
+
+    fn emit_enum_drop_helpers(&mut self) {
+        for eid_idx in 0..self.ir.enums.len() {
+            let eid = EnumId(eid_idx as u32);
+            if !self.enum_has_rc_payloads(eid) {
+                continue;
+            }
+            let el = &self.ir.enums[eid_idx];
+            if el.is_unit_only {
+                continue;
+            }
+            let rc_variants: Vec<(u32, Vec<(u64, IrType)>)> = el
+                .variants
+                .iter()
+                .enumerate()
+                .filter_map(|(vi, v)| {
+                    let fields: Vec<(u64, IrType)> = v
+                        .payloads
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, p)| is_rc_or_inline_array(p.ty))
+                        .map(|(pi, p)| {
+                            (
+                                self.layouts.enums[eid_idx].variants[vi].payload_offsets[pi],
+                                p.ty,
+                            )
+                        })
+                        .collect();
+                    if fields.is_empty() {
+                        None
+                    } else {
+                        Some((v.tag, fields))
+                    }
+                })
+                .collect();
+            let _ = writeln!(
+                self.out,
+                "define internal void @__gob_drop_enum_{eid_idx}(ptr %p) {{"
+            );
+            let _ = writeln!(self.out, "entry:");
+            let _ = writeln!(self.out, "  %is_null = icmp eq ptr %p, null");
+            let _ = writeln!(self.out, "  br i1 %is_null, label %done, label %check");
+            let _ = writeln!(self.out, "check:");
+            let _ = writeln!(self.out, "  %rc = load i64, ptr %p");
+            let _ = writeln!(self.out, "  %immortal = icmp sle i64 %rc, 0");
+            let _ = writeln!(self.out, "  br i1 %immortal, label %done, label %dec");
+            let _ = writeln!(self.out, "dec:");
+            let _ = writeln!(self.out, "  %next = sub i64 %rc, 1");
+            let _ = writeln!(self.out, "  store i64 %next, ptr %p");
+            let _ = writeln!(self.out, "  %is_zero = icmp eq i64 %next, 0");
+            let _ = writeln!(self.out, "  br i1 %is_zero, label %drop_tag, label %done");
+            let _ = writeln!(self.out, "drop_tag:");
+            let _ = writeln!(self.out, "  %tp = getelementptr i8, ptr %p, i64 8");
+            let _ = writeln!(self.out, "  %tag = load i64, ptr %tp");
+            let _ = writeln!(self.out, "  switch i64 %tag, label %free_box [");
+            for (tag, _) in &rc_variants {
+                let _ = writeln!(self.out, "    i64 {tag}, label %v_{tag}");
+            }
+            let _ = writeln!(self.out, "  ]");
+            for (tag, fields) in rc_variants {
+                let _ = writeln!(self.out, "v_{tag}:");
+                for (fi, (off, fty)) in fields.into_iter().enumerate() {
+                    if fty == IrType::FnPtr {
+                        let _ = writeln!(
+                            self.out,
+                            "  %efp_{tag}_{fi} = getelementptr i8, ptr %p, i64 {}",
+                            off + 8
+                        );
+                        let _ = writeln!(
+                            self.out,
+                            "  %efv_{tag}_{fi} = load ptr, ptr %efp_{tag}_{fi}"
+                        );
+                        let _ = writeln!(
+                            self.out,
+                            "  call void @gob_rc_dec(ptr %efv_{tag}_{fi}, i32 9)"
+                        );
+                    } else if let IrType::StructPtr(child_sid) = fty
+                        && self.ir.structs[child_sid.0 as usize].is_closure_env
+                    {
+                        let _ = writeln!(
+                            self.out,
+                            "  %efp_{tag}_{fi} = getelementptr i8, ptr %p, i64 {off}"
+                        );
+                        let _ = writeln!(
+                            self.out,
+                            "  %efv_{tag}_{fi} = load ptr, ptr %efp_{tag}_{fi}"
+                        );
+                        let _ = writeln!(
+                            self.out,
+                            "  call void @gob_rc_dec(ptr %efv_{tag}_{fi}, i32 9)"
+                        );
+                    } else if let IrType::StructPtr(child_sid) = fty
+                        && self.struct_has_rc_fields(child_sid)
+                    {
+                        let _ = writeln!(
+                            self.out,
+                            "  %efp_{tag}_{fi} = getelementptr i8, ptr %p, i64 {off}"
+                        );
+                        let _ = writeln!(
+                            self.out,
+                            "  %efv_{tag}_{fi} = load ptr, ptr %efp_{tag}_{fi}"
+                        );
+                        let _ = writeln!(
+                            self.out,
+                            "  call void @__gob_drop_struct_{}(ptr %efv_{tag}_{fi})",
+                            child_sid.0
+                        );
+                    } else if let IrType::EnumPtr(child_eid) = fty
+                        && self.enum_has_rc_payloads(child_eid)
+                    {
+                        let _ = writeln!(
+                            self.out,
+                            "  %efp_{tag}_{fi} = getelementptr i8, ptr %p, i64 {off}"
+                        );
+                        let _ = writeln!(
+                            self.out,
+                            "  %efv_{tag}_{fi} = load ptr, ptr %efp_{tag}_{fi}"
+                        );
+                        let _ = writeln!(
+                            self.out,
+                            "  call void @__gob_drop_enum_{}(ptr %efv_{tag}_{fi})",
+                            child_eid.0
+                        );
+                    } else if let IrType::InlineArray(child_aid) = fty {
+                        let _ = writeln!(
+                            self.out,
+                            "  %efp_{tag}_{fi} = getelementptr i8, ptr %p, i64 {off}"
+                        );
+                        let _ = writeln!(
+                            self.out,
+                            "  %efv_{tag}_{fi} = load ptr, ptr %efp_{tag}_{fi}"
+                        );
+                        if gobln_ir::inline_array_elem_needs_drop(child_aid, &self.ir.inline_arrays)
+                        {
+                            let _ = writeln!(
+                                self.out,
+                                "  call void @__gob_drop_array_{}(ptr %efv_{tag}_{fi})",
+                                child_aid.0
+                            );
+                        } else {
+                            let _ = writeln!(
+                                self.out,
+                                "  call void @gob_rc_dec(ptr %efv_{tag}_{fi}, i32 0)"
+                            );
+                        }
+                    } else if let Some(kind) = fty.rc_kind() {
+                        let k = rc_kind_code(kind);
+                        let _ = writeln!(
+                            self.out,
+                            "  %efp_{tag}_{fi} = getelementptr i8, ptr %p, i64 {off}"
+                        );
+                        let _ = writeln!(
+                            self.out,
+                            "  %efv_{tag}_{fi} = load ptr, ptr %efp_{tag}_{fi}"
+                        );
+                        let _ = writeln!(
+                            self.out,
+                            "  call void @gob_rc_dec(ptr %efv_{tag}_{fi}, i32 {k})"
+                        );
+                    }
+                }
+                let _ = writeln!(self.out, "  br label %free_box");
+            }
+            let _ = writeln!(self.out, "free_box:");
+            let _ = writeln!(self.out, "  call void @gob_free(ptr %p)");
+            let _ = writeln!(self.out, "  br label %done");
+            let _ = writeln!(self.out, "done:");
+            let _ = writeln!(self.out, "  ret void");
+            let _ = writeln!(self.out, "}}\n");
+        }
+    }
+
+    fn emit_struct_drop_helpers(&mut self) {
+        for sid_idx in 0..self.ir.structs.len() {
+            let sid = StructId(sid_idx as u32);
+            if !self.struct_has_rc_fields(sid) {
+                continue;
+            }
+            let fields: Vec<(u64, IrType)> = self.ir.structs[sid_idx]
+                .fields
+                .iter()
+                .enumerate()
+                .filter(|(_, f)| is_rc_or_inline_array(f.ty))
+                .map(|(i, f)| (self.layouts.structs[sid_idx].field_offsets[i], f.ty))
+                .collect();
+            let _ = writeln!(
+                self.out,
+                "define internal void @__gob_drop_struct_{sid_idx}(ptr %p) {{"
+            );
+            let _ = writeln!(self.out, "entry:");
+            let _ = writeln!(self.out, "  %is_null = icmp eq ptr %p, null");
+            let _ = writeln!(self.out, "  br i1 %is_null, label %done, label %check");
+            let _ = writeln!(self.out, "check:");
+            let _ = writeln!(self.out, "  %rc = load i64, ptr %p");
+            let _ = writeln!(self.out, "  %immortal = icmp sle i64 %rc, 0");
+            let _ = writeln!(self.out, "  br i1 %immortal, label %done, label %dec");
+            let _ = writeln!(self.out, "dec:");
+            let _ = writeln!(self.out, "  %next = sub i64 %rc, 1");
+            let _ = writeln!(self.out, "  store i64 %next, ptr %p");
+            let _ = writeln!(self.out, "  %is_zero = icmp eq i64 %next, 0");
+            let _ = writeln!(
+                self.out,
+                "  br i1 %is_zero, label %drop_fields, label %done"
+            );
+            let _ = writeln!(self.out, "drop_fields:");
+            for (fi, (off, fty)) in fields.into_iter().enumerate() {
+                if fty == IrType::FnPtr {
+                    let _ = writeln!(
+                        self.out,
+                        "  %fp_{fi} = getelementptr i8, ptr %p, i64 {}",
+                        off + 8
+                    );
+                    let _ = writeln!(self.out, "  %fv_{fi} = load ptr, ptr %fp_{fi}");
+                    let _ = writeln!(self.out, "  call void @gob_rc_dec(ptr %fv_{fi}, i32 9)");
+                } else if let IrType::StructPtr(child_sid) = fty
+                    && self.ir.structs[child_sid.0 as usize].is_closure_env
+                {
+                    let _ = writeln!(self.out, "  %fp_{fi} = getelementptr i8, ptr %p, i64 {off}");
+                    let _ = writeln!(self.out, "  %fv_{fi} = load ptr, ptr %fp_{fi}");
+                    let _ = writeln!(self.out, "  call void @gob_rc_dec(ptr %fv_{fi}, i32 9)");
+                } else if let IrType::StructPtr(child_sid) = fty
+                    && self.struct_has_rc_fields(child_sid)
+                {
+                    let _ = writeln!(self.out, "  %fp_{fi} = getelementptr i8, ptr %p, i64 {off}");
+                    let _ = writeln!(self.out, "  %fv_{fi} = load ptr, ptr %fp_{fi}");
+                    let _ = writeln!(
+                        self.out,
+                        "  call void @__gob_drop_struct_{}(ptr %fv_{fi})",
+                        child_sid.0
+                    );
+                } else if let IrType::EnumPtr(child_eid) = fty
+                    && self.enum_has_rc_payloads(child_eid)
+                {
+                    let _ = writeln!(self.out, "  %fp_{fi} = getelementptr i8, ptr %p, i64 {off}");
+                    let _ = writeln!(self.out, "  %fv_{fi} = load ptr, ptr %fp_{fi}");
+                    let _ = writeln!(
+                        self.out,
+                        "  call void @__gob_drop_enum_{}(ptr %fv_{fi})",
+                        child_eid.0
+                    );
+                } else if let IrType::InlineArray(child_aid) = fty {
+                    let _ = writeln!(self.out, "  %fp_{fi} = getelementptr i8, ptr %p, i64 {off}");
+                    let _ = writeln!(self.out, "  %fv_{fi} = load ptr, ptr %fp_{fi}");
+                    if gobln_ir::inline_array_elem_needs_drop(child_aid, &self.ir.inline_arrays) {
+                        let _ = writeln!(
+                            self.out,
+                            "  call void @__gob_drop_array_{}(ptr %fv_{fi})",
+                            child_aid.0
+                        );
+                    } else {
+                        let _ = writeln!(self.out, "  call void @gob_rc_dec(ptr %fv_{fi}, i32 0)");
+                    }
+                } else if let Some(kind) = fty.rc_kind() {
+                    let k = rc_kind_code(kind);
+                    let _ = writeln!(self.out, "  %fp_{fi} = getelementptr i8, ptr %p, i64 {off}");
+                    let _ = writeln!(self.out, "  %fv_{fi} = load ptr, ptr %fp_{fi}");
+                    let _ = writeln!(self.out, "  call void @gob_rc_dec(ptr %fv_{fi}, i32 {k})");
+                }
+            }
+            let _ = writeln!(self.out, "  call void @gob_free(ptr %p)");
+            let _ = writeln!(self.out, "  br label %done");
+            let _ = writeln!(self.out, "done:");
+            let _ = writeln!(self.out, "  ret void");
+            let _ = writeln!(self.out, "}}\n");
+        }
+    }
+
+    fn emit_env_drop_helpers(&mut self) {
+        for &sid in &self.env_drop_structs.clone() {
+            let sid_idx = sid.0 as usize;
+            let sym = self.env_drop_names[&sid].clone();
+            let fields: Vec<(u64, IrType)> = self.ir.structs[sid_idx]
+                .fields
+                .iter()
+                .enumerate()
+                .filter(|(_, f)| is_rc_or_inline_array(f.ty))
+                .map(|(i, f)| (self.layouts.structs[sid_idx].field_offsets[i], f.ty))
+                .collect();
+            let _ = writeln!(self.out, "define internal void {sym}(ptr %p) {{");
+            let _ = writeln!(self.out, "entry:");
+            for (fi, (off, fty)) in fields.into_iter().enumerate() {
+                if fty == IrType::FnPtr {
+                    let _ = writeln!(
+                        self.out,
+                        "  %fp_{fi} = getelementptr i8, ptr %p, i64 {}",
+                        off + 8
+                    );
+                    let _ = writeln!(self.out, "  %fv_{fi} = load ptr, ptr %fp_{fi}");
+                    let _ = writeln!(self.out, "  call void @gob_rc_dec(ptr %fv_{fi}, i32 9)");
+                } else if let IrType::StructPtr(child_sid) = fty
+                    && self.ir.structs[child_sid.0 as usize].is_closure_env
+                {
+                    let _ = writeln!(self.out, "  %fp_{fi} = getelementptr i8, ptr %p, i64 {off}");
+                    let _ = writeln!(self.out, "  %fv_{fi} = load ptr, ptr %fp_{fi}");
+                    let _ = writeln!(self.out, "  call void @gob_rc_dec(ptr %fv_{fi}, i32 9)");
+                } else if let IrType::StructPtr(child_sid) = fty
+                    && self.struct_has_rc_fields(child_sid)
+                {
+                    let _ = writeln!(self.out, "  %fp_{fi} = getelementptr i8, ptr %p, i64 {off}");
+                    let _ = writeln!(self.out, "  %fv_{fi} = load ptr, ptr %fp_{fi}");
+                    let _ = writeln!(
+                        self.out,
+                        "  call void @__gob_drop_struct_{}(ptr %fv_{fi})",
+                        child_sid.0
+                    );
+                } else if let IrType::EnumPtr(child_eid) = fty
+                    && self.enum_has_rc_payloads(child_eid)
+                {
+                    let _ = writeln!(self.out, "  %fp_{fi} = getelementptr i8, ptr %p, i64 {off}");
+                    let _ = writeln!(self.out, "  %fv_{fi} = load ptr, ptr %fp_{fi}");
+                    let _ = writeln!(
+                        self.out,
+                        "  call void @__gob_drop_enum_{}(ptr %fv_{fi})",
+                        child_eid.0
+                    );
+                } else if let IrType::InlineArray(child_aid) = fty {
+                    let _ = writeln!(self.out, "  %fp_{fi} = getelementptr i8, ptr %p, i64 {off}");
+                    let _ = writeln!(self.out, "  %fv_{fi} = load ptr, ptr %fp_{fi}");
+                    if gobln_ir::inline_array_elem_needs_drop(child_aid, &self.ir.inline_arrays) {
+                        let _ = writeln!(
+                            self.out,
+                            "  call void @__gob_drop_array_{}(ptr %fv_{fi})",
+                            child_aid.0
+                        );
+                    } else {
+                        let _ = writeln!(self.out, "  call void @gob_rc_dec(ptr %fv_{fi}, i32 0)");
+                    }
+                } else if let Some(kind) = fty.rc_kind() {
+                    let k = rc_kind_code(kind);
+                    let _ = writeln!(self.out, "  %fp_{fi} = getelementptr i8, ptr %p, i64 {off}");
+                    let _ = writeln!(self.out, "  %fv_{fi} = load ptr, ptr %fp_{fi}");
+                    let _ = writeln!(self.out, "  call void @gob_rc_dec(ptr %fv_{fi}, i32 {k})");
+                }
+            }
+            let _ = writeln!(self.out, "  ret void");
+            let _ = writeln!(self.out, "}}\n");
+        }
+    }
+
+    fn emit_closure_thunk(&mut self, fid: FuncId) {
+        let target = &self.ir.functions[fid.0 as usize];
+        let sym = self.fn_sym(fid);
+        let tsym = self.closure_thunk_names[&fid].clone();
+        let mut param_sigs = vec!["ptr %_env".to_string()];
+        let mut call_args = Vec::new();
+        for (idx, &(_, ty, _)) in target.params.iter().enumerate() {
+            if ty == IrType::Unit {
+                continue;
+            }
+            let lt = llvm_ty(ty);
+            param_sigs.push(format!("{lt} %a{idx}"));
+            call_args.push(format!("{lt} %a{idx}"));
+        }
+        let rt = llvm_ty(target.ret_type);
+        let _ = writeln!(
+            self.out,
+            "define internal {rt} {tsym}({}) {{",
+            param_sigs.join(", ")
+        );
+        let _ = writeln!(self.out, "entry:");
+        if target.ret_type == IrType::Unit {
+            let _ = writeln!(self.out, "  call void {sym}({})", call_args.join(", "));
+            let _ = writeln!(self.out, "  ret void");
+        } else {
+            let _ = writeln!(self.out, "  %r = call {rt} {sym}({})", call_args.join(", "));
+            let _ = writeln!(self.out, "  ret {rt} %r");
+        }
+        let _ = writeln!(self.out, "}}\n");
+    }
+
+    fn emit_c_main(&mut self) {
+        match self.mode {
+            EmitMode::Executable => {
+                self.out
+                    .push_str("define i32 @main(i32 %argc, ptr %argv) {\nentry:\n");
+                self.out
+                    .push_str("  call void @gob_sys_init_args(i32 %argc, ptr %argv)\n");
+                if let Some(entry_id) = self.ir.entry_func {
+                    let ret_ty = self.ir.functions[entry_id.0 as usize].ret_type;
+                    let sym = self.fn_sym(entry_id);
+                    match ret_ty {
+                        IrType::Unit => {
+                            let _ = writeln!(self.out, "  call void {sym}()\n  ret i32 0");
+                        }
+                        IrType::I32 | IrType::U32 | IrType::EnumScalar(_) => {
+                            let _ = writeln!(self.out, "  %rv = call i32 {sym}()\n  ret i32 %rv");
+                        }
+                        IrType::U8 => {
+                            let _ = writeln!(
+                                self.out,
+                                "  %rv = call i8 {sym}()\n  %c = zext i8 %rv to i32\n  ret i32 %c"
+                            );
+                        }
+                        IrType::U16 => {
+                            let _ = writeln!(
+                                self.out,
+                                "  %rv = call i16 {sym}()\n  %c = zext i16 %rv to i32\n  ret i32 %c"
+                            );
+                        }
+                        IrType::Bool => {
+                            let _ = writeln!(
+                                self.out,
+                                "  %rv = call i1 {sym}()\n  %c = zext i1 %rv to i32\n  ret i32 %c"
+                            );
+                        }
+                        IrType::I64 | IrType::U64 | IrType::Usize => {
+                            let _ = writeln!(
+                                self.out,
+                                "  %rv = call i64 {sym}()\n  %c = trunc i64 %rv to i32\n  ret i32 %c"
+                            );
+                        }
+                        IrType::F32 => {
+                            let _ = writeln!(
+                                self.out,
+                                "  %rv = call float {sym}()\n  %c = fptosi float %rv to i32\n  ret i32 %c"
+                            );
+                        }
+                        IrType::F64 => {
+                            let _ = writeln!(
+                                self.out,
+                                "  %rv = call double {sym}()\n  %c = fptosi double %rv to i32\n  ret i32 %c"
+                            );
+                        }
+                        _ => {
+                            let _ = writeln!(self.out, "  %_ = call ptr {sym}()\n  ret i32 0");
+                        }
+                    }
+                } else {
+                    self.out.push_str("  ret i32 0\n");
+                }
+                self.out.push_str("}\n");
+            }
+            EmitMode::TestRunner => {
+                self.out
+                    .push_str("define i32 @main(i32 %argc, ptr %argv) {\nentry:\n");
+                self.out
+                    .push_str("  call void @gob_sys_init_args(i32 %argc, ptr %argv)\n");
+                self.out.push_str("  %has_arg = icmp sgt i32 %argc, 1\n");
+                self.out
+                    .push_str("  br i1 %has_arg, label %run_one, label %run_all\n");
+                self.out.push_str("run_one:\n");
+                self.out
+                    .push_str("  %arg1_slot = getelementptr ptr, ptr %argv, i64 1\n");
+                self.out.push_str("  %arg1 = load ptr, ptr %arg1_slot\n");
+                self.out.push_str("  %idx = call i32 @atoi(ptr %arg1)\n");
+                self.out.push_str("  switch i32 %idx, label %bad_idx [\n");
+                for (i, _) in self.ir.tests.iter().enumerate() {
+                    let _ = writeln!(self.out, "    i32 {i}, label %test_{i}");
+                }
+                self.out.push_str("  ]\n");
+                for (i, t) in self.ir.tests.iter().enumerate() {
+                    let sym = self.fn_sym(t.func);
+                    let _ = writeln!(self.out, "test_{i}:\n  call void {sym}()\n  ret i32 0");
+                }
+                self.out.push_str("bad_idx:\n  ret i32 1\n");
+                self.out.push_str("run_all:\n");
+                for t in &self.ir.tests {
+                    let sym = self.fn_sym(t.func);
+                    let _ = writeln!(self.out, "  call void {sym}()");
+                }
+                self.out.push_str("  ret i32 0\n}\n");
+            }
+        }
+    }
 }
 
 /// Identifies non-escaping local `StructNew`/`EnumNew` definitions that can be stack-allocated
 /// in the function entry block so LLVM SROA promotes their fields straight into CPU registers.
-fn find_stack_promotable_allocs(ir_fn: &IrFunction, layouts: &NativeLayouts) -> HashMap<LocalId, u64> {
-  // Find blocks that are part of loops (any block with >= 2 predecessors or backward jump target).
-  let mut pred_counts = vec![0usize; ir_fn.blocks.len()];
-  let mut back_edge_targets = HashSet::new();
-  for (bi, bb) in ir_fn.blocks.iter().enumerate() {
-    let mut add = |t: u32| {
-      if (t as usize) < pred_counts.len() {
-        pred_counts[t as usize] += 1;
-      }
-      if (t as usize) <= bi {
-        back_edge_targets.insert(t);
-      }
-    };
-    match &bb.term {
-      Terminator::Jump { target } => add(target.0),
-      Terminator::Branch { then_bb, else_bb, .. } => {
-        add(then_bb.0);
-        add(else_bb.0);
-      }
-      Terminator::Switch { cases, default, .. } => {
-        for &(_, t) in cases {
-          add(t.0);
+fn find_stack_promotable_allocs(
+    ir_fn: &IrFunction,
+    layouts: &NativeLayouts,
+) -> HashMap<LocalId, u64> {
+    // Find blocks that are part of loops (any block with >= 2 predecessors or backward jump target).
+    let mut pred_counts = vec![0usize; ir_fn.blocks.len()];
+    let mut back_edge_targets = HashSet::new();
+    for (bi, bb) in ir_fn.blocks.iter().enumerate() {
+        let mut add = |t: u32| {
+            if (t as usize) < pred_counts.len() {
+                pred_counts[t as usize] += 1;
+            }
+            if (t as usize) <= bi {
+                back_edge_targets.insert(t);
+            }
+        };
+        match &bb.term {
+            Terminator::Jump { target } => add(target.0),
+            Terminator::Branch {
+                then_bb, else_bb, ..
+            } => {
+                add(then_bb.0);
+                add(else_bb.0);
+            }
+            Terminator::Switch { cases, default, .. } => {
+                for &(_, t) in cases {
+                    add(t.0);
+                }
+                add(default.0);
+            }
+            Terminator::Return { .. }
+            | Terminator::ReturnMulti { .. }
+            | Terminator::Trap { .. }
+            | Terminator::Unreachable => {}
         }
-        add(default.0);
-      }
-      Terminator::Return { .. } | Terminator::ReturnMulti { .. } | Terminator::Trap { .. } | Terminator::Unreachable => {}
     }
-  }
 
-  let mut candidates: HashMap<LocalId, u64> = HashMap::new();
-  let mut def_count: HashMap<LocalId, usize> = HashMap::new();
-  let mut disqualified: HashSet<LocalId> = HashSet::new();
-  for &(lid, _, _) in &ir_fn.params {
-    disqualified.insert(lid);
-  }
-
-  for (bi, bb) in ir_fn.blocks.iter().enumerate() {
-    let in_potential_loop = back_edge_targets.contains(&(bi as u32));
-    for inst in &bb.insts {
-      // Count ALL definitions of every local (not just StructNew/EnumNew) so a local
-      // defined by both a StructNew/EnumNew and another instruction (e.g. Copy on a
-      // sibling branch) is never misclassified as stack-promotable (which would elide
-      // RcDec on heap values flowing in along the other branch).
-      for d in gobln_ir::effects::inst_defs(inst) {
-        *def_count.entry(d).or_insert(0) += 1;
-      }
-      match inst {
-        IrInst::StructNew { dst, struct_id, .. } => {
-          let is_env = layouts.structs[struct_id.0 as usize].is_closure_env;
-          let has_rc_fields = ir_fn
-            .locals
-            .get(dst.0 as usize)
-            .is_some_and(|_| layouts.structs[struct_id.0 as usize].has_rc_fields);
-          if !in_potential_loop && !has_rc_fields && !is_env {
-            candidates.insert(*dst, layouts.structs[struct_id.0 as usize].total_size);
-          } else {
-            disqualified.insert(*dst);
-          }
-        }
-        IrInst::EnumNew { dst, enum_id, tag, payloads } => {
-          if !in_potential_loop && !layouts.enums[enum_id.0 as usize].is_unit_only && !payloads.is_empty() {
-            candidates.insert(*dst, layouts.enums[enum_id.0 as usize].variants[*tag as usize].total_size);
-          } else {
-            disqualified.insert(*dst);
-          }
-        }
-        _ => {}
-      }
-
-      // Disqualify any local that escapes into another aggregate, collection, call, copy, or return.
-      match inst {
-        IrInst::StructGet { .. }
-        | IrInst::EnumTag { .. }
-        | IrInst::EnumPayloadGet { .. }
-        | IrInst::RcInc { .. }
-        | IrInst::RcDec { .. }
-        | IrInst::RcIsUnique { .. } => {}
-        IrInst::Copy { src, .. } => {
-          disqualified.insert(*src);
-        }
-        IrInst::StructNew { fields, .. } => {
-          for &f in fields {
-            disqualified.insert(f);
-          }
-        }
-        IrInst::EnumNew { payloads, .. } => {
-          for &p in payloads {
-            disqualified.insert(p);
-          }
-        }
-        IrInst::StructSetInPlace { base, value, .. } => {
-          disqualified.insert(*base);
-          disqualified.insert(*value);
-        }
-        IrInst::ClosureMake { env, .. } => {
-          disqualified.insert(*env);
-        }
-        IrInst::Call { args, .. }
-        | IrInst::CallMulti { args, .. }
-        | IrInst::CallIndirect { args, .. }
-        | IrInst::DictCall { args, .. }
-        | IrInst::EffectCall { args, .. }
-        | IrInst::ExternCall { args, .. }
-        | IrInst::HostCall { args, .. } => {
-          for &a in args {
-            disqualified.insert(a);
-          }
-        }
-        IrInst::EffectDictNew { env_ptr, .. }
-        | IrInst::AsyncOffloadCall { env_ptr, .. }
-        | IrInst::AsyncTimeoutCall { env_ptr, .. } => {
-          if let Some(ep) = env_ptr {
-            disqualified.insert(*ep);
-          }
-        }
-        IrInst::VecFromElems { elems, .. } | IrInst::InlineArrayNew { elems, .. } => {
-          for &e in elems {
-            disqualified.insert(e);
-          }
-        }
-        IrInst::VecPush { val, .. }
-        | IrInst::VecSet { val, .. }
-        | IrInst::DequePush { val, .. }
-        | IrInst::HeapPush { val, .. }
-        | IrInst::GridSet { val, .. } => {
-          disqualified.insert(*val);
-        }
-        IrInst::GridNew { fill, .. } => {
-          disqualified.insert(*fill);
-        }
-        IrInst::MapInsert { key, val, .. } | IrInst::SortedMapInsert { key, val, .. } => {
-          disqualified.insert(*key);
-          disqualified.insert(*val);
-        }
-        IrInst::MapGet { key, .. }
-        | IrInst::MapContains { key, .. }
-        | IrInst::MapRemove { key, .. }
-        | IrInst::SortedMapGet { key, .. } => {
-          disqualified.insert(*key);
-        }
-        _ => {}
-      }
+    let mut candidates: HashMap<LocalId, u64> = HashMap::new();
+    let mut def_count: HashMap<LocalId, usize> = HashMap::new();
+    let mut disqualified: HashSet<LocalId> = HashSet::new();
+    for &(lid, _, _) in &ir_fn.params {
+        disqualified.insert(lid);
     }
-    match &bb.term {
-      Terminator::Return { value: Some(v) } => {
-        disqualified.insert(*v);
-      }
-      Terminator::ReturnMulti { values } => {
-        for v in values {
-          disqualified.insert(*v);
-        }
-      }
-      _ => {}
-    }
-  }
 
-  candidates
-    .into_iter()
-    .filter(|(lid, _)| !disqualified.contains(lid) && def_count.get(lid).copied().unwrap_or(0) == 1)
-    .collect()
+    for (bi, bb) in ir_fn.blocks.iter().enumerate() {
+        let in_potential_loop = back_edge_targets.contains(&(bi as u32));
+        for inst in &bb.insts {
+            // Count ALL definitions of every local (not just StructNew/EnumNew) so a local
+            // defined by both a StructNew/EnumNew and another instruction (e.g. Copy on a
+            // sibling branch) is never misclassified as stack-promotable (which would elide
+            // RcDec on heap values flowing in along the other branch).
+            for d in gobln_ir::effects::inst_defs(inst) {
+                *def_count.entry(d).or_insert(0) += 1;
+            }
+            match inst {
+                IrInst::StructNew { dst, struct_id, .. } => {
+                    let is_env = layouts.structs[struct_id.0 as usize].is_closure_env;
+                    let has_rc_fields = ir_fn
+                        .locals
+                        .get(dst.0 as usize)
+                        .is_some_and(|_| layouts.structs[struct_id.0 as usize].has_rc_fields);
+                    if !in_potential_loop && !has_rc_fields && !is_env {
+                        candidates.insert(*dst, layouts.structs[struct_id.0 as usize].total_size);
+                    } else {
+                        disqualified.insert(*dst);
+                    }
+                }
+                IrInst::EnumNew {
+                    dst,
+                    enum_id,
+                    tag,
+                    payloads,
+                } => {
+                    if !in_potential_loop
+                        && !layouts.enums[enum_id.0 as usize].is_unit_only
+                        && !payloads.is_empty()
+                    {
+                        candidates.insert(
+                            *dst,
+                            layouts.enums[enum_id.0 as usize].variants[*tag as usize].total_size,
+                        );
+                    } else {
+                        disqualified.insert(*dst);
+                    }
+                }
+                _ => {}
+            }
+
+            // Disqualify any local that escapes into another aggregate, collection, call, copy, or return.
+            match inst {
+                IrInst::StructGet { .. }
+                | IrInst::EnumTag { .. }
+                | IrInst::EnumPayloadGet { .. }
+                | IrInst::RcInc { .. }
+                | IrInst::RcDec { .. }
+                | IrInst::RcIsUnique { .. } => {}
+                IrInst::Copy { src, .. } => {
+                    disqualified.insert(*src);
+                }
+                IrInst::StructNew { fields, .. } => {
+                    for &f in fields {
+                        disqualified.insert(f);
+                    }
+                }
+                IrInst::EnumNew { payloads, .. } => {
+                    for &p in payloads {
+                        disqualified.insert(p);
+                    }
+                }
+                IrInst::StructSetInPlace { base, value, .. } => {
+                    disqualified.insert(*base);
+                    disqualified.insert(*value);
+                }
+                IrInst::ClosureMake { env, .. } => {
+                    disqualified.insert(*env);
+                }
+                IrInst::Call { args, .. }
+                | IrInst::CallMulti { args, .. }
+                | IrInst::CallIndirect { args, .. }
+                | IrInst::DictCall { args, .. }
+                | IrInst::EffectCall { args, .. }
+                | IrInst::ExternCall { args, .. }
+                | IrInst::HostCall { args, .. } => {
+                    for &a in args {
+                        disqualified.insert(a);
+                    }
+                }
+                IrInst::EffectDictNew { env_ptr, .. }
+                | IrInst::AsyncOffloadCall { env_ptr, .. }
+                | IrInst::AsyncTimeoutCall { env_ptr, .. } => {
+                    if let Some(ep) = env_ptr {
+                        disqualified.insert(*ep);
+                    }
+                }
+                IrInst::VecFromElems { elems, .. } | IrInst::InlineArrayNew { elems, .. } => {
+                    for &e in elems {
+                        disqualified.insert(e);
+                    }
+                }
+                IrInst::VecPush { val, .. }
+                | IrInst::VecSet { val, .. }
+                | IrInst::DequePush { val, .. }
+                | IrInst::HeapPush { val, .. }
+                | IrInst::GridSet { val, .. } => {
+                    disqualified.insert(*val);
+                }
+                IrInst::GridNew { fill, .. } => {
+                    disqualified.insert(*fill);
+                }
+                IrInst::MapInsert { key, val, .. } | IrInst::SortedMapInsert { key, val, .. } => {
+                    disqualified.insert(*key);
+                    disqualified.insert(*val);
+                }
+                IrInst::MapGet { key, .. }
+                | IrInst::MapContains { key, .. }
+                | IrInst::MapRemove { key, .. }
+                | IrInst::SortedMapGet { key, .. } => {
+                    disqualified.insert(*key);
+                }
+                _ => {}
+            }
+        }
+        match &bb.term {
+            Terminator::Return { value: Some(v) } => {
+                disqualified.insert(*v);
+            }
+            Terminator::ReturnMulti { values } => {
+                for v in values {
+                    disqualified.insert(*v);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    candidates
+        .into_iter()
+        .filter(|(lid, _)| {
+            !disqualified.contains(lid) && def_count.get(lid).copied().unwrap_or(0) == 1
+        })
+        .collect()
 }
 
 fn rc_kind_code(kind: RcKind) -> i32 {
-  match kind {
-    RcKind::Simple => 0,
-    RcKind::WithDataAt16 => 1,
-    RcKind::WithDataAt20 => 2,
-    RcKind::WithDataAt12 => 3,
-    RcKind::Map => 4,
-    RcKind::EffectDict => 5,
-    RcKind::ManagedPtr => 6,
-    RcKind::Slice => 7,
-    RcKind::BigInt => 8,
-    RcKind::ClosureEnv => 9,
-    RcKind::SortedMap => 10,
-    RcKind::Grid => 11,
-  }
+    match kind {
+        RcKind::Simple => 0,
+        RcKind::WithDataAt16 => 1,
+        RcKind::WithDataAt20 => 2,
+        RcKind::WithDataAt12 => 3,
+        RcKind::Map => 4,
+        RcKind::EffectDict => 5,
+        RcKind::ManagedPtr => 6,
+        RcKind::Slice => 7,
+        RcKind::BigInt => 8,
+        RcKind::ClosureEnv => 9,
+        RcKind::SortedMap => 10,
+        RcKind::Grid => 11,
+    }
 }
 
 fn zero_literal(ty: IrType) -> &'static str {
-  match ty {
-    IrType::Unit => "",
-    IrType::Bool => "false",
-    IrType::I32
-    | IrType::I64
-    | IrType::U8
-    | IrType::U16
-    | IrType::U32
-    | IrType::U64
-    | IrType::Usize
-    | IrType::EnumScalar(_) => "0",
-    IrType::F32 | IrType::F64 => "0.0",
-    IrType::FnPtr => "zeroinitializer",
-    _ => "null",
-  }
+    match ty {
+        IrType::Unit => "",
+        IrType::Bool => "false",
+        IrType::I32
+        | IrType::I64
+        | IrType::U8
+        | IrType::U16
+        | IrType::U32
+        | IrType::U64
+        | IrType::Usize
+        | IrType::EnumScalar(_) => "0",
+        IrType::F32 | IrType::F64 => "0.0",
+        IrType::FnPtr => "zeroinitializer",
+        _ => "null",
+    }
 }
 
 #[inline]
 fn is_rc_or_inline_array(ty: IrType) -> bool {
-  ty.is_heap_rc() || matches!(ty, IrType::InlineArray(_))
+    ty.is_heap_rc() || matches!(ty, IrType::InlineArray(_))
 }
 
 fn struct_has_rc_fields_in(structs: &[gobln_ir::StructLayout], sid: StructId) -> bool {
-  structs
-    .get(sid.0 as usize)
-    .is_some_and(|s| s.fields.iter().any(|f| is_rc_or_inline_array(f.ty)))
+    structs
+        .get(sid.0 as usize)
+        .is_some_and(|s| s.fields.iter().any(|f| is_rc_or_inline_array(f.ty)))
 }
 
 fn enum_has_rc_payloads_in(enums: &[gobln_ir::EnumLayout], eid: EnumId) -> bool {
-  enums
-    .get(eid.0 as usize)
-    .is_some_and(|e| !e.is_unit_only && e.variants.iter().any(|v| v.payloads.iter().any(|p| is_rc_or_inline_array(p.ty))))
+    enums.get(eid.0 as usize).is_some_and(|e| {
+        !e.is_unit_only
+            && e.variants
+                .iter()
+                .any(|v| v.payloads.iter().any(|p| is_rc_or_inline_array(p.ty)))
+    })
 }
 
 fn native_vec_elem_meta(
-  elem_ty: IrType,
-  structs: &[gobln_ir::StructLayout],
-  enums: &[gobln_ir::EnumLayout],
-  inline_arrays: &[gobln_ir::InlineArrayLayout],
+    elem_ty: IrType,
+    structs: &[gobln_ir::StructLayout],
+    enums: &[gobln_ir::EnumLayout],
+    inline_arrays: &[gobln_ir::InlineArrayLayout],
 ) -> i64 {
-  let base = native_size(elem_ty).max(4) as i64;
-  match elem_ty {
-    IrType::StructPtr(sid) => {
-      if structs[sid.0 as usize].is_closure_env {
-        base | ((9i64 + 1) << 32)
-      } else if let Some(pod) = gobln_ir::pod_vec_elem_layout(structs, sid, gobln_ir::PodTarget::Native64) {
-        pod.stride as i64
-      } else if struct_has_rc_fields_in(structs, sid) {
-        base | (13i64 << 32)
-      } else {
-        base | ((0i64 + 1) << 32)
-      }
+    let base = native_size(elem_ty).max(4) as i64;
+    match elem_ty {
+        IrType::StructPtr(sid) => {
+            if structs[sid.0 as usize].is_closure_env {
+                base | ((9i64 + 1) << 32)
+            } else if let Some(pod) =
+                gobln_ir::pod_vec_elem_layout(structs, sid, gobln_ir::PodTarget::Native64)
+            {
+                pod.stride as i64
+            } else if struct_has_rc_fields_in(structs, sid) {
+                base | (13i64 << 32)
+            } else {
+                base | ((0i64 + 1) << 32)
+            }
+        }
+        IrType::EnumPtr(eid) => {
+            if enum_has_rc_payloads_in(enums, eid) {
+                base | (13i64 << 32)
+            } else {
+                base | ((0i64 + 1) << 32)
+            }
+        }
+        IrType::InlineArray(aid) => {
+            if gobln_ir::inline_array_elem_needs_drop(aid, inline_arrays) {
+                base | (13i64 << 32)
+            } else {
+                base | ((0i64 + 1) << 32)
+            }
+        }
+        _ => {
+            if let Some(kind) = elem_ty.rc_kind() {
+                let k = rc_kind_code(kind) as i64;
+                base | ((k + 1) << 32)
+            } else {
+                base
+            }
+        }
     }
-    IrType::EnumPtr(eid) => {
-      if enum_has_rc_payloads_in(enums, eid) {
-        base | (13i64 << 32)
-      } else {
-        base | ((0i64 + 1) << 32)
-      }
-    }
-    IrType::InlineArray(aid) => {
-      if gobln_ir::inline_array_elem_needs_drop(aid, inline_arrays) {
-        base | (13i64 << 32)
-      } else {
-        base | ((0i64 + 1) << 32)
-      }
-    }
-    _ => {
-      if let Some(kind) = elem_ty.rc_kind() {
-        let k = rc_kind_code(kind) as i64;
-        base | ((k + 1) << 32)
-      } else {
-        base
-      }
-    }
-  }
 }
 
 fn format_llvm_f32(v: f32) -> String {
-  // LLVM requires exact IEEE-754 double hex representation for float constants.
-  let d = v as f64;
-  format!("0x{:016X}", d.to_bits())
+    // LLVM requires exact IEEE-754 double hex representation for float constants.
+    let d = v as f64;
+    format!("0x{:016X}", d.to_bits())
 }
 
 fn format_llvm_f64(v: f64) -> String {
-  format!("0x{:016X}", v.to_bits())
+    format!("0x{:016X}", v.to_bits())
 }
 
 fn escape_llvm_bytes(bytes: &[u8]) -> String {
-  let mut s = String::with_capacity(bytes.len() * 2);
-  for &b in bytes {
-    if b.is_ascii_graphic() && b != b'"' && b != b'\\' {
-      s.push(b as char);
-    } else {
-      let _ = write!(s, "\\{b:02X}");
+    let mut s = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        if b.is_ascii_graphic() && b != b'"' && b != b'\\' {
+            s.push(b as char);
+        } else {
+            let _ = write!(s, "\\{b:02X}");
+        }
     }
-  }
-  s
+    s
 }

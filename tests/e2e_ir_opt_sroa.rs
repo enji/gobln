@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use gobln::{check_program, parse_source};
 use gobln_ir::{
-  FnEffectFlags, IrInst, IrModule, OptOptions, lower_program, lower_program_raw, optimize_pre_rc,
+    FnEffectFlags, IrInst, IrModule, OptOptions, lower_program, lower_program_raw, optimize_pre_rc,
 };
 use gobln_llvm::{EmitMode, OptLevel, emit_llvm_ir, optimize_llvm_ir};
 use gobln_wasm::emit_wasm;
@@ -28,174 +28,187 @@ static GOB_BIN: OnceLock<PathBuf> = OnceLock::new();
 struct ProcExit(i32);
 
 impl std::fmt::Display for ProcExit {
-  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-    write!(f, "proc_exit({})", self.0)
-  }
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "proc_exit({})", self.0)
+    }
 }
 
 impl std::error::Error for ProcExit {}
 
 fn fresh_temp_dir(tag: &str) -> PathBuf {
-  let id = TMP_COUNTER.fetch_add(1, Ordering::SeqCst);
-  let dir = std::env::temp_dir().join(format!("gobln_ir_sroa_{tag}_{}_{id}", std::process::id()));
-  let _ = fs::remove_dir_all(&dir);
-  fs::create_dir_all(&dir).expect("create temp dir");
-  dir
+    let id = TMP_COUNTER.fetch_add(1, Ordering::SeqCst);
+    let dir = std::env::temp_dir().join(format!("gobln_ir_sroa_{tag}_{}_{id}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("create temp dir");
+    dir
 }
 
 fn gob_binary() -> &'static PathBuf {
-  GOB_BIN.get_or_init(|| {
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let rt_status = Command::new("cargo")
-      .args(["build", "--offline", "-p", "gobln-runtime"])
-      .current_dir(&manifest_dir)
-      .status()
-      .expect("build gobln-runtime");
-    assert!(rt_status.success());
-    let cli_status = Command::new("cargo")
-      .args(["build", "--offline", "-p", "gobln-cli", "--bin", "gob"])
-      .current_dir(&manifest_dir)
-      .status()
-      .expect("build gob");
-    assert!(cli_status.success());
-    manifest_dir.join("target/debug/gob")
-  })
+    GOB_BIN.get_or_init(|| {
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let rt_status = Command::new("cargo")
+            .args(["build", "--offline", "-p", "gobln-runtime"])
+            .current_dir(&manifest_dir)
+            .status()
+            .expect("build gobln-runtime");
+        assert!(rt_status.success());
+        let cli_status = Command::new("cargo")
+            .args(["build", "--offline", "-p", "gobln-cli", "--bin", "gob"])
+            .current_dir(&manifest_dir)
+            .status()
+            .expect("build gob");
+        assert!(cli_status.success());
+        manifest_dir.join("target/debug/gob")
+    })
 }
 
 fn opt_ir(src: &str, opts: &OptOptions) -> IrModule {
-  let ast = parse_source("test.gob", src).expect("parse ok");
-  let typed = check_program("test.gob", src, &ast).expect("typeck ok");
-  let mut ir = lower_program_raw(&typed);
-  optimize_pre_rc(&mut ir, opts);
-  ir
+    let ast = parse_source("test.gob", src).expect("parse ok");
+    let typed = check_program("test.gob", src, &ast).expect("typeck ok");
+    let mut ir = lower_program_raw(&typed);
+    optimize_pre_rc(&mut ir, opts);
+    ir
 }
 
 fn find_fn<'a>(ir: &'a IrModule, name: &str) -> &'a gobln_ir::IrFunction {
-  ir.functions
-    .iter()
-    .find(|f| f.name == name)
-    .unwrap_or_else(|| panic!("function `{name}` not found"))
+    ir.functions
+        .iter()
+        .find(|f| f.name == name)
+        .unwrap_or_else(|| panic!("function `{name}` not found"))
 }
 
 fn count_struct_new(f: &gobln_ir::IrFunction) -> usize {
-  f.blocks
-    .iter()
-    .flat_map(|b| &b.insts)
-    .filter(|i| matches!(i, IrInst::StructNew { .. }))
-    .count()
+    f.blocks
+        .iter()
+        .flat_map(|b| &b.insts)
+        .filter(|i| matches!(i, IrInst::StructNew { .. }))
+        .count()
 }
 
 fn count_enum_new(f: &gobln_ir::IrFunction) -> usize {
-  f.blocks
-    .iter()
-    .flat_map(|b| &b.insts)
-    .filter(|i| matches!(i, IrInst::EnumNew { .. }))
-    .count()
+    f.blocks
+        .iter()
+        .flat_map(|b| &b.insts)
+        .filter(|i| matches!(i, IrInst::EnumNew { .. }))
+        .count()
 }
 
 fn count_calls(f: &gobln_ir::IrFunction) -> usize {
-  f.blocks
-    .iter()
-    .flat_map(|b| &b.insts)
-    .filter(|i| matches!(i, IrInst::Call { .. }))
-    .count()
+    f.blocks
+        .iter()
+        .flat_map(|b| &b.insts)
+        .filter(|i| matches!(i, IrInst::Call { .. }))
+        .count()
 }
 
 fn run_wasm_checked(src: &str) -> (i32, String, i32) {
-  let ast = parse_source("test.gob", src).expect("parse ok");
-  let typed = check_program("test.gob", src, &ast).expect("typeck ok");
-  let ir = lower_program(&typed);
-  let wasm_bytes = emit_wasm(&ir);
-  wasmparser::Validator::new()
-    .validate_all(&wasm_bytes)
-    .expect("emitted .wasm must pass wasmparser validation");
+    let ast = parse_source("test.gob", src).expect("parse ok");
+    let typed = check_program("test.gob", src, &ast).expect("typeck ok");
+    let ir = lower_program(&typed);
+    let wasm_bytes = emit_wasm(&ir);
+    wasmparser::Validator::new()
+        .validate_all(&wasm_bytes)
+        .expect("emitted .wasm must pass wasmparser validation");
 
-  let engine = Engine::default();
-  let module = Module::new(&engine, &wasm_bytes).expect("wasmtime load");
-  let mut linker = Linker::new(&engine);
-  linker
-    .func_wrap(
-      "wasi_snapshot_preview1",
-      "proc_exit",
-      |_caller: Caller<'_, Vec<u8>>, code: i32| -> Result<(), wasmtime::Error> {
-        Err(wasmtime::Error::new(ProcExit(code)))
-      },
-    )
-    .expect("register proc_exit");
-  linker
-    .func_wrap(
-      "wasi_snapshot_preview1",
-      "fd_write",
-      |mut caller: Caller<'_, Vec<u8>>, _fd: i32, iovs: i32, iovs_len: i32, nwritten: i32| -> i32 {
-        let mem = caller.get_export("memory").and_then(|e| e.into_memory()).unwrap();
-        let mut total = 0u32;
-        for i in 0..iovs_len {
-          let base = (iovs + i * 8) as usize;
-          let mut buf = [0u8; 8];
-          mem.read(&caller, base, &mut buf).unwrap();
-          let ptr = u32::from_le_bytes(buf[0..4].try_into().unwrap()) as usize;
-          let len = u32::from_le_bytes(buf[4..8].try_into().unwrap()) as usize;
-          let mut data = vec![0u8; len];
-          mem.read(&caller, ptr, &mut data).unwrap();
-          caller.data_mut().extend_from_slice(&data);
-          total += len as u32;
-        }
-        mem.write(&mut caller, nwritten as usize, &total.to_le_bytes()).unwrap();
-        0
-      },
-    )
-    .expect("register fd_write");
+    let engine = Engine::default();
+    let module = Module::new(&engine, &wasm_bytes).expect("wasmtime load");
+    let mut linker = Linker::new(&engine);
+    linker
+        .func_wrap(
+            "wasi_snapshot_preview1",
+            "proc_exit",
+            |_caller: Caller<'_, Vec<u8>>, code: i32| -> Result<(), wasmtime::Error> {
+                Err(wasmtime::Error::new(ProcExit(code)))
+            },
+        )
+        .expect("register proc_exit");
+    linker
+        .func_wrap(
+            "wasi_snapshot_preview1",
+            "fd_write",
+            |mut caller: Caller<'_, Vec<u8>>,
+             _fd: i32,
+             iovs: i32,
+             iovs_len: i32,
+             nwritten: i32|
+             -> i32 {
+                let mem = caller
+                    .get_export("memory")
+                    .and_then(|e| e.into_memory())
+                    .unwrap();
+                let mut total = 0u32;
+                for i in 0..iovs_len {
+                    let base = (iovs + i * 8) as usize;
+                    let mut buf = [0u8; 8];
+                    mem.read(&caller, base, &mut buf).unwrap();
+                    let ptr = u32::from_le_bytes(buf[0..4].try_into().unwrap()) as usize;
+                    let len = u32::from_le_bytes(buf[4..8].try_into().unwrap()) as usize;
+                    let mut data = vec![0u8; len];
+                    mem.read(&caller, ptr, &mut data).unwrap();
+                    caller.data_mut().extend_from_slice(&data);
+                    total += len as u32;
+                }
+                mem.write(&mut caller, nwritten as usize, &total.to_le_bytes())
+                    .unwrap();
+                0
+            },
+        )
+        .expect("register fd_write");
 
-  let mut store = Store::new(&engine, Vec::new());
-  let instance = linker.instantiate(&mut store, &module).expect("instantiate");
-  let start = instance.get_typed_func::<(), ()>(&mut store, "_start").expect("_start");
-  let live_fn = instance
-    .get_typed_func::<(), i32>(&mut store, "__gob_live_allocs")
-    .expect("__gob_live_allocs");
-  let exit_code = match start.call(&mut store, ()) {
-    Ok(()) => 0,
-    Err(err) => match err.downcast_ref::<ProcExit>() {
-      Some(ProcExit(c)) => *c,
-      None => panic!("wasmtime trapped unexpectedly: {err:?}"),
-    },
-  };
-  let live = live_fn.call(&mut store, ()).expect("live_allocs");
-  let text = String::from_utf8(store.into_data()).expect("utf8 stdout");
-  (exit_code, text, live)
+    let mut store = Store::new(&engine, Vec::new());
+    let instance = linker
+        .instantiate(&mut store, &module)
+        .expect("instantiate");
+    let start = instance
+        .get_typed_func::<(), ()>(&mut store, "_start")
+        .expect("_start");
+    let live_fn = instance
+        .get_typed_func::<(), i32>(&mut store, "__gob_live_allocs")
+        .expect("__gob_live_allocs");
+    let exit_code = match start.call(&mut store, ()) {
+        Ok(()) => 0,
+        Err(err) => match err.downcast_ref::<ProcExit>() {
+            Some(ProcExit(c)) => *c,
+            None => panic!("wasmtime trapped unexpectedly: {err:?}"),
+        },
+    };
+    let live = live_fn.call(&mut store, ()).expect("live_allocs");
+    let text = String::from_utf8(store.into_data()).expect("utf8 stdout");
+    (exit_code, text, live)
 }
 
 fn verify_llvm_opt(src: &str) {
-  let ast = parse_source("test.gob", src).expect("parse ok");
-  let typed = check_program("test.gob", src, &ast).expect("typeck ok");
-  let ir = lower_program(&typed);
-  let raw_ll = emit_llvm_ir(&ir, EmitMode::Executable);
-  let _opt_ll = optimize_llvm_ir(&raw_ll, OptLevel::O2).expect("LLVM opt -O2 verifier must pass");
+    let ast = parse_source("test.gob", src).expect("parse ok");
+    let typed = check_program("test.gob", src, &ast).expect("typeck ok");
+    let ir = lower_program(&typed);
+    let raw_ll = emit_llvm_ir(&ir, EmitMode::Executable);
+    let _opt_ll = optimize_llvm_ir(&raw_ll, OptLevel::O2).expect("LLVM opt -O2 verifier must pass");
 }
 
 fn run_native(tag: &str, src: &str) -> (i32, String) {
-  let bin = gob_binary();
-  let dir = fresh_temp_dir(tag);
-  let file = dir.join(format!("{tag}.gob"));
-  fs::write(&file, src).expect("write source");
-  let out = Command::new(bin)
-    .args(["run", "--no-cache", "--target", "native"])
-    .arg(&file)
-    .output()
-    .expect("run gob native");
-  let code = out.status.code().unwrap_or(-1);
-  let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
-  let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
-  assert!(
-    code == 0,
-    "native run `{tag}` failed (code={code}):\nstdout:\n{stdout}\nstderr:\n{stderr}"
-  );
-  let _ = fs::remove_dir_all(&dir);
-  (code, stdout)
+    let bin = gob_binary();
+    let dir = fresh_temp_dir(tag);
+    let file = dir.join(format!("{tag}.gob"));
+    fs::write(&file, src).expect("write source");
+    let out = Command::new(bin)
+        .args(["run", "--no-cache", "--target", "native"])
+        .arg(&file)
+        .output()
+        .expect("run gob native");
+    let code = out.status.code().unwrap_or(-1);
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(
+        code == 0,
+        "native run `{tag}` failed (code={code}):\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    let _ = fs::remove_dir_all(&dir);
+    (code, stdout)
 }
 
 #[test]
 fn sroa_tuples_structs_unit_merges_and_effect_preservation() {
-  let src = r#"
+    let src = r#"
 type Point = (x: i64, y: i64);
 
 fn bump() -> i64 with(Console) {
@@ -244,43 +257,61 @@ fn main() with(Console) {
 }
 "#;
 
-  let no_sroa = OptOptions {
-    sroa: false,
-    ..OptOptions::default()
-  };
-  let with_sroa = OptOptions::default();
-  let ir_before = opt_ir(src, &no_sroa);
-  let ir_after = opt_ir(src, &with_sroa);
+    let no_sroa = OptOptions {
+        sroa: false,
+        ..OptOptions::default()
+    };
+    let with_sroa = OptOptions::default();
+    let ir_before = opt_ir(src, &no_sroa);
+    let ir_after = opt_ir(src, &with_sroa);
 
-  for name in ["local_tuple", "local_struct", "branch_tuple", "swap_loop", "unit_tuple", "effect_tuple"] {
-    let before = count_struct_new(find_fn(&ir_before, name));
-    let after = count_struct_new(find_fn(&ir_after, name));
-    eprintln!("[SROA {name}] StructNew: {before} -> {after}");
-    assert!(before >= 1, "{name} should construct a StructNew when sroa=false");
-    assert_eq!(after, 0, "{name} should have 0 StructNew when sroa=true");
-  }
+    for name in [
+        "local_tuple",
+        "local_struct",
+        "branch_tuple",
+        "swap_loop",
+        "unit_tuple",
+        "effect_tuple",
+    ] {
+        let before = count_struct_new(find_fn(&ir_before, name));
+        let after = count_struct_new(find_fn(&ir_after, name));
+        eprintln!("[SROA {name}] StructNew: {before} -> {after}");
+        assert!(
+            before >= 1,
+            "{name} should construct a StructNew when sroa=false"
+        );
+        assert_eq!(after, 0, "{name} should have 0 StructNew when sroa=true");
+    }
 
-  // `local_tuple`, `local_struct`, `branch_tuple`, `swap_loop`, `unit_tuple` must lose ALLOCATES!
-  for name in ["local_tuple", "local_struct", "branch_tuple", "swap_loop", "unit_tuple"] {
-    assert!(
-      !find_fn(&ir_after, name).effects.contains(FnEffectFlags::ALLOCATES),
-      "{name} should no longer carry ALLOCATES after SROA"
-    );
-  }
+    // `local_tuple`, `local_struct`, `branch_tuple`, `swap_loop`, `unit_tuple` must lose ALLOCATES!
+    for name in [
+        "local_tuple",
+        "local_struct",
+        "branch_tuple",
+        "swap_loop",
+        "unit_tuple",
+    ] {
+        assert!(
+            !find_fn(&ir_after, name)
+                .effects
+                .contains(FnEffectFlags::ALLOCATES),
+            "{name} should no longer carry ALLOCATES after SROA"
+        );
+    }
 
-  // Wasm + LLVM + native execution check (verifying `bump` still runs once!).
-  let (wcode, wout, wlive) = run_wasm_checked(src);
-  assert_eq!(wcode, 0);
-  assert_eq!(wlive, 0);
-  assert_eq!(wout, "bump\n33,17,92,31,12,42\n");
-  verify_llvm_opt(src);
-  let (_, nout) = run_native("sroa_structs", src);
-  assert_eq!(nout, wout);
+    // Wasm + LLVM + native execution check (verifying `bump` still runs once!).
+    let (wcode, wout, wlive) = run_wasm_checked(src);
+    assert_eq!(wcode, 0);
+    assert_eq!(wlive, 0);
+    assert_eq!(wout, "bump\n33,17,92,31,12,42\n");
+    verify_llvm_opt(src);
+    let (_, nout) = run_native("sroa_structs", src);
+    assert_eq!(nout, wout);
 }
 
 #[test]
 fn sroa_option_result_nested_inline_synergy_and_euler_p12() {
-  let src = r#"
+    let src = r#"
 fn helper_pair(a: i64, b: i64) -> (i64, i64) {
   (a + b, a - b)
 }
@@ -382,62 +413,70 @@ fn main() with(Console) {
 }
 "#;
 
-  let no_sroa = OptOptions {
-    sroa: false,
-    ..OptOptions::default()
-  };
-  let with_sroa = OptOptions::default();
-  let ir_before = opt_ir(src, &no_sroa);
-  let ir_after = opt_ir(src, &with_sroa);
+    let no_sroa = OptOptions {
+        sroa: false,
+        ..OptOptions::default()
+    };
+    let with_sroa = OptOptions::default();
+    let ir_before = opt_ir(src, &no_sroa);
+    let ir_after = opt_ir(src, &with_sroa);
 
-  for name in [
-    "opt_known",
-    "opt_dynamic",
-    "result_dynamic",
-    "nested_tuple",
-    "opt_nested_pair",
-    "inline_pair_caller",
-    "inline_opt_caller",
-    "count_divisors",
-  ] {
-    let fb = find_fn(&ir_before, name);
-    let fa = find_fn(&ir_after, name);
-    eprintln!(
-      "[SROA {name}] StructNew: {} -> {}, EnumNew: {} -> {}, calls: {} -> {}",
-      count_struct_new(fb),
-      count_struct_new(fa),
-      count_enum_new(fb),
-      count_enum_new(fa),
-      count_calls(fb),
-      count_calls(fa),
-    );
-    assert_eq!(count_struct_new(fa), 0, "{name} must have 0 StructNew after SROA");
-    assert_eq!(count_enum_new(fa), 0, "{name} must have 0 EnumNew after SROA");
-    assert!(
-      !fa.effects.contains(FnEffectFlags::ALLOCATES),
-      "{name} must clear ALLOCATES after SROA"
-    );
-  }
+    for name in [
+        "opt_known",
+        "opt_dynamic",
+        "result_dynamic",
+        "nested_tuple",
+        "opt_nested_pair",
+        "inline_pair_caller",
+        "inline_opt_caller",
+        "count_divisors",
+    ] {
+        let fb = find_fn(&ir_before, name);
+        let fa = find_fn(&ir_after, name);
+        eprintln!(
+            "[SROA {name}] StructNew: {} -> {}, EnumNew: {} -> {}, calls: {} -> {}",
+            count_struct_new(fb),
+            count_struct_new(fa),
+            count_enum_new(fb),
+            count_enum_new(fa),
+            count_calls(fb),
+            count_calls(fa),
+        );
+        assert_eq!(
+            count_struct_new(fa),
+            0,
+            "{name} must have 0 StructNew after SROA"
+        );
+        assert_eq!(
+            count_enum_new(fa),
+            0,
+            "{name} must have 0 EnumNew after SROA"
+        );
+        assert!(
+            !fa.effects.contains(FnEffectFlags::ALLOCATES),
+            "{name} must clear ALLOCATES after SROA"
+        );
+    }
 
-  // Verify constant-tag branch folding eliminated the dead None arm in `opt_known`.
-  assert_eq!(find_fn(&ir_after, "opt_known").blocks.len(), 1);
-  assert_eq!(count_calls(find_fn(&ir_after, "inline_pair_caller")), 0);
-  assert_eq!(count_calls(find_fn(&ir_after, "inline_opt_caller")), 0);
-  assert_eq!(count_calls(find_fn(&ir_after, "count_divisors")), 0);
+    // Verify constant-tag branch folding eliminated the dead None arm in `opt_known`.
+    assert_eq!(find_fn(&ir_after, "opt_known").blocks.len(), 1);
+    assert_eq!(count_calls(find_fn(&ir_after, "inline_pair_caller")), 0);
+    assert_eq!(count_calls(find_fn(&ir_after, "inline_opt_caller")), 0);
+    assert_eq!(count_calls(find_fn(&ir_after, "count_divisors")), 0);
 
-  let (wcode, wout, wlive) = run_wasm_checked(src);
-  assert_eq!(wcode, 0);
-  assert_eq!(wlive, 0);
-  // a=18, b=17, c=107, d=6, e=404, f=65, g=13, h=6+24=30
-  assert_eq!(wout, "18,17,107,6,404,65,13,30\n");
-  verify_llvm_opt(src);
-  let (_, nout) = run_native("sroa_enums_p12", src);
-  assert_eq!(nout, wout);
+    let (wcode, wout, wlive) = run_wasm_checked(src);
+    assert_eq!(wcode, 0);
+    assert_eq!(wlive, 0);
+    // a=18, b=17, c=107, d=6, e=404, f=65, g=13, h=6+24=30
+    assert_eq!(wout, "18,17,107,6,404,65,13,30\n");
+    verify_llvm_opt(src);
+    let (_, nout) = run_native("sroa_enums_p12", src);
+    assert_eq!(nout, wout);
 }
 
 #[test]
 fn sroa_negative_escape_limits_and_handle_boundary() {
-  let src = r#"
+    let src = r#"
 type Big9 = (a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64, h: i64, i: i64);
 
 effect Ask {
@@ -511,40 +550,53 @@ fn main() with(Console) {
 }
 "#;
 
-  let with_sroa = OptOptions::default();
-  let ir = opt_ir(src, &with_sroa);
+    let with_sroa = OptOptions::default();
+    let ir = opt_ir(src, &with_sroa);
 
-  // Direct-call 2-tuple returns are legitimately unboxed by `unbox_direct_2tuple_returns` (`f44fdbf`)
-  // after `run_sroa` finishes inside `optimize_pre_rc`; 3-tuple returns must stay boxed.
-  let rt = find_fn(&ir, "ret_tuple");
-  assert!(rt.ret_multi_types(&ir.structs).is_some(), "direct-call 2-tuple return should use multi-value ABI");
-  assert_eq!(count_struct_new(rt), 0, "unboxed direct-call 2-tuple return must have 0 StructNew");
-  assert!(count_struct_new(find_fn(&ir, "ret_triple")) >= 1, "returned 3-tuple must stay boxed");
-  assert!(count_enum_new(find_fn(&ir, "ret_opt")) >= 1, "returned Option must stay boxed");
-  assert!(
-    count_struct_new(find_fn(&ir, "pass_to_rec")) >= 1,
-    "tuple passed to recursive un-inlined call must stay boxed"
-  );
-  assert!(
-    count_struct_new(find_fn(&ir, "store_in_vec")) >= 1,
-    "tuple stored in escaping Vec must stay boxed"
-  );
-  assert!(
-    count_enum_new(find_fn(&ir, "merge_with_call")) >= 1,
-    "Option merged with call result must stay boxed"
-  );
-  assert!(
-    count_struct_new(find_fn(&ir, "over_field_limit")) >= 1,
-    "struct exceeding sroa_max_fields (8) must stay boxed"
-  );
+    // Direct-call 2-tuple returns are legitimately unboxed by `unbox_direct_2tuple_returns` (`f44fdbf`)
+    // after `run_sroa` finishes inside `optimize_pre_rc`; 3-tuple returns must stay boxed.
+    let rt = find_fn(&ir, "ret_tuple");
+    assert!(
+        rt.ret_multi_types(&ir.structs).is_some(),
+        "direct-call 2-tuple return should use multi-value ABI"
+    );
+    assert_eq!(
+        count_struct_new(rt),
+        0,
+        "unboxed direct-call 2-tuple return must have 0 StructNew"
+    );
+    assert!(
+        count_struct_new(find_fn(&ir, "ret_triple")) >= 1,
+        "returned 3-tuple must stay boxed"
+    );
+    assert!(
+        count_enum_new(find_fn(&ir, "ret_opt")) >= 1,
+        "returned Option must stay boxed"
+    );
+    assert!(
+        count_struct_new(find_fn(&ir, "pass_to_rec")) >= 1,
+        "tuple passed to recursive un-inlined call must stay boxed"
+    );
+    assert!(
+        count_struct_new(find_fn(&ir, "store_in_vec")) >= 1,
+        "tuple stored in escaping Vec must stay boxed"
+    );
+    assert!(
+        count_enum_new(find_fn(&ir, "merge_with_call")) >= 1,
+        "Option merged with call result must stay boxed"
+    );
+    assert!(
+        count_struct_new(find_fn(&ir, "over_field_limit")) >= 1,
+        "struct exceeding sroa_max_fields (8) must stay boxed"
+    );
 
-  // Also check `sroa_max_variants` / `sroa_max_payload_slots` limits explicitly.
-  let tight_limits = OptOptions {
-    sroa_max_variants: 1,
-    sroa_max_payload_slots: 1,
-    ..OptOptions::default()
-  };
-  let opt_limit_src = r#"
+    // Also check `sroa_max_variants` / `sroa_max_payload_slots` limits explicitly.
+    let tight_limits = OptOptions {
+        sroa_max_variants: 1,
+        sroa_max_payload_slots: 1,
+        ..OptOptions::default()
+    };
+    let opt_limit_src = r#"
 fn opt_dyn(c: bool, x: i64) -> i64 {
   let o = if c { Option::Some(x) } else { Option::None };
   match o { Option::Some(v) -> v, Option::None -> 0 }
@@ -557,31 +609,31 @@ fn main() {
   let _ = opt_dyn(true, 1) + opt_pair(true, 2, 3);
 }
 "#;
-  let ir_tight = opt_ir(opt_limit_src, &tight_limits);
-  assert!(
-    count_enum_new(find_fn(&ir_tight, "opt_dyn")) >= 1,
-    "enum exceeding sroa_max_variants must stay boxed"
-  );
-  assert!(
-    count_enum_new(find_fn(&ir_tight, "opt_pair")) >= 1,
-    "enum exceeding sroa_max_payload_slots must stay boxed"
-  );
+    let ir_tight = opt_ir(opt_limit_src, &tight_limits);
+    assert!(
+        count_enum_new(find_fn(&ir_tight, "opt_dyn")) >= 1,
+        "enum exceeding sroa_max_variants must stay boxed"
+    );
+    assert!(
+        count_enum_new(find_fn(&ir_tight, "opt_pair")) >= 1,
+        "enum exceeding sroa_max_payload_slots must stay boxed"
+    );
 
-  let (wcode, wout, wlive) = run_wasm_checked(src);
-  assert_eq!(wcode, 0);
-  // Both `Vec[StructPtr]` (`store_in_vec`) and `EffectDict` captured `env_ptr` (`cross_handle`)
-  // are now freed recursively with zero leaked allocations.
-  assert_eq!(wlive, 0);
-  // t=7, o=11, r1=15, r2=11, r3=100, r4=10, r5=12+6+16=34, t3=6
-  assert_eq!(wout, "7,11,15,11,100,10,34,6\n");
-  verify_llvm_opt(src);
-  let (_, nout) = run_native("sroa_negative", src);
-  assert_eq!(nout, wout);
+    let (wcode, wout, wlive) = run_wasm_checked(src);
+    assert_eq!(wcode, 0);
+    // Both `Vec[StructPtr]` (`store_in_vec`) and `EffectDict` captured `env_ptr` (`cross_handle`)
+    // are now freed recursively with zero leaked allocations.
+    assert_eq!(wlive, 0);
+    // t=7, o=11, r1=15, r2=11, r3=100, r4=10, r5=12+6+16=34, t3=6
+    assert_eq!(wout, "7,11,15,11,100,10,34,6\n");
+    verify_llvm_opt(src);
+    let (_, nout) = run_native("sroa_negative", src);
+    assert_eq!(nout, wout);
 }
 
 #[test]
 fn sroa_scalar_widths_float_sign_nan_and_perceus_rc_safety() {
-  let src = r#"
+    let src = r#"
 use std::testing::assert;
 
 extern "C" {
@@ -678,8 +730,8 @@ fn main() with(Ffi, Console) {
 }
 "#;
 
-  // Verify dynamic-tag Option[String] stays boxed conservatively (rc.rs contract).
-  let rc_only_src = r#"
+    // Verify dynamic-tag Option[String] stays boxed conservatively (rc.rs contract).
+    let rc_only_src = r#"
 fn dyn_opt_str(c: bool, s: String) -> usize {
   let o: Option[String] = if c { Option::Some(s) } else { Option::None };
   match o {
@@ -691,31 +743,31 @@ fn main() {
   let _ = dyn_opt_str(true, "hi");
 }
 "#;
-  let ir_rc = opt_ir(rc_only_src, &OptOptions::default());
-  assert!(
-    count_enum_new(find_fn(&ir_rc, "dyn_opt_str")) >= 1,
-    "dynamic-tag Option[String] must stay boxed conservatively because rc.rs lacks tag-guarded drops"
-  );
+    let ir_rc = opt_ir(rc_only_src, &OptOptions::default());
+    assert!(
+        count_enum_new(find_fn(&ir_rc, "dyn_opt_str")) >= 1,
+        "dynamic-tag Option[String] must stay boxed conservatively because rc.rs lacks tag-guarded drops"
+    );
 
-  // Verify LLVM IR passes `opt -O2` and native binary executes with `gob_get_live_allocs() == before`.
-  verify_llvm_opt(src);
-  let (_, nout) = run_native("sroa_rc", src);
-  // sc = 7 + 42 + 9 + 123 = 181
-  // rc = (12+10) + 20 + (9+3) + 16 + (75+150) + 150 + 1 + 50 + 1 = 497
-  assert_eq!(nout, "sroa-rc-ok:181:497\n");
+    // Verify LLVM IR passes `opt -O2` and native binary executes with `gob_get_live_allocs() == before`.
+    verify_llvm_opt(src);
+    let (_, nout) = run_native("sroa_rc", src);
+    // sc = 7 + 42 + 9 + 123 = 181
+    // rc = (12+10) + 20 + (9+3) + 16 + (75+150) + 150 + 1 + 50 + 1 = 497
+    assert_eq!(nout, "sroa-rc-ok:181:497\n");
 
-  // Also run pure-Gobln version (no extern FFI) on Core Wasm + validate + check __gob_live_allocs == 0!
-  let wasm_src = src
-    .replace(
-      r#"extern "C" {
+    // Also run pure-Gobln version (no extern FFI) on Core Wasm + validate + check __gob_live_allocs == 0!
+    let wasm_src = src
+        .replace(
+            r#"extern "C" {
   fn gob_get_live_allocs() -> i64;
 }
 
 "#,
-      "",
-    )
-    .replace(
-      r#"fn main() with(Ffi, Console) {
+            "",
+        )
+        .replace(
+            r#"fn main() with(Ffi, Console) {
   let before = gob_get_live_allocs();
   let sc = scalar_mix(true);
   let rc = rc_work();
@@ -723,14 +775,14 @@ fn main() {
   assert(after == before);
   Console::println("sroa-rc-ok:{sc}:{rc}");
 }"#,
-      r#"fn main() with(Console) {
+            r#"fn main() with(Console) {
   let sc = scalar_mix(true);
   let rc = rc_work();
   Console::println("sroa-rc-ok:{sc}:{rc}");
 }"#,
-    );
-  let (wcode, wout, wlive) = run_wasm_checked(&wasm_src);
-  assert_eq!(wcode, 0);
-  assert_eq!(wlive, 0);
-  assert_eq!(wout, nout);
+        );
+    let (wcode, wout, wlive) = run_wasm_checked(&wasm_src);
+    assert_eq!(wcode, 0);
+    assert_eq!(wlive, 0);
+    assert_eq!(wout, nout);
 }

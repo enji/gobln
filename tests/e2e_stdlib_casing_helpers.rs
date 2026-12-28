@@ -16,31 +16,34 @@ static TMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
 static GOB_BIN: OnceLock<PathBuf> = OnceLock::new();
 
 fn fresh_temp_dir(tag: &str) -> PathBuf {
-  let id = TMP_COUNTER.fetch_add(1, Ordering::SeqCst);
-  let dir = std::env::temp_dir().join(format!("gobln_stdlib_norm_{tag}_{}_{id}", std::process::id()));
-  let _ = fs::remove_dir_all(&dir);
-  fs::create_dir_all(&dir).expect("create temp dir");
-  dir
+    let id = TMP_COUNTER.fetch_add(1, Ordering::SeqCst);
+    let dir = std::env::temp_dir().join(format!(
+        "gobln_stdlib_norm_{tag}_{}_{id}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("create temp dir");
+    dir
 }
 
 fn gob_binary() -> &'static PathBuf {
-  GOB_BIN.get_or_init(|| {
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let cli_status = Command::new("cargo")
-      .args(["build", "--offline", "-p", "gobln-cli", "--bin", "gob"])
-      .current_dir(&manifest_dir)
-      .status()
-      .expect("failed to build gob binary");
-    assert!(cli_status.success(), "cargo build --bin gob failed");
-    manifest_dir.join("target/debug/gob")
-  })
+    GOB_BIN.get_or_init(|| {
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let cli_status = Command::new("cargo")
+            .args(["build", "--offline", "-p", "gobln-cli", "--bin", "gob"])
+            .current_dir(&manifest_dir)
+            .status()
+            .expect("failed to build gob binary");
+        assert!(cli_status.success(), "cargo build --bin gob failed");
+        manifest_dir.join("target/debug/gob")
+    })
 }
 
 #[test]
 fn e2e_normalized_modules_and_pure_helpers() {
-  let dir = fresh_temp_dir("helpers");
-  let file = dir.join("norm_test.gob");
-  let src = r#"
+    let dir = fresh_temp_dir("helpers");
+    let file = dir.join("norm_test.gob");
+    let src = r#"
 use std::collections::arena::{self, Arena, Id};
 use std::collections::deque::{self, Deque};
 use std::collections::heap::{self, Heap};
@@ -182,55 +185,74 @@ test "float lowercase and ADL helpers for f32 and f64" {
   assert(!float::ieee_eq(nan32, nan32));
 }
 "#;
-  fs::write(&file, src).expect("write norm_test.gob");
+    fs::write(&file, src).expect("write norm_test.gob");
 
-  for target in ["wasi", "native"] {
-    let out = Command::new(gob_binary())
-      .args(["test", file.to_str().unwrap(), "--target", target])
-      .output()
-      .expect("run gob test");
-    assert!(
-      out.status.success(),
-      "gob test --target {target} failed:\nstdout: {}\nstderr: {}",
-      String::from_utf8_lossy(&out.stdout),
-      String::from_utf8_lossy(&out.stderr)
-    );
-  }
-  let _ = fs::remove_dir_all(&dir);
+    for target in ["wasi", "native"] {
+        let out = Command::new(gob_binary())
+            .args(["test", file.to_str().unwrap(), "--target", target])
+            .output()
+            .expect("run gob test");
+        assert!(
+            out.status.success(),
+            "gob test --target {target} failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn rejects_legacy_pascal_module_calls_and_i64_indices() {
-  for (code, expected_lower) in [
-    ("use std::collections::arena::Arena;\nfn f() { let _ = Arena::new[i64](); }", "arena::new"),
-    ("use std::collections::deque::Deque;\nfn f() { let _ = Deque::new[i64](); }", "deque::new"),
-    ("use std::collections::heap::Heap;\nfn f() { let _ = Heap::new[i64](); }", "heap::new"),
-    ("use std::collections::nonempty::NonEmpty;\nfn f() { let _ = NonEmpty::new(1, []); }", "nonempty::new"),
-    (
-      "use std::collections::sorted_map::SortedMap;\nfn f() { let _ = SortedMap::new[i64, i64](); }",
-      "sorted_map::new",
-    ),
-    ("use std::collections::slice::Slice;\nfn f(s: Slice[i64]) { let _ = Slice::len(s); }", "slice::len"),
-    ("use std::float;\nfn f(x: f64) { let _ = Float::ieee_eq(x, x); }", "float::ieee_eq"),
-    ("fn f() { let _ = Error::other(\"x\"); }", "error::other"),
-  ] {
-    let ast = parse_source("legacy.gob", code).expect("parse ok");
-    let errs = check_program("legacy.gob", code, &ast).expect_err(&format!("expected rejection for `{code}`"));
-    assert!(
-      errs
-        .iter()
-        .any(|e| e.error_code == E0203_UNDEFINED_SYMBOL && e.message.contains(expected_lower)),
-      "for `{code}`, expected E0203 mentioning `{expected_lower}`, got {errs:?}"
-    );
-  }
+    for (code, expected_lower) in [
+        (
+            "use std::collections::arena::Arena;\nfn f() { let _ = Arena::new[i64](); }",
+            "arena::new",
+        ),
+        (
+            "use std::collections::deque::Deque;\nfn f() { let _ = Deque::new[i64](); }",
+            "deque::new",
+        ),
+        (
+            "use std::collections::heap::Heap;\nfn f() { let _ = Heap::new[i64](); }",
+            "heap::new",
+        ),
+        (
+            "use std::collections::nonempty::NonEmpty;\nfn f() { let _ = NonEmpty::new(1, []); }",
+            "nonempty::new",
+        ),
+        (
+            "use std::collections::sorted_map::SortedMap;\nfn f() { let _ = SortedMap::new[i64, i64](); }",
+            "sorted_map::new",
+        ),
+        (
+            "use std::collections::slice::Slice;\nfn f(s: Slice[i64]) { let _ = Slice::len(s); }",
+            "slice::len",
+        ),
+        (
+            "use std::float;\nfn f(x: f64) { let _ = Float::ieee_eq(x, x); }",
+            "float::ieee_eq",
+        ),
+        ("fn f() { let _ = Error::other(\"x\"); }", "error::other"),
+    ] {
+        let ast = parse_source("legacy.gob", code).expect("parse ok");
+        let errs = check_program("legacy.gob", code, &ast)
+            .expect_err(&format!("expected rejection for `{code}`"));
+        assert!(
+            errs.iter()
+                .any(|e| e.error_code == E0203_UNDEFINED_SYMBOL
+                    && e.message.contains(expected_lower)),
+            "for `{code}`, expected E0203 mentioning `{expected_lower}`, got {errs:?}"
+        );
+    }
 
-  // Old `std.slice` path must fail.
-  let old_slice = "use std::slice::Slice;\nfn f(s: Slice[i64]) -> usize { slice::len(s) }\n";
-  let ast = parse_source("old_slice.gob", old_slice).expect("parse ok");
-  assert!(check_program("old_slice.gob", old_slice, &ast).is_err());
+    // Old `std.slice` path must fail.
+    let old_slice = "use std::slice::Slice;\nfn f(s: Slice[i64]) -> usize { slice::len(s) }\n";
+    let ast = parse_source("old_slice.gob", old_slice).expect("parse ok");
+    assert!(check_program("old_slice.gob", old_slice, &ast).is_err());
 
-  // `i64` index variables must fail where `usize` is required.
-  let bad_idx = r#"
+    // `i64` index variables must fail where `usize` is required.
+    let bad_idx = r#"
 use std::collections::deque::{self, Deque};
 use std::collections::nonempty::{self, NonEmpty};
 use std::collections::slice::{self, Slice};
@@ -240,40 +262,58 @@ fn f(i: i64, dq: Deque[i64], ne: NonEmpty[i64], s: Slice[i64]) {
   let _ = s.get(i);
 }
 "#;
-  let ast2 = parse_source("bad_idx.gob", bad_idx).expect("parse ok");
-  let errs2 = check_program("bad_idx.gob", bad_idx, &ast2).expect_err("i64 indices must fail");
-  let mismatches = errs2.iter().filter(|e| e.error_code == E0202_TYPE_MISMATCH).count();
-  assert!(mismatches >= 3, "expected >= 3 E0202_TYPE_MISMATCH errors, got {errs2:?}");
+    let ast2 = parse_source("bad_idx.gob", bad_idx).expect("parse ok");
+    let errs2 = check_program("bad_idx.gob", bad_idx, &ast2).expect_err("i64 indices must fail");
+    let mismatches = errs2
+        .iter()
+        .filter(|e| e.error_code == E0202_TYPE_MISMATCH)
+        .count();
+    assert!(
+        mismatches >= 3,
+        "expected >= 3 E0202_TYPE_MISMATCH errors, got {errs2:?}"
+    );
 }
 
 #[test]
 fn gob_doc_checks_moved_slice_and_cleaned_modules() {
-  let (root, sources) = load_all_stdlib_sources(None).expect("load stdlib");
-  let files: Vec<gobln_doc::SourceFile> = sources
-    .into_iter()
-    .map(|s| gobln_doc::SourceFile {
-      path: s.display_path,
-      rel: s.rel_path,
-      source: s.source,
-    })
-    .collect();
-  let stdlib = extract_stdlib(&root, &files).expect("extract_stdlib ok");
-  assert!(stdlib.module("std::slice").is_none(), "std::slice must be gone");
-  assert!(stdlib.module("std::collections::slice").is_some(), "std::collections::slice must exist");
+    let (root, sources) = load_all_stdlib_sources(None).expect("load stdlib");
+    let files: Vec<gobln_doc::SourceFile> = sources
+        .into_iter()
+        .map(|s| gobln_doc::SourceFile {
+            path: s.display_path,
+            rel: s.rel_path,
+            source: s.source,
+        })
+        .collect();
+    let stdlib = extract_stdlib(&root, &files).expect("extract_stdlib ok");
+    assert!(
+        stdlib.module("std::slice").is_none(),
+        "std::slice must be gone"
+    );
+    assert!(
+        stdlib.module("std::collections::slice").is_some(),
+        "std::collections::slice must exist"
+    );
 
-  let err_mod = stdlib.module("std::error").expect("std::error exists");
-  let err_names: Vec<&str> = err_mod.items.iter().map(|i| i.name.as_str()).collect();
-  assert!(!err_names.contains(&"error_new"), "error_new must be removed");
-  assert!(!err_names.contains(&"error_with_cause"), "error_with_cause must be renamed");
-  assert!(err_names.contains(&"with_cause"), "with_cause must exist");
+    let err_mod = stdlib.module("std::error").expect("std::error exists");
+    let err_names: Vec<&str> = err_mod.items.iter().map(|i| i.name.as_str()).collect();
+    assert!(
+        !err_names.contains(&"error_new"),
+        "error_new must be removed"
+    );
+    assert!(
+        !err_names.contains(&"error_with_cause"),
+        "error_with_cause must be renamed"
+    );
+    assert!(err_names.contains(&"with_cause"), "with_cause must exist");
 
-  let md = render_ai_markdown(&stdlib);
-  assert!(md.contains("std::collections::slice"));
-  assert!(md.contains("float::is_nan"));
-  assert!(!md.contains("Float.is_nan"));
-  assert!(!md.contains("Arena.new"));
-  assert!(!md.contains("Deque.new"));
-  assert!(!md.contains("Heap.new"));
-  assert!(!md.contains("NonEmpty.new"));
-  assert!(!md.contains("SortedMap.new"));
+    let md = render_ai_markdown(&stdlib);
+    assert!(md.contains("std::collections::slice"));
+    assert!(md.contains("float::is_nan"));
+    assert!(!md.contains("Float.is_nan"));
+    assert!(!md.contains("Arena.new"));
+    assert!(!md.contains("Deque.new"));
+    assert!(!md.contains("Heap.new"));
+    assert!(!md.contains("NonEmpty.new"));
+    assert!(!md.contains("SortedMap.new"));
 }

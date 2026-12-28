@@ -1,9 +1,9 @@
 [package]
 name = "gobln-cli"
 version.workspace = true
+authors.workspace = true
 edition.workspace = true
 license.workspace = true
-authors.workspace = true
 repository.workspace = true
 description = "CLI toolchain (gob) for the Gobln programming language"
 
@@ -14,11 +14,11 @@ path = "src/main.rs"
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
-gobln-syntax.workspace = true
-gobln-typeck.workspace = true
 gobln-doc.workspace = true
 gobln-ir.workspace = true
-gobln-wasm.workspace = true
 gobln-llvm.workspace = true
+gobln-syntax.workspace = true
+gobln-typeck.workspace = true
+gobln-wasm.workspace = true
 serde_json.workspace = true
 wasmtime.workspace = true

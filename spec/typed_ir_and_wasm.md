@@ -38,6 +38,7 @@ Gobln has **no tracing GC and no cycle detector**.
 ## 3. Typed IR Data Structures and Instruction Set
 
 ### 3.1 IR Types (`IrType`)
+
 ```text
 IrType ::=
   | Unit
@@ -67,6 +68,7 @@ IrType ::=
 ```
 
 ### 3.2 Core Instructions (`IrInst`)
+
 - **Constants and moves:** `ConstI32`, `ConstI64`, `ConstU64`, `ConstF32`, `ConstF64`, `ConstBool`, `ConstStr`, `Copy`
 - **Arithmetic and logic:** `BinOp` (signed/unsigned `+`/`-`/`*` and integer `sum`/`product` lower with overflow/underflow `Trap`; `%` supports both integers and floats via Wasm `a - trunc(a / b) * b` / LLVM `frem`; `saturating_sub` lowers to saturating subtraction; integer `>>` performs arithmetic shift for signed and logical shift for unsigned with `rhs & (W - 1)` shift masking; float `==`/`<`/`<=`/`>`/`>=` lower via total-order normalization over raw IEEE `FloatIeeeEq`; IEEE 754-2019 `FloatMin`/`FloatMax` lower to Wasm `f32.min`/`f64.min`/`f32.max`/`f64.max` and LLVM `@llvm.minimum.*`/`@llvm.maximum.*` with no fast-math flags), `UnOp`
 - **Explicit conversions:** `Bitcast` (same-bit-width primitive bit reinterpretation via Wasm `reinterpret` / LLVM `bitcast` or zero-instruction int-sign reinterpretation), `Widen` (lossless widening), `NarrowCast` (checked narrowing after range guard branch). `retag[Target](expr)` lowers to a zero-cost `Copy` that transfers ownership in `rc.rs` / `borrow.rs` while preserving `rc == 1` uniqueness for FBIP in-place updates.
@@ -87,24 +89,27 @@ IrType ::=
 ## 4. Bounded Traversals and Single-Pass Loop Fusion
 
 ### 4.1 Full, Intermediate, and Short-Circuiting Primitives (Prelude)
+
 Rather than Rust-style `Iterator` traits or lazy adapter structs, standard function/pipeline calls fuse into single loops during Typed IR lowering (with fallback behavior for standalone calls).
 
-| Primitive | Category | Semantics & Lowering |
-| :--- | :--- | :--- |
-| `map`, `filter`, `filter_map`, `flat_map`, `flatten`, `step_by`, `zip_with_index` | Intermediate transform | Element mapping, predicate filtering, `Option` unwrapping filter, nested single-pass flattening (`flat_map` fuses nested ranges/pipelines/collections directly with zero intermediate `Vec` allocation; `flatten` flattens nested iterables), strided sampling (`step_by(step: usize)` traps before loop entry if `step == 0`), and 0-based `(T, usize)` indexing (`enumerate` is removed) |
-| `chain(xs, ys)` / `zip(xs, ys)` | Multi-source fused transform | Sequential concatenation (`chain` feeds `xs` then `ys` into downstream stages/sinks with zero intermediate combined `Vec`) and lockstep pairing (`zip` uses pull cursors / push-pull fusion to stop at the shorter input with zero intermediate `Vec`; bounded when at least one input is bounded) |
-| `string::bytes` / `string::chars` / `windows(xs, size)` / `chunks(xs, size)` | Lazy source transform | Lazy UTF-8 byte/scalar iteration; overlapping sliding `Slice[T]` windows (`windows`) and contiguous non-overlapping `Slice[T]` chunks (`chunks`, final chunk may be shorter) over `Vec[T]` or `Slice[T]`. Both trap before loop entry if `size == 0`, return `[]` when empty (or `len < size` for `windows`), share `backing_vec` with CoW safety when materialized, and reuse a stack `SliceViewAlloc` with zero heap `Slice` header allocations when non-escaping in a fused pipeline |
-| `take`, `take_while`, `drop`, `drop_while` (`skip_while`), `rev` | Short-circuit, skip & reverse | Early exit to `bb_exit` at count limit, skip leading elements to `bb_next`, or reverse traversal (fuses directly after `Range`/`Vec`/`Slice`/`Array`/`windows`/`chunks` sources into an underflow-safe descending zero-allocation single-pass loop; in-place reverse when `rc == 1` and CoW when shared for standalone `rev(vec)`; rejects unbounded `RangeFrom`) |
-| `collect(xs)` / `collect(xs, \|x\| ...)` | Materialize / map-collect | Type-directed materialization or `guard`-filtered mapping into built-in target container (`Vec`, `Set`, `Map`, `Deque`, or `String` from `char`, fusing into a single-pass loop; rejects unbounded `RangeFrom`) |
-| `each(xs, \|x\| ...)` | Full effect consumer | Full traversal for side effects such as `Html`/`Console` (returns `()`; rejects unbounded `RangeFrom`) |
-| `fold(xs, init, \|acc, x\| ...)` | Full fold consumer | State reduction; keeps `acc` unchanged when `guard` is false (rejects unbounded `RangeFrom`) |
-| `unfold(seed, \|s\| Option[(T, S)])` | Lazy fused source | Compile-time `MayTerminate` fused recipe source (`PreLoweredSource::Unfold`); zero runtime `Stream` boxing, `take(n)` enforces check-before-step (`take(0)` runs 0 steps, `take(5)` runs at most 5), and Phase 1+2 SROA eliminates `Option[(T, S)]` / tuple state boxing. Sets `FnEffectFlags::MAY_DIVERGE` when consumed |
-| `scan(xs, init, \|state, x\| ...)` | Lazy stateful scan | Prefix scan returning a fused recipe (`FusedRecipe`, Rust `scan` order: emits `next_state` after each step, does not emit `init`; preserves upstream boundedness). Emits `VecWithCapacity` when consumed by `.collect()` with known input length; `take(n)` immediately following `scan` enforces check-before-step |
-| `sum(xs)` / `product(xs)` / `max(xs)` / `min(xs)` / `count(xs)` | Aggregate consumers | `Numeric` sum/product (with integer overflow trap), `Ord` max/min (`Option[T]`), and `usize` count with zero intermediate allocation (rejects unbounded `RangeFrom` / `Unbounded` recipes) |
-| `eachb`, `foldb`, `scanb`, `find`, `find_map`, `position`, `nth`, `any`, `all` | Early-exit / short-circuit | Directly accept `RangeFrom[T]` (`0..`) and `Unbounded` recipes. `eachb(xs, \|x\| Step[()])`, `foldb(xs, init, \|acc, x\| Step[Acc]) -> Acc`, `scanb(xs, init, \|state, x\| Step[State])` (lazy `MayTerminate` recipe emitting `last_state` on `Stop(last_state)` before jumping to `stop_bb`; `.collect()` materializes `Vec[State]`), `find_map` (first `Some(u)`), `position` (first matching `0`-based index), and `nth(xs, n: usize)` (direct `0`-based early exit without evaluating subsequent elements) |
+| Primitive                                                                         | Category                      | Semantics & Lowering                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| :-------------------------------------------------------------------------------- | :---------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `map`, `filter`, `filter_map`, `flat_map`, `flatten`, `step_by`, `zip_with_index` | Intermediate transform        | Element mapping, predicate filtering, `Option` unwrapping filter, nested single-pass flattening (`flat_map` fuses nested ranges/pipelines/collections directly with zero intermediate `Vec` allocation; `flatten` flattens nested iterables), strided sampling (`step_by(step: usize)` traps before loop entry if `step == 0`), and 0-based `(T, usize)` indexing (`enumerate` is removed)                                                                                                                     |
+| `chain(xs, ys)` / `zip(xs, ys)`                                                   | Multi-source fused transform  | Sequential concatenation (`chain` feeds `xs` then `ys` into downstream stages/sinks with zero intermediate combined `Vec`) and lockstep pairing (`zip` uses pull cursors / push-pull fusion to stop at the shorter input with zero intermediate `Vec`; bounded when at least one input is bounded)                                                                                                                                                                                                             |
+| `string::bytes` / `string::chars` / `windows(xs, size)` / `chunks(xs, size)`      | Lazy source transform         | Lazy UTF-8 byte/scalar iteration; overlapping sliding `Slice[T]` windows (`windows`) and contiguous non-overlapping `Slice[T]` chunks (`chunks`, final chunk may be shorter) over `Vec[T]` or `Slice[T]`. Both trap before loop entry if `size == 0`, return `[]` when empty (or `len < size` for `windows`), share `backing_vec` with CoW safety when materialized, and reuse a stack `SliceViewAlloc` with zero heap `Slice` header allocations when non-escaping in a fused pipeline                        |
+| `take`, `take_while`, `drop`, `drop_while` (`skip_while`), `rev`                  | Short-circuit, skip & reverse | Early exit to `bb_exit` at count limit, skip leading elements to `bb_next`, or reverse traversal (fuses directly after `Range`/`Vec`/`Slice`/`Array`/`windows`/`chunks` sources into an underflow-safe descending zero-allocation single-pass loop; in-place reverse when `rc == 1` and CoW when shared for standalone `rev(vec)`; rejects unbounded `RangeFrom`)                                                                                                                                              |
+| `collect(xs)` / `collect(xs, \|x\| ...)`                                          | Materialize / map-collect     | Type-directed materialization or `guard`-filtered mapping into built-in target container (`Vec`, `Set`, `Map`, `Deque`, or `String` from `char`, fusing into a single-pass loop; rejects unbounded `RangeFrom`)                                                                                                                                                                                                                                                                                                |
+| `each(xs, \|x\| ...)`                                                             | Full effect consumer          | Full traversal for side effects such as `Html`/`Console` (returns `()`; rejects unbounded `RangeFrom`)                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `fold(xs, init, \|acc, x\| ...)`                                                  | Full fold consumer            | State reduction; keeps `acc` unchanged when `guard` is false (rejects unbounded `RangeFrom`)                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `unfold(seed, \|s\| Option[(T, S)])`                                              | Lazy fused source             | Compile-time `MayTerminate` fused recipe source (`PreLoweredSource::Unfold`); zero runtime `Stream` boxing, `take(n)` enforces check-before-step (`take(0)` runs 0 steps, `take(5)` runs at most 5), and Phase 1+2 SROA eliminates `Option[(T, S)]` / tuple state boxing. Sets `FnEffectFlags::MAY_DIVERGE` when consumed                                                                                                                                                                                      |
+| `scan(xs, init, \|state, x\| ...)`                                                | Lazy stateful scan            | Prefix scan returning a fused recipe (`FusedRecipe`, Rust `scan` order: emits `next_state` after each step, does not emit `init`; preserves upstream boundedness). Emits `VecWithCapacity` when consumed by `.collect()` with known input length; `take(n)` immediately following `scan` enforces check-before-step                                                                                                                                                                                            |
+| `sum(xs)` / `product(xs)` / `max(xs)` / `min(xs)` / `count(xs)`                   | Aggregate consumers           | `Numeric` sum/product (with integer overflow trap), `Ord` max/min (`Option[T]`), and `usize` count with zero intermediate allocation (rejects unbounded `RangeFrom` / `Unbounded` recipes)                                                                                                                                                                                                                                                                                                                     |
+| `eachb`, `foldb`, `scanb`, `find`, `find_map`, `position`, `nth`, `any`, `all`    | Early-exit / short-circuit    | Directly accept `RangeFrom[T]` (`0..`) and `Unbounded` recipes. `eachb(xs, \|x\| Step[()])`, `foldb(xs, init, \|acc, x\| Step[Acc]) -> Acc`, `scanb(xs, init, \|state, x\| Step[State])` (lazy `MayTerminate` recipe emitting `last_state` on `Stop(last_state)` before jumping to `stop_bb`; `.collect()` materializes `Vec[State]`), `find_map` (first `Some(u)`), `position` (first matching `0`-based index), and `nth(xs, n: usize)` (direct `0`-based early exit without evaluating subsequent elements) |
 
 ### 4.2 Single-Pass Loop Fusion Algorithm
+
 Chains such as `(1..1000).filter(|x| x % 3 == 0 || x % 5 == 0).map(|x| x * 2).take(10).sum()`, `(1..=5).flat_map(|n| 0..n).take(5).sum()`, and `(0..).foldb((0, 1, 2), |(acc, a, b), _| ...)` fuse during `Typed AST -> Typed IR` lowering into `Source -> 0+ FusedStage -> FusedSink`—a **single-pass loop with zero intermediate `Vec` allocations**:
+
 - **Pre-loop evaluation, trap checks, and bounds-check elision:** Evaluates source length (`Range`, `RangeFrom`, `Vec`, `Slice`, `Array`) and runtime guard traps (`step_by(0)`, `windows(0)`, `chunks(0)`) once before loop entry, and emits unchecked indexing (`VecGetRaw` / `SliceGetRaw` / `InlineArrayGetDyn`) inside the loop body.
 - **Nested & multi-source fusion (`flat_map`, `flatten`, `chain`, `zip`):** `ConsumerFrame` tracks separate `stop_bb` targets so upstream `take`/`take_while` stages inside `chain` or `flat_map` transition cleanly while downstream `take`/short-circuit sinks exit the entire pipeline. `flat_map` fuses nested ranges, pipelines, and inlined pure helper functions directly into nested IR loops without allocating per-element intermediate `Vec`s; `zip` fuses lockstep sources via pull cursors (and push-pull fusion when one operand contains an unbounded `flat_map`/`flatten`).
 - **Stack-view elision for `windows` and `chunks`:** Escape analysis (`frames_escape_view`) detects non-escaping fused consumers (`sum`, `product`, `count`, `map`, `fold`, `each`, `position`, `flatten`, etc.) and reuses a single stack `SliceViewAlloc` (`SliceViewSet`) with zero heap `Slice` header allocations per iteration; escaping or materialized `Vec[Slice[T]]` uses RC-backed `SliceFromVec`/`SliceFromSlice` preserving CoW safety.
@@ -118,11 +123,13 @@ Chains such as `(1..1000).filter(|x| x % 3 == 0 || x % 5 == 0).map(|x| x * 2).ta
 ## 5. WebAssembly Memory Layout and `gob` CLI Execution Model
 
 ### 5.1 Wasm Linear Memory (Non-WasmGC)
+
 ```text
 0x0000_0000 .. 0x0000_00FF : Reserved / null-pointer guard
 0x0000_0100 .. <data_end>  : Static data segment (string literals, static dicts; rc = -1)
 <heap_base> .. <mem_end>   : 8-byte aligned heap ($heap_ptr bump; free-list reuse in Phase 2)
 ```
+
 - **Records / tuples:** `[rc: i32 (+0), size: i32 (+4), field_0 (+8), ...]`
 - **Enums with payloads:** `[rc: i32 (+0), tag: i32 (+4), payload_0 (+8), ...]`
 - **Zero-payload enums:** Plain `i32` tags (zero heap allocation)
@@ -141,11 +148,14 @@ Chains such as `(1..1000).filter(|x| x % 3 == 0 || x % 5 == 0).map(|x| x * 2).ta
 - **Test block DCE and `gob test`:** `gob build` and `gob run` strip unreachable `test "..." { ... }` blocks and test-only code. `gob test [path]` runs each `test` block as an entry point using the shared target resolution (`--target` -> `gob.toml` -> `wasi`).
 
 ### 5.2 `gob.toml`, CLI Target Consistency, and JSON Diagnostics
+
 Default target configuration in project-root `gob.toml`:
+
 ```toml
 [build]
 target = "wasi" # "wasi" | "web" | "native"
 ```
+
 - **Target precedence (shared by `gob build`, `gob run`, and `gob test`):**
   1. CLI flag `--target <wasi|web|native>`
   2. `[build].target` in nearest ancestor `gob.toml`
@@ -162,26 +172,31 @@ target = "wasi" # "wasi" | "web" | "native"
 ## 6. Phase 5: LLVM Native Backend (`--target native`), Runtime, and Optimizations
 
 ### 6.1 Pipeline Separation and Object Emission (`gobln-llvm`)
+
 - `gobln-llvm` takes **only `gobln-ir::IrModule` (`Typed IR`)** as input; direct AST code generation is forbidden.
 - Lowers `Typed IR` -> 64-bit native LLVM IR -> LLVM `opt -S -passes='default<O2>'` (or `O3`) -> `llc -filetype=obj -relocation-model=pic` to emit native `.o` files.
 - Applies the same reachability DCE across `gob build --target native`, `gob run --target native`, and `gob test --target native`, stripping unused stdlib functions and `test` blocks from production binaries.
 
 ### 6.2 Native Runtime (`gobln-runtime` `staticlib`)
+
 - Links `libgobln_runtime.a` (zero-dependency pure Rust `staticlib`; rebuild explicitly via `cargo build --offline -p gobln-runtime` / `--release` — not via `--bin gob` — and isolate `alloc-telemetry` in `target/rt-telemetry`) providing:
   - **System-allocator FBIP RC memory management:** 16-byte header `[rc: i64 (+0), meta_or_tag: i64 (+8)]` (`rc = -1` for static literals and stack-promoted objects), `rc == 1` in-place updates, deterministic `rc == 0` teardown (invoking registered C destructors for `RcKind::ManagedPtr`), and optional `alloc-telemetry` counters (`gob_get_alloc_count` / `gob_get_live_allocs`, off by default in release builds).
   - **Native direct I/O and process control:** Host implementations for `Console`, `Fs`, `Clock`, `Shell` (`Shell::run` / `Shell::run_with` returning `Result[CmdOutput, IoError]` with `code: Option[i32]` and lossy UTF-8 stdout/stderr), and `Sys` (`Sys::exit(code)`). Normal `main` exit returns `0`; uncaught `Failed[E]` writes to `stderr` and exits with `1`; `Sys::exit(code)` exits immediately with `code` identically across WASI and Native.
   - **Multi-threaded structured concurrency:** Thread-backed execution for `Async::all`, `Async::race`, `Async::timeout`, and `Async::offload`.
 
 ### 6.3 C ABI FFI (`std::ffi`) and `gob.toml` `[ffi]`
+
 - `type` tuples with `derive(CRepr)` pass and return by value using C ABI struct layout (`%crepr.<id>`), and zero-payload enums pass as `i32` tags.
 - `std::ffi` primitives (`Ffi::with_c_str`, `Ffi::with_slice`, `Ffi::out_ptr`, `Ffi::read_out`, `Ffi::manage`, `Ffi::managed_raw`, `Ffi::ptr_is_null`) require `with(Ffi)`. `rc.rs` transitively extends owner RC handle lifetimes across uses of raw pointers derived from `Ffi::managed_raw` / `Ffi::with_slice` to prevent use-after-free.
 - `[ffi]` in `gob.toml` supports `c_sources` (compiled automatically via `clang -c`), `search_paths` (`-L`), and `links` (`-l`) consistently across `gob build`, `gob run`, and `gob test`.
 
 ### 6.4 Borrow Inference, SROA, and LLVM Attributes
+
 - **Borrow inference (`gobln-ir/src/borrow.rs`):** Interprocedural escape analysis marks non-escaping, non-returned heap RC parameters as `Ownership::Borrowed`, eliminating caller `RcInc` and callee `RcDec`.
 - **SROA / scalarization and LLVM attributes:** Promotes non-escaping local `StructNew` / `EnumNew` and `InlineArray[T, N]` values to entry-block stack `alloca`s (`rc = -1`) so LLVM `O2` SROA / Mem2Reg eliminates `@gob_alloc` heap allocations, while annotating `@gob_alloc` with `noalias` and borrowed parameters with `readonly`.
 
 ### 6.5 Math & Bit-Intrinsic Lowering (`std::math`, WASI & Native Parity)
+
 - **Bit intrinsics (`IrInst::BitUnary`):** First-argument static dispatch across `u32`, `u64`, and `usize` lowers directly to hardware instructions (`i32/i64.{popcnt,clz,ctz}` on Wasm; `@llvm.{ctpop,ctlz,cttz}` with `is_zero_poison = false` on LLVM). `IrType::Usize` lowers uniformly to 64-bit `i64` on both targets, so `leading_zeros(0usize) == 64u32` and `trailing_zeros(0usize) == 64u32`.
 - **128-bit modular multiplication (`IrInst::MulModU64`):** Backs `mod_pow` and `mod_inv` so `u64` products up to `u64::MAX` never overflow before modulo reduction. Lowers to `zext i64 -> i128` + `mul`/`urem`/`trunc` on LLVM and an overflow-free binary Russian-peasant helper (`RT_MUL_MOD_U64`) on Wasm; traps if `modulus == 0`.
 - **IEEE 754 `f64` primitives (`IrInst::MathF64Unary` / `IrInst::MathF64Binary`):**
@@ -192,6 +207,7 @@ target = "wasi" # "wasi" | "web" | "native"
 - **Deterministic overflow & domain traps:** Checked arithmetic and `requires` contracts trap identically on WASI and native for `Signed::abs(i32::MIN)` / `Signed::abs(i64::MIN)`, `next_power_of_two` above half-max (`> 2^31` for `u32`, `> 2^63` for `u64`/`usize`), `lcm` / `pow_u64` / `binomial` `u64` overflow, and `mod_inv` / `mod_pow` with modulus `0`.
 
 ### 6.6 Bottom Type (`!`), `Failed[E]` Unwind Safety, and `std::sys` Lowering
+
 - **Bottom type (`!`) -> `Terminator::Unreachable`:** Calls or expressions of type `!` (and 0-arm `match` on `!` / empty enums) terminate the current Typed IR basic block with `Terminator::Unreachable` without emitting dead post-call copies or join edges. `gobln-wasm` lowers `Terminator::Unreachable` to Wasm `unreachable`, and `gobln-llvm` lowers it to LLVM `unreachable`.
 - **`Failed[E]` unwind `RcDec` safety:** `Failed::fail(err)` / `Failed::raise(err)` lowers directly to explicit CFG early-return / `Jump` edges into enclosing `Failed::catch` / `handle` frames (`emit_raise_failed`, terminating dead post-raise blocks with `Terminator::Unreachable`). Because unwinding is ordinary IR control flow, Perceus RC (`rc.rs`) deterministically inserts `RcDec` for every live heap-allocated local (`String`, `Vec`, etc.) in every intermediate frame on both `--target wasi` and `--target native` with zero leaks.
 - **`std::sys` WASI & native bindings:**
@@ -202,6 +218,7 @@ target = "wasi" # "wasi" | "web" | "native"
   - `Sys::os()` and `Sys::arch()` lower to immortal static string literals (`"wasi"` / `"wasm32"` on Wasm; `std::env::consts::OS` / `ARCH` on native) with zero heap allocation.
 
 ### 6.7 Conditional Runtime Crate Linking (`required_runtime_features`) & `std::bigint`
+
 - **Post-DCE feature reachability (`IrModule.required_runtime_features: BTreeSet<String>`):** After reachability DCE (`gobln-ir/src/dce.rs`), `compute_required_runtime_features` scans only surviving reachable functions and instructions (including trait hooks such as `string::parse[BigInt]`, `BigInt` `Show`/`Eq`/`Ord`/`Hash`/`Numeric` lowering, and `RcKind::BigInt`) to populate `required_runtime_features`. Dead references to optional stdlib modules never trigger linking.
 - **Native modular static archives (`libgobln_rt_<feature>.a`):** Optional Rust-backed runtime crates (starting with `crates/gobln-rt-bigint`, depending on `num-bigint`) are kept separate from core `gobln-runtime`. On `--target native`, `gobln-llvm` (`resolve_runtime_feature_libs`) locates or builds and caches `libgobln_rt_bigint.a` on demand (automatically rebuilding when the crate's `Cargo.toml` or `src/` is newer) and passes it to `clang` **only** when `"bigint"` is in `required_runtime_features`. `gobln-llvm` also omits `@gob_bigint_*` LLVM IR declarations when `"bigint"` is absent, so binaries that do not use `BigInt` contain zero `gob_bigint_*` symbols.
 - **Native Perceus `BigInt` destructor (`RcKind::BigInt`):** Native `BigInt` handles are allocated via `gob_alloc` (tracked by `gob_get_live_allocs()`) with layout `[rc: i64 (+0), _pad: i64 (+8), payload: *mut BigInt (+16), drop_fn: extern "C" fn(*mut u8) (+24)]`. When `gob_rc_dec(ptr, 8)` decrements `rc` to `0`, core `gobln-runtime` invokes `drop_fn(payload)` indirectly without linking any `gob_bigint_*` symbol and then calls `gob_free(ptr)`. `Vec[BigInt]` and `Map[BigInt, V]` / `Set[BigInt]` tag `RcKind::BigInt` in their element/key/value metadata so dropping collections frees every `BigInt` with zero leaks.

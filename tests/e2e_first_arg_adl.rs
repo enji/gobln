@@ -20,72 +20,74 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use gobln::{check_program, format_diagnostics_json, lower_program, parse_source};
 use gobln_ir::IrInst;
-use gobln_syntax::diagnostic::{E0202_TYPE_MISMATCH, E0203_UNDEFINED_SYMBOL, E0303_UNSATISFIED_TRAIT_BOUND};
+use gobln_syntax::diagnostic::{
+    E0202_TYPE_MISMATCH, E0203_UNDEFINED_SYMBOL, E0303_UNSATISFIED_TRAIT_BOUND,
+};
 
 static TMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
 static GOB_BIN: OnceLock<PathBuf> = OnceLock::new();
 
 fn fresh_temp_dir(tag: &str) -> PathBuf {
-  let id = TMP_COUNTER.fetch_add(1, Ordering::SeqCst);
-  let dir = std::env::temp_dir().join(format!("gobln_task08_{tag}_{}_{id}", std::process::id()));
-  let _ = fs::remove_dir_all(&dir);
-  fs::create_dir_all(&dir).expect("create temp dir");
-  dir
+    let id = TMP_COUNTER.fetch_add(1, Ordering::SeqCst);
+    let dir = std::env::temp_dir().join(format!("gobln_task08_{tag}_{}_{id}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("create temp dir");
+    dir
 }
 
 fn gob_binary() -> &'static PathBuf {
-  GOB_BIN.get_or_init(|| {
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let rt_status = Command::new("cargo")
-      .args(["build", "--offline", "-p", "gobln-runtime"])
-      .current_dir(&manifest_dir)
-      .status()
-      .expect("failed to build gobln-runtime");
-    assert!(rt_status.success(), "cargo build -p gobln-runtime failed");
+    GOB_BIN.get_or_init(|| {
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let rt_status = Command::new("cargo")
+            .args(["build", "--offline", "-p", "gobln-runtime"])
+            .current_dir(&manifest_dir)
+            .status()
+            .expect("failed to build gobln-runtime");
+        assert!(rt_status.success(), "cargo build -p gobln-runtime failed");
 
-    let cli_status = Command::new("cargo")
-      .args(["build", "--offline", "-p", "gobln-cli", "--bin", "gob"])
-      .current_dir(&manifest_dir)
-      .status()
-      .expect("failed to build gob binary");
-    assert!(cli_status.success(), "cargo build --bin gob failed");
+        let cli_status = Command::new("cargo")
+            .args(["build", "--offline", "-p", "gobln-cli", "--bin", "gob"])
+            .current_dir(&manifest_dir)
+            .status()
+            .expect("failed to build gob binary");
+        assert!(cli_status.success(), "cargo build --bin gob failed");
 
-    manifest_dir.join("target/debug/gob")
-  })
+        manifest_dir.join("target/debug/gob")
+    })
 }
 
 fn run_file_on_wasi_and_native(path: &std::path::Path) -> String {
-  let gob = gob_binary();
-  let mut outputs = Vec::new();
-  for target in ["wasi", "native"] {
-    let out = Command::new(gob)
-      .args(["run", "--target", target, path.to_str().unwrap()])
-      .output()
-      .unwrap_or_else(|e| panic!("gob run --target {target} failed to launch: {e}"));
-    assert!(
-      out.status.success(),
-      "gob run --target {target} failed:\nstdout={}\nstderr={}",
-      String::from_utf8_lossy(&out.stdout),
-      String::from_utf8_lossy(&out.stderr)
-    );
-    outputs.push(String::from_utf8_lossy(&out.stdout).trim().to_string());
-  }
-  assert_eq!(outputs[0], outputs[1], "wasi and native outputs must match");
-  outputs.remove(0)
+    let gob = gob_binary();
+    let mut outputs = Vec::new();
+    for target in ["wasi", "native"] {
+        let out = Command::new(gob)
+            .args(["run", "--target", target, path.to_str().unwrap()])
+            .output()
+            .unwrap_or_else(|e| panic!("gob run --target {target} failed to launch: {e}"));
+        assert!(
+            out.status.success(),
+            "gob run --target {target} failed:\nstdout={}\nstderr={}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        outputs.push(String::from_utf8_lossy(&out.stdout).trim().to_string());
+    }
+    assert_eq!(outputs[0], outputs[1], "wasi and native outputs must match");
+    outputs.remove(0)
 }
 
 fn run_source_on_wasi_and_native(tag: &str, source: &str) -> String {
-  let dir = fresh_temp_dir(tag);
-  let path = dir.join(format!("{tag}.gob"));
-  fs::write(&path, source).expect("write source");
-  let out = run_file_on_wasi_and_native(&path);
-  let _ = fs::remove_dir_all(&dir);
-  out
+    let dir = fresh_temp_dir(tag);
+    let path = dir.join(format!("{tag}.gob"));
+    fs::write(&path, source).expect("write source");
+    let out = run_file_on_wasi_and_native(&path);
+    let _ = fs::remove_dir_all(&dir);
+    out
 }
 
 #[test]
 fn e2e_stdlib_adl_pipelines_wasi_and_native() {
-  let src = r#"
+    let src = r#"
 use std::collections::bitset::BitSet;
 use std::collections::deque::Deque;
 use std::collections::grid::{self, Grid};
@@ -205,31 +207,36 @@ fn main() with(Console) {
 }
 "#;
 
-  // Verify zero dynamic dispatch (`DictCall`) in Typed IR.
-  let ast = parse_source("stdlib_adl.gob", src).unwrap_or_else(|d| panic!("{}", format_diagnostics_json(&d)));
-  let typed = check_program("stdlib_adl.gob", src, &ast).unwrap_or_else(|d| panic!("{}", format_diagnostics_json(&d)));
-  let ir = lower_program(&typed);
-  let has_dict_call = ir
-    .functions
-    .iter()
-    .flat_map(|f| &f.blocks)
-    .flat_map(|b| &b.insts)
-    .any(|i| matches!(i, IrInst::DictCall { .. }));
-  assert!(!has_dict_call, "ADL calls must lower with zero dynamic dispatch");
+    // Verify zero dynamic dispatch (`DictCall`) in Typed IR.
+    let ast = parse_source("stdlib_adl.gob", src)
+        .unwrap_or_else(|d| panic!("{}", format_diagnostics_json(&d)));
+    let typed = check_program("stdlib_adl.gob", src, &ast)
+        .unwrap_or_else(|d| panic!("{}", format_diagnostics_json(&d)));
+    let ir = lower_program(&typed);
+    let has_dict_call = ir
+        .functions
+        .iter()
+        .flat_map(|f| &f.blocks)
+        .flat_map(|b| &b.insts)
+        .any(|i| matches!(i, IrInst::DictCall { .. }));
+    assert!(
+        !has_dict_call,
+        "ADL calls must lower with zero dynamic dispatch"
+    );
 
-  let output = run_source_on_wasi_and_native("stdlib_adl", src);
-  assert_eq!(output, "stdlib-adl-ok:[3, 2, 1]:77");
+    let output = run_source_on_wasi_and_native("stdlib_adl", src);
+    assert_eq!(output, "stdlib-adl-ok:[3, 2, 1]:77");
 }
 
 #[test]
 fn e2e_user_module_adl_visibility_and_generics_wasi_and_native() {
-  let dir = fresh_temp_dir("user_module_adl");
-  let math_dir = dir.join("math");
-  fs::create_dir_all(&math_dir).expect("create math dir");
+    let dir = fresh_temp_dir("user_module_adl");
+    let math_dir = dir.join("math");
+    fs::create_dir_all(&math_dir).expect("create math dir");
 
-  fs::write(
-    math_dir.join("vec3.gob"),
-    r#"
+    fs::write(
+        math_dir.join("vec3.gob"),
+        r#"
 pub type Vec3 = (x: f64, y: f64, z: f64) derive(Eq, Show);
 
 fn internal_mul(a: f64, b: f64) -> f64 {
@@ -257,12 +264,12 @@ pub fn from_scalar(s: f64) -> Vec3 {
   Vec3(s, s, s)
 }
 "#,
-  )
-  .expect("write vec3.gob");
+    )
+    .expect("write vec3.gob");
 
-  fs::write(
-    math_dir.join("vec2.gob"),
-    r#"
+    fs::write(
+        math_dir.join("vec2.gob"),
+        r#"
 pub type Vec2 = (x: f64, y: f64) derive(Eq, Show);
 
 pub fn scale(v: Vec2, s: f64) -> Vec2 {
@@ -277,12 +284,12 @@ pub fn len(v: Vec2) -> f64 {
   v.x * v.x + v.y * v.y
 }
 "#,
-  )
-  .expect("write vec2.gob");
+    )
+    .expect("write vec2.gob");
 
-  fs::write(
-    math_dir.join("wrap.gob"),
-    r#"
+    fs::write(
+        math_dir.join("wrap.gob"),
+        r#"
 pub type Boxed[T] = (val: T);
 
 pub enum Light derive(Eq, Show) {
@@ -301,10 +308,10 @@ pub fn toggle(l: Light) -> Light {
   }
 }
 "#,
-  )
-  .expect("write wrap.gob");
+    )
+    .expect("write wrap.gob");
 
-  let main_src = r#"
+    let main_src = r#"
 use math::vec3::Vec3;
 use math::vec2::Vec2;
 use math::wrap::{Boxed, Light};
@@ -343,119 +350,135 @@ fn main() with(Console) {
 }
 "#;
 
-  let main_path = dir.join("main.gob");
-  fs::write(&main_path, main_src).expect("write main.gob");
+    let main_path = dir.join("main.gob");
+    fs::write(&main_path, main_src).expect("write main.gob");
 
-  // Verify direct `IrInst::Call` lowering with zero `DictCall`.
-  let ast = parse_source(main_path.to_str().unwrap(), main_src).unwrap();
-  let typed = check_program(main_path.to_str().unwrap(), main_src, &ast)
-    .unwrap_or_else(|d| panic!("{}", format_diagnostics_json(&d)));
-  let ir = lower_program(&typed);
-  let call_count = ir
-    .functions
-    .iter()
-    .flat_map(|f| &f.blocks)
-    .flat_map(|b| &b.insts)
-    .filter(|i| matches!(i, IrInst::Call { .. }))
-    .count();
-  let dict_call_count = ir
-    .functions
-    .iter()
-    .flat_map(|f| &f.blocks)
-    .flat_map(|b| &b.insts)
-    .filter(|i| matches!(i, IrInst::DictCall { .. }))
-    .count();
-  assert!(call_count >= 8, "user module ADL must lower to direct IrInst::Call");
-  assert_eq!(dict_call_count, 0, "ADL must emit zero DictCall");
+    // Verify direct `IrInst::Call` lowering with zero `DictCall`.
+    let ast = parse_source(main_path.to_str().unwrap(), main_src).unwrap();
+    let typed = check_program(main_path.to_str().unwrap(), main_src, &ast)
+        .unwrap_or_else(|d| panic!("{}", format_diagnostics_json(&d)));
+    let ir = lower_program(&typed);
+    let call_count = ir
+        .functions
+        .iter()
+        .flat_map(|f| &f.blocks)
+        .flat_map(|b| &b.insts)
+        .filter(|i| matches!(i, IrInst::Call { .. }))
+        .count();
+    let dict_call_count = ir
+        .functions
+        .iter()
+        .flat_map(|f| &f.blocks)
+        .flat_map(|b| &b.insts)
+        .filter(|i| matches!(i, IrInst::DictCall { .. }))
+        .count();
+    assert!(
+        call_count >= 8,
+        "user module ADL must lower to direct IrInst::Call"
+    );
+    assert_eq!(dict_call_count, 0, "ADL must emit zero DictCall");
 
-  let output = run_file_on_wasi_and_native(&main_path);
-  assert_eq!(
-    output,
-    "Vec3(x: 2.0, y: 5.0, z: 6.0)|Vec2(x: 7.0, y: 8.0)|9.0|25.0|3|42|Light::Green"
-  );
+    let output = run_file_on_wasi_and_native(&main_path);
+    assert_eq!(
+        output,
+        "Vec3(x: 2.0, y: 5.0, z: 6.0)|Vec2(x: 7.0, y: 8.0)|9.0|25.0|3|42|Light::Green"
+    );
 
-  // Private visibility enforcement: private `secret_sum` and `internal_mul` MUST NOT be exposed via ADL.
-  let private_adl_src = r#"
+    // Private visibility enforcement: private `secret_sum` and `internal_mul` MUST NOT be exposed via ADL.
+    let private_adl_src = r#"
 use math::vec3::Vec3;
 fn main() {
   let _ = Vec3(1.0, 2.0, 3.0).secret_sum();
 }
 "#;
-  let priv_path = dir.join("priv_test.gob");
-  fs::write(&priv_path, private_adl_src).expect("write priv_test.gob");
-  let ast_priv = parse_source(priv_path.to_str().unwrap(), private_adl_src).unwrap();
-  let errs_priv = check_program(priv_path.to_str().unwrap(), private_adl_src, &ast_priv)
-    .expect_err("private fn must not be callable via ADL");
-  assert!(
-    errs_priv.iter().any(|e| e.error_code == E0203_UNDEFINED_SYMBOL && e.message.contains("private")),
-    "expected private visibility error, got: {errs_priv:?}"
-  );
+    let priv_path = dir.join("priv_test.gob");
+    fs::write(&priv_path, private_adl_src).expect("write priv_test.gob");
+    let ast_priv = parse_source(priv_path.to_str().unwrap(), private_adl_src).unwrap();
+    let errs_priv = check_program(priv_path.to_str().unwrap(), private_adl_src, &ast_priv)
+        .expect_err("private fn must not be callable via ADL");
+    assert!(
+        errs_priv
+            .iter()
+            .any(|e| e.error_code == E0203_UNDEFINED_SYMBOL && e.message.contains("private")),
+        "expected private visibility error, got: {errs_priv:?}"
+    );
 
-  let private_type_qual_src = r#"
+    let private_type_qual_src = r#"
 use math::vec3::Vec3;
 fn main() {
   let _ = Vec3::secret_sum(Vec3(1.0, 2.0, 3.0));
 }
 "#;
-  let priv_tq_path = dir.join("priv_tq.gob");
-  fs::write(&priv_tq_path, private_type_qual_src).expect("write priv_tq.gob");
-  let ast_ptq = parse_source(priv_tq_path.to_str().unwrap(), private_type_qual_src).unwrap();
-  let errs_ptq = check_program(priv_tq_path.to_str().unwrap(), private_type_qual_src, &ast_ptq)
+    let priv_tq_path = dir.join("priv_tq.gob");
+    fs::write(&priv_tq_path, private_type_qual_src).expect("write priv_tq.gob");
+    let ast_ptq = parse_source(priv_tq_path.to_str().unwrap(), private_type_qual_src).unwrap();
+    let errs_ptq = check_program(
+        priv_tq_path.to_str().unwrap(),
+        private_type_qual_src,
+        &ast_ptq,
+    )
     .expect_err("private fn must not be callable via Type.fn");
-  assert!(
-    errs_ptq.iter().any(|e| e.error_code == E0203_UNDEFINED_SYMBOL),
-    "expected E0203 for private Type.fn, got: {errs_ptq:?}"
-  );
+    assert!(
+        errs_ptq
+            .iter()
+            .any(|e| e.error_code == E0203_UNDEFINED_SYMBOL),
+        "expected E0203 for private Type.fn, got: {errs_ptq:?}"
+    );
 
-  // Non-first argument must NOT trigger ADL (`add(1.0, Vec3(...))`, `from_scalar(1.0)`).
-  let non_first_arg_src = r#"
+    // Non-first argument must NOT trigger ADL (`add(1.0, Vec3(...))`, `from_scalar(1.0)`).
+    let non_first_arg_src = r#"
 use math::vec3::Vec3;
 fn main() {
   let _ = add(1.0, Vec3(1.0, 2.0, 3.0));
 }
 "#;
-  let nfa_path = dir.join("nfa.gob");
-  fs::write(&nfa_path, non_first_arg_src).expect("write nfa.gob");
-  let ast_nfa = parse_source(nfa_path.to_str().unwrap(), non_first_arg_src).unwrap();
-  let errs_nfa = check_program(nfa_path.to_str().unwrap(), non_first_arg_src, &ast_nfa)
-    .expect_err("ADL must never inspect arg1");
-  assert!(
-    errs_nfa.iter().any(|e| e.error_code == E0203_UNDEFINED_SYMBOL),
-    "expected E0203 when arg0 is f64, got: {errs_nfa:?}"
-  );
+    let nfa_path = dir.join("nfa.gob");
+    fs::write(&nfa_path, non_first_arg_src).expect("write nfa.gob");
+    let ast_nfa = parse_source(nfa_path.to_str().unwrap(), non_first_arg_src).unwrap();
+    let errs_nfa = check_program(nfa_path.to_str().unwrap(), non_first_arg_src, &ast_nfa)
+        .expect_err("ADL must never inspect arg1");
+    assert!(
+        errs_nfa
+            .iter()
+            .any(|e| e.error_code == E0203_UNDEFINED_SYMBOL),
+        "expected E0203 when arg0 is f64, got: {errs_nfa:?}"
+    );
 
-  // Public fn in defining module whose first param doesn't match `arg0` gives candidate hint.
-  let bad_first_param_src = r#"
+    // Public fn in defining module whose first param doesn't match `arg0` gives candidate hint.
+    let bad_first_param_src = r#"
 use math::vec3::Vec3;
 fn main() {
   let _ = Vec3(1.0, 2.0, 3.0).from_scalar();
 }
 "#;
-  let bfp_path = dir.join("bfp.gob");
-  fs::write(&bfp_path, bad_first_param_src).expect("write bfp.gob");
-  let ast_bfp = parse_source(bfp_path.to_str().unwrap(), bad_first_param_src).unwrap();
-  let errs_bfp = check_program(bfp_path.to_str().unwrap(), bad_first_param_src, &ast_bfp)
-    .expect_err("from_scalar(f64) must not match arg0: Vec3");
-  assert!(
-    errs_bfp.iter().any(|e| {
-      e.error_code == E0202_TYPE_MISMATCH
-        && e.hint.as_deref().unwrap_or("").contains("math::vec3.from_scalar")
-    }),
-    "expected E0202 with candidate hint for mismatched first param, got: {errs_bfp:?}"
-  );
+    let bfp_path = dir.join("bfp.gob");
+    fs::write(&bfp_path, bad_first_param_src).expect("write bfp.gob");
+    let ast_bfp = parse_source(bfp_path.to_str().unwrap(), bad_first_param_src).unwrap();
+    let errs_bfp = check_program(bfp_path.to_str().unwrap(), bad_first_param_src, &ast_bfp)
+        .expect_err("from_scalar(f64) must not match arg0: Vec3");
+    assert!(
+        errs_bfp.iter().any(|e| {
+            e.error_code == E0202_TYPE_MISMATCH
+                && e.hint
+                    .as_deref()
+                    .unwrap_or("")
+                    .contains("math::vec3.from_scalar")
+        }),
+        "expected E0202 with candidate hint for mismatched first param, got: {errs_bfp:?}"
+    );
 
-  let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn e2e_lexical_and_prelude_precedence_with_staged_adl_fallback() {
-  let dir = fresh_temp_dir("adl_precedence");
-  let math_dir = dir.join("math");
-  fs::create_dir_all(&math_dir).expect("create math dir");
+    let dir = fresh_temp_dir("adl_precedence");
+    let math_dir = dir.join("math");
+    fs::create_dir_all(&math_dir).expect("create math dir");
 
-  fs::write(
-    math_dir.join("vec3.gob"),
-    r#"
+    fs::write(
+        math_dir.join("vec3.gob"),
+        r#"
 pub type Vec3 = (x: f64, y: f64, z: f64) derive(Eq, Show);
 
 pub fn scale(v: Vec3, s: f64) -> Vec3 {
@@ -466,10 +489,10 @@ pub fn shift(v: Vec3, dx: f64) -> Vec3 {
   Vec3(v.x + dx, v.y, v.z)
 }
 "#,
-  )
-  .expect("write vec3.gob");
+    )
+    .expect("write vec3.gob");
 
-  let main_src = r#"
+    let main_src = r#"
 use math::vec3::Vec3;
 use std::testing::{assert, assert_eq};
 
@@ -521,99 +544,110 @@ fn main() with(Console) {
   Console::println("prec-ok:{v}:{b}:{v_pushed}:{rev_sum}");
 }
 "#;
-  let main_path = dir.join("main.gob");
-  fs::write(&main_path, main_src).expect("write main.gob");
+    let main_path = dir.join("main.gob");
+    fs::write(&main_path, main_src).expect("write main.gob");
 
-  let output = run_file_on_wasi_and_native(&main_path);
-  assert_eq!(
-    output,
-    "prec-ok:Vec3(x: 107.0, y: 4.0, z: 6.0):LocalBox(n: 30):[1, 2, 3, 9]:28"
-  );
-  let _ = fs::remove_dir_all(&dir);
+    let output = run_file_on_wasi_and_native(&main_path);
+    assert_eq!(
+        output,
+        "prec-ok:Vec3(x: 107.0, y: 4.0, z: 6.0):LocalBox(n: 30):[1, 2, 3, 9]:28"
+    );
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn typeck_enforces_adl_non_triggers_and_ambiguity_diagnostics() {
-  // 1. Untyped empty list literal `[]` MUST NOT trigger ADL (`push([], 1)` and `[].push(1)` and `let xs = []; xs.push(1)`).
-  for bad_empty in [
-    "fn f() -> Vec[i64] { push([], 1) }",
-    "fn f() -> Vec[i64] { [].push(1) }",
-    "fn f() -> Vec[i64] { let xs = []; xs.push(1) }",
-  ] {
-    let ast = parse_source("empty_adl.gob", bad_empty).unwrap();
-    let errs = check_program("empty_adl.gob", bad_empty, &ast)
-      .expect_err(&format!("untyped `[]` must not trigger ADL: {bad_empty}"));
-    assert!(
-      errs.iter().any(|e| {
-        e.error_code == E0203_UNDEFINED_SYMBOL
-          && e.hint.as_deref().unwrap_or("").contains("vec::push")
-      }),
-      "expected E0203 with vec::push hint for `{bad_empty}`, got: {errs:?}"
-    );
-  }
+    // 1. Untyped empty list literal `[]` MUST NOT trigger ADL (`push([], 1)` and `[].push(1)` and `let xs = []; xs.push(1)`).
+    for bad_empty in [
+        "fn f() -> Vec[i64] { push([], 1) }",
+        "fn f() -> Vec[i64] { [].push(1) }",
+        "fn f() -> Vec[i64] { let xs = []; xs.push(1) }",
+    ] {
+        let ast = parse_source("empty_adl.gob", bad_empty).unwrap();
+        let errs = check_program("empty_adl.gob", bad_empty, &ast)
+            .expect_err(&format!("untyped `[]` must not trigger ADL: {bad_empty}"));
+        assert!(
+            errs.iter().any(|e| {
+                e.error_code == E0203_UNDEFINED_SYMBOL
+                    && e.hint.as_deref().unwrap_or("").contains("vec::push")
+            }),
+            "expected E0203 with vec::push hint for `{bad_empty}`, got: {errs:?}"
+        );
+    }
 
-  // Meanwhile `vec.push([], 1)` and typed `let xs: Vec[i64] = []; xs.push(1)` MUST succeed.
-  for good_empty in [
-    "fn f() -> Vec[i64] { vec::push([], 1) }",
-    "fn f() -> Vec[i64] { let xs: Vec[i64] = []; xs.push(1) }",
-  ] {
-    let ast = parse_source("good_empty.gob", good_empty).unwrap();
-    check_program("good_empty.gob", good_empty, &ast)
-      .unwrap_or_else(|d| panic!("expected ok for `{good_empty}`: {}", format_diagnostics_json(&d)));
-  }
+    // Meanwhile `vec.push([], 1)` and typed `let xs: Vec[i64] = []; xs.push(1)` MUST succeed.
+    for good_empty in [
+        "fn f() -> Vec[i64] { vec::push([], 1) }",
+        "fn f() -> Vec[i64] { let xs: Vec[i64] = []; xs.push(1) }",
+    ] {
+        let ast = parse_source("good_empty.gob", good_empty).unwrap();
+        check_program("good_empty.gob", good_empty, &ast).unwrap_or_else(|d| {
+            panic!(
+                "expected ok for `{good_empty}`: {}",
+                format_diagnostics_json(&d)
+            )
+        });
+    }
 
-  // 2. Unconstrained generic `[T]` MUST NOT trigger ADL.
-  let bad_generic = r#"
+    // 2. Unconstrained generic `[T]` MUST NOT trigger ADL.
+    let bad_generic = r#"
 fn helper[T](x: T) -> T {
   x.reverse()
 }
 "#;
-  let ast_g = parse_source("gen_adl.gob", bad_generic).unwrap();
-  let errs_g = check_program("gen_adl.gob", bad_generic, &ast_g)
-    .expect_err("generic T must not trigger ADL");
-  assert!(
-    errs_g.iter().any(|e| {
-      e.error_code == E0203_UNDEFINED_SYMBOL
-        && e.hint.as_deref().unwrap_or("").contains("generic type parameter")
-    }),
-    "expected E0203 with generic T non-trigger hint, got: {errs_g:?}"
-  );
+    let ast_g = parse_source("gen_adl.gob", bad_generic).unwrap();
+    let errs_g = check_program("gen_adl.gob", bad_generic, &ast_g)
+        .expect_err("generic T must not trigger ADL");
+    assert!(
+        errs_g.iter().any(|e| {
+            e.error_code == E0203_UNDEFINED_SYMBOL
+                && e.hint
+                    .as_deref()
+                    .unwrap_or("")
+                    .contains("generic type parameter")
+        }),
+        "expected E0203 with generic T non-trigger hint, got: {errs_g:?}"
+    );
 
-  // 3. Generic `Vec[T]` without `Eq` bound calling `xs.dedup()` still enforces closed trait bound `E0303`.
-  let bad_vec_bound = r#"
+    // 3. Generic `Vec[T]` without `Eq` bound calling `xs.dedup()` still enforces closed trait bound `E0303`.
+    let bad_vec_bound = r#"
 fn helper[T](xs: Vec[T]) -> Vec[T] {
   xs.dedup()
 }
 "#;
-  let ast_vb = parse_source("gen_vec_bound.gob", bad_vec_bound).unwrap();
-  let errs_vb = check_program("gen_vec_bound.gob", bad_vec_bound, &ast_vb)
-    .expect_err("Vec[T].dedup() without T: Eq must fail E0303");
-  assert!(
-    errs_vb.iter().any(|e| e.error_code == E0303_UNSATISFIED_TRAIT_BOUND),
-    "expected E0303_UNSATISFIED_TRAIT_BOUND, got: {errs_vb:?}"
-  );
+    let ast_vb = parse_source("gen_vec_bound.gob", bad_vec_bound).unwrap();
+    let errs_vb = check_program("gen_vec_bound.gob", bad_vec_bound, &ast_vb)
+        .expect_err("Vec[T].dedup() without T: Eq must fail E0303");
+    assert!(
+        errs_vb
+            .iter()
+            .any(|e| e.error_code == E0303_UNSATISFIED_TRAIT_BOUND),
+        "expected E0303_UNSATISFIED_TRAIT_BOUND, got: {errs_vb:?}"
+    );
 
-  // 4. Constructors (`new`, `repeat`, `with_capacity`, `from_array`) must NOT trigger ADL on `Vec[i64]`.
-  let bad_ctor_adl = r#"
+    // 4. Constructors (`new`, `repeat`, `with_capacity`, `from_array`) must NOT trigger ADL on `Vec[i64]`.
+    let bad_ctor_adl = r#"
 fn f(xs: Vec[i64]) -> Vec[Vec[i64]] {
   xs.repeat(3usize)
 }
 "#;
-  let ast_ca = parse_source("ctor_adl.gob", bad_ctor_adl).unwrap();
-  let errs_ca = check_program("ctor_adl.gob", bad_ctor_adl, &ast_ca)
-    .expect_err("vec::repeat constructor must not trigger ADL");
-  assert!(
-    errs_ca.iter().any(|e| e.error_code == E0203_UNDEFINED_SYMBOL),
-    "expected E0203 for constructor non-ADL, got: {errs_ca:?}"
-  );
+    let ast_ca = parse_source("ctor_adl.gob", bad_ctor_adl).unwrap();
+    let errs_ca = check_program("ctor_adl.gob", bad_ctor_adl, &ast_ca)
+        .expect_err("vec::repeat constructor must not trigger ADL");
+    assert!(
+        errs_ca
+            .iter()
+            .any(|e| e.error_code == E0203_UNDEFINED_SYMBOL),
+        "expected E0203 for constructor non-ADL, got: {errs_ca:?}"
+    );
 
-  // 5. Intra-module ambiguity diagnostic suggests `Mod.f(...)`.
-  let dir = fresh_temp_dir("adl_ambig");
-  let math_dir = dir.join("math");
-  fs::create_dir_all(&math_dir).expect("create math dir");
-  fs::write(
-    math_dir.join("ambig.gob"),
-    r#"
+    // 5. Intra-module ambiguity diagnostic suggests `Mod.f(...)`.
+    let dir = fresh_temp_dir("adl_ambig");
+    let math_dir = dir.join("math");
+    fs::create_dir_all(&math_dir).expect("create math dir");
+    fs::write(
+        math_dir.join("ambig.gob"),
+        r#"
 pub type Token = (id: i64) derive(Eq, Show);
 
 pub fn process(t: Token) -> i64 {
@@ -625,28 +659,31 @@ pub fn process[T](x: T) -> i64 {
   0
 }
 "#,
-  )
-  .expect("write ambig.gob");
+    )
+    .expect("write ambig.gob");
 
-  let ambig_main = r#"
+    let ambig_main = r#"
 use math::ambig::Token;
 fn main() {
   let _ = Token(7).process();
 }
 "#;
-  let ambig_path = dir.join("main.gob");
-  fs::write(&ambig_path, ambig_main).expect("write main.gob");
-  let ast_am = parse_source(ambig_path.to_str().unwrap(), ambig_main).unwrap();
-  let errs_am = check_program(ambig_path.to_str().unwrap(), ambig_main, &ast_am)
-    .expect_err("ambiguous ADL candidates must fail");
-  assert!(
-    errs_am.iter().any(|e| {
-      e.error_code == E0202_TYPE_MISMATCH
-        && e.message.contains("ambiguous")
-        && e.hint.as_deref().unwrap_or("").contains("math::ambig.process")
-    }),
-    "expected ambiguity E0202 suggesting math::ambig.process, got: {errs_am:?}"
-  );
+    let ambig_path = dir.join("main.gob");
+    fs::write(&ambig_path, ambig_main).expect("write main.gob");
+    let ast_am = parse_source(ambig_path.to_str().unwrap(), ambig_main).unwrap();
+    let errs_am = check_program(ambig_path.to_str().unwrap(), ambig_main, &ast_am)
+        .expect_err("ambiguous ADL candidates must fail");
+    assert!(
+        errs_am.iter().any(|e| {
+            e.error_code == E0202_TYPE_MISMATCH
+                && e.message.contains("ambiguous")
+                && e.hint
+                    .as_deref()
+                    .unwrap_or("")
+                    .contains("math::ambig.process")
+        }),
+        "expected ambiguity E0202 suggesting math::ambig.process, got: {errs_am:?}"
+    );
 
-  let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir);
 }

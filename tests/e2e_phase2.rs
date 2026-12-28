@@ -1,10 +1,12 @@
 use std::fmt;
 
-use gobln::{IrModule, check_program, emit_wasm, format_diagnostics_json, lower_program, parse_source};
+use gobln::{
+    IrModule, check_program, emit_wasm, format_diagnostics_json, lower_program, parse_source,
+};
 use gobln_ir::IrInst;
 use gobln_syntax::diagnostic::{
-  E0106_INVALID_GUARD_CONTEXT, E0109_FORBIDDEN_CONSTRUCT, E0111_NON_CANONICAL_UNIT_PARAM, E0203_UNDEFINED_SYMBOL,
-  E0205_NON_EXHAUSTIVE_MATCH, E0208_INVALID_OPERATION,
+    E0106_INVALID_GUARD_CONTEXT, E0109_FORBIDDEN_CONSTRUCT, E0111_NON_CANONICAL_UNIT_PARAM,
+    E0203_UNDEFINED_SYMBOL, E0205_NON_EXHAUSTIVE_MATCH, E0208_INVALID_OPERATION,
 };
 use wasmtime::{Caller, Engine, Linker, Module, Store};
 
@@ -12,92 +14,107 @@ use wasmtime::{Caller, Engine, Linker, Module, Store};
 struct ProcExit(i32);
 
 impl fmt::Display for ProcExit {
-  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-    write!(f, "proc_exit({})", self.0)
-  }
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "proc_exit({})", self.0)
+    }
 }
 
 impl std::error::Error for ProcExit {}
 
 struct RunStats {
-  exit_code: i32,
-  alloc_count: i32,
-  live_allocs: i32,
-  ir: IrModule,
-  #[allow(dead_code)]
-  wasm_bytes: Vec<u8>,
+    exit_code: i32,
+    alloc_count: i32,
+    live_allocs: i32,
+    ir: IrModule,
+    #[allow(dead_code)]
+    wasm_bytes: Vec<u8>,
 }
 
 fn compile_and_run_with_telemetry(source: &str) -> RunStats {
-  let ast =
-    parse_source("phase2.gob", source).unwrap_or_else(|diags| panic!("parse failed:\n{}", format_diagnostics_json(&diags)));
-  let typed = check_program("phase2.gob", source, &ast)
-    .unwrap_or_else(|diags| panic!("typeck failed:\n{}", format_diagnostics_json(&diags)));
-  let ir = lower_program(&typed);
-  let wasm_bytes = emit_wasm(&ir);
+    let ast = parse_source("phase2.gob", source)
+        .unwrap_or_else(|diags| panic!("parse failed:\n{}", format_diagnostics_json(&diags)));
+    let typed = check_program("phase2.gob", source, &ast)
+        .unwrap_or_else(|diags| panic!("typeck failed:\n{}", format_diagnostics_json(&diags)));
+    let ir = lower_program(&typed);
+    let wasm_bytes = emit_wasm(&ir);
 
-  wasmparser::Validator::new()
-    .validate_all(&wasm_bytes)
-    .expect("emitted .wasm binary must pass wasmparser validation");
+    wasmparser::Validator::new()
+        .validate_all(&wasm_bytes)
+        .expect("emitted .wasm binary must pass wasmparser validation");
 
-  let engine = Engine::default();
-  let module = Module::new(&engine, &wasm_bytes).expect("wasmtime must load module");
-  let mut linker = Linker::new(&engine);
-  linker
-    .func_wrap(
-      "wasi_snapshot_preview1",
-      "proc_exit",
-      |_caller: Caller<'_, ()>, code: i32| -> Result<(), wasmtime::Error> { Err(wasmtime::Error::new(ProcExit(code))) },
-    )
-    .expect("register proc_exit");
-  linker
-    .func_wrap(
-      "wasi_snapshot_preview1",
-      "fd_write",
-      |_caller: Caller<'_, ()>, _fd: i32, _iovs: i32, _iovs_len: i32, _nwritten: i32| -> i32 { 0 },
-    )
-    .expect("register fd_write");
+    let engine = Engine::default();
+    let module = Module::new(&engine, &wasm_bytes).expect("wasmtime must load module");
+    let mut linker = Linker::new(&engine);
+    linker
+        .func_wrap(
+            "wasi_snapshot_preview1",
+            "proc_exit",
+            |_caller: Caller<'_, ()>, code: i32| -> Result<(), wasmtime::Error> {
+                Err(wasmtime::Error::new(ProcExit(code)))
+            },
+        )
+        .expect("register proc_exit");
+    linker
+        .func_wrap(
+            "wasi_snapshot_preview1",
+            "fd_write",
+            |_caller: Caller<'_, ()>,
+             _fd: i32,
+             _iovs: i32,
+             _iovs_len: i32,
+             _nwritten: i32|
+             -> i32 { 0 },
+        )
+        .expect("register fd_write");
 
-  let mut store = Store::new(&engine, ());
-  let instance = linker.instantiate(&mut store, &module).expect("instantiate Wasm module");
-  let start = instance.get_typed_func::<(), ()>(&mut store, "_start").expect("_start export");
-  let get_alloc_count = instance
-    .get_typed_func::<(), i32>(&mut store, "__gob_alloc_count")
-    .expect("__gob_alloc_count export");
-  let get_live_allocs = instance
-    .get_typed_func::<(), i32>(&mut store, "__gob_live_allocs")
-    .expect("__gob_live_allocs export");
+    let mut store = Store::new(&engine, ());
+    let instance = linker
+        .instantiate(&mut store, &module)
+        .expect("instantiate Wasm module");
+    let start = instance
+        .get_typed_func::<(), ()>(&mut store, "_start")
+        .expect("_start export");
+    let get_alloc_count = instance
+        .get_typed_func::<(), i32>(&mut store, "__gob_alloc_count")
+        .expect("__gob_alloc_count export");
+    let get_live_allocs = instance
+        .get_typed_func::<(), i32>(&mut store, "__gob_live_allocs")
+        .expect("__gob_live_allocs export");
 
-  let exit_code = match start.call(&mut store, ()) {
-    Ok(()) => 0,
-    Err(err) => match err.downcast_ref::<ProcExit>() {
-      Some(ProcExit(code)) => *code,
-      None => panic!("wasmtime trapped unexpectedly: {err:?}"),
-    },
-  };
+    let exit_code = match start.call(&mut store, ()) {
+        Ok(()) => 0,
+        Err(err) => match err.downcast_ref::<ProcExit>() {
+            Some(ProcExit(code)) => *code,
+            None => panic!("wasmtime trapped unexpectedly: {err:?}"),
+        },
+    };
 
-  let alloc_count = get_alloc_count.call(&mut store, ()).expect("read alloc_count");
-  let live_allocs = get_live_allocs.call(&mut store, ()).expect("read live_allocs");
+    let alloc_count = get_alloc_count
+        .call(&mut store, ())
+        .expect("read alloc_count");
+    let live_allocs = get_live_allocs
+        .call(&mut store, ())
+        .expect("read live_allocs");
 
-  RunStats {
-    exit_code,
-    alloc_count,
-    live_allocs,
-    ir,
-    wasm_bytes,
-  }
+    RunStats {
+        exit_code,
+        alloc_count,
+        live_allocs,
+        ir,
+        wasm_bytes,
+    }
 }
 
 #[test]
 fn e2e_embedded_stdlib_and_reachability_dce() {
-  let tmp = std::env::temp_dir().join(format!("gobln_phase2_dce_{}", std::process::id()));
-  let _ = std::fs::remove_dir_all(&tmp);
-  std::fs::create_dir_all(&tmp).expect("create temp dir");
-  let fixture_path = tmp.join("dce_fixture.gob");
-  let main_path = tmp.join("main.gob");
-  std::fs::write(
-    &fixture_path,
-    r#"
+    let tmp = std::env::temp_dir().join(format!("gobln_phase2_dce_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).expect("create temp dir");
+    let fixture_path = tmp.join("dce_fixture.gob");
+    let main_path = tmp.join("main.gob");
+    std::fs::write(
+        &fixture_path,
+        r#"
 fn fixture_used(rows: usize, cols: usize) -> usize {
   rows * cols
 }
@@ -110,9 +127,9 @@ fn fixture_unused_internal(x: i64) -> i64 {
   x * x + 1
 }
 "#,
-  )
-  .expect("write fixture");
-  let src = r#"#!/usr/bin/env -S gob run
+    )
+    .expect("write fixture");
+    let src = r#"#!/usr/bin/env -S gob run
     use std::math::{gcd};
     use std::collections::grid::{self, Grid};
     use std::string::{trim};
@@ -134,95 +151,131 @@ fn fixture_unused_internal(x: i64) -> i64 {
       assert(s1 + s2 + s3 == 21);
     }
   "#;
-  std::fs::write(&main_path, src).expect("write main");
+    std::fs::write(&main_path, src).expect("write main");
 
-  let ast = gobln_syntax::parse_source(main_path.to_str().unwrap(), src).expect("parse ok");
-  let typed = gobln_typeck::check_program(main_path.to_str().unwrap(), src, &ast).expect("typeck ok");
-  let ir = gobln_ir::lower_program(&typed);
-  let wasm_bytes = gobln_wasm::emit_wasm(&ir);
-  let engine = Engine::default();
-  let module = Module::new(&engine, &wasm_bytes).expect("valid Wasm module");
-  let mut linker = Linker::new(&engine);
-  linker
-    .func_wrap(
-      "wasi_snapshot_preview1",
-      "proc_exit",
-      |_caller: Caller<'_, ()>, code: i32| -> Result<(), wasmtime::Error> { Err(ProcExit(code).into()) },
-    )
-    .expect("register proc_exit");
-  linker
-    .func_wrap(
-      "wasi_snapshot_preview1",
-      "fd_write",
-      |_caller: Caller<'_, ()>, _fd: i32, _iovs: i32, _iovs_len: i32, _nwritten: i32| -> i32 { 0 },
-    )
-    .expect("register fd_write");
-  let mut store = Store::new(&engine, ());
-  let instance = linker.instantiate(&mut store, &module).expect("instantiate Wasm module");
-  let start = instance.get_typed_func::<(), ()>(&mut store, "_start").expect("_start export");
-  let exit_code = match start.call(&mut store, ()) {
-    Ok(()) => 0,
-    Err(err) => match err.downcast_ref::<ProcExit>() {
-      Some(ProcExit(code)) => *code,
-      None => panic!("wasmtime trapped unexpectedly: {err:?}"),
-    },
-  };
-  let _ = std::fs::remove_dir_all(&tmp);
-  assert_eq!(exit_code, 0);
+    let ast = gobln_syntax::parse_source(main_path.to_str().unwrap(), src).expect("parse ok");
+    let typed =
+        gobln_typeck::check_program(main_path.to_str().unwrap(), src, &ast).expect("typeck ok");
+    let ir = gobln_ir::lower_program(&typed);
+    let wasm_bytes = gobln_wasm::emit_wasm(&ir);
+    let engine = Engine::default();
+    let module = Module::new(&engine, &wasm_bytes).expect("valid Wasm module");
+    let mut linker = Linker::new(&engine);
+    linker
+        .func_wrap(
+            "wasi_snapshot_preview1",
+            "proc_exit",
+            |_caller: Caller<'_, ()>, code: i32| -> Result<(), wasmtime::Error> {
+                Err(ProcExit(code).into())
+            },
+        )
+        .expect("register proc_exit");
+    linker
+        .func_wrap(
+            "wasi_snapshot_preview1",
+            "fd_write",
+            |_caller: Caller<'_, ()>,
+             _fd: i32,
+             _iovs: i32,
+             _iovs_len: i32,
+             _nwritten: i32|
+             -> i32 { 0 },
+        )
+        .expect("register fd_write");
+    let mut store = Store::new(&engine, ());
+    let instance = linker
+        .instantiate(&mut store, &module)
+        .expect("instantiate Wasm module");
+    let start = instance
+        .get_typed_func::<(), ()>(&mut store, "_start")
+        .expect("_start export");
+    let exit_code = match start.call(&mut store, ()) {
+        Ok(()) => 0,
+        Err(err) => match err.downcast_ref::<ProcExit>() {
+            Some(ProcExit(code)) => *code,
+            None => panic!("wasmtime trapped unexpectedly: {err:?}"),
+        },
+    };
+    let _ = std::fs::remove_dir_all(&tmp);
+    assert_eq!(exit_code, 0);
 
-  // Verify reachability DCE directly (with pre-RC inlining disabled so tiny called helpers stay distinct)
-  // AND verify the full optimized pipeline (where those tiny helpers may be inlined into `main`).
-  let mut ir_no_inline = gobln_ir::lower_program_raw(&typed);
-  gobln_ir::optimize_pre_rc(
-    &mut ir_no_inline,
-    &gobln_ir::OptOptions {
-      inline: false,
-      ..gobln_ir::OptOptions::default()
-    },
-  );
-  gobln_ir::infer_borrows(&mut ir_no_inline);
-  gobln_ir::insert_reference_counting(&mut ir_no_inline);
-  gobln_ir::eliminate_dead_code(&mut ir_no_inline, false);
-  let no_inline_names: Vec<&str> = ir_no_inline.functions.iter().map(|f| f.name.as_str()).collect();
-  assert!(no_inline_names.contains(&"main"));
-  assert!(no_inline_names.contains(&"gcd"));
-  assert!(
-    no_inline_names.iter().any(|n| n.contains("in_bounds")),
-    "expected grid::in_bounds to survive no-inline DCE, got: {no_inline_names:?}"
-  );
-  assert!(no_inline_names.contains(&"trim"));
-  assert!(no_inline_names.contains(&"fixture_used"));
-  assert!(!no_inline_names.contains(&"dead_local_helper"), "dead local fn must be pruned");
-  assert!(!no_inline_names.contains(&"unused_stdlib_helper"), "unused stdlib fn must be pruned");
-  assert!(
-    !no_inline_names.iter().any(|n| n.contains("fixture_unused_imported")),
-    "unused imported fn must be pruned"
-  );
-  assert!(
-    !no_inline_names.iter().any(|n| n.contains("fixture_unused_internal")),
-    "unused internal module fn must be pruned"
-  );
+    // Verify reachability DCE directly (with pre-RC inlining disabled so tiny called helpers stay distinct)
+    // AND verify the full optimized pipeline (where those tiny helpers may be inlined into `main`).
+    let mut ir_no_inline = gobln_ir::lower_program_raw(&typed);
+    gobln_ir::optimize_pre_rc(
+        &mut ir_no_inline,
+        &gobln_ir::OptOptions {
+            inline: false,
+            ..gobln_ir::OptOptions::default()
+        },
+    );
+    gobln_ir::infer_borrows(&mut ir_no_inline);
+    gobln_ir::insert_reference_counting(&mut ir_no_inline);
+    gobln_ir::eliminate_dead_code(&mut ir_no_inline, false);
+    let no_inline_names: Vec<&str> = ir_no_inline
+        .functions
+        .iter()
+        .map(|f| f.name.as_str())
+        .collect();
+    assert!(no_inline_names.contains(&"main"));
+    assert!(no_inline_names.contains(&"gcd"));
+    assert!(
+        no_inline_names.iter().any(|n| n.contains("in_bounds")),
+        "expected grid::in_bounds to survive no-inline DCE, got: {no_inline_names:?}"
+    );
+    assert!(no_inline_names.contains(&"trim"));
+    assert!(no_inline_names.contains(&"fixture_used"));
+    assert!(
+        !no_inline_names.contains(&"dead_local_helper"),
+        "dead local fn must be pruned"
+    );
+    assert!(
+        !no_inline_names.contains(&"unused_stdlib_helper"),
+        "unused stdlib fn must be pruned"
+    );
+    assert!(
+        !no_inline_names
+            .iter()
+            .any(|n| n.contains("fixture_unused_imported")),
+        "unused imported fn must be pruned"
+    );
+    assert!(
+        !no_inline_names
+            .iter()
+            .any(|n| n.contains("fixture_unused_internal")),
+        "unused internal module fn must be pruned"
+    );
 
-  // Reachability DCE MUST also prune unused stdlib/imported/local functions in the full optimized pipeline.
-  let fn_names: Vec<&str> = ir.functions.iter().map(|f| f.name.as_str()).collect();
-  assert!(fn_names.contains(&"main"));
-  assert!(!fn_names.contains(&"dead_local_helper"), "dead local fn must be pruned");
-  assert!(!fn_names.contains(&"unused_stdlib_helper"), "unused stdlib fn must be pruned");
-  assert!(
-    !fn_names.iter().any(|n| n.contains("fixture_unused_imported")),
-    "unused imported fn must be pruned"
-  );
-  assert!(
-    !fn_names.iter().any(|n| n.contains("fixture_unused_internal")),
-    "unused internal module fn must be pruned"
-  );
-  assert!(!wasm_bytes.is_empty());
+    // Reachability DCE MUST also prune unused stdlib/imported/local functions in the full optimized pipeline.
+    let fn_names: Vec<&str> = ir.functions.iter().map(|f| f.name.as_str()).collect();
+    assert!(fn_names.contains(&"main"));
+    assert!(
+        !fn_names.contains(&"dead_local_helper"),
+        "dead local fn must be pruned"
+    );
+    assert!(
+        !fn_names.contains(&"unused_stdlib_helper"),
+        "unused stdlib fn must be pruned"
+    );
+    assert!(
+        !fn_names
+            .iter()
+            .any(|n| n.contains("fixture_unused_imported")),
+        "unused imported fn must be pruned"
+    );
+    assert!(
+        !fn_names
+            .iter()
+            .any(|n| n.contains("fixture_unused_internal")),
+        "unused internal module fn must be pruned"
+    );
+    assert!(!wasm_bytes.is_empty());
 }
 
 #[test]
 fn e2e_inline_array_zero_heap_allocations_and_conversions() {
-  // Pure inline Array[i64, 4] operations MUST perform ZERO heap allocations!
-  let zero_heap_src = r#"
+    // Pure inline Array[i64, 4] operations MUST perform ZERO heap allocations!
+    let zero_heap_src = r#"
     use std::testing::assert;
 
     fn dot4(a: Array[i64, 4], b: Array[i64, 4]) -> i64 {
@@ -243,16 +296,16 @@ fn e2e_inline_array_zero_heap_allocations_and_conversions() {
       assert(dot4(a, b) + array::get(a, idx) == 71);
     }
   "#;
-  let zero_stats = compile_and_run_with_telemetry(zero_heap_src);
-  assert_eq!(zero_stats.exit_code, 0);
-  assert_eq!(
-    zero_stats.alloc_count, 0,
-    "inline Array[T, N] must perform ZERO heap allocations"
-  );
-  assert_eq!(zero_stats.live_allocs, 0);
+    let zero_stats = compile_and_run_with_telemetry(zero_heap_src);
+    assert_eq!(zero_stats.exit_code, 0);
+    assert_eq!(
+        zero_stats.alloc_count, 0,
+        "inline Array[T, N] must perform ZERO heap allocations"
+    );
+    assert_eq!(zero_stats.live_allocs, 0);
 
-  // Bidirectional vec.from_array and checked array.from_vec[N] -> Option[Array[T, N]]
-  let conv_src = r#"
+    // Bidirectional vec.from_array and checked array.from_vec[N] -> Option[Array[T, N]]
+    let conv_src = r#"
     use std::testing::assert;
 
     fn main() {
@@ -270,15 +323,15 @@ fn e2e_inline_array_zero_heap_allocations_and_conversions() {
       assert(ok + mismatch == 37);
     }
   "#;
-  let conv_stats = compile_and_run_with_telemetry(conv_src);
-  assert_eq!(conv_stats.exit_code, 0);
+    let conv_stats = compile_and_run_with_telemetry(conv_src);
+    assert_eq!(conv_stats.exit_code, 0);
 }
 
 #[test]
 fn e2e_fbip_vec_in_place_reuse_vs_cow_and_deterministic_free() {
-  // 1. Unique chain: [1, 2, 3].(vec.push)(4).(vec.push)(5).(vec.set)(0, 10)
-  // Must execute in-place with NO RcInc and free deterministically (live_allocs == 0)!
-  let unique_src = r#"
+    // 1. Unique chain: [1, 2, 3].(vec.push)(4).(vec.push)(5).(vec.set)(0, 10)
+    // Must execute in-place with NO RcInc and free deterministically (live_allocs == 0)!
+    let unique_src = r#"
     use std::testing::assert;
 
     fn main() {
@@ -303,15 +356,15 @@ fn e2e_fbip_vec_in_place_reuse_vs_cow_and_deterministic_free() {
       assert(head + p + (len(v2) as i64) + oob == 20);
     }
   "#;
-  let ustats = compile_and_run_with_telemetry(unique_src);
-  assert_eq!(ustats.exit_code, 0);
-  assert_eq!(
-    ustats.live_allocs, 0,
-    "all heap allocations must be deterministically freed before main exits"
-  );
+    let ustats = compile_and_run_with_telemetry(unique_src);
+    assert_eq!(ustats.exit_code, 0);
+    assert_eq!(
+        ustats.live_allocs, 0,
+        "all heap allocations must be deterministically freed before main exits"
+    );
 
-  // 2. Shared Vec CoW: mutating v1 into v2 while v1 is still live MUST preserve v1 untouched!
-  let cow_src = r#"
+    // 2. Shared Vec CoW: mutating v1 into v2 while v1 is still live MUST preserve v1 untouched!
+    let cow_src = r#"
     use std::testing::assert;
 
     fn main() {
@@ -330,13 +383,13 @@ fn e2e_fbip_vec_in_place_reuse_vs_cow_and_deterministic_free() {
       assert(a + (len(v1) as i64) + b + (len(v3) as i64) == 116);
     }
   "#;
-  let cow_stats = compile_and_run_with_telemetry(cow_src);
-  assert_eq!(cow_stats.exit_code, 0);
-  assert_eq!(cow_stats.live_allocs, 0);
+    let cow_stats = compile_and_run_with_telemetry(cow_src);
+    assert_eq!(cow_stats.exit_code, 0);
+    assert_eq!(cow_stats.live_allocs, 0);
 
-  // 3. Direct proof of FBIP in-place reuse: 5 consecutive `vec.set` updates on a unique `Vec`
-  //    MUST perform ONLY the initial 2 allocations (header + data buffer) with ZERO CoW copies!
-  let inplace_set_src = r#"
+    // 3. Direct proof of FBIP in-place reuse: 5 consecutive `vec.set` updates on a unique `Vec`
+    //    MUST perform ONLY the initial 2 allocations (header + data buffer) with ZERO CoW copies!
+    let inplace_set_src = r#"
     use std::testing::assert;
 
     fn main() {
@@ -349,18 +402,18 @@ fn e2e_fbip_vec_in_place_reuse_vs_cow_and_deterministic_free() {
       assert(fold(v, 0, |acc, x| acc + x) == 101);
     }
   "#;
-  let ip_stats = compile_and_run_with_telemetry(inplace_set_src);
-  assert_eq!(ip_stats.exit_code, 0);
-  assert_eq!(
-    ip_stats.alloc_count, 2,
-    "5 unique vec::set mutations must reuse the exact same header + data buffer (only 2 total allocs)"
-  );
-  assert_eq!(ip_stats.live_allocs, 0);
+    let ip_stats = compile_and_run_with_telemetry(inplace_set_src);
+    assert_eq!(ip_stats.exit_code, 0);
+    assert_eq!(
+        ip_stats.alloc_count, 2,
+        "5 unique vec::set mutations must reuse the exact same header + data buffer (only 2 total allocs)"
+    );
+    assert_eq!(ip_stats.live_allocs, 0);
 }
 
 #[test]
 fn e2e_deterministic_fixed_seed_map_set_and_string_keys() {
-  let src = r#"
+    let src = r#"
     use std::collections::map::Map;
     use std::collections::set::Set;
     use std::testing::assert;
@@ -414,13 +467,13 @@ fn e2e_deterministic_fixed_seed_map_set_and_string_keys() {
       assert(m1_beta + m2_beta + order_sig + str_ok + s0 + s1 + has9 + has3 + (len(s) as i64) == 185);
     }
   "#;
-  let stats = compile_and_run_with_telemetry(src);
-  assert_eq!(stats.exit_code, 0);
+    let stats = compile_and_run_with_telemetry(src);
+    assert_eq!(stats.exit_code, 0);
 }
 
 #[test]
 fn e2e_deque_sorted_map_and_min_heap() {
-  let src = r#"
+    let src = r#"
     use std::collections::deque::Deque;
     use std::collections::heap::Heap;
     use std::collections::sorted_map::SortedMap;
@@ -470,13 +523,13 @@ fn e2e_deque_sorted_map_and_min_heap() {
       assert(fv + bv + mid + (len(d3) as i64) + sm_min + sm_10 + k1 + pk + p1 + p2 + (len(h3) as i64) == 116);
     }
   "#;
-  let stats = compile_and_run_with_telemetry(src);
-  assert_eq!(stats.exit_code, 0);
+    let stats = compile_and_run_with_telemetry(src);
+    assert_eq!(stats.exit_code, 0);
 }
 
 #[test]
 fn e2e_arena_cyclic_graph_grid_nonempty_and_bitset() {
-  let src = r#"
+    let src = r#"
     use std::collections::arena::{Arena, Id};
     use std::collections::bitset::BitSet;
     use std::collections::grid::{self, Grid};
@@ -545,14 +598,14 @@ fn e2e_arena_cyclic_graph_grid_nonempty_and_bitset() {
       assert(w_cycle + (len(a3) as i64) + g_hit + g_oob + g_dims + ne_sum + ne_none + has200 + has65 + (BitSet::count_ones(bs) as i64) == 87);
     }
   "#;
-  let stats = compile_and_run_with_telemetry(src);
-  assert_eq!(stats.exit_code, 0);
+    let stats = compile_and_run_with_telemetry(src);
+    assert_eq!(stats.exit_code, 0);
 }
 
 #[test]
 fn e2e_bounded_traversals_guard_converge_and_zero_alloc_loop_fusion() {
-  // 1. 4-stage fused pipeline over Range: ZERO heap allocations (`alloc_count == 0`)!
-  let fused_src = r#"
+    // 1. 4-stage fused pipeline over Range: ZERO heap allocations (`alloc_count == 0`)!
+    let fused_src = r#"
     use std::testing::assert;
 
     fn main() {
@@ -569,26 +622,31 @@ fn e2e_bounded_traversals_guard_converge_and_zero_alloc_loop_fusion() {
       assert(total == 84);
     }
   "#;
-  let fused_stats = compile_and_run_with_telemetry(fused_src);
-  assert_eq!(fused_stats.exit_code, 0);
-  assert_eq!(
-    fused_stats.alloc_count, 0,
-    "4-stage fused Range pipeline MUST allocate ZERO heap objects (no intermediate Vecs)"
-  );
-  // Also verify IR has zero VecNew / VecPush instructions.
-  let main_fn = fused_stats.ir.functions.iter().find(|f| f.name == "main").unwrap();
-  for bb in &main_fn.blocks {
-    for inst in &bb.insts {
-      assert!(
-        !matches!(inst, IrInst::VecNew { .. } | IrInst::VecPush { .. }),
-        "fused pipeline IR must not contain intermediate Vec allocation: {inst:?}"
-      );
+    let fused_stats = compile_and_run_with_telemetry(fused_src);
+    assert_eq!(fused_stats.exit_code, 0);
+    assert_eq!(
+        fused_stats.alloc_count, 0,
+        "4-stage fused Range pipeline MUST allocate ZERO heap objects (no intermediate Vecs)"
+    );
+    // Also verify IR has zero VecNew / VecPush instructions.
+    let main_fn = fused_stats
+        .ir
+        .functions
+        .iter()
+        .find(|f| f.name == "main")
+        .unwrap();
+    for bb in &main_fn.blocks {
+        for inst in &bb.insts {
+            assert!(
+                !matches!(inst, IrInst::VecNew { .. } | IrInst::VecPush { .. }),
+                "fused pipeline IR must not contain intermediate Vec allocation: {inst:?}"
+            );
+        }
     }
-  }
 
-  // 2. Full traversal suite: scan, each, foldb, take, drop, find, any, all, converge,
-  //    plus traversing Array[T, N], Map[K, V], and SortedMap[K, V].
-  let all_trav_src = r#"
+    // 2. Full traversal suite: scan, each, foldb, take, drop, find, any, all, converge,
+    //    plus traversing Array[T, N], Map[K, V], and SortedMap[K, V].
+    let all_trav_src = r#"
     use std::collections::map::Map;
     use std::collections::sorted_map::SortedMap;
     use std::testing::assert;
@@ -654,44 +712,44 @@ fn e2e_bounded_traversals_guard_converge_and_zero_alloc_loop_fusion() {
       assert(s_sum + early + found + has_big + all_pos + conv + m_sum + sm_sum == 94);
     }
   "#;
-  let all_stats = compile_and_run_with_telemetry(all_trav_src);
-  assert_eq!(all_stats.exit_code, 0);
+    let all_stats = compile_and_run_with_telemetry(all_trav_src);
+    assert_eq!(all_stats.exit_code, 0);
 }
 
 #[test]
 fn e2e_phase2_json_diagnostics() {
-  // 1. Static Array[T, N] out-of-bounds error
-  let oob_src = "fn f() -> i64 { let a = [1, 2, 3]; array::get(a, 5) }";
-  let ast = parse_source("oob.gob", oob_src).unwrap();
-  let diags = check_program("oob.gob", oob_src, &ast).unwrap_err();
-  assert_eq!(diags[0].error_code, E0208_INVALID_OPERATION);
-  let json = format_diagnostics_json(&diags);
-  assert!(json.contains("out of bounds"));
+    // 1. Static Array[T, N] out-of-bounds error
+    let oob_src = "fn f() -> i64 { let a = [1, 2, 3]; array::get(a, 5) }";
+    let ast = parse_source("oob.gob", oob_src).unwrap();
+    let diags = check_program("oob.gob", oob_src, &ast).unwrap_err();
+    assert_eq!(diags[0].error_code, E0208_INVALID_OPERATION);
+    let json = format_diagnostics_json(&diags);
+    assert!(json.contains("out of bounds"));
 
-  // 2. `guard` outside traversal
-  let guard_src = "fn f() -> i64 { guard true; 1 }";
-  let ast = parse_source("guard.gob", guard_src).unwrap();
-  let diags = check_program("guard.gob", guard_src, &ast).unwrap_err();
-  assert_eq!(diags[0].error_code, E0106_INVALID_GUARD_CONTEXT);
+    // 2. `guard` outside traversal
+    let guard_src = "fn f() -> i64 { guard true; 1 }";
+    let ast = parse_source("guard.gob", guard_src).unwrap();
+    let diags = check_program("guard.gob", guard_src, &ast).unwrap_err();
+    assert_eq!(diags[0].error_code, E0106_INVALID_GUARD_CONTEXT);
 
-  // 3. Removed legacy `{ a, x -> ... }` arrow lambda syntax
-  let legacy_lambda = "fn f() -> i64 { fold(0..5, 0, { a, x -> a + x }) }";
-  let diags = parse_source("legacy.gob", legacy_lambda).unwrap_err();
-  assert_eq!(diags[0].error_code, E0109_FORBIDDEN_CONSTRUCT);
+    // 3. Removed legacy `{ a, x -> ... }` arrow lambda syntax
+    let legacy_lambda = "fn f() -> i64 { fold(0..5, 0, { a, x -> a + x }) }";
+    let diags = parse_source("legacy.gob", legacy_lambda).unwrap_err();
+    assert_eq!(diags[0].error_code, E0109_FORBIDDEN_CONSTRUCT);
 
-  // 4. Non-canonical `|()| ...` lambda
-  let unit_lambda = "fn f() -> i64 { converge(1, 3, |()| Step::Stop(1)) }";
-  let diags = parse_source("unit.gob", unit_lambda).unwrap_err();
-  assert_eq!(diags[0].error_code, E0111_NON_CANONICAL_UNIT_PARAM);
+    // 4. Non-canonical `|()| ...` lambda
+    let unit_lambda = "fn f() -> i64 { converge(1, 3, |()| Step::Stop(1)) }";
+    let diags = parse_source("unit.gob", unit_lambda).unwrap_err();
+    assert_eq!(diags[0].error_code, E0111_NON_CANONICAL_UNIT_PARAM);
 
-  // 5. Unresolved embedded stdlib symbol
-  let bad_use = "use std::collections::vec::{does_not_exist}; fn main() { }";
-  let ast = parse_source("bad_use.gob", bad_use).unwrap();
-  let diags = check_program("bad_use.gob", bad_use, &ast).unwrap_err();
-  assert_eq!(diags[0].error_code, E0203_UNDEFINED_SYMBOL);
+    // 5. Unresolved embedded stdlib symbol
+    let bad_use = "use std::collections::vec::{does_not_exist}; fn main() { }";
+    let ast = parse_source("bad_use.gob", bad_use).unwrap();
+    let diags = check_program("bad_use.gob", bad_use, &ast).unwrap_err();
+    assert_eq!(diags[0].error_code, E0203_UNDEFINED_SYMBOL);
 
-  // 6. Non-exhaustive `Step` match
-  let bad_step = r#"
+    // 6. Non-exhaustive `Step` match
+    let bad_step = r#"
     fn f(s: Step[i64]) -> i64 {
       match s {
         Step::Continue(x) -> x,
@@ -699,7 +757,7 @@ fn e2e_phase2_json_diagnostics() {
     }
     fn main() { let _ = f(Step::Continue(1)); }
   "#;
-  let ast = parse_source("step.gob", bad_step).unwrap();
-  let diags = check_program("step.gob", bad_step, &ast).unwrap_err();
-  assert_eq!(diags[0].error_code, E0205_NON_EXHAUSTIVE_MATCH);
+    let ast = parse_source("step.gob", bad_step).unwrap();
+    let diags = check_program("step.gob", bad_step, &ast).unwrap_err();
+    assert_eq!(diags[0].error_code, E0205_NON_EXHAUSTIVE_MATCH);
 }

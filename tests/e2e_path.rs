@@ -9,43 +9,45 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use gobln::{check_program, parse_source};
 use gobln_doc::{extract_stdlib, render_ai_markdown};
-use gobln_syntax::diagnostic::{E0202_TYPE_MISMATCH, E0303_UNSATISFIED_TRAIT_BOUND, E0306_BUILTIN_IMPL_TARGET};
+use gobln_syntax::diagnostic::{
+    E0202_TYPE_MISMATCH, E0303_UNSATISFIED_TRAIT_BOUND, E0306_BUILTIN_IMPL_TARGET,
+};
 use gobln_syntax::stdlib::load_all_stdlib_sources;
 
 static TMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
 static GOB_BIN: OnceLock<PathBuf> = OnceLock::new();
 
 fn fresh_temp_dir(tag: &str) -> PathBuf {
-  let id = TMP_COUNTER.fetch_add(1, Ordering::SeqCst);
-  let dir = std::env::temp_dir().join(format!("gobln_path_{tag}_{}_{id}", std::process::id()));
-  let _ = fs::remove_dir_all(&dir);
-  fs::create_dir_all(&dir).expect("create temp dir");
-  dir
+    let id = TMP_COUNTER.fetch_add(1, Ordering::SeqCst);
+    let dir = std::env::temp_dir().join(format!("gobln_path_{tag}_{}_{id}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("create temp dir");
+    dir
 }
 
 fn gob_binary() -> &'static PathBuf {
-  GOB_BIN.get_or_init(|| {
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let cli_status = Command::new("cargo")
-      .args(["build", "--offline", "-p", "gobln-cli", "--bin", "gob"])
-      .current_dir(&manifest_dir)
-      .status()
-      .expect("failed to build gob binary");
-    assert!(cli_status.success(), "cargo build --bin gob failed");
-    manifest_dir.join("target/debug/gob")
-  })
+    GOB_BIN.get_or_init(|| {
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let cli_status = Command::new("cargo")
+            .args(["build", "--offline", "-p", "gobln-cli", "--bin", "gob"])
+            .current_dir(&manifest_dir)
+            .status()
+            .expect("failed to build gob binary");
+        assert!(cli_status.success(), "cargo build --bin gob failed");
+        manifest_dir.join("target/debug/gob")
+    })
 }
 
 #[test]
 fn e2e_path_helpers_as_path_generics_fs_and_handle_wasm_and_llvm() {
-  let dir = fresh_temp_dir("main");
-  let file = dir.join("path_test.gob");
-  let data_root = dir.join("fs_data");
-  fs::create_dir_all(&data_root).expect("create fs_data dir");
-  let data_root_str = data_root.to_str().unwrap().replace('\\', "/");
+    let dir = fresh_temp_dir("main");
+    let file = dir.join("path_test.gob");
+    let data_root = dir.join("fs_data");
+    fs::create_dir_all(&data_root).expect("create fs_data dir");
+    let data_root_str = data_root.to_str().unwrap().replace('\\', "/");
 
-  let src = format!(
-    r#"
+    let src = format!(
+        r#"
 use std::path;
 use std::collections::map::{{self, Map}};
 use std::collections::set::{{self, Set}};
@@ -221,121 +223,140 @@ test "handle block receives Path even when caller passes String" {{
   assert_eq(got_from_path, Ok("seen:/virtual/b.txt"));
 }}
 "#
-  );
-  fs::write(&file, src).expect("write path_test.gob");
-
-  for target in ["wasi", "native"] {
-    let out = Command::new(gob_binary())
-      .args(["test", file.to_str().unwrap(), "--target", target])
-      .output()
-      .expect("run gob test");
-    assert!(
-      out.status.success(),
-      "gob test --target {target} failed:\nstdout: {}\nstderr: {}",
-      String::from_utf8_lossy(&out.stdout),
-      String::from_utf8_lossy(&out.stderr)
     );
-  }
-  let _ = fs::remove_dir_all(&dir);
+    fs::write(&file, src).expect("write path_test.gob");
+
+    for target in ["wasi", "native"] {
+        let out = Command::new(gob_binary())
+            .args(["test", file.to_str().unwrap(), "--target", target])
+            .output()
+            .expect("run gob test");
+        assert!(
+            out.status.success(),
+            "gob test --target {target} failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn fs_string_still_works_without_use_std_path() {
-  let src = r#"
+    let src = r#"
 fn load() -> Result[String, IoError] with(Fs) {
   Fs::read_to_string("some/file.txt")
 }
 "#;
-  let ast = parse_source("no_import.gob", src).expect("parse ok");
-  assert!(check_program("no_import.gob", src, &ast).is_ok(), "Fs::read_to_string with String must work without use std::path");
+    let ast = parse_source("no_import.gob", src).expect("parse ok");
+    assert!(
+        check_program("no_import.gob", src, &ast).is_ok(),
+        "Fs::read_to_string with String must work without use std::path"
+    );
 }
 
 #[test]
 fn as_path_and_path_negative_diagnostics() {
-  // 1. Non-AsPath passed to Fs, user generic, and path.join
-  let bad_fs = r#"
+    // 1. Non-AsPath passed to Fs, user generic, and path.join
+    let bad_fs = r#"
 fn bad() -> Result[String, IoError] with(Fs) {
   Fs::read_to_string(42)
 }
 "#;
-  let ast1 = parse_source("bad_fs.gob", bad_fs).expect("parse ok");
-  let errs1 = check_program("bad_fs.gob", bad_fs, &ast1).expect_err("Fs::read_to_string(42) must fail");
-  assert!(
-    errs1.iter().any(|e| e.error_code == E0303_UNSATISFIED_TRAIT_BOUND),
-    "expected E0303_UNSATISFIED_TRAIT_BOUND, got {errs1:?}"
-  );
+    let ast1 = parse_source("bad_fs.gob", bad_fs).expect("parse ok");
+    let errs1 =
+        check_program("bad_fs.gob", bad_fs, &ast1).expect_err("Fs::read_to_string(42) must fail");
+    assert!(
+        errs1
+            .iter()
+            .any(|e| e.error_code == E0303_UNSATISFIED_TRAIT_BOUND),
+        "expected E0303_UNSATISFIED_TRAIT_BOUND, got {errs1:?}"
+    );
 
-  let bad_gen = r#"
+    let bad_gen = r#"
 fn load[P: AsPath](p: P) -> Path { p.as_path() }
 fn bad() -> Path { load(42) }
 "#;
-  let ast2 = parse_source("bad_gen.gob", bad_gen).expect("parse ok");
-  let errs2 = check_program("bad_gen.gob", bad_gen, &ast2).expect_err("load(42) must fail");
-  assert!(
-    errs2.iter().any(|e| e.error_code == E0303_UNSATISFIED_TRAIT_BOUND),
-    "expected E0303_UNSATISFIED_TRAIT_BOUND, got {errs2:?}"
-  );
+    let ast2 = parse_source("bad_gen.gob", bad_gen).expect("parse ok");
+    let errs2 = check_program("bad_gen.gob", bad_gen, &ast2).expect_err("load(42) must fail");
+    assert!(
+        errs2
+            .iter()
+            .any(|e| e.error_code == E0303_UNSATISFIED_TRAIT_BOUND),
+        "expected E0303_UNSATISFIED_TRAIT_BOUND, got {errs2:?}"
+    );
 
-  let bad_join = r#"
+    let bad_join = r#"
 use std::path;
 fn bad() -> Path { path::join(path::new("a"), 42) }
 "#;
-  let ast3 = parse_source("bad_join.gob", bad_join).expect("parse ok");
-  let errs3 = check_program("bad_join.gob", bad_join, &ast3).expect_err("path::join with 42 must fail");
-  assert!(
-    errs3.iter().any(|e| e.error_code == E0303_UNSATISFIED_TRAIT_BOUND),
-    "expected E0303_UNSATISFIED_TRAIT_BOUND, got {errs3:?}"
-  );
+    let ast3 = parse_source("bad_join.gob", bad_join).expect("parse ok");
+    let errs3 =
+        check_program("bad_join.gob", bad_join, &ast3).expect_err("path::join with 42 must fail");
+    assert!(
+        errs3
+            .iter()
+            .any(|e| e.error_code == E0303_UNSATISFIED_TRAIT_BOUND),
+        "expected E0303_UNSATISFIED_TRAIT_BOUND, got {errs3:?}"
+    );
 
-  // 2. derive(AsPath) rejected
-  let bad_derive = "type Foo = (x: i64) derive(AsPath);";
-  let ast4 = parse_source("bad_derive.gob", bad_derive).expect("parse ok");
-  let errs4 = check_program("bad_derive.gob", bad_derive, &ast4).expect_err("derive(AsPath) must fail");
-  assert!(!errs4.is_empty(), "derive(AsPath) must emit error");
+    // 2. derive(AsPath) rejected
+    let bad_derive = "type Foo = (x: i64) derive(AsPath);";
+    let ast4 = parse_source("bad_derive.gob", bad_derive).expect("parse ok");
+    let errs4 =
+        check_program("bad_derive.gob", bad_derive, &ast4).expect_err("derive(AsPath) must fail");
+    assert!(!errs4.is_empty(), "derive(AsPath) must emit error");
 
-  // 3. Manual impl AsPath rejected
-  let bad_impl = r#"
+    // 3. Manual impl AsPath rejected
+    let bad_impl = r#"
 type Foo = (x: i64);
 impl AsPath for Foo {
   fn as_path(f: Foo) -> Path { Path(raw: "x") }
 }
 "#;
-  let ast5 = parse_source("bad_impl.gob", bad_impl).expect("parse ok");
-  let errs5 = check_program("bad_impl.gob", bad_impl, &ast5).expect_err("manual impl AsPath must fail");
-  assert!(
-    errs5.iter().any(|e| e.error_code == E0306_BUILTIN_IMPL_TARGET),
-    "expected E0306_BUILTIN_IMPL_TARGET, got {errs5:?}"
-  );
+    let ast5 = parse_source("bad_impl.gob", bad_impl).expect("parse ok");
+    let errs5 =
+        check_program("bad_impl.gob", bad_impl, &ast5).expect_err("manual impl AsPath must fail");
+    assert!(
+        errs5
+            .iter()
+            .any(|e| e.error_code == E0306_BUILTIN_IMPL_TARGET),
+        "expected E0306_BUILTIN_IMPL_TARGET, got {errs5:?}"
+    );
 
-  // 4. No implicit coercion outside AsPath-bounded params
-  let bad_coerce = r#"
+    // 4. No implicit coercion outside AsPath-bounded params
+    let bad_coerce = r#"
 fn take_path(p: Path) -> Path { p }
 fn bad() -> Path { take_path("a") }
 "#;
-  let ast6 = parse_source("bad_coerce.gob", bad_coerce).expect("parse ok");
-  let errs6 = check_program("bad_coerce.gob", bad_coerce, &ast6).expect_err("String must not coerce to Path");
-  assert!(
-    errs6.iter().any(|e| e.error_code == E0202_TYPE_MISMATCH),
-    "expected E0202_TYPE_MISMATCH, got {errs6:?}"
-  );
+    let ast6 = parse_source("bad_coerce.gob", bad_coerce).expect("parse ok");
+    let errs6 = check_program("bad_coerce.gob", bad_coerce, &ast6)
+        .expect_err("String must not coerce to Path");
+    assert!(
+        errs6.iter().any(|e| e.error_code == E0202_TYPE_MISMATCH),
+        "expected E0202_TYPE_MISMATCH, got {errs6:?}"
+    );
 }
 
 #[test]
 fn gob_doc_includes_std_path_and_as_path() {
-  let (root, sources) = load_all_stdlib_sources(None).expect("load stdlib");
-  let files: Vec<gobln_doc::SourceFile> = sources
-    .into_iter()
-    .map(|s| gobln_doc::SourceFile {
-      path: s.display_path,
-      rel: s.rel_path,
-      source: s.source,
-    })
-    .collect();
-  let stdlib = extract_stdlib(&root, &files).expect("extract_stdlib ok");
-  assert!(stdlib.module("std::path").is_some(), "std::path must be embedded in stdlib");
+    let (root, sources) = load_all_stdlib_sources(None).expect("load stdlib");
+    let files: Vec<gobln_doc::SourceFile> = sources
+        .into_iter()
+        .map(|s| gobln_doc::SourceFile {
+            path: s.display_path,
+            rel: s.rel_path,
+            source: s.source,
+        })
+        .collect();
+    let stdlib = extract_stdlib(&root, &files).expect("extract_stdlib ok");
+    assert!(
+        stdlib.module("std::path").is_some(),
+        "std::path must be embedded in stdlib"
+    );
 
-  let md = render_ai_markdown(&stdlib);
-  assert!(md.contains("closed set of first-order built-in traits"));
-  assert!(md.contains("`AsPath`"));
-  assert!(md.contains("## `std::path`"));
+    let md = render_ai_markdown(&stdlib);
+    assert!(md.contains("closed set of first-order built-in traits"));
+    assert!(md.contains("`AsPath`"));
+    assert!(md.contains("## `std::path`"));
 }

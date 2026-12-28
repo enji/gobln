@@ -1,9 +1,9 @@
 [package]
 name = "gobln-ir"
 version.workspace = true
+authors.workspace = true
 edition.workspace = true
 license.workspace = true
-authors.workspace = true
 repository.workspace = true
 description = "Typed IR lowering, optimization, loop fusion, and Perceus/FBIP RC passes for Gobln"
 

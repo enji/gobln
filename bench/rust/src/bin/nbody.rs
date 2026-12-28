@@ -19,7 +19,15 @@ struct Body {
 
 fn initial_bodies() -> Vec<Body> {
     vec![
-        Body { x: 0.0, y: 0.0, z: 0.0, vx: 0.0, vy: 0.0, vz: 0.0, mass: SOLAR_MASS },
+        Body {
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+            vx: 0.0,
+            vy: 0.0,
+            vz: 0.0,
+            mass: SOLAR_MASS,
+        },
         Body {
             x: 4.84143144246472090e+00,
             y: -1.16032004402742839e+00,

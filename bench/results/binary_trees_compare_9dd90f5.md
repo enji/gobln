@@ -7,27 +7,27 @@
 
 ## Timing Table
 
-| Target | Median (ms) | Mean ± Stddev (ms) | Min..Max (ms) | Peak RSS (MiB) | vs Rust O2 | vs Rust O3 | vs Gobln Native | Artifact | Allocator / Notes |
-| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
-| **Gobln Native (O2)** | **748.55** | 747.36 ± 1.94 | 744.76..748.92 | 27.0 | 0.42x | 0.42x | 1.00x | `5,750,576 B` | recursive `enum Tree`, Perceus RC, unboxed `Leaf` sentinel |
-| **Gobln Native (O2, `tcmalloc_min`)** | **493.17** | 493.87 ± 3.14 | 491.40..499.22 | 25.7 | 0.27x | 0.28x | 0.66x | `5,750,576 B` | same binary as Gobln Native (O2), `LD_PRELOAD` `tcmalloc_min` |
-| **Gobln `.cwasm`** | **659.23** | 661.26 ± 5.00 | 657.12..669.60 | 26.5 | 0.37x | 0.37x | 0.88x | `95,960 B` | WASI + `wasmtime compile`, unboxed `Leaf` sentinel (`.wasm`: 25170 B) |
-| **Rust `Box` (O2)** | **1799.66** | 1812.11 ± 34.21 | 1791.18..1872.56 | 34.0 | 1.00x | 1.00x | 2.40x | `4,611,808 B` | `-C opt-level=2`, `black_box(MAX_DEPTH)`, boxed `Leaf` |
-| **Rust `Box` (O3)** | **1792.93** | 1793.41 ± 6.09 | 1787.85..1803.08 | 33.9 | 1.00x | 1.00x | 2.40x | `4,611,808 B` | `-C opt-level=3`, `black_box(MAX_DEPTH)`, boxed `Leaf` |
-| **Rust `Box` (O2, `tcmalloc_min`) [ref]** | **844.46** | 841.04 ± 6.82 | 831.59..847.42 | 25.2 | 0.47x | 0.47x | 1.13x | `4,611,808 B` | same binary as Rust `Box` (O2), `LD_PRELOAD` `tcmalloc_min` (ref) |
-| **OCaml (`-O2`)** | **407.30** | 407.96 ± 14.71 | 389.71..429.13 | 25.1 | 0.23x | 0.23x | 0.54x | `1,223,256 B` | `flambda: false`, tracing GC minor/major heap |
-| **Koka (`-O2`)** | **255.75** | 257.20 ± 3.42 | 254.74..262.99 | 15.4 | 0.14x | 0.14x | 0.34x | `12,069,096 B` | Perceus RC + `kklib`/`mimalloc`, unboxed `Leaf`, TRMC |
+| Target                                    | Median (ms) | Mean ± Stddev (ms) |    Min..Max (ms) | Peak RSS (MiB) | vs Rust O2 | vs Rust O3 | vs Gobln Native |       Artifact | Allocator / Notes                                                     |
+| :---------------------------------------- | ----------: | -----------------: | ---------------: | -------------: | ---------: | ---------: | --------------: | -------------: | :-------------------------------------------------------------------- |
+| **Gobln Native (O2)**                     |  **748.55** |      747.36 ± 1.94 |   744.76..748.92 |           27.0 |      0.42x |      0.42x |           1.00x |  `5,750,576 B` | recursive `enum Tree`, Perceus RC, unboxed `Leaf` sentinel            |
+| **Gobln Native (O2, `tcmalloc_min`)**     |  **493.17** |      493.87 ± 3.14 |   491.40..499.22 |           25.7 |      0.27x |      0.28x |           0.66x |  `5,750,576 B` | same binary as Gobln Native (O2), `LD_PRELOAD` `tcmalloc_min`         |
+| **Gobln `.cwasm`**                        |  **659.23** |      661.26 ± 5.00 |   657.12..669.60 |           26.5 |      0.37x |      0.37x |           0.88x |     `95,960 B` | WASI + `wasmtime compile`, unboxed `Leaf` sentinel (`.wasm`: 25170 B) |
+| **Rust `Box` (O2)**                       | **1799.66** |    1812.11 ± 34.21 | 1791.18..1872.56 |           34.0 |      1.00x |      1.00x |           2.40x |  `4,611,808 B` | `-C opt-level=2`, `black_box(MAX_DEPTH)`, boxed `Leaf`                |
+| **Rust `Box` (O3)**                       | **1792.93** |     1793.41 ± 6.09 | 1787.85..1803.08 |           33.9 |      1.00x |      1.00x |           2.40x |  `4,611,808 B` | `-C opt-level=3`, `black_box(MAX_DEPTH)`, boxed `Leaf`                |
+| **Rust `Box` (O2, `tcmalloc_min`) [ref]** |  **844.46** |      841.04 ± 6.82 |   831.59..847.42 |           25.2 |      0.47x |      0.47x |           1.13x |  `4,611,808 B` | same binary as Rust `Box` (O2), `LD_PRELOAD` `tcmalloc_min` (ref)     |
+| **OCaml (`-O2`)**                         |  **407.30** |     407.96 ± 14.71 |   389.71..429.13 |           25.1 |      0.23x |      0.23x |           0.54x |  `1,223,256 B` | `flambda: false`, tracing GC minor/major heap                         |
+| **Koka (`-O2`)**                          |  **255.75** |      257.20 ± 3.42 |   254.74..262.99 |           15.4 |      0.14x |      0.14x |           0.34x | `12,069,096 B` | Perceus RC + `kklib`/`mimalloc`, unboxed `Leaf`, TRMC                 |
 
 ## Delta vs `ed3cd00`
 
-| Target | `ed3cd00` Median (ms) | `9dd90f5` Median (ms) | Delta (ms) | Delta (%) | Speedup | `ed3cd00` RSS (MiB) | `9dd90f5` RSS (MiB) | RSS Delta |
-| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **Gobln Native (O2)** | 1543.30 | 748.55 | -794.75 | -51.5% | 2.06x | 59.0 | 27.0 | -32.0 MiB (-54.3%) |
-| **Gobln `.cwasm`** | 1231.45 | 659.23 | -572.21 | -46.5% | 1.87x | 34.4 | 26.5 | -7.9 MiB (-23.0%) |
-| **Rust `Box` (O2)** | 1821.12 | 1799.66 | -21.46 | -1.2% | 1.01x | 34.1 | 34.0 | -0.0 MiB (-0.1%) |
-| **Rust `Box` (O3)** | 1832.70 | 1792.93 | -39.78 | -2.2% | 1.02x | 34.1 | 33.9 | -0.2 MiB (-0.5%) |
-| **OCaml (`-O2`)** | 391.88 | 407.30 | +15.42 | +3.9% | 0.96x | 25.0 | 25.1 | +0.1 MiB (+0.5%) |
-| **Koka (`-O2`)** | 243.97 | 255.75 | +11.78 | +4.8% | 0.95x | 17.2 | 15.4 | -1.8 MiB (-10.7%) |
+| Target                | `ed3cd00` Median (ms) | `9dd90f5` Median (ms) | Delta (ms) | Delta (%) | Speedup | `ed3cd00` RSS (MiB) | `9dd90f5` RSS (MiB) |          RSS Delta |
+| :-------------------- | --------------------: | --------------------: | ---------: | --------: | ------: | ------------------: | ------------------: | -----------------: |
+| **Gobln Native (O2)** |               1543.30 |                748.55 |    -794.75 |    -51.5% |   2.06x |                59.0 |                27.0 | -32.0 MiB (-54.3%) |
+| **Gobln `.cwasm`**    |               1231.45 |                659.23 |    -572.21 |    -46.5% |   1.87x |                34.4 |                26.5 |  -7.9 MiB (-23.0%) |
+| **Rust `Box` (O2)**   |               1821.12 |               1799.66 |     -21.46 |     -1.2% |   1.01x |                34.1 |                34.0 |   -0.0 MiB (-0.1%) |
+| **Rust `Box` (O3)**   |               1832.70 |               1792.93 |     -39.78 |     -2.2% |   1.02x |                34.1 |                33.9 |   -0.2 MiB (-0.5%) |
+| **OCaml (`-O2`)**     |                391.88 |                407.30 |     +15.42 |     +3.9% |   0.96x |                25.0 |                25.1 |   +0.1 MiB (+0.5%) |
+| **Koka (`-O2`)**      |                243.97 |                255.75 |     +11.78 |     +4.8% |   0.95x |                17.2 |                15.4 |  -1.8 MiB (-10.7%) |
 
 ## Methodology & Fairness Notes
 

@@ -52,94 +52,99 @@ pub const E0607_DOCTEST_FAILED: &str = "E0607_DOCTEST_FAILED";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiagnosticSpan {
-  pub file: String,
-  pub start: usize,
-  pub end: usize,
-  pub line: usize,
-  pub col: usize,
+    pub file: String,
+    pub start: usize,
+    pub end: usize,
+    pub line: usize,
+    pub col: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Diagnostic {
-  pub error_code: String,
-  pub message: String,
-  pub span: DiagnosticSpan,
-  pub ast_path: String,
-  pub expected: Option<String>,
-  pub actual: Option<String>,
-  pub hint: Option<String>,
-  #[serde(default, skip_serializing_if = "Vec::is_empty")]
-  pub suggestions: Vec<String>,
+    pub error_code: String,
+    pub message: String,
+    pub span: DiagnosticSpan,
+    pub ast_path: String,
+    pub expected: Option<String>,
+    pub actual: Option<String>,
+    pub hint: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub suggestions: Vec<String>,
 }
 
 impl Diagnostic {
-  pub fn new(
-    error_code: impl Into<String>,
-    message: impl Into<String>,
-    file: impl Into<String>,
-    span: Span,
-    line_index: &LineIndex,
-    ast_path: impl Into<String>,
-  ) -> Self {
-    let (line, col) = line_index.line_col(span.start);
-    Self {
-      error_code: error_code.into(),
-      message: message.into(),
-      span: DiagnosticSpan {
-        file: file.into(),
-        start: span.start,
-        end: span.end,
-        line,
-        col,
-      },
-      ast_path: ast_path.into(),
-      expected: None,
-      actual: None,
-      hint: None,
-      suggestions: Vec::new(),
+    pub fn new(
+        error_code: impl Into<String>,
+        message: impl Into<String>,
+        file: impl Into<String>,
+        span: Span,
+        line_index: &LineIndex,
+        ast_path: impl Into<String>,
+    ) -> Self {
+        let (line, col) = line_index.line_col(span.start);
+        Self {
+            error_code: error_code.into(),
+            message: message.into(),
+            span: DiagnosticSpan {
+                file: file.into(),
+                start: span.start,
+                end: span.end,
+                line,
+                col,
+            },
+            ast_path: ast_path.into(),
+            expected: None,
+            actual: None,
+            hint: None,
+            suggestions: Vec::new(),
+        }
     }
-  }
 
-  pub fn with_expected(mut self, expected: impl Into<String>) -> Self {
-    self.expected = Some(expected.into());
-    self
-  }
-
-  pub fn with_actual(mut self, actual: impl Into<String>) -> Self {
-    self.actual = Some(actual.into());
-    self
-  }
-
-  pub fn with_hint(mut self, hint: impl Into<String>) -> Self {
-    self.hint = Some(hint.into());
-    self
-  }
-
-  pub fn with_suggestions(mut self, suggestions: Vec<String>) -> Self {
-    self.suggestions = suggestions;
-    self
-  }
-
-  pub fn format_human(&self) -> String {
-    let mut out = format!(
-      "error[{}]: {}\n  --> {}:{}:{} (at {})\n",
-      self.error_code, self.message, self.span.file, self.span.line, self.span.col, self.ast_path
-    );
-    if let (Some(exp), Some(act)) = (&self.expected, &self.actual) {
-      out.push_str(&format!("  expected: {exp}\n  actual:   {act}\n"));
-    } else if let Some(exp) = &self.expected {
-      out.push_str(&format!("  expected: {exp}\n"));
+    pub fn with_expected(mut self, expected: impl Into<String>) -> Self {
+        self.expected = Some(expected.into());
+        self
     }
-    if !self.suggestions.is_empty() {
-      out.push_str(&format!("  suggestions: {}\n", self.suggestions.join(", ")));
+
+    pub fn with_actual(mut self, actual: impl Into<String>) -> Self {
+        self.actual = Some(actual.into());
+        self
     }
-    if let Some(hint) = &self.hint {
-      out.push_str(&format!("  hint: {hint}\n"));
+
+    pub fn with_hint(mut self, hint: impl Into<String>) -> Self {
+        self.hint = Some(hint.into());
+        self
     }
-    out
-  }
+
+    pub fn with_suggestions(mut self, suggestions: Vec<String>) -> Self {
+        self.suggestions = suggestions;
+        self
+    }
+
+    pub fn format_human(&self) -> String {
+        let mut out = format!(
+            "error[{}]: {}\n  --> {}:{}:{} (at {})\n",
+            self.error_code,
+            self.message,
+            self.span.file,
+            self.span.line,
+            self.span.col,
+            self.ast_path
+        );
+        if let (Some(exp), Some(act)) = (&self.expected, &self.actual) {
+            out.push_str(&format!("  expected: {exp}\n  actual:   {act}\n"));
+        } else if let Some(exp) = &self.expected {
+            out.push_str(&format!("  expected: {exp}\n"));
+        }
+        if !self.suggestions.is_empty() {
+            out.push_str(&format!("  suggestions: {}\n", self.suggestions.join(", ")));
+        }
+        if let Some(hint) = &self.hint {
+            out.push_str(&format!("  hint: {hint}\n"));
+        }
+        out
+    }
 }
 
 pub fn format_diagnostics_json(diagnostics: &[Diagnostic]) -> String {
-  serde_json::to_string_pretty(diagnostics).unwrap_or_else(|_| "[]".to_string())
+    serde_json::to_string_pretty(diagnostics).unwrap_or_else(|_| "[]".to_string())
 }

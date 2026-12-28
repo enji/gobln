@@ -19,174 +19,200 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::{fmt, fs};
 
-use gobln::{IrModule, check_program, emit_wasm, format_diagnostics_json, lower_program, parse_source};
+use gobln::{
+    IrModule, check_program, emit_wasm, format_diagnostics_json, lower_program, parse_source,
+};
 use gobln_ir::IrInst;
-use gobln_syntax::diagnostic::{E0109_FORBIDDEN_CONSTRUCT, E0208_INVALID_OPERATION, E0303_UNSATISFIED_TRAIT_BOUND};
+use gobln_syntax::diagnostic::{
+    E0109_FORBIDDEN_CONSTRUCT, E0208_INVALID_OPERATION, E0303_UNSATISFIED_TRAIT_BOUND,
+};
 use wasmtime::{Caller, Engine, Linker, Module, Store};
 
 static TMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
 fn fresh_temp_dir(tag: &str) -> PathBuf {
-  let id = TMP_COUNTER.fetch_add(1, Ordering::SeqCst);
-  let dir = std::env::temp_dir().join(format!("gobln_closed_traits_{tag}_{}_{id}", std::process::id()));
-  let _ = fs::remove_dir_all(&dir);
-  fs::create_dir_all(&dir).expect("create temp dir");
-  dir
+    let id = TMP_COUNTER.fetch_add(1, Ordering::SeqCst);
+    let dir = std::env::temp_dir().join(format!(
+        "gobln_closed_traits_{tag}_{}_{id}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("create temp dir");
+    dir
 }
 
 static GOB_BIN: OnceLock<PathBuf> = OnceLock::new();
 
 fn gob_binary() -> &'static PathBuf {
-  GOB_BIN.get_or_init(|| {
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let rt_status = Command::new("cargo")
-      .args(["build", "--offline", "-p", "gobln-runtime"])
-      .current_dir(&manifest_dir)
-      .status()
-      .expect("failed to build gobln-runtime");
-    assert!(rt_status.success(), "cargo build -p gobln-runtime failed");
+    GOB_BIN.get_or_init(|| {
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let rt_status = Command::new("cargo")
+            .args(["build", "--offline", "-p", "gobln-runtime"])
+            .current_dir(&manifest_dir)
+            .status()
+            .expect("failed to build gobln-runtime");
+        assert!(rt_status.success(), "cargo build -p gobln-runtime failed");
 
-    let cli_status = Command::new("cargo")
-      .args(["build", "--offline", "-p", "gobln-cli", "--bin", "gob"])
-      .current_dir(&manifest_dir)
-      .status()
-      .expect("failed to build gob binary");
-    assert!(cli_status.success(), "cargo build --bin gob failed");
+        let cli_status = Command::new("cargo")
+            .args(["build", "--offline", "-p", "gobln-cli", "--bin", "gob"])
+            .current_dir(&manifest_dir)
+            .status()
+            .expect("failed to build gob binary");
+        assert!(cli_status.success(), "cargo build --bin gob failed");
 
-    manifest_dir.join("target/debug/gob")
-  })
+        manifest_dir.join("target/debug/gob")
+    })
 }
 
 #[derive(Debug)]
 struct ProcExit(i32);
 
 impl fmt::Display for ProcExit {
-  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-    write!(f, "proc_exit({})", self.0)
-  }
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "proc_exit({})", self.0)
+    }
 }
 
 impl std::error::Error for ProcExit {}
 
 struct WasmStats {
-  exit_code: i32,
-  live_allocs: i32,
-  ir: IrModule,
+    exit_code: i32,
+    live_allocs: i32,
+    ir: IrModule,
 }
 
 fn run_wasm_telemetry(source: &str) -> WasmStats {
-  let ast = parse_source("closed_traits.gob", source)
-    .unwrap_or_else(|diags| panic!("parse failed:\n{}", format_diagnostics_json(&diags)));
-  let typed = check_program("closed_traits.gob", source, &ast)
-    .unwrap_or_else(|diags| panic!("typeck failed:\n{}", format_diagnostics_json(&diags)));
-  let ir = lower_program(&typed);
-  let wasm_bytes = emit_wasm(&ir);
+    let ast = parse_source("closed_traits.gob", source)
+        .unwrap_or_else(|diags| panic!("parse failed:\n{}", format_diagnostics_json(&diags)));
+    let typed = check_program("closed_traits.gob", source, &ast)
+        .unwrap_or_else(|diags| panic!("typeck failed:\n{}", format_diagnostics_json(&diags)));
+    let ir = lower_program(&typed);
+    let wasm_bytes = emit_wasm(&ir);
 
-  wasmparser::Validator::new()
-    .validate_all(&wasm_bytes)
-    .expect("emitted .wasm must pass wasmparser validation");
+    wasmparser::Validator::new()
+        .validate_all(&wasm_bytes)
+        .expect("emitted .wasm must pass wasmparser validation");
 
-  let engine = Engine::default();
-  let module = Module::new(&engine, &wasm_bytes).expect("wasmtime must load module");
-  let mut linker = Linker::new(&engine);
-  linker
-    .func_wrap(
-      "wasi_snapshot_preview1",
-      "proc_exit",
-      |_caller: Caller<'_, ()>, code: i32| -> Result<(), wasmtime::Error> { Err(wasmtime::Error::new(ProcExit(code))) },
-    )
-    .expect("register proc_exit");
-  linker
-    .func_wrap(
-      "wasi_snapshot_preview1",
-      "fd_write",
-      |mut caller: Caller<'_, ()>, _fd: i32, iovs: i32, iovs_len: i32, nwritten: i32| -> i32 {
-        let mem = caller.get_export("memory").and_then(|e| e.into_memory()).unwrap();
-        let data = mem.data_mut(&mut caller);
-        let mut total = 0u32;
-        for i in 0..iovs_len as usize {
-          let base = iovs as usize + i * 8;
-          let len = u32::from_le_bytes(data[base + 4..base + 8].try_into().unwrap());
-          total += len;
-        }
-        data[nwritten as usize..nwritten as usize + 4].copy_from_slice(&total.to_le_bytes());
-        0
-      },
-    )
-    .expect("register fd_write");
+    let engine = Engine::default();
+    let module = Module::new(&engine, &wasm_bytes).expect("wasmtime must load module");
+    let mut linker = Linker::new(&engine);
+    linker
+        .func_wrap(
+            "wasi_snapshot_preview1",
+            "proc_exit",
+            |_caller: Caller<'_, ()>, code: i32| -> Result<(), wasmtime::Error> {
+                Err(wasmtime::Error::new(ProcExit(code)))
+            },
+        )
+        .expect("register proc_exit");
+    linker
+        .func_wrap(
+            "wasi_snapshot_preview1",
+            "fd_write",
+            |mut caller: Caller<'_, ()>,
+             _fd: i32,
+             iovs: i32,
+             iovs_len: i32,
+             nwritten: i32|
+             -> i32 {
+                let mem = caller
+                    .get_export("memory")
+                    .and_then(|e| e.into_memory())
+                    .unwrap();
+                let data = mem.data_mut(&mut caller);
+                let mut total = 0u32;
+                for i in 0..iovs_len as usize {
+                    let base = iovs as usize + i * 8;
+                    let len = u32::from_le_bytes(data[base + 4..base + 8].try_into().unwrap());
+                    total += len;
+                }
+                data[nwritten as usize..nwritten as usize + 4]
+                    .copy_from_slice(&total.to_le_bytes());
+                0
+            },
+        )
+        .expect("register fd_write");
 
-  let mut store = Store::new(&engine, ());
-  let instance = linker.instantiate(&mut store, &module).expect("instantiate");
-  let start = instance.get_typed_func::<(), ()>(&mut store, "_start").expect("_start");
-  let get_live_allocs = instance
-    .get_typed_func::<(), i32>(&mut store, "__gob_live_allocs")
-    .expect("__gob_live_allocs");
+    let mut store = Store::new(&engine, ());
+    let instance = linker
+        .instantiate(&mut store, &module)
+        .expect("instantiate");
+    let start = instance
+        .get_typed_func::<(), ()>(&mut store, "_start")
+        .expect("_start");
+    let get_live_allocs = instance
+        .get_typed_func::<(), i32>(&mut store, "__gob_live_allocs")
+        .expect("__gob_live_allocs");
 
-  let exit_code = match start.call(&mut store, ()) {
-    Ok(()) => 0,
-    Err(err) => match err.downcast_ref::<ProcExit>() {
-      Some(ProcExit(code)) => *code,
-      None => panic!("wasmtime trapped unexpectedly: {err:?}"),
-    },
-  };
-  let live_allocs = get_live_allocs.call(&mut store, ()).expect("read live_allocs");
-  WasmStats {
-    exit_code,
-    live_allocs,
-    ir,
-  }
+    let exit_code = match start.call(&mut store, ()) {
+        Ok(()) => 0,
+        Err(err) => match err.downcast_ref::<ProcExit>() {
+            Some(ProcExit(code)) => *code,
+            None => panic!("wasmtime trapped unexpectedly: {err:?}"),
+        },
+    };
+    let live_allocs = get_live_allocs
+        .call(&mut store, ())
+        .expect("read live_allocs");
+    WasmStats {
+        exit_code,
+        live_allocs,
+        ir,
+    }
 }
 
 fn run_on_wasi_and_native(tag: &str, source: &str) -> String {
-  let dir = fresh_temp_dir(tag);
-  let path = dir.join(format!("{tag}.gob"));
-  fs::write(&path, source).expect("write source");
-  let gob = gob_binary();
-  let mut outputs = Vec::new();
-  for target in ["wasi", "native"] {
-    let out = Command::new(&gob)
-      .args(["run", "--target", target, path.to_str().unwrap()])
-      .output()
-      .unwrap_or_else(|e| panic!("gob run --target {target} failed to launch: {e}"));
-    assert!(
-      out.status.success(),
-      "gob run --target {target} failed:\nstdout={}\nstderr={}",
-      String::from_utf8_lossy(&out.stdout),
-      String::from_utf8_lossy(&out.stderr)
-    );
-    outputs.push(String::from_utf8_lossy(&out.stdout).trim().to_string());
-  }
-  assert_eq!(outputs[0], outputs[1], "wasi and native outputs must match");
-  let _ = fs::remove_dir_all(&dir);
-  outputs.remove(0)
+    let dir = fresh_temp_dir(tag);
+    let path = dir.join(format!("{tag}.gob"));
+    fs::write(&path, source).expect("write source");
+    let gob = gob_binary();
+    let mut outputs = Vec::new();
+    for target in ["wasi", "native"] {
+        let out = Command::new(&gob)
+            .args(["run", "--target", target, path.to_str().unwrap()])
+            .output()
+            .unwrap_or_else(|e| panic!("gob run --target {target} failed to launch: {e}"));
+        assert!(
+            out.status.success(),
+            "gob run --target {target} failed:\nstdout={}\nstderr={}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        outputs.push(String::from_utf8_lossy(&out.stdout).trim().to_string());
+    }
+    assert_eq!(outputs[0], outputs[1], "wasi and native outputs must match");
+    let _ = fs::remove_dir_all(&dir);
+    outputs.remove(0)
 }
 
 #[test]
 fn rejects_trait_impl_and_for_with_e0109_and_migration_hints() {
-  let cases = [
-    ("trait Foo { fn bar(x: Self) -> i64; }", "derive"),
-    ("impl Bar { fn bar(x: Bar) -> i64 { 0 } }", "top-level"),
-    ("fn main() -> i64 { for x in [1, 2] { x } }", "fold"),
-  ];
-  for (src, hint_substr) in cases {
-    let errs = parse_source("forbidden.gob", src).expect_err(&format!("must reject: {src}"));
-    let diag = errs
-      .iter()
-      .find(|d| d.error_code == E0109_FORBIDDEN_CONSTRUCT)
-      .unwrap_or_else(|| panic!("expected E0109_FORBIDDEN_CONSTRUCT for `{src}`, got {errs:?}"));
-    let hint = diag.hint.as_deref().unwrap_or("");
-    assert!(
-      hint.contains(hint_substr),
-      "expected migration hint containing `{hint_substr}` for `{src}`, got `{hint}`"
-    );
-  }
+    let cases = [
+        ("trait Foo { fn bar(x: Self) -> i64; }", "derive"),
+        ("impl Bar { fn bar(x: Bar) -> i64 { 0 } }", "top-level"),
+        ("fn main() -> i64 { for x in [1, 2] { x } }", "fold"),
+    ];
+    for (src, hint_substr) in cases {
+        let errs = parse_source("forbidden.gob", src).expect_err(&format!("must reject: {src}"));
+        let diag = errs
+            .iter()
+            .find(|d| d.error_code == E0109_FORBIDDEN_CONSTRUCT)
+            .unwrap_or_else(|| {
+                panic!("expected E0109_FORBIDDEN_CONSTRUCT for `{src}`, got {errs:?}")
+            });
+        let hint = diag.hint.as_deref().unwrap_or("");
+        assert!(
+            hint.contains(hint_substr),
+            "expected migration hint containing `{hint_substr}` for `{src}`, got `{hint}`"
+        );
+    }
 }
 
 #[test]
 fn rejects_unsatisfied_or_non_closed_trait_bounds_with_e0303() {
-  let cases = [
-    // Map key missing derive(Hash, Eq)
-    r#"
+    let cases = [
+        // Map key missing derive(Hash, Eq)
+        r#"
       use std::collections::map::Map;
       type RawKey = (id: i64);
       fn f() -> usize {
@@ -194,55 +220,58 @@ fn rejects_unsatisfied_or_non_closed_trait_bounds_with_e0303() {
         len(m)
       }
     "#,
-    // String interpolation on type without derive(Show)
-    r#"
+        // String interpolation on type without derive(Show)
+        r#"
       type Opaque = (n: i64);
       fn f(v: Opaque) -> String { "v={v}" }
     "#,
-    // Prelude to_string on type without derive(Show)
-    r#"
+        // Prelude to_string on type without derive(Show)
+        r#"
       type Opaque = (n: i64);
       fn f(v: Opaque) -> String { to_string(v) }
     "#,
-    // Derive-only marker used as generic bound
-    r#"
+        // Derive-only marker used as generic bound
+        r#"
       fn f[T: Discriminant](x: T) -> T { x }
     "#,
-    // Removed container trait used as generic bound
-    r#"
+        // Removed container trait used as generic bound
+        r#"
       fn f[C: Iterable](x: C) -> C { x }
     "#,
-    // Unknown trait bound
-    r#"
+        // Unknown trait bound
+        r#"
       fn f[T: Foo](x: T) -> T { x }
     "#,
-  ];
-  for src in cases {
-    let ast = parse_source("bad_bound.gob", src).expect("should parse");
-    let errs = check_program("bad_bound.gob", src, &ast).expect_err(&format!("must fail typeck:\n{src}"));
-    assert!(
-      errs.iter().any(|e| e.error_code == E0303_UNSATISFIED_TRAIT_BOUND),
-      "expected E0303_UNSATISFIED_TRAIT_BOUND for:\n{src}\ngot: {errs:?}"
-    );
-  }
+    ];
+    for src in cases {
+        let ast = parse_source("bad_bound.gob", src).expect("should parse");
+        let errs = check_program("bad_bound.gob", src, &ast)
+            .expect_err(&format!("must fail typeck:\n{src}"));
+        assert!(
+            errs.iter()
+                .any(|e| e.error_code == E0303_UNSATISFIED_TRAIT_BOUND),
+            "expected E0303_UNSATISFIED_TRAIT_BOUND for:\n{src}\ngot: {errs:?}"
+        );
+    }
 
-  // Unsupported custom type in type-directed prelude `len` / `map` reports E0208_INVALID_OPERATION.
-  for bad_dispatch in [
-    "type Boxed = (n: i64);\nfn f(b: Boxed) -> usize { len(b) }",
-    "type Boxed = (n: i64);\nfn f(b: Boxed) -> Vec[i64] { b.map(|x| x) }",
-  ] {
-    let ast = parse_source("bad_dispatch.gob", bad_dispatch).expect("should parse");
-    let errs = check_program("bad_dispatch.gob", bad_dispatch, &ast).expect_err("must reject unsupported receiver");
-    assert!(
-      errs.iter().any(|e| e.error_code == E0208_INVALID_OPERATION),
-      "expected E0208_INVALID_OPERATION for `{bad_dispatch}`, got {errs:?}"
-    );
-  }
+    // Unsupported custom type in type-directed prelude `len` / `map` reports E0208_INVALID_OPERATION.
+    for bad_dispatch in [
+        "type Boxed = (n: i64);\nfn f(b: Boxed) -> usize { len(b) }",
+        "type Boxed = (n: i64);\nfn f(b: Boxed) -> Vec[i64] { b.map(|x| x) }",
+    ] {
+        let ast = parse_source("bad_dispatch.gob", bad_dispatch).expect("should parse");
+        let errs = check_program("bad_dispatch.gob", bad_dispatch, &ast)
+            .expect_err("must reject unsupported receiver");
+        assert!(
+            errs.iter().any(|e| e.error_code == E0208_INVALID_OPERATION),
+            "expected E0208_INVALID_OPERATION for `{bad_dispatch}`, got {errs:?}"
+        );
+    }
 }
 
 #[test]
 fn derive_closed_traits_nested_containers_and_generic_bounds_wasi_and_native() {
-  let src = r#"
+    let src = r#"
 use std::collections::map::Map;
 use std::collections::set::Set;
 use std::testing::assert;
@@ -296,27 +325,30 @@ fn main() with(Console) {
 }
 "#;
 
-  let stats = run_wasm_telemetry(src);
-  assert_eq!(stats.exit_code, 0);
-  let has_dict_call = stats
-    .ir
-    .functions
-    .iter()
-    .flat_map(|f| &f.blocks)
-    .flat_map(|b| &b.insts)
-    .any(|i| matches!(i, IrInst::DictCall { .. }));
-  assert!(!has_dict_call, "closed built-in traits and generic bounds must emit zero DictCall instructions");
+    let stats = run_wasm_telemetry(src);
+    assert_eq!(stats.exit_code, 0);
+    let has_dict_call = stats
+        .ir
+        .functions
+        .iter()
+        .flat_map(|f| &f.blocks)
+        .flat_map(|b| &b.insts)
+        .any(|i| matches!(i, IrInst::DictCall { .. }));
+    assert!(
+        !has_dict_call,
+        "closed built-in traits and generic bounds must emit zero DictCall instructions"
+    );
 
-  let output = run_on_wasi_and_native("closed_traits_generic", src);
-  assert_eq!(
-    output,
-    "Point(x: 1, y: 2); Point(x: 3, y: 4) :: Command::Move(Point(x: 1, y: 2)) | Command::Reset :: [Point(x: 1, y: 2), Point(x: 3, y: 4)] :: target"
-  );
+    let output = run_on_wasi_and_native("closed_traits_generic", src);
+    assert_eq!(
+        output,
+        "Point(x: 1, y: 2); Point(x: 3, y: 4) :: Command::Move(Point(x: 1, y: 2)) | Command::Reset :: [Point(x: 1, y: 2), Point(x: 3, y: 4)] :: target"
+    );
 }
 
 #[test]
 fn type_directed_prelude_static_dispatch_wasi_native_and_zero_leak() {
-  let src = r#"
+    let src = r#"
 use std::collections::deque::Deque;
 use std::collections::grid::{self, Grid};
 use std::collections::map::Map;
@@ -388,12 +420,12 @@ fn main() with(Console) {
 }
 "#;
 
-  let stats = run_wasm_telemetry(src);
-  assert_eq!(stats.exit_code, 0);
+    let stats = run_wasm_telemetry(src);
+    assert_eq!(stats.exit_code, 0);
 
-  // Dedicated zero-leak RC telemetry check for `and_then` / `get_or_else` / `to_string` / `collect`
-  // on heap `String`s and built-in scalar-valued containers.
-  let rc_src = r#"
+    // Dedicated zero-leak RC telemetry check for `and_then` / `get_or_else` / `to_string` / `collect`
+    // on heap `String`s and built-in scalar-valued containers.
+    let rc_src = r#"
 use std::collections::deque::Deque;
 use std::collections::grid::{self, Grid};
 use std::collections::map::Map;
@@ -422,13 +454,13 @@ fn main() {
   assert(len(v) == 4 && len(st) == 3 && len(mp) == 3 && len(dq) == 3 && len(g) == 6 && cs == "abc");
 }
 "#;
-  let rc_stats = run_wasm_telemetry(rc_src);
-  assert_eq!(rc_stats.exit_code, 0);
-  assert_eq!(
-    rc_stats.live_allocs, 0,
-    "type-directed static dispatch (and_then/get_or_else/to_string/collect) must leak zero heap objects"
-  );
+    let rc_stats = run_wasm_telemetry(rc_src);
+    assert_eq!(rc_stats.exit_code, 0);
+    assert_eq!(
+        rc_stats.live_allocs, 0,
+        "type-directed static dispatch (and_then/get_or_else/to_string/collect) must leak zero heap objects"
+    );
 
-  let output = run_on_wasi_and_native("static_dispatch", src);
-  assert_eq!(output, "15:99:even:8:caught:boom:abc");
+    let output = run_on_wasi_and_native("static_dispatch", src);
+    assert_eq!(output, "15:99:even:8:caught:boom:abc");
 }

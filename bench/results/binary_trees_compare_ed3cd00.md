@@ -7,14 +7,14 @@
 
 ## Timing Table
 
-| Target | Median (ms) | Mean ± Stddev (ms) | Min..Max (ms) | Peak RSS (MiB) | vs Rust O2 | vs Rust O3 | vs Gobln Native | Artifact | Notes |
-| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
-| **Gobln Native (O2)** | **1543.30** | 1544.40 ± 8.85 | 1531.45..1553.26 | 59.0 | 0.85x | 0.84x | 1.00x | `5,746,400 B` | recursive `enum Tree`, Perceus RC |
-| **Gobln `.cwasm`** | **1231.45** | 1245.00 ± 40.85 | 1212.90..1314.45 | 34.4 | 0.68x | 0.67x | 0.80x | `95,960 B` | WASI + `wasmtime compile` (`.wasm`: 25223 B) |
-| **Rust `Box` (O2)** | **1821.12** | 1833.95 ± 37.89 | 1793.51..1886.70 | 34.1 | 1.00x | 0.99x | 1.18x | `4,611,808 B` | `-C opt-level=2`, `black_box(MAX_DEPTH)` |
-| **Rust `Box` (O3)** | **1832.70** | 1835.10 ± 27.08 | 1802.90..1866.38 | 34.1 | 1.01x | 1.00x | 1.19x | `4,611,808 B` | `-C opt-level=3`, `black_box(MAX_DEPTH)` |
-| **OCaml (`-O2`)** | **391.88** | 391.83 ± 4.39 | 387.16..398.58 | 25.0 | 0.22x | 0.21x | 0.25x | `1,223,256 B` | `flambda: false`, tracing GC minor/major heap |
-| **Koka (`-O2`)** | **243.97** | 244.88 ± 3.66 | 240.35..249.48 | 17.2 | 0.13x | 0.13x | 0.16x | `12,069,096 B` | Perceus RC + `kklib`/`mimalloc` |
+| Target                | Median (ms) | Mean ± Stddev (ms) |    Min..Max (ms) | Peak RSS (MiB) | vs Rust O2 | vs Rust O3 | vs Gobln Native |       Artifact | Notes                                         |
+| :-------------------- | ----------: | -----------------: | ---------------: | -------------: | ---------: | ---------: | --------------: | -------------: | :-------------------------------------------- |
+| **Gobln Native (O2)** | **1543.30** |     1544.40 ± 8.85 | 1531.45..1553.26 |           59.0 |      0.85x |      0.84x |           1.00x |  `5,746,400 B` | recursive `enum Tree`, Perceus RC             |
+| **Gobln `.cwasm`**    | **1231.45** |    1245.00 ± 40.85 | 1212.90..1314.45 |           34.4 |      0.68x |      0.67x |           0.80x |     `95,960 B` | WASI + `wasmtime compile` (`.wasm`: 25223 B)  |
+| **Rust `Box` (O2)**   | **1821.12** |    1833.95 ± 37.89 | 1793.51..1886.70 |           34.1 |      1.00x |      0.99x |           1.18x |  `4,611,808 B` | `-C opt-level=2`, `black_box(MAX_DEPTH)`      |
+| **Rust `Box` (O3)**   | **1832.70** |    1835.10 ± 27.08 | 1802.90..1866.38 |           34.1 |      1.01x |      1.00x |           1.19x |  `4,611,808 B` | `-C opt-level=3`, `black_box(MAX_DEPTH)`      |
+| **OCaml (`-O2`)**     |  **391.88** |      391.83 ± 4.39 |   387.16..398.58 |           25.0 |      0.22x |      0.21x |           0.25x |  `1,223,256 B` | `flambda: false`, tracing GC minor/major heap |
+| **Koka (`-O2`)**      |  **243.97** |      244.88 ± 3.66 |   240.35..249.48 |           17.2 |      0.13x |      0.13x |           0.16x | `12,069,096 B` | Perceus RC + `kklib`/`mimalloc`               |
 
 ## Methodology & Fairness Notes
 

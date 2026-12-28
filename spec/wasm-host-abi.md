@@ -35,21 +35,21 @@ Each module's Wasm import section serves as its **least-privilege capability man
 
 Gobln locks the **minimal `wasi_snapshot_preview1` output/exit pair** (avoiding churn in `runner.rs` and `e2e_wasi_trap_diagnostics.rs`):
 
-| Module | Name | Wasm Signature | Always / On-Demand | Contract |
-| :--- | :--- | :--- | :--- | :--- |
-| `wasi_snapshot_preview1` | `proc_exit` | `(code: i32) -> ()` | Always (func idx `0`) | Terminates the current guest invocation and unwinds `code` to the host via trap/exception. MUST NOT terminate the parent process or browser tab. |
-| `wasi_snapshot_preview1` | `fd_write` | `(fd: i32, iovs: i32, iovs_len: i32, nwritten: i32) -> i32` | On-demand (`Console` output / `flush` / traps) | Reads `iovs_len` `(ptr: u32, len: u32)` pairs for `fd == 1` (stdout) or `fd == 2` (stderr), writes total byte count to `memory[nwritten..nwritten+4]`, and returns `0`. The guest emits `iovs_len = 1` in a `write_all` loop (trapping on `errno != 0`, `n == 0`, or `n >u len`). No full FD table required for minimal hosts. |
+| Module                   | Name        | Wasm Signature                                              | Always / On-Demand                             | Contract                                                                                                                                                                                                                                                                                                                       |
+| :----------------------- | :---------- | :---------------------------------------------------------- | :--------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `wasi_snapshot_preview1` | `proc_exit` | `(code: i32) -> ()`                                         | Always (func idx `0`)                          | Terminates the current guest invocation and unwinds `code` to the host via trap/exception. MUST NOT terminate the parent process or browser tab.                                                                                                                                                                               |
+| `wasi_snapshot_preview1` | `fd_write`  | `(fd: i32, iovs: i32, iovs_len: i32, nwritten: i32) -> i32` | On-demand (`Console` output / `flush` / traps) | Reads `iovs_len` `(ptr: u32, len: u32)` pairs for `fd == 1` (stdout) or `fd == 2` (stderr), writes total byte count to `memory[nwritten..nwritten+4]`, and returns `0`. The guest emits `iovs_len = 1` in a `write_all` loop (trapping on `errno != 0`, `n == 0`, or `n >u len`). No full FD table required for minimal hosts. |
 
 ### 3.2 Additional On-Demand WASI Preview 1 Imports
 
-| Module | Name | Wasm Signature | Gobln Origin | Notes |
-| :--- | :--- | :--- | :--- | :--- |
-| `wasi_snapshot_preview1` | `fd_read` | `(fd: i32, iovs: i32, iovs_len: i32, nread: i32) -> i32` | `Console::{read_line, read_line_opt, read_bytes, read_all_bytes, read_all}` | Blocking stdin read (`fd == 0`, chunked internal buffer). **Do NOT polyfill in browsers.** |
-| `wasi_snapshot_preview1` | `clock_time_get` | `(id: i32, precision: i64, ret_ptr: i32) -> i32` | `Clock::now_ms`, `Clock::monotonic_ns` | Writes `u64` nanoseconds to `ret_ptr`, returns `0`. |
-| `wasi_snapshot_preview1` | `args_sizes_get` | `(argc_ptr: i32, buf_size_ptr: i32) -> i32` | `Sys::args()` | Standard WASI Preview 1. |
-| `wasi_snapshot_preview1` | `args_get` | `(argv_ptr: i32, buf_ptr: i32) -> i32` | `Sys::args()` | Standard WASI Preview 1. |
-| `wasi_snapshot_preview1` | `environ_sizes_get` | `(count_ptr: i32, buf_size_ptr: i32) -> i32` | `Sys::env()`, `Sys::cwd()` | Standard WASI Preview 1. |
-| `wasi_snapshot_preview1` | `environ_get` | `(environ_ptr: i32, buf_ptr: i32) -> i32` | `Sys::env()`, `Sys::cwd()` | Standard WASI Preview 1. |
+| Module                   | Name                | Wasm Signature                                           | Gobln Origin                                                                | Notes                                                                                      |
+| :----------------------- | :------------------ | :------------------------------------------------------- | :-------------------------------------------------------------------------- | :----------------------------------------------------------------------------------------- |
+| `wasi_snapshot_preview1` | `fd_read`           | `(fd: i32, iovs: i32, iovs_len: i32, nread: i32) -> i32` | `Console::{read_line, read_line_opt, read_bytes, read_all_bytes, read_all}` | Blocking stdin read (`fd == 0`, chunked internal buffer). **Do NOT polyfill in browsers.** |
+| `wasi_snapshot_preview1` | `clock_time_get`    | `(id: i32, precision: i64, ret_ptr: i32) -> i32`         | `Clock::now_ms`, `Clock::monotonic_ns`                                      | Writes `u64` nanoseconds to `ret_ptr`, returns `0`.                                        |
+| `wasi_snapshot_preview1` | `args_sizes_get`    | `(argc_ptr: i32, buf_size_ptr: i32) -> i32`              | `Sys::args()`                                                               | Standard WASI Preview 1.                                                                   |
+| `wasi_snapshot_preview1` | `args_get`          | `(argv_ptr: i32, buf_ptr: i32) -> i32`                   | `Sys::args()`                                                               | Standard WASI Preview 1.                                                                   |
+| `wasi_snapshot_preview1` | `environ_sizes_get` | `(count_ptr: i32, buf_size_ptr: i32) -> i32`             | `Sys::env()`, `Sys::cwd()`                                                  | Standard WASI Preview 1.                                                                   |
+| `wasi_snapshot_preview1` | `environ_get`       | `(environ_ptr: i32, buf_ptr: i32) -> i32`                | `Sys::env()`, `Sys::cwd()`                                                  | Standard WASI Preview 1.                                                                   |
 
 ### 3.3 CLI-Only Synchronous `gobln_host` Imports (Exact 20 Ops)
 
@@ -57,30 +57,30 @@ Web frontends MUST NOT polyfill these blocking/OS operations; sandboxed embedded
 
 All `fs_*` imports return `0` on success and `1` on error. On error (`1`), every `fs_*` import writes `kind_tag: i32` (`0..=10`, matching `ErrorKind`) at `[out + 0]` and `err_msg_ptr: i32` at `[out + 4]` (using a `16 B` `out` slot, or `24 B` for `fs_metadata`). `fs_read_dir` packs flat triples `[path, file_name, ftype]` (`"f"`, `"d"`, `"l"`, `"o"`, non-symlink-following). `fs_metadata` writes `[0]=file_type_tag: i32`, `[4]=has_mtime: i32`, `[8]=len: u64`, `[16]=mtime_ms: i64` on success. `shell_run` and `shell_run_with` share the same `16 B` error layout on return `1`, and on return `0` write `[0]=has_code: i32`, `[4]=code: i32`, `[8]=stdout_ptr: i32`, `[12]=stderr_ptr: i32`.
 
-| Module | Name | Wasm Signature | Gobln Origin |
-| :--- | :--- | :--- | :--- |
-| `gobln_host` | `sleep_ms` | `(ms: i64) -> ()` | `Clock::sleep_ms` |
-| `gobln_host` | `fs_read_to_string` | `(p_ptr: i32, p_len: i32, out: i32) -> i32` | `Fs::read_to_string` |
-| `gobln_host` | `fs_read` | `(p_ptr: i32, p_len: i32, out: i32) -> i32` | `Fs::read` |
-| `gobln_host` | `fs_write` | `(p_ptr: i32, p_len: i32, vec_ptr: i32, out: i32) -> i32` | `Fs::write` |
-| `gobln_host` | `fs_write_string` | `(p_ptr: i32, p_len: i32, s_ptr: i32, s_len: i32, out: i32) -> i32` | `Fs::write_string` |
-| `gobln_host` | `fs_copy` | `(a_ptr: i32, a_len: i32, b_ptr: i32, b_len: i32, out: i32) -> i32` | `Fs::copy` |
-| `gobln_host` | `fs_rename` | `(a_ptr: i32, a_len: i32, b_ptr: i32, b_len: i32, out: i32) -> i32` | `Fs::rename` |
-| `gobln_host` | `fs_remove_file` | `(p_ptr: i32, p_len: i32, out: i32) -> i32` | `Fs::remove_file` |
-| `gobln_host` | `fs_exists` | `(p_ptr: i32, p_len: i32, out: i32) -> i32` | `Fs::exists` |
-| `gobln_host` | `fs_create_dir` | `(p_ptr: i32, p_len: i32, out: i32) -> i32` | `Fs::create_dir` |
-| `gobln_host` | `fs_create_dir_all` | `(p_ptr: i32, p_len: i32, out: i32) -> i32` | `Fs::create_dir_all` |
-| `gobln_host` | `fs_remove_dir` | `(p_ptr: i32, p_len: i32, out: i32) -> i32` | `Fs::remove_dir` |
-| `gobln_host` | `fs_remove_dir_all` | `(p_ptr: i32, p_len: i32, out: i32) -> i32` | `Fs::remove_dir_all` |
-| `gobln_host` | `fs_read_dir` | `(p_ptr: i32, p_len: i32, out: i32) -> i32` | `Fs::read_dir` |
-| `gobln_host` | `fs_metadata` | `(p_ptr: i32, p_len: i32, out: i32) -> i32` | `Fs::metadata` |
-| `gobln_host` | `fs_append` | `(p_ptr: i32, p_len: i32, vec_ptr: i32, out: i32) -> i32` | `Fs::append` |
-| `gobln_host` | `fs_append_string` | `(p_ptr: i32, p_len: i32, s_ptr: i32, s_len: i32, out: i32) -> i32` | `Fs::append_string` |
-| `gobln_host` | `shell_run` | `(prog_ptr: i32, prog_len: i32, args_vec: i32, out: i32) -> i32` | `Shell::run` |
-| `gobln_host` | `shell_run_with` | `(prog_ptr: i32, prog_len: i32, args_vec: i32, has_cwd: i32, cwd_ptr: i32, cwd_len: i32, env_keys: i32, env_vals: i32, env_remove: i32, has_stdin: i32, stdin_ptr: i32, stdin_len: i32, out: i32) -> i32` | `Shell::run_with` |
-| `gobln_host` | `async_yield` | `() -> ()` | `Async::yield_now` |
+| Module       | Name                | Wasm Signature                                                                                                                                                                                            | Gobln Origin         |
+| :----------- | :------------------ | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :------------------- |
+| `gobln_host` | `sleep_ms`          | `(ms: i64) -> ()`                                                                                                                                                                                         | `Clock::sleep_ms`    |
+| `gobln_host` | `fs_read_to_string` | `(p_ptr: i32, p_len: i32, out: i32) -> i32`                                                                                                                                                               | `Fs::read_to_string` |
+| `gobln_host` | `fs_read`           | `(p_ptr: i32, p_len: i32, out: i32) -> i32`                                                                                                                                                               | `Fs::read`           |
+| `gobln_host` | `fs_write`          | `(p_ptr: i32, p_len: i32, vec_ptr: i32, out: i32) -> i32`                                                                                                                                                 | `Fs::write`          |
+| `gobln_host` | `fs_write_string`   | `(p_ptr: i32, p_len: i32, s_ptr: i32, s_len: i32, out: i32) -> i32`                                                                                                                                       | `Fs::write_string`   |
+| `gobln_host` | `fs_copy`           | `(a_ptr: i32, a_len: i32, b_ptr: i32, b_len: i32, out: i32) -> i32`                                                                                                                                       | `Fs::copy`           |
+| `gobln_host` | `fs_rename`         | `(a_ptr: i32, a_len: i32, b_ptr: i32, b_len: i32, out: i32) -> i32`                                                                                                                                       | `Fs::rename`         |
+| `gobln_host` | `fs_remove_file`    | `(p_ptr: i32, p_len: i32, out: i32) -> i32`                                                                                                                                                               | `Fs::remove_file`    |
+| `gobln_host` | `fs_exists`         | `(p_ptr: i32, p_len: i32, out: i32) -> i32`                                                                                                                                                               | `Fs::exists`         |
+| `gobln_host` | `fs_create_dir`     | `(p_ptr: i32, p_len: i32, out: i32) -> i32`                                                                                                                                                               | `Fs::create_dir`     |
+| `gobln_host` | `fs_create_dir_all` | `(p_ptr: i32, p_len: i32, out: i32) -> i32`                                                                                                                                                               | `Fs::create_dir_all` |
+| `gobln_host` | `fs_remove_dir`     | `(p_ptr: i32, p_len: i32, out: i32) -> i32`                                                                                                                                                               | `Fs::remove_dir`     |
+| `gobln_host` | `fs_remove_dir_all` | `(p_ptr: i32, p_len: i32, out: i32) -> i32`                                                                                                                                                               | `Fs::remove_dir_all` |
+| `gobln_host` | `fs_read_dir`       | `(p_ptr: i32, p_len: i32, out: i32) -> i32`                                                                                                                                                               | `Fs::read_dir`       |
+| `gobln_host` | `fs_metadata`       | `(p_ptr: i32, p_len: i32, out: i32) -> i32`                                                                                                                                                               | `Fs::metadata`       |
+| `gobln_host` | `fs_append`         | `(p_ptr: i32, p_len: i32, vec_ptr: i32, out: i32) -> i32`                                                                                                                                                 | `Fs::append`         |
+| `gobln_host` | `fs_append_string`  | `(p_ptr: i32, p_len: i32, s_ptr: i32, s_len: i32, out: i32) -> i32`                                                                                                                                       | `Fs::append_string`  |
+| `gobln_host` | `shell_run`         | `(prog_ptr: i32, prog_len: i32, args_vec: i32, out: i32) -> i32`                                                                                                                                          | `Shell::run`         |
+| `gobln_host` | `shell_run_with`    | `(prog_ptr: i32, prog_len: i32, args_vec: i32, has_cwd: i32, cwd_ptr: i32, cwd_len: i32, env_keys: i32, env_vals: i32, env_remove: i32, has_stdin: i32, stdin_ptr: i32, stdin_len: i32, out: i32) -> i32` | `Shell::run_with`    |
+| `gobln_host` | `async_yield`       | `() -> ()`                                                                                                                                                                                                | `Async::yield_now`   |
 
-*(Note: `console_read_line` was migrated to `wasi_snapshot_preview1::fd_read` in commit `36a59e3` and is no longer a `gobln_host` import.)*
+_(Note: `console_read_line` was migrated to `wasi_snapshot_preview1::fd_read` in commit `36a59e3` and is no longer a `gobln_host` import.)_
 
 ---
 
@@ -99,12 +99,13 @@ All `fs_*` imports return `0` on success and `1` on error. On error (`1`), every
 
 ### 5.1 Command Mode vs. Reactor Mode
 
-| Mode | Build Invocation | Entrypoint |
-| :--- | :--- | :--- |
-| **Command** (default) | `gob build --target wasi app.gob` | `fn main()` via exported `_start` and `main` |
-| **Reactor** | `gob build --target wasi --reactor --export fn1,fn2 lib.gob` | No `main()` required; `--export` accepts comma-separated or repeated flags (`--export a --export b`) |
+| Mode                  | Build Invocation                                             | Entrypoint                                                                                           |
+| :-------------------- | :----------------------------------------------------------- | :--------------------------------------------------------------------------------------------------- |
+| **Command** (default) | `gob build --target wasi app.gob`                            | `fn main()` via exported `_start` and `main`                                                         |
+| **Reactor**           | `gob build --target wasi --reactor --export fn1,fn2 lib.gob` | No `main()` required; `--export` accepts comma-separated or repeated flags (`--export a --export b`) |
 
 Compile-time `--export` validation (enforced by `lower_program_for_reactor`):
+
 - Rejects empty, duplicate, missing, or generic (`[T]`) function names.
 - Rejects non-ABI parameter/return types (records, enums, `Vec`, `Option`, `Result`, closures, `BigInt`, `Hasher`).
 - Rejects `with(Failed[...])` and non-host user effects.
@@ -112,32 +113,32 @@ Compile-time `--export` validation (enforced by `lower_program_for_reactor`):
 
 ### 5.2 Exported ABI Table (Reactor Mode)
 
-| Export Name | Wasm Signature | Contract |
-| :--- | :--- | :--- |
-| `memory` | Linear memory (`min = 32` pages / 2 MiB, unbounded grow) | Guest heap & static data. Hosts MUST re-read `memory.buffer` after every guest call or allocation. |
-| `gob_init` | `() -> ()` | Idempotent initializer (no-op; globals are statically initialized at instantiation). Call once after instantiation. |
-| `gob_alloc` | `(size: i32, align: i32) -> i32` | Allocates raw 8-byte-aligned scratch buffer (`RT_ALLOC`). **Traps** if `size < 0`, `align > 8`, or on OOM (`memory.grow == -1`). `size == 0` allocates a valid 8-byte block. |
-| `gob_free` | `(ptr: i32, size: i32, align: i32) -> ()` | Frees a buffer returned by `gob_alloc` (no-op if `ptr == 0`). **MUST NOT** be called on Perceus `String` handles. |
-| `gob_string_new` | `(ptr: i32, len: i32) -> i32` | Allocates a dynamic Perceus `String` (`[rc=1, len, cap=max(len,16), data_ptr]`), copies `len` valid UTF-8 bytes from `memory[ptr..ptr+len]`, and returns the handle. **Traps** if `len < 0` or on OOM. |
-| `gob_string_ptr` | `(obj: i32) -> i32` | Returns UTF-8 payload byte offset (`0` if `obj == 0`; `obj + 8` for static `rc == -1`, `[obj + 12]` for heap `rc >= 0`). Non-consuming borrow. |
-| `gob_string_len` | `(obj: i32) -> i32` | Returns UTF-8 byte length (`0` if `obj == 0`; `[obj + 4]` otherwise). Non-consuming borrow. |
-| `gob_drop` | `(obj: i32) -> ()` | Decrements Perceus RC for `String` (`RT_RC_DEC(obj, 3)`). No-op if `obj == 0` or `rc <= 0` (safe on static immortal strings). Frees `[obj + 12]` and `obj` when `rc` reaches `0`. |
-| `<user_fn>` | Per Section 5.3 | Thin shim guaranteeing uniform **borrowed `String` arg / owned `String` return** semantics. |
-| `__gob_alloc` / `__gob_alloc_count` / `__gob_live_allocs` | `(i32) -> i32` / `() -> i32` / `() -> i32` | Existing internal allocation/leak telemetry exports. |
+| Export Name                                               | Wasm Signature                                           | Contract                                                                                                                                                                                               |
+| :-------------------------------------------------------- | :------------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `memory`                                                  | Linear memory (`min = 32` pages / 2 MiB, unbounded grow) | Guest heap & static data. Hosts MUST re-read `memory.buffer` after every guest call or allocation.                                                                                                     |
+| `gob_init`                                                | `() -> ()`                                               | Idempotent initializer (no-op; globals are statically initialized at instantiation). Call once after instantiation.                                                                                    |
+| `gob_alloc`                                               | `(size: i32, align: i32) -> i32`                         | Allocates raw 8-byte-aligned scratch buffer (`RT_ALLOC`). **Traps** if `size < 0`, `align > 8`, or on OOM (`memory.grow == -1`). `size == 0` allocates a valid 8-byte block.                           |
+| `gob_free`                                                | `(ptr: i32, size: i32, align: i32) -> ()`                | Frees a buffer returned by `gob_alloc` (no-op if `ptr == 0`). **MUST NOT** be called on Perceus `String` handles.                                                                                      |
+| `gob_string_new`                                          | `(ptr: i32, len: i32) -> i32`                            | Allocates a dynamic Perceus `String` (`[rc=1, len, cap=max(len,16), data_ptr]`), copies `len` valid UTF-8 bytes from `memory[ptr..ptr+len]`, and returns the handle. **Traps** if `len < 0` or on OOM. |
+| `gob_string_ptr`                                          | `(obj: i32) -> i32`                                      | Returns UTF-8 payload byte offset (`0` if `obj == 0`; `obj + 8` for static `rc == -1`, `[obj + 12]` for heap `rc >= 0`). Non-consuming borrow.                                                         |
+| `gob_string_len`                                          | `(obj: i32) -> i32`                                      | Returns UTF-8 byte length (`0` if `obj == 0`; `[obj + 4]` otherwise). Non-consuming borrow.                                                                                                            |
+| `gob_drop`                                                | `(obj: i32) -> ()`                                       | Decrements Perceus RC for `String` (`RT_RC_DEC(obj, 3)`). No-op if `obj == 0` or `rc <= 0` (safe on static immortal strings). Frees `[obj + 12]` and `obj` when `rc` reaches `0`.                      |
+| `<user_fn>`                                               | Per Section 5.3                                          | Thin shim guaranteeing uniform **borrowed `String` arg / owned `String` return** semantics.                                                                                                            |
+| `__gob_alloc` / `__gob_alloc_count` / `__gob_live_allocs` | `(i32) -> i32` / `() -> i32` / `() -> i32`               | Existing internal allocation/leak telemetry exports.                                                                                                                                                   |
 
 ### 5.3 Value Representation & Boundary Rules (Locked)
 
-| Gobln Type | Wasm Boundary Type | Notes |
-| :--- | :--- | :--- |
-| `i32`, `u8`, `u16`, `u32` | `i32` | Scalar value. |
-| `i64`, `u64`, `usize` | `i64` | Uniform 64-bit lowering on Wasm and Native (`BigInt` in JS hosts). |
-| `f32`, `f64` | `f32`, `f64` | IEEE 754 scalar value. |
-| `bool` | `i32` | `0` = `false`, `1` = `true`. |
-| `char` | `i32` | Unicode scalar value (`u32` bit pattern). |
-| `()` | omitted / empty | Zero-width parameter or return. |
-| `String` | `i32` (handle) | Opaque Perceus `String` handle managed via `gob_string_*` and `gob_drop`. |
-| `i128`, `u128` | Rejected | Not primitive types in Gobln. |
-| Records / `enum` / `Vec` / `Option` / `Result` / closures / `BigInt` / `Hasher` | Rejected (v1) | Serialize to `String` or pass scalars across the boundary in v1. |
+| Gobln Type                                                                      | Wasm Boundary Type | Notes                                                                     |
+| :------------------------------------------------------------------------------ | :----------------- | :------------------------------------------------------------------------ |
+| `i32`, `u8`, `u16`, `u32`                                                       | `i32`              | Scalar value.                                                             |
+| `i64`, `u64`, `usize`                                                           | `i64`              | Uniform 64-bit lowering on Wasm and Native (`BigInt` in JS hosts).        |
+| `f32`, `f64`                                                                    | `f32`, `f64`       | IEEE 754 scalar value.                                                    |
+| `bool`                                                                          | `i32`              | `0` = `false`, `1` = `true`.                                              |
+| `char`                                                                          | `i32`              | Unicode scalar value (`u32` bit pattern).                                 |
+| `()`                                                                            | omitted / empty    | Zero-width parameter or return.                                           |
+| `String`                                                                        | `i32` (handle)     | Opaque Perceus `String` handle managed via `gob_string_*` and `gob_drop`. |
+| `i128`, `u128`                                                                  | Rejected           | Not primitive types in Gobln.                                             |
+| Records / `enum` / `Vec` / `Option` / `Result` / closures / `BigInt` / `Hasher` | Rejected (v1)      | Serialize to `String` or pass scalars across the boundary in v1.          |
 
 ---
 
@@ -174,10 +175,10 @@ Compile-time `--export` validation (enforced by `lower_program_for_reactor`):
 
 ## 7. Host Profiles & Sandbox Guarantees
 
-| Concern | CLI (`gob run --target wasi`) | Web Frontend (JS Shim) | Embedded Host (Rust / C++) |
-| :--- | :--- | :--- | :--- |
-| Output import | `fd_write` → stdout/stderr | `fd_write` → `console.log` / UI callback | `fd_write` → captured ring/buffer |
-| `Sys::exit(code)` | Process exit code | Throw `GoblnExitError(code)` | Return downcastable exit trap with `code` |
-| Sync OS imports (`fs_*`, `fd_read`, `sleep_ms`, `shell_run`) | Enabled | Not provided | Disabled by default (grant selectively) |
-| Resource limits | OS defaults | Browser heap/tab limits | `StoreLimits` + `consume_fuel(true)` |
-| Invocation pattern | Single `main()` | Event-driven Reactor exports | Repeated hook/tick Reactor exports |
+| Concern                                                      | CLI (`gob run --target wasi`) | Web Frontend (JS Shim)                   | Embedded Host (Rust / C++)                |
+| :----------------------------------------------------------- | :---------------------------- | :--------------------------------------- | :---------------------------------------- |
+| Output import                                                | `fd_write` → stdout/stderr    | `fd_write` → `console.log` / UI callback | `fd_write` → captured ring/buffer         |
+| `Sys::exit(code)`                                            | Process exit code             | Throw `GoblnExitError(code)`             | Return downcastable exit trap with `code` |
+| Sync OS imports (`fs_*`, `fd_read`, `sleep_ms`, `shell_run`) | Enabled                       | Not provided                             | Disabled by default (grant selectively)   |
+| Resource limits                                              | OS defaults                   | Browser heap/tab limits                  | `StoreLimits` + `consume_fuel(true)`      |
+| Invocation pattern                                           | Single `main()`               | Event-driven Reactor exports             | Repeated hook/tick Reactor exports        |

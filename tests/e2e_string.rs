@@ -16,62 +16,68 @@ static TMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
 static GOB_BIN: OnceLock<PathBuf> = OnceLock::new();
 
 fn fresh_temp_dir(tag: &str) -> PathBuf {
-  let id = TMP_COUNTER.fetch_add(1, Ordering::SeqCst);
-  let dir = std::env::temp_dir().join(format!("gobln_task12_{tag}_{}_{id}", std::process::id()));
-  let _ = fs::remove_dir_all(&dir);
-  fs::create_dir_all(&dir).expect("create temp dir");
-  dir
+    let id = TMP_COUNTER.fetch_add(1, Ordering::SeqCst);
+    let dir = std::env::temp_dir().join(format!("gobln_task12_{tag}_{}_{id}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("create temp dir");
+    dir
 }
 
 fn gob_binary() -> &'static PathBuf {
-  GOB_BIN.get_or_init(|| {
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let rt_status = Command::new("cargo")
-      .args(["build", "--offline", "-p", "gobln-runtime"])
-      .current_dir(&manifest_dir)
-      .status()
-      .expect("failed to build gobln-runtime");
-    assert!(rt_status.success(), "cargo build -p gobln-runtime failed");
+    GOB_BIN.get_or_init(|| {
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let rt_status = Command::new("cargo")
+            .args(["build", "--offline", "-p", "gobln-runtime"])
+            .current_dir(&manifest_dir)
+            .status()
+            .expect("failed to build gobln-runtime");
+        assert!(rt_status.success(), "cargo build -p gobln-runtime failed");
 
-    let cli_status = Command::new("cargo")
-      .args(["build", "--offline", "-p", "gobln-cli", "--bin", "gob"])
-      .current_dir(&manifest_dir)
-      .status()
-      .expect("failed to build gob binary");
-    assert!(cli_status.success(), "cargo build --bin gob failed");
+        let cli_status = Command::new("cargo")
+            .args(["build", "--offline", "-p", "gobln-cli", "--bin", "gob"])
+            .current_dir(&manifest_dir)
+            .status()
+            .expect("failed to build gob binary");
+        assert!(cli_status.success(), "cargo build --bin gob failed");
 
-    manifest_dir.join("target/debug/gob")
-  })
+        manifest_dir.join("target/debug/gob")
+    })
 }
 
 fn run_both_targets(tag: &str, source: &str, expected_stdout: &str) {
-  let gob = gob_binary();
-  let dir = fresh_temp_dir(tag);
-  let path = dir.join(format!("{tag}.gob"));
-  fs::write(&path, source).expect("write source");
-  for target in ["wasi", "native"] {
-    let out = Command::new(gob)
-      .args(["run", "--no-cache", "--target", target, path.to_str().unwrap()])
-      .output()
-      .unwrap_or_else(|e| panic!("gob run --target {target} failed to launch: {e}"));
-    assert!(
-      out.status.success(),
-      "gob run --target {target} failed:\nstdout={}\nstderr={}",
-      String::from_utf8_lossy(&out.stdout),
-      String::from_utf8_lossy(&out.stderr)
-    );
-    assert_eq!(
-      String::from_utf8_lossy(&out.stdout),
-      expected_stdout,
-      "stdout mismatch on target {target}"
-    );
-  }
-  let _ = fs::remove_dir_all(&dir);
+    let gob = gob_binary();
+    let dir = fresh_temp_dir(tag);
+    let path = dir.join(format!("{tag}.gob"));
+    fs::write(&path, source).expect("write source");
+    for target in ["wasi", "native"] {
+        let out = Command::new(gob)
+            .args([
+                "run",
+                "--no-cache",
+                "--target",
+                target,
+                path.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap_or_else(|e| panic!("gob run --target {target} failed to launch: {e}"));
+        assert!(
+            out.status.success(),
+            "gob run --target {target} failed:\nstdout={}\nstderr={}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            expected_stdout,
+            "stdout mismatch on target {target}"
+        );
+    }
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn e2e_parse_and_parse_radix_all_types_wasi_and_native() {
-  let src = r#"
+    let src = r#"
 use std::testing::{assert, assert_eq};
 use std::float::Float;
 
@@ -192,12 +198,12 @@ fn main() with(Console) {
   Console::println("parse_ok");
 }
 "#;
-  run_both_targets("parse_all", src, "parse_ok\n");
+    run_both_targets("parse_all", src, "parse_ok\n");
 }
 
 #[test]
 fn e2e_parse_error_to_error_and_or_fail_wasi_and_native() {
-  let src = r#"
+    let src = r#"
 use std::testing::{assert, assert_eq};
 
 fn parse_port(raw: String) -> u16 with(Failed[Error]) {
@@ -235,12 +241,12 @@ fn main() with(Console) {
   Console::println("to_error_ok");
 }
 "#;
-  run_both_targets("parse_to_error", src, "to_error_ok\n");
+    run_both_targets("parse_to_error", src, "to_error_ok\n");
 }
 
 #[test]
 fn e2e_string_ops_fbip_cow_utf8_split_trim_replace_wasi_and_native() {
-  let src = r#"
+    let src = r#"
 use std::testing::{assert, assert_eq};
 
 fn main() with(Console) {
@@ -349,66 +355,75 @@ fn main() with(Console) {
   Console::println("string_ops_ok");
 }
 "#;
-  run_both_targets("string_ops", src, "string_ops_ok\n");
+    run_both_targets("string_ops", src, "string_ops_ok\n");
 }
 
 #[test]
 fn e2e_string_split_empty_sep_traps_wasi_and_native() {
-  let gob = gob_binary();
-  let dir = fresh_temp_dir("split_empty_trap");
-  let path = dir.join("split_trap.gob");
-  fs::write(&path, "fn main() { let _ = \"abc\".split(\"\"); }\n").expect("write source");
-  for target in ["wasi", "native"] {
-    let out = Command::new(gob)
-      .args(["run", "--no-cache", "--target", target, path.to_str().unwrap()])
-      .output()
-      .unwrap_or_else(|e| panic!("gob run --target {target} failed to launch: {e}"));
-    assert!(
-      !out.status.success(),
-      "expected runtime trap on split(\"abc\", \"\") for target {target}"
-    );
-  }
-  let _ = fs::remove_dir_all(&dir);
+    let gob = gob_binary();
+    let dir = fresh_temp_dir("split_empty_trap");
+    let path = dir.join("split_trap.gob");
+    fs::write(&path, "fn main() { let _ = \"abc\".split(\"\"); }\n").expect("write source");
+    for target in ["wasi", "native"] {
+        let out = Command::new(gob)
+            .args([
+                "run",
+                "--no-cache",
+                "--target",
+                target,
+                path.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap_or_else(|e| panic!("gob run --target {target} failed to launch: {e}"));
+        assert!(
+            !out.status.success(),
+            "expected runtime trap on split(\"abc\", \"\") for target {target}"
+        );
+    }
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn typeck_enforces_parse_traits_and_no_stdlib_pub_or_dunder() {
-  use gobln_syntax::diagnostic::{E0202_TYPE_MISMATCH, E0303_UNSATISFIED_TRAIT_BOUND};
-  use gobln_syntax::parse_source;
-  use gobln_syntax::stdlib::load_stdlib_module_source;
+    use gobln_syntax::diagnostic::{E0202_TYPE_MISMATCH, E0303_UNSATISFIED_TRAIT_BOUND};
+    use gobln_syntax::parse_source;
+    use gobln_syntax::stdlib::load_stdlib_module_source;
 
-  // 1. stdlib/string.gob contains zero `pub` keywords and zero `__` internal helpers.
-  let string_src = load_stdlib_module_source("std::string")
-    .expect("load std::string")
-    .expect("std::string");
-  assert!(
-    !string_src.lines().any(|l| l.trim_start().starts_with("pub ")),
-    "stdlib/string.gob must not contain `pub`"
-  );
-  assert!(
-    !string_src.contains("__"),
-    "stdlib/string.gob must not contain `__*` internal symbols"
-  );
-
-  // 2. Reject invalid `Parse` / `ParseRadix` target types and unconstrained inference with E0202.
-  for bad in [
-    "fn main() { let _ = string::parse[Vec[i64]](\"1\"); }",
-    "fn main() { let _ = string::parse(\"1\"); }",
-    "fn main() { let _ = \"1\".parse(); }",
-    "fn main() { let _ = string::parse_radix[f64](\"1.5\", 10u32); }",
-    "fn main() { let _ = string::parse_radix[bool](\"true\", 10u32); }",
-    "fn main() { let _ = \"ff\".parse_radix(16u32); }",
-  ] {
-    let ast = parse_source("bad_parse.gob", bad).expect("parse");
-    let errs = gobln::check_program("bad_parse.gob", bad, &ast).expect_err(&format!("must reject: {bad}"));
+    // 1. stdlib/string.gob contains zero `pub` keywords and zero `__` internal helpers.
+    let string_src = load_stdlib_module_source("std::string")
+        .expect("load std::string")
+        .expect("std::string");
     assert!(
-      errs.iter().any(|d| d.error_code == E0202_TYPE_MISMATCH),
-      "expected E0202_TYPE_MISMATCH for `{bad}`, got {errs:?}"
+        !string_src
+            .lines()
+            .any(|l| l.trim_start().starts_with("pub ")),
+        "stdlib/string.gob must not contain `pub`"
     );
-  }
+    assert!(
+        !string_src.contains("__"),
+        "stdlib/string.gob must not contain `__*` internal symbols"
+    );
 
-  // 3. Reject generic `[T: Parse]` call with non-Parse type via E0303_UNSATISFIED_TRAIT_BOUND.
-  let bad_gen = r#"
+    // 2. Reject invalid `Parse` / `ParseRadix` target types and unconstrained inference with E0202.
+    for bad in [
+        "fn main() { let _ = string::parse[Vec[i64]](\"1\"); }",
+        "fn main() { let _ = string::parse(\"1\"); }",
+        "fn main() { let _ = \"1\".parse(); }",
+        "fn main() { let _ = string::parse_radix[f64](\"1.5\", 10u32); }",
+        "fn main() { let _ = string::parse_radix[bool](\"true\", 10u32); }",
+        "fn main() { let _ = \"ff\".parse_radix(16u32); }",
+    ] {
+        let ast = parse_source("bad_parse.gob", bad).expect("parse");
+        let errs = gobln::check_program("bad_parse.gob", bad, &ast)
+            .expect_err(&format!("must reject: {bad}"));
+        assert!(
+            errs.iter().any(|d| d.error_code == E0202_TYPE_MISMATCH),
+            "expected E0202_TYPE_MISMATCH for `{bad}`, got {errs:?}"
+        );
+    }
+
+    // 3. Reject generic `[T: Parse]` call with non-Parse type via E0303_UNSATISFIED_TRAIT_BOUND.
+    let bad_gen = r#"
 fn parse_or[T: Parse](s: String, def: T) -> T {
   match string::parse[T](s) {
     Ok(v) -> v,
@@ -420,19 +435,21 @@ fn main() {
   let _ = parse_or("1", xs);
 }
 "#;
-  let ast = parse_source("bad_gen_parse.gob", bad_gen).expect("parse");
-  let errs = gobln::check_program("bad_gen_parse.gob", bad_gen, &ast).expect_err("must reject Vec[i64] for [T: Parse]");
-  assert!(
-    errs.iter().any(|d| d.error_code == E0303_UNSATISFIED_TRAIT_BOUND),
-    "expected E0303_UNSATISFIED_TRAIT_BOUND, got {errs:?}"
-  );
+    let ast = parse_source("bad_gen_parse.gob", bad_gen).expect("parse");
+    let errs = gobln::check_program("bad_gen_parse.gob", bad_gen, &ast)
+        .expect_err("must reject Vec[i64] for [T: Parse]");
+    assert!(
+        errs.iter()
+            .any(|d| d.error_code == E0303_UNSATISFIED_TRAIT_BOUND),
+        "expected E0303_UNSATISFIED_TRAIT_BOUND, got {errs:?}"
+    );
 }
 
 #[test]
 fn e2e_native_zero_leak_string_fbip() {
-  let gob = gob_binary();
-  let dir = fresh_temp_dir("native_string_zero_leak");
-  let src = r#"
+    let gob = gob_binary();
+    let dir = fresh_temp_dir("native_string_zero_leak");
+    let src = r#"
 use std::testing::{assert, assert_eq};
 use std::ffi::Ffi;
 
@@ -522,17 +539,23 @@ fn main() with(Ffi) {
   assert_eq(live_after, 0);
 }
 "#;
-  let path = dir.join("leak_str.gob");
-  fs::write(&path, src).expect("write source");
-  let out = Command::new(gob)
-    .args(["run", "--no-cache", "--target", "native", path.to_str().unwrap()])
-    .output()
-    .expect("run native zero-leak test");
-  assert!(
-    out.status.success(),
-    "native zero-leak test failed:\nstdout={}\nstderr={}",
-    String::from_utf8_lossy(&out.stdout),
-    String::from_utf8_lossy(&out.stderr)
-  );
-  let _ = fs::remove_dir_all(&dir);
+    let path = dir.join("leak_str.gob");
+    fs::write(&path, src).expect("write source");
+    let out = Command::new(gob)
+        .args([
+            "run",
+            "--no-cache",
+            "--target",
+            "native",
+            path.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run native zero-leak test");
+    assert!(
+        out.status.success(),
+        "native zero-leak test failed:\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let _ = fs::remove_dir_all(&dir);
 }

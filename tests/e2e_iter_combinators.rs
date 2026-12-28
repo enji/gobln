@@ -11,163 +11,177 @@ static GOB_BIN: OnceLock<PathBuf> = OnceLock::new();
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 fn gob_binary() -> &'static PathBuf {
-  GOB_BIN.get_or_init(|| {
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let rt_status = Command::new("cargo")
-      .args(["build", "--offline", "-p", "gobln-runtime"])
-      .current_dir(&manifest_dir)
-      .status()
-      .expect("failed to build gobln-runtime");
-    assert!(rt_status.success(), "cargo build -p gobln-runtime failed");
+    GOB_BIN.get_or_init(|| {
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let rt_status = Command::new("cargo")
+            .args(["build", "--offline", "-p", "gobln-runtime"])
+            .current_dir(&manifest_dir)
+            .status()
+            .expect("failed to build gobln-runtime");
+        assert!(rt_status.success(), "cargo build -p gobln-runtime failed");
 
-    let cli_status = Command::new("cargo")
-      .args(["build", "--offline", "-p", "gobln-cli", "--bin", "gob"])
-      .current_dir(&manifest_dir)
-      .status()
-      .expect("failed to build gob binary");
-    assert!(cli_status.success(), "cargo build --bin gob failed");
+        let cli_status = Command::new("cargo")
+            .args(["build", "--offline", "-p", "gobln-cli", "--bin", "gob"])
+            .current_dir(&manifest_dir)
+            .status()
+            .expect("failed to build gob binary");
+        assert!(cli_status.success(), "cargo build --bin gob failed");
 
-    manifest_dir.join("target").join("debug").join("gob")
-  })
+        manifest_dir.join("target").join("debug").join("gob")
+    })
 }
 
 fn fresh_temp_dir(name: &str) -> PathBuf {
-  let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-  let dir = std::env::temp_dir().join(format!("gobln_iter_{name}_{}_{seq}", std::process::id()));
-  let _ = fs::remove_dir_all(&dir);
-  fs::create_dir_all(&dir).expect("create temp dir");
-  dir
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("gobln_iter_{name}_{}_{seq}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("create temp dir");
+    dir
 }
 
 #[derive(Debug)]
 struct ProcExit(i32);
 
 impl fmt::Display for ProcExit {
-  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-    write!(f, "proc_exit({})", self.0)
-  }
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "proc_exit({})", self.0)
+    }
 }
 
 impl std::error::Error for ProcExit {}
 
 struct RunStats {
-  exit_code: i32,
-  alloc_count: i32,
-  live_allocs: i32,
+    exit_code: i32,
+    alloc_count: i32,
+    live_allocs: i32,
 }
 
 fn run_wasm_telemetry(source: &str) -> RunStats {
-  let owned = source.to_string();
-  std::thread::Builder::new()
-    .stack_size(8 * 1024 * 1024)
-    .spawn(move || run_wasm_telemetry_inner(&owned))
-    .expect("spawn telemetry thread")
-    .join()
-    .expect("telemetry thread panicked")
+    let owned = source.to_string();
+    std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(move || run_wasm_telemetry_inner(&owned))
+        .expect("spawn telemetry thread")
+        .join()
+        .expect("telemetry thread panicked")
 }
 
 fn run_wasm_telemetry_inner(source: &str) -> RunStats {
-  let ast =
-    parse_source("iter_tel.gob", source).unwrap_or_else(|diags| panic!("parse failed:\n{}", format_diagnostics_json(&diags)));
-  let typed = check_program("iter_tel.gob", source, &ast)
-    .unwrap_or_else(|diags| panic!("typeck failed:\n{}", format_diagnostics_json(&diags)));
-  let ir = lower_program(&typed);
-  let wasm_bytes = emit_wasm(&ir);
+    let ast = parse_source("iter_tel.gob", source)
+        .unwrap_or_else(|diags| panic!("parse failed:\n{}", format_diagnostics_json(&diags)));
+    let typed = check_program("iter_tel.gob", source, &ast)
+        .unwrap_or_else(|diags| panic!("typeck failed:\n{}", format_diagnostics_json(&diags)));
+    let ir = lower_program(&typed);
+    let wasm_bytes = emit_wasm(&ir);
 
-  wasmparser::Validator::new()
-    .validate_all(&wasm_bytes)
-    .expect("emitted .wasm binary must pass wasmparser validation");
+    wasmparser::Validator::new()
+        .validate_all(&wasm_bytes)
+        .expect("emitted .wasm binary must pass wasmparser validation");
 
-  let engine = Engine::default();
-  let module = Module::new(&engine, &wasm_bytes).expect("wasmtime must load module");
-  let mut linker = Linker::new(&engine);
-  linker
-    .func_wrap(
-      "wasi_snapshot_preview1",
-      "proc_exit",
-      |_caller: Caller<'_, ()>, code: i32| -> Result<(), wasmtime::Error> { Err(wasmtime::Error::new(ProcExit(code))) },
-    )
-    .expect("register proc_exit");
-  linker
-    .func_wrap(
-      "wasi_snapshot_preview1",
-      "fd_write",
-      |_caller: Caller<'_, ()>, _fd: i32, _iovs: i32, _iovs_len: i32, _nwritten: i32| -> i32 { 0 },
-    )
-    .expect("register fd_write");
+    let engine = Engine::default();
+    let module = Module::new(&engine, &wasm_bytes).expect("wasmtime must load module");
+    let mut linker = Linker::new(&engine);
+    linker
+        .func_wrap(
+            "wasi_snapshot_preview1",
+            "proc_exit",
+            |_caller: Caller<'_, ()>, code: i32| -> Result<(), wasmtime::Error> {
+                Err(wasmtime::Error::new(ProcExit(code)))
+            },
+        )
+        .expect("register proc_exit");
+    linker
+        .func_wrap(
+            "wasi_snapshot_preview1",
+            "fd_write",
+            |_caller: Caller<'_, ()>,
+             _fd: i32,
+             _iovs: i32,
+             _iovs_len: i32,
+             _nwritten: i32|
+             -> i32 { 0 },
+        )
+        .expect("register fd_write");
 
-  let mut store = Store::new(&engine, ());
-  let instance = linker.instantiate(&mut store, &module).expect("instantiate Wasm module");
-  let start = instance.get_typed_func::<(), ()>(&mut store, "_start").expect("_start export");
-  let get_alloc_count = instance
-    .get_typed_func::<(), i32>(&mut store, "__gob_alloc_count")
-    .expect("__gob_alloc_count export");
-  let get_live_allocs = instance
-    .get_typed_func::<(), i32>(&mut store, "__gob_live_allocs")
-    .expect("__gob_live_allocs export");
+    let mut store = Store::new(&engine, ());
+    let instance = linker
+        .instantiate(&mut store, &module)
+        .expect("instantiate Wasm module");
+    let start = instance
+        .get_typed_func::<(), ()>(&mut store, "_start")
+        .expect("_start export");
+    let get_alloc_count = instance
+        .get_typed_func::<(), i32>(&mut store, "__gob_alloc_count")
+        .expect("__gob_alloc_count export");
+    let get_live_allocs = instance
+        .get_typed_func::<(), i32>(&mut store, "__gob_live_allocs")
+        .expect("__gob_live_allocs export");
 
-  let exit_code = match start.call(&mut store, ()) {
-    Ok(()) => 0,
-    Err(err) => err.downcast_ref::<ProcExit>().map(|p| p.0).unwrap_or_else(|| panic!("unexpected trap: {err}")),
-  };
-  let alloc_count = get_alloc_count.call(&mut store, ()).unwrap();
-  let live_allocs = get_live_allocs.call(&mut store, ()).unwrap();
-  RunStats {
-    exit_code,
-    alloc_count,
-    live_allocs,
-  }
+    let exit_code = match start.call(&mut store, ()) {
+        Ok(()) => 0,
+        Err(err) => err
+            .downcast_ref::<ProcExit>()
+            .map(|p| p.0)
+            .unwrap_or_else(|| panic!("unexpected trap: {err}")),
+    };
+    let alloc_count = get_alloc_count.call(&mut store, ()).unwrap();
+    let live_allocs = get_live_allocs.call(&mut store, ()).unwrap();
+    RunStats {
+        exit_code,
+        alloc_count,
+        live_allocs,
+    }
 }
 
 fn run_both_targets(name: &str, src: &str, expected_stdout: &str) {
-  let bin = gob_binary();
-  let dir = fresh_temp_dir(name);
-  let file = dir.join(format!("{name}.gob"));
-  fs::write(&file, src).expect("write source");
+    let bin = gob_binary();
+    let dir = fresh_temp_dir(name);
+    let file = dir.join(format!("{name}.gob"));
+    fs::write(&file, src).expect("write source");
 
-  for target in ["wasi", "native"] {
-    let out = Command::new(bin)
-      .args(["run", "--no-cache", "--target", target])
-      .arg(&file)
-      .output()
-      .expect("run gob");
-    assert!(
-      out.status.success(),
-      "[{name}][target={target}] failed:\nstdout:\n{}\nstderr:\n{}",
-      String::from_utf8_lossy(&out.stdout),
-      String::from_utf8_lossy(&out.stderr)
-    );
-    assert_eq!(
-      String::from_utf8_lossy(&out.stdout),
-      expected_stdout,
-      "[{name}][target={target}] stdout mismatch"
-    );
-  }
+    for target in ["wasi", "native"] {
+        let out = Command::new(bin)
+            .args(["run", "--no-cache", "--target", target])
+            .arg(&file)
+            .output()
+            .expect("run gob");
+        assert!(
+            out.status.success(),
+            "[{name}][target={target}] failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            expected_stdout,
+            "[{name}][target={target}] stdout mismatch"
+        );
+    }
 }
 
 fn assert_traps_on_both_targets(name: &str, src: &str) {
-  let bin = gob_binary();
-  let dir = fresh_temp_dir(name);
-  let file = dir.join(format!("{name}.gob"));
-  fs::write(&file, src).expect("write source");
+    let bin = gob_binary();
+    let dir = fresh_temp_dir(name);
+    let file = dir.join(format!("{name}.gob"));
+    fs::write(&file, src).expect("write source");
 
-  for target in ["wasi", "native"] {
-    let out = Command::new(bin)
-      .args(["run", "--no-cache", "--target", target])
-      .arg(&file)
-      .output()
-      .expect("run gob");
-    assert!(
-      !out.status.success(),
-      "[{name}][target={target}] expected runtime trap, but exited cleanly with stdout: {}",
-      String::from_utf8_lossy(&out.stdout)
-    );
-  }
+    for target in ["wasi", "native"] {
+        let out = Command::new(bin)
+            .args(["run", "--no-cache", "--target", target])
+            .arg(&file)
+            .output()
+            .expect("run gob");
+        assert!(
+            !out.status.success(),
+            "[{name}][target={target}] expected runtime trap, but exited cleanly with stdout: {}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+    }
 }
 
 #[test]
 fn e2e_short_circuit_consumers_find_map_position_nth_wasi_and_native() {
-  let src = r#"
+    let src = r#"
 use std::testing::{assert, assert_eq};
 
 effect Trace {
@@ -251,12 +265,12 @@ fn main() with(Console) {
   Console::println("short-circuit-ok");
 }
 "#;
-  let expected = "v:1\nv:3\nv:4\nv:1\nv:3\nv:5\np:10\np:20\np:30\np:10\np:20\nshort-circuit-ok\n";
-  run_both_targets("short_circuit", src, expected);
+    let expected = "v:1\nv:3\nv:4\nv:1\nv:3\nv:5\np:10\np:20\np:30\np:10\np:20\nshort-circuit-ok\n";
+    run_both_targets("short_circuit", src, expected);
 
-  // Verify O(1) / zero per-step heap allocations for `(0..).nth(n)` on Wasm telemetry:
-  // `nth(5)` and `nth(1000)` perform the exact same allocation count (just 1 for the returned `Some`).
-  let nth_small_src = r#"
+    // Verify O(1) / zero per-step heap allocations for `(0..).nth(n)` on Wasm telemetry:
+    // `nth(5)` and `nth(1000)` perform the exact same allocation count (just 1 for the returned `Some`).
+    let nth_small_src = r#"
 use std::testing::assert;
 
 fn main() {
@@ -264,7 +278,7 @@ fn main() {
   assert(x == 5);
 }
 "#;
-  let nth_large_src = r#"
+    let nth_large_src = r#"
 use std::testing::assert;
 
 fn main() {
@@ -273,27 +287,27 @@ fn main() {
   assert(x == 1000 && p == 700usize);
 }
 "#;
-  let stats_small = run_wasm_telemetry(nth_small_src);
-  assert_eq!(stats_small.exit_code, 0);
-  assert_eq!(stats_small.live_allocs, 0);
-  assert_eq!(
-    stats_small.alloc_count, 0,
-    "(0..).nth(5) should perform 0 heap allocations with pre-RC SROA (got {})",
-    stats_small.alloc_count
-  );
-  let stats_large = run_wasm_telemetry(nth_large_src);
-  assert_eq!(stats_large.exit_code, 0);
-  assert_eq!(stats_large.live_allocs, 0);
-  assert_eq!(
-    stats_large.alloc_count, 0,
-    "(0..).nth(1000) + position(700) should perform 0 heap allocations with pre-RC SROA (got {})",
-    stats_large.alloc_count
-  );
+    let stats_small = run_wasm_telemetry(nth_small_src);
+    assert_eq!(stats_small.exit_code, 0);
+    assert_eq!(stats_small.live_allocs, 0);
+    assert_eq!(
+        stats_small.alloc_count, 0,
+        "(0..).nth(5) should perform 0 heap allocations with pre-RC SROA (got {})",
+        stats_small.alloc_count
+    );
+    let stats_large = run_wasm_telemetry(nth_large_src);
+    assert_eq!(stats_large.exit_code, 0);
+    assert_eq!(stats_large.live_allocs, 0);
+    assert_eq!(
+        stats_large.alloc_count, 0,
+        "(0..).nth(1000) + position(700) should perform 0 heap allocations with pre-RC SROA (got {})",
+        stats_large.alloc_count
+    );
 }
 
 #[test]
 fn e2e_fused_transformers_flat_map_flatten_step_by_chain_zip_wasi_and_native() {
-  let src = r#"
+    let src = r#"
 use std::testing::{assert, assert_eq};
 
 effect Logger {
@@ -402,15 +416,15 @@ fn main() with(Console) {
   Console::println("transformers-ok");
 }
 "#;
-  // Note: `expand_logged(1)` yields 1, 10 (2 elems), `expand_logged(2)` yields 2, 20 (4 elems),
-  // then `take(4)` stops on the 5th element after `expand_logged(3)` is entered OR before?
-  // Wait: `take(4)` checks `cur < 4` when an element arrives; on 5th element (first elem of `expand_logged(3)`),
-  // `expand_logged(3)` IS called to produce the 5th element, then `take(4)` stops!
-  let expected = "fm:1\nfm:2\nfm:3\ntransformers-ok\n";
-  run_both_targets("transformers", src, expected);
+    // Note: `expand_logged(1)` yields 1, 10 (2 elems), `expand_logged(2)` yields 2, 20 (4 elems),
+    // then `take(4)` stops on the 5th element after `expand_logged(3)` is entered OR before?
+    // Wait: `take(4)` checks `cur < 4` when an element arrives; on 5th element (first elem of `expand_logged(3)`),
+    // `expand_logged(3)` IS called to produce the 5th element, then `take(4)` stops!
+    let expected = "fm:1\nfm:2\nfm:3\ntransformers-ok\n";
+    run_both_targets("transformers", src, expected);
 
-  // Verify nested `flat_map(|n| 0..n).sum()` performs ZERO heap allocations (fused inner range loop!).
-  let fused_flat_map_src = r#"
+    // Verify nested `flat_map(|n| 0..n).sum()` performs ZERO heap allocations (fused inner range loop!).
+    let fused_flat_map_src = r#"
 use std::testing::assert;
 
 fn main() {
@@ -421,19 +435,19 @@ fn main() {
   assert(s1 == 120 && s2 == 30 && s3 == 30);
 }
 "#;
-  let stats = run_wasm_telemetry(fused_flat_map_src);
-  assert_eq!(stats.exit_code, 0);
-  assert_eq!(stats.live_allocs, 0);
-  assert_eq!(
-    stats.alloc_count, 0,
-    "fused flat_map(range), chain(range), and step_by pipelines must perform 0 heap allocations, got {}",
-    stats.alloc_count
-  );
+    let stats = run_wasm_telemetry(fused_flat_map_src);
+    assert_eq!(stats.exit_code, 0);
+    assert_eq!(stats.live_allocs, 0);
+    assert_eq!(
+        stats.alloc_count, 0,
+        "fused flat_map(range), chain(range), and step_by pipelines must perform 0 heap allocations, got {}",
+        stats.alloc_count
+    );
 }
 
 #[test]
 fn e2e_chunks_and_windows_vec_slice_cow_and_stack_view_wasi_and_native() {
-  let src = r#"
+    let src = r#"
 use std::collections::vec::Vec;
 use std::testing::{assert, assert_eq};
 
@@ -490,10 +504,10 @@ fn main() with(Console) {
   Console::println("chunks-ok");
 }
 "#;
-  run_both_targets("chunks_windows", src, "chunks-ok\n");
+    run_both_targets("chunks_windows", src, "chunks-ok\n");
 
-  // Verify stack-view elision for non-escaping fused `chunks` consumer (0 Slice header heap allocs!).
-  let stack_view_src = r#"
+    // Verify stack-view elision for non-escaping fused `chunks` consumer (0 Slice header heap allocs!).
+    let stack_view_src = r#"
 use std::testing::assert;
 
 fn main() {
@@ -504,20 +518,20 @@ fn main() {
   assert(total == 28 && n_chunks == 4usize);
 }
 "#;
-  let stats = run_wasm_telemetry(stack_view_src);
-  assert_eq!(stats.exit_code, 0);
-  assert_eq!(stats.live_allocs, 0);
-  // Only the single Vec allocation (`xs`), zero Slice header allocations for `chunks`!
-  assert!(
-    stats.alloc_count <= 2,
-    "non-escaping chunks pipeline should reuse stack SliceView (expected <= 2 allocs, got {})",
-    stats.alloc_count
-  );
+    let stats = run_wasm_telemetry(stack_view_src);
+    assert_eq!(stats.exit_code, 0);
+    assert_eq!(stats.live_allocs, 0);
+    // Only the single Vec allocation (`xs`), zero Slice header allocations for `chunks`!
+    assert!(
+        stats.alloc_count <= 2,
+        "non-escaping chunks pipeline should reuse stack SliceView (expected <= 2 allocs, got {})",
+        stats.alloc_count
+    );
 }
 
 #[test]
 fn e2e_native_zero_leak_rc_across_all_new_combinators() {
-  let src = r#"
+    let src = r#"
 use std::collections::vec::Vec;
 use std::testing::assert;
 
@@ -583,94 +597,122 @@ fn main() with(Ffi, Console) {
   Console::println("leak-free:{res}");
 }
 "#;
-  let bin = gob_binary();
-  let dir = fresh_temp_dir("native_zero_leak");
-  let file = dir.join("native_zero_leak.gob");
-  fs::write(&file, src).expect("write source");
+    let bin = gob_binary();
+    let dir = fresh_temp_dir("native_zero_leak");
+    let file = dir.join("native_zero_leak.gob");
+    fs::write(&file, src).expect("write source");
 
-  let out = Command::new(bin)
-    .args(["run", "--no-cache", "--target", "native"])
-    .arg(&file)
-    .output()
-    .expect("run gob native");
-  assert!(
-    out.status.success(),
-    "native zero-leak test failed:\nstdout:\n{}\nstderr:\n{}",
-    String::from_utf8_lossy(&out.stdout),
-    String::from_utf8_lossy(&out.stderr)
-  );
-  // fm_len=8 + pos=3 + third_len=5 + za=(5+1)+(5+1)=12 + zb=(1+5)+(1+4)=11 + zinf=(0+5)+(1+4)+(2+5)+(3+5)+(4+7)=36 => 75
-  // fm_sum=1+10+2+20+3=36, flat_sum=15, zfm=(1+1)+(10+1)+(2+1)=16, zwi_sum=10+12+14=36, win_sum=3+5+7+9=24, chunk_sum=15, c0_val=1, nums2[5]=99
-  // 75 + 36 + 15 + 16 + 36 + 24 + 15 + 1 + 99 = 317
-  assert_eq!(String::from_utf8_lossy(&out.stdout), "leak-free:317\n");
+    let out = Command::new(bin)
+        .args(["run", "--no-cache", "--target", "native"])
+        .arg(&file)
+        .output()
+        .expect("run gob native");
+    assert!(
+        out.status.success(),
+        "native zero-leak test failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // fm_len=8 + pos=3 + third_len=5 + za=(5+1)+(5+1)=12 + zb=(1+5)+(1+4)=11 + zinf=(0+5)+(1+4)+(2+5)+(3+5)+(4+7)=36 => 75
+    // fm_sum=1+10+2+20+3=36, flat_sum=15, zfm=(1+1)+(10+1)+(2+1)=16, zwi_sum=10+12+14=36, win_sum=3+5+7+9=24, chunk_sum=15, c0_val=1, nums2[5]=99
+    // 75 + 36 + 15 + 16 + 36 + 24 + 15 + 1 + 99 = 317
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "leak-free:317\n");
 }
 
 #[test]
 fn e2e_zero_step_and_zero_size_traps_on_both_targets() {
-  assert_traps_on_both_targets(
-    "step_by_zero",
-    r#"
+    assert_traps_on_both_targets(
+        "step_by_zero",
+        r#"
 fn main() {
   let _ = (0..5).step_by(0usize);
 }
 "#,
-  );
+    );
 
-  assert_traps_on_both_targets(
-    "step_by_zero_empty",
-    r#"
+    assert_traps_on_both_targets(
+        "step_by_zero_empty",
+        r#"
 fn main() {
   let empty: Vec[i64] = [];
   let _ = empty.step_by(0usize);
 }
 "#,
-  );
+    );
 
-  assert_traps_on_both_targets(
-    "chunks_zero",
-    r#"
+    assert_traps_on_both_targets(
+        "chunks_zero",
+        r#"
 fn main() {
   let xs: Vec[i64] = [1, 2, 3];
   let _ = xs.chunks(0usize);
 }
 "#,
-  );
+    );
 
-  assert_traps_on_both_targets(
-    "chunks_zero_empty",
-    r#"
+    assert_traps_on_both_targets(
+        "chunks_zero_empty",
+        r#"
 fn main() {
   let empty: Vec[i64] = [];
   let _ = empty.chunks(0usize);
 }
 "#,
-  );
+    );
 }
 
 #[test]
 fn typeck_rejects_unbounded_materializations_and_invalid_chunks_sources() {
-  let bad_cases = [
-    // Unbounded RangeFrom materialized without bounding
-    ("step_by_unbounded_let", "fn f() { let _ = (0..).step_by(3usize); }"),
-    ("step_by_unbounded_collect", "fn f() { let _ = (0..).step_by(3usize).collect(); }"),
-    ("flat_map_unbounded_let", "fn f() { let _ = (0..).flat_map(|n| 0..n); }"),
-    ("flat_map_unbounded_collect", "fn f() { let _ = (0..).flat_map(|n| 0..n).collect(); }"),
-    ("flat_map_inner_unbounded", "fn f() { let _ = (0..3).flat_map(|n| n..); }"),
-    ("chain_lhs_unbounded", "fn f() { let _ = chain(0.., [1, 2]); }"),
-    ("chain_rhs_unbounded", "fn f() { let _ = chain([1, 2], 0..); }"),
-    ("zip_both_unbounded_let", "fn f() { let _ = zip(0.., 1..); }"),
-    ("zip_both_unbounded_collect", "fn f() { let _ = zip(0.., 1..).collect(); }"),
-    // chunks requires Vec[T] or Slice[T] (rejects lazy Range)
-    ("chunks_range", "fn f() { let _ = (0..5).chunks(2usize); }"),
-  ];
+    let bad_cases = [
+        // Unbounded RangeFrom materialized without bounding
+        (
+            "step_by_unbounded_let",
+            "fn f() { let _ = (0..).step_by(3usize); }",
+        ),
+        (
+            "step_by_unbounded_collect",
+            "fn f() { let _ = (0..).step_by(3usize).collect(); }",
+        ),
+        (
+            "flat_map_unbounded_let",
+            "fn f() { let _ = (0..).flat_map(|n| 0..n); }",
+        ),
+        (
+            "flat_map_unbounded_collect",
+            "fn f() { let _ = (0..).flat_map(|n| 0..n).collect(); }",
+        ),
+        (
+            "flat_map_inner_unbounded",
+            "fn f() { let _ = (0..3).flat_map(|n| n..); }",
+        ),
+        (
+            "chain_lhs_unbounded",
+            "fn f() { let _ = chain(0.., [1, 2]); }",
+        ),
+        (
+            "chain_rhs_unbounded",
+            "fn f() { let _ = chain([1, 2], 0..); }",
+        ),
+        (
+            "zip_both_unbounded_let",
+            "fn f() { let _ = zip(0.., 1..); }",
+        ),
+        (
+            "zip_both_unbounded_collect",
+            "fn f() { let _ = zip(0.., 1..).collect(); }",
+        ),
+        // chunks requires Vec[T] or Slice[T] (rejects lazy Range)
+        ("chunks_range", "fn f() { let _ = (0..5).chunks(2usize); }"),
+    ];
 
-  for (name, src) in bad_cases {
-    let ast = parse_source(&format!("{name}.gob"), src).expect("parse ok");
-    let errs = check_program(&format!("{name}.gob"), src, &ast)
-      .expect_err(&format!("{name} must fail typechecking"));
-    assert!(
-      errs.iter().any(|d| d.error_code == "E0208_INVALID_OPERATION"),
-      "[{name}] expected E0208_INVALID_OPERATION, got {errs:?}"
-    );
-  }
+    for (name, src) in bad_cases {
+        let ast = parse_source(&format!("{name}.gob"), src).expect("parse ok");
+        let errs = check_program(&format!("{name}.gob"), src, &ast)
+            .expect_err(&format!("{name} must fail typechecking"));
+        assert!(
+            errs.iter()
+                .any(|d| d.error_code == "E0208_INVALID_OPERATION"),
+            "[{name}] expected E0208_INVALID_OPERATION, got {errs:?}"
+        );
+    }
 }

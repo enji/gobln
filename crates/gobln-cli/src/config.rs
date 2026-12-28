@@ -7,60 +7,60 @@ use clap::ValueEnum;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
 pub enum Target {
-  #[default]
-  Wasi,
-  Web,
-  Native,
+    #[default]
+    Wasi,
+    Web,
+    Native,
 }
 
 impl Target {
-  pub fn as_str(self) -> &'static str {
-    match self {
-      Self::Wasi => "wasi",
-      Self::Web => "web",
-      Self::Native => "native",
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Wasi => "wasi",
+            Self::Web => "web",
+            Self::Native => "native",
+        }
     }
-  }
 
-  pub fn parse(s: &str) -> Result<Self> {
-    match s {
-      "wasi" => Ok(Self::Wasi),
-      "web" => Ok(Self::Web),
-      "native" => Ok(Self::Native),
-      other => bail!(
-        "unknown target `{other}` in `gob.toml` (expected `\"wasi\"`, `\"web\"`, or `\"native\"`)"
-      ),
+    pub fn parse(s: &str) -> Result<Self> {
+        match s {
+            "wasi" => Ok(Self::Wasi),
+            "web" => Ok(Self::Web),
+            "native" => Ok(Self::Native),
+            other => bail!(
+                "unknown target `{other}` in `gob.toml` (expected `\"wasi\"`, `\"web\"`, or `\"native\"`)"
+            ),
+        }
     }
-  }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct PackageConfig {
-  pub name: Option<String>,
-  pub version: Option<String>,
-  pub edition: Option<String>,
+    pub name: Option<String>,
+    pub version: Option<String>,
+    pub edition: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct FfiConfig {
-  pub links: Vec<String>,
-  pub search_paths: Vec<String>,
-  pub c_sources: Vec<String>,
+    pub links: Vec<String>,
+    pub search_paths: Vec<String>,
+    pub c_sources: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct GobConfig {
-  pub package: PackageConfig,
-  pub target: Option<Target>,
-  pub ffi: FfiConfig,
+    pub package: PackageConfig,
+    pub target: Option<Target>,
+    pub ffi: FfiConfig,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedConfig {
-  pub package: PackageConfig,
-  pub target: Target,
-  pub ffi: FfiConfig,
-  pub config_dir: Option<PathBuf>,
+    pub package: PackageConfig,
+    pub target: Target,
+    pub ffi: FfiConfig,
+    pub config_dir: Option<PathBuf>,
 }
 
 /// Minimal deterministic parser for project-root `gob.toml`:
@@ -74,255 +74,282 @@ pub struct ResolvedConfig {
 /// c_sources = ["native/helper.c"]
 /// ```
 pub fn parse_gob_toml(content: &str) -> Result<GobConfig> {
-  let mut config = GobConfig::default();
-  let mut section = String::new();
-  let mut seen_sections: BTreeSet<String> = BTreeSet::new();
-  let mut seen_keys: BTreeSet<(String, String)> = BTreeSet::new();
+    let mut config = GobConfig::default();
+    let mut section = String::new();
+    let mut seen_sections: BTreeSet<String> = BTreeSet::new();
+    let mut seen_keys: BTreeSet<(String, String)> = BTreeSet::new();
 
-  let lines: Vec<&str> = content.lines().collect();
-  let mut idx = 0usize;
-  while idx < lines.len() {
-    let line_no = idx + 1;
-    let line = strip_comment(lines[idx]).trim();
-    idx += 1;
-    if line.is_empty() {
-      continue;
-    }
-    if line.starts_with('[') {
-      let Some(close) = line.find(']') else {
-        bail!("gob.toml:{line_no}: unclosed section header `{line}`");
-      };
-      if !line[close + 1..].trim().is_empty() {
-        bail!("gob.toml:{line_no}: unexpected trailing text after section header `{}`", &line[..=close]);
-      }
-      let name = line[1..close].trim();
-      if name.is_empty() {
-        bail!("gob.toml:{line_no}: empty section header `[]`");
-      }
-      if !matches!(name, "package" | "build" | "ffi") {
-        bail!("gob.toml:{line_no}: unknown section `[{name}]` (expected `[package]`, `[build]`, or `[ffi]`)");
-      }
-      if !seen_sections.insert(name.to_string()) {
-        bail!("gob.toml:{line_no}: duplicate section `[{name}]`");
-      }
-      section = name.to_string();
-      continue;
-    }
-    let Some((raw_key, raw_val)) = line.split_once('=') else {
-      bail!("gob.toml:{line_no}: expected `key = value` or `[section]` header, found `{line}`");
-    };
-    let key = raw_key.trim();
-    if key.is_empty() || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
-      bail!("gob.toml:{line_no}: invalid key name `{key}`");
-    }
-    if section.is_empty() {
-      bail!("gob.toml:{line_no}: key `{key}` must appear inside a `[section]` header");
-    }
-    if !seen_keys.insert((section.clone(), key.to_string())) {
-      bail!("gob.toml:{line_no}: duplicate key `{key}` in `[{section}]`");
-    }
-
-    let mut val_buf = raw_val.trim().to_string();
-    if val_buf.is_empty() {
-      bail!("gob.toml:{line_no}: missing value for key `{key}` in `[{section}]`");
-    }
-    if val_buf.starts_with('[') {
-      while find_array_close(&val_buf).is_none() {
-        if idx >= lines.len() {
-          bail!("gob.toml:{line_no}: unterminated array for `{key}` in `[{section}]`");
-        }
-        let cont_line_no = idx + 1;
-        let cont = strip_comment(lines[idx]).trim();
+    let lines: Vec<&str> = content.lines().collect();
+    let mut idx = 0usize;
+    while idx < lines.len() {
+        let line_no = idx + 1;
+        let line = strip_comment(lines[idx]).trim();
         idx += 1;
-        if cont.is_empty() {
-          continue;
+        if line.is_empty() {
+            continue;
         }
-        if cont.starts_with('[') {
-          bail!("gob.toml:{cont_line_no}: unterminated array for `{key}` before `{cont}`");
+        if line.starts_with('[') {
+            let Some(close) = line.find(']') else {
+                bail!("gob.toml:{line_no}: unclosed section header `{line}`");
+            };
+            if !line[close + 1..].trim().is_empty() {
+                bail!(
+                    "gob.toml:{line_no}: unexpected trailing text after section header `{}`",
+                    &line[..=close]
+                );
+            }
+            let name = line[1..close].trim();
+            if name.is_empty() {
+                bail!("gob.toml:{line_no}: empty section header `[]`");
+            }
+            if !matches!(name, "package" | "build" | "ffi") {
+                bail!(
+                    "gob.toml:{line_no}: unknown section `[{name}]` (expected `[package]`, `[build]`, or `[ffi]`)"
+                );
+            }
+            if !seen_sections.insert(name.to_string()) {
+                bail!("gob.toml:{line_no}: duplicate section `[{name}]`");
+            }
+            section = name.to_string();
+            continue;
         }
-        val_buf.push(' ');
-        val_buf.push_str(cont);
-      }
-      let close = find_array_close(&val_buf).unwrap();
-      if !val_buf[close + 1..].trim().is_empty() {
-        bail!("gob.toml:{line_no}: unexpected trailing text after array for `{key}`");
-      }
-    }
+        let Some((raw_key, raw_val)) = line.split_once('=') else {
+            bail!(
+                "gob.toml:{line_no}: expected `key = value` or `[section]` header, found `{line}`"
+            );
+        };
+        let key = raw_key.trim();
+        if key.is_empty()
+            || !key
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        {
+            bail!("gob.toml:{line_no}: invalid key name `{key}`");
+        }
+        if section.is_empty() {
+            bail!("gob.toml:{line_no}: key `{key}` must appear inside a `[section]` header");
+        }
+        if !seen_keys.insert((section.clone(), key.to_string())) {
+            bail!("gob.toml:{line_no}: duplicate key `{key}` in `[{section}]`");
+        }
 
-    match section.as_str() {
-      "package" => match key {
-        "name" => config.package.name = Some(parse_quoted_string(&val_buf, line_no, "name")?),
-        "version" => config.package.version = Some(parse_quoted_string(&val_buf, line_no, "version")?),
-        "edition" => config.package.edition = Some(parse_quoted_string(&val_buf, line_no, "edition")?),
-        other => bail!("gob.toml:{line_no}: unknown key `{other}` in `[package]`"),
-      },
-      "build" => match key {
-        "target" => {
-          let unquoted = parse_quoted_string(&val_buf, line_no, "target")?;
-          config.target = Some(Target::parse(&unquoted)?);
+        let mut val_buf = raw_val.trim().to_string();
+        if val_buf.is_empty() {
+            bail!("gob.toml:{line_no}: missing value for key `{key}` in `[{section}]`");
         }
-        other => bail!("gob.toml:{line_no}: unknown key `{other}` in `[build]`"),
-      },
-      "ffi" => match key {
-        "links" => config.ffi.links = parse_string_array(&val_buf, line_no, "links")?,
-        "search_paths" => config.ffi.search_paths = parse_string_array(&val_buf, line_no, "search_paths")?,
-        "c_sources" => config.ffi.c_sources = parse_string_array(&val_buf, line_no, "c_sources")?,
-        other => bail!("gob.toml:{line_no}: unknown key `{other}` in `[ffi]`"),
-      },
-      _ => unreachable!("section validated above"),
+        if val_buf.starts_with('[') {
+            while find_array_close(&val_buf).is_none() {
+                if idx >= lines.len() {
+                    bail!("gob.toml:{line_no}: unterminated array for `{key}` in `[{section}]`");
+                }
+                let cont_line_no = idx + 1;
+                let cont = strip_comment(lines[idx]).trim();
+                idx += 1;
+                if cont.is_empty() {
+                    continue;
+                }
+                if cont.starts_with('[') {
+                    bail!(
+                        "gob.toml:{cont_line_no}: unterminated array for `{key}` before `{cont}`"
+                    );
+                }
+                val_buf.push(' ');
+                val_buf.push_str(cont);
+            }
+            let close = find_array_close(&val_buf).unwrap();
+            if !val_buf[close + 1..].trim().is_empty() {
+                bail!("gob.toml:{line_no}: unexpected trailing text after array for `{key}`");
+            }
+        }
+
+        match section.as_str() {
+            "package" => match key {
+                "name" => {
+                    config.package.name = Some(parse_quoted_string(&val_buf, line_no, "name")?)
+                }
+                "version" => {
+                    config.package.version =
+                        Some(parse_quoted_string(&val_buf, line_no, "version")?)
+                }
+                "edition" => {
+                    config.package.edition =
+                        Some(parse_quoted_string(&val_buf, line_no, "edition")?)
+                }
+                other => bail!("gob.toml:{line_no}: unknown key `{other}` in `[package]`"),
+            },
+            "build" => match key {
+                "target" => {
+                    let unquoted = parse_quoted_string(&val_buf, line_no, "target")?;
+                    config.target = Some(Target::parse(&unquoted)?);
+                }
+                other => bail!("gob.toml:{line_no}: unknown key `{other}` in `[build]`"),
+            },
+            "ffi" => match key {
+                "links" => config.ffi.links = parse_string_array(&val_buf, line_no, "links")?,
+                "search_paths" => {
+                    config.ffi.search_paths = parse_string_array(&val_buf, line_no, "search_paths")?
+                }
+                "c_sources" => {
+                    config.ffi.c_sources = parse_string_array(&val_buf, line_no, "c_sources")?
+                }
+                other => bail!("gob.toml:{line_no}: unknown key `{other}` in `[ffi]`"),
+            },
+            _ => unreachable!("section validated above"),
+        }
     }
-  }
-  Ok(config)
+    Ok(config)
 }
 
 fn find_array_close(raw: &str) -> Option<usize> {
-  let mut in_quotes = false;
-  let mut escaped = false;
-  for (i, ch) in raw.char_indices() {
-    if escaped {
-      escaped = false;
-      continue;
+    let mut in_quotes = false;
+    let mut escaped = false;
+    for (i, ch) in raw.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match ch {
+            '\\' if in_quotes => escaped = true,
+            '"' => in_quotes = !in_quotes,
+            ']' if !in_quotes => return Some(i),
+            _ => {}
+        }
     }
-    match ch {
-      '\\' if in_quotes => escaped = true,
-      '"' => in_quotes = !in_quotes,
-      ']' if !in_quotes => return Some(i),
-      _ => {}
-    }
-  }
-  None
+    None
 }
 
 fn parse_quoted_string(raw: &str, line_no: usize, field: &str) -> Result<String> {
-  let trimmed = raw.trim();
-  let mut chars = trimmed.chars();
-  if chars.next() != Some('"') {
-    bail!("gob.toml:{line_no}: `{field}` must be a quoted string");
-  }
-  let mut out = String::new();
-  let mut closed = false;
-  while let Some(ch) = chars.next() {
-    match ch {
-      '"' => {
-        closed = true;
-        break;
-      }
-      '\\' => match chars.next() {
-        Some('"') => out.push('"'),
-        Some('\\') => out.push('\\'),
-        Some('n') => out.push('\n'),
-        Some('r') => out.push('\r'),
-        Some('t') => out.push('\t'),
-        Some(other) => bail!("gob.toml:{line_no}: invalid escape `\\{other}` in `{field}`"),
-        None => bail!("gob.toml:{line_no}: unterminated escape in `{field}`"),
-      },
-      other => out.push(other),
+    let trimmed = raw.trim();
+    let mut chars = trimmed.chars();
+    if chars.next() != Some('"') {
+        bail!("gob.toml:{line_no}: `{field}` must be a quoted string");
     }
-  }
-  if !closed {
-    bail!("gob.toml:{line_no}: unterminated string in `{field}`");
-  }
-  if !chars.as_str().trim().is_empty() {
-    bail!("gob.toml:{line_no}: unexpected trailing text after string in `{field}`");
-  }
-  Ok(out)
+    let mut out = String::new();
+    let mut closed = false;
+    while let Some(ch) = chars.next() {
+        match ch {
+            '"' => {
+                closed = true;
+                break;
+            }
+            '\\' => match chars.next() {
+                Some('"') => out.push('"'),
+                Some('\\') => out.push('\\'),
+                Some('n') => out.push('\n'),
+                Some('r') => out.push('\r'),
+                Some('t') => out.push('\t'),
+                Some(other) => bail!("gob.toml:{line_no}: invalid escape `\\{other}` in `{field}`"),
+                None => bail!("gob.toml:{line_no}: unterminated escape in `{field}`"),
+            },
+            other => out.push(other),
+        }
+    }
+    if !closed {
+        bail!("gob.toml:{line_no}: unterminated string in `{field}`");
+    }
+    if !chars.as_str().trim().is_empty() {
+        bail!("gob.toml:{line_no}: unexpected trailing text after string in `{field}`");
+    }
+    Ok(out)
 }
 
 fn parse_string_array(raw: &str, line_no: usize, key: &str) -> Result<Vec<String>> {
-  let trimmed = raw.trim();
-  if !trimmed.starts_with('[') {
-    bail!("gob.toml:{line_no}: `{key}` must be a string array `[...]`");
-  }
-  let Some(close) = find_array_close(trimmed) else {
-    bail!("gob.toml:{line_no}: unterminated array for `{key}`");
-  };
-  if !trimmed[close + 1..].trim().is_empty() {
-    bail!("gob.toml:{line_no}: unexpected trailing text after array for `{key}`");
-  }
-  let inner = trimmed[1..close].trim();
-  if inner.is_empty() {
-    return Ok(Vec::new());
-  }
-  let mut items = Vec::new();
-  let mut chars = inner.chars().peekable();
-  let mut expect_comma = false;
-  while let Some(&c) = chars.peek() {
-    if c.is_whitespace() {
-      chars.next();
-      continue;
+    let trimmed = raw.trim();
+    if !trimmed.starts_with('[') {
+        bail!("gob.toml:{line_no}: `{key}` must be a string array `[...]`");
     }
-    if expect_comma {
-      if c == ',' {
-        chars.next();
-        expect_comma = false;
-        continue;
-      }
-      bail!("gob.toml:{line_no}: expected `,` between entries in `{key}` array");
+    let Some(close) = find_array_close(trimmed) else {
+        bail!("gob.toml:{line_no}: unterminated array for `{key}`");
+    };
+    if !trimmed[close + 1..].trim().is_empty() {
+        bail!("gob.toml:{line_no}: unexpected trailing text after array for `{key}`");
     }
-    if c == ',' {
-      bail!("gob.toml:{line_no}: unexpected `,` in `{key}` array");
+    let inner = trimmed[1..close].trim();
+    if inner.is_empty() {
+        return Ok(Vec::new());
     }
-    if c != '"' {
-      bail!("gob.toml:{line_no}: expected quoted string inside `{key}` array");
-    }
-    chars.next();
-    let mut s = String::new();
-    let mut closed = false;
-    while let Some(ch) = chars.next() {
-      match ch {
-        '"' => {
-          closed = true;
-          break;
+    let mut items = Vec::new();
+    let mut chars = inner.chars().peekable();
+    let mut expect_comma = false;
+    while let Some(&c) = chars.peek() {
+        if c.is_whitespace() {
+            chars.next();
+            continue;
         }
-        '\\' => match chars.next() {
-          Some('"') => s.push('"'),
-          Some('\\') => s.push('\\'),
-          Some('n') => s.push('\n'),
-          Some('r') => s.push('\r'),
-          Some('t') => s.push('\t'),
-          Some(other) => bail!("gob.toml:{line_no}: invalid escape `\\{other}` in `{key}` array"),
-          None => bail!("gob.toml:{line_no}: unterminated escape in `{key}` array"),
-        },
-        other => s.push(other),
-      }
+        if expect_comma {
+            if c == ',' {
+                chars.next();
+                expect_comma = false;
+                continue;
+            }
+            bail!("gob.toml:{line_no}: expected `,` between entries in `{key}` array");
+        }
+        if c == ',' {
+            bail!("gob.toml:{line_no}: unexpected `,` in `{key}` array");
+        }
+        if c != '"' {
+            bail!("gob.toml:{line_no}: expected quoted string inside `{key}` array");
+        }
+        chars.next();
+        let mut s = String::new();
+        let mut closed = false;
+        while let Some(ch) = chars.next() {
+            match ch {
+                '"' => {
+                    closed = true;
+                    break;
+                }
+                '\\' => match chars.next() {
+                    Some('"') => s.push('"'),
+                    Some('\\') => s.push('\\'),
+                    Some('n') => s.push('\n'),
+                    Some('r') => s.push('\r'),
+                    Some('t') => s.push('\t'),
+                    Some(other) => {
+                        bail!("gob.toml:{line_no}: invalid escape `\\{other}` in `{key}` array")
+                    }
+                    None => bail!("gob.toml:{line_no}: unterminated escape in `{key}` array"),
+                },
+                other => s.push(other),
+            }
+        }
+        if !closed {
+            bail!("gob.toml:{line_no}: unterminated string in `{key}` array");
+        }
+        items.push(s);
+        expect_comma = true;
     }
-    if !closed {
-      bail!("gob.toml:{line_no}: unterminated string in `{key}` array");
-    }
-    items.push(s);
-    expect_comma = true;
-  }
-  Ok(items)
+    Ok(items)
 }
 
 fn strip_comment(line: &str) -> &str {
-  let mut in_quotes = false;
-  let mut escaped = false;
-  for (i, ch) in line.char_indices() {
-    if escaped {
-      escaped = false;
-      continue;
+    let mut in_quotes = false;
+    let mut escaped = false;
+    for (i, ch) in line.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match ch {
+            '\\' if in_quotes => escaped = true,
+            '"' => in_quotes = !in_quotes,
+            '#' if !in_quotes => return &line[..i],
+            _ => {}
+        }
     }
-    match ch {
-      '\\' if in_quotes => escaped = true,
-      '"' => in_quotes = !in_quotes,
-      '#' if !in_quotes => return &line[..i],
-      _ => {}
-    }
-  }
-  line
+    line
 }
 
 pub fn find_gob_toml(start_dir: &Path) -> Option<PathBuf> {
-  let mut current = Some(start_dir);
-  while let Some(dir) = current {
-    let candidate = dir.join("gob.toml");
-    if candidate.is_file() {
-      return Some(candidate);
+    let mut current = Some(start_dir);
+    while let Some(dir) = current {
+        let candidate = dir.join("gob.toml");
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+        current = dir.parent();
     }
-    current = dir.parent();
-  }
-  None
+    None
 }
 
 /// Shared configuration resolution logic used identically by `gob build`, `gob run`, and `gob test`:
@@ -330,39 +357,39 @@ pub fn find_gob_toml(start_dir: &Path) -> Option<PathBuf> {
 /// 2. Nearest ancestor `gob.toml` (`[build].target` + `[ffi]`)
 /// 3. Default `Target::Wasi` and empty `FfiConfig`
 pub fn resolve_config(cli_target: Option<Target>, start_dir: &Path) -> Result<ResolvedConfig> {
-  if let Some(config_path) = find_gob_toml(start_dir) {
-    let content = fs::read_to_string(&config_path)
-      .with_context(|| format!("failed to read `{}`", config_path.display()))?;
-    let cfg = parse_gob_toml(&content)?;
-    let target = cli_target.or(cfg.target).unwrap_or_default();
-    return Ok(ResolvedConfig {
-      package: cfg.package,
-      target,
-      ffi: cfg.ffi,
-      config_dir: config_path.parent().map(Path::to_path_buf),
-    });
-  }
-  Ok(ResolvedConfig {
-    package: PackageConfig::default(),
-    target: cli_target.unwrap_or_default(),
-    ffi: FfiConfig::default(),
-    config_dir: None,
-  })
+    if let Some(config_path) = find_gob_toml(start_dir) {
+        let content = fs::read_to_string(&config_path)
+            .with_context(|| format!("failed to read `{}`", config_path.display()))?;
+        let cfg = parse_gob_toml(&content)?;
+        let target = cli_target.or(cfg.target).unwrap_or_default();
+        return Ok(ResolvedConfig {
+            package: cfg.package,
+            target,
+            ffi: cfg.ffi,
+            config_dir: config_path.parent().map(Path::to_path_buf),
+        });
+    }
+    Ok(ResolvedConfig {
+        package: PackageConfig::default(),
+        target: cli_target.unwrap_or_default(),
+        ffi: FfiConfig::default(),
+        config_dir: None,
+    })
 }
 
 #[allow(dead_code)]
 pub fn resolve_target(cli_target: Option<Target>, start_dir: &Path) -> Result<Target> {
-  Ok(resolve_config(cli_target, start_dir)?.target)
+    Ok(resolve_config(cli_target, start_dir)?.target)
 }
 
 #[cfg(test)]
 mod tests {
-  use super::*;
+    use super::*;
 
-  #[test]
-  fn parses_gob_toml_targets_and_ffi() {
-    let cfg = parse_gob_toml(
-      r#"
+    #[test]
+    fn parses_gob_toml_targets_and_ffi() {
+        let cfg = parse_gob_toml(
+            r#"
 [build]
 target = "native" # native LLVM backend
 
@@ -374,27 +401,30 @@ c_sources = [
   "native/bar.c", # comment
 ]
 "#,
-    )
-    .expect("valid toml");
-    assert_eq!(cfg.target, Some(Target::Native));
-    assert_eq!(cfg.ffi.links, vec!["m", "z"]);
-    assert_eq!(cfg.ffi.search_paths, vec!["/usr/local/lib"]);
-    assert_eq!(cfg.ffi.c_sources, vec!["native/foo.c", "native/bar.c"]);
+        )
+        .expect("valid toml");
+        assert_eq!(cfg.target, Some(Target::Native));
+        assert_eq!(cfg.ffi.links, vec!["m", "z"]);
+        assert_eq!(cfg.ffi.search_paths, vec!["/usr/local/lib"]);
+        assert_eq!(cfg.ffi.c_sources, vec!["native/foo.c", "native/bar.c"]);
 
-    assert!(parse_gob_toml("[build]\ntarget = \"invalid\"\n").is_err());
-  }
+        assert!(parse_gob_toml("[build]\ntarget = \"invalid\"\n").is_err());
+    }
 
-  #[test]
-  fn cli_flag_overrides_gob_toml_and_defaults_to_wasi() {
-    let dir = Path::new(".");
-    assert_eq!(resolve_target(Some(Target::Native), dir).unwrap(), Target::Native);
-    assert_eq!(resolve_target(None, dir).unwrap(), Target::Wasi);
-  }
+    #[test]
+    fn cli_flag_overrides_gob_toml_and_defaults_to_wasi() {
+        let dir = Path::new(".");
+        assert_eq!(
+            resolve_target(Some(Target::Native), dir).unwrap(),
+            Target::Native
+        );
+        assert_eq!(resolve_target(None, dir).unwrap(), Target::Wasi);
+    }
 
-  #[test]
-  fn parses_valid_full_manifest_with_comments_and_quoted_specials() {
-    let cfg = parse_gob_toml(
-      r#"
+    #[test]
+    fn parses_valid_full_manifest_with_comments_and_quoted_specials() {
+        let cfg = parse_gob_toml(
+            r#"
 [package] # inline comment
 name = "demo#app"
 version = "0.1.0"
@@ -411,43 +441,51 @@ c_sources = [
   "b#1.c", # comment inside multiline array
 ]
 "#,
-    )
-    .expect("valid full manifest");
-    assert_eq!(cfg.package.name.as_deref(), Some("demo#app"));
-    assert_eq!(cfg.package.version.as_deref(), Some("0.1.0"));
-    assert_eq!(cfg.package.edition.as_deref(), Some("2026"));
-    assert_eq!(cfg.target, Some(Target::Wasi));
-    assert_eq!(cfg.ffi.search_paths, vec!["/opt/lib]x"]);
-    assert_eq!(cfg.ffi.c_sources, vec!["a.c", "b#1.c"]);
-  }
-
-  #[test]
-  fn rejects_malformed_gob_toml_with_line_numbers() {
-    let cases = [
-      ("[package\n", "unclosed section header"),
-      ("[package] bogus\n", "trailing text"),
-      ("[]\n", "empty section header"),
-      ("[unknown]\nfoo = \"bar\"\n", "unknown section"),
-      ("[package]\nname = \"a\"\n[package]\nversion = \"1\"\n", "duplicate section"),
-      ("[package]\nname = \"a\"\nname = \"b\"\n", "duplicate key"),
-      ("[package]\nunknown = \"x\"\n", "unknown key"),
-      ("just random text\n", "expected `key = value`"),
-      ("name = \"a\"\n", "must appear inside a `[section]`"),
-      ("[package]\nname = 123\n", "must be a quoted string"),
-      ("[package]\nname = \n", "missing value"),
-      ("[package]\nname = \"app\n", "unterminated string"),
-      ("[package]\nname = \"app\" extra\n", "trailing text"),
-      ("[ffi]\nlinks = [\n  \"m\",\n", "unterminated array"),
-      ("[ffi]\nlinks = [\n  \"m\",\n[build]\ntarget = \"wasi\"\n", "unterminated array"),
-      ("[ffi]\nlinks = [\"m\"] extra\n", "trailing text"),
-      ("[ffi]\nlinks = [\"m\" \"z\"]\n", "expected `,`"),
-    ];
-    for (input, expected_substr) in cases {
-      let err = parse_gob_toml(input).expect_err(&format!("expected error for:\n{input}")).to_string();
-      assert!(
-        err.starts_with("gob.toml:") && err.contains(expected_substr),
-        "for input {input:?}: expected `{expected_substr}`, got `{err}`"
-      );
+        )
+        .expect("valid full manifest");
+        assert_eq!(cfg.package.name.as_deref(), Some("demo#app"));
+        assert_eq!(cfg.package.version.as_deref(), Some("0.1.0"));
+        assert_eq!(cfg.package.edition.as_deref(), Some("2026"));
+        assert_eq!(cfg.target, Some(Target::Wasi));
+        assert_eq!(cfg.ffi.search_paths, vec!["/opt/lib]x"]);
+        assert_eq!(cfg.ffi.c_sources, vec!["a.c", "b#1.c"]);
     }
-  }
+
+    #[test]
+    fn rejects_malformed_gob_toml_with_line_numbers() {
+        let cases = [
+            ("[package\n", "unclosed section header"),
+            ("[package] bogus\n", "trailing text"),
+            ("[]\n", "empty section header"),
+            ("[unknown]\nfoo = \"bar\"\n", "unknown section"),
+            (
+                "[package]\nname = \"a\"\n[package]\nversion = \"1\"\n",
+                "duplicate section",
+            ),
+            ("[package]\nname = \"a\"\nname = \"b\"\n", "duplicate key"),
+            ("[package]\nunknown = \"x\"\n", "unknown key"),
+            ("just random text\n", "expected `key = value`"),
+            ("name = \"a\"\n", "must appear inside a `[section]`"),
+            ("[package]\nname = 123\n", "must be a quoted string"),
+            ("[package]\nname = \n", "missing value"),
+            ("[package]\nname = \"app\n", "unterminated string"),
+            ("[package]\nname = \"app\" extra\n", "trailing text"),
+            ("[ffi]\nlinks = [\n  \"m\",\n", "unterminated array"),
+            (
+                "[ffi]\nlinks = [\n  \"m\",\n[build]\ntarget = \"wasi\"\n",
+                "unterminated array",
+            ),
+            ("[ffi]\nlinks = [\"m\"] extra\n", "trailing text"),
+            ("[ffi]\nlinks = [\"m\" \"z\"]\n", "expected `,`"),
+        ];
+        for (input, expected_substr) in cases {
+            let err = parse_gob_toml(input)
+                .expect_err(&format!("expected error for:\n{input}"))
+                .to_string();
+            assert!(
+                err.starts_with("gob.toml:") && err.contains(expected_substr),
+                "for input {input:?}: expected `{expected_substr}`, got `{err}`"
+            );
+        }
+    }
 }

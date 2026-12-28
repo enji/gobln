@@ -6,6 +6,7 @@ Customize **Project Context & Custom Rules** for your product.
 ## Project Context & Custom Rules
 
 <!-- Customize this section for your product, architecture, and project-specific conventions. -->
+
 - **Product / Scope:** <!-- Describe what this project builds and how .gob code fits in. -->
 - **Project Docs:** <!-- Add project-local docs under docs/ai/ if needed. -->
 - **Workflow / Constraints:** <!-- Add repository-specific build, test, or operational rules. -->

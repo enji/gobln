@@ -16,20 +16,20 @@
 
 ## Baseline Summary Table
 
-| Workload | Params | Target | Mean ms ± Stddev | Min..Max ms | vs Rust | StructNew | EnumNew | CallIndirect | RcInc / RcDec | Size (KB) | live_allocs |
-| :--- | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: |
-| `p12_scan` | `REPEAT=10, TARGET=500` | Gobln `.cwasm` | 888.69 ± 2.84 | 885.84..891.83 | 1.16x | 0 | 0 | 0 | 0 / 5 | 76.5 (`.wasm`: 17.9) | 0 |
-| `p12_scan` | `REPEAT=10, TARGET=500` | Gobln Native | 881.39 ± 1.23 | 880.42..883.55 | 1.15x | 0 | 0 | 0 | 0 / 5 | 5598.3 (strip: 1153.3) | 0 (delta) |
-| `p12_scan` | `REPEAT=10, TARGET=500` | Rust AoS | 765.94 ± 3.20 | 762.76..769.97 | 1.00x | - | - | - | - | 436.4 (strip: 330.1) | N/A (Drop) |
-| `p12_unfold` | `REPEAT=10, TARGET=500` | Gobln `.cwasm` | 899.86 ± 10.10 | 887.58..912.71 | 1.17x | 0 | 0 | 0 | 0 / 5 | 76.6 (`.wasm`: 18.0) | 0 |
-| `p12_unfold` | `REPEAT=10, TARGET=500` | Gobln Native | 880.76 ± 2.10 | 878.32..884.03 | 1.15x | 0 | 0 | 0 | 0 / 5 | 5598.3 (strip: 1153.3) | 0 (delta) |
-| `p12_unfold` | `REPEAT=10, TARGET=500` | Rust AoS | 767.94 ± 8.10 | 761.26..780.10 | 1.00x | - | - | - | - | 436.5 (strip: 330.1) | N/A (Drop) |
-| `nbody` | `STEPS=50000000` | Gobln `.cwasm` | 29693.41 ± 756.94 | 29087.40..30541.87 | 14.44x | 9 | 0 | 0 | 7 / 16 | 84.9 (`.wasm`: 25.3) | 0 |
-| `nbody` | `STEPS=50000000` | Gobln Native | 27769.47 ± 70.62 | 27693.68..27833.42 | 13.50x | 9 | 0 | 0 | 7 / 16 | 5602.5 (strip: 1157.3) | 0 (delta) |
-| `nbody` | `STEPS=50000000` | Rust AoS | 2056.64 ± 1.21 | 2055.59..2057.97 | 1.00x | - | - | - | - | 469.1 (strip: 359.9) | N/A (Drop) |
-| `rc_stress` | `ROUNDS=2000` | Gobln `.cwasm` | 49.21 ± 0.57 | 48.53..50.63 | 1.31x | 10 | 8 | 0 | 26 / 219 | 109.8 (`.wasm`: 33.7) | 0 |
-| `rc_stress` | `ROUNDS=2000` | Gobln Native | 57.89 ± 0.49 | 56.88..58.33 | 1.54x | 10 | 8 | 0 | 26 / 219 | 5610.6 (strip: 1165.3) | 0 (delta) |
-| `rc_stress` | `ROUNDS=2000` | Rust AoS | 37.50 ± 0.58 | 36.71..38.34 | 1.00x | - | - | - | - | 531.2 (strip: 406.4) | N/A (Drop) |
+| Workload     | Params                  | Target         |  Mean ms ± Stddev |        Min..Max ms | vs Rust | StructNew | EnumNew | CallIndirect | RcInc / RcDec |              Size (KB) | live_allocs |
+| :----------- | :---------------------- | :------------- | ----------------: | -----------------: | ------: | --------: | ------: | -----------: | ------------: | ---------------------: | :---------: |
+| `p12_scan`   | `REPEAT=10, TARGET=500` | Gobln `.cwasm` |     888.69 ± 2.84 |     885.84..891.83 |   1.16x |         0 |       0 |            0 |         0 / 5 |   76.5 (`.wasm`: 17.9) |      0      |
+| `p12_scan`   | `REPEAT=10, TARGET=500` | Gobln Native   |     881.39 ± 1.23 |     880.42..883.55 |   1.15x |         0 |       0 |            0 |         0 / 5 | 5598.3 (strip: 1153.3) |  0 (delta)  |
+| `p12_scan`   | `REPEAT=10, TARGET=500` | Rust AoS       |     765.94 ± 3.20 |     762.76..769.97 |   1.00x |         - |       - |            - |             - |   436.4 (strip: 330.1) | N/A (Drop)  |
+| `p12_unfold` | `REPEAT=10, TARGET=500` | Gobln `.cwasm` |    899.86 ± 10.10 |     887.58..912.71 |   1.17x |         0 |       0 |            0 |         0 / 5 |   76.6 (`.wasm`: 18.0) |      0      |
+| `p12_unfold` | `REPEAT=10, TARGET=500` | Gobln Native   |     880.76 ± 2.10 |     878.32..884.03 |   1.15x |         0 |       0 |            0 |         0 / 5 | 5598.3 (strip: 1153.3) |  0 (delta)  |
+| `p12_unfold` | `REPEAT=10, TARGET=500` | Rust AoS       |     767.94 ± 8.10 |     761.26..780.10 |   1.00x |         - |       - |            - |             - |   436.5 (strip: 330.1) | N/A (Drop)  |
+| `nbody`      | `STEPS=50000000`        | Gobln `.cwasm` | 29693.41 ± 756.94 | 29087.40..30541.87 |  14.44x |         9 |       0 |            0 |        7 / 16 |   84.9 (`.wasm`: 25.3) |      0      |
+| `nbody`      | `STEPS=50000000`        | Gobln Native   |  27769.47 ± 70.62 | 27693.68..27833.42 |  13.50x |         9 |       0 |            0 |        7 / 16 | 5602.5 (strip: 1157.3) |  0 (delta)  |
+| `nbody`      | `STEPS=50000000`        | Rust AoS       |    2056.64 ± 1.21 |   2055.59..2057.97 |   1.00x |         - |       - |            - |             - |   469.1 (strip: 359.9) | N/A (Drop)  |
+| `rc_stress`  | `ROUNDS=2000`           | Gobln `.cwasm` |      49.21 ± 0.57 |       48.53..50.63 |   1.31x |        10 |       8 |            0 |      26 / 219 |  109.8 (`.wasm`: 33.7) |      0      |
+| `rc_stress`  | `ROUNDS=2000`           | Gobln Native   |      57.89 ± 0.49 |       56.88..58.33 |   1.54x |        10 |       8 |            0 |      26 / 219 | 5610.6 (strip: 1165.3) |  0 (delta)  |
+| `rc_stress`  | `ROUNDS=2000`           | Rust AoS       |      37.50 ± 0.58 |       36.71..38.34 |   1.00x |         - |       - |            - |             - |   531.2 (strip: 406.4) | N/A (Drop)  |
 
 ## Checksums Verified
 

@@ -5,121 +5,139 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::{fmt, fs};
 
 use gobln::{
-  IrModule, OptLevel, check_program, compile_to_llvm_ir, emit_wasm, format_diagnostics_json, lower_program, parse_source,
+    IrModule, OptLevel, check_program, compile_to_llvm_ir, emit_wasm, format_diagnostics_json,
+    lower_program, parse_source,
 };
 use gobln_ir::IrInst;
-use gobln_syntax::diagnostic::{E0109_FORBIDDEN_CONSTRUCT, E0115_REFUTABLE_PARAM_PATTERN, E0208_INVALID_OPERATION};
+use gobln_syntax::diagnostic::{
+    E0109_FORBIDDEN_CONSTRUCT, E0115_REFUTABLE_PARAM_PATTERN, E0208_INVALID_OPERATION,
+};
 use wasmtime::{Caller, Engine, Linker, Module, Store};
 
 static GOB_BIN: OnceLock<PathBuf> = OnceLock::new();
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 fn gob_binary() -> &'static PathBuf {
-  GOB_BIN.get_or_init(|| {
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let rt_status = Command::new("cargo")
-      .args(["build", "--offline", "-p", "gobln-runtime"])
-      .current_dir(&manifest_dir)
-      .status()
-      .expect("failed to build gobln-runtime");
-    assert!(rt_status.success(), "cargo build -p gobln-runtime failed");
+    GOB_BIN.get_or_init(|| {
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let rt_status = Command::new("cargo")
+            .args(["build", "--offline", "-p", "gobln-runtime"])
+            .current_dir(&manifest_dir)
+            .status()
+            .expect("failed to build gobln-runtime");
+        assert!(rt_status.success(), "cargo build -p gobln-runtime failed");
 
-    let cli_status = Command::new("cargo")
-      .args(["build", "--offline", "-p", "gobln-cli", "--bin", "gob"])
-      .current_dir(&manifest_dir)
-      .status()
-      .expect("failed to build gob binary");
-    assert!(cli_status.success(), "cargo build --bin gob failed");
+        let cli_status = Command::new("cargo")
+            .args(["build", "--offline", "-p", "gobln-cli", "--bin", "gob"])
+            .current_dir(&manifest_dir)
+            .status()
+            .expect("failed to build gob binary");
+        assert!(cli_status.success(), "cargo build --bin gob failed");
 
-    manifest_dir.join("target").join("debug").join("gob")
-  })
+        manifest_dir.join("target").join("debug").join("gob")
+    })
 }
 
 fn fresh_temp_dir(name: &str) -> PathBuf {
-  let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-  let dir = std::env::temp_dir().join(format!("gobln_fusion_{name}_{}_{seq}", std::process::id()));
-  let _ = fs::remove_dir_all(&dir);
-  fs::create_dir_all(&dir).expect("create temp dir");
-  dir
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let dir =
+        std::env::temp_dir().join(format!("gobln_fusion_{name}_{}_{seq}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("create temp dir");
+    dir
 }
 
 #[derive(Debug)]
 struct ProcExit(i32);
 
 impl fmt::Display for ProcExit {
-  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-    write!(f, "proc_exit({})", self.0)
-  }
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "proc_exit({})", self.0)
+    }
 }
 
 impl std::error::Error for ProcExit {}
 
 struct RunStats {
-  exit_code: i32,
-  alloc_count: i32,
-  live_allocs: i32,
-  ir: IrModule,
+    exit_code: i32,
+    alloc_count: i32,
+    live_allocs: i32,
+    ir: IrModule,
 }
 
 fn run_wasm_telemetry(source: &str) -> RunStats {
-  let ast =
-    parse_source("fusion_tel.gob", source).unwrap_or_else(|diags| panic!("parse failed:\n{}", format_diagnostics_json(&diags)));
-  let typed = check_program("fusion_tel.gob", source, &ast)
-    .unwrap_or_else(|diags| panic!("typeck failed:\n{}", format_diagnostics_json(&diags)));
-  let ir = lower_program(&typed);
-  let wasm_bytes = emit_wasm(&ir);
+    let ast = parse_source("fusion_tel.gob", source)
+        .unwrap_or_else(|diags| panic!("parse failed:\n{}", format_diagnostics_json(&diags)));
+    let typed = check_program("fusion_tel.gob", source, &ast)
+        .unwrap_or_else(|diags| panic!("typeck failed:\n{}", format_diagnostics_json(&diags)));
+    let ir = lower_program(&typed);
+    let wasm_bytes = emit_wasm(&ir);
 
-  wasmparser::Validator::new()
-    .validate_all(&wasm_bytes)
-    .expect("emitted .wasm binary must pass wasmparser validation");
+    wasmparser::Validator::new()
+        .validate_all(&wasm_bytes)
+        .expect("emitted .wasm binary must pass wasmparser validation");
 
-  let engine = Engine::default();
-  let module = Module::new(&engine, &wasm_bytes).expect("wasmtime must load module");
-  let mut linker = Linker::new(&engine);
-  linker
-    .func_wrap(
-      "wasi_snapshot_preview1",
-      "proc_exit",
-      |_caller: Caller<'_, ()>, code: i32| -> Result<(), wasmtime::Error> { Err(wasmtime::Error::new(ProcExit(code))) },
-    )
-    .expect("register proc_exit");
-  linker
-    .func_wrap(
-      "wasi_snapshot_preview1",
-      "fd_write",
-      |_caller: Caller<'_, ()>, _fd: i32, _iovs: i32, _iovs_len: i32, _nwritten: i32| -> i32 { 0 },
-    )
-    .expect("register fd_write");
+    let engine = Engine::default();
+    let module = Module::new(&engine, &wasm_bytes).expect("wasmtime must load module");
+    let mut linker = Linker::new(&engine);
+    linker
+        .func_wrap(
+            "wasi_snapshot_preview1",
+            "proc_exit",
+            |_caller: Caller<'_, ()>, code: i32| -> Result<(), wasmtime::Error> {
+                Err(wasmtime::Error::new(ProcExit(code)))
+            },
+        )
+        .expect("register proc_exit");
+    linker
+        .func_wrap(
+            "wasi_snapshot_preview1",
+            "fd_write",
+            |_caller: Caller<'_, ()>,
+             _fd: i32,
+             _iovs: i32,
+             _iovs_len: i32,
+             _nwritten: i32|
+             -> i32 { 0 },
+        )
+        .expect("register fd_write");
 
-  let mut store = Store::new(&engine, ());
-  let instance = linker.instantiate(&mut store, &module).expect("instantiate Wasm module");
-  let start = instance.get_typed_func::<(), ()>(&mut store, "_start").expect("_start export");
-  let get_alloc_count = instance
-    .get_typed_func::<(), i32>(&mut store, "__gob_alloc_count")
-    .expect("__gob_alloc_count export");
-  let get_live_allocs = instance
-    .get_typed_func::<(), i32>(&mut store, "__gob_live_allocs")
-    .expect("__gob_live_allocs export");
+    let mut store = Store::new(&engine, ());
+    let instance = linker
+        .instantiate(&mut store, &module)
+        .expect("instantiate Wasm module");
+    let start = instance
+        .get_typed_func::<(), ()>(&mut store, "_start")
+        .expect("_start export");
+    let get_alloc_count = instance
+        .get_typed_func::<(), i32>(&mut store, "__gob_alloc_count")
+        .expect("__gob_alloc_count export");
+    let get_live_allocs = instance
+        .get_typed_func::<(), i32>(&mut store, "__gob_live_allocs")
+        .expect("__gob_live_allocs export");
 
-  let exit_code = match start.call(&mut store, ()) {
-    Ok(()) => 0,
-    Err(err) => err.downcast_ref::<ProcExit>().map(|p| p.0).unwrap_or_else(|| panic!("unexpected trap: {err}")),
-  };
+    let exit_code = match start.call(&mut store, ()) {
+        Ok(()) => 0,
+        Err(err) => err
+            .downcast_ref::<ProcExit>()
+            .map(|p| p.0)
+            .unwrap_or_else(|| panic!("unexpected trap: {err}")),
+    };
 
-  let alloc_count = get_alloc_count.call(&mut store, ()).unwrap();
-  let live_allocs = get_live_allocs.call(&mut store, ()).unwrap();
-  RunStats {
-    exit_code,
-    alloc_count,
-    live_allocs,
-    ir,
-  }
+    let alloc_count = get_alloc_count.call(&mut store, ()).unwrap();
+    let live_allocs = get_live_allocs.call(&mut store, ()).unwrap();
+    RunStats {
+        exit_code,
+        alloc_count,
+        live_allocs,
+        ir,
+    }
 }
 
 #[test]
 fn e2e_fusion_zero_alloc_sum_and_presized_collect_and_scan_telemetry() {
-  // 1. (1..1000).filter.map.take(10).sum() -> ZERO heap allocations!
-  let src_sum = r#"
+    // 1. (1..1000).filter.map.take(10).sum() -> ZERO heap allocations!
+    let src_sum = r#"
 use std::testing::assert;
 
 fn main() {
@@ -132,17 +150,20 @@ fn main() {
   assert(ans == 238);
 }
 "#;
-  let st = run_wasm_telemetry(src_sum);
-  assert_eq!(st.exit_code, 0, "first 10 doubled multiples of 3 or 5 must sum to 238");
-  assert_eq!(
-    st.alloc_count, 0,
-    "fused range.filter.map.take.sum must do ZERO heap allocs"
-  );
-  assert_eq!(st.live_allocs, 0, "must leave ZERO live heap allocations");
+    let st = run_wasm_telemetry(src_sum);
+    assert_eq!(
+        st.exit_code, 0,
+        "first 10 doubled multiples of 3 or 5 must sum to 238"
+    );
+    assert_eq!(
+        st.alloc_count, 0,
+        "fused range.filter.map.take.sum must do ZERO heap allocs"
+    );
+    assert_eq!(st.live_allocs, 0, "must leave ZERO live heap allocations");
 
-  // 2. (0..100).drop(10).map.take(50).collect() -> exact pre-sized VecWithCapacity!
-  //    Allocation count must be EXACTLY 2 (1 Vec header + 1 exact 50-element buffer, ZERO growth reallocations).
-  let src_collect = r#"
+    // 2. (0..100).drop(10).map.take(50).collect() -> exact pre-sized VecWithCapacity!
+    //    Allocation count must be EXACTLY 2 (1 Vec header + 1 exact 50-element buffer, ZERO growth reallocations).
+    let src_collect = r#"
 use std::testing::assert;
 
 fn main() {
@@ -154,25 +175,34 @@ fn main() {
   assert(vec::len(v) == 50 && sum(v) == 5175);
 }
 "#;
-  let st2 = run_wasm_telemetry(src_collect);
-  assert_eq!(st2.exit_code, 0, "pre-sized collect result must have len 50 and sum 5175");
-  assert_eq!(
-    st2.alloc_count, 2,
-    "exact-size collect must allocate ONLY 1 Vec header + 1 exact-capacity buffer (got {})",
-    st2.alloc_count
-  );
-  assert_eq!(st2.live_allocs, 0, "Vec must be deterministically freed at last use");
-  let has_presize = st2
-    .ir
-    .functions
-    .iter()
-    .flat_map(|f| &f.blocks)
-    .flat_map(|b| &b.insts)
-    .any(|i| matches!(i, IrInst::VecWithCapacity { .. }));
-  assert!(has_presize, "expected VecWithCapacity in Typed IR for exact-size collect");
+    let st2 = run_wasm_telemetry(src_collect);
+    assert_eq!(
+        st2.exit_code, 0,
+        "pre-sized collect result must have len 50 and sum 5175"
+    );
+    assert_eq!(
+        st2.alloc_count, 2,
+        "exact-size collect must allocate ONLY 1 Vec header + 1 exact-capacity buffer (got {})",
+        st2.alloc_count
+    );
+    assert_eq!(
+        st2.live_allocs, 0,
+        "Vec must be deterministically freed at last use"
+    );
+    let has_presize = st2
+        .ir
+        .functions
+        .iter()
+        .flat_map(|f| &f.blocks)
+        .flat_map(|b| &b.insts)
+        .any(|i| matches!(i, IrInst::VecWithCapacity { .. }));
+    assert!(
+        has_presize,
+        "expected VecWithCapacity in Typed IR for exact-size collect"
+    );
 
-  // 3. Exact-size `scan` also pre-sizes output Vec with `VecWithCapacity` (ONLY 2 allocs, ZERO reallocs!)
-  let src_scan = r#"
+    // 3. Exact-size `scan` also pre-sizes output Vec with `VecWithCapacity` (ONLY 2 allocs, ZERO reallocs!)
+    let src_scan = r#"
 use std::testing::assert;
 
 fn main() {
@@ -180,17 +210,23 @@ fn main() {
   assert(vec::len(scanned) == 50 && sum(scanned) == 22100);
 }
 "#;
-  let st_scan = run_wasm_telemetry(src_scan);
-  assert_eq!(st_scan.exit_code, 0, "pre-sized scan result must have len 50 and sum 22100");
-  assert_eq!(
-    st_scan.alloc_count, 2,
-    "exact-size scan must allocate ONLY 1 Vec header + 1 exact-capacity buffer (got {})",
-    st_scan.alloc_count
-  );
-  assert_eq!(st_scan.live_allocs, 0, "scan Vec must be deterministically freed");
+    let st_scan = run_wasm_telemetry(src_scan);
+    assert_eq!(
+        st_scan.exit_code, 0,
+        "pre-sized scan result must have len 50 and sum 22100"
+    );
+    assert_eq!(
+        st_scan.alloc_count, 2,
+        "exact-size scan must allocate ONLY 1 Vec header + 1 exact-capacity buffer (got {})",
+        st_scan.alloc_count
+    );
+    assert_eq!(
+        st_scan.live_allocs, 0,
+        "scan Vec must be deterministically freed"
+    );
 
-  // 4. RC-managed elements through filter_map + zip_with_index + fold must leave ZERO live allocations!
-  let src_rc = r#"
+    // 4. RC-managed elements through filter_map + zip_with_index + fold must leave ZERO live allocations!
+    let src_rc = r#"
 use std::testing::assert;
 
 fn main() {
@@ -209,19 +245,22 @@ fn main() {
   assert(score == 39);
 }
 "#;
-  let st3 = run_wasm_telemetry(src_rc);
-  assert_eq!(st3.exit_code, 0, "RC filter_map + zip_with_index + fold must succeed");
-  assert_eq!(
-    st3.live_allocs, 0,
-    "RC filter_map + zip_with_index + fold must leave ZERO leaked allocations (got {})",
-    st3.live_allocs
-  );
+    let st3 = run_wasm_telemetry(src_rc);
+    assert_eq!(
+        st3.exit_code, 0,
+        "RC filter_map + zip_with_index + fold must succeed"
+    );
+    assert_eq!(
+        st3.live_allocs, 0,
+        "RC filter_map + zip_with_index + fold must leave ZERO leaked allocations (got {})",
+        st3.live_allocs
+    );
 }
 
 #[test]
 fn e2e_fusion_all_16_ops_equivalence_wasi_and_native() {
-  let dir = fresh_temp_dir("equiv_16_ops");
-  let src = r#"
+    let dir = fresh_temp_dir("equiv_16_ops");
+    let src = r#"
 use std::testing::assert;
 
 fn is_even(x: i64) -> bool {
@@ -415,44 +454,44 @@ test "edge cases: empty range, take(0), drop exceeding len, f64 sum, Array sourc
   assert(guarded == 165);
 }
 "#;
-  let path = dir.join("equiv.gob");
-  fs::write(&path, src).unwrap();
+    let path = dir.join("equiv.gob");
+    fs::write(&path, src).unwrap();
 
-  let gob = gob_binary();
-  for target in ["wasi", "native"] {
-    let run_out = Command::new(gob)
-      .args(["run", "--target", target, path.to_str().unwrap()])
-      .output()
-      .expect("gob run");
-    assert!(
-      run_out.status.success(),
-      "gob run --target {target} failed:\nstdout={}\nstderr={}",
-      String::from_utf8_lossy(&run_out.stdout),
-      String::from_utf8_lossy(&run_out.stderr)
-    );
-    assert_eq!(
-      String::from_utf8_lossy(&run_out.stdout).trim(),
-      "20,40,60,|20,40,60,",
-      "each fused vs standalone stdout mismatch on --target {target}"
-    );
+    let gob = gob_binary();
+    for target in ["wasi", "native"] {
+        let run_out = Command::new(gob)
+            .args(["run", "--target", target, path.to_str().unwrap()])
+            .output()
+            .expect("gob run");
+        assert!(
+            run_out.status.success(),
+            "gob run --target {target} failed:\nstdout={}\nstderr={}",
+            String::from_utf8_lossy(&run_out.stdout),
+            String::from_utf8_lossy(&run_out.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&run_out.stdout).trim(),
+            "20,40,60,|20,40,60,",
+            "each fused vs standalone stdout mismatch on --target {target}"
+        );
 
-    let test_out = Command::new(gob)
-      .args(["test", "--target", target, path.to_str().unwrap()])
-      .output()
-      .expect("gob test");
-    assert!(
-      test_out.status.success(),
-      "gob test --target {target} failed:\nstdout={}\nstderr={}",
-      String::from_utf8_lossy(&test_out.stdout),
-      String::from_utf8_lossy(&test_out.stderr)
-    );
-  }
+        let test_out = Command::new(gob)
+            .args(["test", "--target", target, path.to_str().unwrap()])
+            .output()
+            .expect("gob test");
+        assert!(
+            test_out.status.success(),
+            "gob test --target {target} failed:\nstdout={}\nstderr={}",
+            String::from_utf8_lossy(&test_out.stdout),
+            String::from_utf8_lossy(&test_out.stderr)
+        );
+    }
 }
 
 #[test]
 fn e2e_project_euler_problem_1_wasi_and_native() {
-  let dir = fresh_temp_dir("euler_1");
-  let src = r#"
+    let dir = fresh_temp_dir("euler_1");
+    let src = r#"
 use std::testing::assert;
 
 fn euler1() -> i64 {
@@ -470,45 +509,45 @@ test "Project Euler Problem 1 equals 233168" {
   assert(euler1() == 233168);
 }
 "#;
-  let path = dir.join("euler1.gob");
-  fs::write(&path, src).unwrap();
+    let path = dir.join("euler1.gob");
+    fs::write(&path, src).unwrap();
 
-  let gob = gob_binary();
-  for target in ["wasi", "native"] {
-    let run_out = Command::new(gob)
-      .args(["run", "--target", target, path.to_str().unwrap()])
-      .output()
-      .expect("gob run euler1");
-    assert!(
-      run_out.status.success(),
-      "gob run --target {target} euler1 failed:\nstdout={}\nstderr={}",
-      String::from_utf8_lossy(&run_out.stdout),
-      String::from_utf8_lossy(&run_out.stderr)
-    );
-    assert_eq!(
-      String::from_utf8_lossy(&run_out.stdout).trim(),
-      "233168",
-      "Project Euler #1 must output 233168 on --target {target}"
-    );
+    let gob = gob_binary();
+    for target in ["wasi", "native"] {
+        let run_out = Command::new(gob)
+            .args(["run", "--target", target, path.to_str().unwrap()])
+            .output()
+            .expect("gob run euler1");
+        assert!(
+            run_out.status.success(),
+            "gob run --target {target} euler1 failed:\nstdout={}\nstderr={}",
+            String::from_utf8_lossy(&run_out.stdout),
+            String::from_utf8_lossy(&run_out.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&run_out.stdout).trim(),
+            "233168",
+            "Project Euler #1 must output 233168 on --target {target}"
+        );
 
-    let test_out = Command::new(gob)
-      .args(["test", "--target", target, path.to_str().unwrap()])
-      .output()
-      .expect("gob test euler1");
-    assert!(
-      test_out.status.success(),
-      "gob test --target {target} euler1 failed:\nstdout={}\nstderr={}",
-      String::from_utf8_lossy(&test_out.stdout),
-      String::from_utf8_lossy(&test_out.stderr)
-    );
-  }
+        let test_out = Command::new(gob)
+            .args(["test", "--target", target, path.to_str().unwrap()])
+            .output()
+            .expect("gob test euler1");
+        assert!(
+            test_out.status.success(),
+            "gob test --target {target} euler1 failed:\nstdout={}\nstderr={}",
+            String::from_utf8_lossy(&test_out.stdout),
+            String::from_utf8_lossy(&test_out.stderr)
+        );
+    }
 }
 
 #[test]
 fn e2e_param_tuple_destructuring_and_refutable_pattern_errors() {
-  // 1. Valid destructuring in top-level `fn` and Rust-style lambdas (flat, nested, 1-element tuple, wildcard, typed)
-  let dir = fresh_temp_dir("param_destructure");
-  let src = r#"
+    // 1. Valid destructuring in top-level `fn` and Rust-style lambdas (flat, nested, 1-element tuple, wildcard, typed)
+    let dir = fresh_temp_dir("param_destructure");
+    let src = r#"
 use std::testing::assert;
 
 fn dot((x1, y1): (f64, f64), (x2, y2): (f64, f64)) -> f64 {
@@ -562,93 +601,104 @@ test "lambda parameter tuple destructuring with zip_with_index, nested tuples, s
   assert(total == 15 && steps == 5);
 }
 "#;
-  let path = dir.join("destructure.gob");
-  fs::write(&path, src).unwrap();
+    let path = dir.join("destructure.gob");
+    fs::write(&path, src).unwrap();
 
-  let gob = gob_binary();
-  for target in ["wasi", "native"] {
-    let run_out = Command::new(gob)
-      .args(["run", "--target", target, path.to_str().unwrap()])
-      .output()
-      .expect("gob run destructure");
-    assert!(
-      run_out.status.success(),
-      "gob run --target {target} destructure failed:\nstdout={}\nstderr={}",
-      String::from_utf8_lossy(&run_out.stdout),
-      String::from_utf8_lossy(&run_out.stderr)
-    );
-    assert_eq!(String::from_utf8_lossy(&run_out.stdout).trim(), "23.0|123|42");
+    let gob = gob_binary();
+    for target in ["wasi", "native"] {
+        let run_out = Command::new(gob)
+            .args(["run", "--target", target, path.to_str().unwrap()])
+            .output()
+            .expect("gob run destructure");
+        assert!(
+            run_out.status.success(),
+            "gob run --target {target} destructure failed:\nstdout={}\nstderr={}",
+            String::from_utf8_lossy(&run_out.stdout),
+            String::from_utf8_lossy(&run_out.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&run_out.stdout).trim(),
+            "23.0|123|42"
+        );
 
-    let test_out = Command::new(gob)
-      .args(["test", "--target", target, path.to_str().unwrap()])
-      .output()
-      .expect("gob test destructure");
-    assert!(
-      test_out.status.success(),
-      "gob test --target {target} destructure failed:\nstdout={}\nstderr={}",
-      String::from_utf8_lossy(&test_out.stdout),
-      String::from_utf8_lossy(&test_out.stderr)
-    );
-  }
+        let test_out = Command::new(gob)
+            .args(["test", "--target", target, path.to_str().unwrap()])
+            .output()
+            .expect("gob test destructure");
+        assert!(
+            test_out.status.success(),
+            "gob test --target {target} destructure failed:\nstdout={}\nstderr={}",
+            String::from_utf8_lossy(&test_out.stdout),
+            String::from_utf8_lossy(&test_out.stderr)
+        );
+    }
 
-  // 2. Reject refutable enum patterns in fn and lambda parameters (guide user to `match`)
-  let bad_cases = [
-    "fn bad(Option::Some(x): Option[i64]) -> i64 { x }\nfn main() {}",
-    "fn bad(Some(x): Option[i64]) -> i64 { x }\nfn main() {}",
-    "fn bad((Option::Some(x), y): (Option[i64], i64)) -> i64 { x + y }\nfn main() {}",
-    "fn main() { let xs: Vec[Option[i64]] = [Some(1)]; let _ = xs.map(|Option::Some(x)| x); }",
-    "fn main() { let xs: Vec[Option[i64]] = [Some(1)]; let _ = xs.map(|Some(x)| x); }",
-  ];
-  for bad in bad_cases {
-    let diags = parse_source("bad_param.gob", bad).expect_err(&format!("must reject refutable param: {bad}"));
-    assert!(
-      diags.iter().any(|d| d.error_code == E0115_REFUTABLE_PARAM_PATTERN),
-      "expected E0115_REFUTABLE_PARAM_PATTERN for `{bad}`, got {diags:?}"
-    );
-    assert!(
-      diags.iter().any(|d| d.hint.as_deref().unwrap_or("").contains("match")),
-      "expected hint guiding user to `match` for `{bad}`, got {diags:?}"
-    );
-  }
+    // 2. Reject refutable enum patterns in fn and lambda parameters (guide user to `match`)
+    let bad_cases = [
+        "fn bad(Option::Some(x): Option[i64]) -> i64 { x }\nfn main() {}",
+        "fn bad(Some(x): Option[i64]) -> i64 { x }\nfn main() {}",
+        "fn bad((Option::Some(x), y): (Option[i64], i64)) -> i64 { x + y }\nfn main() {}",
+        "fn main() { let xs: Vec[Option[i64]] = [Some(1)]; let _ = xs.map(|Option::Some(x)| x); }",
+        "fn main() { let xs: Vec[Option[i64]] = [Some(1)]; let _ = xs.map(|Some(x)| x); }",
+    ];
+    for bad in bad_cases {
+        let diags = parse_source("bad_param.gob", bad)
+            .expect_err(&format!("must reject refutable param: {bad}"));
+        assert!(
+            diags
+                .iter()
+                .any(|d| d.error_code == E0115_REFUTABLE_PARAM_PATTERN),
+            "expected E0115_REFUTABLE_PARAM_PATTERN for `{bad}`, got {diags:?}"
+        );
+        assert!(
+            diags
+                .iter()
+                .any(|d| d.hint.as_deref().unwrap_or("").contains("match")),
+            "expected hint guiding user to `match` for `{bad}`, got {diags:?}"
+        );
+    }
 
-  // 3. Reject per-element type annotations inside tuple parameter pattern: `(x1: f64, y1: f64)`
-  let bad_per_elem = "fn dot((x1: f64, y1: f64)) -> f64 { x1 + y1 }\nfn main() {}";
-  let diags = parse_source("bad_annot.gob", bad_per_elem).expect_err("must reject per-element tuple type annotation");
-  assert!(
-    diags.iter().any(|d| d.error_code == E0109_FORBIDDEN_CONSTRUCT),
-    "expected E0109_FORBIDDEN_CONSTRUCT for per-element tuple annotation, got {diags:?}"
-  );
+    // 3. Reject per-element type annotations inside tuple parameter pattern: `(x1: f64, y1: f64)`
+    let bad_per_elem = "fn dot((x1: f64, y1: f64)) -> f64 { x1 + y1 }\nfn main() {}";
+    let diags = parse_source("bad_annot.gob", bad_per_elem)
+        .expect_err("must reject per-element tuple type annotation");
+    assert!(
+        diags
+            .iter()
+            .any(|d| d.error_code == E0109_FORBIDDEN_CONSTRUCT),
+        "expected E0109_FORBIDDEN_CONSTRUCT for per-element tuple annotation, got {diags:?}"
+    );
 }
 
 #[test]
 fn e2e_six_iter_ops_and_range_from_rules_wasi_and_native() {
-  // 1. Verify unbounded `RangeFrom` (`0..`) is REJECTED on full-scan ops (`each`, `fold`, `scan`, `sum`, `count`, `collect`)
-  //    even after unboundedness-preserving transformers like `filter` / `map`!
-  let bad_unbounded = [
-    "fn main() { (0..).each(|x| { let _ = x; }); }",
-    "fn main() { let _ = (0..).fold(0, |acc, x| acc + x); }",
-    "fn main() { let _ = (0..).scan(0, |acc, x| acc + x).collect(); }",
-    "fn main() { let _ = (0..).filter(|x| x % 2 == 0).fold(0, |acc, x| acc + x); }",
-    "fn main() { let _ = (0..).map(|x| x * 2).scan(0, |s, x| s + x).sum(); }",
-    "fn main() { let _ = (0..).sum(); }",
-    "fn main() { let _ = (0..).count(); }",
-    "fn main() { let _ = (0..).collect(); }",
-  ];
-  for bad in bad_unbounded {
-    let ast = parse_source("bad_unbounded.gob", bad).expect("syntax should parse");
-    let errs =
-      check_program("bad_unbounded.gob", bad, &ast).expect_err(&format!("unbounded RangeFrom must be rejected for `{bad}`"));
-    assert!(
-      errs.iter().any(|d| d.error_code == E0208_INVALID_OPERATION),
-      "expected E0208_INVALID_OPERATION for `{bad}`, got {errs:?}"
-    );
-  }
+    // 1. Verify unbounded `RangeFrom` (`0..`) is REJECTED on full-scan ops (`each`, `fold`, `scan`, `sum`, `count`, `collect`)
+    //    even after unboundedness-preserving transformers like `filter` / `map`!
+    let bad_unbounded = [
+        "fn main() { (0..).each(|x| { let _ = x; }); }",
+        "fn main() { let _ = (0..).fold(0, |acc, x| acc + x); }",
+        "fn main() { let _ = (0..).scan(0, |acc, x| acc + x).collect(); }",
+        "fn main() { let _ = (0..).filter(|x| x % 2 == 0).fold(0, |acc, x| acc + x); }",
+        "fn main() { let _ = (0..).map(|x| x * 2).scan(0, |s, x| s + x).sum(); }",
+        "fn main() { let _ = (0..).sum(); }",
+        "fn main() { let _ = (0..).count(); }",
+        "fn main() { let _ = (0..).collect(); }",
+    ];
+    for bad in bad_unbounded {
+        let ast = parse_source("bad_unbounded.gob", bad).expect("syntax should parse");
+        let errs = check_program("bad_unbounded.gob", bad, &ast)
+            .expect_err(&format!("unbounded RangeFrom must be rejected for `{bad}`"));
+        assert!(
+            errs.iter().any(|d| d.error_code == E0208_INVALID_OPERATION),
+            "expected E0208_INVALID_OPERATION for `{bad}`, got {errs:?}"
+        );
+    }
 
-  // 2. Verify all 6 iteration ops (`each`, `eachb`, `fold`, `foldb`, `scan`, `scanb`),
-  //    empty collections, early `Stop`, `0..` RangeFrom (with breakable ops & bounded via `take`),
-  //    and fused vs standalone equivalence on BOTH `--target wasi` and `--target native`!
-  let dir = fresh_temp_dir("six_iter_ops");
-  let src = r#"
+    // 2. Verify all 6 iteration ops (`each`, `eachb`, `fold`, `foldb`, `scan`, `scanb`),
+    //    empty collections, early `Stop`, `0..` RangeFrom (with breakable ops & bounded via `take`),
+    //    and fused vs standalone equivalence on BOTH `--target wasi` and `--target native`!
+    let dir = fresh_temp_dir("six_iter_ops");
+    let src = r#"
 use std::testing::assert;
 
 fn step_add_cap(acc: i64, x: i64) -> Step[i64] {
@@ -819,40 +869,43 @@ test "scan and scanb: standalone vs fused equivalence, empty, Stop includes last
   eachb(1..4, |_| Step::Continue(()));
 }
 "#;
-  let path = dir.join("six_iter_ops.gob");
-  fs::write(&path, src).unwrap();
+    let path = dir.join("six_iter_ops.gob");
+    fs::write(&path, src).unwrap();
 
-  let gob = gob_binary();
-  for target in ["wasi", "native"] {
-    let run_out = Command::new(gob)
-      .args(["run", "--target", target, path.to_str().unwrap()])
-      .output()
-      .expect("gob run six_iter_ops");
-    assert!(
-      run_out.status.success(),
-      "gob run --target {target} six_iter_ops failed:\nstdout={}\nstderr={}",
-      String::from_utf8_lossy(&run_out.stdout),
-      String::from_utf8_lossy(&run_out.stderr)
-    );
-    assert_eq!(String::from_utf8_lossy(&run_out.stdout).trim(), "0,1,2,3,|1,2,3,=6");
+    let gob = gob_binary();
+    for target in ["wasi", "native"] {
+        let run_out = Command::new(gob)
+            .args(["run", "--target", target, path.to_str().unwrap()])
+            .output()
+            .expect("gob run six_iter_ops");
+        assert!(
+            run_out.status.success(),
+            "gob run --target {target} six_iter_ops failed:\nstdout={}\nstderr={}",
+            String::from_utf8_lossy(&run_out.stdout),
+            String::from_utf8_lossy(&run_out.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&run_out.stdout).trim(),
+            "0,1,2,3,|1,2,3,=6"
+        );
 
-    let test_out = Command::new(gob)
-      .args(["test", "--target", target, path.to_str().unwrap()])
-      .output()
-      .expect("gob test six_iter_ops");
-    assert!(
-      test_out.status.success(),
-      "gob test --target {target} six_iter_ops failed:\nstdout={}\nstderr={}",
-      String::from_utf8_lossy(&test_out.stdout),
-      String::from_utf8_lossy(&test_out.stderr)
-    );
-  }
+        let test_out = Command::new(gob)
+            .args(["test", "--target", target, path.to_str().unwrap()])
+            .output()
+            .expect("gob test six_iter_ops");
+        assert!(
+            test_out.status.success(),
+            "gob test --target {target} six_iter_ops failed:\nstdout={}\nstderr={}",
+            String::from_utf8_lossy(&test_out.stdout),
+            String::from_utf8_lossy(&test_out.stderr)
+        );
+    }
 }
 
 #[test]
 fn e2e_project_euler_problem_2_wasi_native_and_llvm_sroa() {
-  // 1. Verify LLVM SROA promotes the `(acc, a, b)` state tuple into registers with ZERO `@gob_alloc`!
-  let sroa_src = r#"
+    // 1. Verify LLVM SROA promotes the `(acc, a, b)` state tuple into registers with ZERO `@gob_alloc`!
+    let sroa_src = r#"
 fn euler2() -> i64 {
   let (total, _, _) = (0..)
     .foldb((0, 1, 2), |(acc, a, b), _| {
@@ -870,14 +923,15 @@ fn main() {
   let _ = euler2();
 }
 "#;
-  let (_ir, opt_ll) = compile_to_llvm_ir("euler2_sroa.gob", sroa_src, OptLevel::O2).expect("compile_to_llvm_ir");
-  assert!(
-    !opt_ll.contains("call ptr @gob_alloc"),
-    "LLVM O2 + SROA must eliminate ALL `@gob_alloc` for Step and `(acc, a, b)` state tuple in euler2:\n{opt_ll}"
-  );
+    let (_ir, opt_ll) =
+        compile_to_llvm_ir("euler2_sroa.gob", sroa_src, OptLevel::O2).expect("compile_to_llvm_ir");
+    assert!(
+        !opt_ll.contains("call ptr @gob_alloc"),
+        "LLVM O2 + SROA must eliminate ALL `@gob_alloc` for Step and `(acc, a, b)` state tuple in euler2:\n{opt_ll}"
+    );
 
-  // 2. Verify Wasm telemetry: ZERO heap allocations inside the loop (only 1 post-loop tuple freed immediately)
-  let tel_src = r#"
+    // 2. Verify Wasm telemetry: ZERO heap allocations inside the loop (only 1 post-loop tuple freed immediately)
+    let tel_src = r#"
 use std::testing::assert;
 
 fn main() {
@@ -893,18 +947,21 @@ fn main() {
   assert(total == 4613732);
 }
 "#;
-  let st = run_wasm_telemetry(tel_src);
-  assert_eq!(st.exit_code, 0, "Project Euler #2 must equal 4613732");
-  assert!(
-    st.alloc_count <= 1,
-    "Project Euler #2 loop must do ZERO heap allocations per iteration (got total alloc_count={})",
-    st.alloc_count
-  );
-  assert_eq!(st.live_allocs, 0, "Project Euler #2 must leave ZERO leaked allocations");
+    let st = run_wasm_telemetry(tel_src);
+    assert_eq!(st.exit_code, 0, "Project Euler #2 must equal 4613732");
+    assert!(
+        st.alloc_count <= 1,
+        "Project Euler #2 loop must do ZERO heap allocations per iteration (got total alloc_count={})",
+        st.alloc_count
+    );
+    assert_eq!(
+        st.live_allocs, 0,
+        "Project Euler #2 must leave ZERO leaked allocations"
+    );
 
-  // 3. Project Euler #2 executed via `gob run` and `gob test` on BOTH `--target wasi` and `--target native`
-  let dir = fresh_temp_dir("euler_2");
-  let src = r#"
+    // 3. Project Euler #2 executed via `gob run` and `gob test` on BOTH `--target wasi` and `--target native`
+    let dir = fresh_temp_dir("euler_2");
+    let src = r#"
 use std::testing::assert;
 
 fn euler2() -> i64 {
@@ -929,45 +986,45 @@ test "Project Euler Problem 2 equals 4613732" {
   assert(euler2() == 4613732);
 }
 "#;
-  let path = dir.join("euler2.gob");
-  fs::write(&path, src).unwrap();
+    let path = dir.join("euler2.gob");
+    fs::write(&path, src).unwrap();
 
-  let gob = gob_binary();
-  for target in ["wasi", "native"] {
-    let run_out = Command::new(gob)
-      .args(["run", "--target", target, path.to_str().unwrap()])
-      .output()
-      .expect("gob run euler2");
-    assert!(
-      run_out.status.success(),
-      "gob run --target {target} euler2 failed:\nstdout={}\nstderr={}",
-      String::from_utf8_lossy(&run_out.stdout),
-      String::from_utf8_lossy(&run_out.stderr)
-    );
-    assert_eq!(
-      String::from_utf8_lossy(&run_out.stdout).trim(),
-      "4613732",
-      "Project Euler #2 must output 4613732 on --target {target}"
-    );
+    let gob = gob_binary();
+    for target in ["wasi", "native"] {
+        let run_out = Command::new(gob)
+            .args(["run", "--target", target, path.to_str().unwrap()])
+            .output()
+            .expect("gob run euler2");
+        assert!(
+            run_out.status.success(),
+            "gob run --target {target} euler2 failed:\nstdout={}\nstderr={}",
+            String::from_utf8_lossy(&run_out.stdout),
+            String::from_utf8_lossy(&run_out.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&run_out.stdout).trim(),
+            "4613732",
+            "Project Euler #2 must output 4613732 on --target {target}"
+        );
 
-    let test_out = Command::new(gob)
-      .args(["test", "--target", target, path.to_str().unwrap()])
-      .output()
-      .expect("gob test euler2");
-    assert!(
-      test_out.status.success(),
-      "gob test --target {target} euler2 failed:\nstdout={}\nstderr={}",
-      String::from_utf8_lossy(&test_out.stdout),
-      String::from_utf8_lossy(&test_out.stderr)
-    );
-  }
+        let test_out = Command::new(gob)
+            .args(["test", "--target", target, path.to_str().unwrap()])
+            .output()
+            .expect("gob test euler2");
+        assert!(
+            test_out.status.success(),
+            "gob test --target {target} euler2 failed:\nstdout={}\nstderr={}",
+            String::from_utf8_lossy(&test_out.stdout),
+            String::from_utf8_lossy(&test_out.stderr)
+        );
+    }
 }
 
 #[test]
 fn e2e_rev_fusion_fbip_and_edge_cases_wasi_and_native() {
-  // 1. Wasm telemetry proof: `(0..100).rev().map(...).sum()` and `[...].rev().fold(...)`
-  //    must execute with ZERO heap allocations (`alloc_count == 0`, `live_allocs == 0`)!
-  let zero_alloc_src = r#"
+    // 1. Wasm telemetry proof: `(0..100).rev().map(...).sum()` and `[...].rev().fold(...)`
+    //    must execute with ZERO heap allocations (`alloc_count == 0`, `live_allocs == 0`)!
+    let zero_alloc_src = r#"
 use std::testing::assert;
 
 fn main() {
@@ -976,17 +1033,17 @@ fn main() {
   assert(s1 == 9900 && s2 == 4321);
 }
 "#;
-  let zstats = run_wasm_telemetry(zero_alloc_src);
-  assert_eq!(zstats.exit_code, 0);
-  assert_eq!(
-    zstats.alloc_count, 0,
-    "direct-source `rev()` fusion must allocate 0 heap objects"
-  );
-  assert_eq!(zstats.live_allocs, 0);
+    let zstats = run_wasm_telemetry(zero_alloc_src);
+    assert_eq!(zstats.exit_code, 0);
+    assert_eq!(
+        zstats.alloc_count, 0,
+        "direct-source `rev()` fusion must allocate 0 heap objects"
+    );
+    assert_eq!(zstats.live_allocs, 0);
 
-  // 2. Wasm telemetry proof: standalone `rev(v)` on a unique `Vec` reverses IN-PLACE via FBIP
-  //    (only the initial 2 allocations for `[1, 2, 3, 4]` header + buffer; 0 extra allocs for `rev`!).
-  let fbip_unique_src = r#"
+    // 2. Wasm telemetry proof: standalone `rev(v)` on a unique `Vec` reverses IN-PLACE via FBIP
+    //    (only the initial 2 allocations for `[1, 2, 3, 4]` header + buffer; 0 extra allocs for `rev`!).
+    let fbip_unique_src = r#"
 use std::testing::assert;
 
 fn main() {
@@ -996,16 +1053,16 @@ fn main() {
   assert(sig == 4321);
 }
 "#;
-  let fbip_stats = run_wasm_telemetry(fbip_unique_src);
-  assert_eq!(fbip_stats.exit_code, 0);
-  assert_eq!(
-    fbip_stats.alloc_count, 2,
-    "unique `rev(v)` must reverse in-place with 0 extra allocations (only 2 total allocs for initial Vec)"
-  );
-  assert_eq!(fbip_stats.live_allocs, 0);
+    let fbip_stats = run_wasm_telemetry(fbip_unique_src);
+    assert_eq!(fbip_stats.exit_code, 0);
+    assert_eq!(
+        fbip_stats.alloc_count, 2,
+        "unique `rev(v)` must reverse in-place with 0 extra allocations (only 2 total allocs for initial Vec)"
+    );
+    assert_eq!(fbip_stats.live_allocs, 0);
 
-  // 3. Shared `rev(v)` must trigger CoW leaving original `v` untouched and free everything cleanly!
-  let fbip_shared_src = r#"
+    // 3. Shared `rev(v)` must trigger CoW leaving original `v` untouched and free everything cleanly!
+    let fbip_shared_src = r#"
 use std::testing::assert;
 
 fn main() {
@@ -1016,12 +1073,12 @@ fn main() {
   assert(orig_sig == 1234 && rev_sig == 4321);
 }
 "#;
-  let cow_stats = run_wasm_telemetry(fbip_shared_src);
-  assert_eq!(cow_stats.exit_code, 0);
-  assert_eq!(cow_stats.live_allocs, 0);
+    let cow_stats = run_wasm_telemetry(fbip_shared_src);
+    assert_eq!(cow_stats.exit_code, 0);
+    assert_eq!(cow_stats.live_allocs, 0);
 
-  // 4. Post-filter `rev()` (`filter -> rev -> map -> fold`) must leak 0 blocks!
-  let post_filter_src = r#"
+    // 4. Post-filter `rev()` (`filter -> rev -> map -> fold`) must leak 0 blocks!
+    let post_filter_src = r#"
 use std::testing::assert;
 
 fn main() {
@@ -1034,14 +1091,14 @@ fn main() {
   assert(res == 54321);
 }
 "#;
-  let pf_stats = run_wasm_telemetry(post_filter_src);
-  assert_eq!(pf_stats.exit_code, 0);
-  assert_eq!(pf_stats.live_allocs, 0);
+    let pf_stats = run_wasm_telemetry(post_filter_src);
+    assert_eq!(pf_stats.exit_code, 0);
+    assert_eq!(pf_stats.live_allocs, 0);
 
-  // 5. Exhaustive WASI + Native CLI test covering ranges, unsigned u64 underflow safety,
-  //    empty collections, dynamic Range vars, post-filter rev, bounded RangeFrom, double rev, and standalone rev!
-  let dir = fresh_temp_dir("rev_all");
-  let src = r#"
+    // 5. Exhaustive WASI + Native CLI test covering ranges, unsigned u64 underflow safety,
+    //    empty collections, dynamic Range vars, post-filter rev, bounded RangeFrom, double rev, and standalone rev!
+    let dir = fresh_temp_dir("rev_all");
+    let src = r#"
 use std::testing::assert;
 
 fn main() with(Console) {
@@ -1096,29 +1153,29 @@ fn main() with(Console) {
   Console::println("rev-ok");
 }
 "#;
-  let path = dir.join("rev_all.gob");
-  fs::write(&path, src).unwrap();
+    let path = dir.join("rev_all.gob");
+    fs::write(&path, src).unwrap();
 
-  let gob = gob_binary();
-  for target in ["wasi", "native"] {
-    let run_out = Command::new(gob)
-      .args(["run", "--target", target, path.to_str().unwrap()])
-      .output()
-      .expect("gob run rev_all");
-    assert!(
-      run_out.status.success(),
-      "gob run --target {target} rev_all failed:\nstdout={}\nstderr={}",
-      String::from_utf8_lossy(&run_out.stdout),
-      String::from_utf8_lossy(&run_out.stderr)
-    );
-    assert_eq!(String::from_utf8_lossy(&run_out.stdout).trim(), "rev-ok");
-  }
+    let gob = gob_binary();
+    for target in ["wasi", "native"] {
+        let run_out = Command::new(gob)
+            .args(["run", "--target", target, path.to_str().unwrap()])
+            .output()
+            .expect("gob run rev_all");
+        assert!(
+            run_out.status.success(),
+            "gob run --target {target} rev_all failed:\nstdout={}\nstderr={}",
+            String::from_utf8_lossy(&run_out.stdout),
+            String::from_utf8_lossy(&run_out.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&run_out.stdout).trim(), "rev-ok");
+    }
 }
 
 #[test]
 fn e2e_bitwise_operators_all_int_types_wasi_and_native() {
-  let dir = fresh_temp_dir("bitwise_all");
-  let src = r#"
+    let dir = fresh_temp_dir("bitwise_all");
+    let src = r#"
 use std::testing::assert;
 
 fn main() with(Console) {
@@ -1173,29 +1230,32 @@ fn main() with(Console) {
   Console::println("bitwise-ok");
 }
 "#;
-  let path = dir.join("bitwise_all.gob");
-  fs::write(&path, src).unwrap();
+    let path = dir.join("bitwise_all.gob");
+    fs::write(&path, src).unwrap();
 
-  let gob = gob_binary();
-  for target in ["wasi", "native"] {
-    let run_out = Command::new(gob)
-      .args(["run", "--target", target, path.to_str().unwrap()])
-      .output()
-      .expect("gob run bitwise_all");
-    assert!(
-      run_out.status.success(),
-      "gob run --target {target} bitwise_all failed:\nstdout={}\nstderr={}",
-      String::from_utf8_lossy(&run_out.stdout),
-      String::from_utf8_lossy(&run_out.stderr)
-    );
-    assert_eq!(String::from_utf8_lossy(&run_out.stdout).trim(), "bitwise-ok");
-  }
+    let gob = gob_binary();
+    for target in ["wasi", "native"] {
+        let run_out = Command::new(gob)
+            .args(["run", "--target", target, path.to_str().unwrap()])
+            .output()
+            .expect("gob run bitwise_all");
+        assert!(
+            run_out.status.success(),
+            "gob run --target {target} bitwise_all failed:\nstdout={}\nstderr={}",
+            String::from_utf8_lossy(&run_out.stdout),
+            String::from_utf8_lossy(&run_out.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&run_out.stdout).trim(),
+            "bitwise-ok"
+        );
+    }
 }
 
 #[test]
 fn e2e_arithmetic_termination_and_euler_4_5_wasi_and_native() {
-  let dir = fresh_temp_dir("arith_term_euler45");
-  let src = r#"
+    let dir = fresh_temp_dir("arith_term_euler45");
+    let src = r#"
 use std::testing::assert;
 
 // 1. Constant division shrinking (`n / 10` guarded by `n == 0 -> else`)
@@ -1302,44 +1362,44 @@ test "Project Euler 4 and 5 without Diverge" {
   assert(euler5() == 232792560);
 }
 "#;
-  let path = dir.join("euler45.gob");
-  fs::write(&path, src).unwrap();
+    let path = dir.join("euler45.gob");
+    fs::write(&path, src).unwrap();
 
-  let gob = gob_binary();
-  for target in ["wasi", "native"] {
-    let run_out = Command::new(gob)
-      .args(["run", "--target", target, path.to_str().unwrap()])
-      .output()
-      .expect("gob run euler45");
-    assert!(
-      run_out.status.success(),
-      "gob run --target {target} euler45 failed:\nstdout={}\nstderr={}",
-      String::from_utf8_lossy(&run_out.stdout),
-      String::from_utf8_lossy(&run_out.stderr)
-    );
-    assert_eq!(
-      String::from_utf8_lossy(&run_out.stdout).trim(),
-      "906609,232792560",
-      "Euler #4 & #5 must output 906609,232792560 on --target {target}"
-    );
+    let gob = gob_binary();
+    for target in ["wasi", "native"] {
+        let run_out = Command::new(gob)
+            .args(["run", "--target", target, path.to_str().unwrap()])
+            .output()
+            .expect("gob run euler45");
+        assert!(
+            run_out.status.success(),
+            "gob run --target {target} euler45 failed:\nstdout={}\nstderr={}",
+            String::from_utf8_lossy(&run_out.stdout),
+            String::from_utf8_lossy(&run_out.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&run_out.stdout).trim(),
+            "906609,232792560",
+            "Euler #4 & #5 must output 906609,232792560 on --target {target}"
+        );
 
-    let test_out = Command::new(gob)
-      .args(["test", "--target", target, path.to_str().unwrap()])
-      .output()
-      .expect("gob test euler45");
-    assert!(
-      test_out.status.success(),
-      "gob test --target {target} euler45 failed:\nstdout={}\nstderr={}",
-      String::from_utf8_lossy(&test_out.stdout),
-      String::from_utf8_lossy(&test_out.stderr)
-    );
-  }
+        let test_out = Command::new(gob)
+            .args(["test", "--target", target, path.to_str().unwrap()])
+            .output()
+            .expect("gob test euler45");
+        assert!(
+            test_out.status.success(),
+            "gob test --target {target} euler45 failed:\nstdout={}\nstderr={}",
+            String::from_utf8_lossy(&test_out.stdout),
+            String::from_utf8_lossy(&test_out.stderr)
+        );
+    }
 }
 
 #[test]
 fn e2e_bidirectional_empty_array_and_explicit_type_args_wasi_and_native() {
-  // 1. Wasm telemetry check: `foldb((2, []), ...)` and `vec.new[T]()` with ZERO leaks!
-  let tel_src = r#"
+    // 1. Wasm telemetry check: `foldb((2, []), ...)` and `vec.new[T]()` with ZERO leaks!
+    let tel_src = r#"
 use std::testing::assert;
 
 fn main() {
@@ -1370,17 +1430,17 @@ fn main() {
   assert(last == 29 && vec::len(primes) == 10 && sum(v) == 30);
 }
 "#;
-  let stats = run_wasm_telemetry(tel_src);
-  assert_eq!(stats.exit_code, 0);
-  assert_eq!(
-    stats.live_allocs, 0,
-    "empty `[]` / `vec::new[T]()` must free deterministically"
-  );
+    let stats = run_wasm_telemetry(tel_src);
+    assert_eq!(stats.exit_code, 0);
+    assert_eq!(
+        stats.live_allocs, 0,
+        "empty `[]` / `vec::new[T]()` must free deterministically"
+    );
 
-  // 2. Full WASI + Native CLI test: prime finder (`foldb((2, []), ...)` with zero annotation on `[]`),
-  //    `fold`/`scan`/`scanb` with `[]`, `vec.new[T]()`, `deque.new[T]()`, `deque.new()`, and `func[T](args)`.
-  let dir = fresh_temp_dir("bidir_empty_targs");
-  let src = r#"
+    // 2. Full WASI + Native CLI test: prime finder (`foldb((2, []), ...)` with zero annotation on `[]`),
+    //    `fold`/`scan`/`scanb` with `[]`, `vec.new[T]()`, `deque.new[T]()`, `deque.new()`, and `func[T](args)`.
+    let dir = fresh_temp_dir("bidir_empty_targs");
+    let src = r#"
 use std::collections::deque::Deque;
 use std::testing::assert;
 
@@ -1453,34 +1513,34 @@ test "bidirectional empty array and explicit type args" {
   assert(is_empty(empty_i64));
 }
 "#;
-  let path = dir.join("bidir_targs.gob");
-  fs::write(&path, src).unwrap();
+    let path = dir.join("bidir_targs.gob");
+    fs::write(&path, src).unwrap();
 
-  let gob = gob_binary();
-  for target in ["wasi", "native"] {
-    let run_out = Command::new(gob)
-      .args(["run", "--target", target, path.to_str().unwrap()])
-      .output()
-      .expect("gob run bidir_targs");
-    assert!(
-      run_out.status.success(),
-      "gob run --target {target} bidir_targs failed:\nstdout={}\nstderr={}",
-      String::from_utf8_lossy(&run_out.stdout),
-      String::from_utf8_lossy(&run_out.stderr)
-    );
-    assert_eq!(String::from_utf8_lossy(&run_out.stdout).trim(), "97,541,6");
+    let gob = gob_binary();
+    for target in ["wasi", "native"] {
+        let run_out = Command::new(gob)
+            .args(["run", "--target", target, path.to_str().unwrap()])
+            .output()
+            .expect("gob run bidir_targs");
+        assert!(
+            run_out.status.success(),
+            "gob run --target {target} bidir_targs failed:\nstdout={}\nstderr={}",
+            String::from_utf8_lossy(&run_out.stdout),
+            String::from_utf8_lossy(&run_out.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&run_out.stdout).trim(), "97,541,6");
 
-    let test_out = Command::new(gob)
-      .args(["test", "--target", target, path.to_str().unwrap()])
-      .output()
-      .expect("gob test bidir_targs");
-    assert!(
-      test_out.status.success(),
-      "gob test --target {target} bidir_targs failed:\nstdout={}\nstderr={}",
-      String::from_utf8_lossy(&test_out.stdout),
-      String::from_utf8_lossy(&test_out.stderr)
-    );
-  }
+        let test_out = Command::new(gob)
+            .args(["test", "--target", target, path.to_str().unwrap()])
+            .output()
+            .expect("gob test bidir_targs");
+        assert!(
+            test_out.status.success(),
+            "gob test --target {target} bidir_targs failed:\nstdout={}\nstderr={}",
+            String::from_utf8_lossy(&test_out.stdout),
+            String::from_utf8_lossy(&test_out.stderr)
+        );
+    }
 }
 
 /// E2E 11: Unsigned types (`u8`, `u16`, `u32`, `u64`, `usize`) arithmetic, logical right shift,
@@ -1488,8 +1548,8 @@ test "bidirectional empty array and explicit type args" {
 /// and checked underflow/overflow traps on BOTH `--target wasi` and `--target native`.
 #[test]
 fn e2e_unsigned_types_ops_saturating_sub_and_traps_wasi_and_native() {
-  let dir = fresh_temp_dir("unsigned_ops");
-  let src = r#"
+    let dir = fresh_temp_dir("unsigned_ops");
+    let src = r#"
 use std::testing::assert;
 
 fn main() with(Console) {
@@ -1542,63 +1602,72 @@ fn main() with(Console) {
   Console::println("ok:{widened}:{u8_sum}");
 }
 "#;
-  let path = dir.join("unsigned_ops.gob");
-  fs::write(&path, src).unwrap();
+    let path = dir.join("unsigned_ops.gob");
+    fs::write(&path, src).unwrap();
 
-  let trap_underflow_src = r#"
+    let trap_underflow_src = r#"
 fn main() {
   let x: usize = 0;
   let _ = x - 1;
 }
 "#;
-  let underflow_path = dir.join("trap_underflow.gob");
-  fs::write(&underflow_path, trap_underflow_src).unwrap();
+    let underflow_path = dir.join("trap_underflow.gob");
+    fs::write(&underflow_path, trap_underflow_src).unwrap();
 
-  let trap_overflow_src = r#"
+    let trap_overflow_src = r#"
 fn main() {
   let x: u8 = 255u8;
   let _ = x + 1u8;
 }
 "#;
-  let overflow_path = dir.join("trap_overflow.gob");
-  fs::write(&overflow_path, trap_overflow_src).unwrap();
+    let overflow_path = dir.join("trap_overflow.gob");
+    fs::write(&overflow_path, trap_overflow_src).unwrap();
 
-  let gob = gob_binary();
-  for target in ["wasi", "native"] {
-    let out = Command::new(gob)
-      .args(["run", "--target", target, path.to_str().unwrap()])
-      .output()
-      .expect("gob run unsigned_ops");
-    assert!(
-      out.status.success(),
-      "gob run --target {target} unsigned_ops failed:\nstdout={}\nstderr={}",
-      String::from_utf8_lossy(&out.stdout),
-      String::from_utf8_lossy(&out.stderr)
-    );
-    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "ok:160200:32640");
+    let gob = gob_binary();
+    for target in ["wasi", "native"] {
+        let out = Command::new(gob)
+            .args(["run", "--target", target, path.to_str().unwrap()])
+            .output()
+            .expect("gob run unsigned_ops");
+        assert!(
+            out.status.success(),
+            "gob run --target {target} unsigned_ops failed:\nstdout={}\nstderr={}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout).trim(),
+            "ok:160200:32640"
+        );
 
-    // Checked underflow (`0usize - 1`) MUST trap (non-zero exit) on both WASI and Native.
-    let uf = Command::new(gob)
-      .args(["run", "--target", target, underflow_path.to_str().unwrap()])
-      .output()
-      .expect("gob run trap_underflow");
-    assert!(!uf.status.success(), "0usize - 1 must trap on --target {target}");
+        // Checked underflow (`0usize - 1`) MUST trap (non-zero exit) on both WASI and Native.
+        let uf = Command::new(gob)
+            .args(["run", "--target", target, underflow_path.to_str().unwrap()])
+            .output()
+            .expect("gob run trap_underflow");
+        assert!(
+            !uf.status.success(),
+            "0usize - 1 must trap on --target {target}"
+        );
 
-    // Checked overflow (`255u8 + 1u8`) MUST trap (non-zero exit) on both WASI and Native.
-    let ov = Command::new(gob)
-      .args(["run", "--target", target, overflow_path.to_str().unwrap()])
-      .output()
-      .expect("gob run trap_overflow");
-    assert!(!ov.status.success(), "255u8 + 1u8 must trap on --target {target}");
-  }
+        // Checked overflow (`255u8 + 1u8`) MUST trap (non-zero exit) on both WASI and Native.
+        let ov = Command::new(gob)
+            .args(["run", "--target", target, overflow_path.to_str().unwrap()])
+            .output()
+            .expect("gob run trap_overflow");
+        assert!(
+            !ov.status.success(),
+            "255u8 + 1u8 must trap on --target {target}"
+        );
+    }
 }
 
 /// E2E 12: Type-directed prelude `len`/`is_empty` (built-in collections + IR inlining)
 /// and unqualified prelude variants (`Some`/`None`, `Ok`/`Err`, `Continue`/`Stop`) on WASI & Native.
 #[test]
 fn e2e_static_len_and_prelude_variants_wasi_and_native() {
-  let dir = fresh_temp_dir("len_variants");
-  let src = r#"
+    let dir = fresh_temp_dir("len_variants");
+    let src = r#"
 use std::collections::deque::Deque;
 use std::collections::grid::{self, Grid};
 use std::collections::map::Map;
@@ -1666,11 +1735,11 @@ fn main() with(Console) {
   Console::println("len_ok:{ov}:{step_sum}");
 }
 "#;
-  let path = dir.join("len_variants.gob");
-  fs::write(&path, src).unwrap();
+    let path = dir.join("len_variants.gob");
+    fs::write(&path, src).unwrap();
 
-  // Verify `len(v)` inlines directly to `IrInst::VecLen` with zero helper call overhead.
-  let inline_src = r#"
+    // Verify `len(v)` inlines directly to `IrInst::VecLen` with zero helper call overhead.
+    let inline_src = r#"
     use std::testing::assert;
     fn main() {
       let v: Vec[i64] = [1, 2, 3, 4];
@@ -1678,32 +1747,35 @@ fn main() with(Console) {
       assert(s == 10);
     }
   "#;
-  let st = run_wasm_telemetry(inline_src);
-  assert_eq!(st.exit_code, 0);
-  assert_eq!(st.live_allocs, 0);
-  let has_vec_len = st
-    .ir
-    .functions
-    .iter()
-    .flat_map(|f| &f.blocks)
-    .flat_map(|b| &b.insts)
-    .any(|i| matches!(i, IrInst::VecLen { .. }));
-  assert!(has_vec_len, "`len(v)` on Vec must lower directly to IrInst::VecLen");
-
-  let gob = gob_binary();
-  for target in ["wasi", "native"] {
-    let out = Command::new(gob)
-      .args(["run", "--target", target, path.to_str().unwrap()])
-      .output()
-      .expect("gob run len_variants");
+    let st = run_wasm_telemetry(inline_src);
+    assert_eq!(st.exit_code, 0);
+    assert_eq!(st.live_allocs, 0);
+    let has_vec_len = st
+        .ir
+        .functions
+        .iter()
+        .flat_map(|f| &f.blocks)
+        .flat_map(|b| &b.insts)
+        .any(|i| matches!(i, IrInst::VecLen { .. }));
     assert!(
-      out.status.success(),
-      "gob run --target {target} len_variants failed:\nstdout={}\nstderr={}",
-      String::from_utf8_lossy(&out.stdout),
-      String::from_utf8_lossy(&out.stderr)
+        has_vec_len,
+        "`len(v)` on Vec must lower directly to IrInst::VecLen"
     );
-    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "len_ok:50:15");
-  }
+
+    let gob = gob_binary();
+    for target in ["wasi", "native"] {
+        let out = Command::new(gob)
+            .args(["run", "--target", target, path.to_str().unwrap()])
+            .output()
+            .expect("gob run len_variants");
+        assert!(
+            out.status.success(),
+            "gob run --target {target} len_variants failed:\nstdout={}\nstderr={}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "len_ok:50:15");
+    }
 }
 
 /// E2E 13: Integration test — BFS shortest paths (using `usize` indexing, `Deque[usize]`, `len`,
@@ -1711,8 +1783,8 @@ fn main() with(Console) {
 /// compiled and executed identically on BOTH `--target wasi` and `--target native`.
 #[test]
 fn e2e_bfs_and_euler7_usize_len_variants_wasi_and_native() {
-  let dir = fresh_temp_dir("bfs_euler7");
-  let src = r#"
+    let dir = fresh_temp_dir("bfs_euler7");
+    let src = r#"
 use std::collections::deque::Deque;
 use std::testing::assert;
 
@@ -1813,23 +1885,26 @@ fn main() with(Console) {
   Console::println("bfs_ok:{p6}:{p10001}");
 }
 "#;
-  let path = dir.join("bfs_euler7.gob");
-  fs::write(&path, src).unwrap();
+    let path = dir.join("bfs_euler7.gob");
+    fs::write(&path, src).unwrap();
 
-  let gob = gob_binary();
-  for target in ["wasi", "native"] {
-    let out = Command::new(gob)
-      .args(["run", "--target", target, path.to_str().unwrap()])
-      .output()
-      .expect("gob run bfs_euler7");
-    assert!(
-      out.status.success(),
-      "gob run --target {target} bfs_euler7 failed:\nstdout={}\nstderr={}",
-      String::from_utf8_lossy(&out.stdout),
-      String::from_utf8_lossy(&out.stderr)
-    );
-    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "bfs_ok:13:104743");
-  }
+    let gob = gob_binary();
+    for target in ["wasi", "native"] {
+        let out = Command::new(gob)
+            .args(["run", "--target", target, path.to_str().unwrap()])
+            .output()
+            .expect("gob run bfs_euler7");
+        assert!(
+            out.status.success(),
+            "gob run --target {target} bfs_euler7 failed:\nstdout={}\nstderr={}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout).trim(),
+            "bfs_ok:13:104743"
+        );
+    }
 }
 
 /// E2E 14: Postfix `?` inside fused `map.collect` and `map.fold` chains must abort
@@ -1837,7 +1912,7 @@ fn main() with(Console) {
 /// objects (`String` / `Vec`) allocated on iterations 1..2 (`live_allocs == 0`).
 #[test]
 fn e2e_try_in_fused_pipeline_short_circuits_with_zero_leaks() {
-  let src = r#"
+    let src = r#"
 use std::error::catch;
 use std::testing::assert;
 
@@ -1876,11 +1951,14 @@ fn main() {
 }
 "#;
 
-  let st = run_wasm_telemetry(src);
-  assert_eq!(st.exit_code, 0, "fused try short-circuit program must exit 0");
-  assert_eq!(
-    st.live_allocs, 0,
-    "early `?` exit inside fused `map::collect` / `map::fold` MUST NOT leak heap Strings or Vecs (live_allocs={})",
-    st.live_allocs
-  );
+    let st = run_wasm_telemetry(src);
+    assert_eq!(
+        st.exit_code, 0,
+        "fused try short-circuit program must exit 0"
+    );
+    assert_eq!(
+        st.live_allocs, 0,
+        "early `?` exit inside fused `map::collect` / `map::fold` MUST NOT leak heap Strings or Vecs (live_allocs={})",
+        st.live_allocs
+    );
 }

@@ -9,7 +9,10 @@ struct Holder {
 }
 
 fn make_holder(tag: String, k: i64) -> Holder {
-    Holder { _name: tag, nums: vec![k, k + 1, k + 2] }
+    Holder {
+        _name: tag,
+        nums: vec![k, k + 1, k + 2],
+    }
 }
 
 fn round_vec(r: i64) -> i64 {
@@ -60,14 +63,23 @@ fn round_map(r: i64) -> i64 {
 
     let mut mh0: HashMap<String, Holder> = HashMap::new();
     for i in 0..8i64 {
-        mh0.insert(format!("hk_{r}_{i}"), make_holder(format!("hv_{r}_{i}"), r + i));
+        mh0.insert(
+            format!("hk_{r}_{i}"),
+            make_holder(format!("hv_{r}_{i}"), r + i),
+        );
     }
     let mut mh1 = mh0.clone();
-    mh1.insert(format!("hk_{r}_2"), make_holder(format!("hv_new_{r}"), r + 40));
+    mh1.insert(
+        format!("hk_{r}_2"),
+        make_holder(format!("hv_new_{r}"), r + 40),
+    );
     let mut mh2 = mh1;
     mh2.remove(&format!("hk_{r}_4"));
     let mut mh_cow = mh0;
-    mh_cow.insert(format!("hk_{r}_1"), make_holder(format!("hv_cow_{r}"), r + 90));
+    mh_cow.insert(
+        format!("hk_{r}_1"),
+        make_holder(format!("hv_cow_{r}"), r + 90),
+    );
     let hval = mh2.get(&format!("hk_{r}_2")).map_or(0, |h| h.nums[0]);
     (ml as i64) + (mh_cow.len() as i64) + hval
 }
@@ -86,12 +98,21 @@ fn round_smap(r: i64) -> i64 {
 
     let mut sh0: BTreeMap<String, Holder> = BTreeMap::new();
     for i in 0..8i64 {
-        sh0.insert(format!("sh_{r}_{i}"), make_holder(format!("shv_{r}_{i}"), r + i));
+        sh0.insert(
+            format!("sh_{r}_{i}"),
+            make_holder(format!("shv_{r}_{i}"), r + i),
+        );
     }
     let mut sh1 = sh0.clone();
-    sh1.insert(format!("sh_{r}_2"), make_holder(format!("shv_new_{r}"), r + 30));
+    sh1.insert(
+        format!("sh_{r}_2"),
+        make_holder(format!("shv_new_{r}"), r + 30),
+    );
     let mut sh_cow = sh0;
-    sh_cow.insert(format!("sh_{r}_1"), make_holder(format!("shv_cow_{r}"), r + 70));
+    sh_cow.insert(
+        format!("sh_{r}_1"),
+        make_holder(format!("shv_cow_{r}"), r + 70),
+    );
     let sval = sh1.get(&format!("sh_{r}_2")).map_or(0, |h| h.nums[0]);
     ((sks.len() + smk + smcow.len() + sh_cow.len()) as i64) + sval
 }
@@ -116,7 +137,11 @@ fn round_deque(r: i64) -> i64 {
 
     let mut o0: VecDeque<Option<String>> = VecDeque::new();
     for i in 0..12i64 {
-        let v = if i % 2 == 0 { Some(format!("do_{r}_{i}")) } else { None };
+        let v = if i % 2 == 0 {
+            Some(format!("do_{r}_{i}"))
+        } else {
+            None
+        };
         o0.push_front(v);
     }
     let mut o1 = o0;

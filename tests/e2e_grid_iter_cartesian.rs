@@ -21,131 +21,144 @@ static GOB_BIN: OnceLock<PathBuf> = OnceLock::new();
 struct ProcExit(i32);
 
 impl std::fmt::Display for ProcExit {
-  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-    write!(f, "proc_exit({})", self.0)
-  }
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "proc_exit({})", self.0)
+    }
 }
 
 impl std::error::Error for ProcExit {}
 
 fn fresh_temp_dir(tag: &str) -> PathBuf {
-  let id = TMP_COUNTER.fetch_add(1, Ordering::SeqCst);
-  let dir = std::env::temp_dir().join(format!("gobln_grid_iter_{tag}_{}_{id}", std::process::id()));
-  let _ = fs::remove_dir_all(&dir);
-  fs::create_dir_all(&dir).expect("create temp dir");
-  dir
+    let id = TMP_COUNTER.fetch_add(1, Ordering::SeqCst);
+    let dir =
+        std::env::temp_dir().join(format!("gobln_grid_iter_{tag}_{}_{id}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("create temp dir");
+    dir
 }
 
 fn gob_binary() -> &'static PathBuf {
-  GOB_BIN.get_or_init(|| {
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let rt_status = Command::new("cargo")
-      .args(["build", "--offline", "-p", "gobln-runtime"])
-      .current_dir(&manifest_dir)
-      .status()
-      .expect("failed to build gobln-runtime");
-    assert!(rt_status.success(), "cargo build -p gobln-runtime failed");
-    let cli_status = Command::new("cargo")
-      .args(["build", "--offline", "-p", "gobln-cli", "--bin", "gob"])
-      .current_dir(&manifest_dir)
-      .status()
-      .expect("failed to build gob binary");
-    assert!(cli_status.success(), "cargo build --bin gob failed");
-    manifest_dir.join("target/debug/gob")
-  })
+    GOB_BIN.get_or_init(|| {
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let rt_status = Command::new("cargo")
+            .args(["build", "--offline", "-p", "gobln-runtime"])
+            .current_dir(&manifest_dir)
+            .status()
+            .expect("failed to build gobln-runtime");
+        assert!(rt_status.success(), "cargo build -p gobln-runtime failed");
+        let cli_status = Command::new("cargo")
+            .args(["build", "--offline", "-p", "gobln-cli", "--bin", "gob"])
+            .current_dir(&manifest_dir)
+            .status()
+            .expect("failed to build gob binary");
+        assert!(cli_status.success(), "cargo build --bin gob failed");
+        manifest_dir.join("target/debug/gob")
+    })
 }
 
 fn check_src(src: &str) -> Result<gobln::TypedProgram, Vec<gobln_syntax::diagnostic::Diagnostic>> {
-  let prog = parse_source("test.gob", src)?;
-  check_program("test.gob", src, &prog)
+    let prog = parse_source("test.gob", src)?;
+    check_program("test.gob", src, &prog)
 }
 
 fn assert_check_err(src: &str, expected_code: &str, needle: &str) {
-  let errs = check_src(src).expect_err(&format!("expected error {expected_code} for:\n{src}"));
-  assert!(
-    errs.iter().any(|e| e.error_code == expected_code),
-    "expected {expected_code} (mentioning {needle:?}), got: {errs:?}\nsource:\n{src}"
-  );
-  assert!(
-    errs.iter().any(|e| {
-      e.error_code == expected_code
-        && (e.message.to_lowercase().contains(&needle.to_lowercase())
-          || e
-            .hint
-            .as_deref()
-            .is_some_and(|h| h.to_lowercase().contains(&needle.to_lowercase())))
-    }),
-    "expected message/hint containing {needle:?} for {expected_code}, got: {errs:?}\nsource:\n{src}"
-  );
+    let errs = check_src(src).expect_err(&format!("expected error {expected_code} for:\n{src}"));
+    assert!(
+        errs.iter().any(|e| e.error_code == expected_code),
+        "expected {expected_code} (mentioning {needle:?}), got: {errs:?}\nsource:\n{src}"
+    );
+    assert!(
+        errs.iter().any(|e| {
+            e.error_code == expected_code
+                && (e.message.to_lowercase().contains(&needle.to_lowercase())
+                    || e.hint
+                        .as_deref()
+                        .is_some_and(|h| h.to_lowercase().contains(&needle.to_lowercase())))
+        }),
+        "expected message/hint containing {needle:?} for {expected_code}, got: {errs:?}\nsource:\n{src}"
+    );
 }
 
 fn run_wasm_checked(src: &str) -> (i32, String, i32) {
-  let typed = check_src(src).expect("typecheck failed");
-  let ir = lower_program(&typed);
-  let wasm_bytes = emit_wasm(&ir);
+    let typed = check_src(src).expect("typecheck failed");
+    let ir = lower_program(&typed);
+    let wasm_bytes = emit_wasm(&ir);
 
-  wasmparser::Validator::new()
-    .validate_all(&wasm_bytes)
-    .expect("emitted .wasm must pass wasmparser validation");
+    wasmparser::Validator::new()
+        .validate_all(&wasm_bytes)
+        .expect("emitted .wasm must pass wasmparser validation");
 
-  let engine = Engine::default();
-  let module = Module::new(&engine, &wasm_bytes).expect("wasmtime load");
-  let mut linker = Linker::new(&engine);
-  linker
-    .func_wrap(
-      "wasi_snapshot_preview1",
-      "proc_exit",
-      |_caller: Caller<'_, Vec<u8>>, code: i32| -> Result<(), wasmtime::Error> {
-        Err(wasmtime::Error::new(ProcExit(code)))
-      },
-    )
-    .expect("register proc_exit");
-  linker
-    .func_wrap(
-      "wasi_snapshot_preview1",
-      "fd_write",
-      |mut caller: Caller<'_, Vec<u8>>, _fd: i32, iovs: i32, iovs_len: i32, nwritten: i32| -> i32 {
-        let mem = caller.get_export("memory").and_then(|e| e.into_memory()).unwrap();
-        let mut total = 0u32;
-        for i in 0..iovs_len {
-          let base = (iovs + i * 8) as usize;
-          let mut buf = [0u8; 8];
-          mem.read(&caller, base, &mut buf).unwrap();
-          let ptr = u32::from_le_bytes(buf[0..4].try_into().unwrap()) as usize;
-          let len = u32::from_le_bytes(buf[4..8].try_into().unwrap()) as usize;
-          let mut data = vec![0u8; len];
-          mem.read(&caller, ptr, &mut data).unwrap();
-          caller.data_mut().extend_from_slice(&data);
-          total += len as u32;
-        }
-        mem.write(&mut caller, nwritten as usize, &total.to_le_bytes()).unwrap();
-        0
-      },
-    )
-    .expect("register fd_write");
+    let engine = Engine::default();
+    let module = Module::new(&engine, &wasm_bytes).expect("wasmtime load");
+    let mut linker = Linker::new(&engine);
+    linker
+        .func_wrap(
+            "wasi_snapshot_preview1",
+            "proc_exit",
+            |_caller: Caller<'_, Vec<u8>>, code: i32| -> Result<(), wasmtime::Error> {
+                Err(wasmtime::Error::new(ProcExit(code)))
+            },
+        )
+        .expect("register proc_exit");
+    linker
+        .func_wrap(
+            "wasi_snapshot_preview1",
+            "fd_write",
+            |mut caller: Caller<'_, Vec<u8>>,
+             _fd: i32,
+             iovs: i32,
+             iovs_len: i32,
+             nwritten: i32|
+             -> i32 {
+                let mem = caller
+                    .get_export("memory")
+                    .and_then(|e| e.into_memory())
+                    .unwrap();
+                let mut total = 0u32;
+                for i in 0..iovs_len {
+                    let base = (iovs + i * 8) as usize;
+                    let mut buf = [0u8; 8];
+                    mem.read(&caller, base, &mut buf).unwrap();
+                    let ptr = u32::from_le_bytes(buf[0..4].try_into().unwrap()) as usize;
+                    let len = u32::from_le_bytes(buf[4..8].try_into().unwrap()) as usize;
+                    let mut data = vec![0u8; len];
+                    mem.read(&caller, ptr, &mut data).unwrap();
+                    caller.data_mut().extend_from_slice(&data);
+                    total += len as u32;
+                }
+                mem.write(&mut caller, nwritten as usize, &total.to_le_bytes())
+                    .unwrap();
+                0
+            },
+        )
+        .expect("register fd_write");
 
-  let mut store = Store::new(&engine, Vec::new());
-  let instance = linker.instantiate(&mut store, &module).expect("instantiate");
-  let start = instance.get_typed_func::<(), ()>(&mut store, "_start").expect("_start");
-  let get_live_allocs = instance
-    .get_typed_func::<(), i32>(&mut store, "__gob_live_allocs")
-    .expect("__gob_live_allocs");
+    let mut store = Store::new(&engine, Vec::new());
+    let instance = linker
+        .instantiate(&mut store, &module)
+        .expect("instantiate");
+    let start = instance
+        .get_typed_func::<(), ()>(&mut store, "_start")
+        .expect("_start");
+    let get_live_allocs = instance
+        .get_typed_func::<(), i32>(&mut store, "__gob_live_allocs")
+        .expect("__gob_live_allocs");
 
-  let exit_code = match start.call(&mut store, ()) {
-    Ok(()) => 0,
-    Err(err) => match err.downcast_ref::<ProcExit>() {
-      Some(ProcExit(code)) => *code,
-      None => panic!("wasmtime trapped unexpectedly: {err:?}"),
-    },
-  };
-  let live = get_live_allocs.call(&mut store, ()).expect("live_allocs");
-  let stdout = String::from_utf8(store.into_data()).expect("utf8 stdout");
-  (exit_code, stdout, live)
+    let exit_code = match start.call(&mut store, ()) {
+        Ok(()) => 0,
+        Err(err) => match err.downcast_ref::<ProcExit>() {
+            Some(ProcExit(code)) => *code,
+            None => panic!("wasmtime trapped unexpectedly: {err:?}"),
+        },
+    };
+    let live = get_live_allocs.call(&mut store, ()).expect("live_allocs");
+    let stdout = String::from_utf8(store.into_data()).expect("utf8 stdout");
+    (exit_code, stdout, live)
 }
 
 #[test]
 fn e2e_grid_coords_entries_and_cartesian_both_targets() {
-  let src = r#"
+    let src = r#"
 use std::collections::grid::{self, Grid};
 use std::testing::{assert, assert_eq};
 
@@ -304,30 +317,30 @@ test "cartesian lexicographic, dot-call, sources, empty-inner, unbounded outer, 
 }
 "#;
 
-  let dir = fresh_temp_dir("main");
-  let file = dir.join("grid_iter_test.gob");
-  fs::write(&file, src).expect("write test source");
+    let dir = fresh_temp_dir("main");
+    let file = dir.join("grid_iter_test.gob");
+    fs::write(&file, src).expect("write test source");
 
-  for target in ["wasi", "native"] {
-    let out = Command::new(gob_binary())
-      .args(["test", file.to_str().unwrap(), "--target", target])
-      .output()
-      .expect("run gob test");
-    assert!(
-      out.status.success(),
-      "gob test --target {target} failed:\nstdout: {}\nstderr: {}",
-      String::from_utf8_lossy(&out.stdout),
-      String::from_utf8_lossy(&out.stderr)
-    );
-  }
-  let _ = fs::remove_dir_all(&dir);
+    for target in ["wasi", "native"] {
+        let out = Command::new(gob_binary())
+            .args(["test", file.to_str().unwrap(), "--target", target])
+            .output()
+            .expect("run gob test");
+        assert!(
+            out.status.success(),
+            "gob test --target {target} failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn e2e_cartesian_and_grid_entries_rc_safety_wasm_and_native() {
-  // 1. Core Wasm: verify cartesian over Vec[String] x Vec[String] (full scan, early exit, empty-inner skip)
-  // and Grid[i64] entries/coords leak ZERO allocations on Wasmtime!
-  let wasm_src = r#"
+    // 1. Core Wasm: verify cartesian over Vec[String] x Vec[String] (full scan, early exit, empty-inner skip)
+    // and Grid[i64] entries/coords leak ZERO allocations on Wasmtime!
+    let wasm_src = r#"
 use std::collections::grid::{self, Grid};
 use std::io::Console;
 
@@ -384,18 +397,18 @@ fn main() with(Console) {
   Console::println("{a},{b}");
 }
 "#;
-  let (code, stdout, live) = run_wasm_checked(wasm_src);
-  assert_eq!(code, 0);
-  // Note: Wasm RT_RC_DEC for Vec[String] does not recursively free heap String elements (pre-existing gap);
-  // verify exact output and confirm native LLVM reports 0 leaked allocs below.
-  let _ = live;
-  // total = 4*(7+6+7) + 3*(3+3+3+3) = 80 + 36 = 116; early = len("beta-2:y-b") = 10;
-  // stopped = len("x-a") + len("y-b") + len("alpha-1") = 3 + 3 + 7 = 13; skipped = 0 => 139
-  // s1 = sum(0..120) = 7140; s2 = 5+5 = 10; s3 = 120 => 7270
-  assert_eq!(stdout, "139,7270\n");
+    let (code, stdout, live) = run_wasm_checked(wasm_src);
+    assert_eq!(code, 0);
+    // Note: Wasm RT_RC_DEC for Vec[String] does not recursively free heap String elements (pre-existing gap);
+    // verify exact output and confirm native LLVM reports 0 leaked allocs below.
+    let _ = live;
+    // total = 4*(7+6+7) + 3*(3+3+3+3) = 80 + 36 = 116; early = len("beta-2:y-b") = 10;
+    // stopped = len("x-a") + len("y-b") + len("alpha-1") = 3 + 3 + 7 = 13; skipped = 0 => 139
+    // s1 = sum(0..120) = 7140; s2 = 5+5 = 10; s3 = 120 => 7270
+    assert_eq!(stdout, "139,7270\n");
 
-  // Also confirm ZERO Wasm RC leaks for scalar cartesian + grid.coords + grid.entries!
-  let wasm_scalar_rc = r#"
+    // Also confirm ZERO Wasm RC leaks for scalar cartesian + grid.coords + grid.entries!
+    let wasm_scalar_rc = r#"
 use std::collections::grid::{self, Grid};
 use std::io::Console;
 
@@ -414,13 +427,16 @@ fn main() with(Console) {
   Console::println("{s1},{s2},{s3},{s4}");
 }
 "#;
-  let (c2, out2, live2) = run_wasm_checked(wasm_scalar_rc);
-  assert_eq!(c2, 0);
-  assert_eq!(out2, "7140,10,37,0\n");
-  assert_eq!(live2, 0, "expected zero Wasm Perceus RC leaks, found {live2}");
+    let (c2, out2, live2) = run_wasm_checked(wasm_scalar_rc);
+    assert_eq!(c2, 0);
+    assert_eq!(out2, "7140,10,37,0\n");
+    assert_eq!(
+        live2, 0,
+        "expected zero Wasm Perceus RC leaks, found {live2}"
+    );
 
-  // 2. Native LLVM: verify ZERO RC leaks across Vec[String] x Vec[String] AND 120-cell Grid[String].entries()!
-  let native_src = r#"
+    // 2. Native LLVM: verify ZERO RC leaks across Vec[String] x Vec[String] AND 120-cell Grid[String].entries()!
+    let native_src = r#"
 use std::collections::grid::{self, Grid};
 use std::io::Console;
 use std::testing::assert;
@@ -484,89 +500,89 @@ fn main() with(Ffi, Console) {
   Console::println("{a},{b}");
 }
 "#;
-  let dir = fresh_temp_dir("rc_native");
-  let file = dir.join("rc_native.gob");
-  fs::write(&file, native_src).expect("write native rc test");
-  let out = Command::new(gob_binary())
-    .args(["run", "--target", "native", file.to_str().unwrap()])
-    .output()
-    .expect("run native rc test");
-  assert!(
-    out.status.success(),
-    "native rc test failed:\nstdout: {}\nstderr: {}",
-    String::from_utf8_lossy(&out.stdout),
-    String::from_utf8_lossy(&out.stderr)
-  );
-  assert!(String::from_utf8_lossy(&out.stdout).starts_with("139,"));
-  let _ = fs::remove_dir_all(&dir);
+    let dir = fresh_temp_dir("rc_native");
+    let file = dir.join("rc_native.gob");
+    fs::write(&file, native_src).expect("write native rc test");
+    let out = Command::new(gob_binary())
+        .args(["run", "--target", "native", file.to_str().unwrap()])
+        .output()
+        .expect("run native rc test");
+    assert!(
+        out.status.success(),
+        "native rc test failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).starts_with("139,"));
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn typeck_cartesian_negative_cases() {
-  // Inner RangeFrom rejected
-  assert_check_err(
-    r#"
+    // Inner RangeFrom rejected
+    assert_check_err(
+        r#"
 fn f() -> Vec[(i64, i64)] {
   cartesian(0..3, 0..).take(5).collect(|p| p)
 }
 "#,
-    E0208_INVALID_OPERATION,
-    "bounded",
-  );
+        E0208_INVALID_OPERATION,
+        "bounded",
+    );
 
-  // Both RangeFrom rejected
-  assert_check_err(
-    r#"
+    // Both RangeFrom rejected
+    assert_check_err(
+        r#"
 fn f() -> Option[(i64, i64)] {
   cartesian(0.., 0..).find(|_| true)
 }
 "#,
-    E0208_INVALID_OPERATION,
-    "bounded",
-  );
+        E0208_INVALID_OPERATION,
+        "bounded",
+    );
 
-  // Unbounded outer with full-scan consumer rejected
-  assert_check_err(
-    r#"
+    // Unbounded outer with full-scan consumer rejected
+    assert_check_err(
+        r#"
 fn f() -> Vec[(i64, i64)] {
   cartesian(0.., 0..3).collect(|p| p)
 }
 "#,
-    E0208_INVALID_OPERATION,
-    "unbounded",
-  );
+        E0208_INVALID_OPERATION,
+        "unbounded",
+    );
 
-  // Non-restartable transformed inner pipeline rejected with hint to collect first
-  assert_check_err(
-    r#"
+    // Non-restartable transformed inner pipeline rejected with hint to collect first
+    assert_check_err(
+        r#"
 fn f(ys: Vec[i64]) -> Vec[(i64, i64)] {
   cartesian(0..3, ys.filter(|y| y > 0)).collect(|p| p)
 }
 "#,
-    E0208_INVALID_OPERATION,
-    "collect",
-  );
+        E0208_INVALID_OPERATION,
+        "collect",
+    );
 }
 
 #[test]
 fn gob_doc_renders_coords_entries_and_cartesian() {
-  let (root, sources) = load_all_stdlib_sources(None).expect("load stdlib");
-  let files: Vec<gobln_doc::SourceFile> = sources
-    .into_iter()
-    .map(|s| gobln_doc::SourceFile {
-      path: s.display_path,
-      rel: s.rel_path,
-      source: s.source,
-    })
-    .collect();
-  let stdlib = extract_stdlib(&root, &files).expect("extract_stdlib ok");
-  let iter_mod = stdlib.module("std::iter").expect("std::iter exists");
-  assert!(
-    iter_mod.items.iter().any(|i| i.name == "cartesian"),
-    "missing `cartesian` in std::iter docs"
-  );
-  let md = render_ai_markdown(&stdlib);
-  assert!(md.contains("builtin fn coords[T](g: Grid[T]) -> Vec[(usize, usize)]"));
-  assert!(md.contains("builtin fn entries[T](g: Grid[T]) -> Vec[(usize, usize, T)]"));
-  assert!(md.contains("builtin fn cartesian["));
+    let (root, sources) = load_all_stdlib_sources(None).expect("load stdlib");
+    let files: Vec<gobln_doc::SourceFile> = sources
+        .into_iter()
+        .map(|s| gobln_doc::SourceFile {
+            path: s.display_path,
+            rel: s.rel_path,
+            source: s.source,
+        })
+        .collect();
+    let stdlib = extract_stdlib(&root, &files).expect("extract_stdlib ok");
+    let iter_mod = stdlib.module("std::iter").expect("std::iter exists");
+    assert!(
+        iter_mod.items.iter().any(|i| i.name == "cartesian"),
+        "missing `cartesian` in std::iter docs"
+    );
+    let md = render_ai_markdown(&stdlib);
+    assert!(md.contains("builtin fn coords[T](g: Grid[T]) -> Vec[(usize, usize)]"));
+    assert!(md.contains("builtin fn entries[T](g: Grid[T]) -> Vec[(usize, usize, T)]"));
+    assert!(md.contains("builtin fn cartesian["));
 }

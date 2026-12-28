@@ -3,6 +3,7 @@
 Gobln (`.gob`) is a statically verified, purely functional programming language designed for canonical syntax, algebraic effects, total verification, and zero-cost GC-free execution via Perceus / FBIP reference counting.
 
 The `gob` compiler lowers `.gob` source through a Typed IR into:
+
 - **WebAssembly / WASI** (primary target: `--target wasi`, `--target web`)
 - **Native binaries via LLVM** (secondary target: `--target native`)
 

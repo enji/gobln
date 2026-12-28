@@ -1,9 +1,9 @@
 [package]
 name = "gobln-doc"
 version.workspace = true
+authors.workspace = true
 edition.workspace = true
 license.workspace = true
-authors.workspace = true
 repository.workspace = true
 description = "Documentation extractor, HTML generator, and stdlib query engine for Gobln"
 

@@ -4,90 +4,91 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 fn collect_stdlib_files(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) {
-  println!("cargo:rerun-if-changed={}", dir.display());
-  let mut entries: Vec<PathBuf> = fs::read_dir(dir)
-    .unwrap_or_else(|e| panic!("failed to read stdlib directory `{}`: {e}", dir.display()))
-    .map(|entry| entry.expect("failed to read dir entry").path())
-    .collect();
-  entries.sort();
-
-  for path in entries {
-    if path.is_dir() {
-      collect_stdlib_files(root, &path, out);
-    } else if path.extension().and_then(|e| e.to_str()) == Some("gob") {
-      println!("cargo:rerun-if-changed={}", path.display());
-      let rel = path
-        .strip_prefix(root)
-        .expect("stdlib file must be under stdlib root");
-      let rel_unix: Vec<String> = rel
-        .components()
-        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+    println!("cargo:rerun-if-changed={}", dir.display());
+    let mut entries: Vec<PathBuf> = fs::read_dir(dir)
+        .unwrap_or_else(|e| panic!("failed to read stdlib directory `{}`: {e}", dir.display()))
+        .map(|entry| entry.expect("failed to read dir entry").path())
         .collect();
-      out.push((rel_unix.join("/"), path));
+    entries.sort();
+
+    for path in entries {
+        if path.is_dir() {
+            collect_stdlib_files(root, &path, out);
+        } else if path.extension().and_then(|e| e.to_str()) == Some("gob") {
+            println!("cargo:rerun-if-changed={}", path.display());
+            let rel = path
+                .strip_prefix(root)
+                .expect("stdlib file must be under stdlib root");
+            let rel_unix: Vec<String> = rel
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .collect();
+            out.push((rel_unix.join("/"), path));
+        }
     }
-  }
 }
 
 fn module_path_for_rel(rel_unix: &str) -> String {
-  let stem = rel_unix.strip_suffix(".gob").unwrap_or(rel_unix);
-  let stem = stem.strip_prefix("std/").unwrap_or(stem);
-  format!("std::{}", stem.replace('/', "::"))
+    let stem = rel_unix.strip_suffix(".gob").unwrap_or(rel_unix);
+    let stem = stem.strip_prefix("std/").unwrap_or(stem);
+    format!("std::{}", stem.replace('/', "::"))
 }
 
 fn main() {
-  let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
-  let workspace_root = manifest_dir
-    .parent()
-    .and_then(Path::parent)
-    .expect("gobln-syntax must reside in crates/gobln-syntax")
-    .to_path_buf();
-  let stdlib_dir = workspace_root.join("stdlib");
-  assert!(
-    stdlib_dir.is_dir(),
-    "workspace stdlib directory `{}` does not exist",
-    stdlib_dir.display()
-  );
+    let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
+    let workspace_root = manifest_dir
+        .parent()
+        .and_then(Path::parent)
+        .expect("gobln-syntax must reside in crates/gobln-syntax")
+        .to_path_buf();
+    let stdlib_dir = workspace_root.join("stdlib");
+    assert!(
+        stdlib_dir.is_dir(),
+        "workspace stdlib directory `{}` does not exist",
+        stdlib_dir.display()
+    );
 
-  let mut discovered = Vec::new();
-  collect_stdlib_files(&stdlib_dir, &stdlib_dir, &mut discovered);
+    let mut discovered = Vec::new();
+    collect_stdlib_files(&stdlib_dir, &stdlib_dir, &mut discovered);
 
-  let mut prelude_path: Option<PathBuf> = None;
-  let mut traits_path: Option<PathBuf> = None;
-  let mut modules: Vec<(String, PathBuf)> = Vec::new();
-  for (rel_unix, abs_path) in discovered {
-    if rel_unix == "prelude.gob" || rel_unix == "std/prelude.gob" {
-      prelude_path = Some(abs_path);
-    } else if rel_unix == "traits.gob" || rel_unix == "std/traits.gob" {
-      traits_path = Some(abs_path);
-    } else {
-      modules.push((module_path_for_rel(&rel_unix), abs_path));
+    let mut prelude_path: Option<PathBuf> = None;
+    let mut traits_path: Option<PathBuf> = None;
+    let mut modules: Vec<(String, PathBuf)> = Vec::new();
+    for (rel_unix, abs_path) in discovered {
+        if rel_unix == "prelude.gob" || rel_unix == "std/prelude.gob" {
+            prelude_path = Some(abs_path);
+        } else if rel_unix == "traits.gob" || rel_unix == "std/traits.gob" {
+            traits_path = Some(abs_path);
+        } else {
+            modules.push((module_path_for_rel(&rel_unix), abs_path));
+        }
     }
-  }
 
-  let prelude_path = prelude_path.expect("stdlib/prelude.gob must exist");
-  let traits_path = traits_path.expect("stdlib/traits.gob must exist");
-  modules.sort_by(|a, b| a.0.cmp(&b.0));
+    let prelude_path = prelude_path.expect("stdlib/prelude.gob must exist");
+    let traits_path = traits_path.expect("stdlib/traits.gob must exist");
+    modules.sort_by(|a, b| a.0.cmp(&b.0));
 
-  let mut generated = String::new();
-  generated.push_str("// Auto-generated by crates/gobln-syntax/build.rs — do not edit.\n\n");
-  let prelude_str = prelude_path.to_string_lossy();
-  let _ = writeln!(
-    generated,
-    "pub const STDLIB_PRELUDE: &str = include_str!({prelude_str:?});"
-  );
-  let traits_str = traits_path.to_string_lossy();
-  let _ = writeln!(
-    generated,
-    "pub const STDLIB_TRAITS: &str = include_str!({traits_str:?});"
-  );
-  generated.push_str("\npub const STDLIB_MODULES: &[(&str, &str)] = &[\n");
-  for (mod_path, abs_path) in &modules {
-    let abs_str = abs_path.to_string_lossy();
-    let _ = writeln!(generated, "  ({mod_path:?}, include_str!({abs_str:?})),");
-  }
-  generated.push_str("];\n");
+    let mut generated = String::new();
+    generated.push_str("// Auto-generated by crates/gobln-syntax/build.rs — do not edit.\n\n");
+    let prelude_str = prelude_path.to_string_lossy();
+    let _ = writeln!(
+        generated,
+        "pub const STDLIB_PRELUDE: &str = include_str!({prelude_str:?});"
+    );
+    let traits_str = traits_path.to_string_lossy();
+    let _ = writeln!(
+        generated,
+        "pub const STDLIB_TRAITS: &str = include_str!({traits_str:?});"
+    );
+    generated.push_str("\npub const STDLIB_MODULES: &[(&str, &str)] = &[\n");
+    for (mod_path, abs_path) in &modules {
+        let abs_str = abs_path.to_string_lossy();
+        let _ = writeln!(generated, "  ({mod_path:?}, include_str!({abs_str:?})),");
+    }
+    generated.push_str("];\n");
 
-  let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
-  let dest = out_dir.join("stdlib_generated.rs");
-  fs::write(&dest, generated).unwrap_or_else(|e| panic!("failed to write `{}`: {e}", dest.display()));
+    let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
+    let dest = out_dir.join("stdlib_generated.rs");
+    fs::write(&dest, generated)
+        .unwrap_or_else(|e| panic!("failed to write `{}`: {e}", dest.display()));
 }

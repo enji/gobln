@@ -143,13 +143,13 @@ use net::http::Client as HttpClient;     // Alias
 
 Zero-argument functions conceptually have argument type `()`, but syntax is canonicalized to remove ambiguity:
 
-| Construct           | Canonical Form                                                | Disallowed (`E0111_NON_CANONICAL_UNIT_PARAM`, etc.)                                                             |
-| :------------------ | :------------------------------------------------------------ | :-------------------------------------------------------------------------------------------------------------- |
-| Function decl       | `fn foo() -> T { ... }` / `fn bar() { ... }`                  | `fn foo(_: ()) -> T`, `fn bar() -> () { ... }` (`E0114_NON_CANONICAL_UNIT_RETURN`)                              |
-| Function call       | `foo()`                                                       | `foo(())` (except passing `()` as a generic type argument `T = ()`)                                             |
-| 0-arg lambda        | `\|\| expr` / `\|\| { ... }`                                  | `\|()\| expr` / `{ -> expr }` (`E0109`)                                                                         |
-| Unit return decl    | `fn log(msg: String) with(Console)`                           | `fn log(msg: String) -> () with(Console)` (`E0114_NON_CANONICAL_UNIT_RETURN`)                                   |
-| Function type       | `cb: fn(i64) -> ()`                                           | `cb: fn(i64)` (`-> ()` is required in function types)                                                           |
+| Construct           | Canonical Form                                                | Disallowed (`E0111_NON_CANONICAL_UNIT_PARAM`, etc.)                                                      |
+| :------------------ | :------------------------------------------------------------ | :------------------------------------------------------------------------------------------------------- |
+| Function decl       | `fn foo() -> T { ... }` / `fn bar() { ... }`                  | `fn foo(_: ()) -> T`, `fn bar() -> () { ... }` (`E0114_NON_CANONICAL_UNIT_RETURN`)                       |
+| Function call       | `foo()`                                                       | `foo(())` (except passing `()` as a generic type argument `T = ()`)                                      |
+| 0-arg lambda        | `\|\| expr` / `\|\| { ... }`                                  | `\|()\| expr` / `{ -> expr }` (`E0109`)                                                                  |
+| Unit return decl    | `fn log(msg: String) with(Console)`                           | `fn log(msg: String) -> () with(Console)` (`E0114_NON_CANONICAL_UNIT_RETURN`)                            |
+| Function type       | `cb: fn(i64) -> ()`                                           | `cb: fn(i64)` (`-> ()` is required in function types)                                                    |
 | Param destructuring | `fn dot((x1, y1): (f64, f64))` / `\|(acc, a, b), _\| { ... }` | `fn bad((x1: f64, y1: f64))` (`E0109`), `fn bad(Some(x): Option[i64])` (`E0115_REFUTABLE_PARAM_PATTERN`) |
 
 - **Parameter tuple destructuring desugaring:** In top-level `fn` and `|params| body` lambdas, parameter positions accept only irrefutable patterns (identifiers, `_`, and tuple patterns including nested or 1-element `(x,)`), with type annotations written once outside the tuple pattern. The parser desugars them into a fresh parameter (`__param0`, etc.) plus a leading `let <pattern> = __param0;` in the body. Refutable patterns (`enum` variants, literals) trigger `E0115_REFUTABLE_PARAM_PATTERN`.
@@ -187,7 +187,7 @@ Zero-argument functions conceptually have argument type `()`, but syntax is cano
 
 ## 6. Complete EBNF Grammar
 
-```ebnf
+````ebnf
 program         = [ shebang ] { use_decl } { item } EOF ;
 shebang         = '#!' { any_char_except_lf } ( '\n' | EOF ) ;
 
@@ -197,128 +197,129 @@ item            = [ doc_comments ] ( fn_decl | builtin_fn_decl | const_decl | ty
 - **Module constant declaration (`const`):**
   ```ebnf
   const_decl      = 'const' ident ':' type_expr '=' expr ';' ;
-  ```
-  (Top-level `let` is removed: `E0109_FORBIDDEN_CONSTRUCT`. `const` requires an explicit `: Type` annotation, allows pure expressions including constructors/calls, forbids effects/cycles/shadowing, and is only allowed at module scope / inside `mod { ... }`.)
+````
+
+(Top-level `let` is removed: `E0109_FORBIDDEN_CONSTRUCT`. `const` requires an explicit `: Type` annotation, allows pure expressions including constructors/calls, forbids effects/cycles/shadowing, and is only allowed at module scope / inside `mod { ... }`.)
 
 (* Built-in unit test *)
-test_decl       = 'test' string_lit block_expr ;
+test_decl = 'test' string_lit block_expr ;
 
-(* Import *)
-use_decl        = 'use' path_segment { '::' path_segment }
-                  [ '::' '{' use_item_list '}' | 'as' pascal_ident ] ';' ;
-path_segment    = snake_ident | pascal_ident ;
-use_item_list   = use_item { ',' use_item } [ ',' ] ;
-use_item        = 'self' | path_segment ;  (* 'self' is contextual only inside '{...}' *)
+(* Import _)
+use_decl = 'use' path_segment { '::' path_segment }
+[ '::' '{' use_item_list '}' | 'as' pascal_ident ] ';' ;
+path_segment = snake_ident | pascal_ident ;
+use_item_list = use_item { ',' use_item } [ ',' ] ;
+use_item = 'self' | path_segment ; (_ 'self' is contextual only inside '{...}' *)
 
 (* Function declaration: omit `-> ()` for unit return (`-> ()` is E0114); omit with(...) if pure; empty with() is forbidden *)
-fn_decl         = 'fn' snake_ident [ generic_params ] '(' [ param_list ] ')'
-                  [ '->' non_unit_type_expr ]
-                  [ effect_clause ]
-                  { contract_clause }
-                  block_expr ;
+fn_decl = 'fn' snake_ident [ generic_params ] '(' [ param_list ] ')'
+[ '->' non_unit_type_expr ]
+[ effect_clause ]
+{ contract_clause }
+block_expr ;
 builtin_fn_decl = 'builtin' 'fn' snake_ident [ generic_params ] '(' [ param_list ] ')'
-                  [ '->' non_unit_type_expr ]
-                  [ effect_clause ]
-                  ';' ;
-fn_sig          = 'fn' snake_ident [ generic_params ] '(' [ param_list ] ')'
-                  [ '->' non_unit_type_expr ]
-                  [ effect_clause ] ;
+[ '->' non_unit_type_expr ]
+[ effect_clause ]
+';' ;
+fn_sig = 'fn' snake_ident [ generic_params ] '(' [ param_list ] ')'
+[ '->' non_unit_type_expr ]
+[ effect_clause ] ;
 
-effect_clause   = 'with' '(' effect_ref { ',' effect_ref } [ ',' ] ')' ;
-effect_ref      = pascal_ident [ type_args ] ;
+effect_clause = 'with' '(' effect_ref { ',' effect_ref } [ ',' ] ')' ;
+effect_ref = pascal_ident [ type_args ] ;
 contract_clause = ( 'requires' | 'ensures' ) expr ;
 
 (* Record = named product tuple with optional defaults *)
-type_decl       = 'type' pascal_ident [ generic_params ] '='
-                  '(' [ field_decl_list ] ')'
-                  [ derive_clause ] ';' ;
+type_decl = 'type' pascal_ident [ generic_params ] '='
+'(' [ field_decl_list ] ')'
+[ derive_clause ] ';' ;
 field_decl_list = field_decl { ',' field_decl } [ ',' ] ;
-field_decl      = snake_ident ':' type_expr [ '=' expr ] ;
-derive_clause   = 'derive' '(' pascal_ident { ',' pascal_ident } [ ',' ] ')' ;
+field_decl = snake_ident ':' type_expr [ '=' expr ] ;
+derive_clause = 'derive' '(' pascal_ident { ',' pascal_ident } [ ',' ] ')' ;
 
 (* Enum = sum type with tuple-style variants *)
-enum_decl       = 'enum' pascal_ident [ generic_params ] [ derive_clause ]
-                  '{' [ variant_list ] '}' ;
-variant_list    = variant_decl { ',' variant_decl } [ ',' ] ;
-variant_decl    = pascal_ident [ '(' [ variant_field_list ] ')' ] ;
-variant_field   = snake_ident ':' type_expr | type_expr ;
+enum_decl = 'enum' pascal_ident [ generic_params ] [ derive_clause ]
+'{' [ variant_list ] '}' ;
+variant_list = variant_decl { ',' variant_decl } [ ',' ] ;
+variant_decl = pascal_ident [ '(' [ variant_field_list ] ')' ] ;
+variant_field = snake_ident ':' type_expr | type_expr ;
 
 (* Effect and effect alias; `pub` is accepted syntactically on user `fn`/`type`/`enum`/`const`/`effect` (ignored on `effect`), forbidden on `mod`, `impl`, and in `stdlib/*.gob` *)
-effect_decl     = [ 'pub' ] 'effect' pascal_ident [ generic_params ] '{' { fn_sig ';' } '}'
-                | [ 'pub' ] 'effect' pascal_ident '=' effect_ref '+' effect_ref { '+' effect_ref } ';' ;
+effect_decl = [ 'pub' ] 'effect' pascal_ident [ generic_params ] '{' { fn_sig ';' } '}'
+| [ 'pub' ] 'effect' pascal_ident '=' effect_ref '+' effect_ref { '+' effect_ref } ';' ;
 
-(* Type expressions *)
-type_expr       = '(' ')'
-                | '!'
-                | '(' type_expr ',' type_expr { ',' type_expr } [ ',' ] ')'
-                | 'fn' '(' [ type_list ] ')' '->' type_expr [ effect_clause ]
-                | prim_type
-                | [ snake_ident '::' { snake_ident '::' } ] pascal_ident [ type_args ] ;
-prim_type       = 'i32' | 'i64' | 'u8' | 'u16' | 'u32' | 'u64' | 'usize'
-                | 'f32' | 'f64' | 'bool' | 'char' | 'String' ;
-type_args       = '[' type_arg { ',' type_arg } [ ',' ] ']' ;
-type_arg        = type_expr | int_lit ;       (* includes constant length N in Array[T, N] *)
+(* Type expressions _)
+type_expr = '(' ')'
+| '!'
+| '(' type_expr ',' type_expr { ',' type_expr } [ ',' ] ')'
+| 'fn' '(' [ type_list ] ')' '->' type_expr [ effect_clause ]
+| prim_type
+| [ snake_ident '::' { snake_ident '::' } ] pascal_ident [ type_args ] ;
+prim_type = 'i32' | 'i64' | 'u8' | 'u16' | 'u32' | 'u64' | 'usize'
+| 'f32' | 'f64' | 'bool' | 'char' | 'String' ;
+type_args = '[' type_arg { ',' type_arg } [ ',' ] ']' ;
+type_arg = type_expr | int_lit ; (_ includes constant length N in Array[T, N] *)
 
-(* Blocks and statements *)
-block_expr      = '{' { stmt } [ expr ] '}' ;
-stmt            = let_stmt | guard_stmt | local_fn_stmt | expr ';' ;
-let_stmt        = 'let' pattern [ ':' type_expr ] '=' expr ';' ;
-guard_stmt      = 'guard' expr ';' ;
-local_fn_stmt   = fn_decl ;                     (* non-capturing, no `pub`, no generic params yet; no `;` required *)
+(* Blocks and statements _)
+block_expr = '{' { stmt } [ expr ] '}' ;
+stmt = let_stmt | guard_stmt | local_fn_stmt | expr ';' ;
+let_stmt = 'let' pattern [ ':' type_expr ] '=' expr ';' ;
+guard_stmt = 'guard' expr ';' ;
+local_fn_stmt = fn_decl ; (_ non-capturing, no `pub`, no generic params yet; no `;` required *)
 
-(* Expressions *)
-expr            = range_expr ;
-range_expr      = or_expr [ '..=' or_expr | '..' [ or_expr ] ] ;
-or_expr         = and_expr { '||' and_expr } ;
-and_expr        = cmp_expr { '&&' cmp_expr } ;
-cmp_expr        = bitor_expr [ ( '==' | '!=' | '<' | '<=' | '>' | '>=' ) bitor_expr ] ;
-bitor_expr      = bitxor_expr { '|' bitxor_expr } ;
-bitxor_expr     = bitand_expr { '^' bitand_expr } ;
-bitand_expr     = shift_expr { '&' shift_expr } ;
-shift_expr      = add_expr { ( '<<' | '>>' ) add_expr } ;
-add_expr        = mul_expr { ( '+' | '-' ) mul_expr } ;
-mul_expr        = unary_expr { ( '*' | '/' | '%' ) unary_expr } ;
-unary_expr      = ( '-' | '!' | '~' ) unary_expr | postfix_expr ;
+(* Expressions _)
+expr = range_expr ;
+range_expr = or_expr [ '..=' or_expr | '..' [ or_expr ] ] ;
+or_expr = and_expr { '||' and_expr } ;
+and_expr = cmp_expr { '&&' cmp_expr } ;
+cmp_expr = bitor_expr [ ( '==' | '!=' | '<' | '<=' | '>' | '>=' ) bitor_expr ] ;
+bitor_expr = bitxor_expr { '|' bitxor_expr } ;
+bitxor_expr = bitand_expr { '^' bitand_expr } ;
+bitand_expr = shift_expr { '&' shift_expr } ;
+shift_expr = add_expr { ( '<<' | '>>' ) add_expr } ;
+add_expr = mul_expr { ( '+' | '-' ) mul_expr } ;
+mul_expr = unary_expr { ( '_' | '/' | '%' ) unary_expr } ;
+unary_expr = ( '-' | '!' | '~' ) unary_expr | postfix_expr ;
 
-postfix_expr    = primary_expr { postfix_op } ;
-postfix_op      = [ type_args ] '(' [ arg_list ] ')'  (* type_args valid only on ident, Type::func, or mod::func / a::b::func / expr.fn paths *)
-                | '.' snake_ident
-                | '.' '(' static_path ')' [ type_args ] '(' [ arg_list ] ')'  (* parenthesized Koka dot-call *)
-                | '.' int_lit
-                | '[' expr ']'
-                | '?' ;
+postfix_expr = primary_expr { postfix_op } ;
+postfix_op = [ type_args ] '(' [ arg_list ] ')' (* type_args valid only on ident, Type::func, or mod::func / a::b::func / expr.fn paths _)
+| '.' snake_ident
+| '.' '(' static_path ')' [ type_args ] '(' [ arg_list ] ')' (_ parenthesized Koka dot-call *)
+| '.' int_lit
+| '[' expr ']'
+| '?' ;
 
-lambda_expr     = ( '||' | '|' [ lambda_param { ',' lambda_param } [ ',' ] ] '|' )
-                  [ '->' type_expr ]
-                  ( block_expr | expr ) ;
-lambda_param    = irrefutable_param_pattern [ ':' type_expr ] ;
+lambda_expr = ( '||' | '|' [ lambda_param { ',' lambda_param } [ ',' ] ] '|' )
+[ '->' type_expr ]
+( block_expr | expr ) ;
+lambda_param = irrefutable_param_pattern [ ':' type_expr ] ;
 
-primary_expr    = int_lit | float_lit | char_lit | byte_lit | bool_lit | string_lit | hole_expr
-                | conv_expr
-                | lambda_expr
-                | '(' ')' | '(' expr ')' | '(' expr ',' [ arg_list ] ')'
-                | '[' [ arg_list ] ']'
-                | pascal_path_expr
-                | if_expr | match_expr | handle_expr | block_expr
-                | snake_ident ;
+primary_expr = int_lit | float_lit | char_lit | byte_lit | bool_lit | string_lit | hole_expr
+| conv_expr
+| lambda_expr
+| '(' ')' | '(' expr ')' | '(' expr ',' [ arg_list ] ')'
+| '[' [ arg_list ] ']'
+| pascal_path_expr
+| if_expr | match_expr | handle_expr | block_expr
+| snake_ident ;
 
-conv_expr        = ( 'bitcast' | 'retag' | 'widen' | 'narrow' ) '[' type_expr ']' '(' [ expr ] ')' ;
-call_arg         = [ snake_ident ':' ] expr ;
-call_arg_list    = call_arg { ',' call_arg } [ ',' ] ;
+conv_expr = ( 'bitcast' | 'retag' | 'widen' | 'narrow' ) '[' type_expr ']' '(' [ expr ] ')' ;
+call_arg = [ snake_ident ':' ] expr ;
+call_arg_list = call_arg { ',' call_arg } [ ',' ] ;
 static_path_expr = ident { '::' ident } [ [ type_args ] '(' [ call_arg_list ] ')' ] ;
 
-if_expr         = 'if' expr block_expr 'else' ( if_expr | block_expr ) ;
-match_expr      = 'match' expr '{' [ match_arm { ',' match_arm } [ ',' ] ] '}' ;
-match_arm       = pattern [ 'if' expr ] '->' expr ;
-handle_expr     = 'handle' expr '{' [ handler_arm { ',' handler_arm } [ ',' ] ] '}' ;
-handler_arm     = pascal_ident [ type_args ] '::' snake_ident '(' [ ident_list ] ')' '->' expr ;
+if_expr = 'if' expr block_expr 'else' ( if_expr | block_expr ) ;
+match_expr = 'match' expr '{' [ match_arm { ',' match_arm } [ ',' ] ] '}' ;
+match_arm = pattern [ 'if' expr ] '->' expr ;
+handle_expr = 'handle' expr '{' [ handler_arm { ',' handler_arm } [ ',' ] ] '}' ;
+handler_arm = pascal_ident [ type_args ] '::' snake_ident '(' [ ident_list ] ')' '->' expr ;
 
 (* Patterns *)
-pattern         = '_' | int_lit | '-' int_lit | char_lit | byte_lit | bool_lit | string_lit
-                | '(' ')' | '(' pattern ',' [ pattern_list ] ')'
-                | ident [ '::' ident ] [ '(' [ pattern_list ] ')' ] ;  (* case-independent; unit variants vs shadowing vs binding resolved in typeck *)
-```
+pattern = '_' | int_lit | '-' int_lit | char_lit | byte_lit | bool_lit | string_lit
+| '(' ')' | '(' pattern ',' [ pattern_list ] ')'
+| ident [ '::' ident ] [ '(' [ pattern_list ] ')' ] ; (* case-independent; unit variants vs shadowing vs binding resolved in typeck *)
 
+```
 ---
 
 ## 7. Desugaring Rules
@@ -367,3 +368,4 @@ Instead of OOP method syntax (`impl Type { fn ... }`) or a separate pipeline ope
 | `E03xx` | Built-in trait bounds & custom `impl`         | `E0303_UNSATISFIED_TRAIT_BOUND`, `E0304_ORPHAN_IMPL`, `E0305_NON_DERIVABLE_TRAIT`, `E0306_BUILTIN_IMPL_TARGET`                                                                                                                                                                                                                     |
 | `E04xx` | Totality & contracts                          | `E0401_NON_TERMINATING_RECURSION`, `E0402_IMPURE_CONTRACT`                                                                                                                                                                                                                                                                         |
 | `E05xx` | Typed holes                                   | `E0501_TYPED_HOLE` (emits `expected` and in-scope matching `suggestions` in JSON)                                                                                                                                                                                                                                                  |
+```
