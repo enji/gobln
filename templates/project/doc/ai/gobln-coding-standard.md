@@ -59,7 +59,7 @@ Gobln follows **Canonical Form**—one canonical representation per concept. Fol
 - For multi-line dot-call chains at statement level (including `let` bindings and block return expressions), indent each continuation `.` by 2 spaces and wrap range/binary/unary receivers in parentheses (`(0..10)`, `(a + b)`):
   ```gob
   let digits = input
-    .(string::bytes)()
+    .bytes()
     .filter(|b| b'0' <= b && b <= b'9')
     .map(|b| widen[u64](b - b'0'))
     .collect();
@@ -80,7 +80,7 @@ Gobln follows **Canonical Form**—one canonical representation per concept. Fol
   ```gob
   match maybe_input {
     Some(text) -> text
-      .(string::bytes)()
+      .bytes()
       .collect(),
     None -> [],
   }
@@ -182,7 +182,7 @@ Default to the empty literal `[]` instead of `vec::new[T]()`.
 | Aggregate numeric sum / product | `sum` / `product` | `T` |
 | Aggregate collection maximum / minimum | `max` / `min` | `Option[T]` (2-arg: `a.max(b)` / `Ord::max(a, b)`; 3-arg clamp: `x.clamp(lo, hi)` / `Ord::clamp(x, lo, hi)`) |
 
-Prefer `find_map` over nested `foldb` / `eachb` for multi-level early-exit searches so inner `Option[T]` values propagate without intermediate `match` wrappers:
+Prefer `find_map` over nested `foldb` / `eachb` for multi-level early-exit searches with dependent bounds so inner `Option[T]` values propagate without intermediate `match` wrappers (for independent bounded product ranges, prefer `cartesian(xs, ys)`):
 ```gob
 fn p9() -> Option[u64] {
   (1u64..333u64)
@@ -202,7 +202,7 @@ fn p9() -> Option[u64] {
   ```gob
   fn load_digits(path: String) -> Vec[u64] with(Fs, Failed[IoError]) {
     Fs::read_to_string(path)?
-      .(string::bytes)()
+      .bytes()
       .filter(|b| b'0' <= b && b <= b'9')
       .map(|b| widen[u64](b - b'0'))
       .collect()
@@ -211,16 +211,16 @@ fn p9() -> Option[u64] {
 - Never apply `?` directly to `Option[T]`. Convert explicitly via `Option::ok_or(opt, err)?`.
 
 ### 4.5 FBIP (Functional But In-Place) & Memory Hygiene
-- When updating a `Vec` in place inside a `fold`, bind any value read from the `Vec` to a local `let` **before** passing the `Vec` to `vec::set`, so the reference count stays `1` and avoids copy-on-write:
+- When updating a `Vec` in place inside a `fold`, bind any value read from the `Vec` to a local `let` **before** passing the `Vec` to `.set(...)`, so the reference count stays `1` and avoids copy-on-write. Use `.get(idx)` for non-trapping `Option[T]` lookup (`bits[idx]` returns `u64` directly and traps on out-of-bounds):
   ```gob
   fn _set_bit(bits: Vec[u64], idx: usize) -> Vec[u64] {
     let word_idx = idx / 64;
-    let word = vec::get(bits, word_idx).get_or(0);
+    let word = bits.get(word_idx).get_or(0);
     let mask = 1u64 << widen[u64](idx % 64);
-    bits.(vec::set)(word_idx, word | mask)
+    bits.set(word_idx, word | mask)
   }
   ```
-- When keeping a small `Slice[T]` extracted from a large `Vec[T]` beyond a short scope, detach it with `slice::to_vec(s)` so the large backing buffer can be freed.
+- When keeping a small `Slice[T]` extracted from a large `Vec[T]` beyond a short scope, detach it with `s.to_vec()` so the large backing buffer can be freed.
 
 ### 4.6 Literals & Multi-Line Strings
 - Unsuffixed integer literals infer contextually from expected types (e.g., `xs[0]`, `0..len(xs)`, `idx % 64`, `format_fixed(x, 9)`) and default to `i64` only when unconstrained; add suffixes (`0u64`, `13usize`) when unconstrained or disambiguating (concrete `i64 -> usize` is still `E0202`; negative literal on unsigned is `E0103`).

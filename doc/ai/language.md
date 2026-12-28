@@ -30,10 +30,9 @@ Concise reference for writing valid `.gob` code.
   - `type Point = (x: i64, y: i64) derive(Eq, Ord, Hash, Show);`
   - Construct via positional constructor `Point(1, 2)` (`ParseErr("invalid")`, `Pair[i64, String](1, "a")`), declaration-order named constructor `Point(x: 1, y: 2)` (with optional default omission `OptSpec(help: "version")`), or expected-type anonymous tuple `let p: Point = (1, 2);`.
   - Anonymous named tuples `(x: 1, y: 2)`, brace literals `Point { x: 1, y: 2 }`, out-of-order named fields `Point(y: 2, x: 1)`, and labeled args on regular functions / unnamed `enum` variants (`Err(err: "...")`) are forbidden. Named-field `enum` variants accept both positional `Command::Move(1, 2)` and declaration-order named `Command::Move(x: 1, y: 2)`.
-  - Single-element anonymous tuples require a trailing comma: `let err: ParseErr = ("missing",);` (or use `ParseErr("missing")`).
-  - **Single-arg variant shorthand:** When constructing a single-argument `enum` variant whose expected payload is a single-field nominal record, the inner constructor/tuple may be omitted: `Err("invalid")` desugars to `Err(("invalid",))`.
+  - Single-element anonymous tuples require a trailing comma: `let err: ParseErr = ("missing",);` (or prefer the nominal constructor `ParseErr("missing")`).
 - **Closed built-in traits & custom `impl` (no user `trait` or inherent `impl`):**
-  - User-defined `trait` declarations and inherent `impl MyType { ... }` blocks do not exist (`E0109_FORBIDDEN_CONSTRUCT`), and `self` / `&self` parameters are forbidden.
+  - User-defined `trait` declarations and inherent `impl MyType { ... }` blocks do not exist (`E0109_FORBIDDEN_CONSTRUCT`), and method-receiver `self` / `&self` syntax is forbidden (`self` is contextual only inside `use path::{self, Item};`).
   - Custom `impl Trait for Type` (and generic `impl[T: Bound] Trait for Wrapper[T]`) IS supported for the closed built-in traits (`Eq`, `Ord`, `Hash`, `Show`, `Numeric`, `Parse`, `ParseRadix`, `AsPath` — excluding built-in-only `AsPath`) on user-defined nominal types in their defining module (`E0304_ORPHAN_IMPL` across modules; `E0306_BUILTIN_IMPL_TARGET` on primitives/built-ins/compiler-owned types including `Hasher`, `Ordering`, `ParseError`). Methods must be strictly pure (`E0201_EFFECT_MISMATCH`), with no duplicates or `derive`+`impl` overlap (`E0204_DUPLICATE_DEFINITION`).
   - `derive(Eq, Ord, Hash, Show)` (plus derive-only `Discriminant` and `CRepr`) is supported. `Numeric`, `Parse`, and `ParseRadix` have **no `derive`** (`E0305_NON_DERIVABLE_TRAIT`) and **no default method bodies** (all required `Numeric` methods must be implemented). `impl Ord` requires `Eq` (`E0303_UNSATISFIED_TRAIT_BOUND`).
   - **Streaming `Hasher` (`std::hasher`, Prelude):** `impl Hash for T` implements `fn hash_into(x: T, h: Hasher) -> Hasher` using `hasher::new()` / `hasher::new_seeded(seed)` / `h.write_*` (dot-call chainable, with length-prefixed `write_string`) / `h.finish() -> u64`. Nested generic impls thread state directly: `Hash::hash_into(w.value, h.write_u32(w.tag))`. `Hash::hash(x) -> u64` remains available as the 1-arg shorthand `Hash::hash_into(x, hasher::new()).finish()`.
@@ -100,7 +99,7 @@ Concise reference for writing valid `.gob` code.
 - Two-tier error model & postfix `?` (`Result[T, E]` -> `T with(Failed[E])`, same precedence as `()`, `.x`, `[i]`):
   - Prelude provides `ErrorKind` (`NotFound`, `PermissionDenied`, `AlreadyExists`, `InvalidInput`, `InvalidData`, `UnexpectedEof`, `TimedOut`, `Interrupted`, `Unsupported`, `Io`, `Other`) and `Error = (kind: ErrorKind, message: String, cause: Option[String] = None)` (`error::new(kind, msg)`, `error::other(msg)`).
   - Pure parsers return `Result[T, ParseErr]` and promote into `with(Failed[Error])` via `Result::map_err` + `Result::or_fail` / `?`; OS/I/O ops raise `with(Failed[Error])` via `Failed::fail(err)` / `Failed::raise(err)` and are caught via `Failed::catch(|| ...)` / `catch(|| ...)`.
-  - `let lines = Fs::read_to_string(path)?.(string::lines)();`
+  - `let lines = Fs::read_to_string(path)?.lines();`
   - `let text = path.(Fs::read_to_string)()?;`
   - Multiple error types compose as `with(Failed[E1], Failed[E2])`.
   - `opt?` on `Option[T]` is a compile error; write `Option::ok_or(opt, err)?` or `opt.(Option::ok_or)(err)?`.
@@ -142,13 +141,13 @@ fn parse_pos(s: String) -> Result[i64, ParseErr] {
   if s == "10" {
     Ok(10)
   } else {
-    Err(("invalid",))
+    Err(ParseErr("invalid"))
   }
 }
 
 fn summarize(x: i64, opt: Option[i64]) -> i64 with(Failed[ParseErr]) {
   let base = parse_pos("10")?;
-  let miss: ParseErr = ("missing",);
+  let miss = ParseErr("missing");
   let extra = opt.(Option::ok_or)(miss)?;
   base + extra + x
 }

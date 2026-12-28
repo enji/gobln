@@ -8,32 +8,30 @@ Find the Nth prime without `while`, `mut`, or `with(Diverge)` using unbounded `2
 
 ```gobln
 fn is_prime(n: i64, primes: Vec[i64]) -> bool {
-  primes
-    .foldb(true, |_, p| {
-      if p * p > n {
-        Stop(true)
-      } else if n % p == 0 {
-        Stop(false)
-      } else {
-        Continue(true)
-      }
-    })
+  primes.foldb(true, |_, p| {
+    if p * p > n {
+      Stop(true)
+    } else if n % p == 0 {
+      Stop(false)
+    } else {
+      Continue(true)
+    }
+  })
 }
 
 fn nth_prime(target: usize) -> i64 {
-  let (last, _) = (2..)
-    .foldb((2, []), |(last, primes), n| {
-      if is_prime(n, primes) {
-        let next_primes = vec::push(primes, n);
-        if len(next_primes) == target {
-          Stop((n, next_primes))
-        } else {
-          Continue((n, next_primes))
-        }
+  let (last, _) = (2..).foldb((2, []), |(last, primes), n| {
+    if is_prime(n, primes) {
+      let next_primes = primes.push(n);
+      if len(next_primes) == target {
+        Stop((n, next_primes))
       } else {
-        Continue((last, primes))
+        Continue((n, next_primes))
       }
-    });
+    } else {
+      Continue((last, primes))
+    }
+  });
   last
 }
 
@@ -57,7 +55,7 @@ fn collect_even_squares(limit: i64) -> Vec[i64] {
     let init: Vec[i64] = [];
     (1..=limit)
       .foldb(init, |acc, x| {
-        let next = if x % 2 == 0 { vec::push(acc, x * x) } else { acc };
+        let next = if x % 2 == 0 { acc.push(x * x) } else { acc };
         if len(next) >= 5 {
           Stop(next)
         } else {
@@ -69,10 +67,10 @@ fn collect_even_squares(limit: i64) -> Vec[i64] {
 
 fn queue_round_trip() -> i64 {
   let dq = deque::new[i64]()
-    .(deque::push_back)(10)
-    .(deque::push_back)(20);
+    .push_back(10)
+    .push_back(20);
 
-  let (_, first) = deque::pop_front(dq);
+  let (_, first) = dq.pop_front();
   match first {
     Some(v) -> v,
     None -> 0,
@@ -99,7 +97,7 @@ fn write_and_count_lines(file_path: String) -> usize with(Io, Failed[IoError]) {
       gamma
       """;
   Fs::write_string(file_path, payload)?;
-  let lines = Fs::read_to_string(file_path)?.(string::lines)();
+  let lines = Fs::read_to_string(file_path)?.lines();
   Fs::remove_file(file_path)?;
   Console::println("Read {len(lines)} lines from {file_path}");
   len(lines)
@@ -118,7 +116,7 @@ Parse ASCII digits with `string::bytes` and `b'0'`, decode UTF-8 scalars with `s
 ```gobln
 fn max_adjacent_product(input: String, width: usize) -> u64 {
   input
-    .(string::bytes)()
+    .bytes()
     .filter(|b| b'0' <= b && b <= b'9')
     .map(|b| widen[u64](b - b'0'))
     .collect()
@@ -129,7 +127,7 @@ fn max_adjacent_product(input: String, width: usize) -> u64 {
 }
 
 fn slice_weighted_sum(xs: Vec[i64]) -> i64 {
-  let mid: Slice[i64] = vec::slice(xs, 1, len(xs));
+  let mid: Slice[i64] = xs.slice(1, len(xs));
   mid
     .zip_with_index()
     .map(|(val, idx)| {
@@ -142,7 +140,7 @@ fn slice_weighted_sum(xs: Vec[i64]) -> i64 {
 fn main() with(Console) {
   let best = max_adjacent_product("73167176531330624919225119674426574742355349194934", 4);
   let score = slice_weighted_sum([5, 10, 20, 30]);
-  let chars = "aéあ🦀".(string::chars)().count();
+  let chars = "aéあ🦀".chars().count();
   let top = Ord::max(score, 100);
   Console::println("best={best} score={score} chars={chars} top={top}");
 }
@@ -186,7 +184,7 @@ fn contains[T: Eq](xs: Vec[T], target: T) -> bool {
 }
 
 fn format_all[T: Show](xs: Vec[T], sep: String) -> String {
-  xs.map(|x| to_string(x)).(string::join)(sep)
+  xs.map(|x| to_string(x)).join(sep)
 }
 
 fn parse_pos(n: i64) -> Option[i64] {
@@ -276,23 +274,23 @@ use std::collections::slice::Slice;
 
 fn main() with(Console) {
   let v = vec::with_capacity[i64](4)
-    .(vec::push)(3)
-    .(vec::push)(1)
-    .(vec::push)(2)
-    .(vec::update)(0, |x| x + 1)
-    .(vec::swap)(0, 2)
-    .(vec::append)(vec::repeat(2, 2))
-    .(vec::sort_by_key)(|x| x)
-    .(vec::dedup)();
+    .push(3)
+    .push(1)
+    .push(2)
+    .update(0, |x| x + 1)
+    .swap(0, 2)
+    .append(vec::repeat(2, 2))
+    .sort_by_key(|x| x)
+    .dedup();
 
-  let found = match vec::binary_search(v, 2) {
+  let found = match v.binary_search(2) {
     Ok(idx) -> idx,
     Err(ins) -> ins,
   };
-  let mid: Slice[i64] = vec::slice(v, 0, len(v)).(slice::slice)(0, 2);
-  let perms = vec::permutations(slice::to_vec(mid));
-  let combs = vec::combinations(v, 2);
-  let nxt_len = match vec::next_permutation(vec::reverse(v)) {
+  let mid: Slice[i64] = v.slice(0, len(v)).slice(0, 2);
+  let perms = mid.to_vec().permutations();
+  let combs = v.combinations(2);
+  let nxt_len = match v.reverse().next_permutation() {
     Some(p) -> len(p),
     None -> 0,
   };
@@ -431,8 +429,8 @@ fn main() with(Console) {
   let n = parse_with_default("  42\n", 0);
   let hex = "cafe".parse_radix[u32](16u32).get_or(0u32);
   let port = Failed::catch(|| parse_port(" 8080 ")).get_or(0u16);
-  let words = "  hello\tworld  ".split_whitespace().(string::join)("-");
-  let replaced = "a::b::c".split("::").(string::join)(",").replace(",", "|");
+  let words = "  hello\tworld  ".split_whitespace().join("-");
+  let replaced = "a::b::c".split("::").join(",").replace(",", "|");
   let built = string::with_capacity(16usize).append("ok:").push_char('🦀');
   Console::println("n={n} hex={hex} port={port} words={words} r={replaced} b={built}");
 }
