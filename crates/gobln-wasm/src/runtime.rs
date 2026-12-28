@@ -1839,12 +1839,25 @@ fn fn_vec_new(off: u32) -> Function {
     f.instruction(&Instruction::I32Const(0));
     f.instruction(&Instruction::I32GtS);
     f.instruction(&Instruction::If(BlockType::Empty));
+    // Trap if `(init_cap as u64) * (elem_size as u64) > i32::MAX` (prevents 32-bit byte-size wrap).
+    f.instruction(&Instruction::LocalGet(1));
+    f.instruction(&Instruction::I64ExtendI32U);
+    f.instruction(&Instruction::LocalGet(0));
+    f.instruction(&Instruction::I64ExtendI32U);
+    f.instruction(&Instruction::I64Mul);
+    f.instruction(&Instruction::I64Const(0x7FFF_FFFF));
+    f.instruction(&Instruction::I64GtU);
+    f.instruction(&Instruction::If(BlockType::Empty));
+    f.instruction(&Instruction::Unreachable);
+    f.instruction(&Instruction::End);
     f.instruction(&Instruction::LocalGet(1));
     f.instruction(&Instruction::LocalGet(0));
     f.instruction(&Instruction::I32Mul);
     f.instruction(&Instruction::Call(off + RT_ALLOC));
     f.instruction(&Instruction::LocalSet(3));
     f.instruction(&Instruction::Else);
+    f.instruction(&Instruction::I32Const(0));
+    f.instruction(&Instruction::LocalSet(1));
     f.instruction(&Instruction::I32Const(0));
     f.instruction(&Instruction::LocalSet(3));
     f.instruction(&Instruction::End);

@@ -2532,6 +2532,18 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
                     &self.ir.inline_arrays,
                 );
                 let cv = self.load_as_i64(ir_fn, *cap);
+                let ov = self.tmp();
+                let ov_trap_bb = self.tmp().trim_start_matches('%').to_string();
+                let ov_ok_bb = self.tmp().trim_start_matches('%').to_string();
+                let _ = writeln!(self.out, "  {ov} = icmp ugt i64 {cv}, 9223372036854775807");
+                let _ = writeln!(
+                    self.out,
+                    "  br i1 {ov}, label %{ov_trap_bb}, label %{ov_ok_bb}"
+                );
+                let _ = writeln!(self.out, "{ov_trap_bb}:");
+                let _ = writeln!(self.out, "  call void @llvm.trap()");
+                let _ = writeln!(self.out, "  unreachable");
+                let _ = writeln!(self.out, "{ov_ok_bb}:");
                 let t = self.tmp();
                 let _ = writeln!(
                     self.out,
@@ -2543,6 +2555,18 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
             IrInst::VecRepeatByte { dst, val, count } => {
                 let cv = self.load_as_i64(ir_fn, *count);
                 let vb = self.load_local(ir_fn, *val);
+                let ov = self.tmp();
+                let ov_trap_bb = self.tmp().trim_start_matches('%').to_string();
+                let ov_ok_bb = self.tmp().trim_start_matches('%').to_string();
+                let _ = writeln!(self.out, "  {ov} = icmp ugt i64 {cv}, 9223372036854775807");
+                let _ = writeln!(
+                    self.out,
+                    "  br i1 {ov}, label %{ov_trap_bb}, label %{ov_ok_bb}"
+                );
+                let _ = writeln!(self.out, "{ov_trap_bb}:");
+                let _ = writeln!(self.out, "  call void @llvm.trap()");
+                let _ = writeln!(self.out, "  unreachable");
+                let _ = writeln!(self.out, "{ov_ok_bb}:");
                 let t = self.tmp();
                 let _ = writeln!(self.out, "  {t} = call ptr @gob_vec_new(i64 1, i64 {cv})");
                 let pos = self.tmp();

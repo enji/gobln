@@ -2097,6 +2097,9 @@ impl<'a> WasmEmitter<'a> {
                         IrInst::MulModU64 { .. } => {
                             record_trap("division by zero", loc);
                         }
+                        IrInst::VecWithCapacity { .. } | IrInst::VecRepeatByte { .. } => {
+                            record_trap("capacity overflow", loc);
+                        }
                         IrInst::InlineArrayGetDyn { .. }
                         | IrInst::InlineArraySet { .. }
                         | IrInst::VecGetRaw { .. }
@@ -6394,8 +6397,14 @@ impl<'a> WasmEmitter<'a> {
                     return;
                 };
                 let esize = self.wasm_vec_elem_size(*elem_ty);
-                f.instruction(&Instruction::I32Const(esize as i32));
                 let cap_l = get(*cap).expect("vec capacity");
+                f.instruction(&Instruction::LocalGet(cap_l));
+                f.instruction(&Instruction::I64Const(0x7FFF_FFFF));
+                f.instruction(&Instruction::I64GtU);
+                f.instruction(&Instruction::If(BlockType::Empty));
+                self.emit_trap_call(f, "capacity overflow", loc);
+                f.instruction(&Instruction::End);
+                f.instruction(&Instruction::I32Const(esize as i32));
                 f.instruction(&Instruction::LocalGet(cap_l));
                 f.instruction(&Instruction::I32WrapI64);
                 f.instruction(&Instruction::Call(self.rt(RT_VEC_NEW)));
@@ -6408,6 +6417,12 @@ impl<'a> WasmEmitter<'a> {
                 };
                 let val_l = get(*val).expect("vec repeat byte val");
                 let count_l = get(*count).expect("vec repeat byte count");
+                f.instruction(&Instruction::LocalGet(count_l));
+                f.instruction(&Instruction::I64Const(0x7FFF_FFFF));
+                f.instruction(&Instruction::I64GtU);
+                f.instruction(&Instruction::If(BlockType::Empty));
+                self.emit_trap_call(f, "capacity overflow", loc);
+                f.instruction(&Instruction::End);
                 f.instruction(&Instruction::I32Const(1));
                 f.instruction(&Instruction::LocalGet(count_l));
                 f.instruction(&Instruction::I32WrapI64);

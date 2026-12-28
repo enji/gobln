@@ -1448,7 +1448,11 @@ pub extern "C" fn gob_vec_new(elem_size: i64, cap: i64) -> *mut u8 {
     let c = cap.max(0) as usize;
     let v = gob_alloc(std::mem::size_of::<GobVec>()) as *mut GobVec;
     let data = if c > 0 {
-        gob_alloc(c * es)
+        let bytes = c.checked_mul(es).unwrap_or_else(|| {
+            let msg = "out of memory / capacity overflow";
+            gob_contract_trap(msg.as_ptr(), msg.len() as i64);
+        });
+        gob_alloc(bytes)
     } else {
         ptr::null_mut()
     };
