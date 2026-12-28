@@ -1489,6 +1489,10 @@ pub extern "C" fn gob_vec_data_ptr(v: *const u8) -> *mut u8 {
 pub extern "C" fn gob_vec_get_raw(v: *const u8, idx: i64) -> i64 {
     unsafe {
         let gv = v as *const GobVec;
+        if idx < 0 || idx >= (*gv).len {
+            let msg = "index out of bounds";
+            gob_contract_trap(msg.as_ptr(), msg.len() as i64);
+        }
         let es = vec_elem_size((*gv).elem_size);
         let p = (*gv).data.add((idx as usize) * es);
         if es == 8 {
@@ -1714,20 +1718,23 @@ pub extern "C" fn gob_vec_push64(v: *mut u8, val: i64) -> *mut u8 {
 #[unsafe(no_mangle)]
 pub extern "C" fn gob_vec_set64(v: *mut u8, idx: i64, val: i64) -> *mut u8 {
     unsafe {
-        let len = (*(v as *const GobVec)).len as usize;
+        let len_i64 = (*(v as *const GobVec)).len;
+        if idx < 0 || idx >= len_i64 {
+            let msg = "index out of bounds";
+            gob_contract_trap(msg.as_ptr(), msg.len() as i64);
+        }
+        let len = len_i64 as usize;
         let gv = vec_ensure_unique(v, len);
         let i = idx as usize;
-        if i < len {
-            drop_vec_elem_at(gv, i);
-            let es = vec_elem_size((*gv).elem_size);
-            let p = (*gv).data.add(i * es);
-            if es == 8 {
-                *(p as *mut i64) = val;
-            } else if es == 1 {
-                *p = val as u8;
-            } else {
-                *(p as *mut u32) = val as u32;
-            }
+        drop_vec_elem_at(gv, i);
+        let es = vec_elem_size((*gv).elem_size);
+        let p = (*gv).data.add(i * es);
+        if es == 8 {
+            *(p as *mut i64) = val;
+        } else if es == 1 {
+            *p = val as u8;
+        } else {
+            *(p as *mut u32) = val as u32;
         }
         gv as *mut u8
     }
@@ -1749,15 +1756,18 @@ pub extern "C" fn gob_vec_push128(v: *mut u8, code: *mut u8, env: *mut u8) -> *m
 #[unsafe(no_mangle)]
 pub extern "C" fn gob_vec_set128(v: *mut u8, idx: i64, code: *mut u8, env: *mut u8) -> *mut u8 {
     unsafe {
-        let len = (*(v as *const GobVec)).len as usize;
+        let len_i64 = (*(v as *const GobVec)).len;
+        if idx < 0 || idx >= len_i64 {
+            let msg = "index out of bounds";
+            gob_contract_trap(msg.as_ptr(), msg.len() as i64);
+        }
+        let len = len_i64 as usize;
         let gv = vec_ensure_unique(v, len);
         let i = idx as usize;
-        if i < len {
-            drop_vec_elem_at(gv, i);
-            let p = (*gv).data.add(i * 16) as *mut *mut u8;
-            *p = code;
-            *p.add(1) = env;
-        }
+        drop_vec_elem_at(gv, i);
+        let p = (*gv).data.add(i * 16) as *mut *mut u8;
+        *p = code;
+        *p.add(1) = env;
         gv as *mut u8
     }
 }
@@ -1872,11 +1882,13 @@ pub extern "C" fn gob_vec_set_bytes(v: *mut u8, idx: i64, src: *const u8) -> *mu
             !vec_elem_has_rc(raw_es),
             "gob_vec_set_bytes requires tag == 0"
         );
-        let len = (*old_gv).len as usize;
-        let i = idx as usize;
-        if i >= len {
-            return v;
+        let len_i64 = (*old_gv).len;
+        if idx < 0 || idx >= len_i64 {
+            let msg = "index out of bounds";
+            gob_contract_trap(msg.as_ptr(), msg.len() as i64);
         }
+        let len = len_i64 as usize;
+        let i = idx as usize;
         let es = vec_elem_size(raw_es);
         let old_data = (*old_gv).data;
         let src_addr = src as usize;
@@ -2151,6 +2163,10 @@ pub extern "C" fn gob_deque_len(d: *const u8) -> i64 {
 pub extern "C" fn gob_deque_get_raw(d: *const u8, idx: i64) -> i64 {
     unsafe {
         let gd = d as *const GobDeque;
+        if idx < 0 || idx >= (*gd).len {
+            let msg = "index out of bounds";
+            gob_contract_trap(msg.as_ptr(), msg.len() as i64);
+        }
         let cap = (*gd).cap as usize;
         let pos = (((*gd).head as usize) + (idx as usize)) % cap;
         let es = vec_elem_size((*gd).elem_size);
@@ -4663,5 +4679,32 @@ mod tests {
 
         assert_eq!(gob_get_alloc_count() - count_before, 9);
         assert_eq!(gob_get_live_allocs() - before, 0);
+    }
+
+    #[test]
+    fn deque_get_raw_traps_on_oob_and_negative_index() {
+        if std::env::var_os("GOBLN_SUBPROC_DEQUE_OOB").is_some() {
+            let d = gob_deque_new(8);
+            let _ = gob_deque_get_raw(d, 0);
+            return;
+        }
+        let exe = std::env::current_exe().expect("current_exe");
+        let out = std::process::Command::new(exe)
+            .args(["--exact", "tests::deque_get_raw_traps_on_oob_and_negative_index"])
+            .env("GOBLN_SUBPROC_DEQUE_OOB", "1")
+            .output()
+            .expect("spawn subprocess");
+        assert_eq!(
+            out.status.code(),
+            Some(102),
+            "expected gob_contract_trap exit 102, got {:?}\nstderr: {}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("index out of bounds"),
+            "missing trap message in stderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
 }

@@ -1890,6 +1890,15 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
                 let esz = native_container_elem_size(al.elem_ty);
                 let bp = self.load_local(ir_fn, *base);
                 let idx64 = self.load_as_i64(ir_fn, *index);
+                let oob = self.tmp();
+                let trap_bb = self.tmp().trim_start_matches('%').to_string();
+                let ok_bb = self.tmp().trim_start_matches('%').to_string();
+                let _ = writeln!(self.out, "  {oob} = icmp uge i64 {idx64}, {}", al.len);
+                let _ = writeln!(self.out, "  br i1 {oob}, label %{trap_bb}, label %{ok_bb}");
+                let _ = writeln!(self.out, "{trap_bb}:");
+                let _ = writeln!(self.out, "  call void @llvm.trap()");
+                let _ = writeln!(self.out, "  unreachable");
+                let _ = writeln!(self.out, "{ok_bb}:");
                 let off = self.tmp();
                 let gep = self.tmp();
                 let _ = writeln!(self.out, "  {off} = mul i64 {idx64}, {esz}");
@@ -1911,6 +1920,16 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
                 let data_bytes = al.len as u64 * esz;
                 let total = 16 + data_bytes.max(16);
                 let bp = self.load_local(ir_fn, *base);
+                let idx64 = self.load_as_i64(ir_fn, *index);
+                let oob = self.tmp();
+                let trap_bb = self.tmp().trim_start_matches('%').to_string();
+                let ok_bb = self.tmp().trim_start_matches('%').to_string();
+                let _ = writeln!(self.out, "  {oob} = icmp uge i64 {idx64}, {}", al.len);
+                let _ = writeln!(self.out, "  br i1 {oob}, label %{trap_bb}, label %{ok_bb}");
+                let _ = writeln!(self.out, "{trap_bb}:");
+                let _ = writeln!(self.out, "  call void @llvm.trap()");
+                let _ = writeln!(self.out, "  unreachable");
+                let _ = writeln!(self.out, "{ok_bb}:");
                 let (dst_p, rc_init) = if *heap {
                     let p = self.tmp();
                     let _ = writeln!(
@@ -1941,7 +1960,6 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
                         "  call void @llvm.memcpy.p0.p0.i64(ptr {dst_data}, ptr {src_data}, i64 {data_bytes}, i1 false)"
                     );
                 }
-                let idx64 = self.load_as_i64(ir_fn, *index);
                 if gobln_ir::inline_array_elem_needs_drop(*layout_id, &self.ir.inline_arrays) {
                     self.emit_llvm_inline_array_rc_inc_elems(&dst_p, *layout_id, Some(&idx64));
                 }
@@ -2714,6 +2732,22 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
             } => {
                 let vp = self.load_local(ir_fn, *vec);
                 let idx = self.load_as_i64(ir_fn, *index);
+                let len_p = self.tmp();
+                let len = self.tmp();
+                let oob = self.tmp();
+                let trap_bb = self.tmp().trim_start_matches('%').to_string();
+                let ok_bb = self.tmp().trim_start_matches('%').to_string();
+                let _ = writeln!(self.out, "  {len_p} = getelementptr i8, ptr {vp}, i64 8");
+                let _ = writeln!(
+                    self.out,
+                    "  {len} = load i64, ptr {len_p}, align 8, !tbaa {TBAA_VEC_LEN}"
+                );
+                let _ = writeln!(self.out, "  {oob} = icmp uge i64 {idx}, {len}");
+                let _ = writeln!(self.out, "  br i1 {oob}, label %{trap_bb}, label %{ok_bb}");
+                let _ = writeln!(self.out, "{trap_bb}:");
+                let _ = writeln!(self.out, "  call void @llvm.trap()");
+                let _ = writeln!(self.out, "  unreachable");
+                let _ = writeln!(self.out, "{ok_bb}:");
                 if let Some(pod_sid) = gobln_ir::is_inline_pod_struct(&self.ir.structs, *elem_ty) {
                     let nl = self.layouts.structs[pod_sid.0 as usize].clone();
                     let p = self.tmp();
