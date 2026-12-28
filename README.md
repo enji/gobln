@@ -13,20 +13,37 @@ Gobln (Gobln's Language) is a performance-oriented, pure functional programming 
 
 ## Quick Start
 
-Requires a Rust toolchain (Cargo) and LLVM.
+Requires a Rust toolchain (Cargo) and LLVM (`opt`, `llc`, `clang`; LLVM 23 is recommended).
 
 ```sh
-git clone https://github.com/enji/gobln.git
+git clone [https://github.com/enji/gobln.git](https://github.com/enji/gobln.git)
 cd gobln
-cargo install --path crates/gobln-cli
+
+cargo build --release -p gobln-runtime
+cargo build --release -p gobln-rt-bigint
+cargo build --release -p gobln-rt-regex
+cargo build --release -p gobln-cli --bin gob
+
+cargo install --path crates/gobln-cli --force
+gob --version
 ```
 
-## Minimal Usage
+> **Note:** Keep the cloned directory intact. Native builds resolve `libgobln_runtime.a`, `libgobln_rt_bigint.a`, and `libgobln_rt_regex.a` from `<repo>/target/release/` unless overridden via `GOBLN_RUNTIME_LIB`, `GOBLN_RT_BIGINT_LIB`, or `GOBLN_RT_REGEX_LIB`. If `gob` is not found, add `$HOME/.cargo/bin` to your `PATH`.
+
+## Usage
 
 ```sh
-gob new your-project
-cd your-project
-gob run
+gob new hello
+cd hello
+gob check
+
+gob run                            # run project using gob.toml [build].target (default: llvm)
+gob run --target wasi              # run project via WASI with gobln_host
+gob build                          # build native binary into target/
+gob build --target wasi            # build WASI .wasm artifact into target/
+gob exec target/hello.wasm         # run prebuilt .wasm with gobln_host
+wasmtime target/hello.wasm         # run standalone .wasm (no gobln_host support)
+gob clean                          # remove project-local target/
 ```
 
 Run `gob -h` for more commands and options.
