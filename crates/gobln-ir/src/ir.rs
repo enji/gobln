@@ -1492,8 +1492,8 @@ pub struct IrFunction {
 }
 
 impl IrFunction {
-    /// Returns `[t0, t1]` if this function has been lowered to a 2-tuple multi-value return.
-    pub fn ret_multi_types(&self, structs: &[StructLayout]) -> Option<[IrType; 2]> {
+    /// Returns field types if this function has been lowered to a `2..=4`-tuple multi-value return.
+    pub fn ret_multi_types(&self, structs: &[StructLayout]) -> Option<Vec<IrType>> {
         if !self
             .blocks
             .iter()
@@ -1505,8 +1505,8 @@ impl IrFunction {
             return None;
         };
         let sl = structs.get(sid.0 as usize)?;
-        if sl.fields.len() == 2 {
-            Some([sl.fields[0].ty, sl.fields[1].ty])
+        if (2..=4).contains(&sl.fields.len()) {
+            Some(sl.fields.iter().map(|f| f.ty).collect())
         } else {
             None
         }
@@ -1588,8 +1588,9 @@ impl IrModule {
             );
         }
         for f in &self.functions {
-            let ret_str = if let Some([t0, t1]) = f.ret_multi_types(&self.structs) {
-                format!("({t0:?}, {t1:?})")
+            let ret_str = if let Some(tys) = f.ret_multi_types(&self.structs) {
+                let parts: Vec<String> = tys.iter().map(|t| format!("{t:?}")).collect();
+                format!("({})", parts.join(", "))
             } else {
                 format!("{:?}", f.ret_type)
             };

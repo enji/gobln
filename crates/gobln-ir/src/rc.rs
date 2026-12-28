@@ -24,7 +24,7 @@ fn rc_kind_of(structs: &[StructLayout], ty: IrType) -> Option<RcKind> {
 /// Non-escaping locals (including `std.html` attribute literals) stay strictly on the stack.
 pub fn promote_escaping_inline_arrays(module: &mut IrModule) {
     let callee_rets: Vec<IrType> = module.functions.iter().map(|f| f.ret_type).collect();
-    let callee_ret_multis: Vec<Option<[IrType; 2]>> = module
+    let callee_ret_multis: Vec<Option<Vec<IrType>>> = module
         .functions
         .iter()
         .map(|f| f.ret_multi_types(&module.structs))
@@ -177,12 +177,11 @@ pub fn promote_escaping_inline_arrays(module: &mut IrModule) {
                         args,
                         ..
                     } => {
-                        let can_hold = if let Some([t0, t1]) = callee_ret_multis
+                        let can_hold = if let Some(tys) = callee_ret_multis
                             .get(callee_id.0 as usize)
-                            .copied()
-                            .flatten()
+                            .and_then(|o| o.as_deref())
                         {
-                            ret_can_hold_arr(t0) || ret_can_hold_arr(t1)
+                            tys.iter().any(|&t| ret_can_hold_arr(t))
                         } else {
                             let ret_ty = callee_rets
                                 .get(callee_id.0 as usize)
@@ -315,7 +314,7 @@ pub fn insert_reference_counting(module: &mut IrModule) {
     let structs = &module.structs;
     let inline_arrays = &module.inline_arrays;
     let callee_rets: Vec<IrType> = module.functions.iter().map(|f| f.ret_type).collect();
-    let callee_ret_multis: Vec<Option<[IrType; 2]>> = module
+    let callee_ret_multis: Vec<Option<Vec<IrType>>> = module
         .functions
         .iter()
         .map(|f| f.ret_multi_types(structs))
@@ -349,7 +348,7 @@ fn find_owned_inline_arrays(
     func: &IrFunction,
     inline_arrays: &[InlineArrayLayout],
     callee_rets: &[IrType],
-    callee_ret_multis: &[Option<[IrType; 2]>],
+    callee_ret_multis: &[Option<Vec<IrType>>],
 ) -> (HashSet<LocalId>, HashSet<LocalId>) {
     // Track all stack-allocated locals (`heap: false`, `rc = -1`). Heap-promoted arrays (`heap: true`)
     // are managed exclusively via standard `RcInc`/`RcDec` and drop thunks (never `InlineArrayDropElems`).
@@ -437,12 +436,11 @@ fn find_owned_inline_arrays(
                                 | IrType::FnPtr
                         )
                     };
-                    let can_hold = if let Some([t0, t1]) = callee_ret_multis
+                    let can_hold = if let Some(tys) = callee_ret_multis
                         .get(callee_id.0 as usize)
-                        .copied()
-                        .flatten()
+                        .and_then(|o| o.as_deref())
                     {
-                        ret_can_hold_arr(t0) || ret_can_hold_arr(t1)
+                        tys.iter().any(|&t| ret_can_hold_arr(t))
                     } else {
                         let ret_ty = callee_rets
                             .get(callee_id.0 as usize)
@@ -517,7 +515,7 @@ fn insert_rc_for_fn(
     inline_arrays: &[InlineArrayLayout],
     callee_borrows: &[Vec<bool>],
     callee_rets: &[IrType],
-    callee_ret_multis: &[Option<[IrType; 2]>],
+    callee_ret_multis: &[Option<Vec<IrType>>],
     readonly_vec_params: &HashSet<LocalId>,
 ) {
     let num_blocks = func.blocks.len();

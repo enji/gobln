@@ -233,13 +233,13 @@ fn collect_non_call_func_refs(module: &IrModule) -> HashSet<FuncId> {
 
 struct CalleePlan {
     struct_id: StructId,
-    field_tys: [IrType; 2],
+    field_tys: Vec<IrType>,
     tuple_locals: HashSet<LocalId>,
 }
 
-/// Checks whether `func` satisfies all callee-side preconditions for 2-tuple return unboxing.
+/// Checks whether `func` satisfies all callee-side preconditions for `2..=4`-tuple return unboxing.
 /// Every `Return { value: Some(r) }` must trace exclusively backward through `Copy` chains to
-/// `StructNew { struct_id: sid, fields: [a, b] }`, and no local on those chains may escape or
+/// `StructNew { struct_id: sid, fields }`, and no local on those chains may escape or
 /// be read via `StructGet` / `StructSetInPlace` / etc.
 fn analyze_callee(
     func: &IrFunction,
@@ -256,15 +256,18 @@ fn analyze_callee(
         return None;
     };
     let sl = module.structs.get(sid.0 as usize)?;
-    if !sl.name.starts_with("__Tuple") || sl.fields.len() != 2 || sl.is_closure_env || sl.is_c_repr
+    if !sl.name.starts_with("__Tuple")
+        || !(2..=4).contains(&sl.fields.len())
+        || sl.is_closure_env
+        || sl.is_c_repr
     {
         return None;
     }
-    let t0 = sl.fields[0].ty;
-    let t1 = sl.fields[1].ty;
-    if !is_supported_field_ty(t0) || !is_supported_field_ty(t1) {
+    let field_tys: Vec<IrType> = sl.fields.iter().map(|f| f.ty).collect();
+    if field_tys.iter().any(|&t| !is_supported_field_ty(t)) {
         return None;
     }
+    let arity = field_tys.len();
 
     let param_ids: HashSet<LocalId> = func.params.iter().map(|(id, _, _)| *id).collect();
     let mut def_sites: HashMap<LocalId, Vec<(usize, usize)>> = HashMap::new();
@@ -317,7 +320,7 @@ fn analyze_callee(
                     dst,
                     struct_id,
                     fields,
-                } if *dst == l && *struct_id == sid && fields.len() == 2 => {
+                } if *dst == l && *struct_id == sid && fields.len() == arity => {
                     saw_struct_new = true;
                 }
                 IrInst::Copy { dst, src } if *dst == l => {
@@ -361,14 +364,14 @@ fn analyze_callee(
 
     Some(CalleePlan {
         struct_id: sid,
-        field_tys: [t0, t1],
+        field_tys,
         tuple_locals,
     })
 }
 
 /// Checks whether every direct `Call` to `fid` across the entire module satisfies caller-side
 /// preconditions (either ignored `dst: None`, or single-def `dst: Some(c)` consumed strictly by
-/// `StructGet { base: c, struct_id: sid, field_idx: 0 | 1 }`).
+/// `StructGet { base: c, struct_id: sid, field_idx }` with `field_idx < arity`).
 fn all_callers_eligible(module: &IrModule, fid: FuncId, plan: &CalleePlan) -> bool {
     for caller in &module.functions {
         let param_ids: HashSet<LocalId> = caller.params.iter().map(|(id, _, _)| *id).collect();
@@ -417,9 +420,9 @@ fn all_callers_eligible(module: &IrModule, fid: FuncId, plan: &CalleePlan) -> bo
                             field_idx,
                         } if call_dsts.contains(base)
                             && *struct_id == plan.struct_id
-                            && (*field_idx == 0 || *field_idx == 1)
+                            && *field_idx < plan.field_tys.len()
                             && caller.locals.get(g.0 as usize).copied()
-                                == Some(plan.field_tys[*field_idx as usize]) => {}
+                                == Some(plan.field_tys[*field_idx]) => {}
                         _ => return false,
                     }
                 }
@@ -439,7 +442,7 @@ fn all_callers_eligible(module: &IrModule, fid: FuncId, plan: &CalleePlan) -> bo
     true
 }
 
-/// Unboxes eligible direct-call 2-tuple returns into multi-value returns across `module`.
+/// Unboxes eligible direct-call `2..=4`-tuple returns into multi-value returns across `module`.
 /// Returns `true` if at least one function was transformed.
 pub fn unbox_direct_2tuple_returns(module: &mut IrModule) -> bool {
     let non_call_refs = collect_non_call_func_refs(module);
@@ -464,20 +467,23 @@ pub fn unbox_direct_2tuple_returns(module: &mut IrModule) -> bool {
 
         let mut sorted_locals: Vec<LocalId> = plan.tuple_locals.iter().copied().collect();
         sorted_locals.sort_by_key(|l| l.0);
-        let mut pairs: HashMap<LocalId, [LocalId; 2]> = HashMap::with_capacity(sorted_locals.len());
+        let mut slots_map: HashMap<LocalId, Vec<LocalId>> =
+            HashMap::with_capacity(sorted_locals.len());
         for l in sorted_locals {
-            let l0 = LocalId(func.locals.len() as u32);
-            func.locals.push(plan.field_tys[0]);
-            let l1 = LocalId(func.locals.len() as u32);
-            func.locals.push(plan.field_tys[1]);
-            pairs.insert(l, [l0, l1]);
+            let mut slots = Vec::with_capacity(plan.field_tys.len());
+            for &fty in &plan.field_tys {
+                let li = LocalId(func.locals.len() as u32);
+                func.locals.push(fty);
+                slots.push(li);
+            }
+            slots_map.insert(l, slots);
         }
 
         for bb in &mut func.blocks {
             let old_insts = std::mem::take(&mut bb.insts);
             let old_locs = std::mem::take(&mut bb.inst_locs);
-            let mut new_insts = Vec::with_capacity(old_insts.len() + 4);
-            let mut new_locs = Vec::with_capacity(old_insts.len() + 4);
+            let mut new_insts = Vec::with_capacity(old_insts.len() + plan.field_tys.len());
+            let mut new_locs = Vec::with_capacity(old_insts.len() + plan.field_tys.len());
 
             for (idx, inst) in old_insts.into_iter().enumerate() {
                 let loc = old_locs.get(idx).copied().flatten();
@@ -487,27 +493,21 @@ pub fn unbox_direct_2tuple_returns(module: &mut IrModule) -> bool {
                         struct_id,
                         fields,
                     } if struct_id == plan.struct_id && plan.tuple_locals.contains(&dst) => {
-                        let [p0, p1] = pairs[&dst];
-                        new_insts.push(IrInst::Copy {
-                            dst: p0,
-                            src: fields[0],
-                        });
-                        new_locs.push(loc);
-                        new_insts.push(IrInst::Copy {
-                            dst: p1,
-                            src: fields[1],
-                        });
-                        new_locs.push(loc);
+                        let dst_slots = &slots_map[&dst];
+                        for (&d, &f) in dst_slots.iter().zip(fields.iter()) {
+                            new_insts.push(IrInst::Copy { dst: d, src: f });
+                            new_locs.push(loc);
+                        }
                     }
                     IrInst::Copy { dst, src }
                         if plan.tuple_locals.contains(&dst) && plan.tuple_locals.contains(&src) =>
                     {
-                        let [d0, d1] = pairs[&dst];
-                        let [s0, s1] = pairs[&src];
-                        new_insts.push(IrInst::Copy { dst: d0, src: s0 });
-                        new_locs.push(loc);
-                        new_insts.push(IrInst::Copy { dst: d1, src: s1 });
-                        new_locs.push(loc);
+                        let dst_slots = &slots_map[&dst];
+                        let src_slots = &slots_map[&src];
+                        for (&d, &s) in dst_slots.iter().zip(src_slots.iter()) {
+                            new_insts.push(IrInst::Copy { dst: d, src: s });
+                            new_locs.push(loc);
+                        }
                     }
                     other => {
                         new_insts.push(other);
@@ -519,10 +519,10 @@ pub fn unbox_direct_2tuple_returns(module: &mut IrModule) -> bool {
             bb.inst_locs = new_locs;
 
             if let Terminator::Return { value: Some(v) } = bb.term
-                && let Some(&[p0, p1]) = pairs.get(&v)
+                && let Some(vals) = slots_map.get(&v)
             {
                 bb.term = Terminator::ReturnMulti {
-                    values: vec![p0, p1],
+                    values: vals.clone(),
                 };
             }
         }
@@ -530,23 +530,25 @@ pub fn unbox_direct_2tuple_returns(module: &mut IrModule) -> bool {
 
     // 2. Rewrite all direct calls to unboxed callees (`Call` -> `CallMulti`, `StructGet` -> `Copy`).
     for caller in &mut module.functions {
-        let mut call_dst_pairs: HashMap<LocalId, [LocalId; 2]> = HashMap::new();
+        let mut call_dst_slots: HashMap<LocalId, Vec<LocalId>> = HashMap::new();
         for bb in &mut caller.blocks {
             for inst in &mut bb.insts {
                 if let IrInst::Call { dst, func, args } = inst
                     && let Some(plan) = plans.get(func)
                 {
-                    let d0 = LocalId(caller.locals.len() as u32);
-                    caller.locals.push(plan.field_tys[0]);
-                    let d1 = LocalId(caller.locals.len() as u32);
-                    caller.locals.push(plan.field_tys[1]);
+                    let mut dsts = Vec::with_capacity(plan.field_tys.len());
+                    for &fty in &plan.field_tys {
+                        let di = LocalId(caller.locals.len() as u32);
+                        caller.locals.push(fty);
+                        dsts.push(di);
+                    }
                     if let Some(c) = *dst {
-                        call_dst_pairs.insert(c, [d0, d1]);
+                        call_dst_slots.insert(c, dsts.clone());
                     }
                     let callee = *func;
                     let call_args = std::mem::take(args);
                     *inst = IrInst::CallMulti {
-                        dsts: vec![d0, d1],
+                        dsts,
                         func: callee,
                         args: call_args,
                     };
@@ -554,7 +556,7 @@ pub fn unbox_direct_2tuple_returns(module: &mut IrModule) -> bool {
             }
         }
 
-        if call_dst_pairs.is_empty() {
+        if call_dst_slots.is_empty() {
             continue;
         }
 
@@ -566,13 +568,13 @@ pub fn unbox_direct_2tuple_returns(module: &mut IrModule) -> bool {
                     field_idx,
                     ..
                 } = inst
-                    && let Some(&pair) = call_dst_pairs.get(base)
+                    && let Some(slots) = call_dst_slots.get(base)
                 {
                     let d = *dst;
-                    let fi = *field_idx as usize;
+                    let fi = *field_idx;
                     *inst = IrInst::Copy {
                         dst: d,
-                        src: pair[fi],
+                        src: slots[fi],
                     };
                 }
             }

@@ -280,6 +280,32 @@ fn tbaa_and_versioning_in_sieve_and_fannkuch_and_negative_cases() {
     );
     let fk_wasm = emit_wasm(&fk_ir);
     let fk_wat = wasmprinter_or_tools(&fk_wasm);
+    let dp_local_for = |fname: &str| -> u32 {
+        let f = fk_ir.functions.iter().find(|f| f.name == fname).unwrap();
+        f.blocks
+            .iter()
+            .flat_map(|b| &b.insts)
+            .find_map(|i| match *i {
+                IrInst::VecDataPtr { dst, .. } => Some(dst.0),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no VecDataPtr in {fname}"))
+    };
+    let cf_rev_dp = fk_ir
+        .functions
+        .iter()
+        .find(|f| f.name == "count_flips")
+        .unwrap()
+        .blocks
+        .iter()
+        .flat_map(|b| &b.insts)
+        .filter_map(|i| match *i {
+            IrInst::VecDataPtr { dst, .. } => Some(dst.0),
+            _ => None,
+        })
+        .last()
+        .expect("reverse_prefix fast dp");
+    let np_rot_dp = dp_local_for("next_perm");
     let cf_wat = fk_wat
         .split("(func $count_flips")
         .nth(1)
@@ -287,7 +313,8 @@ fn tbaa_and_versioning_in_sieve_and_fannkuch_and_negative_cases() {
         .split("(func $next_perm")
         .next()
         .unwrap();
-    let rev_fast_idx = cf_wat.find("local.get 103").expect("reverse_prefix fast dp");
+    let rev_needle = format!("local.get {cf_rev_dp}");
+    let rev_fast_idx = cf_wat.find(&rev_needle).expect("reverse_prefix fast dp");
     let rev_fast_win = &cf_wat[rev_fast_idx.saturating_sub(260)..rev_fast_idx + 120];
     assert!(
         rev_fast_win.contains("i64.sub") && !rev_fast_win.contains("call $__gobln_trap"),
@@ -300,7 +327,8 @@ fn tbaa_and_versioning_in_sieve_and_fannkuch_and_negative_cases() {
         .split("(func $main")
         .next()
         .unwrap();
-    let rot_fast_idx = np_wat.find("local.get 74").expect("rotate_left fast dp");
+    let rot_needle = format!("local.get {np_rot_dp}");
+    let rot_fast_idx = np_wat.find(&rot_needle).expect("rotate_left fast dp");
     let rot_fast_win = &np_wat[rot_fast_idx.saturating_sub(260)..rot_fast_idx + 120];
     assert!(
         rot_fast_win.contains("i64.add") && !rot_fast_win.contains("call $__gobln_trap"),

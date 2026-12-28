@@ -2370,9 +2370,8 @@ impl<'a> WasmEmitter<'a> {
                 .iter()
                 .filter_map(|(_, ty, _)| ir_to_wasm_ty(*ty))
                 .collect();
-            let results: Vec<ValType> = if let Some([t0, t1]) = f.ret_multi_types(&self.ir.structs)
-            {
-                [t0, t1].into_iter().filter_map(ir_to_wasm_ty).collect()
+            let results: Vec<ValType> = if let Some(tys) = f.ret_multi_types(&self.ir.structs) {
+                tys.into_iter().filter_map(ir_to_wasm_ty).collect()
             } else {
                 ir_to_wasm_ty(f.ret_type).into_iter().collect()
             };

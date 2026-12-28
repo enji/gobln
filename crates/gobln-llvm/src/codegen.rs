@@ -608,8 +608,9 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
 
     fn emit_function(&mut self, ir_fn: &IrFunction) {
         let sym = self.fn_sym(ir_fn.id);
-        let ret_ty = if let Some([t0, t1]) = ir_fn.ret_multi_types(&self.ir.structs) {
-            format!("{{ {}, {} }}", llvm_ty(t0), llvm_ty(t1))
+        let ret_ty = if let Some(tys) = ir_fn.ret_multi_types(&self.ir.structs) {
+            let parts: Vec<&str> = tys.iter().map(|&t| llvm_ty(t)).collect();
+            format!("{{ {} }}", parts.join(", "))
         } else {
             llvm_ty(ir_fn.ret_type).to_string()
         };
@@ -690,15 +691,12 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
         }
 
         if ir_fn.blocks.is_empty() {
-            if let Some([t0, t1]) = ir_fn.ret_multi_types(&self.ir.structs) {
-                let lt0 = llvm_ty(t0);
-                let lt1 = llvm_ty(t1);
-                let z0 = zero_literal(t0);
-                let z1 = zero_literal(t1);
-                let _ = writeln!(
-                    self.out,
-                    "  ret {ret_ty} {{ {lt0} {z0}, {lt1} {z1} }}\n}}\n"
-                );
+            if let Some(tys) = ir_fn.ret_multi_types(&self.ir.structs) {
+                let parts: Vec<String> = tys
+                    .iter()
+                    .map(|&t| format!("{} {}", llvm_ty(t), zero_literal(t)))
+                    .collect();
+                let _ = writeln!(self.out, "  ret {ret_ty} {{ {} }}\n}}\n", parts.join(", "));
             } else if ir_fn.ret_type == IrType::Unit {
                 self.out.push_str("  ret void\n}\n\n");
             } else {
@@ -5007,7 +5005,7 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
             }
             IrInst::CallMulti { dsts, func, args } => {
                 let target = &self.ir.functions[func.0 as usize];
-                let [t0, t1] = target
+                let tys = target
                     .ret_multi_types(&self.ir.structs)
                     .expect("CallMulti target must have ret_multi");
                 let callee = self.fn_sym(*func);
@@ -5020,19 +5018,19 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
                     let av = self.load_local(ir_fn, a);
                     call_args.push(format!("{} {av}", llvm_ty(aty)));
                 }
-                let rty = format!("{{ {}, {} }}", llvm_ty(t0), llvm_ty(t1));
+                let parts: Vec<&str> = tys.iter().map(|&t| llvm_ty(t)).collect();
+                let rty = format!("{{ {} }}", parts.join(", "));
                 let t = self.tmp();
                 let _ = writeln!(
                     self.out,
                     "  {t} = call {rty} {callee}({})",
                     call_args.join(", ")
                 );
-                let e0 = self.tmp();
-                let _ = writeln!(self.out, "  {e0} = extractvalue {rty} {t}, 0");
-                self.store_local(ir_fn, dsts[0], &e0);
-                let e1 = self.tmp();
-                let _ = writeln!(self.out, "  {e1} = extractvalue {rty} {t}, 1");
-                self.store_local(ir_fn, dsts[1], &e1);
+                for (i, &dst_id) in dsts.iter().enumerate() {
+                    let ei = self.tmp();
+                    let _ = writeln!(self.out, "  {ei} = extractvalue {rty} {t}, {i}");
+                    self.store_local(ir_fn, dst_id, &ei);
+                }
             }
 
             // ===== Algebraic Effect Dictionaries =====
@@ -6490,25 +6488,20 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
                 }
             }
             Terminator::ReturnMulti { values } => {
-                let [t0, t1] = ir_fn
+                let tys = ir_fn
                     .ret_multi_types(&self.ir.structs)
                     .expect("ReturnMulti requires ret_multi");
-                let lt0 = llvm_ty(t0);
-                let lt1 = llvm_ty(t1);
-                let rty = format!("{{ {lt0}, {lt1} }}");
-                let v0 = self.load_local(ir_fn, values[0]);
-                let v1 = self.load_local(ir_fn, values[1]);
-                let agg0 = self.tmp();
-                let agg1 = self.tmp();
-                let _ = writeln!(
-                    self.out,
-                    "  {agg0} = insertvalue {rty} poison, {lt0} {v0}, 0"
-                );
-                let _ = writeln!(
-                    self.out,
-                    "  {agg1} = insertvalue {rty} {agg0}, {lt1} {v1}, 1"
-                );
-                let _ = writeln!(self.out, "  ret {rty} {agg1}");
+                let parts: Vec<&str> = tys.iter().map(|&t| llvm_ty(t)).collect();
+                let rty = format!("{{ {} }}", parts.join(", "));
+                let mut acc = "poison".to_string();
+                for (i, (&ti, &val_id)) in tys.iter().zip(values.iter()).enumerate() {
+                    let lti = llvm_ty(ti);
+                    let vi = self.load_local(ir_fn, val_id);
+                    let next = self.tmp();
+                    let _ = writeln!(self.out, "  {next} = insertvalue {rty} {acc}, {lti} {vi}, {i}");
+                    acc = next;
+                }
+                let _ = writeln!(self.out, "  ret {rty} {acc}");
             }
             Terminator::Trap { .. } => {
                 self.out

@@ -553,8 +553,8 @@ fn main() with(Console) {
     let with_sroa = OptOptions::default();
     let ir = opt_ir(src, &with_sroa);
 
-    // Direct-call 2-tuple returns are legitimately unboxed by `unbox_direct_2tuple_returns` (`f44fdbf`)
-    // after `run_sroa` finishes inside `optimize_pre_rc`; 3-tuple returns must stay boxed.
+    // Direct-call 2..=4-tuple returns are legitimately unboxed by `unbox_direct_2tuple_returns`
+    // after `run_sroa` finishes inside `optimize_pre_rc`.
     let rt = find_fn(&ir, "ret_tuple");
     assert!(
         rt.ret_multi_types(&ir.structs).is_some(),
@@ -565,9 +565,16 @@ fn main() with(Console) {
         0,
         "unboxed direct-call 2-tuple return must have 0 StructNew"
     );
-    assert!(
-        count_struct_new(find_fn(&ir, "ret_triple")) >= 1,
-        "returned 3-tuple must stay boxed"
+    let rt3 = find_fn(&ir, "ret_triple");
+    assert_eq!(
+        rt3.ret_multi_types(&ir.structs).map(|v| v.len()),
+        Some(3),
+        "direct-call 3-tuple return should use multi-value ABI"
+    );
+    assert_eq!(
+        count_struct_new(rt3),
+        0,
+        "unboxed direct-call 3-tuple return must have 0 StructNew"
     );
     assert!(
         count_enum_new(find_fn(&ir, "ret_opt")) >= 1,

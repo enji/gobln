@@ -559,3 +559,133 @@ fn run_all() with(Console) {
 "#;
     assert_dual_backend_zero_leak("disqualified_bounds", imports, body, "10,11,7,b:2,1,2,3\n");
 }
+
+#[test]
+fn generalizes_to_3_and_4_tuples_and_handles_duplicate_and_unused_rc_slots() {
+    let imports = "use std::collections::vec;\n";
+    let body = r#"
+fn make_3tuple(n: i64) -> (Vec[i32], String, f64) {
+  let v: Vec[i32] = vec::repeat(n as i32, 3);
+  (v, "s-{n}", (n as f64) * 1.5)
+}
+
+fn make_4tuple(n: usize) -> (Vec[i32], String, usize, bool) {
+  let v: Vec[i32] = vec::repeat((n + 1) as i32, 2);
+  (v, "t-{n}", n * 10, n % 2 == 0)
+}
+
+fn dup_rc_4tuple(x: Vec[i32]) -> (Vec[i32], Vec[i32], usize, bool) {
+  (x, x, 0usize, true)
+}
+
+fn rec_3tuple(d: i64) -> (i64, i64, bool) with(Diverge) {
+  if d <= 0 {
+    (0, 1, true)
+  } else {
+    let (a, b, f) = rec_3tuple(d - 1);
+    (b, a + b, !f)
+  }
+}
+
+fn make_5tuple(x: i64) -> (i64, i64, i64, i64, i64) {
+  (x, x + 1, x + 2, x + 3, x + 4)
+}
+
+fn make_4tuple_fnptr(x: i64) -> (fn(i64) -> i64, i64, usize, bool) {
+  (|v| v + x, x, 1usize, false)
+}
+
+fn run_all() with(Console, Diverge) {
+  let (v3, s3, f3) = make_3tuple(4);
+  let (v4, s4, u4, b4) = make_4tuple(3);
+
+  // Duplicate RC field return: CoW mutation on one alias must leave the other intact.
+  let base: Vec[i32] = vec::repeat(9i32, 2);
+  let (d1, d2, du, db) = dup_rc_4tuple(base);
+  let d1_mut = d1.set(0, 77i32);
+
+  // Unused RC return slots must still drop with zero leaks.
+  let (_, only_s, _, _) = make_4tuple(5);
+  let (only_v, _, _, _) = make_4tuple(6);
+
+  // Recursive 3-tuple return.
+  let (ra, rb, rf) = rec_3tuple(6);
+
+  // 5-tuple and FnPtr-containing 4-tuple must remain boxed and work identically.
+  let (p0, p1, p2, p3, p4) = make_5tuple(10);
+  let (fp, fx, fu, fb) = make_4tuple_fnptr(2);
+  let fval = fp(40);
+
+  println(
+    "{v3[0]},{s3},{f3}|{v4[0]},{s4},{u4},{b4}|{d1_mut[0]},{d2[0]},{du},{db}|{only_s},{only_v[0]}|{ra},{rb},{rf}|{p0},{p4}|{fval},{fx},{fu},{fb}",
+  );
+}
+"#;
+    assert_dual_backend_zero_leak(
+        "tuple3_4_rc_corners",
+        imports,
+        body,
+        "4,s-4,6.0|4,t-3,30,false|77,9,0,true|t-5,7|8,13,true|10,14|42,2,1,false\n",
+    );
+
+    let src = format!("{imports}\n{body}\nfn main() with(Console, Diverge) {{ run_all(); }}\n");
+    let ast = parse_source("tuple3_4_rc_corners.gob", &src).expect("parse ok");
+    let typed = check_program("tuple3_4_rc_corners.gob", &src, &ast).expect("typeck ok");
+    let mut ir = lower_program_raw(&typed);
+    optimize_pre_rc(
+        &mut ir,
+        &OptOptions {
+            inline: false,
+            ..OptOptions::default()
+        },
+    );
+    for (fname, expected_arity) in [
+        ("make_3tuple", 3usize),
+        ("make_4tuple", 4usize),
+        ("dup_rc_4tuple", 4usize),
+        ("rec_3tuple", 3usize),
+    ] {
+        let f = ir.functions.iter().find(|f| f.name == fname).expect(fname);
+        let tys = f
+            .ret_multi_types(&ir.structs)
+            .unwrap_or_else(|| panic!("{fname} must be unboxed"));
+        assert_eq!(tys.len(), expected_arity, "{fname} arity");
+    }
+    for boxed_name in ["make_5tuple", "make_4tuple_fnptr"] {
+        let f = ir
+            .functions
+            .iter()
+            .find(|f| f.name == boxed_name)
+            .expect(boxed_name);
+        assert!(
+            f.ret_multi_types(&ir.structs).is_none(),
+            "{boxed_name} must remain boxed"
+        );
+    }
+
+    // Verify fannkuch_redux next_perm is unboxed end-to-end (IR, LLVM, zero alloc/free).
+    let fk_src = fs::read_to_string("bench/gob/fannkuch_redux.gob").expect("read fannkuch");
+    let fk_ast = parse_source("fannkuch_redux.gob", &fk_src).expect("parse ok");
+    let fk_typed = check_program("fannkuch_redux.gob", &fk_src, &fk_ast).expect("typeck ok");
+    let fk_ir = gobln::lower_program(&fk_typed);
+    let np = fk_ir
+        .functions
+        .iter()
+        .find(|f| f.name == "next_perm")
+        .expect("next_perm");
+    assert_eq!(
+        np.ret_multi_types(&fk_ir.structs).map(|v| v.len()),
+        Some(4),
+        "next_perm must unbox 4-tuple return"
+    );
+    let raw_ll = gobln::emit_llvm_ir(&fk_ir, gobln::EmitMode::Executable);
+    let opt_ll = gobln::optimize_llvm_ir(&raw_ll, gobln::OptLevel::O2).expect("opt O2 ok");
+    assert!(
+        opt_ll.contains("define { ptr, ptr, i64, i1 } @__gob_fn_1_next_perm("),
+        "next_perm LLVM signature must be 4-field aggregate"
+    );
+    assert!(
+        !opt_ll.contains("gob_alloc_uninit") && !opt_ll.contains("gob_free"),
+        "fannkuch_redux LLVM IR must have zero gob_alloc_uninit/gob_free after unboxing"
+    );
+}
