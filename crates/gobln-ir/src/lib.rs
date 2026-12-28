@@ -29,8 +29,8 @@ pub use lower::{
     lower_program_raw,
 };
 pub use opt::{
-    OptOptions, fuse_pod_vec_accesses, hoist_vec_uniqueness_out_of_loops, optimize_pre_rc,
-    optimize_vec_set_fields_and_bounds, total_ir_ops, version_scalar_vec_loops,
+    OptOptions, forward_copy_vec_reads, fuse_pod_vec_accesses, hoist_vec_uniqueness_out_of_loops,
+    optimize_pre_rc, optimize_vec_set_fields_and_bounds, total_ir_ops, version_scalar_vec_loops,
 };
 pub use rc::{
     inline_array_elem_needs_drop, insert_reference_counting, promote_escaping_inline_arrays,

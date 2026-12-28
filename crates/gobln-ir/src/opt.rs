@@ -4244,3 +4244,217 @@ pub fn version_scalar_vec_loops(module: &mut IrModule) {
         }
     }
 }
+
+/// Conservative pre-RC peephole eliminating spurious `RcInc`/`RcDec` bounces caused by
+/// `Copy { dst: new, src: old }` followed immediately by read-only `VecGetRaw`/`VecLen` on `old`
+/// (e.g., `count_flips::bb10` and `next_perm::bb4`), and pruning dead `VecPtr` `Copy` assignments
+/// (e.g., loop-exit `Copy(27, 31)` in `count_flips::bb11`).
+///
+/// Safety invariants:
+/// - Only rewrites `VecGetRaw`/`VecLen` reads of `old` -> `new` within the same basic block
+///   strictly before any redefinition, mutation, consuming op, or call touching anything in the
+///   block, and only when `old` has zero remaining uses after the rewritten reads and is not live-out.
+/// - Only removes `Copy { dst, src }` when `dst` is strictly dead after the copy (never used before
+///   redefinition in the block, not used in terminator, and not live-out).
+pub fn forward_copy_vec_reads(module: &mut IrModule) {
+    for func in &mut module.functions {
+        let n_blocks = func.blocks.len();
+        if n_blocks == 0 {
+            continue;
+        }
+        let is_vec = |l: LocalId| func.locals.get(l.0 as usize).copied() == Some(IrType::VecPtr);
+
+        let id_to_idx: HashMap<BlockId, usize> = func
+            .blocks
+            .iter()
+            .enumerate()
+            .map(|(i, b)| (b.id, i))
+            .collect();
+        let mut succs: Vec<Vec<usize>> = vec![Vec::new(); n_blocks];
+        for (bi, bb) in func.blocks.iter().enumerate() {
+            for s in term_successors(&bb.term) {
+                if let Some(&si) = id_to_idx.get(&s)
+                    && !succs[bi].contains(&si)
+                {
+                    succs[bi].push(si);
+                }
+            }
+        }
+
+        // Backward liveness restricted to `VecPtr` locals.
+        let mut live_in: Vec<HashSet<LocalId>> = vec![HashSet::new(); n_blocks];
+        let mut live_out: Vec<HashSet<LocalId>> = vec![HashSet::new(); n_blocks];
+        let mut changed_live = true;
+        while changed_live {
+            changed_live = false;
+            for bi in (0..n_blocks).rev() {
+                let mut out_set: HashSet<LocalId> = HashSet::new();
+                for &si in &succs[bi] {
+                    out_set.extend(live_in[si].iter().copied());
+                }
+                let mut cur = out_set.clone();
+                let mut term = func.blocks[bi].term.clone();
+                visit_term_uses_mut(&mut term, |l| {
+                    if is_vec(*l) {
+                        cur.insert(*l);
+                    }
+                });
+                for inst in func.blocks[bi].insts.iter().rev() {
+                    for d in inst_defs(inst) {
+                        cur.remove(&d);
+                    }
+                    for u in inst_uses(inst) {
+                        if is_vec(u) {
+                            cur.insert(u);
+                        }
+                    }
+                }
+                if out_set != live_out[bi] || cur != live_in[bi] {
+                    live_out[bi] = out_set;
+                    live_in[bi] = cur;
+                    changed_live = true;
+                }
+            }
+        }
+
+        for bi in 0..n_blocks {
+            // 1. Forward `Copy { dst: new, src: old }` into immediate pure VecGetRaw/VecLen reads of `old`.
+            let inst_len = func.blocks[bi].insts.len();
+            for i in 0..inst_len {
+                let IrInst::Copy { dst: new, src: old } = func.blocks[bi].insts[i] else {
+                    continue;
+                };
+                if new == old || !is_vec(old) || !is_vec(new) {
+                    continue;
+                }
+                let mut rewrite_sites: Vec<usize> = Vec::new();
+                let mut barrier = inst_len;
+                for j in (i + 1)..inst_len {
+                    let inst = &func.blocks[bi].insts[j];
+                    match *inst {
+                        IrInst::VecGetRaw { vec, index, .. }
+                            if vec == old && index != old && index != new =>
+                        {
+                            rewrite_sites.push(j);
+                        }
+                        IrInst::VecLen { vec, .. } if vec == old => {
+                            rewrite_sites.push(j);
+                        }
+                        IrInst::Call { .. }
+                        | IrInst::CallMulti { .. }
+                        | IrInst::CallIndirect { .. }
+                        | IrInst::DictCall { .. }
+                        | IrInst::EffectCall { .. }
+                        | IrInst::ExternCall { .. }
+                        | IrInst::HostCall { .. }
+                        | IrInst::AsyncOffloadCall { .. }
+                        | IrInst::AsyncTimeoutCall { .. }
+                        | IrInst::AsyncRaceCall { .. }
+                        | IrInst::AsyncAllCall { .. }
+                        | IrInst::ClosureMake { .. } => {
+                            barrier = j;
+                            break;
+                        }
+                        _ => {
+                            let defs = inst_defs(inst);
+                            let uses = inst_uses(inst);
+                            if defs.contains(&new)
+                                || defs.contains(&old)
+                                || uses.contains(&new)
+                                || uses.contains(&old)
+                            {
+                                barrier = j;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if rewrite_sites.is_empty() {
+                    continue;
+                }
+                // Verify `old` is strictly dead at `barrier` (not redefined-before-read is checked by
+                // scanning forward until redef or end of block).
+                let mut old_live_after = false;
+                for j in barrier..inst_len {
+                    let inst = &func.blocks[bi].insts[j];
+                    if inst_uses(inst).contains(&old) {
+                        old_live_after = true;
+                        break;
+                    }
+                    if inst_defs(inst).contains(&old) {
+                        // Redefined before any read -> old value dead!
+                        break;
+                    }
+                    if j + 1 == inst_len && live_out[bi].contains(&old) {
+                        old_live_after = true;
+                    }
+                }
+                if !old_live_after {
+                    let mut term_uses_old = false;
+                    let mut tcopy = func.blocks[bi].term.clone();
+                    visit_term_uses_mut(&mut tcopy, |l| {
+                        if *l == old {
+                            term_uses_old = true;
+                        }
+                    });
+                    let redefined_from_barrier = (barrier..inst_len)
+                        .any(|j| inst_defs(&func.blocks[bi].insts[j]).contains(&old));
+                    if !redefined_from_barrier && (term_uses_old || live_out[bi].contains(&old)) {
+                        old_live_after = true;
+                    }
+                }
+                if old_live_after {
+                    continue;
+                }
+                for j in rewrite_sites {
+                    match &mut func.blocks[bi].insts[j] {
+                        IrInst::VecGetRaw { vec, .. } | IrInst::VecLen { vec, .. }
+                            if *vec == old =>
+                        {
+                            *vec = new;
+                        }
+                        _ => unreachable!(),
+                    }
+                }
+            }
+
+            // 2. Remove dead `VecPtr` `Copy { dst, src }` assignments (e.g. `count_flips::bb11`).
+            let mut live = live_out[bi].clone();
+            let mut term = func.blocks[bi].term.clone();
+            visit_term_uses_mut(&mut term, |l| {
+                if is_vec(*l) {
+                    live.insert(*l);
+                }
+            });
+            let mut keep = vec![true; func.blocks[bi].insts.len()];
+            for i in (0..func.blocks[bi].insts.len()).rev() {
+                let inst = &func.blocks[bi].insts[i];
+                if let IrInst::Copy { dst, .. } = *inst
+                    && is_vec(dst)
+                    && !live.contains(&dst)
+                {
+                    keep[i] = false;
+                    continue;
+                }
+                for d in inst_defs(inst) {
+                    live.remove(&d);
+                }
+                for u in inst_uses(inst) {
+                    if is_vec(u) {
+                        live.insert(u);
+                    }
+                }
+            }
+            if keep.iter().any(|&k| !k) {
+                let old_insts = std::mem::take(&mut func.blocks[bi].insts);
+                let old_locs = std::mem::take(&mut func.blocks[bi].inst_locs);
+                for (i, (inst, loc)) in old_insts.into_iter().zip(old_locs).enumerate() {
+                    if keep[i] {
+                        func.blocks[bi].insts.push(inst);
+                        func.blocks[bi].inst_locs.push(loc);
+                    }
+                }
+            }
+        }
+    }
+}

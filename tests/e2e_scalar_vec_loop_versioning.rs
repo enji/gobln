@@ -563,3 +563,97 @@ fn main() with(Console) {
     assert_eq!(fk.live_allocs, 0, "scaled fannkuch leaks == 0");
     assert_eq!(fk.stdout, "228\nPfannkuchen(7) = 16\n");
 }
+
+#[test]
+fn target2_forward_copy_vec_reads_elides_rc_and_keeps_negative_cases_sound() {
+    // 1. Verify ZERO RcInc/RcDec inside count_flips (bb10/bb11) and next_perm (bb4),
+    //    and ZERO call $__rt_rc_dec in either Wasm function.
+    let fk_src = fs::read_to_string("bench/gob/fannkuch_redux.gob").expect("read fannkuch");
+    let (fk_ir, _) = lower_and_opt_llvm(&fk_src);
+    for fname in ["count_flips", "next_perm"] {
+        let f = fk_ir
+            .functions
+            .iter()
+            .find(|f| f.name == fname)
+            .unwrap_or_else(|| panic!("missing fn {fname}"));
+        let rc_count = f
+            .blocks
+            .iter()
+            .flat_map(|b| &b.insts)
+            .filter(|i| matches!(i, IrInst::RcInc { .. } | IrInst::RcDec { .. }))
+            .count();
+        assert_eq!(
+            rc_count, 0,
+            "{fname} must have zero RcInc/RcDec after Copy->VecGetRaw forwarding (got {rc_count})"
+        );
+    }
+    let fk_wat = wasmprinter_or_tools(&emit_wasm(&fk_ir));
+    let cf_wat = fk_wat
+        .split("(func $count_flips")
+        .nth(1)
+        .unwrap()
+        .split("(func $next_perm")
+        .next()
+        .unwrap();
+    let np_wat = fk_wat
+        .split("(func $next_perm")
+        .nth(1)
+        .unwrap()
+        .split("(func $main")
+        .next()
+        .unwrap();
+    assert!(!cf_wat.contains("__rt_rc_dec"), "count_flips has zero __rt_rc_dec");
+    assert!(!np_wat.contains("__rt_rc_dec"), "next_perm has zero __rt_rc_dec");
+
+    // 2. Negative soundness cases:
+    //    - Copy followed by CoW mutation on `b`, then reading `a[0]` (must keep `a` intact!)
+    //    - Copy followed by opaque call, then reading `a[0]`
+    //    - Copy where `a` is returned/used in a successor block
+    let neg_src = r#"
+fn touch_opaque(v: Vec[i32]) -> i32 with(Console) {
+  let n = v.len();
+  if n > 99999 {
+    println("big");
+  }
+  v[0]
+}
+
+fn copy_then_mutate_then_read(a: Vec[i32]) -> (i32, i32) {
+  let b = a;
+  let b2 = b.set(0, 99i32);
+  (a[0], b2[0])
+}
+
+fn copy_then_call_then_read(a: Vec[i32]) -> (i32, i32) with(Console) {
+  let b = a;
+  let r = touch_opaque(b);
+  (a[0], r)
+}
+
+fn copy_live_across_branch(a: Vec[i32], cond: bool) -> (Vec[i32], i32) {
+  let b = a;
+  let x = if cond { b[0] } else { a[0] };
+  (a, x)
+}
+
+fn main() with(Console) {
+  let v: Vec[i32] = vec::repeat(7i32, 3);
+  let (old1, new1) = copy_then_mutate_then_read(v);
+  let (old2, new2) = copy_then_call_then_read(vec::repeat(5i32, 3));
+  let (v3, x3) = copy_live_across_branch(vec::repeat(11i32, 3), false);
+  let (v4, x4) = copy_live_across_branch(vec::repeat(13i32, 3), true);
+  println("mut:{old1},{new1} call:{old2},{new2} br:{v3[0]},{x3},{v4[0]},{x4}");
+}
+"#;
+    let (n_out, w_out, n_code, w_code) = run_native_and_wasi("target2_neg", neg_src);
+    assert_eq!(n_code, 0);
+    assert_eq!(w_code, 0);
+    assert_eq!(n_out, w_out);
+    assert_eq!(n_out, "mut:7,99 call:5,5 br:11,11,13,13\n");
+
+    let stats = run_wasm_telemetry(neg_src);
+    assert_eq!(stats.exit_code, 0);
+    assert!(!stats.trapped);
+    assert_eq!(stats.live_allocs, 0, "target2 negative cases zero leaks");
+    assert_eq!(stats.stdout, n_out);
+}
