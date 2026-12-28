@@ -32,7 +32,7 @@ use crate::runtime::{
     RT_SMAP_INSERT, RT_SMAP_NEW, RT_STACK_ALLOC, RT_STR_APPEND, RT_STR_CMP, RT_STR_CONCAT,
     RT_STR_DATA_PTR, RT_STR_DECODE_CHAR, RT_STR_EQ, RT_STR_FORMAT_FIXED_F64, RT_STR_FROM_F64,
     RT_STR_FROM_I64, RT_STR_FROM_U8_VEC, RT_STR_JOIN, RT_STR_LINES, RT_STR_PARSE_F64, RT_STR_PUSH_CHAR,
-    RT_STR_TRY_PARSE_I64, RT_STR_WITH_CAP, RT_VEC_APPEND, RT_VEC_DROP_ELEMS, RT_VEC_ENSURE_UNIQUE,
+    RT_STR_TRY_PARSE_I64, RT_STR_WITH_CAP, RT_U8_VEC_FROM_STR, RT_VEC_APPEND, RT_VEC_DROP_ELEMS, RT_VEC_ENSURE_UNIQUE,
     RT_VEC_NEW, RT_VEC_PUSH_BYTES, RT_VEC_PUSH64, RT_VEC_REVERSE, RT_VEC_SET_BYTES, RT_VEC_SET64,
     RT_VEC_SWAP, RT_VEC_TRUNCATE, RUNTIME_FUNC_NAMES, TYPE_START, TYPE_THUNK_1, TYPE_THUNK_2,
     TYPE_THUNK_3, TYPE_THUNK_4, USER_FUNC_BASE, USER_TYPE_BASE, VEC_TAG_DROP_FN_BIT,
@@ -6039,6 +6039,14 @@ impl<'a> WasmEmitter<'a> {
                 f.instruction(&Instruction::LocalGet(get(*vec).expect("utf8 bytes vec")));
                 f.instruction(&Instruction::I32Const(self.str_empty_off as i32));
                 f.instruction(&Instruction::Call(self.rt(RT_STR_FROM_U8_VEC)));
+                f.instruction(&Instruction::LocalSet(d));
+            }
+            IrInst::U8VecFromString { dst, s } => {
+                let Some(d) = get(*dst) else {
+                    return;
+                };
+                f.instruction(&Instruction::LocalGet(get(*s).expect("bytes source str")));
+                f.instruction(&Instruction::Call(self.rt(RT_U8_VEC_FROM_STR)));
                 f.instruction(&Instruction::LocalSet(d));
             }
             IrInst::StringJoin { dst, vec, sep } => {

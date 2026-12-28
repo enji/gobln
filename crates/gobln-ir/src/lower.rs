@@ -13916,16 +13916,11 @@ impl<'m> FnBuilder<'m> {
         if let TypedTraversal::EventLoop { init, body } = trav {
             return self.lower_event_loop(init, body, ir_ty);
         }
-        if matches!(trav, TypedTraversal::StringBytes { .. }) {
-            return self.emit_fused_loop(
-                expr,
-                &[],
-                FusedSink::ToVec {
-                    elem_ir_ty: IrType::U8,
-                },
-                ir_ty,
-                false,
-            );
+        if let TypedTraversal::StringBytes { source } = trav {
+            let s = self.lower_expr(source).expect("String.bytes source");
+            let dst = self.new_local(ir_ty);
+            self.emit(IrInst::U8VecFromString { dst, s });
+            return Some(dst);
         }
         if matches!(trav, TypedTraversal::StringChars { .. }) {
             return self.emit_fused_loop(

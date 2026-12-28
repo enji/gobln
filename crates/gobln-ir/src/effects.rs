@@ -316,6 +316,7 @@ pub fn inst_local_effect_flags(inst: &IrInst) -> FnEffectFlags {
         | IrInst::StringAppend { .. }
         | IrInst::StringPushChar { .. }
         | IrInst::StringFromUtf8Bytes { .. }
+        | IrInst::U8VecFromString { .. }
         | IrInst::StringJoin { .. }
         | IrInst::StringLines { .. }
         | IrInst::ShowPrim { .. }
@@ -657,6 +658,7 @@ pub fn visit_inst_locals_mut(inst: &mut IrInst, mut f: impl FnMut(&mut LocalId, 
         | IrInst::StringWithCapacity { dst, cap: src }
         | IrInst::StringLines { dst, s: src }
         | IrInst::StringFromUtf8Bytes { dst, vec: src }
+        | IrInst::U8VecFromString { dst, s: src }
         | IrInst::ShowPrim { dst, val: src, .. }
         | IrInst::HashPrim { dst, val: src, .. }
         | IrInst::FromStrPrim { dst, s: src, .. }

@@ -586,6 +586,55 @@ pub extern "C" fn gob_str_from_u8_vec_unchecked(v: *mut u8) -> *mut u8 {
     }
 }
 
+/// Converts a `String` into a `Vec[u8]` (`elem_size = 1`), consuming `s`.
+///
+/// - `s.is_null()` or `len <= 0`: calls `gob_rc_dec(s, 3)` (safe no-op on immortal `rc == -1`,
+///   frees `data` + header on heap `rc == 1 && cap > 0`) and returns a fresh empty `Vec[u8]`.
+/// - `rc == 1` (strictly) with non-null `data` and `cap >= len`: allocates only the 48 B
+///   `GobVec` header, steals `(len, cap, data)` in `O(1)`, and frees `s`'s 32 B header directly
+///   via `gob_free(s)` (zero `memcpy`, zero net payload alloc/free).
+/// - Otherwise (`rc == -1` static literal reading inline bytes at `s + 16`, or `rc >= 2` shared
+///   heap reading `data` at `s + 24`): allocates a fresh `Vec[u8]` (`elem_size = 1`), copies
+///   `len` bytes, and calls `gob_rc_dec(s, 3)`.
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_u8_vec_from_str(s: *mut u8) -> *mut u8 {
+    if s.is_null() {
+        return gob_vec_new(1, 0);
+    }
+    unsafe {
+        let rc = *(s as *const i64);
+        let len = *(s.add(8) as *const i64);
+        if len <= 0 {
+            gob_rc_dec(s, 3);
+            return gob_vec_new(1, 0);
+        }
+        if rc == 1 {
+            let cap = *(s.add(16) as *const i64);
+            let data = *(s.add(24) as *const *mut u8);
+            if !data.is_null() && cap >= len {
+                let v = gob_alloc(std::mem::size_of::<GobVec>()) as *mut GobVec;
+                (*v).rc = 1;
+                (*v).len = len;
+                (*v).cap = cap;
+                (*v).elem_size = 1;
+                (*v).data = data;
+                (*v).drop_fn = 0;
+                gob_free(s);
+                return v as *mut u8;
+            }
+        }
+        let src = str_slice(s);
+        let v = gob_vec_new(1, src.len() as i64);
+        let gv = v as *mut GobVec;
+        if !src.is_empty() && !(*gv).data.is_null() {
+            ptr::copy_nonoverlapping(src.as_ptr(), (*gv).data, src.len());
+            (*gv).len = src.len() as i64;
+        }
+        gob_rc_dec(s, 3);
+        v
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn gob_str_raw_data(s: *const u8, out_len: *mut usize) -> *const u8 {
     let slice = unsafe { str_slice(s) };

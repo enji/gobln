@@ -609,6 +609,14 @@ pub enum IrInst {
         dst: LocalId,
         vec: LocalId,
     },
+    /// Consumes a `String` and returns a `Vec[u8]` (`elem_size = 1`) for non-fused `string::bytes`.
+    /// Steals `(len, cap, data)` in `O(1)` when heap-allocated with `rc == 1`, returns an empty
+    /// `Vec[u8]` when `len == 0` (calling `rc_dec` on `s`), and falls back to `O(N)` `memcpy` +
+    /// `rc_dec(s)` for static literals (`rc == -1`, inline bytes) and shared strings (`rc >= 2`).
+    U8VecFromString {
+        dst: LocalId,
+        s: LocalId,
+    },
     StringJoin {
         dst: LocalId,
         vec: LocalId,

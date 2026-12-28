@@ -1043,6 +1043,7 @@ pub(crate) fn inst_def(inst: &IrInst) -> Option<LocalId> {
         | IrInst::StringAppend { dst, .. }
         | IrInst::StringPushChar { dst, .. }
         | IrInst::StringFromUtf8Bytes { dst, .. }
+        | IrInst::U8VecFromString { dst, .. }
         | IrInst::StringJoin { dst, .. }
         | IrInst::StringLines { dst, .. }
         | IrInst::StringByteAt { dst, .. }
@@ -1204,6 +1205,7 @@ pub(crate) fn inst_consumed_uses_non_call(inst: &IrInst) -> Vec<LocalId> {
         IrInst::StringAppend { base, .. }
         | IrInst::StringPushChar { base, .. } => vec![*base],
         IrInst::StringFromUtf8Bytes { vec, .. } => vec![*vec],
+        IrInst::U8VecFromString { s, .. } => vec![*s],
         IrInst::DictCall { args, .. }
         | IrInst::EffectCall { args, .. }
         | IrInst::CallIndirect { args, .. } => args.clone(),

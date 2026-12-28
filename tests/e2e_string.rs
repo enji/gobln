@@ -824,3 +824,304 @@ fn main() with(Console) {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn e2e_string_bytes_m2_steal_parity_and_zero_leak() {
+    let gob = gob_binary();
+    let dir = fresh_temp_dir("m2_bytes_steal");
+
+    let src = r#"use std::collections::vec;
+use std::string;
+
+fn unwrap_s(r: Result[String, ParseError]) -> String {
+  match r {
+    Ok(s) -> s,
+    Err(_) -> "ERR",
+  }
+}
+
+fn make_heap_str(seed: u8, n: usize) -> String {
+  unwrap_s(string::from_bytes(vec::repeat(seed, n)))
+}
+
+fn main() with(Console) {
+  // 1. Unique heap String (rc == 1): ASCII & multi-byte UTF-8
+  let u_ascii = string::append(string::with_capacity(64usize), "hello");
+  let bu = string::bytes(u_ascii);
+  assert_eq(len(bu), 5usize);
+  assert_eq(bu[0usize], 104u8);
+  assert_eq(bu[4usize], 111u8);
+  let u_utf8 = string::append(string::with_capacity(64usize), "éあ🦀");
+  let bu8 = string::bytes(u_utf8);
+  assert_eq(len(bu8), 9usize);
+  assert_eq(bu8[0usize], 0xC3u8);
+  assert_eq(bu8[2usize], 0xE3u8);
+  assert_eq(bu8[5usize], 0xF0u8);
+
+  // 2. Shared heap String (rc >= 2): mutate returned Vec[u8]; String must stay unchanged
+  let sh = make_heap_str(65u8, 4usize);
+  let sh_b = string::bytes(sh).set(0usize, 90u8).push(69u8);
+  assert_eq(sh, "AAAA");
+  assert_eq(len(sh_b), 5usize);
+  assert_eq(sh_b[0usize], 90u8);
+  assert_eq(sh_b[4usize], 69u8);
+
+  // 3. Static / immortal literals (rc == -1): ASCII, multi-byte UTF-8, empty ""
+  let lit_ok = (0..16).fold(0usize, |acc, _| {
+    let b1 = string::bytes("hello").set(0usize, 88u8);
+    let b2 = string::bytes("éあ🦀").push(33u8);
+    let b3 = string::bytes("");
+    assert_eq(b1[0usize], 88u8);
+    assert_eq("hello", "hello");
+    assert_eq(len(b2), 10usize);
+    assert_eq(len(b3), 0usize);
+    acc + len(b1) + len(b2) + len(b3)
+  });
+  assert_eq(lit_ok, 16usize * 15usize);
+
+  // 4. Empty heap String (cap == 0 and cap > 0)
+  let e0 = string::with_capacity(0usize);
+  assert_eq(len(string::bytes(e0)), 0usize);
+  let e_cap = string::with_capacity(1024usize);
+  assert_eq(len(string::bytes(e_cap)), 0usize);
+
+  // 5. Over-allocated heap String (cap > len): steal, read, set & push past cap
+  let ov = string::append(string::with_capacity(8usize), "abc");
+  let ov_b0 = string::bytes(ov).set(0usize, 65u8);
+  let ov_b1 = (0..16).fold(ov_b0, |acc, i| acc.push((66 + i) as u8));
+  assert_eq(len(ov_b1), 19usize);
+  assert_eq(ov_b1[0usize], 65u8);
+  assert_eq(ov_b1[18usize], 81u8);
+
+  // 6. Odd lengths (1, 3, 5, 7, 9) and boundary bytes (0x00, 0x7F, UTF-8)
+  let b1 = string::bytes(unwrap_s(string::from_bytes([0x00u8])));
+  assert_eq(len(b1), 1usize);
+  assert_eq(b1[0usize], 0x00u8);
+  let b3 = string::bytes(unwrap_s(string::from_bytes([0x7Fu8, 0xC3u8, 0xA9u8])));
+  assert_eq(len(b3), 3usize);
+  assert_eq(b3[0usize], 0x7Fu8);
+  let b5 = string::bytes(string::append(string::with_capacity(16usize), "a🦀"));
+  assert_eq(len(b5), 5usize);
+  let b7 = string::bytes(string::append(string::with_capacity(16usize), "abcdあ"));
+  assert_eq(len(b7), 7usize);
+  let b9 = string::bytes(string::append(string::with_capacity(16usize), "abcdefghi"));
+  assert_eq(len(b9), 9usize);
+
+  // 7. Full Phase 1 + Phase 2 round-trip (unique & shared)
+  let rt0: Vec[u8] = vec::repeat(70u8, 32usize);
+  let rt_s = unwrap_s(string::from_bytes(rt0));
+  let rt_b = string::bytes(rt_s).set(0usize, 71u8).push(72u8);
+  assert_eq(len(rt_b), 33usize);
+  assert_eq(rt_b[0usize], 71u8);
+  assert_eq(rt_b[32usize], 72u8);
+
+  let sh0: Vec[u8] = vec::repeat(75u8, 8usize);
+  let sh_s = unwrap_s(string::from_bytes(sh0));
+  let sh_b2 = string::bytes(sh_s).set(0usize, 76u8);
+  assert_eq(sh0[0usize], 75u8);
+  assert_eq(sh_s, "KKKKKKKK");
+  assert_eq(sh_b2[0usize], 76u8);
+
+  // 8. Fused pipeline regression (SourceLoop::StringBytes)
+  let fused_sum = string::bytes("ABC").fold(0u32, |acc, b| acc + (b as u32));
+  assert_eq(fused_sum, 198u32);
+  let fused_cnt = string::bytes("a1b2c3").filter(|b| b >= b'0' && b <= b'9').count();
+  assert_eq(fused_cnt, 3usize);
+
+  // 9. Discarded result + 1000-iteration loop stress
+  let _ = (0..16).fold(0, |acc, i| {
+    let tmp = make_heap_str(90u8, 32usize);
+    let _ = string::bytes(tmp);
+    acc + i
+  });
+  let total = (0..1000).fold(0usize, |acc, _| {
+    let s = make_heap_str(97u8, 64usize);
+    acc + len(string::bytes(s))
+  });
+  assert_eq(total, 64000usize);
+  println("M2_P2_OK");
+}
+"#;
+
+    let path = dir.join("m2_p2_cases.gob");
+    fs::write(&path, src).expect("write m2_p2_cases.gob");
+
+    // Verify fused pipeline still uses SourceLoop::StringBytes (zero U8VecFromString in fused helper)
+    let fused_src = r#"use std::string;
+fn fused_only(s: String) -> usize {
+  s.bytes().filter(|b| b >= b'0' && b <= b'9').count()
+}
+fn main() with(Console) {
+  println("{fused_only("a1b2c3")}");
+}
+"#;
+    let fused_path = dir.join("m2_p2_fused.gob");
+    fs::write(&fused_path, fused_src).expect("write m2_p2_fused.gob");
+    let emit_ir = Command::new(gob)
+        .args(["build", "--target", "wasi", "--emit-ir", fused_path.to_str().unwrap()])
+        .output()
+        .expect("emit ir fused");
+    assert!(emit_ir.status.success(), "emit ir failed: {}", String::from_utf8_lossy(&emit_ir.stderr));
+    let ir_text = String::from_utf8_lossy(&emit_ir.stdout);
+    assert!(
+        !ir_text.contains("U8VecFromString"),
+        "fused s.bytes().filter().count() must keep SourceLoop::StringBytes, not emit U8VecFromString"
+    );
+
+    // Native run
+    let nat_out = Command::new(gob)
+        .args(["run", "--no-cache", "--target", "native", path.to_str().unwrap()])
+        .output()
+        .expect("run native m2_p2_cases");
+    assert!(
+        nat_out.status.success(),
+        "native m2_p2_cases failed:\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&nat_out.stdout),
+        String::from_utf8_lossy(&nat_out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&nat_out.stdout), "M2_P2_OK\n");
+
+    // WASI run
+    let wasi_out = Command::new(gob)
+        .args(["run", "--no-cache", "--target", "wasi", path.to_str().unwrap()])
+        .output()
+        .expect("run wasi m2_p2_cases");
+    assert!(
+        wasi_out.status.success(),
+        "wasi m2_p2_cases failed:\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&wasi_out.stdout),
+        String::from_utf8_lossy(&wasi_out.stderr)
+    );
+    assert_eq!(wasi_out.stdout, nat_out.stdout);
+
+    // Core Wasm reactor telemetry check: prove rc == 1 steal allocates 1 fewer block than rc >= 2
+    // and __gob_live_allocs stays exact across empty cap > 0, static literals, round-trip, and stress.
+    let wasm_src = r#"use std::collections::vec;
+use std::string;
+
+fn run_steal_once() -> usize {
+  let s = match string::from_bytes(vec::repeat(65u8, 1024usize)) {
+    Ok(v) -> v,
+    Err(_) -> "",
+  };
+  len(string::bytes(s))
+}
+
+fn run_shared_once() -> usize {
+  let s = match string::from_bytes(vec::repeat(66u8, 1024usize)) {
+    Ok(v) -> v,
+    Err(_) -> "",
+  };
+  len(string::bytes(s)) + len(s)
+}
+
+fn run_empty_cap() -> usize {
+  let s = string::with_capacity(1024usize);
+  len(string::bytes(s))
+}
+
+fn run_static_lit() -> usize {
+  len(string::bytes("hello-🦀-あ!"))
+}
+
+fn run_stress() -> usize {
+  (0..1000).fold(0usize, |acc, _| acc + run_steal_once())
+}
+
+fn main() with(Console) {
+  println("{run_steal_once()},{run_shared_once()},{run_empty_cap()},{run_static_lit()},{run_stress()}");
+}
+"#;
+    let wasm_gob = dir.join("m2_p2_wasm_tel.gob");
+    let wasm_out = dir.join("m2_p2_wasm_tel.wasm");
+    fs::write(&wasm_gob, wasm_src).expect("write m2_p2_wasm_tel.gob");
+    let build = Command::new(gob)
+        .args([
+            "build",
+            "--target",
+            "wasi",
+            "--reactor",
+            "--export",
+            "run_steal_once,run_shared_once,run_empty_cap,run_static_lit,run_stress",
+            wasm_gob.to_str().unwrap(),
+            "-o",
+            wasm_out.to_str().unwrap(),
+        ])
+        .output()
+        .expect("build reactor wasm");
+    assert!(
+        build.status.success(),
+        "reactor wasm build failed:\n{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+
+    let wasm_bytes = fs::read(&wasm_out).expect("read reactor wasm");
+    let engine = wasmtime::Engine::default();
+    let module = wasmtime::Module::new(&engine, &wasm_bytes).expect("compile wasm");
+    let mut linker = wasmtime::Linker::<()>::new(&engine);
+    linker
+        .func_wrap("wasi_snapshot_preview1", "proc_exit", |_: i32| -> Result<(), wasmtime::Error> {
+            Err(wasmtime::Error::msg("proc_exit"))
+        })
+        .expect("proc_exit");
+    linker
+        .func_wrap(
+            "wasi_snapshot_preview1",
+            "fd_write",
+            |_: i32, _: i32, _: i32, _: i32| -> i32 { 0 },
+        )
+        .expect("fd_write");
+    let mut store = wasmtime::Store::new(&engine, ());
+    let inst = linker.instantiate(&mut store, &module).expect("instantiate");
+    let alloc_count = inst
+        .get_typed_func::<(), i32>(&mut store, "__gob_alloc_count")
+        .expect("__gob_alloc_count");
+    let live_allocs = inst
+        .get_typed_func::<(), i32>(&mut store, "__gob_live_allocs")
+        .expect("__gob_live_allocs");
+    let run_steal = inst
+        .get_typed_func::<(), i64>(&mut store, "run_steal_once")
+        .expect("run_steal_once");
+    let run_shared = inst
+        .get_typed_func::<(), i64>(&mut store, "run_shared_once")
+        .expect("run_shared_once");
+    let run_empty_cap = inst
+        .get_typed_func::<(), i64>(&mut store, "run_empty_cap")
+        .expect("run_empty_cap");
+    let run_static_lit = inst
+        .get_typed_func::<(), i64>(&mut store, "run_static_lit")
+        .expect("run_static_lit");
+    let run_stress = inst
+        .get_typed_func::<(), i64>(&mut store, "run_stress")
+        .expect("run_stress");
+
+    let live0 = live_allocs.call(&mut store, ()).unwrap();
+    let a0 = alloc_count.call(&mut store, ()).unwrap();
+    assert_eq!(run_steal.call(&mut store, ()).unwrap(), 1024);
+    let a1 = alloc_count.call(&mut store, ()).unwrap();
+    let live1 = live_allocs.call(&mut store, ()).unwrap();
+    let steal_allocs = a1 - a0;
+    // Phase 1 + Phase 2 round-trip: Vec0(hdr+data) + Str hdr + Ok box + Vec1 hdr = 5 allocs (NO 2nd payload!)
+    assert_eq!(steal_allocs, 5, "expected 5 allocs on unique round-trip steal, got {steal_allocs}");
+    assert_eq!(live1, live0, "unique steal leaked");
+
+    let a2 = alloc_count.call(&mut store, ()).unwrap();
+    assert_eq!(run_shared.call(&mut store, ()).unwrap(), 2048);
+    let a3 = alloc_count.call(&mut store, ()).unwrap();
+    let live2 = live_allocs.call(&mut store, ()).unwrap();
+    let shared_allocs = a3 - a2;
+    assert_eq!(shared_allocs, 6, "expected 6 allocs on shared string::bytes copy, got {shared_allocs}");
+    assert_eq!(shared_allocs - steal_allocs, 1, "shared path must allocate exactly 1 more block (payload copy)");
+    assert_eq!(live2, live0, "shared copy leaked");
+
+    assert_eq!(run_empty_cap.call(&mut store, ()).unwrap(), 0);
+    assert_eq!(live_allocs.call(&mut store, ()).unwrap(), live0, "empty cap>0 leaked");
+
+    assert_eq!(run_static_lit.call(&mut store, ()).unwrap(), 15);
+    assert_eq!(live_allocs.call(&mut store, ()).unwrap(), live0, "static literal leaked");
+
+    assert_eq!(run_stress.call(&mut store, ()).unwrap(), 1_024_000);
+    assert_eq!(live_allocs.call(&mut store, ()).unwrap(), live0, "1000-iter stress leaked");
+
+    let _ = fs::remove_dir_all(&dir);
+}
