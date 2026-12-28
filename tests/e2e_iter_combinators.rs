@@ -641,6 +641,24 @@ fn main() {
     );
 
     assert_traps_on_both_targets(
+        "step_by_zero_empty_range",
+        r#"
+fn main() {
+  let _ = (5..5).step_by(0usize);
+}
+"#,
+    );
+
+    assert_traps_on_both_targets(
+        "step_by_chained_zero",
+        r#"
+fn main() {
+  let _ = (0..10).step_by(2usize).step_by(0usize);
+}
+"#,
+    );
+
+    assert_traps_on_both_targets(
         "chunks_zero",
         r#"
 fn main() {
@@ -658,6 +676,263 @@ fn main() {
   let _ = empty.chunks(0usize);
 }
 "#,
+    );
+}
+
+#[test]
+fn ir_step_by_true_stride_for_ranges_and_countdown_fallback() {
+    use gobln_ir::{IrBinOp, IrInst, IrType};
+
+    let lower_dump = |name: &str, src: &str| {
+        let ast = parse_source(name, src).expect("parse ok");
+        let typed = check_program(name, src, &ast).expect("typecheck ok");
+        lower_program(&typed)
+    };
+
+    fn find_fn<'a>(ir: &'a gobln_ir::IrModule, name: &str) -> &'a gobln_ir::IrFunction {
+        ir.functions
+            .iter()
+            .find(|f| f.name == name)
+            .unwrap_or_else(|| panic!("missing function {name}"))
+    }
+    let fn_has_usize_sub = |f: &gobln_ir::IrFunction| {
+        f.blocks.iter().any(|bb| {
+            bb.insts.iter().any(|inst| {
+                matches!(
+                    inst,
+                    IrInst::BinOp {
+                        op: IrBinOp::Sub,
+                        operand_ty: IrType::Usize,
+                        ..
+                    }
+                )
+            })
+        })
+    };
+    let fn_has_unsigned_step_cmp = |f: &gobln_ir::IrFunction, expected_op: IrBinOp| {
+        f.blocks.iter().any(|bb| {
+            bb.insts.iter().any(|inst| {
+                matches!(
+                    inst,
+                    IrInst::BinOp {
+                        op,
+                        operand_ty: IrType::Usize,
+                        ..
+                    } if *op == expected_op
+                )
+            })
+        })
+    };
+    let fn_has_usize_eq_zero_check = |f: &gobln_ir::IrFunction| {
+        f.blocks.iter().any(|bb| {
+            bb.insts.iter().any(|inst| {
+                matches!(
+                    inst,
+                    IrInst::BinOp {
+                        op: IrBinOp::Eq,
+                        operand_ty: IrType::Usize,
+                        ..
+                    }
+                )
+            })
+        })
+    };
+
+    // Eligible literal exclusive range: true stride (`Ule` check, no countdown `Sub Usize`).
+    let excl = lower_dump(
+        "sb_excl.gob",
+        "fn run(p: usize) -> i64 { (0..100).step_by(p).sum() }",
+    );
+    let excl_f = find_fn(&excl, "run");
+    assert!(fn_has_usize_eq_zero_check(excl_f), "must check step == 0 in Usize");
+    assert!(
+        fn_has_unsigned_step_cmp(excl_f, IrBinOp::Ule),
+        "exclusive range step_by must use unsigned Ule displacement check"
+    );
+    assert!(
+        !fn_has_usize_sub(excl_f),
+        "eligible exclusive range step_by must not emit countdown Sub Usize"
+    );
+
+    // Eligible literal inclusive range: true stride (`Ult` check, no countdown `Sub Usize`).
+    let incl = lower_dump(
+        "sb_incl.gob",
+        "fn run(p: usize) -> i64 { (0..=100).step_by(p).sum() }",
+    );
+    let incl_f = find_fn(&incl, "run");
+    assert!(
+        fn_has_unsigned_step_cmp(incl_f, IrBinOp::Ult),
+        "inclusive range step_by must use unsigned Ult displacement check"
+    );
+    assert!(
+        !fn_has_usize_sub(incl_f),
+        "eligible inclusive range step_by must not emit countdown Sub Usize"
+    );
+
+    // Eligible dynamic `sieve.gob` inner loop: true stride (`Ult` check, no countdown `Sub Usize`).
+    let sieve_src = fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("bench")
+            .join("gob")
+            .join("sieve.gob"),
+    )
+    .expect("read sieve.gob");
+    let sieve_ir = lower_dump("sieve.gob", &sieve_src);
+    let sieve_f = find_fn(&sieve_ir, "main");
+    assert!(
+        fn_has_unsigned_step_cmp(sieve_f, IrBinOp::Ult),
+        "sieve.gob step_by must lower to unsigned Ult displacement check"
+    );
+    assert!(
+        !fn_has_usize_sub(sieve_f),
+        "sieve.gob step_by must not emit countdown Sub Usize"
+    );
+
+    // Negative soundness test: `filter` before `step_by` MUST keep countdown (`Sub Usize`).
+    let filtered = lower_dump(
+        "sb_filtered.gob",
+        "fn run(p: usize) -> i64 { (0..100).filter(|x| x % 2 == 0).step_by(p).sum() }",
+    );
+    let filtered_f = find_fn(&filtered, "run");
+    assert!(
+        fn_has_usize_sub(filtered_f),
+        "filtered.step_by must retain countdown Sub Usize"
+    );
+}
+
+#[test]
+fn e2e_step_by_true_stride_boundaries_dyn_range_and_adapters_wasi_and_native() {
+    let src = r#"
+use std::collections::vec::Vec;
+use std::testing::assert_eq;
+
+fn make_range(start: i64, end: i64, inclusive: bool) -> Range[i64] {
+  if inclusive { start..=end } else { start..end }
+}
+
+fn dyn_step(start: i64, end: i64, inclusive: bool, step: usize) -> Vec[i64] {
+  let r = make_range(start, end, inclusive);
+  r.step_by(step)
+}
+
+fn step_excl_dyn(start: i64, end: i64, p: usize) -> Vec[i64] {
+  (start..end).step_by(p)
+}
+
+fn step_incl_dyn(start: i64, end: i64, p: usize) -> Vec[i64] {
+  (start..=end).step_by(p)
+}
+
+fn trace_val(tag: String, v: i64) -> i64 with(Console) {
+  Console::println("{tag}:{v}");
+  v
+}
+
+fn trace_step(tag: String, v: usize) -> usize with(Console) {
+  Console::println("{tag}:{v}");
+  v
+}
+
+fn main() with(Console) {
+  // 1. Exclusive / inclusive with const and dynamic steps
+  assert_eq((0..9).step_by(3usize), [0, 3, 6]);
+  assert_eq((0..10).step_by(3usize), [0, 3, 6, 9]);
+  assert_eq((0..=9).step_by(3usize), [0, 3, 6, 9]);
+  assert_eq((0..=10).step_by(3usize), [0, 3, 6, 9]);
+  assert_eq(step_excl_dyn(0, 5, 1usize), [0, 1, 2, 3, 4]);
+  assert_eq(step_incl_dyn(0, 5, 1usize), [0, 1, 2, 3, 4, 5]);
+  assert_eq(step_excl_dyn(0, 5, 10usize), [0]);
+  assert_eq(step_incl_dyn(0, 5, 10usize), [0]);
+
+  // Empty & single-element ranges
+  let empty_i64: Vec[i64] = [];
+  assert_eq(step_excl_dyn(5, 5, 1usize), empty_i64);
+  assert_eq(step_excl_dyn(5, 3, 2usize), empty_i64);
+  assert_eq(step_incl_dyn(5, 3, 2usize), empty_i64);
+  assert_eq(step_incl_dyn(5, 5, 1usize), [5]);
+  assert_eq(step_incl_dyn(5, 5, 10usize), [5]);
+
+  // 2. Dynamic Range (`dyn_range_inc`) both exclusive & inclusive
+  assert_eq(dyn_step(0, 10, false, 3usize), [0, 3, 6, 9]);
+  assert_eq(dyn_step(0, 9, true, 3usize), [0, 3, 6, 9]);
+  assert_eq(dyn_step(5, 5, false, 1usize), empty_i64);
+  assert_eq(dyn_step(5, 5, true, 1usize), [5]);
+  assert_eq(dyn_step(5, 5, true, 10usize), [5]);
+  assert_eq(dyn_step(2, 10, false, 100usize), [2]);
+  assert_eq(dyn_step(2, 10, true, 100usize), [2]);
+  assert_eq(dyn_step(10, 2, true, 1usize), empty_i64);
+
+  // 3. Adapter chains
+  assert_eq((0..10).step_by(3usize).map(|x| x * 10), [0, 30, 60, 90]);
+  assert_eq((0..10).step_by(2usize).filter(|x| x % 4 == 0), [0, 4, 8]);
+  let zwi = (10..20).step_by(4usize).zip_with_index();
+  assert_eq(len(zwi), 3usize);
+  assert_eq(zwi[0].0, 10);
+  assert_eq(zwi[2].0, 18);
+  assert_eq(zwi[2].1, 2usize);
+  assert_eq((0..100).step_by(5usize).take(3usize), [0, 5, 10]);
+  let fb = (0..100).step_by(4usize).foldb(0, |acc, x| if x >= 12 { Stop(acc) } else { Continue(acc + x) });
+  assert_eq(fb, 12); // 0 + 4 + 8
+  assert_eq((0..10).drop(2usize).step_by(3usize), [2, 5, 8]);
+  assert_eq((0..20).step_by(2usize).step_by(3usize), [0, 6, 12, 18]);
+  assert_eq((0..10).rev().step_by(4usize), [9, 5, 1]);
+  assert_eq((0..10).step_by(4usize).rev(), [8, 4, 0]);
+  let zp = zip((0..10).step_by(2usize), [100, 200, 300]).map(|p| p.0 + p.1);
+  assert_eq(zp, [100, 202, 304]);
+
+  // 4. Evaluation order & single evaluation (step, then start, then end)
+  let ev = (trace_val("start", 1)..=trace_val("end", 7)).step_by(trace_step("step", 3usize));
+  assert_eq(ev, [1, 4, 7]);
+
+  // 5. Sub-64-bit signed (i32) & unsigned (u8, u16, u32) boundaries
+  let i32_min = (0i32 - 2147483647i32) - 1i32;
+  let i32_max = 2147483647i32;
+  assert_eq((i32_min..=i32_max).step_by(4294967295usize), [i32_min, i32_max]);
+  assert_eq((i32_min..i32_max).step_by(4294967295usize), [i32_min]);
+  assert_eq((-10i32..=10i32).step_by(7usize), [-10i32, -3i32, 4i32]);
+  assert_eq((250u8..=255u8).step_by(10usize), [250u8]);
+  assert_eq((0u8..255u8).step_by(200usize), [0u8, 200u8]);
+  assert_eq((65530u16..=65535u16).step_by(4usize), [65530u16, 65534u16]);
+  assert_eq((4294967290u32..=4294967295u32).step_by(4usize), [4294967290u32, 4294967294u32]);
+
+  // 6. 64-bit boundaries: step >= 2^63, usize::MAX, i64::MIN..=i64::MAX
+  let big_step = (1usize << 63) + 1usize;
+  assert_eq((0usize..=10usize).step_by(big_step), [0usize]);
+  assert_eq((0..10).filter(|x| x >= 0).step_by(big_step), [0]);
+  let usize_max = 18446744073709551615usize;
+  assert_eq(((usize_max - 5usize)..=usize_max).step_by(4usize), [usize_max - 5usize, usize_max - 1usize]);
+  let i64_min = (0i64 - 9223372036854775807i64) - 1i64;
+  let i64_max = 9223372036854775807i64;
+  assert_eq((i64_min..=i64_max).step_by(usize_max), [i64_min, i64_max]);
+  assert_eq((i64_min..i64_max).step_by(usize_max), [i64_min]);
+
+  Console::println("step-by-ok");
+}
+"#;
+    run_both_targets("step_by_true_stride", src, "step:3\nstart:1\nend:7\nstep-by-ok\n");
+
+    // Verify fused true-stride range step_by pipelines perform 0 heap allocations.
+    let telem_src = r#"
+use std::testing::assert;
+
+fn run_dyn(n: usize, p: usize) -> usize {
+  (0..=n).step_by(p).fold(0usize, |acc, x| acc + x)
+}
+
+fn main() {
+  let s1 = (0..100).step_by(3usize).sum();
+  let s2 = run_dyn(100usize, 4usize);
+  let s3 = (0..).step_by(5usize).take(4usize).sum();
+  assert(s1 == 1683 && s2 == 1300usize && s3 == 30);
+}
+"#;
+    let stats = run_wasm_telemetry(telem_src);
+    assert_eq!(stats.exit_code, 0);
+    assert_eq!(stats.live_allocs, 0);
+    assert_eq!(
+        stats.alloc_count, 0,
+        "fused true-stride step_by pipelines must perform 0 heap allocations, got {}",
+        stats.alloc_count
     );
 }
 

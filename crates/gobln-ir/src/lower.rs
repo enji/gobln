@@ -3292,6 +3292,7 @@ struct InitializedSourceLoop {
     idx_ty: IrType,
     bound_local: LocalId,
     dyn_range_inc: Option<LocalId>,
+    step_local: Option<LocalId>,
     src_loop: SourceLoop,
     known_src_len: Option<LocalId>,
 }
@@ -14579,6 +14580,181 @@ impl<'m> FnBuilder<'m> {
         (cur_src, stages, reversed)
     }
 
+    fn emit_step_by_nonzero_check(
+        &mut self,
+        step: &TypedExpr,
+        msg: &str,
+        span: Option<Span>,
+    ) -> LocalId {
+        let step_ty = self.module.lower_ty(&step.ty);
+        let raw_step = self.lower_expr(step).expect("step_by step");
+        let step_u = if step_ty == IrType::Usize {
+            raw_step
+        } else {
+            let out = self.new_local(IrType::Usize);
+            self.emit(IrInst::IntCast {
+                dst: out,
+                src: raw_step,
+                from_ty: step_ty,
+                to_ty: IrType::Usize,
+            });
+            out
+        };
+        let zero = self.new_local(IrType::Usize);
+        self.emit(IrInst::ConstUsize { dst: zero, val: 0 });
+        let bad = self.new_local(IrType::Bool);
+        self.emit(IrInst::BinOp {
+            dst: bad,
+            op: IrBinOp::Eq,
+            operand_ty: IrType::Usize,
+            lhs: step_u,
+            rhs: zero,
+        });
+        let trap_bb = self.new_block();
+        let ok_bb = self.new_block();
+        self.terminate(Terminator::Branch {
+            cond: bad,
+            then_bb: trap_bb,
+            else_bb: ok_bb,
+        });
+        self.cur_bb = trap_bb;
+        if let Some(sp) = span {
+            let loc = self.module.intern_span(sp).or(self.cur_loc);
+            self.terminate(Terminator::Trap {
+                reason: Some(msg.to_string()),
+                loc,
+            });
+        } else {
+            self.terminate_trap(msg);
+        }
+        self.cur_bb = ok_bb;
+        step_u
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_range_step_latch(
+        &mut self,
+        idx_local: LocalId,
+        idx_ty: IrType,
+        bound_local: LocalId,
+        step_local: LocalId,
+        inclusive: bool,
+        dyn_range_inc: Option<LocalId>,
+        body_bb: BlockId,
+        normal_end_bb: BlockId,
+    ) {
+        // Precondition: entered from `next_bb` after yielding `idx_local`, so `idx_local <= bound_local`.
+        let idx64 = self.emit_as_i64(idx_local, idx_ty);
+        let bound64 = self.emit_as_i64(bound_local, idx_ty);
+        let rem_i64 = self.new_local(IrType::I64);
+        // Wrapping signed `I64` sub gives exact unsigned displacement `bound - idx` in `[0, u64::MAX]`.
+        self.emit(IrInst::BinOp {
+            dst: rem_i64,
+            op: IrBinOp::Sub,
+            operand_ty: IrType::I64,
+            lhs: bound64,
+            rhs: idx64,
+        });
+        let rem_u = self.new_local(IrType::Usize);
+        self.emit(IrInst::IntCast {
+            dst: rem_u,
+            src: rem_i64,
+            from_ty: IrType::I64,
+            to_ty: IrType::Usize,
+        });
+
+        let advance_bb = self.new_block();
+        if let Some(inc_flag) = dyn_range_inc {
+            let dyn_inc_bb = self.new_block();
+            let dyn_exc_bb = self.new_block();
+            self.terminate(Terminator::Branch {
+                cond: inc_flag,
+                then_bb: dyn_inc_bb,
+                else_bb: dyn_exc_bb,
+            });
+            self.cur_bb = dyn_inc_bb;
+            let done_inc = self.new_local(IrType::Bool);
+            self.emit(IrInst::BinOp {
+                dst: done_inc,
+                op: IrBinOp::Ult,
+                operand_ty: IrType::Usize,
+                lhs: rem_u,
+                rhs: step_local,
+            });
+            self.terminate(Terminator::Branch {
+                cond: done_inc,
+                then_bb: normal_end_bb,
+                else_bb: advance_bb,
+            });
+            self.cur_bb = dyn_exc_bb;
+            let done_exc = self.new_local(IrType::Bool);
+            self.emit(IrInst::BinOp {
+                dst: done_exc,
+                op: IrBinOp::Ule,
+                operand_ty: IrType::Usize,
+                lhs: rem_u,
+                rhs: step_local,
+            });
+            self.terminate(Terminator::Branch {
+                cond: done_exc,
+                then_bb: normal_end_bb,
+                else_bb: advance_bb,
+            });
+        } else {
+            let done = self.new_local(IrType::Bool);
+            self.emit(IrInst::BinOp {
+                dst: done,
+                op: if inclusive {
+                    IrBinOp::Ult
+                } else {
+                    IrBinOp::Ule
+                },
+                operand_ty: IrType::Usize,
+                lhs: rem_u,
+                rhs: step_local,
+            });
+            self.terminate(Terminator::Branch {
+                cond: done,
+                then_bb: normal_end_bb,
+                else_bb: advance_bb,
+            });
+        }
+
+        self.cur_bb = advance_bb;
+        // Guaranteed `idx + step <= bound` (no overflow / wrap for any valid Gobln int type).
+        // Use wrapping `I64` `Add` (and `IntCast` back to `idx_ty`) so unsigned `U64`/`Usize`
+        // loops do not emit a redundant overflow trap branch in LLVM or Wasm.
+        let step_i64 = self.new_local(IrType::I64);
+        self.emit(IrInst::IntCast {
+            dst: step_i64,
+            src: step_local,
+            from_ty: IrType::Usize,
+            to_ty: IrType::I64,
+        });
+        let next64 = self.new_local(IrType::I64);
+        self.emit(IrInst::BinOp {
+            dst: next64,
+            op: IrBinOp::Add,
+            operand_ty: IrType::I64,
+            lhs: idx64,
+            rhs: step_i64,
+        });
+        if idx_ty == IrType::I64 {
+            self.emit(IrInst::Copy {
+                dst: idx_local,
+                src: next64,
+            });
+        } else {
+            self.emit(IrInst::IntCast {
+                dst: idx_local,
+                src: next64,
+                from_ty: IrType::I64,
+                to_ty: idx_ty,
+            });
+        }
+        self.terminate(Terminator::Jump { target: body_bb });
+    }
+
     fn init_stage_states(&mut self, stages: &[FusedStage<'_>]) -> Vec<StageState> {
         let mut stage_states = Vec::with_capacity(stages.len());
         for st in stages {
@@ -14618,36 +14794,14 @@ impl<'m> FnBuilder<'m> {
                     stage_states.push(StageState::DropRem(rem));
                 }
                 FusedStage::StepBy { step, span } => {
-                    let step_ty = self.module.lower_ty(&step.ty);
-                    let raw_step = self.lower_expr(step).expect("step_by step");
-                    let step_i64 = self.emit_as_i64(raw_step, step_ty);
-                    let zero = self.new_local(IrType::I64);
-                    self.emit(IrInst::ConstI64 { dst: zero, val: 0 });
-                    let bad = self.new_local(IrType::Bool);
-                    self.emit(IrInst::BinOp {
-                        dst: bad,
-                        op: IrBinOp::Le,
-                        operand_ty: IrType::I64,
-                        lhs: step_i64,
-                        rhs: zero,
-                    });
-                    let trap_bb = self.new_block();
-                    let ok_bb = self.new_block();
-                    self.terminate(Terminator::Branch {
-                        cond: bad,
-                        then_bb: trap_bb,
-                        else_bb: ok_bb,
-                    });
-                    self.cur_bb = trap_bb;
-                    let loc = self.module.intern_span(*span).or(self.cur_loc);
-                    self.terminate(Terminator::Trap {
-                        reason: Some("step_by step must be non-zero".to_string()),
-                        loc,
-                    });
-                    self.cur_bb = ok_bb;
-                    let rem = self.new_local(IrType::I64);
-                    self.emit(IrInst::ConstI64 { dst: rem, val: 0 });
-                    stage_states.push(StageState::StepBy(step_i64, rem));
+                    let step_u = self.emit_step_by_nonzero_check(
+                        step,
+                        "step_by step must be non-zero",
+                        Some(*span),
+                    );
+                    let rem = self.new_local(IrType::Usize);
+                    self.emit(IrInst::ConstUsize { dst: rem, val: 0 });
+                    stage_states.push(StageState::StepBy(step_u, rem));
                 }
                 FusedStage::ZipWithIndex { .. } => {
                     let idx = self.new_local(IrType::Usize);
@@ -14708,6 +14862,7 @@ impl<'m> FnBuilder<'m> {
                     idx_ty: ety,
                     bound_local: e,
                     dyn_range_inc: None,
+                    step_local: None,
                     src_loop: SourceLoop::Range {
                         elem_ty: ety,
                         inclusive: *inclusive,
@@ -14726,6 +14881,7 @@ impl<'m> FnBuilder<'m> {
                     idx_ty: ety,
                     bound_local: i,
                     dyn_range_inc: None,
+                    step_local: None,
                     src_loop: SourceLoop::RangeFrom { elem_ty: ety },
                     known_src_len: None,
                 }
@@ -14743,6 +14899,7 @@ impl<'m> FnBuilder<'m> {
                     idx_ty: IrType::I64,
                     bound_local: bound,
                     dyn_range_inc: None,
+                    step_local: None,
                     src_loop: SourceLoop::Range {
                         elem_ty: IrType::I64,
                         inclusive: false,
@@ -14770,6 +14927,7 @@ impl<'m> FnBuilder<'m> {
                     idx_ty: IrType::I64,
                     bound_local: bound,
                     dyn_range_inc: None,
+                    step_local: None,
                     src_loop: SourceLoop::StringBytes { base },
                     known_src_len: Some(bound),
                 }
@@ -14799,6 +14957,7 @@ impl<'m> FnBuilder<'m> {
                     idx_ty: IrType::I64,
                     bound_local: bound,
                     dyn_range_inc: None,
+                    step_local: None,
                     src_loop: SourceLoop::StringChars { base, step_local },
                     known_src_len: None,
                 }
@@ -14918,6 +15077,7 @@ impl<'m> FnBuilder<'m> {
                     idx_ty: IrType::I64,
                     bound_local: bound,
                     dyn_range_inc: None,
+                    step_local: None,
                     src_loop: SourceLoop::Windows {
                         base,
                         win_size,
@@ -15050,6 +15210,7 @@ impl<'m> FnBuilder<'m> {
                     idx_ty: IrType::I64,
                     bound_local: bound,
                     dyn_range_inc: None,
+                    step_local: None,
                     src_loop: SourceLoop::Chunks {
                         base,
                         src_len,
@@ -15089,6 +15250,7 @@ impl<'m> FnBuilder<'m> {
                     idx_ty: ety,
                     bound_local: i,
                     dyn_range_inc: None,
+                    step_local: None,
                     src_loop: SourceLoop::RangeFrom { elem_ty: ety },
                     known_src_len: None,
                 }
@@ -15170,6 +15332,7 @@ impl<'m> FnBuilder<'m> {
                     idx_ty: ety,
                     bound_local: e,
                     dyn_range_inc: Some(inc),
+                    step_local: None,
                     src_loop: SourceLoop::Range {
                         elem_ty: ety,
                         inclusive: false,
@@ -15198,6 +15361,7 @@ impl<'m> FnBuilder<'m> {
                     idx_ty: IrType::I64,
                     bound_local: bound,
                     dyn_range_inc: None,
+                    step_local: None,
                     src_loop: SourceLoop::InlineArray {
                         base,
                         layout_id,
@@ -15226,6 +15390,7 @@ impl<'m> FnBuilder<'m> {
                     idx_ty: IrType::I64,
                     bound_local: bound,
                     dyn_range_inc: None,
+                    step_local: None,
                     src_loop: SourceLoop::VecLike { base, elem_ty: ety },
                     known_src_len: Some(bound),
                 }
@@ -15250,6 +15415,7 @@ impl<'m> FnBuilder<'m> {
                     idx_ty: IrType::I64,
                     bound_local: bound,
                     dyn_range_inc: None,
+                    step_local: None,
                     src_loop: SourceLoop::Slice { base, elem_ty: ety },
                     known_src_len: Some(bound),
                 }
@@ -15274,6 +15440,7 @@ impl<'m> FnBuilder<'m> {
                     idx_ty: IrType::I64,
                     bound_local: bound,
                     dyn_range_inc: None,
+                    step_local: None,
                     src_loop: SourceLoop::Deque { base, elem_ty: ety },
                     known_src_len: None,
                 }
@@ -15298,6 +15465,7 @@ impl<'m> FnBuilder<'m> {
                     idx_ty: IrType::I64,
                     bound_local: bound,
                     dyn_range_inc: None,
+                    step_local: None,
                     src_loop: SourceLoop::MapOrSet {
                         base,
                         key_ty: kty,
@@ -15329,6 +15497,7 @@ impl<'m> FnBuilder<'m> {
                     idx_ty: IrType::I64,
                     bound_local: bound,
                     dyn_range_inc: None,
+                    step_local: None,
                     src_loop: SourceLoop::MapOrSet {
                         base,
                         key_ty: kty,
@@ -15360,6 +15529,7 @@ impl<'m> FnBuilder<'m> {
                     idx_ty: IrType::I64,
                     bound_local: bound,
                     dyn_range_inc: None,
+                    step_local: None,
                     src_loop: SourceLoop::SortedMap {
                         base,
                         key_ty: kty,
@@ -15892,13 +16062,13 @@ impl<'m> FnBuilder<'m> {
                 self.cur_bb = cont_bb;
             }
             (FusedStage::StepBy { .. }, StageState::StepBy(step, rem)) => {
-                let zero = self.new_local(IrType::I64);
-                self.emit(IrInst::ConstI64 { dst: zero, val: 0 });
+                let zero = self.new_local(IrType::Usize);
+                self.emit(IrInst::ConstUsize { dst: zero, val: 0 });
                 let should_yield = self.new_local(IrType::Bool);
                 self.emit(IrInst::BinOp {
                     dst: should_yield,
                     op: IrBinOp::Eq,
-                    operand_ty: IrType::I64,
+                    operand_ty: IrType::Usize,
                     lhs: *rem,
                     rhs: zero,
                 });
@@ -15910,23 +16080,23 @@ impl<'m> FnBuilder<'m> {
                     else_bb: skip_bb,
                 });
                 self.cur_bb = skip_bb;
-                let one_s = self.new_local(IrType::I64);
-                self.emit(IrInst::ConstI64 { dst: one_s, val: 1 });
+                let one_s = self.new_local(IrType::Usize);
+                self.emit(IrInst::ConstUsize { dst: one_s, val: 1 });
                 self.emit(IrInst::BinOp {
                     dst: *rem,
                     op: IrBinOp::Sub,
-                    operand_ty: IrType::I64,
+                    operand_ty: IrType::Usize,
                     lhs: *rem,
                     rhs: one_s,
                 });
                 self.terminate(Terminator::Jump { target: next_bb });
                 self.cur_bb = yield_bb;
-                let one_y = self.new_local(IrType::I64);
-                self.emit(IrInst::ConstI64 { dst: one_y, val: 1 });
+                let one_y = self.new_local(IrType::Usize);
+                self.emit(IrInst::ConstUsize { dst: one_y, val: 1 });
                 self.emit(IrInst::BinOp {
                     dst: *rem,
                     op: IrBinOp::Sub,
-                    operand_ty: IrType::I64,
+                    operand_ty: IrType::Usize,
                     lhs: *step,
                     rhs: one_y,
                 });
@@ -16735,6 +16905,7 @@ impl<'m> FnBuilder<'m> {
             idx_ty,
             bound_local,
             dyn_range_inc,
+            step_local,
             src_loop,
             ..
         } = init;
@@ -16975,6 +17146,24 @@ impl<'m> FnBuilder<'m> {
                 rhs: one,
             });
             self.terminate(Terminator::Jump { target: body_bb });
+        } else if let Some(step_local) = step_local {
+            let inclusive = matches!(
+                src_loop,
+                SourceLoop::Range {
+                    inclusive: true,
+                    ..
+                }
+            );
+            self.emit_range_step_latch(
+                idx_local,
+                idx_ty,
+                bound_local,
+                step_local,
+                inclusive,
+                dyn_range_inc,
+                body_bb,
+                normal_end_bb,
+            );
         } else if matches!(
             src_loop,
             SourceLoop::Range {
@@ -18485,32 +18674,11 @@ impl<'m> FnBuilder<'m> {
                     cur = source.as_ref();
                 }
                 TypedExprKind::Traversal(TypedTraversal::StepBy { source, step }) => {
-                    let step_ty = self.module.lower_ty(&step.ty);
-                    let raw_step = self.lower_expr(step).expect("step_by step");
-                    let step_i64 = self.emit_as_i64(raw_step, step_ty);
-                    let zero = self.new_local(IrType::I64);
-                    self.emit(IrInst::ConstI64 { dst: zero, val: 0 });
-                    let bad = self.new_local(IrType::Bool);
-                    self.emit(IrInst::BinOp {
-                        dst: bad,
-                        op: IrBinOp::Le,
-                        operand_ty: IrType::I64,
-                        lhs: step_i64,
-                        rhs: zero,
-                    });
-                    let trap_bb = self.new_block();
-                    let ok_bb = self.new_block();
-                    self.terminate(Terminator::Branch {
-                        cond: bad,
-                        then_bb: trap_bb,
-                        else_bb: ok_bb,
-                    });
-                    self.cur_bb = trap_bb;
-                    self.terminate_trap("step_by step must be positive");
-                    self.cur_bb = ok_bb;
-                    let rem = self.new_local(IrType::I64);
-                    self.emit(IrInst::ConstI64 { dst: rem, val: 0 });
-                    owned_stages.push((OwnedFusedStage::StepBy, StageState::StepBy(step_i64, rem)));
+                    let step_u =
+                        self.emit_step_by_nonzero_check(step, "step_by step must be positive", None);
+                    let rem = self.new_local(IrType::Usize);
+                    self.emit(IrInst::ConstUsize { dst: rem, val: 0 });
+                    owned_stages.push((OwnedFusedStage::StepBy, StageState::StepBy(step_u, rem)));
                     cur = source.as_ref();
                 }
                 _ => {
@@ -19541,14 +19709,14 @@ impl<'m> FnBuilder<'m> {
                     self.terminate(Terminator::Jump { target: next_bb });
                     self.cur_bb = cont_bb;
                 }
-                (OwnedFusedStage::StepBy, StageState::StepBy(step_i64, rem)) => {
-                    let zero = self.new_local(IrType::I64);
-                    self.emit(IrInst::ConstI64 { dst: zero, val: 0 });
+                (OwnedFusedStage::StepBy, StageState::StepBy(step_u, rem)) => {
+                    let zero = self.new_local(IrType::Usize);
+                    self.emit(IrInst::ConstUsize { dst: zero, val: 0 });
                     let emit_now = self.new_local(IrType::Bool);
                     self.emit(IrInst::BinOp {
                         dst: emit_now,
                         op: IrBinOp::Eq,
-                        operand_ty: IrType::I64,
+                        operand_ty: IrType::Usize,
                         lhs: rem,
                         rhs: zero,
                     });
@@ -19560,24 +19728,24 @@ impl<'m> FnBuilder<'m> {
                         else_bb: skip_bb,
                     });
                     self.cur_bb = skip_bb;
-                    let one = self.new_local(IrType::I64);
-                    self.emit(IrInst::ConstI64 { dst: one, val: 1 });
+                    let one = self.new_local(IrType::Usize);
+                    self.emit(IrInst::ConstUsize { dst: one, val: 1 });
                     self.emit(IrInst::BinOp {
                         dst: rem,
                         op: IrBinOp::Sub,
-                        operand_ty: IrType::I64,
+                        operand_ty: IrType::Usize,
                         lhs: rem,
                         rhs: one,
                     });
                     self.terminate(Terminator::Jump { target: next_bb });
                     self.cur_bb = yield_bb;
-                    let one2 = self.new_local(IrType::I64);
-                    self.emit(IrInst::ConstI64 { dst: one2, val: 1 });
+                    let one2 = self.new_local(IrType::Usize);
+                    self.emit(IrInst::ConstUsize { dst: one2, val: 1 });
                     self.emit(IrInst::BinOp {
                         dst: rem,
                         op: IrBinOp::Sub,
-                        operand_ty: IrType::I64,
-                        lhs: step_i64,
+                        operand_ty: IrType::Usize,
+                        lhs: step_u,
                         rhs: one2,
                     });
                 }
@@ -19601,16 +19769,6 @@ impl<'m> FnBuilder<'m> {
         let stop_bb = self.new_block();
         let exit_bb = self.new_block();
 
-        // 1. Initialize top-level per-stage states (also runs `step_by == 0` trap check before loops).
-        let stage_states = self.init_stage_states(stages);
-        let top_frame = [ConsumerFrame {
-            stages,
-            states: &stage_states,
-            stop_bb,
-        }];
-
-        // 2. For a single direct source with no `FlatMap`/`Flatten`, initialize source BEFORE `ToVec`
-        //    so `VecWithCapacity` can pre-size the output Vec to the exact known length.
         let is_direct_single = !matches!(
             &source.kind,
             TypedExprKind::Traversal(
@@ -19624,9 +19782,39 @@ impl<'m> FnBuilder<'m> {
             .iter()
             .any(|s| matches!(s, FusedStage::FlatMap { .. } | FusedStage::Flatten { .. }));
 
+        // Promote innermost `StepBy` on non-reversed finite `Range` (literal or dynamic) to true stride.
+        // Evaluates and checks `step != 0` before remaining stages and before `source`, preserving exact order.
+        let (peeled_step, eff_stages) = if is_direct_single
+            && !reversed
+            && matches!(source.ty, Ty::Range(_))
+            && !matches!(source.kind, TypedExprKind::Traversal(_))
+            && let Some(FusedStage::StepBy { step, span }) = stages.first()
+        {
+            let step_local =
+                self.emit_step_by_nonzero_check(step, "step_by step must be non-zero", Some(*span));
+            (Some(step_local), &stages[1..])
+        } else {
+            (None, stages)
+        };
+
+        // 1. Initialize top-level per-stage states (also runs `step_by == 0` trap check before loops).
+        let stage_states = self.init_stage_states(eff_stages);
+        let top_frame = [ConsumerFrame {
+            stages: eff_stages,
+            states: &stage_states,
+            stop_bb,
+        }];
+
+        // 2. For a single direct source with no `FlatMap`/`Flatten`, initialize source BEFORE `ToVec`
+        //    so `VecWithCapacity` can pre-size the output Vec to the exact known length.
         let pre_init = if is_direct_single {
             let allow_stack_view = !frames_escape_view(&top_frame, &sink);
-            Some(self.init_source_loop(source, allow_stack_view))
+            let mut init = self.init_source_loop(source, allow_stack_view);
+            if let Some(step_local) = peeled_step {
+                debug_assert!(matches!(init.src_loop, SourceLoop::Range { .. }));
+                init.step_local = Some(step_local);
+            }
+            Some(init)
         } else {
             None
         };
@@ -19640,18 +19828,19 @@ impl<'m> FnBuilder<'m> {
         let (sink_acc, sink_res) = match &sink {
             FusedSink::ToVec { elem_ir_ty } => {
                 let out = self.new_local(IrType::VecPtr);
-                let exact_size_known = stages.iter().all(|s| {
-                    matches!(
-                        s,
-                        FusedStage::Map { .. }
-                            | FusedStage::ZipWithIndex { .. }
-                            | FusedStage::Scan { .. }
-                            | FusedStage::Take { .. }
-                            | FusedStage::Drop { .. }
-                    )
-                });
+                let exact_size_known = peeled_step.is_none()
+                    && eff_stages.iter().all(|s| {
+                        matches!(
+                            s,
+                            FusedStage::Map { .. }
+                                | FusedStage::ZipWithIndex { .. }
+                                | FusedStage::Scan { .. }
+                                | FusedStage::Take { .. }
+                                | FusedStage::Drop { .. }
+                        )
+                    });
                 if exact_size_known && let Some(mut cap) = known_src_len {
-                    for (st, state) in stages.iter().zip(stage_states.iter()) {
+                    for (st, state) in eff_stages.iter().zip(stage_states.iter()) {
                         match (st, state) {
                             (FusedStage::Drop { .. }, StageState::DropRem(rem)) => {
                                 let sub = self.new_local(IrType::I64);
