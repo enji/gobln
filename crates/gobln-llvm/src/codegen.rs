@@ -3298,6 +3298,114 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
                 }
                 self.store_local(ir_fn, *dst, &t);
             }
+            IrInst::VecDataPtr { dst, vec, .. } => {
+                let vp = self.load_local(ir_fn, *vec);
+                let dp = self.tmp();
+                let data = self.tmp();
+                let _ = writeln!(self.out, "  {dp} = getelementptr i8, ptr {vp}, i64 32");
+                let _ = writeln!(
+                    self.out,
+                    "  {data} = load ptr, ptr {dp}, align 8, !tbaa {TBAA_VEC_DATA}"
+                );
+                self.store_local(ir_fn, *dst, &data);
+            }
+            IrInst::VecGetUnchecked {
+                dst,
+                data_ptr,
+                index,
+                elem_ty,
+                ..
+            } => {
+                let sw = static_scalar_vec_width(*elem_ty)
+                    .expect("VecGetUnchecked requires static scalar elem_ty");
+                let data = self.load_local(ir_fn, *data_ptr);
+                let idx = self.load_as_i64(ir_fn, *index);
+                let elem_p = self.tmp();
+                let et = sw.llvm_elem_ty();
+                let al = sw.align();
+                let _ = writeln!(
+                    self.out,
+                    "  {elem_p} = getelementptr {et}, ptr {data}, i64 {idx}"
+                );
+                let raw = match sw {
+                    StaticVecScalarWidth::OneByte => {
+                        let v1 = self.tmp();
+                        let v1z = self.tmp();
+                        let _ = writeln!(
+                            self.out,
+                            "  {v1} = load i8, ptr {elem_p}, align {al}, !tbaa {TBAA_VEC_SCALAR_PAYLOAD}"
+                        );
+                        let _ = writeln!(self.out, "  {v1z} = zext i8 {v1} to i64");
+                        v1z
+                    }
+                    StaticVecScalarWidth::FourBytes => {
+                        let v4 = self.tmp();
+                        let v4z = self.tmp();
+                        let _ = writeln!(
+                            self.out,
+                            "  {v4} = load i32, ptr {elem_p}, align {al}, !tbaa {TBAA_VEC_SCALAR_PAYLOAD}"
+                        );
+                        let _ = writeln!(self.out, "  {v4z} = zext i32 {v4} to i64");
+                        v4z
+                    }
+                    StaticVecScalarWidth::EightBytes => {
+                        let v8 = self.tmp();
+                        let _ = writeln!(
+                            self.out,
+                            "  {v8} = load i64, ptr {elem_p}, align {al}, !tbaa {TBAA_VEC_SCALAR_PAYLOAD}"
+                        );
+                        v8
+                    }
+                };
+                let v = self.unpack_from_i64(&raw, *elem_ty);
+                self.store_local(ir_fn, *dst, &v);
+            }
+            IrInst::VecSetUnchecked {
+                dst,
+                vec,
+                data_ptr,
+                index,
+                val,
+                elem_ty,
+                ..
+            } => {
+                let sw = static_scalar_vec_width(*elem_ty)
+                    .expect("VecSetUnchecked requires static scalar elem_ty");
+                let vp = self.load_local(ir_fn, *vec);
+                let data = self.load_local(ir_fn, *data_ptr);
+                let idx = self.load_as_i64(ir_fn, *index);
+                let vv = self.load_local(ir_fn, *val);
+                let p = self.pack_to_i64(&vv, *elem_ty);
+                let ep = self.tmp();
+                let et = sw.llvm_elem_ty();
+                let al = sw.align();
+                let _ = writeln!(self.out, "  {ep} = getelementptr {et}, ptr {data}, i64 {idx}");
+                match sw {
+                    StaticVecScalarWidth::OneByte => {
+                        let p8 = self.tmp();
+                        let _ = writeln!(self.out, "  {p8} = trunc i64 {p} to i8");
+                        let _ = writeln!(
+                            self.out,
+                            "  store i8 {p8}, ptr {ep}, align {al}, !tbaa {TBAA_VEC_SCALAR_PAYLOAD}"
+                        );
+                    }
+                    StaticVecScalarWidth::FourBytes => {
+                        let p32 = self.tmp();
+                        let _ = writeln!(self.out, "  {p32} = trunc i64 {p} to i32");
+                        let _ = writeln!(
+                            self.out,
+                            "  store i32 {p32}, ptr {ep}, align {al}, !tbaa {TBAA_VEC_SCALAR_PAYLOAD}"
+                        );
+                    }
+                    StaticVecScalarWidth::EightBytes => {
+                        let _ = writeln!(
+                            self.out,
+                            "  store i64 {p}, ptr {ep}, align {al}, !tbaa {TBAA_VEC_SCALAR_PAYLOAD}"
+                        );
+                    }
+                }
+                self.store_local(ir_fn, *dst, &vp);
+            }
             IrInst::VecSetFields {
                 dst,
                 vec,

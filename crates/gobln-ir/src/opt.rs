@@ -2708,3 +2708,1480 @@ fn always_mutates_when_vec_nonempty(
     }
     hit_mut
 }
+
+// ============================================================================
+// Scalar Vec Inner-Loop Versioning (`version_scalar_vec_loops`)
+// ============================================================================
+
+struct CfgInfo {
+    id_to_idx: HashMap<BlockId, usize>,
+    succs: Vec<Vec<usize>>,
+    preds: Vec<Vec<usize>>,
+    reachable: Vec<bool>,
+    dom: Vec<HashSet<usize>>,
+    loops_by_header: HashMap<usize, HashSet<usize>>,
+}
+
+fn compute_cfg_and_natural_loops(func: &IrFunction) -> CfgInfo {
+    let n_blocks = func.blocks.len();
+    let id_to_idx: HashMap<BlockId, usize> = func
+        .blocks
+        .iter()
+        .enumerate()
+        .map(|(i, b)| (b.id, i))
+        .collect();
+    let mut succs: Vec<Vec<usize>> = vec![Vec::new(); n_blocks];
+    let mut preds: Vec<Vec<usize>> = vec![Vec::new(); n_blocks];
+    for (i, bb) in func.blocks.iter().enumerate() {
+        for s in term_successors(&bb.term) {
+            if let Some(&si) = id_to_idx.get(&s) {
+                if !succs[i].contains(&si) {
+                    succs[i].push(si);
+                }
+                if !preds[si].contains(&i) {
+                    preds[si].push(i);
+                }
+            }
+        }
+    }
+    let mut reachable = vec![false; n_blocks];
+    if n_blocks > 0 {
+        let mut stack = vec![0usize];
+        reachable[0] = true;
+        while let Some(u) = stack.pop() {
+            for &v in &succs[u] {
+                if !reachable[v] {
+                    reachable[v] = true;
+                    stack.push(v);
+                }
+            }
+        }
+    }
+    let all_reach: HashSet<usize> = (0..n_blocks).filter(|&i| reachable[i]).collect();
+    let mut dom: Vec<HashSet<usize>> = (0..n_blocks)
+        .map(|i| {
+            if i == 0 {
+                HashSet::from([0])
+            } else if reachable[i] {
+                all_reach.clone()
+            } else {
+                HashSet::new()
+            }
+        })
+        .collect();
+    let mut dom_changed = true;
+    while dom_changed {
+        dom_changed = false;
+        for b in 1..n_blocks {
+            if !reachable[b] {
+                continue;
+            }
+            let r_preds: Vec<usize> = preds[b].iter().copied().filter(|&p| reachable[p]).collect();
+            if r_preds.is_empty() {
+                continue;
+            }
+            let mut new_d = dom[r_preds[0]].clone();
+            for &p in &r_preds[1..] {
+                new_d.retain(|x| dom[p].contains(x));
+            }
+            new_d.insert(b);
+            if new_d != dom[b] {
+                dom[b] = new_d;
+                dom_changed = true;
+            }
+        }
+    }
+    let mut loops_by_header: HashMap<usize, HashSet<usize>> = HashMap::new();
+    for u in 0..n_blocks {
+        if !reachable[u] {
+            continue;
+        }
+        for &h in &succs[u] {
+            if dom[u].contains(&h) {
+                let entry = loops_by_header.entry(h).or_default();
+                entry.insert(h);
+                let mut work = Vec::new();
+                if entry.insert(u) {
+                    work.push(u);
+                }
+                while let Some(cur) = work.pop() {
+                    for &p in &preds[cur] {
+                        if reachable[p] && entry.insert(p) {
+                            work.push(p);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    CfgInfo {
+        id_to_idx,
+        succs,
+        preds,
+        reachable,
+        dom,
+        loops_by_header,
+    }
+}
+
+#[derive(Debug, Clone)]
+struct ScalarVecFamily {
+    locals: HashSet<LocalId>,
+    root_v: LocalId,
+    elem_ty: IrType,
+    is_mutated: bool,
+    access_indices: Vec<LocalId>,
+}
+
+#[derive(Debug, Clone)]
+enum LoopIvShape {
+    /// Header `h` tests `iv < bound` / `iv <= bound` (unsigned or signed).
+    PreTested {
+        iv: LocalId,
+        iv_ty: IrType,
+        bound: LocalId,
+        inclusive: bool,
+        signed: bool,
+    },
+    /// Preheader `pre` already branched `start <=u limit` into `h`; latch exits when `(limit - iv) <u step`.
+    PostTestedStepBy {
+        iv: LocalId,
+        iv_ty: IrType,
+        limit: LocalId,
+        step: LocalId,
+        sub_is_i64: bool,
+    },
+}
+
+#[derive(Debug, Clone)]
+enum IndexRangeForm {
+    /// `idx == iv` -> `[start, last]`
+    Direct,
+    /// `idx == iv + c` (`c > 0`, constant) -> `[start + c, last + c]`
+    AddConst(u64),
+    /// `idx == base - iv` (`base` loop-invariant, unsigned) -> `[base - last, base - start]`
+    SubFromInv(LocalId),
+}
+
+fn is_inst_allowed_in_versioned_loop(inst: &IrInst) -> bool {
+    match inst {
+        IrInst::ConstI32 { .. }
+        | IrInst::ConstI64 { .. }
+        | IrInst::ConstU8 { .. }
+        | IrInst::ConstU16 { .. }
+        | IrInst::ConstU32 { .. }
+        | IrInst::ConstU64 { .. }
+        | IrInst::ConstUsize { .. }
+        | IrInst::ConstF32 { .. }
+        | IrInst::ConstF64 { .. }
+        | IrInst::ConstBool { .. }
+        | IrInst::Copy { .. }
+        | IrInst::Bitcast { .. }
+        | IrInst::Widen { .. }
+        | IrInst::NarrowCast { .. }
+        | IrInst::SaturatingSub { .. }
+        | IrInst::BinOp { .. }
+        | IrInst::UnOp { .. }
+        | IrInst::BitUnary { .. }
+        | IrInst::IntCast { .. }
+        | IrInst::VecLen { .. } => true,
+        IrInst::VecGetRaw { elem_ty, .. } | IrInst::VecSet { elem_ty, .. } => {
+            elem_ty.is_static_scalar_vec_elem()
+        }
+        _ => false,
+    }
+}
+
+fn def_dominates_block(
+    func: &IrFunction,
+    dom: &[HashSet<usize>],
+    target_bi: usize,
+    local: LocalId,
+) -> bool {
+    if func.params.iter().any(|(l, _, _)| *l == local) {
+        return true;
+    }
+    dom[target_bi].iter().any(|&bi| {
+        func.blocks[bi]
+            .insts
+            .iter()
+            .any(|i| inst_defs(i).contains(&local))
+    })
+}
+
+fn is_distinct_fresh_vec_alloc(
+    func: &IrFunction,
+    dom: &[HashSet<usize>],
+    pre_idx: usize,
+    a: LocalId,
+    b: LocalId,
+) -> bool {
+    let find_fresh_def = |target: LocalId| -> Option<(usize, usize)> {
+        let mut cur = target;
+        let mut steps = 0;
+        while steps < 8 {
+            steps += 1;
+            let mut defs = Vec::new();
+            for (bi, bb) in func.blocks.iter().enumerate() {
+                for (ii, inst) in bb.insts.iter().enumerate() {
+                    if inst_defs(inst).contains(&cur) {
+                        defs.push((bi, ii, inst));
+                    }
+                }
+            }
+            if defs.len() != 1 {
+                return None;
+            }
+            let (bi, ii, inst) = defs[0];
+            if !dom[pre_idx].contains(&bi) {
+                return None;
+            }
+            match *inst {
+                IrInst::Copy { src, .. }
+                | IrInst::VecPush { vec: src, .. }
+                | IrInst::VecSet { vec: src, .. } => {
+                    // Only trace pure Copy chains safely; Push/Set could return existing alias if shared.
+                    if !matches!(inst, IrInst::Copy { .. }) {
+                        return None;
+                    }
+                    cur = src;
+                }
+                IrInst::VecNew { .. }
+                | IrInst::VecWithCapacity { .. }
+                | IrInst::VecFromElems { .. }
+                | IrInst::VecFromInlineArray { .. } => return Some((bi, ii)),
+                _ => return None,
+            }
+        }
+        None
+    };
+    matches!((find_fresh_def(a), find_fresh_def(b)), (Some(da), Some(db)) if da != db)
+}
+
+fn analyze_loop_iv(
+    func: &IrFunction,
+    cfg: &CfgInfo,
+    pre_idx: usize,
+    pre_is_step_by_branch: bool,
+    h: usize,
+    loop_set: &HashSet<usize>,
+) -> Option<LoopIvShape> {
+    // Collect defs inside loop_set per local.
+    let mut loop_defs: HashMap<LocalId, Vec<(usize, usize)>> = HashMap::new();
+    for &bi in loop_set {
+        for (ii, inst) in func.blocks[bi].insts.iter().enumerate() {
+            for d in inst_defs(inst) {
+                loop_defs.entry(d).or_default().push((bi, ii));
+            }
+        }
+    }
+
+    // Track constants inside loop_set and dominating pre_idx.
+    let mut const_u64: HashMap<LocalId, u64> = HashMap::new();
+    for (bi, bb) in func.blocks.iter().enumerate() {
+        if !cfg.dom[pre_idx].contains(&bi) && !loop_set.contains(&bi) {
+            continue;
+        }
+        for inst in &bb.insts {
+            if let Some((d, cv)) = ConstVal::from_inst(inst) {
+                let u = match cv {
+                    ConstVal::Usize(v) | ConstVal::U64(v) => Some(v),
+                    ConstVal::U32(v) => Some(v as u64),
+                    ConstVal::I64(v) if v >= 0 => Some(v as u64),
+                    ConstVal::I32(v) if v >= 0 => Some(v as u64),
+                    _ => None,
+                };
+                if let Some(val) = u {
+                    const_u64.insert(d, val);
+                } else {
+                    const_u64.remove(&d);
+                }
+            }
+        }
+    }
+
+    // Shape B: Post-tested `step_by` loop (e.g., `sieve::bb26`).
+    if pre_is_step_by_branch {
+        // pre_idx ends in Branch { cond, then_bb: h, else_bb: exit }.
+        let pre_cond = match func.blocks[pre_idx].term {
+            Terminator::Branch { cond, .. } => cond,
+            _ => return None,
+        };
+        let (iv, limit) = func.blocks[pre_idx]
+            .insts
+            .iter()
+            .rev()
+            .find_map(|i| match *i {
+                IrInst::BinOp {
+                    dst,
+                    op: IrBinOp::Ule,
+                    operand_ty: ty,
+                    lhs,
+                    rhs,
+                } if dst == pre_cond && matches!(ty, IrType::Usize | IrType::U64) => {
+                    Some((lhs, rhs))
+                }
+                _ => None,
+            })?;
+        let iv_ty = *func.locals.get(iv.0 as usize)?;
+        if !matches!(iv_ty, IrType::Usize | IrType::U64) {
+            return None;
+        }
+        if !def_dominates_block(func, &cfg.dom, pre_idx, limit) {
+            return None;
+        }
+        // Require a single backedge block into `h` and `h` exiting when `(limit - iv) <u step`.
+        let back_preds: Vec<usize> = cfg.preds[h]
+            .iter()
+            .copied()
+            .filter(|p| loop_set.contains(p))
+            .collect();
+        if back_preds.len() != 1 {
+            return None;
+        }
+        let latch = back_preds[0];
+        let (exit_cond, then_bb, else_bb) = match func.blocks[h].term {
+            Terminator::Branch {
+                cond,
+                then_bb,
+                else_bb,
+            } => (cond, then_bb, else_bb),
+            _ => return None,
+        };
+        let ti = *cfg.id_to_idx.get(&then_bb)?;
+        let ei = *cfg.id_to_idx.get(&else_bb)?;
+        if loop_set.contains(&ti) || ei != latch {
+            return None;
+        }
+        // Find `exit_cond = (diff <u step)`.
+        let (diff, step) = func.blocks[h]
+            .insts
+            .iter()
+            .rev()
+            .find_map(|i| match *i {
+                IrInst::BinOp {
+                    dst,
+                    op: IrBinOp::Ult,
+                    operand_ty: ty,
+                    lhs,
+                    rhs,
+                } if dst == exit_cond && matches!(ty, IrType::Usize | IrType::U64) => {
+                    Some((lhs, rhs))
+                }
+                _ => None,
+            })?;
+        if !def_dominates_block(func, &cfg.dom, pre_idx, step) || loop_defs.contains_key(&step) {
+            return None;
+        }
+        if loop_defs.contains_key(&limit) {
+            return None;
+        }
+        // Verify `diff` is `limit - iv` (either direct Usize/U64 Sub or I64 Sub with IntCasts).
+        let unwrap_cast = |mut l: LocalId| -> (LocalId, bool) {
+            let mut saw_i64 = false;
+            for _ in 0..4 {
+                if l == iv {
+                    break;
+                }
+                if let Some(defs) = loop_defs.get(&l)
+                    && defs.len() == 1
+                {
+                    let (bi, ii) = defs[0];
+                    match func.blocks[bi].insts[ii] {
+                        IrInst::IntCast {
+                            src,
+                            from_ty,
+                            to_ty,
+                            ..
+                        } if matches!(
+                            (from_ty, to_ty),
+                            (IrType::I64, IrType::Usize | IrType::U64)
+                                | (IrType::Usize | IrType::U64, IrType::I64)
+                        ) =>
+                        {
+                            saw_i64 = true;
+                            l = src;
+                            continue;
+                        }
+                        IrInst::Copy { src, .. } => {
+                            l = src;
+                            continue;
+                        }
+                        _ => {}
+                    }
+                }
+                break;
+            }
+            (l, saw_i64)
+        };
+        let (diff_core, saw_i64_outer) = unwrap_cast(diff);
+        let sub_defs = loop_defs.get(&diff_core)?;
+        if sub_defs.len() != 1 {
+            return None;
+        }
+        let (sbi, sii) = sub_defs[0];
+        let (sub_ty, sub_lhs, sub_rhs) = match func.blocks[sbi].insts[sii] {
+            IrInst::BinOp {
+                op: IrBinOp::Sub,
+                operand_ty,
+                lhs,
+                rhs,
+                ..
+            } => (operand_ty, lhs, rhs),
+            _ => return None,
+        };
+        let sub_is_i64 = sub_ty == IrType::I64 || saw_i64_outer;
+        if !matches!(sub_ty, IrType::Usize | IrType::U64 | IrType::I64) {
+            return None;
+        }
+        let (lhs_root, _) = unwrap_cast(sub_lhs);
+        let (rhs_root, _) = unwrap_cast(sub_rhs);
+        if lhs_root != limit || rhs_root != iv {
+            return None;
+        }
+        // Verify `iv` is ONLY defined once in loop (inside `latch`) as `iv + step`.
+        let iv_defs = loop_defs.get(&iv)?;
+        if iv_defs.len() != 1 || iv_defs[0].0 != latch {
+            return None;
+        }
+        let (iv_bi, iv_ii) = iv_defs[0];
+        let (add_core, _) = match func.blocks[iv_bi].insts[iv_ii] {
+            IrInst::IntCast {
+                src,
+                from_ty: IrType::I64,
+                to_ty,
+                ..
+            } if to_ty == iv_ty => (src, true),
+            _ => (iv, false),
+        };
+        let add_inst = if add_core == iv {
+            &func.blocks[iv_bi].insts[iv_ii]
+        } else {
+            let ad = loop_defs.get(&add_core)?;
+            if ad.len() != 1 {
+                return None;
+            }
+            &func.blocks[ad[0].0].insts[ad[0].1]
+        };
+        let (add_lhs, add_rhs) = match *add_inst {
+            IrInst::BinOp {
+                op: IrBinOp::Add,
+                lhs,
+                rhs,
+                ..
+            } => (lhs, rhs),
+            _ => return None,
+        };
+        let (al_root, _) = unwrap_cast(add_lhs);
+        let (ar_root, _) = unwrap_cast(add_rhs);
+        if !((al_root == iv && ar_root == step) || (al_root == step && ar_root == iv)) {
+            return None;
+        }
+        // Ensure `iv` is NOT modified in preheader after condition check.
+        if !def_dominates_block(func, &cfg.dom, pre_idx, iv) {
+            return None;
+        }
+        return Some(LoopIvShape::PostTestedStepBy {
+            iv,
+            iv_ty,
+            limit,
+            step,
+            sub_is_i64,
+        });
+    }
+
+    // Shape A: Pre-tested header loop (`iv < bound` or `iv <= bound`).
+    let (cond, then_bb, else_bb) = match func.blocks[h].term {
+        Terminator::Branch {
+            cond,
+            then_bb,
+            else_bb,
+        } => (cond, then_bb, else_bb),
+        _ => return None,
+    };
+    let ti = *cfg.id_to_idx.get(&then_bb)?;
+    let ei = *cfg.id_to_idx.get(&else_bb)?;
+    if !loop_set.contains(&ti) || loop_set.contains(&ei) {
+        return None;
+    }
+    let (op, operand_ty, iv, bound) = func.blocks[h]
+        .insts
+        .iter()
+        .rev()
+        .find_map(|i| match *i {
+            IrInst::BinOp {
+                dst,
+                op,
+                operand_ty,
+                lhs,
+                rhs,
+            } if dst == cond => Some((op, operand_ty, lhs, rhs)),
+            _ => None,
+        })?;
+    let (inclusive, signed) = match (op, operand_ty) {
+        (IrBinOp::Ult, IrType::Usize | IrType::U64 | IrType::U32) => (false, false),
+        (IrBinOp::Ule, IrType::Usize | IrType::U64 | IrType::U32) => (true, false),
+        (IrBinOp::Lt, IrType::I32 | IrType::I64) => (false, true),
+        (IrBinOp::Le, IrType::I32 | IrType::I64) => (true, true),
+        _ => return None,
+    };
+    if !def_dominates_block(func, &cfg.dom, pre_idx, iv)
+        || !def_dominates_block(func, &cfg.dom, pre_idx, bound)
+        || loop_defs.contains_key(&bound)
+    {
+        return None;
+    }
+    // Require `iv` to be incremented by constant `+1` once per iteration along EVERY backedge to `h`.
+    let iv_defs = loop_defs.get(&iv)?;
+    if iv_defs.len() != 1 {
+        return None;
+    }
+    let (def_bi, def_ii) = iv_defs[0];
+    let back_preds: Vec<usize> = cfg.preds[h]
+        .iter()
+        .copied()
+        .filter(|p| loop_set.contains(p))
+        .collect();
+    if back_preds.is_empty() {
+        return None;
+    }
+    // Ensure `def_bi` dominates every backedge and cannot be reached after `def_bi` before `h` without looping.
+    // Simplest sound check: `def_bi` is the unique backedge block OR strictly on every path from `ti` to `back_preds`.
+    if back_preds.len() == 1 && back_preds[0] == def_bi {
+        // OK (standard fused Range loop!)
+    } else if !back_preds.iter().all(|&bp| cfg.dom[bp].contains(&def_bi)) {
+        return None;
+    }
+    let (add_op, add_lhs, add_rhs) = match func.blocks[def_bi].insts[def_ii] {
+        IrInst::BinOp {
+            op, lhs, rhs, ..
+        } => (op, lhs, rhs),
+        _ => return None,
+    };
+    if add_op != IrBinOp::Add {
+        return None;
+    }
+    let is_plus_one = (add_lhs == iv && const_u64.get(&add_rhs) == Some(&1))
+        || (add_rhs == iv && const_u64.get(&add_lhs) == Some(&1));
+    if !is_plus_one {
+        return None;
+    }
+    // For inclusive `iv <= bound` (e.g., `sieve::bb13`), allow an early-exit branch `iv == bound -> exit`
+    // after the body (before `def_bi`) — already safe because `iv` is bounded by `bound` on entry to body!
+    Some(LoopIvShape::PreTested {
+        iv,
+        iv_ty: operand_ty,
+        bound,
+        inclusive,
+        signed,
+    })
+}
+
+fn classify_index_expr(
+    func: &IrFunction,
+    dom_pre: &HashSet<usize>,
+    loop_set: &HashSet<usize>,
+    iv: LocalId,
+    idx: LocalId,
+) -> Option<IndexRangeForm> {
+    let mut loop_defs: HashMap<LocalId, Vec<(usize, usize)>> = HashMap::new();
+    let mut const_u64: HashMap<LocalId, u64> = HashMap::new();
+    for (bi, bb) in func.blocks.iter().enumerate() {
+        if !dom_pre.contains(&bi) && !loop_set.contains(&bi) {
+            continue;
+        }
+        for (ii, inst) in bb.insts.iter().enumerate() {
+            if loop_set.contains(&bi) {
+                for d in inst_defs(inst) {
+                    loop_defs.entry(d).or_default().push((bi, ii));
+                }
+            }
+            if let Some((d, cv)) = ConstVal::from_inst(inst) {
+                let u = match cv {
+                    ConstVal::Usize(v) | ConstVal::U64(v) => Some(v),
+                    ConstVal::U32(v) => Some(v as u64),
+                    ConstVal::I64(v) if v >= 0 => Some(v as u64),
+                    ConstVal::I32(v) if v >= 0 => Some(v as u64),
+                    _ => None,
+                };
+                if let Some(val) = u {
+                    const_u64.insert(d, val);
+                } else {
+                    const_u64.remove(&d);
+                }
+            }
+        }
+    }
+
+    let unwrap_copy = |mut l: LocalId| -> LocalId {
+        for _ in 0..8 {
+            if let Some(defs) = loop_defs.get(&l)
+                && defs.len() == 1
+                && let IrInst::Copy { src, .. } = func.blocks[defs[0].0].insts[defs[0].1]
+            {
+                l = src;
+                continue;
+            }
+            break;
+        }
+        l
+    };
+
+    let core = unwrap_copy(idx);
+    if core == iv {
+        return Some(IndexRangeForm::Direct);
+    }
+    let defs = loop_defs.get(&core)?;
+    if defs.len() != 1 {
+        return None;
+    }
+    let (bi, ii) = defs[0];
+    match func.blocks[bi].insts[ii] {
+        IrInst::BinOp {
+            op: IrBinOp::Add,
+            operand_ty,
+            lhs,
+            rhs,
+            ..
+        } if matches!(operand_ty, IrType::Usize | IrType::U64 | IrType::U32) => {
+            if unwrap_copy(lhs) == iv
+                && let Some(&c) = const_u64.get(&rhs)
+            {
+                return Some(IndexRangeForm::AddConst(c));
+            }
+            if unwrap_copy(rhs) == iv
+                && let Some(&c) = const_u64.get(&lhs)
+            {
+                return Some(IndexRangeForm::AddConst(c));
+            }
+            None
+        }
+        IrInst::BinOp {
+            op: IrBinOp::Sub,
+            operand_ty,
+            lhs,
+            rhs,
+            ..
+        } if matches!(operand_ty, IrType::Usize | IrType::U64)
+            && unwrap_copy(rhs) == iv
+            && !loop_defs.contains_key(&lhs)
+            && (func.params.iter().any(|(l, _, _)| *l == lhs)
+                || dom_pre.iter().any(|&bi| {
+                    func.blocks[bi]
+                        .insts
+                        .iter()
+                        .any(|i| inst_defs(i).contains(&lhs))
+                })) =>
+        {
+            Some(IndexRangeForm::SubFromInv(lhs))
+        }
+        _ => None,
+    }
+}
+
+/// Pre-RC inner scalar-`Vec` loop versioning pass:
+///
+/// For each eligible inner leaf natural loop whose `Vec` accesses are all static non-RC scalars:
+/// - Emits a short-circuiting preheader guard checking (all bounds in 64-bit unsigned `u64`!):
+///   1. Loop is non-empty (and signed lower bound `start >= 0` when `iv` is signed),
+///   2. `rc == 1` (`RcIsUnique`) for every mutated `Vec` family `M`,
+///   3. `M != R` pointer-inequality for every mutated family `M` and every other family `R`
+///      (unless statically proven distinct fresh allocations),
+///   4. Overflow-free `max_idx_u64 < len_u64` for every family (preventing Wasm `i32.wrap_i64`
+///      wraparound and excluding `len == 0` / `data_ptr == NULL`).
+/// - On guard pass, enters a `fast_pre` block that loads `data_ptr` once per family (`VecDataPtr`)
+///   and runs a cloned fast loop using `VecGetUnchecked`/`VecSetUnchecked`.
+/// - On guard fail, jumps directly to the unmodified original slow loop (preserving exact CoW,
+///   `rc != 1`, Native no-op, and Wasm OOB trap semantics).
+pub fn version_scalar_vec_loops(module: &mut IrModule) {
+    for func in &mut module.functions {
+        let has_candidate = func.blocks.iter().any(|bb| {
+            bb.insts.iter().any(|i| match i {
+                IrInst::VecGetRaw { elem_ty, .. } | IrInst::VecSet { elem_ty, .. } => {
+                    elem_ty.is_static_scalar_vec_elem()
+                }
+                _ => false,
+            })
+        });
+        if !has_candidate {
+            continue;
+        }
+
+        let mut processed_headers: HashSet<BlockId> = HashSet::new();
+        loop {
+            let cfg = compute_cfg_and_natural_loops(func);
+            let all_headers: HashSet<usize> = cfg.loops_by_header.keys().copied().collect();
+
+            // Select inner leaf loops only, sorted deterministically by BlockId.
+            let mut candidates: Vec<(usize, HashSet<usize>)> = cfg
+                .loops_by_header
+                .iter()
+                .filter(|&(&h, body)| {
+                    !processed_headers.contains(&func.blocks[h].id)
+                        && !all_headers.iter().any(|&h2| h2 != h && body.contains(&h2))
+                })
+                .map(|(&h, body)| (h, body.clone()))
+                .collect();
+            candidates.sort_by_key(|(h, _)| func.blocks[*h].id.0);
+
+            let mut did_version = false;
+            for (h, loop_set) in candidates {
+                let h_id = func.blocks[h].id;
+                // Bound code bloat.
+                let total_insts: usize = loop_set.iter().map(|&bi| func.blocks[bi].insts.len()).sum();
+                if loop_set.len() > 16 || total_insts > 128 {
+                    continue;
+                }
+                // Require single outside predecessor.
+                let outside_preds: Vec<usize> = cfg.preds[h]
+                    .iter()
+                    .copied()
+                    .filter(|p| cfg.reachable[*p] && !loop_set.contains(p))
+                    .collect();
+                if outside_preds.len() != 1 {
+                    continue;
+                }
+                let pre_idx = outside_preds[0];
+                let pre_is_step_by_branch = match func.blocks[pre_idx].term {
+                    Terminator::Jump { target } if target == h_id => false,
+                    Terminator::Branch {
+                        then_bb, else_bb, ..
+                    } if then_bb == h_id && else_bb != h_id => true,
+                    _ => continue,
+                };
+
+                // Require all instructions inside `loop_set` to be safe/pure/static-scalar Vec ops.
+                let mut has_vec_op = false;
+                let mut loop_ok = true;
+                for &bi in &loop_set {
+                    for inst in &func.blocks[bi].insts {
+                        if !is_inst_allowed_in_versioned_loop(inst) {
+                            loop_ok = false;
+                            break;
+                        }
+                        if matches!(inst, IrInst::VecGetRaw { .. } | IrInst::VecSet { .. }) {
+                            has_vec_op = true;
+                        }
+                    }
+                    if !loop_ok {
+                        break;
+                    }
+                    if matches!(
+                        func.blocks[bi].term,
+                        Terminator::Return { .. } | Terminator::ReturnMulti { .. }
+                    ) {
+                        loop_ok = false;
+                        break;
+                    }
+                }
+                if !loop_ok || !has_vec_op {
+                    continue;
+                }
+
+                // Analyze induction variable and bounds.
+                let Some(iv_shape) =
+                    analyze_loop_iv(func, &cfg, pre_idx, pre_is_step_by_branch, h, &loop_set)
+                else {
+                    continue;
+                };
+                let iv = match iv_shape {
+                    LoopIvShape::PreTested { iv, .. }
+                    | LoopIvShape::PostTestedStepBy { iv, .. } => iv,
+                };
+
+                // Build closed Vec families inside `loop_set`.
+                let mut vec_locals_seed: Vec<LocalId> = Vec::new();
+                for &bi in &loop_set {
+                    for inst in &func.blocks[bi].insts {
+                        match *inst {
+                            IrInst::VecGetRaw { vec, .. } => {
+                                if !vec_locals_seed.contains(&vec) {
+                                    vec_locals_seed.push(vec);
+                                }
+                            }
+                            IrInst::VecSet { dst, vec, .. } => {
+                                if !vec_locals_seed.contains(&vec) {
+                                    vec_locals_seed.push(vec);
+                                }
+                                if !vec_locals_seed.contains(&dst) {
+                                    vec_locals_seed.push(dst);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                let mut assigned: HashSet<LocalId> = HashSet::new();
+                let mut families: Vec<ScalarVecFamily> = Vec::new();
+                let mut families_ok = true;
+                for seed in vec_locals_seed {
+                    if assigned.contains(&seed) {
+                        continue;
+                    }
+                    let mut fam: HashSet<LocalId> = HashSet::from([seed]);
+                    let mut grow = true;
+                    while grow {
+                        grow = false;
+                        for &bi in &loop_set {
+                            for inst in &func.blocks[bi].insts {
+                                match *inst {
+                                    IrInst::Copy { dst, src }
+                                    | IrInst::VecSet { dst, vec: src, .. } => {
+                                        if fam.contains(&dst) || fam.contains(&src) {
+                                            grow |= fam.insert(dst);
+                                            grow |= fam.insert(src);
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                    }
+                    if fam.iter().any(|l| {
+                        func.locals.get(l.0 as usize).copied() != Some(IrType::VecPtr)
+                    }) {
+                        families_ok = false;
+                        break;
+                    }
+                    let mut is_mutated = false;
+                    let mut elem_ty: Option<IrType> = None;
+                    let mut access_indices: Vec<LocalId> = Vec::new();
+                    for &bi in &loop_set {
+                        for inst in &func.blocks[bi].insts {
+                            let defs = inst_defs(inst);
+                            let uses = inst_uses(inst);
+                            let touches = defs.iter().any(|l| fam.contains(l))
+                                || uses.iter().any(|l| fam.contains(l));
+                            if !touches {
+                                continue;
+                            }
+                            match *inst {
+                                IrInst::Copy { dst, src }
+                                    if fam.contains(&dst) && fam.contains(&src) => {}
+                                IrInst::VecGetRaw {
+                                    dst,
+                                    vec,
+                                    index,
+                                    elem_ty: et,
+                                    ..
+                                } if fam.contains(&vec)
+                                    && !fam.contains(&dst)
+                                    && !fam.contains(&index) =>
+                                {
+                                    if elem_ty.is_some() && elem_ty != Some(et) {
+                                        families_ok = false;
+                                        break;
+                                    }
+                                    elem_ty = Some(et);
+                                    access_indices.push(index);
+                                }
+                                IrInst::VecSet {
+                                    dst,
+                                    vec,
+                                    index,
+                                    val,
+                                    elem_ty: et,
+                                    ..
+                                } if fam.contains(&dst)
+                                    && fam.contains(&vec)
+                                    && !fam.contains(&index)
+                                    && !fam.contains(&val) =>
+                                {
+                                    if elem_ty.is_some() && elem_ty != Some(et) {
+                                        families_ok = false;
+                                        break;
+                                    }
+                                    elem_ty = Some(et);
+                                    is_mutated = true;
+                                    access_indices.push(index);
+                                }
+                                IrInst::VecLen { dst, vec }
+                                    if fam.contains(&vec) && !fam.contains(&dst) => {}
+                                _ => {
+                                    families_ok = false;
+                                    break;
+                                }
+                            }
+                        }
+                        if !families_ok {
+                            break;
+                        }
+                        let mut term_uses_fam = false;
+                        let mut tcopy = func.blocks[bi].term.clone();
+                        visit_term_uses_mut(&mut tcopy, |l| {
+                            if fam.contains(l) {
+                                term_uses_fam = true;
+                            }
+                        });
+                        if term_uses_fam {
+                            families_ok = false;
+                            break;
+                        }
+                    }
+                    if !families_ok {
+                        break;
+                    }
+                    // Compute live-in family locals at `h` via backward dataflow inside `loop_set`.
+                    let mut live_in: HashMap<usize, HashSet<LocalId>> =
+                        loop_set.iter().map(|&b| (b, HashSet::new())).collect();
+                    let mut live_changed = true;
+                    while live_changed {
+                        live_changed = false;
+                        for &bi in &loop_set {
+                            let mut cur: HashSet<LocalId> = HashSet::new();
+                            for &si in &cfg.succs[bi] {
+                                if let Some(s_in) = live_in.get(&si) {
+                                    cur.extend(s_in.iter().copied());
+                                }
+                            }
+                            for inst in func.blocks[bi].insts.iter().rev() {
+                                for d in inst_defs(inst) {
+                                    if fam.contains(&d) {
+                                        cur.remove(&d);
+                                    }
+                                }
+                                for u in inst_uses(inst) {
+                                    if fam.contains(&u) {
+                                        cur.insert(u);
+                                    }
+                                }
+                            }
+                            let slot = live_in.get_mut(&bi).unwrap();
+                            if cur != *slot {
+                                *slot = cur;
+                                live_changed = true;
+                            }
+                        }
+                    }
+                    let entry_roots: Vec<LocalId> = live_in[&h].iter().copied().collect();
+                    if entry_roots.len() != 1
+                        || !def_dominates_block(func, &cfg.dom, pre_idx, entry_roots[0])
+                    {
+                        families_ok = false;
+                        break;
+                    }
+                    let Some(et) = elem_ty else {
+                        families_ok = false;
+                        break;
+                    };
+                    assigned.extend(fam.iter().copied());
+                    families.push(ScalarVecFamily {
+                        locals: fam,
+                        root_v: entry_roots[0],
+                        elem_ty: et,
+                        is_mutated,
+                        access_indices,
+                    });
+                }
+                if !families_ok || families.is_empty() || families.len() > 4 {
+                    continue;
+                }
+
+                // Classify every access index for every family.
+                let mut fam_forms: Vec<Vec<IndexRangeForm>> = Vec::with_capacity(families.len());
+                let mut indices_ok = true;
+                for fam in &families {
+                    let mut forms = Vec::with_capacity(fam.access_indices.len());
+                    for &idx in &fam.access_indices {
+                        let Some(form) =
+                            classify_index_expr(func, &cfg.dom[pre_idx], &loop_set, iv, idx)
+                        else {
+                            indices_ok = false;
+                            break;
+                        };
+                        forms.push(form);
+                    }
+                    if !indices_ok {
+                        break;
+                    }
+                    fam_forms.push(forms);
+                }
+                if !indices_ok {
+                    continue;
+                }
+
+                // Helper to allocate locals and emit short-circuiting guard blocks jumping to `h_id` on failure.
+                let next_bid = func.blocks.iter().map(|b| b.id.0).max().unwrap_or(0) + 1;
+                let new_local = |locals: &mut Vec<IrType>, ty: IrType| -> LocalId {
+                    let id = LocalId(locals.len() as u32);
+                    locals.push(ty);
+                    id
+                };
+                let mut guard_blocks: Vec<BasicBlock> = Vec::new();
+                let first_guard_bid = BlockId(next_bid);
+
+                // We reserve guard block IDs sequentially: emit conditions into a single chain where
+                // every check either continues to the next check or branches to `h_id` (slow loop).
+                let mut checks: Vec<(Vec<IrInst>, LocalId)> = Vec::new();
+
+                // 1. Uniqueness check (`rc == 1`) for every mutated family M.
+                for fam in &families {
+                    if fam.is_mutated {
+                        let c = new_local(&mut func.locals, IrType::Bool);
+                        checks.push((
+                            vec![IrInst::RcIsUnique {
+                                dst: c,
+                                ptr: fam.root_v,
+                            }],
+                            c,
+                        ));
+                    }
+                }
+
+                // 2. Generalized alias exclusion (`M != R`) for every mutated family M and every other family R
+                //    unless statically proven distinct fresh allocations.
+                for (i, fm) in families.iter().enumerate() {
+                    if !fm.is_mutated {
+                        continue;
+                    }
+                    for (j, fr) in families.iter().enumerate() {
+                        if i == j {
+                            continue;
+                        }
+                        if is_distinct_fresh_vec_alloc(func, &cfg.dom, pre_idx, fm.root_v, fr.root_v)
+                        {
+                            continue;
+                        }
+                        let c = new_local(&mut func.locals, IrType::Bool);
+                        checks.push((
+                            vec![IrInst::BinOp {
+                                dst: c,
+                                op: IrBinOp::Ne,
+                                operand_ty: IrType::VecPtr,
+                                lhs: fm.root_v,
+                                rhs: fr.root_v,
+                            }],
+                            c,
+                        ));
+                    }
+                }
+
+                // 3. Empty-loop, signed lower-bound (`start >= 0`), and 64-bit unsigned (`u64`) bounds guards.
+                let widen_to_u64 = |insts: &mut Vec<IrInst>,
+                                    locals: &mut Vec<IrType>,
+                                    val: LocalId,
+                                    ty: IrType|
+                 -> LocalId {
+                    if matches!(ty, IrType::Usize | IrType::U64) {
+                        val
+                    } else {
+                        let w = new_local(locals, IrType::Usize);
+                        insts.push(IrInst::IntCast {
+                            dst: w,
+                            src: val,
+                            from_ty: ty,
+                            to_ty: IrType::Usize,
+                        });
+                        w
+                    }
+                };
+
+                let (start_u64, last_u64, mut pre_bound_insts) = match iv_shape {
+                    LoopIvShape::PreTested {
+                        iv: start_l,
+                        iv_ty,
+                        bound,
+                        inclusive,
+                        signed,
+                    } => {
+                        let mut insts = Vec::new();
+                        if signed {
+                            let z = new_local(&mut func.locals, iv_ty);
+                            let non_neg = new_local(&mut func.locals, IrType::Bool);
+                            match iv_ty {
+                                IrType::I32 => insts.push(IrInst::ConstI32 { dst: z, val: 0 }),
+                                IrType::I64 => insts.push(IrInst::ConstI64 { dst: z, val: 0 }),
+                                _ => unreachable!(),
+                            }
+                            insts.push(IrInst::BinOp {
+                                dst: non_neg,
+                                op: IrBinOp::Ge,
+                                operand_ty: iv_ty,
+                                lhs: start_l,
+                                rhs: z,
+                            });
+                            checks.push((std::mem::take(&mut insts), non_neg));
+                            // Also require bound >= 0 (if signed) so `u64` widening never wraps negatives.
+                            let non_neg_b = new_local(&mut func.locals, IrType::Bool);
+                            checks.push((
+                                vec![IrInst::BinOp {
+                                    dst: non_neg_b,
+                                    op: IrBinOp::Ge,
+                                    operand_ty: iv_ty,
+                                    lhs: bound,
+                                    rhs: z,
+                                }],
+                                non_neg_b,
+                            ));
+                        }
+                        let mut s_insts = Vec::new();
+                        let s_u = widen_to_u64(&mut s_insts, &mut func.locals, start_l, iv_ty);
+                        let b_u = widen_to_u64(&mut s_insts, &mut func.locals, bound, iv_ty);
+                        let non_empty = new_local(&mut func.locals, IrType::Bool);
+                        s_insts.push(IrInst::BinOp {
+                            dst: non_empty,
+                            op: if inclusive {
+                                IrBinOp::Ule
+                            } else {
+                                IrBinOp::Ult
+                            },
+                            operand_ty: IrType::Usize,
+                            lhs: s_u,
+                            rhs: b_u,
+                        });
+                        checks.push((s_insts, non_empty));
+
+                        let mut l_insts = Vec::new();
+                        let last = if inclusive {
+                            b_u
+                        } else {
+                            let one = new_local(&mut func.locals, IrType::Usize);
+                            let lm1 = new_local(&mut func.locals, IrType::Usize);
+                            l_insts.push(IrInst::ConstUsize { dst: one, val: 1 });
+                            l_insts.push(IrInst::BinOp {
+                                dst: lm1,
+                                op: IrBinOp::Sub,
+                                operand_ty: IrType::Usize,
+                                lhs: b_u,
+                                rhs: one,
+                            });
+                            lm1
+                        };
+                        (s_u, last, l_insts)
+                    }
+                    LoopIvShape::PostTestedStepBy {
+                        iv: start_l,
+                        iv_ty,
+                        limit,
+                        step,
+                        sub_is_i64,
+                    } => {
+                        let s_u = start_l;
+                        let mut insts = Vec::new();
+                        let z = new_local(&mut func.locals, iv_ty);
+                        let pos_step = new_local(&mut func.locals, IrType::Bool);
+                        insts.push(IrInst::ConstUsize { dst: z, val: 0 });
+                        insts.push(IrInst::BinOp {
+                            dst: pos_step,
+                            op: IrBinOp::Ugt,
+                            operand_ty: IrType::Usize,
+                            lhs: step,
+                            rhs: z,
+                        });
+                        checks.push((insts, pos_step));
+                        if sub_is_i64 {
+                            let max_i64 = new_local(&mut func.locals, IrType::Usize);
+                            let ok_i64 = new_local(&mut func.locals, IrType::Bool);
+                            checks.push((
+                                vec![
+                                    IrInst::ConstUsize {
+                                        dst: max_i64,
+                                        val: i64::MAX as u64,
+                                    },
+                                    IrInst::BinOp {
+                                        dst: ok_i64,
+                                        op: IrBinOp::Ule,
+                                        operand_ty: IrType::Usize,
+                                        lhs: limit,
+                                        rhs: max_i64,
+                                    },
+                                ],
+                                ok_i64,
+                            ));
+                        }
+                        (s_u, limit, Vec::new())
+                    }
+                };
+
+                for (fi, fam) in families.iter().enumerate() {
+                    let len_l = new_local(&mut func.locals, IrType::Usize);
+                    let mut len_insts = std::mem::take(&mut pre_bound_insts);
+                    len_insts.push(IrInst::VecLen {
+                        dst: len_l,
+                        vec: fam.root_v,
+                    });
+                    let mut emitted_len = false;
+                    let mut need_direct = false;
+                    let mut max_add: Option<u64> = None;
+                    let mut sub_bases: Vec<LocalId> = Vec::new();
+                    for form in &fam_forms[fi] {
+                        match *form {
+                            IndexRangeForm::Direct => need_direct = true,
+                            IndexRangeForm::AddConst(c) => {
+                                max_add = Some(max_add.map_or(c, |m| m.max(c)));
+                            }
+                            IndexRangeForm::SubFromInv(b) => {
+                                if !sub_bases.contains(&b) {
+                                    sub_bases.push(b);
+                                }
+                            }
+                        }
+                    }
+                    if need_direct {
+                        let c = new_local(&mut func.locals, IrType::Bool);
+                        let mut ci = if !emitted_len {
+                            emitted_len = true;
+                            std::mem::take(&mut len_insts)
+                        } else {
+                            Vec::new()
+                        };
+                        ci.push(IrInst::BinOp {
+                            dst: c,
+                            op: IrBinOp::Ult,
+                            operand_ty: IrType::Usize,
+                            lhs: last_u64,
+                            rhs: len_l,
+                        });
+                        checks.push((ci, c));
+                    }
+                    if let Some(c_off) = max_add {
+                        let mut ci = if !emitted_len {
+                            emitted_len = true;
+                            std::mem::take(&mut len_insts)
+                        } else {
+                            Vec::new()
+                        };
+                        let cv = new_local(&mut func.locals, IrType::Usize);
+                        let len_gt_c = new_local(&mut func.locals, IrType::Bool);
+                        ci.push(IrInst::ConstUsize {
+                            dst: cv,
+                            val: c_off,
+                        });
+                        ci.push(IrInst::BinOp {
+                            dst: len_gt_c,
+                            op: IrBinOp::Ugt,
+                            operand_ty: IrType::Usize,
+                            lhs: len_l,
+                            rhs: cv,
+                        });
+                        checks.push((ci, len_gt_c));
+
+                        let lim = new_local(&mut func.locals, IrType::Usize);
+                        let ok = new_local(&mut func.locals, IrType::Bool);
+                        checks.push((
+                            vec![
+                                IrInst::BinOp {
+                                    dst: lim,
+                                    op: IrBinOp::Sub,
+                                    operand_ty: IrType::Usize,
+                                    lhs: len_l,
+                                    rhs: cv,
+                                },
+                                IrInst::BinOp {
+                                    dst: ok,
+                                    op: IrBinOp::Ult,
+                                    operand_ty: IrType::Usize,
+                                    lhs: last_u64,
+                                    rhs: lim,
+                                },
+                            ],
+                            ok,
+                        ));
+                    }
+                    for base in sub_bases {
+                        let mut ci = if !emitted_len {
+                            emitted_len = true;
+                            std::mem::take(&mut len_insts)
+                        } else {
+                            Vec::new()
+                        };
+                        let no_underflow = new_local(&mut func.locals, IrType::Bool);
+                        ci.push(IrInst::BinOp {
+                            dst: no_underflow,
+                            op: IrBinOp::Ule,
+                            operand_ty: IrType::Usize,
+                            lhs: last_u64,
+                            rhs: base,
+                        });
+                        checks.push((ci, no_underflow));
+
+                        let diff = new_local(&mut func.locals, IrType::Usize);
+                        let ok = new_local(&mut func.locals, IrType::Bool);
+                        checks.push((
+                            vec![
+                                IrInst::BinOp {
+                                    dst: diff,
+                                    op: IrBinOp::Sub,
+                                    operand_ty: IrType::Usize,
+                                    lhs: base,
+                                    rhs: start_u64,
+                                },
+                                IrInst::BinOp {
+                                    dst: ok,
+                                    op: IrBinOp::Ult,
+                                    operand_ty: IrType::Usize,
+                                    lhs: diff,
+                                    rhs: len_l,
+                                },
+                            ],
+                            ok,
+                        ));
+                    }
+                }
+
+                // Allocate `fast_pre` and cloned loop block IDs deterministically.
+                let fast_pre_bid = BlockId(next_bid + checks.len() as u32);
+                let mut sorted_loop_bis: Vec<usize> = loop_set.iter().copied().collect();
+                sorted_loop_bis.sort_by_key(|&bi| func.blocks[bi].id.0);
+                let mut clone_bid_map: HashMap<BlockId, BlockId> = HashMap::new();
+                let mut clone_cursor = fast_pre_bid.0 + 1;
+                for &bi in &sorted_loop_bis {
+                    let old_bid = func.blocks[bi].id;
+                    clone_bid_map.insert(old_bid, BlockId(clone_cursor));
+                    clone_cursor += 1;
+                }
+                let cloned_h_bid = clone_bid_map[&h_id];
+
+                // Emit the guard chain.
+                let mut guard_cursor = next_bid;
+                let n_checks = checks.len();
+                for (idx, (insts, cond)) in checks.into_iter().enumerate() {
+                    let bid = BlockId(guard_cursor);
+                    guard_cursor += 1;
+                    let next_target = if idx + 1 == n_checks {
+                        fast_pre_bid
+                    } else {
+                        BlockId(guard_cursor)
+                    };
+                    let len = insts.len();
+                    guard_blocks.push(BasicBlock {
+                        id: bid,
+                        insts,
+                        inst_locs: vec![None; len],
+                        term: Terminator::Branch {
+                            cond,
+                            then_bb: next_target,
+                            else_bb: h_id,
+                        },
+                    });
+                }
+
+                // Emit `fast_pre` loading `data_ptr` (non-RC `RawPtr`) once per family.
+                let mut dp_by_local: HashMap<LocalId, LocalId> = HashMap::new();
+                let mut fast_pre_insts = Vec::with_capacity(families.len());
+                for fam in &families {
+                    let dp = new_local(&mut func.locals, IrType::RawPtr);
+                    fast_pre_insts.push(IrInst::VecDataPtr {
+                        dst: dp,
+                        vec: fam.root_v,
+                        elem_ty: fam.elem_ty,
+                    });
+                    for &l in &fam.locals {
+                        dp_by_local.insert(l, dp);
+                    }
+                }
+                let fast_pre_len = fast_pre_insts.len();
+                let fast_pre_bb = BasicBlock {
+                    id: fast_pre_bid,
+                    insts: fast_pre_insts,
+                    inst_locs: vec![None; fast_pre_len],
+                    term: Terminator::Jump {
+                        target: cloned_h_bid,
+                    },
+                };
+
+                // Clone loop blocks, rewriting `VecGetRaw`/`VecSet` to unchecked ops and remapping internal edges.
+                let mut cloned_blocks: Vec<BasicBlock> = Vec::with_capacity(sorted_loop_bis.len());
+                for &bi in &sorted_loop_bis {
+                    let src_bb = &func.blocks[bi];
+                    let new_insts: Vec<IrInst> = src_bb
+                        .insts
+                        .iter()
+                        .map(|inst| match *inst {
+                            IrInst::VecGetRaw {
+                                dst,
+                                vec,
+                                index,
+                                index_ty,
+                                elem_ty,
+                            } => IrInst::VecGetUnchecked {
+                                dst,
+                                vec,
+                                data_ptr: dp_by_local[&vec],
+                                index,
+                                index_ty,
+                                elem_ty,
+                            },
+                            IrInst::VecSet {
+                                dst,
+                                vec,
+                                index,
+                                index_ty,
+                                val,
+                                elem_ty,
+                            } => IrInst::VecSetUnchecked {
+                                dst,
+                                vec,
+                                data_ptr: dp_by_local[&vec],
+                                index,
+                                index_ty,
+                                val,
+                                elem_ty,
+                            },
+                            ref other => other.clone(),
+                        })
+                        .collect();
+                    let new_term = match &src_bb.term {
+                        Terminator::Jump { target } => Terminator::Jump {
+                            target: clone_bid_map.get(target).copied().unwrap_or(*target),
+                        },
+                        Terminator::Branch {
+                            cond,
+                            then_bb,
+                            else_bb,
+                        } => Terminator::Branch {
+                            cond: *cond,
+                            then_bb: clone_bid_map.get(then_bb).copied().unwrap_or(*then_bb),
+                            else_bb: clone_bid_map.get(else_bb).copied().unwrap_or(*else_bb),
+                        },
+                        Terminator::Switch {
+                            scrutinee,
+                            scrutinee_ty,
+                            cases,
+                            default,
+                        } => Terminator::Switch {
+                            scrutinee: *scrutinee,
+                            scrutinee_ty: *scrutinee_ty,
+                            cases: cases
+                                .iter()
+                                .map(|(v, t)| (*v, clone_bid_map.get(t).copied().unwrap_or(*t)))
+                                .collect(),
+                            default: clone_bid_map.get(default).copied().unwrap_or(*default),
+                        },
+                        other => other.clone(),
+                    };
+                    cloned_blocks.push(BasicBlock {
+                        id: clone_bid_map[&src_bb.id],
+                        insts: new_insts,
+                        inst_locs: src_bb.inst_locs.clone(),
+                        term: new_term,
+                    });
+                }
+
+                // Redirect preheader edge to `first_guard_bid`.
+                match &mut func.blocks[pre_idx].term {
+                    Terminator::Jump { target } if *target == h_id => {
+                        *target = first_guard_bid;
+                    }
+                    Terminator::Branch { then_bb, .. } if *then_bb == h_id => {
+                        *then_bb = first_guard_bid;
+                    }
+                    _ => unreachable!(),
+                }
+
+                func.blocks.extend(guard_blocks);
+                func.blocks.push(fast_pre_bb);
+                func.blocks.extend(cloned_blocks);
+
+                processed_headers.insert(h_id);
+                processed_headers.insert(cloned_h_bid);
+                did_version = true;
+                break; // Recompute CFG/doms before considering remaining loops.
+            }
+
+            if !did_version {
+                break;
+            }
+        }
+    }
+}

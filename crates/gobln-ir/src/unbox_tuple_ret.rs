@@ -110,10 +110,13 @@ fn collect_non_call_func_refs(module: &IrModule) -> HashSet<FuncId> {
                     | IrInst::VecFromInlineArray { .. }
                     | IrInst::VecLen { .. }
                     | IrInst::VecGetRaw { .. }
+                    | IrInst::VecDataPtr { .. }
+                    | IrInst::VecGetUnchecked { .. }
                     | IrInst::VecFieldGet { .. }
                     | IrInst::VecGetOpt { .. }
                     | IrInst::VecPush { .. }
                     | IrInst::VecSet { .. }
+                    | IrInst::VecSetUnchecked { .. }
                     | IrInst::VecSetFields { .. }
                     | IrInst::VecPop { .. }
                     | IrInst::VecReverse { .. }

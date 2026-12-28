@@ -413,6 +413,8 @@ pub fn inst_local_effect_flags(inst: &IrInst) -> FnEffectFlags {
         IrInst::Assert { .. } | IrInst::ContractTrap { .. } => t,
 
         // In-place mutations / RC ops
+        IrInst::VecDataPtr { .. } | IrInst::VecGetUnchecked { .. } => FnEffectFlags::empty(),
+        IrInst::VecSetUnchecked { .. } => e,
         IrInst::StructSetInPlace { .. }
         | IrInst::SliceViewSet { .. }
         | IrInst::VecDropElems { .. }
@@ -993,6 +995,40 @@ pub fn visit_inst_locals_mut(inst: &mut IrInst, mut f: impl FnMut(&mut LocalId, 
             f(dst, true);
         }
 
+        IrInst::VecDataPtr {
+            dst,
+            vec,
+            elem_ty: _,
+        } => {
+            f(vec, false);
+            f(dst, true);
+        }
+        IrInst::VecGetUnchecked {
+            dst,
+            vec,
+            data_ptr,
+            index,
+            ..
+        } => {
+            f(vec, false);
+            f(data_ptr, false);
+            f(index, false);
+            f(dst, true);
+        }
+        IrInst::VecSetUnchecked {
+            dst,
+            vec,
+            data_ptr,
+            index,
+            val,
+            ..
+        } => {
+            f(vec, false);
+            f(data_ptr, false);
+            f(index, false);
+            f(val, false);
+            f(dst, true);
+        }
         IrInst::VecSetFields {
             dst,
             vec,

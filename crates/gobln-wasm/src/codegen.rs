@@ -227,6 +227,7 @@ fn may_invalidate_wasm_vec_cache(inst: &IrInst) -> bool {
             | IrInst::AsyncOffloadCall { .. }
             | IrInst::AsyncTimeoutCall { .. }
             | IrInst::VecSet { .. }
+            | IrInst::VecSetUnchecked { .. }
             | IrInst::VecPush { .. }
             | IrInst::VecPop { .. }
             | IrInst::VecReverse { .. }
@@ -5272,7 +5273,8 @@ impl<'a> WasmEmitter<'a> {
                         | IrType::U16
                         | IrType::U32
                         | IrType::Bool
-                        | IrType::EnumScalar(_),
+                        | IrType::EnumScalar(_)
+                        | IrType::VecPtr,
                         IrBinOp::Eq,
                     ) => Instruction::I32Eq,
                     (
@@ -5281,7 +5283,8 @@ impl<'a> WasmEmitter<'a> {
                         | IrType::U16
                         | IrType::U32
                         | IrType::Bool
-                        | IrType::EnumScalar(_),
+                        | IrType::EnumScalar(_)
+                        | IrType::VecPtr,
                         IrBinOp::Ne,
                     ) => Instruction::I32Ne,
                     (IrType::I32, IrBinOp::Lt) => Instruction::I32LtS,
@@ -6824,6 +6827,65 @@ impl<'a> WasmEmitter<'a> {
                     f.instruction(&Instruction::Call(self.rt(RT_VEC_SET64)));
                     f.instruction(&Instruction::LocalSet(d));
                 }
+            }
+            IrInst::VecDataPtr { dst, vec, .. } => {
+                let Some(d) = get(*dst) else {
+                    return;
+                };
+                f.instruction(&Instruction::LocalGet(get(*vec).expect("vec")));
+                f.instruction(&Instruction::I32Load(ma(16, 2)));
+                f.instruction(&Instruction::LocalSet(d));
+            }
+            IrInst::VecGetUnchecked {
+                dst,
+                data_ptr,
+                index,
+                index_ty,
+                elem_ty,
+                ..
+            } => {
+                let Some(d) = get(*dst) else {
+                    return;
+                };
+                let sw = static_scalar_vec_width(*elem_ty)
+                    .expect("VecGetUnchecked requires static scalar elem_ty");
+                f.instruction(&Instruction::LocalGet(get(*data_ptr).expect("data_ptr")));
+                emit_index_as_i32(f, get(*index).expect("idx"), *index_ty);
+                let sh = sw.shift();
+                if sh > 0 {
+                    f.instruction(&Instruction::I32Const(sh as i32));
+                    f.instruction(&Instruction::I32Shl);
+                }
+                f.instruction(&Instruction::I32Add);
+                emit_load(f, *elem_ty, 0);
+                f.instruction(&Instruction::LocalSet(d));
+            }
+            IrInst::VecSetUnchecked {
+                dst,
+                vec,
+                data_ptr,
+                index,
+                index_ty,
+                val,
+                elem_ty,
+            } => {
+                let Some(d) = get(*dst) else {
+                    return;
+                };
+                let sw = static_scalar_vec_width(*elem_ty)
+                    .expect("VecSetUnchecked requires static scalar elem_ty");
+                f.instruction(&Instruction::LocalGet(get(*data_ptr).expect("data_ptr")));
+                emit_index_as_i32(f, get(*index).expect("idx"), *index_ty);
+                let sh = sw.shift();
+                if sh > 0 {
+                    f.instruction(&Instruction::I32Const(sh as i32));
+                    f.instruction(&Instruction::I32Shl);
+                }
+                f.instruction(&Instruction::I32Add);
+                f.instruction(&Instruction::LocalGet(get(*val).expect("scalar val")));
+                emit_store(f, *elem_ty, 0);
+                f.instruction(&Instruction::LocalGet(get(*vec).expect("vec")));
+                f.instruction(&Instruction::LocalSet(d));
             }
             IrInst::VecSetFields {
                 dst,
@@ -10628,10 +10690,13 @@ fn inst_def_for_hoist(inst: &IrInst) -> Option<LocalId> {
         | IrInst::VecFromInlineArray { dst, .. }
         | IrInst::VecLen { dst, .. }
         | IrInst::VecGetRaw { dst, .. }
+        | IrInst::VecDataPtr { dst, .. }
+        | IrInst::VecGetUnchecked { dst, .. }
         | IrInst::VecFieldGet { dst, .. }
         | IrInst::VecGetOpt { dst, .. }
         | IrInst::VecPush { dst, .. }
         | IrInst::VecSet { dst, .. }
+        | IrInst::VecSetUnchecked { dst, .. }
         | IrInst::VecSetFields { dst, .. }
         | IrInst::VecReverse { dst, .. }
         | IrInst::VecEnsureUnique { dst, .. }
@@ -10730,6 +10795,20 @@ fn inst_uses_for_hoist(inst: &IrInst) -> Vec<LocalId> {
         IrInst::VecSet {
             vec, index, val, ..
         } => vec![*vec, *index, *val],
+        IrInst::VecSetUnchecked {
+            vec,
+            data_ptr,
+            index,
+            val,
+            ..
+        } => vec![*vec, *data_ptr, *index, *val],
+        IrInst::VecDataPtr { vec, .. } => vec![*vec],
+        IrInst::VecGetUnchecked {
+            vec,
+            data_ptr,
+            index,
+            ..
+        } => vec![*vec, *data_ptr, *index],
         IrInst::VecGetRaw { vec, index, .. } | IrInst::VecGetOpt { vec, index, .. } => {
             vec![*vec, *index]
         }

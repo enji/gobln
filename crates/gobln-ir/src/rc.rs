@@ -1060,10 +1060,13 @@ pub(crate) fn inst_def(inst: &IrInst) -> Option<LocalId> {
         | IrInst::VecFromInlineArray { dst, .. }
         | IrInst::VecLen { dst, .. }
         | IrInst::VecGetRaw { dst, .. }
+        | IrInst::VecDataPtr { dst, .. }
+        | IrInst::VecGetUnchecked { dst, .. }
         | IrInst::VecFieldGet { dst, .. }
         | IrInst::VecGetOpt { dst, .. }
         | IrInst::VecPush { dst, .. }
         | IrInst::VecSet { dst, .. }
+        | IrInst::VecSetUnchecked { dst, .. }
         | IrInst::VecSetFields { dst, .. }
         | IrInst::VecPop { dst, .. }
         | IrInst::VecReverse { dst, .. }
@@ -1180,6 +1183,7 @@ pub(crate) fn inst_consumed_uses_non_call(inst: &IrInst) -> Vec<LocalId> {
         IrInst::VecFromElems { elems, .. } => elems.clone(),
         IrInst::VecPush { vec, val, .. } => vec![*vec, *val],
         IrInst::VecSet { vec, val, .. } => vec![*vec, *val],
+        IrInst::VecSetUnchecked { vec, .. } => vec![*vec],
         IrInst::VecSetFields { vec, .. } => vec![*vec],
         IrInst::VecPop { vec, .. }
         | IrInst::VecReverse { vec, .. }
@@ -1289,7 +1293,20 @@ fn inst_borrowed_uses(inst: &IrInst, callee_borrows: &[Vec<bool>]) -> Vec<LocalI
         IrInst::VecGetRaw { vec, index, .. }
         | IrInst::VecFieldGet { vec, index, .. }
         | IrInst::VecGetOpt { vec, index, .. } => vec![*vec, *index],
+        IrInst::VecDataPtr { vec, .. } => vec![*vec],
+        IrInst::VecGetUnchecked {
+            vec,
+            data_ptr,
+            index,
+            ..
+        } => vec![*vec, *data_ptr, *index],
         IrInst::VecSet { index, .. } => vec![*index],
+        IrInst::VecSetUnchecked {
+            data_ptr,
+            index,
+            val,
+            ..
+        } => vec![*data_ptr, *index, *val],
         IrInst::VecSetFields { index, fields, .. } => {
             let mut out = Vec::with_capacity(1 + fields.len());
             out.push(*index);

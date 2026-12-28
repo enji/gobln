@@ -21,7 +21,7 @@ use crate::ir::{
 use crate::layout::{align_up, build_enum_layout, build_struct_layout};
 use crate::opt::{
     OptOptions, fuse_pod_vec_accesses, hoist_vec_uniqueness_out_of_loops, optimize_pre_rc,
-    optimize_vec_set_fields_and_bounds,
+    optimize_vec_set_fields_and_bounds, version_scalar_vec_loops,
 };
 use crate::rc::{insert_reference_counting, promote_escaping_inline_arrays};
 
@@ -44,6 +44,7 @@ pub fn lower_program(program: &TypedProgram) -> IrModule {
     fuse_pod_vec_accesses(&mut ir);
     optimize_vec_set_fields_and_bounds(&mut ir);
     hoist_vec_uniqueness_out_of_loops(&mut ir);
+    version_scalar_vec_loops(&mut ir);
     promote_escaping_inline_arrays(&mut ir);
     infer_borrows(&mut ir);
     insert_reference_counting(&mut ir);
@@ -59,6 +60,7 @@ pub fn lower_program_for_tests(program: &TypedProgram) -> IrModule {
     fuse_pod_vec_accesses(&mut ir);
     optimize_vec_set_fields_and_bounds(&mut ir);
     hoist_vec_uniqueness_out_of_loops(&mut ir);
+    version_scalar_vec_loops(&mut ir);
     promote_escaping_inline_arrays(&mut ir);
     infer_borrows(&mut ir);
     insert_reference_counting(&mut ir);
@@ -236,6 +238,7 @@ pub fn lower_program_for_reactor(
     fuse_pod_vec_accesses(&mut ir);
     optimize_vec_set_fields_and_bounds(&mut ir);
     hoist_vec_uniqueness_out_of_loops(&mut ir);
+    version_scalar_vec_loops(&mut ir);
     promote_escaping_inline_arrays(&mut ir);
     infer_borrows(&mut ir);
     insert_reference_counting(&mut ir);

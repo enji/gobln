@@ -149,6 +149,25 @@ impl IrType {
         self.rc_kind().is_some()
     }
 
+    /// True strictly for unambiguous non-RC scalar primitives whose `Vec[T]` storage layout is
+    /// fixed at compile time (`1 B` for `u8`, `4 B` for `i32/u16/u32/f32/bool`, `8 B` for
+    /// `i64/u64/usize/f64`). Excludes `FnPtr`, pointers, containers, POD structs, enums, and RC slots.
+    pub fn is_static_scalar_vec_elem(self) -> bool {
+        matches!(
+            self,
+            Self::U8
+                | Self::I32
+                | Self::U16
+                | Self::U32
+                | Self::F32
+                | Self::Bool
+                | Self::I64
+                | Self::U64
+                | Self::Usize
+                | Self::F64
+        )
+    }
+
     pub fn rc_kind(self) -> Option<RcKind> {
         match self {
             Self::StructPtr(_) | Self::EnumPtr(_) => Some(RcKind::Simple),
@@ -713,6 +732,34 @@ pub enum IrInst {
     VecSet {
         dst: LocalId,
         vec: LocalId,
+        index: LocalId,
+        index_ty: IrType,
+        val: LocalId,
+        elem_ty: IrType,
+    },
+    /// Loads the raw element buffer pointer (`data_ptr`, non-RC `RawPtr`) of a `Vec[T]`.
+    /// Emitted strictly inside a versioned fast-loop entry block after guard checks pass.
+    VecDataPtr {
+        dst: LocalId,
+        vec: LocalId,
+        elem_ty: IrType,
+    },
+    /// Unchecked scalar element read from a pre-extracted `data_ptr`.
+    /// Retains `vec` as a non-consuming borrowed use so `rc.rs` never drops `vec` while `data_ptr` is live.
+    VecGetUnchecked {
+        dst: LocalId,
+        vec: LocalId,
+        data_ptr: LocalId,
+        index: LocalId,
+        index_ty: IrType,
+        elem_ty: IrType,
+    },
+    /// Unchecked scalar element write into a pre-extracted `data_ptr` on a uniquely owned (`rc == 1`) `Vec`.
+    /// Consumes `vec` and returns `dst` (= `vec`), mirroring `VecSet` ownership threading.
+    VecSetUnchecked {
+        dst: LocalId,
+        vec: LocalId,
+        data_ptr: LocalId,
         index: LocalId,
         index_ty: IrType,
         val: LocalId,
