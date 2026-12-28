@@ -1,6 +1,6 @@
 # Compiler Optimization Backlog (`gobln`)
 
-Snapshot updated after P1/P2 (`957eb6c`) and `sieve` benchmark recording (`376a8e1`) on `main`. This backlog is intentionally kept outside `spec/` and `doc/ai/` so specifications remain strict source-of-truth and AI agent context stays lean.
+Snapshot updated after correctness fixes `55b74b4` (`InlineArrayFromVec`), `88ec714` (`VecRepeat`/`VecWithCapacity` overflow traps), and `ed954c4` (Native OOB trap unification) on `main`. This backlog is intentionally kept outside `spec/` and `doc/ai/` so specifications remain strict source-of-truth and AI agent context stays lean.
 
 ## 1. Completed Milestones (Since `v0.1.0` / `1b0eaf9`)
 
@@ -33,8 +33,8 @@ Both P1 and P2 shipped in `989fef2` and `957eb6c`, closing the `sieve` gap again
 - **Locations:**
   - `crates/gobln-ir/src/lower.rs:7074-7140` (`IntrinsicOp::VecRepeat`)
   - `crates/gobln-ir/src/ir.rs:690-738` (`VecWithCapacity`, `VecRepeatByte`, `VecPush`)
-  - `crates/gobln-llvm/src/codegen.rs:428, 2527-2577` (`@llvm.memset.p0.i64`, `len = count` at `+8` with `TBAA_VEC_LEN`)
-  - `crates/gobln-wasm/src/codegen.rs:6388-6431` (bulk `memory.fill`, `data != 0` guard, `len = count` at `+4`)
+  - `crates/gobln-llvm/src/codegen.rs:428, 2545-2620` (`@llvm.memset.p0.i64`, `VecWithCapacity`/`VecRepeatByte` `> i64::MAX` guards, `len = count` at `+8` with `TBAA_VEC_LEN`)
+  - `crates/gobln-wasm/src/codegen.rs:6395-6458` (`> 0x7FFF_FFFF` guard, bulk `memory.fill`, `data != 0` guard, `len = count` at `+4`)
 - **Result:** Scratch `sieve` dropped `54.35 ms` / `75.58 ms` → **`17.66 ms` / `26.61 ms`**. Covered by `tests/e2e_vec_repeat_byte.rs` (dual-backend parity, CoW, append/slice, non-`u8` negative check, Wasm `live_allocs == 0`).
 
 ### P2. Emit branchless overflow-free increment for bounded pure `FusedSink::Count` — **DONE (`957eb6c`)**
@@ -75,8 +75,9 @@ Both P1 and P2 shipped in `989fef2` and `957eb6c`, closing the `sieve` gap again
 
 ## 4. Correctness, Audit & Tooling Follow-Ups (Separate From Perf)
 
-- **Native vs Wasm OOB divergence** (surfaced during `ed91e2f` audit): Native `gob_vec_set64` is a no-op on OOB and Native `VecGetRaw` is unchecked, whereas Wasm traps on OOB for `VecSet`, `VecGetRaw`, and `SliceGetRaw` (both targets trap on `SliceGetRaw` OOB). Audit caller-side checks in `gobln-ir` and decide whether to unify.
-- **Native `VecFromInlineArray` copy length**: `f600e35` fixed a Wasm bug copying `layout.total_size` instead of `layout.len * esize`. Verify Native LLVM lowering does not share the same bug.
+- ~~**Native vs Wasm OOB divergence**~~: **Resolved (`ed954c4`)** — unified Native traps (`icmp uge` → `@llvm.trap()` on `VecGetRaw` with `TBAA_VEC_LEN`, `InlineArrayGetDyn`, `InlineArraySet`; `gob_contract_trap("index out of bounds")` on `gob_vec_get_raw`, `gob_vec_set64`/`128`/`_bytes`, `gob_deque_get_raw`), verified by `tests/e2e_oob_trap_parity.rs` and `gobln-runtime` unit test. `GridGetRaw` remains internal-only (unchecked on both targets). Post-`ed954c4` scratch sanity (side-by-side 9-round `sieve`: `20.87 ms` vs `20.21 ms` prev, noise; `fannkuch_redux`: `176.74 ms` / `244.16 ms` vs `173.90 ms` / `244.80 ms` at `9ca11b6`).
+- ~~**`VecFromInlineArray` / `InlineArrayFromVec` copy length**~~: **Resolved (`55b74b4`)** — Native `VecFromInlineArray` already copied element-wise (no `total_size` bug), and Wasm `InlineArrayFromVec` (`crates/gobln-wasm/src/codegen.rs:5889-5950`) now copies exact `layout.len * layout.elem_size` bytes guarded by `byte_len > 0` (eliminating the `Array[u8, 0]` address-`0` read and odd-length tail over-reads). Covered by `tests/e2e_inline_array_from_vec.rs`. (`InlineArraySet` padding copy between equal-sized buffers remains optional low-priority cleanup.)
+- ~~**`VecRepeatByte` / `VecWithCapacity` overflow & `u64::MAX` traps**~~: **Resolved (`88ec714`)** — Wasm traps on unsigned `count > 0x7FFF_FFFF` before `i32.wrap_i64` and `fn_vec_new` (`crates/gobln-wasm/src/runtime.rs:1831-1887`) clamps `init_cap <= 0` and traps on `init_cap * elem_size > i32::MAX`; Native traps on unsigned `count > i64::MAX` before `gob_vec_new` and `gob_vec_new` (`crates/gobln-runtime/src/lib.rs:1445-1468`) uses `checked_mul`. Covered by `tests/e2e_vec_repeat_overflow.rs`. (Note: `effects.rs` allows DCE to drop unused `VecRepeatByte`/`VecWithCapacity` allocations.)
 - ~~**`bench/run_suite_compare.py` stale note**~~: **Resolved (`376a8e1`)** — updated line `63` to describe packed `elem_size = 1` (`1 B`/flag).
 - **Local binary sync**: Ensure installed `gob` CLI matches `main` post-`f600e35` (`gobln_host` guest `Vec[u8]` layout changed from `4 B` to `1 B`).
 - **Pre-`emit-llvm` inspection**: `gob build --emit-llvm` emits post-`opt` LLVM IR; consider whether a pre-`opt` dump flag is useful for future diagnostics.
