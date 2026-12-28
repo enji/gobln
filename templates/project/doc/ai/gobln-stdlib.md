@@ -758,8 +758,12 @@ lookaround). Compile enforces `size_limit = 10 MiB` and `dfa_size_limit = 2 MiB`
 All `Match.start` / `Match.end` indices are half-open **UTF-8 byte offsets** `[start, end)`,
 matching `stdlib/string.gob`. Replacement strings expand `$1` / `${name}` / `$$`.
 
-Note: WebAssembly targets (`--target wasi` / `web`) are not yet supported in PR 1 and emit
-a clean compile error when `std::regex` is reachable.
+On `--target wasi`, `std::regex` delegates to 11 on-demand post-DCE `gobln_host::regex_*`
+imports reusing `gobln-rt-regex::compile_regex` (`10 MiB` / `2 MiB` limits; zero `.wasm`
+regex engine bundling; minimal hosts not reaching `std::regex` need no `regex_*` stubs).
+
+Zero-width matching follows Rust `regex 1.13.2`: e.g., `find_all(compile("a*"), "aba")`
+yields 2 matches (`0..1` and `2..3`), and `replace_all` yields `"XbX"`.
 
 - `type RegexError = (message: String) derive(Eq, Show)` — Error returned by `regex::compile` on invalid patterns or size limits.
 - `type Match = (start: usize, end: usize, text: String) derive(Eq, Show)` — A single match returned by `regex::find` / `regex::find_all`.
