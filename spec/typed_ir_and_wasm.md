@@ -41,14 +41,29 @@ Gobln has **no tracing GC and no cycle detector**.
 ```text
 IrType ::=
   | Unit
-  | I32 | I64 | U64 | F32 | F64 | Bool    // `u8`/`u16`/`u32`/`char` lower as `I32`; `usize` lowers uniformly as `I64` on both Wasm and Native (exception: `4B i32` inside Wasm32 unboxed `Vec[POD]`/`Slice[POD]` fields)
-  | StringPtr                             // 8B header + UTF-8 bytes (i32 ptr)
-  | StructPtr(StructId)                   // record / anonymous tuple (i32 ptr)
-  | EnumPtr(EnumId)                       // sum type with payloads (i32 ptr)
-  | EnumScalar(EnumId)                    // zero-payload enum (heap-free i32 tag)
-  | ArrayPtr(Box<IrType>)                 // Array[T, N] / Vec[T] buffer (i32 ptr)
-  | FnPtr { ... }                         // Wasm funcref table index (Phase 3)
-  | DictPtr(DictId)                       // closed built-in trait / effect dictionary (concrete derived calls lower directly to `Call` with zero dictionary allocation)
+  | I32 | I64 | U8 | U16 | U32 | U64 | Usize | F32 | F64 | Bool
+      // No `I128`/`U128`. `U8`/`U16`/`U32`/`char` lower as `i32`; `Usize` lowers as `i64`
+      // on both Wasm and Native (exception: `4B i32` inside Wasm32 unboxed `Vec[POD]`/`Slice[POD]` fields).
+  | StringPtr                             // 8B header (Wasm) / 16B header (Native) + UTF-8 bytes
+  | StructPtr(StructId)                   // record / anonymous tuple
+  | EnumPtr(EnumId)                       // sum type with payloads (`[rc, tag, ...]`)
+  | EnumScalar(EnumId)                    // zero-payload enum (heap-free `i32` tag)
+  | InlineArray(ArrayLayoutId)            // stack/inline fixed-size `Array[T, N]` (heap RC-promoted on escape)
+  | VecPtr                                // heap FBIP contiguous `Vec[T]` / `Arena[T]` / `NonEmpty[T]`
+  | SlicePtr                              // FBIP RC-backed immutable view `Slice[T]`
+  | DequePtr                              // heap FBIP ring-buffer `Deque[T]`
+  | MapPtr                                // heap FBIP deterministic fixed-seed flat hash `Map[K, V]` / `Set[T]`
+  | SortedMapPtr                          // heap FBIP sorted contiguous `SortedMap[K, V]`
+  | HeapPtr                               // heap FBIP binary min-heap `Heap[T]`
+  | GridPtr                               // heap FBIP 2D flat row-major `Grid[T]`
+  | BitSetPtr                             // heap FBIP dense `BitSet`
+  | DictPtr                               // static immortal trait dictionary pointer
+  | EffectDictPtr                         // RC algebraic effect dictionary pointer (`[rc, n_ops, env_ptr, slot_0, ...]`)
+  | RawPtr                                // opaque C ABI raw pointer (`std::ffi::RawPtr`)
+  | OutBufPtr                             // C ABI out-parameter buffer pointer (`std::ffi::OutBuf[T]`)
+  | ManagedPtr                            // FBIP RC C handle (`std::ffi::ManagedPtr`)
+  | BigIntPtr                             // RC arbitrary-precision signed integer (`std::bigint::BigInt`)
+  | FnPtr                                 // 2-word fat pointer `(code, env_ptr)`: packed `i64` (Wasm) / `{ ptr, ptr }` (LLVM)
 ```
 
 ### 3.2 Core Instructions (`IrInst`)

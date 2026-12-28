@@ -67,9 +67,10 @@ widen   narrow
 
 ### 2.3 Literals, Strict Floats, Byte Literals, and Ranges
 
-- **Integer literals:** Decimal (`42`, `1_000`), hex (`0xFF`), binary (`0b1010`), with optional suffix `i32`, `i64` (default), `u8`, `u16`, `u32`, `u64`, `usize`. Unsuffixed literals default to `i64` and unify contextually with `usize` / `u*` / `i32` when expected, rejecting out-of-range values at compile time.
+- **Integer literals:** Decimal (`42`, `1_000`), hex (`0xFF`), binary (`0b1010`), with optional suffix `i32`, `i64` (default), `u8`, `u16`, `u32`, `u64`, `usize` (`i128` and `u128` do not exist). Unsuffixed literals default to `i64` and unify contextually with `usize` / `u*` / `i32` when expected, rejecting out-of-range values at compile time.
+- **Indexing (`expr[index]`):** Parsed as postfix operator `'[' expr ']'` (left-associative, precedence 1, `ExprKind::Index`). Requires a `usize` index and returns `T` directly (not `Option[T]`) on `Array[T, N]`, `Vec[T]`, and `Slice[T]` only (`String` and `Map` reject `[]` with `E0208_INVALID_OPERATION`). Constant out-of-bounds `Array` indices fail with `E0208_INVALID_OPERATION`; dynamic out-of-bounds indices trap at runtime. Use `.get(...)` for non-trapping `Option[T]` lookup.
 - **Float literals (strict rule):**
-  - Require **at least one digit on both sides** of `.` (`0.0`, `0.5`, `1.25f32`, `1.0e-5`).
+  - Require **at least one digit on both sides** of `.` (`0.0`, `0.5`, `1.25f32`, `1.0e-5`). Valid float suffixes are `f32` and `f64`.
   - `0.` and `.5` are syntax errors (`E0103_INVALID_LITERAL`) to avoid lexical ambiguity with range operator `..`.
 - **Range literals:**
   - Half-open `[a, b)`: `a..b`

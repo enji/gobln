@@ -1,6 +1,6 @@
 # Gobln Core Wasm & Minimal Host ABI
 
-> **Status:** Locked v1 contract (aligned verbatim with `crates/gobln-wasm/src/codegen.rs`, `crates/gobln-wasm/src/runtime.rs`, and `crates/gobln-ir/src/lower.rs`).
+> **Status:** Locked v1 contract (`spec/wasm-host-abi.md`; aligned with `crates/gobln-wasm/src/codegen.rs`, `crates/gobln-wasm/src/runtime.rs`, and `crates/gobln-ir/src/lower.rs`).
 
 ## 1. Purpose, Targets, and Non-Goals
 
@@ -38,13 +38,13 @@ Gobln locks the **minimal `wasi_snapshot_preview1` output/exit pair** (avoiding 
 | Module | Name | Wasm Signature | Always / On-Demand | Contract |
 | :--- | :--- | :--- | :--- | :--- |
 | `wasi_snapshot_preview1` | `proc_exit` | `(code: i32) -> ()` | Always (func idx `0`) | Terminates the current guest invocation and unwinds `code` to the host via trap/exception. MUST NOT terminate the parent process or browser tab. |
-| `wasi_snapshot_preview1` | `fd_write` | `(fd: i32, iovs: i32, iovs_len: i32, nwritten: i32) -> i32` | On-demand (`Console` output / traps) | Reads `iovs_len` `(ptr: u32, len: u32)` pairs for `fd == 1` (stdout) or `fd == 2` (stderr), writes total byte count to `memory[nwritten..nwritten+4]`, and returns `0`. The guest emits `iovs_len = 1` in a `write_all` loop (trapping on `errno != 0`, `n == 0`, or `n >u len`). No full FD table required for minimal hosts. |
+| `wasi_snapshot_preview1` | `fd_write` | `(fd: i32, iovs: i32, iovs_len: i32, nwritten: i32) -> i32` | On-demand (`Console` output / `flush` / traps) | Reads `iovs_len` `(ptr: u32, len: u32)` pairs for `fd == 1` (stdout) or `fd == 2` (stderr), writes total byte count to `memory[nwritten..nwritten+4]`, and returns `0`. The guest emits `iovs_len = 1` in a `write_all` loop (trapping on `errno != 0`, `n == 0`, or `n >u len`). No full FD table required for minimal hosts. |
 
 ### 3.2 Additional On-Demand WASI Preview 1 Imports
 
 | Module | Name | Wasm Signature | Gobln Origin | Notes |
 | :--- | :--- | :--- | :--- | :--- |
-| `wasi_snapshot_preview1` | `fd_read` | `(fd: i32, iovs: i32, iovs_len: i32, nread: i32) -> i32` | `Console::read_line()` | Blocking stdin read (`fd == 0`). **Do NOT polyfill in browsers.** |
+| `wasi_snapshot_preview1` | `fd_read` | `(fd: i32, iovs: i32, iovs_len: i32, nread: i32) -> i32` | `Console::{read_line, read_line_opt, read_bytes, read_all_bytes, read_all}` | Blocking stdin read (`fd == 0`, chunked internal buffer). **Do NOT polyfill in browsers.** |
 | `wasi_snapshot_preview1` | `clock_time_get` | `(id: i32, precision: i64, ret_ptr: i32) -> i32` | `Clock::now_ms`, `Clock::monotonic_ns` | Writes `u64` nanoseconds to `ret_ptr`, returns `0`. |
 | `wasi_snapshot_preview1` | `args_sizes_get` | `(argc_ptr: i32, buf_size_ptr: i32) -> i32` | `Sys::args()` | Standard WASI Preview 1. |
 | `wasi_snapshot_preview1` | `args_get` | `(argv_ptr: i32, buf_ptr: i32) -> i32` | `Sys::args()` | Standard WASI Preview 1. |
