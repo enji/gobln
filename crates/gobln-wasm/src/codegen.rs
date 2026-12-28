@@ -860,60 +860,35 @@ impl<'a> WasmEmitter<'a> {
     }
 
     /// Emits `__gob_wasi_bytes_to_vec_u8(buf: i32, len: i32) -> i32`.
-    /// Copies `len` raw bytes from `buf` into `Vec[u8]` (`elem_size = 4`, `u32` slots, `tag = 0`)
-    /// and frees `buf`.
+    /// Copies `len` raw bytes from `buf` into packed `Vec[u8]` (`elem_size = 1`, `tag = 0`)
+    /// via `RT_MEMCPY` and frees `buf`.
     fn emit_wasi_bytes_to_vec_fn(&self) -> Function {
-        // params: 0=buf, 1=len; locals: 2=v, 3=data, 4=i
-        let mut f = Function::new([(3, ValType::I32)]);
+        // params: 0=buf, 1=len; locals: 2=v
+        let mut f = Function::new([(1, ValType::I32)]);
 
         f.instruction(&Instruction::LocalGet(1));
         f.instruction(&Instruction::I32Eqz);
         f.instruction(&Instruction::If(BlockType::Empty));
         f.instruction(&Instruction::LocalGet(0));
         f.instruction(&Instruction::Call(self.rt(RT_FREE)));
-        f.instruction(&Instruction::I32Const(4));
+        f.instruction(&Instruction::I32Const(1));
         f.instruction(&Instruction::I32Const(0));
         f.instruction(&Instruction::Call(self.rt(RT_VEC_NEW)));
         f.instruction(&Instruction::Return);
         f.instruction(&Instruction::End);
 
-        f.instruction(&Instruction::I32Const(4));
+        f.instruction(&Instruction::I32Const(1));
         f.instruction(&Instruction::LocalGet(1));
         f.instruction(&Instruction::Call(self.rt(RT_VEC_NEW)));
         f.instruction(&Instruction::LocalTee(2));
         f.instruction(&Instruction::LocalGet(1));
         f.instruction(&Instruction::I32Store(ma(4, 2)));
+
         f.instruction(&Instruction::LocalGet(2));
         f.instruction(&Instruction::I32Load(ma(16, 2)));
-        f.instruction(&Instruction::LocalSet(3));
-
-        f.instruction(&Instruction::I32Const(0));
-        f.instruction(&Instruction::LocalSet(4));
-        f.instruction(&Instruction::Block(BlockType::Empty));
-        f.instruction(&Instruction::Loop(BlockType::Empty));
-        f.instruction(&Instruction::LocalGet(4));
-        f.instruction(&Instruction::LocalGet(1));
-        f.instruction(&Instruction::I32GeU);
-        f.instruction(&Instruction::BrIf(1));
-
-        f.instruction(&Instruction::LocalGet(3));
-        f.instruction(&Instruction::LocalGet(4));
-        f.instruction(&Instruction::I32Const(2));
-        f.instruction(&Instruction::I32Shl);
-        f.instruction(&Instruction::I32Add);
         f.instruction(&Instruction::LocalGet(0));
-        f.instruction(&Instruction::LocalGet(4));
-        f.instruction(&Instruction::I32Add);
-        f.instruction(&Instruction::I32Load8U(ma(0, 0)));
-        f.instruction(&Instruction::I32Store(ma(0, 2)));
-
-        f.instruction(&Instruction::LocalGet(4));
-        f.instruction(&Instruction::I32Const(1));
-        f.instruction(&Instruction::I32Add);
-        f.instruction(&Instruction::LocalSet(4));
-        f.instruction(&Instruction::Br(0));
-        f.instruction(&Instruction::End);
-        f.instruction(&Instruction::End);
+        f.instruction(&Instruction::LocalGet(1));
+        f.instruction(&Instruction::Call(self.rt(RT_MEMCPY)));
 
         f.instruction(&Instruction::LocalGet(0));
         f.instruction(&Instruction::Call(self.rt(RT_FREE)));
@@ -934,7 +909,7 @@ impl<'a> WasmEmitter<'a> {
         f.instruction(&Instruction::LocalGet(0));
         f.instruction(&Instruction::I64Eqz);
         f.instruction(&Instruction::If(BlockType::Empty));
-        f.instruction(&Instruction::I32Const(4));
+        f.instruction(&Instruction::I32Const(1));
         f.instruction(&Instruction::I32Const(0));
         f.instruction(&Instruction::Call(self.rt(RT_VEC_NEW)));
         f.instruction(&Instruction::Return);
@@ -3500,7 +3475,7 @@ impl<'a> WasmEmitter<'a> {
         {
             return pod.stride as u32;
         }
-        elem_ty.storage_size().max(4)
+        wasm_container_elem_size(elem_ty)
     }
 
     fn emit_wasm_pod_copy_to_inline(
@@ -6506,7 +6481,7 @@ impl<'a> WasmEmitter<'a> {
                         }
                     }
                 } else {
-                    let esize = layout.elem_size.max(4);
+                    let esize = wasm_container_elem_size(layout.elem_ty);
                     f.instruction(&Instruction::I32Const(esize as i32));
                     f.instruction(&Instruction::I32Const(layout.len as i32));
                     f.instruction(&Instruction::Call(self.rt(RT_VEC_NEW)));
@@ -6516,13 +6491,14 @@ impl<'a> WasmEmitter<'a> {
                         f.instruction(&Instruction::LocalGet(d));
                         f.instruction(&Instruction::I32Const(layout.len as i32));
                         f.instruction(&Instruction::I32Store(ma(4, 2)));
-                        if layout.total_size > 0 {
+                        let byte_len = layout.len * esize;
+                        if byte_len > 0 {
                             f.instruction(&Instruction::LocalGet(d));
                             f.instruction(&Instruction::I32Load(ma(16, 2)));
                             f.instruction(&Instruction::LocalGet(a));
                             f.instruction(&Instruction::I32Const(8));
                             f.instruction(&Instruction::I32Add);
-                            f.instruction(&Instruction::I32Const(layout.total_size as i32));
+                            f.instruction(&Instruction::I32Const(byte_len as i32));
                             f.instruction(&Instruction::Call(self.rt(RT_MEMCPY)));
                         }
                         if is_rc_or_inline_array(layout.elem_ty) {
@@ -6573,8 +6549,11 @@ impl<'a> WasmEmitter<'a> {
                         f.instruction(&Instruction::LocalGet(v));
                         f.instruction(&Instruction::I32Load(ma(16, 2)));
                         f.instruction(&Instruction::LocalGet(scratch.s0));
-                        f.instruction(&Instruction::I32Const(sw.shift() as i32));
-                        f.instruction(&Instruction::I32Shl);
+                        let sh = sw.shift();
+                        if sh > 0 {
+                            f.instruction(&Instruction::I32Const(sh as i32));
+                            f.instruction(&Instruction::I32Shl);
+                        }
                         f.instruction(&Instruction::I32Add);
                         emit_load(f, *elem_ty, 0);
                         f.instruction(&Instruction::LocalSet(d));
@@ -6822,8 +6801,11 @@ impl<'a> WasmEmitter<'a> {
                     f.instruction(&Instruction::LocalGet(v));
                     f.instruction(&Instruction::I32Load(ma(16, 2)));
                     f.instruction(&Instruction::LocalGet(scratch.s0));
-                    f.instruction(&Instruction::I32Const(sw.shift() as i32));
-                    f.instruction(&Instruction::I32Shl);
+                    let sh = sw.shift();
+                    if sh > 0 {
+                        f.instruction(&Instruction::I32Const(sh as i32));
+                        f.instruction(&Instruction::I32Shl);
+                    }
                     f.instruction(&Instruction::I32Add);
                     f.instruction(&Instruction::LocalGet(get(*val).expect("scalar vec set val")));
                     emit_store(f, *elem_ty, 0);
@@ -7222,8 +7204,11 @@ impl<'a> WasmEmitter<'a> {
                         f.instruction(&Instruction::LocalGet(s));
                         f.instruction(&Instruction::I32Load(ma(8, 2)));
                         f.instruction(&Instruction::LocalGet(scratch.s0));
-                        f.instruction(&Instruction::I32Const(sw.shift() as i32));
-                        f.instruction(&Instruction::I32Shl);
+                        let sh = sw.shift();
+                        if sh > 0 {
+                            f.instruction(&Instruction::I32Const(sh as i32));
+                            f.instruction(&Instruction::I32Shl);
+                        }
                         f.instruction(&Instruction::I32Add);
                         emit_load(f, *elem_ty, 0);
                         f.instruction(&Instruction::LocalSet(d));
@@ -7415,7 +7400,9 @@ impl<'a> WasmEmitter<'a> {
                 let Some(d) = get(*dst) else {
                     return;
                 };
-                f.instruction(&Instruction::I32Const(elem_ty.storage_size().max(4) as i32));
+                f.instruction(&Instruction::I32Const(
+                    wasm_container_elem_size(*elem_ty) as i32
+                ));
                 f.instruction(&Instruction::Call(self.rt(RT_DEQUE_NEW)));
                 f.instruction(&Instruction::LocalSet(d));
                 let tag = self.wasm_vec_elem_tag(*elem_ty);
@@ -7461,7 +7448,7 @@ impl<'a> WasmEmitter<'a> {
                 let Some(d) = get(*dst) else {
                     return;
                 };
-                let esize = elem_ty.storage_size().max(4);
+                let esize = wasm_container_elem_size(*elem_ty);
                 f.instruction(&Instruction::LocalGet(get(*deque).expect("deque")));
                 f.instruction(&Instruction::I32Const(0));
                 f.instruction(&Instruction::Call(self.rt(RT_DEQUE_ENSURE_UNIQUE)));
@@ -7529,7 +7516,7 @@ impl<'a> WasmEmitter<'a> {
                 elem_ty,
             } => {
                 let dq = get(*deque).expect("deque");
-                let esize = elem_ty.storage_size().max(4);
+                let esize = wasm_container_elem_size(*elem_ty);
                 emit_local_as_i32(f, ir_fn, local_map, *index);
                 f.instruction(&Instruction::LocalTee(scratch.s0));
                 f.instruction(&Instruction::LocalGet(dq));
@@ -7570,7 +7557,7 @@ impl<'a> WasmEmitter<'a> {
                     return;
                 };
                 let dq = get(*deque).expect("deque");
-                let esize = elem_ty.storage_size().max(4);
+                let esize = wasm_container_elem_size(*elem_ty);
                 emit_local_as_i32(f, ir_fn, local_map, *index);
                 f.instruction(&Instruction::LocalTee(scratch.s0));
                 f.instruction(&Instruction::LocalGet(dq));
@@ -10961,6 +10948,10 @@ fn emit_load_packed_i64(f: &mut Function, ty: IrType) {
             f.instruction(&Instruction::I32ReinterpretF32);
             f.instruction(&Instruction::I64ExtendI32U);
         }
+        IrType::U8 => {
+            f.instruction(&Instruction::I32Load8U(mem_arg(0, 0)));
+            f.instruction(&Instruction::I64ExtendI32U);
+        }
         _ => {
             f.instruction(&Instruction::I32Load(mem_arg(0, 2)));
             f.instruction(&Instruction::I64ExtendI32U);
@@ -11032,6 +11023,7 @@ fn emit_wasm_pod_load_field(f: &mut Function, ty: IrType, offset: u32) {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum StaticVecScalarWidth {
+    OneByte,
     FourBytes,
     EightBytes,
 }
@@ -11039,18 +11031,30 @@ enum StaticVecScalarWidth {
 impl StaticVecScalarWidth {
     fn shift(self) -> u32 {
         match self {
+            Self::OneByte => 0,
             Self::FourBytes => 2,
             Self::EightBytes => 3,
         }
     }
 }
 
+/// Returns the container element byte size: `1 B` for `U8`, otherwise floored at `4 B`.
+/// `Grid`, `Map`, and `Set` intentionally keep `.max(4)`.
+fn wasm_container_elem_size(ty: IrType) -> u32 {
+    if ty == IrType::U8 {
+        1
+    } else {
+        ty.storage_size().max(4)
+    }
+}
+
 /// Returns a static shift width strictly for unambiguous non-RC scalar primitives
-/// (`4 B` for `i32/u8/u16/u32/f32/bool`, `8 B` for `i64/u64/usize/f64`).
+/// (`1 B` for `u8`, `4 B` for `i32/u16/u32/f32/bool`, `8 B` for `i64/u64/usize/f64`).
 /// Excludes `FnPtr`, pointers, containers, POD structs, enums, and any RC/erased slot.
 fn static_scalar_vec_width(ty: IrType) -> Option<StaticVecScalarWidth> {
     match ty {
-        IrType::I32 | IrType::U8 | IrType::U16 | IrType::U32 | IrType::F32 | IrType::Bool => {
+        IrType::U8 => Some(StaticVecScalarWidth::OneByte),
+        IrType::I32 | IrType::U16 | IrType::U32 | IrType::F32 | IrType::Bool => {
             Some(StaticVecScalarWidth::FourBytes)
         }
         IrType::I64 | IrType::U64 | IrType::Usize | IrType::F64 => {
@@ -11063,6 +11067,9 @@ fn static_scalar_vec_width(ty: IrType) -> Option<StaticVecScalarWidth> {
 fn emit_store(f: &mut Function, ty: IrType, offset: u32) {
     match ty {
         IrType::Unit => {}
+        IrType::U8 => {
+            f.instruction(&Instruction::I32Store8(mem_arg(offset, 0)));
+        }
         IrType::I64 | IrType::U64 | IrType::Usize | IrType::FnPtr => {
             f.instruction(&Instruction::I64Store(mem_arg(offset, 3)));
         }
@@ -11073,7 +11080,6 @@ fn emit_store(f: &mut Function, ty: IrType, offset: u32) {
             f.instruction(&Instruction::F64Store(mem_arg(offset, 3)));
         }
         IrType::I32
-        | IrType::U8
         | IrType::U16
         | IrType::U32
         | IrType::Bool
@@ -11104,6 +11110,9 @@ fn emit_store(f: &mut Function, ty: IrType, offset: u32) {
 fn emit_load(f: &mut Function, ty: IrType, offset: u32) {
     match ty {
         IrType::Unit => {}
+        IrType::U8 => {
+            f.instruction(&Instruction::I32Load8U(mem_arg(offset, 0)));
+        }
         IrType::I64 | IrType::U64 | IrType::Usize | IrType::FnPtr => {
             f.instruction(&Instruction::I64Load(mem_arg(offset, 3)));
         }
@@ -11114,7 +11123,6 @@ fn emit_load(f: &mut Function, ty: IrType, offset: u32) {
             f.instruction(&Instruction::F64Load(mem_arg(offset, 3)));
         }
         IrType::I32
-        | IrType::U8
         | IrType::U16
         | IrType::U32
         | IrType::Bool

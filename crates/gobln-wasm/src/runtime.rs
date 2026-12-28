@@ -2099,10 +2099,20 @@ fn fn_vec_push64(off: u32) -> Function {
     f.instruction(&Instruction::LocalGet(1));
     f.instruction(&Instruction::I64Store(ma(0, 3)));
     f.instruction(&Instruction::Else);
+    f.instruction(&Instruction::LocalGet(4));
+    f.instruction(&Instruction::I32Const(1));
+    f.instruction(&Instruction::I32Eq);
+    f.instruction(&Instruction::If(BlockType::Empty));
+    f.instruction(&Instruction::LocalGet(5));
+    f.instruction(&Instruction::LocalGet(1));
+    f.instruction(&Instruction::I32WrapI64);
+    f.instruction(&Instruction::I32Store8(ma(0, 0)));
+    f.instruction(&Instruction::Else);
     f.instruction(&Instruction::LocalGet(5));
     f.instruction(&Instruction::LocalGet(1));
     f.instruction(&Instruction::I32WrapI64);
     f.instruction(&Instruction::I32Store(ma(0, 2)));
+    f.instruction(&Instruction::End);
     f.instruction(&Instruction::End);
 
     f.instruction(&Instruction::LocalGet(2));
@@ -2162,10 +2172,20 @@ fn fn_vec_set64(off: u32) -> Function {
     f.instruction(&Instruction::LocalGet(2));
     f.instruction(&Instruction::I64Store(ma(0, 3)));
     f.instruction(&Instruction::Else);
+    f.instruction(&Instruction::LocalGet(4));
+    f.instruction(&Instruction::I32Const(1));
+    f.instruction(&Instruction::I32Eq);
+    f.instruction(&Instruction::If(BlockType::Empty));
+    f.instruction(&Instruction::LocalGet(5));
+    f.instruction(&Instruction::LocalGet(2));
+    f.instruction(&Instruction::I32WrapI64);
+    f.instruction(&Instruction::I32Store8(ma(0, 0)));
+    f.instruction(&Instruction::Else);
     f.instruction(&Instruction::LocalGet(5));
     f.instruction(&Instruction::LocalGet(2));
     f.instruction(&Instruction::I32WrapI64);
     f.instruction(&Instruction::I32Store(ma(0, 2)));
+    f.instruction(&Instruction::End);
     f.instruction(&Instruction::End);
 
     f.instruction(&Instruction::LocalGet(3));
@@ -2568,10 +2588,20 @@ fn fn_deque_push64(off: u32) -> Function {
     f.instruction(&Instruction::LocalGet(1));
     f.instruction(&Instruction::I64Store(ma(0, 3)));
     f.instruction(&Instruction::Else);
+    f.instruction(&Instruction::LocalGet(7));
+    f.instruction(&Instruction::I32Const(1));
+    f.instruction(&Instruction::I32Eq);
+    f.instruction(&Instruction::If(BlockType::Empty));
+    f.instruction(&Instruction::LocalGet(9));
+    f.instruction(&Instruction::LocalGet(1));
+    f.instruction(&Instruction::I32WrapI64);
+    f.instruction(&Instruction::I32Store8(ma(0, 0)));
+    f.instruction(&Instruction::Else);
     f.instruction(&Instruction::LocalGet(9));
     f.instruction(&Instruction::LocalGet(1));
     f.instruction(&Instruction::I32WrapI64);
     f.instruction(&Instruction::I32Store(ma(0, 2)));
+    f.instruction(&Instruction::End);
     f.instruction(&Instruction::End);
 
     f.instruction(&Instruction::LocalGet(3));

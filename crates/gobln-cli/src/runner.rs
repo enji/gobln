@@ -261,6 +261,47 @@ fn alloc_guest_i32_vec(
     Ok(hdr_ptr)
 }
 
+fn alloc_guest_u8_vec(
+    caller: &mut Caller<'_, WasiState>,
+    bytes: &[u8],
+) -> Result<i32, wasmtime::Error> {
+    let alloc_fn = caller
+        .get_export("__gob_alloc")
+        .and_then(|e| e.into_func())
+        .ok_or_else(|| wasmtime::Error::msg("missing guest `__gob_alloc` export"))?
+        .typed::<i32, i32>(&caller)?;
+
+    let len = bytes.len() as i32;
+    let hdr_ptr = alloc_fn.call(&mut *caller, 24)?;
+    let data_ptr = if bytes.is_empty() {
+        0
+    } else {
+        alloc_fn.call(&mut *caller, len)?
+    };
+
+    let mem = caller
+        .get_export("memory")
+        .and_then(|e| e.into_memory())
+        .ok_or_else(|| wasmtime::Error::msg("missing guest `memory` export"))?;
+    let mem_data = mem.data_mut(caller);
+    let hp = hdr_ptr as usize;
+    mem_data[hp..hp + 4].copy_from_slice(&1i32.to_le_bytes());
+    mem_data[hp + 4..hp + 8].copy_from_slice(&len.to_le_bytes());
+    mem_data[hp + 8..hp + 12].copy_from_slice(&len.to_le_bytes());
+    mem_data[hp + 12..hp + 16].copy_from_slice(&1i32.to_le_bytes());
+    mem_data[hp + 16..hp + 20].copy_from_slice(&data_ptr.to_le_bytes());
+    mem_data[hp + 20..hp + 24].copy_from_slice(&0i32.to_le_bytes());
+    if !bytes.is_empty() {
+        let dp = data_ptr as usize;
+        let end = dp
+            .checked_add(bytes.len())
+            .filter(|&e| e <= mem_data.len())
+            .ok_or_else(|| wasmtime::Error::msg("fs_read guest buffer out of bounds"))?;
+        mem_data[dp..end].copy_from_slice(bytes);
+    }
+    Ok(hdr_ptr)
+}
+
 fn read_guest_u8_vec(
     caller: &mut Caller<'_, WasiState>,
     vec_ptr: i32,
@@ -275,18 +316,21 @@ fn read_guest_u8_vec(
         return Err(wasmtime::Error::msg("fs_write vec header out of bounds"));
     }
     let len = i32::from_le_bytes(data[vp + 4..vp + 8].try_into().unwrap()).max(0) as usize;
-    let elem_size = i32::from_le_bytes(data[vp + 12..vp + 16].try_into().unwrap()).max(4) as usize;
-    let data_ptr = i32::from_le_bytes(data[vp + 16..vp + 20].try_into().unwrap()) as usize;
-    let mut out = Vec::with_capacity(len);
-    for i in 0..len {
-        let off = data_ptr + i * elem_size;
-        if off + 4 > data.len() {
-            return Err(wasmtime::Error::msg("fs_write vec elem out of bounds"));
-        }
-        let val = i32::from_le_bytes(data[off..off + 4].try_into().unwrap());
-        out.push((val & 0xFF) as u8);
+    if len == 0 {
+        return Ok(Vec::new());
     }
-    Ok(out)
+    let elem_size = i32::from_le_bytes(data[vp + 12..vp + 16].try_into().unwrap());
+    if elem_size != 1 {
+        return Err(wasmtime::Error::msg(format!(
+            "fs_write expected packed Vec[u8] (elem_size=1), got {elem_size}"
+        )));
+    }
+    let data_ptr = i32::from_le_bytes(data[vp + 16..vp + 20].try_into().unwrap()) as usize;
+    let end = data_ptr
+        .checked_add(len)
+        .filter(|&e| e <= data.len())
+        .ok_or_else(|| wasmtime::Error::msg("fs_write vec data out of bounds"))?;
+    Ok(data[data_ptr..end].to_vec())
 }
 
 /// Registers WASI Preview 1 (`proc_exit`, `fd_write`, `clock_time_get`) and Gobln direct-style host bindings
@@ -642,8 +686,7 @@ fn register_wasi_and_host_bindings(linker: &mut Linker<WasiState>) -> Result<()>
                 let path = String::from_utf8_lossy(&bytes).into_owned();
                 match fs::read(&path) {
                     Ok(content) => {
-                        let elems: Vec<i32> = content.into_iter().map(i32::from).collect();
-                        let v_ptr = alloc_guest_i32_vec(&mut caller, &elems, 0)?;
+                        let v_ptr = alloc_guest_u8_vec(&mut caller, &content)?;
                         write_guest_i32(&mut caller, out_slot, v_ptr)?;
                         Ok(0)
                     }

@@ -656,7 +656,7 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
             let _ = writeln!(self.out, "  %l{idx} = alloca {lt}, align 8");
             if let IrType::InlineArray(aid) = ty {
                 let alayout = &self.ir.inline_arrays[aid.0 as usize];
-                let elem_sz = native_size(alayout.elem_ty).max(4);
+                let elem_sz = native_container_elem_size(alayout.elem_ty);
                 let bytes = 16 + (alayout.len as u64 * elem_sz).max(16);
                 let _ = writeln!(
                     self.out,
@@ -1833,7 +1833,7 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
                 heap,
             } => {
                 let al = self.ir.inline_arrays[layout_id.0 as usize].clone();
-                let esz = native_size(al.elem_ty).max(4);
+                let esz = native_container_elem_size(al.elem_ty);
                 let total = 16 + (al.len as u64 * esz).max(16);
                 let (ptr_sym, rc_init) = if *heap {
                     let p = self.tmp();
@@ -1865,7 +1865,7 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
                 idx,
             } => {
                 let al = self.ir.inline_arrays[layout_id.0 as usize].clone();
-                let esz = native_size(al.elem_ty).max(4);
+                let esz = native_container_elem_size(al.elem_ty);
                 let bp = self.load_local(ir_fn, *base);
                 let v = self.load_mem_at(&bp, 16 + (*idx as u64) * esz, al.elem_ty);
                 self.store_local(ir_fn, *dst, &v);
@@ -1878,7 +1878,7 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
                 ..
             } => {
                 let al = self.ir.inline_arrays[layout_id.0 as usize].clone();
-                let esz = native_size(al.elem_ty).max(4);
+                let esz = native_container_elem_size(al.elem_ty);
                 let bp = self.load_local(ir_fn, *base);
                 let idx64 = self.load_as_i64(ir_fn, *index);
                 let off = self.tmp();
@@ -1898,7 +1898,7 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
                 ..
             } => {
                 let al = self.ir.inline_arrays[layout_id.0 as usize].clone();
-                let esz = native_size(al.elem_ty).max(4);
+                let esz = native_container_elem_size(al.elem_ty);
                 let data_bytes = al.len as u64 * esz;
                 let total = 16 + data_bytes.max(16);
                 let bp = self.load_local(ir_fn, *base);
@@ -1958,7 +1958,7 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
                 opt_enum_id,
             } => {
                 let al = self.ir.inline_arrays[layout_id.0 as usize].clone();
-                let esz = native_size(al.elem_ty).max(4);
+                let esz = native_container_elem_size(al.elem_ty);
                 let vp = self.load_local(ir_fn, *vec);
                 let len = self.emit_vec_len_inline(&vp, true);
                 let eq = self.tmp();
@@ -2589,7 +2589,7 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
                 layout_id,
             } => {
                 let al = self.ir.inline_arrays[layout_id.0 as usize].clone();
-                let esz = native_size(al.elem_ty).max(4);
+                let esz = native_container_elem_size(al.elem_ty);
                 let meta = native_vec_elem_meta(
                     al.elem_ty,
                     &self.ir.structs,
@@ -2706,6 +2706,13 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
                         "  {elem_p} = getelementptr {et}, ptr {data}, i64 {idx}"
                     );
                     let raw = match sw {
+                        StaticVecScalarWidth::OneByte => {
+                            let v1 = self.tmp();
+                            let v1z = self.tmp();
+                            let _ = writeln!(self.out, "  {v1} = load i8, ptr {elem_p}, align {al}");
+                            let _ = writeln!(self.out, "  {v1z} = zext i8 {v1} to i64");
+                            v1z
+                        }
                         StaticVecScalarWidth::FourBytes => {
                             let v4 = self.tmp();
                             let v4z = self.tmp();
@@ -3087,6 +3094,11 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
                     let _ = writeln!(self.out, "  {d} = load ptr, ptr {dp}, align 8");
                     let _ = writeln!(self.out, "  {ep} = getelementptr {et}, ptr {d}, i64 {idx}");
                     match sw {
+                        StaticVecScalarWidth::OneByte => {
+                            let p8 = self.tmp();
+                            let _ = writeln!(self.out, "  {p8} = trunc i64 {p} to i8");
+                            let _ = writeln!(self.out, "  store i8 {p8}, ptr {ep}, align {al}");
+                        }
                         StaticVecScalarWidth::FourBytes => {
                             let p32 = self.tmp();
                             let _ = writeln!(self.out, "  {p32} = trunc i64 {p} to i32");
@@ -3665,6 +3677,13 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
                         "  {ep} = getelementptr {et}, ptr {data}, i64 {idx}"
                     );
                     let raw = match sw {
+                        StaticVecScalarWidth::OneByte => {
+                            let v1 = self.tmp();
+                            let v1z = self.tmp();
+                            let _ = writeln!(self.out, "  {v1} = load i8, ptr {ep}, align {al}");
+                            let _ = writeln!(self.out, "  {v1z} = zext i8 {v1} to i64");
+                            v1z
+                        }
                         StaticVecScalarWidth::FourBytes => {
                             let v4 = self.tmp();
                             let v4z = self.tmp();
@@ -6543,7 +6562,7 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
         {
             return;
         }
-        let esz = native_size(al.elem_ty).max(4);
+        let esz = native_container_elem_size(al.elem_ty);
         if al.len <= 8 || matches!(al.elem_ty, IrType::InlineArray(_)) {
             for i in 0..al.len {
                 let ev = self.load_mem_at(arr_ptr, 16 + (i as u64) * esz, al.elem_ty);
@@ -6604,7 +6623,7 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
         {
             return;
         }
-        let esz = native_size(al.elem_ty).max(4);
+        let esz = native_container_elem_size(al.elem_ty);
         if al.len <= 8 || matches!(al.elem_ty, IrType::InlineArray(_)) {
             for i in 0..al.len {
                 let end_lbl = if let Some(sk) = skip_idx {
@@ -7453,6 +7472,7 @@ fn enum_has_rc_payloads_in(enums: &[gobln_ir::EnumLayout], eid: EnumId) -> bool 
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum StaticVecScalarWidth {
+    OneByte,
     FourBytes,
     EightBytes,
 }
@@ -7460,6 +7480,7 @@ enum StaticVecScalarWidth {
 impl StaticVecScalarWidth {
     fn llvm_elem_ty(self) -> &'static str {
         match self {
+            Self::OneByte => "i8",
             Self::FourBytes => "i32",
             Self::EightBytes => "i64",
         }
@@ -7467,18 +7488,30 @@ impl StaticVecScalarWidth {
 
     fn align(self) -> u32 {
         match self {
+            Self::OneByte => 1,
             Self::FourBytes => 4,
             Self::EightBytes => 8,
         }
     }
 }
 
+/// Returns the container element byte size: `1 B` for `U8`, otherwise floored at `4 B`.
+/// `Grid` intentionally keeps `.max(4)` because `gob_grid_*` uses 4/8-byte slots.
+fn native_container_elem_size(ty: IrType) -> u64 {
+    if ty == IrType::U8 {
+        1
+    } else {
+        native_size(ty).max(4)
+    }
+}
+
 /// Returns a static element width strictly for unambiguous non-RC scalar primitives
-/// (`4 B` for `i32/u8/u16/u32/f32/bool`, `8 B` for `i64/u64/usize/f64`).
+/// (`1 B` for `u8`, `4 B` for `i32/u16/u32/f32/bool`, `8 B` for `i64/u64/usize/f64`).
 /// Excludes `FnPtr`, pointers, containers, POD structs, enums, and any RC/erased slot.
 fn static_scalar_vec_width(ty: IrType) -> Option<StaticVecScalarWidth> {
     match ty {
-        IrType::I32 | IrType::U8 | IrType::U16 | IrType::U32 | IrType::F32 | IrType::Bool => {
+        IrType::U8 => Some(StaticVecScalarWidth::OneByte),
+        IrType::I32 | IrType::U16 | IrType::U32 | IrType::F32 | IrType::Bool => {
             Some(StaticVecScalarWidth::FourBytes)
         }
         IrType::I64 | IrType::U64 | IrType::Usize | IrType::F64 => {
@@ -7494,7 +7527,7 @@ fn native_vec_elem_meta(
     enums: &[gobln_ir::EnumLayout],
     inline_arrays: &[gobln_ir::InlineArrayLayout],
 ) -> i64 {
-    let base = native_size(elem_ty).max(4) as i64;
+    let base = native_container_elem_size(elem_ty) as i64;
     match elem_ty {
         IrType::StructPtr(sid) => {
             if structs[sid.0 as usize].is_closure_env {

@@ -1,4 +1,4 @@
-//! Regression tests for `Fs::read` `Vec[u8]` element-width parity (`elem_size = 4`, `u32` slots)
+//! Regression tests for `Fs::read` `Vec[u8]` element-width parity (`elem_size = 1`, packed `u8` bytes)
 //! across Native LLVM and Core Wasm (WASI):
 //! - `vec::append(fs_bytes, [1u8, 2u8])` and `vec::append([1u8, 2u8], fs_bytes)`
 //! - `vec::append(fs_bytes, Console::read_all_bytes())`
@@ -316,9 +316,13 @@ d=2:[7,8]
                     .unwrap()
                     .typed::<i32, i32>(&caller)
                     .unwrap();
-                let cap = bytes.len().max(1) as i32;
+                let len = bytes.len() as i32;
                 let hdr = alloc.call(&mut caller, 24).unwrap();
-                let dp = alloc.call(&mut caller, cap * 4).unwrap();
+                let dp = if bytes.is_empty() {
+                    0
+                } else {
+                    alloc.call(&mut caller, len).unwrap()
+                };
                 let mem = caller
                     .get_export("memory")
                     .and_then(|e| e.into_memory())
@@ -326,14 +330,14 @@ d=2:[7,8]
                 let d = mem.data_mut(&mut caller);
                 let hp = hdr as usize;
                 d[hp..hp + 4].copy_from_slice(&1i32.to_le_bytes());
-                d[hp + 4..hp + 8].copy_from_slice(&(bytes.len() as i32).to_le_bytes());
-                d[hp + 8..hp + 12].copy_from_slice(&cap.to_le_bytes());
-                d[hp + 12..hp + 16].copy_from_slice(&4i32.to_le_bytes());
+                d[hp + 4..hp + 8].copy_from_slice(&len.to_le_bytes());
+                d[hp + 8..hp + 12].copy_from_slice(&len.to_le_bytes());
+                d[hp + 12..hp + 16].copy_from_slice(&1i32.to_le_bytes());
                 d[hp + 16..hp + 20].copy_from_slice(&dp.to_le_bytes());
                 d[hp + 20..hp + 24].copy_from_slice(&0i32.to_le_bytes());
-                for (i, &b) in bytes.iter().enumerate() {
-                    let off = dp as usize + i * 4;
-                    d[off..off + 4].copy_from_slice(&(b as i32).to_le_bytes());
+                if !bytes.is_empty() {
+                    let dp_u = dp as usize;
+                    d[dp_u..dp_u + bytes.len()].copy_from_slice(&bytes);
                 }
                 d[out_slot as usize..out_slot as usize + 4].copy_from_slice(&hdr.to_le_bytes());
                 0

@@ -1443,7 +1443,8 @@ pub extern "C" fn gob_vec_set_drop_fn(v: *mut u8, drop_fn: usize) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn gob_vec_new(elem_size: i64, cap: i64) -> *mut u8 {
-    let es = vec_elem_size(elem_size).max(4);
+    let raw_es = vec_elem_size(elem_size);
+    let es = if raw_es == 1 { 1 } else { raw_es.max(4) };
     let c = cap.max(0) as usize;
     let v = gob_alloc(std::mem::size_of::<GobVec>()) as *mut GobVec;
     let data = if c > 0 {
@@ -1488,6 +1489,8 @@ pub extern "C" fn gob_vec_get_raw(v: *const u8, idx: i64) -> i64 {
         let p = (*gv).data.add((idx as usize) * es);
         if es == 8 {
             *(p as *const i64)
+        } else if es == 1 {
+            (*p) as i64
         } else {
             (*(p as *const u32)) as i64
         }
@@ -1574,6 +1577,8 @@ pub extern "C" fn gob_slice_get_raw(slice: *const u8, idx: i64) -> i64 {
         let p = (*gs).data_ptr.add((idx as usize) * es);
         if es == 8 {
             *(p as *const i64)
+        } else if es == 1 {
+            (*p) as i64
         } else {
             (*(p as *const u32)) as i64
         }
@@ -1692,6 +1697,8 @@ pub extern "C" fn gob_vec_push64(v: *mut u8, val: i64) -> *mut u8 {
         let p = (*gv).data.add(len * es);
         if es == 8 {
             *(p as *mut i64) = val;
+        } else if es == 1 {
+            *p = val as u8;
         } else {
             *(p as *mut u32) = val as u32;
         }
@@ -1712,6 +1719,8 @@ pub extern "C" fn gob_vec_set64(v: *mut u8, idx: i64, val: i64) -> *mut u8 {
             let p = (*gv).data.add(i * es);
             if es == 8 {
                 *(p as *mut i64) = val;
+            } else if es == 1 {
+                *p = val as u8;
             } else {
                 *(p as *mut u32) = val as u32;
             }
@@ -1785,6 +1794,8 @@ pub extern "C" fn gob_vec_pop64(v: *mut u8, out_val: *mut i64, out_has: *mut i32
         let p = (*gv).data.add(new_len * es);
         *out_val = if es == 8 {
             *(p as *const i64)
+        } else if es == 1 {
+            (*p) as i64
         } else {
             (*(p as *const u32)) as i64
         };
@@ -2110,7 +2121,8 @@ pub extern "C" fn gob_deque_set_drop_fn(d: *mut u8, drop_fn: usize) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn gob_deque_new(elem_size: i64) -> *mut u8 {
-    let es = vec_elem_size(elem_size).max(4);
+    let raw_es = vec_elem_size(elem_size);
+    let es = if raw_es == 1 { 1 } else { raw_es.max(4) };
     let cap = 8usize;
     let d = gob_alloc(std::mem::size_of::<GobDeque>()) as *mut GobDeque;
     let data = gob_alloc(cap * es);
@@ -2141,6 +2153,8 @@ pub extern "C" fn gob_deque_get_raw(d: *const u8, idx: i64) -> i64 {
         let p = (*gd).data.add(pos * es);
         if es == 8 {
             *(p as *const i64)
+        } else if es == 1 {
+            (*p) as i64
         } else {
             (*(p as *const u32)) as i64
         }
@@ -2217,6 +2231,8 @@ pub extern "C" fn gob_deque_push64(d: *mut u8, val: i64, front: i32) -> *mut u8 
         let p = (*gd).data.add(pos * es);
         if es == 8 {
             *(p as *mut i64) = val;
+        } else if es == 1 {
+            *p = val as u8;
         } else {
             *(p as *mut u32) = val as u32;
         }
@@ -2252,11 +2268,15 @@ pub extern "C" fn gob_deque_pop64(
         let p = (*gd).data.add(pos * es);
         *out_val = if es == 8 {
             *(p as *const i64)
+        } else if es == 1 {
+            (*p) as i64
         } else {
             (*(p as *const u32)) as i64
         };
         if es == 8 {
             *(p as *mut i64) = 0;
+        } else if es == 1 {
+            *p = 0;
         } else {
             *(p as *mut u32) = 0;
         }
@@ -3272,14 +3292,11 @@ fn read_all_raw_bytes(op_name: &str) -> Vec<u8> {
 }
 
 fn vec_u8_from_bytes(bytes: &[u8]) -> *mut u8 {
-    let v = gob_vec_new(4, bytes.len() as i64);
+    let v = gob_vec_new(1, bytes.len() as i64);
     if !bytes.is_empty() {
         unsafe {
             let gv = v as *mut GobVec;
-            let data = (*gv).data as *mut u32;
-            for (i, &b) in bytes.iter().enumerate() {
-                *data.add(i) = b as u32;
-            }
+            ptr::copy_nonoverlapping(bytes.as_ptr(), (*gv).data, bytes.len());
             (*gv).len = bytes.len() as i64;
         }
     }
@@ -3290,7 +3307,7 @@ fn vec_u8_from_bytes(bytes: &[u8]) -> *mut u8 {
 pub extern "C" fn gob_console_read_bytes(max: usize) -> *mut u8 {
     use std::io::Read as _;
     if max == 0 {
-        return gob_vec_new(4, 0);
+        return gob_vec_new(1, 0);
     }
     let mut buf = vec![0u8; max.min(65536)];
     let mut stdin = std::io::stdin().lock();
@@ -3342,13 +3359,20 @@ fn io_error_kind_tag(kind: std::io::ErrorKind) -> i32 {
     }
 }
 
-fn read_vec_u8(bytes_vec: *const u8) -> Vec<u8> {
-    let n = gob_vec_len(bytes_vec) as usize;
-    let mut buf = Vec::with_capacity(n);
-    for i in 0..n {
-        buf.push((gob_vec_get_raw(bytes_vec, i as i64) & 0xFF) as u8);
+unsafe fn vec_u8_slice<'a>(bytes_vec: *const u8) -> &'a [u8] {
+    if bytes_vec.is_null() {
+        return &[];
     }
-    buf
+    unsafe {
+        let gv = bytes_vec as *const GobVec;
+        let len = (*gv).len.max(0) as usize;
+        if len == 0 || (*gv).data.is_null() {
+            return &[];
+        }
+        let es = vec_elem_size((*gv).elem_size);
+        assert_eq!(es, 1, "expected packed Vec[u8] (elem_size=1), got {es}");
+        std::slice::from_raw_parts((*gv).data, len)
+    }
 }
 
 fn write_io_err(out_err: *mut *mut u8, out_kind: *mut i32, err: &std::io::Error) {
@@ -3400,8 +3424,8 @@ pub extern "C" fn gob_fs_write(
     out_kind: *mut i32,
 ) -> i32 {
     let p = String::from_utf8_lossy(unsafe { str_slice(path) }).into_owned();
-    let buf = read_vec_u8(bytes_vec);
-    match std::fs::write(&p, &buf) {
+    let buf = unsafe { vec_u8_slice(bytes_vec) };
+    match std::fs::write(&p, buf) {
         Ok(()) => 0,
         Err(err) => {
             write_io_err(out_err, out_kind, &err);
@@ -3437,12 +3461,12 @@ pub extern "C" fn gob_fs_append(
 ) -> i32 {
     use std::io::Write;
     let p = String::from_utf8_lossy(unsafe { str_slice(path) }).into_owned();
-    let buf = read_vec_u8(bytes_vec);
+    let buf = unsafe { vec_u8_slice(bytes_vec) };
     let res = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(&p)
-        .and_then(|mut f| f.write_all(&buf));
+        .and_then(|mut f| f.write_all(buf));
     match res {
         Ok(()) => 0,
         Err(err) => {
@@ -4340,7 +4364,7 @@ mod tests {
     }
 
     #[test]
-    fn fs_read_uses_elem_size_4_u32_slots_and_zero_leaks() {
+    fn fs_read_uses_elem_size_1_u8_bytes_and_zero_leaks() {
         let _lock = LiveAllocsLock::acquire();
         let before = gob_get_live_allocs();
 
@@ -4357,20 +4381,18 @@ mod tests {
         let p_empty = alloc_string_from_bytes(empty_path.to_str().unwrap().as_bytes());
 
         unsafe {
-            // Non-empty file: elem_size == 4, data_ptr uses 4-byte u32 slot stride.
+            // Non-empty file: elem_size == 1, data_ptr holds packed u8 bytes.
             let mut out = ptr::null_mut();
             let mut kind = -1i32;
             assert_eq!(gob_fs_read(p_data, &mut out, &mut kind), 0);
             let gv = out as *const GobVec;
-            assert_eq!(vec_elem_size((*gv).elem_size), 4);
+            assert_eq!(vec_elem_size((*gv).elem_size), 1);
             assert_eq!((*gv).len, payload.len() as i64);
-            let dp = gob_vec_data_ptr(out) as *const u32;
+            let dp = gob_vec_data_ptr(out) as *const u8;
             assert!(!dp.is_null());
-            for (i, &b) in payload.iter().enumerate() {
-                assert_eq!(*dp.add(i), b as u32, "u32 slot mismatch at index {i}");
-            }
+            assert_eq!(std::slice::from_raw_parts(dp, payload.len()), payload.as_slice());
 
-            // Append compatibility with es=4 Vec[u8] in both orders.
+            // Append compatibility with es=1 Vec[u8].
             let tail = vec_u8_from_bytes(&[10, 20]);
             let appended = gob_vec_append(out, tail, 0);
             assert_eq!(gob_vec_len(appended), (payload.len() + 2) as i64);
@@ -4378,12 +4400,12 @@ mod tests {
             assert_eq!(gob_vec_get_raw(appended, payload.len() as i64 + 1), 20);
             gob_rc_dec(appended, 1);
 
-            // Empty file: Ok with len == 0, cap == 0, elem_size == 4, data == null.
+            // Empty file: Ok with len == 0, cap == 0, elem_size == 1, data == null.
             let mut empty_out = ptr::null_mut();
             let mut empty_kind = -1i32;
             assert_eq!(gob_fs_read(p_empty, &mut empty_out, &mut empty_kind), 0);
             let egv = empty_out as *const GobVec;
-            assert_eq!(vec_elem_size((*egv).elem_size), 4);
+            assert_eq!(vec_elem_size((*egv).elem_size), 1);
             assert_eq!((*egv).len, 0);
             assert_eq!((*egv).cap, 0);
             assert!(gob_vec_data_ptr(empty_out).is_null());

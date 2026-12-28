@@ -184,8 +184,8 @@ fn emit_llvm_text(name: &str, src: &str) -> String {
 
 #[test]
 fn llvm_ir_specializes_scalar_vec_and_preserves_rc_and_pod_paths() {
-    // 1. Positive: `sieve.gob` post-opt LLVM IR has direct `store i32 0`, zero metadata switch,
-    //    zero `icmp eq ..., 8`, zero `mul` element offset in `VecSet` hot loop.
+    // 1. Positive: `sieve.gob` post-opt LLVM IR has packed `i8` GEP + `store i8 0` (`align 1`),
+    //    `load i8` + `zext`, zero metadata switch, zero `icmp eq ..., 8`, zero `mul` element offset.
     let sieve_src = fs::read_to_string(
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("bench")
@@ -203,14 +203,33 @@ fn llvm_ir_specializes_scalar_vec_and_preserves_rc_and_pod_paths() {
         "sieve.ll must not contain runtime es == 8 branch"
     );
     assert!(
-        sieve_ll.contains("getelementptr [4 x i8], ptr")
-            || sieve_ll.contains("getelementptr i32, ptr"),
-        "sieve.ll must use typed 4-byte GEP for Vec[u8]"
+        sieve_ll.contains("getelementptr i8, ptr"),
+        "sieve.ll must use byte GEP for packed Vec[u8]"
     );
     assert!(
-        sieve_ll.contains("store i32 0, ptr"),
-        "sieve.ll must emit direct store i32 0"
+        !sieve_ll.contains("getelementptr [4 x i8], ptr"),
+        "sieve.ll must not use 4-byte element GEP for packed Vec[u8]"
     );
+    assert!(
+        sieve_ll.contains("store i8 0, ptr") && sieve_ll.contains("align 1"),
+        "sieve.ll must emit direct store i8 0 align 1"
+    );
+    assert!(
+        sieve_ll.contains("load i8, ptr") && !sieve_ll.contains("and i64 %t"),
+        "sieve.ll must read packed u8 via load i8 without redundant & 255 mask"
+    );
+
+    // Non-u8 narrow scalars stay at 4 B (`store i32`).
+    for (name, ty) in [("u16", "u16"), ("i32", "i32"), ("bool", "bool")] {
+        let ll = emit_llvm_text(
+            &format!("vec_{name}.gob"),
+            &format!("fn update(xs: Vec[{ty}], i: usize, v: {ty}) -> Vec[{ty}] {{ xs.set(i, v) }}"),
+        );
+        assert!(
+            ll.contains("store i32"),
+            "Vec[{ty}]::set must remain 4-byte store i32"
+        );
+    }
 
     // 2. Negative soundness: `Vec[String]`, `Vec[Vec[i64]]`, and `Vec[PodStruct]` keep full RC/POD paths.
     let str_ll = emit_llvm_text(
@@ -285,8 +304,8 @@ fn wasm_emits_inline_scalar_vec_set_with_single_bounds_check_and_keeps_rc_slow()
     {
         let wat = String::from_utf8_lossy(&out.stdout);
         assert!(
-            wat.contains("i32.shl") && wat.contains("i32.store"),
-            "sieve.wat must inline shifted i32.store fast path"
+            wat.contains("i32.store8") && wat.contains("i32.load8_u"),
+            "sieve.wat must inline packed i32.store8 and i32.load8_u"
         );
         // Fast path branches on `rc == 1` (`i32.const 1 / i32.eq / if (result i32)`).
         assert!(

@@ -186,9 +186,9 @@ impl IrType {
     pub fn storage_size(self) -> u32 {
         match self {
             Self::Unit => 0,
+            Self::U8 => 1,
             Self::I64 | Self::U64 | Self::Usize | Self::F64 | Self::FnPtr => 8,
             Self::I32
-            | Self::U8
             | Self::U16
             | Self::U32
             | Self::F32
@@ -217,7 +217,7 @@ impl IrType {
 
     pub fn storage_align(self) -> u32 {
         match self {
-            Self::Unit => 1,
+            Self::Unit | Self::U8 => 1,
             Self::I64 | Self::U64 | Self::Usize | Self::F64 | Self::FnPtr => 8,
             _ => 4,
         }
