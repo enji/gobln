@@ -35,7 +35,9 @@ const AI_DOC_FILES: &[(&str, &str)] = &[
 ];
 
 pub fn render_gob_toml(pkg_name: &str) -> String {
-    format!("[package]\nname = \"{pkg_name}\"\nversion = \"0.1.0\"\nedition = \"2026\"\n")
+    format!(
+        "[package]\nname = \"{pkg_name}\"\nversion = \"0.1.0\"\nedition = \"2026\"\n\n[build]\n# Explicit default target: \"llvm\" (native) or \"wasi\" (WASI .wasm + gobln_host)\ntarget = \"llvm\"\n"
+    )
 }
 
 /// Validates a gobln package name for safe TOML and identifier use:

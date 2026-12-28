@@ -7,9 +7,10 @@ use clap::ValueEnum;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
 pub enum Target {
-    #[default]
     Wasi,
     Web,
+    #[default]
+    #[value(alias = "llvm")]
     Native,
 }
 
@@ -26,9 +27,9 @@ impl Target {
         match s {
             "wasi" => Ok(Self::Wasi),
             "web" => Ok(Self::Web),
-            "native" => Ok(Self::Native),
+            "llvm" | "native" => Ok(Self::Native),
             other => bail!(
-                "unknown target `{other}` in `gob.toml` (expected `\"wasi\"`, `\"web\"`, or `\"native\"`)"
+                "unknown target `{other}` in `gob.toml` (expected `\"llvm\"`, `\"native\"`, `\"wasi\"`, or `\"web\"`)"
             ),
         }
     }
@@ -355,7 +356,7 @@ pub fn find_gob_toml(start_dir: &Path) -> Option<PathBuf> {
 /// Shared configuration resolution logic used identically by `gob build`, `gob run`, and `gob test`:
 /// 1. Explicit `--target` CLI flag (overrides `[build].target`)
 /// 2. Nearest ancestor `gob.toml` (`[build].target` + `[ffi]`)
-/// 3. Default `Target::Wasi` and empty `FfiConfig`
+/// 3. Default `Target::Native` (`llvm`) and empty `FfiConfig`
 pub fn resolve_config(cli_target: Option<Target>, start_dir: &Path) -> Result<ResolvedConfig> {
     if let Some(config_path) = find_gob_toml(start_dir) {
         let content = fs::read_to_string(&config_path)
@@ -412,13 +413,17 @@ c_sources = [
     }
 
     #[test]
-    fn cli_flag_overrides_gob_toml_and_defaults_to_wasi() {
+    fn cli_flag_overrides_gob_toml_and_defaults_to_llvm() {
         let dir = Path::new(".");
         assert_eq!(
-            resolve_target(Some(Target::Native), dir).unwrap(),
-            Target::Native
+            resolve_target(Some(Target::Wasi), dir).unwrap(),
+            Target::Wasi
         );
-        assert_eq!(resolve_target(None, dir).unwrap(), Target::Wasi);
+        assert_eq!(resolve_target(None, dir).unwrap(), Target::Native);
+        let llvm_cfg = parse_gob_toml("[build]\ntarget = \"llvm\"\n").expect("llvm target");
+        assert_eq!(llvm_cfg.target, Some(Target::Native));
+        let omitted_cfg = parse_gob_toml("[package]\nname = \"demo\"\n").expect("no [build]");
+        assert_eq!(omitted_cfg.target, None);
     }
 
     #[test]

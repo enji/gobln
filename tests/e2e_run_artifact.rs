@@ -306,3 +306,102 @@ fn rejects_conflicting_flags_and_corrupt_wasm_cleanly() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn target_precedence_flat_outputs_and_gob_clean_safety() {
+    let dir = fresh_temp_dir("clean_targets");
+    let proj = dir.join("demo_app");
+    let outside = dir.join("outside_secret");
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("keep.txt"), "safe").unwrap();
+
+    // 1. `gob new` includes `[build]` + `target = "llvm"`.
+    let new_out = Command::new(gob_binary())
+        .args(["new", proj.to_str().unwrap()])
+        .output()
+        .expect("run gob new");
+    assert!(new_out.status.success(), "stderr={}", String::from_utf8_lossy(&new_out.stderr));
+    let toml = fs::read_to_string(proj.join("gob.toml")).unwrap();
+    assert!(
+        toml.contains("[build]") && toml.contains("target = \"llvm\""),
+        "expected [build] target = \"llvm\" in gob.toml, got:\n{toml}"
+    );
+
+    // 2. Default `gob build` uses `llvm` -> flat `target/demo_app`; `--target wasi` overrides -> flat `target/demo_app.wasm`.
+    let b_def = Command::new(gob_binary())
+        .arg("build")
+        .current_dir(&proj)
+        .output()
+        .unwrap();
+    assert!(b_def.status.success(), "stderr={}", String::from_utf8_lossy(&b_def.stderr));
+    assert!(proj.join("target/demo_app").is_file());
+    assert!(!proj.join("target/debug").exists());
+    assert!(!proj.join("target/release").exists());
+    assert!(!proj.join("target/llvm").exists());
+
+    let b_wasi = Command::new(gob_binary())
+        .args(["build", "--target", "wasi"])
+        .current_dir(&proj)
+        .output()
+        .unwrap();
+    assert!(b_wasi.status.success(), "stderr={}", String::from_utf8_lossy(&b_wasi.stderr));
+    assert!(proj.join("target/demo_app.wasm").is_file());
+    assert!(!proj.join("target/wasi").exists());
+
+    // 3. `gob clean --dry-run` leaves `target/` intact; `gob clean` removes it and is idempotent.
+    let dry = Command::new(gob_binary())
+        .args(["clean", "--dry-run"])
+        .current_dir(proj.join("src"))
+        .output()
+        .unwrap();
+    assert!(dry.status.success(), "stderr={}", String::from_utf8_lossy(&dry.stderr));
+    assert!(String::from_utf8_lossy(&dry.stdout).contains("would remove"));
+    assert!(proj.join("target/demo_app").is_file());
+
+    let clean = Command::new(gob_binary())
+        .arg("clean")
+        .current_dir(&proj)
+        .output()
+        .unwrap();
+    assert!(clean.status.success(), "stderr={}", String::from_utf8_lossy(&clean.stderr));
+    assert!(!proj.join("target").exists());
+
+    let clean2 = Command::new(gob_binary())
+        .arg("clean")
+        .current_dir(&proj)
+        .output()
+        .unwrap();
+    assert!(clean2.status.success());
+    assert!(String::from_utf8_lossy(&clean2.stdout).contains("nothing to clean"));
+
+    // 4. Omitted `[build]` falls back to `llvm` (flat `target/demo_app`).
+    fs::write(
+        proj.join("gob.toml"),
+        "[package]\nname = \"demo_app\"\nversion = \"0.1.0\"\nedition = \"2026\"\n",
+    )
+    .unwrap();
+    let b_fallback = Command::new(gob_binary())
+        .arg("build")
+        .current_dir(&proj)
+        .output()
+        .unwrap();
+    assert!(b_fallback.status.success(), "stderr={}", String::from_utf8_lossy(&b_fallback.stderr));
+    assert!(proj.join("target/demo_app").is_file());
+
+    // 5. Symlink `target/` pointing outside project root is refused without deleting target contents.
+    #[cfg(unix)]
+    {
+        fs::remove_dir_all(proj.join("target")).unwrap();
+        std::os::unix::fs::symlink(&outside, proj.join("target")).unwrap();
+        let sym_clean = Command::new(gob_binary())
+            .arg("clean")
+            .current_dir(&proj)
+            .output()
+            .unwrap();
+        assert!(!sym_clean.status.success());
+        assert!(String::from_utf8_lossy(&sym_clean.stderr).contains("symlink"));
+        assert!(outside.join("keep.txt").is_file());
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}

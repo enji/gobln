@@ -66,14 +66,14 @@ enum Command {
         #[arg(long)]
         force: bool,
     },
-    /// Compile a `.gob` file or project for the resolved target (`wasi` by default).
+    /// Compile a `.gob` file or project for the resolved target (`llvm` by default).
     Build {
         /// Input `.gob` source file (optional inside a project with `gob.toml` + `src/main.gob`).
         input: Option<PathBuf>,
         /// Output binary path (defaults to `<input_stem>.wasm` / `<input_stem>`, or `target/<pkg>` in project mode).
         #[arg(short, long)]
         output: Option<PathBuf>,
-        /// Build target (`wasi`, `web`, or `native`; defaults to `gob.toml` or `wasi`).
+        /// Build target (`llvm`, `native`, `wasi`, or `web`; defaults to `gob.toml` or `llvm`).
         #[arg(long, value_enum)]
         target: Option<Target>,
         /// Diagnostic output format.
@@ -98,7 +98,7 @@ enum Command {
     Run {
         /// Input `.gob` source, `.wasm` binary, or `.cwasm` precompiled module (optional inside a project with `gob.toml` + `src/main.gob`).
         input: Option<PathBuf>,
-        /// Execution target (`wasi`, `web`, or `native`; defaults to `gob.toml` or `wasi`). Compile-only; rejected for `.wasm`/`.cwasm`.
+        /// Execution target (`llvm`, `native`, `wasi`, or `web`; defaults to `gob.toml` or `llvm`). Compile-only; rejected for `.wasm`/`.cwasm`.
         #[arg(long, value_enum)]
         target: Option<Target>,
         /// Diagnostic output format.
@@ -126,7 +126,7 @@ enum Command {
     Test {
         /// Optional `.gob` file or directory to search recursively (defaults to project root or current directory).
         path: Option<PathBuf>,
-        /// Execution target (`wasi`, `web`, or `native`; defaults to `gob.toml` or `wasi`).
+        /// Execution target (`llvm`, `native`, `wasi`, or `web`; defaults to `gob.toml` or `llvm`).
         #[arg(long, value_enum)]
         target: Option<Target>,
         /// Report / diagnostic output format.
@@ -165,6 +165,12 @@ enum Command {
         /// Diagnostic output format.
         #[arg(long, value_enum, default_value_t = ErrorFormat::Human)]
         error_format: ErrorFormat,
+    },
+    /// Remove the current project's `target/` directory safely (resolved via `gob.toml`).
+    Clean {
+        /// Print what would be removed without deleting anything.
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Look up stdlib symbols, built-in traits/types, modules, or search docs (read-only).
     Query {
@@ -245,6 +251,63 @@ fn default_cache_dir(start_dir: &Path) -> PathBuf {
         return root.join(".gob-cache");
     }
     std::env::temp_dir().join("gob-cache")
+}
+
+fn clean_project_target(cwd: &Path, dry_run: bool) -> Result<()> {
+    let Some(toml_path) = find_gob_toml(cwd) else {
+        bail!("no `gob.toml` found in current or parent directories");
+    };
+    let project_root = toml_path
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("cannot determine project root for `{}`", toml_path.display()))?;
+    let target_dir = project_root.join("target");
+
+    let meta = match fs::symlink_metadata(&target_dir) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            println!("nothing to clean (`{}` does not exist)", target_dir.display());
+            return Ok(());
+        }
+        Err(e) => {
+            return Err(e).with_context(|| format!("failed to inspect `{}`", target_dir.display()));
+        }
+    };
+    if meta.file_type().is_symlink() {
+        bail!("refusing to delete symlink `{}`", target_dir.display());
+    }
+    if !meta.is_dir() {
+        bail!("refusing to delete non-directory `{}`", target_dir.display());
+    }
+
+    let canon_root = fs::canonicalize(project_root)
+        .with_context(|| format!("failed to canonicalize `{}`", project_root.display()))?;
+    let canon_target = fs::canonicalize(&target_dir)
+        .with_context(|| format!("failed to canonicalize `{}`", target_dir.display()))?;
+    if !canon_target.starts_with(&canon_root) || canon_target == canon_root {
+        bail!(
+            "refusing to delete `{}`: resolved path is not strictly inside project root `{}`",
+            canon_target.display(),
+            canon_root.display()
+        );
+    }
+    if canon_target == Path::new("/") {
+        bail!("refusing to delete `/`");
+    }
+    if let Some(home_os) = std::env::var_os("HOME")
+        && let Ok(canon_home) = fs::canonicalize(Path::new(&home_os))
+        && canon_target == canon_home
+    {
+        bail!("refusing to delete home directory `{}`", canon_home.display());
+    }
+
+    if dry_run {
+        println!("would remove `{}`", canon_target.display());
+        return Ok(());
+    }
+    fs::remove_dir_all(&canon_target)
+        .with_context(|| format!("failed to remove `{}`", canon_target.display()))?;
+    println!("removed `{}`", canon_target.display());
+    Ok(())
 }
 
 fn main() -> ExitCode {
@@ -784,6 +847,22 @@ fn main() -> ExitCode {
             skip_doctests,
             error_format,
         }),
+        Command::Clean { dry_run } => {
+            let cwd = match std::env::current_dir() {
+                Ok(d) => d,
+                Err(e) => {
+                    eprintln!("error: failed to read current working directory: {e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            match clean_project_target(&cwd, dry_run) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         Command::Query {
             symbols,
             full,

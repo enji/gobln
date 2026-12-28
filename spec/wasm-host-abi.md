@@ -6,7 +6,7 @@
 
 Gobln compiles to conservative Core WebAssembly (MVP-compatible baseline with Perceus reference counting built into the guest module). All Wasm outputs share a single capability-scoped guest/host model across three deployment targets:
 
-1. **CLI runner (`gob run --target wasi`)** — embedded Wasmtime host in `gobln-cli` providing full synchronous OS access.
+1. **CLI runner (`gob run --target wasi`, `gob run app.wasm`, `gob run --allow-precompiled app.cwasm`)** — embedded Wasmtime host in `gobln-cli` providing full synchronous OS access. Emitted `.wasm` artifacts carry a `"gobln_abi"` custom section (`b"wasi-abi-v3"`) checked on direct `gob run app.wasm` load; direct artifact execution uses no persistent cache and runs with current-user OS permissions for any imported `gobln_host` ops.
 2. **Web frontends** — dependency-free JS/ES module shim driving Reactor exports from browser events.
 3. **Embedded scripting (Lua-like)** — parent host applications (Rust, C++, etc.) loading `.wasm` modules with least-privilege imports, memory limits, and execution budgets (fuel / epoch interruption).
 
