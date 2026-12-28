@@ -15,7 +15,7 @@ members = [
 default-members = [".", "crates/gobln-cli"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 authors = ["enji"]
 edition = "2024"
 license = "MIT OR Apache-2.0"
