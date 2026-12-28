@@ -14,6 +14,7 @@ const TBAA_VEC_RC: &str = "!12";
 const TBAA_VEC_LEN: &str = "!13";
 const TBAA_VEC_DATA: &str = "!16";
 const TBAA_VEC_POD_PAYLOAD: &str = "!18";
+const TBAA_VEC_SCALAR_PAYLOAD: &str = "!19";
 
 const TBAA_METADATA_DEFS: &str = "\n\
 !0 = !{!\"gob_tbaa_root\"}\n\
@@ -25,13 +26,15 @@ const TBAA_METADATA_DEFS: &str = "\n\
 !6 = !{!\"gob_vec_data\", !1, i64 0}\n\
 !7 = !{!\"gob_vec_drop_fn\", !1, i64 0}\n\
 !8 = !{!\"gob_vec_pod_payload\", !0, i64 0}\n\
+!9 = !{!\"gob_vec_scalar_payload\", !0, i64 0}\n\
 !12 = !{!2, !2, i64 0}\n\
 !13 = !{!3, !3, i64 0}\n\
 !14 = !{!4, !4, i64 0}\n\
 !15 = !{!5, !5, i64 0}\n\
 !16 = !{!6, !6, i64 0}\n\
 !17 = !{!7, !7, i64 0}\n\
-!18 = !{!8, !8, i64 0}\n";
+!18 = !{!8, !8, i64 0}\n\
+!19 = !{!9, !9, i64 0}\n";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EmitMode {
@@ -2700,7 +2703,10 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
                     let et = sw.llvm_elem_ty();
                     let al = sw.align();
                     let _ = writeln!(self.out, "  {data_p} = getelementptr i8, ptr {vp}, i64 32");
-                    let _ = writeln!(self.out, "  {data} = load ptr, ptr {data_p}, align 8");
+                    let _ = writeln!(
+                        self.out,
+                        "  {data} = load ptr, ptr {data_p}, align 8, !tbaa {TBAA_VEC_DATA}"
+                    );
                     let _ = writeln!(
                         self.out,
                         "  {elem_p} = getelementptr {et}, ptr {data}, i64 {idx}"
@@ -2709,7 +2715,10 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
                         StaticVecScalarWidth::OneByte => {
                             let v1 = self.tmp();
                             let v1z = self.tmp();
-                            let _ = writeln!(self.out, "  {v1} = load i8, ptr {elem_p}, align {al}");
+                            let _ = writeln!(
+                                self.out,
+                                "  {v1} = load i8, ptr {elem_p}, align {al}, !tbaa {TBAA_VEC_SCALAR_PAYLOAD}"
+                            );
                             let _ = writeln!(self.out, "  {v1z} = zext i8 {v1} to i64");
                             v1z
                         }
@@ -2718,7 +2727,7 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
                             let v4z = self.tmp();
                             let _ = writeln!(
                                 self.out,
-                                "  {v4} = load i32, ptr {elem_p}, align {al}"
+                                "  {v4} = load i32, ptr {elem_p}, align {al}, !tbaa {TBAA_VEC_SCALAR_PAYLOAD}"
                             );
                             let _ = writeln!(self.out, "  {v4z} = zext i32 {v4} to i64");
                             v4z
@@ -2727,7 +2736,7 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
                             let v8 = self.tmp();
                             let _ = writeln!(
                                 self.out,
-                                "  {v8} = load i64, ptr {elem_p}, align {al}"
+                                "  {v8} = load i64, ptr {elem_p}, align {al}, !tbaa {TBAA_VEC_SCALAR_PAYLOAD}"
                             );
                             v8
                         }
@@ -3073,10 +3082,16 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
                     let l_slow = self.tmp();
                     let l_done = self.tmp();
                     let (fast_l, slow_l, done_l) = (&l_fast[1..], &l_slow[1..], &l_done[1..]);
-                    let _ = writeln!(self.out, "  {rc} = load i64, ptr {vp}, align 8");
+                    let _ = writeln!(
+                        self.out,
+                        "  {rc} = load i64, ptr {vp}, align 8, !tbaa {TBAA_VEC_RC}"
+                    );
                     let _ = writeln!(self.out, "  {is_uniq} = icmp eq i64 {rc}, 1");
                     let _ = writeln!(self.out, "  {len_p} = getelementptr i8, ptr {vp}, i64 8");
-                    let _ = writeln!(self.out, "  {len} = load i64, ptr {len_p}, align 8");
+                    let _ = writeln!(
+                        self.out,
+                        "  {len} = load i64, ptr {len_p}, align 8, !tbaa {TBAA_VEC_LEN}"
+                    );
                     let _ = writeln!(self.out, "  {inb} = icmp ult i64 {idx}, {len}");
                     let _ = writeln!(self.out, "  {ok_fast} = and i1 {is_uniq}, {inb}");
                     let _ = writeln!(
@@ -3091,21 +3106,33 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
                     let et = sw.llvm_elem_ty();
                     let al = sw.align();
                     let _ = writeln!(self.out, "  {dp} = getelementptr i8, ptr {vp}, i64 32");
-                    let _ = writeln!(self.out, "  {d} = load ptr, ptr {dp}, align 8");
+                    let _ = writeln!(
+                        self.out,
+                        "  {d} = load ptr, ptr {dp}, align 8, !tbaa {TBAA_VEC_DATA}"
+                    );
                     let _ = writeln!(self.out, "  {ep} = getelementptr {et}, ptr {d}, i64 {idx}");
                     match sw {
                         StaticVecScalarWidth::OneByte => {
                             let p8 = self.tmp();
                             let _ = writeln!(self.out, "  {p8} = trunc i64 {p} to i8");
-                            let _ = writeln!(self.out, "  store i8 {p8}, ptr {ep}, align {al}");
+                            let _ = writeln!(
+                                self.out,
+                                "  store i8 {p8}, ptr {ep}, align {al}, !tbaa {TBAA_VEC_SCALAR_PAYLOAD}"
+                            );
                         }
                         StaticVecScalarWidth::FourBytes => {
                             let p32 = self.tmp();
                             let _ = writeln!(self.out, "  {p32} = trunc i64 {p} to i32");
-                            let _ = writeln!(self.out, "  store i32 {p32}, ptr {ep}, align {al}");
+                            let _ = writeln!(
+                                self.out,
+                                "  store i32 {p32}, ptr {ep}, align {al}, !tbaa {TBAA_VEC_SCALAR_PAYLOAD}"
+                            );
                         }
                         StaticVecScalarWidth::EightBytes => {
-                            let _ = writeln!(self.out, "  store i64 {p}, ptr {ep}, align {al}");
+                            let _ = writeln!(
+                                self.out,
+                                "  store i64 {p}, ptr {ep}, align {al}, !tbaa {TBAA_VEC_SCALAR_PAYLOAD}"
+                            );
                         }
                     }
                     let _ = writeln!(self.out, "  br label %{done_l}");
