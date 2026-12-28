@@ -2948,6 +2948,7 @@ fn is_distinct_fresh_vec_alloc(
                 }
                 IrInst::VecNew { .. }
                 | IrInst::VecWithCapacity { .. }
+                | IrInst::VecRepeatByte { .. }
                 | IrInst::VecFromElems { .. }
                 | IrInst::VecFromInlineArray { .. } => return Some((bi, ii)),
                 _ => return None,

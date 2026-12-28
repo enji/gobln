@@ -6393,6 +6393,37 @@ impl<'a> WasmEmitter<'a> {
                 f.instruction(&Instruction::LocalSet(d));
                 self.emit_set_vec_elem_tag(f, d, *elem_ty);
             }
+            IrInst::VecRepeatByte { dst, val, count } => {
+                let Some(d) = get(*dst) else {
+                    return;
+                };
+                let val_l = get(*val).expect("vec repeat byte val");
+                let count_l = get(*count).expect("vec repeat byte count");
+                f.instruction(&Instruction::I32Const(1));
+                f.instruction(&Instruction::LocalGet(count_l));
+                f.instruction(&Instruction::I32WrapI64);
+                f.instruction(&Instruction::Call(self.rt(RT_VEC_NEW)));
+                f.instruction(&Instruction::LocalSet(d));
+                f.instruction(&Instruction::LocalGet(count_l));
+                f.instruction(&Instruction::I64Const(0));
+                f.instruction(&Instruction::I64GtS);
+                f.instruction(&Instruction::If(BlockType::Empty));
+                f.instruction(&Instruction::LocalGet(d));
+                f.instruction(&Instruction::I32Load(ma(16, 2)));
+                f.instruction(&Instruction::LocalTee(scratch.s0));
+                f.instruction(&Instruction::If(BlockType::Empty));
+                f.instruction(&Instruction::LocalGet(scratch.s0));
+                f.instruction(&Instruction::LocalGet(val_l));
+                f.instruction(&Instruction::LocalGet(count_l));
+                f.instruction(&Instruction::I32WrapI64);
+                f.instruction(&Instruction::MemoryFill(0));
+                f.instruction(&Instruction::LocalGet(d));
+                f.instruction(&Instruction::LocalGet(count_l));
+                f.instruction(&Instruction::I32WrapI64);
+                f.instruction(&Instruction::I32Store(ma(4, 2)));
+                f.instruction(&Instruction::End);
+                f.instruction(&Instruction::End);
+            }
             IrInst::VecFromElems {
                 dst,
                 elem_ty,
@@ -10685,6 +10716,7 @@ fn inst_def_for_hoist(inst: &IrInst) -> Option<LocalId> {
         | IrInst::InlineArrayFromVec { dst, .. }
         | IrInst::VecNew { dst, .. }
         | IrInst::VecWithCapacity { dst, .. }
+        | IrInst::VecRepeatByte { dst, .. }
         | IrInst::VecFromElems { dst, .. }
         | IrInst::VecFromInlineArray { dst, .. }
         | IrInst::VecLen { dst, .. }
@@ -10778,6 +10810,7 @@ fn inst_uses_for_hoist(inst: &IrInst) -> Vec<LocalId> {
         IrInst::InlineArrayFromVec { vec, .. } => vec![*vec],
         IrInst::InlineArrayDropElems { arr, .. } => vec![*arr],
         IrInst::VecFromInlineArray { arr, .. } => vec![*arr],
+        IrInst::VecRepeatByte { val, count, .. } => vec![*val, *count],
         IrInst::StructNew { fields, .. } => fields.clone(),
         IrInst::StructGet { base, .. } => vec![*base],
         IrInst::StructSetInPlace { base, value, .. } => vec![*base, *value],

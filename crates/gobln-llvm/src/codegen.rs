@@ -2532,6 +2532,41 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
                 self.emit_set_vec_drop_fn(&t, *elem_ty);
                 self.store_local(ir_fn, *dst, &t);
             }
+            IrInst::VecRepeatByte { dst, val, count } => {
+                let cv = self.load_as_i64(ir_fn, *count);
+                let vb = self.load_local(ir_fn, *val);
+                let t = self.tmp();
+                let _ = writeln!(self.out, "  {t} = call ptr @gob_vec_new(i64 1, i64 {cv})");
+                let pos = self.tmp();
+                let fill_bb = self.tmp().trim_start_matches('%').to_string();
+                let done_bb = self.tmp().trim_start_matches('%').to_string();
+                let _ = writeln!(self.out, "  {pos} = icmp sgt i64 {cv}, 0");
+                let _ = writeln!(
+                    self.out,
+                    "  br i1 {pos}, label %{fill_bb}, label %{done_bb}"
+                );
+                let _ = writeln!(self.out, "{fill_bb}:");
+                let dp_slot = self.tmp();
+                let dp = self.tmp();
+                let len_slot = self.tmp();
+                let _ = writeln!(self.out, "  {dp_slot} = getelementptr i8, ptr {t}, i64 32");
+                let _ = writeln!(
+                    self.out,
+                    "  {dp} = load ptr, ptr {dp_slot}, align 8, !tbaa {TBAA_VEC_DATA}"
+                );
+                let _ = writeln!(
+                    self.out,
+                    "  call void @llvm.memset.p0.i64(ptr {dp}, i8 {vb}, i64 {cv}, i1 false)"
+                );
+                let _ = writeln!(self.out, "  {len_slot} = getelementptr i8, ptr {t}, i64 8");
+                let _ = writeln!(
+                    self.out,
+                    "  store i64 {cv}, ptr {len_slot}, align 8, !tbaa {TBAA_VEC_LEN}"
+                );
+                let _ = writeln!(self.out, "  br label %{done_bb}");
+                let _ = writeln!(self.out, "{done_bb}:");
+                self.store_local(ir_fn, *dst, &t);
+            }
             IrInst::VecFromElems {
                 dst,
                 elem_ty,

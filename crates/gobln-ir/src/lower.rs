@@ -7032,6 +7032,16 @@ impl<'m> FnBuilder<'m> {
                 let raw_count = self.lower_expr(&args[1]).expect("Vec.repeat count");
                 let count = self.emit_as_i64(raw_count, count_ty);
                 let out = self.new_local(IrType::VecPtr);
+                if elem_ty == IrType::U8
+                    && let Some(v) = val
+                {
+                    self.emit(IrInst::VecRepeatByte {
+                        dst: out,
+                        val: v,
+                        count,
+                    });
+                    return Some(out);
+                }
                 self.emit(IrInst::VecWithCapacity {
                     dst: out,
                     elem_ty,

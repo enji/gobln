@@ -321,6 +321,7 @@ pub fn inst_local_effect_flags(inst: &IrInst) -> FnEffectFlags {
         | IrInst::FromStrPrim { .. }
         | IrInst::VecNew { .. }
         | IrInst::VecWithCapacity { .. }
+        | IrInst::VecRepeatByte { .. }
         | IrInst::VecFromElems { .. }
         | IrInst::VecFromInlineArray { .. }
         | IrInst::VecPush { .. }
@@ -732,6 +733,11 @@ pub fn visit_inst_locals_mut(inst: &mut IrInst, mut f: impl FnMut(&mut LocalId, 
             dst,
             base: a,
             ch: b,
+        }
+        | IrInst::VecRepeatByte {
+            dst,
+            val: a,
+            count: b,
         }
         | IrInst::StringJoin {
             dst,

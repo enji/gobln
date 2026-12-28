@@ -692,6 +692,14 @@ pub enum IrInst {
         elem_ty: IrType,
         cap: LocalId,
     },
+    /// Allocates a packed `Vec[u8]` (`elem_size = 1`, `rc = 1`) filled with `val` when `count > 0`
+    /// (signed `i64`), lowering to `@llvm.memset.p0.i64` on LLVM and `memory.fill` on Core Wasm.
+    /// Non-positive `count` returns an empty `Vec[u8]` matching `VecWithCapacity` + `VecPush` loop.
+    VecRepeatByte {
+        dst: LocalId,
+        val: LocalId,
+        count: LocalId,
+    },
     VecFromElems {
         dst: LocalId,
         elem_ty: IrType,

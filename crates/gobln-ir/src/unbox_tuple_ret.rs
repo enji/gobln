@@ -106,6 +106,7 @@ fn collect_non_call_func_refs(module: &IrModule) -> HashSet<FuncId> {
                     | IrInst::InlineArrayDropElems { .. }
                     | IrInst::VecNew { .. }
                     | IrInst::VecWithCapacity { .. }
+                    | IrInst::VecRepeatByte { .. }
                     | IrInst::VecFromElems { .. }
                     | IrInst::VecFromInlineArray { .. }
                     | IrInst::VecLen { .. }
