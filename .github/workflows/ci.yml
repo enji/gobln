@@ -1,0 +1,95 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_BUILD_JOBS: "2"
+  LLVM_VERSION: "23"
+  WASMTIME_VERSION: "52.0.1"
+  WASM_TOOLS_VERSION: "1.263.0"
+
+jobs:
+  test:
+    name: Build & Test (Native LLVM + Core Wasm)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install system dependencies (LLVM 23, clang 23, Python, curl, xz-utils)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ca-certificates \
+            curl \
+            gnupg \
+            python3 \
+            xz-utils
+          sudo install -d -m 0755 /etc/apt/keyrings
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key \
+            | sudo gpg --dearmor -o /etc/apt/keyrings/llvm-snapshot.gpg
+          echo "deb [signed-by=/etc/apt/keyrings/llvm-snapshot.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-${LLVM_VERSION} main" \
+            | sudo tee /etc/apt/sources.list.d/llvm.list >/dev/null
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            "clang-${LLVM_VERSION}" \
+            "llvm-${LLVM_VERSION}"
+          echo "/usr/lib/llvm-${LLVM_VERSION}/bin" >> "$GITHUB_PATH"
+          "/usr/lib/llvm-${LLVM_VERSION}/bin/opt" --version
+          "/usr/lib/llvm-${LLVM_VERSION}/bin/llc" --version
+          "/usr/lib/llvm-${LLVM_VERSION}/bin/clang" --version
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry and target
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install pinned wasmtime and wasm-tools
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          curl -fsSL "https://github.com/bytecodealliance/wasmtime/releases/download/v${WASMTIME_VERSION}/wasmtime-v${WASMTIME_VERSION}-x86_64-linux.tar.xz" \
+            | tar -xJ --strip-components=1 -C "$HOME/.local/bin" "wasmtime-v${WASMTIME_VERSION}-x86_64-linux/wasmtime"
+          curl -fsSL "https://github.com/bytecodealliance/wasm-tools/releases/download/v${WASM_TOOLS_VERSION}/wasm-tools-${WASM_TOOLS_VERSION}-x86_64-linux.tar.gz" \
+            | tar -xz --strip-components=1 -C "$HOME/.local/bin" "wasm-tools-${WASM_TOOLS_VERSION}-x86_64-linux/wasm-tools"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/wasmtime" --version
+          "$HOME/.local/bin/wasm-tools" --version
+
+      - name: Configure isolated temp and cache dirs
+        run: |
+          mkdir -p "${{ runner.temp }}/gobln-tmp" "${{ runner.temp }}/gobln-cache"
+          echo "TMPDIR=${{ runner.temp }}/gobln-tmp" >> "$GITHUB_ENV"
+          echo "XDG_CACHE_HOME=${{ runner.temp }}/gobln-cache" >> "$GITHUB_ENV"
+
+      - name: Build gobln-runtime (debug + release) and gob CLI (release)
+        run: |
+          cargo build -p gobln-runtime
+          cargo build --release -p gobln-runtime
+          cargo build --release -p gobln-cli --bin gob
+
+      - name: Run full workspace test suite
+        run: env -u RUST_MIN_STACK cargo test --workspace
+
+      - name: Check benchmark programs and benchmark script syntax
+        run: |
+          ./target/release/gob check bench/gob/sieve.gob
+          ./target/release/gob check bench/gob/fannkuch_redux.gob
+          ./target/release/gob check bench/gob/spectral_norm.gob
+          python3 -m py_compile bench/run_suite_compare.py
