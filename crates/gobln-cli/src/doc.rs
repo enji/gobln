@@ -100,7 +100,7 @@ fn run_html_mode(args: DocArgs) -> ExitCode {
        gob doc --stdlib [-o <dir>]                  # build offline HTML docs for stdlib\n  \
        gob doc --format ai-md -o doc/ai/stdlib.md   # generate compact AI reference\n  \
        gob doc --format md [-o <dir>]               # generate per-module Markdown\n  \
-       gob doc --check [--skip-doctests]            # verify stdlib docs and sync gates"
+       gob doc --check [--skip-doctests]            # verify compiler-repo stdlib docs (doc/ai/stdlib.md) and sync gates"
         );
         return ExitCode::from(2);
     }

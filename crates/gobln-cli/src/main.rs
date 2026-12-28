@@ -145,7 +145,7 @@ enum Command {
         /// Open generated `index.html` in the default browser (HTML mode only; `BROWSER` env overrides).
         #[arg(long)]
         open: bool,
-        /// Run all quality/sync/drift checks without modifying any files.
+        /// Validate the compiler repository's stdlib docs (`doc/ai/stdlib.md`), doctests, and sync gates without modifying files. For user projects (e.g., `gob new`), run `gob doc` to build HTML docs.
         #[arg(long)]
         check: bool,
         /// Compile and run `# Examples` doctests (project `src/` inside a `gob.toml` project, or stdlib outside / with `--stdlib`).

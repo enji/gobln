@@ -1006,7 +1006,7 @@ pub fn compare_generated(path: &str, expected: &str, actual: Option<&str>) -> Op
                 &empty_index,
                 "doc",
             )
-            .with_hint("Run `gob doc --format ai-md -o doc/ai/stdlib.md` to generate it."),
+            .with_hint("If running inside the gobln compiler repo, run `gob doc --format ai-md -o doc/ai/stdlib.md` to generate it; in a user project (e.g., created with `gob new`), run `gob doc` to build HTML docs instead."),
         ),
         Some(actual) if actual == expected => None,
         Some(actual) => {
@@ -1325,6 +1325,16 @@ const PI: f64 = 3.14;
         assert!(!ai_md.contains("const const PI"));
 
         assert!(compare_generated("doc/ai/stdlib.md", &ai_md, Some(&ai_md)).is_none());
+        let missing = compare_generated("doc/ai/stdlib.md", &ai_md, None)
+            .expect("must detect missing file");
+        assert_eq!(missing.error_code, E0606_STALE_GENERATED_DOC);
+        let missing_hint = missing.hint.as_deref().unwrap_or("");
+        assert!(
+            missing_hint.contains("gob doc --format ai-md -o doc/ai/stdlib.md")
+                && missing_hint.contains("user project")
+                && missing_hint.contains("gob doc"),
+            "unexpected missing-doc hint: {missing_hint}"
+        );
         let stale = compare_generated("doc/ai/stdlib.md", &ai_md, Some("# Outdated\n"))
             .expect("must detect drift");
         assert_eq!(stale.error_code, E0606_STALE_GENERATED_DOC);
