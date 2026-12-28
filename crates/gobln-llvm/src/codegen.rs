@@ -2692,6 +2692,41 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
                         "  {p2} = insertvalue {{ ptr, ptr }} {p1}, ptr {ep}, 1"
                     );
                     self.store_local(ir_fn, *dst, &p2);
+                } else if let Some(sw) = static_scalar_vec_width(*elem_ty) {
+                    // Static non-RC scalar fast path: skip `[v+24]` meta load, mul, and `es==8` branch.
+                    let data_p = self.tmp();
+                    let data = self.tmp();
+                    let elem_p = self.tmp();
+                    let et = sw.llvm_elem_ty();
+                    let al = sw.align();
+                    let _ = writeln!(self.out, "  {data_p} = getelementptr i8, ptr {vp}, i64 32");
+                    let _ = writeln!(self.out, "  {data} = load ptr, ptr {data_p}, align 8");
+                    let _ = writeln!(
+                        self.out,
+                        "  {elem_p} = getelementptr {et}, ptr {data}, i64 {idx}"
+                    );
+                    let raw = match sw {
+                        StaticVecScalarWidth::FourBytes => {
+                            let v4 = self.tmp();
+                            let v4z = self.tmp();
+                            let _ = writeln!(
+                                self.out,
+                                "  {v4} = load i32, ptr {elem_p}, align {al}"
+                            );
+                            let _ = writeln!(self.out, "  {v4z} = zext i32 {v4} to i64");
+                            v4z
+                        }
+                        StaticVecScalarWidth::EightBytes => {
+                            let v8 = self.tmp();
+                            let _ = writeln!(
+                                self.out,
+                                "  {v8} = load i64, ptr {elem_p}, align {al}"
+                            );
+                            v8
+                        }
+                    };
+                    let v = self.unpack_from_i64(&raw, *elem_ty);
+                    self.store_local(ir_fn, *dst, &v);
                 } else {
                     // Inline `gob_vec_get_raw`: load `elem_size` low 16 bits, `data` at +32, index, and load element.
                     let meta_p = self.tmp();
@@ -3016,6 +3051,65 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
                     let _ = writeln!(
                         self.out,
                         "  {t} = call ptr @gob_vec_set128(ptr {vp}, i64 {idx}, ptr {c}, ptr {ep})"
+                    );
+                } else if let Some(sw) = static_scalar_vec_width(*elem_ty) {
+                    // Static non-RC scalar fast path: keep `rc == 1 && idx < len`, drop `[v+24]` meta
+                    // reload, `meta >> 32` switch, dead RC-drop blocks, `mul`, and `es == 8` branch.
+                    let p = self.pack_to_i64(&vv, *elem_ty);
+                    let rc = self.tmp();
+                    let is_uniq = self.tmp();
+                    let len_p = self.tmp();
+                    let len = self.tmp();
+                    let inb = self.tmp();
+                    let ok_fast = self.tmp();
+                    let l_fast = self.tmp();
+                    let l_slow = self.tmp();
+                    let l_done = self.tmp();
+                    let (fast_l, slow_l, done_l) = (&l_fast[1..], &l_slow[1..], &l_done[1..]);
+                    let _ = writeln!(self.out, "  {rc} = load i64, ptr {vp}, align 8");
+                    let _ = writeln!(self.out, "  {is_uniq} = icmp eq i64 {rc}, 1");
+                    let _ = writeln!(self.out, "  {len_p} = getelementptr i8, ptr {vp}, i64 8");
+                    let _ = writeln!(self.out, "  {len} = load i64, ptr {len_p}, align 8");
+                    let _ = writeln!(self.out, "  {inb} = icmp ult i64 {idx}, {len}");
+                    let _ = writeln!(self.out, "  {ok_fast} = and i1 {is_uniq}, {inb}");
+                    let _ = writeln!(
+                        self.out,
+                        "  br i1 {ok_fast}, label %{fast_l}, label %{slow_l}"
+                    );
+
+                    let _ = writeln!(self.out, "{fast_l}:");
+                    let dp = self.tmp();
+                    let d = self.tmp();
+                    let ep = self.tmp();
+                    let et = sw.llvm_elem_ty();
+                    let al = sw.align();
+                    let _ = writeln!(self.out, "  {dp} = getelementptr i8, ptr {vp}, i64 32");
+                    let _ = writeln!(self.out, "  {d} = load ptr, ptr {dp}, align 8");
+                    let _ = writeln!(self.out, "  {ep} = getelementptr {et}, ptr {d}, i64 {idx}");
+                    match sw {
+                        StaticVecScalarWidth::FourBytes => {
+                            let p32 = self.tmp();
+                            let _ = writeln!(self.out, "  {p32} = trunc i64 {p} to i32");
+                            let _ = writeln!(self.out, "  store i32 {p32}, ptr {ep}, align {al}");
+                        }
+                        StaticVecScalarWidth::EightBytes => {
+                            let _ = writeln!(self.out, "  store i64 {p}, ptr {ep}, align {al}");
+                        }
+                    }
+                    let _ = writeln!(self.out, "  br label %{done_l}");
+
+                    let _ = writeln!(self.out, "{slow_l}:");
+                    let slow_v = self.tmp();
+                    let _ = writeln!(
+                        self.out,
+                        "  {slow_v} = call ptr @gob_vec_set64(ptr {vp}, i64 {idx}, i64 {p})"
+                    );
+                    let _ = writeln!(self.out, "  br label %{done_l}");
+
+                    let _ = writeln!(self.out, "{done_l}:");
+                    let _ = writeln!(
+                        self.out,
+                        "  {t} = phi ptr [ {vp}, %{fast_l} ], [ {slow_v}, %{slow_l} ]"
                     );
                 } else {
                     let p = self.pack_to_i64(&vv, *elem_ty);
@@ -3538,6 +3632,56 @@ declare i32 @gob_bigint_parse_radix(ptr readonly, i32, ptr)
                         self.store_mem_at(&payload_p, pod.field_offsets[fi] as u64, f.ty, &fv);
                     }
                     self.store_local(ir_fn, *dst, &p);
+                } else if let Some(sw) = static_scalar_vec_width(*elem_ty) {
+                    // Direct non-RC scalar slice read: skip `backing_vec -> meta` chase and call.
+                    let is_null = self.tmp();
+                    let l_trap = self.tmp();
+                    let l_chk = self.tmp();
+                    let l_ok = self.tmp();
+                    let (trap_l, chk_l, ok_l) = (&l_trap[1..], &l_chk[1..], &l_ok[1..]);
+                    let _ = writeln!(self.out, "  {is_null} = icmp eq ptr {sp}, null");
+                    let _ = writeln!(self.out, "  br i1 {is_null}, label %{trap_l}, label %{chk_l}");
+                    let _ = writeln!(self.out, "{chk_l}:");
+                    let len_p = self.tmp();
+                    let len = self.tmp();
+                    let oob = self.tmp();
+                    let _ = writeln!(self.out, "  {len_p} = getelementptr i8, ptr {sp}, i64 24");
+                    let _ = writeln!(self.out, "  {len} = load i64, ptr {len_p}, align 8");
+                    let _ = writeln!(self.out, "  {oob} = icmp uge i64 {idx}, {len}");
+                    let _ = writeln!(self.out, "  br i1 {oob}, label %{trap_l}, label %{ok_l}");
+                    let _ = writeln!(self.out, "{trap_l}:");
+                    let _ = writeln!(self.out, "  call void @llvm.trap()");
+                    let _ = writeln!(self.out, "  unreachable");
+                    let _ = writeln!(self.out, "{ok_l}:");
+                    let dp = self.tmp();
+                    let data = self.tmp();
+                    let ep = self.tmp();
+                    let et = sw.llvm_elem_ty();
+                    let al = sw.align();
+                    let _ = writeln!(self.out, "  {dp} = getelementptr i8, ptr {sp}, i64 16");
+                    let _ = writeln!(self.out, "  {data} = load ptr, ptr {dp}, align 8");
+                    let _ = writeln!(
+                        self.out,
+                        "  {ep} = getelementptr {et}, ptr {data}, i64 {idx}"
+                    );
+                    let raw = match sw {
+                        StaticVecScalarWidth::FourBytes => {
+                            let v4 = self.tmp();
+                            let v4z = self.tmp();
+                            let _ =
+                                writeln!(self.out, "  {v4} = load i32, ptr {ep}, align {al}");
+                            let _ = writeln!(self.out, "  {v4z} = zext i32 {v4} to i64");
+                            v4z
+                        }
+                        StaticVecScalarWidth::EightBytes => {
+                            let v8 = self.tmp();
+                            let _ =
+                                writeln!(self.out, "  {v8} = load i64, ptr {ep}, align {al}");
+                            v8
+                        }
+                    };
+                    let v = self.unpack_from_i64(&raw, *elem_ty);
+                    self.store_local(ir_fn, *dst, &v);
                 } else {
                     let raw = self.tmp();
                     let _ = writeln!(
@@ -7305,6 +7449,43 @@ fn enum_has_rc_payloads_in(enums: &[gobln_ir::EnumLayout], eid: EnumId) -> bool 
                 .iter()
                 .any(|v| v.payloads.iter().any(|p| is_rc_or_inline_array(p.ty)))
     })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StaticVecScalarWidth {
+    FourBytes,
+    EightBytes,
+}
+
+impl StaticVecScalarWidth {
+    fn llvm_elem_ty(self) -> &'static str {
+        match self {
+            Self::FourBytes => "i32",
+            Self::EightBytes => "i64",
+        }
+    }
+
+    fn align(self) -> u32 {
+        match self {
+            Self::FourBytes => 4,
+            Self::EightBytes => 8,
+        }
+    }
+}
+
+/// Returns a static element width strictly for unambiguous non-RC scalar primitives
+/// (`4 B` for `i32/u8/u16/u32/f32/bool`, `8 B` for `i64/u64/usize/f64`).
+/// Excludes `FnPtr`, pointers, containers, POD structs, enums, and any RC/erased slot.
+fn static_scalar_vec_width(ty: IrType) -> Option<StaticVecScalarWidth> {
+    match ty {
+        IrType::I32 | IrType::U8 | IrType::U16 | IrType::U32 | IrType::F32 | IrType::Bool => {
+            Some(StaticVecScalarWidth::FourBytes)
+        }
+        IrType::I64 | IrType::U64 | IrType::Usize | IrType::F64 => {
+            Some(StaticVecScalarWidth::EightBytes)
+        }
+        _ => None,
+    }
 }
 
 fn native_vec_elem_meta(

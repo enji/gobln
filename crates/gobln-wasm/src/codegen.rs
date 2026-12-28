@@ -6569,6 +6569,15 @@ impl<'a> WasmEmitter<'a> {
                         f.instruction(&Instruction::I32Add);
                         f.instruction(&Instruction::LocalSet(scratch.s1));
                         self.emit_wasm_pod_alloc_and_copy_to_boxed(f, pod_sid, d, scratch.s1);
+                    } else if let Some(sw) = static_scalar_vec_width(*elem_ty) {
+                        f.instruction(&Instruction::LocalGet(v));
+                        f.instruction(&Instruction::I32Load(ma(16, 2)));
+                        f.instruction(&Instruction::LocalGet(scratch.s0));
+                        f.instruction(&Instruction::I32Const(sw.shift() as i32));
+                        f.instruction(&Instruction::I32Shl);
+                        f.instruction(&Instruction::I32Add);
+                        emit_load(f, *elem_ty, 0);
+                        f.instruction(&Instruction::LocalSet(d));
                     } else {
                         f.instruction(&Instruction::LocalGet(v));
                         f.instruction(&Instruction::I32Load(ma(16, 2)));
@@ -6802,6 +6811,30 @@ impl<'a> WasmEmitter<'a> {
                     f.instruction(&Instruction::LocalGet(vl));
                     f.instruction(&Instruction::I32Const(0));
                     f.instruction(&Instruction::Call(self.rt(RT_RC_DEC)));
+                } else if let Some(sw) = static_scalar_vec_width(*elem_ty) {
+                    // Single bounds check already ran above; inline `rc == 1` fast store
+                    // and fall back to `$__rt_vec_set64` when shared (`rc > 1`) or immortal (`rc <= 0`).
+                    f.instruction(&Instruction::LocalGet(v));
+                    f.instruction(&Instruction::I32Load(ma(0, 2)));
+                    f.instruction(&Instruction::I32Const(1));
+                    f.instruction(&Instruction::I32Eq);
+                    f.instruction(&Instruction::If(BlockType::Result(ValType::I32)));
+                    f.instruction(&Instruction::LocalGet(v));
+                    f.instruction(&Instruction::I32Load(ma(16, 2)));
+                    f.instruction(&Instruction::LocalGet(scratch.s0));
+                    f.instruction(&Instruction::I32Const(sw.shift() as i32));
+                    f.instruction(&Instruction::I32Shl);
+                    f.instruction(&Instruction::I32Add);
+                    f.instruction(&Instruction::LocalGet(get(*val).expect("scalar vec set val")));
+                    emit_store(f, *elem_ty, 0);
+                    f.instruction(&Instruction::LocalGet(v));
+                    f.instruction(&Instruction::Else);
+                    f.instruction(&Instruction::LocalGet(v));
+                    f.instruction(&Instruction::LocalGet(scratch.s0));
+                    emit_pack_to_i64(f, get(*val), *elem_ty, false);
+                    f.instruction(&Instruction::Call(self.rt(RT_VEC_SET64)));
+                    f.instruction(&Instruction::End);
+                    f.instruction(&Instruction::LocalSet(d));
                 } else {
                     f.instruction(&Instruction::LocalGet(v));
                     f.instruction(&Instruction::LocalGet(scratch.s0));
@@ -7185,6 +7218,15 @@ impl<'a> WasmEmitter<'a> {
                         f.instruction(&Instruction::I32Add);
                         f.instruction(&Instruction::LocalSet(scratch.s1));
                         self.emit_wasm_pod_alloc_and_copy_to_boxed(f, pod_sid, d, scratch.s1);
+                    } else if let Some(sw) = static_scalar_vec_width(*elem_ty) {
+                        f.instruction(&Instruction::LocalGet(s));
+                        f.instruction(&Instruction::I32Load(ma(8, 2)));
+                        f.instruction(&Instruction::LocalGet(scratch.s0));
+                        f.instruction(&Instruction::I32Const(sw.shift() as i32));
+                        f.instruction(&Instruction::I32Shl);
+                        f.instruction(&Instruction::I32Add);
+                        emit_load(f, *elem_ty, 0);
+                        f.instruction(&Instruction::LocalSet(d));
                     } else {
                         f.instruction(&Instruction::LocalGet(s));
                         f.instruction(&Instruction::I32Load(ma(8, 2)));
@@ -10985,6 +11027,36 @@ fn emit_wasm_pod_load_field(f: &mut Function, ty: IrType, offset: u32) {
             f.instruction(&Instruction::F64Load(mem_arg(offset, 3)));
         }
         _ => panic!("unexpected non-POD field type in emit_wasm_pod_load_field: {ty:?}"),
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StaticVecScalarWidth {
+    FourBytes,
+    EightBytes,
+}
+
+impl StaticVecScalarWidth {
+    fn shift(self) -> u32 {
+        match self {
+            Self::FourBytes => 2,
+            Self::EightBytes => 3,
+        }
+    }
+}
+
+/// Returns a static shift width strictly for unambiguous non-RC scalar primitives
+/// (`4 B` for `i32/u8/u16/u32/f32/bool`, `8 B` for `i64/u64/usize/f64`).
+/// Excludes `FnPtr`, pointers, containers, POD structs, enums, and any RC/erased slot.
+fn static_scalar_vec_width(ty: IrType) -> Option<StaticVecScalarWidth> {
+    match ty {
+        IrType::I32 | IrType::U8 | IrType::U16 | IrType::U32 | IrType::F32 | IrType::Bool => {
+            Some(StaticVecScalarWidth::FourBytes)
+        }
+        IrType::I64 | IrType::U64 | IrType::Usize | IrType::F64 => {
+            Some(StaticVecScalarWidth::EightBytes)
+        }
+        _ => None,
     }
 }
 
