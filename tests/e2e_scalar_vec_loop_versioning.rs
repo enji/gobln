@@ -207,6 +207,20 @@ fn lower_and_opt_llvm(source: &str) -> (gobln::IrModule, String) {
     (ir, opt_ll)
 }
 
+fn wasmprinter_or_tools(wasm: &[u8]) -> String {
+    let dir = fresh_temp_dir("wat");
+    let p = dir.join("m.wasm");
+    fs::write(&p, wasm).expect("write wasm");
+    let out = Command::new("wasm-tools")
+        .args(["print"])
+        .arg(&p)
+        .output()
+        .expect("wasm-tools print");
+    let _ = fs::remove_dir_all(&dir);
+    assert!(out.status.success(), "wasm-tools print failed");
+    String::from_utf8(out.stdout).expect("utf8 wat")
+}
+
 fn count_ir_ops(ir: &gobln::IrModule) -> (usize, usize, usize) {
     let (mut dp, mut get_u, mut set_u) = (0, 0, 0);
     for f in &ir.functions {
@@ -255,6 +269,42 @@ fn tbaa_and_versioning_in_sieve_and_fannkuch_and_negative_cases() {
     assert!(
         fk_ll.contains("gob_vec_scalar_payload"),
         "fannkuch LLVM IR emits scalar payload TBAA"
+    );
+    // Target 3: reverse_prefix fast clone uses wrapping I64 Sub (only slow clone keeps usub.with.overflow).
+    let usub_calls = fk_ll
+        .matches("call { i64, i1 } @llvm.usub.with.overflow.i64(")
+        .count();
+    assert_eq!(
+        usub_calls, 1,
+        "only the slow reverse_prefix fallback should keep usub.with.overflow (got {usub_calls})"
+    );
+    let fk_wasm = emit_wasm(&fk_ir);
+    let fk_wat = wasmprinter_or_tools(&fk_wasm);
+    let cf_wat = fk_wat
+        .split("(func $count_flips")
+        .nth(1)
+        .unwrap()
+        .split("(func $next_perm")
+        .next()
+        .unwrap();
+    let rev_fast_idx = cf_wat.find("local.get 103").expect("reverse_prefix fast dp");
+    let rev_fast_win = &cf_wat[rev_fast_idx.saturating_sub(260)..rev_fast_idx + 120];
+    assert!(
+        rev_fast_win.contains("i64.sub") && !rev_fast_win.contains("call $__gobln_trap"),
+        "reverse_prefix fast loop on Wasm must use wrapping i64.sub without trap:\n{rev_fast_win}"
+    );
+    let np_wat = fk_wat
+        .split("(func $next_perm")
+        .nth(1)
+        .unwrap()
+        .split("(func $main")
+        .next()
+        .unwrap();
+    let rot_fast_idx = np_wat.find("local.get 74").expect("rotate_left fast dp");
+    let rot_fast_win = &np_wat[rot_fast_idx.saturating_sub(260)..rot_fast_idx + 120];
+    assert!(
+        rot_fast_win.contains("i64.add") && !rot_fast_win.contains("call $__gobln_trap"),
+        "rotate_left fast loop on Wasm must use wrapping i64.add without trap:\n{rot_fast_win}"
     );
 
     // Non-versioned scalar VecSet outside loops must still retain TBAA metadata.

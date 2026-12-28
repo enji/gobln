@@ -3283,7 +3283,7 @@ fn classify_index_expr(
     loop_set: &HashSet<usize>,
     iv: LocalId,
     idx: LocalId,
-) -> Option<IndexRangeForm> {
+) -> Option<(IndexRangeForm, Option<(usize, usize)>)> {
     let mut loop_defs: HashMap<LocalId, Vec<(usize, usize)>> = HashMap::new();
     let mut const_u64: HashMap<LocalId, u64> = HashMap::new();
     for (bi, bb) in func.blocks.iter().enumerate() {
@@ -3329,7 +3329,7 @@ fn classify_index_expr(
 
     let core = unwrap_copy(idx);
     if core == iv {
-        return Some(IndexRangeForm::Direct);
+        return Some((IndexRangeForm::Direct, None));
     }
     let defs = loop_defs.get(&core)?;
     if defs.len() != 1 {
@@ -3344,15 +3344,16 @@ fn classify_index_expr(
             rhs,
             ..
         } if matches!(operand_ty, IrType::Usize | IrType::U64 | IrType::U32) => {
+            let wrap_site = matches!(operand_ty, IrType::Usize | IrType::U64).then_some((bi, ii));
             if unwrap_copy(lhs) == iv
                 && let Some(&c) = const_u64.get(&rhs)
             {
-                return Some(IndexRangeForm::AddConst(c));
+                return Some((IndexRangeForm::AddConst(c), wrap_site));
             }
             if unwrap_copy(rhs) == iv
                 && let Some(&c) = const_u64.get(&lhs)
             {
-                return Some(IndexRangeForm::AddConst(c));
+                return Some((IndexRangeForm::AddConst(c), wrap_site));
             }
             None
         }
@@ -3373,7 +3374,7 @@ fn classify_index_expr(
                         .any(|i| inst_defs(i).contains(&lhs))
                 })) =>
         {
-            Some(IndexRangeForm::SubFromInv(lhs))
+            Some((IndexRangeForm::SubFromInv(lhs), Some((bi, ii))))
         }
         _ => None,
     }
@@ -3677,18 +3678,24 @@ pub fn version_scalar_vec_loops(module: &mut IrModule) {
                     continue;
                 }
 
-                // Classify every access index for every family.
+                // Classify every access index for every family, collecting proven overflow-free
+                // `Usize | U64` `SubFromInv` / `AddConst` sites eligible for wrapping `I64` rewrite
+                // inside the fast clone only.
                 let mut fam_forms: Vec<Vec<IndexRangeForm>> = Vec::with_capacity(families.len());
+                let mut wrap_arith_sites: HashSet<(usize, usize)> = HashSet::new();
                 let mut indices_ok = true;
                 for fam in &families {
                     let mut forms = Vec::with_capacity(fam.access_indices.len());
                     for &idx in &fam.access_indices {
-                        let Some(form) =
+                        let Some((form, wrap_site)) =
                             classify_index_expr(func, &cfg.dom[pre_idx], &loop_set, iv, idx)
                         else {
                             indices_ok = false;
                             break;
                         };
+                        if let Some(site) = wrap_site {
+                            wrap_arith_sites.insert(site);
+                        }
                         forms.push(form);
                     }
                     if !indices_ok {
@@ -4080,14 +4087,64 @@ pub fn version_scalar_vec_loops(module: &mut IrModule) {
                     },
                 };
 
-                // Clone loop blocks, rewriting `VecGetRaw`/`VecSet` to unchecked ops and remapping internal edges.
+                // Clone loop blocks, rewriting `VecGetRaw`/`VecSet` to unchecked ops, guarded
+                // `Usize | U64` `SubFromInv`/`AddConst` arithmetic to wrapping `I64`, and remapping
+                // internal edges. The original slow loop stays completely untouched.
                 let mut cloned_blocks: Vec<BasicBlock> = Vec::with_capacity(sorted_loop_bis.len());
                 for &bi in &sorted_loop_bis {
                     let src_bb = &func.blocks[bi];
-                    let new_insts: Vec<IrInst> = src_bb
-                        .insts
-                        .iter()
-                        .map(|inst| match *inst {
+                    let mut new_insts: Vec<IrInst> = Vec::with_capacity(src_bb.insts.len() + 4);
+                    let mut new_locs: Vec<Option<crate::ir::SourceLocId>> =
+                        Vec::with_capacity(src_bb.insts.len() + 4);
+                    for (ii, inst) in src_bb.insts.iter().enumerate() {
+                        let loc = src_bb.inst_locs.get(ii).copied().flatten();
+                        if wrap_arith_sites.contains(&(bi, ii))
+                            && let IrInst::BinOp {
+                                dst,
+                                op: op @ (IrBinOp::Sub | IrBinOp::Add),
+                                operand_ty: ty @ (IrType::Usize | IrType::U64),
+                                lhs,
+                                rhs,
+                            } = *inst
+                        {
+                            // Preheader guard already proved `0 <= iv <= base < len` (SubFromInv)
+                            // or `len > c && last < len - c` (AddConst), so `u64` mod `2^64` matches
+                            // non-trapping wrapping two's-complement `I64` on both LLVM and Wasm.
+                            let l64 = new_local(&mut func.locals, IrType::I64);
+                            let r64 = new_local(&mut func.locals, IrType::I64);
+                            let res64 = new_local(&mut func.locals, IrType::I64);
+                            new_insts.push(IrInst::IntCast {
+                                dst: l64,
+                                src: lhs,
+                                from_ty: ty,
+                                to_ty: IrType::I64,
+                            });
+                            new_locs.push(loc);
+                            new_insts.push(IrInst::IntCast {
+                                dst: r64,
+                                src: rhs,
+                                from_ty: ty,
+                                to_ty: IrType::I64,
+                            });
+                            new_locs.push(loc);
+                            new_insts.push(IrInst::BinOp {
+                                dst: res64,
+                                op,
+                                operand_ty: IrType::I64,
+                                lhs: l64,
+                                rhs: r64,
+                            });
+                            new_locs.push(loc);
+                            new_insts.push(IrInst::IntCast {
+                                dst,
+                                src: res64,
+                                from_ty: IrType::I64,
+                                to_ty: ty,
+                            });
+                            new_locs.push(loc);
+                            continue;
+                        }
+                        let mapped = match *inst {
                             IrInst::VecGetRaw {
                                 dst,
                                 vec,
@@ -4119,8 +4176,10 @@ pub fn version_scalar_vec_loops(module: &mut IrModule) {
                                 elem_ty,
                             },
                             ref other => other.clone(),
-                        })
-                        .collect();
+                        };
+                        new_insts.push(mapped);
+                        new_locs.push(loc);
+                    }
                     let new_term = match &src_bb.term {
                         Terminator::Jump { target } => Terminator::Jump {
                             target: clone_bid_map.get(target).copied().unwrap_or(*target),
@@ -4153,7 +4212,7 @@ pub fn version_scalar_vec_loops(module: &mut IrModule) {
                     cloned_blocks.push(BasicBlock {
                         id: clone_bid_map[&src_bb.id],
                         insts: new_insts,
-                        inst_locs: src_bb.inst_locs.clone(),
+                        inst_locs: new_locs,
                         term: new_term,
                     });
                 }
