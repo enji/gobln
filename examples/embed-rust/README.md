@@ -2,10 +2,10 @@
 
 Lua-like embedding example driving a Gobln Core Wasm Reactor module using the
 workspace's `wasmtime` crate, memory limits (`StoreLimits`), fuel budgets
-(`consume_fuel`), and the locked minimal host ABI (`spec/draft/wasm-host-abi.md`).
+(`consume_fuel`), and the locked minimal host ABI (`spec/wasm-host-abi.md`).
 
 > **C/C++ embedders:** Any host language (C, C++, Go, Zig, etc.) can target the
-> exact same flat Reactor ABI documented in `spec/draft/wasm-host-abi.md`.
+> exact same flat Reactor ABI documented in `spec/wasm-host-abi.md`.
 
 ## Build `plugin.wasm`
 

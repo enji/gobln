@@ -1,7 +1,7 @@
 # Gobln Browser JS Shim & Reactor Demo
 
 Zero-dependency browser integration demo targeting the locked Core Wasm Reactor ABI
-(`spec/draft/wasm-host-abi.md`).
+(`spec/wasm-host-abi.md`).
 
 ## Build `demo.wasm`
 
