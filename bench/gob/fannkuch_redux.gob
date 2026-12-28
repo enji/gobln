@@ -1,0 +1,89 @@
+const N: usize = 10;
+
+fn reverse_prefix(p: Vec[i32], k: usize) -> Vec[i32] {
+  let half = (k + 1) / 2;
+  (0..half).fold(p, |acc, lo| {
+    let hi = k - lo;
+    let vl = acc[lo];
+    let vh = acc[hi];
+    acc.set(lo, vh).set(hi, vl)
+  })
+}
+
+fn count_flips(perm: Vec[i32], perm1: Vec[i32]) -> (Vec[i32], i32) {
+  let p_copied = (0..N).fold(perm, |acc, i| acc.set(i, perm1[i]));
+  let k0 = p_copied[0] as usize;
+  if k0 == 0 {
+    (p_copied, 0i32)
+  } else {
+    let (pf, flips) = (0..).foldb((p_copied, 0i32), |(cur, cnt), _| {
+      let k = cur[0] as usize;
+      if k == 0 {
+        Stop((cur, cnt))
+      } else {
+        let next = reverse_prefix(cur, k);
+        Continue((next, cnt + 1i32))
+      }
+    });
+    (pf, flips)
+  }
+}
+
+fn rotate_left(perm1: Vec[i32], r: usize) -> Vec[i32] {
+  let p0 = perm1[0];
+  let shifted = (0..r).fold(perm1, |acc, i| {
+    let nxt = acc[i + 1];
+    acc.set(i, nxt)
+  });
+  shifted.set(r, p0)
+}
+
+fn init_perm1() -> Vec[i32] {
+  (0..N).fold(vec::repeat(0i32, N), |acc, i| acc.set(i, i as i32))
+}
+
+fn next_perm(perm1: Vec[i32], count: Vec[i32], r0: usize, n: usize) -> (Vec[i32], Vec[i32], usize, bool) {
+  (0..).foldb((perm1, count, r0, true), |(p1, cnt, r, _), _| {
+    if r == n {
+      Stop((p1, cnt, r, false))
+    } else {
+      let p2 = rotate_left(p1, r);
+      let next_c = cnt[r] - 1i32;
+      let cnt2 = cnt.set(r, next_c);
+      if next_c > 0i32 {
+        Stop((p2, cnt2, r, true))
+      } else {
+        Continue((p2, cnt2, r + 1, true))
+      }
+    }
+  })
+}
+
+fn main() with(Console) {
+  let n = N;
+  let perm1_0 = init_perm1();
+  let perm_0 = vec::repeat(0i32, n);
+  let count_0 = vec::repeat(0i32, n);
+  let (_, _, _, _, _, checksum, max_flips) = (0..).foldb(
+    (perm1_0, perm_0, count_0, n, 0i64, 0i64, 0i32),
+    |(perm1, perm, count, r_in, perm_count, checksum, max_flips), _| {
+      let r_start = if r_in > 1 { 1 } else { r_in };
+      let count1 = (1..r_in).fold(count, |acc, i| acc.set(i, (i + 1) as i32));
+      let (perm1_next, flips) = count_flips(perm, perm1);
+      let next_max = if flips > max_flips { flips } else { max_flips };
+      let next_cs = if perm_count % 2 == 0 {
+        checksum + (flips as i64)
+      } else {
+        checksum - (flips as i64)
+      };
+      let (p1_after, c_after, r_after, keep) = next_perm(perm1, count1, r_start, n);
+      if !keep {
+        Stop((p1_after, perm1_next, c_after, r_after, perm_count + 1, next_cs, next_max))
+      } else {
+        Continue((p1_after, perm1_next, c_after, r_after, perm_count + 1, next_cs, next_max))
+      }
+    },
+  );
+  println("{checksum}");
+  println("Pfannkuchen({n}) = {max_flips}");
+}

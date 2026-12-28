@@ -1,0 +1,27 @@
+const N: usize = 10000000;
+
+fn mark_multiples(flags: Vec[u8], p: usize, limit: usize) -> Vec[u8] {
+  ((p * p)..=limit)
+    .step_by(p)
+    .fold(flags, |acc, j| acc.set(j, 0u8))
+}
+
+fn main() with(Console) {
+  let n = N;
+  let init = vec::repeat(1u8, n + 1)
+    .set(0, 0u8)
+    .set(1, 0u8);
+  let sieved = (2..).foldb(init, |flags, p| {
+    if p * p > n {
+      Stop(flags)
+    } else if flags[p] != 0u8 {
+      Continue(mark_multiples(flags, p, n))
+    } else {
+      Continue(flags)
+    }
+  });
+  let count = (2..=n)
+    .filter(|i| sieved[i] != 0u8)
+    .count();
+  println("{count}");
+}

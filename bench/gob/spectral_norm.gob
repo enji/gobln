@@ -1,0 +1,48 @@
+use std::float;
+use std::math;
+
+const N: usize = 2000;
+
+fn eval_a(i: usize, j: usize) -> f64 {
+  let ij = i + j;
+  1.0 / (((ij * (ij + 1)) / 2 + i + 1) as f64)
+}
+
+fn eval_a_times_u(u: Vec[f64], au: Vec[f64]) -> Vec[f64] {
+  let n = u.len();
+  (0..n).fold(au, |acc, i| {
+    let s = (0..n).fold(0.0, |sum, j| sum + eval_a(i, j) * u[j]);
+    acc.set(i, s)
+  })
+}
+
+fn eval_at_times_u(u: Vec[f64], atu: Vec[f64]) -> Vec[f64] {
+  let n = u.len();
+  (0..n).fold(atu, |acc, i| {
+    let s = (0..n).fold(0.0, |sum, j| sum + eval_a(j, i) * u[j]);
+    acc.set(i, s)
+  })
+}
+
+fn eval_ata_times_u(u: Vec[f64], tmp: Vec[f64], out: Vec[f64]) -> (Vec[f64], Vec[f64]) {
+  let tmp1 = eval_a_times_u(u, tmp);
+  let out1 = eval_at_times_u(tmp1, out);
+  (tmp1, out1)
+}
+
+fn main() with(Console) {
+  let u0 = vec::repeat(1.0, N);
+  let v0 = vec::repeat(0.0, N);
+  let t0 = vec::repeat(0.0, N);
+  let (uf, vf, _) = (0..10).fold((u0, v0, t0), |(u, v, t), _| {
+    let (t1, v1) = eval_ata_times_u(u, t, v);
+    let (t2, u1) = eval_ata_times_u(v1, t1, u);
+    (u1, v1, t2)
+  });
+  let (vbv, vv) = (0..N).fold((0.0, 0.0), |(a, b), i| {
+    let ui = uf[i];
+    let vi = vf[i];
+    (a + ui * vi, b + vi * vi)
+  });
+  println(float::format_fixed(math::sqrt(vbv / vv), 9));
+}
