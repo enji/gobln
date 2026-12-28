@@ -1,0 +1,158 @@
+{
+  "commit": "03c5823",
+  "date": "2026-12-28",
+  "workload": "fannkuch_redux",
+  "n_value": 10,
+  "expected_stdout": "73196\nPfannkuchen(10) = 38\n",
+  "methodology": {
+    "warmup_runs_per_variant": 1,
+    "timed_rounds": 5,
+    "interleaved_rotated_start_order": true,
+    "serial_quiet_execution": true,
+    "timer": "Python time.perf_counter() (wall clock including subprocess startup)",
+    "rss_method": "os.wait4(ru_maxrss) in a separate non-timed pass",
+    "rss_caveat": "On Linux, ru_maxrss after fork()+execve() inherits the Python parent high-water mark (~67792 KB in this session), so smaller native binary RSS values are upper bounds.",
+    "opt_level_caveat": "Gobln Native uses OptLevel::O2 (default). Rust O2 matches O2; Rust O3 is included as a reference row."
+  },
+  "environment": {
+    "cpu": "AMD Ryzen 5 5600G with Radeon Graphics",
+    "nproc": 12,
+    "os": "Linux 7.3.9-arch1-1 x86_64",
+    "rustc": "rustc 1.102.0-nightly (8eb778d04 2026-11-12)",
+    "ocamlopt": "5.5.2 (flambda: false)",
+    "wasmtime": "wasmtime 52.0.1 (f2806c6e8 2026-12-22)",
+    "gob_release_binary": "`target/release/gob` (`gob 0.1.0`, built at `03c5823`)",
+    "gob_native_runtime": "verified telemetry-free"
+  },
+  "sources": {
+    "gob_native_o2": {
+      "source": "bench/gob/fannkuch_redux.gob",
+      "flags": "gob build --target native (OptLevel::O2, telemetry-free libgobln_runtime.a)",
+      "style": "immutable `Vec` + Perceus FBIP"
+    },
+    "gob_cwasm": {
+      "source": "bench/gob/fannkuch_redux.gob",
+      "flags": "gob build --target wasi + wasmtime compile -> wasmtime run --allow-precompiled",
+      "style": "immutable `Vec` + Perceus FBIP",
+      "wasm_bytes": 32249
+    },
+    "rust_o2": {
+      "source": "bench/rust/src/bin/fannkuch_redux.rs",
+      "flags": "rustc --edition=2024 -C opt-level=2",
+      "style": "safe mutable"
+    },
+    "rust_o3": {
+      "source": "bench/rust/src/bin/fannkuch_redux.rs",
+      "flags": "rustc --edition=2024 -C opt-level=3",
+      "style": "safe mutable (ref)"
+    },
+    "ocaml_mut": {
+      "source": "bench/ocaml/fannkuch_redux_mut.ml",
+      "flags": "ocamlopt -O2 (flambda: false)",
+      "style": "idiomatic mutable"
+    }
+  },
+  "results": {
+    "gob_native_o2": {
+      "runs_ms": [
+        229.72,
+        226.07,
+        230.88,
+        225.61,
+        224.68
+      ],
+      "min_ms": 224.68,
+      "median_ms": 226.07,
+      "max_ms": 230.88,
+      "vs_rust_o2": 1.45,
+      "vs_rust_o3": 1.46,
+      "vs_gob_native": 1.0,
+      "vs_ocaml_mut": 1.17,
+      "artifact_bytes": 5766464,
+      "peak_rss_kb": 13888,
+      "stdout_match": true
+    },
+    "gob_cwasm": {
+      "runs_ms": [
+        409.7,
+        423.81,
+        423.46,
+        414.02,
+        410.71
+      ],
+      "min_ms": 409.7,
+      "median_ms": 414.02,
+      "max_ms": 423.81,
+      "vs_rust_o2": 2.65,
+      "vs_rust_o3": 2.67,
+      "vs_gob_native": 1.83,
+      "vs_ocaml_mut": 2.15,
+      "artifact_bytes": 105824,
+      "peak_rss_kb": 15348,
+      "stdout_match": true
+    },
+    "rust_o2": {
+      "runs_ms": [
+        154.96,
+        156.02,
+        159.74,
+        157.04,
+        155.25
+      ],
+      "min_ms": 154.96,
+      "median_ms": 156.02,
+      "max_ms": 159.74,
+      "vs_rust_o2": 1.0,
+      "vs_rust_o3": 1.01,
+      "vs_gob_native": 0.69,
+      "vs_ocaml_mut": 0.81,
+      "artifact_bytes": 4611632,
+      "peak_rss_kb": 13888,
+      "stdout_match": true
+    },
+    "rust_o3": {
+      "runs_ms": [
+        155.61,
+        154.71,
+        155.63,
+        155.08,
+        154.64
+      ],
+      "min_ms": 154.64,
+      "median_ms": 155.08,
+      "max_ms": 155.63,
+      "vs_rust_o2": 0.99,
+      "vs_rust_o3": 1.0,
+      "vs_gob_native": 0.69,
+      "vs_ocaml_mut": 0.81,
+      "artifact_bytes": 4611712,
+      "peak_rss_kb": 13888,
+      "stdout_match": true
+    },
+    "ocaml_mut": {
+      "runs_ms": [
+        192.72,
+        192.43,
+        192.61,
+        190.66,
+        191.79
+      ],
+      "min_ms": 190.66,
+      "median_ms": 192.43,
+      "max_ms": 192.72,
+      "vs_rust_o2": 1.23,
+      "vs_rust_o3": 1.24,
+      "vs_gob_native": 0.85,
+      "vs_ocaml_mut": 1.0,
+      "artifact_bytes": 1222328,
+      "peak_rss_kb": 13888,
+      "stdout_match": true
+    }
+  },
+  "skipped": [],
+  "notes": [
+    "Standard CLBG `fannkuch-redux` permutation flip kernel (`N!` iterations) printing checksum and `Pfannkuchen(N)` max flips.",
+    "Gobln uses immutable `Vec[i32]` updated functionally via `.set(...)` inside `fold`/`foldb` (Perceus FBIP); `perm1` is borrowed in `count_flips` and updated in `next_perm`.",
+    "Rust uses safe mutable `Vec<i32>` with `black_box(N)`; OCaml uses mutable `int array` with `Sys.opaque_identity`."
+  ]
+}
