@@ -1,0 +1,158 @@
+{
+  "commit": "957eb6c",
+  "date": "2026-12-28",
+  "workload": "sieve",
+  "n_value": 10000000,
+  "expected_stdout": "664579\n",
+  "methodology": {
+    "warmup_runs_per_variant": 1,
+    "timed_rounds": 5,
+    "interleaved_rotated_start_order": true,
+    "serial_quiet_execution": true,
+    "timer": "Python time.perf_counter() (wall clock including subprocess startup)",
+    "rss_method": "os.wait4(ru_maxrss) in a separate non-timed pass",
+    "rss_caveat": "On Linux, ru_maxrss after fork()+execve() inherits the Python parent high-water mark (~155100 KB in this session), so smaller native binary RSS values are upper bounds.",
+    "opt_level_caveat": "Gobln Native uses OptLevel::O2 (default). Rust O2 matches O2; Rust O3 is included as a reference row."
+  },
+  "environment": {
+    "cpu": "AMD Ryzen 5 5600G with Radeon Graphics",
+    "nproc": 12,
+    "os": "Linux 7.3.9-arch1-1 x86_64",
+    "rustc": "rustc 1.102.0-nightly (8eb778d04 2026-11-12)",
+    "ocamlopt": "5.5.2 (flambda: false)",
+    "wasmtime": "wasmtime 52.0.1 (f2806c6e8 2026-12-22)",
+    "gob_release_binary": "`target/release/gob` (`gob 0.1.0`, built at `957eb6c`)",
+    "gob_native_runtime": "verified telemetry-free"
+  },
+  "sources": {
+    "gob_native_o2": {
+      "source": "bench/gob/sieve.gob",
+      "flags": "gob build --target native (OptLevel::O2, telemetry-free libgobln_runtime.a)",
+      "style": "immutable `Vec` + Perceus FBIP"
+    },
+    "gob_cwasm": {
+      "source": "bench/gob/sieve.gob",
+      "flags": "gob build --target wasi + wasmtime compile -> wasmtime run --allow-precompiled",
+      "style": "immutable `Vec` + Perceus FBIP",
+      "wasm_bytes": 27008
+    },
+    "rust_o2": {
+      "source": "bench/rust/src/bin/sieve.rs",
+      "flags": "rustc --edition=2024 -C opt-level=2",
+      "style": "safe mutable"
+    },
+    "rust_o3": {
+      "source": "bench/rust/src/bin/sieve.rs",
+      "flags": "rustc --edition=2024 -C opt-level=3",
+      "style": "safe mutable (ref)"
+    },
+    "ocaml_mut": {
+      "source": "bench/ocaml/sieve_mut.ml",
+      "flags": "ocamlopt -O2 (flambda: false)",
+      "style": "idiomatic mutable"
+    }
+  },
+  "results": {
+    "gob_native_o2": {
+      "runs_ms": [
+        14.61,
+        16.87,
+        18.02,
+        14.95,
+        18.93
+      ],
+      "min_ms": 14.61,
+      "median_ms": 16.87,
+      "max_ms": 18.93,
+      "vs_rust_o2": 0.91,
+      "vs_rust_o3": 0.95,
+      "vs_gob_native": 1.0,
+      "vs_ocaml_mut": 0.45,
+      "artifact_bytes": 5762272,
+      "peak_rss_kb": 13760,
+      "stdout_match": true
+    },
+    "gob_cwasm": {
+      "runs_ms": [
+        31.16,
+        26.98,
+        27.97,
+        28.1,
+        29.53
+      ],
+      "min_ms": 26.98,
+      "median_ms": 28.1,
+      "max_ms": 31.16,
+      "vs_rust_o2": 1.51,
+      "vs_rust_o3": 1.58,
+      "vs_gob_native": 1.67,
+      "vs_ocaml_mut": 0.75,
+      "artifact_bytes": 97160,
+      "peak_rss_kb": 24864,
+      "stdout_match": true
+    },
+    "rust_o2": {
+      "runs_ms": [
+        18.46,
+        17.86,
+        18.55,
+        21.3,
+        20.02
+      ],
+      "min_ms": 17.86,
+      "median_ms": 18.55,
+      "max_ms": 21.3,
+      "vs_rust_o2": 1.0,
+      "vs_rust_o3": 1.04,
+      "vs_gob_native": 1.1,
+      "vs_ocaml_mut": 0.5,
+      "artifact_bytes": 4609904,
+      "peak_rss_kb": 13760,
+      "stdout_match": true
+    },
+    "rust_o3": {
+      "runs_ms": [
+        16.62,
+        18.38,
+        16.16,
+        22.28,
+        17.76
+      ],
+      "min_ms": 16.16,
+      "median_ms": 17.76,
+      "max_ms": 22.28,
+      "vs_rust_o2": 0.96,
+      "vs_rust_o3": 1.0,
+      "vs_gob_native": 1.05,
+      "vs_ocaml_mut": 0.47,
+      "artifact_bytes": 4609904,
+      "peak_rss_kb": 13760,
+      "stdout_match": true
+    },
+    "ocaml_mut": {
+      "runs_ms": [
+        36.48,
+        37.04,
+        37.4,
+        40.16,
+        41.91
+      ],
+      "min_ms": 36.48,
+      "median_ms": 37.4,
+      "max_ms": 41.91,
+      "vs_rust_o2": 2.02,
+      "vs_rust_o3": 2.11,
+      "vs_gob_native": 2.22,
+      "vs_ocaml_mut": 1.0,
+      "artifact_bytes": 1221240,
+      "peak_rss_kb": 14988,
+      "stdout_match": true
+    }
+  },
+  "skipped": [],
+  "notes": [
+    "Gobln uses immutable `Vec[u8]` (packed `elem_size = 1`, `1 B`/flag) updated functionally via `.set(j, 0u8)` and `step_by(p)` inside `fold`/`foldb` (Perceus FBIP).",
+    "Rust uses safe mutable `Vec<u8>` (`1 B`/flag) with `black_box(N)`; OCaml uses mutable `Bytes.t` (`1 B`/flag) with `Sys.opaque_identity`.",
+    "No persistent-array `ocaml_imm` variant is included because copying a 10M-element array per composite mark would be `O(N^2)`."
+  ]
+}

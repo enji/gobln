@@ -60,7 +60,7 @@ SPECS: dict[str, BenchSpec] = {
         rust_rel="bench/rust/src/bin/sieve.rs",
         ocaml_mut_rel="bench/ocaml/sieve_mut.ml",
         notes=[
-            "Gobln uses immutable `Vec[u8]` (`elem_size = 4`, `u32` slots) updated functionally via `.set(j, 0u8)` and `step_by(p)` inside `fold`/`foldb` (Perceus FBIP).",
+            "Gobln uses immutable `Vec[u8]` (packed `elem_size = 1`, `1 B`/flag) updated functionally via `.set(j, 0u8)` and `step_by(p)` inside `fold`/`foldb` (Perceus FBIP).",
             "Rust uses safe mutable `Vec<u8>` (`1 B`/flag) with `black_box(N)`; OCaml uses mutable `Bytes.t` (`1 B`/flag) with `Sys.opaque_identity`.",
             "No persistent-array `ocaml_imm` variant is included because copying a 10M-element array per composite mark would be `O(N^2)`.",
         ],
