@@ -1,0 +1,10 @@
+[package]
+name = "gobln-rt-web"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Minimal zero-dependency HTTP/1.1 static Wasm and RPC server runtime for Gobln"
+
+[dependencies]
