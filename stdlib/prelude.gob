@@ -4,19 +4,11 @@ use std::async::Async;
 use std::error::{Error, ErrorKind, and_then, get_or, get_or_else};
 use std::path::Path;
 use std::io::{
-  Clock,
   Console,
-  DirEntry,
-  FileType,
   Fs,
   Io,
-  IoError,
-  Metadata,
   eprint,
   eprintln,
-  file_name,
-  file_type,
-  path,
   print,
   println,
 };

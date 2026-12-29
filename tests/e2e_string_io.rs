@@ -799,7 +799,7 @@ fn e2e_wasi_io_println_only_and_unused_effects_have_zero_gobln_host_imports() {
         ),
         (
             "unused_clock",
-            "fn main() with(Clock) {\n  let _ = 1;\n}\n",
+            "use std::io::Clock;\nfn main() with(Clock) {\n  let _ = 1;\n}\n",
             false,
         ),
         (

@@ -199,6 +199,7 @@ fn e2e_batch4a_io_error_metadata_append_and_dir_entry_file_type() {
     let src = format!(
         r#"
 use std::io;
+use std::io::{{file_name, file_type}};
 use std::path;
 
 fn main() with(Io) {{

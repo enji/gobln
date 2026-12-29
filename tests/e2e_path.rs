@@ -48,6 +48,7 @@ fn e2e_path_helpers_as_path_generics_fs_and_handle_wasm_and_llvm() {
 
     let src = format!(
         r#"
+use std::io::path;
 use std::path;
 use std::collections::map::{{self, Map}};
 use std::collections::set::{{self, Set}};
@@ -161,7 +162,7 @@ test "Fs ops with String, Path, mixed two-path copy/rename, and Prelude path(ent
   assert_eq(Fs::read_to_string(f3_str), Ok("payload-ok"));
   assert_eq(Fs::exists(f2_path), Ok(false));
 
-  // Verify Prelude `path(entry)` coexists cleanly with `use std::path;`
+  // Verify explicit `std::io::path(entry)` coexists cleanly with `use std::path;`
   match Fs::read_dir(root) {{
     Ok(entries) -> {{
       assert(entries.len() >= 1usize);

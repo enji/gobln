@@ -763,12 +763,17 @@ mod tests {
     #[test]
     fn checks_fs_prelude_api_and_effect_aliases() {
         let src = r#"
-      effect CustomNet {
+      use std::io::{{Clock, file_name, path}};
+      effect CustomNet {{
         fn ping(host: String) -> bool;
-      }
+      }}
       effect AppIo = Fs + CustomNet + Clock;
-      effect SuperIo = Io + Clock;
-
+      effect SuperIo = Io + Clock;"#
+            .replace("{{", "{")
+            .replace("}}", "}");
+        let src = format!(
+            "{src}\n{}",
+            r#"
       fn helper_fs(p: String) -> Result[String, IoError] with(Fs) {
         Fs::read_to_string(p)
       }
@@ -809,9 +814,10 @@ mod tests {
         uses_prelude_io(p);
         let _t = Clock::now_ms();
       }
-    "#;
-        let ast = parse_source("fs_alias.gob", src).expect("parse ok");
-        let typed = check_program("fs_alias.gob", src, &ast).expect("typeck ok");
+    "#
+        );
+        let ast = parse_source("fs_alias.gob", &src).expect("parse ok");
+        let typed = check_program("fs_alias.gob", &src, &ast).expect("typeck ok");
 
         // Verify all effect aliases are completely flattened/erased in TypedFn.effects.
         let io_fn = typed

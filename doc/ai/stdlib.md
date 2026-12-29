@@ -9,7 +9,7 @@
 - `std::async`: `Async`
 - `std::error`: `Error`, `ErrorKind`, `and_then`, `get_or`, `get_or_else`
 - `std::path`: `Path`
-- `std::io`: `Clock`, `Console`, `DirEntry`, `FileType`, `Fs`, `Io`, `IoError`, `Metadata`, `eprint`, `eprintln`, `file_name`, `file_type`, `path`, `print`, `println`
+- `std::io`: `Console`, `Fs`, `Io`, `eprint`, `eprintln`, `print`, `println`
 - `std::iter`: `Ordering`, `all`, `any`, `cartesian`, `chain`, `chunks`, `collect`, `converge`, `count`, `drop`, `drop_while`, `each`, `eachb`, `event_loop`, `filter`, `filter_map`, `find`, `find_map`, `flat_map`, `flatten`, `fold`, `foldb`, `is_empty`, `len`, `map`, `max`, `min`, `nth`, `position`, `product`, `rev`, `saturating_sub`, `scan`, `scanb`, `skip_while`, `step_by`, `sum`, `take`, `take_while`, `unfold`, `windows`, `zip`, `zip_with_index`
 - `std::shell`: `Shell`
 - `std::string`: `ParseError`, `to_string`
@@ -564,14 +564,14 @@ On Wasm, `Console` and `Clock::{now_ms, monotonic_ns}` use standard
 rather than standalone `wasmtime` CLI, and bypassing WASI preopen sandboxing
 inside `gob run`).
 
-- `enum FileType derive(Eq, Show) { File, Dir, Symlink, Other }` *(prelude)* — Kind of file system entry returned by `Metadata` and `DirEntry`.
-- `type IoError = (kind: ErrorKind, message: String) derive(Eq, Show)` *(prelude)* — Standard I/O error returned by `Fs` operations.
+- `enum FileType derive(Eq, Show) { File, Dir, Symlink, Other }` — Kind of file system entry returned by `Metadata` and `DirEntry`.
+- `type IoError = (kind: ErrorKind, message: String) derive(Eq, Show)` — Standard I/O error returned by `Fs` operations.
 - `fn to_error(err: IoError) -> Error` — Converts an `IoError` into a standard `Error` (with `cause: None`).
-- `type Metadata = (file_type: FileType, len: u64, modified_ms: Option[i64]) derive(Eq, Show)` *(prelude)* — Metadata describing a file system entry, returned by `Fs::metadata`.
-- `type DirEntry = (path: String, file_name: String, file_type: FileType) derive(Eq, Show)` *(prelude)* — Directory entry returned by `Fs::read_dir`.
-- `fn path(entry: DirEntry) -> String` *(prelude)* — Returns the full path of a directory entry.
-- `fn file_name(entry: DirEntry) -> String` *(prelude)* — Returns the file name component of a directory entry.
-- `fn file_type(entry: DirEntry) -> FileType` *(prelude)* — Returns the entry's file type without following symlinks.
+- `type Metadata = (file_type: FileType, len: u64, modified_ms: Option[i64]) derive(Eq, Show)` — Metadata describing a file system entry, returned by `Fs::metadata`.
+- `type DirEntry = (path: String, file_name: String, file_type: FileType) derive(Eq, Show)` — Directory entry returned by `Fs::read_dir`.
+- `fn path(entry: DirEntry) -> String` — Returns the full path of a directory entry.
+- `fn file_name(entry: DirEntry) -> String` — Returns the file name component of a directory entry.
+- `fn file_type(entry: DirEntry) -> FileType` — Returns the entry's file type without following symlinks.
 - `effect Console` *(prelude)* — Console standard output, error, and input effect.
   - `Console::print(msg: String)` — Writes `msg` to standard output without a trailing newline.
   - `Console::println(msg: String)` — Writes `msg` to standard output followed by a newline.
@@ -602,7 +602,7 @@ inside `gob run`).
   - `Fs::append_string(path: Path, contents: String) -> Result[(), IoError]` — Appends UTF-8 string `contents` to `path`, creating the file if missing.
 - `fn is_file[P: AsPath](path: P) -> Result[bool, IoError] with(Fs)` — Returns whether `path` resolves to a regular file (follows symlinks).
 - `fn is_dir[P: AsPath](path: P) -> Result[bool, IoError] with(Fs)` — Returns whether `path` resolves to a directory (follows symlinks).
-- `effect Clock` *(prelude)* — Wall-clock and monotonic timer effect.
+- `effect Clock` — Wall-clock and monotonic timer effect.
   - `Clock::now_ms() -> i64` — Returns current Unix wall-clock time in milliseconds.
   - `Clock::monotonic_ns() -> i64` — Returns a monotonic timestamp in nanoseconds.
   - `Clock::sleep_ms(ms: i64)` — Sleeps the current task for `ms` milliseconds.

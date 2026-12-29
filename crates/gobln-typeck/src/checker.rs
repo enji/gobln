@@ -2104,13 +2104,17 @@ impl<'a> TypeChecker<'a> {
                         for it in parsed.items {
                             match it {
                                 Item::Type(td)
-                                    if requested.contains(&td.name)
+                                    if (requested.contains(&td.name)
+                                        || matches!(
+                                            td.name.as_str(),
+                                            "IoError" | "Metadata" | "DirEntry"
+                                        ))
                                         && state.mark_item("std::io", Some(&td.name)) =>
                                 {
                                     state.std_items.push(Item::Type(td));
                                 }
                                 Item::Enum(en)
-                                    if requested.contains(&en.name)
+                                    if (requested.contains(&en.name) || en.name == "FileType")
                                         && state.mark_item("std::io", Some(&en.name)) =>
                                 {
                                     state.std_items.push(Item::Enum(en));

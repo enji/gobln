@@ -1040,6 +1040,7 @@ fn e2e_fs_api_and_effect_composition_wasi_and_native() {
 
         let src = format!(
             r#"
+use std::io::{{file_name, file_type, path}};
 effect AppIo = Console + Fs;
 
 fn write_and_log(p: String, body: String) -> bool with(Io) {{
