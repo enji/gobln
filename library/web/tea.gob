@@ -1,9 +1,43 @@
-//! Minimal Elm-architecture effect and dirty-flag `Cell[T]` state wrapper.
+//! Minimal Elm-architecture effect, dirty-flag `Cell[T]`, and `APP_JS` command/envelope encoders.
+
+use encoding::msgpack::{push_array_len, push_bin, push_i64, push_str};
 
 /// Effect for dispatching UI messages in a TEA (The Elm Architecture) loop.
 effect Tea {
   /// Dispatches a string-encoded message tag to the host runtime.
   fn dispatch(msg: String);
+}
+
+/// Host commands matching `APP_JS` `dispatchCmd` tags `0..4`.
+enum Cmd derive(Eq, Show) {
+  DomMount(String),
+  DomSetText(String, String),
+  DomReplaceAnchor(String, String, String),
+  RpcCall(i64, String, Vec[u8]),
+  ConsoleError(String),
+}
+
+/// Appends a single TEA `Cmd` encoded with `APP_JS` tag conventions (`0..4`).
+fn encode_cmd(out: Vec[u8], cmd: Cmd) -> Vec[u8] {
+  match cmd {
+    Cmd::DomMount(html) -> push_str(out.push(0x92u8).push(0x00u8), html),
+    Cmd::DomSetText(slot, value) -> push_str(push_str(out.push(0x93u8).push(0x01u8), slot), value),
+    Cmd::DomReplaceAnchor(slot, branch, html) -> push_str(
+      push_str(push_str(out.push(0x94u8).push(0x02u8), slot), branch),
+      html,
+    ),
+    Cmd::RpcCall(req_id, path, body) -> push_bin(
+      push_str(push_i64(out.push(0x94u8).push(0x03u8), req_id), path),
+      body,
+    ),
+    Cmd::ConsoleError(msg) -> push_str(out.push(0x92u8).push(0x04u8), msg),
+  }
+}
+
+/// Encodes `[state_bytes, cmds]` matching `APP_JS` `runTeaResult(decoded)`.
+fn encode_tea_result(state_bytes: Vec[u8], cmds: Vec[Cmd]) -> Vec[u8] {
+  let header = push_array_len(push_bin([0x92u8], state_bytes), len(cmds));
+  cmds.fold(header, |acc, cmd| encode_cmd(acc, cmd))
 }
 
 /// Immutable value wrapper tracking whether its contents have been updated.

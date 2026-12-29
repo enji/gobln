@@ -1,6 +1,8 @@
 //! Pure TEA reactor client module for `web_counter` (no mutable state, no server-only effects).
 
-use web::dom::{main, h1, p, button, text, class, id, attr, when, render_html};
+use encoding::msgpack::{decode_rpc_ok_i64, encode_i64_arg, push_bool, push_i64, read_bool, read_i64};
+use web::dom::{attr, button, class, h1, id, main, p, render_html, text, when};
+use web::tea::{Cmd, encode_tea_result};
 
 type Model = (count: i64, loading: bool);
 
@@ -8,254 +10,12 @@ enum Msg {
   Inc,
 }
 
-enum Cmd {
-  DomMount(String),
-  DomSetText(String, String),
-  DomReplaceAnchor(String, String, String),
-  RpcCall(i64, String, Vec[u8]),
-  ConsoleError(String),
-}
-
 fn _loading_html() -> String {
   render_html(p([class("loading")], [text("Updating...")]))
 }
 
-fn _push_be_u16(out: Vec[u8], v: u64) -> Vec[u8] {
-  out
-    .push(((v >> 8u64) & 0xffu64) as u8)
-    .push((v & 0xffu64) as u8)
-}
-
-fn _push_be_u32(out: Vec[u8], v: u64) -> Vec[u8] {
-  out
-    .push(((v >> 24u64) & 0xffu64) as u8)
-    .push(((v >> 16u64) & 0xffu64) as u8)
-    .push(((v >> 8u64) & 0xffu64) as u8)
-    .push((v & 0xffu64) as u8)
-}
-
-fn _push_be_u64(out: Vec[u8], v: u64) -> Vec[u8] {
-  out
-    .push(((v >> 56u64) & 0xffu64) as u8)
-    .push(((v >> 48u64) & 0xffu64) as u8)
-    .push(((v >> 40u64) & 0xffu64) as u8)
-    .push(((v >> 32u64) & 0xffu64) as u8)
-    .push(((v >> 24u64) & 0xffu64) as u8)
-    .push(((v >> 16u64) & 0xffu64) as u8)
-    .push(((v >> 8u64) & 0xffu64) as u8)
-    .push((v & 0xffu64) as u8)
-}
-
-fn _push_i64(out: Vec[u8], n: i64) -> Vec[u8] {
-  if n >= 0 && n <= 127 {
-    out.push(n as u8)
-  } else if n >= -32 && n < 0 {
-    out.push((bitcast[u64](n) & 0xffu64) as u8)
-  } else if n >= -128 && n < -32 {
-    out.push(0xd0u8).push((bitcast[u64](n) & 0xffu64) as u8)
-  } else if n >= -32768 && n < -128 {
-    _push_be_u16(out.push(0xd1u8), bitcast[u64](n) & 0xffffu64)
-  } else if n >= -2147483648 && n < -32768 {
-    _push_be_u32(out.push(0xd2u8), bitcast[u64](n) & 0xffffffffu64)
-  } else if n < -2147483648 {
-    _push_be_u64(out.push(0xd3u8), bitcast[u64](n))
-  } else if n <= 255 {
-    out.push(0xccu8).push(n as u8)
-  } else if n <= 65535 {
-    _push_be_u16(out.push(0xcdu8), bitcast[u64](n))
-  } else if n <= 4294967295 {
-    _push_be_u32(out.push(0xceu8), bitcast[u64](n))
-  } else {
-    _push_be_u64(out.push(0xcfu8), bitcast[u64](n))
-  }
-}
-
-fn _push_bool(out: Vec[u8], v: bool) -> Vec[u8] {
-  if v {
-    out.push(0xc3u8)
-  } else {
-    out.push(0xc2u8)
-  }
-}
-
-fn _push_str(out: Vec[u8], s: String) -> Vec[u8] {
-  let bs = s.bytes();
-  let n = len(bs);
-  let hdr = if n <= 31usize {
-    out.push((0xa0u64 | widen[u64](n)) as u8)
-  } else if n <= 255usize {
-    out.push(0xd9u8).push(n as u8)
-  } else {
-    _push_be_u16(out.push(0xdau8), widen[u64](n))
-  };
-  bs.fold(hdr, |acc, b| acc.push(b))
-}
-
-fn _push_bin(out: Vec[u8], bs: Vec[u8]) -> Vec[u8] {
-  let n = len(bs);
-  let hdr = if n <= 255usize {
-    out.push(0xc4u8).push(n as u8)
-  } else {
-    _push_be_u16(out.push(0xc5u8), widen[u64](n))
-  };
-  bs.fold(hdr, |acc, b| acc.push(b))
-}
-
-fn _push_array_len(out: Vec[u8], n: usize) -> Vec[u8] {
-  if n <= 15usize {
-    out.push((0x90u64 | widen[u64](n)) as u8)
-  } else {
-    _push_be_u16(out.push(0xdcu8), widen[u64](n))
-  }
-}
-
-fn _encode_i64_arg(n: i64) -> Vec[u8] {
-  _push_i64([0x91u8], n)
-}
-
 fn _encode_model(m: Model) -> Vec[u8] {
-  _push_bool(_push_i64([0x92u8], m.count), m.loading)
-}
-
-fn _encode_cmd(out: Vec[u8], cmd: Cmd) -> Vec[u8] {
-  match cmd {
-    Cmd::DomMount(html) -> _push_str(out.push(0x92u8).push(0x00u8), html),
-    Cmd::DomSetText(slot, value) -> _push_str(_push_str(out.push(0x93u8).push(0x01u8), slot), value),
-    Cmd::DomReplaceAnchor(slot, branch, html) -> _push_str(
-      _push_str(_push_str(out.push(0x94u8).push(0x02u8), slot), branch),
-      html,
-    ),
-    Cmd::RpcCall(req_id, path, body) -> _push_bin(
-      _push_str(_push_i64(out.push(0x94u8).push(0x03u8), req_id), path),
-      body,
-    ),
-    Cmd::ConsoleError(msg) -> _push_str(out.push(0x92u8).push(0x04u8), msg),
-  }
-}
-
-fn _encode_tea_result(next_model: Model, cmds: Vec[Cmd]) -> Vec[u8] {
-  let state_bytes = _encode_model(next_model);
-  let header = _push_array_len(_push_bin([0x92u8], state_bytes), len(cmds));
-  cmds.fold(header, |acc, cmd| _encode_cmd(acc, cmd))
-}
-
-fn _read_be_u16(bs: Vec[u8], pos: usize) -> Result[(u64, usize), String] {
-  if pos + 2usize > len(bs) {
-    Err("unexpected EOF reading u16")
-  } else {
-    let v = (widen[u64](bs[pos]) << 8u64) | widen[u64](bs[pos + 1usize]);
-    Ok((v, pos + 2usize))
-  }
-}
-
-fn _read_be_u32(bs: Vec[u8], pos: usize) -> Result[(u64, usize), String] {
-  if pos + 4usize > len(bs) {
-    Err("unexpected EOF reading u32")
-  } else {
-    let v = (widen[u64](bs[pos]) << 24u64)
-      | (widen[u64](bs[pos + 1usize]) << 16u64)
-      | (widen[u64](bs[pos + 2usize]) << 8u64)
-      | widen[u64](bs[pos + 3usize]);
-    Ok((v, pos + 4usize))
-  }
-}
-
-fn _read_be_u64(bs: Vec[u8], pos: usize) -> Result[(u64, usize), String] {
-  if pos + 8usize > len(bs) {
-    Err("unexpected EOF reading u64")
-  } else {
-    let v = (widen[u64](bs[pos]) << 56u64)
-      | (widen[u64](bs[pos + 1usize]) << 48u64)
-      | (widen[u64](bs[pos + 2usize]) << 40u64)
-      | (widen[u64](bs[pos + 3usize]) << 32u64)
-      | (widen[u64](bs[pos + 4usize]) << 24u64)
-      | (widen[u64](bs[pos + 5usize]) << 16u64)
-      | (widen[u64](bs[pos + 6usize]) << 8u64)
-      | widen[u64](bs[pos + 7usize]);
-    Ok((v, pos + 8usize))
-  }
-}
-
-fn _read_i64(bs: Vec[u8], pos: usize) -> Result[(i64, usize), String] {
-  if pos >= len(bs) {
-    Err("unexpected EOF reading i64")
-  } else {
-    let tag = bs[pos];
-    if tag <= 0x7fu8 {
-      Ok((widen[i64](tag), pos + 1usize))
-    } else if tag >= 0xe0u8 {
-      let u = widen[u64](tag) | 0xffffffffffffff00u64;
-      Ok((bitcast[i64](u), pos + 1usize))
-    } else {
-      match tag {
-        0xccu8 -> {
-          if pos + 2usize > len(bs) {
-            Err("unexpected EOF reading uint8")
-          } else {
-            Ok((widen[i64](bs[pos + 1usize]), pos + 2usize))
-          }
-        },
-        0xcdu8 -> match _read_be_u16(bs, pos + 1usize) {
-          Ok((v, p)) -> Ok((bitcast[i64](v), p)),
-          Err(e) -> Err(e),
-        },
-        0xceu8 -> match _read_be_u32(bs, pos + 1usize) {
-          Ok((v, p)) -> Ok((bitcast[i64](v), p)),
-          Err(e) -> Err(e),
-        },
-        0xcfu8 -> match _read_be_u64(bs, pos + 1usize) {
-          Ok((v, p)) -> {
-            if v > 0x7fffffffffffffffu64 {
-              Err("uint64 value overflows i64")
-            } else {
-              Ok((bitcast[i64](v), p))
-            }
-          },
-          Err(e) -> Err(e),
-        },
-        0xd0u8 -> {
-          if pos + 2usize > len(bs) {
-            Err("unexpected EOF reading int8")
-          } else {
-            let b = bs[pos + 1usize];
-            let u = if b >= 0x80u8 {
-              widen[u64](b) | 0xffffffffffffff00u64
-            } else {
-              widen[u64](b)
-            };
-            Ok((bitcast[i64](u), pos + 2usize))
-          }
-        },
-        0xd1u8 -> match _read_be_u16(bs, pos + 1usize) {
-          Ok((v, p)) -> {
-            let u = if (v & 0x8000u64) != 0u64 {
-              v | 0xffffffffffff0000u64
-            } else {
-              v
-            };
-            Ok((bitcast[i64](u), p))
-          },
-          Err(e) -> Err(e),
-        },
-        0xd2u8 -> match _read_be_u32(bs, pos + 1usize) {
-          Ok((v, p)) -> {
-            let u = if (v & 0x80000000u64) != 0u64 {
-              v | 0xffffffff00000000u64
-            } else {
-              v
-            };
-            Ok((bitcast[i64](u), p))
-          },
-          Err(e) -> Err(e),
-        },
-        0xd3u8 -> match _read_be_u64(bs, pos + 1usize) {
-          Ok((v, p)) -> Ok((bitcast[i64](v), p)),
-          Err(e) -> Err(e),
-        },
-        _ -> Err("expected MessagePack integer"),
-      }
-    }
-  }
+  push_bool(push_i64([0x92u8], m.count), m.loading)
 }
 
 fn _decode_model(state: Vec[u8]) -> Model {
@@ -263,43 +23,11 @@ fn _decode_model(state: Vec[u8]) -> Model {
   if len(state) < 3usize || state[0] != 0x92u8 {
     default_model
   } else {
-    match _read_i64(state, 1usize) {
+    match read_i64(state, 1usize) {
       Err(_) -> default_model,
-      Ok((count, p1)) -> {
-        if p1 >= len(state) {
-          default_model
-        } else {
-          match state[p1] {
-            0xc2u8 -> Model(count: count, loading: false),
-            0xc3u8 -> Model(count: count, loading: true),
-            _ -> default_model,
-          }
-        }
-      },
-    }
-  }
-}
-
-fn _decode_rpc_ok_i64(bytes: Vec[u8]) -> Result[i64, String] {
-  if len(bytes) < 3usize || bytes[0] != 0x92u8 {
-    Err("expected 2-element MessagePack RPC envelope")
-  } else {
-    match _read_i64(bytes, 1usize) {
-      Err(e) -> Err(e),
-      Ok((tag, p1)) -> match tag {
-        0 -> match _read_i64(bytes, p1) {
-          Err(e) -> Err(e),
-          Ok((val, p2)) -> {
-            if p2 != len(bytes) {
-              Err("trailing bytes in RPC response")
-            } else {
-              Ok(val)
-            }
-          },
-        },
-        1 -> Err("RPC returned error envelope"),
-        2 -> Err("RPC protocol error envelope"),
-        _ -> Err("unexpected RPC envelope tag"),
+      Ok((count, p1)) -> match read_bool(state, p1) {
+        Err(_) -> default_model,
+        Ok((loading, _)) -> Model(count: count, loading: loading),
       },
     }
   }
@@ -338,7 +66,7 @@ fn update(msg: Msg, model: Model) -> (Model, Vec[Cmd]) {
         let next = Model(count: model.count, loading: true);
         let cmds: Vec[Cmd] = [
           Cmd::DomReplaceAnchor("loading", "true", _loading_html()),
-          Cmd::RpcCall(1, "/_rpc/counter/increment", _encode_i64_arg(model.count)),
+          Cmd::RpcCall(1, "/_rpc/counter/increment", encode_i64_arg(model.count)),
         ];
         (next, cmds)
       }
@@ -354,7 +82,7 @@ fn on_rpc(req_id: i64, status: i64, body: Vec[u8], model: Model) -> (Model, Vec[
     let cmds: Vec[Cmd] = [clear_loading, Cmd::ConsoleError("RPC failed")];
     (next, cmds)
   } else {
-    match _decode_rpc_ok_i64(body) {
+    match decode_rpc_ok_i64(body) {
       Ok(next_count) -> {
         let next = Model(count: next_count, loading: false);
         let cmds: Vec[Cmd] = [
@@ -374,7 +102,7 @@ fn on_rpc(req_id: i64, status: i64, body: Vec[u8], model: Model) -> (Model, Vec[
 
 fn gob_mount() -> Vec[u8] {
   let (next_model, cmds) = init();
-  _encode_tea_result(next_model, cmds)
+  encode_tea_result(_encode_model(next_model), cmds)
 }
 
 fn gob_dispatch(state: Vec[u8], ev: Vec[u8]) -> Vec[u8] {
@@ -385,11 +113,11 @@ fn gob_dispatch(state: Vec[u8], ev: Vec[u8]) -> Vec[u8] {
     let empty_cmds: Vec[Cmd] = vec::new[Cmd]();
     (model, empty_cmds)
   };
-  _encode_tea_result(next_model, cmds)
+  encode_tea_result(_encode_model(next_model), cmds)
 }
 
 fn gob_on_rpc(req_id: i32, status: i32, state: Vec[u8], body: Vec[u8]) -> Vec[u8] {
   let model = _decode_model(state);
   let (next_model, cmds) = on_rpc(widen[i64](req_id), widen[i64](status), body, model);
-  _encode_tea_result(next_model, cmds)
+  encode_tea_result(_encode_model(next_model), cmds)
 }

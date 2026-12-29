@@ -1,0 +1,259 @@
+//! Minimal pure-Gobln MessagePack codec for RPC envelopes and TEA payloads.
+
+fn _push_be_u16(out: Vec[u8], v: u64) -> Vec[u8] {
+  out
+    .push(((v >> 8u64) & 0xffu64) as u8)
+    .push((v & 0xffu64) as u8)
+}
+
+fn _push_be_u32(out: Vec[u8], v: u64) -> Vec[u8] {
+  out
+    .push(((v >> 24u64) & 0xffu64) as u8)
+    .push(((v >> 16u64) & 0xffu64) as u8)
+    .push(((v >> 8u64) & 0xffu64) as u8)
+    .push((v & 0xffu64) as u8)
+}
+
+fn _push_be_u64(out: Vec[u8], v: u64) -> Vec[u8] {
+  out
+    .push(((v >> 56u64) & 0xffu64) as u8)
+    .push(((v >> 48u64) & 0xffu64) as u8)
+    .push(((v >> 40u64) & 0xffu64) as u8)
+    .push(((v >> 32u64) & 0xffu64) as u8)
+    .push(((v >> 24u64) & 0xffu64) as u8)
+    .push(((v >> 16u64) & 0xffu64) as u8)
+    .push(((v >> 8u64) & 0xffu64) as u8)
+    .push((v & 0xffu64) as u8)
+}
+
+/// Appends `n` using minimal MessagePack fixint/int/uint encoding.
+fn push_i64(out: Vec[u8], n: i64) -> Vec[u8] {
+  if n >= 0 && n <= 127 {
+    out.push(n as u8)
+  } else if n >= -32 && n < 0 {
+    out.push((bitcast[u64](n) & 0xffu64) as u8)
+  } else if n >= -128 && n < -32 {
+    out.push(0xd0u8).push((bitcast[u64](n) & 0xffu64) as u8)
+  } else if n >= -32768 && n < -128 {
+    _push_be_u16(out.push(0xd1u8), bitcast[u64](n) & 0xffffu64)
+  } else if n >= -2147483648 && n < -32768 {
+    _push_be_u32(out.push(0xd2u8), bitcast[u64](n) & 0xffffffffu64)
+  } else if n < -2147483648 {
+    _push_be_u64(out.push(0xd3u8), bitcast[u64](n))
+  } else if n <= 255 {
+    out.push(0xccu8).push(n as u8)
+  } else if n <= 65535 {
+    _push_be_u16(out.push(0xcdu8), bitcast[u64](n))
+  } else if n <= 4294967295 {
+    _push_be_u32(out.push(0xceu8), bitcast[u64](n))
+  } else {
+    _push_be_u64(out.push(0xcfu8), bitcast[u64](n))
+  }
+}
+
+/// Appends a MessagePack boolean (`0xc3` for `true`, `0xc2` for `false`).
+fn push_bool(out: Vec[u8], v: bool) -> Vec[u8] {
+  if v {
+    out.push(0xc3u8)
+  } else {
+    out.push(0xc2u8)
+  }
+}
+
+/// Appends a UTF-8 string using `fixstr`, `str8`, or `str16`.
+fn push_str(out: Vec[u8], s: String) -> Vec[u8] {
+  let bs = s.bytes();
+  let n = len(bs);
+  let hdr = if n <= 31usize {
+    out.push((0xa0u64 | widen[u64](n)) as u8)
+  } else if n <= 255usize {
+    out.push(0xd9u8).push(n as u8)
+  } else {
+    _push_be_u16(out.push(0xdau8), widen[u64](n))
+  };
+  bs.fold(hdr, |acc, b| acc.push(b))
+}
+
+/// Appends a raw byte buffer using `bin8` or `bin16`.
+fn push_bin(out: Vec[u8], bs: Vec[u8]) -> Vec[u8] {
+  let n = len(bs);
+  let hdr = if n <= 255usize {
+    out.push(0xc4u8).push(n as u8)
+  } else {
+    _push_be_u16(out.push(0xc5u8), widen[u64](n))
+  };
+  bs.fold(hdr, |acc, b| acc.push(b))
+}
+
+/// Appends a MessagePack array header using `fixarray` or `array16`.
+fn push_array_len(out: Vec[u8], n: usize) -> Vec[u8] {
+  if n <= 15usize {
+    out.push((0x90u64 | widen[u64](n)) as u8)
+  } else {
+    _push_be_u16(out.push(0xdcu8), widen[u64](n))
+  }
+}
+
+/// Encodes a single `i64` RPC argument as a 1-element MessagePack array (`[n]`).
+fn encode_i64_arg(n: i64) -> Vec[u8] {
+  push_i64([0x91u8], n)
+}
+
+fn _read_be_u16(bs: Vec[u8], pos: usize) -> Result[(u64, usize), String] {
+  if pos + 2usize > len(bs) {
+    Err("unexpected EOF reading u16")
+  } else {
+    let v = (widen[u64](bs[pos]) << 8u64) | widen[u64](bs[pos + 1usize]);
+    Ok((v, pos + 2usize))
+  }
+}
+
+fn _read_be_u32(bs: Vec[u8], pos: usize) -> Result[(u64, usize), String] {
+  if pos + 4usize > len(bs) {
+    Err("unexpected EOF reading u32")
+  } else {
+    let v = (widen[u64](bs[pos]) << 24u64)
+      | (widen[u64](bs[pos + 1usize]) << 16u64)
+      | (widen[u64](bs[pos + 2usize]) << 8u64)
+      | widen[u64](bs[pos + 3usize]);
+    Ok((v, pos + 4usize))
+  }
+}
+
+fn _read_be_u64(bs: Vec[u8], pos: usize) -> Result[(u64, usize), String] {
+  if pos + 8usize > len(bs) {
+    Err("unexpected EOF reading u64")
+  } else {
+    let v = (widen[u64](bs[pos]) << 56u64)
+      | (widen[u64](bs[pos + 1usize]) << 48u64)
+      | (widen[u64](bs[pos + 2usize]) << 40u64)
+      | (widen[u64](bs[pos + 3usize]) << 32u64)
+      | (widen[u64](bs[pos + 4usize]) << 24u64)
+      | (widen[u64](bs[pos + 5usize]) << 16u64)
+      | (widen[u64](bs[pos + 6usize]) << 8u64)
+      | widen[u64](bs[pos + 7usize]);
+    Ok((v, pos + 8usize))
+  }
+}
+
+/// Decodes a MessagePack integer starting at `pos`, returning `(value, next_pos)`.
+fn read_i64(bs: Vec[u8], pos: usize) -> Result[(i64, usize), String] {
+  if pos >= len(bs) {
+    Err("unexpected EOF reading i64")
+  } else {
+    let tag = bs[pos];
+    if tag <= 0x7fu8 {
+      Ok((widen[i64](tag), pos + 1usize))
+    } else if tag >= 0xe0u8 {
+      let u = widen[u64](tag) | 0xffffffffffffff00u64;
+      Ok((bitcast[i64](u), pos + 1usize))
+    } else {
+      match tag {
+        0xccu8 -> {
+          if pos + 2usize > len(bs) {
+            Err("unexpected EOF reading uint8")
+          } else {
+            Ok((widen[i64](bs[pos + 1usize]), pos + 2usize))
+          }
+        },
+        0xcdu8 -> match _read_be_u16(bs, pos + 1usize) {
+          Ok((v, p)) -> Ok((bitcast[i64](v), p)),
+          Err(e) -> Err(e),
+        },
+        0xceu8 -> match _read_be_u32(bs, pos + 1usize) {
+          Ok((v, p)) -> Ok((bitcast[i64](v), p)),
+          Err(e) -> Err(e),
+        },
+        0xcfu8 -> match _read_be_u64(bs, pos + 1usize) {
+          Ok((v, p)) -> {
+            if v > 0x7fffffffffffffffu64 {
+              Err("uint64 value overflows i64")
+            } else {
+              Ok((bitcast[i64](v), p))
+            }
+          },
+          Err(e) -> Err(e),
+        },
+        0xd0u8 -> {
+          if pos + 2usize > len(bs) {
+            Err("unexpected EOF reading int8")
+          } else {
+            let b = bs[pos + 1usize];
+            let u = if b >= 0x80u8 {
+              widen[u64](b) | 0xffffffffffffff00u64
+            } else {
+              widen[u64](b)
+            };
+            Ok((bitcast[i64](u), pos + 2usize))
+          }
+        },
+        0xd1u8 -> match _read_be_u16(bs, pos + 1usize) {
+          Ok((v, p)) -> {
+            let u = if (v & 0x8000u64) != 0u64 {
+              v | 0xffffffffffff0000u64
+            } else {
+              v
+            };
+            Ok((bitcast[i64](u), p))
+          },
+          Err(e) -> Err(e),
+        },
+        0xd2u8 -> match _read_be_u32(bs, pos + 1usize) {
+          Ok((v, p)) -> {
+            let u = if (v & 0x80000000u64) != 0u64 {
+              v | 0xffffffff00000000u64
+            } else {
+              v
+            };
+            Ok((bitcast[i64](u), p))
+          },
+          Err(e) -> Err(e),
+        },
+        0xd3u8 -> match _read_be_u64(bs, pos + 1usize) {
+          Ok((v, p)) -> Ok((bitcast[i64](v), p)),
+          Err(e) -> Err(e),
+        },
+        _ -> Err("expected MessagePack integer"),
+      }
+    }
+  }
+}
+
+/// Decodes a MessagePack boolean starting at `pos`, returning `(value, next_pos)`.
+fn read_bool(bs: Vec[u8], pos: usize) -> Result[(bool, usize), String] {
+  if pos >= len(bs) {
+    Err("unexpected EOF reading bool")
+  } else {
+    match bs[pos] {
+      0xc2u8 -> Ok((false, pos + 1usize)),
+      0xc3u8 -> Ok((true, pos + 1usize)),
+      _ -> Err("expected MessagePack bool"),
+    }
+  }
+}
+
+/// Decodes a `[0, value]` RPC OK response envelope containing an `i64`.
+fn decode_rpc_ok_i64(bytes: Vec[u8]) -> Result[i64, String] {
+  if len(bytes) < 3usize || bytes[0] != 0x92u8 {
+    Err("expected 2-element MessagePack RPC envelope")
+  } else {
+    match read_i64(bytes, 1usize) {
+      Err(e) -> Err(e),
+      Ok((tag, p1)) -> match tag {
+        0 -> match read_i64(bytes, p1) {
+          Err(e) -> Err(e),
+          Ok((val, p2)) -> {
+            if p2 != len(bytes) {
+              Err("trailing bytes in RPC response")
+            } else {
+              Ok(val)
+            }
+          },
+        },
+        1 -> Err("RPC returned error envelope"),
+        2 -> Err("RPC protocol error envelope"),
+        _ -> Err("unexpected RPC envelope tag"),
+      },
+    }
+  }
+}
