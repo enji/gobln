@@ -875,9 +875,18 @@ impl<'a> TypeChecker<'a> {
 
         for (idx, ((pname, pty), arg)) in sig.params.iter().zip(args.iter()).enumerate() {
             match (pty, &arg.kind) {
-                (Ty::Fn { params, ret, .. }, ExprKind::Lambda(lam)) => {
+                (
+                    Ty::Fn {
+                        params,
+                        ret,
+                        effects,
+                    },
+                    ExprKind::Lambda(lam),
+                ) => {
                     let captures = collect_lambda_free_vars(self, lam);
                     if !captures.is_empty() {
+                        let prev_effects = self.current_effects.clone();
+                        self.current_effects = effects.iter().cloned().collect();
                         let ta = self.build_tier1_closure_expr(
                             lam,
                             captures,
@@ -885,6 +894,7 @@ impl<'a> TypeChecker<'a> {
                             Some(ret),
                             arg.span,
                         );
+                        self.current_effects = prev_effects;
                         if let Ty::Closure(c) = &ta.ty {
                             if c.params.len() == params.len() {
                                 for (a, e) in c.params.iter().zip(params.iter()) {

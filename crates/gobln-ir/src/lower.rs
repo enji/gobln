@@ -3397,6 +3397,7 @@ impl ModuleLowerer {
             return_targets: vec![ReturnTarget::FnReturn {
                 fail_enum: meta.fail_enum,
                 ok_ret_type,
+                epilogue: None,
             }],
             allow_lazy_host_dicts: is_test,
             cur_loc: None,
@@ -3421,7 +3422,25 @@ impl ModuleLowerer {
         // 1. Precondition contract checks (`requires`).
         fb.lower_contracts(&f.requires);
 
-        // 2. Push function-level `Failed[E]` early-return frame if applicable.
+        // 2. If `ensures` exists and body contains early `return`, route all returns through a
+        //    shared epilogue block so `ensures` runs on every normal return path (never on `Failed`/`?`).
+        let epilogue = if !f.ensures.is_empty() && block_contains_return(&f.body) {
+            let ret_slot = (ok_ret_type != IrType::Unit).then(|| fb.new_local(ok_ret_type));
+            let ep_bb = fb.new_block();
+            fb.cur_bb = entry_bb;
+            Some((ep_bb, ret_slot))
+        } else {
+            None
+        };
+        if let Some(target) = fb.return_targets.first_mut() {
+            *target = ReturnTarget::FnReturn {
+                fail_enum: meta.fail_enum,
+                ok_ret_type,
+                epilogue,
+            };
+        }
+
+        // 3. Push function-level `Failed[E]` early-return frame if applicable.
         if let Some((fail_eid, _)) = meta.fail_enum {
             let err_tags = meta
                 .failed_err_tys
@@ -3438,8 +3457,46 @@ impl ModuleLowerer {
 
         let body_val = fb.lower_block(&f.body);
 
-        if !fb.cur_block_terminated() {
-            // 3. Postcondition contract checks (`ensures`) on the normal return path (`result` bound to `body_val`).
+        if let Some((ep_bb, ret_slot)) = epilogue {
+            if !fb.cur_block_terminated() {
+                if let (Some(d), Some(v)) = (ret_slot, body_val) {
+                    fb.emit(IrInst::Copy { dst: d, src: v });
+                }
+                fb.terminate(Terminator::Jump { target: ep_bb });
+            }
+            fb.cur_bb = ep_bb;
+            fb.push_scope();
+            if let Some(rv) = ret_slot {
+                fb.bind_var("result".to_string(), rv);
+            }
+            fb.lower_contracts(&f.ensures);
+            fb.pop_scope();
+            if let Some((fail_eid, fail_ir_ty)) = meta.fail_enum {
+                let wrapped = fb.new_local(fail_ir_ty);
+                let payloads = if ok_ret_type == IrType::Unit {
+                    Vec::new()
+                } else {
+                    vec![ret_slot.unwrap_or_else(|| fb.new_local(ok_ret_type))]
+                };
+                fb.emit(IrInst::EnumNew {
+                    dst: wrapped,
+                    enum_id: fail_eid,
+                    tag: RESULT_TAG_OK,
+                    payloads,
+                });
+                fb.terminate(Terminator::Return {
+                    value: Some(wrapped),
+                });
+            } else {
+                let ret_val = if ir_ret_type == IrType::Unit {
+                    None
+                } else {
+                    ret_slot
+                };
+                fb.terminate(Terminator::Return { value: ret_val });
+            }
+        } else if !fb.cur_block_terminated() {
+            // 4. Postcondition contract checks (`ensures`) on the normal return path (`result` bound to `body_val`).
             if !f.ensures.is_empty() {
                 fb.push_scope();
                 if let Some(rv) = body_val {
@@ -3449,7 +3506,7 @@ impl ModuleLowerer {
                 fb.pop_scope();
             }
 
-            // 4. Return normal value (wrapped in `Ok` if function has `Failed[...]`).
+            // 5. Return normal value (wrapped in `Ok` if function has `Failed[...]`).
             if let Some((fail_eid, fail_ir_ty)) = meta.fail_enum {
                 let wrapped = fb.new_local(fail_ir_ty);
                 let payloads = if ok_ret_type == IrType::Unit {
@@ -3852,6 +3909,7 @@ enum ReturnTarget {
     FnReturn {
         fail_enum: Option<(EnumId, IrType)>,
         ok_ret_type: IrType,
+        epilogue: Option<(BlockId, Option<LocalId>)>,
     },
     /// Scoped closure body (fused loop callback, `Option`/`Result` combinator, `converge`/`event_loop`):
     /// store result in `dst` (if non-unit) and jump to `exit_bb`.
@@ -7327,15 +7385,22 @@ impl<'m> FnBuilder<'m> {
                         .unwrap_or(ReturnTarget::FnReturn {
                             fail_enum: None,
                             ok_ret_type: IrType::Unit,
+                            epilogue: None,
                         });
                 match target {
                     ReturnTarget::FnReturn {
                         fail_enum,
                         ok_ret_type,
+                        epilogue,
                     } => {
                         let val = value.as_deref().and_then(|e| self.lower_expr(e));
                         if !self.cur_block_terminated() {
-                            if let Some((fail_eid, fail_ir_ty)) = fail_enum {
+                            if let Some((ep_bb, ret_slot)) = epilogue {
+                                if let (Some(d), Some(v)) = (ret_slot, val) {
+                                    self.emit(IrInst::Copy { dst: d, src: v });
+                                }
+                                self.terminate(Terminator::Jump { target: ep_bb });
+                            } else if let Some((fail_eid, fail_ir_ty)) = fail_enum {
                                 let wrapped = self.new_local(fail_ir_ty);
                                 let payloads = if ok_ret_type == IrType::Unit {
                                     Vec::new()

@@ -8984,11 +8984,25 @@ impl<'a> WasmEmitter<'a> {
             }
             IrInst::ContractTrap { msg } => {
                 let msg_off = self.string_offsets[msg.0 as usize];
-                // Write contract diagnostic message to stderr via `__gobln_trap(msg_ptr, msg_len)` (zero allocation).
+                let scratch = self.trap_scratch_off as i32;
+                // Write contract violation diagnostic to stderr, then exit with status 102 (matching Native `gob_contract_trap`).
+                f.instruction(&Instruction::I32Const(scratch));
                 f.instruction(&Instruction::I32Const((msg_off + 8) as i32));
+                f.instruction(&Instruction::I32Store(ma(0, 2)));
+                f.instruction(&Instruction::I32Const(scratch));
                 f.instruction(&Instruction::I32Const(msg_off as i32));
                 f.instruction(&Instruction::I32Load(ma(4, 2)));
-                f.instruction(&Instruction::Call(self.trap_fn_idx.expect("__gobln_trap")));
+                f.instruction(&Instruction::I32Store(ma(4, 2)));
+                f.instruction(&Instruction::I32Const(2));
+                f.instruction(&Instruction::I32Const(scratch));
+                f.instruction(&Instruction::I32Const(1));
+                f.instruction(&Instruction::I32Const(scratch + 8));
+                f.instruction(&Instruction::Call(
+                    self.host_import_idx[&HostImport::WasiFdWrite],
+                ));
+                f.instruction(&Instruction::Drop);
+                f.instruction(&Instruction::I32Const(102));
+                f.instruction(&Instruction::Call(0)); // wasi_snapshot_preview1::proc_exit
                 f.instruction(&Instruction::Unreachable);
             }
             IrInst::AsyncAllCall {

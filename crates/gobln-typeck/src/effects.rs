@@ -1980,9 +1980,14 @@ impl<'a> TypeChecker<'a> {
                     }
                     typed_params.push((pname.clone(), pty.clone()));
                 }
+                let prev_arm_effects = self.current_effects.clone();
+                self.current_effects.retain(|e| !e.starts_with("Failed["));
+                let prev_failed_capture = std::mem::take(&mut self.failed_capture_stack);
                 self.return_scopes.push(ReturnScope::HandleArm);
                 let typed_arm_body = self.check_expr(&stripped_body, Some(&op_sig.ret));
                 self.return_scopes.pop();
+                self.failed_capture_stack = prev_failed_capture;
+                self.current_effects = prev_arm_effects;
                 self.expect_ty_match(
                     &op_sig.ret,
                     &typed_arm_body.ty,

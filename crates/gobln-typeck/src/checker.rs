@@ -4771,9 +4771,7 @@ impl<'a> TypeChecker<'a> {
                 return self.check_erased_lambda(lam, captures, params, ret, effects, span);
             }
             let prev_effects = self.current_effects.clone();
-            for eff in effects {
-                self.current_effects.insert(eff.clone());
-            }
+            self.current_effects = effects.iter().cloned().collect();
             let typed_lam = self.check_lambda(lam, params.clone(), Some(ret), false);
             self.current_effects = prev_effects;
             self.expect_ty_match(
