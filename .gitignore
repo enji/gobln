@@ -1,6 +1,7 @@
 .gob-cache/
 .ruby-lsp/
 /target/
+/examples/web_counter/target/
 /playground/
 /benchmark/
 /.agents/

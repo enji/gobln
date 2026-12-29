@@ -1,0 +1,23 @@
+//! Client-side Wasm UI for `web_counter` (pure, no server-only effects).
+
+use web::dom::{main, h1, p, button, text, class, id, when, render_html};
+use web::tea::{cell, get, set};
+
+fn render_counter(count: i64, loading: bool) -> String {
+  let tree = main(
+    [id("app"), class("counter")],
+    [
+      h1([], [text("Gobln Counter")]),
+      p([class("count")], [text("Count: {count}")]),
+      when("loading", loading, || p([class("loading")], [text("Updating...")])),
+      button([], [text("+1")]),
+    ],
+  );
+  render_html(tree)
+}
+
+fn main() {
+  let c0 = cell(0);
+  let c1 = set(c0, get(c0) + 1);
+  let _html = render_counter(get(c1), false);
+}

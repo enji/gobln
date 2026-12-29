@@ -1,0 +1,11 @@
+//! Server-side RPC handlers for `web_counter`.
+
+/// Private helper excluded from `/_rpc/counter/*` routes.
+fn _helper(n: i64) -> i64 {
+  n * 2
+}
+
+/// Increments `n` by 1 over `POST /_rpc/counter/increment`.
+fn increment(n: i64) -> i64 {
+  n + 1
+}
