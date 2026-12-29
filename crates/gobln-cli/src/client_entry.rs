@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Result, bail};
-use gobln_syntax::ast::{EnumDecl, Item, PrimType, Program, TypeDecl, TypeExpr, TypeExprKind};
+use gobln_syntax::ast::{EnumDecl, FnDecl, Item, PrimType, Program, TypeDecl, TypeExpr, TypeExprKind};
 
 const MANUAL_ENTRYPOINTS: &[&str] = &["gob_mount", "gob_dispatch", "gob_on_rpc"];
 
@@ -15,9 +15,19 @@ pub fn has_manual_client_entrypoints(ast: &Program) -> bool {
         .any(|it| matches!(it, Item::Fn(f) if MANUAL_ENTRYPOINTS.contains(&f.name.as_str())))
 }
 
+/// Parsed server RPC endpoint metadata passed into client entrypoint code generation.
+pub struct RpcEndpointAst<'a> {
+    pub module: &'a str,
+    pub func: &'a str,
+    pub ast: &'a Program,
+    pub fn_decl: &'a FnDecl,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum CodecType {
     I64,
+    I32,
+    U8,
     Bool,
     String,
     Vec(Box<CodecType>),
@@ -29,6 +39,8 @@ impl CodecType {
     fn key(&self) -> String {
         match self {
             Self::I64 => "i64".to_string(),
+            Self::I32 => "i32".to_string(),
+            Self::U8 => "u8".to_string(),
             Self::Bool => "bool".to_string(),
             Self::String => "String".to_string(),
             Self::Vec(inner) => format!("vec_{}", inner.key()),
@@ -39,6 +51,8 @@ impl CodecType {
     fn gob_name(&self) -> String {
         match self {
             Self::I64 => "i64".to_string(),
+            Self::I32 => "i32".to_string(),
+            Self::U8 => "u8".to_string(),
             Self::Bool => "bool".to_string(),
             Self::String => "String".to_string(),
             Self::Vec(inner) => format!("Vec[{}]", inner.gob_name()),
@@ -80,6 +94,8 @@ impl<'a> ClientCodecGen<'a> {
     fn resolve(&self, ty: &TypeExpr) -> Result<CodecType> {
         match &ty.kind {
             TypeExprKind::Prim(PrimType::I64) => Ok(CodecType::I64),
+            TypeExprKind::Prim(PrimType::I32) => Ok(CodecType::I32),
+            TypeExprKind::Prim(PrimType::U8) => Ok(CodecType::U8),
             TypeExprKind::Prim(PrimType::Bool) => Ok(CodecType::Bool),
             TypeExprKind::Prim(PrimType::String) => Ok(CodecType::String),
             TypeExprKind::Named { name, args } => {
@@ -124,6 +140,12 @@ impl<'a> ClientCodecGen<'a> {
         let code = match cty {
             CodecType::I64 => format!(
                 "fn __gob_encode_{key}(out: Vec[u8], v: {gty}) -> Vec[u8] {{\n  __gob_mp::push_i64(out, v)\n}}\n\nfn __gob_decode_{key}(bs: Vec[u8], pos: usize) -> Result[({gty}, usize), String] {{\n  __gob_mp::read_i64(bs, pos)\n}}\n"
+            ),
+            CodecType::I32 => format!(
+                "fn __gob_encode_{key}(out: Vec[u8], v: {gty}) -> Vec[u8] {{\n  __gob_mp::push_i64(out, widen[i64](v))\n}}\n\nfn __gob_decode_{key}(bs: Vec[u8], pos: usize) -> Result[({gty}, usize), String] {{\n  __gob_mp::read_i64(bs, pos).and_then(|(v, next_p)| if v < -2147483648 || v > 2147483647 {{ Err(\"i32 out of range\") }} else {{ Ok((v as i32, next_p)) }})\n}}\n"
+            ),
+            CodecType::U8 => format!(
+                "fn __gob_encode_{key}(out: Vec[u8], v: {gty}) -> Vec[u8] {{\n  __gob_mp::push_i64(out, widen[i64](v))\n}}\n\nfn __gob_decode_{key}(bs: Vec[u8], pos: usize) -> Result[({gty}, usize), String] {{\n  __gob_mp::read_i64(bs, pos).and_then(|(v, next_p)| if v < 0 || v > 255 {{ Err(\"u8 out of range\") }} else {{ Ok((v as u8, next_p)) }})\n}}\n"
             ),
             CodecType::Bool => format!(
                 "fn __gob_encode_{key}(out: Vec[u8], v: {gty}) -> Vec[u8] {{\n  __gob_mp::push_bool(out, v)\n}}\n\nfn __gob_decode_{key}(bs: Vec[u8], pos: usize) -> Result[({gty}, usize), String] {{\n  __gob_mp::read_bool(bs, pos)\n}}\n"
@@ -241,8 +263,309 @@ fn __gob_decode_{key}(bs: Vec[u8], pos: usize) -> Result[({gty}, usize), String]
     }
 }
 
+/// Phase 1 RPC MessagePack type supported by auto-generated client decoders/encoders:
+/// primitives (`i64`, `i32`, `u8`, `bool`, `String`), non-generic named-tuple `type`s, and `Vec[T]`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum RpcDecType {
+    I64,
+    I32,
+    U8,
+    Bool,
+    String,
+    Vec(Box<RpcDecType>),
+    Struct(String),
+}
+
+impl RpcDecType {
+    fn key(&self) -> String {
+        match self {
+            Self::I64 => "i64".to_string(),
+            Self::I32 => "i32".to_string(),
+            Self::U8 => "u8".to_string(),
+            Self::Bool => "bool".to_string(),
+            Self::String => "String".to_string(),
+            Self::Vec(inner) => format!("vec_{}", inner.key()),
+            Self::Struct(name) => name.clone(),
+        }
+    }
+
+    fn gob_name(&self) -> String {
+        match self {
+            Self::I64 => "i64".to_string(),
+            Self::I32 => "i32".to_string(),
+            Self::U8 => "u8".to_string(),
+            Self::Bool => "bool".to_string(),
+            Self::String => "String".to_string(),
+            Self::Vec(inner) => format!("Vec[{}]", inner.gob_name()),
+            Self::Struct(name) => name.clone(),
+        }
+    }
+
+    fn to_codec_type(&self) -> CodecType {
+        match self {
+            Self::I64 => CodecType::I64,
+            Self::I32 => CodecType::I32,
+            Self::U8 => CodecType::U8,
+            Self::Bool => CodecType::Bool,
+            Self::String => CodecType::String,
+            Self::Vec(inner) => CodecType::Vec(Box::new(inner.to_codec_type())),
+            Self::Struct(name) => CodecType::NamedTuple(name.clone()),
+        }
+    }
+}
+
+struct RpcDecoderGen {
+    emitted: BTreeMap<String, String>,
+    visiting: BTreeSet<String>,
+    wrappers: Vec<String>,
+}
+
+impl RpcDecoderGen {
+    fn new() -> Self {
+        Self {
+            emitted: BTreeMap::new(),
+            visiting: BTreeSet::new(),
+            wrappers: Vec::new(),
+        }
+    }
+
+    fn resolve(
+        ty: &TypeExpr,
+        route: &str,
+        types: &BTreeMap<String, &TypeDecl>,
+    ) -> Result<RpcDecType> {
+        match &ty.kind {
+            TypeExprKind::Prim(PrimType::I64) => Ok(RpcDecType::I64),
+            TypeExprKind::Prim(PrimType::I32) => Ok(RpcDecType::I32),
+            TypeExprKind::Prim(PrimType::U8) => Ok(RpcDecType::U8),
+            TypeExprKind::Prim(PrimType::Bool) => Ok(RpcDecType::Bool),
+            TypeExprKind::Prim(PrimType::String) => Ok(RpcDecType::String),
+            TypeExprKind::Named { name, args } => {
+                let short = name.rsplit("::").next().unwrap_or(name.as_str());
+                if short == "String" && args.is_empty() {
+                    return Ok(RpcDecType::String);
+                }
+                if short == "Vec" && args.len() == 1 {
+                    return Ok(RpcDecType::Vec(Box::new(Self::resolve(
+                        &args[0], route, types,
+                    )?)));
+                }
+                if let Some(td) = types.get(short) {
+                    if !td.type_params.is_empty() || !args.is_empty() {
+                        bail!(
+                            "generic type `{}` is not supported in Phase 1 RPC decoder generation (endpoint `{route}`)",
+                            ty.display_raw()
+                        );
+                    }
+                    return Ok(RpcDecType::Struct(short.to_string()));
+                }
+                bail!(
+                    "unsupported type `{}` in Phase 1 RPC decoder generation (endpoint `{route}`)",
+                    ty.display_raw()
+                )
+            }
+            _ => bail!(
+                "unsupported type `{}` in Phase 1 RPC decoder generation (endpoint `{route}`)",
+                ty.display_raw()
+            ),
+        }
+    }
+
+    fn ensure(
+        &mut self,
+        rty: &RpcDecType,
+        route: &str,
+        types: &BTreeMap<String, &TypeDecl>,
+    ) -> Result<String> {
+        let key = rty.key();
+        if self.emitted.contains_key(&key) {
+            return Ok(key);
+        }
+        if !self.visiting.insert(key.clone()) {
+            bail!(
+                "cyclic recursive type `{}` is not supported in Phase 1 RPC decoder generation (endpoint `{route}`)",
+                rty.gob_name()
+            );
+        }
+        let gty = rty.gob_name();
+        let code = match rty {
+            RpcDecType::I64 => format!(
+                "fn _rpc_dec_{key}(bs: Vec[u8], pos: usize) -> Result[({gty}, usize), String] {{\n  __gob_mp::read_i64(bs, pos)\n}}\n"
+            ),
+            RpcDecType::I32 => format!(
+                "fn _rpc_dec_{key}(bs: Vec[u8], pos: usize) -> Result[({gty}, usize), String] {{\n  __gob_mp::read_i64(bs, pos).and_then(|(v, next_p)| if v < -2147483648 || v > 2147483647 {{ Err(\"i32 out of range\") }} else {{ Ok((v as i32, next_p)) }})\n}}\n"
+            ),
+            RpcDecType::U8 => format!(
+                "fn _rpc_dec_{key}(bs: Vec[u8], pos: usize) -> Result[({gty}, usize), String] {{\n  __gob_mp::read_i64(bs, pos).and_then(|(v, next_p)| if v < 0 || v > 255 {{ Err(\"u8 out of range\") }} else {{ Ok((v as u8, next_p)) }})\n}}\n"
+            ),
+            RpcDecType::Bool => format!(
+                "fn _rpc_dec_{key}(bs: Vec[u8], pos: usize) -> Result[({gty}, usize), String] {{\n  __gob_mp::read_bool(bs, pos)\n}}\n"
+            ),
+            RpcDecType::String => format!(
+                "fn _rpc_dec_{key}(bs: Vec[u8], pos: usize) -> Result[({gty}, usize), String] {{\n  __gob_mp::read_str(bs, pos)\n}}\n"
+            ),
+            RpcDecType::Vec(inner) => {
+                let ik = self.ensure(inner, route, types)?;
+                let igty = inner.gob_name();
+                format!(
+                    r#"fn _rpc_dec_{key}(bs: Vec[u8], pos: usize) -> Result[({gty}, usize), String] {{
+  __gob_mp::read_array_len(bs, pos)
+    .and_then(|(count, p0)| {{
+      if count > len(bs) - p0 {{
+        Err("array length exceeds remaining bytes")
+      }} else {{
+        Ok((count, p0))
+      }}
+    }})
+    .and_then(|(count, p0)| {{
+      let init: Result[(Vec[{igty}], usize), String] = Ok((vec::with_capacity[{igty}](count), p0));
+      (0usize..count).fold(init, |st, _i| {{
+        st.and_then(|(acc, cur)| {{
+          _rpc_dec_{ik}(bs, cur).map(|(item, next_p)| (acc.push(item), next_p))
+        }})
+      }})
+    }})
+}}
+"#
+                )
+            }
+            RpcDecType::Struct(name) => {
+                let td = types[name];
+                if !td.type_params.is_empty() {
+                    bail!(
+                        "generic type `{name}` is not supported in Phase 1 RPC decoder generation (endpoint `{route}`)"
+                    );
+                }
+                let mut fields = Vec::with_capacity(td.fields.len());
+                for f in &td.fields {
+                    let fty = Self::resolve(&f.ty, route, types)?;
+                    let fk = self.ensure(&fty, route, types)?;
+                    fields.push((f.name.clone(), fk));
+                }
+                let n = fields.len();
+                let body = if n == 0 {
+                    format!(
+                        "  __gob_mp::read_array_len(bs, pos)\n    .and_then(|(n, p0)| if n != 0usize {{ Err(\"expected 0-element {name}\") }} else {{ Ok(({name}(), p0)) }})\n"
+                    )
+                } else if n == 1 {
+                    let (fname, fk) = &fields[0];
+                    format!(
+                        "  __gob_mp::read_array_len(bs, pos)\n    .and_then(|(n, p0)| if n != 1usize {{ Err(\"expected 1-element {name}\") }} else {{ Ok(p0) }})\n    .and_then(|p0| _rpc_dec_{fk}(bs, p0))\n    .map(|(f0, p1)| ({name}({fname}: f0), p1))\n"
+                    )
+                } else {
+                    let ctor_args: Vec<String> = fields
+                        .iter()
+                        .enumerate()
+                        .map(|(i, (fname, _))| format!("{fname}: f{i}"))
+                        .collect();
+                    let mut chain = format!(
+                        "  __gob_mp::read_array_len(bs, pos)\n    .and_then(|(n, p0)| if n != {n}usize {{ Err(\"expected {n}-element {name}\") }} else {{ Ok(p0) }})\n    .and_then(|p0| _rpc_dec_{}(bs, p0))\n",
+                        fields[0].1
+                    );
+                    let mut indent = "      ".to_string();
+                    chain.push_str("    .and_then(|(f0, p1)| {\n");
+                    for i in 1..n - 1 {
+                        let next = i + 1;
+                        chain.push_str(&format!(
+                            "{indent}_rpc_dec_{}(bs, p{i}).and_then(|(f{i}, p{next})| {{\n",
+                            fields[i].1
+                        ));
+                        indent.push_str("  ");
+                    }
+                    let last = n - 1;
+                    chain.push_str(&format!(
+                        "{indent}_rpc_dec_{}(bs, p{last}).map(|(f{last}, p{n})| ({name}({}), p{n}))\n",
+                        fields[last].1,
+                        ctor_args.join(", ")
+                    ));
+                    for _ in 1..n - 1 {
+                        indent.truncate(indent.len() - 2);
+                        chain.push_str(&format!("{indent}}})\n"));
+                    }
+                    chain.push_str("    })\n");
+                    chain
+                };
+                format!(
+                    "fn _rpc_dec_{key}(bs: Vec[u8], pos: usize) -> Result[({gty}, usize), String] {{\n{body}}}\n"
+                )
+            }
+        };
+        self.visiting.remove(&key);
+        self.emitted.insert(key.clone(), code);
+        Ok(key)
+    }
+
+    fn emit_endpoint(
+        &mut self,
+        ep: &RpcEndpointAst<'_>,
+        codec_gen: &mut ClientCodecGen<'_>,
+    ) -> Result<()> {
+        let route = format!("{}/{}", ep.module, ep.func);
+        let mut types: BTreeMap<String, &TypeDecl> = BTreeMap::new();
+        for item in &ep.ast.items {
+            if let Item::Type(td) = item {
+                types.insert(td.name.clone(), td);
+            }
+        }
+
+        let ret_ty = Self::resolve(&ep.fn_decl.ret_type, &route, &types)?;
+        let ret_key = self.ensure(&ret_ty, &route, &types)?;
+        let ret_gty = ret_ty.gob_name();
+        self.wrappers.push(format!(
+            "fn _rpc_dec_resp_{}_{}(bytes: Vec[u8]) -> Result[{ret_gty}, String] {{\n  __gob_rpc::decode_response(bytes, |bs: Vec[u8], pos: usize| _rpc_dec_{ret_key}(bs, pos))\n}}\n",
+            ep.module, ep.func
+        ));
+
+        // Emit positional MessagePack argument encoder when all parameter types are Phase 1 encodable.
+        let mut param_sigs = Vec::with_capacity(ep.fn_decl.params.len());
+        let mut param_keys = Vec::with_capacity(ep.fn_decl.params.len());
+        let mut enc_ok = true;
+        for (idx, p) in ep.fn_decl.params.iter().enumerate() {
+            let Ok(pty) = Self::resolve(&p.ty, &route, &types) else {
+                enc_ok = false;
+                break;
+            };
+            let cty = pty.to_codec_type();
+            if let CodecType::NamedTuple(ref sname) = cty
+                && !codec_gen.types.contains_key(sname)
+            {
+                enc_ok = false;
+                break;
+            }
+            let Ok(pk) = codec_gen.ensure(&cty) else {
+                enc_ok = false;
+                break;
+            };
+            param_sigs.push(format!("p{idx}: {}", pty.gob_name()));
+            param_keys.push((idx, pk));
+        }
+        if enc_ok {
+            let n = param_keys.len();
+            let mut enc_body = format!("  let b0 = __gob_mp::push_array_len(vec::new[u8](), {n}usize);\n");
+            for (idx, pk) in param_keys {
+                let next = idx + 1;
+                enc_body.push_str(&format!(
+                    "  let b{next} = __gob_encode_{pk}(b{idx}, p{idx});\n"
+                ));
+            }
+            enc_body.push_str(&format!("  b{n}\n"));
+            self.wrappers.push(format!(
+                "fn _rpc_enc_{}_{}({}) -> Vec[u8] {{\n{enc_body}}}\n",
+                ep.module,
+                ep.func,
+                param_sigs.join(", ")
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// Validates the minimal TEA contract and emits complete source for `target/web/__client_entry.gob`.
-pub fn generate_client_entry_source(source: &str, ast: &Program) -> Result<String> {
+pub fn generate_client_entry_source(
+    source: &str,
+    ast: &Program,
+    rpc_endpoints: &[RpcEndpointAst<'_>],
+) -> Result<String> {
     let has_model = ast
         .items
         .iter()
@@ -280,6 +603,11 @@ pub fn generate_client_entry_source(source: &str, ast: &Program) -> Result<Strin
     };
     let model_key = codec_gen.ensure(&model_cty)?;
 
+    let mut rpc_dec_gen = RpcDecoderGen::new();
+    for ep in rpc_endpoints {
+        rpc_dec_gen.emit_endpoint(ep, &mut codec_gen)?;
+    }
+
     // Keep all `use` statements at the top of the generated file (required by Gobln grammar).
     let mut use_lines = String::new();
     let mut body_lines = String::new();
@@ -307,13 +635,31 @@ pub fn generate_client_entry_source(source: &str, ast: &Program) -> Result<Strin
 
     let mut out = String::new();
     out.push_str("// Auto-generated TEA client entry — do not edit.\n");
+    if !rpc_endpoints.is_empty() {
+        out.push_str("// Generated RPC helpers:\n");
+        out.push_str("//   _rpc_dec_<Type>(bs, pos) -> Result[(<Type>, usize), String]\n");
+        out.push_str("//   _rpc_dec_vec_<Elem>(bs, pos) -> Result[(Vec[<Elem>], usize), String]\n");
+        out.push_str("//   _rpc_dec_resp_<mod>_<fn>(bytes) -> Result[<Ret>, String]\n");
+        out.push_str("//   _rpc_enc_<mod>_<fn>(args...) -> Vec[u8]\n");
+    }
     out.push_str("use encoding::msgpack as __gob_mp;\n");
+    if !rpc_endpoints.is_empty() {
+        out.push_str("use web::rpc as __gob_rpc;\n");
+    }
     out.push_str("use web::tea as __gob_tea;\n");
     out.push_str(&use_lines);
     out.push('\n');
     out.push_str(&body_lines);
     out.push('\n');
     for code in codec_gen.emitted.values() {
+        out.push_str(code);
+        out.push('\n');
+    }
+    for code in rpc_dec_gen.emitted.values() {
+        out.push_str(code);
+        out.push('\n');
+    }
+    for code in &rpc_dec_gen.wrappers {
         out.push_str(code);
         out.push('\n');
     }
@@ -402,4 +748,204 @@ fn gob_on_rpc(req_id: i32, status: i32, state: Vec[u8], body: Vec[u8]) -> Vec[u8
     }
 
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gobln_syntax::parse_source;
+
+    fn sample_client() -> (&'static str, Program) {
+        let src = r#"
+use web::tea::Cmd;
+
+type Todo = (id: i64, title: String, done: bool);
+type Model = (todos: Vec[Todo]);
+
+fn init() -> (Model, Vec[Cmd]) {
+  let empty: Vec[Todo] = vec::new[Todo]();
+  let cmds: Vec[Cmd] = vec::new[Cmd]();
+  (Model(todos: empty), cmds)
+}
+
+fn update(_msg: String, m: Model) -> (Model, Vec[Cmd]) {
+  let cmds: Vec[Cmd] = vec::new[Cmd]();
+  (m, cmds)
+}
+
+fn view(_m: Model) -> String {
+  ""
+}
+"#;
+        let ast = parse_source("client.gob", src).expect("parse client");
+        (src, ast)
+    }
+
+    #[test]
+    fn generates_decoders_for_primitives_named_tuple_and_vec() {
+        let (client_src, client_ast) = sample_client();
+        let server_src = r#"
+type Todo = (id: i64, title: String, done: bool);
+
+fn list(todos: Vec[Todo]) -> Vec[Todo] {
+  todos
+}
+
+fn count_u8(x: i32) -> u8 {
+  let _ = x;
+  1u8
+}
+"#;
+        let server_ast = parse_source("todos.gob", server_src).expect("parse server");
+        let list_fn = server_ast
+            .items
+            .iter()
+            .find_map(|it| match it {
+                Item::Fn(f) if f.name == "list" => Some(f),
+                _ => None,
+            })
+            .expect("list fn");
+        let count_fn = server_ast
+            .items
+            .iter()
+            .find_map(|it| match it {
+                Item::Fn(f) if f.name == "count_u8" => Some(f),
+                _ => None,
+            })
+            .expect("count_u8 fn");
+        let endpoints = [
+            RpcEndpointAst {
+                module: "todos",
+                func: "list",
+                ast: &server_ast,
+                fn_decl: list_fn,
+            },
+            RpcEndpointAst {
+                module: "todos",
+                func: "count_u8",
+                ast: &server_ast,
+                fn_decl: count_fn,
+            },
+        ];
+
+        let out = generate_client_entry_source(client_src, &client_ast, &endpoints)
+            .expect("generate client entry");
+        assert!(out.contains("use web::rpc as __gob_rpc;"), "{out}");
+        assert!(
+            out.contains("fn _rpc_dec_Todo(bs: Vec[u8], pos: usize) -> Result[(Todo, usize), String]"),
+            "{out}"
+        );
+        assert!(
+            out.contains("Err(\"expected 3-element Todo\")"),
+            "{out}"
+        );
+        assert!(
+            out.contains("fn _rpc_dec_vec_Todo(bs: Vec[u8], pos: usize) -> Result[(Vec[Todo], usize), String]"),
+            "{out}"
+        );
+        assert!(
+            out.contains("fn _rpc_dec_resp_todos_list(bytes: Vec[u8]) -> Result[Vec[Todo], String]"),
+            "{out}"
+        );
+        assert!(
+            out.contains("fn _rpc_enc_todos_list(p0: Vec[Todo]) -> Vec[u8]"),
+            "{out}"
+        );
+        assert!(
+            out.contains("fn _rpc_dec_u8(bs: Vec[u8], pos: usize) -> Result[(u8, usize), String]"),
+            "{out}"
+        );
+        assert!(
+            out.contains("fn _rpc_enc_todos_count_u8(p0: i32) -> Vec[u8]"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn rejects_generic_cyclic_and_unsupported_rpc_types() {
+        let (client_src, client_ast) = sample_client();
+
+        // Generic type
+        let gen_src = r#"
+type Wrap[T] = (val: T);
+fn get() -> Wrap[i64] { Wrap(val: 1) }
+"#;
+        let gen_ast = parse_source("gen.gob", gen_src).expect("parse gen");
+        let gen_fn = gen_ast
+            .items
+            .iter()
+            .find_map(|it| match it {
+                Item::Fn(f) if f.name == "get" => Some(f),
+                _ => None,
+            })
+            .unwrap();
+        let err = generate_client_entry_source(
+            client_src,
+            &client_ast,
+            &[RpcEndpointAst {
+                module: "gen",
+                func: "get",
+                ast: &gen_ast,
+                fn_decl: gen_fn,
+            }],
+        )
+        .expect_err("generic type must fail")
+        .to_string();
+        assert!(err.contains("Wrap") && err.contains("gen/get"), "{err}");
+
+        // Cyclic recursive type
+        let cyc_src = r#"
+type Node = (val: i64, next: Vec[Node]);
+fn tree() -> Node { Node(val: 1, next: vec::new[Node]()) }
+"#;
+        let cyc_ast = parse_source("cyc.gob", cyc_src).expect("parse cyc");
+        let cyc_fn = cyc_ast
+            .items
+            .iter()
+            .find_map(|it| match it {
+                Item::Fn(f) if f.name == "tree" => Some(f),
+                _ => None,
+            })
+            .unwrap();
+        let err = generate_client_entry_source(
+            client_src,
+            &client_ast,
+            &[RpcEndpointAst {
+                module: "cyc",
+                func: "tree",
+                ast: &cyc_ast,
+                fn_decl: cyc_fn,
+            }],
+        )
+        .expect_err("cyclic type must fail")
+        .to_string();
+        assert!(err.contains("cyclic") && err.contains("Node") && err.contains("cyc/tree"), "{err}");
+
+        // Unsupported type (Option)
+        let opt_src = r#"
+fn maybe() -> Option[i64] { None }
+"#;
+        let opt_ast = parse_source("opt.gob", opt_src).expect("parse opt");
+        let opt_fn = opt_ast
+            .items
+            .iter()
+            .find_map(|it| match it {
+                Item::Fn(f) if f.name == "maybe" => Some(f),
+                _ => None,
+            })
+            .unwrap();
+        let err = generate_client_entry_source(
+            client_src,
+            &client_ast,
+            &[RpcEndpointAst {
+                module: "opt",
+                func: "maybe",
+                ast: &opt_ast,
+                fn_decl: opt_fn,
+            }],
+        )
+        .expect_err("Option must fail in Phase 1")
+        .to_string();
+        assert!(err.contains("Option[i64]") && err.contains("opt/maybe"), "{err}");
+    }
 }

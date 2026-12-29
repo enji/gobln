@@ -23,7 +23,9 @@ use gobln_syntax::{parse_source, parse_stdlib_source};
 use gobln_typeck::check_program;
 use gobln_wasm::emit_wasm_reactor;
 
-use crate::client_entry::{generate_client_entry_source, has_manual_client_entrypoints};
+use crate::client_entry::{
+    RpcEndpointAst, generate_client_entry_source, has_manual_client_entrypoints,
+};
 use crate::config::ResolvedConfig;
 use crate::native::build_native_executable;
 use crate::{ErrorFormat, print_diagnostics};
@@ -1803,7 +1805,41 @@ pub fn build_web_app(
     let (compile_name, compile_src, compile_ast) = if has_manual_client_entrypoints(&ast) {
         (client_name.clone(), client_src, ast)
     } else {
-        let gen_src = generate_client_entry_source(&client_src, &ast)?;
+        let mut parsed_server_asts: BTreeMap<PathBuf, Program> = BTreeMap::new();
+        for exp in &rpc_exports {
+            if !parsed_server_asts.contains_key(&exp.file) {
+                let sname = exp.file.display().to_string();
+                let ssrc = fs::read_to_string(&exp.file)
+                    .with_context(|| format!("failed to read server module `{sname}`"))?;
+                let sast = parse_source(&sname, &ssrc).map_err(|diags| {
+                    let rendered: String = diags.iter().map(|d| d.format_human()).collect();
+                    anyhow::anyhow!("failed to parse server module `{sname}`:\n{rendered}")
+                })?;
+                parsed_server_asts.insert(exp.file.clone(), sast);
+            }
+        }
+        let mut rpc_specs: Vec<RpcEndpointAst<'_>> = Vec::with_capacity(rpc_exports.len());
+        for exp in &rpc_exports {
+            let sast = &parsed_server_asts[&exp.file];
+            let Some(fn_decl) = sast.items.iter().find_map(|it| match it {
+                Item::Fn(f) if f.name == exp.func => Some(f),
+                _ => None,
+            }) else {
+                bail!(
+                    "RPC endpoint `{}/{}` missing from `{}`",
+                    exp.module,
+                    exp.func,
+                    exp.file.display()
+                );
+            };
+            rpc_specs.push(RpcEndpointAst {
+                module: &exp.module,
+                func: &exp.func,
+                ast: sast,
+                fn_decl,
+            });
+        }
+        let gen_src = generate_client_entry_source(&client_src, &ast, &rpc_specs)?;
         fs::create_dir_all(&dist_dir)
             .with_context(|| format!("failed to create `{}`", dist_dir.display()))?;
         let gen_path = dist_dir.join("__client_entry.gob");

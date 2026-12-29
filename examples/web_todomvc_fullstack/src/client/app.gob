@@ -1,13 +1,9 @@
 //! Full-stack TodoMVC client (reactor entrypoints & Model codec auto-generated).
 
-use encoding::msgpack::{
-  push_array_len, push_bool, push_i64, push_str, read_array_len, read_bool, read_i64, read_str,
-};
 use web::dom::{
   attr, button, class, div, footer, form, h1, header, id, input, label, li, main, p, render_html,
   section, span, text, ul,
 };
-use web::rpc;
 use web::tea::Cmd;
 
 type Todo = (id: i64, title: String, done: bool);
@@ -33,49 +29,6 @@ enum Msg {
 fn _empty_model() -> Model {
   let empty: Vec[Todo] = vec::new[Todo]();
   Model(todos: empty, next_id: 1, filter: Filter::All, draft: "", loading: false)
-}
-
-fn _push_todo(out: Vec[u8], todo: Todo) -> Vec[u8] {
-  push_bool(push_str(push_i64(out.push(0x93u8), todo.id), todo.title), todo.done)
-}
-
-fn _push_todos(out: Vec[u8], todos: Vec[Todo]) -> Vec[u8] {
-  let hdr = push_array_len(out, len(todos));
-  todos.fold(hdr, |acc, t| _push_todo(acc, t))
-}
-
-fn _read_todo(bs: Vec[u8], pos: usize) -> Result[(Todo, usize), String] {
-  read_array_len(bs, pos)
-    .and_then(|(n, p0)| if n != 3usize { Err("expected 3-element Todo") } else { Ok(p0) })
-    .and_then(|p0| read_i64(bs, p0))
-    .and_then(|(tid, p1)| {
-      read_str(bs, p1).and_then(|(title, p2)| {
-        read_bool(bs, p2).map(|(done, p3)| (Todo(id: tid, title: title, done: done), p3))
-      })
-    })
-}
-
-fn _read_todos(bs: Vec[u8], pos: usize) -> Result[(Vec[Todo], usize), String] {
-  read_array_len(bs, pos)
-    .and_then(|(count, p0)| {
-      if count > len(bs) - p0 {
-        Err("todo count exceeds remaining bytes")
-      } else {
-        Ok((count, p0))
-      }
-    })
-    .and_then(|(count, p0)| {
-      let init: Result[(Vec[Todo], usize), String] = Ok((vec::with_capacity[Todo](count), p0));
-      (0usize..count).fold(init, |st, _i| {
-        st.and_then(|(acc, cur)| {
-          _read_todo(bs, cur).map(|(t, next_p)| (acc.push(t), next_p))
-        })
-      })
-    })
-}
-
-fn _decode_rpc_todos(bytes: Vec[u8]) -> Result[Vec[Todo], String] {
-  rpc::decode_response(bytes, |bs: Vec[u8], pos: usize| _read_todos(bs, pos))
 }
 
 fn parse_msg(s: String) -> Option[Msg] {
@@ -221,7 +174,7 @@ fn init() -> (Model, Vec[Cmd]) {
   let m = _empty_model();
   let cmds: Vec[Cmd] = [
     Cmd::DomMount(view(m)),
-    Cmd::RpcCall(1, "/_rpc/todos/list", _push_todos([0x91u8], m.todos)),
+    Cmd::RpcCall(1, "/_rpc/todos/list", _rpc_enc_todos_list(m.todos)),
   ];
   (m, cmds)
 }
@@ -241,7 +194,7 @@ fn update(msg: Msg, model: Model) -> (Model, Vec[Cmd]) {
     },
     Msg::Refresh -> {
       let next = Model(todos: model.todos, next_id: model.next_id, filter: model.filter, draft: model.draft, loading: true);
-      let body = _push_todos([0x91u8], model.todos);
+      let body = _rpc_enc_todos_list(model.todos);
       let cmds: Vec[Cmd] = [Cmd::DomSetText("status", "Syncing..."), Cmd::RpcCall(1, "/_rpc/todos/list", body)];
       (next, cmds)
     },
@@ -252,7 +205,7 @@ fn update(msg: Msg, model: Model) -> (Model, Vec[Cmd]) {
         (model, empty_cmds)
       } else {
         let next = Model(todos: model.todos, next_id: model.next_id + 1, filter: model.filter, draft: "", loading: true);
-        let body = push_str(push_i64(_push_todos([0x93u8], model.todos), model.next_id), title);
+        let body = _rpc_enc_todos_add(model.todos, model.next_id, title);
         let cmds: Vec[Cmd] = [Cmd::DomSetText("status", "Syncing..."), Cmd::RpcCall(2, "/_rpc/todos/add", body)];
         (next, cmds)
       }
@@ -263,7 +216,7 @@ fn update(msg: Msg, model: Model) -> (Model, Vec[Cmd]) {
         (model, empty_cmds)
       } else {
         let next = Model(todos: model.todos, next_id: model.next_id, filter: model.filter, draft: model.draft, loading: true);
-        let body = push_i64(_push_todos([0x92u8], model.todos), tid);
+        let body = _rpc_enc_todos_toggle(model.todos, tid);
         let cmds: Vec[Cmd] = [Cmd::DomSetText("status", "Syncing..."), Cmd::RpcCall(3, "/_rpc/todos/toggle", body)];
         (next, cmds)
       }
@@ -274,7 +227,7 @@ fn update(msg: Msg, model: Model) -> (Model, Vec[Cmd]) {
         (model, empty_cmds)
       } else {
         let next = Model(todos: model.todos, next_id: model.next_id, filter: model.filter, draft: model.draft, loading: true);
-        let body = push_i64(_push_todos([0x92u8], model.todos), tid);
+        let body = _rpc_enc_todos_remove(model.todos, tid);
         let cmds: Vec[Cmd] = [Cmd::DomSetText("status", "Syncing..."), Cmd::RpcCall(4, "/_rpc/todos/remove", body)];
         (next, cmds)
       }
@@ -285,7 +238,7 @@ fn update(msg: Msg, model: Model) -> (Model, Vec[Cmd]) {
         (model, empty_cmds)
       } else {
         let next = Model(todos: model.todos, next_id: model.next_id, filter: model.filter, draft: model.draft, loading: true);
-        let body = _push_todos([0x91u8], model.todos);
+        let body = _rpc_enc_todos_clear_completed(model.todos);
         let cmds: Vec[Cmd] = [Cmd::DomSetText("status", "Syncing..."), Cmd::RpcCall(5, "/_rpc/todos/clear_completed", body)];
         (next, cmds)
       }
@@ -300,7 +253,7 @@ fn on_rpc(req_id: i64, status: i64, body: Vec[u8], model: Model) -> (Model, Vec[
     let cmds: Vec[Cmd] = [Cmd::DomSetText("status", "Ready"), Cmd::ConsoleError("RPC failed")];
     (next, cmds)
   } else {
-    match _decode_rpc_todos(body) {
+    match _rpc_dec_resp_todos_list(body) {
       Ok(todos) -> {
         let next = Model(todos: todos, next_id: model.next_id, filter: model.filter, draft: model.draft, loading: false);
         let cmds: Vec[Cmd] = [Cmd::DomMount(view(next))];
