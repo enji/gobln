@@ -5,7 +5,10 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
-use gobln_rt_web::{RpcRegistry, RpcResponse, ServerConfig, WebServer};
+use gobln_rt_web::{
+    MSGPACK_CONTENT_TYPE, RpcError, RpcRegistry, RpcResponse, ServerConfig, Value, WebServer,
+    decode, encode, rpc_msgpack_response,
+};
 
 static TMP_SEQ: AtomicUsize = AtomicUsize::new(0);
 
@@ -29,6 +32,83 @@ fn send_raw(addr: std::net::SocketAddr, request: &[u8]) -> String {
     let mut buf = Vec::new();
     stream.read_to_end(&mut buf).expect("read response");
     String::from_utf8(buf).expect("utf-8 response")
+}
+
+fn send_raw_bytes(addr: std::net::SocketAddr, request: &[u8]) -> Vec<u8> {
+    let mut stream = TcpStream::connect(addr).expect("connect");
+    stream.write_all(request).expect("write request");
+    stream.flush().expect("flush");
+    let mut buf = Vec::new();
+    stream.read_to_end(&mut buf).expect("read response");
+    buf
+}
+
+fn split_http_response(raw: &[u8]) -> (&str, &[u8]) {
+    let pos = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .expect("HTTP header separator");
+    let head = std::str::from_utf8(&raw[..pos]).expect("utf-8 headers");
+    (head, &raw[pos + 4..])
+}
+
+#[test]
+fn tcp_loopback_msgpack_counter_increment() {
+    let dist = temp_dist();
+    let mut registry = RpcRegistry::new();
+    registry
+        .register("counter", "increment", |body, ct| {
+            assert_eq!(ct, Some(MSGPACK_CONTENT_TYPE));
+            let val = decode(body).map_err(|e| RpcError::BadRequest(e.to_string()))?;
+            let Value::Array(args) = val else {
+                return Err(RpcError::BadRequest("expected argument array".to_string()));
+            };
+            let Some(Value::Int(n)) = args.first() else {
+                return Err(RpcError::BadRequest("expected i64 arg".to_string()));
+            };
+            // Ok(n + 1) -> [0, n + 1]
+            Ok(rpc_msgpack_response(&Value::Array(vec![
+                Value::Int(0),
+                Value::Int(n + 1),
+            ])))
+        })
+        .expect("register counter/increment");
+
+    let server = WebServer::new(
+        ServerConfig {
+            bind_addr: "127.0.0.1:0".to_string(),
+            static_dir: dist.clone(),
+            max_body_bytes: 1024,
+        },
+        registry,
+    );
+    let (listener, addr) = server.bind_and_local_addr().expect("bind loopback");
+    let handle = thread::spawn(move || {
+        server.serve_one(&listener).expect("serve_one");
+    });
+
+    let req_body = encode(&Value::Array(vec![Value::Int(41)]));
+    let mut req = format!(
+        "POST /_rpc/counter/increment HTTP/1.1\r\nHost: localhost\r\nContent-Type: {MSGPACK_CONTENT_TYPE}\r\nContent-Length: {}\r\n\r\n",
+        req_body.len()
+    )
+    .into_bytes();
+    req.extend_from_slice(&req_body);
+
+    let raw = send_raw_bytes(addr, &req);
+    let (head, body) = split_http_response(&raw);
+    assert!(head.starts_with("HTTP/1.1 200 OK\r\n"), "{head}");
+    assert!(
+        head.contains(&format!("Content-Type: {MSGPACK_CONTENT_TYPE}\r\n")),
+        "{head}"
+    );
+    assert_eq!(
+        decode(body).expect("decode response"),
+        Value::Array(vec![Value::Int(0), Value::Int(42)])
+    );
+
+    handle.join().expect("server thread ok");
+    let _ = fs::remove_dir_all(&dist);
 }
 
 #[test]

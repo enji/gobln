@@ -4,6 +4,7 @@
 //! and dispatches `POST /_rpc/<mod>/<fn>` calls through a pluggable [`RpcRegistry`].
 
 pub mod http;
+pub mod msgpack;
 pub mod rpc;
 pub mod static_files;
 
@@ -13,6 +14,9 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 pub use http::{DEFAULT_MAX_BODY_BYTES, HttpRequest, HttpResponse, ParseError};
+pub use msgpack::{
+    CodecError, MSGPACK_CONTENT_TYPE, Value, decode, encode, encode_into, rpc_msgpack_response,
+};
 pub use rpc::{RpcError, RpcRegistry, RpcResponse};
 pub use static_files::{mime_type_for_path, serve_static};
 
