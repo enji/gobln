@@ -263,9 +263,9 @@ fn __gob_decode_{key}(bs: Vec[u8], pos: usize) -> Result[({gty}, usize), String]
     }
 }
 
-/// Phase 2 RPC MessagePack type supported by auto-generated client codecs:
+/// Phase 3 RPC MessagePack type supported by auto-generated client codecs:
 /// primitives (`i64`, `i32`, `u8`, `bool`, `String`), non-generic named-tuple `type`s,
-/// `Vec[T]`, `Option[T]`, and positional tuples `(T0, T1, ...)` (arity >= 2).
+/// non-generic non-recursive `enum`s, `Vec[T]`, `Option[T]`, and positional tuples `(T0, T1, ...)`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum RpcDecType {
     I64,
@@ -277,6 +277,7 @@ enum RpcDecType {
     Option(Box<RpcDecType>),
     Tuple(Vec<RpcDecType>),
     Struct(String),
+    Enum(String),
 }
 
 impl RpcDecType {
@@ -293,7 +294,7 @@ impl RpcDecType {
                 let parts: Vec<String> = elems.iter().map(Self::key).collect();
                 format!("tup{}_{}", elems.len(), parts.join("_"))
             }
-            Self::Struct(name) => name.clone(),
+            Self::Struct(name) | Self::Enum(name) => name.clone(),
         }
     }
 
@@ -310,7 +311,7 @@ impl RpcDecType {
                 let parts: Vec<String> = elems.iter().map(Self::gob_name).collect();
                 format!("({})", parts.join(", "))
             }
-            Self::Struct(name) => name.clone(),
+            Self::Struct(name) | Self::Enum(name) => name.clone(),
         }
     }
 
@@ -323,7 +324,7 @@ impl RpcDecType {
             Self::String => Some(CodecType::String),
             Self::Vec(inner) => Some(CodecType::Vec(Box::new(inner.to_codec_type()?))),
             Self::Struct(name) => Some(CodecType::NamedTuple(name.clone())),
-            Self::Option(_) | Self::Tuple(_) => None,
+            Self::Option(_) | Self::Tuple(_) | Self::Enum(_) => None,
         }
     }
 }
@@ -351,6 +352,7 @@ impl RpcDecoderGen {
         ty: &TypeExpr,
         route: &str,
         types: &BTreeMap<String, &TypeDecl>,
+        enums: &BTreeMap<String, &EnumDecl>,
     ) -> Result<RpcDecType> {
         match &ty.kind {
             TypeExprKind::Prim(PrimType::I64) => Ok(RpcDecType::I64),
@@ -367,7 +369,7 @@ impl RpcDecoderGen {
                 }
                 let mut resolved = Vec::with_capacity(elems.len());
                 for elem in elems {
-                    resolved.push(Self::resolve(elem, route, types)?);
+                    resolved.push(Self::resolve(elem, route, types, enums)?);
                 }
                 Ok(RpcDecType::Tuple(resolved))
             }
@@ -378,12 +380,12 @@ impl RpcDecoderGen {
                 }
                 if short == "Vec" && args.len() == 1 {
                     return Ok(RpcDecType::Vec(Box::new(Self::resolve(
-                        &args[0], route, types,
+                        &args[0], route, types, enums,
                     )?)));
                 }
                 if short == "Option" && args.len() == 1 {
                     return Ok(RpcDecType::Option(Box::new(Self::resolve(
-                        &args[0], route, types,
+                        &args[0], route, types, enums,
                     )?)));
                 }
                 if let Some(td) = types.get(short) {
@@ -394,6 +396,15 @@ impl RpcDecoderGen {
                         );
                     }
                     return Ok(RpcDecType::Struct(short.to_string()));
+                }
+                if let Some(en) = enums.get(short) {
+                    if !en.type_params.is_empty() || !args.is_empty() {
+                        bail!(
+                            "generic enum `{}` is not supported in RPC codec generation (endpoint `{route}`)",
+                            ty.display_raw()
+                        );
+                    }
+                    return Ok(RpcDecType::Enum(short.to_string()));
                 }
                 bail!(
                     "unsupported type `{}` in RPC codec generation (endpoint `{route}`)",
@@ -412,6 +423,7 @@ impl RpcDecoderGen {
         rty: &RpcDecType,
         route: &str,
         types: &BTreeMap<String, &TypeDecl>,
+        enums: &BTreeMap<String, &EnumDecl>,
     ) -> Result<String> {
         let key = rty.key();
         if self.emitted_enc.contains_key(&key) {
@@ -438,13 +450,13 @@ impl RpcDecoderGen {
                 "fn _rpc_enc_{key}(out: Vec[u8], v: {gty}) -> Vec[u8] {{\n  __gob_mp::push_str(out, v)\n}}\n"
             ),
             RpcDecType::Vec(inner) => {
-                let ik = self.ensure_enc(inner, route, types)?;
+                let ik = self.ensure_enc(inner, route, types, enums)?;
                 format!(
                     "fn _rpc_enc_{key}(out: Vec[u8], vs: {gty}) -> Vec[u8] {{\n  let hdr = __gob_mp::push_array_len(out, len(vs));\n  vs.fold(hdr, |acc, item| _rpc_enc_{ik}(acc, item))\n}}\n"
                 )
             }
             RpcDecType::Option(inner) => {
-                let ik = self.ensure_enc(inner, route, types)?;
+                let ik = self.ensure_enc(inner, route, types, enums)?;
                 format!(
                     "fn _rpc_enc_{key}(out: Vec[u8], v: {gty}) -> Vec[u8] {{\n  match v {{\n    None -> out.push(0xc0u8),\n    Some(inner) -> _rpc_enc_{ik}(out, inner),\n  }}\n}}\n"
                 )
@@ -452,7 +464,7 @@ impl RpcDecoderGen {
             RpcDecType::Tuple(elems) => {
                 let mut elem_keys = Vec::with_capacity(elems.len());
                 for elem in elems {
-                    elem_keys.push(self.ensure_enc(elem, route, types)?);
+                    elem_keys.push(self.ensure_enc(elem, route, types, enums)?);
                 }
                 let n = elems.len();
                 let bindings: Vec<String> = (0..n).map(|i| format!("e{i}")).collect();
@@ -476,8 +488,8 @@ impl RpcDecoderGen {
                 }
                 let mut fields = Vec::with_capacity(td.fields.len());
                 for f in &td.fields {
-                    let fty = Self::resolve(&f.ty, route, types)?;
-                    let fk = self.ensure_enc(&fty, route, types)?;
+                    let fty = Self::resolve(&f.ty, route, types, enums)?;
+                    let fk = self.ensure_enc(&fty, route, types, enums)?;
                     fields.push((f.name.clone(), fk));
                 }
                 let n = fields.len();
@@ -491,6 +503,52 @@ impl RpcDecoderGen {
                 body.push_str(&format!("  b{n}\n"));
                 format!("fn _rpc_enc_{key}(out: Vec[u8], v: {gty}) -> Vec[u8] {{\n{body}}}\n")
             }
+            RpcDecType::Enum(name) => {
+                let en = enums[name];
+                if !en.type_params.is_empty() {
+                    bail!(
+                        "generic enum `{name}` is not supported in RPC codec generation (endpoint `{route}`)"
+                    );
+                }
+                self.ensure_enc(&RpcDecType::I64, route, types, enums)?;
+                let mut arms = String::new();
+                for (tag, var) in en.variants.iter().enumerate() {
+                    let vname = &var.name;
+                    let total_len = 1 + var.payloads.len();
+                    if var.payloads.is_empty() {
+                        arms.push_str(&format!(
+                            "    {name}::{vname} -> {{\n      let b0 = __gob_mp::push_array_len(out, 1usize);\n      _rpc_enc_i64(b0, {tag})\n    }},\n"
+                        ));
+                    } else {
+                        let mut pkeys = Vec::with_capacity(var.payloads.len());
+                        for pf in &var.payloads {
+                            let pty = Self::resolve(&pf.ty, route, types, enums)?;
+                            pkeys.push(self.ensure_enc(&pty, route, types, enums)?);
+                        }
+                        let pat_vars: Vec<String> =
+                            (0..pkeys.len()).map(|i| format!("f{i}")).collect();
+                        arms.push_str(&format!(
+                            "    {name}::{vname}({}) -> {{\n      let b0 = __gob_mp::push_array_len(out, {total_len}usize);\n      let b1 = _rpc_enc_i64(b0, {tag});\n",
+                            pat_vars.join(", ")
+                        ));
+                        for (i, pk) in pkeys.iter().enumerate() {
+                            let prev = i + 1;
+                            let next = i + 2;
+                            if i + 1 == pkeys.len() {
+                                arms.push_str(&format!("      _rpc_enc_{pk}(b{prev}, f{i})\n"));
+                            } else {
+                                arms.push_str(&format!(
+                                    "      let b{next} = _rpc_enc_{pk}(b{prev}, f{i});\n"
+                                ));
+                            }
+                        }
+                        arms.push_str("    },\n");
+                    }
+                }
+                format!(
+                    "fn _rpc_enc_{key}(out: Vec[u8], v: {gty}) -> Vec[u8] {{\n  match v {{\n{arms}  }}\n}}\n"
+                )
+            }
         };
         self.visiting_enc.remove(&key);
         self.emitted_enc.insert(key.clone(), code);
@@ -502,6 +560,7 @@ impl RpcDecoderGen {
         rty: &RpcDecType,
         route: &str,
         types: &BTreeMap<String, &TypeDecl>,
+        enums: &BTreeMap<String, &EnumDecl>,
     ) -> Result<String> {
         let key = rty.key();
         if self.emitted.contains_key(&key) {
@@ -531,7 +590,7 @@ impl RpcDecoderGen {
                 "fn _rpc_dec_{key}(bs: Vec[u8], pos: usize) -> Result[({gty}, usize), String] {{\n  __gob_mp::read_str(bs, pos)\n}}\n"
             ),
             RpcDecType::Vec(inner) => {
-                let ik = self.ensure(inner, route, types)?;
+                let ik = self.ensure(inner, route, types, enums)?;
                 let igty = inner.gob_name();
                 format!(
                     r#"fn _rpc_dec_{key}(bs: Vec[u8], pos: usize) -> Result[({gty}, usize), String] {{
@@ -556,8 +615,8 @@ impl RpcDecoderGen {
                 )
             }
             RpcDecType::Option(inner) => {
-                let ik = self.ensure(inner, route, types)?;
-                self.ensure_enc(rty, route, types)?;
+                let ik = self.ensure(inner, route, types, enums)?;
+                self.ensure_enc(rty, route, types, enums)?;
                 format!(
                     r#"fn _rpc_dec_{key}(bs: Vec[u8], pos: usize) -> Result[({gty}, usize), String] {{
   match bs.get(pos) {{
@@ -575,9 +634,9 @@ impl RpcDecoderGen {
             RpcDecType::Tuple(elems) => {
                 let mut elem_keys = Vec::with_capacity(elems.len());
                 for elem in elems {
-                    elem_keys.push(self.ensure(elem, route, types)?);
+                    elem_keys.push(self.ensure(elem, route, types, enums)?);
                 }
-                self.ensure_enc(rty, route, types)?;
+                self.ensure_enc(rty, route, types, enums)?;
                 let n = elem_keys.len();
                 let tuple_expr: String = (0..n)
                     .map(|i| format!("e{i}"))
@@ -620,8 +679,8 @@ impl RpcDecoderGen {
                 }
                 let mut fields = Vec::with_capacity(td.fields.len());
                 for f in &td.fields {
-                    let fty = Self::resolve(&f.ty, route, types)?;
-                    let fk = self.ensure(&fty, route, types)?;
+                    let fty = Self::resolve(&f.ty, route, types, enums)?;
+                    let fk = self.ensure(&fty, route, types, enums)?;
                     fields.push((f.name.clone(), fk));
                 }
                 let n = fields.len();
@@ -671,6 +730,87 @@ impl RpcDecoderGen {
                     "fn _rpc_dec_{key}(bs: Vec[u8], pos: usize) -> Result[({gty}, usize), String] {{\n{body}}}\n"
                 )
             }
+            RpcDecType::Enum(name) => {
+                let en = enums[name];
+                if !en.type_params.is_empty() {
+                    bail!(
+                        "generic enum `{name}` is not supported in RPC codec generation (endpoint `{route}`)"
+                    );
+                }
+                self.ensure(&RpcDecType::I64, route, types, enums)?;
+                let mut arms = String::new();
+                for (tag, var) in en.variants.iter().enumerate() {
+                    let vname = &var.name;
+                    let total_len = 1 + var.payloads.len();
+                    if var.payloads.is_empty() {
+                        arms.push_str(&format!(
+                            "          {tag} -> if n != 1usize {{ Err(\"expected 1-element {name}::{vname}\") }} else {{ Ok(({name}::{vname}, p1)) }},\n"
+                        ));
+                    } else {
+                        let mut pinfo = Vec::with_capacity(var.payloads.len());
+                        for pf in &var.payloads {
+                            let pty = Self::resolve(&pf.ty, route, types, enums)?;
+                            let pk = self.ensure(&pty, route, types, enums)?;
+                            pinfo.push((pf.name.clone(), pk));
+                        }
+                        let ctor_args: Vec<String> = pinfo
+                            .iter()
+                            .enumerate()
+                            .map(|(i, (opt_n, _))| match opt_n {
+                                Some(fn_name) => format!("{fn_name}: f{i}"),
+                                None => format!("f{i}"),
+                            })
+                            .collect();
+                        let arm_body = if pinfo.len() == 1 {
+                            format!(
+                                "_rpc_dec_{}(bs, p1).map(|(f0, p2)| ({name}::{vname}({}), p2))",
+                                pinfo[0].1,
+                                ctor_args.join(", ")
+                            )
+                        } else {
+                            let mut chain = String::new();
+                            for (i, (_, pk)) in pinfo.iter().enumerate() {
+                                let prev = i + 1;
+                                let next = i + 2;
+                                if i + 1 == pinfo.len() {
+                                    chain.push_str(&format!(
+                                        "_rpc_dec_{pk}(bs, p{prev}).map(|(f{i}, p{next})| ({name}::{vname}({}), p{next}))",
+                                        ctor_args.join(", ")
+                                    ));
+                                } else {
+                                    chain.push_str(&format!(
+                                        "_rpc_dec_{pk}(bs, p{prev}).and_then(|(f{i}, p{next})| "
+                                    ));
+                                }
+                            }
+                            for _ in 0..pinfo.len() - 1 {
+                                chain.push(')');
+                            }
+                            chain
+                        };
+                        arms.push_str(&format!(
+                            "          {tag} -> if n != {total_len}usize {{\n            Err(\"expected {total_len}-element {name}::{vname}\")\n          }} else {{\n            {arm_body}\n          }},\n"
+                        ));
+                    }
+                }
+                self.ensure_enc(rty, route, types, enums)?;
+                format!(
+                    r#"fn _rpc_dec_{key}(bs: Vec[u8], pos: usize) -> Result[({gty}, usize), String] {{
+  __gob_mp::read_array_len(bs, pos).and_then(|(n, p0)| {{
+    if n < 1usize {{
+      Err("expected tagged enum array for {name}")
+    }} else {{
+      _rpc_dec_i64(bs, p0).and_then(|(tag, p1)| {{
+        match tag {{
+{arms}          _ -> Err("unknown {name} enum tag"),
+        }}
+      }})
+    }}
+  }})
+}}
+"#
+                )
+            }
         };
         self.visiting.remove(&key);
         self.emitted.insert(key.clone(), code);
@@ -684,14 +824,21 @@ impl RpcDecoderGen {
     ) -> Result<()> {
         let route = format!("{}/{}", ep.module, ep.func);
         let mut types: BTreeMap<String, &TypeDecl> = BTreeMap::new();
+        let mut enums: BTreeMap<String, &EnumDecl> = BTreeMap::new();
         for item in &ep.ast.items {
-            if let Item::Type(td) = item {
-                types.insert(td.name.clone(), td);
+            match item {
+                Item::Type(td) => {
+                    types.insert(td.name.clone(), td);
+                }
+                Item::Enum(en) => {
+                    enums.insert(en.name.clone(), en);
+                }
+                _ => {}
             }
         }
 
-        let ret_ty = Self::resolve(&ep.fn_decl.ret_type, &route, &types)?;
-        let ret_key = self.ensure(&ret_ty, &route, &types)?;
+        let ret_ty = Self::resolve(&ep.fn_decl.ret_type, &route, &types, &enums)?;
+        let ret_key = self.ensure(&ret_ty, &route, &types, &enums)?;
         let ret_gty = ret_ty.gob_name();
         self.wrappers.push(format!(
             "fn _rpc_dec_resp_{}_{}(bytes: Vec[u8]) -> Result[{ret_gty}, String] {{\n  __gob_rpc::decode_response(bytes, |bs: Vec[u8], pos: usize| _rpc_dec_{ret_key}(bs, pos))\n}}\n",
@@ -703,7 +850,7 @@ impl RpcDecoderGen {
         let mut param_calls = Vec::with_capacity(ep.fn_decl.params.len());
         let mut enc_ok = true;
         for (idx, p) in ep.fn_decl.params.iter().enumerate() {
-            let Ok(pty) = Self::resolve(&p.ty, &route, &types) else {
+            let Ok(pty) = Self::resolve(&p.ty, &route, &types, &enums) else {
                 enc_ok = false;
                 break;
             };
@@ -720,7 +867,7 @@ impl RpcDecoderGen {
                 };
                 param_calls.push((idx, format!("__gob_encode_{pk}")));
             } else {
-                let Ok(pk) = self.ensure_enc(&pty, &route, &types) else {
+                let Ok(pk) = self.ensure_enc(&pty, &route, &types, &enums) else {
                     enc_ok = false;
                     break;
                 };
@@ -1262,5 +1409,200 @@ fn opt_strings() -> Vec[Option[String]] {
         let gen_ast = parse_source("__client_entry.gob", &out).expect("generated code parses");
         gobln_typeck::check_program("__client_entry.gob", &out, &gen_ast)
             .expect("generated code typechecks");
+    }
+
+    #[test]
+    fn generates_enum_codecs_with_all_variant_kinds_nesting_and_dedup() {
+        let client_src = r#"
+use web::tea::Cmd;
+
+enum Filter {
+  All,
+  ById(i64),
+  Range(i64, i64),
+  Named(code: i64, label: String),
+}
+type Model = (filter: i64);
+
+fn init() -> (Model, Vec[Cmd]) {
+  let cmds: Vec[Cmd] = vec::new[Cmd]();
+  (Model(filter: 0), cmds)
+}
+
+fn update(_msg: String, m: Model) -> (Model, Vec[Cmd]) {
+  let cmds: Vec[Cmd] = vec::new[Cmd]();
+  (m, cmds)
+}
+
+fn view(_m: Model) -> String {
+  ""
+}
+"#;
+        let client_ast = parse_source("client.gob", client_src).expect("parse client");
+        let server_src = r#"
+enum Filter {
+  All,
+  ById(i64),
+  Range(i64, i64),
+  Named(code: i64, label: String),
+}
+
+fn one(f: Filter) -> Filter {
+  f
+}
+
+fn list() -> Vec[Filter] {
+  vec::new[Filter]()
+}
+
+fn maybe() -> Option[Filter] {
+  None
+}
+
+fn tagged() -> (i64, Filter) {
+  (0, Filter::All)
+}
+"#;
+        let server_ast = parse_source("srv.gob", server_src).expect("parse server");
+        let endpoints: Vec<RpcEndpointAst<'_>> = server_ast
+            .items
+            .iter()
+            .filter_map(|it| match it {
+                Item::Fn(f) => Some(RpcEndpointAst {
+                    module: "srv",
+                    func: &f.name,
+                    ast: &server_ast,
+                    fn_decl: f,
+                }),
+                _ => None,
+            })
+            .collect();
+
+        let out = generate_client_entry_source(client_src, &client_ast, &endpoints)
+            .expect("generate Phase 3 client entry");
+
+        assert!(
+            out.contains("fn _rpc_dec_Filter(bs: Vec[u8], pos: usize) -> Result[(Filter, usize), String]"),
+            "{out}"
+        );
+        assert!(
+            out.contains("fn _rpc_enc_Filter(out: Vec[u8], v: Filter) -> Vec[u8]"),
+            "{out}"
+        );
+        assert!(out.contains("Err(\"expected tagged enum array for Filter\")"), "{out}");
+        assert!(out.contains("Err(\"expected 1-element Filter::All\")"), "{out}");
+        assert!(out.contains("Err(\"expected 2-element Filter::ById\")"), "{out}");
+        assert!(out.contains("Err(\"expected 3-element Filter::Range\")"), "{out}");
+        assert!(out.contains("Err(\"expected 3-element Filter::Named\")"), "{out}");
+        assert!(out.contains("Filter::Named(code: f0, label: f1)"), "{out}");
+        assert!(out.contains("Err(\"unknown Filter enum tag\")"), "{out}");
+        assert!(out.contains("fn _rpc_dec_vec_Filter("), "{out}");
+        assert!(out.contains("fn _rpc_dec_opt_Filter("), "{out}");
+        assert!(out.contains("fn _rpc_dec_tup2_i64_Filter("), "{out}");
+        assert_eq!(out.matches("fn _rpc_dec_Filter(").count(), 1, "{out}");
+        assert_eq!(out.matches("fn _rpc_enc_Filter(").count(), 1, "{out}");
+
+        // Generated code must parse AND typecheck cleanly through gobln-syntax + gobln-typeck.
+        let gen_ast = parse_source("__client_entry.gob", &out).expect("generated code parses");
+        gobln_typeck::check_program("__client_entry.gob", &out, &gen_ast)
+            .expect("generated enum code typechecks");
+    }
+
+    #[test]
+    fn rejects_generic_direct_recursive_and_mutually_recursive_enums() {
+        let (client_src, client_ast) = sample_client();
+
+        // Generic enum (non-Option)
+        let gen_src = r#"
+enum Boxed[T] {
+  Val(T),
+}
+fn get() -> Boxed[i64] { Boxed::Val(1) }
+"#;
+        let gen_ast = parse_source("gen_en.gob", gen_src).expect("parse gen enum");
+        let gen_fn = gen_ast
+            .items
+            .iter()
+            .find_map(|it| match it {
+                Item::Fn(f) if f.name == "get" => Some(f),
+                _ => None,
+            })
+            .unwrap();
+        let err = generate_client_entry_source(
+            client_src,
+            &client_ast,
+            &[RpcEndpointAst {
+                module: "gen_en",
+                func: "get",
+                ast: &gen_ast,
+                fn_decl: gen_fn,
+            }],
+        )
+        .expect_err("generic enum must fail")
+        .to_string();
+        assert!(err.contains("Boxed") && err.contains("gen_en/get"), "{err}");
+
+        // Direct recursive enum
+        let rec_src = r#"
+enum Expr {
+  Lit(i64),
+  List(Vec[Expr]),
+}
+fn eval() -> Expr { Expr::Lit(1) }
+"#;
+        let rec_ast = parse_source("rec_en.gob", rec_src).expect("parse rec enum");
+        let rec_fn = rec_ast
+            .items
+            .iter()
+            .find_map(|it| match it {
+                Item::Fn(f) if f.name == "eval" => Some(f),
+                _ => None,
+            })
+            .unwrap();
+        let err = generate_client_entry_source(
+            client_src,
+            &client_ast,
+            &[RpcEndpointAst {
+                module: "rec_en",
+                func: "eval",
+                ast: &rec_ast,
+                fn_decl: rec_fn,
+            }],
+        )
+        .expect_err("direct recursive enum must fail")
+        .to_string();
+        assert!(err.contains("cyclic") && err.contains("Expr") && err.contains("rec_en/eval"), "{err}");
+
+        // Indirect mutual recursion: struct A -> enum B -> struct A
+        let mut_src = r#"
+type A = (b: B);
+enum B {
+  Empty,
+  Wrap(A),
+}
+fn mutual() -> A { A(b: B::Empty) }
+"#;
+        let mut_ast = parse_source("mut_en.gob", mut_src).expect("parse mutual");
+        let mut_fn = mut_ast
+            .items
+            .iter()
+            .find_map(|it| match it {
+                Item::Fn(f) if f.name == "mutual" => Some(f),
+                _ => None,
+            })
+            .unwrap();
+        let err = generate_client_entry_source(
+            client_src,
+            &client_ast,
+            &[RpcEndpointAst {
+                module: "mut_en",
+                func: "mutual",
+                ast: &mut_ast,
+                fn_decl: mut_fn,
+            }],
+        )
+        .expect_err("mutually recursive struct/enum must fail")
+        .to_string();
+        assert!(err.contains("cyclic") && err.contains("A") && err.contains("mut_en/mutual"), "{err}");
     }
 }
