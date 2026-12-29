@@ -151,24 +151,27 @@ fn main() {
         .expect("spawn gob run");
     wait_for_server(&addr, &mut child);
 
-    // 1. Real RPC round trip: [41] -> [0, 42]
+    // 1. Consecutive real RPC round trips on the persistent worker: [41] -> [0, 42], [42] -> [0, 43]
+    for (input_n, expected_n) in [(41, 42), (42, 43)] {
+        let ok_body = encode(&Value::Array(vec![Value::Int(input_n)]));
+        let mut ok_req = format!(
+            "POST /_rpc/counter/increment HTTP/1.1\r\nHost: localhost\r\nContent-Type: {MSGPACK_CONTENT_TYPE}\r\nContent-Length: {}\r\n\r\n",
+            ok_body.len()
+        )
+        .into_bytes();
+        ok_req.extend_from_slice(&ok_body);
+        let (head, body) = send_http(&addr, &ok_req);
+        assert!(head.starts_with("HTTP/1.1 200 OK\r\n"), "head={head}\nbody={body:?}");
+        assert!(
+            head.contains(&format!("Content-Type: {MSGPACK_CONTENT_TYPE}\r\n")),
+            "{head}"
+        );
+        assert_eq!(
+            decode(&body).expect("decode RPC response"),
+            Value::Array(vec![Value::Int(0), Value::Int(expected_n)])
+        );
+    }
     let ok_body = encode(&Value::Array(vec![Value::Int(41)]));
-    let mut ok_req = format!(
-        "POST /_rpc/counter/increment HTTP/1.1\r\nHost: localhost\r\nContent-Type: {MSGPACK_CONTENT_TYPE}\r\nContent-Length: {}\r\n\r\n",
-        ok_body.len()
-    )
-    .into_bytes();
-    ok_req.extend_from_slice(&ok_body);
-    let (head, body) = send_http(&addr, &ok_req);
-    assert!(head.starts_with("HTTP/1.1 200 OK\r\n"), "head={head}\nbody={body:?}");
-    assert!(
-        head.contains(&format!("Content-Type: {MSGPACK_CONTENT_TYPE}\r\n")),
-        "{head}"
-    );
-    assert_eq!(
-        decode(&body).expect("decode RPC response"),
-        Value::Array(vec![Value::Int(0), Value::Int(42)])
-    );
 
     // 2. Wrong Content-Type -> 400
     let mut bad_ct_req = format!(

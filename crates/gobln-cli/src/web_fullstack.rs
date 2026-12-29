@@ -3,16 +3,17 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::Write;
+use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, bail};
 use gobln_ir::{lower_program, lower_program_for_reactor};
 use gobln_llvm::{EmitMode, OptLevel};
 use gobln_rt_web::{
     MSGPACK_CONTENT_TYPE, RpcError, RpcRegistry, RpcResponse, ServerConfig, Value, WebServer,
-    decode, write_bootstrap_assets,
+    decode, encode_into, write_bootstrap_assets,
 };
 use gobln_syntax::ast::{
     EnumDecl, FnDecl, Item, PrimType, Program, TypeDecl, TypeExpr, TypeExprKind, UseItem, UseKind,
@@ -25,6 +26,9 @@ use gobln_wasm::{emit_wasm, emit_wasm_reactor};
 use crate::config::ResolvedConfig;
 use crate::native::build_native_executable;
 use crate::{ErrorFormat, print_diagnostics};
+
+/// Maximum framed RPC payload size (16 MiB) enforced on both host and worker.
+const MAX_FRAME_LEN: usize = 16 * 1024 * 1024;
 
 /// Effects disallowed inside `src/client/` Wasm bundles.
 const SERVER_ONLY_EFFECTS: &[&str] = &["Fs", "Db", "Shell", "Io", "Sys"];
@@ -401,7 +405,7 @@ fn generate_rpc_dispatch_source(exports: &[RpcExport]) -> Result<String> {
     }
 
     out.push_str(MSGPACK_GOB_HELPERS);
-    out.push_str("\nfn _dispatch(route: String, body: Vec[u8]) -> Result[Vec[u8], String] with(Io, Sys) {\n");
+    out.push_str("\nfn _dispatch(route: String, body: Vec[u8], args_start: usize) -> Result[Vec[u8], String] with(Io, Sys) {\n");
     out.push_str("  match route {\n");
     for exp in exports {
         let route = format!("{}/{}", exp.module, exp.func);
@@ -421,7 +425,7 @@ fn generate_rpc_dispatch_source(exports: &[RpcExport]) -> Result<String> {
         }
         out.push_str(&format!("    \"{route}\" -> {{\n"));
         out.push_str(&format!(
-            "      match _mp_expect_array_len(body, 0usize, {}usize) {{\n",
+            "      match _mp_expect_array_len(body, args_start, {}usize) {{\n",
             exp.param_types.len()
         ));
         out.push_str("        Err(e) -> Err(e),\n");
@@ -482,28 +486,97 @@ fn generate_rpc_dispatch_source(exports: &[RpcExport]) -> Result<String> {
     out.push_str("  }\n");
     out.push_str("}\n\n");
     out.push_str(
-        r#"fn main() with(Io, Sys) {
-  let args = Sys::args();
-  if len(args) < 2usize {
-    Console::eprintln("missing RPC route argument");
-    Sys::exit(2i32);
-  }
-  let route = args[1usize];
-  let body = Console::read_all_bytes();
-  match _dispatch(route, body) {
-    Ok(out_bytes) -> {
-      match Fs::append("/dev/stdout", out_bytes) {
-        Ok(_) -> (),
-        Err(err) -> {
-          Console::eprintln(err.message);
-          Sys::exit(1i32);
-        },
+        r#"fn _read_exact(need: usize) -> Option[Vec[u8]] with(Console, Diverge) {
+  let init: Vec[u8] = vec::with_capacity[u8](need);
+  let out = event_loop(init, |buf| {
+    let rem = need - len(buf);
+    if rem == 0usize {
+      Stop(buf)
+    } else {
+      let chunk = Console::read_bytes(rem);
+      if len(chunk) == 0usize {
+        Stop(buf)
+      } else {
+        Continue(buf.append(chunk))
       }
-    },
-    Err(msg) -> {
-      Console::eprintln(msg);
-      Sys::exit(1i32);
-    },
+    }
+  });
+  if len(out) == need {
+    Some(out)
+  } else {
+    None
+  }
+}
+
+fn _read_u32_le(hdr: Vec[u8]) -> usize {
+  widen[usize](hdr[0usize])
+    | (widen[usize](hdr[1usize]) << 8usize)
+    | (widen[usize](hdr[2usize]) << 16usize)
+    | (widen[usize](hdr[3usize]) << 24usize)
+}
+
+fn _write_frame(payload: Vec[u8]) -> Result[(), String] with(Fs) {
+  let n = len(payload);
+  let hdr: Vec[u8] = [
+    (n & 0xffusize) as u8,
+    ((n >> 8usize) & 0xffusize) as u8,
+    ((n >> 16usize) & 0xffusize) as u8,
+    ((n >> 24usize) & 0xffusize) as u8,
+  ];
+  let framed = hdr.append(payload);
+  match Fs::append("/dev/stdout", framed) {
+    Ok(_) -> Ok(()),
+    Err(err) -> Err(err.message),
+  }
+}
+
+fn _encode_protocol_err(msg: String) -> Vec[u8] {
+  let header: Vec[u8] = [0x92u8, 0x02u8];
+  _mp_enc_string(header, msg)
+}
+
+fn main() with(Io, Sys, Diverge) {
+  let max_frame = 16777216usize;
+  let exit_code = event_loop(0i32, |_state| {
+    match _read_exact(4usize) {
+      None -> Stop(0i32),
+      Some(hdr) -> {
+        let frame_len = _read_u32_le(hdr);
+        if frame_len > max_frame {
+          Console::eprintln("RPC request frame exceeds 16 MiB limit");
+          Stop(1i32)
+        } else {
+          match _read_exact(frame_len) {
+            None -> {
+              Console::eprintln("unexpected EOF reading RPC request frame");
+              Stop(1i32)
+            },
+            Some(frame) -> {
+              let resp_bytes = match _mp_expect_array_len(frame, 0usize, 2usize) {
+                Err(msg) -> _encode_protocol_err(msg),
+                Ok(p0) -> match _mp_dec_string(frame, p0) {
+                  Err(msg) -> _encode_protocol_err(msg),
+                  Ok((route, args_start)) -> match _dispatch(route, frame, args_start) {
+                    Ok(ok_bytes) -> ok_bytes,
+                    Err(msg) -> _encode_protocol_err(msg),
+                  },
+                },
+              };
+              match _write_frame(resp_bytes) {
+                Ok(_) -> Continue(0i32),
+                Err(msg) -> {
+                  Console::eprintln(msg);
+                  Stop(1i32)
+                },
+              }
+            },
+          }
+        }
+      },
+    }
+  });
+  if exit_code != 0i32 {
+    Sys::exit(exit_code);
   }
 }
 "#,
@@ -815,13 +888,157 @@ fn _mp_enc_string(out: Vec[u8], s: String) -> Vec[u8] {
 }
 "#;
 
-/// Builds a [`RpcRegistry`] backed by `<dist_dir>/rpc_server` with MessagePack validation.
+fn read_frame(reader: &mut impl Read) -> Result<Vec<u8>, String> {
+    let mut hdr = [0u8; 4];
+    reader
+        .read_exact(&mut hdr)
+        .map_err(|e| format!("failed to read RPC response header: {e}"))?;
+    let len = u32::from_le_bytes(hdr) as usize;
+    if len > MAX_FRAME_LEN {
+        return Err(format!(
+            "RPC frame length {len} bytes exceeds limit {MAX_FRAME_LEN} bytes"
+        ));
+    }
+    let mut payload = vec![0u8; len];
+    if len > 0 {
+        reader
+            .read_exact(&mut payload)
+            .map_err(|e| format!("failed to read RPC response payload: {e}"))?;
+    }
+    Ok(payload)
+}
+
+fn write_frame(writer: &mut impl Write, payload: &[u8]) -> Result<(), String> {
+    let len = u32::try_from(payload.len())
+        .map_err(|_| "RPC request frame exceeds u32 length".to_string())?;
+    if payload.len() > MAX_FRAME_LEN {
+        return Err(format!(
+            "RPC request frame length {} bytes exceeds limit {MAX_FRAME_LEN} bytes",
+            payload.len()
+        ));
+    }
+    writer
+        .write_all(&len.to_le_bytes())
+        .map_err(|e| format!("failed to write RPC request header: {e}"))?;
+    writer
+        .write_all(payload)
+        .map_err(|e| format!("failed to write RPC request payload: {e}"))?;
+    writer
+        .flush()
+        .map_err(|e| format!("failed to flush RPC worker stdin: {e}"))
+}
+
+/// Persistent resident RPC worker communicating via 4-byte LE length-prefixed MessagePack frames.
+struct RpcWorker {
+    bin_path: PathBuf,
+    child: Option<Child>,
+    stdin: Option<ChildStdin>,
+    stdout: Option<BufReader<ChildStdout>>,
+}
+
+impl RpcWorker {
+    fn new(bin_path: PathBuf) -> Self {
+        Self {
+            bin_path,
+            child: None,
+            stdin: None,
+            stdout: None,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.stdin.take();
+        self.stdout.take();
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+
+    fn ensure_started(&mut self) -> Result<(), String> {
+        let needs_spawn = match self.child.as_mut() {
+            None => true,
+            Some(child) => match child.try_wait() {
+                Ok(None) => false,
+                Ok(Some(_)) | Err(_) => true,
+            },
+        };
+        if !needs_spawn {
+            return Ok(());
+        }
+        self.reset();
+        let mut child = Command::new(&self.bin_path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .map_err(|e| format!("failed to spawn `{}`: {e}", self.bin_path.display()))?;
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| "failed to open RPC worker stdin".to_string())?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| "failed to open RPC worker stdout".to_string())?;
+        self.stdin = Some(stdin);
+        self.stdout = Some(BufReader::new(stdout));
+        self.child = Some(child);
+        Ok(())
+    }
+
+    fn call(&mut self, route: &str, args_msgpack: &[u8]) -> Result<Vec<u8>, RpcError> {
+        self.ensure_started().map_err(RpcError::Internal)?;
+        // Encode 2-element MessagePack array `[route, args]` without re-encoding validated args.
+        let mut payload = Vec::with_capacity(1 + 5 + route.len() + args_msgpack.len());
+        payload.push(0x92u8);
+        encode_into(&Value::Str(route.to_string()), &mut payload);
+        payload.extend_from_slice(args_msgpack);
+
+        let res = (|| -> Result<Vec<u8>, String> {
+            let stdin = self
+                .stdin
+                .as_mut()
+                .ok_or_else(|| "RPC worker stdin missing".to_string())?;
+            write_frame(stdin, &payload)?;
+            let stdout = self
+                .stdout
+                .as_mut()
+                .ok_or_else(|| "RPC worker stdout missing".to_string())?;
+            read_frame(stdout)
+        })();
+
+        match res {
+            Ok(resp) => Ok(resp),
+            Err(err) => {
+                self.reset();
+                Err(RpcError::Internal(err))
+            }
+        }
+    }
+}
+
+impl Drop for RpcWorker {
+    fn drop(&mut self) {
+        // Close stdin first so the worker exits cleanly on EOF.
+        self.stdin.take();
+        self.stdout.take();
+        if let Some(mut child) = self.child.take() {
+            if matches!(child.try_wait(), Ok(None)) {
+                let _ = child.wait();
+            }
+        }
+    }
+}
+
+/// Builds a [`RpcRegistry`] backed by a persistent `<dist_dir>/rpc_server` worker process.
 pub fn build_rpc_registry(artifacts: &WebBuildArtifacts) -> Result<RpcRegistry> {
+    let worker = Arc::new(Mutex::new(RpcWorker::new(artifacts.rpc_server_bin.clone())));
     let mut registry = RpcRegistry::new();
     for exp in &artifacts.rpc_exports {
         let route = format!("{}/{}", exp.module, exp.func);
         let expected_arity = exp.param_types.len();
-        let rpc_bin = artifacts.rpc_server_bin.clone();
+        let worker_handle = Arc::clone(&worker);
         registry
             .register(&exp.module, &exp.func, move |body, content_type| {
                 if content_type != Some(MSGPACK_CONTENT_TYPE) {
@@ -841,36 +1058,26 @@ pub fn build_rpc_registry(artifacts: &WebBuildArtifacts) -> Result<RpcRegistry> 
                         args.len()
                     )));
                 }
-                let mut child = Command::new(&rpc_bin)
-                    .arg(&route)
-                    .stdin(Stdio::piped())
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::piped())
-                    .spawn()
-                    .map_err(|e| {
-                        RpcError::Internal(format!("failed to spawn `{}`: {e}", rpc_bin.display()))
-                    })?;
-                if let Some(mut stdin) = child.stdin.take() {
-                    stdin.write_all(body).map_err(|e| {
-                        RpcError::Internal(format!("failed to write RPC payload: {e}"))
-                    })?;
+                let resp = {
+                    let mut guard = worker_handle
+                        .lock()
+                        .map_err(|_| RpcError::Internal("RPC worker mutex poisoned".to_string()))?;
+                    guard.call(&route, body)?
+                };
+                if let Ok(Value::Array(items)) = decode(&resp)
+                    && items.len() == 2
+                    && matches!(items[0], Value::Int(2))
+                {
+                    let msg = match &items[1] {
+                        Value::Str(s) => s.clone(),
+                        other => format!("{other:?}"),
+                    };
+                    return Err(RpcError::Internal(msg));
                 }
-                let output = child.wait_with_output().map_err(|e| {
-                    RpcError::Internal(format!("failed to wait for RPC worker: {e}"))
-                })?;
-                if output.status.success() {
-                    Ok(RpcResponse {
-                        content_type: MSGPACK_CONTENT_TYPE,
-                        body: output.stdout,
-                    })
-                } else {
-                    let msg = String::from_utf8_lossy(&output.stderr).trim().to_string();
-                    Err(RpcError::Internal(if msg.is_empty() {
-                        format!("RPC `{route}` exited with status {}", output.status)
-                    } else {
-                        msg
-                    }))
-                }
+                Ok(RpcResponse {
+                    content_type: MSGPACK_CONTENT_TYPE,
+                    body: resp,
+                })
             })
             .map_err(|e| anyhow::anyhow!(e))?;
     }
@@ -1090,5 +1297,12 @@ fn main() with(Fs) {
             .expect_err("server-only effect must fail")
             .to_string();
         assert!(err.contains("server-only effect `Fs`"), "{err}");
+    }
+
+    #[test]
+    fn read_frame_rejects_oversized_length_without_allocating() {
+        let too_big = ((MAX_FRAME_LEN + 1) as u32).to_le_bytes();
+        let err = read_frame(&mut &too_big[..]).expect_err("oversized frame must fail");
+        assert!(err.contains("exceeds limit"), "{err}");
     }
 }
