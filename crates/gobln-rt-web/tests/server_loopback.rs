@@ -232,7 +232,7 @@ async fn tcp_loopback_serves_wasm_rpc_and_rejects_oversized_or_unsupported_metho
         );
         let big = send_raw(
             addr,
-            b"POST /_rpc/counter/increment HTTP/1.1\r\nHost: localhost\r\nContent-Length: 64\r\nConnection: close\r\n\r\n",
+            b"POST /_rpc/counter/increment HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/msgpack\r\nContent-Length: 64\r\nConnection: close\r\n\r\n",
         );
         let del = send_raw(
             addr,

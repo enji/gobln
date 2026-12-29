@@ -238,7 +238,7 @@ fn gob_mount() -> Vec[u8] {
     }
     let ok_body = encode(&Value::Array(vec![Value::Int(41)]));
 
-    // 2. Wrong Content-Type -> 400
+    // 2. Wrong Content-Type -> 415 Unsupported Media Type (CSRF guard)
     let mut bad_ct_req = format!(
         "POST /_rpc/counter/increment HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
         ok_body.len()
@@ -246,7 +246,10 @@ fn gob_mount() -> Vec[u8] {
     .into_bytes();
     bad_ct_req.extend_from_slice(&ok_body);
     let (bad_ct_head, _) = send_http(&addr, &bad_ct_req);
-    assert!(bad_ct_head.starts_with("HTTP/1.1 400 Bad Request\r\n"), "{bad_ct_head}");
+    assert!(
+        bad_ct_head.starts_with("HTTP/1.1 415 Unsupported Media Type\r\n"),
+        "{bad_ct_head}"
+    );
 
     // 3. Non-array body -> 400
     let non_arr = encode(&Value::Int(41));

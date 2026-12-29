@@ -20,10 +20,10 @@ use std::time::Duration;
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::Incoming;
-use hyper::header::{CONTENT_LENGTH, CONTENT_TYPE};
+use hyper::header::{CONTENT_LENGTH, CONTENT_TYPE, HOST, ORIGIN};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
-use hyper::{Request, Response, StatusCode};
+use hyper::{HeaderMap, Method, Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
 use socket2::{Domain, Protocol, Socket, Type};
 use tokio::net::TcpListener;
@@ -192,11 +192,95 @@ fn to_hyper_response(resp: HttpResponse) -> Response<Full<Bytes>> {
         })
 }
 
+fn extract_origin_authority(origin: &str) -> Option<&str> {
+    let trimmed = origin.trim();
+    if trimmed.eq_ignore_ascii_case("null") {
+        return None;
+    }
+    let after_scheme = if trimmed.len() >= 7 && trimmed[..7].eq_ignore_ascii_case("http://") {
+        &trimmed[7..]
+    } else if trimmed.len() >= 8 && trimmed[..8].eq_ignore_ascii_case("https://") {
+        &trimmed[8..]
+    } else {
+        return None;
+    };
+    let authority = after_scheme.strip_suffix('/').unwrap_or(after_scheme);
+    if authority.is_empty()
+        || authority.contains('/')
+        || authority.contains('?')
+        || authority.contains('#')
+        || authority.contains('@')
+    {
+        return None;
+    }
+    Some(authority)
+}
+
+fn check_rpc_csrf(headers: &HeaderMap) -> Option<HttpResponse> {
+    // 1. Validate Sec-Fetch-Site when present (browsers set this as a forbidden header).
+    for val in headers.get_all("sec-fetch-site") {
+        let Ok(s) = val.to_str() else {
+            return Some(HttpResponse::forbidden("cross-site RPC request rejected"));
+        };
+        if !s.trim().eq_ignore_ascii_case("same-origin") {
+            return Some(HttpResponse::forbidden("cross-site RPC request rejected"));
+        }
+    }
+
+    // 2. Validate Origin against Host when present.
+    let mut has_origin = false;
+    let host = headers
+        .get(HOST)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    for val in headers.get_all(ORIGIN) {
+        has_origin = true;
+        let Ok(origin_str) = val.to_str() else {
+            return Some(HttpResponse::forbidden("cross-origin RPC request rejected"));
+        };
+        let Some(origin_auth) = extract_origin_authority(origin_str) else {
+            return Some(HttpResponse::forbidden("cross-origin RPC request rejected"));
+        };
+        let Some(host_val) = host else {
+            return Some(HttpResponse::forbidden("cross-origin RPC request rejected"));
+        };
+        if origin_auth != host_val {
+            return Some(HttpResponse::forbidden("cross-origin RPC request rejected"));
+        }
+    }
+    let _ = has_origin;
+
+    // 3. Require Content-Type: application/msgpack (ignoring optional ; parameters).
+    let ct_ok = headers
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.split(';').next().unwrap_or("").trim())
+        .is_some_and(|mt| mt.eq_ignore_ascii_case(MSGPACK_CONTENT_TYPE));
+    if !ct_ok {
+        return Some(HttpResponse::new(
+            415,
+            "Unsupported Media Type",
+            "text/plain; charset=utf-8",
+            b"expected Content-Type: application/msgpack".to_vec(),
+        ));
+    }
+
+    None
+}
+
 async fn handle_hyper_request(
     inner: Arc<ServerInner>,
     req: Request<Incoming>,
 ) -> Result<Response<Full<Bytes>>, std::convert::Infallible> {
     let max_body_bytes = inner.config.max_body_bytes;
+
+    // Enforce lightweight CSRF guards on POST /_rpc/* before reading the request body.
+    if req.method() == Method::POST && req.uri().path().starts_with("/_rpc/") {
+        if let Some(rejection) = check_rpc_csrf(req.headers()) {
+            return Ok(to_hyper_response(rejection));
+        }
+    }
 
     // Reject declared oversized bodies before reading payload bytes.
     if let Some(cl) = req.headers().get(CONTENT_LENGTH) {
@@ -377,5 +461,85 @@ impl WebServer {
             .enable_all()
             .build()?;
         rt.block_on(self.serve_forever_async())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hyper::header::HeaderValue;
+
+    fn headers_with(pairs: &[(&str, &str)]) -> HeaderMap {
+        let mut map = HeaderMap::new();
+        for (k, v) in pairs {
+            map.insert(
+                hyper::header::HeaderName::from_bytes(k.as_bytes()).expect("valid header name"),
+                HeaderValue::from_str(v).expect("valid header value"),
+            );
+        }
+        map
+    }
+
+    #[test]
+    fn csrf_allows_cli_without_origin_or_sec_fetch_site() {
+        let h = headers_with(&[("content-type", "application/msgpack")]);
+        assert!(check_rpc_csrf(&h).is_none());
+    }
+
+    #[test]
+    fn csrf_allows_same_origin_and_matching_origin_with_msgpack_params() {
+        let h = headers_with(&[
+            ("sec-fetch-site", "same-origin"),
+            ("origin", "http://127.0.0.1:8082"),
+            ("host", "127.0.0.1:8082"),
+            ("content-type", "application/msgpack; charset=binary"),
+        ]);
+        assert!(check_rpc_csrf(&h).is_none());
+    }
+
+    #[test]
+    fn csrf_rejects_cross_site_sec_fetch_site() {
+        let h = headers_with(&[
+            ("sec-fetch-site", "cross-site"),
+            ("content-type", "application/msgpack"),
+        ]);
+        let resp = check_rpc_csrf(&h).expect("must reject cross-site");
+        assert_eq!(resp.status, 403);
+    }
+
+    #[test]
+    fn csrf_rejects_mismatched_and_null_origin() {
+        let mismatch = headers_with(&[
+            ("origin", "https://evil.example"),
+            ("host", "127.0.0.1:8082"),
+            ("content-type", "application/msgpack"),
+        ]);
+        assert_eq!(check_rpc_csrf(&mismatch).expect("mismatch").status, 403);
+
+        let null_origin = headers_with(&[
+            ("origin", "null"),
+            ("host", "127.0.0.1:8082"),
+            ("content-type", "application/msgpack"),
+        ]);
+        assert_eq!(check_rpc_csrf(&null_origin).expect("null").status, 403);
+
+        let userinfo = headers_with(&[
+            ("origin", "http://127.0.0.1:8082@evil.example"),
+            ("host", "127.0.0.1:8082"),
+            ("content-type", "application/msgpack"),
+        ]);
+        assert_eq!(check_rpc_csrf(&userinfo).expect("userinfo").status, 403);
+    }
+
+    #[test]
+    fn csrf_requires_application_msgpack_content_type() {
+        let missing = headers_with(&[("host", "127.0.0.1:8082")]);
+        assert_eq!(check_rpc_csrf(&missing).expect("missing").status, 415);
+
+        let text_plain = headers_with(&[("content-type", "text/plain")]);
+        assert_eq!(check_rpc_csrf(&text_plain).expect("text/plain").status, 415);
+
+        let form = headers_with(&[("content-type", "application/x-www-form-urlencoded")]);
+        assert_eq!(check_rpc_csrf(&form).expect("form").status, 415);
     }
 }
