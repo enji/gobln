@@ -263,8 +263,9 @@ fn __gob_decode_{key}(bs: Vec[u8], pos: usize) -> Result[({gty}, usize), String]
     }
 }
 
-/// Phase 1 RPC MessagePack type supported by auto-generated client decoders/encoders:
-/// primitives (`i64`, `i32`, `u8`, `bool`, `String`), non-generic named-tuple `type`s, and `Vec[T]`.
+/// Phase 2 RPC MessagePack type supported by auto-generated client codecs:
+/// primitives (`i64`, `i32`, `u8`, `bool`, `String`), non-generic named-tuple `type`s,
+/// `Vec[T]`, `Option[T]`, and positional tuples `(T0, T1, ...)` (arity >= 2).
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum RpcDecType {
     I64,
@@ -273,6 +274,8 @@ enum RpcDecType {
     Bool,
     String,
     Vec(Box<RpcDecType>),
+    Option(Box<RpcDecType>),
+    Tuple(Vec<RpcDecType>),
     Struct(String),
 }
 
@@ -285,6 +288,11 @@ impl RpcDecType {
             Self::Bool => "bool".to_string(),
             Self::String => "String".to_string(),
             Self::Vec(inner) => format!("vec_{}", inner.key()),
+            Self::Option(inner) => format!("opt_{}", inner.key()),
+            Self::Tuple(elems) => {
+                let parts: Vec<String> = elems.iter().map(Self::key).collect();
+                format!("tup{}_{}", elems.len(), parts.join("_"))
+            }
             Self::Struct(name) => name.clone(),
         }
     }
@@ -297,26 +305,34 @@ impl RpcDecType {
             Self::Bool => "bool".to_string(),
             Self::String => "String".to_string(),
             Self::Vec(inner) => format!("Vec[{}]", inner.gob_name()),
+            Self::Option(inner) => format!("Option[{}]", inner.gob_name()),
+            Self::Tuple(elems) => {
+                let parts: Vec<String> = elems.iter().map(Self::gob_name).collect();
+                format!("({})", parts.join(", "))
+            }
             Self::Struct(name) => name.clone(),
         }
     }
 
-    fn to_codec_type(&self) -> CodecType {
+    fn to_codec_type(&self) -> Option<CodecType> {
         match self {
-            Self::I64 => CodecType::I64,
-            Self::I32 => CodecType::I32,
-            Self::U8 => CodecType::U8,
-            Self::Bool => CodecType::Bool,
-            Self::String => CodecType::String,
-            Self::Vec(inner) => CodecType::Vec(Box::new(inner.to_codec_type())),
-            Self::Struct(name) => CodecType::NamedTuple(name.clone()),
+            Self::I64 => Some(CodecType::I64),
+            Self::I32 => Some(CodecType::I32),
+            Self::U8 => Some(CodecType::U8),
+            Self::Bool => Some(CodecType::Bool),
+            Self::String => Some(CodecType::String),
+            Self::Vec(inner) => Some(CodecType::Vec(Box::new(inner.to_codec_type()?))),
+            Self::Struct(name) => Some(CodecType::NamedTuple(name.clone())),
+            Self::Option(_) | Self::Tuple(_) => None,
         }
     }
 }
 
 struct RpcDecoderGen {
     emitted: BTreeMap<String, String>,
+    emitted_enc: BTreeMap<String, String>,
     visiting: BTreeSet<String>,
+    visiting_enc: BTreeSet<String>,
     wrappers: Vec<String>,
 }
 
@@ -324,7 +340,9 @@ impl RpcDecoderGen {
     fn new() -> Self {
         Self {
             emitted: BTreeMap::new(),
+            emitted_enc: BTreeMap::new(),
             visiting: BTreeSet::new(),
+            visiting_enc: BTreeSet::new(),
             wrappers: Vec::new(),
         }
     }
@@ -340,6 +358,19 @@ impl RpcDecoderGen {
             TypeExprKind::Prim(PrimType::U8) => Ok(RpcDecType::U8),
             TypeExprKind::Prim(PrimType::Bool) => Ok(RpcDecType::Bool),
             TypeExprKind::Prim(PrimType::String) => Ok(RpcDecType::String),
+            TypeExprKind::Tuple(elems) => {
+                if elems.len() < 2 {
+                    bail!(
+                        "unsupported tuple arity {} in RPC codec generation (endpoint `{route}`)",
+                        elems.len()
+                    );
+                }
+                let mut resolved = Vec::with_capacity(elems.len());
+                for elem in elems {
+                    resolved.push(Self::resolve(elem, route, types)?);
+                }
+                Ok(RpcDecType::Tuple(resolved))
+            }
             TypeExprKind::Named { name, args } => {
                 let short = name.rsplit("::").next().unwrap_or(name.as_str());
                 if short == "String" && args.is_empty() {
@@ -350,25 +381,120 @@ impl RpcDecoderGen {
                         &args[0], route, types,
                     )?)));
                 }
+                if short == "Option" && args.len() == 1 {
+                    return Ok(RpcDecType::Option(Box::new(Self::resolve(
+                        &args[0], route, types,
+                    )?)));
+                }
                 if let Some(td) = types.get(short) {
                     if !td.type_params.is_empty() || !args.is_empty() {
                         bail!(
-                            "generic type `{}` is not supported in Phase 1 RPC decoder generation (endpoint `{route}`)",
+                            "generic type `{}` is not supported in RPC codec generation (endpoint `{route}`)",
                             ty.display_raw()
                         );
                     }
                     return Ok(RpcDecType::Struct(short.to_string()));
                 }
                 bail!(
-                    "unsupported type `{}` in Phase 1 RPC decoder generation (endpoint `{route}`)",
+                    "unsupported type `{}` in RPC codec generation (endpoint `{route}`)",
                     ty.display_raw()
                 )
             }
             _ => bail!(
-                "unsupported type `{}` in Phase 1 RPC decoder generation (endpoint `{route}`)",
+                "unsupported type `{}` in RPC codec generation (endpoint `{route}`)",
                 ty.display_raw()
             ),
         }
+    }
+
+    fn ensure_enc(
+        &mut self,
+        rty: &RpcDecType,
+        route: &str,
+        types: &BTreeMap<String, &TypeDecl>,
+    ) -> Result<String> {
+        let key = rty.key();
+        if self.emitted_enc.contains_key(&key) {
+            return Ok(key);
+        }
+        if !self.visiting_enc.insert(key.clone()) {
+            bail!(
+                "cyclic recursive type `{}` is not supported in RPC codec generation (endpoint `{route}`)",
+                rty.gob_name()
+            );
+        }
+        let gty = rty.gob_name();
+        let code = match rty {
+            RpcDecType::I64 => format!(
+                "fn _rpc_enc_{key}(out: Vec[u8], v: {gty}) -> Vec[u8] {{\n  __gob_mp::push_i64(out, v)\n}}\n"
+            ),
+            RpcDecType::I32 | RpcDecType::U8 => format!(
+                "fn _rpc_enc_{key}(out: Vec[u8], v: {gty}) -> Vec[u8] {{\n  __gob_mp::push_i64(out, widen[i64](v))\n}}\n"
+            ),
+            RpcDecType::Bool => format!(
+                "fn _rpc_enc_{key}(out: Vec[u8], v: {gty}) -> Vec[u8] {{\n  __gob_mp::push_bool(out, v)\n}}\n"
+            ),
+            RpcDecType::String => format!(
+                "fn _rpc_enc_{key}(out: Vec[u8], v: {gty}) -> Vec[u8] {{\n  __gob_mp::push_str(out, v)\n}}\n"
+            ),
+            RpcDecType::Vec(inner) => {
+                let ik = self.ensure_enc(inner, route, types)?;
+                format!(
+                    "fn _rpc_enc_{key}(out: Vec[u8], vs: {gty}) -> Vec[u8] {{\n  let hdr = __gob_mp::push_array_len(out, len(vs));\n  vs.fold(hdr, |acc, item| _rpc_enc_{ik}(acc, item))\n}}\n"
+                )
+            }
+            RpcDecType::Option(inner) => {
+                let ik = self.ensure_enc(inner, route, types)?;
+                format!(
+                    "fn _rpc_enc_{key}(out: Vec[u8], v: {gty}) -> Vec[u8] {{\n  match v {{\n    None -> out.push(0xc0u8),\n    Some(inner) -> _rpc_enc_{ik}(out, inner),\n  }}\n}}\n"
+                )
+            }
+            RpcDecType::Tuple(elems) => {
+                let mut elem_keys = Vec::with_capacity(elems.len());
+                for elem in elems {
+                    elem_keys.push(self.ensure_enc(elem, route, types)?);
+                }
+                let n = elems.len();
+                let bindings: Vec<String> = (0..n).map(|i| format!("e{i}")).collect();
+                let mut body = format!(
+                    "  let ({}) = v;\n  let b0 = __gob_mp::push_array_len(out, {n}usize);\n",
+                    bindings.join(", ")
+                );
+                for (i, ek) in elem_keys.iter().enumerate() {
+                    let next = i + 1;
+                    body.push_str(&format!("  let b{next} = _rpc_enc_{ek}(b{i}, e{i});\n"));
+                }
+                body.push_str(&format!("  b{n}\n"));
+                format!("fn _rpc_enc_{key}(out: Vec[u8], v: {gty}) -> Vec[u8] {{\n{body}}}\n")
+            }
+            RpcDecType::Struct(name) => {
+                let td = types[name];
+                if !td.type_params.is_empty() {
+                    bail!(
+                        "generic type `{name}` is not supported in RPC codec generation (endpoint `{route}`)"
+                    );
+                }
+                let mut fields = Vec::with_capacity(td.fields.len());
+                for f in &td.fields {
+                    let fty = Self::resolve(&f.ty, route, types)?;
+                    let fk = self.ensure_enc(&fty, route, types)?;
+                    fields.push((f.name.clone(), fk));
+                }
+                let n = fields.len();
+                let mut body = format!("  let b0 = __gob_mp::push_array_len(out, {n}usize);\n");
+                for (i, (fname, fk)) in fields.iter().enumerate() {
+                    let next = i + 1;
+                    body.push_str(&format!(
+                        "  let b{next} = _rpc_enc_{fk}(b{i}, v.{fname});\n"
+                    ));
+                }
+                body.push_str(&format!("  b{n}\n"));
+                format!("fn _rpc_enc_{key}(out: Vec[u8], v: {gty}) -> Vec[u8] {{\n{body}}}\n")
+            }
+        };
+        self.visiting_enc.remove(&key);
+        self.emitted_enc.insert(key.clone(), code);
+        Ok(key)
     }
 
     fn ensure(
@@ -383,7 +509,7 @@ impl RpcDecoderGen {
         }
         if !self.visiting.insert(key.clone()) {
             bail!(
-                "cyclic recursive type `{}` is not supported in Phase 1 RPC decoder generation (endpoint `{route}`)",
+                "cyclic recursive type `{}` is not supported in RPC codec generation (endpoint `{route}`)",
                 rty.gob_name()
             );
         }
@@ -429,11 +555,67 @@ impl RpcDecoderGen {
 "#
                 )
             }
+            RpcDecType::Option(inner) => {
+                let ik = self.ensure(inner, route, types)?;
+                self.ensure_enc(rty, route, types)?;
+                format!(
+                    r#"fn _rpc_dec_{key}(bs: Vec[u8], pos: usize) -> Result[({gty}, usize), String] {{
+  match bs.get(pos) {{
+    None -> Err("unexpected EOF while reading Option"),
+    Some(b) -> if b == 0xc0u8 {{
+      Ok((None, pos + 1usize))
+    }} else {{
+      _rpc_dec_{ik}(bs, pos).map(|(v, next_p)| (Some(v), next_p))
+    }},
+  }}
+}}
+"#
+                )
+            }
+            RpcDecType::Tuple(elems) => {
+                let mut elem_keys = Vec::with_capacity(elems.len());
+                for elem in elems {
+                    elem_keys.push(self.ensure(elem, route, types)?);
+                }
+                self.ensure_enc(rty, route, types)?;
+                let n = elem_keys.len();
+                let tuple_expr: String = (0..n)
+                    .map(|i| format!("e{i}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let mut chain = format!(
+                    "  __gob_mp::read_array_len(bs, pos)\n    .and_then(|(n, p0)| if n != {n}usize {{ Err(\"expected {n}-element tuple\") }} else {{ Ok(p0) }})\n    .and_then(|p0| _rpc_dec_{}(bs, p0))\n",
+                    elem_keys[0]
+                );
+                let mut indent = "      ".to_string();
+                chain.push_str("    .and_then(|(e0, p1)| {\n");
+                for i in 1..n - 1 {
+                    let next = i + 1;
+                    chain.push_str(&format!(
+                        "{indent}_rpc_dec_{}(bs, p{i}).and_then(|(e{i}, p{next})| {{\n",
+                        elem_keys[i]
+                    ));
+                    indent.push_str("  ");
+                }
+                let last = n - 1;
+                chain.push_str(&format!(
+                    "{indent}_rpc_dec_{}(bs, p{last}).map(|(e{last}, p{n})| (({tuple_expr}), p{n}))\n",
+                    elem_keys[last]
+                ));
+                for _ in 1..n - 1 {
+                    indent.truncate(indent.len() - 2);
+                    chain.push_str(&format!("{indent}}})\n"));
+                }
+                chain.push_str("    })\n");
+                format!(
+                    "fn _rpc_dec_{key}(bs: Vec[u8], pos: usize) -> Result[({gty}, usize), String] {{\n{chain}}}\n"
+                )
+            }
             RpcDecType::Struct(name) => {
                 let td = types[name];
                 if !td.type_params.is_empty() {
                     bail!(
-                        "generic type `{name}` is not supported in Phase 1 RPC decoder generation (endpoint `{route}`)"
+                        "generic type `{name}` is not supported in RPC codec generation (endpoint `{route}`)"
                     );
                 }
                 let mut fields = Vec::with_capacity(td.fields.len());
@@ -516,37 +698,42 @@ impl RpcDecoderGen {
             ep.module, ep.func
         ));
 
-        // Emit positional MessagePack argument encoder when all parameter types are Phase 1 encodable.
+        // Emit positional MessagePack argument encoder when all parameter types are supported.
         let mut param_sigs = Vec::with_capacity(ep.fn_decl.params.len());
-        let mut param_keys = Vec::with_capacity(ep.fn_decl.params.len());
+        let mut param_calls = Vec::with_capacity(ep.fn_decl.params.len());
         let mut enc_ok = true;
         for (idx, p) in ep.fn_decl.params.iter().enumerate() {
             let Ok(pty) = Self::resolve(&p.ty, &route, &types) else {
                 enc_ok = false;
                 break;
             };
-            let cty = pty.to_codec_type();
-            if let CodecType::NamedTuple(ref sname) = cty
-                && !codec_gen.types.contains_key(sname)
-            {
-                enc_ok = false;
-                break;
+            if let Some(cty) = pty.to_codec_type() {
+                if let CodecType::NamedTuple(ref sname) = cty
+                    && !codec_gen.types.contains_key(sname)
+                {
+                    enc_ok = false;
+                    break;
+                }
+                let Ok(pk) = codec_gen.ensure(&cty) else {
+                    enc_ok = false;
+                    break;
+                };
+                param_calls.push((idx, format!("__gob_encode_{pk}")));
+            } else {
+                let Ok(pk) = self.ensure_enc(&pty, &route, &types) else {
+                    enc_ok = false;
+                    break;
+                };
+                param_calls.push((idx, format!("_rpc_enc_{pk}")));
             }
-            let Ok(pk) = codec_gen.ensure(&cty) else {
-                enc_ok = false;
-                break;
-            };
             param_sigs.push(format!("p{idx}: {}", pty.gob_name()));
-            param_keys.push((idx, pk));
         }
         if enc_ok {
-            let n = param_keys.len();
+            let n = param_calls.len();
             let mut enc_body = format!("  let b0 = __gob_mp::push_array_len(vec::new[u8](), {n}usize);\n");
-            for (idx, pk) in param_keys {
+            for (idx, enc_fn) in param_calls {
                 let next = idx + 1;
-                enc_body.push_str(&format!(
-                    "  let b{next} = __gob_encode_{pk}(b{idx}, p{idx});\n"
-                ));
+                enc_body.push_str(&format!("  let b{next} = {enc_fn}(b{idx}, p{idx});\n"));
             }
             enc_body.push_str(&format!("  b{n}\n"));
             self.wrappers.push(format!(
@@ -639,6 +826,10 @@ pub fn generate_client_entry_source(
         out.push_str("// Generated RPC helpers:\n");
         out.push_str("//   _rpc_dec_<Type>(bs, pos) -> Result[(<Type>, usize), String]\n");
         out.push_str("//   _rpc_dec_vec_<Elem>(bs, pos) -> Result[(Vec[<Elem>], usize), String]\n");
+        out.push_str("//   _rpc_dec_opt_<Elem>(bs, pos) -> Result[(Option[<Elem>], usize), String]\n");
+        out.push_str("//   _rpc_dec_tup<N>_<T0>_...(bs, pos) -> Result[((<T0>, ...), usize), String]\n");
+        out.push_str("//   _rpc_enc_opt_<Elem>(out, v) -> Vec[u8]\n");
+        out.push_str("//   _rpc_enc_tup<N>_<T0>_...(out, v) -> Vec[u8]\n");
         out.push_str("//   _rpc_dec_resp_<mod>_<fn>(bytes) -> Result[<Ret>, String]\n");
         out.push_str("//   _rpc_enc_<mod>_<fn>(args...) -> Vec[u8]\n");
     }
@@ -656,6 +847,10 @@ pub fn generate_client_entry_source(
         out.push('\n');
     }
     for code in rpc_dec_gen.emitted.values() {
+        out.push_str(code);
+        out.push('\n');
+    }
+    for code in rpc_dec_gen.emitted_enc.values() {
         out.push_str(code);
         out.push('\n');
     }
@@ -921,12 +1116,12 @@ fn tree() -> Node { Node(val: 1, next: vec::new[Node]()) }
         .to_string();
         assert!(err.contains("cyclic") && err.contains("Node") && err.contains("cyc/tree"), "{err}");
 
-        // Unsupported type (Option)
-        let opt_src = r#"
-fn maybe() -> Option[i64] { None }
+        // Unsupported type (Result)
+        let res_src = r#"
+fn maybe() -> Result[i64, String] { Err("nope") }
 "#;
-        let opt_ast = parse_source("opt.gob", opt_src).expect("parse opt");
-        let opt_fn = opt_ast
+        let res_ast = parse_source("res.gob", res_src).expect("parse res");
+        let res_fn = res_ast
             .items
             .iter()
             .find_map(|it| match it {
@@ -938,14 +1133,134 @@ fn maybe() -> Option[i64] { None }
             client_src,
             &client_ast,
             &[RpcEndpointAst {
-                module: "opt",
+                module: "res",
                 func: "maybe",
-                ast: &opt_ast,
-                fn_decl: opt_fn,
+                ast: &res_ast,
+                fn_decl: res_fn,
             }],
         )
-        .expect_err("Option must fail in Phase 1")
+        .expect_err("Result must fail in Phase 2")
         .to_string();
-        assert!(err.contains("Option[i64]") && err.contains("opt/maybe"), "{err}");
+        assert!(err.contains("Result[i64, String]") && err.contains("res/maybe"), "{err}");
+    }
+
+    #[test]
+    fn generates_option_and_tuple_codecs_with_nesting_and_dedup() {
+        let (client_src, client_ast) = sample_client();
+        let server_src = r#"
+type Todo = (id: i64, title: String, done: bool);
+
+fn find_todo(id: i64) -> Option[Todo] {
+  let _ = id;
+  None
+}
+
+fn find_id(s: String) -> Option[i64] {
+  let _ = s;
+  None
+}
+
+fn find_name(id: i64) -> Option[String] {
+  let _ = id;
+  None
+}
+
+fn pair_info(p: (i64, String)) -> (i64, String) {
+  p
+}
+
+fn nested_one() -> Option[(i64, Vec[Todo])] {
+  None
+}
+
+fn nested_dup() -> Option[(i64, Vec[Todo])] {
+  None
+}
+
+fn opt_strings() -> Vec[Option[String]] {
+  vec::new[Option[String]]()
+}
+"#;
+        let server_ast = parse_source("srv.gob", server_src).expect("parse server");
+        let endpoints: Vec<RpcEndpointAst<'_>> = server_ast
+            .items
+            .iter()
+            .filter_map(|it| match it {
+                Item::Fn(f) => Some(RpcEndpointAst {
+                    module: "srv",
+                    func: &f.name,
+                    ast: &server_ast,
+                    fn_decl: f,
+                }),
+                _ => None,
+            })
+            .collect();
+
+        let out = generate_client_entry_source(client_src, &client_ast, &endpoints)
+            .expect("generate Phase 2 client entry");
+
+        // Option decoders & encoders use bs.get(pos) and 0xc0u8 (no bs[pos]).
+        assert!(
+            out.contains("fn _rpc_dec_opt_i64(bs: Vec[u8], pos: usize) -> Result[(Option[i64], usize), String]"),
+            "{out}"
+        );
+        assert!(
+            out.contains("fn _rpc_enc_opt_i64(out: Vec[u8], v: Option[i64]) -> Vec[u8]"),
+            "{out}"
+        );
+        assert!(
+            out.contains("fn _rpc_dec_opt_String(bs: Vec[u8], pos: usize) -> Result[(Option[String], usize), String]"),
+            "{out}"
+        );
+        assert!(
+            out.contains("fn _rpc_dec_opt_Todo(bs: Vec[u8], pos: usize) -> Result[(Option[Todo], usize), String]"),
+            "{out}"
+        );
+        assert!(out.contains("match bs.get(pos)"), "{out}");
+        assert!(out.contains("0xc0u8"), "{out}");
+        assert!(!out.contains("bs[pos]"), "Option decoder must not use bs[pos]:\n{out}");
+
+        // Tuple and nested codecs.
+        assert!(
+            out.contains("fn _rpc_dec_tup2_i64_String(bs: Vec[u8], pos: usize) -> Result[((i64, String), usize), String]"),
+            "{out}"
+        );
+        assert!(
+            out.contains("fn _rpc_enc_tup2_i64_String(out: Vec[u8], v: (i64, String)) -> Vec[u8]"),
+            "{out}"
+        );
+        assert!(
+            out.contains("Err(\"expected 2-element tuple\")"),
+            "{out}"
+        );
+        assert!(
+            out.contains("fn _rpc_dec_opt_tup2_i64_vec_Todo(bs: Vec[u8], pos: usize) -> Result[(Option[(i64, Vec[Todo])], usize), String]"),
+            "{out}"
+        );
+        assert!(
+            out.contains("fn _rpc_enc_opt_tup2_i64_vec_Todo(out: Vec[u8], v: Option[(i64, Vec[Todo])]) -> Vec[u8]"),
+            "{out}"
+        );
+        assert!(
+            out.contains("fn _rpc_dec_vec_opt_String(bs: Vec[u8], pos: usize) -> Result[(Vec[Option[String]], usize), String]"),
+            "{out}"
+        );
+
+        // Deduplicated across multiple endpoints.
+        assert_eq!(
+            out.matches("fn _rpc_dec_opt_tup2_i64_vec_Todo(").count(),
+            1,
+            "duplicate decoder emitted:\n{out}"
+        );
+        assert_eq!(
+            out.matches("fn _rpc_enc_opt_tup2_i64_vec_Todo(").count(),
+            1,
+            "duplicate encoder emitted:\n{out}"
+        );
+
+        // Generated code must parse AND typecheck cleanly through gobln-syntax + gobln-typeck.
+        let gen_ast = parse_source("__client_entry.gob", &out).expect("generated code parses");
+        gobln_typeck::check_program("__client_entry.gob", &out, &gen_ast)
+            .expect("generated code typechecks");
     }
 }
