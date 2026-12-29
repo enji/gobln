@@ -639,6 +639,32 @@ pub enum TypedExprKind {
         ok_ty: Ty,
         out_err_ty: Ty,
     },
+    /// `Option.map(opt, |v| ...)` / `opt.map(|v| ...)` transforms `Option[T]` into `Option[U]` lazily.
+    OptionMap {
+        opt: Box<TypedExpr>,
+        f: Box<TypedLambda>,
+        out_ty: Ty,
+    },
+    /// `Result.map(res, |v| ...)` / `res.map(|v| ...)` transforms `Result[T, E]` into `Result[U, E]` lazily.
+    ResultMap {
+        res: Box<TypedExpr>,
+        f: Box<TypedLambda>,
+        out_ok_ty: Ty,
+        err_ty: Ty,
+    },
+    /// `Option.or_else(opt, || ...)` / `or_else(opt, || ...)` returns `opt` if `Some`, or lazily runs `fallback`.
+    OptionOrElse {
+        opt: Box<TypedExpr>,
+        fallback: Box<TypedLambda>,
+        inner_ty: Ty,
+    },
+    /// `Result.or_else(res, |e| ...)` / `or_else(res, |e| ...)` returns `res` if `Ok`, or lazily runs `fallback(e)`.
+    ResultOrElse {
+        res: Box<TypedExpr>,
+        fallback: Box<TypedLambda>,
+        ok_ty: Ty,
+        out_err_ty: Ty,
+    },
     /// `Vec.update(xs, idx, f)` updates element at `idx` in-place when `rc == 1` (CoW when `rc > 1`, traps if OOB).
     VecUpdate {
         vec: Box<TypedExpr>,

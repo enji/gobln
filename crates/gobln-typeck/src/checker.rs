@@ -8763,6 +8763,19 @@ impl<'a> TypeChecker<'a> {
             ));
             return Some(self.err_expr(span));
         }
+        let diag_snap = self.diagnostics.len();
+        let tv_snap = self.ty_vars.clone();
+        let recipe_snap = self.recipe_binding_scopes.clone();
+        let recipe_id_snap = self.next_recipe_id;
+        let probe = self.check_expr(&args[0], None);
+        let arg0_ty = self.resolve_ty(&probe.ty);
+        self.diagnostics.truncate(diag_snap);
+        self.ty_vars = tv_snap;
+        self.recipe_binding_scopes = recipe_snap;
+        self.next_recipe_id = recipe_id_snap;
+        if matches!(arg0_ty, Ty::Option(_) | Ty::Result(_, _)) {
+            return Some(self.check_option_or_result_map("map", args, expected, span));
+        }
         let (source, elem_ty) = self.check_iterable_source(&args[0], "map", true);
         let is_lazy = matches!(source.ty, Ty::RangeFrom(_) | Ty::FusedRecipe(_));
         let exp_out = self.expected_collect_elem_ty(expected);
@@ -15869,7 +15882,20 @@ impl<'a> TypeChecker<'a> {
             if is_builtin_len_ty(&arg0_ty) {
                 return false;
             }
-        } else if matches!(name, "get_or" | "get_or_else" | "and_then") {
+        } else if matches!(
+            name,
+            "get_or"
+                | "get_or_else"
+                | "and_then"
+                | "map_err"
+                | "or_else"
+                | "ok"
+                | "err"
+                | "is_some"
+                | "is_none"
+                | "is_ok"
+                | "is_err"
+        ) {
             if matches!(
                 arg0_ty,
                 Ty::Option(_) | Ty::Result(_, _) | Ty::Error | Ty::Var(_) | Ty::Unknown

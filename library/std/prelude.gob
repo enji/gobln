@@ -1,7 +1,21 @@
 //! Symbols automatically brought into scope for every Gobln module without `use`.
 
 use std::async::Async;
-use std::error::{Error, ErrorKind, and_then, get_or, get_or_else};
+use std::error::{
+  Error,
+  ErrorKind,
+  and_then,
+  err,
+  get_or,
+  get_or_else,
+  is_err,
+  is_none,
+  is_ok,
+  is_some,
+  map_err,
+  ok,
+  or_else,
+};
 use std::path::Path;
 use std::io::{
   Console,

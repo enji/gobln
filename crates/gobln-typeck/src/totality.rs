@@ -613,12 +613,28 @@ fn is_pure_terminating_expr(expr: &TypedExpr, meta: &FnAnalysisMeta<'_>) -> bool
         | TypedExprKind::ResultGetOrElse {
             res: src, fallback, ..
         }
+        | TypedExprKind::OptionOrElse {
+            opt: src, fallback, ..
+        }
+        | TypedExprKind::ResultOrElse {
+            res: src, fallback, ..
+        }
         | TypedExprKind::OptionAndThen {
             opt: src,
             f: fallback,
             ..
         }
         | TypedExprKind::ResultAndThen {
+            res: src,
+            f: fallback,
+            ..
+        }
+        | TypedExprKind::OptionMap {
+            opt: src,
+            f: fallback,
+            ..
+        }
+        | TypedExprKind::ResultMap {
             res: src,
             f: fallback,
             ..
@@ -1305,12 +1321,28 @@ fn collect_calls_expr(
         | TypedExprKind::ResultGetOrElse {
             res: src, fallback, ..
         }
+        | TypedExprKind::OptionOrElse {
+            opt: src, fallback, ..
+        }
+        | TypedExprKind::ResultOrElse {
+            res: src, fallback, ..
+        }
         | TypedExprKind::OptionAndThen {
             opt: src,
             f: fallback,
             ..
         }
         | TypedExprKind::ResultAndThen {
+            res: src,
+            f: fallback,
+            ..
+        }
+        | TypedExprKind::OptionMap {
+            opt: src,
+            f: fallback,
+            ..
+        }
+        | TypedExprKind::ResultMap {
             res: src,
             f: fallback,
             ..
@@ -1790,12 +1822,28 @@ impl<'a> TypeChecker<'a> {
             | TypedExprKind::ResultGetOrElse {
                 res: src, fallback, ..
             }
+            | TypedExprKind::OptionOrElse {
+                opt: src, fallback, ..
+            }
+            | TypedExprKind::ResultOrElse {
+                res: src, fallback, ..
+            }
             | TypedExprKind::OptionAndThen {
                 opt: src,
                 f: fallback,
                 ..
             }
             | TypedExprKind::ResultAndThen {
+                res: src,
+                f: fallback,
+                ..
+            }
+            | TypedExprKind::OptionMap {
+                opt: src,
+                f: fallback,
+                ..
+            }
+            | TypedExprKind::ResultMap {
                 res: src,
                 f: fallback,
                 ..

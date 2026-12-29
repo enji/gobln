@@ -210,6 +210,46 @@ pub const BUILTIN_FNS: &[BuiltinFnSpec] = &[
         "and_then",
         "and_then[C, F, R](x: C, f: F) -> R",
     ),
+    spec(
+        "std::error",
+        "map_err",
+        "map_err[T, E, F](res: Result[T, E], f: fn(E) -> F) -> Result[T, F]",
+    ),
+    spec(
+        "std::error",
+        "or_else",
+        "or_else[C, F, R](x: C, fallback: F) -> R",
+    ),
+    spec(
+        "std::error",
+        "ok",
+        "ok[T, E](res: Result[T, E]) -> Option[T]",
+    ),
+    spec(
+        "std::error",
+        "err",
+        "err[T, E](res: Result[T, E]) -> Option[E]",
+    ),
+    spec(
+        "std::error",
+        "is_some",
+        "is_some[T](opt: Option[T]) -> bool",
+    ),
+    spec(
+        "std::error",
+        "is_none",
+        "is_none[T](opt: Option[T]) -> bool",
+    ),
+    spec(
+        "std::error",
+        "is_ok",
+        "is_ok[T, E](res: Result[T, E]) -> bool",
+    ),
+    spec(
+        "std::error",
+        "is_err",
+        "is_err[T, E](res: Result[T, E]) -> bool",
+    ),
     // Formatting & string primitives (`to_string` in Prelude; other `std.string` builtins are
     // accessible via `String.<op>`, Controlled First-Argument ADL, or `use std.string.<op>`).
     spec(

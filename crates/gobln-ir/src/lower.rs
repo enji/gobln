@@ -6189,6 +6189,400 @@ impl<'m> FnBuilder<'m> {
                 self.cur_bb = join_bb;
                 Some(res_local)
             }
+            TypedExprKind::OptionMap { opt, f, out_ty } => {
+                let opt_ir_ty = self.module.lower_ty(&opt.ty);
+                let opt_val = self.lower_expr(opt).expect("Option.map opt argument");
+                let opt_eid = match opt_ir_ty {
+                    IrType::EnumPtr(id) | IrType::EnumScalar(id) => id,
+                    _ => unreachable!("Option.map scrutinee is Option enum"),
+                };
+                let out_eid = match ir_ty {
+                    IrType::EnumPtr(id) | IrType::EnumScalar(id) => id,
+                    _ => unreachable!("Option.map return type is Option enum"),
+                };
+                let inner_ty = match &opt.ty {
+                    Ty::Option(inner) => inner.as_ref(),
+                    _ => unreachable!("Option.map scrutinee has Option type"),
+                };
+                let inner_ir = self.module.lower_ty(inner_ty);
+                let out_ir = self.module.lower_ty(out_ty);
+                let res_local = self.new_local(ir_ty);
+
+                let tag = self.new_local(IrType::I32);
+                self.emit(IrInst::EnumTag {
+                    dst: tag,
+                    enum_id: opt_eid,
+                    base: opt_val,
+                });
+                let some_tag = self.new_local(IrType::I32);
+                self.emit(IrInst::ConstI32 {
+                    dst: some_tag,
+                    val: OPTION_TAG_SOME as i32,
+                });
+                let is_some = self.new_local(IrType::Bool);
+                self.emit(IrInst::BinOp {
+                    dst: is_some,
+                    op: IrBinOp::Eq,
+                    operand_ty: IrType::I32,
+                    lhs: tag,
+                    rhs: some_tag,
+                });
+                let some_bb = self.new_block();
+                let none_bb = self.new_block();
+                let join_bb = self.new_block();
+                self.terminate(Terminator::Branch {
+                    cond: is_some,
+                    then_bb: some_bb,
+                    else_bb: none_bb,
+                });
+
+                self.cur_bb = some_bb;
+                self.push_scope();
+                if inner_ir != IrType::Unit {
+                    let inner_local = self.new_local(inner_ir);
+                    self.emit(IrInst::EnumPayloadGet {
+                        dst: inner_local,
+                        base: opt_val,
+                        enum_id: opt_eid,
+                        tag: OPTION_TAG_SOME,
+                        field_idx: 0,
+                    });
+                    if let Some((pname, _)) = f.params.first()
+                        && pname != "_"
+                    {
+                        self.bind_var(pname.clone(), inner_local);
+                    }
+                }
+                let mapped = self.lower_closure_block(&f.body);
+                self.pop_scope();
+                if !self.cur_block_terminated() {
+                    let payloads = if out_ir != IrType::Unit {
+                        mapped.into_iter().collect()
+                    } else {
+                        Vec::new()
+                    };
+                    self.emit(IrInst::EnumNew {
+                        dst: res_local,
+                        enum_id: out_eid,
+                        tag: OPTION_TAG_SOME,
+                        payloads,
+                    });
+                    self.terminate(Terminator::Jump { target: join_bb });
+                }
+
+                self.cur_bb = none_bb;
+                self.emit(IrInst::EnumNew {
+                    dst: res_local,
+                    enum_id: out_eid,
+                    tag: OPTION_TAG_NONE,
+                    payloads: vec![],
+                });
+                self.terminate(Terminator::Jump { target: join_bb });
+
+                self.cur_bb = join_bb;
+                Some(res_local)
+            }
+            TypedExprKind::ResultMap {
+                res,
+                f,
+                out_ok_ty,
+                err_ty,
+            } => {
+                let res_ir_ty = self.module.lower_ty(&res.ty);
+                let res_val = self.lower_expr(res).expect("Result.map res argument");
+                let in_eid = match res_ir_ty {
+                    IrType::EnumPtr(id) | IrType::EnumScalar(id) => id,
+                    _ => unreachable!("Result.map scrutinee is Result enum"),
+                };
+                let out_eid = match ir_ty {
+                    IrType::EnumPtr(id) | IrType::EnumScalar(id) => id,
+                    _ => unreachable!("Result.map return type is Result enum"),
+                };
+                let in_ok_ty = match &res.ty {
+                    Ty::Result(ok, _) => ok.as_ref(),
+                    _ => unreachable!("Result.map scrutinee has Result type"),
+                };
+                let in_ok_ir = self.module.lower_ty(in_ok_ty);
+                let out_ok_ir = self.module.lower_ty(out_ok_ty);
+                let err_ir = self.module.lower_ty(err_ty);
+                let res_local = self.new_local(ir_ty);
+
+                let tag = self.new_local(IrType::I32);
+                self.emit(IrInst::EnumTag {
+                    dst: tag,
+                    enum_id: in_eid,
+                    base: res_val,
+                });
+                let ok_tag = self.new_local(IrType::I32);
+                self.emit(IrInst::ConstI32 {
+                    dst: ok_tag,
+                    val: RESULT_TAG_OK as i32,
+                });
+                let is_ok = self.new_local(IrType::Bool);
+                self.emit(IrInst::BinOp {
+                    dst: is_ok,
+                    op: IrBinOp::Eq,
+                    operand_ty: IrType::I32,
+                    lhs: tag,
+                    rhs: ok_tag,
+                });
+                let ok_bb = self.new_block();
+                let err_bb = self.new_block();
+                let join_bb = self.new_block();
+                self.terminate(Terminator::Branch {
+                    cond: is_ok,
+                    then_bb: ok_bb,
+                    else_bb: err_bb,
+                });
+
+                self.cur_bb = ok_bb;
+                self.push_scope();
+                if in_ok_ir != IrType::Unit {
+                    let ok_local = self.new_local(in_ok_ir);
+                    self.emit(IrInst::EnumPayloadGet {
+                        dst: ok_local,
+                        base: res_val,
+                        enum_id: in_eid,
+                        tag: RESULT_TAG_OK,
+                        field_idx: 0,
+                    });
+                    if let Some((pname, _)) = f.params.first()
+                        && pname != "_"
+                    {
+                        self.bind_var(pname.clone(), ok_local);
+                    }
+                }
+                let mapped_ok = self.lower_closure_block(&f.body);
+                self.pop_scope();
+                if !self.cur_block_terminated() {
+                    let ok_payloads = if out_ok_ir != IrType::Unit {
+                        mapped_ok.into_iter().collect()
+                    } else {
+                        Vec::new()
+                    };
+                    self.emit(IrInst::EnumNew {
+                        dst: res_local,
+                        enum_id: out_eid,
+                        tag: RESULT_TAG_OK,
+                        payloads: ok_payloads,
+                    });
+                    self.terminate(Terminator::Jump { target: join_bb });
+                }
+
+                self.cur_bb = err_bb;
+                let err_payloads = if err_ir != IrType::Unit {
+                    let err_local = self.new_local(err_ir);
+                    self.emit(IrInst::EnumPayloadGet {
+                        dst: err_local,
+                        base: res_val,
+                        enum_id: in_eid,
+                        tag: RESULT_TAG_ERR,
+                        field_idx: 0,
+                    });
+                    vec![err_local]
+                } else {
+                    Vec::new()
+                };
+                self.emit(IrInst::EnumNew {
+                    dst: res_local,
+                    enum_id: out_eid,
+                    tag: RESULT_TAG_ERR,
+                    payloads: err_payloads,
+                });
+                self.terminate(Terminator::Jump { target: join_bb });
+
+                self.cur_bb = join_bb;
+                Some(res_local)
+            }
+            TypedExprKind::OptionOrElse {
+                opt,
+                fallback,
+                inner_ty,
+            } => {
+                let opt_ir_ty = self.module.lower_ty(&opt.ty);
+                let opt_val = self.lower_expr(opt).expect("Option.or_else opt argument");
+                let opt_eid = match opt_ir_ty {
+                    IrType::EnumPtr(id) | IrType::EnumScalar(id) => id,
+                    _ => unreachable!("Option.or_else scrutinee is Option enum"),
+                };
+                let out_eid = match ir_ty {
+                    IrType::EnumPtr(id) | IrType::EnumScalar(id) => id,
+                    _ => unreachable!("Option.or_else return type is Option enum"),
+                };
+                let inner_ir = self.module.lower_ty(inner_ty);
+                let res_local = self.new_local(ir_ty);
+
+                let tag = self.new_local(IrType::I32);
+                self.emit(IrInst::EnumTag {
+                    dst: tag,
+                    enum_id: opt_eid,
+                    base: opt_val,
+                });
+                let some_tag = self.new_local(IrType::I32);
+                self.emit(IrInst::ConstI32 {
+                    dst: some_tag,
+                    val: OPTION_TAG_SOME as i32,
+                });
+                let is_some = self.new_local(IrType::Bool);
+                self.emit(IrInst::BinOp {
+                    dst: is_some,
+                    op: IrBinOp::Eq,
+                    operand_ty: IrType::I32,
+                    lhs: tag,
+                    rhs: some_tag,
+                });
+                let some_bb = self.new_block();
+                let none_bb = self.new_block();
+                let join_bb = self.new_block();
+                self.terminate(Terminator::Branch {
+                    cond: is_some,
+                    then_bb: some_bb,
+                    else_bb: none_bb,
+                });
+
+                self.cur_bb = some_bb;
+                let some_payloads = if inner_ir != IrType::Unit {
+                    let inner_local = self.new_local(inner_ir);
+                    self.emit(IrInst::EnumPayloadGet {
+                        dst: inner_local,
+                        base: opt_val,
+                        enum_id: opt_eid,
+                        tag: OPTION_TAG_SOME,
+                        field_idx: 0,
+                    });
+                    vec![inner_local]
+                } else {
+                    Vec::new()
+                };
+                self.emit(IrInst::EnumNew {
+                    dst: res_local,
+                    enum_id: out_eid,
+                    tag: OPTION_TAG_SOME,
+                    payloads: some_payloads,
+                });
+                self.terminate(Terminator::Jump { target: join_bb });
+
+                self.cur_bb = none_bb;
+                let fb_val = self.lower_closure_block(&fallback.body);
+                if !self.cur_block_terminated() {
+                    if let Some(v) = fb_val {
+                        self.emit(IrInst::Copy {
+                            dst: res_local,
+                            src: v,
+                        });
+                    }
+                    self.terminate(Terminator::Jump { target: join_bb });
+                }
+
+                self.cur_bb = join_bb;
+                Some(res_local)
+            }
+            TypedExprKind::ResultOrElse {
+                res,
+                fallback,
+                ok_ty,
+                ..
+            } => {
+                let res_ir_ty = self.module.lower_ty(&res.ty);
+                let res_val = self.lower_expr(res).expect("Result.or_else res argument");
+                let in_eid = match res_ir_ty {
+                    IrType::EnumPtr(id) | IrType::EnumScalar(id) => id,
+                    _ => unreachable!("Result.or_else scrutinee is Result enum"),
+                };
+                let out_eid = match ir_ty {
+                    IrType::EnumPtr(id) | IrType::EnumScalar(id) => id,
+                    _ => unreachable!("Result.or_else return type is Result enum"),
+                };
+                let in_err_ty = match &res.ty {
+                    Ty::Result(_, e) => e.as_ref(),
+                    _ => unreachable!("Result.or_else scrutinee has Result type"),
+                };
+                let ok_ir = self.module.lower_ty(ok_ty);
+                let in_err_ir = self.module.lower_ty(in_err_ty);
+                let res_local = self.new_local(ir_ty);
+
+                let tag = self.new_local(IrType::I32);
+                self.emit(IrInst::EnumTag {
+                    dst: tag,
+                    enum_id: in_eid,
+                    base: res_val,
+                });
+                let ok_tag = self.new_local(IrType::I32);
+                self.emit(IrInst::ConstI32 {
+                    dst: ok_tag,
+                    val: RESULT_TAG_OK as i32,
+                });
+                let is_ok = self.new_local(IrType::Bool);
+                self.emit(IrInst::BinOp {
+                    dst: is_ok,
+                    op: IrBinOp::Eq,
+                    operand_ty: IrType::I32,
+                    lhs: tag,
+                    rhs: ok_tag,
+                });
+                let ok_bb = self.new_block();
+                let err_bb = self.new_block();
+                let join_bb = self.new_block();
+                self.terminate(Terminator::Branch {
+                    cond: is_ok,
+                    then_bb: ok_bb,
+                    else_bb: err_bb,
+                });
+
+                self.cur_bb = ok_bb;
+                let ok_payloads = if ok_ir != IrType::Unit {
+                    let ok_local = self.new_local(ok_ir);
+                    self.emit(IrInst::EnumPayloadGet {
+                        dst: ok_local,
+                        base: res_val,
+                        enum_id: in_eid,
+                        tag: RESULT_TAG_OK,
+                        field_idx: 0,
+                    });
+                    vec![ok_local]
+                } else {
+                    Vec::new()
+                };
+                self.emit(IrInst::EnumNew {
+                    dst: res_local,
+                    enum_id: out_eid,
+                    tag: RESULT_TAG_OK,
+                    payloads: ok_payloads,
+                });
+                self.terminate(Terminator::Jump { target: join_bb });
+
+                self.cur_bb = err_bb;
+                self.push_scope();
+                if in_err_ir != IrType::Unit {
+                    let err_local = self.new_local(in_err_ir);
+                    self.emit(IrInst::EnumPayloadGet {
+                        dst: err_local,
+                        base: res_val,
+                        enum_id: in_eid,
+                        tag: RESULT_TAG_ERR,
+                        field_idx: 0,
+                    });
+                    if let Some((pname, _)) = fallback.params.first()
+                        && pname != "_"
+                    {
+                        self.bind_var(pname.clone(), err_local);
+                    }
+                }
+                let fb_val = self.lower_closure_block(&fallback.body);
+                self.pop_scope();
+                if !self.cur_block_terminated() {
+                    if let Some(v) = fb_val {
+                        self.emit(IrInst::Copy {
+                            dst: res_local,
+                            src: v,
+                        });
+                    }
+                    self.terminate(Terminator::Jump { target: join_bb });
+                }
+
+                self.cur_bb = join_bb;
+                Some(res_local)
+            }
             TypedExprKind::VecUpdate { vec, index, body } => {
                 let elem_ty = match &vec.ty {
                     Ty::Vec(t) => self.module.lower_ty(t),
@@ -22245,8 +22639,12 @@ fn expr_contains_return(expr: &TypedExpr) -> bool {
         | TypedExprKind::FromIterFromVec { vec: operand, .. }
         | TypedExprKind::OptionGetOrElse { opt: operand, .. }
         | TypedExprKind::ResultGetOrElse { res: operand, .. }
+        | TypedExprKind::OptionOrElse { opt: operand, .. }
+        | TypedExprKind::ResultOrElse { res: operand, .. }
         | TypedExprKind::OptionAndThen { opt: operand, .. }
         | TypedExprKind::ResultAndThen { res: operand, .. }
+        | TypedExprKind::OptionMap { opt: operand, .. }
+        | TypedExprKind::ResultMap { res: operand, .. }
         | TypedExprKind::ResultMapErr { res: operand, .. }
         | TypedExprKind::VecDedup { vec: operand, .. }
         | TypedExprKind::VecSortByKey { vec: operand, .. }
@@ -22610,12 +23008,28 @@ fn expr_escapes_var(expr: &TypedExpr, name: &str) -> bool {
         | TypedExprKind::ResultGetOrElse {
             res: src, fallback, ..
         }
+        | TypedExprKind::OptionOrElse {
+            opt: src, fallback, ..
+        }
+        | TypedExprKind::ResultOrElse {
+            res: src, fallback, ..
+        }
         | TypedExprKind::OptionAndThen {
             opt: src,
             f: fallback,
             ..
         }
         | TypedExprKind::ResultAndThen {
+            res: src,
+            f: fallback,
+            ..
+        }
+        | TypedExprKind::OptionMap {
+            opt: src,
+            f: fallback,
+            ..
+        }
+        | TypedExprKind::ResultMap {
             res: src,
             f: fallback,
             ..

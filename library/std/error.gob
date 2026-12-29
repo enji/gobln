@@ -13,15 +13,25 @@
 //! - `Failed::fail(err: E) -> ! with(Failed[E])` / `Failed::raise(err: E) -> ! with(Failed[E])`
 //! - `Failed::catch(|| { ... }) -> Result[T, E]` / `catch(|| { ... }) -> Result[T, E]`
 //! - `Ok(v: T) / Err(e: E)`
+//! - `Result::map[T, U, E](res: Result[T, E], f: fn(T) -> U) -> Result[U, E]`
 //! - `Result::map_err[T, E, F](res: Result[T, E], f: fn(E) -> F) -> Result[T, F]`
 //! - `Result::or_fail[T, E](res: Result[T, E]) -> T with(Failed[E])`
 //! - `Result::get_or[T, E](res: Result[T, E], default: T) -> T`
 //! - `Result::get_or_else[T, E](res: Result[T, E], fallback: fn(E) -> T) -> T`
 //! - `Result::and_then[T, U, E](res: Result[T, E], f: fn(T) -> Result[U, E]) -> Result[U, E]`
+//! - `Result::or_else[T, E, F](res: Result[T, E], fallback: fn(E) -> Result[T, F]) -> Result[T, F]`
+//! - `Result::ok[T, E](res: Result[T, E]) -> Option[T]`
+//! - `Result::err[T, E](res: Result[T, E]) -> Option[E]`
+//! - `Result::is_ok[T, E](res: Result[T, E]) -> bool`
+//! - `Result::is_err[T, E](res: Result[T, E]) -> bool`
 //! - `Option::ok_or(opt: Option[T], err: E) -> Result[T, E]`
+//! - `Option::map[T, U](opt: Option[T], f: fn(T) -> U) -> Option[U]`
 //! - `Option::get_or[T](opt: Option[T], default: T) -> T`
 //! - `Option::get_or_else[T](opt: Option[T], fallback: fn() -> T) -> T`
 //! - `Option::and_then[T, U](opt: Option[T], f: fn(T) -> Option[U]) -> Option[U]`
+//! - `Option::or_else[T](opt: Option[T], fallback: fn() -> Option[T]) -> Option[T]`
+//! - `Option::is_some[T](opt: Option[T]) -> bool`
+//! - `Option::is_none[T](opt: Option[T]) -> bool`
 //! - `expr?` (postfix propagate for `Result[T, E]` -> `T with(Failed[E])`)
 //! - `context(message: String, || { ... }) -> T with(Failed[Error])`
 
@@ -92,6 +102,96 @@ builtin fn get_or_else[C, F, T](x: C, fallback: F) -> T;
 /// assert_eq(chained, 15);
 /// ```
 builtin fn and_then[C, F, R](x: C, f: F) -> R;
+
+/// Transforms the `Err` payload of `Result[T, E]`, leaving `Ok(v)` unchanged.
+///
+/// # Notes
+/// Runs `f` lazily only on `Err(e)`. Dispatches to `Result::map_err`.
+///
+/// # Examples
+/// ```gobln
+/// let r: Result[i64, String] = Err("bad");
+/// assert_eq(r.map_err(|e| "err: {e}"), Err("err: bad"));
+/// ```
+builtin fn map_err[T, E, F](res: Result[T, E], f: fn(E) -> F) -> Result[T, F];
+
+/// Returns `x` if `Some` / `Ok`, or lazily calls `fallback` on `None` / `Err(e)`.
+///
+/// # Notes
+/// Dispatches statically to `Option::or_else(opt, || ...)` or `Result::or_else(res, |e| ...)`.
+///
+/// # Examples
+/// ```gobln
+/// let none_i: Option[i64] = None;
+/// assert_eq(none_i.or_else(|| Some(42)), Some(42));
+/// let err_i: Result[i64, String] = Err("bad");
+/// assert_eq(err_i.or_else(|_e| Ok(7)), Ok(7));
+/// ```
+builtin fn or_else[C, F, R](x: C, fallback: F) -> R;
+
+/// Converts `Result[T, E]` to `Option[T]`, discarding any `Err` payload.
+///
+/// # Examples
+/// ```gobln
+/// let ok_r: Result[i64, String] = Ok(42);
+/// let err_r: Result[i64, String] = Err("bad");
+/// assert_eq(ok_r.ok(), Some(42));
+/// assert_eq(err_r.ok(), None);
+/// ```
+builtin fn ok[T, E](res: Result[T, E]) -> Option[T];
+
+/// Converts `Result[T, E]` to `Option[E]`, discarding any `Ok` payload.
+///
+/// # Examples
+/// ```gobln
+/// let ok_r: Result[i64, String] = Ok(42);
+/// let err_r: Result[i64, String] = Err("bad");
+/// assert_eq(ok_r.err(), None);
+/// assert_eq(err_r.err(), Some("bad"));
+/// ```
+builtin fn err[T, E](res: Result[T, E]) -> Option[E];
+
+/// Returns `true` if `opt` is `Some(_)`.
+///
+/// # Examples
+/// ```gobln
+/// let none_i: Option[i64] = None;
+/// assert(Some(1).is_some());
+/// assert(!none_i.is_some());
+/// ```
+builtin fn is_some[T](opt: Option[T]) -> bool;
+
+/// Returns `true` if `opt` is `None`.
+///
+/// # Examples
+/// ```gobln
+/// let none_i: Option[i64] = None;
+/// assert(none_i.is_none());
+/// assert(!Some(1).is_none());
+/// ```
+builtin fn is_none[T](opt: Option[T]) -> bool;
+
+/// Returns `true` if `res` is `Ok(_)`.
+///
+/// # Examples
+/// ```gobln
+/// let ok_r: Result[i64, String] = Ok(1);
+/// let err_r: Result[i64, String] = Err("bad");
+/// assert(ok_r.is_ok());
+/// assert(!err_r.is_ok());
+/// ```
+builtin fn is_ok[T, E](res: Result[T, E]) -> bool;
+
+/// Returns `true` if `res` is `Err(_)`.
+///
+/// # Examples
+/// ```gobln
+/// let ok_r: Result[i64, String] = Ok(1);
+/// let err_r: Result[i64, String] = Err("bad");
+/// assert(err_r.is_err());
+/// assert(!ok_r.is_err());
+/// ```
+builtin fn is_err[T, E](res: Result[T, E]) -> bool;
 
 /// Constructs an `Error` with the given `ErrorKind` and message.
 builtin fn new(kind: ErrorKind, message: String) -> Error;

@@ -824,6 +824,42 @@ impl<'a> TypeChecker<'a> {
                 self.zonk_expr(res, reported);
                 self.zonk_lambda(f, reported);
             }
+            TypedExprKind::OptionMap { opt, f, out_ty } => {
+                self.zonk_ty(out_ty, reported);
+                self.zonk_expr(opt, reported);
+                self.zonk_lambda(f, reported);
+            }
+            TypedExprKind::ResultMap {
+                res,
+                f,
+                out_ok_ty,
+                err_ty,
+            } => {
+                self.zonk_ty(out_ok_ty, reported);
+                self.zonk_ty(err_ty, reported);
+                self.zonk_expr(res, reported);
+                self.zonk_lambda(f, reported);
+            }
+            TypedExprKind::OptionOrElse {
+                opt,
+                fallback,
+                inner_ty,
+            } => {
+                self.zonk_ty(inner_ty, reported);
+                self.zonk_expr(opt, reported);
+                self.zonk_lambda(fallback, reported);
+            }
+            TypedExprKind::ResultOrElse {
+                res,
+                fallback,
+                ok_ty,
+                out_err_ty,
+            } => {
+                self.zonk_ty(ok_ty, reported);
+                self.zonk_ty(out_err_ty, reported);
+                self.zonk_expr(res, reported);
+                self.zonk_lambda(fallback, reported);
+            }
             TypedExprKind::VecUpdate { vec, index, body } => {
                 self.zonk_expr(vec, reported);
                 self.zonk_expr(index, reported);
