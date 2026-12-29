@@ -413,10 +413,52 @@ mod tests {
                     }],
                     effects: gobln_ir::FnEffectFlags::empty(),
                 },
+                IrFunction {
+                    id: FuncId(2),
+                    name: "gob_dispatch".to_string(),
+                    params: vec![
+                        (LocalId(0), IrType::VecPtr, Ownership::Owned),
+                        (LocalId(1), IrType::VecPtr, Ownership::Owned),
+                    ],
+                    ret_type: IrType::VecPtr,
+                    locals: vec![IrType::VecPtr, IrType::VecPtr],
+                    blocks: vec![BasicBlock {
+                        id: BlockId(0),
+                        insts: vec![],
+                        inst_locs: vec![],
+                        term: Terminator::Return {
+                            value: Some(LocalId(0)),
+                        },
+                    }],
+                    effects: gobln_ir::FnEffectFlags::empty(),
+                },
+                IrFunction {
+                    id: FuncId(3),
+                    name: "gob_on_rpc".to_string(),
+                    params: vec![
+                        (LocalId(0), IrType::I32, Ownership::Owned),
+                        (LocalId(1), IrType::I32, Ownership::Owned),
+                        (LocalId(2), IrType::VecPtr, Ownership::Owned),
+                        (LocalId(3), IrType::VecPtr, Ownership::Owned),
+                    ],
+                    ret_type: IrType::VecPtr,
+                    locals: vec![IrType::I32, IrType::I32, IrType::VecPtr, IrType::VecPtr],
+                    blocks: vec![BasicBlock {
+                        id: BlockId(0),
+                        insts: vec![],
+                        inst_locs: vec![],
+                        term: Terminator::Return {
+                            value: Some(LocalId(2)),
+                        },
+                    }],
+                    effects: gobln_ir::FnEffectFlags::empty(),
+                },
             ],
             entry_func: None,
             exports: vec![
                 ("gob_mount".to_string(), FuncId(0)),
+                ("gob_dispatch".to_string(), FuncId(2)),
+                ("gob_on_rpc".to_string(), FuncId(3)),
                 ("ping".to_string(), FuncId(1)),
             ],
             tests: vec![],
@@ -438,17 +480,51 @@ mod tests {
                 }
             }
         }
-        for required in ["gob_mount", "ping", "gob_alloc", "gob_free", "memory"] {
+        for required in [
+            "gob_mount",
+            "gob_dispatch",
+            "gob_on_rpc",
+            "ping",
+            "gob_alloc",
+            "gob_free",
+            "memory",
+        ] {
             assert!(
                 export_names.iter().any(|n| n == required),
                 "missing export `{required}` in {export_names:?}"
             );
         }
 
-        // Vec[u8] export is wrapped to () -> i64.
+        // Vec[u8] exports expand params to (ptr, len) and return packed i64.
         assert_eq!(
             export_func_signature(&wasm, "gob_mount"),
             (vec![], vec![wasmparser::ValType::I64])
+        );
+        assert_eq!(
+            export_func_signature(&wasm, "gob_dispatch"),
+            (
+                vec![
+                    wasmparser::ValType::I32,
+                    wasmparser::ValType::I32,
+                    wasmparser::ValType::I32,
+                    wasmparser::ValType::I32,
+                ],
+                vec![wasmparser::ValType::I64],
+            )
+        );
+        assert_eq!(
+            export_func_signature(&wasm, "gob_on_rpc"),
+            (
+                vec![
+                    wasmparser::ValType::I32,
+                    wasmparser::ValType::I32,
+                    wasmparser::ValType::I32,
+                    wasmparser::ValType::I32,
+                    wasmparser::ValType::I32,
+                    wasmparser::ValType::I32,
+                ],
+                vec![wasmparser::ValType::I64],
+            )
         );
         // Scalar export remains (i32) -> i32.
         assert_eq!(

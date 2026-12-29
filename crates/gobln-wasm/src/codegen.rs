@@ -2735,14 +2735,28 @@ impl<'a> WasmEmitter<'a> {
                 .iter()
                 .map(|(_, exp_fid)| {
                     let ir_fn = &self.ir.functions[exp_fid.0 as usize];
-                    if ir_fn.ret_type == IrType::VecPtr {
-                        let params: Vec<ValType> = ir_fn
-                            .params
-                            .iter()
-                            .filter_map(|(_, ty, _)| ir_to_wasm_ty(*ty))
-                            .collect();
+                    let has_vec_param = ir_fn
+                        .params
+                        .iter()
+                        .any(|(_, ty, _)| *ty == IrType::VecPtr);
+                    let is_vec_ret = ir_fn.ret_type == IrType::VecPtr;
+                    if is_vec_ret || has_vec_param {
+                        let mut params: Vec<ValType> = Vec::new();
+                        for &(_, ty, _) in &ir_fn.params {
+                            if ty == IrType::VecPtr {
+                                params.push(ValType::I32);
+                                params.push(ValType::I32);
+                            } else if let Some(wt) = ir_to_wasm_ty(ty) {
+                                params.push(wt);
+                            }
+                        }
+                        let results: Vec<ValType> = if is_vec_ret {
+                            vec![ValType::I64]
+                        } else {
+                            ir_to_wasm_ty(ir_fn.ret_type).into_iter().collect()
+                        };
                         let ty_idx = next_ty_idx;
-                        types.ty().function(params, [ValType::I64]);
+                        types.ty().function(params, results);
                         next_ty_idx += 1;
                         ty_idx
                     } else {
@@ -11004,55 +11018,225 @@ impl<'a> WasmEmitter<'a> {
     /// Emits a thin Reactor export shim guaranteeing uniform borrowed-`String`-arg semantics:
     /// for every `StringPtr` param whose wrapper ownership is `Owned`, retains (`rc += 1` when
     /// `ptr != 0 && rc >= 0`) before calling the wrapper so the host always drops `arg` in `finally`.
+    /// For every `VecPtr` (`Vec[u8]`) param, expands the exported ABI to `(ptr: i32, len: i32)`,
+    /// copies into a fresh `GobVec` (`elem_size = 1`, `meta = 0`), sets `rc = 2` if `Owned` (or `1`
+    /// if borrowed), and calls `RT_RC_DEC(vec_ptr, 1)` immediately after the call returns.
     /// When the exported function returns `VecPtr` (`Vec[u8]`), copies its payload into a fresh
     /// contiguous byte buffer via `RT_ALLOC(len)`, decrements the returned vector RC, and returns
     /// packed `i64` `((out_ptr as u64) << 32) | (len as u64)` (or `0` when null/empty).
     fn emit_reactor_export_shim(&self, wrapper_fid: FuncId) -> Function {
         let ir_fn = &self.ir.functions[wrapper_fid.0 as usize];
-        let param_count = ir_fn
+        let is_vec_ret = ir_fn.ret_type == IrType::VecPtr;
+        let vec_param_count = ir_fn
             .params
             .iter()
-            .filter(|(_, ty, _)| ir_to_wasm_ty(*ty).is_some())
+            .filter(|(_, ty, _)| *ty == IrType::VecPtr)
             .count() as u32;
-        let is_vec_ret = ir_fn.ret_type == IrType::VecPtr;
-        let mut f = if is_vec_ret {
-            Function::new([(6, ValType::I32)])
-        } else {
-            Function::new([])
-        };
-        let mut param_idx = 0u32;
-        for &(_, ty, own) in &ir_fn.params {
-            if ir_to_wasm_ty(ty).is_none() {
-                continue;
+        if !is_vec_ret && vec_param_count == 0 {
+            let mut f = Function::new([]);
+            let mut param_idx = 0u32;
+            for &(_, ty, own) in &ir_fn.params {
+                if ir_to_wasm_ty(ty).is_none() {
+                    continue;
+                }
+                if ty == IrType::StringPtr && own == Ownership::Owned {
+                    self.emit_rc_inc_i32_local(&mut f, param_idx);
+                }
+                param_idx += 1;
             }
-            if ty == IrType::StringPtr && own == Ownership::Owned {
-                self.emit_rc_inc_i32_local(&mut f, param_idx);
+            let mut arg_idx = 0u32;
+            for &(_, ty, _) in &ir_fn.params {
+                if ir_to_wasm_ty(ty).is_none() {
+                    continue;
+                }
+                f.instruction(&Instruction::LocalGet(arg_idx));
+                arg_idx += 1;
             }
-            param_idx += 1;
-        }
-        let mut arg_idx = 0u32;
-        for &(_, ty, _) in &ir_fn.params {
-            if ir_to_wasm_ty(ty).is_none() {
-                continue;
-            }
-            f.instruction(&Instruction::LocalGet(arg_idx));
-            arg_idx += 1;
-        }
-        f.instruction(&Instruction::Call(self.user_fn(wrapper_fid)));
-        if !is_vec_ret {
+            f.instruction(&Instruction::Call(self.user_fn(wrapper_fid)));
             f.instruction(&Instruction::End);
             return f;
         }
 
-        // GobVec header layout (24B): [rc(+0), len(+4), cap(+8), elem_size(+12), data_ptr(+16)]
-        let vec_ptr = param_count;
-        let len = param_count + 1;
-        let data_ptr = param_count + 2;
-        let out_ptr = param_count + 3;
-        let elem_sz = param_count + 4;
-        let idx = param_count + 5;
+        enum ShimArg {
+            Scalar {
+                wasm_idx: u32,
+                ty: IrType,
+                own: Ownership,
+            },
+            Vec {
+                ptr_idx: u32,
+                len_idx: u32,
+                vec_local: u32,
+                own: Ownership,
+            },
+        }
 
-        f.instruction(&Instruction::LocalSet(vec_ptr));
+        let mut wasm_param_count = 0u32;
+        for &(_, ty, _) in &ir_fn.params {
+            if ty == IrType::VecPtr {
+                wasm_param_count += 2;
+            } else if ir_to_wasm_ty(ty).is_some() {
+                wasm_param_count += 1;
+            }
+        }
+
+        let mut next_local = wasm_param_count;
+        let mut next_param = 0u32;
+        let mut shim_args = Vec::with_capacity(ir_fn.params.len());
+        let mut input_vec_locals = Vec::with_capacity(vec_param_count as usize);
+        for &(_, ty, own) in &ir_fn.params {
+            if ty == IrType::VecPtr {
+                let ptr_idx = next_param;
+                let len_idx = next_param + 1;
+                next_param += 2;
+                let vec_local = next_local;
+                next_local += 1;
+                input_vec_locals.push(vec_local);
+                shim_args.push(ShimArg::Vec {
+                    ptr_idx,
+                    len_idx,
+                    vec_local,
+                    own,
+                });
+            } else if ir_to_wasm_ty(ty).is_some() {
+                let wasm_idx = next_param;
+                next_param += 1;
+                shim_args.push(ShimArg::Scalar { wasm_idx, ty, own });
+            }
+        }
+
+        let mut i32_locals = vec_param_count;
+        let data_tmp = if vec_param_count > 0 {
+            let l = next_local;
+            next_local += 1;
+            i32_locals += 1;
+            Some(l)
+        } else {
+            None
+        };
+
+        let (ret_vec_locals, scalar_ret_local, extra_scalar_decl) = if is_vec_ret {
+            let base = next_local;
+            i32_locals += 6;
+            (Some(base), None, None)
+        } else if let Some(ret_wt) = ir_to_wasm_ty(ir_fn.ret_type) {
+            (None, Some(next_local), Some(ret_wt))
+        } else {
+            (None, None, None)
+        };
+
+        let mut local_decls: Vec<(u32, ValType)> = Vec::new();
+        if i32_locals > 0 {
+            local_decls.push((i32_locals, ValType::I32));
+        }
+        if let Some(wt) = extra_scalar_decl {
+            local_decls.push((1, wt));
+        }
+        let mut f = Function::new(local_decls);
+
+        // 1. Retain Owned StringPtr params and construct GobVec inputs for Vec[u8] params.
+        for arg in &shim_args {
+            match *arg {
+                ShimArg::Scalar { wasm_idx, ty, own } => {
+                    if ty == IrType::StringPtr && own == Ownership::Owned {
+                        self.emit_rc_inc_i32_local(&mut f, wasm_idx);
+                    }
+                }
+                ShimArg::Vec {
+                    ptr_idx,
+                    len_idx,
+                    vec_local,
+                    own,
+                } => {
+                    let dt = data_tmp.expect("data_tmp allocated when vec_param_count > 0");
+                    let init_rc = if own == Ownership::Owned { 2 } else { 1 };
+                    // GobVec header layout (24B): [rc(+0), len(+4), cap(+8), elem_size(+12), data_ptr(+16), meta(+20)]
+                    f.instruction(&Instruction::I32Const(24));
+                    f.instruction(&Instruction::Call(self.rt(RT_ALLOC)));
+                    f.instruction(&Instruction::LocalTee(vec_local));
+                    f.instruction(&Instruction::I32Const(init_rc));
+                    f.instruction(&Instruction::I32Store(ma(0, 2)));
+
+                    f.instruction(&Instruction::LocalGet(vec_local));
+                    f.instruction(&Instruction::LocalGet(len_idx));
+                    f.instruction(&Instruction::I32Store(ma(4, 2)));
+
+                    f.instruction(&Instruction::LocalGet(vec_local));
+                    f.instruction(&Instruction::LocalGet(len_idx));
+                    f.instruction(&Instruction::I32Store(ma(8, 2)));
+
+                    f.instruction(&Instruction::LocalGet(vec_local));
+                    f.instruction(&Instruction::I32Const(1));
+                    f.instruction(&Instruction::I32Store(ma(12, 2)));
+
+                    f.instruction(&Instruction::LocalGet(vec_local));
+                    f.instruction(&Instruction::I32Const(0));
+                    f.instruction(&Instruction::I32Store(ma(20, 2)));
+
+                    f.instruction(&Instruction::LocalGet(len_idx));
+                    f.instruction(&Instruction::I32Eqz);
+                    f.instruction(&Instruction::If(BlockType::Empty));
+                    f.instruction(&Instruction::LocalGet(vec_local));
+                    f.instruction(&Instruction::I32Const(0));
+                    f.instruction(&Instruction::I32Store(ma(16, 2)));
+                    f.instruction(&Instruction::Else);
+                    f.instruction(&Instruction::LocalGet(len_idx));
+                    f.instruction(&Instruction::Call(self.rt(RT_ALLOC)));
+                    f.instruction(&Instruction::LocalTee(dt));
+                    f.instruction(&Instruction::LocalGet(ptr_idx));
+                    f.instruction(&Instruction::LocalGet(len_idx));
+                    f.instruction(&Instruction::Call(self.rt(RT_MEMCPY)));
+                    f.instruction(&Instruction::LocalGet(vec_local));
+                    f.instruction(&Instruction::LocalGet(dt));
+                    f.instruction(&Instruction::I32Store(ma(16, 2)));
+                    f.instruction(&Instruction::End);
+                }
+            }
+        }
+
+        // 2. Forward scalar and constructed GobVec args to the internal wrapper function.
+        for arg in &shim_args {
+            match *arg {
+                ShimArg::Scalar { wasm_idx, .. } => {
+                    f.instruction(&Instruction::LocalGet(wasm_idx));
+                }
+                ShimArg::Vec { vec_local, .. } => {
+                    f.instruction(&Instruction::LocalGet(vec_local));
+                }
+            }
+        }
+        f.instruction(&Instruction::Call(self.user_fn(wrapper_fid)));
+
+        // 3. Save return value (if any) before dropping constructed input GobVecs.
+        if let Some(base) = ret_vec_locals {
+            f.instruction(&Instruction::LocalSet(base));
+        } else if let Some(ret_local) = scalar_ret_local {
+            f.instruction(&Instruction::LocalSet(ret_local));
+        }
+
+        // 4. Drop wrapper's reference to each constructed input GobVec (kind=1: WithDataAt16).
+        for vec_local in input_vec_locals {
+            f.instruction(&Instruction::LocalGet(vec_local));
+            f.instruction(&Instruction::I32Const(1));
+            f.instruction(&Instruction::Call(self.rt(RT_RC_DEC)));
+        }
+
+        // 5. Return scalar/unit directly, or pack Vec[u8] return value as (out_ptr << 32) | len.
+        let Some(base) = ret_vec_locals else {
+            if let Some(ret_local) = scalar_ret_local {
+                f.instruction(&Instruction::LocalGet(ret_local));
+            }
+            f.instruction(&Instruction::End);
+            return f;
+        };
+
+        let vec_ptr = base;
+        let len = base + 1;
+        let data_ptr = base + 2;
+        let out_ptr = base + 3;
+        let elem_sz = base + 4;
+        let idx = base + 5;
+
         f.instruction(&Instruction::LocalGet(vec_ptr));
         f.instruction(&Instruction::I32Eqz);
         f.instruction(&Instruction::If(BlockType::Result(ValType::I64)));

@@ -636,3 +636,80 @@ fn ping(x: i32) -> i32 { x + 1 }
 
     let _ = fs::remove_dir_all(&proj);
 }
+
+#[test]
+fn gob_build_web_fullstack_reactor_tea_vec_u8_abi_signatures() {
+    let proj = temp_project("reactor_tea_abi");
+    fs::write(
+        proj.join("gob.toml"),
+        "[package]\nname = \"reactor_tea_app\"\nversion = \"0.1.0\"\nkind = \"web-fullstack\"\n",
+    )
+    .expect("write gob.toml");
+    fs::write(
+        proj.join("src/client/app.gob"),
+        r#"
+fn gob_mount() -> Vec[u8] {
+  [0x92u8, 0x00u8, 0x90u8]
+}
+
+fn gob_dispatch(state: Vec[u8], ev: Vec[u8]) -> Vec[u8] {
+  let _ = ev;
+  state
+}
+
+fn gob_on_rpc(req_id: i32, status: i32, state: Vec[u8], body: Vec[u8]) -> Vec[u8] {
+  let _ = req_id;
+  let _ = status;
+  let _ = body;
+  state
+}
+"#,
+    )
+    .expect("write reactor tea app.gob");
+
+    let gob = env!("CARGO_BIN_EXE_gob");
+    let out = Command::new(gob)
+        .args(["build"])
+        .current_dir(&proj)
+        .output()
+        .expect("run gob build");
+    assert!(
+        out.status.success(),
+        "gob build failed:\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let wasm = fs::read(proj.join("target/web/client.wasm")).expect("read client.wasm");
+    assert!(wasm.starts_with(b"\0asm"), "invalid wasm header");
+    let exports = parse_wasm_export_names(&wasm);
+    for expected in [
+        "gob_mount",
+        "gob_dispatch",
+        "gob_on_rpc",
+        "gob_alloc",
+        "gob_free",
+        "memory",
+    ] {
+        assert!(
+            exports.iter().any(|name| name == expected),
+            "missing Wasm export `{expected}` in {exports:?}"
+        );
+    }
+
+    // Wasm valtype bytes: 0x7f = i32, 0x7e = i64.
+    assert_eq!(
+        parse_wasm_export_signature(&wasm, "gob_mount"),
+        (vec![], vec![0x7e])
+    );
+    assert_eq!(
+        parse_wasm_export_signature(&wasm, "gob_dispatch"),
+        (vec![0x7f, 0x7f, 0x7f, 0x7f], vec![0x7e])
+    );
+    assert_eq!(
+        parse_wasm_export_signature(&wasm, "gob_on_rpc"),
+        (vec![0x7f, 0x7f, 0x7f, 0x7f, 0x7f, 0x7f], vec![0x7e])
+    );
+
+    let _ = fs::remove_dir_all(&proj);
+}

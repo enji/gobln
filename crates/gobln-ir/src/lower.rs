@@ -121,9 +121,9 @@ pub fn lower_program_for_reactor(
         };
         let f = &program.functions[fn_pos];
         for (pname, pty) in &f.params {
-            if !is_abi_ty(pty) {
+            if !is_abi_ty(pty) && !is_vec_u8(pty) {
                 errors.push(format!(
-          "cannot export `{name}`: parameter `{pname}` has non-ABI type `{}` (allowed: scalars, `String`, `()`)",
+          "cannot export `{name}`: parameter `{pname}` of type `{}` is not ABI-representable (allowed: scalars, `String`, `Vec[u8]`, `()`)",
           pty.display(&program.structs, &program.enums)
         ));
             }
