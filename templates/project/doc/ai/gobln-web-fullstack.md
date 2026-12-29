@@ -29,7 +29,7 @@ dist_dir = "target/web"
 ## 2. Directory Layout & Build Split
 
 - **`src/client/app.gob` -> `<dist_dir>/client.wasm`**
-  - Emits standalone Wasm if `main` is present, or a reactor module otherwise.
+  - Emits standalone Wasm if `fn main()` is present; without `fn main()`, reactor mode auto-exports any defined `gob_mount`, `gob_dispatch`, and `gob_on_rpc` alongside `gob_alloc(size, 1)`, `gob_free(ptr, size, 1)`, and `memory`.
   - Build rejects server-only effects (`Fs`, `Db`, `Shell`, `Io`, `Sys`) in client imports or `with(...)` clauses.
 - **`src/server/*.gob` -> `<dist_dir>/__rpc_dispatch.gob` -> `<dist_dir>/rpc_server`**
   - Compiled as a Native LLVM (`-O2`) binary.
@@ -70,44 +70,59 @@ fn increment(n: i64) -> i64 {
 - Request frame payload: `[route, args]` (`route` = `"<mod>/<fn>"`, `args` = validated MessagePack argument array).
 - Worker exits cleanly on `stdin` EOF; on frame or process failure the host resets the worker and auto-restarts it on the next request.
 
-## 5. UI Layer (`web::dom`, `web::tea`) & Bootstrap Assets
+## 5. UI Layer (`web::dom`, `web::tea`) & Pure-TEA Host ABI (`APP_JS`)
 
 - **`web::dom`** (pure, XSS-safe HTML rendering):
-  - Tags: `main`, `div`, `section`, `header`, `footer`, `h1`, `h2`, `h3`, `p`, `span`, `ul`, `li`, `button`, `a`, `text`, `empty`.
-  - Attributes: `attr(name, value)`, `class(v)`, `id(v)`, `disabled(enabled)`.
-  - Dynamic comment-anchored slots:
-    - `when(slot_id, cond, || node)` / `switch_branch(slot_id, branch_key, || node)` -> `<!--when:<slot>:<branch>-->...<!--/when:<slot>-->`.
-    - `each_keyed(slot_id, items, key_of, render)` -> `<!--each:<slot>-->` with `<!--key:<k>-->...<!--/key:<k>-->` entries (paired with LIS diffing via `gobln-rt-web`'s `plan_keyed_diff`: `Keep`, `Insert`, `Move`, `Remove`).
+  - Tags: `main`, `div`, `section`, `header`, `footer`, `h1`, `h2`, `h3`, `p`, `span`, `ul`, `li`, `button`, `a`, `text`, `empty`; attrs: `attr`, `class`, `id`, `disabled`.
+  - Anchors: `when` / `switch_branch` (`<!--when:<slot>:<branch>-->...<!--/when:<slot>-->`) and `each_keyed` (`<!--each:<slot>-->` with `<!--key:<k>-->...<!--/key:<k>-->`, paired with LIS `plan_keyed_diff`: `Keep`, `Insert`, `Move`, `Remove`).
   - `render_html(node)` escapes text and attribute values.
-- **`web::tea`**:
-  - `effect Tea { fn dispatch(msg: String); }` and dirty-tracking `Cell[T]` (`cell`, `get`, `set`, `is_dirty`, `clear_dirty`, `map`).
-- **Generated `<dist_dir>/index.html` and `<dist_dir>/app.js`**:
-  - ES module loading `WebAssembly.instantiateStreaming(fetch("/client.wasm"), imports)`.
-  - Host imports under `env`: `rpc_call`, `dom_replace_anchor`, `console_error`.
-  - Click delegation on `#app` forwards `[data-gob-click]` values to `gob_dispatch`; expects exports `memory`, `gob_alloc`, `gob_free`, `gob_mount`, `gob_dispatch`, and `gob_on_rpc`.
+- **`web::tea`**: `effect Tea { fn dispatch(msg: String); }` and `Cell[T]` (`cell`, `get`, `set`, `is_dirty`, `clear_dirty`, `map`).
+- **Bootstrap (`<dist_dir>/index.html`, `<dist_dir>/app.js`):**
+  - Loads `WebAssembly.instantiateStreaming(fetch("/client.wasm"), imports)` and delegates `#app` clicks on `[data-gob-click]` to `gob_dispatch`.
+  - `imports.env` hooks: `dom_mount(ptr, len)`, `dom_set_text(slotPtr, slotLen, textPtr, textLen)` (`[data-gob-slot]`, `textContent`), `dom_replace_anchor`, `rpc_call`, `console_error`.
+  - Allocator ABI: `gob_alloc(size, 1)` and `gob_free(ptr, size, 1)` (byte alignment `1`).
+  - Host state & command dispatcher: `stateBytes` (`Uint8Array | null`) holds opaque serialized TEA state across calls; `applyResult(nextState, cmds)` / `runTeaResult([nextState, cmds])` dispatch commands via `dispatchCmd`:
+
+| Tag | Command            | Shape                           | Host Action                                    |
+| :-- | :----------------- | :------------------------------ | :--------------------------------------------- |
+| `0` | `DomMount`         | `[0, html]`                     | `root.innerHTML = html; indexComments(root);`  |
+| `1` | `DomSetText`       | `[1, slot, text]`               | Updates `[data-gob-slot]` `textContent = text` |
+| `2` | `DomReplaceAnchor` | `[2, slot, branch, html]`       | Replaces `<!--when:<slot>:<branch>-->` slot    |
+| `3` | `RpcCall`          | `[3, req_id, path, body_bytes]` | `POST` MessagePack -> invokes `gob_on_rpc`     |
+| `4` | `ConsoleError`     | `[4, message]`                  | `console.error(message)`                       |
 
 ```gobln
-// src/client/app.gob
-use web::dom::{main, h1, p, button, text, class, id, when, render_html};
-use web::tea::{cell, get, set};
-
-fn render_counter(count: i64, loading: bool) -> String {
-  let tree = main(
-    [id("app"), class("counter")],
-    [
-      h1([], [text("Gobln Counter")]),
-      p([class("count")], [text("Count: {count}")]),
-      when("loading", loading, || p([class("loading")], [text("Updating...")])),
-      button([], [text("+1")]),
-    ],
-  );
-  render_html(tree)
+// Pure TEA skeleton (src/client/app.gob)
+type Model = (count: i64, loading: bool);
+enum Msg { Inc }
+enum Cmd {
+  DomMount(String),
+  DomSetText(String, String),
+  DomReplaceAnchor(String, String, String),
+  RpcCall(i64, String, Vec[u8]),
+  ConsoleError(String),
 }
 
-fn main() {
-  let c0 = cell(0);
-  let c1 = set(c0, get(c0) + 1);
-  let _html = render_counter(get(c1), false);
+fn init() -> (Model, Vec[Cmd]) {
+  let m = Model(count: 0, loading: false);
+  let cmds: Vec[Cmd] = [Cmd::DomMount(view(m))];
+  (m, cmds)
+}
+
+fn update(msg: Msg, model: Model) -> (Model, Vec[Cmd]) {
+  match msg {
+    Msg::Inc -> if model.loading {
+      let empty: Vec[Cmd] = vec::new[Cmd]();
+      (model, empty)
+    } else {
+      let next = Model(count: model.count, loading: true);
+      let cmds: Vec[Cmd] = [
+        Cmd::DomReplaceAnchor("loading", "true", _loading_html()),
+        Cmd::RpcCall(1, "/_rpc/counter/increment", _encode_i64_arg(model.count)),
+      ];
+      (next, cmds)
+    },
+  }
 }
 ```
 
