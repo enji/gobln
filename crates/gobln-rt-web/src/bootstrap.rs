@@ -381,12 +381,7 @@ async function boot() {
   consumePackedResult(exports.gob_mount());
   indexComments(root);
 
-  root.addEventListener("click", (event) => {
-    const target = event.target instanceof Element ? event.target.closest("[data-gob-click]") : null;
-    if (!target || !root.contains(target)) {
-      return;
-    }
-    const msg = target.getAttribute("data-gob-click") || "";
+  function dispatchEvent(msg) {
     const bytes = encoder.encode(msg);
     const ptr = bytes.length > 0 ? exports.gob_alloc(bytes.length, 1) : 0;
     const useState = exports.gob_dispatch.length >= 4 && stateBytes !== null && stateBytes.length > 0;
@@ -413,6 +408,46 @@ async function boot() {
       }
     }
     consumePackedResult(packed);
+  }
+
+  root.addEventListener("click", (event) => {
+    const target = event.target instanceof Element ? event.target.closest("[data-gob-click]") : null;
+    if (!target || !root.contains(target)) {
+      return;
+    }
+    const msg = target.getAttribute("data-gob-click") || "";
+    dispatchEvent(msg);
+  });
+
+  root.addEventListener("input", (e) => {
+    const el = e.target instanceof Element ? e.target.closest("[data-gob-input]") : null;
+    if (!el || !root.contains(el)) {
+      return;
+    }
+    const prefix = el.getAttribute("data-gob-input") || "";
+    if (!prefix) {
+      return;
+    }
+    const value = "value" in el ? String(el.value) : "";
+    dispatchEvent(`${prefix}:${value}`);
+  });
+
+  root.addEventListener("keydown", (e) => {
+    const el = e.target instanceof Element ? e.target.closest("[data-gob-keydown]") : null;
+    if (!el || !root.contains(el)) {
+      return;
+    }
+    if (e.isComposing) {
+      return;
+    }
+    if (e.key === "Enter") {
+      e.preventDefault();
+      const action = el.getAttribute("data-gob-keydown") || "";
+      if (!action) {
+        return;
+      }
+      dispatchEvent(action);
+    }
   });
 }
 
@@ -516,6 +551,21 @@ mod tests {
             "data-gob-click",
             "SHOW_COMMENT",
             "instantiateStreaming",
+        ] {
+            assert!(APP_JS.contains(hook), "APP_JS missing hook `{hook}`");
+        }
+    }
+
+    #[test]
+    fn app_js_contains_input_and_keydown_delegation() {
+        for hook in [
+            "data-gob-click",
+            "data-gob-input",
+            "addEventListener(\"input\"",
+            "data-gob-keydown",
+            "addEventListener(\"keydown\"",
+            "e.isComposing",
+            "e.key === \"Enter\"",
         ] {
             assert!(APP_JS.contains(hook), "APP_JS missing hook `{hook}`");
         }

@@ -103,6 +103,22 @@ fn button(attrs: Vec[Attr], children: Vec[Node]) -> Node {
   Node::Element(tag: "button", attrs: attrs, children: children)
 }
 
+/// Creates a void `<input>` element node (rendered without a closing tag).
+fn input(attrs: Vec[Attr]) -> Node {
+  let empty_children: Vec[Node] = vec::new[Node]();
+  Node::Element(tag: "input", attrs: attrs, children: empty_children)
+}
+
+/// Creates a `<form>` element node.
+fn form(attrs: Vec[Attr], children: Vec[Node]) -> Node {
+  Node::Element(tag: "form", attrs: attrs, children: children)
+}
+
+/// Creates a `<label>` element node.
+fn label(attrs: Vec[Attr], children: Vec[Node]) -> Node {
+  Node::Element(tag: "label", attrs: attrs, children: children)
+}
+
 /// Creates an `<a>` element node.
 fn a(attrs: Vec[Attr], children: Vec[Node]) -> Node {
   Node::Element(tag: "a", attrs: attrs, children: children)
@@ -226,8 +242,12 @@ fn _render_into(acc: String, node: Node) -> String {
       let opened = attrs
         .fold(acc.push_char('<').append(tag), |buf, item| _render_attr(buf, item))
         .push_char('>');
-      let body = children.fold(opened, |buf, child| _render_into(buf, child));
-      body.append("</").append(tag).push_char('>')
+      if tag == "input" {
+        opened
+      } else {
+        let body = children.fold(opened, |buf, child| _render_into(buf, child));
+        body.append("</").append(tag).push_char('>')
+      }
     },
   }
 }
