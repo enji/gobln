@@ -94,7 +94,7 @@ async function boot() {
         })
           .then(async (resp) => {
             const buf = new Uint8Array(await resp.arrayBuffer());
-            const outPtr = buf.length > 0 ? exports.gob_alloc(buf.length) : 0;
+            const outPtr = buf.length > 0 ? exports.gob_alloc(buf.length, 1) : 0;
             try {
               if (buf.length > 0) {
                 new Uint8Array(exports.memory.buffer, outPtr, buf.length).set(buf);
@@ -102,7 +102,7 @@ async function boot() {
               exports.gob_on_rpc(reqId, resp.status, outPtr, buf.length);
             } finally {
               if (outPtr !== 0) {
-                exports.gob_free(outPtr, buf.length);
+                exports.gob_free(outPtr, buf.length, 1);
               }
             }
           })
@@ -155,7 +155,7 @@ async function boot() {
     }
     const msg = target.getAttribute("data-gob-click") || "";
     const bytes = encoder.encode(msg);
-    const ptr = bytes.length > 0 ? exports.gob_alloc(bytes.length) : 0;
+    const ptr = bytes.length > 0 ? exports.gob_alloc(bytes.length, 1) : 0;
     try {
       if (bytes.length > 0) {
         new Uint8Array(exports.memory.buffer, ptr, bytes.length).set(bytes);
@@ -163,7 +163,7 @@ async function boot() {
       exports.gob_dispatch(ptr, bytes.length);
     } finally {
       if (ptr !== 0) {
-        exports.gob_free(ptr, bytes.length);
+        exports.gob_free(ptr, bytes.length, 1);
       }
     }
   });
@@ -252,8 +252,10 @@ mod tests {
             "gob_mount",
             "gob_dispatch",
             "gob_on_rpc",
-            "gob_alloc",
-            "gob_free",
+            "gob_alloc(buf.length, 1)",
+            "gob_free(outPtr, buf.length, 1)",
+            "gob_alloc(bytes.length, 1)",
+            "gob_free(ptr, bytes.length, 1)",
             "application/msgpack",
             "data-gob-click",
             "SHOW_COMMENT",
