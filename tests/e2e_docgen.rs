@@ -54,15 +54,15 @@ fn copy_dir_recursive(src: &Path, dst: &Path) {
 }
 
 /// Strategy B bidirectional sync test (`spec/docgen.md` §2):
-/// verifies that `stdlib/` parses cleanly, all `///` doc rules hold, every `builtin fn` stub
-/// matches `gobln-typeck`, `stdlib/prelude.gob` matches compiler Prelude bindings, and
+/// verifies that `library/std/` parses cleanly, all `///` doc rules hold, every `builtin fn` stub
+/// matches `gobln-typeck`, `library/std/prelude.gob` matches compiler Prelude bindings, and
 /// `doc/ai/stdlib.md` has zero drift.
 #[test]
 fn stdlib_builtins_prelude_and_generated_doc_stay_in_sync() {
     let ws = workspace_root();
-    let files = load_stdlib_dir(&ws.join(DEFAULT_STDLIB_DIR)).expect("load stdlib/");
+    let files = load_stdlib_dir(&ws.join(DEFAULT_STDLIB_DIR)).expect("load library/std/");
     let stdlib =
-        extract_stdlib(DEFAULT_STDLIB_DIR, &files).expect("stdlib/*.gob must parse cleanly");
+        extract_stdlib(DEFAULT_STDLIB_DIR, &files).expect("library/std/*.gob must parse cleanly");
     let diags = check_stdlib(&stdlib);
     assert!(
         diags.is_empty(),
@@ -262,7 +262,7 @@ fn e2e_gob_doc_check_detects_builtin_drift_and_failing_doctests() {
     copy_dir_recursive(&ws.join(DEFAULT_STDLIB_DIR), &stdlib_copy);
     let out_md = tmp.join("stdlib.md");
 
-    // 1. Mutate `event_loop` stub in copied `stdlib/iter.gob` to drop `with(Diverge)`.
+    // 1. Mutate `event_loop` stub in copied `library/std/iter.gob` to drop `with(Diverge)`.
     let iter_path = stdlib_copy.join("iter.gob");
     let orig_iter = fs::read_to_string(&iter_path).expect("read iter.gob");
     let bad_iter = orig_iter.replace(

@@ -56,7 +56,7 @@ impl Drop for TempDir {
 }
 
 fn run_gob_in(cwd: &Path, args: &[&str]) -> std::process::Output {
-    let stdlib_dir = workspace_root().join("stdlib");
+    let stdlib_dir = workspace_root().join("library/std");
     Command::new(gob_binary())
         .args(args)
         .env(GOB_STDLIB_DIR_ENV, &stdlib_dir)

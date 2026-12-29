@@ -6,7 +6,7 @@
 //!   and emit valid Core Wasm with zero regex imports.
 //! - Explicit import boundary (`E0203_UNDEFINED_SYMBOL` without import) and clean non-panicking
 //!   WebAssembly diagnostic when `std::regex` is reachable.
-//! - `stdlib/regex.gob` conventions (zero `pub`, zero `__*` helpers).
+//! - `library/std/regex.gob` conventions (zero `pub`, zero `__*` helpers).
 //! - Full Native functional matrix: invalid patterns, `size_limit`, `is_match`, `find`,
 //!   `find_all`, UTF-8 byte offsets (`é`, `あ`, `🦀`), `\w\d\s\b`, `(?i)`, `\p{L}`,
 //!   odd lengths, empty strings, static vs heap strings, zero-width matches, `captures` and
@@ -98,8 +98,8 @@ fn count_wasm_regex_refs(wasm_bytes: &[u8]) -> usize {
 
 #[test]
 fn stdlib_regex_conventions_and_unimported_rejected() {
-    let stdlib_src = fs::read_to_string(manifest_dir().join("stdlib/regex.gob"))
-        .expect("read stdlib/regex.gob");
+    let stdlib_src = fs::read_to_string(manifest_dir().join("library/std/regex.gob"))
+        .expect("read library/std/regex.gob");
     for line in stdlib_src.lines() {
         let trimmed = line.trim();
         if trimmed.starts_with("//") {
@@ -107,11 +107,11 @@ fn stdlib_regex_conventions_and_unimported_rejected() {
         }
         assert!(
             !trimmed.starts_with("pub "),
-            "stdlib/regex.gob must not use `pub`: `{trimmed}`"
+            "library/std/regex.gob must not use `pub`: `{trimmed}`"
         );
         assert!(
             !trimmed.contains("fn __"),
-            "stdlib/regex.gob must not declare `__*` internal functions: `{trimmed}`"
+            "library/std/regex.gob must not declare `__*` internal functions: `{trimmed}`"
         );
     }
 

@@ -13,8 +13,8 @@ use gobln_syntax::diagnostic::{
     E0303_UNSATISFIED_TRAIT_BOUND, E0501_TYPED_HOLE,
 };
 use gobln_syntax::stdlib::{
-    load_prelude_source, load_stdlib_module_source, resolve_std_module_prefix,
-    stdlib_display_path_for_module, stdlib_module_path_for_file,
+    has_library_override_package, is_bundled_root, load_prelude_source, load_stdlib_module_source,
+    resolve_std_module_prefix, stdlib_display_path_for_module, stdlib_module_path_for_file,
 };
 use gobln_syntax::{LineIndex, Span, parse_stdlib_source};
 
@@ -1304,7 +1304,17 @@ impl<'a> TypeChecker<'a> {
                         if let Some(bound) = use_bound_module_name(inner_u) {
                             inner_use_mod_names.insert(bound, inner_u.span);
                         }
-                        if inner_u.path.first().map(String::as_str) == Some("std") {
+                        if inner_u.path.first().map(String::as_str).is_some_and(|first| {
+                            first == "std"
+                                || ((is_bundled_root(first) || has_library_override_package(first))
+                                    && self.find_local_module_file(&inner_u.path).is_none()
+                                    && (inner_u.path.len() < 3
+                                        || self
+                                            .find_local_module_file(
+                                                &inner_u.path[..inner_u.path.len() - 1],
+                                            )
+                                            .is_none()))
+                        }) {
                             if let UseKind::Qualified { alias: Some(al) } = &inner_u.kind {
                                 let full = inner_u.path.join("::");
                                 if matches!(load_stdlib_module_source(&full), Ok(Some(_))) {
@@ -1655,6 +1665,17 @@ impl<'a> TypeChecker<'a> {
                         }
                     }
                 };
+                if mod_file_opt.is_none()
+                    && u.path
+                        .first()
+                        .map(String::as_str)
+                        .is_some_and(|first| {
+                            is_bundled_root(first) || has_library_override_package(first)
+                        })
+                {
+                    self.resolve_std_use(&mut state, u, None);
+                    continue;
+                }
                 if let UseKind::Qualified { alias: Some(alias) } = &u.kind {
                     if alias == "std" {
                         self.diagnostics.push(
@@ -1710,7 +1731,7 @@ impl<'a> TypeChecker<'a> {
             state.loading_stack.pop();
         }
 
-        // 2. Eagerly load Standard Prelude (`stdlib/prelude.gob`) unless compiling `prelude.gob` itself.
+        // 2. Eagerly load Standard Prelude (`library/std/prelude.gob`) unless compiling `prelude.gob` itself.
         let referenced_effects = self.collect_referenced_effects(program, &state.local_module_fns);
         if self_std_mod.as_deref() != Some("prelude") {
             self.load_prelude_imports(&mut state, self_std_mod.as_deref(), &referenced_effects);
@@ -1793,7 +1814,18 @@ impl<'a> TypeChecker<'a> {
                 for it in items {
                     match it {
                         Item::Use(inner_u)
-                            if inner_u.path.first().map(String::as_str) == Some("std") =>
+                            if inner_u.path.first().map(String::as_str).is_some_and(|first| {
+                                first == "std"
+                                    || ((is_bundled_root(first)
+                                        || has_library_override_package(first))
+                                        && self.find_local_module_file(&inner_u.path).is_none()
+                                        && (inner_u.path.len() < 3
+                                            || self
+                                                .find_local_module_file(
+                                                    &inner_u.path[..inner_u.path.len() - 1],
+                                                )
+                                                .is_none()))
+                            }) =>
                         {
                             self.resolve_std_use(&mut state, &inner_u, Some(&mod_path));
                         }
@@ -1966,7 +1998,7 @@ impl<'a> TypeChecker<'a> {
         effects
     }
 
-    /// Loads `stdlib/prelude.gob` and brings its re-exported types, effects, and std.string ADL functions into scope.
+    /// Loads `library/std/prelude.gob` and brings its re-exported types, effects, and std.string ADL functions into scope.
     fn load_prelude_imports(
         &mut self,
         state: &mut StdLoadState,
@@ -1981,7 +2013,7 @@ impl<'a> TypeChecker<'a> {
                 return;
             }
         };
-        let parsed_prelude = match parse_stdlib_source("stdlib/prelude.gob", &prelude_src) {
+        let parsed_prelude = match parse_stdlib_source("library/std/prelude.gob", &prelude_src) {
             Ok(p) => p,
             Err(diags) => {
                 self.diagnostics.extend(diags);
@@ -2407,10 +2439,18 @@ impl<'a> TypeChecker<'a> {
             state.loading_stack.push(mod_path.clone());
             self.record_std_module_metadata(&mod_path, &parsed);
 
-            // Process transitive `use std.*` imports inside this stdlib module first.
+            // Process transitive `use <pkg>::*` imports inside this bundled library module first.
             for it in &parsed.items {
                 if let Item::Use(inner_u) = it
-                    && inner_u.path.first().map(String::as_str) == Some("std")
+                    && inner_u
+                        .path
+                        .first()
+                        .map(String::as_str)
+                        .is_some_and(|first| {
+                            first == "std"
+                                || is_bundled_root(first)
+                                || has_library_override_package(first)
+                        })
                 {
                     self.resolve_std_use(state, inner_u, Some(&mod_path));
                 }
@@ -19219,10 +19259,18 @@ impl TypeChecker<'_> {
                 }
             }
 
-            // Handle explicit `use std::...` inside this implicitly loaded stdlib module (scoped to `mod_path`).
+            // Handle explicit `use <pkg>::...` inside this implicitly loaded stdlib module (scoped to `mod_path`).
             for it in &parsed.items {
                 if let Item::Use(inner_u) = it
-                    && inner_u.path.first().map(String::as_str) == Some("std")
+                    && inner_u
+                        .path
+                        .first()
+                        .map(String::as_str)
+                        .is_some_and(|first| {
+                            first == "std"
+                                || is_bundled_root(first)
+                                || has_library_override_package(first)
+                        })
                 {
                     self.resolve_std_use(state, inner_u, Some(&mod_path));
                 }

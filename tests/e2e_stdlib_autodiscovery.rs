@@ -10,7 +10,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use gobln::{check_program, format_diagnostics_json, lower_program, parse_source};
 use gobln_syntax::diagnostic::{E0203_UNDEFINED_SYMBOL, E0208_INVALID_OPERATION};
 use gobln_syntax::stdlib::{
-    GOB_STDLIB_DIR_ENV, STDLIB_MODULES, STDLIB_PRELUDE, load_stdlib_module_source,
+    BUNDLED_LIBS, GOB_LIBRARY_DIR_ENV, GOB_STDLIB_DIR_ENV, STDLIB_MODULES, STDLIB_PRELUDE,
+    bundled_packages, is_bundled_root, load_stdlib_module_source,
 };
 
 static TMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
@@ -64,7 +65,7 @@ fn embedded_stdlib_registry_is_sorted_and_discovers_cmdopt() {
     );
     assert!(
         STDLIB_MODULES.iter().any(|&(p, _)| p == "std::cmdopt"),
-        "stdlib/cmdopt.gob must be auto-discovered as std::cmdopt"
+        "library/std/cmdopt.gob must be auto-discovered as std::cmdopt"
     );
     assert!(
         STDLIB_MODULES
@@ -82,6 +83,11 @@ fn embedded_stdlib_registry_is_sorted_and_discovers_cmdopt() {
             .expect("load std::nonexistent")
             .is_none()
     );
+    assert!(bundled_packages().contains(&"std"));
+    assert!(is_bundled_root("std"));
+    assert!(!is_bundled_root("nonexistent"));
+    assert!(BUNDLED_LIBS.windows(2).all(|w| w[0].0 < w[1].0));
+    assert_eq!(BUNDLED_LIBS.len(), STDLIB_MODULES.len());
 }
 
 #[test]
@@ -154,16 +160,16 @@ fn main() with(Io) {
         );
     }
 
-    // Verify `gob test stdlib/cmdopt.gob` works cleanly without duplicate symbol errors on WASI & native.
-    let cmdopt_path = workspace_root().join("stdlib/cmdopt.gob");
+    // Verify `gob test library/std/cmdopt.gob` works cleanly without duplicate symbol errors on WASI & native.
+    let cmdopt_path = workspace_root().join("library/std/cmdopt.gob");
     for target in ["wasi", "native"] {
         let out = Command::new(gob)
             .args(["test", "--target", target, cmdopt_path.to_str().unwrap()])
             .output()
-            .unwrap_or_else(|e| panic!("gob test --target {target} stdlib/cmdopt.gob failed: {e}"));
+            .unwrap_or_else(|e| panic!("gob test --target {target} library/std/cmdopt.gob failed: {e}"));
         assert!(
             out.status.success(),
-            "gob test --target {target} stdlib/cmdopt.gob failed:\nstdout={}\nstderr={}",
+            "gob test --target {target} library/std/cmdopt.gob failed:\nstdout={}\nstderr={}",
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
         );
@@ -200,8 +206,8 @@ fn e2e_gob_stdlib_dir_override_nested_module_cycle_and_doc() {
     fs::create_dir_all(&coll_dir).expect("create custom_stdlib/collections");
 
     // 1. Override an existing embedded stdlib module (`std.collections.array`), keeping its builtin stubs.
-    let base_array = fs::read_to_string(workspace_root().join("stdlib/collections/array.gob"))
-        .expect("read stdlib/collections/array.gob");
+    let base_array = fs::read_to_string(workspace_root().join("library/std/collections/array.gob"))
+        .expect("read library/std/collections/array.gob");
     fs::write(
     coll_dir.join("array.gob"),
     format!(
@@ -210,7 +216,7 @@ fn e2e_gob_stdlib_dir_override_nested_module_cycle_and_doc() {
   )
   .expect("write overridden collections/array.gob");
 
-    // 2. Add a brand-new nested stdlib module (`stdlib/extra/helper.gob` -> `std.extra.helper`).
+    // 2. Add a brand-new nested stdlib module (`library/std/extra/helper.gob` -> `std.extra.helper`).
     fs::write(
         nested_dir.join("helper.gob"),
         r#"//! Extra nested stdlib helper module.
@@ -307,7 +313,7 @@ fn main() with(Io) {
     );
     assert!(
         generated_md.contains("array_override_magic"),
-        "gob doc with GOB_STDLIB_DIR must reflect overridden stdlib/collections/array.gob"
+        "gob doc with GOB_STDLIB_DIR must reflect overridden library/std/collections/array.gob"
     );
 
     // 4. Verify cyclic `std.*` import detection.
@@ -601,6 +607,39 @@ fn e2e_option_b_override_dce_parity_and_test_isolation() {
         String::from_utf8_lossy(&ovr_out.stderr)
     );
     assert_eq!(String::from_utf8_lossy(&ovr_out.stdout).trim(), "42");
+
+    // 1b. GOB_LIBRARY_DIR takes precedence over GOB_STDLIB_DIR and supports arbitrary `<pkg>` dirs.
+    let lib_ovr = dir.join("lib_ovr");
+    fs::create_dir_all(lib_ovr.join("std/extra")).expect("mkdir lib_ovr/std/extra");
+    fs::write(
+        lib_ovr.join("std/extra/calc.gob"),
+        "/// Library override adds 100.\nfn add(a: i64, b: i64) -> i64 { a + b + 100 }\n",
+    )
+    .expect("write lib_ovr std/extra/calc.gob");
+    fs::create_dir_all(lib_ovr.join("demo")).expect("mkdir lib_ovr/demo");
+    fs::write(
+        lib_ovr.join("demo/greet.gob"),
+        "/// Returns a greeting from a non-std package.\nfn hello() -> String { \"hi-lib\" }\n",
+    )
+    .expect("write lib_ovr demo/greet.gob");
+    let lib_app = dir.join("lib_app.gob");
+    fs::write(
+        &lib_app,
+        "use demo::greet;\nfn main() with(Console) { Console::println(\"{std::extra::calc::add(20, 22)}:{greet::hello()}\"); }\n",
+    )
+    .expect("write lib_app.gob");
+    let lib_out = Command::new(gob)
+        .env(GOB_LIBRARY_DIR_ENV, &lib_ovr)
+        .env(GOB_STDLIB_DIR_ENV, &custom)
+        .args(["exec", "--target", "wasi", lib_app.to_str().unwrap()])
+        .output()
+        .expect("run GOB_LIBRARY_DIR precedence test");
+    assert!(
+        lib_out.status.success(),
+        "GOB_LIBRARY_DIR precedence failed:\nstderr={}",
+        String::from_utf8_lossy(&lib_out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&lib_out.stdout).trim(), "142:hi-lib");
 
     // 2. DCE parity: `.wasm` size with `use std::math;` vs `use`-free `std::math::sqrt(9.0)` is identical.
     let dir_a = dir.join("a");

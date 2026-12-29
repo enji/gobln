@@ -203,7 +203,7 @@ fn query_traits_types_modules_and_full_mode() {
         "full Ord must expand numbered examples:\n{of_out}"
     );
     assert!(
-        of_out.contains("stdlib/traits.gob:"),
+        of_out.contains("library/std/traits.gob:"),
         "full Ord must include location:\n{of_out}"
     );
 }
@@ -429,7 +429,7 @@ impl Drop for TempProject {
 }
 
 fn stdlib_dir_arg() -> PathBuf {
-    workspace_root().join("stdlib")
+    workspace_root().join("library/std")
 }
 
 fn run_gob(cwd: &std::path::Path, args: &[&str]) -> std::process::Output {

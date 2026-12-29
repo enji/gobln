@@ -308,7 +308,7 @@ pub(crate) fn doc_extra_sections(doc: &str) -> Vec<(String, String)> {
 const AI_MD_HEADER: &str = "# Gobln Standard Library Reference\n";
 
 /// Renders the compact AI reference (`doc/ai/stdlib.md`): signatures + first-line summaries,
-/// with Prelude items (from `stdlib/prelude.gob`) marked.
+/// with Prelude items (from `library/std/prelude.gob`) marked.
 pub fn render_ai_markdown(stdlib: &Stdlib) -> String {
     let mut out = String::new();
     out.push_str(AI_MD_HEADER);
@@ -320,7 +320,7 @@ pub fn render_ai_markdown(stdlib: &Stdlib) -> String {
     out.push_str("> Signatures use canonical form: `[]` generics, `::` paths, no `-> ()` on unit returns, no `with(...)` when pure.\n");
     out.push_str("> Items marked *(prelude)* are in scope in every module without `use`.\n\n");
 
-    // Prelude overview grouped by module, in `stdlib/prelude.gob` order.
+    // Prelude overview grouped by module, in `library/std/prelude.gob` order.
     if let Some(prelude) = &stdlib.prelude {
         out.push_str("## Prelude\n\n");
         let mut groups: Vec<(String, Vec<String>)> = Vec::new();
@@ -644,14 +644,14 @@ mod tests {
         let alpha_src = "line1\nline2\nline3\nline4\n";
         let zeta_src = "z1\nz2\n";
         let mut sources = BTreeMap::new();
-        sources.insert("stdlib/alpha.gob".to_string(), alpha_src.to_string());
-        sources.insert("stdlib/zeta.gob".to_string(), zeta_src.to_string());
+        sources.insert("library/std/alpha.gob".to_string(), alpha_src.to_string());
+        sources.insert("library/std/zeta.gob".to_string(), zeta_src.to_string());
 
         let stdlib = Stdlib {
             modules: vec![
                 DocModule {
                     path: "std::zeta".to_string(),
-                    file: "stdlib/zeta.gob".to_string(),
+                    file: "library/std/zeta.gob".to_string(),
                     module_doc: None,
                     items: vec![
                         mk_item(
@@ -666,7 +666,7 @@ mod tests {
                 },
                 DocModule {
                     path: "std::alpha".to_string(),
-                    file: "stdlib/alpha.gob".to_string(),
+                    file: "library/std/alpha.gob".to_string(),
                     module_doc: None,
                     items: vec![
                         mk_item(
@@ -716,7 +716,7 @@ mod tests {
                 },
                 DocModule {
                     path: "std::noloc".to_string(),
-                    file: "stdlib/missing.gob".to_string(),
+                    file: "library/std/missing.gob".to_string(),
                     module_doc: None,
                     items: vec![mk_item(
                         DocItemKind::Fn,
@@ -730,7 +730,7 @@ mod tests {
             stubs: Vec::new(),
             prelude: None,
             traits: None,
-            root: "stdlib".to_string(),
+            root: "library/std".to_string(),
             sources,
         };
 
@@ -749,16 +749,16 @@ mod tests {
         }
 
         let expected = [
-            "builtin\tfn\tstd::alpha\tb_two\tb_two() -> i64\tstdlib/alpha.gob:3\tBuiltin.",
-            "builtin\tfn\tstd::zeta\traw\traw(x: i64) -> i64\tstdlib/zeta.gob:1\t-",
-            "stdlib\tconst\tstd::alpha\tPI\tPI: f64\tstdlib/alpha.gob:4\tCircle constant",
-            "stdlib\teffect\tstd::alpha\tAllIo\tAllIo = Io\tstdlib/alpha.gob:3\tAlias.",
-            "stdlib\teffect\tstd::alpha\tIo\tIo\tstdlib/alpha.gob:2\tCombined effect.",
-            "stdlib\tenum\tstd::alpha\tOpt\tOpt { A, B }\tstdlib/alpha.gob:1\tEnum doc.",
-            "stdlib\tfn\tstd::alpha\ta_fn\ta_fn(x: i64) -> i64\tstdlib/alpha.gob:2\t-",
-            "stdlib\ttype\tstd::alpha\tPair\tPair = (a: i64)\tstdlib/alpha.gob:2\tType doc.",
+            "builtin\tfn\tstd::alpha\tb_two\tb_two() -> i64\tlibrary/std/alpha.gob:3\tBuiltin.",
+            "builtin\tfn\tstd::zeta\traw\traw(x: i64) -> i64\tlibrary/std/zeta.gob:1\t-",
+            "stdlib\tconst\tstd::alpha\tPI\tPI: f64\tlibrary/std/alpha.gob:4\tCircle constant",
+            "stdlib\teffect\tstd::alpha\tAllIo\tAllIo = Io\tlibrary/std/alpha.gob:3\tAlias.",
+            "stdlib\teffect\tstd::alpha\tIo\tIo\tlibrary/std/alpha.gob:2\tCombined effect.",
+            "stdlib\tenum\tstd::alpha\tOpt\tOpt { A, B }\tlibrary/std/alpha.gob:1\tEnum doc.",
+            "stdlib\tfn\tstd::alpha\ta_fn\ta_fn(x: i64) -> i64\tlibrary/std/alpha.gob:2\t-",
+            "stdlib\ttype\tstd::alpha\tPair\tPair = (a: i64)\tlibrary/std/alpha.gob:2\tType doc.",
             "stdlib\tfn\tstd::noloc\tghost\tghost()\t-\tNo source.",
-            "stdlib\tfn\tstd::zeta\tzap\tzap(a: i64, b: i64) -> i64\tstdlib/zeta.gob:2\tSummary with extra spaces.",
+            "stdlib\tfn\tstd::zeta\tzap\tzap(a: i64, b: i64) -> i64\tlibrary/std/zeta.gob:2\tSummary with extra spaces.",
         ];
         assert_eq!(lines, expected);
 

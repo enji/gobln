@@ -99,7 +99,7 @@ A function signature has up to four clauses after `fn <name>`: type parameters `
     Fs::read_to_string(path)
   }
   ```
-- **Multi-line brace rule:** Whenever a function signature spans multiple lines, place the opening `{` on its own line at the declaration's column (0 extra indent). For bodyless declarations (`effect` operations or `stdlib/` `builtin fn` stubs), terminate the final clause line with `;`.
+- **Multi-line brace rule:** Whenever a function signature spans multiple lines, place the opening `{` on its own line at the declaration's column (0 extra indent). For bodyless declarations (`effect` operations or `library/std/` `builtin fn` stubs), terminate the final clause line with `;`.
 - **Stage 1 (`with` clause first):** If moving only `with(...)` onto a 2-space indented line allows the rest of the signature to fit within 120 characters, break only before `with(...)`:
   ```gob
   fn load_config(path: String, fallback_path: String) -> Result[Config, ParseError]
@@ -147,7 +147,7 @@ A function signature has up to four clauses after `fn <name>`: type parameters `
 
 - **Types, Built-in Traits, Enums, Variants, Effects:** `PascalCase` (`BigInt`, `Sieve`, `IoError`, `Eq`, `Show`, `Fs`, `Io`, `Console`, `Sys`).
 - **Modules, Functions, Local Variables, Parameters, Tuple Fields:** `snake_case` (`math`, `vec`, `string`, `max_adjacent_product`, `sieve_size`).
-- **Visibility (Convention Only):** `pub` is forbidden in `stdlib/*.gob` and on `mod`/`impl` (accepted on user `fn`/`type`/`enum`/`const`/`effect`; omit unless needed). Prefix file-private helper functions with a single underscore (`_get_prime`, `_set_bit`). Note that `_` suppresses unused warnings for **local variables and parameters only**—it does not suppress dead-code warnings on top-level functions.
+- **Visibility (Convention Only):** `pub` is forbidden in `library/std/*.gob` and on `mod`/`impl` (accepted on user `fn`/`type`/`enum`/`const`/`effect`; omit unless needed). Prefix file-private helper functions with a single underscore (`_get_prime`, `_set_bit`). Note that `_` suppresses unused warnings for **local variables and parameters only**—it does not suppress dead-code warnings on top-level functions.
 - **Double underscore (`__`):** Strictly forbidden in user code (reserved for compiler/runtime symbols).
 - **Prelude variants:** Always write `Some`, `None`, `Ok`, `Err`, `Continue`, `Stop` unqualified in expressions and `match` patterns. Never write lowercase `none`, `some`, `ok`, `err`, `continue`, or `stop` as bare `match` patterns (compile error).
 

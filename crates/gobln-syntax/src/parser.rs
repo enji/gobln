@@ -20,7 +20,7 @@ pub fn parse_source(file: &str, source: &str) -> Result<Program, Vec<Diagnostic>
     parse_with_mode(file, source, false)
 }
 
-/// Parses a standard library module under `stdlib/`, where bodyless `builtin fn` stubs are permitted.
+/// Parses a standard library module under `library/std/`, where bodyless `builtin fn` stubs are permitted.
 pub fn parse_stdlib_source(file: &str, source: &str) -> Result<Program, Vec<Diagnostic>> {
     parse_with_mode(file, source, true)
 }
@@ -59,7 +59,7 @@ struct Parser<'a> {
     ast_path: Vec<String>,
     diagnostics: Vec<Diagnostic>,
     synth_param_counter: u32,
-    /// `builtin fn` stubs are only accepted when parsing `stdlib/` modules.
+    /// `builtin fn` stubs are only accepted when parsing `library/std/` modules.
     allow_builtin: bool,
 }
 
@@ -639,7 +639,7 @@ impl<'a> Parser<'a> {
             let diag = self
         .error(
           E0109_FORBIDDEN_CONSTRUCT,
-          "`builtin fn` declarations are only allowed in standard library modules under `stdlib/`",
+          "`builtin fn` declarations are only allowed in standard library modules under `library/std/`",
           builtin_span,
         )
         .with_expected("`fn name(...) { ... }` with a body")
@@ -660,7 +660,7 @@ impl<'a> Parser<'a> {
             let diag = self
         .error(
           E0109_FORBIDDEN_CONSTRUCT,
-          "`builtin trait` declarations are only allowed in `stdlib/traits.gob`",
+          "`builtin trait` declarations are only allowed in `library/std/traits.gob`",
           builtin_span.merge(trait_span),
         )
         .with_expected("closed built-in trait bound or `impl <BuiltinTrait> for <Type>`")

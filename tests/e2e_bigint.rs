@@ -1,5 +1,5 @@
 //! Unit and end-to-end tests for Task 13: Conditional Runtime Crate Linking
-//! (`required_runtime_features`, `gobln-rt-bigint`) and `stdlib/bigint.gob` (`std.bigint`).
+//! (`required_runtime_features`, `gobln-rt-bigint`) and `library/std/bigint.gob` (`std.bigint`).
 //!
 //! Covers:
 //! - Conditional linking & post-DCE reachability (verifying `gob_bigint_*` symbols and Wasm
@@ -546,10 +546,10 @@ fn main() {
 
 #[test]
 fn e2e_bigint_native_zero_rc_leaks_and_stdlib_conventions() {
-    // 1. Verify stdlib/bigint.gob has no `pub` keyword and no `__` internal functions.
+    // 1. Verify library/std/bigint.gob has no `pub` keyword and no `__` internal functions.
     let stdlib_src =
-        fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("stdlib/bigint.gob"))
-            .expect("read stdlib/bigint.gob");
+        fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("library/std/bigint.gob"))
+            .expect("read library/std/bigint.gob");
     for line in stdlib_src.lines() {
         let trimmed = line.trim();
         if trimmed.starts_with("//") {
@@ -557,11 +557,11 @@ fn e2e_bigint_native_zero_rc_leaks_and_stdlib_conventions() {
         }
         assert!(
             !trimmed.starts_with("pub "),
-            "stdlib/bigint.gob must not use `pub`: `{trimmed}`"
+            "library/std/bigint.gob must not use `pub`: `{trimmed}`"
         );
         assert!(
             !trimmed.contains("fn __"),
-            "stdlib/bigint.gob must not declare `__*` internal functions: `{trimmed}`"
+            "library/std/bigint.gob must not declare `__*` internal functions: `{trimmed}`"
         );
     }
 

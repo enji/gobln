@@ -212,7 +212,7 @@ enum Command {
         /// Emit deterministic 7-column TSV symbol table (or JSON array with `--json`).
         #[arg(long)]
         list: bool,
-        /// Standard library source directory (defaults to `stdlib` / `GOB_STDLIB_DIR`).
+        /// Standard library source directory (defaults to `library/std` / `GOB_LIBRARY_DIR` / `GOB_STDLIB_DIR`).
         #[arg(long)]
         stdlib_dir: Option<PathBuf>,
         /// Disable `gob.toml` project auto-detection and query stdlib only.
@@ -943,7 +943,7 @@ fn collect_gob_files(dir: &Path, out: &mut Vec<PathBuf>) {
         let p = entry.path();
         if p.is_dir() {
             let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            if matches!(name, "target" | ".git" | ".gob-cache" | "stdlib") {
+            if matches!(name, "target" | ".git" | ".gob-cache" | "library" | "stdlib") {
                 continue;
             }
             collect_gob_files(&p, out);

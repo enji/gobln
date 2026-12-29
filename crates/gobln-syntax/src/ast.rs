@@ -10,9 +10,9 @@ pub struct Program {
 pub enum Item {
     Use(UseDecl),
     Fn(FnDecl),
-    /// Bodyless `builtin fn name[T](..) -> R with(E);` stub (only valid under `stdlib/`).
+    /// Bodyless `builtin fn` stub (only valid under `library/std/`).
     BuiltinFn(FnSig),
-    /// Documentation-only `builtin trait Name { ... }` stub (only valid under `stdlib/`).
+    /// Documentation-only `builtin trait Name { ... }` stub (only valid under `library/std/`).
     BuiltinTrait(BuiltinTraitDecl),
     Type(TypeDecl),
     Enum(EnumDecl),

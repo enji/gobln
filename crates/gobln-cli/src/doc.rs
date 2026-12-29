@@ -149,7 +149,7 @@ fn run_html_mode(args: DocArgs) -> ExitCode {
     };
 
     let stdlib = if args.no_stdlib {
-        match extract_stdlib("stdlib", &[]) {
+        match extract_stdlib("library/std", &[]) {
             Ok(s) => s,
             Err(diags) => {
                 print_diagnostics(&diags, args.error_format);
@@ -1204,12 +1204,12 @@ mod tests {
     #[test]
     fn doctest_cache_fingerprint_changes_on_stdlib_mutation() {
         let f1 = vec![SourceFile::new(
-            "stdlib/demo.gob",
+            "library/std/demo.gob",
             "demo.gob",
             "fn a() -> i64 { 1 }",
         )];
         let f2 = vec![SourceFile::new(
-            "stdlib/demo.gob",
+            "library/std/demo.gob",
             "demo.gob",
             "fn a() -> i64 { 2 }",
         )];

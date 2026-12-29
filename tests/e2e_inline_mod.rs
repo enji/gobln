@@ -501,7 +501,7 @@ fn inline_mod_collisions_and_foo_self_child_ok() {
 #[test]
 fn gob_doc_extracts_inline_child_module_under_canonical_path() {
     let files = vec![SourceFile {
-        path: "stdlib/sample.gob".to_string(),
+        path: "library/std/sample.gob".to_string(),
         rel: "sample.gob".to_string(),
         source: r#"//! Sample top-level module.
 

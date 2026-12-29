@@ -1,6 +1,6 @@
 //! Unit and end-to-end tests for Task 14:
-//! - `stdlib/string.gob`: `split_once`, `strip_prefix`, `strip_suffix`, pure-`.gob` `join`
-//! - `stdlib/io.gob`: minimal stdio (`print`, `println`, `eprint`, `eprintln` with `with(Io)`)
+//! - `library/std/string.gob`: `split_once`, `strip_prefix`, `strip_suffix`, pure-`.gob` `join`
+//! - `library/std/io.gob`: minimal stdio (`print`, `println`, `eprint`, `eprintln` with `with(Io)`)
 //!
 //! Covers `--target wasi` and `--target native` parity, separate `stdout`/`stderr` stream capture,
 //! unhandled-effect diagnostics without `with(Io)`, UTF-8 edge cases, ADL pipelines, and native
@@ -304,9 +304,9 @@ fn pure_imported() {
 
 #[test]
 fn e2e_native_zero_rc_leaks_and_stdlib_conventions() {
-    // 1. Verify stdlib/string.gob and stdlib/io.gob have no `pub` keyword and no `__*` functions.
+    // 1. Verify library/std/string.gob and library/std/io.gob have no `pub` keyword and no `__*` functions.
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    for rel in ["stdlib/string.gob", "stdlib/io.gob"] {
+    for rel in ["library/std/string.gob", "library/std/io.gob"] {
         let text = fs::read_to_string(root.join(rel)).expect("read stdlib file");
         for line in text.lines() {
             let trimmed = line.trim();
@@ -321,10 +321,10 @@ fn e2e_native_zero_rc_leaks_and_stdlib_conventions() {
                 !trimmed.contains("fn __"),
                 "{rel} must not declare `__*` internal functions: `{trimmed}`"
             );
-            if rel == "stdlib/io.gob" {
+            if rel == "library/std/io.gob" {
                 assert!(
                     !trimmed.starts_with("builtin fn "),
-                    "stdlib/io.gob must delegate to Console without builtin fn stubs: `{trimmed}`"
+                    "library/std/io.gob must delegate to Console without builtin fn stubs: `{trimmed}`"
                 );
             }
         }

@@ -7,7 +7,7 @@
 //! Semantics follow Rust `regex 1.13.2` (linear-time finite automata; no backreferences or
 //! lookaround). Compile enforces `size_limit = 10 MiB` and `dfa_size_limit = 2 MiB`.
 //! All `Match.start` / `Match.end` indices are half-open **UTF-8 byte offsets** `[start, end)`,
-//! matching `stdlib/string.gob`. Replacement strings expand `$1` / `${name}` / `$$`.
+//! matching `library/std/string.gob`. Replacement strings expand `$1` / `${name}` / `$$`.
 //!
 //! On `--target wasi`, `std::regex` delegates to 11 on-demand post-DCE `gobln_host::regex_*`
 //! imports reusing `gobln-rt-regex::compile_regex` (`10 MiB` / `2 MiB` limits; zero `.wasm`

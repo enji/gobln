@@ -1,5 +1,5 @@
 //! Unit and end-to-end tests for Task 12: closed traits `Parse` / `ParseRadix`,
-//! `ParseError` / `ParseError.to_error`, and `stdlib/string.gob` (`std.string`).
+//! `ParseError` / `ParseError.to_error`, and `library/std/string.gob` (`std.string`).
 //!
 //! Covers `--target wasi` and `--target native` parity, all `Parse`/`ParseRadix` types and
 //! error cases, `ParseError.to_error` + `or_fail()`, FBIP `rc == 1` vs. `rc > 1` CoW behavior,
@@ -389,7 +389,7 @@ fn typeck_enforces_parse_traits_and_no_stdlib_pub_or_dunder() {
     use gobln_syntax::parse_source;
     use gobln_syntax::stdlib::load_stdlib_module_source;
 
-    // 1. stdlib/string.gob contains zero `pub` keywords and zero `__` internal helpers.
+    // 1. library/std/string.gob contains zero `pub` keywords and zero `__` internal helpers.
     let string_src = load_stdlib_module_source("std::string")
         .expect("load std::string")
         .expect("std::string");
@@ -397,11 +397,11 @@ fn typeck_enforces_parse_traits_and_no_stdlib_pub_or_dunder() {
         !string_src
             .lines()
             .any(|l| l.trim_start().starts_with("pub ")),
-        "stdlib/string.gob must not contain `pub`"
+        "library/std/string.gob must not contain `pub`"
     );
     assert!(
         !string_src.contains("__"),
-        "stdlib/string.gob must not contain `__*` internal symbols"
+        "library/std/string.gob must not contain `__*` internal symbols"
     );
 
     // 2. Reject invalid `Parse` / `ParseRadix` target types and unconstrained inference with E0202.

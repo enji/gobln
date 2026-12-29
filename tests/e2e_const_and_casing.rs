@@ -309,7 +309,7 @@ fn gob_doc_renders_const_with_type() {
     let stdlib = extract_stdlib(
         "stdlib",
         &[SourceFile {
-            path: "stdlib/sample_const.gob".to_string(),
+            path: "library/std/sample_const.gob".to_string(),
             rel: "sample_const.gob".to_string(),
             source: src.to_string(),
         }],

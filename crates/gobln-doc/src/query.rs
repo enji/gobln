@@ -2037,35 +2037,35 @@ mod tests {
 
     fn demo_stdlib() -> Stdlib {
         extract_stdlib(
-      "stdlib",
+      "library/std",
       &[
         SourceFile::new(
-          "stdlib/prelude.gob",
+          "library/std/prelude.gob",
           "prelude.gob",
           "//! Prelude.\nuse std::iter::len;\n",
         ),
         SourceFile::new(
-          "stdlib/iter.gob",
+          "library/std/iter.gob",
           "iter.gob",
           "//! Iterators.\n\n/// Returns the length of `xs`.\nbuiltin fn len[C](xs: C) -> usize;\n",
         ),
         SourceFile::new(
-          "stdlib/math.gob",
+          "library/std/math.gob",
           "math.gob",
           "//! Math.\n\n/// Archimedes' constant.\nconst PI: f64 = 3.14159;\n",
         ),
         SourceFile::new(
-          "stdlib/collections/vec.gob",
+          "library/std/collections/vec.gob",
           "collections/vec.gob",
           "//! Vec.\n\n/// Sets element at `idx`.\n///\n/// # Notes\n/// Uses FBIP in place when `rc == 1`.\n///\n/// # Examples\n/// ```gobln\n/// let xs = [1, 2];\n/// let ys = xs.set(0, 9);\n/// assert_eq(ys[0], 9);\n/// ```\nbuiltin fn set[T](xs: Vec[T], idx: usize, elem: T) -> Vec[T];\n",
         ),
         SourceFile::new(
-          "stdlib/collections/map.gob",
+          "library/std/collections/map.gob",
           "collections/map.gob",
           "//! Map.\n\n/// Inserts a key/value pair.\nbuiltin fn set[K, V](m: Map[K, V], k: K, v: V) -> Map[K, V];\n",
         ),
         SourceFile::new(
-          "stdlib/traits.gob",
+          "library/std/traits.gob",
           "traits.gob",
           "//! Traits.\n\n/// String formatting.\n///\n/// # Notes\n/// Exact midpoint ties round-half-to-even.\nbuiltin trait Show {\n  /// Formats `x`.\n  fn show(x: Self) -> String;\n}\n",
         ),

@@ -363,9 +363,9 @@ mod helper {
         dir.write("src/main.gob", "/// Entry.\nfn run() -> i64 { 1 }\n");
         let project = extract_project(&dir.0, "app", ProjectExtractOptions::default());
         let stdlib = extract_stdlib(
-            "stdlib",
+            "library/std",
             &[SourceFile::new(
-                "stdlib/demo.gob",
+                "library/std/demo.gob",
                 "demo.gob",
                 "/// Std.\nfn std_fn() -> i64 { 2 }\n",
             )],

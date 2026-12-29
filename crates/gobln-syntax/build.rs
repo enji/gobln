@@ -1,24 +1,25 @@
+use std::collections::BTreeSet;
 use std::env;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-fn collect_stdlib_files(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) {
+fn collect_library_files(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) {
     println!("cargo:rerun-if-changed={}", dir.display());
     let mut entries: Vec<PathBuf> = fs::read_dir(dir)
-        .unwrap_or_else(|e| panic!("failed to read stdlib directory `{}`: {e}", dir.display()))
+        .unwrap_or_else(|e| panic!("failed to read library directory `{}`: {e}", dir.display()))
         .map(|entry| entry.expect("failed to read dir entry").path())
         .collect();
     entries.sort();
 
     for path in entries {
         if path.is_dir() {
-            collect_stdlib_files(root, &path, out);
+            collect_library_files(root, &path, out);
         } else if path.extension().and_then(|e| e.to_str()) == Some("gob") {
             println!("cargo:rerun-if-changed={}", path.display());
             let rel = path
                 .strip_prefix(root)
-                .expect("stdlib file must be under stdlib root");
+                .expect("library file must be under library root");
             let rel_unix: Vec<String> = rel
                 .components()
                 .map(|c| c.as_os_str().to_string_lossy().into_owned())
@@ -28,10 +29,18 @@ fn collect_stdlib_files(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)
     }
 }
 
-fn module_path_for_rel(rel_unix: &str) -> String {
+fn module_path_for_library_rel(rel_unix: &str) -> String {
     let stem = rel_unix.strip_suffix(".gob").unwrap_or(rel_unix);
-    let stem = stem.strip_prefix("std/").unwrap_or(stem);
-    format!("std::{}", stem.replace('/', "::"))
+    let mut parts = stem.split('/');
+    let pkg = parts
+        .next()
+        .expect("library .gob file must reside under library/<pkg>/");
+    let rest: Vec<&str> = parts.collect();
+    assert!(
+        !rest.is_empty(),
+        "library file `{rel_unix}` must reside inside a package directory `library/<pkg>/`"
+    );
+    format!("{pkg}::{}", rest.join("::"))
 }
 
 fn main() {
@@ -41,32 +50,50 @@ fn main() {
         .and_then(Path::parent)
         .expect("gobln-syntax must reside in crates/gobln-syntax")
         .to_path_buf();
-    let stdlib_dir = workspace_root.join("stdlib");
+    let library_dir = workspace_root.join("library");
     assert!(
-        stdlib_dir.is_dir(),
-        "workspace stdlib directory `{}` does not exist",
-        stdlib_dir.display()
+        library_dir.is_dir(),
+        "workspace library directory `{}` does not exist",
+        library_dir.display()
     );
 
-    let mut discovered = Vec::new();
-    collect_stdlib_files(&stdlib_dir, &stdlib_dir, &mut discovered);
-
-    let mut prelude_path: Option<PathBuf> = None;
-    let mut traits_path: Option<PathBuf> = None;
-    let mut modules: Vec<(String, PathBuf)> = Vec::new();
-    for (rel_unix, abs_path) in discovered {
-        if rel_unix == "prelude.gob" || rel_unix == "std/prelude.gob" {
-            prelude_path = Some(abs_path);
-        } else if rel_unix == "traits.gob" || rel_unix == "std/traits.gob" {
-            traits_path = Some(abs_path);
-        } else {
-            modules.push((module_path_for_rel(&rel_unix), abs_path));
+    let mut packages: BTreeSet<String> = BTreeSet::new();
+    for entry in fs::read_dir(&library_dir)
+        .unwrap_or_else(|e| panic!("failed to read `{}`: {e}", library_dir.display()))
+    {
+        let path = entry.expect("failed to read dir entry").path();
+        if path.is_dir()
+            && let Some(name) = path.file_name().and_then(|n| n.to_str())
+        {
+            packages.insert(name.to_string());
         }
     }
 
-    let prelude_path = prelude_path.expect("stdlib/prelude.gob must exist");
-    let traits_path = traits_path.expect("stdlib/traits.gob must exist");
-    modules.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut discovered = Vec::new();
+    collect_library_files(&library_dir, &library_dir, &mut discovered);
+
+    let mut prelude_path: Option<PathBuf> = None;
+    let mut traits_path: Option<PathBuf> = None;
+    let mut all_modules: Vec<(String, PathBuf)> = Vec::new();
+    let mut std_modules: Vec<(String, PathBuf)> = Vec::new();
+    for (rel_unix, abs_path) in discovered {
+        if rel_unix == "std/prelude.gob" {
+            prelude_path = Some(abs_path);
+        } else if rel_unix == "std/traits.gob" {
+            traits_path = Some(abs_path);
+        } else {
+            let mod_path = module_path_for_library_rel(&rel_unix);
+            if mod_path.starts_with("std::") {
+                std_modules.push((mod_path.clone(), abs_path.clone()));
+            }
+            all_modules.push((mod_path, abs_path));
+        }
+    }
+
+    let prelude_path = prelude_path.expect("library/std/prelude.gob must exist");
+    let traits_path = traits_path.expect("library/std/traits.gob must exist");
+    all_modules.sort_by(|a, b| a.0.cmp(&b.0));
+    std_modules.sort_by(|a, b| a.0.cmp(&b.0));
 
     let mut generated = String::new();
     generated.push_str("// Auto-generated by crates/gobln-syntax/build.rs — do not edit.\n\n");
@@ -80,8 +107,19 @@ fn main() {
         generated,
         "pub const STDLIB_TRAITS: &str = include_str!({traits_str:?});"
     );
+    generated.push_str("\npub const BUNDLED_PACKAGES: &[&str] = &[\n");
+    for pkg in &packages {
+        let _ = writeln!(generated, "  {pkg:?},");
+    }
+    generated.push_str("];\n");
+    generated.push_str("\npub const BUNDLED_LIBS: &[(&str, &str)] = &[\n");
+    for (mod_path, abs_path) in &all_modules {
+        let abs_str = abs_path.to_string_lossy();
+        let _ = writeln!(generated, "  ({mod_path:?}, include_str!({abs_str:?})),");
+    }
+    generated.push_str("];\n");
     generated.push_str("\npub const STDLIB_MODULES: &[(&str, &str)] = &[\n");
-    for (mod_path, abs_path) in &modules {
+    for (mod_path, abs_path) in &std_modules {
         let abs_str = abs_path.to_string_lossy();
         let _ = writeln!(generated, "  ({mod_path:?}, include_str!({abs_str:?})),");
     }

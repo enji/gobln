@@ -1,4 +1,4 @@
-//! Bidirectional synchronization checks between `stdlib/*.gob` and `gobln-typeck`
+//! Bidirectional synchronization checks between `library/std/*.gob` and `gobln-typeck`
 //! (`spec/docgen.md`, Section 2).
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -11,7 +11,7 @@ use gobln_typeck::{BuiltinFnSpec, PreludeSymbol};
 use crate::render::{Subst, render_bound_with, render_effect_ref_with, render_type_with};
 use crate::{BuiltinStub, PRELUDE_FILE, Stdlib, TRAITS_FILE};
 
-/// Alpha-normalized signature used to compare a `stdlib/` stub against a `gobln-typeck` spec
+/// Alpha-normalized signature used to compare a `library/std/` stub against a `gobln-typeck` spec
 /// independently of generic type parameter names (e.g. `A` vs `Acc`) and parameter labels.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct NormalizedSig {
@@ -284,8 +284,8 @@ pub fn check_builtin_sync(
     out
 }
 
-/// Rule 4: Verifies that `stdlib/prelude.gob` exists, every listed symbol resolves to an existing
-/// public declaration in `stdlib/`, and the set matches the compiler's default Prelude bindings.
+/// Rule 4: Verifies that `library/std/prelude.gob` exists, every listed symbol resolves to an existing
+/// public declaration in `library/std/`, and the set matches the compiler's default Prelude bindings.
 pub fn check_prelude_sync(stdlib: &Stdlib, expected: &[PreludeSymbol]) -> Vec<Diagnostic> {
     let mut out = Vec::new();
     let prelude_path = format!("{}/{PRELUDE_FILE}", stdlib.root);
@@ -344,7 +344,7 @@ pub fn check_prelude_sync(stdlib: &Stdlib, expected: &[PreludeSymbol]) -> Vec<Di
             entry.span,
             "module/prelude",
           )
-          .with_hint("Check the module path against files under `stdlib/`."),
+          .with_hint("Check the module path against files under `library/std/`."),
       ),
       Some(items) if !items.contains(entry.name.as_str()) => out.push(
         stdlib
@@ -416,7 +416,7 @@ pub fn check_prelude_sync(stdlib: &Stdlib, expected: &[PreludeSymbol]) -> Vec<Di
     out
 }
 
-/// Checks bidirectional synchronization between `builtin trait` stubs in `stdlib/traits.gob`
+/// Checks bidirectional synchronization between `builtin trait` stubs in `library/std/traits.gob`
 /// and `gobln_typeck::traits::CLOSED_BOUND_TRAITS` (reusing `E0604_BUILTIN_STUB_MISMATCH`).
 pub fn check_trait_sync(stdlib: &Stdlib, expected: &[&str]) -> Vec<Diagnostic> {
     let mut out = Vec::new();

@@ -139,8 +139,8 @@ mod tests {
         parse_source("lambdas.gob", src)
             .expect("Rust-style lambdas, RangeFrom, and bitwise OR should parse");
 
-        parse_stdlib_source("stdlib/prelude.gob", stdlib::STDLIB_PRELUDE)
-            .unwrap_or_else(|e| panic!("stdlib/prelude.gob failed to parse: {e:?}"));
+        parse_stdlib_source("library/std/prelude.gob", stdlib::STDLIB_PRELUDE)
+            .unwrap_or_else(|e| panic!("library/std/prelude.gob failed to parse: {e:?}"));
         for &(mod_path, source) in stdlib::STDLIB_MODULES {
             let file_name = stdlib::stdlib_display_path_for_module(mod_path);
             parse_stdlib_source(&file_name, source).unwrap_or_else(|e| {
@@ -511,8 +511,8 @@ fn run_demo() -> i64 with(KvStore, Failed[Error]) {
         let std_io_src = stdlib::load_stdlib_module_source("std::io")
             .expect("load std::io")
             .expect("std::io must exist");
-        let parsed_io = parse_stdlib_source("stdlib/io.gob", &std_io_src)
-            .expect("stdlib/io.gob must parse cleanly");
+        let parsed_io = parse_stdlib_source("library/std/io.gob", &std_io_src)
+            .expect("library/std/io.gob must parse cleanly");
         assert!(
             parsed_io.items.iter().any(
                 |it| matches!(it, ast::Item::Effect(e) if e.name == "Fs" && e.ops.len() == 16)
@@ -795,7 +795,7 @@ effect Log {
 effect LogAll = Log;
 "#;
 
-        let prog = parse_stdlib_source("stdlib/sample.gob", stdlib_src)
+        let prog = parse_stdlib_source("library/std/sample.gob", stdlib_src)
             .expect("valid stdlib doc comments must parse");
         assert_eq!(
             prog.doc.as_deref(),
@@ -1384,7 +1384,7 @@ effect LogAll = Log;
 
     #[test]
     fn stdlib_pub_error_mentions_const_not_let() {
-        let errs = parse_stdlib_source("stdlib/sample.gob", "pub fn f() {}")
+        let errs = parse_stdlib_source("library/std/sample.gob", "pub fn f() {}")
             .expect_err("`pub` modifier in stdlib must be rejected");
         let diag = errs
             .iter()
@@ -1404,7 +1404,7 @@ effect LogAll = Log;
     #[test]
     fn builtin_trait_allowed_only_in_stdlib_and_embedded_traits_parse() {
         let ok = parse_stdlib_source(
-      "stdlib/traits.gob",
+      "library/std/traits.gob",
       "//! Built-in traits.\n/// Marker.\nbuiltin trait Empty {}\n/// Eq.\nbuiltin trait MyEq {\n  /// Compare.\n  fn eq(a: Self, b: Self) -> bool;\n}\n",
     )
     .expect("builtin trait must parse in stdlib mode");
@@ -1424,7 +1424,7 @@ effect LogAll = Log;
                 .any(|e| e.error_code == E0109_FORBIDDEN_CONSTRUCT)
         );
 
-        let bare_stdlib_err = parse_stdlib_source("stdlib/sample.gob", "trait Foo {}")
+        let bare_stdlib_err = parse_stdlib_source("library/std/sample.gob", "trait Foo {}")
             .expect_err("plain trait must fail in stdlib mode");
         assert!(
             bare_stdlib_err
@@ -1432,7 +1432,7 @@ effect LogAll = Log;
                 .any(|e| e.error_code == E0109_FORBIDDEN_CONSTRUCT)
         );
 
-        let pub_err = parse_stdlib_source("stdlib/sample.gob", "pub builtin trait Foo {}")
+        let pub_err = parse_stdlib_source("library/std/sample.gob", "pub builtin trait Foo {}")
             .expect_err("pub builtin trait must fail in stdlib mode");
         assert!(
             pub_err
@@ -1445,8 +1445,8 @@ effect LogAll = Log;
         assert_eq!(ident_ok.items.len(), 1);
 
         let traits_src = stdlib::load_traits_source().expect("load_traits_source");
-        let parsed = parse_stdlib_source("stdlib/traits.gob", &traits_src)
-            .expect("stdlib/traits.gob must parse");
+        let parsed = parse_stdlib_source("library/std/traits.gob", &traits_src)
+            .expect("library/std/traits.gob must parse");
         assert_eq!(parsed.items.len(), 10);
         assert!(
             stdlib::STDLIB_MODULES

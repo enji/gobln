@@ -1,4 +1,4 @@
-//! Unit and end-to-end tests for Task 11: Bottom type `!` and `stdlib/sys.gob` (`std.sys` / `Sys`).
+//! Unit and end-to-end tests for Task 11: Bottom type `!` and `library/std/sys.gob` (`std.sys` / `Sys`).
 //!
 //! Verifies `!` parsing, asymmetric coercion, 0-arm match exhaustiveness, `Unreachable` lowering,
 //! `Sys` effect enforcement, `Sys.args`/`env`/`exit`/`cwd`/`os`/`arch` across both `--target wasi`

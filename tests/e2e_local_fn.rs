@@ -390,7 +390,7 @@ fn main() with(Console) {
     let stdlib = extract_stdlib(
         "stdlib",
         &[SourceFile {
-            path: "stdlib/local_doc_test.gob".to_string(),
+            path: "library/std/local_doc_test.gob".to_string(),
             rel: "local_doc_test.gob".to_string(),
             source: src.to_string(),
         }],

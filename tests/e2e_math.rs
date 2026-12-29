@@ -1,4 +1,4 @@
-//! Unit and end-to-end tests for Task 10: `stdlib/math.gob` (`std.math`).
+//! Unit and end-to-end tests for Task 10: `library/std/math.gob` (`std.math`).
 //!
 //! Verifies integer/modular arithmetic, 128-bit widened `mod_pow`, exact `isqrt`/`icbrt`,
 //! overloaded bit intrinsics across `u32`/`u64`/`usize`, IEEE 754 `f64` constants and functions
@@ -128,7 +128,7 @@ fn regression_no_stdlib_pub_no_math_dunder_and_direct_builtin_ir() {
     use gobln_syntax::stdlib::{STDLIB_MODULES, stdlib_display_path_for_module};
     use gobln_syntax::{parse_source, parse_stdlib_source};
 
-    // 1. No `stdlib/*.gob` file may contain `pub`, and `parse_stdlib_source` must reject `pub`.
+    // 1. No `library/std/*.gob` file may contain `pub`, and `parse_stdlib_source` must reject `pub`.
     for &(mod_path, source) in STDLIB_MODULES {
         let file_name = stdlib_display_path_for_module(mod_path);
         for (line_no, line) in source.lines().enumerate() {
@@ -146,11 +146,11 @@ fn regression_no_stdlib_pub_no_math_dunder_and_direct_builtin_ir() {
         if mod_path == "std::math" {
             assert!(
                 !source.contains("__"),
-                "stdlib/math.gob must not declare or call internal `__*` helpers"
+                "library/std/math.gob must not declare or call internal `__*` helpers"
             );
         }
     }
-    let stdlib_pub_err = parse_stdlib_source("stdlib/bad.gob", "pub fn f() -> i64 { 1 }\n")
+    let stdlib_pub_err = parse_stdlib_source("library/std/bad.gob", "pub fn f() -> i64 { 1 }\n")
         .expect_err("parse_stdlib_source must reject `pub`");
     assert!(
         stdlib_pub_err

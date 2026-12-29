@@ -57,7 +57,7 @@ impl Drop for TempDir {
 }
 
 fn run_gob(cwd: &Path, args: &[&str]) -> std::process::Output {
-    let stdlib_dir = workspace_root().join("stdlib");
+    let stdlib_dir = workspace_root().join("library/std");
     Command::new(gob_binary())
         .args(args)
         .env(GOB_STDLIB_DIR_ENV, &stdlib_dir)
@@ -376,7 +376,7 @@ fn html_xss_escaping_url_allowlist_and_display_path_hygiene() {
         !std_math.contains(custom_std.dir.to_str().unwrap()),
         "host absolute stdlib path leaked into std/math.html:\n{std_math}"
     );
-    assert!(std_math.contains("stdlib/math.gob:"));
+    assert!(std_math.contains("library/std/math.gob:"));
 }
 
 #[test]
@@ -503,7 +503,7 @@ fn html_open_flag_uses_browser_override_handles_missing_and_rejects_conflicts() 
     perms.set_mode(0o755);
     fs::set_permissions(&stub, perms).unwrap();
 
-    let stdlib_dir = workspace_root().join("stdlib");
+    let stdlib_dir = workspace_root().join("library/std");
     let out = Command::new(gob_binary())
         .args(["doc", "--no-stdlib", "--open"])
         .env(GOB_STDLIB_DIR_ENV, &stdlib_dir)

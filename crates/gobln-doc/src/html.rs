@@ -386,7 +386,7 @@ fn alloc_anchor(used: &mut BTreeMap<String, usize>, prefix: &str, name: &str) ->
     }
 }
 
-/// Normalizes displayed source paths so host absolute prefixes (e.g., `/home/.../stdlib/io.gob`)
+/// Normalizes displayed source paths so host absolute prefixes (e.g., `/home/.../library/std/io.gob`)
 /// never leak into generated HTML or `search-index.js`.
 pub(crate) fn display_source_path(file: &str, is_stdlib: bool, stdlib_root: &str) -> String {
     let norm = file.replace('\\', "/");
@@ -400,18 +400,21 @@ pub(crate) fn display_source_path(file: &str, is_stdlib: bool, stdlib_root: &str
     {
         let rest = rest.trim_start_matches('/');
         if !rest.is_empty() {
-            return format!("stdlib/{rest}");
+            if root_trimmed.ends_with("/library") || root_trimmed == "library" {
+                return format!("library/{rest}");
+            }
+            return format!("library/std/{rest}");
         }
     }
-    if let Some(pos) = norm.find("/stdlib/") {
+    if let Some(pos) = norm.find("/library/") {
         return norm[pos + 1..].to_string();
     }
-    if norm.starts_with("stdlib/") {
+    if norm.starts_with("library/") {
         return norm;
     }
     if Path::new(&norm).is_absolute() {
         if let Some(name) = Path::new(&norm).file_name().and_then(|n| n.to_str()) {
-            return format!("stdlib/{name}");
+            return format!("library/std/{name}");
         }
     }
     norm
@@ -1414,8 +1417,12 @@ mod tests {
     #[test]
     fn display_source_path_strips_host_prefix_for_stdlib() {
         assert_eq!(
-            display_source_path("/work/gobln/stdlib/io.gob", true, "/work/gobln/stdlib"),
-            "stdlib/io.gob"
+            display_source_path(
+                "/work/gobln/library/std/io.gob",
+                true,
+                "/work/gobln/library/std"
+            ),
+            "library/std/io.gob"
         );
         assert_eq!(
             display_source_path(
@@ -1423,7 +1430,7 @@ mod tests {
                 true,
                 "/tmp/custom_std"
             ),
-            "stdlib/collections/vec.gob"
+            "library/std/collections/vec.gob"
         );
         assert_eq!(display_source_path("src/lib.gob", false, ""), "src/lib.gob");
     }

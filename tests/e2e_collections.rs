@@ -1,4 +1,4 @@
-//! Unit and end-to-end tests for `stdlib/collections/*.gob`
+//! Unit and end-to-end tests for `library/std/collections/*.gob`
 //! (`map.update`, `set.union`/`intersection`/`difference`, `PriorityQueue[T]`, `BitSet`).
 //!
 //! Verifies both `--target wasi` and `--target native`, Controlled First-Argument ADL,

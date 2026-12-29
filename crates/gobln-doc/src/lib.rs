@@ -1,6 +1,6 @@
 //! Stdlib documentation generator and drift checker behind `gob doc` (`spec/docgen.md`).
 //!
-//! Pipeline: load `stdlib/**/*.gob` -> parse with [`parse_stdlib_source`] (so `builtin fn`
+//! Pipeline: load `library/std/**/*.gob` -> parse with [`parse_stdlib_source`] (so `builtin fn`
 //! stubs are accepted) -> extract public declarations and `///` / `//!` docs -> run the
 //! quality gates (doc presence, summary length, allowed headings, `builtin fn` sync with
 //! `gobln-typeck`, Prelude consistency) -> render canonical Markdown.
@@ -31,7 +31,7 @@ pub use render::{
 pub use sync::{check_builtin_sync, check_prelude_sync, check_trait_sync};
 
 /// Default stdlib source directory (relative to the repository root).
-pub const DEFAULT_STDLIB_DIR: &str = "stdlib";
+pub const DEFAULT_STDLIB_DIR: &str = "library/std";
 /// Default output of `gob doc --format ai-md`.
 pub const DEFAULT_AI_MD_OUTPUT: &str = "doc/ai/stdlib.md";
 /// Default output directory of `gob doc --format md`.
@@ -44,13 +44,13 @@ pub const TRAITS_FILE: &str = "traits.gob";
 pub const ALLOWED_DOC_HEADINGS: [&str; 5] = ["Complexity", "Traps", "FBIP", "Examples", "Notes"];
 /// Maximum length (in characters) of the first-line summary of a `///` block.
 pub const MAX_SUMMARY_CHARS: usize = 80;
-/// `builtin fn` stubs allowed in `stdlib/` before `gobln-typeck` registers them (incremental rollout).
+/// `builtin fn` stubs allowed in `library/std/` before `gobln-typeck` registers them (incremental rollout).
 pub const PLANNED_BUILTINS: &[&str] = &[];
 
 /// A raw `.gob` file loaded from the stdlib directory.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceFile {
-    /// Display path used in diagnostics (e.g. `stdlib/iter.gob`).
+    /// Display path used in diagnostics (e.g. `library/std/iter.gob`).
     pub path: String,
     /// Path relative to the stdlib directory, using `/` separators (e.g. `iter.gob`).
     pub rel: String,
@@ -132,7 +132,7 @@ pub struct BuiltinStub {
     pub sig: FnSig,
 }
 
-/// One `use std.module.{a, b};` entry of `stdlib/prelude.gob`.
+/// One `use std.module.{a, b};` entry of `library/std/prelude.gob`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreludeEntry {
     pub module: String,
@@ -146,7 +146,7 @@ pub struct PreludeDecl {
     pub entries: Vec<PreludeEntry>,
 }
 
-/// A `builtin trait` stub extracted from `stdlib/traits.gob`.
+/// A `builtin trait` stub extracted from `library/std/traits.gob`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BuiltinTraitDoc {
     pub name: String,
@@ -1035,7 +1035,7 @@ pub fn compare_generated(path: &str, expected: &str, actual: Option<&str>) -> Op
         )
         .with_expected(format!("`{}`", exp_line.trim_end()))
         .with_actual(format!("`{}`", act_line.trim_end()))
-        .with_hint("Run `gob doc --format ai-md -o doc/ai/stdlib.md` to regenerate it from `stdlib/`, then sync templates with `rake docs:sync_templates`."),
+        .with_hint("Run `gob doc --format ai-md -o doc/ai/stdlib.md` to regenerate it from `library/std/`, then sync templates with `rake docs:sync_templates`."),
       )
         }
     }
@@ -1060,9 +1060,9 @@ mod tests {
     fn extract(files: &[(&str, &str)]) -> Stdlib {
         let sources: Vec<SourceFile> = files
             .iter()
-            .map(|(rel, src)| SourceFile::new(format!("stdlib/{rel}"), *rel, *src))
+            .map(|(rel, src)| SourceFile::new(format!("library/std/{rel}"), *rel, *src))
             .collect();
-        extract_stdlib("stdlib", &sources).expect("test stdlib sources must parse")
+        extract_stdlib("library/std", &sources).expect("test stdlib sources must parse")
     }
 
     #[test]
