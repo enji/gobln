@@ -30,6 +30,9 @@ use crate::{ErrorFormat, print_diagnostics};
 /// Maximum framed RPC payload size (16 MiB) enforced on both host and worker.
 const MAX_FRAME_LEN: usize = 16 * 1024 * 1024;
 
+/// Lifecycle functions exported automatically when present in a reactor-mode client module.
+const CLIENT_REACTOR_EXPORTS: &[&str] = &["gob_mount", "gob_dispatch", "gob_on_rpc"];
+
 /// Effects disallowed inside `src/client/` Wasm bundles.
 const SERVER_ONLY_EFFECTS: &[&str] = &["Fs", "Db", "Shell", "Io", "Sys"];
 
@@ -1744,7 +1747,12 @@ pub fn build_web_fullstack(
         let ir = lower_program(&typed);
         emit_wasm(&ir)
     } else {
-        let ir = lower_program_for_reactor(&typed, &[]).map_err(|errs| {
+        let export_names: Vec<String> = CLIENT_REACTOR_EXPORTS
+            .iter()
+            .filter(|&&name| typed.functions.iter().any(|f| f.name == name))
+            .map(|&name| name.to_string())
+            .collect();
+        let ir = lower_program_for_reactor(&typed, &export_names).map_err(|errs| {
             anyhow::anyhow!("failed to lower client reactor `{client_name}`: {}", errs.join("; "))
         })?;
         emit_wasm_reactor(&ir)

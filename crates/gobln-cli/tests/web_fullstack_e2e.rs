@@ -395,3 +395,97 @@ fn gob_build_web_fullstack_rejects_client_fs_and_server_closure_rpc() {
     assert!(err_cb.contains("not MessagePack-serializable"), "{err_cb}");
     let _ = fs::remove_dir_all(&proj_cb);
 }
+
+fn read_uleb128(bytes: &[u8], pos: &mut usize) -> u32 {
+    let mut result = 0u32;
+    let mut shift = 0u32;
+    loop {
+        let byte = bytes[*pos];
+        *pos += 1;
+        result |= ((byte & 0x7f) as u32) << shift;
+        if byte & 0x80 == 0 {
+            return result;
+        }
+        shift += 7;
+    }
+}
+
+fn parse_wasm_export_names(wasm: &[u8]) -> Vec<String> {
+    assert!(wasm.len() >= 8 && &wasm[..4] == b"\0asm", "invalid wasm header");
+    let mut pos = 8usize;
+    let mut names = Vec::new();
+    while pos < wasm.len() {
+        let section_id = wasm[pos];
+        pos += 1;
+        let section_len = read_uleb128(wasm, &mut pos) as usize;
+        let section_end = pos + section_len;
+        if section_id == 7 {
+            let count = read_uleb128(wasm, &mut pos);
+            for _ in 0..count {
+                let name_len = read_uleb128(wasm, &mut pos) as usize;
+                let name = std::str::from_utf8(&wasm[pos..pos + name_len])
+                    .expect("utf-8 export name")
+                    .to_string();
+                pos += name_len;
+                let _kind = wasm[pos];
+                pos += 1;
+                let _index = read_uleb128(wasm, &mut pos);
+                names.push(name);
+            }
+            break;
+        }
+        pos = section_end;
+    }
+    names
+}
+
+#[test]
+fn gob_build_web_fullstack_reactor_exports_lifecycle_hooks() {
+    let proj = temp_project("reactor_exports");
+    fs::write(
+        proj.join("gob.toml"),
+        "[package]\nname = \"reactor_app\"\nversion = \"0.1.0\"\nkind = \"web-fullstack\"\n",
+    )
+    .expect("write gob.toml");
+    fs::write(
+        proj.join("src/client/app.gob"),
+        r#"
+fn gob_mount() -> i32 { 0 }
+fn gob_dispatch(ptr: i32, len: i32) -> i32 { ptr + len }
+fn gob_on_rpc(req_id: i32, status: i32, ptr: i32, len: i32) -> i32 { req_id + status + ptr + len }
+"#,
+    )
+    .expect("write reactor app.gob");
+
+    let gob = env!("CARGO_BIN_EXE_gob");
+    let out = Command::new(gob)
+        .args(["build"])
+        .current_dir(&proj)
+        .output()
+        .expect("run gob build");
+    assert!(
+        out.status.success(),
+        "gob build failed:\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let wasm = fs::read(proj.join("target/web/client.wasm")).expect("read client.wasm");
+    assert!(wasm.starts_with(b"\0asm"), "invalid wasm header");
+    let exports = parse_wasm_export_names(&wasm);
+    for expected in [
+        "gob_mount",
+        "gob_dispatch",
+        "gob_on_rpc",
+        "gob_alloc",
+        "gob_free",
+        "memory",
+    ] {
+        assert!(
+            exports.iter().any(|name| name == expected),
+            "missing Wasm export `{expected}` in {exports:?}"
+        );
+    }
+
+    let _ = fs::remove_dir_all(&proj);
+}
