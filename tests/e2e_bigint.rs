@@ -60,7 +60,7 @@ fn run_both_targets(tag: &str, source: &str, expected_stdout: &str) {
     for target in ["wasi", "native"] {
         let out = Command::new(gob)
             .args([
-                "run",
+                "exec",
                 "--no-cache",
                 "--target",
                 target,
@@ -426,7 +426,7 @@ fn main() with(Console) {
     fs::write(&path, src).expect("write");
     let wasi_out = Command::new(gob)
         .args([
-            "run",
+            "exec",
             "--no-cache",
             "--target",
             "wasi",
@@ -442,7 +442,7 @@ fn main() with(Console) {
     );
     let native_out = Command::new(gob)
         .args([
-            "run",
+            "exec",
             "--no-cache",
             "--target",
             "native",
@@ -527,7 +527,7 @@ fn main() {
         for target in ["wasi", "native"] {
             let out = Command::new(gob)
                 .args([
-                    "run",
+                    "exec",
                     "--no-cache",
                     "--target",
                     target,
@@ -642,7 +642,7 @@ fn main() with(Console, Ffi) {
     fs::write(&path, src).expect("write");
     let out = Command::new(gob)
         .args([
-            "run",
+            "exec",
             "--no-cache",
             "--target",
             "native",
@@ -691,7 +691,7 @@ fn main() with(Ffi) {
     fs::write(&abs_path, abs_src).expect("write");
     let abs_out = Command::new(gob)
         .args([
-            "run",
+            "exec",
             "--no-cache",
             "--target",
             "native",
@@ -839,7 +839,7 @@ fn main() with(Console, Ffi) {
     fs::write(&path, native_src).expect("write");
     let out = Command::new(gob)
         .args([
-            "run",
+            "exec",
             "--no-cache",
             "--target",
             "native",

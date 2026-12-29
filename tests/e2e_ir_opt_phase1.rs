@@ -649,7 +649,7 @@ fn main() with(Console, Diverge) {
     let file = dir.join("parity.gob");
     fs::write(&file, src).expect("write parity.gob");
     let out = Command::new(gob_binary())
-        .args(["run", "--target", "native", file.to_str().unwrap()])
+        .args(["exec", "--target", "native", file.to_str().unwrap()])
         .output()
         .expect("run native");
     assert!(
@@ -719,7 +719,7 @@ fn main() with(Ffi, Console) {
     let rc_file = dir.join("rc_native.gob");
     fs::write(&rc_file, rc_native).expect("write rc_native.gob");
     let rc_out = Command::new(gob_binary())
-        .args(["run", "--target", "native", rc_file.to_str().unwrap()])
+        .args(["exec", "--target", "native", rc_file.to_str().unwrap()])
         .output()
         .expect("run rc_native");
     assert!(

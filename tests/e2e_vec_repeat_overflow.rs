@@ -55,7 +55,7 @@ fn assert_traps(target: &str, name: &str, src: &str) {
     let file = dir.join(format!("{name}.gob"));
     fs::write(&file, src).expect("write source");
     let out = Command::new(bin)
-        .args(["run", "--no-cache", "--target", target])
+        .args(["exec", "--no-cache", "--target", target])
         .arg(&file)
         .output()
         .unwrap_or_else(|e| panic!("run {target} failed: {e}"));
@@ -243,7 +243,7 @@ fn main() {
     let file = dir.join("valid_nat.gob");
     fs::write(&file, src).expect("write source");
     let out = Command::new(bin)
-        .args(["run", "--no-cache", "--target", "native"])
+        .args(["exec", "--no-cache", "--target", "native"])
         .arg(&file)
         .output()
         .expect("run native");

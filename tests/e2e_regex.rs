@@ -219,7 +219,7 @@ fn main() with(Console) {
 
         let wasi_out = Command::new(gob)
             .args([
-                "run",
+                "exec",
                 "--no-cache",
                 "--target",
                 "wasi",
@@ -443,7 +443,7 @@ fn main() with(Console) {
     for target in ["native", "wasi"] {
         let out = Command::new(gob)
             .args([
-                "run",
+                "exec",
                 "--no-cache",
                 "--target",
                 target,
@@ -538,7 +538,7 @@ fn main() with(Console, Ffi) {
     let out = Command::new(gob)
         .env("GOBLN_RUNTIME_LIB", &debug_rt)
         .args([
-            "run",
+            "exec",
             "--no-cache",
             "--target",
             "native",

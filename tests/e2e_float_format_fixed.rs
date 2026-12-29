@@ -205,7 +205,7 @@ fn main() with(Console) {
     for target in ["wasi", "native"] {
         let out = Command::new(&gob)
             .args([
-                "run",
+                "exec",
                 "--no-cache",
                 "--target",
                 target,
@@ -292,7 +292,7 @@ fn main() with(Console, Ffi) {
     fs::write(&leak_path, native_leak_src).expect("write native_leak.gob");
     let out = Command::new(&gob)
         .args([
-            "run",
+            "exec",
             "--no-cache",
             "--target",
             "native",
@@ -339,7 +339,7 @@ fn format_fixed_traps_above_max_digits_and_keeps_unused_call() {
         for target in ["wasi", "native"] {
             let out = Command::new(&gob)
                 .args([
-                    "run",
+                    "exec",
                     "--no-cache",
                     "--target",
                     target,

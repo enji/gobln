@@ -224,7 +224,7 @@ fn run_on_wasi_and_native(tag: &str, source: &str) -> String {
     for target in ["wasi", "native"] {
         let out = Command::new(gob)
             .args([
-                "run",
+                "exec",
                 "--no-cache",
                 "--target",
                 target,

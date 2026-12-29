@@ -57,7 +57,7 @@ fn run_both_targets_streams(tag: &str, source: &str, expected_stdout: &str, expe
     for target in ["wasi", "native"] {
         let out = Command::new(gob)
             .args([
-                "run",
+                "exec",
                 "--no-cache",
                 "--target",
                 target,
@@ -365,7 +365,7 @@ fn main() with(Console, Ffi) {
     fs::write(&path, src).expect("write");
     let out = Command::new(gob)
         .args([
-            "run",
+            "exec",
             "--no-cache",
             "--target",
             "native",

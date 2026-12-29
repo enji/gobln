@@ -153,7 +153,7 @@ d=2:[7,8]
         let (code, stdout, stderr) = run_with_stdin(
             gob,
             &[
-                "run",
+                "exec",
                 "--no-cache",
                 "--target",
                 target,

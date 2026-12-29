@@ -165,7 +165,7 @@ fn main() with(Console) {
     // 1) Native parity
     let nat = Command::new(&gob)
         .args([
-            "run",
+            "exec",
             "--no-cache",
             "--target",
             "native",
@@ -184,7 +184,7 @@ fn main() with(Console) {
     // 2) gob run --target wasi
     let wasi = Command::new(&gob)
         .args([
-            "run",
+            "exec",
             "--no-cache",
             "--target",
             "wasi",

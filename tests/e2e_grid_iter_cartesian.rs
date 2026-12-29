@@ -504,7 +504,7 @@ fn main() with(Ffi, Console) {
     let file = dir.join("rc_native.gob");
     fs::write(&file, native_src).expect("write native rc test");
     let out = Command::new(gob_binary())
-        .args(["run", "--target", "native", file.to_str().unwrap()])
+        .args(["exec", "--target", "native", file.to_str().unwrap()])
         .output()
         .expect("run native rc test");
     assert!(

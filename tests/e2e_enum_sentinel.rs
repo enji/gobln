@@ -187,7 +187,7 @@ fn main() with(Console, Ffi) {{
     let file = dir.join(format!("{tag}.gob"));
     fs::write(&file, native_src).unwrap();
     let out = Command::new(bin)
-        .args(["run", "--no-cache", "--target", "native"])
+        .args(["exec", "--no-cache", "--target", "native"])
         .arg(&file)
         .output()
         .unwrap();
@@ -373,7 +373,7 @@ fn main() with(Ffi) {
     let file = dir.join("zero_alloc.gob");
     fs::write(&file, native_src).unwrap();
     let out = Command::new(bin)
-        .args(["run", "--no-cache", "--target", "native"])
+        .args(["exec", "--no-cache", "--target", "native"])
         .arg(&file)
         .output()
         .unwrap();

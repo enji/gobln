@@ -224,7 +224,7 @@ fn main() with(Io, Shell) {{
 
     let wasi_out = Command::new(gob)
         .args([
-            "run",
+            "exec",
             "--target",
             "wasi",
             "--no-cache",

@@ -179,7 +179,7 @@ fn main() with(Console, Ffi) {{
     let file = dir.join(format!("{tag}.gob"));
     fs::write(&file, &native_src).expect("write source");
     let out = Command::new(bin)
-        .args(["run", "--no-cache", "--target", "native"])
+        .args(["exec", "--no-cache", "--target", "native"])
         .arg(&file)
         .output()
         .expect("run gob native");

@@ -208,7 +208,7 @@ fn main() with(Console) {
         );
 
         let run = Command::new(gob_binary())
-            .args(["run", "--target", target, file.to_str().unwrap()])
+            .args(["exec", "--target", target, file.to_str().unwrap()])
             .output()
             .expect("run gob run");
         assert!(

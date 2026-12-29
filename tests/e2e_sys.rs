@@ -224,7 +224,7 @@ fn main() with(Console, Sys) {
     for target in ["wasi", "native"] {
         let out = Command::new(gob)
             .args([
-                "run",
+                "exec",
                 "--no-cache",
                 "--target",
                 target,
@@ -265,7 +265,7 @@ fn main() with(Console, Sys) {{
         for target in ["wasi", "native"] {
             let out = Command::new(gob)
                 .args([
-                    "run",
+                    "exec",
                     "--no-cache",
                     "--target",
                     target,
@@ -336,7 +336,7 @@ fn main() with(Console, Sys) {
             .env("GOBLN_TASK11_TEST_VAR", "gobln_val_42")
             .env_remove("GOBLN_TASK11_UNSET_99999")
             .args([
-                "run",
+                "exec",
                 "--no-cache",
                 "--target",
                 target,
@@ -453,7 +453,7 @@ fn main() with(Console, Sys, Ffi) {
         .env("GOBLN_TASK11_LEAK_VAR", "hello")
         .env_remove("GOBLN_TASK11_ABSENT_XYZ")
         .args([
-            "run",
+            "exec",
             "--no-cache",
             "--target",
             "native",
@@ -566,7 +566,7 @@ fn main() with(Console, Sys) {
         }
         let out = cmd
             .args([
-                "run",
+                "exec",
                 "--no-cache",
                 "--target",
                 target,

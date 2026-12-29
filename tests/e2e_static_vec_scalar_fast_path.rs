@@ -135,7 +135,7 @@ fn run_both_targets(name: &str, src: &str, expected_stdout: &str) {
 
     for target in ["wasi", "native"] {
         let out = Command::new(bin)
-            .args(["run", "--no-cache", "--target", target])
+            .args(["exec", "--no-cache", "--target", target])
             .arg(&file)
             .output()
             .unwrap_or_else(|e| panic!("run {target} failed: {e}"));
@@ -162,7 +162,7 @@ fn assert_traps_on_both_targets(name: &str, src: &str) {
 
     for target in ["wasi", "native"] {
         let out = Command::new(bin)
-            .args(["run", "--no-cache", "--target", target])
+            .args(["exec", "--no-cache", "--target", target])
             .arg(&file)
             .output()
             .unwrap_or_else(|e| panic!("run {target} failed: {e}"));
@@ -451,7 +451,7 @@ fn main() with(Console) {
         let file = dir.join(format!("{name}.gob"));
         fs::write(&file, src).expect("write source");
         let out = Command::new(bin)
-            .args(["run", "--no-cache", "--target", "wasi"])
+            .args(["exec", "--no-cache", "--target", "wasi"])
             .arg(&file)
             .output()
             .expect("run wasi failed");

@@ -155,7 +155,7 @@ test "pair derived eq and show" {
     assert!(list_bin_files(&cache_dir).is_empty());
 
     let run1 = Command::new(gob_binary())
-        .args(["run", src_path.to_str().unwrap()])
+        .args(["exec", src_path.to_str().unwrap()])
         .output()
         .expect("invoke gob run 1");
     assert_eq!(run1.status.code(), Some(42));
@@ -168,7 +168,7 @@ test "pair derived eq and show" {
     let mtime1 = fs::metadata(&cached_bins[0]).unwrap().modified().unwrap();
 
     let run2 = Command::new(gob_binary())
-        .args(["run", src_path.to_str().unwrap()])
+        .args(["exec", src_path.to_str().unwrap()])
         .output()
         .expect("invoke gob run 2 (cached)");
     assert_eq!(run2.status.code(), Some(42));
@@ -351,7 +351,7 @@ fn main() with(Ffi) {
     fs::write(&src_path, src).unwrap();
     let run_out = Command::new(gob_binary())
         .args([
-            "run",
+            "exec",
             "--target",
             "native",
             "--no-cache",
@@ -500,7 +500,7 @@ fn main() with(Console, Fs, Clock, Shell, Sys, Async) {{
     fs::write(&src_path, src).unwrap();
     let out = Command::new(gob_binary())
         .args([
-            "run",
+            "exec",
             "--target",
             "native",
             "--no-cache",
@@ -525,7 +525,7 @@ fn main() with(Console, Fs, Clock, Shell, Sys, Async) {{
     .unwrap();
     let fail_out = Command::new(gob_binary())
         .args([
-            "run",
+            "exec",
             "--target",
             "native",
             "--no-cache",
@@ -559,7 +559,7 @@ fn main() {
     fs::write(&trap_path, trap_src).unwrap();
     let trap_out = Command::new(gob_binary())
         .args([
-            "run",
+            "exec",
             "--target",
             "native",
             "--no-cache",
@@ -786,7 +786,7 @@ fn main() with(Ffi, Sys) {
     fs::write(&src_path, gob_src).unwrap();
 
     let out = Command::new(gob_binary())
-        .args(["run", "--no-cache", src_path.to_str().unwrap()])
+        .args(["exec", "--no-cache", src_path.to_str().unwrap()])
         .output()
         .expect("run ffi_app.gob via gob.toml");
     assert_eq!(
@@ -861,7 +861,7 @@ fn main() with(Sys) {
     fs::write(&src_path, src).unwrap();
     let out = Command::new(gob_binary())
         .args([
-            "run",
+            "exec",
             "--target",
             "native",
             "--no-cache",
@@ -959,7 +959,7 @@ fn main() with(Console, Diverge, Failed[Error]) {
     for target in ["wasi", "native"] {
         let mut child = Command::new(gob_binary())
             .args([
-                "run",
+                "exec",
                 "--target",
                 target,
                 "--no-cache",
@@ -1144,7 +1144,7 @@ fn main() with(Io) {{
         fs::write(&src_path, src).unwrap();
         let out = Command::new(gob_binary())
             .args([
-                "run",
+                "exec",
                 "--target",
                 target,
                 "--no-cache",
@@ -1242,7 +1242,7 @@ fn main() with(Console) {
     for target in ["wasi", "native"] {
         let out = Command::new(gob_binary())
             .args([
-                "run",
+                "exec",
                 "--target",
                 target,
                 "--no-cache",
@@ -1406,7 +1406,7 @@ fn main() with(Io) {{
     for target in ["wasi", "native"] {
         let out = Command::new(gob_binary())
             .args([
-                "run",
+                "exec",
                 "--target",
                 target,
                 "--no-cache",

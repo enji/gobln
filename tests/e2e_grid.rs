@@ -232,7 +232,7 @@ fn main() {
     for file in [&file_x, &file_y] {
         for target in ["wasi", "native"] {
             let out = Command::new(gob_binary())
-                .args(["run", file.to_str().unwrap(), "--target", target])
+                .args(["exec", file.to_str().unwrap(), "--target", target])
                 .output()
                 .expect("run gob run");
             assert!(
@@ -484,7 +484,7 @@ fn main() with(Console, Ffi) {{
     let file = dir.join(format!("{tag}.gob"));
     fs::write(&file, native_src).unwrap();
     let out = Command::new(bin)
-        .args(["run", "--no-cache", "--target", "native"])
+        .args(["exec", "--no-cache", "--target", "native"])
         .arg(&file)
         .output()
         .unwrap();

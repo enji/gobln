@@ -261,7 +261,7 @@ eq=true|brace=${VAR:-unset}|確認=結果:OK\n";
 
     // 2. CLI `gob run --target wasi`
     let run_wasi = Command::new(gob_bin())
-        .args(["run", "--target", "wasi", src_path.to_str().unwrap()])
+        .args(["exec", "--target", "wasi", src_path.to_str().unwrap()])
         .output()
         .expect("run wasi");
     assert!(

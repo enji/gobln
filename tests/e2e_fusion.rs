@@ -460,7 +460,7 @@ test "edge cases: empty range, take(0), drop exceeding len, f64 sum, Array sourc
     let gob = gob_binary();
     for target in ["wasi", "native"] {
         let run_out = Command::new(gob)
-            .args(["run", "--target", target, path.to_str().unwrap()])
+            .args(["exec", "--target", target, path.to_str().unwrap()])
             .output()
             .expect("gob run");
         assert!(
@@ -515,7 +515,7 @@ test "Project Euler Problem 1 equals 233168" {
     let gob = gob_binary();
     for target in ["wasi", "native"] {
         let run_out = Command::new(gob)
-            .args(["run", "--target", target, path.to_str().unwrap()])
+            .args(["exec", "--target", target, path.to_str().unwrap()])
             .output()
             .expect("gob run euler1");
         assert!(
@@ -607,7 +607,7 @@ test "lambda parameter tuple destructuring with zip_with_index, nested tuples, s
     let gob = gob_binary();
     for target in ["wasi", "native"] {
         let run_out = Command::new(gob)
-            .args(["run", "--target", target, path.to_str().unwrap()])
+            .args(["exec", "--target", target, path.to_str().unwrap()])
             .output()
             .expect("gob run destructure");
         assert!(
@@ -875,7 +875,7 @@ test "scan and scanb: standalone vs fused equivalence, empty, Stop includes last
     let gob = gob_binary();
     for target in ["wasi", "native"] {
         let run_out = Command::new(gob)
-            .args(["run", "--target", target, path.to_str().unwrap()])
+            .args(["exec", "--target", target, path.to_str().unwrap()])
             .output()
             .expect("gob run six_iter_ops");
         assert!(
@@ -992,7 +992,7 @@ test "Project Euler Problem 2 equals 4613732" {
     let gob = gob_binary();
     for target in ["wasi", "native"] {
         let run_out = Command::new(gob)
-            .args(["run", "--target", target, path.to_str().unwrap()])
+            .args(["exec", "--target", target, path.to_str().unwrap()])
             .output()
             .expect("gob run euler2");
         assert!(
@@ -1159,7 +1159,7 @@ fn main() with(Console) {
     let gob = gob_binary();
     for target in ["wasi", "native"] {
         let run_out = Command::new(gob)
-            .args(["run", "--target", target, path.to_str().unwrap()])
+            .args(["exec", "--target", target, path.to_str().unwrap()])
             .output()
             .expect("gob run rev_all");
         assert!(
@@ -1236,7 +1236,7 @@ fn main() with(Console) {
     let gob = gob_binary();
     for target in ["wasi", "native"] {
         let run_out = Command::new(gob)
-            .args(["run", "--target", target, path.to_str().unwrap()])
+            .args(["exec", "--target", target, path.to_str().unwrap()])
             .output()
             .expect("gob run bitwise_all");
         assert!(
@@ -1368,7 +1368,7 @@ test "Project Euler 4 and 5 without Diverge" {
     let gob = gob_binary();
     for target in ["wasi", "native"] {
         let run_out = Command::new(gob)
-            .args(["run", "--target", target, path.to_str().unwrap()])
+            .args(["exec", "--target", target, path.to_str().unwrap()])
             .output()
             .expect("gob run euler45");
         assert!(
@@ -1519,7 +1519,7 @@ test "bidirectional empty array and explicit type args" {
     let gob = gob_binary();
     for target in ["wasi", "native"] {
         let run_out = Command::new(gob)
-            .args(["run", "--target", target, path.to_str().unwrap()])
+            .args(["exec", "--target", target, path.to_str().unwrap()])
             .output()
             .expect("gob run bidir_targs");
         assert!(
@@ -1626,7 +1626,7 @@ fn main() {
     let gob = gob_binary();
     for target in ["wasi", "native"] {
         let out = Command::new(gob)
-            .args(["run", "--target", target, path.to_str().unwrap()])
+            .args(["exec", "--target", target, path.to_str().unwrap()])
             .output()
             .expect("gob run unsigned_ops");
         assert!(
@@ -1642,7 +1642,7 @@ fn main() {
 
         // Checked underflow (`0usize - 1`) MUST trap (non-zero exit) on both WASI and Native.
         let uf = Command::new(gob)
-            .args(["run", "--target", target, underflow_path.to_str().unwrap()])
+            .args(["exec", "--target", target, underflow_path.to_str().unwrap()])
             .output()
             .expect("gob run trap_underflow");
         assert!(
@@ -1652,7 +1652,7 @@ fn main() {
 
         // Checked overflow (`255u8 + 1u8`) MUST trap (non-zero exit) on both WASI and Native.
         let ov = Command::new(gob)
-            .args(["run", "--target", target, overflow_path.to_str().unwrap()])
+            .args(["exec", "--target", target, overflow_path.to_str().unwrap()])
             .output()
             .expect("gob run trap_overflow");
         assert!(
@@ -1765,7 +1765,7 @@ fn main() with(Console) {
     let gob = gob_binary();
     for target in ["wasi", "native"] {
         let out = Command::new(gob)
-            .args(["run", "--target", target, path.to_str().unwrap()])
+            .args(["exec", "--target", target, path.to_str().unwrap()])
             .output()
             .expect("gob run len_variants");
         assert!(
@@ -1891,7 +1891,7 @@ fn main() with(Console) {
     let gob = gob_binary();
     for target in ["wasi", "native"] {
         let out = Command::new(gob)
-            .args(["run", "--target", target, path.to_str().unwrap()])
+            .args(["exec", "--target", target, path.to_str().unwrap()])
             .output()
             .expect("gob run bfs_euler7");
         assert!(

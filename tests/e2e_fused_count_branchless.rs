@@ -54,7 +54,7 @@ fn run_both_targets(name: &str, src: &str, expected_stdout: &str) {
 
     for target in ["wasi", "native"] {
         let out = Command::new(bin)
-            .args(["run", "--no-cache", "--target", target])
+            .args(["exec", "--no-cache", "--target", target])
             .arg(&file)
             .output()
             .unwrap_or_else(|e| panic!("run {target} failed: {e}"));

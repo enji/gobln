@@ -54,7 +54,7 @@ fn assert_traps_on_both_targets(tag: &str, source: &str) {
     for target in ["wasi", "native"] {
         let out = Command::new(gob)
             .args([
-                "run",
+                "exec",
                 "--no-cache",
                 "--target",
                 target,
@@ -228,7 +228,7 @@ fn main() with(Ffi, Console) {
 
     let out = Command::new(gob)
         .args([
-            "run",
+            "exec",
             "--no-cache",
             "--target",
             "native",
@@ -350,7 +350,7 @@ fn main() {
     fs::write(&ovr_main_path, ovr_main).expect("write override main.gob");
     let ovr_out = Command::new(gob_binary())
         .env("GOB_STDLIB_DIR", &ovr_dir)
-        .args(["run", "--target", "wasi"])
+        .args(["exec", "--target", "wasi"])
         .arg(&ovr_main_path)
         .output()
         .expect("run gob with GOB_STDLIB_DIR");

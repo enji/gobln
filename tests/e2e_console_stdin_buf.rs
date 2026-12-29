@@ -313,7 +313,7 @@ fn main() with(Console, Diverge) {
     let (wcode, wout, werr) = run_cmd_with_stdin(
         gob_binary(),
         &[
-            "run",
+            "exec",
             "--target",
             "wasi",
             "--no-cache",
@@ -385,7 +385,7 @@ fn main() with(Console) {
     let (wc1, wo1, we1) = run_cmd_with_stdin(
         gob_binary(),
         &[
-            "run",
+            "exec",
             "--target",
             "wasi",
             "--no-cache",
@@ -433,7 +433,7 @@ fn main() with(Console) {
     let (wc2, wo2, we2) = run_cmd_with_stdin(
         gob_binary(),
         &[
-            "run",
+            "exec",
             "--target",
             "wasi",
             "--no-cache",
@@ -468,7 +468,7 @@ fn main() with(Console) {
     let (wc3, wo3, we3) = run_cmd_with_stdin(
         gob_binary(),
         &[
-            "run",
+            "exec",
             "--target",
             "wasi",
             "--no-cache",

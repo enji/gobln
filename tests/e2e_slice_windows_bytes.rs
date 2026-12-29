@@ -156,7 +156,7 @@ fn run_both_targets(name: &str, src: &str, expected_stdout: &str) {
 
     for target in ["wasi", "native"] {
         let out = Command::new(bin)
-            .args(["run", "--no-cache", "--target", target])
+            .args(["exec", "--no-cache", "--target", target])
             .arg(&file)
             .output()
             .expect("run gob");
@@ -182,7 +182,7 @@ fn assert_traps_on_both_targets(name: &str, src: &str) {
 
     for target in ["wasi", "native"] {
         let out = Command::new(bin)
-            .args(["run", "--no-cache", "--target", target])
+            .args(["exec", "--no-cache", "--target", target])
             .arg(&file)
             .output()
             .expect("run gob");
@@ -228,7 +228,7 @@ fn main() with(Console, Ffi) {{
     );
     fs::write(&file, native_src).expect("write source");
     let out = Command::new(bin)
-        .args(["run", "--no-cache", "--target", "native"])
+        .args(["exec", "--no-cache", "--target", "native"])
         .arg(&file)
         .output()
         .expect("run gob native");
@@ -966,7 +966,7 @@ fn main() with(Console, Ffi) {
     fs::write(&file, native_src).expect("write source");
     let out = Command::new(bin)
         .args([
-            "run",
+            "exec",
             "--no-cache",
             "--target",
             "native",

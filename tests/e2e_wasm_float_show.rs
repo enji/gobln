@@ -233,7 +233,7 @@ fn main() with(Console) {
     for target in ["native", "wasi"] {
         let out = Command::new(&gob)
             .args([
-                "run",
+                "exec",
                 "--no-cache",
                 "--target",
                 target,
@@ -323,7 +323,7 @@ fn main() with(Console, Ffi) {
     fs::write(&leak_path, leak_src).expect("write native_leak.gob");
     let out = Command::new(&gob)
         .args([
-            "run",
+            "exec",
             "--no-cache",
             "--target",
             "native",

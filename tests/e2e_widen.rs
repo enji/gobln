@@ -218,7 +218,7 @@ fn main() with(Console) {
     let file = dir.join("widen.gob");
     fs::write(&file, src).expect("write");
     let out = Command::new(bin)
-        .args(["run", "--no-cache", "--target", "native"])
+        .args(["exec", "--no-cache", "--target", "native"])
         .arg(&file)
         .output()
         .expect("run native");

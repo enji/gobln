@@ -46,7 +46,7 @@ fn check_src(src: &str) -> Result<gobln::TypedProgram, Vec<gobln_syntax::diagnos
 
 fn run_gob_target(file: &PathBuf, target: &str) -> (bool, String, String) {
     let out = Command::new(gob_binary())
-        .args(["run", "--target", target, file.to_str().unwrap()])
+        .args(["exec", "--target", target, file.to_str().unwrap()])
         .output()
         .expect("run gob");
     (

@@ -340,7 +340,7 @@ fn main() with(Io) {{
 
     let wasi_out = Command::new(gob)
         .args([
-            "run",
+            "exec",
             "--target",
             "wasi",
             "--no-cache",
@@ -449,7 +449,7 @@ fn main() with(Io, Sys) {
 
         let mut wasi_cmd = Command::new(gob);
         wasi_cmd.args([
-            "run",
+            "exec",
             "--target",
             "wasi",
             "--no-cache",

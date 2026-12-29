@@ -186,7 +186,7 @@ fn main() with(Console, Diverge, Ffi) {{
     let file = dir.join(format!("{tag}.gob"));
     fs::write(&file, native_src).unwrap();
     let out = Command::new(bin)
-        .args(["run", "--no-cache", "--target", "native"])
+        .args(["exec", "--no-cache", "--target", "native"])
         .arg(&file)
         .output()
         .unwrap();

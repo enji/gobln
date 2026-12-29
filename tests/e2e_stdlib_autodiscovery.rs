@@ -139,7 +139,7 @@ fn main() with(Io) {
 
     for target in ["wasi", "native"] {
         let out = Command::new(gob)
-            .args(["run", "--target", target, main_path.to_str().unwrap()])
+            .args(["exec", "--target", target, main_path.to_str().unwrap()])
             .output()
             .unwrap_or_else(|e| panic!("gob run --target {target} failed: {e}"));
         assert!(
@@ -246,7 +246,7 @@ fn main() with(Io) {
     for target in ["wasi", "native"] {
         let out = Command::new(gob)
             .env(GOB_STDLIB_DIR_ENV, &stdlib_override)
-            .args(["run", "--target", target, app_path.to_str().unwrap()])
+            .args(["exec", "--target", target, app_path.to_str().unwrap()])
             .output()
             .unwrap_or_else(|e| {
                 panic!("gob run --target {target} with GOB_STDLIB_DIR failed: {e}")
@@ -399,7 +399,7 @@ fn main() with(Console) {
 
     for target in ["wasi", "native"] {
         let out = Command::new(gob)
-            .args(["run", "--target", target, path.to_str().unwrap()])
+            .args(["exec", "--target", target, path.to_str().unwrap()])
             .output()
             .unwrap_or_else(|e| panic!("gob run --target {target} failed: {e}"));
         assert!(
@@ -592,7 +592,7 @@ fn e2e_option_b_override_dce_parity_and_test_isolation() {
     .expect("write ovr_app.gob");
     let ovr_out = Command::new(gob)
         .env(GOB_STDLIB_DIR_ENV, &custom)
-        .args(["run", "--target", "wasi", ovr_app.to_str().unwrap()])
+        .args(["exec", "--target", "wasi", ovr_app.to_str().unwrap()])
         .output()
         .expect("run override without use");
     assert!(

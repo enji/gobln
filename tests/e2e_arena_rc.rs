@@ -252,7 +252,7 @@ fn main() with(Console, Ffi) {{
     let file = dir.join("lifecycle.gob");
     fs::write(&file, native_src).unwrap();
     let out = Command::new(bin)
-        .args(["run", "--no-cache", "--target", "native"])
+        .args(["exec", "--no-cache", "--target", "native"])
         .arg(&file)
         .output()
         .unwrap();

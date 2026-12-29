@@ -174,7 +174,7 @@ fn run_both_targets(tag: &str, source: &str) -> String {
     for target in ["wasi", "native"] {
         let out = Command::new(gob)
             .args([
-                "run",
+                "exec",
                 "--no-cache",
                 "--target",
                 target,

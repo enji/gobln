@@ -121,7 +121,7 @@ fn main() with(Io) {
 
     for target in ["wasi", "native"] {
         let out = Command::new(gob_binary())
-            .args(["run", "--target", target])
+            .args(["exec", "--target", target])
             .arg(&path)
             .output()
             .expect("run gob");

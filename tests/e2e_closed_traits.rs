@@ -169,7 +169,7 @@ fn run_on_wasi_and_native(tag: &str, source: &str) -> String {
     let mut outputs = Vec::new();
     for target in ["wasi", "native"] {
         let out = Command::new(&gob)
-            .args(["run", "--target", target, path.to_str().unwrap()])
+            .args(["exec", "--target", target, path.to_str().unwrap()])
             .output()
             .unwrap_or_else(|e| panic!("gob run --target {target} failed to launch: {e}"));
         assert!(

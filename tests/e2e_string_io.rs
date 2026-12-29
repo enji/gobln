@@ -54,7 +54,7 @@ fn run_both_targets_streams(tag: &str, source: &str, expected_stdout: &str, expe
     for target in ["wasi", "native"] {
         let out = Command::new(gob)
             .args([
-                "run",
+                "exec",
                 "--no-cache",
                 "--target",
                 target,
@@ -393,7 +393,7 @@ fn main() with(Ffi) {
     fs::write(&path, src).expect("write");
     let out = Command::new(gob)
         .args([
-            "run",
+            "exec",
             "--no-cache",
             "--target",
             "native",
@@ -455,7 +455,7 @@ fn main() with(Console, Ffi) {
     fs::write(&io_path, io_leak_src).expect("write");
     let io_out = Command::new(gob)
         .args([
-            "run",
+            "exec",
             "--no-cache",
             "--target",
             "native",
@@ -948,7 +948,7 @@ fn e2e_wasi_fs_read_to_string_imports_only_used_host_op() {
     );
 
     let run_out = Command::new(gob)
-        .args(["run", "--target", "wasi", gob_path.to_str().unwrap()])
+        .args(["exec", "--target", "wasi", gob_path.to_str().unwrap()])
         .output()
         .expect("gob run");
     assert!(

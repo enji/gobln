@@ -191,7 +191,7 @@ fn run_native(tag: &str, src: &str) -> (i32, String) {
     let file = dir.join(format!("{tag}.gob"));
     fs::write(&file, src).expect("write source");
     let out = Command::new(bin)
-        .args(["run", "--no-cache", "--target", "native"])
+        .args(["exec", "--no-cache", "--target", "native"])
         .arg(&file)
         .output()
         .expect("run gob native");

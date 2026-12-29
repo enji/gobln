@@ -67,7 +67,7 @@ fn assert_check_err(src: &str, expected_code: &str, needle: &str) {
 
 fn run_gob_target(file: &PathBuf, target: &str) -> (bool, String, String) {
     let out = Command::new(gob_binary())
-        .args(["run", "--target", target, file.to_str().unwrap()])
+        .args(["exec", "--target", target, file.to_str().unwrap()])
         .output()
         .expect("run gob");
     (

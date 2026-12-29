@@ -316,7 +316,7 @@ fn main() with(Console) {
 
     for target in ["wasi", "native"] {
         let out = Command::new(gob_binary())
-            .args(["run", file.to_str().unwrap(), "--target", target])
+            .args(["exec", file.to_str().unwrap(), "--target", target])
             .output()
             .expect("run gob run");
         assert!(

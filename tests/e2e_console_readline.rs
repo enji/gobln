@@ -372,7 +372,7 @@ fn main() with(Console) {
         let (code, out, err) = run_cmd_with_stdin(
             gob,
             &[
-                "run",
+                "exec",
                 "--target",
                 "wasi",
                 "--no-cache",
@@ -442,7 +442,7 @@ fn main() with(Console) {
     let (c, o, e) = run_cmd_with_stdin(
         gob,
         &[
-            "run",
+            "exec",
             "--target",
             "wasi",
             "--no-cache",
@@ -555,7 +555,7 @@ fn main() with(Console) {
     let (c, o, e) = run_cmd_with_stdin(
         gob,
         &[
-            "run",
+            "exec",
             "--target",
             "wasi",
             "--no-cache",
@@ -649,7 +649,7 @@ fn main() with(Console) {
         let (code, _, err) = run_cmd_with_stdin(
             gob,
             &[
-                "run",
+                "exec",
                 "--target",
                 "wasi",
                 "--no-cache",
@@ -704,7 +704,7 @@ fn main() with(Console) {
     let (code, out, err) = run_cmd_with_stdin(
         gob,
         &[
-            "run",
+            "exec",
             "--target",
             "wasi",
             "--no-cache",
@@ -841,7 +841,7 @@ fn main() with(Console) {
         let (c, o, e) = run_cmd_with_stdin(
             gob,
             &[
-                "run",
+                "exec",
                 "--target",
                 "wasi",
                 "--no-cache",
@@ -904,7 +904,7 @@ fn main() with(Console) {
     let (c, o, e) = run_cmd_with_stdin(
         gob,
         &[
-            "run",
+            "exec",
             "--target",
             "wasi",
             "--no-cache",
@@ -967,7 +967,7 @@ fn main() with(Console) {
         let (code, out, err) = run_cmd_with_stdin(
             gob,
             &[
-                "run",
+                "exec",
                 "--target",
                 "wasi",
                 "--no-cache",
@@ -1041,7 +1041,7 @@ fn main() with(Console) {
     let (c, o, e) = run_cmd_with_stdin(
         gob,
         &[
-            "run",
+            "exec",
             "--target",
             "wasi",
             "--no-cache",
@@ -1102,7 +1102,7 @@ fn main() with(Console) {
     let (c, o, e) = run_cmd_with_stdin(
         gob,
         &[
-            "run",
+            "exec",
             "--target",
             "wasi",
             "--no-cache",
@@ -1155,7 +1155,7 @@ fn main() with(Console) {
         let (c, o, e) = run_cmd_with_stdin(
             gob,
             &[
-                "run",
+                "exec",
                 "--target",
                 "wasi",
                 "--no-cache",
@@ -1202,7 +1202,7 @@ fn main() with(Console) {
         let (c, _, e) = run_cmd_with_stdin(
             gob,
             &[
-                "run",
+                "exec",
                 "--target",
                 "wasi",
                 "--no-cache",
@@ -1254,7 +1254,7 @@ fn main() with(Console) {
     let (c, o, e) = run_cmd_with_stdin(
         gob,
         &[
-            "run",
+            "exec",
             "--target",
             "wasi",
             "--no-cache",

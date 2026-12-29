@@ -52,7 +52,7 @@ fn run_both_targets(tag: &str, source: &str, expected_stdout: &str) {
     for target in ["wasi", "native"] {
         let out = Command::new(gob)
             .args([
-                "run",
+                "exec",
                 "--no-cache",
                 "--target",
                 target,
@@ -367,7 +367,7 @@ fn e2e_string_split_empty_sep_traps_wasi_and_native() {
     for target in ["wasi", "native"] {
         let out = Command::new(gob)
             .args([
-                "run",
+                "exec",
                 "--no-cache",
                 "--target",
                 target,
@@ -543,7 +543,7 @@ fn main() with(Ffi) {
     fs::write(&path, src).expect("write source");
     let out = Command::new(gob)
         .args([
-            "run",
+            "exec",
             "--no-cache",
             "--target",
             "native",
@@ -674,7 +674,7 @@ fn main() with(Console, Fs) {{
 
     // Native run
     let nat_out = Command::new(&gob)
-        .args(["run", "--no-cache", "--target", "native", path.to_str().unwrap()])
+        .args(["exec", "--no-cache", "--target", "native", path.to_str().unwrap()])
         .output()
         .expect("run native m2_cases");
     assert!(
@@ -687,7 +687,7 @@ fn main() with(Console, Fs) {{
 
     // WASI run
     let wasi_out = Command::new(&gob)
-        .args(["run", "--no-cache", "--target", "wasi", path.to_str().unwrap()])
+        .args(["exec", "--no-cache", "--target", "wasi", path.to_str().unwrap()])
         .output()
         .expect("run wasi m2_cases");
     assert!(
@@ -970,7 +970,7 @@ fn main() with(Console) {
 
     // Native run
     let nat_out = Command::new(gob)
-        .args(["run", "--no-cache", "--target", "native", path.to_str().unwrap()])
+        .args(["exec", "--no-cache", "--target", "native", path.to_str().unwrap()])
         .output()
         .expect("run native m2_p2_cases");
     assert!(
@@ -983,7 +983,7 @@ fn main() with(Console) {
 
     // WASI run
     let wasi_out = Command::new(gob)
-        .args(["run", "--no-cache", "--target", "wasi", path.to_str().unwrap()])
+        .args(["exec", "--no-cache", "--target", "wasi", path.to_str().unwrap()])
         .output()
         .expect("run wasi m2_p2_cases");
     assert!(

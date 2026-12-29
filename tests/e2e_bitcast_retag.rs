@@ -56,7 +56,7 @@ fn run_both_targets(label: &str, src: &str, expected_stdout: &str) {
     for target in ["wasi", "native"] {
         let out = Command::new(gob)
             .args([
-                "run",
+                "exec",
                 "--target",
                 target,
                 "--no-cache",

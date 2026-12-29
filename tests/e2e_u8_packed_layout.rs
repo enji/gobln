@@ -55,7 +55,7 @@ fn run_both_targets_with_stdin(name: &str, src: &str, stdin_bytes: &[u8], expect
 
     for target in ["wasi", "native"] {
         let mut child = Command::new(bin)
-            .args(["run", "--no-cache", "--target", target])
+            .args(["exec", "--no-cache", "--target", target])
             .arg(&file)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
