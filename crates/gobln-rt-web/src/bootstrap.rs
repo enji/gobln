@@ -12,6 +12,140 @@ function readUtf8(memory, ptr, len) {
   return decoder.decode(new Uint8Array(memory.buffer, ptr, len));
 }
 
+function decodeMsgpack(bytes) {
+  const buf = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+  let pos = 0;
+
+  function need(n) {
+    if (pos + n > buf.length) {
+      throw new Error("Unexpected EOF in MessagePack payload");
+    }
+  }
+
+  function readStr(len) {
+    need(len);
+    const out = decoder.decode(buf.subarray(pos, pos + len));
+    pos += len;
+    return out;
+  }
+
+  function readBin(len) {
+    need(len);
+    const out = buf.slice(pos, pos + len);
+    pos += len;
+    return out;
+  }
+
+  function readArray(len) {
+    const out = new Array(len);
+    for (let i = 0; i < len; i += 1) {
+      out[i] = readValue();
+    }
+    return out;
+  }
+
+  function readValue() {
+    need(1);
+    const tag = buf[pos];
+    pos += 1;
+    if (tag <= 0x7f) {
+      return tag;
+    }
+    if (tag >= 0xe0) {
+      return tag - 256;
+    }
+    if (tag >= 0x90 && tag <= 0x9f) {
+      return readArray(tag & 0x0f);
+    }
+    if (tag >= 0xa0 && tag <= 0xbf) {
+      return readStr(tag & 0x1f);
+    }
+    switch (tag) {
+      case 0xc0:
+        return null;
+      case 0xc2:
+        return false;
+      case 0xc3:
+        return true;
+      case 0xc4: {
+        need(1);
+        const len = buf[pos];
+        pos += 1;
+        return readBin(len);
+      }
+      case 0xc5: {
+        need(2);
+        const len = dv.getUint16(pos, false);
+        pos += 2;
+        return readBin(len);
+      }
+      case 0xcc: {
+        need(1);
+        const v = buf[pos];
+        pos += 1;
+        return v;
+      }
+      case 0xcd: {
+        need(2);
+        const v = dv.getUint16(pos, false);
+        pos += 2;
+        return v;
+      }
+      case 0xce: {
+        need(4);
+        const v = dv.getUint32(pos, false);
+        pos += 4;
+        return v;
+      }
+      case 0xd0: {
+        need(1);
+        const v = dv.getInt8(pos);
+        pos += 1;
+        return v;
+      }
+      case 0xd1: {
+        need(2);
+        const v = dv.getInt16(pos, false);
+        pos += 2;
+        return v;
+      }
+      case 0xd2: {
+        need(4);
+        const v = dv.getInt32(pos, false);
+        pos += 4;
+        return v;
+      }
+      case 0xd9: {
+        need(1);
+        const len = buf[pos];
+        pos += 1;
+        return readStr(len);
+      }
+      case 0xda: {
+        need(2);
+        const len = dv.getUint16(pos, false);
+        pos += 2;
+        return readStr(len);
+      }
+      case 0xdc: {
+        need(2);
+        const len = dv.getUint16(pos, false);
+        pos += 2;
+        return readArray(len);
+      }
+      default:
+        throw new Error(`Unsupported MessagePack tag: 0x${tag.toString(16)}`);
+    }
+  }
+
+  const value = readValue();
+  if (pos !== buf.length) {
+    throw new Error("Trailing bytes in MessagePack payload");
+  }
+  return value;
+}
+
 function indexAnchors(root, anchors, lists) {
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_COMMENT);
   let node = walker.nextNode();
@@ -110,20 +244,37 @@ async function boot() {
       .then(async (resp) => {
         const buf = new Uint8Array(await resp.arrayBuffer());
         const outPtr = buf.length > 0 ? exports.gob_alloc(buf.length, 1) : 0;
+        const useState = exports.gob_on_rpc.length >= 6 && stateBytes !== null && stateBytes.length > 0;
+        const stateLen = useState ? stateBytes.length : 0;
+        let statePtr = 0;
+        let packed;
         try {
           if (buf.length > 0) {
             new Uint8Array(exports.memory.buffer, outPtr, buf.length).set(buf);
           }
-          exports.gob_on_rpc(reqId, resp.status, outPtr, buf.length);
+          if (stateLen > 0) {
+            statePtr = exports.gob_alloc(stateLen, 1);
+            new Uint8Array(exports.memory.buffer, statePtr, stateLen).set(stateBytes);
+          }
+          packed = exports.gob_on_rpc.length >= 6
+            ? exports.gob_on_rpc(reqId, resp.status, statePtr, stateLen, outPtr, buf.length)
+            : exports.gob_on_rpc(reqId, resp.status, outPtr, buf.length);
         } finally {
+          if (statePtr !== 0) {
+            exports.gob_free(statePtr, stateLen, 1);
+          }
           if (outPtr !== 0) {
             exports.gob_free(outPtr, buf.length, 1);
           }
         }
+        consumePackedResult(packed);
       })
       .catch((err) => {
         console.error(String(err));
-        exports.gob_on_rpc(reqId, 0, 0, 0);
+        const packed = exports.gob_on_rpc.length >= 6
+          ? exports.gob_on_rpc(reqId, 0, 0, 0, 0, 0)
+          : exports.gob_on_rpc(reqId, 0, 0, 0);
+        consumePackedResult(packed);
       });
   }
 
@@ -177,6 +328,22 @@ async function boot() {
     }
   }
 
+  function consumePackedResult(packed) {
+    if (typeof packed !== "bigint") {
+      return;
+    }
+    const ptr = Number((packed >> 32n) & 0xffffffffn);
+    const len = Number(packed & 0xffffffffn);
+    if (len === 0) {
+      return;
+    }
+    const view = new Uint8Array(exports.memory.buffer, ptr, len);
+    const copy = view.slice();
+    exports.gob_free(ptr, len, 1);
+    const decoded = decodeMsgpack(copy);
+    runTeaResult(decoded);
+  }
+
   const imports = {
     env: {
       dom_mount(ptr, len) {
@@ -211,7 +378,7 @@ async function boot() {
   const { instance } = await WebAssembly.instantiateStreaming(fetch("/client.wasm"), imports);
   exports = instance.exports;
 
-  exports.gob_mount();
+  consumePackedResult(exports.gob_mount());
   indexComments(root);
 
   root.addEventListener("click", (event) => {
@@ -222,16 +389,30 @@ async function boot() {
     const msg = target.getAttribute("data-gob-click") || "";
     const bytes = encoder.encode(msg);
     const ptr = bytes.length > 0 ? exports.gob_alloc(bytes.length, 1) : 0;
+    const useState = exports.gob_dispatch.length >= 4 && stateBytes !== null && stateBytes.length > 0;
+    const stateLen = useState ? stateBytes.length : 0;
+    let statePtr = 0;
+    let packed;
     try {
       if (bytes.length > 0) {
         new Uint8Array(exports.memory.buffer, ptr, bytes.length).set(bytes);
       }
-      exports.gob_dispatch(ptr, bytes.length);
+      if (stateLen > 0) {
+        statePtr = exports.gob_alloc(stateLen, 1);
+        new Uint8Array(exports.memory.buffer, statePtr, stateLen).set(stateBytes);
+      }
+      packed = exports.gob_dispatch.length >= 4
+        ? exports.gob_dispatch(statePtr, stateLen, ptr, bytes.length)
+        : exports.gob_dispatch(ptr, bytes.length);
     } finally {
+      if (statePtr !== 0) {
+        exports.gob_free(statePtr, stateLen, 1);
+      }
       if (ptr !== 0) {
         exports.gob_free(ptr, bytes.length, 1);
       }
     }
+    consumePackedResult(packed);
   });
 }
 
@@ -307,6 +488,11 @@ mod tests {
     #[test]
     fn app_js_contains_required_abi_hooks() {
         for hook in [
+            "decodeMsgpack",
+            "consumePackedResult",
+            ">> 32n",
+            "0xffffffffn",
+            "runTeaResult(decoded)",
             "stateBytes",
             "applyResult",
             "dispatchCmd",
