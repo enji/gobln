@@ -59,6 +59,7 @@ These files are the source of truth for user-project AI documentation and are sy
 - **Stdlib Lookup for Agents:** Prefer `gob query <sym1> <sym2>`, `gob query <Type>`, or `gob query --search "<terms>"` (and `gob query --list` for the full 400-row TSV index) to inspect signatures, `# Notes`, and dot-call methods before grepping `stdlib/*.gob`.
 - [`doc/ai/idioms.md`](doc/ai/idioms.md) -> `templates/project/doc/ai/gobln-idioms.md` — Compilable idiomatic `.gob` patterns and I/O examples.
 - [`doc/ai/coding-standard.md`](doc/ai/coding-standard.md) -> `templates/project/doc/ai/gobln-coding-standard.md` — Formatting and style conventions for `.gob` code.
+- [`doc/ai/web-fullstack.md`](doc/ai/web-fullstack.md) -> `templates/project/doc/ai/gobln-web-fullstack.md` — Concise `kind = "web-fullstack"` config, RPC wire/worker protocol, and `web::dom` / `web::tea` reference.
 
 ### Agent Execution Procedures (`.agents/`)
 

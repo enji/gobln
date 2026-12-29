@@ -14,7 +14,8 @@ DOC_TO_TEMPLATE_DOCS = {
   "coding-standard.md" => "gobln-coding-standard.md",
   "idioms.md" => "gobln-idioms.md",
   "language.md" => "gobln-language.md",
-  "stdlib.md" => "gobln-stdlib.md"
+  "stdlib.md" => "gobln-stdlib.md",
+  "web-fullstack.md" => "gobln-web-fullstack.md"
 }.freeze
 
 # Cross-document link rewrites applied outside code fences:
