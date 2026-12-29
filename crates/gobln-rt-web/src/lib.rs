@@ -20,7 +20,10 @@ use std::time::Duration;
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::Incoming;
-use hyper::header::{CONTENT_LENGTH, CONTENT_TYPE, HOST, ORIGIN};
+use hyper::header::{
+    CONTENT_LENGTH, CONTENT_TYPE, HOST, HeaderValue, ORIGIN, REFERRER_POLICY,
+    X_CONTENT_TYPE_OPTIONS, X_FRAME_OPTIONS,
+};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{HeaderMap, Method, Request, Response, StatusCode};
@@ -177,9 +180,21 @@ pub async fn shutdown_signal() {
     }
 }
 
+fn apply_default_security_headers(headers: &mut HeaderMap) {
+    headers
+        .entry(X_CONTENT_TYPE_OPTIONS)
+        .or_insert_with(|| HeaderValue::from_static("nosniff"));
+    headers
+        .entry(X_FRAME_OPTIONS)
+        .or_insert_with(|| HeaderValue::from_static("DENY"));
+    headers
+        .entry(REFERRER_POLICY)
+        .or_insert_with(|| HeaderValue::from_static("no-referrer"));
+}
+
 fn to_hyper_response(resp: HttpResponse) -> Response<Full<Bytes>> {
     let status = StatusCode::from_u16(resp.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-    Response::builder()
+    let mut response = Response::builder()
         .status(status)
         .header(CONTENT_TYPE, resp.content_type)
         .body(Full::new(Bytes::from(resp.body)))
@@ -189,7 +204,9 @@ fn to_hyper_response(resp: HttpResponse) -> Response<Full<Bytes>> {
                 .header(CONTENT_TYPE, "text/plain; charset=utf-8")
                 .body(Full::new(Bytes::from_static(b"response build failed")))
                 .expect("static response")
-        })
+        });
+    apply_default_security_headers(response.headers_mut());
+    response
 }
 
 fn extract_origin_authority(origin: &str) -> Option<&str> {
@@ -541,5 +558,21 @@ mod tests {
 
         let form = headers_with(&[("content-type", "application/x-www-form-urlencoded")]);
         assert_eq!(check_rpc_csrf(&form).expect("form").status, 415);
+    }
+
+    #[test]
+    fn security_headers_applied_by_default_and_preserve_overrides() {
+        let resp = to_hyper_response(HttpResponse::forbidden("denied"));
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+        assert_eq!(resp.headers().get(X_CONTENT_TYPE_OPTIONS).unwrap(), "nosniff");
+        assert_eq!(resp.headers().get(X_FRAME_OPTIONS).unwrap(), "DENY");
+        assert_eq!(resp.headers().get(REFERRER_POLICY).unwrap(), "no-referrer");
+
+        let mut custom = HeaderMap::new();
+        custom.insert(X_FRAME_OPTIONS, HeaderValue::from_static("SAMEORIGIN"));
+        apply_default_security_headers(&mut custom);
+        assert_eq!(custom.get(X_CONTENT_TYPE_OPTIONS).unwrap(), "nosniff");
+        assert_eq!(custom.get(X_FRAME_OPTIONS).unwrap(), "SAMEORIGIN");
+        assert_eq!(custom.get(REFERRER_POLICY).unwrap(), "no-referrer");
     }
 }

@@ -51,6 +51,28 @@ fn split_http_response(raw: &[u8]) -> (&str, &[u8]) {
     (head, &raw[pos + 4..])
 }
 
+fn assert_security_headers(head: &str) {
+    let lines: Vec<&str> = head.lines().collect();
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.eq_ignore_ascii_case("x-content-type-options: nosniff")),
+        "missing X-Content-Type-Options: nosniff in:\n{head}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.eq_ignore_ascii_case("x-frame-options: DENY")),
+        "missing X-Frame-Options: DENY in:\n{head}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.eq_ignore_ascii_case("referrer-policy: no-referrer")),
+        "missing Referrer-Policy: no-referrer in:\n{head}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn tcp_loopback_serves_bootstrap_index_and_app_js() {
     let dist = temp_dist();
@@ -92,6 +114,7 @@ async fn tcp_loopback_serves_bootstrap_index_and_app_js() {
 
     let (idx_head, idx_body) = split_http_response(&idx_raw);
     assert!(idx_head.starts_with("HTTP/1.1 200 OK\r\n"), "{idx_head}");
+    assert_security_headers(idx_head);
     assert!(
         idx_head
             .to_ascii_lowercase()
@@ -173,6 +196,7 @@ async fn tcp_loopback_msgpack_counter_increment() {
         .expect("client ok");
     let (head, body) = split_http_response(&raw);
     assert!(head.starts_with("HTTP/1.1 200 OK\r\n"), "{head}");
+    assert_security_headers(head);
     assert!(
         head.to_ascii_lowercase()
             .contains(&format!("content-type: {MSGPACK_CONTENT_TYPE}\r\n")),
@@ -265,10 +289,14 @@ async fn tcp_loopback_serves_wasm_rpc_and_rejects_oversized_or_unsupported_metho
         big_resp.starts_with("HTTP/1.1 413 Payload Too Large\r\n"),
         "{big_resp}"
     );
+    let (big_head, _) = split_http_response(big_resp.as_bytes());
+    assert_security_headers(big_head);
     assert!(
         del_resp.starts_with("HTTP/1.1 405 Method Not Allowed\r\n"),
         "{del_resp}"
     );
+    let (del_head, _) = split_http_response(del_resp.as_bytes());
+    assert_security_headers(del_head);
 
     let _ = tx.send(());
     task.await.expect("server task ok");
