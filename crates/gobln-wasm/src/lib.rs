@@ -471,6 +471,21 @@ mod tests {
             .validate_all(&wasm)
             .expect("reactor Wasm with Vec[u8] + scalar exports must validate");
 
+        // Reactor mode must emit zero `wasi_snapshot_preview1` imports (`proc_exit`, `fd_write`).
+        for payload in wasmparser::Parser::new(0).parse_all(&wasm) {
+            if let wasmparser::Payload::ImportSection(reader) = payload.expect("valid wasm payload")
+            {
+                for imp in reader.into_imports() {
+                    let imp = imp.expect("valid import");
+                    assert_ne!(
+                        imp.module, "wasi_snapshot_preview1",
+                        "reactor module must not import {}::{}",
+                        imp.module, imp.name
+                    );
+                }
+            }
+        }
+
         let mut export_names = Vec::new();
         for payload in wasmparser::Parser::new(0).parse_all(&wasm) {
             if let wasmparser::Payload::ExportSection(reader) = payload.expect("valid wasm payload")

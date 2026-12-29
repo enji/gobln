@@ -534,6 +534,11 @@ impl<'a> WasmEmitter<'a> {
     fn emit_trap_fn(&self) -> Function {
         // params: 0 = msg_ptr (i32), 1 = msg_len (i32)
         let mut f = Function::new([]);
+        if self.reactor {
+            f.instruction(&Instruction::Unreachable);
+            f.instruction(&Instruction::End);
+            return f;
+        }
         let scratch = self.trap_scratch_off as i32;
         // Write ciovec [msg_ptr, msg_len] into static 16-byte scratch buffer (no heap/stack alloc!).
         f.instruction(&Instruction::I32Const(scratch));
@@ -2217,7 +2222,7 @@ impl<'a> WasmEmitter<'a> {
             needed_hosts.insert(HostImport::HostRegexDrop);
         }
         let uses_trap = has_contract_trap || !needed_trap_msgs.is_empty();
-        if uses_trap {
+        if uses_trap && !reactor {
             needed_hosts.insert(HostImport::WasiFdWrite);
         }
 
@@ -2225,7 +2230,10 @@ impl<'a> WasmEmitter<'a> {
         let used_externs: Vec<u32> = needed_externs.into_iter().collect();
         let mut host_import_idx = HashMap::new();
         let mut extern_import_idx = HashMap::new();
-        let mut next_imp = 1u32; // 0 is always wasi_snapshot_preview1::proc_exit
+        // Command mode reserves func index 0 for `wasi_snapshot_preview1::proc_exit`.
+        // Reactor mode omits `proc_exit` from imports and defines a local trapping stub at
+        // `extra_imports + 0`, so `RT_*` and `USER_FUNC_BASE` offsets stay identical.
+        let mut next_imp = if reactor { 0u32 } else { 1u32 };
         for &hi in &host_imports {
             host_import_idx.insert(hi, next_imp);
             next_imp += 1;
@@ -2234,7 +2242,7 @@ impl<'a> WasmEmitter<'a> {
             extern_import_idx.insert(eidx, next_imp);
             next_imp += 1;
         }
-        let extra_imports = next_imp - 1;
+        let extra_imports = if reactor { next_imp } else { next_imp - 1 };
 
         let mut static_data = Vec::new();
         let mut string_offsets = Vec::with_capacity(ir.strings.len());
@@ -2802,13 +2810,15 @@ impl<'a> WasmEmitter<'a> {
         let _ = next_ty_idx;
         module.section(&types);
 
-        // 2. Import Section: WASI Preview 1 proc_exit + on-demand WASI / gobln_host / extern "C" imports
+        // 2. Import Section: WASI Preview 1 proc_exit (command mode only) + on-demand imports
         let mut imports = ImportSection::new();
-        imports.import(
-            "wasi_snapshot_preview1",
-            "proc_exit",
-            EntityType::Function(FUNC_IDX_PROC_EXIT),
-        );
+        if !self.reactor {
+            imports.import(
+                "wasi_snapshot_preview1",
+                "proc_exit",
+                EntityType::Function(FUNC_IDX_PROC_EXIT),
+            );
+        }
         for (&hi, &ty_idx) in self.host_imports.iter().zip(host_type_indices.iter()) {
             let (mod_name, fn_name) = match hi {
                 HostImport::WasiFdWrite => ("wasi_snapshot_preview1", "fd_write"),
@@ -2859,10 +2869,16 @@ impl<'a> WasmEmitter<'a> {
             let ef = &self.ir.extern_fns[eidx as usize];
             imports.import("env", &ef.name, EntityType::Function(ty_idx));
         }
-        module.section(&imports);
+        if !self.reactor || !self.host_imports.is_empty() || !self.used_externs.is_empty() {
+            module.section(&imports);
+        }
 
         // 3. Function Section
         let mut funcs = FunctionSection::new();
+        if self.reactor {
+            // Local trapping stub occupying slot `extra_imports + 0` (reserved for `proc_exit`).
+            funcs.function(FUNC_IDX_PROC_EXIT);
+        }
         emit_runtime_func_decls(&mut funcs);
         for i in 0..self.ir.functions.len() {
             funcs.function(USER_TYPE_BASE + i as u32);
@@ -3076,6 +3092,12 @@ impl<'a> WasmEmitter<'a> {
 
         // 9. Code Section
         let mut codes = CodeSection::new();
+        if self.reactor {
+            let mut f_abort = Function::new([]);
+            f_abort.instruction(&Instruction::Unreachable);
+            f_abort.instruction(&Instruction::End);
+            codes.function(&f_abort);
+        }
         let regex_drop_fn_idx = self.host_import_idx.get(&HostImport::HostRegexDrop).copied();
         emit_runtime_bodies_with_options(
             &mut codes,
@@ -3160,8 +3182,10 @@ impl<'a> WasmEmitter<'a> {
         debug_assert_eq!(RUNTIME_FUNC_NAMES.len() as u32, USER_FUNC_BASE - RT_ALLOC);
         let mut func_names = NameMap::new();
         let mut fn_idx = 0u32;
-        func_names.append(fn_idx, "proc_exit");
-        fn_idx += 1;
+        if !self.reactor {
+            func_names.append(fn_idx, "proc_exit");
+            fn_idx += 1;
+        }
         for &hi in &self.host_imports {
             let imp_name = match hi {
                 HostImport::WasiFdWrite => "fd_write",
@@ -3211,6 +3235,10 @@ impl<'a> WasmEmitter<'a> {
         }
         for &eidx in &self.used_externs {
             func_names.append(fn_idx, &self.ir.extern_fns[eidx as usize].name);
+            fn_idx += 1;
+        }
+        if self.reactor {
+            func_names.append(fn_idx, "__gob_reactor_abort");
             fn_idx += 1;
         }
         for &rt_name in RUNTIME_FUNC_NAMES {
@@ -9021,6 +9049,10 @@ impl<'a> WasmEmitter<'a> {
                 }
             }
             IrInst::ContractTrap { msg } => {
+                if self.reactor {
+                    f.instruction(&Instruction::Unreachable);
+                    return;
+                }
                 let msg_off = self.string_offsets[msg.0 as usize];
                 let scratch = self.trap_scratch_off as i32;
                 // Write contract violation diagnostic to stderr, then exit with status 102 (matching Native `gob_contract_trap`).
@@ -10797,6 +10829,10 @@ impl<'a> WasmEmitter<'a> {
                 ));
             }
             HostOp::SystemExit => {
+                if self.reactor {
+                    f.instruction(&Instruction::Unreachable);
+                    return;
+                }
                 let code_l = get(args[0]).expect("system exit code");
                 f.instruction(&Instruction::LocalGet(code_l));
                 f.instruction(&Instruction::Call(FUNC_IDX_PROC_EXIT));

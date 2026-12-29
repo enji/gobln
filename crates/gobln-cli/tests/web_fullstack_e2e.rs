@@ -495,6 +495,11 @@ fn gob_on_rpc(req_id: i32, status: i32, ptr: i32, len: i32) -> i32 { req_id + st
 
     let wasm = fs::read(proj.join("target/web/client.wasm")).expect("read client.wasm");
     assert!(wasm.starts_with(b"\0asm"), "invalid wasm header");
+    let imports = parse_wasm_imports(&wasm);
+    assert!(
+        !imports.iter().any(|(m, _)| m == "wasi_snapshot_preview1"),
+        "reactor client.wasm must not import wasi_snapshot_preview1: {imports:?}"
+    );
     let exports = parse_wasm_export_names(&wasm);
     for expected in [
         "gob_mount",
@@ -643,6 +648,11 @@ fn ping(x: i32) -> i32 { x + 1 }
 
     let wasm = fs::read(proj.join("target/web/client.wasm")).expect("read client.wasm");
     assert!(wasm.starts_with(b"\0asm"), "invalid wasm header");
+    let imports = parse_wasm_imports(&wasm);
+    assert!(
+        !imports.iter().any(|(m, _)| m == "wasi_snapshot_preview1"),
+        "reactor client.wasm must not import wasi_snapshot_preview1: {imports:?}"
+    );
     let exports = parse_wasm_export_names(&wasm);
     for expected in ["gob_mount", "gob_alloc", "gob_free", "memory"] {
         assert!(
@@ -658,6 +668,65 @@ fn ping(x: i32) -> i32 { x + 1 }
     );
 
     let _ = fs::remove_dir_all(&proj);
+}
+
+fn parse_wasm_imports(wasm: &[u8]) -> Vec<(String, String)> {
+    assert!(wasm.len() >= 8 && &wasm[..4] == b"\0asm", "invalid wasm header");
+    let mut pos = 8usize;
+    let mut imports = Vec::new();
+    while pos < wasm.len() {
+        let section_id = wasm[pos];
+        pos += 1;
+        let section_len = read_uleb128(wasm, &mut pos) as usize;
+        let section_end = pos + section_len;
+        if section_id == 2 {
+            let count = read_uleb128(wasm, &mut pos);
+            for _ in 0..count {
+                let mlen = read_uleb128(wasm, &mut pos) as usize;
+                let module = std::str::from_utf8(&wasm[pos..pos + mlen])
+                    .expect("utf-8 import module")
+                    .to_string();
+                pos += mlen;
+                let flen = read_uleb128(wasm, &mut pos) as usize;
+                let field = std::str::from_utf8(&wasm[pos..pos + flen])
+                    .expect("utf-8 import field")
+                    .to_string();
+                pos += flen;
+                let kind = wasm[pos];
+                pos += 1;
+                match kind {
+                    0 => {
+                        let _ty_idx = read_uleb128(wasm, &mut pos);
+                    }
+                    1 => {
+                        pos += 1;
+                        let flags = wasm[pos];
+                        pos += 1;
+                        let _min = read_uleb128(wasm, &mut pos);
+                        if flags & 1 != 0 {
+                            let _max = read_uleb128(wasm, &mut pos);
+                        }
+                    }
+                    2 => {
+                        let flags = wasm[pos];
+                        pos += 1;
+                        let _min = read_uleb128(wasm, &mut pos);
+                        if flags & 1 != 0 {
+                            let _max = read_uleb128(wasm, &mut pos);
+                        }
+                    }
+                    3 => {
+                        pos += 2;
+                    }
+                    other => panic!("unexpected import kind {other}"),
+                }
+                imports.push((module, field));
+            }
+            break;
+        }
+        pos = section_end;
+    }
+    imports
 }
 
 #[test]
@@ -705,6 +774,11 @@ fn gob_on_rpc(req_id: i32, status: i32, state: Vec[u8], body: Vec[u8]) -> Vec[u8
 
     let wasm = fs::read(proj.join("target/web/client.wasm")).expect("read client.wasm");
     assert!(wasm.starts_with(b"\0asm"), "invalid wasm header");
+    let imports = parse_wasm_imports(&wasm);
+    assert!(
+        !imports.iter().any(|(m, _)| m == "wasi_snapshot_preview1"),
+        "reactor client.wasm must not import wasi_snapshot_preview1: {imports:?}"
+    );
     let exports = parse_wasm_export_names(&wasm);
     for expected in [
         "gob_mount",
