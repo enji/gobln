@@ -40,6 +40,7 @@ pub enum ProjectKind {
     #[default]
     Bin,
     WebFullstack,
+    WebFrontend,
 }
 
 impl ProjectKind {
@@ -47,8 +48,9 @@ impl ProjectKind {
         match s {
             "bin" | "lib" => Ok(Self::Bin),
             "web-fullstack" => Ok(Self::WebFullstack),
+            "web-frontend" => Ok(Self::WebFrontend),
             other => bail!(
-                "unknown package kind `{other}` in `gob.toml` (expected `\"bin\"`, `\"lib\"`, or `\"web-fullstack\"`)"
+                "unknown package kind `{other}` in `gob.toml` (expected `\"bin\"`, `\"lib\"`, `\"web-fullstack\"`, or `\"web-frontend\"`)"
             ),
         }
     }

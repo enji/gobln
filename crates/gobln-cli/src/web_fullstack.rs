@@ -201,15 +201,15 @@ pub struct RpcExport {
     pub ret_type: MvpRpcType,
 }
 
-/// Output paths produced by [`build_web_fullstack`].
+/// Output paths produced by [`build_web_app`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WebBuildArtifacts {
     pub dist_dir: PathBuf,
     pub client_wasm: PathBuf,
     pub index_html: PathBuf,
     pub app_js: PathBuf,
-    pub rpc_dispatch_gob: PathBuf,
-    pub rpc_server_bin: PathBuf,
+    pub rpc_dispatch_gob: Option<PathBuf>,
+    pub rpc_server_bin: Option<PathBuf>,
     pub rpc_exports: Vec<RpcExport>,
 }
 
@@ -1653,7 +1653,10 @@ impl Drop for RpcWorker {
 
 /// Builds a [`RpcRegistry`] backed by a persistent `<dist_dir>/rpc_server` worker process.
 pub fn build_rpc_registry(artifacts: &WebBuildArtifacts) -> Result<RpcRegistry> {
-    let worker = Arc::new(Mutex::new(RpcWorker::new(artifacts.rpc_server_bin.clone())));
+    let Some(rpc_server_bin) = artifacts.rpc_server_bin.as_ref() else {
+        return Ok(RpcRegistry::new());
+    };
+    let worker = Arc::new(Mutex::new(RpcWorker::new(rpc_server_bin.clone())));
     let mut registry = RpcRegistry::new();
     for exp in &artifacts.rpc_exports {
         let route = format!("{}/{}", exp.module, exp.func);
@@ -1704,18 +1707,54 @@ pub fn build_rpc_registry(artifacts: &WebBuildArtifacts) -> Result<RpcRegistry> 
     Ok(registry)
 }
 
-/// Validates server RPC boundaries, compiles `client_entry` to `<dist_dir>/client.wasm`,
-/// writes deterministic bootstrap `index.html` + `app.js`, and compiles `<dist_dir>/rpc_server`.
-pub fn build_web_fullstack(
+fn resolve_client_entry(
+    project_root: &Path,
+    resolved: &ResolvedConfig,
+    frontend_only: bool,
+) -> Result<PathBuf> {
+    if !frontend_only || resolved.web.client_entry != "src/client/app.gob" {
+        return Ok(project_root.join(&resolved.web.client_entry));
+    }
+    let primary = project_root.join("src/app.gob");
+    if primary.is_file() {
+        return Ok(primary);
+    }
+    let fallback = project_root.join("src/client/app.gob");
+    if fallback.is_file() {
+        return Ok(fallback);
+    }
+    bail!(
+        "web-frontend project missing client entrypoint (expected `src/app.gob` or `src/client/app.gob`)"
+    )
+}
+
+/// Validates boundaries, compiles the reactor client to `<dist_dir>/client.wasm`, writes
+/// bootstrap `index.html` + `app.js`, and (unless `frontend_only`) compiles `<dist_dir>/rpc_server`.
+pub fn build_web_app(
     project_root: &Path,
     resolved: &ResolvedConfig,
     error_format: ErrorFormat,
+    frontend_only: bool,
 ) -> Result<WebBuildArtifacts> {
     let server_dir = project_root.join(&resolved.web.server_dir);
-    let client_entry = project_root.join(&resolved.web.client_entry);
+    let client_entry = resolve_client_entry(project_root, resolved, frontend_only)?;
     let dist_dir = project_root.join(&resolved.web.dist_dir);
 
-    let rpc_exports = collect_rpc_exports(&server_dir)?;
+    let rpc_exports = if frontend_only {
+        if server_dir.is_dir() {
+            let mut server_files = Vec::new();
+            collect_gob_files_sorted(&server_dir, &mut server_files)?;
+            if !server_files.is_empty() {
+                bail!(
+                    "kind = \"web-frontend\" does not support server RPC endpoints under `{}` (use `kind = \"web-fullstack\"` instead)",
+                    resolved.web.server_dir
+                );
+            }
+        }
+        Vec::new()
+    } else {
+        collect_rpc_exports(&server_dir)?
+    };
 
     let client_name = client_entry.display().to_string();
     let client_src = fs::read_to_string(&client_entry)
@@ -1744,8 +1783,13 @@ pub fn build_web_fullstack(
 
     let has_main = ast.items.iter().any(|it| matches!(it, Item::Fn(f) if f.name == "main"));
     if has_main {
+        let kind_label = if frontend_only {
+            "web-frontend"
+        } else {
+            "web-fullstack"
+        };
         bail!(
-            "web-fullstack client `{client_name}` must use reactor mode (omit `fn main()` and export `gob_mount`, `gob_dispatch`, and `gob_on_rpc`)"
+            "{kind_label} client `{client_name}` must use reactor mode (omit `fn main()` and export `gob_mount`, `gob_dispatch`, and `gob_on_rpc`)"
         );
     }
     let export_names: Vec<String> = CLIENT_REACTOR_EXPORTS
@@ -1765,42 +1809,47 @@ pub fn build_web_fullstack(
     fs::write(&client_wasm, wasm)
         .with_context(|| format!("failed to write `{}`", client_wasm.display()))?;
 
-    let rpc_dispatch_gob = dist_dir.join("__rpc_dispatch.gob");
-    let rpc_src = generate_rpc_dispatch_source(&rpc_exports)?;
-    fs::write(&rpc_dispatch_gob, &rpc_src)
-        .with_context(|| format!("failed to write `{}`", rpc_dispatch_gob.display()))?;
+    let (rpc_dispatch_gob, rpc_server_bin) = if frontend_only {
+        (None, None)
+    } else {
+        let rpc_dispatch_gob = dist_dir.join("__rpc_dispatch.gob");
+        let rpc_src = generate_rpc_dispatch_source(&rpc_exports)?;
+        fs::write(&rpc_dispatch_gob, &rpc_src)
+            .with_context(|| format!("failed to write `{}`", rpc_dispatch_gob.display()))?;
 
-    let rpc_file_name = rpc_dispatch_gob.display().to_string();
-    let rpc_ast = match parse_source(&rpc_file_name, &rpc_src) {
-        Ok(p) => p,
-        Err(diags) => {
-            print_diagnostics(&diags, error_format);
-            bail!("failed to parse generated RPC dispatcher `{rpc_file_name}`");
-        }
-    };
-    let rpc_typed = match check_program(&rpc_file_name, &rpc_src, &rpc_ast) {
-        Ok(t) => t,
-        Err(diags) => {
-            print_diagnostics(&diags, error_format);
-            bail!("failed to typecheck generated RPC dispatcher `{rpc_file_name}`");
-        }
-    };
-    let rpc_ir = lower_program(&rpc_typed);
-    let rpc_server_bin = dist_dir.join("rpc_server");
-    build_native_executable(
-        &rpc_ir,
-        EmitMode::Executable,
-        OptLevel::O2,
-        &resolved.ffi,
-        project_root,
-        &rpc_server_bin,
-    )
-    .with_context(|| {
-        format!(
-            "failed to compile generated RPC dispatcher `{rpc_file_name}` to `{}`",
-            rpc_server_bin.display()
+        let rpc_file_name = rpc_dispatch_gob.display().to_string();
+        let rpc_ast = match parse_source(&rpc_file_name, &rpc_src) {
+            Ok(p) => p,
+            Err(diags) => {
+                print_diagnostics(&diags, error_format);
+                bail!("failed to parse generated RPC dispatcher `{rpc_file_name}`");
+            }
+        };
+        let rpc_typed = match check_program(&rpc_file_name, &rpc_src, &rpc_ast) {
+            Ok(t) => t,
+            Err(diags) => {
+                print_diagnostics(&diags, error_format);
+                bail!("failed to typecheck generated RPC dispatcher `{rpc_file_name}`");
+            }
+        };
+        let rpc_ir = lower_program(&rpc_typed);
+        let rpc_server_bin = dist_dir.join("rpc_server");
+        build_native_executable(
+            &rpc_ir,
+            EmitMode::Executable,
+            OptLevel::O2,
+            &resolved.ffi,
+            project_root,
+            &rpc_server_bin,
         )
-    })?;
+        .with_context(|| {
+            format!(
+                "failed to compile generated RPC dispatcher `{rpc_file_name}` to `{}`",
+                rpc_server_bin.display()
+            )
+        })?;
+        (Some(rpc_dispatch_gob), Some(rpc_server_bin))
+    };
 
     Ok(WebBuildArtifacts {
         index_html: dist_dir.join("index.html"),
@@ -1813,14 +1862,19 @@ pub fn build_web_fullstack(
     })
 }
 
-/// Builds a `web-fullstack` project and starts `gobln_rt_web::WebServer` on `[web].bind`.
-pub fn run_web_fullstack(
+/// Builds a `web-fullstack` or `web-frontend` project and starts `gobln_rt_web::WebServer` on `[web].bind`.
+pub fn run_web_app(
     project_root: &Path,
     resolved: &ResolvedConfig,
     error_format: ErrorFormat,
+    frontend_only: bool,
 ) -> Result<()> {
-    let artifacts = build_web_fullstack(project_root, resolved, error_format)?;
-    let registry = build_rpc_registry(&artifacts)?;
+    let artifacts = build_web_app(project_root, resolved, error_format, frontend_only)?;
+    let registry = if frontend_only {
+        RpcRegistry::new()
+    } else {
+        build_rpc_registry(&artifacts)?
+    };
 
     let server = WebServer::new(
         ServerConfig {
@@ -1830,12 +1884,20 @@ pub fn run_web_fullstack(
         },
         registry,
     );
-    println!(
-        "Serving `{}` on http://{} ({} RPC route(s) validated)",
-        artifacts.dist_dir.display(),
-        resolved.web.bind,
-        artifacts.rpc_exports.len()
-    );
+    if frontend_only {
+        println!(
+            "Serving `{}` on http://{} (frontend-only)",
+            artifacts.dist_dir.display(),
+            resolved.web.bind,
+        );
+    } else {
+        println!(
+            "Serving `{}` on http://{} ({} RPC route(s) validated)",
+            artifacts.dist_dir.display(),
+            resolved.web.bind,
+            artifacts.rpc_exports.len()
+        );
+    }
     server
         .serve_forever()
         .with_context(|| format!("web server failed on `{}`", resolved.web.bind))

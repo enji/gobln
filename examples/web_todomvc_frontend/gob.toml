@@ -1,10 +1,8 @@
 [package]
 name = "web_todomvc_frontend"
 version = "0.1.0"
-kind = "web-fullstack"
+kind = "web-frontend"
 
 [web]
 bind = "127.0.0.1:8081"
-client_entry = "src/client/app.gob"
-server_dir = "src/server"
 dist_dir = "target/web"

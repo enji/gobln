@@ -550,20 +550,29 @@ fn main() -> ExitCode {
             if input.is_none()
                 && let Ok(cwd) = std::env::current_dir()
                 && let Ok(resolved) = resolve_config(target, &cwd)
-                && resolved.package.kind == ProjectKind::WebFullstack
+                && matches!(
+                    resolved.package.kind,
+                    ProjectKind::WebFullstack | ProjectKind::WebFrontend
+                )
                 && let Some(project_root) = resolved.config_dir.as_deref()
             {
-                return match web_fullstack::build_web_fullstack(
+                let frontend_only = resolved.package.kind == ProjectKind::WebFrontend;
+                return match web_fullstack::build_web_app(
                     project_root,
                     &resolved,
                     error_format,
+                    frontend_only,
                 ) {
                     Ok(artifacts) => {
-                        println!(
-                            "Built web-fullstack app: {} ({} RPC endpoint(s))",
-                            artifacts.dist_dir.display(),
-                            artifacts.rpc_exports.len()
-                        );
+                        if frontend_only {
+                            println!("Built web-frontend app: {}", artifacts.dist_dir.display());
+                        } else {
+                            println!(
+                                "Built web-fullstack app: {} ({} RPC endpoint(s))",
+                                artifacts.dist_dir.display(),
+                                artifacts.rpc_exports.len()
+                            );
+                        }
                         ExitCode::SUCCESS
                     }
                     Err(e) => {
@@ -710,13 +719,18 @@ fn main() -> ExitCode {
             }
             if let Ok(cwd) = std::env::current_dir()
                 && let Ok(resolved) = resolve_config(target, &cwd)
-                && resolved.package.kind == ProjectKind::WebFullstack
+                && matches!(
+                    resolved.package.kind,
+                    ProjectKind::WebFullstack | ProjectKind::WebFrontend
+                )
                 && let Some(project_root) = resolved.config_dir.as_deref()
             {
-                return match web_fullstack::run_web_fullstack(
+                let frontend_only = resolved.package.kind == ProjectKind::WebFrontend;
+                return match web_fullstack::run_web_app(
                     project_root,
                     &resolved,
                     error_format,
+                    frontend_only,
                 ) {
                     Ok(()) => ExitCode::SUCCESS,
                     Err(e) => {

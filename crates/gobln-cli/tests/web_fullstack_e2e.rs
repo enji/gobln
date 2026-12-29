@@ -810,3 +810,118 @@ fn gob_on_rpc(req_id: i32, status: i32, state: Vec[u8], body: Vec[u8]) -> Vec[u8
 
     let _ = fs::remove_dir_all(&proj);
 }
+
+#[test]
+fn gob_build_web_frontend_primary_fallback_and_rejects_main_or_server() {
+    let gob = env!("CARGO_BIN_EXE_gob");
+
+    // 1. Primary default `src/app.gob`: builds index.html, app.js, client.wasm only (no rpc_server / __rpc_dispatch.gob).
+    let proj_primary = temp_project("frontend_primary");
+    let _ = fs::remove_dir_all(proj_primary.join("src/client"));
+    fs::write(
+        proj_primary.join("gob.toml"),
+        "[package]\nname = \"fe_app\"\nversion = \"0.1.0\"\nkind = \"web-frontend\"\n",
+    )
+    .expect("write gob.toml");
+    fs::write(
+        proj_primary.join("src/app.gob"),
+        "fn gob_mount() -> Vec[u8] { [0x92u8, 0xc0u8, 0x90u8] }\n",
+    )
+    .expect("write src/app.gob");
+    let out = Command::new(gob)
+        .args(["build"])
+        .current_dir(&proj_primary)
+        .output()
+        .expect("run gob build");
+    assert!(
+        out.status.success(),
+        "web-frontend primary build failed:\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("Built web-frontend app:"), "{stdout}");
+    let dist = proj_primary.join("target/web");
+    assert!(dist.join("index.html").is_file());
+    assert!(dist.join("app.js").is_file());
+    assert!(dist.join("client.wasm").is_file());
+    assert!(!dist.join("rpc_server").exists());
+    assert!(!dist.join("__rpc_dispatch.gob").exists());
+    let wasm = fs::read(dist.join("client.wasm")).expect("read client.wasm");
+    let imports = parse_wasm_imports(&wasm);
+    assert!(
+        !imports.iter().any(|(m, _)| m == "wasi_snapshot_preview1"),
+        "web-frontend client.wasm must not import wasi_snapshot_preview1: {imports:?}"
+    );
+    let _ = fs::remove_dir_all(&proj_primary);
+
+    // 2. Fallback `src/client/app.gob` when `src/app.gob` is absent.
+    let proj_fb = temp_project("frontend_fallback");
+    fs::write(
+        proj_fb.join("gob.toml"),
+        "[package]\nname = \"fe_fb\"\nversion = \"0.1.0\"\nkind = \"web-frontend\"\n",
+    )
+    .expect("write gob.toml");
+    fs::write(
+        proj_fb.join("src/client/app.gob"),
+        "fn gob_mount() -> Vec[u8] { [0x92u8, 0xc0u8, 0x90u8] }\n",
+    )
+    .expect("write src/client/app.gob");
+    let out_fb = Command::new(gob)
+        .args(["build"])
+        .current_dir(&proj_fb)
+        .output()
+        .expect("run gob build");
+    assert!(
+        out_fb.status.success(),
+        "web-frontend fallback build failed:\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&out_fb.stdout),
+        String::from_utf8_lossy(&out_fb.stderr)
+    );
+    let _ = fs::remove_dir_all(&proj_fb);
+
+    // 3. Reject `fn main()` in web-frontend client.
+    let proj_main = temp_project("frontend_main");
+    fs::write(
+        proj_main.join("gob.toml"),
+        "[package]\nname = \"fe_main\"\nkind = \"web-frontend\"\n",
+    )
+    .expect("write gob.toml");
+    fs::write(proj_main.join("src/app.gob"), "fn main() {}\n").expect("write src/app.gob");
+    let out_main = Command::new(gob)
+        .args(["build"])
+        .current_dir(&proj_main)
+        .output()
+        .expect("run gob build");
+    assert!(!out_main.status.success(), "web-frontend fn main() must fail");
+    let err_main = String::from_utf8_lossy(&out_main.stderr);
+    assert!(err_main.contains("must use reactor mode"), "{err_main}");
+    let _ = fs::remove_dir_all(&proj_main);
+
+    // 4. Reject `.gob` files under `src/server/` in web-frontend project.
+    let proj_srv = temp_project("frontend_server");
+    fs::write(
+        proj_srv.join("gob.toml"),
+        "[package]\nname = \"fe_srv\"\nkind = \"web-frontend\"\n",
+    )
+    .expect("write gob.toml");
+    fs::write(
+        proj_srv.join("src/app.gob"),
+        "fn gob_mount() -> Vec[u8] { [0x92u8, 0xc0u8, 0x90u8] }\n",
+    )
+    .expect("write src/app.gob");
+    fs::write(
+        proj_srv.join("src/server/api.gob"),
+        "fn ping() -> i64 { 1 }\n",
+    )
+    .expect("write src/server/api.gob");
+    let out_srv = Command::new(gob)
+        .args(["build"])
+        .current_dir(&proj_srv)
+        .output()
+        .expect("run gob build");
+    assert!(!out_srv.status.success(), "web-frontend src/server/*.gob must fail");
+    let err_srv = String::from_utf8_lossy(&out_srv.stderr);
+    assert!(err_srv.contains("web-fullstack"), "{err_srv}");
+    let _ = fs::remove_dir_all(&proj_srv);
+}
