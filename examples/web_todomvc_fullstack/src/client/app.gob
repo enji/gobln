@@ -4,8 +4,8 @@ use encoding::msgpack::{
   push_array_len, push_bool, push_i64, push_str, read_array_len, read_bool, read_i64, read_str,
 };
 use web::dom::{
-  attr, button, class, div, footer, h1, header, id, li, main, p, render_html, section, span, text,
-  ul,
+  attr, button, class, div, footer, form, h1, header, id, input, label, li, main, p, render_html,
+  section, span, text, ul,
 };
 use web::tea::{Cmd, encode_tea_result};
 
@@ -31,7 +31,7 @@ enum Msg {
 
 fn _empty_model() -> Model {
   let empty: Vec[Todo] = vec::new[Todo]();
-  Model(todos: empty, next_id: 1, filter: Filter::All, draft: "Buy milk", loading: false)
+  Model(todos: empty, next_id: 1, filter: Filter::All, draft: "", loading: false)
 }
 
 fn _filter_to_i64(f: Filter) -> i64 {
@@ -240,22 +240,31 @@ fn _filter_btn(label: String, action: String, active: bool) -> web::dom::Node {
 }
 
 fn _todo_row(t: Todo) -> web::dom::Node {
-  let mark = if t.done { "[x] " } else { "[ ] " };
+  let mark = if t.done { "[x]" } else { "[ ]" };
   let dec = if t.done { "text-decoration:line-through;color:#949494;" } else { "" };
   li(
     [attr("style", "display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid #ededed;")],
     [
       button(
         [
+          attr("type", "button"),
           attr("data-gob-click", "toggle:{t.id}"),
-          attr("style", "background:none;border:none;cursor:pointer;font-size:15px;{dec}"),
+          attr("style", "background:none;border:none;cursor:pointer;font-size:15px;padding:0;"),
         ],
-        [text("{mark}{t.title}")],
+        [text(mark)],
+      ),
+      label(
+        [
+          attr("data-gob-click", "toggle:{t.id}"),
+          attr("style", "flex:1;cursor:pointer;font-size:15px;{dec}"),
+        ],
+        [text(t.title)],
       ),
       button(
         [
+          attr("type", "button"),
           attr("data-gob-click", "remove:{t.id}"),
-          attr("style", "margin-left:auto;background:none;border:none;color:#b83f45;cursor:pointer;"),
+          attr("style", "background:none;border:none;color:#b83f45;cursor:pointer;"),
         ],
         [text("x")],
       ),
@@ -279,17 +288,33 @@ fn view(model: Model) -> String {
         [attr("style", "padding:12px 16px;border-bottom:1px solid #ededed;")],
         [
           h1([attr("style", "margin:0 0 10px;font-size:28px;color:#b83f45;font-weight:300;")], [text("todos")]),
-          div(
-            [attr("style", "display:flex;gap:6px;flex-wrap:wrap;align-items:center;")],
+          form(
+            [attr("style", "display:flex;gap:6px;align-items:center;")],
             [
-              span(
-                [attr("data-gob-slot", "draft"), attr("style", "padding:4px 8px;border:1px solid #ccc;flex:1;")],
-                [text(model.draft)],
+              input([
+                attr("type", "text"),
+                attr("placeholder", "What needs to be done?"),
+                attr("value", model.draft),
+                attr("data-gob-input", "draft"),
+                attr("data-gob-keydown", "add"),
+                attr("style", "padding:6px 10px;border:1px solid #ccc;flex:1;font-size:15px;"),
+              ]),
+              button(
+                [
+                  attr("type", "button"),
+                  attr("data-gob-click", "add"),
+                  attr("style", "padding:6px 12px;cursor:pointer;"),
+                ],
+                [text("Add")],
               ),
-              button([attr("data-gob-click", "add"), attr("style", "padding:4px 10px;cursor:pointer;")], [text("Add")]),
-              button([attr("data-gob-click", "draft:Write tests"), attr("style", "padding:4px 8px;cursor:pointer;")], [text("Tests")]),
-              button([attr("data-gob-click", "draft:Ship v1"), attr("style", "padding:4px 8px;cursor:pointer;")], [text("Ship")]),
-              button([attr("data-gob-click", "refresh"), attr("style", "padding:4px 8px;cursor:pointer;")], [text("Sync")]),
+              button(
+                [
+                  attr("type", "button"),
+                  attr("data-gob-click", "refresh"),
+                  attr("style", "padding:6px 10px;cursor:pointer;"),
+                ],
+                [text("Sync")],
+              ),
             ],
           ),
         ],
@@ -328,9 +353,10 @@ fn init() -> (Model, Vec[Cmd]) {
 fn update(msg: Msg, model: Model) -> (Model, Vec[Cmd]) {
   match msg {
     Msg::SetDraft(d) -> {
+      // Update draft without re-mounting so the <input> keeps cursor focus while typing.
       let next = Model(todos: model.todos, next_id: model.next_id, filter: model.filter, draft: d, loading: model.loading);
-      let cmds: Vec[Cmd] = [Cmd::DomSetText("draft", d)];
-      (next, cmds)
+      let empty_cmds: Vec[Cmd] = vec::new[Cmd]();
+      (next, empty_cmds)
     },
     Msg::SetFilter(f) -> {
       let next = Model(todos: model.todos, next_id: model.next_id, filter: f, draft: model.draft, loading: model.loading);
@@ -344,12 +370,13 @@ fn update(msg: Msg, model: Model) -> (Model, Vec[Cmd]) {
       (next, cmds)
     },
     Msg::Add -> {
-      if model.loading || len(model.draft) == 0usize {
+      let title = model.draft.trim();
+      if model.loading || len(title) == 0usize {
         let empty_cmds: Vec[Cmd] = vec::new[Cmd]();
         (model, empty_cmds)
       } else {
-        let next = Model(todos: model.todos, next_id: model.next_id + 1, filter: model.filter, draft: model.draft, loading: true);
-        let body = push_str(push_i64(_push_todos([0x93u8], model.todos), model.next_id), model.draft);
+        let next = Model(todos: model.todos, next_id: model.next_id + 1, filter: model.filter, draft: "", loading: true);
+        let body = push_str(push_i64(_push_todos([0x93u8], model.todos), model.next_id), title);
         let cmds: Vec[Cmd] = [Cmd::DomSetText("status", "Syncing..."), Cmd::RpcCall(2, "/_rpc/todos/add", body)];
         (next, cmds)
       }
