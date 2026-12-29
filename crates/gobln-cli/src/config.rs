@@ -35,11 +35,50 @@ impl Target {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ProjectKind {
+    #[default]
+    Bin,
+    WebFullstack,
+}
+
+impl ProjectKind {
+    pub fn parse(s: &str) -> Result<Self> {
+        match s {
+            "bin" | "lib" => Ok(Self::Bin),
+            "web-fullstack" => Ok(Self::WebFullstack),
+            other => bail!(
+                "unknown package kind `{other}` in `gob.toml` (expected `\"bin\"`, `\"lib\"`, or `\"web-fullstack\"`)"
+            ),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct PackageConfig {
     pub name: Option<String>,
     pub version: Option<String>,
     pub edition: Option<String>,
+    pub kind: ProjectKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebConfig {
+    pub bind: String,
+    pub client_entry: String,
+    pub server_dir: String,
+    pub dist_dir: String,
+}
+
+impl Default for WebConfig {
+    fn default() -> Self {
+        Self {
+            bind: "127.0.0.1:8080".to_string(),
+            client_entry: "src/client/app.gob".to_string(),
+            server_dir: "src/server".to_string(),
+            dist_dir: "target/web".to_string(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -54,6 +93,7 @@ pub struct GobConfig {
     pub package: PackageConfig,
     pub target: Option<Target>,
     pub ffi: FfiConfig,
+    pub web: WebConfig,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,6 +101,7 @@ pub struct ResolvedConfig {
     pub package: PackageConfig,
     pub target: Target,
     pub ffi: FfiConfig,
+    pub web: WebConfig,
     pub config_dir: Option<PathBuf>,
 }
 
@@ -103,9 +144,9 @@ pub fn parse_gob_toml(content: &str) -> Result<GobConfig> {
             if name.is_empty() {
                 bail!("gob.toml:{line_no}: empty section header `[]`");
             }
-            if !matches!(name, "package" | "build" | "ffi") {
+            if !matches!(name, "package" | "build" | "ffi" | "web") {
                 bail!(
-                    "gob.toml:{line_no}: unknown section `[{name}]` (expected `[package]`, `[build]`, or `[ffi]`)"
+                    "gob.toml:{line_no}: unknown section `[{name}]` (expected `[package]`, `[build]`, `[ffi]`, or `[web]`)"
                 );
             }
             if !seen_sections.insert(name.to_string()) {
@@ -176,6 +217,10 @@ pub fn parse_gob_toml(content: &str) -> Result<GobConfig> {
                     config.package.edition =
                         Some(parse_quoted_string(&val_buf, line_no, "edition")?)
                 }
+                "kind" => {
+                    let unquoted = parse_quoted_string(&val_buf, line_no, "kind")?;
+                    config.package.kind = ProjectKind::parse(&unquoted)?;
+                }
                 other => bail!("gob.toml:{line_no}: unknown key `{other}` in `[package]`"),
             },
             "build" => match key {
@@ -194,6 +239,20 @@ pub fn parse_gob_toml(content: &str) -> Result<GobConfig> {
                     config.ffi.c_sources = parse_string_array(&val_buf, line_no, "c_sources")?
                 }
                 other => bail!("gob.toml:{line_no}: unknown key `{other}` in `[ffi]`"),
+            },
+            "web" => match key {
+                "bind" => config.web.bind = parse_quoted_string(&val_buf, line_no, "bind")?,
+                "client_entry" => {
+                    config.web.client_entry =
+                        parse_quoted_string(&val_buf, line_no, "client_entry")?
+                }
+                "server_dir" => {
+                    config.web.server_dir = parse_quoted_string(&val_buf, line_no, "server_dir")?
+                }
+                "dist_dir" => {
+                    config.web.dist_dir = parse_quoted_string(&val_buf, line_no, "dist_dir")?
+                }
+                other => bail!("gob.toml:{line_no}: unknown key `{other}` in `[web]`"),
             },
             _ => unreachable!("section validated above"),
         }
@@ -367,6 +426,7 @@ pub fn resolve_config(cli_target: Option<Target>, start_dir: &Path) -> Result<Re
             package: cfg.package,
             target,
             ffi: cfg.ffi,
+            web: cfg.web,
             config_dir: config_path.parent().map(Path::to_path_buf),
         });
     }
@@ -374,6 +434,7 @@ pub fn resolve_config(cli_target: Option<Target>, start_dir: &Path) -> Result<Re
         package: PackageConfig::default(),
         target: cli_target.unwrap_or_default(),
         ffi: FfiConfig::default(),
+        web: WebConfig::default(),
         config_dir: None,
     })
 }
@@ -424,6 +485,44 @@ c_sources = [
         assert_eq!(llvm_cfg.target, Some(Target::Native));
         let omitted_cfg = parse_gob_toml("[package]\nname = \"demo\"\n").expect("no [build]");
         assert_eq!(omitted_cfg.target, None);
+        assert_eq!(omitted_cfg.package.kind, ProjectKind::Bin);
+    }
+
+    #[test]
+    fn parses_web_fullstack_explicit_and_default_fields() {
+        let explicit = parse_gob_toml(
+            r#"
+[package]
+name = "counter"
+version = "0.1.0"
+kind = "web-fullstack"
+
+[web]
+bind = "127.0.0.1:9090"
+client_entry = "client/main.gob"
+server_dir = "server"
+dist_dir = "out/web"
+"#,
+        )
+        .expect("explicit web-fullstack");
+        assert_eq!(explicit.package.kind, ProjectKind::WebFullstack);
+        assert_eq!(explicit.web.bind, "127.0.0.1:9090");
+        assert_eq!(explicit.web.client_entry, "client/main.gob");
+        assert_eq!(explicit.web.server_dir, "server");
+        assert_eq!(explicit.web.dist_dir, "out/web");
+
+        let defaults = parse_gob_toml(
+            r#"
+[package]
+name = "counter"
+kind = "web-fullstack"
+"#,
+        )
+        .expect("default web-fullstack");
+        assert_eq!(defaults.package.kind, ProjectKind::WebFullstack);
+        assert_eq!(defaults.web, WebConfig::default());
+
+        assert!(parse_gob_toml("[package]\nkind = \"desktop\"\n").is_err());
     }
 
     #[test]

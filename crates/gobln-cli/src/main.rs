@@ -4,6 +4,7 @@ mod native;
 mod query;
 mod runner;
 mod scaffold;
+mod web_fullstack;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -11,7 +12,7 @@ use std::process::ExitCode;
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
-use config::{Target, find_gob_toml, resolve_config};
+use config::{ProjectKind, Target, find_gob_toml, resolve_config};
 use doc::{DocArgs, DocFormat, run_doc_command};
 use gobln_ir::{lower_program, lower_program_for_reactor};
 use gobln_llvm::{EmitMode, OptLevel};
@@ -546,6 +547,31 @@ fn main() -> ExitCode {
             reactor,
             export,
         } => {
+            if input.is_none()
+                && let Ok(cwd) = std::env::current_dir()
+                && let Ok(resolved) = resolve_config(target, &cwd)
+                && resolved.package.kind == ProjectKind::WebFullstack
+                && let Some(project_root) = resolved.config_dir.as_deref()
+            {
+                return match web_fullstack::build_web_fullstack(
+                    project_root,
+                    &resolved,
+                    error_format,
+                ) {
+                    Ok(artifacts) => {
+                        println!(
+                            "Built web-fullstack app: {} ({} RPC endpoint(s))",
+                            artifacts.dist_dir.display(),
+                            artifacts.rpc_exports.len()
+                        );
+                        ExitCode::SUCCESS
+                    }
+                    Err(e) => {
+                        eprintln!("error: {e}");
+                        ExitCode::FAILURE
+                    }
+                };
+            }
             let (input, from_project) = match resolve_entry_input(input) {
                 Ok(res) => res,
                 Err(e) => {
@@ -681,6 +707,23 @@ fn main() -> ExitCode {
                     "warning: `gob run <file>` is deprecated for single-file execution; use `gob exec <file>` instead."
                 );
                 return execute_input(file, target, error_format, no_cache, allow_precompiled, &args);
+            }
+            if let Ok(cwd) = std::env::current_dir()
+                && let Ok(resolved) = resolve_config(target, &cwd)
+                && resolved.package.kind == ProjectKind::WebFullstack
+                && let Some(project_root) = resolved.config_dir.as_deref()
+            {
+                return match web_fullstack::run_web_fullstack(
+                    project_root,
+                    &resolved,
+                    error_format,
+                ) {
+                    Ok(()) => ExitCode::SUCCESS,
+                    Err(e) => {
+                        eprintln!("error: {e}");
+                        ExitCode::FAILURE
+                    }
+                };
             }
             let (main_gob, _) = match resolve_entry_input(None) {
                 Ok(res) => res,
