@@ -97,6 +97,48 @@ fn increment(n: i64) -> i64 {
     )
     .expect("write counter.gob");
     fs::write(
+        proj.join("src/server/types.gob"),
+        r#"
+type Todo = (id: i64, title: String);
+
+enum Status {
+  Idle,
+  Label(code: i64, text: String),
+}
+
+enum RpcError {
+  NotFound,
+  BadRequest(String),
+  Internal(String),
+}
+
+fn echo_opt(v: Option[i64]) -> Option[i64] {
+  v
+}
+
+fn echo_vec(xs: Vec[i64]) -> Vec[i64] {
+  xs
+}
+
+fn echo_todo(t: Todo) -> Todo {
+  t
+}
+
+fn echo_status(s: Status) -> Status {
+  s
+}
+
+fn checked_inc(n: i64) -> Result[i64, RpcError] {
+  if n < 0 {
+    Err(RpcError::BadRequest("negative"))
+  } else {
+    Ok(n + 1)
+  }
+}
+"#,
+    )
+    .expect("write types.gob");
+    fs::write(
         proj.join("src/client/app.gob"),
         r#"
 use web::dom::{h1, text, render_html};
@@ -121,7 +163,7 @@ fn main() {
         String::from_utf8_lossy(&out.stderr)
     );
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains("1 RPC endpoint(s)"), "{stdout}");
+    assert!(stdout.contains("6 RPC endpoint(s)"), "{stdout}");
 
     let dist = proj.join("target/web");
     let index_html = fs::read_to_string(dist.join("index.html")).expect("read index.html");
@@ -214,6 +256,89 @@ fn main() {
     priv_req.extend_from_slice(&ok_body);
     let (priv_head, _) = send_http(&addr, &priv_req);
     assert!(priv_head.starts_with("HTTP/1.1 404 Not Found\r\n"), "{priv_head}");
+
+    let call_rpc = |route: &str, args: Vec<Value>| -> Value {
+        let payload = encode(&Value::Array(args));
+        let mut req = format!(
+            "POST /_rpc/{route} HTTP/1.1\r\nHost: localhost\r\nContent-Type: {MSGPACK_CONTENT_TYPE}\r\nContent-Length: {}\r\n\r\n",
+            payload.len()
+        )
+        .into_bytes();
+        req.extend_from_slice(&payload);
+        let (head, resp_body) = send_http(&addr, &req);
+        assert!(
+            head.starts_with("HTTP/1.1 200 OK\r\n"),
+            "route={route} head={head} body={}",
+            String::from_utf8_lossy(&resp_body)
+        );
+        assert!(
+            head.contains(&format!("Content-Type: {MSGPACK_CONTENT_TYPE}\r\n")),
+            "{head}"
+        );
+        decode(&resp_body).expect("decode RPC response")
+    };
+
+    // 6. Option[i64]: Some(41) -> [0, 41], None -> [0, Nil]
+    assert_eq!(
+        call_rpc("types/echo_opt", vec![Value::Int(41)]),
+        Value::Array(vec![Value::Int(0), Value::Int(41)])
+    );
+    assert_eq!(
+        call_rpc("types/echo_opt", vec![Value::Nil]),
+        Value::Array(vec![Value::Int(0), Value::Nil])
+    );
+
+    // 7. Vec[i64]: [] and [1, 2, 3]
+    assert_eq!(
+        call_rpc("types/echo_vec", vec![Value::Array(vec![])]),
+        Value::Array(vec![Value::Int(0), Value::Array(vec![])])
+    );
+    assert_eq!(
+        call_rpc(
+            "types/echo_vec",
+            vec![Value::Array(vec![Value::Int(1), Value::Int(2), Value::Int(3)])]
+        ),
+        Value::Array(vec![
+            Value::Int(0),
+            Value::Array(vec![Value::Int(1), Value::Int(2), Value::Int(3)])
+        ])
+    );
+
+    // 8. Named tuple: Todo(1, "buy milk") -> [1, "buy milk"]
+    let todo = Value::Array(vec![Value::Int(1), Value::Str("buy milk".to_string())]);
+    assert_eq!(
+        call_rpc("types/echo_todo", vec![todo.clone()]),
+        Value::Array(vec![Value::Int(0), todo])
+    );
+
+    // 9. Local enum: Idle -> [0], Label(42, "ok") -> [1, 42, "ok"]
+    let idle = Value::Array(vec![Value::Int(0)]);
+    let label = Value::Array(vec![
+        Value::Int(1),
+        Value::Int(42),
+        Value::Str("ok".to_string()),
+    ]);
+    assert_eq!(
+        call_rpc("types/echo_status", vec![idle.clone()]),
+        Value::Array(vec![Value::Int(0), idle])
+    );
+    assert_eq!(
+        call_rpc("types/echo_status", vec![label.clone()]),
+        Value::Array(vec![Value::Int(0), label])
+    );
+
+    // 10. Result[i64, RpcError]: Ok(42) -> [0, 42], Err(BadRequest("negative")) -> [1, [1, "negative"]] (no double-wrap!)
+    assert_eq!(
+        call_rpc("types/checked_inc", vec![Value::Int(41)]),
+        Value::Array(vec![Value::Int(0), Value::Int(42)])
+    );
+    assert_eq!(
+        call_rpc("types/checked_inc", vec![Value::Int(-1)]),
+        Value::Array(vec![
+            Value::Int(1),
+            Value::Array(vec![Value::Int(1), Value::Str("negative".to_string())]),
+        ])
+    );
 
     let _ = child.kill();
     let _ = child.wait();

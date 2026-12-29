@@ -50,7 +50,7 @@ const UNSERIALIZABLE_TYPES: &[&str] = &[
     "Path",
 ];
 
-/// MVP MessagePack argument/return types supported directly by the generated RPC dispatcher.
+/// MessagePack argument/return types supported by the generated RPC dispatcher.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MvpRpcType {
     Unit,
@@ -59,31 +59,131 @@ pub enum MvpRpcType {
     F64,
     String,
     Bytes,
+    Option(Box<MvpRpcType>),
+    Result(Box<MvpRpcType>, Box<MvpRpcType>),
+    Vec(Box<MvpRpcType>),
+    Tuple(Vec<MvpRpcType>),
+    NamedType { module: String, name: String },
+    NamedEnum { module: String, name: String },
     Unsupported(String),
 }
 
 impl MvpRpcType {
-    fn from_type_expr(ty: &TypeExpr) -> Self {
+    fn from_type_expr(
+        ty: &TypeExpr,
+        module: &str,
+        types: &BTreeMap<String, &TypeDecl>,
+        enums: &BTreeMap<String, &EnumDecl>,
+    ) -> Self {
         match &ty.kind {
             TypeExprKind::Unit => Self::Unit,
             TypeExprKind::Prim(PrimType::Bool) => Self::Bool,
             TypeExprKind::Prim(PrimType::I64) => Self::I64,
             TypeExprKind::Prim(PrimType::F64) => Self::F64,
             TypeExprKind::Prim(PrimType::String) => Self::String,
-            TypeExprKind::Named { name, args }
-                if name.rsplit("::").next().unwrap_or(name.as_str()) == "String"
-                    && args.is_empty() =>
-            {
-                Self::String
-            }
-            TypeExprKind::Named { name, args }
-                if name.rsplit("::").next().unwrap_or(name.as_str()) == "Vec"
-                    && args.len() == 1
-                    && matches!(args[0].kind, TypeExprKind::Prim(PrimType::U8)) =>
-            {
-                Self::Bytes
+            TypeExprKind::Tuple(elems) => Self::Tuple(
+                elems
+                    .iter()
+                    .map(|e| Self::from_type_expr(e, module, types, enums))
+                    .collect(),
+            ),
+            TypeExprKind::Named { name, args } => {
+                let short = name.rsplit("::").next().unwrap_or(name.as_str());
+                if short == "String" && args.is_empty() {
+                    return Self::String;
+                }
+                if short == "Vec" && args.len() == 1 {
+                    if matches!(args[0].kind, TypeExprKind::Prim(PrimType::U8)) {
+                        return Self::Bytes;
+                    }
+                    return Self::Vec(Box::new(Self::from_type_expr(
+                        &args[0], module, types, enums,
+                    )));
+                }
+                if short == "Option" && args.len() == 1 {
+                    return Self::Option(Box::new(Self::from_type_expr(
+                        &args[0], module, types, enums,
+                    )));
+                }
+                if short == "Result" && args.len() == 2 {
+                    return Self::Result(
+                        Box::new(Self::from_type_expr(&args[0], module, types, enums)),
+                        Box::new(Self::from_type_expr(&args[1], module, types, enums)),
+                    );
+                }
+                if args.is_empty() {
+                    if types.contains_key(short) {
+                        return Self::NamedType {
+                            module: module.to_string(),
+                            name: short.to_string(),
+                        };
+                    }
+                    if enums.contains_key(short) {
+                        return Self::NamedEnum {
+                            module: module.to_string(),
+                            name: short.to_string(),
+                        };
+                    }
+                }
+                Self::Unsupported(ty.display_raw())
             }
             _ => Self::Unsupported(ty.display_raw()),
+        }
+    }
+
+    fn gob_type_name(&self) -> String {
+        match self {
+            Self::Unit => "()".to_string(),
+            Self::Bool => "bool".to_string(),
+            Self::I64 => "i64".to_string(),
+            Self::F64 => "f64".to_string(),
+            Self::String => "String".to_string(),
+            Self::Bytes => "Vec[u8]".to_string(),
+            Self::Option(inner) => format!("Option[{}]", inner.gob_type_name()),
+            Self::Result(ok, err) => {
+                format!("Result[{}, {}]", ok.gob_type_name(), err.gob_type_name())
+            }
+            Self::Vec(elem) => format!("Vec[{}]", elem.gob_type_name()),
+            Self::Tuple(elems) => {
+                let parts: Vec<String> = elems.iter().map(Self::gob_type_name).collect();
+                format!("({})", parts.join(", "))
+            }
+            Self::NamedType { module, name } | Self::NamedEnum { module, name } => {
+                format!("{module}::{name}")
+            }
+            Self::Unsupported(raw) => raw.clone(),
+        }
+    }
+
+    fn codec_key(&self) -> String {
+        match self {
+            Self::Unit => "unit".to_string(),
+            Self::Bool => "bool".to_string(),
+            Self::I64 => "i64".to_string(),
+            Self::F64 => "f64".to_string(),
+            Self::String => "string".to_string(),
+            Self::Bytes => "bytes".to_string(),
+            Self::Option(inner) => format!("opt_{}", inner.codec_key()),
+            Self::Result(ok, err) => format!("res_{}_{}", ok.codec_key(), err.codec_key()),
+            Self::Vec(elem) => format!("vec_{}", elem.codec_key()),
+            Self::Tuple(elems) => {
+                let parts: Vec<String> = elems.iter().map(Self::codec_key).collect();
+                format!("tup_{}_{}", elems.len(), parts.join("_"))
+            }
+            Self::NamedType { module, name } => format!("ty_{module}_{name}"),
+            Self::NamedEnum { module, name } => format!("en_{module}_{name}"),
+            Self::Unsupported(_) => "unsupported".to_string(),
+        }
+    }
+
+    fn find_unsupported(&self) -> Option<&str> {
+        match self {
+            Self::Unit | Self::Bool | Self::I64 | Self::F64 | Self::String | Self::Bytes => None,
+            Self::NamedType { .. } | Self::NamedEnum { .. } => None,
+            Self::Option(inner) | Self::Vec(inner) => inner.find_unsupported(),
+            Self::Result(ok, err) => ok.find_unsupported().or_else(|| err.find_unsupported()),
+            Self::Tuple(elems) => elems.iter().find_map(Self::find_unsupported),
+            Self::Unsupported(raw) => Some(raw.as_str()),
         }
     }
 }
@@ -189,9 +289,9 @@ pub fn collect_rpc_exports(server_dir: &Path) -> Result<Vec<RpcExport>> {
                 param_types: f
                     .params
                     .iter()
-                    .map(|p| MvpRpcType::from_type_expr(&p.ty))
+                    .map(|p| MvpRpcType::from_type_expr(&p.ty, &mod_name, &types, &enums))
                     .collect(),
-                ret_type: MvpRpcType::from_type_expr(&f.ret_type),
+                ret_type: MvpRpcType::from_type_expr(&f.ret_type, &mod_name, &types, &enums),
             });
         }
     }
@@ -371,6 +471,495 @@ pub fn check_client_no_server_effects(client_entry: &Path, ast: &Program) -> Res
     Ok(())
 }
 
+struct CodecGen {
+    type_decls: BTreeMap<(String, String), TypeDecl>,
+    enum_decls: BTreeMap<(String, String), EnumDecl>,
+    emitted: BTreeMap<String, String>,
+    mod_helpers: BTreeMap<String, Vec<String>>,
+}
+
+impl CodecGen {
+    fn new(mod_sources: &BTreeMap<String, String>) -> Result<Self> {
+        let mut type_decls = BTreeMap::new();
+        let mut enum_decls = BTreeMap::new();
+        for (mod_name, raw) in mod_sources {
+            let ast = parse_source(mod_name, raw).map_err(|diags| {
+                let rendered: String = diags.iter().map(|d| d.format_human()).collect();
+                anyhow::anyhow!("failed to parse server module `{mod_name}`:\n{rendered}")
+            })?;
+            for item in ast.items {
+                match item {
+                    Item::Type(td) => {
+                        type_decls.insert((mod_name.clone(), td.name.clone()), td);
+                    }
+                    Item::Enum(en) => {
+                        enum_decls.insert((mod_name.clone(), en.name.clone()), en);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok(Self {
+            type_decls,
+            enum_decls,
+            emitted: BTreeMap::new(),
+            mod_helpers: BTreeMap::new(),
+        })
+    }
+
+    fn resolve_nested_ty(&self, module: &str, ty: &TypeExpr) -> MvpRpcType {
+        let mut types = BTreeMap::new();
+        let mut enums = BTreeMap::new();
+        for ((m, n), td) in &self.type_decls {
+            if m == module {
+                types.insert(n.clone(), td);
+            }
+        }
+        for ((m, n), en) in &self.enum_decls {
+            if m == module {
+                enums.insert(n.clone(), en);
+            }
+        }
+        MvpRpcType::from_type_expr(ty, module, &types, &enums)
+    }
+
+    fn ensure_codec(&mut self, ty: &MvpRpcType) -> Result<String> {
+        if let Some(bad) = ty.find_unsupported() {
+            bail!("unsupported RPC type `{bad}`");
+        }
+        let key = ty.codec_key();
+        if matches!(
+            ty,
+            MvpRpcType::Unit
+                | MvpRpcType::Bool
+                | MvpRpcType::I64
+                | MvpRpcType::F64
+                | MvpRpcType::String
+                | MvpRpcType::Bytes
+        ) || self.emitted.contains_key(&key)
+        {
+            return Ok(key);
+        }
+        // Insert placeholder first so recursive types terminate cleanly.
+        self.emitted.insert(key.clone(), String::new());
+        let gty = ty.gob_type_name();
+
+        let code = match ty {
+            MvpRpcType::Option(inner) => {
+                let ik = self.ensure_codec(inner)?;
+                if matches!(inner.as_ref(), MvpRpcType::Option(_)) {
+                    format!(
+                        r#"fn _mp_dec_{key}(bs: Vec[u8], pos: usize) -> Result[({gty}, usize), String] {{
+  if pos >= len(bs) {{ return Err("unexpected EOF reading Option"); }}
+  if bs[pos] == 0xc0u8 {{
+    Ok((None, pos + 1usize))
+  }} else {{
+    match _mp_expect_array_len(bs, pos, 1usize) {{
+      Err(e) -> Err(e),
+      Ok(p0) -> match _mp_dec_{ik}(bs, p0) {{
+        Err(e) -> Err(e),
+        Ok((v, p1)) -> Ok((Some(v), p1)),
+      }},
+    }}
+  }}
+}}
+
+fn _mp_enc_{key}(out: Vec[u8], opt: {gty}) -> Vec[u8] {{
+  match opt {{
+    None -> out.push(0xc0u8),
+    Some(v) -> _mp_enc_{ik}(out.push(0x91u8), v),
+  }}
+}}
+"#
+                    )
+                } else {
+                    format!(
+                        r#"fn _mp_dec_{key}(bs: Vec[u8], pos: usize) -> Result[({gty}, usize), String] {{
+  if pos >= len(bs) {{ return Err("unexpected EOF reading Option"); }}
+  if bs[pos] == 0xc0u8 {{
+    Ok((None, pos + 1usize))
+  }} else {{
+    match _mp_dec_{ik}(bs, pos) {{
+      Err(e) -> Err(e),
+      Ok((v, p1)) -> Ok((Some(v), p1)),
+    }}
+  }}
+}}
+
+fn _mp_enc_{key}(out: Vec[u8], opt: {gty}) -> Vec[u8] {{
+  match opt {{
+    None -> out.push(0xc0u8),
+    Some(v) -> _mp_enc_{ik}(out, v),
+  }}
+}}
+"#
+                    )
+                }
+            }
+            MvpRpcType::Result(ok_ty, err_ty) => {
+                let ok_k = self.ensure_codec(ok_ty)?;
+                let err_k = self.ensure_codec(err_ty)?;
+                format!(
+                    r#"fn _mp_dec_{key}(bs: Vec[u8], pos: usize) -> Result[({gty}, usize), String] {{
+  match _mp_expect_array_len(bs, pos, 2usize) {{
+    Err(e) -> Err(e),
+    Ok(p0) -> match _mp_dec_i64(bs, p0) {{
+      Err(e) -> Err(e),
+      Ok((tag, p1)) -> match tag {{
+        0 -> match _mp_dec_{ok_k}(bs, p1) {{
+          Err(e) -> Err(e),
+          Ok((v, p2)) -> Ok((Ok(v), p2)),
+        }},
+        1 -> match _mp_dec_{err_k}(bs, p1) {{
+          Err(e) -> Err(e),
+          Ok((e_val, p2)) -> Ok((Err(e_val), p2)),
+        }},
+        _ -> Err("invalid Result tag"),
+      }},
+    }},
+  }}
+}}
+
+fn _mp_enc_{key}(out: Vec[u8], r: {gty}) -> Vec[u8] {{
+  match r {{
+    Ok(v) -> _mp_enc_{ok_k}(out.push(0x92u8).push(0x00u8), v),
+    Err(e_val) -> _mp_enc_{err_k}(out.push(0x92u8).push(0x01u8), e_val),
+  }}
+}}
+"#
+                )
+            }
+            MvpRpcType::Vec(elem) => {
+                let ek = self.ensure_codec(elem)?;
+                let egty = elem.gob_type_name();
+                format!(
+                    r#"fn _mp_dec_{key}(bs: Vec[u8], pos: usize) -> Result[({gty}, usize), String] {{
+  match _mp_read_array_len(bs, pos) {{
+    Err(e) -> Err(e),
+    Ok((count, p0)) -> {{
+      if count > len(bs) - p0 {{
+        Err("array length exceeds remaining input")
+      }} else {{
+        let init_vec: Vec[{egty}] = vec::with_capacity[{egty}](count);
+        let init_res: Result[Vec[{egty}], String] = Ok(init_vec);
+        let final_st = (0usize..count).fold((init_res, p0), |st, _i| {{
+          let (acc_res, cur_p) = st;
+          match acc_res {{
+            Err(e) -> (Err(e), cur_p),
+            Ok(acc) -> match _mp_dec_{ek}(bs, cur_p) {{
+              Err(e) -> (Err(e), cur_p),
+              Ok((item, next_p)) -> (Ok(acc.push(item)), next_p),
+            }},
+          }}
+        }});
+        let (res_vec, end_p) = final_st;
+        match res_vec {{
+          Ok(xs) -> Ok((xs, end_p)),
+          Err(e) -> Err(e),
+        }}
+      }}
+    }},
+  }}
+}}
+
+fn _mp_enc_{key}(out: Vec[u8], xs: {gty}) -> Vec[u8] {{
+  let with_hdr = _mp_push_array_len(out, len(xs));
+  xs.fold(with_hdr, |acc, elem| _mp_enc_{ek}(acc, elem))
+}}
+"#
+                )
+            }
+            MvpRpcType::Tuple(elems) => {
+                let mut elem_keys = Vec::with_capacity(elems.len());
+                for elem in elems {
+                    elem_keys.push(self.ensure_codec(elem)?);
+                }
+                let mut dec_body = format!(
+                    "  match _mp_expect_array_len(bs, pos, {}usize) {{\n    Err(e) -> Err(e),\n    Ok(p0) -> {{\n",
+                    elems.len()
+                );
+                let mut indent = "      ".to_string();
+                let mut names = Vec::with_capacity(elems.len());
+                for (i, ek) in elem_keys.iter().enumerate() {
+                    let np = i + 1;
+                    dec_body.push_str(&format!("{indent}match _mp_dec_{ek}(bs, p{i}) {{\n"));
+                    dec_body.push_str(&format!("{indent}  Err(e) -> Err(e),\n"));
+                    dec_body.push_str(&format!("{indent}  Ok((f{i}, p{np})) -> {{\n"));
+                    indent.push_str("    ");
+                    names.push(format!("f{i}"));
+                }
+                dec_body.push_str(&format!(
+                    "{indent}Ok((({}), p{}))\n",
+                    names.join(", "),
+                    elems.len()
+                ));
+                for _ in 0..elems.len() {
+                    indent.truncate(indent.len() - 4);
+                    dec_body.push_str(&format!("{indent}  }},\n{indent}}}\n"));
+                }
+                dec_body.push_str("    },\n  }\n");
+
+                let pat = names.join(", ");
+                let mut enc_body = format!(
+                    "  let ({pat}) = v;\n  let o0 = _mp_push_array_len(out, {}usize);\n",
+                    elems.len()
+                );
+                for (i, ek) in elem_keys.iter().enumerate() {
+                    let ni = i + 1;
+                    enc_body.push_str(&format!("  let o{ni} = _mp_enc_{ek}(o{i}, f{i});\n"));
+                }
+                enc_body.push_str(&format!("  o{}\n", elems.len()));
+
+                format!(
+                    "fn _mp_dec_{key}(bs: Vec[u8], pos: usize) -> Result[({gty}, usize), String] {{\n{dec_body}}}\n\nfn _mp_enc_{key}(out: Vec[u8], v: {gty}) -> Vec[u8] {{\n{enc_body}}}\n"
+                )
+            }
+            MvpRpcType::NamedType { module, name } => {
+                let td = self
+                    .type_decls
+                    .get(&(module.clone(), name.clone()))
+                    .cloned()
+                    .ok_or_else(|| anyhow::anyhow!("missing type definition `{module}::{name}`"))?;
+                let mut fields = Vec::with_capacity(td.fields.len());
+                for f in &td.fields {
+                    let fty = self.resolve_nested_ty(module, &f.ty);
+                    let fk = self.ensure_codec(&fty)?;
+                    fields.push((f.name.clone(), f.ty.display_raw(), fk));
+                }
+                // Emit nominal record constructor inside `mod <module>` where `<name>` is in scope.
+                let ctor_params: Vec<String> = fields
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (_, raw_ty, _))| format!("f{i}: {raw_ty}"))
+                    .collect();
+                let ctor_args: Vec<String> = fields
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (fname, _, _))| format!("{fname}: f{i}"))
+                    .collect();
+                self.mod_helpers
+                    .entry(module.clone())
+                    .or_default()
+                    .push(format!(
+                        "fn _mp_ctor_{name}({}) -> {name} {{\n  {name}({})\n}}",
+                        ctor_params.join(", "),
+                        ctor_args.join(", ")
+                    ));
+
+                let mut dec_body = format!(
+                    "  match _mp_expect_array_len(bs, pos, {}usize) {{\n    Err(e) -> Err(e),\n    Ok(p0) -> {{\n",
+                    fields.len()
+                );
+                let mut indent = "      ".to_string();
+                let mut call_args = Vec::with_capacity(fields.len());
+                for (i, (_, _, fk)) in fields.iter().enumerate() {
+                    let np = i + 1;
+                    dec_body.push_str(&format!("{indent}match _mp_dec_{fk}(bs, p{i}) {{\n"));
+                    dec_body.push_str(&format!("{indent}  Err(e) -> Err(e),\n"));
+                    dec_body.push_str(&format!("{indent}  Ok((f{i}, p{np})) -> {{\n"));
+                    indent.push_str("    ");
+                    call_args.push(format!("f{i}"));
+                }
+                dec_body.push_str(&format!(
+                    "{indent}Ok(({module}::_mp_ctor_{name}({}), p{}))\n",
+                    call_args.join(", "),
+                    fields.len()
+                ));
+                for _ in 0..fields.len() {
+                    indent.truncate(indent.len() - 4);
+                    dec_body.push_str(&format!("{indent}  }},\n{indent}}}\n"));
+                }
+                dec_body.push_str("    },\n  }\n");
+
+                let mut enc_body = format!(
+                    "  let o0 = _mp_push_array_len(out, {}usize);\n",
+                    fields.len()
+                );
+                for (i, (fname, _, fk)) in fields.iter().enumerate() {
+                    let ni = i + 1;
+                    enc_body.push_str(&format!("  let o{ni} = _mp_enc_{fk}(o{i}, v.{fname});\n"));
+                }
+                enc_body.push_str(&format!("  o{}\n", fields.len()));
+
+                format!(
+                    "fn _mp_dec_{key}(bs: Vec[u8], pos: usize) -> Result[({gty}, usize), String] {{\n{dec_body}}}\n\nfn _mp_enc_{key}(out: Vec[u8], v: {gty}) -> Vec[u8] {{\n{enc_body}}}\n"
+                )
+            }
+            MvpRpcType::NamedEnum { module, name } => {
+                let en = self
+                    .enum_decls
+                    .get(&(module.clone(), name.clone()))
+                    .cloned()
+                    .ok_or_else(|| anyhow::anyhow!("missing enum definition `{module}::{name}`"))?;
+                let mut dec_arms = String::new();
+                let mut enc_arms = String::new();
+                let mut tag_arms = String::new();
+                let mut helper_fns = Vec::new();
+                let mut var_payload_infos = Vec::new();
+
+                for (tag, var) in en.variants.iter().enumerate() {
+                    let mut pinfo = Vec::with_capacity(var.payloads.len());
+                    for pf in &var.payloads {
+                        let pty = self.resolve_nested_ty(module, &pf.ty);
+                        let pk = self.ensure_codec(&pty)?;
+                        pinfo.push((pf.name.clone(), pf.ty.display_raw(), pk));
+                    }
+                    if pinfo.is_empty() {
+                        helper_fns.push(format!(
+                            "fn _mp_ctor_{name}_{tag}() -> {name} {{\n  {name}::{}\n}}",
+                            var.name
+                        ));
+                        tag_arms.push_str(&format!("    {name}::{} -> {tag},\n", var.name));
+                    } else {
+                        let params: Vec<String> = pinfo
+                            .iter()
+                            .enumerate()
+                            .map(|(i, (_, raw_ty, _))| format!("f{i}: {raw_ty}"))
+                            .collect();
+                        let ctor_args: Vec<String> = pinfo
+                            .iter()
+                            .enumerate()
+                            .map(|(i, (opt_n, _, _))| match opt_n {
+                                Some(n) => format!("{n}: f{i}"),
+                                None => format!("f{i}"),
+                            })
+                            .collect();
+                        helper_fns.push(format!(
+                            "fn _mp_ctor_{name}_{tag}({}) -> {name} {{\n  {name}::{}({})\n}}",
+                            params.join(", "),
+                            var.name,
+                            ctor_args.join(", ")
+                        ));
+                        let wild: Vec<&str> = (0..pinfo.len()).map(|_| "_").collect();
+                        tag_arms.push_str(&format!(
+                            "    {name}::{}({}) -> {tag},\n",
+                            var.name,
+                            wild.join(", ")
+                        ));
+                        let ret_tys: Vec<String> =
+                            pinfo.iter().map(|(_, raw_ty, _)| raw_ty.clone()).collect();
+                        let names: Vec<String> = (0..pinfo.len()).map(|i| format!("f{i}")).collect();
+                        let tup_ret = if ret_tys.len() == 1 {
+                            ret_tys[0].clone()
+                        } else {
+                            format!("({})", ret_tys.join(", "))
+                        };
+                        let tup_val = if names.len() == 1 {
+                            names[0].clone()
+                        } else {
+                            format!("({})", names.join(", "))
+                        };
+                        let catch_all = if en.variants.len() > 1 {
+                            "\n    _ -> None,"
+                        } else {
+                            ""
+                        };
+                        helper_fns.push(format!(
+                            "fn _mp_get_{name}_{tag}(v: {name}) -> Option[{tup_ret}] {{\n  match v {{\n    {name}::{}({}) -> Some({tup_val}),{catch_all}\n  }}\n}}",
+                            var.name,
+                            names.join(", ")
+                        ));
+                    }
+                    var_payload_infos.push((tag, var.name.clone(), pinfo));
+                }
+                helper_fns.push(format!(
+                    "fn _mp_tag_{name}(v: {name}) -> i64 {{\n  match v {{\n{tag_arms}  }}\n}}"
+                ));
+                self.mod_helpers
+                    .entry(module.clone())
+                    .or_default()
+                    .extend(helper_fns);
+
+                for (tag, _vname, pinfo) in var_payload_infos {
+                    let expected_len = 1 + pinfo.len();
+                    if pinfo.is_empty() {
+                        dec_arms.push_str(&format!(
+                            "        {tag} -> if count != 1usize {{ Err(\"invalid variant arity\") }} else {{ Ok(({module}::_mp_ctor_{name}_{tag}(), p1)) }},\n"
+                        ));
+                        enc_arms.push_str(&format!(
+                            "    {tag} -> _mp_enc_i64(_mp_push_array_len(out, 1usize), {tag}),\n"
+                        ));
+                    } else {
+                        dec_arms.push_str(&format!(
+                            "        {tag} -> if count != {expected_len}usize {{\n          Err(\"invalid variant arity\")\n        }} else {{\n"
+                        ));
+                        let mut indent = "          ".to_string();
+                        let mut names = Vec::with_capacity(pinfo.len());
+                        for (i, (_, _, pk)) in pinfo.iter().enumerate() {
+                            let prev_p = i + 1;
+                            let next_p = i + 2;
+                            dec_arms.push_str(&format!(
+                                "{indent}match _mp_dec_{pk}(bs, p{prev_p}) {{\n"
+                            ));
+                            dec_arms.push_str(&format!("{indent}  Err(e) -> Err(e),\n"));
+                            dec_arms.push_str(&format!("{indent}  Ok((f{i}, p{next_p})) -> {{\n"));
+                            indent.push_str("    ");
+                            names.push(format!("f{i}"));
+                        }
+                        dec_arms.push_str(&format!(
+                            "{indent}Ok(({module}::_mp_ctor_{name}_{tag}({}), p{}))\n",
+                            names.join(", "),
+                            pinfo.len() + 1
+                        ));
+                        for _ in 0..pinfo.len() {
+                            indent.truncate(indent.len() - 4);
+                            dec_arms.push_str(&format!("{indent}  }},\n{indent}}}\n"));
+                        }
+                        dec_arms.push_str("        },\n");
+
+                        let pat = if names.len() == 1 {
+                            names[0].clone()
+                        } else {
+                            format!("({})", names.join(", "))
+                        };
+                        enc_arms.push_str(&format!(
+                            "    {tag} -> match {module}::_mp_get_{name}_{tag}(v) {{\n      Some({pat}) -> {{\n        let o0 = _mp_enc_i64(_mp_push_array_len(out, {expected_len}usize), {tag});\n"
+                        ));
+                        for (i, (_, _, pk)) in pinfo.iter().enumerate() {
+                            let ni = i + 1;
+                            enc_arms.push_str(&format!(
+                                "        let o{ni} = _mp_enc_{pk}(o{i}, f{i});\n"
+                            ));
+                        }
+                        enc_arms.push_str(&format!(
+                            "        o{}\n      }},\n      None -> out,\n    }},\n",
+                            pinfo.len()
+                        ));
+                    }
+                }
+                format!(
+                    r#"fn _mp_dec_{key}(bs: Vec[u8], pos: usize) -> Result[({gty}, usize), String] {{
+  match _mp_read_array_len(bs, pos) {{
+    Err(e) -> Err(e),
+    Ok((count, p0)) -> if count < 1usize {{
+      Err("empty enum variant array")
+    }} else {{
+      match _mp_dec_i64(bs, p0) {{
+        Err(e) -> Err(e),
+        Ok((tag, p1)) -> match tag {{
+{dec_arms}          _ -> Err("unknown enum variant tag"),
+        }},
+      }}
+    }},
+  }}
+}}
+
+fn _mp_enc_{key}(out: Vec[u8], v: {gty}) -> Vec[u8] {{
+  match {module}::_mp_tag_{name}(v) {{
+{enc_arms}    _ -> out,
+  }}
+}}
+"#
+                )
+            }
+            _ => unreachable!(),
+        };
+
+        self.emitted.insert(key.clone(), code);
+        Ok(key)
+    }
+}
+
 /// Generates deterministic pure-Gobln `<dist_dir>/__rpc_dispatch.gob` source for `exports`.
 fn generate_rpc_dispatch_source(exports: &[RpcExport]) -> Result<String> {
     let mut mod_sources: BTreeMap<String, String> = BTreeMap::new();
@@ -380,6 +969,82 @@ fn generate_rpc_dispatch_source(exports: &[RpcExport]) -> Result<String> {
                 .with_context(|| format!("failed to read server module `{}`", exp.file.display()))?;
             mod_sources.insert(exp.module.clone(), raw);
         }
+    }
+
+    let mut codec_gen = CodecGen::new(&mod_sources)?;
+    let mut dispatch_arms = String::new();
+    for exp in exports {
+        let route = format!("{}/{}", exp.module, exp.func);
+        let unsupported = exp
+            .param_types
+            .iter()
+            .chain(std::iter::once(&exp.ret_type))
+            .find_map(MvpRpcType::find_unsupported);
+        if let Some(bad_ty) = unsupported {
+            dispatch_arms.push_str(&format!(
+                "    \"{route}\" -> Err(\"RPC `{route}` uses unsupported type `{bad_ty}`\"),\n"
+            ));
+            continue;
+        }
+        let mut pkeys = Vec::with_capacity(exp.param_types.len());
+        for pty in &exp.param_types {
+            pkeys.push(codec_gen.ensure_codec(pty)?);
+        }
+        let ret_key = codec_gen.ensure_codec(&exp.ret_type)?;
+        let ret_is_result = matches!(exp.ret_type, MvpRpcType::Result(_, _));
+
+        dispatch_arms.push_str(&format!("    \"{route}\" -> {{\n"));
+        dispatch_arms.push_str(&format!(
+            "      match _mp_expect_array_len(body, args_start, {}usize) {{\n",
+            exp.param_types.len()
+        ));
+        dispatch_arms.push_str("        Err(e) -> Err(e),\n");
+        dispatch_arms.push_str("        Ok(p0) -> {\n");
+        let mut arg_names = Vec::with_capacity(exp.param_types.len());
+        let mut indent = "          ".to_string();
+        for (idx, pkey) in pkeys.iter().enumerate() {
+            let next_p = idx + 1;
+            let arg_name = format!("arg{idx}");
+            dispatch_arms.push_str(&format!("{indent}match _mp_dec_{pkey}(body, p{idx}) {{\n"));
+            dispatch_arms.push_str(&format!("{indent}  Err(e) -> Err(e),\n"));
+            dispatch_arms.push_str(&format!("{indent}  Ok(({arg_name}, p{next_p})) -> {{\n"));
+            indent.push_str("    ");
+            arg_names.push(arg_name);
+        }
+        dispatch_arms.push_str(&format!(
+            "{indent}if p{} != len(body) {{\n{indent}  Err(\"trailing bytes in RPC payload\")\n{indent}}} else {{\n",
+            exp.param_types.len()
+        ));
+        dispatch_arms.push_str(&format!(
+            "{indent}  let res = {}::{}({});\n",
+            exp.module,
+            exp.func,
+            arg_names.join(", ")
+        ));
+        if ret_is_result {
+            // Return Result[T, E] envelope directly (`[0, v]` / `[1, e]`) without double-wrapping.
+            dispatch_arms.push_str(&format!(
+                "{indent}  let empty_hdr: Vec[u8] = vec::new[u8]();\n"
+            ));
+            dispatch_arms.push_str(&format!(
+                "{indent}  Ok(_mp_enc_{ret_key}(empty_hdr, res))\n"
+            ));
+        } else {
+            dispatch_arms.push_str(&format!(
+                "{indent}  let header: Vec[u8] = [0x92u8, 0x00u8];\n"
+            ));
+            dispatch_arms.push_str(&format!(
+                "{indent}  Ok(_mp_enc_{ret_key}(header, res))\n"
+            ));
+        }
+        dispatch_arms.push_str(&format!("{indent}}}\n"));
+        for _ in 0..exp.param_types.len() {
+            indent.truncate(indent.len() - 4);
+            dispatch_arms.push_str(&format!("{indent}  }},\n{indent}}}\n"));
+        }
+        dispatch_arms.push_str("        },\n");
+        dispatch_arms.push_str("      }\n");
+        dispatch_arms.push_str("    },\n");
     }
 
     let mut out = String::new();
@@ -401,87 +1066,28 @@ fn generate_rpc_dispatch_source(exports: &[RpcExport]) -> Result<String> {
                 out.push('\n');
             }
         }
+        if let Some(helpers) = codec_gen.mod_helpers.get(mod_name) {
+            out.push('\n');
+            for h in helpers {
+                for line in h.lines() {
+                    out.push_str("  ");
+                    out.push_str(line);
+                    out.push('\n');
+                }
+                out.push('\n');
+            }
+        }
         out.push_str("}\n\n");
     }
 
     out.push_str(MSGPACK_GOB_HELPERS);
+    for code in codec_gen.emitted.values() {
+        out.push('\n');
+        out.push_str(code);
+    }
     out.push_str("\nfn _dispatch(route: String, body: Vec[u8], args_start: usize) -> Result[Vec[u8], String] with(Io, Sys) {\n");
     out.push_str("  match route {\n");
-    for exp in exports {
-        let route = format!("{}/{}", exp.module, exp.func);
-        let unsupported = exp
-            .param_types
-            .iter()
-            .chain(std::iter::once(&exp.ret_type))
-            .find_map(|t| match t {
-                MvpRpcType::Unsupported(s) => Some(s.as_str()),
-                _ => None,
-            });
-        if let Some(bad_ty) = unsupported {
-            out.push_str(&format!(
-                "    \"{route}\" -> Err(\"unsupported RPC type `{bad_ty}` in MVP dispatcher\"),\n"
-            ));
-            continue;
-        }
-        out.push_str(&format!("    \"{route}\" -> {{\n"));
-        out.push_str(&format!(
-            "      match _mp_expect_array_len(body, args_start, {}usize) {{\n",
-            exp.param_types.len()
-        ));
-        out.push_str("        Err(e) -> Err(e),\n");
-        out.push_str("        Ok(p0) -> {\n");
-        let mut arg_names = Vec::with_capacity(exp.param_types.len());
-        let mut indent = "          ".to_string();
-        for (idx, pty) in exp.param_types.iter().enumerate() {
-            let next_p = idx + 1;
-            let arg_name = format!("arg{idx}");
-            let dec_call = match pty {
-                MvpRpcType::Unit => "_mp_dec_unit",
-                MvpRpcType::Bool => "_mp_dec_bool",
-                MvpRpcType::I64 => "_mp_dec_i64",
-                MvpRpcType::F64 => "_mp_dec_f64",
-                MvpRpcType::String => "_mp_dec_string",
-                MvpRpcType::Bytes => "_mp_dec_bytes",
-                MvpRpcType::Unsupported(_) => unreachable!(),
-            };
-            out.push_str(&format!(
-                "{indent}match {dec_call}(body, p{idx}) {{\n"
-            ));
-            out.push_str(&format!("{indent}  Err(e) -> Err(e),\n"));
-            out.push_str(&format!("{indent}  Ok(({arg_name}, p{next_p})) -> {{\n"));
-            indent.push_str("    ");
-            arg_names.push(arg_name);
-        }
-        out.push_str(&format!(
-            "{indent}if p{} != len(body) {{\n{indent}  Err(\"trailing bytes in RPC payload\")\n{indent}}} else {{\n",
-            exp.param_types.len()
-        ));
-        out.push_str(&format!(
-            "{indent}  let res = {}::{}({});\n",
-            exp.module,
-            exp.func,
-            arg_names.join(", ")
-        ));
-        out.push_str(&format!("{indent}  let header: Vec[u8] = [0x92u8, 0x00u8];\n"));
-        let enc_call = match exp.ret_type {
-            MvpRpcType::Unit => "_mp_enc_unit",
-            MvpRpcType::Bool => "_mp_enc_bool",
-            MvpRpcType::I64 => "_mp_enc_i64",
-            MvpRpcType::F64 => "_mp_enc_f64",
-            MvpRpcType::String => "_mp_enc_string",
-            MvpRpcType::Bytes => "_mp_enc_bytes",
-            MvpRpcType::Unsupported(_) => unreachable!(),
-        };
-        out.push_str(&format!("{indent}  Ok({enc_call}(header, res))\n"));
-        out.push_str(&format!("{indent}}}\n"));
-        for _ in 0..exp.param_types.len() {
-            indent.truncate(indent.len() - 4);
-            out.push_str(&format!("{indent}  }},\n{indent}}}\n"));
-        }
-        out.push_str("        },\n");
-        out.push_str("      }\n");
-        out.push_str("    },\n");
-    }
+    out.push_str(&dispatch_arms);
     out.push_str("    _ -> Err(\"unknown RPC route\"),\n");
     out.push_str("  }\n");
     out.push_str("}\n\n");
@@ -644,12 +1250,12 @@ fn _mp_push_be_u64(out: Vec[u8], v: u64) -> Vec[u8] {
     .push((v & 0xffu64) as u8)
 }
 
-fn _mp_expect_array_len(bs: Vec[u8], pos: usize, expected: usize) -> Result[usize, String] {
+fn _mp_read_array_len(bs: Vec[u8], pos: usize) -> Result[(usize, usize), String] {
   if pos >= len(bs) {
     return Err("unexpected EOF reading array header");
   }
   let tag = bs[pos];
-  let res = if tag >= 0x90u8 && tag <= 0x9fu8 {
+  if tag >= 0x90u8 && tag <= 0x9fu8 {
     Ok((widen[usize](tag & 0x0fu8), pos + 1usize))
   } else if tag == 0xdcu8 {
     match _mp_read_be_u16(bs, pos + 1usize) {
@@ -663,15 +1269,26 @@ fn _mp_expect_array_len(bs: Vec[u8], pos: usize, expected: usize) -> Result[usiz
     }
   } else {
     Err("expected MessagePack array")
-  };
-  match res {
+  }
+}
+
+fn _mp_push_array_len(out: Vec[u8], count: usize) -> Vec[u8] {
+  if count <= 15usize {
+    out.push((0x90u64 | widen[u64](count)) as u8)
+  } else if count <= 65535usize {
+    _mp_push_be_u16(out.push(0xdcu8), widen[u64](count))
+  } else {
+    _mp_push_be_u32(out.push(0xddu8), widen[u64](count))
+  }
+}
+
+fn _mp_expect_array_len(bs: Vec[u8], pos: usize, expected: usize) -> Result[usize, String] {
+  match _mp_read_array_len(bs, pos) {
     Err(e) -> Err(e),
-    Ok((count, next_pos)) -> {
-      if count != expected {
-        Err("RPC argument arity mismatch")
-      } else {
-        Ok(next_pos)
-      }
+    Ok((count, next_pos)) -> if count != expected {
+      Err("RPC argument arity mismatch")
+    } else {
+      Ok(next_pos)
     },
   }
 }
