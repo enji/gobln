@@ -7,6 +7,7 @@ use web::dom::{
   attr, button, class, div, footer, form, h1, header, id, input, label, li, main, p, render_html,
   section, span, text, ul,
 };
+use web::rpc;
 use web::tea::Cmd;
 
 type Todo = (id: i64, title: String, done: bool);
@@ -74,23 +75,7 @@ fn _read_todos(bs: Vec[u8], pos: usize) -> Result[(Vec[Todo], usize), String] {
 }
 
 fn _decode_rpc_todos(bytes: Vec[u8]) -> Result[Vec[Todo], String] {
-  if len(bytes) < 3usize || bytes[0] != 0x92u8 {
-    return Err("expected 2-element RPC response envelope");
-  }
-  read_i64(bytes, 1usize).and_then(|(tag, p1)| {
-    match tag {
-      0 -> _read_todos(bytes, p1).and_then(|(todos, p2)| {
-        if p2 != len(bytes) {
-          Err("trailing bytes in RPC todos response")
-        } else {
-          Ok(todos)
-        }
-      }),
-      1 -> Err("RPC returned error envelope"),
-      2 -> Err("RPC protocol error envelope"),
-      _ -> Err("unexpected RPC envelope tag"),
-    }
-  })
+  rpc::decode_response(bytes, |bs: Vec[u8], pos: usize| _read_todos(bs, pos))
 }
 
 fn parse_msg(s: String) -> Option[Msg] {
