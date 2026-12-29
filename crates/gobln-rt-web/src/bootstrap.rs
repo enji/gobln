@@ -57,6 +57,7 @@ async function boot() {
   const anchors = new Map();
   const lists = new Map();
   let exports = null;
+  let stateBytes = null;
 
   function indexComments(target) {
     anchors.clear();
@@ -64,80 +65,145 @@ async function boot() {
     indexAnchors(target, anchors, lists);
   }
 
+  function mountHtml(html) {
+    root.innerHTML = html;
+    indexComments(root);
+  }
+
+  function setSlotText(slot, text) {
+    const escaped = typeof CSS !== "undefined" && typeof CSS.escape === "function"
+      ? CSS.escape(slot)
+      : slot.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+    const el = root.querySelector(`[data-gob-slot="${escaped}"]`);
+    if (el) {
+      el.textContent = text;
+    }
+  }
+
+  function replaceAnchor(slot, branch, html) {
+    const entry = anchors.get(slot);
+    if (!entry || !entry.start || !entry.end) {
+      return;
+    }
+    if (entry.branch === branch) {
+      return;
+    }
+    const range = document.createRange();
+    range.setStartAfter(entry.start);
+    range.setEndBefore(entry.end);
+    range.deleteContents();
+    const template = document.createElement("template");
+    template.innerHTML = html;
+    const frag = template.content;
+    indexAnchors(frag, anchors, lists);
+    entry.end.parentNode.insertBefore(frag, entry.end);
+    entry.start.data = `when:${slot}:${branch}`;
+    entry.branch = branch;
+  }
+
+  function sendRpc(reqId, path, body) {
+    fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/msgpack" },
+      body,
+    })
+      .then(async (resp) => {
+        const buf = new Uint8Array(await resp.arrayBuffer());
+        const outPtr = buf.length > 0 ? exports.gob_alloc(buf.length, 1) : 0;
+        try {
+          if (buf.length > 0) {
+            new Uint8Array(exports.memory.buffer, outPtr, buf.length).set(buf);
+          }
+          exports.gob_on_rpc(reqId, resp.status, outPtr, buf.length);
+        } finally {
+          if (outPtr !== 0) {
+            exports.gob_free(outPtr, buf.length, 1);
+          }
+        }
+      })
+      .catch((err) => {
+        console.error(String(err));
+        exports.gob_on_rpc(reqId, 0, 0, 0);
+      });
+  }
+
+  function logError(message) {
+    console.error(message);
+  }
+
+  function dispatchCmd(cmd) {
+    if (!Array.isArray(cmd) || cmd.length === 0) {
+      logError(`Invalid TEA command: ${String(cmd)}`);
+      return;
+    }
+    switch (cmd[0]) {
+      case 0:
+        mountHtml(cmd[1]);
+        break;
+      case 1:
+        setSlotText(cmd[1], cmd[2]);
+        break;
+      case 2:
+        replaceAnchor(cmd[1], cmd[2], cmd[3]);
+        break;
+      case 3: {
+        const body = cmd[3] instanceof Uint8Array ? cmd[3] : new Uint8Array(cmd[3]);
+        sendRpc(cmd[1], cmd[2], body);
+        break;
+      }
+      case 4:
+        logError(cmd[1]);
+        break;
+      default:
+        logError(`Unknown TEA command tag: ${String(cmd[0])}`);
+        break;
+    }
+  }
+
+  function applyResult(nextState, cmds) {
+    if (nextState !== null && nextState !== undefined) {
+      stateBytes = nextState instanceof Uint8Array ? nextState : new Uint8Array(nextState);
+    }
+    if (Array.isArray(cmds)) {
+      for (const cmd of cmds) {
+        dispatchCmd(cmd);
+      }
+    }
+  }
+
+  function runTeaResult(result) {
+    if (Array.isArray(result) && result.length >= 2) {
+      applyResult(result[0], result[1]);
+    }
+  }
+
   const imports = {
     env: {
       dom_mount(ptr, len) {
-        const html = readUtf8(exports.memory, ptr, len);
-        root.innerHTML = html;
-        indexComments(root);
+        mountHtml(readUtf8(exports.memory, ptr, len));
       },
 
       dom_set_text(slotPtr, slotLen, textPtr, textLen) {
         const slot = readUtf8(exports.memory, slotPtr, slotLen);
         const text = readUtf8(exports.memory, textPtr, textLen);
-        const escaped = typeof CSS !== "undefined" && typeof CSS.escape === "function"
-          ? CSS.escape(slot)
-          : slot.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
-        const el = root.querySelector(`[data-gob-slot="${escaped}"]`);
-        if (el) {
-          el.textContent = text;
-        }
+        setSlotText(slot, text);
       },
 
       rpc_call(reqId, pathPtr, pathLen, bodyPtr, bodyLen) {
         const path = readUtf8(exports.memory, pathPtr, pathLen);
         const body = new Uint8Array(exports.memory.buffer, bodyPtr, bodyLen).slice();
-        fetch(path, {
-          method: "POST",
-          headers: { "Content-Type": "application/msgpack" },
-          body,
-        })
-          .then(async (resp) => {
-            const buf = new Uint8Array(await resp.arrayBuffer());
-            const outPtr = buf.length > 0 ? exports.gob_alloc(buf.length, 1) : 0;
-            try {
-              if (buf.length > 0) {
-                new Uint8Array(exports.memory.buffer, outPtr, buf.length).set(buf);
-              }
-              exports.gob_on_rpc(reqId, resp.status, outPtr, buf.length);
-            } finally {
-              if (outPtr !== 0) {
-                exports.gob_free(outPtr, buf.length, 1);
-              }
-            }
-          })
-          .catch((err) => {
-            console.error(String(err));
-            exports.gob_on_rpc(reqId, 0, 0, 0);
-          });
+        sendRpc(reqId, path, body);
       },
 
       dom_replace_anchor(slotPtr, slotLen, branchPtr, branchLen, htmlPtr, htmlLen) {
         const slot = readUtf8(exports.memory, slotPtr, slotLen);
         const branch = readUtf8(exports.memory, branchPtr, branchLen);
-        const entry = anchors.get(slot);
-        if (!entry || !entry.start || !entry.end) {
-          return;
-        }
-        if (entry.branch === branch) {
-          return;
-        }
         const html = readUtf8(exports.memory, htmlPtr, htmlLen);
-        const range = document.createRange();
-        range.setStartAfter(entry.start);
-        range.setEndBefore(entry.end);
-        range.deleteContents();
-        const template = document.createElement("template");
-        template.innerHTML = html;
-        const frag = template.content;
-        indexAnchors(frag, anchors, lists);
-        entry.end.parentNode.insertBefore(frag, entry.end);
-        entry.start.data = `when:${slot}:${branch}`;
-        entry.branch = branch;
+        replaceAnchor(slot, branch, html);
       },
 
       console_error(ptr, len) {
-        console.error(readUtf8(exports.memory, ptr, len));
+        logError(readUtf8(exports.memory, ptr, len));
       },
     },
   };
@@ -241,6 +307,10 @@ mod tests {
     #[test]
     fn app_js_contains_required_abi_hooks() {
         for hook in [
+            "stateBytes",
+            "applyResult",
+            "dispatchCmd",
+            "runTeaResult",
             "dom_mount",
             "dom_set_text",
             "data-gob-slot",
