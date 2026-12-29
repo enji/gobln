@@ -1,4 +1,4 @@
-//! Full-stack TodoMVC reactor client sending mutations over `/_rpc/todos/*` (MessagePack).
+//! Full-stack TodoMVC client (reactor entrypoints & Model codec auto-generated).
 
 use encoding::msgpack::{
   push_array_len, push_bool, push_i64, push_str, read_array_len, read_bool, read_i64, read_str,
@@ -7,7 +7,7 @@ use web::dom::{
   attr, button, class, div, footer, form, h1, header, id, input, label, li, main, p, render_html,
   section, span, text, ul,
 };
-use web::tea::{Cmd, encode_tea_result};
+use web::tea::Cmd;
 
 type Todo = (id: i64, title: String, done: bool);
 
@@ -34,22 +34,6 @@ fn _empty_model() -> Model {
   Model(todos: empty, next_id: 1, filter: Filter::All, draft: "", loading: false)
 }
 
-fn _filter_to_i64(f: Filter) -> i64 {
-  match f {
-    Filter::All -> 0,
-    Filter::Active -> 1,
-    Filter::Completed -> 2,
-  }
-}
-
-fn _filter_from_i64(n: i64) -> Filter {
-  match n {
-    1 -> Filter::Active,
-    2 -> Filter::Completed,
-    _ -> Filter::All,
-  }
-}
-
 fn _push_todo(out: Vec[u8], todo: Todo) -> Vec[u8] {
   push_bool(push_str(push_i64(out.push(0x93u8), todo.id), todo.title), todo.done)
 }
@@ -57,16 +41,6 @@ fn _push_todo(out: Vec[u8], todo: Todo) -> Vec[u8] {
 fn _push_todos(out: Vec[u8], todos: Vec[Todo]) -> Vec[u8] {
   let hdr = push_array_len(out, len(todos));
   todos.fold(hdr, |acc, t| _push_todo(acc, t))
-}
-
-fn _encode_model(m: Model) -> Vec[u8] {
-  push_bool(
-    push_str(
-      push_i64(push_i64(_push_todos([0x95u8], m.todos), m.next_id), _filter_to_i64(m.filter)),
-      m.draft,
-    ),
-    m.loading,
-  )
 }
 
 fn _read_todo(bs: Vec[u8], pos: usize) -> Result[(Todo, usize), String] {
@@ -120,36 +94,6 @@ fn _read_todos(bs: Vec[u8], pos: usize) -> Result[(Vec[Todo], usize), String] {
   }
 }
 
-fn _decode_model(state: Vec[u8]) -> Model {
-  let fallback = _empty_model();
-  if len(state) < 6usize || state[0] != 0x95u8 {
-    fallback
-  } else {
-    match _read_todos(state, 1usize) {
-      Err(_) -> fallback,
-      Ok((todos, p1)) -> match read_i64(state, p1) {
-        Err(_) -> fallback,
-        Ok((next_id, p2)) -> match read_i64(state, p2) {
-          Err(_) -> fallback,
-          Ok((fcode, p3)) -> match read_str(state, p3) {
-            Err(_) -> fallback,
-            Ok((draft, p4)) -> match read_bool(state, p4) {
-              Err(_) -> fallback,
-              Ok((loading, _)) -> Model(
-                todos: todos,
-                next_id: next_id,
-                filter: _filter_from_i64(fcode),
-                draft: draft,
-                loading: loading,
-              ),
-            },
-          },
-        },
-      },
-    }
-  }
-}
-
 fn _decode_rpc_todos(bytes: Vec[u8]) -> Result[Vec[Todo], String] {
   if len(bytes) < 3usize || bytes[0] != 0x92u8 {
     Err("expected 2-element RPC response envelope")
@@ -175,15 +119,7 @@ fn _decode_rpc_todos(bytes: Vec[u8]) -> Result[Vec[Todo], String] {
   }
 }
 
-fn _bytes_to_str(bs: Vec[u8]) -> String {
-  match std::string::from_bytes(bs) {
-    Ok(s) -> s,
-    Err(_) -> "",
-  }
-}
-
-fn _parse_msg(ev: Vec[u8]) -> Option[Msg] {
-  let s = _bytes_to_str(ev);
+fn parse_msg(s: String) -> Option[Msg] {
   if s == "refresh" {
     Some(Msg::Refresh)
   } else if s == "add" {
@@ -437,27 +373,4 @@ fn on_rpc(req_id: i64, status: i64, body: Vec[u8], model: Model) -> (Model, Vec[
       },
     }
   }
-}
-
-fn gob_mount() -> Vec[u8] {
-  let (next_model, cmds) = init();
-  encode_tea_result(_encode_model(next_model), cmds)
-}
-
-fn gob_dispatch(state: Vec[u8], ev: Vec[u8]) -> Vec[u8] {
-  let model = _decode_model(state);
-  let (next_model, cmds) = match _parse_msg(ev) {
-    Some(msg) -> update(msg, model),
-    None -> {
-      let empty_cmds: Vec[Cmd] = vec::new[Cmd]();
-      (model, empty_cmds)
-    },
-  };
-  encode_tea_result(_encode_model(next_model), cmds)
-}
-
-fn gob_on_rpc(req_id: i32, status: i32, state: Vec[u8], body: Vec[u8]) -> Vec[u8] {
-  let model = _decode_model(state);
-  let (next_model, cmds) = on_rpc(widen[i64](req_id), widen[i64](status), body, model);
-  encode_tea_result(_encode_model(next_model), cmds)
 }
