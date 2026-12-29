@@ -157,17 +157,10 @@ A function signature has up to four clauses after `fn <name>`: type parameters `
 
 ### 4.1 Empty `Vec` Initialization
 
-Default to the empty literal `[]` instead of `vec::new[T]()`.
+Both `vec::new()` and `[]` are idiomatic and lower to the same empty-`Vec` operation:
 
-- Annotate the `let` binding when the element type cannot be inferred:
-  ```gob
-  let init: Vec[i64] = [];
-  ```
-- Omit the annotation when inferred from context (return value, function argument, `fold` accumulator):
-  ```gob
-  let collected = xs.fold([], |acc, x| acc.push(x));
-  ```
-- Use `vec::new[T]()` only when an inline expression cannot infer `[]` without an awkward temporary `let`.
+- Use `vec::new()` / `vec::new[T]()` when creating an empty `Vec`, clarifying intent, or staying consistent with other module constructors (`map::new()`, `set::new()`).
+- Use `[]` / `[a, b]` when elements are present or when contextual type inference makes it concise (`let init: Vec[i64] = [];`, `xs.fold([], |acc, x| acc.push(x))`).
 
 ### 4.2 Function Calls vs. Dot-Call Chains
 

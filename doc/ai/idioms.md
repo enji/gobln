@@ -43,7 +43,7 @@ fn main() with(Io) {
 
 ## 2. Empty Vectors (`[]` and Typed `let` Bindings) + Fused Pipelines
 
-Use bare `[]` whenever `Vec[T]` is inferred from context (such as `foldb` accumulators, return values, or arguments), and prefer `let xs: Vec[T] = [];` when a `let` binding needs an explicit element type:
+Both `vec::new()` / `vec::new[T]()` and `[]` are idiomatic for empty vectors (they lower identically): use `vec::new()` to clarify intent or match constructors like `map::new()`, and `[]` when elements are present or contextual inference makes it concise:
 
 ```gobln
 use std::collections::deque::Deque;

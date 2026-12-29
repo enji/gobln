@@ -1,15 +1,19 @@
 //! FBIP-managed contiguous array `Vec[T]` and helpers.
 //!
 //! `Vec` and the lowercase `vec` module namespace are available in the Prelude
-//! without `use` (prefer `[]` for empty vectors; `len(v)` and `is_empty(v)` are
-//! also available as Prelude free functions).
+//! without `use` (`len(v)` and `is_empty(v)` are also available as Prelude free
+//! functions). Use `vec::new()` / `vec::new[T]()` or `[]` for empty vectors.
 
 use std::sort;
 
-/// Creates an empty `Vec[T]` (prefer `[]` literal syntax).
+/// Creates an empty `Vec[T]`.
 ///
 /// # Complexity
 /// `O(1)`; performs zero heap allocation until the first push.
+///
+/// # Notes
+/// Both `vec::new()` / `vec::new[T]()` and `[]` are idiomatic and lower to the
+/// same empty-`Vec` operation.
 builtin fn new[T]() -> Vec[T];
 
 /// Creates an empty `Vec[T]` with capacity reserved for at least `cap` elements.

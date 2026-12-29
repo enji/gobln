@@ -44,10 +44,9 @@ Concise reference for writing valid `.gob` code.
 - Sum types (`enum`) use tuple variants only (no `{ ... }` variants):
   - `enum Shape { Circle(f64), Rect(w: f64, h: f64), Empty }`
   - Match arms use `->` and must be exhaustive.
-- Bidirectional `[]` inference (canonical empty `Vec` syntax):
-  - Use bare `[]` whenever `Vec[T]` is inferred from context (return values, function arguments, record fields, and `fold` / `foldb` / `scan` / `scanb` accumulators).
-  - When a `let` binding requires an explicit element type, prefer `let xs: Vec[T] = [];` over `vec::new[T]()`.
-  - Explicit type arguments are allowed on calls when needed: `deque::new[usize]()`, `map::new[String, i64]()`, or `vec::new[T]()` only if an inline `[]` cannot be inferred without an awkward temporary binding.
+- `Vec` construction (`vec::new()` and `[]` are both idiomatic and lower identically):
+  - Use `vec::new()` / `vec::new[T]()` when creating an empty `Vec`, clarifying intent, or matching other module constructors (`map::new()`, `set::new()`, `deque::new[usize]()`).
+  - Use `[]` / `[a, b]` when elements are present or contextual inference makes it concise (return values, function arguments, record fields, `fold` / `foldb` / `scan` / `scanb` accumulators, or `let xs: Vec[T] = [];`).
 - Non-nested `Option[T]` automatically lifts `v: T` to `Some(v)` when `Option[T]` is expected.
 
 ## 3. Bindings, Comments, Imports, Functions, Lambdas & Pipelines

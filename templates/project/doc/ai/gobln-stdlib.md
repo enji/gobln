@@ -405,10 +405,10 @@ Keys are ordered by Gobln's built-in total order (including canonical float orde
 FBIP-managed contiguous array `Vec[T]` and helpers.
 
 `Vec` and the lowercase `vec` module namespace are available in the Prelude
-without `use` (prefer `[]` for empty vectors; `len(v)` and `is_empty(v)` are
-also available as Prelude free functions).
+without `use` (`len(v)` and `is_empty(v)` are also available as Prelude free
+functions). Use `vec::new()` / `vec::new[T]()` or `[]` for empty vectors.
 
-- `builtin fn new[T]() -> Vec[T]` — Creates an empty `Vec[T]` (prefer `[]` literal syntax).
+- `builtin fn new[T]() -> Vec[T]` — Creates an empty `Vec[T]`.
 - `builtin fn with_capacity[T](cap: usize) -> Vec[T]` — Creates an empty `Vec[T]` with capacity reserved for at least `cap` elements.
 - `builtin fn repeat[T](val: T, count: usize) -> Vec[T]` — Creates a `Vec[T]` containing `count` copies of `val`.
 - `builtin fn from_array[T, N](arr: Array[T, N]) -> Vec[T]` — Copies fixed-size `Array[T, N]` elements into a newly allocated `Vec[T]`.
