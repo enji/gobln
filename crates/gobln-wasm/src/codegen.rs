@@ -2729,6 +2729,30 @@ impl<'a> WasmEmitter<'a> {
         } else {
             None
         };
+        let reactor_export_types: Vec<u32> = if self.reactor {
+            self.ir
+                .exports
+                .iter()
+                .map(|(_, exp_fid)| {
+                    let ir_fn = &self.ir.functions[exp_fid.0 as usize];
+                    if ir_fn.ret_type == IrType::VecPtr {
+                        let params: Vec<ValType> = ir_fn
+                            .params
+                            .iter()
+                            .filter_map(|(_, ty, _)| ir_to_wasm_ty(*ty))
+                            .collect();
+                        let ty_idx = next_ty_idx;
+                        types.ty().function(params, [ValType::I64]);
+                        next_ty_idx += 1;
+                        ty_idx
+                    } else {
+                        USER_TYPE_BASE + exp_fid.0
+                    }
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         let mut extra_arities: Vec<usize> = Vec::new();
         for &(fid, _) in &self.thunk_funcs {
             let target = &self.ir.functions[fid.0 as usize];
@@ -2923,8 +2947,8 @@ impl<'a> WasmEmitter<'a> {
             funcs.function(rty + 3); // +4: gob_string_ptr
             funcs.function(rty + 3); // +5: gob_string_len
             funcs.function(rty + 4); // +6: gob_drop
-            for (_, exp_fid) in &self.ir.exports {
-                funcs.function(USER_TYPE_BASE + exp_fid.0);
+            for &ty_idx in &reactor_export_types {
+                funcs.function(ty_idx);
             }
             Some(base)
         } else {
@@ -10980,9 +11004,22 @@ impl<'a> WasmEmitter<'a> {
     /// Emits a thin Reactor export shim guaranteeing uniform borrowed-`String`-arg semantics:
     /// for every `StringPtr` param whose wrapper ownership is `Owned`, retains (`rc += 1` when
     /// `ptr != 0 && rc >= 0`) before calling the wrapper so the host always drops `arg` in `finally`.
+    /// When the exported function returns `VecPtr` (`Vec[u8]`), copies its payload into a fresh
+    /// contiguous byte buffer via `RT_ALLOC(len)`, decrements the returned vector RC, and returns
+    /// packed `i64` `((out_ptr as u64) << 32) | (len as u64)` (or `0` when null/empty).
     fn emit_reactor_export_shim(&self, wrapper_fid: FuncId) -> Function {
         let ir_fn = &self.ir.functions[wrapper_fid.0 as usize];
-        let mut f = Function::new([]);
+        let param_count = ir_fn
+            .params
+            .iter()
+            .filter(|(_, ty, _)| ir_to_wasm_ty(*ty).is_some())
+            .count() as u32;
+        let is_vec_ret = ir_fn.ret_type == IrType::VecPtr;
+        let mut f = if is_vec_ret {
+            Function::new([(6, ValType::I32)])
+        } else {
+            Function::new([])
+        };
         let mut param_idx = 0u32;
         for &(_, ty, own) in &ir_fn.params {
             if ir_to_wasm_ty(ty).is_none() {
@@ -11002,6 +11039,98 @@ impl<'a> WasmEmitter<'a> {
             arg_idx += 1;
         }
         f.instruction(&Instruction::Call(self.user_fn(wrapper_fid)));
+        if !is_vec_ret {
+            f.instruction(&Instruction::End);
+            return f;
+        }
+
+        // GobVec header layout (24B): [rc(+0), len(+4), cap(+8), elem_size(+12), data_ptr(+16)]
+        let vec_ptr = param_count;
+        let len = param_count + 1;
+        let data_ptr = param_count + 2;
+        let out_ptr = param_count + 3;
+        let elem_sz = param_count + 4;
+        let idx = param_count + 5;
+
+        f.instruction(&Instruction::LocalSet(vec_ptr));
+        f.instruction(&Instruction::LocalGet(vec_ptr));
+        f.instruction(&Instruction::I32Eqz);
+        f.instruction(&Instruction::If(BlockType::Result(ValType::I64)));
+        f.instruction(&Instruction::I64Const(0));
+        f.instruction(&Instruction::Else);
+
+        f.instruction(&Instruction::LocalGet(vec_ptr));
+        f.instruction(&Instruction::I32Load(ma(4, 2)));
+        f.instruction(&Instruction::LocalTee(len));
+        f.instruction(&Instruction::I32Eqz);
+        f.instruction(&Instruction::If(BlockType::Result(ValType::I64)));
+        f.instruction(&Instruction::LocalGet(vec_ptr));
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::Call(self.rt(RT_RC_DEC)));
+        f.instruction(&Instruction::I64Const(0));
+        f.instruction(&Instruction::Else);
+
+        f.instruction(&Instruction::LocalGet(vec_ptr));
+        f.instruction(&Instruction::I32Load(ma(16, 2)));
+        f.instruction(&Instruction::LocalSet(data_ptr));
+        f.instruction(&Instruction::LocalGet(vec_ptr));
+        f.instruction(&Instruction::I32Load(ma(12, 2)));
+        f.instruction(&Instruction::LocalSet(elem_sz));
+
+        f.instruction(&Instruction::LocalGet(len));
+        f.instruction(&Instruction::Call(self.rt(RT_ALLOC)));
+        f.instruction(&Instruction::LocalSet(out_ptr));
+
+        f.instruction(&Instruction::LocalGet(elem_sz));
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32Eq);
+        f.instruction(&Instruction::If(BlockType::Empty));
+        f.instruction(&Instruction::LocalGet(out_ptr));
+        f.instruction(&Instruction::LocalGet(data_ptr));
+        f.instruction(&Instruction::LocalGet(len));
+        f.instruction(&Instruction::Call(self.rt(RT_MEMCPY)));
+        f.instruction(&Instruction::Else);
+        f.instruction(&Instruction::I32Const(0));
+        f.instruction(&Instruction::LocalSet(idx));
+        f.instruction(&Instruction::Block(BlockType::Empty));
+        f.instruction(&Instruction::Loop(BlockType::Empty));
+        f.instruction(&Instruction::LocalGet(idx));
+        f.instruction(&Instruction::LocalGet(len));
+        f.instruction(&Instruction::I32GeU);
+        f.instruction(&Instruction::BrIf(1));
+        f.instruction(&Instruction::LocalGet(out_ptr));
+        f.instruction(&Instruction::LocalGet(idx));
+        f.instruction(&Instruction::I32Add);
+        f.instruction(&Instruction::LocalGet(data_ptr));
+        f.instruction(&Instruction::LocalGet(idx));
+        f.instruction(&Instruction::LocalGet(elem_sz));
+        f.instruction(&Instruction::I32Mul);
+        f.instruction(&Instruction::I32Add);
+        f.instruction(&Instruction::I32Load8U(ma(0, 0)));
+        f.instruction(&Instruction::I32Store8(ma(0, 0)));
+        f.instruction(&Instruction::LocalGet(idx));
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32Add);
+        f.instruction(&Instruction::LocalSet(idx));
+        f.instruction(&Instruction::Br(0));
+        f.instruction(&Instruction::End);
+        f.instruction(&Instruction::End);
+        f.instruction(&Instruction::End);
+
+        f.instruction(&Instruction::LocalGet(vec_ptr));
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::Call(self.rt(RT_RC_DEC)));
+
+        f.instruction(&Instruction::LocalGet(out_ptr));
+        f.instruction(&Instruction::I64ExtendI32U);
+        f.instruction(&Instruction::I64Const(32));
+        f.instruction(&Instruction::I64Shl);
+        f.instruction(&Instruction::LocalGet(len));
+        f.instruction(&Instruction::I64ExtendI32U);
+        f.instruction(&Instruction::I64Or);
+
+        f.instruction(&Instruction::End);
+        f.instruction(&Instruction::End);
         f.instruction(&Instruction::End);
         f
     }

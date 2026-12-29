@@ -268,4 +268,192 @@ mod tests {
             "fd_write import must be deduplicated when Console and traps coexist"
         );
     }
+
+    fn export_func_signature(wasm: &[u8], export_name: &str) -> (Vec<wasmparser::ValType>, Vec<wasmparser::ValType>) {
+        let mut types: Vec<wasmparser::FuncType> = Vec::new();
+        let mut import_func_count = 0u32;
+        let mut func_type_indices: Vec<u32> = Vec::new();
+        let mut target_func_idx: Option<u32> = None;
+
+        for payload in wasmparser::Parser::new(0).parse_all(wasm) {
+            match payload.expect("valid wasm payload") {
+                wasmparser::Payload::TypeSection(reader) => {
+                    for rg in reader {
+                        for ty in rg.expect("valid rec group").into_types() {
+                            if let wasmparser::CompositeInnerType::Func(ft) = ty.composite_type.inner {
+                                types.push(ft);
+                            }
+                        }
+                    }
+                }
+                wasmparser::Payload::ImportSection(reader) => {
+                    for imp in reader.into_imports() {
+                        if matches!(imp.expect("valid import").ty, wasmparser::TypeRef::Func(_)) {
+                            import_func_count += 1;
+                        }
+                    }
+                }
+                wasmparser::Payload::FunctionSection(reader) => {
+                    for idx in reader {
+                        func_type_indices.push(idx.expect("valid func type idx"));
+                    }
+                }
+                wasmparser::Payload::ExportSection(reader) => {
+                    for exp in reader {
+                        let exp = exp.expect("valid export");
+                        if exp.kind == wasmparser::ExternalKind::Func && exp.name == export_name {
+                            target_func_idx = Some(exp.index);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let func_idx = target_func_idx.unwrap_or_else(|| panic!("missing export `{export_name}`"));
+        let local_idx = (func_idx - import_func_count) as usize;
+        let ty_idx = func_type_indices[local_idx] as usize;
+        let ft = &types[ty_idx];
+        (ft.params().to_vec(), ft.results().to_vec())
+    }
+
+    #[test]
+    fn reactor_vec_export_wraps_to_packed_i64_and_preserves_scalar_exports() {
+        let ir = IrModule {
+            module_name: Some("reactor_vec.gob".to_string()),
+            source_locs: vec![],
+            structs: vec![],
+            enums: vec![],
+            inline_arrays: vec![],
+            dicts: vec![],
+            extern_fns: vec![],
+            strings: vec![],
+            functions: vec![
+                IrFunction {
+                    id: FuncId(0),
+                    name: "gob_mount".to_string(),
+                    params: vec![],
+                    ret_type: IrType::VecPtr,
+                    locals: vec![IrType::VecPtr, IrType::U8, IrType::I64],
+                    blocks: vec![BasicBlock {
+                        id: BlockId(0),
+                        insts: vec![
+                            IrInst::ConstI64 {
+                                dst: LocalId(2),
+                                val: 3,
+                            },
+                            IrInst::VecWithCapacity {
+                                dst: LocalId(0),
+                                elem_ty: IrType::U8,
+                                cap: LocalId(2),
+                            },
+                            IrInst::ConstU8 {
+                                dst: LocalId(1),
+                                val: 0x92,
+                            },
+                            IrInst::VecPush {
+                                dst: LocalId(0),
+                                vec: LocalId(0),
+                                val: LocalId(1),
+                                elem_ty: IrType::U8,
+                            },
+                            IrInst::ConstU8 {
+                                dst: LocalId(1),
+                                val: 0x00,
+                            },
+                            IrInst::VecPush {
+                                dst: LocalId(0),
+                                vec: LocalId(0),
+                                val: LocalId(1),
+                                elem_ty: IrType::U8,
+                            },
+                            IrInst::ConstU8 {
+                                dst: LocalId(1),
+                                val: 0x90,
+                            },
+                            IrInst::VecPush {
+                                dst: LocalId(0),
+                                vec: LocalId(0),
+                                val: LocalId(1),
+                                elem_ty: IrType::U8,
+                            },
+                        ],
+                        inst_locs: vec![],
+                        term: Terminator::Return {
+                            value: Some(LocalId(0)),
+                        },
+                    }],
+                    effects: gobln_ir::FnEffectFlags::empty(),
+                },
+                IrFunction {
+                    id: FuncId(1),
+                    name: "ping".to_string(),
+                    params: vec![(LocalId(0), IrType::I32, Ownership::Owned)],
+                    ret_type: IrType::I32,
+                    locals: vec![IrType::I32, IrType::I32, IrType::I32],
+                    blocks: vec![BasicBlock {
+                        id: BlockId(0),
+                        insts: vec![
+                            IrInst::ConstI32 {
+                                dst: LocalId(1),
+                                val: 1,
+                            },
+                            IrInst::BinOp {
+                                dst: LocalId(2),
+                                op: IrBinOp::Add,
+                                operand_ty: IrType::I32,
+                                lhs: LocalId(0),
+                                rhs: LocalId(1),
+                            },
+                        ],
+                        inst_locs: vec![],
+                        term: Terminator::Return {
+                            value: Some(LocalId(2)),
+                        },
+                    }],
+                    effects: gobln_ir::FnEffectFlags::empty(),
+                },
+            ],
+            entry_func: None,
+            exports: vec![
+                ("gob_mount".to_string(), FuncId(0)),
+                ("ping".to_string(), FuncId(1)),
+            ],
+            tests: vec![],
+            required_runtime_features: std::collections::BTreeSet::new(),
+        };
+
+        let wasm = emit_wasm_reactor(&ir);
+        assert!(wasm.starts_with(b"\0asm"), "invalid wasm header");
+        wasmparser::Validator::new()
+            .validate_all(&wasm)
+            .expect("reactor Wasm with Vec[u8] + scalar exports must validate");
+
+        let mut export_names = Vec::new();
+        for payload in wasmparser::Parser::new(0).parse_all(&wasm) {
+            if let wasmparser::Payload::ExportSection(reader) = payload.expect("valid wasm payload")
+            {
+                for exp in reader {
+                    export_names.push(exp.expect("valid export").name.to_string());
+                }
+            }
+        }
+        for required in ["gob_mount", "ping", "gob_alloc", "gob_free", "memory"] {
+            assert!(
+                export_names.iter().any(|n| n == required),
+                "missing export `{required}` in {export_names:?}"
+            );
+        }
+
+        // Vec[u8] export is wrapped to () -> i64.
+        assert_eq!(
+            export_func_signature(&wasm, "gob_mount"),
+            (vec![], vec![wasmparser::ValType::I64])
+        );
+        // Scalar export remains (i32) -> i32.
+        assert_eq!(
+            export_func_signature(&wasm, "ping"),
+            (vec![wasmparser::ValType::I32], vec![wasmparser::ValType::I32])
+        );
+    }
 }
