@@ -85,7 +85,6 @@ pub struct EffectAliasDecl {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ConstDecl {
     pub doc: Option<String>,
-    pub is_pub: bool,
     pub name: String,
     pub ty: TypeExpr,
     pub value: Expr,
@@ -164,7 +163,6 @@ impl EffectRef {
 #[derive(Debug, Clone, PartialEq)]
 pub struct FnDecl {
     pub doc: Option<String>,
-    pub is_pub: bool,
     pub name: String,
     pub type_params: Vec<GenericParam>,
     pub params: Vec<Param>,
@@ -188,7 +186,6 @@ pub struct Param {
 #[derive(Debug, Clone, PartialEq)]
 pub struct TypeDecl {
     pub doc: Option<String>,
-    pub is_pub: bool,
     pub name: String,
     pub type_params: Vec<GenericParam>,
     pub derives: Vec<String>,
@@ -208,7 +205,6 @@ pub struct FieldDecl {
 #[derive(Debug, Clone, PartialEq)]
 pub struct EnumDecl {
     pub doc: Option<String>,
-    pub is_pub: bool,
     pub name: String,
     pub type_params: Vec<GenericParam>,
     pub derives: Vec<String>,

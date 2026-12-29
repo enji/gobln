@@ -500,7 +500,6 @@ impl<'a> Lexer<'a> {
         }
 
         let kind = match text {
-            "pub" => TokenKind::Pub,
             "fn" => TokenKind::Fn,
             "let" => TokenKind::Let,
             "const" => TokenKind::Const,

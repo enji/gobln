@@ -154,7 +154,7 @@ When resolving an unqualified call `f(arg0, ...)` or desugared dot call `arg0.f(
    - Trigger ADL **only** when `arg0` has a concrete nominal type constructor:
      - Built-in and `std::collections::*` nominal types map to their defining stdlib module (`Vec[T]` -> `std::collections::vec` plus `Vec[String]` `join` -> `std::string`, `Slice[T]` -> `std::collections::slice`, `Map[K, V]` -> `std::collections::map`, `Set[T]` -> `std::collections::set`, `PriorityQueue[T]` -> `std::collections::priority_queue`, `BitSet` -> `std::collections::bitset`, `Arena[T]` -> `std::collections::arena`, `SortedMap[K, V]` -> `std::collections::sorted_map`, `Deque[T]` -> `std::collections::deque`, `Heap[T]` -> `std::collections::heap`, `Grid[T]` -> `std::collections::grid`, `NonEmpty[T]` -> `std::collections::nonempty`, `String` -> `std::string`, `BigInt` -> `std::bigint`, `Array[T, N]` -> `std::collections::array`, `Option[T]`/`Result[T, E]` -> `std::error`), matching only receiver operations whose first parameter is that type (never constructors such as `new`, `ones`, `repeat`, `with_capacity`, `from_i64`, `from_u64`, or `from_array`).
      - User-defined nominal `type` records and `enum` sum types map to their declaring module (e.g., `math::vec3` for `math::vec3::Vec3`), even when only the type was imported or received as a parameter.
-   - Search **only** that single defining module's `pub fn` items named `f` whose first parameter unifies with `arg0`. Private `fn` helpers in `arg0`'s defining module are never exposed via ADL outside that module.
+   - Search **only** that single defining module's `fn` items named `f` whose first parameter unifies with `arg0`. No visibility keyword (`pub`) exists; leading `_` marks internal helpers by convention only.
 3. **Strict Non-Triggers:**
    - Do **not** trigger ADL when `arg0` is an uninstantiated type variable or an untyped empty list literal `[]` (use module-qualified `vec::push([], 1)` or an explicit type annotation `let xs: Vec[T] = [];`).
    - Do **not** trigger ADL on an unconstrained generic type parameter `T` (e.g., `fn helper[T](x: T)`); generic operations on `T` remain restricted to closed built-in traits (`Eq`, `Ord`, `Hash`, `Show`, `Numeric`, `Parse`, `ParseRadix`, `AsPath`). (Concrete outer nominal containers like `xs: Vec[T]` still trigger ADL on `std::collections::vec` while enforcing any required closed trait bounds such as `T: Eq` for `dedup`.)
@@ -165,7 +165,7 @@ When resolving an unqualified call `f(arg0, ...)` or desugared dot call `arg0.f(
    - Unparenthesized `expr.mod::fn(args)` is rejected with `E0109_FORBIDDEN_CONSTRUCT` (hint: `expr.(mod::fn)(args)` or `mod::fn(expr, args)`).
    - If `expr` has a nominal `type` record with a function-typed field named `ident`, the record field takes precedence over dot-call sugar (reporting `E0208_INVALID_OPERATION` until indirect field closure calls are supported).
 5. **Diagnostics & Zero-Overhead Lowering:**
-   - Multiple matching candidates report `E0202_TYPE_MISMATCH` suggesting explicit module/type qualification (`mod::f(...)` / `Type::f(...)`). Missing or private targets report `E0203_UNDEFINED_SYMBOL` (or `E0202_TYPE_MISMATCH` with candidate signatures when `pub fn f` exists with a different first parameter).
+   - Multiple matching candidates report `E0202_TYPE_MISMATCH` suggesting explicit module/type qualification (`mod::f(...)` / `Type::f(...)`). Missing targets report `E0203_UNDEFINED_SYMBOL` (or `E0202_TYPE_MISMATCH` with candidate signatures when `fn f` exists with a different first parameter).
    - Resolved calls lower directly to the concrete `FnId` (`IrInst::Call`) or built-in fused/FBIP intrinsic with zero runtime overhead.
 
 ---
@@ -186,7 +186,7 @@ fn load_user(id: u64) -> User with(Database, Failed[DbError]) { ... }
 - Every effect required by a callee must be satisfied by the caller's `with(...)` clause or an enclosing `handle` (`E0210_UNHANDLED_EFFECT`).
 - Standard effects include `Console`, `Fs`, `Io` (`effect Io = Console + Fs;`, with Prelude / `std::io` `print`, `println`, `eprint`, `eprintln` delegating to `Console` with effect `with(Console)` so they work in both `with(Console)` and `with(Io)` contexts and are intercepted by `Console` handlers), `Shell`, `Sys`, `Net`, `Clock`, `Rand`, `Database`, `Html`, `Failed[E]`, `State[S]`, `Async`, `Diverge`, and `Ffi`.
 - **Effect composition (effect aliases):**
-  - Top-level aliases (optionally `pub`) such as `pub effect Io = Console + Fs;` or `effect AppIo = Fs + Clock;` compose multiple effects with `+`.
+  - Top-level aliases such as `effect Io = Console + Fs;` or `effect AppIo = Fs + Clock;` compose multiple effects with `+`.
   - The typechecker recursively flattens aliases into primitive effect sets, rejecting cycles and undefined effects, and checks subset inclusion (`E_callee` subset of `E_caller`). Aliases are erased before IR lowering so `with(Io)` and `with(Console, Fs)` interoperate seamlessly.
 - **Entry point (`main`) and exit codes:**
   - `main` takes no parameters and returns unit (`fn main()` or `fn main() with(...)`); returning a non-unit type from `main` is `E0202_TYPE_MISMATCH`.

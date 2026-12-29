@@ -485,14 +485,22 @@ fn option_b_no_injection_shadowing_local_boundary_and_effects() {
         "expected PascalCase type path error for bare std::math, got {bare_ty_errs:?}"
     );
 
-    // 2. Private stdlib item access fails with privacy diagnostic.
+    // 2. Leading `_` is a naming convention only (no `pub` visibility keyword), so qualified
+    //    `std::math::_add_mod_u64` resolves while unqualified `_add_mod_u64` still fails with E0203.
     let priv_src = "fn main() { let _ = std::math::_add_mod_u64(1u64, 2u64, 5u64); }";
     let priv_ast = parse_source("priv.gob", priv_src).expect("parse priv");
-    let priv_errs =
-        check_program("priv.gob", priv_src, &priv_ast).expect_err("private std item must fail");
+    check_program("priv.gob", priv_src, &priv_ast)
+        .expect("qualified `_`-prefixed std item must be accessible under convention-only visibility");
+
+    let unqual_src = "fn main() { let _ = _add_mod_u64(1u64, 2u64, 5u64); }";
+    let unqual_ast = parse_source("unqual.gob", unqual_src).expect("parse unqual");
+    let unqual_errs =
+        check_program("unqual.gob", unqual_src, &unqual_ast).expect_err("unqualified item must fail");
     assert!(
-        priv_errs.iter().any(|d| d.message.contains("private")),
-        "expected privacy error, got {priv_errs:?}"
+        unqual_errs
+            .iter()
+            .any(|d| d.error_code == E0203_UNDEFINED_SYMBOL),
+        "expected E0203 for unqualified item, got {unqual_errs:?}"
     );
 
     // 3. `std` shadowing rejected across bindings, params, fns, mods, and aliases.

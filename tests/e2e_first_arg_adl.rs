@@ -237,7 +237,7 @@ fn e2e_user_module_adl_visibility_and_generics_wasi_and_native() {
     fs::write(
         math_dir.join("vec3.gob"),
         r#"
-pub type Vec3 = (x: f64, y: f64, z: f64) derive(Eq, Show);
+type Vec3 = (x: f64, y: f64, z: f64) derive(Eq, Show);
 
 fn internal_mul(a: f64, b: f64) -> f64 {
   a * b
@@ -247,20 +247,20 @@ fn secret_sum(v: Vec3) -> f64 {
   v.x + v.y + v.z
 }
 
-pub fn scale(v: Vec3, s: f64) -> Vec3 {
+fn scale(v: Vec3, s: f64) -> Vec3 {
   Vec3(internal_mul(v.x, s), internal_mul(v.y, s), internal_mul(v.z, s))
 }
 
-pub fn add(a: Vec3, b: Vec3) -> Vec3 {
+fn add(a: Vec3, b: Vec3) -> Vec3 {
   Vec3(a.x + b.x, a.y + b.y, a.z + b.z)
 }
 
-pub fn norm_sq(v: Vec3) -> f64 {
+fn norm_sq(v: Vec3) -> f64 {
   let _ = secret_sum(v);
   internal_mul(v.x, v.x) + internal_mul(v.y, v.y) + internal_mul(v.z, v.z)
 }
 
-pub fn from_scalar(s: f64) -> Vec3 {
+fn from_scalar(s: f64) -> Vec3 {
   Vec3(s, s, s)
 }
 "#,
@@ -270,17 +270,17 @@ pub fn from_scalar(s: f64) -> Vec3 {
     fs::write(
         math_dir.join("vec2.gob"),
         r#"
-pub type Vec2 = (x: f64, y: f64) derive(Eq, Show);
+type Vec2 = (x: f64, y: f64) derive(Eq, Show);
 
-pub fn scale(v: Vec2, s: f64) -> Vec2 {
+fn scale(v: Vec2, s: f64) -> Vec2 {
   Vec2(v.x * s, v.y * s)
 }
 
-pub fn add(a: Vec2, b: Vec2) -> Vec2 {
+fn add(a: Vec2, b: Vec2) -> Vec2 {
   Vec2(a.x + b.x, a.y + b.y)
 }
 
-pub fn len(v: Vec2) -> f64 {
+fn len(v: Vec2) -> f64 {
   v.x * v.x + v.y * v.y
 }
 "#,
@@ -290,18 +290,18 @@ pub fn len(v: Vec2) -> f64 {
     fs::write(
         math_dir.join("wrap.gob"),
         r#"
-pub type Boxed[T] = (val: T);
+type Boxed[T] = (val: T);
 
-pub enum Light derive(Eq, Show) {
+enum Light derive(Eq, Show) {
   Red,
   Green,
 }
 
-pub fn unwrap_box[T](b: Boxed[T]) -> T {
+fn unwrap_box[T](b: Boxed[T]) -> T {
   b.val
 }
 
-pub fn toggle(l: Light) -> Light {
+fn toggle(l: Light) -> Light {
   match l {
     Light::Red -> Light::Green,
     Light::Green -> Light::Red,
@@ -384,45 +384,47 @@ fn main() with(Console) {
         "Vec3(x: 2.0, y: 5.0, z: 6.0)|Vec2(x: 7.0, y: 8.0)|9.0|25.0|3|42|Light::Green"
     );
 
-    // Private visibility enforcement: private `secret_sum` and `internal_mul` MUST NOT be exposed via ADL.
-    let private_adl_src = r#"
+    // With no `pub` keyword, all functions in `arg0`'s module are visible via ADL and `Type::fn`.
+    let adl_src = r#"
 use math::vec3::Vec3;
 fn main() {
   let _ = Vec3(1.0, 2.0, 3.0).secret_sum();
 }
 "#;
     let priv_path = dir.join("priv_test.gob");
-    fs::write(&priv_path, private_adl_src).expect("write priv_test.gob");
-    let ast_priv = parse_source(priv_path.to_str().unwrap(), private_adl_src).unwrap();
-    let errs_priv = check_program(priv_path.to_str().unwrap(), private_adl_src, &ast_priv)
-        .expect_err("private fn must not be callable via ADL");
-    assert!(
-        errs_priv
-            .iter()
-            .any(|e| e.error_code == E0203_UNDEFINED_SYMBOL && e.message.contains("private")),
-        "expected private visibility error, got: {errs_priv:?}"
-    );
+    fs::write(&priv_path, adl_src).expect("write priv_test.gob");
+    let ast_priv = parse_source(priv_path.to_str().unwrap(), adl_src).unwrap();
+    check_program(priv_path.to_str().unwrap(), adl_src, &ast_priv)
+        .expect("ADL fn must be callable without `pub`");
 
-    let private_type_qual_src = r#"
+    let type_qual_src = r#"
 use math::vec3::Vec3;
 fn main() {
   let _ = Vec3::secret_sum(Vec3(1.0, 2.0, 3.0));
 }
 "#;
     let priv_tq_path = dir.join("priv_tq.gob");
-    fs::write(&priv_tq_path, private_type_qual_src).expect("write priv_tq.gob");
-    let ast_ptq = parse_source(priv_tq_path.to_str().unwrap(), private_type_qual_src).unwrap();
-    let errs_ptq = check_program(
-        priv_tq_path.to_str().unwrap(),
-        private_type_qual_src,
-        &ast_ptq,
-    )
-    .expect_err("private fn must not be callable via Type.fn");
+    fs::write(&priv_tq_path, type_qual_src).expect("write priv_tq.gob");
+    let ast_ptq = parse_source(priv_tq_path.to_str().unwrap(), type_qual_src).unwrap();
+    check_program(priv_tq_path.to_str().unwrap(), type_qual_src, &ast_ptq)
+        .expect("Type::fn must be callable without `pub`");
+
+    let missing_adl_src = r#"
+use math::vec3::Vec3;
+fn main() {
+  let _ = Vec3(1.0, 2.0, 3.0).nonexistent_method();
+}
+"#;
+    let miss_path = dir.join("miss_adl.gob");
+    fs::write(&miss_path, missing_adl_src).expect("write miss_adl.gob");
+    let ast_miss = parse_source(miss_path.to_str().unwrap(), missing_adl_src).unwrap();
+    let errs_miss = check_program(miss_path.to_str().unwrap(), missing_adl_src, &ast_miss)
+        .expect_err("missing ADL fn must fail");
     assert!(
-        errs_ptq
+        errs_miss
             .iter()
             .any(|e| e.error_code == E0203_UNDEFINED_SYMBOL),
-        "expected E0203 for private Type.fn, got: {errs_ptq:?}"
+        "expected E0203 for missing ADL fn, got: {errs_miss:?}"
     );
 
     // Non-first argument must NOT trigger ADL (`add(1.0, Vec3(...))`, `from_scalar(1.0)`).
@@ -479,13 +481,13 @@ fn e2e_lexical_and_prelude_precedence_with_staged_adl_fallback() {
     fs::write(
         math_dir.join("vec3.gob"),
         r#"
-pub type Vec3 = (x: f64, y: f64, z: f64) derive(Eq, Show);
+type Vec3 = (x: f64, y: f64, z: f64) derive(Eq, Show);
 
-pub fn scale(v: Vec3, s: f64) -> Vec3 {
+fn scale(v: Vec3, s: f64) -> Vec3 {
   Vec3(v.x * s, v.y * s, v.z * s)
 }
 
-pub fn shift(v: Vec3, dx: f64) -> Vec3 {
+fn shift(v: Vec3, dx: f64) -> Vec3 {
   Vec3(v.x + dx, v.y, v.z)
 }
 "#,
@@ -648,13 +650,13 @@ fn f(xs: Vec[i64]) -> Vec[Vec[i64]] {
     fs::write(
         math_dir.join("ambig.gob"),
         r#"
-pub type Token = (id: i64) derive(Eq, Show);
+type Token = (id: i64) derive(Eq, Show);
 
-pub fn process(t: Token) -> i64 {
+fn process(t: Token) -> i64 {
   t.id
 }
 
-pub fn process[T](x: T) -> i64 {
+fn process[T](x: T) -> i64 {
   let _ = x;
   0
 }

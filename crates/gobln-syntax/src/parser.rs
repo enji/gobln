@@ -261,8 +261,7 @@ impl<'a> Parser<'a> {
                     || self.at_builtin_trait()
                     || matches!(
                         self.current().kind,
-                        TokenKind::Pub
-                            | TokenKind::Fn
+                        TokenKind::Fn
                             | TokenKind::Type
                             | TokenKind::Enum
                             | TokenKind::Effect
@@ -439,7 +438,6 @@ impl<'a> Parser<'a> {
                 self.current().kind,
                 TokenKind::Eof
                     | TokenKind::Use
-                    | TokenKind::Pub
                     | TokenKind::Fn
                     | TokenKind::Type
                     | TokenKind::Enum
@@ -455,6 +453,26 @@ impl<'a> Parser<'a> {
         }
     }
 
+    fn at_pub_modifier(&self) -> bool {
+        matches!(&self.current().kind, TokenKind::LowerIdent(s) if s == "pub")
+            && matches!(
+                self.peek_kind(1),
+                TokenKind::Fn
+                    | TokenKind::Type
+                    | TokenKind::Enum
+                    | TokenKind::Effect
+                    | TokenKind::Mod
+                    | TokenKind::Const
+                    | TokenKind::Let
+                    | TokenKind::Impl
+                    | TokenKind::Extern
+                    | TokenKind::Test
+                    | TokenKind::Trait
+            )
+            || (matches!(&self.current().kind, TokenKind::LowerIdent(s) if s == "pub")
+                && matches!(self.peek_kind(1), TokenKind::LowerIdent(s) if s == "builtin"))
+    }
+
     fn parse_item(&mut self, doc: Option<String>) -> Result<Item, ()> {
         if self.at_builtin_fn() {
             return self.parse_builtin_fn(doc).map(Item::BuiltinFn);
@@ -462,51 +480,32 @@ impl<'a> Parser<'a> {
         if self.at_builtin_trait() {
             return self.parse_builtin_trait(doc).map(Item::BuiltinTrait);
         }
-        if self.allow_builtin && self.current().kind == TokenKind::Pub {
+        if self.at_pub_modifier() {
             let span = self.current().span;
+            let expected = if self.allow_builtin {
+                "`fn`, `builtin fn`, `type`, `enum`, `effect`, or `const`"
+            } else {
+                "`fn`, `type`, `enum`, `effect`, or `const`"
+            };
             let diag = self
-        .error(
-          E0101_UNEXPECTED_TOKEN,
-          "`pub` is not allowed in `stdlib/*.gob`; top-level stdlib items are public unless prefixed with `_`",
-          span,
-        )
-        .with_expected("`fn`, `builtin fn`, `type`, `enum`, `effect`, or `const`")
-        .with_actual("`pub`");
+                .error(
+                    E0101_UNEXPECTED_TOKEN,
+                    "the `pub` visibility keyword has been removed; prefix private helpers with `_` instead",
+                    span,
+                )
+                .with_expected(expected)
+                .with_actual("`pub`")
+                .with_hint("Remove `pub`; module declarations are accessible via normal `use` rules, and leading `_` marks internal helpers by convention.");
             self.diagnostics.push(diag);
             self.advance();
             return Err(());
         }
-        let is_pub = self.eat(&TokenKind::Pub);
         match self.current().kind {
-            TokenKind::Fn => self.parse_fn_decl(doc, is_pub).map(Item::Fn),
-            TokenKind::Type => self.parse_type_decl(doc, is_pub).map(Item::Type),
-            TokenKind::Enum => self.parse_enum_decl(doc, is_pub).map(Item::Enum),
-            TokenKind::Mod if !is_pub => self.parse_mod_decl(doc).map(Item::Mod),
-            TokenKind::Mod => {
-                let sp = self.advance().span;
-                let diag = self
-          .error(
-            E0101_UNEXPECTED_TOKEN,
-            "`pub` is not allowed on `mod` declarations",
-            sp,
-          )
-          .with_hint("Write `mod name { ... }` without `pub`; items in inline modules are accessible via `name.*`.");
-                self.diagnostics.push(diag);
-                Err(())
-            }
-            TokenKind::Impl if !is_pub => self.parse_impl_decl(doc).map(Item::Impl),
-            TokenKind::Impl => {
-                let sp = self.advance().span;
-                let diag = self
-                    .error(
-                        E0101_UNEXPECTED_TOKEN,
-                        "`pub` is not allowed on `impl` blocks",
-                        sp,
-                    )
-                    .with_hint("Write `impl Trait for Type { ... }` without `pub`.");
-                self.diagnostics.push(diag);
-                Err(())
-            }
+            TokenKind::Fn => self.parse_fn_decl(doc).map(Item::Fn),
+            TokenKind::Type => self.parse_type_decl(doc).map(Item::Type),
+            TokenKind::Enum => self.parse_enum_decl(doc).map(Item::Enum),
+            TokenKind::Mod => self.parse_mod_decl(doc).map(Item::Mod),
+            TokenKind::Impl => self.parse_impl_decl(doc).map(Item::Impl),
             TokenKind::Trait => {
                 let sp = self.advance().span;
                 let diag = self
@@ -536,7 +535,7 @@ impl<'a> Parser<'a> {
                 Err(())
             }
             TokenKind::Effect => self.parse_effect_or_alias_decl(doc),
-            TokenKind::Const => self.parse_const_decl(doc, is_pub).map(Item::Const),
+            TokenKind::Const => self.parse_const_decl(doc).map(Item::Const),
             TokenKind::Let => {
                 let lspan = self.current().span;
                 let diag = self
@@ -549,11 +548,11 @@ impl<'a> Parser<'a> {
           .with_actual("`let`")
           .with_hint("Use `const NAME: Type = expr;` for module-level constants (pure expressions allowed, explicit type annotation required).");
                 self.diagnostics.push(diag);
-                self.parse_const_decl_with_kw(TokenKind::Let, doc, is_pub)
+                self.parse_const_decl_with_kw(TokenKind::Let, doc)
                     .map(Item::Const)
             }
-            TokenKind::Extern if !is_pub => self.parse_extern_block().map(Item::Extern),
-            TokenKind::Test if !is_pub => self.parse_test_decl().map(Item::Test),
+            TokenKind::Extern => self.parse_extern_block().map(Item::Extern),
+            TokenKind::Test => self.parse_test_decl().map(Item::Test),
             _ => {
                 let cur = self.current().clone();
                 let diag = self
@@ -574,15 +573,14 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn parse_const_decl(&mut self, doc: Option<String>, is_pub: bool) -> Result<ConstDecl, ()> {
-        self.parse_const_decl_with_kw(TokenKind::Const, doc, is_pub)
+    fn parse_const_decl(&mut self, doc: Option<String>) -> Result<ConstDecl, ()> {
+        self.parse_const_decl_with_kw(TokenKind::Const, doc)
     }
 
     fn parse_const_decl_with_kw(
         &mut self,
         kw: TokenKind,
         doc: Option<String>,
-        is_pub: bool,
     ) -> Result<ConstDecl, ()> {
         let start = self.expect(&kw)?.span;
         let cur = self.current().clone();
@@ -627,7 +625,6 @@ impl<'a> Parser<'a> {
         let end = self.expect(&TokenKind::Semi)?.span;
         Ok(ConstDecl {
             doc,
-            is_pub,
             name,
             ty,
             value,
@@ -961,11 +958,11 @@ impl<'a> Parser<'a> {
         })
     }
 
-    fn parse_fn_decl(&mut self, doc: Option<String>, is_pub: bool) -> Result<FnDecl, ()> {
+    fn parse_fn_decl(&mut self, doc: Option<String>) -> Result<FnDecl, ()> {
         let start = self.expect(&TokenKind::Fn)?.span;
         let (name, _) = self.expect_lower_ident()?;
         self.ast_path.push(format!("fn:{name}"));
-        let result = self.parse_fn_decl_body(doc, is_pub, name, start);
+        let result = self.parse_fn_decl_body(doc, name, start);
         self.ast_path.pop();
         result
     }
@@ -1032,7 +1029,6 @@ impl<'a> Parser<'a> {
     fn parse_fn_decl_body(
         &mut self,
         doc: Option<String>,
-        is_pub: bool,
         name: String,
         start: Span,
     ) -> Result<FnDecl, ()> {
@@ -1130,7 +1126,6 @@ impl<'a> Parser<'a> {
         let span = start.merge(body.span);
         Ok(FnDecl {
             doc,
-            is_pub,
             name,
             type_params,
             params,
@@ -1468,7 +1463,7 @@ impl<'a> Parser<'a> {
     }
 
     /// Parses `type Name[T] = (field: Type [= default], ...) derive(...);`
-    fn parse_type_decl(&mut self, doc: Option<String>, is_pub: bool) -> Result<TypeDecl, ()> {
+    fn parse_type_decl(&mut self, doc: Option<String>) -> Result<TypeDecl, ()> {
         let start = self.expect(&TokenKind::Type)?.span;
         let (name, _) = self.expect_upper_ident()?;
         self.ast_path.push(format!("type:{name}"));
@@ -1516,7 +1511,6 @@ impl<'a> Parser<'a> {
             let end = self.expect(&TokenKind::Semi)?.span;
             Ok(TypeDecl {
                 doc,
-                is_pub,
                 name,
                 type_params,
                 derives,
@@ -1562,12 +1556,12 @@ impl<'a> Parser<'a> {
             if self.at(&TokenKind::RBrace) || self.at(&TokenKind::Eof) {
                 break;
             }
-            if self.at(&TokenKind::Pub) {
+            if self.at_pub_modifier() {
                 let sp = self.advance().span;
                 let diag = self
                     .error(
                         E0101_UNEXPECTED_TOKEN,
-                        "`pub` is not allowed on methods inside `impl` blocks",
+                        "the `pub` visibility keyword has been removed",
                         sp,
                     )
                     .with_hint("Remove `pub` from the `impl` method.");
@@ -1658,7 +1652,6 @@ impl<'a> Parser<'a> {
             self.ast_path.pop();
             methods.push(FnDecl {
                 doc: None,
-                is_pub: false,
                 name: mname,
                 type_params: Vec::new(),
                 params,
@@ -1683,7 +1676,7 @@ impl<'a> Parser<'a> {
     }
 
     /// Parses `enum Name[T] derive(...) { Quit, Move(x: i64, y: i64), Echo(String), }`
-    fn parse_enum_decl(&mut self, doc: Option<String>, is_pub: bool) -> Result<EnumDecl, ()> {
+    fn parse_enum_decl(&mut self, doc: Option<String>) -> Result<EnumDecl, ()> {
         let start = self.expect(&TokenKind::Enum)?.span;
         let (name, _) = self.expect_upper_ident()?;
         self.ast_path.push(format!("enum:{name}"));
@@ -1752,7 +1745,6 @@ impl<'a> Parser<'a> {
             let end = self.expect(&TokenKind::RBrace)?.span;
             Ok(EnumDecl {
                 doc,
-                is_pub,
                 name,
                 type_params,
                 derives,
@@ -2068,34 +2060,21 @@ impl<'a> Parser<'a> {
                     self.eat(&TokenKind::Semi);
                 }
                 TokenKind::Fn => {
-                    let f = self.parse_fn_decl(None, false)?;
+                    let f = self.parse_fn_decl(None)?;
                     stmts.push(Stmt::Fn(f));
                 }
-                TokenKind::Pub => {
-                    let pspan = self.current().span;
-                    if self.peek_kind(1) == &TokenKind::Fn {
-                        self.advance();
-                        let diag = self
-              .error(
-                E0109_FORBIDDEN_CONSTRUCT,
-                "`pub` is not allowed on local `fn` declarations inside blocks",
-                pspan,
-              )
-              .with_hint("Remove `pub`; local `fn` items are always private to their declaring block.");
-                        self.diagnostics.push(diag);
-                        let f = self.parse_fn_decl(None, false)?;
-                        stmts.push(Stmt::Fn(f));
-                    } else {
-                        let diag = self
-                            .error(
-                                E0109_FORBIDDEN_CONSTRUCT,
-                                "`pub` is not allowed inside functions or blocks",
-                                pspan,
-                            )
-                            .with_hint("Remove `pub`.");
-                        self.diagnostics.push(diag);
-                        self.advance();
-                    }
+                TokenKind::LowerIdent(ref s) if s == "pub" && self.peek_kind(1) == &TokenKind::Fn => {
+                    let pspan = self.advance().span;
+                    let diag = self
+                        .error(
+                            E0109_FORBIDDEN_CONSTRUCT,
+                            "the `pub` visibility keyword has been removed; local `fn` items are always private to their declaring block",
+                            pspan,
+                        )
+                        .with_hint("Remove `pub`.");
+                    self.diagnostics.push(diag);
+                    let f = self.parse_fn_decl(None)?;
+                    stmts.push(Stmt::Fn(f));
                 }
                 TokenKind::Const => {
                     let cspan = self.current().span;

@@ -10,7 +10,6 @@ pub enum RawStringPart {
 #[derive(Debug, Clone, PartialEq)]
 pub enum TokenKind {
     // Keywords
-    Pub,
     Fn,
     Let,
     Const,
@@ -102,7 +101,6 @@ pub enum TokenKind {
 impl TokenKind {
     pub fn description(&self) -> &'static str {
         match self {
-            Self::Pub => "`pub`",
             Self::Fn => "`fn`",
             Self::Let => "`let`",
             Self::Const => "`const`",

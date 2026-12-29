@@ -121,29 +121,29 @@ fn make_pair[T, U](first: T, second: U) -> (T, U) {
     )
     .expect("write cmdopt.gob");
 
-    // Nested module `a/b.gob` with explicit `pub` items and private helpers.
+    // Nested module `a/b.gob` with exported items and an `_`-prefixed internal helper.
     fs::write(
         nested_dir.join("b.gob"),
         r#"
-pub type Holder[T] = (value: T);
+type Holder[T] = (value: T);
 
 fn secret_generic[T](x: T) -> T {
   x
 }
 
-pub fn wrap[T](x: T) -> Holder[T] {
+fn wrap[T](x: T) -> Holder[T] {
   Holder(secret_generic[T](x))
 }
 
-pub fn unwrap[T](h: Holder[T]) -> T {
+fn unwrap[T](h: Holder[T]) -> T {
   h.value
 }
 
-pub fn zip_pair[T, U](x: T, y: U) -> (T, U) {
+fn zip_pair[T, U](x: T, y: U) -> (T, U) {
   (x, y)
 }
 
-pub fn non_generic(x: i64) -> i64 {
+fn non_generic(x: i64) -> i64 {
   x + 1
 }
 "#,
@@ -249,7 +249,8 @@ fn main() {
         "expected E0303_UNSATISFIED_TRAIT_BOUND, got: {errs:?}"
     );
 
-    // C. Private generic function in an explicit-`pub` module must not be callable (`E0203_UNDEFINED_SYMBOL`).
+    // C. With no `pub` visibility keyword, all functions in an imported module are accessible;
+    //    missing/unimported functions still fail with `E0203_UNDEFINED_SYMBOL`.
     let priv_src = r#"
 use a::b;
 fn main() {
@@ -259,12 +260,24 @@ fn main() {
     let priv_path = dir.join("priv_generic.gob");
     fs::write(&priv_path, priv_src).expect("write priv_generic.gob");
     let ast = parse_source(priv_path.to_str().unwrap(), priv_src).unwrap();
-    let errs = check_program(priv_path.to_str().unwrap(), priv_src, &ast)
-        .expect_err("private generic fn must be rejected");
+    check_program(priv_path.to_str().unwrap(), priv_src, &ast)
+        .expect("imported module generic fn must be accessible without `pub`");
+
+    let missing_src = r#"
+use a::b;
+fn main() {
+  let _ = a::b::nonexistent_generic[i64](42);
+}
+"#;
+    let missing_path = dir.join("missing_generic.gob");
+    fs::write(&missing_path, missing_src).expect("write missing_generic.gob");
+    let ast_m = parse_source(missing_path.to_str().unwrap(), missing_src).unwrap();
+    let errs = check_program(missing_path.to_str().unwrap(), missing_src, &ast_m)
+        .expect_err("missing generic fn must be rejected");
     assert!(
         errs.iter()
-            .any(|e| e.error_code == E0203_UNDEFINED_SYMBOL && e.message.contains("private")),
-        "expected private E0203_UNDEFINED_SYMBOL, got: {errs:?}"
+            .any(|e| e.error_code == E0203_UNDEFINED_SYMBOL),
+        "expected E0203_UNDEFINED_SYMBOL, got: {errs:?}"
     );
 
     // D. Calling a non-generic module-qualified function with type arguments (`E0206_ARITY_MISMATCH`).

@@ -458,13 +458,13 @@ fn run_demo() -> i64 with(KvStore, Failed[Error]) {
     #[test]
     fn parses_unsigned_types_suffixes_as_casts_and_pub_decls() {
         let src = r#"
-      pub type Buf = (n: usize) derive(Eq, Show);
+      type Buf = (n: usize) derive(Eq, Show);
 
-      pub fn buf_size(b: Buf) -> usize {
+      fn buf_size(b: Buf) -> usize {
         b.n
       }
 
-      pub fn demo(a: u8, b: u16, c: u32, d: u64, e: usize) -> usize {
+      fn demo(a: u8, b: u16, c: u32, d: u64, e: usize) -> usize {
         let _x = 0u8 + 255u8;
         let _y = 65535u16;
         let _z = 4294967295u32;
@@ -473,7 +473,7 @@ fn run_demo() -> i64 with(KvStore, Failed[Error]) {
       }
     "#;
         let prog = parse_source("unsigned_syntax.gob", src)
-            .expect("unsigned types, suffixes, as casts, and pub decls must parse");
+            .expect("unsigned types, suffixes, and as casts must parse");
         assert_eq!(prog.items.len(), 3);
 
         for bad in [
@@ -491,7 +491,7 @@ fn run_demo() -> i64 with(KvStore, Failed[Error]) {
     fn parses_effect_aliases_and_std_io() {
         let src = r#"
       /// Combined I/O alias.
-      pub effect Io = Console + Fs;
+      effect Io = Console + Fs;
       effect AppIo = Fs + Clock;
       fn run() with(AppIo, Diverge) {
         Console::println("hi");
@@ -1385,7 +1385,7 @@ effect LogAll = Log;
     #[test]
     fn stdlib_pub_error_mentions_const_not_let() {
         let errs = parse_stdlib_source("stdlib/sample.gob", "pub fn f() {}")
-            .expect_err("`pub` in stdlib must be rejected");
+            .expect_err("`pub` modifier in stdlib must be rejected");
         let diag = errs
             .iter()
             .find(|e| e.error_code == E0101_UNEXPECTED_TOKEN)
@@ -1439,6 +1439,10 @@ effect LogAll = Log;
                 .iter()
                 .any(|e| e.error_code == E0101_UNEXPECTED_TOKEN)
         );
+
+        let ident_ok = parse_source("pub_ident.gob", "fn pub(pub: i64) -> i64 { pub }")
+            .expect("`pub` must parse as an ordinary identifier");
+        assert_eq!(ident_ok.items.len(), 1);
 
         let traits_src = stdlib::load_traits_source().expect("load_traits_source");
         let parsed = parse_stdlib_source("stdlib/traits.gob", &traits_src)

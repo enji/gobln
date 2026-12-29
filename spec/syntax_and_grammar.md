@@ -107,7 +107,7 @@ use net::http::Client as HttpClient;     // Alias
   - Prefer `use path;` over standalone `use path::{self};` (both bind the module equivalently, with silent deduplication for `{self, self}` and overlap with `use path;`).
 - Wildcard imports (`*`) are forbidden.
 - **Inline child modules (`mod name { ... }`):**
-  - `mod` is a hard keyword; `name` must be lowercase (`snake_ident`). `PascalCase` names fail with `E0101_UNEXPECTED_TOKEN`, and `pub mod` is forbidden (`E0101_UNEXPECTED_TOKEN`).
+  - `mod` is a hard keyword; `name` must be lowercase (`snake_ident`). `PascalCase` names fail with `E0101_UNEXPECTED_TOKEN`. There is no `pub` visibility keyword (`pub mod` fails with `E0101_UNEXPECTED_TOKEN`).
   - Body accepts top-of-block `use` imports (`E0113_MISPLACED_USE` if after non-`use` declarations), `fn`, `type`, `enum`, `impl`, `const`, `effect`, `//!` inner module doc comments, and nested `mod` blocks. Outer `///` doc comments attach directly above `mod`.
   - External declarations `mod foo;` (without `{ ... }`) are forbidden (`E0109_FORBIDDEN_CONSTRUCT`); external submodules are discovered automatically from `<stem>/<name>.gob`.
   - Inside module `M` (`app.gob` -> `app`, `pkg/app.gob` -> `pkg::app`, or nested `M::outer`), `mod helper { ... }` defines canonical child module `M::helper` (never placed in the global top-level namespace). Inside `foo.gob`, `mod foo { ... }` defines `foo::foo` (colliding only with `foo/foo.gob`, not `foo.gob`).

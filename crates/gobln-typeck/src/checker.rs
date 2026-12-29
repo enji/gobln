@@ -1737,10 +1737,9 @@ impl<'a> TypeChecker<'a> {
                                     state.std_items.push(it);
                                 }
                             }
-                            Item::Fn(mut f)
+                            Item::Fn(f)
                                 if mod_path == "std::sys" && !f.name.starts_with('_') =>
                             {
-                                f.is_pub = true;
                                 state
                                     .local_module_fns
                                     .push((mod_path.to_string(), f, false));
@@ -1790,13 +1789,6 @@ impl<'a> TypeChecker<'a> {
                     &mut inline_mod_uses,
                     &[],
                 );
-                let has_explicit_pub = items.iter().any(|it| match it {
-                    Item::Type(t) => t.is_pub,
-                    Item::Enum(e) => e.is_pub,
-                    Item::Fn(f) => f.is_pub,
-                    Item::Const(c) => c.is_pub,
-                    _ => false,
-                });
                 let sel_opt = selected_local_names.get(&mod_file).and_then(|s| s.as_ref());
                 for it in items {
                     match it {
@@ -1827,19 +1819,13 @@ impl<'a> TypeChecker<'a> {
                         }
                         Item::Effect(e) => state.std_items.push(Item::Effect(e)),
                         Item::EffectAlias(ea) => state.std_items.push(Item::EffectAlias(ea)),
-                        Item::Fn(mut f) => {
-                            if !has_explicit_pub && !f.name.starts_with('_') {
-                                f.is_pub = true;
-                            }
+                        Item::Fn(f) => {
                             let explicitly_imported = sel_opt.is_none_or(|s| s.contains(&f.name));
                             state
                                 .local_module_fns
                                 .push((mod_path.clone(), f, explicitly_imported));
                         }
-                        Item::Const(mut c) => {
-                            if !has_explicit_pub && !c.name.starts_with('_') {
-                                c.is_pub = true;
-                            }
+                        Item::Const(c) => {
                             let explicitly_imported = sel_opt.is_none_or(|s| s.contains(&c.name));
                             state
                                 .imported_consts
@@ -1896,10 +1882,7 @@ impl<'a> TypeChecker<'a> {
                         .or_insert_with(|| mod_path.clone());
                     for it in parsed.items {
                         match it {
-                            Item::Fn(mut f) => {
-                                if !f.name.starts_with('_') {
-                                    f.is_pub = true;
-                                }
+                            Item::Fn(f) => {
                                 state.local_module_fns.push((mod_path.clone(), f, false));
                             }
                             Item::Type(t) => {
@@ -1914,10 +1897,7 @@ impl<'a> TypeChecker<'a> {
                                     .or_insert_with(|| mod_path.clone());
                                 state.std_items.push(Item::Enum(e));
                             }
-                            Item::Const(mut c) => {
-                                if !c.name.starts_with('_') {
-                                    c.is_pub = true;
-                                }
+                            Item::Const(c) => {
                                 state.imported_consts.push((mod_path.clone(), c, false));
                             }
                             _ => {}
@@ -2105,10 +2085,7 @@ impl<'a> TypeChecker<'a> {
                                         .insert(ed.name.clone(), "std::string".to_string());
                                     state.std_items.push(Item::Enum(ed));
                                 }
-                                Item::Fn(mut f) => {
-                                    if !f.name.starts_with('_') {
-                                        f.is_pub = true;
-                                    }
+                                Item::Fn(f) => {
                                     state.local_module_fns.push((
                                         "std::string".to_string(),
                                         f,
@@ -2138,22 +2115,18 @@ impl<'a> TypeChecker<'a> {
                                 {
                                     state.std_items.push(Item::Enum(en));
                                 }
-                                Item::Fn(mut fd)
+                                Item::Fn(fd)
                                     if requested.contains(&fd.name)
                                         && state.mark_item("std::io", Some(&fd.name)) =>
                                 {
-                                    if !fd.name.starts_with('_') {
-                                        fd.is_pub = true;
-                                    }
                                     state
                                         .local_module_fns
                                         .push(("std::io".to_string(), fd, true));
                                 }
-                                Item::Fn(mut fd)
+                                Item::Fn(fd)
                                     if !fd.name.starts_with('_')
                                         && state.mark_item("std::io", Some(&fd.name)) =>
                                 {
-                                    fd.is_pub = true;
                                     state
                                         .local_module_fns
                                         .push(("std::io".to_string(), fd, false));
@@ -2481,17 +2454,11 @@ impl<'a> TypeChecker<'a> {
                             state.std_items.push(Item::Enum(e));
                         }
                     }
-                    Item::Fn(mut f) => {
-                        if !f.name.starts_with('_') {
-                            f.is_pub = true;
-                        }
+                    Item::Fn(f) => {
                         let selected = importer_mod.is_none() && sel_set.contains(f.name.as_str());
                         state.local_module_fns.push((mod_path.clone(), f, selected));
                     }
-                    Item::Const(mut c) => {
-                        if !c.name.starts_with('_') {
-                            c.is_pub = true;
-                        }
+                    Item::Const(c) => {
                         let selected = importer_mod.is_none() && sel_set.contains(c.name.as_str());
                         state.imported_consts.push((mod_path.clone(), c, selected));
                     }
@@ -3049,10 +3016,7 @@ impl<'a> TypeChecker<'a> {
             self.current_checking_module = Some(im.canon_mod.clone());
             for item in &im.items {
                 if let Item::Fn(f_raw) = item {
-                    let mut f = f_raw.clone();
-                    if !f.name.starts_with('_') {
-                        f.is_pub = true;
-                    }
+                    let f = f_raw.clone();
                     let explicitly_imported =
                         explicit_inline_set.contains(&(im.canon_mod.clone(), f.name.clone()));
                     if explicitly_imported {
@@ -3155,15 +3119,13 @@ impl<'a> TypeChecker<'a> {
             if *explicitly_imported {
                 self.module_consts.insert(c.name.clone(), typed_val.clone());
             }
-            if c.is_pub {
+            self.qualified_consts
+                .insert((mod_path.clone(), c.name.clone()), typed_val.clone());
+            if let Some(short) = mod_path.rsplit("::").next()
+                && short != mod_path
+            {
                 self.qualified_consts
-                    .insert((mod_path.clone(), c.name.clone()), typed_val.clone());
-                if let Some(short) = mod_path.rsplit("::").next()
-                    && short != mod_path
-                {
-                    self.qualified_consts
-                        .insert((short.to_string(), c.name.clone()), typed_val);
-                }
+                    .insert((short.to_string(), c.name.clone()), typed_val);
             }
         }
         let root_consts: Vec<ConstDecl> = program
@@ -3583,38 +3545,36 @@ impl<'a> TypeChecker<'a> {
             .entry(f.name.clone())
             .or_default()
             .push(id);
-        if f.is_pub {
-            self.module_pub_fns
-                .entry(mod_path.to_string())
-                .or_default()
-                .entry(f.name.clone())
-                .or_default()
-                .push(id);
+        self.module_pub_fns
+            .entry(mod_path.to_string())
+            .or_default()
+            .entry(f.name.clone())
+            .or_default()
+            .push(id);
+        self.qualified_module_fns
+            .entry((mod_path.to_string(), f.name.clone()))
+            .or_default()
+            .push(id);
+        if !self.inline_modules.contains(mod_path)
+            && let Some(short) = mod_path.rsplit("::").next()
+            && short != mod_path
+        {
             self.qualified_module_fns
-                .entry((mod_path.to_string(), f.name.clone()))
+                .entry((short.to_string(), f.name.clone()))
                 .or_default()
                 .push(id);
-            if !self.inline_modules.contains(mod_path)
-                && let Some(short) = mod_path.rsplit("::").next()
-                && short != mod_path
-            {
-                self.qualified_module_fns
-                    .entry((short.to_string(), f.name.clone()))
-                    .or_default()
-                    .push(id);
-            }
-            if mod_path == "std::sys" {
-                self.qualified_module_fns
-                    .entry(("Sys".to_string(), f.name.clone()))
-                    .or_default()
-                    .push(id);
-            }
+        }
+        if mod_path == "std::sys" {
+            self.qualified_module_fns
+                .entry(("Sys".to_string(), f.name.clone()))
+                .or_default()
+                .push(id);
         }
     }
 
     /// Registers a non-explicitly-imported function from an external local module without adding it
-    /// to the caller's lexical scope. Only `pub fn` items are exposed for Controlled First-Argument ADL
-    /// and qualified calls; private helpers remain visible exclusively inside `mod_path`.
+    /// to the caller's lexical scope. All module functions are available for Controlled First-Argument ADL
+    /// and qualified calls; leading `_` is a naming convention only.
     fn register_module_fn_sig(&mut self, mod_path: &str, f: &FnDecl) -> Option<FnId> {
         self.ast_path.push(format!("fn:{mod_path}.{}", f.name));
         let mut params = Vec::new();
@@ -3627,28 +3587,26 @@ impl<'a> TypeChecker<'a> {
         let id = FnId(self.fn_sigs.len());
         let mangled_mod = mod_path.replace("::", "__");
         let internal_name = format!("{mangled_mod}__{}__m{}", f.name, id.0);
-        if f.is_pub {
-            if let Some((_, Ty::Struct(sid))) = params.first() {
-                let tname = self.structs[sid.0].name.clone();
-                self.qualified_type_fns
-                    .entry((tname, f.name.clone()))
-                    .or_insert(id);
-            } else if let Some((_, Ty::Enum(eid))) = params.first() {
-                let ename = self.enums[eid.0].name.clone();
-                self.qualified_type_fns
-                    .entry((ename, f.name.clone()))
-                    .or_insert(id);
-            } else if let Ty::Struct(sid) = &ret {
-                let tname = self.structs[sid.0].name.clone();
-                self.qualified_type_fns
-                    .entry((tname, f.name.clone()))
-                    .or_insert(id);
-            } else if let Ty::Enum(eid) = &ret {
-                let ename = self.enums[eid.0].name.clone();
-                self.qualified_type_fns
-                    .entry((ename, f.name.clone()))
-                    .or_insert(id);
-            }
+        if let Some((_, Ty::Struct(sid))) = params.first() {
+            let tname = self.structs[sid.0].name.clone();
+            self.qualified_type_fns
+                .entry((tname, f.name.clone()))
+                .or_insert(id);
+        } else if let Some((_, Ty::Enum(eid))) = params.first() {
+            let ename = self.enums[eid.0].name.clone();
+            self.qualified_type_fns
+                .entry((ename, f.name.clone()))
+                .or_insert(id);
+        } else if let Ty::Struct(sid) = &ret {
+            let tname = self.structs[sid.0].name.clone();
+            self.qualified_type_fns
+                .entry((tname, f.name.clone()))
+                .or_insert(id);
+        } else if let Ty::Enum(eid) = &ret {
+            let ename = self.enums[eid.0].name.clone();
+            self.qualified_type_fns
+                .entry((ename, f.name.clone()))
+                .or_insert(id);
         }
         self.fn_sigs.push(FnSig {
             id,
@@ -3665,7 +3623,7 @@ impl<'a> TypeChecker<'a> {
     }
 
     /// Records a generic function from a module into its module export tables and
-    /// registers `(TypeName, fn_name)` for `pub fn` items (e.g., `PriorityQueue.new`, `PriorityQueue.push`).
+    /// registers `(TypeName, fn_name)` (e.g., `PriorityQueue::new`, `PriorityQueue::push`).
     fn record_generic_module_fn_export(&mut self, mod_path: &str, f: &FnDecl) {
         self.module_all_generic_fns
             .entry(mod_path.to_string())
@@ -3673,48 +3631,46 @@ impl<'a> TypeChecker<'a> {
             .entry(f.name.clone())
             .or_default()
             .push(f.clone());
-        if f.is_pub {
-            self.module_pub_generic_fns
-                .entry(mod_path.to_string())
-                .or_default()
-                .entry(f.name.clone())
-                .or_default()
-                .push(f.clone());
+        self.module_pub_generic_fns
+            .entry(mod_path.to_string())
+            .or_default()
+            .entry(f.name.clone())
+            .or_default()
+            .push(f.clone());
+        self.qualified_module_generic_fns
+            .entry((mod_path.to_string(), f.name.clone()))
+            .or_insert_with(|| (mod_path.to_string(), Vec::new()))
+            .1
+            .push(f.clone());
+        if !self.inline_modules.contains(mod_path)
+            && let Some(short) = mod_path.rsplit("::").next()
+            && short != mod_path
+        {
             self.qualified_module_generic_fns
-                .entry((mod_path.to_string(), f.name.clone()))
+                .entry((short.to_string(), f.name.clone()))
                 .or_insert_with(|| (mod_path.to_string(), Vec::new()))
                 .1
                 .push(f.clone());
-            if !self.inline_modules.contains(mod_path)
-                && let Some(short) = mod_path.rsplit("::").next()
-                && short != mod_path
-            {
-                self.qualified_module_generic_fns
-                    .entry((short.to_string(), f.name.clone()))
-                    .or_insert_with(|| (mod_path.to_string(), Vec::new()))
-                    .1
-                    .push(f.clone());
-            }
-            let owner_type = f
-                .params
-                .first()
-                .and_then(|p| match &p.ty.kind {
-                    TypeExprKind::Named { name, .. } => {
-                        Some(name.rsplit("::").next().unwrap_or(name).to_string())
-                    }
-                    _ => None,
-                })
-                .or_else(|| match &f.ret_type.kind {
-                    TypeExprKind::Named { name, .. } => {
-                        Some(name.rsplit("::").next().unwrap_or(name).to_string())
-                    }
-                    _ => None,
-                });
-            if let Some(tname) = owner_type {
-                self.qualified_generic_type_fns
-                    .entry((tname, f.name.clone()))
-                    .or_insert_with(|| (mod_path.to_string(), f.clone()));
-            }
+        }
+        let owner_type = f
+            .params
+            .first()
+            .and_then(|p| match &p.ty.kind {
+                TypeExprKind::Named { name, .. } => {
+                    Some(name.rsplit("::").next().unwrap_or(name).to_string())
+                }
+                _ => None,
+            })
+            .or_else(|| match &f.ret_type.kind {
+                TypeExprKind::Named { name, .. } => {
+                    Some(name.rsplit("::").next().unwrap_or(name).to_string())
+                }
+                _ => None,
+            });
+        if let Some(tname) = owner_type {
+            self.qualified_generic_type_fns
+                .entry((tname, f.name.clone()))
+                .or_insert_with(|| (mod_path.to_string(), f.clone()));
         }
     }
 
@@ -7485,7 +7441,7 @@ impl<'a> TypeChecker<'a> {
             callee.span,
           )
           .with_hint(format!(
-            "Controlled First-Argument ADL only searches `pub fn` items in `{def_mod}`. Mark `{fn_name}` as `pub fn` to expose it."
+            "No visibility keyword exists in gobln; verify `{fn_name}` is defined in `{def_mod}`."
           ));
                     self.diagnostics.push(d);
                     self.err_expr(span)
@@ -15938,7 +15894,7 @@ impl<'a> TypeChecker<'a> {
 
     /// Controlled First-Argument Argument-Dependent Lookup (ADL):
     /// - Only searches the single defining module of `arg0`'s concrete nominal type constructor.
-    /// - Enforces `pub fn` visibility in external user modules.
+    /// - Resolves module functions in external user modules.
     /// - Never triggers on untyped `[]`, uninstantiated type variables, or unconstrained generic `T`.
     /// - Never inspects arguments beyond `arg0`.
     #[inline(never)]
