@@ -44,111 +44,66 @@ fn _push_todos(out: Vec[u8], todos: Vec[Todo]) -> Vec[u8] {
 }
 
 fn _read_todo(bs: Vec[u8], pos: usize) -> Result[(Todo, usize), String] {
-  match read_array_len(bs, pos) {
-    Err(e) -> Err(e),
-    Ok((n, p0)) -> {
-      if n != 3usize {
-        Err("expected 3-element Todo")
-      } else {
-        match read_i64(bs, p0) {
-          Err(e) -> Err(e),
-          Ok((tid, p1)) -> match read_str(bs, p1) {
-            Err(e) -> Err(e),
-            Ok((title, p2)) -> match read_bool(bs, p2) {
-              Err(e) -> Err(e),
-              Ok((done, p3)) -> Ok((Todo(id: tid, title: title, done: done), p3)),
-            },
-          },
-        }
-      }
-    },
-  }
+  read_array_len(bs, pos)
+    .and_then(|(n, p0)| if n != 3usize { Err("expected 3-element Todo") } else { Ok(p0) })
+    .and_then(|p0| read_i64(bs, p0))
+    .and_then(|(tid, p1)| {
+      read_str(bs, p1).and_then(|(title, p2)| {
+        read_bool(bs, p2).map(|(done, p3)| (Todo(id: tid, title: title, done: done), p3))
+      })
+    })
 }
 
 fn _read_todos(bs: Vec[u8], pos: usize) -> Result[(Vec[Todo], usize), String] {
-  match read_array_len(bs, pos) {
-    Err(e) -> Err(e),
-    Ok((count, p0)) -> {
+  read_array_len(bs, pos)
+    .and_then(|(count, p0)| {
       if count > len(bs) - p0 {
         Err("todo count exceeds remaining bytes")
       } else {
-        let init_vec: Vec[Todo] = vec::with_capacity[Todo](count);
-        let init_res: Result[Vec[Todo], String] = Ok(init_vec);
-        let done = (0usize..count).fold((init_res, p0), |st, _i| {
-          let (acc_res, cur) = st;
-          match acc_res {
-            Err(e) -> (Err(e), cur),
-            Ok(acc) -> match _read_todo(bs, cur) {
-              Err(e) -> (Err(e), cur),
-              Ok((t, next_p)) -> (Ok(acc.push(t)), next_p),
-            },
-          }
-        });
-        let (res, end_p) = done;
-        match res {
-          Err(e) -> Err(e),
-          Ok(vs) -> Ok((vs, end_p)),
-        }
+        Ok((count, p0))
       }
-    },
-  }
+    })
+    .and_then(|(count, p0)| {
+      let init: Result[(Vec[Todo], usize), String] = Ok((vec::with_capacity[Todo](count), p0));
+      (0usize..count).fold(init, |st, _i| {
+        st.and_then(|(acc, cur)| {
+          _read_todo(bs, cur).map(|(t, next_p)| (acc.push(t), next_p))
+        })
+      })
+    })
 }
 
 fn _decode_rpc_todos(bytes: Vec[u8]) -> Result[Vec[Todo], String] {
   if len(bytes) < 3usize || bytes[0] != 0x92u8 {
-    Err("expected 2-element RPC response envelope")
-  } else {
-    match read_i64(bytes, 1usize) {
-      Err(e) -> Err(e),
-      Ok((tag, p1)) -> match tag {
-        0 -> match _read_todos(bytes, p1) {
-          Err(e) -> Err(e),
-          Ok((todos, p2)) -> {
-            if p2 != len(bytes) {
-              Err("trailing bytes in RPC todos response")
-            } else {
-              Ok(todos)
-            }
-          },
-        },
-        1 -> Err("RPC returned error envelope"),
-        2 -> Err("RPC protocol error envelope"),
-        _ -> Err("unexpected RPC envelope tag"),
-      },
-    }
+    return Err("expected 2-element RPC response envelope");
   }
+  read_i64(bytes, 1usize).and_then(|(tag, p1)| {
+    match tag {
+      0 -> _read_todos(bytes, p1).and_then(|(todos, p2)| {
+        if p2 != len(bytes) {
+          Err("trailing bytes in RPC todos response")
+        } else {
+          Ok(todos)
+        }
+      }),
+      1 -> Err("RPC returned error envelope"),
+      2 -> Err("RPC protocol error envelope"),
+      _ -> Err("unexpected RPC envelope tag"),
+    }
+  })
 }
 
 fn parse_msg(s: String) -> Option[Msg] {
-  if s == "refresh" {
-    Some(Msg::Refresh)
-  } else if s == "add" {
-    Some(Msg::Add)
-  } else if s == "clear" {
-    Some(Msg::ClearCompleted)
-  } else if s == "filter:all" {
-    Some(Msg::SetFilter(Filter::All))
-  } else if s == "filter:active" {
-    Some(Msg::SetFilter(Filter::Active))
-  } else if s == "filter:completed" {
-    Some(Msg::SetFilter(Filter::Completed))
-  } else {
-    match s.strip_prefix("draft:") {
-      Some(d) -> Some(Msg::SetDraft(d)),
-      None -> match s.strip_prefix("toggle:") {
-        Some(raw) -> match raw.parse[i64]() {
-          Ok(tid) -> Some(Msg::Toggle(tid)),
-          Err(_) -> None,
-        },
-        None -> match s.strip_prefix("remove:") {
-          Some(raw) -> match raw.parse[i64]() {
-            Ok(tid) -> Some(Msg::Remove(tid)),
-            Err(_) -> None,
-          },
-          None -> None,
-        },
-      },
-    }
+  match s {
+    "refresh" -> Some(Msg::Refresh),
+    "add" -> Some(Msg::Add),
+    "clear" -> Some(Msg::ClearCompleted),
+    "filter:all" -> Some(Msg::SetFilter(Filter::All)),
+    "filter:active" -> Some(Msg::SetFilter(Filter::Active)),
+    "filter:completed" -> Some(Msg::SetFilter(Filter::Completed)),
+    _ -> s.strip_prefix("draft:").map(|d| Msg::SetDraft(d))
+      .or_else(|| s.strip_prefix("toggle:").and_then(|raw| raw.parse[i64]().ok()).map(|tid| Msg::Toggle(tid)))
+      .or_else(|| s.strip_prefix("remove:").and_then(|raw| raw.parse[i64]().ok()).map(|tid| Msg::Remove(tid))),
   }
 }
 
