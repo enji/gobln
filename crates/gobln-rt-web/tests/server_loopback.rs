@@ -1,14 +1,15 @@
 use std::fs;
-use std::io::{Read, Write};
-use std::net::TcpStream;
+use std::io::{self, Read, Write};
+use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::thread;
+use std::time::Duration;
 
 use gobln_rt_web::{
     APP_JS, MSGPACK_CONTENT_TYPE, RpcError, RpcRegistry, RpcResponse, ServerConfig, Value,
     WebServer, decode, encode, rpc_msgpack_response, write_bootstrap_assets,
 };
+use tokio::sync::oneshot;
 
 static TMP_SEQ: AtomicUsize = AtomicUsize::new(0);
 
@@ -25,22 +26,20 @@ fn temp_dist() -> PathBuf {
     dir
 }
 
-fn send_raw(addr: std::net::SocketAddr, request: &[u8]) -> String {
+fn send_raw_bytes(addr: SocketAddr, request: &[u8]) -> Vec<u8> {
     let mut stream = TcpStream::connect(addr).expect("connect");
-    stream.write_all(request).expect("write request");
-    stream.flush().expect("flush");
-    let mut buf = Vec::new();
-    stream.read_to_end(&mut buf).expect("read response");
-    String::from_utf8(buf).expect("utf-8 response")
-}
-
-fn send_raw_bytes(addr: std::net::SocketAddr, request: &[u8]) -> Vec<u8> {
-    let mut stream = TcpStream::connect(addr).expect("connect");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("set read timeout");
     stream.write_all(request).expect("write request");
     stream.flush().expect("flush");
     let mut buf = Vec::new();
     stream.read_to_end(&mut buf).expect("read response");
     buf
+}
+
+fn send_raw(addr: SocketAddr, request: &[u8]) -> String {
+    String::from_utf8(send_raw_bytes(addr, request)).expect("utf-8 response")
 }
 
 fn split_http_response(raw: &[u8]) -> (&str, &[u8]) {
@@ -52,8 +51,8 @@ fn split_http_response(raw: &[u8]) -> (&str, &[u8]) {
     (head, &raw[pos + 4..])
 }
 
-#[test]
-fn tcp_loopback_serves_bootstrap_index_and_app_js() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tcp_loopback_serves_bootstrap_index_and_app_js() {
     let dist = temp_dist();
     let _ = fs::remove_dir_all(&dist);
     write_bootstrap_assets(&dist, "Gobln Web").expect("write bootstrap assets");
@@ -67,16 +66,36 @@ fn tcp_loopback_serves_bootstrap_index_and_app_js() {
         RpcRegistry::new(),
     );
     let (listener, addr) = server.bind_and_local_addr().expect("bind loopback");
-    let handle = thread::spawn(move || {
-        server.serve_one(&listener).expect("serve index");
-        server.serve_one(&listener).expect("serve app.js");
+    let (tx, rx) = oneshot::channel::<()>();
+    let task = tokio::spawn(async move {
+        server
+            .serve_with_shutdown(listener, async move {
+                let _ = rx.await;
+            })
+            .await
+            .expect("server ok");
     });
 
-    let idx_raw = send_raw_bytes(addr, b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    let (idx_raw, js_raw) = tokio::task::spawn_blocking(move || {
+        let idx = send_raw_bytes(
+            addr,
+            b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        );
+        let js = send_raw_bytes(
+            addr,
+            b"GET /app.js HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        );
+        (idx, js)
+    })
+    .await
+    .expect("client ok");
+
     let (idx_head, idx_body) = split_http_response(&idx_raw);
     assert!(idx_head.starts_with("HTTP/1.1 200 OK\r\n"), "{idx_head}");
     assert!(
-        idx_head.contains("Content-Type: text/html; charset=utf-8\r\n"),
+        idx_head
+            .to_ascii_lowercase()
+            .contains("content-type: text/html; charset=utf-8\r\n"),
         "{idx_head}"
     );
     let idx_text = std::str::from_utf8(idx_body).expect("utf-8 index");
@@ -85,21 +104,23 @@ fn tcp_loopback_serves_bootstrap_index_and_app_js() {
         "{idx_text}"
     );
 
-    let js_raw = send_raw_bytes(addr, b"GET /app.js HTTP/1.1\r\nHost: localhost\r\n\r\n");
     let (js_head, js_body) = split_http_response(&js_raw);
     assert!(js_head.starts_with("HTTP/1.1 200 OK\r\n"), "{js_head}");
     assert!(
-        js_head.contains("Content-Type: text/javascript; charset=utf-8\r\n"),
+        js_head
+            .to_ascii_lowercase()
+            .contains("content-type: text/javascript; charset=utf-8\r\n"),
         "{js_head}"
     );
     assert_eq!(js_body, APP_JS.as_bytes());
 
-    handle.join().expect("server thread ok");
+    let _ = tx.send(());
+    task.await.expect("server task ok");
     let _ = fs::remove_dir_all(&dist);
 }
 
-#[test]
-fn tcp_loopback_msgpack_counter_increment() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tcp_loopback_msgpack_counter_increment() {
     let dist = temp_dist();
     let mut registry = RpcRegistry::new();
     registry
@@ -129,23 +150,32 @@ fn tcp_loopback_msgpack_counter_increment() {
         registry,
     );
     let (listener, addr) = server.bind_and_local_addr().expect("bind loopback");
-    let handle = thread::spawn(move || {
-        server.serve_one(&listener).expect("serve_one");
+    let (tx, rx) = oneshot::channel::<()>();
+    let task = tokio::spawn(async move {
+        server
+            .serve_with_shutdown(listener, async move {
+                let _ = rx.await;
+            })
+            .await
+            .expect("server ok");
     });
 
     let req_body = encode(&Value::Array(vec![Value::Int(41)]));
     let mut req = format!(
-        "POST /_rpc/counter/increment HTTP/1.1\r\nHost: localhost\r\nContent-Type: {MSGPACK_CONTENT_TYPE}\r\nContent-Length: {}\r\n\r\n",
+        "POST /_rpc/counter/increment HTTP/1.1\r\nHost: localhost\r\nContent-Type: {MSGPACK_CONTENT_TYPE}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         req_body.len()
     )
     .into_bytes();
     req.extend_from_slice(&req_body);
 
-    let raw = send_raw_bytes(addr, &req);
+    let raw = tokio::task::spawn_blocking(move || send_raw_bytes(addr, &req))
+        .await
+        .expect("client ok");
     let (head, body) = split_http_response(&raw);
     assert!(head.starts_with("HTTP/1.1 200 OK\r\n"), "{head}");
     assert!(
-        head.contains(&format!("Content-Type: {MSGPACK_CONTENT_TYPE}\r\n")),
+        head.to_ascii_lowercase()
+            .contains(&format!("content-type: {MSGPACK_CONTENT_TYPE}\r\n")),
         "{head}"
     );
     assert_eq!(
@@ -153,12 +183,13 @@ fn tcp_loopback_msgpack_counter_increment() {
         Value::Array(vec![Value::Int(0), Value::Int(42)])
     );
 
-    handle.join().expect("server thread ok");
+    let _ = tx.send(());
+    task.await.expect("server task ok");
     let _ = fs::remove_dir_all(&dist);
 }
 
-#[test]
-fn tcp_loopback_serves_wasm_rpc_and_rejects_oversized_or_unsupported_method() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tcp_loopback_serves_wasm_rpc_and_rejects_oversized_or_unsupported_method() {
     let dist = temp_dist();
     let mut registry = RpcRegistry::new();
     registry
@@ -180,52 +211,179 @@ fn tcp_loopback_serves_wasm_rpc_and_rejects_oversized_or_unsupported_method() {
         registry,
     );
     let (listener, addr) = server.bind_and_local_addr().expect("bind loopback");
-
-    let handle = thread::spawn(move || {
-        // Serve exactly 4 requests: .wasm GET, RPC POST, oversized POST (413), DELETE (405).
-        for _ in 0..4 {
-            server.serve_one(&listener).expect("serve_one");
-        }
+    let (tx, rx) = oneshot::channel::<()>();
+    let task = tokio::spawn(async move {
+        server
+            .serve_with_shutdown(listener, async move {
+                let _ = rx.await;
+            })
+            .await
+            .expect("server ok");
     });
 
-    // 1. Static .wasm serving
-    let wasm_resp = send_raw(addr, b"GET /client.wasm HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    let (wasm_resp, rpc_resp, big_resp, del_resp) = tokio::task::spawn_blocking(move || {
+        let wasm = send_raw(
+            addr,
+            b"GET /client.wasm HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        );
+        let rpc = send_raw(
+            addr,
+            b"POST /_rpc/counter/increment HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/msgpack\r\nContent-Length: 3\r\nConnection: close\r\n\r\nabc",
+        );
+        let big = send_raw(
+            addr,
+            b"POST /_rpc/counter/increment HTTP/1.1\r\nHost: localhost\r\nContent-Length: 64\r\nConnection: close\r\n\r\n",
+        );
+        let del = send_raw(
+            addr,
+            b"DELETE /client.wasm HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        );
+        (wasm, rpc, big, del)
+    })
+    .await
+    .expect("client ok");
+
     assert!(wasm_resp.starts_with("HTTP/1.1 200 OK\r\n"), "{wasm_resp}");
     assert!(
-        wasm_resp.contains("Content-Type: application/wasm\r\n"),
+        wasm_resp
+            .to_ascii_lowercase()
+            .contains("content-type: application/wasm\r\n"),
         "{wasm_resp}"
     );
     assert!(wasm_resp.ends_with("\r\n\r\n\x00asm"), "{wasm_resp:?}");
 
-    // 2. RPC POST dispatch preserving content_type
-    let rpc_resp = send_raw(
-        addr,
-        b"POST /_rpc/counter/increment HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/msgpack\r\nContent-Length: 3\r\n\r\nabc",
-    );
     assert!(rpc_resp.starts_with("HTTP/1.1 200 OK\r\n"), "{rpc_resp}");
     assert!(
-        rpc_resp.contains("Content-Type: application/msgpack\r\n"),
+        rpc_resp
+            .to_ascii_lowercase()
+            .contains("content-type: application/msgpack\r\n"),
         "{rpc_resp}"
     );
     assert!(rpc_resp.ends_with("\r\n\r\nabc"), "{rpc_resp:?}");
 
-    // 3. Oversized body (413)
-    let big_resp = send_raw(
-        addr,
-        b"POST /_rpc/counter/increment HTTP/1.1\r\nHost: localhost\r\nContent-Length: 64\r\n\r\n",
-    );
     assert!(
         big_resp.starts_with("HTTP/1.1 413 Payload Too Large\r\n"),
         "{big_resp}"
     );
-
-    // 4. Unsupported method (405)
-    let del_resp = send_raw(addr, b"DELETE /client.wasm HTTP/1.1\r\nHost: localhost\r\n\r\n");
     assert!(
         del_resp.starts_with("HTTP/1.1 405 Method Not Allowed\r\n"),
         "{del_resp}"
     );
 
-    handle.join().expect("server thread ok");
+    let _ = tx.send(());
+    task.await.expect("server task ok");
+    let _ = fs::remove_dir_all(&dist);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bind_shutdown_and_immediate_rebind_reuses_same_port() {
+    let dist = temp_dist();
+    let server1 = WebServer::new(
+        ServerConfig {
+            bind_addr: "127.0.0.1:0".to_string(),
+            static_dir: dist.clone(),
+            max_body_bytes: 1024,
+        },
+        RpcRegistry::new(),
+    );
+    let (listener1, addr1) = server1.bind_and_local_addr().expect("bind first");
+    let (tx1, rx1) = oneshot::channel::<()>();
+    let task1 = tokio::spawn(async move {
+        server1
+            .serve_with_shutdown(listener1, async move {
+                let _ = rx1.await;
+            })
+            .await
+            .expect("first server ok");
+    });
+
+    let resp1 = tokio::task::spawn_blocking(move || {
+        send_raw(
+            addr1,
+            b"GET /index.html HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        )
+    })
+    .await
+    .expect("first request ok");
+    assert!(resp1.starts_with("HTTP/1.1 200 OK\r\n"), "{resp1}");
+
+    let _ = tx1.send(());
+    task1.await.expect("first server shut down cleanly");
+
+    // Immediately re-bind the exact same port with SO_REUSEADDR.
+    let server2 = WebServer::new(
+        ServerConfig {
+            bind_addr: addr1.to_string(),
+            static_dir: dist.clone(),
+            max_body_bytes: 1024,
+        },
+        RpcRegistry::new(),
+    );
+    let (listener2, addr2) = server2
+        .bind_and_local_addr()
+        .expect("immediate rebind to same port must succeed");
+    assert_eq!(addr2, addr1, "port must stay identical across restart");
+
+    let (tx2, rx2) = oneshot::channel::<()>();
+    let task2 = tokio::spawn(async move {
+        server2
+            .serve_with_shutdown(listener2, async move {
+                let _ = rx2.await;
+            })
+            .await
+            .expect("second server ok");
+    });
+
+    let resp2 = tokio::task::spawn_blocking(move || {
+        send_raw(
+            addr2,
+            b"GET /index.html HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        )
+    })
+    .await
+    .expect("second request ok");
+    assert!(resp2.starts_with("HTTP/1.1 200 OK\r\n"), "{resp2}");
+
+    let _ = tx2.send(());
+    task2.await.expect("second server shut down cleanly");
+    let _ = fs::remove_dir_all(&dist);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bind_to_active_port_returns_clear_addr_in_use_error() {
+    let dist = temp_dist();
+    let holder = WebServer::new(
+        ServerConfig {
+            bind_addr: "127.0.0.1:0".to_string(),
+            static_dir: dist.clone(),
+            max_body_bytes: 1024,
+        },
+        RpcRegistry::new(),
+    );
+    let (_listener, addr) = holder.bind_and_local_addr().expect("bind holder");
+
+    let contender = WebServer::new(
+        ServerConfig {
+            bind_addr: addr.to_string(),
+            static_dir: dist.clone(),
+            max_body_bytes: 1024,
+        },
+        RpcRegistry::new(),
+    );
+    let err = contender
+        .bind_and_local_addr()
+        .expect_err("must fail instead of shifting ports");
+    assert_eq!(err.kind(), io::ErrorKind::AddrInUse, "{err}");
+    let msg = err.to_string();
+    assert!(
+        msg.contains(&addr.port().to_string()),
+        "error message must name port {}: {msg}",
+        addr.port()
+    );
+    assert!(
+        msg.contains("already in use"),
+        "error message should explain port contention: {msg}"
+    );
+
     let _ = fs::remove_dir_all(&dist);
 }

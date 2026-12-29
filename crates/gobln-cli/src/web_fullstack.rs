@@ -1641,12 +1641,23 @@ impl RpcWorker {
 
 impl Drop for RpcWorker {
     fn drop(&mut self) {
-        // Close stdin first so the worker exits cleanly on EOF.
+        // Close stdin first so the worker exits cleanly on EOF, with a bounded fallback kill.
         self.stdin.take();
         self.stdout.take();
         if let Some(mut child) = self.child.take() {
-            if matches!(child.try_wait(), Ok(None)) {
-                let _ = child.wait();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+            loop {
+                match child.try_wait() {
+                    Ok(Some(_)) | Err(_) => break,
+                    Ok(None) => {
+                        if std::time::Instant::now() >= deadline {
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            break;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                }
             }
         }
     }

@@ -18,7 +18,28 @@ fn free_local_addr() -> String {
 
 fn send_http(addr: &str, request: &[u8]) -> (String, Vec<u8>) {
     let mut stream = TcpStream::connect(addr).expect("connect to gob run");
-    stream.write_all(request).expect("write HTTP request");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .expect("set read timeout");
+    let sep_pos = request
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .expect("request HTTP separator");
+    let req_head = &request[..sep_pos];
+    let has_connection = req_head
+        .windows(11)
+        .any(|w| w.eq_ignore_ascii_case(b"connection:"));
+    if has_connection {
+        stream.write_all(request).expect("write HTTP request");
+    } else {
+        stream.write_all(req_head).expect("write request head");
+        stream
+            .write_all(b"\r\nConnection: close")
+            .expect("write Connection: close");
+        stream
+            .write_all(&request[sep_pos..])
+            .expect("write request body");
+    }
     stream.flush().expect("flush");
     let mut raw = Vec::new();
     stream.read_to_end(&mut raw).expect("read HTTP response");
@@ -206,7 +227,8 @@ fn gob_mount() -> Vec[u8] {
         let (head, body) = send_http(&addr, &ok_req);
         assert!(head.starts_with("HTTP/1.1 200 OK\r\n"), "head={head}\nbody={body:?}");
         assert!(
-            head.contains(&format!("Content-Type: {MSGPACK_CONTENT_TYPE}\r\n")),
+            head.to_ascii_lowercase()
+                .contains(&format!("content-type: {MSGPACK_CONTENT_TYPE}\r\n")),
             "{head}"
         );
         assert_eq!(
@@ -273,7 +295,8 @@ fn gob_mount() -> Vec[u8] {
             String::from_utf8_lossy(&resp_body)
         );
         assert!(
-            head.contains(&format!("Content-Type: {MSGPACK_CONTENT_TYPE}\r\n")),
+            head.to_ascii_lowercase()
+                .contains(&format!("content-type: {MSGPACK_CONTENT_TYPE}\r\n")),
             "{head}"
         );
         decode(&resp_body).expect("decode RPC response")
