@@ -6,8 +6,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
 use gobln_rt_web::{
-    MSGPACK_CONTENT_TYPE, RpcError, RpcRegistry, RpcResponse, ServerConfig, Value, WebServer,
-    decode, encode, rpc_msgpack_response,
+    APP_JS, MSGPACK_CONTENT_TYPE, RpcError, RpcRegistry, RpcResponse, ServerConfig, Value,
+    WebServer, decode, encode, rpc_msgpack_response, write_bootstrap_assets,
 };
 
 static TMP_SEQ: AtomicUsize = AtomicUsize::new(0);
@@ -50,6 +50,52 @@ fn split_http_response(raw: &[u8]) -> (&str, &[u8]) {
         .expect("HTTP header separator");
     let head = std::str::from_utf8(&raw[..pos]).expect("utf-8 headers");
     (head, &raw[pos + 4..])
+}
+
+#[test]
+fn tcp_loopback_serves_bootstrap_index_and_app_js() {
+    let dist = temp_dist();
+    let _ = fs::remove_dir_all(&dist);
+    write_bootstrap_assets(&dist, "Gobln Web").expect("write bootstrap assets");
+
+    let server = WebServer::new(
+        ServerConfig {
+            bind_addr: "127.0.0.1:0".to_string(),
+            static_dir: dist.clone(),
+            max_body_bytes: 1024,
+        },
+        RpcRegistry::new(),
+    );
+    let (listener, addr) = server.bind_and_local_addr().expect("bind loopback");
+    let handle = thread::spawn(move || {
+        server.serve_one(&listener).expect("serve index");
+        server.serve_one(&listener).expect("serve app.js");
+    });
+
+    let idx_raw = send_raw_bytes(addr, b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    let (idx_head, idx_body) = split_http_response(&idx_raw);
+    assert!(idx_head.starts_with("HTTP/1.1 200 OK\r\n"), "{idx_head}");
+    assert!(
+        idx_head.contains("Content-Type: text/html; charset=utf-8\r\n"),
+        "{idx_head}"
+    );
+    let idx_text = std::str::from_utf8(idx_body).expect("utf-8 index");
+    assert!(
+        idx_text.contains("<script type=\"module\" src=\"/app.js\"></script>"),
+        "{idx_text}"
+    );
+
+    let js_raw = send_raw_bytes(addr, b"GET /app.js HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    let (js_head, js_body) = split_http_response(&js_raw);
+    assert!(js_head.starts_with("HTTP/1.1 200 OK\r\n"), "{js_head}");
+    assert!(
+        js_head.contains("Content-Type: text/javascript; charset=utf-8\r\n"),
+        "{js_head}"
+    );
+    assert_eq!(js_body, APP_JS.as_bytes());
+
+    handle.join().expect("server thread ok");
+    let _ = fs::remove_dir_all(&dist);
 }
 
 #[test]

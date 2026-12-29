@@ -3,6 +3,7 @@
 //! Serves static assets (including `.wasm` with `application/wasm` and SPA fallback)
 //! and dispatches `POST /_rpc/<mod>/<fn>` calls through a pluggable [`RpcRegistry`].
 
+pub mod bootstrap;
 pub mod http;
 pub mod keyed_diff;
 pub mod msgpack;
@@ -14,6 +15,7 @@ use std::net::{SocketAddr, TcpListener};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+pub use bootstrap::{APP_JS, render_index_html, write_bootstrap_assets};
 pub use http::{DEFAULT_MAX_BODY_BYTES, HttpRequest, HttpResponse, ParseError};
 pub use keyed_diff::{DiffOp, plan_keyed_diff};
 pub use msgpack::{

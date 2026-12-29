@@ -1,0 +1,255 @@
+//! Zero-dependency HTML and ES-module JS bootstrap assets for Gobln `web-fullstack` apps.
+
+use std::fs;
+use std::io;
+use std::path::Path;
+
+/// Minimal ES-module bootstrap script loading `/client.wasm` and bridging DOM/RPC hooks.
+pub const APP_JS: &str = r#"const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+
+function readUtf8(memory, ptr, len) {
+  return decoder.decode(new Uint8Array(memory.buffer, ptr, len));
+}
+
+function indexAnchors(root, anchors, lists) {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_COMMENT);
+  let node = walker.nextNode();
+  while (node !== null) {
+    const data = node.data || "";
+    if (data.startsWith("when:")) {
+      const rest = data.slice(5);
+      const sep = rest.lastIndexOf(":");
+      if (sep !== -1) {
+        const slot = rest.slice(0, sep);
+        const branch = rest.slice(sep + 1);
+        const entry = anchors.get(slot) || { start: null, end: null, branch: null };
+        entry.start = node;
+        entry.branch = branch;
+        anchors.set(slot, entry);
+      }
+    } else if (data.startsWith("/when:")) {
+      const slot = data.slice(6);
+      const entry = anchors.get(slot) || { start: null, end: null, branch: null };
+      entry.end = node;
+      anchors.set(slot, entry);
+    } else if (data.startsWith("each:")) {
+      const slot = data.slice(5);
+      const entry = lists.get(slot) || { start: null, end: null };
+      entry.start = node;
+      lists.set(slot, entry);
+    } else if (data.startsWith("/each:")) {
+      const slot = data.slice(6);
+      const entry = lists.get(slot) || { start: null, end: null };
+      entry.end = node;
+      lists.set(slot, entry);
+    }
+    node = walker.nextNode();
+  }
+}
+
+async function boot() {
+  const root = document.getElementById("app");
+  if (!root) {
+    throw new Error("Missing #app mount container");
+  }
+
+  const anchors = new Map();
+  const lists = new Map();
+  let exports = null;
+
+  const imports = {
+    env: {
+      rpc_call(reqId, pathPtr, pathLen, bodyPtr, bodyLen) {
+        const path = readUtf8(exports.memory, pathPtr, pathLen);
+        const body = new Uint8Array(exports.memory.buffer, bodyPtr, bodyLen).slice();
+        fetch(path, {
+          method: "POST",
+          headers: { "Content-Type": "application/msgpack" },
+          body,
+        })
+          .then(async (resp) => {
+            const buf = new Uint8Array(await resp.arrayBuffer());
+            const outPtr = buf.length > 0 ? exports.gob_alloc(buf.length) : 0;
+            try {
+              if (buf.length > 0) {
+                new Uint8Array(exports.memory.buffer, outPtr, buf.length).set(buf);
+              }
+              exports.gob_on_rpc(reqId, resp.status, outPtr, buf.length);
+            } finally {
+              if (outPtr !== 0) {
+                exports.gob_free(outPtr, buf.length);
+              }
+            }
+          })
+          .catch((err) => {
+            console.error(String(err));
+            exports.gob_on_rpc(reqId, 0, 0, 0);
+          });
+      },
+
+      dom_replace_anchor(slotPtr, slotLen, branchPtr, branchLen, htmlPtr, htmlLen) {
+        const slot = readUtf8(exports.memory, slotPtr, slotLen);
+        const branch = readUtf8(exports.memory, branchPtr, branchLen);
+        const entry = anchors.get(slot);
+        if (!entry || !entry.start || !entry.end) {
+          return;
+        }
+        if (entry.branch === branch) {
+          return;
+        }
+        const html = readUtf8(exports.memory, htmlPtr, htmlLen);
+        const range = document.createRange();
+        range.setStartAfter(entry.start);
+        range.setEndBefore(entry.end);
+        range.deleteContents();
+        const template = document.createElement("template");
+        template.innerHTML = html;
+        const frag = template.content;
+        indexAnchors(frag, anchors, lists);
+        entry.end.parentNode.insertBefore(frag, entry.end);
+        entry.start.data = `when:${slot}:${branch}`;
+        entry.branch = branch;
+      },
+
+      console_error(ptr, len) {
+        console.error(readUtf8(exports.memory, ptr, len));
+      },
+    },
+  };
+
+  const { instance } = await WebAssembly.instantiateStreaming(fetch("/client.wasm"), imports);
+  exports = instance.exports;
+
+  exports.gob_mount();
+  indexAnchors(root, anchors, lists);
+
+  root.addEventListener("click", (event) => {
+    const target = event.target instanceof Element ? event.target.closest("[data-gob-click]") : null;
+    if (!target || !root.contains(target)) {
+      return;
+    }
+    const msg = target.getAttribute("data-gob-click") || "";
+    const bytes = encoder.encode(msg);
+    const ptr = bytes.length > 0 ? exports.gob_alloc(bytes.length) : 0;
+    try {
+      if (bytes.length > 0) {
+        new Uint8Array(exports.memory.buffer, ptr, bytes.length).set(bytes);
+      }
+      exports.gob_dispatch(ptr, bytes.length);
+    } finally {
+      if (ptr !== 0) {
+        exports.gob_free(ptr, bytes.length);
+      }
+    }
+  });
+}
+
+boot().catch((err) => console.error(err));
+"#;
+
+fn escape_html(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// Renders the minimal `index.html` bootstrap document with an HTML-escaped `<title>`.
+pub fn render_index_html(title: &str) -> String {
+    let escaped_title = escape_html(title);
+    format!(
+        "<!doctype html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"utf-8\">\n  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n  <title>{escaped_title}</title>\n</head>\n<body>\n  <div id=\"app\"></div>\n  <script type=\"module\" src=\"/app.js\"></script>\n</body>\n</html>\n"
+    )
+}
+
+/// Deterministically writes `index.html` and `app.js` into `dist_dir` (creating it if needed).
+pub fn write_bootstrap_assets(dist_dir: &Path, title: &str) -> io::Result<()> {
+    fs::create_dir_all(dist_dir)?;
+    fs::write(dist_dir.join("index.html"), render_index_html(title))?;
+    fs::write(dist_dir.join("app.js"), APP_JS)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static TMP_SEQ: AtomicUsize = AtomicUsize::new(0);
+
+    fn temp_dist(tag: &str) -> PathBuf {
+        let id = TMP_SEQ.fetch_add(1, Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!(
+            "gobln_rt_web_bootstrap_{tag}_{}_{id}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn renders_index_html_and_escapes_title() {
+        let html = render_index_html("Gobln Counter");
+        assert!(html.contains("<title>Gobln Counter</title>"), "{html}");
+        assert!(html.contains("<div id=\"app\"></div>"), "{html}");
+        assert!(
+            html.contains("<script type=\"module\" src=\"/app.js\"></script>"),
+            "{html}"
+        );
+
+        let escaped = render_index_html("<script>&\"'");
+        assert!(
+            escaped.contains("<title>&lt;script&gt;&amp;&quot;&#39;</title>"),
+            "{escaped}"
+        );
+    }
+
+    #[test]
+    fn app_js_contains_required_abi_hooks() {
+        for hook in [
+            "rpc_call",
+            "dom_replace_anchor",
+            "console_error",
+            "gob_mount",
+            "gob_dispatch",
+            "gob_on_rpc",
+            "gob_alloc",
+            "gob_free",
+            "application/msgpack",
+            "data-gob-click",
+            "SHOW_COMMENT",
+            "instantiateStreaming",
+        ] {
+            assert!(APP_JS.contains(hook), "APP_JS missing hook `{hook}`");
+        }
+    }
+
+    #[test]
+    fn write_bootstrap_assets_is_deterministic() {
+        let dir = temp_dist("det");
+        write_bootstrap_assets(&dir, "Demo").expect("first write");
+        let idx1 = fs::read(dir.join("index.html")).expect("read index 1");
+        let js1 = fs::read(dir.join("app.js")).expect("read js 1");
+
+        write_bootstrap_assets(&dir, "Demo").expect("second write");
+        let idx2 = fs::read(dir.join("index.html")).expect("read index 2");
+        let js2 = fs::read(dir.join("app.js")).expect("read js 2");
+
+        assert_eq!(idx1, idx2);
+        assert_eq!(js1, js2);
+        assert_eq!(js1, APP_JS.as_bytes());
+        assert_eq!(idx1, render_index_html("Demo").as_bytes());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
