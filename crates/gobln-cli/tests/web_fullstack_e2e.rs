@@ -143,8 +143,9 @@ fn checked_inc(n: i64) -> Result[i64, RpcError] {
         r#"
 use web::dom::{h1, text, render_html};
 
-fn main() {
+fn gob_mount() -> Vec[u8] {
   let _html = render_html(h1([], [text("Counter")]));
+  [0x92u8, 0x00u8, 0x90u8]
 }
 "#,
     )
@@ -383,7 +384,11 @@ fn gob_build_web_fullstack_rejects_client_fs_and_server_closure_rpc() {
         "fn run(f: fn(i64) -> i64) -> i64 { f(1) }\n",
     )
     .expect("write api.gob");
-    fs::write(proj_cb.join("src/client/app.gob"), "fn main() {}\n").expect("write app.gob");
+    fs::write(
+        proj_cb.join("src/client/app.gob"),
+        "fn gob_mount() -> Vec[u8] { [0x92u8, 0xc0u8, 0x90u8] }\n",
+    )
+    .expect("write app.gob");
 
     let out_cb = Command::new(gob)
         .args(["build"])
@@ -394,6 +399,24 @@ fn gob_build_web_fullstack_rejects_client_fs_and_server_closure_rpc() {
     let err_cb = String::from_utf8_lossy(&out_cb.stderr);
     assert!(err_cb.contains("not MessagePack-serializable"), "{err_cb}");
     let _ = fs::remove_dir_all(&proj_cb);
+
+    // 3. `fn main()` in a web-fullstack client must fail (reactor mode required).
+    let proj_main = temp_project("client_main");
+    fs::write(
+        proj_main.join("gob.toml"),
+        "[package]\nname = \"bad\"\nkind = \"web-fullstack\"\n",
+    )
+    .expect("write gob.toml");
+    fs::write(proj_main.join("src/client/app.gob"), "fn main() {}\n").expect("write app.gob");
+    let out_main = Command::new(gob)
+        .args(["build"])
+        .current_dir(&proj_main)
+        .output()
+        .expect("run gob build");
+    assert!(!out_main.status.success(), "client fn main() must fail");
+    let err_main = String::from_utf8_lossy(&out_main.stderr);
+    assert!(err_main.contains("must use reactor mode"), "{err_main}");
+    let _ = fs::remove_dir_all(&proj_main);
 }
 
 fn read_uleb128(bytes: &[u8], pos: &mut usize) -> u32 {

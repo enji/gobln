@@ -21,7 +21,7 @@ use gobln_syntax::ast::{
 use gobln_syntax::stdlib::stdlib_module_path_for_file;
 use gobln_syntax::{parse_source, parse_stdlib_source};
 use gobln_typeck::check_program;
-use gobln_wasm::{emit_wasm, emit_wasm_reactor};
+use gobln_wasm::emit_wasm_reactor;
 
 use crate::config::ResolvedConfig;
 use crate::native::build_native_executable;
@@ -1743,20 +1743,20 @@ pub fn build_web_fullstack(
     };
 
     let has_main = ast.items.iter().any(|it| matches!(it, Item::Fn(f) if f.name == "main"));
-    let wasm = if has_main {
-        let ir = lower_program(&typed);
-        emit_wasm(&ir)
-    } else {
-        let export_names: Vec<String> = CLIENT_REACTOR_EXPORTS
-            .iter()
-            .filter(|&&name| typed.functions.iter().any(|f| f.name == name))
-            .map(|&name| name.to_string())
-            .collect();
-        let ir = lower_program_for_reactor(&typed, &export_names).map_err(|errs| {
-            anyhow::anyhow!("failed to lower client reactor `{client_name}`: {}", errs.join("; "))
-        })?;
-        emit_wasm_reactor(&ir)
-    };
+    if has_main {
+        bail!(
+            "web-fullstack client `{client_name}` must use reactor mode (omit `fn main()` and export `gob_mount`, `gob_dispatch`, and `gob_on_rpc`)"
+        );
+    }
+    let export_names: Vec<String> = CLIENT_REACTOR_EXPORTS
+        .iter()
+        .filter(|&&name| typed.functions.iter().any(|f| f.name == name))
+        .map(|&name| name.to_string())
+        .collect();
+    let ir = lower_program_for_reactor(&typed, &export_names).map_err(|errs| {
+        anyhow::anyhow!("failed to lower client reactor `{client_name}`: {}", errs.join("; "))
+    })?;
+    let wasm = emit_wasm_reactor(&ir);
 
     let pkg_name = resolved.package.name.as_deref().unwrap_or("Gobln App");
     write_bootstrap_assets(&dist_dir, pkg_name)
