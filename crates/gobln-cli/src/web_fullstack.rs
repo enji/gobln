@@ -23,6 +23,7 @@ use gobln_syntax::{parse_source, parse_stdlib_source};
 use gobln_typeck::check_program;
 use gobln_wasm::emit_wasm_reactor;
 
+use crate::client_entry::{generate_client_entry_source, has_manual_client_entrypoints};
 use crate::config::ResolvedConfig;
 use crate::native::build_native_executable;
 use crate::{ErrorFormat, print_diagnostics};
@@ -1773,15 +1774,10 @@ pub fn build_web_app(
 
     check_client_no_server_effects(&client_entry, &ast)?;
 
-    let typed = match check_program(&client_name, &client_src, &ast) {
-        Ok(t) => t,
-        Err(diags) => {
-            print_diagnostics(&diags, error_format);
-            bail!("client typecheck failed for `{client_name}`");
-        }
-    };
-
-    let has_main = ast.items.iter().any(|it| matches!(it, Item::Fn(f) if f.name == "main"));
+    let has_main = ast
+        .items
+        .iter()
+        .any(|it| matches!(it, Item::Fn(f) if f.name == "main"));
     if has_main {
         let kind_label = if frontend_only {
             "web-frontend"
@@ -1792,13 +1788,41 @@ pub fn build_web_app(
             "{kind_label} client `{client_name}` must use reactor mode (omit `fn main()` and export `gob_mount`, `gob_dispatch`, and `gob_on_rpc`)"
         );
     }
+
+    let (compile_name, compile_src, compile_ast) = if has_manual_client_entrypoints(&ast) {
+        (client_name.clone(), client_src, ast)
+    } else {
+        let gen_src = generate_client_entry_source(&client_src, &ast)?;
+        fs::create_dir_all(&dist_dir)
+            .with_context(|| format!("failed to create `{}`", dist_dir.display()))?;
+        let gen_path = dist_dir.join("__client_entry.gob");
+        fs::write(&gen_path, &gen_src)
+            .with_context(|| format!("failed to write `{}`", gen_path.display()))?;
+        let gen_name = gen_path.display().to_string();
+        let gen_ast = match parse_source(&gen_name, &gen_src) {
+            Ok(p) => p,
+            Err(diags) => {
+                print_diagnostics(&diags, error_format);
+                bail!("failed to parse generated client entry `{gen_name}`");
+            }
+        };
+        (gen_name, gen_src, gen_ast)
+    };
+
+    let typed = match check_program(&compile_name, &compile_src, &compile_ast) {
+        Ok(t) => t,
+        Err(diags) => {
+            print_diagnostics(&diags, error_format);
+            bail!("client typecheck failed for `{compile_name}`");
+        }
+    };
     let export_names: Vec<String> = CLIENT_REACTOR_EXPORTS
         .iter()
         .filter(|&&name| typed.functions.iter().any(|f| f.name == name))
         .map(|&name| name.to_string())
         .collect();
     let ir = lower_program_for_reactor(&typed, &export_names).map_err(|errs| {
-        anyhow::anyhow!("failed to lower client reactor `{client_name}`: {}", errs.join("; "))
+        anyhow::anyhow!("failed to lower client reactor `{compile_name}`: {}", errs.join("; "))
     })?;
     let wasm = emit_wasm_reactor(&ir);
 

@@ -925,3 +925,134 @@ fn gob_build_web_frontend_primary_fallback_and_rejects_main_or_server() {
     assert!(err_srv.contains("web-fullstack"), "{err_srv}");
     let _ = fs::remove_dir_all(&proj_srv);
 }
+
+#[test]
+fn gob_build_web_frontend_autogen_client_entry_and_rejects_unsupported_model() {
+    let gob = env!("CARGO_BIN_EXE_gob");
+
+    // 1. Auto-generated __client_entry.gob for a TEA app omitting gob_mount/gob_dispatch/gob_on_rpc.
+    let proj = temp_project("frontend_autogen");
+    let _ = fs::remove_dir_all(proj.join("src/client"));
+    fs::write(
+        proj.join("gob.toml"),
+        "[package]\nname = \"fe_auto\"\nversion = \"0.1.0\"\nkind = \"web-frontend\"\n",
+    )
+    .expect("write gob.toml");
+    fs::write(
+        proj.join("src/app.gob"),
+        r#"
+use web::tea::Cmd;
+
+enum Mode {
+  Idle,
+  Active,
+}
+
+type Model = (count: i64, mode: Mode, items: Vec[String], busy: bool);
+
+enum Msg {
+  Inc,
+}
+
+fn parse_msg(s: String) -> Option[Msg] {
+  if s == "inc" { Some(Msg::Inc) } else { None }
+}
+
+fn view(m: Model) -> String {
+  "count={m.count}"
+}
+
+fn init() -> (Model, Vec[Cmd]) {
+  let empty: Vec[String] = vec::new[String]();
+  let m = Model(count: 0, mode: Mode::Idle, items: empty, busy: false);
+  let cmds: Vec[Cmd] = [Cmd::DomMount(view(m))];
+  (m, cmds)
+}
+
+fn update(msg: Msg, m: Model) -> (Model, Vec[Cmd]) {
+  match msg {
+    Msg::Inc -> {
+      let next = Model(count: m.count + 1, mode: Mode::Active, items: m.items, busy: m.busy);
+      let cmds: Vec[Cmd] = [Cmd::DomSetText("count", next.count.to_string())];
+      (next, cmds)
+    },
+  }
+}
+"#,
+    )
+    .expect("write src/app.gob");
+
+    let out = Command::new(gob)
+        .args(["build"])
+        .current_dir(&proj)
+        .output()
+        .expect("run gob build");
+    assert!(
+        out.status.success(),
+        "autogen web-frontend build failed:\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let dist = proj.join("target/web");
+    assert!(dist.join("__client_entry.gob").is_file());
+    let wasm = fs::read(dist.join("client.wasm")).expect("read client.wasm");
+    let imports = parse_wasm_imports(&wasm);
+    assert!(
+        !imports.iter().any(|(m, _)| m == "wasi_snapshot_preview1"),
+        "autogen client.wasm must not import wasi_snapshot_preview1: {imports:?}"
+    );
+    assert_eq!(
+        parse_wasm_export_signature(&wasm, "gob_mount"),
+        (vec![], vec![0x7e])
+    );
+    assert_eq!(
+        parse_wasm_export_signature(&wasm, "gob_dispatch"),
+        (vec![0x7f, 0x7f, 0x7f, 0x7f], vec![0x7e])
+    );
+    assert_eq!(
+        parse_wasm_export_signature(&wasm, "gob_on_rpc"),
+        (vec![0x7f, 0x7f, 0x7f, 0x7f, 0x7f, 0x7f], vec![0x7e])
+    );
+    let _ = fs::remove_dir_all(&proj);
+
+    // 2. Reject unsupported type (f64) inside Model codec generation.
+    let proj_bad = temp_project("frontend_bad_model");
+    let _ = fs::remove_dir_all(proj_bad.join("src/client"));
+    fs::write(
+        proj_bad.join("gob.toml"),
+        "[package]\nname = \"fe_bad\"\nkind = \"web-frontend\"\n",
+    )
+    .expect("write gob.toml");
+    fs::write(
+        proj_bad.join("src/app.gob"),
+        r#"
+use web::tea::Cmd;
+type Model = (ratio: f64);
+enum Msg { Nop }
+fn view(m: Model) -> String { "" }
+fn init() -> (Model, Vec[Cmd]) {
+  let empty: Vec[Cmd] = vec::new[Cmd]();
+  (Model(ratio: 1.0), empty)
+}
+fn update(msg: Msg, m: Model) -> (Model, Vec[Cmd]) {
+  let _ = msg;
+  let empty: Vec[Cmd] = vec::new[Cmd]();
+  (m, empty)
+}
+"#,
+    )
+    .expect("write bad src/app.gob");
+
+    let out_bad = Command::new(gob)
+        .args(["build"])
+        .current_dir(&proj_bad)
+        .output()
+        .expect("run gob build");
+    assert!(!out_bad.status.success(), "unsupported Model type must fail");
+    let err_bad = String::from_utf8_lossy(&out_bad.stderr);
+    assert!(
+        err_bad.contains("unsupported type in Model codec generation"),
+        "{err_bad}"
+    );
+    let _ = fs::remove_dir_all(&proj_bad);
+}

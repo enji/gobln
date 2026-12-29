@@ -1,3 +1,4 @@
+mod client_entry;
 mod config;
 mod doc;
 mod native;
