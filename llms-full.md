@@ -677,7 +677,8 @@ fn main() with(Console) {
 
 ### `web::dom`
 - `enum Attr derive(Eq, Show) { Pair(name: String, value: String), BoolAttr(name: String, enabled: bool) }`
-- `enum Node derive(Eq, Show) { Element(tag: String, attrs: Vec[Attr], children: Vec[Node]), Text(content: String), Empty }`
+- `type KeyedItem = (key: String, node: Node) derive(Eq, Show)`
+- `enum Node derive(Eq, Show) { Element(tag: String, attrs: Vec[Attr], children: Vec[Node]), Text(content: String), Anchor(slot_id: String, branch_key: String, child: Node), KeyedList(slot_id: String, items: Vec[KeyedItem]), Empty }`
 - `fn attr(name: String, value: String) -> Attr`
 - `fn class(value: String) -> Attr`
 - `fn id(value: String) -> Attr`
@@ -698,6 +699,9 @@ fn main() with(Console) {
 - `fn a(attrs: Vec[Attr], children: Vec[Node]) -> Node`
 - `fn text(content: String) -> Node`
 - `fn empty() -> Node`
+- `fn when(slot_id: String, cond: bool, render: fn() -> Node) -> Node`
+- `fn switch_branch(slot_id: String, branch_key: String, render: fn() -> Node) -> Node`
+- `fn each_keyed[T](slot_id: String, items: Vec[T], key_of: fn(T) -> String, render: fn(T) -> Node) -> Node`
 - `fn render_html(node: Node) -> String`
 
 ### `web::tea`

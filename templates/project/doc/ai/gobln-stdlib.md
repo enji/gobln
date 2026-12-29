@@ -891,7 +891,8 @@ Built-in assertion primitives for `test "..." { ... }` blocks and `gob test`.
 Pure Gobln DOM node builders, typed attributes, and XSS-safe HTML rendering.
 
 - `enum Attr derive(Eq, Show) { Pair(name: String, value: String), BoolAttr(name: String, enabled: bool) }` — HTML element attribute passed in `Vec[Attr]`.
-- `enum Node derive(Eq, Show) { Element(tag: String, attrs: Vec[Attr], children: Vec[Node]), Text(content: String), Empty }` — Pure immutable DOM tree node.
+- `type KeyedItem = (key: String, node: Node) derive(Eq, Show)` — Keyed DOM node entry stored in `Node::KeyedList`.
+- `enum Node derive(Eq, Show) { Element(tag: String, attrs: Vec[Attr], children: Vec[Node]), Text(content: String), Anchor(slot_id: String, branch_key: String, child: Node), KeyedList(slot_id: String, items: Vec[KeyedItem]), Empty }` — Pure immutable DOM tree node.
 - `fn attr(name: String, value: String) -> Attr` — Creates a name-value HTML attribute (`name="value"`).
 - `fn class(value: String) -> Attr` — Creates a `class` HTML attribute.
 - `fn id(value: String) -> Attr` — Creates an `id` HTML attribute.
@@ -912,6 +913,9 @@ Pure Gobln DOM node builders, typed attributes, and XSS-safe HTML rendering.
 - `fn a(attrs: Vec[Attr], children: Vec[Node]) -> Node` — Creates an `<a>` element node.
 - `fn text(content: String) -> Node` — Creates a plain text leaf node (escaped during `render_html`).
 - `fn empty() -> Node` — Creates an empty node that renders as `""`.
+- `fn when(slot_id: String, cond: bool, render: fn() -> Node) -> Node` — Creates a conditional anchor slot (`when:<slot_id>:<true|false>`).
+- `fn switch_branch(slot_id: String, branch_key: String, render: fn() -> Node) -> Node` — Creates a named branch anchor slot (`when:<slot_id>:<branch_key>`).
+- `fn each_keyed[T](slot_id: String, items: Vec[T], key_of: fn(T) -> String, render: fn(T) -> Node) -> Node` — Creates a keyed list slot (`each:<slot_id>`) from `items`.
 - `fn render_html(node: Node) -> String` — Renders a `Node` tree into an XSS-safe HTML string.
 
 ## `web::tea`

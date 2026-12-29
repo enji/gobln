@@ -6,10 +6,15 @@ enum Attr derive(Eq, Show) {
   BoolAttr(name: String, enabled: bool),
 }
 
+/// Keyed DOM node entry stored in `Node::KeyedList`.
+type KeyedItem = (key: String, node: Node) derive(Eq, Show);
+
 /// Pure immutable DOM tree node.
 enum Node derive(Eq, Show) {
   Element(tag: String, attrs: Vec[Attr], children: Vec[Node]),
   Text(content: String),
+  Anchor(slot_id: String, branch_key: String, child: Node),
+  KeyedList(slot_id: String, items: Vec[KeyedItem]),
   Empty,
 }
 
@@ -113,6 +118,51 @@ fn empty() -> Node {
   Node::Empty
 }
 
+/// Creates a conditional anchor slot (`when:<slot_id>:<true|false>`).
+///
+/// Only invokes `render` when `cond` is `true`.
+///
+/// # Examples
+/// ```gobln
+/// use web::dom::{when, text, render_html};
+/// assert_eq(
+///   render_html(when("flag", false, || text("hi"))),
+///   "<!--when:flag:false--><!--/when:flag-->",
+/// );
+/// ```
+fn when(slot_id: String, cond: bool, render: fn() -> Node) -> Node {
+  if cond {
+    Node::Anchor(slot_id: slot_id, branch_key: "true", child: render())
+  } else {
+    Node::Anchor(slot_id: slot_id, branch_key: "false", child: Node::Empty)
+  }
+}
+
+/// Creates a named branch anchor slot (`when:<slot_id>:<branch_key>`).
+///
+/// # Examples
+/// ```gobln
+/// use web::dom::{switch_branch, text, render_html};
+/// assert_eq(
+///   render_html(switch_branch("err", "some", || text("boom"))),
+///   "<!--when:err:some-->boom<!--/when:err-->",
+/// );
+/// ```
+fn switch_branch(slot_id: String, branch_key: String, render: fn() -> Node) -> Node {
+  Node::Anchor(slot_id: slot_id, branch_key: branch_key, child: render())
+}
+
+/// Creates a keyed list slot (`each:<slot_id>`) from `items`.
+///
+/// Maps each element to `KeyedItem(key: key_of(item), node: render(item))`.
+fn each_keyed[T](slot_id: String, items: Vec[T], key_of: fn(T) -> String, render: fn(T) -> Node) -> Node {
+  let init: Vec[KeyedItem] = vec::with_capacity[KeyedItem](len(items));
+  let keyed = items.fold(init, |acc, item| {
+    acc.push(KeyedItem(key: key_of(item), node: render(item)))
+  });
+  Node::KeyedList(slot_id: slot_id, items: keyed)
+}
+
 fn _escape_html(s: String) -> String {
   let init = string::with_capacity(len(s));
   s.chars().fold(init, |acc, c| {
@@ -149,6 +199,29 @@ fn _render_into(acc: String, node: Node) -> String {
   match node {
     Node::Empty -> acc,
     Node::Text(content) -> acc.append(_escape_html(content)),
+    Node::Anchor(slot_id, branch_key, child) -> {
+      let esc_slot = _escape_html(slot_id);
+      let esc_branch = _escape_html(branch_key);
+      let opened = acc
+        .append("<!--when:")
+        .append(esc_slot)
+        .push_char(':')
+        .append(esc_branch)
+        .append("-->");
+      let body = _render_into(opened, child);
+      body.append("<!--/when:").append(esc_slot).append("-->")
+    },
+    Node::KeyedList(slot_id, items) -> {
+      let esc_slot = _escape_html(slot_id);
+      let opened = acc.append("<!--each:").append(esc_slot).append("-->");
+      let body = items.fold(opened, |buf, item| {
+        let esc_key = _escape_html(item.key);
+        let item_open = buf.append("<!--key:").append(esc_key).append("-->");
+        let item_body = _render_into(item_open, item.node);
+        item_body.append("<!--/key:").append(esc_key).append("-->")
+      });
+      body.append("<!--/each:").append(esc_slot).append("-->")
+    },
     Node::Element(tag, attrs, children) -> {
       let opened = attrs
         .fold(acc.push_char('<').append(tag), |buf, item| _render_attr(buf, item))
