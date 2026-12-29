@@ -58,8 +58,32 @@ async function boot() {
   const lists = new Map();
   let exports = null;
 
+  function indexComments(target) {
+    anchors.clear();
+    lists.clear();
+    indexAnchors(target, anchors, lists);
+  }
+
   const imports = {
     env: {
+      dom_mount(ptr, len) {
+        const html = readUtf8(exports.memory, ptr, len);
+        root.innerHTML = html;
+        indexComments(root);
+      },
+
+      dom_set_text(slotPtr, slotLen, textPtr, textLen) {
+        const slot = readUtf8(exports.memory, slotPtr, slotLen);
+        const text = readUtf8(exports.memory, textPtr, textLen);
+        const escaped = typeof CSS !== "undefined" && typeof CSS.escape === "function"
+          ? CSS.escape(slot)
+          : slot.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+        const el = root.querySelector(`[data-gob-slot="${escaped}"]`);
+        if (el) {
+          el.textContent = text;
+        }
+      },
+
       rpc_call(reqId, pathPtr, pathLen, bodyPtr, bodyLen) {
         const path = readUtf8(exports.memory, pathPtr, pathLen);
         const body = new Uint8Array(exports.memory.buffer, bodyPtr, bodyLen).slice();
@@ -122,7 +146,7 @@ async function boot() {
   exports = instance.exports;
 
   exports.gob_mount();
-  indexAnchors(root, anchors, lists);
+  indexComments(root);
 
   root.addEventListener("click", (event) => {
     const target = event.target instanceof Element ? event.target.closest("[data-gob-click]") : null;
@@ -217,6 +241,11 @@ mod tests {
     #[test]
     fn app_js_contains_required_abi_hooks() {
         for hook in [
+            "dom_mount",
+            "dom_set_text",
+            "data-gob-slot",
+            "textContent",
+            "indexComments",
             "rpc_call",
             "dom_replace_anchor",
             "console_error",
