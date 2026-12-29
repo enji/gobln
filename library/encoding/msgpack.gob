@@ -232,6 +232,63 @@ fn read_bool(bs: Vec[u8], pos: usize) -> Result[(bool, usize), String] {
   }
 }
 
+/// Decodes a MessagePack array length (`fixarray` or `array16`) starting at `pos`.
+fn read_array_len(bs: Vec[u8], pos: usize) -> Result[(usize, usize), String] {
+  if pos >= len(bs) {
+    Err("unexpected EOF reading array length")
+  } else {
+    let tag = bs[pos];
+    if tag >= 0x90u8 && tag <= 0x9fu8 {
+      Ok((widen[usize](tag & 0x0fu8), pos + 1usize))
+    } else if tag == 0xdcu8 {
+      match _read_be_u16(bs, pos + 1usize) {
+        Ok((n, p)) -> Ok((n as usize, p)),
+        Err(e) -> Err(e),
+      }
+    } else {
+      Err("expected MessagePack array header")
+    }
+  }
+}
+
+fn _read_str_bytes(bs: Vec[u8], pos: usize, count: usize) -> Result[(String, usize), String] {
+  if count > len(bs) - pos {
+    Err("unexpected EOF reading string bytes")
+  } else {
+    let init: Vec[u8] = vec::with_capacity[u8](count);
+    let raw = (0usize..count).fold(init, |acc, i| acc.push(bs[pos + i]));
+    match std::string::from_bytes(raw) {
+      Ok(s) -> Ok((s, pos + count)),
+      Err(_) -> Err("invalid UTF-8 in MessagePack string"),
+    }
+  }
+}
+
+/// Decodes a UTF-8 MessagePack string (`fixstr`, `str8`, or `str16`) starting at `pos`.
+fn read_str(bs: Vec[u8], pos: usize) -> Result[(String, usize), String] {
+  if pos >= len(bs) {
+    Err("unexpected EOF reading string header")
+  } else {
+    let tag = bs[pos];
+    if tag >= 0xa0u8 && tag <= 0xbfu8 {
+      _read_str_bytes(bs, pos + 1usize, widen[usize](tag & 0x1fu8))
+    } else if tag == 0xd9u8 {
+      if pos + 2usize > len(bs) {
+        Err("unexpected EOF reading str8 length")
+      } else {
+        _read_str_bytes(bs, pos + 2usize, widen[usize](bs[pos + 1usize]))
+      }
+    } else if tag == 0xdau8 {
+      match _read_be_u16(bs, pos + 1usize) {
+        Ok((n, p)) -> _read_str_bytes(bs, p, n as usize),
+        Err(e) -> Err(e),
+      }
+    } else {
+      Err("expected MessagePack string header")
+    }
+  }
+}
+
 /// Decodes a `[0, value]` RPC OK response envelope containing an `i64`.
 fn decode_rpc_ok_i64(bytes: Vec[u8]) -> Result[i64, String] {
   if len(bytes) < 3usize || bytes[0] != 0x92u8 {

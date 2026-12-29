@@ -1,0 +1,436 @@
+//! Full-stack TodoMVC reactor client sending mutations over `/_rpc/todos/*` (MessagePack).
+
+use encoding::msgpack::{
+  push_array_len, push_bool, push_i64, push_str, read_array_len, read_bool, read_i64, read_str,
+};
+use web::dom::{
+  attr, button, class, div, footer, h1, header, id, li, main, p, render_html, section, span, text,
+  ul,
+};
+use web::tea::{Cmd, encode_tea_result};
+
+type Todo = (id: i64, title: String, done: bool);
+
+enum Filter derive(Eq, Show) {
+  All,
+  Active,
+  Completed,
+}
+
+type Model = (todos: Vec[Todo], next_id: i64, filter: Filter, draft: String, loading: bool);
+
+enum Msg {
+  Refresh,
+  Add,
+  SetDraft(String),
+  Toggle(i64),
+  Remove(i64),
+  ClearCompleted,
+  SetFilter(Filter),
+}
+
+fn _empty_model() -> Model {
+  let empty: Vec[Todo] = vec::new[Todo]();
+  Model(todos: empty, next_id: 1, filter: Filter::All, draft: "Buy milk", loading: false)
+}
+
+fn _filter_to_i64(f: Filter) -> i64 {
+  match f {
+    Filter::All -> 0,
+    Filter::Active -> 1,
+    Filter::Completed -> 2,
+  }
+}
+
+fn _filter_from_i64(n: i64) -> Filter {
+  match n {
+    1 -> Filter::Active,
+    2 -> Filter::Completed,
+    _ -> Filter::All,
+  }
+}
+
+fn _push_todo(out: Vec[u8], todo: Todo) -> Vec[u8] {
+  push_bool(push_str(push_i64(out.push(0x93u8), todo.id), todo.title), todo.done)
+}
+
+fn _push_todos(out: Vec[u8], todos: Vec[Todo]) -> Vec[u8] {
+  let hdr = push_array_len(out, len(todos));
+  todos.fold(hdr, |acc, t| _push_todo(acc, t))
+}
+
+fn _encode_model(m: Model) -> Vec[u8] {
+  push_bool(
+    push_str(
+      push_i64(push_i64(_push_todos([0x95u8], m.todos), m.next_id), _filter_to_i64(m.filter)),
+      m.draft,
+    ),
+    m.loading,
+  )
+}
+
+fn _read_todo(bs: Vec[u8], pos: usize) -> Result[(Todo, usize), String] {
+  match read_array_len(bs, pos) {
+    Err(e) -> Err(e),
+    Ok((n, p0)) -> {
+      if n != 3usize {
+        Err("expected 3-element Todo")
+      } else {
+        match read_i64(bs, p0) {
+          Err(e) -> Err(e),
+          Ok((tid, p1)) -> match read_str(bs, p1) {
+            Err(e) -> Err(e),
+            Ok((title, p2)) -> match read_bool(bs, p2) {
+              Err(e) -> Err(e),
+              Ok((done, p3)) -> Ok((Todo(id: tid, title: title, done: done), p3)),
+            },
+          },
+        }
+      }
+    },
+  }
+}
+
+fn _read_todos(bs: Vec[u8], pos: usize) -> Result[(Vec[Todo], usize), String] {
+  match read_array_len(bs, pos) {
+    Err(e) -> Err(e),
+    Ok((count, p0)) -> {
+      if count > len(bs) - p0 {
+        Err("todo count exceeds remaining bytes")
+      } else {
+        let init_vec: Vec[Todo] = vec::with_capacity[Todo](count);
+        let init_res: Result[Vec[Todo], String] = Ok(init_vec);
+        let done = (0usize..count).fold((init_res, p0), |st, _i| {
+          let (acc_res, cur) = st;
+          match acc_res {
+            Err(e) -> (Err(e), cur),
+            Ok(acc) -> match _read_todo(bs, cur) {
+              Err(e) -> (Err(e), cur),
+              Ok((t, next_p)) -> (Ok(acc.push(t)), next_p),
+            },
+          }
+        });
+        let (res, end_p) = done;
+        match res {
+          Err(e) -> Err(e),
+          Ok(vs) -> Ok((vs, end_p)),
+        }
+      }
+    },
+  }
+}
+
+fn _decode_model(state: Vec[u8]) -> Model {
+  let fallback = _empty_model();
+  if len(state) < 6usize || state[0] != 0x95u8 {
+    fallback
+  } else {
+    match _read_todos(state, 1usize) {
+      Err(_) -> fallback,
+      Ok((todos, p1)) -> match read_i64(state, p1) {
+        Err(_) -> fallback,
+        Ok((next_id, p2)) -> match read_i64(state, p2) {
+          Err(_) -> fallback,
+          Ok((fcode, p3)) -> match read_str(state, p3) {
+            Err(_) -> fallback,
+            Ok((draft, p4)) -> match read_bool(state, p4) {
+              Err(_) -> fallback,
+              Ok((loading, _)) -> Model(
+                todos: todos,
+                next_id: next_id,
+                filter: _filter_from_i64(fcode),
+                draft: draft,
+                loading: loading,
+              ),
+            },
+          },
+        },
+      },
+    }
+  }
+}
+
+fn _decode_rpc_todos(bytes: Vec[u8]) -> Result[Vec[Todo], String] {
+  if len(bytes) < 3usize || bytes[0] != 0x92u8 {
+    Err("expected 2-element RPC response envelope")
+  } else {
+    match read_i64(bytes, 1usize) {
+      Err(e) -> Err(e),
+      Ok((tag, p1)) -> match tag {
+        0 -> match _read_todos(bytes, p1) {
+          Err(e) -> Err(e),
+          Ok((todos, p2)) -> {
+            if p2 != len(bytes) {
+              Err("trailing bytes in RPC todos response")
+            } else {
+              Ok(todos)
+            }
+          },
+        },
+        1 -> Err("RPC returned error envelope"),
+        2 -> Err("RPC protocol error envelope"),
+        _ -> Err("unexpected RPC envelope tag"),
+      },
+    }
+  }
+}
+
+fn _bytes_to_str(bs: Vec[u8]) -> String {
+  match std::string::from_bytes(bs) {
+    Ok(s) -> s,
+    Err(_) -> "",
+  }
+}
+
+fn _parse_msg(ev: Vec[u8]) -> Option[Msg] {
+  let s = _bytes_to_str(ev);
+  if s == "refresh" {
+    Some(Msg::Refresh)
+  } else if s == "add" {
+    Some(Msg::Add)
+  } else if s == "clear" {
+    Some(Msg::ClearCompleted)
+  } else if s == "filter:all" {
+    Some(Msg::SetFilter(Filter::All))
+  } else if s == "filter:active" {
+    Some(Msg::SetFilter(Filter::Active))
+  } else if s == "filter:completed" {
+    Some(Msg::SetFilter(Filter::Completed))
+  } else {
+    match s.strip_prefix("draft:") {
+      Some(d) -> Some(Msg::SetDraft(d)),
+      None -> match s.strip_prefix("toggle:") {
+        Some(raw) -> match raw.parse[i64]() {
+          Ok(tid) -> Some(Msg::Toggle(tid)),
+          Err(_) -> None,
+        },
+        None -> match s.strip_prefix("remove:") {
+          Some(raw) -> match raw.parse[i64]() {
+            Ok(tid) -> Some(Msg::Remove(tid)),
+            Err(_) -> None,
+          },
+          None -> None,
+        },
+      },
+    }
+  }
+}
+
+fn _active_count(todos: Vec[Todo]) -> i64 {
+  todos.fold(0, |acc, t| if t.done { acc } else { acc + 1 })
+}
+
+fn _matches_filter(t: Todo, f: Filter) -> bool {
+  match f {
+    Filter::All -> true,
+    Filter::Active -> !t.done,
+    Filter::Completed -> t.done,
+  }
+}
+
+fn _filter_btn(label: String, action: String, active: bool) -> web::dom::Node {
+  let border = if active { "border:1px solid #b83f45;" } else { "border:1px solid transparent;" };
+  button(
+    [
+      attr("data-gob-click", action),
+      attr("style", "background:none;padding:3px 7px;margin:0 3px;cursor:pointer;{border}"),
+    ],
+    [text(label)],
+  )
+}
+
+fn _todo_row(t: Todo) -> web::dom::Node {
+  let mark = if t.done { "[x] " } else { "[ ] " };
+  let dec = if t.done { "text-decoration:line-through;color:#949494;" } else { "" };
+  li(
+    [attr("style", "display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid #ededed;")],
+    [
+      button(
+        [
+          attr("data-gob-click", "toggle:{t.id}"),
+          attr("style", "background:none;border:none;cursor:pointer;font-size:15px;{dec}"),
+        ],
+        [text("{mark}{t.title}")],
+      ),
+      button(
+        [
+          attr("data-gob-click", "remove:{t.id}"),
+          attr("style", "margin-left:auto;background:none;border:none;color:#b83f45;cursor:pointer;"),
+        ],
+        [text("x")],
+      ),
+    ],
+  )
+}
+
+fn view(model: Model) -> String {
+  let visible = model.todos.filter(|t| _matches_filter(t, model.filter)).collect();
+  let rows = visible.map(|t| _todo_row(t)).collect();
+  let left = _active_count(model.todos);
+  let status = if model.loading { "Syncing..." } else { "Ready" };
+  let tree = main(
+    [
+      id("app"),
+      class("todoapp"),
+      attr("style", "max-width:480px;margin:40px auto;font-family:sans-serif;border:1px solid #ddd;background:#fff;"),
+    ],
+    [
+      header(
+        [attr("style", "padding:12px 16px;border-bottom:1px solid #ededed;")],
+        [
+          h1([attr("style", "margin:0 0 10px;font-size:28px;color:#b83f45;font-weight:300;")], [text("todos")]),
+          div(
+            [attr("style", "display:flex;gap:6px;flex-wrap:wrap;align-items:center;")],
+            [
+              span(
+                [attr("data-gob-slot", "draft"), attr("style", "padding:4px 8px;border:1px solid #ccc;flex:1;")],
+                [text(model.draft)],
+              ),
+              button([attr("data-gob-click", "add"), attr("style", "padding:4px 10px;cursor:pointer;")], [text("Add")]),
+              button([attr("data-gob-click", "draft:Write tests"), attr("style", "padding:4px 8px;cursor:pointer;")], [text("Tests")]),
+              button([attr("data-gob-click", "draft:Ship v1"), attr("style", "padding:4px 8px;cursor:pointer;")], [text("Ship")]),
+              button([attr("data-gob-click", "refresh"), attr("style", "padding:4px 8px;cursor:pointer;")], [text("Sync")]),
+            ],
+          ),
+        ],
+      ),
+      section([], [ul([attr("style", "list-style:none;margin:0;padding:0;")], rows)]),
+      footer(
+        [attr("style", "display:flex;justify-content:space-between;align-items:center;padding:8px 12px;font-size:13px;color:#666;")],
+        [
+          span([attr("data-gob-slot", "count")], [text("{left} left")]),
+          div(
+            [],
+            [
+              _filter_btn("All", "filter:all", model.filter == Filter::All),
+              _filter_btn("Active", "filter:active", model.filter == Filter::Active),
+              _filter_btn("Completed", "filter:completed", model.filter == Filter::Completed),
+            ],
+          ),
+          button([attr("data-gob-click", "clear"), attr("style", "background:none;border:none;cursor:pointer;color:#666;")], [text("Clear completed")]),
+        ],
+      ),
+      p([attr("data-gob-slot", "status"), attr("style", "margin:0;padding:6px 12px;font-size:11px;color:#888;")], [text(status)]),
+    ],
+  );
+  render_html(tree)
+}
+
+fn init() -> (Model, Vec[Cmd]) {
+  let m = _empty_model();
+  let cmds: Vec[Cmd] = [
+    Cmd::DomMount(view(m)),
+    Cmd::RpcCall(1, "/_rpc/todos/list", _push_todos([0x91u8], m.todos)),
+  ];
+  (m, cmds)
+}
+
+fn update(msg: Msg, model: Model) -> (Model, Vec[Cmd]) {
+  match msg {
+    Msg::SetDraft(d) -> {
+      let next = Model(todos: model.todos, next_id: model.next_id, filter: model.filter, draft: d, loading: model.loading);
+      let cmds: Vec[Cmd] = [Cmd::DomSetText("draft", d)];
+      (next, cmds)
+    },
+    Msg::SetFilter(f) -> {
+      let next = Model(todos: model.todos, next_id: model.next_id, filter: f, draft: model.draft, loading: model.loading);
+      let cmds: Vec[Cmd] = [Cmd::DomMount(view(next))];
+      (next, cmds)
+    },
+    Msg::Refresh -> {
+      let next = Model(todos: model.todos, next_id: model.next_id, filter: model.filter, draft: model.draft, loading: true);
+      let body = _push_todos([0x91u8], model.todos);
+      let cmds: Vec[Cmd] = [Cmd::DomSetText("status", "Syncing..."), Cmd::RpcCall(1, "/_rpc/todos/list", body)];
+      (next, cmds)
+    },
+    Msg::Add -> {
+      if model.loading || len(model.draft) == 0usize {
+        let empty_cmds: Vec[Cmd] = vec::new[Cmd]();
+        (model, empty_cmds)
+      } else {
+        let next = Model(todos: model.todos, next_id: model.next_id + 1, filter: model.filter, draft: model.draft, loading: true);
+        let body = push_str(push_i64(_push_todos([0x93u8], model.todos), model.next_id), model.draft);
+        let cmds: Vec[Cmd] = [Cmd::DomSetText("status", "Syncing..."), Cmd::RpcCall(2, "/_rpc/todos/add", body)];
+        (next, cmds)
+      }
+    },
+    Msg::Toggle(tid) -> {
+      if model.loading {
+        let empty_cmds: Vec[Cmd] = vec::new[Cmd]();
+        (model, empty_cmds)
+      } else {
+        let next = Model(todos: model.todos, next_id: model.next_id, filter: model.filter, draft: model.draft, loading: true);
+        let body = push_i64(_push_todos([0x92u8], model.todos), tid);
+        let cmds: Vec[Cmd] = [Cmd::DomSetText("status", "Syncing..."), Cmd::RpcCall(3, "/_rpc/todos/toggle", body)];
+        (next, cmds)
+      }
+    },
+    Msg::Remove(tid) -> {
+      if model.loading {
+        let empty_cmds: Vec[Cmd] = vec::new[Cmd]();
+        (model, empty_cmds)
+      } else {
+        let next = Model(todos: model.todos, next_id: model.next_id, filter: model.filter, draft: model.draft, loading: true);
+        let body = push_i64(_push_todos([0x92u8], model.todos), tid);
+        let cmds: Vec[Cmd] = [Cmd::DomSetText("status", "Syncing..."), Cmd::RpcCall(4, "/_rpc/todos/remove", body)];
+        (next, cmds)
+      }
+    },
+    Msg::ClearCompleted -> {
+      if model.loading {
+        let empty_cmds: Vec[Cmd] = vec::new[Cmd]();
+        (model, empty_cmds)
+      } else {
+        let next = Model(todos: model.todos, next_id: model.next_id, filter: model.filter, draft: model.draft, loading: true);
+        let body = _push_todos([0x91u8], model.todos);
+        let cmds: Vec[Cmd] = [Cmd::DomSetText("status", "Syncing..."), Cmd::RpcCall(5, "/_rpc/todos/clear_completed", body)];
+        (next, cmds)
+      }
+    },
+  }
+}
+
+fn on_rpc(req_id: i64, status: i64, body: Vec[u8], model: Model) -> (Model, Vec[Cmd]) {
+  let _ = req_id;
+  if status != 200 {
+    let next = Model(todos: model.todos, next_id: model.next_id, filter: model.filter, draft: model.draft, loading: false);
+    let cmds: Vec[Cmd] = [Cmd::DomSetText("status", "Ready"), Cmd::ConsoleError("RPC failed")];
+    (next, cmds)
+  } else {
+    match _decode_rpc_todos(body) {
+      Ok(todos) -> {
+        let next = Model(todos: todos, next_id: model.next_id, filter: model.filter, draft: model.draft, loading: false);
+        let cmds: Vec[Cmd] = [Cmd::DomMount(view(next))];
+        (next, cmds)
+      },
+      Err(err) -> {
+        let next = Model(todos: model.todos, next_id: model.next_id, filter: model.filter, draft: model.draft, loading: false);
+        let cmds: Vec[Cmd] = [Cmd::DomSetText("status", "Ready"), Cmd::ConsoleError(err)];
+        (next, cmds)
+      },
+    }
+  }
+}
+
+fn gob_mount() -> Vec[u8] {
+  let (next_model, cmds) = init();
+  encode_tea_result(_encode_model(next_model), cmds)
+}
+
+fn gob_dispatch(state: Vec[u8], ev: Vec[u8]) -> Vec[u8] {
+  let model = _decode_model(state);
+  let (next_model, cmds) = match _parse_msg(ev) {
+    Some(msg) -> update(msg, model),
+    None -> {
+      let empty_cmds: Vec[Cmd] = vec::new[Cmd]();
+      (model, empty_cmds)
+    },
+  };
+  encode_tea_result(_encode_model(next_model), cmds)
+}
+
+fn gob_on_rpc(req_id: i32, status: i32, state: Vec[u8], body: Vec[u8]) -> Vec[u8] {
+  let model = _decode_model(state);
+  let (next_model, cmds) = on_rpc(widen[i64](req_id), widen[i64](status), body, model);
+  encode_tea_result(_encode_model(next_model), cmds)
+}

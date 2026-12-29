@@ -1,0 +1,33 @@
+//! Pure TodoMVC MessagePack RPC endpoints under `/_rpc/todos/*`.
+
+type Todo = (id: i64, title: String, done: bool);
+
+fn _is_non_empty(s: String) -> bool {
+  len(s) > 0usize
+}
+
+fn list(todos: Vec[Todo]) -> Vec[Todo] {
+  todos
+}
+
+fn add(todos: Vec[Todo], next_id: i64, title: String) -> Vec[Todo] {
+  if _is_non_empty(title) {
+    todos.push(Todo(id: next_id, title: title, done: false))
+  } else {
+    todos
+  }
+}
+
+fn toggle(todos: Vec[Todo], target_id: i64) -> Vec[Todo] {
+  todos
+    .map(|t| if t.id == target_id { Todo(id: t.id, title: t.title, done: !t.done) } else { t })
+    .collect()
+}
+
+fn remove(todos: Vec[Todo], target_id: i64) -> Vec[Todo] {
+  todos.filter(|t| t.id != target_id).collect()
+}
+
+fn clear_completed(todos: Vec[Todo]) -> Vec[Todo] {
+  todos.filter(|t| !t.done).collect()
+}
