@@ -489,3 +489,150 @@ fn gob_on_rpc(req_id: i32, status: i32, ptr: i32, len: i32) -> i32 { req_id + st
 
     let _ = fs::remove_dir_all(&proj);
 }
+
+fn parse_wasm_export_signature(wasm: &[u8], export_name: &str) -> (Vec<u8>, Vec<u8>) {
+    assert!(wasm.len() >= 8 && &wasm[..4] == b"\0asm", "invalid wasm header");
+    let mut pos = 8usize;
+    let mut types: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+    let mut import_func_count = 0u32;
+    let mut func_type_indices: Vec<u32> = Vec::new();
+    let mut target_func_idx: Option<u32> = None;
+
+    while pos < wasm.len() {
+        let section_id = wasm[pos];
+        pos += 1;
+        let section_len = read_uleb128(wasm, &mut pos) as usize;
+        let section_end = pos + section_len;
+        match section_id {
+            1 => {
+                let count = read_uleb128(wasm, &mut pos);
+                for _ in 0..count {
+                    let form = wasm[pos];
+                    pos += 1;
+                    assert_eq!(form, 0x60, "expected functype 0x60");
+                    let pcount = read_uleb128(wasm, &mut pos) as usize;
+                    let params = wasm[pos..pos + pcount].to_vec();
+                    pos += pcount;
+                    let rcount = read_uleb128(wasm, &mut pos) as usize;
+                    let results = wasm[pos..pos + rcount].to_vec();
+                    pos += rcount;
+                    types.push((params, results));
+                }
+            }
+            2 => {
+                let count = read_uleb128(wasm, &mut pos);
+                for _ in 0..count {
+                    let mlen = read_uleb128(wasm, &mut pos) as usize;
+                    pos += mlen;
+                    let flen = read_uleb128(wasm, &mut pos) as usize;
+                    pos += flen;
+                    let kind = wasm[pos];
+                    pos += 1;
+                    match kind {
+                        0 => {
+                            let _ty_idx = read_uleb128(wasm, &mut pos);
+                            import_func_count += 1;
+                        }
+                        1 => {
+                            pos += 1; // elem_type
+                            let flags = wasm[pos];
+                            pos += 1;
+                            let _min = read_uleb128(wasm, &mut pos);
+                            if flags & 1 != 0 {
+                                let _max = read_uleb128(wasm, &mut pos);
+                            }
+                        }
+                        2 => {
+                            let flags = wasm[pos];
+                            pos += 1;
+                            let _min = read_uleb128(wasm, &mut pos);
+                            if flags & 1 != 0 {
+                                let _max = read_uleb128(wasm, &mut pos);
+                            }
+                        }
+                        3 => {
+                            pos += 2; // val_type + mutability
+                        }
+                        other => panic!("unexpected import kind {other}"),
+                    }
+                }
+            }
+            3 => {
+                let count = read_uleb128(wasm, &mut pos);
+                for _ in 0..count {
+                    func_type_indices.push(read_uleb128(wasm, &mut pos));
+                }
+            }
+            7 => {
+                let count = read_uleb128(wasm, &mut pos);
+                for _ in 0..count {
+                    let nlen = read_uleb128(wasm, &mut pos) as usize;
+                    let name = std::str::from_utf8(&wasm[pos..pos + nlen]).expect("utf-8 export");
+                    pos += nlen;
+                    let kind = wasm[pos];
+                    pos += 1;
+                    let idx = read_uleb128(wasm, &mut pos);
+                    if kind == 0 && name == export_name {
+                        target_func_idx = Some(idx);
+                    }
+                }
+            }
+            _ => {}
+        }
+        pos = section_end;
+    }
+
+    let func_idx = target_func_idx.unwrap_or_else(|| panic!("missing export `{export_name}`"));
+    let local_idx = (func_idx - import_func_count) as usize;
+    let ty_idx = func_type_indices[local_idx] as usize;
+    types[ty_idx].clone()
+}
+
+#[test]
+fn gob_build_web_fullstack_reactor_vec_u8_export_returns_packed_i64() {
+    let proj = temp_project("reactor_vec_u8");
+    fs::write(
+        proj.join("gob.toml"),
+        "[package]\nname = \"reactor_vec_app\"\nversion = \"0.1.0\"\nkind = \"web-fullstack\"\n",
+    )
+    .expect("write gob.toml");
+    fs::write(
+        proj.join("src/client/app.gob"),
+        r#"
+fn gob_mount() -> Vec[u8] { [0x92u8, 0x00u8, 0x90u8] }
+fn ping(x: i32) -> i32 { x + 1 }
+"#,
+    )
+    .expect("write reactor vec app.gob");
+
+    let gob = env!("CARGO_BIN_EXE_gob");
+    let out = Command::new(gob)
+        .args(["build"])
+        .current_dir(&proj)
+        .output()
+        .expect("run gob build");
+    assert!(
+        out.status.success(),
+        "gob build failed:\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let wasm = fs::read(proj.join("target/web/client.wasm")).expect("read client.wasm");
+    assert!(wasm.starts_with(b"\0asm"), "invalid wasm header");
+    let exports = parse_wasm_export_names(&wasm);
+    for expected in ["gob_mount", "gob_alloc", "gob_free", "memory"] {
+        assert!(
+            exports.iter().any(|name| name == expected),
+            "missing Wasm export `{expected}` in {exports:?}"
+        );
+    }
+
+    // `Vec[u8]` export is wrapped end-to-end into `() -> i64` (0x7e = Wasm i64).
+    assert_eq!(
+        parse_wasm_export_signature(&wasm, "gob_mount"),
+        (vec![], vec![0x7e])
+    );
+
+    let _ = fs::remove_dir_all(&proj);
+}

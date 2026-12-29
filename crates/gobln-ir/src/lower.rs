@@ -101,6 +101,7 @@ pub fn lower_program_for_reactor(
                 | Ty::String
         )
     };
+    let is_vec_u8 = |ty: &Ty| matches!(ty, Ty::Vec(inner) if matches!(inner.as_ref(), Ty::U8));
 
     for raw_name in export_names {
         let name = raw_name.trim();
@@ -127,9 +128,9 @@ pub fn lower_program_for_reactor(
         ));
             }
         }
-        if !is_abi_ty(&f.ret_ty) {
+        if !is_abi_ty(&f.ret_ty) && !is_vec_u8(&f.ret_ty) {
             errors.push(format!(
-        "cannot export `{name}`: return type `{}` is not ABI-representable (allowed: scalars, `String`, `()`)",
+        "cannot export `{name}`: return type `{}` is not ABI-representable (allowed: scalars, `String`, `Vec[u8]`, `()`)",
         f.ret_ty.display(&program.structs, &program.enums)
       ));
         }
