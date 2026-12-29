@@ -1,0 +1,172 @@
+//! Pure Gobln DOM node builders, typed attributes, and XSS-safe HTML rendering.
+
+/// HTML element attribute passed in `Vec[Attr]`.
+enum Attr derive(Eq, Show) {
+  Pair(name: String, value: String),
+  BoolAttr(name: String, enabled: bool),
+}
+
+/// Pure immutable DOM tree node.
+enum Node derive(Eq, Show) {
+  Element(tag: String, attrs: Vec[Attr], children: Vec[Node]),
+  Text(content: String),
+  Empty,
+}
+
+/// Creates a name-value HTML attribute (`name="value"`).
+fn attr(name: String, value: String) -> Attr {
+  Attr::Pair(name: name, value: value)
+}
+
+/// Creates a `class` HTML attribute.
+fn class(value: String) -> Attr {
+  Attr::Pair(name: "class", value: value)
+}
+
+/// Creates an `id` HTML attribute.
+fn id(value: String) -> Attr {
+  Attr::Pair(name: "id", value: value)
+}
+
+/// Creates a boolean `disabled` HTML attribute (omitted when `enabled` is `false`).
+fn disabled(enabled: bool) -> Attr {
+  Attr::BoolAttr(name: "disabled", enabled: enabled)
+}
+
+/// Creates a `<main>` element node.
+fn main(attrs: Vec[Attr], children: Vec[Node]) -> Node {
+  Node::Element(tag: "main", attrs: attrs, children: children)
+}
+
+/// Creates a `<div>` element node.
+fn div(attrs: Vec[Attr], children: Vec[Node]) -> Node {
+  Node::Element(tag: "div", attrs: attrs, children: children)
+}
+
+/// Creates a `<section>` element node.
+fn section(attrs: Vec[Attr], children: Vec[Node]) -> Node {
+  Node::Element(tag: "section", attrs: attrs, children: children)
+}
+
+/// Creates a `<header>` element node.
+fn header(attrs: Vec[Attr], children: Vec[Node]) -> Node {
+  Node::Element(tag: "header", attrs: attrs, children: children)
+}
+
+/// Creates a `<footer>` element node.
+fn footer(attrs: Vec[Attr], children: Vec[Node]) -> Node {
+  Node::Element(tag: "footer", attrs: attrs, children: children)
+}
+
+/// Creates an `<h1>` element node.
+fn h1(attrs: Vec[Attr], children: Vec[Node]) -> Node {
+  Node::Element(tag: "h1", attrs: attrs, children: children)
+}
+
+/// Creates an `<h2>` element node.
+fn h2(attrs: Vec[Attr], children: Vec[Node]) -> Node {
+  Node::Element(tag: "h2", attrs: attrs, children: children)
+}
+
+/// Creates an `<h3>` element node.
+fn h3(attrs: Vec[Attr], children: Vec[Node]) -> Node {
+  Node::Element(tag: "h3", attrs: attrs, children: children)
+}
+
+/// Creates a `<p>` element node.
+fn p(attrs: Vec[Attr], children: Vec[Node]) -> Node {
+  Node::Element(tag: "p", attrs: attrs, children: children)
+}
+
+/// Creates a `<span>` element node.
+fn span(attrs: Vec[Attr], children: Vec[Node]) -> Node {
+  Node::Element(tag: "span", attrs: attrs, children: children)
+}
+
+/// Creates a `<ul>` element node.
+fn ul(attrs: Vec[Attr], children: Vec[Node]) -> Node {
+  Node::Element(tag: "ul", attrs: attrs, children: children)
+}
+
+/// Creates an `<li>` element node.
+fn li(attrs: Vec[Attr], children: Vec[Node]) -> Node {
+  Node::Element(tag: "li", attrs: attrs, children: children)
+}
+
+/// Creates a `<button>` element node.
+fn button(attrs: Vec[Attr], children: Vec[Node]) -> Node {
+  Node::Element(tag: "button", attrs: attrs, children: children)
+}
+
+/// Creates an `<a>` element node.
+fn a(attrs: Vec[Attr], children: Vec[Node]) -> Node {
+  Node::Element(tag: "a", attrs: attrs, children: children)
+}
+
+/// Creates a plain text leaf node (escaped during `render_html`).
+fn text(content: String) -> Node {
+  Node::Text(content: content)
+}
+
+/// Creates an empty node that renders as `""`.
+fn empty() -> Node {
+  Node::Empty
+}
+
+fn _escape_html(s: String) -> String {
+  let init = string::with_capacity(len(s));
+  s.chars().fold(init, |acc, c| {
+    match c {
+      '&' -> acc.append("&amp;"),
+      '<' -> acc.append("&lt;"),
+      '>' -> acc.append("&gt;"),
+      '"' -> acc.append("&quot;"),
+      '\'' -> acc.append("&#39;"),
+      _ -> acc.push_char(c),
+    }
+  })
+}
+
+fn _render_attr(acc: String, a: Attr) -> String {
+  match a {
+    Attr::Pair(name, value) -> acc
+      .push_char(' ')
+      .append(name)
+      .append("=\"")
+      .append(_escape_html(value))
+      .push_char('"'),
+    Attr::BoolAttr(name, enabled) -> {
+      if enabled {
+        acc.push_char(' ').append(name)
+      } else {
+        acc
+      }
+    },
+  }
+}
+
+fn _render_into(acc: String, node: Node) -> String {
+  match node {
+    Node::Empty -> acc,
+    Node::Text(content) -> acc.append(_escape_html(content)),
+    Node::Element(tag, attrs, children) -> {
+      let opened = attrs
+        .fold(acc.push_char('<').append(tag), |buf, item| _render_attr(buf, item))
+        .push_char('>');
+      let body = children.fold(opened, |buf, child| _render_into(buf, child));
+      body.append("</").append(tag).push_char('>')
+    },
+  }
+}
+
+/// Renders a `Node` tree into an XSS-safe HTML string.
+///
+/// # Examples
+/// ```gobln
+/// use web::dom::{p, class, text, render_html};
+/// let html = render_html(p([class("msg")], [text("a < b & c")]));
+/// assert_eq(html, "<p class=\"msg\">a &lt; b &amp; c</p>");
+/// ```
+fn render_html(node: Node) -> String {
+  _render_into(string::with_capacity(0usize), node)
+}

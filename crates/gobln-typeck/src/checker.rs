@@ -3093,7 +3093,7 @@ impl<'a> TypeChecker<'a> {
         for (mod_path, lf, explicitly_imported) in &local_module_fns {
             if *explicitly_imported {
                 if lf.type_params.is_empty() {
-                    if let Some(id) = self.register_fn_sig(lf, false) {
+                    if let Some(id) = self.register_fn_sig_in_scope(lf, false, false) {
                         self.record_module_fn_export(mod_path, lf, id);
                         user_fns_to_check.push((lf.clone(), id, Some(mod_path.clone())));
                     }
@@ -3465,6 +3465,15 @@ impl<'a> TypeChecker<'a> {
     }
 
     fn register_fn_sig(&mut self, f: &FnDecl, is_stdlib: bool) -> Option<FnId> {
+        self.register_fn_sig_in_scope(f, is_stdlib, !is_stdlib)
+    }
+
+    fn register_fn_sig_in_scope(
+        &mut self,
+        f: &FnDecl,
+        is_stdlib: bool,
+        check_entrypoint_main: bool,
+    ) -> Option<FnId> {
         self.ast_path.push(format!("fn:{}", f.name));
         let mut params = Vec::new();
         let mut seen_params = HashSet::new();
@@ -3513,7 +3522,7 @@ impl<'a> TypeChecker<'a> {
             return None;
         }
 
-        if !is_stdlib && f.name == "main" {
+        if check_entrypoint_main && f.name == "main" {
             if !params.is_empty() {
                 self.diagnostics.push(
           self
@@ -16321,6 +16330,57 @@ impl<'a> TypeChecker<'a> {
                 .with_actual("0 arguments"),
             );
             return self.err_expr(span);
+        }
+
+        // If exactly one overload matches the call's arity, dispatch directly with full
+        // bidirectional expected types (e.g., `use web::dom::main;` alongside 0-arg `fn main()`).
+        let arity_matches: Vec<FnId> = cands
+            .iter()
+            .copied()
+            .filter(|&id| self.fn_sigs[id.0].params.len() == args.len())
+            .collect();
+        if arity_matches.len() == 1 {
+            let fn_id = arity_matches[0];
+            let sig = self.fn_sigs[fn_id.0].clone();
+            if !type_args.is_empty() {
+                self.diagnostics.push(
+                    self.diag(
+                        E0206_ARITY_MISMATCH,
+                        format!(
+                            "non-generic function `{fn_name}` expects 0 type arguments, found {}",
+                            type_args.len()
+                        ),
+                        span,
+                    )
+                    .with_expected("0")
+                    .with_actual(type_args.len().to_string()),
+                );
+            }
+            for eff in &sig.effects {
+                self.require_effect_with_actual(eff, Some(&sig.effects), fn_name, span);
+            }
+            let mut typed_args = Vec::with_capacity(args.len());
+            for (idx, arg) in args.iter().enumerate() {
+                let exp = sig.params.get(idx).map(|(_, t)| t);
+                let ta = self.check_expr(arg, exp);
+                if let Some(exp_ty) = exp {
+                    self.expect_ty_match(
+                        exp_ty,
+                        &ta.ty,
+                        ta.span,
+                        &format!("argument {} of `{fn_name}`", idx + 1),
+                    );
+                }
+                typed_args.push(ta);
+            }
+            return TypedExpr {
+                kind: TypedExprKind::Call {
+                    func: fn_id,
+                    args: typed_args,
+                },
+                ty: sig.ret,
+                span,
+            };
         }
 
         // Infer first argument without expected type to select the overload statically.

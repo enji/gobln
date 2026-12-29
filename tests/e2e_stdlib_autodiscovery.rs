@@ -87,7 +87,8 @@ fn embedded_stdlib_registry_is_sorted_and_discovers_cmdopt() {
     assert!(is_bundled_root("std"));
     assert!(!is_bundled_root("nonexistent"));
     assert!(BUNDLED_LIBS.windows(2).all(|w| w[0].0 < w[1].0));
-    assert_eq!(BUNDLED_LIBS.len(), STDLIB_MODULES.len());
+    assert!(BUNDLED_LIBS.len() >= STDLIB_MODULES.len());
+    assert!(bundled_packages().contains(&"web"));
 }
 
 #[test]

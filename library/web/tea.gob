@@ -1,0 +1,55 @@
+//! Minimal Elm-architecture effect and dirty-flag `Cell[T]` state wrapper.
+
+/// Effect for dispatching UI messages in a TEA (The Elm Architecture) loop.
+effect Tea {
+  /// Dispatches a string-encoded message tag to the host runtime.
+  fn dispatch(msg: String);
+}
+
+/// Immutable value wrapper tracking whether its contents have been updated.
+type Cell[T] = (value: T, dirty: bool);
+
+/// Creates a clean `Cell[T]` initialized with `initial` (`dirty == false`).
+///
+/// # Examples
+/// ```gobln
+/// use web::tea::{cell, get, is_dirty};
+/// let c = cell(10);
+/// assert_eq(get(c), 10);
+/// assert_eq(is_dirty(c), false);
+/// ```
+fn cell[T](initial: T) -> Cell[T] {
+  Cell(value: initial, dirty: false)
+}
+
+/// Returns the value stored inside `c`.
+fn get[T](c: Cell[T]) -> T {
+  c.value
+}
+
+/// Replaces the value in `c` with `next` and marks the cell as dirty (`true`).
+fn set[T](c: Cell[T], next: T) -> Cell[T] {
+  let _ = c;
+  Cell(value: next, dirty: true)
+}
+
+/// Returns `true` if `c` has been updated since creation or the last `clear_dirty`.
+fn is_dirty[T](c: Cell[T]) -> bool {
+  c.dirty
+}
+
+/// Clears the dirty flag on `c` while preserving its current value.
+fn clear_dirty[T](c: Cell[T]) -> Cell[T] {
+  Cell(value: c.value, dirty: false)
+}
+
+/// Applies `f` to the value stored inside `c` and returns the result.
+///
+/// # Examples
+/// ```gobln
+/// use web::tea::{cell, map};
+/// assert_eq(map[i64, i64](cell(21), |x: i64| x * 2), 42);
+/// ```
+fn map[T, U](c: Cell[T], f: fn(T) -> U) -> U {
+  f(c.value)
+}

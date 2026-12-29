@@ -724,9 +724,7 @@ fn query_project_list_search_and_json_modes() {
     "/// Project PI constant.\nconst PI: f64 = 3.0;\n\n/// Unique project widget.\nfn zxqwidget99() -> i64 { 1 }\n",
   );
 
-    let stdlib_dir = stdlib_dir_arg();
-    let (root, files) =
-        gobln::gobln_doc::load_stdlib_sources(Some(&stdlib_dir)).expect("load stdlib");
+    let (root, files) = gobln::gobln_doc::load_stdlib_sources(None).expect("load bundled libs");
     let stdlib = gobln::gobln_doc::extract_stdlib(&root, &files).expect("extract stdlib");
     let expected_stdlib_tsv = gobln::gobln_doc::render_list(&stdlib);
     let expected_stdlib_count = expected_stdlib_tsv.lines().count();
@@ -735,8 +733,13 @@ fn query_project_list_search_and_json_modes() {
         "unexpected stdlib list shrink: {expected_stdlib_count}"
     );
 
-    // `--stdlib-only --list` inside a project matches stdlib TSV byte-for-byte.
-    let std_list = run_gob(&proj.dir, &["query", "--stdlib-only", "--list"]);
+    // `--stdlib-only --list` inside a project matches bundled library TSV byte-for-byte.
+    let std_list = Command::new(gob_binary())
+        .args(["query", "--stdlib-only", "--list"])
+        .env_remove(GOB_STDLIB_DIR_ENV)
+        .current_dir(&proj.dir)
+        .output()
+        .expect("run gob query --stdlib-only --list");
     assert!(std_list.status.success());
     assert!(std_list.stderr.is_empty());
     let sl_out = String::from_utf8(std_list.stdout).unwrap();
@@ -744,7 +747,12 @@ fn query_project_list_search_and_json_modes() {
     assert_eq!(sl_out.lines().count(), expected_stdlib_count);
 
     // Default `--list` inside a project prepends 7-column `project` rows before stdlib/builtin rows.
-    let full_list = run_gob(&proj.dir, &["query", "--list"]);
+    let full_list = Command::new(gob_binary())
+        .args(["query", "--list"])
+        .env_remove(GOB_STDLIB_DIR_ENV)
+        .current_dir(&proj.dir)
+        .output()
+        .expect("run gob query --list");
     assert!(full_list.status.success());
     assert!(full_list.stderr.is_empty());
     let fl_out = String::from_utf8(full_list.stdout).unwrap();

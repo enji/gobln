@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use gobln::gobln_doc::{
     DEFAULT_AI_MD_OUTPUT, DEFAULT_STDLIB_DIR, check_stdlib, compare_generated, extract_stdlib,
-    load_stdlib_dir, render_ai_markdown,
+    load_stdlib_sources, render_ai_markdown,
 };
 use gobln_syntax::diagnostic::{
     E0604_BUILTIN_STUB_MISMATCH, E0606_STALE_GENERATED_DOC, E0607_DOCTEST_FAILED,
@@ -60,9 +60,9 @@ fn copy_dir_recursive(src: &Path, dst: &Path) {
 #[test]
 fn stdlib_builtins_prelude_and_generated_doc_stay_in_sync() {
     let ws = workspace_root();
-    let files = load_stdlib_dir(&ws.join(DEFAULT_STDLIB_DIR)).expect("load library/std/");
+    let (_, files) = load_stdlib_sources(None).expect("load bundled libraries");
     let stdlib =
-        extract_stdlib(DEFAULT_STDLIB_DIR, &files).expect("library/std/*.gob must parse cleanly");
+        extract_stdlib(DEFAULT_STDLIB_DIR, &files).expect("library/**/*.gob must parse cleanly");
     let diags = check_stdlib(&stdlib);
     assert!(
         diags.is_empty(),

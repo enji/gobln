@@ -1455,9 +1455,27 @@ fn collect_calls_expr(
             | TypedTraversal::Foldb { source, init, body } => {
                 collect_calls_expr(source, env, meta, out);
                 collect_calls_expr(init, env, meta, out);
+                let elem_subterm = if matches!(
+                    source.ty,
+                    Ty::Vec(_) | Ty::Array(_, _) | Ty::Slice(_)
+                ) {
+                    expr_subterm_rel(source, &env.subterms)
+                        .filter(|rel| rel.strict)
+                        .map(|rel| SubtermRel {
+                            param_idx: rel.param_idx,
+                            strict: true,
+                        })
+                } else {
+                    None
+                };
                 let mut lenv = env.clone();
-                for (p, _) in &body.params {
+                for (idx, (p, _)) in body.params.iter().enumerate() {
                     lenv.remove_binding(p);
+                    if idx == 1
+                        && let Some(rel) = elem_subterm
+                    {
+                        lenv.subterms.insert(p.clone(), rel);
+                    }
                 }
                 collect_calls_block(&body.body, &lenv, meta, out);
             }

@@ -885,3 +885,45 @@ Built-in assertion primitives for `test "..." { ... }` blocks and `gob test`.
 
 - `builtin fn assert(cond: bool)` *(prelude)* — Traps with a diagnostic if `cond` evaluates to `false`.
 - `builtin fn assert_eq[T: Eq + Show](actual: T, expected: T)` *(prelude)* — Traps if `actual != expected`, printing both values via `Show`.
+
+## `web::dom`
+
+Pure Gobln DOM node builders, typed attributes, and XSS-safe HTML rendering.
+
+- `enum Attr derive(Eq, Show) { Pair(name: String, value: String), BoolAttr(name: String, enabled: bool) }` — HTML element attribute passed in `Vec[Attr]`.
+- `enum Node derive(Eq, Show) { Element(tag: String, attrs: Vec[Attr], children: Vec[Node]), Text(content: String), Empty }` — Pure immutable DOM tree node.
+- `fn attr(name: String, value: String) -> Attr` — Creates a name-value HTML attribute (`name="value"`).
+- `fn class(value: String) -> Attr` — Creates a `class` HTML attribute.
+- `fn id(value: String) -> Attr` — Creates an `id` HTML attribute.
+- `fn disabled(enabled: bool) -> Attr` — Creates a boolean `disabled` HTML attribute (omitted when `enabled` is `false`).
+- `fn main(attrs: Vec[Attr], children: Vec[Node]) -> Node` — Creates a `<main>` element node.
+- `fn div(attrs: Vec[Attr], children: Vec[Node]) -> Node` — Creates a `<div>` element node.
+- `fn section(attrs: Vec[Attr], children: Vec[Node]) -> Node` — Creates a `<section>` element node.
+- `fn header(attrs: Vec[Attr], children: Vec[Node]) -> Node` — Creates a `<header>` element node.
+- `fn footer(attrs: Vec[Attr], children: Vec[Node]) -> Node` — Creates a `<footer>` element node.
+- `fn h1(attrs: Vec[Attr], children: Vec[Node]) -> Node` — Creates an `<h1>` element node.
+- `fn h2(attrs: Vec[Attr], children: Vec[Node]) -> Node` — Creates an `<h2>` element node.
+- `fn h3(attrs: Vec[Attr], children: Vec[Node]) -> Node` — Creates an `<h3>` element node.
+- `fn p(attrs: Vec[Attr], children: Vec[Node]) -> Node` — Creates a `<p>` element node.
+- `fn span(attrs: Vec[Attr], children: Vec[Node]) -> Node` — Creates a `<span>` element node.
+- `fn ul(attrs: Vec[Attr], children: Vec[Node]) -> Node` — Creates a `<ul>` element node.
+- `fn li(attrs: Vec[Attr], children: Vec[Node]) -> Node` — Creates an `<li>` element node.
+- `fn button(attrs: Vec[Attr], children: Vec[Node]) -> Node` — Creates a `<button>` element node.
+- `fn a(attrs: Vec[Attr], children: Vec[Node]) -> Node` — Creates an `<a>` element node.
+- `fn text(content: String) -> Node` — Creates a plain text leaf node (escaped during `render_html`).
+- `fn empty() -> Node` — Creates an empty node that renders as `""`.
+- `fn render_html(node: Node) -> String` — Renders a `Node` tree into an XSS-safe HTML string.
+
+## `web::tea`
+
+Minimal Elm-architecture effect and dirty-flag `Cell[T]` state wrapper.
+
+- `effect Tea` — Effect for dispatching UI messages in a TEA (The Elm Architecture) loop.
+  - `Tea::dispatch(msg: String)` — Dispatches a string-encoded message tag to the host runtime.
+- `type Cell[T] = (value: T, dirty: bool)` — Immutable value wrapper tracking whether its contents have been updated.
+- `fn cell[T](initial: T) -> Cell[T]` — Creates a clean `Cell[T]` initialized with `initial` (`dirty == false`).
+- `fn get[T](c: Cell[T]) -> T` — Returns the value stored inside `c`.
+- `fn set[T](c: Cell[T], next: T) -> Cell[T]` — Replaces the value in `c` with `next` and marks the cell as dirty (`true`).
+- `fn is_dirty[T](c: Cell[T]) -> bool` — Returns `true` if `c` has been updated since creation or the last `clear_dirty`.
+- `fn clear_dirty[T](c: Cell[T]) -> Cell[T]` — Clears the dirty flag on `c` while preserving its current value.
+- `fn map[T, U](c: Cell[T], f: fn(T) -> U) -> U` — Applies `f` to the value stored inside `c` and returns the result.

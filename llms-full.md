@@ -675,6 +675,42 @@ fn main() with(Console) {
 - `builtin fn assert(cond: bool)`
 - `builtin fn assert_eq[T: Eq + Show](actual: T, expected: T)`
 
+### `web::dom`
+- `enum Attr derive(Eq, Show) { Pair(name: String, value: String), BoolAttr(name: String, enabled: bool) }`
+- `enum Node derive(Eq, Show) { Element(tag: String, attrs: Vec[Attr], children: Vec[Node]), Text(content: String), Empty }`
+- `fn attr(name: String, value: String) -> Attr`
+- `fn class(value: String) -> Attr`
+- `fn id(value: String) -> Attr`
+- `fn disabled(enabled: bool) -> Attr`
+- `fn main(attrs: Vec[Attr], children: Vec[Node]) -> Node`
+- `fn div(attrs: Vec[Attr], children: Vec[Node]) -> Node`
+- `fn section(attrs: Vec[Attr], children: Vec[Node]) -> Node`
+- `fn header(attrs: Vec[Attr], children: Vec[Node]) -> Node`
+- `fn footer(attrs: Vec[Attr], children: Vec[Node]) -> Node`
+- `fn h1(attrs: Vec[Attr], children: Vec[Node]) -> Node`
+- `fn h2(attrs: Vec[Attr], children: Vec[Node]) -> Node`
+- `fn h3(attrs: Vec[Attr], children: Vec[Node]) -> Node`
+- `fn p(attrs: Vec[Attr], children: Vec[Node]) -> Node`
+- `fn span(attrs: Vec[Attr], children: Vec[Node]) -> Node`
+- `fn ul(attrs: Vec[Attr], children: Vec[Node]) -> Node`
+- `fn li(attrs: Vec[Attr], children: Vec[Node]) -> Node`
+- `fn button(attrs: Vec[Attr], children: Vec[Node]) -> Node`
+- `fn a(attrs: Vec[Attr], children: Vec[Node]) -> Node`
+- `fn text(content: String) -> Node`
+- `fn empty() -> Node`
+- `fn render_html(node: Node) -> String`
+
+### `web::tea`
+- `effect Tea`
+  - `Tea::dispatch(msg: String)`
+- `type Cell[T] = (value: T, dirty: bool)`
+- `fn cell[T](initial: T) -> Cell[T]`
+- `fn get[T](c: Cell[T]) -> T`
+- `fn set[T](c: Cell[T], next: T) -> Cell[T]`
+- `fn is_dirty[T](c: Cell[T]) -> bool`
+- `fn clear_dirty[T](c: Cell[T]) -> Cell[T]`
+- `fn map[T, U](c: Cell[T], f: fn(T) -> U) -> U`
+
 ## 5. Mandatory 5-Item Output Self-Check Checklist
 
 Before returning Gobln code, verify every item:
