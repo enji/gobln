@@ -70,7 +70,7 @@ fn assert_native_and_wasi_fail_match(src: &str, label: &str, expected_stderr: &s
     let file = tmp.write("prog.gob", src);
     let native = run_gob_in(
         &tmp.dir,
-        &["run", "--target", "native", file.to_str().unwrap()],
+        &["exec", "--target", "native", file.to_str().unwrap()],
     );
     assert_eq!(
         native.status.code(),
@@ -85,7 +85,7 @@ fn assert_native_and_wasi_fail_match(src: &str, label: &str, expected_stderr: &s
 
     let wasi = run_gob_in(
         &tmp.dir,
-        &["run", "--target", "wasi", file.to_str().unwrap()],
+        &["exec", "--target", "wasi", file.to_str().unwrap()],
     );
     assert!(
         !wasi.status.success(),
@@ -135,7 +135,7 @@ fn main() {
     for target in ["native", "wasi"] {
         let out = run_gob_in(
             &tmp.dir,
-            &["run", "--target", target, pass_file.to_str().unwrap()],
+            &["exec", "--target", target, pass_file.to_str().unwrap()],
         );
         assert!(
             out.status.success(),
@@ -200,7 +200,7 @@ fn main() {
     let plain_file = tmp_plain.write("plain.gob", "fn main() { assert(false); }\n");
     let n_plain = run_gob_in(
         &tmp_plain.dir,
-        &["run", "--target", "native", plain_file.to_str().unwrap()],
+        &["exec", "--target", "native", plain_file.to_str().unwrap()],
     );
     assert_eq!(n_plain.status.code(), Some(101));
     assert_eq!(
@@ -209,7 +209,7 @@ fn main() {
     );
     let w_plain = run_gob_in(
         &tmp_plain.dir,
-        &["run", "--target", "wasi", plain_file.to_str().unwrap()],
+        &["exec", "--target", "wasi", plain_file.to_str().unwrap()],
     );
     assert!(!w_plain.status.success());
     assert!(String::from_utf8_lossy(&w_plain.stderr).contains("assertion failed"));
@@ -235,7 +235,7 @@ fn main() with(Console) {
     for target in ["native", "wasi"] {
         let out = run_gob_in(
             &tmp.dir,
-            &["run", "--target", target, file.to_str().unwrap()],
+            &["exec", "--target", target, file.to_str().unwrap()],
         );
         assert!(
             !out.status.success(),
