@@ -77,6 +77,29 @@ Minimal pure-Gobln MessagePack codec for RPC envelopes and TEA payloads.
 - `fn read_str(bs: Vec[u8], pos: usize) -> Result[(String, usize), String]` — Decodes a UTF-8 MessagePack string (`fixstr`/`str8`/`str16`) at `pos`.
 - `fn decode_rpc_ok_i64(bytes: Vec[u8]) -> Result[i64, String]` — Decodes a `[0, value]` RPC OK response envelope containing an `i64`.
 
+## `hob`
+
+Minimal Gobln TEA UI types mirroring `gobln-rt-hob-backend`.
+
+- `type Color = (r: u8, g: u8, b: u8, a: u8) derive(Eq, Show)` — Straight-alpha sRGB color (`0..=255` per channel).
+- `type Rect = (x: f32, y: f32, width: f32, height: f32)` — Axis-aligned logical rectangle in surface coordinates.
+- `type TextMetrics = (width: f32, height: f32, ascent: f32, descent: f32)` — Measured dimensions of a single-line text run.
+- `enum BackendError derive(Eq, Show) { InvalidArgument(String), Closed, Unsupported(String), Io(String) }` — Error returned by backend operations.
+- `enum Layer derive(Eq, Show) { Background, Bottom, Top, Overlay }` — Layer ordering for `wlr-layer-shell` surfaces.
+- `type Anchor = (top: bool, bottom: bool, left: bool, right: bool) derive(Eq, Show)` — Screen edge anchors for `wlr-layer-shell` surfaces.
+- `type LayerShellConfig = (namespace: String, layer: Layer, anchor: Anchor, exclusive_zone: i32, keyboard_interactivity: bool)` — Additional configuration for `wlr-layer-shell` surfaces.
+- `enum SurfaceRole derive(Eq, Show) { XdgToplevel, LayerShell }` — Target surface role for a backend window or surface.
+- `enum BackendKind derive(Eq, Show) { Mock, Wayland }` — Selects which runtime backend implementation to instantiate.
+- `type SurfaceConfig = (backend: BackendKind, role: SurfaceRole, width: u32, height: u32, scale_factor: f32, title: String, app_id: String, layer_shell: Option[LayerShellConfig])` — Initial configuration passed when creating a backend instance.
+- `enum DrawCmd { Clear(color: Color), FillRect(rect: Rect, color: Color), StrokeRect(rect: Rect, color: Color, stroke_width: f32), Text(x: f32, y: f32, font_size: f32, color: Color, text: String), PushClip(rect: Rect), PopClip }` — Normalized drawing commands emitted by a `hob` frame.
+- `type HitBox = (id: u64, rect: Rect, z_index: i32, clip: Option[Rect], interactive: bool)` — Interactive region registered alongside a frame for pointer hit testing.
+- `type Frame = (width: u32, height: u32, scale_factor: f32, commands: Vec[DrawCmd], hit_boxes: Vec[HitBox])` — Complete scene submitted by the UI runtime for presentation.
+- `enum MouseButton derive(Eq, Show) { Left, Right, Middle, Other(u32) }` — Pointer button identifiers.
+- `type KeyModifiers = (shift: bool, ctrl: bool, alt: bool, logo: bool) derive(Eq, Show)` — Active keyboard modifiers reported with input events.
+- `enum InputEvent { CloseRequested, Resize(width: u32, height: u32, scale_factor: f32), PointerMove(x: f32, y: f32, hit_id: Option[u64]), PointerButton(x: f32, y: f32, button: MouseButton, pressed: bool, hit_id: Option[u64], modifiers: KeyModifiers), PointerScroll(x: f32, y: f32, dx: f32, dy: f32, hit_id: Option[u64]), KeyDown(keycode: u32, keysym: u32, modifiers: KeyModifiers), KeyUp(keycode: u32, keysym: u32, modifiers: KeyModifiers), TextInput(text: String), FocusChanged(focused: bool), Wake }` — Normalized input and lifecycle events delivered from a backend.
+- `enum Cmd[Msg] { Noop, Batch(Vec[Cmd[Msg]]), WakeLater(millis: u64, msg: Msg), Quit }` — Effect command returned alongside updated state in a `hob` TEA app.
+- `type App[Model, Msg] = (config: SurfaceConfig, init: fn() -> (Model, Cmd[Msg]), on_event: fn(InputEvent) -> Option[Msg], update: fn(Model, Msg) -> (Model, Cmd[Msg]), view: fn(Model) -> Frame)` — Pure TEA application contract for `hob`.
+
 ## `postgres`
 
 Parameterized-query-only PostgreSQL client backed by optional `libgobln_rt_postgres.a`.

@@ -1,0 +1,104 @@
+use std::io::Console;
+use hob::{
+  App,
+  BackendKind,
+  Cmd,
+  Color,
+  DrawCmd,
+  Frame,
+  HitBox,
+  InputEvent,
+  Rect,
+  SurfaceConfig,
+  SurfaceRole,
+};
+
+type Model = (count: i32) derive(Eq, Show);
+
+enum Msg derive(Eq, Show) {
+  Increment,
+  Quit,
+}
+
+fn _init() -> (Model, Cmd[Msg]) {
+  let c0: Cmd[Msg] = Cmd::Noop;
+  let c1: Cmd[Msg] = Cmd::WakeLater(millis: 16u64, msg: Msg::Increment);
+  let batch: Cmd[Msg] = Cmd::Batch([c0, c1]);
+  (Model(count: 0i32), batch)
+}
+
+fn _on_event(ev: InputEvent) -> Option[Msg] {
+  match ev {
+    InputEvent::CloseRequested -> Some(Msg::Quit),
+    InputEvent::PointerButton(_, _, _, pressed, hit_id, _) -> match (pressed, hit_id) {
+      (true, Some(1u64)) -> Some(Msg::Increment),
+      _ -> None,
+    },
+    _ -> None,
+  }
+}
+
+fn _update(model: Model, msg: Msg) -> (Model, Cmd[Msg]) {
+  match msg {
+    Msg::Increment -> (Model(count: model.count + 1i32), Cmd::Noop),
+    Msg::Quit -> (model, Cmd::Quit),
+  }
+}
+
+fn _view(model: Model) -> Frame {
+  let bg = Color(r: 20u8, g: 24u8, b: 30u8, a: 255u8);
+  let fg = Color(r: 230u8, g: 235u8, b: 240u8, a: 255u8);
+  let btn = Rect(x: 16.0f32, y: 16.0f32, width: 120.0f32, height: 40.0f32);
+  let cmds: Vec[DrawCmd] = [
+    DrawCmd::Clear(color: bg),
+    DrawCmd::FillRect(rect: btn, color: fg),
+    DrawCmd::Text(
+      x: 24.0f32,
+      y: 42.0f32,
+      font_size: 16.0f32,
+      color: bg,
+      text: "count={model.count}",
+    ),
+  ];
+  let boxes: Vec[HitBox] = [
+    HitBox(id: 1u64, rect: btn, z_index: 0i32, clip: None, interactive: true),
+  ];
+  Frame(width: 320u32, height: 180u32, scale_factor: 1.0f32, commands: cmds, hit_boxes: boxes)
+}
+
+fn _cmd_tag(cmd: Cmd[Msg]) -> i64 {
+  match cmd {
+    Cmd::Noop -> 0,
+    Cmd::Batch(items) -> len(items) as i64,
+    Cmd::WakeLater(_, _) -> 2,
+    Cmd::Quit -> 3,
+  }
+}
+
+fn main() with(Console) {
+  let cfg = SurfaceConfig(
+    backend: BackendKind::Mock,
+    role: SurfaceRole::XdgToplevel,
+    width: 320u32,
+    height: 180u32,
+    scale_factor: 1.0f32,
+    title: "hob-smoke",
+    app_id: "org.gobln.hob.smoke",
+    layer_shell: None,
+  );
+  let app: App[Model, Msg] = App(
+    config: cfg,
+    init: _init,
+    on_event: _on_event,
+    update: _update,
+    view: _view,
+  );
+  let (m0, c0) = app.init();
+  let (m1, c1) = app.update(m0, Msg::Increment);
+  let (_, c2) = app.update(m1, Msg::Quit);
+  let frame = app.view(m1);
+  let ev_msg = app.on_event(InputEvent::CloseRequested);
+  println(
+    "count={m1.count} c0={_cmd_tag(c0)} c1={_cmd_tag(c1)} c2={_cmd_tag(c2)} cmds={len(frame.commands)} hits={len(frame.hit_boxes)} close={ev_msg == Some(Msg::Quit)}",
+  );
+}
