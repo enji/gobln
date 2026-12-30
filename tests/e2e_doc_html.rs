@@ -440,7 +440,7 @@ fn project_doctests_cache_invalidation_privacy_zero_and_stdlib_flag() {
     );
     assert!(String::from_utf8_lossy(&r4.stderr).contains("warning: src/bad.gob:"));
 
-    // 4. `--test --stdlib` inside a project runs the 161 stdlib doctests.
+    // 4. `--test --stdlib` inside a project runs the 175 stdlib doctests.
     let r_std = run_gob(
         &proj.dir,
         &["doc", "--test", "--stdlib", "--error-format=json"],
@@ -451,8 +451,8 @@ fn project_doctests_cache_invalidation_privacy_zero_and_stdlib_flag() {
         String::from_utf8_lossy(&r_std.stderr)
     );
     let js: serde_json::Value = serde_json::from_slice(&r_std.stdout).expect("valid json");
-    assert_eq!(js["total"], 161);
-    assert_eq!(js["passed"], 161);
+    assert_eq!(js["total"], 175);
+    assert_eq!(js["passed"], 175);
     assert_eq!(js["failed"], 0);
 
     // 5. `--test --no-stdlib` exits 2.
