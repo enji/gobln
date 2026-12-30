@@ -258,12 +258,12 @@ fn e2e_gob_doc_check_detects_builtin_drift_and_failing_doctests() {
     let ws = workspace_root();
     let gob = gob_binary();
     let tmp = fresh_temp_dir("drift");
-    let stdlib_copy = tmp.join("stdlib");
-    copy_dir_recursive(&ws.join(DEFAULT_STDLIB_DIR), &stdlib_copy);
+    let stdlib_copy = tmp.join("library");
+    copy_dir_recursive(&ws.join("library"), &stdlib_copy);
     let out_md = tmp.join("stdlib.md");
 
     // 1. Mutate `event_loop` stub in copied `library/std/iter.gob` to drop `with(Diverge)`.
-    let iter_path = stdlib_copy.join("iter.gob");
+    let iter_path = stdlib_copy.join("std/iter.gob");
     let orig_iter = fs::read_to_string(&iter_path).expect("read iter.gob");
     let bad_iter = orig_iter.replace(
         "builtin fn event_loop[S](init: S, f: fn(S) -> Step[S]) -> S with(Diverge);",
