@@ -14,9 +14,9 @@ builtin fn open_in_memory() -> Result[SqliteDb, String];
 /// Opens or creates a SQLite database file at `path`.
 builtin fn open(path: String) -> Result[SqliteDb, String];
 
-/// Opens or reuses a cached SQLite file handle for `path` (sets `busy_timeout = 5000`).
+/// Opens or reuses a cached SQLite file handle for `path`.
 ///
-/// `:memory:` paths are never cached. Uncommitted transactions are rolled back on reuse/`close`.
+/// Sets `busy_timeout = 5000`. `:memory:` paths are never cached. Uncommitted transactions are rolled back on reuse/`close`.
 builtin fn open_cached(path: String) -> Result[SqliteDb, String];
 
 /// Executes a parameterized SQL statement and returns the affected row count.

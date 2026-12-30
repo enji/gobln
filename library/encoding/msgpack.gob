@@ -264,7 +264,7 @@ fn _read_str_bytes(bs: Vec[u8], pos: usize, count: usize) -> Result[(String, usi
   }
 }
 
-/// Decodes a UTF-8 MessagePack string (`fixstr`, `str8`, or `str16`) starting at `pos`.
+/// Decodes a UTF-8 MessagePack string (`fixstr`/`str8`/`str16`) at `pos`.
 fn read_str(bs: Vec[u8], pos: usize) -> Result[(String, usize), String] {
   if pos >= len(bs) {
     Err("unexpected EOF reading string header")

@@ -61,6 +61,43 @@ Its runtime archive (`libgobln_rt_bigint.a` on native, or conditional Wasm helpe
 - `builtin fn signum(n: BigInt) -> i32` — Returns the sign of `n`: `-1i32`, `0i32`, or `1i32`.
 - `builtin fn is_zero(n: BigInt) -> bool` — Returns `true` if `n` is equal to zero.
 
+## `encoding::msgpack`
+
+Minimal pure-Gobln MessagePack codec for RPC envelopes and TEA payloads.
+
+- `fn push_i64(out: Vec[u8], n: i64) -> Vec[u8]` — Appends `n` using minimal MessagePack fixint/int/uint encoding.
+- `fn push_bool(out: Vec[u8], v: bool) -> Vec[u8]` — Appends a MessagePack boolean (`0xc3` for `true`, `0xc2` for `false`).
+- `fn push_str(out: Vec[u8], s: String) -> Vec[u8]` — Appends a UTF-8 string using `fixstr`, `str8`, or `str16`.
+- `fn push_bin(out: Vec[u8], bs: Vec[u8]) -> Vec[u8]` — Appends a raw byte buffer using `bin8` or `bin16`.
+- `fn push_array_len(out: Vec[u8], n: usize) -> Vec[u8]` — Appends a MessagePack array header using `fixarray` or `array16`.
+- `fn encode_i64_arg(n: i64) -> Vec[u8]` — Encodes a single `i64` RPC argument as a 1-element MessagePack array (`[n]`).
+- `fn read_i64(bs: Vec[u8], pos: usize) -> Result[(i64, usize), String]` — Decodes a MessagePack integer starting at `pos`, returning `(value, next_pos)`.
+- `fn read_bool(bs: Vec[u8], pos: usize) -> Result[(bool, usize), String]` — Decodes a MessagePack boolean starting at `pos`, returning `(value, next_pos)`.
+- `fn read_array_len(bs: Vec[u8], pos: usize) -> Result[(usize, usize), String]` — Decodes a MessagePack array length (`fixarray` or `array16`) starting at `pos`.
+- `fn read_str(bs: Vec[u8], pos: usize) -> Result[(String, usize), String]` — Decodes a UTF-8 MessagePack string (`fixstr`/`str8`/`str16`) at `pos`.
+- `fn decode_rpc_ok_i64(bytes: Vec[u8]) -> Result[i64, String]` — Decodes a `[0, value]` RPC OK response envelope containing an `i64`.
+
+## `postgres`
+
+Parameterized-query-only PostgreSQL client backed by optional `libgobln_rt_postgres.a`.
+
+`postgres` is not in Prelude (use `use postgres::PgClient;` or direct `postgres::*`).
+Its native runtime archive (`libgobln_rt_postgres.a`) is linked **only** when `postgres`
+operations remain reachable after DCE.
+
+Parameters passed to `execute` / `query` are tagged UTF-8 strings:
+`"n"` (or `""`) for `NULL`, `"s<text>"` for `TEXT`, `"i<i64>"` for `BIGINT`,
+`"f<f64>"` for `DOUBLE PRECISION`, and `"b1"` / `"b0"` for `BOOLEAN`.
+
+- `builtin fn connect(dsn: String) -> Result[PgClient, String]` — Connects to PostgreSQL using `dsn` (e.g. `postgres://user:pass@localhost/db`).
+- `builtin fn connect_cached(dsn: String) -> Result[PgClient, String]` — Connects or reuses a cached PostgreSQL handle for `dsn`.
+- `builtin fn execute(db: PgClient, sql: String, params: Vec[String]) -> Result[i64, String]` — Executes a parameterized SQL statement and returns the affected row count.
+- `builtin fn query(db: PgClient, sql: String, params: Vec[String]) -> Result[Vec[Vec[String]], String]` — Executes a parameterized SQL query and returns rows as `Vec[Vec[String]]`.
+- `builtin fn begin(db: PgClient) -> Result[(), String]` — Begins a PostgreSQL transaction (`BEGIN`).
+- `builtin fn commit(db: PgClient) -> Result[(), String]` — Commits the active PostgreSQL transaction (`COMMIT`).
+- `builtin fn rollback(db: PgClient) -> Result[(), String]` — Rolls back the active PostgreSQL transaction (`ROLLBACK`).
+- `builtin fn close(db: PgClient)` — Closes `db` early (idempotent; handles also close automatically when dropped).
+
 ## `regex`
 
 Linear-time UTF-8 regular expressions (`Regex`) backed by an optional runtime crate.
@@ -93,6 +130,28 @@ yields 2 matches (`0..1` and `2..3`), and `replace_all` yields `"XbX"`.
 - `builtin fn replace_all(re: Regex, text: String, rep: String) -> String` — Replaces all non-overlapping matches of `re` in `text` with `rep`.
 - `builtin fn split(re: Regex, text: String) -> Vec[String]` — Splits `text` on non-overlapping matches of `re`.
 - `builtin fn escape(text: String) -> String` — Escapes all regex metacharacters in `text` so it matches literally.
+
+## `sqlite`
+
+Parameterized-query-only SQLite client backed by optional `libgobln_rt_sqlite.a`.
+
+`sqlite` is not in Prelude (use `use sqlite::SqliteDb;` or direct `sqlite::*`).
+Its native runtime archive (`libgobln_rt_sqlite.a`) is linked **only** when `sqlite`
+operations remain reachable after DCE.
+
+Parameters passed to `execute` / `query` are tagged UTF-8 strings:
+`"n"` (or `""`) for `NULL`, `"s<text>"` for `TEXT`, `"i<i64>"` for `INTEGER`,
+`"f<f64>"` for `REAL`, and `"b1"` / `"b0"` for boolean integers.
+
+- `builtin fn open_in_memory() -> Result[SqliteDb, String]` — Opens an isolated in-memory SQLite database.
+- `builtin fn open(path: String) -> Result[SqliteDb, String]` — Opens or creates a SQLite database file at `path`.
+- `builtin fn open_cached(path: String) -> Result[SqliteDb, String]` — Opens or reuses a cached SQLite file handle for `path`.
+- `builtin fn execute(db: SqliteDb, sql: String, params: Vec[String]) -> Result[i64, String]` — Executes a parameterized SQL statement and returns the affected row count.
+- `builtin fn query(db: SqliteDb, sql: String, params: Vec[String]) -> Result[Vec[Vec[String]], String]` — Executes a parameterized SQL query and returns rows as `Vec[Vec[String]]`.
+- `builtin fn begin(db: SqliteDb) -> Result[(), String]` — Begins a SQLite transaction (`BEGIN`).
+- `builtin fn commit(db: SqliteDb) -> Result[(), String]` — Commits the active SQLite transaction (`COMMIT`).
+- `builtin fn rollback(db: SqliteDb) -> Result[(), String]` — Rolls back the active SQLite transaction (`ROLLBACK`).
+- `builtin fn close(db: SqliteDb)` — Closes `db` early (idempotent; handles also close automatically when dropped).
 
 ## `std::async`
 
@@ -928,7 +987,7 @@ Pure Gobln DOM node builders, typed attributes, and XSS-safe HTML rendering.
 - `fn ul(attrs: Vec[Attr], children: Vec[Node]) -> Node` — Creates a `<ul>` element node.
 - `fn li(attrs: Vec[Attr], children: Vec[Node]) -> Node` — Creates an `<li>` element node.
 - `fn button(attrs: Vec[Attr], children: Vec[Node]) -> Node` — Creates a `<button>` element node.
-- `fn input(attrs: Vec[Attr]) -> Node` — Creates an `<input>` void element node.
+- `fn input(attrs: Vec[Attr]) -> Node` — Creates a void `<input>` element node (rendered without a closing tag).
 - `fn form(attrs: Vec[Attr], children: Vec[Node]) -> Node` — Creates a `<form>` element node.
 - `fn label(attrs: Vec[Attr], children: Vec[Node]) -> Node` — Creates a `<label>` element node.
 - `fn a(attrs: Vec[Attr], children: Vec[Node]) -> Node` — Creates an `<a>` element node.
@@ -939,9 +998,15 @@ Pure Gobln DOM node builders, typed attributes, and XSS-safe HTML rendering.
 - `fn each_keyed[T](slot_id: String, items: Vec[T], key_of: fn(T) -> String, render: fn(T) -> Node) -> Node` — Creates a keyed list slot (`each:<slot_id>`) from `items`.
 - `fn render_html(node: Node) -> String` — Renders a `Node` tree into an XSS-safe HTML string.
 
+## `web::rpc`
+
+Web RPC MessagePack response envelope decoder reusing `encoding::msgpack`.
+
+- `fn decode_response[T](bytes: Vec[u8], decode_payload: fn(Vec[u8], usize) -> Result[(T, usize), String]) -> Result[T, String]` — Decodes a 2-element MessagePack RPC response envelope `[tag, payload]`.
+
 ## `web::tea`
 
-Minimal Elm-architecture effect and dirty-flag `Cell[T]` state wrapper.
+Minimal Elm-architecture effect, dirty-flag `Cell[T]`, and `APP_JS` command/envelope encoders.
 
 - `effect Tea` — Effect for dispatching UI messages in a TEA (The Elm Architecture) loop.
   - `Tea::dispatch(msg: String)` — Dispatches a string-encoded message tag to the host runtime.
@@ -955,25 +1020,3 @@ Minimal Elm-architecture effect and dirty-flag `Cell[T]` state wrapper.
 - `fn is_dirty[T](c: Cell[T]) -> bool` — Returns `true` if `c` has been updated since creation or the last `clear_dirty`.
 - `fn clear_dirty[T](c: Cell[T]) -> Cell[T]` — Clears the dirty flag on `c` while preserving its current value.
 - `fn map[T, U](c: Cell[T], f: fn(T) -> U) -> U` — Applies `f` to the value stored inside `c` and returns the result.
-
-## `web::rpc`
-
-Web RPC MessagePack response envelope decoder reusing `encoding::msgpack`.
-
-- `fn decode_response[T](bytes: Vec[u8], decode_payload: fn(Vec[u8], usize) -> Result[(T, usize), String]) -> Result[T, String]` — Decodes a 2-element `[tag, payload]` RPC response envelope (`0x92u8` header, tags `0`/`1`/`2`, trailing-byte check).
-
-## `encoding::msgpack`
-
-Minimal pure-Gobln MessagePack codec for RPC envelopes and TEA payloads.
-
-- `fn push_i64(out: Vec[u8], n: i64) -> Vec[u8]` — Appends `n` using minimal MessagePack fixint/int/uint encoding.
-- `fn push_bool(out: Vec[u8], v: bool) -> Vec[u8]` — Appends a MessagePack boolean (`0xc3` for `true`, `0xc2` for `false`).
-- `fn push_str(out: Vec[u8], s: String) -> Vec[u8]` — Appends a UTF-8 string using `fixstr`, `str8`, or `str16`.
-- `fn push_bin(out: Vec[u8], bs: Vec[u8]) -> Vec[u8]` — Appends a raw byte buffer using `bin8` or `bin16`.
-- `fn push_array_len(out: Vec[u8], n: usize) -> Vec[u8]` — Appends a MessagePack array header using `fixarray` or `array16`.
-- `fn encode_i64_arg(n: i64) -> Vec[u8]` — Encodes a single `i64` RPC argument as `[n]`.
-- `fn read_i64(bs: Vec[u8], pos: usize) -> Result[(i64, usize), String]` — Decodes a MessagePack integer starting at `pos`.
-- `fn read_bool(bs: Vec[u8], pos: usize) -> Result[(bool, usize), String]` — Decodes a MessagePack boolean starting at `pos`.
-- `fn read_array_len(bs: Vec[u8], pos: usize) -> Result[(usize, usize), String]` — Decodes a MessagePack array header starting at `pos`.
-- `fn read_str(bs: Vec[u8], pos: usize) -> Result[(String, usize), String]` — Decodes a UTF-8 MessagePack string (`fixstr`, `str8`, or `str16`) starting at `pos`.
-- `fn decode_rpc_ok_i64(bytes: Vec[u8]) -> Result[i64, String]` — Decodes a `[0, value]` RPC OK response envelope containing an `i64`.

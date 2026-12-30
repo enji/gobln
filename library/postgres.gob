@@ -11,9 +11,9 @@
 /// Connects to PostgreSQL using `dsn` (e.g. `postgres://user:pass@localhost/db`).
 builtin fn connect(dsn: String) -> Result[PgClient, String];
 
-/// Connects or reuses a cached PostgreSQL handle for `dsn` (auto-reconnects once if closed).
+/// Connects or reuses a cached PostgreSQL handle for `dsn`.
 ///
-/// Uncommitted transactions are automatically rolled back on reuse/`close`.
+/// Auto-reconnects once if closed. Uncommitted transactions are automatically rolled back on reuse/`close`.
 builtin fn connect_cached(dsn: String) -> Result[PgClient, String];
 
 /// Executes a parameterized SQL statement and returns the affected row count.
