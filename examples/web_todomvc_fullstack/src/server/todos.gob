@@ -18,6 +18,14 @@ enum DbTarget {
   SqliteFile(String),
 }
 
+enum TodoOp {
+  List,
+  Add(String),
+  Toggle(i64),
+  Remove(i64),
+  ClearCompleted,
+}
+
 fn _db_target() -> DbTarget with(Sys) {
   let raw = match Sys::env("DATABASE_URL") {
     Some(v) -> v.trim(),
@@ -53,7 +61,7 @@ fn _parse_rows(rows: Vec[Vec[String]], bool_true: String) -> Vec[Todo] {
     .collect()
 }
 
-fn _pg_init(db: PgClient) -> bool {
+fn _pg_init(db: PgClient) -> bool with(Console) {
   let empty: Vec[String] = vec::new[String]();
   match postgres::execute(
     db,
@@ -61,11 +69,14 @@ fn _pg_init(db: PgClient) -> bool {
     empty,
   ) {
     Ok(_) -> true,
-    Err(_) -> false,
+    Err(e) -> {
+      Console::eprintln("[todos] postgres init_schema failed: {e}");
+      false
+    },
   }
 }
 
-fn _sqlite_init(db: SqliteDb) -> bool {
+fn _sqlite_init(db: SqliteDb) -> bool with(Console) {
   let empty: Vec[String] = vec::new[String]();
   match sqlite::execute(
     db,
@@ -73,7 +84,10 @@ fn _sqlite_init(db: SqliteDb) -> bool {
     empty,
   ) {
     Ok(_) -> true,
-    Err(_) -> false,
+    Err(e) -> {
+      Console::eprintln("[todos] sqlite init_schema failed: {e}");
+      false
+    },
   }
 }
 
@@ -84,131 +98,171 @@ fn _open_sqlite(target: DbTarget) -> Result[SqliteDb, String] {
   }
 }
 
-fn _pg_list(db: PgClient) -> Vec[Todo] {
+fn _pg_list(db: PgClient) -> Vec[Todo] with(Console) {
   let empty: Vec[String] = vec::new[String]();
   match postgres::query(db, "SELECT id, title, completed FROM todos ORDER BY id ASC", empty) {
     Ok(rows) -> _parse_rows(rows, "true"),
-    Err(_) -> vec::new[Todo](),
+    Err(e) -> {
+      Console::eprintln("[todos] postgres list failed: {e}");
+      vec::new[Todo]()
+    },
   }
 }
 
-fn _sqlite_list(db: SqliteDb) -> Vec[Todo] {
+fn _sqlite_list(db: SqliteDb) -> Vec[Todo] with(Console) {
   let empty: Vec[String] = vec::new[String]();
   match sqlite::query(db, "SELECT id, title, completed FROM todos ORDER BY id ASC", empty) {
     Ok(rows) -> _parse_rows(rows, "1"),
-    Err(_) -> vec::new[Todo](),
+    Err(e) -> {
+      Console::eprintln("[todos] sqlite list failed: {e}");
+      vec::new[Todo]()
+    },
   }
 }
 
-fn _run_op(fallback: Vec[Todo], op: String, title: String, target_id: i64) -> Vec[Todo] with(Sys) {
+fn _run_pg(dsn: String, fallback: Vec[Todo], op: TodoOp) -> Vec[Todo] with(Console) {
+  match postgres::connect(dsn) {
+    Err(e) -> {
+      Console::eprintln("[todos] postgres connect failed: {e}");
+      fallback
+    },
+    Ok(db) -> {
+      let rows = if _pg_init(db) {
+        match op {
+          TodoOp::List -> (),
+          TodoOp::Add(title) -> {
+            if len(title) > 0usize {
+              let params: Vec[String] = ["s{title}"];
+              match postgres::execute(
+                db,
+                "INSERT INTO todos (title, completed) VALUES ($1, FALSE)",
+                params,
+              ) {
+                Ok(_) -> (),
+                Err(e) -> Console::eprintln("[todos] postgres add failed: {e}"),
+              };
+            }
+          },
+          TodoOp::Toggle(target_id) -> {
+            let params: Vec[String] = ["i{target_id}"];
+            match postgres::execute(
+              db,
+              "UPDATE todos SET completed = NOT completed WHERE id = $1",
+              params,
+            ) {
+              Ok(_) -> (),
+              Err(e) -> Console::eprintln("[todos] postgres toggle failed: {e}"),
+            };
+          },
+          TodoOp::Remove(target_id) -> {
+            let params: Vec[String] = ["i{target_id}"];
+            match postgres::execute(db, "DELETE FROM todos WHERE id = $1", params) {
+              Ok(_) -> (),
+              Err(e) -> Console::eprintln("[todos] postgres remove failed: {e}"),
+            };
+          },
+          TodoOp::ClearCompleted -> {
+            let empty: Vec[String] = vec::new[String]();
+            match postgres::execute(db, "DELETE FROM todos WHERE completed = TRUE", empty) {
+              Ok(_) -> (),
+              Err(e) -> Console::eprintln("[todos] postgres clear_completed failed: {e}"),
+            };
+          },
+        };
+        _pg_list(db)
+      } else {
+        fallback
+      };
+      postgres::close(db);
+      rows
+    },
+  }
+}
+
+fn _run_sqlite(target: DbTarget, fallback: Vec[Todo], op: TodoOp) -> Vec[Todo] with(Console) {
+  match _open_sqlite(target) {
+    Err(e) -> {
+      Console::eprintln("[todos] sqlite open failed: {e}");
+      fallback
+    },
+    Ok(db) -> {
+      let rows = if _sqlite_init(db) {
+        match op {
+          TodoOp::List -> (),
+          TodoOp::Add(title) -> {
+            if len(title) > 0usize {
+              let params: Vec[String] = ["s{title}"];
+              match sqlite::execute(
+                db,
+                "INSERT INTO todos (title, completed) VALUES (?1, 0)",
+                params,
+              ) {
+                Ok(_) -> (),
+                Err(e) -> Console::eprintln("[todos] sqlite add failed: {e}"),
+              };
+            }
+          },
+          TodoOp::Toggle(target_id) -> {
+            let params: Vec[String] = ["i{target_id}"];
+            match sqlite::execute(
+              db,
+              "UPDATE todos SET completed = CASE WHEN completed = 0 THEN 1 ELSE 0 END WHERE id = ?1",
+              params,
+            ) {
+              Ok(_) -> (),
+              Err(e) -> Console::eprintln("[todos] sqlite toggle failed: {e}"),
+            };
+          },
+          TodoOp::Remove(target_id) -> {
+            let params: Vec[String] = ["i{target_id}"];
+            match sqlite::execute(db, "DELETE FROM todos WHERE id = ?1", params) {
+              Ok(_) -> (),
+              Err(e) -> Console::eprintln("[todos] sqlite remove failed: {e}"),
+            };
+          },
+          TodoOp::ClearCompleted -> {
+            let empty: Vec[String] = vec::new[String]();
+            match sqlite::execute(db, "DELETE FROM todos WHERE completed != 0", empty) {
+              Ok(_) -> (),
+              Err(e) -> Console::eprintln("[todos] sqlite clear_completed failed: {e}"),
+            };
+          },
+        };
+        _sqlite_list(db)
+      } else {
+        fallback
+      };
+      sqlite::close(db);
+      rows
+    },
+  }
+}
+
+fn _run_op(fallback: Vec[Todo], op: TodoOp) -> Vec[Todo] with(Console, Sys) {
   let target = _db_target();
   match target {
-    DbTarget::Postgres(dsn) -> {
-      match postgres::connect(dsn) {
-        Err(_) -> fallback,
-        Ok(db) -> {
-          let rows = if _pg_init(db) {
-            match op {
-              "add" -> {
-                if len(title) > 0usize {
-                  let params: Vec[String] = ["s{title}"];
-                  let _ = postgres::execute(
-                    db,
-                    "INSERT INTO todos (title, completed) VALUES ($1, FALSE)",
-                    params,
-                  );
-                }
-              },
-              "toggle" -> {
-                let params: Vec[String] = ["i{target_id}"];
-                let _ = postgres::execute(
-                  db,
-                  "UPDATE todos SET completed = NOT completed WHERE id = $1",
-                  params,
-                );
-              },
-              "remove" -> {
-                let params: Vec[String] = ["i{target_id}"];
-                let _ = postgres::execute(db, "DELETE FROM todos WHERE id = $1", params);
-              },
-              "clear_completed" -> {
-                let empty: Vec[String] = vec::new[String]();
-                let _ = postgres::execute(db, "DELETE FROM todos WHERE completed = TRUE", empty);
-              },
-              _ -> (),
-            };
-            _pg_list(db)
-          } else {
-            fallback
-          };
-          postgres::close(db);
-          rows
-        },
-      }
-    },
-    _ -> {
-      match _open_sqlite(target) {
-        Err(_) -> fallback,
-        Ok(db) -> {
-          let rows = if _sqlite_init(db) {
-            match op {
-              "add" -> {
-                if len(title) > 0usize {
-                  let params: Vec[String] = ["s{title}"];
-                  let _ = sqlite::execute(
-                    db,
-                    "INSERT INTO todos (title, completed) VALUES (?1, 0)",
-                    params,
-                  );
-                }
-              },
-              "toggle" -> {
-                let params: Vec[String] = ["i{target_id}"];
-                let _ = sqlite::execute(
-                  db,
-                  "UPDATE todos SET completed = CASE WHEN completed = 0 THEN 1 ELSE 0 END WHERE id = ?1",
-                  params,
-                );
-              },
-              "remove" -> {
-                let params: Vec[String] = ["i{target_id}"];
-                let _ = sqlite::execute(db, "DELETE FROM todos WHERE id = ?1", params);
-              },
-              "clear_completed" -> {
-                let empty: Vec[String] = vec::new[String]();
-                let _ = sqlite::execute(db, "DELETE FROM todos WHERE completed != 0", empty);
-              },
-              _ -> (),
-            };
-            _sqlite_list(db)
-          } else {
-            fallback
-          };
-          sqlite::close(db);
-          rows
-        },
-      }
-    },
+    DbTarget::Postgres(dsn) -> _run_pg(dsn, fallback, op),
+    _ -> _run_sqlite(target, fallback, op),
   }
 }
 
-fn list(todos: Vec[Todo]) -> Vec[Todo] with(Sys) {
-  _run_op(todos, "list", "", 0)
+fn list(todos: Vec[Todo]) -> Vec[Todo] with(Console, Sys) {
+  _run_op(todos, TodoOp::List)
 }
 
-fn add(todos: Vec[Todo], next_id: i64, title: String) -> Vec[Todo] with(Sys) {
+fn add(todos: Vec[Todo], next_id: i64, title: String) -> Vec[Todo] with(Console, Sys) {
   let _ = next_id;
-  _run_op(todos, "add", title, 0)
+  _run_op(todos, TodoOp::Add(title))
 }
 
-fn toggle(todos: Vec[Todo], target_id: i64) -> Vec[Todo] with(Sys) {
-  _run_op(todos, "toggle", "", target_id)
+fn toggle(todos: Vec[Todo], target_id: i64) -> Vec[Todo] with(Console, Sys) {
+  _run_op(todos, TodoOp::Toggle(target_id))
 }
 
-fn remove(todos: Vec[Todo], target_id: i64) -> Vec[Todo] with(Sys) {
-  _run_op(todos, "remove", "", target_id)
+fn remove(todos: Vec[Todo], target_id: i64) -> Vec[Todo] with(Console, Sys) {
+  _run_op(todos, TodoOp::Remove(target_id))
 }
 
-fn clear_completed(todos: Vec[Todo]) -> Vec[Todo] with(Sys) {
-  _run_op(todos, "clear_completed", "", 0)
+fn clear_completed(todos: Vec[Todo]) -> Vec[Todo] with(Console, Sys) {
+  _run_op(todos, TodoOp::ClearCompleted)
 }

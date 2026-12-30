@@ -202,6 +202,8 @@ pub struct RpcExport {
     pub file: PathBuf,
     pub param_types: Vec<MvpRpcType>,
     pub ret_type: MvpRpcType,
+    /// Optional `E` when the endpoint declares `with(Failed[E])` instead of returning `Result[T, E]`.
+    pub failed_err_type: Option<MvpRpcType>,
 }
 
 /// Output paths produced by [`build_web_app`].
@@ -287,7 +289,8 @@ pub fn collect_rpc_exports(server_dir: &Path) -> Result<Vec<RpcExport>> {
             if f.name.starts_with('_') || mod_name.starts_with('_') {
                 continue;
             }
-            validate_rpc_fn_signature(&file_name, &mod_name, f, &types, &enums)?;
+            let failed_err_ty =
+                validate_rpc_fn_signature(&file_name, &mod_name, f, &types, &enums)?;
             exports.push(RpcExport {
                 module: mod_name.clone(),
                 func: f.name.clone(),
@@ -298,19 +301,22 @@ pub fn collect_rpc_exports(server_dir: &Path) -> Result<Vec<RpcExport>> {
                     .map(|p| MvpRpcType::from_type_expr(&p.ty, &mod_name, &types, &enums))
                     .collect(),
                 ret_type: MvpRpcType::from_type_expr(&f.ret_type, &mod_name, &types, &enums),
+                failed_err_type: failed_err_ty
+                    .as_ref()
+                    .map(|te| MvpRpcType::from_type_expr(te, &mod_name, &types, &enums)),
             });
         }
     }
     Ok(exports)
 }
 
-fn validate_rpc_fn_signature(
+fn validate_rpc_fn_signature<'a>(
     file_name: &str,
     mod_name: &str,
-    f: &FnDecl,
+    f: &'a FnDecl,
     types: &BTreeMap<String, &TypeDecl>,
     enums: &BTreeMap<String, &EnumDecl>,
-) -> Result<()> {
+) -> Result<Option<&'a TypeExpr>> {
     for param in &f.params {
         let mut visiting = BTreeSet::new();
         validate_msgpack_type_expr(&param.ty, types, enums, &mut visiting).with_context(|| {
@@ -327,7 +333,45 @@ fn validate_rpc_fn_signature(
             f.name
         )
     })?;
-    Ok(())
+    let mut failed_err_ty: Option<&'a TypeExpr> = None;
+    for eff in &f.effects {
+        let short = eff.name.rsplit("::").next().unwrap_or(eff.name.as_str());
+        if short != "Failed" {
+            continue;
+        }
+        if eff.args.len() != 1 {
+            bail!(
+                "{file_name}: RPC endpoint `/{mod_name}/{}` effect `Failed` must specify exactly one error type (`with(Failed[E])`)",
+                f.name
+            );
+        }
+        if failed_err_ty.is_some() {
+            bail!(
+                "{file_name}: RPC endpoint `/{mod_name}/{}` declares multiple `Failed[...]` effects (only one is supported at RPC boundary)",
+                f.name
+            );
+        }
+        if let TypeExprKind::Named { name, args } = &f.ret_type.kind
+            && name.rsplit("::").next().unwrap_or(name.as_str()) == "Result"
+            && args.len() == 2
+        {
+            bail!(
+                "{file_name}: RPC endpoint `/{mod_name}/{}` cannot combine `Result[T, E]` return type with `with(Failed[E])` (use one or the other)",
+                f.name
+            );
+        }
+        let mut err_visiting = BTreeSet::new();
+        validate_msgpack_type_expr(&eff.args[0], types, enums, &mut err_visiting).with_context(
+            || {
+                format!(
+                    "{file_name}: RPC endpoint `/{mod_name}/{}` `Failed` error type is not MessagePack-serializable",
+                    f.name
+                )
+            },
+        )?;
+        failed_err_ty = Some(&eff.args[0]);
+    }
+    Ok(failed_err_ty)
 }
 
 fn validate_msgpack_type_expr(
@@ -996,8 +1040,18 @@ fn generate_rpc_dispatch_source(exports: &[RpcExport]) -> Result<String> {
         for pty in &exp.param_types {
             pkeys.push(codec_gen.ensure_codec(pty)?);
         }
-        let ret_key = codec_gen.ensure_codec(&exp.ret_type)?;
-        let ret_is_result = matches!(exp.ret_type, MvpRpcType::Result(_, _));
+        let (encode_ty, is_result_envelope) = if let Some(ref err_ty) = exp.failed_err_type {
+            (
+                MvpRpcType::Result(Box::new(exp.ret_type.clone()), Box::new(err_ty.clone())),
+                true,
+            )
+        } else {
+            (
+                exp.ret_type.clone(),
+                matches!(exp.ret_type, MvpRpcType::Result(_, _)),
+            )
+        };
+        let ret_key = codec_gen.ensure_codec(&encode_ty)?;
 
         dispatch_arms.push_str(&format!("    \"{route}\" -> {{\n"));
         dispatch_arms.push_str(&format!(
@@ -1021,13 +1075,27 @@ fn generate_rpc_dispatch_source(exports: &[RpcExport]) -> Result<String> {
             "{indent}if p{} != len(body) {{\n{indent}  Err(\"trailing bytes in RPC payload\")\n{indent}}} else {{\n",
             exp.param_types.len()
         ));
-        dispatch_arms.push_str(&format!(
-            "{indent}  let res = {}::{}({});\n",
-            exp.module,
-            exp.func,
-            arg_names.join(", ")
-        ));
-        if ret_is_result {
+        if let Some(ref err_ty) = exp.failed_err_type {
+            let res_gty = MvpRpcType::Result(
+                Box::new(exp.ret_type.clone()),
+                Box::new(err_ty.clone()),
+            )
+            .gob_type_name();
+            dispatch_arms.push_str(&format!(
+                "{indent}  let res: {res_gty} = Failed::catch(|| {}::{}({}));\n",
+                exp.module,
+                exp.func,
+                arg_names.join(", ")
+            ));
+        } else {
+            dispatch_arms.push_str(&format!(
+                "{indent}  let res = {}::{}({});\n",
+                exp.module,
+                exp.func,
+                arg_names.join(", ")
+            ));
+        }
+        if is_result_envelope {
             // Return Result[T, E] envelope directly (`[0, v]` / `[1, e]`) without double-wrapping.
             dispatch_arms.push_str(&format!(
                 "{indent}  let empty_hdr: Vec[u8] = vec::new[u8]();\n"
@@ -1165,12 +1233,21 @@ fn main() with(Io, Sys, Diverge) {
             },
             Some(frame) -> {
               let resp_bytes = match _mp_expect_array_len(frame, 0usize, 2usize) {
-                Err(msg) -> _encode_protocol_err(msg),
+                Err(msg) -> {
+                  Console::eprintln("[rpc] frame decode error: {msg}");
+                  _encode_protocol_err(msg)
+                },
                 Ok(p0) -> match _mp_dec_string(frame, p0) {
-                  Err(msg) -> _encode_protocol_err(msg),
+                  Err(msg) -> {
+                    Console::eprintln("[rpc] route decode error: {msg}");
+                    _encode_protocol_err(msg)
+                  },
                   Ok((route, args_start)) -> match _dispatch(route, frame, args_start) {
                     Ok(ok_bytes) -> ok_bytes,
-                    Err(msg) -> _encode_protocol_err(msg),
+                    Err(msg) -> {
+                      Console::eprintln("[rpc] {route}: {msg}");
+                      _encode_protocol_err(msg)
+                    },
                   },
                 },
               };

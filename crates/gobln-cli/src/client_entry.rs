@@ -275,6 +275,7 @@ enum RpcDecType {
     String,
     Vec(Box<RpcDecType>),
     Option(Box<RpcDecType>),
+    Result(Box<RpcDecType>, Box<RpcDecType>),
     Tuple(Vec<RpcDecType>),
     Struct(String),
     Enum(String),
@@ -290,6 +291,7 @@ impl RpcDecType {
             Self::String => "String".to_string(),
             Self::Vec(inner) => format!("vec_{}", inner.key()),
             Self::Option(inner) => format!("opt_{}", inner.key()),
+            Self::Result(ok, err) => format!("res_{}_{}", ok.key(), err.key()),
             Self::Tuple(elems) => {
                 let parts: Vec<String> = elems.iter().map(Self::key).collect();
                 format!("tup{}_{}", elems.len(), parts.join("_"))
@@ -307,6 +309,7 @@ impl RpcDecType {
             Self::String => "String".to_string(),
             Self::Vec(inner) => format!("Vec[{}]", inner.gob_name()),
             Self::Option(inner) => format!("Option[{}]", inner.gob_name()),
+            Self::Result(ok, err) => format!("Result[{}, {}]", ok.gob_name(), err.gob_name()),
             Self::Tuple(elems) => {
                 let parts: Vec<String> = elems.iter().map(Self::gob_name).collect();
                 format!("({})", parts.join(", "))
@@ -324,7 +327,7 @@ impl RpcDecType {
             Self::String => Some(CodecType::String),
             Self::Vec(inner) => Some(CodecType::Vec(Box::new(inner.to_codec_type()?))),
             Self::Struct(name) => Some(CodecType::NamedTuple(name.clone())),
-            Self::Option(_) | Self::Tuple(_) | Self::Enum(_) => None,
+            Self::Option(_) | Self::Result(_, _) | Self::Tuple(_) | Self::Enum(_) => None,
         }
     }
 }
@@ -387,6 +390,12 @@ impl RpcDecoderGen {
                     return Ok(RpcDecType::Option(Box::new(Self::resolve(
                         &args[0], route, types, enums,
                     )?)));
+                }
+                if short == "Result" && args.len() == 2 {
+                    return Ok(RpcDecType::Result(
+                        Box::new(Self::resolve(&args[0], route, types, enums)?),
+                        Box::new(Self::resolve(&args[1], route, types, enums)?),
+                    ));
                 }
                 if let Some(td) = types.get(short) {
                     if !td.type_params.is_empty() || !args.is_empty() {
@@ -459,6 +468,13 @@ impl RpcDecoderGen {
                 let ik = self.ensure_enc(inner, route, types, enums)?;
                 format!(
                     "fn _rpc_enc_{key}(out: Vec[u8], v: {gty}) -> Vec[u8] {{\n  match v {{\n    None -> out.push(0xc0u8),\n    Some(inner) -> _rpc_enc_{ik}(out, inner),\n  }}\n}}\n"
+                )
+            }
+            RpcDecType::Result(ok_ty, err_ty) => {
+                let ok_k = self.ensure_enc(ok_ty, route, types, enums)?;
+                let err_k = self.ensure_enc(err_ty, route, types, enums)?;
+                format!(
+                    "fn _rpc_enc_{key}(out: Vec[u8], r: {gty}) -> Vec[u8] {{\n  match r {{\n    Ok(v) -> _rpc_enc_{ok_k}(out.push(0x92u8).push(0x00u8), v),\n    Err(e) -> _rpc_enc_{err_k}(out.push(0x92u8).push(0x01u8), e),\n  }}\n}}\n"
                 )
             }
             RpcDecType::Tuple(elems) => {
@@ -627,6 +643,29 @@ impl RpcDecoderGen {
       _rpc_dec_{ik}(bs, pos).map(|(v, next_p)| (Some(v), next_p))
     }},
   }}
+}}
+"#
+                )
+            }
+            RpcDecType::Result(ok_ty, err_ty) => {
+                self.ensure(&RpcDecType::I64, route, types, enums)?;
+                let ok_k = self.ensure(ok_ty, route, types, enums)?;
+                let err_k = self.ensure(err_ty, route, types, enums)?;
+                format!(
+                    r#"fn _rpc_dec_{key}(bs: Vec[u8], pos: usize) -> Result[({gty}, usize), String] {{
+  __gob_mp::read_array_len(bs, pos).and_then(|(n, p0)| {{
+    if n != 2usize {{
+      Err("expected 2-element Result envelope")
+    }} else {{
+      _rpc_dec_i64(bs, p0).and_then(|(tag, p1)| {{
+        match tag {{
+          0 -> _rpc_dec_{ok_k}(bs, p1).map(|(v, p2)| (Ok(v), p2)),
+          1 -> _rpc_dec_{err_k}(bs, p1).map(|(e, p2)| (Err(e), p2)),
+          _ -> Err("invalid Result tag"),
+        }}
+      }})
+    }}
+  }})
 }}
 "#
                 )
@@ -838,12 +877,57 @@ impl RpcDecoderGen {
         }
 
         let ret_ty = Self::resolve(&ep.fn_decl.ret_type, &route, &types, &enums)?;
-        let ret_key = self.ensure(&ret_ty, &route, &types, &enums)?;
-        let ret_gty = ret_ty.gob_name();
-        self.wrappers.push(format!(
-            "fn _rpc_dec_resp_{}_{}(bytes: Vec[u8]) -> Result[{ret_gty}, String] {{\n  __gob_rpc::decode_response(bytes, |bs: Vec[u8], pos: usize| _rpc_dec_{ret_key}(bs, pos))\n}}\n",
-            ep.module, ep.func
-        ));
+        let failed_err_ty = ep.fn_decl.effects.iter().find_map(|eff| {
+            let short = eff.name.rsplit("::").next().unwrap_or(eff.name.as_str());
+            if short == "Failed" && eff.args.len() == 1 {
+                Some(&eff.args[0])
+            } else {
+                None
+            }
+        });
+        let result_pair: Option<(RpcDecType, RpcDecType)> = match (&ret_ty, failed_err_ty) {
+            (RpcDecType::Result(ok_ty, err_ty), None) => {
+                Some(((**ok_ty).clone(), (**err_ty).clone()))
+            }
+            (ok_ty, Some(err_expr)) => {
+                let err_ty = Self::resolve(err_expr, &route, &types, &enums)?;
+                Some((ok_ty.clone(), err_ty))
+            }
+            _ => None,
+        };
+        if let Some((ok_ty, err_ty)) = result_pair {
+            let ok_key = self.ensure(&ok_ty, &route, &types, &enums)?;
+            let err_key = self.ensure(&err_ty, &route, &types, &enums)?;
+            self.ensure(&RpcDecType::I64, &route, &types, &enums)?;
+            self.ensure(&RpcDecType::String, &route, &types, &enums)?;
+            let ok_gty = ok_ty.gob_name();
+            let err_gty = err_ty.gob_name();
+            self.wrappers.push(format!(
+                r#"fn _rpc_dec_resp_{}_{}(bytes: Vec[u8]) -> Result[Result[{ok_gty}, {err_gty}], String] {{
+  if len(bytes) < 3usize || bytes[0] != 0x92u8 {{
+    Err("expected 2-element RPC response envelope")
+  }} else {{
+    _rpc_dec_i64(bytes, 1usize).and_then(|(tag, p1)| {{
+      match tag {{
+        0 -> _rpc_dec_{ok_key}(bytes, p1).and_then(|(v, p2)| if p2 != len(bytes) {{ Err("trailing bytes in RPC response") }} else {{ Ok(Ok(v)) }}),
+        1 -> _rpc_dec_{err_key}(bytes, p1).and_then(|(e, p2)| if p2 != len(bytes) {{ Err("trailing bytes in RPC response") }} else {{ Ok(Err(e)) }}),
+        2 -> _rpc_dec_String(bytes, p1).and_then(|(msg, p2)| if p2 != len(bytes) {{ Err("trailing bytes in RPC response") }} else {{ Err(msg) }}),
+        _ -> Err("unexpected RPC envelope tag"),
+      }}
+    }})
+  }}
+}}
+"#,
+                ep.module, ep.func
+            ));
+        } else {
+            let ret_key = self.ensure(&ret_ty, &route, &types, &enums)?;
+            let ret_gty = ret_ty.gob_name();
+            self.wrappers.push(format!(
+                "fn _rpc_dec_resp_{}_{}(bytes: Vec[u8]) -> Result[{ret_gty}, String] {{\n  __gob_rpc::decode_response(bytes, |bs: Vec[u8], pos: usize| _rpc_dec_{ret_key}(bs, pos))\n}}\n",
+                ep.module, ep.func
+            ));
+        }
 
         // Emit positional MessagePack argument encoder when all parameter types are supported.
         let mut param_sigs = Vec::with_capacity(ep.fn_decl.params.len());

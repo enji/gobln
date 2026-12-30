@@ -1082,3 +1082,240 @@ fn update(msg: Msg, m: Model) -> (Model, Vec[Cmd]) {
     );
     let _ = fs::remove_dir_all(&proj_bad);
 }
+
+#[test]
+fn rpc_stderr_logging_and_typed_result_failed_roundtrip() {
+    let gob = env!("CARGO_BIN_EXE_gob");
+    let proj = temp_project("rpc_stderr_typed_err");
+    fs::create_dir_all(proj.join("src/client")).expect("mkdir client");
+    fs::create_dir_all(proj.join("src/server")).expect("mkdir server");
+    fs::write(
+        proj.join("gob.toml"),
+        r#"[package]
+name = "stderr_err_demo"
+version = "0.1.0"
+kind = "web-fullstack"
+
+[web]
+bind = "127.0.0.1:0"
+client_entry = "src/client/app.gob"
+server_dir = "src/server"
+dist_dir = "target/web"
+"#,
+    )
+    .expect("write gob.toml");
+    fs::write(
+        proj.join("src/client/app.gob"),
+        r#"
+use web::tea::Cmd;
+enum ApiErr {
+  Invalid(String),
+  DivZero,
+}
+type Model = (val: i64);
+enum Msg { Nop }
+fn view(m: Model) -> String { "" }
+fn init() -> (Model, Vec[Cmd]) {
+  let empty: Vec[Cmd] = vec::new[Cmd]();
+  (Model(val: 0), empty)
+}
+fn update(msg: Msg, m: Model) -> (Model, Vec[Cmd]) {
+  let _ = msg;
+  let empty: Vec[Cmd] = vec::new[Cmd]();
+  (m, empty)
+}
+"#,
+    )
+    .expect("write client");
+    fs::write(
+        proj.join("src/server/api.gob"),
+        r#"
+enum ApiErr {
+  Invalid(String),
+  DivZero,
+}
+
+fn safe_div(a: i64, b: i64) -> Result[i64, ApiErr] with(Console) {
+  Console::eprintln("[api] safe_div called");
+  if b == 0 {
+    Console::eprintln("[api] divide by zero");
+    Err(ApiErr::DivZero)
+  } else {
+    Ok(a / b)
+  }
+}
+
+fn checked_pos(n: i64) -> i64 with(Console, Failed[ApiErr]) {
+  Console::eprintln("[api] checked_pos called");
+  if n < 0 {
+    Failed::fail(ApiErr::Invalid("negative"))
+  } else {
+    n * 2
+  }
+}
+"#,
+    )
+    .expect("write server api");
+
+    let out = Command::new(gob)
+        .args(["build"])
+        .current_dir(&proj)
+        .output()
+        .expect("run gob build");
+    assert!(
+        out.status.success(),
+        "gob build failed:\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // 1. Verify generated client entry emits typed Result[Result[T, E], String] decoders.
+    let client_entry = fs::read_to_string(proj.join("target/web/__client_entry.gob"))
+        .expect("read __client_entry.gob");
+    assert!(
+        client_entry.contains(
+            "fn _rpc_dec_resp_api_safe_div(bytes: Vec[u8]) -> Result[Result[i64, ApiErr], String]"
+        ),
+        "missing typed Result decoder in __client_entry.gob:\n{client_entry}"
+    );
+    assert!(
+        client_entry.contains(
+            "fn _rpc_dec_resp_api_checked_pos(bytes: Vec[u8]) -> Result[Result[i64, ApiErr], String]"
+        ),
+        "missing typed Failed decoder in __client_entry.gob:\n{client_entry}"
+    );
+
+    // 2. Drive the compiled rpc_server worker directly: verify stdout frames remain uncorrupted
+    // while stderr receives handler logs and protocol diagnostics.
+    let worker_bin = proj.join("target/web/rpc_server");
+    let mut child = std::process::Command::new(&worker_bin)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn rpc_server");
+
+    let requests = vec![
+        Value::Array(vec![
+            Value::Str("api/safe_div".to_string()),
+            Value::Array(vec![Value::Int(10), Value::Int(2)]),
+        ]),
+        Value::Array(vec![
+            Value::Str("api/safe_div".to_string()),
+            Value::Array(vec![Value::Int(10), Value::Int(0)]),
+        ]),
+        Value::Array(vec![
+            Value::Str("api/checked_pos".to_string()),
+            Value::Array(vec![Value::Int(21)]),
+        ]),
+        Value::Array(vec![
+            Value::Str("api/checked_pos".to_string()),
+            Value::Array(vec![Value::Int(-5)]),
+        ]),
+        Value::Array(vec![
+            Value::Str("api/nope".to_string()),
+            Value::Array(vec![]),
+        ]),
+    ];
+    {
+        use std::io::Write;
+        let stdin = child.stdin.as_mut().expect("stdin");
+        for req in &requests {
+            let bytes = encode(req);
+            stdin.write_all(&(bytes.len() as u32).to_le_bytes()).unwrap();
+            stdin.write_all(&bytes).unwrap();
+        }
+    }
+    let output = child.wait_with_output().expect("wait rpc_server");
+    assert!(
+        output.status.success(),
+        "rpc_server failed:\nstderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let mut pos = 0usize;
+    let mut decoded = Vec::new();
+    while pos < output.stdout.len() {
+        let len = u32::from_le_bytes(output.stdout[pos..pos + 4].try_into().unwrap()) as usize;
+        pos += 4;
+        decoded.push(decode(&output.stdout[pos..pos + len]).expect("valid msgpack response"));
+        pos += len;
+    }
+    assert_eq!(pos, output.stdout.len(), "trailing bytes on stdout");
+    assert_eq!(decoded[0], Value::Array(vec![Value::Int(0), Value::Int(5)]));
+    assert_eq!(
+        decoded[1],
+        Value::Array(vec![Value::Int(1), Value::Array(vec![Value::Int(1)])])
+    );
+    assert_eq!(decoded[2], Value::Array(vec![Value::Int(0), Value::Int(42)]));
+    assert_eq!(
+        decoded[3],
+        Value::Array(vec![
+            Value::Int(1),
+            Value::Array(vec![Value::Int(0), Value::Str("negative".to_string())])
+        ])
+    );
+    assert_eq!(
+        decoded[4],
+        Value::Array(vec![
+            Value::Int(2),
+            Value::Str("unknown RPC route".to_string())
+        ])
+    );
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("[api] safe_div called"), "stderr:\n{stderr}");
+    assert!(stderr.contains("[api] divide by zero"), "stderr:\n{stderr}");
+    assert!(
+        stderr.contains("[api] checked_pos called"),
+        "stderr:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("[rpc] api/nope: unknown RPC route"),
+        "stderr:\n{stderr}"
+    );
+
+    let _ = fs::remove_dir_all(&proj);
+
+    // 3. Reject non-serializable Failed[fn(i64) -> i64] error type at build time.
+    let proj_bad = temp_project("rpc_bad_failed_err");
+    fs::create_dir_all(proj_bad.join("src/client")).expect("mkdir client");
+    fs::create_dir_all(proj_bad.join("src/server")).expect("mkdir server");
+    fs::write(
+        proj_bad.join("gob.toml"),
+        r#"[package]
+name = "bad_failed_demo"
+version = "0.1.0"
+kind = "web-fullstack"
+
+[web]
+bind = "127.0.0.1:0"
+client_entry = "src/client/app.gob"
+server_dir = "src/server"
+dist_dir = "target/web"
+"#,
+    )
+    .expect("write gob.toml");
+    fs::write(
+        proj_bad.join("src/client/app.gob"),
+        "fn main() {}\n",
+    )
+    .expect("write client");
+    fs::write(
+        proj_bad.join("src/server/bad.gob"),
+        "fn boom() -> i64 with(Failed[fn(i64) -> i64]) { 0 }\n",
+    )
+    .expect("write bad server");
+    let out_bad = Command::new(gob)
+        .args(["build"])
+        .current_dir(&proj_bad)
+        .output()
+        .expect("run gob build");
+    assert!(!out_bad.status.success(), "non-serializable Failed error must fail");
+    let err_bad = String::from_utf8_lossy(&out_bad.stderr);
+    assert!(
+        err_bad.contains("`Failed` error type is not MessagePack-serializable"),
+        "unexpected error:\n{err_bad}"
+    );
+    let _ = fs::remove_dir_all(&proj_bad);
+}
