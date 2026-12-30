@@ -14,7 +14,7 @@ enum Filter derive(Eq, Show) {
   Completed,
 }
 
-type Model = (todos: Vec[Todo], next_id: i64, filter: Filter, draft: String, loading: bool);
+type Model = (todos: Vec[Todo], next_id: i64, filter: Filter, draft: String, loading: bool, error_msg: String);
 
 enum Msg {
   Refresh,
@@ -24,11 +24,12 @@ enum Msg {
   Remove(i64),
   ClearCompleted,
   SetFilter(Filter),
+  DismissError,
 }
 
 fn _empty_model() -> Model {
   let empty: Vec[Todo] = vec::new[Todo]();
-  Model(todos: empty, next_id: 1, filter: Filter::All, draft: "", loading: false)
+  Model(todos: empty, next_id: 1, filter: Filter::All, draft: "", loading: false, error_msg: "")
 }
 
 fn parse_msg(s: String) -> Option[Msg] {
@@ -36,6 +37,7 @@ fn parse_msg(s: String) -> Option[Msg] {
     "refresh" -> Some(Msg::Refresh),
     "add" -> Some(Msg::Add),
     "clear" -> Some(Msg::ClearCompleted),
+    "dismiss_error" -> Some(Msg::DismissError),
     "filter:all" -> Some(Msg::SetFilter(Filter::All)),
     "filter:active" -> Some(Msg::SetFilter(Filter::Active)),
     "filter:completed" -> Some(Msg::SetFilter(Filter::Completed)),
@@ -106,6 +108,27 @@ fn view(model: Model) -> String {
   let rows = visible.map(|t| _todo_row(t)).collect();
   let left = _active_count(model.todos);
   let status = if model.loading { "Syncing..." } else { "Ready" };
+  let err_banner = if len(model.error_msg) > 0usize {
+    div(
+      [
+        attr("role", "alert"),
+        attr("style", "display:flex;justify-content:space-between;align-items:center;padding:8px 12px;background:#fdecea;color:#8a1f17;font-size:13px;border-bottom:1px solid #f5c2c0;"),
+      ],
+      [
+        span([], [text("Error: {model.error_msg}")]),
+        button(
+          [
+            attr("type", "button"),
+            attr("data-gob-click", "dismiss_error"),
+            attr("style", "background:none;border:none;color:#8a1f17;cursor:pointer;font-weight:bold;"),
+          ],
+          [text("Dismiss")],
+        ),
+      ],
+    )
+  } else {
+    div([], [])
+  };
   let tree = main(
     [
       id("app"),
@@ -148,6 +171,7 @@ fn view(model: Model) -> String {
           ),
         ],
       ),
+      err_banner,
       section([], [ul([attr("style", "list-style:none;margin:0;padding:0;")], rows)]),
       footer(
         [attr("style", "display:flex;justify-content:space-between;align-items:center;padding:8px 12px;font-size:13px;color:#666;")],
@@ -183,17 +207,22 @@ fn update(msg: Msg, model: Model) -> (Model, Vec[Cmd]) {
   match msg {
     Msg::SetDraft(d) -> {
       // Update draft without re-mounting so the <input> keeps cursor focus while typing.
-      let next = Model(todos: model.todos, next_id: model.next_id, filter: model.filter, draft: d, loading: model.loading);
+      let next = Model(todos: model.todos, next_id: model.next_id, filter: model.filter, draft: d, loading: model.loading, error_msg: model.error_msg);
       let empty_cmds: Vec[Cmd] = vec::new[Cmd]();
       (next, empty_cmds)
     },
     Msg::SetFilter(f) -> {
-      let next = Model(todos: model.todos, next_id: model.next_id, filter: f, draft: model.draft, loading: model.loading);
+      let next = Model(todos: model.todos, next_id: model.next_id, filter: f, draft: model.draft, loading: model.loading, error_msg: model.error_msg);
+      let cmds: Vec[Cmd] = [Cmd::DomMount(view(next))];
+      (next, cmds)
+    },
+    Msg::DismissError -> {
+      let next = Model(todos: model.todos, next_id: model.next_id, filter: model.filter, draft: model.draft, loading: model.loading, error_msg: "");
       let cmds: Vec[Cmd] = [Cmd::DomMount(view(next))];
       (next, cmds)
     },
     Msg::Refresh -> {
-      let next = Model(todos: model.todos, next_id: model.next_id, filter: model.filter, draft: model.draft, loading: true);
+      let next = Model(todos: model.todos, next_id: model.next_id, filter: model.filter, draft: model.draft, loading: true, error_msg: model.error_msg);
       let body = _rpc_enc_todos_list(model.todos);
       let cmds: Vec[Cmd] = [Cmd::DomSetText("status", "Syncing..."), Cmd::RpcCall(1, "/_rpc/todos/list", body)];
       (next, cmds)
@@ -204,7 +233,7 @@ fn update(msg: Msg, model: Model) -> (Model, Vec[Cmd]) {
         let empty_cmds: Vec[Cmd] = vec::new[Cmd]();
         (model, empty_cmds)
       } else {
-        let next = Model(todos: model.todos, next_id: model.next_id + 1, filter: model.filter, draft: "", loading: true);
+        let next = Model(todos: model.todos, next_id: model.next_id + 1, filter: model.filter, draft: "", loading: true, error_msg: model.error_msg);
         let body = _rpc_enc_todos_add(model.todos, model.next_id, title);
         let cmds: Vec[Cmd] = [Cmd::DomSetText("status", "Syncing..."), Cmd::RpcCall(2, "/_rpc/todos/add", body)];
         (next, cmds)
@@ -215,7 +244,7 @@ fn update(msg: Msg, model: Model) -> (Model, Vec[Cmd]) {
         let empty_cmds: Vec[Cmd] = vec::new[Cmd]();
         (model, empty_cmds)
       } else {
-        let next = Model(todos: model.todos, next_id: model.next_id, filter: model.filter, draft: model.draft, loading: true);
+        let next = Model(todos: model.todos, next_id: model.next_id, filter: model.filter, draft: model.draft, loading: true, error_msg: model.error_msg);
         let body = _rpc_enc_todos_toggle(model.todos, tid);
         let cmds: Vec[Cmd] = [Cmd::DomSetText("status", "Syncing..."), Cmd::RpcCall(3, "/_rpc/todos/toggle", body)];
         (next, cmds)
@@ -226,7 +255,7 @@ fn update(msg: Msg, model: Model) -> (Model, Vec[Cmd]) {
         let empty_cmds: Vec[Cmd] = vec::new[Cmd]();
         (model, empty_cmds)
       } else {
-        let next = Model(todos: model.todos, next_id: model.next_id, filter: model.filter, draft: model.draft, loading: true);
+        let next = Model(todos: model.todos, next_id: model.next_id, filter: model.filter, draft: model.draft, loading: true, error_msg: model.error_msg);
         let body = _rpc_enc_todos_remove(model.todos, tid);
         let cmds: Vec[Cmd] = [Cmd::DomSetText("status", "Syncing..."), Cmd::RpcCall(4, "/_rpc/todos/remove", body)];
         (next, cmds)
@@ -237,7 +266,7 @@ fn update(msg: Msg, model: Model) -> (Model, Vec[Cmd]) {
         let empty_cmds: Vec[Cmd] = vec::new[Cmd]();
         (model, empty_cmds)
       } else {
-        let next = Model(todos: model.todos, next_id: model.next_id, filter: model.filter, draft: model.draft, loading: true);
+        let next = Model(todos: model.todos, next_id: model.next_id, filter: model.filter, draft: model.draft, loading: true, error_msg: model.error_msg);
         let body = _rpc_enc_todos_clear_completed(model.todos);
         let cmds: Vec[Cmd] = [Cmd::DomSetText("status", "Syncing..."), Cmd::RpcCall(5, "/_rpc/todos/clear_completed", body)];
         (next, cmds)
@@ -249,19 +278,25 @@ fn update(msg: Msg, model: Model) -> (Model, Vec[Cmd]) {
 fn on_rpc(req_id: i64, status: i64, body: Vec[u8], model: Model) -> (Model, Vec[Cmd]) {
   let _ = req_id;
   if status != 200 {
-    let next = Model(todos: model.todos, next_id: model.next_id, filter: model.filter, draft: model.draft, loading: false);
-    let cmds: Vec[Cmd] = [Cmd::DomSetText("status", "Ready"), Cmd::ConsoleError("RPC failed")];
+    let msg = "RPC request failed (HTTP {status})";
+    let next = Model(todos: model.todos, next_id: model.next_id, filter: model.filter, draft: model.draft, loading: false, error_msg: msg);
+    let cmds: Vec[Cmd] = [Cmd::DomMount(view(next)), Cmd::ConsoleError(msg)];
     (next, cmds)
   } else {
     match _rpc_dec_resp_todos_list(body) {
-      Ok(todos) -> {
-        let next = Model(todos: todos, next_id: model.next_id, filter: model.filter, draft: model.draft, loading: false);
+      Ok(Ok(todos)) -> {
+        let next = Model(todos: todos, next_id: model.next_id, filter: model.filter, draft: model.draft, loading: false, error_msg: "");
         let cmds: Vec[Cmd] = [Cmd::DomMount(view(next))];
         (next, cmds)
       },
-      Err(err) -> {
-        let next = Model(todos: model.todos, next_id: model.next_id, filter: model.filter, draft: model.draft, loading: false);
-        let cmds: Vec[Cmd] = [Cmd::DomSetText("status", "Ready"), Cmd::ConsoleError(err)];
+      Ok(Err(app_err)) -> {
+        let next = Model(todos: model.todos, next_id: model.next_id, filter: model.filter, draft: model.draft, loading: false, error_msg: app_err);
+        let cmds: Vec[Cmd] = [Cmd::DomMount(view(next)), Cmd::ConsoleError(app_err)];
+        (next, cmds)
+      },
+      Err(proto_err) -> {
+        let next = Model(todos: model.todos, next_id: model.next_id, filter: model.filter, draft: model.draft, loading: false, error_msg: proto_err);
+        let cmds: Vec[Cmd] = [Cmd::DomMount(view(next)), Cmd::ConsoleError(proto_err)];
         (next, cmds)
       },
     }
