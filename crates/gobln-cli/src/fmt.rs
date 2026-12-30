@@ -1255,11 +1255,13 @@ fn consume_chain_receiver(tokens: &[Token], start: usize) -> Option<usize> {
     Some(cur)
 }
 
-/// Pass 3: formats `fn` declaration parameter lists according to `fn_param_layout`,
-/// `max_line_width`, and `trailing_comma`.
+/// Pass 3: formats `fn` declaration headers progressively:
+/// 1. Single line (`fn name(params) -> Ret with(...) {`) when fitting within `max_line_width`.
+/// 2. Break `with(...)` and `-> Ret` (+2 spaces) before breaking the parameter list.
+/// 3. Wrap `(...)` using `fn_param_layout` / `trailing_comma` when `fn name(params)` still exceeds `max_line_width`.
+/// 4. Place opening `{` on its own line aligned with `fn` whenever the signature spans 2+ lines.
 ///
-/// Backs off cleanly when the parameter list contains inline `//` comments or
-/// multiline string literals.
+/// Backs off cleanly when the header contains inline `//` comments or multiline string literals.
 fn format_fn_params(file_name: &str, src: &str, config: &FmtConfig) -> String {
     let line_index = LineIndex::new(src);
     let (tokens, diags) = Lexer::new(file_name, src, &line_index).tokenize();
@@ -1299,158 +1301,225 @@ fn format_fn_params(file_name: &str, src: &str, config: &FmtConfig) -> String {
             continue;
         };
 
-        // Empty param list `()` is never modified.
-        if rparen == lparen + 1 {
-            i = rparen + 1;
-            continue;
-        }
-
         let open_byte = tokens[lparen].span.start;
-        let close_byte = tokens[rparen].span.end;
-        let inner_start = tokens[lparen].span.end;
-        let inner_end = tokens[rparen].span.start;
         let inner_toks = &tokens[lparen + 1..rparen];
 
-        // Optional return type clause (`-> Ret`) directly after `)`.
-        let (ret_end_byte, ret_single_opt, ret_is_multiline) =
-            if tokens.get(rparen + 1).map(|t| &t.kind) == Some(&TokenKind::Arrow) {
-                let mut r_idx = rparen + 2;
-                let mut nested_r = 0usize;
-                while r_idx < tokens.len() && tokens[r_idx].kind != TokenKind::Eof {
-                    let k = &tokens[r_idx].kind;
-                    if nested_r == 0
-                        && matches!(
-                            k,
-                            TokenKind::With
-                                | TokenKind::Requires
-                                | TokenKind::Ensures
-                                | TokenKind::LBrace
-                                | TokenKind::Semi
-                        )
-                    {
-                        break;
-                    }
-                    if is_open_delim(k) {
-                        nested_r += 1;
-                    } else if is_close_delim(k) {
-                        nested_r = nested_r.saturating_sub(1);
-                    }
-                    r_idx += 1;
-                }
-                if r_idx > rparen + 2 {
-                    let r_end = tokens[r_idx - 1].span.end;
-                    let raw_ret = &src[tokens[rparen + 1].span.start..r_end];
-                    let ret_has_nl = src[close_byte..r_end].contains('\n');
-                    (
-                        r_end,
-                        Some(normalize_inline_ws(raw_ret.trim())),
-                        ret_has_nl,
+        // Scan optional `-> Ret`, `with(...)`, and `requires`/`ensures` up to `{` or `;`.
+        let mut scan = rparen + 1;
+        let mut ret_single_opt: Option<String> = None;
+        if tokens.get(scan).map(|t| &t.kind) == Some(&TokenKind::Arrow) {
+            let r_start = tokens[scan].span.start;
+            scan += 1;
+            let mut nested_r = 0usize;
+            while scan < tokens.len() && tokens[scan].kind != TokenKind::Eof {
+                let k = &tokens[scan].kind;
+                if nested_r == 0
+                    && matches!(
+                        k,
+                        TokenKind::With
+                            | TokenKind::Requires
+                            | TokenKind::Ensures
+                            | TokenKind::LBrace
+                            | TokenKind::Semi
                     )
+                {
+                    break;
+                }
+                if is_open_delim(k) {
+                    nested_r += 1;
+                } else if is_close_delim(k) {
+                    nested_r = nested_r.saturating_sub(1);
+                }
+                scan += 1;
+            }
+            if scan > 0 && tokens[scan - 1].span.end > r_start {
+                let r_end = tokens[scan - 1].span.end;
+                ret_single_opt = Some(normalize_inline_ws(src[r_start..r_end].trim()));
+            }
+        }
+
+        let mut with_single_opt: Option<String> = None;
+        if tokens.get(scan).map(|t| &t.kind) == Some(&TokenKind::With) {
+            let w_start = tokens[scan].span.start;
+            if tokens.get(scan + 1).map(|t| &t.kind) == Some(&TokenKind::LParen) {
+                if let Some(close_w) = find_matching_close(&tokens, scan + 1) {
+                    let w_end = tokens[close_w].span.end;
+                    with_single_opt = Some(normalize_inline_ws(src[w_start..w_end].trim()));
+                    scan = close_w + 1;
                 } else {
-                    (close_byte, None, false)
+                    i += 1;
+                    continue;
                 }
             } else {
-                (close_byte, None, false)
-            };
+                i += 1;
+                continue;
+            }
+        }
 
-        let header_end_byte = ret_end_byte;
-        let header_toks_end = tokens
-            .iter()
-            .position(|t| t.span.end >= header_end_byte)
-            .unwrap_or(rparen);
-        let header_toks = &tokens[i..=header_toks_end.min(tokens.len().saturating_sub(1))];
+        let mut contracts: Vec<String> = Vec::new();
+        while matches!(
+            tokens.get(scan).map(|t| &t.kind),
+            Some(TokenKind::Requires | TokenKind::Ensures)
+        ) {
+            let c_start = tokens[scan].span.start;
+            scan += 1;
+            let mut nested_c = 0usize;
+            while scan < tokens.len() && tokens[scan].kind != TokenKind::Eof {
+                let k = &tokens[scan].kind;
+                if nested_c == 0
+                    && matches!(
+                        k,
+                        TokenKind::Requires | TokenKind::Ensures | TokenKind::LBrace | TokenKind::Semi
+                    )
+                {
+                    break;
+                }
+                if is_open_delim(k) {
+                    nested_c += 1;
+                } else if is_close_delim(k) {
+                    nested_c = nested_c.saturating_sub(1);
+                }
+                scan += 1;
+            }
+            if scan > 0 && tokens[scan - 1].span.end > c_start {
+                let c_end = tokens[scan - 1].span.end;
+                contracts.push(normalize_inline_ws(src[c_start..c_end].trim()));
+            }
+        }
 
+        let tail_tok_opt = tokens.get(scan).map(|t| &t.kind);
+        let (header_end_byte, tail_is_brace) = match tail_tok_opt {
+            Some(TokenKind::LBrace) => (tokens[scan].span.end, true),
+            Some(TokenKind::Semi) => (tokens[scan].span.end, false),
+            _ => {
+                i += 1;
+                continue;
+            }
+        };
+
+        let header_toks = &tokens[i..=scan];
         if gap_has_comment(src, fn_tok_start, header_end_byte)
             || slice_has_multiline_str(src, header_toks)
             || slice_has_multiline_str(src, inner_toks)
         {
-            i = rparen + 1;
+            i = scan + 1;
             continue;
         }
 
         // Split top-level comma-separated parameters.
         let mut params: Vec<String> = Vec::new();
-        let mut p_start = lparen + 1;
-        let mut nested = 0usize;
-        for (idx, tok) in tokens.iter().enumerate().take(rparen).skip(lparen + 1) {
-            if is_open_delim(&tok.kind) {
-                nested += 1;
-            } else if is_close_delim(&tok.kind) {
-                nested = nested.saturating_sub(1);
-            } else if nested == 0 && tok.kind == TokenKind::Comma {
-                if idx > p_start {
-                    let s = src[tokens[p_start].span.start..tokens[idx - 1].span.end].trim();
+        if rparen > lparen + 1 {
+            let mut p_start = lparen + 1;
+            let mut nested = 0usize;
+            for (idx, tok) in tokens.iter().enumerate().take(rparen).skip(lparen + 1) {
+                if is_open_delim(&tok.kind) {
+                    nested += 1;
+                } else if is_close_delim(&tok.kind) {
+                    nested = nested.saturating_sub(1);
+                } else if nested == 0 && tok.kind == TokenKind::Comma {
+                    if idx > p_start {
+                        let s = src[tokens[p_start].span.start..tokens[idx - 1].span.end].trim();
+                        params.push(normalize_inline_ws(s));
+                    }
+                    p_start = idx + 1;
+                }
+            }
+            if p_start < rparen {
+                let s = src[tokens[p_start].span.start..tokens[rparen - 1].span.end].trim();
+                if !s.is_empty() {
                     params.push(normalize_inline_ws(s));
                 }
-                p_start = idx + 1;
             }
-        }
-        if p_start < rparen {
-            let s = src[tokens[p_start].span.start..tokens[rparen - 1].span.end].trim();
-            if !s.is_empty() {
-                params.push(normalize_inline_ws(s));
-            }
-        }
-        if params.is_empty() {
-            i = rparen + 1;
-            continue;
         }
 
         let line_start = src[..fn_tok_start].rfind('\n').map(|p| p + 1).unwrap_or(0);
         let line_prefix = &src[line_start..fn_tok_start];
+        let prefix_len = line_prefix.chars().count();
         let fn_indent = orig_leading_ws(src, fn_tok_start);
-        let param_indent = format!("{fn_indent}  ");
+        let cont_indent = format!("{fn_indent}  ");
 
         let fn_prefix = normalize_inline_ws(src[fn_tok_start..open_byte].trim());
-        let single_params = format!("({})", params.join(", "));
-        let ret_single = ret_single_opt
+        let tail_single = if tail_is_brace { " {" } else { ";" };
+        let tail_multiline = if tail_is_brace {
+            format!("\n{fn_indent}{{")
+        } else {
+            ";".to_string()
+        };
+
+        let single_params = if params.is_empty() {
+            "()".to_string()
+        } else if config.trailing_comma == TrailingComma::Always {
+            format!("({},)", params.join(", "))
+        } else {
+            format!("({})", params.join(", "))
+        };
+        let ret_part = ret_single_opt
             .as_deref()
             .map(|r| format!(" {r}"))
             .unwrap_or_default();
-        let candidate_single = format!("{fn_prefix}{single_params}{ret_single}");
-        let candidate_line_len = line_prefix.chars().count() + candidate_single.chars().count();
+        let with_part = with_single_opt
+            .as_deref()
+            .map(|w| format!(" {w}"))
+            .unwrap_or_default();
 
-        let already_multiline = src[fn_tok_start..header_end_byte].contains('\n');
-        let fits_single_line =
-            config.max_line_width == 0 || candidate_line_len <= config.max_line_width;
+        let full_single = format!("{fn_prefix}{single_params}{ret_part}{with_part}{tail_single}");
+        let raw_header = &src[fn_tok_start..header_end_byte];
+        let max_w = config.max_line_width;
+        let fits = |len: usize| max_w == 0 || len <= max_w;
 
-        if fits_single_line && (already_multiline || ret_is_multiline) {
-            let single_with_comma = if config.trailing_comma == TrailingComma::Always {
-                format!("{fn_prefix}({}){ret_single}", format!("{},", params.join(", ")))
-            } else {
-                candidate_single
-            };
-            let raw_header = &src[fn_tok_start..header_end_byte];
-            if single_with_comma != raw_header {
-                edits.push((fn_tok_start, header_end_byte, single_with_comma));
+        let replacement = if contracts.is_empty() && fits(prefix_len + full_single.chars().count()) {
+            // Tier 1: entire signature fits on one line.
+            full_single
+        } else if params.is_empty() || fits(prefix_len + fn_prefix.chars().count() + single_params.chars().count()) {
+            // Tier 2: keep `fn name(params)` on one line; break `-> Ret` and/or `with(...)` before `(...)`.
+            let mut out = format!("{fn_prefix}{single_params}");
+            let mut line_len = prefix_len + out.chars().count();
+            let mut used_multiline = false;
+            if let Some(ref r) = ret_single_opt {
+                if fits(line_len + 1 + r.chars().count()) {
+                    out.push(' ');
+                    out.push_str(r);
+                    line_len += 1 + r.chars().count();
+                } else {
+                    out.push('\n');
+                    out.push_str(&cont_indent);
+                    out.push_str(r);
+                    line_len = cont_indent.chars().count() + r.chars().count();
+                    used_multiline = true;
+                }
             }
-            i = rparen + 1;
-            continue;
-        }
-
-        let raw_list = &src[open_byte..close_byte];
-        let params_already_multiline = src[inner_start..inner_end].contains('\n');
-        let multiline = params_already_multiline || !fits_single_line;
-
-        let add_trailing = match config.trailing_comma {
-            TrailingComma::Multiline => multiline,
-            TrailingComma::Always => true,
-            TrailingComma::Never => false,
-        };
-
-        let replacement_params = if !multiline {
-            let joined = params.join(", ");
-            if add_trailing {
-                format!("({joined},)")
-            } else {
-                format!("({joined})")
+            if let Some(ref w) = with_single_opt {
+                if fits(line_len + 1 + w.chars().count()) {
+                    out.push(' ');
+                    out.push_str(w);
+                } else {
+                    out.push('\n');
+                    out.push_str(&cont_indent);
+                    out.push_str(w);
+                    used_multiline = true;
+                }
             }
+            for c in &contracts {
+                out.push('\n');
+                out.push_str(&cont_indent);
+                out.push_str(c);
+                used_multiline = true;
+            }
+            if used_multiline {
+                out.push_str(&tail_multiline);
+            } else {
+                out.push_str(tail_single);
+            }
+            out
         } else {
-            let mut out = String::from("(\n");
+            // Tier 3: wrap parameter list too, keeping `-> Ret` / `with(...)` / contracts indented +2,
+            // and placing `{` on its own line aligned with `fn`.
+            let add_trailing = config.trailing_comma != TrailingComma::Never;
+            let mut out = format!("{fn_prefix}(\n");
             match config.fn_param_layout {
                 FnParamLayout::Tall => {
                     for (idx, p) in params.iter().enumerate() {
-                        out.push_str(&param_indent);
+                        out.push_str(&cont_indent);
                         out.push_str(p);
                         if idx + 1 < params.len() || add_trailing {
                             out.push(',');
@@ -1459,20 +1528,19 @@ fn format_fn_params(file_name: &str, src: &str, config: &FmtConfig) -> String {
                     }
                 }
                 FnParamLayout::Compact => {
-                    let mut cur_line = String::new();
-                    cur_line.push_str(&param_indent);
+                    let mut cur_line = cont_indent.clone();
                     for (idx, p) in params.iter().enumerate() {
                         let is_last = idx + 1 == params.len();
                         let piece_len = p.chars().count() + usize::from(!is_last || add_trailing);
-                        let line_is_empty = cur_line.len() == param_indent.len();
+                        let line_is_empty = cur_line.len() == cont_indent.len();
                         if !line_is_empty
-                            && config.max_line_width > 0
-                            && cur_line.chars().count() + 1 + piece_len > config.max_line_width
+                            && max_w > 0
+                            && cur_line.chars().count() + 1 + piece_len > max_w
                         {
                             out.push_str(&cur_line);
                             out.push('\n');
                             cur_line.clear();
-                            cur_line.push_str(&param_indent);
+                            cur_line.push_str(&cont_indent);
                         } else if !line_is_empty {
                             cur_line.push(' ');
                         }
@@ -1481,7 +1549,7 @@ fn format_fn_params(file_name: &str, src: &str, config: &FmtConfig) -> String {
                             cur_line.push(',');
                         }
                     }
-                    if cur_line.len() > param_indent.len() {
+                    if cur_line.len() > cont_indent.len() {
                         out.push_str(&cur_line);
                         out.push('\n');
                     }
@@ -1489,21 +1557,42 @@ fn format_fn_params(file_name: &str, src: &str, config: &FmtConfig) -> String {
             }
             out.push_str(fn_indent);
             out.push(')');
+            if let Some(ref r) = ret_single_opt {
+                out.push('\n');
+                out.push_str(&cont_indent);
+                out.push_str(r);
+            }
+            if let Some(ref w) = with_single_opt {
+                if ret_single_opt.is_some()
+                    && fits(
+                        cont_indent.chars().count()
+                            + ret_single_opt.as_deref().unwrap_or("").chars().count()
+                            + 1
+                            + w.chars().count(),
+                    )
+                {
+                    out.push(' ');
+                    out.push_str(w);
+                } else {
+                    out.push('\n');
+                    out.push_str(&cont_indent);
+                    out.push_str(w);
+                }
+            }
+            for c in &contracts {
+                out.push('\n');
+                out.push_str(&cont_indent);
+                out.push_str(c);
+            }
+            out.push_str(&tail_multiline);
             out
         };
 
-        if ret_is_multiline {
-            let ret_line = format!("\n{param_indent}{}", ret_single_opt.as_deref().unwrap_or(""));
-            let full_repl = format!("{fn_prefix}{replacement_params}{ret_line}");
-            let raw_header = &src[fn_tok_start..header_end_byte];
-            if full_repl != raw_header {
-                edits.push((fn_tok_start, header_end_byte, full_repl));
-            }
-        } else if replacement_params != raw_list {
-            edits.push((open_byte, close_byte, replacement_params));
+        if replacement != raw_header {
+            edits.push((fn_tok_start, header_end_byte, replacement));
         }
 
-        i = rparen + 1;
+        i = scan + 1;
     }
 
     apply_byte_edits(src, edits)
@@ -1781,15 +1870,51 @@ fn get(n: i64) -> i64
   n
 }
 
-fn _resolve_frame_positionals(specs: Vec[PosSpec], raw: Vec[String]) -> Result[Map[String, Vec[String]], CliError]
-{
+fn _resolve_frame_positionals(specs: Vec[PosSpec], raw: Vec[String]) -> Result[Map[String, Vec[String]], CliError] {
   let _ = (specs, raw);
   Err(CliError::MissingSubcommand(\"\"))
 }
 ";
         assert_eq!(got, expected);
 
-        // Long signature exceeding max_line_width keeps -> Ret indented +2 spaces.
+        // Tier 2: break `-> Ret` before breaking `(...)`, with `{` on a new line aligned with `fn`.
+        let tier2_src = "\
+fn _resolve_frame_opts
+  (
+    opts: Vec[OptSpec],
+    parsed: Map[String, Vec[String]],
+    env_vars: Map[String, String],
+  )
+  -> Result[Map[String, Vec[String]], CliError]
+{
+  let _ = (opts, parsed, env_vars);
+  Err(CliError::MissingSubcommand(\"\"))
+}
+";
+        assert_eq!(
+            assert_fmt_invariants(tier2_src, false),
+            "\
+fn _resolve_frame_opts(opts: Vec[OptSpec], parsed: Map[String, Vec[String]], env_vars: Map[String, String])
+  -> Result[Map[String, Vec[String]], CliError]
+{
+  let _ = (opts, parsed, env_vars);
+  Err(CliError::MissingSubcommand(\"\"))
+}
+"
+        );
+
+        // Tier 2 with `with(...)`: keep `fn name(...) -> Ret` on line 1, wrap `with(...)`, `{` on new line.
+        let tier2_with_src = "fn do_work(alpha: i64, beta: i64) -> i64 with(Console, Fs, Sys) {\n  alpha + beta\n}\n";
+        let mid_w = FmtConfig {
+            max_line_width: 45,
+            ..FmtConfig::default()
+        };
+        assert_eq!(
+            assert_fmt_invariants_with(tier2_with_src, false, &mid_w),
+            "fn do_work(alpha: i64, beta: i64) -> i64\n  with(Console, Fs, Sys)\n{\n  alpha + beta\n}\n"
+        );
+
+        // Tier 3: very long signature wraps `(...)` too, keeping `-> Ret` indented +2 and `{` on new line.
         let long_src = "\
 fn very_long_fn
   (
@@ -1979,7 +2104,7 @@ fn fold_demo(xs: Vec[i64]) -> i64 {
         };
         assert_eq!(
             assert_fmt_invariants_with(src, false, &tall),
-            "fn compute(\n  alpha: i64,\n  beta: i64,\n  gamma: i64,\n  delta: i64,\n) -> i64 {\n  alpha + beta + gamma + delta\n}\n"
+            "fn compute(\n  alpha: i64,\n  beta: i64,\n  gamma: i64,\n  delta: i64,\n)\n  -> i64\n{\n  alpha + beta + gamma + delta\n}\n"
         );
 
         let compact = FmtConfig {
@@ -1990,7 +2115,7 @@ fn fold_demo(xs: Vec[i64]) -> i64 {
         };
         assert_eq!(
             assert_fmt_invariants_with(src, false, &compact),
-            "fn compute(\n  alpha: i64, beta: i64,\n  gamma: i64, delta: i64\n) -> i64 {\n  alpha + beta + gamma + delta\n}\n"
+            "fn compute(\n  alpha: i64, beta: i64,\n  gamma: i64, delta: i64\n)\n  -> i64\n{\n  alpha + beta + gamma + delta\n}\n"
         );
 
         let always = FmtConfig {
