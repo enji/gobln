@@ -1,10 +1,10 @@
 //! End-to-end tests for Core Wasm Reactor mode (`--reactor`, `--export`) and the locked minimal host ABI.
 
+use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::{fmt, fs};
 
 use wasmtime::{Caller, Engine, Linker, Module, Store};
 
@@ -32,17 +32,6 @@ fn gob_binary() -> &'static PathBuf {
         manifest_dir.join("target/debug/gob")
     })
 }
-
-#[derive(Debug)]
-struct GuestExit(i32);
-
-impl fmt::Display for GuestExit {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "proc_exit({})", self.0)
-    }
-}
-
-impl std::error::Error for GuestExit {}
 
 #[test]
 fn reactor_mode_exports_helpers_repeated_strings_console_and_exit() {
@@ -112,7 +101,7 @@ fn unused_dead_fn() -> i64 {
     let engine = Engine::default();
     let module = Module::new(&engine, &wasm_bytes).expect("load module");
 
-    // Zero gobln_host imports; only minimal wasi_snapshot_preview1::{proc_exit, fd_write}.
+    // Zero gobln_host imports and no proc_exit; fd_write is emitted on demand for Console::println.
     let imports: Vec<String> = module
         .imports()
         .map(|imp| format!("{}::{}", imp.module(), imp.name()))
@@ -121,7 +110,7 @@ fn unused_dead_fn() -> i64 {
         !imports.iter().any(|i| i.starts_with("gobln_host::")),
         "reactor must not emit gobln_host imports: {imports:?}"
     );
-    assert!(imports.contains(&"wasi_snapshot_preview1::proc_exit".to_string()));
+    assert!(!imports.contains(&"wasi_snapshot_preview1::proc_exit".to_string()));
     assert!(imports.contains(&"wasi_snapshot_preview1::fd_write".to_string()));
 
     // Exports must omit _start/main and expose the full locked Reactor ABI.
@@ -153,15 +142,6 @@ fn unused_dead_fn() -> i64 {
     let stdout_buf = Arc::new(Mutex::new(Vec::<u8>::new()));
     let stdout_w = Arc::clone(&stdout_buf);
     let mut linker = Linker::new(&engine);
-    linker
-        .func_wrap(
-            "wasi_snapshot_preview1",
-            "proc_exit",
-            |_caller: Caller<'_, ()>, code: i32| -> Result<(), wasmtime::Error> {
-                Err(wasmtime::Error::new(GuestExit(code)))
-            },
-        )
-        .expect("proc_exit");
     linker
         .func_wrap(
             "wasi_snapshot_preview1",
@@ -315,9 +295,9 @@ fn unused_dead_fn() -> i64 {
 
     let exit_err = bail
         .call(&mut store, 42)
-        .expect_err("bail must unwind via proc_exit");
-    let exit_code = exit_err.downcast_ref::<GuestExit>().map(|e| e.0);
-    assert_eq!(exit_code, Some(42));
+        .expect_err("bail must trap via unreachable in reactor mode");
+    let trap = exit_err.downcast_ref::<wasmtime::Trap>();
+    assert_eq!(trap, Some(&wasmtime::Trap::UnreachableCodeReached));
 
     let _ = fs::remove_dir_all(&dir);
 }
