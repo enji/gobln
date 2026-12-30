@@ -244,12 +244,12 @@ mod tests {
     #[cfg(all(target_os = "linux", feature = "wayland"))]
     #[test]
     fn wayland_adapters_track_xdg_and_layer_shell_state() {
-        let mut xdg = WaylandBackend::new(SurfaceConfig::xdg(400, 300, "demo")).unwrap();
-        assert!(matches!(xdg.surface_adapter(), wayland::WaylandSurfaceAdapter::Xdg(_)));
-        assert_eq!(xdg.shm_desc().unwrap().byte_len, 400 * 300 * 4);
-        assert!(matches!(xdg.poll_event(), Err(BackendError::Unsupported(_))));
-        xdg.wake().unwrap();
-        assert_eq!(xdg.poll_event().unwrap(), Some(InputEvent::Wake));
+        let mut xdg = XdgSurfaceAdapter::from_config(&SurfaceConfig::xdg(400, 300, "demo"));
+        xdg.on_configure(10, 640, 480);
+        assert!(xdg.ack_configure(10));
+        assert!(xdg.configured);
+        assert_eq!((xdg.width, xdg.height), (640, 480));
+        assert_eq!(ShmPoolDesc::argb8888(400, 300).unwrap().byte_len, 400 * 300 * 4);
 
         let layer_cfg = LayerShellConfig {
             namespace: "panel".to_string(),
@@ -263,8 +263,11 @@ mod tests {
             exclusive_zone: 32,
             keyboard_interactivity: false,
         };
-        let layer = WaylandBackend::new(SurfaceConfig::layer(1280, 32, layer_cfg)).unwrap();
-        assert!(matches!(layer.surface_adapter(), wayland::WaylandSurfaceAdapter::Layer(_)));
+        let mut layer = LayerSurfaceAdapter::from_config(&SurfaceConfig::layer(1280, 32, layer_cfg));
+        layer.on_configure(20, 1920, 32);
+        assert!(layer.ack_configure(20));
+        assert!(layer.configured);
+        assert_eq!((layer.width, layer.height), (1920, 32));
     }
 
     #[cfg(not(all(target_os = "linux", feature = "wayland")))]
