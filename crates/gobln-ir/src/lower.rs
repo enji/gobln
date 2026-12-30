@@ -10313,16 +10313,25 @@ impl<'m> FnBuilder<'m> {
                 });
                 Some(self.emit_result_branch(ir_ty, res_eid, is_null, dst_err, dst_val))
             }
-            IntrinsicOp::SqliteOpen => {
+            IntrinsicOp::SqliteOpen | IntrinsicOp::SqliteOpenCached => {
                 let path = self.lower_expr(&args[0]).expect("sqlite path");
                 let res_eid = extract_enum_id(ir_ty);
                 let dst_err = self.new_local(IrType::StringPtr);
                 let dst_val = self.new_local(IrType::SqlitePtr);
-                self.emit(IrInst::SqliteOpen {
-                    dst_err,
-                    dst_val,
-                    path,
-                });
+                let inst = if matches!(op, IntrinsicOp::SqliteOpenCached) {
+                    IrInst::SqliteOpenCached {
+                        dst_err,
+                        dst_val,
+                        path,
+                    }
+                } else {
+                    IrInst::SqliteOpen {
+                        dst_err,
+                        dst_val,
+                        path,
+                    }
+                };
+                self.emit(inst);
                 let is_null = self.new_local(IrType::Bool);
                 self.emit(IrInst::FfiPtrIsNull {
                     dst: is_null,
@@ -10410,16 +10419,25 @@ impl<'m> FnBuilder<'m> {
                 self.emit(IrInst::SqliteClose { db });
                 None
             }
-            IntrinsicOp::PgConnect => {
+            IntrinsicOp::PgConnect | IntrinsicOp::PgConnectCached => {
                 let dsn = self.lower_expr(&args[0]).expect("pg dsn");
                 let res_eid = extract_enum_id(ir_ty);
                 let dst_err = self.new_local(IrType::StringPtr);
                 let dst_val = self.new_local(IrType::PgPtr);
-                self.emit(IrInst::PgConnect {
-                    dst_err,
-                    dst_val,
-                    dsn,
-                });
+                let inst = if matches!(op, IntrinsicOp::PgConnectCached) {
+                    IrInst::PgConnectCached {
+                        dst_err,
+                        dst_val,
+                        dsn,
+                    }
+                } else {
+                    IrInst::PgConnect {
+                        dst_err,
+                        dst_val,
+                        dsn,
+                    }
+                };
+                self.emit(inst);
                 let is_null = self.new_local(IrType::Bool);
                 self.emit(IrInst::FfiPtrIsNull {
                     dst: is_null,

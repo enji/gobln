@@ -239,11 +239,13 @@ fn may_invalidate_wasm_vec_cache(inst: &IrInst) -> bool {
             | IrInst::RegexSliceUtf8 { .. }
             | IrInst::SqliteOpenInMemory { .. }
             | IrInst::SqliteOpen { .. }
+            | IrInst::SqliteOpenCached { .. }
             | IrInst::SqliteExecute { .. }
             | IrInst::SqliteQuery { .. }
             | IrInst::SqliteTx { .. }
             | IrInst::SqliteClose { .. }
             | IrInst::PgConnect { .. }
+            | IrInst::PgConnectCached { .. }
             | IrInst::PgExecute { .. }
             | IrInst::PgQuery { .. }
             | IrInst::PgTx { .. }
@@ -9662,11 +9664,13 @@ impl<'a> WasmEmitter<'a> {
             }
             IrInst::SqliteOpenInMemory { .. }
             | IrInst::SqliteOpen { .. }
+            | IrInst::SqliteOpenCached { .. }
             | IrInst::SqliteExecute { .. }
             | IrInst::SqliteQuery { .. }
             | IrInst::SqliteTx { .. }
             | IrInst::SqliteClose { .. }
             | IrInst::PgConnect { .. }
+            | IrInst::PgConnectCached { .. }
             | IrInst::PgExecute { .. }
             | IrInst::PgQuery { .. }
             | IrInst::PgTx { .. }

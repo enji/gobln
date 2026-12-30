@@ -376,11 +376,13 @@ pub fn inst_local_effect_flags(inst: &IrInst) -> FnEffectFlags {
         | IrInst::RegexSliceUtf8 { .. }
         | IrInst::SqliteOpenInMemory { .. }
         | IrInst::SqliteOpen { .. }
+        | IrInst::SqliteOpenCached { .. }
         | IrInst::SqliteExecute { .. }
         | IrInst::SqliteQuery { .. }
         | IrInst::SqliteTx { .. }
         | IrInst::SqliteClose { .. }
         | IrInst::PgConnect { .. }
+        | IrInst::PgConnectCached { .. }
         | IrInst::PgExecute { .. }
         | IrInst::PgQuery { .. }
         | IrInst::PgTx { .. }
@@ -1228,12 +1230,22 @@ pub fn visit_inst_locals_mut(inst: &mut IrInst, mut f: impl FnMut(&mut LocalId, 
             dst_err,
             dst_val,
             path,
+        }
+        | IrInst::SqliteOpenCached {
+            dst_err,
+            dst_val,
+            path,
         } => {
             f(path, false);
             f(dst_err, true);
             f(dst_val, true);
         }
         IrInst::PgConnect {
+            dst_err,
+            dst_val,
+            dsn,
+        }
+        | IrInst::PgConnectCached {
             dst_err,
             dst_val,
             dsn,

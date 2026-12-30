@@ -535,6 +535,7 @@ declare ptr @gob_regex_slice_utf8(ptr readonly, i64, i64)
             self.out.push_str(
                 r#"declare ptr @gob_sqlite_open_in_memory(ptr)
 declare ptr @gob_sqlite_open(ptr readonly, ptr)
+declare ptr @gob_sqlite_open_cached(ptr readonly, ptr)
 declare i64 @gob_sqlite_execute(ptr readonly, ptr readonly, ptr readonly, ptr)
 declare ptr @gob_sqlite_query(ptr readonly, ptr readonly, ptr readonly, ptr)
 declare i64 @gob_sqlite_begin(ptr readonly, ptr)
@@ -548,6 +549,7 @@ declare void @gob_sqlite_close(ptr)
         if self.ir.required_runtime_features.contains("postgres") {
             self.out.push_str(
                 r#"declare ptr @gob_pg_connect(ptr readonly, ptr)
+declare ptr @gob_pg_connect_cached(ptr readonly, ptr)
 declare i64 @gob_pg_execute(ptr readonly, ptr readonly, ptr readonly, ptr)
 declare ptr @gob_pg_query(ptr readonly, ptr readonly, ptr readonly, ptr)
 declare i64 @gob_pg_begin(ptr readonly, ptr)
@@ -5984,15 +5986,25 @@ declare void @gob_pg_close(ptr)
                 dst_err,
                 dst_val,
                 path,
+            }
+            | IrInst::SqliteOpenCached {
+                dst_err,
+                dst_val,
+                path,
             } => {
                 let pv = self.load_local(ir_fn, *path);
+                let sym = if matches!(inst, IrInst::SqliteOpenCached { .. }) {
+                    "@gob_sqlite_open_cached"
+                } else {
+                    "@gob_sqlite_open"
+                };
                 let err_slot = self.tmp();
                 let _ = writeln!(self.out, "  {err_slot} = alloca ptr, align 8");
                 let _ = writeln!(self.out, "  store ptr null, ptr {err_slot}");
                 let val = self.tmp();
                 let _ = writeln!(
                     self.out,
-                    "  {val} = call ptr @gob_sqlite_open(ptr {pv}, ptr {err_slot})"
+                    "  {val} = call ptr {sym}(ptr {pv}, ptr {err_slot})"
                 );
                 let err = self.tmp();
                 let _ = writeln!(self.out, "  {err} = load ptr, ptr {err_slot}");
@@ -6075,15 +6087,25 @@ declare void @gob_pg_close(ptr)
                 dst_err,
                 dst_val,
                 dsn,
+            }
+            | IrInst::PgConnectCached {
+                dst_err,
+                dst_val,
+                dsn,
             } => {
                 let dv = self.load_local(ir_fn, *dsn);
+                let sym = if matches!(inst, IrInst::PgConnectCached { .. }) {
+                    "@gob_pg_connect_cached"
+                } else {
+                    "@gob_pg_connect"
+                };
                 let err_slot = self.tmp();
                 let _ = writeln!(self.out, "  {err_slot} = alloca ptr, align 8");
                 let _ = writeln!(self.out, "  store ptr null, ptr {err_slot}");
                 let val = self.tmp();
                 let _ = writeln!(
                     self.out,
-                    "  {val} = call ptr @gob_pg_connect(ptr {dv}, ptr {err_slot})"
+                    "  {val} = call ptr {sym}(ptr {dv}, ptr {err_slot})"
                 );
                 let err = self.tmp();
                 let _ = writeln!(self.out, "  {err} = load ptr, ptr {err_slot}");

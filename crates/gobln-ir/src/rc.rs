@@ -1159,10 +1159,12 @@ pub(crate) fn inst_def(inst: &IrInst) -> Option<LocalId> {
         IrInst::RegexCompile { dst_val, .. }
         | IrInst::SqliteOpenInMemory { dst_val, .. }
         | IrInst::SqliteOpen { dst_val, .. }
+        | IrInst::SqliteOpenCached { dst_val, .. }
         | IrInst::SqliteExecute { dst_val, .. }
         | IrInst::SqliteQuery { dst_val, .. }
         | IrInst::SqliteTx { dst_val, .. }
         | IrInst::PgConnect { dst_val, .. }
+        | IrInst::PgConnectCached { dst_val, .. }
         | IrInst::PgExecute { dst_val, .. }
         | IrInst::PgQuery { dst_val, .. }
         | IrInst::PgTx { dst_val, .. } => Some(*dst_val),
@@ -1311,8 +1313,8 @@ fn inst_borrowed_uses(inst: &IrInst, callee_borrows: &[Vec<bool>]) -> Vec<LocalI
             text, start, end, ..
         } => vec![*text, *start, *end],
         IrInst::SqliteOpenInMemory { .. } => Vec::new(),
-        IrInst::SqliteOpen { path, .. } => vec![*path],
-        IrInst::PgConnect { dsn, .. } => vec![*dsn],
+        IrInst::SqliteOpen { path, .. } | IrInst::SqliteOpenCached { path, .. } => vec![*path],
+        IrInst::PgConnect { dsn, .. } | IrInst::PgConnectCached { dsn, .. } => vec![*dsn],
         IrInst::SqliteExecute {
             db, sql, params, ..
         }

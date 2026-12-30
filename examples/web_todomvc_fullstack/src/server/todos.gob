@@ -93,7 +93,7 @@ fn _sqlite_init(db: SqliteDb) -> bool with(Console) {
 
 fn _open_sqlite(target: DbTarget) -> Result[SqliteDb, String] {
   match target {
-    DbTarget::SqliteFile(path) -> sqlite::open(path),
+    DbTarget::SqliteFile(path) -> sqlite::open_cached(path),
     _ -> sqlite::open_in_memory(),
   }
 }
@@ -121,7 +121,7 @@ fn _sqlite_list(db: SqliteDb) -> Result[Vec[Todo], String] with(Console) {
 }
 
 fn _run_pg(dsn: String, op: TodoOp) -> Vec[Todo] with(Console, Failed[String]) {
-  let db = match postgres::connect(dsn) {
+  let db = match postgres::connect_cached(dsn) {
     Ok(c) -> c,
     Err(e) -> {
       Console::eprintln("[todos] postgres connect failed: {e}");

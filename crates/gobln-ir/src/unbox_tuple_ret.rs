@@ -240,11 +240,13 @@ fn collect_non_call_func_refs(module: &IrModule) -> HashSet<FuncId> {
                     | IrInst::RegexSliceUtf8 { .. }
                     | IrInst::SqliteOpenInMemory { .. }
                     | IrInst::SqliteOpen { .. }
+                    | IrInst::SqliteOpenCached { .. }
                     | IrInst::SqliteExecute { .. }
                     | IrInst::SqliteQuery { .. }
                     | IrInst::SqliteTx { .. }
                     | IrInst::SqliteClose { .. }
                     | IrInst::PgConnect { .. }
+                    | IrInst::PgConnectCached { .. }
                     | IrInst::PgExecute { .. }
                     | IrInst::PgQuery { .. }
                     | IrInst::PgTx { .. }

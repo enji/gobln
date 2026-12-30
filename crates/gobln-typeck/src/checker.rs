@@ -12741,17 +12741,19 @@ impl<'a> TypeChecker<'a> {
                     span,
                 })
             }
-            "open" => {
+            "open" | "open_cached" => {
                 if !self.check_arity(name, args, 1, span) {
                     return Some(self.err_expr(span));
                 }
                 let p = self.check_expr(&args[0], Some(&Ty::String));
-                self.expect_ty_match(&Ty::String, &p.ty, p.span, "`sqlite::open` path");
+                self.expect_ty_match(&Ty::String, &p.ty, p.span, &format!("`{name}` path"));
+                let op = if bare == "open_cached" {
+                    IntrinsicOp::SqliteOpenCached
+                } else {
+                    IntrinsicOp::SqliteOpen
+                };
                 Some(TypedExpr {
-                    kind: TypedExprKind::IntrinsicCall {
-                        op: IntrinsicOp::SqliteOpen,
-                        args: vec![p],
-                    },
+                    kind: TypedExprKind::IntrinsicCall { op, args: vec![p] },
                     ty: Ty::Result(Box::new(Ty::SqliteDb), Box::new(Ty::String)),
                     span,
                 })
@@ -12843,15 +12845,20 @@ impl<'a> TypeChecker<'a> {
         };
 
         match bare {
-            "connect" => {
+            "connect" | "connect_cached" => {
                 if !self.check_arity(name, args, 1, span) {
                     return Some(self.err_expr(span));
                 }
                 let dsn = self.check_expr(&args[0], Some(&Ty::String));
-                self.expect_ty_match(&Ty::String, &dsn.ty, dsn.span, "`postgres::connect` dsn");
+                self.expect_ty_match(&Ty::String, &dsn.ty, dsn.span, &format!("`{name}` dsn"));
+                let op = if bare == "connect_cached" {
+                    IntrinsicOp::PgConnectCached
+                } else {
+                    IntrinsicOp::PgConnect
+                };
                 Some(TypedExpr {
                     kind: TypedExprKind::IntrinsicCall {
-                        op: IntrinsicOp::PgConnect,
+                        op,
                         args: vec![dsn],
                     },
                     ty: Ty::Result(Box::new(Ty::PgClient), Box::new(Ty::String)),

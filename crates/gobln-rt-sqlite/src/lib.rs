@@ -3,10 +3,12 @@
 //! Intended for local verification, E2E mocking, and in-memory testing.
 //! No ORM, no compile-time database macros, and no SQL string-interpolation helpers.
 
+use std::collections::HashMap;
 use std::error::Error as StdError;
 use std::fmt;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use rusqlite::Connection;
 pub use rusqlite::Row;
@@ -167,12 +169,44 @@ struct GobSqlite {
 struct SqliteHandle {
     client: SqliteClient,
     rt: tokio::runtime::Runtime,
+    cache_key: Option<String>,
+    in_tx: AtomicBool,
+}
+
+fn sqlite_cache() -> &'static Mutex<HashMap<String, Vec<SqliteHandle>>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, Vec<SqliteHandle>>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn normalize_sqlite_cache_key(path: &str) -> Option<String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() || trimmed == ":memory:" {
+        return None;
+    }
+    if let Ok(canon) = std::fs::canonicalize(trimmed) {
+        return Some(canon.to_string_lossy().into_owned());
+    }
+    Some(trimmed.to_string())
+}
+
+fn sqlite_best_effort_rollback(handle: &SqliteHandle) -> bool {
+    handle
+        .rt
+        .block_on(handle.client.execute("ROLLBACK".to_string(), Vec::new()))
+        .is_ok()
 }
 
 extern "C" fn gob_sqlite_drop_payload(raw: *mut u8) {
-    if !raw.is_null() {
-        unsafe {
-            drop(Box::from_raw(raw as *mut SqliteHandle));
+    if raw.is_null() {
+        return;
+    }
+    let handle = unsafe { *Box::from_raw(raw as *mut SqliteHandle) };
+    if let Some(ref key) = handle.cache_key {
+        if handle.in_tx.swap(false, Ordering::SeqCst) {
+            let _ = sqlite_best_effort_rollback(&handle);
+        }
+        if let Ok(mut map) = sqlite_cache().lock() {
+            map.entry(key.clone()).or_default().push(handle);
         }
     }
 }
@@ -339,7 +373,19 @@ unsafe fn read_sql_params(params_vec: *const u8) -> Result<Vec<Value>, String> {
     Ok(out)
 }
 
-fn box_sqlite(client: SqliteClient, out_err: *mut *mut u8) -> *mut u8 {
+fn wrap_sqlite_handle(handle: SqliteHandle) -> *mut u8 {
+    let hdr = unsafe { gob_alloc(std::mem::size_of::<GobSqlite>()) as *mut GobSqlite };
+    let payload = Box::into_raw(Box::new(handle));
+    unsafe {
+        (*hdr).rc = 1;
+        (*hdr)._pad = 0;
+        (*hdr).payload = payload;
+        (*hdr).drop_fn = gob_sqlite_drop_payload;
+    }
+    hdr as *mut u8
+}
+
+fn box_sqlite(client: SqliteClient, cache_key: Option<String>, out_err: *mut *mut u8) -> *mut u8 {
     let rt = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -350,15 +396,20 @@ fn box_sqlite(client: SqliteClient, out_err: *mut *mut u8) -> *mut u8 {
             return std::ptr::null_mut();
         }
     };
-    let hdr = unsafe { gob_alloc(std::mem::size_of::<GobSqlite>()) as *mut GobSqlite };
-    let payload = Box::into_raw(Box::new(SqliteHandle { client, rt }));
-    unsafe {
-        (*hdr).rc = 1;
-        (*hdr)._pad = 0;
-        (*hdr).payload = payload;
-        (*hdr).drop_fn = gob_sqlite_drop_payload;
+    if let Err(e) = rt.block_on(client.query_rows(
+        "PRAGMA busy_timeout = 5000;".to_string(),
+        Vec::new(),
+        |_| Ok(()),
+    )) {
+        write_err(out_err, &e.to_string());
+        return std::ptr::null_mut();
     }
-    hdr as *mut u8
+    wrap_sqlite_handle(SqliteHandle {
+        client,
+        rt,
+        cache_key,
+        in_tx: AtomicBool::new(false),
+    })
 }
 
 #[inline]
@@ -391,7 +442,7 @@ fn sqlite_cell_to_string(row: &Row<'_>, idx: usize) -> Result<String, rusqlite::
 #[unsafe(no_mangle)]
 pub extern "C" fn gob_sqlite_open_in_memory(out_err: *mut *mut u8) -> *mut u8 {
     match SqliteClient::open_in_memory() {
-        Ok(client) => box_sqlite(client, out_err),
+        Ok(client) => box_sqlite(client, None, out_err),
         Err(e) => {
             write_err(out_err, &e.to_string());
             std::ptr::null_mut()
@@ -411,7 +462,43 @@ pub extern "C" fn gob_sqlite_open(path: *const u8, out_err: *mut *mut u8) -> *mu
         }
     };
     match SqliteClient::open(p) {
-        Ok(client) => box_sqlite(client, out_err),
+        Ok(client) => box_sqlite(client, None, out_err),
+        Err(e) => {
+            write_err(out_err, &e.to_string());
+            std::ptr::null_mut()
+        }
+    }
+}
+
+/// Opens or reuses a cached SQLite file handle keyed by normalized `path`.
+/// Never caches `:memory:` or empty paths. Auto-rolls back leftover transactions on reuse/`close`.
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_sqlite_open_cached(path: *const u8, out_err: *mut *mut u8) -> *mut u8 {
+    let p = match unsafe { read_gob_str(path) } {
+        Ok(s) => s,
+        Err(e) => {
+            write_err(out_err, &e);
+            return std::ptr::null_mut();
+        }
+    };
+    let Some(key) = normalize_sqlite_cache_key(p) else {
+        return gob_sqlite_open(path, out_err);
+    };
+    if let Ok(mut map) = sqlite_cache().lock()
+        && let Some(bucket) = map.get_mut(&key)
+        && let Some(handle) = bucket.pop()
+    {
+        drop(map);
+        if handle.in_tx.swap(false, Ordering::SeqCst) {
+            let _ = sqlite_best_effort_rollback(&handle);
+        }
+        return wrap_sqlite_handle(handle);
+    }
+    match SqliteClient::open(p) {
+        Ok(client) => {
+            let cache_key = normalize_sqlite_cache_key(p).unwrap_or(key);
+            box_sqlite(client, Some(cache_key), out_err)
+        }
         Err(e) => {
             write_err(out_err, &e.to_string());
             std::ptr::null_mut()
@@ -518,7 +605,14 @@ fn sqlite_tx_stmt(db: *const u8, stmt: &str, out_err: *mut *mut u8) -> i64 {
         .rt
         .block_on(handle.client.execute(stmt.to_string(), Vec::new()))
     {
-        Ok(_) => 0,
+        Ok(_) => {
+            match stmt {
+                "BEGIN" => handle.in_tx.store(true, Ordering::SeqCst),
+                "COMMIT" | "ROLLBACK" => handle.in_tx.store(false, Ordering::SeqCst),
+                _ => {}
+            }
+            0
+        }
         Err(e) => {
             write_err(out_err, &e.to_string());
             -1
@@ -811,6 +905,80 @@ mod tests {
             err = std::ptr::null_mut();
             assert_eq!(gob_sqlite_begin(db, &mut err), -1);
             assert!(!err.is_null());
+        }
+    }
+
+    #[test]
+    fn c_abi_sqlite_open_cached_reuses_rolls_back_and_sets_busy_timeout() {
+        unsafe {
+            let unique = format!(
+                "gobln_sqlite_cache_test_{}_{}.db",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            );
+            let db_path = std::env::temp_dir().join(unique);
+            let path_str = db_path.to_string_lossy().into_owned();
+            let p_gob = ffi_stubs::gob_str_from_utf8_raw(path_str.as_ptr(), path_str.len());
+            let empty_params = ffi_stubs::gob_vec_new(0, 0);
+            let mut err: *mut u8 = std::ptr::null_mut();
+
+            // 1. Open cached handle, verify busy_timeout == 5000, create table.
+            let db1 = gob_sqlite_open_cached(p_gob, &mut err);
+            assert!(!db1.is_null());
+            let pragma_sql = ffi_stubs::gob_str_from_utf8_raw(
+                b"PRAGMA busy_timeout;".as_ptr(),
+                b"PRAGMA busy_timeout;".len(),
+            );
+            let pragma_rows = gob_sqlite_query(db1, pragma_sql, empty_params, &mut err);
+            let row0 = ffi_stubs::gob_vec_get_raw(pragma_rows, 0) as usize as *const u8;
+            let cell0 = ffi_stubs::gob_vec_get_raw(row0, 0) as usize as *const u8;
+            let mut l = 0usize;
+            let d = ffi_stubs::gob_str_raw_data(cell0, &mut l);
+            assert_eq!(
+                std::str::from_utf8(std::slice::from_raw_parts(d, l)).unwrap(),
+                "5000"
+            );
+
+            let create_bytes = b"CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT NOT NULL)";
+            let create_sql = ffi_stubs::gob_str_from_utf8_raw(create_bytes.as_ptr(), create_bytes.len());
+            assert_eq!(gob_sqlite_execute(db1, create_sql, empty_params, &mut err), 0);
+
+            // Capture underlying Arc<Mutex<Connection>> pointer to verify reuse.
+            let ptr1 = Arc::as_ptr(&(*(*(db1 as *const GobSqlite)).payload).client.conn);
+
+            // 2. Leave uncommitted INSERT open across close -> must auto-rollback!
+            let ins_bytes = b"INSERT INTO items (id, name) VALUES (?1, ?2)";
+            let ins_sql = ffi_stubs::gob_str_from_utf8_raw(ins_bytes.as_ptr(), ins_bytes.len());
+            assert_eq!(gob_sqlite_begin(db1, &mut err), 0);
+            let mut p1 = ffi_stubs::gob_vec_new(0, 2);
+            for raw in ["i1", "suncommitted"] {
+                let s = ffi_stubs::gob_str_from_utf8_raw(raw.as_ptr(), raw.len());
+                p1 = ffi_stubs::gob_vec_push64(p1, s as usize as i64);
+            }
+            assert_eq!(gob_sqlite_execute(db1, ins_sql, p1, &mut err), 1);
+            gob_sqlite_close(db1);
+
+            // 3. Re-open cached -> same underlying Connection pointer, 0 uncommitted rows.
+            let db2 = gob_sqlite_open_cached(p_gob, &mut err);
+            assert!(!db2.is_null());
+            let ptr2 = Arc::as_ptr(&(*(*(db2 as *const GobSqlite)).payload).client.conn);
+            assert_eq!(ptr1, ptr2, "open_cached must reuse the underlying connection");
+
+            let sel_bytes = b"SELECT id FROM items";
+            let sel_sql = ffi_stubs::gob_str_from_utf8_raw(sel_bytes.as_ptr(), sel_bytes.len());
+            let rows = gob_sqlite_query(db2, sel_sql, empty_params, &mut err);
+            assert_eq!(ffi_stubs::gob_vec_len(rows), 0);
+
+            // 4. Clean up cache entry & temp file.
+            let key = normalize_sqlite_cache_key(&path_str).unwrap();
+            gob_sqlite_close(db2);
+            if let Ok(mut map) = sqlite_cache().lock() {
+                map.remove(&key);
+            }
+            let _ = std::fs::remove_file(&db_path);
         }
     }
 }

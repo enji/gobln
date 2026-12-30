@@ -3,8 +3,11 @@
 //! No ORM, no compile-time database macros, and no SQL string-interpolation helpers.
 //! Every query method accepts `(sql: &str, params: &[&(dyn ToSql + Sync)])`.
 
+use std::collections::HashMap;
 use std::error::Error as StdError;
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 use tokio::task::JoinHandle;
 use tokio_postgres::NoTls;
@@ -124,6 +127,11 @@ impl PgClient {
         let tx = self.client.transaction().await.map_err(PgError::Query)?;
         Ok(PgTransaction { inner: tx })
     }
+
+    /// Returns `true` if the underlying PostgreSQL connection has been closed or dropped.
+    pub fn is_closed(&self) -> bool {
+        self.client.is_closed()
+    }
 }
 
 /// Active PostgreSQL transaction exposing parameterized queries only.
@@ -206,12 +214,50 @@ struct GobPg {
 struct PgHandle {
     client: PgClient,
     rt: tokio::runtime::Runtime,
+    cache_key: Option<String>,
+    in_tx: AtomicBool,
+}
+
+fn pg_cache() -> &'static Mutex<HashMap<String, Vec<PgHandle>>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, Vec<PgHandle>>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Evaluates whether a cached connection can be reused, needs a rollback, or must be reconnected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CachedPgAction {
+    Reuse,
+    RollbackThenReuse,
+    Reconnect,
+}
+
+fn classify_cached_pg(is_closed: bool, in_tx: bool) -> CachedPgAction {
+    if is_closed {
+        CachedPgAction::Reconnect
+    } else if in_tx {
+        CachedPgAction::RollbackThenReuse
+    } else {
+        CachedPgAction::Reuse
+    }
+}
+
+fn pg_best_effort_rollback(handle: &PgHandle) -> bool {
+    handle.rt.block_on(handle.client.execute("ROLLBACK", &[])).is_ok()
 }
 
 extern "C" fn gob_pg_drop_payload(raw: *mut u8) {
-    if !raw.is_null() {
-        unsafe {
-            drop(Box::from_raw(raw as *mut PgHandle));
+    if raw.is_null() {
+        return;
+    }
+    let handle = unsafe { *Box::from_raw(raw as *mut PgHandle) };
+    if let Some(ref key) = handle.cache_key {
+        if handle.in_tx.swap(false, Ordering::SeqCst) {
+            let _ = pg_best_effort_rollback(&handle);
+        }
+        if !handle.client.is_closed()
+            && let Ok(mut map) = pg_cache().lock()
+        {
+            map.entry(key.clone()).or_default().push(handle);
         }
     }
 }
@@ -455,6 +501,44 @@ unsafe fn borrow_pg<'a>(ptr: *const u8, out_err: *mut *mut u8) -> Option<&'a PgH
     Some(unsafe { &*payload })
 }
 
+fn wrap_pg_handle(handle: PgHandle) -> *mut u8 {
+    let hdr = unsafe { gob_alloc(std::mem::size_of::<GobPg>()) as *mut GobPg };
+    let payload = Box::into_raw(Box::new(handle));
+    unsafe {
+        (*hdr).rc = 1;
+        (*hdr)._pad = 0;
+        (*hdr).payload = payload;
+        (*hdr).drop_fn = gob_pg_drop_payload;
+    }
+    hdr as *mut u8
+}
+
+fn open_pg_handle(dsn: &str, cache_key: Option<String>, out_err: *mut *mut u8) -> *mut u8 {
+    let rt = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(r) => r,
+        Err(e) => {
+            write_err(out_err, &format!("postgres runtime init failed: {e}"));
+            return std::ptr::null_mut();
+        }
+    };
+    let client = match rt.block_on(PgClient::connect(dsn)) {
+        Ok(c) => c,
+        Err(e) => {
+            write_err(out_err, &e.to_string());
+            return std::ptr::null_mut();
+        }
+    };
+    wrap_pg_handle(PgHandle {
+        client,
+        rt,
+        cache_key,
+        in_tx: AtomicBool::new(false),
+    })
+}
+
 /// Connects to PostgreSQL using an internal Tokio runtime and returns an RC-managed handle.
 /// Returns non-null handle on success, or null with `*out_err` set on failure.
 #[unsafe(no_mangle)]
@@ -466,32 +550,44 @@ pub extern "C" fn gob_pg_connect(dsn: *const u8, out_err: *mut *mut u8) -> *mut 
             return std::ptr::null_mut();
         }
     };
-    let rt = match tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    {
-        Ok(r) => r,
+    open_pg_handle(dsn_str, None, out_err)
+}
+
+/// Connects or reuses a cached PostgreSQL handle keyed by trimmed `dsn`.
+/// Auto-rolls back leftover transactions and reconnects once if a cached connection is closed.
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_pg_connect_cached(dsn: *const u8, out_err: *mut *mut u8) -> *mut u8 {
+    let dsn_str = match unsafe { read_gob_str(dsn) } {
+        Ok(s) => s.trim(),
         Err(e) => {
-            write_err(out_err, &format!("postgres runtime init failed: {e}"));
+            write_err(out_err, &e);
             return std::ptr::null_mut();
         }
     };
-    let client = match rt.block_on(PgClient::connect(dsn_str)) {
-        Ok(c) => c,
-        Err(e) => {
-            write_err(out_err, &e.to_string());
-            return std::ptr::null_mut();
-        }
-    };
-    let hdr = unsafe { gob_alloc(std::mem::size_of::<GobPg>()) as *mut GobPg };
-    let payload = Box::into_raw(Box::new(PgHandle { client, rt }));
-    unsafe {
-        (*hdr).rc = 1;
-        (*hdr)._pad = 0;
-        (*hdr).payload = payload;
-        (*hdr).drop_fn = gob_pg_drop_payload;
+    if dsn_str.is_empty() {
+        write_err(out_err, "postgres config error: DSN must not be empty");
+        return std::ptr::null_mut();
     }
-    hdr as *mut u8
+    let cached = pg_cache()
+        .lock()
+        .ok()
+        .and_then(|mut map| map.get_mut(dsn_str).and_then(Vec::pop));
+    if let Some(handle) = cached {
+        let was_tx = handle.in_tx.swap(false, Ordering::SeqCst);
+        match classify_cached_pg(handle.client.is_closed(), was_tx) {
+            CachedPgAction::Reuse => return wrap_pg_handle(handle),
+            CachedPgAction::RollbackThenReuse => {
+                if pg_best_effort_rollback(&handle) && !handle.client.is_closed() {
+                    return wrap_pg_handle(handle);
+                }
+                drop(handle);
+            }
+            CachedPgAction::Reconnect => {
+                drop(handle);
+            }
+        }
+    }
+    open_pg_handle(dsn_str, Some(dsn_str.to_string()), out_err)
 }
 
 /// Executes a parameterized SQL statement on `db`.
@@ -593,7 +689,14 @@ fn pg_tx_stmt(db: *const u8, stmt: &str, out_err: *mut *mut u8) -> i64 {
         return -1;
     };
     match handle.rt.block_on(handle.client.execute(stmt, &[])) {
-        Ok(_) => 0,
+        Ok(_) => {
+            match stmt {
+                "BEGIN" => handle.in_tx.store(true, Ordering::SeqCst),
+                "COMMIT" | "ROLLBACK" => handle.in_tx.store(false, Ordering::SeqCst),
+                _ => {}
+            }
+            0
+        }
         Err(e) => {
             write_err(out_err, &e.to_string());
             -1
@@ -741,5 +844,28 @@ mod tests {
         assert!(matches!(parse_pg_param("i-42").unwrap(), OwnedPgParam::I64(-42)));
         assert!(matches!(parse_pg_param("shello").unwrap(), OwnedPgParam::Text(ref s) if s == "hello"));
         assert!(parse_pg_param("xbad").is_err());
+    }
+
+    #[test]
+    fn cached_pg_classification_and_empty_dsn_rejected() {
+        assert_eq!(classify_cached_pg(false, false), CachedPgAction::Reuse);
+        assert_eq!(
+            classify_cached_pg(false, true),
+            CachedPgAction::RollbackThenReuse
+        );
+        assert_eq!(classify_cached_pg(true, false), CachedPgAction::Reconnect);
+        assert_eq!(classify_cached_pg(true, true), CachedPgAction::Reconnect);
+
+        unsafe {
+            let mut err: *mut u8 = std::ptr::null_mut();
+            let empty_dsn = ffi_stubs::gob_str_from_utf8_raw(b"   ".as_ptr(), 3);
+            assert!(gob_pg_connect_cached(empty_dsn, &mut err).is_null());
+            assert!(!err.is_null());
+
+            err = std::ptr::null_mut();
+            let bad_dsn = ffi_stubs::gob_str_from_utf8_raw(b"not-a-dsn://[bad".as_ptr(), 16);
+            assert!(gob_pg_connect_cached(bad_dsn, &mut err).is_null());
+            assert!(!err.is_null());
+        }
     }
 }

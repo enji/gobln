@@ -1496,6 +1496,11 @@ pub enum IrInst {
         dst_val: LocalId,
         path: LocalId,
     },
+    SqliteOpenCached {
+        dst_err: LocalId,
+        dst_val: LocalId,
+        path: LocalId,
+    },
     SqliteExecute {
         dst_err: LocalId,
         dst_val: LocalId,
@@ -1521,6 +1526,11 @@ pub enum IrInst {
     },
     // ===== Optional Runtime Feature: PostgreSQL (`"postgres"`) =====
     PgConnect {
+        dst_err: LocalId,
+        dst_val: LocalId,
+        dsn: LocalId,
+    },
+    PgConnectCached {
         dst_err: LocalId,
         dst_val: LocalId,
         dsn: LocalId,

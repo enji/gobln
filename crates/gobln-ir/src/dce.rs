@@ -59,6 +59,7 @@ pub fn compute_required_runtime_features(module: &IrModule) -> BTreeSet<String> 
                     }
                     IrInst::SqliteOpenInMemory { .. }
                     | IrInst::SqliteOpen { .. }
+                    | IrInst::SqliteOpenCached { .. }
                     | IrInst::SqliteExecute { .. }
                     | IrInst::SqliteQuery { .. }
                     | IrInst::SqliteTx { .. }
@@ -66,6 +67,7 @@ pub fn compute_required_runtime_features(module: &IrModule) -> BTreeSet<String> 
                         features.insert("sqlite".to_string());
                     }
                     IrInst::PgConnect { .. }
+                    | IrInst::PgConnectCached { .. }
                     | IrInst::PgExecute { .. }
                     | IrInst::PgQuery { .. }
                     | IrInst::PgTx { .. }

@@ -327,6 +327,7 @@ pub enum IntrinsicOp {
     // Optional native SQLite client (`sqlite`, runtime feature `"sqlite"`)
     SqliteOpenInMemory,
     SqliteOpen,
+    SqliteOpenCached,
     SqliteExecute,
     SqliteQuery,
     SqliteBegin,
@@ -335,6 +336,7 @@ pub enum IntrinsicOp {
     SqliteClose,
     // Optional native PostgreSQL client (`postgres`, runtime feature `"postgres"`)
     PgConnect,
+    PgConnectCached,
     PgExecute,
     PgQuery,
     PgBegin,

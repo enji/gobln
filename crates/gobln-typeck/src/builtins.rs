@@ -940,6 +940,11 @@ pub const BUILTIN_FNS: &[BuiltinFnSpec] = &[
     spec("sqlite", "open", "open(path: String) -> Result[SqliteDb, String]"),
     spec(
         "sqlite",
+        "open_cached",
+        "open_cached(path: String) -> Result[SqliteDb, String]",
+    ),
+    spec(
+        "sqlite",
         "execute",
         "execute(db: SqliteDb, sql: String, params: Vec[String]) -> Result[i64, String]",
     ),
@@ -961,6 +966,11 @@ pub const BUILTIN_FNS: &[BuiltinFnSpec] = &[
         "postgres",
         "connect",
         "connect(dsn: String) -> Result[PgClient, String]",
+    ),
+    spec(
+        "postgres",
+        "connect_cached",
+        "connect_cached(dsn: String) -> Result[PgClient, String]",
     ),
     spec(
         "postgres",
