@@ -1,4 +1,4 @@
-//! End-to-end tests for `gob exec <file>`, deprecated `gob run <file>`, and `gob clean`.
+//! End-to-end tests for `gob exec <file>`, `gob run [dir]`, and `gob clean`.
 
 use std::fs;
 use std::path::PathBuf;
@@ -130,17 +130,19 @@ fn main() with(Console, Sys) {
         "gob exec must not print deprecation warning"
     );
 
-    // Deprecated alias: `gob run <file>` matches stdout/exit and warns on stderr.
+    // Passing a file path to `gob run <file>` is rejected and directs users to `gob exec`.
     let compat = Command::new(gob_binary())
         .args(["run", wasm.to_str().unwrap(), "--", "alpha", "beta"])
         .output()
-        .expect("run deprecated gob run app.wasm");
-    assert_eq!(compat.status.code(), out.status.code());
-    assert_eq!(compat.stdout, out.stdout);
+        .expect("run gob run app.wasm");
+    assert!(
+        !compat.status.success(),
+        "expected `gob run <file>` to fail for non-directory path"
+    );
     let compat_err = String::from_utf8_lossy(&compat.stderr);
     assert!(
-        compat_err.contains("deprecated") && compat_err.contains("gob exec"),
-        "expected deprecation warning pointing to `gob exec`, got:\n{compat_err}"
+        compat_err.contains("not a project directory") && compat_err.contains("gob exec"),
+        "expected error pointing to `gob exec`, got:\n{compat_err}"
     );
 
     let _ = fs::remove_dir_all(&dir);
@@ -202,16 +204,19 @@ fn main() with(Console, Fs, Sys) {
     let expected_stdout = String::from_utf8_lossy(&from_gob.stdout).into_owned();
     assert_eq!(expected_stdout, "10:12:42\n");
 
-    // Deprecated `gob run <file>` matches stdout & exit code with deprecation warning on stderr
+    // Passing a `.gob` file path to `gob run <file>` fails and suggests `gob exec`.
     let compat_gob = Command::new(gob_binary())
         .args(["run", "--no-cache", src.to_str().unwrap(), "--", arg])
         .output()
         .unwrap();
-    assert_eq!(compat_gob.status.code(), Some(7));
-    assert_eq!(String::from_utf8_lossy(&compat_gob.stdout), expected_stdout);
     assert!(
-        String::from_utf8_lossy(&compat_gob.stderr).contains("gob exec"),
-        "expected deprecation warning on `gob run <file>`"
+        !compat_gob.status.success(),
+        "expected `gob run <file>` to reject single `.gob` file"
+    );
+    let compat_gob_err = String::from_utf8_lossy(&compat_gob.stderr);
+    assert!(
+        compat_gob_err.contains("not a project directory") && compat_gob_err.contains("gob exec"),
+        "expected error pointing to `gob exec` on `gob run <file>`, got:\n{compat_gob_err}"
     );
 
     // 1. Direct .wasm execution matches stdout & exit code
