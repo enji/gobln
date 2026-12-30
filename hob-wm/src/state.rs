@@ -67,12 +67,13 @@ pub struct WindowEntry {
     pub rect: GeomRect,
     #[allow(dead_code)]
     pub is_floating: bool,
+    pub has_committed_buffer: bool,
+    pub last_configured_size: Option<(i32, i32)>,
 }
 
 /// Primary compositor state for `hob-wm`.
 pub struct HobWmState {
     pub display_handle: DisplayHandle,
-    #[allow(dead_code)]
     pub start_time: std::time::Instant,
     pub running: bool,
     pub config: Config,
@@ -85,6 +86,8 @@ pub struct HobWmState {
     pub output: Output,
     pub output_size: Size<i32, Logical>,
     pub pointer_location: Point<f64, Logical>,
+    pub last_workarea: GeomRect,
+    pub last_focused_surface: Option<smithay::reexports::wayland_server::backend::ObjectId>,
 
     pub compositor_state: CompositorState,
     pub shm_state: ShmState,
@@ -155,6 +158,8 @@ impl HobWmState {
             output,
             output_size: initial_size,
             pointer_location: (initial_size.w as f64 / 2.0, initial_size.h as f64 / 2.0).into(),
+            last_workarea: GeomRect::new(0, 0, initial_size.w, initial_size.h),
+            last_focused_surface: None,
             compositor_state,
             shm_state,
             xdg_shell_state,
@@ -198,26 +203,43 @@ impl HobWmState {
     /// Applies layout geometries and sends `xdg_toplevel::configure` to visible tiled windows.
     pub fn apply_layout(&mut self) {
         let work = self.workarea();
+        self.last_workarea = work;
         let geoms = self.layout.compute_geometries(work);
         for (id, rect) in geoms {
             if let Some(entry) = self.windows.get_mut(&id) {
+                let target_size = (rect.width.max(1), rect.height.max(1));
                 entry.rect = rect;
                 if let Some(toplevel) = entry.window.toplevel() {
-                    toplevel.with_pending_state(|state| {
-                        state.size = Some((rect.width.max(1), rect.height.max(1)).into());
-                        let is_fs = matches!(self.layout.mode, crate::layout::Mode::Fullscreen(fw) if fw == id);
-                        if is_fs {
-                            state.states.set(xdg_toplevel::State::Fullscreen);
-                        } else {
-                            state.states.unset(xdg_toplevel::State::Fullscreen);
-                        }
-                        if self.layout.focused == Some(id) {
-                            state.states.set(xdg_toplevel::State::Activated);
-                        } else {
-                            state.states.unset(xdg_toplevel::State::Activated);
-                        }
+                    let is_fs = matches!(self.layout.mode, crate::layout::Mode::Fullscreen(fw) if fw == id);
+                    let is_focused = self.layout.focused == Some(id);
+                    let needs_configure = entry.last_configured_size != Some(target_size)
+                        || toplevel.with_pending_state(|state| {
+                            let prev_fs = state.states.contains(xdg_toplevel::State::Fullscreen);
+                            let prev_act = state.states.contains(xdg_toplevel::State::Activated);
+                            state.size = Some(target_size.into());
+                            if is_fs {
+                                state.states.set(xdg_toplevel::State::Fullscreen);
+                            } else {
+                                state.states.unset(xdg_toplevel::State::Fullscreen);
+                            }
+                            if is_focused {
+                                state.states.set(xdg_toplevel::State::Activated);
+                            } else {
+                                state.states.unset(xdg_toplevel::State::Activated);
+                            }
+                            prev_fs != is_fs || prev_act != is_focused
+                        });
+                    let initial_sent = with_states(toplevel.wl_surface(), |states| {
+                        states
+                            .data_map
+                            .get::<XdgToplevelSurfaceData>()
+                            .and_then(|d| d.lock().ok().map(|inner| inner.initial_configure_sent))
+                            .unwrap_or(false)
                     });
-                    toplevel.send_configure();
+                    if needs_configure || !initial_sent {
+                        entry.last_configured_size = Some(target_size);
+                        toplevel.send_configure();
+                    }
                 }
             }
         }
@@ -230,8 +252,16 @@ impl HobWmState {
             .focused
             .and_then(|id| self.windows.get(&id))
             .and_then(|entry| entry.window.toplevel().map(|t| t.wl_surface().clone()));
+        let target_id = target_surface.as_ref().map(|s| s.id());
         let serial = SERIAL_COUNTER.next_serial();
         if let Some(kb) = self.seat.get_keyboard() {
+            if self.last_focused_surface != target_id {
+                info!(
+                    "keyboard.set_focus -> win={:?} surface={:?}",
+                    self.layout.focused, target_id
+                );
+                self.last_focused_surface = target_id;
+            }
             kb.set_focus(self, target_surface, serial);
         }
     }
@@ -442,26 +472,26 @@ impl HobWmState {
         }
     }
 
-    pub fn layer_surfaces_above(&self) -> Vec<(WlSurface, Point<i32, Logical>)> {
+    pub fn layer_surfaces_above(&self) -> Vec<(LayerSurface, Point<i32, Logical>)> {
         let map = layer_map_for_output(&self.output);
         let mut out = Vec::new();
-        for layer in [WlrLayer::Top, WlrLayer::Overlay] {
+        for layer in [WlrLayer::Overlay, WlrLayer::Top] {
             for ls in map.layers_on(layer) {
                 if let Some(geom) = map.layer_geometry(ls) {
-                    out.push((ls.wl_surface().clone(), geom.loc));
+                    out.push((ls.clone(), geom.loc));
                 }
             }
         }
         out
     }
 
-    pub fn layer_surfaces_below(&self) -> Vec<(WlSurface, Point<i32, Logical>)> {
+    pub fn layer_surfaces_below(&self) -> Vec<(LayerSurface, Point<i32, Logical>)> {
         let map = layer_map_for_output(&self.output);
         let mut out = Vec::new();
-        for layer in [WlrLayer::Background, WlrLayer::Bottom] {
+        for layer in [WlrLayer::Bottom, WlrLayer::Background] {
             for ls in map.layers_on(layer) {
                 if let Some(geom) = map.layer_geometry(ls) {
-                    out.push((ls.wl_surface().clone(), geom.loc));
+                    out.push((ls.clone(), geom.loc));
                 }
             }
         }
@@ -497,19 +527,65 @@ impl CompositorHandler for HobWmState {
 
     fn commit(&mut self, surface: &WlSurface) {
         smithay::backend::renderer::utils::on_commit_buffer_handler::<Self>(surface);
+        let mut needs_focus_refresh = false;
+        let mut needs_configure_id: Option<u64> = None;
+
         if !is_sync_subsurface(surface) {
             let mut root = surface.clone();
             while let Some(parent) = get_parent(&root) {
                 root = parent;
             }
             if let Some(&id) = self.surface_to_id.get(&root.id())
-                && let Some(entry) = self.windows.get(&id)
+                && let Some(entry) = self.windows.get_mut(&id)
             {
                 entry.window.on_commit();
+                if let Some(tl) = entry.window.toplevel() {
+                    let (initial_sent, has_buffer) = with_states(tl.wl_surface(), |states| {
+                        let sent = states
+                            .data_map
+                            .get::<XdgToplevelSurfaceData>()
+                            .and_then(|d| d.lock().ok().map(|inner| inner.initial_configure_sent))
+                            .unwrap_or(false);
+                        let has_buf = states
+                            .data_map
+                            .get::<smithay::backend::renderer::utils::RendererSurfaceStateUserData>()
+                            .and_then(|u| u.lock().ok().map(|s| s.buffer().is_some()))
+                            .unwrap_or(false);
+                        (sent, has_buf)
+                    });
+                    if !initial_sent {
+                        needs_configure_id = Some(id);
+                    }
+                    if has_buffer && !entry.has_committed_buffer {
+                        entry.has_committed_buffer = true;
+                        info!("first buffer commit for win={id} surface={:?}", root.id());
+                        if self.layout.focused == Some(id) {
+                            needs_focus_refresh = true;
+                        }
+                    }
+                }
             }
         }
-        let mut map = layer_map_for_output(&self.output);
-        map.arrange();
+
+        if let Some(id) = needs_configure_id
+            && let Some(entry) = self.windows.get(&id)
+            && let Some(tl) = entry.window.toplevel()
+        {
+            tl.send_configure();
+        }
+        if needs_focus_refresh {
+            self.last_focused_surface = None;
+            self.sync_focus();
+        }
+
+        let work_before = self.last_workarea;
+        {
+            let mut map = layer_map_for_output(&self.output);
+            map.arrange();
+        }
+        if self.workarea() != work_before {
+            self.apply_layout();
+        }
     }
 }
 
@@ -554,7 +630,13 @@ impl XdgShellHandler for HobWmState {
                 window,
                 rect: initial_rect,
                 is_floating,
+                has_committed_buffer: false,
+                last_configured_size: None,
             },
+        );
+        info!(
+            "new_toplevel id={id} app_id={app_id:?} floating={is_floating} surface={:?}",
+            wl.id()
         );
         if is_floating {
             self.layout.add_floating(id);
