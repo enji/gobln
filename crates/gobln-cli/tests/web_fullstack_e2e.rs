@@ -1319,3 +1319,191 @@ dist_dir = "target/web"
     );
     let _ = fs::remove_dir_all(&proj_bad);
 }
+
+#[test]
+fn rpc_startup_init_runs_once_and_fails_fast_on_error() {
+    let gob = env!("CARGO_BIN_EXE_gob");
+
+    // 1. init() runs exactly once across multiple RPC requests and is NOT exposed as a route.
+    let proj = temp_project("rpc_init_once");
+    fs::create_dir_all(proj.join("src/client")).expect("mkdir client");
+    fs::create_dir_all(proj.join("src/server")).expect("mkdir server");
+    fs::write(
+        proj.join("gob.toml"),
+        "[package]\nname = \"init_once\"\nversion = \"0.1.0\"\nkind = \"web-fullstack\"\n",
+    )
+    .expect("write gob.toml");
+    fs::write(
+        proj.join("src/client/app.gob"),
+        r#"
+use web::tea::Cmd;
+type Model = (n: i64);
+enum Msg { Nop }
+fn view(m: Model) -> String { "" }
+fn init() -> (Model, Vec[Cmd]) {
+  let empty: Vec[Cmd] = vec::new[Cmd]();
+  (Model(n: 0), empty)
+}
+fn update(msg: Msg, m: Model) -> (Model, Vec[Cmd]) {
+  let _ = msg;
+  let empty: Vec[Cmd] = vec::new[Cmd]();
+  (m, empty)
+}
+"#,
+    )
+    .expect("write client");
+    fs::write(
+        proj.join("src/server/api.gob"),
+        r#"
+fn init() with(Console) {
+  Console::eprintln("[init] started");
+}
+
+fn ping(n: i64) -> i64 {
+  n + 1
+}
+"#,
+    )
+    .expect("write server");
+
+    let out = Command::new(gob)
+        .args(["build"])
+        .current_dir(&proj)
+        .output()
+        .expect("run gob build");
+    assert!(
+        out.status.success(),
+        "gob build failed:\nstderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let mut child = std::process::Command::new(proj.join("target/web/rpc_server"))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn rpc_server");
+    {
+        use std::io::Write;
+        let stdin = child.stdin.as_mut().expect("stdin");
+        for req in [
+            Value::Array(vec![
+                Value::Str("api/ping".to_string()),
+                Value::Array(vec![Value::Int(1)]),
+            ]),
+            Value::Array(vec![
+                Value::Str("api/ping".to_string()),
+                Value::Array(vec![Value::Int(2)]),
+            ]),
+            Value::Array(vec![
+                Value::Str("api/init".to_string()),
+                Value::Array(vec![]),
+            ]),
+        ] {
+            let bytes = encode(&req);
+            stdin.write_all(&(bytes.len() as u32).to_le_bytes()).unwrap();
+            stdin.write_all(&bytes).unwrap();
+        }
+    }
+    let output = child.wait_with_output().expect("wait rpc_server");
+    assert!(
+        output.status.success(),
+        "rpc_server failed:\nstderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let mut pos = 0usize;
+    let mut decoded = Vec::new();
+    while pos < output.stdout.len() {
+        let len = u32::from_le_bytes(output.stdout[pos..pos + 4].try_into().unwrap()) as usize;
+        pos += 4;
+        decoded.push(decode(&output.stdout[pos..pos + len]).expect("valid msgpack"));
+        pos += len;
+    }
+    assert_eq!(decoded[0], Value::Array(vec![Value::Int(0), Value::Int(2)]));
+    assert_eq!(decoded[1], Value::Array(vec![Value::Int(0), Value::Int(3)]));
+    assert_eq!(
+        decoded[2],
+        Value::Array(vec![
+            Value::Int(2),
+            Value::Str("unknown RPC route".to_string())
+        ])
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        stderr.matches("[init] started").count(),
+        1,
+        "init() must run exactly once, stderr:\n{stderr}"
+    );
+    let _ = fs::remove_dir_all(&proj);
+
+    // 2. Failing init() (both Result[(), String] and Failed[String]) logs and exits non-zero.
+    for (tag, server_src, expected_msg) in [
+        (
+            "rpc_init_err_result",
+            "fn init() -> Result[(), String] { Err(\"bad config\") }\nfn ping() -> i64 { 1 }\n",
+            "[rpc] init failed: bad config",
+        ),
+        (
+            "rpc_init_err_failed",
+            "fn init() with(Failed[String]) { Failed::fail(\"db down\"); }\nfn ping() -> i64 { 1 }\n",
+            "[rpc] init failed: db down",
+        ),
+    ] {
+        let p = temp_project(tag);
+        fs::create_dir_all(p.join("src/client")).expect("mkdir client");
+        fs::create_dir_all(p.join("src/server")).expect("mkdir server");
+        fs::write(
+            p.join("gob.toml"),
+            "[package]\nname = \"init_fail\"\nversion = \"0.1.0\"\nkind = \"web-fullstack\"\n",
+        )
+        .expect("write gob.toml");
+        fs::write(
+            p.join("src/client/app.gob"),
+            r#"
+use web::tea::Cmd;
+type Model = (n: i64);
+enum Msg { Nop }
+fn view(m: Model) -> String { "" }
+fn init() -> (Model, Vec[Cmd]) {
+  let empty: Vec[Cmd] = vec::new[Cmd]();
+  (Model(n: 0), empty)
+}
+fn update(msg: Msg, m: Model) -> (Model, Vec[Cmd]) {
+  let _ = msg;
+  let empty: Vec[Cmd] = vec::new[Cmd]();
+  (m, empty)
+}
+"#,
+        )
+        .expect("write client");
+        fs::write(p.join("src/server/api.gob"), server_src).expect("write server");
+
+        let b = Command::new(gob)
+            .args(["build"])
+            .current_dir(&p)
+            .output()
+            .expect("run gob build");
+        assert!(
+            b.status.success(),
+            "{tag}: gob build failed:\nstderr={}",
+            String::from_utf8_lossy(&b.stderr)
+        );
+        let run = std::process::Command::new(p.join("target/web/rpc_server"))
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .output()
+            .expect("run rpc_server");
+        assert_eq!(run.status.code(), Some(1), "{tag}: must exit with code 1");
+        assert!(
+            run.stdout.is_empty(),
+            "{tag}: failed init must not write to stdout"
+        );
+        let err_s = String::from_utf8_lossy(&run.stderr);
+        assert!(
+            err_s.contains(expected_msg),
+            "{tag}: expected `{expected_msg}` in stderr:\n{err_s}"
+        );
+        let _ = fs::remove_dir_all(&p);
+    }
+}

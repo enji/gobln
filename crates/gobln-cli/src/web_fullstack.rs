@@ -194,6 +194,22 @@ impl MvpRpcType {
     }
 }
 
+/// Supported startup `init()` signature forms in `src/server/*.gob`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RpcInitKind {
+    Unit,
+    ResultUnitString,
+    FailedString,
+}
+
+/// Discovered startup `init()` hook in a server module (never exposed as an RPC route).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RpcInitHook {
+    module: String,
+    file: PathBuf,
+    kind: RpcInitKind,
+}
+
 /// Validated candidate RPC endpoint discovered under `src/server/*.gob`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RpcExport {
@@ -250,14 +266,93 @@ fn rpc_module_name(server_dir: &Path, file: &Path) -> Result<String> {
 }
 
 /// Discovers and validates all public (`!name.starts_with('_')`) top-level functions under `server_dir`.
+/// Excludes `init()` hooks (which run once at worker startup instead of being exposed as RPC routes).
+#[cfg(test)]
 pub fn collect_rpc_exports(server_dir: &Path) -> Result<Vec<RpcExport>> {
+    Ok(collect_rpc_exports_and_inits(server_dir)?.0)
+}
+
+fn is_string_type_expr(ty: &TypeExpr) -> bool {
+    match &ty.kind {
+        TypeExprKind::Prim(PrimType::String) => true,
+        TypeExprKind::Named { name, args } => {
+            name.rsplit("::").next().unwrap_or(name.as_str()) == "String" && args.is_empty()
+        }
+        _ => false,
+    }
+}
+
+fn validate_rpc_init_hook(file_name: &str, mod_name: &str, f: &FnDecl) -> Result<RpcInitKind> {
+    if !f.params.is_empty() {
+        bail!(
+            "{file_name}: startup hook `{mod_name}::init` must take 0 parameters, found {}",
+            f.params.len()
+        );
+    }
+    let mut has_failed_string = false;
+    for eff in &f.effects {
+        let short = eff.name.rsplit("::").next().unwrap_or(eff.name.as_str());
+        match short {
+            "Console" | "Fs" | "Io" | "Sys" => {}
+            "Failed" => {
+                if has_failed_string {
+                    bail!(
+                        "{file_name}: startup hook `{mod_name}::init` declares multiple `Failed[...]` effects"
+                    );
+                }
+                let is_string_err = eff.args.len() == 1 && is_string_type_expr(&eff.args[0]);
+                if !is_string_err {
+                    bail!(
+                        "{file_name}: startup hook `{mod_name}::init` only supports `with(Failed[String])`"
+                    );
+                }
+                has_failed_string = true;
+            }
+            other => {
+                bail!(
+                    "{file_name}: startup hook `{mod_name}::init` effect `{other}` is not allowed (allowed subset of `Io`, `Sys`, `Failed[String]`)"
+                );
+            }
+        }
+    }
+    let is_unit_ret = matches!(f.ret_type.kind, TypeExprKind::Unit);
+    let is_result_unit_string = match &f.ret_type.kind {
+        TypeExprKind::Named { name, args }
+            if name.rsplit("::").next().unwrap_or(name.as_str()) == "Result"
+                && args.len() == 2 =>
+        {
+            matches!(args[0].kind, TypeExprKind::Unit) && is_string_type_expr(&args[1])
+        }
+        _ => false,
+    };
+    if has_failed_string {
+        if !is_unit_ret {
+            bail!(
+                "{file_name}: startup hook `{mod_name}::init` with `Failed[String]` must return `()`"
+            );
+        }
+        Ok(RpcInitKind::FailedString)
+    } else if is_result_unit_string {
+        Ok(RpcInitKind::ResultUnitString)
+    } else if is_unit_ret {
+        Ok(RpcInitKind::Unit)
+    } else {
+        bail!(
+            "{file_name}: startup hook `{mod_name}::init` has unsupported return type `{}` (expected `()` or `Result[(), String]`)",
+            f.ret_type.display_raw()
+        )
+    }
+}
+
+fn collect_rpc_exports_and_inits(server_dir: &Path) -> Result<(Vec<RpcExport>, Vec<RpcInitHook>)> {
     if !server_dir.is_dir() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), Vec::new()));
     }
     let mut files = Vec::new();
     collect_gob_files_sorted(server_dir, &mut files)?;
 
     let mut exports = Vec::new();
+    let mut init_hooks = Vec::new();
     for file in files {
         let file_name = file.display().to_string();
         let source = fs::read_to_string(&file)
@@ -289,6 +384,15 @@ pub fn collect_rpc_exports(server_dir: &Path) -> Result<Vec<RpcExport>> {
             if f.name.starts_with('_') || mod_name.starts_with('_') {
                 continue;
             }
+            if f.name == "init" {
+                let kind = validate_rpc_init_hook(&file_name, &mod_name, f)?;
+                init_hooks.push(RpcInitHook {
+                    module: mod_name.clone(),
+                    file: file.clone(),
+                    kind,
+                });
+                continue;
+            }
             let failed_err_ty =
                 validate_rpc_fn_signature(&file_name, &mod_name, f, &types, &enums)?;
             exports.push(RpcExport {
@@ -307,7 +411,8 @@ pub fn collect_rpc_exports(server_dir: &Path) -> Result<Vec<RpcExport>> {
             });
         }
     }
-    Ok(exports)
+    init_hooks.sort_by(|a, b| a.module.cmp(&b.module));
+    Ok((exports, init_hooks))
 }
 
 fn validate_rpc_fn_signature<'a>(
@@ -1010,14 +1115,21 @@ fn _mp_enc_{key}(out: Vec[u8], v: {gty}) -> Vec[u8] {{
     }
 }
 
-/// Generates deterministic pure-Gobln `<dist_dir>/__rpc_dispatch.gob` source for `exports`.
-fn generate_rpc_dispatch_source(exports: &[RpcExport]) -> Result<String> {
+/// Generates deterministic pure-Gobln `<dist_dir>/__rpc_dispatch.gob` source for `exports` and startup `init_hooks`.
+fn generate_rpc_dispatch_source(exports: &[RpcExport], init_hooks: &[RpcInitHook]) -> Result<String> {
     let mut mod_sources: BTreeMap<String, String> = BTreeMap::new();
     for exp in exports {
         if !mod_sources.contains_key(&exp.module) {
             let raw = fs::read_to_string(&exp.file)
                 .with_context(|| format!("failed to read server module `{}`", exp.file.display()))?;
             mod_sources.insert(exp.module.clone(), raw);
+        }
+    }
+    for hook in init_hooks {
+        if !mod_sources.contains_key(&hook.module) {
+            let raw = fs::read_to_string(&hook.file)
+                .with_context(|| format!("failed to read server module `{}`", hook.file.display()))?;
+            mod_sources.insert(hook.module.clone(), raw);
         }
     }
 
@@ -1216,7 +1328,42 @@ fn _encode_protocol_err(msg: String) -> Vec[u8] {
 }
 
 fn main() with(Io, Sys, Diverge) {
-  let max_frame = 16777216usize;
+"#,
+    );
+    for hook in init_hooks {
+        let m = &hook.module;
+        match hook.kind {
+            RpcInitKind::Unit => {
+                out.push_str(&format!("  {m}::init();\n"));
+            }
+            RpcInitKind::ResultUnitString => {
+                out.push_str(&format!(
+                    r#"  match {m}::init() {{
+    Ok(_) -> (),
+    Err(msg) -> {{
+      Console::eprintln("[rpc] init failed: {{msg}}");
+      Sys::exit(1i32);
+    }},
+  }};
+"#
+                ));
+            }
+            RpcInitKind::FailedString => {
+                out.push_str(&format!(
+                    r#"  match Failed::catch(|| {m}::init()) {{
+    Ok(_) -> (),
+    Err(msg) -> {{
+      Console::eprintln("[rpc] init failed: {{msg}}");
+      Sys::exit(1i32);
+    }},
+  }};
+"#
+                ));
+            }
+        }
+    }
+    out.push_str(
+        r#"  let max_frame = 16777216usize;
   let exit_code = event_loop(0i32, |_state| {
     match _read_exact(4usize) {
       None -> Stop(0i32),
@@ -1831,7 +1978,7 @@ pub fn build_web_app(
     let client_entry = resolve_client_entry(project_root, resolved, frontend_only)?;
     let dist_dir = project_root.join(&resolved.web.dist_dir);
 
-    let rpc_exports = if frontend_only {
+    let (rpc_exports, rpc_inits) = if frontend_only {
         if server_dir.is_dir() {
             let mut server_files = Vec::new();
             collect_gob_files_sorted(&server_dir, &mut server_files)?;
@@ -1842,9 +1989,9 @@ pub fn build_web_app(
                 );
             }
         }
-        Vec::new()
+        (Vec::new(), Vec::new())
     } else {
-        collect_rpc_exports(&server_dir)?
+        collect_rpc_exports_and_inits(&server_dir)?
     };
 
     let client_name = client_entry.display().to_string();
@@ -1961,7 +2108,7 @@ pub fn build_web_app(
         (None, None)
     } else {
         let rpc_dispatch_gob = dist_dir.join("__rpc_dispatch.gob");
-        let rpc_src = generate_rpc_dispatch_source(&rpc_exports)?;
+        let rpc_src = generate_rpc_dispatch_source(&rpc_exports, &rpc_inits)?;
         fs::write(&rpc_dispatch_gob, &rpc_src)
             .with_context(|| format!("failed to write `{}`", rpc_dispatch_gob.display()))?;
 
