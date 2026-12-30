@@ -263,3 +263,47 @@ gcd(12u64, 18u64)
         "expected undefined gcd after :reset imports:\n{stderr}"
     );
 }
+
+#[test]
+fn repl_explicit_multiline_block_chains_multi_items_and_rollback() {
+    let out = run_repl(
+        "\
+:help
+:{
+[1, 2, 3]
+  .map(|x| x * 2)
+  .sum()
+:}
+:{
+fn inc(n: i64) -> i64 { n + 1 }
+let a = 10;
+let b = inc(a);
+:}
+a + b
+:{
+let should_not_exist = 99;
+let broken: i64 = \"bad\";
+:}
+should_not_exist
+:{
+:}
+:quit
+",
+    );
+    assert_eq!(out.status.code(), Some(0));
+    let stdout = String::from_utf8(out.stdout).expect("utf-8 stdout");
+    let stderr = String::from_utf8(out.stderr).expect("utf-8 stderr");
+
+    assert!(
+        stdout.contains(":{ ... :}"),
+        "help missing explicit block syntax:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("\n12\n21\n"),
+        "expected chain sum=12 and persisted a+b=21:\nstdout={stdout:?}\nstderr={stderr:?}"
+    );
+    assert!(
+        stderr.contains("undefined") && stderr.contains("`should_not_exist`"),
+        "expected atomic rollback so should_not_exist is undefined:\n{stderr}"
+    );
+}

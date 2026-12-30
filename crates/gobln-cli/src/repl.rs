@@ -236,11 +236,21 @@ impl ReplSession {
         Ok(self.check_expr_info(trimmed)?.1)
     }
 
-    /// Type-checks `<expr>` once inside the current session context, returning `(is_unit, display_type)`.
-    fn check_expr_info(&self, expr_src: &str) -> Result<(bool, String), ReplError> {
-        let current = format!("let __repl_val = {expr_src};");
-        let source =
-            Self::synthesize_source(&self.preamble, &self.items, &self.bindings, Some(&current));
+    /// Type-checks `<expr>` once inside the provided candidate context, returning `(is_unit, display_type)`.
+    fn check_expr_info_in(
+        preamble: &[String],
+        items: &[String],
+        bindings: &[String],
+        prefix_stmts: &[String],
+        expr_src: &str,
+    ) -> Result<(bool, String), ReplError> {
+        let mut current = String::new();
+        for s in prefix_stmts {
+            current.push_str(s);
+            current.push('\n');
+        }
+        current.push_str(&format!("let __repl_val = {expr_src};"));
+        let source = Self::synthesize_source(preamble, items, bindings, Some(&current));
         let file_name = "<repl>";
         let ast = parse_source(file_name, &source).map_err(ReplError::Diagnostics)?;
         let typed = check_program(file_name, &source, &ast).map_err(ReplError::Diagnostics)?;
@@ -261,12 +271,23 @@ impl ReplSession {
         ))
     }
 
-    /// Plans how to evaluate and display a bare expression:
+    fn check_expr_info(&self, expr_src: &str) -> Result<(bool, String), ReplError> {
+        Self::check_expr_info_in(&self.preamble, &self.items, &self.bindings, &[], expr_src)
+    }
+
+    /// Plans how to evaluate and display a bare expression inside a candidate context:
     /// 1. `Unit` (`()`): execute silently.
     /// 2. `Show` implemented (`to_string(__repl_val)` type-checks): print via `to_string`.
     /// 3. `Show` unavailable (`E0303_UNSATISFIED_TRAIT_BOUND`): execute silently and print `<val: T>`.
-    fn plan_expr(&self, expr_src: &str) -> Result<ExprPlan, ReplError> {
-        let (is_unit, type_str) = self.check_expr_info(expr_src)?;
+    fn plan_expr_in(
+        preamble: &[String],
+        items: &[String],
+        bindings: &[String],
+        prefix_stmts: &[String],
+        expr_src: &str,
+    ) -> Result<ExprPlan, ReplError> {
+        let (is_unit, type_str) =
+            Self::check_expr_info_in(preamble, items, bindings, prefix_stmts, expr_src)?;
         if is_unit {
             return Ok(ExprPlan {
                 is_unit: true,
@@ -274,9 +295,15 @@ impl ReplSession {
                 type_str,
             });
         }
-        let show_stmt = format!("let __repl_val = {expr_src};\nprintln(to_string(__repl_val));");
-        let show_src =
-            Self::synthesize_source(&self.preamble, &self.items, &self.bindings, Some(&show_stmt));
+        let mut show_stmt = String::new();
+        for s in prefix_stmts {
+            show_stmt.push_str(s);
+            show_stmt.push('\n');
+        }
+        show_stmt.push_str(&format!(
+            "let __repl_val = {expr_src};\nprintln(to_string(__repl_val));"
+        ));
+        let show_src = Self::synthesize_source(preamble, items, bindings, Some(&show_stmt));
         let ast = parse_source("<repl>", &show_src).map_err(ReplError::Diagnostics)?;
         match check_program("<repl>", &show_src, &ast) {
             Ok(_) => Ok(ExprPlan {
@@ -298,6 +325,126 @@ impl ReplSession {
             }
             Err(diags) => Err(ReplError::Diagnostics(diags)),
         }
+    }
+
+    #[cfg(test)]
+    fn plan_expr(&self, expr_src: &str) -> Result<ExprPlan, ReplError> {
+        Self::plan_expr_in(&self.preamble, &self.items, &self.bindings, &[], expr_src)
+    }
+
+    /// Evaluates a GHCi-style `:{ ... :}` block atomically:
+    /// splits top-level chunks into candidate `preamble`, `items`, `bindings`, and `main` body,
+    /// compiles and executes once, and commits all additions only on success.
+    pub fn eval_explicit_block(&mut self, body: &str) -> Result<EvalOutcome, ReplError> {
+        if body.trim().is_empty() {
+            return Ok(EvalOutcome::Empty);
+        }
+        let chunks = split_explicit_block(body)?;
+        if chunks.is_empty() {
+            return Ok(EvalOutcome::Empty);
+        }
+
+        let mut cand_preamble = self.preamble.clone();
+        let mut cand_items = self.items.clone();
+        let mut cand_bindings = self.bindings.clone();
+        let mut stmts: Vec<String> = Vec::new();
+        let mut final_expr: Option<String> = None;
+        let mut accepted_history: Vec<String> = Vec::new();
+
+        for chunk in chunks {
+            let trimmed = chunk.trim();
+            match classify_input(trimmed) {
+                InputKind::Empty => continue,
+                InputKind::Meta(_) => {
+                    return Err(ReplError::Message(
+                        "meta-commands are not allowed inside `:{ ... :}` blocks".to_string(),
+                    ));
+                }
+                InputKind::Preamble => {
+                    if let Some(prev) = final_expr.take() {
+                        stmts.push(format!("let __repl_tmp_{} = {prev};", stmts.len()));
+                    }
+                    cand_preamble.push(ensure_trailing_semi(trimmed));
+                    accepted_history.push(trimmed.to_string());
+                }
+                InputKind::Item => {
+                    if let Some(prev) = final_expr.take() {
+                        stmts.push(format!("let __repl_tmp_{} = {prev};", stmts.len()));
+                    }
+                    cand_items.push(trimmed.to_string());
+                    accepted_history.push(trimmed.to_string());
+                }
+                InputKind::Binding => {
+                    if let Some(prev) = final_expr.take() {
+                        stmts.push(format!("let __repl_tmp_{} = {prev};", stmts.len()));
+                    }
+                    cand_bindings.push(ensure_trailing_semi(trimmed));
+                    accepted_history.push(trimmed.to_string());
+                }
+                InputKind::Stmt => {
+                    if let Some(prev) = final_expr.take() {
+                        stmts.push(format!("let __repl_tmp_{} = {prev};", stmts.len()));
+                    }
+                    stmts.push(ensure_trailing_semi(trimmed));
+                    accepted_history.push(trimmed.to_string());
+                }
+                InputKind::Expr => {
+                    if let Some(prev) = final_expr.take() {
+                        stmts.push(format!("let __repl_tmp_{} = {prev};", stmts.len()));
+                    }
+                    final_expr = Some(trimmed.to_string());
+                    accepted_history.push(trimmed.to_string());
+                }
+            }
+        }
+
+        if accepted_history.is_empty() {
+            return Ok(EvalOutcome::Empty);
+        }
+
+        let plan_opt = if let Some(ref expr) = final_expr {
+            Some(Self::plan_expr_in(
+                &cand_preamble,
+                &cand_items,
+                &cand_bindings,
+                &stmts,
+                expr,
+            )?)
+        } else {
+            None
+        };
+
+        let mut current_body = String::new();
+        for s in &stmts {
+            current_body.push_str(s);
+            current_body.push('\n');
+        }
+        if let (Some(expr), Some(plan)) = (&final_expr, &plan_opt) {
+            if plan.showable {
+                current_body.push_str(&format!(
+                    "let __repl_val = {expr};\nprintln(to_string(__repl_val));"
+                ));
+            } else {
+                current_body.push_str(&format!("let __repl_val = {expr};"));
+            }
+        }
+
+        let current_opt = (!current_body.trim().is_empty()).then_some(current_body.as_str());
+        let src = Self::synthesize_source(&cand_preamble, &cand_items, &cand_bindings, current_opt);
+        self.compile_and_run(&src)?;
+
+        if let Some(plan) = plan_opt
+            && !plan.is_unit
+            && !plan.showable
+        {
+            println!("<val: {}>", plan.type_str);
+        }
+
+        self.preamble = cand_preamble;
+        self.items = cand_items;
+        self.bindings = cand_bindings;
+        self.history.extend(accepted_history);
+        Ok(EvalOutcome::Ok)
     }
 
     /// Evaluates one complete input block atomically.
@@ -349,7 +496,8 @@ impl ReplSession {
                 Ok(EvalOutcome::Ok)
             }
             InputKind::Expr => {
-                let plan = self.plan_expr(trimmed)?;
+                let plan =
+                    Self::plan_expr_in(&self.preamble, &self.items, &self.bindings, &[], trimmed)?;
                 let current = if plan.showable {
                     format!("let __repl_val = {trimmed};\nprintln(to_string(__repl_val));")
                 } else {
@@ -391,6 +539,7 @@ gob repl commands:
                     Clear all or one buffer layer (default: all)
   :type <expr>      Show the inferred type of <expr>
   :query <args...>  Run gob query in-process (alias :?)
+  :{{ ... :}}         Explicit multiline block (multiple items/bindings or dot-call chains)
   :quit, :q         Exit the REPL (also Ctrl-D)
 
 Note: In this MVP, previously accepted `let` bindings are re-evaluated on each turn."
@@ -738,6 +887,230 @@ pub fn run_repl_command() -> ExitCode {
     }
 }
 
+/// Splits a `:{ ... :}` block body into top-level chunks at delimiter depth `0`.
+/// Keeps `///` / `//!` doc comments attached to the following declaration and keeps
+/// leading-`.` dot-call continuations attached to the preceding expression.
+fn split_explicit_block(body: &str) -> Result<Vec<String>, ReplError> {
+    if delimiter_balance(body) > 0 {
+        return Err(ReplError::Message(
+            "unclosed delimiter or multiline string inside `:{ ... :}` block".to_string(),
+        ));
+    }
+
+    let line_index = LineIndex::new(body);
+    let (tokens, diags) = Lexer::new("<repl>", body, &line_index).tokenize();
+    // Reject meta-commands appearing at the start of a line inside `:{ ... :}`.
+    if diags.is_empty() {
+        let mut depth_check = 0usize;
+        for (i, line) in body.lines().enumerate() {
+            let trimmed = line.trim();
+            if depth_check == 0 && trimmed.starts_with(':') {
+                return Err(ReplError::Message(format!(
+                    "line {}: meta-commands are not allowed inside `:{{ ... :}}` blocks",
+                    i + 1
+                )));
+            }
+            // Approximate depth only for lines that don't start with `:`.
+            let li = LineIndex::new(line);
+            let (ltoks, _) = Lexer::new("<repl>", line, &li).tokenize();
+            for t in ltoks {
+                match t.kind {
+                    TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => {
+                        depth_check += 1
+                    }
+                    TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
+                        depth_check = depth_check.saturating_sub(1)
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    let mut chunks: Vec<String> = Vec::new();
+    let mut depth = 0usize;
+    let mut chunk_start: Option<usize> = None;
+    let mut chunk_first_non_doc: Option<TokenKind> = None;
+
+    let is_item_opener = |k: &TokenKind| {
+        matches!(
+            k,
+            TokenKind::Fn
+                | TokenKind::Enum
+                | TokenKind::Effect
+                | TokenKind::Mod
+                | TokenKind::Impl
+                | TokenKind::Extern
+                | TokenKind::Test
+        )
+    };
+    let is_chunk_opener = |k: &TokenKind| {
+        matches!(
+            k,
+            TokenKind::Use
+                | TokenKind::Let
+                | TokenKind::Fn
+                | TokenKind::Type
+                | TokenKind::Enum
+                | TokenKind::Effect
+                | TokenKind::Const
+                | TokenKind::Mod
+                | TokenKind::Impl
+                | TokenKind::Extern
+                | TokenKind::Test
+                | TokenKind::DocComment(_)
+                | TokenKind::ModuleDocComment(_)
+        )
+    };
+    let is_continuation_prev = |k: &TokenKind| {
+        matches!(
+            k,
+            TokenKind::Eq
+                | TokenKind::Arrow
+                | TokenKind::Dot
+                | TokenKind::ColonColon
+                | TokenKind::Plus
+                | TokenKind::Minus
+                | TokenKind::Star
+                | TokenKind::Slash
+                | TokenKind::Percent
+                | TokenKind::EqEq
+                | TokenKind::BangEq
+                | TokenKind::Lt
+                | TokenKind::LtEq
+                | TokenKind::Gt
+                | TokenKind::GtEq
+                | TokenKind::Amp
+                | TokenKind::AmpAmp
+                | TokenKind::Pipe
+                | TokenKind::PipePipe
+                | TokenKind::Caret
+                | TokenKind::Shl
+                | TokenKind::Shr
+                | TokenKind::Else
+                | TokenKind::If
+                | TokenKind::Match
+                | TokenKind::Handle
+                | TokenKind::Return
+                | TokenKind::Comma
+                | TokenKind::With
+                | TokenKind::Requires
+                | TokenKind::Ensures
+        )
+    };
+    let is_continuation_next = |k: &TokenKind| {
+        matches!(
+            k,
+            TokenKind::Dot
+                | TokenKind::Else
+                | TokenKind::LParen
+                | TokenKind::LBracket
+                | TokenKind::Hole(None)
+                | TokenKind::Plus
+                | TokenKind::Minus
+                | TokenKind::Star
+                | TokenKind::Slash
+                | TokenKind::Percent
+                | TokenKind::EqEq
+                | TokenKind::BangEq
+                | TokenKind::Lt
+                | TokenKind::LtEq
+                | TokenKind::Gt
+                | TokenKind::GtEq
+                | TokenKind::Amp
+                | TokenKind::AmpAmp
+                | TokenKind::Pipe
+                | TokenKind::PipePipe
+                | TokenKind::Caret
+                | TokenKind::Shl
+                | TokenKind::Shr
+        )
+    };
+
+    let mut prev_tok: Option<&gobln_syntax::token::Token> = None;
+    for tok in &tokens {
+        if tok.kind == TokenKind::Eof {
+            break;
+        }
+
+        // Before accepting this token into the current chunk at depth 0, check if a new chunk starts.
+        if depth == 0
+            && let Some(cs) = chunk_start
+            && let Some(pt) = prev_tok
+        {
+            let gap_has_nl = body[pt.span.end..tok.span.start].contains('\n');
+            let prev_is_doc = matches!(
+                pt.kind,
+                TokenKind::DocComment(_) | TokenKind::ModuleDocComment(_)
+            );
+            if gap_has_nl
+                && !prev_is_doc
+                && !is_continuation_prev(&pt.kind)
+                && !is_continuation_next(&tok.kind)
+                && is_chunk_opener(&tok.kind)
+            {
+                let piece = body[cs..pt.span.end].trim();
+                if !piece.is_empty() {
+                    chunks.push(piece.to_string());
+                }
+                chunk_start = None;
+                chunk_first_non_doc = None;
+            }
+        }
+
+        if chunk_start.is_none() {
+            chunk_start = Some(tok.span.start);
+        }
+        if chunk_first_non_doc.is_none()
+            && !matches!(
+                tok.kind,
+                TokenKind::DocComment(_) | TokenKind::ModuleDocComment(_)
+            )
+        {
+            chunk_first_non_doc = Some(tok.kind.clone());
+        }
+
+        match tok.kind {
+            TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => depth += 1,
+            TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
+                depth = depth.saturating_sub(1);
+                if depth == 0
+                    && tok.kind == TokenKind::RBrace
+                    && chunk_first_non_doc.as_ref().is_some_and(is_item_opener)
+                    && let Some(cs) = chunk_start.take()
+                {
+                    let piece = body[cs..tok.span.end].trim();
+                    if !piece.is_empty() {
+                        chunks.push(piece.to_string());
+                    }
+                    chunk_first_non_doc = None;
+                }
+            }
+            TokenKind::Semi if depth == 0 => {
+                if let Some(cs) = chunk_start.take() {
+                    let piece = body[cs..tok.span.end].trim();
+                    if !piece.is_empty() {
+                        chunks.push(piece.to_string());
+                    }
+                    chunk_first_non_doc = None;
+                }
+            }
+            _ => {}
+        }
+
+        prev_tok = Some(tok);
+    }
+
+    if let (Some(cs), Some(pt)) = (chunk_start, prev_tok) {
+        let piece = body[cs..pt.span.end].trim();
+        if !piece.is_empty() {
+            chunks.push(piece.to_string());
+        }
+    }
+
+    Ok(chunks)
+}
+
 fn run_repl_tty(session: &mut ReplSession) -> ExitCode {
     let mut editor = match DefaultEditor::new() {
         Ok(ed) => ed,
@@ -749,24 +1122,63 @@ fn run_repl_tty(session: &mut ReplSession) -> ExitCode {
 
     println!("gob repl (MVP) — type `:help` for commands, `:quit` or Ctrl-D to exit");
     let mut buf = String::new();
+    let mut in_explicit_block = false;
 
     loop {
-        let prompt = if buf.is_empty() { "gob> " } else { "... " };
+        let prompt = if in_explicit_block || !buf.is_empty() {
+            "... "
+        } else {
+            "gob> "
+        };
         let line = match editor.readline(prompt) {
             Ok(l) => l,
             Err(ReadlineError::Interrupted) => {
-                if !buf.is_empty() {
+                if in_explicit_block || !buf.is_empty() {
                     buf.clear();
+                    in_explicit_block = false;
                     eprintln!("^C (multiline input cleared)");
                 }
                 continue;
             }
-            Err(ReadlineError::Eof) => break,
+            Err(ReadlineError::Eof) => {
+                if in_explicit_block {
+                    eprintln!("warning: unclosed `:{{` block discarded on EOF");
+                }
+                break;
+            }
             Err(e) => {
                 eprintln!("error: failed to read input: {e}");
                 return ExitCode::FAILURE;
             }
         };
+
+        if !in_explicit_block && buf.is_empty() && line.trim() == ":{" {
+            in_explicit_block = true;
+            continue;
+        }
+
+        if in_explicit_block {
+            if line.trim() == ":}" {
+                in_explicit_block = false;
+                let body = std::mem::take(&mut buf);
+                let _ = editor.add_history_entry(if body.is_empty() {
+                    ":{\n:}".to_string()
+                } else {
+                    format!(":{{\n{body}:}}")
+                });
+                match session.eval_explicit_block(&body) {
+                    Ok(EvalOutcome::Empty | EvalOutcome::Ok) => {
+                        let _ = io::stdout().flush();
+                    }
+                    Ok(EvalOutcome::Quit) => break,
+                    Err(err) => err.print(),
+                }
+                continue;
+            }
+            buf.push_str(&line);
+            buf.push('\n');
+            continue;
+        }
 
         buf.push_str(&line);
         buf.push('\n');
@@ -798,13 +1210,15 @@ fn run_repl_piped(session: &mut ReplSession) -> ExitCode {
     let mut reader = stdin.lock();
     let mut buf = String::new();
     let mut line = String::new();
+    let mut in_explicit_block = false;
 
     loop {
         line.clear();
         match reader.read_line(&mut line) {
             Ok(0) => {
-                // EOF: if there's pending buffered input, try evaluating it once, then exit 0.
-                if !buf.trim().is_empty()
+                if in_explicit_block {
+                    eprintln!("warning: unclosed `:{{` block discarded on EOF");
+                } else if !buf.trim().is_empty()
                     && let Err(err) = session.eval(&buf)
                 {
                     err.print();
@@ -816,6 +1230,28 @@ fn run_repl_piped(session: &mut ReplSession) -> ExitCode {
                 eprintln!("error: failed to read stdin: {e}");
                 return ExitCode::FAILURE;
             }
+        }
+
+        if !in_explicit_block && buf.is_empty() && line.trim() == ":{" {
+            in_explicit_block = true;
+            continue;
+        }
+
+        if in_explicit_block {
+            if line.trim() == ":}" {
+                in_explicit_block = false;
+                let body = std::mem::take(&mut buf);
+                match session.eval_explicit_block(&body) {
+                    Ok(EvalOutcome::Empty | EvalOutcome::Ok) => {
+                        let _ = io::stdout().flush();
+                    }
+                    Ok(EvalOutcome::Quit) => break,
+                    Err(err) => err.print(),
+                }
+                continue;
+            }
+            buf.push_str(&line);
+            continue;
         }
 
         buf.push_str(&line);
@@ -1111,5 +1547,55 @@ fn main() with(Io, Sys) {
         assert!(s.items.is_empty());
         assert!(s.bindings.is_empty());
         assert!(s.history.is_empty());
+    }
+
+    #[test]
+    fn explicit_block_splits_chains_docs_and_rolls_back_atomically() {
+        // Leading-`.` dot-call chain stays a single expression chunk.
+        let chain = "\
+[1, 2, 3]
+  // double elements
+  .map(|x| x * 2)
+  .sum()
+";
+        let chain_chunks = split_explicit_block(chain).unwrap();
+        assert_eq!(chain_chunks.len(), 1, "{chain_chunks:?}");
+        assert_eq!(classify_input(&chain_chunks[0]), InputKind::Expr);
+
+        // Multi-entry block preserves blank lines, comments, and `///` doc attachment.
+        let multi = "\
+// leading comment
+use std::math::gcd;
+
+/// Doubles a u64.
+fn dbl(n: u64) -> u64 { n * 2u64 }
+
+let a = gcd(12u64, 18u64);
+
+a
+  .dbl()
+";
+        let multi_chunks = split_explicit_block(multi).unwrap();
+        assert_eq!(multi_chunks.len(), 4, "{multi_chunks:?}");
+        assert_eq!(classify_input(&multi_chunks[0]), InputKind::Preamble);
+        assert_eq!(classify_input(&multi_chunks[1]), InputKind::Item);
+        assert!(multi_chunks[1].starts_with("/// Doubles a u64.\nfn dbl"));
+        assert_eq!(classify_input(&multi_chunks[2]), InputKind::Binding);
+        assert_eq!(classify_input(&multi_chunks[3]), InputKind::Expr);
+
+        // Rejects meta-commands inside `:{ ... :}`.
+        assert!(split_explicit_block("let x = 1;\n:reset\n").is_err());
+
+        // Atomic rollback: failing second line must not commit the first `let` or `fn`.
+        let mut session = ReplSession::new().expect("repl session");
+        let bad_block = "\
+fn ok_fn(x: i64) -> i64 { x + 1 }
+let first = 10;
+let bad: i64 = \"nope\";
+";
+        assert!(session.eval_explicit_block(bad_block).is_err());
+        assert!(session.items.is_empty());
+        assert!(session.bindings.is_empty());
+        assert!(session.history.is_empty());
     }
 }
