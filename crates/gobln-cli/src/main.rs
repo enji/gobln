@@ -94,10 +94,10 @@ enum Command {
         #[arg(long, value_delimiter = ',')]
         export: Vec<String>,
     },
-    /// Execute the current project (`gob.toml` + `src/main.gob`); passing `<file>` is deprecated in favor of `gob exec <file>`.
+    /// Execute a Gobln project directory (defaults to `.`); use `gob exec <file>` for single files.
     Run {
-        /// Optional input file (deprecated compatibility alias for `gob exec <file>`).
-        input: Option<PathBuf>,
+        /// Optional project directory (defaults to `.`).
+        dir: Option<PathBuf>,
         /// Execution target (`llvm`, `native`, `wasi`, or `web`; defaults to `gob.toml` or `llvm`). Compile-only; rejected for `.wasm`/`.cwasm`.
         #[arg(long, value_enum)]
         target: Option<Target>,
@@ -107,7 +107,7 @@ enum Command {
         /// Bypass the on-disk source-hash artifact cache. Compile-only; rejected for `.wasm`/`.cwasm`.
         #[arg(long)]
         no_cache: bool,
-        /// Allow unsafe deserialization of a locally built, trusted Wasmtime `.cwasm` precompiled module (deprecated with `gob run`; use `gob exec`).
+        /// Allow unsafe deserialization of a locally built, trusted Wasmtime `.cwasm` precompiled module.
         #[arg(long)]
         allow_precompiled: bool,
         /// Arguments forwarded to the executed Gobln program (`Sys.args()`).
@@ -242,6 +242,111 @@ fn resolve_start_dir(input: &Path) -> PathBuf {
         .filter(|p| !p.as_os_str().is_empty())
         .map(Path::to_path_buf)
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
+}
+
+fn parse_simple_toml_string(raw: &str, manifest: &Path, line_no: usize, key: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    let quote = trimmed.chars().next().filter(|&c| c == '"' || c == '\'').ok_or_else(|| {
+        anyhow::anyhow!(
+            "{}:{}: `{key}` must be a quoted string path",
+            manifest.display(),
+            line_no
+        )
+    })?;
+    let rest = &trimmed[quote.len_utf8()..];
+    let Some(end) = rest.find(quote) else {
+        bail!(
+            "{}:{}: unterminated string for `{key}`",
+            manifest.display(),
+            line_no
+        );
+    };
+    let trailing = rest[end + quote.len_utf8()..].trim();
+    if !trailing.is_empty() && !trailing.starts_with('#') {
+        bail!(
+            "{}:{}: unexpected trailing text after `{key}` string",
+            manifest.display(),
+            line_no
+        );
+    }
+    Ok(rest[..end].to_string())
+}
+
+fn parse_gobln_toml_entry(manifest: &Path, project_dir: &Path) -> Result<Option<PathBuf>> {
+    let content = fs::read_to_string(manifest)
+        .with_context(|| format!("failed to read `{}`", manifest.display()))?;
+    for (idx, line) in content.lines().enumerate() {
+        let line_no = idx + 1;
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('[') {
+            continue;
+        }
+        let Some((raw_key, raw_val)) = trimmed.split_once('=') else {
+            continue;
+        };
+        let key = raw_key.trim();
+        if !matches!(key, "entry" | "main") {
+            continue;
+        }
+        let val = parse_simple_toml_string(raw_val, manifest, line_no, key)?;
+        if val.trim().is_empty() {
+            bail!(
+                "{}:{}: `{key}` path must not be empty",
+                manifest.display(),
+                line_no
+            );
+        }
+        let entry_path = project_dir.join(val.trim());
+        if !entry_path.is_file() {
+            bail!(
+                "{}:{}: `{key}` entry point `{}` does not exist",
+                manifest.display(),
+                line_no,
+                entry_path.display()
+            );
+        }
+        return Ok(Some(entry_path));
+    }
+    Ok(None)
+}
+
+/// Resolves the project entry point for `gob run [dir]` in deterministic order:
+/// 1. `<dir>/gobln.toml` (`entry = "..."` or `main = "..."`)
+/// 2. `<dir>/src/main.gob`
+/// 3. `<dir>/main.gob`
+fn resolve_project_dir_entry(dir: &Path) -> Result<PathBuf> {
+    if dir.is_file() {
+        bail!(
+            "`{}` is a file, not a project directory; use `gob exec {}` to execute a single file",
+            dir.display(),
+            dir.display()
+        );
+    }
+    if !dir.is_dir() {
+        bail!("`{}` is not a directory", dir.display());
+    }
+
+    let manifest = dir.join("gobln.toml");
+    if manifest.is_file()
+        && let Some(entry) = parse_gobln_toml_entry(&manifest, dir)?
+    {
+        return Ok(entry);
+    }
+
+    let src_main = dir.join("src/main.gob");
+    if src_main.is_file() {
+        return Ok(src_main);
+    }
+
+    let root_main = dir.join("main.gob");
+    if root_main.is_file() {
+        return Ok(root_main);
+    }
+
+    bail!(
+        "no entry point found in '{}'\n  expected: gobln.toml, src/main.gob, or main.gob",
+        dir.display()
+    )
 }
 
 fn resolve_entry_input(input: Option<PathBuf>) -> Result<(PathBuf, bool)> {
@@ -705,21 +810,18 @@ fn main() -> ExitCode {
             }
         }
         Command::Run {
-            input,
+            dir,
             target,
             error_format,
             no_cache,
             allow_precompiled,
             args,
         } => {
-            if let Some(file) = input {
-                eprintln!(
-                    "warning: `gob run <file>` is deprecated for single-file execution; use `gob exec <file>` instead."
-                );
-                return execute_input(file, target, error_format, no_cache, allow_precompiled, &args);
-            }
-            if let Ok(cwd) = std::env::current_dir()
-                && let Ok(resolved) = resolve_config(target, &cwd)
+            let explicit_dir = dir.is_some();
+            let target_dir = dir.unwrap_or_else(|| PathBuf::from("."));
+
+            if target_dir.is_dir()
+                && let Ok(resolved) = resolve_config(target, &target_dir)
                 && matches!(
                     resolved.package.kind,
                     ProjectKind::WebFullstack | ProjectKind::WebFrontend
@@ -740,15 +842,24 @@ fn main() -> ExitCode {
                     }
                 };
             }
-            let (main_gob, _) = match resolve_entry_input(None) {
-                Ok(res) => res,
-                Err(e) => {
-                    eprintln!("error: {e}");
-                    return ExitCode::FAILURE;
+
+            let entry = match resolve_project_dir_entry(&target_dir) {
+                Ok(path) => path,
+                Err(err) => {
+                    // When invoked without an explicit directory, keep ancestor `gob.toml`
+                    // discovery working for nested subdirectories of a `gob new` project.
+                    if !explicit_dir
+                        && let Ok((ancestor_main, true)) = resolve_entry_input(None)
+                    {
+                        ancestor_main
+                    } else {
+                        eprintln!("error: {err}");
+                        return ExitCode::FAILURE;
+                    }
                 }
             };
             execute_input(
-                main_gob,
+                entry,
                 target,
                 error_format,
                 no_cache,
@@ -1008,5 +1119,107 @@ fn collect_gob_files(dir: &Path, out: &mut Vec<PathBuf>) {
         } else if p.extension().and_then(|e| e.to_str()) == Some("gob") {
             out.push(p);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static TMP_SEQ: AtomicUsize = AtomicUsize::new(0);
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let id = TMP_SEQ.fetch_add(1, Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!(
+            "gobln_cli_run_dir_{tag}_{}_{id}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("mkdir temp dir");
+        dir
+    }
+
+    #[test]
+    fn src_main_takes_precedence_over_root_main() {
+        let dir = temp_dir("precedence");
+        fs::create_dir_all(dir.join("src")).expect("mkdir src");
+        fs::write(dir.join("src/main.gob"), "fn main() {}\n").expect("write src/main.gob");
+        fs::write(dir.join("main.gob"), "fn main() {}\n").expect("write main.gob");
+
+        let resolved = resolve_project_dir_entry(&dir).expect("resolve src/main.gob");
+        assert_eq!(resolved, dir.join("src/main.gob"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn root_main_selected_when_src_main_absent() {
+        let dir = temp_dir("root_main");
+        fs::write(dir.join("main.gob"), "fn main() {}\n").expect("write main.gob");
+
+        let resolved = resolve_project_dir_entry(&dir).expect("resolve main.gob");
+        assert_eq!(resolved, dir.join("main.gob"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn gobln_toml_entry_overrides_defaults_and_rejects_bad_paths() {
+        let dir = temp_dir("gobln_toml");
+        fs::create_dir_all(dir.join("src")).expect("mkdir src");
+        fs::write(dir.join("src/main.gob"), "fn main() {}\n").expect("write src/main.gob");
+        fs::write(dir.join("main.gob"), "fn main() {}\n").expect("write main.gob");
+        fs::write(dir.join("custom.gob"), "fn main() {}\n").expect("write custom.gob");
+
+        fs::write(
+            dir.join("gobln.toml"),
+            "[package]\nname = \"demo\"\nentry = \"custom.gob\"\n",
+        )
+        .expect("write gobln.toml entry");
+        let resolved = resolve_project_dir_entry(&dir).expect("resolve entry from gobln.toml");
+        assert_eq!(resolved, dir.join("custom.gob"));
+
+        fs::write(dir.join("gobln.toml"), "main = \"custom.gob\"\n").expect("write main key");
+        let resolved_main = resolve_project_dir_entry(&dir).expect("resolve main from gobln.toml");
+        assert_eq!(resolved_main, dir.join("custom.gob"));
+
+        fs::write(dir.join("gobln.toml"), "entry = \"\"\n").expect("write empty entry");
+        let empty_err = resolve_project_dir_entry(&dir).expect_err("empty entry must fail");
+        assert!(empty_err.to_string().contains("must not be empty"), "{empty_err}");
+
+        fs::write(dir.join("gobln.toml"), "entry = \"missing.gob\"\n")
+            .expect("write missing entry");
+        let missing_err = resolve_project_dir_entry(&dir).expect_err("missing entry must fail");
+        assert!(missing_err.to_string().contains("does not exist"), "{missing_err}");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn empty_dir_returns_explicit_error_listing_candidates() {
+        let dir = temp_dir("empty");
+        fs::write(dir.join("other.gob"), "fn main() {}\n").expect("write unrelated gob");
+
+        let err = resolve_project_dir_entry(&dir)
+            .expect_err("empty project must fail")
+            .to_string();
+        assert!(err.contains("no entry point found"), "{err}");
+        assert!(err.contains("gobln.toml"), "{err}");
+        assert!(err.contains("src/main.gob"), "{err}");
+        assert!(err.contains("main.gob"), "{err}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn file_path_returns_error_suggesting_gob_exec() {
+        let dir = temp_dir("file_err");
+        let file = dir.join("single.gob");
+        fs::write(&file, "fn main() {}\n").expect("write single.gob");
+
+        let err = resolve_project_dir_entry(&file)
+            .expect_err("file path must be rejected")
+            .to_string();
+        assert!(err.contains("gob exec"), "{err}");
+        assert!(err.contains("not a project directory"), "{err}");
+        let _ = fs::remove_dir_all(&dir);
     }
 }
