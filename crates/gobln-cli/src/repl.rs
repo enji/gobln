@@ -1,0 +1,559 @@
+//! Minimal interactive REPL (`gob repl`) using a 3-layer virtual source buffer
+//! (`preamble` / `items` / `bindings`), append-and-recompile via the existing
+//! WASI pipeline (`runner::compile_cached` + `runner::run_wasi_wasm_with_args`),
+//! delimiter-balanced multiline input, and atomic rollback on error.
+//!
+//! Note: in this MVP, previously accepted `bindings` are re-evaluated inside
+//! `fn main()` on every subsequent turn.
+
+use std::fs;
+use std::io::{self, BufRead, IsTerminal, Write};
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use gobln_syntax::diagnostic::E0102_UNTERMINATED_STRING;
+use gobln_syntax::lexer::Lexer;
+use gobln_syntax::token::TokenKind;
+use gobln_syntax::{Diagnostic, LineIndex, parse_source};
+use gobln_typeck::check_program;
+use gobln_typeck::typed_ast::TypedStmt;
+
+use crate::config::Target;
+use crate::runner::{compile_cached, run_wasi_wasm_with_args};
+
+static REPL_TMP_SEQ: AtomicUsize = AtomicUsize::new(0);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MetaCommand {
+    Quit,
+    Reset,
+    Help,
+    History,
+    Type(String),
+    Unknown(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InputKind {
+    Empty,
+    Meta(MetaCommand),
+    Preamble,
+    Item,
+    Binding,
+    /// Bare expression (evaluated and printed once; not persisted to `bindings`).
+    Expr,
+    /// Statement with trailing `;` (evaluated once; not persisted to `bindings`).
+    Stmt,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EvalOutcome {
+    Empty,
+    Ok,
+    Quit,
+}
+
+#[derive(Debug)]
+pub enum ReplError {
+    Diagnostics(Vec<Diagnostic>),
+    Runtime(String),
+    Message(String),
+}
+
+impl ReplError {
+    pub fn print(&self) {
+        match self {
+            Self::Diagnostics(diags) => {
+                for d in diags {
+                    eprint!("{}", d.format_human());
+                }
+            }
+            Self::Runtime(msg) => eprintln!("runtime error: {msg}"),
+            Self::Message(msg) => eprintln!("error: {msg}"),
+        }
+    }
+}
+
+pub struct ReplSession {
+    preamble: Vec<String>,
+    items: Vec<String>,
+    bindings: Vec<String>,
+    history: Vec<String>,
+    temp_dir: PathBuf,
+    eval_counter: usize,
+}
+
+impl ReplSession {
+    pub fn new() -> io::Result<Self> {
+        let id = REPL_TMP_SEQ.fetch_add(1, Ordering::SeqCst);
+        let temp_dir =
+            std::env::temp_dir().join(format!("gobln_repl_{}_{id}", std::process::id()));
+        let _ = fs::remove_dir_all(&temp_dir);
+        fs::create_dir_all(&temp_dir)?;
+        Ok(Self {
+            preamble: Vec::new(),
+            items: Vec::new(),
+            bindings: Vec::new(),
+            history: Vec::new(),
+            temp_dir,
+            eval_counter: 0,
+        })
+    }
+
+    pub fn reset(&mut self) {
+        self.preamble.clear();
+        self.items.clear();
+        self.bindings.clear();
+        self.history.clear();
+    }
+
+    #[cfg(test)]
+    pub fn history(&self) -> &[String] {
+        &self.history
+    }
+
+    /// Synthesizes the complete 3-layer virtual `.gob` source buffer.
+    pub fn synthesize_source(
+        preamble: &[String],
+        items: &[String],
+        bindings: &[String],
+        current: Option<&str>,
+    ) -> String {
+        let mut src = String::new();
+        for p in preamble {
+            src.push_str(p);
+            if !p.ends_with('\n') {
+                src.push('\n');
+            }
+        }
+        if !preamble.is_empty() && !items.is_empty() {
+            src.push('\n');
+        }
+        for it in items {
+            src.push_str(it);
+            if !it.ends_with('\n') {
+                src.push('\n');
+            }
+            src.push('\n');
+        }
+        if !preamble.is_empty() && items.is_empty() {
+            src.push('\n');
+        }
+        src.push_str("fn main() with(Io, Sys) {\n");
+        for b in bindings {
+            for line in b.lines() {
+                src.push_str("  ");
+                src.push_str(line);
+                src.push('\n');
+            }
+        }
+        if let Some(cur) = current {
+            for line in cur.lines() {
+                src.push_str("  ");
+                src.push_str(line);
+                src.push('\n');
+            }
+        }
+        src.push_str("}\n");
+        src
+    }
+
+    fn compile_and_run(&mut self, source: &str) -> Result<(), ReplError> {
+        self.eval_counter += 1;
+        let path = self.temp_dir.join(format!("turn_{}.gob", self.eval_counter));
+        let file_name = path.display().to_string();
+        fs::write(&path, source)
+            .map_err(|e| ReplError::Message(format!("failed to write temp source: {e}")))?;
+
+        let wasm = compile_cached(&file_name, source, Target::Wasi, None)
+            .map_err(ReplError::Diagnostics)?;
+        let res = run_wasi_wasm_with_args(&wasm, &[file_name]);
+        let _ = fs::remove_file(&path);
+        match res {
+            Ok(0) => Ok(()),
+            Ok(code) => Err(ReplError::Runtime(format!("exited with status {code}"))),
+            Err(e) => Err(ReplError::Runtime(format!("{e:#}"))),
+        }
+    }
+
+    fn infer_expr_type(&self, expr_src: &str) -> Result<String, ReplError> {
+        let trimmed = expr_src.trim().trim_end_matches(';').trim();
+        if trimmed.is_empty() {
+            return Err(ReplError::Message("usage: :type <expr>".to_string()));
+        }
+        let current = format!("let __repl_val = {trimmed};");
+        let source =
+            Self::synthesize_source(&self.preamble, &self.items, &self.bindings, Some(&current));
+        let file_name = "<repl>";
+        let ast = parse_source(file_name, &source).map_err(ReplError::Diagnostics)?;
+        let typed = check_program(file_name, &source, &ast).map_err(ReplError::Diagnostics)?;
+        let main_fn = typed
+            .functions
+            .iter()
+            .find(|f| f.name == "main")
+            .ok_or_else(|| ReplError::Message("internal error: missing REPL main".to_string()))?;
+        for stmt in main_fn.body.stmts.iter().rev() {
+            if let TypedStmt::Let { value, .. } = stmt {
+                return Ok(value.ty.display(&typed.structs, &typed.enums));
+            }
+        }
+        Err(ReplError::Message(
+            "could not determine expression type".to_string(),
+        ))
+    }
+
+    /// Evaluates one complete input block atomically.
+    /// On any compile or runtime error, `preamble`, `items`, `bindings`, and `history` remain unchanged.
+    pub fn eval(&mut self, input: &str) -> Result<EvalOutcome, ReplError> {
+        let trimmed = input.trim();
+        match classify_input(trimmed) {
+            InputKind::Empty => Ok(EvalOutcome::Empty),
+            InputKind::Meta(cmd) => self.handle_meta(cmd),
+            InputKind::Preamble => {
+                let entry = ensure_trailing_semi(trimmed);
+                let mut cand = self.preamble.clone();
+                cand.push(entry.clone());
+                let src = Self::synthesize_source(&cand, &self.items, &self.bindings, None);
+                self.compile_and_run(&src)?;
+                self.preamble.push(entry);
+                self.history.push(trimmed.to_string());
+                Ok(EvalOutcome::Ok)
+            }
+            InputKind::Item => {
+                let mut cand = self.items.clone();
+                cand.push(trimmed.to_string());
+                let src = Self::synthesize_source(&self.preamble, &cand, &self.bindings, None);
+                self.compile_and_run(&src)?;
+                self.items.push(trimmed.to_string());
+                self.history.push(trimmed.to_string());
+                Ok(EvalOutcome::Ok)
+            }
+            InputKind::Binding => {
+                let entry = ensure_trailing_semi(trimmed);
+                let mut cand = self.bindings.clone();
+                cand.push(entry.clone());
+                let src = Self::synthesize_source(&self.preamble, &self.items, &cand, None);
+                self.compile_and_run(&src)?;
+                self.bindings.push(entry);
+                self.history.push(trimmed.to_string());
+                Ok(EvalOutcome::Ok)
+            }
+            InputKind::Stmt => {
+                let entry = ensure_trailing_semi(trimmed);
+                let src = Self::synthesize_source(
+                    &self.preamble,
+                    &self.items,
+                    &self.bindings,
+                    Some(&entry),
+                );
+                self.compile_and_run(&src)?;
+                self.history.push(trimmed.to_string());
+                Ok(EvalOutcome::Ok)
+            }
+            InputKind::Expr => {
+                let current = format!("let __repl_val = {trimmed};\nprintln(to_string(__repl_val));");
+                let src = Self::synthesize_source(
+                    &self.preamble,
+                    &self.items,
+                    &self.bindings,
+                    Some(&current),
+                );
+                self.compile_and_run(&src)?;
+                self.history.push(trimmed.to_string());
+                Ok(EvalOutcome::Ok)
+            }
+        }
+    }
+
+    fn handle_meta(&mut self, cmd: MetaCommand) -> Result<EvalOutcome, ReplError> {
+        match cmd {
+            MetaCommand::Quit => Ok(EvalOutcome::Quit),
+            MetaCommand::Reset => {
+                self.reset();
+                Ok(EvalOutcome::Ok)
+            }
+            MetaCommand::Help => {
+                println!(
+                    "\
+gob repl commands:
+  :help, :h         Show this help message
+  :history          List accepted entries with line numbers
+  :reset            Clear all imports, declarations, bindings, and history
+  :type <expr>      Show the inferred type of <expr>
+  :quit, :q         Exit the REPL (also Ctrl-D)
+
+Note: In this MVP, previously accepted `let` bindings are re-evaluated on each turn."
+                );
+                Ok(EvalOutcome::Ok)
+            }
+            MetaCommand::History => {
+                for (idx, entry) in self.history.iter().enumerate() {
+                    println!("{}: {}", idx + 1, entry.replace('\n', "\n   "));
+                }
+                Ok(EvalOutcome::Ok)
+            }
+            MetaCommand::Type(expr) => {
+                let ty = self.infer_expr_type(&expr)?;
+                println!("{ty}");
+                Ok(EvalOutcome::Ok)
+            }
+            MetaCommand::Unknown(raw) => Err(ReplError::Message(format!(
+                "unknown REPL command `{raw}` (try `:help`)"
+            ))),
+        }
+    }
+}
+
+impl Drop for ReplSession {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.temp_dir);
+    }
+}
+
+fn ensure_trailing_semi(s: &str) -> String {
+    let trimmed = s.trim_end();
+    if trimmed.ends_with(';') {
+        trimmed.to_string()
+    } else {
+        format!("{trimmed};")
+    }
+}
+
+pub fn classify_input(input: &str) -> InputKind {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return InputKind::Empty;
+    }
+    if trimmed.starts_with(':') {
+        let (cmd, rest) = match trimmed.split_once(char::is_whitespace) {
+            Some((c, r)) => (c, r.trim()),
+            None => (trimmed, ""),
+        };
+        let meta = match cmd {
+            ":quit" | ":q" => MetaCommand::Quit,
+            ":reset" => MetaCommand::Reset,
+            ":help" | ":h" => MetaCommand::Help,
+            ":history" => MetaCommand::History,
+            ":type" => MetaCommand::Type(rest.to_string()),
+            other => MetaCommand::Unknown(other.to_string()),
+        };
+        return InputKind::Meta(meta);
+    }
+
+    let line_index = LineIndex::new(trimmed);
+    let (tokens, _) = Lexer::new("<repl>", trimmed, &line_index).tokenize();
+    let first_non_doc = tokens.iter().find(|t| {
+        !matches!(
+            t.kind,
+            TokenKind::DocComment(_) | TokenKind::ModuleDocComment(_)
+        )
+    });
+    let Some(first) = first_non_doc else {
+        return InputKind::Empty;
+    };
+
+    match &first.kind {
+        TokenKind::Eof => InputKind::Empty,
+        TokenKind::Use => InputKind::Preamble,
+        TokenKind::Fn
+        | TokenKind::Type
+        | TokenKind::Enum
+        | TokenKind::Effect
+        | TokenKind::Const
+        | TokenKind::Mod
+        | TokenKind::Impl
+        | TokenKind::Extern
+        | TokenKind::Test => InputKind::Item,
+        TokenKind::LowerIdent(s) if s == "struct" => InputKind::Item,
+        TokenKind::Let => InputKind::Binding,
+        _ => {
+            if trimmed.ends_with(';') {
+                InputKind::Stmt
+            } else {
+                InputKind::Expr
+            }
+        }
+    }
+}
+
+/// Returns the net open delimiter balance (`()`, `[]`, `{}`) for `src`, ignoring
+/// delimiters inside strings and comments via the existing Gobln lexer.
+/// Also returns `> 0` if a multiline string (`"""` / `r"""`) is still unterminated.
+pub fn delimiter_balance(src: &str) -> i64 {
+    let line_index = LineIndex::new(src);
+    let (tokens, diags) = Lexer::new("<repl>", src, &line_index).tokenize();
+    if diags.iter().any(|d| {
+        d.error_code == E0102_UNTERMINATED_STRING
+            && (d.message.contains("multi-line") || d.message.contains("\"\"\""))
+    }) {
+        return 1;
+    }
+    let mut balance = 0i64;
+    for tok in &tokens {
+        match tok.kind {
+            TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => balance += 1,
+            TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => balance -= 1,
+            _ => {}
+        }
+    }
+    balance.max(0)
+}
+
+pub fn run_repl_command() -> ExitCode {
+    let mut session = match ReplSession::new() {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("error: failed to initialize REPL session: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let is_tty = io::stdin().is_terminal();
+    let stdin = io::stdin();
+    let mut reader = stdin.lock();
+    let mut buf = String::new();
+    let mut line = String::new();
+
+    if is_tty {
+        println!("gob repl (MVP) — type `:help` for commands, `:quit` or Ctrl-D to exit");
+    }
+
+    loop {
+        if is_tty {
+            let prompt = if buf.is_empty() { "gob> " } else { "... " };
+            print!("{prompt}");
+            let _ = io::stdout().flush();
+        }
+
+        line.clear();
+        match reader.read_line(&mut line) {
+            Ok(0) => {
+                // EOF (Ctrl-D): if there's pending buffered input, try evaluating it once, then exit 0.
+                if !buf.trim().is_empty()
+                    && let Err(err) = session.eval(&buf)
+                {
+                    err.print();
+                }
+                break;
+            }
+            Ok(_) => {}
+            Err(e) => {
+                eprintln!("error: failed to read stdin: {e}");
+                return ExitCode::FAILURE;
+            }
+        }
+
+        buf.push_str(&line);
+        if delimiter_balance(&buf) > 0 {
+            continue;
+        }
+
+        let input = std::mem::take(&mut buf);
+        match session.eval(&input) {
+            Ok(EvalOutcome::Quit) => break,
+            Ok(EvalOutcome::Empty | EvalOutcome::Ok) => {
+                let _ = io::stdout().flush();
+            }
+            Err(err) => {
+                err.print();
+            }
+        }
+    }
+
+    ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classifies_meta_preamble_items_bindings_stmts_and_exprs() {
+        assert_eq!(classify_input(""), InputKind::Empty);
+        assert_eq!(classify_input("   // comment only"), InputKind::Empty);
+        assert_eq!(classify_input(":quit"), InputKind::Meta(MetaCommand::Quit));
+        assert_eq!(classify_input(":q"), InputKind::Meta(MetaCommand::Quit));
+        assert_eq!(classify_input(":reset"), InputKind::Meta(MetaCommand::Reset));
+        assert_eq!(classify_input(":help"), InputKind::Meta(MetaCommand::Help));
+        assert_eq!(classify_input(":h"), InputKind::Meta(MetaCommand::Help));
+        assert_eq!(classify_input(":history"), InputKind::Meta(MetaCommand::History));
+        assert_eq!(
+            classify_input(":type 1 + 2"),
+            InputKind::Meta(MetaCommand::Type("1 + 2".to_string()))
+        );
+        assert_eq!(
+            classify_input(":bogus"),
+            InputKind::Meta(MetaCommand::Unknown(":bogus".to_string()))
+        );
+
+        assert_eq!(classify_input("use std::math::gcd;"), InputKind::Preamble);
+        assert_eq!(classify_input("fn add(a: i64, b: i64) -> i64 { a + b }"), InputKind::Item);
+        assert_eq!(classify_input("/// Doc\nfn id(x: i64) -> i64 { x }"), InputKind::Item);
+        assert_eq!(classify_input("type Point = (x: i64, y: i64);"), InputKind::Item);
+        assert_eq!(classify_input("enum Color { Red, Blue }"), InputKind::Item);
+        assert_eq!(classify_input("struct Foo { x: i64 }"), InputKind::Item);
+        assert_eq!(classify_input("let x = 10;"), InputKind::Binding);
+        assert_eq!(classify_input("let y = 20"), InputKind::Binding);
+        assert_eq!(classify_input("x + 5"), InputKind::Expr);
+        assert_eq!(classify_input("println(\"hi\");"), InputKind::Stmt);
+    }
+
+    #[test]
+    fn tracks_delimiter_balance_ignoring_strings_and_comments() {
+        assert_eq!(delimiter_balance("let x = 1;"), 0);
+        assert_eq!(delimiter_balance("fn add(a: i64) -> i64 {"), 1);
+        assert_eq!(delimiter_balance("fn add(a: i64) -> i64 {\n  a\n}"), 0);
+        assert_eq!(delimiter_balance("let s = \"([{\"; // ((( {{{"), 0);
+        assert_eq!(delimiter_balance("match x {\n  1 -> \"(\","), 1);
+        assert_eq!(delimiter_balance("match x {\n  1 -> \"(\",\n}"), 0);
+        assert_eq!(delimiter_balance("let m = \"\"\"\nhello"), 1);
+        assert_eq!(delimiter_balance("let m = \"\"\"\nhello\n\"\"\";"), 0);
+        assert_eq!(delimiter_balance("}"), 0);
+    }
+
+    #[test]
+    fn synthesizes_three_layers_in_order() {
+        let src = ReplSession::synthesize_source(
+            &["use std::math::gcd;".to_string()],
+            &["fn dbl(x: i64) -> i64 { x * 2 }".to_string()],
+            &["let a = 21;".to_string()],
+            Some("let __repl_val = dbl(a);\nprintln(to_string(__repl_val));"),
+        );
+        let expected = "\
+use std::math::gcd;
+
+fn dbl(x: i64) -> i64 { x * 2 }
+
+fn main() with(Io, Sys) {
+  let a = 21;
+  let __repl_val = dbl(a);
+  println(to_string(__repl_val));
+}
+";
+        assert_eq!(src, expected);
+    }
+
+    #[test]
+    fn rolls_back_atomically_on_compile_or_runtime_error() {
+        let mut session = ReplSession::new().expect("repl session");
+        assert_eq!(session.eval("let x = 10;").unwrap(), EvalOutcome::Ok);
+        assert!(session.eval("let y: i64 = \"bad\";").is_err());
+        assert!(session.eval("fn broken( { }").is_err());
+        assert!(session.eval("use no::such::mod;").is_err());
+        assert!(session.eval("assert(false)").is_err());
+        assert!(session.eval(":unknown").is_err());
+
+        assert_eq!(session.preamble.len(), 0);
+        assert_eq!(session.items.len(), 0);
+        assert_eq!(session.bindings, vec!["let x = 10;".to_string()]);
+        assert_eq!(session.history(), &["let x = 10;".to_string()]);
+
+        // Prior binding still evaluates cleanly after errors.
+        assert_eq!(session.eval("x + 5").unwrap(), EvalOutcome::Ok);
+        assert_eq!(
+            session.infer_expr_type("x + 5").unwrap(),
+            "i64"
+        );
+    }
+}

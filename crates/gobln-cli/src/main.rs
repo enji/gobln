@@ -4,6 +4,7 @@ mod doc;
 mod fmt;
 mod native;
 mod query;
+mod repl;
 mod runner;
 mod scaffold;
 mod web_fullstack;
@@ -28,6 +29,7 @@ use native::{
     run_native_binary_with_args, run_native_tests,
 };
 use query::{QueryArgs, run_query_command};
+use repl::run_repl_command;
 use runner::{
     ArtifactKind, compile_cached, detect_artifact_kind, run_wasi_artifact_with_args,
     run_wasi_tests, run_wasi_wasm_with_args,
@@ -234,6 +236,8 @@ enum Command {
         /// Optional `.gob` files or directories to format.
         paths: Vec<PathBuf>,
     },
+    /// Start an interactive Gobln REPL session (3-layer buffer with atomic rollback).
+    Repl,
 }
 
 fn print_diagnostics(diags: &[Diagnostic], format: ErrorFormat) {
@@ -1123,6 +1127,7 @@ fn main() -> ExitCode {
             stdin,
             paths,
         }),
+        Command::Repl => run_repl_command(),
     }
 }
 
