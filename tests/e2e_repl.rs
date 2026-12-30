@@ -210,3 +210,56 @@ x + 1
         "expected bad flag error on stderr:\n{stderr}"
     );
 }
+
+#[test]
+fn repl_partial_reset_layers_warnings_and_errors() {
+    let out = run_repl(
+        "\
+:help
+use std::math::gcd;
+fn dbl(n: u64) -> u64 { n * 2u64 }
+let base = 6u64;
+:reset foo
+dbl(gcd(base, 9u64))
+:reset bindings
+dbl(gcd(12u64, 18u64))
+let keep = 1u64;
+:reset items
+gcd(12u64, 18u64) + keep
+:reset imports
+gcd(12u64, 18u64)
+:reset all
+:history
+:quit
+",
+    );
+    assert_eq!(out.status.code(), Some(0));
+    let stdout = String::from_utf8(out.stdout).expect("utf-8 stdout");
+    let stderr = String::from_utf8(out.stderr).expect("utf-8 stderr");
+
+    assert!(
+        stdout.contains(":reset [all|imports|items|bindings]"),
+        "help missing partial reset usage:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("\n6\n12\n7\n"),
+        "expected dbl(gcd(6,9))=6, dbl(gcd(12,18))=12, gcd(12,18)+keep=7:\nstdout={stdout:?}\nstderr={stderr:?}"
+    );
+    assert!(
+        stderr.contains("usage: :reset [all|imports|items|bindings]"),
+        "expected :reset foo usage error:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("warning: cleared items; existing bindings may fail to compile"),
+        "expected items dependency warning:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("warning: cleared imports; existing items/bindings may fail to compile"),
+        "expected imports dependency warning:\n{stderr}"
+    );
+    // After `:reset imports`, `gcd` is undefined.
+    assert!(
+        stderr.contains("undefined") && stderr.contains("`gcd`"),
+        "expected undefined gcd after :reset imports:\n{stderr}"
+    );
+}

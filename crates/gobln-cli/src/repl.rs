@@ -28,10 +28,18 @@ use crate::runner::{compile_cached, run_wasi_wasm_with_args};
 
 static REPL_TMP_SEQ: AtomicUsize = AtomicUsize::new(0);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResetTarget {
+    All,
+    Imports,
+    Items,
+    Bindings,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MetaCommand {
     Quit,
-    Reset,
+    Reset(String),
     Help,
     History,
     Type(String),
@@ -118,6 +126,37 @@ impl ReplSession {
         self.items.clear();
         self.bindings.clear();
         self.history.clear();
+    }
+
+    /// Clears all or one buffer layer, returning an optional dependency warning for stderr.
+    /// Partial resets leave `:history` untouched as a session log; `All` clears everything.
+    pub fn reset_target(&mut self, target: ResetTarget) -> Option<&'static str> {
+        match target {
+            ResetTarget::All => {
+                self.reset();
+                None
+            }
+            ResetTarget::Bindings => {
+                self.bindings.clear();
+                None
+            }
+            ResetTarget::Items => {
+                self.items.clear();
+                if !self.bindings.is_empty() {
+                    Some("warning: cleared items; existing bindings may fail to compile")
+                } else {
+                    None
+                }
+            }
+            ResetTarget::Imports => {
+                self.preamble.clear();
+                if !self.items.is_empty() || !self.bindings.is_empty() {
+                    Some("warning: cleared imports; existing items/bindings may fail to compile")
+                } else {
+                    None
+                }
+            }
+        }
     }
 
     #[cfg(test)]
@@ -335,8 +374,11 @@ impl ReplSession {
     fn handle_meta(&mut self, cmd: MetaCommand) -> Result<EvalOutcome, ReplError> {
         match cmd {
             MetaCommand::Quit => Ok(EvalOutcome::Quit),
-            MetaCommand::Reset => {
-                self.reset();
+            MetaCommand::Reset(raw) => {
+                let target = parse_reset_target(&raw)?;
+                if let Some(warn) = self.reset_target(target) {
+                    eprintln!("{warn}");
+                }
                 Ok(EvalOutcome::Ok)
             }
             MetaCommand::Help => {
@@ -345,7 +387,8 @@ impl ReplSession {
 gob repl commands:
   :help, :h         Show this help message
   :history          List accepted entries with line numbers
-  :reset            Clear all imports, declarations, bindings, and history
+  :reset [all|imports|items|bindings]
+                    Clear all or one buffer layer (default: all)
   :type <expr>      Show the inferred type of <expr>
   :query <args...>  Run gob query in-process (alias :?)
   :quit, :q         Exit the REPL (also Ctrl-D)
@@ -575,6 +618,20 @@ fn parse_query_args(raw: &str) -> Result<Option<QueryArgs>, ReplError> {
     }))
 }
 
+fn parse_reset_target(raw: &str) -> Result<ResetTarget, ReplError> {
+    let mut parts = raw.split_ascii_whitespace();
+    match (parts.next(), parts.next()) {
+        (None, _) => Ok(ResetTarget::All),
+        (Some("all"), None) => Ok(ResetTarget::All),
+        (Some("imports"), None) => Ok(ResetTarget::Imports),
+        (Some("items"), None) => Ok(ResetTarget::Items),
+        (Some("bindings"), None) => Ok(ResetTarget::Bindings),
+        _ => Err(ReplError::Message(
+            "usage: :reset [all|imports|items|bindings]".to_string(),
+        )),
+    }
+}
+
 fn ensure_trailing_semi(s: &str) -> String {
     let trimmed = s.trim_end();
     if trimmed.ends_with(';') {
@@ -596,7 +653,7 @@ pub fn classify_input(input: &str) -> InputKind {
         };
         let meta = match cmd {
             ":quit" | ":q" => MetaCommand::Quit,
-            ":reset" => MetaCommand::Reset,
+            ":reset" => MetaCommand::Reset(rest.to_string()),
             ":help" | ":h" => MetaCommand::Help,
             ":history" => MetaCommand::History,
             ":type" => MetaCommand::Type(rest.to_string()),
@@ -791,7 +848,14 @@ mod tests {
         assert_eq!(classify_input("   // comment only"), InputKind::Empty);
         assert_eq!(classify_input(":quit"), InputKind::Meta(MetaCommand::Quit));
         assert_eq!(classify_input(":q"), InputKind::Meta(MetaCommand::Quit));
-        assert_eq!(classify_input(":reset"), InputKind::Meta(MetaCommand::Reset));
+        assert_eq!(
+            classify_input(":reset"),
+            InputKind::Meta(MetaCommand::Reset(String::new()))
+        );
+        assert_eq!(
+            classify_input(":reset bindings"),
+            InputKind::Meta(MetaCommand::Reset("bindings".to_string()))
+        );
         assert_eq!(classify_input(":help"), InputKind::Meta(MetaCommand::Help));
         assert_eq!(classify_input(":h"), InputKind::Meta(MetaCommand::Help));
         assert_eq!(classify_input(":history"), InputKind::Meta(MetaCommand::History));
@@ -985,5 +1049,67 @@ fn main() with(Io, Sys) {
         assert!(parse_query_args("--help").unwrap().is_none());
         assert!(parse_query_args("--unknown").is_err());
         assert!(parse_query_args("--limit abc").is_err());
+    }
+
+    #[test]
+    fn partial_reset_targets_isolation_and_warnings() {
+        assert_eq!(parse_reset_target("").unwrap(), ResetTarget::All);
+        assert_eq!(parse_reset_target("  all  ").unwrap(), ResetTarget::All);
+        assert_eq!(parse_reset_target("imports").unwrap(), ResetTarget::Imports);
+        assert_eq!(parse_reset_target("items").unwrap(), ResetTarget::Items);
+        assert_eq!(parse_reset_target("bindings").unwrap(), ResetTarget::Bindings);
+        assert!(parse_reset_target("foo").is_err());
+        assert!(parse_reset_target("imports items").is_err());
+
+        let mut s = ReplSession::new().expect("repl session");
+        s.preamble.push("use std::math::gcd;".to_string());
+        s.items.push("fn dbl(x: i64) -> i64 { x * 2 }".to_string());
+        s.bindings.push("let a = 1;".to_string());
+        s.history.push("let a = 1;".to_string());
+
+        // Invalid `:reset` leaves state untouched.
+        assert!(s.eval(":reset foo").is_err());
+        assert!(s.eval(":reset imports items").is_err());
+        assert_eq!(s.preamble.len(), 1);
+        assert_eq!(s.items.len(), 1);
+        assert_eq!(s.bindings.len(), 1);
+
+        // `:reset imports` warns when items/bindings exist and preserves them + history.
+        assert_eq!(
+            s.reset_target(ResetTarget::Imports),
+            Some("warning: cleared imports; existing items/bindings may fail to compile")
+        );
+        assert!(s.preamble.is_empty());
+        assert_eq!(s.items.len(), 1);
+        assert_eq!(s.bindings.len(), 1);
+        assert_eq!(s.history.len(), 1);
+
+        // `:reset items` warns when bindings exist and preserves bindings + history.
+        assert_eq!(
+            s.reset_target(ResetTarget::Items),
+            Some("warning: cleared items; existing bindings may fail to compile")
+        );
+        assert!(s.items.is_empty());
+        assert_eq!(s.bindings.len(), 1);
+        assert_eq!(s.history.len(), 1);
+
+        // `:reset bindings` never warns and preserves history.
+        assert_eq!(s.reset_target(ResetTarget::Bindings), None);
+        assert!(s.bindings.is_empty());
+        assert_eq!(s.history.len(), 1);
+
+        // Empty lower layers -> no warnings.
+        assert_eq!(s.reset_target(ResetTarget::Items), None);
+        assert_eq!(s.reset_target(ResetTarget::Imports), None);
+
+        // `:reset all` clears all 3 layers and history.
+        s.preamble.push("use std::math::gcd;".to_string());
+        s.items.push("fn f() -> i64 { 1 }".to_string());
+        s.bindings.push("let b = 2;".to_string());
+        assert_eq!(s.reset_target(ResetTarget::All), None);
+        assert!(s.preamble.is_empty());
+        assert!(s.items.is_empty());
+        assert!(s.bindings.is_empty());
+        assert!(s.history.is_empty());
     }
 }
