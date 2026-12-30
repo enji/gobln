@@ -20,6 +20,10 @@ pub use proto::{
 };
 pub use render::{FixedMetricsMeasurer, OffscreenBuffer, Renderer, SoftwareRenderer, TextMeasurer};
 #[cfg(all(target_os = "linux", feature = "wayland"))]
+pub use render::{
+    CairoRenderer, PangoTextMeasurer, color_to_premultiplied_argb_u32, premultiply_argb,
+};
+#[cfg(all(target_os = "linux", feature = "wayland"))]
 pub use wayland::{LayerSurfaceAdapter, SeatState, ShmPoolDesc, WaylandBackend, XdgSurfaceAdapter};
 
 /// Common interface implemented by all `hob` runtime backends.
