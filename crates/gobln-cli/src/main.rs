@@ -1,6 +1,7 @@
 mod client_entry;
 mod config;
 mod doc;
+mod fmt;
 mod native;
 mod query;
 mod runner;
@@ -15,6 +16,7 @@ use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
 use config::{ProjectKind, Target, find_gob_toml, resolve_config};
 use doc::{DocArgs, DocFormat, run_doc_command};
+use fmt::{FmtArgs, run_fmt_command};
 use gobln_ir::{lower_program, lower_program_for_reactor};
 use gobln_llvm::{EmitMode, OptLevel};
 use gobln_syntax::stdlib::{stdlib_dir_override, stdlib_module_path_for_file};
@@ -220,6 +222,17 @@ enum Command {
         /// Disable `gob.toml` project auto-detection and query stdlib only.
         #[arg(long)]
         stdlib_only: bool,
+    },
+    /// Format `.gob` source files in place (lossless gap-preserving token formatter).
+    Fmt {
+        /// Check formatting without modifying files (exit 1 if changes are needed).
+        #[arg(long)]
+        check: bool,
+        /// Read source from stdin and write formatted output to stdout (or check only with `--check`).
+        #[arg(long)]
+        stdin: bool,
+        /// Optional `.gob` files or directories to format.
+        paths: Vec<PathBuf>,
     },
 }
 
@@ -1100,6 +1113,15 @@ fn main() -> ExitCode {
             list,
             stdlib_dir,
             stdlib_only,
+        }),
+        Command::Fmt {
+            check,
+            stdin,
+            paths,
+        } => run_fmt_command(FmtArgs {
+            check,
+            stdin,
+            paths,
         }),
     }
 }
