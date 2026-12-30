@@ -176,3 +176,37 @@ Foo(x: 1)
     let stdout = String::from_utf8(out.stdout).expect("utf-8 stdout");
     assert_eq!(stdout, "hi\n<val: Foo>\n<val: fn(i64) -> i64>\n");
 }
+
+#[test]
+fn repl_query_and_alias_are_read_only_and_survive_errors() {
+    let out = run_repl(
+        "\
+:help
+let x = 41;
+:query Option
+:? --search \"gcd\" --limit 2
+:? --bogus-flag
+x + 1
+:history
+:quit
+",
+    );
+    assert_eq!(out.status.code(), Some(0));
+    let stdout = String::from_utf8(out.stdout).expect("utf-8 stdout");
+    let stderr = String::from_utf8(out.stderr).expect("utf-8 stderr");
+
+    assert!(
+        stdout.contains(":query <args...>") && stdout.contains(":?"),
+        "help missing :query / :?:\n{stdout}"
+    );
+    assert!(stdout.contains("Option"), "expected Option query output:\n{stdout}");
+    assert!(stdout.contains("gcd"), "expected gcd search output:\n{stdout}");
+    assert!(
+        stdout.contains("42\n1: let x = 41;\n2: x + 1\n"),
+        "expected :query/:? excluded from :history and binding intact:\nstdout={stdout:?}\nstderr={stderr:?}"
+    );
+    assert!(
+        stderr.contains("unknown `:query` flag `--bogus-flag`"),
+        "expected bad flag error on stderr:\n{stderr}"
+    );
+}

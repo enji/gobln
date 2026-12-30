@@ -23,6 +23,7 @@ use rustyline::DefaultEditor;
 use rustyline::error::ReadlineError;
 
 use crate::config::Target;
+use crate::query::{QueryArgs, run_query_command};
 use crate::runner::{compile_cached, run_wasi_wasm_with_args};
 
 static REPL_TMP_SEQ: AtomicUsize = AtomicUsize::new(0);
@@ -34,6 +35,7 @@ pub enum MetaCommand {
     Help,
     History,
     Type(String),
+    Query(String),
     Unknown(String),
 }
 
@@ -345,6 +347,7 @@ gob repl commands:
   :history          List accepted entries with line numbers
   :reset            Clear all imports, declarations, bindings, and history
   :type <expr>      Show the inferred type of <expr>
+  :query <args...>  Run gob query in-process (alias :?)
   :quit, :q         Exit the REPL (also Ctrl-D)
 
 Note: In this MVP, previously accepted `let` bindings are re-evaluated on each turn."
@@ -362,6 +365,21 @@ Note: In this MVP, previously accepted `let` bindings are re-evaluated on each t
                 println!("{ty}");
                 Ok(EvalOutcome::Ok)
             }
+            MetaCommand::Query(raw) => {
+                match parse_query_args(&raw)? {
+                    Some(qargs) => {
+                        // In-process read-only call: never mutates session state or `:history`.
+                        let _ = run_query_command(qargs);
+                    }
+                    None => {
+                        println!(
+                            "usage: :query [OPTIONS] [SYMBOLS...]  (alias `:?`)\n  \
+                             --full, --json, --search <TERMS>, --limit <N>, --list, --stdlib-dir <DIR>, --stdlib-only"
+                        );
+                    }
+                }
+                Ok(EvalOutcome::Ok)
+            }
             MetaCommand::Unknown(raw) => Err(ReplError::Message(format!(
                 "unknown REPL command `{raw}` (try `:help`)"
             ))),
@@ -373,6 +391,188 @@ impl Drop for ReplSession {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.temp_dir);
     }
+}
+
+fn split_query_tokens(raw: &str) -> Result<Vec<String>, String> {
+    let mut tokens = Vec::new();
+    let mut chars = raw.chars().peekable();
+    while let Some(&ch) = chars.peek() {
+        if ch.is_whitespace() {
+            chars.next();
+            continue;
+        }
+        let mut tok = String::new();
+        while let Some(&c) = chars.peek() {
+            if c.is_whitespace() {
+                break;
+            }
+            match c {
+                '\'' => {
+                    chars.next();
+                    let mut closed = false;
+                    for qc in chars.by_ref() {
+                        if qc == '\'' {
+                            closed = true;
+                            break;
+                        }
+                        tok.push(qc);
+                    }
+                    if !closed {
+                        return Err("unterminated single-quoted argument in `:query`".to_string());
+                    }
+                }
+                '"' => {
+                    chars.next();
+                    let mut closed = false;
+                    while let Some(qc) = chars.next() {
+                        match qc {
+                            '"' => {
+                                closed = true;
+                                break;
+                            }
+                            '\\' => {
+                                if let Some(esc) = chars.next() {
+                                    tok.push(esc);
+                                } else {
+                                    return Err(
+                                        "unterminated escape sequence in `:query`".to_string()
+                                    );
+                                }
+                            }
+                            other => tok.push(other),
+                        }
+                    }
+                    if !closed {
+                        return Err("unterminated double-quoted argument in `:query`".to_string());
+                    }
+                }
+                _ => {
+                    chars.next();
+                    tok.push(c);
+                }
+            }
+        }
+        tokens.push(tok);
+    }
+    Ok(tokens)
+}
+
+/// Parses arguments for `:query` / `:?` without invoking `std::process::exit`.
+/// Returns `Ok(None)` when `-h` / `--help` is requested.
+fn parse_query_args(raw: &str) -> Result<Option<QueryArgs>, ReplError> {
+    let tokens = split_query_tokens(raw).map_err(ReplError::Message)?;
+    let mut symbols = Vec::new();
+    let mut full = false;
+    let mut json = false;
+    let mut search: Option<String> = None;
+    let mut limit: Option<usize> = None;
+    let mut list = false;
+    let mut stdlib_dir: Option<PathBuf> = None;
+    let mut stdlib_only = false;
+    let mut after_double_dash = false;
+
+    let mut i = 0usize;
+    while i < tokens.len() {
+        let tok = &tokens[i];
+        if !after_double_dash {
+            match tok.as_str() {
+                "--" => {
+                    after_double_dash = true;
+                    i += 1;
+                    continue;
+                }
+                "-h" | "--help" => return Ok(None),
+                "--full" => {
+                    full = true;
+                    i += 1;
+                    continue;
+                }
+                "--json" => {
+                    json = true;
+                    i += 1;
+                    continue;
+                }
+                "--list" => {
+                    list = true;
+                    i += 1;
+                    continue;
+                }
+                "--stdlib-only" => {
+                    stdlib_only = true;
+                    i += 1;
+                    continue;
+                }
+                "--search" => {
+                    i += 1;
+                    let val = tokens.get(i).ok_or_else(|| {
+                        ReplError::Message("`--search` requires a value".to_string())
+                    })?;
+                    search = Some(val.clone());
+                    i += 1;
+                    continue;
+                }
+                "--limit" => {
+                    i += 1;
+                    let val = tokens.get(i).ok_or_else(|| {
+                        ReplError::Message("`--limit` requires a positive integer".to_string())
+                    })?;
+                    let parsed = val.parse::<usize>().map_err(|_| {
+                        ReplError::Message(format!("invalid `--limit` value `{val}`"))
+                    })?;
+                    limit = Some(parsed);
+                    i += 1;
+                    continue;
+                }
+                "--stdlib-dir" => {
+                    i += 1;
+                    let val = tokens.get(i).ok_or_else(|| {
+                        ReplError::Message("`--stdlib-dir` requires a path".to_string())
+                    })?;
+                    stdlib_dir = Some(PathBuf::from(val));
+                    i += 1;
+                    continue;
+                }
+                s if s.starts_with("--search=") => {
+                    search = Some(s["--search=".len()..].to_string());
+                    i += 1;
+                    continue;
+                }
+                s if s.starts_with("--limit=") => {
+                    let val = &s["--limit=".len()..];
+                    let parsed = val.parse::<usize>().map_err(|_| {
+                        ReplError::Message(format!("invalid `--limit` value `{val}`"))
+                    })?;
+                    limit = Some(parsed);
+                    i += 1;
+                    continue;
+                }
+                s if s.starts_with("--stdlib-dir=") => {
+                    stdlib_dir = Some(PathBuf::from(&s["--stdlib-dir=".len()..]));
+                    i += 1;
+                    continue;
+                }
+                s if s.starts_with('-') && s.len() > 1 => {
+                    return Err(ReplError::Message(format!(
+                        "unknown `:query` flag `{s}` (try `:query --help`)"
+                    )));
+                }
+                _ => {}
+            }
+        }
+        symbols.push(tok.clone());
+        i += 1;
+    }
+
+    Ok(Some(QueryArgs {
+        symbols,
+        full,
+        json,
+        search,
+        limit,
+        list,
+        stdlib_dir,
+        stdlib_only,
+    }))
 }
 
 fn ensure_trailing_semi(s: &str) -> String {
@@ -400,6 +600,7 @@ pub fn classify_input(input: &str) -> InputKind {
             ":help" | ":h" => MetaCommand::Help,
             ":history" => MetaCommand::History,
             ":type" => MetaCommand::Type(rest.to_string()),
+            ":query" | ":?" => MetaCommand::Query(rest.to_string()),
             other => MetaCommand::Unknown(other.to_string()),
         };
         return InputKind::Meta(meta);
@@ -599,6 +800,22 @@ mod tests {
             InputKind::Meta(MetaCommand::Type("1 + 2".to_string()))
         );
         assert_eq!(
+            classify_input(":query Option Result"),
+            InputKind::Meta(MetaCommand::Query("Option Result".to_string()))
+        );
+        assert_eq!(
+            classify_input(":? --search \"map\""),
+            InputKind::Meta(MetaCommand::Query("--search \"map\"".to_string()))
+        );
+        assert_eq!(
+            classify_input(":query"),
+            InputKind::Meta(MetaCommand::Query(String::new()))
+        );
+        assert_eq!(
+            classify_input(":?"),
+            InputKind::Meta(MetaCommand::Query(String::new()))
+        );
+        assert_eq!(
             classify_input(":bogus"),
             InputKind::Meta(MetaCommand::Unknown(":bogus".to_string()))
         );
@@ -738,5 +955,35 @@ fn main() with(Io, Sys) {
         assert!(session.plan_expr("1 + \"bad\"").is_err());
         assert!(session.eval("1 + \"bad\"").is_err());
         assert_eq!(session.history(), &["type NoShow = (x: i64);".to_string()]);
+    }
+
+    #[test]
+    fn splits_and_parses_query_args() {
+        assert_eq!(
+            split_query_tokens("--search \"fold map\" --limit '3'").unwrap(),
+            vec!["--search", "fold map", "--limit", "3"]
+        );
+        assert_eq!(
+            split_query_tokens("\"a\\\"b\" c").unwrap(),
+            vec!["a\"b", "c"]
+        );
+        assert!(split_query_tokens("--search \"unterminated").is_err());
+        assert!(split_query_tokens("--search 'unterminated").is_err());
+
+        let q = parse_query_args("--full --json --stdlib-only Option Result")
+            .unwrap()
+            .expect("not help");
+        assert!(q.full && q.json && q.stdlib_only);
+        assert_eq!(q.symbols, vec!["Option", "Result"]);
+
+        let s = parse_query_args("--search=\"fold map\" --limit=2")
+            .unwrap()
+            .expect("not help");
+        assert_eq!(s.search.as_deref(), Some("fold map"));
+        assert_eq!(s.limit, Some(2));
+
+        assert!(parse_query_args("--help").unwrap().is_none());
+        assert!(parse_query_args("--unknown").is_err());
+        assert!(parse_query_args("--limit abc").is_err());
     }
 }
