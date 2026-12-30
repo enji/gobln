@@ -510,6 +510,40 @@ pub extern "C" fn gob_sqlite_query(
     outer
 }
 
+fn sqlite_tx_stmt(db: *const u8, stmt: &str, out_err: *mut *mut u8) -> i64 {
+    let Some(handle) = (unsafe { borrow_sqlite(db, out_err) }) else {
+        return -1;
+    };
+    match handle
+        .rt
+        .block_on(handle.client.execute(stmt.to_string(), Vec::new()))
+    {
+        Ok(_) => 0,
+        Err(e) => {
+            write_err(out_err, &e.to_string());
+            -1
+        }
+    }
+}
+
+/// Begins a SQLite transaction (`BEGIN`). Returns `0` on success, `-1` with `*out_err` on error.
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_sqlite_begin(db: *const u8, out_err: *mut *mut u8) -> i64 {
+    sqlite_tx_stmt(db, "BEGIN", out_err)
+}
+
+/// Commits the active SQLite transaction (`COMMIT`). Returns `0` on success, `-1` with `*out_err` on error.
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_sqlite_commit(db: *const u8, out_err: *mut *mut u8) -> i64 {
+    sqlite_tx_stmt(db, "COMMIT", out_err)
+}
+
+/// Rolls back the active SQLite transaction (`ROLLBACK`). Returns `0` on success, `-1` with `*out_err` on error.
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_sqlite_rollback(db: *const u8, out_err: *mut *mut u8) -> i64 {
+    sqlite_tx_stmt(db, "ROLLBACK", out_err)
+}
+
 /// Closes a SQLite handle early (idempotent; safe if RC drop runs afterwards).
 #[unsafe(no_mangle)]
 pub extern "C" fn gob_sqlite_close(db: *mut u8) {
@@ -719,6 +753,63 @@ mod tests {
             gob_sqlite_close(db);
             gob_sqlite_close(db);
             assert_eq!(gob_sqlite_execute(db, create_sql, empty_params, &mut err), -1);
+            assert!(!err.is_null());
+        }
+    }
+
+    #[test]
+    fn c_abi_sqlite_transactions_commit_rollback_and_errors() {
+        unsafe {
+            let mut err: *mut u8 = std::ptr::null_mut();
+            let db = gob_sqlite_open_in_memory(&mut err);
+            assert!(!db.is_null());
+            let empty_params = ffi_stubs::gob_vec_new(0, 0);
+
+            let create_bytes = b"CREATE TABLE tx_items (id INTEGER PRIMARY KEY, name TEXT NOT NULL)";
+            let create_sql = ffi_stubs::gob_str_from_utf8_raw(create_bytes.as_ptr(), create_bytes.len());
+            assert_eq!(gob_sqlite_execute(db, create_sql, empty_params, &mut err), 0);
+
+            let ins_bytes = b"INSERT INTO tx_items (id, name) VALUES (?1, ?2)";
+            let ins_sql = ffi_stubs::gob_str_from_utf8_raw(ins_bytes.as_ptr(), ins_bytes.len());
+            let sel_bytes = b"SELECT id, name FROM tx_items ORDER BY id ASC";
+            let sel_sql = ffi_stubs::gob_str_from_utf8_raw(sel_bytes.as_ptr(), sel_bytes.len());
+
+            // 1. commit/rollback without active transaction fail cleanly.
+            err = std::ptr::null_mut();
+            assert_eq!(gob_sqlite_commit(db, &mut err), -1);
+            assert!(!err.is_null());
+            err = std::ptr::null_mut();
+            assert_eq!(gob_sqlite_rollback(db, &mut err), -1);
+            assert!(!err.is_null());
+
+            // 2. begin -> INSERT -> rollback leaves 0 rows.
+            err = std::ptr::null_mut();
+            assert_eq!(gob_sqlite_begin(db, &mut err), 0);
+            let mut p1 = ffi_stubs::gob_vec_new(0, 2);
+            for raw in ["i1", "srolled_back"] {
+                let s = ffi_stubs::gob_str_from_utf8_raw(raw.as_ptr(), raw.len());
+                p1 = ffi_stubs::gob_vec_push64(p1, s as usize as i64);
+            }
+            assert_eq!(gob_sqlite_execute(db, ins_sql, p1, &mut err), 1);
+            assert_eq!(gob_sqlite_rollback(db, &mut err), 0);
+            let rows_after_rb = gob_sqlite_query(db, sel_sql, empty_params, &mut err);
+            assert_eq!(ffi_stubs::gob_vec_len(rows_after_rb), 0);
+
+            // 3. begin -> INSERT -> commit persists 1 row.
+            assert_eq!(gob_sqlite_begin(db, &mut err), 0);
+            let mut p2 = ffi_stubs::gob_vec_new(0, 2);
+            for raw in ["i2", "scommitted"] {
+                let s = ffi_stubs::gob_str_from_utf8_raw(raw.as_ptr(), raw.len());
+                p2 = ffi_stubs::gob_vec_push64(p2, s as usize as i64);
+            }
+            assert_eq!(gob_sqlite_execute(db, ins_sql, p2, &mut err), 1);
+            assert_eq!(gob_sqlite_commit(db, &mut err), 0);
+            let rows_after_commit = gob_sqlite_query(db, sel_sql, empty_params, &mut err);
+            assert_eq!(ffi_stubs::gob_vec_len(rows_after_commit), 1);
+
+            gob_sqlite_close(db);
+            err = std::ptr::null_mut();
+            assert_eq!(gob_sqlite_begin(db, &mut err), -1);
             assert!(!err.is_null());
         }
     }

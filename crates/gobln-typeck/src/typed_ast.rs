@@ -329,11 +329,17 @@ pub enum IntrinsicOp {
     SqliteOpen,
     SqliteExecute,
     SqliteQuery,
+    SqliteBegin,
+    SqliteCommit,
+    SqliteRollback,
     SqliteClose,
     // Optional native PostgreSQL client (`postgres`, runtime feature `"postgres"`)
     PgConnect,
     PgExecute,
     PgQuery,
+    PgBegin,
+    PgCommit,
+    PgRollback,
     PgClose,
 }
 

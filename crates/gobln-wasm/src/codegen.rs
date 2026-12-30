@@ -241,10 +241,12 @@ fn may_invalidate_wasm_vec_cache(inst: &IrInst) -> bool {
             | IrInst::SqliteOpen { .. }
             | IrInst::SqliteExecute { .. }
             | IrInst::SqliteQuery { .. }
+            | IrInst::SqliteTx { .. }
             | IrInst::SqliteClose { .. }
             | IrInst::PgConnect { .. }
             | IrInst::PgExecute { .. }
             | IrInst::PgQuery { .. }
+            | IrInst::PgTx { .. }
             | IrInst::PgClose { .. }
             | IrInst::VecSet { .. }
             | IrInst::VecSetUnchecked { .. }
@@ -9662,10 +9664,12 @@ impl<'a> WasmEmitter<'a> {
             | IrInst::SqliteOpen { .. }
             | IrInst::SqliteExecute { .. }
             | IrInst::SqliteQuery { .. }
+            | IrInst::SqliteTx { .. }
             | IrInst::SqliteClose { .. }
             | IrInst::PgConnect { .. }
             | IrInst::PgExecute { .. }
             | IrInst::PgQuery { .. }
+            | IrInst::PgTx { .. }
             | IrInst::PgClose { .. } => {
                 // SQLite/PostgreSQL staticlib runtimes are native-LLVM only.
                 f.instruction(&Instruction::Unreachable);

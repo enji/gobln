@@ -400,6 +400,13 @@ pub enum IrUnOp {
     FloatSqrt,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IrDbTxOp {
+    Begin,
+    Commit,
+    Rollback,
+}
+
 #[derive(Debug, Clone)]
 pub enum IrInst {
     ConstI32 {
@@ -1503,6 +1510,12 @@ pub enum IrInst {
         sql: LocalId,
         params: LocalId,
     },
+    SqliteTx {
+        dst_err: LocalId,
+        dst_val: LocalId,
+        db: LocalId,
+        op: IrDbTxOp,
+    },
     SqliteClose {
         db: LocalId,
     },
@@ -1525,6 +1538,12 @@ pub enum IrInst {
         db: LocalId,
         sql: LocalId,
         params: LocalId,
+    },
+    PgTx {
+        dst_err: LocalId,
+        dst_val: LocalId,
+        db: LocalId,
+        op: IrDbTxOp,
     },
     PgClose {
         db: LocalId,

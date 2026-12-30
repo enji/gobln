@@ -17,5 +17,14 @@ builtin fn execute(db: PgClient, sql: String, params: Vec[String]) -> Result[i64
 /// Executes a parameterized SQL query and returns rows as `Vec[Vec[String]]`.
 builtin fn query(db: PgClient, sql: String, params: Vec[String]) -> Result[Vec[Vec[String]], String];
 
+/// Begins a PostgreSQL transaction (`BEGIN`).
+builtin fn begin(db: PgClient) -> Result[(), String];
+
+/// Commits the active PostgreSQL transaction (`COMMIT`).
+builtin fn commit(db: PgClient) -> Result[(), String];
+
+/// Rolls back the active PostgreSQL transaction (`ROLLBACK`).
+builtin fn rollback(db: PgClient) -> Result[(), String];
+
 /// Closes `db` early (idempotent; handles also close automatically when dropped).
 builtin fn close(db: PgClient);

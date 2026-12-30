@@ -948,6 +948,13 @@ pub const BUILTIN_FNS: &[BuiltinFnSpec] = &[
         "query",
         "query(db: SqliteDb, sql: String, params: Vec[String]) -> Result[Vec[Vec[String]], String]",
     ),
+    spec("sqlite", "begin", "begin(db: SqliteDb) -> Result[(), String]"),
+    spec("sqlite", "commit", "commit(db: SqliteDb) -> Result[(), String]"),
+    spec(
+        "sqlite",
+        "rollback",
+        "rollback(db: SqliteDb) -> Result[(), String]",
+    ),
     spec("sqlite", "close", "close(db: SqliteDb)"),
     // Opt-in parameterized-query-only PostgreSQL client (`postgres`, not in Prelude; runtime feature `"postgres"`).
     spec(
@@ -964,6 +971,17 @@ pub const BUILTIN_FNS: &[BuiltinFnSpec] = &[
         "postgres",
         "query",
         "query(db: PgClient, sql: String, params: Vec[String]) -> Result[Vec[Vec[String]], String]",
+    ),
+    spec("postgres", "begin", "begin(db: PgClient) -> Result[(), String]"),
+    spec(
+        "postgres",
+        "commit",
+        "commit(db: PgClient) -> Result[(), String]",
+    ),
+    spec(
+        "postgres",
+        "rollback",
+        "rollback(db: PgClient) -> Result[(), String]",
     ),
     spec("postgres", "close", "close(db: PgClient)"),
     // Streaming Hasher (`std.hasher`).

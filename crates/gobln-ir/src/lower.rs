@@ -10376,6 +10376,35 @@ impl<'m> FnBuilder<'m> {
                 });
                 Some(self.emit_result_branch(ir_ty, res_eid, is_null, dst_err, dst_val))
             }
+            IntrinsicOp::SqliteBegin
+            | IntrinsicOp::SqliteCommit
+            | IntrinsicOp::SqliteRollback => {
+                let db = self.lower_expr(&args[0]).expect("sqlite db");
+                let op = match op {
+                    IntrinsicOp::SqliteBegin => crate::ir::IrDbTxOp::Begin,
+                    IntrinsicOp::SqliteCommit => crate::ir::IrDbTxOp::Commit,
+                    _ => crate::ir::IrDbTxOp::Rollback,
+                };
+                let res_eid = extract_enum_id(ir_ty);
+                let dst_err = self.new_local(IrType::StringPtr);
+                let dst_val = self.new_local(IrType::I64);
+                self.emit(IrInst::SqliteTx {
+                    dst_err,
+                    dst_val,
+                    db,
+                    op,
+                });
+                let zero = self.emit_c_i64(0);
+                let is_err = self.new_local(IrType::Bool);
+                self.emit(IrInst::BinOp {
+                    dst: is_err,
+                    op: IrBinOp::Lt,
+                    lhs: dst_val,
+                    rhs: zero,
+                    operand_ty: IrType::I64,
+                });
+                Some(self.emit_result_unit_branch(ir_ty, res_eid, is_err, dst_err))
+            }
             IntrinsicOp::SqliteClose => {
                 let db = self.lower_expr(&args[0]).expect("sqlite db");
                 self.emit(IrInst::SqliteClose { db });
@@ -10444,6 +10473,33 @@ impl<'m> FnBuilder<'m> {
                 });
                 Some(self.emit_result_branch(ir_ty, res_eid, is_null, dst_err, dst_val))
             }
+            IntrinsicOp::PgBegin | IntrinsicOp::PgCommit | IntrinsicOp::PgRollback => {
+                let db = self.lower_expr(&args[0]).expect("pg db");
+                let op = match op {
+                    IntrinsicOp::PgBegin => crate::ir::IrDbTxOp::Begin,
+                    IntrinsicOp::PgCommit => crate::ir::IrDbTxOp::Commit,
+                    _ => crate::ir::IrDbTxOp::Rollback,
+                };
+                let res_eid = extract_enum_id(ir_ty);
+                let dst_err = self.new_local(IrType::StringPtr);
+                let dst_val = self.new_local(IrType::I64);
+                self.emit(IrInst::PgTx {
+                    dst_err,
+                    dst_val,
+                    db,
+                    op,
+                });
+                let zero = self.emit_c_i64(0);
+                let is_err = self.new_local(IrType::Bool);
+                self.emit(IrInst::BinOp {
+                    dst: is_err,
+                    op: IrBinOp::Lt,
+                    lhs: dst_val,
+                    rhs: zero,
+                    operand_ty: IrType::I64,
+                });
+                Some(self.emit_result_unit_branch(ir_ty, res_eid, is_err, dst_err))
+            }
             IntrinsicOp::PgClose => {
                 let db = self.lower_expr(&args[0]).expect("pg db");
                 self.emit(IrInst::PgClose { db });
@@ -10483,6 +10539,42 @@ impl<'m> FnBuilder<'m> {
             enum_id: res_eid,
             tag: RESULT_TAG_OK,
             payloads: vec![dst_val],
+        });
+        self.terminate(Terminator::Jump { target: exit_bb });
+        self.cur_bb = exit_bb;
+        res
+    }
+
+    fn emit_result_unit_branch(
+        &mut self,
+        ir_ty: IrType,
+        res_eid: EnumId,
+        is_err: LocalId,
+        dst_err: LocalId,
+    ) -> LocalId {
+        let res = self.new_local(ir_ty);
+        let err_bb = self.new_block();
+        let ok_bb = self.new_block();
+        let exit_bb = self.new_block();
+        self.terminate(Terminator::Branch {
+            cond: is_err,
+            then_bb: err_bb,
+            else_bb: ok_bb,
+        });
+        self.cur_bb = err_bb;
+        self.emit(IrInst::EnumNew {
+            dst: res,
+            enum_id: res_eid,
+            tag: RESULT_TAG_ERR,
+            payloads: vec![dst_err],
+        });
+        self.terminate(Terminator::Jump { target: exit_bb });
+        self.cur_bb = ok_bb;
+        self.emit(IrInst::EnumNew {
+            dst: res,
+            enum_id: res_eid,
+            tag: RESULT_TAG_OK,
+            payloads: Vec::new(),
         });
         self.terminate(Terminator::Jump { target: exit_bb });
         self.cur_bb = exit_bb;

@@ -1161,9 +1161,11 @@ pub(crate) fn inst_def(inst: &IrInst) -> Option<LocalId> {
         | IrInst::SqliteOpen { dst_val, .. }
         | IrInst::SqliteExecute { dst_val, .. }
         | IrInst::SqliteQuery { dst_val, .. }
+        | IrInst::SqliteTx { dst_val, .. }
         | IrInst::PgConnect { dst_val, .. }
         | IrInst::PgExecute { dst_val, .. }
-        | IrInst::PgQuery { dst_val, .. } => Some(*dst_val),
+        | IrInst::PgQuery { dst_val, .. }
+        | IrInst::PgTx { dst_val, .. } => Some(*dst_val),
         IrInst::RegexFind { dst_found, .. } => Some(*dst_found),
         IrInst::RegexCapturesAllFlat { dst_vec, .. } => Some(*dst_vec),
         IrInst::Call { dst, .. }
@@ -1323,7 +1325,10 @@ fn inst_borrowed_uses(inst: &IrInst, callee_borrows: &[Vec<bool>]) -> Vec<LocalI
         | IrInst::PgQuery {
             db, sql, params, ..
         } => vec![*db, *sql, *params],
-        IrInst::SqliteClose { db } | IrInst::PgClose { db } => vec![*db],
+        IrInst::SqliteTx { db, .. }
+        | IrInst::PgTx { db, .. }
+        | IrInst::SqliteClose { db }
+        | IrInst::PgClose { db } => vec![*db],
         IrInst::StringByteAt { s, index, .. } => vec![*s, *index],
         IrInst::StringDecodeChar { s, pos, .. } => vec![*s, *pos],
         IrInst::StringConcat { a, b, .. }

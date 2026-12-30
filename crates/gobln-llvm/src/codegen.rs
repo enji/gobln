@@ -537,6 +537,9 @@ declare ptr @gob_regex_slice_utf8(ptr readonly, i64, i64)
 declare ptr @gob_sqlite_open(ptr readonly, ptr)
 declare i64 @gob_sqlite_execute(ptr readonly, ptr readonly, ptr readonly, ptr)
 declare ptr @gob_sqlite_query(ptr readonly, ptr readonly, ptr readonly, ptr)
+declare i64 @gob_sqlite_begin(ptr readonly, ptr)
+declare i64 @gob_sqlite_commit(ptr readonly, ptr)
+declare i64 @gob_sqlite_rollback(ptr readonly, ptr)
 declare void @gob_sqlite_close(ptr)
 
 "#,
@@ -547,6 +550,9 @@ declare void @gob_sqlite_close(ptr)
                 r#"declare ptr @gob_pg_connect(ptr readonly, ptr)
 declare i64 @gob_pg_execute(ptr readonly, ptr readonly, ptr readonly, ptr)
 declare ptr @gob_pg_query(ptr readonly, ptr readonly, ptr readonly, ptr)
+declare i64 @gob_pg_begin(ptr readonly, ptr)
+declare i64 @gob_pg_commit(ptr readonly, ptr)
+declare i64 @gob_pg_rollback(ptr readonly, ptr)
 declare void @gob_pg_close(ptr)
 
 "#,
@@ -6039,6 +6045,28 @@ declare void @gob_pg_close(ptr)
                 self.store_local(ir_fn, *dst_err, &err);
                 self.store_local(ir_fn, *dst_val, &val);
             }
+            IrInst::SqliteTx {
+                dst_err,
+                dst_val,
+                db,
+                op,
+            } => {
+                let dv = self.load_local(ir_fn, *db);
+                let sym = match op {
+                    gobln_ir::IrDbTxOp::Begin => "@gob_sqlite_begin",
+                    gobln_ir::IrDbTxOp::Commit => "@gob_sqlite_commit",
+                    gobln_ir::IrDbTxOp::Rollback => "@gob_sqlite_rollback",
+                };
+                let err_slot = self.tmp();
+                let _ = writeln!(self.out, "  {err_slot} = alloca ptr, align 8");
+                let _ = writeln!(self.out, "  store ptr null, ptr {err_slot}");
+                let val = self.tmp();
+                let _ = writeln!(self.out, "  {val} = call i64 {sym}(ptr {dv}, ptr {err_slot})");
+                let err = self.tmp();
+                let _ = writeln!(self.out, "  {err} = load ptr, ptr {err_slot}");
+                self.store_local(ir_fn, *dst_err, &err);
+                self.store_local(ir_fn, *dst_val, &val);
+            }
             IrInst::SqliteClose { db } => {
                 let dv = self.load_local(ir_fn, *db);
                 let _ = writeln!(self.out, "  call void @gob_sqlite_close(ptr {dv})");
@@ -6103,6 +6131,28 @@ declare void @gob_pg_close(ptr)
                     self.out,
                     "  {val} = call ptr @gob_pg_query(ptr {dv}, ptr {sv}, ptr {pv}, ptr {err_slot})"
                 );
+                let err = self.tmp();
+                let _ = writeln!(self.out, "  {err} = load ptr, ptr {err_slot}");
+                self.store_local(ir_fn, *dst_err, &err);
+                self.store_local(ir_fn, *dst_val, &val);
+            }
+            IrInst::PgTx {
+                dst_err,
+                dst_val,
+                db,
+                op,
+            } => {
+                let dv = self.load_local(ir_fn, *db);
+                let sym = match op {
+                    gobln_ir::IrDbTxOp::Begin => "@gob_pg_begin",
+                    gobln_ir::IrDbTxOp::Commit => "@gob_pg_commit",
+                    gobln_ir::IrDbTxOp::Rollback => "@gob_pg_rollback",
+                };
+                let err_slot = self.tmp();
+                let _ = writeln!(self.out, "  {err_slot} = alloca ptr, align 8");
+                let _ = writeln!(self.out, "  store ptr null, ptr {err_slot}");
+                let val = self.tmp();
+                let _ = writeln!(self.out, "  {val} = call i64 {sym}(ptr {dv}, ptr {err_slot})");
                 let err = self.tmp();
                 let _ = writeln!(self.out, "  {err} = load ptr, ptr {err_slot}");
                 self.store_local(ir_fn, *dst_err, &err);

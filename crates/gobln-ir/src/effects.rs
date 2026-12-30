@@ -378,10 +378,12 @@ pub fn inst_local_effect_flags(inst: &IrInst) -> FnEffectFlags {
         | IrInst::SqliteOpen { .. }
         | IrInst::SqliteExecute { .. }
         | IrInst::SqliteQuery { .. }
+        | IrInst::SqliteTx { .. }
         | IrInst::SqliteClose { .. }
         | IrInst::PgConnect { .. }
         | IrInst::PgExecute { .. }
         | IrInst::PgQuery { .. }
+        | IrInst::PgTx { .. }
         | IrInst::PgClose { .. }
         | IrInst::BigIntToI64 { .. }
         | IrInst::BigIntToU64 { .. }
@@ -1271,6 +1273,22 @@ pub fn visit_inst_locals_mut(inst: &mut IrInst, mut f: impl FnMut(&mut LocalId, 
             f(db, false);
             f(sql, false);
             f(params, false);
+            f(dst_err, true);
+            f(dst_val, true);
+        }
+        IrInst::SqliteTx {
+            dst_err,
+            dst_val,
+            db,
+            ..
+        }
+        | IrInst::PgTx {
+            dst_err,
+            dst_val,
+            db,
+            ..
+        } => {
+            f(db, false);
             f(dst_err, true);
             f(dst_val, true);
         }

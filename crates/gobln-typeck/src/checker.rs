@@ -12781,6 +12781,23 @@ impl<'a> TypeChecker<'a> {
                     span,
                 })
             }
+            "begin" | "commit" | "rollback" => {
+                if !self.check_arity(name, args, 1, span) {
+                    return Some(self.err_expr(span));
+                }
+                let db = self.check_expr(&args[0], Some(&Ty::SqliteDb));
+                self.expect_ty_match(&Ty::SqliteDb, &db.ty, db.span, &format!("`{name}` db"));
+                let op = match bare {
+                    "begin" => IntrinsicOp::SqliteBegin,
+                    "commit" => IntrinsicOp::SqliteCommit,
+                    _ => IntrinsicOp::SqliteRollback,
+                };
+                Some(TypedExpr {
+                    kind: TypedExprKind::IntrinsicCall { op, args: vec![db] },
+                    ty: Ty::Result(Box::new(Ty::Unit), Box::new(Ty::String)),
+                    span,
+                })
+            }
             "close" => {
                 if !self.check_arity(name, args, 1, span) {
                     return Some(self.err_expr(span));
@@ -12863,6 +12880,23 @@ impl<'a> TypeChecker<'a> {
                         args: vec![db, sql, params],
                     },
                     ty: Ty::Result(Box::new(ok_ty), Box::new(Ty::String)),
+                    span,
+                })
+            }
+            "begin" | "commit" | "rollback" => {
+                if !self.check_arity(name, args, 1, span) {
+                    return Some(self.err_expr(span));
+                }
+                let db = self.check_expr(&args[0], Some(&Ty::PgClient));
+                self.expect_ty_match(&Ty::PgClient, &db.ty, db.span, &format!("`{name}` db"));
+                let op = match bare {
+                    "begin" => IntrinsicOp::PgBegin,
+                    "commit" => IntrinsicOp::PgCommit,
+                    _ => IntrinsicOp::PgRollback,
+                };
+                Some(TypedExpr {
+                    kind: TypedExprKind::IntrinsicCall { op, args: vec![db] },
+                    ty: Ty::Result(Box::new(Ty::Unit), Box::new(Ty::String)),
                     span,
                 })
             }
@@ -19143,8 +19177,16 @@ pub fn builtin_adl_methods(
                 "split",
             ],
         )),
-        "SqliteDb" => Some(("sqlite", "sqlite", &["execute", "query", "close"])),
-        "PgClient" => Some(("postgres", "postgres", &["execute", "query", "close"])),
+        "SqliteDb" => Some((
+            "sqlite",
+            "sqlite",
+            &["execute", "query", "begin", "commit", "rollback", "close"],
+        )),
+        "PgClient" => Some((
+            "postgres",
+            "postgres",
+            &["execute", "query", "begin", "commit", "rollback", "close"],
+        )),
         "Option" => Some(("std::error", "Option", &["ok_or"])),
         "Result" => Some(("std::error", "Result", &["or_fail", "map_err"])),
         "Hasher" => Some((

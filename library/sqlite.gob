@@ -20,5 +20,14 @@ builtin fn execute(db: SqliteDb, sql: String, params: Vec[String]) -> Result[i64
 /// Executes a parameterized SQL query and returns rows as `Vec[Vec[String]]`.
 builtin fn query(db: SqliteDb, sql: String, params: Vec[String]) -> Result[Vec[Vec[String]], String];
 
+/// Begins a SQLite transaction (`BEGIN`).
+builtin fn begin(db: SqliteDb) -> Result[(), String];
+
+/// Commits the active SQLite transaction (`COMMIT`).
+builtin fn commit(db: SqliteDb) -> Result[(), String];
+
+/// Rolls back the active SQLite transaction (`ROLLBACK`).
+builtin fn rollback(db: SqliteDb) -> Result[(), String];
+
 /// Closes `db` early (idempotent; handles also close automatically when dropped).
 builtin fn close(db: SqliteDb);

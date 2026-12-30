@@ -61,12 +61,14 @@ pub fn compute_required_runtime_features(module: &IrModule) -> BTreeSet<String> 
                     | IrInst::SqliteOpen { .. }
                     | IrInst::SqliteExecute { .. }
                     | IrInst::SqliteQuery { .. }
+                    | IrInst::SqliteTx { .. }
                     | IrInst::SqliteClose { .. } => {
                         features.insert("sqlite".to_string());
                     }
                     IrInst::PgConnect { .. }
                     | IrInst::PgExecute { .. }
                     | IrInst::PgQuery { .. }
+                    | IrInst::PgTx { .. }
                     | IrInst::PgClose { .. } => {
                         features.insert("postgres".to_string());
                     }

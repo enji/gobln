@@ -588,6 +588,37 @@ pub extern "C" fn gob_pg_query(
     outer
 }
 
+fn pg_tx_stmt(db: *const u8, stmt: &str, out_err: *mut *mut u8) -> i64 {
+    let Some(handle) = (unsafe { borrow_pg(db, out_err) }) else {
+        return -1;
+    };
+    match handle.rt.block_on(handle.client.execute(stmt, &[])) {
+        Ok(_) => 0,
+        Err(e) => {
+            write_err(out_err, &e.to_string());
+            -1
+        }
+    }
+}
+
+/// Begins a PostgreSQL transaction (`BEGIN`). Returns `0` on success, `-1` with `*out_err` on error.
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_pg_begin(db: *const u8, out_err: *mut *mut u8) -> i64 {
+    pg_tx_stmt(db, "BEGIN", out_err)
+}
+
+/// Commits the active PostgreSQL transaction (`COMMIT`). Returns `0` on success, `-1` with `*out_err` on error.
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_pg_commit(db: *const u8, out_err: *mut *mut u8) -> i64 {
+    pg_tx_stmt(db, "COMMIT", out_err)
+}
+
+/// Rolls back the active PostgreSQL transaction (`ROLLBACK`). Returns `0` on success, `-1` with `*out_err` on error.
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_pg_rollback(db: *const u8, out_err: *mut *mut u8) -> i64 {
+    pg_tx_stmt(db, "ROLLBACK", out_err)
+}
+
 /// Closes a PostgreSQL handle early (idempotent; safe if RC drop runs afterwards).
 #[unsafe(no_mangle)]
 pub extern "C" fn gob_pg_close(db: *mut u8) {
@@ -692,6 +723,15 @@ mod tests {
             let sql = ffi_stubs::gob_str_from_utf8_raw(b"SELECT 1".as_ptr(), 8);
             let params = ffi_stubs::gob_vec_new(0, 0);
             assert_eq!(gob_pg_execute(std::ptr::null(), sql, params, &mut err), -1);
+            assert!(!err.is_null());
+            err = std::ptr::null_mut();
+            assert_eq!(gob_pg_begin(std::ptr::null(), &mut err), -1);
+            assert!(!err.is_null());
+            err = std::ptr::null_mut();
+            assert_eq!(gob_pg_commit(std::ptr::null(), &mut err), -1);
+            assert!(!err.is_null());
+            err = std::ptr::null_mut();
+            assert_eq!(gob_pg_rollback(std::ptr::null(), &mut err), -1);
             assert!(!err.is_null());
             gob_pg_close(std::ptr::null_mut());
         }
