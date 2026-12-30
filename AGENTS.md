@@ -28,7 +28,7 @@ When modifying compiler internals or writing `.gob` standard library/test files,
           └─> [4b. LLVM Backend] -> Native binary (LLVM IR text + `opt` + `llc`) [SECONDARY TARGET]
   ```
 - **Forbidden Rust Runtime Constructs:** Do NOT use `Box`, `Rc`, `Arc`, `Cell`, `RefCell`, `Mutex`, `&[T]`, `&str`, `Cow`, `LinkedList`, random-seeded `HashMap`, or raw pointers for Gobln runtime representations.
-- **CLI Target Consistency:** `gob build`, `gob run`, and `gob test` MUST share the exact same `--target` default (`wasi`, overridable via `--target web`, `--target native`, or `gob.toml`). Diagnostics MUST support `--error-format=json` emitting `error_code`, `span`, `ast_path`, `expected`, `actual`, `hint`, and (for `?hole`) `suggestions`.
+- **CLI Target Consistency:** `gob build`, `gob run`, and `gob test` MUST share the exact same `--target` default (`native` / `llvm`, overridable via `--target wasi`, `--target web`, or `gob.toml`). Diagnostics MUST support `--error-format=json` emitting `error_code`, `span`, `ast_path`, `expected`, `actual`, `hint`, and (for `?hole`) `suggestions`.
 - **Writing `.gob` Code:** Whenever writing or editing `.gob` files (stdlib stubs, tests, or examples), adhere strictly to [`doc/ai/language.md`](doc/ai/language.md), [`doc/ai/cautions.md`](doc/ai/cautions.md), and [`doc/ai/coding-standard.md`](doc/ai/coding-standard.md).
 
 ---

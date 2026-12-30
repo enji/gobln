@@ -2,7 +2,7 @@
 
 [spec](spec/) · [doc/ai](doc/ai/) · [tree-sitter-gobln](https://github.com/enji/tree-sitter-gobln)
 
-Gobln (Gobln's Language) is a performance-oriented, pure functional programming language (v0.1.2; early stage, breaking changes expected).
+Gobln (Gobln's Language) is a performance-oriented, pure functional programming language (v0.1.3; early stage, breaking changes expected).
 
 - Heavily influenced by languages such as Rust and Koka.
 - Targets both LLVM (native) and WebAssembly.
