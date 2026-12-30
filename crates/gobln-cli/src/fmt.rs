@@ -453,7 +453,14 @@ fn classify_token(
                 TokRole::UnaryOp
             }
         }
-        TokenKind::Bang | TokenKind::Tilde => TokRole::UnaryOp,
+        TokenKind::Bang => {
+            if matches!(prev_kind, Some(TokenKind::Arrow)) {
+                TokRole::Normal
+            } else {
+                TokRole::UnaryOp
+            }
+        }
+        TokenKind::Tilde => TokRole::UnaryOp,
         TokenKind::Hole(None) => {
             if prev_kind.is_some_and(is_value_end) {
                 TokRole::PostfixTry
@@ -584,7 +591,13 @@ fn needs_space_between(
 
 fn format_tokens(src: &str, tokens: &[Token]) -> String {
     let mut out = String::with_capacity(src.len());
-    let mut depth = 0usize;
+    // Stack of body indentation levels contributed by currently open `{`, `[`, `(` delimiters.
+    // Storing `cur_line_depth + 1` ensures multiple openers on the same line (e.g. `foo(|x| {`)
+    // only indent the body by a single 2-space step.
+    let mut delim_stack: Vec<usize> = Vec::new();
+    // Active `fn` declaration header: `(base_stack_len, base_line_depth)` until its opening `{` or `;`.
+    let mut fn_header: Option<(usize, usize)> = None;
+    let mut cur_line_depth = 0usize;
     let mut in_lambda_params = false;
     let mut in_use_stmt = false;
     let mut prev_tok: Option<(&TokenKind, TokRole, usize)> = None;
@@ -598,6 +611,7 @@ fn format_tokens(src: &str, tokens: &[Token]) -> String {
         let is_eof = tok.kind == TokenKind::Eof;
         let gap_end = if is_eof { src.len() } else { tok.span.start };
         let gap = parse_gap(&src[prev_end..gap_end], idx == 0);
+        let body_depth = delim_stack.last().copied().unwrap_or(0);
 
         // Emit shebang at very top of file.
         if let Some(sb) = gap.shebang {
@@ -612,7 +626,7 @@ fn format_tokens(src: &str, tokens: &[Token]) -> String {
             if !at_line_start {
                 out.push(' ');
             } else {
-                push_indent(&mut out, depth);
+                push_indent(&mut out, body_depth);
             }
             out.push_str(tc);
             out.push('\n');
@@ -630,7 +644,7 @@ fn format_tokens(src: &str, tokens: &[Token]) -> String {
                 out.push('\n');
             }
             // Match indentation of the block containing the comment.
-            let c_depth = if is_eof { 0 } else { depth };
+            let c_depth = if is_eof { 0 } else { body_depth };
             push_indent(&mut out, c_depth);
             out.push_str(comment);
             out.push('\n');
@@ -653,6 +667,7 @@ fn format_tokens(src: &str, tokens: &[Token]) -> String {
             || prev_tok.is_some_and(|(pk, _, _)| is_doc_comment(pk));
 
         let cur_role = classify_token(&tok.kind, prev_tok.map(|(k, _, _)| k), in_lambda_params);
+        let in_fn_header_top = fn_header.is_some_and(|(base_len, _)| delim_stack.len() == base_len);
 
         if start_new_line {
             if !at_line_start {
@@ -669,25 +684,38 @@ fn format_tokens(src: &str, tokens: &[Token]) -> String {
                 out.push('\n');
             }
 
+            let mut line_depth = if is_close_delim(&tok.kind) {
+                body_depth.saturating_sub(1)
+            } else if in_fn_header_top && matches!(tok.kind, TokenKind::LBrace) {
+                fn_header.map(|(_, base_depth)| base_depth).unwrap_or(body_depth)
+            } else if in_fn_header_top
+                || matches!(tok.kind, TokenKind::Requires | TokenKind::Ensures)
+            {
+                fn_header
+                    .map(|(_, base_depth)| base_depth + 1)
+                    .unwrap_or(body_depth + 1)
+            } else {
+                body_depth
+            };
+
+            if !is_close_delim(&tok.kind)
+                && !is_doc_comment(&tok.kind)
+                && !in_fn_header_top
+                && !matches!(tok.kind, TokenKind::Requires | TokenKind::Ensures)
+                && (is_continuation_start(&tok.kind)
+                    || prev_tok.is_some_and(|(pk, pr, _)| {
+                        is_continuation_trigger(pk)
+                            && !matches!(pr, TokRole::UnaryOp)
+                            && !matches!(tok.kind, TokenKind::LBrace)
+                    }))
+            {
+                line_depth += 1;
+            }
+            cur_line_depth = line_depth;
+
             if line_has_multiline_str(src, tokens, idx) {
                 out.push_str(orig_leading_ws(src, tok.span.start));
             } else {
-                let mut line_depth = if is_close_delim(&tok.kind) {
-                    depth.saturating_sub(1)
-                } else {
-                    depth
-                };
-                if !is_close_delim(&tok.kind)
-                    && !is_doc_comment(&tok.kind)
-                    && (is_continuation_start(&tok.kind)
-                        || prev_tok.is_some_and(|(pk, pr, _)| {
-                            is_continuation_trigger(pk)
-                                && !matches!(pr, TokRole::UnaryOp)
-                                && !matches!(tok.kind, TokenKind::LBrace)
-                        }))
-                {
-                    line_depth += 1;
-                }
                 push_indent(&mut out, line_depth);
             }
         } else if let Some((pk, pr, _)) = prev_tok {
@@ -711,6 +739,14 @@ fn format_tokens(src: &str, tokens: &[Token]) -> String {
             in_use_stmt = false;
         }
 
+        if tok.kind == TokenKind::Fn
+            && matches!(tokens.get(idx + 1).map(|t| &t.kind), Some(TokenKind::LowerIdent(_)))
+        {
+            fn_header = Some((delim_stack.len(), cur_line_depth));
+        } else if in_fn_header_top && matches!(tok.kind, TokenKind::LBrace | TokenKind::Semi) {
+            fn_header = None;
+        }
+
         match cur_role {
             TokRole::LambdaOpen => in_lambda_params = true,
             TokRole::LambdaClose => in_lambda_params = false,
@@ -718,9 +754,9 @@ fn format_tokens(src: &str, tokens: &[Token]) -> String {
         }
 
         if is_open_delim(&tok.kind) {
-            depth += 1;
+            delim_stack.push(cur_line_depth + 1);
         } else if is_close_delim(&tok.kind) {
-            depth = depth.saturating_sub(1);
+            delim_stack.pop();
         }
 
         last_was_lbrace = matches!(tok.kind, TokenKind::LBrace);
@@ -929,6 +965,82 @@ fn step(x: i64, xs: Vec[i64]) -> i64 {
         let bad = "fn broken( { {\n";
         let err = format_source("bad.gob", bad, false).expect_err("must fail parse gate");
         assert!(!err.is_empty());
+    }
+
+    #[test]
+    fn formats_never_type_space_before_with() {
+        let src = "fn exit(code: i32) -> !with(Sys) {\n  Sys::__exit(code)\n}\nfn abort() -> !{\n  exit(1i32)\n}\nfn not_flag(a: bool) -> bool { !a }\n";
+        let got = assert_fmt_invariants(src, false);
+        let expected = "\
+fn exit(code: i32) -> ! with(Sys) {
+  Sys::__exit(code)
+}
+fn abort() -> ! {
+  exit(1i32)
+}
+fn not_flag(a: bool) -> bool { !a }
+";
+        assert_eq!(got, expected);
+    }
+
+    #[test]
+    fn indents_contract_clauses_and_multiline_fn_signatures() {
+        let src = "\
+fn get(n: i64) -> i64
+requires n >= 0
+ensures n >= 0
+{
+  n
+}
+
+fn multi
+(
+  a: i64,
+  b: i64,
+)
+-> i64
+{
+  a + b
+}
+";
+        let got = assert_fmt_invariants(src, false);
+        let expected = "\
+fn get(n: i64) -> i64
+  requires n >= 0
+  ensures n >= 0
+{
+  n
+}
+
+fn multi
+  (
+    a: i64,
+    b: i64,
+  )
+  -> i64
+{
+  a + b
+}
+";
+        assert_eq!(got, expected);
+    }
+
+    #[test]
+    fn avoids_double_indent_for_nested_closure_arguments() {
+        let src = "\
+fn fold_demo(xs: Vec[i64]) -> i64 {
+  xs.fold(0, |acc, x| {
+    let next = if x > 0 {
+      acc + x
+    } else {
+      acc
+    };
+    next
+  })
+}
+";
+        let got = assert_fmt_invariants(src, false);
+        assert_eq!(got, src);
     }
 
     #[test]
