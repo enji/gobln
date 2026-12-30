@@ -54,6 +54,18 @@ pub const RUNTIME_FEATURE_SPECS: &[RuntimeFeatureSpec] = &[
         crate_name: "gobln-rt-hob-backend",
         archive_name: "libgobln_rt_hob_backend.a",
         env_override: "GOBLN_RT_HOB_LIB",
+        #[cfg(target_os = "linux")]
+        sys_libs: &[
+            "wayland-client",
+            "xkbcommon",
+            "pangocairo-1.0",
+            "pango-1.0",
+            "cairo",
+            "harfbuzz",
+            "gobject-2.0",
+            "glib-2.0",
+        ],
+        #[cfg(not(target_os = "linux"))]
         sys_libs: &[],
     },
 ];

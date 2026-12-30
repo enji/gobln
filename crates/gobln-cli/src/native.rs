@@ -197,7 +197,12 @@ pub fn build_native_executable(
         link_cmd.arg(flib);
     }
     link_cmd.arg(&runtime_lib);
+    let hob_headless = std::env::var("GOBLN_RT_HOB_HEADLESS")
+        .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
     for feat in &ir.required_runtime_features {
+        if feat == "hob" && hob_headless {
+            continue;
+        }
         if let Some(spec) = find_feature_spec(feat) {
             for sys_lib in spec.sys_libs {
                 link_cmd.arg(format!("-l{sys_lib}"));
