@@ -467,7 +467,7 @@ test "string interpolation assertion" {
         .expect("gob test --error-format=json must output valid JSON");
     assert_eq!(report["passed"], 2);
     assert_eq!(report["failed"], 0);
-    assert_eq!(report["target"], "wasi");
+    assert_eq!(report["target"], "native");
 
     // Verify failing assertion reports failure and exits non-zero
     let fail_file = tmp_dir.join("fail_suite.gob");
