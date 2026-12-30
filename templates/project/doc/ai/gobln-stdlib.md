@@ -7,7 +7,7 @@
 ## Prelude
 
 - `std::async`: `Async`
-- `std::error`: `Error`, `ErrorKind`, `and_then`, `get_or`, `get_or_else`
+- `std::error`: `Error`, `ErrorKind`, `and_then`, `err`, `get_or`, `get_or_else`, `is_err`, `is_none`, `is_ok`, `is_some`, `map_err`, `ok`, `or_else`
 - `std::path`: `Path`
 - `std::io`: `Console`, `Fs`, `Io`, `eprint`, `eprintln`, `print`, `println`
 - `std::iter`: `Ordering`, `all`, `any`, `cartesian`, `chain`, `chunks`, `collect`, `converge`, `count`, `drop`, `drop_while`, `each`, `eachb`, `event_loop`, `filter`, `filter_map`, `find`, `find_map`, `flat_map`, `flatten`, `fold`, `foldb`, `is_empty`, `len`, `map`, `max`, `min`, `nth`, `position`, `product`, `rev`, `saturating_sub`, `scan`, `scanb`, `skip_while`, `step_by`, `sum`, `take`, `take_while`, `unfold`, `windows`, `zip`, `zip_with_index`
@@ -451,15 +451,25 @@ Built-in type/effect namespaces (PascalCase):
 - `Failed::fail(err: E) -> ! with(Failed[E])` / `Failed::raise(err: E) -> ! with(Failed[E])`
 - `Failed::catch(|| { ... }) -> Result[T, E]` / `catch(|| { ... }) -> Result[T, E]`
 - `Ok(v: T) / Err(e: E)`
+- `Result::map[T, U, E](res: Result[T, E], f: fn(T) -> U) -> Result[U, E]`
 - `Result::map_err[T, E, F](res: Result[T, E], f: fn(E) -> F) -> Result[T, F]`
 - `Result::or_fail[T, E](res: Result[T, E]) -> T with(Failed[E])`
 - `Result::get_or[T, E](res: Result[T, E], default: T) -> T`
 - `Result::get_or_else[T, E](res: Result[T, E], fallback: fn(E) -> T) -> T`
 - `Result::and_then[T, U, E](res: Result[T, E], f: fn(T) -> Result[U, E]) -> Result[U, E]`
+- `Result::or_else[T, E, F](res: Result[T, E], fallback: fn(E) -> Result[T, F]) -> Result[T, F]`
+- `Result::ok[T, E](res: Result[T, E]) -> Option[T]`
+- `Result::err[T, E](res: Result[T, E]) -> Option[E]`
+- `Result::is_ok[T, E](res: Result[T, E]) -> bool`
+- `Result::is_err[T, E](res: Result[T, E]) -> bool`
 - `Option::ok_or(opt: Option[T], err: E) -> Result[T, E]`
+- `Option::map[T, U](opt: Option[T], f: fn(T) -> U) -> Option[U]`
 - `Option::get_or[T](opt: Option[T], default: T) -> T`
 - `Option::get_or_else[T](opt: Option[T], fallback: fn() -> T) -> T`
 - `Option::and_then[T, U](opt: Option[T], f: fn(T) -> Option[U]) -> Option[U]`
+- `Option::or_else[T](opt: Option[T], fallback: fn() -> Option[T]) -> Option[T]`
+- `Option::is_some[T](opt: Option[T]) -> bool`
+- `Option::is_none[T](opt: Option[T]) -> bool`
 - `expr?` (postfix propagate for `Result[T, E]` -> `T with(Failed[E])`)
 - `context(message: String, || { ... }) -> T with(Failed[Error])`
 
@@ -468,6 +478,14 @@ Built-in type/effect namespaces (PascalCase):
 - `builtin fn get_or[C, T](x: C, default: T) -> T` *(prelude)* — Extracts `Option[T]` / `Result[T, E]` or returns `default`.
 - `builtin fn get_or_else[C, F, T](x: C, fallback: F) -> T` *(prelude)* — Extracts `Option[T]` / `Result[T, E]` or lazily evaluates `fallback`.
 - `builtin fn and_then[C, F, R](x: C, f: F) -> R` *(prelude)* — Chains a fallible or optional computation on `Option[T]` or `Result[T, E]`.
+- `builtin fn map_err[T, E, F](res: Result[T, E], f: fn(E) -> F) -> Result[T, F]` *(prelude)* — Transforms the `Err` payload of `Result[T, E]`, leaving `Ok(v)` unchanged.
+- `builtin fn or_else[C, F, R](x: C, fallback: F) -> R` *(prelude)* — Returns `x` if `Some` / `Ok`, or lazily calls `fallback` on `None` / `Err(e)`.
+- `builtin fn ok[T, E](res: Result[T, E]) -> Option[T]` *(prelude)* — Converts `Result[T, E]` to `Option[T]`, discarding any `Err` payload.
+- `builtin fn err[T, E](res: Result[T, E]) -> Option[E]` *(prelude)* — Converts `Result[T, E]` to `Option[E]`, discarding any `Ok` payload.
+- `builtin fn is_some[T](opt: Option[T]) -> bool` *(prelude)* — Returns `true` if `opt` is `Some(_)`.
+- `builtin fn is_none[T](opt: Option[T]) -> bool` *(prelude)* — Returns `true` if `opt` is `None`.
+- `builtin fn is_ok[T, E](res: Result[T, E]) -> bool` *(prelude)* — Returns `true` if `res` is `Ok(_)`.
+- `builtin fn is_err[T, E](res: Result[T, E]) -> bool` *(prelude)* — Returns `true` if `res` is `Err(_)`.
 - `builtin fn new(kind: ErrorKind, message: String) -> Error` — Constructs an `Error` with the given `ErrorKind` and message.
 - `builtin fn other(message: String) -> Error` — Constructs an `Error` with `ErrorKind::Other` and the given message.
 - `fn with_cause(message: String, cause: String) -> Error` — Constructs an `Error` with `ErrorKind::Other` and an underlying cause.
@@ -910,6 +928,9 @@ Pure Gobln DOM node builders, typed attributes, and XSS-safe HTML rendering.
 - `fn ul(attrs: Vec[Attr], children: Vec[Node]) -> Node` — Creates a `<ul>` element node.
 - `fn li(attrs: Vec[Attr], children: Vec[Node]) -> Node` — Creates an `<li>` element node.
 - `fn button(attrs: Vec[Attr], children: Vec[Node]) -> Node` — Creates a `<button>` element node.
+- `fn input(attrs: Vec[Attr]) -> Node` — Creates an `<input>` void element node.
+- `fn form(attrs: Vec[Attr], children: Vec[Node]) -> Node` — Creates a `<form>` element node.
+- `fn label(attrs: Vec[Attr], children: Vec[Node]) -> Node` — Creates a `<label>` element node.
 - `fn a(attrs: Vec[Attr], children: Vec[Node]) -> Node` — Creates an `<a>` element node.
 - `fn text(content: String) -> Node` — Creates a plain text leaf node (escaped during `render_html`).
 - `fn empty() -> Node` — Creates an empty node that renders as `""`.
@@ -924,6 +945,9 @@ Minimal Elm-architecture effect and dirty-flag `Cell[T]` state wrapper.
 
 - `effect Tea` — Effect for dispatching UI messages in a TEA (The Elm Architecture) loop.
   - `Tea::dispatch(msg: String)` — Dispatches a string-encoded message tag to the host runtime.
+- `enum Cmd derive(Eq, Show) { DomMount(String), DomSetText(String, String), DomReplaceAnchor(String, String, String), RpcCall(i64, String, Vec[u8]), ConsoleError(String) }` — Host commands matching `APP_JS` `dispatchCmd` tags `0..4`.
+- `fn encode_cmd(out: Vec[u8], cmd: Cmd) -> Vec[u8]` — Appends a single TEA `Cmd` encoded with `APP_JS` tag conventions (`0..4`).
+- `fn encode_tea_result(state_bytes: Vec[u8], cmds: Vec[Cmd]) -> Vec[u8]` — Encodes `[state_bytes, cmds]` matching `APP_JS` `runTeaResult(decoded)`.
 - `type Cell[T] = (value: T, dirty: bool)` — Immutable value wrapper tracking whether its contents have been updated.
 - `fn cell[T](initial: T) -> Cell[T]` — Creates a clean `Cell[T]` initialized with `initial` (`dirty == false`).
 - `fn get[T](c: Cell[T]) -> T` — Returns the value stored inside `c`.
@@ -931,3 +955,25 @@ Minimal Elm-architecture effect and dirty-flag `Cell[T]` state wrapper.
 - `fn is_dirty[T](c: Cell[T]) -> bool` — Returns `true` if `c` has been updated since creation or the last `clear_dirty`.
 - `fn clear_dirty[T](c: Cell[T]) -> Cell[T]` — Clears the dirty flag on `c` while preserving its current value.
 - `fn map[T, U](c: Cell[T], f: fn(T) -> U) -> U` — Applies `f` to the value stored inside `c` and returns the result.
+
+## `web::rpc`
+
+Web RPC MessagePack response envelope decoder reusing `encoding::msgpack`.
+
+- `fn decode_response[T](bytes: Vec[u8], decode_payload: fn(Vec[u8], usize) -> Result[(T, usize), String]) -> Result[T, String]` — Decodes a 2-element `[tag, payload]` RPC response envelope (`0x92u8` header, tags `0`/`1`/`2`, trailing-byte check).
+
+## `encoding::msgpack`
+
+Minimal pure-Gobln MessagePack codec for RPC envelopes and TEA payloads.
+
+- `fn push_i64(out: Vec[u8], n: i64) -> Vec[u8]` — Appends `n` using minimal MessagePack fixint/int/uint encoding.
+- `fn push_bool(out: Vec[u8], v: bool) -> Vec[u8]` — Appends a MessagePack boolean (`0xc3` for `true`, `0xc2` for `false`).
+- `fn push_str(out: Vec[u8], s: String) -> Vec[u8]` — Appends a UTF-8 string using `fixstr`, `str8`, or `str16`.
+- `fn push_bin(out: Vec[u8], bs: Vec[u8]) -> Vec[u8]` — Appends a raw byte buffer using `bin8` or `bin16`.
+- `fn push_array_len(out: Vec[u8], n: usize) -> Vec[u8]` — Appends a MessagePack array header using `fixarray` or `array16`.
+- `fn encode_i64_arg(n: i64) -> Vec[u8]` — Encodes a single `i64` RPC argument as `[n]`.
+- `fn read_i64(bs: Vec[u8], pos: usize) -> Result[(i64, usize), String]` — Decodes a MessagePack integer starting at `pos`.
+- `fn read_bool(bs: Vec[u8], pos: usize) -> Result[(bool, usize), String]` — Decodes a MessagePack boolean starting at `pos`.
+- `fn read_array_len(bs: Vec[u8], pos: usize) -> Result[(usize, usize), String]` — Decodes a MessagePack array header starting at `pos`.
+- `fn read_str(bs: Vec[u8], pos: usize) -> Result[(String, usize), String]` — Decodes a UTF-8 MessagePack string (`fixstr`, `str8`, or `str16`) starting at `pos`.
+- `fn decode_rpc_ok_i64(bytes: Vec[u8]) -> Result[i64, String]` — Decodes a `[0, value]` RPC OK response envelope containing an `i64`.

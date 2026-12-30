@@ -45,7 +45,7 @@ This document lists common syntax traps, forbidden constructs, and code-generati
 - **Capitalize prelude constructors:** Use `Some(v)`, `None`, `Ok(v)`, `Err(e)`, `Continue(s)`, `Stop(r)`. Lowercase `some`, `none`, `ok`, `err`, `continue`, or `stop` in `match` arms is a compile error.
 - **Nominal record construction rules (`type`):**
   - Good: `Point(1, 2)`, `Point(x: 1, y: 2)` (declaration order only), `OptSpec(help: "version")` (omitting fields with defaults), `ParseErr("invalid")`, or expected-type `let p: Point = (1, 2);`.
-  - Bad: `Point { x: 1, y: 2 }` (brace literal), `(x: 1, y: 2)` (anonymous named tuple), `Point(y: 2, x: 1)` (out-of-order labels), `Point(1, y: 2)` (mixed positional+named), `Err(err: "invalid")` (named arg on unnamed enum variant), or `foo(x: 1)` (named arg on regular function).
+  - Bad: `Point { x: 1, y: 2 }` (brace literal), `(x: 1, y: 2)` (anonymous named tuple), `Point(y: 2, x: 1)` (out-of-order labels), `Point(1, y: 2)` (mixed positional+named), `let Point(x, y) = p;` (type-name record pattern — use `let (x, y) = p;`), `Err(err: "invalid")` (named arg on unnamed enum variant), or `foo(x: 1)` (named arg on regular function).
 - **First-argument overloading:** Same-named user/imported functions are permitted only when their first parameter types are distinct (e.g., `scale(v: Vec3, s: f64)` and `scale(v: Vec2, s: f64)`). Conflicting first-parameter types fail with `E0204_DUPLICATE_DEFINITION`; disambiguate with `Type::fn(...)` or an explicit annotation.
 - **`Vec` initialization (`vec::new()` and `[]` are both idiomatic; annotate non-empty `Vec` literals):**
   - Use `vec::new()` / `vec::new[T]()` when creating an empty `Vec`, clarifying intent, or matching other module constructors (`map::new()`, `set::new()`).
