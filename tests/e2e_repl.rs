@@ -149,3 +149,30 @@ fn repl_help_and_eof_exit_zero() {
     assert_eq!(eof.status.code(), Some(0));
     assert!(String::from_utf8_lossy(&eof.stdout).contains(":reset"));
 }
+
+#[test]
+fn repl_unit_silent_and_unshowable_fallback() {
+    let out = run_repl(
+        "\
+()
+println(\"hi\")
+type Foo = (x: i64);
+Foo(x: 1)
+|x: i64| x + 1
+:quit
+",
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        out.stderr.is_empty(),
+        "unexpected stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8(out.stdout).expect("utf-8 stdout");
+    assert_eq!(stdout, "hi\n<val: Foo>\n<val: fn(i64) -> i64>\n");
+}

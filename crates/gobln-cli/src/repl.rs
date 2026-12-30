@@ -12,12 +12,13 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use gobln_syntax::diagnostic::E0102_UNTERMINATED_STRING;
+use gobln_syntax::diagnostic::{E0102_UNTERMINATED_STRING, E0303_UNSATISFIED_TRAIT_BOUND};
 use gobln_syntax::lexer::Lexer;
 use gobln_syntax::token::TokenKind;
 use gobln_syntax::{Diagnostic, LineIndex, parse_source};
 use gobln_typeck::check_program;
 use gobln_typeck::typed_ast::TypedStmt;
+use gobln_typeck::types::Ty;
 
 use crate::config::Target;
 use crate::runner::{compile_cached, run_wasi_wasm_with_args};
@@ -82,6 +83,13 @@ pub struct ReplSession {
     history: Vec<String>,
     temp_dir: PathBuf,
     eval_counter: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ExprPlan {
+    is_unit: bool,
+    showable: bool,
+    type_str: String,
 }
 
 impl ReplSession {
@@ -182,7 +190,12 @@ impl ReplSession {
         if trimmed.is_empty() {
             return Err(ReplError::Message("usage: :type <expr>".to_string()));
         }
-        let current = format!("let __repl_val = {trimmed};");
+        Ok(self.check_expr_info(trimmed)?.1)
+    }
+
+    /// Type-checks `<expr>` once inside the current session context, returning `(is_unit, display_type)`.
+    fn check_expr_info(&self, expr_src: &str) -> Result<(bool, String), ReplError> {
+        let current = format!("let __repl_val = {expr_src};");
         let source =
             Self::synthesize_source(&self.preamble, &self.items, &self.bindings, Some(&current));
         let file_name = "<repl>";
@@ -195,12 +208,53 @@ impl ReplSession {
             .ok_or_else(|| ReplError::Message("internal error: missing REPL main".to_string()))?;
         for stmt in main_fn.body.stmts.iter().rev() {
             if let TypedStmt::Let { value, .. } = stmt {
-                return Ok(value.ty.display(&typed.structs, &typed.enums));
+                let is_unit = matches!(value.ty, Ty::Unit);
+                let type_str = value.ty.display(&typed.structs, &typed.enums);
+                return Ok((is_unit, type_str));
             }
         }
         Err(ReplError::Message(
             "could not determine expression type".to_string(),
         ))
+    }
+
+    /// Plans how to evaluate and display a bare expression:
+    /// 1. `Unit` (`()`): execute silently.
+    /// 2. `Show` implemented (`to_string(__repl_val)` type-checks): print via `to_string`.
+    /// 3. `Show` unavailable (`E0303_UNSATISFIED_TRAIT_BOUND`): execute silently and print `<val: T>`.
+    fn plan_expr(&self, expr_src: &str) -> Result<ExprPlan, ReplError> {
+        let (is_unit, type_str) = self.check_expr_info(expr_src)?;
+        if is_unit {
+            return Ok(ExprPlan {
+                is_unit: true,
+                showable: false,
+                type_str,
+            });
+        }
+        let show_stmt = format!("let __repl_val = {expr_src};\nprintln(to_string(__repl_val));");
+        let show_src =
+            Self::synthesize_source(&self.preamble, &self.items, &self.bindings, Some(&show_stmt));
+        let ast = parse_source("<repl>", &show_src).map_err(ReplError::Diagnostics)?;
+        match check_program("<repl>", &show_src, &ast) {
+            Ok(_) => Ok(ExprPlan {
+                is_unit: false,
+                showable: true,
+                type_str,
+            }),
+            Err(diags)
+                if !diags.is_empty()
+                    && diags
+                        .iter()
+                        .all(|d| d.error_code == E0303_UNSATISFIED_TRAIT_BOUND) =>
+            {
+                Ok(ExprPlan {
+                    is_unit: false,
+                    showable: false,
+                    type_str,
+                })
+            }
+            Err(diags) => Err(ReplError::Diagnostics(diags)),
+        }
     }
 
     /// Evaluates one complete input block atomically.
@@ -252,7 +306,12 @@ impl ReplSession {
                 Ok(EvalOutcome::Ok)
             }
             InputKind::Expr => {
-                let current = format!("let __repl_val = {trimmed};\nprintln(to_string(__repl_val));");
+                let plan = self.plan_expr(trimmed)?;
+                let current = if plan.showable {
+                    format!("let __repl_val = {trimmed};\nprintln(to_string(__repl_val));")
+                } else {
+                    format!("let __repl_val = {trimmed};")
+                };
                 let src = Self::synthesize_source(
                     &self.preamble,
                     &self.items,
@@ -260,6 +319,9 @@ impl ReplSession {
                     Some(&current),
                 );
                 self.compile_and_run(&src)?;
+                if !plan.is_unit && !plan.showable {
+                    println!("<val: {}>", plan.type_str);
+                }
                 self.history.push(trimmed.to_string());
                 Ok(EvalOutcome::Ok)
             }
@@ -555,5 +617,72 @@ fn main() with(Io, Sys) {
             session.infer_expr_type("x + 5").unwrap(),
             "i64"
         );
+    }
+
+    #[test]
+    fn plans_unit_show_and_unshowable_fallback_expressions() {
+        let mut session = ReplSession::new().expect("repl session");
+        assert_eq!(session.eval("type NoShow = (x: i64);").unwrap(), EvalOutcome::Ok);
+
+        // Unit: silent.
+        assert_eq!(
+            session.plan_expr("()").unwrap(),
+            ExprPlan {
+                is_unit: true,
+                showable: false,
+                type_str: "()".to_string(),
+            }
+        );
+        assert_eq!(
+            session.plan_expr("println(\"hi\")").unwrap(),
+            ExprPlan {
+                is_unit: true,
+                showable: false,
+                type_str: "()".to_string(),
+            }
+        );
+
+        // Show implemented.
+        assert_eq!(
+            session.plan_expr("1 + 2").unwrap(),
+            ExprPlan {
+                is_unit: false,
+                showable: true,
+                type_str: "i64".to_string(),
+            }
+        );
+        assert_eq!(
+            session.plan_expr("[1, 2]").unwrap(),
+            ExprPlan {
+                is_unit: false,
+                showable: true,
+                type_str: "Array[i64, 2]".to_string(),
+            }
+        );
+
+        // Unshowable nominal record (no `derive(Show)`).
+        assert_eq!(
+            session.plan_expr("NoShow(x: 1)").unwrap(),
+            ExprPlan {
+                is_unit: false,
+                showable: false,
+                type_str: "NoShow".to_string(),
+            }
+        );
+
+        // Unshowable closure.
+        assert_eq!(
+            session.plan_expr("|x: i64| x + 1").unwrap(),
+            ExprPlan {
+                is_unit: false,
+                showable: false,
+                type_str: "fn(i64) -> i64".to_string(),
+            }
+        );
+
+        // Invalid expression still errors instead of falling back to `<val: ...>`.
+        assert!(session.plan_expr("1 + \"bad\"").is_err());
+        assert!(session.eval("1 + \"bad\"").is_err());
+        assert_eq!(session.history(), &["type NoShow = (x: i64);".to_string()]);
     }
 }
