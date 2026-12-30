@@ -9,7 +9,7 @@ Gobln (Gobln's Language) is a performance-oriented, pure functional programming 
 - Uses algebraic effects to explicitly track and separate side effects from pure code.
 - Achieves efficient in-place updates through Perceus / FBIP reference counting.
 - Prunes unnecessary computation with advanced loop fusion and short-circuit traversal primitives.
-- Supports AI-assisted development through low-entropy design and built-in CLI commands (such as `gob query` and `gob doc`).
+- Supports AI-assisted development through low-entropy design and built-in CLI commands (such as `gob query`, `gob doc`, `gob fmt`, and `gob repl`).
 
 ## Quick Start
 
@@ -107,7 +107,45 @@ gob build --target wasi            # build WASI .wasm artifact into target/
 gob exec target/hello.wasm         # run prebuilt .wasm with gobln_host
 wasmtime target/hello.wasm         # run standalone .wasm (no gobln_host support)
 gob clean                          # remove project-local target/
+gob fmt src/                       # format .gob files in place
+gob fmt --check src/               # check formatting (exit 1 on diffs)
+gob fmt --stdin                    # format stdin -> stdout
+gob repl                           # start interactive REPL session
 ```
+
+### Formatting (`gob fmt`)
+
+`gob fmt` is a lossless, idempotent token-stream formatter (`fmt(fmt(src)) == fmt(src)`). It preserves comments, `///` / `//!` doc-comment adjacency, and multiline string interiors (`"""..."""` / `r"""..."""`). Exit codes: `0` = clean/formatted, `1` = diffs found with `--check`, `2` = usage, I/O, parse, or config error.
+
+- `gob fmt [PATHS...]` — format files/directories in place (with no paths: formats `src/` and `tests/` inside a `gob.toml` project, or `.` skipping `target/`, `.git/`, `.gob-cache/`, `library/`, `stdlib/`).
+- `gob fmt --check [PATHS...]` — check without modifying files.
+- `gob fmt --stdin` — read UTF-8 source from stdin and write formatted output to stdout (cannot be combined with `PATHS`).
+
+By default, `gob fmt` uses progressive `fn` signature wrapping (single line → break `with(...)` / `-> Ret` before params → wrap params; `{` on its own line when 2+ lines), and collapses dot-call chains ending in multi-line closures when the header fits within width (otherwise keeps `receiver.first_call()` on line 1 before wrapping subsequent calls).
+
+Optional `[fmt]` table in `gob.toml` (defaults shown; partial tables override only specified keys; unknown keys or invalid values exit `2`):
+
+```toml
+[fmt]
+max_line_width = 120            # usize (default: 120)
+colon_space_after = true        # bool (default: true; `::` is always tight)
+chain_max_calls_per_line = 2    # usize (0 preserves existing breaks unless > max_line_width)
+chain_first_line_max_width = 60 # usize (0 always breaks before the first `.`)
+lambda_body_indent = "block"    # "block" | "param_align"
+lambda_closing = "same_line"    # "same_line" | "split"
+lambda_delim_indent = "grouped" # "grouped" | "per_delim"
+fn_param_layout = "tall"        # "tall" | "compact"
+trailing_comma = "multiline"    # "multiline" | "always" | "never"
+```
+
+### Interactive REPL (`gob repl`)
+
+`gob repl` maintains a 3-layer virtual source buffer (`preamble` / `items` / `bindings`) compiled and executed in-process via the WASI/Wasmtime pipeline, with atomic rollback on syntax, type, effect, or runtime errors (failed inputs never mutate session state or `:history`).
+
+- **Meta-commands:** `:help` / `:h`, `:history`, `:type <expr>`, `:reset`, `:quit` / `:q` (or `Ctrl-D` / EOF to exit `0`).
+- **Multiline input:** continues with `... ` while `()`, `[]`, `{}` delimiters or multiline strings (`"""`) remain open. Wrap temporary multi-line expressions or dot-call chains in `{ ... }` to avoid premature evaluation.
+- **Expression output:** `Unit` (`()`) evaluates silently; types implementing `Show` print once via `println(to_string(__repl_val))`; unshowable types (e.g., closures or nominal records without `Show`) evaluate once and print `<val: T>` (e.g., `<val: Foo>`, `<val: fn(i64) -> i64>`).
+- **Persistence notes:** expressions and trailing-`;` statements are not persisted into `bindings`; previously accepted `let` bindings are re-evaluated on subsequent turns, and redefining existing `fn`/`type`/`enum` names requires `:reset` first.
 
 Run `gob -h` for more commands and options.
 
