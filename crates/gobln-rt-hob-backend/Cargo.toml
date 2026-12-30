@@ -1,0 +1,12 @@
+[package]
+name = "gobln-rt-hob-backend"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Single runtime backend crate for the hob TEA UI library (Wayland xdg-shell / wlr-layer-shell)"
+
+[lib]
+name = "gobln_rt_hob_backend"
+crate-type = ["cdylib", "staticlib", "rlib"]
