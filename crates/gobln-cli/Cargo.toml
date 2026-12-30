@@ -22,5 +22,6 @@ gobln-rt-web = { path = "../gobln-rt-web" }
 gobln-syntax.workspace = true
 gobln-typeck.workspace = true
 gobln-wasm.workspace = true
+rustyline = { version = "19.0", default-features = false }
 serde_json.workspace = true
 wasmtime.workspace = true

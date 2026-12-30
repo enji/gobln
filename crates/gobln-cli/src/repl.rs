@@ -19,6 +19,8 @@ use gobln_syntax::{Diagnostic, LineIndex, parse_source};
 use gobln_typeck::check_program;
 use gobln_typeck::typed_ast::TypedStmt;
 use gobln_typeck::types::Ty;
+use rustyline::DefaultEditor;
+use rustyline::error::ReadlineError;
 
 use crate::config::Target;
 use crate::runner::{compile_cached, run_wasi_wasm_with_args};
@@ -471,27 +473,79 @@ pub fn run_repl_command() -> ExitCode {
         }
     };
 
-    let is_tty = io::stdin().is_terminal();
+    if io::stdin().is_terminal() {
+        run_repl_tty(&mut session)
+    } else {
+        run_repl_piped(&mut session)
+    }
+}
+
+fn run_repl_tty(session: &mut ReplSession) -> ExitCode {
+    let mut editor = match DefaultEditor::new() {
+        Ok(ed) => ed,
+        Err(e) => {
+            eprintln!("error: failed to initialize line editor: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    println!("gob repl (MVP) — type `:help` for commands, `:quit` or Ctrl-D to exit");
+    let mut buf = String::new();
+
+    loop {
+        let prompt = if buf.is_empty() { "gob> " } else { "... " };
+        let line = match editor.readline(prompt) {
+            Ok(l) => l,
+            Err(ReadlineError::Interrupted) => {
+                if !buf.is_empty() {
+                    buf.clear();
+                    eprintln!("^C (multiline input cleared)");
+                }
+                continue;
+            }
+            Err(ReadlineError::Eof) => break,
+            Err(e) => {
+                eprintln!("error: failed to read input: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
+
+        buf.push_str(&line);
+        buf.push('\n');
+        if delimiter_balance(&buf) > 0 {
+            continue;
+        }
+
+        let input = std::mem::take(&mut buf);
+        let trimmed = input.trim_end();
+        if !trimmed.is_empty() {
+            let _ = editor.add_history_entry(trimmed);
+        }
+        match session.eval(&input) {
+            Ok(EvalOutcome::Quit) => break,
+            Ok(EvalOutcome::Empty | EvalOutcome::Ok) => {
+                let _ = io::stdout().flush();
+            }
+            Err(err) => {
+                err.print();
+            }
+        }
+    }
+
+    ExitCode::SUCCESS
+}
+
+fn run_repl_piped(session: &mut ReplSession) -> ExitCode {
     let stdin = io::stdin();
     let mut reader = stdin.lock();
     let mut buf = String::new();
     let mut line = String::new();
 
-    if is_tty {
-        println!("gob repl (MVP) — type `:help` for commands, `:quit` or Ctrl-D to exit");
-    }
-
     loop {
-        if is_tty {
-            let prompt = if buf.is_empty() { "gob> " } else { "... " };
-            print!("{prompt}");
-            let _ = io::stdout().flush();
-        }
-
         line.clear();
         match reader.read_line(&mut line) {
             Ok(0) => {
-                // EOF (Ctrl-D): if there's pending buffered input, try evaluating it once, then exit 0.
+                // EOF: if there's pending buffered input, try evaluating it once, then exit 0.
                 if !buf.trim().is_empty()
                     && let Err(err) = session.eval(&buf)
                 {
