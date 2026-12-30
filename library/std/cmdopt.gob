@@ -568,70 +568,70 @@ fn _parse_short_token(state: ParseState, argv: Vec[String], idx: usize, body: St
   );
   let res = (0usize..c_len)
     .foldb(init_bundle, |bst, ci| {
-    let ch = cs[ci];
-    let free_h = ch == 'h'
-      && _find_flag_short(top.cmd.flags, 'h') == None
-      && _find_opt_short(top.cmd.opts, 'h') == None;
-    let free_v = ch == 'V'
-      && _find_flag_short(top.cmd.flags, 'V') == None
-      && _find_opt_short(top.cmd.opts, 'V') == None;
-    if free_h {
-      Stop(ShortBundleState(
-        flag_counts: bst.flag_counts,
-        opt_values: bst.opt_values,
-        skip_next: false,
-        error: Some(CliError::HelpRequested(path)),
-      ))
-    } else if free_v {
-      Stop(ShortBundleState(
-        flag_counts: bst.flag_counts,
-        opt_values: bst.opt_values,
-        skip_next: false,
-        error: Some(CliError::VersionRequested(path)),
-      ))
-    } else {
-      match _find_flag_short(top.cmd.flags, ch) {
-        Some(f) -> Continue(ShortBundleState(
-          flag_counts: bst.flag_counts.update(f.long, 1usize, |n| n + 1usize),
+      let ch = cs[ci];
+      let free_h = ch == 'h'
+        && _find_flag_short(top.cmd.flags, 'h') == None
+        && _find_opt_short(top.cmd.opts, 'h') == None;
+      let free_v = ch == 'V'
+        && _find_flag_short(top.cmd.flags, 'V') == None
+        && _find_opt_short(top.cmd.opts, 'V') == None;
+      if free_h {
+        Stop(ShortBundleState(
+          flag_counts: bst.flag_counts,
           opt_values: bst.opt_values,
           skip_next: false,
-          error: None,
-        )),
-        None -> match _find_opt_short(top.cmd.opts, ch) {
-          Some(o) -> if ci + 1usize < c_len {
-            let attached = string::from_chars(vec::slice(cs, ci + 1usize, c_len).to_vec());
-            Stop(ShortBundleState(
-              flag_counts: bst.flag_counts,
-              opt_values: _record_opt_value(bst.opt_values, o, attached),
-              skip_next: false,
-              error: None,
-            ))
-          } else {
-            match vec::get(argv, idx + 1usize) {
-              Some(val) -> Stop(ShortBundleState(
-                flag_counts: bst.flag_counts,
-                opt_values: _record_opt_value(bst.opt_values, o, val),
-                skip_next: true,
-                error: None,
-              )),
-              None -> Stop(ShortBundleState(
-                flag_counts: bst.flag_counts,
-                opt_values: bst.opt_values,
-                skip_next: false,
-                error: Some(CliError::MissingValue("-{ch}")),
-              )),
-            }
-          },
-          None -> Stop(ShortBundleState(
-            flag_counts: bst.flag_counts,
+          error: Some(CliError::HelpRequested(path)),
+        ))
+      } else if free_v {
+        Stop(ShortBundleState(
+          flag_counts: bst.flag_counts,
+          opt_values: bst.opt_values,
+          skip_next: false,
+          error: Some(CliError::VersionRequested(path)),
+        ))
+      } else {
+        match _find_flag_short(top.cmd.flags, ch) {
+          Some(f) -> Continue(ShortBundleState(
+            flag_counts: bst.flag_counts.update(f.long, 1usize, |n| n + 1usize),
             opt_values: bst.opt_values,
             skip_next: false,
-            error: Some(CliError::UnknownFlag("-{ch}")),
+            error: None,
           )),
-        },
+          None -> match _find_opt_short(top.cmd.opts, ch) {
+            Some(o) -> if ci + 1usize < c_len {
+              let attached = string::from_chars(vec::slice(cs, ci + 1usize, c_len).to_vec());
+              Stop(ShortBundleState(
+                flag_counts: bst.flag_counts,
+                opt_values: _record_opt_value(bst.opt_values, o, attached),
+                skip_next: false,
+                error: None,
+              ))
+            } else {
+              match vec::get(argv, idx + 1usize) {
+                Some(val) -> Stop(ShortBundleState(
+                  flag_counts: bst.flag_counts,
+                  opt_values: _record_opt_value(bst.opt_values, o, val),
+                  skip_next: true,
+                  error: None,
+                )),
+                None -> Stop(ShortBundleState(
+                  flag_counts: bst.flag_counts,
+                  opt_values: bst.opt_values,
+                  skip_next: false,
+                  error: Some(CliError::MissingValue("-{ch}")),
+                )),
+              }
+            },
+            None -> Stop(ShortBundleState(
+              flag_counts: bst.flag_counts,
+              opt_values: bst.opt_values,
+              skip_next: false,
+              error: Some(CliError::UnknownFlag("-{ch}")),
+            )),
+          },
+        }
       }
-    }
-  });
+    });
 
   match res.error {
     Some(err) -> _fail_state(state, err),
@@ -842,14 +842,14 @@ fn _resolve_frame_positionals
       } else {
         match vec::get(raw, idx) {
           Some(v) -> Continue(PosResolveState(positionals: acc.positionals.insert(ps.name, [v]), error: None)),
-        None -> if ps.required {
-          Stop(PosResolveState(positionals: acc.positionals, error: Some(CliError::MissingRequired("<{ps.name}>"))))
-        } else {
-          Continue(acc)
-        },
+          None -> if ps.required {
+            Stop(PosResolveState(positionals: acc.positionals, error: Some(CliError::MissingRequired("<{ps.name}>"))))
+          } else {
+            Continue(acc)
+          },
+        }
       }
-    }
-  });
+    });
 
   match res.error {
     Some(err) -> Err(err),
