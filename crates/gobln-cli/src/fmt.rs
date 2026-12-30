@@ -398,8 +398,21 @@ pub fn format_source_with_config(
     // Pass 1: gap-preserving token spacing, comments, and delimiter/lambda indentation.
     let mut out = format_tokens(src, &tokens, config);
 
-    // Pass 2: optional dot-call chain wrapping (independent of `max_line_width`).
-    out = wrap_dot_chains(file_name, &out, config);
+    // Pass 2: dot-call chain wrapping (independent of `max_line_width`).
+    // If a chain header was collapsed or re-split before a trailing closure block,
+    // re-run `format_tokens` so the closure body and `})` align with the new header line.
+    let (chained, chain_changed) = wrap_dot_chains(file_name, &out, config);
+    out = if chain_changed {
+        let li2 = LineIndex::new(&chained);
+        let (toks2, d2) = Lexer::new(file_name, &chained, &li2).tokenize();
+        if d2.is_empty() {
+            format_tokens(&chained, &toks2, config)
+        } else {
+            chained
+        }
+    } else {
+        chained
+    };
 
     // Pass 3: function parameter list layout and trailing commas.
     out = format_fn_params(file_name, &out, config);
@@ -1069,17 +1082,24 @@ fn slice_has_multiline_str(src: &str, tokens: &[Token]) -> bool {
         .any(|t| t.kind != TokenKind::Eof && is_multiline_str_raw(&src[t.span.start..t.span.end]))
 }
 
-/// Pass 2: wraps dot-call chains when exceeding `chain_max_calls_per_line`,
-/// exceeding `max_line_width`, or already multiline (ensuring every `.call()`
-/// segment after the first line sits on its own line).
+/// Pass 2: wraps/collapses dot-call chains according to `chain_max_calls_per_line`,
+/// `chain_first_line_max_width`, and `max_line_width`.
 ///
-/// Backs off cleanly when a chain contains inline `//` comments, multiline
-/// string tokens, or multiline call arguments (e.g. multi-line closures).
-fn wrap_dot_chains(file_name: &str, src: &str, config: &FmtConfig) -> String {
+/// Supports chains whose **final** segment ends with a multi-line closure block (`{ ... }`):
+/// - Case A (header through `{` fits within `chain_max_calls_per_line`, `chain_first_line_max_width`,
+///   and `max_line_width`): collapse chain header onto one line.
+/// - Case B (header too long, `receiver.first_call()` fits within `chain_first_line_max_width`):
+///   keep `receiver.first_call()` on line 1 and break before the second `.call()`.
+/// - Case C (even `receiver.first_call()` exceeds `chain_first_line_max_width`):
+///   break before the first `.call()` (style 1).
+///
+/// Backs off cleanly when a chain header contains inline `//` comments, multiline
+/// string tokens, or multiline non-final segments.
+fn wrap_dot_chains(file_name: &str, src: &str, config: &FmtConfig) -> (String, bool) {
     let line_index = LineIndex::new(src);
     let (tokens, diags) = Lexer::new(file_name, src, &line_index).tokenize();
     if !diags.is_empty() {
-        return src.to_string();
+        return (src.to_string(), false);
     }
 
     let mut edits: Vec<(usize, usize, String)> = Vec::new();
@@ -1088,8 +1108,6 @@ fn wrap_dot_chains(file_name: &str, src: &str, config: &FmtConfig) -> String {
         if tokens[i].kind == TokenKind::Eof {
             break;
         }
-        // Try to recognize a chain starting with `<receiver>` followed by `.ident(...)` segments.
-        // Skip receivers that cannot start a dot-call chain cleanly.
         if !matches!(
             tokens[i].kind,
             TokenKind::LowerIdent(_)
@@ -1105,7 +1123,6 @@ fn wrap_dot_chains(file_name: &str, src: &str, config: &FmtConfig) -> String {
             continue;
         }
 
-        // Advance through a simple primary receiver (ident, path, call, index, paren/array literal).
         let recv_start_tok = i;
         let Some(mut cur) = consume_chain_receiver(&tokens, i) else {
             i += 1;
@@ -1144,21 +1161,49 @@ fn wrap_dot_chains(file_name: &str, src: &str, config: &FmtConfig) -> String {
         }
 
         let chain_start_byte = tokens[recv_start_tok].span.start;
-        let chain_end_byte = tokens[segments.last().unwrap().1].span.end;
-        let chain_toks = &tokens[recv_start_tok..=segments.last().unwrap().1];
-
-        // Safe back-off: comments inside chain, multiline strings, or multiline segments.
+        let last_seg = *segments.last().unwrap();
         let recv_end_tok = segments[0].0 - 1;
         let recv_slice = &src[chain_start_byte..tokens[recv_end_tok].span.end];
-        let any_seg_multiline = segments.iter().any(|&(ds, de)| {
-            src[tokens[ds].span.start..tokens[de].span.end].contains('\n')
-        });
-        if recv_slice.contains('\n')
-            || any_seg_multiline
-            || gap_has_comment(src, chain_start_byte, chain_end_byte)
-            || slice_has_multiline_str(src, chain_toks)
+        if recv_slice.contains('\n') {
+            i = last_seg.1 + 1;
+            continue;
+        }
+
+        // All non-final segments must be single-line.
+        let non_final_multiline = segments[..segments.len() - 1]
+            .iter()
+            .any(|&(ds, de)| src[tokens[ds].span.start..tokens[de].span.end].contains('\n'));
+        if non_final_multiline {
+            i = last_seg.1 + 1;
+            continue;
+        }
+
+        // Check whether the final segment is a trailing multi-line closure (`... { \n ... }`).
+        let last_raw = &src[tokens[last_seg.0].span.start..tokens[last_seg.1].span.end];
+        let last_is_multiline = last_raw.contains('\n');
+        let (last_header_end_byte, last_header_tok_idx) = if last_is_multiline {
+            let Some(brace_idx) = find_trailing_closure_open_brace(&tokens, last_seg.0, last_seg.1)
+            else {
+                i = last_seg.1 + 1;
+                continue;
+            };
+            let brace_end = tokens[brace_idx].span.end;
+            let hdr_slice = &src[tokens[last_seg.0].span.start..brace_end];
+            if hdr_slice.contains('\n') {
+                i = last_seg.1 + 1;
+                continue;
+            }
+            (brace_end, brace_idx)
+        } else {
+            (tokens[last_seg.1].span.end, last_seg.1)
+        };
+
+        // Safe back-off: comments or multiline strings anywhere inside the chain header.
+        let header_toks = &tokens[recv_start_tok..=last_header_tok_idx];
+        if gap_has_comment(src, chain_start_byte, last_header_end_byte)
+            || slice_has_multiline_str(src, header_toks)
         {
-            i = segments.last().unwrap().1 + 1;
+            i = last_seg.1 + 1;
             continue;
         }
 
@@ -1166,57 +1211,125 @@ fn wrap_dot_chains(file_name: &str, src: &str, config: &FmtConfig) -> String {
             .rfind('\n')
             .map(|p| p + 1)
             .unwrap_or(0);
-        let line_end = src[chain_end_byte..]
-            .find('\n')
-            .map(|p| chain_end_byte + p)
-            .unwrap_or(src.len());
         let line_prefix = &src[line_start..chain_start_byte];
         let recv_indent = orig_leading_ws(src, chain_start_byte);
         let seg_indent = format!("{recv_indent}  ");
 
-        let raw_chain = &src[chain_start_byte..chain_end_byte];
-        let already_multiline = raw_chain.contains('\n');
-        let single_line_len = src[line_start..line_end].chars().count();
+        let raw_header = &src[chain_start_byte..last_header_end_byte];
+        let header_already_multiline = raw_header.contains('\n');
 
-        let exceeds_calls = config.chain_max_calls_per_line > 0
-            && segments.len() > config.chain_max_calls_per_line;
-        let exceeds_width =
-            !already_multiline && config.max_line_width > 0 && single_line_len > config.max_line_width;
+        let seg_header_text = |idx: usize| -> &str {
+            let (ds, de) = segments[idx];
+            if idx + 1 == segments.len() {
+                &src[tokens[ds].span.start..last_header_end_byte]
+            } else {
+                &src[tokens[ds].span.start..tokens[de].span.end]
+            }
+        };
 
-        if !already_multiline && !exceeds_calls && !exceeds_width {
-            i = segments.last().unwrap().1 + 1;
-            continue;
-        }
-
-        // Choose style 2 (`xs.map(...)\n  .filter(...)`) vs style 1 (`xs\n  .map(...)\n  .filter(...)`).
-        let first_seg_text = &src[tokens[segments[0].0].span.start..tokens[segments[0].1].span.end];
+        let first_seg_text = seg_header_text(0);
         let first_line_width = line_prefix.chars().count()
             + recv_slice.chars().count()
             + first_seg_text.chars().count();
-        let use_style_2 = config.chain_first_line_max_width > 0
+        let full_header_width = line_prefix.chars().count()
+            + recv_slice.chars().count()
+            + (0..segments.len())
+                .map(|k| seg_header_text(k).chars().count())
+                .sum::<usize>();
+
+        let calls_exceed = config.chain_max_calls_per_line > 0
+            && segments.len() > config.chain_max_calls_per_line;
+        let width_exceed =
+            config.max_line_width > 0 && full_header_width > config.max_line_width;
+        let first_line_fits = config.chain_first_line_max_width > 0
             && first_line_width <= config.chain_first_line_max_width;
+        let full_fits_first_line = config.chain_first_line_max_width == 0
+            || full_header_width <= config.chain_first_line_max_width;
 
-        let mut replacement = String::new();
-        replacement.push_str(recv_slice);
-        for (idx, &(ds, de)) in segments.iter().enumerate() {
-            let seg_text = &src[tokens[ds].span.start..tokens[de].span.end];
-            if idx == 0 && use_style_2 {
-                replacement.push_str(seg_text);
-            } else {
-                replacement.push('\n');
-                replacement.push_str(&seg_indent);
-                replacement.push_str(seg_text);
+        let replacement = if !last_is_multiline {
+            if !header_already_multiline && !calls_exceed && !width_exceed {
+                i = last_seg.1 + 1;
+                continue;
             }
+            let mut r = String::from(recv_slice);
+            for k in 0..segments.len() {
+                let txt = seg_header_text(k);
+                if k == 0 && first_line_fits {
+                    r.push_str(txt);
+                } else {
+                    r.push('\n');
+                    r.push_str(&seg_indent);
+                    r.push_str(txt);
+                }
+            }
+            r
+        } else if !calls_exceed && !width_exceed && full_fits_first_line {
+            // Case A: collapse entire chain header through `{` onto one line.
+            let mut r = String::from(recv_slice);
+            for k in 0..segments.len() {
+                r.push_str(seg_header_text(k));
+            }
+            r
+        } else if first_line_fits {
+            // Case B: keep `receiver.first_call()` on line 1; break subsequent calls.
+            let mut r = String::from(recv_slice);
+            r.push_str(first_seg_text);
+            for k in 1..segments.len() {
+                r.push('\n');
+                r.push_str(&seg_indent);
+                r.push_str(seg_header_text(k));
+            }
+            r
+        } else {
+            // Case C: break before first `.call()` (style 1).
+            let mut r = String::from(recv_slice);
+            for k in 0..segments.len() {
+                r.push('\n');
+                r.push_str(&seg_indent);
+                r.push_str(seg_header_text(k));
+            }
+            r
+        };
+
+        if replacement != raw_header {
+            edits.push((chain_start_byte, last_header_end_byte, replacement));
         }
 
-        if replacement != raw_chain {
-            edits.push((chain_start_byte, chain_end_byte, replacement));
-        }
-
-        i = segments.last().unwrap().1 + 1;
+        i = last_seg.1 + 1;
     }
 
-    apply_byte_edits(src, edits)
+    let changed = !edits.is_empty();
+    (apply_byte_edits(src, edits), changed)
+}
+
+/// Finds the opening `{` of a trailing closure block inside `tokens[seg_start..=seg_end]`
+/// (where `seg_end` is the closing `)` of the `.call(...)` segment).
+fn find_trailing_closure_open_brace(
+    tokens: &[Token],
+    seg_start: usize,
+    seg_end: usize,
+) -> Option<usize> {
+    // Expect `})` at the end of the call segment (last token is `)`, token before is `}`).
+    if seg_end < seg_start + 2 || tokens[seg_end].kind != TokenKind::RParen {
+        return None;
+    }
+    if tokens[seg_end - 1].kind != TokenKind::RBrace {
+        return None;
+    }
+    // Walk backwards from `seg_end - 1` to locate its matching `{`.
+    let mut depth = 0usize;
+    for idx in (seg_start..seg_end).rev() {
+        let k = &tokens[idx].kind;
+        if is_close_delim(k) {
+            depth += 1;
+        } else if is_open_delim(k) {
+            depth = depth.saturating_sub(1);
+            if depth == 0 && *k == TokenKind::LBrace {
+                return Some(idx);
+            }
+        }
+    }
+    None
 }
 
 fn consume_chain_receiver(tokens: &[Token], start: usize) -> Option<usize> {
@@ -2168,6 +2281,79 @@ fn fold_demo(xs: Vec[i64]) -> i64 {
             .unwrap_err()
             .to_string();
         assert!(err_bool.contains("boolean"), "{err_bool}");
+    }
+
+    #[test]
+    fn trailing_closure_chains_collapse_or_wrap_cases_a_b_c() {
+        // Case A: split chain whose header fits within 60 chars collapses onto 1 line.
+        let case_a_in = "\
+fn _resolve_command_path(root: Command, path: Vec[String]) -> Command {
+  path
+    .drop(1usize)
+    .fold(root, |curr, seg| {
+      match curr.subcommands.find(|sub| sub.name == seg) {
+        Some(sub) -> _effective_command(curr, sub),
+        None -> curr,
+      }
+    })
+}
+";
+        assert_eq!(
+            assert_fmt_invariants(case_a_in, false),
+            "\
+fn _resolve_command_path(root: Command, path: Vec[String]) -> Command {
+  path.drop(1usize).fold(root, |curr, seg| {
+    match curr.subcommands.find(|sub| sub.name == seg) {
+      Some(sub) -> _effective_command(curr, sub),
+      None -> curr,
+    }
+  })
+}
+"
+        );
+
+        // Case B: longer `.fold(...)` header keeps `path.drop(1usize)` on line 1, wraps before `.fold`.
+        let case_b_in = "\
+fn _long_fold(root: Command, path: Vec[String]) -> Command {
+  path.drop(1usize).fold(very_long_initial_accumulator_state, |curr, seg| {
+    let _ = seg;
+    curr
+  })
+}
+";
+        assert_eq!(
+            assert_fmt_invariants(case_b_in, false),
+            "\
+fn _long_fold(root: Command, path: Vec[String]) -> Command {
+  path.drop(1usize)
+    .fold(very_long_initial_accumulator_state, |curr, seg| {
+      let _ = seg;
+      curr
+    })
+}
+"
+        );
+
+        // Case C: when even `receiver.first_call()` exceeds `chain_first_line_max_width`, break before first `.`.
+        let case_c_cfg = FmtConfig {
+            chain_first_line_max_width: 12,
+            ..FmtConfig::default()
+        };
+        assert_eq!(
+            assert_fmt_invariants_with(case_a_in, false, &case_c_cfg),
+            "\
+fn _resolve_command_path(root: Command, path: Vec[String]) -> Command {
+  path
+    .drop(1usize)
+    .fold(root, |curr, seg| {
+      match curr.subcommands.find(|sub| sub.name == seg) {
+        Some(sub) -> _effective_command(curr, sub),
+        None -> curr,
+      }
+    })
+}
+"
+        );
     }
 
     #[test]
