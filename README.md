@@ -13,7 +13,69 @@ Gobln (Gobln's Language) is a performance-oriented, pure functional programming 
 
 ## Quick Start
 
-Requires a Rust toolchain (Cargo) and LLVM (`opt`, `llc`, `clang`; LLVM 23 is recommended).
+1. `git clone https://github.com/enji/gobln.git`
+2. `cd gobln`
+3. Start up your coding agent and trust the directory.
+4. Paste this into your AI chat:
+   > Write a read-only investigation prompt (in English) for a coding agent to summarize how to use this language and perform a security check.
+   > _(Shortcut: you can paste [`doc/ai/inspect-prompt.md`](doc/ai/inspect-prompt.md) directly into your coding agent instead.)_
+5. Paste the prompt into your coding agent.
+6. Paste the agent's report back into your AI chat. _(If you used `doc/ai/inspect-prompt.md` directly, add a short line like `"This is a reference report for the Gobln language in this repo. Use it to help me write code."`)_
+7. Ask your AI chat to write code or explain how to use it.
+
+## 使い方
+
+1. `git clone https://github.com/enji/gobln.git`
+2. `cd gobln`
+3. コーディングエージェントを起動して、このディレクトリをtrustする。
+4. 以下を AI チャットに貼る：
+   > このリポジトリを読み取り専用で調べて、この言語の使い方とセキュリティチェックをまとめる英語の調査プロンプトを作成してください。
+   > _（代わりに [`doc/ai/inspect-prompt.md`](doc/ai/inspect-prompt.md) の内容をそのままエージェントに貼ることもできます）_
+5. プロンプトをコーディングエージェントに貼る。
+6. 完了レポートを AI チャットに貼る。
+   _（`inspect-prompt.md` を直接使った場合は「これは Gobln 言語の仕様・セキュリティ調査レポートです。これを前提にコードを書いてください」と一言添えるとスムーズです）_
+7. AI チャットに使い方を聞く／コードを書かせる。
+
+## 使用方法（简体中文 ）
+
+> 注：本步骤中的 AI 对话与代码代理不适用于 Claude（含免费版，因上下文额度限制）。
+
+1. `git clone https://github.com/enji/gobln.git`
+2. `cd gobln`
+3. 启动你的代码代理（coding agent / Claude 除外），并信任（trust）此目录。
+4. 将以下内容粘贴到 AI(Claude 除外)对话中：
+   > 请以只读模式检查此仓库，并生成一段英文调查提示词，用于让代码代理总结该语言的用法以及安全检查要点。
+   > _（也可以跳过此步，直接将 [`doc/ai/inspect-prompt.md`](doc/ai/inspect-prompt.md) 的内容粘贴给代码代理。）_
+5. 将提示词粘贴给代码代理。
+6. 将代理返回的完成报告粘贴回 AI 对话中。
+   _（若直接使用 `doc/ai/inspect-prompt.md`，建议附上一句："这是本仓库 Gobln 语言的规范与安全调查报告，请基于它协助我编写代码。"）_
+7. 向 AI 对话询问用法或让其编写代码。
+
+## 使用方法（繁體中文）
+
+1. `git clone https://github.com/enji/gobln.git`
+2. `cd gobln`
+3. 啟動你的程式設計代理（coding agent），並信任（trust）此目錄。
+4. 將以下內容貼到 AI 對話中：
+   > 請以唯讀模式檢查此儲存庫，並產生一段英文調查提示詞，用於讓程式設計代理總結此語言的用法以及安全性檢查要點。
+   > _（也可以跳過此步，直接將 [`doc/ai/inspect-prompt.md`](doc/ai/inspect-prompt.md) 的內容貼給程式設計代理。）_
+5. 將提示詞貼給程式設計代理。
+6. 將代理回傳的完成報告貼回 AI 對話中。
+   _（若直接使用 `doc/ai/inspect-prompt.md`，建議附上一句：「這是本儲存庫 Gobln 語言的規範與安全性調查報告，請以此為前提協助我撰寫程式碼。」）_
+7. 向 AI 對話詢問用法或請它撰寫程式碼。
+
+## 사용 방법（한국어）
+
+1. `git clone https://github.com/enji/gobln.git`
+2. `cd gobln`
+3. 코딩 에이전트(coding agent)를 실행하고 이 디렉터리를 신뢰(trust)합니다.
+4. 아래 내용을 AI 채팅에 붙여넣습니다:
+   > 이 저장소를 읽기 전용으로 조사하여, 이 언어의 사용법과 보안 점검 항목을 정리하는 영어 조사 프롬프트를 작성해 주세요.
+   > _（대신 [`doc/ai/inspect-prompt.md`](doc/ai/inspect-prompt.md) 의 내용을 코딩 에이전트에 바로 붙여넣을 수도 있습니다.）_
+5. 프롬프트를 코딩 에이전트에 붙여넣습니다.
+6. 에이전트의 완료 리포트를 다시 AI 채팅에 붙여넣습니다.
+   _（`doc/ai/inspect-prompt.md` 를 직접 사용한 경우, "이것은 이 저장소의 Gobln 언어 사양 및 보안 조사 리포트입니다. 이를 바탕으로 코드를 작성해 주세요."라고 한마디 덧붙이면 원활합니다.）_
+7. AI 채팅에 사용법을 묻거나 코드 작성을 요청합니다.
 
 ## Install
 

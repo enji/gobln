@@ -5,4 +5,5 @@
 /playground/
 /benchmark/
 /.agents/
+/doc/guide_bak/
 Cargo.lock
