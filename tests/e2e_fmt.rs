@@ -325,7 +325,7 @@ fn fmt_loads_gob_toml_fmt_section_and_rejects_invalid_config() {
     let got = fs::read_to_string(&src).unwrap();
     assert_eq!(
         got,
-        "fn run(xs:Vec[i64]) -> Vec[i64] {\n  xs\n    .map(|x| x + 1)\n    .filter(|x| x > 0)\n    .collect()\n}\n"
+        "fn run(xs:Vec[i64]) -> Vec[i64] {\n  xs.map(|x| x + 1)\n    .filter(|x| x > 0)\n    .collect()\n}\n"
     );
 
     // Invalid `[fmt]` key -> exit 2 with error on stderr.
