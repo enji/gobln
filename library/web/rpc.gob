@@ -15,10 +15,9 @@ use encoding::msgpack::read_i64;
 /// let ok_env: Vec[u8] = [0x92u8, 0x00u8, 0x2au8];
 /// assert_eq(rpc::decode_response[i64](ok_env, |bs: Vec[u8], pos: usize| read_i64(bs, pos)), Ok(42));
 /// ```
-fn decode_response[T](
-  bytes: Vec[u8],
-  decode_payload: fn(Vec[u8], usize) -> Result[(T, usize), String],
-) -> Result[T, String] {
+fn decode_response[T](bytes: Vec[u8], decode_payload: fn(Vec[u8], usize) -> Result[(T, usize), String])
+  -> Result[T, String]
+{
   if len(bytes) < 3usize || bytes[0] != 0x92u8 {
     Err("expected 2-element RPC response envelope")
   } else {

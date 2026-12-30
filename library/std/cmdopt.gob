@@ -781,11 +781,7 @@ fn _sync_global_values(frames: Vec[ParseFrame]) -> Vec[ParseFrame] {
   }
 }
 
-fn _resolve_frame_opts(
-  opts: Vec[OptSpec],
-  parsed: Map[String, Vec[String]],
-  env_vars: Map[String, String],
-)
+fn _resolve_frame_opts(opts: Vec[OptSpec], parsed: Map[String, Vec[String]], env_vars: Map[String, String])
   -> Result[Map[String, Vec[String]], CliError]
 {
   let init = OptResolveState(opt_values: parsed, error: None);
@@ -816,8 +812,7 @@ fn _resolve_frame_opts(
   }
 }
 
-fn _resolve_frame_positionals(specs: Vec[PosSpec], raw: Vec[String]) -> Result[Map[String, Vec[String]], CliError]
-{
+fn _resolve_frame_positionals(specs: Vec[PosSpec], raw: Vec[String]) -> Result[Map[String, Vec[String]], CliError] {
   let spec_len = len(specs);
   let raw_len = len(raw);
   let init = PosResolveState(positionals: map::new[String, Vec[String]](), error: None);
