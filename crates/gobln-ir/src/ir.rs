@@ -128,6 +128,10 @@ pub enum IrType {
     BigIntPtr,
     /// RC-managed compiled UTF-8 regular expression handle (`std::regex::Regex`).
     RegexPtr,
+    /// RC-managed SQLite handle (`sqlite::SqliteDb`, indirect drop via `RcKind::ManagedPtr`).
+    SqlitePtr,
+    /// RC-managed PostgreSQL handle (`postgres::PgClient`, indirect drop via `RcKind::ManagedPtr`).
+    PgPtr,
     /// 2-word fat pointer `(code, env_ptr)` for Tier 2 erased `fn(A) -> B` values.
     /// - Wasm (`wasm32`): packed `i64` (`code: u32` low 32, `env_ptr: u32` high 32; `0` = non-capturing).
     /// - LLVM (64-bit): `{ ptr, ptr }` (`code: ptr`, `env_ptr: ptr`; `null` = non-capturing).
@@ -182,7 +186,7 @@ impl IrType {
             Self::SortedMapPtr => Some(RcKind::SortedMap),
             Self::MapPtr => Some(RcKind::Map),
             Self::EffectDictPtr => Some(RcKind::EffectDict),
-            Self::ManagedPtr => Some(RcKind::ManagedPtr),
+            Self::ManagedPtr | Self::SqlitePtr | Self::PgPtr => Some(RcKind::ManagedPtr),
             Self::SlicePtr => Some(RcKind::Slice),
             Self::BigIntPtr => Some(RcKind::BigInt),
             Self::RegexPtr => Some(RcKind::Regex),
@@ -236,7 +240,9 @@ impl IrType {
             | Self::OutBufPtr
             | Self::ManagedPtr
             | Self::BigIntPtr
-            | Self::RegexPtr => 4,
+            | Self::RegexPtr
+            | Self::SqlitePtr
+            | Self::PgPtr => 4,
         }
     }
 
@@ -1472,6 +1478,56 @@ pub enum IrInst {
         text: LocalId,
         start: LocalId,
         end: LocalId,
+    },
+    // ===== Optional Runtime Feature: SQLite (`"sqlite"`) =====
+    SqliteOpenInMemory {
+        dst_err: LocalId,
+        dst_val: LocalId,
+    },
+    SqliteOpen {
+        dst_err: LocalId,
+        dst_val: LocalId,
+        path: LocalId,
+    },
+    SqliteExecute {
+        dst_err: LocalId,
+        dst_val: LocalId,
+        db: LocalId,
+        sql: LocalId,
+        params: LocalId,
+    },
+    SqliteQuery {
+        dst_err: LocalId,
+        dst_val: LocalId,
+        db: LocalId,
+        sql: LocalId,
+        params: LocalId,
+    },
+    SqliteClose {
+        db: LocalId,
+    },
+    // ===== Optional Runtime Feature: PostgreSQL (`"postgres"`) =====
+    PgConnect {
+        dst_err: LocalId,
+        dst_val: LocalId,
+        dsn: LocalId,
+    },
+    PgExecute {
+        dst_err: LocalId,
+        dst_val: LocalId,
+        db: LocalId,
+        sql: LocalId,
+        params: LocalId,
+    },
+    PgQuery {
+        dst_err: LocalId,
+        dst_val: LocalId,
+        db: LocalId,
+        sql: LocalId,
+        params: LocalId,
+    },
+    PgClose {
+        db: LocalId,
     },
 }
 

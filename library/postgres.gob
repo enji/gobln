@@ -1,0 +1,21 @@
+//! Parameterized-query-only PostgreSQL client backed by optional `libgobln_rt_postgres.a`.
+//!
+//! `postgres` is not in Prelude (use `use postgres::PgClient;` or direct `postgres::*`).
+//! Its native runtime archive (`libgobln_rt_postgres.a`) is linked **only** when `postgres`
+//! operations remain reachable after DCE.
+//!
+//! Parameters passed to `execute` / `query` are tagged UTF-8 strings:
+//! `"n"` (or `""`) for `NULL`, `"s<text>"` for `TEXT`, `"i<i64>"` for `BIGINT`,
+//! `"f<f64>"` for `DOUBLE PRECISION`, and `"b1"` / `"b0"` for `BOOLEAN`.
+
+/// Connects to PostgreSQL using `dsn` (e.g. `postgres://user:pass@localhost/db`).
+builtin fn connect(dsn: String) -> Result[PgClient, String];
+
+/// Executes a parameterized SQL statement and returns the affected row count.
+builtin fn execute(db: PgClient, sql: String, params: Vec[String]) -> Result[i64, String];
+
+/// Executes a parameterized SQL query and returns rows as `Vec[Vec[String]]`.
+builtin fn query(db: PgClient, sql: String, params: Vec[String]) -> Result[Vec[Vec[String]], String];
+
+/// Closes `db` early (idempotent; handles also close automatically when dropped).
+builtin fn close(db: PgClient);

@@ -374,6 +374,15 @@ pub fn inst_local_effect_flags(inst: &IrInst) -> FnEffectFlags {
         | IrInst::RegexSplit { .. }
         | IrInst::RegexEscape { .. }
         | IrInst::RegexSliceUtf8 { .. }
+        | IrInst::SqliteOpenInMemory { .. }
+        | IrInst::SqliteOpen { .. }
+        | IrInst::SqliteExecute { .. }
+        | IrInst::SqliteQuery { .. }
+        | IrInst::SqliteClose { .. }
+        | IrInst::PgConnect { .. }
+        | IrInst::PgExecute { .. }
+        | IrInst::PgQuery { .. }
+        | IrInst::PgClose { .. }
         | IrInst::BigIntToI64 { .. }
         | IrInst::BigIntToU64 { .. }
         | IrInst::StringParseFloat { .. }
@@ -1208,6 +1217,65 @@ pub fn visit_inst_locals_mut(inst: &mut IrInst, mut f: impl FnMut(&mut LocalId, 
             f(start, false);
             f(end, false);
             f(dst, true);
+        }
+        IrInst::SqliteOpenInMemory { dst_err, dst_val } => {
+            f(dst_err, true);
+            f(dst_val, true);
+        }
+        IrInst::SqliteOpen {
+            dst_err,
+            dst_val,
+            path,
+        } => {
+            f(path, false);
+            f(dst_err, true);
+            f(dst_val, true);
+        }
+        IrInst::PgConnect {
+            dst_err,
+            dst_val,
+            dsn,
+        } => {
+            f(dsn, false);
+            f(dst_err, true);
+            f(dst_val, true);
+        }
+        IrInst::SqliteExecute {
+            dst_err,
+            dst_val,
+            db,
+            sql,
+            params,
+        }
+        | IrInst::SqliteQuery {
+            dst_err,
+            dst_val,
+            db,
+            sql,
+            params,
+        }
+        | IrInst::PgExecute {
+            dst_err,
+            dst_val,
+            db,
+            sql,
+            params,
+        }
+        | IrInst::PgQuery {
+            dst_err,
+            dst_val,
+            db,
+            sql,
+            params,
+        } => {
+            f(db, false);
+            f(sql, false);
+            f(params, false);
+            f(dst_err, true);
+            f(dst_val, true);
+        }
+        IrInst::SqliteClose { db } | IrInst::PgClose { db } => {
+            f(db, false);
         }
 
         IrInst::StructNew {

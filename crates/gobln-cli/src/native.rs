@@ -5,7 +5,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::{Context, Result, anyhow, bail};
 use gobln_ir::{IrModule, lower_program, lower_program_for_tests};
-use gobln_llvm::{EmitMode, OptLevel, emit_native_object, resolve_runtime_feature_libs};
+use gobln_llvm::{
+    EmitMode, OptLevel, emit_native_object, find_feature_spec, resolve_runtime_feature_libs,
+};
 use gobln_syntax::stdlib::stdlib_module_path_for_file;
 use gobln_syntax::{Diagnostic, parse_source, parse_stdlib_source};
 use gobln_typeck::check_program;
@@ -195,6 +197,13 @@ pub fn build_native_executable(
         link_cmd.arg(flib);
     }
     link_cmd.arg(&runtime_lib);
+    for feat in &ir.required_runtime_features {
+        if let Some(spec) = find_feature_spec(feat) {
+            for sys_lib in spec.sys_libs {
+                link_cmd.arg(format!("-l{sys_lib}"));
+            }
+        }
+    }
     for sp in &ffi.search_paths {
         let resolved = resolve_ffi_path(base_dir, sp);
         link_cmd.arg(format!("-L{}", resolved.display()));

@@ -237,6 +237,15 @@ fn may_invalidate_wasm_vec_cache(inst: &IrInst) -> bool {
             | IrInst::RegexSplit { .. }
             | IrInst::RegexEscape { .. }
             | IrInst::RegexSliceUtf8 { .. }
+            | IrInst::SqliteOpenInMemory { .. }
+            | IrInst::SqliteOpen { .. }
+            | IrInst::SqliteExecute { .. }
+            | IrInst::SqliteQuery { .. }
+            | IrInst::SqliteClose { .. }
+            | IrInst::PgConnect { .. }
+            | IrInst::PgExecute { .. }
+            | IrInst::PgQuery { .. }
+            | IrInst::PgClose { .. }
             | IrInst::VecSet { .. }
             | IrInst::VecSetUnchecked { .. }
             | IrInst::VecPush { .. }
@@ -9649,6 +9658,18 @@ impl<'a> WasmEmitter<'a> {
                 f.instruction(&Instruction::LocalGet(scratch.s1));
                 f.instruction(&Instruction::LocalSet(get(*dst).expect("dst")));
             }
+            IrInst::SqliteOpenInMemory { .. }
+            | IrInst::SqliteOpen { .. }
+            | IrInst::SqliteExecute { .. }
+            | IrInst::SqliteQuery { .. }
+            | IrInst::SqliteClose { .. }
+            | IrInst::PgConnect { .. }
+            | IrInst::PgExecute { .. }
+            | IrInst::PgQuery { .. }
+            | IrInst::PgClose { .. } => {
+                // SQLite/PostgreSQL staticlib runtimes are native-LLVM only.
+                f.instruction(&Instruction::Unreachable);
+            }
         }
         if !cache_handled {
             if may_invalidate_wasm_vec_cache(inst) {
@@ -11998,7 +12019,9 @@ fn ir_to_wasm_ty(ty: IrType) -> Option<ValType> {
         | IrType::OutBufPtr
         | IrType::ManagedPtr
         | IrType::BigIntPtr
-        | IrType::RegexPtr => Some(ValType::I32),
+        | IrType::RegexPtr
+        | IrType::SqlitePtr
+        | IrType::PgPtr => Some(ValType::I32),
         IrType::F32 => Some(ValType::F32),
         IrType::F64 => Some(ValType::F64),
     }
@@ -12244,7 +12267,9 @@ fn emit_store(f: &mut Function, ty: IrType, offset: u32) {
         | IrType::OutBufPtr
         | IrType::ManagedPtr
         | IrType::BigIntPtr
-        | IrType::RegexPtr => {
+        | IrType::RegexPtr
+        | IrType::SqlitePtr
+        | IrType::PgPtr => {
             f.instruction(&Instruction::I32Store(mem_arg(offset, 2)));
         }
     }
@@ -12288,7 +12313,9 @@ fn emit_load(f: &mut Function, ty: IrType, offset: u32) {
         | IrType::OutBufPtr
         | IrType::ManagedPtr
         | IrType::BigIntPtr
-        | IrType::RegexPtr => {
+        | IrType::RegexPtr
+        | IrType::SqlitePtr
+        | IrType::PgPtr => {
             f.instruction(&Instruction::I32Load(mem_arg(offset, 2)));
         }
     }

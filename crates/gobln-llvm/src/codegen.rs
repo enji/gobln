@@ -531,6 +531,27 @@ declare ptr @gob_regex_slice_utf8(ptr readonly, i64, i64)
 "#,
             );
         }
+        if self.ir.required_runtime_features.contains("sqlite") {
+            self.out.push_str(
+                r#"declare ptr @gob_sqlite_open_in_memory(ptr)
+declare ptr @gob_sqlite_open(ptr readonly, ptr)
+declare i64 @gob_sqlite_execute(ptr readonly, ptr readonly, ptr readonly, ptr)
+declare ptr @gob_sqlite_query(ptr readonly, ptr readonly, ptr readonly, ptr)
+declare void @gob_sqlite_close(ptr)
+
+"#,
+            );
+        }
+        if self.ir.required_runtime_features.contains("postgres") {
+            self.out.push_str(
+                r#"declare ptr @gob_pg_connect(ptr readonly, ptr)
+declare i64 @gob_pg_execute(ptr readonly, ptr readonly, ptr readonly, ptr)
+declare ptr @gob_pg_query(ptr readonly, ptr readonly, ptr readonly, ptr)
+declare void @gob_pg_close(ptr)
+
+"#,
+            );
+        }
     }
 
     fn emit_extern_decls(&mut self) {
@@ -5938,6 +5959,158 @@ declare ptr @gob_regex_slice_utf8(ptr readonly, i64, i64)
                     "  {t} = call ptr @gob_regex_slice_utf8(ptr {tv}, i64 {sv}, i64 {ev})"
                 );
                 self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::SqliteOpenInMemory { dst_err, dst_val } => {
+                let err_slot = self.tmp();
+                let _ = writeln!(self.out, "  {err_slot} = alloca ptr, align 8");
+                let _ = writeln!(self.out, "  store ptr null, ptr {err_slot}");
+                let val = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {val} = call ptr @gob_sqlite_open_in_memory(ptr {err_slot})"
+                );
+                let err = self.tmp();
+                let _ = writeln!(self.out, "  {err} = load ptr, ptr {err_slot}");
+                self.store_local(ir_fn, *dst_err, &err);
+                self.store_local(ir_fn, *dst_val, &val);
+            }
+            IrInst::SqliteOpen {
+                dst_err,
+                dst_val,
+                path,
+            } => {
+                let pv = self.load_local(ir_fn, *path);
+                let err_slot = self.tmp();
+                let _ = writeln!(self.out, "  {err_slot} = alloca ptr, align 8");
+                let _ = writeln!(self.out, "  store ptr null, ptr {err_slot}");
+                let val = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {val} = call ptr @gob_sqlite_open(ptr {pv}, ptr {err_slot})"
+                );
+                let err = self.tmp();
+                let _ = writeln!(self.out, "  {err} = load ptr, ptr {err_slot}");
+                self.store_local(ir_fn, *dst_err, &err);
+                self.store_local(ir_fn, *dst_val, &val);
+            }
+            IrInst::SqliteExecute {
+                dst_err,
+                dst_val,
+                db,
+                sql,
+                params,
+            } => {
+                let dv = self.load_local(ir_fn, *db);
+                let sv = self.load_local(ir_fn, *sql);
+                let pv = self.load_local(ir_fn, *params);
+                let err_slot = self.tmp();
+                let _ = writeln!(self.out, "  {err_slot} = alloca ptr, align 8");
+                let _ = writeln!(self.out, "  store ptr null, ptr {err_slot}");
+                let val = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {val} = call i64 @gob_sqlite_execute(ptr {dv}, ptr {sv}, ptr {pv}, ptr {err_slot})"
+                );
+                let err = self.tmp();
+                let _ = writeln!(self.out, "  {err} = load ptr, ptr {err_slot}");
+                self.store_local(ir_fn, *dst_err, &err);
+                self.store_local(ir_fn, *dst_val, &val);
+            }
+            IrInst::SqliteQuery {
+                dst_err,
+                dst_val,
+                db,
+                sql,
+                params,
+            } => {
+                let dv = self.load_local(ir_fn, *db);
+                let sv = self.load_local(ir_fn, *sql);
+                let pv = self.load_local(ir_fn, *params);
+                let err_slot = self.tmp();
+                let _ = writeln!(self.out, "  {err_slot} = alloca ptr, align 8");
+                let _ = writeln!(self.out, "  store ptr null, ptr {err_slot}");
+                let val = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {val} = call ptr @gob_sqlite_query(ptr {dv}, ptr {sv}, ptr {pv}, ptr {err_slot})"
+                );
+                let err = self.tmp();
+                let _ = writeln!(self.out, "  {err} = load ptr, ptr {err_slot}");
+                self.store_local(ir_fn, *dst_err, &err);
+                self.store_local(ir_fn, *dst_val, &val);
+            }
+            IrInst::SqliteClose { db } => {
+                let dv = self.load_local(ir_fn, *db);
+                let _ = writeln!(self.out, "  call void @gob_sqlite_close(ptr {dv})");
+            }
+            IrInst::PgConnect {
+                dst_err,
+                dst_val,
+                dsn,
+            } => {
+                let dv = self.load_local(ir_fn, *dsn);
+                let err_slot = self.tmp();
+                let _ = writeln!(self.out, "  {err_slot} = alloca ptr, align 8");
+                let _ = writeln!(self.out, "  store ptr null, ptr {err_slot}");
+                let val = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {val} = call ptr @gob_pg_connect(ptr {dv}, ptr {err_slot})"
+                );
+                let err = self.tmp();
+                let _ = writeln!(self.out, "  {err} = load ptr, ptr {err_slot}");
+                self.store_local(ir_fn, *dst_err, &err);
+                self.store_local(ir_fn, *dst_val, &val);
+            }
+            IrInst::PgExecute {
+                dst_err,
+                dst_val,
+                db,
+                sql,
+                params,
+            } => {
+                let dv = self.load_local(ir_fn, *db);
+                let sv = self.load_local(ir_fn, *sql);
+                let pv = self.load_local(ir_fn, *params);
+                let err_slot = self.tmp();
+                let _ = writeln!(self.out, "  {err_slot} = alloca ptr, align 8");
+                let _ = writeln!(self.out, "  store ptr null, ptr {err_slot}");
+                let val = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {val} = call i64 @gob_pg_execute(ptr {dv}, ptr {sv}, ptr {pv}, ptr {err_slot})"
+                );
+                let err = self.tmp();
+                let _ = writeln!(self.out, "  {err} = load ptr, ptr {err_slot}");
+                self.store_local(ir_fn, *dst_err, &err);
+                self.store_local(ir_fn, *dst_val, &val);
+            }
+            IrInst::PgQuery {
+                dst_err,
+                dst_val,
+                db,
+                sql,
+                params,
+            } => {
+                let dv = self.load_local(ir_fn, *db);
+                let sv = self.load_local(ir_fn, *sql);
+                let pv = self.load_local(ir_fn, *params);
+                let err_slot = self.tmp();
+                let _ = writeln!(self.out, "  {err_slot} = alloca ptr, align 8");
+                let _ = writeln!(self.out, "  store ptr null, ptr {err_slot}");
+                let val = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {val} = call ptr @gob_pg_query(ptr {dv}, ptr {sv}, ptr {pv}, ptr {err_slot})"
+                );
+                let err = self.tmp();
+                let _ = writeln!(self.out, "  {err} = load ptr, ptr {err_slot}");
+                self.store_local(ir_fn, *dst_err, &err);
+                self.store_local(ir_fn, *dst_val, &val);
+            }
+            IrInst::PgClose { db } => {
+                let dv = self.load_local(ir_fn, *db);
+                let _ = writeln!(self.out, "  call void @gob_pg_close(ptr {dv})");
             }
         }
     }

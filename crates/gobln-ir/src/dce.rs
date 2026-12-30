@@ -15,6 +15,12 @@ pub fn compute_required_runtime_features(module: &IrModule) -> BTreeSet<String> 
         if func.ret_type == IrType::RegexPtr || func.locals.contains(&IrType::RegexPtr) {
             features.insert("regex".to_string());
         }
+        if func.ret_type == IrType::SqlitePtr || func.locals.contains(&IrType::SqlitePtr) {
+            features.insert("sqlite".to_string());
+        }
+        if func.ret_type == IrType::PgPtr || func.locals.contains(&IrType::PgPtr) {
+            features.insert("postgres".to_string());
+        }
         for bb in &func.blocks {
             for inst in &bb.insts {
                 match inst {
@@ -50,6 +56,19 @@ pub fn compute_required_runtime_features(module: &IrModule) -> BTreeSet<String> 
                         ..
                     } => {
                         features.insert("regex".to_string());
+                    }
+                    IrInst::SqliteOpenInMemory { .. }
+                    | IrInst::SqliteOpen { .. }
+                    | IrInst::SqliteExecute { .. }
+                    | IrInst::SqliteQuery { .. }
+                    | IrInst::SqliteClose { .. } => {
+                        features.insert("sqlite".to_string());
+                    }
+                    IrInst::PgConnect { .. }
+                    | IrInst::PgExecute { .. }
+                    | IrInst::PgQuery { .. }
+                    | IrInst::PgClose { .. } => {
+                        features.insert("postgres".to_string());
                     }
                     _ => {}
                 }

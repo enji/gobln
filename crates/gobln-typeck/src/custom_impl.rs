@@ -393,6 +393,8 @@ impl<'a> TypeChecker<'a> {
             Ty::Hasher
                 | Ty::BigInt
                 | Ty::Regex
+                | Ty::SqliteDb
+                | Ty::PgClient
                 | Ty::String
                 | Ty::Vec(_)
                 | Ty::Slice(_)

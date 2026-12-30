@@ -931,6 +931,41 @@ pub const BUILTIN_FNS: &[BuiltinFnSpec] = &[
         "split(re: Regex, text: String) -> Vec[String]",
     ),
     spec("regex", "escape", "escape(text: String) -> String"),
+    // Opt-in parameterized-query-only SQLite client (`sqlite`, not in Prelude; runtime feature `"sqlite"`).
+    spec(
+        "sqlite",
+        "open_in_memory",
+        "open_in_memory() -> Result[SqliteDb, String]",
+    ),
+    spec("sqlite", "open", "open(path: String) -> Result[SqliteDb, String]"),
+    spec(
+        "sqlite",
+        "execute",
+        "execute(db: SqliteDb, sql: String, params: Vec[String]) -> Result[i64, String]",
+    ),
+    spec(
+        "sqlite",
+        "query",
+        "query(db: SqliteDb, sql: String, params: Vec[String]) -> Result[Vec[Vec[String]], String]",
+    ),
+    spec("sqlite", "close", "close(db: SqliteDb)"),
+    // Opt-in parameterized-query-only PostgreSQL client (`postgres`, not in Prelude; runtime feature `"postgres"`).
+    spec(
+        "postgres",
+        "connect",
+        "connect(dsn: String) -> Result[PgClient, String]",
+    ),
+    spec(
+        "postgres",
+        "execute",
+        "execute(db: PgClient, sql: String, params: Vec[String]) -> Result[i64, String]",
+    ),
+    spec(
+        "postgres",
+        "query",
+        "query(db: PgClient, sql: String, params: Vec[String]) -> Result[Vec[Vec[String]], String]",
+    ),
+    spec("postgres", "close", "close(db: PgClient)"),
     // Streaming Hasher (`std.hasher`).
     spec("std::hasher", "new", "new() -> Hasher"),
     spec(
@@ -1065,6 +1100,8 @@ pub fn prelude_symbols() -> Vec<PreludeSymbol> {
                     && b.module != "std::math"
                     && b.module != "bigint"
                     && b.module != "regex"
+                    && b.module != "sqlite"
+                    && b.module != "postgres"
                     && b.module != "std::hasher"
                     && b.module != "std::float"
                     && !b.module.starts_with("std::collections::")
@@ -1149,6 +1186,16 @@ mod tests {
             } else if b.module == "regex" {
                 format!(
                     "use regex::{{Regex, {}}};\nfn probe() {{\n  let _x = {}();\n}}\n",
+                    b.name, b.name
+                )
+            } else if b.module == "sqlite" {
+                format!(
+                    "use sqlite::{{SqliteDb, {}}};\nfn probe() {{\n  let _x = {}();\n}}\n",
+                    b.name, b.name
+                )
+            } else if b.module == "postgres" {
+                format!(
+                    "use postgres::{{PgClient, {}}};\nfn probe() {{\n  let _x = {}();\n}}\n",
                     b.name, b.name
                 )
             } else if b.module == "std::hasher" {

@@ -17,6 +17,7 @@ pub struct RuntimeFeatureSpec {
     pub crate_name: &'static str,
     pub archive_name: &'static str,
     pub env_override: &'static str,
+    pub sys_libs: &'static [&'static str],
 }
 
 pub const RUNTIME_FEATURE_SPECS: &[RuntimeFeatureSpec] = &[
@@ -25,12 +26,28 @@ pub const RUNTIME_FEATURE_SPECS: &[RuntimeFeatureSpec] = &[
         crate_name: "gobln-rt-bigint",
         archive_name: "libgobln_rt_bigint.a",
         env_override: "GOBLN_RT_BIGINT_LIB",
+        sys_libs: &[],
     },
     RuntimeFeatureSpec {
         feature: "regex",
         crate_name: "gobln-rt-regex",
         archive_name: "libgobln_rt_regex.a",
         env_override: "GOBLN_RT_REGEX_LIB",
+        sys_libs: &[],
+    },
+    RuntimeFeatureSpec {
+        feature: "sqlite",
+        crate_name: "gobln-rt-sqlite",
+        archive_name: "libgobln_rt_sqlite.a",
+        env_override: "GOBLN_RT_SQLITE_LIB",
+        sys_libs: &["sqlite3"],
+    },
+    RuntimeFeatureSpec {
+        feature: "postgres",
+        crate_name: "gobln-rt-postgres",
+        archive_name: "libgobln_rt_postgres.a",
+        env_override: "GOBLN_RT_POSTGRES_LIB",
+        sys_libs: &[],
     },
 ];
 

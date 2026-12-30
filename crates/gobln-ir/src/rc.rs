@@ -1156,7 +1156,14 @@ pub(crate) fn inst_def(inst: &IrInst) -> Option<LocalId> {
         | IrInst::RegexEscape { dst, .. }
         | IrInst::RegexSliceUtf8 { dst, .. } => Some(*dst),
         IrInst::BigIntParseRadix { dst_val, .. } => Some(*dst_val),
-        IrInst::RegexCompile { dst_val, .. } => Some(*dst_val),
+        IrInst::RegexCompile { dst_val, .. }
+        | IrInst::SqliteOpenInMemory { dst_val, .. }
+        | IrInst::SqliteOpen { dst_val, .. }
+        | IrInst::SqliteExecute { dst_val, .. }
+        | IrInst::SqliteQuery { dst_val, .. }
+        | IrInst::PgConnect { dst_val, .. }
+        | IrInst::PgExecute { dst_val, .. }
+        | IrInst::PgQuery { dst_val, .. } => Some(*dst_val),
         IrInst::RegexFind { dst_found, .. } => Some(*dst_found),
         IrInst::RegexCapturesAllFlat { dst_vec, .. } => Some(*dst_vec),
         IrInst::Call { dst, .. }
@@ -1179,7 +1186,9 @@ pub(crate) fn inst_def(inst: &IrInst) -> Option<LocalId> {
         | IrInst::FfiFreeCStr { .. }
         | IrInst::StringParseFloat { .. }
         | IrInst::BigIntToI64 { .. }
-        | IrInst::BigIntToU64 { .. } => None,
+        | IrInst::BigIntToU64 { .. }
+        | IrInst::SqliteClose { .. }
+        | IrInst::PgClose { .. } => None,
     }
 }
 
@@ -1299,6 +1308,22 @@ fn inst_borrowed_uses(inst: &IrInst, callee_borrows: &[Vec<bool>]) -> Vec<LocalI
         IrInst::RegexSliceUtf8 {
             text, start, end, ..
         } => vec![*text, *start, *end],
+        IrInst::SqliteOpenInMemory { .. } => Vec::new(),
+        IrInst::SqliteOpen { path, .. } => vec![*path],
+        IrInst::PgConnect { dsn, .. } => vec![*dsn],
+        IrInst::SqliteExecute {
+            db, sql, params, ..
+        }
+        | IrInst::SqliteQuery {
+            db, sql, params, ..
+        }
+        | IrInst::PgExecute {
+            db, sql, params, ..
+        }
+        | IrInst::PgQuery {
+            db, sql, params, ..
+        } => vec![*db, *sql, *params],
+        IrInst::SqliteClose { db } | IrInst::PgClose { db } => vec![*db],
         IrInst::StringByteAt { s, index, .. } => vec![*s, *index],
         IrInst::StringDecodeChar { s, pos, .. } => vec![*s, *pos],
         IrInst::StringConcat { a, b, .. }

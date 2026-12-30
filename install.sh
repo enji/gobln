@@ -53,11 +53,13 @@ echo "==> Building native runtime static libraries..."
 cargo build --release -p gobln-runtime
 cargo build --release -p gobln-rt-bigint
 cargo build --release -p gobln-rt-regex
+cargo build --release -p gobln-rt-sqlite
+cargo build --release -p gobln-rt-postgres
 
 if [ "$USE_CARGO_INSTALL" -eq 1 ]; then
   echo "==> Installing static libraries to $LIB_DIR..."
   mkdir -p "$LIB_DIR"
-  for lib in libgobln_runtime.a libgobln_rt_bigint.a libgobln_rt_regex.a; do
+  for lib in libgobln_runtime.a libgobln_rt_bigint.a libgobln_rt_regex.a libgobln_rt_sqlite.a libgobln_rt_postgres.a; do
     if [ -f "target/release/$lib" ]; then
       install -m 0644 "target/release/$lib" "$LIB_DIR/$lib"
     else
@@ -78,6 +80,8 @@ If 'gob' does not auto-detect $LIB_DIR, export:
   export GOBLN_RUNTIME_LIB="$LIB_DIR/libgobln_runtime.a"
   export GOBLN_RT_BIGINT_LIB="$LIB_DIR/libgobln_rt_bigint.a"
   export GOBLN_RT_REGEX_LIB="$LIB_DIR/libgobln_rt_regex.a"
+  export GOBLN_RT_SQLITE_LIB="$LIB_DIR/libgobln_rt_sqlite.a"
+  export GOBLN_RT_POSTGRES_LIB="$LIB_DIR/libgobln_rt_postgres.a"
 EOF
 else
   echo "==> Building gob CLI inside repository (target/release/gob)..."
@@ -87,7 +91,7 @@ else
 
 Done (repo-local only; nothing written outside this repository)!
 - Binary:    $SCRIPT_DIR/target/release/gob
-- Libraries: $SCRIPT_DIR/target/release/libgobln_{runtime,rt_bigint,rt_regex}.a
+- Libraries: $SCRIPT_DIR/target/release/libgobln_{runtime,rt_bigint,rt_regex,rt_sqlite,rt_postgres}.a
 - Run with:  ./target/release/gob <command>
   (or add $SCRIPT_DIR/target/release to PATH)
 EOF

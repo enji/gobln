@@ -324,6 +324,17 @@ pub enum IntrinsicOp {
     RegexReplaceAll,
     RegexSplit,
     RegexEscape,
+    // Optional native SQLite client (`sqlite`, runtime feature `"sqlite"`)
+    SqliteOpenInMemory,
+    SqliteOpen,
+    SqliteExecute,
+    SqliteQuery,
+    SqliteClose,
+    // Optional native PostgreSQL client (`postgres`, runtime feature `"postgres"`)
+    PgConnect,
+    PgExecute,
+    PgQuery,
+    PgClose,
 }
 
 #[derive(Debug, Clone)]

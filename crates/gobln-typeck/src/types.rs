@@ -102,6 +102,10 @@ pub enum Ty {
     BigInt,
     /// Compiled immutable linear-time UTF-8 regular expression handle (`regex::Regex`).
     Regex,
+    /// RC-managed SQLite database handle (`sqlite::SqliteDb`).
+    SqliteDb,
+    /// RC-managed PostgreSQL client handle (`postgres::PgClient`).
+    PgClient,
     /// Pure deterministic streaming hasher state (`std.hasher.Hasher`, lowered to scalar `u64`).
     Hasher,
     Fn {
@@ -312,6 +316,8 @@ impl Ty {
             Self::ManagedPtr => "ManagedPtr".to_string(),
             Self::BigInt => "BigInt".to_string(),
             Self::Regex => "Regex".to_string(),
+            Self::SqliteDb => "SqliteDb".to_string(),
+            Self::PgClient => "PgClient".to_string(),
             Self::Hasher => "Hasher".to_string(),
             Self::Fn {
                 params,

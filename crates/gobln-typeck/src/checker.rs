@@ -138,6 +138,8 @@ pub(crate) struct TypeChecker<'a> {
     pub(crate) string_imported: HashSet<String>,
     pub(crate) bigint_imported: HashSet<String>,
     pub(crate) regex_imported: HashSet<String>,
+    pub(crate) sqlite_imported: HashSet<String>,
+    pub(crate) postgres_imported: HashSet<String>,
     /// Cached `EnumId` of prelude `enum Ordering { Less, Equal, Greater }`.
     pub(crate) ordering_enum_id: Option<EnumId>,
     /// Type aliases introduced via `use std.collections.map.Map as Dict;`.
@@ -302,6 +304,8 @@ impl<'a> TypeChecker<'a> {
             string_imported: HashSet::new(),
             bigint_imported: HashSet::new(),
             regex_imported: HashSet::new(),
+            sqlite_imported: HashSet::new(),
+            postgres_imported: HashSet::new(),
             ordering_enum_id: None,
             type_aliases: HashMap::new(),
             traits: Vec::new(),
@@ -1448,6 +1452,12 @@ impl<'a> TypeChecker<'a> {
                         "regex" => {
                             self.regex_imported.insert(sig.name.clone());
                         }
+                        "sqlite" => {
+                            self.sqlite_imported.insert(sig.name.clone());
+                        }
+                        "postgres" => {
+                            self.postgres_imported.insert(sig.name.clone());
+                        }
                         "std::html" => {
                             self.html_imported.insert(sig.name.clone());
                         }
@@ -2435,6 +2445,10 @@ impl<'a> TypeChecker<'a> {
                     self.bigint_imported.insert(sym.clone());
                 } else if mod_path == "regex" && exported_builtins.contains(sym.as_str()) {
                     self.regex_imported.insert(sym.clone());
+                } else if mod_path == "sqlite" && exported_builtins.contains(sym.as_str()) {
+                    self.sqlite_imported.insert(sym.clone());
+                } else if mod_path == "postgres" && exported_builtins.contains(sym.as_str()) {
+                    self.postgres_imported.insert(sym.clone());
                 }
             }
         }
@@ -3976,6 +3990,26 @@ impl<'a> TypeChecker<'a> {
                             ));
                         }
                         Ty::Regex
+                    }
+                    "SqliteDb" => {
+                        if !args.is_empty() {
+                            self.diagnostics.push(self.diag(
+                                E0206_ARITY_MISMATCH,
+                                format!("`SqliteDb` takes 0 type arguments, found {}", args.len()),
+                                te.span,
+                            ));
+                        }
+                        Ty::SqliteDb
+                    }
+                    "PgClient" => {
+                        if !args.is_empty() {
+                            self.diagnostics.push(self.diag(
+                                E0206_ARITY_MISMATCH,
+                                format!("`PgClient` takes 0 type arguments, found {}", args.len()),
+                                te.span,
+                            ));
+                        }
+                        Ty::PgClient
                     }
                     "Hasher" => {
                         if !args.is_empty() {
@@ -6570,6 +6604,8 @@ impl<'a> TypeChecker<'a> {
             }
             "bigint" => "bigint",
             "regex" => "regex",
+            "sqlite" => "sqlite",
+            "postgres" => "postgres",
             other => other,
         };
         self.std_module_builtins
@@ -12666,6 +12702,189 @@ impl<'a> TypeChecker<'a> {
         }
     }
 
+    #[inline(never)]
+    fn try_check_sqlite_intrinsic(
+        &mut self,
+        name: &str,
+        args: &[Expr],
+        span: Span,
+    ) -> Option<TypedExpr> {
+        let bare = if let Some(rest) = name.strip_prefix("sqlite::") {
+            rest
+        } else if !name.contains('.')
+            && (self.sqlite_imported.contains(name)
+                || self.current_checking_module.as_deref() == Some("sqlite")
+                || self
+                    .current_checking_module
+                    .as_deref()
+                    .and_then(|cm| self.module_imports.get(cm))
+                    .is_some_and(|s| {
+                        s.imported_symbols.get(name).map(String::as_str) == Some("sqlite")
+                    }))
+        {
+            name
+        } else {
+            return None;
+        };
+
+        match bare {
+            "open_in_memory" => {
+                if !self.check_arity(name, args, 0, span) {
+                    return Some(self.err_expr(span));
+                }
+                Some(TypedExpr {
+                    kind: TypedExprKind::IntrinsicCall {
+                        op: IntrinsicOp::SqliteOpenInMemory,
+                        args: Vec::new(),
+                    },
+                    ty: Ty::Result(Box::new(Ty::SqliteDb), Box::new(Ty::String)),
+                    span,
+                })
+            }
+            "open" => {
+                if !self.check_arity(name, args, 1, span) {
+                    return Some(self.err_expr(span));
+                }
+                let p = self.check_expr(&args[0], Some(&Ty::String));
+                self.expect_ty_match(&Ty::String, &p.ty, p.span, "`sqlite::open` path");
+                Some(TypedExpr {
+                    kind: TypedExprKind::IntrinsicCall {
+                        op: IntrinsicOp::SqliteOpen,
+                        args: vec![p],
+                    },
+                    ty: Ty::Result(Box::new(Ty::SqliteDb), Box::new(Ty::String)),
+                    span,
+                })
+            }
+            "execute" | "query" => {
+                if !self.check_arity(name, args, 3, span) {
+                    return Some(self.err_expr(span));
+                }
+                let db = self.check_expr(&args[0], Some(&Ty::SqliteDb));
+                self.expect_ty_match(&Ty::SqliteDb, &db.ty, db.span, &format!("`{name}` db"));
+                let sql = self.check_expr(&args[1], Some(&Ty::String));
+                self.expect_ty_match(&Ty::String, &sql.ty, sql.span, &format!("`{name}` sql"));
+                let vec_str = Ty::Vec(Box::new(Ty::String));
+                let params = self.check_expr(&args[2], Some(&vec_str));
+                self.expect_ty_match(&vec_str, &params.ty, params.span, &format!("`{name}` params"));
+                let (op, ok_ty) = if bare == "execute" {
+                    (IntrinsicOp::SqliteExecute, Ty::I64)
+                } else {
+                    (IntrinsicOp::SqliteQuery, Ty::Vec(Box::new(vec_str)))
+                };
+                Some(TypedExpr {
+                    kind: TypedExprKind::IntrinsicCall {
+                        op,
+                        args: vec![db, sql, params],
+                    },
+                    ty: Ty::Result(Box::new(ok_ty), Box::new(Ty::String)),
+                    span,
+                })
+            }
+            "close" => {
+                if !self.check_arity(name, args, 1, span) {
+                    return Some(self.err_expr(span));
+                }
+                let db = self.check_expr(&args[0], Some(&Ty::SqliteDb));
+                self.expect_ty_match(&Ty::SqliteDb, &db.ty, db.span, "`sqlite::close` db");
+                Some(TypedExpr {
+                    kind: TypedExprKind::IntrinsicCall {
+                        op: IntrinsicOp::SqliteClose,
+                        args: vec![db],
+                    },
+                    ty: Ty::Unit,
+                    span,
+                })
+            }
+            _ => None,
+        }
+    }
+
+    #[inline(never)]
+    fn try_check_postgres_intrinsic(
+        &mut self,
+        name: &str,
+        args: &[Expr],
+        span: Span,
+    ) -> Option<TypedExpr> {
+        let bare = if let Some(rest) = name.strip_prefix("postgres::") {
+            rest
+        } else if !name.contains('.')
+            && (self.postgres_imported.contains(name)
+                || self.current_checking_module.as_deref() == Some("postgres")
+                || self
+                    .current_checking_module
+                    .as_deref()
+                    .and_then(|cm| self.module_imports.get(cm))
+                    .is_some_and(|s| {
+                        s.imported_symbols.get(name).map(String::as_str) == Some("postgres")
+                    }))
+        {
+            name
+        } else {
+            return None;
+        };
+
+        match bare {
+            "connect" => {
+                if !self.check_arity(name, args, 1, span) {
+                    return Some(self.err_expr(span));
+                }
+                let dsn = self.check_expr(&args[0], Some(&Ty::String));
+                self.expect_ty_match(&Ty::String, &dsn.ty, dsn.span, "`postgres::connect` dsn");
+                Some(TypedExpr {
+                    kind: TypedExprKind::IntrinsicCall {
+                        op: IntrinsicOp::PgConnect,
+                        args: vec![dsn],
+                    },
+                    ty: Ty::Result(Box::new(Ty::PgClient), Box::new(Ty::String)),
+                    span,
+                })
+            }
+            "execute" | "query" => {
+                if !self.check_arity(name, args, 3, span) {
+                    return Some(self.err_expr(span));
+                }
+                let db = self.check_expr(&args[0], Some(&Ty::PgClient));
+                self.expect_ty_match(&Ty::PgClient, &db.ty, db.span, &format!("`{name}` db"));
+                let sql = self.check_expr(&args[1], Some(&Ty::String));
+                self.expect_ty_match(&Ty::String, &sql.ty, sql.span, &format!("`{name}` sql"));
+                let vec_str = Ty::Vec(Box::new(Ty::String));
+                let params = self.check_expr(&args[2], Some(&vec_str));
+                self.expect_ty_match(&vec_str, &params.ty, params.span, &format!("`{name}` params"));
+                let (op, ok_ty) = if bare == "execute" {
+                    (IntrinsicOp::PgExecute, Ty::I64)
+                } else {
+                    (IntrinsicOp::PgQuery, Ty::Vec(Box::new(vec_str)))
+                };
+                Some(TypedExpr {
+                    kind: TypedExprKind::IntrinsicCall {
+                        op,
+                        args: vec![db, sql, params],
+                    },
+                    ty: Ty::Result(Box::new(ok_ty), Box::new(Ty::String)),
+                    span,
+                })
+            }
+            "close" => {
+                if !self.check_arity(name, args, 1, span) {
+                    return Some(self.err_expr(span));
+                }
+                let db = self.check_expr(&args[0], Some(&Ty::PgClient));
+                self.expect_ty_match(&Ty::PgClient, &db.ty, db.span, "`postgres::close` db");
+                Some(TypedExpr {
+                    kind: TypedExprKind::IntrinsicCall {
+                        op: IntrinsicOp::PgClose,
+                        args: vec![db],
+                    },
+                    ty: Ty::Unit,
+                    span,
+                })
+            }
+            _ => None,
+        }
+    }
+
     fn try_check_intrinsic(
         &mut self,
         name: &str,
@@ -12687,6 +12906,12 @@ impl<'a> TypeChecker<'a> {
             return Some(res);
         }
         if let Some(res) = self.try_check_regex_intrinsic(name, args, span) {
+            return Some(res);
+        }
+        if let Some(res) = self.try_check_sqlite_intrinsic(name, args, span) {
+            return Some(res);
+        }
+        if let Some(res) = self.try_check_postgres_intrinsic(name, args, span) {
             return Some(res);
         }
         if let Some(res) = self.try_check_hasher_intrinsic(name, args, span) {
@@ -18779,6 +19004,8 @@ fn builtin_defining_module(ty: &Ty) -> Option<&'static str> {
         Ty::F32 | Ty::F64 => Some("std::float"),
         Ty::BigInt => Some("bigint"),
         Ty::Regex => Some("regex"),
+        Ty::SqliteDb => Some("sqlite"),
+        Ty::PgClient => Some("postgres"),
         Ty::Hasher => Some("std::hasher"),
         Ty::Array(_, _) => Some("std::collections::array"),
         Ty::Option(_) | Ty::Result(_, _) => Some("std::error"),
@@ -18916,6 +19143,8 @@ pub fn builtin_adl_methods(
                 "split",
             ],
         )),
+        "SqliteDb" => Some(("sqlite", "sqlite", &["execute", "query", "close"])),
+        "PgClient" => Some(("postgres", "postgres", &["execute", "query", "close"])),
         "Option" => Some(("std::error", "Option", &["ok_or"])),
         "Result" => Some(("std::error", "Result", &["or_fail", "map_err"])),
         "Hasher" => Some((
@@ -18961,6 +19190,8 @@ fn builtin_adl_target(ty: &Ty, fn_name: &str) -> Option<(&'static str, &'static 
         Ty::Array(_, _) => "Array",
         Ty::BigInt => "BigInt",
         Ty::Regex => "Regex",
+        Ty::SqliteDb => "SqliteDb",
+        Ty::PgClient => "PgClient",
         Ty::Option(_) => "Option",
         Ty::Result(_, _) => "Result",
         Ty::Hasher => "Hasher",
@@ -19972,6 +20203,8 @@ fn intrinsic_std_exports(mod_path: &str) -> (&'static [&'static str], &'static [
         "std::math" => (&[], &[]),
         "bigint" => (&["BigInt"], &[]),
         "regex" => (&["Regex"], &[]),
+        "sqlite" => (&["SqliteDb"], &[]),
+        "postgres" => (&["PgClient"], &[]),
         "std::hasher" => (&["Hasher"], &[]),
         "std::error" => (&["Option", "Result", "Failed"], &["context", "catch"]),
         "std::ffi" => (&["Ffi", "RawPtr", "OutBuf", "ManagedPtr"], &[]),

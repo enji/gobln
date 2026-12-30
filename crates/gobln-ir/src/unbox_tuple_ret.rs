@@ -237,7 +237,16 @@ fn collect_non_call_func_refs(module: &IrModule) -> HashSet<FuncId> {
                     | IrInst::RegexReplaceAll { .. }
                     | IrInst::RegexSplit { .. }
                     | IrInst::RegexEscape { .. }
-                    | IrInst::RegexSliceUtf8 { .. } => {}
+                    | IrInst::RegexSliceUtf8 { .. }
+                    | IrInst::SqliteOpenInMemory { .. }
+                    | IrInst::SqliteOpen { .. }
+                    | IrInst::SqliteExecute { .. }
+                    | IrInst::SqliteQuery { .. }
+                    | IrInst::SqliteClose { .. }
+                    | IrInst::PgConnect { .. }
+                    | IrInst::PgExecute { .. }
+                    | IrInst::PgQuery { .. }
+                    | IrInst::PgClose { .. } => {}
                 }
             }
         }

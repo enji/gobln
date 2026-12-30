@@ -1,0 +1,24 @@
+//! Parameterized-query-only SQLite client backed by optional `libgobln_rt_sqlite.a`.
+//!
+//! `sqlite` is not in Prelude (use `use sqlite::SqliteDb;` or direct `sqlite::*`).
+//! Its native runtime archive (`libgobln_rt_sqlite.a`) is linked **only** when `sqlite`
+//! operations remain reachable after DCE.
+//!
+//! Parameters passed to `execute` / `query` are tagged UTF-8 strings:
+//! `"n"` (or `""`) for `NULL`, `"s<text>"` for `TEXT`, `"i<i64>"` for `INTEGER`,
+//! `"f<f64>"` for `REAL`, and `"b1"` / `"b0"` for boolean integers.
+
+/// Opens an isolated in-memory SQLite database.
+builtin fn open_in_memory() -> Result[SqliteDb, String];
+
+/// Opens or creates a SQLite database file at `path`.
+builtin fn open(path: String) -> Result[SqliteDb, String];
+
+/// Executes a parameterized SQL statement and returns the affected row count.
+builtin fn execute(db: SqliteDb, sql: String, params: Vec[String]) -> Result[i64, String];
+
+/// Executes a parameterized SQL query and returns rows as `Vec[Vec[String]]`.
+builtin fn query(db: SqliteDb, sql: String, params: Vec[String]) -> Result[Vec[Vec[String]], String];
+
+/// Closes `db` early (idempotent; handles also close automatically when dropped).
+builtin fn close(db: SqliteDb);

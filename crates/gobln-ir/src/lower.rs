@@ -528,6 +528,8 @@ impl ModuleLowerer {
             Ty::ManagedPtr => IrType::ManagedPtr,
             Ty::BigInt => IrType::BigIntPtr,
             Ty::Regex => IrType::RegexPtr,
+            Ty::SqliteDb => IrType::SqlitePtr,
+            Ty::PgClient => IrType::PgPtr,
             Ty::Hasher => IrType::U64,
             Ty::TypeParam(_) => IrType::I64,
         }
@@ -10299,7 +10301,192 @@ impl<'m> FnBuilder<'m> {
                 self.emit(IrInst::RegexEscape { dst, text });
                 Some(dst)
             }
+            IntrinsicOp::SqliteOpenInMemory => {
+                let res_eid = extract_enum_id(ir_ty);
+                let dst_err = self.new_local(IrType::StringPtr);
+                let dst_val = self.new_local(IrType::SqlitePtr);
+                self.emit(IrInst::SqliteOpenInMemory { dst_err, dst_val });
+                let is_null = self.new_local(IrType::Bool);
+                self.emit(IrInst::FfiPtrIsNull {
+                    dst: is_null,
+                    ptr: dst_val,
+                });
+                Some(self.emit_result_branch(ir_ty, res_eid, is_null, dst_err, dst_val))
+            }
+            IntrinsicOp::SqliteOpen => {
+                let path = self.lower_expr(&args[0]).expect("sqlite path");
+                let res_eid = extract_enum_id(ir_ty);
+                let dst_err = self.new_local(IrType::StringPtr);
+                let dst_val = self.new_local(IrType::SqlitePtr);
+                self.emit(IrInst::SqliteOpen {
+                    dst_err,
+                    dst_val,
+                    path,
+                });
+                let is_null = self.new_local(IrType::Bool);
+                self.emit(IrInst::FfiPtrIsNull {
+                    dst: is_null,
+                    ptr: dst_val,
+                });
+                Some(self.emit_result_branch(ir_ty, res_eid, is_null, dst_err, dst_val))
+            }
+            IntrinsicOp::SqliteExecute => {
+                let db = self.lower_expr(&args[0]).expect("sqlite db");
+                let sql = self.lower_expr(&args[1]).expect("sqlite sql");
+                let params = self.lower_expr(&args[2]).expect("sqlite params");
+                let res_eid = extract_enum_id(ir_ty);
+                let dst_err = self.new_local(IrType::StringPtr);
+                let dst_val = self.new_local(IrType::I64);
+                self.emit(IrInst::SqliteExecute {
+                    dst_err,
+                    dst_val,
+                    db,
+                    sql,
+                    params,
+                });
+                let zero = self.emit_c_i64(0);
+                let is_err = self.new_local(IrType::Bool);
+                self.emit(IrInst::BinOp {
+                    dst: is_err,
+                    op: IrBinOp::Lt,
+                    lhs: dst_val,
+                    rhs: zero,
+                    operand_ty: IrType::I64,
+                });
+                Some(self.emit_result_branch(ir_ty, res_eid, is_err, dst_err, dst_val))
+            }
+            IntrinsicOp::SqliteQuery => {
+                let db = self.lower_expr(&args[0]).expect("sqlite db");
+                let sql = self.lower_expr(&args[1]).expect("sqlite sql");
+                let params = self.lower_expr(&args[2]).expect("sqlite params");
+                let res_eid = extract_enum_id(ir_ty);
+                let dst_err = self.new_local(IrType::StringPtr);
+                let dst_val = self.new_local(IrType::VecPtr);
+                self.emit(IrInst::SqliteQuery {
+                    dst_err,
+                    dst_val,
+                    db,
+                    sql,
+                    params,
+                });
+                let is_null = self.new_local(IrType::Bool);
+                self.emit(IrInst::FfiPtrIsNull {
+                    dst: is_null,
+                    ptr: dst_val,
+                });
+                Some(self.emit_result_branch(ir_ty, res_eid, is_null, dst_err, dst_val))
+            }
+            IntrinsicOp::SqliteClose => {
+                let db = self.lower_expr(&args[0]).expect("sqlite db");
+                self.emit(IrInst::SqliteClose { db });
+                None
+            }
+            IntrinsicOp::PgConnect => {
+                let dsn = self.lower_expr(&args[0]).expect("pg dsn");
+                let res_eid = extract_enum_id(ir_ty);
+                let dst_err = self.new_local(IrType::StringPtr);
+                let dst_val = self.new_local(IrType::PgPtr);
+                self.emit(IrInst::PgConnect {
+                    dst_err,
+                    dst_val,
+                    dsn,
+                });
+                let is_null = self.new_local(IrType::Bool);
+                self.emit(IrInst::FfiPtrIsNull {
+                    dst: is_null,
+                    ptr: dst_val,
+                });
+                Some(self.emit_result_branch(ir_ty, res_eid, is_null, dst_err, dst_val))
+            }
+            IntrinsicOp::PgExecute => {
+                let db = self.lower_expr(&args[0]).expect("pg db");
+                let sql = self.lower_expr(&args[1]).expect("pg sql");
+                let params = self.lower_expr(&args[2]).expect("pg params");
+                let res_eid = extract_enum_id(ir_ty);
+                let dst_err = self.new_local(IrType::StringPtr);
+                let dst_val = self.new_local(IrType::I64);
+                self.emit(IrInst::PgExecute {
+                    dst_err,
+                    dst_val,
+                    db,
+                    sql,
+                    params,
+                });
+                let zero = self.emit_c_i64(0);
+                let is_err = self.new_local(IrType::Bool);
+                self.emit(IrInst::BinOp {
+                    dst: is_err,
+                    op: IrBinOp::Lt,
+                    lhs: dst_val,
+                    rhs: zero,
+                    operand_ty: IrType::I64,
+                });
+                Some(self.emit_result_branch(ir_ty, res_eid, is_err, dst_err, dst_val))
+            }
+            IntrinsicOp::PgQuery => {
+                let db = self.lower_expr(&args[0]).expect("pg db");
+                let sql = self.lower_expr(&args[1]).expect("pg sql");
+                let params = self.lower_expr(&args[2]).expect("pg params");
+                let res_eid = extract_enum_id(ir_ty);
+                let dst_err = self.new_local(IrType::StringPtr);
+                let dst_val = self.new_local(IrType::VecPtr);
+                self.emit(IrInst::PgQuery {
+                    dst_err,
+                    dst_val,
+                    db,
+                    sql,
+                    params,
+                });
+                let is_null = self.new_local(IrType::Bool);
+                self.emit(IrInst::FfiPtrIsNull {
+                    dst: is_null,
+                    ptr: dst_val,
+                });
+                Some(self.emit_result_branch(ir_ty, res_eid, is_null, dst_err, dst_val))
+            }
+            IntrinsicOp::PgClose => {
+                let db = self.lower_expr(&args[0]).expect("pg db");
+                self.emit(IrInst::PgClose { db });
+                None
+            }
         }
+    }
+
+    fn emit_result_branch(
+        &mut self,
+        ir_ty: IrType,
+        res_eid: EnumId,
+        is_err: LocalId,
+        dst_err: LocalId,
+        dst_val: LocalId,
+    ) -> LocalId {
+        let res = self.new_local(ir_ty);
+        let err_bb = self.new_block();
+        let ok_bb = self.new_block();
+        let exit_bb = self.new_block();
+        self.terminate(Terminator::Branch {
+            cond: is_err,
+            then_bb: err_bb,
+            else_bb: ok_bb,
+        });
+        self.cur_bb = err_bb;
+        self.emit(IrInst::EnumNew {
+            dst: res,
+            enum_id: res_eid,
+            tag: RESULT_TAG_ERR,
+            payloads: vec![dst_err],
+        });
+        self.terminate(Terminator::Jump { target: exit_bb });
+        self.cur_bb = ok_bb;
+        self.emit(IrInst::EnumNew {
+            dst: res,
+            enum_id: res_eid,
+            tag: RESULT_TAG_OK,
+            payloads: vec![dst_val],
+        });
+        self.terminate(Terminator::Jump { target: exit_bb });
+        self.cur_bb = exit_bb;
+        res
     }
 
     fn emit_c_i64(&mut self, val: i64) -> LocalId {

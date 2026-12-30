@@ -152,6 +152,380 @@ impl SqliteClient {
     }
 }
 
+// ===== Synchronous C ABI (`libgobln_rt_sqlite.a`) =====
+
+/// RC-managed SQLite handle matching the indirect-drop layout (`RcKind::ManagedPtr = 6`):
+/// `[rc: i64 (+0), _pad: i64 (+8), payload: *mut SqliteHandle (+16), drop_fn (+24)]`.
+#[repr(C)]
+struct GobSqlite {
+    rc: i64,
+    _pad: i64,
+    payload: *mut SqliteHandle,
+    drop_fn: extern "C" fn(*mut u8),
+}
+
+struct SqliteHandle {
+    client: SqliteClient,
+    rt: tokio::runtime::Runtime,
+}
+
+extern "C" fn gob_sqlite_drop_payload(raw: *mut u8) {
+    if !raw.is_null() {
+        unsafe {
+            drop(Box::from_raw(raw as *mut SqliteHandle));
+        }
+    }
+}
+
+#[cfg(not(test))]
+unsafe extern "C" {
+    fn gob_alloc(size: usize) -> *mut u8;
+    fn gob_str_from_utf8_raw(ptr: *const u8, len: usize) -> *mut u8;
+    fn gob_str_raw_data(s: *const u8, out_len: *mut usize) -> *const u8;
+    fn gob_vec_new(elem_size: i64, cap: i64) -> *mut u8;
+    fn gob_vec_len(v: *const u8) -> i64;
+    fn gob_vec_get_raw(v: *const u8, idx: i64) -> i64;
+    fn gob_vec_push64(v: *mut u8, val: i64) -> *mut u8;
+    fn gob_contract_trap(msg_ptr: *const u8, msg_len: i64) -> !;
+}
+
+#[cfg(test)]
+mod ffi_stubs {
+    use std::cell::RefCell;
+
+    #[repr(C)]
+    pub struct TestStr(pub String);
+    #[repr(C)]
+    pub struct TestVec(pub Vec<i64>);
+
+    thread_local! {
+        static ALLOCS: RefCell<Vec<(*mut u8, std::alloc::Layout)>> = const { RefCell::new(Vec::new()) };
+    }
+
+    pub unsafe fn gob_alloc(size: usize) -> *mut u8 {
+        let layout = std::alloc::Layout::from_size_align(size.max(16), 16).unwrap();
+        let ptr = unsafe { std::alloc::alloc_zeroed(layout) };
+        ALLOCS.with(|a| a.borrow_mut().push((ptr, layout)));
+        ptr
+    }
+
+    pub unsafe fn gob_str_from_utf8_raw(ptr: *const u8, len: usize) -> *mut u8 {
+        let bytes = if ptr.is_null() || len == 0 {
+            &[]
+        } else {
+            unsafe { std::slice::from_raw_parts(ptr, len) }
+        };
+        let s = String::from_utf8_lossy(bytes).into_owned();
+        Box::into_raw(Box::new(TestStr(s))) as *mut u8
+    }
+
+    pub unsafe fn gob_str_raw_data(s: *const u8, out_len: *mut usize) -> *const u8 {
+        if s.is_null() {
+            unsafe { *out_len = 0 };
+            return std::ptr::null();
+        }
+        let ts = unsafe { &*(s as *const TestStr) };
+        unsafe { *out_len = ts.0.len() };
+        ts.0.as_ptr()
+    }
+
+    pub unsafe fn gob_vec_new(_elem_size: i64, cap: i64) -> *mut u8 {
+        Box::into_raw(Box::new(TestVec(Vec::with_capacity(cap.max(0) as usize)))) as *mut u8
+    }
+
+    pub unsafe fn gob_vec_len(v: *const u8) -> i64 {
+        if v.is_null() {
+            return 0;
+        }
+        unsafe { (*(v as *const TestVec)).0.len() as i64 }
+    }
+
+    pub unsafe fn gob_vec_get_raw(v: *const u8, idx: i64) -> i64 {
+        unsafe { (&(*(v as *const TestVec)).0)[idx as usize] }
+    }
+
+    pub unsafe fn gob_vec_push64(v: *mut u8, val: i64) -> *mut u8 {
+        unsafe { (*(v as *mut TestVec)).0.push(val) };
+        v
+    }
+
+    pub unsafe fn gob_contract_trap(msg_ptr: *const u8, msg_len: i64) -> ! {
+        let bytes = unsafe { std::slice::from_raw_parts(msg_ptr, msg_len.max(0) as usize) };
+        let msg = std::str::from_utf8(bytes).unwrap_or("trap");
+        panic!("{msg}");
+    }
+}
+
+#[cfg(test)]
+use ffi_stubs::{
+    gob_alloc, gob_contract_trap, gob_str_from_utf8_raw, gob_str_raw_data, gob_vec_get_raw,
+    gob_vec_len, gob_vec_new, gob_vec_push64,
+};
+
+const RC_TAG_STRING: i64 = (3 + 1) << 32; // RcKind::WithDataAt12 = 3
+const RC_TAG_VEC: i64 = (1 + 1) << 32; // RcKind::Vec = 1
+
+#[inline]
+fn trap(msg: &str) -> ! {
+    unsafe { gob_contract_trap(msg.as_ptr(), msg.len() as i64) }
+}
+
+#[inline]
+fn write_err(out_err: *mut *mut u8, msg: &str) {
+    if !out_err.is_null() {
+        unsafe {
+            *out_err = gob_str_from_utf8_raw(msg.as_ptr(), msg.len());
+        }
+    }
+}
+
+#[inline]
+unsafe fn read_gob_str<'a>(s: *const u8) -> Result<&'a str, String> {
+    if s.is_null() {
+        return Ok("");
+    }
+    let mut len: usize = 0;
+    let ptr = unsafe { gob_str_raw_data(s, &mut len) };
+    if ptr.is_null() || len == 0 {
+        return Ok("");
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
+    std::str::from_utf8(bytes)
+        .map_err(|_| "invalid UTF-8 string passed to sqlite runtime".to_string())
+}
+
+fn parse_sql_param(encoded: &str) -> Result<Value, String> {
+    if encoded.is_empty() || encoded == "n" {
+        return Ok(Value::Null);
+    }
+    let mut chars = encoded.chars();
+    let tag = chars.next().unwrap();
+    let rest = &encoded[tag.len_utf8()..];
+    match tag {
+        's' => Ok(Value::Text(rest.to_string())),
+        'i' => rest
+            .parse::<i64>()
+            .map(Value::Integer)
+            .map_err(|_| format!("invalid integer sqlite param: `{rest}`")),
+        'f' => rest
+            .parse::<f64>()
+            .map(Value::Real)
+            .map_err(|_| format!("invalid float sqlite param: `{rest}`")),
+        'b' => match rest {
+            "1" | "true" => Ok(Value::Integer(1)),
+            "0" | "false" => Ok(Value::Integer(0)),
+            _ => Err(format!("invalid bool sqlite param: `{rest}`")),
+        },
+        _ => Err(format!(
+            "invalid sqlite param tag in `{encoded}` (expected n, s<text>, i<i64>, f<f64>, b1/b0)"
+        )),
+    }
+}
+
+unsafe fn read_sql_params(params_vec: *const u8) -> Result<Vec<Value>, String> {
+    if params_vec.is_null() {
+        return Ok(Vec::new());
+    }
+    let n = unsafe { gob_vec_len(params_vec) };
+    if n <= 0 {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::with_capacity(n as usize);
+    for i in 0..n {
+        let raw = unsafe { gob_vec_get_raw(params_vec, i) } as usize as *const u8;
+        let s = unsafe { read_gob_str(raw) }?;
+        out.push(parse_sql_param(s)?);
+    }
+    Ok(out)
+}
+
+fn box_sqlite(client: SqliteClient, out_err: *mut *mut u8) -> *mut u8 {
+    let rt = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(r) => r,
+        Err(e) => {
+            write_err(out_err, &format!("sqlite runtime init failed: {e}"));
+            return std::ptr::null_mut();
+        }
+    };
+    let hdr = unsafe { gob_alloc(std::mem::size_of::<GobSqlite>()) as *mut GobSqlite };
+    let payload = Box::into_raw(Box::new(SqliteHandle { client, rt }));
+    unsafe {
+        (*hdr).rc = 1;
+        (*hdr)._pad = 0;
+        (*hdr).payload = payload;
+        (*hdr).drop_fn = gob_sqlite_drop_payload;
+    }
+    hdr as *mut u8
+}
+
+#[inline]
+unsafe fn borrow_sqlite<'a>(ptr: *const u8, out_err: *mut *mut u8) -> Option<&'a SqliteHandle> {
+    if ptr.is_null() {
+        write_err(out_err, "null SQLite handle");
+        return None;
+    }
+    let hdr = ptr as *const GobSqlite;
+    let payload = unsafe { (*hdr).payload };
+    if payload.is_null() {
+        write_err(out_err, "SQLite handle is already closed");
+        return None;
+    }
+    Some(unsafe { &*payload })
+}
+
+fn sqlite_cell_to_string(row: &Row<'_>, idx: usize) -> Result<String, rusqlite::Error> {
+    match row.get_ref(idx)? {
+        rusqlite::types::ValueRef::Null => Ok(String::new()),
+        rusqlite::types::ValueRef::Integer(i) => Ok(i.to_string()),
+        rusqlite::types::ValueRef::Real(f) => Ok(f.to_string()),
+        rusqlite::types::ValueRef::Text(b) => Ok(String::from_utf8_lossy(b).into_owned()),
+        rusqlite::types::ValueRef::Blob(b) => Ok(format!("<blob {} bytes>", b.len())),
+    }
+}
+
+/// Opens an isolated in-memory SQLite database.
+/// Returns non-null handle on success, or null with `*out_err` set on failure.
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_sqlite_open_in_memory(out_err: *mut *mut u8) -> *mut u8 {
+    match SqliteClient::open_in_memory() {
+        Ok(client) => box_sqlite(client, out_err),
+        Err(e) => {
+            write_err(out_err, &e.to_string());
+            std::ptr::null_mut()
+        }
+    }
+}
+
+/// Opens or creates a SQLite database file at `path`.
+/// Returns non-null handle on success, or null with `*out_err` set on failure.
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_sqlite_open(path: *const u8, out_err: *mut *mut u8) -> *mut u8 {
+    let p = match unsafe { read_gob_str(path) } {
+        Ok(s) => s,
+        Err(e) => {
+            write_err(out_err, &e);
+            return std::ptr::null_mut();
+        }
+    };
+    match SqliteClient::open(p) {
+        Ok(client) => box_sqlite(client, out_err),
+        Err(e) => {
+            write_err(out_err, &e.to_string());
+            std::ptr::null_mut()
+        }
+    }
+}
+
+/// Executes a parameterized SQL statement on `db`.
+/// Returns affected row count (`>= 0`) on success, or `-1` with `*out_err` set on failure.
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_sqlite_execute(
+    db: *const u8,
+    sql: *const u8,
+    params: *const u8,
+    out_err: *mut *mut u8,
+) -> i64 {
+    let Some(handle) = (unsafe { borrow_sqlite(db, out_err) }) else {
+        return -1;
+    };
+    let sql_str = match unsafe { read_gob_str(sql) } {
+        Ok(s) => s.to_string(),
+        Err(e) => {
+            write_err(out_err, &e);
+            return -1;
+        }
+    };
+    let bound = match unsafe { read_sql_params(params) } {
+        Ok(v) => v,
+        Err(e) => {
+            write_err(out_err, &e);
+            return -1;
+        }
+    };
+    match handle.rt.block_on(handle.client.execute(sql_str, bound)) {
+        Ok(affected) => affected as i64,
+        Err(e) => {
+            write_err(out_err, &e.to_string());
+            -1
+        }
+    }
+}
+
+/// Executes a parameterized SQL query on `db`, returning `Vec[Vec[String]]` rows.
+/// Returns non-null vector on success, or null with `*out_err` set on failure.
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_sqlite_query(
+    db: *const u8,
+    sql: *const u8,
+    params: *const u8,
+    out_err: *mut *mut u8,
+) -> *mut u8 {
+    let Some(handle) = (unsafe { borrow_sqlite(db, out_err) }) else {
+        return std::ptr::null_mut();
+    };
+    let sql_str = match unsafe { read_gob_str(sql) } {
+        Ok(s) => s.to_string(),
+        Err(e) => {
+            write_err(out_err, &e);
+            return std::ptr::null_mut();
+        }
+    };
+    let bound = match unsafe { read_sql_params(params) } {
+        Ok(v) => v,
+        Err(e) => {
+            write_err(out_err, &e);
+            return std::ptr::null_mut();
+        }
+    };
+    let rows = match handle.rt.block_on(handle.client.query_rows(sql_str, bound, |row| {
+        let ncols = row.as_ref().column_count();
+        let mut cells = Vec::with_capacity(ncols);
+        for c in 0..ncols {
+            cells.push(sqlite_cell_to_string(row, c)?);
+        }
+        Ok(cells)
+    })) {
+        Ok(r) => r,
+        Err(e) => {
+            write_err(out_err, &e.to_string());
+            return std::ptr::null_mut();
+        }
+    };
+
+    let mut outer = unsafe { gob_vec_new(8 | RC_TAG_VEC, rows.len() as i64) };
+    if outer.is_null() {
+        trap("gobln runtime trap: sqlite query vector allocation failed\n");
+    }
+    for row in rows {
+        let mut inner = unsafe { gob_vec_new(8 | RC_TAG_STRING, row.len() as i64) };
+        for cell in row {
+            let s = unsafe { gob_str_from_utf8_raw(cell.as_ptr(), cell.len()) };
+            inner = unsafe { gob_vec_push64(inner, s as usize as i64) };
+        }
+        outer = unsafe { gob_vec_push64(outer, inner as usize as i64) };
+    }
+    outer
+}
+
+/// Closes a SQLite handle early (idempotent; safe if RC drop runs afterwards).
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_sqlite_close(db: *mut u8) {
+    if db.is_null() {
+        return;
+    }
+    unsafe {
+        let hdr = db as *mut GobSqlite;
+        let payload = (*hdr).payload;
+        if !payload.is_null() {
+            (*hdr).payload = std::ptr::null_mut();
+            gob_sqlite_drop_payload(payload as *mut u8);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -287,5 +661,65 @@ mod tests {
             )
             .await;
         assert!(matches!(dup, Err(SqliteError::Query(_))));
+    }
+
+    #[test]
+    fn c_abi_sqlite_crud_and_idempotent_close() {
+        unsafe {
+            let mut err: *mut u8 = std::ptr::null_mut();
+            let db = gob_sqlite_open_in_memory(&mut err);
+            assert!(!db.is_null());
+            assert!(err.is_null());
+
+            let create_bytes = b"CREATE TABLE items (id INTEGER PRIMARY KEY, title TEXT NOT NULL, done INTEGER NOT NULL)";
+            let create_sql = ffi_stubs::gob_str_from_utf8_raw(create_bytes.as_ptr(), create_bytes.len());
+            let empty_params = ffi_stubs::gob_vec_new(0, 0);
+            assert_eq!(gob_sqlite_execute(db, create_sql, empty_params, &mut err), 0);
+
+            let ins_bytes = b"INSERT INTO items (id, title, done) VALUES (?1, ?2, ?3)";
+            let ins_sql = ffi_stubs::gob_str_from_utf8_raw(ins_bytes.as_ptr(), ins_bytes.len());
+            let mut ins_params = ffi_stubs::gob_vec_new(0, 3);
+            for p in ["i7", "shello sqlite", "b1"] {
+                let s = ffi_stubs::gob_str_from_utf8_raw(p.as_ptr(), p.len());
+                ins_params = ffi_stubs::gob_vec_push64(ins_params, s as usize as i64);
+            }
+            assert_eq!(gob_sqlite_execute(db, ins_sql, ins_params, &mut err), 1);
+
+            let sel_bytes = b"SELECT id, title, done FROM items WHERE id = ?1";
+            let sel_sql = ffi_stubs::gob_str_from_utf8_raw(sel_bytes.as_ptr(), sel_bytes.len());
+            let mut sel_params = ffi_stubs::gob_vec_new(0, 1);
+            let p7 = ffi_stubs::gob_str_from_utf8_raw(b"i7".as_ptr(), 2);
+            sel_params = ffi_stubs::gob_vec_push64(sel_params, p7 as usize as i64);
+            let rows = gob_sqlite_query(db, sel_sql, sel_params, &mut err);
+            assert!(!rows.is_null());
+            assert_eq!(ffi_stubs::gob_vec_len(rows), 1);
+            let row0 = ffi_stubs::gob_vec_get_raw(rows, 0) as usize as *const u8;
+            assert_eq!(ffi_stubs::gob_vec_len(row0), 3);
+            let read = |i: i64| {
+                let p = ffi_stubs::gob_vec_get_raw(row0, i) as usize as *const u8;
+                let mut l = 0usize;
+                let d = ffi_stubs::gob_str_raw_data(p, &mut l);
+                std::str::from_utf8(std::slice::from_raw_parts(d, l))
+                    .unwrap()
+                    .to_string()
+            };
+            assert_eq!(read(0), "7");
+            assert_eq!(read(1), "hello sqlite");
+            assert_eq!(read(2), "1");
+
+            // Invalid param tag returns error cleanly.
+            let mut bad_params = ffi_stubs::gob_vec_new(0, 1);
+            let bad = ffi_stubs::gob_str_from_utf8_raw(b"x123".as_ptr(), 4);
+            bad_params = ffi_stubs::gob_vec_push64(bad_params, bad as usize as i64);
+            assert_eq!(gob_sqlite_execute(db, sel_sql, bad_params, &mut err), -1);
+            assert!(!err.is_null());
+
+            // Close is idempotent; subsequent calls report closed handle cleanly.
+            err = std::ptr::null_mut();
+            gob_sqlite_close(db);
+            gob_sqlite_close(db);
+            assert_eq!(gob_sqlite_execute(db, create_sql, empty_params, &mut err), -1);
+            assert!(!err.is_null());
+        }
     }
 }
