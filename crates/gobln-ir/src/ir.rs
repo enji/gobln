@@ -132,6 +132,8 @@ pub enum IrType {
     SqlitePtr,
     /// RC-managed PostgreSQL handle (`postgres::PgClient`, indirect drop via `RcKind::ManagedPtr`).
     PgPtr,
+    /// RC-managed hob backend handle (`hob::HobHandle`, indirect drop via `RcKind::ManagedPtr`).
+    HobPtr,
     /// 2-word fat pointer `(code, env_ptr)` for Tier 2 erased `fn(A) -> B` values.
     /// - Wasm (`wasm32`): packed `i64` (`code: u32` low 32, `env_ptr: u32` high 32; `0` = non-capturing).
     /// - LLVM (64-bit): `{ ptr, ptr }` (`code: ptr`, `env_ptr: ptr`; `null` = non-capturing).
@@ -186,7 +188,9 @@ impl IrType {
             Self::SortedMapPtr => Some(RcKind::SortedMap),
             Self::MapPtr => Some(RcKind::Map),
             Self::EffectDictPtr => Some(RcKind::EffectDict),
-            Self::ManagedPtr | Self::SqlitePtr | Self::PgPtr => Some(RcKind::ManagedPtr),
+            Self::ManagedPtr | Self::SqlitePtr | Self::PgPtr | Self::HobPtr => {
+                Some(RcKind::ManagedPtr)
+            }
             Self::SlicePtr => Some(RcKind::Slice),
             Self::BigIntPtr => Some(RcKind::BigInt),
             Self::RegexPtr => Some(RcKind::Regex),
@@ -242,7 +246,8 @@ impl IrType {
             | Self::BigIntPtr
             | Self::RegexPtr
             | Self::SqlitePtr
-            | Self::PgPtr => 4,
+            | Self::PgPtr
+            | Self::HobPtr => 4,
         }
     }
 
@@ -1557,6 +1562,39 @@ pub enum IrInst {
     },
     PgClose {
         db: LocalId,
+    },
+    // ===== Optional Runtime Feature: hob UI backend (`"hob"`) =====
+    HobCreate {
+        dst_err: LocalId,
+        dst_val: LocalId,
+        cfg: LocalId,
+    },
+    HobDestroy {
+        h: LocalId,
+    },
+    HobPollEvent {
+        dst_err: LocalId,
+        dst_val: LocalId,
+        h: LocalId,
+        timeout_ms: LocalId,
+    },
+    HobSubmitFrame {
+        dst_err: LocalId,
+        dst_val: LocalId,
+        h: LocalId,
+        frame: LocalId,
+    },
+    HobMeasureText {
+        dst_err: LocalId,
+        dst_val: LocalId,
+        h: LocalId,
+        text: LocalId,
+        font_size: LocalId,
+    },
+    HobWake {
+        dst_err: LocalId,
+        dst_val: LocalId,
+        h: LocalId,
     },
 }
 

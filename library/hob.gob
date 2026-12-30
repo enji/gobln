@@ -1,4 +1,4 @@
-//! Minimal Gobln TEA UI types mirroring `gobln-rt-hob-backend`.
+//! Minimal Gobln TEA UI types and runtime loop backed by `libgobln_rt_hob_backend.a`.
 
 /// Straight-alpha sRGB color (`0..=255` per channel).
 type Color = (r: u8, g: u8, b: u8, a: u8) derive(Eq, Show);
@@ -137,3 +137,491 @@ type App[Model, Msg] = (
   update: fn(Model, Msg) -> (Model, Cmd[Msg]),
   view: fn(Model) -> Frame,
 );
+
+/// Creates an RC-managed backend handle from encoded `SurfaceConfig` bytes.
+builtin fn _backend_create(cfg: Vec[u8]) -> Result[HobHandle, String];
+
+/// Destroys a `HobHandle` early (idempotent; also invoked automatically on drop).
+builtin fn _backend_destroy(h: HobHandle);
+
+/// Polls for an event up to `timeout_ms`; returns empty `Vec[u8]` when idle.
+builtin fn _backend_poll_event(h: HobHandle, timeout_ms: i64) -> Result[Vec[u8], String];
+
+/// Submits an encoded `Frame` buffer to the backend.
+builtin fn _backend_submit_frame(h: HobHandle, frame: Vec[u8]) -> Result[(), String];
+
+/// Measures single-line UTF-8 text and returns 16-byte `TextMetrics`.
+builtin fn _backend_measure_text(h: HobHandle, text: String, font_size: f64) -> Result[Vec[u8], String];
+
+/// Wakes a waiting backend event loop.
+builtin fn _backend_wake(h: HobHandle) -> Result[(), String];
+
+// ===== Little-endian binary codec matching `gobln-rt-hob-backend/src/abi.rs` =====
+
+fn _push_bool(out: Vec[u8], v: bool) -> Vec[u8] {
+  if v {
+    out.push(1u8)
+  } else {
+    out.push(0u8)
+  }
+}
+
+fn _push_u32(out: Vec[u8], v: u32) -> Vec[u8] {
+  out.push((v & 0xffu32) as u8)
+    .push(((v >> 8u32) & 0xffu32) as u8)
+    .push(((v >> 16u32) & 0xffu32) as u8)
+    .push(((v >> 24u32) & 0xffu32) as u8)
+}
+
+fn _push_i32(out: Vec[u8], v: i32) -> Vec[u8] {
+  _push_u32(out, bitcast[u32](v))
+}
+
+fn _push_u64(out: Vec[u8], v: u64) -> Vec[u8] {
+  let lo = (v & 0xffff_ffffu64) as u32;
+  let hi = ((v >> 32u64) & 0xffff_ffffu64) as u32;
+  _push_u32(_push_u32(out, lo), hi)
+}
+
+fn _push_f32(out: Vec[u8], v: f32) -> Vec[u8] {
+  _push_u32(out, bitcast[u32](v))
+}
+
+fn _push_str(out: Vec[u8], s: String) -> Vec[u8] {
+  let bytes = s.bytes();
+  let with_len = _push_u32(out, len(bytes) as u32);
+  bytes.fold(with_len, |acc, b| acc.push(b))
+}
+
+fn _push_color(out: Vec[u8], c: Color) -> Vec[u8] {
+  out.push(c.r)
+    .push(c.g)
+    .push(c.b)
+    .push(c.a)
+}
+
+fn _push_rect(out: Vec[u8], r: Rect) -> Vec[u8] {
+  _push_f32(_push_f32(_push_f32(_push_f32(out, r.x), r.y), r.width), r.height)
+}
+
+fn _anchor_bits(a: Anchor) -> u8 {
+  let b0 = if a.top { 1u8 } else { 0u8 };
+  let b1 = if a.bottom { 2u8 } else { 0u8 };
+  let b2 = if a.left { 4u8 } else { 0u8 };
+  let b3 = if a.right { 8u8 } else { 0u8 };
+  b0 | b1 | b2 | b3
+}
+
+/// Encodes a `SurfaceConfig` into the little-endian `hob` wire format.
+fn encode_surface_config(cfg: SurfaceConfig) -> Vec[u8] {
+  let out: Vec[u8] = [];
+  let b_tag = match cfg.backend {
+    BackendKind::Mock -> 0u8,
+    BackendKind::Wayland -> 1u8,
+  };
+  let r_tag = match cfg.role {
+    SurfaceRole::XdgToplevel -> 0u8,
+    SurfaceRole::LayerShell -> 1u8,
+  };
+  let base = _push_str(
+    _push_str(
+      _push_f32(_push_u32(_push_u32(out.push(b_tag).push(r_tag), cfg.width), cfg.height), cfg.scale_factor),
+      cfg.title,
+    ),
+    cfg.app_id,
+  );
+  match cfg.layer_shell {
+    None -> base.push(0u8),
+    Some(ls) -> {
+      let l_tag = match ls.layer {
+        Layer::Background -> 0u8,
+        Layer::Bottom -> 1u8,
+        Layer::Top -> 2u8,
+        Layer::Overlay -> 3u8,
+      };
+      _push_bool(
+        _push_i32(
+          _push_str(base.push(1u8), ls.namespace).push(l_tag).push(_anchor_bits(ls.anchor)),
+          ls.exclusive_zone,
+        ),
+        ls.keyboard_interactivity,
+      )
+    },
+  }
+}
+
+fn _encode_draw_cmd(out: Vec[u8], cmd: DrawCmd) -> Vec[u8] {
+  match cmd {
+    DrawCmd::Clear(c) -> _push_color(out.push(0u8), c),
+    DrawCmd::FillRect(r, c) -> _push_color(_push_rect(out.push(1u8), r), c),
+    DrawCmd::StrokeRect(r, c, w) -> _push_f32(_push_color(_push_rect(out.push(2u8), r), c), w),
+    DrawCmd::Text(x, y, size, c, text) -> _push_str(
+      _push_color(_push_f32(_push_f32(_push_f32(out.push(3u8), x), y), size), c),
+      text,
+    ),
+    DrawCmd::PushClip(r) -> _push_rect(out.push(4u8), r),
+    DrawCmd::PopClip -> out.push(5u8),
+  }
+}
+
+fn _encode_hit_box(out: Vec[u8], hb: HitBox) -> Vec[u8] {
+  let base = _push_i32(_push_rect(_push_u64(out, hb.id), hb.rect), hb.z_index);
+  let with_clip = match hb.clip {
+    None -> base.push(0u8),
+    Some(c) -> _push_rect(base.push(1u8), c),
+  };
+  _push_bool(with_clip, hb.interactive)
+}
+
+/// Encodes a `Frame` into the little-endian `hob` wire format.
+fn encode_frame(frame: Frame) -> Vec[u8] {
+  let out: Vec[u8] = [];
+  let header = _push_u32(
+    _push_f32(_push_u32(_push_u32(out, frame.width), frame.height), frame.scale_factor),
+    len(frame.commands) as u32,
+  );
+  let with_cmds = frame.commands.fold(header, |acc, cmd| _encode_draw_cmd(acc, cmd));
+  let with_hb_len = _push_u32(with_cmds, len(frame.hit_boxes) as u32);
+  frame.hit_boxes.fold(with_hb_len, |acc, hb| _encode_hit_box(acc, hb))
+}
+
+fn _read_u8(bytes: Vec[u8], pos: usize) -> Result[(u8, usize), String] {
+  if pos >= len(bytes) {
+    return Err("unexpected end of hob binary payload");
+  }
+  match bytes.get(pos) {
+    Some(b) -> Ok((b, pos + 1usize)),
+    None -> Err("unexpected end of hob binary payload"),
+  }
+}
+
+fn _read_bool(bytes: Vec[u8], pos: usize) -> Result[(bool, usize), String] {
+  _read_u8(bytes, pos).and_then(|(b, p1)| match b {
+    0u8 -> Ok((false, p1)),
+    1u8 -> Ok((true, p1)),
+    _ -> Err("invalid bool byte in hob binary payload"),
+  })
+}
+
+fn _read_u32(bytes: Vec[u8], pos: usize) -> Result[(u32, usize), String] {
+  if pos + 4usize > len(bytes) {
+    return Err("unexpected end of hob binary payload");
+  }
+  _read_u8(bytes, pos).and_then(|(b0, p1)| {
+    _read_u8(bytes, p1).and_then(|(b1, p2)| {
+      _read_u8(bytes, p2).and_then(|(b2, p3)| {
+        _read_u8(bytes, p3).map(|(b3, p4)| {
+          let val = (b0 as u32) | ((b1 as u32) << 8u32) | ((b2 as u32) << 16u32) | ((b3 as u32) << 24u32);
+          (val, p4)
+        })
+      })
+    })
+  })
+}
+
+fn _read_u64(bytes: Vec[u8], pos: usize) -> Result[(u64, usize), String] {
+  _read_u32(bytes, pos).and_then(|(lo, p1)| {
+    _read_u32(bytes, p1).map(|(hi, p2)| ((lo as u64) | ((hi as u64) << 32u64), p2))
+  })
+}
+
+fn _read_f32(bytes: Vec[u8], pos: usize) -> Result[(f32, usize), String] {
+  _read_u32(bytes, pos).map(|(bits, p1)| (bitcast[f32](bits), p1))
+}
+
+fn _read_opt_u64(bytes: Vec[u8], pos: usize) -> Result[(Option[u64], usize), String] {
+  _read_bool(bytes, pos).and_then(|(has, p1)| {
+    if has {
+      _read_u64(bytes, p1).map(|(id, p2)| (Some(id), p2))
+    } else {
+      Ok((None, p1))
+    }
+  })
+}
+
+fn _read_mods(bytes: Vec[u8], pos: usize) -> Result[(KeyModifiers, usize), String] {
+  _read_u8(bytes, pos).map(|(bits, p1)| (
+    KeyModifiers(
+      shift: (bits & 1u8) != 0u8,
+      ctrl: (bits & 2u8) != 0u8,
+      alt: (bits & 4u8) != 0u8,
+      logo: (bits & 8u8) != 0u8,
+    ),
+    p1,
+  ))
+}
+
+fn _read_str(bytes: Vec[u8], pos: usize) -> Result[(String, usize), String] {
+  _read_u32(bytes, pos).and_then(|(n, p1)| {
+    let count = n as usize;
+    let end = p1 + count;
+    if end > len(bytes) {
+      return Err("unexpected end of hob binary string");
+    }
+    let init: Vec[u8] = [];
+    let raw = (p1..end).fold(init, |acc, idx| match bytes.get(idx) {
+      Some(b) -> acc.push(b),
+      None -> acc,
+    });
+    match std::string::from_bytes(raw) {
+      Ok(s) -> Ok((s, end)),
+      Err(_) -> Err("invalid UTF-8 string in hob binary payload"),
+    }
+  })
+}
+
+fn _ensure_eof(bytes: Vec[u8], pos: usize) -> Result[(), String] {
+  if pos == len(bytes) {
+    Ok(())
+  } else {
+    Err("trailing bytes in hob binary payload")
+  }
+}
+
+/// Decodes a little-endian `InputEvent` payload emitted by `gob_hob_poll_event`.
+fn decode_input_event(bytes: Vec[u8]) -> Result[InputEvent, String] {
+  let decoded = _read_u8(bytes, 0usize).and_then(|(tag, p1)| match tag {
+    0u8 -> Ok((InputEvent::CloseRequested, p1)),
+    1u8 -> _read_u32(bytes, p1).and_then(|(w, p2)| {
+      _read_u32(bytes, p2).and_then(|(h, p3)| {
+        _read_f32(bytes, p3).map(|(sf, p4)| (InputEvent::Resize(width: w, height: h, scale_factor: sf), p4))
+      })
+    }),
+    2u8 -> _read_f32(bytes, p1).and_then(|(x, p2)| {
+      _read_f32(bytes, p2).and_then(|(y, p3)| {
+        _read_opt_u64(bytes, p3).map(|(hit_id, p4)| (InputEvent::PointerMove(x: x, y: y, hit_id: hit_id), p4))
+      })
+    }),
+    3u8 -> _read_f32(bytes, p1).and_then(|(x, p2)| {
+      _read_f32(bytes, p2).and_then(|(y, p3)| {
+        _read_u8(bytes, p3).and_then(|(btag, p4)| {
+          let btn_res = match btag {
+            0u8 -> Ok((MouseButton::Left, p4)),
+            1u8 -> Ok((MouseButton::Right, p4)),
+            2u8 -> Ok((MouseButton::Middle, p4)),
+            3u8 -> _read_u32(bytes, p4).map(|(code, px)| (MouseButton::Other(code), px)),
+            _ -> Err("invalid MouseButton tag"),
+          };
+          btn_res.and_then(|(btn, p5)| {
+            _read_bool(bytes, p5).and_then(|(pressed, p6)| {
+              _read_opt_u64(bytes, p6).and_then(|(hit_id, p7)| {
+                _read_mods(bytes, p7).map(|(mods, p8)| (
+                  InputEvent::PointerButton(
+                    x: x,
+                    y: y,
+                    button: btn,
+                    pressed: pressed,
+                    hit_id: hit_id,
+                    modifiers: mods,
+                  ),
+                  p8,
+                ))
+              })
+            })
+          })
+        })
+      })
+    }),
+    4u8 -> _read_f32(bytes, p1).and_then(|(x, p2)| {
+      _read_f32(bytes, p2).and_then(|(y, p3)| {
+        _read_f32(bytes, p3).and_then(|(dx, p4)| {
+          _read_f32(bytes, p4).and_then(|(dy, p5)| {
+            _read_opt_u64(bytes, p5).map(|(hit_id, p6)| (
+              InputEvent::PointerScroll(x: x, y: y, dx: dx, dy: dy, hit_id: hit_id),
+              p6,
+            ))
+          })
+        })
+      })
+    }),
+    5u8 -> _read_u32(bytes, p1).and_then(|(kc, p2)| {
+      _read_u32(bytes, p2).and_then(|(ks, p3)| {
+        _read_mods(bytes, p3).map(|(mods, p4)| (InputEvent::KeyDown(keycode: kc, keysym: ks, modifiers: mods), p4))
+      })
+    }),
+    6u8 -> _read_u32(bytes, p1).and_then(|(kc, p2)| {
+      _read_u32(bytes, p2).and_then(|(ks, p3)| {
+        _read_mods(bytes, p3).map(|(mods, p4)| (InputEvent::KeyUp(keycode: kc, keysym: ks, modifiers: mods), p4))
+      })
+    }),
+    7u8 -> _read_str(bytes, p1).map(|(text, p2)| (InputEvent::TextInput(text: text), p2)),
+    8u8 -> _read_bool(bytes, p1).map(|(focused, p2)| (InputEvent::FocusChanged(focused: focused), p2)),
+    9u8 -> Ok((InputEvent::Wake, p1)),
+    _ -> Err("invalid InputEvent tag"),
+  });
+  decoded.and_then(|(ev, end)| _ensure_eof(bytes, end).map(|_| ev))
+}
+
+/// Decodes a 16-byte little-endian `TextMetrics` payload.
+fn decode_text_metrics(bytes: Vec[u8]) -> Result[TextMetrics, String] {
+  _read_f32(bytes, 0usize).and_then(|(w, p1)| {
+    _read_f32(bytes, p1).and_then(|(h, p2)| {
+      _read_f32(bytes, p2).and_then(|(a, p3)| {
+        _read_f32(bytes, p3).and_then(|(d, p4)| {
+          _ensure_eof(bytes, p4).map(|_| TextMetrics(width: w, height: h, ascent: a, descent: d))
+        })
+      })
+    })
+  })
+}
+
+/// Measures single-line UTF-8 text on backend handle `h`.
+fn measure_text(h: HobHandle, text: String, font_size: f32) -> Result[TextMetrics, String] {
+  _backend_measure_text(h, text, font_size as f64).and_then(|raw| decode_text_metrics(raw))
+}
+
+// ===== Pure TEA runtime loop =====
+
+/// Internal scheduled timer entry used by `hob::run`.
+type PendingTimer[Msg] = (remaining_ms: u64, msg: Msg);
+
+fn _apply_cmd[Msg](cmd: Cmd[Msg], timers: Vec[PendingTimer[Msg]], running: bool) -> (Vec[PendingTimer[Msg]], bool) {
+  let stack: Vec[Cmd[Msg]] = [cmd];
+  let (_, out_timers, out_running) = (0usize..1_000_000usize).foldb(
+    (stack, timers, running),
+      |(st, ts, run), _| match st.pop() {
+        (rest, None) -> Stop((rest, ts, run)),
+        (rest, Some(c)) -> match c {
+          Cmd::Noop -> Continue((rest, ts, run)),
+          Cmd::Quit -> Stop((rest, ts, false)),
+          Cmd::WakeLater(ms, msg) -> Continue((rest, ts.push(PendingTimer(remaining_ms: ms, msg: msg)), run)),
+          Cmd::Batch(items) -> {
+            let next_st = items.fold(rest, |acc, sub| acc.push(sub));
+            Continue((next_st, ts, run))
+          },
+        },
+      },
+  );
+  (out_timers, out_running)
+}
+
+fn _nearest_timeout_ms[Msg](timers: Vec[PendingTimer[Msg]]) -> i64 {
+  if len(timers) == 0usize {
+    16i64
+  } else {
+    let best = timers.fold(1_000_000u64, |acc, t| {
+      if t.remaining_ms < acc {
+        t.remaining_ms
+      } else {
+        acc
+      }
+    });
+    best as i64
+  }
+}
+
+fn _advance_timers[Msg](timers: Vec[PendingTimer[Msg]], elapsed_ms: u64) -> (Vec[Msg], Vec[PendingTimer[Msg]]) {
+  let due: Vec[Msg] = [];
+  let keep: Vec[PendingTimer[Msg]] = [];
+  timers.fold((due, keep), |(d, k), t| {
+    if t.remaining_ms <= elapsed_ms {
+      (d.push(t.msg), k)
+    } else {
+      (d, k.push(PendingTimer(remaining_ms: t.remaining_ms - elapsed_ms, msg: t.msg)))
+    }
+  })
+}
+
+fn _run_loop[Model, Msg](
+  h: HobHandle,
+  app: App[Model, Msg],
+  init_model: Model,
+  init_timers: Vec[PendingTimer[Msg]],
+  init_running: bool,
+)
+  -> Result[(), String]
+{
+  let final_res: Result[(Model, Vec[PendingTimer[Msg]], bool, bool), String] = Ok((
+    init_model,
+    init_timers,
+    init_running,
+    true,
+  ));
+  let outcome = (0usize..1_000_000usize).foldb(final_res, |state, _| match state {
+    Err(e) -> Stop(Err(e)),
+    Ok((model, timers, running, dirty)) -> {
+      if !running {
+        return Stop(Ok((model, timers, false, dirty)));
+      }
+      if dirty {
+        let frame = app.view(model);
+        match _backend_submit_frame(h, encode_frame(frame)) {
+          Err(e) -> {
+            return Stop(Err(e));
+          },
+          Ok(_) -> {},
+        }
+      }
+      let timeout_ms = _nearest_timeout_ms[Msg](timers);
+      let raw_ev = match _backend_poll_event(h, timeout_ms) {
+        Ok(bs) -> bs,
+        Err(e) -> {
+          return Stop(Err(e));
+        },
+      };
+      let (m1, t1, r1, d1) = if len(raw_ev) == 0usize {
+        (model, timers, running, false)
+      } else {
+        match decode_input_event(raw_ev) {
+          Err(e) -> {
+            return Stop(Err(e));
+          },
+          Ok(ev) -> {
+            let stop_on_close = match ev {
+              InputEvent::CloseRequested -> true,
+              _ -> false,
+            };
+            match app.on_event(ev) {
+              None -> (model, timers, !stop_on_close, false),
+              Some(msg) -> {
+                let (next_m, cmd) = app.update(model, msg);
+                let (next_t, next_r) = _apply_cmd[Msg](cmd, timers, !stop_on_close);
+                (next_m, next_t, next_r, true)
+              },
+            }
+          },
+        }
+      };
+      if !r1 {
+        return Stop(Ok((m1, t1, false, d1)));
+      }
+      let (due, remaining) = _advance_timers[Msg](t1, timeout_ms as u64);
+      let (m2, t2, r2, d2) = due.fold((m1, remaining, r1, d1), |(cm, ct, cr, cd), msg| {
+        if !cr {
+          (cm, ct, false, cd)
+        } else {
+          let (nm, cmd) = app.update(cm, msg);
+          let (nt, nr) = _apply_cmd[Msg](cmd, ct, cr);
+          (nm, nt, nr, true)
+        }
+      });
+      if !r2 {
+        Stop(Ok((m2, t2, false, d2)))
+      } else {
+        Continue(Ok((m2, t2, true, d2)))
+      }
+    },
+  });
+  match outcome {
+    Ok(_) -> Ok(()),
+    Err(e) -> Err(e),
+  }
+}
+
+/// Runs a pure `hob` TEA application against `gobln-rt-hob-backend`.
+///
+/// Always destroys the backend handle before returning, including on `Err`.
+/// Native LLVM target only (`--target native`).
+fn run[Model, Msg](app: App[Model, Msg]) -> Result[(), String] {
+  match _backend_create(encode_surface_config(app.config)) {
+    Err(e) -> Err(e),
+    Ok(h) -> {
+      let (model, init_cmd) = app.init();
+      let empty_timers: Vec[PendingTimer[Msg]] = [];
+      let (timers, running) = _apply_cmd[Msg](init_cmd, empty_timers, true);
+      let res = _run_loop[Model, Msg](h, app, model, timers, running);
+      _backend_destroy(h);
+      res
+    },
+  }
+}

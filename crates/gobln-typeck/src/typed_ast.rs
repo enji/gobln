@@ -343,6 +343,13 @@ pub enum IntrinsicOp {
     PgCommit,
     PgRollback,
     PgClose,
+    // Optional native hob backend (`hob`, runtime feature `"hob"`)
+    HobCreate,
+    HobDestroy,
+    HobPollEvent,
+    HobSubmitFrame,
+    HobMeasureText,
+    HobWake,
 }
 
 #[derive(Debug, Clone)]

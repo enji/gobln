@@ -40,7 +40,8 @@ pub fn native_size(ty: IrType) -> u64 {
         | IrType::BigIntPtr
         | IrType::RegexPtr
         | IrType::SqlitePtr
-        | IrType::PgPtr => 8,
+        | IrType::PgPtr
+        | IrType::HobPtr => 8,
         IrType::FnPtr => 16,
     }
 }
@@ -84,7 +85,8 @@ pub fn llvm_ty(ty: IrType) -> &'static str {
         | IrType::BigIntPtr
         | IrType::RegexPtr
         | IrType::SqlitePtr
-        | IrType::PgPtr => "ptr",
+        | IrType::PgPtr
+        | IrType::HobPtr => "ptr",
         IrType::FnPtr => "{ ptr, ptr }",
     }
 }

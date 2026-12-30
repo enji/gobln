@@ -11,6 +11,7 @@ use hob::{
   Rect,
   SurfaceConfig,
   SurfaceRole,
+  run,
 };
 
 type Model = (count: i32) derive(Eq, Show);
@@ -25,6 +26,13 @@ fn _init() -> (Model, Cmd[Msg]) {
   let c1: Cmd[Msg] = Cmd::WakeLater(millis: 16u64, msg: Msg::Increment);
   let batch: Cmd[Msg] = Cmd::Batch([c0, c1]);
   (Model(count: 0i32), batch)
+}
+
+fn _init_and_quit() -> (Model, Cmd[Msg]) {
+  let c0: Cmd[Msg] = Cmd::Noop;
+  let c1: Cmd[Msg] = Cmd::WakeLater(millis: 0u64, msg: Msg::Quit);
+  let batch: Cmd[Msg] = Cmd::Batch([c0, c1]);
+  (Model(count: 1i32), batch)
 }
 
 fn _on_event(ev: InputEvent) -> Option[Msg] {
@@ -98,7 +106,22 @@ fn main() with(Console) {
   let (_, c2) = app.update(m1, Msg::Quit);
   let frame = app.view(m1);
   let ev_msg = app.on_event(InputEvent::CloseRequested);
+
+  let run_app: App[Model, Msg] = App(
+    config: cfg,
+    init: _init_and_quit,
+    on_event: _on_event,
+    update: _update,
+    view: _view,
+  );
+  let run_ok = match run[Model, Msg](run_app) {
+    Ok(_) -> true,
+    Err(e) -> {
+      eprintln("hob::run failed: {e}");
+      false
+    },
+  };
   println(
-    "count={m1.count} c0={_cmd_tag(c0)} c1={_cmd_tag(c1)} c2={_cmd_tag(c2)} cmds={len(frame.commands)} hits={len(frame.hit_boxes)} close={ev_msg == Some(Msg::Quit)}",
+    "count={m1.count} c0={_cmd_tag(c0)} c1={_cmd_tag(c1)} c2={_cmd_tag(c2)} cmds={len(frame.commands)} hits={len(frame.hit_boxes)} close={ev_msg == Some(Msg::Quit)} run_ok={run_ok}",
   );
 }

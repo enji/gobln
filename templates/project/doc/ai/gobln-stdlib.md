@@ -79,7 +79,7 @@ Minimal pure-Gobln MessagePack codec for RPC envelopes and TEA payloads.
 
 ## `hob`
 
-Minimal Gobln TEA UI types mirroring `gobln-rt-hob-backend`.
+Minimal Gobln TEA UI types and runtime loop backed by `libgobln_rt_hob_backend.a`.
 
 - `type Color = (r: u8, g: u8, b: u8, a: u8) derive(Eq, Show)` — Straight-alpha sRGB color (`0..=255` per channel).
 - `type Rect = (x: f32, y: f32, width: f32, height: f32)` — Axis-aligned logical rectangle in surface coordinates.
@@ -99,6 +99,13 @@ Minimal Gobln TEA UI types mirroring `gobln-rt-hob-backend`.
 - `enum InputEvent { CloseRequested, Resize(width: u32, height: u32, scale_factor: f32), PointerMove(x: f32, y: f32, hit_id: Option[u64]), PointerButton(x: f32, y: f32, button: MouseButton, pressed: bool, hit_id: Option[u64], modifiers: KeyModifiers), PointerScroll(x: f32, y: f32, dx: f32, dy: f32, hit_id: Option[u64]), KeyDown(keycode: u32, keysym: u32, modifiers: KeyModifiers), KeyUp(keycode: u32, keysym: u32, modifiers: KeyModifiers), TextInput(text: String), FocusChanged(focused: bool), Wake }` — Normalized input and lifecycle events delivered from a backend.
 - `enum Cmd[Msg] { Noop, Batch(Vec[Cmd[Msg]]), WakeLater(millis: u64, msg: Msg), Quit }` — Effect command returned alongside updated state in a `hob` TEA app.
 - `type App[Model, Msg] = (config: SurfaceConfig, init: fn() -> (Model, Cmd[Msg]), on_event: fn(InputEvent) -> Option[Msg], update: fn(Model, Msg) -> (Model, Cmd[Msg]), view: fn(Model) -> Frame)` — Pure TEA application contract for `hob`.
+- `fn encode_surface_config(cfg: SurfaceConfig) -> Vec[u8]` — Encodes a `SurfaceConfig` into the little-endian `hob` wire format.
+- `fn encode_frame(frame: Frame) -> Vec[u8]` — Encodes a `Frame` into the little-endian `hob` wire format.
+- `fn decode_input_event(bytes: Vec[u8]) -> Result[InputEvent, String]` — Decodes a little-endian `InputEvent` payload emitted by `gob_hob_poll_event`.
+- `fn decode_text_metrics(bytes: Vec[u8]) -> Result[TextMetrics, String]` — Decodes a 16-byte little-endian `TextMetrics` payload.
+- `fn measure_text(h: HobHandle, text: String, font_size: f32) -> Result[TextMetrics, String]` — Measures single-line UTF-8 text on backend handle `h`.
+- `type PendingTimer[Msg] = (remaining_ms: u64, msg: Msg)` — Internal scheduled timer entry used by `hob::run`.
+- `fn run[Model, Msg](app: App[Model, Msg]) -> Result[(), String]` — Runs a pure `hob` TEA application against `gobln-rt-hob-backend`.
 
 ## `postgres`
 

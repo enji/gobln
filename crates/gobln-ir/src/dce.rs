@@ -21,6 +21,9 @@ pub fn compute_required_runtime_features(module: &IrModule) -> BTreeSet<String> 
         if func.ret_type == IrType::PgPtr || func.locals.contains(&IrType::PgPtr) {
             features.insert("postgres".to_string());
         }
+        if func.ret_type == IrType::HobPtr || func.locals.contains(&IrType::HobPtr) {
+            features.insert("hob".to_string());
+        }
         for bb in &func.blocks {
             for inst in &bb.insts {
                 match inst {
@@ -73,6 +76,14 @@ pub fn compute_required_runtime_features(module: &IrModule) -> BTreeSet<String> 
                     | IrInst::PgTx { .. }
                     | IrInst::PgClose { .. } => {
                         features.insert("postgres".to_string());
+                    }
+                    IrInst::HobCreate { .. }
+                    | IrInst::HobDestroy { .. }
+                    | IrInst::HobPollEvent { .. }
+                    | IrInst::HobSubmitFrame { .. }
+                    | IrInst::HobMeasureText { .. }
+                    | IrInst::HobWake { .. } => {
+                        features.insert("hob".to_string());
                     }
                     _ => {}
                 }

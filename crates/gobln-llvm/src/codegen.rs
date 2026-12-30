@@ -560,6 +560,18 @@ declare void @gob_pg_close(ptr)
 "#,
             );
         }
+        if self.ir.required_runtime_features.contains("hob") {
+            self.out.push_str(
+                r#"declare ptr @gob_hob_create(ptr readonly, ptr)
+declare void @gob_hob_destroy(ptr)
+declare ptr @gob_hob_poll_event(ptr, i64, ptr)
+declare i64 @gob_hob_submit_frame(ptr, ptr readonly, ptr)
+declare ptr @gob_hob_measure_text(ptr, ptr readonly, double, ptr)
+declare i64 @gob_hob_wake(ptr, ptr)
+
+"#,
+            );
+        }
     }
 
     fn emit_extern_decls(&mut self) {
@@ -6183,6 +6195,113 @@ declare void @gob_pg_close(ptr)
             IrInst::PgClose { db } => {
                 let dv = self.load_local(ir_fn, *db);
                 let _ = writeln!(self.out, "  call void @gob_pg_close(ptr {dv})");
+            }
+            IrInst::HobCreate {
+                dst_err,
+                dst_val,
+                cfg,
+            } => {
+                let cv = self.load_local(ir_fn, *cfg);
+                let err_slot = self.tmp();
+                let _ = writeln!(self.out, "  {err_slot} = alloca ptr, align 8");
+                let _ = writeln!(self.out, "  store ptr null, ptr {err_slot}");
+                let val = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {val} = call ptr @gob_hob_create(ptr {cv}, ptr {err_slot})"
+                );
+                let err = self.tmp();
+                let _ = writeln!(self.out, "  {err} = load ptr, ptr {err_slot}");
+                self.store_local(ir_fn, *dst_err, &err);
+                self.store_local(ir_fn, *dst_val, &val);
+            }
+            IrInst::HobDestroy { h } => {
+                let hv = self.load_local(ir_fn, *h);
+                let _ = writeln!(self.out, "  call void @gob_hob_destroy(ptr {hv})");
+            }
+            IrInst::HobPollEvent {
+                dst_err,
+                dst_val,
+                h,
+                timeout_ms,
+            } => {
+                let hv = self.load_local(ir_fn, *h);
+                let tv = self.load_local(ir_fn, *timeout_ms);
+                let err_slot = self.tmp();
+                let _ = writeln!(self.out, "  {err_slot} = alloca ptr, align 8");
+                let _ = writeln!(self.out, "  store ptr null, ptr {err_slot}");
+                let val = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {val} = call ptr @gob_hob_poll_event(ptr {hv}, i64 {tv}, ptr {err_slot})"
+                );
+                let err = self.tmp();
+                let _ = writeln!(self.out, "  {err} = load ptr, ptr {err_slot}");
+                self.store_local(ir_fn, *dst_err, &err);
+                self.store_local(ir_fn, *dst_val, &val);
+            }
+            IrInst::HobSubmitFrame {
+                dst_err,
+                dst_val,
+                h,
+                frame,
+            } => {
+                let hv = self.load_local(ir_fn, *h);
+                let fv = self.load_local(ir_fn, *frame);
+                let err_slot = self.tmp();
+                let _ = writeln!(self.out, "  {err_slot} = alloca ptr, align 8");
+                let _ = writeln!(self.out, "  store ptr null, ptr {err_slot}");
+                let val = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {val} = call i64 @gob_hob_submit_frame(ptr {hv}, ptr {fv}, ptr {err_slot})"
+                );
+                let err = self.tmp();
+                let _ = writeln!(self.out, "  {err} = load ptr, ptr {err_slot}");
+                self.store_local(ir_fn, *dst_err, &err);
+                self.store_local(ir_fn, *dst_val, &val);
+            }
+            IrInst::HobMeasureText {
+                dst_err,
+                dst_val,
+                h,
+                text,
+                font_size,
+            } => {
+                let hv = self.load_local(ir_fn, *h);
+                let tv = self.load_local(ir_fn, *text);
+                let sv = self.load_local(ir_fn, *font_size);
+                let err_slot = self.tmp();
+                let _ = writeln!(self.out, "  {err_slot} = alloca ptr, align 8");
+                let _ = writeln!(self.out, "  store ptr null, ptr {err_slot}");
+                let val = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {val} = call ptr @gob_hob_measure_text(ptr {hv}, ptr {tv}, double {sv}, ptr {err_slot})"
+                );
+                let err = self.tmp();
+                let _ = writeln!(self.out, "  {err} = load ptr, ptr {err_slot}");
+                self.store_local(ir_fn, *dst_err, &err);
+                self.store_local(ir_fn, *dst_val, &val);
+            }
+            IrInst::HobWake {
+                dst_err,
+                dst_val,
+                h,
+            } => {
+                let hv = self.load_local(ir_fn, *h);
+                let err_slot = self.tmp();
+                let _ = writeln!(self.out, "  {err_slot} = alloca ptr, align 8");
+                let _ = writeln!(self.out, "  store ptr null, ptr {err_slot}");
+                let val = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {val} = call i64 @gob_hob_wake(ptr {hv}, ptr {err_slot})"
+                );
+                let err = self.tmp();
+                let _ = writeln!(self.out, "  {err} = load ptr, ptr {err_slot}");
+                self.store_local(ir_fn, *dst_err, &err);
+                self.store_local(ir_fn, *dst_val, &val);
             }
         }
     }

@@ -250,7 +250,13 @@ fn collect_non_call_func_refs(module: &IrModule) -> HashSet<FuncId> {
                     | IrInst::PgExecute { .. }
                     | IrInst::PgQuery { .. }
                     | IrInst::PgTx { .. }
-                    | IrInst::PgClose { .. } => {}
+                    | IrInst::PgClose { .. }
+                    | IrInst::HobCreate { .. }
+                    | IrInst::HobDestroy { .. }
+                    | IrInst::HobPollEvent { .. }
+                    | IrInst::HobSubmitFrame { .. }
+                    | IrInst::HobMeasureText { .. }
+                    | IrInst::HobWake { .. } => {}
                 }
             }
         }

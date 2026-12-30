@@ -49,6 +49,13 @@ pub const RUNTIME_FEATURE_SPECS: &[RuntimeFeatureSpec] = &[
         env_override: "GOBLN_RT_POSTGRES_LIB",
         sys_libs: &[],
     },
+    RuntimeFeatureSpec {
+        feature: "hob",
+        crate_name: "gobln-rt-hob-backend",
+        archive_name: "libgobln_rt_hob_backend.a",
+        env_override: "GOBLN_RT_HOB_LIB",
+        sys_libs: &[],
+    },
 ];
 
 pub fn find_feature_spec(feature: &str) -> Option<&'static RuntimeFeatureSpec> {

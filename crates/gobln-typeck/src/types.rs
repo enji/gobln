@@ -106,6 +106,8 @@ pub enum Ty {
     SqliteDb,
     /// RC-managed PostgreSQL client handle (`postgres::PgClient`).
     PgClient,
+    /// RC-managed hob backend handle (`hob::HobHandle`).
+    HobHandle,
     /// Pure deterministic streaming hasher state (`std.hasher.Hasher`, lowered to scalar `u64`).
     Hasher,
     Fn {
@@ -318,6 +320,7 @@ impl Ty {
             Self::Regex => "Regex".to_string(),
             Self::SqliteDb => "SqliteDb".to_string(),
             Self::PgClient => "PgClient".to_string(),
+            Self::HobHandle => "HobHandle".to_string(),
             Self::Hasher => "Hasher".to_string(),
             Self::Fn {
                 params,

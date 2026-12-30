@@ -25,6 +25,12 @@ pub use wayland::{LayerSurfaceAdapter, SeatState, ShmPoolDesc, WaylandBackend, X
 /// Common interface implemented by all `hob` runtime backends.
 pub trait HobBackend: Send {
     fn poll_event(&mut self) -> Result<Option<InputEvent>, BackendError>;
+    /// Polls for an event, waiting up to `timeout_ms` (`< 0` waits indefinitely, `0` is non-blocking).
+    /// Headless backends return `Ok(None)` immediately when no event is queued.
+    fn poll_event_timeout(&mut self, timeout_ms: i64) -> Result<Option<InputEvent>, BackendError> {
+        let _ = timeout_ms;
+        self.poll_event()
+    }
     fn submit_frame(&mut self, frame: Frame) -> Result<(), BackendError>;
     fn measure_text(&self, text: &str, font_size: f32) -> TextMetrics;
     fn wake(&mut self) -> Result<(), BackendError>;

@@ -530,6 +530,7 @@ impl ModuleLowerer {
             Ty::Regex => IrType::RegexPtr,
             Ty::SqliteDb => IrType::SqlitePtr,
             Ty::PgClient => IrType::PgPtr,
+            Ty::HobHandle => IrType::HobPtr,
             Ty::Hasher => IrType::U64,
             Ty::TypeParam(_) => IrType::I64,
         }
@@ -10522,6 +10523,112 @@ impl<'m> FnBuilder<'m> {
                 let db = self.lower_expr(&args[0]).expect("pg db");
                 self.emit(IrInst::PgClose { db });
                 None
+            }
+            IntrinsicOp::HobCreate => {
+                let cfg = self.lower_expr(&args[0]).expect("hob cfg");
+                let res_eid = extract_enum_id(ir_ty);
+                let dst_err = self.new_local(IrType::StringPtr);
+                let dst_val = self.new_local(IrType::HobPtr);
+                self.emit(IrInst::HobCreate {
+                    dst_err,
+                    dst_val,
+                    cfg,
+                });
+                let is_null = self.new_local(IrType::Bool);
+                self.emit(IrInst::FfiPtrIsNull {
+                    dst: is_null,
+                    ptr: dst_val,
+                });
+                Some(self.emit_result_branch(ir_ty, res_eid, is_null, dst_err, dst_val))
+            }
+            IntrinsicOp::HobDestroy => {
+                let h = self.lower_expr(&args[0]).expect("hob handle");
+                self.emit(IrInst::HobDestroy { h });
+                None
+            }
+            IntrinsicOp::HobPollEvent => {
+                let h = self.lower_expr(&args[0]).expect("hob handle");
+                let timeout_ms = self.lower_expr(&args[1]).expect("hob timeout_ms");
+                let res_eid = extract_enum_id(ir_ty);
+                let dst_err = self.new_local(IrType::StringPtr);
+                let dst_val = self.new_local(IrType::VecPtr);
+                self.emit(IrInst::HobPollEvent {
+                    dst_err,
+                    dst_val,
+                    h,
+                    timeout_ms,
+                });
+                let is_null = self.new_local(IrType::Bool);
+                self.emit(IrInst::FfiPtrIsNull {
+                    dst: is_null,
+                    ptr: dst_val,
+                });
+                Some(self.emit_result_branch(ir_ty, res_eid, is_null, dst_err, dst_val))
+            }
+            IntrinsicOp::HobSubmitFrame => {
+                let h = self.lower_expr(&args[0]).expect("hob handle");
+                let frame = self.lower_expr(&args[1]).expect("hob frame");
+                let res_eid = extract_enum_id(ir_ty);
+                let dst_err = self.new_local(IrType::StringPtr);
+                let dst_val = self.new_local(IrType::I64);
+                self.emit(IrInst::HobSubmitFrame {
+                    dst_err,
+                    dst_val,
+                    h,
+                    frame,
+                });
+                let zero = self.emit_c_i64(0);
+                let is_err = self.new_local(IrType::Bool);
+                self.emit(IrInst::BinOp {
+                    dst: is_err,
+                    op: IrBinOp::Lt,
+                    lhs: dst_val,
+                    rhs: zero,
+                    operand_ty: IrType::I64,
+                });
+                Some(self.emit_result_unit_branch(ir_ty, res_eid, is_err, dst_err))
+            }
+            IntrinsicOp::HobMeasureText => {
+                let h = self.lower_expr(&args[0]).expect("hob handle");
+                let text = self.lower_expr(&args[1]).expect("hob text");
+                let font_size = self.lower_expr(&args[2]).expect("hob font_size");
+                let res_eid = extract_enum_id(ir_ty);
+                let dst_err = self.new_local(IrType::StringPtr);
+                let dst_val = self.new_local(IrType::VecPtr);
+                self.emit(IrInst::HobMeasureText {
+                    dst_err,
+                    dst_val,
+                    h,
+                    text,
+                    font_size,
+                });
+                let is_null = self.new_local(IrType::Bool);
+                self.emit(IrInst::FfiPtrIsNull {
+                    dst: is_null,
+                    ptr: dst_val,
+                });
+                Some(self.emit_result_branch(ir_ty, res_eid, is_null, dst_err, dst_val))
+            }
+            IntrinsicOp::HobWake => {
+                let h = self.lower_expr(&args[0]).expect("hob handle");
+                let res_eid = extract_enum_id(ir_ty);
+                let dst_err = self.new_local(IrType::StringPtr);
+                let dst_val = self.new_local(IrType::I64);
+                self.emit(IrInst::HobWake {
+                    dst_err,
+                    dst_val,
+                    h,
+                });
+                let zero = self.emit_c_i64(0);
+                let is_err = self.new_local(IrType::Bool);
+                self.emit(IrInst::BinOp {
+                    dst: is_err,
+                    op: IrBinOp::Lt,
+                    lhs: dst_val,
+                    rhs: zero,
+                    operand_ty: IrType::I64,
+                });
+                Some(self.emit_result_unit_branch(ir_ty, res_eid, is_err, dst_err))
             }
         }
     }

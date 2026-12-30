@@ -395,6 +395,7 @@ impl<'a> TypeChecker<'a> {
                 | Ty::Regex
                 | Ty::SqliteDb
                 | Ty::PgClient
+                | Ty::HobHandle
                 | Ty::String
                 | Ty::Vec(_)
                 | Ty::Slice(_)

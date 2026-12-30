@@ -140,6 +140,7 @@ pub(crate) struct TypeChecker<'a> {
     pub(crate) regex_imported: HashSet<String>,
     pub(crate) sqlite_imported: HashSet<String>,
     pub(crate) postgres_imported: HashSet<String>,
+    pub(crate) hob_imported: HashSet<String>,
     /// Cached `EnumId` of prelude `enum Ordering { Less, Equal, Greater }`.
     pub(crate) ordering_enum_id: Option<EnumId>,
     /// Type aliases introduced via `use std.collections.map.Map as Dict;`.
@@ -306,6 +307,7 @@ impl<'a> TypeChecker<'a> {
             regex_imported: HashSet::new(),
             sqlite_imported: HashSet::new(),
             postgres_imported: HashSet::new(),
+            hob_imported: HashSet::new(),
             ordering_enum_id: None,
             type_aliases: HashMap::new(),
             traits: Vec::new(),
@@ -1458,6 +1460,9 @@ impl<'a> TypeChecker<'a> {
                         "postgres" => {
                             self.postgres_imported.insert(sig.name.clone());
                         }
+                        "hob" => {
+                            self.hob_imported.insert(sig.name.clone());
+                        }
                         "std::html" => {
                             self.html_imported.insert(sig.name.clone());
                         }
@@ -2449,6 +2454,8 @@ impl<'a> TypeChecker<'a> {
                     self.sqlite_imported.insert(sym.clone());
                 } else if mod_path == "postgres" && exported_builtins.contains(sym.as_str()) {
                     self.postgres_imported.insert(sym.clone());
+                } else if mod_path == "hob" && exported_builtins.contains(sym.as_str()) {
+                    self.hob_imported.insert(sym.clone());
                 }
             }
         }
@@ -4010,6 +4017,16 @@ impl<'a> TypeChecker<'a> {
                             ));
                         }
                         Ty::PgClient
+                    }
+                    "HobHandle" => {
+                        if !args.is_empty() {
+                            self.diagnostics.push(self.diag(
+                                E0206_ARITY_MISMATCH,
+                                format!("`HobHandle` takes 0 type arguments, found {}", args.len()),
+                                te.span,
+                            ));
+                        }
+                        Ty::HobHandle
                     }
                     "Hasher" => {
                         if !args.is_empty() {
@@ -6606,6 +6623,7 @@ impl<'a> TypeChecker<'a> {
             "regex" => "regex",
             "sqlite" => "sqlite",
             "postgres" => "postgres",
+            "hob" => "hob",
             other => other,
         };
         self.std_module_builtins
@@ -12703,6 +12721,135 @@ impl<'a> TypeChecker<'a> {
     }
 
     #[inline(never)]
+    fn try_check_hob_intrinsic(
+        &mut self,
+        name: &str,
+        args: &[Expr],
+        span: Span,
+    ) -> Option<TypedExpr> {
+        let bare = if let Some(rest) = name.strip_prefix("hob::") {
+            rest
+        } else if !name.contains('.')
+            && (self.hob_imported.contains(name)
+                || self.current_checking_module.as_deref() == Some("hob")
+                || self
+                    .current_checking_module
+                    .as_deref()
+                    .and_then(|cm| self.module_imports.get(cm))
+                    .is_some_and(|s| {
+                        s.imported_symbols.get(name).map(String::as_str) == Some("hob")
+                    }))
+        {
+            name
+        } else {
+            return None;
+        };
+
+        let vec_u8 = Ty::Vec(Box::new(Ty::U8));
+        match bare {
+            "_backend_create" => {
+                if !self.check_arity(name, args, 1, span) {
+                    return Some(self.err_expr(span));
+                }
+                let cfg = self.check_expr(&args[0], Some(&vec_u8));
+                self.expect_ty_match(&vec_u8, &cfg.ty, cfg.span, &format!("`{name}` cfg"));
+                Some(TypedExpr {
+                    kind: TypedExprKind::IntrinsicCall {
+                        op: IntrinsicOp::HobCreate,
+                        args: vec![cfg],
+                    },
+                    ty: Ty::Result(Box::new(Ty::HobHandle), Box::new(Ty::String)),
+                    span,
+                })
+            }
+            "_backend_destroy" => {
+                if !self.check_arity(name, args, 1, span) {
+                    return Some(self.err_expr(span));
+                }
+                let h = self.check_expr(&args[0], Some(&Ty::HobHandle));
+                self.expect_ty_match(&Ty::HobHandle, &h.ty, h.span, &format!("`{name}` h"));
+                Some(TypedExpr {
+                    kind: TypedExprKind::IntrinsicCall {
+                        op: IntrinsicOp::HobDestroy,
+                        args: vec![h],
+                    },
+                    ty: Ty::Unit,
+                    span,
+                })
+            }
+            "_backend_poll_event" => {
+                if !self.check_arity(name, args, 2, span) {
+                    return Some(self.err_expr(span));
+                }
+                let h = self.check_expr(&args[0], Some(&Ty::HobHandle));
+                self.expect_ty_match(&Ty::HobHandle, &h.ty, h.span, &format!("`{name}` h"));
+                let timeout = self.check_expr(&args[1], Some(&Ty::I64));
+                self.expect_ty_match(&Ty::I64, &timeout.ty, timeout.span, &format!("`{name}` timeout_ms"));
+                Some(TypedExpr {
+                    kind: TypedExprKind::IntrinsicCall {
+                        op: IntrinsicOp::HobPollEvent,
+                        args: vec![h, timeout],
+                    },
+                    ty: Ty::Result(Box::new(vec_u8), Box::new(Ty::String)),
+                    span,
+                })
+            }
+            "_backend_submit_frame" => {
+                if !self.check_arity(name, args, 2, span) {
+                    return Some(self.err_expr(span));
+                }
+                let h = self.check_expr(&args[0], Some(&Ty::HobHandle));
+                self.expect_ty_match(&Ty::HobHandle, &h.ty, h.span, &format!("`{name}` h"));
+                let frame = self.check_expr(&args[1], Some(&vec_u8));
+                self.expect_ty_match(&vec_u8, &frame.ty, frame.span, &format!("`{name}` frame"));
+                Some(TypedExpr {
+                    kind: TypedExprKind::IntrinsicCall {
+                        op: IntrinsicOp::HobSubmitFrame,
+                        args: vec![h, frame],
+                    },
+                    ty: Ty::Result(Box::new(Ty::Unit), Box::new(Ty::String)),
+                    span,
+                })
+            }
+            "_backend_measure_text" => {
+                if !self.check_arity(name, args, 3, span) {
+                    return Some(self.err_expr(span));
+                }
+                let h = self.check_expr(&args[0], Some(&Ty::HobHandle));
+                self.expect_ty_match(&Ty::HobHandle, &h.ty, h.span, &format!("`{name}` h"));
+                let text = self.check_expr(&args[1], Some(&Ty::String));
+                self.expect_ty_match(&Ty::String, &text.ty, text.span, &format!("`{name}` text"));
+                let font_size = self.check_expr(&args[2], Some(&Ty::F64));
+                self.expect_ty_match(&Ty::F64, &font_size.ty, font_size.span, &format!("`{name}` font_size"));
+                Some(TypedExpr {
+                    kind: TypedExprKind::IntrinsicCall {
+                        op: IntrinsicOp::HobMeasureText,
+                        args: vec![h, text, font_size],
+                    },
+                    ty: Ty::Result(Box::new(vec_u8), Box::new(Ty::String)),
+                    span,
+                })
+            }
+            "_backend_wake" => {
+                if !self.check_arity(name, args, 1, span) {
+                    return Some(self.err_expr(span));
+                }
+                let h = self.check_expr(&args[0], Some(&Ty::HobHandle));
+                self.expect_ty_match(&Ty::HobHandle, &h.ty, h.span, &format!("`{name}` h"));
+                Some(TypedExpr {
+                    kind: TypedExprKind::IntrinsicCall {
+                        op: IntrinsicOp::HobWake,
+                        args: vec![h],
+                    },
+                    ty: Ty::Result(Box::new(Ty::Unit), Box::new(Ty::String)),
+                    span,
+                })
+            }
+            _ => None,
+        }
+    }
+
+    #[inline(never)]
     fn try_check_sqlite_intrinsic(
         &mut self,
         name: &str,
@@ -12953,6 +13100,9 @@ impl<'a> TypeChecker<'a> {
             return Some(res);
         }
         if let Some(res) = self.try_check_postgres_intrinsic(name, args, span) {
+            return Some(res);
+        }
+        if let Some(res) = self.try_check_hob_intrinsic(name, args, span) {
             return Some(res);
         }
         if let Some(res) = self.try_check_hasher_intrinsic(name, args, span) {
@@ -19047,6 +19197,7 @@ fn builtin_defining_module(ty: &Ty) -> Option<&'static str> {
         Ty::Regex => Some("regex"),
         Ty::SqliteDb => Some("sqlite"),
         Ty::PgClient => Some("postgres"),
+        Ty::HobHandle => Some("hob"),
         Ty::Hasher => Some("std::hasher"),
         Ty::Array(_, _) => Some("std::collections::array"),
         Ty::Option(_) | Ty::Result(_, _) => Some("std::error"),
@@ -19194,6 +19345,7 @@ pub fn builtin_adl_methods(
             "postgres",
             &["execute", "query", "begin", "commit", "rollback", "close"],
         )),
+        "HobHandle" => Some(("hob", "hob", &["measure_text"])),
         "Option" => Some(("std::error", "Option", &["ok_or"])),
         "Result" => Some(("std::error", "Result", &["or_fail", "map_err"])),
         "Hasher" => Some((
@@ -19241,6 +19393,7 @@ fn builtin_adl_target(ty: &Ty, fn_name: &str) -> Option<(&'static str, &'static 
         Ty::Regex => "Regex",
         Ty::SqliteDb => "SqliteDb",
         Ty::PgClient => "PgClient",
+        Ty::HobHandle => "HobHandle",
         Ty::Option(_) => "Option",
         Ty::Result(_, _) => "Result",
         Ty::Hasher => "Hasher",
@@ -20254,6 +20407,7 @@ fn intrinsic_std_exports(mod_path: &str) -> (&'static [&'static str], &'static [
         "regex" => (&["Regex"], &[]),
         "sqlite" => (&["SqliteDb"], &[]),
         "postgres" => (&["PgClient"], &[]),
+        "hob" => (&["HobHandle"], &[]),
         "std::hasher" => (&["Hasher"], &[]),
         "std::error" => (&["Option", "Result", "Failed"], &["context", "catch"]),
         "std::ffi" => (&["Ffi", "RawPtr", "OutBuf", "ManagedPtr"], &[]),

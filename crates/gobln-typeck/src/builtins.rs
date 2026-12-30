@@ -994,6 +994,33 @@ pub const BUILTIN_FNS: &[BuiltinFnSpec] = &[
         "rollback(db: PgClient) -> Result[(), String]",
     ),
     spec("postgres", "close", "close(db: PgClient)"),
+    // Opt-in native hob UI backend (`hob`, not in Prelude; runtime feature `"hob"`).
+    spec(
+        "hob",
+        "_backend_create",
+        "_backend_create(cfg: Vec[u8]) -> Result[HobHandle, String]",
+    ),
+    spec("hob", "_backend_destroy", "_backend_destroy(h: HobHandle)"),
+    spec(
+        "hob",
+        "_backend_poll_event",
+        "_backend_poll_event(h: HobHandle, timeout_ms: i64) -> Result[Vec[u8], String]",
+    ),
+    spec(
+        "hob",
+        "_backend_submit_frame",
+        "_backend_submit_frame(h: HobHandle, frame: Vec[u8]) -> Result[(), String]",
+    ),
+    spec(
+        "hob",
+        "_backend_measure_text",
+        "_backend_measure_text(h: HobHandle, text: String, font_size: f64) -> Result[Vec[u8], String]",
+    ),
+    spec(
+        "hob",
+        "_backend_wake",
+        "_backend_wake(h: HobHandle) -> Result[(), String]",
+    ),
     // Streaming Hasher (`std.hasher`).
     spec("std::hasher", "new", "new() -> Hasher"),
     spec(
@@ -1130,6 +1157,7 @@ pub fn prelude_symbols() -> Vec<PreludeSymbol> {
                     && b.module != "regex"
                     && b.module != "sqlite"
                     && b.module != "postgres"
+                    && b.module != "hob"
                     && b.module != "std::hasher"
                     && b.module != "std::float"
                     && !b.module.starts_with("std::collections::")
@@ -1224,6 +1252,11 @@ mod tests {
             } else if b.module == "postgres" {
                 format!(
                     "use postgres::{{PgClient, {}}};\nfn probe() {{\n  let _x = {}();\n}}\n",
+                    b.name, b.name
+                )
+            } else if b.module == "hob" {
+                format!(
+                    "use hob::{{HobHandle, {}}};\nfn probe() {{\n  let _x = {}();\n}}\n",
                     b.name, b.name
                 )
             } else if b.module == "std::hasher" {

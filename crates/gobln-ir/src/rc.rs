@@ -1167,7 +1167,12 @@ pub(crate) fn inst_def(inst: &IrInst) -> Option<LocalId> {
         | IrInst::PgConnectCached { dst_val, .. }
         | IrInst::PgExecute { dst_val, .. }
         | IrInst::PgQuery { dst_val, .. }
-        | IrInst::PgTx { dst_val, .. } => Some(*dst_val),
+        | IrInst::PgTx { dst_val, .. }
+        | IrInst::HobCreate { dst_val, .. }
+        | IrInst::HobPollEvent { dst_val, .. }
+        | IrInst::HobSubmitFrame { dst_val, .. }
+        | IrInst::HobMeasureText { dst_val, .. }
+        | IrInst::HobWake { dst_val, .. } => Some(*dst_val),
         IrInst::RegexFind { dst_found, .. } => Some(*dst_found),
         IrInst::RegexCapturesAllFlat { dst_vec, .. } => Some(*dst_vec),
         IrInst::Call { dst, .. }
@@ -1192,7 +1197,8 @@ pub(crate) fn inst_def(inst: &IrInst) -> Option<LocalId> {
         | IrInst::BigIntToI64 { .. }
         | IrInst::BigIntToU64 { .. }
         | IrInst::SqliteClose { .. }
-        | IrInst::PgClose { .. } => None,
+        | IrInst::PgClose { .. }
+        | IrInst::HobDestroy { .. } => None,
     }
 }
 
@@ -1331,6 +1337,13 @@ fn inst_borrowed_uses(inst: &IrInst, callee_borrows: &[Vec<bool>]) -> Vec<LocalI
         | IrInst::PgTx { db, .. }
         | IrInst::SqliteClose { db }
         | IrInst::PgClose { db } => vec![*db],
+        IrInst::HobCreate { cfg, .. } => vec![*cfg],
+        IrInst::HobDestroy { h } | IrInst::HobWake { h, .. } => vec![*h],
+        IrInst::HobPollEvent { h, timeout_ms, .. } => vec![*h, *timeout_ms],
+        IrInst::HobSubmitFrame { h, frame, .. } => vec![*h, *frame],
+        IrInst::HobMeasureText {
+            h, text, font_size, ..
+        } => vec![*h, *text, *font_size],
         IrInst::StringByteAt { s, index, .. } => vec![*s, *index],
         IrInst::StringDecodeChar { s, pos, .. } => vec![*s, *pos],
         IrInst::StringConcat { a, b, .. }

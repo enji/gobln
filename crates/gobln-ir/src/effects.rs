@@ -387,6 +387,12 @@ pub fn inst_local_effect_flags(inst: &IrInst) -> FnEffectFlags {
         | IrInst::PgQuery { .. }
         | IrInst::PgTx { .. }
         | IrInst::PgClose { .. }
+        | IrInst::HobCreate { .. }
+        | IrInst::HobDestroy { .. }
+        | IrInst::HobPollEvent { .. }
+        | IrInst::HobSubmitFrame { .. }
+        | IrInst::HobMeasureText { .. }
+        | IrInst::HobWake { .. }
         | IrInst::BigIntToI64 { .. }
         | IrInst::BigIntToU64 { .. }
         | IrInst::StringParseFloat { .. }
@@ -1306,6 +1312,62 @@ pub fn visit_inst_locals_mut(inst: &mut IrInst, mut f: impl FnMut(&mut LocalId, 
         }
         IrInst::SqliteClose { db } | IrInst::PgClose { db } => {
             f(db, false);
+        }
+        IrInst::HobCreate {
+            dst_err,
+            dst_val,
+            cfg,
+        } => {
+            f(cfg, false);
+            f(dst_err, true);
+            f(dst_val, true);
+        }
+        IrInst::HobDestroy { h } => {
+            f(h, false);
+        }
+        IrInst::HobPollEvent {
+            dst_err,
+            dst_val,
+            h,
+            timeout_ms,
+        } => {
+            f(h, false);
+            f(timeout_ms, false);
+            f(dst_err, true);
+            f(dst_val, true);
+        }
+        IrInst::HobSubmitFrame {
+            dst_err,
+            dst_val,
+            h,
+            frame,
+        } => {
+            f(h, false);
+            f(frame, false);
+            f(dst_err, true);
+            f(dst_val, true);
+        }
+        IrInst::HobMeasureText {
+            dst_err,
+            dst_val,
+            h,
+            text,
+            font_size,
+        } => {
+            f(h, false);
+            f(text, false);
+            f(font_size, false);
+            f(dst_err, true);
+            f(dst_val, true);
+        }
+        IrInst::HobWake {
+            dst_err,
+            dst_val,
+            h,
+        } => {
+            f(h, false);
+            f(dst_err, true);
+            f(dst_val, true);
         }
 
         IrInst::StructNew {
