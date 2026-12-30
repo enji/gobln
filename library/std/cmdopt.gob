@@ -435,14 +435,12 @@ fn _effective_command(parent: Command, child: Command) -> Command {
 }
 
 fn _resolve_command_path(root: Command, path: Vec[String]) -> Command {
-  path
-    .drop(1usize)
-    .fold(root, |curr, seg| {
-      match curr.subcommands.find(|sub| sub.name == seg) {
-        Some(sub) -> _effective_command(curr, sub),
-        None -> curr,
-      }
-    })
+  path.drop(1usize).fold(root, |curr, seg| {
+    match curr.subcommands.find(|sub| sub.name == seg) {
+      Some(sub) -> _effective_command(curr, sub),
+      None -> curr,
+    }
+  })
 }
 
 fn _frame_path(frames: Vec[ParseFrame]) -> Vec[String] {
@@ -816,8 +814,7 @@ fn _resolve_frame_positionals(specs: Vec[PosSpec], raw: Vec[String]) -> Result[M
   let spec_len = len(specs);
   let raw_len = len(raw);
   let init = PosResolveState(positionals: map::new[String, Vec[String]](), error: None);
-  let res = specs
-    .zip_with_index()
+  let res = specs.zip_with_index()
     .foldb(init, |acc, (ps, idx)| {
       if ps.multiple && idx + 1usize == spec_len {
         if raw_len > idx {
