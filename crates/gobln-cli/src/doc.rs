@@ -880,7 +880,7 @@ fn execute_doctests(
                 )
                 .with_hint("Ensure Wasmtime can initialize in this environment.")
         },
-        |dt| format!("{}#{}[{}]", dt.file, dt.item, dt.index),
+        |dt| format!("doctest::{}[{}]", dt.item, dt.index),
         |dt, msg, hint| {
             stdlib
                 .diag(
