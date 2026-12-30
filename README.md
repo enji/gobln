@@ -15,20 +15,21 @@ Gobln (Gobln's Language) is a performance-oriented, pure functional programming 
 
 Requires a Rust toolchain (Cargo) and LLVM (`opt`, `llc`, `clang`; LLVM 23 is recommended).
 
+## Install
+
 ```sh
-git clone [https://github.com/enji/gobln.git](https://github.com/enji/gobln.git)
-cd gobln
-
-cargo build --release -p gobln-runtime
-cargo build --release -p gobln-rt-bigint
-cargo build --release -p gobln-rt-regex
-cargo build --release -p gobln-cli --bin gob
-
-cargo install --path crates/gobln-cli --force
-gob --version
+./install.sh
 ```
 
-> **Note:** Keep the cloned directory intact. Native builds resolve `libgobln_runtime.a`, `libgobln_rt_bigint.a`, and `libgobln_rt_regex.a` from `<repo>/target/release/` unless overridden via `GOBLN_RUNTIME_LIB`, `GOBLN_RT_BIGINT_LIB`, or `GOBLN_RT_REGEX_LIB`. If `gob` is not found, add `$HOME/.cargo/bin` to your `PATH`.
+Installs the `gob` CLI via `cargo install --path crates/gobln-cli --force` and copies the native runtime static libraries to `~/.local/lib/gobln/` (override with `--prefix` or `--lib-dir`).
+
+To build inside this repository only (without `cargo install` or writing files outside the repo):
+
+```sh
+./install.sh --local
+```
+
+This builds `./target/release/gob` and the runtime `.a` archives in `target/release/`.
 
 ## Usage
 
