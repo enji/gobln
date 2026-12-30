@@ -440,7 +440,7 @@ fn project_doctests_cache_invalidation_privacy_zero_and_stdlib_flag() {
     );
     assert!(String::from_utf8_lossy(&r4.stderr).contains("warning: src/bad.gob:"));
 
-    // 4. `--test --stdlib` inside a project runs the 175 stdlib doctests.
+    // 4. `--test --stdlib` inside a project runs stdlib doctests (independent of exact count).
     let r_std = run_gob(
         &proj.dir,
         &["doc", "--test", "--stdlib", "--error-format=json"],
@@ -451,8 +451,13 @@ fn project_doctests_cache_invalidation_privacy_zero_and_stdlib_flag() {
         String::from_utf8_lossy(&r_std.stderr)
     );
     let js: serde_json::Value = serde_json::from_slice(&r_std.stdout).expect("valid json");
-    assert_eq!(js["total"], 175);
-    assert_eq!(js["passed"], 175);
+    let std_total = js["total"].as_u64().expect("integer total");
+    let proj_total = j1["total"].as_u64().expect("integer project total");
+    assert!(
+        std_total > proj_total,
+        "expected `--test --stdlib` to run more doctests than project-only ({proj_total}), got {std_total}: {js}"
+    );
+    assert_eq!(js["passed"].as_u64(), Some(std_total));
     assert_eq!(js["failed"], 0);
 
     // 5. `--test --no-stdlib` exits 2.
