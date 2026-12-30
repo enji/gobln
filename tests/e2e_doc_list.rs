@@ -141,6 +141,9 @@ fn doc_list_schema_determinism_and_reconciliation() {
                 DocItemKind::Const => ("stdlib", "const"),
             };
             *expected_counts.entry(key).or_default() += 1;
+            if it.kind == DocItemKind::Effect && !it.members.is_empty() {
+                *expected_counts.entry(("stdlib", "effect_op")).or_default() += it.members.len();
+            }
         }
     }
 
