@@ -436,12 +436,12 @@ fn main() with(Console) {
 }
 ```
 
-## 15. Arbitrary-Precision Integers (`std::bigint`)
+## 15. Arbitrary-Precision Integers (`bigint`)
 
-Import `use std::bigint::BigInt;` (linked only when reachable post-DCE) to combine arbitrary-precision operators, `Parse`/`ParseRadix`, `Map`/`Set` hashing, `sum`/`product`, and Controlled First-Argument ADL:
+Import `use bigint::BigInt;` (linked only when reachable post-DCE) to combine arbitrary-precision operators, `Parse`/`ParseRadix`, `Map`/`Set` hashing, `sum`/`product`, and Controlled First-Argument ADL:
 
 ```gobln
-use std::bigint::BigInt;
+use bigint::BigInt;
 
 fn main() with(Console, Failed[Error]) {
   let base = "123456789012345678901234567890".parse[BigInt]().map_err(to_error).or_fail();

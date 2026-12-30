@@ -135,7 +135,7 @@ impl Signed for Foo {
 fn e2e_signed_trait_parity_native_wasi_wasmtime_cwasm() {
     let dir = TempDirGuard::new("parity");
     let src = r#"
-use std::bigint;
+use bigint;
 use std::math;
 
 fn describe[T: Signed + Show](x: T) -> String {

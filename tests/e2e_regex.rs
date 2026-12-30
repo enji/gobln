@@ -1,17 +1,17 @@
-//! End-to-end tests for optional Native `std::regex` (PR 1).
+//! End-to-end tests for optional Native `regex` (PR 1).
 //!
 //! Covers:
-//! - Post-DCE exclusion: unimported and dead-code `std::regex` programs leave
+//! - Post-DCE exclusion: unimported and dead-code `regex` programs leave
 //!   `required_runtime_features` without `"regex"`, link zero `gob_regex_*` symbols on Native,
 //!   and emit valid Core Wasm with zero regex imports.
 //! - Explicit import boundary (`E0203_UNDEFINED_SYMBOL` without import) and clean non-panicking
-//!   WebAssembly diagnostic when `std::regex` is reachable.
-//! - `library/std/regex.gob` conventions (zero `pub`, zero `__*` helpers).
+//!   WebAssembly diagnostic when `regex` is reachable.
+//! - `library/regex.gob` conventions (zero `pub`, zero `__*` helpers).
 //! - Full Native functional matrix: invalid patterns, `size_limit`, `is_match`, `find`,
 //!   `find_all`, UTF-8 byte offsets (`é`, `あ`, `🦀`), `\w\d\s\b`, `(?i)`, `\p{L}`,
 //!   odd lengths, empty strings, static vs heap strings, zero-width matches, `captures` and
 //!   `captures_all` with unmatched optional `None` groups, `replace`/`replace_all` (`$1`/`$$`),
-//!   `split`, `escape` round-trip, shared `Regex` aliasing, and `use`-free `std::regex::*`.
+//!   `split`, `escape` round-trip, shared `Regex` aliasing, and `use`-free `regex::*`.
 //! - 1,000-iteration compile (valid + invalid) / query / drop stress asserting
 //!   `gob_get_live_allocs() == 0` using debug `libgobln_runtime.a`.
 
@@ -98,8 +98,8 @@ fn count_wasm_regex_refs(wasm_bytes: &[u8]) -> usize {
 
 #[test]
 fn stdlib_regex_conventions_and_unimported_rejected() {
-    let stdlib_src = fs::read_to_string(manifest_dir().join("library/std/regex.gob"))
-        .expect("read library/std/regex.gob");
+    let stdlib_src = fs::read_to_string(manifest_dir().join("library/regex.gob"))
+        .expect("read library/regex.gob");
     for line in stdlib_src.lines() {
         let trimmed = line.trim();
         if trimmed.starts_with("//") {
@@ -107,11 +107,11 @@ fn stdlib_regex_conventions_and_unimported_rejected() {
         }
         assert!(
             !trimmed.starts_with("pub "),
-            "library/std/regex.gob must not use `pub`: `{trimmed}`"
+            "library/regex.gob must not use `pub`: `{trimmed}`"
         );
         assert!(
             !trimmed.contains("fn __"),
-            "library/std/regex.gob must not declare `__*` internal functions: `{trimmed}`"
+            "library/regex.gob must not declare `__*` internal functions: `{trimmed}`"
         );
     }
 
@@ -140,11 +140,11 @@ fn main() with(Console) {
 }
 "#;
     let dead_import_src = r#"
-use std::regex::Regex;
+use regex::Regex;
 
 fn dead_regex_fn() -> bool {
-  match std::regex::compile("abc") {
-    Ok(re) -> std::regex::is_match(re, "abcdef"),
+  match regex::compile("abc") {
+    Ok(re) -> regex::is_match(re, "abcdef"),
     Err(_) -> false,
   }
 }
@@ -241,11 +241,11 @@ fn main() with(Console) {
 #[test]
 fn native_and_wasi_regex_functional_parity_matrix() {
     let src = r#"
-use std::regex::{Regex, Match};
+use regex::{Regex, Match};
 use std::testing::assert_eq;
 
 fn must_compile(p: String, fallback: Regex) -> Regex {
-  match std::regex::compile(p) {
+  match regex::compile(p) {
     Ok(re) -> re,
     Err(e) -> {
       assert_eq(e.message, "");
@@ -262,7 +262,7 @@ fn opt_str(o: Option[String]) -> String {
 }
 
 fn main() with(Console) {
-  let re_empty = match std::regex::compile("") {
+  let re_empty = match regex::compile("") {
     Ok(re) -> re,
     Err(_) -> {
       assert_eq(0, 1);
@@ -272,19 +272,19 @@ fn main() with(Console) {
   let must = |p: String| must_compile(p, re_empty);
 
   // Invalid patterns & size_limit rejection
-  match std::regex::compile("(") {
+  match regex::compile("(") {
     Ok(_) -> assert_eq(0, 1),
     Err(e) -> assert_eq(string::len(e.message) > 0usize, true),
   };
-  match std::regex::compile("[a-") {
+  match regex::compile("[a-") {
     Ok(_) -> assert_eq(0, 1),
     Err(e) -> assert_eq(string::len(e.message) > 0usize, true),
   };
-  match std::regex::compile("(a)\\1") {
+  match regex::compile("(a)\\1") {
     Ok(_) -> assert_eq(0, 1),
     Err(e) -> assert_eq(string::len(e.message) > 0usize, true),
   };
-  match std::regex::compile("a{{10000000}}") {
+  match regex::compile("a{{10000000}}") {
     Ok(_) -> assert_eq(0, 1),
     Err(e) -> assert_eq(string::len(e.message) > 0usize, true),
   };
@@ -292,7 +292,7 @@ fn main() with(Console) {
   // is_match, ADL dot-call, static & heap strings, odd lengths
   let re_num = must("\\d+");
   assert_eq(re_num.is_match("abc123def"), true);
-  assert_eq(std::regex::is_match(re_num, "abcdef"), false);
+  assert_eq(regex::is_match(re_num, "abcdef"), false);
   let heap_txt = string::append("x", "42y");
   assert_eq(re_num.is_match(heap_txt), true);
   assert_eq(re_num.is_match(""), false);
@@ -315,7 +315,7 @@ fn main() with(Console) {
   // Multi-byte UTF-8 half-open byte offsets (`é` = 2 B, `あ` = 3 B, `🦀` = 4 B)
   let utf8_txt = "éあ🦀あé";
   let re_crab = must("🦀");
-  match std::regex::find(re_crab, utf8_txt) {
+  match regex::find(re_crab, utf8_txt) {
     Some(m) -> {
       assert_eq(m.start, 5usize);
       assert_eq(m.end, 9usize);
@@ -323,13 +323,13 @@ fn main() with(Console) {
     },
     None -> assert_eq(0, 1),
   };
-  match std::regex::find(re_crab, "nope") {
+  match regex::find(re_crab, "nope") {
     Some(_) -> assert_eq(0, 1),
     None -> assert_eq(1, 1),
   };
 
   // find_all
-  let ms = std::regex::find_all(re_num, "a1 b22 c333");
+  let ms = regex::find_all(re_num, "a1 b22 c333");
   assert_eq(vec::len(ms), 3usize);
   assert_eq(ms[0usize].start, 1usize);
   assert_eq(ms[0usize].end, 2usize);
@@ -337,22 +337,22 @@ fn main() with(Console) {
   assert_eq(ms[2usize].text, "333");
 
   // Zero-width matches: "", ^, $, a*
-  assert_eq(vec::len(std::regex::find_all(re_empty, "ab")), 3usize);
-  assert_eq(vec::len(std::regex::captures_all(re_empty, "ab")), 3usize);
-  assert_eq(std::regex::replace_all(re_empty, "ab", "|"), "|a|b|");
-  assert_eq(vec::len(std::regex::split(re_empty, "ab")), 4usize);
+  assert_eq(vec::len(regex::find_all(re_empty, "ab")), 3usize);
+  assert_eq(vec::len(regex::captures_all(re_empty, "ab")), 3usize);
+  assert_eq(regex::replace_all(re_empty, "ab", "|"), "|a|b|");
+  assert_eq(vec::len(regex::split(re_empty, "ab")), 4usize);
 
   let re_hat = must("^");
-  assert_eq(std::regex::replace_all(re_hat, "hi", ">"), ">hi");
+  assert_eq(regex::replace_all(re_hat, "hi", ">"), ">hi");
   let re_dollar = must("$");
-  assert_eq(std::regex::replace_all(re_dollar, "hi", "<"), "hi<");
+  assert_eq(regex::replace_all(re_dollar, "hi", "<"), "hi<");
   let re_astar = must("a*");
-  assert_eq(std::regex::replace_all(re_astar, "aba", "X"), "XbX");
-  assert_eq(vec::len(std::regex::find_all(re_astar, "aba")), 2usize);
+  assert_eq(regex::replace_all(re_astar, "aba", "X"), "XbX");
+  assert_eq(vec::len(regex::find_all(re_astar, "aba")), 2usize);
 
   // captures with unmatched optional None group
   let re_cap = must("([a-z]+)(?:-([0-9]+))?");
-  match std::regex::captures(re_cap, "foo") {
+  match regex::captures(re_cap, "foo") {
     Some(gs) -> {
       assert_eq(vec::len(gs), 3usize);
       assert_eq(opt_str(gs[0usize]), "foo");
@@ -361,13 +361,13 @@ fn main() with(Console) {
     },
     None -> assert_eq(0, 1),
   };
-  match std::regex::captures(re_cap, "123") {
+  match regex::captures(re_cap, "123") {
     Some(_) -> assert_eq(0, 1),
     None -> assert_eq(1, 1),
   };
 
   // captures_all
-  let all_gs = std::regex::captures_all(re_cap, "foo bar-42 baz");
+  let all_gs = regex::captures_all(re_cap, "foo bar-42 baz");
   assert_eq(vec::len(all_gs), 3usize);
   assert_eq(opt_str(all_gs[0usize][2usize]), "<NONE>");
   assert_eq(opt_str(all_gs[1usize][1usize]), "bar");
@@ -375,12 +375,12 @@ fn main() with(Console) {
 
   // replace & replace_all ($1 and $$)
   let re_kv = must("([a-z]+)=([0-9]+)");
-  assert_eq(std::regex::replace(re_kv, "a=1 b=2", "$1:$$$2"), "a:$1 b=2");
-  assert_eq(std::regex::replace_all(re_kv, "a=1 b=2", "$1:$$$2"), "a:$1 b:$2");
+  assert_eq(regex::replace(re_kv, "a=1 b=2", "$1:$$$2"), "a:$1 b=2");
+  assert_eq(regex::replace_all(re_kv, "a=1 b=2", "$1:$$$2"), "a:$1 b:$2");
 
   // split
   let re_sep = must("[,;\\s]+");
-  let parts = std::regex::split(re_sep, "red, green;  blue");
+  let parts = regex::split(re_sep, "red, green;  blue");
   assert_eq(vec::len(parts), 3usize);
   assert_eq(parts[0usize], "red");
   assert_eq(parts[1usize], "green");
@@ -388,7 +388,7 @@ fn main() with(Console) {
 
   // escape round-trip
   let lit = "a+b*(c)?[d]^$.|\\";
-  let esc = std::regex::escape(lit);
+  let esc = regex::escape(lit);
   let re_lit = must(string::append("^", string::append(esc, "$")));
   assert_eq(re_lit.is_match(lit), true);
   assert_eq(re_lit.is_match("axb"), false);
@@ -481,7 +481,7 @@ fn native_regex_1000_iter_stress_zero_rc_leaks() {
     }
 
     let src = r#"
-use std::regex::Regex;
+use regex::Regex;
 use std::testing::assert_eq;
 
 extern "C" {
@@ -495,17 +495,17 @@ fn step(i: i64) {
   } else {
     string::append("([unclosed", "")
   };
-  match std::regex::compile(pat) {
+  match regex::compile(pat) {
     Ok(re) -> {
-      let _m = std::regex::is_match(re, "abc-123");
-      let _f = std::regex::find(re, "abc-123");
-      let _fa = std::regex::find_all(re, "abc def-42");
-      let _c = std::regex::captures(re, "abc");
-      let _ca = std::regex::captures_all(re, "abc def-42");
-      let _r = std::regex::replace(re, "abc-1", "$1");
-      let _ra = std::regex::replace_all(re, "abc-1 def-2", "$1:$$");
-      let _sp = std::regex::split(re, "abc,def-42");
-      let _es = std::regex::escape("a+b*(c)");
+      let _m = regex::is_match(re, "abc-123");
+      let _f = regex::find(re, "abc-123");
+      let _fa = regex::find_all(re, "abc def-42");
+      let _c = regex::captures(re, "abc");
+      let _ca = regex::captures_all(re, "abc def-42");
+      let _r = regex::replace(re, "abc-1", "$1");
+      let _ra = regex::replace_all(re, "abc-1 def-2", "$1:$$");
+      let _sp = regex::split(re, "abc,def-42");
+      let _es = regex::escape("a+b*(c)");
       ()
     },
     Err(e) -> {

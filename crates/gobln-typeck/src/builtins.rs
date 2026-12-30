@@ -869,80 +869,68 @@ pub const BUILTIN_FNS: &[BuiltinFnSpec] = &[
     spec("std::math", "cos", "cos(x: f64) -> f64"),
     spec("std::math", "tan", "tan(x: f64) -> f64"),
     spec("std::math", "atan2", "atan2(y: f64, x: f64) -> f64"),
-    // Opt-in arbitrary-precision integer primitives (`std.bigint`, not in Prelude; runtime feature `"bigint"`).
-    spec("std::bigint", "from_i64", "from_i64(n: i64) -> BigInt"),
-    spec("std::bigint", "from_u64", "from_u64(n: u64) -> BigInt"),
-    spec("std::bigint", "to_i64", "to_i64(n: BigInt) -> Option[i64]"),
-    spec("std::bigint", "to_u64", "to_u64(n: BigInt) -> Option[u64]"),
-    spec("std::bigint", "to_f64", "to_f64(n: BigInt) -> f64"),
-    spec("std::bigint", "add", "add(a: BigInt, b: BigInt) -> BigInt"),
-    spec("std::bigint", "sub", "sub(a: BigInt, b: BigInt) -> BigInt"),
-    spec("std::bigint", "mul", "mul(a: BigInt, b: BigInt) -> BigInt"),
-    spec("std::bigint", "div", "div(a: BigInt, b: BigInt) -> BigInt"),
-    spec("std::bigint", "rem", "rem(a: BigInt, b: BigInt) -> BigInt"),
-    spec("std::bigint", "neg", "neg(a: BigInt) -> BigInt"),
-    spec("std::bigint", "abs", "abs(a: BigInt) -> BigInt"),
+    // Opt-in arbitrary-precision integer primitives (`bigint`, not in Prelude; runtime feature `"bigint"`).
+    spec("bigint", "from_i64", "from_i64(n: i64) -> BigInt"),
+    spec("bigint", "from_u64", "from_u64(n: u64) -> BigInt"),
+    spec("bigint", "to_i64", "to_i64(n: BigInt) -> Option[i64]"),
+    spec("bigint", "to_u64", "to_u64(n: BigInt) -> Option[u64]"),
+    spec("bigint", "to_f64", "to_f64(n: BigInt) -> f64"),
+    spec("bigint", "add", "add(a: BigInt, b: BigInt) -> BigInt"),
+    spec("bigint", "sub", "sub(a: BigInt, b: BigInt) -> BigInt"),
+    spec("bigint", "mul", "mul(a: BigInt, b: BigInt) -> BigInt"),
+    spec("bigint", "div", "div(a: BigInt, b: BigInt) -> BigInt"),
+    spec("bigint", "rem", "rem(a: BigInt, b: BigInt) -> BigInt"),
+    spec("bigint", "neg", "neg(a: BigInt) -> BigInt"),
+    spec("bigint", "abs", "abs(a: BigInt) -> BigInt"),
+    spec("bigint", "pow", "pow(base: BigInt, exp: u32) -> BigInt"),
+    spec("bigint", "gcd", "gcd(a: BigInt, b: BigInt) -> BigInt"),
     spec(
-        "std::bigint",
-        "pow",
-        "pow(base: BigInt, exp: u32) -> BigInt",
-    ),
-    spec("std::bigint", "gcd", "gcd(a: BigInt, b: BigInt) -> BigInt"),
-    spec(
-        "std::bigint",
+        "bigint",
         "mod_pow",
         "mod_pow(base: BigInt, exp: BigInt, modulus: BigInt) -> BigInt",
     ),
-    spec("std::bigint", "bit_len", "bit_len(n: BigInt) -> u64"),
-    spec("std::bigint", "signum", "signum(n: BigInt) -> i32"),
-    spec("std::bigint", "is_zero", "is_zero(n: BigInt) -> bool"),
-    // Opt-in linear-time UTF-8 regular expressions (`std::regex`, not in Prelude; runtime feature `"regex"`).
+    spec("bigint", "bit_len", "bit_len(n: BigInt) -> u64"),
+    spec("bigint", "signum", "signum(n: BigInt) -> i32"),
+    spec("bigint", "is_zero", "is_zero(n: BigInt) -> bool"),
+    // Opt-in linear-time UTF-8 regular expressions (`regex`, not in Prelude; runtime feature `"regex"`).
     spec(
-        "std::regex",
+        "regex",
         "compile",
         "compile(pattern: String) -> Result[Regex, RegexError]",
     ),
+    spec("regex", "is_match", "is_match(re: Regex, text: String) -> bool"),
+    spec("regex", "find", "find(re: Regex, text: String) -> Option[Match]"),
     spec(
-        "std::regex",
-        "is_match",
-        "is_match(re: Regex, text: String) -> bool",
-    ),
-    spec(
-        "std::regex",
-        "find",
-        "find(re: Regex, text: String) -> Option[Match]",
-    ),
-    spec(
-        "std::regex",
+        "regex",
         "find_all",
         "find_all(re: Regex, text: String) -> Vec[Match]",
     ),
     spec(
-        "std::regex",
+        "regex",
         "captures",
         "captures(re: Regex, text: String) -> Option[Vec[Option[String]]]",
     ),
     spec(
-        "std::regex",
+        "regex",
         "captures_all",
         "captures_all(re: Regex, text: String) -> Vec[Vec[Option[String]]]",
     ),
     spec(
-        "std::regex",
+        "regex",
         "replace",
         "replace(re: Regex, text: String, rep: String) -> String",
     ),
     spec(
-        "std::regex",
+        "regex",
         "replace_all",
         "replace_all(re: Regex, text: String, rep: String) -> String",
     ),
     spec(
-        "std::regex",
+        "regex",
         "split",
         "split(re: Regex, text: String) -> Vec[String]",
     ),
-    spec("std::regex", "escape", "escape(text: String) -> String"),
+    spec("regex", "escape", "escape(text: String) -> String"),
     // Streaming Hasher (`std.hasher`).
     spec("std::hasher", "new", "new() -> Hasher"),
     spec(
@@ -1075,8 +1063,8 @@ pub fn prelude_symbols() -> Vec<PreludeSymbol> {
             .filter(|b| {
                 b.module != "std::html"
                     && b.module != "std::math"
-                    && b.module != "std::bigint"
-                    && b.module != "std::regex"
+                    && b.module != "bigint"
+                    && b.module != "regex"
                     && b.module != "std::hasher"
                     && b.module != "std::float"
                     && !b.module.starts_with("std::collections::")
@@ -1153,14 +1141,14 @@ mod tests {
                     "use std::math::{};\nfn probe() {{\n  let _x = {}();\n}}\n",
                     b.name, b.name
                 )
-            } else if b.module == "std::bigint" {
+            } else if b.module == "bigint" {
                 format!(
-                    "use std::bigint::{{BigInt, {}}};\nfn probe() {{\n  let _x = {}();\n}}\n",
+                    "use bigint::{{BigInt, {}}};\nfn probe() {{\n  let _x = {}();\n}}\n",
                     b.name, b.name
                 )
-            } else if b.module == "std::regex" {
+            } else if b.module == "regex" {
                 format!(
-                    "use std::regex::{{Regex, {}}};\nfn probe() {{\n  let _x = {}();\n}}\n",
+                    "use regex::{{Regex, {}}};\nfn probe() {{\n  let _x = {}();\n}}\n",
                     b.name, b.name
                 )
             } else if b.module == "std::hasher" {

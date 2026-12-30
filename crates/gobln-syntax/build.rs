@@ -34,13 +34,13 @@ fn module_path_for_library_rel(rel_unix: &str) -> String {
     let mut parts = stem.split('/');
     let pkg = parts
         .next()
-        .expect("library .gob file must reside under library/<pkg>/");
+        .expect("library .gob file must reside under library/");
     let rest: Vec<&str> = parts.collect();
-    assert!(
-        !rest.is_empty(),
-        "library file `{rel_unix}` must reside inside a package directory `library/<pkg>/`"
-    );
-    format!("{pkg}::{}", rest.join("::"))
+    if rest.is_empty() {
+        pkg.to_string()
+    } else {
+        format!("{pkg}::{}", rest.join("::"))
+    }
 }
 
 fn main() {
@@ -66,6 +66,10 @@ fn main() {
             && let Some(name) = path.file_name().and_then(|n| n.to_str())
         {
             packages.insert(name.to_string());
+        } else if path.extension().and_then(|e| e.to_str()) == Some("gob")
+            && let Some(stem) = path.file_stem().and_then(|n| n.to_str())
+        {
+            packages.insert(stem.to_string());
         }
     }
 

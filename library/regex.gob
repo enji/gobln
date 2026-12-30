@@ -1,7 +1,7 @@
 //! Linear-time UTF-8 regular expressions (`Regex`) backed by an optional runtime crate.
 //!
-//! `std::regex` is not in Prelude (use `use std::regex::Regex;` / `use std::regex::{Regex, ...};`, or direct `std::regex::*`).
-//! Its native runtime archive (`libgobln_rt_regex.a`) is linked **only** when `std::regex`
+//! `regex` is not in Prelude (use `use regex::Regex;` / `use regex::{Regex, ...};`, or direct `regex::*`).
+//! Its native runtime archive (`libgobln_rt_regex.a`) is linked **only** when `regex`
 //! operations remain reachable after DCE.
 //!
 //! Semantics follow Rust `regex 1.13.2` (linear-time finite automata; no backreferences or
@@ -9,9 +9,9 @@
 //! All `Match.start` / `Match.end` indices are half-open **UTF-8 byte offsets** `[start, end)`,
 //! matching `library/std/string.gob`. Replacement strings expand `$1` / `${name}` / `$$`.
 //!
-//! On `--target wasi`, `std::regex` delegates to 11 on-demand post-DCE `gobln_host::regex_*`
+//! On `--target wasi`, `regex` delegates to 11 on-demand post-DCE `gobln_host::regex_*`
 //! imports reusing `gobln-rt-regex::compile_regex` (`10 MiB` / `2 MiB` limits; zero `.wasm`
-//! regex engine bundling; minimal hosts not reaching `std::regex` need no `regex_*` stubs).
+//! regex engine bundling; minimal hosts not reaching `regex` need no `regex_*` stubs).
 //!
 //! Zero-width matching follows Rust `regex 1.13.2`: e.g., `find_all(compile("a*"), "aba")`
 //! yields 2 matches (`0..1` and `2..3`), and `replace_all` yields `"XbX"`.

@@ -135,8 +135,8 @@ fn main() with(Console) {
 fn e2e_lowercase_module_qualifiers_and_koka_dot_calls_wasi_and_native() {
     let src = r#"
 use std::math;
-use std::bigint;
-use std::bigint::BigInt;
+use bigint;
+use bigint::BigInt;
 
 type Entry = (path: String);
 
@@ -253,7 +253,7 @@ fn typeck_rejects_pascal_modules_unparenthesized_mod_dot_and_field_collision() {
             "string::from_bytes",
         ),
         (
-            "use std::bigint; fn main() { let _ = BigInt::from_i64(1); }",
+            "use bigint; fn main() { let _ = BigInt::from_i64(1); }",
             "bigint::from_i64",
         ),
         ("fn main() with(Console) { Io::println(\"x\"); }", "println"),

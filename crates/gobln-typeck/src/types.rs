@@ -98,9 +98,9 @@ pub enum Ty {
     OutBuf(Box<Ty>),
     /// FBIP reference-counted C handle with destructor (`std.ffi.ManagedPtr`).
     ManagedPtr,
-    /// Arbitrary-precision signed integer (`std.bigint.BigInt`).
+    /// Arbitrary-precision signed integer (`bigint::BigInt`).
     BigInt,
-    /// Compiled immutable linear-time UTF-8 regular expression handle (`std::regex::Regex`).
+    /// Compiled immutable linear-time UTF-8 regular expression handle (`regex::Regex`).
     Regex,
     /// Pure deterministic streaming hasher state (`std.hasher.Hasher`, lowered to scalar `u64`).
     Hasher,

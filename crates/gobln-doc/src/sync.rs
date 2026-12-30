@@ -109,7 +109,7 @@ pub fn check_builtin_sync(
 
     // Index stdlib stubs by `(module, name, param_types)` so distinct modules may declare
     // domain-specific builtins with the same name (e.g. `std.math.abs(f64)` and
-    // `std.bigint.abs(BigInt)`), while still rejecting duplicate overloads in the same module.
+    // `bigint.abs(BigInt)`), while still rejecting duplicate overloads in the same module.
     let mut stubs_by_mod_name: BTreeMap<(&str, &str), Vec<(&BuiltinStub, NormalizedSig)>> =
         BTreeMap::new();
     let mut stubs_by_sig: BTreeMap<(&str, &str, Vec<String>), &BuiltinStub> = BTreeMap::new();

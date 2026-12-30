@@ -290,7 +290,7 @@ pub enum IntrinsicOp {
     SysCwd,
     SysOs,
     SysArch,
-    // Arbitrary-precision integer intrinsics (`std.bigint`, optional runtime feature `"bigint"`)
+    // Arbitrary-precision integer intrinsics (`bigint`, optional runtime feature `"bigint"`)
     BigIntFromI64,
     BigIntFromU64,
     BigIntToI64,
@@ -313,7 +313,7 @@ pub enum IntrinsicOp {
     BigIntCmp,
     BigIntHash,
     BigIntToString,
-    // Linear-time UTF-8 regular expressions (`std::regex`, optional runtime feature `"regex"`)
+    // Linear-time UTF-8 regular expressions (`regex`, optional runtime feature `"regex"`)
     RegexCompile,
     RegexIsMatch,
     RegexFind,

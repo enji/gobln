@@ -31,18 +31,11 @@ Gobln has a closed set of first-order built-in traits (no user-defined `trait` o
 - `Signed` — Signed integer operations and sign predicates. Built-in only for `i32`, `i64`, and `BigInt` (no `derive` and no manual `impl`). `abs` traps at runtime on `i32::MIN` and `i64::MIN`; `BigInt` is exact. `signum` returns `-1i32`, `0i32`, or `1i32`.
 - Derive-only markers (not generic bounds): `derive(Discriminant)` on `enum`, `derive(CRepr)` on `type` records.
 
-## `std::async`
-
-Direct-style structured concurrency effect and runtime hooks (no `.await`).
-
-- `effect Async` *(prelude)* — Structured concurrency effect for cooperative multitasking.
-  - `Async::yield_now()` — Yields execution back to the async scheduler.
-
-## `std::bigint`
+## `bigint`
 
 Arbitrary-precision signed integers (`BigInt`) backed by an optional runtime crate.
 
-`std::bigint` is not in Prelude (use `use std::bigint::BigInt;` / `use std::bigint::{BigInt, ...};`, or direct `std::bigint::*`).
+`bigint` is not in Prelude (use `use bigint::BigInt;` / `use bigint::{BigInt, ...};`, or direct `bigint::*`).
 Its runtime archive (`libgobln_rt_bigint.a` on native, or conditional Wasm helpers on
 `--target wasi`) is linked/emitted only when `BigInt` operations remain reachable after DCE.
 
@@ -67,6 +60,46 @@ Its runtime archive (`libgobln_rt_bigint.a` on native, or conditional Wasm helpe
 - `builtin fn bit_len(n: BigInt) -> u64` — Returns the minimum number of bits needed to represent `|n|` (`0u64` for zero).
 - `builtin fn signum(n: BigInt) -> i32` — Returns the sign of `n`: `-1i32`, `0i32`, or `1i32`.
 - `builtin fn is_zero(n: BigInt) -> bool` — Returns `true` if `n` is equal to zero.
+
+## `regex`
+
+Linear-time UTF-8 regular expressions (`Regex`) backed by an optional runtime crate.
+
+`regex` is not in Prelude (use `use regex::Regex;` / `use regex::{Regex, ...};`, or direct `regex::*`).
+Its native runtime archive (`libgobln_rt_regex.a`) is linked **only** when `regex`
+operations remain reachable after DCE.
+
+Semantics follow Rust `regex 1.13.2` (linear-time finite automata; no backreferences or
+lookaround). Compile enforces `size_limit = 10 MiB` and `dfa_size_limit = 2 MiB`.
+All `Match.start` / `Match.end` indices are half-open **UTF-8 byte offsets** `[start, end)`,
+matching `library/std/string.gob`. Replacement strings expand `$1` / `${name}` / `$$`.
+
+On `--target wasi`, `regex` delegates to 11 on-demand post-DCE `gobln_host::regex_*`
+imports reusing `gobln-rt-regex::compile_regex` (`10 MiB` / `2 MiB` limits; zero `.wasm`
+regex engine bundling; minimal hosts not reaching `regex` need no `regex_*` stubs).
+
+Zero-width matching follows Rust `regex 1.13.2`: e.g., `find_all(compile("a*"), "aba")`
+yields 2 matches (`0..1` and `2..3`), and `replace_all` yields `"XbX"`.
+
+- `type RegexError = (message: String) derive(Eq, Show)` — Error returned by `regex::compile` on invalid patterns or size limits.
+- `type Match = (start: usize, end: usize, text: String) derive(Eq, Show)` — A single match returned by `regex::find` / `regex::find_all`.
+- `builtin fn compile(pattern: String) -> Result[Regex, RegexError]` — Compiles `pattern` into an immutable RC-managed `Regex` handle.
+- `builtin fn is_match(re: Regex, text: String) -> bool` — Returns `true` if `re` matches anywhere in `text`.
+- `builtin fn find(re: Regex, text: String) -> Option[Match]` — Returns the leftmost-first match in `text`, or `None`.
+- `builtin fn find_all(re: Regex, text: String) -> Vec[Match]` — Returns all non-overlapping matches in `text`.
+- `builtin fn captures(re: Regex, text: String) -> Option[Vec[Option[String]]]` — Returns capture groups for the leftmost-first match in `text`, or `None`.
+- `builtin fn captures_all(re: Regex, text: String) -> Vec[Vec[Option[String]]]` — Returns capture groups for every non-overlapping match in `text`.
+- `builtin fn replace(re: Regex, text: String, rep: String) -> String` — Replaces the first match of `re` in `text` with `rep`.
+- `builtin fn replace_all(re: Regex, text: String, rep: String) -> String` — Replaces all non-overlapping matches of `re` in `text` with `rep`.
+- `builtin fn split(re: Regex, text: String) -> Vec[String]` — Splits `text` on non-overlapping matches of `re`.
+- `builtin fn escape(text: String) -> String` — Escapes all regex metacharacters in `text` so it matches literally.
+
+## `std::async`
+
+Direct-style structured concurrency effect and runtime hooks (no `.await`).
+
+- `effect Async` *(prelude)* — Structured concurrency effect for cooperative multitasking.
+  - `Async::yield_now()` — Yields execution back to the async scheduler.
 
 ## `std::cmdopt`
 
@@ -762,39 +795,6 @@ Note: Outside `[P: AsPath]` generic parameters (and `Fs` operations),
 - `fn file_stem(p: Path) -> Option[String]` — Returns the non-extension stem of `p`'s file name, or `None`.
 - `fn with_extension(p: Path, ext: String) -> Path` — Returns a new `Path` with `p`'s file extension replaced by `ext`.
 - `fn strip_prefix[P: AsPath](p: Path, base: P) -> Option[Path]` — Strips lexical path prefix `base` from `p` by normalized path components.
-
-## `std::regex`
-
-Linear-time UTF-8 regular expressions (`Regex`) backed by an optional runtime crate.
-
-`std::regex` is not in Prelude (use `use std::regex::Regex;` / `use std::regex::{Regex, ...};`, or direct `std::regex::*`).
-Its native runtime archive (`libgobln_rt_regex.a`) is linked **only** when `std::regex`
-operations remain reachable after DCE.
-
-Semantics follow Rust `regex 1.13.2` (linear-time finite automata; no backreferences or
-lookaround). Compile enforces `size_limit = 10 MiB` and `dfa_size_limit = 2 MiB`.
-All `Match.start` / `Match.end` indices are half-open **UTF-8 byte offsets** `[start, end)`,
-matching `library/std/string.gob`. Replacement strings expand `$1` / `${name}` / `$$`.
-
-On `--target wasi`, `std::regex` delegates to 11 on-demand post-DCE `gobln_host::regex_*`
-imports reusing `gobln-rt-regex::compile_regex` (`10 MiB` / `2 MiB` limits; zero `.wasm`
-regex engine bundling; minimal hosts not reaching `std::regex` need no `regex_*` stubs).
-
-Zero-width matching follows Rust `regex 1.13.2`: e.g., `find_all(compile("a*"), "aba")`
-yields 2 matches (`0..1` and `2..3`), and `replace_all` yields `"XbX"`.
-
-- `type RegexError = (message: String) derive(Eq, Show)` — Error returned by `regex::compile` on invalid patterns or size limits.
-- `type Match = (start: usize, end: usize, text: String) derive(Eq, Show)` — A single match returned by `regex::find` / `regex::find_all`.
-- `builtin fn compile(pattern: String) -> Result[Regex, RegexError]` — Compiles `pattern` into an immutable RC-managed `Regex` handle.
-- `builtin fn is_match(re: Regex, text: String) -> bool` — Returns `true` if `re` matches anywhere in `text`.
-- `builtin fn find(re: Regex, text: String) -> Option[Match]` — Returns the leftmost-first match in `text`, or `None`.
-- `builtin fn find_all(re: Regex, text: String) -> Vec[Match]` — Returns all non-overlapping matches in `text`.
-- `builtin fn captures(re: Regex, text: String) -> Option[Vec[Option[String]]]` — Returns capture groups for the leftmost-first match in `text`, or `None`.
-- `builtin fn captures_all(re: Regex, text: String) -> Vec[Vec[Option[String]]]` — Returns capture groups for every non-overlapping match in `text`.
-- `builtin fn replace(re: Regex, text: String, rep: String) -> String` — Replaces the first match of `re` in `text` with `rep`.
-- `builtin fn replace_all(re: Regex, text: String, rep: String) -> String` — Replaces all non-overlapping matches of `re` in `text` with `rep`.
-- `builtin fn split(re: Regex, text: String) -> Vec[String]` — Splits `text` on non-overlapping matches of `re`.
-- `builtin fn escape(text: String) -> String` — Escapes all regex metacharacters in `text` so it matches literally.
 
 ## `std::shell`
 

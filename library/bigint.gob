@@ -1,6 +1,6 @@
 //! Arbitrary-precision signed integers (`BigInt`) backed by an optional runtime crate.
 //!
-//! `std::bigint` is not in Prelude (use `use std::bigint::BigInt;` / `use std::bigint::{BigInt, ...};`, or direct `std::bigint::*`).
+//! `bigint` is not in Prelude (use `use bigint::BigInt;` / `use bigint::{BigInt, ...};`, or direct `bigint::*`).
 //! Its runtime archive (`libgobln_rt_bigint.a` on native, or conditional Wasm helpers on
 //! `--target wasi`) is linked/emitted only when `BigInt` operations remain reachable after DCE.
 //!
@@ -11,7 +11,7 @@
 ///
 /// # Examples
 /// ```gobln
-/// use std::bigint::BigInt;
+/// use bigint::BigInt;
 ///
 /// fn main() {
 ///   let a = bigint::from_i64(-42);
@@ -24,7 +24,7 @@ builtin fn from_i64(n: i64) -> BigInt;
 ///
 /// # Examples
 /// ```gobln
-/// use std::bigint::BigInt;
+/// use bigint::BigInt;
 ///
 /// fn main() {
 ///   let a = bigint::from_u64(18446744073709551615u64);
@@ -37,7 +37,7 @@ builtin fn from_u64(n: u64) -> BigInt;
 ///
 /// # Examples
 /// ```gobln
-/// use std::bigint::BigInt;
+/// use bigint::BigInt;
 ///
 /// fn main() {
 ///   assert_eq(bigint::from_i64(-99).to_i64(), Some(-99));
@@ -50,7 +50,7 @@ builtin fn to_i64(n: BigInt) -> Option[i64];
 ///
 /// # Examples
 /// ```gobln
-/// use std::bigint::BigInt;
+/// use bigint::BigInt;
 ///
 /// fn main() {
 ///   assert_eq(bigint::from_u64(42u64).to_u64(), Some(42u64));
@@ -63,7 +63,7 @@ builtin fn to_u64(n: BigInt) -> Option[u64];
 ///
 /// # Examples
 /// ```gobln
-/// use std::bigint::BigInt;
+/// use bigint::BigInt;
 ///
 /// fn main() {
 ///   assert_eq(bigint::from_i64(1024).to_f64(), 1024.0);
@@ -75,7 +75,7 @@ builtin fn to_f64(n: BigInt) -> f64;
 ///
 /// # Examples
 /// ```gobln
-/// use std::bigint::BigInt;
+/// use bigint::BigInt;
 ///
 /// fn main() {
 ///   let s = bigint::add(bigint::from_i64(20), bigint::from_i64(22));
@@ -88,7 +88,7 @@ builtin fn add(a: BigInt, b: BigInt) -> BigInt;
 ///
 /// # Examples
 /// ```gobln
-/// use std::bigint::BigInt;
+/// use bigint::BigInt;
 ///
 /// fn main() {
 ///   let d = bigint::sub(bigint::from_i64(10), bigint::from_i64(42));
@@ -101,7 +101,7 @@ builtin fn sub(a: BigInt, b: BigInt) -> BigInt;
 ///
 /// # Examples
 /// ```gobln
-/// use std::bigint::BigInt;
+/// use bigint::BigInt;
 ///
 /// fn main() {
 ///   let p = bigint::mul(bigint::from_i64(6), bigint::from_i64(7));
@@ -117,7 +117,7 @@ builtin fn mul(a: BigInt, b: BigInt) -> BigInt;
 ///
 /// # Examples
 /// ```gobln
-/// use std::bigint::BigInt;
+/// use bigint::BigInt;
 ///
 /// fn main() {
 ///   let q = bigint::div(bigint::from_i64(-17), bigint::from_i64(5));
@@ -133,7 +133,7 @@ builtin fn div(a: BigInt, b: BigInt) -> BigInt;
 ///
 /// # Examples
 /// ```gobln
-/// use std::bigint::BigInt;
+/// use bigint::BigInt;
 ///
 /// fn main() {
 ///   let r = bigint::rem(bigint::from_i64(-17), bigint::from_i64(5));
@@ -146,7 +146,7 @@ builtin fn rem(a: BigInt, b: BigInt) -> BigInt;
 ///
 /// # Examples
 /// ```gobln
-/// use std::bigint::BigInt;
+/// use bigint::BigInt;
 ///
 /// fn main() {
 ///   assert_eq(bigint::from_i64(7).neg(), bigint::from_i64(-7));
@@ -158,7 +158,7 @@ builtin fn neg(a: BigInt) -> BigInt;
 ///
 /// # Examples
 /// ```gobln
-/// use std::bigint::BigInt;
+/// use bigint::BigInt;
 ///
 /// fn main() {
 ///   assert_eq(bigint::from_i64(-99).abs(), bigint::from_i64(99));
@@ -170,7 +170,7 @@ builtin fn abs(a: BigInt) -> BigInt;
 ///
 /// # Examples
 /// ```gobln
-/// use std::bigint::BigInt;
+/// use bigint::BigInt;
 ///
 /// fn main() {
 ///   let p = bigint::from_i64(2).pow(10u32);
@@ -183,7 +183,7 @@ builtin fn pow(base: BigInt, exp: u32) -> BigInt;
 ///
 /// # Examples
 /// ```gobln
-/// use std::bigint::BigInt;
+/// use bigint::BigInt;
 ///
 /// fn main() {
 ///   let g = bigint::gcd(bigint::from_i64(-48), bigint::from_i64(18));
@@ -199,7 +199,7 @@ builtin fn gcd(a: BigInt, b: BigInt) -> BigInt;
 ///
 /// # Examples
 /// ```gobln
-/// use std::bigint::BigInt;
+/// use bigint::BigInt;
 ///
 /// fn main() {
 ///   let r = bigint::from_i64(2).mod_pow(bigint::from_i64(10), bigint::from_i64(1000));
@@ -212,7 +212,7 @@ builtin fn mod_pow(base: BigInt, exp: BigInt, modulus: BigInt) -> BigInt;
 ///
 /// # Examples
 /// ```gobln
-/// use std::bigint::BigInt;
+/// use bigint::BigInt;
 ///
 /// fn main() {
 ///   assert_eq(bigint::from_i64(0).bit_len(), 0u64);
@@ -225,7 +225,7 @@ builtin fn bit_len(n: BigInt) -> u64;
 ///
 /// # Examples
 /// ```gobln
-/// use std::bigint::BigInt;
+/// use bigint::BigInt;
 ///
 /// fn main() {
 ///   assert_eq(bigint::from_i64(-5).signum(), -1i32);
@@ -239,7 +239,7 @@ builtin fn signum(n: BigInt) -> i32;
 ///
 /// # Examples
 /// ```gobln
-/// use std::bigint::BigInt;
+/// use bigint::BigInt;
 ///
 /// fn main() {
 ///   assert_eq(bigint::from_i64(0).is_zero(), true);

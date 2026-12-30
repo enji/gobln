@@ -310,13 +310,17 @@ pub fn load_stdlib_dir(dir: &Path) -> Result<Vec<SourceFile>, String> {
 }
 
 /// Maps a library-relative file path to its canonical module path:
-/// `iter.gob` -> `std::iter`, `std/collections/bitset.gob` -> `std::collections::bitset`, `web/dom.gob` -> `web::dom`.
+/// `iter.gob` -> `std::iter`, `std/collections/bitset.gob` -> `std::collections::bitset`,
+/// `web/dom.gob` -> `web::dom`, `bigint.gob` -> `bigint`.
 pub fn module_path_for(rel: &str) -> String {
     let stem = rel.strip_suffix(".gob").unwrap_or(rel);
     if let Some((pkg, rest)) = stem.split_once('/')
         && gobln_syntax::stdlib::is_bundled_root(pkg)
     {
         return format!("{pkg}::{}", rest.replace('/', "::"));
+    }
+    if !stem.contains('/') && gobln_syntax::stdlib::is_bundled_root(stem) {
+        return stem.to_string();
     }
     let stem = stem.strip_prefix("std/").unwrap_or(stem);
     format!("std::{}", stem.replace('/', "::"))

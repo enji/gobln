@@ -162,7 +162,7 @@ fn run_wasm_and_cwasm_with_fs_and_regex_parity_and_trust_gate() {
         &src,
         r#"
 use std::io::Fs;
-use std::regex::Regex;
+use regex::Regex;
 use std::sys::Sys;
 
 fn main() with(Console, Fs, Sys) {
@@ -175,8 +175,8 @@ fn main() with(Console, Fs, Sys) {
       Sys::exit(2);
     },
   };
-  match std::regex::compile("([0-9]+)") {
-    Ok(re) -> match std::regex::find(re, content) {
+  match regex::compile("([0-9]+)") {
+    Ok(re) -> match regex::find(re, content) {
       Some(m) -> {
         Console::println("{m.start}:{m.end}:{m.text}");
         Sys::exit(7);

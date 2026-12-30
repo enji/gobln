@@ -72,7 +72,11 @@ pub fn stdlib_dir_override() -> Option<PathBuf> {
 /// - `GOB_STDLIB_DIR` when `GOB_LIBRARY_DIR` is unset and `pkg == "std"`
 fn override_dir_for_package(pkg: &str) -> Option<PathBuf> {
     if let Some(lib_dir) = library_dir_override() {
-        return Some(lib_dir.join(pkg));
+        return Some(if pkg.is_empty() {
+            lib_dir
+        } else {
+            lib_dir.join(pkg)
+        });
     }
     if pkg == "std" {
         return stdlib_dir_override();
@@ -80,9 +84,20 @@ fn override_dir_for_package(pkg: &str) -> Option<PathBuf> {
     None
 }
 
-/// Splits a canonical module path (`"<pkg>::<rest>"`) into `("<pkg>", "<rel>.gob")`.
+/// Splits a canonical module path (`"<pkg>"` or `"<pkg>::<rest>"`) into `("<pkg>", "<rel>.gob")`.
+/// For single-file top-level packages (`"bigint"`), returns `("", "bigint.gob")`.
 fn bundled_pkg_and_rel_for_module(module_path: &str) -> Option<(&str, String)> {
-    let (pkg, rest) = module_path.split_once("::")?;
+    if module_path.is_empty()
+        || module_path == "."
+        || module_path == ".."
+        || module_path.contains('/')
+        || module_path.contains('\\')
+    {
+        return None;
+    }
+    let Some((pkg, rest)) = module_path.split_once("::") else {
+        return Some(("", format!("{module_path}.gob")));
+    };
     if pkg.is_empty() || pkg == "." || pkg == ".." || pkg.contains('/') || pkg.contains('\\') {
         return None;
     }
@@ -99,8 +114,8 @@ fn bundled_pkg_and_rel_for_module(module_path: &str) -> Option<(&str, String)> {
     Some((pkg, format!("{}.gob", parts.join("/"))))
 }
 
-/// Maps a canonical bundled module path (`"std::a::b"`, `"web::http"`) to its
-/// `library/`-relative Unix file path (`"std/a/b.gob"`, `"web/http.gob"`).
+/// Maps a canonical bundled module path (`"std::a::b"`, `"web::http"`, `"bigint"`) to its
+/// `library/`-relative Unix file path (`"std/a/b.gob"`, `"web/http.gob"`, `"bigint.gob"`).
 pub fn bundled_rel_path_for_module(module_path: &str) -> Option<String> {
     if module_path == "prelude" || module_path == "std::prelude" {
         return Some("std/prelude.gob".to_string());
@@ -109,7 +124,11 @@ pub fn bundled_rel_path_for_module(module_path: &str) -> Option<String> {
         return None;
     }
     let (pkg, rel) = bundled_pkg_and_rel_for_module(module_path)?;
-    Some(format!("{pkg}/{rel}"))
+    if pkg.is_empty() {
+        Some(rel)
+    } else {
+        Some(format!("{pkg}/{rel}"))
+    }
 }
 
 /// Maps a canonical stdlib module path (`"prelude"` or `"std::a::b"`) to its
@@ -135,11 +154,13 @@ pub fn stdlib_rel_path_for_module(module_path: &str) -> Option<String> {
     Some(format!("{}.gob", parts.join("/")))
 }
 
-/// Maps a `library/`-relative Unix path (`"std/iter.gob"`, `"web/http.gob"`) to its
-/// canonical module path (`"std::iter"`, `"web::http"`).
+/// Maps a `library/`-relative Unix path (`"std/iter.gob"`, `"web/http.gob"`, `"bigint.gob"`) to its
+/// canonical module path (`"std::iter"`, `"web::http"`, `"bigint"`).
 pub fn library_module_path_for_rel(rel_unix: &str) -> Option<String> {
     let stem = rel_unix.strip_suffix(".gob").unwrap_or(rel_unix);
-    let (pkg, rest) = stem.split_once('/')?;
+    let Some((pkg, rest)) = stem.split_once('/') else {
+        return (!stem.is_empty()).then(|| stem.to_string());
+    };
     if pkg.is_empty() || rest.is_empty() {
         return None;
     }
@@ -147,7 +168,7 @@ pub fn library_module_path_for_rel(rel_unix: &str) -> Option<String> {
 }
 
 /// Maps a `library/std/`-relative Unix path (`"iter.gob"`, `"collections/vec.gob"`) or a
-/// `library/`-relative path (`"std/iter.gob"`, `"web/http.gob"`) to its canonical module path.
+/// `library/`-relative path (`"std/iter.gob"`, `"web/http.gob"`, `"bigint.gob"`) to its canonical module path.
 pub fn stdlib_module_path_for_rel(rel_unix: &str) -> String {
     let stem = rel_unix.strip_suffix(".gob").unwrap_or(rel_unix);
     if let Some((pkg, rest)) = stem.split_once('/')
@@ -155,14 +176,18 @@ pub fn stdlib_module_path_for_rel(rel_unix: &str) -> String {
     {
         return format!("{pkg}::{}", rest.replace('/', "::"));
     }
+    if !stem.contains('/') && is_bundled_root(stem) {
+        return stem.to_string();
+    }
     let stem = stem.strip_prefix("std/").unwrap_or(stem);
     format!("std::{}", stem.replace('/', "::"))
 }
 
-/// Returns whether a disk override file exists under `GOB_LIBRARY_DIR/<segments>.gob`
-/// (when `GOB_LIBRARY_DIR` is set and non-empty).
+/// Returns whether a disk override directory or single-file package exists under
+/// `GOB_LIBRARY_DIR/<pkg>` or `GOB_LIBRARY_DIR/<pkg>.gob` (when `GOB_LIBRARY_DIR` is set and non-empty).
 pub fn has_library_override_package(pkg: &str) -> bool {
-    library_dir_override().is_some_and(|dir| dir.join(pkg).is_dir())
+    library_dir_override()
+        .is_some_and(|dir| dir.join(pkg).is_dir() || dir.join(format!("{pkg}.gob")).is_file())
 }
 
 /// If `file_path` refers to a `.gob` file inside `GOB_LIBRARY_DIR`, `GOB_STDLIB_DIR` (when
@@ -235,7 +260,11 @@ pub fn stdlib_display_path_for_module(module_path: &str) -> String {
                 return candidate.display().to_string();
             }
         }
-        return format!("library/{pkg}/{rel}");
+        return if pkg.is_empty() {
+            format!("library/{rel}")
+        } else {
+            format!("library/{pkg}/{rel}")
+        };
     }
     let rel =
         stdlib_rel_path_for_module(module_path).unwrap_or_else(|| format!("{module_path}.gob"));
@@ -290,23 +319,29 @@ pub fn resolve_bundled_module_prefix(
     } else {
         segments.len().saturating_sub(1)
     };
-    if max_len < 2 {
+    if max_len < 1 {
         return Ok(None);
     }
     let override_dir = override_dir_for_package(first);
+    let lib_override_dir = library_dir_override();
     let embedded_root = is_bundled_root(first);
-    if override_dir.is_none() && !embedded_root {
+    if override_dir.is_none() && lib_override_dir.is_none() && !embedded_root {
         return Ok(None);
     }
-    for m in (2..=max_len).rev() {
+    for m in (1..=max_len).rev() {
         let cand = segments[..m].join("::");
         if cand == "std::prelude" || cand == "std::traits" {
             continue;
         }
-        let Some((_, rel)) = bundled_pkg_and_rel_for_module(&cand) else {
+        let Some((pkg, rel)) = bundled_pkg_and_rel_for_module(&cand) else {
             continue;
         };
-        if let Some(ref dir) = override_dir {
+        let check_dir = if pkg.is_empty() {
+            lib_override_dir.as_ref()
+        } else {
+            override_dir.as_ref()
+        };
+        if let Some(dir) = check_dir {
             let path = dir.join(&rel);
             match fs::metadata(&path) {
                 Ok(meta) if meta.is_file() => return Ok(Some((cand, m))),
@@ -381,7 +416,7 @@ pub fn load_stdlib_module_source(module_path: &str) -> Result<Option<String>, St
             }
         }
     }
-    if !is_bundled_root(pkg) {
+    if !is_bundled_root(if pkg.is_empty() { module_path } else { pkg }) {
         return Ok(None);
     }
     match BUNDLED_LIBS.binary_search_by_key(&module_path, |&(p, _)| p) {

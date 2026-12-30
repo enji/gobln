@@ -1442,10 +1442,10 @@ impl<'a> TypeChecker<'a> {
                         "std::string" => {
                             self.string_imported.insert(sig.name.clone());
                         }
-                        "std::bigint" => {
+                        "bigint" => {
                             self.bigint_imported.insert(sig.name.clone());
                         }
-                        "std::regex" => {
+                        "regex" => {
                             self.regex_imported.insert(sig.name.clone());
                         }
                         "std::html" => {
@@ -2284,7 +2284,12 @@ impl<'a> TypeChecker<'a> {
                     || matches!(load_stdlib_module_source(&full_path), Ok(Some(_)));
                 if full_exists {
                     (full_path, Vec::new(), alias.clone(), true)
-                } else if u.path.len() >= 3 {
+                } else if u.path.len() >= 3
+                    || (u.path.len() == 2
+                        && (state.parsed_cache.contains_key(&u.path[0])
+                            || state.fully_loaded.contains(&u.path[0])
+                            || matches!(load_stdlib_module_source(&u.path[0]), Ok(Some(_)))))
+                {
                     let parent = u.path[..u.path.len() - 1].join("::");
                     let target = u.path.last().unwrap().clone();
                     (parent, vec![target], alias.clone(), false)
@@ -2426,9 +2431,9 @@ impl<'a> TypeChecker<'a> {
                     self.math_imported.insert(sym.clone());
                 } else if mod_path == "std::string" && exported_builtins.contains(sym.as_str()) {
                     self.string_imported.insert(sym.clone());
-                } else if mod_path == "std::bigint" && exported_builtins.contains(sym.as_str()) {
+                } else if mod_path == "bigint" && exported_builtins.contains(sym.as_str()) {
                     self.bigint_imported.insert(sym.clone());
-                } else if mod_path == "std::regex" && exported_builtins.contains(sym.as_str()) {
+                } else if mod_path == "regex" && exported_builtins.contains(sym.as_str()) {
                     self.regex_imported.insert(sym.clone());
                 }
             }
@@ -6563,8 +6568,8 @@ impl<'a> TypeChecker<'a> {
                 }
                 "std::math"
             }
-            "std::bigint" | "bigint" => "std::bigint",
-            "std::regex" | "regex" => "std::regex",
+            "bigint" => "bigint",
+            "regex" => "regex",
             other => other,
         };
         self.std_module_builtins
@@ -12361,7 +12366,7 @@ impl<'a> TypeChecker<'a> {
         })
     }
 
-    /// Dispatches `std.bigint` / `BigInt.*` intrinsics (`from_i64`, `from_u64`, `to_i64`, `to_u64`,
+    /// Dispatches `bigint::*` intrinsics (`from_i64`, `from_u64`, `to_i64`, `to_u64`,
     /// `to_f64`, `add`, `sub`, `mul`, `div`, `rem`, `neg`, `abs`, `pow`, `gcd`, `mod_pow`,
     /// `bit_len`, `signum`, `is_zero`).
     #[inline(never)]
@@ -12371,20 +12376,17 @@ impl<'a> TypeChecker<'a> {
         args: &[Expr],
         span: Span,
     ) -> Option<TypedExpr> {
-        let bare = if let Some(rest) = name
-            .strip_prefix("std::bigint::")
-            .or_else(|| name.strip_prefix("bigint::"))
-        {
+        let bare = if let Some(rest) = name.strip_prefix("bigint::") {
             rest
         } else if !name.contains('.')
             && (self.bigint_imported.contains(name)
-                || self.current_checking_module.as_deref() == Some("std::bigint")
+                || self.current_checking_module.as_deref() == Some("bigint")
                 || self
                     .current_checking_module
                     .as_deref()
                     .and_then(|cm| self.module_imports.get(cm))
                     .is_some_and(|s| {
-                        s.imported_symbols.get(name).map(String::as_str) == Some("std::bigint")
+                        s.imported_symbols.get(name).map(String::as_str) == Some("bigint")
                     }))
         {
             name
@@ -12539,20 +12541,17 @@ impl<'a> TypeChecker<'a> {
         args: &[Expr],
         span: Span,
     ) -> Option<TypedExpr> {
-        let bare = if let Some(rest) = name
-            .strip_prefix("std::regex::")
-            .or_else(|| name.strip_prefix("regex::"))
-        {
+        let bare = if let Some(rest) = name.strip_prefix("regex::") {
             rest
         } else if !name.contains('.')
             && (self.regex_imported.contains(name)
-                || self.current_checking_module.as_deref() == Some("std::regex")
+                || self.current_checking_module.as_deref() == Some("regex")
                 || self
                     .current_checking_module
                     .as_deref()
                     .and_then(|cm| self.module_imports.get(cm))
                     .is_some_and(|s| {
-                        s.imported_symbols.get(name).map(String::as_str) == Some("std::regex")
+                        s.imported_symbols.get(name).map(String::as_str) == Some("regex")
                     }))
         {
             name
@@ -18778,8 +18777,8 @@ fn builtin_defining_module(ty: &Ty) -> Option<&'static str> {
         Ty::NonEmpty(_) => Some("std::collections::nonempty"),
         Ty::String => Some("std::string"),
         Ty::F32 | Ty::F64 => Some("std::float"),
-        Ty::BigInt => Some("std::bigint"),
-        Ty::Regex => Some("std::regex"),
+        Ty::BigInt => Some("bigint"),
+        Ty::Regex => Some("regex"),
         Ty::Hasher => Some("std::hasher"),
         Ty::Array(_, _) => Some("std::collections::array"),
         Ty::Option(_) | Ty::Result(_, _) => Some("std::error"),
@@ -18896,7 +18895,7 @@ pub fn builtin_adl_methods(
         )),
         "Array" => Some(("std::collections::array", "array", &["get", "set"])),
         "BigInt" => Some((
-            "std::bigint",
+            "bigint",
             "bigint",
             &[
                 "to_i64", "to_u64", "to_f64", "add", "sub", "mul", "div", "rem", "neg", "abs",
@@ -18904,7 +18903,7 @@ pub fn builtin_adl_methods(
             ],
         )),
         "Regex" => Some((
-            "std::regex",
+            "regex",
             "regex",
             &[
                 "is_match",
@@ -19971,8 +19970,8 @@ fn intrinsic_std_exports(mod_path: &str) -> (&'static [&'static str], &'static [
         "std::iter" => (&["Step", "RangeFrom"], &[]),
         "std::string" => (&["String", "Parse", "ParseRadix"], &[]),
         "std::math" => (&[], &[]),
-        "std::bigint" => (&["BigInt"], &[]),
-        "std::regex" => (&["Regex"], &[]),
+        "bigint" => (&["BigInt"], &[]),
+        "regex" => (&["Regex"], &[]),
         "std::hasher" => (&["Hasher"], &[]),
         "std::error" => (&["Option", "Result", "Failed"], &["context", "catch"]),
         "std::ffi" => (&["Ffi", "RawPtr", "OutBuf", "ManagedPtr"], &[]),

@@ -1,5 +1,5 @@
 //! Unit and end-to-end tests for Task 13: Conditional Runtime Crate Linking
-//! (`required_runtime_features`, `gobln-rt-bigint`) and `library/std/bigint.gob` (`std.bigint`).
+//! (`required_runtime_features`, `gobln-rt-bigint`) and `library/bigint.gob` (`bigint`).
 //!
 //! Covers:
 //! - Conditional linking & post-DCE reachability (verifying `gob_bigint_*` symbols and Wasm
@@ -89,7 +89,7 @@ fn conditional_runtime_linking_and_dce_omits_bigint_when_unused() {
     //    DCE must eliminate `dead_bigint_fn`, leaving `required_runtime_features` empty!
     let unused_src = r#"
 use std::math::gcd;
-use std::bigint::BigInt;
+use bigint::BigInt;
 
 fn dead_bigint_fn() -> BigInt {
   bigint::from_i64(123456).pow(10u32)
@@ -173,7 +173,7 @@ fn main() with(Console) {
 
     // 2. Program that uses BigInt solely via `string.parse[BigInt]` MUST detect `"bigint"` and link it.
     let parse_only_src = r#"
-use std::bigint::BigInt;
+use bigint::BigInt;
 
 fn main() with(Console) {
   match string::parse[BigInt]("123456789012345678901234567890") {
@@ -230,7 +230,7 @@ fn main() with(Console) {
 #[test]
 fn e2e_bigint_arithmetic_conversions_and_adl_wasi_and_native() {
     let src = r#"
-use std::bigint::BigInt;
+use bigint::BigInt;
 use std::testing::{assert, assert_eq};
 use std::float::Float;
 
@@ -327,7 +327,7 @@ fn main() with(Console) {
 #[test]
 fn e2e_bigint_closed_traits_parse_hash_show_numeric_wasi_and_native() {
     let src = r#"
-use std::bigint::BigInt;
+use bigint::BigInt;
 use std::testing::{assert, assert_eq};
 
 fn parse_generic[T: Parse](s: String) -> Result[T, ParseError] {
@@ -475,7 +475,7 @@ fn e2e_bigint_runtime_traps_wasi_and_native() {
         (
             "div_zero",
             r#"
-use std::bigint::BigInt;
+use bigint::BigInt;
 fn main() {
   let _ = bigint::from_i64(10) / bigint::from_i64(0);
 }
@@ -484,7 +484,7 @@ fn main() {
         (
             "rem_zero",
             r#"
-use std::bigint::BigInt;
+use bigint::BigInt;
 fn main() {
   let _ = bigint::from_i64(10) % bigint::from_i64(0);
 }
@@ -493,7 +493,7 @@ fn main() {
         (
             "mod_pow_neg_exp",
             r#"
-use std::bigint::BigInt;
+use bigint::BigInt;
 fn main() {
   let _ = bigint::mod_pow(bigint::from_i64(2), bigint::from_i64(-1), bigint::from_i64(5));
 }
@@ -502,7 +502,7 @@ fn main() {
         (
             "mod_pow_zero_mod",
             r#"
-use std::bigint::BigInt;
+use bigint::BigInt;
 fn main() {
   let _ = bigint::mod_pow(bigint::from_i64(2), bigint::from_i64(3), bigint::from_i64(0));
 }
@@ -511,7 +511,7 @@ fn main() {
         (
             "mod_pow_neg_mod",
             r#"
-use std::bigint::BigInt;
+use bigint::BigInt;
 fn main() {
   let _ = bigint::mod_pow(bigint::from_i64(2), bigint::from_i64(3), bigint::from_i64(-5));
 }
@@ -546,10 +546,10 @@ fn main() {
 
 #[test]
 fn e2e_bigint_native_zero_rc_leaks_and_stdlib_conventions() {
-    // 1. Verify library/std/bigint.gob has no `pub` keyword and no `__` internal functions.
+    // 1. Verify library/bigint.gob has no `pub` keyword and no `__` internal functions.
     let stdlib_src =
-        fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("library/std/bigint.gob"))
-            .expect("read library/std/bigint.gob");
+        fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("library/bigint.gob"))
+            .expect("read library/bigint.gob");
     for line in stdlib_src.lines() {
         let trimmed = line.trim();
         if trimmed.starts_with("//") {
@@ -557,18 +557,18 @@ fn e2e_bigint_native_zero_rc_leaks_and_stdlib_conventions() {
         }
         assert!(
             !trimmed.starts_with("pub "),
-            "library/std/bigint.gob must not use `pub`: `{trimmed}`"
+            "library/bigint.gob must not use `pub`: `{trimmed}`"
         );
         assert!(
             !trimmed.contains("fn __"),
-            "library/std/bigint.gob must not declare `__*` internal functions: `{trimmed}`"
+            "library/bigint.gob must not declare `__*` internal functions: `{trimmed}`"
         );
     }
 
     // 2. Native zero-leak verification: chained BigInt ops, Vec[BigInt] sum/product,
     //    Map[BigInt, String], Set[BigInt], Parse Ok/Err, and Failed.fail unwind -> live_allocs == 0!
     let src = r#"
-use std::bigint::BigInt;
+use bigint::BigInt;
 use std::testing::assert_eq;
 
 extern "C" {
@@ -664,7 +664,7 @@ fn main() with(Console, Ffi) {
 
     // Also verify absolute `gob_get_live_allocs() == 0` in a `main` without Console effect dict.
     let abs_src = r#"
-use std::bigint::BigInt;
+use bigint::BigInt;
 use std::testing::assert_eq;
 
 extern "C" {
@@ -715,7 +715,7 @@ fn bigint_loop_stack_alloc_no_overflow_wasm_and_native() {
     // Without restoring GLOBAL_STACK_PTR, each 8B scratch slot leaks on Wasm's 64 KB shadow stack
     // (3 * 8B * 10,000 = 240 KB) and crashes.
     let wasm_src = r#"
-use std::bigint::BigInt;
+use bigint::BigInt;
 
 fn main() {
   let ok_sum = (0..10000).fold(0, |acc, i| {
@@ -801,7 +801,7 @@ fn main() {
 
     // Native LLVM parity + telemetry delta == 0.
     let native_src = r#"
-use std::bigint::BigInt;
+use bigint::BigInt;
 
 extern "C" {
   fn gob_alloc_telemetry_enabled() -> i64;

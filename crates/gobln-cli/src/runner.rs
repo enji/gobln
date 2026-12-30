@@ -48,7 +48,7 @@ struct WasiState {
     captured_stdout: Option<Vec<u8>>,
     /// WASI Preview 1 command-line arguments (`argv[0..argc]`).
     args: Vec<String>,
-    /// Per-instance host handle table for compiled `std::regex::Regex` values.
+    /// Per-instance host handle table for compiled `regex::Regex` values.
     /// Handle ID `0` is reserved invalid; IDs advance monotonically without reuse.
     regex_handles: HashMap<u32, Regex>,
     next_regex_id: u32,
@@ -2423,7 +2423,7 @@ mod tests {
     #[test]
     fn regex_wasi_1000_iter_stress_zero_allocs_and_zero_host_handles() {
         let src = r#"
-use std::regex::Regex;
+use regex::Regex;
 use std::testing::assert_eq;
 
 fn step(i: i64) {
@@ -2434,19 +2434,19 @@ fn step(i: i64) {
   } else {
     string::append("([unclosed", "")
   };
-  match std::regex::compile(pat) {
+  match regex::compile(pat) {
     Ok(re) -> {
       let r2 = re;
       let _m1 = re.is_match("abc-123");
       let _m2 = r2.is_match("xyz");
-      let _f = std::regex::find(re, "abc-123");
-      let _fa = std::regex::find_all(r2, "abc def-42");
-      let _c = std::regex::captures(re, "abc");
-      let _ca = std::regex::captures_all(r2, "abc def-42");
-      let _r = std::regex::replace(re, "abc-1", "$1");
-      let _ra = std::regex::replace_all(r2, "abc-1 def-2", "$1:$$");
-      let _sp = std::regex::split(re, "abc,def-42");
-      let _es = std::regex::escape("a+b*(c)");
+      let _f = regex::find(re, "abc-123");
+      let _fa = regex::find_all(r2, "abc def-42");
+      let _c = regex::captures(re, "abc");
+      let _ca = regex::captures_all(r2, "abc def-42");
+      let _r = regex::replace(re, "abc-1", "$1");
+      let _ra = regex::replace_all(r2, "abc-1 def-2", "$1:$$");
+      let _sp = regex::split(re, "abc,def-42");
+      let _es = regex::escape("a+b*(c)");
       ()
     },
     Err(e) -> {
