@@ -1347,7 +1347,7 @@ fn tree() -> Node { Node(val: 1, next: vec::new[Node]()) }
         .to_string();
         assert!(err.contains("cyclic") && err.contains("Node") && err.contains("cyc/tree"), "{err}");
 
-        // Unsupported type (Result)
+        // Typed Result[T, String] RPC responses are now supported (3-tag envelope).
         let res_src = r#"
 fn maybe() -> Result[i64, String] { Err("nope") }
 "#;
@@ -1360,7 +1360,7 @@ fn maybe() -> Result[i64, String] { Err("nope") }
                 _ => None,
             })
             .unwrap();
-        let err = generate_client_entry_source(
+        let res_out = generate_client_entry_source(
             client_src,
             &client_ast,
             &[RpcEndpointAst {
@@ -1370,9 +1370,39 @@ fn maybe() -> Result[i64, String] { Err("nope") }
                 fn_decl: res_fn,
             }],
         )
-        .expect_err("Result must fail in Phase 2")
+        .expect("Result[i64, String] RPC response should succeed");
+        assert!(
+            res_out.contains("fn _rpc_dec_resp_res_maybe(bytes: Vec[u8]) -> Result[Result[i64, String], String]"),
+            "{res_out}"
+        );
+        assert!(res_out.contains("Ok(Ok(v))") && res_out.contains("Ok(Err(e))"), "{res_out}");
+
+        // Unsupported type (Map)
+        let map_src = r#"
+fn bad_map() -> Map[String, i64] { map::new[String, i64]() }
+"#;
+        let map_ast = parse_source("map.gob", map_src).expect("parse map");
+        let map_fn = map_ast
+            .items
+            .iter()
+            .find_map(|it| match it {
+                Item::Fn(f) if f.name == "bad_map" => Some(f),
+                _ => None,
+            })
+            .unwrap();
+        let err = generate_client_entry_source(
+            client_src,
+            &client_ast,
+            &[RpcEndpointAst {
+                module: "m",
+                func: "bad_map",
+                ast: &map_ast,
+                fn_decl: map_fn,
+            }],
+        )
+        .expect_err("Map must fail")
         .to_string();
-        assert!(err.contains("Result[i64, String]") && err.contains("res/maybe"), "{err}");
+        assert!(err.contains("Map[String, i64]") && err.contains("m/bad_map"), "{err}");
     }
 
     #[test]
