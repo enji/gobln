@@ -338,6 +338,7 @@ Instead of OOP method syntax (`impl Type { fn ... }`) or a separate pipeline ope
   - Parenthesized qualified dot calls: `expr.(mod::fn)(a)` → `mod::fn(expr, a)` and `expr.(mod::fn)[T](a)` → `mod::fn[T](expr, a)`.
   - Unparenthesized `expr.mod::fn(a)` is rejected with `E0109_FORBIDDEN_CONSTRUCT` (hint: `expr.(mod::fn)(args)` or `mod::fn(expr, args)`).
   - Integer literals followed immediately by `.` and an identifier or `(` lex as dot calls (`5.add(3)`, `12.(math::gcd)(18)`), while trailing-dot float literals (`0.`) remain `E0103_INVALID_LITERAL`.
+  - Resolution order in `gobln-typeck` (`check_call_field_access_callee` / `try_check_adl_call`): (1) reject static `.` paths on modules/types/enums/effects (`E0109`), (2) reject unparenthesized `expr.mod.fn(...)` / `expr.mod::fn(...)`, (3) prefer function-typed record fields (`Ty::Fn`) over dot-call sugar, (4) desugar `base.field[T](args)` → `field[T](base, args)` and resolve in lexical scope / Prelude fused ops, (5) fall back to Controlled First-Argument ADL on `arg0`'s single defining module (public functions / `builtin_adl_methods` only; never triggers on untyped `[]` or unconstrained type vars `T`).
 
 ### 7.2 Rust-Style Lambdas, `guard`, and the 6 Iteration Functions
 

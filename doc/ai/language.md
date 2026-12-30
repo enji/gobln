@@ -29,8 +29,21 @@ Concise reference for writing valid `.gob` code.
 - **Nominal records (`type`):** Gobln has no `struct` keyword. Define records as named tuples with optional defaults, optional `derive(...)`, and mandatory trailing `;`:
   - `type Point = (x: i64, y: i64) derive(Eq, Ord, Hash, Show);`
   - Construct via positional constructor `Point(1, 2)` (`ParseErr("invalid")`, `Pair[i64, String](1, "a")`), declaration-order named constructor `Point(x: 1, y: 2)` (with optional default omission `OptSpec(help: "version")`), or expected-type anonymous tuple `let p: Point = (1, 2);`.
-  - Anonymous named tuples `(x: 1, y: 2)`, brace literals `Point { x: 1, y: 2 }`, out-of-order named fields `Point(y: 2, x: 1)`, and labeled args on regular functions / unnamed `enum` variants (`Err(err: "...")`) are forbidden. Named-field `enum` variants accept both positional `Command::Move(1, 2)` and declaration-order named `Command::Move(x: 1, y: 2)`.
-  - Single-element anonymous tuples require a trailing comma: `let err: ParseErr = ("missing",);` (or prefer the nominal constructor `ParseErr("missing")`).
+  - **Anonymous named-field tuples are forbidden (`E0109_FORBIDDEN_CONSTRUCT`):** Ad-hoc `(x: 1, y: 2)`, brace literals `Point { x: 1, y: 2 }`, out-of-order named fields `Point(y: 2, x: 1)`, and labeled args on regular functions / unnamed `enum` variants (`Err(err: "...")`) are compile errors. Named-field `enum` variants accept both positional `Command::Move(1, 2)` and declaration-order named `Command::Move(x: 1, y: 2)`.
+  - **Inference, conversion & destructuring:** Anonymous tuples `(a, b)` convert bidirectionally into a nominal `type` only when the expected type is known from context (`let`, parameter, return type, `enum` payload, or default field). Non-empty anonymous tuples and nominal `type` records share identical `StructPtr` layout (`retag[(i64, i64)](p)` / `retag[Point](t)` are zero-cost; `()` lowers to `Unit`, whereas a 0-field `type` lowers to `StructPtr`). Destructure both with anonymous tuple patterns (`let (x, y) = p;`, `match p { (x, y) -> x + y }`); type-name record patterns like `Point(x, y)` or `Point { x, y }` are forbidden (`E0109_FORBIDDEN_CONSTRUCT`). Single-element anonymous tuples require a trailing comma: `let err: ParseErr = ("missing",);` (or prefer the nominal constructor `ParseErr("missing")`).
+  - ```gobln
+    // Valid:
+    type Point = (x: i64, y: i64);
+    let p: Point = (1, 2);        // bidirectional tuple -> nominal type
+    let q = Point(x: 3, y: 4);    // declaration-order named constructor
+    let (px, py) = p;             // anonymous tuple destructuring
+    let raw = retag[(i64, i64)](q);
+
+    // Invalid (compile errors):
+    // let bad = (x: 1, y: 2);        // E0109: anonymous named tuple forbidden
+    // let bad2 = Point { x: 1, y: 2 }; // E0109: brace literal forbidden
+    // let Point(a, b) = p;           // E0109: type-name pattern forbidden
+    ```
 - **Closed built-in traits & custom `impl` (no user `trait` or inherent `impl`):**
   - User-defined `trait` declarations and inherent `impl MyType { ... }` blocks do not exist (`E0109_FORBIDDEN_CONSTRUCT`), and method-receiver `self` / `&self` syntax is forbidden (`self` is contextual only inside `use path::{self, Item};`).
   - Custom `impl Trait for Type` (and generic `impl[T: Bound] Trait for Wrapper[T]`) IS supported for the closed built-in traits (`Eq`, `Ord`, `Hash`, `Show`, `Numeric`, `Parse`, `ParseRadix`, `AsPath` — excluding built-in-only `AsPath`) on user-defined nominal types in their defining module (`E0304_ORPHAN_IMPL` across modules; `E0306_BUILTIN_IMPL_TARGET` on primitives/built-ins/compiler-owned types including `Hasher`, `Ordering`, `ParseError`). Methods must be strictly pure (`E0201_EFFECT_MISMATCH`), with no duplicates or `derive`+`impl` overlap (`E0204_DUPLICATE_DEFINITION`).
@@ -39,7 +52,13 @@ Concise reference for writing valid `.gob` code.
   - `impl Ord for T` implements `fn cmp(a: T, b: T) -> Ordering` (returning `Ordering::Less` / `Ordering::Equal` / `Ordering::Greater`).
   - Polymorphic prelude operations (`get_or`, `get_or_else`, `and_then`, `len`, `is_empty`, `to_string`, `collect`, traversals) AND same-named user/imported functions with distinct first-parameter types (e.g., `use math::vec3::{Vec3, scale, add}; use math::vec2::{Vec2, scale, add};` in `b.scale(s).add(a)`) dispatch statically at compile time with zero runtime dictionary allocation.
   - **Controlled First-Argument ADL:** When an unqualified call `f(arg0, ...)` or dot call `arg0.f(...)` has no matching candidate in lexical scope or Prelude, the compiler falls back to searching **only** the `pub` functions (or built-in receiver methods) of `arg0`'s single defining module whose first parameter unifies with `arg0` (e.g., `xs.dedup().sort_by_key(|x| x).reverse()`, `s.slice(1, 3).to_vec()`, `m.get("a")`, or `use math::vec3::Vec3; v.scale(2.0).add(w)` without importing individual functions). Lexical definitions and Prelude fused operations always take precedence; private `fn` items are excluded; ADL never inspects `arg1+` and never triggers on untyped `[]` (`vec::push([], 1)` or `let xs: Vec[T] = [];` is required) or unconstrained generic type parameters `T`.
-  - **Koka-style dot-call sugar (no `|>` operator):** `expr.fn(args)` / `expr.fn[T](args)` desugars to `fn(expr, args)` / `fn[T](expr, args)`. The pipeline operator `|>` is removed / forbidden (`E0109_FORBIDDEN_CONSTRUCT`). Wrap range, binary, and unary receivers in parentheses (`(0..10).map(...)`, `(a + b).fn()`). Record function-typed fields take precedence over dot-call sugar on collision. Unparenthesized `expr.mod::fn(args)` is disallowed (`E0109_FORBIDDEN_CONSTRUCT`); use parenthesized `expr.(mod::fn)(args)` or `mod::fn(expr, args)` instead. Module qualifiers are strictly lowercase (`math::gcd`, `math::PI`, `vec::new()`, `string::from_bytes`, `bigint::from_i64`, `io::println`), while PascalCase is reserved for Effects (`Console::*`, `Fs::*`, `Sys::*`, `Clock::*`), Types/Enums (`ErrorKind::*`, `ParseError::*`, `Option::*`, `Result::*`), and closed built-in traits.
+  - **Koka-style dot-call sugar & resolution order (no `|>` operator):** `expr.fn(args)` / `expr.fn[T](args)` desugars to `fn(expr, args)` / `fn[T](expr, args)`. The pipeline operator `|>` is removed / forbidden (`E0109_FORBIDDEN_CONSTRUCT`). Exact resolution order (`check_call_field_access_callee` / `try_check_adl_call`):
+    1. Static `.` paths on modules/types/enums/effects (`heap.new()`, `Console.println("x")`) are rejected (`E0109_FORBIDDEN_CONSTRUCT`; use `::`).
+    2. Unparenthesized `expr.mod.fn(...)` or `expr.mod::fn(...)` is rejected (`E0109`); use parenthesized `expr.(mod::fn)(args)` or `mod::fn(expr, args)`.
+    3. Function-typed record fields (`Ty::Fn`) take precedence over dot-call sugar on collision.
+    4. Desugared `fn[T](expr, args)` resolves in lexical scope and Prelude fused operations (including first-argument overloading when parameter 0 types are distinct).
+    5. Controlled First-Argument ADL fallback searches only public functions (or built-in receiver methods) of `arg0`'s single defining module; it never inspects `arg1+` and never triggers on untyped `[]` or unconstrained type parameters `T`.
+    Wrap range, binary, and unary receivers in parentheses (`(0..10).map(...)`, `(a + b).fn()`). Module qualifiers are strictly lowercase (`math::gcd`, `math::PI`, `vec::new()`, `string::from_bytes`, `bigint::from_i64`, `io::println`), while PascalCase is reserved for Effects (`Console::*`, `Fs::*`, `Sys::*`, `Clock::*`), Types/Enums (`ErrorKind::*`, `ParseError::*`, `Option::*`, `Result::*`), and closed built-in traits.
 - **HTML DSL (`std::html`):** Uses `effect Html`, `enum Attr` (`Id`, `Class`, `Style`, `Href`, `Disabled`, `Data`, `OnClick`, `OnInput`), and non-escaping stack-allocated attribute array literals: `div([Class("card"), Data("id", "1")], || h2([], || text(title)))`.
 - Sum types (`enum`) use tuple variants only (no `{ ... }` variants):
   - `enum Shape { Circle(f64), Rect(w: f64, h: f64), Empty }`
@@ -102,7 +121,7 @@ Concise reference for writing valid `.gob` code.
   - `let text = path.(Fs::read_to_string)()?;`
   - Multiple error types compose as `with(Failed[E1], Failed[E2])`.
   - `opt?` on `Option[T]` is a compile error; write `Option::ok_or(opt, err)?` or `opt.(Option::ok_or)(err)?`.
-  - Fallback extraction and chaining for `Option[T]` and `Result[T, E]` use `get_or(x, default)`, `get_or_else(x, fallback)`, and `and_then(x, f)` (or qualified `Option::*` / `Result::*`); `get_or_else` takes `|| expr` for `Option[T]` and `|e| expr` for `Result[T, E]` and evaluates lazily only on `None` / `Err(e)`, while `and_then` evaluates `f` lazily only on `Some(v)` / `Ok(v)`.
+  - Combinators for `Option[T]` and `Result[T, E]` (in Prelude, also qualified under `Option::*` / `Result::*`): `map`, `and_then`, `or_else`, `get_or`, `get_or_else`, plus `is_some` / `is_none` / `ok_or` on `Option`, and `map_err` / `ok` / `err` / `is_ok` / `is_err` / `or_fail` on `Result`. `get_or_else` takes `|| expr` for `Option[T]` and `|e| expr` for `Result[T, E]`; `map`, `map_err`, `and_then`, `or_else`, and `get_or_else` run their callbacks lazily. (Do not write `unwrap_or` / `unwrap_or_else`.)
 - Handle effects with `handle`:
   - `handle { expr } { Failed[IoError]::raise(e) -> fallback }`
 
@@ -164,3 +183,11 @@ fn main() with(Io) {
 
 - **Standard WASI Preview 1 (no `gobln_host` required):** `Console` (`print`, `println`, `eprint`, `eprintln`, `read_line` via `fd_write`/`fd_read`), `Sys` (`args`, `env`, `exit` via `args_*`/`environ_*`/`proc_exit`), and `Clock` timestamps (`now_ms`, `monotonic_ns` via `clock_time_get`).
 - **Remaining `gobln_host` imports (emitted only when reachable post-DCE):** `Clock::sleep_ms` (`sleep_ms`), 16 `Fs::*` file/directory operations (`fs_*`), `Shell::{run, run_with}` (`shell_run`, `shell_run_with`), and `Async::yield` (`async_yield`).
+
+## 9. Koka-Style Design Note
+
+Gobln adopts three specific mechanisms from Koka-style language design (see `spec/syntax_and_grammar.md`, `spec/type_and_effect_system.md`, and `spec/typed_ir_and_wasm.md`):
+
+- **Algebraic effects & `with(...)` effect tracking:** Side effects are declared explicitly as flattened effect sets (`with(Console, Fs, Failed[Error])`), composed via `+` effect aliases (`effect Io = Console + Fs;`), and intercepted with `handle { ... } { Effect::op(...) -> ... }`. Pure functions omit `with(...)`.
+- **Perceus / FBIP reference counting:** Immutable value semantics lower without a tracing GC via deterministic `RcInc`/`RcDec` insertion (`crates/gobln-ir/src/rc.rs`) and in-place mutation when `rc == 1` (Copy-on-Write when shared).
+- **Uniform dot-call chaining:** `x.f(args)` desugars directly to `f(x, args)` with Controlled First-Argument ADL fallback, replacing OOP methods and `|>` pipelines with uniform function-call chaining.
