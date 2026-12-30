@@ -15,6 +15,7 @@ members = [
   "crates/gobln-typeck",
   "crates/gobln-wasm",
   "examples/embed-rust",
+  "examples/web_todomvc_fullstack",
 ]
 default-members = [".", "crates/gobln-cli"]
 
