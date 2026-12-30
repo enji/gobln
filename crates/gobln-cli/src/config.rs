@@ -5,6 +5,10 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use clap::ValueEnum;
 
+use crate::fmt::{
+    FmtConfig, FnParamLayout, LambdaBodyIndent, LambdaClosing, LambdaDelimIndent, TrailingComma,
+};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
 pub enum Target {
     Wasi,
@@ -96,6 +100,7 @@ pub struct GobConfig {
     pub target: Option<Target>,
     pub ffi: FfiConfig,
     pub web: WebConfig,
+    pub fmt: FmtConfig,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -146,9 +151,9 @@ pub fn parse_gob_toml(content: &str) -> Result<GobConfig> {
             if name.is_empty() {
                 bail!("gob.toml:{line_no}: empty section header `[]`");
             }
-            if !matches!(name, "package" | "build" | "ffi" | "web") {
+            if !matches!(name, "package" | "build" | "ffi" | "web" | "fmt") {
                 bail!(
-                    "gob.toml:{line_no}: unknown section `[{name}]` (expected `[package]`, `[build]`, `[ffi]`, or `[web]`)"
+                    "gob.toml:{line_no}: unknown section `[{name}]` (expected `[package]`, `[build]`, `[ffi]`, `[web]`, or `[fmt]`)"
                 );
             }
             if !seen_sections.insert(name.to_string()) {
@@ -256,6 +261,49 @@ pub fn parse_gob_toml(content: &str) -> Result<GobConfig> {
                 }
                 other => bail!("gob.toml:{line_no}: unknown key `{other}` in `[web]`"),
             },
+            "fmt" => match key {
+                "max_line_width" => {
+                    config.fmt.max_line_width = parse_usize(&val_buf, line_no, "max_line_width")?
+                }
+                "colon_space_after" => {
+                    config.fmt.colon_space_after =
+                        parse_bool(&val_buf, line_no, "colon_space_after")?
+                }
+                "chain_max_calls_per_line" => {
+                    config.fmt.chain_max_calls_per_line =
+                        parse_usize(&val_buf, line_no, "chain_max_calls_per_line")?
+                }
+                "chain_first_line_max_width" => {
+                    config.fmt.chain_first_line_max_width =
+                        parse_usize(&val_buf, line_no, "chain_first_line_max_width")?
+                }
+                "lambda_body_indent" => {
+                    let s = parse_quoted_string(&val_buf, line_no, "lambda_body_indent")?;
+                    config.fmt.lambda_body_indent = LambdaBodyIndent::parse(&s)
+                        .map_err(|e| anyhow::anyhow!("gob.toml:{line_no}: {e}"))?;
+                }
+                "lambda_closing" => {
+                    let s = parse_quoted_string(&val_buf, line_no, "lambda_closing")?;
+                    config.fmt.lambda_closing = LambdaClosing::parse(&s)
+                        .map_err(|e| anyhow::anyhow!("gob.toml:{line_no}: {e}"))?;
+                }
+                "lambda_delim_indent" => {
+                    let s = parse_quoted_string(&val_buf, line_no, "lambda_delim_indent")?;
+                    config.fmt.lambda_delim_indent = LambdaDelimIndent::parse(&s)
+                        .map_err(|e| anyhow::anyhow!("gob.toml:{line_no}: {e}"))?;
+                }
+                "fn_param_layout" => {
+                    let s = parse_quoted_string(&val_buf, line_no, "fn_param_layout")?;
+                    config.fmt.fn_param_layout = FnParamLayout::parse(&s)
+                        .map_err(|e| anyhow::anyhow!("gob.toml:{line_no}: {e}"))?;
+                }
+                "trailing_comma" => {
+                    let s = parse_quoted_string(&val_buf, line_no, "trailing_comma")?;
+                    config.fmt.trailing_comma = TrailingComma::parse(&s)
+                        .map_err(|e| anyhow::anyhow!("gob.toml:{line_no}: {e}"))?;
+                }
+                other => bail!("gob.toml:{line_no}: unknown key `{other}` in `[fmt]`"),
+            },
             _ => unreachable!("section validated above"),
         }
     }
@@ -278,6 +326,24 @@ fn find_array_close(raw: &str) -> Option<usize> {
         }
     }
     None
+}
+
+fn parse_bool(raw: &str, line_no: usize, field: &str) -> Result<bool> {
+    match raw.trim() {
+        "true" => Ok(true),
+        "false" => Ok(false),
+        other => bail!("gob.toml:{line_no}: `{field}` must be a boolean (`true` or `false`), found `{other}`"),
+    }
+}
+
+fn parse_usize(raw: &str, line_no: usize, field: &str) -> Result<usize> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
+        bail!("gob.toml:{line_no}: `{field}` must be a non-negative integer, found `{trimmed}`");
+    }
+    trimmed
+        .parse::<usize>()
+        .map_err(|_| anyhow::anyhow!("gob.toml:{line_no}: `{field}` integer out of range: `{trimmed}`"))
 }
 
 fn parse_quoted_string(raw: &str, line_no: usize, field: &str) -> Result<String> {

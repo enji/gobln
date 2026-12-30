@@ -9,6 +9,7 @@
 //! - Every byte gap (`prev_end..tok.span.start`) preserves `#!` shebangs and `//`
 //!   comments verbatim and in exact order.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -19,7 +20,156 @@ use gobln_syntax::stdlib::stdlib_module_path_for_file;
 use gobln_syntax::token::{Token, TokenKind};
 use gobln_syntax::{Diagnostic, LineIndex, parse_source, parse_stdlib_source};
 
-use crate::config::find_gob_toml;
+use crate::config::{find_gob_toml, parse_gob_toml};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LambdaBodyIndent {
+    /// `"block"` (default): parent line + 2 spaces.
+    Block,
+    /// `"param_align"`: align relative to the `|...|` line column + 2 spaces.
+    ParamAlign,
+}
+
+impl LambdaBodyIndent {
+    pub fn parse(s: &str) -> Result<Self, String> {
+        match s {
+            "block" => Ok(Self::Block),
+            "param_align" => Ok(Self::ParamAlign),
+            other => Err(format!(
+                "invalid `lambda_body_indent` value `{other}` (expected `\"block\"` or `\"param_align\"`)"
+            )),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LambdaClosing {
+    /// `"same_line"` (default): `})`.
+    SameLine,
+    /// `"split"`: `}\n)`.
+    Split,
+}
+
+impl LambdaClosing {
+    pub fn parse(s: &str) -> Result<Self, String> {
+        match s {
+            "same_line" => Ok(Self::SameLine),
+            "split" => Ok(Self::Split),
+            other => Err(format!(
+                "invalid `lambda_closing` value `{other}` (expected `\"same_line\"` or `\"split\"`)"
+            )),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LambdaDelimIndent {
+    /// `"grouped"` (default): +2 spaces when `(` and `{` open on the same line.
+    Grouped,
+    /// `"per_delim"`: +2 spaces per delimiter (+4 total for `(` + `{`).
+    PerDelim,
+}
+
+impl LambdaDelimIndent {
+    pub fn parse(s: &str) -> Result<Self, String> {
+        match s {
+            "grouped" => Ok(Self::Grouped),
+            "per_delim" => Ok(Self::PerDelim),
+            other => Err(format!(
+                "invalid `lambda_delim_indent` value `{other}` (expected `\"grouped\"` or `\"per_delim\"`)"
+            )),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FnParamLayout {
+    /// `"tall"` (default): one parameter per line when wrapped.
+    Tall,
+    /// `"compact"`: pack parameters up to `max_line_width`.
+    Compact,
+}
+
+impl FnParamLayout {
+    pub fn parse(s: &str) -> Result<Self, String> {
+        match s {
+            "tall" => Ok(Self::Tall),
+            "compact" => Ok(Self::Compact),
+            other => Err(format!(
+                "invalid `fn_param_layout` value `{other}` (expected `\"tall\"` or `\"compact\"`)"
+            )),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrailingComma {
+    /// `"multiline"` (default).
+    Multiline,
+    /// `"always"`.
+    Always,
+    /// `"never"`.
+    Never,
+}
+
+impl TrailingComma {
+    pub fn parse(s: &str) -> Result<Self, String> {
+        match s {
+            "multiline" => Ok(Self::Multiline),
+            "always" => Ok(Self::Always),
+            "never" => Ok(Self::Never),
+            other => Err(format!(
+                "invalid `trailing_comma` value `{other}` (expected `\"multiline\"`, `\"always\"`, or `\"never\"`)"
+            )),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FmtConfig {
+    /// Target line width threshold for wrapping (default: 120).
+    pub max_line_width: usize,
+
+    /// Emit a space after `:` in type annotations and named fields (default: true).
+    /// `true`: `a: i64` | `false`: `a:i64`. `::` is always tight.
+    pub colon_space_after: bool,
+
+    // --- Dot-call chains (independent of `max_line_width`) ---
+    /// Maximum number of `.call()` segments allowed on a single line.
+    /// `0` (default) preserves existing line breaks unless over `max_line_width`.
+    pub chain_max_calls_per_line: usize,
+
+    /// When a dot-call chain wraps to 2+ lines, keep the first `.call()` on the
+    /// receiver's line (style 2: `xs.map(...)\n  .filter(...)`) if the first line
+    /// fits within this width; otherwise break before the first `.` (style 1:
+    /// `xs\n  .map(...)\n  .filter(...)`). `0` (default) always selects style 1.
+    pub chain_first_line_max_width: usize,
+
+    // --- Lambda indentation & closing (no lambda spacing options) ---
+    pub lambda_body_indent: LambdaBodyIndent,
+    pub lambda_closing: LambdaClosing,
+    pub lambda_delim_indent: LambdaDelimIndent,
+
+    // --- Long function parameter lists ---
+    pub fn_param_layout: FnParamLayout,
+    pub trailing_comma: TrailingComma,
+}
+
+impl Default for FmtConfig {
+    fn default() -> Self {
+        Self {
+            max_line_width: 120,
+            colon_space_after: true,
+            chain_max_calls_per_line: 0,
+            chain_first_line_max_width: 0,
+            lambda_body_indent: LambdaBodyIndent::Block,
+            lambda_closing: LambdaClosing::SameLine,
+            lambda_delim_indent: LambdaDelimIndent::Grouped,
+            fn_param_layout: FnParamLayout::Tall,
+            trailing_comma: TrailingComma::Multiline,
+        }
+    }
+}
 
 pub struct FmtArgs {
     pub check: bool,
@@ -27,13 +177,47 @@ pub struct FmtArgs {
     pub paths: Vec<PathBuf>,
 }
 
+fn load_fmt_config_cached(
+    start_dir: &Path,
+    cache: &mut BTreeMap<PathBuf, FmtConfig>,
+) -> Result<FmtConfig, String> {
+    let Some(toml_path) = find_gob_toml(start_dir) else {
+        return Ok(FmtConfig::default());
+    };
+    if let Some(cfg) = cache.get(&toml_path) {
+        return Ok(cfg.clone());
+    }
+    let content = fs::read_to_string(&toml_path)
+        .map_err(|e| format!("failed to read `{}`: {e}", toml_path.display()))?;
+    let parsed = parse_gob_toml(&content)
+        .map_err(|e| format!("invalid `{}`: {e}", toml_path.display()))?;
+    cache.insert(toml_path, parsed.fmt.clone());
+    Ok(parsed.fmt)
+}
+
 pub fn run_fmt_command(args: FmtArgs) -> ExitCode {
+    let mut cfg_cache: BTreeMap<PathBuf, FmtConfig> = BTreeMap::new();
+
     if args.stdin {
         if !args.paths.is_empty() {
             eprintln!("error: `--stdin` cannot be combined with explicit file paths");
             return ExitCode::from(2);
         }
-        return run_fmt_stdin(args.check);
+        let cwd = match std::env::current_dir() {
+            Ok(d) => d,
+            Err(e) => {
+                eprintln!("error: failed to read current working directory: {e}");
+                return ExitCode::from(2);
+            }
+        };
+        let cfg = match load_fmt_config_cached(&cwd, &mut cfg_cache) {
+            Ok(c) => c,
+            Err(msg) => {
+                eprintln!("error: {msg}");
+                return ExitCode::from(2);
+            }
+        };
+        return run_fmt_stdin(args.check, &cfg);
     }
 
     let files = match collect_target_files(&args.paths) {
@@ -48,6 +232,17 @@ pub fn run_fmt_command(args: FmtArgs) -> ExitCode {
     let mut had_error = false;
     for file in files {
         let file_name = file.display().to_string();
+        let start_dir = file
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let cfg = match load_fmt_config_cached(start_dir, &mut cfg_cache) {
+            Ok(c) => c,
+            Err(msg) => {
+                eprintln!("error: {msg}");
+                return ExitCode::from(2);
+            }
+        };
         let src = match fs::read_to_string(&file) {
             Ok(s) => s,
             Err(e) => {
@@ -57,7 +252,7 @@ pub fn run_fmt_command(args: FmtArgs) -> ExitCode {
             }
         };
         let is_stdlib = stdlib_module_path_for_file(&file_name).is_some();
-        let formatted = match format_source(&file_name, &src, is_stdlib) {
+        let formatted = match format_source_with_config(&file_name, &src, is_stdlib, &cfg) {
             Ok(out) => out,
             Err(diags) => {
                 for d in &diags {
@@ -87,13 +282,13 @@ pub fn run_fmt_command(args: FmtArgs) -> ExitCode {
     }
 }
 
-fn run_fmt_stdin(check: bool) -> ExitCode {
+fn run_fmt_stdin(check: bool, config: &FmtConfig) -> ExitCode {
     let mut src = String::new();
     if let Err(e) = std::io::stdin().read_to_string(&mut src) {
         eprintln!("error: failed to read stdin: {e}");
         return ExitCode::from(2);
     }
-    let formatted = match format_source("<stdin>", &src, false) {
+    let formatted = match format_source_with_config("<stdin>", &src, false, config) {
         Ok(out) => out,
         Err(diags) => {
             for d in &diags {
@@ -173,8 +368,19 @@ fn collect_gob_files_in_dir(dir: &Path, skip_libraries: bool, out: &mut Vec<Path
     }
 }
 
-/// Validates and formats Gobln source code using a gap-preserving token-stream pass.
+/// Validates and formats Gobln source code using default formatting configuration.
+#[allow(dead_code)]
 pub fn format_source(file_name: &str, src: &str, is_stdlib: bool) -> Result<String, Vec<Diagnostic>> {
+    format_source_with_config(file_name, src, is_stdlib, &FmtConfig::default())
+}
+
+/// Validates and formats Gobln source code using a gap-preserving token-stream pass.
+pub fn format_source_with_config(
+    file_name: &str,
+    src: &str,
+    is_stdlib: bool,
+    config: &FmtConfig,
+) -> Result<String, Vec<Diagnostic>> {
     // 1. Parse gate: reject invalid syntax before formatting.
     if is_stdlib {
         parse_stdlib_source(file_name, src)?;
@@ -189,7 +395,16 @@ pub fn format_source(file_name: &str, src: &str, is_stdlib: bool) -> Result<Stri
         return Err(lex_diags);
     }
 
-    Ok(format_tokens(src, &tokens))
+    // Pass 1: gap-preserving token spacing, comments, and delimiter/lambda indentation.
+    let mut out = format_tokens(src, &tokens, config);
+
+    // Pass 2: optional dot-call chain wrapping (independent of `max_line_width`).
+    out = wrap_dot_chains(file_name, &out, config);
+
+    // Pass 3: function parameter list layout and trailing commas.
+    out = format_fn_params(file_name, &out, config);
+
+    Ok(out)
 }
 
 #[derive(Debug, Clone)]
@@ -369,10 +584,7 @@ fn is_continuation_start(kind: &TokenKind) -> bool {
 /// Returns the leading horizontal whitespace (` `, `\t`) on the line containing byte offset `pos`.
 fn orig_leading_ws<'a>(src: &'a str, pos: usize) -> &'a str {
     let before = &src[..pos];
-    let line_start = before
-        .rfind(['\n', '\r'])
-        .map(|i| i + 1)
-        .unwrap_or(0);
+    let line_start = before.rfind(['\n', '\r']).map(|i| i + 1).unwrap_or(0);
     let slice = &src[line_start..pos];
     let mut end = 0usize;
     for b in slice.bytes() {
@@ -383,6 +595,11 @@ fn orig_leading_ws<'a>(src: &'a str, pos: usize) -> &'a str {
         }
     }
     &slice[..end]
+}
+
+fn current_output_col(out: &str) -> usize {
+    let line_start = out.rfind('\n').map(|i| i + 1).unwrap_or(0);
+    out[line_start..].chars().count()
 }
 
 /// Pre-scans whether the current source line (starting at token `idx`) contains a multiline string.
@@ -408,9 +625,9 @@ fn line_has_multiline_str(src: &str, tokens: &[Token], start_idx: usize) -> bool
     false
 }
 
-fn push_indent(out: &mut String, depth: usize) {
-    for _ in 0..depth {
-        out.push_str("  ");
+fn push_spaces(out: &mut String, count: usize) {
+    for _ in 0..count {
+        out.push(' ');
     }
 }
 
@@ -478,6 +695,7 @@ fn needs_space_between(
     cur: &TokenKind,
     cur_role: TokRole,
     in_use_stmt: bool,
+    config: &FmtConfig,
 ) -> bool {
     // Hard no-space-after tokens.
     if matches!(
@@ -520,7 +738,7 @@ fn needs_space_between(
         return false;
     }
 
-    // No space before `{` in `use path::{...}` or immediately after `(`.
+    // No space before `{` in `use path::{...}`.
     if matches!(cur, TokenKind::LBrace) && in_use_stmt {
         return false;
     }
@@ -558,12 +776,16 @@ fn needs_space_between(
         return false;
     }
 
-    // Space after comma, semicolon, colon, `=`, `->`, `{`, lambda close, `||`.
+    // Configurable spacing after `:`. `::` is always tight (handled above).
+    if matches!(prev, TokenKind::Colon) {
+        return config.colon_space_after;
+    }
+
+    // Space after comma, semicolon, `=`, `->`, `{`, lambda close, `||`.
     if matches!(
         prev,
         TokenKind::Comma
             | TokenKind::Semi
-            | TokenKind::Colon
             | TokenKind::Eq
             | TokenKind::Arrow
             | TokenKind::LBrace
@@ -589,16 +811,22 @@ fn needs_space_between(
     true
 }
 
-fn format_tokens(src: &str, tokens: &[Token]) -> String {
+#[derive(Debug, Clone, Copy)]
+struct DelimFrame {
+    body_spaces: usize,
+    close_spaces: usize,
+    is_lambda_block: bool,
+}
+
+fn format_tokens(src: &str, tokens: &[Token], config: &FmtConfig) -> String {
     let mut out = String::with_capacity(src.len());
-    // Stack of body indentation levels contributed by currently open `{`, `[`, `(` delimiters.
-    // Storing `cur_line_depth + 1` ensures multiple openers on the same line (e.g. `foo(|x| {`)
-    // only indent the body by a single 2-space step.
-    let mut delim_stack: Vec<usize> = Vec::new();
-    // Active `fn` declaration header: `(base_stack_len, base_line_depth)` until its opening `{` or `;`.
+    let mut delim_stack: Vec<DelimFrame> = Vec::new();
+    // Active `fn` declaration header: `(base_stack_len, base_line_spaces)` until opening `{` or `;`.
     let mut fn_header: Option<(usize, usize)> = None;
-    let mut cur_line_depth = 0usize;
+    let mut cur_line_spaces = 0usize;
     let mut in_lambda_params = false;
+    let mut last_lambda_pipe_col: Option<usize> = None;
+    let mut last_closed_lambda_brace = false;
     let mut in_use_stmt = false;
     let mut prev_tok: Option<(&TokenKind, TokRole, usize)> = None;
     let mut at_line_start = true;
@@ -611,7 +839,7 @@ fn format_tokens(src: &str, tokens: &[Token]) -> String {
         let is_eof = tok.kind == TokenKind::Eof;
         let gap_end = if is_eof { src.len() } else { tok.span.start };
         let gap = parse_gap(&src[prev_end..gap_end], idx == 0);
-        let body_depth = delim_stack.last().copied().unwrap_or(0);
+        let body_spaces = delim_stack.last().map(|f| f.body_spaces).unwrap_or(0);
 
         // Emit shebang at very top of file.
         if let Some(sb) = gap.shebang {
@@ -626,7 +854,7 @@ fn format_tokens(src: &str, tokens: &[Token]) -> String {
             if !at_line_start {
                 out.push(' ');
             } else {
-                push_indent(&mut out, body_depth);
+                push_spaces(&mut out, body_spaces);
             }
             out.push_str(tc);
             out.push('\n');
@@ -643,9 +871,8 @@ fn format_tokens(src: &str, tokens: &[Token]) -> String {
             if emitted_anything && !last_was_lbrace && !last_was_outer_doc && *blanks_before >= 1 {
                 out.push('\n');
             }
-            // Match indentation of the block containing the comment.
-            let c_depth = if is_eof { 0 } else { body_depth };
-            push_indent(&mut out, c_depth);
+            let c_spaces = if is_eof { 0 } else { body_spaces };
+            push_spaces(&mut out, c_spaces);
             out.push_str(comment);
             out.push('\n');
             emitted_anything = true;
@@ -659,10 +886,15 @@ fn format_tokens(src: &str, tokens: &[Token]) -> String {
             break;
         }
 
+        let force_split_lambda_close = config.lambda_closing == LambdaClosing::Split
+            && last_closed_lambda_brace
+            && tok.kind == TokenKind::RParen;
+
         // Determine if token starts on a new line.
         let start_new_line = at_line_start
             || gap.has_newline
             || had_standalone_comment
+            || force_split_lambda_close
             || is_doc_comment(&tok.kind)
             || prev_tok.is_some_and(|(pk, _, _)| is_doc_comment(pk));
 
@@ -673,7 +905,6 @@ fn format_tokens(src: &str, tokens: &[Token]) -> String {
             if !at_line_start {
                 out.push('\n');
             }
-            // Collapse 2+ blank lines to 1; strip leading blank lines at file start or after `{`.
             let blanks = gap.trailing_blank_lines;
             if emitted_anything
                 && !last_was_lbrace
@@ -684,18 +915,18 @@ fn format_tokens(src: &str, tokens: &[Token]) -> String {
                 out.push('\n');
             }
 
-            let mut line_depth = if is_close_delim(&tok.kind) {
-                body_depth.saturating_sub(1)
+            let mut line_spaces = if is_close_delim(&tok.kind) {
+                delim_stack.last().map(|f| f.close_spaces).unwrap_or(0)
             } else if in_fn_header_top && matches!(tok.kind, TokenKind::LBrace) {
-                fn_header.map(|(_, base_depth)| base_depth).unwrap_or(body_depth)
+                fn_header.map(|(_, base)| base).unwrap_or(body_spaces)
             } else if in_fn_header_top
                 || matches!(tok.kind, TokenKind::Requires | TokenKind::Ensures)
             {
                 fn_header
-                    .map(|(_, base_depth)| base_depth + 1)
-                    .unwrap_or(body_depth + 1)
+                    .map(|(_, base)| base + 2)
+                    .unwrap_or(body_spaces + 2)
             } else {
-                body_depth
+                body_spaces
             };
 
             if !is_close_delim(&tok.kind)
@@ -709,19 +940,24 @@ fn format_tokens(src: &str, tokens: &[Token]) -> String {
                             && !matches!(tok.kind, TokenKind::LBrace)
                     }))
             {
-                line_depth += 1;
+                line_spaces += 2;
             }
-            cur_line_depth = line_depth;
+            cur_line_spaces = line_spaces;
 
             if line_has_multiline_str(src, tokens, idx) {
                 out.push_str(orig_leading_ws(src, tok.span.start));
             } else {
-                push_indent(&mut out, line_depth);
+                push_spaces(&mut out, line_spaces);
             }
         } else if let Some((pk, pr, _)) = prev_tok {
-            if needs_space_between(pk, pr, &tok.kind, cur_role, in_use_stmt) {
+            if needs_space_between(pk, pr, &tok.kind, cur_role, in_use_stmt, config) {
                 out.push(' ');
             }
+        }
+
+        // Record column of opening `|` / `||` for `LambdaBodyIndent::ParamAlign`.
+        if matches!(cur_role, TokRole::LambdaOpen | TokRole::ZeroArgLambda) {
+            last_lambda_pipe_col = Some(current_output_col(&out));
         }
 
         // Emit raw token text verbatim (trimming trailing spaces/tabs on doc comments only).
@@ -742,7 +978,7 @@ fn format_tokens(src: &str, tokens: &[Token]) -> String {
         if tok.kind == TokenKind::Fn
             && matches!(tokens.get(idx + 1).map(|t| &t.kind), Some(TokenKind::LowerIdent(_)))
         {
-            fn_header = Some((delim_stack.len(), cur_line_depth));
+            fn_header = Some((delim_stack.len(), cur_line_spaces));
         } else if in_fn_header_top && matches!(tok.kind, TokenKind::LBrace | TokenKind::Semi) {
             fn_header = None;
         }
@@ -753,10 +989,43 @@ fn format_tokens(src: &str, tokens: &[Token]) -> String {
             _ => {}
         }
 
+        let is_lambda_block_open = matches!(tok.kind, TokenKind::LBrace)
+            && prev_tok.is_some_and(|(_, pr, _)| {
+                matches!(pr, TokRole::LambdaClose | TokRole::ZeroArgLambda)
+            });
+
+        last_closed_lambda_brace = false;
         if is_open_delim(&tok.kind) {
-            delim_stack.push(cur_line_depth + 1);
+            let frame = if is_lambda_block_open
+                && config.lambda_body_indent == LambdaBodyIndent::ParamAlign
+            {
+                let anchor = last_lambda_pipe_col.unwrap_or(cur_line_spaces);
+                DelimFrame {
+                    body_spaces: anchor + 2,
+                    close_spaces: anchor,
+                    is_lambda_block: true,
+                }
+            } else {
+                let (body, close) = match config.lambda_delim_indent {
+                    LambdaDelimIndent::Grouped => (cur_line_spaces + 2, cur_line_spaces),
+                    LambdaDelimIndent::PerDelim => (body_spaces + 2, body_spaces),
+                };
+                DelimFrame {
+                    body_spaces: body,
+                    close_spaces: close,
+                    is_lambda_block: is_lambda_block_open,
+                }
+            };
+            delim_stack.push(frame);
         } else if is_close_delim(&tok.kind) {
-            delim_stack.pop();
+            if let Some(popped) = delim_stack.pop() {
+                last_closed_lambda_brace =
+                    matches!(tok.kind, TokenKind::RBrace) && popped.is_lambda_block;
+            }
+        }
+
+        if is_lambda_block_open {
+            last_lambda_pipe_col = None;
         }
 
         last_was_lbrace = matches!(tok.kind, TokenKind::LBrace);
@@ -771,6 +1040,433 @@ fn format_tokens(src: &str, tokens: &[Token]) -> String {
         out.push('\n');
     }
 
+    out
+}
+
+/// Finds the matching closing delimiter index starting from an opening `(`, `[`, or `{`.
+fn find_matching_close(tokens: &[Token], open_idx: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for (i, tok) in tokens.iter().enumerate().skip(open_idx) {
+        if is_open_delim(&tok.kind) {
+            depth += 1;
+        } else if is_close_delim(&tok.kind) {
+            depth = depth.saturating_sub(1);
+            if depth == 0 {
+                return Some(i);
+            }
+        }
+    }
+    None
+}
+
+fn gap_has_comment(src: &str, start: usize, end: usize) -> bool {
+    src[start..end].contains("//")
+}
+
+fn slice_has_multiline_str(src: &str, tokens: &[Token]) -> bool {
+    tokens
+        .iter()
+        .any(|t| t.kind != TokenKind::Eof && is_multiline_str_raw(&src[t.span.start..t.span.end]))
+}
+
+/// Pass 2: wraps dot-call chains when exceeding `chain_max_calls_per_line`,
+/// exceeding `max_line_width`, or already multiline (ensuring every `.call()`
+/// segment after the first line sits on its own line).
+///
+/// Backs off cleanly when a chain contains inline `//` comments, multiline
+/// string tokens, or multiline call arguments (e.g. multi-line closures).
+fn wrap_dot_chains(file_name: &str, src: &str, config: &FmtConfig) -> String {
+    let line_index = LineIndex::new(src);
+    let (tokens, diags) = Lexer::new(file_name, src, &line_index).tokenize();
+    if !diags.is_empty() {
+        return src.to_string();
+    }
+
+    let mut edits: Vec<(usize, usize, String)> = Vec::new();
+    let mut i = 0usize;
+    while i < tokens.len() {
+        if tokens[i].kind == TokenKind::Eof {
+            break;
+        }
+        // Try to recognize a chain starting with `<receiver>` followed by `.ident(...)` segments.
+        // Skip receivers that cannot start a dot-call chain cleanly.
+        if !matches!(
+            tokens[i].kind,
+            TokenKind::LowerIdent(_)
+                | TokenKind::UpperIdent(_)
+                | TokenKind::LParen
+                | TokenKind::LBracket
+                | TokenKind::IntLit(_, _)
+                | TokenKind::FloatLit(_, _)
+                | TokenKind::StringLit(_)
+                | TokenKind::InterpString(_)
+        ) {
+            i += 1;
+            continue;
+        }
+
+        // Advance through a simple primary receiver (ident, path, call, index, paren/array literal).
+        let recv_start_tok = i;
+        let Some(mut cur) = consume_chain_receiver(&tokens, i) else {
+            i += 1;
+            continue;
+        };
+
+        // Collect consecutive `.method[...](...)` call segments.
+        let mut segments: Vec<(usize, usize)> = Vec::new();
+        while cur + 2 < tokens.len() && tokens[cur].kind == TokenKind::Dot {
+            let dot_idx = cur;
+            let name_idx = cur + 1;
+            if !matches!(tokens[name_idx].kind, TokenKind::LowerIdent(_)) {
+                break;
+            }
+            let mut after_name = name_idx + 1;
+            if after_name < tokens.len() && tokens[after_name].kind == TokenKind::LBracket {
+                if let Some(close_br) = find_matching_close(&tokens, after_name) {
+                    after_name = close_br + 1;
+                } else {
+                    break;
+                }
+            }
+            if after_name < tokens.len() && tokens[after_name].kind == TokenKind::LParen {
+                if let Some(close_p) = find_matching_close(&tokens, after_name) {
+                    segments.push((dot_idx, close_p));
+                    cur = close_p + 1;
+                    continue;
+                }
+            }
+            break;
+        }
+
+        if segments.len() < 2 {
+            i = recv_start_tok + 1;
+            continue;
+        }
+
+        let chain_start_byte = tokens[recv_start_tok].span.start;
+        let chain_end_byte = tokens[segments.last().unwrap().1].span.end;
+        let chain_toks = &tokens[recv_start_tok..=segments.last().unwrap().1];
+
+        // Safe back-off: comments inside chain, multiline strings, or multiline segments.
+        let recv_end_tok = segments[0].0 - 1;
+        let recv_slice = &src[chain_start_byte..tokens[recv_end_tok].span.end];
+        let any_seg_multiline = segments.iter().any(|&(ds, de)| {
+            src[tokens[ds].span.start..tokens[de].span.end].contains('\n')
+        });
+        if recv_slice.contains('\n')
+            || any_seg_multiline
+            || gap_has_comment(src, chain_start_byte, chain_end_byte)
+            || slice_has_multiline_str(src, chain_toks)
+        {
+            i = segments.last().unwrap().1 + 1;
+            continue;
+        }
+
+        let line_start = src[..chain_start_byte]
+            .rfind('\n')
+            .map(|p| p + 1)
+            .unwrap_or(0);
+        let line_end = src[chain_end_byte..]
+            .find('\n')
+            .map(|p| chain_end_byte + p)
+            .unwrap_or(src.len());
+        let line_prefix = &src[line_start..chain_start_byte];
+        let recv_indent = orig_leading_ws(src, chain_start_byte);
+        let seg_indent = format!("{recv_indent}  ");
+
+        let raw_chain = &src[chain_start_byte..chain_end_byte];
+        let already_multiline = raw_chain.contains('\n');
+        let single_line_len = src[line_start..line_end].chars().count();
+
+        let exceeds_calls = config.chain_max_calls_per_line > 0
+            && segments.len() > config.chain_max_calls_per_line;
+        let exceeds_width =
+            !already_multiline && config.max_line_width > 0 && single_line_len > config.max_line_width;
+
+        if !already_multiline && !exceeds_calls && !exceeds_width {
+            i = segments.last().unwrap().1 + 1;
+            continue;
+        }
+
+        // Choose style 2 (`xs.map(...)\n  .filter(...)`) vs style 1 (`xs\n  .map(...)\n  .filter(...)`).
+        let first_seg_text = &src[tokens[segments[0].0].span.start..tokens[segments[0].1].span.end];
+        let first_line_width = line_prefix.chars().count()
+            + recv_slice.chars().count()
+            + first_seg_text.chars().count();
+        let use_style_2 = config.chain_first_line_max_width > 0
+            && first_line_width <= config.chain_first_line_max_width;
+
+        let mut replacement = String::new();
+        replacement.push_str(recv_slice);
+        for (idx, &(ds, de)) in segments.iter().enumerate() {
+            let seg_text = &src[tokens[ds].span.start..tokens[de].span.end];
+            if idx == 0 && use_style_2 {
+                replacement.push_str(seg_text);
+            } else {
+                replacement.push('\n');
+                replacement.push_str(&seg_indent);
+                replacement.push_str(seg_text);
+            }
+        }
+
+        if replacement != raw_chain {
+            edits.push((chain_start_byte, chain_end_byte, replacement));
+        }
+
+        i = segments.last().unwrap().1 + 1;
+    }
+
+    apply_byte_edits(src, edits)
+}
+
+fn consume_chain_receiver(tokens: &[Token], start: usize) -> Option<usize> {
+    let mut cur = match tokens[start].kind {
+        TokenKind::LowerIdent(_) | TokenKind::UpperIdent(_) => {
+            let mut p = start + 1;
+            while p + 1 < tokens.len()
+                && tokens[p].kind == TokenKind::ColonColon
+                && matches!(
+                    tokens[p + 1].kind,
+                    TokenKind::LowerIdent(_) | TokenKind::UpperIdent(_)
+                )
+            {
+                p += 2;
+            }
+            p
+        }
+        TokenKind::LParen | TokenKind::LBracket => find_matching_close(tokens, start)? + 1,
+        TokenKind::IntLit(_, _)
+        | TokenKind::FloatLit(_, _)
+        | TokenKind::StringLit(_)
+        | TokenKind::InterpString(_) => start + 1,
+        _ => return None,
+    };
+
+    // Allow trailing call/index directly on receiver (e.g., `foo(a).bar().baz()`).
+    while cur < tokens.len() {
+        if tokens[cur].kind == TokenKind::LParen {
+            cur = find_matching_close(tokens, cur)? + 1;
+        } else if tokens[cur].kind == TokenKind::LBracket {
+            cur = find_matching_close(tokens, cur)? + 1;
+        } else {
+            break;
+        }
+    }
+    Some(cur)
+}
+
+/// Pass 3: formats `fn` declaration parameter lists according to `fn_param_layout`,
+/// `max_line_width`, and `trailing_comma`.
+///
+/// Backs off cleanly when the parameter list contains inline `//` comments or
+/// multiline string literals.
+fn format_fn_params(file_name: &str, src: &str, config: &FmtConfig) -> String {
+    let line_index = LineIndex::new(src);
+    let (tokens, diags) = Lexer::new(file_name, src, &line_index).tokenize();
+    if !diags.is_empty() {
+        return src.to_string();
+    }
+
+    let mut edits: Vec<(usize, usize, String)> = Vec::new();
+    let mut i = 0usize;
+    while i < tokens.len() {
+        if tokens[i].kind != TokenKind::Fn {
+            i += 1;
+            continue;
+        }
+        // Only match `fn` declarations (`fn name...`), never `fn(...)` types.
+        if !matches!(tokens.get(i + 1).map(|t| &t.kind), Some(TokenKind::LowerIdent(_))) {
+            i += 1;
+            continue;
+        }
+        let fn_tok_start = tokens[i].span.start;
+        let mut cur = i + 2;
+        if cur < tokens.len() && tokens[cur].kind == TokenKind::LBracket {
+            if let Some(close_br) = find_matching_close(&tokens, cur) {
+                cur = close_br + 1;
+            } else {
+                i += 1;
+                continue;
+            }
+        }
+        if cur >= tokens.len() || tokens[cur].kind != TokenKind::LParen {
+            i += 1;
+            continue;
+        }
+        let lparen = cur;
+        let Some(rparen) = find_matching_close(&tokens, lparen) else {
+            i += 1;
+            continue;
+        };
+
+        // Empty param list `()` is never modified.
+        if rparen == lparen + 1 {
+            i = rparen + 1;
+            continue;
+        }
+
+        let open_byte = tokens[lparen].span.start;
+        let close_byte = tokens[rparen].span.end;
+        let inner_start = tokens[lparen].span.end;
+        let inner_end = tokens[rparen].span.start;
+        let inner_toks = &tokens[lparen + 1..rparen];
+
+        if gap_has_comment(src, open_byte, close_byte)
+            || slice_has_multiline_str(src, inner_toks)
+        {
+            i = rparen + 1;
+            continue;
+        }
+
+        // Split top-level comma-separated parameters.
+        let mut params: Vec<String> = Vec::new();
+        let mut p_start = lparen + 1;
+        let mut nested = 0usize;
+        for (idx, tok) in tokens.iter().enumerate().take(rparen).skip(lparen + 1) {
+            if is_open_delim(&tok.kind) {
+                nested += 1;
+            } else if is_close_delim(&tok.kind) {
+                nested = nested.saturating_sub(1);
+            } else if nested == 0 && tok.kind == TokenKind::Comma {
+                if idx > p_start {
+                    let s = src[tokens[p_start].span.start..tokens[idx - 1].span.end].trim();
+                    params.push(normalize_inline_ws(s));
+                }
+                p_start = idx + 1;
+            }
+        }
+        if p_start < rparen {
+            let s = src[tokens[p_start].span.start..tokens[rparen - 1].span.end].trim();
+            if !s.is_empty() {
+                params.push(normalize_inline_ws(s));
+            }
+        }
+        if params.is_empty() {
+            i = rparen + 1;
+            continue;
+        }
+
+        let raw_list = &src[open_byte..close_byte];
+        let already_multiline = src[inner_start..inner_end].contains('\n');
+        let line_start = src[..fn_tok_start].rfind('\n').map(|p| p + 1).unwrap_or(0);
+        let line_end = src[fn_tok_start..]
+            .find('\n')
+            .map(|p| fn_tok_start + p)
+            .unwrap_or(src.len());
+        let header_line_len = src[line_start..line_end].chars().count();
+        let multiline = already_multiline
+            || (config.max_line_width > 0 && header_line_len > config.max_line_width);
+
+        let fn_indent = if src[fn_tok_start..open_byte].contains('\n') {
+            orig_leading_ws(src, open_byte)
+        } else {
+            orig_leading_ws(src, fn_tok_start)
+        };
+        let param_indent = format!("{fn_indent}  ");
+
+        let add_trailing = match config.trailing_comma {
+            TrailingComma::Multiline => multiline,
+            TrailingComma::Always => true,
+            TrailingComma::Never => false,
+        };
+
+        let replacement = if !multiline {
+            let joined = params.join(", ");
+            if add_trailing {
+                format!("({joined},)")
+            } else {
+                format!("({joined})")
+            }
+        } else {
+            let mut out = String::from("(\n");
+            match config.fn_param_layout {
+                FnParamLayout::Tall => {
+                    for (idx, p) in params.iter().enumerate() {
+                        out.push_str(&param_indent);
+                        out.push_str(p);
+                        if idx + 1 < params.len() || add_trailing {
+                            out.push(',');
+                        }
+                        out.push('\n');
+                    }
+                }
+                FnParamLayout::Compact => {
+                    let mut cur_line = String::new();
+                    cur_line.push_str(&param_indent);
+                    for (idx, p) in params.iter().enumerate() {
+                        let is_last = idx + 1 == params.len();
+                        let piece_len = p.chars().count() + usize::from(!is_last || add_trailing);
+                        let line_is_empty = cur_line.len() == param_indent.len();
+                        if !line_is_empty
+                            && config.max_line_width > 0
+                            && cur_line.chars().count() + 1 + piece_len > config.max_line_width
+                        {
+                            out.push_str(&cur_line);
+                            out.push('\n');
+                            cur_line.clear();
+                            cur_line.push_str(&param_indent);
+                        } else if !line_is_empty {
+                            cur_line.push(' ');
+                        }
+                        cur_line.push_str(p);
+                        if !is_last || add_trailing {
+                            cur_line.push(',');
+                        }
+                    }
+                    if cur_line.len() > param_indent.len() {
+                        out.push_str(&cur_line);
+                        out.push('\n');
+                    }
+                }
+            }
+            out.push_str(fn_indent);
+            out.push(')');
+            out
+        };
+
+        if replacement != raw_list {
+            edits.push((open_byte, close_byte, replacement));
+        }
+
+        i = rparen + 1;
+    }
+
+    apply_byte_edits(src, edits)
+}
+
+fn normalize_inline_ws(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut prev_ws = false;
+    for ch in s.chars() {
+        if matches!(ch, ' ' | '\t' | '\n' | '\r') {
+            if !prev_ws {
+                out.push(' ');
+                prev_ws = true;
+            }
+        } else {
+            out.push(ch);
+            prev_ws = false;
+        }
+    }
+    out
+}
+
+fn apply_byte_edits(src: &str, mut edits: Vec<(usize, usize, String)>) -> String {
+    if edits.is_empty() {
+        return src.to_string();
+    }
+    edits.sort_by_key(|(start, _, _)| *start);
+    let mut out = String::with_capacity(src.len());
+    let mut cursor = 0usize;
+    for (start, end, repl) in edits {
+        if start < cursor {
+            continue;
+        }
+        out.push_str(&src[cursor..start]);
+        out.push_str(&repl);
+        cursor = end;
+    }
+    out.push_str(&src[cursor..]);
     out
 }
 
@@ -802,12 +1498,16 @@ mod tests {
         out
     }
 
-    fn assert_fmt_invariants(src: &str, is_stdlib: bool) -> String {
-        let once = format_source("test.gob", src, is_stdlib).expect("format pass 1");
-        let twice = format_source("test.gob", &once, is_stdlib).expect("format pass 2");
-        assert_eq!(once, twice, "formatter is not idempotent!\n--- once ---\n{once}\n--- twice ---\n{twice}");
+    fn assert_fmt_invariants_with(src: &str, is_stdlib: bool, config: &FmtConfig) -> String {
+        let once = format_source_with_config("test.gob", src, is_stdlib, config)
+            .expect("format pass 1");
+        let twice = format_source_with_config("test.gob", &once, is_stdlib, config)
+            .expect("format pass 2");
+        assert_eq!(
+            once, twice,
+            "formatter is not idempotent!\n--- once ---\n{once}\n--- twice ---\n{twice}"
+        );
 
-        // Losslessness: every non-comment token slice and every comment must match verbatim.
         let li1 = LineIndex::new(src);
         let (toks1, d1) = Lexer::new("test.gob", src, &li1).tokenize();
         assert!(d1.is_empty());
@@ -815,9 +1515,10 @@ mod tests {
         let (toks2, d2) = Lexer::new("test.gob", &once, &li2).tokenize();
         assert!(d2.is_empty());
 
+        // Compare non-comma token slices (commas may change per `trailing_comma`).
         let slices1: Vec<String> = toks1
             .iter()
-            .filter(|t| t.kind != TokenKind::Eof)
+            .filter(|t| t.kind != TokenKind::Eof && t.kind != TokenKind::Comma)
             .map(|t| {
                 let s = &src[t.span.start..t.span.end];
                 if is_doc_comment(&t.kind) {
@@ -829,8 +1530,8 @@ mod tests {
             .collect();
         let slices2: Vec<String> = toks2
             .iter()
-            .filter(|t| t.kind != TokenKind::Eof)
-            .map(|t| src_slice(&once, t))
+            .filter(|t| t.kind != TokenKind::Eof && t.kind != TokenKind::Comma)
+            .map(|t| once[t.span.start..t.span.end].to_string())
             .collect();
         assert_eq!(slices1, slices2, "token slices changed during formatting");
 
@@ -841,8 +1542,8 @@ mod tests {
         once
     }
 
-    fn src_slice(src: &str, t: &Token) -> String {
-        src[t.span.start..t.span.end].to_string()
+    fn assert_fmt_invariants(src: &str, is_stdlib: bool) -> String {
+        assert_fmt_invariants_with(src, is_stdlib, &FmtConfig::default())
     }
 
     #[test]
@@ -961,13 +1662,6 @@ fn step(x: i64, xs: Vec[i64]) -> i64 {
     }
 
     #[test]
-    fn rejects_invalid_syntax_without_mutating() {
-        let bad = "fn broken( { {\n";
-        let err = format_source("bad.gob", bad, false).expect_err("must fail parse gate");
-        assert!(!err.is_empty());
-    }
-
-    #[test]
     fn formats_never_type_space_before_with() {
         let src = "fn exit(code: i32) -> !with(Sys) {\n  Sys::__exit(code)\n}\nfn abort() -> !{\n  exit(1i32)\n}\nfn not_flag(a: bool) -> bool { !a }\n";
         let got = assert_fmt_invariants(src, false);
@@ -1044,6 +1738,182 @@ fn fold_demo(xs: Vec[i64]) -> i64 {
     }
 
     #[test]
+    fn rejects_invalid_syntax_without_mutating() {
+        let bad = "fn broken( { {\n";
+        let err = format_source("bad.gob", bad, false).expect_err("must fail parse gate");
+        assert!(!err.is_empty());
+    }
+
+    #[test]
+    fn colon_space_after_false_keeps_double_colon_tight() {
+        let cfg = FmtConfig {
+            colon_space_after: false,
+            ..FmtConfig::default()
+        };
+        let src = "use std::io::Console;\nfn add(a: i64, b: i64) -> i64 {\n  a + b\n}\n";
+        let got = assert_fmt_invariants_with(src, false, &cfg);
+        assert_eq!(
+            got,
+            "use std::io::Console;\nfn add(a:i64, b:i64) -> i64 {\n  a + b\n}\n"
+        );
+    }
+
+    #[test]
+    fn dot_chain_wrapping_modes_and_idempotence() {
+        let src = "fn f(xs: Vec[i64]) -> Vec[i64] {\n  xs.map(|x| x + 1).filter(|x| x > 0).collect()\n}\n";
+
+        // Within chain_max_calls_per_line -> stays single line.
+        let keep = FmtConfig {
+            chain_max_calls_per_line: 3,
+            ..FmtConfig::default()
+        };
+        assert_eq!(assert_fmt_invariants_with(src, false, &keep), src);
+
+        // Exceeds chain_max_calls_per_line -> wraps ALL calls (style 1 when first_line_max_width == 0).
+        let style1 = FmtConfig {
+            chain_max_calls_per_line: 2,
+            chain_first_line_max_width: 0,
+            ..FmtConfig::default()
+        };
+        assert_eq!(
+            assert_fmt_invariants_with(src, false, &style1),
+            "fn f(xs: Vec[i64]) -> Vec[i64] {\n  xs\n    .map(|x| x + 1)\n    .filter(|x| x > 0)\n    .collect()\n}\n"
+        );
+
+        // Style 2 when first line fits within chain_first_line_max_width.
+        let style2 = FmtConfig {
+            chain_max_calls_per_line: 2,
+            chain_first_line_max_width: 30,
+            ..FmtConfig::default()
+        };
+        assert_eq!(
+            assert_fmt_invariants_with(src, false, &style2),
+            "fn f(xs: Vec[i64]) -> Vec[i64] {\n  xs.map(|x| x + 1)\n    .filter(|x| x > 0)\n    .collect()\n}\n"
+        );
+
+        // Too tight chain_first_line_max_width falls back to style 1.
+        let style1_fallback = FmtConfig {
+            chain_max_calls_per_line: 2,
+            chain_first_line_max_width: 10,
+            ..FmtConfig::default()
+        };
+        assert_eq!(
+            assert_fmt_invariants_with(src, false, &style1_fallback),
+            "fn f(xs: Vec[i64]) -> Vec[i64] {\n  xs\n    .map(|x| x + 1)\n    .filter(|x| x > 0)\n    .collect()\n}\n"
+        );
+    }
+
+    #[test]
+    fn lambda_config_combinations_and_idempotence() {
+        let src = "fn demo(xs: Vec[i64]) -> Vec[i64] {\n  xs.map(|x| {\n    x + 1\n  })\n}\n";
+
+        let per_delim = FmtConfig {
+            lambda_delim_indent: LambdaDelimIndent::PerDelim,
+            ..FmtConfig::default()
+        };
+        assert_eq!(
+            assert_fmt_invariants_with(src, false, &per_delim),
+            "fn demo(xs: Vec[i64]) -> Vec[i64] {\n  xs.map(|x| {\n      x + 1\n    })\n}\n"
+        );
+
+        let split = FmtConfig {
+            lambda_closing: LambdaClosing::Split,
+            ..FmtConfig::default()
+        };
+        assert_eq!(
+            assert_fmt_invariants_with(src, false, &split),
+            "fn demo(xs: Vec[i64]) -> Vec[i64] {\n  xs.map(|x| {\n    x + 1\n  }\n  )\n}\n"
+        );
+
+        let param_align = FmtConfig {
+            lambda_body_indent: LambdaBodyIndent::ParamAlign,
+            ..FmtConfig::default()
+        };
+        assert_eq!(
+            assert_fmt_invariants_with(src, false, &param_align),
+            "fn demo(xs: Vec[i64]) -> Vec[i64] {\n  xs.map(|x| {\n           x + 1\n         })\n}\n"
+        );
+    }
+
+    #[test]
+    fn fn_param_layout_and_trailing_comma_modes() {
+        let src = "fn compute(alpha: i64, beta: i64, gamma: i64, delta: i64) -> i64 {\n  alpha + beta + gamma + delta\n}\n";
+
+        let tall = FmtConfig {
+            max_line_width: 45,
+            fn_param_layout: FnParamLayout::Tall,
+            trailing_comma: TrailingComma::Multiline,
+            ..FmtConfig::default()
+        };
+        assert_eq!(
+            assert_fmt_invariants_with(src, false, &tall),
+            "fn compute(\n  alpha: i64,\n  beta: i64,\n  gamma: i64,\n  delta: i64,\n) -> i64 {\n  alpha + beta + gamma + delta\n}\n"
+        );
+
+        let compact = FmtConfig {
+            max_line_width: 30,
+            fn_param_layout: FnParamLayout::Compact,
+            trailing_comma: TrailingComma::Never,
+            ..FmtConfig::default()
+        };
+        assert_eq!(
+            assert_fmt_invariants_with(src, false, &compact),
+            "fn compute(\n  alpha: i64, beta: i64,\n  gamma: i64, delta: i64\n) -> i64 {\n  alpha + beta + gamma + delta\n}\n"
+        );
+
+        let always = FmtConfig {
+            trailing_comma: TrailingComma::Always,
+            ..FmtConfig::default()
+        };
+        let short_src = "fn add(a: i64, b: i64) -> i64 {\n  a + b\n}\n";
+        assert_eq!(
+            assert_fmt_invariants_with(short_src, false, &always),
+            "fn add(a: i64, b: i64,) -> i64 {\n  a + b\n}\n"
+        );
+    }
+
+    #[test]
+    fn parses_fmt_toml_partial_and_rejects_invalid_keys_and_values() {
+        // Missing [fmt] -> defaults
+        let cfg_none = parse_gob_toml("[package]\nname = \"app\"\n").unwrap().fmt;
+        assert_eq!(cfg_none, FmtConfig::default());
+
+        // Partial [fmt] overrides only specified keys
+        let cfg_part = parse_gob_toml(
+            "[fmt]\ncolon_space_after = false\nchain_max_calls_per_line = 2\nlambda_closing = \"split\"\n",
+        )
+        .unwrap()
+        .fmt;
+        assert!(!cfg_part.colon_space_after);
+        assert_eq!(cfg_part.chain_max_calls_per_line, 2);
+        assert_eq!(cfg_part.lambda_closing, LambdaClosing::Split);
+        assert_eq!(cfg_part.max_line_width, 120);
+        assert_eq!(cfg_part.lambda_delim_indent, LambdaDelimIndent::Grouped);
+
+        // Unknown key rejected
+        let err_key = parse_gob_toml("[fmt]\nbogus_key = true\n").unwrap_err().to_string();
+        assert!(err_key.contains("unknown key `bogus_key`"), "{err_key}");
+
+        // Invalid enum value rejected
+        let err_enum = parse_gob_toml("[fmt]\ntrailing_comma = \"sometimes\"\n")
+            .unwrap_err()
+            .to_string();
+        assert!(err_enum.contains("invalid `trailing_comma`"), "{err_enum}");
+
+        // Invalid integer type rejected
+        let err_int = parse_gob_toml("[fmt]\nmax_line_width = -5\n")
+            .unwrap_err()
+            .to_string();
+        assert!(err_int.contains("non-negative integer"), "{err_int}");
+
+        // Invalid bool type rejected
+        let err_bool = parse_gob_toml("[fmt]\ncolon_space_after = \"yes\"\n")
+            .unwrap_err()
+            .to_string();
+        assert!(err_bool.contains("boolean"), "{err_bool}");
+    }
+
+    #[test]
     fn library_gob_files_format_idempotently_in_memory() {
         let lib_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../library");
         let mut files = Vec::new();
@@ -1054,7 +1924,7 @@ fn fold_demo(xs: Vec[i64]) -> i64 {
             let name = f.display().to_string();
             let src = fs::read_to_string(&f).expect("read library file");
             let once = assert_fmt_invariants(&src, true);
-            assert!(!once.is_empty() || src.trim().is_empty(), "empty output for `{name}`");
+            assert_eq!(once, src, "library file `{name}` is not clean under FmtConfig::default()");
         }
     }
 }

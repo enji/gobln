@@ -298,3 +298,74 @@ fn greet(name: String) -> String {
     assert_eq!(chk.status.code(), Some(0));
     assert!(chk.stderr.is_empty());
 }
+
+#[test]
+fn fmt_loads_gob_toml_fmt_section_and_rejects_invalid_config() {
+    let tmp = TempDir::new("gob_toml_fmt");
+    tmp.write(
+        "gob.toml",
+        "[package]\nname = \"cfgdemo\"\n\n[fmt]\ncolon_space_after = false\nchain_max_calls_per_line = 2\n",
+    );
+    let src = tmp.write(
+        "src/app.gob",
+        "fn run(xs: Vec[i64]) -> Vec[i64] {\n  xs.map(|x| x + 1).filter(|x| x > 0).collect()\n}\n",
+    );
+
+    let fmt_out = Command::new(gob_binary())
+        .args(["fmt", src.to_str().unwrap()])
+        .current_dir(&tmp.dir)
+        .output()
+        .expect("run gob fmt with gob.toml");
+    assert_eq!(
+        fmt_out.status.code(),
+        Some(0),
+        "stderr={}",
+        String::from_utf8_lossy(&fmt_out.stderr)
+    );
+    let got = fs::read_to_string(&src).unwrap();
+    assert_eq!(
+        got,
+        "fn run(xs:Vec[i64]) -> Vec[i64] {\n  xs\n    .map(|x| x + 1)\n    .filter(|x| x > 0)\n    .collect()\n}\n"
+    );
+
+    // Invalid `[fmt]` key -> exit 2 with error on stderr.
+    let bad_key = TempDir::new("gob_toml_bad_key");
+    bad_key.write("gob.toml", "[fmt]\nunknown_option = true\n");
+    let bad_file = bad_key.write("src/main.gob", "fn main() {}\n");
+    let bad_out = Command::new(gob_binary())
+        .args(["fmt", "--check", bad_file.to_str().unwrap()])
+        .current_dir(&bad_key.dir)
+        .output()
+        .expect("run gob fmt invalid key");
+    assert_eq!(bad_out.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&bad_out.stderr).contains("unknown key `unknown_option`"),
+        "stderr={}",
+        String::from_utf8_lossy(&bad_out.stderr)
+    );
+
+    // Invalid `[fmt]` enum value -> exit 2 with error on stderr (also via --stdin).
+    let bad_enum = TempDir::new("gob_toml_bad_enum");
+    bad_enum.write("gob.toml", "[fmt]\nlambda_closing = \"weird\"\n");
+    let mut child = Command::new(gob_binary())
+        .args(["fmt", "--stdin"])
+        .current_dir(&bad_enum.dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn gob fmt --stdin invalid enum");
+    child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(b"fn main() {}\n")
+        .unwrap();
+    let bad_stdin_out = child.wait_with_output().expect("wait gob fmt --stdin");
+    assert_eq!(bad_stdin_out.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&bad_stdin_out.stderr).contains("invalid `lambda_closing`"),
+        "stderr={}",
+        String::from_utf8_lossy(&bad_stdin_out.stderr)
+    );
+}
