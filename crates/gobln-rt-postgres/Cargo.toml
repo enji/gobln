@@ -1,5 +1,5 @@
 [package]
-name = "gobln-rg-postgres"
+name = "gobln-rt-postgres"
 version.workspace = true
 authors.workspace = true
 edition.workspace = true

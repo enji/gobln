@@ -5,7 +5,7 @@ members = [
   "crates/gobln-doc",
   "crates/gobln-ir",
   "crates/gobln-llvm",
-  "crates/gobln-rg-postgres",
+  "crates/gobln-rt-postgres",
   "crates/gobln-rt-bigint",
   "crates/gobln-rt-regex",
   "crates/gobln-rt-web",

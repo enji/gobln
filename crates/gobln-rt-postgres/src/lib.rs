@@ -65,7 +65,7 @@ impl PgClient {
             .map_err(PgError::Connect)?;
         let connection_task = tokio::spawn(async move {
             if let Err(err) = connection.await {
-                eprintln!("gobln-rg-postgres connection error: {err}");
+                eprintln!("gobln-rt-postgres connection error: {err}");
             }
         });
         Ok(Self {
