@@ -195,8 +195,7 @@ fn _escape_html(s: String) -> String {
 
 fn _render_attr(acc: String, a: Attr) -> String {
   match a {
-    Attr::Pair(name, value) -> acc
-      .push_char(' ')
+    Attr::Pair(name, value) -> acc.push_char(' ')
       .append(name)
       .append("=\"")
       .append(_escape_html(value))
@@ -218,25 +217,34 @@ fn _render_into(acc: String, node: Node) -> String {
     Node::Anchor(slot_id, branch_key, child) -> {
       let esc_slot = _escape_html(slot_id);
       let esc_branch = _escape_html(branch_key);
-      let opened = acc
-        .append("<!--when:")
+      let opened = acc.append("<!--when:")
         .append(esc_slot)
         .push_char(':')
         .append(esc_branch)
         .append("-->");
       let body = _render_into(opened, child);
-      body.append("<!--/when:").append(esc_slot).append("-->")
+      body.append("<!--/when:")
+        .append(esc_slot)
+        .append("-->")
     },
     Node::KeyedList(slot_id, items) -> {
       let esc_slot = _escape_html(slot_id);
-      let opened = acc.append("<!--each:").append(esc_slot).append("-->");
+      let opened = acc.append("<!--each:")
+        .append(esc_slot)
+        .append("-->");
       let body = items.fold(opened, |buf, item| {
         let esc_key = _escape_html(item.key);
-        let item_open = buf.append("<!--key:").append(esc_key).append("-->");
+        let item_open = buf.append("<!--key:")
+          .append(esc_key)
+          .append("-->");
         let item_body = _render_into(item_open, item.node);
-        item_body.append("<!--/key:").append(esc_key).append("-->")
+        item_body.append("<!--/key:")
+          .append(esc_key)
+          .append("-->")
       });
-      body.append("<!--/each:").append(esc_slot).append("-->")
+      body.append("<!--/each:")
+        .append(esc_slot)
+        .append("-->")
     },
     Node::Element(tag, attrs, children) -> {
       let opened = attrs
@@ -246,7 +254,9 @@ fn _render_into(acc: String, node: Node) -> String {
         opened
       } else {
         let body = children.fold(opened, |buf, child| _render_into(buf, child));
-        body.append("</").append(tag).push_char('>')
+        body.append("</")
+          .append(tag)
+          .push_char('>')
       }
     },
   }

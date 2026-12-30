@@ -121,8 +121,7 @@ test "map: sorted_keys and sorted_entries" {
   assert_eq(sorted_keys(empty), []);
   assert_eq(sorted_entries(empty), []);
 
-  let m = map::new[String, i64]()
-    .insert("pear", 3)
+  let m = map::new[String, i64]().insert("pear", 3)
     .insert("apple", 1)
     .insert("orange", 2);
   assert_eq(sorted_keys(m), ["apple", "orange", "pear"]);

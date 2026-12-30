@@ -99,7 +99,11 @@ test "heap: to_sorted_vec" {
   let empty = heap::new[i64]();
   assert_eq(empty.to_sorted_vec(), []);
 
-  let h = heap::new[i64]().push(5).push(-1).push(3).push(5).push(0);
+  let h = heap::new[i64]().push(5)
+    .push(-1)
+    .push(3)
+    .push(5)
+    .push(0);
   assert_eq(h.to_sorted_vec(), [-1, 0, 3, 5, 5]);
   assert_eq(h.peek(), Some(-1));
 }

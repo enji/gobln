@@ -1,22 +1,19 @@
 //! Minimal pure-Gobln MessagePack codec for RPC envelopes and TEA payloads.
 
 fn _push_be_u16(out: Vec[u8], v: u64) -> Vec[u8] {
-  out
-    .push(((v >> 8u64) & 0xffu64) as u8)
+  out.push(((v >> 8u64) & 0xffu64) as u8)
     .push((v & 0xffu64) as u8)
 }
 
 fn _push_be_u32(out: Vec[u8], v: u64) -> Vec[u8] {
-  out
-    .push(((v >> 24u64) & 0xffu64) as u8)
+  out.push(((v >> 24u64) & 0xffu64) as u8)
     .push(((v >> 16u64) & 0xffu64) as u8)
     .push(((v >> 8u64) & 0xffu64) as u8)
     .push((v & 0xffu64) as u8)
 }
 
 fn _push_be_u64(out: Vec[u8], v: u64) -> Vec[u8] {
-  out
-    .push(((v >> 56u64) & 0xffu64) as u8)
+  out.push(((v >> 56u64) & 0xffu64) as u8)
     .push(((v >> 48u64) & 0xffu64) as u8)
     .push(((v >> 40u64) & 0xffu64) as u8)
     .push(((v >> 32u64) & 0xffu64) as u8)

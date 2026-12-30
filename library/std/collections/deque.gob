@@ -174,7 +174,10 @@ test "deque: sort, sort_by, sort_by_key, is_sorted" {
   assert(empty.is_sorted());
   assert_eq(empty.sort().len(), 0usize);
 
-  let dq = deque::new[i64]().push_back(3).push_front(-1).push_back(2).push_back(-1);
+  let dq = deque::new[i64]().push_back(3)
+    .push_front(-1)
+    .push_back(2)
+    .push_back(-1);
   assert(!dq.is_sorted());
   let sdq = dq.sort();
   assert(sdq.is_sorted());

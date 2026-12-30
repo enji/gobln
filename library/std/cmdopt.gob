@@ -781,12 +781,11 @@ fn _sync_global_values(frames: Vec[ParseFrame]) -> Vec[ParseFrame] {
   }
 }
 
-fn _resolve_frame_opts
-  (
-    opts: Vec[OptSpec],
-    parsed: Map[String, Vec[String]],
-    env_vars: Map[String, String],
-  )
+fn _resolve_frame_opts(
+  opts: Vec[OptSpec],
+  parsed: Map[String, Vec[String]],
+  env_vars: Map[String, String],
+)
   -> Result[Map[String, Vec[String]], CliError]
 {
   let init = OptResolveState(opt_values: parsed, error: None);
@@ -817,12 +816,7 @@ fn _resolve_frame_opts
   }
 }
 
-fn _resolve_frame_positionals
-  (
-    specs: Vec[PosSpec],
-    raw: Vec[String],
-  )
-  -> Result[Map[String, Vec[String]], CliError]
+fn _resolve_frame_positionals(specs: Vec[PosSpec], raw: Vec[String]) -> Result[Map[String, Vec[String]], CliError]
 {
   let spec_len = len(specs);
   let raw_len = len(raw);
@@ -1151,15 +1145,13 @@ fn _render_help_for(root: Command, path: Vec[String]) -> String {
     [header_title]
   };
 
-  let with_usage = header
-    .push("")
+  let with_usage = header.push("")
     .push(_render_usage_for(root, path));
 
   let gap = 4usize;
 
   let with_cmds = if !is_empty(target.subcommands) {
-    let sec = with_usage
-      .push("")
+    let sec = with_usage.push("")
       .push("Commands:");
     let cmd_rows = target.subcommands.map(|sub| (sub.name, sub.about));
     _append_aligned_rows(sec, cmd_rows, gap)
@@ -1168,8 +1160,7 @@ fn _render_help_for(root: Command, path: Vec[String]) -> String {
   };
 
   let with_args = if !is_empty(target.positionals) {
-    let sec = with_cmds
-      .push("")
+    let sec = with_cmds.push("")
       .push("Arguments:");
     let arg_rows = target.positionals.map(|p| {
       let dots = if p.multiple { "..." } else { "" };
@@ -1181,8 +1172,7 @@ fn _render_help_for(root: Command, path: Vec[String]) -> String {
     with_cmds
   };
 
-  let opts_sec = with_args
-    .push("")
+  let opts_sec = with_args.push("")
     .push("Options:");
 
   let flag_rows = target.flags.map(|f| {
@@ -1298,21 +1288,18 @@ fn unwrap_or_exit[T](cmd: Command, res: Result[T, CliError]) -> T with(Sys, Cons
 // Unit Tests
 
 fn _test_cli() -> Command {
-  let verbose_flag = flag("verbose")
-    .short('v')
+  let verbose_flag = flag("verbose").short('v')
     .help("Enable verbose output")
     .global();
 
-  let config_opt = opt("config")
-    .short('c')
+  let config_opt = opt("config").short('c')
     .value_name("FILE")
     .help("Configuration file")
     .env("APP_CONFIG")
     .default_val("gob.toml")
     .global();
 
-  let build_cmd = command("build")
-    .version("0.1.0")
+  let build_cmd = command("build").version("0.1.0")
     .about("Compile the project")
     .add_flag(flag("release").short('r').help("Build in release mode"))
     .add_opt(opt("target").short('t').value_name("TARGET").default_val("wasi"))
@@ -1320,8 +1307,7 @@ fn _test_cli() -> Command {
     .add_pos(pos("entry").help("Entry .gob file").required())
     .add_pos(pos("extra").help("Extra files").multiple());
 
-  command("gob")
-    .version("0.1.0")
+  command("gob").version("0.1.0")
     .about("Gobln toolchain CLI")
     .subcommand_required()
     .add_flag(verbose_flag)

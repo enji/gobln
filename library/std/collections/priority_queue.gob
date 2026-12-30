@@ -118,7 +118,11 @@ test "priority_queue: to_sorted_vec" {
   let empty = new[i64]();
   assert_eq(empty.to_sorted_vec(), []);
 
-  let pq = new[i64]().push(5).push(-1).push(3).push(5).push(0);
+  let pq = new[i64]().push(5)
+    .push(-1)
+    .push(3)
+    .push(5)
+    .push(0);
   assert_eq(pq.to_sorted_vec(), [-1, 0, 3, 5, 5]);
   assert_eq(pq.peek(), Some(5));
 }
