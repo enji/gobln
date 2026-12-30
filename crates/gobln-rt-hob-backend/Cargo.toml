@@ -10,3 +10,11 @@ description = "Single runtime backend crate for the hob TEA UI library (Wayland 
 [lib]
 name = "gobln_rt_hob_backend"
 crate-type = ["cdylib", "staticlib", "rlib"]
+
+[features]
+default = ["wayland"]
+wayland = []
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Add optional Wayland/Linux deps here when wiring the live backend
+# (e.g., wayland-client, smithay-client-toolkit, xkbcommon, calloop)

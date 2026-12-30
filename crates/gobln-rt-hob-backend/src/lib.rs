@@ -9,6 +9,7 @@ pub mod layout;
 pub mod mock;
 pub mod proto;
 pub mod render;
+#[cfg(all(target_os = "linux", feature = "wayland"))]
 pub mod wayland;
 
 pub use layout::{ClipStack, HitBoxRegistry};
@@ -18,6 +19,7 @@ pub use proto::{
     Layer, LayerShellConfig, MouseButton, Rect, SurfaceConfig, SurfaceRole, TextMetrics,
 };
 pub use render::{FixedMetricsMeasurer, OffscreenBuffer, Renderer, SoftwareRenderer, TextMeasurer};
+#[cfg(all(target_os = "linux", feature = "wayland"))]
 pub use wayland::{LayerSurfaceAdapter, SeatState, ShmPoolDesc, WaylandBackend, XdgSurfaceAdapter};
 
 /// Common interface implemented by all `hob` runtime backends.
@@ -32,7 +34,12 @@ pub trait HobBackend: Send {
 pub fn create_backend(config: SurfaceConfig) -> Result<Box<dyn HobBackend>, BackendError> {
     match config.backend {
         BackendKind::Mock => Ok(Box::new(MockBackend::new(config))),
-        BackendKind::Wayland => Ok(Box::new(WaylandBackend::new(config)?)),
+        #[cfg(all(target_os = "linux", feature = "wayland"))]
+        BackendKind::Wayland => Ok(Box::new(wayland::WaylandBackend::new(config)?)),
+        #[cfg(not(all(target_os = "linux", feature = "wayland")))]
+        BackendKind::Wayland => Err(BackendError::Unsupported(
+            "hob wayland backend requires Linux with the 'wayland' feature enabled".into(),
+        )),
     }
 }
 
@@ -224,6 +231,7 @@ mod tests {
         }
     }
 
+    #[cfg(all(target_os = "linux", feature = "wayland"))]
     #[test]
     fn wayland_adapters_track_xdg_and_layer_shell_state() {
         let mut xdg = WaylandBackend::new(SurfaceConfig::xdg(400, 300, "demo")).unwrap();
@@ -247,5 +255,12 @@ mod tests {
         };
         let layer = WaylandBackend::new(SurfaceConfig::layer(1280, 32, layer_cfg)).unwrap();
         assert!(matches!(layer.surface_adapter(), wayland::WaylandSurfaceAdapter::Layer(_)));
+    }
+
+    #[cfg(not(all(target_os = "linux", feature = "wayland")))]
+    #[test]
+    fn wayland_backend_returns_unsupported_without_feature() {
+        let res = create_backend(SurfaceConfig::xdg(400, 300, "demo"));
+        assert!(matches!(res, Err(BackendError::Unsupported(_))));
     }
 }
