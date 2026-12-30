@@ -142,7 +142,14 @@ trailing_comma = "multiline"    # "multiline" | "always" | "never"
 
 `gob repl` maintains a 3-layer virtual source buffer (`preamble` / `items` / `bindings`) compiled and executed in-process via the WASI/Wasmtime pipeline, with atomic rollback on syntax, type, effect, or runtime errors (failed inputs never mutate session state or `:history`).
 
-- **Meta-commands:** `:help` / `:h`, `:history`, `:type <expr>`, `:reset`, `:quit` / `:q` (or `Ctrl-D` / EOF to exit `0`).
+- **Line editing & history:** Interactive TTY sessions use `rustyline` (MIT, in-memory only) for arrow-key cursor movement and `↑`/`↓` command history; non-TTY / piped stdin falls back to `BufRead`. `Ctrl-C` clears any pending multiline buffer and returns to `gob> ` without exiting; `Ctrl-D` / EOF exits `0`. Completed multiline blocks are stored as single history entries once delimiter balance returns to `0`.
+- **Meta-commands:**
+  - `:help` / `:h` — show command summary.
+  - `:history` — print accepted entries with line numbers.
+  - `:type <expr>` — infer and display the type of `<expr>` via `gobln-typeck`.
+  - `:query <args...>` (alias `:?`) — run `gob query` in-process (same flags: `--full`, `--json`, `--search`, `--limit`, `--list`, `--stdlib-dir`, `--stdlib-only`, `-h`/`--help`, `--`, positional symbols). Read-only: does not modify session layers or `:history` (still recorded in `rustyline` history). Invalid flags, unterminated quotes, or bad values print an error and return to `gob> `.
+  - `:reset [all|imports|items|bindings]` (default: `all`) — `:reset` / `:reset all` clears `preamble`, `items`, `bindings`, and `:history`; `:reset bindings` clears `bindings` only (no warning); `:reset items` clears `items` only (warns on stderr if `bindings` is non-empty); `:reset imports` clears `preamble` only (warns on stderr if `items` or `bindings` is non-empty). Partial resets leave `:history` untouched as a session log; neither full nor partial resets clear `rustyline` history. Unknown targets or extra arguments print `usage: :reset [all|imports|items|bindings]` without mutating state.
+  - `:quit` / `:q` — exit with code `0` (also `Ctrl-D` / EOF).
 - **Multiline input:** continues with `... ` while `()`, `[]`, `{}` delimiters or multiline strings (`"""`) remain open. Wrap temporary multi-line expressions or dot-call chains in `{ ... }` to avoid premature evaluation.
 - **Expression output:** `Unit` (`()`) evaluates silently; types implementing `Show` print once via `println(to_string(__repl_val))`; unshowable types (e.g., closures or nominal records without `Show`) evaluate once and print `<val: T>` (e.g., `<val: Foo>`, `<val: fn(i64) -> i64>`).
 - **Persistence notes:** expressions and trailing-`;` statements are not persisted into `bindings`; previously accepted `let` bindings are re-evaluated on subsequent turns, and redefining existing `fn`/`type`/`enum` names requires `:reset` first.

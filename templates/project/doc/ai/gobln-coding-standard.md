@@ -26,14 +26,32 @@ Gobln follows **Canonical Form**—one canonical representation per concept. Fol
 
 ---
 
-## 2. Formatting Rules (Canonical Style)
+## 2. Formatting & Interactive Tooling
 
-### 2.1 General Layout
+### 2.1 Formatting (`gob fmt`) — Single Source of Truth
 
-- **Indentation:** 2 spaces (no tabs).
-- **Maximum line width:** 120 characters.
-- **Trailing commas:** Required on all multi-line delimited lists (`[...]`, `(...)`, `{...}`). Never use leading-comma style.
-- **Blank lines:** At most 1 consecutive blank line inside function bodies to separate logical groups of `let` bindings.
+Do **not** hand-maintain spacing, indentation, line-wrapping, brace-placement, or trailing-comma rules — run **`gob fmt`** and gate CI with **`gob fmt --check`**:
+
+- `gob fmt [PATHS...]` — format `.gob` files in place (no paths: formats `src/` and `tests/` inside a `gob.toml` project, or `.` skipping `target/`, `.git/`, `.gob-cache/`, `library/`, `stdlib/`).
+- `gob fmt --check [PATHS...]` — check without modifying files (exit `1` when diffs exist).
+- `gob fmt --stdin` — read source from stdin and write formatted output to stdout (cannot be combined with `PATHS`).
+- **Guarantees & exit codes:** lossless and idempotent (`fmt(fmt(src)) == fmt(src)`); preserves comments, `///` / `//!` doc-comment adjacency, and multiline string interiors (`"""..."""` / `r"""..."""`); exits `0` (clean/formatted), `1` (diff on `--check`), or `2` (usage/I/O/parse/config error).
+- **Default layout summary:** progressive `fn` signature wrapping (single line → break `with(...)` / `-> Ret` before params → wrap params; `{` on a new line when 2+ lines); dot-call chains ending in multi-line closures collapse their header onto one line when within width, or keep `receiver.first_call()` on line 1 before wrapping subsequent calls.
+
+Configure optional overrides in `gob.toml` under `[fmt]` (partial tables allowed; unknown keys or invalid types/enum values exit `2`):
+
+```toml
+[fmt]
+max_line_width = 120            # usize (default: 120)
+colon_space_after = true        # bool (default: true; `::` is always tight)
+chain_max_calls_per_line = 2    # usize (0 preserves existing breaks unless > max_line_width)
+chain_first_line_max_width = 60 # usize (0 always breaks before the first `.`)
+lambda_body_indent = "block"    # "block" | "param_align"
+lambda_closing = "same_line"    # "same_line" | "split"
+lambda_delim_indent = "grouped" # "grouped" | "per_delim"
+fn_param_layout = "tall"        # "tall" | "compact"
+trailing_comma = "multiline"    # "multiline" | "always" | "never"
+```
 
 ### 2.2 Type Definitions & Construction (Named Tuples)
 
@@ -42,104 +60,22 @@ Gobln follows **Canonical Form**—one canonical representation per concept. Fol
   type Sieve = (bits: Vec[u64], sieve_size: usize, upperbound: usize);
   ```
 - Construct nominal `type` records with positional `Sieve(bits, sz, ub)`, declaration-order named `Sieve(bits: bits, sieve_size: sz, upperbound: ub)`, or expected-type tuple literals `let s: Sieve = (bits, sz, ub);`. Never reorder named fields, mix positional+named arguments, or use brace syntax `Sieve { ... }`.
-- If a named tuple `type` definition exceeds 120 characters, expand its fields to one per line (2-space indent) with a trailing comma, and place `);` on the closing line:
-  ```gob
-  type BuildConfig = (
-    root_dir: String,
-    target: String,
-    checked_arithmetic: bool,
-    cache_dir: Option[String],
-  );
-  ```
 
-### 2.3 Dot-Call Chains (`.`) — Receiver-First Chaining
+### 2.3 Interactive REPL (`gob repl`)
 
-- Keep short, single-step dot calls inline:
-  ```gob
-  let next = xs.push(x);
-  let total = win.product();
-  ```
-- For multi-line dot-call chains at statement level (including `let` bindings and block return expressions), indent each continuation `.` by 2 spaces and wrap range/binary/unary receivers in parentheses (`(0..10)`, `(a + b)`):
-  ```gob
-  let digits = input
-    .bytes()
-    .filter(|b| b'0' <= b && b <= b'9')
-    .map(|b| widen[u64](b - b'0'))
-    .collect();
-  ```
-- Inside a multi-line lambda passed to a chain step, indent only the lambda body by 2 spaces and return the following `.` to the chain's continuation column:
-  ```gob
-  let result = (0..limit)
-    .fold(init_bits, |b, i| {
-      if _has_bit(b, i) {
-        b
-      } else {
-        _mark_prime(b, i)
-      }
-    })
-    .len();
-  ```
-- Inside a braceless `match` arm, indent `.` by 2 spaces relative to the arm pattern:
-  ```gob
-  match maybe_input {
-    Some(text) -> text
-      .bytes()
-      .collect(),
-    None -> [],
-  }
-  ```
-
-### 2.4 Function Signatures — Clause-First Progressive Wrapping
-
-A function signature has up to four clauses after `fn <name>`: type parameters `[...]`, parameters `(...)`, return type `-> ReturnType`, and effect clause `with(...)`.
-
-- **Stage 0 (Single line):** Keep the entire signature and opening `{` on one line if it fits within 120 characters:
-  ```gob
-  fn read_text(path: String) -> Result[String, IoError] with(Fs) {
-    Fs::read_to_string(path)
-  }
-  ```
-- **Multi-line brace rule:** Whenever a function signature spans multiple lines, place the opening `{` on its own line at the declaration's column (0 extra indent). For bodyless declarations (`effect` operations or `library/std/` `builtin fn` stubs), terminate the final clause line with `;`.
-- **Stage 1 (`with` clause first):** If moving only `with(...)` onto a 2-space indented line allows the rest of the signature to fit within 120 characters, break only before `with(...)`:
-  ```gob
-  fn load_config(path: String, fallback_path: String) -> Result[Config, ParseError]
-    with(Fs, Console, Failed[IoError])
-  {
-    ...
-  }
-  ```
-  ```gob
-  // Bodyless declaration
-  fn read_to_string(path: String) -> Result[String, IoError]
-    with(Fs);
-  ```
-- **Stage 2 (Clause-per-line):** If the signature still exceeds 120 characters, keep `fn <name>` on the first line and place each present clause on its own 2-space indented line:
-  ```gob
-  fn transform
-    [T: Eq + Show, U: Ord, E: Show]
-    (xs: Vec[T], f: fn(T) -> Result[U, E])
-    -> Result[Vec[U], E]
-    with(Failed[E])
-  {
-    ...
-  }
-  ```
-- **Stage 3 (Expand overflowing clauses only):** If any individual clause in Stage 2 still exceeds 120 characters, expand **only** that clause's items to one per line (+2 spaces, total 4 spaces) with a trailing comma, placing its closing delimiter at the 2-space clause column:
-  ```gob
-  fn transform
-    [T: Eq + Show, U: Ord, E: Show]
-    (
-      xs: Vec[T],
-      f: fn(T) -> Result[U, E],
-      options: TransformOptions,
-      fallback: Vec[U],
-    )
-    -> Result[Vec[U], E]
-    with(Failed[E])
-  {
-    ...
-  }
-  ```
+- Backed by a 3-layer virtual source buffer (`preamble` / `items` / `bindings`) compiled and executed in-process via the WASI/Wasmtime pipeline.
+- **Line editing & history:** Interactive TTY sessions use `rustyline` (MIT, in-memory only) for arrow-key editing and `↑`/`↓` history; non-TTY / piped stdin falls back to `BufRead`. `Ctrl-C` clears any pending multiline buffer and returns to `gob> ` without exiting; `Ctrl-D` exits `0`. Completed multiline blocks are stored as single history entries once delimiter balance returns to `0`.
+- **Atomic rollback:** syntax, type, effect, and runtime errors never mutate session state or `:history`.
+- **Meta-commands:**
+  - `:help` / `:h` — show command summary.
+  - `:history` — print accepted entries with line numbers.
+  - `:type <expr>` — infer and display the type of `<expr>` via `gobln-typeck`.
+  - `:query <args...>` (alias `:?`) — run `gob query` in-process (same flags: `--full`, `--json`, `--search`, `--limit`, `--list`, `--stdlib-dir`, `--stdlib-only`, `-h`/`--help`, `--`, positional symbols). Read-only: does not modify `preamble`, `items`, `bindings`, or `:history` (still recorded in `rustyline` history). Invalid flags, unterminated quotes, or bad values print an error and return to `gob> `.
+  - `:reset [all|imports|items|bindings]` (default: `all`) — `:reset` / `:reset all` clears all 3 layers and `:history`; `:reset bindings` clears `bindings` only (no warning); `:reset items` clears `items` only (warns `warning: cleared items; existing bindings may fail to compile` if `bindings` is non-empty); `:reset imports` clears `preamble` only (warns `warning: cleared imports; existing items/bindings may fail to compile` if `items` or `bindings` is non-empty). Partial resets leave `:history` untouched; neither full nor partial resets clear `rustyline` history. Invalid usage prints `usage: :reset [all|imports|items|bindings]` without mutating state.
+  - `:quit` / `:q` — exit with code `0` (also EOF / `Ctrl-D`).
+- **Multiline input:** continues with `... ` while `()`, `[]`, `{}` delimiters or multiline strings (`"""`) remain open. Wrap temporary multi-line expressions or dot-call chains in `{ ... }` to avoid premature evaluation.
+- **Type-aware expression output:** `Unit` (`()`) evaluates silently; `Show` types print once via `println(to_string(__repl_val))`; unshowable types (e.g., closures or records without `Show`) evaluate once and print `<val: T>` (e.g., `<val: Foo>`, `<val: fn(i64) -> i64>`).
+- **Persistence:** expressions and trailing-`;` statements are not persisted into `bindings`. Previously accepted `let` bindings are re-evaluated on subsequent turns, and redefining existing `fn`/`type`/`enum` names requires `:reset` first.
 
 ---
 

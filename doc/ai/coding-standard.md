@@ -64,8 +64,15 @@ trailing_comma = "multiline"    # "multiline" | "always" | "never"
 ### 2.3 Interactive REPL (`gob repl`)
 
 - Backed by a 3-layer virtual source buffer (`preamble` / `items` / `bindings`) compiled and executed in-process via the WASI/Wasmtime pipeline.
+- **Line editing & history:** Interactive TTY sessions use `rustyline` (MIT, in-memory only) for arrow-key editing and `↑`/`↓` history; non-TTY / piped stdin falls back to `BufRead`. `Ctrl-C` clears any pending multiline buffer and returns to `gob> ` without exiting; `Ctrl-D` exits `0`. Completed multiline blocks are stored as single history entries once delimiter balance returns to `0`.
 - **Atomic rollback:** syntax, type, effect, and runtime errors never mutate session state or `:history`.
-- **Meta-commands:** `:help` / `:h`, `:history`, `:type <expr>`, `:reset`, `:quit` / `:q` (or EOF / `Ctrl-D` to exit `0`).
+- **Meta-commands:**
+  - `:help` / `:h` — show command summary.
+  - `:history` — print accepted entries with line numbers.
+  - `:type <expr>` — infer and display the type of `<expr>` via `gobln-typeck`.
+  - `:query <args...>` (alias `:?`) — run `gob query` in-process (same flags: `--full`, `--json`, `--search`, `--limit`, `--list`, `--stdlib-dir`, `--stdlib-only`, `-h`/`--help`, `--`, positional symbols). Read-only: does not modify `preamble`, `items`, `bindings`, or `:history` (still recorded in `rustyline` history). Invalid flags, unterminated quotes, or bad values print an error and return to `gob> `.
+  - `:reset [all|imports|items|bindings]` (default: `all`) — `:reset` / `:reset all` clears all 3 layers and `:history`; `:reset bindings` clears `bindings` only (no warning); `:reset items` clears `items` only (warns `warning: cleared items; existing bindings may fail to compile` if `bindings` is non-empty); `:reset imports` clears `preamble` only (warns `warning: cleared imports; existing items/bindings may fail to compile` if `items` or `bindings` is non-empty). Partial resets leave `:history` untouched; neither full nor partial resets clear `rustyline` history. Invalid usage prints `usage: :reset [all|imports|items|bindings]` without mutating state.
+  - `:quit` / `:q` — exit with code `0` (also EOF / `Ctrl-D`).
 - **Multiline input:** continues with `... ` while `()`, `[]`, `{}` delimiters or multiline strings (`"""`) remain open. Wrap temporary multi-line expressions or dot-call chains in `{ ... }` to avoid premature evaluation.
 - **Type-aware expression output:** `Unit` (`()`) evaluates silently; `Show` types print once via `println(to_string(__repl_val))`; unshowable types (e.g., closures or records without `Show`) evaluate once and print `<val: T>` (e.g., `<val: Foo>`, `<val: fn(i64) -> i64>`).
 - **Persistence:** expressions and trailing-`;` statements are not persisted into `bindings`. Previously accepted `let` bindings are re-evaluated on subsequent turns, and redefining existing `fn`/`type`/`enum` names requires `:reset` first.
