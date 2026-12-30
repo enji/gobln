@@ -8,6 +8,7 @@ members = [
   "crates/gobln-rt-postgres",
   "crates/gobln-rt-bigint",
   "crates/gobln-rt-regex",
+  "crates/gobln-rt-sqlite",
   "crates/gobln-rt-web",
   "crates/gobln-runtime",
   "crates/gobln-syntax",

@@ -1,0 +1,15 @@
+[package]
+name = "gobln-rt-sqlite"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Minimal parameterized-query-only SQLite client wrapper for Gobln (rusqlite + spawn_blocking)"
+
+[dependencies]
+rusqlite = { version = "0.39", default-features = false }
+tokio = { version = "1.55.0", default-features = false, features = ["rt"] }
+
+[dev-dependencies]
+tokio = { version = "1.55.0", default-features = false, features = ["macros", "rt"] }
