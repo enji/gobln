@@ -805,38 +805,292 @@ fn build_module_query(m: &DocModule, origin: &'static str, _full: bool) -> Query
     }
 }
 
+fn builtin_enum_summary(ty_name: &str) -> Option<&'static str> {
+    match ty_name {
+        "Option" => {
+            Some("Optional value (Some(v) or None); convert with ok_or(err) and propagate via ?.")
+        }
+        "Result" => {
+            Some("Fallible value (Ok(v) or Err(e)); propagate errors with postfix ? or or_fail().")
+        }
+        _ => None,
+    }
+}
+
+fn find_stdlib_item<'a>(stdlib: &'a Stdlib, mod_path: &str, name: &str) -> Option<&'a DocItem> {
+    stdlib
+        .modules
+        .iter()
+        .find(|m| m.path == mod_path)
+        .and_then(|m| m.items.iter().find(|it| it.name == name))
+}
+
+fn item_summary(it: Option<&DocItem>, fallback: &str) -> String {
+    it.and_then(|x| x.doc.as_deref())
+        .and_then(doc_summary)
+        .map(one_line)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| fallback.to_string())
+}
+
+fn first_param_ty_matches(signature: &str, ty_name: &str) -> bool {
+    let Some(open) = signature.find('(') else {
+        return false;
+    };
+    let rest = &signature[open + 1..];
+    let first_param = rest.split(',').next().unwrap_or("");
+    let Some((_, ty)) = first_param.split_once(':') else {
+        return false;
+    };
+    let ty = ty.trim();
+    ty.strip_prefix(ty_name)
+        .is_some_and(|after| after.starts_with('[') || after.is_empty())
+}
+
+fn build_builtin_enum_combinators(stdlib: &Stdlib, ty_name: &str) -> Vec<QueryAdlMethod> {
+    // Explicit specialized signatures for polymorphic / intrinsic Option & Result combinators
+    // (mirrors `library/std/error.gob` and `crates/gobln-typeck/src/checker.rs`).
+    let specs: &[(&str, &str, &str, &str)] = match ty_name {
+        "Option" => &[
+            (
+                "and_then",
+                "std::error::and_then",
+                "and_then[T, U](opt: Option[T], f: fn(T) -> Option[U]) -> Option[U]",
+                "Chains an optional computation on Some(v), short-circuiting on None.",
+            ),
+            (
+                "get_or",
+                "std::error::get_or",
+                "get_or[T](opt: Option[T], default: T) -> T",
+                "Extracts the Some payload or returns default.",
+            ),
+            (
+                "get_or_else",
+                "std::error::get_or_else",
+                "get_or_else[T](opt: Option[T], fallback: fn() -> T) -> T",
+                "Extracts the Some payload or lazily evaluates fallback on None.",
+            ),
+            (
+                "is_none",
+                "std::error::is_none",
+                "is_none[T](opt: Option[T]) -> bool",
+                "Returns true if opt is None.",
+            ),
+            (
+                "is_some",
+                "std::error::is_some",
+                "is_some[T](opt: Option[T]) -> bool",
+                "Returns true if opt is Some(_).",
+            ),
+            (
+                "map",
+                "std::iter::map",
+                "map[T, U](opt: Option[T], f: fn(T) -> U) -> Option[U]",
+                "Transforms the Some payload with f, leaving None unchanged.",
+            ),
+            (
+                "ok_or",
+                "Option::ok_or",
+                "ok_or[T, E](opt: Option[T], err: E) -> Result[T, E]",
+                "Converts Option[T] to Result[T, E], returning Err(err) on None.",
+            ),
+            (
+                "or_else",
+                "std::error::or_else",
+                "or_else[T](opt: Option[T], fallback: fn() -> Option[T]) -> Option[T]",
+                "Returns opt if Some, or lazily calls fallback on None.",
+            ),
+        ],
+        "Result" => &[
+            (
+                "and_then",
+                "std::error::and_then",
+                "and_then[T, U, E](res: Result[T, E], f: fn(T) -> Result[U, E]) -> Result[U, E]",
+                "Chains a fallible computation on Ok(v), short-circuiting on Err(e).",
+            ),
+            (
+                "err",
+                "std::error::err",
+                "err[T, E](res: Result[T, E]) -> Option[E]",
+                "Converts Result[T, E] to Option[E], discarding any Ok payload.",
+            ),
+            (
+                "get_or",
+                "std::error::get_or",
+                "get_or[T, E](res: Result[T, E], default: T) -> T",
+                "Extracts the Ok payload or returns default.",
+            ),
+            (
+                "get_or_else",
+                "std::error::get_or_else",
+                "get_or_else[T, E](res: Result[T, E], fallback: fn(E) -> T) -> T",
+                "Extracts the Ok payload or lazily evaluates fallback(e) on Err(e).",
+            ),
+            (
+                "is_err",
+                "std::error::is_err",
+                "is_err[T, E](res: Result[T, E]) -> bool",
+                "Returns true if res is Err(_).",
+            ),
+            (
+                "is_ok",
+                "std::error::is_ok",
+                "is_ok[T, E](res: Result[T, E]) -> bool",
+                "Returns true if res is Ok(_).",
+            ),
+            (
+                "map",
+                "std::iter::map",
+                "map[T, U, E](res: Result[T, E], f: fn(T) -> U) -> Result[U, E]",
+                "Transforms the Ok payload with f, leaving Err(e) unchanged.",
+            ),
+            (
+                "map_err",
+                "std::error::map_err",
+                "map_err[T, E, F](res: Result[T, E], f: fn(E) -> F) -> Result[T, F]",
+                "Transforms the Err payload of Result[T, E], leaving Ok(v) unchanged.",
+            ),
+            (
+                "ok",
+                "std::error::ok",
+                "ok[T, E](res: Result[T, E]) -> Option[T]",
+                "Converts Result[T, E] to Option[T], discarding any Err payload.",
+            ),
+            (
+                "or_else",
+                "std::error::or_else",
+                "or_else[T, E, F](res: Result[T, E], fallback: fn(E) -> Result[T, F]) -> Result[T, F]",
+                "Returns res if Ok, or lazily calls fallback(e) on Err(e).",
+            ),
+            (
+                "or_fail",
+                "Result::or_fail",
+                "or_fail[T, E](res: Result[T, E]) -> T with(Failed[E])",
+                "Unwraps Ok(v) or raises Failed[E] on Err(e) (same as postfix ?).",
+            ),
+        ],
+        _ => return Vec::new(),
+    };
+
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for &(name, fqn, sig, fallback_sum) in specs {
+        let doc_item = fqn
+            .rsplit_once("::")
+            .filter(|(m, _)| m.starts_with("std::"))
+            .and_then(|(m, n)| find_stdlib_item(stdlib, m, n));
+        let summary = if name == "map" {
+            fallback_sum.to_string()
+        } else {
+            item_summary(doc_item, fallback_sum)
+        };
+        seen.insert(name.to_string());
+        out.push(QueryAdlMethod {
+            name: name.to_string(),
+            fqn: fqn.to_string(),
+            signature: sig.to_string(),
+            summary,
+        });
+    }
+
+    // Also pick up any additional std::error / prelude functions whose first param is Option/Result.
+    for m in &stdlib.modules {
+        if m.path != "std::error" {
+            continue;
+        }
+        for it in &m.items {
+            if matches!(it.kind, DocItemKind::Fn | DocItemKind::BuiltinFn)
+                && !seen.contains(&it.name)
+                && first_param_ty_matches(&it.signature, ty_name)
+            {
+                seen.insert(it.name.clone());
+                out.push(QueryAdlMethod {
+                    name: it.name.clone(),
+                    fqn: format!("{}::{}", m.path, it.name),
+                    signature: it.signature.clone(),
+                    summary: item_summary(Some(it), ""),
+                });
+            }
+        }
+    }
+    if let Some(prelude) = &stdlib.prelude {
+        for entry in &prelude.entries {
+            if seen.contains(&entry.name) {
+                continue;
+            }
+            if let Some(it) = find_stdlib_item(stdlib, &entry.module, &entry.name)
+                && matches!(it.kind, DocItemKind::Fn | DocItemKind::BuiltinFn)
+                && first_param_ty_matches(&it.signature, ty_name)
+            {
+                seen.insert(entry.name.clone());
+                out.push(QueryAdlMethod {
+                    name: entry.name.clone(),
+                    fqn: format!("{}::{}", entry.module, entry.name),
+                    signature: it.signature.clone(),
+                    summary: item_summary(Some(it), ""),
+                });
+            }
+        }
+    }
+    out.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.fqn.cmp(&b.fqn)));
+    out
+}
+
+fn adl_method_origin_tag(m: &QueryAdlMethod) -> &'static str {
+    if m.fqn == "Option::ok_or" {
+        "Option::ok_or"
+    } else if m.fqn == "Result::or_fail" {
+        "Result::or_fail"
+    } else if m.fqn.starts_with("std::iter::") {
+        "std::iter, prelude"
+    } else if m.fqn.starts_with("std::error::") {
+        "std::error, prelude"
+    } else {
+        ""
+    }
+}
+
 fn build_type_query(stdlib: &Stdlib, ty_name: &str) -> QueryItem {
     let mod_path = type_module_for(ty_name);
     let (prelude, syntax, traits) = type_metadata(ty_name);
     let doc_mod = stdlib.modules.iter().find(|m| m.path == mod_path);
-    let summary = doc_mod
-        .and_then(|m| m.module_doc.as_deref())
-        .and_then(doc_summary)
-        .map(one_line)
+    let summary = builtin_enum_summary(ty_name)
+        .map(str::to_string)
+        .or_else(|| {
+            doc_mod
+                .and_then(|m| m.module_doc.as_deref())
+                .and_then(doc_summary)
+                .map(one_line)
+        })
         .unwrap_or_default();
-    let mut adl_methods = Vec::new();
-    if let Some((_m, _prefix, names)) = builtin_adl_methods(ty_name) {
-        for &mname in names {
-            let found = doc_mod.and_then(|m| m.items.iter().find(|it| it.name == mname));
-            let (sig, msum) = match found {
-                Some(it) => (
-                    it.signature.clone(),
-                    it.doc
-                        .as_deref()
-                        .and_then(doc_summary)
-                        .map(one_line)
-                        .unwrap_or_default(),
-                ),
-                None => (format!("{mname}(...)"), String::new()),
-            };
-            adl_methods.push(QueryAdlMethod {
-                name: mname.to_string(),
-                fqn: format!("{mod_path}::{mname}"),
-                signature: sig,
-                summary: msum,
-            });
+    let adl_methods = if matches!(ty_name, "Option" | "Result") {
+        build_builtin_enum_combinators(stdlib, ty_name)
+    } else {
+        let mut list = Vec::new();
+        if let Some((_m, _prefix, names)) = builtin_adl_methods(ty_name) {
+            for &mname in names {
+                let found = doc_mod.and_then(|m| m.items.iter().find(|it| it.name == mname));
+                let (sig, msum) = match found {
+                    Some(it) => (
+                        it.signature.clone(),
+                        it.doc
+                            .as_deref()
+                            .and_then(doc_summary)
+                            .map(one_line)
+                            .unwrap_or_default(),
+                    ),
+                    None => (format!("{mname}(...)"), String::new()),
+                };
+                list.push(QueryAdlMethod {
+                    name: mname.to_string(),
+                    fqn: format!("{mod_path}::{mname}"),
+                    signature: sig,
+                    summary: msum,
+                });
+            }
         }
-    }
+        list
+    };
     QueryItem {
         origin: "builtin",
         kind: if matches!(ty_name, "Option" | "Result") {
@@ -1764,6 +2018,9 @@ fn format_item_text(it: &QueryItem, full: bool) -> String {
             meta.push("prelude: yes".into());
         }
         lines.push(meta.join("  |  "));
+        if !it.summary.is_empty() && matches!(it.name.as_str(), "Option" | "Result") {
+            lines.push(format!("summary: {}", it.summary));
+        }
         if !it.syntax.is_empty() {
             lines.push(format!("syntax: {}", it.syntax.join("  |  ")));
         }
@@ -1772,36 +2029,65 @@ fn format_item_text(it: &QueryItem, full: bool) -> String {
         }
         if !it.adl_methods.is_empty() {
             let short_mod = short_mod_name(&it.module);
-            lines.push(format!(
-                "dot methods ({}, {} total):",
-                it.module,
-                it.adl_methods.len()
-            ));
-            if full {
-                for m in &it.adl_methods {
-                    if m.summary.is_empty() {
-                        lines.push(format!("  {}  [{}]", m.signature, m.fqn));
-                    } else {
-                        lines.push(format!("  {}  — {}", m.signature, m.summary));
+            if matches!(it.name.as_str(), "Option" | "Result") {
+                lines.push(format!(
+                    "dot methods (std::error, std::prelude, {} total):",
+                    it.adl_methods.len()
+                ));
+                if full {
+                    for m in &it.adl_methods {
+                        if m.summary.is_empty() {
+                            lines.push(format!("  {}  [{}]", m.signature, m.fqn));
+                        } else {
+                            lines.push(format!("  {}  — {}", m.signature, m.summary));
+                        }
                     }
+                } else {
+                    for m in &it.adl_methods {
+                        let tag = adl_method_origin_tag(m);
+                        if tag.is_empty() {
+                            lines.push(format!("  {}", m.signature));
+                        } else {
+                            lines.push(format!("  {}  [{tag}]", m.signature));
+                        }
+                    }
+                    lines.push(format!(
+                        "tip: gob query {short_mod}::<name> for details | gob query --full {}",
+                        it.name
+                    ));
                 }
             } else {
-                let names: Vec<String> = it.adl_methods.iter().map(|m| m.name.clone()).collect();
-                let wrapped = wrap_names(&names, DEFAULT_WRAP_WIDTH.saturating_sub(2));
-                let shown = wrapped.len().min(DEFAULT_TYPE_METHOD_LINES);
-                for w in &wrapped[..shown] {
-                    lines.push(format!("  {w}"));
-                }
-                if wrapped.len() > shown {
-                    let shown_count: usize =
-                        wrapped[..shown].iter().map(|w| w.split(", ").count()).sum();
-                    let rem = names.len().saturating_sub(shown_count);
-                    lines.push(format!("  ... (+{rem} more, use --full)"));
-                }
                 lines.push(format!(
-                    "tip: gob query {short_mod}::<name> for signatures | gob query --full {}",
-                    it.name
+                    "dot methods ({}, {} total):",
+                    it.module,
+                    it.adl_methods.len()
                 ));
+                if full {
+                    for m in &it.adl_methods {
+                        if m.summary.is_empty() {
+                            lines.push(format!("  {}  [{}]", m.signature, m.fqn));
+                        } else {
+                            lines.push(format!("  {}  — {}", m.signature, m.summary));
+                        }
+                    }
+                } else {
+                    let names: Vec<String> = it.adl_methods.iter().map(|m| m.name.clone()).collect();
+                    let wrapped = wrap_names(&names, DEFAULT_WRAP_WIDTH.saturating_sub(2));
+                    let shown = wrapped.len().min(DEFAULT_TYPE_METHOD_LINES);
+                    for w in &wrapped[..shown] {
+                        lines.push(format!("  {w}"));
+                    }
+                    if wrapped.len() > shown {
+                        let shown_count: usize =
+                            wrapped[..shown].iter().map(|w| w.split(", ").count()).sum();
+                        let rem = names.len().saturating_sub(shown_count);
+                        lines.push(format!("  ... (+{rem} more, use --full)"));
+                    }
+                    lines.push(format!(
+                        "tip: gob query {short_mod}::<name> for signatures | gob query --full {}",
+                        it.name
+                    ));
+                }
             }
         }
         return lines.join("\n") + "\n";
@@ -2427,5 +2713,66 @@ mod tests {
             list_lines.lines().all(|l| !l.contains("    fn ")),
             "render_list must stay compact 1-line TSV"
         );
+    }
+
+    #[test]
+    fn option_and_result_queries_include_summaries_all_combinators_and_signatures() {
+        let (_, files) = crate::load_stdlib_sources(None).expect("load stdlib");
+        let stdlib = crate::extract_stdlib("library/std", &files).expect("extract stdlib");
+
+        let opt_text = format_query_text(&resolve_queries(&stdlib, &["Option".into()], false), false);
+        assert!(opt_text.contains("summary: "), "Option missing summary:\n{opt_text}");
+        assert!(opt_text.contains("ok_or"), "Option missing ok_or:\n{opt_text}");
+        assert!(opt_text.contains("?"), "Option summary should mention `?`:\n{opt_text}");
+        for expected in [
+            "and_then[T, U](opt: Option[T], f: fn(T) -> Option[U]) -> Option[U]",
+            "get_or[T](opt: Option[T], default: T) -> T",
+            "get_or_else[T](opt: Option[T], fallback: fn() -> T) -> T",
+            "is_none[T](opt: Option[T]) -> bool",
+            "is_some[T](opt: Option[T]) -> bool",
+            "map[T, U](opt: Option[T], f: fn(T) -> U) -> Option[U]",
+            "ok_or[T, E](opt: Option[T], err: E) -> Result[T, E]",
+            "or_else[T](opt: Option[T], fallback: fn() -> Option[T]) -> Option[T]",
+            "[std::error, prelude]",
+            "[std::iter, prelude]",
+        ] {
+            assert!(
+                opt_text.contains(expected),
+                "Option output missing `{expected}`:\n{opt_text}"
+            );
+        }
+
+        let res_text = format_query_text(&resolve_queries(&stdlib, &["Result".into()], false), false);
+        assert!(res_text.contains("summary: "), "Result missing summary:\n{res_text}");
+        assert!(res_text.contains("or_fail"), "Result missing or_fail:\n{res_text}");
+        assert!(res_text.contains("?"), "Result summary should mention `?`:\n{res_text}");
+        for expected in [
+            "and_then[T, U, E](res: Result[T, E], f: fn(T) -> Result[U, E]) -> Result[U, E]",
+            "err[T, E](res: Result[T, E]) -> Option[E]",
+            "get_or[T, E](res: Result[T, E], default: T) -> T",
+            "get_or_else[T, E](res: Result[T, E], fallback: fn(E) -> T) -> T",
+            "is_err[T, E](res: Result[T, E]) -> bool",
+            "is_ok[T, E](res: Result[T, E]) -> bool",
+            "map[T, U, E](res: Result[T, E], f: fn(T) -> U) -> Result[U, E]",
+            "map_err[T, E, F](res: Result[T, E], f: fn(E) -> F) -> Result[T, F]",
+            "ok[T, E](res: Result[T, E]) -> Option[T]",
+            "or_else[T, E, F](res: Result[T, E], fallback: fn(E) -> Result[T, F]) -> Result[T, F]",
+            "or_fail[T, E](res: Result[T, E]) -> T with(Failed[E])",
+            "[std::error, prelude]",
+            "[std::iter, prelude]",
+        ] {
+            assert!(
+                res_text.contains(expected),
+                "Result output missing `{expected}`:\n{res_text}"
+            );
+        }
+
+        // `--full` mode includes one-line summaries for combinators.
+        let opt_full = format_query_text(&resolve_queries(&stdlib, &["Option".into()], true), true);
+        assert!(opt_full.contains("summary: "), "Option --full missing summary:\n{opt_full}");
+        assert!(opt_full.contains("  — "), "Option --full missing combinator summaries:\n{opt_full}");
+        let res_full = format_query_text(&resolve_queries(&stdlib, &["Result".into()], true), true);
+        assert!(res_full.contains("summary: "), "Result --full missing summary:\n{res_full}");
+        assert!(res_full.contains("  — "), "Result --full missing combinator summaries:\n{res_full}");
     }
 }
