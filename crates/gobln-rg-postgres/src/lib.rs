@@ -118,6 +118,77 @@ impl PgClient {
             .await
             .map_err(PgError::Query)
     }
+
+    /// Starts a PostgreSQL transaction using parameterized queries only.
+    pub async fn begin(&mut self) -> Result<PgTransaction<'_>, PgError> {
+        let tx = self.client.transaction().await.map_err(PgError::Query)?;
+        Ok(PgTransaction { inner: tx })
+    }
+}
+
+/// Active PostgreSQL transaction exposing parameterized queries only.
+///
+/// Dropping a `PgTransaction` without calling [`PgTransaction::commit`] rolls it back
+/// automatically via `tokio-postgres`.
+pub struct PgTransaction<'a> {
+    inner: tokio_postgres::Transaction<'a>,
+}
+
+impl<'a> PgTransaction<'a> {
+    /// Executes a parameterized query within this transaction and returns all matching rows.
+    pub async fn query(
+        &self,
+        sql: &str,
+        params: &[&(dyn ToSql + Sync)],
+    ) -> Result<Vec<Row>, PgError> {
+        self.inner.query(sql, params).await.map_err(PgError::Query)
+    }
+
+    /// Executes a parameterized query within this transaction and requires exactly one row.
+    pub async fn query_one(
+        &self,
+        sql: &str,
+        params: &[&(dyn ToSql + Sync)],
+    ) -> Result<Row, PgError> {
+        self.inner
+            .query_one(sql, params)
+            .await
+            .map_err(PgError::Query)
+    }
+
+    /// Executes a parameterized query within this transaction returning zero or one row.
+    pub async fn query_opt(
+        &self,
+        sql: &str,
+        params: &[&(dyn ToSql + Sync)],
+    ) -> Result<Option<Row>, PgError> {
+        self.inner
+            .query_opt(sql, params)
+            .await
+            .map_err(PgError::Query)
+    }
+
+    /// Executes a parameterized statement within this transaction and returns affected row count.
+    pub async fn execute(
+        &self,
+        sql: &str,
+        params: &[&(dyn ToSql + Sync)],
+    ) -> Result<u64, PgError> {
+        self.inner
+            .execute(sql, params)
+            .await
+            .map_err(PgError::Query)
+    }
+
+    /// Commits this transaction, consuming it.
+    pub async fn commit(self) -> Result<(), PgError> {
+        self.inner.commit().await.map_err(PgError::Query)
+    }
+
+    /// Rolls back this transaction, consuming it.
+    pub async fn rollback(self) -> Result<(), PgError> {
+        self.inner.rollback().await.map_err(PgError::Query)
+    }
 }
 
 #[cfg(test)]
@@ -162,5 +233,31 @@ mod tests {
             Ok(())
         }
         let _ = _check_signatures;
+    }
+
+    #[test]
+    fn transaction_signatures_compile_with_mixed_params_and_consume_on_finish() {
+        async fn _check_commit(client: &mut PgClient) -> Result<(), PgError> {
+            let params: &[&(dyn ToSql + Sync)] = &[&1i64, &"hello"];
+            let tx: PgTransaction<'_> = client.begin().await?;
+            let _rows: Vec<Row> = tx.query("SELECT $1::bigint, $2::text", params).await?;
+            let _one: Row = tx.query_one("SELECT $1::bigint, $2::text", params).await?;
+            let _opt: Option<Row> = tx.query_opt("SELECT $1::bigint, $2::text", params).await?;
+            let _count: u64 = tx
+                .execute("UPDATE items SET name = $2 WHERE id = $1", params)
+                .await?;
+            tx.commit().await?;
+            Ok(())
+        }
+
+        async fn _check_rollback(client: &mut PgClient) -> Result<(), PgError> {
+            let tx: PgTransaction<'_> = client.begin().await?;
+            let _count: u64 = tx.execute("DELETE FROM items WHERE id = $1", &[&1i64]).await?;
+            tx.rollback().await?;
+            Ok(())
+        }
+
+        let _ = _check_commit;
+        let _ = _check_rollback;
     }
 }
