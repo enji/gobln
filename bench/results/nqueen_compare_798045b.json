@@ -1,0 +1,158 @@
+{
+  "commit": "798045b",
+  "date": "2027-01-01",
+  "workload": "nqueen",
+  "n_value": 13,
+  "expected_stdout": "73712\n",
+  "methodology": {
+    "warmup_runs_per_variant": 1,
+    "timed_rounds": 5,
+    "interleaved_rotated_start_order": true,
+    "serial_quiet_execution": true,
+    "timer": "Python time.perf_counter() (wall clock including subprocess startup)",
+    "rss_method": "os.wait4(ru_maxrss) in a separate non-timed pass",
+    "rss_caveat": "On Linux, ru_maxrss after fork()+execve() inherits the Python parent high-water mark (~71324 KB in this session), so smaller native binary RSS values are upper bounds.",
+    "opt_level_caveat": "Gobln Native uses OptLevel::O2 (default). Rust O2 matches O2; Rust O3 is included as a reference row."
+  },
+  "environment": {
+    "cpu": "AMD Ryzen 5 5600G with Radeon Graphics",
+    "nproc": 12,
+    "os": "Linux 7.3.11-arch1-2 x86_64",
+    "rustc": "rustc 1.102.0-nightly (8eb778d04 2026-11-12)",
+    "ocamlopt": "5.5.2 (flambda: false)",
+    "wasmtime": "wasmtime 52.0.1 (f2806c6e8 2026-12-22)",
+    "gob_release_binary": "`target/release/gob` (`gob 0.1.3`, built at `798045b`)",
+    "gob_native_runtime": "verified telemetry-free"
+  },
+  "sources": {
+    "gob_native_o2": {
+      "source": "bench/gob/nqueen.gob",
+      "flags": "gob build --target native (OptLevel::O2, telemetry-free libgobln_runtime.a)",
+      "style": "immutable `Vec` + Perceus FBIP"
+    },
+    "gob_cwasm": {
+      "source": "bench/gob/nqueen.gob",
+      "flags": "gob build --target wasi + wasmtime compile -> wasmtime run --allow-precompiled",
+      "style": "immutable `Vec` + Perceus FBIP",
+      "wasm_bytes": 26266
+    },
+    "rust_o2": {
+      "source": "bench/rust/src/bin/nqueen.rs",
+      "flags": "rustc --edition=2024 -C opt-level=2",
+      "style": "safe mutable"
+    },
+    "rust_o3": {
+      "source": "bench/rust/src/bin/nqueen.rs",
+      "flags": "rustc --edition=2024 -C opt-level=3",
+      "style": "safe mutable (ref)"
+    },
+    "ocaml_mut": {
+      "source": "bench/ocaml/nqueen_mut.ml",
+      "flags": "ocamlopt -O2 (flambda: false)",
+      "style": "idiomatic mutable"
+    }
+  },
+  "results": {
+    "gob_native_o2": {
+      "runs_ms": [
+        33.61,
+        33.6,
+        33.62,
+        33.52,
+        33.55
+      ],
+      "min_ms": 33.52,
+      "median_ms": 33.6,
+      "max_ms": 33.62,
+      "vs_rust_o2": 1.13,
+      "vs_rust_o3": 1.12,
+      "vs_gob_native": 1.0,
+      "vs_ocaml_mut": 1.11,
+      "artifact_bytes": 5864976,
+      "peak_rss_kb": 13796,
+      "stdout_match": true
+    },
+    "gob_cwasm": {
+      "runs_ms": [
+        39.66,
+        40.01,
+        39.07,
+        38.37,
+        39.5
+      ],
+      "min_ms": 38.37,
+      "median_ms": 39.5,
+      "max_ms": 40.01,
+      "vs_rust_o2": 1.33,
+      "vs_rust_o3": 1.32,
+      "vs_gob_native": 1.18,
+      "vs_ocaml_mut": 1.31,
+      "artifact_bytes": 97408,
+      "peak_rss_kb": 15280,
+      "stdout_match": true
+    },
+    "rust_o2": {
+      "runs_ms": [
+        29.8,
+        29.31,
+        29.81,
+        30.46,
+        29.6
+      ],
+      "min_ms": 29.31,
+      "median_ms": 29.8,
+      "max_ms": 30.46,
+      "vs_rust_o2": 1.0,
+      "vs_rust_o3": 0.99,
+      "vs_gob_native": 0.89,
+      "vs_ocaml_mut": 0.99,
+      "artifact_bytes": 4609952,
+      "peak_rss_kb": 13796,
+      "stdout_match": true
+    },
+    "rust_o3": {
+      "runs_ms": [
+        30.03,
+        29.45,
+        29.62,
+        31.74,
+        29.95
+      ],
+      "min_ms": 29.45,
+      "median_ms": 29.95,
+      "max_ms": 31.74,
+      "vs_rust_o2": 1.01,
+      "vs_rust_o3": 1.0,
+      "vs_gob_native": 0.89,
+      "vs_ocaml_mut": 0.99,
+      "artifact_bytes": 4609952,
+      "peak_rss_kb": 13796,
+      "stdout_match": true
+    },
+    "ocaml_mut": {
+      "runs_ms": [
+        31.38,
+        30.41,
+        29.9,
+        30.14,
+        29.68
+      ],
+      "min_ms": 29.68,
+      "median_ms": 30.14,
+      "max_ms": 31.38,
+      "vs_rust_o2": 1.01,
+      "vs_rust_o3": 1.01,
+      "vs_gob_native": 0.9,
+      "vs_ocaml_mut": 1.0,
+      "artifact_bytes": 1217384,
+      "peak_rss_kb": 13780,
+      "stdout_match": true
+    }
+  },
+  "skipped": [],
+  "notes": [
+    "Pure bitmask backtracking N-Queens kernel (zero heap allocation, no array indexing, no symmetry halving).",
+    "Gobln uses `u64` bitmasks with `~avail + 1u64`, logical `>>`, and bounded `(0..remaining).foldb(...)` (100% total, no `with(Diverge)`).",
+    "Rust uses `u64` bitmasks with `avail.wrapping_neg()` and `black_box(N)`; OCaml uses native `int` with `land`/`lor`/`lnot`/`lsl`/`lsr`, mutable `ref` loop, and `Sys.opaque_identity`."
+  ]
+}

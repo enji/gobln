@@ -177,7 +177,11 @@ fn assert_traps_on_both_targets(name: &str, src: &str) {
 fn emit_llvm_text(name: &str, src: &str) -> String {
     let ast = parse_source(name, src).expect("parse ok");
     let typed = check_program(name, src, &ast).expect("typecheck ok");
-    let ir = lower_program(&typed);
+    let mut ir = lower_program(&typed);
+    // Keep standalone test entry functions (without `fn main()`) live under `internal fastcc`.
+    if let Some(f) = ir.functions.iter().find(|f| f.name == "update") {
+        ir.exports.push((f.name.clone(), f.id));
+    }
     let raw = gobln_llvm::emit_llvm_ir(&ir, gobln_llvm::EmitMode::Executable);
     gobln_llvm::optimize_llvm_ir(&raw, gobln_llvm::OptLevel::O2).expect("opt ok")
 }

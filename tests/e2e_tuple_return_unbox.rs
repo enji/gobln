@@ -357,8 +357,8 @@ fn run_all() with(Console, Diverge) {
         .find(|s| s.contains("@__gob_fn_") && s.contains("_make_tree("))
         .expect("make_tree in opt_ll");
     assert!(
-        make_tree_ll.starts_with("{ ptr, i64 }"),
-        "expected LLVM signature `{{ ptr, i64 }}`, got:\n{}",
+        make_tree_ll.starts_with("internal fastcc { ptr, i64 }"),
+        "expected LLVM signature `internal fastcc {{ ptr, i64 }}`, got:\n{}",
         make_tree_ll.lines().next().unwrap_or("")
     );
     let alloc_calls = make_tree_ll.matches("gob_alloc_uninit(").count();
@@ -681,8 +681,13 @@ fn run_all() with(Console, Diverge) {
     let raw_ll = gobln::emit_llvm_ir(&fk_ir, gobln::EmitMode::Executable);
     let opt_ll = gobln::optimize_llvm_ir(&raw_ll, gobln::OptLevel::O2).expect("opt O2 ok");
     assert!(
-        opt_ll.contains("define { ptr, ptr, i64, i1 } @__gob_fn_1_next_perm("),
-        "next_perm LLVM signature must be 4-field aggregate"
+        raw_ll.contains("define internal fastcc { ptr, ptr, i64, i1 } @__gob_fn_1_next_perm("),
+        "next_perm raw LLVM signature must be internal fastcc 4-field aggregate"
+    );
+    assert!(
+        opt_ll.contains("define internal fastcc { ptr, ptr, i64, i1 } @__gob_fn_1_next_perm(")
+            || !opt_ll.contains("@__gob_fn_1_next_perm("),
+        "next_perm must either keep internal fastcc 4-field aggregate signature or be fully inlined"
     );
     assert!(
         !opt_ll.contains("gob_alloc_uninit") && !opt_ll.contains("gob_free"),

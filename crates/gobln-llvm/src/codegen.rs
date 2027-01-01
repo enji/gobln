@@ -68,6 +68,9 @@ struct LlvmEmitter<'a> {
     /// Tier 2 closure env drop helpers: `sid` -> `@__gob_drop_env_<sid>(ptr %p)`.
     env_drop_structs: Vec<StructId>,
     env_drop_names: HashMap<StructId, String>,
+    /// Functions that must keep external linkage and default C calling convention
+    /// (entry point, tests, exports, and raw `ClosureMake` targets called indirectly).
+    fastcc_excluded: HashSet<FuncId>,
 }
 
 impl<'a> LlvmEmitter<'a> {
@@ -121,6 +124,17 @@ impl<'a> LlvmEmitter<'a> {
             });
         };
 
+        let mut fastcc_excluded = HashSet::new();
+        if let Some(entry_id) = ir.entry_func {
+            fastcc_excluded.insert(entry_id);
+        }
+        for t in &ir.tests {
+            fastcc_excluded.insert(t.func);
+        }
+        for &(_, fid) in &ir.exports {
+            fastcc_excluded.insert(fid);
+        }
+
         for d in &ir.dicts {
             for &m in &d.methods {
                 reg_thunk(m, false);
@@ -160,6 +174,11 @@ impl<'a> LlvmEmitter<'a> {
                         IrInst::FnMake { func, .. } => {
                             reg_cthunk(*func);
                         }
+                        IrInst::ClosureMake { func, .. } => {
+                            // ClosureMake stores the raw function pointer into `{ ptr, ptr }`,
+                            // which `CallIndirect` invokes with the default C calling convention.
+                            fastcc_excluded.insert(*func);
+                        }
                         _ => {}
                     }
                 }
@@ -182,6 +201,27 @@ impl<'a> LlvmEmitter<'a> {
             closure_thunk_names,
             env_drop_structs,
             env_drop_names,
+            fastcc_excluded,
+        }
+    }
+
+    fn is_internal_fastcc_fn(&self, fid: FuncId) -> bool {
+        !self.fastcc_excluded.contains(&fid)
+    }
+
+    fn fn_def_linkage_cc(&self, fid: FuncId) -> &'static str {
+        if self.is_internal_fastcc_fn(fid) {
+            "internal fastcc "
+        } else {
+            ""
+        }
+    }
+
+    fn fn_call_cc(&self, fid: FuncId) -> &'static str {
+        if self.is_internal_fastcc_fn(fid) {
+            "fastcc "
+        } else {
+            ""
         }
     }
 
@@ -695,9 +735,10 @@ declare i64 @gob_hob_wake(ptr, ptr)
             param_decls.push(format!("{lt}{attr} %p{}", lid.0));
         }
 
+        let linkage_cc = self.fn_def_linkage_cc(ir_fn.id);
         let _ = writeln!(
             self.out,
-            "define {ret_ty} {sym}({}) {{",
+            "define {linkage_cc}{ret_ty} {sym}({}) {{",
             param_decls.join(", ")
         );
         self.out.push_str("entry:\n");
@@ -787,8 +828,8 @@ declare i64 @gob_hob_wake(ptr, ptr)
 
         for bb in &ir_fn.blocks {
             let _ = writeln!(self.out, "bb{}:", bb.id.0);
-            for inst in &bb.insts {
-                self.emit_inst(ir_fn, inst, &stack_promotable);
+            for (inst_idx, inst) in bb.insts.iter().enumerate() {
+                self.emit_inst(ir_fn, &bb.insts, inst_idx, inst, &stack_promotable);
             }
             self.emit_term(ir_fn, &bb.term);
         }
@@ -1166,6 +1207,8 @@ declare i64 @gob_hob_wake(ptr, ptr)
     fn emit_inst(
         &mut self,
         ir_fn: &IrFunction,
+        bb_insts: &[IrInst],
+        inst_idx: usize,
         inst: &IrInst,
         stack_promotable: &HashMap<LocalId, u64>,
     ) {
@@ -1429,6 +1472,19 @@ declare i64 @gob_hob_wake(ptr, ptr)
                 let is_unsigned = operand_ty.is_unsigned_int();
 
                 // Checked unsigned Add / Sub / Mul: trap via `@llvm.trap()` on overflow or underflow.
+                // Exception: isolate-lowest-set-bit subtraction `x - (x & neg)` where `neg` is
+                // two's-complement `-x` (`0 - x`, `Neg(x)`, or `~x + 1`) can never underflow on
+                // unsigned integers: when `x == 0`, `bit == 0` so `x - bit == 0`; when `x > 0`,
+                // `bit` is the lowest set bit of `x`, so `0 < bit <= x`.
+                if is_unsigned
+                    && *op == IrBinOp::Sub
+                    && is_isolate_lowest_set_bit_sub(bb_insts, inst_idx, *operand_ty, *lhs, *rhs)
+                {
+                    let t = self.tmp();
+                    let _ = writeln!(self.out, "  {t} = sub {lt} {l}, {r}");
+                    self.store_local(ir_fn, *dst, &t);
+                    return;
+                }
                 if is_unsigned && matches!(op, IrBinOp::Add | IrBinOp::Sub | IrBinOp::Mul) {
                     let intr = match op {
                         IrBinOp::Add => "uadd",
@@ -5172,6 +5228,7 @@ declare i64 @gob_hob_wake(ptr, ptr)
             IrInst::Call { dst, func, args } => {
                 let target = &self.ir.functions[func.0 as usize];
                 let callee = self.fn_sym(*func);
+                let cc = self.fn_call_cc(*func);
                 let mut call_args = Vec::new();
                 for &a in args {
                     let aty = ir_fn.locals[a.0 as usize];
@@ -5183,12 +5240,16 @@ declare i64 @gob_hob_wake(ptr, ptr)
                 }
                 let rty = llvm_ty(target.ret_type);
                 if target.ret_type == IrType::Unit {
-                    let _ = writeln!(self.out, "  call void {callee}({})", call_args.join(", "));
+                    let _ = writeln!(
+                        self.out,
+                        "  call {cc}void {callee}({})",
+                        call_args.join(", ")
+                    );
                 } else {
                     let t = self.tmp();
                     let _ = writeln!(
                         self.out,
-                        "  {t} = call {rty} {callee}({})",
+                        "  {t} = call {cc}{rty} {callee}({})",
                         call_args.join(", ")
                     );
                     if let Some(d) = dst {
@@ -5202,6 +5263,7 @@ declare i64 @gob_hob_wake(ptr, ptr)
                     .ret_multi_types(&self.ir.structs)
                     .expect("CallMulti target must have ret_multi");
                 let callee = self.fn_sym(*func);
+                let cc = self.fn_call_cc(*func);
                 let mut call_args = Vec::new();
                 for &a in args {
                     let aty = ir_fn.locals[a.0 as usize];
@@ -5216,7 +5278,7 @@ declare i64 @gob_hob_wake(ptr, ptr)
                 let t = self.tmp();
                 let _ = writeln!(
                     self.out,
-                    "  {t} = call {rty} {callee}({})",
+                    "  {t} = call {cc}{rty} {callee}({})",
                     call_args.join(", ")
                 );
                 for (i, &dst_id) in dsts.iter().enumerate() {
@@ -7350,10 +7412,11 @@ declare i64 @gob_hob_wake(ptr, ptr)
             }
             call_args.push(format!("{} {u}", llvm_ty(ty)));
         }
+        let cc = self.fn_call_cc(fid);
         if target.ret_type == IrType::Unit {
             let _ = writeln!(
                 self.out,
-                "  call void {target_sym}({})",
+                "  call {cc}void {target_sym}({})",
                 call_args.join(", ")
             );
             self.out.push_str("  ret i64 0\n}\n\n");
@@ -7361,7 +7424,7 @@ declare i64 @gob_hob_wake(ptr, ptr)
             let r = self.tmp();
             let _ = writeln!(
                 self.out,
-                "  {r} = call {} {target_sym}({})",
+                "  {r} = call {cc}{} {target_sym}({})",
                 llvm_ty(target.ret_type),
                 call_args.join(", ")
             );
@@ -7374,14 +7437,15 @@ declare i64 @gob_hob_wake(ptr, ptr)
         let target = self.ir.functions[fid.0 as usize].clone();
         let wname = self.async0_names[&fid].clone();
         let tsym = self.fn_sym(fid);
+        let cc = self.fn_call_cc(fid);
         let _ = writeln!(self.out, "define internal i64 {wname}() {{\nentry:");
         if target.ret_type == IrType::Unit {
-            let _ = writeln!(self.out, "  call void {tsym}()\n  ret i64 0\n}}\n");
+            let _ = writeln!(self.out, "  call {cc}void {tsym}()\n  ret i64 0\n}}\n");
         } else {
             let r = self.tmp();
             let _ = writeln!(
                 self.out,
-                "  {r} = call {} {tsym}()",
+                "  {r} = call {cc}{} {tsym}()",
                 llvm_ty(target.ret_type)
             );
             let p = self.pack_to_i64(&r, target.ret_type);
@@ -7393,6 +7457,7 @@ declare i64 @gob_hob_wake(ptr, ptr)
         let target = self.ir.functions[fid.0 as usize].clone();
         let wname = self.async1_names[&fid].clone();
         let tsym = self.fn_sym(fid);
+        let cc = self.fn_call_cc(fid);
         let _ = writeln!(self.out, "define internal i64 {wname}(i64 %env) {{\nentry:");
         let has_param = target.params.iter().any(|(_, t, _)| *t != IrType::Unit);
         let arg = if has_param {
@@ -7408,12 +7473,12 @@ declare i64 @gob_hob_wake(ptr, ptr)
             String::new()
         };
         if target.ret_type == IrType::Unit {
-            let _ = writeln!(self.out, "  call void {tsym}({arg})\n  ret i64 0\n}}\n");
+            let _ = writeln!(self.out, "  call {cc}void {tsym}({arg})\n  ret i64 0\n}}\n");
         } else {
             let r = self.tmp();
             let _ = writeln!(
                 self.out,
-                "  {r} = call {} {tsym}({arg})",
+                "  {r} = call {cc}{} {tsym}({arg})",
                 llvm_ty(target.ret_type)
             );
             let p = self.pack_to_i64(&r, target.ret_type);
@@ -8058,6 +8123,7 @@ declare i64 @gob_hob_wake(ptr, ptr)
             call_args.push(format!("{lt} %a{idx}"));
         }
         let rt = llvm_ty(target.ret_type);
+        let cc = self.fn_call_cc(fid);
         let _ = writeln!(
             self.out,
             "define internal {rt} {tsym}({}) {{",
@@ -8065,10 +8131,18 @@ declare i64 @gob_hob_wake(ptr, ptr)
         );
         let _ = writeln!(self.out, "entry:");
         if target.ret_type == IrType::Unit {
-            let _ = writeln!(self.out, "  call void {sym}({})", call_args.join(", "));
+            let _ = writeln!(
+                self.out,
+                "  call {cc}void {sym}({})",
+                call_args.join(", ")
+            );
             let _ = writeln!(self.out, "  ret void");
         } else {
-            let _ = writeln!(self.out, "  %r = call {rt} {sym}({})", call_args.join(", "));
+            let _ = writeln!(
+                self.out,
+                "  %r = call {cc}{rt} {sym}({})",
+                call_args.join(", ")
+            );
             let _ = writeln!(self.out, "  ret {rt} %r");
         }
         let _ = writeln!(self.out, "}}\n");
@@ -8528,4 +8602,518 @@ fn escape_llvm_bytes(bytes: &[u8]) -> String {
         }
     }
     s
+}
+
+/// Returns the destination local for pure, single-destination instructions that cannot have
+/// side effects or mutate other locals. Returns `None` conservatively for everything else.
+fn pure_def_dst(inst: &IrInst) -> Option<LocalId> {
+    match inst {
+        IrInst::ConstI32 { dst, .. }
+        | IrInst::ConstI64 { dst, .. }
+        | IrInst::ConstU8 { dst, .. }
+        | IrInst::ConstU16 { dst, .. }
+        | IrInst::ConstU32 { dst, .. }
+        | IrInst::ConstU64 { dst, .. }
+        | IrInst::ConstUsize { dst, .. }
+        | IrInst::Copy { dst, .. }
+        | IrInst::UnOp { dst, .. }
+        | IrInst::BinOp { dst, .. } => Some(*dst),
+        _ => None,
+    }
+}
+
+fn find_pure_def(
+    bb_insts: &[IrInst],
+    before_idx: usize,
+    target: LocalId,
+) -> Option<(usize, &IrInst)> {
+    for i in (0..before_idx).rev() {
+        let dst = pure_def_dst(&bb_insts[i])?;
+        if dst == target {
+            return Some((i, &bb_insts[i]));
+        }
+    }
+    None
+}
+
+fn find_pure_def_through_copies(
+    bb_insts: &[IrInst],
+    mut before_idx: usize,
+    mut target: LocalId,
+) -> Option<(usize, &IrInst)> {
+    for _ in 0..8 {
+        let (def_idx, inst) = find_pure_def(bb_insts, before_idx, target)?;
+        match inst {
+            IrInst::Copy { src, .. } => {
+                before_idx = def_idx;
+                target = *src;
+            }
+            _ => return Some((def_idx, inst)),
+        }
+    }
+    None
+}
+
+fn pure_window_preserves(bb_insts: &[IrInst], from: usize, to: usize, target: LocalId) -> bool {
+    for inst in &bb_insts[from..to] {
+        let Some(dst) = pure_def_dst(inst) else {
+            return false;
+        };
+        if dst == target {
+            return false;
+        }
+    }
+    true
+}
+
+fn resolve_copy_root(
+    bb_insts: &[IrInst],
+    mut before_idx: usize,
+    mut lid: LocalId,
+) -> Option<(usize, LocalId)> {
+    for _ in 0..8 {
+        match find_pure_def(bb_insts, before_idx, lid) {
+            Some((def_idx, IrInst::Copy { src, .. })) => {
+                before_idx = def_idx;
+                lid = *src;
+            }
+            Some((def_idx, _)) => return Some((def_idx, lid)),
+            None => {
+                if bb_insts[..before_idx]
+                    .iter()
+                    .all(|i| pure_def_dst(i).is_some())
+                {
+                    return Some((0, lid));
+                }
+                return None;
+            }
+        }
+    }
+    None
+}
+
+fn is_same_unmodified_local(
+    bb_insts: &[IrInst],
+    use_idx: usize,
+    cand: LocalId,
+    sub_idx: usize,
+    x: LocalId,
+) -> bool {
+    if cand == x && pure_window_preserves(bb_insts, use_idx, sub_idx, x) {
+        return true;
+    }
+    match (
+        resolve_copy_root(bb_insts, use_idx, cand),
+        resolve_copy_root(bb_insts, sub_idx, x),
+    ) {
+        (Some(a), Some(b)) => a == b,
+        _ => false,
+    }
+}
+
+fn unsigned_all_ones(ty: IrType) -> Option<u64> {
+    match ty {
+        IrType::U8 => Some(u8::MAX as u64),
+        IrType::U16 => Some(u16::MAX as u64),
+        IrType::U32 => Some(u32::MAX as u64),
+        IrType::U64 | IrType::Usize => Some(u64::MAX),
+        _ => None,
+    }
+}
+
+fn is_unsigned_const(
+    bb_insts: &[IrInst],
+    before_idx: usize,
+    ty: IrType,
+    lid: LocalId,
+    expected: u64,
+) -> bool {
+    let Some((_, inst)) = find_pure_def_through_copies(bb_insts, before_idx, lid) else {
+        return false;
+    };
+    match (ty, inst) {
+        (IrType::U8, IrInst::ConstU8 { val, .. }) => u64::from(*val) == expected,
+        (IrType::U16, IrInst::ConstU16 { val, .. }) => u64::from(*val) == expected,
+        (IrType::U32, IrInst::ConstU32 { val, .. }) => u64::from(*val) == expected,
+        (IrType::U64, IrInst::ConstU64 { val, .. }) => *val == expected,
+        (IrType::Usize, IrInst::ConstUsize { val, .. }) => *val == expected,
+        _ => false,
+    }
+}
+
+fn is_bitnot_of(
+    bb_insts: &[IrInst],
+    before_idx: usize,
+    ty: IrType,
+    cand: LocalId,
+    sub_idx: usize,
+    x: LocalId,
+) -> bool {
+    let Some((not_idx, inst)) = find_pure_def_through_copies(bb_insts, before_idx, cand) else {
+        return false;
+    };
+    match inst {
+        IrInst::UnOp {
+            op: IrUnOp::BitNot,
+            operand_ty,
+            operand,
+            ..
+        } => {
+            *operand_ty == ty && is_same_unmodified_local(bb_insts, not_idx, *operand, sub_idx, x)
+        }
+        IrInst::BinOp {
+            op: IrBinOp::BitXor,
+            operand_ty,
+            lhs,
+            rhs,
+            ..
+        } => {
+            let Some(all_ones) = unsigned_all_ones(ty) else {
+                return false;
+            };
+            *operand_ty == ty
+                && ((is_unsigned_const(bb_insts, not_idx, ty, *rhs, all_ones)
+                    && is_same_unmodified_local(bb_insts, not_idx, *lhs, sub_idx, x))
+                    || (is_unsigned_const(bb_insts, not_idx, ty, *lhs, all_ones)
+                        && is_same_unmodified_local(bb_insts, not_idx, *rhs, sub_idx, x)))
+        }
+        _ => false,
+    }
+}
+
+fn is_twos_comp_neg_of(
+    bb_insts: &[IrInst],
+    before_idx: usize,
+    ty: IrType,
+    cand: LocalId,
+    sub_idx: usize,
+    x: LocalId,
+) -> bool {
+    let Some((neg_idx, inst)) = find_pure_def_through_copies(bb_insts, before_idx, cand) else {
+        return false;
+    };
+    match inst {
+        IrInst::UnOp {
+            op: IrUnOp::Neg,
+            operand_ty,
+            operand,
+            ..
+        } => {
+            *operand_ty == ty && is_same_unmodified_local(bb_insts, neg_idx, *operand, sub_idx, x)
+        }
+        IrInst::BinOp {
+            op: IrBinOp::Sub,
+            operand_ty,
+            lhs,
+            rhs,
+            ..
+        } => {
+            *operand_ty == ty
+                && is_unsigned_const(bb_insts, neg_idx, ty, *lhs, 0)
+                && is_same_unmodified_local(bb_insts, neg_idx, *rhs, sub_idx, x)
+        }
+        IrInst::BinOp {
+            op: IrBinOp::Add,
+            operand_ty,
+            lhs,
+            rhs,
+            ..
+        } => {
+            *operand_ty == ty
+                && ((is_unsigned_const(bb_insts, neg_idx, ty, *rhs, 1)
+                    && is_bitnot_of(bb_insts, neg_idx, ty, *lhs, sub_idx, x))
+                    || (is_unsigned_const(bb_insts, neg_idx, ty, *lhs, 1)
+                        && is_bitnot_of(bb_insts, neg_idx, ty, *rhs, sub_idx, x)))
+        }
+        _ => false,
+    }
+}
+
+/// Matches unsigned isolate-lowest-set-bit subtraction `x - (x & neg)` (either operand order
+/// for `&`, and `neg` = `Neg(x)`, `0 - x`, `~x + 1`, `1 + ~x`, `(x ^ ALL_ONES) + 1`, or
+/// `(ALL_ONES ^ x) + 1`) within the same basic block, strictly over pure single-def windows.
+fn is_isolate_lowest_set_bit_sub(
+    bb_insts: &[IrInst],
+    sub_idx: usize,
+    ty: IrType,
+    x: LocalId,
+    bit: LocalId,
+) -> bool {
+    if !ty.is_unsigned_int() {
+        return false;
+    }
+    let Some((bit_idx, inst)) = find_pure_def_through_copies(bb_insts, sub_idx, bit) else {
+        return false;
+    };
+    let IrInst::BinOp {
+        op: IrBinOp::BitAnd,
+        operand_ty,
+        lhs,
+        rhs,
+        ..
+    } = inst
+    else {
+        return false;
+    };
+    if *operand_ty != ty {
+        return false;
+    }
+    (is_same_unmodified_local(bb_insts, bit_idx, *lhs, sub_idx, x)
+        && is_twos_comp_neg_of(bb_insts, bit_idx, ty, *rhs, sub_idx, x))
+        || (is_same_unmodified_local(bb_insts, bit_idx, *rhs, sub_idx, x)
+            && is_twos_comp_neg_of(bb_insts, bit_idx, ty, *lhs, sub_idx, x))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gobln_ir::{BasicBlock, BlockId, IrFunction, IrModule, Ownership};
+
+    fn make_module(
+        locals: Vec<IrType>,
+        params: Vec<(LocalId, IrType)>,
+        insts: Vec<IrInst>,
+        ret: LocalId,
+    ) -> IrModule {
+        let inst_locs = vec![None; insts.len()];
+        let f = IrFunction {
+            id: FuncId(0),
+            name: "test_fn".to_string(),
+            params: params
+                .into_iter()
+                .map(|(l, t)| (l, t, Ownership::Owned))
+                .collect(),
+            ret_type: locals[ret.0 as usize],
+            locals,
+            blocks: vec![BasicBlock {
+                id: BlockId(0),
+                insts,
+                inst_locs,
+                term: Terminator::Return { value: Some(ret) },
+            }],
+            effects: Default::default(),
+        };
+        IrModule {
+            module_name: None,
+            source_locs: Vec::new(),
+            structs: Vec::new(),
+            enums: Vec::new(),
+            inline_arrays: Vec::new(),
+            dicts: Vec::new(),
+            extern_fns: Vec::new(),
+            strings: Vec::new(),
+            functions: vec![f],
+            entry_func: Some(FuncId(0)),
+            exports: Vec::new(),
+            tests: Vec::new(),
+            required_runtime_features: Default::default(),
+        }
+    }
+
+    fn fn_body(ll: &str) -> &str {
+        let start = ll.find("define ").expect("define");
+        let end = ll[start..].find("\n}\n").expect("end brace") + start + 3;
+        &ll[start..end]
+    }
+
+    #[test]
+    fn isolate_lsb_sub_elides_overflow_check_for_all_valid_forms() {
+        let l = |i| LocalId(i);
+        // 1. x - (x & (0 - x)) with wrapping UnOp::Neg
+        let insts_neg = vec![
+            IrInst::UnOp { dst: l(1), op: IrUnOp::Neg, operand_ty: IrType::U64, operand: l(0) },
+            IrInst::BinOp { dst: l(2), op: IrBinOp::BitAnd, operand_ty: IrType::U64, lhs: l(0), rhs: l(1) },
+            IrInst::BinOp { dst: l(3), op: IrBinOp::Sub, operand_ty: IrType::U64, lhs: l(0), rhs: l(2) },
+        ];
+        let ir = make_module(vec![IrType::U64; 4], vec![(l(0), IrType::U64)], insts_neg, l(3));
+        let ll = emit_llvm_ir(&ir, EmitMode::Executable);
+        let body = fn_body(&ll);
+        assert!(
+            !body.contains("usub.with.overflow") && !body.contains("llvm.trap"),
+            "expected no usub overflow check or trap for x - (x & -x):\n{body}"
+        );
+
+        // 2. x - ((1 + ~x) & x) (swapped add and and operands)
+        let insts_not_add = vec![
+            IrInst::UnOp { dst: l(1), op: IrUnOp::BitNot, operand_ty: IrType::U64, operand: l(0) },
+            IrInst::ConstU64 { dst: l(2), val: 1 },
+            IrInst::BinOp { dst: l(3), op: IrBinOp::Add, operand_ty: IrType::U64, lhs: l(2), rhs: l(1) },
+            IrInst::BinOp { dst: l(4), op: IrBinOp::BitAnd, operand_ty: IrType::U64, lhs: l(3), rhs: l(0) },
+            IrInst::BinOp { dst: l(5), op: IrBinOp::Sub, operand_ty: IrType::U64, lhs: l(0), rhs: l(4) },
+        ];
+        let ir = make_module(vec![IrType::U64; 6], vec![(l(0), IrType::U64)], insts_not_add, l(5));
+        let ll = emit_llvm_ir(&ir, EmitMode::Executable);
+        let body = fn_body(&ll);
+        assert!(
+            !body.contains("usub.with.overflow"),
+            "expected no usub overflow check for x - ((1 + ~x) & x):\n{body}"
+        );
+
+        // 3. x - (x & ((x ^ u64::MAX) + 1)) with copy indirection
+        let insts_xor = vec![
+            IrInst::Copy { dst: l(1), src: l(0) },
+            IrInst::ConstU64 { dst: l(2), val: u64::MAX },
+            IrInst::BinOp { dst: l(3), op: IrBinOp::BitXor, operand_ty: IrType::U64, lhs: l(2), rhs: l(1) },
+            IrInst::ConstU64 { dst: l(4), val: 1 },
+            IrInst::BinOp { dst: l(5), op: IrBinOp::Add, operand_ty: IrType::U64, lhs: l(3), rhs: l(4) },
+            IrInst::BinOp { dst: l(6), op: IrBinOp::BitAnd, operand_ty: IrType::U64, lhs: l(0), rhs: l(5) },
+            IrInst::Copy { dst: l(7), src: l(6) },
+            IrInst::BinOp { dst: l(8), op: IrBinOp::Sub, operand_ty: IrType::U64, lhs: l(0), rhs: l(7) },
+        ];
+        let ir = make_module(vec![IrType::U64; 9], vec![(l(0), IrType::U64)], insts_xor, l(8));
+        let ll = emit_llvm_ir(&ir, EmitMode::Executable);
+        let body = fn_body(&ll);
+        assert!(
+            !body.contains("usub.with.overflow"),
+            "expected no usub overflow check for xor+1 form:\n{body}"
+        );
+
+        // 4. x - (x & (0 - x)) — only the outer subtraction is elided (no second usub call).
+        let insts_zero_sub = vec![
+            IrInst::ConstU64 { dst: l(1), val: 0 },
+            IrInst::BinOp { dst: l(2), op: IrBinOp::Sub, operand_ty: IrType::U64, lhs: l(1), rhs: l(0) },
+            IrInst::BinOp { dst: l(3), op: IrBinOp::BitAnd, operand_ty: IrType::U64, lhs: l(0), rhs: l(2) },
+            IrInst::BinOp { dst: l(4), op: IrBinOp::Sub, operand_ty: IrType::U64, lhs: l(0), rhs: l(3) },
+        ];
+        let ir = make_module(vec![IrType::U64; 5], vec![(l(0), IrType::U64)], insts_zero_sub, l(4));
+        let ll = emit_llvm_ir(&ir, EmitMode::Executable);
+        let body = fn_body(&ll);
+        assert_eq!(
+            body.matches("call { i64, i1 } @llvm.usub.with.overflow.i64").count(),
+            1,
+            "outer x - bit must not emit usub.with.overflow:\n{body}"
+        );
+    }
+
+    #[test]
+    fn isolate_lsb_sub_keeps_overflow_check_on_non_matching_cases() {
+        let l = |i| LocalId(i);
+        // x - (y & -y) where x != y
+        let insts_diff_xy = vec![
+            IrInst::UnOp { dst: l(2), op: IrUnOp::Neg, operand_ty: IrType::U64, operand: l(1) },
+            IrInst::BinOp { dst: l(3), op: IrBinOp::BitAnd, operand_ty: IrType::U64, lhs: l(1), rhs: l(2) },
+            IrInst::BinOp { dst: l(4), op: IrBinOp::Sub, operand_ty: IrType::U64, lhs: l(0), rhs: l(3) },
+        ];
+        let ir = make_module(
+            vec![IrType::U64; 5],
+            vec![(l(0), IrType::U64), (l(1), IrType::U64)],
+            insts_diff_xy,
+            l(4),
+        );
+        let ll = emit_llvm_ir(&ir, EmitMode::Executable);
+        assert!(
+            ll.contains("call { i64, i1 } @llvm.usub.with.overflow.i64"),
+            "expected usub check for x - (y & -y):\n{ll}"
+        );
+
+        // x - (x & -y) where x != y
+        let insts_mixed_neg = vec![
+            IrInst::UnOp { dst: l(2), op: IrUnOp::Neg, operand_ty: IrType::U64, operand: l(1) },
+            IrInst::BinOp { dst: l(3), op: IrBinOp::BitAnd, operand_ty: IrType::U64, lhs: l(0), rhs: l(2) },
+            IrInst::BinOp { dst: l(4), op: IrBinOp::Sub, operand_ty: IrType::U64, lhs: l(0), rhs: l(3) },
+        ];
+        let ir = make_module(
+            vec![IrType::U64; 5],
+            vec![(l(0), IrType::U64), (l(1), IrType::U64)],
+            insts_mixed_neg,
+            l(4),
+        );
+        let ll = emit_llvm_ir(&ir, EmitMode::Executable);
+        assert!(
+            ll.contains("call { i64, i1 } @llvm.usub.with.overflow.i64"),
+            "expected usub check for x - (x & -y):\n{ll}"
+        );
+
+        // x overwritten between bit computation and subtraction
+        let insts_clobber = vec![
+            IrInst::UnOp { dst: l(1), op: IrUnOp::Neg, operand_ty: IrType::U64, operand: l(0) },
+            IrInst::BinOp { dst: l(2), op: IrBinOp::BitAnd, operand_ty: IrType::U64, lhs: l(0), rhs: l(1) },
+            IrInst::ConstU64 { dst: l(0), val: 0 },
+            IrInst::BinOp { dst: l(3), op: IrBinOp::Sub, operand_ty: IrType::U64, lhs: l(0), rhs: l(2) },
+        ];
+        let ir = make_module(vec![IrType::U64; 4], vec![(l(0), IrType::U64)], insts_clobber, l(3));
+        let ll = emit_llvm_ir(&ir, EmitMode::Executable);
+        assert!(
+            ll.contains("call { i64, i1 } @llvm.usub.with.overflow.i64"),
+            "expected usub check when x is overwritten:\n{ll}"
+        );
+
+        // Signed subtraction stays plain (no unsigned check matching)
+        let insts_signed = vec![
+            IrInst::UnOp { dst: l(1), op: IrUnOp::Neg, operand_ty: IrType::I64, operand: l(0) },
+            IrInst::BinOp { dst: l(2), op: IrBinOp::BitAnd, operand_ty: IrType::I64, lhs: l(0), rhs: l(1) },
+            IrInst::BinOp { dst: l(3), op: IrBinOp::Sub, operand_ty: IrType::I64, lhs: l(0), rhs: l(2) },
+        ];
+        assert!(!is_isolate_lowest_set_bit_sub(&insts_signed, 2, IrType::I64, l(0), l(2)));
+    }
+
+    #[test]
+    fn isolate_lsb_sub_runtime_edge_values() {
+        let l = |i| LocalId(i);
+        // Function test_fn(x: u64) -> u64 { x - (x & -x) } compiled via LLVM O2 + llc + cc
+        let insts = vec![
+            IrInst::UnOp { dst: l(1), op: IrUnOp::Neg, operand_ty: IrType::U64, operand: l(0) },
+            IrInst::BinOp { dst: l(2), op: IrBinOp::BitAnd, operand_ty: IrType::U64, lhs: l(0), rhs: l(1) },
+            IrInst::BinOp { dst: l(3), op: IrBinOp::Sub, operand_ty: IrType::U64, lhs: l(0), rhs: l(2) },
+        ];
+        let mut ir = make_module(vec![IrType::U64; 4], vec![(l(0), IrType::U64)], insts, l(3));
+        // Keep test_fn externally callable with default C CC for the C test harness.
+        ir.entry_func = None;
+        ir.exports = vec![("test_fn".to_string(), FuncId(0))];
+        let ll = emit_llvm_ir(&ir, EmitMode::Executable);
+        let opt = crate::optimize_llvm_ir(&ll, crate::OptLevel::O2).expect("opt ok");
+        assert!(
+            !opt.contains("usub.with.overflow") && !opt.contains("llvm.trap"),
+            "optimized IR must contain no overflow check or trap:\n{opt}"
+        );
+        // Strip @main from emitted IR so our C harness can provide main().
+        let no_main = opt
+            .split("define noundef i32 @main(")
+            .next()
+            .unwrap()
+            .to_string();
+        let tmp_dir = std::env::temp_dir().join(format!("gobln_lsb_test_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        let ll_path = tmp_dir.join("fn.ll");
+        let obj_path = tmp_dir.join("fn.o");
+        let c_path = tmp_dir.join("driver.c");
+        let bin_path = tmp_dir.join("driver");
+        std::fs::write(&ll_path, &no_main).expect("write ll");
+        let llc = std::process::Command::new("llc")
+            .args(["-O2", "-filetype=obj", ll_path.to_str().unwrap(), "-o", obj_path.to_str().unwrap()])
+            .output()
+            .expect("llc");
+        assert!(llc.status.success(), "llc failed: {}", String::from_utf8_lossy(&llc.stderr));
+        let c_src = r#"
+#include <stdint.h>
+#include <stdio.h>
+extern uint64_t __gob_fn_0_test_fn(uint64_t x);
+int main(void) {
+    struct { uint64_t in; uint64_t exp; } cases[] = {
+        { 0ULL, 0ULL },
+        { 1ULL, 0ULL },
+        { UINT64_MAX, UINT64_MAX - 1ULL },
+        { 1ULL << 63, 0ULL },
+    };
+    for (int i = 0; i < 4; i++) {
+        uint64_t got = __gob_fn_0_test_fn(cases[i].in);
+        if (got != cases[i].exp) {
+            fprintf(stderr, "case %d: in=%llu got=%llu exp=%llu\n",
+                i, (unsigned long long)cases[i].in, (unsigned long long)got, (unsigned long long)cases[i].exp);
+            return 1;
+        }
+    }
+    return 0;
+}
+"#;
+        std::fs::write(&c_path, c_src).expect("write c");
+        let link = std::process::Command::new("cc")
+            .args([c_path.to_str().unwrap(), obj_path.to_str().unwrap(), "-o", bin_path.to_str().unwrap()])
+            .output()
+            .expect("cc link");
+        assert!(link.status.success(), "cc failed: {}", String::from_utf8_lossy(&link.stderr));
+        let run = std::process::Command::new(&bin_path).output().expect("run driver");
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        assert!(run.status.success(), "driver failed: {}", String::from_utf8_lossy(&run.stderr));
+    }
 }

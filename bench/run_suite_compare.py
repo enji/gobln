@@ -91,6 +91,19 @@ SPECS: dict[str, BenchSpec] = {
             "Rust uses safe mutable `Vec<i32>` with `black_box(N)`; OCaml uses mutable `int array` with `Sys.opaque_identity`.",
         ],
     ),
+    "nqueen": BenchSpec(
+        name="nqueen",
+        n_desc="N = 13",
+        n_value=13,
+        gob_rel="bench/gob/nqueen.gob",
+        rust_rel="bench/rust/src/bin/nqueen.rs",
+        ocaml_mut_rel="bench/ocaml/nqueen_mut.ml",
+        notes=[
+            "Pure bitmask backtracking N-Queens kernel (zero heap allocation, no array indexing, no symmetry halving).",
+            "Gobln uses `u64` bitmasks with `~avail + 1u64`, logical `>>`, and bounded `(0..remaining).foldb(...)` (100% total, no `with(Diverge)`).",
+            "Rust uses `u64` bitmasks with `avail.wrapping_neg()`; OCaml uses native `int` with `land`/`lor`/`lnot`/`lsl`/`lsr`, mutable `ref` loop, and `Sys.opaque_identity`.",
+        ],
+    ),
 }
 
 

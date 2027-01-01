@@ -1,0 +1,38 @@
+const N: i64 = 13;
+
+fn solve(remaining: i64, all: u64, cols: u64, diag1: u64, diag2: u64) -> i64 {
+  if cols == all {
+    1
+  } else if remaining > 0 {
+    let available = all & ~(cols | diag1 | diag2);
+    let (_, total) = (0..remaining).foldb((available, 0), |(avail, acc), _| {
+      if avail == 0u64 {
+        Stop((0u64, acc))
+      } else {
+        let bit = avail & (~avail + 1u64);
+        let next_avail = avail - bit;
+        let sub = solve(
+          remaining - 1,
+          all,
+          cols | bit,
+          (diag1 | bit) << 1u64,
+          (diag2 | bit) >> 1u64,
+        );
+        Continue((next_avail, acc + sub))
+      }
+    });
+    total
+  } else {
+    0
+  }
+}
+
+fn nqueen(n: i64) -> i64 {
+  let all = (1u64 << (n as u64)) - 1u64;
+  solve(n, all, 0u64, 0u64, 0u64)
+}
+
+fn main() with(Console) {
+  let count = nqueen(N);
+  println("{count}");
+}

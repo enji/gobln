@@ -151,10 +151,15 @@ fn doc_list_schema_determinism_and_reconciliation() {
         counts, expected_counts,
         "TSV counts must reconcile with gobln-doc model"
     );
+    let public_stub_count = stdlib
+        .stubs
+        .iter()
+        .filter(|s| !s.sig.name.starts_with('_'))
+        .count();
     assert_eq!(
         counts.get(&("builtin", "fn")).copied().unwrap_or(0),
-        stdlib.stubs.len(),
-        "builtin fn rows must reconcile with stdlib.stubs"
+        public_stub_count,
+        "public builtin fn rows must reconcile with public stdlib.stubs"
     );
     assert!(
         counts.get(&("stdlib", "fn")).copied().unwrap_or(0) > 0,
