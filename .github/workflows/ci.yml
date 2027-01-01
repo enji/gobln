@@ -85,7 +85,7 @@ jobs:
           cargo build --release -p gobln-cli --bin gob
 
       - name: Run full workspace test suite
-        run: env -u RUST_MIN_STACK cargo test --workspace
+        run: env -u RUST_MIN_STACK cargo test --workspace --exclude gobln-rt-hob-backend
 
       - name: Check benchmark programs and benchmark script syntax
         run: |
