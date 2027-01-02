@@ -78,14 +78,6 @@ These files are the source of truth for user-project AI documentation and are sy
 
 ## 5. Mandatory Verification Workflow
 
-After modifying compiler code, standard library stubs/implementations, `spec/`, or `doc/ai/` documents, run:
-
-```sh
-cargo test
-gob doc --check
-rake docs:check_templates
-```
-
 When modifying `crates/gobln-runtime`, rebuild `libgobln_runtime.a` explicitly (`cargo build --offline -p gobln-cli --bin gob` does not rebuild it):
 
 ```sh
@@ -94,3 +86,12 @@ cargo build --offline --release -p gobln-runtime   # benchmarks: no alloc-teleme
 # Telemetry gates only (isolated target dir, matching bench/run_p1_bench.py):
 cargo build --offline --release -p gobln-runtime --features alloc-telemetry --target-dir target/rt-telemetry
 ```
+
+## Tooling & Token Efficiency
+
+- **Find files:** Use `fd` (e.g., `fd -e rs crates/`); avoid `find` or recursive `ls`.
+- **Search text:** Use `rg -n` with narrow paths before opening files. Do not read whole large files (`codegen.rs`, `checker.rs`, `lower.rs`) — inspect only matched line ranges.
+- **Structural search:** Use `sg` (`ast-grep`) for Rust AST queries (e.g., `sg -p 'IrInst::$VAR' crates/`) to locate `match` arms, signatures, and call sites accurately.
+- **Repo scale:** Use `tokei <dir>` instead of `find | wc -l`.
+- **Tests:** Prefer targeted `cargo nextest run --offline -p <pkg>` or `--test <name>`. Use `cargo test --doc --offline` only when doctests are affected.
+- **Reporting:** Summarize scope with `git diff --stat` instead of pasting full diffs.
