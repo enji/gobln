@@ -92,6 +92,10 @@ pub enum IrType {
   Usize,
   F32,
   F64,
+  /// Concrete 16-byte aligned 4-lane `f32` SIMD vector (`<4 x float>` / `v128`).
+  F32x4,
+  /// Concrete 16-byte aligned 2-lane `f64` SIMD vector (`<2 x double>` / `v128`).
+  F64x2,
   Bool,
   StringPtr,
   StructPtr(StructId),
@@ -199,6 +203,8 @@ impl IrType {
       | Self::Usize
       | Self::F32
       | Self::F64
+      | Self::F32x4
+      | Self::F64x2
       | Self::Bool
       | Self::EnumScalar(_)
       | Self::InlineArray(_)
@@ -215,6 +221,7 @@ impl IrType {
       Self::Unit => 0,
       Self::U8 => 1,
       Self::I64 | Self::U64 | Self::Usize | Self::F64 | Self::FnPtr => 8,
+      Self::F32x4 | Self::F64x2 => 16,
       Self::I32
       | Self::U16
       | Self::U32
@@ -252,6 +259,7 @@ impl IrType {
     match self {
       Self::Unit | Self::U8 => 1,
       Self::I64 | Self::U64 | Self::Usize | Self::F64 | Self::FnPtr => 8,
+      Self::F32x4 | Self::F64x2 => 16,
       _ => 4,
     }
   }
@@ -303,6 +311,22 @@ pub struct EnumLayout {
   /// True when all variants have zero payloads (lowers to plain `i32` tags with zero allocation).
   pub is_unit_only: bool,
   pub variants: Vec<VariantLayout>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SimdBinOpKind {
+  Add,
+  Sub,
+  Mul,
+  Div,
+  Min,
+  Max,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SimdUnOpKind {
+  Sqrt,
+  RsqrtApprox,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1343,6 +1367,50 @@ pub enum IrInst {
     dst: LocalId,
     val: LocalId,
     ty: IrType,
+  },
+
+  // ===== Concrete SIMD (`f32x4` / `f64x2`) =====
+  SimdSplat {
+    dst: LocalId,
+    val: LocalId,
+    ty: IrType,
+  },
+  SimdNew {
+    dst: LocalId,
+    lanes: Vec<LocalId>,
+    ty: IrType,
+  },
+  SimdExtract {
+    dst: LocalId,
+    vec: LocalId,
+    lane: u32,
+    vec_ty: IrType,
+  },
+  SimdBinOp {
+    dst: LocalId,
+    op: SimdBinOpKind,
+    lhs: LocalId,
+    rhs: LocalId,
+    ty: IrType,
+  },
+  SimdUnOp {
+    dst: LocalId,
+    op: SimdUnOpKind,
+    val: LocalId,
+    ty: IrType,
+  },
+  SimdFma {
+    dst: LocalId,
+    a: LocalId,
+    b: LocalId,
+    c: LocalId,
+    ty: IrType,
+  },
+  SimdSum {
+    dst: LocalId,
+    vec: LocalId,
+    vec_ty: IrType,
+    reassoc: bool,
   },
 
   // ===== BitSet =====

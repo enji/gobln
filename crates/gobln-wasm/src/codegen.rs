@@ -9270,6 +9270,17 @@ impl<'a> WasmEmitter<'a> {
         }
         f.instruction(&Instruction::LocalSet(d));
       }
+      IrInst::SimdSplat { .. }
+      | IrInst::SimdNew { .. }
+      | IrInst::SimdExtract { .. }
+      | IrInst::SimdBinOp { .. }
+      | IrInst::SimdUnOp { .. }
+      | IrInst::SimdFma { .. }
+      | IrInst::SimdSum { .. } => {
+        // Phase 1 concrete SIMD (`f32x4` / `f64x2`) lowers to LLVM `<4 x float>` / `<2 x double>`.
+        // Wasm `v128` lowering is deferred to Phase 2.
+        f.instruction(&Instruction::Unreachable);
+      }
     }
     if !cache_handled {
       if may_invalidate_wasm_vec_cache(inst) {
@@ -11349,6 +11360,13 @@ fn inst_def_for_hoist(inst: &IrInst) -> Option<LocalId> {
     | IrInst::Fma { dst, .. }
     | IrInst::Select { dst, .. }
     | IrInst::RsqrtApprox { dst, .. }
+    | IrInst::SimdSplat { dst, .. }
+    | IrInst::SimdNew { dst, .. }
+    | IrInst::SimdExtract { dst, .. }
+    | IrInst::SimdBinOp { dst, .. }
+    | IrInst::SimdUnOp { dst, .. }
+    | IrInst::SimdFma { dst, .. }
+    | IrInst::SimdSum { dst, .. }
     | IrInst::DictNew { dst, .. }
     | IrInst::EffectDictNew { dst, .. }
     | IrInst::FnMake { dst, .. }
@@ -11540,6 +11558,7 @@ fn ir_to_wasm_ty(ty: IrType) -> Option<ValType> {
     | IrType::HobPtr => Some(ValType::I32),
     IrType::F32 => Some(ValType::F32),
     IrType::F64 => Some(ValType::F64),
+    IrType::F32x4 | IrType::F64x2 => None,
   }
 }
 
@@ -11668,6 +11687,9 @@ fn emit_wasm_pod_store_field(f: &mut Function, ty: IrType, offset: u32) {
     IrType::F64 => {
       f.instruction(&Instruction::F64Store(mem_arg(offset, 3)));
     }
+    IrType::F32x4 | IrType::F64x2 => {
+      f.instruction(&Instruction::Unreachable);
+    }
     _ => panic!("unexpected non-POD field type in emit_wasm_pod_store_field: {ty:?}"),
   }
 }
@@ -11695,6 +11717,9 @@ fn emit_wasm_pod_load_field(f: &mut Function, ty: IrType, offset: u32) {
     }
     IrType::F64 => {
       f.instruction(&Instruction::F64Load(mem_arg(offset, 3)));
+    }
+    IrType::F32x4 | IrType::F64x2 => {
+      f.instruction(&Instruction::Unreachable);
     }
     _ => panic!("unexpected non-POD field type in emit_wasm_pod_load_field: {ty:?}"),
   }
@@ -11847,6 +11872,9 @@ fn emit_store(f: &mut Function, ty: IrType, offset: u32) {
     IrType::F64 => {
       f.instruction(&Instruction::F64Store(mem_arg(offset, 3)));
     }
+    IrType::F32x4 | IrType::F64x2 => {
+      f.instruction(&Instruction::Unreachable);
+    }
     IrType::I32
     | IrType::U16
     | IrType::U32
@@ -11895,6 +11923,9 @@ fn emit_load(f: &mut Function, ty: IrType, offset: u32) {
     }
     IrType::F64 => {
       f.instruction(&Instruction::F64Load(mem_arg(offset, 3)));
+    }
+    IrType::F32x4 | IrType::F64x2 => {
+      f.instruction(&Instruction::Unreachable);
     }
     IrType::I32
     | IrType::U16

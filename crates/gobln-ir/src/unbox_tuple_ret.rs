@@ -107,6 +107,13 @@ fn collect_non_call_func_refs(module: &IrModule) -> HashSet<FuncId> {
           | IrInst::Fma { .. }
           | IrInst::Select { .. }
           | IrInst::RsqrtApprox { .. }
+          | IrInst::SimdSplat { .. }
+          | IrInst::SimdNew { .. }
+          | IrInst::SimdExtract { .. }
+          | IrInst::SimdBinOp { .. }
+          | IrInst::SimdUnOp { .. }
+          | IrInst::SimdFma { .. }
+          | IrInst::SimdSum { .. }
           | IrInst::UnOp { .. }
           | IrInst::StructNew { .. }
           | IrInst::StructGet { .. }

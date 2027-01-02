@@ -951,6 +951,13 @@ pub(crate) fn inst_def(inst: &IrInst) -> Option<LocalId> {
     | IrInst::Fma { dst, .. }
     | IrInst::Select { dst, .. }
     | IrInst::RsqrtApprox { dst, .. }
+    | IrInst::SimdSplat { dst, .. }
+    | IrInst::SimdNew { dst, .. }
+    | IrInst::SimdExtract { dst, .. }
+    | IrInst::SimdBinOp { dst, .. }
+    | IrInst::SimdUnOp { dst, .. }
+    | IrInst::SimdFma { dst, .. }
+    | IrInst::SimdSum { dst, .. }
     | IrInst::UnOp { dst, .. }
     | IrInst::StructNew { dst, .. }
     | IrInst::FnMake { dst, .. }
@@ -1233,6 +1240,11 @@ fn inst_borrowed_uses(inst: &IrInst, callee_borrows: &[Vec<bool>]) -> Vec<LocalI
       ..
     } => vec![*cond, *then_val, *else_val],
     IrInst::RsqrtApprox { val, .. } => vec![*val],
+    IrInst::SimdSplat { val, .. } | IrInst::SimdUnOp { val, .. } => vec![*val],
+    IrInst::SimdNew { lanes, .. } => lanes.clone(),
+    IrInst::SimdExtract { vec, .. } | IrInst::SimdSum { vec, .. } => vec![*vec],
+    IrInst::SimdBinOp { lhs, rhs, .. } => vec![*lhs, *rhs],
+    IrInst::SimdFma { a, b, c, .. } => vec![*a, *b, *c],
     IrInst::UnOp { operand, .. } => vec![*operand],
     IrInst::SoaLen { vec, .. } | IrInst::SoaColGet { vec, .. } => vec![*vec],
     IrInst::SoaWithCapacity { cap, .. } => vec![*cap],

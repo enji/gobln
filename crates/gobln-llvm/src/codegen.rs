@@ -534,6 +534,16 @@ declare float @llvm.maximum.f32(float, float)
 declare double @llvm.maximum.f64(double, double)
 declare float @llvm.fma.f32(float, float, float)
 declare double @llvm.fma.f64(double, double, double)
+declare <4 x float> @llvm.sqrt.v4f32(<4 x float>)
+declare <2 x double> @llvm.sqrt.v2f64(<2 x double>)
+declare <4 x float> @llvm.minimum.v4f32(<4 x float>, <4 x float>)
+declare <2 x double> @llvm.minimum.v2f64(<2 x double>, <2 x double>)
+declare <4 x float> @llvm.maximum.v4f32(<4 x float>, <4 x float>)
+declare <2 x double> @llvm.maximum.v2f64(<2 x double>, <2 x double>)
+declare <4 x float> @llvm.fma.v4f32(<4 x float>, <4 x float>, <4 x float>)
+declare <2 x double> @llvm.fma.v2f64(<2 x double>, <2 x double>, <2 x double>)
+declare float @llvm.vector.reduce.fadd.v4f32(float, <4 x float>)
+declare double @llvm.vector.reduce.fadd.v2f64(double, <2 x double>)
 declare void @llvm.assume(i1)
 
 "#,
@@ -6393,6 +6403,166 @@ declare i64 @gob_hob_wake(ptr, ptr)
         }
         self.store_local(ir_fn, *dst, &t);
       }
+      IrInst::SimdSplat { dst, val, ty } => {
+        let v = self.load_local(ir_fn, *val);
+        let (vt, elt, n) = if *ty == IrType::F32x4 {
+          ("<4 x float>", "float", 4)
+        } else {
+          ("<2 x double>", "double", 2)
+        };
+        let t0 = self.tmp();
+        let t = self.tmp();
+        let _ = writeln!(self.out, "  {t0} = insertelement {vt} poison, {elt} {v}, i32 0");
+        let _ = writeln!(
+          self.out,
+          "  {t} = shufflevector {vt} {t0}, {vt} poison, <{n} x i32> zeroinitializer"
+        );
+        self.store_local(ir_fn, *dst, &t);
+      }
+      IrInst::SimdNew { dst, lanes, ty } => {
+        let (vt, elt) = if *ty == IrType::F32x4 {
+          ("<4 x float>", "float")
+        } else {
+          ("<2 x double>", "double")
+        };
+        let mut cur = "poison".to_string();
+        for (i, &lid) in lanes.iter().enumerate() {
+          let lv = self.load_local(ir_fn, lid);
+          let next = self.tmp();
+          let _ = writeln!(self.out, "  {next} = insertelement {vt} {cur}, {elt} {lv}, i32 {i}");
+          cur = next;
+        }
+        self.store_local(ir_fn, *dst, &cur);
+      }
+      IrInst::SimdExtract {
+        dst,
+        vec,
+        lane,
+        vec_ty,
+      } => {
+        let vv = self.load_local(ir_fn, *vec);
+        let vt = llvm_ty(*vec_ty);
+        let t = self.tmp();
+        let _ = writeln!(self.out, "  {t} = extractelement {vt} {vv}, i32 {lane}");
+        self.store_local(ir_fn, *dst, &t);
+      }
+      IrInst::SimdBinOp {
+        dst,
+        op,
+        lhs,
+        rhs,
+        ty,
+      } => {
+        let l = self.load_local(ir_fn, *lhs);
+        let r = self.load_local(ir_fn, *rhs);
+        let (vt, suf) = if *ty == IrType::F32x4 {
+          ("<4 x float>", "v4f32")
+        } else {
+          ("<2 x double>", "v2f64")
+        };
+        let t = self.tmp();
+        match op {
+          gobln_ir::SimdBinOpKind::Add => {
+            let _ = writeln!(self.out, "  {t} = fadd {vt} {l}, {r}");
+          }
+          gobln_ir::SimdBinOpKind::Sub => {
+            let _ = writeln!(self.out, "  {t} = fsub {vt} {l}, {r}");
+          }
+          gobln_ir::SimdBinOpKind::Mul => {
+            let _ = writeln!(self.out, "  {t} = fmul {vt} {l}, {r}");
+          }
+          gobln_ir::SimdBinOpKind::Div => {
+            let _ = writeln!(self.out, "  {t} = fdiv {vt} {l}, {r}");
+          }
+          gobln_ir::SimdBinOpKind::Min => {
+            let _ = writeln!(self.out, "  {t} = call {vt} @llvm.minimum.{suf}({vt} {l}, {vt} {r})");
+          }
+          gobln_ir::SimdBinOpKind::Max => {
+            let _ = writeln!(self.out, "  {t} = call {vt} @llvm.maximum.{suf}({vt} {l}, {vt} {r})");
+          }
+        }
+        self.store_local(ir_fn, *dst, &t);
+      }
+      IrInst::SimdUnOp { dst, op, val, ty } => {
+        let vv = self.load_local(ir_fn, *val);
+        let (vt, elt, suf, n) = if *ty == IrType::F32x4 {
+          ("<4 x float>", "float", "v4f32", 4)
+        } else {
+          ("<2 x double>", "double", "v2f64", 2)
+        };
+        let sq = self.tmp();
+        let _ = writeln!(self.out, "  {sq} = call {vt} @llvm.sqrt.{suf}({vt} {vv})");
+        match op {
+          gobln_ir::SimdUnOpKind::Sqrt => {
+            self.store_local(ir_fn, *dst, &sq);
+          }
+          gobln_ir::SimdUnOpKind::RsqrtApprox => {
+            let one0 = self.tmp();
+            let ones = self.tmp();
+            let t = self.tmp();
+            let _ = writeln!(self.out, "  {one0} = insertelement {vt} poison, {elt} 1.0, i32 0");
+            let _ = writeln!(
+              self.out,
+              "  {ones} = shufflevector {vt} {one0}, {vt} poison, <{n} x i32> zeroinitializer"
+            );
+            if *ty == IrType::F32x4 && is_x86_64_target() {
+              let _ = writeln!(self.out, "  {t} = fdiv arcp afn {vt} {ones}, {sq}");
+            } else {
+              let _ = writeln!(self.out, "  {t} = fdiv {vt} {ones}, {sq}");
+            }
+            self.store_local(ir_fn, *dst, &t);
+          }
+        }
+      }
+      IrInst::SimdFma { dst, a, b, c, ty } => {
+        let av = self.load_local(ir_fn, *a);
+        let bv = self.load_local(ir_fn, *b);
+        let cv = self.load_local(ir_fn, *c);
+        let (vt, suf) = if *ty == IrType::F32x4 {
+          ("<4 x float>", "v4f32")
+        } else {
+          ("<2 x double>", "v2f64")
+        };
+        let t = self.tmp();
+        let _ = writeln!(
+          self.out,
+          "  {t} = call {vt} @llvm.fma.{suf}({vt} {av}, {vt} {bv}, {vt} {cv})"
+        );
+        self.store_local(ir_fn, *dst, &t);
+      }
+      IrInst::SimdSum {
+        dst,
+        vec,
+        vec_ty,
+        reassoc,
+      } => {
+        let vv = self.load_local(ir_fn, *vec);
+        let (vt, elt, suf, n) = if *vec_ty == IrType::F32x4 {
+          ("<4 x float>", "float", "v4f32", 4usize)
+        } else {
+          ("<2 x double>", "double", "v2f64", 2usize)
+        };
+        if *reassoc {
+          let t = self.tmp();
+          let _ = writeln!(
+            self.out,
+            "  {t} = call reassoc {elt} @llvm.vector.reduce.fadd.{suf}({elt} -0.0, {vt} {vv})"
+          );
+          self.store_local(ir_fn, *dst, &t);
+        } else {
+          // Strict left-to-right horizontal reduction with no `reassoc`.
+          let mut acc = self.tmp();
+          let _ = writeln!(self.out, "  {acc} = extractelement {vt} {vv}, i32 0");
+          for i in 1..n {
+            let lane_v = self.tmp();
+            let next = self.tmp();
+            let _ = writeln!(self.out, "  {lane_v} = extractelement {vt} {vv}, i32 {i}");
+            let _ = writeln!(self.out, "  {next} = fadd {elt} {acc}, {lane_v}");
+            acc = next;
+          }
+          self.store_local(ir_fn, *dst, &acc);
+        }
+      }
     }
   }
 
@@ -8280,7 +8450,7 @@ fn zero_literal(ty: IrType) -> &'static str {
     | IrType::Usize
     | IrType::EnumScalar(_) => "0",
     IrType::F32 | IrType::F64 => "0.0",
-    IrType::FnPtr => "zeroinitializer",
+    IrType::FnPtr | IrType::F32x4 | IrType::F64x2 => "zeroinitializer",
     _ => "null",
   }
 }

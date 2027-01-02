@@ -439,6 +439,8 @@ impl ModuleLowerer {
       Ty::Usize => IrType::Usize,
       Ty::F32 => IrType::F32,
       Ty::F64 => IrType::F64,
+      Ty::F32x4 => IrType::F32x4,
+      Ty::F64x2 => IrType::F64x2,
       Ty::Bool => IrType::Bool,
       Ty::String => IrType::StringPtr,
       Ty::Array(elem, len) => {
@@ -7245,6 +7247,23 @@ impl<'m> FnBuilder<'m> {
             return None;
           };
           let dst = self.new_local(ir_ty);
+          if matches!(op_ty, IrType::F32x4 | IrType::F64x2) {
+            let simd_op = match op {
+              BinaryOp::Add => crate::ir::SimdBinOpKind::Add,
+              BinaryOp::Sub => crate::ir::SimdBinOpKind::Sub,
+              BinaryOp::Mul => crate::ir::SimdBinOpKind::Mul,
+              BinaryOp::Div => crate::ir::SimdBinOpKind::Div,
+              _ => unreachable!("unexpected binary op on SIMD: {op:?}"),
+            };
+            self.emit(IrInst::SimdBinOp {
+              dst,
+              op: simd_op,
+              lhs: l,
+              rhs: r,
+              ty: op_ty,
+            });
+            return Some(dst);
+          }
           if op_ty == IrType::BigIntPtr {
             let bi_op = match op {
               BinaryOp::Add => IrBigIntBinaryOp::Add,
@@ -8556,6 +8575,90 @@ impl<'m> FnBuilder<'m> {
         let val = self.lower_expr(&args[0]).expect("rsqrt_approx val");
         let dst = self.new_local(ty);
         self.emit(IrInst::RsqrtApprox { dst, val, ty });
+        Some(dst)
+      }
+      IntrinsicOp::SimdSplat => {
+        let ty = self.module.lower_ty(res_ty);
+        let val = self.lower_expr(&args[0]).expect("simd splat val");
+        let dst = self.new_local(ty);
+        self.emit(IrInst::SimdSplat { dst, val, ty });
+        Some(dst)
+      }
+      IntrinsicOp::SimdNew => {
+        let ty = self.module.lower_ty(res_ty);
+        let mut lanes = Vec::with_capacity(args.len());
+        for a in args {
+          lanes.push(self.lower_expr(a).expect("simd new lane"));
+        }
+        let dst = self.new_local(ty);
+        self.emit(IrInst::SimdNew { dst, lanes, ty });
+        Some(dst)
+      }
+      IntrinsicOp::SimdLane(lane) => {
+        let vec_ty = self.module.lower_ty(&args[0].ty);
+        let vec = self.lower_expr(&args[0]).expect("simd lane vec");
+        let lane_ty = if vec_ty == IrType::F32x4 { IrType::F32 } else { IrType::F64 };
+        let dst = self.new_local(lane_ty);
+        self.emit(IrInst::SimdExtract {
+          dst,
+          vec,
+          lane,
+          vec_ty,
+        });
+        Some(dst)
+      }
+      IntrinsicOp::SimdFma => {
+        let ty = self.module.lower_ty(&args[0].ty);
+        let a = self.lower_expr(&args[0]).expect("simd fma a");
+        let b = self.lower_expr(&args[1]).expect("simd fma b");
+        let c = self.lower_expr(&args[2]).expect("simd fma c");
+        let dst = self.new_local(ty);
+        self.emit(IrInst::SimdFma { dst, a, b, c, ty });
+        Some(dst)
+      }
+      IntrinsicOp::SimdSqrt | IntrinsicOp::SimdRsqrtApprox => {
+        let ty = self.module.lower_ty(&args[0].ty);
+        let val = self.lower_expr(&args[0]).expect("simd unary val");
+        let dst = self.new_local(ty);
+        let op = if matches!(op, IntrinsicOp::SimdSqrt) {
+          crate::ir::SimdUnOpKind::Sqrt
+        } else {
+          crate::ir::SimdUnOpKind::RsqrtApprox
+        };
+        self.emit(IrInst::SimdUnOp { dst, op, val, ty });
+        Some(dst)
+      }
+      IntrinsicOp::SimdMin | IntrinsicOp::SimdMax => {
+        let ty = self.module.lower_ty(&args[0].ty);
+        let lhs = self.lower_expr(&args[0]).expect("simd min/max lhs");
+        let rhs = self.lower_expr(&args[1]).expect("simd min/max rhs");
+        let dst = self.new_local(ty);
+        let op = if matches!(op, IntrinsicOp::SimdMin) {
+          crate::ir::SimdBinOpKind::Min
+        } else {
+          crate::ir::SimdBinOpKind::Max
+        };
+        self.emit(IrInst::SimdBinOp {
+          dst,
+          op,
+          lhs,
+          rhs,
+          ty,
+        });
+        Some(dst)
+      }
+      IntrinsicOp::SimdSum | IntrinsicOp::SimdSumReassoc => {
+        let vec_ty = self.module.lower_ty(&args[0].ty);
+        let vec = self.lower_expr(&args[0]).expect("simd sum vec");
+        let lane_ty = if vec_ty == IrType::F32x4 { IrType::F32 } else { IrType::F64 };
+        let dst = self.new_local(lane_ty);
+        let reassoc = matches!(op, IntrinsicOp::SimdSumReassoc);
+        self.emit(IrInst::SimdSum {
+          dst,
+          vec,
+          vec_ty,
+          reassoc,
+        });
         Some(dst)
       }
       IntrinsicOp::FloatFormatFixed => {

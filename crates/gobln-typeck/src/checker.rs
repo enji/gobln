@@ -5893,6 +5893,7 @@ impl<'a> TypeChecker<'a> {
         return true;
       }
       "error" | "std::error" if matches!(func_part, "new" | "other") => return true,
+      "f32x4" | "f64x2" if matches!(func_part, "splat" | "new") => return true,
       "float" | "std::float"
         if matches!(
           func_part,
@@ -6221,6 +6222,11 @@ impl<'a> TypeChecker<'a> {
         return self.err_expr(span);
       }
       return self.check_conv(conv_kind, &type_args[0], &args[0], span);
+    }
+
+    // 0b. Concrete SIMD constructors and dot-call methods (`f32x4` / `f64x2`).
+    if let Some(res) = self.try_check_simd_intrinsic(&fn_name, type_args, args, span) {
+      return res;
     }
 
     // 1. Bounded traversal primitives & converge.
@@ -13089,6 +13095,192 @@ impl<'a> TypeChecker<'a> {
   }
 
   #[inline(never)]
+  fn try_check_simd_intrinsic(
+    &mut self,
+    name: &str,
+    type_args: &[TypeExpr],
+    args: &[Expr],
+    span: Span,
+  ) -> Option<TypedExpr> {
+    let err = |this: &mut Self, msg: String| {
+      this.diagnostics.push(this.diag(E0202_TYPE_MISMATCH, msg, span));
+      TypedExpr {
+        kind: TypedExprKind::Error,
+        ty: Ty::Error,
+        span,
+      }
+    };
+    let reject_targs = |this: &mut Self| {
+      if !type_args.is_empty() {
+        this.diagnostics.push(this.diag(
+          E0206_ARITY_MISMATCH,
+          format!("`{name}` does not take type arguments"),
+          span,
+        ));
+      }
+    };
+    match name {
+      "f32x4::splat" | "f64x2::splat" => {
+        reject_targs(self);
+        let (vec_ty, lane_ty) = if name.starts_with("f32x4") {
+          (Ty::F32x4, Ty::F32)
+        } else {
+          (Ty::F64x2, Ty::F64)
+        };
+        if !self.check_arity(name, args, 1, span) {
+          return Some(self.err_expr(span));
+        }
+        let v = self.check_expr(&args[0], Some(&lane_ty));
+        self.expect_ty_match(&lane_ty, &v.ty, v.span, &format!("`{name}` argument"));
+        return Some(TypedExpr {
+          kind: TypedExprKind::IntrinsicCall {
+            op: IntrinsicOp::SimdSplat,
+            args: vec![v],
+          },
+          ty: vec_ty,
+          span,
+        });
+      }
+      "f32x4::new" | "f64x2::new" => {
+        reject_targs(self);
+        let (vec_ty, lane_ty, arity) = if name.starts_with("f32x4") {
+          (Ty::F32x4, Ty::F32, 4)
+        } else {
+          (Ty::F64x2, Ty::F64, 2)
+        };
+        if !self.check_arity(name, args, arity, span) {
+          return Some(self.err_expr(span));
+        }
+        let mut typed_args = Vec::with_capacity(arity);
+        for (i, arg) in args.iter().enumerate() {
+          let v = self.check_expr(arg, Some(&lane_ty));
+          self.expect_ty_match(&lane_ty, &v.ty, v.span, &format!("`{name}` lane {i}"));
+          typed_args.push(v);
+        }
+        return Some(TypedExpr {
+          kind: TypedExprKind::IntrinsicCall {
+            op: IntrinsicOp::SimdNew,
+            args: typed_args,
+          },
+          ty: vec_ty,
+          span,
+        });
+      }
+      "fma" | "sqrt" | "rsqrt_approx" | "min" | "max" | "lane" | "sum" | "sum_reassoc" => {}
+      _ => return None,
+    }
+    let first = args.first()?;
+    let diag_snap = self.diagnostics.len();
+    let tv_snap = self.ty_vars.clone();
+    let recipe_snap = self.recipe_binding_scopes.clone();
+    let recipe_id_snap = self.next_recipe_id;
+    let probe = self.check_expr(first, None);
+    let recv_ty = self.resolve_ty(&probe.ty);
+    self.diagnostics.truncate(diag_snap);
+    self.ty_vars = tv_snap;
+    self.recipe_binding_scopes = recipe_snap;
+    self.next_recipe_id = recipe_id_snap;
+    let (vec_ty, lane_ty, lane_count) = match recv_ty {
+      Ty::F32x4 => (Ty::F32x4, Ty::F32, 4u32),
+      Ty::F64x2 => (Ty::F64x2, Ty::F64, 2u32),
+      _ => return None,
+    };
+    reject_targs(self);
+    match name {
+      "sqrt" | "rsqrt_approx" | "sum" | "sum_reassoc" => {
+        if !self.check_arity(name, args, 1, span) {
+          return Some(self.err_expr(span));
+        }
+        let v = self.check_expr(&args[0], Some(&vec_ty));
+        let (op, ret_ty) = match name {
+          "sqrt" => (IntrinsicOp::SimdSqrt, vec_ty),
+          "rsqrt_approx" => (IntrinsicOp::SimdRsqrtApprox, vec_ty),
+          "sum" => (IntrinsicOp::SimdSum, lane_ty),
+          "sum_reassoc" => (IntrinsicOp::SimdSumReassoc, lane_ty),
+          _ => unreachable!(),
+        };
+        Some(TypedExpr {
+          kind: TypedExprKind::IntrinsicCall { op, args: vec![v] },
+          ty: ret_ty,
+          span,
+        })
+      }
+      "min" | "max" => {
+        if !self.check_arity(name, args, 2, span) {
+          return Some(self.err_expr(span));
+        }
+        let a = self.check_expr(&args[0], Some(&vec_ty));
+        let b = self.check_expr(&args[1], Some(&vec_ty));
+        self.expect_ty_match(&vec_ty, &b.ty, b.span, &format!("`{name}` argument"));
+        let op = if name == "min" {
+          IntrinsicOp::SimdMin
+        } else {
+          IntrinsicOp::SimdMax
+        };
+        Some(TypedExpr {
+          kind: TypedExprKind::IntrinsicCall { op, args: vec![a, b] },
+          ty: vec_ty,
+          span,
+        })
+      }
+      "fma" => {
+        if !self.check_arity(name, args, 3, span) {
+          return Some(self.err_expr(span));
+        }
+        let x = self.check_expr(&args[0], Some(&vec_ty));
+        let a = self.check_expr(&args[1], Some(&vec_ty));
+        let b = self.check_expr(&args[2], Some(&vec_ty));
+        self.expect_ty_match(&vec_ty, &a.ty, a.span, "`fma` first argument");
+        self.expect_ty_match(&vec_ty, &b.ty, b.span, "`fma` second argument");
+        Some(TypedExpr {
+          kind: TypedExprKind::IntrinsicCall {
+            op: IntrinsicOp::SimdFma,
+            args: vec![x, a, b],
+          },
+          ty: vec_ty,
+          span,
+        })
+      }
+      "lane" => {
+        if !self.check_arity(name, args, 2, span) {
+          return Some(self.err_expr(span));
+        }
+        let v = self.check_expr(&args[0], Some(&vec_ty));
+        let idx = match &args[1].kind {
+          ExprKind::IntLit(val, _) if (*val as u64) < (lane_count as u64) => *val as u32,
+          ExprKind::IntLit(val, _) => {
+            return Some(err(
+              self,
+              format!(
+                "`lane` index {val} is out of range for `{}` (expected 0..{lane_count})",
+                self.ty_str(&vec_ty)
+              ),
+            ));
+          }
+          _ => {
+            return Some(err(
+              self,
+              format!(
+                "`lane` requires a constant integer literal index in 0..{lane_count} for `{}`",
+                self.ty_str(&vec_ty)
+              ),
+            ));
+          }
+        };
+        Some(TypedExpr {
+          kind: TypedExprKind::IntrinsicCall {
+            op: IntrinsicOp::SimdLane(idx),
+            args: vec![v],
+          },
+          ty: lane_ty,
+          span,
+        })
+      }
+      _ => unreachable!(),
+    }
+  }
+
+  #[inline(never)]
   fn try_check_soa_intrinsic(
     &mut self,
     name: &str,
@@ -16835,7 +17027,9 @@ impl<'a> TypeChecker<'a> {
             }
           }
           let is_num_param = matches!(&resolved_ty, Ty::TypeParam(_)) && self.satisfies_trait(&resolved_ty, "Numeric");
-          let valid = resolved_ty.is_numeric() || is_num_param;
+          let is_simd_arith = matches!(resolved_ty, Ty::F32x4 | Ty::F64x2)
+            && matches!(op, BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div);
+          let valid = resolved_ty.is_numeric() || is_num_param || is_simd_arith;
           if !valid {
             self.diagnostics.push(
               self

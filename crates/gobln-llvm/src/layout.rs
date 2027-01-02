@@ -44,7 +44,7 @@ pub fn native_size(ty: IrType) -> u64 {
     | IrType::SqlitePtr
     | IrType::PgPtr
     | IrType::HobPtr => 8,
-    IrType::FnPtr => 16,
+    IrType::FnPtr | IrType::F32x4 | IrType::F64x2 => 16,
   }
 }
 
@@ -53,6 +53,7 @@ pub fn native_align(ty: IrType) -> u64 {
     IrType::Unit | IrType::U8 => 1,
     IrType::U16 => 2,
     IrType::I32 | IrType::U32 | IrType::F32 | IrType::Bool | IrType::EnumScalar(_) => 4,
+    IrType::F32x4 | IrType::F64x2 => 16,
     _ => 8,
   }
 }
@@ -67,6 +68,8 @@ pub fn llvm_ty(ty: IrType) -> &'static str {
     IrType::I64 | IrType::U64 | IrType::Usize => "i64",
     IrType::F32 => "float",
     IrType::F64 => "double",
+    IrType::F32x4 => "<4 x float>",
+    IrType::F64x2 => "<2 x double>",
     IrType::StringPtr
     | IrType::StructPtr(_)
     | IrType::EnumPtr(_)

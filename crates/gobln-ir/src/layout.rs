@@ -98,6 +98,8 @@ fn pod_scalar_size_align(ty: IrType, target: PodTarget) -> Option<(usize, usize)
     | IrType::SqlitePtr
     | IrType::PgPtr
     | IrType::HobPtr
+    | IrType::F32x4
+    | IrType::F64x2
     | IrType::FnPtr => None,
   }
 }

@@ -1,0 +1,183 @@
+use gobln::{EmitMode, check_program, emit_llvm_ir, lower_program, parse_source};
+use std::path::PathBuf;
+use std::process::Command;
+
+fn fresh_temp_dir(tag: &str) -> PathBuf {
+  let nanos = std::time::SystemTime::now()
+    .duration_since(std::time::UNIX_EPOCH)
+    .expect("clock")
+    .as_nanos();
+  let dir = std::env::temp_dir().join(format!("gobln_simd_{tag}_{}_{nanos}", std::process::id()));
+  std::fs::create_dir_all(&dir).expect("mkdir");
+  dir
+}
+
+fn gob_bin() -> PathBuf {
+  PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/debug/gob")
+}
+
+fn run_native(tag: &str, src: &str) -> String {
+  let dir = fresh_temp_dir(tag);
+  let file = dir.join("main.gob");
+  std::fs::write(&file, src).expect("write src");
+  let out = Command::new(gob_bin())
+    .args(["exec", "--target", "native", file.to_str().unwrap()])
+    .output()
+    .expect("run gob exec --target native");
+  let _ = std::fs::remove_dir_all(&dir);
+  assert!(
+    out.status.success(),
+    "gob exec failed:\nstdout:\n{}\nstderr:\n{}",
+    String::from_utf8_lossy(&out.stdout),
+    String::from_utf8_lossy(&out.stderr)
+  );
+  String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+#[test]
+fn simd_f32x4_and_f64x2_ops_args_returns_and_ieee_semantics() {
+  let src = r#"
+fn add_f32x4(a: f32x4, b: f32x4) -> f32x4 { a + b }
+fn sub_f32x4(a: f32x4, b: f32x4) -> f32x4 { a - b }
+fn mul_f32x4(a: f32x4, b: f32x4) -> f32x4 { a * b }
+fn div_f32x4(a: f32x4, b: f32x4) -> f32x4 { a / b }
+fn fma_f32x4(x: f32x4, a: f32x4, b: f32x4) -> f32x4 { x.fma(a, b) }
+fn sqrt_f32x4(v: f32x4) -> f32x4 { v.sqrt() }
+fn rsqrt_f32x4(v: f32x4) -> f32x4 { v.rsqrt_approx() }
+fn min_f32x4(a: f32x4, b: f32x4) -> f32x4 { a.min(b) }
+fn max_f32x4(a: f32x4, b: f32x4) -> f32x4 { a.max(b) }
+fn sum_f32x4_strict(v: f32x4) -> f32 { v.sum() }
+fn sum_f32x4_reassoc(v: f32x4) -> f32 { v.sum_reassoc() }
+
+fn add_f64x2(a: f64x2, b: f64x2) -> f64x2 { a + b }
+fn fma_f64x2(x: f64x2, a: f64x2, b: f64x2) -> f64x2 { x.fma(a, b) }
+fn sqrt_f64x2(v: f64x2) -> f64x2 { v.sqrt() }
+fn rsqrt_f64x2(v: f64x2) -> f64x2 { v.rsqrt_approx() }
+fn min_f64x2(a: f64x2, b: f64x2) -> f64x2 { a.min(b) }
+fn max_f64x2(a: f64x2, b: f64x2) -> f64x2 { a.max(b) }
+fn sum_f64x2_strict(v: f64x2) -> f64 { v.sum() }
+fn sum_f64x2_reassoc(v: f64x2) -> f64 { v.sum_reassoc() }
+
+fn main() with(Console) {
+  let a = f32x4::new(1.0f32, 4.0f32, 9.0f32, 16.0f32);
+  let b = f32x4::splat(2.0f32);
+  let c = add_f32x4(a, b);
+  let d = sub_f32x4(a, b);
+  let e = mul_f32x4(a, b);
+  let f = div_f32x4(a, b);
+  let g = fma_f32x4(a, b, f32x4::splat(1.0f32));
+  let s = sqrt_f32x4(a);
+  let r = rsqrt_f32x4(f32x4::splat(4.0f32));
+  let mn = min_f32x4(a, f32x4::new(3.0f32, 2.0f32, 10.0f32, 8.0f32));
+  let mx = max_f32x4(a, f32x4::new(3.0f32, 2.0f32, 10.0f32, 8.0f32));
+
+  // Strict left-to-right sum order: ((1e16 + 1.0) - 1e16) + 1.0 == 1.0
+  let order = f64x2::new(1.0e16f64, 1.0f64);
+  let big_f32 = f32x4::new(1.0e8f32, 1.0f32, -1.0e8f32, 1.0f32);
+  let s32_strict = sum_f32x4_strict(big_f32);
+  let s32_re = sum_f32x4_reassoc(f32x4::new(1.0f32, 2.0f32, 3.0f32, 4.0f32));
+
+  let da = f64x2::new(4.0f64, 9.0f64);
+  let db = f64x2::splat(2.0f64);
+  let dc = add_f64x2(da, db);
+  let dg = fma_f64x2(da, db, f64x2::splat(0.5f64));
+  let ds = sqrt_f64x2(da);
+  let dr = rsqrt_f64x2(f64x2::splat(4.0f64));
+  let dmn = min_f64x2(da, f64x2::new(5.0f64, 7.0f64));
+  let dmx = max_f64x2(da, f64x2::new(5.0f64, 7.0f64));
+  let dsum = sum_f64x2_strict(da);
+  let dsum_re = sum_f64x2_reassoc(da);
+
+  // IEEE 754-2019 minimum/maximum: NaN propagates and -0.0 < +0.0.
+  let nan = 0.0f64 / 0.0f64;
+  let mn_nan = min_f64x2(f64x2::new(nan, -0.0f64), f64x2::new(1.0f64, 0.0f64));
+  let mx_nan = max_f64x2(f64x2::new(1.0f64, -0.0f64), f64x2::new(nan, 0.0f64));
+  let nan_ok = Float::is_nan(mn_nan.lane(0)) && Float::is_nan(mx_nan.lane(0));
+  let neg_zero_ok = (1.0f64 / mn_nan.lane(1)) < 0.0f64 && (1.0f64 / mx_nan.lane(1)) > 0.0f64;
+  let order_sum = sum_f64x2_strict(order);
+
+  println("{c.lane(0)} {c.lane(3)} | {d.lane(1)} {e.lane(2)} {f.lane(3)} | {g.lane(0)} {g.lane(3)} | {s.lane(0)} {s.lane(1)} {s.lane(2)} {s.lane(3)} | {r.lane(0)} | {mn.lane(0)} {mn.lane(1)} {mx.lane(2)} {mx.lane(3)} | {s32_strict} {s32_re} | {dc.lane(0)} {dc.lane(1)} {dg.lane(0)} {dg.lane(1)} {ds.lane(0)} {ds.lane(1)} {dr.lane(0)} {dmn.lane(0)} {dmn.lane(1)} {dmx.lane(0)} {dmx.lane(1)} {dsum} {dsum_re} | {nan_ok} {neg_zero_ok} {order_sum}");
+}
+"#;
+  let ast = parse_source("simd.gob", src).expect("parse ok");
+  let typed = check_program("simd.gob", src, &ast).expect("typeck ok");
+  let ir = lower_program(&typed);
+  let ll = emit_llvm_ir(&ir, EmitMode::Executable);
+
+  assert!(ll.contains("fadd <4 x float>"));
+  assert!(ll.contains("fsub <4 x float>"));
+  assert!(ll.contains("fmul <4 x float>"));
+  assert!(ll.contains("fdiv <4 x float>"));
+  assert!(ll.contains("call <4 x float> @llvm.fma.v4f32("));
+  assert!(ll.contains("call <4 x float> @llvm.sqrt.v4f32("));
+  assert!(ll.contains("fdiv arcp afn <4 x float>"));
+  assert!(ll.contains("call <4 x float> @llvm.minimum.v4f32("));
+  assert!(ll.contains("call <4 x float> @llvm.maximum.v4f32("));
+
+  assert!(
+    ll.contains("extractelement <4 x float>") && !ll.contains("fadd reassoc float"),
+    "strict f32x4 sum must use extractelement + fadd without reassoc"
+  );
+  assert_eq!(
+    ll.matches("call reassoc float @llvm.vector.reduce.fadd.v4f32(").count(),
+    1,
+    "expected exactly 1 reassoc vector.reduce.fadd.v4f32"
+  );
+
+  assert!(ll.contains("fadd <2 x double>"));
+  assert!(ll.contains("call <2 x double> @llvm.fma.v2f64("));
+  assert!(ll.contains("call <2 x double> @llvm.sqrt.v2f64("));
+  assert!(ll.contains("call <2 x double> @llvm.minimum.v2f64("));
+  assert!(ll.contains("call <2 x double> @llvm.maximum.v2f64("));
+  assert!(
+    ll.contains("extractelement <2 x double>") && !ll.contains("fadd reassoc double"),
+    "strict f64x2 sum must not use reassoc"
+  );
+  assert_eq!(
+    ll.matches("call reassoc double @llvm.vector.reduce.fadd.v2f64(").count(),
+    1,
+    "expected exactly 1 reassoc vector.reduce.fadd.v2f64"
+  );
+  assert_eq!(
+    ll.matches("call reassoc").count(),
+    2,
+    "only the 2 explicit sum_reassoc() calls may emit `call reassoc`"
+  );
+
+  let _ = gobln::emit_wasm(&ir);
+
+  let expected = "3.0 18.0 | 2.0 18.0 8.0 | 3.0 33.0 | 1.0 2.0 3.0 4.0 | 0.5 | 1.0 2.0 10.0 16.0 | 1.0 10.0 | 6.0 11.0 8.5 18.5 2.0 3.0 0.5 4.0 7.0 5.0 9.0 13.0 13.0 | true true 10000000000000000.0";
+  let out = run_native("simd_native", src);
+  assert_eq!(out, expected);
+}
+
+#[test]
+fn simd_rejects_invalid_lanes_and_scalar_mismatches() {
+  let cases = [
+    (
+      "f32x4 lane(4) out of range",
+      "fn main() { let v = f32x4::splat(1.0f32); let _ = v.lane(4); }",
+    ),
+    (
+      "f64x2 lane(2) out of range",
+      "fn main() { let v = f64x2::splat(1.0f64); let _ = v.lane(2); }",
+    ),
+    (
+      "non-constant lane index",
+      "fn bad(v: f32x4, i: i32) -> f32 { v.lane(i) }",
+    ),
+    (
+      "f32x4 + f32 mismatch",
+      "fn bad(a: f32x4, b: f32) -> f32x4 { a + b }",
+    ),
+    (
+      "f32x4 % f32x4 unsupported",
+      "fn bad(a: f32x4, b: f32x4) -> f32x4 { a % b }",
+    ),
+  ];
+  for (label, src) in cases {
+    let ast = parse_source("simd_err.gob", src).expect("parse ok");
+    let err = check_program("simd_err.gob", src, &ast);
+    assert!(err.is_err(), "expected type error for `{label}`:\n{src}");
+  }
+}

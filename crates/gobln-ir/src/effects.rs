@@ -275,6 +275,13 @@ pub fn inst_local_effect_flags(inst: &IrInst) -> FnEffectFlags {
     | IrInst::Fma { .. }
     | IrInst::Select { .. }
     | IrInst::RsqrtApprox { .. }
+    | IrInst::SimdSplat { .. }
+    | IrInst::SimdNew { .. }
+    | IrInst::SimdExtract { .. }
+    | IrInst::SimdBinOp { .. }
+    | IrInst::SimdUnOp { .. }
+    | IrInst::SimdFma { .. }
+    | IrInst::SimdSum { .. }
     | IrInst::RcIsUnique { .. } => FnEffectFlags::empty(),
 
     IrInst::BinOp { op, operand_ty, .. } => {
@@ -734,8 +741,31 @@ pub fn visit_inst_locals_mut(inst: &mut IrInst, mut f: impl FnMut(&mut LocalId, 
       f(else_val, false);
       f(dst, true);
     }
-    IrInst::RsqrtApprox { dst, val, .. } => {
+    IrInst::RsqrtApprox { dst, val, .. }
+    | IrInst::SimdSplat { dst, val, .. }
+    | IrInst::SimdUnOp { dst, val, .. } => {
       f(val, false);
+      f(dst, true);
+    }
+    IrInst::SimdNew { dst, lanes, .. } => {
+      for l in lanes {
+        f(l, false);
+      }
+      f(dst, true);
+    }
+    IrInst::SimdExtract { dst, vec, .. } | IrInst::SimdSum { dst, vec, .. } => {
+      f(vec, false);
+      f(dst, true);
+    }
+    IrInst::SimdBinOp { dst, lhs, rhs, .. } => {
+      f(lhs, false);
+      f(rhs, false);
+      f(dst, true);
+    }
+    IrInst::SimdFma { dst, a, b, c, .. } => {
+      f(a, false);
+      f(b, false);
+      f(c, false);
       f(dst, true);
     }
     IrInst::InlineArrayGetDyn {

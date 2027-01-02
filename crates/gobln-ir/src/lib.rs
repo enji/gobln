@@ -16,7 +16,8 @@ pub use effects::{CallGraphSccs, FnEffectFlags, compute_call_graph_sccs, compute
 pub use ir::{
   ArrayLayoutId, BasicBlock, BlockId, DictId, EnumId, EnumLayout, FieldLayout, FuncId, FusedBufKind, HostOp, InlineArrayLayout,
   IrBigIntBinaryOp, IrBigIntUnaryOp, IrBinOp, IrBitUnaryOp, IrDbTxOp, IrExternFn, IrFunction, IrInst, IrMathF64BinaryOp,
-  FusedRange, IrMathF64UnaryOp, IrModule, IrTest, IrType, IrUnOp, LocalId, Ownership, RcKind, SoaColArg, SourceLoc, SourceLocId, StringId,
+  FusedRange, IrMathF64UnaryOp, IrModule, IrTest, IrType, IrUnOp, LocalId, Ownership, RcKind, SimdBinOpKind,
+  SimdUnOpKind, SoaColArg, SourceLoc, SourceLocId, StringId,
   StructId, StructLayout, Terminator, TraitDict, VariantLayout,
 };
 pub use layout::{
