@@ -62,6 +62,7 @@ pub fn host_target_header() -> Option<&'static str> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum OptLevel {
     O0,
+    O1,
     #[default]
     O2,
     O3,
@@ -71,6 +72,7 @@ impl OptLevel {
     fn opt_passes(self) -> &'static str {
         match self {
             Self::O0 => "verify",
+            Self::O1 => "default<O1>",
             Self::O2 => "default<O2>",
             Self::O3 => "default<O3>",
         }
@@ -79,17 +81,52 @@ impl OptLevel {
     fn llc_flag(self) -> &'static str {
         match self {
             Self::O0 => "-O0",
+            Self::O1 => "-O1",
             Self::O2 => "-O2",
             Self::O3 => "-O3",
         }
     }
 }
 
+/// Builds the `opt` argument list for a given opt level and optional `-mcpu=<cpu>`.
+fn opt_args(opt: OptLevel, target_cpu: Option<&str>) -> Vec<String> {
+    let mut args = vec!["-S".to_string(), format!("-passes={}", opt.opt_passes())];
+    if let Some(cpu) = target_cpu {
+        args.push(format!("-mcpu={cpu}"));
+    }
+    args
+}
+
+/// Builds the `llc` argument list for a given opt level and optional `-mcpu=<cpu>`.
+fn llc_args(opt: OptLevel, target_cpu: Option<&str>, obj_path: &Path) -> Vec<String> {
+    let mut args = vec![
+        "-filetype=obj".to_string(),
+        "-relocation-model=pic".to_string(),
+        opt.llc_flag().to_string(),
+    ];
+    if let Some(cpu) = target_cpu {
+        args.push(format!("-mcpu={cpu}"));
+    }
+    args.push("-o".to_string());
+    args.push(obj_path.to_string_lossy().into_owned());
+    args
+}
+
 /// Runs LLVM's `opt` optimization pipeline (`default<O2>` / `default<O3>` including SROA, LICM, GVN,
 /// inlining, and loop optimization) on emitted textual LLVM IR and returns the optimized IR.
 pub fn optimize_llvm_ir(ir_text: &str, opt: OptLevel) -> Result<String, String> {
+    optimize_llvm_ir_with_cpu(ir_text, opt, None)
+}
+
+/// Like [`optimize_llvm_ir`], but forwards `-mcpu=<cpu>` to `opt` when `target_cpu` is `Some`.
+/// This is required for the loop vectorizer to widen from SSE2 (`width 4`) to AVX2 (`width 8`).
+pub fn optimize_llvm_ir_with_cpu(
+    ir_text: &str,
+    opt: OptLevel,
+    target_cpu: Option<&str>,
+) -> Result<String, String> {
     let mut child = Command::new("opt")
-        .args(["-S", &format!("-passes={}", opt.opt_passes())])
+        .args(opt_args(opt, target_cpu))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -120,19 +157,23 @@ pub fn emit_native_object(
     opt: OptLevel,
     obj_path: &Path,
 ) -> Result<String, String> {
+    emit_native_object_with_cpu(ir, mode, opt, None, obj_path)
+}
+
+/// Like [`emit_native_object`], but forwards `-mcpu=<cpu>` to both `opt` and `llc` when
+/// `target_cpu` is `Some`.
+pub fn emit_native_object_with_cpu(
+    ir: &IrModule,
+    mode: EmitMode,
+    opt: OptLevel,
+    target_cpu: Option<&str>,
+    obj_path: &Path,
+) -> Result<String, String> {
     let raw_ll = emit_llvm_ir(ir, mode);
-    let opt_ll = optimize_llvm_ir(&raw_ll, opt)?;
+    let opt_ll = optimize_llvm_ir_with_cpu(&raw_ll, opt, target_cpu)?;
 
     let mut child = Command::new("llc")
-        .args([
-            "-filetype=obj",
-            "-relocation-model=pic",
-            opt.llc_flag(),
-            "-o",
-            obj_path
-                .to_str()
-                .ok_or_else(|| "non-UTF-8 object output path".to_string())?,
-        ])
+        .args(llc_args(opt, target_cpu, obj_path))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -223,5 +264,92 @@ mod tests {
             opt_ir.contains("ret i32 42") || opt_ir.contains("ret i64 42"),
             "O2 should constant-fold 20+22=42:\n{opt_ir}"
         );
+    }
+
+    #[test]
+    fn opt_and_llc_args_default_omit_mcpu_and_forward_levels() {
+        // Default invocation: O2 passes, no `-mcpu` anywhere.
+        let a = opt_args(OptLevel::O2, None);
+        assert_eq!(a, vec!["-S".to_string(), "-passes=default<O2>".to_string()]);
+        assert!(!a.iter().any(|s| s.starts_with("-mcpu")));
+        let o = Path::new("/tmp/out.o");
+        let l = llc_args(OptLevel::O2, None, o);
+        assert_eq!(
+            l,
+            vec![
+                "-filetype=obj".to_string(),
+                "-relocation-model=pic".to_string(),
+                "-O2".to_string(),
+                "-o".to_string(),
+                "/tmp/out.o".to_string(),
+            ]
+        );
+        assert!(!l.iter().any(|s| s.starts_with("-mcpu")));
+
+        // O1 / O3 map to default<O1>/default<O3> and -O1/-O3.
+        assert_eq!(opt_args(OptLevel::O1, None)[1], "-passes=default<O1>");
+        assert_eq!(opt_args(OptLevel::O3, None)[1], "-passes=default<O3>");
+        assert!(llc_args(OptLevel::O1, None, o).contains(&"-O1".to_string()));
+        assert!(llc_args(OptLevel::O3, None, o).contains(&"-O3".to_string()));
+        assert_eq!(opt_args(OptLevel::O0, None)[1], "-passes=verify");
+        assert!(llc_args(OptLevel::O0, None, o).contains(&"-O0".to_string()));
+
+        // Explicit target CPU is forwarded as `-mcpu=<cpu>` to both opt and llc.
+        let a = opt_args(OptLevel::O3, Some("native"));
+        assert!(a.contains(&"-mcpu=native".to_string()));
+        let l = llc_args(OptLevel::O3, Some("znver3"), o);
+        assert!(l.contains(&"-mcpu=znver3".to_string()));
+        assert!(l.contains(&"-O3".to_string()));
+    }
+
+    #[test]
+    fn native_object_with_cpu_accepts_native_and_other_cpus() {
+        let ir = IrModule {
+            module_name: None,
+            source_locs: vec![],
+            structs: vec![],
+            enums: vec![],
+            inline_arrays: vec![],
+            dicts: vec![],
+            extern_fns: vec![],
+            strings: vec![],
+            functions: vec![IrFunction {
+                id: FuncId(0),
+                name: "main".to_string(),
+                params: vec![],
+                ret_type: IrType::I64,
+                locals: vec![IrType::I64],
+                blocks: vec![BasicBlock {
+                    id: BlockId(0),
+                    insts: vec![IrInst::ConstI64 {
+                        dst: LocalId(0),
+                        val: 7,
+                    }],
+                    inst_locs: vec![],
+                    term: Terminator::Return {
+                        value: Some(LocalId(0)),
+                    },
+                }],
+                effects: gobln_ir::FnEffectFlags::empty(),
+            }],
+            entry_func: Some(FuncId(0)),
+            exports: vec![],
+            tests: vec![],
+            required_runtime_features: std::collections::BTreeSet::new(),
+        };
+        for cpu in ["native", "x86-64", "znver3"] {
+            let obj = std::env::temp_dir().join(format!("gobln_llvm_cpu_{cpu}.o"));
+            let opt_ir = emit_native_object_with_cpu(
+                &ir,
+                EmitMode::Executable,
+                OptLevel::O3,
+                Some(cpu),
+                &obj,
+            )
+            .unwrap_or_else(|e| panic!("opt+llc with -mcpu={cpu} must succeed: {e}"));
+            assert!(obj.is_file(), "object for -mcpu={cpu} must be emitted");
+            let _ = std::fs::remove_file(&obj);
+            assert!(opt_ir.contains("ret i64 7") || opt_ir.contains("ret i32 7"));
+        }
     }
 }

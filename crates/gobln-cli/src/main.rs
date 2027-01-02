@@ -53,6 +53,30 @@ enum ErrorFormat {
     Json,
 }
 
+/// Native LLVM optimization level for `--target native` (`--opt-level`).
+#[derive(Clone, Copy, ValueEnum)]
+enum OptLevelArg {
+    #[value(name = "O0", alias = "0", alias = "o0")]
+    O0,
+    #[value(name = "O1", alias = "1", alias = "o1")]
+    O1,
+    #[value(name = "O2", alias = "2", alias = "o2")]
+    O2,
+    #[value(name = "O3", alias = "3", alias = "o3")]
+    O3,
+}
+
+impl OptLevelArg {
+    fn to_opt_level(self) -> OptLevel {
+        match self {
+            Self::O0 => OptLevel::O0,
+            Self::O1 => OptLevel::O1,
+            Self::O2 => OptLevel::O2,
+            Self::O3 => OptLevel::O3,
+        }
+    }
+}
+
 #[derive(Subcommand)]
 enum Command {
     /// Create a new gobln project directory with manifest, starter `src/main.gob`, and AI docs.
@@ -97,6 +121,12 @@ enum Command {
         /// Monomorphic top-level function name(s) to export in Reactor mode (comma-separated or repeated).
         #[arg(long, value_delimiter = ',')]
         export: Vec<String>,
+        /// Native LLVM optimization level (`--target native` only; default `O2`).
+        #[arg(long, value_enum, default_value_t = OptLevelArg::O2)]
+        opt_level: OptLevelArg,
+        /// Native LLVM CPU target (`--target native` only, e.g. `native`, `x86-64`, `znver3`; forwarded as `-mcpu=<cpu>` to `opt` and `llc`). Omit to keep the default x86-64 baseline.
+        #[arg(long)]
+        target_cpu: Option<String>,
     },
     /// Execute a Gobln project directory (defaults to `.`); use `gob exec <file>` for single files.
     Run {
@@ -592,6 +622,7 @@ fn execute_input(
                 base_dir,
                 cache_path.as_deref(),
                 OptLevel::O2,
+                None,
             ) {
                 Ok(res) => res,
                 Err(NativeCompileError::Diagnostics(diags)) => {
@@ -669,6 +700,8 @@ fn main() -> ExitCode {
             emit_llvm,
             reactor,
             export,
+            opt_level,
+            target_cpu,
         } => {
             if input.is_none()
                 && let Ok(cwd) = std::env::current_dir()
@@ -796,7 +829,8 @@ fn main() -> ExitCode {
                 match build_native_executable(
                     &ir,
                     EmitMode::Executable,
-                    OptLevel::O2,
+                    opt_level.to_opt_level(),
+                    target_cpu.as_deref(),
                     &resolved.ffi,
                     base_dir,
                     &out_path,
@@ -813,6 +847,12 @@ fn main() -> ExitCode {
                     }
                 }
             } else {
+                if target_cpu.is_some() {
+                    eprintln!(
+                        "warning: `--target-cpu` only applies to `--target native`; ignoring for target `{}`",
+                        resolved.target.as_str()
+                    );
+                }
                 let wasm = if is_reactor {
                     emit_wasm_reactor(&ir)
                 } else {
@@ -1248,5 +1288,111 @@ mod tests {
         assert!(err.contains("gob exec"), "{err}");
         assert!(err.contains("not a project directory"), "{err}");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn build_defaults_to_o2_without_target_cpu() {
+        let cli = Cli::try_parse_from(["gob", "build", "--target", "native", "main.gob"])
+            .expect("default build args must parse");
+        let Command::Build {
+            opt_level,
+            target_cpu,
+            ..
+        } = cli.command
+        else {
+            panic!("expected Build command");
+        };
+        assert!(matches!(opt_level, OptLevelArg::O2));
+        assert_eq!(opt_level.to_opt_level(), OptLevel::O2);
+        assert!(target_cpu.is_none(), "default must omit --target-cpu");
+        // Default opt/llc argument lists omit `-mcpu`.
+        assert!(!target_cpu.is_some_and(|_| true));
+    }
+
+    #[test]
+    fn build_parses_opt_level_and_target_cpu() {
+        for (arg, want) in [
+            ("O0", OptLevel::O0),
+            ("0", OptLevel::O0),
+            ("O1", OptLevel::O1),
+            ("O2", OptLevel::O2),
+            ("O3", OptLevel::O3),
+            ("3", OptLevel::O3),
+            ("o3", OptLevel::O3),
+        ] {
+            let cli = Cli::try_parse_from([
+                "gob",
+                "build",
+                "--target",
+                "native",
+                "--opt-level",
+                arg,
+                "main.gob",
+            ])
+            .unwrap_or_else(|e| panic!("--opt-level {arg} must parse: {e}"));
+            let Command::Build { opt_level, .. } = cli.command else {
+                panic!("expected Build command");
+            };
+            assert_eq!(opt_level.to_opt_level(), want, "--opt-level {arg}");
+        }
+
+        let cli = Cli::try_parse_from([
+            "gob",
+            "build",
+            "--target",
+            "native",
+            "--opt-level",
+            "O3",
+            "--target-cpu",
+            "native",
+            "main.gob",
+        ])
+        .expect("--target-cpu native must parse");
+        let Command::Build {
+            opt_level,
+            target_cpu,
+            ..
+        } = cli.command
+        else {
+            panic!("expected Build command");
+        };
+        assert!(matches!(opt_level, OptLevelArg::O3));
+        assert_eq!(target_cpu.as_deref(), Some("native"));
+
+        // Named CPU targets forward verbatim.
+        for cpu in ["x86-64", "znver3"] {
+            let cli = Cli::try_parse_from([
+                "gob",
+                "build",
+                "--target",
+                "native",
+                "--target-cpu",
+                cpu,
+                "main.gob",
+            ])
+            .expect("named CPU must parse");
+            let Command::Build { target_cpu, .. } = cli.command else {
+                panic!("expected Build command");
+            };
+            assert_eq!(target_cpu.as_deref(), Some(cpu));
+        }
+    }
+
+    #[test]
+    fn build_rejects_invalid_opt_level_loudly() {
+        let err = match Cli::try_parse_from([
+            "gob",
+            "build",
+            "--target",
+            "native",
+            "--opt-level",
+            "O9",
+            "main.gob",
+        ]) {
+            Ok(_) => panic!("--opt-level O9 must fail loudly"),
+            Err(e) => e.to_string(),
+        };
+        assert!(err.contains("invalid value"), "{err}");
+        assert!(err.contains("O9"), "{err}");
     }
 }

@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use anyhow::{Context, Result, anyhow, bail};
 use gobln_ir::{IrModule, lower_program, lower_program_for_tests};
 use gobln_llvm::{
-    EmitMode, OptLevel, emit_native_object, find_feature_spec, resolve_runtime_feature_libs,
+    EmitMode, OptLevel, emit_native_object_with_cpu, find_feature_spec, resolve_runtime_feature_libs,
 };
 use gobln_syntax::stdlib::stdlib_module_path_for_file;
 use gobln_syntax::{Diagnostic, parse_source, parse_stdlib_source};
@@ -102,8 +102,16 @@ pub fn find_or_build_runtime_lib() -> Result<PathBuf> {
     )
 }
 
-/// Deterministic 128-bit FNV-1a hash of native source + `[ffi]` config + C source contents.
-pub fn native_cache_key(source: &str, ffi: &FfiConfig, base_dir: &Path) -> String {
+/// Deterministic 128-bit FNV-1a hash of native source + `[ffi]` config + C source contents
+/// + native codegen options (`opt` level, target CPU), so cached binaries are never reused
+/// across different option settings.
+pub fn native_cache_key(
+    source: &str,
+    ffi: &FfiConfig,
+    base_dir: &Path,
+    opt: OptLevel,
+    target_cpu: Option<&str>,
+) -> String {
     const FNV_OFFSET: u128 = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d;
     const FNV_PRIME: u128 = 0x0000_0000_0100_0000_0000_0000_0000_013b;
     let mut hash = FNV_OFFSET;
@@ -118,6 +126,16 @@ pub fn native_cache_key(source: &str, ffi: &FfiConfig, base_dir: &Path) -> Strin
 
     feed(b"native-v2");
     feed(source.as_bytes());
+    feed(match opt {
+        OptLevel::O0 => b"opt:O0",
+        OptLevel::O1 => b"opt:O1",
+        OptLevel::O2 => b"opt:O2",
+        OptLevel::O3 => b"opt:O3",
+    });
+    if let Some(cpu) = target_cpu {
+        feed(b"cpu:");
+        feed(cpu.as_bytes());
+    }
     for l in &ffi.links {
         feed(l.as_bytes());
     }
@@ -149,6 +167,7 @@ pub fn build_native_executable(
     ir: &IrModule,
     mode: EmitMode,
     opt: OptLevel,
+    target_cpu: Option<&str>,
     ffi: &FfiConfig,
     base_dir: &Path,
     out_path: &Path,
@@ -157,7 +176,8 @@ pub fn build_native_executable(
     let feature_libs =
         resolve_runtime_feature_libs(&ir.required_runtime_features).map_err(|e| anyhow!(e))?;
     let main_obj = unique_tmp_path("main", "o");
-    let opt_ll = emit_native_object(ir, mode, opt, &main_obj).map_err(|e| anyhow!(e))?;
+    let opt_ll = emit_native_object_with_cpu(ir, mode, opt, target_cpu, &main_obj)
+        .map_err(|e| anyhow!(e))?;
 
     let mut temp_objs = vec![main_obj.clone()];
     for (idx, c_src) in ffi.c_sources.iter().enumerate() {
@@ -250,9 +270,10 @@ pub fn compile_native_cached(
     base_dir: &Path,
     cache_dir: Option<&Path>,
     opt: OptLevel,
+    target_cpu: Option<&str>,
 ) -> Result<(PathBuf, bool), NativeCompileError> {
     if let Some(dir) = cache_dir {
-        let key = native_cache_key(source, ffi, base_dir);
+        let key = native_cache_key(source, ffi, base_dir, opt, target_cpu);
         let cached_bin = dir.join(format!("{key}.bin"));
         if cached_bin.is_file() {
             return Ok((cached_bin, false));
@@ -268,7 +289,15 @@ pub fn compile_native_cached(
         let ir = lower_program(&typed);
         let _ = fs::create_dir_all(dir);
         let staging = dir.join(format!("{key}.{}.tmp", std::process::id()));
-        build_native_executable(&ir, EmitMode::Executable, opt, ffi, base_dir, &staging)
+        build_native_executable(
+            &ir,
+            EmitMode::Executable,
+            opt,
+            target_cpu,
+            ffi,
+            base_dir,
+            &staging,
+        )
             .map_err(NativeCompileError::Toolchain)?;
         let _ = fs::rename(&staging, &cached_bin);
         return Ok((cached_bin, false));
@@ -283,7 +312,15 @@ pub fn compile_native_cached(
     let typed = check_program(file_name, source, &ast).map_err(NativeCompileError::Diagnostics)?;
     let ir = lower_program(&typed);
     let temp_bin = unique_tmp_path("run", "bin");
-    build_native_executable(&ir, EmitMode::Executable, opt, ffi, base_dir, &temp_bin)
+    build_native_executable(
+        &ir,
+        EmitMode::Executable,
+        opt,
+        target_cpu,
+        ffi,
+        base_dir,
+        &temp_bin,
+    )
         .map_err(NativeCompileError::Toolchain)?;
     Ok((temp_bin, true))
 }
@@ -324,6 +361,7 @@ pub fn run_native_tests(
         &ir,
         EmitMode::TestRunner,
         OptLevel::O2,
+        None,
         ffi,
         base_dir,
         &runner_bin,
