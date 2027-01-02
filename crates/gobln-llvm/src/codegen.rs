@@ -322,9 +322,9 @@ impl<'a> LlvmEmitter<'a> {
 
   fn emit_runtime_decls(&mut self) {
     self.out.push_str(
-      r#"declare noalias ptr @gob_alloc(i64)
-declare noalias ptr @gob_alloc_uninit(i64)
-declare void @gob_free(ptr)
+      r#"declare noalias nonnull ptr @gob_alloc(i64) "alloc-family"="gob_alloc" allockind("alloc,zeroed") allocsize(0) memory(inaccessiblemem: readwrite)
+declare noalias nonnull ptr @gob_alloc_uninit(i64) "alloc-family"="gob_alloc" allockind("alloc,uninitialized") allocsize(0) memory(inaccessiblemem: readwrite)
+declare void @gob_free(ptr allocptr captures(none)) "alloc-family"="gob_alloc" allockind("free") memory(argmem: readwrite, inaccessiblemem: readwrite)
 declare void @gob_rc_inc(ptr)
 declare void @gob_rc_dec(ptr, i32)
 declare i32 @gob_alloc_telemetry_enabled()
@@ -353,21 +353,21 @@ declare i32 @gob_str_parse_f32(ptr readonly, ptr)
 declare i64 @gob_hash_bytes(ptr readonly)
 declare i64 @gob_hash_i64(i64)
 declare i64 @gob_hash_combine(i64, i64)
-declare ptr @gob_vec_new(i64, i64)
-declare ptr @gob_vec_data_ptr(ptr readonly)
+declare noalias nonnull ptr @gob_vec_new(i64, i64)
+declare ptr @gob_vec_data_ptr(ptr readonly captures(none)) memory(argmem: read)
 declare i64 @gob_vec_get_raw(ptr readonly, i64)
 declare ptr @gob_vec_push64(ptr, i64)
 declare ptr @gob_vec_set64(ptr, i64, i64)
 declare ptr @gob_vec_push128(ptr, ptr, ptr)
 declare ptr @gob_vec_set128(ptr, i64, ptr, ptr)
-declare void @gob_vec_get128(ptr readonly, i64, ptr, ptr)
+declare void @gob_vec_get128(ptr readonly captures(none), i64, ptr writeonly captures(none), ptr writeonly captures(none)) memory(read, argmem: readwrite)
 declare ptr @gob_vec_pop64(ptr, ptr, ptr)
-declare ptr @gob_vec_push_bytes(ptr, ptr readonly)
-declare ptr @gob_vec_set_bytes(ptr, i64, ptr readonly)
+declare nonnull ptr @gob_vec_push_bytes(ptr, ptr readonly captures(none))
+declare nonnull ptr @gob_vec_set_bytes(ptr, i64, ptr readonly captures(none))
 declare ptr @gob_vec_pop_bytes(ptr, ptr, ptr)
-declare void @gob_vec_get_bytes(ptr readonly, i64, ptr)
+declare void @gob_vec_get_bytes(ptr readonly captures(none), i64, ptr writeonly captures(none)) memory(read, argmem: readwrite)
 declare ptr @gob_vec_reverse(ptr)
-declare ptr @gob_vec_ensure_unique(ptr, i64)
+declare nonnull ptr @gob_vec_ensure_unique(ptr, i64)
 declare ptr @gob_vec_swap(ptr, i64, i64)
 declare ptr @gob_vec_append(ptr, ptr, i32)
 declare ptr @gob_vec_truncate(ptr, i64)
@@ -8855,13 +8855,26 @@ int main(void) {
     );
     let opt = crate::optimize_llvm_ir(&raw_ll, crate::OptLevel::O3)
       .expect("optimized IR with @llvm.assume must be valid");
+    let before_call = opt
+      .split("call ptr @gob_vec_ensure_unique(")
+      .next()
+      .expect("ensure_unique call in optimized IR");
+    let pre_len = before_call
+      .lines()
+      .rev()
+      .find_map(|line| {
+        let trimmed = line.trim();
+        let (lhs, rhs) = trimmed.split_once(" = ")?;
+        rhs.starts_with("phi i64").then_some(lhs)
+      })
+      .expect("expected pre-call vec len phi in optimized IR");
     let after_call = opt
       .split("call ptr @gob_vec_ensure_unique(")
       .nth(1)
       .expect("ensure_unique call in optimized IR");
     assert!(
-      !after_call.contains("load i64,"),
-      "expected O3 to eliminate the post-ensure_unique len load via @llvm.assume:\n{opt}"
+      after_call.contains(&format!("ret i64 {pre_len}")),
+      "expected O3 to return pre-call len {pre_len} across ensure_unique:\n{opt}"
     );
   }
 
@@ -8905,6 +8918,68 @@ int main(void) {
     assert!(
       opt.contains("ret i64 3"),
       "expected O3 to constant-fold vec_new + 3x push + ensure_unique len to 3:\n{opt}"
+    );
+  }
+
+  #[test]
+  fn vec_len_preserved_across_get_bytes_and_alloc_uninit_under_o3() {
+    use gobln_ir::{FieldLayout, StructId, StructLayout};
+    let l = |i| LocalId(i);
+    let sid = StructId(0);
+    let pod_ty = IrType::StructPtr(sid);
+    let insts = vec![
+      IrInst::StructNew { dst: l(1), struct_id: sid, fields: vec![l(0), l(0)] },
+      IrInst::VecNew { dst: l(2), elem_ty: pod_ty },
+      IrInst::VecPush { dst: l(3), vec: l(2), val: l(1), elem_ty: pod_ty },
+      IrInst::VecPush { dst: l(4), vec: l(3), val: l(1), elem_ty: pod_ty },
+      IrInst::VecPush { dst: l(5), vec: l(4), val: l(1), elem_ty: pod_ty },
+      IrInst::ConstI64 { dst: l(6), val: 0 },
+      IrInst::VecGetRaw { dst: l(7), vec: l(5), index: l(6), index_ty: IrType::I64, elem_ty: pod_ty },
+      IrInst::VecLen { dst: l(8), vec: l(5) },
+    ];
+    let mut ir = make_module(
+      vec![
+        IrType::I64,
+        pod_ty,
+        IrType::VecPtr,
+        IrType::VecPtr,
+        IrType::VecPtr,
+        IrType::VecPtr,
+        IrType::I64,
+        pod_ty,
+        IrType::I64,
+      ],
+      vec![(l(0), IrType::I64)],
+      insts,
+      l(8),
+    );
+    ir.structs.push(StructLayout {
+      id: sid,
+      name: "Pair".to_string(),
+      is_c_repr: false,
+      is_closure_env: false,
+      total_size: 24,
+      fields: vec![
+        FieldLayout { name: "a".to_string(), ty: IrType::I64, offset: 8, size: 8 },
+        FieldLayout { name: "b".to_string(), ty: IrType::I64, offset: 16, size: 8 },
+      ],
+    });
+    ir.entry_func = None;
+    ir.exports = vec![("vec_len_across_get_bytes".to_string(), FuncId(0))];
+    let raw_ll = emit_llvm_ir(&ir, EmitMode::Executable);
+    assert!(raw_ll.contains("call noalias ptr @gob_alloc_uninit("));
+    assert!(raw_ll.contains("call void @gob_vec_get_bytes("));
+    assert!(raw_ll.contains(
+      "declare void @gob_vec_get_bytes(ptr readonly captures(none), i64, ptr writeonly captures(none)) memory(read, argmem: readwrite)"
+    ));
+    assert!(raw_ll.contains(
+      "declare noalias nonnull ptr @gob_alloc_uninit(i64) \"alloc-family\"=\"gob_alloc\" allockind(\"alloc,uninitialized\") allocsize(0) memory(inaccessiblemem: readwrite)"
+    ));
+    let opt = crate::optimize_llvm_ir(&raw_ll, crate::OptLevel::O3)
+      .expect("optimized IR must be valid");
+    assert!(
+      opt.contains("ret i64 3"),
+      "expected O3 to preserve vec len == 3 across gob_alloc_uninit + gob_vec_get_bytes:\n{opt}"
     );
   }
 }
