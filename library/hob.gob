@@ -380,89 +380,190 @@ fn _ensure_eof(bytes: Vec[u8], pos: usize) -> Result[(), String] {
 
 /// Decodes a little-endian `InputEvent` payload emitted by `gob_hob_poll_event`.
 fn decode_input_event(bytes: Vec[u8]) -> Result[InputEvent, String] {
-  let decoded = _read_u8(bytes, 0usize).and_then(|(tag, p1)| match tag {
-    0u8 -> Ok((InputEvent::CloseRequested, p1)),
-    1u8 -> _read_u32(bytes, p1).and_then(|(w, p2)| {
-      _read_u32(bytes, p2).and_then(|(h, p3)| {
-        _read_f32(bytes, p3).map(|(sf, p4)| (InputEvent::Resize(width: w, height: h, scale_factor: sf), p4))
-      })
-    }),
-    2u8 -> _read_f32(bytes, p1).and_then(|(x, p2)| {
-      _read_f32(bytes, p2).and_then(|(y, p3)| {
-        _read_opt_u64(bytes, p3).map(|(hit_id, p4)| (InputEvent::PointerMove(x: x, y: y, hit_id: hit_id), p4))
-      })
-    }),
-    3u8 -> _read_f32(bytes, p1).and_then(|(x, p2)| {
-      _read_f32(bytes, p2).and_then(|(y, p3)| {
-        _read_u8(bytes, p3).and_then(|(btag, p4)| {
-          let btn_res = match btag {
-            0u8 -> Ok((MouseButton::Left, p4)),
-            1u8 -> Ok((MouseButton::Right, p4)),
-            2u8 -> Ok((MouseButton::Middle, p4)),
-            3u8 -> _read_u32(bytes, p4).map(|(code, px)| (MouseButton::Other(code), px)),
-            _ -> Err("invalid MouseButton tag"),
+  let (tag, p1) = match _read_u8(bytes, 0usize) {
+    Ok(v) -> v,
+    Err(e) -> return Err(e),
+  };
+  let (ev, end) = match tag {
+    0u8 -> (InputEvent::CloseRequested, p1),
+    1u8 -> {
+      let (w, p2) = match _read_u32(bytes, p1) {
+        Ok(v) -> v,
+        Err(e) -> return Err(e),
+      };
+      let (h, p3) = match _read_u32(bytes, p2) {
+        Ok(v) -> v,
+        Err(e) -> return Err(e),
+      };
+      let (sf, p4) = match _read_f32(bytes, p3) {
+        Ok(v) -> v,
+        Err(e) -> return Err(e),
+      };
+      (InputEvent::Resize(width: w, height: h, scale_factor: sf), p4)
+    },
+    2u8 -> {
+      let (x, p2) = match _read_f32(bytes, p1) {
+        Ok(v) -> v,
+        Err(e) -> return Err(e),
+      };
+      let (y, p3) = match _read_f32(bytes, p2) {
+        Ok(v) -> v,
+        Err(e) -> return Err(e),
+      };
+      let (hit_id, p4) = match _read_opt_u64(bytes, p3) {
+        Ok(v) -> v,
+        Err(e) -> return Err(e),
+      };
+      (InputEvent::PointerMove(x: x, y: y, hit_id: hit_id), p4)
+    },
+    3u8 -> {
+      let (x, p2) = match _read_f32(bytes, p1) {
+        Ok(v) -> v,
+        Err(e) -> return Err(e),
+      };
+      let (y, p3) = match _read_f32(bytes, p2) {
+        Ok(v) -> v,
+        Err(e) -> return Err(e),
+      };
+      let (btag, p4) = match _read_u8(bytes, p3) {
+        Ok(v) -> v,
+        Err(e) -> return Err(e),
+      };
+      let (btn, p5) = match btag {
+        0u8 -> (MouseButton::Left, p4),
+        1u8 -> (MouseButton::Right, p4),
+        2u8 -> (MouseButton::Middle, p4),
+        3u8 -> {
+          let (code, px) = match _read_u32(bytes, p4) {
+            Ok(v) -> v,
+            Err(e) -> return Err(e),
           };
-          btn_res.and_then(|(btn, p5)| {
-            _read_bool(bytes, p5).and_then(|(pressed, p6)| {
-              _read_opt_u64(bytes, p6).and_then(|(hit_id, p7)| {
-                _read_mods(bytes, p7).map(|(mods, p8)| (
-                  InputEvent::PointerButton(
-                    x: x,
-                    y: y,
-                    button: btn,
-                    pressed: pressed,
-                    hit_id: hit_id,
-                    modifiers: mods,
-                  ),
-                  p8,
-                ))
-              })
-            })
-          })
-        })
-      })
-    }),
-    4u8 -> _read_f32(bytes, p1).and_then(|(x, p2)| {
-      _read_f32(bytes, p2).and_then(|(y, p3)| {
-        _read_f32(bytes, p3).and_then(|(dx, p4)| {
-          _read_f32(bytes, p4).and_then(|(dy, p5)| {
-            _read_opt_u64(bytes, p5).map(|(hit_id, p6)| (
-              InputEvent::PointerScroll(x: x, y: y, dx: dx, dy: dy, hit_id: hit_id),
-              p6,
-            ))
-          })
-        })
-      })
-    }),
-    5u8 -> _read_u32(bytes, p1).and_then(|(kc, p2)| {
-      _read_u32(bytes, p2).and_then(|(ks, p3)| {
-        _read_mods(bytes, p3).map(|(mods, p4)| (InputEvent::KeyDown(keycode: kc, keysym: ks, modifiers: mods), p4))
-      })
-    }),
-    6u8 -> _read_u32(bytes, p1).and_then(|(kc, p2)| {
-      _read_u32(bytes, p2).and_then(|(ks, p3)| {
-        _read_mods(bytes, p3).map(|(mods, p4)| (InputEvent::KeyUp(keycode: kc, keysym: ks, modifiers: mods), p4))
-      })
-    }),
-    7u8 -> _read_str(bytes, p1).map(|(text, p2)| (InputEvent::TextInput(text: text), p2)),
-    8u8 -> _read_bool(bytes, p1).map(|(focused, p2)| (InputEvent::FocusChanged(focused: focused), p2)),
-    9u8 -> Ok((InputEvent::Wake, p1)),
-    _ -> Err("invalid InputEvent tag"),
-  });
-  decoded.and_then(|(ev, end)| _ensure_eof(bytes, end).map(|_| ev))
+          (MouseButton::Other(code), px)
+        },
+        _ -> return Err("invalid MouseButton tag"),
+      };
+      let (pressed, p6) = match _read_bool(bytes, p5) {
+        Ok(v) -> v,
+        Err(e) -> return Err(e),
+      };
+      let (hit_id, p7) = match _read_opt_u64(bytes, p6) {
+        Ok(v) -> v,
+        Err(e) -> return Err(e),
+      };
+      let (mods, p8) = match _read_mods(bytes, p7) {
+        Ok(v) -> v,
+        Err(e) -> return Err(e),
+      };
+      (
+        InputEvent::PointerButton(
+          x: x,
+          y: y,
+          button: btn,
+          pressed: pressed,
+          hit_id: hit_id,
+          modifiers: mods,
+        ),
+        p8,
+      )
+    },
+    4u8 -> {
+      let (x, p2) = match _read_f32(bytes, p1) {
+        Ok(v) -> v,
+        Err(e) -> return Err(e),
+      };
+      let (y, p3) = match _read_f32(bytes, p2) {
+        Ok(v) -> v,
+        Err(e) -> return Err(e),
+      };
+      let (dx, p4) = match _read_f32(bytes, p3) {
+        Ok(v) -> v,
+        Err(e) -> return Err(e),
+      };
+      let (dy, p5) = match _read_f32(bytes, p4) {
+        Ok(v) -> v,
+        Err(e) -> return Err(e),
+      };
+      let (hit_id, p6) = match _read_opt_u64(bytes, p5) {
+        Ok(v) -> v,
+        Err(e) -> return Err(e),
+      };
+      (InputEvent::PointerScroll(x: x, y: y, dx: dx, dy: dy, hit_id: hit_id), p6)
+    },
+    5u8 -> {
+      let (kc, p2) = match _read_u32(bytes, p1) {
+        Ok(v) -> v,
+        Err(e) -> return Err(e),
+      };
+      let (ks, p3) = match _read_u32(bytes, p2) {
+        Ok(v) -> v,
+        Err(e) -> return Err(e),
+      };
+      let (mods, p4) = match _read_mods(bytes, p3) {
+        Ok(v) -> v,
+        Err(e) -> return Err(e),
+      };
+      (InputEvent::KeyDown(keycode: kc, keysym: ks, modifiers: mods), p4)
+    },
+    6u8 -> {
+      let (kc, p2) = match _read_u32(bytes, p1) {
+        Ok(v) -> v,
+        Err(e) -> return Err(e),
+      };
+      let (ks, p3) = match _read_u32(bytes, p2) {
+        Ok(v) -> v,
+        Err(e) -> return Err(e),
+      };
+      let (mods, p4) = match _read_mods(bytes, p3) {
+        Ok(v) -> v,
+        Err(e) -> return Err(e),
+      };
+      (InputEvent::KeyUp(keycode: kc, keysym: ks, modifiers: mods), p4)
+    },
+    7u8 -> {
+      let (text, p2) = match _read_str(bytes, p1) {
+        Ok(v) -> v,
+        Err(e) -> return Err(e),
+      };
+      (InputEvent::TextInput(text: text), p2)
+    },
+    8u8 -> {
+      let (focused, p2) = match _read_bool(bytes, p1) {
+        Ok(v) -> v,
+        Err(e) -> return Err(e),
+      };
+      (InputEvent::FocusChanged(focused: focused), p2)
+    },
+    9u8 -> (InputEvent::Wake, p1),
+    _ -> return Err("invalid InputEvent tag"),
+  };
+  match _ensure_eof(bytes, end) {
+    Ok(_) -> Ok(ev),
+    Err(e) -> Err(e),
+  }
 }
 
 /// Decodes a 16-byte little-endian `TextMetrics` payload.
 fn decode_text_metrics(bytes: Vec[u8]) -> Result[TextMetrics, String] {
-  _read_f32(bytes, 0usize).and_then(|(w, p1)| {
-    _read_f32(bytes, p1).and_then(|(h, p2)| {
-      _read_f32(bytes, p2).and_then(|(a, p3)| {
-        _read_f32(bytes, p3).and_then(|(d, p4)| {
-          _ensure_eof(bytes, p4).map(|_| TextMetrics(width: w, height: h, ascent: a, descent: d))
-        })
-      })
-    })
-  })
+  let (w, p1) = match _read_f32(bytes, 0usize) {
+    Ok(v) -> v,
+    Err(e) -> return Err(e),
+  };
+  let (h, p2) = match _read_f32(bytes, p1) {
+    Ok(v) -> v,
+    Err(e) -> return Err(e),
+  };
+  let (a, p3) = match _read_f32(bytes, p2) {
+    Ok(v) -> v,
+    Err(e) -> return Err(e),
+  };
+  let (d, p4) = match _read_f32(bytes, p3) {
+    Ok(v) -> v,
+    Err(e) -> return Err(e),
+  };
+  match _ensure_eof(bytes, p4) {
+    Ok(_) -> Ok(TextMetrics(width: w, height: h, ascent: a, descent: d)),
+    Err(e) -> Err(e),
+  }
 }
 
 /// Measures single-line UTF-8 text on backend handle `h`.

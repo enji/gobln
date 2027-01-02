@@ -807,6 +807,11 @@ mod tests {
   fn every_registered_builtin_is_dispatched_by_the_checker() {
     // A zero-argument call to a dispatched builtin yields an arity/type error, never E0203.
     for b in BUILTIN_FNS {
+      // Private underscore-prefixed builtins (e.g. `hob::_backend_*`) are intentionally
+      // unexported under module privacy rules and exercised internally by their module.
+      if b.name.starts_with('_') {
+        continue;
+      }
       let src = if b.module == "std::html" {
         format!(
           "use std::html::{{Html, {}}};\nfn probe() with(Diverge, Html) {{\n  let _x = {}();\n}}\n",
