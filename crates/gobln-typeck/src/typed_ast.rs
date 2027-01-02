@@ -764,6 +764,12 @@ pub enum TypedExprKind {
         dst_vec: Box<TypedExpr>,
         dst_col: u32,
     },
+    /// Fused flat-POD `Vec[T]` stream sink `.write_vec(dst_vec)`.
+    SoaWriteVec {
+        stream: Box<TypedExpr>,
+        dst_vec: Box<TypedExpr>,
+        elem_ty: Ty,
+    },
     /// Transient `SoaVec` stream filter `.filter(|a, b, ...| pred)` (pure `Bool` closure only).
     /// Allowed only before `.fold(...)` / `.sum()` (rejected before `.write_col(...)`).
     SoaFilter {

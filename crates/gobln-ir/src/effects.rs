@@ -1140,12 +1140,17 @@ pub fn visit_inst_locals_mut(inst: &mut IrInst, mut f: impl FnMut(&mut LocalId, 
             dst,
             dst_vec,
             src_vecs,
+            ranges,
             capture_args,
             ..
         } => {
             f(dst_vec, false);
             for sv in src_vecs.iter_mut() {
                 f(sv, false);
+            }
+            for (s, e) in ranges.iter_mut() {
+                f(s, false);
+                f(e, false);
             }
             for a in capture_args.iter_mut() {
                 f(a, false);
@@ -1155,12 +1160,17 @@ pub fn visit_inst_locals_mut(inst: &mut IrInst, mut f: impl FnMut(&mut LocalId, 
         IrInst::SoaFusedFold {
             dst,
             src_vecs,
+            ranges,
             init,
             capture_args,
             ..
         } => {
             for sv in src_vecs.iter_mut() {
                 f(sv, false);
+            }
+            for (s, e) in ranges.iter_mut() {
+                f(s, false);
+                f(e, false);
             }
             f(init, false);
             for a in capture_args.iter_mut() {

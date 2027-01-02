@@ -88,9 +88,10 @@ pub enum Ty {
     /// Compiler-internal handle to one column of a `SoaVec[T]` (`s.field`), only valid as a
     /// transient expression for `s.field[i]` / `s.field.set(i, v)` / `soa::map_col(s, s.field, f)`.
     SoaCol(TypeId, u32),
-    /// Compiler-internal transient stream over 1..=4 `SoaVec` columns produced by
-    /// `s.x.zip(s.vx)` / `.map(...)`, which must be terminated with `.write_col(dst, dst.col)`.
-    SoaStream(Vec<Ty>),
+    /// Compiler-internal transient stream over 1..=4 fused sources (`SoaVec` columns, flat-POD
+    /// `Vec[T]`, or `i64` half-open `Range`) produced by `.zip(...)` / `.map(...)` / `.filter(...)`,
+    /// which must be terminated with `.write_col(...)`, `.write_vec(...)`, `.fold(...)`, or `.sum()`.
+    FusedStream(Vec<Ty>),
     NonEmpty(Box<Ty>),
     BitSet,
     Range(Box<Ty>),
@@ -310,9 +311,9 @@ impl Ty {
                     .unwrap_or_else(|| format!("Struct#{}", sid.0));
                 format!("SoaCol[{base}#{fidx}]")
             }
-            Self::SoaStream(cols) => {
+            Self::FusedStream(cols) => {
                 let parts: Vec<String> = cols.iter().map(|t| t.display(structs, enums)).collect();
-                format!("SoaStream[{}]", parts.join(", "))
+                format!("FusedStream[{}]", parts.join(", "))
             }
             Self::NonEmpty(elem) => format!("NonEmpty[{}]", elem.display(structs, enums)),
             Self::BitSet => "BitSet".to_string(),

@@ -889,6 +889,9 @@ impl<'a> TypeChecker<'a> {
             }
             TypedExprKind::SoaWriteCol {
                 stream, dst_vec, ..
+            }
+            | TypedExprKind::SoaWriteVec {
+                stream, dst_vec, ..
             } => {
                 self.zonk_expr(stream, reported);
                 self.zonk_expr(dst_vec, reported);

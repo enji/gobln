@@ -470,7 +470,7 @@ impl ModuleLowerer {
             Ty::SoaVec(_) => IrType::SoaVecPtr,
             Ty::SoaCol(_, _) => IrType::SoaColPtr,
             // Compile-time-only fused stream descriptor: zero runtime representation.
-            Ty::SoaStream(_) => IrType::Unit,
+            Ty::FusedStream(_) => IrType::Unit,
             Ty::BitSet => IrType::BitSetPtr,
             Ty::Range(elem) => {
                 let e = self.lower_ty(elem);
@@ -7633,6 +7633,11 @@ impl<'m> FnBuilder<'m> {
                 dst_vec,
                 dst_col,
             } => crate::fusion::lower_soa_write_col(self, stream, dst_vec, *dst_col),
+            TypedExprKind::SoaWriteVec {
+                stream,
+                dst_vec,
+                elem_ty,
+            } => crate::fusion::lower_soa_write_vec(self, stream, dst_vec, elem_ty),
             TypedExprKind::SoaFold {
                 stream,
                 init,
@@ -13252,6 +13257,7 @@ impl<'m> FnBuilder<'m> {
                 ptr: dst_param,
                 index: idx,
                 elem_ty: dst_fty,
+                is_vec_buf: false,
             });
             Some(l)
         };
@@ -13264,6 +13270,7 @@ impl<'m> FnBuilder<'m> {
                 ptr: src_param,
                 index: idx,
                 elem_ty: src_fty,
+                is_vec_buf: false,
             });
             Some(l)
         };
@@ -13287,6 +13294,7 @@ impl<'m> FnBuilder<'m> {
                 index: idx,
                 val: v,
                 elem_ty: dst_fty,
+                is_vec_buf: false,
             });
         }
         let one = hfb.new_local(IrType::I64);
@@ -23359,6 +23367,9 @@ fn expr_contains_return(expr: &TypedExpr) -> bool {
         TypedExprKind::SoaMap { input, .. } => expr_contains_return(input),
         TypedExprKind::SoaWriteCol {
             stream, dst_vec, ..
+        }
+        | TypedExprKind::SoaWriteVec {
+            stream, dst_vec, ..
         } => expr_contains_return(stream) || expr_contains_return(dst_vec),
         TypedExprKind::SoaFilter { input, .. } => expr_contains_return(input),
         TypedExprKind::SoaFold { stream, init, .. } => {
@@ -23653,6 +23664,9 @@ fn expr_escapes_var(expr: &TypedExpr, name: &str) -> bool {
             expr_escapes_var(input, name) || lambda_escapes_var(body, name)
         }
         TypedExprKind::SoaWriteCol {
+            stream, dst_vec, ..
+        }
+        | TypedExprKind::SoaWriteVec {
             stream, dst_vec, ..
         } => expr_escapes_var(stream, name) || expr_escapes_var(dst_vec, name),
         TypedExprKind::SoaFilter { input, pred, .. } => {

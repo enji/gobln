@@ -661,6 +661,9 @@ fn is_pure_terminating_expr(expr: &TypedExpr, meta: &FnAnalysisMeta<'_>) -> bool
         }
         TypedExprKind::SoaWriteCol {
             stream, dst_vec, ..
+        }
+        | TypedExprKind::SoaWriteVec {
+            stream, dst_vec, ..
         } => is_pure_terminating_expr(stream, meta) && is_pure_terminating_expr(dst_vec, meta),
         TypedExprKind::SoaFilter { input, pred, .. } => {
             is_pure_terminating_expr(input, meta) && is_pure_terminating_block(&pred.body, meta)
@@ -1414,6 +1417,9 @@ fn collect_calls_expr(
         }
         TypedExprKind::SoaWriteCol {
             stream, dst_vec, ..
+        }
+        | TypedExprKind::SoaWriteVec {
+            stream, dst_vec, ..
         } => {
             collect_calls_expr(stream, env, meta, out);
             collect_calls_expr(dst_vec, env, meta, out);
@@ -1946,6 +1952,9 @@ impl<'a> TypeChecker<'a> {
                 self.check_unbounded_block(&body.body, false);
             }
             TypedExprKind::SoaWriteCol {
+                stream, dst_vec, ..
+            }
+            | TypedExprKind::SoaWriteVec {
                 stream, dst_vec, ..
             } => {
                 self.check_unbounded_expr(stream, false);

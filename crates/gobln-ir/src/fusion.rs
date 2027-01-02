@@ -1,5 +1,5 @@
-//! Compile-time Strymonas-style loop fusion for `SoaVec[T]` columns
-//! (`zip` + `filter` + `map` + `write_col` / `fold` / `sum`).
+//! Compile-time Strymonas-style loop fusion for `SoaVec[T]` columns, flat-POD `Vec[T]` buffers,
+//! and half-open `i64` `start..end` ranges (`zip` + `filter` + `map` + `write_col` / `write_vec` / `fold` / `sum`).
 //!
 //! All stream descriptor types (`StreamSource`, `StreamOp`, `StreamSink`) exist strictly at
 //! compile time during IR lowering and leave zero runtime representation.
@@ -10,12 +10,12 @@ use gobln_typeck::{Ty, TypedExpr, TypedExprKind, TypedLambda};
 
 use crate::effects::{self, FnEffectFlags};
 use crate::ir::{
-    BlockId, IrBinOp, IrFunction, IrInst, IrType, LocalId, Ownership, SoaColArg, StructId,
-    Terminator,
+    BlockId, FusedBufKind, IrBinOp, IrFunction, IrInst, IrType, LocalId, Ownership, SoaColArg,
+    StructId, Terminator,
 };
 use crate::lower::FnBuilder;
 
-/// Compile-time-only source descriptor for a fused `SoaVec` stream.
+/// Compile-time-only source descriptor for a fused stream.
 #[derive(Debug, Clone)]
 pub(crate) enum StreamSource {
     SoaCol {
@@ -23,9 +23,17 @@ pub(crate) enum StreamSource {
         col_idx: u32,
         elem_ty: IrType,
     },
+    VecBuf {
+        vec: LocalId,
+        elem_ty: IrType,
+    },
+    Range {
+        start: LocalId,
+        end: LocalId,
+    },
 }
 
-/// Compile-time-only operator tree for a fused `SoaVec` stream.
+/// Compile-time-only operator tree for a fused stream.
 #[derive(Debug, Clone)]
 pub(crate) enum StreamOp<'a> {
     Source(StreamSource),
@@ -45,13 +53,17 @@ pub(crate) enum StreamOp<'a> {
     },
 }
 
-/// Compile-time-only sink descriptor for a fused `SoaVec` stream.
+/// Compile-time-only sink descriptor for a fused stream.
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
 pub(crate) enum StreamSink<'a> {
     WriteSoaCol {
         dst_vec: LocalId,
         dst_col: u32,
+        dst_elem_ty: IrType,
+    },
+    WriteVec {
+        dst_vec: LocalId,
         dst_elem_ty: IrType,
     },
     Fold {
@@ -70,6 +82,23 @@ enum StreamStage<'a> {
     Filter {
         pred: &'a TypedLambda,
         captures: &'a [(String, Ty)],
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum BufKey {
+    SoaCol(LocalId, u32),
+    VecBuf(LocalId),
+}
+
+enum SourceSlot {
+    Buffer {
+        slot_idx: usize,
+        elem_ty: IrType,
+        is_vec_buf: bool,
+    },
+    Range {
+        range_idx: usize,
     },
 }
 
@@ -139,12 +168,26 @@ fn build_stream_op<'a>(
                 _ => return None,
             };
             let elem_ty = builder.soa_struct_field_ty(sid, *col)?;
-            let vec_local = resolve_soa_vec_local(builder, vec, vec_locals)?;
+            let vec_local = resolve_vec_local(builder, vec, vec_locals)?;
             Some(StreamOp::Source(StreamSource::SoaCol {
                 vec: vec_local,
                 col_idx: *col,
                 elem_ty,
             }))
+        }
+        TypedExprKind::Range {
+            start,
+            end,
+            inclusive: false,
+        } => {
+            let st_ty = builder.lower_ty(&start.ty);
+            let en_ty = builder.lower_ty(&end.ty);
+            if st_ty != IrType::I64 || en_ty != IrType::I64 {
+                return None;
+            }
+            let s = builder.lower_expr(start)?;
+            let e = builder.lower_expr(end)?;
+            Some(StreamOp::Source(StreamSource::Range { start: s, end: e }))
         }
         TypedExprKind::SoaZip { left, right } => {
             let l = build_stream_op(builder, left, vec_locals)?;
@@ -178,11 +221,26 @@ fn build_stream_op<'a>(
                 captures,
             })
         }
-        _ => None,
+        _ => {
+            if let Ty::Vec(elem) = &expr.ty {
+                let elem_ty = builder.lower_ty(elem);
+                if matches!(
+                    elem_ty,
+                    IrType::I32 | IrType::I64 | IrType::F32 | IrType::F64 | IrType::Bool
+                ) {
+                    let vec_local = resolve_vec_local(builder, expr, vec_locals)?;
+                    return Some(StreamOp::Source(StreamSource::VecBuf {
+                        vec: vec_local,
+                        elem_ty,
+                    }));
+                }
+            }
+            None
+        }
     }
 }
 
-fn resolve_soa_vec_local(
+fn resolve_vec_local(
     builder: &mut FnBuilder<'_>,
     vec_expr: &TypedExpr,
     vec_locals: &mut HashMap<String, LocalId>,
@@ -236,13 +294,56 @@ fn collect_captures(
     cap_locals
 }
 
-/// Lowers `SoaWriteCol { stream, dst_vec, dst_col }` into a single fused outlined loop
-/// function `__gob_soa_fused_<fid>(trip_count, col_ptrs..., captures...)` and emits
-/// `IrInst::SoaFusedMapCol`.
-///
-/// Column pointers are deduplicated by `(vec_local, col_idx)` so a read-modify-write column
-/// (e.g., `s.x.zip(s.vx).map(|x, vx| x + vx * dt).write_col(s, s.x)`) is passed as a **single**
-/// `ptr noalias align 32` parameter.
+fn emit_source_values(
+    hfb: &mut FnBuilder<'_>,
+    idx: LocalId,
+    source_slots: &[SourceSlot],
+    col_params: &[LocalId],
+    range_start_params: &[LocalId],
+) -> Vec<Option<LocalId>> {
+    let mut loaded_cols: HashMap<usize, LocalId> = HashMap::new();
+    let mut values: Vec<Option<LocalId>> = Vec::with_capacity(source_slots.len());
+    for slot in source_slots {
+        match *slot {
+            SourceSlot::Buffer {
+                slot_idx,
+                elem_ty,
+                is_vec_buf,
+            } => {
+                if elem_ty == IrType::Unit {
+                    values.push(None);
+                    continue;
+                }
+                let val = *loaded_cols.entry(slot_idx).or_insert_with(|| {
+                    let l = hfb.new_local(elem_ty);
+                    hfb.emit(IrInst::SoaColLoad {
+                        dst: l,
+                        ptr: col_params[slot_idx],
+                        index: idx,
+                        elem_ty,
+                        is_vec_buf,
+                    });
+                    l
+                });
+                values.push(Some(val));
+            }
+            SourceSlot::Range { range_idx } => {
+                let l = hfb.new_local(IrType::I64);
+                hfb.emit(IrInst::BinOp {
+                    dst: l,
+                    op: IrBinOp::Add,
+                    operand_ty: IrType::I64,
+                    lhs: range_start_params[range_idx],
+                    rhs: idx,
+                });
+                values.push(Some(l));
+            }
+        }
+    }
+    values
+}
+
+/// Lowers `SoaWriteCol { stream, dst_vec, dst_col }` into `IrInst::SoaFusedMapCol`.
 pub(crate) fn lower_soa_write_col(
     builder: &mut FnBuilder<'_>,
     stream_expr: &TypedExpr,
@@ -250,7 +351,7 @@ pub(crate) fn lower_soa_write_col(
     dst_col: u32,
 ) -> Option<LocalId> {
     let mut vec_locals: HashMap<String, LocalId> = HashMap::new();
-    let dst_vec = resolve_soa_vec_local(builder, dst_vec_expr, &mut vec_locals)?;
+    let dst_vec = resolve_vec_local(builder, dst_vec_expr, &mut vec_locals)?;
     let dst_sid = match &dst_vec_expr.ty {
         Ty::SoaVec(inner) => match &**inner {
             Ty::Struct(id) => StructId(id.0 as u32),
@@ -264,13 +365,57 @@ pub(crate) fn lower_soa_write_col(
         dst_col,
         dst_elem_ty,
     };
-    let StreamSink::WriteSoaCol {
-        dst_vec: sink_vec,
-        dst_col: sink_col,
-        dst_elem_ty: sink_ty,
-    } = sink
-    else {
-        unreachable!()
+    lower_fused_write(builder, stream_expr, sink, vec_locals)
+}
+
+/// Lowers `SoaWriteVec { stream, dst_vec, elem_ty }` into `IrInst::SoaFusedMapCol`.
+pub(crate) fn lower_soa_write_vec(
+    builder: &mut FnBuilder<'_>,
+    stream_expr: &TypedExpr,
+    dst_vec_expr: &TypedExpr,
+    elem_ty: &Ty,
+) -> Option<LocalId> {
+    let mut vec_locals: HashMap<String, LocalId> = HashMap::new();
+    let dst_vec = resolve_vec_local(builder, dst_vec_expr, &mut vec_locals)?;
+    let dst_elem_ty = builder.lower_ty(elem_ty);
+    let sink = StreamSink::WriteVec {
+        dst_vec,
+        dst_elem_ty,
+    };
+    lower_fused_write(builder, stream_expr, sink, vec_locals)
+}
+
+fn lower_fused_write(
+    builder: &mut FnBuilder<'_>,
+    stream_expr: &TypedExpr,
+    sink: StreamSink<'_>,
+    mut vec_locals: HashMap<String, LocalId>,
+) -> Option<LocalId> {
+    let (dst_kind, sink_vec, sink_col, sink_ty, sink_key, dst_ir_ty) = match sink {
+        StreamSink::WriteSoaCol {
+            dst_vec,
+            dst_col,
+            dst_elem_ty,
+        } => (
+            FusedBufKind::SoaCol,
+            dst_vec,
+            dst_col,
+            dst_elem_ty,
+            BufKey::SoaCol(dst_vec, dst_col),
+            IrType::SoaVecPtr,
+        ),
+        StreamSink::WriteVec {
+            dst_vec,
+            dst_elem_ty,
+        } => (
+            FusedBufKind::VecBuf,
+            dst_vec,
+            0,
+            dst_elem_ty,
+            BufKey::VecBuf(dst_vec),
+            IrType::VecPtr,
+        ),
+        StreamSink::Fold { .. } => unreachable!(),
     };
 
     let op = build_stream_op(builder, stream_expr, &mut vec_locals)?;
@@ -284,49 +429,100 @@ pub(crate) fn lower_soa_write_col(
         return None;
     }
 
-    // Deduplicate all `(vec_local, col_idx)` pairs across sink and sources.
-    // Slot 0 is always `(dst_vec, dst_col)` with `noalias align 32`.
+    // Deduplicate buffer slots across sink and sources. Slot 0 is always the destination buffer.
     let mut src_vecs: Vec<LocalId> = Vec::new();
+    let mut src_vec_kinds: Vec<FusedBufKind> = Vec::new();
     let mut src_vec_slot: HashMap<LocalId, u32> = HashMap::new();
     let mut cols: Vec<SoaColArg> = vec![SoaColArg {
+        kind: dst_kind,
         vec_slot: 0,
         col_idx: sink_col,
         is_writable: true,
         noalias: true,
     }];
-    let mut col_lookup: HashMap<(LocalId, u32), usize> = HashMap::new();
-    col_lookup.insert((sink_vec, sink_col), 0);
+    let mut col_lookup: HashMap<BufKey, usize> = HashMap::new();
+    col_lookup.insert(sink_key, 0);
+    let mut ranges: Vec<(LocalId, LocalId)> = Vec::new();
 
-    let mut source_slots: Vec<(usize, IrType)> = Vec::with_capacity(sources.len());
+    let mut source_slots: Vec<SourceSlot> = Vec::with_capacity(sources.len());
     for src in &sources {
-        let StreamSource::SoaCol {
-            vec,
-            col_idx,
-            elem_ty,
-        } = *src;
-        let slot_idx = if let Some(&existing) = col_lookup.get(&(vec, col_idx)) {
-            existing
-        } else {
-            let (vec_slot, noalias) = if vec == sink_vec {
-                (0u32, true)
-            } else {
-                let vs = *src_vec_slot.entry(vec).or_insert_with(|| {
-                    src_vecs.push(vec);
-                    src_vecs.len() as u32
-                });
-                (vs, false)
-            };
-            let idx = cols.len();
-            cols.push(SoaColArg {
-                vec_slot,
+        match *src {
+            StreamSource::SoaCol {
+                vec,
                 col_idx,
-                is_writable: false,
-                noalias,
-            });
-            col_lookup.insert((vec, col_idx), idx);
-            idx
-        };
-        source_slots.push((slot_idx, elem_ty));
+                elem_ty,
+            } => {
+                let key = BufKey::SoaCol(vec, col_idx);
+                let slot_idx = if let Some(&existing) = col_lookup.get(&key) {
+                    existing
+                } else {
+                    let (vec_slot, noalias) = if dst_kind == FusedBufKind::SoaCol && vec == sink_vec
+                    {
+                        (0u32, true)
+                    } else {
+                        let vs = *src_vec_slot.entry(vec).or_insert_with(|| {
+                            src_vecs.push(vec);
+                            src_vec_kinds.push(FusedBufKind::SoaCol);
+                            src_vecs.len() as u32
+                        });
+                        (vs, false)
+                    };
+                    let idx = cols.len();
+                    cols.push(SoaColArg {
+                        kind: FusedBufKind::SoaCol,
+                        vec_slot,
+                        col_idx,
+                        is_writable: false,
+                        noalias,
+                    });
+                    col_lookup.insert(key, idx);
+                    idx
+                };
+                source_slots.push(SourceSlot::Buffer {
+                    slot_idx,
+                    elem_ty,
+                    is_vec_buf: false,
+                });
+            }
+            StreamSource::VecBuf { vec, elem_ty } => {
+                let key = BufKey::VecBuf(vec);
+                let slot_idx = if let Some(&existing) = col_lookup.get(&key) {
+                    existing
+                } else {
+                    let (vec_slot, noalias) = if dst_kind == FusedBufKind::VecBuf && vec == sink_vec
+                    {
+                        (0u32, true)
+                    } else {
+                        let vs = *src_vec_slot.entry(vec).or_insert_with(|| {
+                            src_vecs.push(vec);
+                            src_vec_kinds.push(FusedBufKind::VecBuf);
+                            src_vecs.len() as u32
+                        });
+                        (vs, false)
+                    };
+                    let idx = cols.len();
+                    cols.push(SoaColArg {
+                        kind: FusedBufKind::VecBuf,
+                        vec_slot,
+                        col_idx: 0,
+                        is_writable: false,
+                        noalias,
+                    });
+                    col_lookup.insert(key, idx);
+                    idx
+                };
+                source_slots.push(SourceSlot::Buffer {
+                    slot_idx,
+                    elem_ty,
+                    is_vec_buf: true,
+                });
+            }
+            StreamSource::Range { start, end } => {
+                let range_idx = ranges.len();
+                ranges.push((start, end));
+                source_slots.push(SourceSlot::Range { range_idx });
+            }
+        }
     }
 
     let cap_locals = collect_captures(builder, &stages, &[]);
@@ -347,6 +543,12 @@ pub(crate) fn lower_soa_write_col(
         };
         params.push((p, IrType::SoaColPtr, own));
         col_params.push(p);
+    }
+    let mut range_start_params = Vec::with_capacity(ranges.len());
+    for _ in &ranges {
+        let p = hfb.new_local(IrType::I64);
+        params.push((p, IrType::I64, Ownership::Owned));
+        range_start_params.push(p);
     }
     for (name, _l, lt) in &cap_locals {
         let p = hfb.new_local(*lt);
@@ -380,25 +582,8 @@ pub(crate) fn lower_soa_write_col(
     });
 
     hfb.cur_bb = body_bb;
-    let mut loaded_cols: HashMap<usize, LocalId> = HashMap::new();
-    let mut current_vals: Vec<Option<LocalId>> = Vec::with_capacity(source_slots.len());
-    for &(slot_idx, elem_ty) in &source_slots {
-        if elem_ty == IrType::Unit {
-            current_vals.push(None);
-            continue;
-        }
-        let val = *loaded_cols.entry(slot_idx).or_insert_with(|| {
-            let l = hfb.new_local(elem_ty);
-            hfb.emit(IrInst::SoaColLoad {
-                dst: l,
-                ptr: col_params[slot_idx],
-                index: idx,
-                elem_ty,
-            });
-            l
-        });
-        current_vals.push(Some(val));
-    }
+    let mut current_vals =
+        emit_source_values(&mut hfb, idx, &source_slots, &col_params, &range_start_params);
 
     let body_inst_start = hfb.blocks[body_bb.0 as usize].insts.len();
     for stage in &stages {
@@ -430,6 +615,7 @@ pub(crate) fn lower_soa_write_col(
             index: idx,
             val: v,
             elem_ty: sink_ty,
+            is_vec_buf: dst_kind == FusedBufKind::VecBuf,
         });
     }
 
@@ -460,13 +646,16 @@ pub(crate) fn lower_soa_write_col(
     builder.push_extra_function(hfn);
 
     let capture_args: Vec<LocalId> = cap_locals.iter().map(|(_, l, _)| *l).collect();
-    let dst = builder.new_local(IrType::SoaVecPtr);
+    let dst = builder.new_local(dst_ir_ty);
     builder.emit(IrInst::SoaFusedMapCol {
         dst,
+        dst_kind,
         dst_vec: sink_vec,
         dst_col: sink_col,
         src_vecs,
+        src_vec_kinds,
         cols,
+        ranges,
         func: func_id,
         capture_args,
     });
@@ -474,10 +663,7 @@ pub(crate) fn lower_soa_write_col(
 }
 
 /// Lowers `SoaFold { stream, init, step, captures }` (and desugared `.sum()`) into a single
-/// read-only outlined loop function `__gob_soa_fused_fold_<fid>(n, cols..., init, captures...) -> acc_ty`
-/// and emits `IrInst::SoaFusedFold`.
-///
-/// No `gob_soa_ensure_unique` is emitted because `Fold` / `Sum` never mutate any `SoaVec`.
+/// read-only outlined loop function `__gob_soa_fused_fold_<fid>` and emits `IrInst::SoaFusedFold`.
 pub(crate) fn lower_soa_fold(
     builder: &mut FnBuilder<'_>,
     stream_expr: &TypedExpr,
@@ -511,42 +697,84 @@ pub(crate) fn lower_soa_fold(
         return None;
     }
 
-    // Collect distinct source vectors and deduplicate `(vec_local, col_idx)` pairs.
     let mut src_vecs: Vec<LocalId> = Vec::new();
+    let mut src_vec_kinds: Vec<FusedBufKind> = Vec::new();
     let mut src_vec_slot: HashMap<LocalId, u32> = HashMap::new();
     for src in &sources {
-        let StreamSource::SoaCol { vec, .. } = *src;
+        let (vec, kind) = match *src {
+            StreamSource::SoaCol { vec, .. } => (vec, FusedBufKind::SoaCol),
+            StreamSource::VecBuf { vec, .. } => (vec, FusedBufKind::VecBuf),
+            StreamSource::Range { .. } => continue,
+        };
         src_vec_slot.entry(vec).or_insert_with(|| {
             let slot = src_vecs.len() as u32;
             src_vecs.push(vec);
+            src_vec_kinds.push(kind);
             slot
         });
     }
     let single_vec = src_vecs.len() == 1;
 
     let mut cols: Vec<SoaColArg> = Vec::new();
-    let mut col_lookup: HashMap<(LocalId, u32), usize> = HashMap::new();
-    let mut source_slots: Vec<(usize, IrType)> = Vec::with_capacity(sources.len());
+    let mut col_lookup: HashMap<BufKey, usize> = HashMap::new();
+    let mut ranges: Vec<(LocalId, LocalId)> = Vec::new();
+    let mut source_slots: Vec<SourceSlot> = Vec::with_capacity(sources.len());
     for src in &sources {
-        let StreamSource::SoaCol {
-            vec,
-            col_idx,
-            elem_ty,
-        } = *src;
-        let slot_idx = if let Some(&existing) = col_lookup.get(&(vec, col_idx)) {
-            existing
-        } else {
-            let idx = cols.len();
-            cols.push(SoaColArg {
-                vec_slot: src_vec_slot[&vec],
+        match *src {
+            StreamSource::SoaCol {
+                vec,
                 col_idx,
-                is_writable: false,
-                noalias: single_vec,
-            });
-            col_lookup.insert((vec, col_idx), idx);
-            idx
-        };
-        source_slots.push((slot_idx, elem_ty));
+                elem_ty,
+            } => {
+                let key = BufKey::SoaCol(vec, col_idx);
+                let slot_idx = if let Some(&existing) = col_lookup.get(&key) {
+                    existing
+                } else {
+                    let idx = cols.len();
+                    cols.push(SoaColArg {
+                        kind: FusedBufKind::SoaCol,
+                        vec_slot: src_vec_slot[&vec],
+                        col_idx,
+                        is_writable: false,
+                        noalias: single_vec,
+                    });
+                    col_lookup.insert(key, idx);
+                    idx
+                };
+                source_slots.push(SourceSlot::Buffer {
+                    slot_idx,
+                    elem_ty,
+                    is_vec_buf: false,
+                });
+            }
+            StreamSource::VecBuf { vec, elem_ty } => {
+                let key = BufKey::VecBuf(vec);
+                let slot_idx = if let Some(&existing) = col_lookup.get(&key) {
+                    existing
+                } else {
+                    let idx = cols.len();
+                    cols.push(SoaColArg {
+                        kind: FusedBufKind::VecBuf,
+                        vec_slot: src_vec_slot[&vec],
+                        col_idx: 0,
+                        is_writable: false,
+                        noalias: single_vec,
+                    });
+                    col_lookup.insert(key, idx);
+                    idx
+                };
+                source_slots.push(SourceSlot::Buffer {
+                    slot_idx,
+                    elem_ty,
+                    is_vec_buf: true,
+                });
+            }
+            StreamSource::Range { start, end } => {
+                let range_idx = ranges.len();
+                ranges.push((start, end));
+                source_slots.push(SourceSlot::Range { range_idx });
+            }
+        }
     }
 
     let cap_locals = collect_captures(builder, &stages, sink_caps);
@@ -564,6 +792,12 @@ pub(crate) fn lower_soa_fold(
         let p = hfb.new_local(IrType::SoaColPtr);
         params.push((p, IrType::SoaColPtr, Ownership::Borrowed));
         col_params.push(p);
+    }
+    let mut range_start_params = Vec::with_capacity(ranges.len());
+    for _ in &ranges {
+        let p = hfb.new_local(IrType::I64);
+        params.push((p, IrType::I64, Ownership::Owned));
+        range_start_params.push(p);
     }
     let init_param = hfb.new_local(sink_acc_ty);
     params.push((init_param, sink_acc_ty, Ownership::Owned));
@@ -605,27 +839,9 @@ pub(crate) fn lower_soa_fold(
     });
 
     hfb.cur_bb = body_bb;
-    let mut loaded_cols: HashMap<usize, LocalId> = HashMap::new();
-    let mut current_vals: Vec<Option<LocalId>> = Vec::with_capacity(source_slots.len());
-    for &(slot_idx, elem_ty) in &source_slots {
-        if elem_ty == IrType::Unit {
-            current_vals.push(None);
-            continue;
-        }
-        let val = *loaded_cols.entry(slot_idx).or_insert_with(|| {
-            let l = hfb.new_local(elem_ty);
-            hfb.emit(IrInst::SoaColLoad {
-                dst: l,
-                ptr: col_params[slot_idx],
-                index: idx,
-                elem_ty,
-            });
-            l
-        });
-        current_vals.push(Some(val));
-    }
+    let mut current_vals =
+        emit_source_values(&mut hfb, idx, &source_slots, &col_params, &range_start_params);
 
-    // Track `(bb, start_inst_idx)` for purity checks across all blocks created by stages/step.
     let mut purity_checks: Vec<(BlockId, usize)> = Vec::new();
     for stage in &stages {
         match stage {
@@ -736,7 +952,9 @@ pub(crate) fn lower_soa_fold(
     builder.emit(IrInst::SoaFusedFold {
         dst,
         src_vecs,
+        src_vec_kinds,
         cols,
+        ranges,
         init: sink_init,
         func: func_id,
         capture_args,

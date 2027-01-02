@@ -1,0 +1,267 @@
+//! End-to-end tests for Step 3 Strymonas-style loop fusion:
+//! - `Vec[T]` sources and `write_vec(dst_vec)` sink (no unsound `align 32`)
+//! - `Vec[T]` + `Vec[T]` zip + filter + fold/sum with mismatched lengths
+//! - `Range` (`start..end`, `i64`, half-open) including empty range (`end <= start`)
+//! - Mixed `SoaVec[T]` + `Range` zip
+//! - Negative guards (filter into `write_vec`, non-POD `Vec[String]`, effectful closure, escaping stream)
+
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use gobln::{EmitMode, check_program, emit_llvm_ir, lower_program, parse_source};
+
+static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn fresh_temp_dir(tag: &str) -> PathBuf {
+    let id = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!(
+        "gobln_fusion_vr_{tag}_{}_{id}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("create temp dir");
+    dir
+}
+
+fn extract_fn<'a>(ll: &'a str, prefix: &str) -> &'a str {
+    let fn_start = ll
+        .lines()
+        .scan(0usize, |off, line| {
+            let start = *off;
+            *off += line.len() + 1;
+            Some((start, line))
+        })
+        .find(|(_, line)| line.starts_with("define ") && line.contains(prefix))
+        .map(|(start, _)| start)
+        .unwrap_or_else(|| panic!("expected `{prefix}` function in IR:\n{ll}"));
+    let fn_end = fn_start + ll[fn_start..].find("\n}\n").expect("function end");
+    &ll[fn_start..fn_end]
+}
+
+fn run_native(tag: &str, src: &str) -> String {
+    let dir = fresh_temp_dir(tag);
+    let file = dir.join("prog.gob");
+    fs::write(&file, src).expect("write source");
+    let gob = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/debug/gob");
+    let out = Command::new(&gob)
+        .args(["exec", "--target", "native", file.to_str().unwrap()])
+        .output()
+        .expect("run gob exec");
+    assert!(
+        out.status.success(),
+        "gob exec failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+#[test]
+fn vec_inplace_map_write_vec_dedups_noalias_and_avoids_align32() {
+    let src = r#"
+fn scale_in_place(v: Vec[f32]) -> Vec[f32] {
+  v.map(|x| x * 2.0f32).write_vec(v)
+}
+
+fn main() with(Console) {
+  let v: Vec[f32] = [1.0f32, 2.5f32, -3.0f32, 4.0f32];
+  let r = scale_in_place(v);
+  println("{r[0]} {r[1]} {r[2]} {r[3]}");
+}
+"#;
+    let ast = parse_source("vec_rmw.gob", src).expect("parse ok");
+    let typed = check_program("vec_rmw.gob", src, &ast).expect("typeck ok");
+    let ir = lower_program(&typed);
+    let raw_ll = emit_llvm_ir(&ir, EmitMode::Executable);
+    let fn_body = extract_fn(&raw_ll, "__gob_soa_fused_");
+    let sig = fn_body.lines().next().expect("sig");
+
+    assert!(sig.contains("internal fastcc"), "expected internal fastcc:\n{sig}");
+    assert_eq!(
+        sig.matches("ptr noalias").count(),
+        1,
+        "in-place Vec must be deduplicated into ONE `ptr noalias` param:\n{sig}"
+    );
+    assert!(
+        !sig.contains("align 32"),
+        "Vec buffer is 16B-aligned; must NOT emit unsound `align 32`:\n{sig}"
+    );
+    assert!(fn_body.contains("add nuw i64"), "{fn_body}");
+    assert!(!fn_body.contains("@llvm.trap"), "{fn_body}");
+    let _ = gobln::emit_wasm(&ir);
+
+    assert_eq!(run_native("vec_rmw", src), "2.0 5.0 -6.0 8.0");
+}
+
+#[test]
+fn vec_bool_inplace_write_vec_uses_4byte_slots() {
+    let src = r#"
+fn main() with(Console) {
+  let v: Vec[bool] = [true, false, true, false];
+  let r = v.map(|b| !b).write_vec(v);
+  println("{r[0]} {r[1]} {r[2]} {r[3]}");
+}
+"#;
+    assert_eq!(run_native("vec_bool", src), "false true false true");
+}
+
+#[test]
+fn vec_zip_filter_map_sum_uses_min_len_and_no_ensure_unique() {
+    let src = r#"
+fn diff_pos(a: Vec[i64], b: Vec[i64]) -> i64 {
+  a.zip(b).filter(|x, y| x > y).map(|x, y| x - y).sum()
+}
+
+fn main() with(Console) {
+  let a: Vec[i64] = [10i64, 2i64, 8i64, 100i64, 200i64];
+  let b: Vec[i64] = [4i64, 5i64, 3i64];
+  println("{diff_pos(a, b)}");
+}
+"#;
+    let ast = parse_source("vec_zip_sum.gob", src).expect("parse ok");
+    let typed = check_program("vec_zip_sum.gob", src, &ast).expect("typeck ok");
+    let ir = lower_program(&typed);
+    let raw_ll = emit_llvm_ir(&ir, EmitMode::Executable);
+    let sig = extract_fn(&raw_ll, "__gob_soa_fused_fold_")
+        .lines()
+        .next()
+        .expect("sig");
+    assert!(sig.contains("internal fastcc"), "{sig}");
+    assert_eq!(sig.matches("ptr readonly").count(), 2, "{sig}");
+    assert!(!sig.contains("align 32"), "VecBuf must not carry align 32:\n{sig}");
+    assert!(
+        !raw_ll.contains("call ptr @gob_vec_ensure_unique")
+            && !raw_ll.contains("call ptr @gob_soa_ensure_unique"),
+        "read-only Vec zip+filter+sum must not call ensure_unique:\n{raw_ll}"
+    );
+    assert!(raw_ll.contains("icmp slt i64") && raw_ll.contains("select i1"), "{raw_ll}");
+
+    // min(5, 3) = 3 -> (10,4)=+6, (2,5)=skip, (8,3)=+5 -> 11
+    assert_eq!(run_native("vec_zip_sum", src), "11");
+}
+
+#[test]
+fn range_map_sum_and_empty_range() {
+    let src = r#"
+fn gauss_sq(start: i64, end: i64) -> i64 {
+  (start..end).map(|i| i * i).sum()
+}
+
+fn main() with(Console) {
+  let g = gauss_sq(0i64, 10i64);
+  let off = gauss_sq(2i64, 5i64);
+  let empty1 = gauss_sq(5i64, 5i64);
+  let empty2 = gauss_sq(10i64, 3i64);
+  println("{g} {off} {empty1} {empty2}");
+}
+"#;
+    let ast = parse_source("range_sum.gob", src).expect("parse ok");
+    let typed = check_program("range_sum.gob", src, &ast).expect("typeck ok");
+    let ir = lower_program(&typed);
+    let raw_ll = emit_llvm_ir(&ir, EmitMode::Executable);
+    let fn_body = extract_fn(&raw_ll, "__gob_soa_fused_fold_");
+    let sig = fn_body.lines().next().expect("sig");
+    assert!(sig.contains("internal fastcc"), "{sig}");
+    assert!(!sig.contains("ptr"), "Range-only fold takes no pointer params:\n{sig}");
+    assert!(fn_body.contains("phi i64"), "{fn_body}");
+    assert!(fn_body.contains("add nuw i64"), "{fn_body}");
+
+    // 0^2+..+9^2 = 285; 2^2+3^2+4^2 = 4+9+16 = 29; empty = 0
+    assert_eq!(run_native("range_sum", src), "285 29 0 0");
+}
+
+#[test]
+fn mixed_soa_vec_and_range_zip_write_col() {
+    let src = r#"
+type Particle = (x: f32, vx: f32);
+
+fn drift(s: SoaVec[Particle], n: i64, dt: f32) -> SoaVec[Particle] {
+  s.x.zip(0i64..n).map(|x, i| x + (i as f32) * dt).write_col(s, s.x)
+}
+
+fn main() with(Console) {
+  let s0: SoaVec[Particle] = soa::with_capacity[Particle](5usize);
+  let s = (0usize..5usize).fold(s0, |acc, _i| acc.push(Particle(10.0f32, 0.0f32)));
+  let r = drift(s, 3i64, 0.5f32);
+  println("{r.x[0]} {r.x[1]} {r.x[2]} {r.x[3]} {r.x[4]}");
+}
+"#;
+    let ast = parse_source("soa_range.gob", src).expect("parse ok");
+    let typed = check_program("soa_range.gob", src, &ast).expect("typeck ok");
+    let ir = lower_program(&typed);
+    let raw_ll = emit_llvm_ir(&ir, EmitMode::Executable);
+    let fn_body = extract_fn(&raw_ll, "__gob_soa_fused_");
+    let sig = fn_body.lines().next().expect("sig");
+    assert!(sig.contains("internal fastcc"), "{sig}");
+    assert_eq!(
+        sig.matches("ptr noalias align 32").count(),
+        1,
+        "SoaCol retains `ptr noalias align 32`:\n{sig}"
+    );
+    assert!(fn_body.contains("add nuw i64"), "{fn_body}");
+    assert!(raw_ll.contains("icmp sgt i64") && raw_ll.contains("select i1"), "{raw_ll}");
+
+    // n=3 updates indices 0,1,2 -> 10.0, 10.5, 11.0; indices 3,4 stay 10.0
+    assert_eq!(run_native("soa_range", src), "10.0 10.5 11.0 10.0 10.0");
+}
+
+#[test]
+fn step3_guards_reject_invalid_vec_and_range_chains() {
+    let cases = [
+        (
+            "filter_into_write_vec",
+            r#"
+fn main() {
+  let v: Vec[i64] = [1i64, 2i64, 3i64];
+  let _r = v.filter(|x| x > 1i64).map(|x| x * 2i64).write_vec(v);
+}
+"#,
+        ),
+        (
+            "non_pod_vec_write_vec",
+            r#"
+fn main() {
+  let v: Vec[String] = ["a", "b"];
+  let _r = v.map(|s| s).write_vec(v);
+}
+"#,
+        ),
+        (
+            "effectful_vec_write_vec",
+            r#"
+fn main() with(Console) {
+  let v: Vec[i64] = [1i64, 2i64];
+  let _r = v.map(|x| { println("{x}"); x }).write_vec(v);
+}
+"#,
+        ),
+        (
+            "effectful_range_sum",
+            r#"
+fn main() with(Console) {
+  let _r = (0i64..5i64).map(|i| { println("{i}"); i }).sum();
+}
+"#,
+        ),
+        (
+            "escaping_mixed_stream",
+            r#"
+type P = (x: f32);
+fn main() {
+  let s: SoaVec[P] = soa::new[P]();
+  let _st = s.x.zip(0i64..5i64);
+}
+"#,
+        ),
+    ];
+    for (name, src) in cases {
+        let ast = parse_source("neg_step3.gob", src).expect("parse ok");
+        let errs = check_program("neg_step3.gob", src, &ast)
+            .expect_err(&format!("case `{name}` must fail typeck"));
+        assert!(
+            !errs.is_empty(),
+            "case `{name}` must emit at least one diagnostic"
+        );
+    }
+}

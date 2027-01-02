@@ -423,16 +423,26 @@ pub enum IrDbTxOp {
     Rollback,
 }
 
-/// Deduplicated column argument descriptor for `IrInst::SoaFusedMapCol`.
+/// Backing buffer kind for a fused loop pointer parameter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FusedBufKind {
+    /// 32-byte aligned `SoaVec[T]` column buffer (`align 32`, natural element size incl. `i1` for `bool`).
+    SoaCol,
+    /// 16-byte aligned `Vec[T]` data buffer (NO `align 32`; 4-byte `i32` slot for `bool`).
+    VecBuf,
+}
+
+/// Deduplicated buffer/column argument descriptor for `IrInst::SoaFusedMapCol` / `SoaFusedFold`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SoaColArg {
-    /// `0` = uniqued `dst_vec`, `k >= 1` = `src_vecs[k - 1]`.
+    pub kind: FusedBufKind,
+    /// `0` = uniqued `dst_vec` (for `SoaFusedMapCol`), `k >= 1` = `src_vecs[k - 1]`.
+    /// For `SoaFusedFold`, indexes `src_vecs[vec_slot]`.
     pub vec_slot: u32,
     pub col_idx: u32,
-    /// `true` only for slot 0 (the overwritten destination column).
+    /// `true` only for slot 0 of `SoaFusedMapCol` (the overwritten destination buffer/column).
     pub is_writable: bool,
-    /// `true` when guaranteed not to alias any other column parameter (dst column and distinct
-    /// columns from the same uniqued `dst_vec`).
+    /// `true` when guaranteed not to alias any other buffer parameter.
     pub noalias: bool,
 }
 
@@ -1264,40 +1274,47 @@ pub enum IrInst {
         func: FuncId,
         capture_args: Vec<LocalId>,
     },
-    /// FBIP fused multi-column `SoaVec` loop (`zip` + `map` + `write_col`).
-    /// Columns are deduplicated by `(vec_local, col_idx)`; slot 0 is always `(dst_vec, dst_col)`.
+    /// FBIP fused multi-column `SoaVec` / `Vec` loop (`zip` + `map` + `write_col` / `write_vec`).
+    /// Buffers are deduplicated; slot 0 is always the overwritten destination buffer/column.
     SoaFusedMapCol {
         dst: LocalId,
+        dst_kind: FusedBufKind,
         dst_vec: LocalId,
         dst_col: u32,
         src_vecs: Vec<LocalId>,
+        src_vec_kinds: Vec<FusedBufKind>,
         cols: Vec<SoaColArg>,
+        ranges: Vec<(LocalId, LocalId)>,
         func: FuncId,
         capture_args: Vec<LocalId>,
     },
-    /// Read-only fused `SoaVec` scalar reduction (`zip` + `filter` + `map` + `fold` / `sum`).
-    /// No `gob_soa_ensure_unique` is emitted; all source columns are read-only.
+    /// Read-only fused `SoaVec` / `Vec` / `Range` scalar reduction (`zip` + `filter` + `map` + `fold` / `sum`).
+    /// No `ensure_unique` is emitted; all source buffers are read-only.
     SoaFusedFold {
         dst: LocalId,
         src_vecs: Vec<LocalId>,
+        src_vec_kinds: Vec<FusedBufKind>,
         cols: Vec<SoaColArg>,
+        ranges: Vec<(LocalId, LocalId)>,
         init: LocalId,
         func: FuncId,
         capture_args: Vec<LocalId>,
     },
-    /// Unchecked scalar load from a raw 32-byte aligned column base pointer (outlined loop body only).
+    /// Unchecked scalar load from a raw column / `Vec` data pointer (outlined loop body only).
     SoaColLoad {
         dst: LocalId,
         ptr: LocalId,
         index: LocalId,
         elem_ty: IrType,
+        is_vec_buf: bool,
     },
-    /// Unchecked scalar store into a raw 32-byte aligned column base pointer (outlined loop body only).
+    /// Unchecked scalar store into a raw column / `Vec` data pointer (outlined loop body only).
     SoaColStore {
         ptr: LocalId,
         index: LocalId,
         val: LocalId,
         elem_ty: IrType,
+        is_vec_buf: bool,
     },
     /// Induction-variable increment emitted as `add nuw i64` (outlined SoaVec loop body only).
     IndexAddNuw {

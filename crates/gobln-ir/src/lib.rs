@@ -14,7 +14,8 @@ pub use borrow::infer_borrows;
 pub use dce::{compute_required_runtime_features, eliminate_dead_code};
 pub use effects::{CallGraphSccs, FnEffectFlags, compute_call_graph_sccs, compute_fn_effect_flags};
 pub use ir::{
-    ArrayLayoutId, BasicBlock, BlockId, DictId, EnumId, EnumLayout, FieldLayout, FuncId, HostOp,
+    ArrayLayoutId, BasicBlock, BlockId, DictId, EnumId, EnumLayout, FieldLayout, FusedBufKind,
+    FuncId, HostOp,
     InlineArrayLayout, IrBigIntBinaryOp, IrBigIntUnaryOp, IrBinOp, IrBitUnaryOp, IrDbTxOp,
     IrExternFn,
     IrFunction, IrInst, IrMathF64BinaryOp, IrMathF64UnaryOp, IrModule, IrTest, IrType, IrUnOp,

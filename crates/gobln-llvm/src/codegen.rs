@@ -745,12 +745,14 @@ declare i64 @gob_hob_wake(ptr, ptr)
     /// is not the canonical 4-block loop, so the caller falls back to the alloca emitter.
     fn soa_col_param_attr(&self, fid: FuncId, soa_col_pos: usize, own: Ownership) -> &'static str {
         if let Some(meta) = self.soa_col_attrs.get(&fid).and_then(|cs| cs.get(soa_col_pos)) {
-            if meta.is_writable {
-                " noalias align 32"
-            } else if meta.noalias {
-                " noalias readonly align 32"
-            } else {
-                " readonly align 32"
+            match (meta.kind, meta.is_writable, meta.noalias) {
+                (gobln_ir::FusedBufKind::SoaCol, true, _) => " noalias align 32",
+                (gobln_ir::FusedBufKind::SoaCol, false, true) => " noalias readonly align 32",
+                (gobln_ir::FusedBufKind::SoaCol, false, false) => " readonly align 32",
+                // `Vec[T]` data buffers are allocated via `gob_alloc` (16-byte aligned, NOT 32-byte).
+                (gobln_ir::FusedBufKind::VecBuf, true, _) => " noalias",
+                (gobln_ir::FusedBufKind::VecBuf, false, true) => " noalias readonly",
+                (gobln_ir::FusedBufKind::VecBuf, false, false) => " readonly",
             }
         } else if own == Ownership::Borrowed {
             " noalias readonly align 32"
@@ -7020,30 +7022,49 @@ declare i64 @gob_hob_wake(ptr, ptr)
             }
             IrInst::SoaFusedMapCol {
                 dst,
+                dst_kind,
                 dst_vec,
                 dst_col: _,
                 src_vecs,
+                src_vec_kinds,
                 cols,
+                ranges,
                 func,
                 capture_args,
             } => {
-                // Ensure `dst_vec` is uniquely owned before writing; all columns in `src_vecs`
-                // belong to other live `SoaVec`s (kept alive across this call by RC), so the
-                // uniqued `dst_vec` is guaranteed disjoint from every source vector.
+                // Ensure `dst_vec` is uniquely owned before writing.
                 let v0 = self.load_local(ir_fn, *dst_vec);
                 let v_dst = self.tmp();
-                let _ = writeln!(
-                    self.out,
-                    "  {v_dst} = call ptr @gob_soa_ensure_unique(ptr {v0})"
-                );
-                let mut trip = self.tmp();
-                let _ = writeln!(self.out, "  {trip} = call i64 @gob_soa_len(ptr {v_dst})");
+                let mut trip = match dst_kind {
+                    gobln_ir::FusedBufKind::SoaCol => {
+                        let _ = writeln!(
+                            self.out,
+                            "  {v_dst} = call ptr @gob_soa_ensure_unique(ptr {v0})"
+                        );
+                        let n = self.tmp();
+                        let _ = writeln!(self.out, "  {n} = call i64 @gob_soa_len(ptr {v_dst})");
+                        n
+                    }
+                    gobln_ir::FusedBufKind::VecBuf => {
+                        let _ = writeln!(
+                            self.out,
+                            "  {v_dst} = call ptr @gob_vec_ensure_unique(ptr {v0}, i64 0)"
+                        );
+                        self.emit_vec_len_inline(&v_dst, true)
+                    }
+                };
                 let mut vec_ptrs = Vec::with_capacity(1 + src_vecs.len());
                 vec_ptrs.push(v_dst.clone());
-                for &sv in src_vecs {
+                for (&sv, &kind) in src_vecs.iter().zip(src_vec_kinds.iter()) {
                     let svp = self.load_local(ir_fn, sv);
-                    let slen = self.tmp();
-                    let _ = writeln!(self.out, "  {slen} = call i64 @gob_soa_len(ptr {svp})");
+                    let slen = match kind {
+                        gobln_ir::FusedBufKind::SoaCol => {
+                            let n = self.tmp();
+                            let _ = writeln!(self.out, "  {n} = call i64 @gob_soa_len(ptr {svp})");
+                            n
+                        }
+                        gobln_ir::FusedBufKind::VecBuf => self.emit_vec_len_inline(&svp, true),
+                    };
                     let is_lt = self.tmp();
                     let next_trip = self.tmp();
                     let _ = writeln!(self.out, "  {is_lt} = icmp slt i64 {slen}, {trip}");
@@ -7054,17 +7075,48 @@ declare i64 @gob_hob_wake(ptr, ptr)
                     trip = next_trip;
                     vec_ptrs.push(svp);
                 }
-                let mut arg_strs = Vec::with_capacity(1 + cols.len() + capture_args.len());
+                let mut range_start_vals = Vec::with_capacity(ranges.len());
+                for &(st, en) in ranges {
+                    let sv = self.load_local(ir_fn, st);
+                    let ev = self.load_local(ir_fn, en);
+                    let ok = self.tmp();
+                    let diff = self.tmp();
+                    let rlen = self.tmp();
+                    let _ = writeln!(self.out, "  {ok} = icmp sgt i64 {ev}, {sv}");
+                    let _ = writeln!(self.out, "  {diff} = sub i64 {ev}, {sv}");
+                    let _ = writeln!(self.out, "  {rlen} = select i1 {ok}, i64 {diff}, i64 0");
+                    let is_lt = self.tmp();
+                    let next_trip = self.tmp();
+                    let _ = writeln!(self.out, "  {is_lt} = icmp slt i64 {rlen}, {trip}");
+                    let _ = writeln!(
+                        self.out,
+                        "  {next_trip} = select i1 {is_lt}, i64 {rlen}, i64 {trip}"
+                    );
+                    trip = next_trip;
+                    range_start_vals.push(sv);
+                }
+                let mut arg_strs =
+                    Vec::with_capacity(1 + cols.len() + ranges.len() + capture_args.len());
                 arg_strs.push(format!("i64 {trip}"));
                 for col in cols {
                     let base = &vec_ptrs[col.vec_slot as usize];
                     let cp = self.tmp();
-                    let _ = writeln!(
-                        self.out,
-                        "  {cp} = call ptr @gob_soa_col_ptr(ptr {base}, i64 {})",
-                        col.col_idx
-                    );
+                    match col.kind {
+                        gobln_ir::FusedBufKind::SoaCol => {
+                            let _ = writeln!(
+                                self.out,
+                                "  {cp} = call ptr @gob_soa_col_ptr(ptr {base}, i64 {})",
+                                col.col_idx
+                            );
+                        }
+                        gobln_ir::FusedBufKind::VecBuf => {
+                            let _ = writeln!(self.out, "  {cp} = call ptr @gob_vec_data_ptr(ptr {base})");
+                        }
+                    }
                     arg_strs.push(format!("ptr {cp}"));
+                }
+                for sv in &range_start_vals {
+                    arg_strs.push(format!("i64 {sv}"));
                 }
                 for lid in capture_args.iter() {
                     let ty = ir_fn.locals[lid.0 as usize];
@@ -7083,43 +7135,89 @@ declare i64 @gob_hob_wake(ptr, ptr)
             IrInst::SoaFusedFold {
                 dst,
                 src_vecs,
+                src_vec_kinds,
                 cols,
+                ranges,
                 init,
                 func,
                 capture_args,
             } => {
-                // Read-only reduction: no `gob_soa_ensure_unique` call is emitted.
+                // Read-only reduction: no `ensure_unique` call is emitted.
                 let mut vec_ptrs = Vec::with_capacity(src_vecs.len());
-                let mut trip = String::new();
-                for (i, &sv) in src_vecs.iter().enumerate() {
+                let mut trip: Option<String> = None;
+                for (&sv, &kind) in src_vecs.iter().zip(src_vec_kinds.iter()) {
                     let svp = self.load_local(ir_fn, sv);
-                    let slen = self.tmp();
-                    let _ = writeln!(self.out, "  {slen} = call i64 @gob_soa_len(ptr {svp})");
-                    if i == 0 {
-                        trip = slen;
-                    } else {
-                        let is_lt = self.tmp();
-                        let next_trip = self.tmp();
-                        let _ = writeln!(self.out, "  {is_lt} = icmp slt i64 {slen}, {trip}");
-                        let _ = writeln!(
-                            self.out,
-                            "  {next_trip} = select i1 {is_lt}, i64 {slen}, i64 {trip}"
-                        );
-                        trip = next_trip;
-                    }
+                    let slen = match kind {
+                        gobln_ir::FusedBufKind::SoaCol => {
+                            let n = self.tmp();
+                            let _ = writeln!(self.out, "  {n} = call i64 @gob_soa_len(ptr {svp})");
+                            n
+                        }
+                        gobln_ir::FusedBufKind::VecBuf => self.emit_vec_len_inline(&svp, true),
+                    };
+                    trip = Some(match trip {
+                        None => slen,
+                        Some(prev) => {
+                            let is_lt = self.tmp();
+                            let next_trip = self.tmp();
+                            let _ = writeln!(self.out, "  {is_lt} = icmp slt i64 {slen}, {prev}");
+                            let _ = writeln!(
+                                self.out,
+                                "  {next_trip} = select i1 {is_lt}, i64 {slen}, i64 {prev}"
+                            );
+                            next_trip
+                        }
+                    });
                     vec_ptrs.push(svp);
                 }
-                let mut arg_strs = Vec::with_capacity(2 + cols.len() + capture_args.len());
+                let mut range_start_vals = Vec::with_capacity(ranges.len());
+                for &(st, en) in ranges {
+                    let sv = self.load_local(ir_fn, st);
+                    let ev = self.load_local(ir_fn, en);
+                    let ok = self.tmp();
+                    let diff = self.tmp();
+                    let rlen = self.tmp();
+                    let _ = writeln!(self.out, "  {ok} = icmp sgt i64 {ev}, {sv}");
+                    let _ = writeln!(self.out, "  {diff} = sub i64 {ev}, {sv}");
+                    let _ = writeln!(self.out, "  {rlen} = select i1 {ok}, i64 {diff}, i64 0");
+                    trip = Some(match trip {
+                        None => rlen,
+                        Some(prev) => {
+                            let is_lt = self.tmp();
+                            let next_trip = self.tmp();
+                            let _ = writeln!(self.out, "  {is_lt} = icmp slt i64 {rlen}, {prev}");
+                            let _ = writeln!(
+                                self.out,
+                                "  {next_trip} = select i1 {is_lt}, i64 {rlen}, i64 {prev}"
+                            );
+                            next_trip
+                        }
+                    });
+                    range_start_vals.push(sv);
+                }
+                let trip = trip.unwrap_or_else(|| "0".to_string());
+                let mut arg_strs =
+                    Vec::with_capacity(2 + cols.len() + ranges.len() + capture_args.len());
                 arg_strs.push(format!("i64 {trip}"));
                 for col in cols {
                     let base = &vec_ptrs[col.vec_slot as usize];
                     let cp = self.tmp();
-                    let _ = writeln!(
-                        self.out,
-                        "  {cp} = call ptr @gob_soa_col_ptr(ptr {base}, i64 {})",
-                        col.col_idx
-                    );
+                    match col.kind {
+                        gobln_ir::FusedBufKind::SoaCol => {
+                            let _ = writeln!(
+                                self.out,
+                                "  {cp} = call ptr @gob_soa_col_ptr(ptr {base}, i64 {})",
+                                col.col_idx
+                            );
+                        }
+                        gobln_ir::FusedBufKind::VecBuf => {
+                            let _ = writeln!(self.out, "  {cp} = call ptr @gob_vec_data_ptr(ptr {base})");
+                        }
+                    }
                     arg_strs.push(format!("ptr {cp}"));
+                }
+                for sv in &range_start_vals {
+                    arg_strs.push(format!("i64 {sv}"));
                 }
                 let init_ty = llvm_ty(ir_fn.locals[init.0 as usize]);
                 let init_v = self.load_local(ir_fn, *init);
@@ -7145,43 +7243,59 @@ declare i64 @gob_hob_wake(ptr, ptr)
                 ptr,
                 index,
                 elem_ty,
+                is_vec_buf,
             } => {
                 let bp = self.load_local(ir_fn, *ptr);
                 let ix = self.load_as_i64(ir_fn, *index);
-                let lt = llvm_ty(*elem_ty);
-                let al = native_align(*elem_ty);
-                let ep = self.tmp();
-                let _ = writeln!(
-                    self.out,
-                    "  {ep} = getelementptr {lt}, ptr {bp}, i64 {ix}"
-                );
-                let val = self.tmp();
-                let _ = writeln!(
-                    self.out,
-                    "  {val} = load {lt}, ptr {ep}, align {al}"
-                );
-                self.store_local(ir_fn, *dst, &val);
+                if *is_vec_buf && *elem_ty == IrType::Bool {
+                    // `Vec[bool]` stores 4-byte `i32` slots (not `i1`).
+                    let ep = self.tmp();
+                    let raw = self.tmp();
+                    let val = self.tmp();
+                    let _ = writeln!(self.out, "  {ep} = getelementptr i32, ptr {bp}, i64 {ix}");
+                    let _ = writeln!(self.out, "  {raw} = load i32, ptr {ep}, align 4");
+                    let _ = writeln!(self.out, "  {val} = icmp ne i32 {raw}, 0");
+                    self.store_local(ir_fn, *dst, &val);
+                } else {
+                    let lt = llvm_ty(*elem_ty);
+                    let al = native_align(*elem_ty);
+                    let ep = self.tmp();
+                    let _ = writeln!(
+                        self.out,
+                        "  {ep} = getelementptr {lt}, ptr {bp}, i64 {ix}"
+                    );
+                    let val = self.tmp();
+                    let _ = writeln!(self.out, "  {val} = load {lt}, ptr {ep}, align {al}");
+                    self.store_local(ir_fn, *dst, &val);
+                }
             }
             IrInst::SoaColStore {
                 ptr,
                 index,
                 val,
                 elem_ty,
+                is_vec_buf,
             } => {
                 let bp = self.load_local(ir_fn, *ptr);
                 let ix = self.load_as_i64(ir_fn, *index);
                 let vv = self.load_local(ir_fn, *val);
-                let lt = llvm_ty(*elem_ty);
-                let al = native_align(*elem_ty);
-                let ep = self.tmp();
-                let _ = writeln!(
-                    self.out,
-                    "  {ep} = getelementptr {lt}, ptr {bp}, i64 {ix}"
-                );
-                let _ = writeln!(
-                    self.out,
-                    "  store {lt} {vv}, ptr {ep}, align {al}"
-                );
+                if *is_vec_buf && *elem_ty == IrType::Bool {
+                    // `Vec[bool]` stores 4-byte `i32` slots (not `i1`).
+                    let ep = self.tmp();
+                    let v32 = self.tmp();
+                    let _ = writeln!(self.out, "  {ep} = getelementptr i32, ptr {bp}, i64 {ix}");
+                    let _ = writeln!(self.out, "  {v32} = zext i1 {vv} to i32");
+                    let _ = writeln!(self.out, "  store i32 {v32}, ptr {ep}, align 4");
+                } else {
+                    let lt = llvm_ty(*elem_ty);
+                    let al = native_align(*elem_ty);
+                    let ep = self.tmp();
+                    let _ = writeln!(
+                        self.out,
+                        "  {ep} = getelementptr {lt}, ptr {bp}, i64 {ix}"
+                    );
+                    let _ = writeln!(self.out, "  store {lt} {vv}, ptr {ep}, align {al}");
+                }
             }
             IrInst::IndexAddNuw { dst, lhs, rhs } => {
                 let a = self.load_as_i64(ir_fn, *lhs);
