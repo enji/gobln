@@ -13373,8 +13373,19 @@ impl<'a> TypeChecker<'a> {
           span,
         })
       }
-      "write_col" | "soa::write_col" => {
-        if !self.check_arity(name, args, 3, span) {
+      "write_col" | "soa::write_col" | "write_cols" | "soa::write_cols" => {
+        let is_multi = matches!(name, "write_cols" | "soa::write_cols");
+        if is_multi {
+          if args.len() < 4 || args.len() > 6 {
+            return Some(err(
+              self,
+              format!(
+                "`{name}` expects 2 to 4 destination columns (`.{name}(dst_vec, c0, c1[, c2[, c3]])`), found {} destination column(s)",
+                args.len().saturating_sub(2)
+              ),
+            ));
+          }
+        } else if !self.check_arity(name, args, 3, span) {
           return Some(self.err_expr(span));
         }
         let stream = match self.try_check_fused_stream_expr(&args[0]) {
@@ -13390,14 +13401,14 @@ impl<'a> TypeChecker<'a> {
           Ty::SoaCol(_, _) => {
             return Some(err(
               self,
-              "`write_col` expects a mapped `SoaVec` stream (add `.map(...)` before `.write_col(...)`)".to_string(),
+              format!("`{name}` expects a mapped `SoaVec` stream (add `.map(...)` before `.{name}(...)`)"),
             ));
           }
           _ => {
             return Some(err(
               self,
               format!(
-                "`write_col` expects a `SoaVec` fused stream, found `{}`",
+                "`{name}` expects a `SoaVec` fused stream, found `{}`",
                 self.ty_str(&stream.ty)
               ),
             ));
@@ -13407,26 +13418,26 @@ impl<'a> TypeChecker<'a> {
           return Some(err(
             self,
             format!(
-              "`write_col` expects a 1-column stream (add `.map(...)` before `.write_col(...)`), found {}-column stream",
+              "`{name}` expects a 1-column stream (add `.map(...)` before `.{name}(...)`), found {}-column stream",
               elems.len()
             ),
           ));
         }
         if Self::soa_stream_has_filter(&stream) {
           return Some(err(
-                        self,
-                        "`SoaVec` `.filter(...)` cannot be terminated with `.write_col(...)` in Step 2; use `.fold(...)` or `.sum()` instead".to_string(),
-                    ));
+            self,
+            format!("`SoaVec` `.filter(...)` cannot be terminated with `.{name}(...)`; use `.fold(...)` or `.sum()` instead"),
+          ));
         }
         if !matches!(stream.kind, TypedExprKind::SoaMap { .. }) {
-          return Some(err(self, "`write_col` expects a `.map(...)` stream chain".to_string()));
+          return Some(err(self, format!("`{name}` expects a `.map(...)` stream chain")));
         }
         let dst_vec = self.check_expr(&args[1], None);
         let Ty::SoaVec(dst_elem) = self.resolve_ty(&dst_vec.ty) else {
           return Some(err(
             self,
             format!(
-              "`write_col` expects `SoaVec[T]` as its destination vector, found `{}`",
+              "`{name}` expects `SoaVec[T]` as its destination vector, found `{}`",
               self.ty_str(&dst_vec.ty)
             ),
           ));
@@ -13434,48 +13445,96 @@ impl<'a> TypeChecker<'a> {
         let Ty::Struct(dst_sid) = self.resolve_ty(&dst_elem) else {
           return Some(err(
             self,
-            "`SoaVec[T]` `write_col` requires a flat POD struct element".to_string(),
+            format!("`SoaVec[T]` `{name}` requires a flat POD struct element"),
           ));
         };
-        let dst_col_expr = self.check_expr(&args[2], None);
-        let (col_sid, dst_col_idx, col_vec) = match (&dst_col_expr.kind, self.resolve_ty(&dst_col_expr.ty)) {
-          (TypedExprKind::SoaColAccess { vec, col }, Ty::SoaCol(csid, _)) => (csid, *col, vec.as_ref()),
-          _ => {
+        let mut dst_cols = Vec::with_capacity(args.len() - 2);
+        let mut seen_cols: HashSet<u32> = HashSet::new();
+        for col_arg in &args[2..] {
+          let dst_col_expr = self.check_expr(col_arg, None);
+          let (col_sid, dst_col_idx, col_vec) = match (&dst_col_expr.kind, self.resolve_ty(&dst_col_expr.ty)) {
+            (TypedExprKind::SoaColAccess { vec, col }, Ty::SoaCol(csid, _)) => (csid, *col, vec.as_ref()),
+            _ => {
+              return Some(err(
+                self,
+                format!("`{name}` expects `dst_vec.field` column handle(s) as its destination column(s)"),
+              ));
+            }
+          };
+          if col_sid != dst_sid {
             return Some(err(
               self,
-              "`write_col` expects a `dst_vec.field` column handle as its destination column".to_string(),
+              format!("`{name}` destination columns must belong to `dst_vec`"),
             ));
           }
-        };
-        if col_sid != dst_sid {
-          return Some(err(
-            self,
-            "`write_col` destination column must belong to `dst_vec`".to_string(),
-          ));
+          let same_dst_var = match (&dst_vec.kind, &col_vec.kind) {
+            (TypedExprKind::Var(a), TypedExprKind::Var(b)) => a == b,
+            _ => false,
+          };
+          if !same_dst_var {
+            return Some(err(
+              self,
+              format!("`{name}` destination columns must reference the same `dst_vec` variable"),
+            ));
+          }
+          if !seen_cols.insert(dst_col_idx) {
+            let fname = self.structs[dst_sid.0]
+              .fields
+              .get(dst_col_idx as usize)
+              .map(|(n, _)| n.as_str())
+              .unwrap_or("?");
+            return Some(err(
+              self,
+              format!("`{name}` contains duplicate destination column `{fname}`"),
+            ));
+          }
+          dst_cols.push(dst_col_idx);
         }
-        let same_dst_var = match (&dst_vec.kind, &col_vec.kind) {
-          (TypedExprKind::Var(a), TypedExprKind::Var(b)) => a == b,
-          _ => false,
-        };
-        if !same_dst_var {
-          return Some(err(
-            self,
-            "`write_col` destination column must reference the same `dst_vec` variable".to_string(),
-          ));
-        }
-        let dst_fty = self.structs[dst_sid.0]
-          .fields
-          .get(dst_col_idx as usize)
-          .map(|(_, t)| t.clone())
-          .unwrap_or(Ty::Error);
-        if elems[0] != Ty::Error {
-          self.expect_ty_match(&dst_fty, &elems[0], stream.span, "`SoaVec` write_col stream element");
+        let out_ty = self.resolve_ty(&elems[0]);
+        if !is_multi {
+          let dst_fty = self.structs[dst_sid.0]
+            .fields
+            .get(dst_cols[0] as usize)
+            .map(|(_, t)| t.clone())
+            .unwrap_or(Ty::Error);
+          if out_ty != Ty::Error {
+            self.expect_ty_match(&dst_fty, &out_ty, stream.span, "`SoaVec` write_col stream element");
+          }
+        } else if out_ty != Ty::Error {
+          let Ty::Tuple(tup_tys) = out_ty else {
+            return Some(err(
+              self,
+              format!(
+                "`{name}` expects `.map(...)` to return a {}-tuple matching the destination columns, found `{}`",
+                dst_cols.len(),
+                self.ty_str(&elems[0])
+              ),
+            ));
+          };
+          if tup_tys.len() != dst_cols.len() {
+            return Some(err(
+              self,
+              format!(
+                "`{name}` tuple arity mismatch: expected {} element(s) matching destination columns, found {}",
+                dst_cols.len(),
+                tup_tys.len()
+              ),
+            ));
+          }
+          for (&col_idx, elem_ty) in dst_cols.iter().zip(tup_tys.iter()) {
+            let dst_fty = self.structs[dst_sid.0]
+              .fields
+              .get(col_idx as usize)
+              .map(|(_, t)| t.clone())
+              .unwrap_or(Ty::Error);
+            self.expect_ty_match(&dst_fty, elem_ty, stream.span, "`SoaVec` write_cols tuple element");
+          }
         }
         Some(TypedExpr {
           kind: TypedExprKind::SoaWriteCol {
             stream: Box::new(stream),
             dst_vec: Box::new(dst_vec),
-            dst_col: dst_col_idx,
+            dst_cols,
           },
           ty: Ty::SoaVec(dst_elem),
           span,

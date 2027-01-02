@@ -7423,8 +7423,8 @@ impl<'m> FnBuilder<'m> {
       TypedExprKind::SoaWriteCol {
         stream,
         dst_vec,
-        dst_col,
-      } => crate::fusion::lower_soa_write_col(self, stream, dst_vec, *dst_col),
+        dst_cols,
+      } => crate::fusion::lower_soa_write_cols(self, stream, dst_vec, dst_cols),
       TypedExprKind::SoaWriteVec {
         stream,
         dst_vec,
@@ -12080,6 +12080,25 @@ impl<'m> FnBuilder<'m> {
     }
     self.cur_bb = exit_bb;
     dst
+  }
+
+  /// Lowers a closure block returning a `K`-tuple directly into `K` element locals
+  /// without allocating an intermediate `StructNew` tuple when the tail is a tuple literal.
+  pub(crate) fn lower_closure_tuple_block(&mut self, body: &TypedBlock, arity: usize) -> Option<Vec<Option<LocalId>>> {
+    if !block_contains_return(body)
+      && let Some(tail) = &body.tail
+      && let TypedExprKind::Tuple(elems) = &tail.kind
+      && elems.len() == arity
+    {
+      self.push_scope();
+      for s in &body.stmts {
+        self.lower_stmt(s);
+      }
+      let vals = elems.iter().map(|e| self.lower_expr(e)).collect();
+      self.pop_scope();
+      return Some(vals);
+    }
+    None
   }
 
   /// Initializes the accumulator for `fold_until`. When the accumulator is a flat value tuple/struct

@@ -1881,3 +1881,207 @@ fn main() {
     st.live_allocs
   );
 }
+
+fn run_native_write_cols(tag: &str, src: &str) -> String {
+  use std::sync::atomic::{AtomicU64, Ordering};
+  static COUNTER: AtomicU64 = AtomicU64::new(0);
+  let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+  let dir = std::env::temp_dir().join(format!("gobln_write_cols_{tag}_{}_{id}", std::process::id()));
+  let _ = std::fs::remove_dir_all(&dir);
+  std::fs::create_dir_all(&dir).expect("create temp dir");
+  let file = dir.join("prog.gob");
+  std::fs::write(&file, src).expect("write source");
+  let gob = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/debug/gob");
+  let out = std::process::Command::new(&gob)
+    .args(["exec", "--target", "native", file.to_str().unwrap()])
+    .output()
+    .expect("run gob exec");
+  let _ = std::fs::remove_dir_all(&dir);
+  assert!(
+    out.status.success(),
+    "gob exec failed:\n{}",
+    String::from_utf8_lossy(&out.stderr)
+  );
+  String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+fn extract_fused_fn<'a>(ll: &'a str, prefix: &str) -> &'a str {
+  let start = ll
+    .lines()
+    .scan(0usize, |off, line| {
+      let s = *off;
+      *off += line.len() + 1;
+      Some((s, line))
+    })
+    .find(|(_, line)| line.starts_with("define ") && line.contains(prefix))
+    .map(|(s, _)| s)
+    .unwrap_or_else(|| panic!("expected `{prefix}` in IR:\n{ll}"));
+  let end = start + ll[start..].find("\n}\n").expect("fn end");
+  &ll[start..end]
+}
+
+#[test]
+fn soa_write_cols_2_and_4_cols_single_fused_loop_zero_tuple_alloc() {
+  let src = r#"
+type Body = (x: f32, y: f32, vx: f32, vy: f32);
+
+fn integrate_pos(s: SoaVec[Body], dt: f32) -> SoaVec[Body] {
+  s.x.zip(s.y).zip(s.vx).zip(s.vy)
+    .map(|x, y, vx, vy| (x + vx * dt, y + vy * dt))
+    .write_cols(s, s.x, s.y)
+}
+
+fn step_all_4(s: SoaVec[Body], dt: f32) -> SoaVec[Body] {
+  s.x.zip(s.y).zip(s.vx).zip(s.vy)
+    .map(|x, y, vx, vy| (x + vx * dt, y + vy * dt, vx + 1.0f32, vy - 1.0f32))
+    .write_cols(s, s.x, s.y, s.vx, s.vy)
+}
+
+fn main() with(Console) {
+  let s0: SoaVec[Body] = soa::with_capacity[Body](3usize);
+  let s1 = s0.push(Body(1.0f32, 2.0f32, 10.0f32, -4.0f32));
+  let s2 = s1.push(Body(3.0f32, 5.0f32, 2.0f32, 6.0f32));
+  let p = integrate_pos(s2, 0.5f32);
+  let q = step_all_4(p, 0.5f32);
+  println("{q.x[0]} {q.y[0]} {q.vx[0]} {q.vy[0]} | {q.x[1]} {q.y[1]} {q.vx[1]} {q.vy[1]}");
+}
+"#;
+  let ast = gobln::parse_source("write_cols.gob", src).expect("parse ok");
+  let typed = gobln::check_program("write_cols.gob", src, &ast).expect("typeck ok");
+  let ir = gobln::lower_program(&typed);
+  let raw_ll = gobln::emit_llvm_ir(&ir, gobln::EmitMode::Executable);
+
+  // Both helpers inline into `main`: expect exactly 2 `gob_soa_ensure_unique` and 2 fused kernel calls total (1 per `write_cols`).
+  let f_main = extract_fused_fn(&raw_ll, "@__gob_fn_0_main(");
+  assert_eq!(f_main.matches("call ptr @gob_soa_ensure_unique(").count(), 2, "{f_main}");
+  assert_eq!(f_main.matches("___gob_soa_fused_").count(), 2, "{f_main}");
+  let fused_sigs: Vec<&str> = raw_ll
+    .lines()
+    .filter(|l| l.starts_with("define internal fastcc void @") && l.contains("__gob_soa_fused_"))
+    .collect();
+  assert_eq!(fused_sigs.len(), 2, "expected exactly 2 fused kernels:\n{fused_sigs:#?}");
+  assert_eq!(fused_sigs[0].matches("ptr noalias align 32").count(), 2, "2 writable cols:\n{}", fused_sigs[0]);
+  assert_eq!(fused_sigs[0].matches("ptr noalias readonly align 32").count(), 2, "2 readonly cols:\n{}", fused_sigs[0]);
+  assert_eq!(fused_sigs[1].matches("ptr noalias align 32").count(), 4, "4 writable cols:\n{}", fused_sigs[1]);
+  assert_eq!(fused_sigs[1].matches("readonly").count(), 0, "all 4 cols read-modify-write:\n{}", fused_sigs[1]);
+  for sig_name in ["__gob_soa_fused_61", "__gob_soa_fused_62"] {
+    if raw_ll.contains(sig_name) {
+      let body = extract_fused_fn(&raw_ll, sig_name);
+      assert!(!body.contains("gob_alloc"), "tuple must be unpacked with zero heap alloc:\n{body}");
+    }
+  }
+
+  // Body 0: (1,2,10,-4) -> +(5,-2) = (6,0,10,-4) -> +(5,-2), (11,-5) = (11,-2,11,-5)
+  // Body 1: (3,5,2,6)   -> +(1,3)  = (4,8,2,6)   -> +(1,3),  (3,5)  = (5,11,3,5)
+  assert_eq!(
+    run_native_write_cols("2_and_4", src),
+    "11.0 -2.0 11.0 -5.0 | 5.0 11.0 3.0 5.0"
+  );
+}
+
+#[test]
+fn soa_write_cols_empty_and_cow_shared_header() {
+  let src = r#"
+type Pair = (a: i64, b: i64);
+
+fn bump_both(s: SoaVec[Pair]) -> SoaVec[Pair] {
+  s.a.zip(s.b).map(|a, b| (a + 10i64, b + 20i64)).write_cols(s, s.a, s.b)
+}
+
+fn main() with(Console) {
+  let empty: SoaVec[Pair] = soa::new[Pair]();
+  let empty_after = bump_both(empty);
+  let s0: SoaVec[Pair] = soa::with_capacity[Pair](2usize);
+  let orig = s0.push(Pair(1i64, 2i64)).push(Pair(3i64, 4i64));
+  let updated = bump_both(orig);
+  println("{empty_after.len()} | {orig.a[0]} {orig.b[0]} {orig.a[1]} {orig.b[1]} | {updated.a[0]} {updated.b[0]} {updated.a[1]} {updated.b[1]}");
+}
+"#;
+  assert_eq!(
+    run_native_write_cols("empty_cow", src),
+    "0 | 1 2 3 4 | 11 22 13 24"
+  );
+}
+
+#[test]
+fn soa_write_cols_rejects_invalid_destinations_and_types() {
+  let cases = [
+    (
+      "duplicate_col",
+      r#"
+type P = (x: f32, y: f32);
+fn main() {
+  let s: SoaVec[P] = soa::new[P]();
+  let _r = s.x.zip(s.y).map(|x, y| (x, y)).write_cols(s, s.x, s.x);
+}
+"#,
+    ),
+    (
+      "tuple_arity_mismatch",
+      r#"
+type P = (x: f32, y: f32, z: f32);
+fn main() {
+  let s: SoaVec[P] = soa::new[P]();
+  let _r = s.x.zip(s.y).map(|x, y| (x, y)).write_cols(s, s.x, s.y, s.z);
+}
+"#,
+    ),
+    (
+      "tuple_type_mismatch",
+      r#"
+type P = (x: f32, y: i64);
+fn main() {
+  let s: SoaVec[P] = soa::new[P]();
+  let _r = s.x.zip(s.y).map(|x, y| (x, x)).write_cols(s, s.x, s.y);
+}
+"#,
+    ),
+    (
+      "filter_before_write_cols",
+      r#"
+type P = (x: f32, y: f32);
+fn main() {
+  let s: SoaVec[P] = soa::new[P]();
+  let _r = s.x.zip(s.y).filter(|x, _y| x > 0.0f32).map(|x, y| (x, y)).write_cols(s, s.x, s.y);
+}
+"#,
+    ),
+    (
+      "different_dst_vec",
+      r#"
+type P = (x: f32, y: f32);
+fn main() {
+  let a: SoaVec[P] = soa::new[P]();
+  let b: SoaVec[P] = soa::new[P]();
+  let _r = a.x.zip(a.y).map(|x, y| (x, y)).write_cols(a, a.x, b.y);
+}
+"#,
+    ),
+    (
+      "too_few_cols",
+      r#"
+type P = (x: f32, y: f32);
+fn main() {
+  let s: SoaVec[P] = soa::new[P]();
+  let _r = s.x.map(|x| x).write_cols(s, s.x);
+}
+"#,
+    ),
+    (
+      "effectful_closure",
+      r#"
+type P = (x: f32, y: f32);
+fn main() with(Console) {
+  let s: SoaVec[P] = soa::new[P]();
+  let _r = s.x.zip(s.y).map(|x, y| { println("{x}"); (x, y) }).write_cols(s, s.x, s.y);
+}
+"#,
+    ),
+  ];
+  for (name, src) in cases {
+    let ast = gobln::parse_source("neg_write_cols.gob", src).expect("parse ok");
+    let errs = gobln::check_program("neg_write_cols.gob", src, &ast)
+      .expect_err(&format!("case `{name}` must fail typeck"));
+    assert!(!errs.is_empty(), "case `{name}` must emit at least one diagnostic");
+  }
+}

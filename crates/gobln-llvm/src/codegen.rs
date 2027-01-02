@@ -6086,7 +6086,7 @@ declare i64 @gob_hob_wake(ptr, ptr)
         dst,
         dst_kind,
         dst_vec,
-        dst_col: _,
+        dst_cols: _,
         src_vecs,
         src_vec_kinds,
         cols,
@@ -9329,7 +9329,7 @@ int main(void) {
           dst: l(1),
           dst_kind: FusedBufKind::VecBuf,
           dst_vec: l(0),
-          dst_col: 0,
+          dst_cols: vec![0],
           src_vecs: vec![],
           src_vec_kinds: vec![],
           cols: vec![

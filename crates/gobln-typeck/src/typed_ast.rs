@@ -763,11 +763,11 @@ pub enum TypedExprKind {
     body: Box<TypedLambda>,
     captures: Vec<(String, Ty)>,
   },
-  /// Fused `SoaVec` stream sink `.write_col(dst_vec, dst_col)`.
+  /// Fused `SoaVec` stream sink `.write_col(dst_vec, dst_col)` / `.write_cols(dst_vec, c0, c1, ...)`.
   SoaWriteCol {
     stream: Box<TypedExpr>,
     dst_vec: Box<TypedExpr>,
-    dst_col: u32,
+    dst_cols: Vec<u32>,
   },
   /// Fused flat-POD `Vec[T]` stream sink `.write_vec(dst_vec)`.
   SoaWriteVec {

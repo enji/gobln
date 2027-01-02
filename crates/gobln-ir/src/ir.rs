@@ -1278,7 +1278,7 @@ pub enum IrInst {
     dst: LocalId,
     dst_kind: FusedBufKind,
     dst_vec: LocalId,
-    dst_col: u32,
+    dst_cols: Vec<u32>,
     src_vecs: Vec<LocalId>,
     src_vec_kinds: Vec<FusedBufKind>,
     cols: Vec<SoaColArg>,
