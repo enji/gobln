@@ -3,7 +3,7 @@
 
 Compares:
   1. Gobln Core Wasm (precompiled `.cwasm` via `wasmtime run --allow-precompiled`)
-  2. Gobln Native LLVM (`gob build --target native`, `OptLevel::O2`, release `libgobln_runtime.a`)
+  2. Gobln Native LLVM (`gob build --target native --opt-level O3`, release `libgobln_runtime.a`)
   3. Rust naive AoS (`cargo build --release`, Cargo defaults: `opt-level=3`, `lto=false`, `codegen-units=16`)
 
 Collects:
@@ -222,7 +222,7 @@ def main() -> int:
             if "LLVM version" in line or "Host CPU" in line
         ),
         "hyperfine": first_line(["hyperfine", "--version"]),
-        "gob_native_flags": "gob build --target native (OptLevel::O2, default non-telemetry release libgobln_runtime.a; Phase A links --features alloc-telemetry)",
+        "gob_native_flags": "gob build --target native --opt-level O3 (default non-telemetry release libgobln_runtime.a; Phase A links --features alloc-telemetry)",
         "gob_wasm_flags": "gob build --target wasi + wasmtime compile (.cwasm)",
         "rust_flags": "rustc --edition=2024 -C opt-level=3",
         "cwasm_runner": "wasmtime run --allow-precompiled <file>.cwasm (includes subprocess + engine startup)",
@@ -246,7 +246,7 @@ def main() -> int:
 
         run(["wasmtime", "compile", str(wasm_p), "-o", str(cwasm_p)])
         run(
-            [str(GOB_BIN), "build", "--target", "native", str(src), "-o", str(nat_p)],
+            [str(GOB_BIN), "build", "--target", "native", "--opt-level", "O3", str(src), "-o", str(nat_p)],
             env={"GOBLN_RUNTIME_LIB": str(RUNTIME_LIB)},
         )
 
@@ -268,7 +268,7 @@ def main() -> int:
     run([str(GOB_BIN), "build", "--target", "wasi", str(nbody_smoke_gob), "-o", str(nbody_smoke_wasm)])
     run(["wasmtime", "compile", str(nbody_smoke_wasm), "-o", str(nbody_smoke_cwasm)])
     run(
-        [str(GOB_BIN), "build", "--target", "native", str(nbody_smoke_gob), "-o", str(nbody_smoke_nat)],
+        [str(GOB_BIN), "build", "--target", "native", "--opt-level", "O3", str(nbody_smoke_gob), "-o", str(nbody_smoke_nat)],
         env={"GOBLN_RUNTIME_LIB": str(RUNTIME_LIB)},
     )
 
