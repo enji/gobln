@@ -1338,6 +1338,12 @@ pub enum IrInst {
         else_val: LocalId,
         ty: IrType,
     },
+    /// Portable approximate reciprocal square root: `1.0 / sqrt(val)` (`f32` / `f64`).
+    RsqrtApprox {
+        dst: LocalId,
+        val: LocalId,
+        ty: IrType,
+    },
 
     // ===== BitSet =====
     BitSetNew {

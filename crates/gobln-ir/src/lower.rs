@@ -8839,6 +8839,13 @@ impl<'m> FnBuilder<'m> {
                 });
                 Some(dst)
             }
+            IntrinsicOp::RsqrtApprox => {
+                let ty = self.module.lower_ty(&args[0].ty);
+                let val = self.lower_expr(&args[0]).expect("rsqrt_approx val");
+                let dst = self.new_local(ty);
+                self.emit(IrInst::RsqrtApprox { dst, val, ty });
+                Some(dst)
+            }
             IntrinsicOp::FloatFormatFixed => {
                 let val_ty = self.module.lower_ty(&args[0].ty);
                 let val = self.lower_expr(&args[0]).expect("float format_fixed val");

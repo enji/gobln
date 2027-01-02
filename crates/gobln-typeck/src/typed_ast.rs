@@ -196,6 +196,8 @@ pub enum IntrinsicOp {
     Fma,
     /// Branchless eager scalar selection: `cond.select(a, b)`.
     Select,
+    /// Portable approximate reciprocal square root: `x.rsqrt_approx()` (`f32` / `f64`).
+    RsqrtApprox,
     /// Exact fixed-point decimal formatting of `f32`/`f64` (`digits <= 1024`, round-half-to-even).
     FloatFormatFixed,
     FloatAbs,

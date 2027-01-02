@@ -9730,6 +9730,24 @@ impl<'a> WasmEmitter<'a> {
                 f.instruction(&Instruction::Select);
                 f.instruction(&Instruction::LocalSet(d));
             }
+            IrInst::RsqrtApprox { dst, val, ty } => {
+                let Some(d) = get(*dst) else {
+                    return;
+                };
+                let v = get(*val).expect("rsqrt_approx val");
+                if *ty == IrType::F32 {
+                    f.instruction(&Instruction::F32Const(1.0.into()));
+                    f.instruction(&Instruction::LocalGet(v));
+                    f.instruction(&Instruction::F32Sqrt);
+                    f.instruction(&Instruction::F32Div);
+                } else {
+                    f.instruction(&Instruction::F64Const(1.0.into()));
+                    f.instruction(&Instruction::LocalGet(v));
+                    f.instruction(&Instruction::F64Sqrt);
+                    f.instruction(&Instruction::F64Div);
+                }
+                f.instruction(&Instruction::LocalSet(d));
+            }
         }
         if !cache_handled {
             if may_invalidate_wasm_vec_cache(inst) {
@@ -11904,6 +11922,7 @@ fn inst_def_for_hoist(inst: &IrInst) -> Option<LocalId> {
         | IrInst::IndexAddNuw { dst, .. }
         | IrInst::Fma { dst, .. }
         | IrInst::Select { dst, .. }
+        | IrInst::RsqrtApprox { dst, .. }
         | IrInst::DictNew { dst, .. }
         | IrInst::EffectDictNew { dst, .. }
         | IrInst::FnMake { dst, .. }

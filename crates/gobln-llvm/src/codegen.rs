@@ -7341,6 +7341,17 @@ declare i64 @gob_hob_wake(ptr, ptr)
                 );
                 self.store_local(ir_fn, *dst, &t);
             }
+            IrInst::RsqrtApprox { dst, val, ty } => {
+                // Portable strict baseline: `1.0 / sqrt(val)` (no reassoc/contract/fast flags).
+                let vv = self.load_local(ir_fn, *val);
+                let lt = llvm_ty(*ty);
+                let suffix = if *ty == IrType::F32 { "f32" } else { "f64" };
+                let sq = self.tmp();
+                let t = self.tmp();
+                let _ = writeln!(self.out, "  {sq} = call {lt} @llvm.sqrt.{suffix}({lt} {vv})");
+                let _ = writeln!(self.out, "  {t} = fdiv {lt} 1.0, {sq}");
+                self.store_local(ir_fn, *dst, &t);
+            }
         }
     }
 

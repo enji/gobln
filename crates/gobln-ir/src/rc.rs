@@ -1024,6 +1024,7 @@ pub(crate) fn inst_def(inst: &IrInst) -> Option<LocalId> {
         | IrInst::BinOp { dst, .. }
         | IrInst::Fma { dst, .. }
         | IrInst::Select { dst, .. }
+        | IrInst::RsqrtApprox { dst, .. }
         | IrInst::UnOp { dst, .. }
         | IrInst::StructNew { dst, .. }
         | IrInst::FnMake { dst, .. }
@@ -1309,6 +1310,7 @@ fn inst_borrowed_uses(inst: &IrInst, callee_borrows: &[Vec<bool>]) -> Vec<LocalI
             else_val,
             ..
         } => vec![*cond, *then_val, *else_val],
+        IrInst::RsqrtApprox { val, .. } => vec![*val],
         IrInst::UnOp { operand, .. } => vec![*operand],
         IrInst::SoaLen { vec, .. }
         | IrInst::SoaColGet { vec, .. } => vec![*vec],

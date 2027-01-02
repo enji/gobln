@@ -15854,6 +15854,30 @@ impl<'a> TypeChecker<'a> {
                     span,
                 })
             }
+            "rsqrt_approx" => {
+                if !self.check_arity(name, args, 1, span) {
+                    return Some(self.err_expr(span));
+                }
+                let x = self.check_expr(&args[0], None);
+                let x_ty = self.resolve_ty(&x.ty);
+                if !matches!(x_ty, Ty::F32 | Ty::F64 | Ty::Error) {
+                    return Some(err(
+                        self,
+                        format!(
+                            "`rsqrt_approx` expects `f32` or `f64` receiver, found `{}`",
+                            self.ty_str(&x_ty)
+                        ),
+                    ));
+                }
+                Some(TypedExpr {
+                    kind: TypedExprKind::IntrinsicCall {
+                        op: IntrinsicOp::RsqrtApprox,
+                        args: vec![x],
+                    },
+                    ty: x_ty,
+                    span,
+                })
+            }
             _ => None,
         }
     }

@@ -1254,3 +1254,164 @@ fn main() with(Console) {
         assert!(!errs.is_empty(), "case `{name}` must emit a diagnostic");
     }
 }
+
+#[test]
+fn rsqrt_approx_standalone_accuracy_and_wasm_parity() {
+    let src = r#"
+fn approx_err_f32(x: f32) -> bool {
+  let r = x.rsqrt_approx();
+  let d = (x * r * r) - 1.0f32;
+  let ad = (d < 0.0f32).select(-d, d);
+  r > 0.0f32 && ad <= 1.0e-5f32
+}
+
+fn approx_err_f64(x: f64) -> bool {
+  let r = x.rsqrt_approx();
+  let d = (x * r * r) - 1.0f64;
+  let ad = (d < 0.0f64).select(-d, d);
+  r > 0.0f64 && ad <= 1.0e-12f64
+}
+
+fn main() with(Console) {
+  let ok32 = approx_err_f32(1.0f32) && approx_err_f32(4.0f32) && approx_err_f32(2.0f32) && approx_err_f32(100.0f32);
+  let ok64 = approx_err_f64(1.0f64) && approx_err_f64(4.0f64) && approx_err_f64(2.0f64) && approx_err_f64(100.0f64);
+  let inv4 = 4.0f32.rsqrt_approx();
+  println("{ok32} {ok64} {inv4}");
+}
+"#;
+    let ast = parse_source("rsqrt_acc.gob", src).expect("parse ok");
+    let typed = check_program("rsqrt_acc.gob", src, &ast).expect("typeck ok");
+    let ir = lower_program(&typed);
+    let _ = gobln::emit_wasm(&ir);
+
+    let dir = fresh_temp_dir("rsqrt_acc");
+    let file = dir.join("rsqrt_acc.gob");
+    fs::write(&file, src).expect("write source");
+    let gob = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/debug/gob");
+    let out_native = Command::new(&gob)
+        .args(["exec", "--target", "native", file.to_str().unwrap()])
+        .output()
+        .expect("run native");
+    assert!(
+        out_native.status.success(),
+        "native failed:\n{}",
+        String::from_utf8_lossy(&out_native.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out_native.stdout).trim(),
+        "true true 0.5"
+    );
+
+    let out_wasi = Command::new(&gob)
+        .args(["exec", "--target", "wasi", file.to_str().unwrap()])
+        .output()
+        .expect("run wasi");
+    assert!(
+        out_wasi.status.success(),
+        "wasi failed:\n{}",
+        String::from_utf8_lossy(&out_wasi.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out_wasi.stdout).trim(),
+        "true true 0.5"
+    );
+}
+
+#[test]
+fn rsqrt_approx_inside_fused_soa_map_and_sum_vectorizes() {
+    let src = r#"
+type Vec3 = (x: f32, y: f32, z: f32);
+
+fn inv_len(s: SoaVec[Vec3]) -> SoaVec[Vec3] {
+  s.x.zip(s.y).map(|x, y| x.fma(x, y * y).rsqrt_approx()).write_col(s, s.z)
+}
+
+fn sum_inv_x(s: SoaVec[Vec3]) -> f32 {
+  s.x.map(|x| x.rsqrt_approx()).sum()
+}
+
+fn main() with(Console) {
+  let s0: SoaVec[Vec3] = soa::with_capacity[Vec3](1024usize);
+  let s = (0usize..1024usize).fold(s0, |acc, _i| {
+    acc.push(Vec3(4.0f32, 3.0f32, 0.0f32))
+  });
+  let r = inv_len(s);
+  let sm = sum_inv_x(s);
+  // x=4, y=3 -> 1/sqrt(25) = 0.2; sum_inv_x = 1024 * (1/sqrt(4)) = 512.0
+  println("{r.z[0]} {r.z[1023]} {sm}");
+}
+"#;
+    let ast = parse_source("fused_rsqrt.gob", src).expect("parse ok");
+    let typed = check_program("fused_rsqrt.gob", src, &ast).expect("typeck ok");
+    let ir = lower_program(&typed);
+    let raw_ll = emit_llvm_ir(&ir, EmitMode::Executable);
+
+    let map_fn = extract_outlined_fn(&raw_ll, "__gob_soa_fused_");
+    let map_sig = map_fn.lines().next().expect("sig");
+    assert!(map_sig.contains("internal fastcc"), "{map_sig}");
+    assert_eq!(map_sig.matches("ptr noalias align 32").count(), 1, "{map_sig}");
+    assert_eq!(map_sig.matches("ptr noalias readonly align 32").count(), 2, "{map_sig}");
+    assert!(map_fn.contains("call float @llvm.sqrt.f32("), "{map_fn}");
+    assert!(map_fn.contains("fdiv float 1.0, "), "{map_fn}");
+    assert!(map_fn.contains("add nuw i64"), "{map_fn}");
+    assert!(
+        !raw_ll.contains(" reassoc ") && !raw_ll.contains(" contract "),
+        "must not emit reassoc or contract flags"
+    );
+
+    let sum_fn = extract_outlined_fn(&raw_ll, "__gob_soa_fused_fold_");
+    assert!(sum_fn.lines().next().unwrap().contains("internal fastcc"));
+    assert!(sum_fn.contains("call float @llvm.sqrt.f32("), "{sum_fn}");
+    assert!(
+        raw_ll.matches("call ptr @gob_soa_ensure_unique(").count() == 1,
+        "only inv_len (write_col) should call gob_soa_ensure_unique, not sum_inv_x"
+    );
+
+    let dir = fresh_temp_dir("fused_rsqrt");
+    let ll_path = dir.join("fused_rsqrt.ll");
+    fs::write(&ll_path, &raw_ll).expect("write raw ll");
+    let opt_out = Command::new("opt")
+        .args([
+            "-passes=default<O3>",
+            "-mcpu=native",
+            "-pass-remarks=loop-vectorize",
+            "-disable-output",
+        ])
+        .arg(&ll_path)
+        .output()
+        .expect("run opt");
+    assert!(opt_out.status.success(), "{}", String::from_utf8_lossy(&opt_out.stderr));
+    let remarks = String::from_utf8_lossy(&opt_out.stderr);
+    assert!(
+        remarks.contains("vectorized loop (vectorization width:"),
+        "expected fused rsqrt loop to vectorize:\n{remarks}"
+    );
+
+    let file = dir.join("fused_rsqrt.gob");
+    fs::write(&file, src).expect("write source");
+    let gob = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/debug/gob");
+    let out = Command::new(&gob)
+        .args(["exec", "--target", "native", file.to_str().unwrap()])
+        .output()
+        .expect("run gob exec");
+    assert!(
+        out.status.success(),
+        "gob exec failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "0.20000000298023224 0.20000000298023224 512.0"
+    );
+
+    let neg_cases = [
+        ("int_rsqrt", "fn main() { let _x = 4i64.rsqrt_approx(); }"),
+        ("extra_arg_rsqrt", "fn main() { let _x = 4.0f32.rsqrt_approx(1.0f32); }"),
+    ];
+    for (name, nsrc) in neg_cases {
+        let nast = parse_source("neg_rsqrt.gob", nsrc).expect("parse ok");
+        let errs = check_program("neg_rsqrt.gob", nsrc, &nast)
+            .expect_err(&format!("case `{name}` must fail typeck"));
+        assert!(!errs.is_empty(), "case `{name}` must emit a diagnostic");
+    }
+}
