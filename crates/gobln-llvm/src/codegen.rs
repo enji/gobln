@@ -534,6 +534,7 @@ declare float @llvm.maximum.f32(float, float)
 declare double @llvm.maximum.f64(double, double)
 declare float @llvm.fma.f32(float, float, float)
 declare double @llvm.fma.f64(double, double, double)
+declare void @llvm.assume(i1)
 
 "#,
     );
@@ -1432,6 +1433,10 @@ declare i64 @gob_hob_wake(ptr, ptr)
   /// `if vp.is_null() { 0 } else { (*(vp as *const GobVec)).len }` (offset `+8`, 16B-aligned alloc).
   /// `tag_vec_tbaa` attaches `!tbaa !gob_vec_len` strictly on `GobVec` sites (never on `Heap`, etc.).
   fn emit_vec_len_inline(&mut self, vp: &str, tag_vec_tbaa: bool) -> String {
+    self.emit_vec_len_inline_with_label(vp, tag_vec_tbaa).0
+  }
+
+  fn emit_vec_len_inline_with_label(&mut self, vp: &str, tag_vec_tbaa: bool) -> (String, String) {
     let is_null = self.tmp();
     let l_null = self.tmp();
     let l_load = self.tmp();
@@ -1454,7 +1459,22 @@ declare i64 @gob_hob_wake(ptr, ptr)
     let _ = writeln!(self.out, "  br label %{join_l}");
     let _ = writeln!(self.out, "{join_l}:");
     let _ = writeln!(self.out, "  {res} = phi i64 [ 0, %{null_l} ], [ {lv}, %{load_l} ]");
-    res
+    (res, join_l.to_string())
+  }
+
+  /// Calls `@gob_vec_ensure_unique(vp, extra_cap)` and informs LLVM via `@llvm.assume`
+  /// that the returned vector preserves the exact `len` of `vp`.
+  /// Returns `(new_ptr, old_len, end_label)` where `end_label` is the terminating block label
+  /// for callers that construct a subsequent `phi`.
+  fn emit_vec_ensure_unique_preserving_len(&mut self, vp: &str, extra_cap: &str) -> (String, String, String) {
+    let old_len = self.emit_vec_len_inline(vp, true);
+    let new_ptr = self.tmp();
+    let _ = writeln!(self.out, "  {new_ptr} = call ptr @gob_vec_ensure_unique(ptr {vp}, i64 {extra_cap})");
+    let (new_len, end_label) = self.emit_vec_len_inline_with_label(&new_ptr, true);
+    let len_eq = self.tmp();
+    let _ = writeln!(self.out, "  {len_eq} = icmp eq i64 {new_len}, {old_len}");
+    let _ = writeln!(self.out, "  call void @llvm.assume(i1 {len_eq})");
+    (new_ptr, old_len, end_label)
   }
 
   fn store_mem_at(&mut self, base_ptr: &str, offset: u64, ty: IrType, val: &str) {
@@ -3638,12 +3658,11 @@ declare i64 @gob_hob_wake(ptr, ptr)
             let _ = writeln!(self.out, "  {is_uniq} = icmp eq i64 {rc}, 1");
             let _ = writeln!(self.out, "  br i1 {is_uniq}, label %{write_l}, label %{cow_l}");
             let _ = writeln!(self.out, "{cow_l}:");
-            let cow_v = self.tmp();
-            let _ = writeln!(self.out, "  {cow_v} = call ptr @gob_vec_ensure_unique(ptr {vp}, i64 0)");
+            let (cow_v, _, cow_end_l) = self.emit_vec_ensure_unique_preserving_len(&vp, "0");
             let _ = writeln!(self.out, "  br label %{write_l}");
             let _ = writeln!(self.out, "{write_l}:");
             let u = self.tmp();
-            let _ = writeln!(self.out, "  {u} = phi ptr [ {vp}, %{from_l} ], [ {cow_v}, %{cow_l} ]");
+            let _ = writeln!(self.out, "  {u} = phi ptr [ {vp}, %{from_l} ], [ {cow_v}, %{cow_end_l} ]");
             u
           };
           let dp = self.tmp();
@@ -3742,8 +3761,7 @@ declare i64 @gob_hob_wake(ptr, ptr)
       IrInst::VecEnsureUnique { dst, vec, extra_cap, .. } => {
         let vp = self.load_local(ir_fn, *vec);
         let ec = self.load_as_i64(ir_fn, *extra_cap);
-        let t = self.tmp();
-        let _ = writeln!(self.out, "  {t} = call ptr @gob_vec_ensure_unique(ptr {vp}, i64 {ec})");
+        let (t, _, _) = self.emit_vec_ensure_unique_preserving_len(&vp, &ec);
         self.store_local(ir_fn, *dst, &t);
       }
       IrInst::VecSwap { dst, vec, i, j, .. } => {
@@ -5959,17 +5977,17 @@ declare i64 @gob_hob_wake(ptr, ptr)
       } => {
         // Ensure `dst_vec` is uniquely owned before writing.
         let v0 = self.load_local(ir_fn, *dst_vec);
-        let v_dst = self.tmp();
-        let mut trip = match dst_kind {
+        let (v_dst, mut trip) = match dst_kind {
           gobln_ir::FusedBufKind::SoaCol => {
-            let _ = writeln!(self.out, "  {v_dst} = call ptr @gob_soa_ensure_unique(ptr {v0})");
+            let vp = self.tmp();
+            let _ = writeln!(self.out, "  {vp} = call ptr @gob_soa_ensure_unique(ptr {v0})");
             let n = self.tmp();
-            let _ = writeln!(self.out, "  {n} = call i64 @gob_soa_len(ptr {v_dst})");
-            n
+            let _ = writeln!(self.out, "  {n} = call i64 @gob_soa_len(ptr {vp})");
+            (vp, n)
           }
           gobln_ir::FusedBufKind::VecBuf => {
-            let _ = writeln!(self.out, "  {v_dst} = call ptr @gob_vec_ensure_unique(ptr {v0}, i64 0)");
-            self.emit_vec_len_inline(&v_dst, true)
+            let (vp, len, _) = self.emit_vec_ensure_unique_preserving_len(&v0, "0");
+            (vp, len)
           }
         };
         let mut vec_ptrs = Vec::with_capacity(1 + src_vecs.len());
@@ -8780,6 +8798,47 @@ int main(void) {
       run.status.success(),
       "driver failed: {}",
       String::from_utf8_lossy(&run.stderr)
+    );
+  }
+
+  #[test]
+  fn ensure_unique_preserves_vec_len_via_llvm_assume() {
+    let l = |i| LocalId(i);
+    let insts = vec![
+      IrInst::VecLen { dst: l(1), vec: l(0) },
+      IrInst::ConstI64 { dst: l(2), val: 0 },
+      IrInst::VecEnsureUnique {
+        dst: l(3),
+        vec: l(0),
+        extra_cap: l(2),
+        elem_ty: IrType::I64,
+      },
+      IrInst::VecLen { dst: l(4), vec: l(3) },
+    ];
+    let mut ir = make_module(
+      vec![IrType::VecPtr, IrType::I64, IrType::I64, IrType::VecPtr, IrType::I64],
+      vec![(l(0), IrType::VecPtr)],
+      insts,
+      l(4),
+    );
+    ir.entry_func = None;
+    ir.exports = vec![("vec_len_after_ensure_unique".to_string(), FuncId(0))];
+    let raw_ll = emit_llvm_ir(&ir, EmitMode::Executable);
+    assert_eq!(raw_ll.matches("declare void @llvm.assume(i1)").count(), 1);
+    assert!(
+      raw_ll.contains("call ptr @gob_vec_ensure_unique(")
+        && raw_ll.contains("call void @llvm.assume(i1"),
+      "expected ensure_unique to emit @llvm.assume:\n{raw_ll}"
+    );
+    let opt = crate::optimize_llvm_ir(&raw_ll, crate::OptLevel::O3)
+      .expect("optimized IR with @llvm.assume must be valid");
+    let after_call = opt
+      .split("call ptr @gob_vec_ensure_unique(")
+      .nth(1)
+      .expect("ensure_unique call in optimized IR");
+    assert!(
+      !after_call.contains("load i64,"),
+      "expected O3 to eliminate the post-ensure_unique len load via @llvm.assume:\n{opt}"
     );
   }
 }
