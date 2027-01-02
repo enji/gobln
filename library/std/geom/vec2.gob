@@ -1,0 +1,121 @@
+//! Two-component `f32` geometric vector (`Vec2`) (`std::geom::vec2`).
+//!
+//! Provides a plain named-tuple `f32` struct (`Vec2`, 8 bytes of payload)
+//! with strict IEEE 754 `f32` arithmetic, dot product, interpolation, and
+//! normalization. Square roots use the prelude's `Float::sqrt` directly on `f32`
+//! (identical on `--target native` and `--target wasi`) without widening through
+//! `std::math::sqrt` (`f64`).
+//!
+//! Import via `use std::geom::vec2;`, `use std::geom::vec2::{Vec2, new, normalize};`,
+//! or call directly via `std::geom::vec2::*`.
+//!
+//! # Notes
+//! `normalize` returns `zero()` when `length_sq(v) == 0.0f32` (including tiny
+//! subnormals whose squared length underflows to `0.0f32`) to avoid dividing by zero.
+
+/// Two-component `f32` geometric vector (8 bytes of payload).
+///
+/// # Examples
+/// ```gobln
+/// use std::geom::vec2;
+/// let v = vec2::new(3.0f32, 4.0f32);
+/// assert_eq(vec2::length(v), 5.0f32);
+/// ```
+type Vec2 = (x: f32, y: f32) derive(Eq, Show);
+
+/// Constructs a `Vec2` from `(x, y)` components.
+fn new(x: f32, y: f32) -> Vec2 {
+  Vec2(x: x, y: y)
+}
+
+/// Returns the zero `Vec2` (`(0.0f32, 0.0f32)`).
+fn zero() -> Vec2 {
+  Vec2(x: 0.0f32, y: 0.0f32)
+}
+
+/// Component-wise addition `a + b` (strict IEEE 754 `f32`).
+///
+/// # Examples
+/// ```gobln
+/// use std::geom::vec2;
+/// let r = vec2::add(vec2::new(1.0f32, 2.0f32), vec2::new(3.0f32, 4.0f32));
+/// assert_eq(r, vec2::new(4.0f32, 6.0f32));
+/// ```
+fn add(a: Vec2, b: Vec2) -> Vec2 {
+  Vec2(x: a.x + b.x, y: a.y + b.y)
+}
+
+/// Component-wise subtraction `a - b` (strict IEEE 754 `f32`).
+///
+/// # Examples
+/// ```gobln
+/// use std::geom::vec2;
+/// let r = vec2::sub(vec2::new(5.0f32, 3.0f32), vec2::new(2.0f32, 1.0f32));
+/// assert_eq(r, vec2::new(3.0f32, 2.0f32));
+/// ```
+fn sub(a: Vec2, b: Vec2) -> Vec2 {
+  Vec2(x: a.x - b.x, y: a.y - b.y)
+}
+
+/// Multiplies each component of `v` by scalar `s`.
+///
+/// # Examples
+/// ```gobln
+/// use std::geom::vec2;
+/// assert_eq(vec2::scale(vec2::new(2.0f32, -3.0f32), 2.5f32), vec2::new(5.0f32, -7.5f32));
+/// ```
+fn scale(v: Vec2, s: f32) -> Vec2 {
+  Vec2(x: v.x * s, y: v.y * s)
+}
+
+/// Returns the Euclidean dot product `a.x * b.x + a.y * b.y`.
+///
+/// # Examples
+/// ```gobln
+/// use std::geom::vec2;
+/// assert_eq(vec2::dot(vec2::new(1.0f32, 2.0f32), vec2::new(3.0f32, 4.0f32)), 11.0f32);
+/// ```
+fn dot(a: Vec2, b: Vec2) -> f32 {
+  a.x * b.x + a.y * b.y
+}
+
+/// Linearly interpolates between `a` and `b` using `a + (b - a) * t` per component.
+///
+/// # Examples
+/// ```gobln
+/// use std::geom::vec2;
+/// let m = vec2::lerp(vec2::new(0.0f32, 2.0f32), vec2::new(4.0f32, 10.0f32), 0.25f32);
+/// assert_eq(m, vec2::new(1.0f32, 4.0f32));
+/// ```
+fn lerp(a: Vec2, b: Vec2, t: f32) -> Vec2 {
+  Vec2(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t)
+}
+
+/// Returns the squared Euclidean length `v.x * v.x + v.y * v.y`.
+fn length_sq(v: Vec2) -> f32 {
+  dot(v, v)
+}
+
+/// Returns the Euclidean length `sqrt(length_sq(v))`.
+fn length(v: Vec2) -> f32 {
+  Float::sqrt(length_sq(v))
+}
+
+/// Returns a unit-length vector in the direction of `v`.
+///
+/// Returns `zero()` when `length_sq(v) == 0.0f32`.
+///
+/// # Examples
+/// ```gobln
+/// use std::geom::vec2;
+/// assert_eq(vec2::normalize(vec2::new(3.0f32, 4.0f32)), vec2::new(0.6f32, 0.8f32));
+/// assert_eq(vec2::normalize(vec2::zero()), vec2::zero());
+/// ```
+fn normalize(v: Vec2) -> Vec2 {
+  let lsq = length_sq(v);
+  if lsq == 0.0f32 {
+    zero()
+  } else {
+    scale(v, 1.0f32 / Float::sqrt(lsq))
+  }
+}

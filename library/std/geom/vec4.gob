@@ -1,0 +1,134 @@
+//! Four-component `f32` geometric vector (`Vec4`) (`std::geom::vec4`).
+//!
+//! Provides a plain named-tuple `f32` struct (`Vec4`, 16 bytes of payload)
+//! with strict IEEE 754 `f32` arithmetic, dot product, interpolation, and
+//! normalization. Square roots use the prelude's `Float::sqrt` directly on `f32`
+//! (identical on `--target native` and `--target wasi`) without widening through
+//! `std::math::sqrt` (`f64`).
+//!
+//! Import via `use std::geom::vec4;`, `use std::geom::vec4::{Vec4, new, normalize};`,
+//! or call directly via `std::geom::vec4::*`.
+//!
+//! # Notes
+//! `normalize` returns `zero()` when `length_sq(v) == 0.0f32` (including tiny
+//! subnormals whose squared length underflows to `0.0f32`) to avoid dividing by zero.
+
+/// Four-component `f32` geometric vector (16 bytes of payload).
+///
+/// # Examples
+/// ```gobln
+/// use std::geom::vec4;
+/// let a = vec4::new(1.0f32, 2.0f32, 3.0f32, 4.0f32);
+/// assert_eq(vec4::length_sq(a), 30.0f32);
+/// ```
+type Vec4 = (x: f32, y: f32, z: f32, w: f32) derive(Eq, Show);
+
+/// Constructs a `Vec4` from `(x, y, z, w)` components.
+fn new(x: f32, y: f32, z: f32, w: f32) -> Vec4 {
+  Vec4(x: x, y: y, z: z, w: w)
+}
+
+/// Returns the zero `Vec4` (`(0.0f32, 0.0f32, 0.0f32, 0.0f32)`).
+fn zero() -> Vec4 {
+  Vec4(x: 0.0f32, y: 0.0f32, z: 0.0f32, w: 0.0f32)
+}
+
+/// Component-wise addition `a + b` (strict IEEE 754 `f32`).
+///
+/// # Examples
+/// ```gobln
+/// use std::geom::vec4;
+/// let r = vec4::add(vec4::new(1.0f32, 2.0f32, 3.0f32, 4.0f32), vec4::new(5.0f32, 6.0f32, 7.0f32, 8.0f32));
+/// assert_eq(r, vec4::new(6.0f32, 8.0f32, 10.0f32, 12.0f32));
+/// ```
+fn add(a: Vec4, b: Vec4) -> Vec4 {
+  Vec4(x: a.x + b.x, y: a.y + b.y, z: a.z + b.z, w: a.w + b.w)
+}
+
+/// Component-wise subtraction `a - b` (strict IEEE 754 `f32`).
+///
+/// # Examples
+/// ```gobln
+/// use std::geom::vec4;
+/// let r = vec4::sub(vec4::new(5.0f32, 6.0f32, 7.0f32, 8.0f32), vec4::new(1.0f32, 2.0f32, 3.0f32, 4.0f32));
+/// assert_eq(r, vec4::new(4.0f32, 4.0f32, 4.0f32, 4.0f32));
+/// ```
+fn sub(a: Vec4, b: Vec4) -> Vec4 {
+  Vec4(x: a.x - b.x, y: a.y - b.y, z: a.z - b.z, w: a.w - b.w)
+}
+
+/// Multiplies each component of `v` by scalar `s`.
+///
+/// # Examples
+/// ```gobln
+/// use std::geom::vec4;
+/// assert_eq(vec4::scale(vec4::new(1.0f32, 2.0f32, 3.0f32, 4.0f32), 2.0f32), vec4::new(2.0f32, 4.0f32, 6.0f32, 8.0f32));
+/// ```
+fn scale(v: Vec4, s: f32) -> Vec4 {
+  Vec4(x: v.x * s, y: v.y * s, z: v.z * s, w: v.w * s)
+}
+
+/// Returns the Euclidean dot product of `a` and `b`.
+///
+/// Computes `((a.x * b.x + a.y * b.y) + a.z * b.z) + a.w * b.w`.
+///
+/// # Examples
+/// ```gobln
+/// use std::geom::vec4;
+/// assert_eq(vec4::dot(vec4::new(1.0f32, 2.0f32, 3.0f32, 4.0f32), vec4::new(2.0f32, 3.0f32, 4.0f32, 5.0f32)), 40.0f32);
+/// ```
+fn dot(a: Vec4, b: Vec4) -> f32 {
+  ((a.x * b.x + a.y * b.y) + a.z * b.z) + a.w * b.w
+}
+
+/// Linearly interpolates between `a` and `b` using `a + (b - a) * t` per component.
+///
+/// # Examples
+/// ```gobln
+/// use std::geom::vec4;
+/// let m = vec4::lerp(vec4::new(0.0f32, 2.0f32, 4.0f32, 6.0f32), vec4::new(4.0f32, 6.0f32, 8.0f32, 10.0f32), 0.5f32);
+/// assert_eq(m, vec4::new(2.0f32, 4.0f32, 6.0f32, 8.0f32));
+/// ```
+fn lerp(a: Vec4, b: Vec4, t: f32) -> Vec4 {
+  Vec4(
+    x: a.x + (b.x - a.x) * t,
+    y: a.y + (b.y - a.y) * t,
+    z: a.z + (b.z - a.z) * t,
+    w: a.w + (b.w - a.w) * t,
+  )
+}
+
+/// Returns the squared Euclidean length of `v`.
+fn length_sq(v: Vec4) -> f32 {
+  dot(v, v)
+}
+
+/// Returns the Euclidean length `sqrt(length_sq(v))`.
+///
+/// # Examples
+/// ```gobln
+/// use std::geom::vec4;
+/// assert_eq(vec4::length(vec4::new(2.0f32, 0.0f32, 0.0f32, 0.0f32)), 2.0f32);
+/// ```
+fn length(v: Vec4) -> f32 {
+  Float::sqrt(length_sq(v))
+}
+
+/// Returns a unit-length vector in the direction of `v`.
+///
+/// Returns `zero()` when `length_sq(v) == 0.0f32`.
+///
+/// # Examples
+/// ```gobln
+/// use std::geom::vec4;
+/// assert_eq(vec4::normalize(vec4::new(0.0f32, 3.0f32, 0.0f32, 4.0f32)), vec4::new(0.0f32, 0.6f32, 0.0f32, 0.8f32));
+/// assert_eq(vec4::normalize(vec4::zero()), vec4::zero());
+/// ```
+fn normalize(v: Vec4) -> Vec4 {
+  let lsq = length_sq(v);
+  if lsq == 0.0f32 {
+    zero()
+  } else {
+    scale(v, 1.0f32 / Float::sqrt(lsq))
+  }
+}
