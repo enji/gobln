@@ -500,6 +500,42 @@ Lengths and indices are `usize`. All receiver operations also work via Controlle
 - `fn is_sorted[T: Ord](s: Slice[T]) -> bool` — Returns `true` iff `s` is sorted in non-decreasing order under `T: Ord`.
 - `fn is_sorted_by[T](s: Slice[T], cmp: fn(T, T) -> Ordering) -> bool` — Returns `true` iff every adjacent pair in `s` satisfies `cmp(a, b) != Greater`.
 
+## `std::collections::soa`
+
+Structure-of-arrays vector `SoaVec[T]` with 32-byte aligned scalar columns.
+
+`SoaVec[T]` stores one 32-byte aligned contiguous heap buffer per field of a
+flat POD `type` struct `T` (fields must be scalar PODs: `i32`, `i64`, `u8`,
+`u16`, `u32`, `u64`, `usize`, `f32`, `f64`, or `bool`).
+`soa::*` calls work directly without an import when inferred from `SoaVec`
+/ `SoaCol`, as well as via `use std::collections::soa;`.
+All receiver operations also work via Controlled First-Argument ADL.
+
+# Notes
+Column handles (`s.field`) are transient compiler-internal `SoaCol` values
+that cannot be stored, returned, or named in type annotations. Use them
+directly with the following compiler-dispatched operations:
+- Element access: `soa::get(s.field, idx)` / `s.field[idx]`,
+  `soa::set(s.field, idx, val)` / `s.field.set(idx, val)`.
+- Single-column update: `soa::map_col(s, s.dst, s.src, |d, src| ...)`
+  (requires distinct `dst != src` columns for `noalias` soundness).
+- SIMD column loads/stores: `col_load_f32x4`, `col_load_f32x8`,
+  `col_load_f64x2`, `col_store_f32x4`, `col_store_f32x8`, `col_store_f64x2`.
+- Fused stream chains: `.zip(...)` (2–4 sources), `.map(...)`, `.filter(...)`
+  (with `.fold`/`.sum` only), `.fold(init, |acc, v| ...)`, `.sum()`,
+  `.sum_reassoc()`, `.write_col(dst, dst.c)`, and `.write_cols(dst, c0, c1, ...)`
+  (2–4 distinct destination columns).
+
+# Traps
+Signed `i32`/`i64` `.sum()` traps on integer overflow (matching `Vec.sum()`),
+whereas `.fold` wraps and can auto-vectorize under LLVM `O3`.
+
+- `builtin fn new[T]() -> SoaVec[T]` — Creates an empty `SoaVec[T]` with no heap allocation.
+- `builtin fn with_capacity[T](cap: usize) -> SoaVec[T]` — Creates an empty `SoaVec[T]` with space reserved for `cap` rows.
+- `builtin fn len[T](s: SoaVec[T]) -> usize` — Returns the number of rows in `s`.
+- `builtin fn push[T](s: SoaVec[T], val: T) -> SoaVec[T]` — Appends row `val` to the end of `s`.
+- `builtin fn swap_remove[T](s: SoaVec[T], idx: usize) -> SoaVec[T]` — Removes row `idx` by swapping it with the last row.
+
 ## `std::collections::sorted_map`
 
 Deterministic, GC-free FBIP ordered map (`SortedMap[K, V]`).

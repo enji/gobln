@@ -470,6 +470,24 @@ pub const BUILTIN_FNS: &[BuiltinFnSpec] = &[
     "set",
     "set[T](a: Arena[T], id: Id[T], val: T) -> Arena[T]",
   ),
+  // `std.collections.soa`:
+  spec("std::collections::soa", "new", "new[T]() -> SoaVec[T]"),
+  spec(
+    "std::collections::soa",
+    "with_capacity",
+    "with_capacity[T](cap: usize) -> SoaVec[T]",
+  ),
+  spec("std::collections::soa", "len", "len[T](s: SoaVec[T]) -> usize"),
+  spec(
+    "std::collections::soa",
+    "push",
+    "push[T](s: SoaVec[T], val: T) -> SoaVec[T]",
+  ),
+  spec(
+    "std::collections::soa",
+    "swap_remove",
+    "swap_remove[T](s: SoaVec[T], idx: usize) -> SoaVec[T]",
+  ),
   // `std.collections.nonempty`:
   spec(
     "std::collections::nonempty",
