@@ -1477,6 +1477,30 @@ declare i64 @gob_hob_wake(ptr, ptr)
     (new_ptr, old_len, end_label)
   }
 
+  /// Emits `call void @llvm.assume(i1 (icmp eq i64 vec_len(vp), expected_len))` using a
+  /// null-safe header load so LLVM propagates exact vector lengths across opaque runtime calls.
+  fn emit_assume_vec_len_eq(&mut self, vp: &str, expected_len: &str) {
+    let actual_len = self.emit_vec_len_inline(vp, true);
+    let len_eq = self.tmp();
+    let _ = writeln!(self.out, "  {len_eq} = icmp eq i64 {actual_len}, {expected_len}");
+    let _ = writeln!(self.out, "  call void @llvm.assume(i1 {len_eq})");
+  }
+
+  /// Calls `@gob_vec_new(elem_size, cap)` and informs LLVM via `@llvm.assume` that `len == 0`.
+  fn emit_vec_new_with_len_assume(&mut self, elem_size: i64, cap: &str) -> String {
+    let v = self.tmp();
+    let _ = writeln!(self.out, "  {v} = call ptr @gob_vec_new(i64 {elem_size}, i64 {cap})");
+    self.emit_assume_vec_len_eq(&v, "0");
+    v
+  }
+
+  /// Informs LLVM via `@llvm.assume` that `new_ptr->len == old_len + 1` after `gob_vec_push*`.
+  fn emit_vec_push_len_assume(&mut self, new_ptr: &str, old_len: &str) {
+    let exp = self.tmp();
+    let _ = writeln!(self.out, "  {exp} = add i64 {old_len}, 1");
+    self.emit_assume_vec_len_eq(new_ptr, &exp);
+  }
+
   fn store_mem_at(&mut self, base_ptr: &str, offset: u64, ty: IrType, val: &str) {
     self.store_mem_at_tbaa(base_ptr, offset, ty, val, None);
   }
@@ -2831,8 +2855,7 @@ declare i64 @gob_hob_wake(ptr, ptr)
       // ===== Vec[T] =====
       IrInst::VecNew { dst, elem_ty } => {
         let esz = native_vec_elem_meta(*elem_ty, &self.ir.structs, &self.ir.enums, &self.ir.inline_arrays);
-        let t = self.tmp();
-        let _ = writeln!(self.out, "  {t} = call ptr @gob_vec_new(i64 {esz}, i64 4)");
+        let t = self.emit_vec_new_with_len_assume(esz, "4");
         self.emit_set_vec_drop_fn(&t, *elem_ty);
         self.store_local(ir_fn, *dst, &t);
       }
@@ -2848,8 +2871,7 @@ declare i64 @gob_hob_wake(ptr, ptr)
         let _ = writeln!(self.out, "  call void @llvm.trap()");
         let _ = writeln!(self.out, "  unreachable");
         let _ = writeln!(self.out, "{ov_ok_bb}:");
-        let t = self.tmp();
-        let _ = writeln!(self.out, "  {t} = call ptr @gob_vec_new(i64 {esz}, i64 {cv})");
+        let t = self.emit_vec_new_with_len_assume(esz, &cv);
         self.emit_set_vec_drop_fn(&t, *elem_ty);
         self.store_local(ir_fn, *dst, &t);
       }
@@ -2890,11 +2912,10 @@ declare i64 @gob_hob_wake(ptr, ptr)
       }
       IrInst::VecFromElems { dst, elem_ty, elems } => {
         let esz = native_vec_elem_meta(*elem_ty, &self.ir.structs, &self.ir.enums, &self.ir.inline_arrays);
-        let cap = elems.len().max(4);
-        let mut cur = self.tmp();
-        let _ = writeln!(self.out, "  {cur} = call ptr @gob_vec_new(i64 {esz}, i64 {cap})");
+        let cap = elems.len().max(4).to_string();
+        let mut cur = self.emit_vec_new_with_len_assume(esz, &cap);
         self.emit_set_vec_drop_fn(&cur, *elem_ty);
-        for &e in elems {
+        for (idx, &e) in elems.iter().enumerate() {
           let ev = self.load_local(ir_fn, e);
           let nxt = self.tmp();
           if gobln_ir::is_inline_pod_struct(&self.ir.structs, *elem_ty).is_some() {
@@ -2912,6 +2933,7 @@ declare i64 @gob_hob_wake(ptr, ptr)
             let p = self.pack_to_i64(&ev, *elem_ty);
             let _ = writeln!(self.out, "  {nxt} = call ptr @gob_vec_push64(ptr {cur}, i64 {p})");
           }
+          self.emit_vec_push_len_assume(&nxt, &idx.to_string());
           cur = nxt;
         }
         self.store_local(ir_fn, *dst, &cur);
@@ -2921,8 +2943,7 @@ declare i64 @gob_hob_wake(ptr, ptr)
         let esz = native_container_elem_size(al.elem_ty);
         let meta = native_vec_elem_meta(al.elem_ty, &self.ir.structs, &self.ir.enums, &self.ir.inline_arrays);
         let ap = self.load_local(ir_fn, *arr);
-        let mut cur = self.tmp();
-        let _ = writeln!(self.out, "  {cur} = call ptr @gob_vec_new(i64 {meta}, i64 {})", al.len);
+        let mut cur = self.emit_vec_new_with_len_assume(meta, &al.len.to_string());
         self.emit_set_vec_drop_fn(&cur, al.elem_ty);
         let is_pod = gobln_ir::is_inline_pod_struct(&self.ir.structs, al.elem_ty).is_some();
         for i in 0..al.len {
@@ -2939,6 +2960,7 @@ declare i64 @gob_hob_wake(ptr, ptr)
             let p = self.pack_to_i64(&ev, al.elem_ty);
             let _ = writeln!(self.out, "  {nxt} = call ptr @gob_vec_push64(ptr {cur}, i64 {p})");
           }
+          self.emit_vec_push_len_assume(&nxt, &i.to_string());
           cur = nxt;
         }
         self.store_local(ir_fn, *dst, &cur);
@@ -3245,6 +3267,7 @@ declare i64 @gob_hob_wake(ptr, ptr)
       IrInst::VecPush { dst, vec, val, elem_ty } => {
         let vp = self.load_local(ir_fn, *vec);
         let vv = self.load_local(ir_fn, *val);
+        let old_len = self.emit_vec_len_inline(&vp, true);
         let t = self.tmp();
         if gobln_ir::is_inline_pod_struct(&self.ir.structs, *elem_ty).is_some() {
           let payload_p = self.tmp();
@@ -3261,6 +3284,7 @@ declare i64 @gob_hob_wake(ptr, ptr)
           let p = self.pack_to_i64(&vv, *elem_ty);
           let _ = writeln!(self.out, "  {t} = call ptr @gob_vec_push64(ptr {vp}, i64 {p})");
         }
+        self.emit_vec_push_len_assume(&t, &old_len);
         self.store_local(ir_fn, *dst, &t);
       }
       IrInst::VecSet {
@@ -4482,8 +4506,7 @@ declare i64 @gob_hob_wake(ptr, ptr)
         // while retaining the upper-32-bit RC element tag and optional drop_fn.
         let meta = native_vec_elem_meta(*elem_ty, &self.ir.structs, &self.ir.enums, &self.ir.inline_arrays);
         let tagged = 8i64 | (meta & !0xFFFF_FFFFi64);
-        let t = self.tmp();
-        let _ = writeln!(self.out, "  {t} = call ptr @gob_vec_new(i64 {tagged}, i64 8)");
+        let t = self.emit_vec_new_with_len_assume(tagged, "8");
         self.emit_set_vec_drop_fn(&t, *elem_ty);
         self.store_local(ir_fn, *dst, &t);
       }
@@ -8839,6 +8862,49 @@ int main(void) {
     assert!(
       !after_call.contains("load i64,"),
       "expected O3 to eliminate the post-ensure_unique len load via @llvm.assume:\n{opt}"
+    );
+  }
+
+  #[test]
+  fn vec_new_and_push_constant_fold_len_under_o3() {
+    let l = |i| LocalId(i);
+    let insts = vec![
+      IrInst::VecNew { dst: l(1), elem_ty: IrType::I64 },
+      IrInst::VecPush { dst: l(2), vec: l(1), val: l(0), elem_ty: IrType::I64 },
+      IrInst::VecPush { dst: l(3), vec: l(2), val: l(0), elem_ty: IrType::I64 },
+      IrInst::VecPush { dst: l(4), vec: l(3), val: l(0), elem_ty: IrType::I64 },
+      IrInst::ConstI64 { dst: l(5), val: 0 },
+      IrInst::VecEnsureUnique {
+        dst: l(6),
+        vec: l(4),
+        extra_cap: l(5),
+        elem_ty: IrType::I64,
+      },
+      IrInst::VecLen { dst: l(7), vec: l(6) },
+    ];
+    let mut ir = make_module(
+      vec![
+        IrType::I64,
+        IrType::VecPtr,
+        IrType::VecPtr,
+        IrType::VecPtr,
+        IrType::VecPtr,
+        IrType::I64,
+        IrType::VecPtr,
+        IrType::I64,
+      ],
+      vec![(l(0), IrType::I64)],
+      insts,
+      l(7),
+    );
+    ir.entry_func = None;
+    ir.exports = vec![("vec_new_push3_len".to_string(), FuncId(0))];
+    let raw_ll = emit_llvm_ir(&ir, EmitMode::Executable);
+    let opt = crate::optimize_llvm_ir(&raw_ll, crate::OptLevel::O3)
+      .expect("optimized IR must be valid");
+    assert!(
+      opt.contains("ret i64 3"),
+      "expected O3 to constant-fold vec_new + 3x push + ensure_unique len to 3:\n{opt}"
     );
   }
 }
