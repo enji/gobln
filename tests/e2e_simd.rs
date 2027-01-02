@@ -970,3 +970,117 @@ fn main() with(Console) {
   }
   assert_eq!(lines[1], "0.0 0.0 0.0 0.0 0.5 0.25 0.0 1.0");
 }
+
+#[test]
+fn f32x8_var_b_folded_pattern_native_cpu_edge_cases() {
+  let src = r#"
+fn step_dt(r2: f32x8, x: f32x8, acc: f32x8, dt: f32) -> f32x8 {
+  let eps = f32x8::splat(1.0e-12f32);
+  let zero = f32x8::splat(0.0f32);
+  let inv_r = f32x8::select(r2.gt(eps), r2.rsqrt_approx(), zero);
+  let inv_r2 = inv_r * inv_r;
+  let inv_r3 = inv_r2 * inv_r;
+  let k = f32x8::splat(-1.0f32);
+  let f = k * x * inv_r3;
+  f.fma(f32x8::splat(dt), acc)
+}
+
+fn step_const_dt(r2: f32x8, x: f32x8, acc: f32x8) -> f32x8 {
+  let eps = f32x8::splat(1.0e-12f32);
+  let zero = f32x8::splat(0.0f32);
+  let dt_v = f32x8::splat(0.01f32);
+  let inv_r = f32x8::select(r2.gt(eps), r2.rsqrt_approx(), zero);
+  let inv_r2 = inv_r * inv_r;
+  let inv_r3 = inv_r2 * inv_r;
+  let f = (f32x8::splat(-1.0f32) * x) * inv_r3;
+  f.fma(dt_v, acc)
+}
+
+fn step_neg_zero_dt(r2: f32x8, x: f32x8, acc: f32x8) -> f32x8 {
+  let eps = f32x8::splat(1.0e-12f32);
+  let zero = f32x8::splat(0.0f32);
+  let dt_v = f32x8::splat(-0.0f32);
+  let inv_r = f32x8::select(r2.gt(eps), r2.rsqrt_approx(), zero);
+  let inv_r2 = inv_r * inv_r;
+  let inv_r3 = inv_r2 * inv_r;
+  let f = (f32x8::splat(-1.0f32) * x) * inv_r3;
+  f.fma(dt_v, acc)
+}
+
+fn main() with(Console) {
+  let nan = 0.0f32 / 0.0f32;
+  let r2 = f32x8::new(0.0f32, -1.0f32, 1.0e-12f32, 1.0e-13f32, nan, 4.0f32, 16.0f32, 1.0f32);
+  let x = f32x8::new(2.0f32, 3.0f32, 4.0f32, 5.0f32, 6.0f32, 8.0f32, 64.0f32, 10.0f32);
+  let acc = f32x8::new(1.0f32, 2.0f32, 3.0f32, 4.0f32, 5.0f32, 6.0f32, 7.0f32, 8.0f32);
+  let out_c = step_const_dt(r2, x, acc);
+  let out_n = step_neg_zero_dt(r2, x, acc);
+  let out_d = step_dt(r2, x, acc, 0.01f32);
+  println("{out_c.lane(0)} {out_c.lane(1)} {out_c.lane(2)} {out_c.lane(3)} {out_c.lane(4)} {out_c.lane(5)} {out_c.lane(6)} {out_c.lane(7)}");
+  println("{out_n.lane(0)} {out_n.lane(1)} {out_n.lane(2)} {out_n.lane(3)} {out_n.lane(4)} {out_n.lane(5)} {out_n.lane(6)} {out_n.lane(7)}");
+  println("{out_d.lane(0)} {out_d.lane(1)} {out_d.lane(2)} {out_d.lane(3)} {out_d.lane(4)} {out_d.lane(5)} {out_d.lane(6)} {out_d.lane(7)}");
+}
+"#;
+
+  let dir = fresh_temp_dir("rsqrt_var_b_nat");
+  let file = dir.join("main.gob");
+  let bin = dir.join("main_bin");
+  std::fs::write(&file, src).expect("write src");
+
+  let ll_b = Command::new(gob_bin())
+    .args([
+      "build",
+      "--target",
+      "native",
+      "--opt-level",
+      "O3",
+      "--target-cpu",
+      "native",
+      "--emit-llvm",
+      file.to_str().unwrap(),
+      "-o",
+      bin.to_str().unwrap(),
+    ])
+    .output()
+    .expect("build native");
+  assert!(
+    ll_b.status.success(),
+    "gob build failed:\n{}",
+    String::from_utf8_lossy(&ll_b.stderr)
+  );
+  let run = Command::new(&bin).output().expect("run native");
+  let def_out = run_native("rsqrt_var_b_def", src);
+  let _ = std::fs::remove_dir_all(&dir);
+  assert!(run.status.success(), "native binary failed");
+
+  let nat_out = String::from_utf8_lossy(&run.stdout).trim().to_string();
+  let nat_lines: Vec<&str> = nat_out.lines().collect();
+  let def_lines: Vec<&str> = def_out.lines().collect();
+  assert_eq!(nat_lines.len(), 3, "unexpected nat stdout:\n{nat_out}");
+  assert_eq!(def_lines.len(), 3, "unexpected def stdout:\n{def_out}");
+  // Masked lanes (0..=4) must be exact `acc`; active lanes (5..=7) must match closely.
+  let exp_c = [1.0f32, 2.0, 3.0, 4.0, 5.0, 5.99, 6.99, 7.9];
+  let got_c: Vec<f32> = nat_lines[0].split_whitespace().map(|s| s.parse().unwrap()).collect();
+  let def_c: Vec<f32> = def_lines[0].split_whitespace().map(|s| s.parse().unwrap()).collect();
+  for i in 0..8 {
+    if i < 5 {
+      assert_eq!(got_c[i], exp_c[i], "masked lane {i} must equal acc");
+      assert_eq!(def_c[i], exp_c[i], "baseline masked lane {i} must equal acc");
+    } else {
+      assert!(
+        (got_c[i] - exp_c[i]).abs() <= 1e-5 * exp_c[i].abs().max(1.0),
+        "lane {i}: got {}, exp {}",
+        got_c[i],
+        exp_c[i]
+      );
+      assert!(
+        (got_c[i] - def_c[i]).abs() <= 1e-5 * def_c[i].abs().max(1.0),
+        "lane {i} nat vs def mismatch: {} vs {}",
+        got_c[i],
+        def_c[i]
+      );
+    }
+  }
+  assert_eq!(nat_lines[1], "1.0 2.0 3.0 4.0 5.0 6.0 7.0 8.0");
+  assert_eq!(def_lines[1], "1.0 2.0 3.0 4.0 5.0 6.0 7.0 8.0");
+  assert_eq!(nat_lines[2], nat_lines[0]);
+}

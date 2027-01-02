@@ -156,6 +156,10 @@ struct LlvmEmitter<'a> {
   use_avx_fma_rsqrt_256: bool,
   /// Set when `@llvm.x86.avx.rsqrt.ps.256` is actually emitted so baseline IR stays clean.
   emitted_avx_rsqrt_256: bool,
+  /// Matched `var_b` `SimdUnOp::RsqrtApprox` destination locals that omit `fmul y0, 0.5`.
+  var_b_unscaled_rsqrt: HashSet<LocalId>,
+  /// Matched `var_b` `SimdFma` consumer destination locals -> `(dt_is_a, dt * 0.125f32)`.
+  var_b_scaled_dt_fma: HashMap<LocalId, (bool, f32)>,
 }
 
 impl<'a> LlvmEmitter<'a> {
@@ -295,6 +299,8 @@ impl<'a> LlvmEmitter<'a> {
       soa_alias_list_cache: HashMap::new(),
       use_avx_fma_rsqrt_256: has_x86_64_avx_fma(target_cpu),
       emitted_avx_rsqrt_256: false,
+      var_b_unscaled_rsqrt: HashSet::new(),
+      var_b_scaled_dt_fma: HashMap::new(),
     }
   }
 
@@ -1243,11 +1249,243 @@ declare i64 @gob_hob_wake(ptr, ptr)
     }
   }
 
+  /// Backend-private `var_b` pre-scan over `&IrFunction` (gated on `use_avx_fma_rsqrt_256`).
+  /// Matches single-use `select(r2 > eps, rsqrt_approx(r2), +0.0)^3 * other * dt` chains in
+  /// `f32x8` within a single basic block so `var_a` omits `fmul y0, 0.5` and the matched
+  /// `SimdFma` receives `splat (float <dt * 0.125>)` directly.
+  fn register_fn_var_b_folds(&mut self, ir_fn: &IrFunction) {
+    self.var_b_unscaled_rsqrt.clear();
+    self.var_b_scaled_dt_fma.clear();
+    if !self.use_avx_fma_rsqrt_256 {
+      return;
+    }
+
+    let mut def_counts: HashMap<LocalId, usize> = HashMap::new();
+    let mut ref_counts: HashMap<LocalId, usize> = HashMap::new();
+    let mut def_site: HashMap<LocalId, (usize, &IrInst)> = HashMap::new();
+    for &(pid, _, _) in &ir_fn.params {
+      *def_counts.entry(pid).or_insert(0) += 1;
+    }
+    for (bi, bb) in ir_fn.blocks.iter().enumerate() {
+      for inst in &bb.insts {
+        for d in gobln_ir::effects::inst_defs(inst) {
+          *def_counts.entry(d).or_insert(0) += 1;
+          def_site.entry(d).or_insert((bi, inst));
+        }
+        for u in gobln_ir::effects::inst_uses(inst) {
+          *ref_counts.entry(u).or_insert(0) += 1;
+        }
+      }
+      match &bb.term {
+        Terminator::Branch { cond, .. } => *ref_counts.entry(*cond).or_insert(0) += 1,
+        Terminator::Switch { scrutinee, .. } => *ref_counts.entry(*scrutinee).or_insert(0) += 1,
+        Terminator::Return { value: Some(v) } => *ref_counts.entry(*v).or_insert(0) += 1,
+        Terminator::ReturnMulti { values } => {
+          for v in values {
+            *ref_counts.entry(*v).or_insert(0) += 1;
+          }
+        }
+        Terminator::Jump { .. } | Terminator::Return { value: None } | Terminator::Trap { .. } | Terminator::Unreachable => {}
+      }
+    }
+
+    let single_def = |l: LocalId| def_counts.get(&l).copied() == Some(1);
+    let resolve_splat_const_f32 = |vec_l: LocalId| -> Option<(LocalId, f32)> {
+      if !single_def(vec_l) {
+        return None;
+      }
+      let (_, IrInst::SimdSplat { val: sc, ty: IrType::F32x8, .. }) = def_site.get(&vec_l).copied()? else {
+        return None;
+      };
+      let sc = *sc;
+      if !single_def(sc) {
+        return None;
+      }
+      let (_, IrInst::ConstF32 { val, .. }) = def_site.get(&sc).copied()? else {
+        return None;
+      };
+      Some((sc, *val))
+    };
+
+    for (bi, bb) in ir_fn.blocks.iter().enumerate() {
+      for inst in &bb.insts {
+        let IrInst::SimdFma {
+          dst: cons_dst,
+          a,
+          b,
+          ty: IrType::F32x8,
+          ..
+        } = *inst
+        else {
+          continue;
+        };
+        if !single_def(cons_dst)
+          || self.var_b_scaled_dt_fma.contains_key(&cons_dst)
+        {
+          continue;
+        }
+        let Some((prod, dt_v, dt_is_a)) = (if resolve_splat_const_f32(b).is_some() {
+          Some((a, b, false))
+        } else if resolve_splat_const_f32(a).is_some() {
+          Some((b, a, true))
+        } else {
+          None
+        }) else {
+          continue;
+        };
+        let Some((_, dt_val)) = resolve_splat_const_f32(dt_v) else {
+          continue;
+        };
+        if !dt_val.is_finite() || (dt_val != 0.0 && dt_val.abs() < 9.404e-38f32) {
+          continue;
+        }
+        if !single_def(prod) || ref_counts.get(&prod).copied() != Some(1) {
+          continue;
+        }
+        let Some((prod_bi, IrInst::SimdBinOp {
+          op: gobln_ir::SimdBinOpKind::Mul,
+          lhs: p_l,
+          rhs: p_r,
+          ty: IrType::F32x8,
+          ..
+        })) = def_site.get(&prod).copied()
+        else {
+          continue;
+        };
+        if prod_bi != bi {
+          continue;
+        }
+        let (p_l, p_r) = (*p_l, *p_r);
+        let match_y3 = |cand: LocalId| -> Option<LocalId> {
+          if !single_def(cand) || ref_counts.get(&cand).copied() != Some(1) {
+            return None;
+          }
+          let (y3_bi, IrInst::SimdBinOp {
+            op: gobln_ir::SimdBinOpKind::Mul,
+            lhs: y3_l,
+            rhs: y3_r,
+            ty: IrType::F32x8,
+            ..
+          }) = def_site.get(&cand).copied()?
+          else {
+            return None;
+          };
+          if y3_bi != bi {
+            return None;
+          }
+          let (y3_l, y3_r) = (*y3_l, *y3_r);
+          let (y2, y_sel) = if single_def(y3_l)
+            && matches!(
+              def_site.get(&y3_l).copied(),
+              Some((_, IrInst::SimdBinOp { op: gobln_ir::SimdBinOpKind::Mul, lhs, rhs, ty: IrType::F32x8, .. }))
+              if *lhs == *rhs && *lhs == y3_r
+            ) {
+            (y3_l, y3_r)
+          } else if single_def(y3_r)
+            && matches!(
+              def_site.get(&y3_r).copied(),
+              Some((_, IrInst::SimdBinOp { op: gobln_ir::SimdBinOpKind::Mul, lhs, rhs, ty: IrType::F32x8, .. }))
+              if *lhs == *rhs && *lhs == y3_l
+            ) {
+            (y3_r, y3_l)
+          } else {
+            return None;
+          };
+          let (y2_bi, _) = def_site.get(&y2).copied()?;
+          if y2_bi != bi || ref_counts.get(&y2).copied() != Some(1) {
+            return None;
+          }
+          // `y_sel` must be referenced exactly 3 times across the entire function:
+          // twice in `y2 = y_sel * y_sel`, and once in `y3`.
+          if !single_def(y_sel) || ref_counts.get(&y_sel).copied() != Some(3) {
+            return None;
+          }
+          let (sel_bi, IrInst::SimdSelect {
+            mask,
+            if_true: y_raw,
+            if_false: zero_v,
+            ty: IrType::F32x8,
+            ..
+          }) = def_site.get(&y_sel).copied()?
+          else {
+            return None;
+          };
+          if sel_bi != bi {
+            return None;
+          }
+          let (mask, y_raw, zero_v) = (*mask, *y_raw, *zero_v);
+          // Require exact `+0.0` (bits == 0x0000_0000) false arm.
+          let Some((_, zero_val)) = resolve_splat_const_f32(zero_v) else {
+            return None;
+          };
+          if zero_val.to_bits() != 0 {
+            return None;
+          }
+          // `y_raw` must be single-def, single-use, in the same block, and not already matched.
+          if !single_def(y_raw)
+            || ref_counts.get(&y_raw).copied() != Some(1)
+            || self.var_b_unscaled_rsqrt.contains(&y_raw)
+          {
+            return None;
+          }
+          let (raw_bi, IrInst::SimdUnOp {
+            op: gobln_ir::SimdUnOpKind::RsqrtApprox,
+            val: r2,
+            ty: IrType::F32x8,
+            ..
+          }) = def_site.get(&y_raw).copied()?
+          else {
+            return None;
+          };
+          let r2 = *r2;
+          if raw_bi != bi || !single_def(r2) {
+            return None;
+          }
+          // `mask` must guard the exact same `r2` with finite `eps >= 1.0e-24f32`.
+          if !single_def(mask) {
+            return None;
+          }
+          let (mask_bi, IrInst::SimdCmp {
+            op: cmp_op,
+            lhs: cmp_l,
+            rhs: cmp_r,
+            ty: IrType::F32x8,
+            ..
+          }) = def_site.get(&mask).copied()?
+          else {
+            return None;
+          };
+          if mask_bi != bi {
+            return None;
+          }
+          let eps_v = match cmp_op {
+            gobln_ir::SimdCmpOp::Gt | gobln_ir::SimdCmpOp::Ge if *cmp_l == r2 => *cmp_r,
+            gobln_ir::SimdCmpOp::Lt | gobln_ir::SimdCmpOp::Le if *cmp_r == r2 => *cmp_l,
+            _ => return None,
+          };
+          let Some((_, eps_val)) = resolve_splat_const_f32(eps_v) else {
+            return None;
+          };
+          if !eps_val.is_finite() || eps_val < 1.0e-24f32 {
+            return None;
+          }
+          Some(y_raw)
+        };
+        let Some(y_raw) = match_y3(p_l).or_else(|| match_y3(p_r)) else {
+          continue;
+        };
+        self.var_b_unscaled_rsqrt.insert(y_raw);
+        self.var_b_scaled_dt_fma.insert(cons_dst, (dt_is_a, dt_val * 0.125f32));
+      }
+    }
+  }
+
   fn emit_function(&mut self, ir_fn: &IrFunction) {
     if self.try_emit_soa_ssa(ir_fn) || self.try_emit_soa_fold_ssa(ir_fn) {
       return;
     }
     self.register_fn_soa_alias_scopes(ir_fn);
+    self.register_fn_var_b_folds(ir_fn);
     let sym = self.fn_sym(ir_fn.id);
     let ret_ty = if let Some(tys) = ir_fn.ret_multi_types(&self.ir.structs) {
       let parts: Vec<&str> = tys.iter().map(|&t| llvm_ty(t)).collect();
@@ -6698,7 +6936,6 @@ declare i64 @gob_hob_wake(ptr, ptr)
               let y2 = self.tmp();
               let ny2 = self.tmp();
               let s = self.tmp();
-              let h = self.tmp();
               let t = self.tmp();
               let _ = writeln!(
                 self.out,
@@ -6710,8 +6947,14 @@ declare i64 @gob_hob_wake(ptr, ptr)
                 self.out,
                 "  {s} = call <8 x float> @llvm.fma.v8f32(<8 x float> {ny2}, <8 x float> {vv}, <8 x float> splat (float 3.000000e+00))"
               );
-              let _ = writeln!(self.out, "  {h} = fmul <8 x float> {y0}, splat (float 5.000000e-01)");
-              let _ = writeln!(self.out, "  {t} = fmul <8 x float> {h}, {s}");
+              if self.var_b_unscaled_rsqrt.contains(dst) {
+                // `var_b`: `0.5^3 = 0.125` is pre-folded into the matched consumer's `dt` splat.
+                let _ = writeln!(self.out, "  {t} = fmul <8 x float> {y0}, {s}");
+              } else {
+                let h = self.tmp();
+                let _ = writeln!(self.out, "  {h} = fmul <8 x float> {y0}, splat (float 5.000000e-01)");
+                let _ = writeln!(self.out, "  {t} = fmul <8 x float> {h}, {s}");
+              }
               self.store_local(ir_fn, *dst, &t);
             } else {
               let sq = self.tmp();
@@ -6735,8 +6978,16 @@ declare i64 @gob_hob_wake(ptr, ptr)
         }
       }
       IrInst::SimdFma { dst, a, b, c, ty } => {
-        let av = self.load_local(ir_fn, *a);
-        let bv = self.load_local(ir_fn, *b);
+        let (av, bv) = if let Some(&(dt_is_a, dt_scaled)) = self.var_b_scaled_dt_fma.get(dst) {
+          let dt_splat = format!("splat (float {})", format_llvm_f32(dt_scaled));
+          if dt_is_a {
+            (dt_splat, self.load_local(ir_fn, *b))
+          } else {
+            (self.load_local(ir_fn, *a), dt_splat)
+          }
+        } else {
+          (self.load_local(ir_fn, *a), self.load_local(ir_fn, *b))
+        };
         let cv = self.load_local(ir_fn, *c);
         let (vt, suf) = match *ty {
           IrType::F32x4 => ("<4 x float>", "v4f32"),
@@ -10013,6 +10264,349 @@ int main(void) {
     assert!(!ll4.contains("llvm.x86.avx.rsqrt.ps.256"));
     if is_x86_64_target() {
       assert!(ll4.contains("fdiv arcp afn <4 x float>"));
+    }
+  }
+
+  #[test]
+  fn f32x8_var_b_scaling_fold_positive_and_negative_cases() {
+    #[derive(Clone, Copy)]
+    enum Variant {
+      Positive,
+      ExtraUseYRaw,
+      ExtraUseYSel,
+      ExtraUseY2,
+      ExtraUseY3,
+      ExtraUseProd,
+      NegZeroFalseArm,
+      NonZeroFalseArm,
+      EpsTooSmall,
+      DynamicDt,
+      SubnormalDt,
+      DifferentMaskR2,
+      DoubleDefR2,
+      CrossBlockUse,
+      F32x4,
+      FlippedCmp,
+      CommutedMulAndFma,
+      NegZeroDt,
+    }
+
+    let make_var_b_mod = |v: Variant| {
+      let vec_ty = if matches!(v, Variant::F32x4) {
+        IrType::F32x4
+      } else {
+        IrType::F32x8
+      };
+      let mask_ty = if matches!(v, Variant::F32x4) {
+        IrType::Boolx4
+      } else {
+        IrType::Boolx8
+      };
+      let zero_val = match v {
+        Variant::NegZeroFalseArm => -0.0f32,
+        Variant::NonZeroFalseArm => 1.0f32,
+        _ => 0.0f32,
+      };
+      let eps_val = if matches!(v, Variant::EpsTooSmall) {
+        1.0e-30f32
+      } else {
+        1.0e-12f32
+      };
+      let dt_val = match v {
+        Variant::SubnormalDt => 1.0e-38f32,
+        Variant::NegZeroDt => -0.0f32,
+        _ => 0.01f32,
+      };
+
+      // Locals:
+      // 0: r2 (param)
+      // 1: other (param)
+      // 2: acc (param)
+      // 3: r2_alt_or_dt (param)
+      // 4: eps_s, 5: eps_v
+      // 6: zero_s, 7: zero_v
+      // 8: dt_s, 9: dt_v
+      // 10: y_raw, 11: mask, 12: y_sel, 13: y2, 14: y3, 15: prod, 16: out
+      // 17: extra_sink (optional)
+      let mut locals = vec![
+        vec_ty, // 0: r2
+        vec_ty, // 1: other
+        vec_ty, // 2: acc
+        vec_ty, // 3: alt / dynamic dt
+        IrType::F32, // 4
+        vec_ty, // 5
+        IrType::F32, // 6
+        vec_ty, // 7
+        IrType::F32, // 8
+        vec_ty, // 9
+        vec_ty, // 10: y_raw
+        mask_ty, // 11: mask
+        vec_ty, // 12: y_sel
+        vec_ty, // 13: y2
+        vec_ty, // 14: y3
+        vec_ty, // 15: prod
+        vec_ty, // 16: out
+        vec_ty, // 17: extra_sink
+      ];
+      let _ = &mut locals;
+
+      let mask_lhs = match v {
+        Variant::DifferentMaskR2 => LocalId(3),
+        Variant::FlippedCmp => LocalId(5),
+        _ => LocalId(0),
+      };
+      let mask_rhs = match v {
+        Variant::FlippedCmp => LocalId(0),
+        _ => LocalId(5),
+      };
+      let mask_op = if matches!(v, Variant::FlippedCmp) {
+        gobln_ir::SimdCmpOp::Lt
+      } else {
+        gobln_ir::SimdCmpOp::Gt
+      };
+
+      let (y3_l, y3_r) = if matches!(v, Variant::CommutedMulAndFma) {
+        (LocalId(12), LocalId(13))
+      } else {
+        (LocalId(13), LocalId(12))
+      };
+      let (p_l, p_r) = if matches!(v, Variant::CommutedMulAndFma) {
+        (LocalId(1), LocalId(14))
+      } else {
+        (LocalId(14), LocalId(1))
+      };
+      let dt_local = if matches!(v, Variant::DynamicDt) {
+        LocalId(3)
+      } else {
+        LocalId(9)
+      };
+      let (fma_a, fma_b) = if matches!(v, Variant::CommutedMulAndFma) {
+        (dt_local, LocalId(15))
+      } else {
+        (LocalId(15), dt_local)
+      };
+
+      let mut insts = vec![
+        IrInst::ConstF32 { dst: LocalId(4), val: eps_val },
+        IrInst::SimdSplat { dst: LocalId(5), val: LocalId(4), ty: vec_ty },
+        IrInst::ConstF32 { dst: LocalId(6), val: zero_val },
+        IrInst::SimdSplat { dst: LocalId(7), val: LocalId(6), ty: vec_ty },
+        IrInst::ConstF32 { dst: LocalId(8), val: dt_val },
+        IrInst::SimdSplat { dst: LocalId(9), val: LocalId(8), ty: vec_ty },
+      ];
+      if matches!(v, Variant::DoubleDefR2) {
+        insts.push(IrInst::Copy { dst: LocalId(0), src: LocalId(3) });
+      }
+      insts.extend([
+        IrInst::SimdUnOp {
+          dst: LocalId(10),
+          op: gobln_ir::SimdUnOpKind::RsqrtApprox,
+          val: LocalId(0),
+          ty: vec_ty,
+        },
+        IrInst::SimdCmp {
+          dst: LocalId(11),
+          op: mask_op,
+          lhs: mask_lhs,
+          rhs: mask_rhs,
+          ty: vec_ty,
+        },
+        IrInst::SimdSelect {
+          dst: LocalId(12),
+          mask: LocalId(11),
+          if_true: LocalId(10),
+          if_false: LocalId(7),
+          ty: vec_ty,
+        },
+        IrInst::SimdBinOp {
+          dst: LocalId(13),
+          op: gobln_ir::SimdBinOpKind::Mul,
+          lhs: LocalId(12),
+          rhs: LocalId(12),
+          ty: vec_ty,
+        },
+        IrInst::SimdBinOp {
+          dst: LocalId(14),
+          op: gobln_ir::SimdBinOpKind::Mul,
+          lhs: y3_l,
+          rhs: y3_r,
+          ty: vec_ty,
+        },
+        IrInst::SimdBinOp {
+          dst: LocalId(15),
+          op: gobln_ir::SimdBinOpKind::Mul,
+          lhs: p_l,
+          rhs: p_r,
+          ty: vec_ty,
+        },
+        IrInst::SimdFma {
+          dst: LocalId(16),
+          a: fma_a,
+          b: fma_b,
+          c: LocalId(2),
+          ty: vec_ty,
+        },
+      ]);
+
+      let extra_use = match v {
+        Variant::ExtraUseYRaw => Some(LocalId(10)),
+        Variant::ExtraUseYSel => Some(LocalId(12)),
+        Variant::ExtraUseY2 => Some(LocalId(13)),
+        Variant::ExtraUseY3 => Some(LocalId(14)),
+        Variant::ExtraUseProd => Some(LocalId(15)),
+        _ => None,
+      };
+      if let Some(eu) = extra_use {
+        insts.push(IrInst::SimdBinOp {
+          dst: LocalId(17),
+          op: gobln_ir::SimdBinOpKind::Add,
+          lhs: LocalId(16),
+          rhs: eu,
+          ty: vec_ty,
+        });
+      }
+
+      let ret_local = if extra_use.is_some() {
+        LocalId(17)
+      } else {
+        LocalId(16)
+      };
+
+      let mut blocks = if matches!(v, Variant::CrossBlockUse) {
+        vec![
+          BasicBlock {
+            id: BlockId(0),
+            inst_locs: vec![None; insts.len()],
+            insts,
+            term: Terminator::Jump { target: BlockId(1) },
+          },
+          BasicBlock {
+            id: BlockId(1),
+            inst_locs: vec![],
+            insts: vec![],
+            term: Terminator::Return { value: Some(LocalId(12)) },
+          },
+        ]
+      } else {
+        vec![BasicBlock {
+          id: BlockId(0),
+          inst_locs: vec![None; insts.len()],
+          insts,
+          term: Terminator::Return { value: Some(ret_local) },
+        }]
+      };
+      let _ = &mut blocks;
+
+      IrModule {
+        module_name: None,
+        source_locs: vec![],
+        structs: vec![],
+        enums: vec![],
+        inline_arrays: vec![],
+        dicts: vec![],
+        extern_fns: vec![],
+        strings: vec![],
+        functions: vec![IrFunction {
+          id: FuncId(0),
+          name: "var_b_test".to_string(),
+          params: vec![
+            (LocalId(0), vec_ty, gobln_ir::Ownership::Owned),
+            (LocalId(1), vec_ty, gobln_ir::Ownership::Owned),
+            (LocalId(2), vec_ty, gobln_ir::Ownership::Owned),
+            (LocalId(3), vec_ty, gobln_ir::Ownership::Owned),
+          ],
+          ret_type: vec_ty,
+          locals,
+          blocks,
+          effects: gobln_ir::FnEffectFlags::empty(),
+        }],
+        entry_func: Some(FuncId(0)),
+        exports: vec![],
+        tests: vec![],
+        required_runtime_features: Default::default(),
+      }
+    };
+
+    if is_x86_64_target() {
+      let scaled_dt_hex = format_llvm_f32(0.01f32 * 0.125f32);
+      let unscaled_dt_hex = format_llvm_f32(0.01f32);
+      let neg_zero_hex = format_llvm_f32(-0.0f32);
+
+      // Positive variants must fold: omit `y0 * 0.5`, emit `dt * 0.125` directly at FMA,
+      // and keep `select <8 x i1>` before `y2` / `y3`.
+      for pos in [Variant::Positive, Variant::FlippedCmp, Variant::CommutedMulAndFma] {
+        let ll = emit_llvm_ir_with_cpu(&make_var_b_mod(pos), EmitMode::Executable, Some("znver3"));
+        assert!(
+          !ll.contains("splat (float 5.000000e-01)"),
+          "positive variant must omit 0.5 scale:\n{ll}"
+        );
+        let fma_line = ll
+          .lines()
+          .find(|l| l.contains("@llvm.fma.v8f32(") && l.contains(&scaled_dt_hex))
+          .unwrap_or_else(|| panic!("positive variant must emit scaled dt {scaled_dt_hex} at FMA:\n{ll}"));
+        assert!(fma_line.contains("splat (float "));
+        let sel_pos = ll.find("select <8 x i1>").expect("select must exist");
+        let y2_pos = ll[sel_pos..].find("fmul <8 x float>").expect("y2 fmul must follow select");
+        assert!(y2_pos > 0);
+        let opt = crate::optimize_llvm_ir_with_cpu(&ll, crate::OptLevel::O3, Some("znver3"))
+          .expect("O3 znver3 var_b IR must validate");
+        assert!(opt.contains("@llvm.x86.avx.rsqrt.ps.256"));
+        assert!(
+          !opt.contains(&unscaled_dt_hex),
+          "optimized positive variant should DCE unscaled dt {unscaled_dt_hex}:\n{opt}"
+        );
+      }
+
+      // `dt == -0.0` is valid and preserves `-0.0` sign bit.
+      let neg_dt_ll = emit_llvm_ir_with_cpu(&make_var_b_mod(Variant::NegZeroDt), EmitMode::Executable, Some("znver3"));
+      assert!(
+        !neg_dt_ll.contains("splat (float 5.000000e-01)"),
+        "dt == -0.0 must still fold:\n{neg_dt_ll}"
+      );
+      assert!(
+        neg_dt_ll.contains(&format!("splat (float {neg_zero_hex})")),
+        "dt == -0.0 must preserve -0.0 bit pattern {neg_zero_hex}:\n{neg_dt_ll}"
+      );
+
+      // Baseline x86-64 (None): no AVX intrinsic, fallback `fdiv arcp afn`, unscaled dt.
+      let base_ll = emit_llvm_ir_with_cpu(&make_var_b_mod(Variant::Positive), EmitMode::Executable, None);
+      assert!(!base_ll.contains("llvm.x86.avx.rsqrt.ps.256"));
+      assert!(base_ll.contains("fdiv arcp afn <8 x float>"));
+      assert!(base_ll.contains(&unscaled_dt_hex));
+      assert!(!base_ll.contains(&scaled_dt_hex));
+
+      // Negative variants must NOT fold.
+      for neg in [
+        Variant::ExtraUseYRaw,
+        Variant::ExtraUseYSel,
+        Variant::ExtraUseY2,
+        Variant::ExtraUseY3,
+        Variant::ExtraUseProd,
+        Variant::NegZeroFalseArm,
+        Variant::NonZeroFalseArm,
+        Variant::EpsTooSmall,
+        Variant::DynamicDt,
+        Variant::SubnormalDt,
+        Variant::DifferentMaskR2,
+        Variant::DoubleDefR2,
+        Variant::CrossBlockUse,
+        Variant::F32x4,
+      ] {
+        let ll = emit_llvm_ir_with_cpu(&make_var_b_mod(neg), EmitMode::Executable, Some("znver3"));
+        if matches!(neg, Variant::F32x4) {
+          assert!(!ll.contains("llvm.x86.avx.rsqrt.ps.256"));
+          assert!(ll.contains("fdiv arcp afn <4 x float>"));
+        } else {
+          assert!(
+            ll.contains("splat (float 5.000000e-01)"),
+            "negative variant must keep 0.5 scale:\n{ll}"
+          );
+        }
+        assert!(
+          !ll.contains(&scaled_dt_hex),
+          "negative variant must not emit scaled dt {scaled_dt_hex}:\n{ll}"
+        );
+      }
     }
   }
 }
