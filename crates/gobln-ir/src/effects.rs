@@ -276,6 +276,8 @@ pub fn inst_local_effect_flags(inst: &IrInst) -> FnEffectFlags {
         | IrInst::BitUnary { .. }
         | IrInst::MathF64Unary { .. }
         | IrInst::MathF64Binary { .. }
+        | IrInst::Fma { .. }
+        | IrInst::Select { .. }
         | IrInst::RcIsUnique { .. } => FnEffectFlags::empty(),
 
         IrInst::BinOp { op, operand_ty, .. } => {
@@ -761,6 +763,30 @@ pub fn visit_inst_locals_mut(inst: &mut IrInst, mut f: impl FnMut(&mut LocalId, 
             lhs: a,
             rhs: b,
             ..
+        } => {
+            f(a, false);
+            f(b, false);
+            f(dst, true);
+        }
+        IrInst::Fma {
+            dst, a, b, c, ..
+        } => {
+            f(a, false);
+            f(b, false);
+            f(c, false);
+            f(dst, true);
+        }
+        IrInst::Select {
+            dst,
+            cond,
+            then_val,
+            else_val,
+            ..
+        } => {
+            f(cond, false);
+            f(then_val, false);
+            f(else_val, false);
+            f(dst, true);
         }
         | IrInst::InlineArrayGetDyn {
             dst,

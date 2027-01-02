@@ -1322,6 +1322,22 @@ pub enum IrInst {
         lhs: LocalId,
         rhs: LocalId,
     },
+    /// Strict IEEE 754 single-rounding fused multiply-add: `a * b + c` (`f32` / `f64`).
+    Fma {
+        dst: LocalId,
+        a: LocalId,
+        b: LocalId,
+        c: LocalId,
+        ty: IrType,
+    },
+    /// Branchless eager scalar selection: `if cond { then_val } else { else_val }`.
+    Select {
+        dst: LocalId,
+        cond: LocalId,
+        then_val: LocalId,
+        else_val: LocalId,
+        ty: IrType,
+    },
 
     // ===== BitSet =====
     BitSetNew {

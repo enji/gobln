@@ -1060,3 +1060,197 @@ fn main() {
         );
     }
 }
+
+#[test]
+fn fma_strict_single_rounding_differs_from_mul_add() {
+    // Classic IEEE 754 f64 cancellation:
+    //   x = 1.0 + 2^-27, a = 1.0 + 2^-27, b = -(1.0 + 2^-26)
+    //   exact x*a + b = 2^-54 (nonzero!)
+    //   mul+add rounds x*a to 1.0 + 2^-26, then subtracts 1.0 + 2^-26 -> 0.0!
+    //   fma rounds once -> 2^-54 = 5.551115123125783e-17
+    let src = r#"
+fn check_pair(x: f64, a: f64, b: f64) -> (bool, bool) {
+  let fused = x.fma(a, b);
+  let unfused = x * a + b;
+  (fused == 0.0f64, unfused == 0.0f64)
+}
+
+fn main() with(Console) {
+  let eps: f64 = 7.450580596923828e-9f64;
+  let (eq_zero_fused, eq_zero_unfused) = check_pair(1.0f64 + eps, 1.0f64 + eps, -(1.0f64 + 2.0f64 * eps));
+  println("{eq_zero_fused} {eq_zero_unfused}");
+}
+"#;
+    let ast = parse_source("fma_prec.gob", src).expect("parse ok");
+    let typed = check_program("fma_prec.gob", src, &ast).expect("typeck ok");
+    let raw_ir = gobln_ir::lower_program_raw(&typed);
+    let pre_opt_ll = emit_llvm_ir(&raw_ir, EmitMode::Executable);
+    assert!(
+        pre_opt_ll.contains("call double @llvm.fma.f64("),
+        "expected @llvm.fma.f64:\n{pre_opt_ll}"
+    );
+    assert!(
+        pre_opt_ll.contains("fmul double") && pre_opt_ll.contains("fadd double"),
+        "regular x * a + b must stay separate fmul + fadd:\n{pre_opt_ll}"
+    );
+    assert!(
+        !pre_opt_ll.contains(" reassoc ") && !pre_opt_ll.contains(" contract "),
+        "must not emit reassoc or contract flags:\n{pre_opt_ll}"
+    );
+
+    let dir = fresh_temp_dir("fma_prec");
+    let file = dir.join("fma_prec.gob");
+    fs::write(&file, src).expect("write source");
+    let gob = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/debug/gob");
+    let out = Command::new(&gob)
+        .args(["exec", "--target", "native", file.to_str().unwrap()])
+        .output()
+        .expect("run gob exec");
+    assert!(
+        out.status.success(),
+        "gob exec failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "false true");
+}
+
+#[test]
+fn fma_and_select_inside_fused_soa_map_and_fold_vectorize() {
+    let src = r#"
+type Particle = (x: f32, vx: f32);
+
+fn step_fma(s: SoaVec[Particle], dt: f32) -> SoaVec[Particle] {
+  s.x.zip(s.vx).map(|x, vx| vx.fma(dt, x)).write_col(s, s.x)
+}
+
+fn step_fma_select(s: SoaVec[Particle], dt: f32) -> SoaVec[Particle] {
+  s.x.zip(s.vx).map(|x, vx| (x > 0.0).select(vx.fma(dt, x), 0.0)).write_col(s, s.x)
+}
+
+fn pos_vel_sum(s: SoaVec[Particle]) -> f32 {
+  s.x.zip(s.vx).map(|x, vx| (x > 0.0).select(vx, 0.0)).sum()
+}
+
+fn main() with(Console) {
+  let s0: SoaVec[Particle] = soa::with_capacity[Particle](1024usize);
+  let s1 = (0usize..1024usize).fold(s0, |acc, i| {
+    acc.push(Particle((i as f32) - 2.0f32, 2.0f32))
+  });
+  let r1 = step_fma(s1, 0.5f32);
+  let r2 = step_fma_select(s1, 0.5f32);
+  let ps = pos_vel_sum(s1);
+  println("{r1.x[0]} {r1.x[1023]} {r2.x[0]} {r2.x[2]} {r2.x[3]} {ps}");
+}
+"#;
+    let ast = parse_source("fused_fma_sel.gob", src).expect("parse ok");
+    let typed = check_program("fused_fma_sel.gob", src, &ast).expect("typeck ok");
+    let ir = lower_program(&typed);
+    let raw_ll = emit_llvm_ir(&ir, EmitMode::Executable);
+
+    let fma_fn = extract_outlined_fn(&raw_ll, "__gob_soa_fused_");
+    let fma_sig = fma_fn.lines().next().expect("sig");
+    assert!(fma_sig.contains("internal fastcc"), "{fma_sig}");
+    assert_eq!(fma_sig.matches("ptr noalias align 32").count(), 1, "{fma_sig}");
+    assert_eq!(fma_sig.matches("ptr noalias readonly align 32").count(), 1, "{fma_sig}");
+    assert!(fma_fn.contains("call float @llvm.fma.f32("), "{fma_fn}");
+    assert!(fma_fn.contains("add nuw i64"), "{fma_fn}");
+    assert!(
+        !raw_ll.contains(" reassoc ") && !raw_ll.contains(" contract "),
+        "must not emit reassoc or contract flags"
+    );
+    assert!(
+        raw_ll.contains("select i1 "),
+        "expected `select i1` in emitted IR:\n{raw_ll}"
+    );
+
+    let dir = fresh_temp_dir("fused_fma_sel");
+    let ll_path = dir.join("fused_fma_sel.ll");
+    fs::write(&ll_path, &raw_ll).expect("write raw ll");
+    let opt_out = Command::new("opt")
+        .args([
+            "-passes=default<O3>",
+            "-mcpu=native",
+            "-pass-remarks=loop-vectorize",
+            "-disable-output",
+        ])
+        .arg(&ll_path)
+        .output()
+        .expect("run opt");
+    assert!(opt_out.status.success(), "{}", String::from_utf8_lossy(&opt_out.stderr));
+    let remarks = String::from_utf8_lossy(&opt_out.stderr);
+    assert!(
+        remarks.contains("vectorized loop (vectorization width:"),
+        "expected fused fma loop to vectorize:\n{remarks}"
+    );
+
+    let file = dir.join("fused_fma_sel.gob");
+    fs::write(&file, src).expect("write source");
+    let gob = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/debug/gob");
+    let out = Command::new(&gob)
+        .args(["exec", "--target", "native", file.to_str().unwrap()])
+        .output()
+        .expect("run gob exec");
+    assert!(
+        out.status.success(),
+        "gob exec failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // x[i] = i - 2, vx = 2, dt = 0.5 -> vx*dt + x = x + 1
+    // r1.x[0] = -1.0, r1.x[1023] = 1022.0
+    // r2.x[0] = 0.0 (-2 <= 0), r2.x[2] = 0.0 (0 <= 0), r2.x[3] = 2.0 (1 > 0)
+    // pos_vel_sum: indices 3..1024 -> 1021 * 2.0 = 2042.0
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "-1.0 1022.0 0.0 0.0 2.0 2042.0"
+    );
+}
+
+#[test]
+fn standalone_fma_select_and_guards() {
+    let src = r#"
+fn main() with(Console) {
+  let a: f32 = 2.0f32.fma(3.0f32, 4.0f32);
+  let b: f64 = 2.0f64.fma(5.0f64, -1.0f64);
+  let c: i64 = true.select(10i64, 20i64);
+  let d: i64 = false.select(10i64, 20i64);
+  let e: bool = true.select(false, true);
+  println("{a} {b} {c} {d} {e}");
+}
+"#;
+    let ast = parse_source("standalone_fs.gob", src).expect("parse ok");
+    let typed = check_program("standalone_fs.gob", src, &ast).expect("typeck ok");
+    let ir = lower_program(&typed);
+    // Wasm must also lower Select cleanly (Fma emits Unreachable fallback).
+    let _ = gobln::emit_wasm(&ir);
+
+    let dir = fresh_temp_dir("standalone_fs");
+    let file = dir.join("standalone_fs.gob");
+    fs::write(&file, src).expect("write source");
+    let gob = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/debug/gob");
+    let out = Command::new(&gob)
+        .args(["exec", "--target", "native", file.to_str().unwrap()])
+        .output()
+        .expect("run gob exec");
+    assert!(
+        out.status.success(),
+        "gob exec failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "10.0 9.0 10 20 false"
+    );
+
+    let neg_cases = [
+        ("int_fma", "fn main() { let _x = 2i64.fma(3i64, 4i64); }"),
+        ("mixed_float_fma", "fn main() { let _x = 2.0f32.fma(3.0f64, 4.0f64); }"),
+        ("non_bool_select", "fn main() { let _x = 1i64.select(2i64, 3i64); }"),
+        ("mismatched_select", "fn main() { let _x = true.select(1i32, 2i64); }"),
+    ];
+    for (name, nsrc) in neg_cases {
+        let nast = parse_source("neg_fs.gob", nsrc).expect("parse ok");
+        let errs = check_program("neg_fs.gob", nsrc, &nast)
+            .expect_err(&format!("case `{name}` must fail typeck"));
+        assert!(!errs.is_empty(), "case `{name}` must emit a diagnostic");
+    }
+}

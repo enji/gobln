@@ -106,6 +106,8 @@ fn collect_non_call_func_refs(module: &IrModule) -> HashSet<FuncId> {
                     | IrInst::IntCast { .. }
                     | IrInst::SaturatingSub { .. }
                     | IrInst::BinOp { .. }
+                    | IrInst::Fma { .. }
+                    | IrInst::Select { .. }
                     | IrInst::UnOp { .. }
                     | IrInst::StructNew { .. }
                     | IrInst::StructGet { .. }

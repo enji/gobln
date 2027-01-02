@@ -551,6 +551,8 @@ declare float @llvm.minimum.f32(float, float)
 declare double @llvm.minimum.f64(double, double)
 declare float @llvm.maximum.f32(float, float)
 declare double @llvm.maximum.f64(double, double)
+declare float @llvm.fma.f32(float, float, float)
+declare double @llvm.fma.f64(double, double, double)
 
 "#,
     );
@@ -7306,6 +7308,37 @@ declare i64 @gob_hob_wake(ptr, ptr)
                     None => self.tmp(),
                 };
                 let _ = writeln!(self.out, "  {t} = add nuw i64 {a}, {b}");
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::Fma { dst, a, b, c, ty } => {
+                let av = self.load_local(ir_fn, *a);
+                let bv = self.load_local(ir_fn, *b);
+                let cv = self.load_local(ir_fn, *c);
+                let lt = llvm_ty(*ty);
+                let suffix = if *ty == IrType::F32 { "f32" } else { "f64" };
+                let t = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {t} = call {lt} @llvm.fma.{suffix}({lt} {av}, {lt} {bv}, {lt} {cv})"
+                );
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::Select {
+                dst,
+                cond,
+                then_val,
+                else_val,
+                ty,
+            } => {
+                let cv = self.load_local(ir_fn, *cond);
+                let tv = self.load_local(ir_fn, *then_val);
+                let ev = self.load_local(ir_fn, *else_val);
+                let lt = llvm_ty(*ty);
+                let t = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {t} = select i1 {cv}, {lt} {tv}, {lt} {ev}"
+                );
                 self.store_local(ir_fn, *dst, &t);
             }
         }

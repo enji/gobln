@@ -1022,6 +1022,8 @@ pub(crate) fn inst_def(inst: &IrInst) -> Option<LocalId> {
         | IrInst::IntCast { dst, .. }
         | IrInst::SaturatingSub { dst, .. }
         | IrInst::BinOp { dst, .. }
+        | IrInst::Fma { dst, .. }
+        | IrInst::Select { dst, .. }
         | IrInst::UnOp { dst, .. }
         | IrInst::StructNew { dst, .. }
         | IrInst::FnMake { dst, .. }
@@ -1300,6 +1302,13 @@ fn inst_borrowed_uses(inst: &IrInst, callee_borrows: &[Vec<bool>]) -> Vec<LocalI
         | IrInst::NarrowCast { src, .. }
         | IrInst::IntCast { src, .. } => vec![*src],
         IrInst::BinOp { lhs, rhs, .. } | IrInst::SaturatingSub { lhs, rhs, .. } => vec![*lhs, *rhs],
+        IrInst::Fma { a, b, c, .. } => vec![*a, *b, *c],
+        IrInst::Select {
+            cond,
+            then_val,
+            else_val,
+            ..
+        } => vec![*cond, *then_val, *else_val],
         IrInst::UnOp { operand, .. } => vec![*operand],
         IrInst::SoaLen { vec, .. }
         | IrInst::SoaColGet { vec, .. } => vec![*vec],

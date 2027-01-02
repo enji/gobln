@@ -8815,6 +8815,30 @@ impl<'m> FnBuilder<'m> {
                 });
                 Some(dst)
             }
+            IntrinsicOp::Fma => {
+                let ty = self.module.lower_ty(&args[0].ty);
+                let a = self.lower_expr(&args[0]).expect("fma a");
+                let b = self.lower_expr(&args[1]).expect("fma b");
+                let c = self.lower_expr(&args[2]).expect("fma c");
+                let dst = self.new_local(ty);
+                self.emit(IrInst::Fma { dst, a, b, c, ty });
+                Some(dst)
+            }
+            IntrinsicOp::Select => {
+                let ty = self.module.lower_ty(&args[1].ty);
+                let cond = self.lower_expr(&args[0]).expect("select cond");
+                let then_val = self.lower_expr(&args[1]).expect("select then");
+                let else_val = self.lower_expr(&args[2]).expect("select else");
+                let dst = self.new_local(ty);
+                self.emit(IrInst::Select {
+                    dst,
+                    cond,
+                    then_val,
+                    else_val,
+                    ty,
+                });
+                Some(dst)
+            }
             IntrinsicOp::FloatFormatFixed => {
                 let val_ty = self.module.lower_ty(&args[0].ty);
                 let val = self.lower_expr(&args[0]).expect("float format_fixed val");

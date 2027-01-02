@@ -15778,6 +15778,82 @@ impl<'a> TypeChecker<'a> {
                     span,
                 })
             }
+            "fma" => {
+                if !self.check_arity(name, args, 3, span) {
+                    return Some(self.err_expr(span));
+                }
+                let x = self.check_expr(&args[0], None);
+                let x_ty = self.resolve_ty(&x.ty);
+                if !matches!(x_ty, Ty::F32 | Ty::F64 | Ty::Error) {
+                    return Some(err(
+                        self,
+                        format!(
+                            "`fma` expects `f32` or `f64` receiver, found `{}`",
+                            self.ty_str(&x_ty)
+                        ),
+                    ));
+                }
+                let a = self.check_expr(&args[1], Some(&x_ty));
+                let b = self.check_expr(&args[2], Some(&x_ty));
+                if x_ty != Ty::Error {
+                    self.expect_ty_match(&x_ty, &a.ty, a.span, "`fma` first argument");
+                    self.expect_ty_match(&x_ty, &b.ty, b.span, "`fma` second argument");
+                }
+                Some(TypedExpr {
+                    kind: TypedExprKind::IntrinsicCall {
+                        op: IntrinsicOp::Fma,
+                        args: vec![x, a, b],
+                    },
+                    ty: x_ty,
+                    span,
+                })
+            }
+            "select" => {
+                if !self.check_arity(name, args, 3, span) {
+                    return Some(self.err_expr(span));
+                }
+                let cond = self.check_expr(&args[0], Some(&Ty::Bool));
+                self.expect_ty_match(&Ty::Bool, &cond.ty, cond.span, "`select` condition");
+                self.used_effects_stack.push(HashSet::new());
+                let a = self.check_expr(&args[1], expected);
+                let a_ty = self.resolve_ty(&a.ty);
+                let b = self.check_expr(&args[2], Some(&a_ty));
+                let used_effs = self.used_effects_stack.pop().unwrap_or_default();
+                if !used_effs.is_empty() {
+                    let mut eff_names: Vec<String> = used_effs.into_iter().collect();
+                    eff_names.sort();
+                    return Some(err(
+                        self,
+                        format!(
+                            "`select` branches are evaluated eagerly and must be pure (effects not allowed: {})",
+                            eff_names.join(", ")
+                        ),
+                    ));
+                }
+                if !matches!(
+                    a_ty,
+                    Ty::I32 | Ty::I64 | Ty::F32 | Ty::F64 | Ty::Bool | Ty::Error
+                ) {
+                    return Some(err(
+                        self,
+                        format!(
+                            "`select` supports scalar POD types (`i32`, `i64`, `f32`, `f64`, `bool`), found `{}`",
+                            self.ty_str(&a_ty)
+                        ),
+                    ));
+                }
+                if a_ty != Ty::Error {
+                    self.expect_ty_match(&a_ty, &b.ty, b.span, "`select` else branch");
+                }
+                Some(TypedExpr {
+                    kind: TypedExprKind::IntrinsicCall {
+                        op: IntrinsicOp::Select,
+                        args: vec![cond, a, b],
+                    },
+                    ty: a_ty,
+                    span,
+                })
+            }
             _ => None,
         }
     }

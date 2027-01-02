@@ -192,6 +192,10 @@ pub enum IntrinsicOp {
     FloatMin,
     /// IEEE 754-2019 `maximum` (propagates `NaN`, orders `-0.0 < +0.0`).
     FloatMax,
+    /// Strict IEEE 754 single-rounding fused multiply-add: `x.fma(a, b)`.
+    Fma,
+    /// Branchless eager scalar selection: `cond.select(a, b)`.
+    Select,
     /// Exact fixed-point decimal formatting of `f32`/`f64` (`digits <= 1024`, round-half-to-even).
     FloatFormatFixed,
     FloatAbs,

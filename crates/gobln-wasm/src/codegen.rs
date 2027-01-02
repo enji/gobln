@@ -9706,6 +9706,30 @@ impl<'a> WasmEmitter<'a> {
             | IrInst::IndexAddNuw { .. } => {
                 f.instruction(&Instruction::Unreachable);
             }
+            IrInst::Fma { .. } => {
+                // Core Wasm has no native single-rounding fma instruction; match repo convention
+                // for unsupported native intrinsics rather than silently double-rounding.
+                f.instruction(&Instruction::Unreachable);
+            }
+            IrInst::Select {
+                dst,
+                cond,
+                then_val,
+                else_val,
+                ..
+            } => {
+                let Some(d) = get(*dst) else {
+                    return;
+                };
+                let tv = get(*then_val).expect("select then_val");
+                let ev = get(*else_val).expect("select else_val");
+                let cv = get(*cond).expect("select cond");
+                f.instruction(&Instruction::LocalGet(tv));
+                f.instruction(&Instruction::LocalGet(ev));
+                f.instruction(&Instruction::LocalGet(cv));
+                f.instruction(&Instruction::Select);
+                f.instruction(&Instruction::LocalSet(d));
+            }
         }
         if !cache_handled {
             if may_invalidate_wasm_vec_cache(inst) {
@@ -11878,6 +11902,8 @@ fn inst_def_for_hoist(inst: &IrInst) -> Option<LocalId> {
         | IrInst::SoaFusedFold { dst, .. }
         | IrInst::SoaColLoad { dst, .. }
         | IrInst::IndexAddNuw { dst, .. }
+        | IrInst::Fma { dst, .. }
+        | IrInst::Select { dst, .. }
         | IrInst::DictNew { dst, .. }
         | IrInst::EffectDictNew { dst, .. }
         | IrInst::FnMake { dst, .. }
