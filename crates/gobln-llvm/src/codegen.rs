@@ -153,7 +153,7 @@ struct LlvmEmitter<'a> {
   /// Maps `(func_id, domain_id, col)` -> `(scope_list_meta_id, noalias_list_meta_id)`.
   soa_alias_list_cache: HashMap<(FuncId, u32, u32), (u32, u32)>,
   /// Whether `x86_64` AVX+FMA `f32x8::rsqrt_approx` (`var_a`) is enabled for this emit.
-  use_avx_fma_rsqrt_256: bool,
+  use_avx_fma_rsqrt: bool,
   /// Set when `@llvm.x86.avx.rsqrt.ps.256` is actually emitted so baseline IR stays clean.
   emitted_avx_rsqrt_256: bool,
   /// Set when `@llvm.x86.sse.rsqrt.ps` is actually emitted so baseline IR stays clean.
@@ -299,7 +299,7 @@ impl<'a> LlvmEmitter<'a> {
       next_meta_id: 20,
       alias_meta_defs: String::new(),
       soa_alias_list_cache: HashMap::new(),
-      use_avx_fma_rsqrt_256: has_x86_64_avx_fma(target_cpu),
+      use_avx_fma_rsqrt: has_x86_64_avx_fma(target_cpu),
       emitted_avx_rsqrt_256: false,
       emitted_sse_rsqrt_128: false,
       var_b_unscaled_rsqrt: HashSet::new(),
@@ -1258,14 +1258,14 @@ declare i64 @gob_hob_wake(ptr, ptr)
     }
   }
 
-  /// Backend-private `var_b` pre-scan over `&IrFunction` (gated on `use_avx_fma_rsqrt_256`).
+  /// Backend-private `var_b` pre-scan over `&IrFunction` (gated on `use_avx_fma_rsqrt`).
   /// Matches single-use `select(r2 > eps, rsqrt_approx(r2), +0.0)^3 * other * dt` chains in
   /// `f32x8` within a single basic block so `var_a` omits `fmul y0, 0.5` and the matched
   /// `SimdFma` receives `splat (float <dt * 0.125>)` directly.
   fn register_fn_var_b_folds(&mut self, ir_fn: &IrFunction) {
     self.var_b_unscaled_rsqrt.clear();
     self.var_b_scaled_dt_fma.clear();
-    if !self.use_avx_fma_rsqrt_256 {
+    if !self.use_avx_fma_rsqrt {
       return;
     }
 
@@ -6936,7 +6936,7 @@ declare i64 @gob_hob_wake(ptr, ptr)
             self.store_local(ir_fn, *dst, &sq);
           }
           gobln_ir::SimdUnOpKind::RsqrtApprox => {
-            if *ty == IrType::F32x8 && self.use_avx_fma_rsqrt_256 {
+            if *ty == IrType::F32x8 && self.use_avx_fma_rsqrt {
               // AVX+FMA `var_a`: @llvm.x86.avx.rsqrt.ps.256 + 1 FMA-fused Newton-Raphson step.
               // Note: for `x == 0.0`, `vrsqrtps(0.0) = +Inf` so NR1 produces `NaN`; callers that
               // guard `r2 > eps` mask non-positive/NaN lanes to `+0.0`.
@@ -6965,7 +6965,7 @@ declare i64 @gob_hob_wake(ptr, ptr)
                 let _ = writeln!(self.out, "  {t} = fmul <8 x float> {h}, {s}");
               }
               self.store_local(ir_fn, *dst, &t);
-            } else if *ty == IrType::F32x4 && self.use_avx_fma_rsqrt_256 {
+            } else if *ty == IrType::F32x4 && self.use_avx_fma_rsqrt {
               // AVX+FMA `var_a` for `f32x4`: @llvm.x86.sse.rsqrt.ps + 1 FMA-fused Newton-Raphson step.
               // Lowers to VEX-encoded `vrsqrtps xmm` + `vfnmadd* xmm` with no AVX-SSE penalty.
               // Note: for `x == 0.0`, `vrsqrtps(0.0) = +Inf` so NR1 produces `NaN`; callers that
