@@ -9699,6 +9699,8 @@ impl<'a> WasmEmitter<'a> {
             | IrInst::SoaColGet { .. }
             | IrInst::SoaColSet { .. }
             | IrInst::SoaMapCol { .. }
+            | IrInst::SoaFusedMapCol { .. }
+            | IrInst::SoaFusedFold { .. }
             | IrInst::SoaColLoad { .. }
             | IrInst::SoaColStore { .. }
             | IrInst::IndexAddNuw { .. } => {
@@ -11872,6 +11874,8 @@ fn inst_def_for_hoist(inst: &IrInst) -> Option<LocalId> {
         | IrInst::SoaColGet { dst, .. }
         | IrInst::SoaColSet { dst, .. }
         | IrInst::SoaMapCol { dst, .. }
+        | IrInst::SoaFusedMapCol { dst, .. }
+        | IrInst::SoaFusedFold { dst, .. }
         | IrInst::SoaColLoad { dst, .. }
         | IrInst::IndexAddNuw { dst, .. }
         | IrInst::DictNew { dst, .. }

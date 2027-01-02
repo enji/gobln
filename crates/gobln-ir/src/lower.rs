@@ -469,6 +469,8 @@ impl ModuleLowerer {
             Ty::Grid(_) => IrType::GridPtr,
             Ty::SoaVec(_) => IrType::SoaVecPtr,
             Ty::SoaCol(_, _) => IrType::SoaColPtr,
+            // Compile-time-only fused stream descriptor: zero runtime representation.
+            Ty::SoaStream(_) => IrType::Unit,
             Ty::BitSet => IrType::BitSetPtr,
             Ty::Range(elem) => {
                 let e = self.lower_ty(elem);
@@ -4002,11 +4004,11 @@ struct BoundRecipe {
     captured_locals: HashMap<String, LocalId>,
 }
 
-struct FnBuilder<'m> {
+pub(crate) struct FnBuilder<'m> {
     module: &'m mut ModuleLowerer,
     locals: Vec<IrType>,
-    blocks: Vec<BasicBlock>,
-    cur_bb: BlockId,
+    pub(crate) blocks: Vec<BasicBlock>,
+    pub(crate) cur_bb: BlockId,
     scopes: Vec<HashMap<String, LocalId>>,
     /// Scalarized flat value-structs/tuples (all fields non-RC scalars) bound to variable names,
     /// enabling zero-allocation destructuring and register-only accumulator updates in fused loops.
@@ -4436,13 +4438,13 @@ impl<'m> FnBuilder<'m> {
         });
         dict_local
     }
-    fn new_local(&mut self, ty: IrType) -> LocalId {
+    pub(crate) fn new_local(&mut self, ty: IrType) -> LocalId {
         let id = LocalId(self.locals.len() as u32);
         self.locals.push(ty);
         id
     }
 
-    fn new_block(&mut self) -> BlockId {
+    pub(crate) fn new_block(&mut self) -> BlockId {
         let id = BlockId(self.blocks.len() as u32);
         self.blocks.push(BasicBlock {
             id,
@@ -4456,13 +4458,13 @@ impl<'m> FnBuilder<'m> {
         id
     }
 
-    fn emit(&mut self, inst: IrInst) {
+    pub(crate) fn emit(&mut self, inst: IrInst) {
         let bb = &mut self.blocks[self.cur_bb.0 as usize];
         bb.insts.push(inst);
         bb.inst_locs.push(self.cur_loc);
     }
 
-    fn terminate(&mut self, term: Terminator) {
+    pub(crate) fn terminate(&mut self, term: Terminator) {
         self.blocks[self.cur_bb.0 as usize].term = term;
     }
 
@@ -4480,17 +4482,17 @@ impl<'m> FnBuilder<'m> {
         });
     }
 
-    fn push_scope(&mut self) {
+    pub(crate) fn push_scope(&mut self) {
         self.scopes.push(HashMap::new());
         self.scalar_structs.push(HashMap::new());
     }
 
-    fn pop_scope(&mut self) {
+    pub(crate) fn pop_scope(&mut self) {
         self.scopes.pop();
         self.scalar_structs.pop();
     }
 
-    fn bind_var(&mut self, name: String, local: LocalId) {
+    pub(crate) fn bind_var(&mut self, name: String, local: LocalId) {
         if name != "_" {
             if let Some(ss) = self.scalar_structs.last_mut() {
                 ss.remove(&name);
@@ -4524,7 +4526,7 @@ impl<'m> FnBuilder<'m> {
         None
     }
 
-    fn lookup_var(&self, name: &str) -> LocalId {
+    pub(crate) fn lookup_var(&self, name: &str) -> LocalId {
         for scope in self.scopes.iter().rev() {
             if let Some(&local) = scope.get(name) {
                 return local;
@@ -5010,7 +5012,7 @@ impl<'m> FnBuilder<'m> {
         });
     }
 
-    fn lower_expr(&mut self, expr: &TypedExpr) -> Option<LocalId> {
+    pub(crate) fn lower_expr(&mut self, expr: &TypedExpr) -> Option<LocalId> {
         let prev_loc = self.cur_loc;
         if let Some(loc) = self.module.intern_span(expr.span) {
             self.cur_loc = Some(loc);
@@ -7615,7 +7617,10 @@ impl<'m> FnBuilder<'m> {
             }
             // Transient `s.field` column handle: only valid as an intrinsic argument, which the
             // type checker already rewrites into `SoaColGet` / `SoaColSet` / `SoaMapCol`.
-            TypedExprKind::SoaColAccess { .. } => None,
+            TypedExprKind::SoaColAccess { .. }
+            | TypedExprKind::SoaZip { .. }
+            | TypedExprKind::SoaMap { .. }
+            | TypedExprKind::SoaFilter { .. } => None,
             TypedExprKind::SoaMapCol {
                 vec,
                 dst_col,
@@ -7623,6 +7628,17 @@ impl<'m> FnBuilder<'m> {
                 body,
                 captures,
             } => self.lower_soa_map_col(vec, *dst_col, *src_col, body, captures),
+            TypedExprKind::SoaWriteCol {
+                stream,
+                dst_vec,
+                dst_col,
+            } => crate::fusion::lower_soa_write_col(self, stream, dst_vec, *dst_col),
+            TypedExprKind::SoaFold {
+                stream,
+                init,
+                step,
+                captures,
+            } => crate::fusion::lower_soa_fold(self, stream, init, step, captures),
             TypedExprKind::Traversal(trav) => self.lower_traversal(expr, trav, &expr.ty, ir_ty),
             TypedExprKind::FieldAccess {
                 base,
@@ -12607,7 +12623,7 @@ impl<'m> FnBuilder<'m> {
         res
     }
 
-    fn lower_closure_block(&mut self, body: &TypedBlock) -> Option<LocalId> {
+    pub(crate) fn lower_closure_block(&mut self, body: &TypedBlock) -> Option<LocalId> {
         if !block_contains_return(body) {
             return self.lower_block(body);
         }
@@ -13084,6 +13100,49 @@ impl<'m> FnBuilder<'m> {
             }
             _ => val,
         }
+    }
+
+    pub(crate) fn soa_struct_field_ty(&self, sid: StructId, col: u32) -> Option<IrType> {
+        self.module
+            .structs
+            .get(sid.0 as usize)
+            .and_then(|s| s.fields.get(col as usize))
+            .map(|f| f.ty)
+    }
+
+    pub(crate) fn lower_ty(&mut self, ty: &Ty) -> IrType {
+        self.module.lower_ty(ty)
+    }
+
+    pub(crate) fn alloc_extra_func_id(&mut self) -> FuncId {
+        self.module.alloc_extra_func_id()
+    }
+
+    pub(crate) fn new_child_fn_builder(&mut self) -> FnBuilder<'_> {
+        FnBuilder {
+            module: self.module,
+            locals: Vec::new(),
+            blocks: Vec::new(),
+            cur_bb: BlockId(0),
+            scopes: vec![HashMap::new()],
+            scalar_structs: vec![HashMap::new()],
+            bound_recipes: HashMap::new(),
+            guard_skip_bb: None,
+            effect_dicts: HashMap::new(),
+            fail_frames: Vec::new(),
+            loop_vec_cleanups: Vec::new(),
+            return_targets: Vec::new(),
+            allow_lazy_host_dicts: self.allow_lazy_host_dicts,
+            cur_loc: self.cur_loc,
+        }
+    }
+
+    pub(crate) fn push_extra_function(&mut self, func: IrFunction) {
+        self.module.extra_functions.push(func);
+    }
+
+    pub(crate) fn into_parts(self) -> (Vec<IrType>, Vec<BasicBlock>) {
+        (self.locals, self.blocks)
     }
 
     /// Lowers `soa::map_col(s, s.dst, s.src, |d, src| ...)` into a call to a freshly
@@ -23294,6 +23353,17 @@ fn expr_contains_return(expr: &TypedExpr) -> bool {
         TypedExprKind::SoaColAccess { vec, .. } => expr_contains_return(vec),
         // The lambda body is a separate scope: `return` there exits only the outlined loop fn.
         TypedExprKind::SoaMapCol { vec, .. } => expr_contains_return(vec),
+        TypedExprKind::SoaZip { left, right } => {
+            expr_contains_return(left) || expr_contains_return(right)
+        }
+        TypedExprKind::SoaMap { input, .. } => expr_contains_return(input),
+        TypedExprKind::SoaWriteCol {
+            stream, dst_vec, ..
+        } => expr_contains_return(stream) || expr_contains_return(dst_vec),
+        TypedExprKind::SoaFilter { input, .. } => expr_contains_return(input),
+        TypedExprKind::SoaFold { stream, init, .. } => {
+            expr_contains_return(stream) || expr_contains_return(init)
+        }
         TypedExprKind::IntLit(_)
         | TypedExprKind::FloatLit(_)
         | TypedExprKind::CharLit(_)
@@ -23575,6 +23645,25 @@ fn expr_escapes_var(expr: &TypedExpr, name: &str) -> bool {
         TypedExprKind::SoaColAccess { vec, .. } => expr_escapes_var(vec, name),
         TypedExprKind::SoaMapCol { vec, body, .. } => {
             expr_escapes_var(vec, name) || lambda_escapes_var(body, name)
+        }
+        TypedExprKind::SoaZip { left, right } => {
+            expr_escapes_var(left, name) || expr_escapes_var(right, name)
+        }
+        TypedExprKind::SoaMap { input, body, .. } => {
+            expr_escapes_var(input, name) || lambda_escapes_var(body, name)
+        }
+        TypedExprKind::SoaWriteCol {
+            stream, dst_vec, ..
+        } => expr_escapes_var(stream, name) || expr_escapes_var(dst_vec, name),
+        TypedExprKind::SoaFilter { input, pred, .. } => {
+            expr_escapes_var(input, name) || lambda_escapes_var(pred, name)
+        }
+        TypedExprKind::SoaFold {
+            stream, init, step, ..
+        } => {
+            expr_escapes_var(stream, name)
+                || expr_escapes_var(init, name)
+                || lambda_escapes_var(step, name)
         }
         TypedExprKind::IntLit(_)
         | TypedExprKind::FloatLit(_)

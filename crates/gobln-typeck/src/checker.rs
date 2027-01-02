@@ -4517,6 +4517,18 @@ impl<'a> TypeChecker<'a> {
                         typed_val.ty.clone()
                     };
                     let typed_pat = self.check_pattern(pattern, &bind_ty);
+                    if let Ty::SoaStream(_) = val_ty_resolved {
+                        self.diagnostics.push(
+                            self.diag(
+                                E0208_INVALID_OPERATION,
+                                "`SoaVec` fused stream is transient and cannot be stored in a `let` binding",
+                                *span,
+                            )
+                            .with_hint(
+                                "Terminate the chain with `.write_col(dst_vec, dst_col)`.",
+                            ),
+                        );
+                    }
                     if let Ty::FusedRecipe(ref r) = val_ty_resolved {
                         if matches!(typed_val.kind, TypedExprKind::Var(_)) {
                             self.diagnostics.push(
@@ -6496,6 +6508,18 @@ impl<'a> TypeChecker<'a> {
             Some(expr) => {
                 let te = self.check_expr(expr, target_expected.as_ref());
                 let te_ty = self.resolve_ty(&te.ty);
+                if let Ty::SoaStream(_) = te_ty {
+                    self.diagnostics.push(
+                        self.diag(
+                            E0208_INVALID_OPERATION,
+                            "`SoaVec` fused stream is transient and cannot be returned",
+                            te.span,
+                        )
+                        .with_hint(
+                            "Terminate the chain with `.write_col(dst_vec, dst_col)`.",
+                        ),
+                    );
+                }
                 if let Some(ref exp_ty) = target_expected {
                     if *exp_ty != Ty::Error && te_ty != Ty::Error {
                         self.expect_ty_match(exp_ty, &te_ty, te.span, "`return` value");
@@ -8930,6 +8954,9 @@ impl<'a> TypeChecker<'a> {
         if matches!(arg0_ty, Ty::Option(_) | Ty::Result(_, _)) {
             return Some(self.check_option_or_result_map("map", args, expected, span));
         }
+        if matches!(arg0_ty, Ty::SoaCol(_, _) | Ty::SoaStream(_)) {
+            return Some(self.check_soa_stream_map(args, span));
+        }
         let (source, elem_ty) = self.check_iterable_source(&args[0], "map", true);
         let is_lazy = matches!(source.ty, Ty::RangeFrom(_) | Ty::FusedRecipe(_));
         let exp_out = self.expected_collect_elem_ty(expected);
@@ -8984,6 +9011,19 @@ impl<'a> TypeChecker<'a> {
                 span,
             ));
             return Some(self.err_expr(span));
+        }
+        let diag_snap = self.diagnostics.len();
+        let tv_snap = self.ty_vars.clone();
+        let recipe_snap = self.recipe_binding_scopes.clone();
+        let recipe_id_snap = self.next_recipe_id;
+        let probe = self.check_expr(&args[0], None);
+        let arg0_ty = self.resolve_ty(&probe.ty);
+        self.diagnostics.truncate(diag_snap);
+        self.ty_vars = tv_snap;
+        self.recipe_binding_scopes = recipe_snap;
+        self.next_recipe_id = recipe_id_snap;
+        if matches!(arg0_ty, Ty::SoaCol(_, _) | Ty::SoaStream(_)) {
+            return Some(self.check_soa_stream_filter(args, span));
         }
         let (source, elem_ty) = self.check_iterable_source(&args[0], "filter", true);
         let is_lazy = matches!(source.ty, Ty::RangeFrom(_) | Ty::FusedRecipe(_));
@@ -9393,6 +9433,19 @@ impl<'a> TypeChecker<'a> {
             ));
             return Some(self.err_expr(span));
         }
+        let diag_snap = self.diagnostics.len();
+        let tv_snap = self.ty_vars.clone();
+        let recipe_snap = self.recipe_binding_scopes.clone();
+        let recipe_id_snap = self.next_recipe_id;
+        let probe = self.check_expr(&args[0], None);
+        let arg0_ty = self.resolve_ty(&probe.ty);
+        self.diagnostics.truncate(diag_snap);
+        self.ty_vars = tv_snap;
+        self.recipe_binding_scopes = recipe_snap;
+        self.next_recipe_id = recipe_id_snap;
+        if matches!(arg0_ty, Ty::SoaCol(_, _) | Ty::SoaStream(_)) {
+            return Some(self.check_soa_stream_zip(args, span));
+        }
         let (first, elem_a) = self.check_iterable_source(&args[0], "zip", true);
         let (second, elem_b) = self.check_iterable_source(&args[1], "zip", true);
         let elem_a = self.resolve_ty(&elem_a);
@@ -9742,6 +9795,21 @@ impl<'a> TypeChecker<'a> {
             ));
             return Some(self.err_expr(span));
         }
+        if !is_product {
+            let diag_snap = self.diagnostics.len();
+            let tv_snap = self.ty_vars.clone();
+            let recipe_snap = self.recipe_binding_scopes.clone();
+            let recipe_id_snap = self.next_recipe_id;
+            let probe = self.check_expr(&args[0], None);
+            let arg0_ty = self.resolve_ty(&probe.ty);
+            self.diagnostics.truncate(diag_snap);
+            self.ty_vars = tv_snap;
+            self.recipe_binding_scopes = recipe_snap;
+            self.next_recipe_id = recipe_id_snap;
+            if matches!(arg0_ty, Ty::SoaCol(_, _) | Ty::SoaStream(_)) {
+                return Some(self.check_soa_stream_sum(args, span));
+            }
+        }
         let exp_src = expected
             .filter(|t| *t != &Ty::Unknown && *t != &Ty::Error)
             .map(|t| match &args[0].kind {
@@ -10064,6 +10132,19 @@ impl<'a> TypeChecker<'a> {
                 span,
             ));
             return Some(self.err_expr(span));
+        }
+        let diag_snap = self.diagnostics.len();
+        let tv_snap = self.ty_vars.clone();
+        let recipe_snap = self.recipe_binding_scopes.clone();
+        let recipe_id_snap = self.next_recipe_id;
+        let probe = self.check_expr(&args[0], None);
+        let arg0_ty = self.resolve_ty(&probe.ty);
+        self.diagnostics.truncate(diag_snap);
+        self.ty_vars = tv_snap;
+        self.recipe_binding_scopes = recipe_snap;
+        self.next_recipe_id = recipe_id_snap;
+        if matches!(arg0_ty, Ty::SoaCol(_, _) | Ty::SoaStream(_)) {
+            return Some(self.check_soa_stream_fold(args, expected, span));
         }
         let (source, elem_ty) = self.check_iterable_source(&args[0], "fold", false);
         let init = self.check_expr(&args[1], expected);
@@ -15487,7 +15568,597 @@ impl<'a> TypeChecker<'a> {
                     span,
                 })
             }
+            "write_col" | "soa::write_col" => {
+                if !self.check_arity(name, args, 3, span) {
+                    return Some(self.err_expr(span));
+                }
+                let stream = self.check_expr(&args[0], None);
+                let stream_ty = self.resolve_ty(&stream.ty);
+                let elems = match stream_ty {
+                    Ty::SoaStream(elems) => elems,
+                    Ty::SoaCol(_, _) => {
+                        return Some(err(
+                            self,
+                            "`write_col` expects a mapped `SoaVec` stream (add `.map(...)` before `.write_col(...)`)".to_string(),
+                        ));
+                    }
+                    _ => {
+                        return Some(err(
+                            self,
+                            format!(
+                                "`write_col` expects a `SoaVec` fused stream, found `{}`",
+                                self.ty_str(&stream.ty)
+                            ),
+                        ));
+                    }
+                };
+                if elems.len() != 1 {
+                    return Some(err(
+                        self,
+                        format!(
+                            "`write_col` expects a 1-column stream (add `.map(...)` before `.write_col(...)`), found {}-column stream",
+                            elems.len()
+                        ),
+                    ));
+                }
+                if Self::soa_stream_has_filter(&stream) {
+                    return Some(err(
+                        self,
+                        "`SoaVec` `.filter(...)` cannot be terminated with `.write_col(...)` in Step 2; use `.fold(...)` or `.sum()` instead".to_string(),
+                    ));
+                }
+                if !matches!(stream.kind, TypedExprKind::SoaMap { .. }) {
+                    return Some(err(
+                        self,
+                        "`write_col` expects a `.map(...)` stream chain".to_string(),
+                    ));
+                }
+                let dst_vec = self.check_expr(&args[1], None);
+                let Ty::SoaVec(dst_elem) = self.resolve_ty(&dst_vec.ty) else {
+                    return Some(err(
+                        self,
+                        format!(
+                            "`write_col` expects `SoaVec[T]` as its destination vector, found `{}`",
+                            self.ty_str(&dst_vec.ty)
+                        ),
+                    ));
+                };
+                let Ty::Struct(dst_sid) = self.resolve_ty(&dst_elem) else {
+                    return Some(err(
+                        self,
+                        "`SoaVec[T]` `write_col` requires a flat POD struct element".to_string(),
+                    ));
+                };
+                let dst_col_expr = self.check_expr(&args[2], None);
+                let (col_sid, dst_col_idx, col_vec) = match (&dst_col_expr.kind, self.resolve_ty(&dst_col_expr.ty)) {
+                    (
+                        TypedExprKind::SoaColAccess { vec, col },
+                        Ty::SoaCol(csid, _),
+                    ) => (csid, *col, vec.as_ref()),
+                    _ => {
+                        return Some(err(
+                            self,
+                            "`write_col` expects a `dst_vec.field` column handle as its destination column".to_string(),
+                        ));
+                    }
+                };
+                if col_sid != dst_sid {
+                    return Some(err(
+                        self,
+                        "`write_col` destination column must belong to `dst_vec`".to_string(),
+                    ));
+                }
+                let same_dst_var = match (&dst_vec.kind, &col_vec.kind) {
+                    (TypedExprKind::Var(a), TypedExprKind::Var(b)) => a == b,
+                    _ => false,
+                };
+                if !same_dst_var {
+                    return Some(err(
+                        self,
+                        "`write_col` destination column must reference the same `dst_vec` variable".to_string(),
+                    ));
+                }
+                let dst_fty = self.structs[dst_sid.0]
+                    .fields
+                    .get(dst_col_idx as usize)
+                    .map(|(_, t)| t.clone())
+                    .unwrap_or(Ty::Error);
+                if elems[0] != Ty::Error {
+                    self.expect_ty_match(
+                        &dst_fty,
+                        &elems[0],
+                        stream.span,
+                        "`SoaVec` write_col stream element",
+                    );
+                }
+                Some(TypedExpr {
+                    kind: TypedExprKind::SoaWriteCol {
+                        stream: Box::new(stream),
+                        dst_vec: Box::new(dst_vec),
+                        dst_col: dst_col_idx,
+                    },
+                    ty: Ty::SoaVec(dst_elem),
+                    span,
+                })
+            }
             _ => None,
+        }
+    }
+
+    fn soa_col_elem_ty(&self, sid: TypeId, col: u32) -> Ty {
+        self.structs[sid.0]
+            .fields
+            .get(col as usize)
+            .map(|(_, t)| t.clone())
+            .unwrap_or(Ty::Error)
+    }
+
+    fn check_soa_stream_zip(&mut self, args: &[Expr], span: Span) -> TypedExpr {
+        let left = self.check_expr(&args[0], None);
+        let right = self.check_expr(&args[1], None);
+        let left_cols = match self.resolve_ty(&left.ty) {
+            Ty::SoaCol(sid, col) => vec![self.soa_col_elem_ty(sid, col)],
+            Ty::SoaStream(cols) => {
+                if !matches!(left.kind, TypedExprKind::SoaZip { .. }) {
+                    self.diagnostics.push(self.diag(
+                        E0208_INVALID_OPERATION,
+                        "cannot call `.zip(...)` after `.map(...)` or `.filter(...)` on a `SoaVec` stream; chain `.zip(...)` first".to_string(),
+                        span,
+                    ));
+                    return self.err_expr(span);
+                }
+                cols
+            }
+            other => {
+                self.diagnostics.push(self.diag(
+                    E0202_TYPE_MISMATCH,
+                    format!(
+                        "`zip` on `SoaVec` expects a column handle or stream, found `{}`",
+                        self.ty_str(&other)
+                    ),
+                    args[0].span,
+                ));
+                return self.err_expr(span);
+            }
+        };
+        let right_col_ty = match self.resolve_ty(&right.ty) {
+            Ty::SoaCol(sid, col) => self.soa_col_elem_ty(sid, col),
+            other => {
+                self.diagnostics.push(self.diag(
+                    E0202_TYPE_MISMATCH,
+                    format!(
+                        "`zip` on `SoaVec` columns expects another `SoaVec` column handle `s.field`, found `{}`",
+                        self.ty_str(&other)
+                    ),
+                    args[1].span,
+                ));
+                return self.err_expr(span);
+            }
+        };
+        if !matches!(left.kind, TypedExprKind::SoaColAccess { .. } | TypedExprKind::SoaZip { .. })
+            || !matches!(right.kind, TypedExprKind::SoaColAccess { .. })
+        {
+            self.diagnostics.push(self.diag(
+                E0208_INVALID_OPERATION,
+                "`SoaVec` column handles are transient and cannot be aliased before `.zip(...)`".to_string(),
+                span,
+            ));
+            return self.err_expr(span);
+        }
+        if left_cols.len() + 1 > 4 {
+            self.diagnostics.push(self.diag(
+                E0208_INVALID_OPERATION,
+                format!(
+                    "`SoaVec` fused `.zip(...)` supports at most 4 columns in Step 1, found {}",
+                    left_cols.len() + 1
+                ),
+                span,
+            ));
+            return self.err_expr(span);
+        }
+        let mut cols = left_cols;
+        cols.push(right_col_ty);
+        TypedExpr {
+            kind: TypedExprKind::SoaZip {
+                left: Box::new(left),
+                right: Box::new(right),
+            },
+            ty: Ty::SoaStream(cols),
+            span,
+        }
+    }
+
+    fn check_soa_stream_map(&mut self, args: &[Expr], span: Span) -> TypedExpr {
+        let input = self.check_expr(&args[0], None);
+        let param_tys = match self.resolve_ty(&input.ty) {
+            Ty::SoaCol(sid, col) => {
+                if !matches!(input.kind, TypedExprKind::SoaColAccess { .. }) {
+                    self.diagnostics.push(self.diag(
+                        E0208_INVALID_OPERATION,
+                        "`SoaVec` column handle is transient and cannot be aliased before `.map(...)`".to_string(),
+                        span,
+                    ));
+                    return self.err_expr(span);
+                }
+                vec![self.soa_col_elem_ty(sid, col)]
+            }
+            Ty::SoaStream(cols) => cols,
+            other => {
+                self.diagnostics.push(self.diag(
+                    E0202_TYPE_MISMATCH,
+                    format!(
+                        "`.map(...)` on `SoaVec` expects a column handle or stream, found `{}`",
+                        self.ty_str(&other)
+                    ),
+                    args[0].span,
+                ));
+                return self.err_expr(span);
+            }
+        };
+        let ExprKind::Lambda(lam) = &args[1].kind else {
+            self.diagnostics.push(self.diag(
+                E0202_TYPE_MISMATCH,
+                format!(
+                    "`SoaVec` stream `.map(...)` expects a {}-parameter lambda `|...| ...`",
+                    param_tys.len()
+                ),
+                args[1].span,
+            ));
+            return self.err_expr(span);
+        };
+        if lam.params.len() != param_tys.len() {
+            self.diagnostics.push(self.diag(
+                E0206_ARITY_MISMATCH,
+                format!(
+                    "`SoaVec` stream `.map(...)` lambda expects {} parameter(s), found {}",
+                    param_tys.len(),
+                    lam.params.len()
+                ),
+                args[1].span,
+            ));
+            return self.err_expr(span);
+        }
+        let captures = crate::closure::collect_lambda_free_vars(self, lam);
+        self.used_effects_stack.push(HashSet::new());
+        let typed_lam = self.check_lambda(lam, param_tys, None, false);
+        let used_effs = self.used_effects_stack.pop().unwrap_or_default();
+        if !used_effs.is_empty() {
+            let mut eff_names: Vec<String> = used_effs.into_iter().collect();
+            eff_names.sort();
+            self.diagnostics.push(self.diag(
+                E0208_INVALID_OPERATION,
+                format!(
+                    "`SoaVec` stream `.map(...)` closure must be pure (effects not allowed: {})",
+                    eff_names.join(", ")
+                ),
+                args[1].span,
+            ));
+            return self.err_expr(span);
+        }
+        let out_ty = self.resolve_ty(&typed_lam.body.ty);
+        TypedExpr {
+            kind: TypedExprKind::SoaMap {
+                input: Box::new(input),
+                body: Box::new(typed_lam),
+                captures,
+            },
+            ty: Ty::SoaStream(vec![out_ty]),
+            span,
+        }
+    }
+
+    fn soa_stream_has_filter(expr: &TypedExpr) -> bool {
+        match &expr.kind {
+            TypedExprKind::SoaFilter { .. } => true,
+            TypedExprKind::SoaMap { input, .. } => Self::soa_stream_has_filter(input),
+            TypedExprKind::SoaZip { left, right } => {
+                Self::soa_stream_has_filter(left) || Self::soa_stream_has_filter(right)
+            }
+            _ => false,
+        }
+    }
+
+    fn check_soa_stream_filter(&mut self, args: &[Expr], span: Span) -> TypedExpr {
+        let input = self.check_expr(&args[0], None);
+        let param_tys = match self.resolve_ty(&input.ty) {
+            Ty::SoaCol(sid, col) => {
+                if !matches!(input.kind, TypedExprKind::SoaColAccess { .. }) {
+                    self.diagnostics.push(self.diag(
+                        E0208_INVALID_OPERATION,
+                        "`SoaVec` column handle is transient and cannot be aliased before `.filter(...)`".to_string(),
+                        span,
+                    ));
+                    return self.err_expr(span);
+                }
+                vec![self.soa_col_elem_ty(sid, col)]
+            }
+            Ty::SoaStream(cols) => cols,
+            other => {
+                self.diagnostics.push(self.diag(
+                    E0202_TYPE_MISMATCH,
+                    format!(
+                        "`.filter(...)` on `SoaVec` expects a column handle or stream, found `{}`",
+                        self.ty_str(&other)
+                    ),
+                    args[0].span,
+                ));
+                return self.err_expr(span);
+            }
+        };
+        let ExprKind::Lambda(lam) = &args[1].kind else {
+            self.diagnostics.push(self.diag(
+                E0202_TYPE_MISMATCH,
+                format!(
+                    "`SoaVec` stream `.filter(...)` expects a {}-parameter lambda `|...| ...`",
+                    param_tys.len()
+                ),
+                args[1].span,
+            ));
+            return self.err_expr(span);
+        };
+        if lam.params.len() != param_tys.len() {
+            self.diagnostics.push(self.diag(
+                E0206_ARITY_MISMATCH,
+                format!(
+                    "`SoaVec` stream `.filter(...)` lambda expects {} parameter(s), found {}",
+                    param_tys.len(),
+                    lam.params.len()
+                ),
+                args[1].span,
+            ));
+            return self.err_expr(span);
+        }
+        let captures = crate::closure::collect_lambda_free_vars(self, lam);
+        self.used_effects_stack.push(HashSet::new());
+        let typed_lam = self.check_lambda(lam, param_tys.clone(), Some(&Ty::Bool), false);
+        let used_effs = self.used_effects_stack.pop().unwrap_or_default();
+        if !used_effs.is_empty() {
+            let mut eff_names: Vec<String> = used_effs.into_iter().collect();
+            eff_names.sort();
+            self.diagnostics.push(self.diag(
+                E0208_INVALID_OPERATION,
+                format!(
+                    "`SoaVec` stream `.filter(...)` closure must be pure (effects not allowed: {})",
+                    eff_names.join(", ")
+                ),
+                args[1].span,
+            ));
+            return self.err_expr(span);
+        }
+        if typed_lam.body.ty != Ty::Error {
+            self.expect_ty_match(
+                &Ty::Bool,
+                &typed_lam.body.ty,
+                typed_lam.body.span,
+                "`SoaVec` stream `.filter(...)` predicate",
+            );
+        }
+        TypedExpr {
+            kind: TypedExprKind::SoaFilter {
+                input: Box::new(input),
+                pred: Box::new(typed_lam),
+                captures,
+            },
+            ty: Ty::SoaStream(param_tys),
+            span,
+        }
+    }
+
+    fn check_soa_stream_fold(
+        &mut self,
+        args: &[Expr],
+        expected: Option<&Ty>,
+        span: Span,
+    ) -> TypedExpr {
+        let stream = self.check_expr(&args[0], None);
+        let elem_ty = match self.resolve_ty(&stream.ty) {
+            Ty::SoaCol(sid, col) => {
+                if !matches!(stream.kind, TypedExprKind::SoaColAccess { .. }) {
+                    self.diagnostics.push(self.diag(
+                        E0208_INVALID_OPERATION,
+                        "`SoaVec` column handle is transient and cannot be aliased before `.fold(...)`".to_string(),
+                        span,
+                    ));
+                    return self.err_expr(span);
+                }
+                self.soa_col_elem_ty(sid, col)
+            }
+            Ty::SoaStream(cols) => {
+                if cols.len() != 1 {
+                    self.diagnostics.push(self.diag(
+                        E0208_INVALID_OPERATION,
+                        format!(
+                            "`SoaVec` stream `.fold(...)` expects a 1-column stream (add `.map(...)` before `.fold(...)`), found {}-column stream",
+                            cols.len()
+                        ),
+                        span,
+                    ));
+                    return self.err_expr(span);
+                }
+                cols.into_iter().next().unwrap()
+            }
+            other => {
+                self.diagnostics.push(self.diag(
+                    E0202_TYPE_MISMATCH,
+                    format!(
+                        "`.fold(...)` on `SoaVec` expects a column handle or stream, found `{}`",
+                        self.ty_str(&other)
+                    ),
+                    args[0].span,
+                ));
+                return self.err_expr(span);
+            }
+        };
+        let init = self.check_expr(&args[1], expected);
+        let acc_ty = self.resolve_ty(&init.ty);
+        if !matches!(
+            acc_ty,
+            Ty::I32 | Ty::I64 | Ty::F32 | Ty::F64 | Ty::Bool | Ty::Error
+        ) {
+            self.diagnostics.push(self.diag(
+                E0208_INVALID_OPERATION,
+                format!(
+                    "`SoaVec` stream `.fold(...)` supports scalar POD accumulators (`i32`, `i64`, `f32`, `f64`, `bool`), found `{}`",
+                    self.ty_str(&acc_ty)
+                ),
+                init.span,
+            ));
+            return self.err_expr(span);
+        }
+        let ExprKind::Lambda(lam) = &args[2].kind else {
+            self.diagnostics.push(self.diag(
+                E0202_TYPE_MISMATCH,
+                "`SoaVec` stream `.fold(...)` expects a 2-parameter lambda `|acc, v| ...`".to_string(),
+                args[2].span,
+            ));
+            return self.err_expr(span);
+        };
+        if lam.params.len() != 2 {
+            self.diagnostics.push(self.diag(
+                E0206_ARITY_MISMATCH,
+                format!(
+                    "`SoaVec` stream `.fold(...)` lambda expects 2 parameters (acc, v), found {}",
+                    lam.params.len()
+                ),
+                args[2].span,
+            ));
+            return self.err_expr(span);
+        }
+        let captures = crate::closure::collect_lambda_free_vars(self, lam);
+        self.used_effects_stack.push(HashSet::new());
+        let typed_lam = self.check_lambda(lam, vec![acc_ty.clone(), elem_ty], Some(&acc_ty), false);
+        let used_effs = self.used_effects_stack.pop().unwrap_or_default();
+        if !used_effs.is_empty() {
+            let mut eff_names: Vec<String> = used_effs.into_iter().collect();
+            eff_names.sort();
+            self.diagnostics.push(self.diag(
+                E0208_INVALID_OPERATION,
+                format!(
+                    "`SoaVec` stream `.fold(...)` closure must be pure (effects not allowed: {})",
+                    eff_names.join(", ")
+                ),
+                args[2].span,
+            ));
+            return self.err_expr(span);
+        }
+        if typed_lam.body.ty != Ty::Error {
+            self.expect_ty_match(
+                &acc_ty,
+                &typed_lam.body.ty,
+                typed_lam.body.span,
+                "`SoaVec` stream `.fold(...)` accumulator result",
+            );
+        }
+        TypedExpr {
+            kind: TypedExprKind::SoaFold {
+                stream: Box::new(stream),
+                init: Box::new(init),
+                step: Box::new(typed_lam),
+                captures,
+            },
+            ty: acc_ty,
+            span,
+        }
+    }
+
+    fn check_soa_stream_sum(&mut self, args: &[Expr], span: Span) -> TypedExpr {
+        let stream = self.check_expr(&args[0], None);
+        let elem_ty = match self.resolve_ty(&stream.ty) {
+            Ty::SoaCol(sid, col) => {
+                if !matches!(stream.kind, TypedExprKind::SoaColAccess { .. }) {
+                    self.diagnostics.push(self.diag(
+                        E0208_INVALID_OPERATION,
+                        "`SoaVec` column handle is transient and cannot be aliased before `.sum()`".to_string(),
+                        span,
+                    ));
+                    return self.err_expr(span);
+                }
+                self.soa_col_elem_ty(sid, col)
+            }
+            Ty::SoaStream(cols) => {
+                if cols.len() != 1 {
+                    self.diagnostics.push(self.diag(
+                        E0208_INVALID_OPERATION,
+                        format!(
+                            "`SoaVec` stream `.sum()` expects a 1-column stream (add `.map(...)` before `.sum()`), found {}-column stream",
+                            cols.len()
+                        ),
+                        span,
+                    ));
+                    return self.err_expr(span);
+                }
+                cols.into_iter().next().unwrap()
+            }
+            other => {
+                self.diagnostics.push(self.diag(
+                    E0202_TYPE_MISMATCH,
+                    format!(
+                        "`.sum()` on `SoaVec` expects a column handle or stream, found `{}`",
+                        self.ty_str(&other)
+                    ),
+                    args[0].span,
+                ));
+                return self.err_expr(span);
+            }
+        };
+        let init_kind = match elem_ty {
+            Ty::I32 | Ty::I64 => TypedExprKind::IntLit(0),
+            Ty::F32 | Ty::F64 => TypedExprKind::FloatLit(0.0),
+            other => {
+                self.diagnostics.push(self.diag(
+                    E0208_INVALID_OPERATION,
+                    format!(
+                        "`SoaVec` stream `.sum()` supports numeric scalar columns (`i32`, `i64`, `f32`, `f64`), found `{}`",
+                        self.ty_str(&other)
+                    ),
+                    span,
+                ));
+                return self.err_expr(span);
+            }
+        };
+        let init = TypedExpr {
+            kind: init_kind,
+            ty: elem_ty.clone(),
+            span,
+        };
+        let acc_name = "__soa_sum_acc".to_string();
+        let elem_name = "__soa_sum_elem".to_string();
+        let add_expr = TypedExpr {
+            kind: TypedExprKind::Binary {
+                op: BinaryOp::Add,
+                lhs: Box::new(TypedExpr {
+                    kind: TypedExprKind::Var(acc_name.clone()),
+                    ty: elem_ty.clone(),
+                    span,
+                }),
+                rhs: Box::new(TypedExpr {
+                    kind: TypedExprKind::Var(elem_name.clone()),
+                    ty: elem_ty.clone(),
+                    span,
+                }),
+            },
+            ty: elem_ty.clone(),
+            span,
+        };
+        let step = TypedLambda {
+            params: vec![(acc_name, elem_ty.clone()), (elem_name, elem_ty.clone())],
+            body: TypedBlock {
+                stmts: Vec::new(),
+                tail: Some(Box::new(add_expr)),
+                ty: elem_ty.clone(),
+                span,
+            },
+            span,
+        };
+        TypedExpr {
+            kind: TypedExprKind::SoaFold {
+                stream: Box::new(stream),
+                init: Box::new(init),
+                step: Box::new(step),
+                captures: Vec::new(),
+            },
+            ty: elem_ty,
+            span,
         }
     }
 

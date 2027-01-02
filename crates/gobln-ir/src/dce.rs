@@ -236,7 +236,9 @@ pub fn eliminate_dead_code(module: &mut IrModule, keep_tests: bool) {
                             queue.push_back(*body_fn);
                         }
                     }
-                    IrInst::SoaMapCol { func, .. } => {
+                    IrInst::SoaMapCol { func, .. }
+                    | IrInst::SoaFusedMapCol { func, .. }
+                    | IrInst::SoaFusedFold { func, .. } => {
                         if reachable.insert(*func) {
                             queue.push_back(*func);
                         }
@@ -353,7 +355,9 @@ pub fn eliminate_dead_code(module: &mut IrModule, keep_tests: bool) {
                             *func = mapped;
                         }
                     }
-                    IrInst::SoaMapCol { func, .. } => {
+                    IrInst::SoaMapCol { func, .. }
+                    | IrInst::SoaFusedMapCol { func, .. }
+                    | IrInst::SoaFusedFold { func, .. } => {
                         if let Some(&mapped) = id_remap.get(func) {
                             *func = mapped;
                         }

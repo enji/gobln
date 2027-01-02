@@ -78,6 +78,9 @@ struct LlvmEmitter<'a> {
     /// keyed by the instruction's address. Hoisting keeps the stack frame O(1) when the
     /// instruction sits inside a loop (a per-iteration dynamic alloca grows `%rsp`).
     soa_entry_slots: HashMap<usize, String>,
+    /// Per-column `SoaColArg` metadata for outlined `__gob_soa_fused_*` functions so
+    /// `try_emit_soa_ssa` attaches `noalias` only where guaranteed sound.
+    soa_col_attrs: HashMap<FuncId, Vec<gobln_ir::SoaColArg>>,
 }
 
 impl<'a> LlvmEmitter<'a> {
@@ -93,6 +96,7 @@ impl<'a> LlvmEmitter<'a> {
         let mut closure_thunk_names = HashMap::new();
         let mut env_drop_structs = Vec::new();
         let mut env_drop_names = HashMap::new();
+        let mut soa_col_attrs = HashMap::new();
         let mut reg_cthunk = |fid: FuncId| {
             closure_thunk_names.entry(fid).or_insert_with(|| {
                 let name = format!("@__gob_cthunk_{}", fid.0);
@@ -186,6 +190,10 @@ impl<'a> LlvmEmitter<'a> {
                             // which `CallIndirect` invokes with the default C calling convention.
                             fastcc_excluded.insert(*func);
                         }
+                        IrInst::SoaFusedMapCol { func, cols, .. }
+                        | IrInst::SoaFusedFold { func, cols, .. } => {
+                            soa_col_attrs.insert(*func, cols.clone());
+                        }
                         _ => {}
                     }
                 }
@@ -211,6 +219,7 @@ impl<'a> LlvmEmitter<'a> {
             fastcc_excluded,
             ssa_locals: None,
             soa_entry_slots: HashMap::new(),
+            soa_col_attrs,
         }
     }
 
@@ -734,8 +743,236 @@ declare i64 @gob_hob_wake(ptr, ptr)
     /// normal param-attribute path in `emit_function`), unchecked scalar loads/stores in the
     /// body, and `add nuw` increment. Returns `false` without emitting anything when `ir_fn`
     /// is not the canonical 4-block loop, so the caller falls back to the alloca emitter.
+    fn soa_col_param_attr(&self, fid: FuncId, soa_col_pos: usize, own: Ownership) -> &'static str {
+        if let Some(meta) = self.soa_col_attrs.get(&fid).and_then(|cs| cs.get(soa_col_pos)) {
+            if meta.is_writable {
+                " noalias align 32"
+            } else if meta.noalias {
+                " noalias readonly align 32"
+            } else {
+                " readonly align 32"
+            }
+        } else if own == Ownership::Borrowed {
+            " noalias readonly align 32"
+        } else {
+            " noalias align 32"
+        }
+    }
+
+    /// Emits an outlined `__gob_soa_fused_fold_*` loop directly in SSA form (with `%phi_idx`
+    /// and `%phi_acc` in the header) for the canonical unfiltered 4-block case; falls back to
+    /// `emit_function` (which still attaches exact `readonly align 32` / `noalias` attrs) for
+    /// filtered or branching loops so LLVM `mem2reg` lifts all phis cleanly.
+    fn try_emit_soa_fold_ssa(&mut self, ir_fn: &IrFunction) -> bool {
+        if !ir_fn.name.starts_with("__gob_soa_fused_fold_") || ir_fn.blocks.len() != 4 {
+            return false;
+        }
+        let entry = &ir_fn.blocks[0];
+        let Terminator::Jump { target: header_id } = &entry.term else {
+            return false;
+        };
+        let Some(header) = ir_fn.blocks.get(header_id.0 as usize) else {
+            return false;
+        };
+        let Terminator::Branch {
+            then_bb, else_bb, ..
+        } = &header.term
+        else {
+            return false;
+        };
+        let Some(body) = ir_fn.blocks.get(then_bb.0 as usize) else {
+            return false;
+        };
+        let Some(exit) = ir_fn.blocks.get(else_bb.0 as usize) else {
+            return false;
+        };
+        match &body.term {
+            Terminator::Jump { target } if target == header_id => {}
+            _ => return false,
+        }
+        if !matches!(exit.term, Terminator::Return { value: Some(_) }) {
+            return false;
+        }
+        // Find `idx` (zero-init in entry) and `acc` (copied from `init_param` in entry).
+        let mut idx = None;
+        let mut acc_init = None;
+        for inst in &entry.insts {
+            match inst {
+                IrInst::ConstI64 { dst, val: 0 } => {
+                    idx = Some(*dst);
+                }
+                IrInst::Copy { dst, src }
+                    if entry
+                        .insts
+                        .iter()
+                        .any(|i| matches!(i, IrInst::ConstI64 { dst: d, val: 0 } if d == src)) =>
+                {
+                    idx = Some(*dst);
+                }
+                IrInst::Copy { dst, src }
+                    if ir_fn.params.iter().any(|(pid, _, _)| pid == src) =>
+                {
+                    acc_init = Some((*dst, *src));
+                }
+                _ => {}
+            }
+        }
+        let (Some(idx), Some((acc, init_param))) = (idx, acc_init) else {
+            return false;
+        };
+        let next_idx = body.insts.iter().find_map(|i| match i {
+            IrInst::IndexAddNuw { dst, lhs, .. } if *lhs == idx => Some(*dst),
+            _ => None,
+        });
+        let Some(next_idx) = next_idx else {
+            return false;
+        };
+        let next_acc = body.insts.iter().find_map(|i| match i {
+            IrInst::Copy { dst, src } if *dst == acc => Some(*src),
+            _ => None,
+        });
+        let Some(next_acc) = next_acc else {
+            return false;
+        };
+        if !body
+            .insts
+            .iter()
+            .any(|i| matches!(i, IrInst::Copy { dst, src } if *dst == idx && *src == next_idx))
+        {
+            return false;
+        }
+        // Ensure `acc` is not overwritten anywhere else in the body.
+        let acc_writes = body
+            .insts
+            .iter()
+            .filter(|i| matches!(i, IrInst::Copy { dst, .. } if *dst == acc))
+            .count();
+        if acc_writes != 1 {
+            return false;
+        }
+        // Ensure `next_acc` is defined in body before the copy.
+        let mut sym_decls = Vec::new();
+        let mut soa_col_pos = 0usize;
+        for &(lid, ty, own) in &ir_fn.params {
+            if ty == IrType::Unit {
+                continue;
+            }
+            let lt = llvm_ty(ty);
+            let attr = if matches!(ty, IrType::InlineArray(_)) {
+                " noalias"
+            } else if ty == IrType::SoaColPtr {
+                let a = self.soa_col_param_attr(ir_fn.id, soa_col_pos, own);
+                soa_col_pos += 1;
+                a
+            } else if is_ptr_ty(ty) && own == Ownership::Borrowed {
+                " readonly"
+            } else {
+                ""
+            };
+            sym_decls.push(format!("{lt}{attr} %p{}", lid.0));
+        }
+        let sym = self.fn_sym(ir_fn.id);
+        let ret_ty = llvm_ty(ir_fn.ret_type).to_string();
+        let linkage_cc = self.fn_def_linkage_cc(ir_fn.id);
+        let _ = writeln!(
+            self.out,
+            "define {linkage_cc}{ret_ty} {sym}({}) {{",
+            sym_decls.join(", ")
+        );
+
+        let mut map: HashMap<u32, String> = HashMap::new();
+        for &(lid, ty, _) in &ir_fn.params {
+            if ty != IrType::Unit {
+                map.insert(lid.0, format!("%p{}", lid.0));
+            }
+        }
+        let phi_idx = format!("%phi{}", idx.0);
+        let phi_acc = format!("%phi_acc{}", acc.0);
+        let acc_lt = llvm_ty(ir_fn.locals[acc.0 as usize]);
+        let next_idx_name = format!("%next{}", next_idx.0);
+        let next_acc_name = format!("%next_acc{}", next_acc.0);
+        map.insert(idx.0, phi_idx.clone());
+        map.insert(acc.0, phi_acc.clone());
+        map.insert(next_idx.0, next_idx_name.clone());
+        map.insert(next_acc.0, next_acc_name.clone());
+        self.ssa_locals = Some(map);
+
+        let empty_promotable: HashMap<LocalId, u64> = HashMap::new();
+        let _ = writeln!(self.out, "bb{}:", entry.id.0);
+        for (i, inst) in entry.insts.iter().enumerate() {
+            if matches!(inst, IrInst::ConstI64 { dst, val: 0 } if *dst == idx)
+                || matches!(inst, IrInst::Copy { dst, .. } if *dst == idx || *dst == acc)
+            {
+                continue;
+            }
+            if let IrInst::ConstI64 { dst, val: 0 } = inst
+                && entry
+                    .insts
+                    .iter()
+                    .any(|c| matches!(c, IrInst::Copy { dst: cd, src } if *cd == idx && src == dst))
+            {
+                continue;
+            }
+            self.emit_inst(ir_fn, &entry.insts, i, inst, &empty_promotable);
+        }
+        self.emit_term(ir_fn, &entry.term);
+
+        let mut body_buf = String::new();
+        std::mem::swap(&mut self.out, &mut body_buf);
+        let _ = writeln!(self.out, "bb{}:", body.id.0);
+        for (i, inst) in body.insts.iter().enumerate() {
+            if matches!(inst, IrInst::Copy { dst, .. } if *dst == idx || *dst == acc) {
+                continue;
+            }
+            self.emit_inst(ir_fn, &body.insts, i, inst, &empty_promotable);
+        }
+        self.emit_term(ir_fn, &body.term);
+        std::mem::swap(&mut self.out, &mut body_buf);
+
+        let actual_next_idx = self.ssa_locals.as_ref().unwrap()[&next_idx.0].clone();
+        let actual_next_acc = self.ssa_locals.as_ref().unwrap()[&next_acc.0].clone();
+
+        let _ = writeln!(self.out, "bb{}:", header.id.0);
+        let _ = writeln!(
+            self.out,
+            "  {phi_idx} = phi i64 [ 0, %bb{} ], [ {actual_next_idx}, %bb{} ]",
+            entry.id.0, body.id.0
+        );
+        let _ = writeln!(
+            self.out,
+            "  {phi_acc} = phi {acc_lt} [ %p{}, %bb{} ], [ {actual_next_acc}, %bb{} ]",
+            init_param.0, entry.id.0, body.id.0
+        );
+        for (i, inst) in header.insts.iter().enumerate() {
+            self.emit_inst(ir_fn, &header.insts, i, inst, &empty_promotable);
+        }
+        self.emit_term(ir_fn, &header.term);
+
+        self.out.push_str(&body_buf);
+
+        // Restore loop-header phi bindings for the exit block.
+        if let Some(m) = &mut self.ssa_locals {
+            m.insert(idx.0, phi_idx);
+            m.insert(acc.0, phi_acc);
+        }
+
+        let _ = writeln!(self.out, "bb{}:", exit.id.0);
+        for (i, inst) in exit.insts.iter().enumerate() {
+            self.emit_inst(ir_fn, &exit.insts, i, inst, &empty_promotable);
+        }
+        self.emit_term(ir_fn, &exit.term);
+        self.out.push_str("}\n\n");
+
+        self.ssa_locals = None;
+        true
+    }
+
     fn try_emit_soa_ssa(&mut self, ir_fn: &IrFunction) -> bool {
-        if !ir_fn.name.starts_with("__gob_soa_mapcol_") || ir_fn.blocks.len() != 4 {
+        if !(ir_fn.name.starts_with("__gob_soa_mapcol_")
+            || (ir_fn.name.starts_with("__gob_soa_fused_")
+                && !ir_fn.name.starts_with("__gob_soa_fused_fold_")))
+            || ir_fn.blocks.len() != 4
+        {
             return false;
         }
         let entry = &ir_fn.blocks[0];
@@ -811,6 +1048,7 @@ declare i64 @gob_hob_wake(ptr, ptr)
         let sym = self.fn_sym(ir_fn.id);
         let ret_ty = llvm_ty(ir_fn.ret_type).to_string();
         let mut param_decls = Vec::new();
+        let mut soa_col_pos = 0usize;
         for &(lid, ty, own) in &ir_fn.params {
             if ty == IrType::Unit {
                 continue;
@@ -819,11 +1057,9 @@ declare i64 @gob_hob_wake(ptr, ptr)
             let attr = if matches!(ty, IrType::InlineArray(_)) {
                 " noalias"
             } else if ty == IrType::SoaColPtr {
-                if own == Ownership::Borrowed {
-                    " noalias readonly align 32"
-                } else {
-                    " noalias align 32"
-                }
+                let a = self.soa_col_param_attr(ir_fn.id, soa_col_pos, own);
+                soa_col_pos += 1;
+                a
             } else if is_ptr_ty(ty) && own == Ownership::Borrowed {
                 " readonly"
             } else {
@@ -901,7 +1137,7 @@ declare i64 @gob_hob_wake(ptr, ptr)
     }
 
     fn emit_function(&mut self, ir_fn: &IrFunction) {
-        if self.try_emit_soa_ssa(ir_fn) {
+        if self.try_emit_soa_ssa(ir_fn) || self.try_emit_soa_fold_ssa(ir_fn) {
             return;
         }
         let sym = self.fn_sym(ir_fn.id);
@@ -912,6 +1148,7 @@ declare i64 @gob_hob_wake(ptr, ptr)
             llvm_ty(ir_fn.ret_type).to_string()
         };
         let mut param_decls = Vec::new();
+        let mut soa_col_pos = 0usize;
         for &(lid, ty, own) in &ir_fn.params {
             if ty == IrType::Unit {
                 continue;
@@ -922,11 +1159,9 @@ declare i64 @gob_hob_wake(ptr, ptr)
             let attr = if matches!(ty, IrType::InlineArray(_)) {
                 " noalias"
             } else if ty == IrType::SoaColPtr {
-                if own == Ownership::Borrowed {
-                    " noalias readonly align 32"
-                } else {
-                    " noalias align 32"
-                }
+                let a = self.soa_col_param_attr(ir_fn.id, soa_col_pos, own);
+                soa_col_pos += 1;
+                a
             } else if is_ptr_ty(ty) && own == Ownership::Borrowed {
                 " readonly"
             } else {
@@ -6782,6 +7017,128 @@ declare i64 @gob_hob_wake(ptr, ptr)
                     arg_strs.join(", ")
                 );
                 self.store_local(ir_fn, *dst, &v);
+            }
+            IrInst::SoaFusedMapCol {
+                dst,
+                dst_vec,
+                dst_col: _,
+                src_vecs,
+                cols,
+                func,
+                capture_args,
+            } => {
+                // Ensure `dst_vec` is uniquely owned before writing; all columns in `src_vecs`
+                // belong to other live `SoaVec`s (kept alive across this call by RC), so the
+                // uniqued `dst_vec` is guaranteed disjoint from every source vector.
+                let v0 = self.load_local(ir_fn, *dst_vec);
+                let v_dst = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {v_dst} = call ptr @gob_soa_ensure_unique(ptr {v0})"
+                );
+                let mut trip = self.tmp();
+                let _ = writeln!(self.out, "  {trip} = call i64 @gob_soa_len(ptr {v_dst})");
+                let mut vec_ptrs = Vec::with_capacity(1 + src_vecs.len());
+                vec_ptrs.push(v_dst.clone());
+                for &sv in src_vecs {
+                    let svp = self.load_local(ir_fn, sv);
+                    let slen = self.tmp();
+                    let _ = writeln!(self.out, "  {slen} = call i64 @gob_soa_len(ptr {svp})");
+                    let is_lt = self.tmp();
+                    let next_trip = self.tmp();
+                    let _ = writeln!(self.out, "  {is_lt} = icmp slt i64 {slen}, {trip}");
+                    let _ = writeln!(
+                        self.out,
+                        "  {next_trip} = select i1 {is_lt}, i64 {slen}, i64 {trip}"
+                    );
+                    trip = next_trip;
+                    vec_ptrs.push(svp);
+                }
+                let mut arg_strs = Vec::with_capacity(1 + cols.len() + capture_args.len());
+                arg_strs.push(format!("i64 {trip}"));
+                for col in cols {
+                    let base = &vec_ptrs[col.vec_slot as usize];
+                    let cp = self.tmp();
+                    let _ = writeln!(
+                        self.out,
+                        "  {cp} = call ptr @gob_soa_col_ptr(ptr {base}, i64 {})",
+                        col.col_idx
+                    );
+                    arg_strs.push(format!("ptr {cp}"));
+                }
+                for lid in capture_args.iter() {
+                    let ty = ir_fn.locals[lid.0 as usize];
+                    let lt = llvm_ty(ty);
+                    let cv = self.load_local(ir_fn, *lid);
+                    arg_strs.push(format!("{lt} {cv}"));
+                }
+                let fname = self.fn_sym(*func);
+                let _ = writeln!(
+                    self.out,
+                    "  call fastcc void {fname}({})",
+                    arg_strs.join(", ")
+                );
+                self.store_local(ir_fn, *dst, &v_dst);
+            }
+            IrInst::SoaFusedFold {
+                dst,
+                src_vecs,
+                cols,
+                init,
+                func,
+                capture_args,
+            } => {
+                // Read-only reduction: no `gob_soa_ensure_unique` call is emitted.
+                let mut vec_ptrs = Vec::with_capacity(src_vecs.len());
+                let mut trip = String::new();
+                for (i, &sv) in src_vecs.iter().enumerate() {
+                    let svp = self.load_local(ir_fn, sv);
+                    let slen = self.tmp();
+                    let _ = writeln!(self.out, "  {slen} = call i64 @gob_soa_len(ptr {svp})");
+                    if i == 0 {
+                        trip = slen;
+                    } else {
+                        let is_lt = self.tmp();
+                        let next_trip = self.tmp();
+                        let _ = writeln!(self.out, "  {is_lt} = icmp slt i64 {slen}, {trip}");
+                        let _ = writeln!(
+                            self.out,
+                            "  {next_trip} = select i1 {is_lt}, i64 {slen}, i64 {trip}"
+                        );
+                        trip = next_trip;
+                    }
+                    vec_ptrs.push(svp);
+                }
+                let mut arg_strs = Vec::with_capacity(2 + cols.len() + capture_args.len());
+                arg_strs.push(format!("i64 {trip}"));
+                for col in cols {
+                    let base = &vec_ptrs[col.vec_slot as usize];
+                    let cp = self.tmp();
+                    let _ = writeln!(
+                        self.out,
+                        "  {cp} = call ptr @gob_soa_col_ptr(ptr {base}, i64 {})",
+                        col.col_idx
+                    );
+                    arg_strs.push(format!("ptr {cp}"));
+                }
+                let init_ty = llvm_ty(ir_fn.locals[init.0 as usize]);
+                let init_v = self.load_local(ir_fn, *init);
+                arg_strs.push(format!("{init_ty} {init_v}"));
+                for lid in capture_args.iter() {
+                    let ty = ir_fn.locals[lid.0 as usize];
+                    let lt = llvm_ty(ty);
+                    let cv = self.load_local(ir_fn, *lid);
+                    arg_strs.push(format!("{lt} {cv}"));
+                }
+                let rty = llvm_ty(ir_fn.locals[dst.0 as usize]);
+                let fname = self.fn_sym(*func);
+                let res = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {res} = call fastcc {rty} {fname}({})",
+                    arg_strs.join(", ")
+                );
+                self.store_local(ir_fn, *dst, &res);
             }
             IrInst::SoaColLoad {
                 dst,

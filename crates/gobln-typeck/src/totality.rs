@@ -653,6 +653,25 @@ fn is_pure_terminating_expr(expr: &TypedExpr, meta: &FnAnalysisMeta<'_>) -> bool
         TypedExprKind::SoaMapCol { vec, body, .. } => {
             is_pure_terminating_expr(vec, meta) && is_pure_terminating_block(&body.body, meta)
         }
+        TypedExprKind::SoaZip { left, right } => {
+            is_pure_terminating_expr(left, meta) && is_pure_terminating_expr(right, meta)
+        }
+        TypedExprKind::SoaMap { input, body, .. } => {
+            is_pure_terminating_expr(input, meta) && is_pure_terminating_block(&body.body, meta)
+        }
+        TypedExprKind::SoaWriteCol {
+            stream, dst_vec, ..
+        } => is_pure_terminating_expr(stream, meta) && is_pure_terminating_expr(dst_vec, meta),
+        TypedExprKind::SoaFilter { input, pred, .. } => {
+            is_pure_terminating_expr(input, meta) && is_pure_terminating_block(&pred.body, meta)
+        }
+        TypedExprKind::SoaFold {
+            stream, init, step, ..
+        } => {
+            is_pure_terminating_expr(stream, meta)
+                && is_pure_terminating_expr(init, meta)
+                && is_pure_terminating_block(&step.body, meta)
+        }
         TypedExprKind::MapUpdate {
             map,
             key,
@@ -1381,6 +1400,43 @@ fn collect_calls_expr(
             }
             collect_calls_block(&body.body, &lenv, meta, out);
         }
+        TypedExprKind::SoaZip { left, right } => {
+            collect_calls_expr(left, env, meta, out);
+            collect_calls_expr(right, env, meta, out);
+        }
+        TypedExprKind::SoaMap { input, body, .. } => {
+            collect_calls_expr(input, env, meta, out);
+            let mut lenv = env.clone();
+            for (pname, _) in &body.params {
+                lenv.remove_binding(pname);
+            }
+            collect_calls_block(&body.body, &lenv, meta, out);
+        }
+        TypedExprKind::SoaWriteCol {
+            stream, dst_vec, ..
+        } => {
+            collect_calls_expr(stream, env, meta, out);
+            collect_calls_expr(dst_vec, env, meta, out);
+        }
+        TypedExprKind::SoaFilter { input, pred, .. } => {
+            collect_calls_expr(input, env, meta, out);
+            let mut lenv = env.clone();
+            for (pname, _) in &pred.params {
+                lenv.remove_binding(pname);
+            }
+            collect_calls_block(&pred.body, &lenv, meta, out);
+        }
+        TypedExprKind::SoaFold {
+            stream, init, step, ..
+        } => {
+            collect_calls_expr(stream, env, meta, out);
+            collect_calls_expr(init, env, meta, out);
+            let mut lenv = env.clone();
+            for (pname, _) in &step.params {
+                lenv.remove_binding(pname);
+            }
+            collect_calls_block(&step.body, &lenv, meta, out);
+        }
         TypedExprKind::MapUpdate {
             map,
             key,
@@ -1880,6 +1936,31 @@ impl<'a> TypeChecker<'a> {
             TypedExprKind::SoaMapCol { vec, body, .. } => {
                 self.check_unbounded_expr(vec, false);
                 self.check_unbounded_block(&body.body, false);
+            }
+            TypedExprKind::SoaZip { left, right } => {
+                self.check_unbounded_expr(left, false);
+                self.check_unbounded_expr(right, false);
+            }
+            TypedExprKind::SoaMap { input, body, .. } => {
+                self.check_unbounded_expr(input, false);
+                self.check_unbounded_block(&body.body, false);
+            }
+            TypedExprKind::SoaWriteCol {
+                stream, dst_vec, ..
+            } => {
+                self.check_unbounded_expr(stream, false);
+                self.check_unbounded_expr(dst_vec, false);
+            }
+            TypedExprKind::SoaFilter { input, pred, .. } => {
+                self.check_unbounded_expr(input, false);
+                self.check_unbounded_block(&pred.body, false);
+            }
+            TypedExprKind::SoaFold {
+                stream, init, step, ..
+            } => {
+                self.check_unbounded_expr(stream, false);
+                self.check_unbounded_expr(init, false);
+                self.check_unbounded_block(&step.body, false);
             }
             TypedExprKind::MapUpdate {
                 map,

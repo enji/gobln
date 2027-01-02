@@ -1123,6 +1123,8 @@ pub(crate) fn inst_def(inst: &IrInst) -> Option<LocalId> {
         | IrInst::SoaColGet { dst, .. }
         | IrInst::SoaColSet { dst, .. }
         | IrInst::SoaMapCol { dst, .. }
+        | IrInst::SoaFusedMapCol { dst, .. }
+        | IrInst::SoaFusedFold { dst, .. }
         | IrInst::SoaColLoad { dst, .. }
         | IrInst::IndexAddNuw { dst, .. }
         | IrInst::GridWidth { dst, .. }
@@ -1246,6 +1248,7 @@ pub(crate) fn inst_consumed_uses_non_call(inst: &IrInst) -> Vec<LocalId> {
         | IrInst::SoaSwapRemove { vec, .. }
         | IrInst::SoaColSet { vec, .. }
         | IrInst::SoaMapCol { vec, .. } => vec![*vec],
+        IrInst::SoaFusedMapCol { dst_vec, .. } => vec![*dst_vec],
         IrInst::BitSetInsert { bs, .. } | IrInst::BitSetRemove { bs, .. } => vec![*bs],
         IrInst::StringAppend { base, .. }
         | IrInst::StringPushChar { base, .. } => vec![*base],
@@ -1308,6 +1311,28 @@ fn inst_borrowed_uses(inst: &IrInst, callee_borrows: &[Vec<bool>]) -> Vec<LocalI
         IrInst::SoaPush { vec: _, vals, .. } => vals.clone(),
         IrInst::SoaSwapRemove { index, .. } => vec![*index],
         IrInst::SoaMapCol { vec: _, capture_args, .. } => capture_args.clone(),
+        IrInst::SoaFusedMapCol {
+            src_vecs,
+            capture_args,
+            ..
+        } => {
+            let mut v = Vec::with_capacity(src_vecs.len() + capture_args.len());
+            v.extend_from_slice(src_vecs);
+            v.extend_from_slice(capture_args);
+            v
+        }
+        IrInst::SoaFusedFold {
+            src_vecs,
+            init,
+            capture_args,
+            ..
+        } => {
+            let mut v = Vec::with_capacity(src_vecs.len() + 1 + capture_args.len());
+            v.extend_from_slice(src_vecs);
+            v.push(*init);
+            v.extend_from_slice(capture_args);
+            v
+        }
         IrInst::StructGet { base, .. }
         | IrInst::EnumTag { base, .. }
         | IrInst::EnumPayloadGet { base, .. }

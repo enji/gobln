@@ -423,6 +423,19 @@ pub enum IrDbTxOp {
     Rollback,
 }
 
+/// Deduplicated column argument descriptor for `IrInst::SoaFusedMapCol`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SoaColArg {
+    /// `0` = uniqued `dst_vec`, `k >= 1` = `src_vecs[k - 1]`.
+    pub vec_slot: u32,
+    pub col_idx: u32,
+    /// `true` only for slot 0 (the overwritten destination column).
+    pub is_writable: bool,
+    /// `true` when guaranteed not to alias any other column parameter (dst column and distinct
+    /// columns from the same uniqued `dst_vec`).
+    pub noalias: bool,
+}
+
 #[derive(Debug, Clone)]
 pub enum IrInst {
     ConstI32 {
@@ -1248,6 +1261,27 @@ pub enum IrInst {
         vec: LocalId,
         dst_col: u32,
         src_col: u32,
+        func: FuncId,
+        capture_args: Vec<LocalId>,
+    },
+    /// FBIP fused multi-column `SoaVec` loop (`zip` + `map` + `write_col`).
+    /// Columns are deduplicated by `(vec_local, col_idx)`; slot 0 is always `(dst_vec, dst_col)`.
+    SoaFusedMapCol {
+        dst: LocalId,
+        dst_vec: LocalId,
+        dst_col: u32,
+        src_vecs: Vec<LocalId>,
+        cols: Vec<SoaColArg>,
+        func: FuncId,
+        capture_args: Vec<LocalId>,
+    },
+    /// Read-only fused `SoaVec` scalar reduction (`zip` + `filter` + `map` + `fold` / `sum`).
+    /// No `gob_soa_ensure_unique` is emitted; all source columns are read-only.
+    SoaFusedFold {
+        dst: LocalId,
+        src_vecs: Vec<LocalId>,
+        cols: Vec<SoaColArg>,
+        init: LocalId,
         func: FuncId,
         capture_args: Vec<LocalId>,
     },

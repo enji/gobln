@@ -450,7 +450,9 @@ pub fn inst_local_effect_flags(inst: &IrInst) -> FnEffectFlags {
         | IrInst::SoaSwapRemove { .. }
         | IrInst::SoaColGet { .. }
         | IrInst::SoaColSet { .. }
-        | IrInst::SoaMapCol { .. } => t.union(a),
+        | IrInst::SoaMapCol { .. }
+        | IrInst::SoaFusedMapCol { .. } => t.union(a),
+        IrInst::SoaFusedFold { .. } => t,
 
         // Assertions and explicit contract traps
         IrInst::Assert { .. } | IrInst::ContractTrap { .. } => t,
@@ -1129,6 +1131,38 @@ pub fn visit_inst_locals_mut(inst: &mut IrInst, mut f: impl FnMut(&mut LocalId, 
         }
         IrInst::SoaMapCol { dst, vec, capture_args, .. } => {
             f(vec, false);
+            for a in capture_args.iter_mut() {
+                f(a, false);
+            }
+            f(dst, true);
+        }
+        IrInst::SoaFusedMapCol {
+            dst,
+            dst_vec,
+            src_vecs,
+            capture_args,
+            ..
+        } => {
+            f(dst_vec, false);
+            for sv in src_vecs.iter_mut() {
+                f(sv, false);
+            }
+            for a in capture_args.iter_mut() {
+                f(a, false);
+            }
+            f(dst, true);
+        }
+        IrInst::SoaFusedFold {
+            dst,
+            src_vecs,
+            init,
+            capture_args,
+            ..
+        } => {
+            for sv in src_vecs.iter_mut() {
+                f(sv, false);
+            }
+            f(init, false);
             for a in capture_args.iter_mut() {
                 f(a, false);
             }

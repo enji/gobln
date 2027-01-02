@@ -1,6 +1,7 @@
 pub mod borrow;
 pub mod dce;
 pub mod effects;
+pub mod fusion;
 pub mod ir;
 pub mod layout;
 pub mod lower;
@@ -17,7 +18,8 @@ pub use ir::{
     InlineArrayLayout, IrBigIntBinaryOp, IrBigIntUnaryOp, IrBinOp, IrBitUnaryOp, IrDbTxOp,
     IrExternFn,
     IrFunction, IrInst, IrMathF64BinaryOp, IrMathF64UnaryOp, IrModule, IrTest, IrType, IrUnOp,
-    LocalId, Ownership, RcKind, SourceLoc, SourceLocId, StringId, StructId, StructLayout,
+    LocalId, Ownership, RcKind, SoaColArg, SourceLoc, SourceLocId, StringId, StructId,
+    StructLayout,
     Terminator, TraitDict, VariantLayout,
 };
 pub use layout::{

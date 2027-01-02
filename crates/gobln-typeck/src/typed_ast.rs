@@ -747,6 +747,37 @@ pub enum TypedExprKind {
         body: Box<TypedLambda>,
         captures: Vec<(String, Ty)>,
     },
+    /// Transient `SoaVec` column zip `left.zip(right)` (2..=4 columns) for loop fusion.
+    SoaZip {
+        left: Box<TypedExpr>,
+        right: Box<TypedExpr>,
+    },
+    /// Transient `SoaVec` stream map `.map(|a, b, ...| expr)` (pure closure only).
+    SoaMap {
+        input: Box<TypedExpr>,
+        body: Box<TypedLambda>,
+        captures: Vec<(String, Ty)>,
+    },
+    /// Fused `SoaVec` stream sink `.write_col(dst_vec, dst_col)`.
+    SoaWriteCol {
+        stream: Box<TypedExpr>,
+        dst_vec: Box<TypedExpr>,
+        dst_col: u32,
+    },
+    /// Transient `SoaVec` stream filter `.filter(|a, b, ...| pred)` (pure `Bool` closure only).
+    /// Allowed only before `.fold(...)` / `.sum()` (rejected before `.write_col(...)`).
+    SoaFilter {
+        input: Box<TypedExpr>,
+        pred: Box<TypedLambda>,
+        captures: Vec<(String, Ty)>,
+    },
+    /// Fused `SoaVec` stream reduction sink `.fold(init, |acc, v| step)` (and desugared `.sum()`).
+    SoaFold {
+        stream: Box<TypedExpr>,
+        init: Box<TypedExpr>,
+        step: Box<TypedLambda>,
+        captures: Vec<(String, Ty)>,
+    },
     /// `Failed.raise(err)` raises `Failed[E]` (lowered to zero-cost early return).
     FailedRaise {
         err: Box<TypedExpr>,

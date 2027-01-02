@@ -408,3 +408,655 @@ fn main() with(Console) {{
         format!("{N} 0.0 {}.0 100", last)
     );
 }
+
+fn extract_outlined_fn<'a>(ll: &'a str, prefix: &str) -> &'a str {
+    let fn_start = ll
+        .lines()
+        .scan(0usize, |off, line| {
+            let start = *off;
+            *off += line.len() + 1;
+            Some((start, line))
+        })
+        .find(|(_, line)| line.starts_with("define ") && line.contains(prefix))
+        .map(|(start, _)| start)
+        .unwrap_or_else(|| panic!("expected outlined `{prefix}` function in IR:\n{ll}"));
+    let fn_end = fn_start + ll[fn_start..].find("\n}\n").expect("function end");
+    &ll[fn_start..fn_end]
+}
+
+#[test]
+fn soa_vec_fused_same_col_rmw_dedups_noalias_and_vectorizes() {
+    let src = r#"
+type Particle = (x: f32, vx: f32);
+
+fn step(s: SoaVec[Particle], dt: f32) -> SoaVec[Particle] {
+  s.x.zip(s.vx).map(|x, vx| x + vx * dt).write_col(s, s.x)
+}
+
+fn main() with(Console) {
+  let s0: SoaVec[Particle] = soa::with_capacity[Particle](1024usize);
+  let s1 = (0usize..1024usize).fold(s0, |acc, i| {
+    acc.push(Particle(i as f32, 2.0))
+  });
+  let r = step(s1, 0.5);
+  println("{soa::len(r)} {r.x[0]} {r.x[1023]}");
+}
+"#;
+    let ast = parse_source("fused_rmw.gob", src).expect("parse ok");
+    let typed = check_program("fused_rmw.gob", src, &ast).expect("typeck ok");
+    let ir = lower_program(&typed);
+    let raw_ll = emit_llvm_ir(&ir, EmitMode::Executable);
+    let fn_body = extract_outlined_fn(&raw_ll, "__gob_soa_fused_");
+    let sig = fn_body.lines().next().expect("signature line");
+
+    assert!(sig.contains("internal fastcc"), "expected internal fastcc:\n{sig}");
+    assert_eq!(
+        sig.matches("ptr noalias align 32").count(),
+        1,
+        "read-modify-write column s.x must be deduplicated into ONE `ptr noalias align 32`:\n{sig}"
+    );
+    assert_eq!(
+        sig.matches("ptr noalias readonly align 32").count(),
+        1,
+        "distinct source column s.vx must be `ptr noalias readonly align 32`:\n{sig}"
+    );
+    assert!(
+        fn_body.contains("add nuw i64"),
+        "expected `add nuw i64` induction increment:\n{fn_body}"
+    );
+    assert!(
+        !fn_body.contains("@llvm.trap") && !fn_body.contains("@llvm.uadd.with.overflow"),
+        "hot loop body must be free of traps/overflow checks:\n{fn_body}"
+    );
+
+    // Wasm fallback must also compile cleanly.
+    let _ = gobln::emit_wasm(&ir);
+
+    // Check loop-vectorize remarks.
+    let dir = fresh_temp_dir("fused_rmw");
+    let ll_path = dir.join("fused_rmw.ll");
+    fs::write(&ll_path, &raw_ll).expect("write raw ll");
+    let opt_out = Command::new("opt")
+        .args([
+            "-passes=default<O3>",
+            "-mcpu=native",
+            "-pass-remarks=loop-vectorize",
+            "-disable-output",
+        ])
+        .arg(&ll_path)
+        .output()
+        .expect("run opt");
+    assert!(
+        opt_out.status.success(),
+        "opt failed:\n{}",
+        String::from_utf8_lossy(&opt_out.stderr)
+    );
+    let remarks = String::from_utf8_lossy(&opt_out.stderr);
+    assert!(
+        remarks.contains("vectorized loop (vectorization width:"),
+        "expected vectorized loop remark:\n{remarks}"
+    );
+
+    // Runtime parity.
+    let file = dir.join("fused_rmw.gob");
+    fs::write(&file, src).expect("write source");
+    let gob = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/debug/gob");
+    let out = Command::new(&gob)
+        .args(["exec", "--target", "native", file.to_str().unwrap()])
+        .output()
+        .expect("run gob exec");
+    assert!(
+        out.status.success(),
+        "gob exec failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "1024 1.0 1024.0"
+    );
+}
+
+#[test]
+fn soa_vec_fused_single_col_and_distinct_dst_col() {
+    let src = r#"
+type Particle = (x: f32, y: f32, vx: f32);
+
+fn double_x(s: SoaVec[Particle]) -> SoaVec[Particle] {
+  s.x.map(|x| x * 2.0).write_col(s, s.x)
+}
+
+fn integrate_into_y(s: SoaVec[Particle], dt: f32) -> SoaVec[Particle] {
+  s.x.zip(s.vx).map(|x, vx| x + vx * dt).write_col(s, s.y)
+}
+
+fn main() with(Console) {
+  let s0: SoaVec[Particle] = soa::with_capacity[Particle](4usize);
+  let s1 = (0usize..4usize).fold(s0, |acc, i| {
+    acc.push(Particle(i as f32 + 1.0, 0.0, 10.0))
+  });
+  let s2 = double_x(s1);
+  let s3 = integrate_into_y(s2, 0.5);
+  println("{s3.x[0]} {s3.x[3]} {s3.y[0]} {s3.y[3]}");
+}
+"#;
+    let ast = parse_source("fused_distinct.gob", src).expect("parse ok");
+    let typed = check_program("fused_distinct.gob", src, &ast).expect("typeck ok");
+    let ir = lower_program(&typed);
+    let raw_ll = emit_llvm_ir(&ir, EmitMode::Executable);
+
+    let fused_fns: Vec<&str> = raw_ll
+        .lines()
+        .filter(|l| l.starts_with("define ") && l.contains("__gob_soa_fused_"))
+        .collect();
+    assert_eq!(fused_fns.len(), 2, "expected 2 outlined fused loops:\n{raw_ll}");
+    assert_eq!(fused_fns[0].matches("ptr noalias align 32").count(), 1);
+    assert_eq!(fused_fns[0].matches("ptr noalias readonly align 32").count(), 0);
+    assert_eq!(fused_fns[1].matches("ptr noalias align 32").count(), 1);
+    assert_eq!(fused_fns[1].matches("ptr noalias readonly align 32").count(), 2);
+
+    let dir = fresh_temp_dir("fused_distinct");
+    let file = dir.join("fused_distinct.gob");
+    fs::write(&file, src).expect("write source");
+    let gob = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/debug/gob");
+    let out = Command::new(&gob)
+        .args(["exec", "--target", "native", file.to_str().unwrap()])
+        .output()
+        .expect("run gob exec");
+    assert!(
+        out.status.success(),
+        "gob exec failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // double_x: x = [2, 4, 6, 8]; integrate_into_y: y = x + 10*0.5 = [7, 9, 11, 13]
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "2.0 8.0 7.0 13.0"
+    );
+}
+
+#[test]
+fn soa_vec_fused_cross_vec_zip_uses_min_len_and_safe_alias_attrs() {
+    let src = r#"
+type Particle = (x: f32, vx: f32);
+
+fn add_from(a: SoaVec[Particle], b: SoaVec[Particle]) -> SoaVec[Particle] {
+  a.x.zip(b.vx).map(|x, vx| x + vx).write_col(a, a.x)
+}
+
+fn main() with(Console) {
+  let a0: SoaVec[Particle] = soa::with_capacity[Particle](6usize);
+  let a = (0usize..6usize).fold(a0, |acc, i| acc.push(Particle(i as f32, 0.0)));
+  let b0: SoaVec[Particle] = soa::with_capacity[Particle](3usize);
+  let b = (0usize..3usize).fold(b0, |acc, _i| acc.push(Particle(0.0, 100.0)));
+  let r = add_from(a, b);
+  println("{r.x[0]} {r.x[2]} {r.x[3]} {r.x[5]}");
+}
+"#;
+    let ast = parse_source("fused_cross.gob", src).expect("parse ok");
+    let typed = check_program("fused_cross.gob", src, &ast).expect("typeck ok");
+    let ir = lower_program(&typed);
+    let raw_ll = emit_llvm_ir(&ir, EmitMode::Executable);
+    let sig = extract_outlined_fn(&raw_ll, "__gob_soa_fused_")
+        .lines()
+        .next()
+        .expect("sig");
+    assert_eq!(sig.matches("ptr noalias align 32").count(), 1, "{sig}");
+    assert_eq!(sig.matches("ptr readonly align 32").count(), 1, "{sig}");
+    assert!(
+        raw_ll.contains("icmp slt i64") && raw_ll.contains("select i1"),
+        "expected preheader min(len_a, len_b) trip count:\n{raw_ll}"
+    );
+
+    let dir = fresh_temp_dir("fused_cross");
+    let file = dir.join("fused_cross.gob");
+    fs::write(&file, src).expect("write source");
+    let gob = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/debug/gob");
+    let out = Command::new(&gob)
+        .args(["exec", "--target", "native", file.to_str().unwrap()])
+        .output()
+        .expect("run gob exec");
+    assert!(
+        out.status.success(),
+        "gob exec failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // Slots 0..3 updated (+100); slots 3..6 untouched.
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "100.0 102.0 3.0 5.0"
+    );
+}
+
+#[test]
+fn soa_vec_fused_multi_col_zip_3_and_4_cols() {
+    let src = r#"
+type Particle = (x: f32, y: f32, vx: f32, ax: f32);
+
+fn step3(s: SoaVec[Particle]) -> SoaVec[Particle] {
+  s.x.zip(s.vx).zip(s.ax).map(|x, vx, ax| x + vx + ax).write_col(s, s.x)
+}
+
+fn step4(s: SoaVec[Particle]) -> SoaVec[Particle] {
+  s.x.zip(s.y).zip(s.vx).zip(s.ax).map(|x, y, vx, ax| x + y + vx + ax).write_col(s, s.y)
+}
+
+fn main() with(Console) {
+  let s0: SoaVec[Particle] = soa::with_capacity[Particle](4usize);
+  let s = (0usize..4usize).fold(s0, |acc, i| {
+    acc.push(Particle(i as f32, 10.0, 2.0, 0.5))
+  });
+  let s = step3(s);
+  let s = step4(s);
+  println("{s.x[0]} {s.x[3]} {s.y[0]} {s.y[3]}");
+}
+"#;
+    let ast = parse_source("fused_multi.gob", src).expect("parse ok");
+    let typed = check_program("fused_multi.gob", src, &ast).expect("typeck ok");
+    let ir = lower_program(&typed);
+    let raw_ll = emit_llvm_ir(&ir, EmitMode::Executable);
+    let fused_count = raw_ll
+        .lines()
+        .filter(|l| l.starts_with("define ") && l.contains("__gob_soa_fused_"))
+        .count();
+    assert_eq!(fused_count, 2, "expected 2 single-loop fused kernels");
+
+    let dir = fresh_temp_dir("fused_multi");
+    let file = dir.join("fused_multi.gob");
+    fs::write(&file, src).expect("write source");
+    let gob = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/debug/gob");
+    let out = Command::new(&gob)
+        .args(["exec", "--target", "native", file.to_str().unwrap()])
+        .output()
+        .expect("run gob exec");
+    assert!(
+        out.status.success(),
+        "gob exec failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // step3: x = [2.5, 3.5, 4.5, 5.5]
+    // step4: y = x + 10 + 2 + 0.5 = [15.0, 16.0, 17.0, 18.0]
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "2.5 5.5 15.0 18.0"
+    );
+}
+
+#[test]
+fn soa_vec_fused_guards_reject_effects_escaping_and_over_4_cols() {
+    let cases = [
+        (
+            "effectful_map",
+            r#"
+type P = (x: f32, vx: f32);
+fn main() with(Console) {
+  let s: SoaVec[P] = soa::new[P]();
+  let _r = s.x.zip(s.vx).map(|x, vx| { println("{x}"); x + vx }).write_col(s, s.x);
+}
+"#,
+        ),
+        (
+            "escaping_stream_let",
+            r#"
+type P = (x: f32, vx: f32);
+fn main() {
+  let s: SoaVec[P] = soa::new[P]();
+  let _st = s.x.zip(s.vx);
+}
+"#,
+        ),
+        (
+            "over_4_columns",
+            r#"
+type P = (a: f32, b: f32, c: f32, d: f32, e: f32);
+fn main() {
+  let s: SoaVec[P] = soa::new[P]();
+  let _r = s.a.zip(s.b).zip(s.c).zip(s.d).zip(s.e).map(|a, b, c, d, e| a + b + c + d + e).write_col(s, s.a);
+}
+"#,
+        ),
+        (
+            "mismatched_dst_col",
+            r#"
+type P = (x: f32, vx: f32);
+fn main() {
+  let a: SoaVec[P] = soa::new[P]();
+  let b: SoaVec[P] = soa::new[P]();
+  let _r = a.x.zip(a.vx).map(|x, vx| x + vx).write_col(a, b.x);
+}
+"#,
+        ),
+    ];
+    for (name, src) in cases {
+        let ast = parse_source("neg_fused.gob", src).expect("parse ok");
+        let errs = check_program("neg_fused.gob", src, &ast)
+            .expect_err(&format!("case `{name}` must fail typeck"));
+        assert!(
+            !errs.is_empty(),
+            "case `{name}` must emit at least one diagnostic"
+        );
+    }
+}
+
+#[test]
+fn soa_vec_fused_sum_and_fold_f32_and_i64_no_ensure_unique() {
+    let src = r#"
+type Particle = (x: f32, vx: f32, score: i64);
+
+fn total_step(s: SoaVec[Particle], dt: f32) -> f32 {
+  s.x.zip(s.vx).map(|x, vx| x + vx * dt).sum()
+}
+
+fn energy(s: SoaVec[Particle]) -> f32 {
+  s.vx.map(|v| v * v).fold(0.0f32, |acc, v2| acc + v2)
+}
+
+fn total_score(s: SoaVec[Particle]) -> i64 {
+  s.score.map(|sc| sc + 1i64).sum()
+}
+
+fn main() with(Console) {
+  let s0: SoaVec[Particle] = soa::with_capacity[Particle](4usize);
+  let s = (0usize..4usize).fold(s0, |acc, i| {
+    acc.push(Particle(i as f32 + 1.0, 2.0, (i as i64) * 10i64))
+  });
+  let t = total_step(s, 0.5);
+  let e = energy(s);
+  let sc = total_score(s);
+  println("{t} {e} {sc}");
+}
+"#;
+    let ast = parse_source("fused_fold.gob", src).expect("parse ok");
+    let typed = check_program("fused_fold.gob", src, &ast).expect("typeck ok");
+    let ir = lower_program(&typed);
+    let raw_ll = emit_llvm_ir(&ir, EmitMode::Executable);
+
+    let fold_fns: Vec<&str> = raw_ll
+        .lines()
+        .filter(|l| l.starts_with("define ") && l.contains("__gob_soa_fused_fold_"))
+        .collect();
+    assert_eq!(fold_fns.len(), 3, "expected 3 outlined fold loops:\n{raw_ll}");
+    for sig in &fold_fns {
+        assert!(sig.contains("internal fastcc"), "expected internal fastcc:\n{sig}");
+        assert!(sig.contains("noalias readonly align 32"), "expected noalias readonly align 32:\n{sig}");
+    }
+    // Verify no `call ptr @gob_soa_ensure_unique` anywhere in emitted IR (all folds are read-only).
+    assert!(
+        !raw_ll.contains("call ptr @gob_soa_ensure_unique"),
+        "read-only folds must not call gob_soa_ensure_unique:\n{raw_ll}"
+    );
+    // Verify strict IEEE 754 (no fast-math / reassoc) and header phi + add nuw i64.
+    let f32_fold = extract_outlined_fn(&raw_ll, "__gob_soa_fused_fold_");
+    assert!(f32_fold.contains("phi float"), "expected float accumulator phi:\n{f32_fold}");
+    assert!(f32_fold.contains("add nuw i64"), "expected add nuw i64:\n{f32_fold}");
+    assert!(!f32_fold.contains("reassoc"), "floating-point sum must not use reassoc:\n{f32_fold}");
+    assert!(!f32_fold.contains("fast "), "floating-point sum must not use fast-math:\n{f32_fold}");
+
+    // Wasm fallback must compile cleanly.
+    let _ = gobln::emit_wasm(&ir);
+
+    let dir = fresh_temp_dir("fused_fold");
+    let file = dir.join("fused_fold.gob");
+    fs::write(&file, src).expect("write source");
+    let gob = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/debug/gob");
+    let out = Command::new(&gob)
+        .args(["exec", "--target", "native", file.to_str().unwrap()])
+        .output()
+        .expect("run gob exec");
+    assert!(
+        out.status.success(),
+        "gob exec failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // x = [1, 2, 3, 4], vx = [2, 2, 2, 2], dt = 0.5 -> total_step = 2+3+4+5 = 14.0
+    // energy = 4 * (2*2) = 16.0
+    // score = [0, 10, 20, 30] -> +1 each -> 1+11+21+31 = 64
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "14.0 16.0 64"
+    );
+}
+
+#[test]
+fn soa_vec_fused_filter_map_sum_and_edge_cases() {
+    let src = r#"
+type Particle = (x: f32, vx: f32);
+
+fn pos_sum(s: SoaVec[Particle], dt: f32) -> f32 {
+  s.x.zip(s.vx).filter(|x, _vx| x > 0.0).map(|x, vx| x + vx * dt).sum()
+}
+
+fn filtered_fold(s: SoaVec[Particle], threshold: f32) -> f32 {
+  s.x.filter(|x| x > threshold).fold(100.0f32, |acc, x| acc + x)
+}
+
+fn main() with(Console) {
+  let s0: SoaVec[Particle] = soa::with_capacity[Particle](4usize);
+  let s = s0
+    .push(Particle(-5.0, 2.0))
+    .push(Particle(0.0, 2.0))
+    .push(Particle(1.0, 2.0))
+    .push(Particle(3.0, 4.0));
+  let a = pos_sum(s, 0.5);
+  let none_pass = filtered_fold(s, 99.0);
+  let all_pass = filtered_fold(s, -100.0);
+  println("{a} {none_pass} {all_pass}");
+}
+"#;
+    let ast = parse_source("fused_filter.gob", src).expect("parse ok");
+    let typed = check_program("fused_filter.gob", src, &ast).expect("typeck ok");
+    let ir = lower_program(&typed);
+    let raw_ll = emit_llvm_ir(&ir, EmitMode::Executable);
+    let fn_body = extract_outlined_fn(&raw_ll, "__gob_soa_fused_fold_");
+    let sig = fn_body.lines().next().expect("sig");
+    assert!(sig.contains("internal fastcc"), "{sig}");
+    assert!(sig.contains("readonly align 32"), "{sig}");
+    assert!(fn_body.contains("add nuw i64"), "{fn_body}");
+    assert!(!fn_body.contains("@llvm.trap"), "{fn_body}");
+    assert!(
+        !raw_ll.contains("call ptr @gob_soa_ensure_unique"),
+        "read-only filter+sum must not call gob_soa_ensure_unique"
+    );
+
+    let dir = fresh_temp_dir("fused_filter");
+    let file = dir.join("fused_filter.gob");
+    fs::write(&file, src).expect("write source");
+    let gob = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/debug/gob");
+    let out = Command::new(&gob)
+        .args(["exec", "--target", "native", file.to_str().unwrap()])
+        .output()
+        .expect("run gob exec");
+    assert!(
+        out.status.success(),
+        "gob exec failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // pos_sum: (1 + 2*0.5) + (3 + 4*0.5) = 2 + 5 = 7.0
+    // none_pass: init = 100.0
+    // all_pass: 100 + (-5 + 0 + 1 + 3) = 99.0
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "7.0 100.0 99.0"
+    );
+}
+
+#[test]
+fn soa_vec_fused_cross_vec_zip_filter_fold_uses_min_len() {
+    let src = r#"
+type Particle = (x: f32, vx: f32);
+
+fn sum_pair(a: SoaVec[Particle], b: SoaVec[Particle]) -> f32 {
+  a.x.zip(b.vx).filter(|x, _vx| x >= 1.0).map(|x, vx| x + vx).fold(0.0f32, |acc, v| acc + v)
+}
+
+fn main() with(Console) {
+  let a0: SoaVec[Particle] = soa::with_capacity[Particle](5usize);
+  let a = (0usize..5usize).fold(a0, |acc, i| acc.push(Particle(i as f32, 0.0)));
+  let b0: SoaVec[Particle] = soa::with_capacity[Particle](3usize);
+  let b = (0usize..3usize).fold(b0, |acc, _i| acc.push(Particle(0.0, 10.0)));
+  let r = sum_pair(a, b);
+  println("{r}");
+}
+"#;
+    let ast = parse_source("fused_cross_fold.gob", src).expect("parse ok");
+    let typed = check_program("fused_cross_fold.gob", src, &ast).expect("typeck ok");
+    let ir = lower_program(&typed);
+    let raw_ll = emit_llvm_ir(&ir, EmitMode::Executable);
+    let sig = extract_outlined_fn(&raw_ll, "__gob_soa_fused_fold_")
+        .lines()
+        .next()
+        .expect("sig");
+    assert_eq!(sig.matches("ptr readonly align 32").count(), 2, "{sig}");
+    assert!(raw_ll.contains("icmp slt i64") && raw_ll.contains("select i1"), "{raw_ll}");
+
+    let dir = fresh_temp_dir("fused_cross_fold");
+    let file = dir.join("fused_cross_fold.gob");
+    fs::write(&file, src).expect("write source");
+    let gob = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/debug/gob");
+    let out = Command::new(&gob)
+        .args(["exec", "--target", "native", file.to_str().unwrap()])
+        .output()
+        .expect("run gob exec");
+    assert!(
+        out.status.success(),
+        "gob exec failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // min(5, 3) = 3 -> pairs (0,10), (1,10), (2,10); filter x>=1 keeps (1,10) and (2,10) -> 11 + 12 = 23.0
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "23.0");
+}
+
+#[test]
+fn soa_vec_fused_int_sum_vectorizes_under_o3_native() {
+    let src = r#"
+type Item = (a: i64, b: i64);
+
+fn sum_items(s: SoaVec[Item]) -> i64 {
+  s.a.zip(s.b).map(|a, b| a + b).sum()
+}
+
+fn main() with(Console) {
+  let s0: SoaVec[Item] = soa::with_capacity[Item](1024usize);
+  let s = (0usize..1024usize).fold(s0, |acc, i| acc.push(Item(i as i64, 1i64)));
+  let r = sum_items(s);
+  println("{r}");
+}
+"#;
+    let ast = parse_source("fused_int_sum.gob", src).expect("parse ok");
+    let typed = check_program("fused_int_sum.gob", src, &ast).expect("typeck ok");
+    let ir = lower_program(&typed);
+    let raw_ll = emit_llvm_ir(&ir, EmitMode::Executable);
+    let dir = fresh_temp_dir("fused_int_sum");
+    let ll_path = dir.join("fused_int_sum.ll");
+    fs::write(&ll_path, &raw_ll).expect("write raw ll");
+
+    let opt_out = Command::new("opt")
+        .args([
+            "-passes=default<O3>",
+            "-mcpu=native",
+            "-pass-remarks=loop-vectorize",
+            "-disable-output",
+        ])
+        .arg(&ll_path)
+        .output()
+        .expect("run opt");
+    assert!(
+        opt_out.status.success(),
+        "opt failed:\n{}",
+        String::from_utf8_lossy(&opt_out.stderr)
+    );
+    let remarks = String::from_utf8_lossy(&opt_out.stderr);
+    assert!(
+        remarks.contains("vectorized loop (vectorization width:"),
+        "expected integer sum loop to vectorize:\n{remarks}"
+    );
+
+    let file = dir.join("fused_int_sum.gob");
+    fs::write(&file, src).expect("write source");
+    let gob = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/debug/gob");
+    let out = Command::new(&gob)
+        .args(["exec", "--target", "native", file.to_str().unwrap()])
+        .output()
+        .expect("run gob exec");
+    assert!(
+        out.status.success(),
+        "gob exec failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // sum_{i=0}^{1023} (i + 1) = 1024 * 1025 / 2 = 524800
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "524800");
+}
+
+#[test]
+fn soa_vec_fused_step2_guards_reject_invalid_chains() {
+    let cases = [
+        (
+            "filter_into_write_col",
+            r#"
+type P = (x: f32, vx: f32);
+fn main() {
+  let s: SoaVec[P] = soa::new[P]();
+  let _r = s.x.filter(|x| x > 0.0).map(|x| x * 2.0).write_col(s, s.x);
+}
+"#,
+        ),
+        (
+            "effectful_filter",
+            r#"
+type P = (x: f32);
+fn main() with(Console) {
+  let s: SoaVec[P] = soa::new[P]();
+  let _r = s.x.filter(|x| { println("{x}"); x > 0.0 }).sum();
+}
+"#,
+        ),
+        (
+            "effectful_fold",
+            r#"
+type P = (x: f32);
+fn main() with(Console) {
+  let s: SoaVec[P] = soa::new[P]();
+  let _r = s.x.fold(0.0f32, |acc, x| { println("{x}"); acc + x });
+}
+"#,
+        ),
+        (
+            "non_bool_filter",
+            r#"
+type P = (x: f32);
+fn main() {
+  let s: SoaVec[P] = soa::new[P]();
+  let _r = s.x.filter(|x| x + 1.0).sum();
+}
+"#,
+        ),
+        (
+            "arity2_into_sum",
+            r#"
+type P = (x: f32, vx: f32);
+fn main() {
+  let s: SoaVec[P] = soa::new[P]();
+  let _r = s.x.zip(s.vx).sum();
+}
+"#,
+        ),
+        (
+            "arity2_into_fold",
+            r#"
+type P = (x: f32, vx: f32);
+fn main() {
+  let s: SoaVec[P] = soa::new[P]();
+  let _r = s.x.zip(s.vx).fold(0.0f32, |acc, x| acc + x);
+}
+"#,
+        ),
+    ];
+    for (name, src) in cases {
+        let ast = parse_source("neg_fused2.gob", src).expect("parse ok");
+        let errs = check_program("neg_fused2.gob", src, &ast)
+            .expect_err(&format!("case `{name}` must fail typeck"));
+        assert!(
+            !errs.is_empty(),
+            "case `{name}` must emit at least one diagnostic"
+        );
+    }
+}

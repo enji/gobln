@@ -879,6 +879,31 @@ impl<'a> TypeChecker<'a> {
                 self.zonk_expr(vec, reported);
                 self.zonk_lambda(body, reported);
             }
+            TypedExprKind::SoaZip { left, right } => {
+                self.zonk_expr(left, reported);
+                self.zonk_expr(right, reported);
+            }
+            TypedExprKind::SoaMap { input, body, .. } => {
+                self.zonk_expr(input, reported);
+                self.zonk_lambda(body, reported);
+            }
+            TypedExprKind::SoaWriteCol {
+                stream, dst_vec, ..
+            } => {
+                self.zonk_expr(stream, reported);
+                self.zonk_expr(dst_vec, reported);
+            }
+            TypedExprKind::SoaFilter { input, pred, .. } => {
+                self.zonk_expr(input, reported);
+                self.zonk_lambda(pred, reported);
+            }
+            TypedExprKind::SoaFold {
+                stream, init, step, ..
+            } => {
+                self.zonk_expr(stream, reported);
+                self.zonk_expr(init, reported);
+                self.zonk_lambda(step, reported);
+            }
             TypedExprKind::MapUpdate {
                 map,
                 key,

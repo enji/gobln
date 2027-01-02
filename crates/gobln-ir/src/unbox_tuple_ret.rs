@@ -71,7 +71,9 @@ fn collect_non_call_func_refs(module: &IrModule) -> HashSet<FuncId> {
                     | IrInst::AsyncOffloadCall { body_fn, .. } => {
                         refs.insert(*body_fn);
                     }
-                    IrInst::SoaMapCol { func: fid, .. } => {
+                    IrInst::SoaMapCol { func: fid, .. }
+                    | IrInst::SoaFusedMapCol { func: fid, .. }
+                    | IrInst::SoaFusedFold { func: fid, .. } => {
                         refs.insert(*fid);
                     }
                     IrInst::Call { .. } | IrInst::CallMulti { .. } => {}
